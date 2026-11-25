@@ -441,12 +441,8 @@ func (c *conn) send(ctx context.Context, b *runtime.MySQLBatch, ops []runtime.Pi
 		return c.fail(ctx, b, ops, err)
 	}
 	failed, err := c.deliver(ctx, rows, b, ops)
-	if err != nil {
-		var se *scanError
-		if errors.As(err, &se) {
-			// The batch itself succeeded (the transaction is over); the rows did not scan.
-			return se.err
-		}
+	var se *scanError
+	if err != nil && !errors.As(err, &se) {
 		return c.fail(ctx, b, ops, err)
 	}
 	if failed >= 0 {
@@ -456,7 +452,22 @@ func (c *conn) send(ctx context.Context, b *runtime.MySQLBatch, ops []runtime.Pi
 		if sp, ok := b.Savepoint(failed); ok {
 			c.rollbackToSavepoint(ctx, sp)
 		}
+		if se != nil {
+			// The rows of an operation did not scan; only the failed one or an earlier one returns rows
+			// (the later ones are gated off), so the sequential path stops at the scan first. Nothing
+			// was committed.
+			return se.err
+		}
 		return gerr
+	}
+	if se != nil {
+		if b.OwnsTx() {
+			// The whole batch, its COMMIT included, succeeded (every later answer was read): the writes are
+			// durable, only reading a result into Go failed. Not a commit-time failure (the outcome is
+			// known), never retried.
+			return fmt.Errorf("%w: %w", runtime.ErrCommittedResultUnreadable, se.err)
+		}
+		return se.err // a user-managed transaction: still open, the caller decides
 	}
 	return nil
 }
@@ -532,9 +543,6 @@ func (c *conn) deliver(ctx context.Context, rows driver.Rows, b *runtime.MySQLBa
 		if cerr := rows.Close(); cerr != nil {
 			return -1, cerr
 		}
-		if firstErr != nil {
-			return -1, firstErr
-		}
 		row := make([]any, len(dest))
 		for i, v := range dest {
 			row[i] = v
@@ -543,7 +551,7 @@ func (c *conn) deliver(ctx context.Context, rows driver.Rows, b *runtime.MySQLBa
 		if aerr != nil && f < 0 {
 			return -1, aerr
 		}
-		return f, nil
+		return f, firstErr // the summary says whether the batch committed (no failed guard)
 	}
 	if cerr := rows.Close(); cerr != nil {
 		return -1, cerr
@@ -555,9 +563,9 @@ func (c *conn) deliver(ctx context.Context, rows driver.Rows, b *runtime.MySQLBa
 func (c *conn) fail(ctx context.Context, b *runtime.MySQLBatch, ops []runtime.PipelineOp, err error) error {
 	var me *mysql.MySQLError
 	if !errors.As(err, &me) {
-		// Transport, protocol, scan or context error. In a transaction of our own the COMMIT may already
-		// have been processed, so the outcome is unknown: report it as a commit-time failure (never
-		// retried). Scan errors are not database errors, but the batch is complete by then.
+		// Transport, protocol or context error. In a transaction of our own the COMMIT may already have
+		// been processed, so the outcome is unknown: report it as a commit-time failure (never retried).
+		// A scan error of a result the batch returned never gets here (see send).
 		if b.OwnsTx() {
 			return &runtime.CommitError{Err: err}
 		}

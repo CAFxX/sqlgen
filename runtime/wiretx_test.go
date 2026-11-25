@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -106,6 +107,9 @@ func TestRunPipelineTxWireRetries(t *testing.T) {
 		{"retry on a commit-time serialization failure", []error{&CommitError{Err: serialization}}, 2, nil, false},
 		{"a connection drop during COMMIT is not retried", []error{&CommitError{Err: io.ErrUnexpectedEOF}}, 1, io.ErrUnexpectedEOF, true},
 		{"permanent errors are not retried", []error{errors.New("boom")}, 1, nil, false},
+		// the batch committed and only reading a result failed: the outcome is known, a retry would apply
+		// the writes twice (even when the read error looks like a connection drop)
+		{"a committed batch whose result could not be read is not retried", []error{fmt.Errorf("%w: %w", ErrCommittedResultUnreadable, io.ErrUnexpectedEOF)}, 1, ErrCommittedResultUnreadable, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

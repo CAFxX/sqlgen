@@ -1786,12 +1786,13 @@ type paramsListOpenOrdersForSymbol struct {
 }
 
 var descListOpenOrdersForSymbol = &runtime.QueryDescriptor{
-	Name:       "ListOpenOrdersForSymbol",
-	StmtID:     9,
-	StmtVerb:   runtime.VerbSelect,
-	TopOrderBy: true,
-	StaticSQL:  "SELECT\n  order_id, firm_id, account_id, symbol, side, limit_price_cents, quantity, status\nFROM orders\nWHERE symbol = ?\n  AND side = ?\n  AND status = 'open'\nORDER BY limit_price_cents DESC, order_id ASC\nLIMIT ?",
-	Segments:   []string{"SELECT\n  ", "\n", "FROM orders\nWHERE symbol = ", "\n  AND side = ", "\n  AND status = 'open'\n", "ORDER BY limit_price_cents DESC, order_id ASC\nLIMIT ", ""},
+	Name:         "ListOpenOrdersForSymbol",
+	StmtID:       9,
+	StmtVerb:     runtime.VerbSelect,
+	TopOrderBy:   true,
+	OrdinalOrder: "limit_price_cents DESC, order_id ASC",
+	StaticSQL:    "SELECT\n  order_id, firm_id, account_id, symbol, side, limit_price_cents, quantity, status\nFROM orders\nWHERE symbol = ?\n  AND side = ?\n  AND status = 'open'\nORDER BY limit_price_cents DESC, order_id ASC\nLIMIT ?",
+	Segments:     []string{"SELECT\n  ", "\n", "FROM orders\nWHERE symbol = ", "\n  AND side = ", "\n  AND status = 'open'\n", "ORDER BY limit_price_cents DESC, order_id ASC\nLIMIT ", ""},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotSelectCols},
 		{Kind: runtime.SlotColPreds},
@@ -2964,11 +2965,12 @@ type QueryRiskPositionsPageParams struct {
 }
 
 var descQueryRiskPositionsPage = &runtime.QueryDescriptor{
-	Name:       "QueryRiskPositionsPage",
-	StmtID:     20,
-	StmtVerb:   runtime.VerbSelect,
-	TopOrderBy: true,
-	Segments:   []string{"SELECT\n  ", "\n  ", "\n  ", "\n", "FROM positions p\n", "\nWHERE p.position_id IN (", ")\n  ", "\n  ", "\n  AND ", "\n", "ORDER BY ", "\nLIMIT ", ""},
+	Name:             "QueryRiskPositionsPage",
+	StmtID:           20,
+	StmtVerb:         runtime.VerbSelect,
+	TopOrderBy:       true,
+	OrdinalOrderCols: []string{"(p.notional_cents)", "(p.unrealized_pnl_cents)", "(p.updated_seq)", "(p.position_id)"},
+	Segments:         []string{"SELECT\n  ", "\n  ", "\n  ", "\n", "FROM positions p\n", "\nWHERE p.position_id IN (", ")\n  ", "\n  ", "\n  AND ", "\n", "ORDER BY ", "\nLIMIT ", ""},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotSelectCols},
 		{Kind: runtime.SlotOptBlock, FlagBit: 0, Inner: &runtime.QueryDescriptor{

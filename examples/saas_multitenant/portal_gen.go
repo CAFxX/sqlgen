@@ -153,11 +153,12 @@ type SearchMembersParams struct {
 }
 
 var descSearchMembers = &runtime.QueryDescriptor{
-	Name:       "SearchMembers",
-	StmtID:     1,
-	StmtVerb:   runtime.VerbSelect,
-	TopOrderBy: true,
-	Segments:   []string{"SELECT\n  ", "\n  ", "\n", "FROM members m\n", "\nWHERE m.org_id = ", "\n  ", "\n  ", "\n  ", "\n", "ORDER BY m.id ASC"},
+	Name:         "SearchMembers",
+	StmtID:       1,
+	StmtVerb:     runtime.VerbSelect,
+	TopOrderBy:   true,
+	OrdinalOrder: "m.id ASC",
+	Segments:     []string{"SELECT\n  ", "\n  ", "\n", "FROM members m\n", "\nWHERE m.org_id = ", "\n  ", "\n  ", "\n  ", "\n", "ORDER BY m.id ASC"},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotSelectCols},
 		{Kind: runtime.SlotOptBlock, FlagBit: 0, Inner: &runtime.QueryDescriptor{
@@ -457,11 +458,12 @@ type ListMembersPaginatedParams struct {
 }
 
 var descListMembersPaginated = &runtime.QueryDescriptor{
-	Name:       "ListMembersPaginated",
-	StmtID:     2,
-	StmtVerb:   runtime.VerbSelect,
-	TopOrderBy: true,
-	Segments:   []string{"SELECT\n  ", "\n", "FROM members m\nWHERE m.org_id = ", "\n  AND ", "\n", "ORDER BY ", "\nLIMIT ", ""},
+	Name:             "ListMembersPaginated",
+	StmtID:           2,
+	StmtVerb:         runtime.VerbSelect,
+	TopOrderBy:       true,
+	OrdinalOrderCols: []string{"m.role", "m.score", "m.created_at", "m.id"},
+	Segments:         []string{"SELECT\n  ", "\n", "FROM members m\nWHERE m.org_id = ", "\n  AND ", "\n", "ORDER BY ", "\nLIMIT ", ""},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotSelectCols},
 		{Kind: runtime.SlotColPreds},
@@ -816,11 +818,12 @@ type paramsAggregateCohortInvoices struct {
 }
 
 var descAggregateCohortInvoices = &runtime.QueryDescriptor{
-	Name:       "AggregateCohortInvoices",
-	StmtID:     5,
-	StmtVerb:   runtime.VerbSelect,
-	TopOrderBy: true,
-	Segments:   []string{"WITH target_members AS (", ")\nSELECT\n  ", "\n", "FROM target_members tm\nLEFT JOIN invoices i ON i.member_id = tm.id AND i.status = ", "\nGROUP BY tm.org_id, tm.role\n", "ORDER BY tm.org_id ASC, tm.role ASC"},
+	Name:         "AggregateCohortInvoices",
+	StmtID:       5,
+	StmtVerb:     runtime.VerbSelect,
+	TopOrderBy:   true,
+	OrdinalOrder: "tm.org_id ASC, tm.role ASC",
+	Segments:     []string{"WITH target_members AS (", ")\nSELECT\n  ", "\n", "FROM target_members tm\nLEFT JOIN invoices i ON i.member_id = tm.id AND i.status = ", "\nGROUP BY tm.org_id, tm.role\n", "ORDER BY tm.org_id ASC, tm.role ASC"},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotQuery},
 		{Kind: runtime.SlotSelectCols},

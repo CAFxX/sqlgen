@@ -29,6 +29,14 @@ type streamCursor struct {
 	// slot reads the producer's record instead of a placeholder, and the later placeholders are numbered
 	// without it (the driver receives the arguments without the forwarded values).
 	refs *refSlots
+	// ordinal (PostgreSQL flavor): write the ordinal column (see QueryDescriptor.OrdinalOrder) at the
+	// statement's SlotColPreds; ordinalDone once written. err: the operation cannot be rendered for the
+	// flavor (wraps ErrWireNotApplicable). inGuard: the statement is the body of the guard CTE, whose final
+	// SELECT sorts by the ordinal.
+	ordinal     bool
+	ordinalDone bool
+	inGuard     bool
+	err         error
 }
 
 type refSlots struct {
@@ -545,6 +553,9 @@ func estimateOpBytes(desc *QueryDescriptor, in *RenderInput, dec *OpDecorators) 
 	if desc != nil && desc.StmtVerb == VerbSelect && numGates > 0 {
 		total += 48 + 56*numGates
 	}
+	if desc != nil && desc.TopOrderBy && (numGates > 0 || (dec != nil && dec.guarded())) {
+		total += ordinalBytes(desc)
+	}
 	if dec != nil {
 		if dec.AssertRows >= 0 {
 			total += 400 + 56*numGates
@@ -741,6 +752,10 @@ func streamDescriptorSQL(b *strings.Builder, rootDesc, desc *QueryDescriptor, in
 
 		case SlotColPreds:
 			cur.writeColPreds(b, in.ColPreds)
+			if cur.ordinal && !cur.ordinalDone && rootDesc == desc && (desc.OrdinalOrder != "" || len(desc.OrdinalOrderCols) > 0) {
+				cur.ordinalDone = true
+				writeOrdinalCol(b, desc, in)
+			}
 
 		case SlotSelectGuardOpen:
 			if cur.my != nil && cur.hasGates(in) {
@@ -828,6 +843,31 @@ func (cur *streamCursor) writeColPreds(b *strings.Builder, preds []ColPred) {
 	b.WriteByte(' ')
 }
 
+// ordinalColName is the column that numbers the rows of a wrapped ordered SELECT (see
+// QueryDescriptor.OrdinalOrder): the last of the statement's result columns, which the wire scanner drops.
+const ordinalColName = "_sqlgen_n"
+
+// writeOrdinalCol writes the ordinal column of desc (see QueryDescriptor.OrdinalOrder), then a space.
+func writeOrdinalCol(b *strings.Builder, desc *QueryDescriptor, in *RenderInput) {
+	b.WriteString(", ROW_NUMBER() OVER (ORDER BY ")
+	if desc.OrdinalOrder != "" {
+		b.WriteString(desc.OrdinalOrder)
+	} else {
+		formatOrderSQL(b, desc.OrdinalOrderCols, in.OrderSpec)
+	}
+	b.WriteString(") AS " + ordinalColName + " ")
+}
+
+// ordinalBytes bounds what numbering the rows of desc adds to a wrapped statement: the ordinal column and
+// the wrapper's ORDER BY.
+func ordinalBytes(desc *QueryDescriptor) int {
+	n := 96 + len(desc.OrdinalOrder)
+	for _, c := range desc.OrdinalOrderCols {
+		n += len(c) + 7
+	}
+	return n
+}
+
 // spliceColArgs returns the arguments of a statement rendered with WhereCol columns: own (the operation's
 // arguments as sent) with the columns' arguments, appended under DialectDollar, inserted at their
 // placeholders' position under DialectQuestion. It never writes into own.
@@ -869,6 +909,11 @@ func streamCoreStatement(b *strings.Builder, cur *streamCursor, desc *QueryDescr
 		return
 	}
 	hasGates := cur.hasGates(in)
+	if desc.StmtVerb == VerbSelect && hasGates && cur.my == nil && desc.TopOrderBy {
+		// The derived table below does not keep the statement's ORDER BY (SQL leaves the order of its rows
+		// unspecified, and CockroachDB drops it): the rows carry their ordinal out of it.
+		cur.ordinal = true
+	}
 	if desc.StmtVerb == VerbSelect && hasGates && cur.my != nil {
 		// The gates go into the statement's own HAVING: a derived table would lose its ORDER BY on
 		// MariaDB and TiDB (SQL leaves the order of a derived table's rows unspecified).
@@ -887,13 +932,27 @@ func streamCoreStatement(b *strings.Builder, cur *streamCursor, desc *QueryDescr
 	if desc.StmtVerb == VerbSelect && hasGates {
 		b.WriteString(") AS _sqlgen_if WHERE ")
 		cur.writeBranchGates(b, in.BranchGates)
+		if cur.ordinal && !cur.inGuard {
+			b.WriteString(" ORDER BY _sqlgen_if." + ordinalColName)
+		}
+	}
+	cur.checkOrdinal(desc)
+}
+
+// checkOrdinal records in cur.err that desc, an ordered SELECT that is wrapped, could not number its rows
+// (see QueryDescriptor.OrdinalOrder): its rows would leave the wrapper in an unspecified order.
+func (cur *streamCursor) checkOrdinal(desc *QueryDescriptor) {
+	if cur.ordinal && !cur.ordinalDone && cur.err == nil {
+		cur.err = fmt.Errorf("an ordered SELECT whose ORDER BY the single-round-trip wrapper cannot carry (an ordinal position, a parameter, a window function, a locking clause, DISTINCT, a UNION, or a clause in an optional block): %w", ErrWireNotApplicable)
 	}
 }
 
 // streamOpSQL writes the SQL of one operation. The arguments of its WhereCol columns are appended to
 // *colArgs (see streamCursor.colArgs; nil when in has none), numbered after the colBase arguments the
-// operation sends itself; it returns the colAt of the cursor.
-func streamOpSQL(b *strings.Builder, dialect Dialect, desc *QueryDescriptor, in *RenderInput, dec *OpDecorators, colArgs *[]any, colBase int, refs *refSlots) (colAt int) {
+// operation sends itself; it returns the colAt of the cursor. An error (wrapping ErrWireNotApplicable)
+// means the operation cannot be rendered for the flavor with its semantics (the SQL written is then
+// unusable).
+func streamOpSQL(b *strings.Builder, dialect Dialect, desc *QueryDescriptor, in *RenderInput, dec *OpDecorators, colArgs *[]any, colBase int, refs *refSlots) (colAt int, err error) {
 	var emptyIn RenderInput
 	if in == nil {
 		in = &emptyIn
@@ -905,7 +964,7 @@ func streamOpSQL(b *strings.Builder, dialect Dialect, desc *QueryDescriptor, in 
 		colBase:  colBase,
 		refs:     refs,
 	}
-	defer func() { colAt = cur.colAt }()
+	defer func() { colAt, err = cur.colAt, cur.err }()
 	hasGates := len(in.BranchGates) > 0
 	if dec != nil && dec.IsAbort {
 		if hasGates {
@@ -918,7 +977,7 @@ func streamOpSQL(b *strings.Builder, dialect Dialect, desc *QueryDescriptor, in 
 			b.WriteString("SELECT ")
 			writeGuardRaise(b, dialect, wireAbortMarker, "(SELECT COUNT(*))")
 		}
-		return 0
+		return
 	}
 
 	hasAssert := dec != nil && dec.AssertRows >= 0
@@ -931,9 +990,14 @@ func streamOpSQL(b *strings.Builder, dialect Dialect, desc *QueryDescriptor, in 
 	}
 	if !hasAssert && !hasCond && len(leafRecs) == 0 && len(valRecs) == 0 {
 		streamCoreStatement(b, &cur, desc, in)
-		return 0
+		return
 	}
 
+	if desc != nil && desc.StmtVerb == VerbSelect && desc.TopOrderBy {
+		// The final SELECT reads the rows from the CTE, whose order SQL leaves unspecified (CockroachDB
+		// does not keep it): the rows carry their ordinal out of it.
+		cur.ordinal, cur.inGuard = true, true
+	}
 	b.WriteString("WITH _sqlgen_op AS (")
 	streamCoreStatement(b, &cur, desc, in)
 	if desc != nil && desc.StmtVerb != VerbSelect && !desc.HasReturning {
@@ -1040,14 +1104,17 @@ func streamOpSQL(b *strings.Builder, dialect Dialect, desc *QueryDescriptor, in 
 			b.WriteString(" IS NOT NULL")
 		})
 		b.WriteString(") AS _r")
-		return 0
+		if cur.ordinal {
+			b.WriteString(" ORDER BY _r." + ordinalColName)
+		}
+		return
 	}
 	// Every guard is read by a scalar subquery in the target list, which a statement can never drop:
 	// an unreferenced CTE (here an assertion whose only trace would be an overflow error, or a
 	// set_config) is pruned by PostgreSQL. The first column is the affected-row count.
 	b.WriteString(" SELECT (SELECT COUNT(*) FROM _sqlgen_op) AS _cnt")
 	guards(writeGuardRead)
-	return 0
+	return
 }
 
 // BuildComposedSQL renders desc with in for dialect using a single pre-sized strings.Builder.
@@ -1067,7 +1134,7 @@ func BuildComposedSQL(desc *QueryDescriptor, in *RenderInput, dialect Dialect) s
 	est := estimateOpBytes(desc, in, nil)
 	var b strings.Builder
 	b.Grow(est)
-	streamOpSQL(&b, dialect, desc, in, nil, nil, 0, nil)
+	_, _ = streamOpSQL(&b, dialect, desc, in, nil, nil, 0, nil) // no guard; gates only in tests
 	return b.String()
 }
 
@@ -1180,7 +1247,10 @@ func renderPipelineBatch(dialect Dialect, cache *StmtCache, ops []PipelineOp) er
 		spans[i].start = b.Len()
 		extra = extra[:0]
 		own := len(op.Args) - op.nRefs
-		at := streamOpSQL(&b, dialect, op.Desc, &op.Input, &op.Decorators, &extra, own, refs)
+		at, err := streamOpSQL(&b, dialect, op.Desc, &op.Input, &op.Decorators, &extra, own, refs)
+		if err != nil {
+			return fmt.Errorf("%s: %w", opLabel(op), err) // the caller restores the arguments (dropCondArgs)
+		}
 		if len(extra) > 0 || refs != nil {
 			// never into the pooled argument buffer
 			args := make([]any, 0, own)
