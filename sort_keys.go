@@ -7,7 +7,7 @@ import (
 	"github.com/CAFxX/sqlgen/runtime"
 )
 
-// sqlTok is a token of the lexer of ordinalOrder: a word (identifier or keyword, lower-cased in low), a
+// sqlTok is a token of the lexer of sortKeys: a word (identifier or keyword, lower-cased in low), a
 // quoted identifier, a string, a number or one punctuation byte; depth is the parenthesis depth it sits at.
 type sqlTok struct {
 	start, end int
@@ -85,8 +85,8 @@ func lexSQLAt(s string, depth int) (toks []sqlTok, end int, ok bool) {
 	return toks, depth, true
 }
 
-// ordinalClauseEnd lists the words that end a top-level ORDER BY.
-var ordinalClauseEnd = map[string]bool{"limit": true, "offset": true, "fetch": true, "for": true}
+// sortClauseEnd lists the words that end a top-level ORDER BY.
+var sortClauseEnd = map[string]bool{"limit": true, "offset": true, "fetch": true, "for": true}
 
 // startsClauseEnd reports whether the statement continues, from segment k of blk, with a clause that ends
 // an ORDER BY (or, when canEnd, ends there), so that the ORDER BY that reached the end of segment k-1 is
@@ -104,45 +104,23 @@ func startsClauseEnd(blk *parsedBlock, k int, canEnd bool) bool {
 		return sl.Kind == runtime.SlotOptBlock && sl.Inner != nil && startsClauseEnd(sl.Inner, 0, false)
 	}
 	toks, _, _ := lexSQLAt(blk.Segments[k], 0)
-	return len(toks) > 0 && (ordinalClauseEnd[toks[0].low] || blk.Segments[k][toks[0].start] == ';')
+	return len(toks) > 0 && (sortClauseEnd[toks[0].low] || blk.Segments[k][toks[0].start] == ';')
 }
 
-// hasLockingClause reports whether blk, from segment k on (optional blocks included), has a top-level FOR
-// (FOR UPDATE / SHARE: PostgreSQL refuses a window function next to it), or text this lexer cannot read.
-func hasLockingClause(blk *parsedBlock, k, depth int) bool {
-	for ; k < len(blk.Segments); k++ {
-		toks, end, ok := lexSQLAt(blk.Segments[k], depth)
-		if !ok {
-			return true
-		}
-		depth = end
-		for _, t := range toks {
-			if t.depth == 0 && (t.low == "for" || t.low == "lock") {
-				return true
-			}
-		}
-		if k < len(blk.Slots) && blk.Slots[k].Inner != nil && hasLockingClause(blk.Slots[k].Inner, 0, 0) {
-			return true
-		}
-	}
-	return false
-}
-
-// ordinalOrder derives the window ORDER BY that numbers the rows of an ordered SELECT in the order of its
-// own top-level ORDER BY (see runtime.QueryDescriptor.OrdinalOrder): the static item list, or, for an
-// ORDER BY that is one sqlgen.Order directive, the expression of each order column. It returns neither
-// when it cannot prove the window equivalent; the wire path then runs the statement sequentially whenever
-// it would wrap it.
+// sortKeys derives the sort keys of an ordered SELECT (see runtime.QueryDescriptor.SortKeys): for a
+// static ORDER BY, each item's key and its modifiers (mods has one entry per key); for an ORDER BY that is
+// one sqlgen.Order directive, the expression of each order column (mods is nil). It returns no keys when
+// it cannot prove them equivalent; the wire path then runs the statement sequentially whenever it would
+// wrap it.
 //
-// Inside OVER (...) a name resolves to an input column, while a bare name in the statement's ORDER BY
+// In the select list a name resolves to an input column, while a bare name in the statement's ORDER BY
 // resolves to an output column first: such a name is replaced by its output column's expression. An
-// ordinal position, a parameter, a window function (OVER cannot nest), anything the lexer cannot read,
-// an ORDER BY that is not wholly in the statement's top level, and a locking clause give up. DISTINCT and
-// compound statements have no SlotColPreds to put the column at.
-func (p *stmtParser) ordinalOrder() (static string, dyn []string) {
+// ordinal position, a parameter, anything the lexer cannot read, and an ORDER BY that is not wholly in the
+// statement's top level give up. DISTINCT and compound statements have no SlotColPreds to put the keys at.
+func (p *stmtParser) sortKeys() (keys, mods []string) {
 	cs := p.cs
 	if cs.StmtVerb != runtime.VerbSelect || !cs.TopOrderBy || p.compound || p.selDistinct {
-		return "", nil
+		return nil, nil
 	}
 	blk := &cs.Root
 	c := -1
@@ -153,7 +131,7 @@ func (p *stmtParser) ordinalOrder() (static string, dyn []string) {
 		}
 	}
 	if c < 0 {
-		return "", nil
+		return nil, nil
 	}
 	// the top-level ORDER BY after the output columns (a slot may sit inside parentheses: the depth carries
 	// over from one segment to the next)
@@ -162,85 +140,69 @@ func (p *stmtParser) ordinalOrder() (static string, dyn []string) {
 		seg := blk.Segments[k]
 		toks, end, ok := lexSQLAt(seg, depth)
 		if !ok {
-			return "", nil
+			return nil, nil
 		}
 		depth = end
 		for j := 0; j+1 < len(toks); j++ {
 			if toks[j].depth != 0 || toks[j].low != "order" || toks[j+1].low != "by" {
 				continue
 			}
-			rest := toks[j+2:]
 			stop := len(seg)
 			terminated := false
-			for _, t := range rest {
-				if t.depth == 0 && (ordinalClauseEnd[t.low] || seg[t.start] == ';') {
+			for _, t := range toks[j+2:] {
+				if t.depth == 0 && (sortClauseEnd[t.low] || seg[t.start] == ';') {
 					stop, terminated = t.start, true
 					break
 				}
 			}
 			clause := seg[toks[j+1].end:stop]
-			// what follows the clause: the rest of this segment, then the slots and segments after it
-			after := &parsedBlock{Segments: append([]string{seg[stop:]}, blk.Segments[k+1:]...), Slots: blk.Slots[k:]}
-			if hasLockingClause(after, 0, 0) {
-				return "", nil
-			}
 			if !terminated && k < len(blk.Slots) {
 				// the clause reaches a slot: one sqlgen.Order directive followed by the end of the clause, or
-				// static items followed by an optional LIMIT / OFFSET / FETCH
+				// static items followed by an optional LIMIT / OFFSET / FETCH / FOR
 				sl := blk.Slots[k]
 				switch {
 				case strings.TrimSpace(clause) == "" && sl.Kind == runtime.SlotOrder && startsClauseEnd(blk, k+1, true):
-					return p.ordinalOrderCols()
+					return p.sortKeyCols(), nil
 				case strings.TrimSpace(clause) != "" && sl.Kind == runtime.SlotOptBlock && sl.Inner != nil && startsClauseEnd(sl.Inner, 0, false):
 				default:
-					return "", nil
+					return nil, nil
 				}
 			}
-			return p.ordinalOrderItems(clause), nil
+			return p.sortKeyItems(clause)
 		}
 	}
-	return "", nil
+	return nil, nil
 }
 
-// ordinalOrderItems rewrites the static item list of an ORDER BY for the window (see ordinalOrder), or
-// returns "".
-func (p *stmtParser) ordinalOrderItems(clause string) string {
+// sortKeyItems splits the static item list of an ORDER BY into keys and modifiers (see sortKeys), or
+// returns none.
+func (p *stmtParser) sortKeyItems(clause string) (keys, mods []string) {
 	toks, ok := lexSQL(clause)
 	if !ok || len(toks) == 0 {
-		return ""
+		return nil, nil
 	}
-	var out strings.Builder
 	itemStart := 0
 	keyEnd := -1 // the end of the item's sort key: the first ASC / DESC / NULLS / USING at depth 0
 	flush := func(end int) bool {
 		if keyEnd < 0 {
 			keyEnd = end
 		}
-		key, ok := p.ordinalKey(strings.TrimSpace(clause[itemStart:keyEnd]))
+		key, ok := p.sortKey(strings.TrimSpace(clause[itemStart:keyEnd]))
 		if !ok {
 			return false
 		}
-		if out.Len() > 0 {
-			out.WriteString(", ")
-		}
-		out.WriteString(key)
-		if mods := strings.TrimSpace(clause[keyEnd:end]); mods != "" {
-			out.WriteByte(' ')
-			out.WriteString(mods)
-		}
+		keys = append(keys, key)
+		mods = append(mods, strings.Join(strings.Fields(clause[keyEnd:end]), " "))
 		return true
 	}
 	for _, t := range toks {
-		if t.low == "over" {
-			return ""
-		}
 		if t.depth != 0 {
 			continue
 		}
 		switch {
 		case clause[t.start] == ',':
 			if !flush(t.start) {
-				return ""
+				return nil, nil
 			}
 			itemStart, keyEnd = t.end, -1
 		case keyEnd < 0 && (t.low == "asc" || t.low == "desc" || t.low == "nulls" || t.low == "using"):
@@ -248,22 +210,22 @@ func (p *stmtParser) ordinalOrderItems(clause string) string {
 		}
 	}
 	if !flush(len(clause)) {
-		return ""
+		return nil, nil
 	}
-	return out.String()
+	return keys, mods
 }
 
-// ordinalOrderCols returns the window expression of each sqlgen.Order column (see ordinalOrder), or nil.
-func (p *stmtParser) ordinalOrderCols() (string, []string) {
-	cols := make([]string, len(p.cs.OrderCols))
+// sortKeyCols returns the select-list expression of each sqlgen.Order column (see sortKeys), or nil.
+func (p *stmtParser) sortKeyCols() []string {
+	keys := make([]string, len(p.cs.OrderCols))
 	for i, oc := range p.cs.OrderCols {
-		k, ok := p.ordinalKey(oc.RawRef)
+		k, ok := p.sortKey(oc.RawRef)
 		if !ok {
-			return "", nil
+			return nil
 		}
-		cols[i] = k
+		keys[i] = k
 	}
-	return "", cols
+	return keys
 }
 
 // verbatimColExpr reports whether expr, the text of an output column, is that column's whole SQL: one of
@@ -288,18 +250,13 @@ func (p *stmtParser) verbatimColExpr(expr string) bool {
 	return false
 }
 
-// ordinalKey returns the window form of one ORDER BY sort key: a bare name of an output column becomes
-// that column's expression. ok is false for an ordinal position, an empty key, a window function, and an
-// output column whose expression is not known exactly (a conditional column, a projection with a slot).
-func (p *stmtParser) ordinalKey(key string) (string, bool) {
+// sortKey returns the select-list form of one ORDER BY sort key: a bare name of an output column becomes
+// that column's expression. ok is false for an ordinal position, an empty key, and an output column whose
+// expression is not known exactly (a conditional column, a projection with a slot).
+func (p *stmtParser) sortKey(key string) (string, bool) {
 	toks, ok := lexSQL(key)
 	if !ok || len(toks) == 0 {
 		return "", false
-	}
-	for _, t := range toks {
-		if t.low == "over" {
-			return "", false
-		}
 	}
 	if len(toks) != 1 {
 		return key, true // an expression: its names are input columns in both places
@@ -323,11 +280,6 @@ func (p *stmtParser) ordinalKey(key string) (string, bool) {
 		et, ok := lexSQL(e)
 		if !ok || len(et) == 0 {
 			return "", false
-		}
-		for _, t := range et {
-			if t.low == "over" {
-				return "", false
-			}
 		}
 		if len(et) == 1 {
 			return e, true

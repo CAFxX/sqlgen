@@ -1373,15 +1373,14 @@ func (p *Pipeline) prepareNoOps() (done bool, err error) {
 type RowScanner interface{ Scan(dest ...any) error }
 
 // colPredScanner reads the rows of a statement with WhereCol columns: the caller's destinations, then one
-// integer per column (Input.ColPreds order), recorded in op.colFail, then (ordinal) the ordinal column a
-// wrapped ordered SELECT carries on the wire path (see QueryDescriptor.OrdinalOrder), dropped.
+// integer per column (Input.ColPreds order), recorded in op.colFail, then the sort-key columns a wrapped
+// ordered SELECT carries on the wire path (see QueryDescriptor.SortKeys), dropped.
 type colPredScanner struct {
-	rows    *sql.Rows
-	op      *PipelineOp
-	dest    []any
-	vals    []sql.NullInt64
-	ordinal bool
-	n       sql.NullInt64
+	rows *sql.Rows
+	op   *PipelineOp
+	dest []any
+	vals []sql.NullInt64
+	keys []any
 }
 
 // newRowScanner returns the scanner of rows for op: rows itself unless op has WhereCol columns. It resets
@@ -1395,12 +1394,13 @@ func newRowScanner(rows *sql.Rows, op *PipelineOp) RowScanner {
 }
 
 // newWireRowScanner is newRowScanner for the rows the wire path returns: the rows of an ordered SELECT
-// end with the ordinal column when the flavor wrapped the statement.
+// end with its sort-key columns when the flavor wrapped the statement.
 func newWireRowScanner(rows *sql.Rows, op *PipelineOp) RowScanner {
-	if op != nil && op.Desc != nil && op.Desc.TopOrderBy {
-		if cols, err := rows.Columns(); err == nil && len(cols) > 0 && cols[len(cols)-1] == ordinalColName {
+	if op != nil && op.Desc != nil && len(op.Desc.SortKeys) > 0 {
+		n := len(op.Desc.SortKeys)
+		if cols, err := rows.Columns(); err == nil && len(cols) > n && cols[len(cols)-1] == sortKeyPrefix+strconv.Itoa(n-1) {
 			clear(op.colFail)
-			return &colPredScanner{rows: rows, op: op, vals: make([]sql.NullInt64, len(op.Input.ColPreds)), ordinal: true}
+			return &colPredScanner{rows: rows, op: op, vals: make([]sql.NullInt64, len(op.Input.ColPreds)), keys: make([]any, n)}
 		}
 	}
 	return newRowScanner(rows, op)
@@ -1411,8 +1411,8 @@ func (s *colPredScanner) Scan(dest ...any) error {
 	for k := range s.vals {
 		s.dest = append(s.dest, &s.vals[k])
 	}
-	if s.ordinal {
-		s.dest = append(s.dest, &s.n)
+	for k := range s.keys {
+		s.dest = append(s.dest, &s.keys[k])
 	}
 	if err := s.rows.Scan(s.dest...); err != nil {
 		return err

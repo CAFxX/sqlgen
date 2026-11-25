@@ -1246,12 +1246,13 @@ type FzSearchParams struct {
 }
 
 var descFzSearch = &runtime.QueryDescriptor{
-	Name:         "FzSearch",
-	StmtID:       5,
-	StmtVerb:     runtime.VerbSelect,
-	TopOrderBy:   true,
-	OrdinalOrder: "id",
-	Segments:     []string{"SELECT ", "\n", "FROM fz_rows\nWHERE k1 >= ", "\n  ", "\n  ", "\n  ", "\n  ", "\n  ", "\n  ", "\n  ", "\n  ", "\n", "ORDER BY id"},
+	Name:        "FzSearch",
+	StmtID:      5,
+	StmtVerb:    runtime.VerbSelect,
+	TopOrderBy:  true,
+	SortKeys:    []string{"id"},
+	SortKeyMods: []string{""},
+	Segments:    []string{"SELECT ", "\n", "FROM fz_rows\nWHERE k1 >= ", "\n  ", "\n  ", "\n  ", "\n  ", "\n  ", "\n  ", "\n  ", "\n  ", "\n", "ORDER BY id"},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotSelectCols},
 		{Kind: runtime.SlotColPreds},
@@ -1626,12 +1627,13 @@ type FzNarrowParams struct {
 }
 
 var descFzNarrow = &runtime.QueryDescriptor{
-	Name:         "FzNarrow",
-	StmtID:       6,
-	StmtVerb:     runtime.VerbSelect,
-	TopOrderBy:   true,
-	OrdinalOrder: "id",
-	Segments:     []string{"SELECT ", "\n", "FROM fz_rows\nWHERE id >= ", "\n  ", "\n", "ORDER BY id"},
+	Name:        "FzNarrow",
+	StmtID:      6,
+	StmtVerb:    runtime.VerbSelect,
+	TopOrderBy:  true,
+	SortKeys:    []string{"id"},
+	SortKeyMods: []string{""},
+	Segments:    []string{"SELECT ", "\n", "FROM fz_rows\nWHERE id >= ", "\n  ", "\n", "ORDER BY id"},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotSelectCols},
 		{Kind: runtime.SlotColPreds},
@@ -1867,12 +1869,12 @@ type FzPageParams struct {
 }
 
 var descFzPage = &runtime.QueryDescriptor{
-	Name:             "FzPage",
-	StmtID:           7,
-	StmtVerb:         runtime.VerbSelect,
-	TopOrderBy:       true,
-	OrdinalOrderCols: []string{"grp", "k1", "k2", "k3", "k4", "k5", "k6", "k7", "k8", "tag", "tag2", "id"},
-	Segments:         []string{"SELECT ", "\n", "FROM fz_rows\nWHERE k1 >= ", "\n  ", "\n  AND ", "\n  ", "\n  ", "\n", "ORDER BY ", "\nLIMIT ", ""},
+	Name:       "FzPage",
+	StmtID:     7,
+	StmtVerb:   runtime.VerbSelect,
+	TopOrderBy: true,
+	SortKeys:   []string{"grp", "k1", "k2", "k3", "k4", "k5", "k6", "k7", "k8", "tag", "tag2", "id"},
+	Segments:   []string{"SELECT ", "\n", "FROM fz_rows\nWHERE k1 >= ", "\n  ", "\n  AND ", "\n  ", "\n  ", "\n", "ORDER BY ", "\nLIMIT ", ""},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotSelectCols},
 		{Kind: runtime.SlotColPreds},
@@ -2362,12 +2364,13 @@ type FzAggParams struct {
 }
 
 var descFzAgg = &runtime.QueryDescriptor{
-	Name:         "FzAgg",
-	StmtID:       10,
-	StmtVerb:     runtime.VerbSelect,
-	TopOrderBy:   true,
-	OrdinalOrder: "grp",
-	Segments:     []string{"WITH picked AS (", ")\nSELECT ", "\n", "FROM fz_rows\nWHERE id IN (SELECT id FROM picked)\n  ", "\nGROUP BY grp\n", "ORDER BY grp"},
+	Name:        "FzAgg",
+	StmtID:      10,
+	StmtVerb:    runtime.VerbSelect,
+	TopOrderBy:  true,
+	SortKeys:    []string{"grp"},
+	SortKeyMods: []string{""},
+	Segments:    []string{"WITH picked AS (", ")\nSELECT ", "\n", "FROM fz_rows\nWHERE id IN (SELECT id FROM picked)\n  ", "\nGROUP BY grp\n", "ORDER BY grp"},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotQuery},
 		{Kind: runtime.SlotSelectCols},
@@ -3748,12 +3751,13 @@ type FzSubsParams struct {
 }
 
 var descFzSubs = &runtime.QueryDescriptor{
-	Name:         "FzSubs",
-	StmtID:       15,
-	StmtVerb:     runtime.VerbSelect,
-	TopOrderBy:   true,
-	OrdinalOrder: "id",
-	Segments:     []string{"SELECT ", "\n", "FROM fz_rows\nWHERE id IN (", ")\n  AND k2 >= ", "\n  ", "\n  ", "\n", "ORDER BY id"},
+	Name:        "FzSubs",
+	StmtID:      15,
+	StmtVerb:    runtime.VerbSelect,
+	TopOrderBy:  true,
+	SortKeys:    []string{"id"},
+	SortKeyMods: []string{""},
+	Segments:    []string{"SELECT ", "\n", "FROM fz_rows\nWHERE id IN (", ")\n  AND k2 >= ", "\n  ", "\n  ", "\n", "ORDER BY id"},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotSelectCols},
 		{Kind: runtime.SlotColPreds},
@@ -4031,12 +4035,13 @@ type FzJoinParams struct {
 }
 
 var descFzJoin = &runtime.QueryDescriptor{
-	Name:         "FzJoin",
-	StmtID:       16,
-	StmtVerb:     runtime.VerbSelect,
-	TopOrderBy:   true,
-	OrdinalOrder: "r.id",
-	Segments:     []string{"SELECT ", "\n  ", "\n", "FROM fz_rows r\n", "\nWHERE r.id >= ", "\n  ", "\n", "ORDER BY r.id"},
+	Name:        "FzJoin",
+	StmtID:      16,
+	StmtVerb:    runtime.VerbSelect,
+	TopOrderBy:  true,
+	SortKeys:    []string{"r.id"},
+	SortKeyMods: []string{""},
+	Segments:    []string{"SELECT ", "\n  ", "\n", "FROM fz_rows r\n", "\nWHERE r.id >= ", "\n  ", "\n", "ORDER BY r.id"},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotSelectCols},
 		{Kind: runtime.SlotOptBlock, FlagBit: 0, Inner: &runtime.QueryDescriptor{
@@ -4454,12 +4459,13 @@ type FzTypedSearchParams struct {
 }
 
 var descFzTypedSearch = &runtime.QueryDescriptor{
-	Name:         "FzTypedSearch",
-	StmtID:       18,
-	StmtVerb:     runtime.VerbSelect,
-	TopOrderBy:   true,
-	OrdinalOrder: "id",
-	Segments:     []string{"SELECT ", "\n", "FROM fz_typed\nWHERE f64 >= ", "\n  ", "\n  ", "\n  ", "\n  ", "\n  ", "\n", "ORDER BY id"},
+	Name:        "FzTypedSearch",
+	StmtID:      18,
+	StmtVerb:    runtime.VerbSelect,
+	TopOrderBy:  true,
+	SortKeys:    []string{"id"},
+	SortKeyMods: []string{""},
+	Segments:    []string{"SELECT ", "\n", "FROM fz_typed\nWHERE f64 >= ", "\n  ", "\n  ", "\n  ", "\n  ", "\n  ", "\n", "ORDER BY id"},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotSelectCols},
 		{Kind: runtime.SlotColPreds},
@@ -4777,12 +4783,12 @@ type paramsFzTypedPage struct {
 }
 
 var descFzTypedPage = &runtime.QueryDescriptor{
-	Name:             "FzTypedPage",
-	StmtID:           19,
-	StmtVerb:         runtime.VerbSelect,
-	TopOrderBy:       true,
-	OrdinalOrderCols: []string{"f64", "i32", "flag", "id"},
-	Segments:         []string{"SELECT ", "\n", "FROM fz_typed\nWHERE ", "\n", "ORDER BY ", "\nLIMIT ", ""},
+	Name:       "FzTypedPage",
+	StmtID:     19,
+	StmtVerb:   runtime.VerbSelect,
+	TopOrderBy: true,
+	SortKeys:   []string{"f64", "i32", "flag", "id"},
+	Segments:   []string{"SELECT ", "\n", "FROM fz_typed\nWHERE ", "\n", "ORDER BY ", "\nLIMIT ", ""},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotSelectCols},
 		{Kind: runtime.SlotColPreds},

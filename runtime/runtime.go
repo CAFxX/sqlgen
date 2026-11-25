@@ -541,20 +541,23 @@ type QueryDescriptor struct {
 	HasReturning bool
 	// TopOrderBy: the statement has a top-level ORDER BY, which a derived table around it would not keep.
 	TopOrderBy bool
-	// OrdinalOrder / OrdinalOrderCols: the ORDER BY of the window that numbers the rows of an ordered
-	// SELECT the PostgreSQL flavor wraps (a derived table for its branch gates, the guard CTE for an
-	// assertion or a recorded condition / value), so that the wrapper can restore the statement's order:
-	// ", ROW_NUMBER() OVER (ORDER BY <it>) AS _sqlgen_n" is written at its SlotColPreds, and the wrapper
-	// sorts by that column. OrdinalOrder is the static item list; OrdinalOrderCols, for an ORDER BY that is
-	// one sqlgen.Order directive, the expression of each OrderCols entry (written with the operation's
-	// OrderSpec). The generator sets them only when the window provably sorts like the statement's own ORDER
-	// BY (output aliases replaced by their expressions; no ordinal position, parameter, window function or
-	// locking clause); a wrapped ordered SELECT without them runs on the sequential path.
-	OrdinalOrder     string
-	OrdinalOrderCols []string
-	NumSlices        int
-	NumTuples        int
-	NumSubs          int
+	// SortKeys / SortKeyMods: the sort keys of the statement's top-level ORDER BY, as select-list
+	// expressions, so that the PostgreSQL flavor can restore that order outside a wrapper (a derived table
+	// for its branch gates, the guard CTE for an assertion or a recorded condition / value), whose row
+	// order SQL leaves unspecified (CockroachDB does not keep it). ", <key j> AS _sqlgen_k<j>" is written at
+	// its SlotColPreds and the wrapper ends with "ORDER BY <alias>._sqlgen_k<j> <modifiers>, ...": the
+	// statement still sorts and limits as written (a top-N sort stays one), the wrapper only re-sorts the
+	// rows it returns. For a static ORDER BY SortKeyMods holds each item's modifiers (ASC / DESC / NULLS
+	// / USING, "" for none), one per key; for an ORDER BY that is one sqlgen.Order directive it is empty,
+	// the keys are the expressions of the OrderCols entries and the operation's OrderSpec gives the
+	// directions. The generator sets them only when the keys provably sort like the statement's ORDER BY
+	// (output aliases replaced by their expressions; no ordinal position, parameter, DISTINCT or compound
+	// statement); a wrapped ordered SELECT without them runs on the sequential path.
+	SortKeys    []string
+	SortKeyMods []string
+	NumSlices   int
+	NumTuples   int
+	NumSubs     int
 }
 
 // AssertionError is the error returned when AssertRows/AssertFound fails. errors.Is(err,

@@ -29,14 +29,14 @@ type streamCursor struct {
 	// slot reads the producer's record instead of a placeholder, and the later placeholders are numbered
 	// without it (the driver receives the arguments without the forwarded values).
 	refs *refSlots
-	// ordinal (PostgreSQL flavor): write the ordinal column (see QueryDescriptor.OrdinalOrder) at the
-	// statement's SlotColPreds; ordinalDone once written. err: the operation cannot be rendered for the
+	// sortKeys (PostgreSQL flavor): write the sort-key columns (see QueryDescriptor.SortKeys) at the
+	// statement's SlotColPreds; sortKeysDone once written. err: the operation cannot be rendered for the
 	// flavor (wraps ErrWireNotApplicable). inGuard: the statement is the body of the guard CTE, whose final
-	// SELECT sorts by the ordinal.
-	ordinal     bool
-	ordinalDone bool
-	inGuard     bool
-	err         error
+	// SELECT sorts by the keys.
+	sortKeys     bool
+	sortKeysDone bool
+	inGuard      bool
+	err          error
 }
 
 type refSlots struct {
@@ -554,7 +554,7 @@ func estimateOpBytes(desc *QueryDescriptor, in *RenderInput, dec *OpDecorators) 
 		total += 48 + 56*numGates
 	}
 	if desc != nil && desc.TopOrderBy && (numGates > 0 || (dec != nil && dec.guarded())) {
-		total += ordinalBytes(desc)
+		total += sortKeyBytes(desc)
 	}
 	if dec != nil {
 		if dec.AssertRows >= 0 {
@@ -752,9 +752,9 @@ func streamDescriptorSQL(b *strings.Builder, rootDesc, desc *QueryDescriptor, in
 
 		case SlotColPreds:
 			cur.writeColPreds(b, in.ColPreds)
-			if cur.ordinal && !cur.ordinalDone && rootDesc == desc && (desc.OrdinalOrder != "" || len(desc.OrdinalOrderCols) > 0) {
-				cur.ordinalDone = true
-				writeOrdinalCol(b, desc, in)
+			if cur.sortKeys && !cur.sortKeysDone && rootDesc == desc && len(desc.SortKeys) > 0 {
+				cur.sortKeysDone = true
+				writeSortKeyCols(b, desc)
 			}
 
 		case SlotSelectGuardOpen:
@@ -843,27 +843,65 @@ func (cur *streamCursor) writeColPreds(b *strings.Builder, preds []ColPred) {
 	b.WriteByte(' ')
 }
 
-// ordinalColName is the column that numbers the rows of a wrapped ordered SELECT (see
-// QueryDescriptor.OrdinalOrder): the last of the statement's result columns, which the wire scanner drops.
-const ordinalColName = "_sqlgen_n"
+// sortKeyPrefix names the sort-key columns of a wrapped ordered SELECT (see QueryDescriptor.SortKeys):
+// _sqlgen_k0, _sqlgen_k1, ..., the last of the statement's result columns, which the wire scanner drops.
+const sortKeyPrefix = "_sqlgen_k"
 
-// writeOrdinalCol writes the ordinal column of desc (see QueryDescriptor.OrdinalOrder), then a space.
-func writeOrdinalCol(b *strings.Builder, desc *QueryDescriptor, in *RenderInput) {
-	b.WriteString(", ROW_NUMBER() OVER (ORDER BY ")
-	if desc.OrdinalOrder != "" {
-		b.WriteString(desc.OrdinalOrder)
-	} else {
-		formatOrderSQL(b, desc.OrdinalOrderCols, in.OrderSpec)
+// writeSortKeyCols writes the sort-key columns of desc (see QueryDescriptor.SortKeys), then a space.
+func writeSortKeyCols(b *strings.Builder, desc *QueryDescriptor) {
+	for j, k := range desc.SortKeys {
+		b.WriteString(", ")
+		b.WriteString(k)
+		b.WriteString(" AS " + sortKeyPrefix)
+		b.WriteString(strconv.Itoa(j))
 	}
-	b.WriteString(") AS " + ordinalColName + " ")
+	b.WriteByte(' ')
 }
 
-// ordinalBytes bounds what numbering the rows of desc adds to a wrapped statement: the ordinal column and
-// the wrapper's ORDER BY.
-func ordinalBytes(desc *QueryDescriptor) int {
-	n := 96 + len(desc.OrdinalOrder)
-	for _, c := range desc.OrdinalOrderCols {
-		n += len(c) + 7
+// writeSortKeyOrder writes the ORDER BY of the wrapper of desc, aliased alias, over its sort-key columns.
+func writeSortKeyOrder(b *strings.Builder, desc *QueryDescriptor, in *RenderInput, alias string) {
+	b.WriteString(" ORDER BY ")
+	key := func(j int) {
+		b.WriteString(alias)
+		b.WriteString("." + sortKeyPrefix)
+		b.WriteString(strconv.Itoa(j))
+	}
+	if len(desc.SortKeyMods) == len(desc.SortKeys) {
+		for j, m := range desc.SortKeyMods {
+			if j > 0 {
+				b.WriteString(", ")
+			}
+			key(j)
+			if m != "" {
+				b.WriteByte(' ')
+				b.WriteString(m)
+			}
+		}
+		return
+	}
+	cols, dirs, count, _ := expandOrder(in.OrderSpec, len(desc.SortKeys))
+	for i := 0; i < count; i++ {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		key(cols[i])
+		if dirs[i] {
+			b.WriteString(" DESC")
+		} else {
+			b.WriteString(" ASC")
+		}
+	}
+}
+
+// sortKeyBytes bounds what the sort keys of desc add to a wrapped statement: the key columns and the
+// wrapper's ORDER BY.
+func sortKeyBytes(desc *QueryDescriptor) int {
+	n := 16
+	for j, k := range desc.SortKeys {
+		n += len(k) + 64
+		if j < len(desc.SortKeyMods) {
+			n += len(desc.SortKeyMods[j])
+		}
 	}
 	return n
 }
@@ -911,8 +949,8 @@ func streamCoreStatement(b *strings.Builder, cur *streamCursor, desc *QueryDescr
 	hasGates := cur.hasGates(in)
 	if desc.StmtVerb == VerbSelect && hasGates && cur.my == nil && desc.TopOrderBy {
 		// The derived table below does not keep the statement's ORDER BY (SQL leaves the order of its rows
-		// unspecified, and CockroachDB drops it): the rows carry their ordinal out of it.
-		cur.ordinal = true
+		// unspecified, and CockroachDB drops it): the rows carry their sort keys out of it.
+		cur.sortKeys = true
 	}
 	if desc.StmtVerb == VerbSelect && hasGates && cur.my != nil {
 		// The gates go into the statement's own HAVING: a derived table would lose its ORDER BY on
@@ -932,18 +970,18 @@ func streamCoreStatement(b *strings.Builder, cur *streamCursor, desc *QueryDescr
 	if desc.StmtVerb == VerbSelect && hasGates {
 		b.WriteString(") AS _sqlgen_if WHERE ")
 		cur.writeBranchGates(b, in.BranchGates)
-		if cur.ordinal && !cur.inGuard {
-			b.WriteString(" ORDER BY _sqlgen_if." + ordinalColName)
+		if cur.sortKeys && !cur.inGuard {
+			writeSortKeyOrder(b, desc, in, "_sqlgen_if")
 		}
 	}
-	cur.checkOrdinal(desc)
+	cur.checkSortKeys()
 }
 
-// checkOrdinal records in cur.err that desc, an ordered SELECT that is wrapped, could not number its rows
-// (see QueryDescriptor.OrdinalOrder): its rows would leave the wrapper in an unspecified order.
-func (cur *streamCursor) checkOrdinal(desc *QueryDescriptor) {
-	if cur.ordinal && !cur.ordinalDone && cur.err == nil {
-		cur.err = fmt.Errorf("an ordered SELECT whose ORDER BY the single-round-trip wrapper cannot carry (an ordinal position, a parameter, a window function, a locking clause, DISTINCT, a UNION, or a clause in an optional block): %w", ErrWireNotApplicable)
+// checkSortKeys records in cur.err that the ordered SELECT being wrapped could not write its sort keys (see
+// QueryDescriptor.SortKeys): its rows would leave the wrapper in an unspecified order.
+func (cur *streamCursor) checkSortKeys() {
+	if cur.sortKeys && !cur.sortKeysDone && cur.err == nil {
+		cur.err = fmt.Errorf("an ordered SELECT whose ORDER BY the single-round-trip wrapper cannot carry (an ordinal position, a parameter, DISTINCT, a UNION, or a clause in an optional block): %w", ErrWireNotApplicable)
 	}
 }
 
@@ -995,8 +1033,8 @@ func streamOpSQL(b *strings.Builder, dialect Dialect, desc *QueryDescriptor, in 
 
 	if desc != nil && desc.StmtVerb == VerbSelect && desc.TopOrderBy {
 		// The final SELECT reads the rows from the CTE, whose order SQL leaves unspecified (CockroachDB
-		// does not keep it): the rows carry their ordinal out of it.
-		cur.ordinal, cur.inGuard = true, true
+		// does not keep it): the rows carry their sort keys out of it.
+		cur.sortKeys, cur.inGuard = true, true
 	}
 	b.WriteString("WITH _sqlgen_op AS (")
 	streamCoreStatement(b, &cur, desc, in)
@@ -1104,8 +1142,8 @@ func streamOpSQL(b *strings.Builder, dialect Dialect, desc *QueryDescriptor, in 
 			b.WriteString(" IS NOT NULL")
 		})
 		b.WriteString(") AS _r")
-		if cur.ordinal {
-			b.WriteString(" ORDER BY _r." + ordinalColName)
+		if cur.sortKeys {
+			writeSortKeyOrder(b, desc, in, "_r")
 		}
 		return
 	}

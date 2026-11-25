@@ -711,12 +711,12 @@ type compiledStmt struct {
 	StmtVerb     runtime.StmtVerb
 	HasReturning bool
 	TopOrderBy   bool
-	// OrdinalOrder / OrdinalOrderCols: see runtime.QueryDescriptor.OrdinalOrder (stmtParser.ordinalOrder).
-	OrdinalOrder     string
-	OrdinalOrderCols []string
-	RowTypeName      string
-	ScalarResult     bool
-	StructArgs       bool // args style is ArgsStruct; false is ArgsPositional
+	// SortKeys / SortKeyMods: see runtime.QueryDescriptor.SortKeys (stmtParser.sortKeys).
+	SortKeys     []string
+	SortKeyMods  []string
+	RowTypeName  string
+	ScalarResult bool
+	StructArgs   bool // args style is ArgsStruct; false is ArgsPositional
 	// SelectCols reports whether the statement has the row projection (SelectCols mask / variadic selectCols).
 	SelectCols bool
 	CanBatch   bool
@@ -2583,7 +2583,7 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 	}
 
 	cs.SelectCols = len(cs.SelectColExprs) > 0
-	cs.OrdinalOrder, cs.OrdinalOrderCols = parser.ordinalOrder()
+	cs.SortKeys, cs.SortKeyMods = parser.sortKeys()
 
 	style, err := resolveArgsStyle(spec.Name, spec.Args, len(cs.Flags) > 0)
 	if err != nil {
@@ -2855,15 +2855,15 @@ func pgCastForGoType(goType string) string {
 
 func buildRuntimeDescriptor(cs *compiledStmt, blk *parsedBlock) *runtime.QueryDescriptor {
 	d := &runtime.QueryDescriptor{
-		Name:             cs.Name,
-		StmtID:           cs.ID,
-		StmtVerb:         cs.StmtVerb,
-		HasReturning:     cs.HasReturning,
-		TopOrderBy:       cs.TopOrderBy,
-		OrdinalOrder:     cs.OrdinalOrder,
-		OrdinalOrderCols: cs.OrdinalOrderCols,
-		SelectColExprs:   cs.SelectColExprs,
-		Segments:         blk.Segments,
+		Name:           cs.Name,
+		StmtID:         cs.ID,
+		StmtVerb:       cs.StmtVerb,
+		HasReturning:   cs.HasReturning,
+		TopOrderBy:     cs.TopOrderBy,
+		SortKeys:       cs.SortKeys,
+		SortKeyMods:    cs.SortKeyMods,
+		SelectColExprs: cs.SelectColExprs,
+		Segments:       blk.Segments,
 	}
 	for _, sl := range blk.Slots {
 		d.Slots = append(d.Slots, runtime.Slot{Kind: sl.Kind})
@@ -3249,19 +3249,8 @@ func emitBlockLiteral(b *bytes.Buffer, cs *compiledStmt, blk *parsedBlock, isRoo
 		if cs.TopOrderBy {
 			b.WriteString("\tTopOrderBy: true,\n")
 		}
-		if cs.OrdinalOrder != "" {
-			fmt.Fprintf(b, "\tOrdinalOrder: %s,\n", strconv.Quote(cs.OrdinalOrder))
-		}
-		if len(cs.OrdinalOrderCols) > 0 {
-			b.WriteString("\tOrdinalOrderCols: []string{")
-			for i, c := range cs.OrdinalOrderCols {
-				if i > 0 {
-					b.WriteString(", ")
-				}
-				b.WriteString(strconv.Quote(c))
-			}
-			b.WriteString("},\n")
-		}
+		emitStringSlice(b, "SortKeys", cs.SortKeys)
+		emitStringSlice(b, "SortKeyMods", cs.SortKeyMods)
 		if cs.HasReturning {
 			b.WriteString("\tHasReturning: true,\n")
 		}
@@ -4767,4 +4756,19 @@ func emitManyStream(b *bytes.Buffer, cs *compiledStmt, paramsStructName string) 
 	}
 	fmt.Fprintf(b, "\treturn runtime.Collect(q.%sStreamSeq(ctx%s))\n", cs.Name, string(forwardArgs))
 	b.WriteString("}\n\n")
+}
+
+// emitStringSlice writes the descriptor field name with the value v, unless v is empty.
+func emitStringSlice(b *bytes.Buffer, name string, v []string) {
+	if len(v) == 0 {
+		return
+	}
+	b.WriteString("\t" + name + ": []string{")
+	for i, c := range v {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		b.WriteString(strconv.Quote(c))
+	}
+	b.WriteString("},\n")
 }
