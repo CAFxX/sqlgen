@@ -736,17 +736,42 @@ func TestSendProtocolAnomalies(t *testing.T) {
 	}
 }
 
+// A scan error of a result is read after the whole batch answered: in a transaction of its own that COMMITTED
+// (no guard failed) the error says so (ErrCommittedResultUnreadable, never a *CommitError: the outcome is
+// known); when a guard failed the batch rolled back and the scan error is returned as is; in a user-managed
+// transaction (still open) too.
 func TestSendScanErrorIsNotACommitError(t *testing.T) {
 	ctx := context.Background()
 	scanErr := errors.New("fake: scan")
 	var scanned int64
 	mc := &minConn{script: []resp{{rows: okSets()}}}
 	err := newConn(mc).ExecTxPipeline(ctx, nil, selUpdOps(scanErr, &scanned))
-	if err != scanErr || isCommitError(err) {
-		t.Fatalf("err = %v", err)
+	if !errors.Is(err, runtime.ErrCommittedResultUnreadable) || !errors.Is(err, scanErr) || isCommitError(err) {
+		t.Fatalf("committed: err = %v", err)
 	}
 	if len(mc.log()) != 1 {
 		t.Fatalf("a scan error must not trigger a recovery turn: %q", mc.log())
+	}
+	// the assertion of the update failed: rolled back
+	mc = &minConn{script: []resp{{rows: rowsOf(selSet([]driver.Value{int64(1), int64(10)}), sumSet(int64(1), int64(0)))}}}
+	if err := newConn(mc).ExecTxPipeline(ctx, nil, selUpdOps(scanErr, nil)); err != scanErr {
+		t.Fatalf("rolled back: err = %v", err)
+	}
+	// user-managed transaction: still open; a failed guard is undone to its savepoint as usual
+	mc = &minConn{script: []resp{{rows: okSets()}}}
+	cn := newConn(mc)
+	cn.inTx = true
+	if err := cn.ExecPipeline(ctx, selUpdOps(scanErr, nil)); err != scanErr {
+		t.Fatalf("user tx: err = %v", err)
+	}
+	mc = &minConn{script: []resp{{rows: rowsOf(selSet([]driver.Value{int64(1), int64(10)}), sumSet(int64(1), int64(0)))}, {rows: rowsOf(one())}}}
+	cn = newConn(mc)
+	cn.inTx = true
+	if err := cn.ExecPipeline(ctx, selUpdOps(scanErr, nil)); err != scanErr {
+		t.Fatalf("user tx, failed guard: err = %v", err)
+	}
+	if q := mc.log(); len(q) != 2 || q[1] != "ROLLBACK TO SAVEPOINT sqlgen_sp1" {
+		t.Fatalf("queries = %q", q)
 	}
 }
 
@@ -802,7 +827,12 @@ func TestScanErrorDrainsTheRemainingResultSets(t *testing.T) {
 	// with a summary the scan error of the first set wins over everything after it
 	withSummary := selUpdOps(scanErr, nil)
 	mc = &minConn{script: []resp{{rows: okSets()}}}
-	if err := newConn(mc).ExecTxPipeline(ctx, nil, withSummary); err != scanErr {
+	if err := newConn(mc).ExecTxPipeline(ctx, nil, withSummary); !errors.Is(err, scanErr) {
+		t.Fatalf("err = %v", err)
+	}
+	// without summary, in a transaction of its own: the plain COMMIT answered, the batch committed
+	mc = &minConn{script: []resp{{rows: rowsOf(selSet([]driver.Value{int64(1), int64(1)}), selSet([]driver.Value{int64(2), int64(2)}))}}}
+	if err := newConn(mc).ExecTxPipeline(ctx, nil, mk()); !errors.Is(err, runtime.ErrCommittedResultUnreadable) || !errors.Is(err, scanErr) || isCommitError(err) {
 		t.Fatalf("err = %v", err)
 	}
 }

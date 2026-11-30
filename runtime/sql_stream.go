@@ -29,6 +29,14 @@ type streamCursor struct {
 	// slot reads the producer's record instead of a placeholder, and the later placeholders are numbered
 	// without it (the driver receives the arguments without the forwarded values).
 	refs *refSlots
+	// sortKeys (PostgreSQL flavor): write the sort-key columns (see QueryDescriptor.SortKeys) at the
+	// statement's SlotColPreds; sortKeysDone once written. err: the operation cannot be rendered for the
+	// flavor (wraps ErrWireNotApplicable). inGuard: the statement is the body of the guard CTE, whose final
+	// SELECT sorts by the keys.
+	sortKeys     bool
+	sortKeysDone bool
+	inGuard      bool
+	err          error
 }
 
 type refSlots struct {
@@ -545,6 +553,9 @@ func estimateOpBytes(desc *QueryDescriptor, in *RenderInput, dec *OpDecorators) 
 	if desc != nil && desc.StmtVerb == VerbSelect && numGates > 0 {
 		total += 48 + 56*numGates
 	}
+	if desc != nil && desc.TopOrderBy && (numGates > 0 || (dec != nil && dec.guarded())) {
+		total += sortKeyBytes(desc)
+	}
 	if dec != nil {
 		if dec.AssertRows >= 0 {
 			total += 400 + 56*numGates
@@ -741,6 +752,10 @@ func streamDescriptorSQL(b *strings.Builder, rootDesc, desc *QueryDescriptor, in
 
 		case SlotColPreds:
 			cur.writeColPreds(b, in.ColPreds)
+			if cur.sortKeys && !cur.sortKeysDone && rootDesc == desc && len(desc.SortKeys) > 0 {
+				cur.sortKeysDone = true
+				writeSortKeyCols(b, desc)
+			}
 
 		case SlotSelectGuardOpen:
 			if cur.my != nil && cur.hasGates(in) {
@@ -828,6 +843,69 @@ func (cur *streamCursor) writeColPreds(b *strings.Builder, preds []ColPred) {
 	b.WriteByte(' ')
 }
 
+// sortKeyPrefix names the sort-key columns of a wrapped ordered SELECT (see QueryDescriptor.SortKeys):
+// _sqlgen_k0, _sqlgen_k1, ..., the last of the statement's result columns, which the wire scanner drops.
+const sortKeyPrefix = "_sqlgen_k"
+
+// writeSortKeyCols writes the sort-key columns of desc (see QueryDescriptor.SortKeys), then a space.
+func writeSortKeyCols(b *strings.Builder, desc *QueryDescriptor) {
+	for j, k := range desc.SortKeys {
+		b.WriteString(", ")
+		b.WriteString(k)
+		b.WriteString(" AS " + sortKeyPrefix)
+		b.WriteString(strconv.Itoa(j))
+	}
+	b.WriteByte(' ')
+}
+
+// writeSortKeyOrder writes the ORDER BY of the wrapper of desc, aliased alias, over its sort-key columns.
+func writeSortKeyOrder(b *strings.Builder, desc *QueryDescriptor, in *RenderInput, alias string) {
+	b.WriteString(" ORDER BY ")
+	key := func(j int) {
+		b.WriteString(alias)
+		b.WriteString("." + sortKeyPrefix)
+		b.WriteString(strconv.Itoa(j))
+	}
+	if len(desc.SortKeyMods) == len(desc.SortKeys) {
+		for j, m := range desc.SortKeyMods {
+			if j > 0 {
+				b.WriteString(", ")
+			}
+			key(j)
+			if m != "" {
+				b.WriteByte(' ')
+				b.WriteString(m)
+			}
+		}
+		return
+	}
+	cols, dirs, count, _ := expandOrder(in.OrderSpec, len(desc.SortKeys))
+	for i := 0; i < count; i++ {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		key(cols[i])
+		if dirs[i] {
+			b.WriteString(" DESC")
+		} else {
+			b.WriteString(" ASC")
+		}
+	}
+}
+
+// sortKeyBytes bounds what the sort keys of desc add to a wrapped statement: the key columns and the
+// wrapper's ORDER BY.
+func sortKeyBytes(desc *QueryDescriptor) int {
+	n := 16
+	for j, k := range desc.SortKeys {
+		n += len(k) + 64
+		if j < len(desc.SortKeyMods) {
+			n += len(desc.SortKeyMods[j])
+		}
+	}
+	return n
+}
+
 // spliceColArgs returns the arguments of a statement rendered with WhereCol columns: own (the operation's
 // arguments as sent) with the columns' arguments, appended under DialectDollar, inserted at their
 // placeholders' position under DialectQuestion. It never writes into own.
@@ -869,6 +947,11 @@ func streamCoreStatement(b *strings.Builder, cur *streamCursor, desc *QueryDescr
 		return
 	}
 	hasGates := cur.hasGates(in)
+	if desc.StmtVerb == VerbSelect && hasGates && cur.my == nil && desc.TopOrderBy {
+		// The derived table below does not keep the statement's ORDER BY (SQL leaves the order of its rows
+		// unspecified, and CockroachDB drops it): the rows carry their sort keys out of it.
+		cur.sortKeys = true
+	}
 	if desc.StmtVerb == VerbSelect && hasGates && cur.my != nil {
 		// The gates go into the statement's own HAVING: a derived table would lose its ORDER BY on
 		// MariaDB and TiDB (SQL leaves the order of a derived table's rows unspecified).
@@ -887,13 +970,27 @@ func streamCoreStatement(b *strings.Builder, cur *streamCursor, desc *QueryDescr
 	if desc.StmtVerb == VerbSelect && hasGates {
 		b.WriteString(") AS _sqlgen_if WHERE ")
 		cur.writeBranchGates(b, in.BranchGates)
+		if cur.sortKeys && !cur.inGuard {
+			writeSortKeyOrder(b, desc, in, "_sqlgen_if")
+		}
+	}
+	cur.checkSortKeys()
+}
+
+// checkSortKeys records in cur.err that the ordered SELECT being wrapped could not write its sort keys (see
+// QueryDescriptor.SortKeys): its rows would leave the wrapper in an unspecified order.
+func (cur *streamCursor) checkSortKeys() {
+	if cur.sortKeys && !cur.sortKeysDone && cur.err == nil {
+		cur.err = fmt.Errorf("an ordered SELECT whose ORDER BY the single-round-trip wrapper cannot carry (an ordinal position, a parameter, DISTINCT, a UNION, or a clause in an optional block): %w", ErrWireNotApplicable)
 	}
 }
 
 // streamOpSQL writes the SQL of one operation. The arguments of its WhereCol columns are appended to
 // *colArgs (see streamCursor.colArgs; nil when in has none), numbered after the colBase arguments the
-// operation sends itself; it returns the colAt of the cursor.
-func streamOpSQL(b *strings.Builder, dialect Dialect, desc *QueryDescriptor, in *RenderInput, dec *OpDecorators, colArgs *[]any, colBase int, refs *refSlots) (colAt int) {
+// operation sends itself; it returns the colAt of the cursor. An error (wrapping ErrWireNotApplicable)
+// means the operation cannot be rendered for the flavor with its semantics (the SQL written is then
+// unusable).
+func streamOpSQL(b *strings.Builder, dialect Dialect, desc *QueryDescriptor, in *RenderInput, dec *OpDecorators, colArgs *[]any, colBase int, refs *refSlots) (colAt int, err error) {
 	var emptyIn RenderInput
 	if in == nil {
 		in = &emptyIn
@@ -905,7 +1002,7 @@ func streamOpSQL(b *strings.Builder, dialect Dialect, desc *QueryDescriptor, in 
 		colBase:  colBase,
 		refs:     refs,
 	}
-	defer func() { colAt = cur.colAt }()
+	defer func() { colAt, err = cur.colAt, cur.err }()
 	hasGates := len(in.BranchGates) > 0
 	if dec != nil && dec.IsAbort {
 		if hasGates {
@@ -918,7 +1015,7 @@ func streamOpSQL(b *strings.Builder, dialect Dialect, desc *QueryDescriptor, in 
 			b.WriteString("SELECT ")
 			writeGuardRaise(b, dialect, wireAbortMarker, "(SELECT COUNT(*))")
 		}
-		return 0
+		return
 	}
 
 	hasAssert := dec != nil && dec.AssertRows >= 0
@@ -931,9 +1028,14 @@ func streamOpSQL(b *strings.Builder, dialect Dialect, desc *QueryDescriptor, in 
 	}
 	if !hasAssert && !hasCond && len(leafRecs) == 0 && len(valRecs) == 0 {
 		streamCoreStatement(b, &cur, desc, in)
-		return 0
+		return
 	}
 
+	if desc != nil && desc.StmtVerb == VerbSelect && desc.TopOrderBy {
+		// The final SELECT reads the rows from the CTE, whose order SQL leaves unspecified (CockroachDB
+		// does not keep it): the rows carry their sort keys out of it.
+		cur.sortKeys, cur.inGuard = true, true
+	}
 	b.WriteString("WITH _sqlgen_op AS (")
 	streamCoreStatement(b, &cur, desc, in)
 	if desc != nil && desc.StmtVerb != VerbSelect && !desc.HasReturning {
@@ -1040,14 +1142,17 @@ func streamOpSQL(b *strings.Builder, dialect Dialect, desc *QueryDescriptor, in 
 			b.WriteString(" IS NOT NULL")
 		})
 		b.WriteString(") AS _r")
-		return 0
+		if cur.sortKeys {
+			writeSortKeyOrder(b, desc, in, "_r")
+		}
+		return
 	}
 	// Every guard is read by a scalar subquery in the target list, which a statement can never drop:
 	// an unreferenced CTE (here an assertion whose only trace would be an overflow error, or a
 	// set_config) is pruned by PostgreSQL. The first column is the affected-row count.
 	b.WriteString(" SELECT (SELECT COUNT(*) FROM _sqlgen_op) AS _cnt")
 	guards(writeGuardRead)
-	return 0
+	return
 }
 
 // BuildComposedSQL renders desc with in for dialect using a single pre-sized strings.Builder.
@@ -1067,7 +1172,7 @@ func BuildComposedSQL(desc *QueryDescriptor, in *RenderInput, dialect Dialect) s
 	est := estimateOpBytes(desc, in, nil)
 	var b strings.Builder
 	b.Grow(est)
-	streamOpSQL(&b, dialect, desc, in, nil, nil, 0, nil)
+	_, _ = streamOpSQL(&b, dialect, desc, in, nil, nil, 0, nil) // no guard; gates only in tests
 	return b.String()
 }
 
@@ -1182,7 +1287,10 @@ func renderPipelineBatch(dialect Dialect, cache *StmtCache, ops []PipelineOp) er
 		spans[i].start = b.Len()
 		extra = extra[:0]
 		own := len(op.Args) - op.nRefs
-		at := streamOpSQL(&b, dialect, op.Desc, &op.Input, &op.Decorators, &extra, own, refs)
+		at, err := streamOpSQL(&b, dialect, op.Desc, &op.Input, &op.Decorators, &extra, own, refs)
+		if err != nil {
+			return fmt.Errorf("%s: %w", opLabel(op), err) // the caller restores the arguments (dropCondArgs)
+		}
 		if len(extra) > 0 || refs != nil {
 			// never into the pooled argument buffer
 			args := make([]any, 0, own)

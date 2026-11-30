@@ -398,6 +398,59 @@ func TestStandaloneFlushIsAtomic(t *testing.T) {
 	})
 }
 
+// The answers of a batch are read once it is complete: when reading one into Go fails after the batch's
+// own COMMIT answered, the writes are durable and the error says so (ErrCommittedResultUnreadable, not a
+// *CommitError, never retried). The sequential path reads it before COMMIT and rolls back (DOCS, Known
+// divergences); in a user-managed transaction the plain error is returned and the caller decides.
+func TestCommittedBatchWithAnUnreadableResult(t *testing.T) {
+	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
+		k := newKVTable(t, db)
+		ctx := ctxT(t)
+		decode := errors.New("decode failed")
+		scans := 0
+		bad := func(p *runtime.Pipeline) *runtime.RowFuture[row] {
+			return runtime.QueueRow[row](p, 2, k.get, runtime.RenderInput{}, runtime.MakeVariantKey(2, 0, 0, 0), nil, args(int64(1)), nil,
+				func(runtime.RowScanner, *row) error { scans++; return decode })
+		}
+		err := k.tx(ctx, db, nil, []runtime.TxOption{runtime.WithTxRetry(runtime.TxRetryPolicy{MaxRetries: 3})}, func(p *runtime.Pipeline) error {
+			k.Upd(p, 1, 2)
+			bad(p)
+			return nil
+		})
+		var ce *runtime.CommitError
+		if !errors.Is(err, runtime.ErrCommittedResultUnreadable) || !errors.Is(err, decode) || errors.As(err, &ce) || scans != 1 {
+			t.Fatalf("PipelineTx: err = %v, %d scans", err, scans)
+		}
+		sameRows(t, k.rows(t, plain), []row{{1, 10}, {2, 21}, {3, 30}})
+		if err := k.flush(ctx, db, func(p *runtime.Pipeline) { k.Upd(p, 1, 2); bad(p) }); !errors.Is(err, runtime.ErrCommittedResultUnreadable) || !errors.Is(err, decode) {
+			t.Fatalf("Flush: err = %v", err)
+		}
+		sameRows(t, k.rows(t, plain), []row{{1, 10}, {2, 22}, {3, 30}})
+
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := runtime.NewPipeline(ctx, db, k.cache, runtime.NewTxStmtCache(tx), true, runtime.EnginePostgres)
+		k.Upd(p, 1, 2)
+		bad(p)
+		if err := p.Flush(); !errors.Is(err, decode) || errors.Is(err, runtime.ErrCommittedResultUnreadable) {
+			t.Fatalf("user tx: err = %v", err)
+		}
+		if err := tx.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+		sameRows(t, k.rows(t, plain), []row{{1, 10}, {2, 22}, {3, 30}})
+
+		// the sequential path (plain pgx) reads the result before COMMIT: it rolls back
+		if err := k.tx(ctx, plain, nil, nil, func(p *runtime.Pipeline) error { k.Upd(p, 1, 2); bad(p); return nil }); !errors.Is(err, decode) || errors.Is(err, runtime.ErrCommittedResultUnreadable) {
+			t.Fatalf("sequential: err = %v", err)
+		}
+		sameRows(t, k.rows(t, plain), []row{{1, 10}, {2, 22}, {3, 30}})
+		poolIdle(t, db)
+	})
+}
+
 func TestUserManagedTransactionFlushesOpsInOneBatch(t *testing.T) {
 	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
 		k := newKVTable(t, db)

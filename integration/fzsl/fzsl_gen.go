@@ -1260,10 +1260,12 @@ type FzSearchParams struct {
 }
 
 var descFzSearch = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
-	Name:       "FzSearch",
-	StmtVerb:   runtime.VerbSelect,
-	TopOrderBy: true,
-	Segments:   []string{"SELECT ", "\n", "FROM fz_rows\nWHERE k1 >= ", "\n  ", "\n  ", "\n  ", "\n  ", "\n  ", "\n  ", "\n  ", "\n  ", "\n", "ORDER BY id"},
+	Name:        "FzSearch",
+	StmtVerb:    runtime.VerbSelect,
+	TopOrderBy:  true,
+	SortKeys:    []string{"id"},
+	SortKeyMods: []string{""},
+	Segments:    []string{"SELECT ", "\n", "FROM fz_rows\nWHERE k1 >= ", "\n  ", "\n  ", "\n  ", "\n  ", "\n  ", "\n  ", "\n  ", "\n  ", "\n", "ORDER BY id"},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotSelectCols},
 		{Kind: runtime.SlotColPreds},
@@ -1624,10 +1626,12 @@ type FzNarrowParams struct {
 }
 
 var descFzNarrow = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
-	Name:       "FzNarrow",
-	StmtVerb:   runtime.VerbSelect,
-	TopOrderBy: true,
-	Segments:   []string{"SELECT ", "\n", "FROM fz_rows\nWHERE id >= ", "\n  ", "\n", "ORDER BY id"},
+	Name:        "FzNarrow",
+	StmtVerb:    runtime.VerbSelect,
+	TopOrderBy:  true,
+	SortKeys:    []string{"id"},
+	SortKeyMods: []string{""},
+	Segments:    []string{"SELECT ", "\n", "FROM fz_rows\nWHERE id >= ", "\n  ", "\n", "ORDER BY id"},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotSelectCols},
 		{Kind: runtime.SlotColPreds},
@@ -1855,6 +1859,7 @@ var descFzPage = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:       "FzPage",
 	StmtVerb:   runtime.VerbSelect,
 	TopOrderBy: true,
+	SortKeys:   []string{"grp", "k1", "k2", "k3", "k4", "k5", "k6", "k7", "k8", "tag", "tag2", "id"},
 	Segments:   []string{"SELECT ", "\n", "FROM fz_rows\nWHERE k1 >= ", "\n  ", "\n  AND ", "\n  ", "\n  ", "\n", "ORDER BY ", "\nLIMIT ", ""},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotSelectCols},
@@ -2299,10 +2304,12 @@ type FzAggParams struct {
 }
 
 var descFzAgg = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
-	Name:       "FzAgg",
-	StmtVerb:   runtime.VerbSelect,
-	TopOrderBy: true,
-	Segments:   []string{"WITH picked AS (", ")\nSELECT ", "\n", "FROM fz_rows\nWHERE id IN (SELECT id FROM picked)\n  ", "\nGROUP BY grp\n", "ORDER BY grp"},
+	Name:        "FzAgg",
+	StmtVerb:    runtime.VerbSelect,
+	TopOrderBy:  true,
+	SortKeys:    []string{"grp"},
+	SortKeyMods: []string{""},
+	Segments:    []string{"WITH picked AS (", ")\nSELECT ", "\n", "FROM fz_rows\nWHERE id IN (SELECT id FROM picked)\n  ", "\nGROUP BY grp\n", "ORDER BY grp"},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotQuery},
 		{Kind: runtime.SlotSelectCols},
@@ -3634,10 +3641,12 @@ type FzSubsParams struct {
 }
 
 var descFzSubs = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
-	Name:       "FzSubs",
-	StmtVerb:   runtime.VerbSelect,
-	TopOrderBy: true,
-	Segments:   []string{"SELECT ", "\n", "FROM fz_rows\nWHERE id IN (", ")\n  AND k2 >= ", "\n  ", "\n  ", "\n", "ORDER BY id"},
+	Name:        "FzSubs",
+	StmtVerb:    runtime.VerbSelect,
+	TopOrderBy:  true,
+	SortKeys:    []string{"id"},
+	SortKeyMods: []string{""},
+	Segments:    []string{"SELECT ", "\n", "FROM fz_rows\nWHERE id IN (", ")\n  AND k2 >= ", "\n  ", "\n  ", "\n", "ORDER BY id"},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotSelectCols},
 		{Kind: runtime.SlotColPreds},
@@ -3900,10 +3909,12 @@ type FzJoinParams struct {
 }
 
 var descFzJoin = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
-	Name:       "FzJoin",
-	StmtVerb:   runtime.VerbSelect,
-	TopOrderBy: true,
-	Segments:   []string{"SELECT ", "\n  ", "\n", "FROM fz_rows r\n", "\nWHERE r.id >= ", "\n  ", "\n", "ORDER BY r.id"},
+	Name:        "FzJoin",
+	StmtVerb:    runtime.VerbSelect,
+	TopOrderBy:  true,
+	SortKeys:    []string{"r.id"},
+	SortKeyMods: []string{""},
+	Segments:    []string{"SELECT ", "\n  ", "\n", "FROM fz_rows r\n", "\nWHERE r.id >= ", "\n  ", "\n", "ORDER BY r.id"},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotSelectCols},
 		{Kind: runtime.SlotOptBlock, FlagBit: 0, Inner: &runtime.QueryDescriptor{
@@ -4307,10 +4318,12 @@ type FzTypedSearchParams struct {
 }
 
 var descFzTypedSearch = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
-	Name:       "FzTypedSearch",
-	StmtVerb:   runtime.VerbSelect,
-	TopOrderBy: true,
-	Segments:   []string{"SELECT ", "\n", "FROM fz_typed\nWHERE f64 >= ", "\n  ", "\n  ", "\n  ", "\n  ", "\n  ", "\n", "ORDER BY id"},
+	Name:        "FzTypedSearch",
+	StmtVerb:    runtime.VerbSelect,
+	TopOrderBy:  true,
+	SortKeys:    []string{"id"},
+	SortKeyMods: []string{""},
+	Segments:    []string{"SELECT ", "\n", "FROM fz_typed\nWHERE f64 >= ", "\n  ", "\n  ", "\n  ", "\n  ", "\n  ", "\n", "ORDER BY id"},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotSelectCols},
 		{Kind: runtime.SlotColPreds},
@@ -4618,6 +4631,7 @@ var descFzTypedPage = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescri
 	Name:       "FzTypedPage",
 	StmtVerb:   runtime.VerbSelect,
 	TopOrderBy: true,
+	SortKeys:   []string{"f64", "i32", "flag", "id"},
 	Segments:   []string{"SELECT ", "\n", "FROM fz_typed\nWHERE ", "\n", "ORDER BY ", "\nLIMIT ", ""},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotSelectCols},

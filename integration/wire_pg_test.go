@@ -265,6 +265,34 @@ var wireScenarios = []scenario{
 		many := p.ItemsByIDs([]int64{3, 1, 2})
 		return nil, func() string { return fmtRow(g) + "#" + fmtRow(missing) + "#" + fmtSlice(many) }
 	}},
+	// Ordered SELECTs whose order is not the table's, wrapped by the wire path (a derived table for the
+	// branch gates, the guard CTE for an assertion or a recorded condition): the rows keep their ORDER BY
+	// (an output alias in ScoreByParity's ORDER BY, a forwarded parameter in FwdItemsAbove's statement).
+	{"gated SELECT keeps its ORDER BY", func(p *pgq.Pipeline) ([]ifRes, func() string) {
+		g := p.GetItem(1)
+		var s *runtime.SliceFuture[int64]
+		var tot *runtime.SliceFuture[pgq.ParityTotal]
+		var n *runtime.RowFuture[int64]
+		r := p.If(g.Found(), func(p *pgq.Pipeline) {
+			s = p.ItemsByScoreDesc(1)
+			tot = p.ScoreByParity(0)
+		}).Else(func(p *pgq.Pipeline) { n = p.CountOrgItems(1) })
+		return []ifRes{r}, func() string { return fmtSlice(s) + "#" + fmtSlice(tot) + "#" + fmtRow(n) }
+	}},
+	{"asserted SELECT keeps its ORDER BY", func(p *pgq.Pipeline) ([]ifRes, func() string) {
+		s := p.ItemsByScoreDesc(1).AssertRows(4)
+		tot := p.ScoreByParity(0).AssertRows(2)
+		return nil, func() string { return fmtSlice(s) + "#" + fmtSlice(tot) }
+	}},
+	{"SELECT feeding a condition keeps its ORDER BY", func(p *pgq.Pipeline) ([]ifRes, func() string) {
+		s := p.ItemsByScoreDesc(1)
+		tot := p.ScoreByParity(0)
+		above := p.FwdItemsAbove(runtime.Val[int64](5))
+		r1 := p.If(s.RowsGt(2), func(p *pgq.Pipeline) { p.AddScoreOne(1, 1) })
+		r2 := p.If(tot.Found(), func(p *pgq.Pipeline) { p.AddScoreOne(1, 2) })
+		r3 := p.If(above.RowsGe(4), func(p *pgq.Pipeline) { p.AddScoreOne(1, 3) })
+		return []ifRes{r1, r2, r3}, func() string { return fmtSlice(s) + "#" + fmtSlice(tot) + "#" + fmtSlice(above) }
+	}},
 	{"gated RETURNING upsert in the else branch", func(p *pgq.Pipeline) ([]ifRes, func() string) {
 		get := p.GetItem(999)
 		var up *runtime.SliceFuture[pgq.Written]

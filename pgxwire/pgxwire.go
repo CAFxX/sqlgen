@@ -235,7 +235,15 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, ops []r
 	if err != nil {
 		return c.fail(ctx, pg, tx, refs, results, err)
 	}
-	return c.deliver(ctx, refs, results)
+	if err := c.deliver(ctx, refs, results); err != nil {
+		if tx {
+			// Every statement answered, the COMMIT included: the writes are durable, only reading a result
+			// into Go failed. Not a commit-time failure (the outcome is known), never retried.
+			return fmt.Errorf("%w: %w", runtime.ErrCommittedResultUnreadable, err)
+		}
+		return err // a user-managed transaction: still open, the caller decides
+	}
+	return nil
 }
 
 // fail leaves the connection clean after a failed batch and translates err for the runtime.

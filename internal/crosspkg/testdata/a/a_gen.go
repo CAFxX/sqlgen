@@ -199,10 +199,12 @@ type paramsListItems struct {
 }
 
 var descListItems = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
-	Name:       "ListItems",
-	StmtVerb:   runtime.VerbSelect,
-	TopOrderBy: true,
-	Segments:   []string{"SELECT ", " ", "FROM items WHERE id IN (", ") ", "ORDER BY id"},
+	Name:        "ListItems",
+	StmtVerb:    runtime.VerbSelect,
+	TopOrderBy:  true,
+	SortKeys:    []string{"id"},
+	SortKeyMods: []string{""},
+	Segments:    []string{"SELECT ", " ", "FROM items WHERE id IN (", ") ", "ORDER BY id"},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotSelectCols},
 		{Kind: runtime.SlotColPreds},

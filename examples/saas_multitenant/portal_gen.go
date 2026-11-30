@@ -179,10 +179,12 @@ type SearchMembersParams struct {
 }
 
 var descSearchMembers = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
-	Name:       "SearchMembers",
-	StmtVerb:   runtime.VerbSelect,
-	TopOrderBy: true,
-	Segments:   []string{"SELECT\n  ", "\n  ", "\n", "FROM members m\n", "\nWHERE m.org_id = ", "\n  ", "\n  ", "\n  ", "\n", "ORDER BY m.id ASC"},
+	Name:        "SearchMembers",
+	StmtVerb:    runtime.VerbSelect,
+	TopOrderBy:  true,
+	SortKeys:    []string{"m.id"},
+	SortKeyMods: []string{"ASC"},
+	Segments:    []string{"SELECT\n  ", "\n  ", "\n", "FROM members m\n", "\nWHERE m.org_id = ", "\n  ", "\n  ", "\n  ", "\n", "ORDER BY m.id ASC"},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotSelectCols},
 		{Kind: runtime.SlotOptBlock, FlagBit: 0, Inner: &runtime.QueryDescriptor{
@@ -472,6 +474,7 @@ var descListMembersPaginated = runtime.RegisterDescriptor(sqlEngine, &runtime.Qu
 	Name:       "ListMembersPaginated",
 	StmtVerb:   runtime.VerbSelect,
 	TopOrderBy: true,
+	SortKeys:   []string{"m.role", "m.score", "m.created_at", "m.id"},
 	Segments:   []string{"SELECT\n  ", "\n", "FROM members m\nWHERE m.org_id = ", "\n  AND ", "\n", "ORDER BY ", "\nLIMIT ", ""},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotSelectCols},
@@ -786,10 +789,12 @@ type paramsAggregateCohortInvoices struct {
 }
 
 var descAggregateCohortInvoices = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
-	Name:       "AggregateCohortInvoices",
-	StmtVerb:   runtime.VerbSelect,
-	TopOrderBy: true,
-	Segments:   []string{"WITH target_members AS (", ")\nSELECT\n  ", "\n", "FROM target_members tm\nLEFT JOIN invoices i ON i.member_id = tm.id AND i.status = ", "\nGROUP BY tm.org_id, tm.role\n", "ORDER BY tm.org_id ASC, tm.role ASC"},
+	Name:        "AggregateCohortInvoices",
+	StmtVerb:    runtime.VerbSelect,
+	TopOrderBy:  true,
+	SortKeys:    []string{"tm.org_id", "tm.role"},
+	SortKeyMods: []string{"ASC", "ASC"},
+	Segments:    []string{"WITH target_members AS (", ")\nSELECT\n  ", "\n", "FROM target_members tm\nLEFT JOIN invoices i ON i.member_id = tm.id AND i.status = ", "\nGROUP BY tm.org_id, tm.role\n", "ORDER BY tm.org_id ASC, tm.role ASC"},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotQuery},
 		{Kind: runtime.SlotSelectCols},

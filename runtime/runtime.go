@@ -612,9 +612,23 @@ type QueryDescriptor struct {
 	HasReturning bool
 	// TopOrderBy: the statement has a top-level ORDER BY, which a derived table around it would not keep.
 	TopOrderBy bool
-	NumSlices  int
-	NumTuples  int
-	NumSubs    int
+	// SortKeys / SortKeyMods: the sort keys of the statement's top-level ORDER BY, as select-list
+	// expressions, so that the PostgreSQL flavor can restore that order outside a wrapper (a derived table
+	// for its branch gates, the guard CTE for an assertion or a recorded condition / value), whose row
+	// order SQL leaves unspecified (CockroachDB does not keep it). ", <key j> AS _sqlgen_k<j>" is written at
+	// its SlotColPreds and the wrapper ends with "ORDER BY <alias>._sqlgen_k<j> <modifiers>, ...": the
+	// statement still sorts and limits as written (a top-N sort stays one), the wrapper only re-sorts the
+	// rows it returns. For a static ORDER BY SortKeyMods holds each item's modifiers (ASC / DESC / NULLS
+	// / USING, "" for none), one per key; for an ORDER BY that is one sqlgen.Order directive it is empty,
+	// the keys are the expressions of the OrderCols entries and the operation's OrderSpec gives the
+	// directions. The generator sets them only when the keys provably sort like the statement's ORDER BY
+	// (output aliases replaced by their expressions; no ordinal position, parameter, DISTINCT or compound
+	// statement); a wrapped ordered SELECT without them runs on the sequential path.
+	SortKeys    []string
+	SortKeyMods []string
+	NumSlices   int
+	NumTuples   int
+	NumSubs     int
 }
 
 var descriptorIDs struct {

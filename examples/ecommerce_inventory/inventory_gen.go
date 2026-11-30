@@ -245,10 +245,12 @@ type paramsGetInventoryBySKUs struct {
 }
 
 var descGetInventoryBySKUs = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
-	Name:       "GetInventoryBySKUs",
-	StmtVerb:   runtime.VerbSelect,
-	TopOrderBy: true,
-	Segments:   []string{"SELECT\n  ", "\n", "FROM inventory\nWHERE (warehouse_id, sku) IN (", ")\n", "ORDER BY warehouse_id ASC, sku ASC"},
+	Name:        "GetInventoryBySKUs",
+	StmtVerb:    runtime.VerbSelect,
+	TopOrderBy:  true,
+	SortKeys:    []string{"warehouse_id", "sku"},
+	SortKeyMods: []string{"ASC", "ASC"},
+	Segments:    []string{"SELECT\n  ", "\n", "FROM inventory\nWHERE (warehouse_id, sku) IN (", ")\n", "ORDER BY warehouse_id ASC, sku ASC"},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotSelectCols},
 		{Kind: runtime.SlotColPreds},
@@ -691,11 +693,13 @@ type paramsStreamFulfilledOrders struct {
 }
 
 var descStreamFulfilledOrders = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
-	Name:       "StreamFulfilledOrders",
-	StmtVerb:   runtime.VerbSelect,
-	TopOrderBy: true,
-	StaticSQL:  "SELECT\n  id, customer_id, total_cents, fulfilled_at\nFROM orders\nWHERE status = 'fulfilled' AND fulfilled_at <= ?\nORDER BY id ASC",
-	Segments:   []string{"SELECT\n  ", "\n", "FROM orders\nWHERE status = 'fulfilled' AND fulfilled_at <= ", "\n", "ORDER BY id ASC"},
+	Name:        "StreamFulfilledOrders",
+	StmtVerb:    runtime.VerbSelect,
+	TopOrderBy:  true,
+	SortKeys:    []string{"id"},
+	SortKeyMods: []string{"ASC"},
+	StaticSQL:   "SELECT\n  id, customer_id, total_cents, fulfilled_at\nFROM orders\nWHERE status = 'fulfilled' AND fulfilled_at <= ?\nORDER BY id ASC",
+	Segments:    []string{"SELECT\n  ", "\n", "FROM orders\nWHERE status = 'fulfilled' AND fulfilled_at <= ", "\n", "ORDER BY id ASC"},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotSelectCols},
 		{Kind: runtime.SlotColPreds},

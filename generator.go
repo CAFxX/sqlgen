@@ -720,6 +720,9 @@ type compiledStmt struct {
 	StmtVerb     runtime.StmtVerb
 	HasReturning bool
 	TopOrderBy   bool
+	// SortKeys / SortKeyMods: see runtime.QueryDescriptor.SortKeys (stmtParser.sortKeys).
+	SortKeys     []string
+	SortKeyMods  []string
 	RowTypeName  string
 	ScalarResult bool
 	StructArgs   bool // args style is ArgsStruct; false is ArgsPositional
@@ -2589,6 +2592,7 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 	}
 
 	cs.SelectCols = len(cs.SelectColExprs) > 0
+	cs.SortKeys, cs.SortKeyMods = parser.sortKeys()
 
 	style, err := resolveArgsStyle(spec.Name, spec.Args, len(cs.Flags) > 0)
 	if err != nil {
@@ -2865,6 +2869,8 @@ func buildRuntimeDescriptor(cs *compiledStmt, blk *parsedBlock) *runtime.QueryDe
 		StmtVerb:       cs.StmtVerb,
 		HasReturning:   cs.HasReturning,
 		TopOrderBy:     cs.TopOrderBy,
+		SortKeys:       cs.SortKeys,
+		SortKeyMods:    cs.SortKeyMods,
 		SelectColExprs: cs.SelectColExprs,
 		Segments:       blk.Segments,
 	}
@@ -3278,6 +3284,8 @@ func emitBlockLiteral(b *bytes.Buffer, cs *compiledStmt, blk *parsedBlock, isRoo
 		if cs.TopOrderBy {
 			b.WriteString("\tTopOrderBy: true,\n")
 		}
+		emitStringSlice(b, "SortKeys", cs.SortKeys)
+		emitStringSlice(b, "SortKeyMods", cs.SortKeyMods)
 		if cs.HasReturning {
 			b.WriteString("\tHasReturning: true,\n")
 		}
@@ -4761,4 +4769,19 @@ func emitManyStream(b *bytes.Buffer, cs *compiledStmt, paramsStructName string) 
 	}
 	fmt.Fprintf(b, "\treturn runtime.Collect(q.%sStreamSeq(ctx%s))\n", cs.Name, string(forwardArgs))
 	b.WriteString("}\n\n")
+}
+
+// emitStringSlice writes the descriptor field name with the value v, unless v is empty.
+func emitStringSlice(b *bytes.Buffer, name string, v []string) {
+	if len(v) == 0 {
+		return
+	}
+	b.WriteString("\t" + name + ": []string{")
+	for i, c := range v {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		b.WriteString(strconv.Quote(c))
+	}
+	b.WriteString("},\n")
 }

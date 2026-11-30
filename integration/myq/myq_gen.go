@@ -614,10 +614,12 @@ type paramsItemsByIDs struct {
 }
 
 var descItemsByIDs = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
-	Name:       "ItemsByIDs",
-	StmtVerb:   runtime.VerbSelect,
-	TopOrderBy: true,
-	Segments:   []string{"SELECT ", "\n", "FROM sg_items\nWHERE id IN (", ")\n", "ORDER BY id"},
+	Name:        "ItemsByIDs",
+	StmtVerb:    runtime.VerbSelect,
+	TopOrderBy:  true,
+	SortKeys:    []string{"id"},
+	SortKeyMods: []string{""},
+	Segments:    []string{"SELECT ", "\n", "FROM sg_items\nWHERE id IN (", ")\n", "ORDER BY id"},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotSelectCols},
 		{Kind: runtime.SlotColPreds},
@@ -891,10 +893,12 @@ type SearchItemsParams struct {
 }
 
 var descSearchItems = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
-	Name:       "SearchItems",
-	StmtVerb:   runtime.VerbSelect,
-	TopOrderBy: true,
-	Segments:   []string{"SELECT ", "\n", "FROM sg_items\nWHERE score >= ", "\n  ", "\n  ", "\n  ", "\n", "ORDER BY id"},
+	Name:        "SearchItems",
+	StmtVerb:    runtime.VerbSelect,
+	TopOrderBy:  true,
+	SortKeys:    []string{"id"},
+	SortKeyMods: []string{""},
+	Segments:    []string{"SELECT ", "\n", "FROM sg_items\nWHERE score >= ", "\n  ", "\n  ", "\n  ", "\n", "ORDER BY id"},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotSelectCols},
 		{Kind: runtime.SlotColPreds},
@@ -1148,6 +1152,7 @@ var descPageItems = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescript
 	Name:       "PageItems",
 	StmtVerb:   runtime.VerbSelect,
 	TopOrderBy: true,
+	SortKeys:   []string{"score", "id"},
 	Segments:   []string{"SELECT ", "\n", "FROM sg_items\nWHERE org_id = ", "\n  AND ", "\n", "ORDER BY ", "\nLIMIT ", ""},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotSelectCols},
@@ -1380,6 +1385,7 @@ var descWideRows = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescripto
 	Name:       "WideRows",
 	StmtVerb:   runtime.VerbSelect,
 	TopOrderBy: true,
+	SortKeys:   []string{"c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8", "c9", "c10", "c11", "id"},
 	Segments:   []string{"SELECT ", "\n", "FROM sg_wide\nWHERE ", "\n", "ORDER BY ", "\nLIMIT ", ""},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotSelectCols},
@@ -2119,10 +2125,12 @@ type paramsOrgStats struct {
 }
 
 var descOrgStats = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
-	Name:       "OrgStats",
-	StmtVerb:   runtime.VerbSelect,
-	TopOrderBy: true,
-	Segments:   []string{"WITH picked AS (", ")\nSELECT ", "\n", "FROM sg_items i\nWHERE i.org_id IN (SELECT org_id FROM picked) AND i.status = ", "\nGROUP BY i.org_id\n", "ORDER BY i.org_id"},
+	Name:        "OrgStats",
+	StmtVerb:    runtime.VerbSelect,
+	TopOrderBy:  true,
+	SortKeys:    []string{"i.org_id"},
+	SortKeyMods: []string{""},
+	Segments:    []string{"WITH picked AS (", ")\nSELECT ", "\n", "FROM sg_items i\nWHERE i.org_id IN (SELECT org_id FROM picked) AND i.status = ", "\nGROUP BY i.org_id\n", "ORDER BY i.org_id"},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotQuery},
 		{Kind: runtime.SlotSelectCols},
@@ -2561,10 +2569,12 @@ type paramsNamesByIDs struct {
 }
 
 var descNamesByIDs = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
-	Name:       "NamesByIDs",
-	StmtVerb:   runtime.VerbSelect,
-	TopOrderBy: true,
-	Segments:   []string{"SELECT name ", "FROM sg_items WHERE id IN (", ") ", "ORDER BY id"},
+	Name:        "NamesByIDs",
+	StmtVerb:    runtime.VerbSelect,
+	TopOrderBy:  true,
+	SortKeys:    []string{"id"},
+	SortKeyMods: []string{""},
+	Segments:    []string{"SELECT name ", "FROM sg_items WHERE id IN (", ") ", "ORDER BY id"},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotColPreds},
 		{Kind: runtime.SlotSlice},
@@ -2901,11 +2911,13 @@ type paramsFwdIDsByStatus struct {
 }
 
 var descFwdIDsByStatus = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
-	Name:       "FwdIDsByStatus",
-	StmtVerb:   runtime.VerbSelect,
-	TopOrderBy: true,
-	StaticSQL:  "SELECT id FROM sg_items WHERE status = ? ORDER BY id",
-	Segments:   []string{"SELECT id ", "FROM sg_items WHERE status = ", " ", "ORDER BY id"},
+	Name:        "FwdIDsByStatus",
+	StmtVerb:    runtime.VerbSelect,
+	TopOrderBy:  true,
+	SortKeys:    []string{"id"},
+	SortKeyMods: []string{""},
+	StaticSQL:   "SELECT id FROM sg_items WHERE status = ? ORDER BY id",
+	Segments:    []string{"SELECT id ", "FROM sg_items WHERE status = ", " ", "ORDER BY id"},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotColPreds},
 		{Kind: runtime.SlotScalar},
@@ -3183,11 +3195,13 @@ type paramsFwdItemsAbove struct {
 }
 
 var descFwdItemsAbove = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
-	Name:       "FwdItemsAbove",
-	StmtVerb:   runtime.VerbSelect,
-	TopOrderBy: true,
-	StaticSQL:  "SELECT id FROM sg_items WHERE score > ? ORDER BY id",
-	Segments:   []string{"SELECT id ", "FROM sg_items WHERE score > ", " ", "ORDER BY id"},
+	Name:        "FwdItemsAbove",
+	StmtVerb:    runtime.VerbSelect,
+	TopOrderBy:  true,
+	SortKeys:    []string{"id"},
+	SortKeyMods: []string{""},
+	StaticSQL:   "SELECT id FROM sg_items WHERE score > ? ORDER BY id",
+	Segments:    []string{"SELECT id ", "FROM sg_items WHERE score > ", " ", "ORDER BY id"},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotColPreds},
 		{Kind: runtime.SlotScalar},
@@ -3320,11 +3334,13 @@ type paramsItemsByScoreDesc struct {
 }
 
 var descItemsByScoreDesc = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
-	Name:       "ItemsByScoreDesc",
-	StmtVerb:   runtime.VerbSelect,
-	TopOrderBy: true,
-	StaticSQL:  "SELECT id FROM sg_items WHERE org_id = ? ORDER BY score DESC, id DESC",
-	Segments:   []string{"SELECT id ", "FROM sg_items WHERE org_id = ", " ", "ORDER BY score DESC, id DESC"},
+	Name:        "ItemsByScoreDesc",
+	StmtVerb:    runtime.VerbSelect,
+	TopOrderBy:  true,
+	SortKeys:    []string{"score", "id"},
+	SortKeyMods: []string{"DESC", "DESC"},
+	StaticSQL:   "SELECT id FROM sg_items WHERE org_id = ? ORDER BY score DESC, id DESC",
+	Segments:    []string{"SELECT id ", "FROM sg_items WHERE org_id = ", " ", "ORDER BY score DESC, id DESC"},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotColPreds},
 		{Kind: runtime.SlotScalar},
@@ -3457,11 +3473,13 @@ type paramsScoreByParity struct {
 }
 
 var descScoreByParity = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
-	Name:       "ScoreByParity",
-	StmtVerb:   runtime.VerbSelect,
-	TopOrderBy: true,
-	StaticSQL:  "SELECT MOD(id, 2) AS k, SUM(score) AS total\nFROM sg_items\nGROUP BY MOD(id, 2)\nHAVING SUM(score) > ?\nORDER BY total DESC",
-	Segments:   []string{"SELECT ", "\n", "FROM sg_items\nGROUP BY MOD(id, 2)\nHAVING ", "SUM(score) > ", "\n", "ORDER BY total DESC"},
+	Name:        "ScoreByParity",
+	StmtVerb:    runtime.VerbSelect,
+	TopOrderBy:  true,
+	SortKeys:    []string{"(SUM(score))"},
+	SortKeyMods: []string{"DESC"},
+	StaticSQL:   "SELECT MOD(id, 2) AS k, SUM(score) AS total\nFROM sg_items\nGROUP BY MOD(id, 2)\nHAVING SUM(score) > ?\nORDER BY total DESC",
+	Segments:    []string{"SELECT ", "\n", "FROM sg_items\nGROUP BY MOD(id, 2)\nHAVING ", "SUM(score) > ", "\n", "ORDER BY total DESC"},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotSelectCols},
 		{Kind: runtime.SlotColPreds},

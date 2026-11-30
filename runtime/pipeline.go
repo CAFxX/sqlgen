@@ -678,6 +678,14 @@ type CommitError struct{ Err error }
 func (e *CommitError) Error() string { return e.Err.Error() }
 func (e *CommitError) Unwrap() error { return e.Err }
 
+// ErrCommittedResultUnreadable is wrapped (with errors.Is) by the error of a single-round-trip pipeline
+// whose own transaction COMMITTED, as the server confirmed, while the result of one of its operations
+// could not be read into Go afterwards (a scan or decoding error: the batch's answers are read once it
+// is complete). Everything the pipeline wrote is durable; the error also wraps the read error, it is not
+// a *CommitError (the outcome is known) and it is never retried. The sequential path reads each result
+// before its COMMIT, so the same failure there rolls the transaction back (DOCS, Known divergences).
+var ErrCommittedResultUnreadable = errors.New("sqlgen: the pipeline's transaction committed, but the result of an operation could not be read")
+
 // ErrFlushInPipelineTx is returned by Pipeline.Flush when called from inside a PipelineTx
 // callback: the transaction flushes the pipeline itself once the callback returns.
 var ErrFlushInPipelineTx = errors.New("sqlgen: Flush must not be called inside PipelineTx; the transaction flushes the pipeline itself")
@@ -1371,12 +1379,14 @@ func (p *Pipeline) prepareNoOps() (done bool, err error) {
 type RowScanner interface{ Scan(dest ...any) error }
 
 // colPredScanner reads the rows of a statement with WhereCol columns: the caller's destinations, then one
-// integer per column (Input.ColPreds order), recorded in op.colFail.
+// integer per column (Input.ColPreds order), recorded in op.colFail, then the sort-key columns a wrapped
+// ordered SELECT carries on the wire path (see QueryDescriptor.SortKeys), dropped.
 type colPredScanner struct {
 	rows *sql.Rows
 	op   *PipelineOp
 	dest []any
 	vals []sql.NullInt64
+	keys []any
 }
 
 // newRowScanner returns the scanner of rows for op: rows itself unless op has WhereCol columns. It resets
@@ -1389,10 +1399,26 @@ func newRowScanner(rows *sql.Rows, op *PipelineOp) RowScanner {
 	return &colPredScanner{rows: rows, op: op, vals: make([]sql.NullInt64, len(op.Input.ColPreds))}
 }
 
+// newWireRowScanner is newRowScanner for the rows the wire path returns: the rows of an ordered SELECT
+// end with its sort-key columns when the flavor wrapped the statement.
+func newWireRowScanner(rows *sql.Rows, op *PipelineOp) RowScanner {
+	if op != nil && op.Desc != nil && len(op.Desc.SortKeys) > 0 {
+		n := len(op.Desc.SortKeys)
+		if cols, err := rows.Columns(); err == nil && len(cols) > n && cols[len(cols)-1] == sortKeyPrefix+strconv.Itoa(n-1) {
+			clear(op.colFail)
+			return &colPredScanner{rows: rows, op: op, vals: make([]sql.NullInt64, len(op.Input.ColPreds)), keys: make([]any, n)}
+		}
+	}
+	return newRowScanner(rows, op)
+}
+
 func (s *colPredScanner) Scan(dest ...any) error {
 	s.dest = append(s.dest[:0], dest...)
 	for k := range s.vals {
 		s.dest = append(s.dest, &s.vals[k])
+	}
+	for k := range s.keys {
+		s.dest = append(s.dest, &s.keys[k])
 	}
 	if err := s.rows.Scan(s.dest...); err != nil {
 		return err
@@ -1471,7 +1497,7 @@ func QueueRow[T any](
 		},
 		ScanWireRows: func(rows *sql.Rows) (int64, error) {
 			var count int64
-			sc := newRowScanner(rows, fut.op)
+			sc := newWireRowScanner(rows, fut.op)
 			for rows.Next() {
 				var item T
 				if err := scan(sc, &item); err != nil {
@@ -1601,7 +1627,7 @@ func QueueSlice[T any](
 		},
 		ScanWireRows: func(rows *sql.Rows) (int64, error) {
 			var count int64
-			sc := newRowScanner(rows, fut.op)
+			sc := newWireRowScanner(rows, fut.op)
 			for rows.Next() {
 				var item T
 				if err := scan(sc, &item); err != nil {
@@ -2087,7 +2113,8 @@ func IsRetryableTxError(err error, duringCommit bool) bool {
 	}
 	if errors.Is(err, context.Canceled) ||
 		errors.Is(err, context.DeadlineExceeded) ||
-		errors.Is(err, ErrAssertionFailed) {
+		errors.Is(err, ErrAssertionFailed) ||
+		errors.Is(err, ErrCommittedResultUnreadable) {
 		return false
 	}
 	if duringCommit {
