@@ -474,9 +474,9 @@ func runFintechLedgerSuite(t *testing.T, mode string, db *sql.DB) {
 	}
 	var dummyArgs []any
 	q1 := GetAccountQuery(orgID, 1)
-	_ = q1.Expand(&dummyArgs, runtime.DialectQuestion, &q1)
+	_ = q1.AppendArgs(&dummyArgs, runtime.EngineSQLite)
 	q2 := TotalSupplyByOrgQuery(orgID)
-	_ = q2.Expand(&dummyArgs, runtime.DialectQuestion, &q2)
+	_ = q2.AppendArgs(&dummyArgs, runtime.EngineSQLite)
 	_ = q.CacheStats()
 	unprepQ := q.WithPrepared(false)
 	if _, err := unprepQ.TotalSupplyByOrg(ctx, orgID); err != nil {

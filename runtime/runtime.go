@@ -6,7 +6,6 @@ import (
 	"iter"
 	"strconv"
 	"sync"
-	"sync/atomic"
 )
 
 // Dialect specifies the SQL parameter placeholder format.
@@ -18,6 +17,50 @@ const (
 	// DialectDollar emits positional placeholders ($1, $2, ...).
 	DialectDollar
 )
+
+// GeneratedCodeV1 is referenced by every generated package (const _ = runtime.GeneratedCodeV1), so code
+// generated for a different runtime contract fails to compile instead of misbehaving. It is renamed when
+// the contract between generated code and this package changes.
+const GeneratedCodeV1 = true
+
+// Engine is the database engine a generated package targets (the dialect: key of sqlgen.yaml). It fixes
+// the placeholder Dialect, and the engine of a pipeline is fixed when the pipeline is created. Operations
+// and composed queries of a package generated for another engine fail with ErrInvalidArgument.
+type Engine uint8
+
+// The engines of the dialect: key of sqlgen.yaml. The zero Engine is not an engine.
+const (
+	EnginePostgres Engine = iota + 1
+	EngineCockroachDB
+	EngineMySQL
+	EngineMariaDB
+	EngineSQLite
+)
+
+// Dialect returns the placeholder style of e.
+func (e Engine) Dialect() Dialect {
+	if e == EnginePostgres || e == EngineCockroachDB {
+		return DialectDollar
+	}
+	return DialectQuestion
+}
+
+// String returns the sqlgen.yaml dialect name of e.
+func (e Engine) String() string {
+	switch e {
+	case EnginePostgres:
+		return "postgres"
+	case EngineCockroachDB:
+		return "cockroachdb"
+	case EngineMySQL:
+		return "mysql"
+	case EngineMariaDB:
+		return "mariadb"
+	case EngineSQLite:
+		return "sqlite"
+	}
+	return "engine(" + strconv.Itoa(int(e)) + ")"
+}
 
 // StmtVerb identifies the top-level SQL DML/DQL verb of a statement.
 type StmtVerb uint8
@@ -244,16 +287,6 @@ func MakeVariantKey(stmtID uint32, colMask, flagMask, orderKey uint64, dims ...u
 // IsExact reports whether k bijectively encodes the query shape without collisions.
 func (k VariantKey) IsExact() bool { return (k[0] & inexactKeyBit) == 0 }
 
-// WithInexact forces the SQL cache to key this variant by its fully rendered SQL instead of
-// trusting the structural key. It is used when a generated module is composing into a pipeline
-// whose cache is owned by another generated package.
-func (k VariantKey) WithInexact(inexact bool) VariantKey {
-	if inexact {
-		k[0] |= inexactKeyBit
-	}
-	return k
-}
-
 func (k VariantKey) hash() uint64 {
 	h := k[0]*0x9e3779b97f4a7c15 + k[1]*0xbf58476d1ce4e5b9 + k[2]*0x94d049bb133111eb + k[3]
 	h ^= h >> 30
@@ -284,45 +317,30 @@ func hashString(s string) uint64 {
 	return mix64(h)
 }
 
-// ComputeSubqueryShape packs a subquery's coordinates bijectively into 63 bits (inexactKeyBit == 0)
-// when all fields fit, or sets inexactKeyBit so the outer query falls back to exact SQL string keying.
-// ComputeQueryShape identifies a composable query by its descriptor identity as well as its dynamic
-// shape. The identity is process-local because the statement cache is process-local. Exact tags are
-// retained for the first 16,383 descriptors; later descriptors conservatively force SQL-string keying.
-func ComputeQueryShape(desc *QueryDescriptor, colMask, flagMask, orderKey uint64, hasNestedSubs bool, sliceOrTupleLens ...int) uint64 {
-	if desc == nil {
-		return inexactKeyBit
-	}
-	id := desc.shapeIdentity.Load()
-	if id == 0 {
-		next := nextQueryDescriptorIdentity.Add(1)
-		if next == 0 {
-			return inexactKeyBit
+// queryShape is the shape tag of a composable query: its descriptor's process-unique identity and its
+// dynamic shape (colMask, flagMask, order, the lengths of its collections), packed bijectively into 63 bits
+// (inexactKeyBit == 0) when every field fits. Otherwise, and always for a query that composes other queries,
+// inexactKeyBit is set and a parent is keyed by its rendered SQL.
+func queryShape(desc *QueryDescriptor, in *RenderInput) uint64 {
+	var lens [3]int
+	n := 0
+	for _, l := range in.SliceLens {
+		if n < len(lens) {
+			lens[n] = l
 		}
-		if desc.shapeIdentity.CompareAndSwap(0, next) {
-			id = next
-		} else {
-			id = desc.shapeIdentity.Load()
+		n++
+	}
+	for _, l := range in.TupleLens {
+		if n < len(lens) {
+			lens[n] = l
 		}
+		n++
 	}
-	if id == 0 || id > 0x3FFF {
-		return inexactKeyBit
-	}
-	return computeSubqueryShape(uint32(id), colMask, flagMask, orderKey, hasNestedSubs, sliceOrTupleLens...)
+	n = min(n, len(lens)) // three or more lengths do not fit: inexact
+	return computeSubqueryShape(desc.StmtID, in.ColMask, in.FlagMask, EncodeOrderKey(in.OrderSpec, in.HasSeek), len(in.Subs) > 0, lens[:n]...)
 }
 
-var nextQueryDescriptorIdentity atomic.Uint64
-
-// ComputeSubqueryShape packs a subquery's coordinates bijectively into 63 bits (inexactKeyBit == 0)
-// when all fields fit, or sets inexactKeyBit so the outer query falls back to exact SQL string keying.
-// Deprecated: this legacy API does not carry descriptor identity. It always marks its result inexact,
-// forcing parents to key by fully rendered SQL. Old generated packages therefore remain safe when
-// composed with new packages, although regenerating them restores structural cache keys.
-func ComputeSubqueryShape(stmtID uint32, colMask, flagMask, orderKey uint64, hasNestedSubs bool, sliceOrTupleLens ...int) uint64 {
-	return computeSubqueryShape(stmtID, colMask, flagMask, orderKey, hasNestedSubs, sliceOrTupleLens...) | inexactKeyBit
-}
-
-// computeSubqueryShape packs a shape using a caller-supplied globally unique descriptor identity.
+// computeSubqueryShape packs a shape tag from a process-unique descriptor identity (see queryShape).
 func computeSubqueryShape(stmtID uint32, colMask, flagMask, orderKey uint64, hasNestedSubs bool, sliceOrTupleLens ...int) uint64 {
 	if !hasNestedSubs && orderKey == 0 && stmtID > 0 && stmtID <= 0x3FFF &&
 		colMask <= 0x7F && flagMask <= 0xFF && len(sliceOrTupleLens) <= 2 {
@@ -572,11 +590,15 @@ type Slot struct {
 	Cast string
 }
 
-// QueryDescriptor holds the pre-parsed static SQL segments and dynamic slots for a statement.
+// QueryDescriptor holds the pre-parsed static SQL segments and dynamic slots for a statement. Generated
+// code creates each one with RegisterDescriptor.
 type QueryDescriptor struct {
-	shapeIdentity  atomic.Uint64 // process-unique identity for composable-query cache shapes
-	Name           string        // statement name, used in diagnostics
+	Name string // statement name, used in diagnostics
+	// StmtID identifies the statement in the statement caches. RegisterDescriptor assigns it from a
+	// process-wide counter, so statements of independently generated packages never share an id: every
+	// cache key and every composed-query shape tag is built from it.
 	StmtID         uint32
+	engine         Engine // set by RegisterDescriptor; zero only for descriptors built by hand in tests
 	StmtVerb       StmtVerb
 	StaticSQL      string
 	Segments       []string // len(Segments) == len(Slots) + 1
@@ -593,6 +615,32 @@ type QueryDescriptor struct {
 	NumSlices  int
 	NumTuples  int
 	NumSubs    int
+}
+
+var descriptorIDs struct {
+	sync.Mutex
+	next uint32
+}
+
+// RegisterDescriptor gives d its process-unique StmtID and its engine, and returns d. Generated code calls
+// it once per statement when the package is initialised (var descX = runtime.RegisterDescriptor(...)).
+// Ids beyond what a cache key can hold exactly still work: those statements are keyed by their rendered
+// SQL (CacheStats.SQLKeyed counts such lookups). Registering a descriptor twice panics.
+func RegisterDescriptor(engine Engine, d *QueryDescriptor) *QueryDescriptor {
+	if d.engine != 0 {
+		panic("sqlgen: query descriptor " + strconv.Quote(d.Name) + " registered twice")
+	}
+	if engine == 0 {
+		panic("sqlgen: query descriptor " + strconv.Quote(d.Name) + " registered without an engine")
+	}
+	descriptorIDs.Lock()
+	if descriptorIDs.next < ^uint32(0) {
+		descriptorIDs.next++
+	}
+	d.StmtID = descriptorIDs.next
+	descriptorIDs.Unlock()
+	d.engine = engine
+	return d
 }
 
 // AssertionError is the error returned when AssertRows/AssertFound fails. errors.Is(err,
@@ -734,38 +782,53 @@ func (d *OpDecorators) guarded() bool {
 	return d.AssertRows >= 0 || d.ProduceCond != nil || len(d.LeafRecs) > 0 || len(d.ValRecs) > 0
 }
 
-// argsExpander appends a Query's bound arguments into dst.
-type argsExpander func(dst *[]any, dialect Dialect, q *Query) error
-
-// Query represents a curried, composable SQL query value with bound typed parameters.
+// Query is a composable SQL query with bound typed parameters, made by a generated <Name>Query
+// constructor and passed to a :name:sqlgen.Query parameter of a statement of any generated package of
+// the same engine. It is immutable: its cache identity (ShapeTag) is derived from its statement and
+// shape when it is made, so it always names the SQL it renders. The zero Query is invalid
+// (ErrUninitializedQuery).
 type Query struct {
-	StmtID   uint32
-	Desc     *QueryDescriptor
-	Input    RenderInput
-	Params   any
-	Expand   argsExpander
-	ShapeTag uint64
+	desc   *QueryDescriptor
+	in     RenderInput
+	params any
+	expand func(dst *[]any, dialect Dialect, params any) error
+	shape  uint64
 }
 
-// IsValid reports whether q was initialized by a statement Query constructor.
+// NewQuery makes the Query of statement desc with shape in and parameters params, whose arguments expand
+// appends. Used by generated code.
+func NewQuery(desc *QueryDescriptor, in RenderInput, params any, expand func(dst *[]any, dialect Dialect, params any) error) Query {
+	return Query{desc: desc, in: in, params: params, expand: expand, shape: queryShape(desc, &in)}
+}
+
+// IsValid reports whether q was made by a statement Query constructor.
 func (q Query) IsValid() bool {
-	return q.Desc != nil && q.Expand != nil
+	return q.desc != nil && q.expand != nil
 }
 
-// AppendArgs validates and appends all bind arguments of q to dst for the given dialect.
-func (q *Query) AppendArgs(dst *[]any, dialect Dialect) error {
+// ShapeTag identifies the SQL q renders, for the cache key of a statement that composes it: equal tags
+// with inexactKeyBit clear mean equal SQL. Used by generated code.
+func (q Query) ShapeTag() uint64 { return q.shape }
+
+// AppendArgs appends the bind arguments of q to dst for a statement generated for engine. A query
+// generated for another engine fails with ErrInvalidArgument. Used by generated code.
+func (q *Query) AppendArgs(dst *[]any, engine Engine) error {
 	if !q.IsValid() {
 		return ErrUninitializedQuery
 	}
-	return q.Expand(dst, dialect, q)
+	if q.desc.engine != 0 && q.desc.engine != engine {
+		return InvalidArgument("query " + strconv.Quote(q.desc.Name) + " was generated for " + q.desc.engine.String() +
+			" and cannot be composed into a statement generated for " + engine.String())
+	}
+	return q.expand(dst, engine.Dialect(), q.params)
 }
 
-// BuildSQL renders the SQL string for q in the given dialect.
+// BuildSQL renders the SQL of q in the given dialect.
 func (q Query) BuildSQL(dialect Dialect) string {
-	if q.Desc == nil {
+	if q.desc == nil {
 		return ""
 	}
-	return BuildComposedSQL(q.Desc, &q.Input, dialect)
+	return BuildComposedSQL(q.desc, &q.in, dialect)
 }
 
 // FromSeq adapts an error-free iter.Seq[T] into an iter.Seq2[T, error].

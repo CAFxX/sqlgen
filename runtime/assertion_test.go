@@ -35,7 +35,7 @@ func TestAssertionErrorNamesStatementAndCounts(t *testing.T) {
 
 	// cat_1 matches 8 of the 32 seeded rows; the assertion expects 5. It is the second queued operation
 	// (index 1) and carries a label.
-	p := NewPipeline(ctx, db, cache, nil, true, DialectQuestion)
+	p := NewPipeline(ctx, db, cache, nil, true, EngineSQLite)
 	ab0 := AcquireArgsCap(1)
 	*ab0 = append(*ab0, "cat_0")
 	p.QueueExec(21, updDesc, RenderInput{}, MakeVariantKey(21, 0, 0, 0), nil, ab0, nil).AssertRows(8)
@@ -62,7 +62,7 @@ func TestAssertionErrorNamesStatementAndCounts(t *testing.T) {
 	}
 
 	// A query assertion reports the statement too.
-	p2 := NewPipeline(ctx, db, cache, nil, true, DialectQuestion)
+	p2 := NewPipeline(ctx, db, cache, nil, true, EngineSQLite)
 	ab2 := AcquireArgsCap(1)
 	*ab2 = append(*ab2, int64(999999))
 	rf := QueueRow[int64](p2, 22, selDesc, RenderInput{}, MakeVariantKey(22, 0, 0, 0), nil, ab2, nil,
@@ -140,7 +140,7 @@ func TestUserManagedTxAssertionFailureDoesNotRollBack(t *testing.T) {
 	}
 	tc := NewTxStmtCache(tx)
 	defer func() { _ = tc.Close() }()
-	p := NewPipeline(ctx, db, cache, tc, true, DialectQuestion)
+	p := NewPipeline(ctx, db, cache, tc, true, EngineSQLite)
 	mk := func(cat string) *[]any {
 		ab := AcquireArgsCap(1)
 		*ab = append(*ab, cat)
@@ -230,7 +230,7 @@ func TestFuturesOfAFailedPipelineReportTheError(t *testing.T) {
 	updDesc, selDesc := assertTestDescs()
 	scan := func(s RowScanner, dst *int64) error { return s.Scan(dst) }
 
-	p := NewPipeline(ctx, db, cache, nil, true, DialectQuestion)
+	p := NewPipeline(ctx, db, cache, nil, true, EngineSQLite)
 	before := p.QueueExec(21, updDesc, RenderInput{}, MakeVariantKey(21, 0, 0, 0), nil, argsOf("cat_0"), nil)
 	get := QueueRow[int64](p, 22, selDesc, RenderInput{}, MakeVariantKey(22, 0, 0, 0), nil, argsOf(int64(1)), nil, scan)
 	failing := p.QueueExec(21, updDesc, RenderInput{}, MakeVariantKey(21, 0, 0, 0), nil, argsOf("cat_1"), nil).AssertRows(5)
@@ -257,7 +257,7 @@ func TestFuturesOfAFailedPipelineReportTheError(t *testing.T) {
 
 	// A build error: nothing ran, every future reports it.
 	buildErr := errors.New("bad argument")
-	p = NewPipeline(ctx, db, cache, nil, true, DialectQuestion)
+	p = NewPipeline(ctx, db, cache, nil, true, EngineSQLite)
 	get = QueueRow[int64](p, 22, selDesc, RenderInput{}, MakeVariantKey(22, 0, 0, 0), nil, argsOf(int64(1)), nil, scan)
 	p.QueueExec(21, updDesc, RenderInput{}, MakeVariantKey(21, 0, 0, 0), nil, argsOf("cat_1"), buildErr)
 	if err := p.Flush(); err != buildErr {

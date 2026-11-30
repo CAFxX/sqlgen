@@ -47,7 +47,7 @@ func TestPipelineNoOpIsNotSentOnTheWire(t *testing.T) {
 
 			var before, noop, after *ExecFuture
 			var noopRows *SliceFuture[int64]
-			p := NewPipeline(context.Background(), db, cache, nil, true, DialectDollar)
+			p := NewPipeline(context.Background(), db, cache, nil, true, EnginePostgres)
 			before = queueTestExec(p)
 			noop = p.QueueExecNoop()
 			noopRows = QueueSliceNoop[int64](p)
@@ -94,7 +94,7 @@ func TestPipelineOnlyNoOpsSendNothing(t *testing.T) {
 			var sl *SliceFuture[int64]
 			var err error
 			if mode == "standalone" {
-				p := NewPipeline(context.Background(), db, cache, nil, true, DialectDollar)
+				p := NewPipeline(context.Background(), db, cache, nil, true, EnginePostgres)
 				ex, sl = p.QueueExecNoop(), QueueSliceNoop[int64](p)
 				err = p.Flush()
 			} else {
@@ -125,7 +125,7 @@ func TestPipelineOnlyNoOpsSendNothing(t *testing.T) {
 func TestPipelineNoOpSequentialSkipsSQL(t *testing.T) {
 	cfg := &mockDriverConfig{}
 	db, cache := noopTestDB(t, cfg)
-	p := NewPipeline(context.Background(), db, cache, nil, false, DialectDollar)
+	p := NewPipeline(context.Background(), db, cache, nil, false, EnginePostgres)
 	a := queueTestExec(p)
 	p.QueueExecNoop()
 	b := queueTestExec(p)
@@ -151,7 +151,7 @@ func TestPipelineNoOpConditionsAndBranches(t *testing.T) {
 		return nil
 	}
 	db, cache := noopTestDB(t, cfg)
-	p := NewPipeline(context.Background(), db, cache, nil, true, DialectDollar)
+	p := NewPipeline(context.Background(), db, cache, nil, true, EnginePostgres)
 	noop := p.QueueExecNoop()
 	var thenExec, elseNoop *ExecFuture
 	res := p.If(noop.NotFound(), func(p *Pipeline) { thenExec = queueTestExec(p) }).Else(func(p *Pipeline) { elseNoop = p.QueueExecNoop() })
@@ -195,7 +195,7 @@ func TestPipelineNoOpAssertion(t *testing.T) {
 	}
 
 	// Only asserted no-ops: nothing at all reaches the driver.
-	p := NewPipeline(context.Background(), db, cache, nil, true, DialectDollar)
+	p := NewPipeline(context.Background(), db, cache, nil, true, EnginePostgres)
 	only := p.QueueExecNoop()
 	only.AssertRows(0)
 	if err := p.Flush(); err != nil {
@@ -209,7 +209,7 @@ func TestPipelineNoOpAssertion(t *testing.T) {
 	}
 
 	// With a real operation: one wire round trip carrying only the real operation.
-	p = NewPipeline(context.Background(), db, cache, nil, true, DialectDollar)
+	p = NewPipeline(context.Background(), db, cache, nil, true, EnginePostgres)
 	real := queueTestExec(p)
 	p.QueueExecNoop().AssertRows(0)
 	if err := p.Flush(); err != nil {
@@ -227,7 +227,7 @@ func TestPipelineNoOpAssertion(t *testing.T) {
 
 	// A failing assertion: the same error the sequential path returns, nothing sent.
 	before := sent()
-	p = NewPipeline(context.Background(), db, cache, nil, true, DialectDollar)
+	p = NewPipeline(context.Background(), db, cache, nil, true, EnginePostgres)
 	queueTestExec(p)
 	failing := p.QueueExecNoop().AssertFound()
 	err := p.Flush()
@@ -248,7 +248,7 @@ func TestPipelineNoOpAssertion(t *testing.T) {
 
 	// Inside an If branch: sequential path (the assertion holds only if the branch is taken).
 	before = sent()
-	p = NewPipeline(context.Background(), db, cache, nil, true, DialectDollar)
+	p = NewPipeline(context.Background(), db, cache, nil, true, EnginePostgres)
 	gate := queueTestExec(p)
 	p.If(gate.Found(), func(p *Pipeline) { p.QueueExecNoop().AssertRows(0) })
 	if err := p.Flush(); err != nil {
@@ -262,7 +262,7 @@ func TestPipelineNoOpAssertion(t *testing.T) {
 	}
 
 	// A failing assertion inside a taken branch (sequential path): the future carries the error too.
-	p = NewPipeline(context.Background(), db, cache, nil, true, DialectDollar)
+	p = NewPipeline(context.Background(), db, cache, nil, true, EnginePostgres)
 	gate = queueTestExec(p)
 	var inBranch *SliceFuture[int]
 	p.If(gate.Found(), func(p *Pipeline) { inBranch = QueueSliceNoop[int](p).AssertRows(2) })
@@ -299,7 +299,7 @@ func TestPipelineNoOpInUserTx(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	p := NewPipeline(context.Background(), db, cache, NewTxStmtCache(tx), true, DialectDollar)
+	p := NewPipeline(context.Background(), db, cache, NewTxStmtCache(tx), true, EnginePostgres)
 	n1 := p.QueueExecNoop()
 	real := queueTestExec(p)
 	if err := p.Flush(); err != nil {

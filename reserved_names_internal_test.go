@@ -157,27 +157,10 @@ statements:
 		t.Errorf("generated declarations missing from reserved name lists: %s", strings.Join(missing, ", "))
 	}
 
-	pl, err := os.ReadFile("runtime/pipeline.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	found := 0
-	for _, line := range strings.Split(string(pl), "\n") {
-		rest, ok := strings.CutPrefix(line, "func (p *Pipeline) ")
-		if !ok {
-			continue
-		}
-		name, _, _ := strings.Cut(rest, "(")
-		if !ast.IsExported(name) {
-			continue
-		}
-		found++
-		if !reservedStatementNames[name] {
-			t.Errorf("runtime.Pipeline method %s is promoted onto the generated Pipeline but missing from reservedStatementNames", name)
-		}
-	}
-	if found == 0 {
-		t.Error("found no exported runtime.Pipeline methods; test is stale")
+	// The generated Pipeline holds the runtime pipeline in an unexported field: no runtime method is
+	// promoted onto it (a statement name could collide with one, and users would reach queue plumbing).
+	if !strings.Contains(string(src), "type Pipeline struct {\n\tp *runtime.Pipeline\n") {
+		t.Error("the generated Pipeline must hold *runtime.Pipeline in the unexported field p, not embed it")
 	}
 }
 

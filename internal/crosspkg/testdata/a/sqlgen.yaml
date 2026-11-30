@@ -1,0 +1,30 @@
+package: a
+out: a_gen.go
+dialect: sqlite
+
+statements:
+  - name: Pick
+    kind: subquery
+    sql: |
+      SELECT id FROM items WHERE grp = :g:int64
+
+  - name: ListItems
+    kind: many
+    result_type: Item
+    sql: |
+      SELECT id:int64, name:string FROM items WHERE id IN (:ids:sqlgen.Query) ORDER BY id
+
+  - name: Wrap
+    kind: subquery
+    sql: |
+      SELECT id FROM items WHERE id IN (:inner:sqlgen.Query)
+
+  - name: Touch
+    kind: exec
+    sql: |
+      UPDATE items SET name = :name:string WHERE id = :id:int64
+
+  - name: SetGrp
+    kind: exec
+    sql: |
+      UPDATE items SET grp = :g:Arg[int64] WHERE id = :id:int64

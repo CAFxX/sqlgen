@@ -52,7 +52,7 @@ func (s *Service) Checkout(ctx context.Context, in CheckoutInput) error {
 	return s.inventory.PipelineTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable}, func(p *ecommerce_inventory.Pipeline) error {
 		p.InsertOrderItems(in.Items).AssertRows(int64(len(in.Items)))
 
-		ledger := fintech_ledger.WrapPipeline(p.Pipeline)
+		ledger := fintech_ledger.WrapPipeline(p.Runtime())
 		buyer := ledger.GetAccount(in.MarketplaceID, in.BuyerAccountID)
 		seller := ledger.GetAccount(in.MarketplaceID, in.SellerAccountID)
 		const maxInt64 = int64(^uint64(0) >> 1)

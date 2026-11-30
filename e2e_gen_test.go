@@ -12,8 +12,11 @@ import (
 	"sync/atomic"
 )
 
+// The runtime contract this file was generated for: it does not compile against another.
+const _ = runtime.GeneratedCodeV1
+
 const sqlDialect = runtime.DialectQuestion
-const sqlDialectName = "sqlite"
+const sqlEngine = runtime.EngineSQLite
 
 // Queries executes strongly-typed SQL statements backed by a two-tier adaptive statement cache.
 type Queries struct {
@@ -74,15 +77,13 @@ func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Quer
 
 // Pipeline queues strongly-typed SQL operations for single-roundtrip execution or sequential fallback.
 type Pipeline struct {
-	*runtime.Pipeline
-	q *Queries
+	p *runtime.Pipeline
+	q *Queries // nil for a view made by WrapPipeline
 }
 
 // Pipeline creates a new Pipeline bound to ctx.
 func (q *Queries) Pipeline(ctx context.Context) *Pipeline {
-	p := runtime.NewPipeline(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlDialect)
-	p.SetEngine(sqlDialectName)
-	return &Pipeline{Pipeline: p, q: q}
+	return &Pipeline{p: runtime.NewPipeline(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine), q: q}
 }
 
 // PipelineTx executes a transactional pipeline batch with optional retry policy.
@@ -90,63 +91,46 @@ func (q *Queries) PipelineTx(ctx context.Context, txOpts *sql.TxOptions, fn func
 	if fn == nil {
 		return runtime.ErrNilArgument
 	}
-	return runtime.RunPipelineTx(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlDialect, txOpts, opts, func(p *runtime.Pipeline) error {
-		p.SetEngine(sqlDialectName)
-		return fn(&Pipeline{Pipeline: p, q: q})
+	return runtime.RunPipelineTx(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine, txOpts, opts, func(p *runtime.Pipeline) error {
+		return fn(&Pipeline{p: p, q: q})
 	})
 }
 
-// WrapPipeline creates this package's typed view of a pipeline owned by another generated package.
-// The original pipeline retains ownership of its DB, transaction, cache, prepared statements and dialect.
+// WrapPipeline returns this package's view of p, a pipeline (or If arm) of another generated package
+// (pass its Runtime()): the operations queued on the view join p, in queue order, in p's transaction
+// and round trip. p keeps its database, transaction, cache and lifecycle; the view cannot Flush it. An
+// operation fails the pipeline with runtime.ErrInvalidArgument when p runs on another engine.
 func WrapPipeline(p *runtime.Pipeline) *Pipeline {
 	if p == nil {
-		panic("sqlgen: cannot wrap a nil runtime.Pipeline")
+		panic("sqlgen: WrapPipeline of a nil *runtime.Pipeline")
 	}
-	p.RequireDialect(sqlDialect)
-	p.RequireEngine(sqlDialectName)
-	return &Pipeline{Pipeline: p}
+	return &Pipeline{p: p}
+}
+
+// Runtime returns the pipeline pl queues on, for the WrapPipeline of another generated package.
+func (pl *Pipeline) Runtime() *runtime.Pipeline { return pl.p }
+
+// Abort fails the pipeline with err when the operation runs (inside an If arm: when the arm is taken);
+// the transaction rolls back. See runtime.Pipeline.Abort.
+func (pl *Pipeline) Abort(err error) { pl.p.Abort(err) }
+
+// Flush runs the queued operations (outside PipelineTx). See runtime.Pipeline.Flush. A view made by
+// WrapPipeline cannot flush: the pipeline's owner does.
+func (pl *Pipeline) Flush() error {
+	if pl.q == nil {
+		return runtime.InvalidArgument("Flush was called on a view made by WrapPipeline; the pipeline's owner flushes it")
+	}
+	return pl.p.Flush()
 }
 
 // If starts an If chain on pl: fn queues the arm's operations on the handle it receives, which runs
 // them only when cond holds. That handle can queue only while fn runs, and no other handle can meanwhile.
 // Add arms with ElseIf and Else (at most one arm runs); Taken(i) reports which one ran.
 func (pl *Pipeline) If(cond runtime.PipelineCond, fn func(*Pipeline)) *runtime.IfChain[*Pipeline] {
-	return runtime.If(pl.Pipeline, cond, fn, pl.arm)
+	return runtime.If(pl.p, cond, fn, pl.arm)
 }
 
-func (pl *Pipeline) arm(h *runtime.Pipeline) *Pipeline { return &Pipeline{Pipeline: h, q: pl.q} }
-
-func (pl *Pipeline) fastSlot(colMask uint64, index int) *runtime.FastStmtSlot {
-	if pl.q == nil {
-		return nil
-	}
-	var slot *runtime.FastStmtSlot
-	switch index {
-	case 0:
-		slot = &pl.q.fastSlots[0]
-	case 1:
-		slot = &pl.q.fastSlots[1]
-	case 2:
-		slot = &pl.q.fastSlots[2]
-	case 3:
-		slot = &pl.q.fastSlots[3]
-	case 4:
-		slot = &pl.q.fastSlots[4]
-	case 5:
-		slot = &pl.q.fastSlots[5]
-	case 6:
-		slot = &pl.q.fastSlots[6]
-	case 7:
-		slot = &pl.q.fastSlots[7]
-	case 8:
-		slot = &pl.q.fastSlots[8]
-	case 9:
-		slot = &pl.q.fastSlots[9]
-	default:
-		return nil
-	}
-	return runtime.FastSlot(colMask, slot)
-}
+func (pl *Pipeline) arm(h *runtime.Pipeline) *Pipeline { return &Pipeline{p: h, q: pl.q} }
 
 type BatchUserInput struct {
 	ID     int64
@@ -356,8 +340,6 @@ type QuadItem struct {
 	CreatedTs int64
 }
 
-const stmtIDCreateUser uint32 = 1
-
 type paramsCreateUser struct {
 	ID    int64
 	OrgID int64
@@ -367,9 +349,8 @@ type paramsCreateUser struct {
 	Bio   string
 }
 
-var descCreateUser = &runtime.QueryDescriptor{
+var descCreateUser = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:      "CreateUser",
-	StmtID:    1,
 	StmtVerb:  runtime.VerbInsert,
 	StaticSQL: "INSERT INTO users (id, org_id, email, role, score, bio)\nVALUES (?, ?, ?, ?, ?, ?)",
 	Segments:  []string{"INSERT INTO users (id, org_id, email, role, score, bio)\n", "", ", ", ", ", ", ", ", ", ", ", "", ""},
@@ -383,7 +364,7 @@ var descCreateUser = &runtime.QueryDescriptor{
 		{Kind: runtime.SlotScalar},
 		{Kind: runtime.SlotInsertValuesClose},
 	},
-}
+})
 
 func expandCreateUserParams(dst *[]any, dialect runtime.Dialect, p paramsCreateUser) error {
 	_ = dialect
@@ -405,7 +386,7 @@ func computeCreateUserKey(p paramsCreateUser) (runtime.VariantKey, uint64, uint6
 	var hasSeek bool
 	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 10
-	vk := runtime.MakeVariantKey(stmtIDCreateUser, colMask, flagMask, orderKey)
+	vk := runtime.MakeVariantKey(descCreateUser.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -426,7 +407,7 @@ func (q *Queries) CreateUser(ctx context.Context, id int64, orgID int64, email s
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, stmtIDCreateUser, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[0], sqlDialect, descCreateUser, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descCreateUser.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[0], sqlDialect, descCreateUser, &in, (*argBuf)...)
 }
 
 func (pl *Pipeline) CreateUser(id int64, orgID int64, email string, role string, score int64, bio string) *runtime.ExecFuture {
@@ -445,10 +426,12 @@ func (pl *Pipeline) CreateUser(id int64, orgID int64, email string, role string,
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return pl.Pipeline.QueueExec(stmtIDCreateUser, descCreateUser, in, vk.WithInexact(pl.q == nil), pl.fastSlot(colMask, 0), argBuf, expandErr)
+	var slot *atomic.Pointer[runtime.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[0]
+	}
+	return pl.p.QueueExec(descCreateUser.StmtID, descCreateUser, in, vk, slot, argBuf, expandErr)
 }
-
-const stmtIDGetUserByID uint32 = 2
 
 const (
 	GetUserByIDColID    uint64 = 1 << 0
@@ -465,9 +448,8 @@ type paramsGetUserByID struct {
 	SelectCols uint64
 }
 
-var descGetUserByID = &runtime.QueryDescriptor{
+var descGetUserByID = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:      "GetUserByID",
-	StmtID:    2,
 	StmtVerb:  runtime.VerbSelect,
 	StaticSQL: "SELECT id, org_id, email, role, score, bio\nFROM users\nWHERE id = ?",
 	Segments:  []string{"SELECT ", "\n", "FROM users\nWHERE id = ", "", ""},
@@ -479,7 +461,7 @@ var descGetUserByID = &runtime.QueryDescriptor{
 	},
 	SelectColExprs: []string{"id", "org_id", "email", "role", "score", "bio"},
 	ResultCols:     []string{"id", "org_id", "email", "role", "score", "bio"},
-}
+})
 
 func expandGetUserByIDParams(dst *[]any, dialect runtime.Dialect, p paramsGetUserByID) error {
 	_ = dialect
@@ -488,8 +470,8 @@ func expandGetUserByIDParams(dst *[]any, dialect runtime.Dialect, p paramsGetUse
 	return nil
 }
 
-func expandGetUserByIDArgs(dst *[]any, dialect runtime.Dialect, q *runtime.Query) error {
-	return expandGetUserByIDParams(dst, dialect, q.Params.(paramsGetUserByID))
+func expandGetUserByIDArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+	return expandGetUserByIDParams(dst, dialect, params.(paramsGetUserByID))
 }
 
 func computeGetUserByIDKey(p paramsGetUserByID) (runtime.VariantKey, uint64, uint64, int) {
@@ -504,7 +486,7 @@ func computeGetUserByIDKey(p paramsGetUserByID) (runtime.VariantKey, uint64, uin
 	var hasSeek bool
 	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
-	vk := runtime.MakeVariantKey(stmtIDGetUserByID, colMask, flagMask, orderKey)
+	vk := runtime.MakeVariantKey(descGetUserByID.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -519,16 +501,7 @@ func GetUserByIDQuery(id int64, selectCols ...uint64) runtime.Query {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	orderKey := runtime.EncodeOrderKey(in.OrderSpec, in.HasSeek)
-	shapeTag := runtime.ComputeQueryShape(descGetUserByID, colMask, flagMask, orderKey, false)
-	return runtime.Query{
-		StmtID:   stmtIDGetUserByID,
-		Desc:     descGetUserByID,
-		Input:    in,
-		Params:   p,
-		Expand:   expandGetUserByIDArgs,
-		ShapeTag: shapeTag,
-	}
+	return runtime.NewQuery(descGetUserByID, in, p, expandGetUserByIDArgs)
 }
 
 func scanGetUserByIDRow(scanner interface{ Scan(...any) error }, dst *User, colMask uint64, p paramsGetUserByID) error {
@@ -588,7 +561,7 @@ func (q *Queries) GetUserByID(ctx context.Context, id int64, selectCols ...uint6
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, stmtIDGetUserByID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, runtime.FastSlot(colMask, &q.fastSlots[1]), sqlDialect, descGetUserByID, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descGetUserByID.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, runtime.FastSlot(colMask, &q.fastSlots[1]), sqlDialect, descGetUserByID, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -613,12 +586,14 @@ func (pl *Pipeline) GetUserByID(id int64, selectCols ...uint64) *runtime.RowFutu
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return runtime.QueueRow(pl.Pipeline, stmtIDGetUserByID, descGetUserByID, in, vk.WithInexact(pl.q == nil), pl.fastSlot(colMask, 1), argBuf, expandErr,
+	var slot *atomic.Pointer[runtime.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[1]
+	}
+	return runtime.QueueRow(pl.p, descGetUserByID.StmtID, descGetUserByID, in, vk, runtime.FastSlot(colMask, slot), argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *User) error { return scanGetUserByIDRow(rs, dst, colMask, p) },
 	)
 }
-
-const stmtIDListUsersByIDs uint32 = 3
 
 const (
 	ListUsersByIDsColID    uint64 = 1 << 0
@@ -635,9 +610,8 @@ type paramsListUsersByIDs struct {
 	SelectCols uint64
 }
 
-var descListUsersByIDs = &runtime.QueryDescriptor{
+var descListUsersByIDs = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:       "ListUsersByIDs",
-	StmtID:     3,
 	StmtVerb:   runtime.VerbSelect,
 	TopOrderBy: true,
 	Segments:   []string{"SELECT ", "\n", "FROM users\nWHERE id IN (", ")\n", "ORDER BY id ASC"},
@@ -649,7 +623,7 @@ var descListUsersByIDs = &runtime.QueryDescriptor{
 	},
 	SelectColExprs: []string{"id", "org_id", "email", "role", "score", "bio"},
 	NumSlices:      1,
-}
+})
 
 func expandListUsersByIDsParams(dst *[]any, dialect runtime.Dialect, p paramsListUsersByIDs) error {
 	_ = dialect
@@ -673,8 +647,8 @@ func expandListUsersByIDsParams(dst *[]any, dialect runtime.Dialect, p paramsLis
 	return nil
 }
 
-func expandListUsersByIDsArgs(dst *[]any, dialect runtime.Dialect, q *runtime.Query) error {
-	return expandListUsersByIDsParams(dst, dialect, q.Params.(paramsListUsersByIDs))
+func expandListUsersByIDsArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+	return expandListUsersByIDsParams(dst, dialect, params.(paramsListUsersByIDs))
 }
 
 func computeListUsersByIDsKey(p paramsListUsersByIDs) (runtime.VariantKey, uint64, uint64, int) {
@@ -692,7 +666,7 @@ func computeListUsersByIDsKey(p paramsListUsersByIDs) (runtime.VariantKey, uint6
 	var d0 uint64
 	d0 = uint64(len(p.IDs))
 	approxArgs += len(p.IDs)
-	vk := runtime.MakeVariantKey(stmtIDListUsersByIDs, colMask, flagMask, orderKey, d0)
+	vk := runtime.MakeVariantKey(descListUsersByIDs.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -710,18 +684,7 @@ func ListUsersByIDsQuery(ids []int64, selectCols ...uint64) runtime.Query {
 		FlagMask:  flagMask,
 		SliceLens: sliceLensBuf[:],
 	}
-	orderKey := runtime.EncodeOrderKey(in.OrderSpec, in.HasSeek)
-	var shapeLens [1]int
-	copy(shapeLens[:], in.SliceLens)
-	shapeTag := runtime.ComputeQueryShape(descListUsersByIDs, colMask, flagMask, orderKey, false, shapeLens[:]...)
-	return runtime.Query{
-		StmtID:   stmtIDListUsersByIDs,
-		Desc:     descListUsersByIDs,
-		Input:    in,
-		Params:   p,
-		Expand:   expandListUsersByIDsArgs,
-		ShapeTag: shapeTag,
-	}
+	return runtime.NewQuery(descListUsersByIDs, in, p, expandListUsersByIDsArgs)
 }
 
 func scanListUsersByIDsRow(scanner interface{ Scan(...any) error }, dst *User, colMask uint64, p paramsListUsersByIDs) error {
@@ -777,7 +740,7 @@ func (q *Queries) ListUsersByIDs(ctx context.Context, ids []int64, selectCols ..
 	}
 	_, colMask, flagMask, _ := computeListUsersByIDsKey(p)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
-	firstChunk := q.cache.PlanBatchChunk(stmtIDListUsersByIDs, colMask, flagMask, totalRows, maxRows, false)
+	firstChunk := q.cache.PlanBatchChunk(descListUsersByIDs.StmtID, colMask, flagMask, totalRows, maxRows, false)
 	targetQ := q
 	var autoTx *sql.Tx
 	if q.txCache == nil && firstChunk < totalRows {
@@ -827,14 +790,14 @@ func (q *Queries) ListUsersByIDsSeq(ctx context.Context, ids []int64, selectCols
 		_, colMask, flagMask, _ := computeListUsersByIDsKey(p)
 		shapeTag := runtime.ComputeBatchShapeTag(colMask, flagMask)
 		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
-		firstChunk := q.cache.PlanBatchChunk(stmtIDListUsersByIDs, colMask, flagMask, totalRows, maxRows, true)
+		firstChunk := q.cache.PlanBatchChunk(descListUsersByIDs.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var ms *runtime.ManagedStmt
 		defer runtime.ReleaseRows(&sqlRows, &ms)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
-				chunkSize = q.cache.PlanBatchChunk(stmtIDListUsersByIDs, colMask, flagMask, totalRows-offset, maxRows, false)
+				chunkSize = q.cache.PlanBatchChunk(descListUsersByIDs.StmtID, colMask, flagMask, totalRows-offset, maxRows, false)
 			}
 			chunkRows := ids[offset : offset+chunkSize]
 			chunkP := p
@@ -857,7 +820,7 @@ func (q *Queries) ListUsersByIDsSeq(ctx context.Context, ids []int64, selectCols
 				SliceLens: sliceLensBuf[:],
 			}
 			var err error
-			sqlRows, ms, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, stmtIDListUsersByIDs, shapeTag, chunkSize, nil, sqlDialect, descListUsersByIDs, &in, (*argBuf)...)
+			sqlRows, ms, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descListUsersByIDs.StmtID, shapeTag, chunkSize, nil, sqlDialect, descListUsersByIDs, &in, (*argBuf)...)
 			runtime.ReleaseArgs(argBuf)
 			if err != nil {
 				yield(zero, err)
@@ -903,12 +866,10 @@ func (pl *Pipeline) ListUsersByIDs(ids []int64, selectCols ...uint64) *runtime.S
 		FlagMask:  flagMask,
 		SliceLens: sliceLensBuf[:],
 	}
-	return runtime.QueueSlice(pl.Pipeline, stmtIDListUsersByIDs, descListUsersByIDs, in, vk.WithInexact(pl.q == nil), nil, argBuf, expandErr,
+	return runtime.QueueSlice(pl.p, descListUsersByIDs.StmtID, descListUsersByIDs, in, vk, nil, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *User) error { return scanListUsersByIDsRow(rs, dst, colMask, p) },
 	)
 }
-
-const stmtIDSelectUserProfileSubset uint32 = 4
 
 const (
 	SelectUserProfileSubsetColID    uint64 = 1 << 0
@@ -924,9 +885,8 @@ type SelectUserProfileSubsetParams struct {
 	SelectCols uint64
 }
 
-var descSelectUserProfileSubset = &runtime.QueryDescriptor{
+var descSelectUserProfileSubset = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:       "SelectUserProfileSubset",
-	StmtID:     4,
 	StmtVerb:   runtime.VerbSelect,
 	TopOrderBy: true,
 	Segments:   []string{"SELECT ", "\n", "\n", "FROM users u\nWHERE u.org_id = ", "\n", "ORDER BY u.id ASC"},
@@ -940,7 +900,7 @@ var descSelectUserProfileSubset = &runtime.QueryDescriptor{
 		{Kind: runtime.SlotSelectGuardHaving},
 	},
 	SelectColExprs: []string{"u.id", "u.email", "u.role", "u.score"},
-}
+})
 
 func expandSelectUserProfileSubsetParams(dst *[]any, dialect runtime.Dialect, p SelectUserProfileSubsetParams) error {
 	_ = dialect
@@ -951,8 +911,8 @@ func expandSelectUserProfileSubsetParams(dst *[]any, dialect runtime.Dialect, p 
 	return nil
 }
 
-func expandSelectUserProfileSubsetArgs(dst *[]any, dialect runtime.Dialect, q *runtime.Query) error {
-	return expandSelectUserProfileSubsetParams(dst, dialect, q.Params.(SelectUserProfileSubsetParams))
+func expandSelectUserProfileSubsetArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+	return expandSelectUserProfileSubsetParams(dst, dialect, params.(SelectUserProfileSubsetParams))
 }
 
 func computeSelectUserProfileSubsetKey(p SelectUserProfileSubsetParams) (runtime.VariantKey, uint64, uint64, int) {
@@ -970,7 +930,7 @@ func computeSelectUserProfileSubsetKey(p SelectUserProfileSubsetParams) (runtime
 	var hasSeek bool
 	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
-	vk := runtime.MakeVariantKey(stmtIDSelectUserProfileSubset, colMask, flagMask, orderKey)
+	vk := runtime.MakeVariantKey(descSelectUserProfileSubset.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -981,16 +941,7 @@ func SelectUserProfileSubsetQuery(p SelectUserProfileSubsetParams) runtime.Query
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	orderKey := runtime.EncodeOrderKey(in.OrderSpec, in.HasSeek)
-	shapeTag := runtime.ComputeQueryShape(descSelectUserProfileSubset, colMask, flagMask, orderKey, false)
-	return runtime.Query{
-		StmtID:   stmtIDSelectUserProfileSubset,
-		Desc:     descSelectUserProfileSubset,
-		Input:    in,
-		Params:   p,
-		Expand:   expandSelectUserProfileSubsetArgs,
-		ShapeTag: shapeTag,
-	}
+	return runtime.NewQuery(descSelectUserProfileSubset, in, p, expandSelectUserProfileSubsetArgs)
 }
 
 func scanSelectUserProfileSubsetRow(scanner interface{ Scan(...any) error }, dst *SelectUserProfileSubsetRow, colMask uint64, p SelectUserProfileSubsetParams) error {
@@ -1047,7 +998,7 @@ func (q *Queries) SelectUserProfileSubsetSeq(ctx context.Context, p SelectUserPr
 			ColMask:  colMask,
 			FlagMask: flagMask,
 		}
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, stmtIDSelectUserProfileSubset, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descSelectUserProfileSubset, &in, (*argBuf)...)
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descSelectUserProfileSubset.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descSelectUserProfileSubset, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
@@ -1080,14 +1031,12 @@ func (pl *Pipeline) SelectUserProfileSubset(p SelectUserProfileSubsetParams) *ru
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return runtime.QueueSlice(pl.Pipeline, stmtIDSelectUserProfileSubset, descSelectUserProfileSubset, in, vk.WithInexact(pl.q == nil), nil, argBuf, expandErr,
+	return runtime.QueueSlice(pl.p, descSelectUserProfileSubset.StmtID, descSelectUserProfileSubset, in, vk, nil, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *SelectUserProfileSubsetRow) error {
 			return scanSelectUserProfileSubsetRow(rs, dst, colMask, p)
 		},
 	)
 }
-
-const stmtIDSearchUsersCoupled uint32 = 5
 
 const (
 	SearchUsersCoupledColID    uint64 = 1 << 0
@@ -1104,9 +1053,8 @@ type SearchUsersCoupledParams struct {
 	SelectCols uint64
 }
 
-var descSearchUsersCoupled = &runtime.QueryDescriptor{
+var descSearchUsersCoupled = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:       "SearchUsersCoupled",
-	StmtID:     5,
 	StmtVerb:   runtime.VerbSelect,
 	TopOrderBy: true,
 	Segments:   []string{"SELECT ", "\n", "\n", "FROM users u\n", "\nWHERE 1=1\n", "\n", "\n", "ORDER BY u.id ASC"},
@@ -1140,7 +1088,7 @@ var descSearchUsersCoupled = &runtime.QueryDescriptor{
 	SelectColExprs: []string{"u.id", "u.email"},
 	NumSlices:      2,
 	NumSubs:        1,
-}
+})
 
 func expandSearchUsersCoupledParams(dst *[]any, dialect runtime.Dialect, p SearchUsersCoupledParams) error {
 	_ = dialect
@@ -1156,7 +1104,7 @@ func expandSearchUsersCoupledParams(dst *[]any, dialect runtime.Dialect, p Searc
 		for _, v := range p.OrgTiers {
 			*dst = append(*dst, v)
 		}
-		if err := p.OrgSub.AppendArgs(dst, dialect); err != nil {
+		if err := p.OrgSub.AppendArgs(dst, sqlEngine); err != nil {
 			return err
 		}
 	}
@@ -1171,8 +1119,8 @@ func expandSearchUsersCoupledParams(dst *[]any, dialect runtime.Dialect, p Searc
 	return nil
 }
 
-func expandSearchUsersCoupledArgs(dst *[]any, dialect runtime.Dialect, q *runtime.Query) error {
-	return expandSearchUsersCoupledParams(dst, dialect, q.Params.(SearchUsersCoupledParams))
+func expandSearchUsersCoupledArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+	return expandSearchUsersCoupledParams(dst, dialect, params.(SearchUsersCoupledParams))
 }
 
 func computeSearchUsersCoupledKey(p SearchUsersCoupledParams) (runtime.VariantKey, uint64, uint64, int) {
@@ -1200,14 +1148,14 @@ func computeSearchUsersCoupledKey(p SearchUsersCoupledParams) (runtime.VariantKe
 	}
 	var d1 uint64
 	if p.WithOrg {
-		d1 = p.OrgSub.ShapeTag
+		d1 = p.OrgSub.ShapeTag()
 	}
 	var d2 uint64
 	if p.WithRoles {
 		d2 = uint64(len(p.Roles))
 		approxArgs += len(p.Roles)
 	}
-	vk := runtime.MakeVariantKey(stmtIDSearchUsersCoupled, colMask, flagMask, orderKey, d0, d1, d2)
+	vk := runtime.MakeVariantKey(descSearchUsersCoupled.StmtID, colMask, flagMask, orderKey, d0, d1, d2)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -1231,21 +1179,7 @@ func SearchUsersCoupledQuery(p SearchUsersCoupledParams) runtime.Query {
 		SliceLens: sliceLensBuf[:],
 		Subs:      subsBuf[:],
 	}
-	orderKey := runtime.EncodeOrderKey(in.OrderSpec, in.HasSeek)
-	var shapeLens [3]int
-	copy(shapeLens[:], in.SliceLens)
-	for i, sub := range in.Subs {
-		shapeLens[2+i] = int(sub.ShapeTag)
-	}
-	shapeTag := runtime.ComputeQueryShape(descSearchUsersCoupled, colMask, flagMask, orderKey, true, shapeLens[:]...)
-	return runtime.Query{
-		StmtID:   stmtIDSearchUsersCoupled,
-		Desc:     descSearchUsersCoupled,
-		Input:    in,
-		Params:   p,
-		Expand:   expandSearchUsersCoupledArgs,
-		ShapeTag: shapeTag,
-	}
+	return runtime.NewQuery(descSearchUsersCoupled, in, p, expandSearchUsersCoupledArgs)
 }
 
 func scanSearchUsersCoupledRow(scanner interface{ Scan(...any) error }, dst *SearchUsersCoupledRow, colMask uint64, p SearchUsersCoupledParams) error {
@@ -1310,7 +1244,7 @@ func (q *Queries) SearchUsersCoupledSeq(ctx context.Context, p SearchUsersCouple
 			SliceLens: sliceLensBuf[:],
 			Subs:      subsBuf[:],
 		}
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, stmtIDSearchUsersCoupled, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descSearchUsersCoupled, &in, (*argBuf)...)
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descSearchUsersCoupled.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descSearchUsersCoupled, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
@@ -1356,14 +1290,12 @@ func (pl *Pipeline) SearchUsersCoupled(p SearchUsersCoupledParams) *runtime.Slic
 		SliceLens: sliceLensBuf[:],
 		Subs:      subsBuf[:],
 	}
-	return runtime.QueueSlice(pl.Pipeline, stmtIDSearchUsersCoupled, descSearchUsersCoupled, in, vk.WithInexact(pl.q == nil), nil, argBuf, expandErr,
+	return runtime.QueueSlice(pl.p, descSearchUsersCoupled.StmtID, descSearchUsersCoupled, in, vk, nil, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *SearchUsersCoupledRow) error {
 			return scanSearchUsersCoupledRow(rs, dst, colMask, p)
 		},
 	)
 }
-
-const stmtIDSubOrgsByMinID uint32 = 6
 
 type SubOrgsByMinIDParams struct {
 	MinID      int64
@@ -1371,9 +1303,8 @@ type SubOrgsByMinIDParams struct {
 	OnlyActive bool
 }
 
-var descSubOrgsByMinID = &runtime.QueryDescriptor{
+var descSubOrgsByMinID = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:     "SubOrgsByMinID",
-	StmtID:   6,
 	StmtVerb: runtime.VerbSelect,
 	Segments: []string{"SELECT id ", "FROM orgs WHERE id >= ", " ", "", ""},
 	Slots: []runtime.Slot{
@@ -1387,7 +1318,7 @@ var descSubOrgsByMinID = &runtime.QueryDescriptor{
 		}},
 		{Kind: runtime.SlotSelectGuardHaving},
 	},
-}
+})
 
 func expandSubOrgsByMinIDParams(dst *[]any, dialect runtime.Dialect, p SubOrgsByMinIDParams) error {
 	_ = dialect
@@ -1399,8 +1330,8 @@ func expandSubOrgsByMinIDParams(dst *[]any, dialect runtime.Dialect, p SubOrgsBy
 	return nil
 }
 
-func expandSubOrgsByMinIDArgs(dst *[]any, dialect runtime.Dialect, q *runtime.Query) error {
-	return expandSubOrgsByMinIDParams(dst, dialect, q.Params.(SubOrgsByMinIDParams))
+func expandSubOrgsByMinIDArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+	return expandSubOrgsByMinIDParams(dst, dialect, params.(SubOrgsByMinIDParams))
 }
 
 func computeSubOrgsByMinIDKey(p SubOrgsByMinIDParams) (runtime.VariantKey, uint64, uint64, int) {
@@ -1414,7 +1345,7 @@ func computeSubOrgsByMinIDKey(p SubOrgsByMinIDParams) (runtime.VariantKey, uint6
 	var hasSeek bool
 	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 6
-	vk := runtime.MakeVariantKey(stmtIDSubOrgsByMinID, colMask, flagMask, orderKey)
+	vk := runtime.MakeVariantKey(descSubOrgsByMinID.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -1425,19 +1356,8 @@ func SubOrgsByMinIDQuery(p SubOrgsByMinIDParams) runtime.Query {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	orderKey := runtime.EncodeOrderKey(in.OrderSpec, in.HasSeek)
-	shapeTag := runtime.ComputeQueryShape(descSubOrgsByMinID, colMask, flagMask, orderKey, false)
-	return runtime.Query{
-		StmtID:   stmtIDSubOrgsByMinID,
-		Desc:     descSubOrgsByMinID,
-		Input:    in,
-		Params:   p,
-		Expand:   expandSubOrgsByMinIDArgs,
-		ShapeTag: shapeTag,
-	}
+	return runtime.NewQuery(descSubOrgsByMinID, in, p, expandSubOrgsByMinIDArgs)
 }
-
-const stmtIDPageUsers uint32 = 7
 
 const (
 	PageUsersColID    uint64 = 1 << 0
@@ -1485,9 +1405,8 @@ type PageUsersParams struct {
 	SelectCols uint64
 }
 
-var descPageUsers = &runtime.QueryDescriptor{
+var descPageUsers = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:       "PageUsers",
-	StmtID:     7,
 	StmtVerb:   runtime.VerbSelect,
 	TopOrderBy: true,
 	Segments:   []string{"SELECT ", "\n", "FROM users\nWHERE ", "\n", "\n", "ORDER BY ", "\nLIMIT ", ""},
@@ -1507,7 +1426,7 @@ var descPageUsers = &runtime.QueryDescriptor{
 	},
 	SelectColExprs: []string{"id", "role", "score", "email"},
 	OrderCols:      []string{"role", "score", "id"},
-}
+})
 
 func expandPageUsersParams(dst *[]any, dialect runtime.Dialect, p PageUsersParams) error {
 	_ = dialect
@@ -1528,8 +1447,8 @@ func expandPageUsersParams(dst *[]any, dialect runtime.Dialect, p PageUsersParam
 	return nil
 }
 
-func expandPageUsersArgs(dst *[]any, dialect runtime.Dialect, q *runtime.Query) error {
-	return expandPageUsersParams(dst, dialect, q.Params.(PageUsersParams))
+func expandPageUsersArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+	return expandPageUsersParams(dst, dialect, params.(PageUsersParams))
 }
 
 func computePageUsersKey(p PageUsersParams) (runtime.VariantKey, uint64, uint64, int) {
@@ -1552,7 +1471,7 @@ func computePageUsersKey(p PageUsersParams) (runtime.VariantKey, uint64, uint64,
 	orderSpec = p.Order
 	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 8
-	vk := runtime.MakeVariantKey(stmtIDPageUsers, colMask, flagMask, orderKey)
+	vk := runtime.MakeVariantKey(descPageUsers.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -1565,16 +1484,7 @@ func PageUsersQuery(p PageUsersParams) runtime.Query {
 		OrderSpec: p.Order,
 		HasSeek:   p.Seek.IsActive(),
 	}
-	orderKey := runtime.EncodeOrderKey(in.OrderSpec, in.HasSeek)
-	shapeTag := runtime.ComputeQueryShape(descPageUsers, colMask, flagMask, orderKey, false)
-	return runtime.Query{
-		StmtID:   stmtIDPageUsers,
-		Desc:     descPageUsers,
-		Input:    in,
-		Params:   p,
-		Expand:   expandPageUsersArgs,
-		ShapeTag: shapeTag,
-	}
+	return runtime.NewQuery(descPageUsers, in, p, expandPageUsersArgs)
 }
 
 func scanPageUsersRow(scanner interface{ Scan(...any) error }, dst *PageUsersRow, colMask uint64, p PageUsersParams) error {
@@ -1632,7 +1542,7 @@ func (q *Queries) PageUsersSeq(ctx context.Context, p PageUsersParams) iter.Seq2
 			OrderSpec: p.Order,
 			HasSeek:   p.Seek.IsActive(),
 		}
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, stmtIDPageUsers, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descPageUsers, &in, (*argBuf)...)
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descPageUsers.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descPageUsers, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
@@ -1667,12 +1577,10 @@ func (pl *Pipeline) PageUsers(p PageUsersParams) *runtime.SliceFuture[PageUsersR
 		OrderSpec: p.Order,
 		HasSeek:   p.Seek.IsActive(),
 	}
-	return runtime.QueueSlice(pl.Pipeline, stmtIDPageUsers, descPageUsers, in, vk.WithInexact(pl.q == nil), nil, argBuf, expandErr,
+	return runtime.QueueSlice(pl.p, descPageUsers.StmtID, descPageUsers, in, vk, nil, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *PageUsersRow) error { return scanPageUsersRow(rs, dst, colMask, p) },
 	)
 }
-
-const stmtIDUsersFromCTEAndInSubquery uint32 = 8
 
 const (
 	UsersFromCTEAndInSubqueryColID    uint64 = 1 << 0
@@ -1686,9 +1594,8 @@ type paramsUsersFromCTEAndInSubquery struct {
 	SelectCols uint64
 }
 
-var descUsersFromCTEAndInSubquery = &runtime.QueryDescriptor{
+var descUsersFromCTEAndInSubquery = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:       "UsersFromCTEAndInSubquery",
-	StmtID:     8,
 	StmtVerb:   runtime.VerbSelect,
 	TopOrderBy: true,
 	Segments:   []string{"WITH filtered AS (", ")\nSELECT ", "\n", "FROM filtered f\nWHERE f.id IN (", ")\n", "ORDER BY f.id ASC"},
@@ -1701,22 +1608,22 @@ var descUsersFromCTEAndInSubquery = &runtime.QueryDescriptor{
 	},
 	SelectColExprs: []string{"f.id", "f.email"},
 	NumSubs:        2,
-}
+})
 
 func expandUsersFromCTEAndInSubqueryParams(dst *[]any, dialect runtime.Dialect, p paramsUsersFromCTEAndInSubquery) error {
 	_ = dialect
 	_ = p
-	if err := p.Ctesub.AppendArgs(dst, dialect); err != nil {
+	if err := p.Ctesub.AppendArgs(dst, sqlEngine); err != nil {
 		return err
 	}
-	if err := p.Idsub.AppendArgs(dst, dialect); err != nil {
+	if err := p.Idsub.AppendArgs(dst, sqlEngine); err != nil {
 		return err
 	}
 	return nil
 }
 
-func expandUsersFromCTEAndInSubqueryArgs(dst *[]any, dialect runtime.Dialect, q *runtime.Query) error {
-	return expandUsersFromCTEAndInSubqueryParams(dst, dialect, q.Params.(paramsUsersFromCTEAndInSubquery))
+func expandUsersFromCTEAndInSubqueryArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+	return expandUsersFromCTEAndInSubqueryParams(dst, dialect, params.(paramsUsersFromCTEAndInSubquery))
 }
 
 func computeUsersFromCTEAndInSubqueryKey(p paramsUsersFromCTEAndInSubquery) (runtime.VariantKey, uint64, uint64, int) {
@@ -1732,10 +1639,10 @@ func computeUsersFromCTEAndInSubqueryKey(p paramsUsersFromCTEAndInSubquery) (run
 	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 6
 	var d0 uint64
-	d0 = p.Ctesub.ShapeTag
+	d0 = p.Ctesub.ShapeTag()
 	var d1 uint64
-	d1 = p.Idsub.ShapeTag
-	vk := runtime.MakeVariantKey(stmtIDUsersFromCTEAndInSubquery, colMask, flagMask, orderKey, d0, d1)
+	d1 = p.Idsub.ShapeTag()
+	vk := runtime.MakeVariantKey(descUsersFromCTEAndInSubquery.StmtID, colMask, flagMask, orderKey, d0, d1)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -1755,20 +1662,7 @@ func UsersFromCTEAndInSubqueryQuery(ctesub runtime.Query, idsub runtime.Query, s
 		FlagMask: flagMask,
 		Subs:     subsBuf[:],
 	}
-	orderKey := runtime.EncodeOrderKey(in.OrderSpec, in.HasSeek)
-	var shapeLens [2]int
-	for i, sub := range in.Subs {
-		shapeLens[0+i] = int(sub.ShapeTag)
-	}
-	shapeTag := runtime.ComputeQueryShape(descUsersFromCTEAndInSubquery, colMask, flagMask, orderKey, true, shapeLens[:]...)
-	return runtime.Query{
-		StmtID:   stmtIDUsersFromCTEAndInSubquery,
-		Desc:     descUsersFromCTEAndInSubquery,
-		Input:    in,
-		Params:   p,
-		Expand:   expandUsersFromCTEAndInSubqueryArgs,
-		ShapeTag: shapeTag,
-	}
+	return runtime.NewQuery(descUsersFromCTEAndInSubquery, in, p, expandUsersFromCTEAndInSubqueryArgs)
 }
 
 func scanUsersFromCTEAndInSubqueryRow(scanner interface{ Scan(...any) error }, dst *UsersFromCTEAndInSubqueryRow, colMask uint64, p paramsUsersFromCTEAndInSubquery) error {
@@ -1825,7 +1719,7 @@ func (q *Queries) UsersFromCTEAndInSubquerySeq(ctx context.Context, ctesub runti
 			FlagMask: flagMask,
 			Subs:     subsBuf[:],
 		}
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, stmtIDUsersFromCTEAndInSubquery, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descUsersFromCTEAndInSubquery, &in, (*argBuf)...)
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descUsersFromCTEAndInSubquery.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descUsersFromCTEAndInSubquery, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
@@ -1867,22 +1761,19 @@ func (pl *Pipeline) UsersFromCTEAndInSubquery(ctesub runtime.Query, idsub runtim
 		FlagMask: flagMask,
 		Subs:     subsBuf[:],
 	}
-	return runtime.QueueSlice(pl.Pipeline, stmtIDUsersFromCTEAndInSubquery, descUsersFromCTEAndInSubquery, in, vk.WithInexact(pl.q == nil), nil, argBuf, expandErr,
+	return runtime.QueueSlice(pl.p, descUsersFromCTEAndInSubquery.StmtID, descUsersFromCTEAndInSubquery, in, vk, nil, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *UsersFromCTEAndInSubqueryRow) error {
 			return scanUsersFromCTEAndInSubqueryRow(rs, dst, colMask, p)
 		},
 	)
 }
 
-const stmtIDSubUserIDsByScore uint32 = 9
-
 type paramsSubUserIDsByScore struct {
 	MinScore int64
 }
 
-var descSubUserIDsByScore = &runtime.QueryDescriptor{
+var descSubUserIDsByScore = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:      "SubUserIDsByScore",
-	StmtID:    9,
 	StmtVerb:  runtime.VerbSelect,
 	StaticSQL: "SELECT id FROM users WHERE score >= ?",
 	Segments:  []string{"SELECT id ", "FROM users WHERE score >= ", "", ""},
@@ -1891,7 +1782,7 @@ var descSubUserIDsByScore = &runtime.QueryDescriptor{
 		{Kind: runtime.SlotScalar},
 		{Kind: runtime.SlotSelectGuardHaving},
 	},
-}
+})
 
 func expandSubUserIDsByScoreParams(dst *[]any, dialect runtime.Dialect, p paramsSubUserIDsByScore) error {
 	_ = dialect
@@ -1900,8 +1791,8 @@ func expandSubUserIDsByScoreParams(dst *[]any, dialect runtime.Dialect, p params
 	return nil
 }
 
-func expandSubUserIDsByScoreArgs(dst *[]any, dialect runtime.Dialect, q *runtime.Query) error {
-	return expandSubUserIDsByScoreParams(dst, dialect, q.Params.(paramsSubUserIDsByScore))
+func expandSubUserIDsByScoreArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+	return expandSubUserIDsByScoreParams(dst, dialect, params.(paramsSubUserIDsByScore))
 }
 
 func computeSubUserIDsByScoreKey(p paramsSubUserIDsByScore) (runtime.VariantKey, uint64, uint64, int) {
@@ -1912,7 +1803,7 @@ func computeSubUserIDsByScoreKey(p paramsSubUserIDsByScore) (runtime.VariantKey,
 	var hasSeek bool
 	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
-	vk := runtime.MakeVariantKey(stmtIDSubUserIDsByScore, colMask, flagMask, orderKey)
+	vk := runtime.MakeVariantKey(descSubUserIDsByScore.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -1926,19 +1817,8 @@ func SubUserIDsByScoreQuery(minScore int64) runtime.Query {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	orderKey := runtime.EncodeOrderKey(in.OrderSpec, in.HasSeek)
-	shapeTag := runtime.ComputeQueryShape(descSubUserIDsByScore, colMask, flagMask, orderKey, false)
-	return runtime.Query{
-		StmtID:   stmtIDSubUserIDsByScore,
-		Desc:     descSubUserIDsByScore,
-		Input:    in,
-		Params:   p,
-		Expand:   expandSubUserIDsByScoreArgs,
-		ShapeTag: shapeTag,
-	}
+	return runtime.NewQuery(descSubUserIDsByScore, in, p, expandSubUserIDsByScoreArgs)
 }
-
-const stmtIDInsertUsersBatchReturning uint32 = 10
 
 const (
 	InsertUsersBatchReturningColID     uint64 = 1 << 0
@@ -1952,9 +1832,8 @@ type paramsInsertUsersBatchReturning struct {
 	SelectCols uint64
 }
 
-var descInsertUsersBatchReturning = &runtime.QueryDescriptor{
+var descInsertUsersBatchReturning = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:         "InsertUsersBatchReturning",
-	StmtID:       10,
 	StmtVerb:     runtime.VerbInsert,
 	HasReturning: true,
 	Segments:     []string{"INSERT INTO batch_users (id, name, points)\n", "", "", "\nRETURNING ", "", ""},
@@ -1967,7 +1846,7 @@ var descInsertUsersBatchReturning = &runtime.QueryDescriptor{
 	},
 	SelectColExprs: []string{"id", "name", "points"},
 	NumTuples:      1,
-}
+})
 
 func expandInsertUsersBatchReturningParams(dst *[]any, dialect runtime.Dialect, p paramsInsertUsersBatchReturning) error {
 	_ = dialect
@@ -1995,8 +1874,8 @@ func expandInsertUsersBatchReturningParams(dst *[]any, dialect runtime.Dialect, 
 	return nil
 }
 
-func expandInsertUsersBatchReturningArgs(dst *[]any, dialect runtime.Dialect, q *runtime.Query) error {
-	return expandInsertUsersBatchReturningParams(dst, dialect, q.Params.(paramsInsertUsersBatchReturning))
+func expandInsertUsersBatchReturningArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+	return expandInsertUsersBatchReturningParams(dst, dialect, params.(paramsInsertUsersBatchReturning))
 }
 
 func computeInsertUsersBatchReturningKey(p paramsInsertUsersBatchReturning) (runtime.VariantKey, uint64, uint64, int) {
@@ -2014,7 +1893,7 @@ func computeInsertUsersBatchReturningKey(p paramsInsertUsersBatchReturning) (run
 	var d0 uint64
 	d0 = uint64(len(p.Rows))
 	approxArgs += len(p.Rows) * 3
-	vk := runtime.MakeVariantKey(stmtIDInsertUsersBatchReturning, colMask, flagMask, orderKey, d0)
+	vk := runtime.MakeVariantKey(descInsertUsersBatchReturning.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -2059,7 +1938,7 @@ func (q *Queries) InsertUsersBatchReturning(ctx context.Context, rows []BatchUse
 	}
 	_, colMask, flagMask, _ := computeInsertUsersBatchReturningKey(p)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 3)
-	firstChunk := q.cache.PlanBatchChunk(stmtIDInsertUsersBatchReturning, colMask, flagMask, totalRows, maxRows, false)
+	firstChunk := q.cache.PlanBatchChunk(descInsertUsersBatchReturning.StmtID, colMask, flagMask, totalRows, maxRows, false)
 	targetQ := q
 	var autoTx *sql.Tx
 	if q.txCache == nil && firstChunk < totalRows {
@@ -2104,14 +1983,14 @@ func (q *Queries) InsertUsersBatchReturningSeq(ctx context.Context, rows []Batch
 		_, colMask, flagMask, _ := computeInsertUsersBatchReturningKey(p)
 		shapeTag := runtime.ComputeBatchShapeTag(colMask, flagMask)
 		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 3)
-		firstChunk := q.cache.PlanBatchChunk(stmtIDInsertUsersBatchReturning, colMask, flagMask, totalRows, maxRows, true)
+		firstChunk := q.cache.PlanBatchChunk(descInsertUsersBatchReturning.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var ms *runtime.ManagedStmt
 		defer runtime.ReleaseRows(&sqlRows, &ms)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
-				chunkSize = q.cache.PlanBatchChunk(stmtIDInsertUsersBatchReturning, colMask, flagMask, totalRows-offset, maxRows, false)
+				chunkSize = q.cache.PlanBatchChunk(descInsertUsersBatchReturning.StmtID, colMask, flagMask, totalRows-offset, maxRows, false)
 			}
 			chunkRows := rows[offset : offset+chunkSize]
 			chunkP := p
@@ -2136,7 +2015,7 @@ func (q *Queries) InsertUsersBatchReturningSeq(ctx context.Context, rows []Batch
 				TupleLens: tupleLensBuf[:],
 			}
 			var err error
-			sqlRows, ms, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, stmtIDInsertUsersBatchReturning, shapeTag, chunkSize, nil, sqlDialect, descInsertUsersBatchReturning, &in, (*argBuf)...)
+			sqlRows, ms, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descInsertUsersBatchReturning.StmtID, shapeTag, chunkSize, nil, sqlDialect, descInsertUsersBatchReturning, &in, (*argBuf)...)
 			runtime.ReleaseArgs(argBuf)
 			if err != nil {
 				yield(zero, err)
@@ -2166,7 +2045,7 @@ func (q *Queries) InsertUsersBatchReturningSeq(ctx context.Context, rows []Batch
 
 func (pl *Pipeline) InsertUsersBatchReturning(rows []BatchUserInput, selectCols ...uint64) *runtime.SliceFuture[InsertUsersBatchReturningRow] {
 	if len(rows) == 0 {
-		return runtime.QueueSliceNoop[InsertUsersBatchReturningRow](pl.Pipeline)
+		return runtime.QueueSliceNoop[InsertUsersBatchReturningRow](pl.p)
 	}
 	p := paramsInsertUsersBatchReturning{
 		Rows:       rows,
@@ -2185,7 +2064,7 @@ func (pl *Pipeline) InsertUsersBatchReturning(rows []BatchUserInput, selectCols 
 		FlagMask:  flagMask,
 		TupleLens: tupleLensBuf[:],
 	}
-	return runtime.QueueSlice(pl.Pipeline, stmtIDInsertUsersBatchReturning, descInsertUsersBatchReturning, in, vk.WithInexact(pl.q == nil), nil, argBuf, expandErr,
+	return runtime.QueueSlice(pl.p, descInsertUsersBatchReturning.StmtID, descInsertUsersBatchReturning, in, vk, nil, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *InsertUsersBatchReturningRow) error {
 			return scanInsertUsersBatchReturningRow(rs, dst, colMask, p)
 		},
@@ -2249,15 +2128,12 @@ func (q *Queries) InsertUsersBatchReturningStream(ctx context.Context, seq iter.
 	return runtime.Collect(q.InsertUsersBatchReturningStreamSeq(ctx, seq, selectCols...))
 }
 
-const stmtIDUpdateUsersBatchFromValues uint32 = 11
-
 type paramsUpdateUsersBatchFromValues struct {
 	Rows []BatchBonusInput
 }
 
-var descUpdateUsersBatchFromValues = &runtime.QueryDescriptor{
+var descUpdateUsersBatchFromValues = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:     "UpdateUsersBatchFromValues",
-	StmtID:   11,
 	StmtVerb: runtime.VerbUpdate,
 	Segments: []string{"WITH updates(id, bonus) AS (\n  VALUES ", "\n)\nUPDATE batch_users\nSET points = batch_users.points + (SELECT u.bonus FROM updates u WHERE u.id = batch_users.id)\nWHERE ", "batch_users.id IN (SELECT u.id FROM updates u)", ""},
 	Slots: []runtime.Slot{
@@ -2266,7 +2142,7 @@ var descUpdateUsersBatchFromValues = &runtime.QueryDescriptor{
 		{Kind: runtime.SlotBranchGuardClose},
 	},
 	NumTuples: 1,
-}
+})
 
 func expandUpdateUsersBatchFromValuesParams(dst *[]any, dialect runtime.Dialect, p paramsUpdateUsersBatchFromValues) error {
 	_ = dialect
@@ -2303,7 +2179,7 @@ func computeUpdateUsersBatchFromValuesKey(p paramsUpdateUsersBatchFromValues) (r
 	var d0 uint64
 	d0 = uint64(len(p.Rows))
 	approxArgs += len(p.Rows) * 2
-	vk := runtime.MakeVariantKey(stmtIDUpdateUsersBatchFromValues, colMask, flagMask, orderKey, d0)
+	vk := runtime.MakeVariantKey(descUpdateUsersBatchFromValues.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -2327,7 +2203,7 @@ func (q *Queries) UpdateUsersBatchFromValues(ctx context.Context, rows []BatchBo
 	_, colMask, flagMask, _ := computeUpdateUsersBatchFromValuesKey(p)
 	shapeTag := runtime.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
-	firstChunk := q.cache.PlanBatchChunk(stmtIDUpdateUsersBatchFromValues, colMask, flagMask, totalRows, maxRows, true)
+	firstChunk := q.cache.PlanBatchChunk(descUpdateUsersBatchFromValues.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	txCache := q.txCache
 	var autoTx *sql.Tx
 	if txCache == nil && firstChunk < totalRows {
@@ -2343,7 +2219,7 @@ func (q *Queries) UpdateUsersBatchFromValues(ctx context.Context, rows []BatchBo
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
 		if offset > 0 {
-			chunkSize = q.cache.PlanBatchChunk(stmtIDUpdateUsersBatchFromValues, colMask, flagMask, totalRows-offset, maxRows, false)
+			chunkSize = q.cache.PlanBatchChunk(descUpdateUsersBatchFromValues.StmtID, colMask, flagMask, totalRows-offset, maxRows, false)
 		}
 		chunkRows := rows[offset : offset+chunkSize]
 		chunkP := p
@@ -2366,7 +2242,7 @@ func (q *Queries) UpdateUsersBatchFromValues(ctx context.Context, rows []BatchBo
 			FlagMask:  flagMask,
 			TupleLens: tupleLensBuf[:],
 		}
-		res, err := q.cache.Exec(ctx, q.db, txCache, q.usePrepared, vk, stmtIDUpdateUsersBatchFromValues, shapeTag, chunkSize, nil, sqlDialect, descUpdateUsersBatchFromValues, &in, (*argBuf)...)
+		res, err := q.cache.Exec(ctx, q.db, txCache, q.usePrepared, vk, descUpdateUsersBatchFromValues.StmtID, shapeTag, chunkSize, nil, sqlDialect, descUpdateUsersBatchFromValues, &in, (*argBuf)...)
 		runtime.ReleaseArgs(argBuf)
 		if err != nil {
 			if autoTx != nil {
@@ -2402,18 +2278,15 @@ func (pl *Pipeline) UpdateUsersBatchFromValues(rows []BatchBonusInput) *runtime.
 		FlagMask:  flagMask,
 		TupleLens: tupleLensBuf[:],
 	}
-	return pl.Pipeline.QueueExec(stmtIDUpdateUsersBatchFromValues, descUpdateUsersBatchFromValues, in, vk.WithInexact(pl.q == nil), nil, argBuf, expandErr)
+	return pl.p.QueueExec(descUpdateUsersBatchFromValues.StmtID, descUpdateUsersBatchFromValues, in, vk, nil, argBuf, expandErr)
 }
-
-const stmtIDInsertQuadBatch uint32 = 12
 
 type paramsInsertQuadBatch struct {
 	Rows []QuadInput
 }
 
-var descInsertQuadBatch = &runtime.QueryDescriptor{
+var descInsertQuadBatch = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:     "InsertQuadBatch",
-	StmtID:   12,
 	StmtVerb: runtime.VerbInsert,
 	Segments: []string{"INSERT INTO quad_items (id, group_key, priority, created_ts)\n", "", "", ""},
 	Slots: []runtime.Slot{
@@ -2422,7 +2295,7 @@ var descInsertQuadBatch = &runtime.QueryDescriptor{
 		{Kind: runtime.SlotInsertTupleValuesClose},
 	},
 	NumTuples: 1,
-}
+})
 
 func expandInsertQuadBatchParams(dst *[]any, dialect runtime.Dialect, p paramsInsertQuadBatch) error {
 	_ = dialect
@@ -2463,7 +2336,7 @@ func computeInsertQuadBatchKey(p paramsInsertQuadBatch) (runtime.VariantKey, uin
 	var d0 uint64
 	d0 = uint64(len(p.Rows))
 	approxArgs += len(p.Rows) * 4
-	vk := runtime.MakeVariantKey(stmtIDInsertQuadBatch, colMask, flagMask, orderKey, d0)
+	vk := runtime.MakeVariantKey(descInsertQuadBatch.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -2484,7 +2357,7 @@ func (q *Queries) InsertQuadBatch(ctx context.Context, rows []QuadInput) (sql.Re
 	_, colMask, flagMask, _ := computeInsertQuadBatchKey(p)
 	shapeTag := runtime.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 4)
-	firstChunk := q.cache.PlanBatchChunk(stmtIDInsertQuadBatch, colMask, flagMask, totalRows, maxRows, true)
+	firstChunk := q.cache.PlanBatchChunk(descInsertQuadBatch.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	txCache := q.txCache
 	var autoTx *sql.Tx
 	if txCache == nil && firstChunk < totalRows {
@@ -2500,7 +2373,7 @@ func (q *Queries) InsertQuadBatch(ctx context.Context, rows []QuadInput) (sql.Re
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
 		if offset > 0 {
-			chunkSize = q.cache.PlanBatchChunk(stmtIDInsertQuadBatch, colMask, flagMask, totalRows-offset, maxRows, false)
+			chunkSize = q.cache.PlanBatchChunk(descInsertQuadBatch.StmtID, colMask, flagMask, totalRows-offset, maxRows, false)
 		}
 		chunkRows := rows[offset : offset+chunkSize]
 		chunkP := p
@@ -2525,7 +2398,7 @@ func (q *Queries) InsertQuadBatch(ctx context.Context, rows []QuadInput) (sql.Re
 			FlagMask:  flagMask,
 			TupleLens: tupleLensBuf[:],
 		}
-		res, err := q.cache.Exec(ctx, q.db, txCache, q.usePrepared, vk, stmtIDInsertQuadBatch, shapeTag, chunkSize, nil, sqlDialect, descInsertQuadBatch, &in, (*argBuf)...)
+		res, err := q.cache.Exec(ctx, q.db, txCache, q.usePrepared, vk, descInsertQuadBatch.StmtID, shapeTag, chunkSize, nil, sqlDialect, descInsertQuadBatch, &in, (*argBuf)...)
 		runtime.ReleaseArgs(argBuf)
 		if err != nil {
 			if autoTx != nil {
@@ -2546,7 +2419,7 @@ func (q *Queries) InsertQuadBatch(ctx context.Context, rows []QuadInput) (sql.Re
 
 func (pl *Pipeline) InsertQuadBatch(rows []QuadInput) *runtime.ExecFuture {
 	if len(rows) == 0 {
-		return pl.Pipeline.QueueExecNoop()
+		return pl.p.QueueExecNoop()
 	}
 	p := paramsInsertQuadBatch{
 		Rows: rows,
@@ -2564,7 +2437,7 @@ func (pl *Pipeline) InsertQuadBatch(rows []QuadInput) *runtime.ExecFuture {
 		FlagMask:  flagMask,
 		TupleLens: tupleLensBuf[:],
 	}
-	return pl.Pipeline.QueueExec(stmtIDInsertQuadBatch, descInsertQuadBatch, in, vk.WithInexact(pl.q == nil), nil, argBuf, expandErr)
+	return pl.p.QueueExec(descInsertQuadBatch.StmtID, descInsertQuadBatch, in, vk, nil, argBuf, expandErr)
 }
 
 // InsertQuadBatchStream runs InsertQuadBatch over the Rows rows pulled from seq, in chunks, and sums the results.
@@ -2612,16 +2485,13 @@ func (q *Queries) InsertQuadBatchStream(ctx context.Context, seq iter.Seq2[QuadI
 	return batchRes, nil
 }
 
-const stmtIDUserIDsNearScore uint32 = 13
-
 type paramsUserIDsNearScore struct {
 	Score int64
 	IDs   []int64
 }
 
-var descUserIDsNearScore = &runtime.QueryDescriptor{
+var descUserIDsNearScore = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:     "UserIDsNearScore",
-	StmtID:   13,
 	StmtVerb: runtime.VerbSelect,
 	Segments: []string{"SELECT id ", "FROM users\nWHERE (score = ", " OR score + 1 = ", " OR score + 2 = ", ") AND id IN (", ")", ""},
 	Slots: []runtime.Slot{
@@ -2633,7 +2503,7 @@ var descUserIDsNearScore = &runtime.QueryDescriptor{
 		{Kind: runtime.SlotSelectGuardHaving},
 	},
 	NumSlices: 1,
-}
+})
 
 func expandUserIDsNearScoreParams(dst *[]any, dialect runtime.Dialect, p paramsUserIDsNearScore) error {
 	_ = dialect
@@ -2650,8 +2520,8 @@ func expandUserIDsNearScoreParams(dst *[]any, dialect runtime.Dialect, p paramsU
 	return nil
 }
 
-func expandUserIDsNearScoreArgs(dst *[]any, dialect runtime.Dialect, q *runtime.Query) error {
-	return expandUserIDsNearScoreParams(dst, dialect, q.Params.(paramsUserIDsNearScore))
+func expandUserIDsNearScoreArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+	return expandUserIDsNearScoreParams(dst, dialect, params.(paramsUserIDsNearScore))
 }
 
 func computeUserIDsNearScoreKey(p paramsUserIDsNearScore) (runtime.VariantKey, uint64, uint64, int) {
@@ -2665,7 +2535,7 @@ func computeUserIDsNearScoreKey(p paramsUserIDsNearScore) (runtime.VariantKey, u
 	var d0 uint64
 	d0 = uint64(len(p.IDs))
 	approxArgs += len(p.IDs)
-	vk := runtime.MakeVariantKey(stmtIDUserIDsNearScore, colMask, flagMask, orderKey, d0)
+	vk := runtime.MakeVariantKey(descUserIDsNearScore.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -2683,18 +2553,7 @@ func UserIDsNearScoreQuery(score int64, ids []int64) runtime.Query {
 		FlagMask:  flagMask,
 		SliceLens: sliceLensBuf[:],
 	}
-	orderKey := runtime.EncodeOrderKey(in.OrderSpec, in.HasSeek)
-	var shapeLens [1]int
-	copy(shapeLens[:], in.SliceLens)
-	shapeTag := runtime.ComputeQueryShape(descUserIDsNearScore, colMask, flagMask, orderKey, false, shapeLens[:]...)
-	return runtime.Query{
-		StmtID:   stmtIDUserIDsNearScore,
-		Desc:     descUserIDsNearScore,
-		Input:    in,
-		Params:   p,
-		Expand:   expandUserIDsNearScoreArgs,
-		ShapeTag: shapeTag,
-	}
+	return runtime.NewQuery(descUserIDsNearScore, in, p, expandUserIDsNearScoreArgs)
 }
 
 func scanUserIDsNearScoreRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64, p paramsUserIDsNearScore) error {
@@ -2718,7 +2577,7 @@ func (q *Queries) UserIDsNearScore(ctx context.Context, score int64, ids []int64
 	}
 	_, colMask, flagMask, _ := computeUserIDsNearScoreKey(p)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 3, 1)
-	firstChunk := q.cache.PlanBatchChunk(stmtIDUserIDsNearScore, colMask, flagMask, totalRows, maxRows, false)
+	firstChunk := q.cache.PlanBatchChunk(descUserIDsNearScore.StmtID, colMask, flagMask, totalRows, maxRows, false)
 	targetQ := q
 	var autoTx *sql.Tx
 	if q.txCache == nil && firstChunk < totalRows {
@@ -2758,14 +2617,14 @@ func (q *Queries) UserIDsNearScoreSeq(ctx context.Context, score int64, ids []in
 		_, colMask, flagMask, _ := computeUserIDsNearScoreKey(p)
 		shapeTag := runtime.ComputeBatchShapeTag(colMask, flagMask)
 		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 3, 1)
-		firstChunk := q.cache.PlanBatchChunk(stmtIDUserIDsNearScore, colMask, flagMask, totalRows, maxRows, true)
+		firstChunk := q.cache.PlanBatchChunk(descUserIDsNearScore.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var ms *runtime.ManagedStmt
 		defer runtime.ReleaseRows(&sqlRows, &ms)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
-				chunkSize = q.cache.PlanBatchChunk(stmtIDUserIDsNearScore, colMask, flagMask, totalRows-offset, maxRows, false)
+				chunkSize = q.cache.PlanBatchChunk(descUserIDsNearScore.StmtID, colMask, flagMask, totalRows-offset, maxRows, false)
 			}
 			chunkRows := ids[offset : offset+chunkSize]
 			chunkP := p
@@ -2781,7 +2640,7 @@ func (q *Queries) UserIDsNearScoreSeq(ctx context.Context, score int64, ids []in
 				SliceLens: sliceLensBuf[:],
 			}
 			var err error
-			sqlRows, ms, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, stmtIDUserIDsNearScore, shapeTag, chunkSize, nil, sqlDialect, descUserIDsNearScore, &in, (*argBuf)...)
+			sqlRows, ms, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descUserIDsNearScore.StmtID, shapeTag, chunkSize, nil, sqlDialect, descUserIDsNearScore, &in, (*argBuf)...)
 			runtime.ReleaseArgs(argBuf)
 			if err != nil {
 				yield(zero, err)
@@ -2827,7 +2686,7 @@ func (pl *Pipeline) UserIDsNearScore(score int64, ids []int64) *runtime.SliceFut
 		FlagMask:  flagMask,
 		SliceLens: sliceLensBuf[:],
 	}
-	return runtime.QueueSlice(pl.Pipeline, stmtIDUserIDsNearScore, descUserIDsNearScore, in, vk.WithInexact(pl.q == nil), nil, argBuf, expandErr,
+	return runtime.QueueSlice(pl.p, descUserIDsNearScore.StmtID, descUserIDsNearScore, in, vk, nil, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *int64) error { return scanUserIDsNearScoreRow(rs, dst, colMask, p) },
 	)
 }
@@ -2895,15 +2754,12 @@ func (q *Queries) UserIDsNearScoreStream(ctx context.Context, score int64, seq i
 	return runtime.Collect(q.UserIDsNearScoreStreamSeq(ctx, score, seq))
 }
 
-const stmtIDUserEmailBytes uint32 = 14
-
 type paramsUserEmailBytes struct {
 	ID int64
 }
 
-var descUserEmailBytes = &runtime.QueryDescriptor{
+var descUserEmailBytes = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:      "UserEmailBytes",
-	StmtID:    14,
 	StmtVerb:  runtime.VerbSelect,
 	StaticSQL: "SELECT CAST(email AS BLOB) AS raw FROM users WHERE id = ?",
 	Segments:  []string{"SELECT CAST(email AS BLOB) AS raw ", "FROM users WHERE id = ", "", ""},
@@ -2914,7 +2770,7 @@ var descUserEmailBytes = &runtime.QueryDescriptor{
 	},
 	ResultCols: []string{"raw"},
 	ResultExpr: "CAST(email AS BLOB)",
-}
+})
 
 func expandUserEmailBytesParams(dst *[]any, dialect runtime.Dialect, p paramsUserEmailBytes) error {
 	_ = dialect
@@ -2923,8 +2779,8 @@ func expandUserEmailBytesParams(dst *[]any, dialect runtime.Dialect, p paramsUse
 	return nil
 }
 
-func expandUserEmailBytesArgs(dst *[]any, dialect runtime.Dialect, q *runtime.Query) error {
-	return expandUserEmailBytesParams(dst, dialect, q.Params.(paramsUserEmailBytes))
+func expandUserEmailBytesArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+	return expandUserEmailBytesParams(dst, dialect, params.(paramsUserEmailBytes))
 }
 
 func computeUserEmailBytesKey(p paramsUserEmailBytes) (runtime.VariantKey, uint64, uint64, int) {
@@ -2935,7 +2791,7 @@ func computeUserEmailBytesKey(p paramsUserEmailBytes) (runtime.VariantKey, uint6
 	var hasSeek bool
 	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
-	vk := runtime.MakeVariantKey(stmtIDUserEmailBytes, colMask, flagMask, orderKey)
+	vk := runtime.MakeVariantKey(descUserEmailBytes.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -2949,16 +2805,7 @@ func UserEmailBytesQuery(id int64) runtime.Query {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	orderKey := runtime.EncodeOrderKey(in.OrderSpec, in.HasSeek)
-	shapeTag := runtime.ComputeQueryShape(descUserEmailBytes, colMask, flagMask, orderKey, false)
-	return runtime.Query{
-		StmtID:   stmtIDUserEmailBytes,
-		Desc:     descUserEmailBytes,
-		Input:    in,
-		Params:   p,
-		Expand:   expandUserEmailBytesArgs,
-		ShapeTag: shapeTag,
-	}
+	return runtime.NewQuery(descUserEmailBytes, in, p, expandUserEmailBytesArgs)
 }
 
 func scanUserEmailBytesRow(scanner interface{ Scan(...any) error }, dst *[]byte, colMask uint64, p paramsUserEmailBytes) error {
@@ -2988,7 +2835,7 @@ func (q *Queries) UserEmailBytes(ctx context.Context, id int64) ([]byte, error) 
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, stmtIDUserEmailBytes, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[2], sqlDialect, descUserEmailBytes, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descUserEmailBytes.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[2], sqlDialect, descUserEmailBytes, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -3012,19 +2859,20 @@ func (pl *Pipeline) UserEmailBytes(id int64) *runtime.RowFuture[[]byte] {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return runtime.QueueRow(pl.Pipeline, stmtIDUserEmailBytes, descUserEmailBytes, in, vk.WithInexact(pl.q == nil), pl.fastSlot(colMask, 2), argBuf, expandErr,
+	var slot *atomic.Pointer[runtime.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[2]
+	}
+	return runtime.QueueRow(pl.p, descUserEmailBytes.StmtID, descUserEmailBytes, in, vk, slot, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *[]byte) error { return scanUserEmailBytesRow(rs, dst, colMask, p) },
 	)
 }
 
-const stmtIDUserBioIfSet uint32 = 15
-
 type paramsUserBioIfSet struct {
 }
 
-var descUserBioIfSet = &runtime.QueryDescriptor{
+var descUserBioIfSet = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:       "UserBioIfSet",
-	StmtID:     15,
 	StmtVerb:   runtime.VerbSelect,
 	TopOrderBy: true,
 	StaticSQL:  "SELECT NULLIF(bio, '') AS bio FROM users ORDER BY id",
@@ -3033,7 +2881,7 @@ var descUserBioIfSet = &runtime.QueryDescriptor{
 		{Kind: runtime.SlotColPreds},
 		{Kind: runtime.SlotSelectGuardHaving},
 	},
-}
+})
 
 func expandUserBioIfSetParams(dst *[]any, dialect runtime.Dialect, p paramsUserBioIfSet) error {
 	_ = dialect
@@ -3041,7 +2889,7 @@ func expandUserBioIfSetParams(dst *[]any, dialect runtime.Dialect, p paramsUserB
 	return nil
 }
 
-func expandUserBioIfSetArgs(dst *[]any, dialect runtime.Dialect, q *runtime.Query) error {
+func expandUserBioIfSetArgs(dst *[]any, dialect runtime.Dialect, params any) error {
 	return expandUserBioIfSetParams(dst, dialect, paramsUserBioIfSet{})
 }
 
@@ -3053,7 +2901,7 @@ func computeUserBioIfSetKey(p paramsUserBioIfSet) (runtime.VariantKey, uint64, u
 	var hasSeek bool
 	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 4
-	vk := runtime.MakeVariantKey(stmtIDUserBioIfSet, colMask, flagMask, orderKey)
+	vk := runtime.MakeVariantKey(descUserBioIfSet.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -3065,16 +2913,7 @@ func UserBioIfSetQuery() runtime.Query {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	orderKey := runtime.EncodeOrderKey(in.OrderSpec, in.HasSeek)
-	shapeTag := runtime.ComputeQueryShape(descUserBioIfSet, colMask, flagMask, orderKey, false)
-	return runtime.Query{
-		StmtID:   stmtIDUserBioIfSet,
-		Desc:     descUserBioIfSet,
-		Input:    in,
-		Params:   p,
-		Expand:   expandUserBioIfSetArgs,
-		ShapeTag: shapeTag,
-	}
+	return runtime.NewQuery(descUserBioIfSet, in, p, expandUserBioIfSetArgs)
 }
 
 func scanUserBioIfSetRow(scanner interface{ Scan(...any) error }, dst **string, colMask uint64, p paramsUserBioIfSet) error {
@@ -3107,7 +2946,7 @@ func (q *Queries) UserBioIfSetSeq(ctx context.Context) iter.Seq2[*string, error]
 			ColMask:  colMask,
 			FlagMask: flagMask,
 		}
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, stmtIDUserBioIfSet, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[3], sqlDialect, descUserBioIfSet, &in, (*argBuf)...)
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descUserBioIfSet.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[3], sqlDialect, descUserBioIfSet, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
@@ -3141,20 +2980,21 @@ func (pl *Pipeline) UserBioIfSet() *runtime.SliceFuture[*string] {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return runtime.QueueSlice(pl.Pipeline, stmtIDUserBioIfSet, descUserBioIfSet, in, vk.WithInexact(pl.q == nil), pl.fastSlot(colMask, 3), argBuf, expandErr,
+	var slot *atomic.Pointer[runtime.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[3]
+	}
+	return runtime.QueueSlice(pl.p, descUserBioIfSet.StmtID, descUserBioIfSet, in, vk, slot, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst **string) error { return scanUserBioIfSetRow(rs, dst, colMask, p) },
 	)
 }
-
-const stmtIDUserEmailOnly uint32 = 16
 
 type paramsUserEmailOnly struct {
 	ID int64
 }
 
-var descUserEmailOnly = &runtime.QueryDescriptor{
+var descUserEmailOnly = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:      "UserEmailOnly",
-	StmtID:    16,
 	StmtVerb:  runtime.VerbSelect,
 	StaticSQL: "SELECT email FROM users WHERE id = ?",
 	Segments:  []string{"SELECT email ", "FROM users WHERE id = ", "", ""},
@@ -3165,7 +3005,7 @@ var descUserEmailOnly = &runtime.QueryDescriptor{
 	},
 	ResultCols: []string{"email"},
 	ResultExpr: "email",
-}
+})
 
 func expandUserEmailOnlyParams(dst *[]any, dialect runtime.Dialect, p paramsUserEmailOnly) error {
 	_ = dialect
@@ -3174,8 +3014,8 @@ func expandUserEmailOnlyParams(dst *[]any, dialect runtime.Dialect, p paramsUser
 	return nil
 }
 
-func expandUserEmailOnlyArgs(dst *[]any, dialect runtime.Dialect, q *runtime.Query) error {
-	return expandUserEmailOnlyParams(dst, dialect, q.Params.(paramsUserEmailOnly))
+func expandUserEmailOnlyArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+	return expandUserEmailOnlyParams(dst, dialect, params.(paramsUserEmailOnly))
 }
 
 func computeUserEmailOnlyKey(p paramsUserEmailOnly) (runtime.VariantKey, uint64, uint64, int) {
@@ -3186,7 +3026,7 @@ func computeUserEmailOnlyKey(p paramsUserEmailOnly) (runtime.VariantKey, uint64,
 	var hasSeek bool
 	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
-	vk := runtime.MakeVariantKey(stmtIDUserEmailOnly, colMask, flagMask, orderKey)
+	vk := runtime.MakeVariantKey(descUserEmailOnly.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -3200,16 +3040,7 @@ func UserEmailOnlyQuery(id int64) runtime.Query {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	orderKey := runtime.EncodeOrderKey(in.OrderSpec, in.HasSeek)
-	shapeTag := runtime.ComputeQueryShape(descUserEmailOnly, colMask, flagMask, orderKey, false)
-	return runtime.Query{
-		StmtID:   stmtIDUserEmailOnly,
-		Desc:     descUserEmailOnly,
-		Input:    in,
-		Params:   p,
-		Expand:   expandUserEmailOnlyArgs,
-		ShapeTag: shapeTag,
-	}
+	return runtime.NewQuery(descUserEmailOnly, in, p, expandUserEmailOnlyArgs)
 }
 
 func scanUserEmailOnlyRow(scanner interface{ Scan(...any) error }, dst *EmailOnly, colMask uint64, p paramsUserEmailOnly) error {
@@ -3240,7 +3071,7 @@ func (q *Queries) UserEmailOnly(ctx context.Context, id int64) (EmailOnly, error
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, stmtIDUserEmailOnly, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[4], sqlDialect, descUserEmailOnly, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descUserEmailOnly.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[4], sqlDialect, descUserEmailOnly, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -3264,12 +3095,14 @@ func (pl *Pipeline) UserEmailOnly(id int64) *runtime.RowFuture[EmailOnly] {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return runtime.QueueRow(pl.Pipeline, stmtIDUserEmailOnly, descUserEmailOnly, in, vk.WithInexact(pl.q == nil), pl.fastSlot(colMask, 4), argBuf, expandErr,
+	var slot *atomic.Pointer[runtime.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[4]
+	}
+	return runtime.QueueRow(pl.p, descUserEmailOnly.StmtID, descUserEmailOnly, in, vk, slot, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *EmailOnly) error { return scanUserEmailOnlyRow(rs, dst, colMask, p) },
 	)
 }
-
-const stmtIDUserRoleCountsIn uint32 = 17
 
 const (
 	UserRoleCountsInColRole uint64 = 1 << 0
@@ -3282,9 +3115,8 @@ type paramsUserRoleCountsIn struct {
 	SelectCols uint64
 }
 
-var descUserRoleCountsIn = &runtime.QueryDescriptor{
+var descUserRoleCountsIn = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:     "UserRoleCountsIn",
-	StmtID:   17,
 	StmtVerb: runtime.VerbSelect,
 	Segments: []string{"SELECT ", " ", "FROM users WHERE id IN (", ") GROUP BY role", ""},
 	Slots: []runtime.Slot{
@@ -3295,7 +3127,7 @@ var descUserRoleCountsIn = &runtime.QueryDescriptor{
 	},
 	SelectColExprs: []string{"role", "COUNT(*) AS n"},
 	NumSlices:      1,
-}
+})
 
 func expandUserRoleCountsInParams(dst *[]any, dialect runtime.Dialect, p paramsUserRoleCountsIn) error {
 	_ = dialect
@@ -3309,8 +3141,8 @@ func expandUserRoleCountsInParams(dst *[]any, dialect runtime.Dialect, p paramsU
 	return nil
 }
 
-func expandUserRoleCountsInArgs(dst *[]any, dialect runtime.Dialect, q *runtime.Query) error {
-	return expandUserRoleCountsInParams(dst, dialect, q.Params.(paramsUserRoleCountsIn))
+func expandUserRoleCountsInArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+	return expandUserRoleCountsInParams(dst, dialect, params.(paramsUserRoleCountsIn))
 }
 
 func computeUserRoleCountsInKey(p paramsUserRoleCountsIn) (runtime.VariantKey, uint64, uint64, int) {
@@ -3328,7 +3160,7 @@ func computeUserRoleCountsInKey(p paramsUserRoleCountsIn) (runtime.VariantKey, u
 	var d0 uint64
 	d0 = uint64(len(p.IDs))
 	approxArgs += len(p.IDs)
-	vk := runtime.MakeVariantKey(stmtIDUserRoleCountsIn, colMask, flagMask, orderKey, d0)
+	vk := runtime.MakeVariantKey(descUserRoleCountsIn.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -3346,18 +3178,7 @@ func UserRoleCountsInQuery(ids []int64, selectCols ...uint64) runtime.Query {
 		FlagMask:  flagMask,
 		SliceLens: sliceLensBuf[:],
 	}
-	orderKey := runtime.EncodeOrderKey(in.OrderSpec, in.HasSeek)
-	var shapeLens [1]int
-	copy(shapeLens[:], in.SliceLens)
-	shapeTag := runtime.ComputeQueryShape(descUserRoleCountsIn, colMask, flagMask, orderKey, false, shapeLens[:]...)
-	return runtime.Query{
-		StmtID:   stmtIDUserRoleCountsIn,
-		Desc:     descUserRoleCountsIn,
-		Input:    in,
-		Params:   p,
-		Expand:   expandUserRoleCountsInArgs,
-		ShapeTag: shapeTag,
-	}
+	return runtime.NewQuery(descUserRoleCountsIn, in, p, expandUserRoleCountsInArgs)
 }
 
 func scanUserRoleCountsInRow(scanner interface{ Scan(...any) error }, dst *UserRoleCountsInRow, colMask uint64, p paramsUserRoleCountsIn) error {
@@ -3397,7 +3218,7 @@ func (q *Queries) UserRoleCountsIn(ctx context.Context, ids []int64, selectCols 
 	}
 	_, colMask, flagMask, _ := computeUserRoleCountsInKey(p)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
-	firstChunk := q.cache.PlanBatchChunk(stmtIDUserRoleCountsIn, colMask, flagMask, totalRows, maxRows, false)
+	firstChunk := q.cache.PlanBatchChunk(descUserRoleCountsIn.StmtID, colMask, flagMask, totalRows, maxRows, false)
 	targetQ := q
 	var autoTx *sql.Tx
 	if q.txCache == nil && firstChunk < totalRows {
@@ -3441,14 +3262,14 @@ func (q *Queries) UserRoleCountsInSeq(ctx context.Context, ids []int64, selectCo
 		_, colMask, flagMask, _ := computeUserRoleCountsInKey(p)
 		shapeTag := runtime.ComputeBatchShapeTag(colMask, flagMask)
 		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
-		firstChunk := q.cache.PlanBatchChunk(stmtIDUserRoleCountsIn, colMask, flagMask, totalRows, maxRows, true)
+		firstChunk := q.cache.PlanBatchChunk(descUserRoleCountsIn.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var ms *runtime.ManagedStmt
 		defer runtime.ReleaseRows(&sqlRows, &ms)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
-				chunkSize = q.cache.PlanBatchChunk(stmtIDUserRoleCountsIn, colMask, flagMask, totalRows-offset, maxRows, false)
+				chunkSize = q.cache.PlanBatchChunk(descUserRoleCountsIn.StmtID, colMask, flagMask, totalRows-offset, maxRows, false)
 			}
 			chunkRows := ids[offset : offset+chunkSize]
 			chunkP := p
@@ -3464,7 +3285,7 @@ func (q *Queries) UserRoleCountsInSeq(ctx context.Context, ids []int64, selectCo
 				SliceLens: sliceLensBuf[:],
 			}
 			var err error
-			sqlRows, ms, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, stmtIDUserRoleCountsIn, shapeTag, chunkSize, nil, sqlDialect, descUserRoleCountsIn, &in, (*argBuf)...)
+			sqlRows, ms, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descUserRoleCountsIn.StmtID, shapeTag, chunkSize, nil, sqlDialect, descUserRoleCountsIn, &in, (*argBuf)...)
 			runtime.ReleaseArgs(argBuf)
 			if err != nil {
 				yield(zero, err)
@@ -3510,22 +3331,19 @@ func (pl *Pipeline) UserRoleCountsIn(ids []int64, selectCols ...uint64) *runtime
 		FlagMask:  flagMask,
 		SliceLens: sliceLensBuf[:],
 	}
-	return runtime.QueueSlice(pl.Pipeline, stmtIDUserRoleCountsIn, descUserRoleCountsIn, in, vk.WithInexact(pl.q == nil), nil, argBuf, expandErr,
+	return runtime.QueueSlice(pl.p, descUserRoleCountsIn.StmtID, descUserRoleCountsIn, in, vk, nil, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *UserRoleCountsInRow) error {
 			return scanUserRoleCountsInRow(rs, dst, colMask, p)
 		},
 	)
 }
 
-const stmtIDTopUsersIn uint32 = 18
-
 type paramsTopUsersIn struct {
 	IDs []int64
 }
 
-var descTopUsersIn = &runtime.QueryDescriptor{
+var descTopUsersIn = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:       "TopUsersIn",
-	StmtID:     18,
 	StmtVerb:   runtime.VerbSelect,
 	TopOrderBy: true,
 	Segments:   []string{"SELECT id ", "FROM users WHERE id IN (", ") ", "ORDER BY id DESC LIMIT 3"},
@@ -3535,7 +3353,7 @@ var descTopUsersIn = &runtime.QueryDescriptor{
 		{Kind: runtime.SlotSelectGuardHaving},
 	},
 	NumSlices: 1,
-}
+})
 
 func expandTopUsersInParams(dst *[]any, dialect runtime.Dialect, p paramsTopUsersIn) error {
 	_ = dialect
@@ -3549,8 +3367,8 @@ func expandTopUsersInParams(dst *[]any, dialect runtime.Dialect, p paramsTopUser
 	return nil
 }
 
-func expandTopUsersInArgs(dst *[]any, dialect runtime.Dialect, q *runtime.Query) error {
-	return expandTopUsersInParams(dst, dialect, q.Params.(paramsTopUsersIn))
+func expandTopUsersInArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+	return expandTopUsersInParams(dst, dialect, params.(paramsTopUsersIn))
 }
 
 func computeTopUsersInKey(p paramsTopUsersIn) (runtime.VariantKey, uint64, uint64, int) {
@@ -3564,7 +3382,7 @@ func computeTopUsersInKey(p paramsTopUsersIn) (runtime.VariantKey, uint64, uint6
 	var d0 uint64
 	d0 = uint64(len(p.IDs))
 	approxArgs += len(p.IDs)
-	vk := runtime.MakeVariantKey(stmtIDTopUsersIn, colMask, flagMask, orderKey, d0)
+	vk := runtime.MakeVariantKey(descTopUsersIn.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -3581,18 +3399,7 @@ func TopUsersInQuery(ids []int64) runtime.Query {
 		FlagMask:  flagMask,
 		SliceLens: sliceLensBuf[:],
 	}
-	orderKey := runtime.EncodeOrderKey(in.OrderSpec, in.HasSeek)
-	var shapeLens [1]int
-	copy(shapeLens[:], in.SliceLens)
-	shapeTag := runtime.ComputeQueryShape(descTopUsersIn, colMask, flagMask, orderKey, false, shapeLens[:]...)
-	return runtime.Query{
-		StmtID:   stmtIDTopUsersIn,
-		Desc:     descTopUsersIn,
-		Input:    in,
-		Params:   p,
-		Expand:   expandTopUsersInArgs,
-		ShapeTag: shapeTag,
-	}
+	return runtime.NewQuery(descTopUsersIn, in, p, expandTopUsersInArgs)
 }
 
 func scanTopUsersInRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64, p paramsTopUsersIn) error {
@@ -3618,7 +3425,7 @@ func (q *Queries) TopUsersIn(ctx context.Context, ids []int64) ([]int64, error) 
 	}
 	_, colMask, flagMask, _ := computeTopUsersInKey(p)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
-	firstChunk := q.cache.PlanBatchChunk(stmtIDTopUsersIn, colMask, flagMask, totalRows, maxRows, false)
+	firstChunk := q.cache.PlanBatchChunk(descTopUsersIn.StmtID, colMask, flagMask, totalRows, maxRows, false)
 	targetQ := q
 	var autoTx *sql.Tx
 	if q.txCache == nil && firstChunk < totalRows {
@@ -3661,14 +3468,14 @@ func (q *Queries) TopUsersInSeq(ctx context.Context, ids []int64) iter.Seq2[int6
 		_, colMask, flagMask, _ := computeTopUsersInKey(p)
 		shapeTag := runtime.ComputeBatchShapeTag(colMask, flagMask)
 		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
-		firstChunk := q.cache.PlanBatchChunk(stmtIDTopUsersIn, colMask, flagMask, totalRows, maxRows, true)
+		firstChunk := q.cache.PlanBatchChunk(descTopUsersIn.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var ms *runtime.ManagedStmt
 		defer runtime.ReleaseRows(&sqlRows, &ms)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
-				chunkSize = q.cache.PlanBatchChunk(stmtIDTopUsersIn, colMask, flagMask, totalRows-offset, maxRows, false)
+				chunkSize = q.cache.PlanBatchChunk(descTopUsersIn.StmtID, colMask, flagMask, totalRows-offset, maxRows, false)
 			}
 			chunkRows := ids[offset : offset+chunkSize]
 			chunkP := p
@@ -3684,7 +3491,7 @@ func (q *Queries) TopUsersInSeq(ctx context.Context, ids []int64) iter.Seq2[int6
 				SliceLens: sliceLensBuf[:],
 			}
 			var err error
-			sqlRows, ms, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, stmtIDTopUsersIn, shapeTag, chunkSize, nil, sqlDialect, descTopUsersIn, &in, (*argBuf)...)
+			sqlRows, ms, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descTopUsersIn.StmtID, shapeTag, chunkSize, nil, sqlDialect, descTopUsersIn, &in, (*argBuf)...)
 			runtime.ReleaseArgs(argBuf)
 			if err != nil {
 				yield(zero, err)
@@ -3729,21 +3536,18 @@ func (pl *Pipeline) TopUsersIn(ids []int64) *runtime.SliceFuture[int64] {
 		FlagMask:  flagMask,
 		SliceLens: sliceLensBuf[:],
 	}
-	return runtime.QueueSlice(pl.Pipeline, stmtIDTopUsersIn, descTopUsersIn, in, vk.WithInexact(pl.q == nil), nil, argBuf, expandErr,
+	return runtime.QueueSlice(pl.p, descTopUsersIn.StmtID, descTopUsersIn, in, vk, nil, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *int64) error { return scanTopUsersInRow(rs, dst, colMask, p) },
 	)
 }
-
-const stmtIDBumpUsersByIDs uint32 = 19
 
 type paramsBumpUsersByIDs struct {
 	Bonus int64
 	IDs   []int64
 }
 
-var descBumpUsersByIDs = &runtime.QueryDescriptor{
+var descBumpUsersByIDs = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:     "BumpUsersByIDs",
-	StmtID:   19,
 	StmtVerb: runtime.VerbUpdate,
 	Segments: []string{"UPDATE batch_users SET points = points + ", " WHERE ", "id IN (", ")", ""},
 	Slots: []runtime.Slot{
@@ -3753,7 +3557,7 @@ var descBumpUsersByIDs = &runtime.QueryDescriptor{
 		{Kind: runtime.SlotBranchGuardClose},
 	},
 	NumSlices: 1,
-}
+})
 
 func expandBumpUsersByIDsParams(dst *[]any, dialect runtime.Dialect, p paramsBumpUsersByIDs) error {
 	_ = dialect
@@ -3789,7 +3593,7 @@ func computeBumpUsersByIDsKey(p paramsBumpUsersByIDs) (runtime.VariantKey, uint6
 	var d0 uint64
 	d0 = uint64(len(p.IDs))
 	approxArgs += len(p.IDs)
-	vk := runtime.MakeVariantKey(stmtIDBumpUsersByIDs, colMask, flagMask, orderKey, d0)
+	vk := runtime.MakeVariantKey(descBumpUsersByIDs.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -3811,7 +3615,7 @@ func (q *Queries) BumpUsersByIDs(ctx context.Context, bonus int64, ids []int64) 
 	_, colMask, flagMask, _ := computeBumpUsersByIDsKey(p)
 	shapeTag := runtime.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 1)
-	firstChunk := q.cache.PlanBatchChunk(stmtIDBumpUsersByIDs, colMask, flagMask, totalRows, maxRows, true)
+	firstChunk := q.cache.PlanBatchChunk(descBumpUsersByIDs.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	txCache := q.txCache
 	var autoTx *sql.Tx
 	if txCache == nil && firstChunk < totalRows {
@@ -3827,7 +3631,7 @@ func (q *Queries) BumpUsersByIDs(ctx context.Context, bonus int64, ids []int64) 
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
 		if offset > 0 {
-			chunkSize = q.cache.PlanBatchChunk(stmtIDBumpUsersByIDs, colMask, flagMask, totalRows-offset, maxRows, false)
+			chunkSize = q.cache.PlanBatchChunk(descBumpUsersByIDs.StmtID, colMask, flagMask, totalRows-offset, maxRows, false)
 		}
 		chunkRows := ids[offset : offset+chunkSize]
 		chunkP := p
@@ -3850,7 +3654,7 @@ func (q *Queries) BumpUsersByIDs(ctx context.Context, bonus int64, ids []int64) 
 			FlagMask:  flagMask,
 			SliceLens: sliceLensBuf[:],
 		}
-		res, err := q.cache.Exec(ctx, q.db, txCache, q.usePrepared, vk, stmtIDBumpUsersByIDs, shapeTag, chunkSize, nil, sqlDialect, descBumpUsersByIDs, &in, (*argBuf)...)
+		res, err := q.cache.Exec(ctx, q.db, txCache, q.usePrepared, vk, descBumpUsersByIDs.StmtID, shapeTag, chunkSize, nil, sqlDialect, descBumpUsersByIDs, &in, (*argBuf)...)
 		runtime.ReleaseArgs(argBuf)
 		if err != nil {
 			if autoTx != nil {
@@ -3887,7 +3691,7 @@ func (pl *Pipeline) BumpUsersByIDs(bonus int64, ids []int64) *runtime.ExecFuture
 		FlagMask:  flagMask,
 		SliceLens: sliceLensBuf[:],
 	}
-	return pl.Pipeline.QueueExec(stmtIDBumpUsersByIDs, descBumpUsersByIDs, in, vk.WithInexact(pl.q == nil), nil, argBuf, expandErr)
+	return pl.p.QueueExec(descBumpUsersByIDs.StmtID, descBumpUsersByIDs, in, vk, nil, argBuf, expandErr)
 }
 
 // BumpUsersByIDsStream runs BumpUsersByIDs over the IDs rows pulled from seq, in chunks, and sums the results.
@@ -3940,15 +3744,12 @@ func (q *Queries) BumpUsersByIDsStream(ctx context.Context, bonus int64, seq ite
 	return batchRes, nil
 }
 
-const stmtIDDeleteQuadsByKeys uint32 = 20
-
 type paramsDeleteQuadsByKeys struct {
 	Keys []QuadDelKey
 }
 
-var descDeleteQuadsByKeys = &runtime.QueryDescriptor{
+var descDeleteQuadsByKeys = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:     "DeleteQuadsByKeys",
-	StmtID:   20,
 	StmtVerb: runtime.VerbDelete,
 	Segments: []string{"DELETE FROM quad_items WHERE ", "(group_key, id) IN (", ")", ""},
 	Slots: []runtime.Slot{
@@ -3957,7 +3758,7 @@ var descDeleteQuadsByKeys = &runtime.QueryDescriptor{
 		{Kind: runtime.SlotBranchGuardClose},
 	},
 	NumTuples: 1,
-}
+})
 
 func expandDeleteQuadsByKeysParams(dst *[]any, dialect runtime.Dialect, p paramsDeleteQuadsByKeys) error {
 	_ = dialect
@@ -3983,7 +3784,7 @@ func computeDeleteQuadsByKeysKey(p paramsDeleteQuadsByKeys) (runtime.VariantKey,
 	var d0 uint64
 	d0 = uint64(len(p.Keys))
 	approxArgs += len(p.Keys) * 2
-	vk := runtime.MakeVariantKey(stmtIDDeleteQuadsByKeys, colMask, flagMask, orderKey, d0)
+	vk := runtime.MakeVariantKey(descDeleteQuadsByKeys.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -3998,7 +3799,7 @@ func (q *Queries) DeleteQuadsByKeys(ctx context.Context, keys []QuadDelKey) (sql
 	_, colMask, flagMask, _ := computeDeleteQuadsByKeysKey(p)
 	shapeTag := runtime.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
-	firstChunk := q.cache.PlanBatchChunk(stmtIDDeleteQuadsByKeys, colMask, flagMask, totalRows, maxRows, true)
+	firstChunk := q.cache.PlanBatchChunk(descDeleteQuadsByKeys.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	txCache := q.txCache
 	var autoTx *sql.Tx
 	if txCache == nil && firstChunk < totalRows {
@@ -4014,7 +3815,7 @@ func (q *Queries) DeleteQuadsByKeys(ctx context.Context, keys []QuadDelKey) (sql
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
 		if offset > 0 {
-			chunkSize = q.cache.PlanBatchChunk(stmtIDDeleteQuadsByKeys, colMask, flagMask, totalRows-offset, maxRows, false)
+			chunkSize = q.cache.PlanBatchChunk(descDeleteQuadsByKeys.StmtID, colMask, flagMask, totalRows-offset, maxRows, false)
 		}
 		chunkRows := keys[offset : offset+chunkSize]
 		chunkP := p
@@ -4029,7 +3830,7 @@ func (q *Queries) DeleteQuadsByKeys(ctx context.Context, keys []QuadDelKey) (sql
 			FlagMask:  flagMask,
 			TupleLens: tupleLensBuf[:],
 		}
-		res, err := q.cache.Exec(ctx, q.db, txCache, q.usePrepared, vk, stmtIDDeleteQuadsByKeys, shapeTag, chunkSize, nil, sqlDialect, descDeleteQuadsByKeys, &in, (*argBuf)...)
+		res, err := q.cache.Exec(ctx, q.db, txCache, q.usePrepared, vk, descDeleteQuadsByKeys.StmtID, shapeTag, chunkSize, nil, sqlDialect, descDeleteQuadsByKeys, &in, (*argBuf)...)
 		runtime.ReleaseArgs(argBuf)
 		if err != nil {
 			if autoTx != nil {
@@ -4065,7 +3866,7 @@ func (pl *Pipeline) DeleteQuadsByKeys(keys []QuadDelKey) *runtime.ExecFuture {
 		FlagMask:  flagMask,
 		TupleLens: tupleLensBuf[:],
 	}
-	return pl.Pipeline.QueueExec(stmtIDDeleteQuadsByKeys, descDeleteQuadsByKeys, in, vk.WithInexact(pl.q == nil), nil, argBuf, expandErr)
+	return pl.p.QueueExec(descDeleteQuadsByKeys.StmtID, descDeleteQuadsByKeys, in, vk, nil, argBuf, expandErr)
 }
 
 // DeleteQuadsByKeysStream runs DeleteQuadsByKeys over the Keys rows pulled from seq, in chunks, and sums the results.
@@ -4118,15 +3919,12 @@ func (q *Queries) DeleteQuadsByKeysStream(ctx context.Context, seq iter.Seq2[Qua
 	return batchRes, nil
 }
 
-const stmtIDQuadIDsByKeys uint32 = 21
-
 type QuadIDsByKeysParams struct {
 	Keys []QuadKey
 }
 
-var descQuadIDsByKeys = &runtime.QueryDescriptor{
+var descQuadIDsByKeys = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:     "QuadIDsByKeys",
-	StmtID:   21,
 	StmtVerb: runtime.VerbSelect,
 	Segments: []string{"SELECT id ", "FROM quad_items WHERE (group_key, id) IN (", ")", ""},
 	Slots: []runtime.Slot{
@@ -4135,7 +3933,7 @@ var descQuadIDsByKeys = &runtime.QueryDescriptor{
 		{Kind: runtime.SlotSelectGuardHaving},
 	},
 	NumTuples: 1,
-}
+})
 
 func expandQuadIDsByKeysParams(dst *[]any, dialect runtime.Dialect, p QuadIDsByKeysParams) error {
 	_ = dialect
@@ -4150,8 +3948,8 @@ func expandQuadIDsByKeysParams(dst *[]any, dialect runtime.Dialect, p QuadIDsByK
 	return nil
 }
 
-func expandQuadIDsByKeysArgs(dst *[]any, dialect runtime.Dialect, q *runtime.Query) error {
-	return expandQuadIDsByKeysParams(dst, dialect, q.Params.(QuadIDsByKeysParams))
+func expandQuadIDsByKeysArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+	return expandQuadIDsByKeysParams(dst, dialect, params.(QuadIDsByKeysParams))
 }
 
 func computeQuadIDsByKeysKey(p QuadIDsByKeysParams) (runtime.VariantKey, uint64, uint64, int) {
@@ -4165,7 +3963,7 @@ func computeQuadIDsByKeysKey(p QuadIDsByKeysParams) (runtime.VariantKey, uint64,
 	var d0 uint64
 	d0 = uint64(len(p.Keys))
 	approxArgs += len(p.Keys) * 2
-	vk := runtime.MakeVariantKey(stmtIDQuadIDsByKeys, colMask, flagMask, orderKey, d0)
+	vk := runtime.MakeVariantKey(descQuadIDsByKeys.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -4179,18 +3977,7 @@ func QuadIDsByKeysQuery(p QuadIDsByKeysParams) runtime.Query {
 		FlagMask:  flagMask,
 		TupleLens: tupleLensBuf[:],
 	}
-	orderKey := runtime.EncodeOrderKey(in.OrderSpec, in.HasSeek)
-	var shapeLens [1]int
-	copy(shapeLens[0:], in.TupleLens)
-	shapeTag := runtime.ComputeQueryShape(descQuadIDsByKeys, colMask, flagMask, orderKey, false, shapeLens[:]...)
-	return runtime.Query{
-		StmtID:   stmtIDQuadIDsByKeys,
-		Desc:     descQuadIDsByKeys,
-		Input:    in,
-		Params:   p,
-		Expand:   expandQuadIDsByKeysArgs,
-		ShapeTag: shapeTag,
-	}
+	return runtime.NewQuery(descQuadIDsByKeys, in, p, expandQuadIDsByKeysArgs)
 }
 
 func scanQuadIDsByKeysRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64, p QuadIDsByKeysParams) error {
@@ -4210,7 +3997,7 @@ func (q *Queries) QuadIDsByKeys(ctx context.Context, p QuadIDsByKeysParams) ([]i
 	totalRows := len(p.Keys)
 	_, colMask, flagMask, _ := computeQuadIDsByKeysKey(p)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
-	firstChunk := q.cache.PlanBatchChunk(stmtIDQuadIDsByKeys, colMask, flagMask, totalRows, maxRows, false)
+	firstChunk := q.cache.PlanBatchChunk(descQuadIDsByKeys.StmtID, colMask, flagMask, totalRows, maxRows, false)
 	targetQ := q
 	var autoTx *sql.Tx
 	if q.txCache == nil && firstChunk < totalRows {
@@ -4246,14 +4033,14 @@ func (q *Queries) QuadIDsByKeysSeq(ctx context.Context, p QuadIDsByKeysParams) i
 		_, colMask, flagMask, _ := computeQuadIDsByKeysKey(p)
 		shapeTag := runtime.ComputeBatchShapeTag(colMask, flagMask)
 		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
-		firstChunk := q.cache.PlanBatchChunk(stmtIDQuadIDsByKeys, colMask, flagMask, totalRows, maxRows, true)
+		firstChunk := q.cache.PlanBatchChunk(descQuadIDsByKeys.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var ms *runtime.ManagedStmt
 		defer runtime.ReleaseRows(&sqlRows, &ms)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
-				chunkSize = q.cache.PlanBatchChunk(stmtIDQuadIDsByKeys, colMask, flagMask, totalRows-offset, maxRows, false)
+				chunkSize = q.cache.PlanBatchChunk(descQuadIDsByKeys.StmtID, colMask, flagMask, totalRows-offset, maxRows, false)
 			}
 			chunkRows := p.Keys[offset : offset+chunkSize]
 			chunkP := p
@@ -4269,7 +4056,7 @@ func (q *Queries) QuadIDsByKeysSeq(ctx context.Context, p QuadIDsByKeysParams) i
 				TupleLens: tupleLensBuf[:],
 			}
 			var err error
-			sqlRows, ms, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, stmtIDQuadIDsByKeys, shapeTag, chunkSize, nil, sqlDialect, descQuadIDsByKeys, &in, (*argBuf)...)
+			sqlRows, ms, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descQuadIDsByKeys.StmtID, shapeTag, chunkSize, nil, sqlDialect, descQuadIDsByKeys, &in, (*argBuf)...)
 			runtime.ReleaseArgs(argBuf)
 			if err != nil {
 				yield(zero, err)
@@ -4311,7 +4098,7 @@ func (pl *Pipeline) QuadIDsByKeys(p QuadIDsByKeysParams) *runtime.SliceFuture[in
 		FlagMask:  flagMask,
 		TupleLens: tupleLensBuf[:],
 	}
-	return runtime.QueueSlice(pl.Pipeline, stmtIDQuadIDsByKeys, descQuadIDsByKeys, in, vk.WithInexact(pl.q == nil), nil, argBuf, expandErr,
+	return runtime.QueueSlice(pl.p, descQuadIDsByKeys.StmtID, descQuadIDsByKeys, in, vk, nil, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *int64) error { return scanQuadIDsByKeysRow(rs, dst, colMask, p) },
 	)
 }
@@ -4385,8 +4172,6 @@ func (q *Queries) QuadIDsByKeysStream(ctx context.Context, p QuadIDsByKeysParams
 	return runtime.Collect(q.QuadIDsByKeysStreamSeq(ctx, p, seq))
 }
 
-const stmtIDPageQuad uint32 = 22
-
 const (
 	PageQuadColID        uint64 = 1 << 0
 	PageQuadColGroupKey  uint64 = 1 << 1
@@ -4432,9 +4217,8 @@ type PageQuadParams struct {
 	SelectCols uint64
 }
 
-var descPageQuad = &runtime.QueryDescriptor{
+var descPageQuad = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:       "PageQuad",
-	StmtID:     22,
 	StmtVerb:   runtime.VerbSelect,
 	TopOrderBy: true,
 	Segments:   []string{"SELECT ", "\n", "FROM quad_items\nWHERE ", "\n", "ORDER BY ", "\nLIMIT ", ""},
@@ -4448,7 +4232,7 @@ var descPageQuad = &runtime.QueryDescriptor{
 	},
 	SelectColExprs: []string{"id", "group_key", "priority", "created_ts"},
 	OrderCols:      []string{"group_key", "priority", "created_ts", "id"},
-}
+})
 
 func expandPageQuadParams(dst *[]any, dialect runtime.Dialect, p PageQuadParams) error {
 	_ = dialect
@@ -4466,8 +4250,8 @@ func expandPageQuadParams(dst *[]any, dialect runtime.Dialect, p PageQuadParams)
 	return nil
 }
 
-func expandPageQuadArgs(dst *[]any, dialect runtime.Dialect, q *runtime.Query) error {
-	return expandPageQuadParams(dst, dialect, q.Params.(PageQuadParams))
+func expandPageQuadArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+	return expandPageQuadParams(dst, dialect, params.(PageQuadParams))
 }
 
 func computePageQuadKey(p PageQuadParams) (runtime.VariantKey, uint64, uint64, int) {
@@ -4487,7 +4271,7 @@ func computePageQuadKey(p PageQuadParams) (runtime.VariantKey, uint64, uint64, i
 	orderSpec = p.Order
 	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 7
-	vk := runtime.MakeVariantKey(stmtIDPageQuad, colMask, flagMask, orderKey)
+	vk := runtime.MakeVariantKey(descPageQuad.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -4500,16 +4284,7 @@ func PageQuadQuery(p PageQuadParams) runtime.Query {
 		OrderSpec: p.Order,
 		HasSeek:   p.Seek.IsActive(),
 	}
-	orderKey := runtime.EncodeOrderKey(in.OrderSpec, in.HasSeek)
-	shapeTag := runtime.ComputeQueryShape(descPageQuad, colMask, flagMask, orderKey, false)
-	return runtime.Query{
-		StmtID:   stmtIDPageQuad,
-		Desc:     descPageQuad,
-		Input:    in,
-		Params:   p,
-		Expand:   expandPageQuadArgs,
-		ShapeTag: shapeTag,
-	}
+	return runtime.NewQuery(descPageQuad, in, p, expandPageQuadArgs)
 }
 
 func scanPageQuadRow(scanner interface{ Scan(...any) error }, dst *QuadItem, colMask uint64, p PageQuadParams) error {
@@ -4567,7 +4342,7 @@ func (q *Queries) PageQuadSeq(ctx context.Context, p PageQuadParams) iter.Seq2[Q
 			OrderSpec: p.Order,
 			HasSeek:   p.Seek.IsActive(),
 		}
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, stmtIDPageQuad, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descPageQuad, &in, (*argBuf)...)
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descPageQuad.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descPageQuad, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
@@ -4602,21 +4377,18 @@ func (pl *Pipeline) PageQuad(p PageQuadParams) *runtime.SliceFuture[QuadItem] {
 		OrderSpec: p.Order,
 		HasSeek:   p.Seek.IsActive(),
 	}
-	return runtime.QueueSlice(pl.Pipeline, stmtIDPageQuad, descPageQuad, in, vk.WithInexact(pl.q == nil), nil, argBuf, expandErr,
+	return runtime.QueueSlice(pl.p, descPageQuad.StmtID, descPageQuad, in, vk, nil, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *QuadItem) error { return scanPageQuadRow(rs, dst, colMask, p) },
 	)
 }
-
-const stmtIDFwdInsertOrder uint32 = 23
 
 type paramsFwdInsertOrder struct {
 	Customer string
 	Total    int64
 }
 
-var descFwdInsertOrder = &runtime.QueryDescriptor{
+var descFwdInsertOrder = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:         "FwdInsertOrder",
-	StmtID:       23,
 	StmtVerb:     runtime.VerbInsert,
 	HasReturning: true,
 	StaticSQL:    "INSERT INTO fwd_orders (customer, total) VALUES (?, ?) RETURNING id",
@@ -4630,7 +4402,7 @@ var descFwdInsertOrder = &runtime.QueryDescriptor{
 	},
 	ResultCols: []string{"id"},
 	ResultExpr: "id",
-}
+})
 
 func expandFwdInsertOrderParams(dst *[]any, dialect runtime.Dialect, p paramsFwdInsertOrder) error {
 	_ = dialect
@@ -4640,8 +4412,8 @@ func expandFwdInsertOrderParams(dst *[]any, dialect runtime.Dialect, p paramsFwd
 	return nil
 }
 
-func expandFwdInsertOrderArgs(dst *[]any, dialect runtime.Dialect, q *runtime.Query) error {
-	return expandFwdInsertOrderParams(dst, dialect, q.Params.(paramsFwdInsertOrder))
+func expandFwdInsertOrderArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+	return expandFwdInsertOrderParams(dst, dialect, params.(paramsFwdInsertOrder))
 }
 
 func computeFwdInsertOrderKey(p paramsFwdInsertOrder) (runtime.VariantKey, uint64, uint64, int) {
@@ -4652,7 +4424,7 @@ func computeFwdInsertOrderKey(p paramsFwdInsertOrder) (runtime.VariantKey, uint6
 	var hasSeek bool
 	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 6
-	vk := runtime.MakeVariantKey(stmtIDFwdInsertOrder, colMask, flagMask, orderKey)
+	vk := runtime.MakeVariantKey(descFwdInsertOrder.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -4684,7 +4456,7 @@ func (q *Queries) FwdInsertOrder(ctx context.Context, customer string, total int
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, stmtIDFwdInsertOrder, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[5], sqlDialect, descFwdInsertOrder, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdInsertOrder.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[5], sqlDialect, descFwdInsertOrder, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -4709,12 +4481,14 @@ func (pl *Pipeline) FwdInsertOrder(customer string, total int64) *runtime.RowFut
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return runtime.QueueRow(pl.Pipeline, stmtIDFwdInsertOrder, descFwdInsertOrder, in, vk.WithInexact(pl.q == nil), pl.fastSlot(colMask, 5), argBuf, expandErr,
+	var slot *atomic.Pointer[runtime.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[5]
+	}
+	return runtime.QueueRow(pl.p, descFwdInsertOrder.StmtID, descFwdInsertOrder, in, vk, slot, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *int64) error { return scanFwdInsertOrderRow(rs, dst, colMask, p) },
 	)
 }
-
-const stmtIDFwdInsertOrderPlain uint32 = 24
 
 type paramsFwdInsertOrderPlain struct {
 	ID       *int64
@@ -4722,9 +4496,8 @@ type paramsFwdInsertOrderPlain struct {
 	Total    int64
 }
 
-var descFwdInsertOrderPlain = &runtime.QueryDescriptor{
+var descFwdInsertOrderPlain = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:      "FwdInsertOrderPlain",
-	StmtID:    24,
 	StmtVerb:  runtime.VerbInsert,
 	StaticSQL: "INSERT OR IGNORE INTO fwd_orders (id, customer, total) VALUES (?, ?, ?)",
 	Segments:  []string{"INSERT OR IGNORE INTO fwd_orders (id, customer, total) ", "", ", ", ", ", "", ""},
@@ -4735,7 +4508,7 @@ var descFwdInsertOrderPlain = &runtime.QueryDescriptor{
 		{Kind: runtime.SlotScalar},
 		{Kind: runtime.SlotInsertValuesClose},
 	},
-}
+})
 
 func expandFwdInsertOrderPlainParams(dst *[]any, dialect runtime.Dialect, p paramsFwdInsertOrderPlain) error {
 	_ = dialect
@@ -4754,7 +4527,7 @@ func computeFwdInsertOrderPlainKey(p paramsFwdInsertOrderPlain) (runtime.Variant
 	var hasSeek bool
 	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 7
-	vk := runtime.MakeVariantKey(stmtIDFwdInsertOrderPlain, colMask, flagMask, orderKey)
+	vk := runtime.MakeVariantKey(descFwdInsertOrderPlain.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -4772,7 +4545,7 @@ func (q *Queries) FwdInsertOrderPlain(ctx context.Context, id *int64, customer s
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, stmtIDFwdInsertOrderPlain, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[6], sqlDialect, descFwdInsertOrderPlain, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdInsertOrderPlain.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[6], sqlDialect, descFwdInsertOrderPlain, &in, (*argBuf)...)
 }
 
 func (pl *Pipeline) FwdInsertOrderPlain(id *int64, customer string, total int64) *runtime.ExecFuture {
@@ -4788,18 +4561,19 @@ func (pl *Pipeline) FwdInsertOrderPlain(id *int64, customer string, total int64)
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return pl.Pipeline.QueueExec(stmtIDFwdInsertOrderPlain, descFwdInsertOrderPlain, in, vk.WithInexact(pl.q == nil), pl.fastSlot(colMask, 6), argBuf, expandErr)
+	var slot *atomic.Pointer[runtime.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[6]
+	}
+	return pl.p.QueueExec(descFwdInsertOrderPlain.StmtID, descFwdInsertOrderPlain, in, vk, slot, argBuf, expandErr)
 }
-
-const stmtIDFwdInsertOrders uint32 = 25
 
 type paramsFwdInsertOrders struct {
 	Rows []FwdOrderRow
 }
 
-var descFwdInsertOrders = &runtime.QueryDescriptor{
+var descFwdInsertOrders = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:     "FwdInsertOrders",
-	StmtID:   25,
 	StmtVerb: runtime.VerbInsert,
 	Segments: []string{"INSERT INTO fwd_orders (customer, total) ", "", "", ""},
 	Slots: []runtime.Slot{
@@ -4808,7 +4582,7 @@ var descFwdInsertOrders = &runtime.QueryDescriptor{
 		{Kind: runtime.SlotInsertTupleValuesClose},
 	},
 	NumTuples: 1,
-}
+})
 
 func expandFwdInsertOrdersParams(dst *[]any, dialect runtime.Dialect, p paramsFwdInsertOrders) error {
 	_ = dialect
@@ -4834,7 +4608,7 @@ func computeFwdInsertOrdersKey(p paramsFwdInsertOrders) (runtime.VariantKey, uin
 	var d0 uint64
 	d0 = uint64(len(p.Rows))
 	approxArgs += len(p.Rows) * 2
-	vk := runtime.MakeVariantKey(stmtIDFwdInsertOrders, colMask, flagMask, orderKey, d0)
+	vk := runtime.MakeVariantKey(descFwdInsertOrders.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -4849,7 +4623,7 @@ func (q *Queries) FwdInsertOrders(ctx context.Context, rows []FwdOrderRow) (sql.
 	_, colMask, flagMask, _ := computeFwdInsertOrdersKey(p)
 	shapeTag := runtime.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
-	firstChunk := q.cache.PlanBatchChunk(stmtIDFwdInsertOrders, colMask, flagMask, totalRows, maxRows, true)
+	firstChunk := q.cache.PlanBatchChunk(descFwdInsertOrders.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	txCache := q.txCache
 	var autoTx *sql.Tx
 	if txCache == nil && firstChunk < totalRows {
@@ -4865,7 +4639,7 @@ func (q *Queries) FwdInsertOrders(ctx context.Context, rows []FwdOrderRow) (sql.
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
 		if offset > 0 {
-			chunkSize = q.cache.PlanBatchChunk(stmtIDFwdInsertOrders, colMask, flagMask, totalRows-offset, maxRows, false)
+			chunkSize = q.cache.PlanBatchChunk(descFwdInsertOrders.StmtID, colMask, flagMask, totalRows-offset, maxRows, false)
 		}
 		chunkRows := rows[offset : offset+chunkSize]
 		chunkP := p
@@ -4880,7 +4654,7 @@ func (q *Queries) FwdInsertOrders(ctx context.Context, rows []FwdOrderRow) (sql.
 			FlagMask:  flagMask,
 			TupleLens: tupleLensBuf[:],
 		}
-		res, err := q.cache.Exec(ctx, q.db, txCache, q.usePrepared, vk, stmtIDFwdInsertOrders, shapeTag, chunkSize, nil, sqlDialect, descFwdInsertOrders, &in, (*argBuf)...)
+		res, err := q.cache.Exec(ctx, q.db, txCache, q.usePrepared, vk, descFwdInsertOrders.StmtID, shapeTag, chunkSize, nil, sqlDialect, descFwdInsertOrders, &in, (*argBuf)...)
 		runtime.ReleaseArgs(argBuf)
 		if err != nil {
 			if autoTx != nil {
@@ -4901,7 +4675,7 @@ func (q *Queries) FwdInsertOrders(ctx context.Context, rows []FwdOrderRow) (sql.
 
 func (pl *Pipeline) FwdInsertOrders(rows []FwdOrderRow) *runtime.ExecFuture {
 	if len(rows) == 0 {
-		return pl.Pipeline.QueueExecNoop()
+		return pl.p.QueueExecNoop()
 	}
 	p := paramsFwdInsertOrders{
 		Rows: rows,
@@ -4919,7 +4693,7 @@ func (pl *Pipeline) FwdInsertOrders(rows []FwdOrderRow) *runtime.ExecFuture {
 		FlagMask:  flagMask,
 		TupleLens: tupleLensBuf[:],
 	}
-	return pl.Pipeline.QueueExec(stmtIDFwdInsertOrders, descFwdInsertOrders, in, vk.WithInexact(pl.q == nil), nil, argBuf, expandErr)
+	return pl.p.QueueExec(descFwdInsertOrders.StmtID, descFwdInsertOrders, in, vk, nil, argBuf, expandErr)
 }
 
 // FwdInsertOrdersStream runs FwdInsertOrders over the Rows rows pulled from seq, in chunks, and sums the results.
@@ -4967,15 +4741,12 @@ func (q *Queries) FwdInsertOrdersStream(ctx context.Context, seq iter.Seq2[FwdOr
 	return batchRes, nil
 }
 
-const stmtIDFwdOrderByCustomer uint32 = 26
-
 type paramsFwdOrderByCustomer struct {
 	Customer string
 }
 
-var descFwdOrderByCustomer = &runtime.QueryDescriptor{
+var descFwdOrderByCustomer = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:       "FwdOrderByCustomer",
-	StmtID:     26,
 	StmtVerb:   runtime.VerbSelect,
 	TopOrderBy: true,
 	StaticSQL:  "SELECT id AS order_id FROM fwd_orders WHERE customer = ? ORDER BY id",
@@ -4987,7 +4758,7 @@ var descFwdOrderByCustomer = &runtime.QueryDescriptor{
 	},
 	ResultCols: []string{"order_id"},
 	ResultExpr: "id",
-}
+})
 
 func expandFwdOrderByCustomerParams(dst *[]any, dialect runtime.Dialect, p paramsFwdOrderByCustomer) error {
 	_ = dialect
@@ -4996,8 +4767,8 @@ func expandFwdOrderByCustomerParams(dst *[]any, dialect runtime.Dialect, p param
 	return nil
 }
 
-func expandFwdOrderByCustomerArgs(dst *[]any, dialect runtime.Dialect, q *runtime.Query) error {
-	return expandFwdOrderByCustomerParams(dst, dialect, q.Params.(paramsFwdOrderByCustomer))
+func expandFwdOrderByCustomerArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+	return expandFwdOrderByCustomerParams(dst, dialect, params.(paramsFwdOrderByCustomer))
 }
 
 func computeFwdOrderByCustomerKey(p paramsFwdOrderByCustomer) (runtime.VariantKey, uint64, uint64, int) {
@@ -5008,7 +4779,7 @@ func computeFwdOrderByCustomerKey(p paramsFwdOrderByCustomer) (runtime.VariantKe
 	var hasSeek bool
 	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
-	vk := runtime.MakeVariantKey(stmtIDFwdOrderByCustomer, colMask, flagMask, orderKey)
+	vk := runtime.MakeVariantKey(descFwdOrderByCustomer.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -5022,16 +4793,7 @@ func FwdOrderByCustomerQuery(customer string) runtime.Query {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	orderKey := runtime.EncodeOrderKey(in.OrderSpec, in.HasSeek)
-	shapeTag := runtime.ComputeQueryShape(descFwdOrderByCustomer, colMask, flagMask, orderKey, false)
-	return runtime.Query{
-		StmtID:   stmtIDFwdOrderByCustomer,
-		Desc:     descFwdOrderByCustomer,
-		Input:    in,
-		Params:   p,
-		Expand:   expandFwdOrderByCustomerArgs,
-		ShapeTag: shapeTag,
-	}
+	return runtime.NewQuery(descFwdOrderByCustomer, in, p, expandFwdOrderByCustomerArgs)
 }
 
 func scanFwdOrderByCustomerRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64, p paramsFwdOrderByCustomer) error {
@@ -5061,7 +4823,7 @@ func (q *Queries) FwdOrderByCustomer(ctx context.Context, customer string) (int6
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, stmtIDFwdOrderByCustomer, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[7], sqlDialect, descFwdOrderByCustomer, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdOrderByCustomer.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[7], sqlDialect, descFwdOrderByCustomer, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -5085,12 +4847,14 @@ func (pl *Pipeline) FwdOrderByCustomer(customer string) *runtime.RowFuture[int64
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return runtime.QueueRow(pl.Pipeline, stmtIDFwdOrderByCustomer, descFwdOrderByCustomer, in, vk.WithInexact(pl.q == nil), pl.fastSlot(colMask, 7), argBuf, expandErr,
+	var slot *atomic.Pointer[runtime.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[7]
+	}
+	return runtime.QueueRow(pl.p, descFwdOrderByCustomer.StmtID, descFwdOrderByCustomer, in, vk, slot, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *int64) error { return scanFwdOrderByCustomerRow(rs, dst, colMask, p) },
 	)
 }
-
-const stmtIDFwdInsertLine uint32 = 27
 
 type paramsFwdInsertLine struct {
 	OrderID int64
@@ -5098,9 +4862,8 @@ type paramsFwdInsertLine struct {
 	Qty     int64
 }
 
-var descFwdInsertLine = &runtime.QueryDescriptor{
+var descFwdInsertLine = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:      "FwdInsertLine",
-	StmtID:    27,
 	StmtVerb:  runtime.VerbInsert,
 	StaticSQL: "INSERT INTO fwd_lines (order_id, sku, qty) VALUES (?, ?, ?)",
 	Segments:  []string{"INSERT INTO fwd_lines (order_id, sku, qty) ", "", ", ", ", ", "", ""},
@@ -5111,7 +4874,7 @@ var descFwdInsertLine = &runtime.QueryDescriptor{
 		{Kind: runtime.SlotScalar},
 		{Kind: runtime.SlotInsertValuesClose},
 	},
-}
+})
 
 func expandFwdInsertLineParams(dst *[]any, dialect runtime.Dialect, p paramsFwdInsertLine) error {
 	_ = dialect
@@ -5139,7 +4902,7 @@ func computeFwdInsertLineKey(p paramsFwdInsertLine) (runtime.VariantKey, uint64,
 	var hasSeek bool
 	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 7
-	vk := runtime.MakeVariantKey(stmtIDFwdInsertLine, colMask, flagMask, orderKey)
+	vk := runtime.MakeVariantKey(descFwdInsertLine.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -5157,7 +4920,7 @@ func (q *Queries) FwdInsertLine(ctx context.Context, orderID int64, sku string, 
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, stmtIDFwdInsertLine, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[8], sqlDialect, descFwdInsertLine, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdInsertLine.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[8], sqlDialect, descFwdInsertLine, &in, (*argBuf)...)
 }
 
 func (pl *Pipeline) FwdInsertLine(orderID runtime.Arg[int64], sku string, qty int64) *runtime.ExecFuture {
@@ -5172,12 +4935,14 @@ func (pl *Pipeline) FwdInsertLine(orderID runtime.Arg[int64], sku string, qty in
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	fut := pl.Pipeline.QueueExec(stmtIDFwdInsertLine, descFwdInsertLine, in, vk.WithInexact(pl.q == nil), pl.fastSlot(colMask, 8), argBuf, expandErr)
-	pl.Pipeline.BindForwarded()
+	var slot *atomic.Pointer[runtime.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[8]
+	}
+	fut := pl.p.QueueExec(descFwdInsertLine.StmtID, descFwdInsertLine, in, vk, slot, argBuf, expandErr)
+	pl.p.BindForwarded()
 	return fut
 }
-
-const stmtIDFwdInsertLineStruct uint32 = 28
 
 type FwdInsertLineStructParams struct {
 	OrderID int64
@@ -5185,9 +4950,8 @@ type FwdInsertLineStructParams struct {
 	Qty     int64
 }
 
-var descFwdInsertLineStruct = &runtime.QueryDescriptor{
+var descFwdInsertLineStruct = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:     "FwdInsertLineStruct",
-	StmtID:   28,
 	StmtVerb: runtime.VerbInsert,
 	Segments: []string{"INSERT INTO fwd_lines (order_id, sku, qty) ", "", ", ", ", ", "", ""},
 	Slots: []runtime.Slot{
@@ -5197,7 +4961,7 @@ var descFwdInsertLineStruct = &runtime.QueryDescriptor{
 		{Kind: runtime.SlotScalar},
 		{Kind: runtime.SlotInsertValuesClose},
 	},
-}
+})
 
 func expandFwdInsertLineStructParams(dst *[]any, dialect runtime.Dialect, p FwdInsertLineStructParams) error {
 	_ = dialect
@@ -5233,7 +4997,7 @@ func computeFwdInsertLineStructKey(p FwdInsertLineStructParams) (runtime.Variant
 	var hasSeek bool
 	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 7
-	vk := runtime.MakeVariantKey(stmtIDFwdInsertLineStruct, colMask, flagMask, orderKey)
+	vk := runtime.MakeVariantKey(descFwdInsertLineStruct.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -5246,7 +5010,7 @@ func (q *Queries) FwdInsertLineStruct(ctx context.Context, p FwdInsertLineStruct
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, stmtIDFwdInsertLineStruct, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descFwdInsertLineStruct, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdInsertLineStruct.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descFwdInsertLineStruct, &in, (*argBuf)...)
 }
 
 func (pl *Pipeline) FwdInsertLineStruct(pa FwdInsertLineStructPipelineParams) *runtime.ExecFuture {
@@ -5260,12 +5024,10 @@ func (pl *Pipeline) FwdInsertLineStruct(pa FwdInsertLineStructPipelineParams) *r
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	fut := pl.Pipeline.QueueExec(stmtIDFwdInsertLineStruct, descFwdInsertLineStruct, in, vk.WithInexact(pl.q == nil), nil, argBuf, expandErr)
-	pl.Pipeline.BindForwarded()
+	fut := pl.p.QueueExec(descFwdInsertLineStruct.StmtID, descFwdInsertLineStruct, in, vk, nil, argBuf, expandErr)
+	pl.p.BindForwarded()
 	return fut
 }
-
-const stmtIDFwdCountLines uint32 = 29
 
 type FwdCountLinesParams struct {
 	OrderID int64
@@ -5273,9 +5035,8 @@ type FwdCountLinesParams struct {
 	WithSKU bool
 }
 
-var descFwdCountLines = &runtime.QueryDescriptor{
+var descFwdCountLines = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:     "FwdCountLines",
-	StmtID:   29,
 	StmtVerb: runtime.VerbSelect,
 	Segments: []string{"SELECT COUNT(*) AS n ", "FROM fwd_lines WHERE order_id = ", " ", "", ""},
 	Slots: []runtime.Slot{
@@ -5291,7 +5052,7 @@ var descFwdCountLines = &runtime.QueryDescriptor{
 	},
 	ResultCols: []string{"n"},
 	ResultExpr: "COUNT(*)",
-}
+})
 
 func expandFwdCountLinesParams(dst *[]any, dialect runtime.Dialect, p FwdCountLinesParams) error {
 	_ = dialect
@@ -5321,8 +5082,8 @@ func expandFwdCountLinesPipelineParams(dst *[]any, dialect runtime.Dialect, p Fw
 	return nil
 }
 
-func expandFwdCountLinesArgs(dst *[]any, dialect runtime.Dialect, q *runtime.Query) error {
-	return expandFwdCountLinesParams(dst, dialect, q.Params.(FwdCountLinesParams))
+func expandFwdCountLinesArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+	return expandFwdCountLinesParams(dst, dialect, params.(FwdCountLinesParams))
 }
 
 func computeFwdCountLinesKey(p FwdCountLinesParams) (runtime.VariantKey, uint64, uint64, int) {
@@ -5336,7 +5097,7 @@ func computeFwdCountLinesKey(p FwdCountLinesParams) (runtime.VariantKey, uint64,
 	var hasSeek bool
 	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 6
-	vk := runtime.MakeVariantKey(stmtIDFwdCountLines, colMask, flagMask, orderKey)
+	vk := runtime.MakeVariantKey(descFwdCountLines.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -5347,16 +5108,7 @@ func FwdCountLinesQuery(p FwdCountLinesParams) runtime.Query {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	orderKey := runtime.EncodeOrderKey(in.OrderSpec, in.HasSeek)
-	shapeTag := runtime.ComputeQueryShape(descFwdCountLines, colMask, flagMask, orderKey, false)
-	return runtime.Query{
-		StmtID:   stmtIDFwdCountLines,
-		Desc:     descFwdCountLines,
-		Input:    in,
-		Params:   p,
-		Expand:   expandFwdCountLinesArgs,
-		ShapeTag: shapeTag,
-	}
+	return runtime.NewQuery(descFwdCountLines, in, p, expandFwdCountLinesArgs)
 }
 
 func scanFwdCountLinesRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64, p FwdCountLinesParams) error {
@@ -5383,7 +5135,7 @@ func (q *Queries) FwdCountLines(ctx context.Context, p FwdCountLinesParams) (int
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, stmtIDFwdCountLines, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descFwdCountLines, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdCountLines.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descFwdCountLines, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -5408,23 +5160,20 @@ func (pl *Pipeline) FwdCountLines(pa FwdCountLinesPipelineParams) *runtime.RowFu
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	fut := runtime.QueueRow(pl.Pipeline, stmtIDFwdCountLines, descFwdCountLines, in, vk.WithInexact(pl.q == nil), nil, argBuf, expandErr,
+	fut := runtime.QueueRow(pl.p, descFwdCountLines.StmtID, descFwdCountLines, in, vk, nil, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *int64) error { return scanFwdCountLinesRow(rs, dst, colMask, p) },
 	)
-	pl.Pipeline.BindForwarded()
+	pl.p.BindForwarded()
 	return fut
 }
-
-const stmtIDFwdLineSkus uint32 = 30
 
 type paramsFwdLineSkus struct {
 	OrderID int64
 	MinQty  int64
 }
 
-var descFwdLineSkus = &runtime.QueryDescriptor{
+var descFwdLineSkus = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:       "FwdLineSkus",
-	StmtID:     30,
 	StmtVerb:   runtime.VerbSelect,
 	TopOrderBy: true,
 	StaticSQL:  "SELECT sku FROM fwd_lines WHERE order_id = ? AND qty >= ? ORDER BY sku",
@@ -5435,7 +5184,7 @@ var descFwdLineSkus = &runtime.QueryDescriptor{
 		{Kind: runtime.SlotScalar},
 		{Kind: runtime.SlotSelectGuardHaving},
 	},
-}
+})
 
 func expandFwdLineSkusParams(dst *[]any, dialect runtime.Dialect, p paramsFwdLineSkus) error {
 	_ = dialect
@@ -5453,8 +5202,8 @@ func expandFwdLineSkusPipelineParams(dst *[]any, dialect runtime.Dialect, p para
 	return nil
 }
 
-func expandFwdLineSkusArgs(dst *[]any, dialect runtime.Dialect, q *runtime.Query) error {
-	return expandFwdLineSkusParams(dst, dialect, q.Params.(paramsFwdLineSkus))
+func expandFwdLineSkusArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+	return expandFwdLineSkusParams(dst, dialect, params.(paramsFwdLineSkus))
 }
 
 func computeFwdLineSkusKey(p paramsFwdLineSkus) (runtime.VariantKey, uint64, uint64, int) {
@@ -5465,7 +5214,7 @@ func computeFwdLineSkusKey(p paramsFwdLineSkus) (runtime.VariantKey, uint64, uin
 	var hasSeek bool
 	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 6
-	vk := runtime.MakeVariantKey(stmtIDFwdLineSkus, colMask, flagMask, orderKey)
+	vk := runtime.MakeVariantKey(descFwdLineSkus.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -5480,16 +5229,7 @@ func FwdLineSkusQuery(orderID int64, minQty int64) runtime.Query {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	orderKey := runtime.EncodeOrderKey(in.OrderSpec, in.HasSeek)
-	shapeTag := runtime.ComputeQueryShape(descFwdLineSkus, colMask, flagMask, orderKey, false)
-	return runtime.Query{
-		StmtID:   stmtIDFwdLineSkus,
-		Desc:     descFwdLineSkus,
-		Input:    in,
-		Params:   p,
-		Expand:   expandFwdLineSkusArgs,
-		ShapeTag: shapeTag,
-	}
+	return runtime.NewQuery(descFwdLineSkus, in, p, expandFwdLineSkusArgs)
 }
 
 func scanFwdLineSkusRow(scanner interface{ Scan(...any) error }, dst *string, colMask uint64, p paramsFwdLineSkus) error {
@@ -5525,7 +5265,7 @@ func (q *Queries) FwdLineSkusSeq(ctx context.Context, orderID int64, minQty int6
 			ColMask:  colMask,
 			FlagMask: flagMask,
 		}
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, stmtIDFwdLineSkus, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[9], sqlDialect, descFwdLineSkus, &in, (*argBuf)...)
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdLineSkus.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[9], sqlDialect, descFwdLineSkus, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
@@ -5559,9 +5299,13 @@ func (pl *Pipeline) FwdLineSkus(orderID runtime.Arg[int64], minQty runtime.Arg[i
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	fut := runtime.QueueSlice(pl.Pipeline, stmtIDFwdLineSkus, descFwdLineSkus, in, vk.WithInexact(pl.q == nil), pl.fastSlot(colMask, 9), argBuf, expandErr,
+	var slot *atomic.Pointer[runtime.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[9]
+	}
+	fut := runtime.QueueSlice(pl.p, descFwdLineSkus.StmtID, descFwdLineSkus, in, vk, slot, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *string) error { return scanFwdLineSkusRow(rs, dst, colMask, p) },
 	)
-	pl.Pipeline.BindForwarded()
+	pl.p.BindForwarded()
 	return fut
 }

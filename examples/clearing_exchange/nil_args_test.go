@@ -39,7 +39,7 @@ func TestNilIteratorAndCallbackArgumentsAreErrors(t *testing.T) {
 func TestInvalidOrderFailsArgumentExpansion(t *testing.T) {
 	bad := OrderQueryRiskPositionsPage(QueryRiskPositionsPageOrderByNotionalCents.Asc(), QueryRiskPositionsPageOrderByNotionalCents.Desc())
 	var dst []any
-	sub := runtime.Query{Desc: &runtime.QueryDescriptor{}, Expand: func(*[]any, runtime.Dialect, *runtime.Query) error { return nil }}
+	sub := TotalExchangeEquityCentsQuery()
 	err := expandQueryRiskPositionsPageParams(&dst, runtime.DialectQuestion, QueryRiskPositionsPageParams{MatchingPositions: sub, Order: bad})
 	if !errors.Is(err, runtime.ErrInvalidOrder) {
 		t.Fatalf("err = %v, want runtime.ErrInvalidOrder", err)

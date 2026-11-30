@@ -188,11 +188,11 @@ func (k *kv) All(p *runtime.Pipeline) *runtime.SliceFuture[row] {
 }
 
 func (k *kv) tx(ctx context.Context, db *sql.DB, txOpts *sql.TxOptions, opts []runtime.TxOption, build func(p *runtime.Pipeline) error) error {
-	return runtime.RunPipelineTx(ctx, db, k.cache, nil, true, runtime.DialectQuestion, txOpts, opts, build)
+	return runtime.RunPipelineTx(ctx, db, k.cache, nil, true, runtime.EngineMySQL, txOpts, opts, build)
 }
 
 func (k *kv) flush(ctx context.Context, db *sql.DB, build func(p *runtime.Pipeline)) error {
-	p := runtime.NewPipeline(ctx, db, k.cache, nil, true, runtime.DialectQuestion)
+	p := runtime.NewPipeline(ctx, db, k.cache, nil, true, runtime.EngineMySQL)
 	build(p)
 	return p.Flush()
 }
@@ -555,7 +555,7 @@ func TestUserManagedTransaction(t *testing.T) {
 		ctx := ctxT(t)
 		db.SetMaxOpenConns(1)
 		newP := func(tx *sql.Tx) *runtime.Pipeline {
-			return runtime.NewPipeline(ctx, db, k.cache, runtime.NewTxStmtCache(tx), true, runtime.DialectQuestion)
+			return runtime.NewPipeline(ctx, db, k.cache, runtime.NewTxStmtCache(tx), true, runtime.EngineMySQL)
 		}
 
 		// commit: the ops run in the caller's transaction, in one batch, nothing is committed by the batch

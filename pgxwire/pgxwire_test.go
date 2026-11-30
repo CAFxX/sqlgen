@@ -170,11 +170,11 @@ func (k *kv) All(p *runtime.Pipeline) *runtime.SliceFuture[row] {
 }
 
 func (k *kv) tx(ctx context.Context, db *sql.DB, txOpts *sql.TxOptions, opts []runtime.TxOption, build func(p *runtime.Pipeline) error) error {
-	return runtime.RunPipelineTx(ctx, db, k.cache, nil, true, runtime.DialectDollar, txOpts, opts, build)
+	return runtime.RunPipelineTx(ctx, db, k.cache, nil, true, runtime.EnginePostgres, txOpts, opts, build)
 }
 
 func (k *kv) flush(ctx context.Context, db *sql.DB, build func(p *runtime.Pipeline)) error {
-	p := runtime.NewPipeline(ctx, db, k.cache, nil, true, runtime.DialectDollar)
+	p := runtime.NewPipeline(ctx, db, k.cache, nil, true, runtime.EnginePostgres)
 	build(p)
 	return p.Flush()
 }
@@ -407,7 +407,7 @@ func TestUserManagedTransactionFlushesOpsInOneBatch(t *testing.T) {
 			t.Fatal(err)
 		}
 		tc := runtime.NewTxStmtCache(tx)
-		p := runtime.NewPipeline(ctx, db, k.cache, tc, true, runtime.DialectDollar)
+		p := runtime.NewPipeline(ctx, db, k.cache, tc, true, runtime.EnginePostgres)
 		k.Upd(p, 1, 1)
 		g := k.Get(p, 1)
 		if err := p.Flush(); err != nil {
@@ -432,7 +432,7 @@ func TestUserManagedTransactionFlushesOpsInOneBatch(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		p = runtime.NewPipeline(ctx, db, k.cache, runtime.NewTxStmtCache(tx), true, runtime.DialectDollar)
+		p = runtime.NewPipeline(ctx, db, k.cache, runtime.NewTxStmtCache(tx), true, runtime.EnginePostgres)
 		k.Ins(p, 1, 0)
 		if err := p.Flush(); err == nil {
 			t.Fatal("expected a unique violation")
@@ -474,7 +474,7 @@ func TestUserManagedTransactionSurvivesAGuardFailure(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			p := runtime.NewPipeline(ctx, db, k.cache, runtime.NewTxStmtCache(tx), true, runtime.DialectDollar)
+			p := runtime.NewPipeline(ctx, db, k.cache, runtime.NewTxStmtCache(tx), true, runtime.EnginePostgres)
 			tc.build(p)
 			if err := p.Flush(); !tc.check(err) {
 				t.Fatalf("%s: Flush = %v", tc.name, err)
@@ -498,7 +498,7 @@ func TestUserManagedTransactionSurvivesAGuardFailure(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		p := runtime.NewPipeline(ctx, db, k.cache, runtime.NewTxStmtCache(tx), true, runtime.DialectDollar)
+		p := runtime.NewPipeline(ctx, db, k.cache, runtime.NewTxStmtCache(tx), true, runtime.EnginePostgres)
 		k.Upd(p, 1, 1).AssertRows(1)
 		k.Ins(p, 1, 0).AssertRows(1) // unique violation raised by the caller's own statement
 		var pgErr *pgconn.PgError
@@ -543,7 +543,7 @@ func TestCommitTimeErrorsAreMarkedAndReusable(t *testing.T) {
 		cache := runtime.NewStmtCache()
 		defer cache.Close()
 		attempts := 0
-		err := runtime.RunPipelineTx(ctxT(t), db, cache, nil, true, runtime.DialectDollar, nil,
+		err := runtime.RunPipelineTx(ctxT(t), db, cache, nil, true, runtime.EnginePostgres, nil,
 			[]runtime.TxOption{runtime.WithTxRetry(runtime.TxRetryPolicy{MaxRetries: 3, BaseDelay: time.Millisecond})},
 			func(p *runtime.Pipeline) error {
 				attempts++

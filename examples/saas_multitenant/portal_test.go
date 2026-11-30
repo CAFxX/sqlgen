@@ -404,11 +404,11 @@ func TestSaaSMultitenantPortalEndToEnd(t *testing.T) {
 	// Curried Query constructors & Expand helpers
 	var dummyArgs []any
 	smQ := SearchMembersQuery(SearchMembersParams{OrgID: 1, FilterStatuses: true, Statuses: []string{"active"}})
-	_ = smQ.Expand(&dummyArgs, runtime.DialectQuestion, &smQ)
+	_ = smQ.AppendArgs(&dummyArgs, runtime.EngineSQLite)
 	lmpQ := ListMembersPaginatedQuery(ListMembersPaginatedParams{OrgID: 1, Sort: sortConfigs[0].order, Limit: 5})
-	_ = lmpQ.Expand(&dummyArgs, runtime.DialectQuestion, &lmpQ)
+	_ = lmpQ.AppendArgs(&dummyArgs, runtime.EngineSQLite)
 	aciQ := AggregateCohortInvoicesQuery(cohortQ, invStatus)
-	_ = aciQ.Expand(&dummyArgs, runtime.DialectQuestion, &aciQ)
+	_ = aciQ.AppendArgs(&dummyArgs, runtime.EngineSQLite)
 
 	// Error paths: empty slice & invalid seek arity
 	if _, err := q.SearchMembers(ctx, SearchMembersParams{OrgID: 1, FilterStatuses: true, Statuses: nil}); !errors.Is(err, runtime.ErrEmptySliceParam) {

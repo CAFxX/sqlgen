@@ -53,7 +53,7 @@ func TestWireNotApplicableFallsBackSequentially(t *testing.T) {
 		defer func() { _ = tx.Rollback() }()
 		tc := NewTxStmtCache(tx)
 		defer func() { _ = tc.Close() }()
-		p := NewPipeline(context.Background(), db, cache, tc, true, DialectDollar)
+		p := NewPipeline(context.Background(), db, cache, tc, true, EnginePostgres)
 		f := queueTestExec(p)
 		if err := p.Flush(); err != nil {
 			t.Fatalf("Flush: %v", err)

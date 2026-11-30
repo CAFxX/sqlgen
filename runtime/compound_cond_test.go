@@ -25,7 +25,7 @@ func compoundFixture(t *testing.T) (p *Pipeline, d *ExecFuture, g *RowFuture[int
 		Segments: []string{"UPDATE t SET v = v + ", " WHERE ", "id = ", "", ""},
 		Slots:    []Slot{{Kind: SlotScalar}, {Kind: SlotBranchGuardOpen}, {Kind: SlotScalar}, {Kind: SlotBranchGuardClose}},
 	}
-	p = NewPipeline(context.Background(), nil, nil, nil, true, DialectDollar)
+	p = NewPipeline(context.Background(), nil, nil, nil, true, EnginePostgres)
 	d = p.QueueExec(1, del, RenderInput{}, MakeVariantKey(1, 0, 0, 0), nil, nil, nil)
 	g = QueueRow[int64](p, 2, get, RenderInput{}, MakeVariantKey(2, 0, 0, 0), nil, nil, nil,
 		func(s RowScanner, dst *int64) error { return s.Scan(dst) })

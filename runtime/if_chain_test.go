@@ -53,7 +53,7 @@ func TestIfChainRunsTheFirstArmWhoseConditionHolds(t *testing.T) {
 
 // Taken panics for an index that names no arm; before the pipeline ran it is false for every arm.
 func TestIfChainTakenIndexAndReadiness(t *testing.T) {
-	p := NewPipeline(context.Background(), nil, nil, nil, true, DialectDollar)
+	p := NewPipeline(context.Background(), nil, nil, nil, true, EnginePostgres)
 	c := p.If(queueTestExec(p).Found(), nil)
 	if c.Taken(0) || c.Skipped() {
 		t.Fatal("resolved before the pipeline ran")
@@ -120,7 +120,7 @@ func TestIfArmHandlesAreScoped(t *testing.T) {
 	for name, tc := range cases {
 		cfg := &mockDriverConfig{enableWireTx: true}
 		db, cache := newWireTxDB(t, cfg)
-		p := NewPipeline(context.Background(), db, cache, nil, true, DialectDollar)
+		p := NewPipeline(context.Background(), db, cache, nil, true, EnginePostgres)
 		tc.build(p)
 		err := p.Flush()
 		if !errors.Is(err, ErrInvalidArgument) || !strings.Contains(err.Error(), tc.want) {

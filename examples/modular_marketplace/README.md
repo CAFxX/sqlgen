@@ -1,26 +1,26 @@
-# Modular marketplace: one pipeline across domain packages
+# Modular marketplace: one pipeline across generated packages
 
-This runnable vertical slice composes two independently generated SQLGen modules:
+Two independently generated packages share one checkout transaction:
 
-- ecommerce_inventory owns the pipeline, database connection, transaction and statement cache; it writes order lines.
-- fintech_ledger appends debit, credit and transfer-receipt statements to that same pipeline.
+- `ecommerce_inventory` owns the pipeline, the database handle, the transaction and the statement cache; it writes the order lines.
+- `fintech_ledger` queues its account reads, the debit, the credit and the transfer receipt on the same pipeline through `fintech_ledger.WrapPipeline(p.Runtime())`.
 
-The checkout flow is intentionally small:
+```go
+err := inventory.PipelineTx(ctx, nil, func(p *ecommerce_inventory.Pipeline) error {
+    p.InsertOrderItems(items).AssertRows(int64(len(items)))
 
-    err := inventory.PipelineTx(ctx, nil, func(p *ecommerce_inventory.Pipeline) error {
-        p.InsertOrderItems(items).AssertRows(int64(len(items)))
-
-        ledger := fintech_ledger.WrapPipeline(p.Pipeline)
-        ledger.DebitAccount(total, marketplaceID, buyerID).AssertRows(1)
-        ledger.CreditAccount(total, marketplaceID, sellerID).AssertRows(1)
-        ledger.InsertTransferReceipt(key, marketplaceID, buyerID, sellerID, total).AssertRows(1)
-        return nil
+    ledger := fintech_ledger.WrapPipeline(p.Runtime())
+    buyer := ledger.GetAccount(marketplaceID, buyerID)
+    ledger.If(buyer.WhereCol("balance_cents >= ?", total), func(ok *fintech_ledger.Pipeline) {
+        ok.DebitAccount(total, marketplaceID, buyerID).AssertRows(1)
+        // ...
+    }).Else(func(no *fintech_ledger.Pipeline) {
+        no.Abort(ErrCheckoutRejected)
     })
+    return nil
+})
+```
 
-WrapPipeline does not create another connection or transaction. The wrapped package retains typed generated methods and futures, while all operations use the original pipeline's database, transaction, cache and execution path. Its package-local prepared-statement fast slots are not used; cross-package operations use rendered-SQL cache keys, avoiding collisions between package-local statement IDs.
+The view opens no connection or transaction of its own. Its operations keep their generated types and futures, and they run with the owner's database, transaction, cache and execution path, under their own exact cache keys. `checkout.go` checks both accounts before settlement (status, currency, funds, and room for the credit) and aborts the whole pipeline otherwise.
 
-Checkout uses a serializable transaction and validates both account states before settlement: the buyer must have sufficient funds, and the seller balance must have room for the credit without overflowing `int64`. A failed check aborts the entire pipeline. The tests cover duplicate idempotency, insufficient funds and seller-balance overflow, verifying that no partial order or ledger writes survive.
-
-The test verifies that a duplicate transfer receipt rolls back the order lines and both account updates. Because this example uses SQLite, it exercises the sequential transactional fallback. The integration suite separately exercises shared pipelines on the PostgreSQL wire path and counts network turns.
-
-This is intentionally a focused integration example, not a complete marketplace. It omits tenant authorization, stock reservation, tax, payment-provider calls and durable workflow orchestration; those belong in a larger application built on the same module boundaries.
+The tests run on SQLite, which takes the sequential path. They cover a successful checkout, a duplicate idempotency key, insufficient funds and seller-balance overflow, and check that no partial order or ledger write survives. The integration suite (`integration/cross_package_test.go`) runs packages generated independently in one pipeline on the real engines. It counts network turns on the single-round-trip paths.

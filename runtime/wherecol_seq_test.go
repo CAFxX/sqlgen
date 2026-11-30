@@ -56,7 +56,7 @@ func wcOneRow(p *Pipeline, desc *QueryDescriptor, args ...any) *RowFuture[int64]
 
 func TestWhereColSequentialIsEvaluatedByTheServer(t *testing.T) {
 	db := wcSQLite(t)
-	p := NewPipeline(context.Background(), db, NewStmtCache(), nil, false, DialectQuestion)
+	p := NewPipeline(context.Background(), db, NewStmtCache(), nil, false, EngineSQLite)
 	type check struct {
 		name string
 		r    *IfChain[*Pipeline]
@@ -109,14 +109,14 @@ func TestWhereColSequentialIsEvaluatedByTheServer(t *testing.T) {
 func TestWhereColErrors(t *testing.T) {
 	db := wcSQLite(t)
 	// a statement that has no place for the column fails the build: nothing runs
-	p := NewPipeline(context.Background(), db, NewStmtCache(), nil, false, DialectQuestion)
+	p := NewPipeline(context.Background(), db, NewStmtCache(), nil, false, EngineSQLite)
 	u := wcSlice(p, wcNoSlot)
 	p.If(u.WhereCol("id > 0"), nil)
 	if err := p.Flush(); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("no slot: err = %v", err)
 	}
 	// the server rejects a bad predicate on the sequential path as well
-	p = NewPipeline(context.Background(), db, NewStmtCache(), nil, false, DialectQuestion)
+	p = NewPipeline(context.Background(), db, NewStmtCache(), nil, false, EngineSQLite)
 	g := wcOneRow(p, wcOne, int64(1))
 	p.If(g.WhereCol("no_such_column = 1"), nil)
 	if err := p.Flush(); err == nil {
