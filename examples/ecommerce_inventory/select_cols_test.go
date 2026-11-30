@@ -147,14 +147,14 @@ func TestEmptyAndNilCollections(t *testing.T) {
 	unsorted := []SKUKey{{WarehouseID: 2, SKU: "Z"}, {WarehouseID: 1, SKU: "B"}, {WarehouseID: 1, SKU: "A"}}
 	qq := GetInventoryBySKUsQuery(unsorted)
 	var args []any
-	if err := qq.Expand(&args, runtime.DialectQuestion, &qq); err != nil {
+	if err := qq.AppendArgs(&args, runtime.EngineSQLite); err != nil {
 		t.Fatal(err)
 	}
 	if want := []any{int64(1), "A", int64(1), "B", int64(2), "Z"}; !slices.Equal(args, want) {
 		t.Fatalf("expanded args = %v, want %v", args, want)
 	}
 	empty := GetInventoryBySKUsQuery(nil)
-	if err := empty.Expand(&args, runtime.DialectQuestion, &empty); !errors.Is(err, runtime.ErrEmptySliceParam) {
+	if err := empty.AppendArgs(&args, runtime.EngineSQLite); !errors.Is(err, runtime.ErrEmptySliceParam) {
 		t.Fatalf("expanding an empty tuple slice = %v", err)
 	}
 	pl = q.Pipeline(ctx)

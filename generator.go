@@ -42,6 +42,15 @@ var engineStyle = map[string]runtime.Dialect{
 	"sqlite":      runtime.DialectQuestion,
 }
 
+// engineConst names the runtime.Engine of each dialect name (the sqlEngine constant of the generated code).
+var engineConst = map[string]string{
+	"postgres":    "runtime.EnginePostgres",
+	"cockroachdb": "runtime.EngineCockroachDB",
+	"mysql":       "runtime.EngineMySQL",
+	"mariadb":     "runtime.EngineMariaDB",
+	"sqlite":      "runtime.EngineSQLite",
+}
+
 const dialectList = "postgres, cockroachdb, mysql, mariadb, sqlite"
 
 // StatementSpec defines a single SQL statement in the YAML configuration.
@@ -582,12 +591,12 @@ func toGoParamName(s string) string {
 var reservedParamNames = func() map[string]bool {
 	m := map[string]bool{}
 	for _, n := range strings.Fields(`
-		_ selectCols sqlDialect approxArgs argBuf autoTx batchRes bufPtr chunk chunkCap chunkP chunkRows chunkSize colMask cp d0 d1
+		_ selectCols sqlDialect sqlEngine approxArgs argBuf autoTx batchRes bufPtr chunk chunkCap chunkP chunkRows chunkSize colMask cp d0 d1
 		dst eFn effMask err expandErr firstChunk flagMask flushChunk hasSeek i idx idxBuf in item j k maxRows ms
 		offset orderKey orderSpec out p r res row rs scanBuf scanCount scanDest scanSlice shapeLens shapeTag
 		sliceLensBuf sortedIdx sqlRow sqlRows sub subsBuf tFn targetQ tc totalRows tupleLensBuf txCache txQ v vk
 		yield zero
-		ctx q pl fn seq fut pa
+		ctx q pl fn seq fut pa slot
 		sql runtime context iter slices sync atomic time json big netip url driver errors strconv
 		append cap clear close complete copy delete imag len make max min new panic print println real recover
 		any bool byte comparable complex128 complex64 error float32 float64 int int16 int32 int64 int8 rune string
@@ -599,12 +608,12 @@ var reservedParamNames = func() map[string]bool {
 
 // reservedTypeNames are package-level names every generated file declares; a result_type or tuple struct
 // with one of these names would redeclare it. reservedStatementNames are the methods generated on
-// *Queries and *Pipeline (including those promoted from runtime.Pipeline).
+// *Queries and *Pipeline.
 // TestReservedNamesCoverGeneratedDeclarations checks both against real generated output.
 var (
-	reservedTypeNames      = setOf("New", "Pipeline", "Queries")
+	reservedTypeNames      = setOf("New", "Pipeline", "Queries", "WrapPipeline")
 	reservedStatementNames = setOf("CacheStats", "Close", "If", "InTx", "Pipeline", "PipelineTx",
-		"WithPrepared", "WithTx", "SetBuildError", "QueueExec", "QueueExecNoop", "Abort", "Flush", "BindForwarded")
+		"WithPrepared", "WithTx", "Abort", "Flush", "Runtime")
 )
 
 func setOf(names ...string) map[string]bool {
@@ -3031,7 +3040,10 @@ func Generate(cfg Config) ([]byte, error) {
 	if dialect == runtime.DialectQuestion {
 		dialectConst = "runtime.DialectQuestion"
 	}
-	fmt.Fprintf(&b, "const sqlDialect = %s\n\n", dialectConst)
+	b.WriteString("// The runtime contract this file was generated for: it does not compile against another.\n")
+	b.WriteString("const _ = runtime.GeneratedCodeV1\n\n")
+	fmt.Fprintf(&b, "const sqlDialect = %s\n", dialectConst)
+	fmt.Fprintf(&b, "const sqlEngine = %s\n\n", engineConst[cfg.Dialect])
 
 	numStatic := 0
 	staticIdxByStmt := make(map[uint32]int)
@@ -3104,33 +3116,57 @@ func Generate(cfg Config) ([]byte, error) {
 	// Emit Pipeline wrapper type
 	b.WriteString("// Pipeline queues strongly-typed SQL operations for single-roundtrip execution or sequential fallback.\n")
 	b.WriteString("type Pipeline struct {\n")
-	b.WriteString("\t*runtime.Pipeline\n")
-	b.WriteString("\tq *Queries\n")
+	b.WriteString("\tp *runtime.Pipeline\n")
+	b.WriteString("\tq *Queries // nil for a view made by WrapPipeline\n")
 	b.WriteString("}\n\n")
 
 	b.WriteString("// Pipeline creates a new Pipeline bound to ctx.\n")
 	b.WriteString("func (q *Queries) Pipeline(ctx context.Context) *Pipeline {\n")
-	b.WriteString("\treturn &Pipeline{\n")
-	b.WriteString("\t\tPipeline: runtime.NewPipeline(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlDialect),\n")
-	b.WriteString("\t\tq:        q,\n")
-	b.WriteString("\t}\n")
+	b.WriteString("\treturn &Pipeline{p: runtime.NewPipeline(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine), q: q}\n")
 	b.WriteString("}\n\n")
 
 	b.WriteString("// PipelineTx executes a transactional pipeline batch with optional retry policy.\n")
 	b.WriteString("func (q *Queries) PipelineTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Pipeline) error, opts ...runtime.TxOption) error {\n")
 	b.WriteString("\tif fn == nil {\n\t\treturn runtime.ErrNilArgument\n\t}\n")
-	b.WriteString("\treturn runtime.RunPipelineTx(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlDialect, txOpts, opts, func(p *runtime.Pipeline) error {\n")
-	b.WriteString("\t\treturn fn(&Pipeline{Pipeline: p, q: q})\n")
+	b.WriteString("\treturn runtime.RunPipelineTx(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine, txOpts, opts, func(p *runtime.Pipeline) error {\n")
+	b.WriteString("\t\treturn fn(&Pipeline{p: p, q: q})\n")
 	b.WriteString("\t})\n")
+	b.WriteString("}\n\n")
+
+	b.WriteString("// WrapPipeline returns this package's view of p, a pipeline (or If arm) of another generated package\n")
+	b.WriteString("// (pass its Runtime()): the operations queued on the view join p, in queue order, in p's transaction\n")
+	b.WriteString("// and round trip. p keeps its database, transaction, cache and lifecycle; the view cannot Flush it. An\n")
+	b.WriteString("// operation fails the pipeline with runtime.ErrInvalidArgument when p runs on another engine.\n")
+	b.WriteString("func WrapPipeline(p *runtime.Pipeline) *Pipeline {\n")
+	b.WriteString("\tif p == nil {\n")
+	b.WriteString("\t\tpanic(\"sqlgen: WrapPipeline of a nil *runtime.Pipeline\")\n")
+	b.WriteString("\t}\n")
+	b.WriteString("\treturn &Pipeline{p: p}\n")
+	b.WriteString("}\n\n")
+
+	b.WriteString("// Runtime returns the pipeline pl queues on, for the WrapPipeline of another generated package.\n")
+	b.WriteString("func (pl *Pipeline) Runtime() *runtime.Pipeline { return pl.p }\n\n")
+
+	b.WriteString("// Abort fails the pipeline with err when the operation runs (inside an If arm: when the arm is taken);\n")
+	b.WriteString("// the transaction rolls back. See runtime.Pipeline.Abort.\n")
+	b.WriteString("func (pl *Pipeline) Abort(err error) { pl.p.Abort(err) }\n\n")
+
+	b.WriteString("// Flush runs the queued operations (outside PipelineTx). See runtime.Pipeline.Flush. A view made by\n")
+	b.WriteString("// WrapPipeline cannot flush: the pipeline's owner does.\n")
+	b.WriteString("func (pl *Pipeline) Flush() error {\n")
+	b.WriteString("\tif pl.q == nil {\n")
+	b.WriteString("\t\treturn runtime.InvalidArgument(\"Flush was called on a view made by WrapPipeline; the pipeline's owner flushes it\")\n")
+	b.WriteString("\t}\n")
+	b.WriteString("\treturn pl.p.Flush()\n")
 	b.WriteString("}\n\n")
 
 	b.WriteString("// If starts an If chain on pl: fn queues the arm's operations on the handle it receives, which runs\n")
 	b.WriteString("// them only when cond holds. That handle can queue only while fn runs, and no other handle can meanwhile.\n")
 	b.WriteString("// Add arms with ElseIf and Else (at most one arm runs); Taken(i) reports which one ran.\n")
 	b.WriteString("func (pl *Pipeline) If(cond runtime.PipelineCond, fn func(*Pipeline)) *runtime.IfChain[*Pipeline] {\n")
-	b.WriteString("\treturn runtime.If(pl.Pipeline, cond, fn, pl.arm)\n")
+	b.WriteString("\treturn runtime.If(pl.p, cond, fn, pl.arm)\n")
 	b.WriteString("}\n\n")
-	b.WriteString("func (pl *Pipeline) arm(h *runtime.Pipeline) *Pipeline { return &Pipeline{Pipeline: h, q: pl.q} }\n\n")
+	b.WriteString("func (pl *Pipeline) arm(h *runtime.Pipeline) *Pipeline { return &Pipeline{p: h, q: pl.q} }\n\n")
 
 	// Emit tuple struct definitions, chunk pools, and presort comparators
 	for _, tName := range tupleStructOrder {
@@ -3235,7 +3271,6 @@ func emitBlockLiteral(b *bytes.Buffer, cs *compiledStmt, blk *parsedBlock, isRoo
 	b.WriteString("&runtime.QueryDescriptor{\n")
 	if isRoot {
 		fmt.Fprintf(b, "\tName: %s,\n", strconv.Quote(cs.Name))
-		fmt.Fprintf(b, "\tStmtID: %d,\n", cs.ID)
 		switch cs.StmtVerb {
 		case runtime.VerbSelect:
 			b.WriteString("\tStmtVerb: runtime.VerbSelect,\n")
@@ -3450,7 +3485,7 @@ func emitSlotArgExpansion(b *bytes.Buffer, cs *compiledStmt, blk *parsedBlock, p
 		case runtime.SlotQuery:
 			p := cs.Params[sl.ParamIdx]
 			acc := paramAccess(p)
-			fmt.Fprintf(b, "\tif err := %s.AppendArgs(dst, dialect); err != nil {\n\t\treturn err\n\t}\n", acc)
+			fmt.Fprintf(b, "\tif err := %s.AppendArgs(dst, sqlEngine); err != nil {\n\t\treturn err\n\t}\n", acc)
 		case runtime.SlotSeek:
 			p := cs.Params[sl.ParamIdx]
 			acc := paramAccess(p)
@@ -3565,8 +3600,6 @@ func emitStatementCode(
 	cs *compiledStmt,
 	staticIdxByStmt map[uint32]int,
 ) {
-	fmt.Fprintf(b, "const stmtID%s uint32 = %d\n\n", cs.Name, cs.ID)
-
 	// SelectCols bitmask constants: one set per statement, <Stmt>Col<X> (a result type shared by several
 	// statements does not share them: each statement projects its own columns). Only a statement that has
 	// the projection gets them: elsewhere nothing could use them.
@@ -3599,9 +3632,9 @@ func emitStatementCode(
 	}
 	b.WriteString("}\n\n")
 
-	fmt.Fprintf(b, "var desc%s = ", cs.Name)
+	fmt.Fprintf(b, "var desc%s = runtime.RegisterDescriptor(sqlEngine, ", cs.Name)
 	emitBlockLiteral(b, cs, &cs.Root, true)
-	b.WriteString("\n\n")
+	b.WriteString(")\n\n")
 
 	fmt.Fprintf(b, "func expand%sParams(dst *[]any, dialect runtime.Dialect, p %s) error {\n", cs.Name, paramsStructName)
 	b.WriteString("\t_ = dialect\n\t_ = p\n")
@@ -3659,9 +3692,9 @@ func emitStatementCode(
 	}
 
 	if cs.Kind != KindExec {
-		fmt.Fprintf(b, "func expand%sArgs(dst *[]any, dialect runtime.Dialect, q *runtime.Query) error {\n", cs.Name)
+		fmt.Fprintf(b, "func expand%sArgs(dst *[]any, dialect runtime.Dialect, params any) error {\n", cs.Name)
 		if len(cs.Params) > 0 || len(cs.Flags) > 0 {
-			fmt.Fprintf(b, "\treturn expand%sParams(dst, dialect, q.Params.(%s))\n", cs.Name, paramsStructName)
+			fmt.Fprintf(b, "\treturn expand%sParams(dst, dialect, params.(%s))\n", cs.Name, paramsStructName)
 		} else {
 			fmt.Fprintf(b, "\treturn expand%sParams(dst, dialect, %s{})\n", cs.Name, paramsStructName)
 		}
@@ -3786,9 +3819,9 @@ func emitStatementCode(
 				dimIdx++
 				fmt.Fprintf(b, "\tvar %s uint64\n", dVar)
 				if activeCond == "" {
-					fmt.Fprintf(b, "\t%s = p.%s.ShapeTag\n", dVar, p.FieldName)
+					fmt.Fprintf(b, "\t%s = p.%s.ShapeTag()\n", dVar, p.FieldName)
 				} else {
-					fmt.Fprintf(b, "\tif %s {\n\t\t%s = p.%s.ShapeTag\n\t}\n", activeCond, dVar, p.FieldName)
+					fmt.Fprintf(b, "\tif %s {\n\t\t%s = p.%s.ShapeTag()\n\t}\n", activeCond, dVar, p.FieldName)
 				}
 			case runtime.SlotOptBlock:
 				flag := cs.Flags[sl.FlagBit]
@@ -3798,7 +3831,7 @@ func emitStatementCode(
 	}
 	emitFastDims(&cs.Root, "")
 
-	fmt.Fprintf(b, "\tvk := runtime.MakeVariantKey(stmtID%s, colMask, flagMask, orderKey", cs.Name)
+	fmt.Fprintf(b, "\tvk := runtime.MakeVariantKey(desc%s.StmtID, colMask, flagMask, orderKey", cs.Name)
 	for di := 0; di < totalDims; di++ {
 		fmt.Fprintf(b, ", d%d", di)
 	}
@@ -3898,36 +3931,7 @@ func emitStatementCode(
 		emitArgsInit(b, cs, "\t", paramsStructName)
 		fmt.Fprintf(b, "\t_, colMask, flagMask, _ := compute%sKey(p)\n", cs.Name)
 		emitStackRenderInput("\t", "p")
-		b.WriteString("\torderKey := runtime.EncodeOrderKey(in.OrderSpec, in.HasSeek)\n")
-
-		hasSubsLiteral := "false"
-		if cs.TotalSubs > 0 {
-			hasSubsLiteral = "true"
-		}
-		if totalDims == 0 {
-			fmt.Fprintf(b, "\tshapeTag := runtime.ComputeSubqueryShape(stmtID%s, colMask, flagMask, orderKey, %s)\n", cs.Name, hasSubsLiteral)
-		} else {
-			fmt.Fprintf(b, "\tvar shapeLens [%d]int\n", totalDims)
-			if cs.TotalSlices > 0 {
-				b.WriteString("\tcopy(shapeLens[:], in.SliceLens)\n")
-			}
-			if cs.TotalTuples > 0 {
-				fmt.Fprintf(b, "\tcopy(shapeLens[%d:], in.TupleLens)\n", cs.TotalSlices)
-			}
-			if cs.TotalSubs > 0 {
-				fmt.Fprintf(b, "\tfor i, sub := range in.Subs {\n\t\tshapeLens[%d+i] = int(sub.ShapeTag)\n\t}\n", cs.TotalSlices+cs.TotalTuples)
-			}
-			fmt.Fprintf(b, "\tshapeTag := runtime.ComputeSubqueryShape(stmtID%s, colMask, flagMask, orderKey, %s, shapeLens[:]...)\n", cs.Name, hasSubsLiteral)
-		}
-
-		fmt.Fprintf(b, "\treturn runtime.Query{\n")
-		fmt.Fprintf(b, "\t\tStmtID:   stmtID%s,\n", cs.Name)
-		fmt.Fprintf(b, "\t\tDesc:     desc%s,\n", cs.Name)
-		b.WriteString("\t\tInput:    in,\n")
-		b.WriteString("\t\tParams:   p,\n")
-		fmt.Fprintf(b, "\t\tExpand:   expand%sArgs,\n", cs.Name)
-		b.WriteString("\t\tShapeTag: shapeTag,\n")
-		b.WriteString("\t}\n")
+		fmt.Fprintf(b, "\treturn runtime.NewQuery(desc%s, in, p, expand%sArgs)\n", cs.Name, cs.Name)
 		b.WriteString("}\n\n")
 
 	}
@@ -3938,13 +3942,19 @@ func emitStatementCode(
 
 	fastSlotExpr := "nil"
 	pipelineFastSlotExpr := "nil"
+	// emitPipeSlot emits, in a Pipeline method, the fast slot of the statement: the one of the Queries that
+	// made the pipeline, none on a view made by WrapPipeline (whose pipeline belongs to another cache).
+	emitPipeSlot := func() {}
 	if slotIdx, ok := staticIdxByStmt[cs.ID]; ok {
 		fastSlotExpr = fmt.Sprintf("&q.fastSlots[%d]", slotIdx)
-		pipelineFastSlotExpr = fmt.Sprintf("&pl.q.fastSlots[%d]", slotIdx)
+		pipelineFastSlotExpr = "slot"
 		if cs.SelectCols {
 			// The slot caches one statement; a projected call renders other SQL and must not use it.
 			fastSlotExpr = fmt.Sprintf("runtime.FastSlot(colMask, %s)", fastSlotExpr)
-			pipelineFastSlotExpr = fmt.Sprintf("runtime.FastSlot(colMask, %s)", pipelineFastSlotExpr)
+			pipelineFastSlotExpr = "runtime.FastSlot(colMask, slot)"
+		}
+		emitPipeSlot = func() {
+			fmt.Fprintf(b, "\tvar slot *atomic.Pointer[runtime.ManagedStmt]\n\tif pl.q != nil {\n\t\tslot = &pl.q.fastSlots[%d]\n\t}\n", slotIdx)
 		}
 	}
 
@@ -4011,7 +4021,7 @@ func emitStatementCode(
 	}
 	pipeReturn := func() {
 		if cs.HasArgs {
-			b.WriteString("\tpl.Pipeline.BindForwarded()\n\treturn fut\n")
+			b.WriteString("\tpl.p.BindForwarded()\n\treturn fut\n")
 		}
 	}
 
@@ -4037,7 +4047,7 @@ func emitStatementCode(
 				b.WriteString("\t}\n")
 			}
 			emitStackRenderInput("\t", "p")
-			fmt.Fprintf(b, "\treturn q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, stmtID%s, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, %s, sqlDialect, desc%s, &in, (*argBuf)...)\n", cs.Name, fastSlotExpr, cs.Name)
+			fmt.Fprintf(b, "\treturn q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, desc%s.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, %s, sqlDialect, desc%s, &in, (*argBuf)...)\n", cs.Name, fastSlotExpr, cs.Name)
 		}
 		b.WriteString("}\n\n")
 
@@ -4045,7 +4055,7 @@ func emitStatementCode(
 		fmt.Fprintf(b, "func (pl *Pipeline) %s(%s) *runtime.ExecFuture {\n", cs.Name, pipeSigStr)
 		pipeHead()
 		if acc := cs.valuesAccess(); acc != "" {
-			fmt.Fprintf(b, "\tif len(%s) == 0 {\n\t\treturn pl.Pipeline.QueueExecNoop()\n\t}\n", acc)
+			fmt.Fprintf(b, "\tif len(%s) == 0 {\n\t\treturn pl.p.QueueExecNoop()\n\t}\n", acc)
 		}
 		pipeLocalInit()
 		fmt.Fprintf(b, "\tvk, colMask, flagMask, approxArgs := compute%sKey(p)\n", cs.Name)
@@ -4053,7 +4063,8 @@ func emitStatementCode(
 		pipeExpand()
 		emitPipelineTooLargeGuard(b, cs)
 		emitStackRenderInput("\t", "p")
-		fmt.Fprintf(b, "%spl.Pipeline.QueueExec(stmtID%s, desc%s, in, vk, %s, argBuf, expandErr)\n", pipeQueue(), cs.Name, cs.Name, pipelineFastSlotExpr)
+		emitPipeSlot()
+		fmt.Fprintf(b, "%spl.p.QueueExec(desc%s.StmtID, desc%s, in, vk, %s, argBuf, expandErr)\n", pipeQueue(), cs.Name, cs.Name, pipelineFastSlotExpr)
 		pipeReturn()
 		b.WriteString("}\n\n")
 
@@ -4134,7 +4145,7 @@ func emitStatementCode(
 			b.WriteString("\t}\n")
 		}
 		emitStackRenderInput("\t", "p")
-		fmt.Fprintf(b, "\tsqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, stmtID%s, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, %s, sqlDialect, desc%s, &in, (*argBuf)...)\n", cs.Name, fastSlotExpr, cs.Name)
+		fmt.Fprintf(b, "\tsqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, desc%s.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, %s, sqlDialect, desc%s, &in, (*argBuf)...)\n", cs.Name, fastSlotExpr, cs.Name)
 		b.WriteString("\tif err != nil {\n")
 		b.WriteString("\t\treturn zero, err\n")
 		b.WriteString("\t}\n")
@@ -4155,7 +4166,8 @@ func emitStatementCode(
 		b.WriteString("\targBuf := runtime.AcquireArgsCap(approxArgs)\n")
 		pipeExpand()
 		emitStackRenderInput("\t", "p")
-		fmt.Fprintf(b, "%sruntime.QueueRow(pl.Pipeline, stmtID%s, desc%s, in, vk, %s, argBuf, expandErr,\n", pipeQueue(), cs.Name, cs.Name, pipelineFastSlotExpr)
+		emitPipeSlot()
+		fmt.Fprintf(b, "%sruntime.QueueRow(pl.p, desc%s.StmtID, desc%s, in, vk, %s, argBuf, expandErr,\n", pipeQueue(), cs.Name, cs.Name, pipelineFastSlotExpr)
 		fmt.Fprintf(b, "\t\tfunc(rs runtime.RowScanner, dst *%s) error { return scan%sRow(rs, dst, colMask, p) },\n", cs.RowTypeName, cs.Name)
 		b.WriteString("\t)\n")
 		pipeReturn()
@@ -4198,7 +4210,7 @@ func emitStatementCode(
 			b.WriteString("\t\t}\n")
 		}
 		emitStackRenderInput("\t\t", "p")
-		fmt.Fprintf(b, "\t\tsqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, stmtID%s, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, %s, sqlDialect, desc%s, &in, (*argBuf)...)\n", cs.Name, fastSlotExpr, cs.Name)
+		fmt.Fprintf(b, "\t\tsqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, desc%s.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, %s, sqlDialect, desc%s, &in, (*argBuf)...)\n", cs.Name, fastSlotExpr, cs.Name)
 		b.WriteString("\t\tif err != nil {\n")
 		b.WriteString("\t\t\tyield(zero, err)\n")
 		b.WriteString("\t\t\treturn\n")
@@ -4230,7 +4242,7 @@ func emitStatementCode(
 	fmt.Fprintf(b, "func (pl *Pipeline) %s(%s) *runtime.SliceFuture[%s] {\n", cs.Name, pipeSigStr, cs.RowTypeName)
 	pipeHead()
 	if acc := cs.valuesAccess(); acc != "" {
-		fmt.Fprintf(b, "\tif len(%s) == 0 {\n\t\treturn runtime.QueueSliceNoop[%s](pl.Pipeline)\n\t}\n", acc, cs.RowTypeName)
+		fmt.Fprintf(b, "\tif len(%s) == 0 {\n\t\treturn runtime.QueueSliceNoop[%s](pl.p)\n\t}\n", acc, cs.RowTypeName)
 	}
 	pipeLocalInit()
 	fmt.Fprintf(b, "\tvk, colMask, flagMask, approxArgs := compute%sKey(p)\n", cs.Name)
@@ -4238,7 +4250,8 @@ func emitStatementCode(
 	pipeExpand()
 	emitPipelineTooLargeGuard(b, cs)
 	emitStackRenderInput("\t", "p")
-	fmt.Fprintf(b, "%sruntime.QueueSlice(pl.Pipeline, stmtID%s, desc%s, in, vk, %s, argBuf, expandErr,\n", pipeQueue(), cs.Name, cs.Name, pipelineFastSlotExpr)
+	emitPipeSlot()
+	fmt.Fprintf(b, "%sruntime.QueueSlice(pl.p, desc%s.StmtID, desc%s, in, vk, %s, argBuf, expandErr,\n", pipeQueue(), cs.Name, cs.Name, pipelineFastSlotExpr)
 	fmt.Fprintf(b, "\t\tfunc(rs runtime.RowScanner, dst *%s) error { return scan%sRow(rs, dst, colMask, p) },\n", cs.RowTypeName, cs.Name)
 	b.WriteString("\t)\n")
 	pipeReturn()
@@ -4460,7 +4473,7 @@ func emitExecChunkedBody(
 	fmt.Fprintf(b, "\t_, colMask, flagMask, _ := compute%sKey(p)\n", cs.Name)
 	b.WriteString("\tshapeTag := runtime.ComputeBatchShapeTag(colMask, flagMask)\n")
 	fmt.Fprintf(b, "\tmaxRows := q.cache.MaxRowsPerBatch(sqlDialect, %d, %d)\n", cs.ScalarParamCnt, cs.BatchArity)
-	fmt.Fprintf(b, "\tfirstChunk := q.cache.PlanBatchChunk(stmtID%s, colMask, flagMask, totalRows, maxRows, true)\n", cs.Name)
+	fmt.Fprintf(b, "\tfirstChunk := q.cache.PlanBatchChunk(desc%s.StmtID, colMask, flagMask, totalRows, maxRows, true)\n", cs.Name)
 	b.WriteString("\ttxCache := q.txCache\n")
 	b.WriteString("\tvar autoTx *sql.Tx\n")
 	b.WriteString("\tif txCache == nil && firstChunk < totalRows {\n")
@@ -4474,7 +4487,7 @@ func emitExecChunkedBody(
 	b.WriteString("\tfor offset := 0; offset < totalRows; {\n")
 	b.WriteString("\t\tchunkSize := firstChunk\n")
 	b.WriteString("\t\tif offset > 0 {\n")
-	fmt.Fprintf(b, "\t\t\tchunkSize = q.cache.PlanBatchChunk(stmtID%s, colMask, flagMask, totalRows-offset, maxRows, false)\n", cs.Name)
+	fmt.Fprintf(b, "\t\t\tchunkSize = q.cache.PlanBatchChunk(desc%s.StmtID, colMask, flagMask, totalRows-offset, maxRows, false)\n", cs.Name)
 	b.WriteString("\t\t}\n")
 	fmt.Fprintf(b, "\t\tchunkRows := %s[offset : offset+chunkSize]\n", collAccess)
 	b.WriteString("\t\tchunkP := p\n")
@@ -4483,7 +4496,7 @@ func emitExecChunkedBody(
 	b.WriteString("\t\targBuf := runtime.AcquireArgsCap(approxArgs)\n")
 	emitBatchChunkExpansion(b, cs, "\t\t", collAccess, "")
 	emitStackRenderInput("\t\t", "chunkP")
-	fmt.Fprintf(b, "\t\tres, err := q.cache.Exec(ctx, q.db, txCache, q.usePrepared, vk, stmtID%s, shapeTag, chunkSize, nil, sqlDialect, desc%s, &in, (*argBuf)...)\n", cs.Name, cs.Name)
+	fmt.Fprintf(b, "\t\tres, err := q.cache.Exec(ctx, q.db, txCache, q.usePrepared, vk, desc%s.StmtID, shapeTag, chunkSize, nil, sqlDialect, desc%s, &in, (*argBuf)...)\n", cs.Name, cs.Name)
 	b.WriteString("\t\truntime.ReleaseArgs(argBuf)\n")
 	b.WriteString("\t\tif err != nil {\n")
 	b.WriteString("\t\t\tif autoTx != nil {\n\t\t\t\t_ = autoTx.Rollback()\n\t\t\t}\n")
@@ -4573,7 +4586,7 @@ func emitManyChunkedCollect(b *bytes.Buffer, cs *compiledStmt, paramsStructName,
 	fmt.Fprintf(b, "\tmaxRows := q.cache.MaxRowsPerBatch(sqlDialect, %d, %d)\n", cs.ScalarParamCnt, cs.BatchArity)
 	// isFirstChunk false: this call only decides whether an implicit transaction is needed (the size does not
 	// depend on it); the iterator collected below plans and counts the first chunk, so the size is counted once.
-	fmt.Fprintf(b, "\tfirstChunk := q.cache.PlanBatchChunk(stmtID%s, colMask, flagMask, totalRows, maxRows, false)\n", cs.Name)
+	fmt.Fprintf(b, "\tfirstChunk := q.cache.PlanBatchChunk(desc%s.StmtID, colMask, flagMask, totalRows, maxRows, false)\n", cs.Name)
 	b.WriteString("\ttargetQ := q\n")
 	b.WriteString("\tvar autoTx *sql.Tx\n")
 	b.WriteString("\tif q.txCache == nil && firstChunk < totalRows {\n")
@@ -4617,14 +4630,14 @@ func emitManyChunkedSeq(
 	fmt.Fprintf(b, "\t\t_, colMask, flagMask, _ := compute%sKey(p)\n", cs.Name)
 	b.WriteString("\t\tshapeTag := runtime.ComputeBatchShapeTag(colMask, flagMask)\n")
 	fmt.Fprintf(b, "\t\tmaxRows := q.cache.MaxRowsPerBatch(sqlDialect, %d, %d)\n", cs.ScalarParamCnt, cs.BatchArity)
-	fmt.Fprintf(b, "\t\tfirstChunk := q.cache.PlanBatchChunk(stmtID%s, colMask, flagMask, totalRows, maxRows, true)\n", cs.Name)
+	fmt.Fprintf(b, "\t\tfirstChunk := q.cache.PlanBatchChunk(desc%s.StmtID, colMask, flagMask, totalRows, maxRows, true)\n", cs.Name)
 	b.WriteString("\t\tvar sqlRows *sql.Rows\n")
 	b.WriteString("\t\tvar ms *runtime.ManagedStmt\n")
 	b.WriteString("\t\tdefer runtime.ReleaseRows(&sqlRows, &ms)\n")
 	b.WriteString("\t\tfor offset := 0; offset < totalRows; {\n")
 	b.WriteString("\t\t\tchunkSize := firstChunk\n")
 	b.WriteString("\t\t\tif offset > 0 {\n")
-	fmt.Fprintf(b, "\t\t\t\tchunkSize = q.cache.PlanBatchChunk(stmtID%s, colMask, flagMask, totalRows-offset, maxRows, false)\n", cs.Name)
+	fmt.Fprintf(b, "\t\t\t\tchunkSize = q.cache.PlanBatchChunk(desc%s.StmtID, colMask, flagMask, totalRows-offset, maxRows, false)\n", cs.Name)
 	b.WriteString("\t\t\t}\n")
 	fmt.Fprintf(b, "\t\t\tchunkRows := %s[offset : offset+chunkSize]\n", collAccess)
 	b.WriteString("\t\t\tchunkP := p\n")
@@ -4634,7 +4647,7 @@ func emitManyChunkedSeq(
 	emitBatchChunkExpansion(b, cs, "\t\t\t", collAccess, "")
 	emitStackRenderInput("\t\t\t", "chunkP")
 	b.WriteString("\t\t\tvar err error\n")
-	fmt.Fprintf(b, "\t\t\tsqlRows, ms, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, stmtID%s, shapeTag, chunkSize, nil, sqlDialect, desc%s, &in, (*argBuf)...)\n", cs.Name, cs.Name)
+	fmt.Fprintf(b, "\t\t\tsqlRows, ms, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, desc%s.StmtID, shapeTag, chunkSize, nil, sqlDialect, desc%s, &in, (*argBuf)...)\n", cs.Name, cs.Name)
 	b.WriteString("\t\t\truntime.ReleaseArgs(argBuf)\n")
 	b.WriteString("\t\t\tif err != nil {\n")
 	b.WriteString("\t\t\t\tyield(zero, err)\n")

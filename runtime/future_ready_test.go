@@ -11,7 +11,7 @@ import (
 func TestFuturesReadBeforeFlushReturnErrFutureNotReady(t *testing.T) {
 	cfg := &mockDriverConfig{enableWireTx: true}
 	db, cache := newWireTxDB(t, cfg)
-	p := NewPipeline(context.Background(), db, cache, nil, true, DialectDollar)
+	p := NewPipeline(context.Background(), db, cache, nil, true, EnginePostgres)
 
 	ex := queueTestExec(p)
 	row := QueueRow[int64](p, 2, wireTxTestDesc, RenderInput{}, MakeVariantKey(2, 0, 0, 0), nil, nil, nil,
@@ -79,7 +79,7 @@ func TestPipelineTxFuturesReadyOnlyAfterTheTransaction(t *testing.T) {
 func TestQueueOnAPipelineThatRanFails(t *testing.T) {
 	cfg := &mockDriverConfig{enableWireTx: true}
 	db, cache := newWireTxDB(t, cfg)
-	p := NewPipeline(context.Background(), db, cache, nil, true, DialectDollar)
+	p := NewPipeline(context.Background(), db, cache, nil, true, EnginePostgres)
 	queueTestExec(p)
 	if err := p.Flush(); err != nil {
 		t.Fatal(err)
@@ -152,7 +152,7 @@ func TestQueueAfterPipelineTxCallbackFails(t *testing.T) {
 func TestIfOnAPipelineThatRanFails(t *testing.T) {
 	cfg := &mockDriverConfig{enableWireTx: true}
 	db, cache := newWireTxDB(t, cfg)
-	p := NewPipeline(context.Background(), db, cache, nil, true, DialectDollar)
+	p := NewPipeline(context.Background(), db, cache, nil, true, EnginePostgres)
 	f := queueTestExec(p)
 	if err := p.Flush(); err != nil {
 		t.Fatal(err)

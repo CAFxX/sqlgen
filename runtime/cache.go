@@ -546,6 +546,11 @@ type CacheStats struct {
 	// or that queued no operations counts as neither. Compare the two to verify which path ran.
 	WirePipelines       uint64
 	SequentialPipelines uint64
+
+	// SQLKeyed counts the statements looked up by their rendered SQL instead of their structural key: a
+	// statement that composes a query which itself composes queries, a shape too large to pack, or a
+	// statement beyond the process-wide id budget. Each such lookup renders the SQL first.
+	SQLKeyed uint64
 }
 
 type batchShapeKey struct {
@@ -562,6 +567,7 @@ type batchShapeTracker struct {
 type StmtCache struct {
 	shards         [numCacheShards]cacheShard
 	fastHits       atomic.Uint64
+	sqlKeyed       atomic.Uint64
 	wirePipelines  atomic.Uint64
 	seqPipelines   atomic.Uint64
 	totalPrepared  atomic.Int64
@@ -997,6 +1003,7 @@ func (c *StmtCache) Resolve(
 	if exact {
 		h = key.hash()
 	} else {
+		c.sqlKeyed.Add(1)
 		sqlStr = BuildComposedSQL(desc, in, dialect)
 		h = hashString(sqlStr)
 	}
@@ -1252,6 +1259,7 @@ func (c *StmtCache) Stats() CacheStats {
 	}
 	st := CacheStats{
 		PreparedHits:        c.fastHits.Load(),
+		SQLKeyed:            c.sqlKeyed.Load(),
 		WirePipelines:       c.wirePipelines.Load(),
 		SequentialPipelines: c.seqPipelines.Load(),
 	}

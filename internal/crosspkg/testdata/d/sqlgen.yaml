@@ -1,0 +1,14 @@
+package: d
+out: d_gen.go
+dialect: postgres
+
+statements:
+  - name: Pick
+    kind: subquery
+    sql: |
+      SELECT id FROM items WHERE grp <> :g:int64
+
+  - name: Touch
+    kind: exec
+    sql: |
+      UPDATE items SET name = name || '-d' || :name:string WHERE id = :id:int64

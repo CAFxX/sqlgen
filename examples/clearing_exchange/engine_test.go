@@ -924,7 +924,7 @@ func exerciseRemainingExchangeVariants(t *testing.T, ctx context.Context, mode s
 		CountClearingFillsQuery(),
 		CountComplianceNoticesQuery("audit_ping"),
 	} {
-		_ = cq.Expand(&dummyArgs, runtime.DialectQuestion, &cq)
+		_ = cq.AppendArgs(&dummyArgs, runtime.EngineSQLite)
 	}
 
 	if err := q.InTx(ctx, nil, func(txQ *Queries) error {
@@ -959,7 +959,7 @@ func exerciseRemainingExchangeVariants(t *testing.T, ctx context.Context, mode s
 	_ = runtime.Each(q.QueryRiskPositionsPageSeq(ctx, riskParams), func(_ RiskPositionView) error { return errStop })
 	_, _ = q.CancelOrdersByIDs(ctx, 941, 1, []int64{cancelIDs[1], cancelIDs[0], cancelIDs[0]})
 	instDup := ActiveInstrumentsSubqueryQuery(ActiveInstrumentsSubqueryParams{AssetClasses: []string{"equity", "crypto", "crypto"}})
-	_ = instDup.Expand(&dummyArgs, runtime.DialectQuestion, &instDup)
+	_ = instDup.AppendArgs(&dummyArgs, runtime.EngineSQLite)
 	_, _ = q.IngestOrders(ctx, []OrderSubmission{
 		{FirmID: 1, AccountID: 1, Symbol: "SOL-PERP", Side: "buy", LimitPriceCents: 140_00, Quantity: 1, Status: "open", ClientOrderID: "dup-1-" + mode, UpdatedSeq: 942},
 		{FirmID: 1, AccountID: 1, Symbol: "SOL-PERP", Side: "buy", LimitPriceCents: 150_00, Quantity: 1, Status: "open", ClientOrderID: "dup-2-" + mode, UpdatedSeq: 942},

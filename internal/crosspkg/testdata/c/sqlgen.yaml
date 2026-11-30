@@ -1,0 +1,14 @@
+package: c
+out: c_gen.go
+dialect: sqlite
+
+statements:
+  - name: Pick
+    kind: subquery
+    sql: |
+      SELECT id FROM items WHERE id > :g:int64
+
+  - name: Wrap
+    kind: subquery
+    sql: |
+      SELECT id FROM items WHERE id NOT IN (:inner:sqlgen.Query)

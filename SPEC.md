@@ -402,7 +402,7 @@ type AssertionError struct {
 
 `ErrAssertionFailed` is the sentinel; assertion failures are always returned as `*AssertionError` wrapping it. The generator emits the statement name into `QueryDescriptor.Name` for every statement so the runtime can report it. `Op` is `PipelineOp`'s queue index, assigned when the operation is queued, so the single-round-trip translation (`TranslateWireError`, the MySQL guard translation), the client-side NoOp check and the sequential path report the same value; `Label` is copied from the operation the same way. Every future type has `Label(string)` (chainable, like `AssertRows`).
 
-### 5.1. 256-Bit `VariantKey` & Bijective `ComputeSubqueryShape`
+### 5.1. 256-Bit `VariantKey` & Bijective Query Shape Tags
 ```go
 // VariantKey is a 256-bit comparable value type that uniquely identifies a query variation
 // across StmtID, ColMask, FlagMask, OrderKey, and up to 4 slice/tuple/subquery dimensions.
@@ -464,9 +464,10 @@ func (k VariantKey) hash() uint64 {
 	return h ^ (h >> 31)
 }
 
-// ComputeSubqueryShape packs a subquery's coordinates bijectively into 63 bits (inexactKeyBit == 0)
+// computeSubqueryShape packs a composable query's coordinates bijectively into 63 bits (inexactKeyBit == 0)
 // when all fields fit, or sets inexactKeyBit so the outer query falls back to exact SQL string keying.
-func ComputeSubqueryShape(stmtID uint32, colMask, flagMask, orderKey uint64, hasNestedSubs bool, sliceOrTupleLens ...int) uint64 {
+// NewQuery computes it from the query's descriptor and RenderInput (queryShape).
+func computeSubqueryShape(stmtID uint32, colMask, flagMask, orderKey uint64, hasNestedSubs bool, sliceOrTupleLens ...int) uint64 {
 	if !hasNestedSubs && orderKey == 0 && stmtID > 0 && stmtID <= 0x3FFF &&
 		colMask <= 0xFF && flagMask <= 0xFF && len(sliceOrTupleLens) <= 2 {
 		var s0, s1 uint64
@@ -492,6 +493,8 @@ func ComputeSubqueryShape(stmtID uint32, colMask, flagMask, orderKey uint64, has
 	return inexactKeyBit | (vk.hash() & ^inexactKeyBit)
 }
 ```
+
+**Statement identity (cross-package, 2026-11).** `stmtID` above is not a package-local ordinal: every generated descriptor is created with `runtime.RegisterDescriptor(engine, desc)`, which assigns `StmtID` from a process-wide counter when the package is initialised. Statements of independently generated packages therefore never share a key or a shape tag, so a `runtime.Query` of one package composes into a statement of another, and a pipeline view (`WrapPipeline`) queues another package's operations under the same exact keys. An id beyond the packed widths (15 bits for keys, 14 for tags) makes the key or tag inexact (SQL-keyed, counted by `CacheStats.SQLKeyed`). `runtime.Query` is opaque: `NewQuery` derives its tag, and its engine is checked against the composing statement's.
 
 ### 5.2. Complete Keyset Pagination (`Order` & `Seek`) Algorithms
 ```go
@@ -1005,7 +1008,7 @@ To validate ergonomics, documentation completeness, and end-to-end reliability u
    - `FuzzParseSQL` (`parse_internal_test.go`): seeded with valid and malformed annotated SQL, including every retired spelling; asserts zero panics and that whatever `Generate` accepts is syntactically valid Go.
    - `FuzzParseYAML`: Fuzzes `ParseYAML` across arbitrary byte inputs; asserts zero panics.
    - `FuzzEstimateOpBytesUpperBound`: Fuzzes SQL rendering inputs; asserts `len(sql) <= estimateOpBytes`.
-   - `FuzzVariantKeyAndSubqueryShapeBijectivity`: Fuzzes `MakeVariantKey` and `ComputeSubqueryShape`; asserts zero collisions whenever `IsExact() == true`.
+   - `FuzzVariantKeyAndSubqueryShapeBijectivity`: Fuzzes `MakeVariantKey` and `computeSubqueryShape`; asserts zero collisions whenever `IsExact() == true`.
    - `FuzzStmtCacheAdversarialStateTransitions`: Fuzzes cache operations (hits, misses, promotions, demotions, byte-budget overflows); asserts internal doubly-linked list invariants (`partialProb.len + partialProt.len == count(partialItems)`, `preparedProb.len + preparedProt.len <= maxPrepared`, and `shard.partialBytes == sum(len(e.sqlStr))` for all Tier-1 entries).
 5. **Deterministic Fault-Injecting & Handle-Counting Driver Suite (`mockdriver` in `runtime_test.go`)**:
    - Inject faults at `PrepareContext`, `BeginTx`, `ExecContext`, `QueryContext`, `Rows.Next` (mid-stream), `Rows.Close`, `Stmt.Close`, `Tx.Commit` (`40001` retryable vs. `driver.ErrBadConn`/`io.EOF` non-retryable), and user closure `panic` inside `InTx` / `PipelineTx`.

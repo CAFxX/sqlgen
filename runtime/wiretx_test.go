@@ -50,7 +50,7 @@ func newWireTxDB(t *testing.T, cfg *mockDriverConfig) (*sql.DB, *StmtCache) {
 }
 
 func pipelineTx(ctx context.Context, db *sql.DB, cache *StmtCache, txOpts *sql.TxOptions, opts []TxOption, fn func(p *Pipeline) error) error {
-	return RunPipelineTx(ctx, db, cache, nil, true, DialectDollar, txOpts, opts, fn)
+	return RunPipelineTx(ctx, db, cache, nil, true, EnginePostgres, txOpts, opts, fn)
 }
 
 func TestRunPipelineTxWireSingleCall(t *testing.T) {
@@ -234,7 +234,7 @@ func TestFlushInsidePipelineTxIsRejected(t *testing.T) {
 func TestStandalonePipelineUsesWireTxPipeliner(t *testing.T) {
 	cfg := &mockDriverConfig{enableWireTx: true}
 	db, cache := newWireTxDB(t, cfg)
-	p := NewPipeline(context.Background(), db, cache, nil, true, DialectDollar)
+	p := NewPipeline(context.Background(), db, cache, nil, true, EnginePostgres)
 	f := queueTestExec(p)
 	if err := p.Flush(); err != nil {
 		t.Fatal(err)
@@ -250,7 +250,7 @@ func TestStandalonePipelineUsesWireTxPipeliner(t *testing.T) {
 	cfg.wireTxHandler = func(context.Context, *sql.TxOptions, []PipelineOp) error {
 		return &CommitError{Err: io.ErrUnexpectedEOF}
 	}
-	p = NewPipeline(context.Background(), db, cache, nil, true, DialectDollar)
+	p = NewPipeline(context.Background(), db, cache, nil, true, EnginePostgres)
 	queueTestExec(p)
 	err := p.Flush()
 	var ce *CommitError
@@ -370,7 +370,7 @@ func TestRunPipelineTxInsideUserManagedTransaction(t *testing.T) {
 	defer func() { _ = tx.Rollback() }()
 	tc := NewTxStmtCache(tx)
 	var f *ExecFuture
-	err = RunPipelineTx(context.Background(), db, cache, tc, true, DialectDollar, nil, nil, func(p *Pipeline) error {
+	err = RunPipelineTx(context.Background(), db, cache, tc, true, EnginePostgres, nil, nil, func(p *Pipeline) error {
 		f = queueTestExec(p)
 		return nil
 	})
@@ -381,7 +381,7 @@ func TestRunPipelineTxInsideUserManagedTransaction(t *testing.T) {
 		t.Fatalf("rows=%d wire=%d begin=%d commit=%d", n, cfg.wireCalls.Load(), cfg.beginCalls.Load(), cfg.commitCalls.Load())
 	}
 	boom := errors.New("build failed")
-	if err := RunPipelineTx(context.Background(), db, cache, tc, true, DialectDollar, nil, nil, func(*Pipeline) error { return boom }); !errors.Is(err, boom) {
+	if err := RunPipelineTx(context.Background(), db, cache, tc, true, EnginePostgres, nil, nil, func(*Pipeline) error { return boom }); !errors.Is(err, boom) {
 		t.Fatalf("err = %v", err)
 	}
 	if st := cache.Stats(); st.WirePipelines != 1 {
@@ -469,7 +469,7 @@ func TestExtraConditionsAreRecordedServerSide(t *testing.T) {
 		Segments:  []string{"UPDATE t SET v = v + ", " WHERE ", "id = ", "", ""},
 		Slots:     []Slot{{Kind: SlotScalar}, {Kind: SlotBranchGuardOpen}, {Kind: SlotScalar}, {Kind: SlotBranchGuardClose}},
 	}
-	p := NewPipeline(context.Background(), nil, nil, nil, true, DialectDollar)
+	p := NewPipeline(context.Background(), nil, nil, nil, true, EnginePostgres)
 	f := QueueRow[int64](p, 2, get, RenderInput{}, MakeVariantKey(2, 0, 0, 0), nil, nil, nil,
 		func(s RowScanner, dst *int64) error { return s.Scan(dst) })
 	p.If(f.Found(), func(p *Pipeline) { p.QueueExec(3, upd, RenderInput{}, MakeVariantKey(3, 0, 0, 0), nil, nil, nil) })
@@ -516,7 +516,7 @@ func TestExtraConditionsAreRecordedServerSide(t *testing.T) {
 	}
 
 	// values read back from the server win over the Go evaluation
-	p2 := NewPipeline(context.Background(), nil, nil, nil, true, DialectDollar)
+	p2 := NewPipeline(context.Background(), nil, nil, nil, true, EnginePostgres)
 	f2 := QueueRow[int64](p2, 2, get, RenderInput{}, MakeVariantKey(2, 0, 0, 0), nil, nil, nil,
 		func(s RowScanner, dst *int64) error { return s.Scan(dst) })
 	r1 := p2.If(f2.Found(), nil)

@@ -1,0 +1,9 @@
+package: e
+out: e_gen.go
+dialect: mysql
+
+statements:
+  - name: Touch
+    kind: exec
+    sql: |
+      UPDATE items SET name = CONCAT(name, '-e', :name:string) WHERE id = :id:int64

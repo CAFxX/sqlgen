@@ -12,7 +12,11 @@ import (
 	"sync/atomic"
 )
 
+// The runtime contract this file was generated for: it does not compile against another.
+const _ = runtime.GeneratedCodeV1
+
 const sqlDialect = runtime.DialectQuestion
+const sqlEngine = runtime.EngineSQLite
 
 // Queries executes strongly-typed SQL statements backed by a two-tier adaptive statement cache.
 type Queries struct {
@@ -73,16 +77,13 @@ func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Quer
 
 // Pipeline queues strongly-typed SQL operations for single-roundtrip execution or sequential fallback.
 type Pipeline struct {
-	*runtime.Pipeline
-	q *Queries
+	p *runtime.Pipeline
+	q *Queries // nil for a view made by WrapPipeline
 }
 
 // Pipeline creates a new Pipeline bound to ctx.
 func (q *Queries) Pipeline(ctx context.Context) *Pipeline {
-	return &Pipeline{
-		Pipeline: runtime.NewPipeline(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlDialect),
-		q:        q,
-	}
+	return &Pipeline{p: runtime.NewPipeline(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine), q: q}
 }
 
 // PipelineTx executes a transactional pipeline batch with optional retry policy.
@@ -90,19 +91,46 @@ func (q *Queries) PipelineTx(ctx context.Context, txOpts *sql.TxOptions, fn func
 	if fn == nil {
 		return runtime.ErrNilArgument
 	}
-	return runtime.RunPipelineTx(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlDialect, txOpts, opts, func(p *runtime.Pipeline) error {
-		return fn(&Pipeline{Pipeline: p, q: q})
+	return runtime.RunPipelineTx(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine, txOpts, opts, func(p *runtime.Pipeline) error {
+		return fn(&Pipeline{p: p, q: q})
 	})
+}
+
+// WrapPipeline returns this package's view of p, a pipeline (or If arm) of another generated package
+// (pass its Runtime()): the operations queued on the view join p, in queue order, in p's transaction
+// and round trip. p keeps its database, transaction, cache and lifecycle; the view cannot Flush it. An
+// operation fails the pipeline with runtime.ErrInvalidArgument when p runs on another engine.
+func WrapPipeline(p *runtime.Pipeline) *Pipeline {
+	if p == nil {
+		panic("sqlgen: WrapPipeline of a nil *runtime.Pipeline")
+	}
+	return &Pipeline{p: p}
+}
+
+// Runtime returns the pipeline pl queues on, for the WrapPipeline of another generated package.
+func (pl *Pipeline) Runtime() *runtime.Pipeline { return pl.p }
+
+// Abort fails the pipeline with err when the operation runs (inside an If arm: when the arm is taken);
+// the transaction rolls back. See runtime.Pipeline.Abort.
+func (pl *Pipeline) Abort(err error) { pl.p.Abort(err) }
+
+// Flush runs the queued operations (outside PipelineTx). See runtime.Pipeline.Flush. A view made by
+// WrapPipeline cannot flush: the pipeline's owner does.
+func (pl *Pipeline) Flush() error {
+	if pl.q == nil {
+		return runtime.InvalidArgument("Flush was called on a view made by WrapPipeline; the pipeline's owner flushes it")
+	}
+	return pl.p.Flush()
 }
 
 // If starts an If chain on pl: fn queues the arm's operations on the handle it receives, which runs
 // them only when cond holds. That handle can queue only while fn runs, and no other handle can meanwhile.
 // Add arms with ElseIf and Else (at most one arm runs); Taken(i) reports which one ran.
 func (pl *Pipeline) If(cond runtime.PipelineCond, fn func(*Pipeline)) *runtime.IfChain[*Pipeline] {
-	return runtime.If(pl.Pipeline, cond, fn, pl.arm)
+	return runtime.If(pl.p, cond, fn, pl.arm)
 }
 
-func (pl *Pipeline) arm(h *runtime.Pipeline) *Pipeline { return &Pipeline{Pipeline: h, q: pl.q} }
+func (pl *Pipeline) arm(h *runtime.Pipeline) *Pipeline { return &Pipeline{p: h, q: pl.q} }
 
 type MarginSettlement struct {
 	FirmID           int64
@@ -294,8 +322,6 @@ type RiskPositionView struct {
 	RegulatorCode      string
 }
 
-const stmtIDUpsertInstrument uint32 = 1
-
 type paramsUpsertInstrument struct {
 	Symbol        string
 	AssetClass    string
@@ -304,9 +330,8 @@ type paramsUpsertInstrument struct {
 	TickSizeCents int64
 }
 
-var descUpsertInstrument = &runtime.QueryDescriptor{
+var descUpsertInstrument = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:      "UpsertInstrument",
-	StmtID:    1,
 	StmtVerb:  runtime.VerbInsert,
 	StaticSQL: "INSERT INTO instruments (symbol, asset_class, is_marginable, haircut_bps, tick_size_cents)\nVALUES (?, ?, ?, ?, ?)\nON CONFLICT (symbol) DO UPDATE SET\n  asset_class = excluded.asset_class,\n  is_marginable = excluded.is_marginable,\n  haircut_bps = excluded.haircut_bps,\n  tick_size_cents = excluded.tick_size_cents",
 	Segments:  []string{"INSERT INTO instruments (symbol, asset_class, is_marginable, haircut_bps, tick_size_cents)\n", "", ", ", ", ", ", ", ", ", "", "\nON CONFLICT (symbol) DO UPDATE SET\n  asset_class = excluded.asset_class,\n  is_marginable = excluded.is_marginable,\n  haircut_bps = excluded.haircut_bps,\n  tick_size_cents = excluded.tick_size_cents"},
@@ -319,7 +344,7 @@ var descUpsertInstrument = &runtime.QueryDescriptor{
 		{Kind: runtime.SlotScalar},
 		{Kind: runtime.SlotInsertValuesClose},
 	},
-}
+})
 
 func expandUpsertInstrumentParams(dst *[]any, dialect runtime.Dialect, p paramsUpsertInstrument) error {
 	_ = dialect
@@ -340,7 +365,7 @@ func computeUpsertInstrumentKey(p paramsUpsertInstrument) (runtime.VariantKey, u
 	var hasSeek bool
 	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 9
-	vk := runtime.MakeVariantKey(stmtIDUpsertInstrument, colMask, flagMask, orderKey)
+	vk := runtime.MakeVariantKey(descUpsertInstrument.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -360,7 +385,7 @@ func (q *Queries) UpsertInstrument(ctx context.Context, symbol string, assetClas
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, stmtIDUpsertInstrument, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[0], sqlDialect, descUpsertInstrument, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descUpsertInstrument.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[0], sqlDialect, descUpsertInstrument, &in, (*argBuf)...)
 }
 
 func (pl *Pipeline) UpsertInstrument(symbol string, assetClass string, isMarginable int64, haircutBps int64, tickSizeCents int64) *runtime.ExecFuture {
@@ -378,10 +403,12 @@ func (pl *Pipeline) UpsertInstrument(symbol string, assetClass string, isMargina
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return pl.Pipeline.QueueExec(stmtIDUpsertInstrument, descUpsertInstrument, in, vk, &pl.q.fastSlots[0], argBuf, expandErr)
+	var slot *atomic.Pointer[runtime.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[0]
+	}
+	return pl.p.QueueExec(descUpsertInstrument.StmtID, descUpsertInstrument, in, vk, slot, argBuf, expandErr)
 }
-
-const stmtIDUpsertFirm uint32 = 2
 
 type paramsUpsertFirm struct {
 	FirmID         int64
@@ -390,9 +417,8 @@ type paramsUpsertFirm struct {
 	MaxLeverageBps int64
 }
 
-var descUpsertFirm = &runtime.QueryDescriptor{
+var descUpsertFirm = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:      "UpsertFirm",
-	StmtID:    2,
 	StmtVerb:  runtime.VerbInsert,
 	StaticSQL: "INSERT INTO firms (firm_id, firm_name, regulator_code, max_leverage_bps)\nVALUES (?, ?, ?, ?)\nON CONFLICT (firm_id) DO UPDATE SET\n  firm_name = excluded.firm_name,\n  regulator_code = excluded.regulator_code,\n  max_leverage_bps = excluded.max_leverage_bps",
 	Segments:  []string{"INSERT INTO firms (firm_id, firm_name, regulator_code, max_leverage_bps)\n", "", ", ", ", ", ", ", "", "\nON CONFLICT (firm_id) DO UPDATE SET\n  firm_name = excluded.firm_name,\n  regulator_code = excluded.regulator_code,\n  max_leverage_bps = excluded.max_leverage_bps"},
@@ -404,7 +430,7 @@ var descUpsertFirm = &runtime.QueryDescriptor{
 		{Kind: runtime.SlotScalar},
 		{Kind: runtime.SlotInsertValuesClose},
 	},
-}
+})
 
 func expandUpsertFirmParams(dst *[]any, dialect runtime.Dialect, p paramsUpsertFirm) error {
 	_ = dialect
@@ -424,7 +450,7 @@ func computeUpsertFirmKey(p paramsUpsertFirm) (runtime.VariantKey, uint64, uint6
 	var hasSeek bool
 	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 8
-	vk := runtime.MakeVariantKey(stmtIDUpsertFirm, colMask, flagMask, orderKey)
+	vk := runtime.MakeVariantKey(descUpsertFirm.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -443,7 +469,7 @@ func (q *Queries) UpsertFirm(ctx context.Context, firmID int64, firmName string,
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, stmtIDUpsertFirm, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[1], sqlDialect, descUpsertFirm, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descUpsertFirm.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[1], sqlDialect, descUpsertFirm, &in, (*argBuf)...)
 }
 
 func (pl *Pipeline) UpsertFirm(firmID int64, firmName string, regulatorCode string, maxLeverageBps int64) *runtime.ExecFuture {
@@ -460,18 +486,19 @@ func (pl *Pipeline) UpsertFirm(firmID int64, firmName string, regulatorCode stri
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return pl.Pipeline.QueueExec(stmtIDUpsertFirm, descUpsertFirm, in, vk, &pl.q.fastSlots[1], argBuf, expandErr)
+	var slot *atomic.Pointer[runtime.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[1]
+	}
+	return pl.p.QueueExec(descUpsertFirm.StmtID, descUpsertFirm, in, vk, slot, argBuf, expandErr)
 }
-
-const stmtIDApplyMarginSettlements uint32 = 3
 
 type paramsApplyMarginSettlements struct {
 	Rows []MarginSettlement
 }
 
-var descApplyMarginSettlements = &runtime.QueryDescriptor{
+var descApplyMarginSettlements = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:     "ApplyMarginSettlements",
-	StmtID:   3,
 	StmtVerb: runtime.VerbInsert,
 	Segments: []string{"INSERT INTO margin_accounts (\n  firm_id, account_id, status, collateral_cents, realized_pnl_cents, margin_ratio_bps, kyc_verified, updated_seq\n)\n", "", "", "\nON CONFLICT (firm_id, account_id) DO UPDATE SET\n  collateral_cents = margin_accounts.collateral_cents + excluded.collateral_cents,\n  realized_pnl_cents = margin_accounts.realized_pnl_cents + excluded.realized_pnl_cents,\n  margin_ratio_bps = excluded.margin_ratio_bps,\n  kyc_verified = excluded.kyc_verified,\n  updated_seq = excluded.updated_seq"},
 	Slots: []runtime.Slot{
@@ -480,7 +507,7 @@ var descApplyMarginSettlements = &runtime.QueryDescriptor{
 		{Kind: runtime.SlotInsertTupleValuesClose},
 	},
 	NumTuples: 1,
-}
+})
 
 func expandApplyMarginSettlementsParams(dst *[]any, dialect runtime.Dialect, p paramsApplyMarginSettlements) error {
 	_ = dialect
@@ -529,7 +556,7 @@ func computeApplyMarginSettlementsKey(p paramsApplyMarginSettlements) (runtime.V
 	var d0 uint64
 	d0 = uint64(len(p.Rows))
 	approxArgs += len(p.Rows) * 8
-	vk := runtime.MakeVariantKey(stmtIDApplyMarginSettlements, colMask, flagMask, orderKey, d0)
+	vk := runtime.MakeVariantKey(descApplyMarginSettlements.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -550,7 +577,7 @@ func (q *Queries) ApplyMarginSettlements(ctx context.Context, rows []MarginSettl
 	_, colMask, flagMask, _ := computeApplyMarginSettlementsKey(p)
 	shapeTag := runtime.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 8)
-	firstChunk := q.cache.PlanBatchChunk(stmtIDApplyMarginSettlements, colMask, flagMask, totalRows, maxRows, true)
+	firstChunk := q.cache.PlanBatchChunk(descApplyMarginSettlements.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	txCache := q.txCache
 	var autoTx *sql.Tx
 	if txCache == nil && firstChunk < totalRows {
@@ -566,7 +593,7 @@ func (q *Queries) ApplyMarginSettlements(ctx context.Context, rows []MarginSettl
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
 		if offset > 0 {
-			chunkSize = q.cache.PlanBatchChunk(stmtIDApplyMarginSettlements, colMask, flagMask, totalRows-offset, maxRows, false)
+			chunkSize = q.cache.PlanBatchChunk(descApplyMarginSettlements.StmtID, colMask, flagMask, totalRows-offset, maxRows, false)
 		}
 		chunkRows := rows[offset : offset+chunkSize]
 		chunkP := p
@@ -595,7 +622,7 @@ func (q *Queries) ApplyMarginSettlements(ctx context.Context, rows []MarginSettl
 			FlagMask:  flagMask,
 			TupleLens: tupleLensBuf[:],
 		}
-		res, err := q.cache.Exec(ctx, q.db, txCache, q.usePrepared, vk, stmtIDApplyMarginSettlements, shapeTag, chunkSize, nil, sqlDialect, descApplyMarginSettlements, &in, (*argBuf)...)
+		res, err := q.cache.Exec(ctx, q.db, txCache, q.usePrepared, vk, descApplyMarginSettlements.StmtID, shapeTag, chunkSize, nil, sqlDialect, descApplyMarginSettlements, &in, (*argBuf)...)
 		runtime.ReleaseArgs(argBuf)
 		if err != nil {
 			if autoTx != nil {
@@ -616,7 +643,7 @@ func (q *Queries) ApplyMarginSettlements(ctx context.Context, rows []MarginSettl
 
 func (pl *Pipeline) ApplyMarginSettlements(rows []MarginSettlement) *runtime.ExecFuture {
 	if len(rows) == 0 {
-		return pl.Pipeline.QueueExecNoop()
+		return pl.p.QueueExecNoop()
 	}
 	p := paramsApplyMarginSettlements{
 		Rows: rows,
@@ -634,7 +661,7 @@ func (pl *Pipeline) ApplyMarginSettlements(rows []MarginSettlement) *runtime.Exe
 		FlagMask:  flagMask,
 		TupleLens: tupleLensBuf[:],
 	}
-	return pl.Pipeline.QueueExec(stmtIDApplyMarginSettlements, descApplyMarginSettlements, in, vk, nil, argBuf, expandErr)
+	return pl.p.QueueExec(descApplyMarginSettlements.StmtID, descApplyMarginSettlements, in, vk, nil, argBuf, expandErr)
 }
 
 // ApplyMarginSettlementsStream runs ApplyMarginSettlements over the Rows rows pulled from seq, in chunks, and sums the results.
@@ -682,8 +709,6 @@ func (q *Queries) ApplyMarginSettlementsStream(ctx context.Context, seq iter.Seq
 	return batchRes, nil
 }
 
-const stmtIDGetMarginAccount uint32 = 4
-
 const (
 	GetMarginAccountColFirmID           uint64 = 1 << 0
 	GetMarginAccountColAccountID        uint64 = 1 << 1
@@ -702,9 +727,8 @@ type paramsGetMarginAccount struct {
 	SelectCols uint64
 }
 
-var descGetMarginAccount = &runtime.QueryDescriptor{
+var descGetMarginAccount = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:      "GetMarginAccount",
-	StmtID:    4,
 	StmtVerb:  runtime.VerbSelect,
 	StaticSQL: "SELECT\n  firm_id, account_id, status, collateral_cents, realized_pnl_cents, margin_ratio_bps, kyc_verified, updated_seq\nFROM margin_accounts\nWHERE firm_id = ? AND account_id = ?",
 	Segments:  []string{"SELECT\n  ", "\n", "FROM margin_accounts\nWHERE firm_id = ", " AND account_id = ", "", ""},
@@ -717,7 +741,7 @@ var descGetMarginAccount = &runtime.QueryDescriptor{
 	},
 	SelectColExprs: []string{"firm_id", "account_id", "status", "collateral_cents", "realized_pnl_cents", "margin_ratio_bps", "kyc_verified", "updated_seq"},
 	ResultCols:     []string{"firm_id", "account_id", "status", "collateral_cents", "realized_pnl_cents", "margin_ratio_bps", "kyc_verified", "updated_seq"},
-}
+})
 
 func expandGetMarginAccountParams(dst *[]any, dialect runtime.Dialect, p paramsGetMarginAccount) error {
 	_ = dialect
@@ -727,8 +751,8 @@ func expandGetMarginAccountParams(dst *[]any, dialect runtime.Dialect, p paramsG
 	return nil
 }
 
-func expandGetMarginAccountArgs(dst *[]any, dialect runtime.Dialect, q *runtime.Query) error {
-	return expandGetMarginAccountParams(dst, dialect, q.Params.(paramsGetMarginAccount))
+func expandGetMarginAccountArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+	return expandGetMarginAccountParams(dst, dialect, params.(paramsGetMarginAccount))
 }
 
 func computeGetMarginAccountKey(p paramsGetMarginAccount) (runtime.VariantKey, uint64, uint64, int) {
@@ -743,7 +767,7 @@ func computeGetMarginAccountKey(p paramsGetMarginAccount) (runtime.VariantKey, u
 	var hasSeek bool
 	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 6
-	vk := runtime.MakeVariantKey(stmtIDGetMarginAccount, colMask, flagMask, orderKey)
+	vk := runtime.MakeVariantKey(descGetMarginAccount.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -759,16 +783,7 @@ func GetMarginAccountQuery(firmID int64, accountID int64, selectCols ...uint64) 
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	orderKey := runtime.EncodeOrderKey(in.OrderSpec, in.HasSeek)
-	shapeTag := runtime.ComputeSubqueryShape(stmtIDGetMarginAccount, colMask, flagMask, orderKey, false)
-	return runtime.Query{
-		StmtID:   stmtIDGetMarginAccount,
-		Desc:     descGetMarginAccount,
-		Input:    in,
-		Params:   p,
-		Expand:   expandGetMarginAccountArgs,
-		ShapeTag: shapeTag,
-	}
+	return runtime.NewQuery(descGetMarginAccount, in, p, expandGetMarginAccountArgs)
 }
 
 func scanGetMarginAccountRow(scanner interface{ Scan(...any) error }, dst *MarginAccount, colMask uint64, p paramsGetMarginAccount) error {
@@ -837,7 +852,7 @@ func (q *Queries) GetMarginAccount(ctx context.Context, firmID int64, accountID 
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, stmtIDGetMarginAccount, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, runtime.FastSlot(colMask, &q.fastSlots[2]), sqlDialect, descGetMarginAccount, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descGetMarginAccount.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, runtime.FastSlot(colMask, &q.fastSlots[2]), sqlDialect, descGetMarginAccount, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -863,23 +878,24 @@ func (pl *Pipeline) GetMarginAccount(firmID int64, accountID int64, selectCols .
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return runtime.QueueRow(pl.Pipeline, stmtIDGetMarginAccount, descGetMarginAccount, in, vk, runtime.FastSlot(colMask, &pl.q.fastSlots[2]), argBuf, expandErr,
+	var slot *atomic.Pointer[runtime.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[2]
+	}
+	return runtime.QueueRow(pl.p, descGetMarginAccount.StmtID, descGetMarginAccount, in, vk, runtime.FastSlot(colMask, slot), argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *MarginAccount) error {
 			return scanGetMarginAccountRow(rs, dst, colMask, p)
 		},
 	)
 }
 
-const stmtIDGetAccountCollateralCents uint32 = 5
-
 type paramsGetAccountCollateralCents struct {
 	FirmID    int64
 	AccountID int64
 }
 
-var descGetAccountCollateralCents = &runtime.QueryDescriptor{
+var descGetAccountCollateralCents = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:      "GetAccountCollateralCents",
-	StmtID:    5,
 	StmtVerb:  runtime.VerbSelect,
 	StaticSQL: "SELECT collateral_cents\nFROM margin_accounts\nWHERE firm_id = ? AND account_id = ?",
 	Segments:  []string{"SELECT collateral_cents\n", "FROM margin_accounts\nWHERE firm_id = ", " AND account_id = ", "", ""},
@@ -891,7 +907,7 @@ var descGetAccountCollateralCents = &runtime.QueryDescriptor{
 	},
 	ResultCols: []string{"collateral_cents"},
 	ResultExpr: "collateral_cents",
-}
+})
 
 func expandGetAccountCollateralCentsParams(dst *[]any, dialect runtime.Dialect, p paramsGetAccountCollateralCents) error {
 	_ = dialect
@@ -901,8 +917,8 @@ func expandGetAccountCollateralCentsParams(dst *[]any, dialect runtime.Dialect, 
 	return nil
 }
 
-func expandGetAccountCollateralCentsArgs(dst *[]any, dialect runtime.Dialect, q *runtime.Query) error {
-	return expandGetAccountCollateralCentsParams(dst, dialect, q.Params.(paramsGetAccountCollateralCents))
+func expandGetAccountCollateralCentsArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+	return expandGetAccountCollateralCentsParams(dst, dialect, params.(paramsGetAccountCollateralCents))
 }
 
 func computeGetAccountCollateralCentsKey(p paramsGetAccountCollateralCents) (runtime.VariantKey, uint64, uint64, int) {
@@ -913,7 +929,7 @@ func computeGetAccountCollateralCentsKey(p paramsGetAccountCollateralCents) (run
 	var hasSeek bool
 	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 6
-	vk := runtime.MakeVariantKey(stmtIDGetAccountCollateralCents, colMask, flagMask, orderKey)
+	vk := runtime.MakeVariantKey(descGetAccountCollateralCents.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -928,16 +944,7 @@ func GetAccountCollateralCentsQuery(firmID int64, accountID int64) runtime.Query
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	orderKey := runtime.EncodeOrderKey(in.OrderSpec, in.HasSeek)
-	shapeTag := runtime.ComputeSubqueryShape(stmtIDGetAccountCollateralCents, colMask, flagMask, orderKey, false)
-	return runtime.Query{
-		StmtID:   stmtIDGetAccountCollateralCents,
-		Desc:     descGetAccountCollateralCents,
-		Input:    in,
-		Params:   p,
-		Expand:   expandGetAccountCollateralCentsArgs,
-		ShapeTag: shapeTag,
-	}
+	return runtime.NewQuery(descGetAccountCollateralCents, in, p, expandGetAccountCollateralCentsArgs)
 }
 
 func scanGetAccountCollateralCentsRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64, p paramsGetAccountCollateralCents) error {
@@ -968,7 +975,7 @@ func (q *Queries) GetAccountCollateralCents(ctx context.Context, firmID int64, a
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, stmtIDGetAccountCollateralCents, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[3], sqlDialect, descGetAccountCollateralCents, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descGetAccountCollateralCents.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[3], sqlDialect, descGetAccountCollateralCents, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -993,14 +1000,16 @@ func (pl *Pipeline) GetAccountCollateralCents(firmID int64, accountID int64) *ru
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return runtime.QueueRow(pl.Pipeline, stmtIDGetAccountCollateralCents, descGetAccountCollateralCents, in, vk, &pl.q.fastSlots[3], argBuf, expandErr,
+	var slot *atomic.Pointer[runtime.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[3]
+	}
+	return runtime.QueueRow(pl.p, descGetAccountCollateralCents.StmtID, descGetAccountCollateralCents, in, vk, slot, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *int64) error {
 			return scanGetAccountCollateralCentsRow(rs, dst, colMask, p)
 		},
 	)
 }
-
-const stmtIDSetAccountStatus uint32 = 6
 
 type paramsSetAccountStatus struct {
 	Status    string
@@ -1009,9 +1018,8 @@ type paramsSetAccountStatus struct {
 	AccountID int64
 }
 
-var descSetAccountStatus = &runtime.QueryDescriptor{
+var descSetAccountStatus = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:      "SetAccountStatus",
-	StmtID:    6,
 	StmtVerb:  runtime.VerbUpdate,
 	StaticSQL: "UPDATE margin_accounts\nSET status = ?, updated_seq = ?\nWHERE firm_id = ? AND account_id = ?",
 	Segments:  []string{"UPDATE margin_accounts\nSET status = ", ", updated_seq = ", "\nWHERE ", "firm_id = ", " AND account_id = ", "", ""},
@@ -1023,7 +1031,7 @@ var descSetAccountStatus = &runtime.QueryDescriptor{
 		{Kind: runtime.SlotScalar},
 		{Kind: runtime.SlotBranchGuardClose},
 	},
-}
+})
 
 func expandSetAccountStatusParams(dst *[]any, dialect runtime.Dialect, p paramsSetAccountStatus) error {
 	_ = dialect
@@ -1043,7 +1051,7 @@ func computeSetAccountStatusKey(p paramsSetAccountStatus) (runtime.VariantKey, u
 	var hasSeek bool
 	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 8
-	vk := runtime.MakeVariantKey(stmtIDSetAccountStatus, colMask, flagMask, orderKey)
+	vk := runtime.MakeVariantKey(descSetAccountStatus.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -1062,7 +1070,7 @@ func (q *Queries) SetAccountStatus(ctx context.Context, status string, seqParam 
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, stmtIDSetAccountStatus, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[4], sqlDialect, descSetAccountStatus, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descSetAccountStatus.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[4], sqlDialect, descSetAccountStatus, &in, (*argBuf)...)
 }
 
 func (pl *Pipeline) SetAccountStatus(status string, seqParam int64, firmID int64, accountID int64) *runtime.ExecFuture {
@@ -1079,10 +1087,12 @@ func (pl *Pipeline) SetAccountStatus(status string, seqParam int64, firmID int64
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return pl.Pipeline.QueueExec(stmtIDSetAccountStatus, descSetAccountStatus, in, vk, &pl.q.fastSlots[4], argBuf, expandErr)
+	var slot *atomic.Pointer[runtime.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[4]
+	}
+	return pl.p.QueueExec(descSetAccountStatus.StmtID, descSetAccountStatus, in, vk, slot, argBuf, expandErr)
 }
-
-const stmtIDIngestOrders uint32 = 7
 
 const (
 	IngestOrdersColOrderID    uint64 = 1 << 0
@@ -1100,9 +1110,8 @@ type paramsIngestOrders struct {
 	SelectCols uint64
 }
 
-var descIngestOrders = &runtime.QueryDescriptor{
+var descIngestOrders = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:         "IngestOrders",
-	StmtID:       7,
 	StmtVerb:     runtime.VerbInsert,
 	HasReturning: true,
 	Segments:     []string{"INSERT INTO orders (\n  firm_id, account_id, symbol, side, limit_price_cents, quantity, status, client_order_id, updated_seq\n)\n", "", "", "\nON CONFLICT (firm_id, client_order_id) DO UPDATE SET\n  quantity = excluded.quantity,\n  limit_price_cents = excluded.limit_price_cents,\n  status = excluded.status,\n  updated_seq = ", "\nRETURNING\n  ", "", ""},
@@ -1116,7 +1125,7 @@ var descIngestOrders = &runtime.QueryDescriptor{
 	},
 	SelectColExprs: []string{"order_id", "firm_id", "account_id", "symbol", "status", "updated_seq"},
 	NumTuples:      1,
-}
+})
 
 func expandIngestOrdersParams(dst *[]any, dialect runtime.Dialect, p paramsIngestOrders) error {
 	_ = dialect
@@ -1157,8 +1166,8 @@ func expandIngestOrdersParams(dst *[]any, dialect runtime.Dialect, p paramsInges
 	return nil
 }
 
-func expandIngestOrdersArgs(dst *[]any, dialect runtime.Dialect, q *runtime.Query) error {
-	return expandIngestOrdersParams(dst, dialect, q.Params.(paramsIngestOrders))
+func expandIngestOrdersArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+	return expandIngestOrdersParams(dst, dialect, params.(paramsIngestOrders))
 }
 
 func computeIngestOrdersKey(p paramsIngestOrders) (runtime.VariantKey, uint64, uint64, int) {
@@ -1176,7 +1185,7 @@ func computeIngestOrdersKey(p paramsIngestOrders) (runtime.VariantKey, uint64, u
 	var d0 uint64
 	d0 = uint64(len(p.Rows))
 	approxArgs += len(p.Rows) * 9
-	vk := runtime.MakeVariantKey(stmtIDIngestOrders, colMask, flagMask, orderKey, d0)
+	vk := runtime.MakeVariantKey(descIngestOrders.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -1234,7 +1243,7 @@ func (q *Queries) IngestOrders(ctx context.Context, rows []OrderSubmission, epoc
 	}
 	_, colMask, flagMask, _ := computeIngestOrdersKey(p)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 9)
-	firstChunk := q.cache.PlanBatchChunk(stmtIDIngestOrders, colMask, flagMask, totalRows, maxRows, false)
+	firstChunk := q.cache.PlanBatchChunk(descIngestOrders.StmtID, colMask, flagMask, totalRows, maxRows, false)
 	targetQ := q
 	var autoTx *sql.Tx
 	if q.txCache == nil && firstChunk < totalRows {
@@ -1280,14 +1289,14 @@ func (q *Queries) IngestOrdersSeq(ctx context.Context, rows []OrderSubmission, e
 		_, colMask, flagMask, _ := computeIngestOrdersKey(p)
 		shapeTag := runtime.ComputeBatchShapeTag(colMask, flagMask)
 		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 9)
-		firstChunk := q.cache.PlanBatchChunk(stmtIDIngestOrders, colMask, flagMask, totalRows, maxRows, true)
+		firstChunk := q.cache.PlanBatchChunk(descIngestOrders.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var ms *runtime.ManagedStmt
 		defer runtime.ReleaseRows(&sqlRows, &ms)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
-				chunkSize = q.cache.PlanBatchChunk(stmtIDIngestOrders, colMask, flagMask, totalRows-offset, maxRows, false)
+				chunkSize = q.cache.PlanBatchChunk(descIngestOrders.StmtID, colMask, flagMask, totalRows-offset, maxRows, false)
 			}
 			chunkRows := rows[offset : offset+chunkSize]
 			chunkP := p
@@ -1319,7 +1328,7 @@ func (q *Queries) IngestOrdersSeq(ctx context.Context, rows []OrderSubmission, e
 				TupleLens: tupleLensBuf[:],
 			}
 			var err error
-			sqlRows, ms, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, stmtIDIngestOrders, shapeTag, chunkSize, nil, sqlDialect, descIngestOrders, &in, (*argBuf)...)
+			sqlRows, ms, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descIngestOrders.StmtID, shapeTag, chunkSize, nil, sqlDialect, descIngestOrders, &in, (*argBuf)...)
 			runtime.ReleaseArgs(argBuf)
 			if err != nil {
 				yield(zero, err)
@@ -1349,7 +1358,7 @@ func (q *Queries) IngestOrdersSeq(ctx context.Context, rows []OrderSubmission, e
 
 func (pl *Pipeline) IngestOrders(rows []OrderSubmission, epochSeq int64, selectCols ...uint64) *runtime.SliceFuture[OrderAck] {
 	if len(rows) == 0 {
-		return runtime.QueueSliceNoop[OrderAck](pl.Pipeline)
+		return runtime.QueueSliceNoop[OrderAck](pl.p)
 	}
 	p := paramsIngestOrders{
 		Rows:       rows,
@@ -1369,7 +1378,7 @@ func (pl *Pipeline) IngestOrders(rows []OrderSubmission, epochSeq int64, selectC
 		FlagMask:  flagMask,
 		TupleLens: tupleLensBuf[:],
 	}
-	return runtime.QueueSlice(pl.Pipeline, stmtIDIngestOrders, descIngestOrders, in, vk, nil, argBuf, expandErr,
+	return runtime.QueueSlice(pl.p, descIngestOrders.StmtID, descIngestOrders, in, vk, nil, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *OrderAck) error { return scanIngestOrdersRow(rs, dst, colMask, p) },
 	)
 }
@@ -1431,8 +1440,6 @@ func (q *Queries) IngestOrdersStream(ctx context.Context, seq iter.Seq2[OrderSub
 	return runtime.Collect(q.IngestOrdersStreamSeq(ctx, seq, epochSeq, selectCols...))
 }
 
-const stmtIDCancelOrdersByIDs uint32 = 8
-
 const (
 	CancelOrdersByIDsColOrderID    uint64 = 1 << 0
 	CancelOrdersByIDsColFirmID     uint64 = 1 << 1
@@ -1450,9 +1457,8 @@ type paramsCancelOrdersByIDs struct {
 	SelectCols uint64
 }
 
-var descCancelOrdersByIDs = &runtime.QueryDescriptor{
+var descCancelOrdersByIDs = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:         "CancelOrdersByIDs",
-	StmtID:       8,
 	StmtVerb:     runtime.VerbUpdate,
 	HasReturning: true,
 	Segments:     []string{"UPDATE orders\nSET status = 'cancelled', updated_seq = ", "\nWHERE ", "firm_id = ", "\n  AND status = 'open'\n  AND order_id IN (", ")\n", "RETURNING\n  ", "", ""},
@@ -1467,7 +1473,7 @@ var descCancelOrdersByIDs = &runtime.QueryDescriptor{
 	},
 	SelectColExprs: []string{"order_id", "firm_id", "account_id", "symbol", "status", "updated_seq"},
 	NumSlices:      1,
-}
+})
 
 func expandCancelOrdersByIDsParams(dst *[]any, dialect runtime.Dialect, p paramsCancelOrdersByIDs) error {
 	_ = dialect
@@ -1493,8 +1499,8 @@ func expandCancelOrdersByIDsParams(dst *[]any, dialect runtime.Dialect, p params
 	return nil
 }
 
-func expandCancelOrdersByIDsArgs(dst *[]any, dialect runtime.Dialect, q *runtime.Query) error {
-	return expandCancelOrdersByIDsParams(dst, dialect, q.Params.(paramsCancelOrdersByIDs))
+func expandCancelOrdersByIDsArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+	return expandCancelOrdersByIDsParams(dst, dialect, params.(paramsCancelOrdersByIDs))
 }
 
 func computeCancelOrdersByIDsKey(p paramsCancelOrdersByIDs) (runtime.VariantKey, uint64, uint64, int) {
@@ -1512,7 +1518,7 @@ func computeCancelOrdersByIDsKey(p paramsCancelOrdersByIDs) (runtime.VariantKey,
 	var d0 uint64
 	d0 = uint64(len(p.OrderIDs))
 	approxArgs += len(p.OrderIDs)
-	vk := runtime.MakeVariantKey(stmtIDCancelOrdersByIDs, colMask, flagMask, orderKey, d0)
+	vk := runtime.MakeVariantKey(descCancelOrdersByIDs.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -1568,7 +1574,7 @@ func (q *Queries) CancelOrdersByIDs(ctx context.Context, cancelSeq int64, firmID
 	}
 	_, colMask, flagMask, _ := computeCancelOrdersByIDsKey(p)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 2, 1)
-	firstChunk := q.cache.PlanBatchChunk(stmtIDCancelOrdersByIDs, colMask, flagMask, totalRows, maxRows, false)
+	firstChunk := q.cache.PlanBatchChunk(descCancelOrdersByIDs.StmtID, colMask, flagMask, totalRows, maxRows, false)
 	targetQ := q
 	var autoTx *sql.Tx
 	if q.txCache == nil && firstChunk < totalRows {
@@ -1616,14 +1622,14 @@ func (q *Queries) CancelOrdersByIDsSeq(ctx context.Context, cancelSeq int64, fir
 		_, colMask, flagMask, _ := computeCancelOrdersByIDsKey(p)
 		shapeTag := runtime.ComputeBatchShapeTag(colMask, flagMask)
 		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 2, 1)
-		firstChunk := q.cache.PlanBatchChunk(stmtIDCancelOrdersByIDs, colMask, flagMask, totalRows, maxRows, true)
+		firstChunk := q.cache.PlanBatchChunk(descCancelOrdersByIDs.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var ms *runtime.ManagedStmt
 		defer runtime.ReleaseRows(&sqlRows, &ms)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
-				chunkSize = q.cache.PlanBatchChunk(stmtIDCancelOrdersByIDs, colMask, flagMask, totalRows-offset, maxRows, false)
+				chunkSize = q.cache.PlanBatchChunk(descCancelOrdersByIDs.StmtID, colMask, flagMask, totalRows-offset, maxRows, false)
 			}
 			chunkRows := orderIDs[offset : offset+chunkSize]
 			chunkP := p
@@ -1648,7 +1654,7 @@ func (q *Queries) CancelOrdersByIDsSeq(ctx context.Context, cancelSeq int64, fir
 				SliceLens: sliceLensBuf[:],
 			}
 			var err error
-			sqlRows, ms, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, stmtIDCancelOrdersByIDs, shapeTag, chunkSize, nil, sqlDialect, descCancelOrdersByIDs, &in, (*argBuf)...)
+			sqlRows, ms, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descCancelOrdersByIDs.StmtID, shapeTag, chunkSize, nil, sqlDialect, descCancelOrdersByIDs, &in, (*argBuf)...)
 			runtime.ReleaseArgs(argBuf)
 			if err != nil {
 				yield(zero, err)
@@ -1696,7 +1702,7 @@ func (pl *Pipeline) CancelOrdersByIDs(cancelSeq int64, firmID int64, orderIDs []
 		FlagMask:  flagMask,
 		SliceLens: sliceLensBuf[:],
 	}
-	return runtime.QueueSlice(pl.Pipeline, stmtIDCancelOrdersByIDs, descCancelOrdersByIDs, in, vk, nil, argBuf, expandErr,
+	return runtime.QueueSlice(pl.p, descCancelOrdersByIDs.StmtID, descCancelOrdersByIDs, in, vk, nil, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *OrderAck) error { return scanCancelOrdersByIDsRow(rs, dst, colMask, p) },
 	)
 }
@@ -1764,8 +1770,6 @@ func (q *Queries) CancelOrdersByIDsStream(ctx context.Context, cancelSeq int64, 
 	return runtime.Collect(q.CancelOrdersByIDsStreamSeq(ctx, cancelSeq, firmID, seq, selectCols...))
 }
 
-const stmtIDListOpenOrdersForSymbol uint32 = 9
-
 const (
 	ListOpenOrdersForSymbolColOrderID         uint64 = 1 << 0
 	ListOpenOrdersForSymbolColFirmID          uint64 = 1 << 1
@@ -1785,9 +1789,8 @@ type paramsListOpenOrdersForSymbol struct {
 	SelectCols uint64
 }
 
-var descListOpenOrdersForSymbol = &runtime.QueryDescriptor{
+var descListOpenOrdersForSymbol = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:        "ListOpenOrdersForSymbol",
-	StmtID:      9,
 	StmtVerb:    runtime.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"limit_price_cents", "order_id"},
@@ -1803,7 +1806,7 @@ var descListOpenOrdersForSymbol = &runtime.QueryDescriptor{
 		{Kind: runtime.SlotScalar},
 	},
 	SelectColExprs: []string{"order_id", "firm_id", "account_id", "symbol", "side", "limit_price_cents", "quantity", "status"},
-}
+})
 
 func expandListOpenOrdersForSymbolParams(dst *[]any, dialect runtime.Dialect, p paramsListOpenOrdersForSymbol) error {
 	_ = dialect
@@ -1814,8 +1817,8 @@ func expandListOpenOrdersForSymbolParams(dst *[]any, dialect runtime.Dialect, p 
 	return nil
 }
 
-func expandListOpenOrdersForSymbolArgs(dst *[]any, dialect runtime.Dialect, q *runtime.Query) error {
-	return expandListOpenOrdersForSymbolParams(dst, dialect, q.Params.(paramsListOpenOrdersForSymbol))
+func expandListOpenOrdersForSymbolArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+	return expandListOpenOrdersForSymbolParams(dst, dialect, params.(paramsListOpenOrdersForSymbol))
 }
 
 func computeListOpenOrdersForSymbolKey(p paramsListOpenOrdersForSymbol) (runtime.VariantKey, uint64, uint64, int) {
@@ -1830,7 +1833,7 @@ func computeListOpenOrdersForSymbolKey(p paramsListOpenOrdersForSymbol) (runtime
 	var hasSeek bool
 	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 7
-	vk := runtime.MakeVariantKey(stmtIDListOpenOrdersForSymbol, colMask, flagMask, orderKey)
+	vk := runtime.MakeVariantKey(descListOpenOrdersForSymbol.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -1847,16 +1850,7 @@ func ListOpenOrdersForSymbolQuery(symbol string, side string, limit int64, selec
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	orderKey := runtime.EncodeOrderKey(in.OrderSpec, in.HasSeek)
-	shapeTag := runtime.ComputeSubqueryShape(stmtIDListOpenOrdersForSymbol, colMask, flagMask, orderKey, false)
-	return runtime.Query{
-		StmtID:   stmtIDListOpenOrdersForSymbol,
-		Desc:     descListOpenOrdersForSymbol,
-		Input:    in,
-		Params:   p,
-		Expand:   expandListOpenOrdersForSymbolArgs,
-		ShapeTag: shapeTag,
-	}
+	return runtime.NewQuery(descListOpenOrdersForSymbol, in, p, expandListOpenOrdersForSymbolArgs)
 }
 
 func scanListOpenOrdersForSymbolRow(scanner interface{ Scan(...any) error }, dst *OpenOrderRow, colMask uint64, p paramsListOpenOrdersForSymbol) error {
@@ -1931,7 +1925,7 @@ func (q *Queries) ListOpenOrdersForSymbolSeq(ctx context.Context, symbol string,
 			ColMask:  colMask,
 			FlagMask: flagMask,
 		}
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, stmtIDListOpenOrdersForSymbol, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, runtime.FastSlot(colMask, &q.fastSlots[5]), sqlDialect, descListOpenOrdersForSymbol, &in, (*argBuf)...)
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descListOpenOrdersForSymbol.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, runtime.FastSlot(colMask, &q.fastSlots[5]), sqlDialect, descListOpenOrdersForSymbol, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
@@ -1970,14 +1964,16 @@ func (pl *Pipeline) ListOpenOrdersForSymbol(symbol string, side string, limit in
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return runtime.QueueSlice(pl.Pipeline, stmtIDListOpenOrdersForSymbol, descListOpenOrdersForSymbol, in, vk, runtime.FastSlot(colMask, &pl.q.fastSlots[5]), argBuf, expandErr,
+	var slot *atomic.Pointer[runtime.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[5]
+	}
+	return runtime.QueueSlice(pl.p, descListOpenOrdersForSymbol.StmtID, descListOpenOrdersForSymbol, in, vk, runtime.FastSlot(colMask, slot), argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *OpenOrderRow) error {
 			return scanListOpenOrdersForSymbolRow(rs, dst, colMask, p)
 		},
 	)
 }
-
-const stmtIDAdjustAccountMarginAndPnl uint32 = 10
 
 type paramsAdjustAccountMarginAndPnl struct {
 	CollateralDelta int64
@@ -1987,9 +1983,8 @@ type paramsAdjustAccountMarginAndPnl struct {
 	AccountID       int64
 }
 
-var descAdjustAccountMarginAndPnl = &runtime.QueryDescriptor{
+var descAdjustAccountMarginAndPnl = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:      "AdjustAccountMarginAndPnl",
-	StmtID:    10,
 	StmtVerb:  runtime.VerbUpdate,
 	StaticSQL: "UPDATE margin_accounts\nSET collateral_cents = collateral_cents + ?,\n    realized_pnl_cents = realized_pnl_cents + ?,\n    updated_seq = ?\nWHERE firm_id = ?\n  AND account_id = ?\n  AND status = 'active'",
 	Segments:  []string{"UPDATE margin_accounts\nSET collateral_cents = collateral_cents + ", ",\n    realized_pnl_cents = realized_pnl_cents + ", ",\n    updated_seq = ", "\nWHERE ", "firm_id = ", "\n  AND account_id = ", "\n  AND status = 'active'", ""},
@@ -2002,7 +1997,7 @@ var descAdjustAccountMarginAndPnl = &runtime.QueryDescriptor{
 		{Kind: runtime.SlotScalar},
 		{Kind: runtime.SlotBranchGuardClose},
 	},
-}
+})
 
 func expandAdjustAccountMarginAndPnlParams(dst *[]any, dialect runtime.Dialect, p paramsAdjustAccountMarginAndPnl) error {
 	_ = dialect
@@ -2023,7 +2018,7 @@ func computeAdjustAccountMarginAndPnlKey(p paramsAdjustAccountMarginAndPnl) (run
 	var hasSeek bool
 	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 9
-	vk := runtime.MakeVariantKey(stmtIDAdjustAccountMarginAndPnl, colMask, flagMask, orderKey)
+	vk := runtime.MakeVariantKey(descAdjustAccountMarginAndPnl.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -2043,7 +2038,7 @@ func (q *Queries) AdjustAccountMarginAndPnl(ctx context.Context, collateralDelta
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, stmtIDAdjustAccountMarginAndPnl, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[6], sqlDialect, descAdjustAccountMarginAndPnl, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descAdjustAccountMarginAndPnl.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[6], sqlDialect, descAdjustAccountMarginAndPnl, &in, (*argBuf)...)
 }
 
 func (pl *Pipeline) AdjustAccountMarginAndPnl(collateralDelta int64, pnlDelta int64, seqParam int64, firmID int64, accountID int64) *runtime.ExecFuture {
@@ -2061,10 +2056,12 @@ func (pl *Pipeline) AdjustAccountMarginAndPnl(collateralDelta int64, pnlDelta in
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return pl.Pipeline.QueueExec(stmtIDAdjustAccountMarginAndPnl, descAdjustAccountMarginAndPnl, in, vk, &pl.q.fastSlots[6], argBuf, expandErr)
+	var slot *atomic.Pointer[runtime.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[6]
+	}
+	return pl.p.QueueExec(descAdjustAccountMarginAndPnl.StmtID, descAdjustAccountMarginAndPnl, in, vk, slot, argBuf, expandErr)
 }
-
-const stmtIDMarkOrderFilled uint32 = 11
 
 type paramsMarkOrderFilled struct {
 	NewStatus    string
@@ -2073,9 +2070,8 @@ type paramsMarkOrderFilled struct {
 	OrderID      int64
 }
 
-var descMarkOrderFilled = &runtime.QueryDescriptor{
+var descMarkOrderFilled = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:      "MarkOrderFilled",
-	StmtID:    11,
 	StmtVerb:  runtime.VerbUpdate,
 	StaticSQL: "UPDATE orders\nSET status = ?,\n    quantity = ?,\n    updated_seq = ?\nWHERE order_id = ?\n  AND status = 'open'",
 	Segments:  []string{"UPDATE orders\nSET status = ", ",\n    quantity = ", ",\n    updated_seq = ", "\nWHERE ", "order_id = ", "\n  AND status = 'open'", ""},
@@ -2087,7 +2083,7 @@ var descMarkOrderFilled = &runtime.QueryDescriptor{
 		{Kind: runtime.SlotScalar},
 		{Kind: runtime.SlotBranchGuardClose},
 	},
-}
+})
 
 func expandMarkOrderFilledParams(dst *[]any, dialect runtime.Dialect, p paramsMarkOrderFilled) error {
 	_ = dialect
@@ -2107,7 +2103,7 @@ func computeMarkOrderFilledKey(p paramsMarkOrderFilled) (runtime.VariantKey, uin
 	var hasSeek bool
 	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 8
-	vk := runtime.MakeVariantKey(stmtIDMarkOrderFilled, colMask, flagMask, orderKey)
+	vk := runtime.MakeVariantKey(descMarkOrderFilled.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -2126,7 +2122,7 @@ func (q *Queries) MarkOrderFilled(ctx context.Context, newStatus string, remaini
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, stmtIDMarkOrderFilled, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[7], sqlDialect, descMarkOrderFilled, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descMarkOrderFilled.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[7], sqlDialect, descMarkOrderFilled, &in, (*argBuf)...)
 }
 
 func (pl *Pipeline) MarkOrderFilled(newStatus string, remainingQty int64, seqParam int64, orderID int64) *runtime.ExecFuture {
@@ -2143,10 +2139,12 @@ func (pl *Pipeline) MarkOrderFilled(newStatus string, remainingQty int64, seqPar
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return pl.Pipeline.QueueExec(stmtIDMarkOrderFilled, descMarkOrderFilled, in, vk, &pl.q.fastSlots[7], argBuf, expandErr)
+	var slot *atomic.Pointer[runtime.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[7]
+	}
+	return pl.p.QueueExec(descMarkOrderFilled.StmtID, descMarkOrderFilled, in, vk, slot, argBuf, expandErr)
 }
-
-const stmtIDUpsertPositionSnapshot uint32 = 12
 
 type paramsUpsertPositionSnapshot struct {
 	PositionID         int64
@@ -2162,9 +2160,8 @@ type paramsUpsertPositionSnapshot struct {
 	UpdatedSeq         int64
 }
 
-var descUpsertPositionSnapshot = &runtime.QueryDescriptor{
+var descUpsertPositionSnapshot = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:      "UpsertPositionSnapshot",
-	StmtID:    12,
 	StmtVerb:  runtime.VerbInsert,
 	StaticSQL: "INSERT INTO positions (\n  position_id, firm_id, account_id, symbol, net_quantity, avg_entry_cents,\n  notional_cents, unrealized_pnl_cents, delta_bps, gamma_bps, updated_seq\n)\nVALUES (\n  ?, ?, ?, ?, ?, ?,\n  ?, ?, ?, ?, ?\n)\nON CONFLICT (position_id) DO UPDATE SET\n  net_quantity = positions.net_quantity + excluded.net_quantity,\n  avg_entry_cents = excluded.avg_entry_cents,\n  notional_cents = excluded.notional_cents,\n  unrealized_pnl_cents = positions.unrealized_pnl_cents + excluded.unrealized_pnl_cents,\n  delta_bps = excluded.delta_bps,\n  gamma_bps = excluded.gamma_bps,\n  updated_seq = excluded.updated_seq",
 	Segments:  []string{"INSERT INTO positions (\n  position_id, firm_id, account_id, symbol, net_quantity, avg_entry_cents,\n  notional_cents, unrealized_pnl_cents, delta_bps, gamma_bps, updated_seq\n)\n", "\n  ", ", ", ", ", ", ", ", ", ", ", ",\n  ", ", ", ", ", ", ", ", ", "\n", "\nON CONFLICT (position_id) DO UPDATE SET\n  net_quantity = positions.net_quantity + excluded.net_quantity,\n  avg_entry_cents = excluded.avg_entry_cents,\n  notional_cents = excluded.notional_cents,\n  unrealized_pnl_cents = positions.unrealized_pnl_cents + excluded.unrealized_pnl_cents,\n  delta_bps = excluded.delta_bps,\n  gamma_bps = excluded.gamma_bps,\n  updated_seq = excluded.updated_seq"},
@@ -2183,7 +2180,7 @@ var descUpsertPositionSnapshot = &runtime.QueryDescriptor{
 		{Kind: runtime.SlotScalar},
 		{Kind: runtime.SlotInsertValuesClose},
 	},
-}
+})
 
 func expandUpsertPositionSnapshotParams(dst *[]any, dialect runtime.Dialect, p paramsUpsertPositionSnapshot) error {
 	_ = dialect
@@ -2210,7 +2207,7 @@ func computeUpsertPositionSnapshotKey(p paramsUpsertPositionSnapshot) (runtime.V
 	var hasSeek bool
 	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 15
-	vk := runtime.MakeVariantKey(stmtIDUpsertPositionSnapshot, colMask, flagMask, orderKey)
+	vk := runtime.MakeVariantKey(descUpsertPositionSnapshot.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -2236,7 +2233,7 @@ func (q *Queries) UpsertPositionSnapshot(ctx context.Context, positionID int64, 
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, stmtIDUpsertPositionSnapshot, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[8], sqlDialect, descUpsertPositionSnapshot, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descUpsertPositionSnapshot.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[8], sqlDialect, descUpsertPositionSnapshot, &in, (*argBuf)...)
 }
 
 func (pl *Pipeline) UpsertPositionSnapshot(positionID int64, firmID int64, accountID int64, symbol string, netQuantity int64, avgEntryCents int64, notionalCents int64, unrealizedPnlCents int64, deltaBps int64, gammaBps int64, updatedSeq int64) *runtime.ExecFuture {
@@ -2260,10 +2257,12 @@ func (pl *Pipeline) UpsertPositionSnapshot(positionID int64, firmID int64, accou
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return pl.Pipeline.QueueExec(stmtIDUpsertPositionSnapshot, descUpsertPositionSnapshot, in, vk, &pl.q.fastSlots[8], argBuf, expandErr)
+	var slot *atomic.Pointer[runtime.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[8]
+	}
+	return pl.p.QueueExec(descUpsertPositionSnapshot.StmtID, descUpsertPositionSnapshot, in, vk, slot, argBuf, expandErr)
 }
-
-const stmtIDInsertClearingFill uint32 = 13
 
 type paramsInsertClearingFill struct {
 	FillID          string
@@ -2278,9 +2277,8 @@ type paramsInsertClearingFill struct {
 	Seq             int64
 }
 
-var descInsertClearingFill = &runtime.QueryDescriptor{
+var descInsertClearingFill = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:      "InsertClearingFill",
-	StmtID:    13,
 	StmtVerb:  runtime.VerbInsert,
 	StaticSQL: "INSERT INTO clearing_fills (\n  fill_id, buy_order_id, sell_order_id, buyer_account_id, seller_account_id,\n  symbol, price_cents, quantity, notional_cents, seq\n)\nVALUES (\n  ?, ?, ?, ?, ?,\n  ?, ?, ?, ?, ?\n)",
 	Segments:  []string{"INSERT INTO clearing_fills (\n  fill_id, buy_order_id, sell_order_id, buyer_account_id, seller_account_id,\n  symbol, price_cents, quantity, notional_cents, seq\n)\n", "\n  ", ", ", ", ", ", ", ", ", ",\n  ", ", ", ", ", ", ", ", ", "\n", ""},
@@ -2298,7 +2296,7 @@ var descInsertClearingFill = &runtime.QueryDescriptor{
 		{Kind: runtime.SlotScalar},
 		{Kind: runtime.SlotInsertValuesClose},
 	},
-}
+})
 
 func expandInsertClearingFillParams(dst *[]any, dialect runtime.Dialect, p paramsInsertClearingFill) error {
 	_ = dialect
@@ -2324,7 +2322,7 @@ func computeInsertClearingFillKey(p paramsInsertClearingFill) (runtime.VariantKe
 	var hasSeek bool
 	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 14
-	vk := runtime.MakeVariantKey(stmtIDInsertClearingFill, colMask, flagMask, orderKey)
+	vk := runtime.MakeVariantKey(descInsertClearingFill.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -2349,7 +2347,7 @@ func (q *Queries) InsertClearingFill(ctx context.Context, fillID string, buyOrde
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, stmtIDInsertClearingFill, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[9], sqlDialect, descInsertClearingFill, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descInsertClearingFill.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[9], sqlDialect, descInsertClearingFill, &in, (*argBuf)...)
 }
 
 func (pl *Pipeline) InsertClearingFill(fillID string, buyOrderID int64, sellOrderID int64, buyerAccountID int64, sellerAccountID int64, symbol string, priceCents int64, quantity int64, notionalCents int64, seqParam int64) *runtime.ExecFuture {
@@ -2372,10 +2370,12 @@ func (pl *Pipeline) InsertClearingFill(fillID string, buyOrderID int64, sellOrde
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return pl.Pipeline.QueueExec(stmtIDInsertClearingFill, descInsertClearingFill, in, vk, &pl.q.fastSlots[9], argBuf, expandErr)
+	var slot *atomic.Pointer[runtime.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[9]
+	}
+	return pl.p.QueueExec(descInsertClearingFill.StmtID, descInsertClearingFill, in, vk, slot, argBuf, expandErr)
 }
-
-const stmtIDInsertComplianceNotice uint32 = 14
 
 type paramsInsertComplianceNotice struct {
 	FillID        string
@@ -2386,9 +2386,8 @@ type paramsInsertComplianceNotice struct {
 	Seq           int64
 }
 
-var descInsertComplianceNotice = &runtime.QueryDescriptor{
+var descInsertComplianceNotice = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:      "InsertComplianceNotice",
-	StmtID:    14,
 	StmtVerb:  runtime.VerbInsert,
 	StaticSQL: "INSERT INTO compliance_notices (\n  fill_id, firm_id, account_id, notice_kind, notional_cents, seq\n)\nVALUES (\n  ?, ?, ?, ?, ?, ?\n)",
 	Segments:  []string{"INSERT INTO compliance_notices (\n  fill_id, firm_id, account_id, notice_kind, notional_cents, seq\n)\n", "\n  ", ", ", ", ", ", ", ", ", ", ", "\n", ""},
@@ -2402,7 +2401,7 @@ var descInsertComplianceNotice = &runtime.QueryDescriptor{
 		{Kind: runtime.SlotScalar},
 		{Kind: runtime.SlotInsertValuesClose},
 	},
-}
+})
 
 func expandInsertComplianceNoticeParams(dst *[]any, dialect runtime.Dialect, p paramsInsertComplianceNotice) error {
 	_ = dialect
@@ -2424,7 +2423,7 @@ func computeInsertComplianceNoticeKey(p paramsInsertComplianceNotice) (runtime.V
 	var hasSeek bool
 	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 10
-	vk := runtime.MakeVariantKey(stmtIDInsertComplianceNotice, colMask, flagMask, orderKey)
+	vk := runtime.MakeVariantKey(descInsertComplianceNotice.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -2445,7 +2444,7 @@ func (q *Queries) InsertComplianceNotice(ctx context.Context, fillID string, fir
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, stmtIDInsertComplianceNotice, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[10], sqlDialect, descInsertComplianceNotice, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descInsertComplianceNotice.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[10], sqlDialect, descInsertComplianceNotice, &in, (*argBuf)...)
 }
 
 func (pl *Pipeline) InsertComplianceNotice(fillID string, firmID int64, accountID int64, noticeKind string, notionalCents int64, seqParam int64) *runtime.ExecFuture {
@@ -2464,18 +2463,19 @@ func (pl *Pipeline) InsertComplianceNotice(fillID string, firmID int64, accountI
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return pl.Pipeline.QueueExec(stmtIDInsertComplianceNotice, descInsertComplianceNotice, in, vk, &pl.q.fastSlots[10], argBuf, expandErr)
+	var slot *atomic.Pointer[runtime.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[10]
+	}
+	return pl.p.QueueExec(descInsertComplianceNotice.StmtID, descInsertComplianceNotice, in, vk, slot, argBuf, expandErr)
 }
-
-const stmtIDTouchExchangeHeartbeat uint32 = 15
 
 type paramsTouchExchangeHeartbeat struct {
 	Seq int64
 }
 
-var descTouchExchangeHeartbeat = &runtime.QueryDescriptor{
+var descTouchExchangeHeartbeat = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:      "TouchExchangeHeartbeat",
-	StmtID:    15,
 	StmtVerb:  runtime.VerbUpdate,
 	StaticSQL: "UPDATE exchange_heartbeat\nSET last_seq = ?,\n    total_events = total_events + 1",
 	Segments:  []string{"UPDATE exchange_heartbeat\nSET last_seq = ", ",\n    total_events = total_events + 1", ""},
@@ -2483,7 +2483,7 @@ var descTouchExchangeHeartbeat = &runtime.QueryDescriptor{
 		{Kind: runtime.SlotScalar},
 		{Kind: runtime.SlotBranchGuardWhere},
 	},
-}
+})
 
 func expandTouchExchangeHeartbeatParams(dst *[]any, dialect runtime.Dialect, p paramsTouchExchangeHeartbeat) error {
 	_ = dialect
@@ -2500,7 +2500,7 @@ func computeTouchExchangeHeartbeatKey(p paramsTouchExchangeHeartbeat) (runtime.V
 	var hasSeek bool
 	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
-	vk := runtime.MakeVariantKey(stmtIDTouchExchangeHeartbeat, colMask, flagMask, orderKey)
+	vk := runtime.MakeVariantKey(descTouchExchangeHeartbeat.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -2516,7 +2516,7 @@ func (q *Queries) TouchExchangeHeartbeat(ctx context.Context, seqParam int64) (s
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, stmtIDTouchExchangeHeartbeat, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[11], sqlDialect, descTouchExchangeHeartbeat, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descTouchExchangeHeartbeat.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[11], sqlDialect, descTouchExchangeHeartbeat, &in, (*argBuf)...)
 }
 
 func (pl *Pipeline) TouchExchangeHeartbeat(seqParam int64) *runtime.ExecFuture {
@@ -2530,24 +2530,25 @@ func (pl *Pipeline) TouchExchangeHeartbeat(seqParam int64) *runtime.ExecFuture {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return pl.Pipeline.QueueExec(stmtIDTouchExchangeHeartbeat, descTouchExchangeHeartbeat, in, vk, &pl.q.fastSlots[11], argBuf, expandErr)
+	var slot *atomic.Pointer[runtime.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[11]
+	}
+	return pl.p.QueueExec(descTouchExchangeHeartbeat.StmtID, descTouchExchangeHeartbeat, in, vk, slot, argBuf, expandErr)
 }
-
-const stmtIDPurgeExpiredLocks uint32 = 16
 
 type paramsPurgeExpiredLocks struct {
 }
 
-var descPurgeExpiredLocks = &runtime.QueryDescriptor{
+var descPurgeExpiredLocks = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:      "PurgeExpiredLocks",
-	StmtID:    16,
 	StmtVerb:  runtime.VerbDelete,
 	StaticSQL: "DELETE FROM temp_locks",
 	Segments:  []string{"DELETE FROM temp_locks", ""},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotBranchGuardWhere},
 	},
-}
+})
 
 func expandPurgeExpiredLocksParams(dst *[]any, dialect runtime.Dialect, p paramsPurgeExpiredLocks) error {
 	_ = dialect
@@ -2563,7 +2564,7 @@ func computePurgeExpiredLocksKey(p paramsPurgeExpiredLocks) (runtime.VariantKey,
 	var hasSeek bool
 	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 4
-	vk := runtime.MakeVariantKey(stmtIDPurgeExpiredLocks, colMask, flagMask, orderKey)
+	vk := runtime.MakeVariantKey(descPurgeExpiredLocks.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -2577,7 +2578,7 @@ func (q *Queries) PurgeExpiredLocks(ctx context.Context) (sql.Result, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, stmtIDPurgeExpiredLocks, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[12], sqlDialect, descPurgeExpiredLocks, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descPurgeExpiredLocks.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[12], sqlDialect, descPurgeExpiredLocks, &in, (*argBuf)...)
 }
 
 func (pl *Pipeline) PurgeExpiredLocks() *runtime.ExecFuture {
@@ -2589,10 +2590,12 @@ func (pl *Pipeline) PurgeExpiredLocks() *runtime.ExecFuture {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return pl.Pipeline.QueueExec(stmtIDPurgeExpiredLocks, descPurgeExpiredLocks, in, vk, &pl.q.fastSlots[12], argBuf, expandErr)
+	var slot *atomic.Pointer[runtime.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[12]
+	}
+	return pl.p.QueueExec(descPurgeExpiredLocks.StmtID, descPurgeExpiredLocks, in, vk, slot, argBuf, expandErr)
 }
-
-const stmtIDEligibleAccountsSubquery uint32 = 17
 
 type EligibleAccountsSubqueryParams struct {
 	FirmIDs           []int64
@@ -2602,9 +2605,8 @@ type EligibleAccountsSubqueryParams struct {
 	MinMarginRatio    bool
 }
 
-var descEligibleAccountsSubquery = &runtime.QueryDescriptor{
+var descEligibleAccountsSubquery = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:     "EligibleAccountsSubquery",
-	StmtID:   17,
 	StmtVerb: runtime.VerbSelect,
 	Segments: []string{"-- Level-1 subquery filtering margin accounts by presorted FirmIDs and optional KYC / margin gates\nSELECT account_id\n", "FROM margin_accounts\nWHERE firm_id IN (", ")\n  AND status = ", "\n  ", "\n  ", "", ""},
 	Slots: []runtime.Slot{
@@ -2623,7 +2625,7 @@ var descEligibleAccountsSubquery = &runtime.QueryDescriptor{
 		{Kind: runtime.SlotSelectGuardHaving},
 	},
 	NumSlices: 1,
-}
+})
 
 func expandEligibleAccountsSubqueryParams(dst *[]any, dialect runtime.Dialect, p EligibleAccountsSubqueryParams) error {
 	_ = dialect
@@ -2653,8 +2655,8 @@ func expandEligibleAccountsSubqueryParams(dst *[]any, dialect runtime.Dialect, p
 	return nil
 }
 
-func expandEligibleAccountsSubqueryArgs(dst *[]any, dialect runtime.Dialect, q *runtime.Query) error {
-	return expandEligibleAccountsSubqueryParams(dst, dialect, q.Params.(EligibleAccountsSubqueryParams))
+func expandEligibleAccountsSubqueryArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+	return expandEligibleAccountsSubqueryParams(dst, dialect, params.(EligibleAccountsSubqueryParams))
 }
 
 func computeEligibleAccountsSubqueryKey(p EligibleAccountsSubqueryParams) (runtime.VariantKey, uint64, uint64, int) {
@@ -2674,7 +2676,7 @@ func computeEligibleAccountsSubqueryKey(p EligibleAccountsSubqueryParams) (runti
 	var d0 uint64
 	d0 = uint64(len(p.FirmIDs))
 	approxArgs += len(p.FirmIDs)
-	vk := runtime.MakeVariantKey(stmtIDEligibleAccountsSubquery, colMask, flagMask, orderKey, d0)
+	vk := runtime.MakeVariantKey(descEligibleAccountsSubquery.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -2688,21 +2690,8 @@ func EligibleAccountsSubqueryQuery(p EligibleAccountsSubqueryParams) runtime.Que
 		FlagMask:  flagMask,
 		SliceLens: sliceLensBuf[:],
 	}
-	orderKey := runtime.EncodeOrderKey(in.OrderSpec, in.HasSeek)
-	var shapeLens [1]int
-	copy(shapeLens[:], in.SliceLens)
-	shapeTag := runtime.ComputeSubqueryShape(stmtIDEligibleAccountsSubquery, colMask, flagMask, orderKey, false, shapeLens[:]...)
-	return runtime.Query{
-		StmtID:   stmtIDEligibleAccountsSubquery,
-		Desc:     descEligibleAccountsSubquery,
-		Input:    in,
-		Params:   p,
-		Expand:   expandEligibleAccountsSubqueryArgs,
-		ShapeTag: shapeTag,
-	}
+	return runtime.NewQuery(descEligibleAccountsSubquery, in, p, expandEligibleAccountsSubqueryArgs)
 }
-
-const stmtIDActiveInstrumentsSubquery uint32 = 18
 
 type ActiveInstrumentsSubqueryParams struct {
 	AssetClasses   []string
@@ -2711,9 +2700,8 @@ type ActiveInstrumentsSubqueryParams struct {
 	MaxHaircut     bool
 }
 
-var descActiveInstrumentsSubquery = &runtime.QueryDescriptor{
+var descActiveInstrumentsSubquery = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:     "ActiveInstrumentsSubquery",
-	StmtID:   18,
 	StmtVerb: runtime.VerbSelect,
 	Segments: []string{"/* Level-1 subquery filtering tradeable instruments */\nSELECT symbol\n", "FROM instruments\nWHERE asset_class IN (", ")\n  ", "\n  ", "", ""},
 	Slots: []runtime.Slot{
@@ -2731,7 +2719,7 @@ var descActiveInstrumentsSubquery = &runtime.QueryDescriptor{
 		{Kind: runtime.SlotSelectGuardHaving},
 	},
 	NumSlices: 1,
-}
+})
 
 func expandActiveInstrumentsSubqueryParams(dst *[]any, dialect runtime.Dialect, p ActiveInstrumentsSubqueryParams) error {
 	_ = dialect
@@ -2760,8 +2748,8 @@ func expandActiveInstrumentsSubqueryParams(dst *[]any, dialect runtime.Dialect, 
 	return nil
 }
 
-func expandActiveInstrumentsSubqueryArgs(dst *[]any, dialect runtime.Dialect, q *runtime.Query) error {
-	return expandActiveInstrumentsSubqueryParams(dst, dialect, q.Params.(ActiveInstrumentsSubqueryParams))
+func expandActiveInstrumentsSubqueryArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+	return expandActiveInstrumentsSubqueryParams(dst, dialect, params.(ActiveInstrumentsSubqueryParams))
 }
 
 func computeActiveInstrumentsSubqueryKey(p ActiveInstrumentsSubqueryParams) (runtime.VariantKey, uint64, uint64, int) {
@@ -2781,7 +2769,7 @@ func computeActiveInstrumentsSubqueryKey(p ActiveInstrumentsSubqueryParams) (run
 	var d0 uint64
 	d0 = uint64(len(p.AssetClasses))
 	approxArgs += len(p.AssetClasses)
-	vk := runtime.MakeVariantKey(stmtIDActiveInstrumentsSubquery, colMask, flagMask, orderKey, d0)
+	vk := runtime.MakeVariantKey(descActiveInstrumentsSubquery.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -2795,21 +2783,8 @@ func ActiveInstrumentsSubqueryQuery(p ActiveInstrumentsSubqueryParams) runtime.Q
 		FlagMask:  flagMask,
 		SliceLens: sliceLensBuf[:],
 	}
-	orderKey := runtime.EncodeOrderKey(in.OrderSpec, in.HasSeek)
-	var shapeLens [1]int
-	copy(shapeLens[:], in.SliceLens)
-	shapeTag := runtime.ComputeSubqueryShape(stmtIDActiveInstrumentsSubquery, colMask, flagMask, orderKey, false, shapeLens[:]...)
-	return runtime.Query{
-		StmtID:   stmtIDActiveInstrumentsSubquery,
-		Desc:     descActiveInstrumentsSubquery,
-		Input:    in,
-		Params:   p,
-		Expand:   expandActiveInstrumentsSubqueryArgs,
-		ShapeTag: shapeTag,
-	}
+	return runtime.NewQuery(descActiveInstrumentsSubquery, in, p, expandActiveInstrumentsSubqueryArgs)
 }
-
-const stmtIDFilteredPositionsSubquery uint32 = 19
 
 type FilteredPositionsSubqueryParams struct {
 	EligibleAccounts  runtime.Query
@@ -2818,9 +2793,8 @@ type FilteredPositionsSubqueryParams struct {
 	MinAbsQuantity    bool
 }
 
-var descFilteredPositionsSubquery = &runtime.QueryDescriptor{
+var descFilteredPositionsSubquery = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:     "FilteredPositionsSubquery",
-	StmtID:   19,
 	StmtVerb: runtime.VerbSelect,
 	Segments: []string{"-- Level-2 subquery composing EligibleAccountsSubquery and ActiveInstrumentsSubquery\nSELECT position_id\n", "FROM positions\nWHERE account_id IN (", ")\n  AND symbol IN (", ")\n  ", "", ""},
 	Slots: []runtime.Slot{
@@ -2836,15 +2810,15 @@ var descFilteredPositionsSubquery = &runtime.QueryDescriptor{
 		{Kind: runtime.SlotSelectGuardHaving},
 	},
 	NumSubs: 2,
-}
+})
 
 func expandFilteredPositionsSubqueryParams(dst *[]any, dialect runtime.Dialect, p FilteredPositionsSubqueryParams) error {
 	_ = dialect
 	_ = p
-	if err := p.EligibleAccounts.AppendArgs(dst, dialect); err != nil {
+	if err := p.EligibleAccounts.AppendArgs(dst, sqlEngine); err != nil {
 		return err
 	}
-	if err := p.ActiveInstruments.AppendArgs(dst, dialect); err != nil {
+	if err := p.ActiveInstruments.AppendArgs(dst, sqlEngine); err != nil {
 		return err
 	}
 	if p.MinAbsQuantity {
@@ -2853,8 +2827,8 @@ func expandFilteredPositionsSubqueryParams(dst *[]any, dialect runtime.Dialect, 
 	return nil
 }
 
-func expandFilteredPositionsSubqueryArgs(dst *[]any, dialect runtime.Dialect, q *runtime.Query) error {
-	return expandFilteredPositionsSubqueryParams(dst, dialect, q.Params.(FilteredPositionsSubqueryParams))
+func expandFilteredPositionsSubqueryArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+	return expandFilteredPositionsSubqueryParams(dst, dialect, params.(FilteredPositionsSubqueryParams))
 }
 
 func computeFilteredPositionsSubqueryKey(p FilteredPositionsSubqueryParams) (runtime.VariantKey, uint64, uint64, int) {
@@ -2869,10 +2843,10 @@ func computeFilteredPositionsSubqueryKey(p FilteredPositionsSubqueryParams) (run
 	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 7
 	var d0 uint64
-	d0 = p.EligibleAccounts.ShapeTag
+	d0 = p.EligibleAccounts.ShapeTag()
 	var d1 uint64
-	d1 = p.ActiveInstruments.ShapeTag
-	vk := runtime.MakeVariantKey(stmtIDFilteredPositionsSubquery, colMask, flagMask, orderKey, d0, d1)
+	d1 = p.ActiveInstruments.ShapeTag()
+	vk := runtime.MakeVariantKey(descFilteredPositionsSubquery.StmtID, colMask, flagMask, orderKey, d0, d1)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -2887,23 +2861,8 @@ func FilteredPositionsSubqueryQuery(p FilteredPositionsSubqueryParams) runtime.Q
 		FlagMask: flagMask,
 		Subs:     subsBuf[:],
 	}
-	orderKey := runtime.EncodeOrderKey(in.OrderSpec, in.HasSeek)
-	var shapeLens [2]int
-	for i, sub := range in.Subs {
-		shapeLens[0+i] = int(sub.ShapeTag)
-	}
-	shapeTag := runtime.ComputeSubqueryShape(stmtIDFilteredPositionsSubquery, colMask, flagMask, orderKey, true, shapeLens[:]...)
-	return runtime.Query{
-		StmtID:   stmtIDFilteredPositionsSubquery,
-		Desc:     descFilteredPositionsSubquery,
-		Input:    in,
-		Params:   p,
-		Expand:   expandFilteredPositionsSubqueryArgs,
-		ShapeTag: shapeTag,
-	}
+	return runtime.NewQuery(descFilteredPositionsSubquery, in, p, expandFilteredPositionsSubqueryArgs)
 }
-
-const stmtIDQueryRiskPositionsPage uint32 = 20
 
 const (
 	QueryRiskPositionsPageColPositionID         uint64 = 1 << 0
@@ -2965,9 +2924,8 @@ type QueryRiskPositionsPageParams struct {
 	SelectCols        uint64
 }
 
-var descQueryRiskPositionsPage = &runtime.QueryDescriptor{
+var descQueryRiskPositionsPage = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:       "QueryRiskPositionsPage",
-	StmtID:     20,
 	StmtVerb:   runtime.VerbSelect,
 	TopOrderBy: true,
 	SortKeys:   []string{"(p.notional_cents)", "(p.unrealized_pnl_cents)", "(p.updated_seq)", "(p.position_id)"},
@@ -3007,7 +2965,7 @@ var descQueryRiskPositionsPage = &runtime.QueryDescriptor{
 	OrderCols:      []string{"notional_cents", "unrealized_pnl_cents", "updated_seq", "position_id"},
 	NumSlices:      1,
 	NumSubs:        1,
-}
+})
 
 func expandQueryRiskPositionsPageParams(dst *[]any, dialect runtime.Dialect, p QueryRiskPositionsPageParams) error {
 	_ = dialect
@@ -3018,7 +2976,7 @@ func expandQueryRiskPositionsPageParams(dst *[]any, dialect runtime.Dialect, p Q
 	}
 	if p.IncludeFirmInfo {
 	}
-	if err := p.MatchingPositions.AppendArgs(dst, dialect); err != nil {
+	if err := p.MatchingPositions.AppendArgs(dst, sqlEngine); err != nil {
 		return err
 	}
 	if p.FilterAccounts {
@@ -3055,8 +3013,8 @@ func expandQueryRiskPositionsPageParams(dst *[]any, dialect runtime.Dialect, p Q
 	return nil
 }
 
-func expandQueryRiskPositionsPageArgs(dst *[]any, dialect runtime.Dialect, q *runtime.Query) error {
-	return expandQueryRiskPositionsPageParams(dst, dialect, q.Params.(QueryRiskPositionsPageParams))
+func expandQueryRiskPositionsPageArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+	return expandQueryRiskPositionsPageParams(dst, dialect, params.(QueryRiskPositionsPageParams))
 }
 
 func computeQueryRiskPositionsPageKey(p QueryRiskPositionsPageParams) (runtime.VariantKey, uint64, uint64, int) {
@@ -3089,13 +3047,13 @@ func computeQueryRiskPositionsPageKey(p QueryRiskPositionsPageParams) (runtime.V
 	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 10
 	var d0 uint64
-	d0 = p.MatchingPositions.ShapeTag
+	d0 = p.MatchingPositions.ShapeTag()
 	var d1 uint64
 	if p.FilterAccounts {
 		d1 = uint64(len(p.AccountIDs))
 		approxArgs += len(p.AccountIDs)
 	}
-	vk := runtime.MakeVariantKey(stmtIDQueryRiskPositionsPage, colMask, flagMask, orderKey, d0, d1)
+	vk := runtime.MakeVariantKey(descQueryRiskPositionsPage.StmtID, colMask, flagMask, orderKey, d0, d1)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -3116,21 +3074,7 @@ func QueryRiskPositionsPageQuery(p QueryRiskPositionsPageParams) runtime.Query {
 		SliceLens: sliceLensBuf[:],
 		Subs:      subsBuf[:],
 	}
-	orderKey := runtime.EncodeOrderKey(in.OrderSpec, in.HasSeek)
-	var shapeLens [2]int
-	copy(shapeLens[:], in.SliceLens)
-	for i, sub := range in.Subs {
-		shapeLens[1+i] = int(sub.ShapeTag)
-	}
-	shapeTag := runtime.ComputeSubqueryShape(stmtIDQueryRiskPositionsPage, colMask, flagMask, orderKey, true, shapeLens[:]...)
-	return runtime.Query{
-		StmtID:   stmtIDQueryRiskPositionsPage,
-		Desc:     descQueryRiskPositionsPage,
-		Input:    in,
-		Params:   p,
-		Expand:   expandQueryRiskPositionsPageArgs,
-		ShapeTag: shapeTag,
-	}
+	return runtime.NewQuery(descQueryRiskPositionsPage, in, p, expandQueryRiskPositionsPageArgs)
 }
 
 func scanQueryRiskPositionsPageRow(scanner interface{ Scan(...any) error }, dst *RiskPositionView, colMask uint64, p QueryRiskPositionsPageParams) error {
@@ -3228,7 +3172,7 @@ func (q *Queries) QueryRiskPositionsPageSeq(ctx context.Context, p QueryRiskPosi
 			SliceLens: sliceLensBuf[:],
 			Subs:      subsBuf[:],
 		}
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, stmtIDQueryRiskPositionsPage, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descQueryRiskPositionsPage, &in, (*argBuf)...)
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descQueryRiskPositionsPage.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descQueryRiskPositionsPage, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
@@ -3271,21 +3215,18 @@ func (pl *Pipeline) QueryRiskPositionsPage(p QueryRiskPositionsPageParams) *runt
 		SliceLens: sliceLensBuf[:],
 		Subs:      subsBuf[:],
 	}
-	return runtime.QueueSlice(pl.Pipeline, stmtIDQueryRiskPositionsPage, descQueryRiskPositionsPage, in, vk, nil, argBuf, expandErr,
+	return runtime.QueueSlice(pl.p, descQueryRiskPositionsPage.StmtID, descQueryRiskPositionsPage, in, vk, nil, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *RiskPositionView) error {
 			return scanQueryRiskPositionsPageRow(rs, dst, colMask, p)
 		},
 	)
 }
 
-const stmtIDTotalExchangeEquityCents uint32 = 21
-
 type paramsTotalExchangeEquityCents struct {
 }
 
-var descTotalExchangeEquityCents = &runtime.QueryDescriptor{
+var descTotalExchangeEquityCents = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:      "TotalExchangeEquityCents",
-	StmtID:    21,
 	StmtVerb:  runtime.VerbSelect,
 	StaticSQL: "SELECT COALESCE(SUM(collateral_cents + realized_pnl_cents), 0) AS total_equity\nFROM margin_accounts",
 	Segments:  []string{"SELECT COALESCE(SUM(collateral_cents + realized_pnl_cents), 0) AS total_equity\n", "FROM margin_accounts", ""},
@@ -3295,7 +3236,7 @@ var descTotalExchangeEquityCents = &runtime.QueryDescriptor{
 	},
 	ResultCols: []string{"total_equity"},
 	ResultExpr: "COALESCE(SUM(collateral_cents + realized_pnl_cents), 0)",
-}
+})
 
 func expandTotalExchangeEquityCentsParams(dst *[]any, dialect runtime.Dialect, p paramsTotalExchangeEquityCents) error {
 	_ = dialect
@@ -3303,7 +3244,7 @@ func expandTotalExchangeEquityCentsParams(dst *[]any, dialect runtime.Dialect, p
 	return nil
 }
 
-func expandTotalExchangeEquityCentsArgs(dst *[]any, dialect runtime.Dialect, q *runtime.Query) error {
+func expandTotalExchangeEquityCentsArgs(dst *[]any, dialect runtime.Dialect, params any) error {
 	return expandTotalExchangeEquityCentsParams(dst, dialect, paramsTotalExchangeEquityCents{})
 }
 
@@ -3315,7 +3256,7 @@ func computeTotalExchangeEquityCentsKey(p paramsTotalExchangeEquityCents) (runti
 	var hasSeek bool
 	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 4
-	vk := runtime.MakeVariantKey(stmtIDTotalExchangeEquityCents, colMask, flagMask, orderKey)
+	vk := runtime.MakeVariantKey(descTotalExchangeEquityCents.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -3327,16 +3268,7 @@ func TotalExchangeEquityCentsQuery() runtime.Query {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	orderKey := runtime.EncodeOrderKey(in.OrderSpec, in.HasSeek)
-	shapeTag := runtime.ComputeSubqueryShape(stmtIDTotalExchangeEquityCents, colMask, flagMask, orderKey, false)
-	return runtime.Query{
-		StmtID:   stmtIDTotalExchangeEquityCents,
-		Desc:     descTotalExchangeEquityCents,
-		Input:    in,
-		Params:   p,
-		Expand:   expandTotalExchangeEquityCentsArgs,
-		ShapeTag: shapeTag,
-	}
+	return runtime.NewQuery(descTotalExchangeEquityCents, in, p, expandTotalExchangeEquityCentsArgs)
 }
 
 func scanTotalExchangeEquityCentsRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64, p paramsTotalExchangeEquityCents) error {
@@ -3364,7 +3296,7 @@ func (q *Queries) TotalExchangeEquityCents(ctx context.Context) (int64, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, stmtIDTotalExchangeEquityCents, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[13], sqlDialect, descTotalExchangeEquityCents, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTotalExchangeEquityCents.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[13], sqlDialect, descTotalExchangeEquityCents, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -3386,22 +3318,23 @@ func (pl *Pipeline) TotalExchangeEquityCents() *runtime.RowFuture[int64] {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return runtime.QueueRow(pl.Pipeline, stmtIDTotalExchangeEquityCents, descTotalExchangeEquityCents, in, vk, &pl.q.fastSlots[13], argBuf, expandErr,
+	var slot *atomic.Pointer[runtime.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[13]
+	}
+	return runtime.QueueRow(pl.p, descTotalExchangeEquityCents.StmtID, descTotalExchangeEquityCents, in, vk, slot, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *int64) error {
 			return scanTotalExchangeEquityCentsRow(rs, dst, colMask, p)
 		},
 	)
 }
 
-const stmtIDTotalNetPositionBySymbol uint32 = 22
-
 type paramsTotalNetPositionBySymbol struct {
 	Symbol string
 }
 
-var descTotalNetPositionBySymbol = &runtime.QueryDescriptor{
+var descTotalNetPositionBySymbol = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:      "TotalNetPositionBySymbol",
-	StmtID:    22,
 	StmtVerb:  runtime.VerbSelect,
 	StaticSQL: "SELECT COALESCE(SUM(net_quantity), 0) AS net_qty\nFROM positions\nWHERE symbol = ?",
 	Segments:  []string{"SELECT COALESCE(SUM(net_quantity), 0) AS net_qty\n", "FROM positions\nWHERE symbol = ", "", ""},
@@ -3412,7 +3345,7 @@ var descTotalNetPositionBySymbol = &runtime.QueryDescriptor{
 	},
 	ResultCols: []string{"net_qty"},
 	ResultExpr: "COALESCE(SUM(net_quantity), 0)",
-}
+})
 
 func expandTotalNetPositionBySymbolParams(dst *[]any, dialect runtime.Dialect, p paramsTotalNetPositionBySymbol) error {
 	_ = dialect
@@ -3421,8 +3354,8 @@ func expandTotalNetPositionBySymbolParams(dst *[]any, dialect runtime.Dialect, p
 	return nil
 }
 
-func expandTotalNetPositionBySymbolArgs(dst *[]any, dialect runtime.Dialect, q *runtime.Query) error {
-	return expandTotalNetPositionBySymbolParams(dst, dialect, q.Params.(paramsTotalNetPositionBySymbol))
+func expandTotalNetPositionBySymbolArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+	return expandTotalNetPositionBySymbolParams(dst, dialect, params.(paramsTotalNetPositionBySymbol))
 }
 
 func computeTotalNetPositionBySymbolKey(p paramsTotalNetPositionBySymbol) (runtime.VariantKey, uint64, uint64, int) {
@@ -3433,7 +3366,7 @@ func computeTotalNetPositionBySymbolKey(p paramsTotalNetPositionBySymbol) (runti
 	var hasSeek bool
 	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
-	vk := runtime.MakeVariantKey(stmtIDTotalNetPositionBySymbol, colMask, flagMask, orderKey)
+	vk := runtime.MakeVariantKey(descTotalNetPositionBySymbol.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -3447,16 +3380,7 @@ func TotalNetPositionBySymbolQuery(symbol string) runtime.Query {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	orderKey := runtime.EncodeOrderKey(in.OrderSpec, in.HasSeek)
-	shapeTag := runtime.ComputeSubqueryShape(stmtIDTotalNetPositionBySymbol, colMask, flagMask, orderKey, false)
-	return runtime.Query{
-		StmtID:   stmtIDTotalNetPositionBySymbol,
-		Desc:     descTotalNetPositionBySymbol,
-		Input:    in,
-		Params:   p,
-		Expand:   expandTotalNetPositionBySymbolArgs,
-		ShapeTag: shapeTag,
-	}
+	return runtime.NewQuery(descTotalNetPositionBySymbol, in, p, expandTotalNetPositionBySymbolArgs)
 }
 
 func scanTotalNetPositionBySymbolRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64, p paramsTotalNetPositionBySymbol) error {
@@ -3486,7 +3410,7 @@ func (q *Queries) TotalNetPositionBySymbol(ctx context.Context, symbol string) (
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, stmtIDTotalNetPositionBySymbol, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[14], sqlDialect, descTotalNetPositionBySymbol, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTotalNetPositionBySymbol.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[14], sqlDialect, descTotalNetPositionBySymbol, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -3510,21 +3434,22 @@ func (pl *Pipeline) TotalNetPositionBySymbol(symbol string) *runtime.RowFuture[i
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return runtime.QueueRow(pl.Pipeline, stmtIDTotalNetPositionBySymbol, descTotalNetPositionBySymbol, in, vk, &pl.q.fastSlots[14], argBuf, expandErr,
+	var slot *atomic.Pointer[runtime.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[14]
+	}
+	return runtime.QueueRow(pl.p, descTotalNetPositionBySymbol.StmtID, descTotalNetPositionBySymbol, in, vk, slot, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *int64) error {
 			return scanTotalNetPositionBySymbolRow(rs, dst, colMask, p)
 		},
 	)
 }
 
-const stmtIDCountClearingFills uint32 = 23
-
 type paramsCountClearingFills struct {
 }
 
-var descCountClearingFills = &runtime.QueryDescriptor{
+var descCountClearingFills = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:      "CountClearingFills",
-	StmtID:    23,
 	StmtVerb:  runtime.VerbSelect,
 	StaticSQL: "SELECT COUNT(*) AS cnt\nFROM clearing_fills",
 	Segments:  []string{"SELECT COUNT(*) AS cnt\n", "FROM clearing_fills", ""},
@@ -3534,7 +3459,7 @@ var descCountClearingFills = &runtime.QueryDescriptor{
 	},
 	ResultCols: []string{"cnt"},
 	ResultExpr: "COUNT(*)",
-}
+})
 
 func expandCountClearingFillsParams(dst *[]any, dialect runtime.Dialect, p paramsCountClearingFills) error {
 	_ = dialect
@@ -3542,7 +3467,7 @@ func expandCountClearingFillsParams(dst *[]any, dialect runtime.Dialect, p param
 	return nil
 }
 
-func expandCountClearingFillsArgs(dst *[]any, dialect runtime.Dialect, q *runtime.Query) error {
+func expandCountClearingFillsArgs(dst *[]any, dialect runtime.Dialect, params any) error {
 	return expandCountClearingFillsParams(dst, dialect, paramsCountClearingFills{})
 }
 
@@ -3554,7 +3479,7 @@ func computeCountClearingFillsKey(p paramsCountClearingFills) (runtime.VariantKe
 	var hasSeek bool
 	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 4
-	vk := runtime.MakeVariantKey(stmtIDCountClearingFills, colMask, flagMask, orderKey)
+	vk := runtime.MakeVariantKey(descCountClearingFills.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -3566,16 +3491,7 @@ func CountClearingFillsQuery() runtime.Query {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	orderKey := runtime.EncodeOrderKey(in.OrderSpec, in.HasSeek)
-	shapeTag := runtime.ComputeSubqueryShape(stmtIDCountClearingFills, colMask, flagMask, orderKey, false)
-	return runtime.Query{
-		StmtID:   stmtIDCountClearingFills,
-		Desc:     descCountClearingFills,
-		Input:    in,
-		Params:   p,
-		Expand:   expandCountClearingFillsArgs,
-		ShapeTag: shapeTag,
-	}
+	return runtime.NewQuery(descCountClearingFills, in, p, expandCountClearingFillsArgs)
 }
 
 func scanCountClearingFillsRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64, p paramsCountClearingFills) error {
@@ -3603,7 +3519,7 @@ func (q *Queries) CountClearingFills(ctx context.Context) (int64, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, stmtIDCountClearingFills, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[15], sqlDialect, descCountClearingFills, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descCountClearingFills.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[15], sqlDialect, descCountClearingFills, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -3625,20 +3541,21 @@ func (pl *Pipeline) CountClearingFills() *runtime.RowFuture[int64] {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return runtime.QueueRow(pl.Pipeline, stmtIDCountClearingFills, descCountClearingFills, in, vk, &pl.q.fastSlots[15], argBuf, expandErr,
+	var slot *atomic.Pointer[runtime.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[15]
+	}
+	return runtime.QueueRow(pl.p, descCountClearingFills.StmtID, descCountClearingFills, in, vk, slot, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *int64) error { return scanCountClearingFillsRow(rs, dst, colMask, p) },
 	)
 }
-
-const stmtIDCountComplianceNotices uint32 = 24
 
 type paramsCountComplianceNotices struct {
 	NoticeKind string
 }
 
-var descCountComplianceNotices = &runtime.QueryDescriptor{
+var descCountComplianceNotices = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:      "CountComplianceNotices",
-	StmtID:    24,
 	StmtVerb:  runtime.VerbSelect,
 	StaticSQL: "SELECT COUNT(*) AS cnt\nFROM compliance_notices\nWHERE notice_kind = ?",
 	Segments:  []string{"SELECT COUNT(*) AS cnt\n", "FROM compliance_notices\nWHERE notice_kind = ", "", ""},
@@ -3649,7 +3566,7 @@ var descCountComplianceNotices = &runtime.QueryDescriptor{
 	},
 	ResultCols: []string{"cnt"},
 	ResultExpr: "COUNT(*)",
-}
+})
 
 func expandCountComplianceNoticesParams(dst *[]any, dialect runtime.Dialect, p paramsCountComplianceNotices) error {
 	_ = dialect
@@ -3658,8 +3575,8 @@ func expandCountComplianceNoticesParams(dst *[]any, dialect runtime.Dialect, p p
 	return nil
 }
 
-func expandCountComplianceNoticesArgs(dst *[]any, dialect runtime.Dialect, q *runtime.Query) error {
-	return expandCountComplianceNoticesParams(dst, dialect, q.Params.(paramsCountComplianceNotices))
+func expandCountComplianceNoticesArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+	return expandCountComplianceNoticesParams(dst, dialect, params.(paramsCountComplianceNotices))
 }
 
 func computeCountComplianceNoticesKey(p paramsCountComplianceNotices) (runtime.VariantKey, uint64, uint64, int) {
@@ -3670,7 +3587,7 @@ func computeCountComplianceNoticesKey(p paramsCountComplianceNotices) (runtime.V
 	var hasSeek bool
 	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
-	vk := runtime.MakeVariantKey(stmtIDCountComplianceNotices, colMask, flagMask, orderKey)
+	vk := runtime.MakeVariantKey(descCountComplianceNotices.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -3684,16 +3601,7 @@ func CountComplianceNoticesQuery(noticeKind string) runtime.Query {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	orderKey := runtime.EncodeOrderKey(in.OrderSpec, in.HasSeek)
-	shapeTag := runtime.ComputeSubqueryShape(stmtIDCountComplianceNotices, colMask, flagMask, orderKey, false)
-	return runtime.Query{
-		StmtID:   stmtIDCountComplianceNotices,
-		Desc:     descCountComplianceNotices,
-		Input:    in,
-		Params:   p,
-		Expand:   expandCountComplianceNoticesArgs,
-		ShapeTag: shapeTag,
-	}
+	return runtime.NewQuery(descCountComplianceNotices, in, p, expandCountComplianceNoticesArgs)
 }
 
 func scanCountComplianceNoticesRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64, p paramsCountComplianceNotices) error {
@@ -3723,7 +3631,7 @@ func (q *Queries) CountComplianceNotices(ctx context.Context, noticeKind string)
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, stmtIDCountComplianceNotices, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[16], sqlDialect, descCountComplianceNotices, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descCountComplianceNotices.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[16], sqlDialect, descCountComplianceNotices, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -3747,7 +3655,11 @@ func (pl *Pipeline) CountComplianceNotices(noticeKind string) *runtime.RowFuture
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return runtime.QueueRow(pl.Pipeline, stmtIDCountComplianceNotices, descCountComplianceNotices, in, vk, &pl.q.fastSlots[16], argBuf, expandErr,
+	var slot *atomic.Pointer[runtime.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[16]
+	}
+	return runtime.QueueRow(pl.p, descCountComplianceNotices.StmtID, descCountComplianceNotices, in, vk, slot, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *int64) error {
 			return scanCountComplianceNoticesRow(rs, dst, colMask, p)
 		},

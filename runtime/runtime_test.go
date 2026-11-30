@@ -14,6 +14,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	stdruntime "runtime"
 	"slices"
@@ -820,11 +821,7 @@ func TestPropertyEstimateOpBytesStrictUpperBound(t *testing.T) {
 			}
 		}
 
-		subQ := Query{
-			StmtID: 99,
-			Desc:   subDesc,
-			Input:  RenderInput{SliceLens: []int{subSliceLen}},
-		}
+		subQ := Query{desc: subDesc, in: RenderInput{SliceLens: []int{subSliceLen}}}
 
 		var gates []BranchGate
 		if rng.IntN(2) == 1 {
@@ -1134,8 +1131,8 @@ func FuzzVariantKeyAndSubqueryShapeBijectivity(f *testing.F) {
 			}
 		}
 
-		s1 := ComputeSubqueryShape(id1, col1, flag1, ord1, false, int(d1a&0xFFFF), int(d1b&0xFFFF))
-		s2 := ComputeSubqueryShape(id2, col2, flag2, ord2, false, int(d2a&0xFFFF), int(d2b&0xFFFF))
+		s1 := computeSubqueryShape(id1, col1, flag1, ord1, false, int(d1a&0xFFFF), int(d1b&0xFFFF))
+		s2 := computeSubqueryShape(id2, col2, flag2, ord2, false, int(d2a&0xFFFF), int(d2b&0xFFFF))
 		sameSubCoords := id1 == id2 && col1 == col2 && flag1 == flag2 && ord1 == ord2 && (d1a&0xFFFF) == (d2a&0xFFFF) && (d1b&0xFFFF) == (d2b&0xFFFF)
 		if (s1&inexactKeyBit) == 0 && (s2&inexactKeyBit) == 0 {
 			if (s1 == s2) != sameSubCoords {
@@ -1353,20 +1350,20 @@ func TestVariantKeyAndSubqueryShape(t *testing.T) {
 		}
 	}
 
-	sExact := ComputeSubqueryShape(3, 0x07, 0x01, 0, false, 4, 8)
+	sExact := computeSubqueryShape(3, 0x07, 0x01, 0, false, 4, 8)
 	if sExact&inexactKeyBit != 0 {
 		t.Fatalf("expected exact subquery shape tag, got %#x", sExact)
 	}
 	sInexactCases := []uint64{
-		ComputeSubqueryShape(3, 0x07, 0x01, 0, true, 4),
-		ComputeSubqueryShape(3, 0x07, 0x01, 1, false, 4),
-		ComputeSubqueryShape(0, 0x07, 0x01, 0, false),
-		ComputeSubqueryShape(0x8000, 0x07, 0x01, 0, false),
-		ComputeSubqueryShape(3, 0x100, 0x01, 0, false),
-		ComputeSubqueryShape(3, 0x07, 0x100, 0, false),
-		ComputeSubqueryShape(3, 0x07, 0x01, 0, false, 1, 2, 3),
-		ComputeSubqueryShape(3, 0x07, 0x01, 0, false, 70000),
-		ComputeSubqueryShape(3, 0x07, 0x01, 0, false, 1, 70000),
+		computeSubqueryShape(3, 0x07, 0x01, 0, true, 4),
+		computeSubqueryShape(3, 0x07, 0x01, 1, false, 4),
+		computeSubqueryShape(0, 0x07, 0x01, 0, false),
+		computeSubqueryShape(0x8000, 0x07, 0x01, 0, false),
+		computeSubqueryShape(3, 0x100, 0x01, 0, false),
+		computeSubqueryShape(3, 0x07, 0x100, 0, false),
+		computeSubqueryShape(3, 0x07, 0x01, 0, false, 1, 2, 3),
+		computeSubqueryShape(3, 0x07, 0x01, 0, false, 70000),
+		computeSubqueryShape(3, 0x07, 0x01, 0, false, 1, 70000),
 	}
 	for i, s := range sInexactCases {
 		if s&inexactKeyBit == 0 {
@@ -1486,7 +1483,7 @@ func TestExpandOrderAndSeekAndHelpers(t *testing.T) {
 	if zeroQ.IsValid() || zeroQ.BuildSQL(DialectQuestion) != "" {
 		t.Fatalf("expected zero Query to be invalid")
 	}
-	if err := zeroQ.AppendArgs(dst, DialectQuestion); !errors.Is(err, ErrUninitializedQuery) {
+	if err := zeroQ.AppendArgs(dst, EngineSQLite); !errors.Is(err, ErrUninitializedQuery) {
 		t.Fatalf("expected ErrUninitializedQuery, got %v", err)
 	}
 }
@@ -1723,7 +1720,7 @@ func TestPipelineWirePipelinerAndSequentialCoverage(t *testing.T) {
 		NumTuples: 1,
 	}
 
-	p := NewPipeline(ctx, db, cache, nil, true, DialectDollar)
+	p := NewPipeline(ctx, db, cache, nil, true, EnginePostgres)
 	vk := MakeVariantKey(1, 0, 0, 0)
 
 	ab1 := AcquireArgsCap(1)
@@ -1821,7 +1818,7 @@ func TestPipelineWirePipelinerAndSequentialCoverage(t *testing.T) {
 	// 3. Test wire.Pipeliner inside an explicit transaction (*TxStmtCache) via WrapConnector
 	if err := RunTxWithRetry(ctx, db, nil, nil, []TxOption{WithTxRetry(DefaultRetryPolicy())}, func(tc *TxStmtCache) error {
 		_ = tc.Tx()
-		pTx := NewPipeline(ctx, db, cache, tc, true, DialectDollar)
+		pTx := NewPipeline(ctx, db, cache, tc, true, EnginePostgres)
 		ab := AcquireArgsCap(1)
 		*ab = append(*ab, int64(1))
 		rf := QueueRow[int64](pTx, 1, selDesc, RenderInput{}, vk, nil, ab, nil,
@@ -1871,7 +1868,7 @@ func TestPipelineWirePipelinerAndSequentialCoverage(t *testing.T) {
 		Slots:    []Slot{{Kind: SlotScalar}, {Kind: SlotScalar}},
 	}
 
-	pSeq := NewPipeline(ctx, sqliteDB, sqliteCache, nil, true, DialectQuestion)
+	pSeq := NewPipeline(ctx, sqliteDB, sqliteCache, nil, true, EngineSQLite)
 	abSeq1 := AcquireArgsCap(1)
 	*abSeq1 = append(*abSeq1, int64(1))
 	rfSeq := QueueRow[int64](pSeq, 10, qSelDesc, RenderInput{}, MakeVariantKey(10, 0, 0, 0), nil, abSeq1, nil,
@@ -1942,24 +1939,24 @@ func TestPipelineWirePipelinerAndSequentialCoverage(t *testing.T) {
 	}
 
 	// Test sequential pipeline Abort on taken branch, buildErr, empty pipeline, and AssertRows failure
-	pEmpty := NewPipeline(ctx, sqliteDB, sqliteCache, nil, true, DialectQuestion)
+	pEmpty := NewPipeline(ctx, sqliteDB, sqliteCache, nil, true, EngineSQLite)
 	if err := pEmpty.Flush(); err != nil {
 		t.Fatalf("empty Flush: %v", err)
 	}
 
-	pBuildErr := NewPipeline(ctx, sqliteDB, sqliteCache, nil, true, DialectQuestion)
+	pBuildErr := NewPipeline(ctx, sqliteDB, sqliteCache, nil, true, EngineSQLite)
 	_ = pBuildErr.QueueExec(11, qUpdDesc, RenderInput{}, MakeVariantKey(11, 0, 0, 0), nil, nil, ErrEmptySliceParam)
 	if err := pBuildErr.Flush(); !errors.Is(err, ErrEmptySliceParam) {
 		t.Fatalf("expected ErrEmptySliceParam from buildErr, got %v", err)
 	}
 
-	pAbort := NewPipeline(ctx, sqliteDB, sqliteCache, nil, true, DialectQuestion)
+	pAbort := NewPipeline(ctx, sqliteDB, sqliteCache, nil, true, EngineSQLite)
 	pAbort.Abort(nil) // nil defaults to ErrAssertionFailed
 	if err := pAbort.Flush(); !errors.Is(err, ErrAssertionFailed) {
 		t.Fatalf("expected ErrAssertionFailed from Abort(nil), got %v", err)
 	}
 
-	pAssertFail := NewPipeline(ctx, sqliteDB, sqliteCache, nil, true, DialectQuestion)
+	pAssertFail := NewPipeline(ctx, sqliteDB, sqliteCache, nil, true, EngineSQLite)
 	abFail := AcquireArgsCap(1)
 	*abFail = append(*abFail, int64(999999))
 	rfAssertFail := QueueRow[int64](pAssertFail, 10, qSelDesc, RenderInput{}, MakeVariantKey(10, 0, 0, 0), nil, abFail, nil,
@@ -2029,7 +2026,7 @@ func TestPipelineWirePipelinerAndSequentialCoverage(t *testing.T) {
 	_ = RunTxWithRetry(ctx, nonWireDB, nil, nil, nil, func(tc *TxStmtCache) error {
 		// Calling RunTxWithRetry with non-nil existingTxCache delegates directly
 		return RunTxWithRetry(ctx, nonWireDB, tc, nil, nil, func(innerTC *TxStmtCache) error {
-			pFallback := NewPipeline(ctx, nonWireDB, sqliteCache, innerTC, false, DialectQuestion)
+			pFallback := NewPipeline(ctx, nonWireDB, sqliteCache, innerTC, false, EngineSQLite)
 			ab := AcquireArgsCap(2)
 			*ab = append(*ab, int64(1), int64(1))
 			_ = pFallback.QueueExec(11, qUpdDesc, RenderInput{}, MakeVariantKey(11, 0, 0, 0), nil, ab, nil)
@@ -2132,21 +2129,16 @@ func TestPipelineWirePipelinerAndSequentialCoverage(t *testing.T) {
 	}
 
 	// Test Query.AppendArgs and Query.BuildSQL on valid Query with nested subqueries
-	validSub := Query{
-		StmtID: 10,
-		Desc:   qSelDesc,
-		Input:  RenderInput{},
-		Expand: func(dst *[]any, d Dialect, q *Query) error {
-			*dst = append(*dst, int64(42))
-			return nil
-		},
-	}
+	validSub := NewQuery(qSelDesc, RenderInput{}, nil, func(dst *[]any, d Dialect, _ any) error {
+		*dst = append(*dst, int64(42))
+		return nil
+	})
 	if !validSub.IsValid() || validSub.BuildSQL(DialectQuestion) == "" {
 		t.Fatalf("expected validSub to be valid")
 	}
 	dstArgs := AcquireArgsCap(4)
 	defer ReleaseArgs(dstArgs)
-	if err := validSub.AppendArgs(dstArgs, DialectQuestion); err != nil || len(*dstArgs) != 1 {
+	if err := validSub.AppendArgs(dstArgs, EngineSQLite); err != nil || len(*dstArgs) != 1 {
 		t.Fatalf("validSub.AppendArgs: %v", err)
 	}
 
@@ -2193,7 +2185,7 @@ func TestPipelineWirePipelinerAndSequentialCoverage(t *testing.T) {
 	}
 
 	// Sequential Pipeline with ExecSeq scan errors and extra conditions
-	pScanErr := NewPipeline(ctx, sqliteDB, sqliteCache, nil, true, DialectQuestion)
+	pScanErr := NewPipeline(ctx, sqliteDB, sqliteCache, nil, true, EngineSQLite)
 	abScan1 := AcquireArgsCap(1)
 	*abScan1 = append(*abScan1, int64(1))
 	rfScanErr := QueueRow[int64](pScanErr, 10, qSelDesc, RenderInput{}, hotVK, nil, abScan1, nil,
@@ -2204,7 +2196,7 @@ func TestPipelineWirePipelinerAndSequentialCoverage(t *testing.T) {
 	}
 	_, _ = rfScanErr.Get()
 
-	pSliceScanErr := NewPipeline(ctx, sqliteDB, sqliteCache, nil, true, DialectQuestion)
+	pSliceScanErr := NewPipeline(ctx, sqliteDB, sqliteCache, nil, true, EngineSQLite)
 	abScan2 := AcquireArgsCap(1)
 	*abScan2 = append(*abScan2, int64(1))
 	sfScanErr := QueueSlice[int64](pSliceScanErr, 10, qSelDesc, RenderInput{}, hotVK, nil, abScan2, nil,
@@ -2216,7 +2208,7 @@ func TestPipelineWirePipelinerAndSequentialCoverage(t *testing.T) {
 	_, _ = sfScanErr.Get()
 
 	// Multiple If blocks sharing the same rootOp (ExtraConds)
-	pMultiIf := NewPipeline(ctx, sqliteDB, sqliteCache, nil, true, DialectQuestion)
+	pMultiIf := NewPipeline(ctx, sqliteDB, sqliteCache, nil, true, EngineSQLite)
 	abMulti := AcquireArgsCap(1)
 	*abMulti = append(*abMulti, int64(1))
 	rfMulti := QueueRow[int64](pMultiIf, 10, qSelDesc, RenderInput{}, hotVK, nil, abMulti, nil,
@@ -2381,7 +2373,7 @@ func TestPipelineWirePipelinerAndSequentialCoverage(t *testing.T) {
 	_ = noPartialCache.Close()
 
 	// QueueRow / QueueSlice expandErr, ScanWireRows error, ExecSeq errors, and RunTxWithRetry context cancellation
-	pRowExpandErr := NewPipeline(ctx, sqliteDB, sqliteCache, nil, true, DialectQuestion)
+	pRowExpandErr := NewPipeline(ctx, sqliteDB, sqliteCache, nil, true, EngineSQLite)
 	_ = QueueRow[int64](pRowExpandErr, 10, qSelDesc, RenderInput{}, hotVK, nil, nil, ErrEmptySliceParam,
 		func(s RowScanner, dst *int64) error { return s.Scan(dst) },
 	)
@@ -2391,32 +2383,32 @@ func TestPipelineWirePipelinerAndSequentialCoverage(t *testing.T) {
 	_ = pRowExpandErr.Flush()
 
 	// Wire ScanWireRows errors on RowFuture and SliceFuture
-	pWireScanErr := NewPipeline(ctx, db, cache, nil, true, DialectDollar)
+	pWireScanErr := NewPipeline(ctx, db, cache, nil, true, EnginePostgres)
 	_ = QueueRow[int64](pWireScanErr, 1, selDesc, RenderInput{}, vk, nil, nil, nil,
 		func(s RowScanner, dst *int64) error { return errors.New("rows wire scan err") },
 	)
 	_ = pWireScanErr.Flush()
 
-	pWireSliceScanErr := NewPipeline(ctx, db, cache, nil, true, DialectDollar)
+	pWireSliceScanErr := NewPipeline(ctx, db, cache, nil, true, EnginePostgres)
 	_ = QueueSlice[int64](pWireSliceScanErr, 1, selDesc, RenderInput{}, vk, nil, nil, nil,
 		func(s RowScanner, dst *int64) error { return errors.New("slice wire scan err") },
 	)
 	_ = pWireSliceScanErr.Flush()
 
 	// Sequential QueueExec / QueueRow / QueueSlice ExecSeq error paths (using closedCache / errDB)
-	pSeqExecErr := NewPipeline(ctx, errDB, errCache, nil, false, DialectQuestion)
+	pSeqExecErr := NewPipeline(ctx, errDB, errCache, nil, false, EngineSQLite)
 	efErr := pSeqExecErr.QueueExec(11, qUpdDesc, RenderInput{}, hotVK, nil, nil, nil)
 	_ = pSeqExecErr.Flush()
 	_, _ = efErr.Result()
 	_, _ = efErr.RowsAffected()
 
-	pSeqRowErr := NewPipeline(ctx, sqliteDB, closedCache, nil, true, DialectQuestion)
+	pSeqRowErr := NewPipeline(ctx, sqliteDB, closedCache, nil, true, EngineSQLite)
 	_ = QueueRow[int64](pSeqRowErr, 10, qSelDesc, RenderInput{}, hotVK, nil, nil, nil,
 		func(s RowScanner, dst *int64) error { return s.Scan(dst) },
 	)
 	_ = pSeqRowErr.Flush()
 
-	pSeqSliceErr := NewPipeline(ctx, errDB, errCache, nil, false, DialectQuestion)
+	pSeqSliceErr := NewPipeline(ctx, errDB, errCache, nil, false, EngineSQLite)
 	_ = QueueSlice[int64](pSeqSliceErr, 10, qSelDesc, RenderInput{}, hotVK, nil, nil, nil,
 		func(s RowScanner, dst *int64) error { return s.Scan(dst) },
 	)
@@ -3072,7 +3064,7 @@ func TestStandalonePipelineFlushOnWrappedNonWireDriverFallsBack(t *testing.T) {
 		Segments: []string{"UPDATE items SET score = ", ""},
 		Slots:    []Slot{{Kind: SlotScalar}},
 	}
-	p := NewPipeline(context.Background(), db, cache, nil, true, DialectQuestion)
+	p := NewPipeline(context.Background(), db, cache, nil, true, EngineSQLite)
 	ab := AcquireArgsCap(1)
 	*ab = append(*ab, int64(1))
 	fut := p.QueueExec(1, desc, RenderInput{}, MakeVariantKey(1, 0, 0, 0), nil, ab, nil)
@@ -3163,5 +3155,110 @@ func TestTranslateWireErrorOnlyTranslatesTheGuardMarkers(t *testing.T) {
 	// nil error / nil op
 	if TranslateWireError(assertOp(), nil) != nil || TranslateWireError(nil, errors.New("x")) == nil {
 		t.Error("nil handling")
+	}
+}
+
+// Descriptors of independently generated packages can share a statement name, ordinal and dynamic shape:
+// their ids, and so their shape tags and cache keys, still differ.
+func TestRegisterDescriptorIdentity(t *testing.T) {
+	a := RegisterDescriptor(EngineSQLite, &QueryDescriptor{Name: "Pick"})
+	b := RegisterDescriptor(EngineSQLite, &QueryDescriptor{Name: "Pick"})
+	if a.StmtID == 0 || b.StmtID == 0 || a.StmtID == b.StmtID {
+		t.Fatalf("ids %d %d", a.StmtID, b.StmtID)
+	}
+	in := RenderInput{SliceLens: []int{3}}
+	qa, qa2, qb := NewQuery(a, in, nil, nil), NewQuery(a, in, nil, nil), NewQuery(b, in, nil, nil)
+	if qa.ShapeTag() != qa2.ShapeTag() || qa.ShapeTag() == qb.ShapeTag() || qa.ShapeTag()&inexactKeyBit != 0 || qb.ShapeTag()&inexactKeyBit != 0 {
+		t.Fatalf("tags %#x %#x %#x", qa.ShapeTag(), qa2.ShapeTag(), qb.ShapeTag())
+	}
+	if MakeVariantKey(7, 0, 0, 0, qa.ShapeTag()) == MakeVariantKey(7, 0, 0, 0, qb.ShapeTag()) {
+		t.Fatal("parents of different children share an exact key")
+	}
+	// A query that composes queries, and a shape that does not fit, are keyed by SQL in their parent.
+	nested := NewQuery(b, RenderInput{Subs: []Query{qa}}, nil, nil)
+	wide := NewQuery(b, RenderInput{SliceLens: []int{1, 2, 3}}, nil, nil)
+	for _, q := range []Query{nested, wide} {
+		if q.ShapeTag()&inexactKeyBit == 0 || MakeVariantKey(7, 0, 0, 0, q.ShapeTag()).IsExact() {
+			t.Fatalf("tag %#x must make its parent SQL-keyed", q.ShapeTag())
+		}
+	}
+	for _, f := range []func(){
+		func() { RegisterDescriptor(EngineSQLite, a) },
+		func() { RegisterDescriptor(0, &QueryDescriptor{Name: "x"}) },
+	} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Error("expected a panic")
+				}
+			}()
+			f()
+		}()
+	}
+}
+
+// Ids past what a key or a tag packs exactly fall back to SQL keying instead of being truncated.
+// A Query is made only by NewQuery, which derives its tag from its statement and shape: no field can be
+// set or changed afterwards, so a Query cannot carry another query's cache identity.
+func TestQueryHasNoExportedFields(t *testing.T) {
+	typ := reflect.TypeFor[Query]()
+	for i := range typ.NumField() {
+		if f := typ.Field(i); f.IsExported() {
+			t.Errorf("runtime.Query exports field %s", f.Name)
+		}
+	}
+}
+
+func TestDescriptorIDBudget(t *testing.T) {
+	for _, tc := range []struct {
+		id                 uint32
+		exactTag, exactKey bool
+	}{{0x3FFF, true, true}, {0x4000, false, true}, {0x7FFF, false, true}, {0x8000, false, false}} {
+		d := &QueryDescriptor{Name: "x", StmtID: tc.id}
+		if got := NewQuery(d, RenderInput{}, nil, nil).ShapeTag()&inexactKeyBit == 0; got != tc.exactTag {
+			t.Errorf("id %#x: exact tag %v, want %v", tc.id, got, tc.exactTag)
+		}
+		if got := MakeVariantKey(tc.id, 0, 0, 0).IsExact(); got != tc.exactKey {
+			t.Errorf("id %#x: exact key %v, want %v", tc.id, got, tc.exactKey)
+		}
+	}
+}
+
+func TestQueryAppendArgsRejectsAnotherEngine(t *testing.T) {
+	d := RegisterDescriptor(EngineMySQL, &QueryDescriptor{Name: "Pick"})
+	q := NewQuery(d, RenderInput{}, nil, func(dst *[]any, _ Dialect, _ any) error { *dst = append(*dst, 1); return nil })
+	var dst []any
+	if err := q.AppendArgs(&dst, EngineMySQL); err != nil || len(dst) != 1 {
+		t.Fatalf("same engine: %v %v", err, dst)
+	}
+	if err := q.AppendArgs(&dst, EngineMariaDB); !errors.Is(err, ErrInvalidArgument) || len(dst) != 1 {
+		t.Fatalf("other engine: %v %v", err, dst)
+	}
+	var zero Query
+	if err := zero.AppendArgs(&dst, EngineMySQL); !errors.Is(err, ErrUninitializedQuery) {
+		t.Fatalf("zero query: %v", err)
+	}
+}
+
+func TestPipelineRejectsAnOperationOfAnotherEngine(t *testing.T) {
+	d := RegisterDescriptor(EngineSQLite, &QueryDescriptor{Name: "Touch", StmtVerb: VerbUpdate, Segments: []string{"UPDATE t SET a = 1"}})
+	ok := NewPipeline(context.Background(), nil, nil, nil, false, EngineSQLite)
+	ok.QueueExec(d.StmtID, d, RenderInput{}, MakeVariantKey(d.StmtID, 0, 0, 0), nil, nil, nil)
+	if ok.buildErr != nil {
+		t.Fatalf("same engine: %v", ok.buildErr)
+	}
+	p := NewPipeline(context.Background(), nil, nil, nil, false, EnginePostgres)
+	p.QueueExec(d.StmtID, d, RenderInput{}, MakeVariantKey(d.StmtID, 0, 0, 0), nil, nil, nil)
+	if !errors.Is(p.buildErr, ErrInvalidArgument) || !strings.Contains(p.buildErr.Error(), "generated for sqlite") {
+		t.Fatalf("other engine: %v", p.buildErr)
+	}
+	if p.dialect != DialectDollar || EngineCockroachDB.Dialect() != DialectDollar || EngineMariaDB.Dialect() != DialectQuestion {
+		t.Fatal("engine dialects")
+	}
+	for e, name := range map[Engine]string{EnginePostgres: "postgres", EngineCockroachDB: "cockroachdb", EngineMySQL: "mysql",
+		EngineMariaDB: "mariadb", EngineSQLite: "sqlite", 0: "engine(0)"} {
+		if e.String() != name {
+			t.Errorf("%d: %q", e, e.String())
+		}
 	}
 }

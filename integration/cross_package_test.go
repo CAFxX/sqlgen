@@ -1,0 +1,158 @@
+package integration
+
+// Helpers of the cross-package tests (cross_<flavor>_test.go, generated from fixtures/cross_test.go.tmpl).
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/CAFxX/sqlgen/runtime"
+)
+
+var (
+	errCrossOutOfStock = errors.New("out of stock")
+	errCrossUnknownSKU = errors.New("unknown sku")
+)
+
+// crossFlavor names the generated packages (xpkg/x*<flavor>) whose dialect is e's.
+func crossFlavor(e engine) string {
+	switch e.family {
+	case famPostgres, famCockroach, famYugabyte:
+		return "pg"
+	case famMySQL, famTiDB:
+		return "my"
+	case famMariaDB:
+		return "md"
+	case famSQLite:
+		return "sl"
+	}
+	return ""
+}
+
+func crossSetup(t *testing.T, db *sql.DB) {
+	t.Helper()
+	for _, ddl := range []string{
+		"CREATE TABLE xp_products (sku VARCHAR(16) PRIMARY KEY, stock BIGINT NOT NULL)",
+		"CREATE TABLE xp_orders (id BIGINT PRIMARY KEY, sku VARCHAR(16) NOT NULL, qty BIGINT NOT NULL)",
+		"CREATE TABLE xp_ledger (order_id BIGINT PRIMARY KEY, stock_after BIGINT NOT NULL)",
+	} {
+		name := strings.Fields(ddl)[2]
+		mustExec(t, db, "DROP TABLE IF EXISTS "+name)
+		mustExec(t, db, ddl)
+		t.Cleanup(func() { _, _ = db.Exec("DROP TABLE IF EXISTS " + name) })
+	}
+}
+
+func crossReset(t *testing.T, db *sql.DB) {
+	t.Helper()
+	mustExec(t, db, "DELETE FROM xp_ledger")
+	mustExec(t, db, "DELETE FROM xp_orders")
+	mustExec(t, db, "DELETE FROM xp_products")
+	mustExec(t, db, "INSERT INTO xp_products (sku, stock) VALUES ('A', 5), ('B', 0), ('C', 2)")
+}
+
+// crossSnapshot is every table as db (a connection of its own) sees it.
+func crossSnapshot(t *testing.T, db *sql.DB) string {
+	t.Helper()
+	var b strings.Builder
+	for _, q := range []string{
+		"SELECT sku, stock FROM xp_products ORDER BY sku",
+		"SELECT id, sku, qty FROM xp_orders ORDER BY id",
+		"SELECT order_id, stock_after FROM xp_ledger ORDER BY order_id",
+	} {
+		rows, err := db.Query(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cols, _ := rows.Columns()
+		vals := make([]any, len(cols))
+		ptrs := make([]any, len(cols))
+		for i := range vals {
+			ptrs[i] = &vals[i]
+		}
+		b.WriteString("  ")
+		for rows.Next() {
+			if err := rows.Scan(ptrs...); err != nil {
+				t.Fatal(err)
+			}
+			for _, v := range vals {
+				if bs, ok := v.([]byte); ok {
+					v = string(bs)
+				}
+				fmt.Fprint(&b, v, " ")
+			}
+			b.WriteString("| ")
+		}
+		if err := rows.Close(); err != nil {
+			t.Fatal(err)
+		}
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+// crossSKUs is the oracle of a Pick query: the skus whose stock satisfies cond, in order.
+func crossSKUs(t *testing.T, db *sql.DB, cond string) string {
+	t.Helper()
+	rows, err := db.Query("SELECT sku FROM xp_products WHERE " + cond + " ORDER BY sku")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, s)
+	}
+	return strings.Join(out, ",")
+}
+
+func crossErr(err error) string {
+	var ae *runtime.AssertionError
+	switch {
+	case err == nil:
+		return "ok"
+	case errors.Is(err, errCrossOutOfStock):
+		return "aborted: out of stock"
+	case errors.Is(err, errCrossUnknownSKU):
+		return "aborted: unknown sku"
+	case errors.As(err, &ae):
+		return fmt.Sprintf("assertion failed: %s, operation %d, got %d", ae.Statement, ae.Op, ae.Got)
+	}
+	return "error: " + err.Error()
+}
+
+// crossSQLite opens two pools on one new SQLite database: one to run the scenarios on, one to look at
+// the tables from another connection.
+func crossSQLite(t *testing.T) (db, qdb *sql.DB) {
+	t.Helper()
+	dsn := "file:" + filepath.Join(t.TempDir(), "cross.db") + "?_pragma=busy_timeout(20000)"
+	for _, p := range []**sql.DB{&db, &qdb} {
+		d, err := sql.Open("sqlite", dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = d.Close() })
+		*p = d
+	}
+	return db, qdb
+}
+
+// crossOpen opens e with a turn-counting dialer, on the single-round-trip driver when wire is set.
+func crossOpen(t *testing.T, e engine, wire bool) (*sql.DB, *atomic.Int64) {
+	t.Helper()
+	if e.isPG() {
+		db, turns, _ := countingDB(t, os.Getenv(e.env), wire)
+		return db, turns
+	}
+	return myOpenCounted(t, os.Getenv(e.env), wire, nil)
+}

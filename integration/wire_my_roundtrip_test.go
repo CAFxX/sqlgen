@@ -162,7 +162,7 @@ func myRawArgs(args ...any) *[]any {
 
 // myQueue queues a hand-written exec statement on p.
 func myQueue(p *myq.Pipeline, desc *runtime.QueryDescriptor, args ...any) *runtime.ExecFuture {
-	return p.QueueExec(desc.StmtID, desc, runtime.RenderInput{}, runtime.MakeVariantKey(desc.StmtID, 0, 0, 0), nil, myRawArgs(args...), nil)
+	return p.Runtime().QueueExec(desc.StmtID, desc, runtime.RenderInput{}, runtime.MakeVariantKey(desc.StmtID, 0, 0, 0), nil, myRawArgs(args...), nil)
 }
 
 // myQueueSleep queues DO SLEEP(secs).

@@ -37,7 +37,7 @@ func TestForwardSequentialRuntime(t *testing.T) {
 	db := fwdSQLite(t)
 	cache := NewStmtCache()
 	run := func(fn func(p *Pipeline) error) error {
-		return RunPipelineTx(ctx, db, cache, nil, false, DialectQuestion, nil, nil, fn)
+		return RunPipelineTx(ctx, db, cache, nil, false, EngineSQLite, nil, nil, fn)
 	}
 	lines := func() int {
 		var n int
@@ -118,12 +118,12 @@ func TestForwardWireFallsBackWithoutDollar(t *testing.T) {
 		cache := NewStmtCache()
 		var err error
 		if tx {
-			err = RunPipelineTx(context.Background(), db, cache, nil, false, DialectQuestion, nil, nil, func(p *Pipeline) error {
+			err = RunPipelineTx(context.Background(), db, cache, nil, false, EngineSQLite, nil, nil, func(p *Pipeline) error {
 				fwdExec(p, fwdInsertLine, qRow(p, fwdGetOrder, "a").Arg().Bind(), "s", int64(1))
 				return nil
 			})
 		} else {
-			p := NewPipeline(context.Background(), db, cache, nil, false, DialectQuestion)
+			p := NewPipeline(context.Background(), db, cache, nil, false, EngineSQLite)
 			fwdExec(p, fwdInsertLine, qRow(p, fwdGetOrder, "a").Arg().Bind(), "s", int64(1))
 			err = p.Flush()
 		}

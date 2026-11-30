@@ -1096,6 +1096,7 @@ type pipelineState struct {
 	txCache     *TxStmtCache
 	usePrepared bool
 	dialect     Dialect
+	engine      Engine // every operation's statement must be generated for it
 	ops         []PipelineOp
 	opPtrs      []*PipelineOp
 	branchStack []BranchGate
@@ -1114,15 +1115,16 @@ type pipelineState struct {
 	noWire bool
 }
 
-// NewPipeline creates a new Pipeline.
-func NewPipeline(ctx context.Context, db *sql.DB, cache *StmtCache, txCache *TxStmtCache, usePrepared bool, dialect Dialect) *Pipeline {
+// NewPipeline creates a new Pipeline for engine. Used by generated code.
+func NewPipeline(ctx context.Context, db *sql.DB, cache *StmtCache, txCache *TxStmtCache, usePrepared bool, engine Engine) *Pipeline {
 	return &Pipeline{pipelineState: &pipelineState{
 		ctx:         ctx,
 		db:          db,
 		cache:       cache,
 		txCache:     txCache,
 		usePrepared: usePrepared,
-		dialect:     dialect,
+		dialect:     engine.Dialect(),
+		engine:      engine,
 		ops:         make([]PipelineOp, 0, 8),
 		opPtrs:      make([]*PipelineOp, 0, 8),
 	}}
@@ -1186,6 +1188,10 @@ func (p *Pipeline) appendOp(op PipelineOp) *PipelineOp {
 			what = "statement " + strconv.Quote(op.stmtName())
 		}
 		p.checkHandle(what + " (operation " + strconv.Itoa(op.opIdx) + ")")
+	}
+	if op.Desc != nil && op.Desc.engine != 0 && op.Desc.engine != p.engine {
+		p.SetBuildError(InvalidArgument("statement " + strconv.Quote(op.stmtName()) + " (operation " + strconv.Itoa(op.opIdx) +
+			") was generated for " + op.Desc.engine.String() + " and cannot run on a pipeline for " + p.engine.String()))
 	}
 	opPtr := new(PipelineOp)
 	*opPtr = op
@@ -2243,13 +2249,13 @@ func RunPipelineTx(
 	cache *StmtCache,
 	existingTxCache *TxStmtCache,
 	usePrepared bool,
-	dialect Dialect,
+	engine Engine,
 	txOpts *sql.TxOptions,
 	opts []TxOption,
 	build func(p *Pipeline) error,
 ) error {
 	if existingTxCache != nil {
-		p := NewPipeline(ctx, db, cache, existingTxCache, usePrepared, dialect)
+		p := NewPipeline(ctx, db, cache, existingTxCache, usePrepared, engine)
 		if err := build(p); err != nil {
 			p.finish(err)
 			return err
@@ -2257,7 +2263,7 @@ func RunPipelineTx(
 		return p.Flush()
 	}
 	return retryTx(ctx, txConfig(opts).RetryPolicy, func() (bool, error) {
-		p := NewPipeline(ctx, db, cache, nil, usePrepared, dialect)
+		p := NewPipeline(ctx, db, cache, nil, usePrepared, engine)
 		p.ownsTx = true
 		p.txOpts = txOpts
 		if err := build(p); err != nil {

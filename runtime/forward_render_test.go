@@ -30,7 +30,7 @@ var (
 		Slots:    []Slot{{Kind: SlotScalar, Cast: "bigint"}, {Kind: SlotScalar}, {Kind: SlotScalar, Cast: "bigint"}}}
 )
 
-func fwdPipeline(d Dialect) *Pipeline {
+func fwdPipeline(d Engine) *Pipeline {
 	return NewPipeline(context.Background(), nil, NewStmtCache(), nil, false, d)
 }
 
@@ -56,7 +56,7 @@ func fwdOps(p *Pipeline) []PipelineOp {
 const fwdSlot1 = "(CASE WHEN current_setting('sqlgen.v1', true) LIKE 'v%' THEN substr(current_setting('sqlgen.v1', true), 2) END)"
 
 func TestForwardPostgresShapes(t *testing.T) {
-	p := fwdPipeline(DialectDollar)
+	p := fwdPipeline(EnginePostgres)
 	order := fwdRow(p, fwdInsertOrder, "alice")
 	id := order.Arg()
 	if id2 := order.Arg(); id2 != id {
@@ -141,7 +141,7 @@ func (e *fakeSQLState) Error() string    { return e.msg }
 func (e *fakeSQLState) SQLState() string { return e.state }
 
 func TestForwardQuestionDialectIsNotPostgresWire(t *testing.T) {
-	p := fwdPipeline(DialectQuestion)
+	p := fwdPipeline(EngineSQLite)
 	fwdExec(p, fwdInsertLine, fwdRow(p, fwdInsertOrder, "a").Arg().Bind(), "s", int64(1))
 	if err := renderPipelineBatch(DialectQuestion, nil, fwdOps(p)); !errors.Is(err, ErrWireNotApplicable) {
 		t.Fatalf("err = %v", err)
@@ -149,12 +149,12 @@ func TestForwardQuestionDialectIsNotPostgresWire(t *testing.T) {
 }
 
 func TestForwardBuildErrors(t *testing.T) {
-	p := fwdPipeline(DialectDollar)
+	p := fwdPipeline(EnginePostgres)
 	fwdPlain(p, fwdInsertPlain, "a").LastInsertIDArg()
 	if !errors.Is(p.buildErr, ErrInvalidArgument) || !strings.Contains(p.buildErr.Error(), "RETURNING") {
 		t.Fatalf("LastInsertIDArg on $N: %v", p.buildErr)
 	}
-	p = fwdPipeline(DialectQuestion)
+	p = fwdPipeline(EngineSQLite)
 	_ = fwdRow(p, fwdGetTwo).Arg()
 	if !errors.Is(p.buildErr, ErrInvalidArgument) {
 		t.Fatalf("two columns: %v", p.buildErr)
@@ -177,7 +177,7 @@ func TestForwardBuildErrors(t *testing.T) {
 
 func TestForwardMySQLShapes(t *testing.T) {
 	fl := &MySQLFlavor{Returning: true, Forwarding: true}
-	p := fwdPipeline(DialectQuestion)
+	p := fwdPipeline(EngineSQLite)
 	sel := fwdRow(p, fwdGetOrder, "alice").Label("lookup")
 	ins := fwdRow(p, fwdInsertOrder, "bob")
 	lid := fwdPlain(p, fwdInsertPlain, "carol")
@@ -231,7 +231,7 @@ func TestForwardMySQLShapes(t *testing.T) {
 	}
 
 	// A user transaction: the consumer's check needs no savepoint; a gated consumer checks its gates.
-	p = fwdPipeline(DialectQuestion)
+	p = fwdPipeline(EngineSQLite)
 	o := fwdRow(p, fwdGetOrder, "x")
 	p.If(o.Found(), func(p *Pipeline) { fwdExec(p, fwdInsertLine, o.Arg().Bind(), "s", int64(1)) })
 	b, err = RenderMySQLBatch(fwdOps(p), MySQLRenderOptions{Flavor: fl, InTx: true})

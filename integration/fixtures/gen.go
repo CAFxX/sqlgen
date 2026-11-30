@@ -26,10 +26,14 @@ var templates embed.FS
 type engine struct {
 	Pkg, Dialect, Flavor string
 	BumpReturning        bool
+	Domain               string // cross.yaml.tmpl: which of the cross-package packages (xcat, xord, xled)
 }
 
 // Title is Pkg with its first letter upper-cased (the suffix of the adapter helper names).
 func (e engine) Title() string { return strings.ToUpper(e.Pkg[:1]) + e.Pkg[1:] }
+
+// FlavorTitle is Flavor with its first letter upper-cased.
+func (e engine) FlavorTitle() string { return strings.ToUpper(e.Flavor[:1]) + e.Flavor[1:] }
 
 var (
 	mainEngines = []engine{
@@ -43,6 +47,14 @@ var (
 		{Pkg: "fzmy", Dialect: "mariadb"},
 		{Pkg: "fzsl", Dialect: "sqlite", BumpReturning: true},
 	}
+	// crossEngines are the dialects of the cross-package tests: three packages each (crossDomains).
+	crossEngines = []engine{
+		{Dialect: "postgres", Flavor: "pg"},
+		{Dialect: "mysql", Flavor: "my"},
+		{Dialect: "mariadb", Flavor: "md"},
+		{Dialect: "sqlite", Flavor: "sl"},
+	}
+	crossDomains = []string{"xcat", "xord", "xled"}
 )
 
 type output struct {
@@ -63,6 +75,14 @@ func outputs() []output {
 			output{e.Pkg + "/sqlgen.yaml", "fuzz.yaml.tmpl", e},
 			output{"fuzz_adapter_" + e.Pkg + "_test.go", "fuzz_adapter_test.go.tmpl", e},
 			output{"fuzz_bump_" + e.Pkg + "_test.go", "fuzz_bump_test.go.tmpl", e})
+	}
+	for _, e := range crossEngines {
+		for _, d := range crossDomains {
+			pe := e
+			pe.Domain, pe.Pkg = d, d+e.Flavor
+			out = append(out, output{"xpkg/" + pe.Pkg + "/sqlgen.yaml", "cross.yaml.tmpl", pe})
+		}
+		out = append(out, output{"cross_" + e.Flavor + "_test.go", "cross_test.go.tmpl", e})
 	}
 	return out
 }

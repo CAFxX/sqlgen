@@ -1,0 +1,25 @@
+package: b
+out: b_gen.go
+dialect: sqlite
+
+statements:
+  - name: Pick
+    kind: subquery
+    sql: |
+      SELECT id FROM items WHERE grp <> :g:int64
+
+  - name: Touch
+    kind: exec
+    sql: |
+      UPDATE items SET name = name || '-b' || :name:string WHERE id = :id:int64
+
+  - name: ListItems
+    kind: many
+    result_type: Item
+    sql: |
+      SELECT id:int64, name:string FROM items WHERE id NOT IN (:ids:sqlgen.Query) ORDER BY id
+
+  - name: CountGrp
+    kind: one
+    sql: |
+      SELECT COUNT(*) AS n:int64 FROM items WHERE grp = :g:int64

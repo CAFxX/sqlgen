@@ -934,12 +934,12 @@ func TestE2EAdaptiveMultiRowBatchExecution(t *testing.T) {
 
 	// 2900 rows fit one statement under the limit: one chunk of exactly 2900, never a decomposition into the
 	// recurring 1000/900 sizes. Above the limit: full-limit chunks, the remainder last.
-	if c := q.cache.PlanBatchChunk(stmtIDInsertUsersBatchReturning, 0, 0, 2900, 10000, false); c != 2900 {
+	if c := q.cache.PlanBatchChunk(descInsertUsersBatchReturning.StmtID, 0, 0, 2900, 10000, false); c != 2900 {
 		t.Fatalf("expected a single 2900-row chunk, got %d", c)
 	}
-	c1 := q.cache.PlanBatchChunk(stmtIDInsertUsersBatchReturning, 0, 0, 2900, 1000, false)
-	c2 := q.cache.PlanBatchChunk(stmtIDInsertUsersBatchReturning, 0, 0, 2900-c1, 1000, false)
-	c3 := q.cache.PlanBatchChunk(stmtIDInsertUsersBatchReturning, 0, 0, 2900-c1-c2, 1000, false)
+	c1 := q.cache.PlanBatchChunk(descInsertUsersBatchReturning.StmtID, 0, 0, 2900, 1000, false)
+	c2 := q.cache.PlanBatchChunk(descInsertUsersBatchReturning.StmtID, 0, 0, 2900-c1, 1000, false)
+	c3 := q.cache.PlanBatchChunk(descInsertUsersBatchReturning.StmtID, 0, 0, 2900-c1-c2, 1000, false)
 	if c1 != 1000 || c2 != 1000 || c3 != 900 {
 		t.Fatalf("expected chunking 1000 + 1000 + 900 for 2900 rows above a 1000-row limit, got %d + %d + %d", c1, c2, c3)
 	}
@@ -1318,14 +1318,16 @@ func TestPropertyKeysetPaginationEquivalence(t *testing.T) {
 
 		// Verify Postgres ($1) vs SQLite (?) SQL & parameter count consistency on active Seek
 		sampleSeek := SeekPageQuad(expected[0])
-		qCurried := PageQuadQuery(PageQuadParams{
+		curriedParams := PageQuadParams{
 			Seek:  sampleSeek,
 			Order: orderSpec,
 			Limit: 10,
-		})
+		}
+		qCurried := PageQuadQuery(curriedParams)
 		pgSQL := qCurried.BuildSQL(runtime.DialectDollar)
 		pgArgs := runtime.AcquireArgsCap(16)
-		if err := qCurried.AppendArgs(pgArgs, runtime.DialectDollar); err != nil {
+		// A Query expands only for its own engine (SQLite here): expand the $N arguments directly.
+		if err := expandPageQuadParams(pgArgs, runtime.DialectDollar, curriedParams); err != nil {
 			t.Fatalf("AppendArgs(DialectPostgres): %v", err)
 		}
 		// In Postgres, 4-column seek uses 4 args ($1..$4) + 1 Limit arg ($5) = 5 args total
@@ -1389,7 +1391,7 @@ func TestPropertyPresortImmutabilityAndMonotonicity(t *testing.T) {
 		// Auto-presort via curried Query argument expansion
 		qVal := ListUsersByIDsQuery(origIDs)
 		argBuf := runtime.AcquireArgsCap(n)
-		if err := qVal.AppendArgs(argBuf, runtime.DialectQuestion); err != nil {
+		if err := qVal.AppendArgs(argBuf, runtime.EngineSQLite); err != nil {
 			t.Fatalf("iter %d AppendArgs: %v", iterIdx, err)
 		}
 		// Caller's input slice MUST NOT be mutated!
@@ -2381,6 +2383,41 @@ func TestQueryConstructorOnlyForSelect(t *testing.T) {
 	for name, want := range map[string]bool{"Sel": true, "WithSel": true, "Sub": true, "Ins": false, "Upd": false, "Del": false} {
 		if got := bytes.Contains(src, []byte("func "+name+"Query(")); got != want {
 			t.Errorf("%sQuery generated = %v, want %v", name, got, want)
+		}
+	}
+}
+
+func TestGeneratedCrossPackagePipelineAPI(t *testing.T) {
+	const cfg = `package: crosspkg
+out: crosspkg_gen.go
+dialect: postgres
+statements:
+  - name: GetThing
+    kind: one
+    result_type: Thing
+    sql: |
+      SELECT id:int64 FROM things WHERE id = :id:int64
+  - name: InsertThing
+    kind: exec
+    sql: |
+      INSERT INTO things (id) VALUES (:id:int64)
+`
+	src, err := sqlgen.GenerateFromYAML([]byte(cfg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"const _ = runtime.GeneratedCodeV1\n",
+		"const sqlEngine = runtime.EnginePostgres\n",
+		"var descGetThing = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{",
+		"func WrapPipeline(p *runtime.Pipeline) *Pipeline",
+		"func (pl *Pipeline) Runtime() *runtime.Pipeline { return pl.p }",
+		"return runtime.NewQuery(descGetThing, in, p, expandGetThingArgs)",
+		// The fast slot belongs to the Queries that made the pipeline; a view has none.
+		"\tif pl.q != nil {\n\t\tslot = &pl.q.fastSlots[",
+	} {
+		if !bytes.Contains(src, []byte(want)) {
+			t.Errorf("generated source does not contain %q", want)
 		}
 	}
 }

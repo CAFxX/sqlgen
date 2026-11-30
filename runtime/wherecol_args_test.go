@@ -83,7 +83,7 @@ func TestWhereColPlaceholderCountMismatchFailsTheBuild(t *testing.T) {
 		if !errors.Is(p.buildErr, ErrInvalidArgument) || !strings.Contains(p.buildErr.Error(), "WhereCol") {
 			t.Fatalf("%q with %d args: build error %v", c.pred, len(c.args), p.buildErr)
 		}
-		p2 := NewPipeline(context.Background(), nil, nil, nil, true, DialectDollar)
+		p2 := NewPipeline(context.Background(), nil, nil, nil, true, EnginePostgres)
 		s := QueueSlice[int64](p2, 2, g.op.Desc, RenderInput{}, MakeVariantKey(2, 0, 0, 0), nil, nil, nil,
 			func(s RowScanner, dst *int64) error { return s.Scan(dst) })
 		_ = s.WhereCol(c.pred, c.args...)
@@ -123,7 +123,7 @@ func TestWhereColArgumentsDroppedOnSequentialFallback(t *testing.T) {
 	cache := NewStmtCache()
 	defer func() { _ = cache.Close() }()
 	_, d, g, upd := compoundFixture(t)
-	p := NewPipeline(context.Background(), db, cache, nil, true, DialectDollar)
+	p := NewPipeline(context.Background(), db, cache, nil, true, EnginePostgres)
 	del := p.QueueExec(1, d.op.Desc, RenderInput{}, MakeVariantKey(1, 0, 0, 0), nil, argsOf(int64(1)), nil)
 	get := QueueRow[int64](p, 2, g.op.Desc, RenderInput{}, MakeVariantKey(2, 0, 0, 0), nil, argsOf(int64(2)), nil,
 		func(s RowScanner, dst *int64) error { return s.Scan(dst) })

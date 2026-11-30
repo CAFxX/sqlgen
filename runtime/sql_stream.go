@@ -467,8 +467,8 @@ func estimateDescriptorBytes(rootDesc, desc *QueryDescriptor, in *RenderInput, c
 				sub = in.Subs[cur.subIdx]
 			}
 			cur.subIdx++
-			if sub.Desc != nil {
-				total += estimateOpBytes(sub.Desc, &sub.Input, nil)
+			if sub.desc != nil {
+				total += estimateOpBytes(sub.desc, &sub.in, nil)
 			}
 		case SlotSelectCols:
 			for _, expr := range rootDesc.SelectColExprs {
@@ -671,14 +671,14 @@ func streamDescriptorSQL(b *strings.Builder, rootDesc, desc *QueryDescriptor, in
 				sub = in.Subs[cur.subIdx]
 			}
 			cur.subIdx++
-			if sub.Desc != nil {
+			if sub.desc != nil {
 				subCur := streamCursor{
 					dialect:  cur.dialect,
 					paramIdx: cur.paramIdx,
 					my:       cur.my.forSub(),
 					refs:     cur.refs,
 				}
-				streamDescriptorSQL(b, sub.Desc, sub.Desc, &sub.Input, &subCur)
+				streamDescriptorSQL(b, sub.desc, sub.desc, &sub.in, &subCur)
 				cur.paramIdx = subCur.paramIdx
 			}
 
@@ -1251,8 +1251,10 @@ func renderPipelineBatch(dialect Dialect, cache *StmtCache, ops []PipelineOp) er
 			op.SQL = op.Desc.StaticSQL
 			continue
 		}
-		if plain && cache != nil && op.Key.IsExact() {
-			if cachedSQL, ok := cache.LookupSQL(op.Key); ok {
+		if plain && cache != nil {
+			if !op.Key.IsExact() {
+				cache.sqlKeyed.Add(1)
+			} else if cachedSQL, ok := cache.LookupSQL(op.Key); ok {
 				op.SQL = cachedSQL
 				continue
 			}

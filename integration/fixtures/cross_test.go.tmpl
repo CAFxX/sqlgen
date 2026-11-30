@@ -1,0 +1,172 @@
+package integration
+
+// Three independently generated packages (xcat<%.Flavor%>, xord<%.Flavor%>, xled<%.Flavor%>, see
+// xpkg/*/sqlgen.yaml) used together: queries of one composed into statements of another, and the
+// operations of all three queued on one PipelineTx owned by xord<%.Flavor%>. Each scenario runs on the
+// sequential path and on the single-round-trip path, which must agree, and costs one round trip on the
+// latter, first-seen statements included.
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/CAFxX/sqlgen/integration/xpkg/xcat<%.Flavor%>"
+	"github.com/CAFxX/sqlgen/integration/xpkg/xled<%.Flavor%>"
+	"github.com/CAFxX/sqlgen/integration/xpkg/xord<%.Flavor%>"
+	"github.com/CAFxX/sqlgen/runtime"
+)
+
+<%- if eq .Flavor "sl"%>
+func TestCrossPackagePipelineSl(t *testing.T) {
+	if sel := selectedEngines(); sel != nil && !sel["sqlite"] {
+		t.Skip("sqlite is not selected")
+	}
+	db, qdb := crossSQLite(t)
+	crossSetup(t, db)
+	crossRunSl(t, db, qdb, nil)
+}
+<%- else%>
+func TestCrossPackagePipeline<%.FlavorTitle%>(t *testing.T) {
+	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
+		if crossFlavor(e) != "<%.Flavor%>" {
+			t.Skip("packages generated for another engine")
+		}
+		crossSetup(t, db)
+		seqDB, _ := crossOpen(t, e, false)
+		wireDB, turns := crossOpen(t, e, true)
+		seq := crossRun<%.FlavorTitle%>(t, db, seqDB, nil)
+		wire := crossRun<%.FlavorTitle%>(t, db, wireDB, func(fn func()) int64 { return measure(t, wireDB, turns, fn) })
+		if seq != wire {
+			t.Fatalf("the paths disagree\n--- sequential\n%s\n--- single round trip\n%s", seq, wire)
+		}
+	})
+}
+<%- end%>
+
+// crossCheckout is the orchestrated checkout: an order line (xord), a stock reservation and a stock read
+// (xcat), and, when the reservation succeeded, a ledger entry (xled) whose stock_after is forwarded from
+// xcat's read in the same round trip; otherwise an Abort. listed composes xcat's InStock into xord's
+// Products.
+func crossCheckout<%.FlavorTitle%>(ctx context.Context, q *xord<%.Flavor%>.Queries, id int64, sku string, qty, postRows int64) (err error, listed []xord<%.Flavor%>.Product, taken string) {
+	var chain *runtime.IfChain[*xord<%.Flavor%>.Pipeline]
+	var list *runtime.SliceFuture[xord<%.Flavor%>.Product]
+	err = q.PipelineTx(ctx, nil, func(p *xord<%.Flavor%>.Pipeline) error {
+		cat := xcat<%.Flavor%>.WrapPipeline(p.Runtime())
+		list = p.Products(xcat<%.Flavor%>.InStockQuery())
+		p.AddOrder(id, sku, qty).AssertRows(1)
+		reserved := cat.Reserve(qty, sku)
+		known := cat.Stock(sku)
+		chain = p.If(reserved.Found(), func(p *xord<%.Flavor%>.Pipeline) {
+			after := xcat<%.Flavor%>.WrapPipeline(p.Runtime()).Stock(sku).AssertFound()
+			xled<%.Flavor%>.WrapPipeline(p.Runtime()).Post(id, after.Arg()).AssertRows(postRows)
+		}).ElseIf(known.Found(), func(p *xord<%.Flavor%>.Pipeline) {
+			p.Abort(errCrossOutOfStock)
+		}).Else(func(p *xord<%.Flavor%>.Pipeline) {
+			p.Abort(errCrossUnknownSKU)
+		})
+		return nil
+	})
+	if err == nil {
+		listed, err = list.Get()
+	}
+	for i := range 3 {
+		taken += fmt.Sprint(chain.Taken(i), " ")
+	}
+	return err, listed, taken
+}
+
+// crossRun runs every scenario on qdb and returns what it observed, each step followed by the tables as
+// a separate connection (db) sees them. turns, when set, measures a step on the single-round-trip path.
+func crossRun<%.FlavorTitle%>(t *testing.T, db, qdb *sql.DB, turns func(func()) int64) string {
+	ctx := ctxT(t)
+	crossReset(t, db)
+	q := xord<%.Flavor%>.New(qdb)
+	defer q.Close()
+	var log strings.Builder
+	// A batch that fails costs one more round trip on pgxwire (its ROLLBACK; DOCS "Failure semantics"),
+	// none on mysqlwire (the batch chooses COMMIT or ROLLBACK itself).
+	const failTurns = <%if eq .Flavor "pg"%>2<%else%>1<%end%>
+	step := func(name string, want int64, fn func() string) {
+		var got string
+		run := func() { got = fn() }
+		if turns == nil {
+			run()
+		} else if n := turns(run); n != want {
+			t.Errorf("%s: %d round trips, want %d", name, n, want)
+		}
+		fmt.Fprintf(&log, "%s: %s\n%s", name, got, crossSnapshot(t, db))
+	}
+	checkout := func(name string, want int64, id int64, sku string, qty, postRows int64) {
+		step(name, want, func() string {
+			err, listed, taken := crossCheckout<%.FlavorTitle%>(ctx, q, id, sku, qty, postRows)
+			return fmt.Sprintf("%s listed=%v taken=%s", crossErr(err), listed, taken)
+		})
+	}
+	checkout("first-seen checkout", 1, 1, "A", 2, 1)
+	checkout("warm checkout", 1, 2, "C", 2, 1)
+	checkout("out of stock", failTurns, 3, "B", 1, 1)
+	checkout("unknown sku", failTurns, 4, "Z", 1, 1)
+	checkout("failed assertion", failTurns, 5, "A", 1, 2)
+
+	// The three Pick queries differ only in their SQL. Composed into one statement in alternating orders,
+	// on warm caches, each must select its own rows.
+	picks := []struct {
+		name string
+		q    func() runtime.Query
+		sql  string
+	}{
+		{"xcat.Pick", func() runtime.Query { return xcat<%.Flavor%>.PickQuery(3) }, "stock >= 3"},
+		{"xord.Pick", func() runtime.Query { return xord<%.Flavor%>.PickQuery(3) }, "stock < 3"},
+		{"xled.Pick", func() runtime.Query { return xled<%.Flavor%>.PickQuery(3) }, "stock = 3"},
+	}
+	for r := range 2 {
+		step(fmt.Sprint("collisions, round ", r), 1, func() string {
+			var futs []*runtime.SliceFuture[xord<%.Flavor%>.Product]
+			err := q.PipelineTx(ctx, nil, func(p *xord<%.Flavor%>.Pipeline) error {
+				for i := range picks {
+					futs = append(futs, p.Products(picks[(i+r)%len(picks)].q()))
+				}
+				return nil
+			})
+			if err != nil {
+				return crossErr(err)
+			}
+			var out []string
+			for i, f := range futs {
+				pk := picks[(i+r)%len(picks)]
+				rows, err := f.Get()
+				var got []string
+				for _, row := range rows {
+					got = append(got, row.SKU)
+				}
+				if want := crossSKUs(t, db, pk.sql); err != nil || strings.Join(got, ",") != want {
+					t.Errorf("%s in a pipeline: got %v, %v; want %s", pk.name, got, err, want)
+				}
+				out = append(out, fmt.Sprint(pk.name, got))
+			}
+			return strings.Join(out, " ")
+		})
+	}
+	for _, pk := range picks { // and directly, on the same warm cache
+		rows, err := q.Products(ctx, pk.q())
+		var got []string
+		for _, row := range rows {
+			got = append(got, row.SKU)
+		}
+		if want := crossSKUs(t, db, pk.sql); err != nil || strings.Join(got, ",") != want {
+			t.Errorf("%s: got %v, %v; want %s", pk.name, got, err, want)
+		}
+	}
+
+	st := q.CacheStats()
+	if turns != nil && (st.WirePipelines != 7 || st.SequentialPipelines != 0) {
+		t.Errorf("single-round-trip path: %d wire and %d sequential pipelines, want 7 and 0", st.WirePipelines, st.SequentialPipelines)
+	}
+	if st.SQLKeyed != 0 {
+		t.Errorf("%d statements were looked up by their SQL", st.SQLKeyed)
+	}
+	return log.String()
+}
