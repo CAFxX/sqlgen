@@ -39,7 +39,9 @@ a's rows, on the direct and the pipeline paths, prepared or not, also under conc
   `TestPipelineRejectsAnOperationOfAnotherEngine`, `TestComposedQueryOfAnotherEngineFails` and `TestViewOfAnotherEngineFails`.
 - One pipeline means one transaction, one queue order and one lifecycle: `TestOperationsOfTwoPackagesInOnePipelineTx`
   (forwarding, If/ElseIf/Else, Abort rollback), `TestForwardingFromAnotherPipelineFails` and `TestViewLifecycle`.
-  On the real engines, with a round-trip count: `integration/cross_package_test.go`.
+  On the real engines and SQLite: `integration/cross_<flavor>_test.go` (from `fixtures/cross_test.go.tmpl`):
+  three packages, first-seen and warm, sequential and single-round-trip results identical, one round trip
+  (two on a failing pgxwire batch: its ROLLBACK), rollback seen from another connection, collision differential.
 - A view costs what the owner's handle costs: `TestPipelineAllocationBudget` (queue: own 24, view +1 for the view
   itself; with Flush: own 74, view within +2; `SQLKeyed == 0`).
 
