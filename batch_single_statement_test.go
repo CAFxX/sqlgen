@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen/runtime/rt"
 )
 
 // A collection that fits one statement under the wire limit is ALWAYS sent as exactly one statement of exactly N
@@ -193,7 +194,7 @@ func TestBatchOverTheLimitChunksInOneTransaction(t *testing.T) {
 	ctx := context.Background()
 	// 40 parameters / 4 columns = 10 rows per statement for InsertQuadBatch.
 	q, tr := setupTraceDB(t, runtime.WithMaxBatchParams(40))
-	maxRows := q.cache.MaxRowsPerBatch(runtime.DialectQuestion, 0, 4)
+	maxRows := q.cache.MaxRowsPerBatch(rt.DialectQuestion, 0, 4)
 	if maxRows != 10 {
 		t.Fatalf("test setup: max rows per statement = %d, want 10", maxRows)
 	}
@@ -434,7 +435,7 @@ func TestOneDimensionalSliceStream(t *testing.T) {
 		}
 	}
 	trs.reset()
-	got, err := runtime.Collect(q.UserIDsNearScoreStreamSeq(ctx, 7, runtime.FromSlice(ids)))
+	got, err := runtime.AppendTo(nil, q.UserIDsNearScoreStreamSeq(ctx, 7, runtime.FromSlice(ids)))
 	if err != nil {
 		t.Fatal(err)
 	}

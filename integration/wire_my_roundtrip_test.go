@@ -23,6 +23,7 @@ import (
 	"github.com/CAFxX/sqlgen/integration/myq"
 	"github.com/CAFxX/sqlgen/mysqlwire"
 	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen/runtime/rt"
 	"github.com/CAFxX/sqlgen/runtime/wire"
 )
 
@@ -99,8 +100,8 @@ func myWarmCompanion(t testing.TB, db *sql.DB) {
 		if !ok {
 			return fmt.Errorf("%T is not a wire.TxPipeliner", dc)
 		}
-		err := tp.ExecTxPipeline(ctx, nil, []runtime.PipelineOp{{Desc: myWarmDesc, Decorators: runtime.OpDecorators{AssertRows: -1}}})
-		if errors.Is(err, runtime.ErrWireNotApplicable) {
+		err := tp.ExecTxPipeline(ctx, nil, []rt.PipelineOp{{Desc: myWarmDesc, Decorators: rt.OpDecorators{AssertRows: -1}}})
+		if errors.Is(err, rt.ErrWireNotApplicable) {
 			return nil
 		}
 		return err
@@ -152,12 +153,12 @@ func myConnID(t testing.TB, db *sql.DB) int64 {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	cache := runtime.NewStmtCache()
+	cache := rt.NewStmtCache()
 	defer cache.Close()
-	var f *runtime.RowFuture[int64]
-	if err := runtime.RunPipelineTx(ctx, db, cache, nil, true, runtime.EngineMySQL, nil, nil, func(p *runtime.Pipeline) error {
-		f = runtime.QueueRow[int64](p, myConnIDDesc.StmtID, myConnIDDesc, runtime.RenderInput{}, runtime.MakeVariantKey(myConnIDDesc.StmtID, 0, 0, 0), nil, myRawArgs(), nil,
-			func(s runtime.RowScanner, d *int64) error { return s.Scan(d) })
+	var f *rt.RowFuture[int64]
+	if err := rt.RunPipelineTx(ctx, db, cache, nil, true, rt.EngineMySQL, nil, nil, func(p *rt.Pipeline) error {
+		f = rt.QueueRow[int64](p, myConnIDDesc.StmtID, myConnIDDesc, rt.RenderInput{}, rt.MakeVariantKey(myConnIDDesc.StmtID, 0, 0, 0), nil, myRawArgs(), nil,
+			func(s rt.RowScanner, d *int64) error { return s.Scan(d) })
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -171,9 +172,9 @@ func myConnID(t testing.TB, db *sql.DB) int64 {
 
 // myConnIDOp is an operation that stores the CONNECTION_ID() of the session it runs on in *id, for a batch
 // sent through wire.TxPipeliner directly.
-func myConnIDOp(id *int64) runtime.PipelineOp {
-	return runtime.PipelineOp{
-		Desc: myConnIDDesc, HasResultCols: true, Decorators: runtime.OpDecorators{AssertRows: -1},
+func myConnIDOp(id *int64) rt.PipelineOp {
+	return rt.PipelineOp{
+		Desc: myConnIDDesc, HasResultCols: true, Decorators: rt.OpDecorators{AssertRows: -1},
 		ScanWireRows: func(rows *sql.Rows) (int64, error) {
 			var n int64
 			for rows.Next() {
@@ -198,43 +199,43 @@ func myErrNum(err error) uint16 {
 
 // --- hand-written statement descriptors -------------------------------------------------------------
 
-func myStaticDesc(id uint32, name string, verb runtime.StmtVerb, sql string) *runtime.QueryDescriptor {
-	return &runtime.QueryDescriptor{Name: name, StmtID: id, StmtVerb: verb, StaticSQL: sql, Segments: []string{sql}}
+func myStaticDesc(id uint32, name string, verb rt.StmtVerb, sql string) *rt.QueryDescriptor {
+	return &rt.QueryDescriptor{Name: name, StmtID: id, StmtVerb: verb, StaticSQL: sql, Segments: []string{sql}}
 }
 
 var (
 	// DO SLEEP(?): a long-running operation (an exec: it has no result set, which keeps the batch simple).
-	mySleepDesc = &runtime.QueryDescriptor{
-		Name: "Sleep", StmtID: 9001, StmtVerb: runtime.VerbOther,
-		StaticSQL: "DO SLEEP(?)", Segments: []string{"DO SLEEP(", ")"}, Slots: []runtime.Slot{{Kind: runtime.SlotScalar}},
+	mySleepDesc = &rt.QueryDescriptor{
+		Name: "Sleep", StmtID: 9001, StmtVerb: rt.VerbOther,
+		StaticSQL: "DO SLEEP(?)", Segments: []string{"DO SLEEP(", ")"}, Slots: []rt.Slot{{Kind: rt.SlotScalar}},
 	}
 	// DO SLEEP(5) alone returns 1 and no error when KILL QUERY interrupts it; as part of a larger statement
 	// the interruption is error 1317.
-	myKillableDesc   = myStaticDesc(9005, "Killable", runtime.VerbUpdate, "UPDATE sg_items SET score = score WHERE id = 2 AND SLEEP(5) = 0")
-	myConnIDDesc     = myStaticDesc(9006, "ConnID", runtime.VerbSelect, "SELECT CONNECTION_ID()")
-	myDeallocDesc    = myStaticDesc(9007, "Dealloc", runtime.VerbOther, "DEALLOCATE PREPARE sqlgen_s")
-	myWarmDesc       = myStaticDesc(9008, "Warm", runtime.VerbOther, "DO 0")
-	myBadSyntaxDesc  = myStaticDesc(9002, "BadSyntax", runtime.VerbUpdate, "UPDATE sg_items SETT score = 1")
-	myMissingDesc    = myStaticDesc(9003, "MissingTable", runtime.VerbUpdate, "UPDATE sg_missing_table SET x = 1")
-	myTouchStructArg = &runtime.QueryDescriptor{
-		Name: "TouchStructArg", StmtID: 9004, StmtVerb: runtime.VerbUpdate,
+	myKillableDesc   = myStaticDesc(9005, "Killable", rt.VerbUpdate, "UPDATE sg_items SET score = score WHERE id = 2 AND SLEEP(5) = 0")
+	myConnIDDesc     = myStaticDesc(9006, "ConnID", rt.VerbSelect, "SELECT CONNECTION_ID()")
+	myDeallocDesc    = myStaticDesc(9007, "Dealloc", rt.VerbOther, "DEALLOCATE PREPARE sqlgen_s")
+	myWarmDesc       = myStaticDesc(9008, "Warm", rt.VerbOther, "DO 0")
+	myBadSyntaxDesc  = myStaticDesc(9002, "BadSyntax", rt.VerbUpdate, "UPDATE sg_items SETT score = 1")
+	myMissingDesc    = myStaticDesc(9003, "MissingTable", rt.VerbUpdate, "UPDATE sg_missing_table SET x = 1")
+	myTouchStructArg = &rt.QueryDescriptor{
+		Name: "TouchStructArg", StmtID: 9004, StmtVerb: rt.VerbUpdate,
 		StaticSQL: "UPDATE sg_items SET score = score + ? WHERE id = ?",
 		Segments:  []string{"UPDATE sg_items SET score = score + ", " WHERE ", "id = ", "", ""},
-		Slots: []runtime.Slot{
-			{Kind: runtime.SlotScalar}, {Kind: runtime.SlotBranchGuardOpen}, {Kind: runtime.SlotScalar}, {Kind: runtime.SlotBranchGuardClose},
+		Slots: []rt.Slot{
+			{Kind: rt.SlotScalar}, {Kind: rt.SlotBranchGuardOpen}, {Kind: rt.SlotScalar}, {Kind: rt.SlotBranchGuardClose},
 		},
 	}
 )
 
 func myRawArgs(args ...any) *[]any {
-	b := runtime.AcquireArgsCap(len(args))
+	b := rt.AcquireArgsCap(len(args))
 	*b = append(*b, args...)
 	return b
 }
 
 // myQueue queues a hand-written exec statement on p.
-func myQueue(p *myq.Pipeline, desc *runtime.QueryDescriptor, args ...any) *runtime.ExecFuture {
-	return p.Runtime().QueueExec(desc.StmtID, desc, runtime.RenderInput{}, runtime.MakeVariantKey(desc.StmtID, 0, 0, 0), nil, myRawArgs(args...), nil)
+func myQueue(p *myq.Pipeline, desc *rt.QueryDescriptor, args ...any) *runtime.ExecFuture {
+	return (*runtime.ExecFuture)((*rt.Pipeline)(p.Runtime()).QueueExec(desc.StmtID, desc, rt.RenderInput{}, rt.MakeVariantKey(desc.StmtID, 0, 0, 0), nil, myRawArgs(args...), nil))
 }
 
 // myQueueSleep queues DO SLEEP(secs).

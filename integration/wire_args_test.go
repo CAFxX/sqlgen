@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen/runtime/rt"
 	"github.com/CAFxX/sqlgen/runtime/wire"
 )
 
@@ -30,7 +30,7 @@ func wireInsert(t *testing.T, db *sql.DB, q string, args ...any) error {
 	}
 	defer conn.Close()
 	var out error
-	ops := []runtime.PipelineOp{{SQL: q, Args: args, Decorators: runtime.OpDecorators{AssertRows: -1}}}
+	ops := []rt.PipelineOp{{SQL: q, Args: args, Decorators: rt.OpDecorators{AssertRows: -1}}}
 	if err := conn.Raw(func(dc any) error {
 		tp, ok := dc.(wire.TxPipeliner)
 		if !ok {

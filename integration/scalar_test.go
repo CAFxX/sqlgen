@@ -127,30 +127,35 @@ func TestRealEngineScalarResults(t *testing.T) {
 		if got, err := api.names(ctx, ids); got != nil || !errors.Is(err, runtime.ErrCollectionTooLarge) {
 			t.Errorf("names(5 ids over a 3-id budget) = %v, %v, want ErrCollectionTooLarge", got, err)
 		}
-		if _, err := runtime.Collect(api.namesSeq(ctx, ids)); !errors.Is(err, runtime.ErrCollectionTooLarge) {
-			t.Errorf("Collect(Seq(5 ids over a 3-id budget)) = %v, want ErrCollectionTooLarge", err)
+		if _, err := runtime.AppendTo(nil, api.namesSeq(ctx, ids)); !errors.Is(err, runtime.ErrCollectionTooLarge) {
+			t.Errorf("AppendTo(nil, Seq(5 ids over a 3-id budget)) = %v, want ErrCollectionTooLarge", err)
 		}
 		few := []int64{4, 2, 1}
 		want := []string{"n1", "n2", "n4"}
 		if got, err := api.names(ctx, few); !slices.Equal(got, want) || err != nil {
 			t.Errorf("names = %v, %v, want %v", got, err, want)
 		}
-		if got, err := runtime.Collect(api.namesSeq(ctx, few)); !slices.Equal(got, want) || err != nil {
-			t.Errorf("Collect(Seq) = %v, %v", got, err)
+		if got, err := runtime.AppendTo(nil, api.namesSeq(ctx, few)); !slices.Equal(got, want) || err != nil {
+			t.Errorf("AppendTo(nil, Seq) = %v, %v", got, err)
 		}
 		dst := []string{"keep"}
 		if got, err := runtime.AppendTo(dst, api.namesSeq(ctx, few)); !slices.Equal(got, append([]string{"keep"}, want...)) || err != nil {
 			t.Errorf("AppendTo = %v, %v", got, err)
 		}
 		var each []string
-		if err := runtime.Each(api.namesSeq(ctx, few), func(s string) error {
+		var eachErr error
+		for s, err := range api.namesSeq(ctx, few) {
+			if err != nil {
+				eachErr = err
+				break
+			}
 			each = append(each, s)
 			if len(each) == 2 {
-				return runtime.ErrStop
+				break
 			}
-			return nil
-		}); err != nil || !slices.Equal(each, want[:2]) {
-			t.Errorf("Each with ErrStop = %v, %v", each, err)
+		}
+		if eachErr != nil || !slices.Equal(each, want[:2]) {
+			t.Errorf("early break from the Seq = %v, %v", each, eachErr)
 		}
 		// Empty IN list: error, nil slice; AppendTo gives dst back untouched.
 		if got, err := api.names(ctx, nil); got != nil || !errors.Is(err, runtime.ErrEmptySliceParam) {

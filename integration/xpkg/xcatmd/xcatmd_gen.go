@@ -6,22 +6,23 @@ import (
 	"context"
 	"database/sql"
 	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen/runtime/rt"
 	"sync/atomic"
 )
 
 // The runtime contract this file was generated for: it does not compile against another.
-const _ = runtime.GeneratedCodeV1
+const _ = rt.GeneratedCodeV2
 
-const sqlDialect = runtime.DialectQuestion
-const sqlEngine = runtime.EngineMariaDB
+const sqlDialect = rt.DialectQuestion
+const sqlEngine = rt.EngineMariaDB
 
 // Queries executes strongly-typed SQL statements backed by a two-tier adaptive statement cache.
 type Queries struct {
 	db          *sql.DB
-	cache       *runtime.StmtCache
-	txCache     *runtime.TxStmtCache
+	cache       *rt.StmtCache
+	txCache     *rt.TxStmtCache
 	usePrepared bool
-	fastSlots   *[2]atomic.Pointer[runtime.ManagedStmt]
+	fastSlots   *[2]atomic.Pointer[rt.ManagedStmt]
 }
 
 // New creates a new Queries instance with a dedicated StmtCache configured by opts. The views made by
@@ -29,9 +30,9 @@ type Queries struct {
 func New(db *sql.DB, opts ...runtime.CacheOption) *Queries {
 	return &Queries{
 		db:          db,
-		cache:       runtime.NewStmtCache(opts...),
+		cache:       rt.NewStmtCache(opts...),
 		usePrepared: true,
-		fastSlots:   new([2]atomic.Pointer[runtime.ManagedStmt]),
+		fastSlots:   new([2]atomic.Pointer[rt.ManagedStmt]),
 	}
 }
 
@@ -56,7 +57,7 @@ func (q *Queries) WithPrepared(enabled bool) *Queries {
 // WithTx returns a Queries view bound to tx with safe ManagedStmt reference tracking.
 func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 	cp := *q
-	cp.txCache = runtime.NewTxStmtCache(tx)
+	cp.txCache = rt.NewTxStmtCache(tx)
 	return &cp
 }
 
@@ -65,7 +66,7 @@ func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Quer
 	if fn == nil {
 		return runtime.ErrNilArgument
 	}
-	return runtime.RunTxWithRetry(ctx, q.db, q.txCache, txOpts, opts, func(tc *runtime.TxStmtCache) error {
+	return rt.RunTxWithRetry(ctx, q.db, q.txCache, txOpts, opts, func(tc *rt.TxStmtCache) error {
 		txQ := *q
 		txQ.txCache = tc
 		return fn(&txQ)
@@ -74,13 +75,13 @@ func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Quer
 
 // Pipeline queues strongly-typed SQL operations for single-roundtrip execution or sequential fallback.
 type Pipeline struct {
-	p *runtime.Pipeline
+	p *rt.Pipeline
 	q *Queries // nil for a view made by WrapPipeline
 }
 
 // Pipeline creates a new Pipeline bound to ctx.
 func (q *Queries) Pipeline(ctx context.Context) *Pipeline {
-	return &Pipeline{p: runtime.NewPipeline(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine), q: q}
+	return &Pipeline{p: rt.NewPipeline(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine), q: q}
 }
 
 // PipelineTx executes a transactional pipeline batch with optional retry policy.
@@ -88,7 +89,7 @@ func (q *Queries) PipelineTx(ctx context.Context, txOpts *sql.TxOptions, fn func
 	if fn == nil {
 		return runtime.ErrNilArgument
 	}
-	return runtime.RunPipelineTx(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine, txOpts, opts, func(p *runtime.Pipeline) error {
+	return rt.RunPipelineTx(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine, txOpts, opts, func(p *rt.Pipeline) error {
 		return fn(&Pipeline{p: p, q: q})
 	})
 }
@@ -98,24 +99,24 @@ func (q *Queries) PipelineTx(ctx context.Context, txOpts *sql.TxOptions, fn func
 // and round trip. p keeps its database, transaction, cache and lifecycle; the view cannot Flush it. An
 // operation fails the pipeline with runtime.ErrInvalidArgument when p runs on another engine.
 func WrapPipeline(p *runtime.Pipeline) *Pipeline {
-	if p == nil {
-		panic("sqlgen: WrapPipeline of a nil *runtime.Pipeline")
+	if !rt.ValidPipeline((*rt.Pipeline)(p)) {
+		panic("sqlgen: WrapPipeline of a nil or zero *runtime.Pipeline: pass the Runtime() of a pipeline")
 	}
-	return &Pipeline{p: p}
+	return &Pipeline{p: (*rt.Pipeline)(p)}
 }
 
 // Runtime returns the pipeline pl queues on, for the WrapPipeline of another generated package.
-func (pl *Pipeline) Runtime() *runtime.Pipeline { return pl.p }
+func (pl *Pipeline) Runtime() *runtime.Pipeline { return (*runtime.Pipeline)(pl.p) }
 
 // Abort fails the pipeline with err when the operation runs (inside an If arm: when the arm is taken);
-// the transaction rolls back. See runtime.Pipeline.Abort.
+// the transaction rolls back.
 func (pl *Pipeline) Abort(err error) { pl.p.Abort(err) }
 
-// Flush runs the queued operations (outside PipelineTx). See runtime.Pipeline.Flush. A view made by
+// Flush runs the queued operations (outside PipelineTx). A view made by
 // WrapPipeline cannot flush: the pipeline's owner does.
 func (pl *Pipeline) Flush() error {
 	if pl.q == nil {
-		return runtime.InvalidArgument("Flush was called on a view made by WrapPipeline; the pipeline's owner flushes it")
+		return rt.InvalidArgument("Flush was called on a view made by WrapPipeline; the pipeline's owner flushes it")
 	}
 	return pl.p.Flush()
 }
@@ -124,47 +125,47 @@ func (pl *Pipeline) Flush() error {
 // them only when cond holds. That handle can queue only while fn runs, and no other handle can meanwhile.
 // Add arms with ElseIf and Else (at most one arm runs); Taken(i) reports which one ran.
 func (pl *Pipeline) If(cond runtime.PipelineCond, fn func(*Pipeline)) *runtime.IfChain[*Pipeline] {
-	return runtime.If(pl.p, cond, fn, pl.arm)
+	return (*runtime.IfChain[*Pipeline])(rt.If(pl.p, rt.PipelineCond(cond), fn, pl.arm))
 }
 
-func (pl *Pipeline) arm(h *runtime.Pipeline) *Pipeline { return &Pipeline{p: h, q: pl.q} }
+func (pl *Pipeline) arm(h *rt.Pipeline) *Pipeline { return &Pipeline{p: h, q: pl.q} }
 
 type paramsPick struct {
 	N int64
 }
 
-var descPick = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
+var descPick = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "Pick",
-	StmtVerb:  runtime.VerbSelect,
+	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT sku FROM xp_products WHERE stock >= ?",
 	Segments:  []string{"SELECT sku ", "FROM xp_products WHERE stock >= ", "", ""},
-	Slots: []runtime.Slot{
-		{Kind: runtime.SlotColPreds},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotSelectGuardHaving},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotSelectGuardHaving},
 	},
 })
 
-func expandPickParams(dst *[]any, dialect runtime.Dialect, p paramsPick) error {
+func expandPickParams(dst *[]any, dialect rt.Dialect, p paramsPick) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.N)
 	return nil
 }
 
-func expandPickArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+func expandPickArgs(dst *[]any, dialect rt.Dialect, params any) error {
 	return expandPickParams(dst, dialect, params.(paramsPick))
 }
 
-func computePickKey(p paramsPick) (runtime.VariantKey, uint64, uint64, int) {
+func computePickKey(p paramsPick) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec runtime.Order
+	var orderSpec rt.Order
 	var hasSeek bool
-	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
-	vk := runtime.MakeVariantKey(descPick.StmtID, colMask, flagMask, orderKey)
+	vk := rt.MakeVariantKey(descPick.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -174,46 +175,46 @@ func PickQuery(n int64) runtime.Query {
 		N: n,
 	}
 	_, colMask, flagMask, _ := computePickKey(p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return runtime.NewQuery(descPick, in, p, expandPickArgs)
+	return rt.NewQuery(descPick, in, p, expandPickArgs)
 }
 
 type paramsInStock struct {
 }
 
-var descInStock = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
+var descInStock = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "InStock",
-	StmtVerb:  runtime.VerbSelect,
+	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT sku FROM xp_products WHERE stock > 0",
 	Segments:  []string{"SELECT sku ", "FROM xp_products WHERE stock > 0", ""},
-	Slots: []runtime.Slot{
-		{Kind: runtime.SlotColPreds},
-		{Kind: runtime.SlotSelectGuardHaving},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotSelectGuardHaving},
 	},
 })
 
-func expandInStockParams(dst *[]any, dialect runtime.Dialect, p paramsInStock) error {
+func expandInStockParams(dst *[]any, dialect rt.Dialect, p paramsInStock) error {
 	_ = dialect
 	_ = p
 	return nil
 }
 
-func expandInStockArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+func expandInStockArgs(dst *[]any, dialect rt.Dialect, params any) error {
 	return expandInStockParams(dst, dialect, paramsInStock{})
 }
 
-func computeInStockKey(p paramsInStock) (runtime.VariantKey, uint64, uint64, int) {
+func computeInStockKey(p paramsInStock) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec runtime.Order
+	var orderSpec rt.Order
 	var hasSeek bool
-	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 4
-	vk := runtime.MakeVariantKey(descInStock.StmtID, colMask, flagMask, orderKey)
+	vk := rt.MakeVariantKey(descInStock.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -221,11 +222,11 @@ func computeInStockKey(p paramsInStock) (runtime.VariantKey, uint64, uint64, int
 func InStockQuery() runtime.Query {
 	p := paramsInStock{}
 	_, colMask, flagMask, _ := computeInStockKey(p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return runtime.NewQuery(descInStock, in, p, expandInStockArgs)
+	return rt.NewQuery(descInStock, in, p, expandInStockArgs)
 }
 
 type paramsReserve struct {
@@ -233,21 +234,21 @@ type paramsReserve struct {
 	SKU string
 }
 
-var descReserve = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
+var descReserve = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "Reserve",
-	StmtVerb:  runtime.VerbUpdate,
+	StmtVerb:  rt.VerbUpdate,
 	StaticSQL: "UPDATE xp_products SET stock = stock - ? WHERE sku = ? AND stock >= ?",
 	Segments:  []string{"UPDATE xp_products SET stock = stock - ", " WHERE ", "sku = ", " AND stock >= ", "", ""},
-	Slots: []runtime.Slot{
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotBranchGuardOpen},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotBranchGuardClose},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotBranchGuardOpen},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotBranchGuardClose},
 	},
 })
 
-func expandReserveParams(dst *[]any, dialect runtime.Dialect, p paramsReserve) error {
+func expandReserveParams(dst *[]any, dialect rt.Dialect, p paramsReserve) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.Qty)
@@ -256,15 +257,15 @@ func expandReserveParams(dst *[]any, dialect runtime.Dialect, p paramsReserve) e
 	return nil
 }
 
-func computeReserveKey(p paramsReserve) (runtime.VariantKey, uint64, uint64, int) {
+func computeReserveKey(p paramsReserve) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec runtime.Order
+	var orderSpec rt.Order
 	var hasSeek bool
-	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 6
-	vk := runtime.MakeVariantKey(descReserve.StmtID, colMask, flagMask, orderKey)
+	vk := rt.MakeVariantKey(descReserve.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -274,14 +275,14 @@ func (q *Queries) Reserve(ctx context.Context, qty int64, sku string) (sql.Resul
 		SKU: sku,
 	}
 	vk, colMask, flagMask, approxArgs := computeReserveKey(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
-	defer runtime.ReleaseArgs(argBuf)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
 	_ = expandReserveParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descReserve.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[0], sqlDialect, descReserve, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descReserve.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[0], sqlDialect, descReserve, &in, (*argBuf)...)
 }
 
 func (pl *Pipeline) Reserve(qty int64, sku string) *runtime.ExecFuture {
@@ -290,57 +291,58 @@ func (pl *Pipeline) Reserve(qty int64, sku string) *runtime.ExecFuture {
 		SKU: sku,
 	}
 	vk, colMask, flagMask, approxArgs := computeReserveKey(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
+	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandReserveParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[runtime.ManagedStmt]
+	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[0]
 	}
-	return pl.p.QueueExec(descReserve.StmtID, descReserve, in, vk, slot, argBuf, expandErr)
+	fut := pl.p.QueueExec(descReserve.StmtID, descReserve, in, vk, slot, argBuf, expandErr)
+	return (*runtime.ExecFuture)(fut)
 }
 
 type paramsStock struct {
 	SKU string
 }
 
-var descStock = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
+var descStock = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "Stock",
-	StmtVerb:  runtime.VerbSelect,
+	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT stock AS n FROM xp_products WHERE sku = ?",
 	Segments:  []string{"SELECT stock AS n ", "FROM xp_products WHERE sku = ", "", ""},
-	Slots: []runtime.Slot{
-		{Kind: runtime.SlotColPreds},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotSelectGuardHaving},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotSelectGuardHaving},
 	},
 	ResultCols: []string{"n"},
 	ResultExpr: "stock",
 })
 
-func expandStockParams(dst *[]any, dialect runtime.Dialect, p paramsStock) error {
+func expandStockParams(dst *[]any, dialect rt.Dialect, p paramsStock) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.SKU)
 	return nil
 }
 
-func expandStockArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+func expandStockArgs(dst *[]any, dialect rt.Dialect, params any) error {
 	return expandStockParams(dst, dialect, params.(paramsStock))
 }
 
-func computeStockKey(p paramsStock) (runtime.VariantKey, uint64, uint64, int) {
+func computeStockKey(p paramsStock) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec runtime.Order
+	var orderSpec rt.Order
 	var hasSeek bool
-	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
-	vk := runtime.MakeVariantKey(descStock.StmtID, colMask, flagMask, orderKey)
+	vk := rt.MakeVariantKey(descStock.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -350,11 +352,11 @@ func StockQuery(sku string) runtime.Query {
 		SKU: sku,
 	}
 	_, colMask, flagMask, _ := computeStockKey(p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return runtime.NewQuery(descStock, in, p, expandStockArgs)
+	return rt.NewQuery(descStock, in, p, expandStockArgs)
 }
 
 func scanStockRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64, p paramsStock) error {
@@ -377,14 +379,14 @@ func (q *Queries) Stock(ctx context.Context, sku string) (int64, error) {
 	}
 	vk, colMask, flagMask, approxArgs := computeStockKey(p)
 	_ = colMask
-	argBuf := runtime.AcquireArgsCap(approxArgs)
-	defer runtime.ReleaseArgs(argBuf)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
 	_ = expandStockParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descStock.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[1], sqlDialect, descStock, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descStock.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[1], sqlDialect, descStock, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -402,17 +404,18 @@ func (pl *Pipeline) Stock(sku string) *runtime.RowFuture[int64] {
 		SKU: sku,
 	}
 	vk, colMask, flagMask, approxArgs := computeStockKey(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
+	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandStockParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[runtime.ManagedStmt]
+	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[1]
 	}
-	return runtime.QueueRow(pl.p, descStock.StmtID, descStock, in, vk, slot, argBuf, expandErr,
-		func(rs runtime.RowScanner, dst *int64) error { return scanStockRow(rs, dst, colMask, p) },
+	fut := rt.QueueRow(pl.p, descStock.StmtID, descStock, in, vk, slot, argBuf, expandErr,
+		func(rs rt.RowScanner, dst *int64) error { return scanStockRow(rs, dst, colMask, p) },
 	)
+	return (*runtime.RowFuture[int64])(fut)
 }

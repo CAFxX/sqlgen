@@ -14,6 +14,7 @@ import (
 	"github.com/CAFxX/sqlgen/internal/crosspkg/testdata/c"
 	"github.com/CAFxX/sqlgen/internal/crosspkg/testdata/d"
 	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen/runtime/rt"
 	_ "modernc.org/sqlite"
 )
 
@@ -68,7 +69,7 @@ var nested = []comp{
 func TestQueriesOfDifferentPackagesHaveDifferentTags(t *testing.T) {
 	tags := map[uint64]string{}
 	for _, cm := range depth1 {
-		tag := cm.q().ShapeTag()
+		tag := rt.QueryShapeTag(cm.q())
 		if tag>>63 != 0 {
 			t.Errorf("%s: tag %#x is not exact", cm.name, tag)
 		}

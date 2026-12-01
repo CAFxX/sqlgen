@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen/runtime/rt"
 )
 
 // The SelectCols row projection is available in both argument styles: a struct-style statement carries the
@@ -79,7 +80,7 @@ func TestPositionalSelectColsProjectsColumns(t *testing.T) {
 	if got, err := futMany.Get(); err != nil || len(got) != 2 || got[0] != (User{Bio: "bio"}) {
 		t.Fatalf("pipeline many projected = %+v, %v", got, err)
 	}
-	if qa, qb := GetUserByIDQuery(1), GetUserByIDQuery(1, GetUserByIDColID); qa.ShapeTag() == qb.ShapeTag() {
+	if qa, qb := GetUserByIDQuery(1), GetUserByIDQuery(1, GetUserByIDColID); rt.QueryShapeTag(qa) == rt.QueryShapeTag(qb) {
 		t.Fatal("projected and default queries share a shape tag")
 	}
 }

@@ -13,7 +13,7 @@ import (
 
 	"github.com/go-sql-driver/mysql"
 
-	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen/runtime/rt"
 	"github.com/CAFxX/sqlgen/runtime/wire"
 )
 
@@ -173,7 +173,7 @@ func TestPooledConnectionsKeepTheirMultiStatementsSetting(t *testing.T) {
 			err = conn.Raw(func(dc any) error {
 				return dc.(wire.TxPipeliner).ExecTxPipeline(ctx, nil, nil)
 			})
-			if !errors.Is(err, runtime.ErrWireNotApplicable) {
+			if !errors.Is(err, rt.ErrWireNotApplicable) {
 				t.Fatalf("a server that refuses the session facts must decline the pipeline: %v", err)
 			}
 			_ = conn.Close()

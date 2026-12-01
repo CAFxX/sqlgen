@@ -4,10 +4,10 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen/runtime/rt"
 )
 
-// The sort keys a wrapped ordered SELECT carries out of the wrapper (runtime.QueryDescriptor.SortKeys) sort
+// The sort keys a wrapped ordered SELECT carries out of the wrapper (rt.QueryDescriptor.SortKeys) sort
 // exactly like the statement's own ORDER BY, or are absent (the wire path then runs the statement
 // sequentially whenever it would wrap it).
 func TestSortKeys(t *testing.T) {
@@ -65,7 +65,7 @@ func TestSortKeys(t *testing.T) {
 		{"UPDATE t SET a = 1 RETURNING id:int64", none, none},
 	}
 	for _, c := range cases {
-		cs, err := compileStatement(1, StatementSpec{Name: "S", Kind: KindMany, SQL: c.sql}, stmtDialect{known: true, style: runtime.DialectDollar, family: "postgres"})
+		cs, err := compileStatement(1, StatementSpec{Name: "S", Kind: KindMany, SQL: c.sql}, stmtDialect{known: true, style: rt.DialectDollar, family: "postgres"})
 		if err != nil {
 			t.Fatalf("%s: %v", c.sql, err)
 		}

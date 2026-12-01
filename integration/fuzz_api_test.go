@@ -116,6 +116,20 @@ type fzVar struct {
 	Each func(fn func(fzRow) error) error
 }
 
+// eachSeq is the callback flavour of ranging over a row sequence: fn runs for every row in order and the
+// first error, the sequence's or fn's (returned unchanged), ends the iteration.
+func eachSeq[T any](seq iter.Seq2[T, error], fn func(T) error) error {
+	for v, err := range seq {
+		if err != nil {
+			return err
+		}
+		if err = fn(v); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // fzTRow is a row of fz_typed (column types other than int64 / string).
 type fzTRow struct {
 	ID   int64

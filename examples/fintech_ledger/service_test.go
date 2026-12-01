@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen/runtime/rt"
 	"github.com/CAFxX/sqlgen/runtime/wire"
 	"modernc.org/sqlite"
 )
@@ -82,7 +83,7 @@ func (c *sqliteWirePipelinerConnector) Driver() driver.Driver {
 	return c.drv
 }
 
-func (w *sqliteWireConn) evalGatesInSQLite(ctx context.Context, gates []runtime.BranchGate) (bool, error) {
+func (w *sqliteWireConn) evalGatesInSQLite(ctx context.Context, gates []rt.BranchGate) (bool, error) {
 	for _, g := range gates {
 		key := fmt.Sprintf("sqlgen.c%d", g.CondID)
 		v, ok := sqliteConfigs.Load(key)
@@ -95,7 +96,7 @@ func (w *sqliteWireConn) evalGatesInSQLite(ctx context.Context, gates []runtime.
 	return true, nil
 }
 
-func (w *sqliteWireConn) ExecPipeline(ctx context.Context, ops []runtime.PipelineOp) error {
+func (w *sqliteWireConn) ExecPipeline(ctx context.Context, ops []rt.PipelineOp) error {
 	qConn := w.Conn.(driver.QueryerContext)
 	eConn := w.Conn.(driver.ExecerContext)
 
@@ -124,7 +125,7 @@ func (w *sqliteWireConn) ExecPipeline(ctx context.Context, ops []runtime.Pipelin
 				_ = rows.Close()
 			}
 			if err != nil {
-				return runtime.TranslateWireError(op, err)
+				return rt.TranslateWireError(op, err)
 			}
 			return op.AbortErr
 		}
@@ -135,10 +136,10 @@ func (w *sqliteWireConn) ExecPipeline(ctx context.Context, ops []runtime.Pipelin
 		}
 
 		if op.HasResultCols {
-			coreSQL := runtime.BuildComposedSQL(op.Desc, &op.Input, runtime.DialectQuestion)
+			coreSQL := rt.BuildComposedSQL(op.Desc, &op.Input, rt.DialectQuestion)
 			dRows, err := qConn.QueryContext(ctx, coreSQL, nvs)
 			if err != nil {
-				op.Err = runtime.TranslateWireError(op, err)
+				op.Err = rt.TranslateWireError(op, err)
 				return op.Err
 			}
 			sqlRows, err := wire.RowsFromDriverRows(ctx, dRows)
@@ -150,15 +151,15 @@ func (w *sqliteWireConn) ExecPipeline(ctx context.Context, ops []runtime.Pipelin
 			cnt, scanErr := op.ScanWireRows(sqlRows)
 			_ = sqlRows.Close()
 			if scanErr != nil {
-				op.Err = runtime.TranslateWireError(op, scanErr)
+				op.Err = rt.TranslateWireError(op, scanErr)
 				return op.Err
 			}
 			op.RowCount = cnt
 		} else {
-			coreSQL := runtime.BuildComposedSQL(op.Desc, &op.Input, runtime.DialectQuestion)
+			coreSQL := rt.BuildComposedSQL(op.Desc, &op.Input, rt.DialectQuestion)
 			res, err := eConn.ExecContext(ctx, coreSQL, nvs)
 			if err != nil {
-				op.Err = runtime.TranslateWireError(op, err)
+				op.Err = rt.TranslateWireError(op, err)
 				return op.Err
 			}
 			if res != nil {
@@ -176,7 +177,7 @@ func (w *sqliteWireConn) ExecPipeline(ctx context.Context, ops []runtime.Pipelin
 				}
 				_ = rows.Close()
 			}
-			op.Err = runtime.TranslateWireError(op, err)
+			op.Err = rt.TranslateWireError(op, err)
 			if op.OnDone != nil {
 				op.OnDone(op.RowCount, op.Err)
 			}
@@ -188,7 +189,7 @@ func (w *sqliteWireConn) ExecPipeline(ctx context.Context, ops []runtime.Pipelin
 		}
 
 		if op.Decorators.ProduceCond != nil {
-			condVal := op.Decorators.ProduceCond.EvalGoFn()
+			condVal := rt.EvalCond(op.Decorators.ProduceCond)
 			op.CondVal = condVal
 			op.CondSet = true
 			key := fmt.Sprintf("sqlgen.c%d", op.Decorators.CondID)
@@ -199,7 +200,7 @@ func (w *sqliteWireConn) ExecPipeline(ctx context.Context, ops []runtime.Pipelin
 			}
 		}
 		for _, ec := range op.ExtraConds {
-			condVal := ec.Cond.EvalGoFn()
+			condVal := rt.EvalCond(ec.Cond)
 			key := fmt.Sprintf("sqlgen.c%d", ec.CondID)
 			if condVal {
 				sqliteConfigs.Store(key, "true")
@@ -474,9 +475,9 @@ func runFintechLedgerSuite(t *testing.T, mode string, db *sql.DB) {
 	}
 	var dummyArgs []any
 	q1 := GetAccountQuery(orgID, 1)
-	_ = q1.AppendArgs(&dummyArgs, runtime.EngineSQLite)
+	_ = rt.AppendQueryArgs(&q1, &dummyArgs, rt.EngineSQLite)
 	q2 := TotalSupplyByOrgQuery(orgID)
-	_ = q2.AppendArgs(&dummyArgs, runtime.EngineSQLite)
+	_ = rt.AppendQueryArgs(&q2, &dummyArgs, rt.EngineSQLite)
 	_ = q.CacheStats()
 	unprepQ := q.WithPrepared(false)
 	if _, err := unprepQ.TotalSupplyByOrg(ctx, orgID); err != nil {

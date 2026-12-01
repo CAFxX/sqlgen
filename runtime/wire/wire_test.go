@@ -7,7 +7,7 @@ import (
 	"io"
 	"testing"
 
-	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen/runtime/rt"
 	"github.com/CAFxX/sqlgen/runtime/wire"
 )
 
@@ -46,11 +46,11 @@ func TestRowsFromDriverRows(t *testing.T) {
 // and the pipeline core look for.
 type fakeConn struct{}
 
-func (fakeConn) ExecPipeline(context.Context, []runtime.PipelineOp) error { return nil }
-func (fakeConn) ExecTxPipeline(context.Context, *sql.TxOptions, []runtime.PipelineOp) error {
+func (fakeConn) ExecPipeline(context.Context, []rt.PipelineOp) error { return nil }
+func (fakeConn) ExecTxPipeline(context.Context, *sql.TxOptions, []rt.PipelineOp) error {
 	return nil
 }
-func (fakeConn) WireFlavor() runtime.WireFlavor { return runtime.WireFlavorMySQL }
+func (fakeConn) WireFlavor() rt.WireFlavor { return rt.WireFlavorMySQL }
 
 var (
 	_ wire.Pipeliner   = fakeConn{}

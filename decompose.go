@@ -3,7 +3,7 @@ package sqlgen
 import (
 	"strings"
 
-	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen/runtime/rt"
 )
 
 // Decomposability: a statement with one collection parameter may be split into chunks (one statement per
@@ -79,21 +79,21 @@ func lexDecomp(cs *compiledStmt) []dtok {
 			}
 			sl := blk.Slots[i]
 			switch sl.Kind {
-			case runtime.SlotSelectCols:
+			case rt.SlotSelectCols:
 				toks = lexDecompSQL(toks, strings.Join(cs.SelectColExprs, ", "))
-			case runtime.SlotOptBlock:
+			case rt.SlotOptBlock:
 				if sl.Inner != nil {
 					walk(sl.Inner, false)
 				}
-			case runtime.SlotSlice, runtime.SlotTupleSlice:
+			case rt.SlotSlice, rt.SlotTupleSlice:
 				if root && sl.ParamIdx == cs.BatchParamIdx {
 					toks = append(toks, dtok{kind: dtColl})
 				} else {
 					toks = append(toks, dtok{kind: dtValue})
 				}
-			case runtime.SlotScalar, runtime.SlotQuery, runtime.SlotSeek:
+			case rt.SlotScalar, rt.SlotQuery, rt.SlotSeek:
 				toks = append(toks, dtok{kind: dtValue})
-			case runtime.SlotOrder:
+			case rt.SlotOrder:
 				toks = append(toks, dtok{kind: dtWord, text: "order"})
 			}
 		}
@@ -281,12 +281,12 @@ func decomposable(cs *compiledStmt) (bool, string) {
 		return checkLevel(-1, false)
 	}
 	switch cs.StmtVerb {
-	case runtime.VerbSelect, runtime.VerbUpdate, runtime.VerbDelete:
+	case rt.VerbSelect, rt.VerbUpdate, rt.VerbDelete:
 	default:
 		return false, "the collection is not an IN list of a SELECT, UPDATE or DELETE"
 	}
 	if ci > 0 && toks[ci-1].kind == dtWord && toks[ci-1].text == "values" {
-		if len(stack) == 1 && cs.StmtVerb != runtime.VerbSelect {
+		if len(stack) == 1 && cs.StmtVerb != rt.VerbSelect {
 			if ok, why := valuesJoinDecomposable(toks, match, stack[0]); ok {
 				return checkLevel(-1, true)
 			} else if why != "" {

@@ -7,12 +7,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen/runtime/rt"
 	"github.com/CAFxX/sqlgen/runtime/wire"
 )
 
 // runOps sends ops through the connection's pipeline entry points exactly as the runtime does.
-func runOps(t *testing.T, db *sql.DB, tx bool, ops []runtime.PipelineOp) error {
+func runOps(t *testing.T, db *sql.DB, tx bool, ops []rt.PipelineOp) error {
 	t.Helper()
 	ctx := ctxT(t)
 	conn, err := db.Conn(ctx)
@@ -91,10 +91,10 @@ func TestResultValuesMatchThePlainDriver(t *testing.T) {
 		want = dest
 
 		var got [][]any
-		op := runtime.PipelineOp{SQL: q, HasResultCols: true, Decorators: runtime.OpDecorators{AssertRows: -1}, ScanWireRows: readAll(&got, len(cols))}
+		op := rt.PipelineOp{SQL: q, HasResultCols: true, Decorators: rt.OpDecorators{AssertRows: -1}, ScanWireRows: readAll(&got, len(cols))}
 		for _, tx := range []bool{false, true} {
 			got = nil
-			if err := runOps(t, db, tx, []runtime.PipelineOp{op}); err != nil {
+			if err := runOps(t, db, tx, []rt.PipelineOp{op}); err != nil {
 				t.Fatalf("tx=%v: %v", tx, err)
 			}
 			if len(got) != 1 {
@@ -116,13 +116,13 @@ func TestArgumentEncodings(t *testing.T) {
 		table := newTable(t, db, `CREATE TABLE %s (a INT2, b INT4, c INT8, d FLOAT4, e FLOAT8, f BOOL, g BYTEA, h TEXT,
 			i TIMESTAMPTZ, j TIMESTAMP, k DATE, l NUMERIC, m JSONB, n UUID, o TEXT, p TEXT, q INT8)`)
 		ts := time.Date(2024, 2, 29, 12, 34, 56, 789123000, time.UTC)
-		ins := runtime.PipelineOp{
+		ins := rt.PipelineOp{
 			SQL: "INSERT INTO " + table + " VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)",
 			Args: []any{int16(7), int32(-4), int64(1) << 40, float32(1.5), 2.25, true, []byte{1, 2, 3}, "héllo", ts, ts, ts, "12.34",
 				`{"a": 1}`, "123e4567-e89b-12d3-a456-426614174000", nil, sql.NullString{String: "nv", Valid: true}, uint32(9)},
-			Decorators: runtime.OpDecorators{AssertRows: -1},
+			Decorators: rt.OpDecorators{AssertRows: -1},
 		}
-		insOps := []runtime.PipelineOp{ins}
+		insOps := []rt.PipelineOp{ins}
 		if err := runOps(t, db, true, insOps); err != nil {
 			t.Fatal(err)
 		}
@@ -155,9 +155,9 @@ func TestArgumentEncodings(t *testing.T) {
 func TestResultCountsAndConditionReadBack(t *testing.T) {
 	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
 		k := newKVTable(t, db)
-		ops := []runtime.PipelineOp{
-			{SQL: "UPDATE " + k.table + " SET v = v + 1", Decorators: runtime.OpDecorators{AssertRows: -1}},
-			{SQL: "SELECT id FROM " + k.table + " WHERE id > $1", Args: []any{int64(1)}, HasResultCols: true, Decorators: runtime.OpDecorators{AssertRows: -1},
+		ops := []rt.PipelineOp{
+			{SQL: "UPDATE " + k.table + " SET v = v + 1", Decorators: rt.OpDecorators{AssertRows: -1}},
+			{SQL: "SELECT id FROM " + k.table + " WHERE id > $1", Args: []any{int64(1)}, HasResultCols: true, Decorators: rt.OpDecorators{AssertRows: -1},
 				ScanWireRows: func(rows *sql.Rows) (int64, error) {
 					var n int64
 					for rows.Next() {
@@ -165,12 +165,12 @@ func TestResultCountsAndConditionReadBack(t *testing.T) {
 					}
 					return n, rows.Err()
 				}},
-			{SQL: "SELECT pg_catalog.set_config('sqlgen.c4', 'true', true)", HasResultCols: true, Decorators: runtime.OpDecorators{AssertRows: -1, ProduceCond: &runtime.PipelineCond{}, CondID: 4},
+			{SQL: "SELECT pg_catalog.set_config('sqlgen.c4', 'true', true)", HasResultCols: true, Decorators: rt.OpDecorators{AssertRows: -1, ProduceCond: &rt.PipelineCond{}, CondID: 4},
 				ScanWireRows: func(rows *sql.Rows) (int64, error) { return 1, nil }},
-			{SQL: "SELECT pg_catalog.set_config('sqlgen.c5', 'false', true)", HasResultCols: true, Decorators: runtime.OpDecorators{AssertRows: -1, ProduceCond: &runtime.PipelineCond{}, CondID: 5},
+			{SQL: "SELECT pg_catalog.set_config('sqlgen.c5', 'false', true)", HasResultCols: true, Decorators: rt.OpDecorators{AssertRows: -1, ProduceCond: &rt.PipelineCond{}, CondID: 5},
 				ScanWireRows: func(rows *sql.Rows) (int64, error) { return 1, nil }},
-			{SQL: "WITH _sqlgen_op AS (UPDATE " + k.table + " SET v = v + 1 WHERE id = 1 RETURNING 1) SELECT (SELECT COUNT(*) FROM _sqlgen_op), 1", Decorators: runtime.OpDecorators{AssertRows: 1}},
-			{SQL: "SELECT 1", Decorators: runtime.OpDecorators{IsAbort: true, AssertRows: -1}},
+			{SQL: "WITH _sqlgen_op AS (UPDATE " + k.table + " SET v = v + 1 WHERE id = 1 RETURNING 1) SELECT (SELECT COUNT(*) FROM _sqlgen_op), 1", Decorators: rt.OpDecorators{AssertRows: 1}},
+			{SQL: "SELECT 1", Decorators: rt.OpDecorators{IsAbort: true, AssertRows: -1}},
 		}
 		for _, tx := range []bool{true, false} {
 			if err := runOps(t, db, tx, ops); err != nil {

@@ -52,7 +52,7 @@ statements:
       ORDER BY :Sort:sqlgen.Order(score, id)
       LIMIT :limit:int64
 
-  # Widest sqlgen.Order the generator accepts (runtime.MaxOrderCols): every column is sortable.
+  # Widest sqlgen.Order the generator accepts (rt.MaxOrderCols): every column is sortable.
   - name: WideRows
     kind: many
     result_type: Wide

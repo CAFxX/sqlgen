@@ -33,12 +33,12 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/CAFxX/sqlgen/pgxwire"
-	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen/runtime/rt"
 )
 
 // ---- engines, seed, rng, failure reporting ----
 
-var sqliteEngine = engine{name: "sqlite", driver: "sqlite", family: famSQLite, dialect: runtime.DialectQuestion}
+var sqliteEngine = engine{name: "sqlite", driver: "sqlite", family: famSQLite, dialect: rt.DialectQuestion}
 
 // forEachFuzzEngine runs fn on every configured server engine and on SQLite (an in-process file database, so
 // it needs no DSN and also runs in the hermetic `go test`; SQLGEN_ENGINES must name it when set).

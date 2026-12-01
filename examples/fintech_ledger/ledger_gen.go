@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen/runtime/rt"
 	"iter"
 	"slices"
 	"sync"
@@ -13,18 +14,18 @@ import (
 )
 
 // The runtime contract this file was generated for: it does not compile against another.
-const _ = runtime.GeneratedCodeV1
+const _ = rt.GeneratedCodeV2
 
-const sqlDialect = runtime.DialectQuestion
-const sqlEngine = runtime.EngineSQLite
+const sqlDialect = rt.DialectQuestion
+const sqlEngine = rt.EngineSQLite
 
 // Queries executes strongly-typed SQL statements backed by a two-tier adaptive statement cache.
 type Queries struct {
 	db          *sql.DB
-	cache       *runtime.StmtCache
-	txCache     *runtime.TxStmtCache
+	cache       *rt.StmtCache
+	txCache     *rt.TxStmtCache
 	usePrepared bool
-	fastSlots   *[7]atomic.Pointer[runtime.ManagedStmt]
+	fastSlots   *[7]atomic.Pointer[rt.ManagedStmt]
 }
 
 // New creates a new Queries instance with a dedicated StmtCache configured by opts. The views made by
@@ -32,9 +33,9 @@ type Queries struct {
 func New(db *sql.DB, opts ...runtime.CacheOption) *Queries {
 	return &Queries{
 		db:          db,
-		cache:       runtime.NewStmtCache(opts...),
+		cache:       rt.NewStmtCache(opts...),
 		usePrepared: true,
-		fastSlots:   new([7]atomic.Pointer[runtime.ManagedStmt]),
+		fastSlots:   new([7]atomic.Pointer[rt.ManagedStmt]),
 	}
 }
 
@@ -59,7 +60,7 @@ func (q *Queries) WithPrepared(enabled bool) *Queries {
 // WithTx returns a Queries view bound to tx with safe ManagedStmt reference tracking.
 func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 	cp := *q
-	cp.txCache = runtime.NewTxStmtCache(tx)
+	cp.txCache = rt.NewTxStmtCache(tx)
 	return &cp
 }
 
@@ -68,7 +69,7 @@ func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Quer
 	if fn == nil {
 		return runtime.ErrNilArgument
 	}
-	return runtime.RunTxWithRetry(ctx, q.db, q.txCache, txOpts, opts, func(tc *runtime.TxStmtCache) error {
+	return rt.RunTxWithRetry(ctx, q.db, q.txCache, txOpts, opts, func(tc *rt.TxStmtCache) error {
 		txQ := *q
 		txQ.txCache = tc
 		return fn(&txQ)
@@ -77,13 +78,13 @@ func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Quer
 
 // Pipeline queues strongly-typed SQL operations for single-roundtrip execution or sequential fallback.
 type Pipeline struct {
-	p *runtime.Pipeline
+	p *rt.Pipeline
 	q *Queries // nil for a view made by WrapPipeline
 }
 
 // Pipeline creates a new Pipeline bound to ctx.
 func (q *Queries) Pipeline(ctx context.Context) *Pipeline {
-	return &Pipeline{p: runtime.NewPipeline(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine), q: q}
+	return &Pipeline{p: rt.NewPipeline(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine), q: q}
 }
 
 // PipelineTx executes a transactional pipeline batch with optional retry policy.
@@ -91,7 +92,7 @@ func (q *Queries) PipelineTx(ctx context.Context, txOpts *sql.TxOptions, fn func
 	if fn == nil {
 		return runtime.ErrNilArgument
 	}
-	return runtime.RunPipelineTx(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine, txOpts, opts, func(p *runtime.Pipeline) error {
+	return rt.RunPipelineTx(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine, txOpts, opts, func(p *rt.Pipeline) error {
 		return fn(&Pipeline{p: p, q: q})
 	})
 }
@@ -101,24 +102,24 @@ func (q *Queries) PipelineTx(ctx context.Context, txOpts *sql.TxOptions, fn func
 // and round trip. p keeps its database, transaction, cache and lifecycle; the view cannot Flush it. An
 // operation fails the pipeline with runtime.ErrInvalidArgument when p runs on another engine.
 func WrapPipeline(p *runtime.Pipeline) *Pipeline {
-	if p == nil {
-		panic("sqlgen: WrapPipeline of a nil *runtime.Pipeline")
+	if !rt.ValidPipeline((*rt.Pipeline)(p)) {
+		panic("sqlgen: WrapPipeline of a nil or zero *runtime.Pipeline: pass the Runtime() of a pipeline")
 	}
-	return &Pipeline{p: p}
+	return &Pipeline{p: (*rt.Pipeline)(p)}
 }
 
 // Runtime returns the pipeline pl queues on, for the WrapPipeline of another generated package.
-func (pl *Pipeline) Runtime() *runtime.Pipeline { return pl.p }
+func (pl *Pipeline) Runtime() *runtime.Pipeline { return (*runtime.Pipeline)(pl.p) }
 
 // Abort fails the pipeline with err when the operation runs (inside an If arm: when the arm is taken);
-// the transaction rolls back. See runtime.Pipeline.Abort.
+// the transaction rolls back.
 func (pl *Pipeline) Abort(err error) { pl.p.Abort(err) }
 
-// Flush runs the queued operations (outside PipelineTx). See runtime.Pipeline.Flush. A view made by
+// Flush runs the queued operations (outside PipelineTx). A view made by
 // WrapPipeline cannot flush: the pipeline's owner does.
 func (pl *Pipeline) Flush() error {
 	if pl.q == nil {
-		return runtime.InvalidArgument("Flush was called on a view made by WrapPipeline; the pipeline's owner flushes it")
+		return rt.InvalidArgument("Flush was called on a view made by WrapPipeline; the pipeline's owner flushes it")
 	}
 	return pl.p.Flush()
 }
@@ -127,10 +128,10 @@ func (pl *Pipeline) Flush() error {
 // them only when cond holds. That handle can queue only while fn runs, and no other handle can meanwhile.
 // Add arms with ElseIf and Else (at most one arm runs); Taken(i) reports which one ran.
 func (pl *Pipeline) If(cond runtime.PipelineCond, fn func(*Pipeline)) *runtime.IfChain[*Pipeline] {
-	return runtime.If(pl.p, cond, fn, pl.arm)
+	return (*runtime.IfChain[*Pipeline])(rt.If(pl.p, rt.PipelineCond(cond), fn, pl.arm))
 }
 
-func (pl *Pipeline) arm(h *runtime.Pipeline) *Pipeline { return &Pipeline{p: h, q: pl.q} }
+func (pl *Pipeline) arm(h *rt.Pipeline) *Pipeline { return &Pipeline{p: h, q: pl.q} }
 
 type AccountSettlement struct {
 	OrgID      int64
@@ -201,26 +202,26 @@ type paramsGetAccount struct {
 	SelectCols GetAccountCols
 }
 
-var descGetAccount = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
+var descGetAccount = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "GetAccount",
-	StmtVerb:  runtime.VerbSelect,
+	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT\n  org_id, id, currency, balance_cents, status\nFROM accounts\nWHERE org_id = ? AND id = ?",
 	Segments:  []string{"SELECT\n  ", "\n", "FROM accounts\nWHERE org_id = ", " AND id = ", "", ""},
-	Slots: []runtime.Slot{
-		{Kind: runtime.SlotSelectCols},
-		{Kind: runtime.SlotColPreds},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotSelectGuardHaving},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotSelectCols},
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotSelectGuardHaving},
 	},
 	SelectColExprs: []string{"org_id", "id", "currency", "balance_cents", "status"},
 	ResultCols:     []string{"org_id", "id", "currency", "balance_cents", "status"},
 })
 
-func expandGetAccountParams(dst *[]any, dialect runtime.Dialect, p paramsGetAccount) error {
+func expandGetAccountParams(dst *[]any, dialect rt.Dialect, p paramsGetAccount) error {
 	_ = dialect
 	_ = p
-	if err := runtime.CheckCols("GetAccount", uint64(p.SelectCols), uint64(GetAccountColsAll)); err != nil {
+	if err := rt.CheckCols("GetAccount", uint64(p.SelectCols), uint64(GetAccountColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.OrgID)
@@ -228,11 +229,11 @@ func expandGetAccountParams(dst *[]any, dialect runtime.Dialect, p paramsGetAcco
 	return nil
 }
 
-func expandGetAccountArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+func expandGetAccountArgs(dst *[]any, dialect rt.Dialect, params any) error {
 	return expandGetAccountParams(dst, dialect, params.(paramsGetAccount))
 }
 
-func computeGetAccountKey(p paramsGetAccount) (runtime.VariantKey, uint64, uint64, int) {
+func computeGetAccountKey(p paramsGetAccount) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & GetAccountColsAll)
@@ -240,11 +241,11 @@ func computeGetAccountKey(p paramsGetAccount) (runtime.VariantKey, uint64, uint6
 		colMask = 0
 	}
 	var flagMask uint64
-	var orderSpec runtime.Order
+	var orderSpec rt.Order
 	var hasSeek bool
-	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 6
-	vk := runtime.MakeVariantKey(descGetAccount.StmtID, colMask, flagMask, orderKey)
+	vk := rt.MakeVariantKey(descGetAccount.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -253,14 +254,14 @@ func GetAccountQuery(orgID int64, accountID int64, selectCols ...GetAccountCols)
 	p := paramsGetAccount{
 		OrgID:      orgID,
 		AccountID:  accountID,
-		SelectCols: runtime.OrCols(selectCols),
+		SelectCols: rt.OrCols(selectCols),
 	}
 	_, colMask, flagMask, _ := computeGetAccountKey(p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return runtime.NewQuery(descGetAccount, in, p, expandGetAccountArgs)
+	return rt.NewQuery(descGetAccount, in, p, expandGetAccountArgs)
 }
 
 func scanGetAccountRow(scanner interface{ Scan(...any) error }, dst *Account, colMask uint64, p paramsGetAccount) error {
@@ -306,20 +307,20 @@ func (q *Queries) GetAccount(ctx context.Context, orgID int64, accountID int64, 
 	p := paramsGetAccount{
 		OrgID:      orgID,
 		AccountID:  accountID,
-		SelectCols: runtime.OrCols(selectCols),
+		SelectCols: rt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computeGetAccountKey(p)
 	_ = colMask
-	argBuf := runtime.AcquireArgsCap(approxArgs)
-	defer runtime.ReleaseArgs(argBuf)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
 	if err := expandGetAccountParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descGetAccount.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, runtime.FastSlot(colMask, &q.fastSlots[0]), sqlDialect, descGetAccount, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descGetAccount.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[0]), sqlDialect, descGetAccount, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -336,62 +337,63 @@ func (pl *Pipeline) GetAccount(orgID int64, accountID int64, selectCols ...GetAc
 	p := paramsGetAccount{
 		OrgID:      orgID,
 		AccountID:  accountID,
-		SelectCols: runtime.OrCols(selectCols),
+		SelectCols: rt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computeGetAccountKey(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
+	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandGetAccountParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[runtime.ManagedStmt]
+	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[0]
 	}
-	return runtime.QueueRow(pl.p, descGetAccount.StmtID, descGetAccount, in, vk, runtime.FastSlot(colMask, slot), argBuf, expandErr,
-		func(rs runtime.RowScanner, dst *Account) error { return scanGetAccountRow(rs, dst, colMask, p) },
+	fut := rt.QueueRow(pl.p, descGetAccount.StmtID, descGetAccount, in, vk, rt.FastSlot(colMask, slot), argBuf, expandErr,
+		func(rs rt.RowScanner, dst *Account) error { return scanGetAccountRow(rs, dst, colMask, p) },
 	)
+	return (*runtime.RowFuture[Account])(fut)
 }
 
 type paramsTotalSupplyByOrg struct {
 	OrgID int64
 }
 
-var descTotalSupplyByOrg = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
+var descTotalSupplyByOrg = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TotalSupplyByOrg",
-	StmtVerb:  runtime.VerbSelect,
+	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT COALESCE(SUM(balance_cents), 0) AS total_cents\nFROM accounts\nWHERE org_id = ?",
 	Segments:  []string{"SELECT COALESCE(SUM(balance_cents), 0) AS total_cents\n", "FROM accounts\nWHERE org_id = ", "", ""},
-	Slots: []runtime.Slot{
-		{Kind: runtime.SlotColPreds},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotSelectGuardHaving},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotSelectGuardHaving},
 	},
 	ResultCols: []string{"total_cents"},
 	ResultExpr: "COALESCE(SUM(balance_cents), 0)",
 })
 
-func expandTotalSupplyByOrgParams(dst *[]any, dialect runtime.Dialect, p paramsTotalSupplyByOrg) error {
+func expandTotalSupplyByOrgParams(dst *[]any, dialect rt.Dialect, p paramsTotalSupplyByOrg) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.OrgID)
 	return nil
 }
 
-func expandTotalSupplyByOrgArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+func expandTotalSupplyByOrgArgs(dst *[]any, dialect rt.Dialect, params any) error {
 	return expandTotalSupplyByOrgParams(dst, dialect, params.(paramsTotalSupplyByOrg))
 }
 
-func computeTotalSupplyByOrgKey(p paramsTotalSupplyByOrg) (runtime.VariantKey, uint64, uint64, int) {
+func computeTotalSupplyByOrgKey(p paramsTotalSupplyByOrg) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec runtime.Order
+	var orderSpec rt.Order
 	var hasSeek bool
-	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
-	vk := runtime.MakeVariantKey(descTotalSupplyByOrg.StmtID, colMask, flagMask, orderKey)
+	vk := rt.MakeVariantKey(descTotalSupplyByOrg.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -401,11 +403,11 @@ func TotalSupplyByOrgQuery(orgID int64) runtime.Query {
 		OrgID: orgID,
 	}
 	_, colMask, flagMask, _ := computeTotalSupplyByOrgKey(p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return runtime.NewQuery(descTotalSupplyByOrg, in, p, expandTotalSupplyByOrgArgs)
+	return rt.NewQuery(descTotalSupplyByOrg, in, p, expandTotalSupplyByOrgArgs)
 }
 
 func scanTotalSupplyByOrgRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64, p paramsTotalSupplyByOrg) error {
@@ -428,14 +430,14 @@ func (q *Queries) TotalSupplyByOrg(ctx context.Context, orgID int64) (int64, err
 	}
 	vk, colMask, flagMask, approxArgs := computeTotalSupplyByOrgKey(p)
 	_ = colMask
-	argBuf := runtime.AcquireArgsCap(approxArgs)
-	defer runtime.ReleaseArgs(argBuf)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
 	_ = expandTotalSupplyByOrgParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTotalSupplyByOrg.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[1], sqlDialect, descTotalSupplyByOrg, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTotalSupplyByOrg.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[1], sqlDialect, descTotalSupplyByOrg, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -453,19 +455,20 @@ func (pl *Pipeline) TotalSupplyByOrg(orgID int64) *runtime.RowFuture[int64] {
 		OrgID: orgID,
 	}
 	vk, colMask, flagMask, approxArgs := computeTotalSupplyByOrgKey(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
+	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandTotalSupplyByOrgParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[runtime.ManagedStmt]
+	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[1]
 	}
-	return runtime.QueueRow(pl.p, descTotalSupplyByOrg.StmtID, descTotalSupplyByOrg, in, vk, slot, argBuf, expandErr,
-		func(rs runtime.RowScanner, dst *int64) error { return scanTotalSupplyByOrgRow(rs, dst, colMask, p) },
+	fut := rt.QueueRow(pl.p, descTotalSupplyByOrg.StmtID, descTotalSupplyByOrg, in, vk, slot, argBuf, expandErr,
+		func(rs rt.RowScanner, dst *int64) error { return scanTotalSupplyByOrgRow(rs, dst, colMask, p) },
 	)
+	return (*runtime.RowFuture[int64])(fut)
 }
 
 type paramsSetAccountStatus struct {
@@ -474,21 +477,21 @@ type paramsSetAccountStatus struct {
 	AccountID int64
 }
 
-var descSetAccountStatus = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
+var descSetAccountStatus = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "SetAccountStatus",
-	StmtVerb:  runtime.VerbUpdate,
+	StmtVerb:  rt.VerbUpdate,
 	StaticSQL: "UPDATE accounts\nSET status = ?\nWHERE org_id = ? AND id = ?",
 	Segments:  []string{"UPDATE accounts\nSET status = ", "\nWHERE ", "org_id = ", " AND id = ", "", ""},
-	Slots: []runtime.Slot{
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotBranchGuardOpen},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotBranchGuardClose},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotBranchGuardOpen},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotBranchGuardClose},
 	},
 })
 
-func expandSetAccountStatusParams(dst *[]any, dialect runtime.Dialect, p paramsSetAccountStatus) error {
+func expandSetAccountStatusParams(dst *[]any, dialect rt.Dialect, p paramsSetAccountStatus) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.Status)
@@ -497,15 +500,15 @@ func expandSetAccountStatusParams(dst *[]any, dialect runtime.Dialect, p paramsS
 	return nil
 }
 
-func computeSetAccountStatusKey(p paramsSetAccountStatus) (runtime.VariantKey, uint64, uint64, int) {
+func computeSetAccountStatusKey(p paramsSetAccountStatus) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec runtime.Order
+	var orderSpec rt.Order
 	var hasSeek bool
-	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 7
-	vk := runtime.MakeVariantKey(descSetAccountStatus.StmtID, colMask, flagMask, orderKey)
+	vk := rt.MakeVariantKey(descSetAccountStatus.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -516,14 +519,14 @@ func (q *Queries) SetAccountStatus(ctx context.Context, status string, orgID int
 		AccountID: accountID,
 	}
 	vk, colMask, flagMask, approxArgs := computeSetAccountStatusKey(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
-	defer runtime.ReleaseArgs(argBuf)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
 	_ = expandSetAccountStatusParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descSetAccountStatus.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[2], sqlDialect, descSetAccountStatus, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descSetAccountStatus.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[2], sqlDialect, descSetAccountStatus, &in, (*argBuf)...)
 }
 
 func (pl *Pipeline) SetAccountStatus(status string, orgID int64, accountID int64) *runtime.ExecFuture {
@@ -533,17 +536,18 @@ func (pl *Pipeline) SetAccountStatus(status string, orgID int64, accountID int64
 		AccountID: accountID,
 	}
 	vk, colMask, flagMask, approxArgs := computeSetAccountStatusKey(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
+	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandSetAccountStatusParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[runtime.ManagedStmt]
+	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[2]
 	}
-	return pl.p.QueueExec(descSetAccountStatus.StmtID, descSetAccountStatus, in, vk, slot, argBuf, expandErr)
+	fut := pl.p.QueueExec(descSetAccountStatus.StmtID, descSetAccountStatus, in, vk, slot, argBuf, expandErr)
+	return (*runtime.ExecFuture)(fut)
 }
 
 type paramsDebitAccount struct {
@@ -552,21 +556,21 @@ type paramsDebitAccount struct {
 	AccountID   int64
 }
 
-var descDebitAccount = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
+var descDebitAccount = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "DebitAccount",
-	StmtVerb:  runtime.VerbUpdate,
+	StmtVerb:  rt.VerbUpdate,
 	StaticSQL: "UPDATE accounts\nSET balance_cents = balance_cents - ?\nWHERE org_id = ? AND id = ?",
 	Segments:  []string{"UPDATE accounts\nSET balance_cents = balance_cents - ", "\nWHERE ", "org_id = ", " AND id = ", "", ""},
-	Slots: []runtime.Slot{
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotBranchGuardOpen},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotBranchGuardClose},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotBranchGuardOpen},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotBranchGuardClose},
 	},
 })
 
-func expandDebitAccountParams(dst *[]any, dialect runtime.Dialect, p paramsDebitAccount) error {
+func expandDebitAccountParams(dst *[]any, dialect rt.Dialect, p paramsDebitAccount) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.AmountCents)
@@ -575,15 +579,15 @@ func expandDebitAccountParams(dst *[]any, dialect runtime.Dialect, p paramsDebit
 	return nil
 }
 
-func computeDebitAccountKey(p paramsDebitAccount) (runtime.VariantKey, uint64, uint64, int) {
+func computeDebitAccountKey(p paramsDebitAccount) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec runtime.Order
+	var orderSpec rt.Order
 	var hasSeek bool
-	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 7
-	vk := runtime.MakeVariantKey(descDebitAccount.StmtID, colMask, flagMask, orderKey)
+	vk := rt.MakeVariantKey(descDebitAccount.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -594,14 +598,14 @@ func (q *Queries) DebitAccount(ctx context.Context, amountCents int64, orgID int
 		AccountID:   accountID,
 	}
 	vk, colMask, flagMask, approxArgs := computeDebitAccountKey(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
-	defer runtime.ReleaseArgs(argBuf)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
 	_ = expandDebitAccountParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descDebitAccount.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[3], sqlDialect, descDebitAccount, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descDebitAccount.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[3], sqlDialect, descDebitAccount, &in, (*argBuf)...)
 }
 
 func (pl *Pipeline) DebitAccount(amountCents int64, orgID int64, accountID int64) *runtime.ExecFuture {
@@ -611,17 +615,18 @@ func (pl *Pipeline) DebitAccount(amountCents int64, orgID int64, accountID int64
 		AccountID:   accountID,
 	}
 	vk, colMask, flagMask, approxArgs := computeDebitAccountKey(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
+	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandDebitAccountParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[runtime.ManagedStmt]
+	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[3]
 	}
-	return pl.p.QueueExec(descDebitAccount.StmtID, descDebitAccount, in, vk, slot, argBuf, expandErr)
+	fut := pl.p.QueueExec(descDebitAccount.StmtID, descDebitAccount, in, vk, slot, argBuf, expandErr)
+	return (*runtime.ExecFuture)(fut)
 }
 
 type paramsCreditAccount struct {
@@ -630,21 +635,21 @@ type paramsCreditAccount struct {
 	AccountID   int64
 }
 
-var descCreditAccount = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
+var descCreditAccount = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "CreditAccount",
-	StmtVerb:  runtime.VerbUpdate,
+	StmtVerb:  rt.VerbUpdate,
 	StaticSQL: "UPDATE accounts\nSET balance_cents = balance_cents + ?\nWHERE org_id = ? AND id = ?",
 	Segments:  []string{"UPDATE accounts\nSET balance_cents = balance_cents + ", "\nWHERE ", "org_id = ", " AND id = ", "", ""},
-	Slots: []runtime.Slot{
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotBranchGuardOpen},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotBranchGuardClose},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotBranchGuardOpen},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotBranchGuardClose},
 	},
 })
 
-func expandCreditAccountParams(dst *[]any, dialect runtime.Dialect, p paramsCreditAccount) error {
+func expandCreditAccountParams(dst *[]any, dialect rt.Dialect, p paramsCreditAccount) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.AmountCents)
@@ -653,15 +658,15 @@ func expandCreditAccountParams(dst *[]any, dialect runtime.Dialect, p paramsCred
 	return nil
 }
 
-func computeCreditAccountKey(p paramsCreditAccount) (runtime.VariantKey, uint64, uint64, int) {
+func computeCreditAccountKey(p paramsCreditAccount) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec runtime.Order
+	var orderSpec rt.Order
 	var hasSeek bool
-	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 7
-	vk := runtime.MakeVariantKey(descCreditAccount.StmtID, colMask, flagMask, orderKey)
+	vk := rt.MakeVariantKey(descCreditAccount.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -672,14 +677,14 @@ func (q *Queries) CreditAccount(ctx context.Context, amountCents int64, orgID in
 		AccountID:   accountID,
 	}
 	vk, colMask, flagMask, approxArgs := computeCreditAccountKey(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
-	defer runtime.ReleaseArgs(argBuf)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
 	_ = expandCreditAccountParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descCreditAccount.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[4], sqlDialect, descCreditAccount, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descCreditAccount.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[4], sqlDialect, descCreditAccount, &in, (*argBuf)...)
 }
 
 func (pl *Pipeline) CreditAccount(amountCents int64, orgID int64, accountID int64) *runtime.ExecFuture {
@@ -689,17 +694,18 @@ func (pl *Pipeline) CreditAccount(amountCents int64, orgID int64, accountID int6
 		AccountID:   accountID,
 	}
 	vk, colMask, flagMask, approxArgs := computeCreditAccountKey(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
+	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandCreditAccountParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[runtime.ManagedStmt]
+	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[4]
 	}
-	return pl.p.QueueExec(descCreditAccount.StmtID, descCreditAccount, in, vk, slot, argBuf, expandErr)
+	fut := pl.p.QueueExec(descCreditAccount.StmtID, descCreditAccount, in, vk, slot, argBuf, expandErr)
+	return (*runtime.ExecFuture)(fut)
 }
 
 type paramsInsertTransferReceipt struct {
@@ -710,23 +716,23 @@ type paramsInsertTransferReceipt struct {
 	AmountCents    int64
 }
 
-var descInsertTransferReceipt = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
+var descInsertTransferReceipt = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "InsertTransferReceipt",
-	StmtVerb:  runtime.VerbInsert,
+	StmtVerb:  rt.VerbInsert,
 	StaticSQL: "INSERT INTO transfer_receipts (idempotency_key, org_id, sender_id, receiver_id, amount_cents)\nVALUES (?, ?, ?, ?, ?)",
 	Segments:  []string{"INSERT INTO transfer_receipts (idempotency_key, org_id, sender_id, receiver_id, amount_cents)\n", "", ", ", ", ", ", ", ", ", "", ""},
-	Slots: []runtime.Slot{
-		{Kind: runtime.SlotInsertValuesOpen},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotInsertValuesClose},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotInsertValuesOpen},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotInsertValuesClose},
 	},
 })
 
-func expandInsertTransferReceiptParams(dst *[]any, dialect runtime.Dialect, p paramsInsertTransferReceipt) error {
+func expandInsertTransferReceiptParams(dst *[]any, dialect rt.Dialect, p paramsInsertTransferReceipt) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.IdempotencyKey)
@@ -737,15 +743,15 @@ func expandInsertTransferReceiptParams(dst *[]any, dialect runtime.Dialect, p pa
 	return nil
 }
 
-func computeInsertTransferReceiptKey(p paramsInsertTransferReceipt) (runtime.VariantKey, uint64, uint64, int) {
+func computeInsertTransferReceiptKey(p paramsInsertTransferReceipt) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec runtime.Order
+	var orderSpec rt.Order
 	var hasSeek bool
-	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 9
-	vk := runtime.MakeVariantKey(descInsertTransferReceipt.StmtID, colMask, flagMask, orderKey)
+	vk := rt.MakeVariantKey(descInsertTransferReceipt.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -758,14 +764,14 @@ func (q *Queries) InsertTransferReceipt(ctx context.Context, idempotencyKey stri
 		AmountCents:    amountCents,
 	}
 	vk, colMask, flagMask, approxArgs := computeInsertTransferReceiptKey(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
-	defer runtime.ReleaseArgs(argBuf)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
 	_ = expandInsertTransferReceiptParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descInsertTransferReceipt.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[5], sqlDialect, descInsertTransferReceipt, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descInsertTransferReceipt.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[5], sqlDialect, descInsertTransferReceipt, &in, (*argBuf)...)
 }
 
 func (pl *Pipeline) InsertTransferReceipt(idempotencyKey string, orgID int64, senderID int64, receiverID int64, amountCents int64) *runtime.ExecFuture {
@@ -777,17 +783,18 @@ func (pl *Pipeline) InsertTransferReceipt(idempotencyKey string, orgID int64, se
 		AmountCents:    amountCents,
 	}
 	vk, colMask, flagMask, approxArgs := computeInsertTransferReceiptKey(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
+	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandInsertTransferReceiptParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[runtime.ManagedStmt]
+	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[5]
 	}
-	return pl.p.QueueExec(descInsertTransferReceipt.StmtID, descInsertTransferReceipt, in, vk, slot, argBuf, expandErr)
+	fut := pl.p.QueueExec(descInsertTransferReceipt.StmtID, descInsertTransferReceipt, in, vk, slot, argBuf, expandErr)
+	return (*runtime.ExecFuture)(fut)
 }
 
 type paramsInsertAuditEvent struct {
@@ -797,22 +804,22 @@ type paramsInsertAuditEvent struct {
 	AmountCents int64
 }
 
-var descInsertAuditEvent = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
+var descInsertAuditEvent = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "InsertAuditEvent",
-	StmtVerb:  runtime.VerbInsert,
+	StmtVerb:  rt.VerbInsert,
 	StaticSQL: "INSERT INTO audit_events (org_id, account_id, event_type, amount_cents)\nVALUES (?, ?, ?, ?)",
 	Segments:  []string{"INSERT INTO audit_events (org_id, account_id, event_type, amount_cents)\n", "", ", ", ", ", ", ", "", ""},
-	Slots: []runtime.Slot{
-		{Kind: runtime.SlotInsertValuesOpen},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotInsertValuesClose},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotInsertValuesOpen},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotInsertValuesClose},
 	},
 })
 
-func expandInsertAuditEventParams(dst *[]any, dialect runtime.Dialect, p paramsInsertAuditEvent) error {
+func expandInsertAuditEventParams(dst *[]any, dialect rt.Dialect, p paramsInsertAuditEvent) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.OrgID)
@@ -822,15 +829,15 @@ func expandInsertAuditEventParams(dst *[]any, dialect runtime.Dialect, p paramsI
 	return nil
 }
 
-func computeInsertAuditEventKey(p paramsInsertAuditEvent) (runtime.VariantKey, uint64, uint64, int) {
+func computeInsertAuditEventKey(p paramsInsertAuditEvent) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec runtime.Order
+	var orderSpec rt.Order
 	var hasSeek bool
-	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 8
-	vk := runtime.MakeVariantKey(descInsertAuditEvent.StmtID, colMask, flagMask, orderKey)
+	vk := rt.MakeVariantKey(descInsertAuditEvent.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -842,14 +849,14 @@ func (q *Queries) InsertAuditEvent(ctx context.Context, orgID int64, accountID i
 		AmountCents: amountCents,
 	}
 	vk, colMask, flagMask, approxArgs := computeInsertAuditEventKey(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
-	defer runtime.ReleaseArgs(argBuf)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
 	_ = expandInsertAuditEventParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descInsertAuditEvent.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[6], sqlDialect, descInsertAuditEvent, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descInsertAuditEvent.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[6], sqlDialect, descInsertAuditEvent, &in, (*argBuf)...)
 }
 
 func (pl *Pipeline) InsertAuditEvent(orgID int64, accountID int64, eventType string, amountCents int64) *runtime.ExecFuture {
@@ -860,36 +867,37 @@ func (pl *Pipeline) InsertAuditEvent(orgID int64, accountID int64, eventType str
 		AmountCents: amountCents,
 	}
 	vk, colMask, flagMask, approxArgs := computeInsertAuditEventKey(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
+	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandInsertAuditEventParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[runtime.ManagedStmt]
+	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[6]
 	}
-	return pl.p.QueueExec(descInsertAuditEvent.StmtID, descInsertAuditEvent, in, vk, slot, argBuf, expandErr)
+	fut := pl.p.QueueExec(descInsertAuditEvent.StmtID, descInsertAuditEvent, in, vk, slot, argBuf, expandErr)
+	return (*runtime.ExecFuture)(fut)
 }
 
 type paramsUpsertAccountBalances struct {
 	Items []AccountSettlement
 }
 
-var descUpsertAccountBalances = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
+var descUpsertAccountBalances = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "UpsertAccountBalances",
-	StmtVerb: runtime.VerbInsert,
+	StmtVerb: rt.VerbInsert,
 	Segments: []string{"INSERT INTO accounts (org_id, id, currency, balance_cents, status)\n", "", "", "\nON CONFLICT (org_id, id)\nDO UPDATE SET balance_cents = accounts.balance_cents + EXCLUDED.balance_cents"},
-	Slots: []runtime.Slot{
-		{Kind: runtime.SlotInsertTupleValuesOpen},
-		{Kind: runtime.SlotTupleSlice, Tuple: &runtime.TupleDescriptor{Segments: []string{"", ", ", ", ", ", ", ", 'active'"}, NumFields: 4}},
-		{Kind: runtime.SlotInsertTupleValuesClose},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotInsertTupleValuesOpen},
+		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"", ", ", ", ", ", ", ", 'active'"}, NumFields: 4}},
+		{Kind: rt.SlotInsertTupleValuesClose},
 	},
 	NumTuples: 1,
 })
 
-func expandUpsertAccountBalancesParams(dst *[]any, dialect runtime.Dialect, p paramsUpsertAccountBalances) error {
+func expandUpsertAccountBalancesParams(dst *[]any, dialect rt.Dialect, p paramsUpsertAccountBalances) error {
 	_ = dialect
 	_ = p
 	if len(p.Items) == 0 {
@@ -903,7 +911,7 @@ func expandUpsertAccountBalancesParams(dst *[]any, dialect runtime.Dialect, p pa
 			*dst = append(*dst, p.Items[i].DeltaCents)
 		}
 	} else {
-		idxBuf := runtime.AcquireIndices(len(p.Items))
+		idxBuf := rt.AcquireIndices(len(p.Items))
 		idx := *idxBuf
 		slices.SortFunc(idx, func(i, j int) int { return compareAccountSettlement(p.Items[i], p.Items[j]) })
 		for _, k := range idx {
@@ -912,29 +920,29 @@ func expandUpsertAccountBalancesParams(dst *[]any, dialect runtime.Dialect, p pa
 			*dst = append(*dst, p.Items[k].Currency)
 			*dst = append(*dst, p.Items[k].DeltaCents)
 		}
-		runtime.ReleaseIndices(idxBuf)
+		rt.ReleaseIndices(idxBuf)
 	}
 	return nil
 }
 
-func computeUpsertAccountBalancesKey(p paramsUpsertAccountBalances) (runtime.VariantKey, uint64, uint64, int) {
+func computeUpsertAccountBalancesKey(p paramsUpsertAccountBalances) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec runtime.Order
+	var orderSpec rt.Order
 	var hasSeek bool
-	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
 	var d0 uint64
 	d0 = uint64(len(p.Items))
 	approxArgs += len(p.Items) * 4
-	vk := runtime.MakeVariantKey(descUpsertAccountBalances.StmtID, colMask, flagMask, orderKey, d0)
+	vk := rt.MakeVariantKey(descUpsertAccountBalances.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
 func (q *Queries) UpsertAccountBalances(ctx context.Context, items []AccountSettlement) (sql.Result, error) {
 	if len(items) == 0 {
-		return runtime.BatchExecResult{}, nil
+		return rt.BatchExecResult{}, nil
 	}
 	totalRows := len(items)
 	p := paramsUpsertAccountBalances{
@@ -942,12 +950,12 @@ func (q *Queries) UpsertAccountBalances(ctx context.Context, items []AccountSett
 	}
 	var sortedIdx *[]int
 	if !isAccountSettlementSorted(items) {
-		sortedIdx = runtime.AcquireIndices(totalRows)
-		defer runtime.ReleaseIndices(sortedIdx)
+		sortedIdx = rt.AcquireIndices(totalRows)
+		defer rt.ReleaseIndices(sortedIdx)
 		slices.SortFunc(*sortedIdx, func(i, j int) int { return compareAccountSettlement(items[i], items[j]) })
 	}
 	_, colMask, flagMask, _ := computeUpsertAccountBalancesKey(p)
-	shapeTag := runtime.ComputeBatchShapeTag(colMask, flagMask)
+	shapeTag := rt.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 4)
 	firstChunk := q.cache.PlanBatchChunk(descUpsertAccountBalances.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	txCache := q.txCache
@@ -958,10 +966,10 @@ func (q *Queries) UpsertAccountBalances(ctx context.Context, items []AccountSett
 		if err != nil {
 			return nil, err
 		}
-		txCache = runtime.NewTxStmtCache(autoTx)
+		txCache = rt.NewTxStmtCache(autoTx)
 		defer func() { _ = txCache.Close() }()
 	}
-	var batchRes runtime.BatchExecResult
+	var batchRes rt.BatchExecResult
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
 		if offset > 0 {
@@ -971,7 +979,7 @@ func (q *Queries) UpsertAccountBalances(ctx context.Context, items []AccountSett
 		chunkP := p
 		chunkP.Items = chunkRows
 		vk, _, _, approxArgs := computeUpsertAccountBalancesKey(chunkP)
-		argBuf := runtime.AcquireArgsCap(approxArgs)
+		argBuf := rt.AcquireArgsCap(approxArgs)
 		if sortedIdx == nil {
 			_ = expandUpsertAccountBalancesParams(argBuf, sqlDialect, chunkP)
 		} else {
@@ -985,20 +993,20 @@ func (q *Queries) UpsertAccountBalances(ctx context.Context, items []AccountSett
 		}
 		var tupleLensBuf [1]int
 		tupleLensBuf[0] = len(chunkP.Items)
-		in := runtime.RenderInput{
+		in := rt.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
 			TupleLens: tupleLensBuf[:],
 		}
 		res, err := q.cache.Exec(ctx, q.db, txCache, q.usePrepared, vk, descUpsertAccountBalances.StmtID, shapeTag, chunkSize, nil, sqlDialect, descUpsertAccountBalances, &in, (*argBuf)...)
-		runtime.ReleaseArgs(argBuf)
+		rt.ReleaseArgs(argBuf)
 		if err != nil {
 			if autoTx != nil {
 				_ = autoTx.Rollback()
 			}
 			return nil, err
 		}
-		batchRes.Add(res)
+		rt.AddResult(&batchRes, res)
 		offset += chunkSize
 	}
 	if autoTx != nil {
@@ -1011,25 +1019,26 @@ func (q *Queries) UpsertAccountBalances(ctx context.Context, items []AccountSett
 
 func (pl *Pipeline) UpsertAccountBalances(items []AccountSettlement) *runtime.ExecFuture {
 	if len(items) == 0 {
-		return pl.p.QueueExecNoop()
+		return (*runtime.ExecFuture)(pl.p.QueueExecNoop())
 	}
 	p := paramsUpsertAccountBalances{
 		Items: items,
 	}
 	vk, colMask, flagMask, approxArgs := computeUpsertAccountBalancesKey(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
+	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandUpsertAccountBalancesParams(argBuf, sqlDialect, p)
-	if len(p.Items) > runtime.MaxRowsPerStatement(sqlDialect, 0, 4) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "UpsertAccountBalances", Items: len(p.Items), Limit: runtime.MaxRowsPerStatement(sqlDialect, 0, 4), Pipeline: true}
+	if len(p.Items) > rt.MaxRowsPerStatement(sqlDialect, 0, 4) && expandErr == nil {
+		expandErr = &runtime.CollectionTooLargeError{Statement: "UpsertAccountBalances", Items: len(p.Items), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 4), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Items)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		TupleLens: tupleLensBuf[:],
 	}
-	return pl.p.QueueExec(descUpsertAccountBalances.StmtID, descUpsertAccountBalances, in, vk, nil, argBuf, expandErr)
+	fut := pl.p.QueueExec(descUpsertAccountBalances.StmtID, descUpsertAccountBalances, in, vk, nil, argBuf, expandErr)
+	return (*runtime.ExecFuture)(fut)
 }
 
 // UpsertAccountBalancesStream runs UpsertAccountBalances over the items rows pulled from seq, in chunks, and sums the results.
@@ -1047,7 +1056,7 @@ func (q *Queries) UpsertAccountBalancesStream(ctx context.Context, seq iter.Seq2
 		*bufPtr = chunk[:0]
 		accountSettlementChunkPool.Put(bufPtr)
 	}()
-	var batchRes runtime.BatchExecResult
+	var batchRes rt.BatchExecResult
 	flushChunk := func() error {
 		if len(chunk) == 0 {
 			return nil
@@ -1056,7 +1065,7 @@ func (q *Queries) UpsertAccountBalancesStream(ctx context.Context, seq iter.Seq2
 		if err != nil {
 			return err
 		}
-		batchRes.Add(res)
+		rt.AddResult(&batchRes, res)
 		chunk = chunk[:0]
 		return nil
 	}

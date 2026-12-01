@@ -20,6 +20,7 @@ import (
 	"github.com/go-sql-driver/mysql"
 
 	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen/runtime/rt"
 )
 
 // ---- scripted rows ----
@@ -205,12 +206,12 @@ func isCommitError(err error) bool {
 
 // A batch of ops [select, update with an assertion]: its result sets are the select's rows and the summary
 // row (@sqlgen_f, @sqlgen_n1).
-func selUpdOps(scanErr error, scanned *int64) []runtime.PipelineOp {
-	sel := &runtime.QueryDescriptor{Name: "Sel", StmtVerb: runtime.VerbSelect, Segments: []string{"SELECT id, v FROM t WHERE id = ", ""}, Slots: []runtime.Slot{{Kind: runtime.SlotScalar}}}
-	upd := &runtime.QueryDescriptor{Name: "Upd", StmtVerb: runtime.VerbUpdate, Segments: []string{"UPDATE t SET v = ", " WHERE id = ", ""}, Slots: []runtime.Slot{{Kind: runtime.SlotScalar}, {Kind: runtime.SlotScalar}}}
-	return []runtime.PipelineOp{
-		{Desc: sel, Args: []any{int64(1)}, HasResultCols: true, Decorators: runtime.OpDecorators{AssertRows: -1}, ScanWireRows: scanFn(scanErr, scanned)},
-		{Desc: upd, Args: []any{int64(5), int64(1)}, Decorators: runtime.OpDecorators{AssertRows: 1}},
+func selUpdOps(scanErr error, scanned *int64) []rt.PipelineOp {
+	sel := &rt.QueryDescriptor{Name: "Sel", StmtVerb: rt.VerbSelect, Segments: []string{"SELECT id, v FROM t WHERE id = ", ""}, Slots: []rt.Slot{{Kind: rt.SlotScalar}}}
+	upd := &rt.QueryDescriptor{Name: "Upd", StmtVerb: rt.VerbUpdate, Segments: []string{"UPDATE t SET v = ", " WHERE id = ", ""}, Slots: []rt.Slot{{Kind: rt.SlotScalar}, {Kind: rt.SlotScalar}}}
+	return []rt.PipelineOp{
+		{Desc: sel, Args: []any{int64(1)}, HasResultCols: true, Decorators: rt.OpDecorators{AssertRows: -1}, ScanWireRows: scanFn(scanErr, scanned)},
+		{Desc: upd, Args: []any{int64(5), int64(1)}, Decorators: rt.OpDecorators{AssertRows: 1}},
 	}
 }
 
@@ -301,7 +302,7 @@ func TestSummaryIntAndAsString(t *testing.T) {
 }
 
 func TestWireFlavorAndErrorTypes(t *testing.T) {
-	if (&userConn{}).WireFlavor() != runtime.WireFlavorMySQL {
+	if (&userConn{}).WireFlavor() != rt.WireFlavorMySQL {
 		t.Error("WireFlavor")
 	}
 	se := &scanError{err: errTransport}
@@ -563,7 +564,7 @@ func (c *validConn) IsValid() bool { return c.valid && !c.closed }
 
 func TestUserConnPipelines(t *testing.T) {
 	ctx := context.Background()
-	ops := func() []runtime.PipelineOp { return selUpdOps(nil, nil) }
+	ops := func() []rt.PipelineOp { return selUpdOps(nil, nil) }
 	facts := func() resp { return resp{rows: rowsOf(one(int64(1<<20), []byte("utf8mb4"), []byte("8.4.0")))} }
 	// a later companion: the connector has probed already, init reads the session facts only
 	next := func(batches ...resp) *validConn {
@@ -603,7 +604,7 @@ func TestUserConnPipelines(t *testing.T) {
 	third.script = []resp{{err: driver.ErrBadConn}}
 	fourth := next(resp{err: driver.ErrBadConn})
 	multi.conns = []driver.Conn{fourth}
-	if err := u.ExecTxPipeline(ctx, nil, ops()); !errors.Is(err, runtime.ErrWireNotApplicable) || !errors.Is(err, driver.ErrBadConn) || isCommitError(err) || u.pipe != nil {
+	if err := u.ExecTxPipeline(ctx, nil, ops()); !errors.Is(err, rt.ErrWireNotApplicable) || !errors.Is(err, driver.ErrBadConn) || isCommitError(err) || u.pipe != nil {
 		t.Fatalf("err = %v", err)
 	}
 	// a batch that breaks the companion (the driver marks it invalid) drops it
@@ -620,7 +621,7 @@ func TestUserConnPipelines(t *testing.T) {
 		t.Fatalf("err = %v, companion kept = %v", err, u.pipe != nil)
 	}
 	// a companion that cannot be opened: the sequential path
-	if err := u.ExecTxPipeline(ctx, nil, ops()); !errors.Is(err, runtime.ErrWireNotApplicable) || !errors.Is(err, errTransport) || u.pipe != nil {
+	if err := u.ExecTxPipeline(ctx, nil, ops()); !errors.Is(err, rt.ErrWireNotApplicable) || !errors.Is(err, errTransport) || u.pipe != nil {
 		t.Fatalf("no companion can be opened: err = %v", err)
 	}
 	// closing the pooled connection closes its companion
@@ -641,7 +642,7 @@ func TestUserConnPipelines(t *testing.T) {
 	multi = &seqConnector{conns: []driver.Conn{refusing}}
 	u = &userConn{Conn: &minConn{}, c: &connector{loc: time.UTC, multi: multi}}
 	for i := 0; i < 2; i++ {
-		if err := u.ExecTxPipeline(ctx, nil, ops()); !errors.Is(err, runtime.ErrWireNotApplicable) {
+		if err := u.ExecTxPipeline(ctx, nil, ops()); !errors.Is(err, rt.ErrWireNotApplicable) {
 			t.Fatalf("not capable, pipeline %d: %v", i, err)
 		}
 	}
@@ -712,22 +713,22 @@ func TestForwardingToADriverConnWithEveryInterface(t *testing.T) {
 
 func TestExecGuards(t *testing.T) {
 	ctx := context.Background()
-	ops := func() []runtime.PipelineOp { return selUpdOps(nil, nil) }
+	ops := func() []rt.PipelineOp { return selUpdOps(nil, nil) }
 
 	// render errors pass through, nothing is sent
 	mc := &minConn{}
 	cn := newConn(mc)
 	bad := ops()
 	bad[1].Args = []any{make(chan int), int64(1)}
-	if err := cn.exec(ctx, nil, bad); !errors.Is(err, runtime.ErrWireNotApplicable) {
+	if err := cn.exec(ctx, nil, bad); !errors.Is(err, rt.ErrWireNotApplicable) {
 		t.Fatalf("render error: %v", err)
 	}
-	if err := cn.exec(ctx, &sql.TxOptions{Isolation: sql.LevelLinearizable}, ops()); !errors.Is(err, runtime.ErrWireNotApplicable) {
+	if err := cn.exec(ctx, &sql.TxOptions{Isolation: sql.LevelLinearizable}, ops()); !errors.Is(err, rt.ErrWireNotApplicable) {
 		t.Fatalf("isolation: %v", err)
 	}
 	// oversized batch
 	cn.maxPacket = 64
-	if err := cn.exec(ctx, nil, ops()); !errors.Is(err, runtime.ErrWireNotApplicable) || !strings.Contains(err.Error(), "max_allowed_packet") {
+	if err := cn.exec(ctx, nil, ops()); !errors.Is(err, rt.ErrWireNotApplicable) || !strings.Contains(err.Error(), "max_allowed_packet") {
 		t.Fatalf("oversized: %v", err)
 	}
 	if len(mc.log()) != 0 {
@@ -780,9 +781,9 @@ func TestSendAssertionFailure(t *testing.T) {
 func TestSendAbort(t *testing.T) {
 	ctx := context.Background()
 	stop := errors.New("stop")
-	abortOp := runtime.PipelineOp{Desc: &runtime.QueryDescriptor{Name: "Abort"}, Decorators: runtime.OpDecorators{AssertRows: -1, IsAbort: true}, AbortErr: stop}
+	abortOp := rt.PipelineOp{Desc: &rt.QueryDescriptor{Name: "Abort"}, Decorators: rt.OpDecorators{AssertRows: -1, IsAbort: true}, AbortErr: stop}
 	mc := &minConn{script: []resp{{rows: rowsOf(sumSet(int64(0)))}}}
-	ops := []runtime.PipelineOp{abortOp}
+	ops := []rt.PipelineOp{abortOp}
 	err := newConn(mc).exec(ctx, nil, ops)
 	if err != stop || ops[0].Err != stop {
 		t.Fatalf("err = %v", err)
@@ -850,11 +851,11 @@ func TestScanErrorDrainsTheRemainingResultSets(t *testing.T) {
 	ctx := context.Background()
 	scanErr := errors.New("fake: scan")
 	var second int64
-	sel := &runtime.QueryDescriptor{Name: "Sel", StmtVerb: runtime.VerbSelect, Segments: []string{"SELECT id, v FROM t WHERE id = ", ""}, Slots: []runtime.Slot{{Kind: runtime.SlotScalar}}}
-	mk := func() []runtime.PipelineOp {
-		return []runtime.PipelineOp{
-			{Desc: sel, Args: []any{int64(1)}, HasResultCols: true, Decorators: runtime.OpDecorators{AssertRows: -1}, ScanWireRows: scanFn(scanErr, nil)},
-			{Desc: sel, Args: []any{int64(2)}, HasResultCols: true, Decorators: runtime.OpDecorators{AssertRows: -1}, ScanWireRows: scanFn(nil, &second)},
+	sel := &rt.QueryDescriptor{Name: "Sel", StmtVerb: rt.VerbSelect, Segments: []string{"SELECT id, v FROM t WHERE id = ", ""}, Slots: []rt.Slot{{Kind: rt.SlotScalar}}}
+	mk := func() []rt.PipelineOp {
+		return []rt.PipelineOp{
+			{Desc: sel, Args: []any{int64(1)}, HasResultCols: true, Decorators: rt.OpDecorators{AssertRows: -1}, ScanWireRows: scanFn(scanErr, nil)},
+			{Desc: sel, Args: []any{int64(2)}, HasResultCols: true, Decorators: rt.OpDecorators{AssertRows: -1}, ScanWireRows: scanFn(nil, &second)},
 		}
 	}
 	// without assertions there is no summary at all
@@ -954,7 +955,7 @@ func TestFailRecoversAndAttributes(t *testing.T) {
 	}
 
 	// a batch without a guard has no prepared statement to deallocate
-	noGuard := func() []runtime.PipelineOp {
+	noGuard := func() []rt.PipelineOp {
 		ops := selUpdOps(nil, nil)
 		ops[1].Decorators.AssertRows = -1
 		return ops
@@ -1018,15 +1019,15 @@ func TestSetRowsHidesTheRowCounter(t *testing.T) {
 // RETURNING (MariaDB): a guarded INSERT ... RETURNING has its counter column trimmed on the way in.
 func TestReturningStatementTrimsTheCounter(t *testing.T) {
 	ctx := context.Background()
-	ret := &runtime.QueryDescriptor{
-		Name: "InsRet", StmtVerb: runtime.VerbInsert,
+	ret := &rt.QueryDescriptor{
+		Name: "InsRet", StmtVerb: rt.VerbInsert,
 		Segments: []string{"INSERT INTO t (id, v) ", "", ", ", "", " RETURNING ", ""},
-		Slots:    []runtime.Slot{{Kind: runtime.SlotInsertValuesOpen}, {Kind: runtime.SlotScalar}, {Kind: runtime.SlotScalar}, {Kind: runtime.SlotInsertValuesClose}, {Kind: runtime.SlotSelectCols}},
+		Slots:    []rt.Slot{{Kind: rt.SlotInsertValuesOpen}, {Kind: rt.SlotScalar}, {Kind: rt.SlotScalar}, {Kind: rt.SlotInsertValuesClose}, {Kind: rt.SlotSelectCols}},
 
 		SelectColExprs: []string{"id", "v"},
 	}
-	ops := []runtime.PipelineOp{{Desc: ret, Args: []any{int64(7), int64(70)}, HasResultCols: true, IsSingleRow: true,
-		Decorators:   runtime.OpDecorators{AssertRows: 1},
+	ops := []rt.PipelineOp{{Desc: ret, Args: []any{int64(7), int64(70)}, HasResultCols: true, IsSingleRow: true,
+		Decorators:   rt.OpDecorators{AssertRows: 1},
 		ScanWireRows: scanFn(nil, nil)}}
 	mc := &minConn{script: []resp{{rows: rowsOf(
 		fset{cols: []string{"id", "v", "k"}, rows: [][]driver.Value{{int64(7), int64(70), int64(1)}}},
@@ -1042,7 +1043,7 @@ func TestReturningStatementTrimsTheCounter(t *testing.T) {
 	}
 	// without RETURNING support the batch cannot be expressed
 	cn.c.returning = false
-	if err := cn.exec(ctx, nil, ops); !errors.Is(err, runtime.ErrWireNotApplicable) {
+	if err := cn.exec(ctx, nil, ops); !errors.Is(err, rt.ErrWireNotApplicable) {
 		t.Fatalf("err = %v", err)
 	}
 }

@@ -209,21 +209,6 @@ func (f *fz) checkVariants(label string, v fzVar, ref []fzRow) {
 		}
 		f.connsIdle(label + ": after Each error")
 
-		// runtime.ErrStop ends the iteration early WITHOUT an error.
-		part = part[:0]
-		if err := v.Each(func(r fzRow) error {
-			part = append(part, r)
-			if len(part) == k {
-				return runtime.ErrStop
-			}
-			return nil
-		}); err != nil {
-			f.failf("%s: Each stopped with ErrStop after %d rows: err = %v, want nil", label, k, err)
-		} else if d := diffRows(part, ref[:k]); d != "" {
-			f.failf("%s: Each stopped with ErrStop after %d rows: %s", label, k, d)
-		}
-		f.connsIdle(label + ": after Each ErrStop")
-
 		// A panicking callback still releases the rows (and the connection).
 		func() {
 			defer func() {

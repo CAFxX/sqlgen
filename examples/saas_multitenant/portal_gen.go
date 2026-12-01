@@ -6,20 +6,21 @@ import (
 	"context"
 	"database/sql"
 	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen/runtime/rt"
 	"iter"
 )
 
 // The runtime contract this file was generated for: it does not compile against another.
-const _ = runtime.GeneratedCodeV1
+const _ = rt.GeneratedCodeV2
 
-const sqlDialect = runtime.DialectQuestion
-const sqlEngine = runtime.EngineSQLite
+const sqlDialect = rt.DialectQuestion
+const sqlEngine = rt.EngineSQLite
 
 // Queries executes strongly-typed SQL statements backed by a two-tier adaptive statement cache.
 type Queries struct {
 	db          *sql.DB
-	cache       *runtime.StmtCache
-	txCache     *runtime.TxStmtCache
+	cache       *rt.StmtCache
+	txCache     *rt.TxStmtCache
 	usePrepared bool
 }
 
@@ -28,7 +29,7 @@ type Queries struct {
 func New(db *sql.DB, opts ...runtime.CacheOption) *Queries {
 	return &Queries{
 		db:          db,
-		cache:       runtime.NewStmtCache(opts...),
+		cache:       rt.NewStmtCache(opts...),
 		usePrepared: true,
 	}
 }
@@ -54,7 +55,7 @@ func (q *Queries) WithPrepared(enabled bool) *Queries {
 // WithTx returns a Queries view bound to tx with safe ManagedStmt reference tracking.
 func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 	cp := *q
-	cp.txCache = runtime.NewTxStmtCache(tx)
+	cp.txCache = rt.NewTxStmtCache(tx)
 	return &cp
 }
 
@@ -63,7 +64,7 @@ func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Quer
 	if fn == nil {
 		return runtime.ErrNilArgument
 	}
-	return runtime.RunTxWithRetry(ctx, q.db, q.txCache, txOpts, opts, func(tc *runtime.TxStmtCache) error {
+	return rt.RunTxWithRetry(ctx, q.db, q.txCache, txOpts, opts, func(tc *rt.TxStmtCache) error {
 		txQ := *q
 		txQ.txCache = tc
 		return fn(&txQ)
@@ -72,13 +73,13 @@ func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Quer
 
 // Pipeline queues strongly-typed SQL operations for single-roundtrip execution or sequential fallback.
 type Pipeline struct {
-	p *runtime.Pipeline
+	p *rt.Pipeline
 	q *Queries // nil for a view made by WrapPipeline
 }
 
 // Pipeline creates a new Pipeline bound to ctx.
 func (q *Queries) Pipeline(ctx context.Context) *Pipeline {
-	return &Pipeline{p: runtime.NewPipeline(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine), q: q}
+	return &Pipeline{p: rt.NewPipeline(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine), q: q}
 }
 
 // PipelineTx executes a transactional pipeline batch with optional retry policy.
@@ -86,7 +87,7 @@ func (q *Queries) PipelineTx(ctx context.Context, txOpts *sql.TxOptions, fn func
 	if fn == nil {
 		return runtime.ErrNilArgument
 	}
-	return runtime.RunPipelineTx(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine, txOpts, opts, func(p *runtime.Pipeline) error {
+	return rt.RunPipelineTx(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine, txOpts, opts, func(p *rt.Pipeline) error {
 		return fn(&Pipeline{p: p, q: q})
 	})
 }
@@ -96,24 +97,24 @@ func (q *Queries) PipelineTx(ctx context.Context, txOpts *sql.TxOptions, fn func
 // and round trip. p keeps its database, transaction, cache and lifecycle; the view cannot Flush it. An
 // operation fails the pipeline with runtime.ErrInvalidArgument when p runs on another engine.
 func WrapPipeline(p *runtime.Pipeline) *Pipeline {
-	if p == nil {
-		panic("sqlgen: WrapPipeline of a nil *runtime.Pipeline")
+	if !rt.ValidPipeline((*rt.Pipeline)(p)) {
+		panic("sqlgen: WrapPipeline of a nil or zero *runtime.Pipeline: pass the Runtime() of a pipeline")
 	}
-	return &Pipeline{p: p}
+	return &Pipeline{p: (*rt.Pipeline)(p)}
 }
 
 // Runtime returns the pipeline pl queues on, for the WrapPipeline of another generated package.
-func (pl *Pipeline) Runtime() *runtime.Pipeline { return pl.p }
+func (pl *Pipeline) Runtime() *runtime.Pipeline { return (*runtime.Pipeline)(pl.p) }
 
 // Abort fails the pipeline with err when the operation runs (inside an If arm: when the arm is taken);
-// the transaction rolls back. See runtime.Pipeline.Abort.
+// the transaction rolls back.
 func (pl *Pipeline) Abort(err error) { pl.p.Abort(err) }
 
-// Flush runs the queued operations (outside PipelineTx). See runtime.Pipeline.Flush. A view made by
+// Flush runs the queued operations (outside PipelineTx). A view made by
 // WrapPipeline cannot flush: the pipeline's owner does.
 func (pl *Pipeline) Flush() error {
 	if pl.q == nil {
-		return runtime.InvalidArgument("Flush was called on a view made by WrapPipeline; the pipeline's owner flushes it")
+		return rt.InvalidArgument("Flush was called on a view made by WrapPipeline; the pipeline's owner flushes it")
 	}
 	return pl.p.Flush()
 }
@@ -122,10 +123,10 @@ func (pl *Pipeline) Flush() error {
 // them only when cond holds. That handle can queue only while fn runs, and no other handle can meanwhile.
 // Add arms with ElseIf and Else (at most one arm runs); Taken(i) reports which one ran.
 func (pl *Pipeline) If(cond runtime.PipelineCond, fn func(*Pipeline)) *runtime.IfChain[*Pipeline] {
-	return runtime.If(pl.p, cond, fn, pl.arm)
+	return (*runtime.IfChain[*Pipeline])(rt.If(pl.p, rt.PipelineCond(cond), fn, pl.arm))
 }
 
-func (pl *Pipeline) arm(h *runtime.Pipeline) *Pipeline { return &Pipeline{p: h, q: pl.q} }
+func (pl *Pipeline) arm(h *rt.Pipeline) *Pipeline { return &Pipeline{p: h, q: pl.q} }
 
 // MemberRow is a row of the statements that return it. A field the call did not fill holds its zero value:
 // a column left out of the call's SelectCols mask.
@@ -190,52 +191,52 @@ type SearchMembersParams struct {
 	SelectCols     SearchMembersCols
 }
 
-var descSearchMembers = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
+var descSearchMembers = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "SearchMembers",
-	StmtVerb:    runtime.VerbSelect,
+	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"m.id"},
 	SortKeyMods: []string{"ASC"},
 	Segments:    []string{"SELECT\n  ", "\n  ", "\n", "FROM members m\n", "\nWHERE m.org_id = ", "\n  ", "\n  ", "\n  ", "\n", "ORDER BY m.id ASC"},
-	Slots: []runtime.Slot{
-		{Kind: runtime.SlotSelectCols},
-		{Kind: runtime.SlotOptBlock, FlagBit: 0, Inner: &runtime.QueryDescriptor{
+	Slots: []rt.Slot{
+		{Kind: rt.SlotSelectCols},
+		{Kind: rt.SlotOptBlock, FlagBit: 0, Inner: &rt.QueryDescriptor{
 			Segments: []string{" , o.name AS org_name, o.plan AS org_plan"},
 		}},
-		{Kind: runtime.SlotColPreds},
-		{Kind: runtime.SlotOptBlock, FlagBit: 0, Inner: &runtime.QueryDescriptor{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotOptBlock, FlagBit: 0, Inner: &rt.QueryDescriptor{
 			Segments: []string{" JOIN orgs o ON o.id = m.org_id"},
 		}},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotOptBlock, FlagBit: 1, Inner: &runtime.QueryDescriptor{
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotOptBlock, FlagBit: 1, Inner: &rt.QueryDescriptor{
 			Segments: []string{" AND m.role = ", ""},
-			Slots: []runtime.Slot{
-				{Kind: runtime.SlotScalar},
+			Slots: []rt.Slot{
+				{Kind: rt.SlotScalar},
 			},
 		}},
-		{Kind: runtime.SlotOptBlock, FlagBit: 2, Inner: &runtime.QueryDescriptor{
+		{Kind: rt.SlotOptBlock, FlagBit: 2, Inner: &rt.QueryDescriptor{
 			Segments: []string{" AND m.status IN (", ")"},
-			Slots: []runtime.Slot{
-				{Kind: runtime.SlotSlice},
+			Slots: []rt.Slot{
+				{Kind: rt.SlotSlice},
 			},
 			NumSlices: 1,
 		}},
-		{Kind: runtime.SlotOptBlock, FlagBit: 3, Inner: &runtime.QueryDescriptor{
+		{Kind: rt.SlotOptBlock, FlagBit: 3, Inner: &rt.QueryDescriptor{
 			Segments: []string{" AND m.score >= ", ""},
-			Slots: []runtime.Slot{
-				{Kind: runtime.SlotScalar},
+			Slots: []rt.Slot{
+				{Kind: rt.SlotScalar},
 			},
 		}},
-		{Kind: runtime.SlotSelectGuardHaving},
+		{Kind: rt.SlotSelectGuardHaving},
 	},
 	SelectColExprs: []string{"m.id", "m.org_id", "m.email", "m.role", "m.status", "m.score", "m.created_at"},
 	NumSlices:      1,
 })
 
-func expandSearchMembersParams(dst *[]any, dialect runtime.Dialect, p SearchMembersParams) error {
+func expandSearchMembersParams(dst *[]any, dialect rt.Dialect, p SearchMembersParams) error {
 	_ = dialect
 	_ = p
-	if err := runtime.CheckCols("SearchMembers", uint64(p.SelectCols), uint64(SearchMembersColsAll)); err != nil {
+	if err := rt.CheckCols("SearchMembers", uint64(p.SelectCols), uint64(SearchMembersColsAll)); err != nil {
 		return err
 	}
 	if p.WithOrgDetails {
@@ -260,11 +261,11 @@ func expandSearchMembersParams(dst *[]any, dialect runtime.Dialect, p SearchMemb
 	return nil
 }
 
-func expandSearchMembersArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+func expandSearchMembersArgs(dst *[]any, dialect rt.Dialect, params any) error {
 	return expandSearchMembersParams(dst, dialect, params.(SearchMembersParams))
 }
 
-func computeSearchMembersKey(p SearchMembersParams) (runtime.VariantKey, uint64, uint64, int) {
+func computeSearchMembersKey(p SearchMembersParams) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & SearchMembersColsAll)
@@ -284,16 +285,16 @@ func computeSearchMembersKey(p SearchMembersParams) (runtime.VariantKey, uint64,
 	if p.FilterMinScore {
 		flagMask |= 1 << 3
 	}
-	var orderSpec runtime.Order
+	var orderSpec rt.Order
 	var hasSeek bool
-	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 8
 	var d0 uint64
 	if p.FilterStatuses {
 		d0 = uint64(len(p.Statuses))
 		approxArgs += len(p.Statuses)
 	}
-	vk := runtime.MakeVariantKey(descSearchMembers.StmtID, colMask, flagMask, orderKey, d0)
+	vk := rt.MakeVariantKey(descSearchMembers.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -304,12 +305,12 @@ func SearchMembersQuery(p SearchMembersParams) runtime.Query {
 	if p.FilterStatuses {
 		sliceLensBuf[0] = len(p.Statuses)
 	}
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		SliceLens: sliceLensBuf[:],
 	}
-	return runtime.NewQuery(descSearchMembers, in, p, expandSearchMembersArgs)
+	return rt.NewQuery(descSearchMembers, in, p, expandSearchMembersArgs)
 }
 
 func scanSearchMembersRow(scanner interface{ Scan(...any) error }, dst *MemberRow, colMask uint64, p SearchMembersParams) error {
@@ -367,7 +368,7 @@ func scanSearchMembersRow(scanner interface{ Scan(...any) error }, dst *MemberRo
 }
 
 func (q *Queries) SearchMembers(ctx context.Context, p SearchMembersParams) ([]MemberRow, error) {
-	return runtime.Collect(q.SearchMembersSeq(ctx, p))
+	return runtime.AppendTo(nil, q.SearchMembersSeq(ctx, p))
 }
 
 func (q *Queries) SearchMembersSeq(ctx context.Context, p SearchMembersParams) iter.Seq2[MemberRow, error] {
@@ -375,8 +376,8 @@ func (q *Queries) SearchMembersSeq(ctx context.Context, p SearchMembersParams) i
 		var zero MemberRow
 		vk, colMask, flagMask, approxArgs := computeSearchMembersKey(p)
 		_ = colMask
-		argBuf := runtime.AcquireArgsCap(approxArgs)
-		defer runtime.ReleaseArgs(argBuf)
+		argBuf := rt.AcquireArgsCap(approxArgs)
+		defer rt.ReleaseArgs(argBuf)
 		if err := expandSearchMembersParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
@@ -385,21 +386,21 @@ func (q *Queries) SearchMembersSeq(ctx context.Context, p SearchMembersParams) i
 		if p.FilterStatuses {
 			sliceLensBuf[0] = len(p.Statuses)
 		}
-		in := runtime.RenderInput{
+		in := rt.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
 			SliceLens: sliceLensBuf[:],
 		}
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descSearchMembers.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descSearchMembers, &in, (*argBuf)...)
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descSearchMembers.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descSearchMembers, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer runtime.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(&sqlRows, &ms)
 		var item MemberRow
 		for sqlRows.Next() {
 			if err := scanSearchMembersRow(sqlRows, &item, colMask, p); err != nil {
-				runtime.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(&sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -408,7 +409,7 @@ func (q *Queries) SearchMembersSeq(ctx context.Context, p SearchMembersParams) i
 			}
 		}
 		err = sqlRows.Err()
-		runtime.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(&sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -417,20 +418,21 @@ func (q *Queries) SearchMembersSeq(ctx context.Context, p SearchMembersParams) i
 
 func (pl *Pipeline) SearchMembers(p SearchMembersParams) *runtime.SliceFuture[MemberRow] {
 	vk, colMask, flagMask, approxArgs := computeSearchMembersKey(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
+	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandSearchMembersParams(argBuf, sqlDialect, p)
 	var sliceLensBuf [1]int
 	if p.FilterStatuses {
 		sliceLensBuf[0] = len(p.Statuses)
 	}
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		SliceLens: sliceLensBuf[:],
 	}
-	return runtime.QueueSlice(pl.p, descSearchMembers.StmtID, descSearchMembers, in, vk, nil, argBuf, expandErr,
-		func(rs runtime.RowScanner, dst *MemberRow) error { return scanSearchMembersRow(rs, dst, colMask, p) },
+	fut := rt.QueueSlice(pl.p, descSearchMembers.StmtID, descSearchMembers, in, vk, nil, argBuf, expandErr,
+		func(rs rt.RowScanner, dst *MemberRow) error { return scanSearchMembersRow(rs, dst, colMask, p) },
 	)
+	return (*runtime.SliceFuture[MemberRow])(fut)
 }
 
 // ListMembersPaginatedCols selects output columns of ListMembersPaginated: OR the ListMembersPaginatedCol<X> constants together. The zero value
@@ -455,10 +457,10 @@ type ListMembersPaginatedOrderCol uint8
 type ListMembersPaginatedOrderTerm uint8
 
 func (c ListMembersPaginatedOrderCol) Asc() ListMembersPaginatedOrderTerm {
-	return ListMembersPaginatedOrderTerm(runtime.Asc(uint8(c)))
+	return ListMembersPaginatedOrderTerm(rt.Asc(uint8(c)))
 }
 func (c ListMembersPaginatedOrderCol) Desc() ListMembersPaginatedOrderTerm {
-	return ListMembersPaginatedOrderTerm(runtime.Desc(uint8(c)))
+	return ListMembersPaginatedOrderTerm(rt.Desc(uint8(c)))
 }
 
 const (
@@ -470,19 +472,19 @@ const (
 
 // ListMembersPaginatedOrder is the sort of ListMembersPaginated, built by ListMembersPaginatedOrderOf. The zero ListMembersPaginatedOrder sorts by the last sort column
 // ascending. A cursor (ListMembersPaginatedSeek) is only valid with the order it was built under.
-type ListMembersPaginatedOrder struct{ o runtime.Order }
+type ListMembersPaginatedOrder struct{ o rt.Order }
 
 // ListMembersPaginatedOrderOf returns the sort of the given terms in their order; the last sort column, which breaks every
 // tie, is appended ascending (or descending after a descending term) when not named. A term list that repeats
 // a column makes the statement fail with runtime.ErrInvalidArgument.
 func ListMembersPaginatedOrderOf(terms ...ListMembersPaginatedOrderTerm) ListMembersPaginatedOrder {
-	return ListMembersPaginatedOrder{runtime.PackOrder(4, terms...)}
+	return ListMembersPaginatedOrder{rt.PackOrder(4, terms...)}
 }
 
 // ListMembersPaginatedSeek is the keyset cursor of ListMembersPaginated: the position after one row in the sort order it was built with
 // (ListMembersPaginatedSeekAfter, ListMembersPaginatedSeekAt). It is only valid with that order: any other order makes the statement
 // fail with runtime.ErrInvalidArgument. The zero value is the first page.
-type ListMembersPaginatedSeek struct{ s runtime.Seek }
+type ListMembersPaginatedSeek struct{ s rt.Seek }
 
 // ListMembersPaginatedSeekKey holds the values of the sort columns (m.role, m.score, m.created_at, m.id) of the row a page follows, for
 // example the values of a decoded page token. Pass it to ListMembersPaginatedSeekAt.
@@ -495,13 +497,13 @@ type ListMembersPaginatedSeekKey struct {
 
 // ListMembersPaginatedSeekAt returns the cursor positioned after the row with the sort column values key, in order.
 func ListMembersPaginatedSeekAt(order ListMembersPaginatedOrder, key ListMembersPaginatedSeekKey) ListMembersPaginatedSeek {
-	return ListMembersPaginatedSeek{runtime.NewSeek(order.o, []any{key.Role, key.Score, key.CreatedAt, key.ID})}
+	return ListMembersPaginatedSeek{rt.NewSeek(order.o, []any{key.Role, key.Score, key.CreatedAt, key.ID})}
 }
 
 // ListMembersPaginatedSeekAfter returns the cursor positioned after row in the sort order order: the rows that follow row
 // when the rows are sorted by order. Use it with that same order as the statement's sort.
 func ListMembersPaginatedSeekAfter(row MemberItem, order ListMembersPaginatedOrder) ListMembersPaginatedSeek {
-	return ListMembersPaginatedSeek{runtime.NewSeek(order.o, []any{row.Role, row.Score, row.CreatedAt, row.ID})}
+	return ListMembersPaginatedSeek{rt.NewSeek(order.o, []any{row.Role, row.Score, row.CreatedAt, row.ID})}
 }
 
 type ListMembersPaginatedParams struct {
@@ -512,49 +514,49 @@ type ListMembersPaginatedParams struct {
 	SelectCols ListMembersPaginatedCols
 }
 
-var descListMembersPaginated = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
+var descListMembersPaginated = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:       "ListMembersPaginated",
-	StmtVerb:   runtime.VerbSelect,
+	StmtVerb:   rt.VerbSelect,
 	TopOrderBy: true,
 	SortKeys:   []string{"m.role", "m.score", "m.created_at", "m.id"},
 	Segments:   []string{"SELECT\n  ", "\n", "FROM members m\nWHERE m.org_id = ", "\n  AND ", "\n", "ORDER BY ", "\nLIMIT ", ""},
-	Slots: []runtime.Slot{
-		{Kind: runtime.SlotSelectCols},
-		{Kind: runtime.SlotColPreds},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotSeek},
-		{Kind: runtime.SlotSelectGuardHaving},
-		{Kind: runtime.SlotOrder},
-		{Kind: runtime.SlotScalar},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotSelectCols},
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotSeek},
+		{Kind: rt.SlotSelectGuardHaving},
+		{Kind: rt.SlotOrder},
+		{Kind: rt.SlotScalar},
 	},
 	SelectColExprs: []string{"m.id", "m.org_id", "m.email", "m.role", "m.score", "m.created_at"},
 	OrderCols:      []string{"m.role", "m.score", "m.created_at", "m.id"},
 })
 
-func expandListMembersPaginatedParams(dst *[]any, dialect runtime.Dialect, p ListMembersPaginatedParams) error {
+func expandListMembersPaginatedParams(dst *[]any, dialect rt.Dialect, p ListMembersPaginatedParams) error {
 	_ = dialect
 	_ = p
-	if err := runtime.CheckCols("ListMembersPaginated", uint64(p.SelectCols), uint64(ListMembersPaginatedColsAll)); err != nil {
+	if err := rt.CheckCols("ListMembersPaginated", uint64(p.SelectCols), uint64(ListMembersPaginatedColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.OrgID)
 	if p.After.s.IsActive() {
-		if err := runtime.AppendSeekArgs(dst, dialect, "ListMembersPaginated", descListMembersPaginated.OrderCols, p.Sort.o, p.After.s); err != nil {
+		if err := rt.AppendSeekArgs(dst, dialect, "ListMembersPaginated", descListMembersPaginated.OrderCols, p.Sort.o, p.After.s); err != nil {
 			return err
 		}
 	}
-	if err := runtime.CheckOrder("ListMembersPaginated", descListMembersPaginated.OrderCols, p.Sort.o); err != nil {
+	if err := rt.CheckOrder("ListMembersPaginated", descListMembersPaginated.OrderCols, p.Sort.o); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.Limit)
 	return nil
 }
 
-func expandListMembersPaginatedArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+func expandListMembersPaginatedArgs(dst *[]any, dialect rt.Dialect, params any) error {
 	return expandListMembersPaginatedParams(dst, dialect, params.(ListMembersPaginatedParams))
 }
 
-func computeListMembersPaginatedKey(p ListMembersPaginatedParams) (runtime.VariantKey, uint64, uint64, int) {
+func computeListMembersPaginatedKey(p ListMembersPaginatedParams) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & ListMembersPaginatedColsAll)
@@ -565,26 +567,26 @@ func computeListMembersPaginatedKey(p ListMembersPaginatedParams) (runtime.Varia
 		colMask = 0
 	}
 	var flagMask uint64
-	var orderSpec runtime.Order
+	var orderSpec rt.Order
 	var hasSeek bool
 	hasSeek = p.After.s.IsActive()
 	orderSpec = p.Sort.o
-	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 8
-	vk := runtime.MakeVariantKey(descListMembersPaginated.StmtID, colMask, flagMask, orderKey)
+	vk := rt.MakeVariantKey(descListMembersPaginated.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
 // ListMembersPaginatedQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
 func ListMembersPaginatedQuery(p ListMembersPaginatedParams) runtime.Query {
 	_, colMask, flagMask, _ := computeListMembersPaginatedKey(p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		OrderSpec: p.Sort.o,
 		HasSeek:   p.After.s.IsActive(),
 	}
-	return runtime.NewQuery(descListMembersPaginated, in, p, expandListMembersPaginatedArgs)
+	return rt.NewQuery(descListMembersPaginated, in, p, expandListMembersPaginatedArgs)
 }
 
 func scanListMembersPaginatedRow(scanner interface{ Scan(...any) error }, dst *MemberItem, colMask uint64, p ListMembersPaginatedParams) error {
@@ -630,7 +632,7 @@ func scanListMembersPaginatedRow(scanner interface{ Scan(...any) error }, dst *M
 }
 
 func (q *Queries) ListMembersPaginated(ctx context.Context, p ListMembersPaginatedParams) ([]MemberItem, error) {
-	return runtime.Collect(q.ListMembersPaginatedSeq(ctx, p))
+	return runtime.AppendTo(nil, q.ListMembersPaginatedSeq(ctx, p))
 }
 
 func (q *Queries) ListMembersPaginatedSeq(ctx context.Context, p ListMembersPaginatedParams) iter.Seq2[MemberItem, error] {
@@ -638,28 +640,28 @@ func (q *Queries) ListMembersPaginatedSeq(ctx context.Context, p ListMembersPagi
 		var zero MemberItem
 		vk, colMask, flagMask, approxArgs := computeListMembersPaginatedKey(p)
 		_ = colMask
-		argBuf := runtime.AcquireArgsCap(approxArgs)
-		defer runtime.ReleaseArgs(argBuf)
+		argBuf := rt.AcquireArgsCap(approxArgs)
+		defer rt.ReleaseArgs(argBuf)
 		if err := expandListMembersPaginatedParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
-		in := runtime.RenderInput{
+		in := rt.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
 			OrderSpec: p.Sort.o,
 			HasSeek:   p.After.s.IsActive(),
 		}
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descListMembersPaginated.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descListMembersPaginated, &in, (*argBuf)...)
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descListMembersPaginated.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descListMembersPaginated, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer runtime.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(&sqlRows, &ms)
 		var item MemberItem
 		for sqlRows.Next() {
 			if err := scanListMembersPaginatedRow(sqlRows, &item, colMask, p); err != nil {
-				runtime.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(&sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -668,7 +670,7 @@ func (q *Queries) ListMembersPaginatedSeq(ctx context.Context, p ListMembersPagi
 			}
 		}
 		err = sqlRows.Err()
-		runtime.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(&sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -677,38 +679,37 @@ func (q *Queries) ListMembersPaginatedSeq(ctx context.Context, p ListMembersPagi
 
 func (pl *Pipeline) ListMembersPaginated(p ListMembersPaginatedParams) *runtime.SliceFuture[MemberItem] {
 	vk, colMask, flagMask, approxArgs := computeListMembersPaginatedKey(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
+	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandListMembersPaginatedParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		OrderSpec: p.Sort.o,
 		HasSeek:   p.After.s.IsActive(),
 	}
-	return runtime.QueueSlice(pl.p, descListMembersPaginated.StmtID, descListMembersPaginated, in, vk, nil, argBuf, expandErr,
-		func(rs runtime.RowScanner, dst *MemberItem) error {
-			return scanListMembersPaginatedRow(rs, dst, colMask, p)
-		},
+	fut := rt.QueueSlice(pl.p, descListMembersPaginated.StmtID, descListMembersPaginated, in, vk, nil, argBuf, expandErr,
+		func(rs rt.RowScanner, dst *MemberItem) error { return scanListMembersPaginatedRow(rs, dst, colMask, p) },
 	)
+	return (*runtime.SliceFuture[MemberItem])(fut)
 }
 
 type paramsActiveOrgs struct {
 	Plans []string
 }
 
-var descActiveOrgs = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
+var descActiveOrgs = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "ActiveOrgs",
-	StmtVerb: runtime.VerbSelect,
+	StmtVerb: rt.VerbSelect,
 	Segments: []string{"SELECT id\n", "FROM orgs\nWHERE status = 'active'\n  AND plan IN (", ")", ""},
-	Slots: []runtime.Slot{
-		{Kind: runtime.SlotColPreds},
-		{Kind: runtime.SlotSlice},
-		{Kind: runtime.SlotSelectGuardHaving},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotSlice},
+		{Kind: rt.SlotSelectGuardHaving},
 	},
 	NumSlices: 1,
 })
 
-func expandActiveOrgsParams(dst *[]any, dialect runtime.Dialect, p paramsActiveOrgs) error {
+func expandActiveOrgsParams(dst *[]any, dialect rt.Dialect, p paramsActiveOrgs) error {
 	_ = dialect
 	_ = p
 	if len(p.Plans) == 0 {
@@ -720,22 +721,22 @@ func expandActiveOrgsParams(dst *[]any, dialect runtime.Dialect, p paramsActiveO
 	return nil
 }
 
-func expandActiveOrgsArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+func expandActiveOrgsArgs(dst *[]any, dialect rt.Dialect, params any) error {
 	return expandActiveOrgsParams(dst, dialect, params.(paramsActiveOrgs))
 }
 
-func computeActiveOrgsKey(p paramsActiveOrgs) (runtime.VariantKey, uint64, uint64, int) {
+func computeActiveOrgsKey(p paramsActiveOrgs) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec runtime.Order
+	var orderSpec rt.Order
 	var hasSeek bool
-	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
 	var d0 uint64
 	d0 = uint64(len(p.Plans))
 	approxArgs += len(p.Plans)
-	vk := runtime.MakeVariantKey(descActiveOrgs.StmtID, colMask, flagMask, orderKey, d0)
+	vk := rt.MakeVariantKey(descActiveOrgs.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -747,12 +748,12 @@ func ActiveOrgsQuery(plans []string) runtime.Query {
 	_, colMask, flagMask, _ := computeActiveOrgsKey(p)
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = len(p.Plans)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		SliceLens: sliceLensBuf[:],
 	}
-	return runtime.NewQuery(descActiveOrgs, in, p, expandActiveOrgsArgs)
+	return rt.NewQuery(descActiveOrgs, in, p, expandActiveOrgsArgs)
 }
 
 type paramsCohortMemberIDs struct {
@@ -760,44 +761,44 @@ type paramsCohortMemberIDs struct {
 	MinScore   int64
 }
 
-var descCohortMemberIDs = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
+var descCohortMemberIDs = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "CohortMemberIDs",
-	StmtVerb: runtime.VerbSelect,
+	StmtVerb: rt.VerbSelect,
 	Segments: []string{"SELECT id, org_id, role\n", "FROM members\nWHERE org_id IN (", ")\n  AND score >= ", "", ""},
-	Slots: []runtime.Slot{
-		{Kind: runtime.SlotColPreds},
-		{Kind: runtime.SlotQuery},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotSelectGuardHaving},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotQuery},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotSelectGuardHaving},
 	},
 	NumSubs: 1,
 })
 
-func expandCohortMemberIDsParams(dst *[]any, dialect runtime.Dialect, p paramsCohortMemberIDs) error {
+func expandCohortMemberIDsParams(dst *[]any, dialect rt.Dialect, p paramsCohortMemberIDs) error {
 	_ = dialect
 	_ = p
-	if err := p.ActiveOrgs.AppendArgs(dst, sqlEngine); err != nil {
+	if err := rt.AppendQueryArgs(&p.ActiveOrgs, dst, sqlEngine); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.MinScore)
 	return nil
 }
 
-func expandCohortMemberIDsArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+func expandCohortMemberIDsArgs(dst *[]any, dialect rt.Dialect, params any) error {
 	return expandCohortMemberIDsParams(dst, dialect, params.(paramsCohortMemberIDs))
 }
 
-func computeCohortMemberIDsKey(p paramsCohortMemberIDs) (runtime.VariantKey, uint64, uint64, int) {
+func computeCohortMemberIDsKey(p paramsCohortMemberIDs) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec runtime.Order
+	var orderSpec rt.Order
 	var hasSeek bool
-	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 6
 	var d0 uint64
-	d0 = p.ActiveOrgs.ShapeTag()
-	vk := runtime.MakeVariantKey(descCohortMemberIDs.StmtID, colMask, flagMask, orderKey, d0)
+	d0 = rt.QueryShapeTag(p.ActiveOrgs)
+	vk := rt.MakeVariantKey(descCohortMemberIDs.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -810,12 +811,12 @@ func CohortMemberIDsQuery(activeOrgs runtime.Query, minScore int64) runtime.Quer
 	_, colMask, flagMask, _ := computeCohortMemberIDsKey(p)
 	var subsBuf [1]runtime.Query
 	subsBuf[0] = p.ActiveOrgs
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 		Subs:     subsBuf[:],
 	}
-	return runtime.NewQuery(descCohortMemberIDs, in, p, expandCohortMemberIDsArgs)
+	return rt.NewQuery(descCohortMemberIDs, in, p, expandCohortMemberIDsArgs)
 }
 
 // AggregateCohortInvoicesCols selects output columns of AggregateCohortInvoices: OR the AggregateCohortInvoicesCol<X> constants together. The zero value
@@ -837,42 +838,42 @@ type paramsAggregateCohortInvoices struct {
 	SelectCols    AggregateCohortInvoicesCols
 }
 
-var descAggregateCohortInvoices = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
+var descAggregateCohortInvoices = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "AggregateCohortInvoices",
-	StmtVerb:    runtime.VerbSelect,
+	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"tm.org_id", "tm.role"},
 	SortKeyMods: []string{"ASC", "ASC"},
 	Segments:    []string{"WITH target_members AS (", ")\nSELECT\n  ", "\n", "FROM target_members tm\nLEFT JOIN invoices i ON i.member_id = tm.id AND i.status = ", "\nGROUP BY tm.org_id, tm.role\n", "ORDER BY tm.org_id ASC, tm.role ASC"},
-	Slots: []runtime.Slot{
-		{Kind: runtime.SlotQuery},
-		{Kind: runtime.SlotSelectCols},
-		{Kind: runtime.SlotColPreds},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotSelectGuardHaving},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotQuery},
+		{Kind: rt.SlotSelectCols},
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotSelectGuardHaving},
 	},
 	SelectColExprs: []string{"tm.org_id", "tm.role", "COUNT(i.id) AS invoice_count", "COALESCE(SUM(i.amount_cents), 0) AS total_cents"},
 	NumSubs:        1,
 })
 
-func expandAggregateCohortInvoicesParams(dst *[]any, dialect runtime.Dialect, p paramsAggregateCohortInvoices) error {
+func expandAggregateCohortInvoicesParams(dst *[]any, dialect rt.Dialect, p paramsAggregateCohortInvoices) error {
 	_ = dialect
 	_ = p
-	if err := runtime.CheckCols("AggregateCohortInvoices", uint64(p.SelectCols), uint64(AggregateCohortInvoicesColsAll)); err != nil {
+	if err := rt.CheckCols("AggregateCohortInvoices", uint64(p.SelectCols), uint64(AggregateCohortInvoicesColsAll)); err != nil {
 		return err
 	}
-	if err := p.MemberQuery.AppendArgs(dst, sqlEngine); err != nil {
+	if err := rt.AppendQueryArgs(&p.MemberQuery, dst, sqlEngine); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.InvoiceStatus)
 	return nil
 }
 
-func expandAggregateCohortInvoicesArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+func expandAggregateCohortInvoicesArgs(dst *[]any, dialect rt.Dialect, params any) error {
 	return expandAggregateCohortInvoicesParams(dst, dialect, params.(paramsAggregateCohortInvoices))
 }
 
-func computeAggregateCohortInvoicesKey(p paramsAggregateCohortInvoices) (runtime.VariantKey, uint64, uint64, int) {
+func computeAggregateCohortInvoicesKey(p paramsAggregateCohortInvoices) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & AggregateCohortInvoicesColsAll)
@@ -880,13 +881,13 @@ func computeAggregateCohortInvoicesKey(p paramsAggregateCohortInvoices) (runtime
 		colMask = 0
 	}
 	var flagMask uint64
-	var orderSpec runtime.Order
+	var orderSpec rt.Order
 	var hasSeek bool
-	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 6
 	var d0 uint64
-	d0 = p.MemberQuery.ShapeTag()
-	vk := runtime.MakeVariantKey(descAggregateCohortInvoices.StmtID, colMask, flagMask, orderKey, d0)
+	d0 = rt.QueryShapeTag(p.MemberQuery)
+	vk := rt.MakeVariantKey(descAggregateCohortInvoices.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -895,17 +896,17 @@ func AggregateCohortInvoicesQuery(memberQuery runtime.Query, invoiceStatus strin
 	p := paramsAggregateCohortInvoices{
 		MemberQuery:   memberQuery,
 		InvoiceStatus: invoiceStatus,
-		SelectCols:    runtime.OrCols(selectCols),
+		SelectCols:    rt.OrCols(selectCols),
 	}
 	_, colMask, flagMask, _ := computeAggregateCohortInvoicesKey(p)
 	var subsBuf [1]runtime.Query
 	subsBuf[0] = p.MemberQuery
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 		Subs:     subsBuf[:],
 	}
-	return runtime.NewQuery(descAggregateCohortInvoices, in, p, expandAggregateCohortInvoicesArgs)
+	return rt.NewQuery(descAggregateCohortInvoices, in, p, expandAggregateCohortInvoicesArgs)
 }
 
 func scanAggregateCohortInvoicesRow(scanner interface{ Scan(...any) error }, dst *CohortInvoiceSummary, colMask uint64, p paramsAggregateCohortInvoices) error {
@@ -943,7 +944,7 @@ func scanAggregateCohortInvoicesRow(scanner interface{ Scan(...any) error }, dst
 }
 
 func (q *Queries) AggregateCohortInvoices(ctx context.Context, memberQuery runtime.Query, invoiceStatus string, selectCols ...AggregateCohortInvoicesCols) ([]CohortInvoiceSummary, error) {
-	return runtime.Collect(q.AggregateCohortInvoicesSeq(ctx, memberQuery, invoiceStatus, selectCols...))
+	return runtime.AppendTo(nil, q.AggregateCohortInvoicesSeq(ctx, memberQuery, invoiceStatus, selectCols...))
 }
 
 func (q *Queries) AggregateCohortInvoicesSeq(ctx context.Context, memberQuery runtime.Query, invoiceStatus string, selectCols ...AggregateCohortInvoicesCols) iter.Seq2[CohortInvoiceSummary, error] {
@@ -952,33 +953,33 @@ func (q *Queries) AggregateCohortInvoicesSeq(ctx context.Context, memberQuery ru
 		p := paramsAggregateCohortInvoices{
 			MemberQuery:   memberQuery,
 			InvoiceStatus: invoiceStatus,
-			SelectCols:    runtime.OrCols(selectCols),
+			SelectCols:    rt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeAggregateCohortInvoicesKey(p)
 		_ = colMask
-		argBuf := runtime.AcquireArgsCap(approxArgs)
-		defer runtime.ReleaseArgs(argBuf)
+		argBuf := rt.AcquireArgsCap(approxArgs)
+		defer rt.ReleaseArgs(argBuf)
 		if err := expandAggregateCohortInvoicesParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
 		var subsBuf [1]runtime.Query
 		subsBuf[0] = p.MemberQuery
-		in := runtime.RenderInput{
+		in := rt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
 			Subs:     subsBuf[:],
 		}
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descAggregateCohortInvoices.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descAggregateCohortInvoices, &in, (*argBuf)...)
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descAggregateCohortInvoices.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descAggregateCohortInvoices, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer runtime.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(&sqlRows, &ms)
 		var item CohortInvoiceSummary
 		for sqlRows.Next() {
 			if err := scanAggregateCohortInvoicesRow(sqlRows, &item, colMask, p); err != nil {
-				runtime.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(&sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -987,7 +988,7 @@ func (q *Queries) AggregateCohortInvoicesSeq(ctx context.Context, memberQuery ru
 			}
 		}
 		err = sqlRows.Err()
-		runtime.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(&sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -998,21 +999,22 @@ func (pl *Pipeline) AggregateCohortInvoices(memberQuery runtime.Query, invoiceSt
 	p := paramsAggregateCohortInvoices{
 		MemberQuery:   memberQuery,
 		InvoiceStatus: invoiceStatus,
-		SelectCols:    runtime.OrCols(selectCols),
+		SelectCols:    rt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computeAggregateCohortInvoicesKey(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
+	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandAggregateCohortInvoicesParams(argBuf, sqlDialect, p)
 	var subsBuf [1]runtime.Query
 	subsBuf[0] = p.MemberQuery
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 		Subs:     subsBuf[:],
 	}
-	return runtime.QueueSlice(pl.p, descAggregateCohortInvoices.StmtID, descAggregateCohortInvoices, in, vk, nil, argBuf, expandErr,
-		func(rs runtime.RowScanner, dst *CohortInvoiceSummary) error {
+	fut := rt.QueueSlice(pl.p, descAggregateCohortInvoices.StmtID, descAggregateCohortInvoices, in, vk, nil, argBuf, expandErr,
+		func(rs rt.RowScanner, dst *CohortInvoiceSummary) error {
 			return scanAggregateCohortInvoicesRow(rs, dst, colMask, p)
 		},
 	)
+	return (*runtime.SliceFuture[CohortInvoiceSummary])(fut)
 }

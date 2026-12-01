@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen/runtime/rt"
 	"github.com/CAFxX/sqlgen/runtime/wire"
 	"modernc.org/sqlite"
 )
@@ -73,7 +74,7 @@ func (c *exchangeWireConnector) Connect(_ context.Context) (driver.Conn, error) 
 
 func (c *exchangeWireConnector) Driver() driver.Driver { return c.drv }
 
-func (w *exchangeWireConn) evalGates(gates []runtime.BranchGate) bool {
+func (w *exchangeWireConn) evalGates(gates []rt.BranchGate) bool {
 	for _, g := range gates {
 		key := fmt.Sprintf("sqlgen.c%d", g.CondID)
 		v, ok := exSQLiteConfigs.Load(key)
@@ -86,7 +87,7 @@ func (w *exchangeWireConn) evalGates(gates []runtime.BranchGate) bool {
 	return true
 }
 
-func (w *exchangeWireConn) ExecPipeline(ctx context.Context, ops []runtime.PipelineOp) error {
+func (w *exchangeWireConn) ExecPipeline(ctx context.Context, ops []rt.PipelineOp) error {
 	qConn := w.Conn.(driver.QueryerContext)
 	eConn := w.Conn.(driver.ExecerContext)
 
@@ -109,7 +110,7 @@ func (w *exchangeWireConn) ExecPipeline(ctx context.Context, ops []runtime.Pipel
 				_ = rows.Close()
 			}
 			if err != nil {
-				return runtime.TranslateWireError(op, err)
+				return rt.TranslateWireError(op, err)
 			}
 			return op.AbortErr
 		}
@@ -120,10 +121,10 @@ func (w *exchangeWireConn) ExecPipeline(ctx context.Context, ops []runtime.Pipel
 		}
 
 		if op.HasResultCols {
-			coreSQL := runtime.BuildComposedSQL(op.Desc, &op.Input, runtime.DialectQuestion)
+			coreSQL := rt.BuildComposedSQL(op.Desc, &op.Input, rt.DialectQuestion)
 			dRows, err := qConn.QueryContext(ctx, coreSQL, nvs)
 			if err != nil {
-				op.Err = runtime.TranslateWireError(op, err)
+				op.Err = rt.TranslateWireError(op, err)
 				return op.Err
 			}
 			sqlRows, err := wire.RowsFromDriverRows(ctx, dRows)
@@ -135,15 +136,15 @@ func (w *exchangeWireConn) ExecPipeline(ctx context.Context, ops []runtime.Pipel
 			cnt, scanErr := op.ScanWireRows(sqlRows)
 			_ = sqlRows.Close()
 			if scanErr != nil {
-				op.Err = runtime.TranslateWireError(op, scanErr)
+				op.Err = rt.TranslateWireError(op, scanErr)
 				return op.Err
 			}
 			op.RowCount = cnt
 		} else {
-			coreSQL := runtime.BuildComposedSQL(op.Desc, &op.Input, runtime.DialectQuestion)
+			coreSQL := rt.BuildComposedSQL(op.Desc, &op.Input, rt.DialectQuestion)
 			res, err := eConn.ExecContext(ctx, coreSQL, nvs)
 			if err != nil {
-				op.Err = runtime.TranslateWireError(op, err)
+				op.Err = rt.TranslateWireError(op, err)
 				return op.Err
 			}
 			if res != nil {
@@ -160,7 +161,7 @@ func (w *exchangeWireConn) ExecPipeline(ctx context.Context, ops []runtime.Pipel
 				}
 				_ = rows.Close()
 			}
-			op.Err = runtime.TranslateWireError(op, err)
+			op.Err = rt.TranslateWireError(op, err)
 			if op.OnDone != nil {
 				op.OnDone(op.RowCount, op.Err)
 			}
@@ -172,7 +173,7 @@ func (w *exchangeWireConn) ExecPipeline(ctx context.Context, ops []runtime.Pipel
 		}
 
 		if op.Decorators.ProduceCond != nil {
-			condVal := op.Decorators.ProduceCond.EvalGoFn()
+			condVal := rt.EvalCond(op.Decorators.ProduceCond)
 			op.CondVal = condVal
 			op.CondSet = true
 			key := fmt.Sprintf("sqlgen.c%d", op.Decorators.CondID)
@@ -183,7 +184,7 @@ func (w *exchangeWireConn) ExecPipeline(ctx context.Context, ops []runtime.Pipel
 			}
 		}
 		for _, ec := range op.ExtraConds {
-			condVal := ec.Cond.EvalGoFn()
+			condVal := rt.EvalCond(ec.Cond)
 			key := fmt.Sprintf("sqlgen.c%d", ec.CondID)
 			if condVal {
 				exSQLiteConfigs.Store(key, "true")
@@ -734,22 +735,24 @@ func exerciseRemainingExchangeVariants(t *testing.T, ctx context.Context, mode s
 		}
 		cancelIDs = append(cancelIDs, ack.OrderID)
 	}
-	// Early break on IngestOrdersSeq and IngestOrdersEach
+	// Early break on IngestOrdersSeq
 	for _, err := range q.IngestOrdersSeq(ctx, smallOrders, 700) {
 		if err != nil {
 			t.Fatalf("[%s] IngestOrdersSeq break: %v", mode, err)
 		}
 		break
 	}
-	if err := runtime.Each(q.IngestOrdersSeq(ctx, smallOrders[:2], 700), func(_ OrderAck) error { return nil }); err != nil {
-		t.Fatalf("[%s] IngestOrdersEach: %v", mode, err)
+	for _, err := range q.IngestOrdersSeq(ctx, smallOrders[:2], 700) {
+		if err != nil {
+			t.Fatalf("[%s] IngestOrdersSeq: %v", mode, err)
+		}
 	}
 	for range 2 {
 		if _, err := q.IngestOrders(ctx, smallOrders[:2], 701); err != nil {
 			t.Fatalf("[%s] 2-row IngestOrders: %v", mode, err)
 		}
 	}
-	// 3-row sorted & unsorted IngestOrders, IngestOrdersSeq, IngestOrdersEach
+	// 3-row sorted & unsorted IngestOrders, IngestOrdersSeq
 	if _, err := q.IngestOrders(ctx, smallOrders[:3], 702); err != nil {
 		t.Fatalf("[%s] 3-row sorted IngestOrders: %v", mode, err)
 	}
@@ -765,8 +768,10 @@ func exerciseRemainingExchangeVariants(t *testing.T, ctx context.Context, mode s
 		}
 		break
 	}
-	if err := runtime.Each(q.IngestOrdersSeq(ctx, smallOrders[:3], 703), func(_ OrderAck) error { return nil }); err != nil {
-		t.Fatalf("[%s] IngestOrdersEach: %v", mode, err)
+	for _, err := range q.IngestOrdersSeq(ctx, smallOrders[:3], 703) {
+		if err != nil {
+			t.Fatalf("[%s] IngestOrdersSeq: %v", mode, err)
+		}
 	}
 
 	// More rows than fit one statement (one row per statement): chunked in an implicit transaction, by the plain
@@ -776,8 +781,10 @@ func exerciseRemainingExchangeVariants(t *testing.T, ctx context.Context, mode s
 	if _, err := chunked.IngestOrders(ctx, smallOrders[:3], 704); err != nil {
 		t.Fatalf("[%s] chunked IngestOrders: %v", mode, err)
 	}
-	if err := runtime.Each(chunked.IngestOrdersSeq(ctx, smallOrders[:3], 705), func(_ OrderAck) error { return nil }); err != nil {
-		t.Fatalf("[%s] chunked IngestOrdersSeq: %v", mode, err)
+	for _, err := range chunked.IngestOrdersSeq(ctx, smallOrders[:3], 705) {
+		if err != nil {
+			t.Fatalf("[%s] chunked IngestOrdersSeq: %v", mode, err)
+		}
 	}
 
 	streamOrders := make([]OrderSubmission, 260)
@@ -808,7 +815,7 @@ func exerciseRemainingExchangeVariants(t *testing.T, ctx context.Context, mode s
 		cancelIDs = append(cancelIDs, a.OrderID)
 	}
 
-	// CancelOrdersByIDs, CancelOrdersByIDsSeq, CancelOrdersByIDsEach, CancelOrdersByIDs, CancelOrdersByIDsSeq, CancelOrdersByIDsEach
+	// CancelOrdersByIDs, CancelOrdersByIDsSeq, CancelOrdersByIDs, CancelOrdersByIDsSeq
 	if _, err := q.CancelOrdersByIDs(ctx, 900, 1, []int64{cancelIDs[0], cancelIDs[1]}); err != nil {
 		t.Fatalf("[%s] sorted CancelOrdersByIDs: %v", mode, err)
 	}
@@ -821,8 +828,10 @@ func exerciseRemainingExchangeVariants(t *testing.T, ctx context.Context, mode s
 		}
 		break
 	}
-	if err := runtime.Each(q.CancelOrdersByIDsSeq(ctx, 901, 1, []int64{cancelIDs[5]}), func(_ OrderAck) error { return nil }); err != nil {
-		t.Fatalf("[%s] CancelOrdersByIDsEach: %v", mode, err)
+	for _, err := range q.CancelOrdersByIDsSeq(ctx, 901, 1, []int64{cancelIDs[5]}) {
+		if err != nil {
+			t.Fatalf("[%s] CancelOrdersByIDsSeq: %v", mode, err)
+		}
 	}
 	// The Stream forms of the 1D-slice statement: the ids come from an iterator.
 	if _, err := q.CancelOrdersByIDsStream(ctx, 906, 1, runtime.FromSlice([]int64{cancelIDs[1], cancelIDs[0]})); err != nil {
@@ -855,8 +864,10 @@ func exerciseRemainingExchangeVariants(t *testing.T, ctx context.Context, mode s
 		}
 		break
 	}
-	if err := runtime.Each(q.CancelOrdersByIDsSeq(ctx, 905, 1, []int64{cancelIDs[11], cancelIDs[12], cancelIDs[13]}), func(_ OrderAck) error { return nil }); err != nil {
-		t.Fatalf("[%s] CancelOrdersByIDsEach: %v", mode, err)
+	for _, err := range q.CancelOrdersByIDsSeq(ctx, 905, 1, []int64{cancelIDs[11], cancelIDs[12], cancelIDs[13]}) {
+		if err != nil {
+			t.Fatalf("[%s] CancelOrdersByIDsSeq: %v", mode, err)
+		}
 	}
 
 	// Direct execution of remaining statements + curried Query + Pipeline wrappers
@@ -869,8 +880,10 @@ func exerciseRemainingExchangeVariants(t *testing.T, ctx context.Context, mode s
 		}
 		break
 	}
-	if err := runtime.Each(q.ListOpenOrdersForSymbolSeq(ctx, "SOL-PERP", "buy", 2), func(_ OpenOrderRow) error { return nil }); err != nil {
-		t.Fatalf("[%s] ListOpenOrdersForSymbolEach: %v", mode, err)
+	for _, err := range q.ListOpenOrdersForSymbolSeq(ctx, "SOL-PERP", "buy", 2) {
+		if err != nil {
+			t.Fatalf("[%s] ListOpenOrdersForSymbolSeq: %v", mode, err)
+		}
 	}
 	if _, err := q.AdjustAccountMarginAndPnl(ctx, 0, 0, 910, 1, 1); err != nil {
 		t.Fatalf("[%s] AdjustAccountMarginAndPnl: %v", mode, err)
@@ -911,8 +924,10 @@ func exerciseRemainingExchangeVariants(t *testing.T, ctx context.Context, mode s
 		Seek:              QueryRiskPositionsPageSeekAfter(RiskPositionView{PositionID: 0}, riskOrder),
 		Limit:             5,
 	}
-	if err := runtime.Each(q.QueryRiskPositionsPageSeq(ctx, riskParams), func(_ RiskPositionView) error { return nil }); err != nil {
-		t.Fatalf("[%s] QueryRiskPositionsPageEach: %v", mode, err)
+	for _, err := range q.QueryRiskPositionsPageSeq(ctx, riskParams) {
+		if err != nil {
+			t.Fatalf("[%s] QueryRiskPositionsPageSeq: %v", mode, err)
+		}
 	}
 	var dummyArgs []any
 	for _, cq := range []runtime.Query{
@@ -925,7 +940,7 @@ func exerciseRemainingExchangeVariants(t *testing.T, ctx context.Context, mode s
 		CountClearingFillsQuery(),
 		CountComplianceNoticesQuery("audit_ping"),
 	} {
-		_ = cq.AppendArgs(&dummyArgs, runtime.EngineSQLite)
+		_ = rt.AppendQueryArgs(&cq, &dummyArgs, rt.EngineSQLite)
 	}
 
 	if err := q.InTx(ctx, nil, func(txQ *Queries) error {
@@ -952,15 +967,25 @@ func exerciseRemainingExchangeVariants(t *testing.T, ctx context.Context, mode s
 	_ = q.PipelineTx(ctx, nil, func(_ *Pipeline) error { return errStop })
 	_, _ = eng.StreamSettleMargins(ctx, func(yield func(MarginSettlement, error) bool) { yield(MarginSettlement{}, errStop) })
 	_, _ = q.IngestOrdersStream(ctx, func(yield func(OrderSubmission, error) bool) { yield(OrderSubmission{}, errStop) }, 940)
-	_ = runtime.Each(q.IngestOrdersSeq(ctx, nil, 940), func(_ OrderAck) error { return nil })
-	_ = runtime.Each(q.IngestOrdersSeq(ctx, smallOrders[:1], 940), func(_ OrderAck) error { return errStop })
-	_ = runtime.Each(q.CancelOrdersByIDsSeq(ctx, 940, 1, nil), func(_ OrderAck) error { return nil })
-	_ = runtime.Each(q.CancelOrdersByIDsSeq(ctx, 940, 1, []int64{cancelIDs[0]}), func(_ OrderAck) error { return errStop })
-	_ = runtime.Each(q.ListOpenOrdersForSymbolSeq(ctx, "SOL-PERP", "buy", 2), func(_ OpenOrderRow) error { return errStop })
-	_ = runtime.Each(q.QueryRiskPositionsPageSeq(ctx, riskParams), func(_ RiskPositionView) error { return errStop })
+	for range q.IngestOrdersSeq(ctx, nil, 940) {
+	}
+	for range q.IngestOrdersSeq(ctx, smallOrders[:1], 940) {
+		break
+	}
+	for range q.CancelOrdersByIDsSeq(ctx, 940, 1, nil) {
+	}
+	for range q.CancelOrdersByIDsSeq(ctx, 940, 1, []int64{cancelIDs[0]}) {
+		break
+	}
+	for range q.ListOpenOrdersForSymbolSeq(ctx, "SOL-PERP", "buy", 2) {
+		break
+	}
+	for range q.QueryRiskPositionsPageSeq(ctx, riskParams) {
+		break
+	}
 	_, _ = q.CancelOrdersByIDs(ctx, 941, 1, []int64{cancelIDs[1], cancelIDs[0], cancelIDs[0]})
 	instDup := ActiveInstrumentsSubqueryQuery(ActiveInstrumentsSubqueryParams{AssetClasses: []string{"equity", "crypto", "crypto"}})
-	_ = instDup.AppendArgs(&dummyArgs, runtime.EngineSQLite)
+	_ = rt.AppendQueryArgs(&instDup, &dummyArgs, rt.EngineSQLite)
 	_, _ = q.IngestOrders(ctx, []OrderSubmission{
 		{FirmID: 1, AccountID: 1, Symbol: "SOL-PERP", Side: "buy", LimitPriceCents: 140_00, Quantity: 1, Status: "open", ClientOrderID: "dup-1-" + mode, UpdatedSeq: 942},
 		{FirmID: 1, AccountID: 1, Symbol: "SOL-PERP", Side: "buy", LimitPriceCents: 150_00, Quantity: 1, Status: "open", ClientOrderID: "dup-2-" + mode, UpdatedSeq: 942},

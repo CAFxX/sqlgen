@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen/runtime/rt"
 	"iter"
 	"sync"
 	"sync/atomic"
@@ -13,18 +14,18 @@ import (
 )
 
 // The runtime contract this file was generated for: it does not compile against another.
-const _ = runtime.GeneratedCodeV1
+const _ = rt.GeneratedCodeV2
 
-const sqlDialect = runtime.DialectDollar
-const sqlEngine = runtime.EnginePostgres
+const sqlDialect = rt.DialectDollar
+const sqlEngine = rt.EnginePostgres
 
 // Queries executes strongly-typed SQL statements backed by a two-tier adaptive statement cache.
 type Queries struct {
 	db          *sql.DB
-	cache       *runtime.StmtCache
-	txCache     *runtime.TxStmtCache
+	cache       *rt.StmtCache
+	txCache     *rt.TxStmtCache
 	usePrepared bool
-	fastSlots   *[25]atomic.Pointer[runtime.ManagedStmt]
+	fastSlots   *[25]atomic.Pointer[rt.ManagedStmt]
 }
 
 // New creates a new Queries instance with a dedicated StmtCache configured by opts. The views made by
@@ -32,9 +33,9 @@ type Queries struct {
 func New(db *sql.DB, opts ...runtime.CacheOption) *Queries {
 	return &Queries{
 		db:          db,
-		cache:       runtime.NewStmtCache(opts...),
+		cache:       rt.NewStmtCache(opts...),
 		usePrepared: true,
-		fastSlots:   new([25]atomic.Pointer[runtime.ManagedStmt]),
+		fastSlots:   new([25]atomic.Pointer[rt.ManagedStmt]),
 	}
 }
 
@@ -59,7 +60,7 @@ func (q *Queries) WithPrepared(enabled bool) *Queries {
 // WithTx returns a Queries view bound to tx with safe ManagedStmt reference tracking.
 func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 	cp := *q
-	cp.txCache = runtime.NewTxStmtCache(tx)
+	cp.txCache = rt.NewTxStmtCache(tx)
 	return &cp
 }
 
@@ -68,7 +69,7 @@ func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Quer
 	if fn == nil {
 		return runtime.ErrNilArgument
 	}
-	return runtime.RunTxWithRetry(ctx, q.db, q.txCache, txOpts, opts, func(tc *runtime.TxStmtCache) error {
+	return rt.RunTxWithRetry(ctx, q.db, q.txCache, txOpts, opts, func(tc *rt.TxStmtCache) error {
 		txQ := *q
 		txQ.txCache = tc
 		return fn(&txQ)
@@ -77,13 +78,13 @@ func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Quer
 
 // Pipeline queues strongly-typed SQL operations for single-roundtrip execution or sequential fallback.
 type Pipeline struct {
-	p *runtime.Pipeline
+	p *rt.Pipeline
 	q *Queries // nil for a view made by WrapPipeline
 }
 
 // Pipeline creates a new Pipeline bound to ctx.
 func (q *Queries) Pipeline(ctx context.Context) *Pipeline {
-	return &Pipeline{p: runtime.NewPipeline(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine), q: q}
+	return &Pipeline{p: rt.NewPipeline(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine), q: q}
 }
 
 // PipelineTx executes a transactional pipeline batch with optional retry policy.
@@ -91,7 +92,7 @@ func (q *Queries) PipelineTx(ctx context.Context, txOpts *sql.TxOptions, fn func
 	if fn == nil {
 		return runtime.ErrNilArgument
 	}
-	return runtime.RunPipelineTx(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine, txOpts, opts, func(p *runtime.Pipeline) error {
+	return rt.RunPipelineTx(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine, txOpts, opts, func(p *rt.Pipeline) error {
 		return fn(&Pipeline{p: p, q: q})
 	})
 }
@@ -101,24 +102,24 @@ func (q *Queries) PipelineTx(ctx context.Context, txOpts *sql.TxOptions, fn func
 // and round trip. p keeps its database, transaction, cache and lifecycle; the view cannot Flush it. An
 // operation fails the pipeline with runtime.ErrInvalidArgument when p runs on another engine.
 func WrapPipeline(p *runtime.Pipeline) *Pipeline {
-	if p == nil {
-		panic("sqlgen: WrapPipeline of a nil *runtime.Pipeline")
+	if !rt.ValidPipeline((*rt.Pipeline)(p)) {
+		panic("sqlgen: WrapPipeline of a nil or zero *runtime.Pipeline: pass the Runtime() of a pipeline")
 	}
-	return &Pipeline{p: p}
+	return &Pipeline{p: (*rt.Pipeline)(p)}
 }
 
 // Runtime returns the pipeline pl queues on, for the WrapPipeline of another generated package.
-func (pl *Pipeline) Runtime() *runtime.Pipeline { return pl.p }
+func (pl *Pipeline) Runtime() *runtime.Pipeline { return (*runtime.Pipeline)(pl.p) }
 
 // Abort fails the pipeline with err when the operation runs (inside an If arm: when the arm is taken);
-// the transaction rolls back. See runtime.Pipeline.Abort.
+// the transaction rolls back.
 func (pl *Pipeline) Abort(err error) { pl.p.Abort(err) }
 
-// Flush runs the queued operations (outside PipelineTx). See runtime.Pipeline.Flush. A view made by
+// Flush runs the queued operations (outside PipelineTx). A view made by
 // WrapPipeline cannot flush: the pipeline's owner does.
 func (pl *Pipeline) Flush() error {
 	if pl.q == nil {
-		return runtime.InvalidArgument("Flush was called on a view made by WrapPipeline; the pipeline's owner flushes it")
+		return rt.InvalidArgument("Flush was called on a view made by WrapPipeline; the pipeline's owner flushes it")
 	}
 	return pl.p.Flush()
 }
@@ -127,10 +128,10 @@ func (pl *Pipeline) Flush() error {
 // them only when cond holds. That handle can queue only while fn runs, and no other handle can meanwhile.
 // Add arms with ElseIf and Else (at most one arm runs); Taken(i) reports which one ran.
 func (pl *Pipeline) If(cond runtime.PipelineCond, fn func(*Pipeline)) *runtime.IfChain[*Pipeline] {
-	return runtime.If(pl.p, cond, fn, pl.arm)
+	return (*runtime.IfChain[*Pipeline])(rt.If(pl.p, rt.PipelineCond(cond), fn, pl.arm))
 }
 
-func (pl *Pipeline) arm(h *runtime.Pipeline) *Pipeline { return &Pipeline{p: h, q: pl.q} }
+func (pl *Pipeline) arm(h *rt.Pipeline) *Pipeline { return &Pipeline{p: h, q: pl.q} }
 
 type TmRow struct {
 	K    string
@@ -224,40 +225,40 @@ type TmInsParams struct {
 	Iv   string
 }
 
-var descTmIns = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
+var descTmIns = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "TmIns",
-	StmtVerb: runtime.VerbInsert,
+	StmtVerb: rt.VerbInsert,
 	Segments: []string{"INSERT INTO sg_tm (k, ts, tstz, d, u, n, i2, i4, i8, f4, f8, t, vc, c, b, j, jb, bo, e, dm, ia, ta, iv)\n", "", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ",\n  ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ",\n  ", ", ", ", ", ", ", ", ", ", ", "", ""},
-	Slots: []runtime.Slot{
-		{Kind: runtime.SlotInsertValuesOpen},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotInsertValuesClose},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotInsertValuesOpen},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotInsertValuesClose},
 	},
 })
 
-func expandTmInsParams(dst *[]any, dialect runtime.Dialect, p TmInsParams) error {
+func expandTmInsParams(dst *[]any, dialect rt.Dialect, p TmInsParams) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.K)
@@ -286,58 +287,59 @@ func expandTmInsParams(dst *[]any, dialect runtime.Dialect, p TmInsParams) error
 	return nil
 }
 
-func computeTmInsKey(p TmInsParams) (runtime.VariantKey, uint64, uint64, int) {
+func computeTmInsKey(p TmInsParams) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec runtime.Order
+	var orderSpec rt.Order
 	var hasSeek bool
-	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 27
-	vk := runtime.MakeVariantKey(descTmIns.StmtID, colMask, flagMask, orderKey)
+	vk := rt.MakeVariantKey(descTmIns.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
 func (q *Queries) TmIns(ctx context.Context, p TmInsParams) (sql.Result, error) {
 	vk, colMask, flagMask, approxArgs := computeTmInsKey(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
-	defer runtime.ReleaseArgs(argBuf)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
 	_ = expandTmInsParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descTmIns.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descTmIns, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descTmIns.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descTmIns, &in, (*argBuf)...)
 }
 
 func (pl *Pipeline) TmIns(p TmInsParams) *runtime.ExecFuture {
 	vk, colMask, flagMask, approxArgs := computeTmInsKey(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
+	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandTmInsParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return pl.p.QueueExec(descTmIns.StmtID, descTmIns, in, vk, nil, argBuf, expandErr)
+	fut := pl.p.QueueExec(descTmIns.StmtID, descTmIns, in, vk, nil, argBuf, expandErr)
+	return (*runtime.ExecFuture)(fut)
 }
 
 type paramsTmInsRows struct {
 	Rows []TmRow
 }
 
-var descTmInsRows = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
+var descTmInsRows = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "TmInsRows",
-	StmtVerb: runtime.VerbInsert,
+	StmtVerb: rt.VerbInsert,
 	Segments: []string{"INSERT INTO sg_tm (k, ts, tstz, d, u, n, i2, i4, i8, f4, f8, t, vc, c, b, j, jb, bo, e, dm, ia, ta, iv)\n", "", "", ""},
-	Slots: []runtime.Slot{
-		{Kind: runtime.SlotInsertTupleValuesOpen},
-		{Kind: runtime.SlotTupleSlice, Tuple: &runtime.TupleDescriptor{Segments: []string{"", ", ", ", ", ", ", ", ", ", ", ", ", ",\n  ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ",\n  ", ", ", ", ", ", ", ", ", ", ", ""}, NumFields: 23}},
-		{Kind: runtime.SlotInsertTupleValuesClose},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotInsertTupleValuesOpen},
+		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"", ", ", ", ", ", ", ", ", ", ", ", ", ",\n  ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ",\n  ", ", ", ", ", ", ", ", ", ", ", ""}, NumFields: 23}},
+		{Kind: rt.SlotInsertTupleValuesClose},
 	},
 	NumTuples: 1,
 })
 
-func expandTmInsRowsParams(dst *[]any, dialect runtime.Dialect, p paramsTmInsRows) error {
+func expandTmInsRowsParams(dst *[]any, dialect rt.Dialect, p paramsTmInsRows) error {
 	_ = dialect
 	_ = p
 	if len(p.Rows) == 0 {
@@ -371,31 +373,31 @@ func expandTmInsRowsParams(dst *[]any, dialect runtime.Dialect, p paramsTmInsRow
 	return nil
 }
 
-func computeTmInsRowsKey(p paramsTmInsRows) (runtime.VariantKey, uint64, uint64, int) {
+func computeTmInsRowsKey(p paramsTmInsRows) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec runtime.Order
+	var orderSpec rt.Order
 	var hasSeek bool
-	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
 	var d0 uint64
 	d0 = uint64(len(p.Rows))
 	approxArgs += len(p.Rows) * 23
-	vk := runtime.MakeVariantKey(descTmInsRows.StmtID, colMask, flagMask, orderKey, d0)
+	vk := rt.MakeVariantKey(descTmInsRows.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
 func (q *Queries) TmInsRows(ctx context.Context, rows []TmRow) (sql.Result, error) {
 	if len(rows) == 0 {
-		return runtime.BatchExecResult{}, nil
+		return rt.BatchExecResult{}, nil
 	}
 	totalRows := len(rows)
 	p := paramsTmInsRows{
 		Rows: rows,
 	}
 	_, colMask, flagMask, _ := computeTmInsRowsKey(p)
-	shapeTag := runtime.ComputeBatchShapeTag(colMask, flagMask)
+	shapeTag := rt.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 23)
 	firstChunk := q.cache.PlanBatchChunk(descTmInsRows.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	txCache := q.txCache
@@ -406,10 +408,10 @@ func (q *Queries) TmInsRows(ctx context.Context, rows []TmRow) (sql.Result, erro
 		if err != nil {
 			return nil, err
 		}
-		txCache = runtime.NewTxStmtCache(autoTx)
+		txCache = rt.NewTxStmtCache(autoTx)
 		defer func() { _ = txCache.Close() }()
 	}
-	var batchRes runtime.BatchExecResult
+	var batchRes rt.BatchExecResult
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
 		if offset > 0 {
@@ -419,24 +421,24 @@ func (q *Queries) TmInsRows(ctx context.Context, rows []TmRow) (sql.Result, erro
 		chunkP := p
 		chunkP.Rows = chunkRows
 		vk, _, _, approxArgs := computeTmInsRowsKey(chunkP)
-		argBuf := runtime.AcquireArgsCap(approxArgs)
+		argBuf := rt.AcquireArgsCap(approxArgs)
 		_ = expandTmInsRowsParams(argBuf, sqlDialect, chunkP)
 		var tupleLensBuf [1]int
 		tupleLensBuf[0] = len(chunkP.Rows)
-		in := runtime.RenderInput{
+		in := rt.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
 			TupleLens: tupleLensBuf[:],
 		}
 		res, err := q.cache.Exec(ctx, q.db, txCache, q.usePrepared, vk, descTmInsRows.StmtID, shapeTag, chunkSize, nil, sqlDialect, descTmInsRows, &in, (*argBuf)...)
-		runtime.ReleaseArgs(argBuf)
+		rt.ReleaseArgs(argBuf)
 		if err != nil {
 			if autoTx != nil {
 				_ = autoTx.Rollback()
 			}
 			return nil, err
 		}
-		batchRes.Add(res)
+		rt.AddResult(&batchRes, res)
 		offset += chunkSize
 	}
 	if autoTx != nil {
@@ -449,25 +451,26 @@ func (q *Queries) TmInsRows(ctx context.Context, rows []TmRow) (sql.Result, erro
 
 func (pl *Pipeline) TmInsRows(rows []TmRow) *runtime.ExecFuture {
 	if len(rows) == 0 {
-		return pl.p.QueueExecNoop()
+		return (*runtime.ExecFuture)(pl.p.QueueExecNoop())
 	}
 	p := paramsTmInsRows{
 		Rows: rows,
 	}
 	vk, colMask, flagMask, approxArgs := computeTmInsRowsKey(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
+	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandTmInsRowsParams(argBuf, sqlDialect, p)
-	if len(p.Rows) > runtime.MaxRowsPerStatement(sqlDialect, 0, 23) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "TmInsRows", Items: len(p.Rows), Limit: runtime.MaxRowsPerStatement(sqlDialect, 0, 23), Pipeline: true}
+	if len(p.Rows) > rt.MaxRowsPerStatement(sqlDialect, 0, 23) && expandErr == nil {
+		expandErr = &runtime.CollectionTooLargeError{Statement: "TmInsRows", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 23), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		TupleLens: tupleLensBuf[:],
 	}
-	return pl.p.QueueExec(descTmInsRows.StmtID, descTmInsRows, in, vk, nil, argBuf, expandErr)
+	fut := pl.p.QueueExec(descTmInsRows.StmtID, descTmInsRows, in, vk, nil, argBuf, expandErr)
+	return (*runtime.ExecFuture)(fut)
 }
 
 // TmInsRowsStream runs TmInsRows over the rows rows pulled from seq, in chunks, and sums the results.
@@ -485,7 +488,7 @@ func (q *Queries) TmInsRowsStream(ctx context.Context, seq iter.Seq2[TmRow, erro
 		*bufPtr = chunk[:0]
 		tmRowChunkPool.Put(bufPtr)
 	}()
-	var batchRes runtime.BatchExecResult
+	var batchRes rt.BatchExecResult
 	flushChunk := func() error {
 		if len(chunk) == 0 {
 			return nil
@@ -494,7 +497,7 @@ func (q *Queries) TmInsRowsStream(ctx context.Context, seq iter.Seq2[TmRow, erro
 		if err != nil {
 			return err
 		}
-		batchRes.Add(res)
+		rt.AddResult(&batchRes, res)
 		chunk = chunk[:0]
 		return nil
 	}
@@ -519,19 +522,19 @@ type paramsTmInsRowsAll struct {
 	Rows []TmRowAll
 }
 
-var descTmInsRowsAll = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
+var descTmInsRowsAll = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "TmInsRowsAll",
-	StmtVerb: runtime.VerbInsert,
+	StmtVerb: rt.VerbInsert,
 	Segments: []string{"INSERT INTO sg_tm\n", "", "", ""},
-	Slots: []runtime.Slot{
-		{Kind: runtime.SlotInsertTupleValuesOpen},
-		{Kind: runtime.SlotTupleSlice, Tuple: &runtime.TupleDescriptor{Segments: []string{"", ", ", ", ", ", ", ", ", ", ", ", ", ",\n  ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ",\n  ", ", ", ", ", ", ", ", ", ", ", ""}, NumFields: 23}},
-		{Kind: runtime.SlotInsertTupleValuesClose},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotInsertTupleValuesOpen},
+		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"", ", ", ", ", ", ", ", ", ", ", ", ", ",\n  ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ",\n  ", ", ", ", ", ", ", ", ", ", ", ""}, NumFields: 23}},
+		{Kind: rt.SlotInsertTupleValuesClose},
 	},
 	NumTuples: 1,
 })
 
-func expandTmInsRowsAllParams(dst *[]any, dialect runtime.Dialect, p paramsTmInsRowsAll) error {
+func expandTmInsRowsAllParams(dst *[]any, dialect rt.Dialect, p paramsTmInsRowsAll) error {
 	_ = dialect
 	_ = p
 	if len(p.Rows) == 0 {
@@ -565,31 +568,31 @@ func expandTmInsRowsAllParams(dst *[]any, dialect runtime.Dialect, p paramsTmIns
 	return nil
 }
 
-func computeTmInsRowsAllKey(p paramsTmInsRowsAll) (runtime.VariantKey, uint64, uint64, int) {
+func computeTmInsRowsAllKey(p paramsTmInsRowsAll) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec runtime.Order
+	var orderSpec rt.Order
 	var hasSeek bool
-	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
 	var d0 uint64
 	d0 = uint64(len(p.Rows))
 	approxArgs += len(p.Rows) * 23
-	vk := runtime.MakeVariantKey(descTmInsRowsAll.StmtID, colMask, flagMask, orderKey, d0)
+	vk := rt.MakeVariantKey(descTmInsRowsAll.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
 func (q *Queries) TmInsRowsAll(ctx context.Context, rows []TmRowAll) (sql.Result, error) {
 	if len(rows) == 0 {
-		return runtime.BatchExecResult{}, nil
+		return rt.BatchExecResult{}, nil
 	}
 	totalRows := len(rows)
 	p := paramsTmInsRowsAll{
 		Rows: rows,
 	}
 	_, colMask, flagMask, _ := computeTmInsRowsAllKey(p)
-	shapeTag := runtime.ComputeBatchShapeTag(colMask, flagMask)
+	shapeTag := rt.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 23)
 	firstChunk := q.cache.PlanBatchChunk(descTmInsRowsAll.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	txCache := q.txCache
@@ -600,10 +603,10 @@ func (q *Queries) TmInsRowsAll(ctx context.Context, rows []TmRowAll) (sql.Result
 		if err != nil {
 			return nil, err
 		}
-		txCache = runtime.NewTxStmtCache(autoTx)
+		txCache = rt.NewTxStmtCache(autoTx)
 		defer func() { _ = txCache.Close() }()
 	}
-	var batchRes runtime.BatchExecResult
+	var batchRes rt.BatchExecResult
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
 		if offset > 0 {
@@ -613,24 +616,24 @@ func (q *Queries) TmInsRowsAll(ctx context.Context, rows []TmRowAll) (sql.Result
 		chunkP := p
 		chunkP.Rows = chunkRows
 		vk, _, _, approxArgs := computeTmInsRowsAllKey(chunkP)
-		argBuf := runtime.AcquireArgsCap(approxArgs)
+		argBuf := rt.AcquireArgsCap(approxArgs)
 		_ = expandTmInsRowsAllParams(argBuf, sqlDialect, chunkP)
 		var tupleLensBuf [1]int
 		tupleLensBuf[0] = len(chunkP.Rows)
-		in := runtime.RenderInput{
+		in := rt.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
 			TupleLens: tupleLensBuf[:],
 		}
 		res, err := q.cache.Exec(ctx, q.db, txCache, q.usePrepared, vk, descTmInsRowsAll.StmtID, shapeTag, chunkSize, nil, sqlDialect, descTmInsRowsAll, &in, (*argBuf)...)
-		runtime.ReleaseArgs(argBuf)
+		rt.ReleaseArgs(argBuf)
 		if err != nil {
 			if autoTx != nil {
 				_ = autoTx.Rollback()
 			}
 			return nil, err
 		}
-		batchRes.Add(res)
+		rt.AddResult(&batchRes, res)
 		offset += chunkSize
 	}
 	if autoTx != nil {
@@ -643,25 +646,26 @@ func (q *Queries) TmInsRowsAll(ctx context.Context, rows []TmRowAll) (sql.Result
 
 func (pl *Pipeline) TmInsRowsAll(rows []TmRowAll) *runtime.ExecFuture {
 	if len(rows) == 0 {
-		return pl.p.QueueExecNoop()
+		return (*runtime.ExecFuture)(pl.p.QueueExecNoop())
 	}
 	p := paramsTmInsRowsAll{
 		Rows: rows,
 	}
 	vk, colMask, flagMask, approxArgs := computeTmInsRowsAllKey(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
+	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandTmInsRowsAllParams(argBuf, sqlDialect, p)
-	if len(p.Rows) > runtime.MaxRowsPerStatement(sqlDialect, 0, 23) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "TmInsRowsAll", Items: len(p.Rows), Limit: runtime.MaxRowsPerStatement(sqlDialect, 0, 23), Pipeline: true}
+	if len(p.Rows) > rt.MaxRowsPerStatement(sqlDialect, 0, 23) && expandErr == nil {
+		expandErr = &runtime.CollectionTooLargeError{Statement: "TmInsRowsAll", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 23), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		TupleLens: tupleLensBuf[:],
 	}
-	return pl.p.QueueExec(descTmInsRowsAll.StmtID, descTmInsRowsAll, in, vk, nil, argBuf, expandErr)
+	fut := pl.p.QueueExec(descTmInsRowsAll.StmtID, descTmInsRowsAll, in, vk, nil, argBuf, expandErr)
+	return (*runtime.ExecFuture)(fut)
 }
 
 // TmInsRowsAllStream runs TmInsRowsAll over the rows rows pulled from seq, in chunks, and sums the results.
@@ -679,7 +683,7 @@ func (q *Queries) TmInsRowsAllStream(ctx context.Context, seq iter.Seq2[TmRowAll
 		*bufPtr = chunk[:0]
 		tmRowAllChunkPool.Put(bufPtr)
 	}()
-	var batchRes runtime.BatchExecResult
+	var batchRes rt.BatchExecResult
 	flushChunk := func() error {
 		if len(chunk) == 0 {
 			return nil
@@ -688,7 +692,7 @@ func (q *Queries) TmInsRowsAllStream(ctx context.Context, seq iter.Seq2[TmRowAll
 		if err != nil {
 			return err
 		}
-		batchRes.Add(res)
+		rt.AddResult(&batchRes, res)
 		chunk = chunk[:0]
 		return nil
 	}
@@ -735,40 +739,40 @@ type TmInsFwdParams struct {
 	Iv   string
 }
 
-var descTmInsFwd = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
+var descTmInsFwd = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "TmInsFwd",
-	StmtVerb: runtime.VerbInsert,
+	StmtVerb: rt.VerbInsert,
 	Segments: []string{"INSERT INTO sg_tm (k, ts, tstz, d, u, n, i2, i4, i8, f4, f8, t, vc, c, b, j, jb, bo, e, dm, ia, ta, iv)\n", "", ", ", ", ", ", ", ", ", ", ", ",\n  ", ", ", ", ", ", ", ", ", ", ", ",\n  ", ", ", ", ", ", ", ", ", ", ", ", ", ",\n  ", ", ", ", ", ", ", "", ""},
-	Slots: []runtime.Slot{
-		{Kind: runtime.SlotInsertValuesOpen},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotInsertValuesClose},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotInsertValuesOpen},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotInsertValuesClose},
 	},
 })
 
-func expandTmInsFwdParams(dst *[]any, dialect runtime.Dialect, p TmInsFwdParams) error {
+func expandTmInsFwdParams(dst *[]any, dialect rt.Dialect, p TmInsFwdParams) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.K)
@@ -825,57 +829,57 @@ type TmInsFwdPipelineParams struct {
 	Iv   runtime.Arg[string]
 }
 
-func expandTmInsFwdPipelineParams(dst *[]any, dialect runtime.Dialect, p TmInsFwdParams, fwd0 runtime.Arg[time.Time], fwd1 runtime.Arg[time.Time], fwd2 runtime.Arg[time.Time], fwd3 runtime.Arg[string], fwd4 runtime.Arg[string], fwd5 runtime.Arg[int16], fwd6 runtime.Arg[int32], fwd7 runtime.Arg[int64], fwd8 runtime.Arg[float32], fwd9 runtime.Arg[float64], fwd10 runtime.Arg[string], fwd11 runtime.Arg[string], fwd12 runtime.Arg[string], fwd13 runtime.Arg[[]byte], fwd14 runtime.Arg[string], fwd15 runtime.Arg[string], fwd16 runtime.Arg[bool], fwd17 runtime.Arg[string], fwd18 runtime.Arg[int32], fwd19 runtime.Arg[string], fwd20 runtime.Arg[string], fwd21 runtime.Arg[string]) error {
+func expandTmInsFwdPipelineParams(dst *[]any, dialect rt.Dialect, p TmInsFwdParams, fwd0 runtime.Arg[time.Time], fwd1 runtime.Arg[time.Time], fwd2 runtime.Arg[time.Time], fwd3 runtime.Arg[string], fwd4 runtime.Arg[string], fwd5 runtime.Arg[int16], fwd6 runtime.Arg[int32], fwd7 runtime.Arg[int64], fwd8 runtime.Arg[float32], fwd9 runtime.Arg[float64], fwd10 runtime.Arg[string], fwd11 runtime.Arg[string], fwd12 runtime.Arg[string], fwd13 runtime.Arg[[]byte], fwd14 runtime.Arg[string], fwd15 runtime.Arg[string], fwd16 runtime.Arg[bool], fwd17 runtime.Arg[string], fwd18 runtime.Arg[int32], fwd19 runtime.Arg[string], fwd20 runtime.Arg[string], fwd21 runtime.Arg[string]) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.K)
-	*dst = append(*dst, fwd0.Bind())
-	*dst = append(*dst, fwd1.Bind())
-	*dst = append(*dst, fwd2.Bind())
-	*dst = append(*dst, fwd3.Bind())
-	*dst = append(*dst, fwd4.Bind())
-	*dst = append(*dst, fwd5.Bind())
-	*dst = append(*dst, fwd6.Bind())
-	*dst = append(*dst, fwd7.Bind())
-	*dst = append(*dst, fwd8.Bind())
-	*dst = append(*dst, fwd9.Bind())
-	*dst = append(*dst, fwd10.Bind())
-	*dst = append(*dst, fwd11.Bind())
-	*dst = append(*dst, fwd12.Bind())
-	*dst = append(*dst, fwd13.Bind())
-	*dst = append(*dst, fwd14.Bind())
-	*dst = append(*dst, fwd15.Bind())
-	*dst = append(*dst, fwd16.Bind())
-	*dst = append(*dst, fwd17.Bind())
-	*dst = append(*dst, fwd18.Bind())
-	*dst = append(*dst, fwd19.Bind())
-	*dst = append(*dst, fwd20.Bind())
-	*dst = append(*dst, fwd21.Bind())
+	*dst = append(*dst, rt.BindArg(fwd0))
+	*dst = append(*dst, rt.BindArg(fwd1))
+	*dst = append(*dst, rt.BindArg(fwd2))
+	*dst = append(*dst, rt.BindArg(fwd3))
+	*dst = append(*dst, rt.BindArg(fwd4))
+	*dst = append(*dst, rt.BindArg(fwd5))
+	*dst = append(*dst, rt.BindArg(fwd6))
+	*dst = append(*dst, rt.BindArg(fwd7))
+	*dst = append(*dst, rt.BindArg(fwd8))
+	*dst = append(*dst, rt.BindArg(fwd9))
+	*dst = append(*dst, rt.BindArg(fwd10))
+	*dst = append(*dst, rt.BindArg(fwd11))
+	*dst = append(*dst, rt.BindArg(fwd12))
+	*dst = append(*dst, rt.BindArg(fwd13))
+	*dst = append(*dst, rt.BindArg(fwd14))
+	*dst = append(*dst, rt.BindArg(fwd15))
+	*dst = append(*dst, rt.BindArg(fwd16))
+	*dst = append(*dst, rt.BindArg(fwd17))
+	*dst = append(*dst, rt.BindArg(fwd18))
+	*dst = append(*dst, rt.BindArg(fwd19))
+	*dst = append(*dst, rt.BindArg(fwd20))
+	*dst = append(*dst, rt.BindArg(fwd21))
 	return nil
 }
 
-func computeTmInsFwdKey(p TmInsFwdParams) (runtime.VariantKey, uint64, uint64, int) {
+func computeTmInsFwdKey(p TmInsFwdParams) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec runtime.Order
+	var orderSpec rt.Order
 	var hasSeek bool
-	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 27
-	vk := runtime.MakeVariantKey(descTmInsFwd.StmtID, colMask, flagMask, orderKey)
+	vk := rt.MakeVariantKey(descTmInsFwd.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
 func (q *Queries) TmInsFwd(ctx context.Context, p TmInsFwdParams) (sql.Result, error) {
 	vk, colMask, flagMask, approxArgs := computeTmInsFwdKey(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
-	defer runtime.ReleaseArgs(argBuf)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
 	_ = expandTmInsFwdParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descTmInsFwd.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descTmInsFwd, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descTmInsFwd.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descTmInsFwd, &in, (*argBuf)...)
 }
 
 func (pl *Pipeline) TmInsFwd(pa TmInsFwdPipelineParams) *runtime.ExecFuture {
@@ -883,47 +887,47 @@ func (pl *Pipeline) TmInsFwd(pa TmInsFwdPipelineParams) *runtime.ExecFuture {
 		K: pa.K,
 	}
 	vk, colMask, flagMask, approxArgs := computeTmInsFwdKey(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
+	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandTmInsFwdPipelineParams(argBuf, sqlDialect, p, pa.Ts, pa.Tstz, pa.D, pa.U, pa.N, pa.I2, pa.I4, pa.I8, pa.F4, pa.F8, pa.T, pa.Vc, pa.C, pa.B, pa.J, pa.Jb, pa.Bo, pa.E, pa.Dm, pa.Ia, pa.Ta, pa.Iv)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
 	fut := pl.p.QueueExec(descTmInsFwd.StmtID, descTmInsFwd, in, vk, nil, argBuf, expandErr)
 	pl.p.BindForwarded()
-	return fut
+	return (*runtime.ExecFuture)(fut)
 }
 
 type paramsTmInsSelect struct {
 	K string
 }
 
-var descTmInsSelect = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
+var descTmInsSelect = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TmInsSelect",
-	StmtVerb:  runtime.VerbInsert,
+	StmtVerb:  rt.VerbInsert,
 	StaticSQL: "INSERT INTO sg_tm SELECT $1, ts, tstz, d, u, n, i2, i4, i8, f4, f8, t, vc, c, b, j, jb, bo, e, dm, ia, ta, iv FROM sg_tm_src",
 	Segments:  []string{"INSERT INTO sg_tm SELECT ", ", ts, tstz, d, u, n, i2, i4, i8, f4, f8, t, vc, c, b, j, jb, bo, e, dm, ia, ta, iv FROM sg_tm_src"},
-	Slots: []runtime.Slot{
-		{Kind: runtime.SlotScalar},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotScalar},
 	},
 })
 
-func expandTmInsSelectParams(dst *[]any, dialect runtime.Dialect, p paramsTmInsSelect) error {
+func expandTmInsSelectParams(dst *[]any, dialect rt.Dialect, p paramsTmInsSelect) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.K)
 	return nil
 }
 
-func computeTmInsSelectKey(p paramsTmInsSelect) (runtime.VariantKey, uint64, uint64, int) {
+func computeTmInsSelectKey(p paramsTmInsSelect) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec runtime.Order
+	var orderSpec rt.Order
 	var hasSeek bool
-	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
-	vk := runtime.MakeVariantKey(descTmInsSelect.StmtID, colMask, flagMask, orderKey)
+	vk := rt.MakeVariantKey(descTmInsSelect.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -932,14 +936,14 @@ func (q *Queries) TmInsSelect(ctx context.Context, kParam string) (sql.Result, e
 		K: kParam,
 	}
 	vk, colMask, flagMask, approxArgs := computeTmInsSelectKey(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
-	defer runtime.ReleaseArgs(argBuf)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
 	_ = expandTmInsSelectParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descTmInsSelect.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[0], sqlDialect, descTmInsSelect, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descTmInsSelect.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[0], sqlDialect, descTmInsSelect, &in, (*argBuf)...)
 }
 
 func (pl *Pipeline) TmInsSelect(kParam string) *runtime.ExecFuture {
@@ -947,52 +951,53 @@ func (pl *Pipeline) TmInsSelect(kParam string) *runtime.ExecFuture {
 		K: kParam,
 	}
 	vk, colMask, flagMask, approxArgs := computeTmInsSelectKey(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
+	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandTmInsSelectParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[runtime.ManagedStmt]
+	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[0]
 	}
-	return pl.p.QueueExec(descTmInsSelect.StmtID, descTmInsSelect, in, vk, slot, argBuf, expandErr)
+	fut := pl.p.QueueExec(descTmInsSelect.StmtID, descTmInsSelect, in, vk, slot, argBuf, expandErr)
+	return (*runtime.ExecFuture)(fut)
 }
 
 type paramsTmInsDefault struct {
 	K string
 }
 
-var descTmInsDefault = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
+var descTmInsDefault = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:            "TmInsDefault",
-	StmtVerb:        runtime.VerbInsert,
+	StmtVerb:        rt.VerbInsert,
 	StaticSQL:       "INSERT INTO sg_tm (k, ts) VALUES ($1, DEFAULT)",
 	UngatableValues: true,
 	Segments:        []string{"INSERT INTO sg_tm (k, ts) ", "", ", DEFAULT", ""},
-	Slots: []runtime.Slot{
-		{Kind: runtime.SlotInsertValuesOpen},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotInsertValuesClose},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotInsertValuesOpen},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotInsertValuesClose},
 	},
 })
 
-func expandTmInsDefaultParams(dst *[]any, dialect runtime.Dialect, p paramsTmInsDefault) error {
+func expandTmInsDefaultParams(dst *[]any, dialect rt.Dialect, p paramsTmInsDefault) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.K)
 	return nil
 }
 
-func computeTmInsDefaultKey(p paramsTmInsDefault) (runtime.VariantKey, uint64, uint64, int) {
+func computeTmInsDefaultKey(p paramsTmInsDefault) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec runtime.Order
+	var orderSpec rt.Order
 	var hasSeek bool
-	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
-	vk := runtime.MakeVariantKey(descTmInsDefault.StmtID, colMask, flagMask, orderKey)
+	vk := rt.MakeVariantKey(descTmInsDefault.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -1001,14 +1006,14 @@ func (q *Queries) TmInsDefault(ctx context.Context, kParam string) (sql.Result, 
 		K: kParam,
 	}
 	vk, colMask, flagMask, approxArgs := computeTmInsDefaultKey(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
-	defer runtime.ReleaseArgs(argBuf)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
 	_ = expandTmInsDefaultParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descTmInsDefault.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[1], sqlDialect, descTmInsDefault, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descTmInsDefault.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[1], sqlDialect, descTmInsDefault, &in, (*argBuf)...)
 }
 
 func (pl *Pipeline) TmInsDefault(kParam string) *runtime.ExecFuture {
@@ -1016,17 +1021,18 @@ func (pl *Pipeline) TmInsDefault(kParam string) *runtime.ExecFuture {
 		K: kParam,
 	}
 	vk, colMask, flagMask, approxArgs := computeTmInsDefaultKey(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
+	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandTmInsDefaultParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[runtime.ManagedStmt]
+	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[1]
 	}
-	return pl.p.QueueExec(descTmInsDefault.StmtID, descTmInsDefault, in, vk, slot, argBuf, expandErr)
+	fut := pl.p.QueueExec(descTmInsDefault.StmtID, descTmInsDefault, in, vk, slot, argBuf, expandErr)
+	return (*runtime.ExecFuture)(fut)
 }
 
 type paramsTmCountFwd struct {
@@ -1035,23 +1041,23 @@ type paramsTmCountFwd struct {
 	K  string
 }
 
-var descTmCountFwd = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
+var descTmCountFwd = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TmCountFwd",
-	StmtVerb:  runtime.VerbSelect,
+	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT COUNT(*) AS n FROM sg_tm WHERE u = $1 AND ts = $2 AND k LIKE $3",
 	Segments:  []string{"SELECT COUNT(*) AS n ", "FROM sg_tm WHERE u = ", " AND ts = ", " AND k LIKE ", "", ""},
-	Slots: []runtime.Slot{
-		{Kind: runtime.SlotColPreds},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotScalar},
-		{Kind: runtime.SlotSelectGuardHaving},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotSelectGuardHaving},
 	},
 	ResultCols: []string{"n"},
 	ResultExpr: "COUNT(*)",
 })
 
-func expandTmCountFwdParams(dst *[]any, dialect runtime.Dialect, p paramsTmCountFwd) error {
+func expandTmCountFwdParams(dst *[]any, dialect rt.Dialect, p paramsTmCountFwd) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.U)
@@ -1060,28 +1066,28 @@ func expandTmCountFwdParams(dst *[]any, dialect runtime.Dialect, p paramsTmCount
 	return nil
 }
 
-func expandTmCountFwdPipelineParams(dst *[]any, dialect runtime.Dialect, p paramsTmCountFwd, fwd0 runtime.Arg[string], fwd1 runtime.Arg[time.Time]) error {
+func expandTmCountFwdPipelineParams(dst *[]any, dialect rt.Dialect, p paramsTmCountFwd, fwd0 runtime.Arg[string], fwd1 runtime.Arg[time.Time]) error {
 	_ = dialect
 	_ = p
-	*dst = append(*dst, fwd0.Bind())
-	*dst = append(*dst, fwd1.Bind())
+	*dst = append(*dst, rt.BindArg(fwd0))
+	*dst = append(*dst, rt.BindArg(fwd1))
 	*dst = append(*dst, p.K)
 	return nil
 }
 
-func expandTmCountFwdArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+func expandTmCountFwdArgs(dst *[]any, dialect rt.Dialect, params any) error {
 	return expandTmCountFwdParams(dst, dialect, params.(paramsTmCountFwd))
 }
 
-func computeTmCountFwdKey(p paramsTmCountFwd) (runtime.VariantKey, uint64, uint64, int) {
+func computeTmCountFwdKey(p paramsTmCountFwd) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec runtime.Order
+	var orderSpec rt.Order
 	var hasSeek bool
-	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 7
-	vk := runtime.MakeVariantKey(descTmCountFwd.StmtID, colMask, flagMask, orderKey)
+	vk := rt.MakeVariantKey(descTmCountFwd.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -1093,11 +1099,11 @@ func TmCountFwdQuery(u string, ts time.Time, kParam string) runtime.Query {
 		K:  kParam,
 	}
 	_, colMask, flagMask, _ := computeTmCountFwdKey(p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return runtime.NewQuery(descTmCountFwd, in, p, expandTmCountFwdArgs)
+	return rt.NewQuery(descTmCountFwd, in, p, expandTmCountFwdArgs)
 }
 
 func scanTmCountFwdRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64, p paramsTmCountFwd) error {
@@ -1122,14 +1128,14 @@ func (q *Queries) TmCountFwd(ctx context.Context, u string, ts time.Time, kParam
 	}
 	vk, colMask, flagMask, approxArgs := computeTmCountFwdKey(p)
 	_ = colMask
-	argBuf := runtime.AcquireArgsCap(approxArgs)
-	defer runtime.ReleaseArgs(argBuf)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
 	_ = expandTmCountFwdParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmCountFwd.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[2], sqlDialect, descTmCountFwd, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmCountFwd.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[2], sqlDialect, descTmCountFwd, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -1147,58 +1153,58 @@ func (pl *Pipeline) TmCountFwd(u runtime.Arg[string], ts runtime.Arg[time.Time],
 		K: kParam,
 	}
 	vk, colMask, flagMask, approxArgs := computeTmCountFwdKey(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
+	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandTmCountFwdPipelineParams(argBuf, sqlDialect, p, u, ts)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[runtime.ManagedStmt]
+	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[2]
 	}
-	fut := runtime.QueueRow(pl.p, descTmCountFwd.StmtID, descTmCountFwd, in, vk, slot, argBuf, expandErr,
-		func(rs runtime.RowScanner, dst *int64) error { return scanTmCountFwdRow(rs, dst, colMask, p) },
+	fut := rt.QueueRow(pl.p, descTmCountFwd.StmtID, descTmCountFwd, in, vk, slot, argBuf, expandErr,
+		func(rs rt.RowScanner, dst *int64) error { return scanTmCountFwdRow(rs, dst, colMask, p) },
 	)
 	pl.p.BindForwarded()
-	return fut
+	return (*runtime.RowFuture[int64])(fut)
 }
 
 type paramsTmSrcTS struct {
 }
 
-var descTmSrcTS = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
+var descTmSrcTS = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TmSrcTS",
-	StmtVerb:  runtime.VerbSelect,
+	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT ts FROM sg_tm_src",
 	Segments:  []string{"SELECT ts ", "FROM sg_tm_src", ""},
-	Slots: []runtime.Slot{
-		{Kind: runtime.SlotColPreds},
-		{Kind: runtime.SlotSelectGuardHaving},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotSelectGuardHaving},
 	},
 	ResultCols: []string{"ts"},
 	ResultExpr: "ts",
 })
 
-func expandTmSrcTSParams(dst *[]any, dialect runtime.Dialect, p paramsTmSrcTS) error {
+func expandTmSrcTSParams(dst *[]any, dialect rt.Dialect, p paramsTmSrcTS) error {
 	_ = dialect
 	_ = p
 	return nil
 }
 
-func expandTmSrcTSArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+func expandTmSrcTSArgs(dst *[]any, dialect rt.Dialect, params any) error {
 	return expandTmSrcTSParams(dst, dialect, paramsTmSrcTS{})
 }
 
-func computeTmSrcTSKey(p paramsTmSrcTS) (runtime.VariantKey, uint64, uint64, int) {
+func computeTmSrcTSKey(p paramsTmSrcTS) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec runtime.Order
+	var orderSpec rt.Order
 	var hasSeek bool
-	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 4
-	vk := runtime.MakeVariantKey(descTmSrcTS.StmtID, colMask, flagMask, orderKey)
+	vk := rt.MakeVariantKey(descTmSrcTS.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -1206,11 +1212,11 @@ func computeTmSrcTSKey(p paramsTmSrcTS) (runtime.VariantKey, uint64, uint64, int
 func TmSrcTSQuery() runtime.Query {
 	p := paramsTmSrcTS{}
 	_, colMask, flagMask, _ := computeTmSrcTSKey(p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return runtime.NewQuery(descTmSrcTS, in, p, expandTmSrcTSArgs)
+	return rt.NewQuery(descTmSrcTS, in, p, expandTmSrcTSArgs)
 }
 
 func scanTmSrcTSRow(scanner interface{ Scan(...any) error }, dst *time.Time, colMask uint64, p paramsTmSrcTS) error {
@@ -1231,14 +1237,14 @@ func (q *Queries) TmSrcTS(ctx context.Context) (time.Time, error) {
 	p := paramsTmSrcTS{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcTSKey(p)
 	_ = colMask
-	argBuf := runtime.AcquireArgsCap(approxArgs)
-	defer runtime.ReleaseArgs(argBuf)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
 	_ = expandTmSrcTSParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcTS.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[3], sqlDialect, descTmSrcTS, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcTS.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[3], sqlDialect, descTmSrcTS, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -1254,56 +1260,57 @@ func (q *Queries) TmSrcTS(ctx context.Context) (time.Time, error) {
 func (pl *Pipeline) TmSrcTS() *runtime.RowFuture[time.Time] {
 	p := paramsTmSrcTS{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcTSKey(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
+	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandTmSrcTSParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[runtime.ManagedStmt]
+	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[3]
 	}
-	return runtime.QueueRow(pl.p, descTmSrcTS.StmtID, descTmSrcTS, in, vk, slot, argBuf, expandErr,
-		func(rs runtime.RowScanner, dst *time.Time) error { return scanTmSrcTSRow(rs, dst, colMask, p) },
+	fut := rt.QueueRow(pl.p, descTmSrcTS.StmtID, descTmSrcTS, in, vk, slot, argBuf, expandErr,
+		func(rs rt.RowScanner, dst *time.Time) error { return scanTmSrcTSRow(rs, dst, colMask, p) },
 	)
+	return (*runtime.RowFuture[time.Time])(fut)
 }
 
 type paramsTmSrcTSTZ struct {
 }
 
-var descTmSrcTSTZ = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
+var descTmSrcTSTZ = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TmSrcTSTZ",
-	StmtVerb:  runtime.VerbSelect,
+	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT tstz FROM sg_tm_src",
 	Segments:  []string{"SELECT tstz ", "FROM sg_tm_src", ""},
-	Slots: []runtime.Slot{
-		{Kind: runtime.SlotColPreds},
-		{Kind: runtime.SlotSelectGuardHaving},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotSelectGuardHaving},
 	},
 	ResultCols: []string{"tstz"},
 	ResultExpr: "tstz",
 })
 
-func expandTmSrcTSTZParams(dst *[]any, dialect runtime.Dialect, p paramsTmSrcTSTZ) error {
+func expandTmSrcTSTZParams(dst *[]any, dialect rt.Dialect, p paramsTmSrcTSTZ) error {
 	_ = dialect
 	_ = p
 	return nil
 }
 
-func expandTmSrcTSTZArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+func expandTmSrcTSTZArgs(dst *[]any, dialect rt.Dialect, params any) error {
 	return expandTmSrcTSTZParams(dst, dialect, paramsTmSrcTSTZ{})
 }
 
-func computeTmSrcTSTZKey(p paramsTmSrcTSTZ) (runtime.VariantKey, uint64, uint64, int) {
+func computeTmSrcTSTZKey(p paramsTmSrcTSTZ) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec runtime.Order
+	var orderSpec rt.Order
 	var hasSeek bool
-	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 4
-	vk := runtime.MakeVariantKey(descTmSrcTSTZ.StmtID, colMask, flagMask, orderKey)
+	vk := rt.MakeVariantKey(descTmSrcTSTZ.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -1311,11 +1318,11 @@ func computeTmSrcTSTZKey(p paramsTmSrcTSTZ) (runtime.VariantKey, uint64, uint64,
 func TmSrcTSTZQuery() runtime.Query {
 	p := paramsTmSrcTSTZ{}
 	_, colMask, flagMask, _ := computeTmSrcTSTZKey(p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return runtime.NewQuery(descTmSrcTSTZ, in, p, expandTmSrcTSTZArgs)
+	return rt.NewQuery(descTmSrcTSTZ, in, p, expandTmSrcTSTZArgs)
 }
 
 func scanTmSrcTSTZRow(scanner interface{ Scan(...any) error }, dst *time.Time, colMask uint64, p paramsTmSrcTSTZ) error {
@@ -1336,14 +1343,14 @@ func (q *Queries) TmSrcTSTZ(ctx context.Context) (time.Time, error) {
 	p := paramsTmSrcTSTZ{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcTSTZKey(p)
 	_ = colMask
-	argBuf := runtime.AcquireArgsCap(approxArgs)
-	defer runtime.ReleaseArgs(argBuf)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
 	_ = expandTmSrcTSTZParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcTSTZ.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[4], sqlDialect, descTmSrcTSTZ, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcTSTZ.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[4], sqlDialect, descTmSrcTSTZ, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -1359,56 +1366,57 @@ func (q *Queries) TmSrcTSTZ(ctx context.Context) (time.Time, error) {
 func (pl *Pipeline) TmSrcTSTZ() *runtime.RowFuture[time.Time] {
 	p := paramsTmSrcTSTZ{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcTSTZKey(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
+	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandTmSrcTSTZParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[runtime.ManagedStmt]
+	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[4]
 	}
-	return runtime.QueueRow(pl.p, descTmSrcTSTZ.StmtID, descTmSrcTSTZ, in, vk, slot, argBuf, expandErr,
-		func(rs runtime.RowScanner, dst *time.Time) error { return scanTmSrcTSTZRow(rs, dst, colMask, p) },
+	fut := rt.QueueRow(pl.p, descTmSrcTSTZ.StmtID, descTmSrcTSTZ, in, vk, slot, argBuf, expandErr,
+		func(rs rt.RowScanner, dst *time.Time) error { return scanTmSrcTSTZRow(rs, dst, colMask, p) },
 	)
+	return (*runtime.RowFuture[time.Time])(fut)
 }
 
 type paramsTmSrcD struct {
 }
 
-var descTmSrcD = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
+var descTmSrcD = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TmSrcD",
-	StmtVerb:  runtime.VerbSelect,
+	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT d FROM sg_tm_src",
 	Segments:  []string{"SELECT d ", "FROM sg_tm_src", ""},
-	Slots: []runtime.Slot{
-		{Kind: runtime.SlotColPreds},
-		{Kind: runtime.SlotSelectGuardHaving},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotSelectGuardHaving},
 	},
 	ResultCols: []string{"d"},
 	ResultExpr: "d",
 })
 
-func expandTmSrcDParams(dst *[]any, dialect runtime.Dialect, p paramsTmSrcD) error {
+func expandTmSrcDParams(dst *[]any, dialect rt.Dialect, p paramsTmSrcD) error {
 	_ = dialect
 	_ = p
 	return nil
 }
 
-func expandTmSrcDArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+func expandTmSrcDArgs(dst *[]any, dialect rt.Dialect, params any) error {
 	return expandTmSrcDParams(dst, dialect, paramsTmSrcD{})
 }
 
-func computeTmSrcDKey(p paramsTmSrcD) (runtime.VariantKey, uint64, uint64, int) {
+func computeTmSrcDKey(p paramsTmSrcD) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec runtime.Order
+	var orderSpec rt.Order
 	var hasSeek bool
-	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 4
-	vk := runtime.MakeVariantKey(descTmSrcD.StmtID, colMask, flagMask, orderKey)
+	vk := rt.MakeVariantKey(descTmSrcD.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -1416,11 +1424,11 @@ func computeTmSrcDKey(p paramsTmSrcD) (runtime.VariantKey, uint64, uint64, int) 
 func TmSrcDQuery() runtime.Query {
 	p := paramsTmSrcD{}
 	_, colMask, flagMask, _ := computeTmSrcDKey(p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return runtime.NewQuery(descTmSrcD, in, p, expandTmSrcDArgs)
+	return rt.NewQuery(descTmSrcD, in, p, expandTmSrcDArgs)
 }
 
 func scanTmSrcDRow(scanner interface{ Scan(...any) error }, dst *time.Time, colMask uint64, p paramsTmSrcD) error {
@@ -1441,14 +1449,14 @@ func (q *Queries) TmSrcD(ctx context.Context) (time.Time, error) {
 	p := paramsTmSrcD{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcDKey(p)
 	_ = colMask
-	argBuf := runtime.AcquireArgsCap(approxArgs)
-	defer runtime.ReleaseArgs(argBuf)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
 	_ = expandTmSrcDParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcD.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[5], sqlDialect, descTmSrcD, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcD.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[5], sqlDialect, descTmSrcD, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -1464,56 +1472,57 @@ func (q *Queries) TmSrcD(ctx context.Context) (time.Time, error) {
 func (pl *Pipeline) TmSrcD() *runtime.RowFuture[time.Time] {
 	p := paramsTmSrcD{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcDKey(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
+	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandTmSrcDParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[runtime.ManagedStmt]
+	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[5]
 	}
-	return runtime.QueueRow(pl.p, descTmSrcD.StmtID, descTmSrcD, in, vk, slot, argBuf, expandErr,
-		func(rs runtime.RowScanner, dst *time.Time) error { return scanTmSrcDRow(rs, dst, colMask, p) },
+	fut := rt.QueueRow(pl.p, descTmSrcD.StmtID, descTmSrcD, in, vk, slot, argBuf, expandErr,
+		func(rs rt.RowScanner, dst *time.Time) error { return scanTmSrcDRow(rs, dst, colMask, p) },
 	)
+	return (*runtime.RowFuture[time.Time])(fut)
 }
 
 type paramsTmSrcU struct {
 }
 
-var descTmSrcU = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
+var descTmSrcU = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TmSrcU",
-	StmtVerb:  runtime.VerbSelect,
+	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT u::text AS u FROM sg_tm_src",
 	Segments:  []string{"SELECT u::text AS u ", "FROM sg_tm_src", ""},
-	Slots: []runtime.Slot{
-		{Kind: runtime.SlotColPreds},
-		{Kind: runtime.SlotSelectGuardHaving},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotSelectGuardHaving},
 	},
 	ResultCols: []string{"u"},
 	ResultExpr: "u::text",
 })
 
-func expandTmSrcUParams(dst *[]any, dialect runtime.Dialect, p paramsTmSrcU) error {
+func expandTmSrcUParams(dst *[]any, dialect rt.Dialect, p paramsTmSrcU) error {
 	_ = dialect
 	_ = p
 	return nil
 }
 
-func expandTmSrcUArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+func expandTmSrcUArgs(dst *[]any, dialect rt.Dialect, params any) error {
 	return expandTmSrcUParams(dst, dialect, paramsTmSrcU{})
 }
 
-func computeTmSrcUKey(p paramsTmSrcU) (runtime.VariantKey, uint64, uint64, int) {
+func computeTmSrcUKey(p paramsTmSrcU) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec runtime.Order
+	var orderSpec rt.Order
 	var hasSeek bool
-	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 4
-	vk := runtime.MakeVariantKey(descTmSrcU.StmtID, colMask, flagMask, orderKey)
+	vk := rt.MakeVariantKey(descTmSrcU.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -1521,11 +1530,11 @@ func computeTmSrcUKey(p paramsTmSrcU) (runtime.VariantKey, uint64, uint64, int) 
 func TmSrcUQuery() runtime.Query {
 	p := paramsTmSrcU{}
 	_, colMask, flagMask, _ := computeTmSrcUKey(p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return runtime.NewQuery(descTmSrcU, in, p, expandTmSrcUArgs)
+	return rt.NewQuery(descTmSrcU, in, p, expandTmSrcUArgs)
 }
 
 func scanTmSrcURow(scanner interface{ Scan(...any) error }, dst *string, colMask uint64, p paramsTmSrcU) error {
@@ -1546,14 +1555,14 @@ func (q *Queries) TmSrcU(ctx context.Context) (string, error) {
 	p := paramsTmSrcU{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcUKey(p)
 	_ = colMask
-	argBuf := runtime.AcquireArgsCap(approxArgs)
-	defer runtime.ReleaseArgs(argBuf)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
 	_ = expandTmSrcUParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcU.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[6], sqlDialect, descTmSrcU, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcU.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[6], sqlDialect, descTmSrcU, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -1569,56 +1578,57 @@ func (q *Queries) TmSrcU(ctx context.Context) (string, error) {
 func (pl *Pipeline) TmSrcU() *runtime.RowFuture[string] {
 	p := paramsTmSrcU{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcUKey(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
+	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandTmSrcUParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[runtime.ManagedStmt]
+	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[6]
 	}
-	return runtime.QueueRow(pl.p, descTmSrcU.StmtID, descTmSrcU, in, vk, slot, argBuf, expandErr,
-		func(rs runtime.RowScanner, dst *string) error { return scanTmSrcURow(rs, dst, colMask, p) },
+	fut := rt.QueueRow(pl.p, descTmSrcU.StmtID, descTmSrcU, in, vk, slot, argBuf, expandErr,
+		func(rs rt.RowScanner, dst *string) error { return scanTmSrcURow(rs, dst, colMask, p) },
 	)
+	return (*runtime.RowFuture[string])(fut)
 }
 
 type paramsTmSrcN struct {
 }
 
-var descTmSrcN = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
+var descTmSrcN = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TmSrcN",
-	StmtVerb:  runtime.VerbSelect,
+	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT n::text AS n FROM sg_tm_src",
 	Segments:  []string{"SELECT n::text AS n ", "FROM sg_tm_src", ""},
-	Slots: []runtime.Slot{
-		{Kind: runtime.SlotColPreds},
-		{Kind: runtime.SlotSelectGuardHaving},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotSelectGuardHaving},
 	},
 	ResultCols: []string{"n"},
 	ResultExpr: "n::text",
 })
 
-func expandTmSrcNParams(dst *[]any, dialect runtime.Dialect, p paramsTmSrcN) error {
+func expandTmSrcNParams(dst *[]any, dialect rt.Dialect, p paramsTmSrcN) error {
 	_ = dialect
 	_ = p
 	return nil
 }
 
-func expandTmSrcNArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+func expandTmSrcNArgs(dst *[]any, dialect rt.Dialect, params any) error {
 	return expandTmSrcNParams(dst, dialect, paramsTmSrcN{})
 }
 
-func computeTmSrcNKey(p paramsTmSrcN) (runtime.VariantKey, uint64, uint64, int) {
+func computeTmSrcNKey(p paramsTmSrcN) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec runtime.Order
+	var orderSpec rt.Order
 	var hasSeek bool
-	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 4
-	vk := runtime.MakeVariantKey(descTmSrcN.StmtID, colMask, flagMask, orderKey)
+	vk := rt.MakeVariantKey(descTmSrcN.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -1626,11 +1636,11 @@ func computeTmSrcNKey(p paramsTmSrcN) (runtime.VariantKey, uint64, uint64, int) 
 func TmSrcNQuery() runtime.Query {
 	p := paramsTmSrcN{}
 	_, colMask, flagMask, _ := computeTmSrcNKey(p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return runtime.NewQuery(descTmSrcN, in, p, expandTmSrcNArgs)
+	return rt.NewQuery(descTmSrcN, in, p, expandTmSrcNArgs)
 }
 
 func scanTmSrcNRow(scanner interface{ Scan(...any) error }, dst *string, colMask uint64, p paramsTmSrcN) error {
@@ -1651,14 +1661,14 @@ func (q *Queries) TmSrcN(ctx context.Context) (string, error) {
 	p := paramsTmSrcN{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcNKey(p)
 	_ = colMask
-	argBuf := runtime.AcquireArgsCap(approxArgs)
-	defer runtime.ReleaseArgs(argBuf)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
 	_ = expandTmSrcNParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcN.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[7], sqlDialect, descTmSrcN, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcN.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[7], sqlDialect, descTmSrcN, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -1674,56 +1684,57 @@ func (q *Queries) TmSrcN(ctx context.Context) (string, error) {
 func (pl *Pipeline) TmSrcN() *runtime.RowFuture[string] {
 	p := paramsTmSrcN{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcNKey(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
+	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandTmSrcNParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[runtime.ManagedStmt]
+	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[7]
 	}
-	return runtime.QueueRow(pl.p, descTmSrcN.StmtID, descTmSrcN, in, vk, slot, argBuf, expandErr,
-		func(rs runtime.RowScanner, dst *string) error { return scanTmSrcNRow(rs, dst, colMask, p) },
+	fut := rt.QueueRow(pl.p, descTmSrcN.StmtID, descTmSrcN, in, vk, slot, argBuf, expandErr,
+		func(rs rt.RowScanner, dst *string) error { return scanTmSrcNRow(rs, dst, colMask, p) },
 	)
+	return (*runtime.RowFuture[string])(fut)
 }
 
 type paramsTmSrcI2 struct {
 }
 
-var descTmSrcI2 = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
+var descTmSrcI2 = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TmSrcI2",
-	StmtVerb:  runtime.VerbSelect,
+	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT i2 FROM sg_tm_src",
 	Segments:  []string{"SELECT i2 ", "FROM sg_tm_src", ""},
-	Slots: []runtime.Slot{
-		{Kind: runtime.SlotColPreds},
-		{Kind: runtime.SlotSelectGuardHaving},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotSelectGuardHaving},
 	},
 	ResultCols: []string{"i2"},
 	ResultExpr: "i2",
 })
 
-func expandTmSrcI2Params(dst *[]any, dialect runtime.Dialect, p paramsTmSrcI2) error {
+func expandTmSrcI2Params(dst *[]any, dialect rt.Dialect, p paramsTmSrcI2) error {
 	_ = dialect
 	_ = p
 	return nil
 }
 
-func expandTmSrcI2Args(dst *[]any, dialect runtime.Dialect, params any) error {
+func expandTmSrcI2Args(dst *[]any, dialect rt.Dialect, params any) error {
 	return expandTmSrcI2Params(dst, dialect, paramsTmSrcI2{})
 }
 
-func computeTmSrcI2Key(p paramsTmSrcI2) (runtime.VariantKey, uint64, uint64, int) {
+func computeTmSrcI2Key(p paramsTmSrcI2) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec runtime.Order
+	var orderSpec rt.Order
 	var hasSeek bool
-	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 4
-	vk := runtime.MakeVariantKey(descTmSrcI2.StmtID, colMask, flagMask, orderKey)
+	vk := rt.MakeVariantKey(descTmSrcI2.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -1731,11 +1742,11 @@ func computeTmSrcI2Key(p paramsTmSrcI2) (runtime.VariantKey, uint64, uint64, int
 func TmSrcI2Query() runtime.Query {
 	p := paramsTmSrcI2{}
 	_, colMask, flagMask, _ := computeTmSrcI2Key(p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return runtime.NewQuery(descTmSrcI2, in, p, expandTmSrcI2Args)
+	return rt.NewQuery(descTmSrcI2, in, p, expandTmSrcI2Args)
 }
 
 func scanTmSrcI2Row(scanner interface{ Scan(...any) error }, dst *int16, colMask uint64, p paramsTmSrcI2) error {
@@ -1756,14 +1767,14 @@ func (q *Queries) TmSrcI2(ctx context.Context) (int16, error) {
 	p := paramsTmSrcI2{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcI2Key(p)
 	_ = colMask
-	argBuf := runtime.AcquireArgsCap(approxArgs)
-	defer runtime.ReleaseArgs(argBuf)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
 	_ = expandTmSrcI2Params(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcI2.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[8], sqlDialect, descTmSrcI2, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcI2.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[8], sqlDialect, descTmSrcI2, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -1779,56 +1790,57 @@ func (q *Queries) TmSrcI2(ctx context.Context) (int16, error) {
 func (pl *Pipeline) TmSrcI2() *runtime.RowFuture[int16] {
 	p := paramsTmSrcI2{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcI2Key(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
+	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandTmSrcI2Params(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[runtime.ManagedStmt]
+	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[8]
 	}
-	return runtime.QueueRow(pl.p, descTmSrcI2.StmtID, descTmSrcI2, in, vk, slot, argBuf, expandErr,
-		func(rs runtime.RowScanner, dst *int16) error { return scanTmSrcI2Row(rs, dst, colMask, p) },
+	fut := rt.QueueRow(pl.p, descTmSrcI2.StmtID, descTmSrcI2, in, vk, slot, argBuf, expandErr,
+		func(rs rt.RowScanner, dst *int16) error { return scanTmSrcI2Row(rs, dst, colMask, p) },
 	)
+	return (*runtime.RowFuture[int16])(fut)
 }
 
 type paramsTmSrcI4 struct {
 }
 
-var descTmSrcI4 = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
+var descTmSrcI4 = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TmSrcI4",
-	StmtVerb:  runtime.VerbSelect,
+	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT i4 FROM sg_tm_src",
 	Segments:  []string{"SELECT i4 ", "FROM sg_tm_src", ""},
-	Slots: []runtime.Slot{
-		{Kind: runtime.SlotColPreds},
-		{Kind: runtime.SlotSelectGuardHaving},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotSelectGuardHaving},
 	},
 	ResultCols: []string{"i4"},
 	ResultExpr: "i4",
 })
 
-func expandTmSrcI4Params(dst *[]any, dialect runtime.Dialect, p paramsTmSrcI4) error {
+func expandTmSrcI4Params(dst *[]any, dialect rt.Dialect, p paramsTmSrcI4) error {
 	_ = dialect
 	_ = p
 	return nil
 }
 
-func expandTmSrcI4Args(dst *[]any, dialect runtime.Dialect, params any) error {
+func expandTmSrcI4Args(dst *[]any, dialect rt.Dialect, params any) error {
 	return expandTmSrcI4Params(dst, dialect, paramsTmSrcI4{})
 }
 
-func computeTmSrcI4Key(p paramsTmSrcI4) (runtime.VariantKey, uint64, uint64, int) {
+func computeTmSrcI4Key(p paramsTmSrcI4) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec runtime.Order
+	var orderSpec rt.Order
 	var hasSeek bool
-	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 4
-	vk := runtime.MakeVariantKey(descTmSrcI4.StmtID, colMask, flagMask, orderKey)
+	vk := rt.MakeVariantKey(descTmSrcI4.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -1836,11 +1848,11 @@ func computeTmSrcI4Key(p paramsTmSrcI4) (runtime.VariantKey, uint64, uint64, int
 func TmSrcI4Query() runtime.Query {
 	p := paramsTmSrcI4{}
 	_, colMask, flagMask, _ := computeTmSrcI4Key(p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return runtime.NewQuery(descTmSrcI4, in, p, expandTmSrcI4Args)
+	return rt.NewQuery(descTmSrcI4, in, p, expandTmSrcI4Args)
 }
 
 func scanTmSrcI4Row(scanner interface{ Scan(...any) error }, dst *int32, colMask uint64, p paramsTmSrcI4) error {
@@ -1861,14 +1873,14 @@ func (q *Queries) TmSrcI4(ctx context.Context) (int32, error) {
 	p := paramsTmSrcI4{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcI4Key(p)
 	_ = colMask
-	argBuf := runtime.AcquireArgsCap(approxArgs)
-	defer runtime.ReleaseArgs(argBuf)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
 	_ = expandTmSrcI4Params(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcI4.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[9], sqlDialect, descTmSrcI4, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcI4.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[9], sqlDialect, descTmSrcI4, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -1884,56 +1896,57 @@ func (q *Queries) TmSrcI4(ctx context.Context) (int32, error) {
 func (pl *Pipeline) TmSrcI4() *runtime.RowFuture[int32] {
 	p := paramsTmSrcI4{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcI4Key(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
+	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandTmSrcI4Params(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[runtime.ManagedStmt]
+	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[9]
 	}
-	return runtime.QueueRow(pl.p, descTmSrcI4.StmtID, descTmSrcI4, in, vk, slot, argBuf, expandErr,
-		func(rs runtime.RowScanner, dst *int32) error { return scanTmSrcI4Row(rs, dst, colMask, p) },
+	fut := rt.QueueRow(pl.p, descTmSrcI4.StmtID, descTmSrcI4, in, vk, slot, argBuf, expandErr,
+		func(rs rt.RowScanner, dst *int32) error { return scanTmSrcI4Row(rs, dst, colMask, p) },
 	)
+	return (*runtime.RowFuture[int32])(fut)
 }
 
 type paramsTmSrcI8 struct {
 }
 
-var descTmSrcI8 = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
+var descTmSrcI8 = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TmSrcI8",
-	StmtVerb:  runtime.VerbSelect,
+	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT i8 FROM sg_tm_src",
 	Segments:  []string{"SELECT i8 ", "FROM sg_tm_src", ""},
-	Slots: []runtime.Slot{
-		{Kind: runtime.SlotColPreds},
-		{Kind: runtime.SlotSelectGuardHaving},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotSelectGuardHaving},
 	},
 	ResultCols: []string{"i8"},
 	ResultExpr: "i8",
 })
 
-func expandTmSrcI8Params(dst *[]any, dialect runtime.Dialect, p paramsTmSrcI8) error {
+func expandTmSrcI8Params(dst *[]any, dialect rt.Dialect, p paramsTmSrcI8) error {
 	_ = dialect
 	_ = p
 	return nil
 }
 
-func expandTmSrcI8Args(dst *[]any, dialect runtime.Dialect, params any) error {
+func expandTmSrcI8Args(dst *[]any, dialect rt.Dialect, params any) error {
 	return expandTmSrcI8Params(dst, dialect, paramsTmSrcI8{})
 }
 
-func computeTmSrcI8Key(p paramsTmSrcI8) (runtime.VariantKey, uint64, uint64, int) {
+func computeTmSrcI8Key(p paramsTmSrcI8) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec runtime.Order
+	var orderSpec rt.Order
 	var hasSeek bool
-	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 4
-	vk := runtime.MakeVariantKey(descTmSrcI8.StmtID, colMask, flagMask, orderKey)
+	vk := rt.MakeVariantKey(descTmSrcI8.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -1941,11 +1954,11 @@ func computeTmSrcI8Key(p paramsTmSrcI8) (runtime.VariantKey, uint64, uint64, int
 func TmSrcI8Query() runtime.Query {
 	p := paramsTmSrcI8{}
 	_, colMask, flagMask, _ := computeTmSrcI8Key(p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return runtime.NewQuery(descTmSrcI8, in, p, expandTmSrcI8Args)
+	return rt.NewQuery(descTmSrcI8, in, p, expandTmSrcI8Args)
 }
 
 func scanTmSrcI8Row(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64, p paramsTmSrcI8) error {
@@ -1966,14 +1979,14 @@ func (q *Queries) TmSrcI8(ctx context.Context) (int64, error) {
 	p := paramsTmSrcI8{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcI8Key(p)
 	_ = colMask
-	argBuf := runtime.AcquireArgsCap(approxArgs)
-	defer runtime.ReleaseArgs(argBuf)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
 	_ = expandTmSrcI8Params(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcI8.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[10], sqlDialect, descTmSrcI8, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcI8.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[10], sqlDialect, descTmSrcI8, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -1989,56 +2002,57 @@ func (q *Queries) TmSrcI8(ctx context.Context) (int64, error) {
 func (pl *Pipeline) TmSrcI8() *runtime.RowFuture[int64] {
 	p := paramsTmSrcI8{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcI8Key(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
+	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandTmSrcI8Params(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[runtime.ManagedStmt]
+	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[10]
 	}
-	return runtime.QueueRow(pl.p, descTmSrcI8.StmtID, descTmSrcI8, in, vk, slot, argBuf, expandErr,
-		func(rs runtime.RowScanner, dst *int64) error { return scanTmSrcI8Row(rs, dst, colMask, p) },
+	fut := rt.QueueRow(pl.p, descTmSrcI8.StmtID, descTmSrcI8, in, vk, slot, argBuf, expandErr,
+		func(rs rt.RowScanner, dst *int64) error { return scanTmSrcI8Row(rs, dst, colMask, p) },
 	)
+	return (*runtime.RowFuture[int64])(fut)
 }
 
 type paramsTmSrcF4 struct {
 }
 
-var descTmSrcF4 = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
+var descTmSrcF4 = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TmSrcF4",
-	StmtVerb:  runtime.VerbSelect,
+	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT f4 FROM sg_tm_src",
 	Segments:  []string{"SELECT f4 ", "FROM sg_tm_src", ""},
-	Slots: []runtime.Slot{
-		{Kind: runtime.SlotColPreds},
-		{Kind: runtime.SlotSelectGuardHaving},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotSelectGuardHaving},
 	},
 	ResultCols: []string{"f4"},
 	ResultExpr: "f4",
 })
 
-func expandTmSrcF4Params(dst *[]any, dialect runtime.Dialect, p paramsTmSrcF4) error {
+func expandTmSrcF4Params(dst *[]any, dialect rt.Dialect, p paramsTmSrcF4) error {
 	_ = dialect
 	_ = p
 	return nil
 }
 
-func expandTmSrcF4Args(dst *[]any, dialect runtime.Dialect, params any) error {
+func expandTmSrcF4Args(dst *[]any, dialect rt.Dialect, params any) error {
 	return expandTmSrcF4Params(dst, dialect, paramsTmSrcF4{})
 }
 
-func computeTmSrcF4Key(p paramsTmSrcF4) (runtime.VariantKey, uint64, uint64, int) {
+func computeTmSrcF4Key(p paramsTmSrcF4) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec runtime.Order
+	var orderSpec rt.Order
 	var hasSeek bool
-	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 4
-	vk := runtime.MakeVariantKey(descTmSrcF4.StmtID, colMask, flagMask, orderKey)
+	vk := rt.MakeVariantKey(descTmSrcF4.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -2046,11 +2060,11 @@ func computeTmSrcF4Key(p paramsTmSrcF4) (runtime.VariantKey, uint64, uint64, int
 func TmSrcF4Query() runtime.Query {
 	p := paramsTmSrcF4{}
 	_, colMask, flagMask, _ := computeTmSrcF4Key(p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return runtime.NewQuery(descTmSrcF4, in, p, expandTmSrcF4Args)
+	return rt.NewQuery(descTmSrcF4, in, p, expandTmSrcF4Args)
 }
 
 func scanTmSrcF4Row(scanner interface{ Scan(...any) error }, dst *float32, colMask uint64, p paramsTmSrcF4) error {
@@ -2071,14 +2085,14 @@ func (q *Queries) TmSrcF4(ctx context.Context) (float32, error) {
 	p := paramsTmSrcF4{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcF4Key(p)
 	_ = colMask
-	argBuf := runtime.AcquireArgsCap(approxArgs)
-	defer runtime.ReleaseArgs(argBuf)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
 	_ = expandTmSrcF4Params(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcF4.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[11], sqlDialect, descTmSrcF4, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcF4.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[11], sqlDialect, descTmSrcF4, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -2094,56 +2108,57 @@ func (q *Queries) TmSrcF4(ctx context.Context) (float32, error) {
 func (pl *Pipeline) TmSrcF4() *runtime.RowFuture[float32] {
 	p := paramsTmSrcF4{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcF4Key(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
+	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandTmSrcF4Params(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[runtime.ManagedStmt]
+	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[11]
 	}
-	return runtime.QueueRow(pl.p, descTmSrcF4.StmtID, descTmSrcF4, in, vk, slot, argBuf, expandErr,
-		func(rs runtime.RowScanner, dst *float32) error { return scanTmSrcF4Row(rs, dst, colMask, p) },
+	fut := rt.QueueRow(pl.p, descTmSrcF4.StmtID, descTmSrcF4, in, vk, slot, argBuf, expandErr,
+		func(rs rt.RowScanner, dst *float32) error { return scanTmSrcF4Row(rs, dst, colMask, p) },
 	)
+	return (*runtime.RowFuture[float32])(fut)
 }
 
 type paramsTmSrcF8 struct {
 }
 
-var descTmSrcF8 = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
+var descTmSrcF8 = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TmSrcF8",
-	StmtVerb:  runtime.VerbSelect,
+	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT f8 FROM sg_tm_src",
 	Segments:  []string{"SELECT f8 ", "FROM sg_tm_src", ""},
-	Slots: []runtime.Slot{
-		{Kind: runtime.SlotColPreds},
-		{Kind: runtime.SlotSelectGuardHaving},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotSelectGuardHaving},
 	},
 	ResultCols: []string{"f8"},
 	ResultExpr: "f8",
 })
 
-func expandTmSrcF8Params(dst *[]any, dialect runtime.Dialect, p paramsTmSrcF8) error {
+func expandTmSrcF8Params(dst *[]any, dialect rt.Dialect, p paramsTmSrcF8) error {
 	_ = dialect
 	_ = p
 	return nil
 }
 
-func expandTmSrcF8Args(dst *[]any, dialect runtime.Dialect, params any) error {
+func expandTmSrcF8Args(dst *[]any, dialect rt.Dialect, params any) error {
 	return expandTmSrcF8Params(dst, dialect, paramsTmSrcF8{})
 }
 
-func computeTmSrcF8Key(p paramsTmSrcF8) (runtime.VariantKey, uint64, uint64, int) {
+func computeTmSrcF8Key(p paramsTmSrcF8) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec runtime.Order
+	var orderSpec rt.Order
 	var hasSeek bool
-	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 4
-	vk := runtime.MakeVariantKey(descTmSrcF8.StmtID, colMask, flagMask, orderKey)
+	vk := rt.MakeVariantKey(descTmSrcF8.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -2151,11 +2166,11 @@ func computeTmSrcF8Key(p paramsTmSrcF8) (runtime.VariantKey, uint64, uint64, int
 func TmSrcF8Query() runtime.Query {
 	p := paramsTmSrcF8{}
 	_, colMask, flagMask, _ := computeTmSrcF8Key(p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return runtime.NewQuery(descTmSrcF8, in, p, expandTmSrcF8Args)
+	return rt.NewQuery(descTmSrcF8, in, p, expandTmSrcF8Args)
 }
 
 func scanTmSrcF8Row(scanner interface{ Scan(...any) error }, dst *float64, colMask uint64, p paramsTmSrcF8) error {
@@ -2176,14 +2191,14 @@ func (q *Queries) TmSrcF8(ctx context.Context) (float64, error) {
 	p := paramsTmSrcF8{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcF8Key(p)
 	_ = colMask
-	argBuf := runtime.AcquireArgsCap(approxArgs)
-	defer runtime.ReleaseArgs(argBuf)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
 	_ = expandTmSrcF8Params(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcF8.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[12], sqlDialect, descTmSrcF8, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcF8.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[12], sqlDialect, descTmSrcF8, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -2199,56 +2214,57 @@ func (q *Queries) TmSrcF8(ctx context.Context) (float64, error) {
 func (pl *Pipeline) TmSrcF8() *runtime.RowFuture[float64] {
 	p := paramsTmSrcF8{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcF8Key(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
+	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandTmSrcF8Params(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[runtime.ManagedStmt]
+	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[12]
 	}
-	return runtime.QueueRow(pl.p, descTmSrcF8.StmtID, descTmSrcF8, in, vk, slot, argBuf, expandErr,
-		func(rs runtime.RowScanner, dst *float64) error { return scanTmSrcF8Row(rs, dst, colMask, p) },
+	fut := rt.QueueRow(pl.p, descTmSrcF8.StmtID, descTmSrcF8, in, vk, slot, argBuf, expandErr,
+		func(rs rt.RowScanner, dst *float64) error { return scanTmSrcF8Row(rs, dst, colMask, p) },
 	)
+	return (*runtime.RowFuture[float64])(fut)
 }
 
 type paramsTmSrcT struct {
 }
 
-var descTmSrcT = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
+var descTmSrcT = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TmSrcT",
-	StmtVerb:  runtime.VerbSelect,
+	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT t FROM sg_tm_src",
 	Segments:  []string{"SELECT t ", "FROM sg_tm_src", ""},
-	Slots: []runtime.Slot{
-		{Kind: runtime.SlotColPreds},
-		{Kind: runtime.SlotSelectGuardHaving},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotSelectGuardHaving},
 	},
 	ResultCols: []string{"t"},
 	ResultExpr: "t",
 })
 
-func expandTmSrcTParams(dst *[]any, dialect runtime.Dialect, p paramsTmSrcT) error {
+func expandTmSrcTParams(dst *[]any, dialect rt.Dialect, p paramsTmSrcT) error {
 	_ = dialect
 	_ = p
 	return nil
 }
 
-func expandTmSrcTArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+func expandTmSrcTArgs(dst *[]any, dialect rt.Dialect, params any) error {
 	return expandTmSrcTParams(dst, dialect, paramsTmSrcT{})
 }
 
-func computeTmSrcTKey(p paramsTmSrcT) (runtime.VariantKey, uint64, uint64, int) {
+func computeTmSrcTKey(p paramsTmSrcT) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec runtime.Order
+	var orderSpec rt.Order
 	var hasSeek bool
-	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 4
-	vk := runtime.MakeVariantKey(descTmSrcT.StmtID, colMask, flagMask, orderKey)
+	vk := rt.MakeVariantKey(descTmSrcT.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -2256,11 +2272,11 @@ func computeTmSrcTKey(p paramsTmSrcT) (runtime.VariantKey, uint64, uint64, int) 
 func TmSrcTQuery() runtime.Query {
 	p := paramsTmSrcT{}
 	_, colMask, flagMask, _ := computeTmSrcTKey(p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return runtime.NewQuery(descTmSrcT, in, p, expandTmSrcTArgs)
+	return rt.NewQuery(descTmSrcT, in, p, expandTmSrcTArgs)
 }
 
 func scanTmSrcTRow(scanner interface{ Scan(...any) error }, dst *string, colMask uint64, p paramsTmSrcT) error {
@@ -2281,14 +2297,14 @@ func (q *Queries) TmSrcT(ctx context.Context) (string, error) {
 	p := paramsTmSrcT{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcTKey(p)
 	_ = colMask
-	argBuf := runtime.AcquireArgsCap(approxArgs)
-	defer runtime.ReleaseArgs(argBuf)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
 	_ = expandTmSrcTParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcT.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[13], sqlDialect, descTmSrcT, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcT.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[13], sqlDialect, descTmSrcT, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -2304,56 +2320,57 @@ func (q *Queries) TmSrcT(ctx context.Context) (string, error) {
 func (pl *Pipeline) TmSrcT() *runtime.RowFuture[string] {
 	p := paramsTmSrcT{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcTKey(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
+	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandTmSrcTParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[runtime.ManagedStmt]
+	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[13]
 	}
-	return runtime.QueueRow(pl.p, descTmSrcT.StmtID, descTmSrcT, in, vk, slot, argBuf, expandErr,
-		func(rs runtime.RowScanner, dst *string) error { return scanTmSrcTRow(rs, dst, colMask, p) },
+	fut := rt.QueueRow(pl.p, descTmSrcT.StmtID, descTmSrcT, in, vk, slot, argBuf, expandErr,
+		func(rs rt.RowScanner, dst *string) error { return scanTmSrcTRow(rs, dst, colMask, p) },
 	)
+	return (*runtime.RowFuture[string])(fut)
 }
 
 type paramsTmSrcVC struct {
 }
 
-var descTmSrcVC = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
+var descTmSrcVC = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TmSrcVC",
-	StmtVerb:  runtime.VerbSelect,
+	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT vc FROM sg_tm_src",
 	Segments:  []string{"SELECT vc ", "FROM sg_tm_src", ""},
-	Slots: []runtime.Slot{
-		{Kind: runtime.SlotColPreds},
-		{Kind: runtime.SlotSelectGuardHaving},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotSelectGuardHaving},
 	},
 	ResultCols: []string{"vc"},
 	ResultExpr: "vc",
 })
 
-func expandTmSrcVCParams(dst *[]any, dialect runtime.Dialect, p paramsTmSrcVC) error {
+func expandTmSrcVCParams(dst *[]any, dialect rt.Dialect, p paramsTmSrcVC) error {
 	_ = dialect
 	_ = p
 	return nil
 }
 
-func expandTmSrcVCArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+func expandTmSrcVCArgs(dst *[]any, dialect rt.Dialect, params any) error {
 	return expandTmSrcVCParams(dst, dialect, paramsTmSrcVC{})
 }
 
-func computeTmSrcVCKey(p paramsTmSrcVC) (runtime.VariantKey, uint64, uint64, int) {
+func computeTmSrcVCKey(p paramsTmSrcVC) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec runtime.Order
+	var orderSpec rt.Order
 	var hasSeek bool
-	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 4
-	vk := runtime.MakeVariantKey(descTmSrcVC.StmtID, colMask, flagMask, orderKey)
+	vk := rt.MakeVariantKey(descTmSrcVC.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -2361,11 +2378,11 @@ func computeTmSrcVCKey(p paramsTmSrcVC) (runtime.VariantKey, uint64, uint64, int
 func TmSrcVCQuery() runtime.Query {
 	p := paramsTmSrcVC{}
 	_, colMask, flagMask, _ := computeTmSrcVCKey(p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return runtime.NewQuery(descTmSrcVC, in, p, expandTmSrcVCArgs)
+	return rt.NewQuery(descTmSrcVC, in, p, expandTmSrcVCArgs)
 }
 
 func scanTmSrcVCRow(scanner interface{ Scan(...any) error }, dst *string, colMask uint64, p paramsTmSrcVC) error {
@@ -2386,14 +2403,14 @@ func (q *Queries) TmSrcVC(ctx context.Context) (string, error) {
 	p := paramsTmSrcVC{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcVCKey(p)
 	_ = colMask
-	argBuf := runtime.AcquireArgsCap(approxArgs)
-	defer runtime.ReleaseArgs(argBuf)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
 	_ = expandTmSrcVCParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcVC.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[14], sqlDialect, descTmSrcVC, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcVC.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[14], sqlDialect, descTmSrcVC, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -2409,56 +2426,57 @@ func (q *Queries) TmSrcVC(ctx context.Context) (string, error) {
 func (pl *Pipeline) TmSrcVC() *runtime.RowFuture[string] {
 	p := paramsTmSrcVC{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcVCKey(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
+	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandTmSrcVCParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[runtime.ManagedStmt]
+	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[14]
 	}
-	return runtime.QueueRow(pl.p, descTmSrcVC.StmtID, descTmSrcVC, in, vk, slot, argBuf, expandErr,
-		func(rs runtime.RowScanner, dst *string) error { return scanTmSrcVCRow(rs, dst, colMask, p) },
+	fut := rt.QueueRow(pl.p, descTmSrcVC.StmtID, descTmSrcVC, in, vk, slot, argBuf, expandErr,
+		func(rs rt.RowScanner, dst *string) error { return scanTmSrcVCRow(rs, dst, colMask, p) },
 	)
+	return (*runtime.RowFuture[string])(fut)
 }
 
 type paramsTmSrcC struct {
 }
 
-var descTmSrcC = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
+var descTmSrcC = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TmSrcC",
-	StmtVerb:  runtime.VerbSelect,
+	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT c::text AS c FROM sg_tm_src",
 	Segments:  []string{"SELECT c::text AS c ", "FROM sg_tm_src", ""},
-	Slots: []runtime.Slot{
-		{Kind: runtime.SlotColPreds},
-		{Kind: runtime.SlotSelectGuardHaving},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotSelectGuardHaving},
 	},
 	ResultCols: []string{"c"},
 	ResultExpr: "c::text",
 })
 
-func expandTmSrcCParams(dst *[]any, dialect runtime.Dialect, p paramsTmSrcC) error {
+func expandTmSrcCParams(dst *[]any, dialect rt.Dialect, p paramsTmSrcC) error {
 	_ = dialect
 	_ = p
 	return nil
 }
 
-func expandTmSrcCArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+func expandTmSrcCArgs(dst *[]any, dialect rt.Dialect, params any) error {
 	return expandTmSrcCParams(dst, dialect, paramsTmSrcC{})
 }
 
-func computeTmSrcCKey(p paramsTmSrcC) (runtime.VariantKey, uint64, uint64, int) {
+func computeTmSrcCKey(p paramsTmSrcC) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec runtime.Order
+	var orderSpec rt.Order
 	var hasSeek bool
-	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 4
-	vk := runtime.MakeVariantKey(descTmSrcC.StmtID, colMask, flagMask, orderKey)
+	vk := rt.MakeVariantKey(descTmSrcC.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -2466,11 +2484,11 @@ func computeTmSrcCKey(p paramsTmSrcC) (runtime.VariantKey, uint64, uint64, int) 
 func TmSrcCQuery() runtime.Query {
 	p := paramsTmSrcC{}
 	_, colMask, flagMask, _ := computeTmSrcCKey(p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return runtime.NewQuery(descTmSrcC, in, p, expandTmSrcCArgs)
+	return rt.NewQuery(descTmSrcC, in, p, expandTmSrcCArgs)
 }
 
 func scanTmSrcCRow(scanner interface{ Scan(...any) error }, dst *string, colMask uint64, p paramsTmSrcC) error {
@@ -2491,14 +2509,14 @@ func (q *Queries) TmSrcC(ctx context.Context) (string, error) {
 	p := paramsTmSrcC{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcCKey(p)
 	_ = colMask
-	argBuf := runtime.AcquireArgsCap(approxArgs)
-	defer runtime.ReleaseArgs(argBuf)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
 	_ = expandTmSrcCParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcC.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[15], sqlDialect, descTmSrcC, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcC.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[15], sqlDialect, descTmSrcC, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -2514,56 +2532,57 @@ func (q *Queries) TmSrcC(ctx context.Context) (string, error) {
 func (pl *Pipeline) TmSrcC() *runtime.RowFuture[string] {
 	p := paramsTmSrcC{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcCKey(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
+	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandTmSrcCParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[runtime.ManagedStmt]
+	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[15]
 	}
-	return runtime.QueueRow(pl.p, descTmSrcC.StmtID, descTmSrcC, in, vk, slot, argBuf, expandErr,
-		func(rs runtime.RowScanner, dst *string) error { return scanTmSrcCRow(rs, dst, colMask, p) },
+	fut := rt.QueueRow(pl.p, descTmSrcC.StmtID, descTmSrcC, in, vk, slot, argBuf, expandErr,
+		func(rs rt.RowScanner, dst *string) error { return scanTmSrcCRow(rs, dst, colMask, p) },
 	)
+	return (*runtime.RowFuture[string])(fut)
 }
 
 type paramsTmSrcB struct {
 }
 
-var descTmSrcB = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
+var descTmSrcB = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TmSrcB",
-	StmtVerb:  runtime.VerbSelect,
+	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT b FROM sg_tm_src",
 	Segments:  []string{"SELECT b ", "FROM sg_tm_src", ""},
-	Slots: []runtime.Slot{
-		{Kind: runtime.SlotColPreds},
-		{Kind: runtime.SlotSelectGuardHaving},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotSelectGuardHaving},
 	},
 	ResultCols: []string{"b"},
 	ResultExpr: "b",
 })
 
-func expandTmSrcBParams(dst *[]any, dialect runtime.Dialect, p paramsTmSrcB) error {
+func expandTmSrcBParams(dst *[]any, dialect rt.Dialect, p paramsTmSrcB) error {
 	_ = dialect
 	_ = p
 	return nil
 }
 
-func expandTmSrcBArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+func expandTmSrcBArgs(dst *[]any, dialect rt.Dialect, params any) error {
 	return expandTmSrcBParams(dst, dialect, paramsTmSrcB{})
 }
 
-func computeTmSrcBKey(p paramsTmSrcB) (runtime.VariantKey, uint64, uint64, int) {
+func computeTmSrcBKey(p paramsTmSrcB) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec runtime.Order
+	var orderSpec rt.Order
 	var hasSeek bool
-	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 4
-	vk := runtime.MakeVariantKey(descTmSrcB.StmtID, colMask, flagMask, orderKey)
+	vk := rt.MakeVariantKey(descTmSrcB.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -2571,11 +2590,11 @@ func computeTmSrcBKey(p paramsTmSrcB) (runtime.VariantKey, uint64, uint64, int) 
 func TmSrcBQuery() runtime.Query {
 	p := paramsTmSrcB{}
 	_, colMask, flagMask, _ := computeTmSrcBKey(p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return runtime.NewQuery(descTmSrcB, in, p, expandTmSrcBArgs)
+	return rt.NewQuery(descTmSrcB, in, p, expandTmSrcBArgs)
 }
 
 func scanTmSrcBRow(scanner interface{ Scan(...any) error }, dst *[]byte, colMask uint64, p paramsTmSrcB) error {
@@ -2596,14 +2615,14 @@ func (q *Queries) TmSrcB(ctx context.Context) ([]byte, error) {
 	p := paramsTmSrcB{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcBKey(p)
 	_ = colMask
-	argBuf := runtime.AcquireArgsCap(approxArgs)
-	defer runtime.ReleaseArgs(argBuf)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
 	_ = expandTmSrcBParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcB.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[16], sqlDialect, descTmSrcB, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcB.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[16], sqlDialect, descTmSrcB, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -2619,56 +2638,57 @@ func (q *Queries) TmSrcB(ctx context.Context) ([]byte, error) {
 func (pl *Pipeline) TmSrcB() *runtime.RowFuture[[]byte] {
 	p := paramsTmSrcB{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcBKey(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
+	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandTmSrcBParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[runtime.ManagedStmt]
+	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[16]
 	}
-	return runtime.QueueRow(pl.p, descTmSrcB.StmtID, descTmSrcB, in, vk, slot, argBuf, expandErr,
-		func(rs runtime.RowScanner, dst *[]byte) error { return scanTmSrcBRow(rs, dst, colMask, p) },
+	fut := rt.QueueRow(pl.p, descTmSrcB.StmtID, descTmSrcB, in, vk, slot, argBuf, expandErr,
+		func(rs rt.RowScanner, dst *[]byte) error { return scanTmSrcBRow(rs, dst, colMask, p) },
 	)
+	return (*runtime.RowFuture[[]byte])(fut)
 }
 
 type paramsTmSrcJ struct {
 }
 
-var descTmSrcJ = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
+var descTmSrcJ = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TmSrcJ",
-	StmtVerb:  runtime.VerbSelect,
+	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT j::text AS j FROM sg_tm_src",
 	Segments:  []string{"SELECT j::text AS j ", "FROM sg_tm_src", ""},
-	Slots: []runtime.Slot{
-		{Kind: runtime.SlotColPreds},
-		{Kind: runtime.SlotSelectGuardHaving},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotSelectGuardHaving},
 	},
 	ResultCols: []string{"j"},
 	ResultExpr: "j::text",
 })
 
-func expandTmSrcJParams(dst *[]any, dialect runtime.Dialect, p paramsTmSrcJ) error {
+func expandTmSrcJParams(dst *[]any, dialect rt.Dialect, p paramsTmSrcJ) error {
 	_ = dialect
 	_ = p
 	return nil
 }
 
-func expandTmSrcJArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+func expandTmSrcJArgs(dst *[]any, dialect rt.Dialect, params any) error {
 	return expandTmSrcJParams(dst, dialect, paramsTmSrcJ{})
 }
 
-func computeTmSrcJKey(p paramsTmSrcJ) (runtime.VariantKey, uint64, uint64, int) {
+func computeTmSrcJKey(p paramsTmSrcJ) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec runtime.Order
+	var orderSpec rt.Order
 	var hasSeek bool
-	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 4
-	vk := runtime.MakeVariantKey(descTmSrcJ.StmtID, colMask, flagMask, orderKey)
+	vk := rt.MakeVariantKey(descTmSrcJ.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -2676,11 +2696,11 @@ func computeTmSrcJKey(p paramsTmSrcJ) (runtime.VariantKey, uint64, uint64, int) 
 func TmSrcJQuery() runtime.Query {
 	p := paramsTmSrcJ{}
 	_, colMask, flagMask, _ := computeTmSrcJKey(p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return runtime.NewQuery(descTmSrcJ, in, p, expandTmSrcJArgs)
+	return rt.NewQuery(descTmSrcJ, in, p, expandTmSrcJArgs)
 }
 
 func scanTmSrcJRow(scanner interface{ Scan(...any) error }, dst *string, colMask uint64, p paramsTmSrcJ) error {
@@ -2701,14 +2721,14 @@ func (q *Queries) TmSrcJ(ctx context.Context) (string, error) {
 	p := paramsTmSrcJ{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcJKey(p)
 	_ = colMask
-	argBuf := runtime.AcquireArgsCap(approxArgs)
-	defer runtime.ReleaseArgs(argBuf)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
 	_ = expandTmSrcJParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcJ.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[17], sqlDialect, descTmSrcJ, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcJ.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[17], sqlDialect, descTmSrcJ, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -2724,56 +2744,57 @@ func (q *Queries) TmSrcJ(ctx context.Context) (string, error) {
 func (pl *Pipeline) TmSrcJ() *runtime.RowFuture[string] {
 	p := paramsTmSrcJ{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcJKey(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
+	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandTmSrcJParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[runtime.ManagedStmt]
+	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[17]
 	}
-	return runtime.QueueRow(pl.p, descTmSrcJ.StmtID, descTmSrcJ, in, vk, slot, argBuf, expandErr,
-		func(rs runtime.RowScanner, dst *string) error { return scanTmSrcJRow(rs, dst, colMask, p) },
+	fut := rt.QueueRow(pl.p, descTmSrcJ.StmtID, descTmSrcJ, in, vk, slot, argBuf, expandErr,
+		func(rs rt.RowScanner, dst *string) error { return scanTmSrcJRow(rs, dst, colMask, p) },
 	)
+	return (*runtime.RowFuture[string])(fut)
 }
 
 type paramsTmSrcJB struct {
 }
 
-var descTmSrcJB = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
+var descTmSrcJB = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TmSrcJB",
-	StmtVerb:  runtime.VerbSelect,
+	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT jb::text AS jb FROM sg_tm_src",
 	Segments:  []string{"SELECT jb::text AS jb ", "FROM sg_tm_src", ""},
-	Slots: []runtime.Slot{
-		{Kind: runtime.SlotColPreds},
-		{Kind: runtime.SlotSelectGuardHaving},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotSelectGuardHaving},
 	},
 	ResultCols: []string{"jb"},
 	ResultExpr: "jb::text",
 })
 
-func expandTmSrcJBParams(dst *[]any, dialect runtime.Dialect, p paramsTmSrcJB) error {
+func expandTmSrcJBParams(dst *[]any, dialect rt.Dialect, p paramsTmSrcJB) error {
 	_ = dialect
 	_ = p
 	return nil
 }
 
-func expandTmSrcJBArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+func expandTmSrcJBArgs(dst *[]any, dialect rt.Dialect, params any) error {
 	return expandTmSrcJBParams(dst, dialect, paramsTmSrcJB{})
 }
 
-func computeTmSrcJBKey(p paramsTmSrcJB) (runtime.VariantKey, uint64, uint64, int) {
+func computeTmSrcJBKey(p paramsTmSrcJB) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec runtime.Order
+	var orderSpec rt.Order
 	var hasSeek bool
-	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 4
-	vk := runtime.MakeVariantKey(descTmSrcJB.StmtID, colMask, flagMask, orderKey)
+	vk := rt.MakeVariantKey(descTmSrcJB.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -2781,11 +2802,11 @@ func computeTmSrcJBKey(p paramsTmSrcJB) (runtime.VariantKey, uint64, uint64, int
 func TmSrcJBQuery() runtime.Query {
 	p := paramsTmSrcJB{}
 	_, colMask, flagMask, _ := computeTmSrcJBKey(p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return runtime.NewQuery(descTmSrcJB, in, p, expandTmSrcJBArgs)
+	return rt.NewQuery(descTmSrcJB, in, p, expandTmSrcJBArgs)
 }
 
 func scanTmSrcJBRow(scanner interface{ Scan(...any) error }, dst *string, colMask uint64, p paramsTmSrcJB) error {
@@ -2806,14 +2827,14 @@ func (q *Queries) TmSrcJB(ctx context.Context) (string, error) {
 	p := paramsTmSrcJB{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcJBKey(p)
 	_ = colMask
-	argBuf := runtime.AcquireArgsCap(approxArgs)
-	defer runtime.ReleaseArgs(argBuf)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
 	_ = expandTmSrcJBParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcJB.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[18], sqlDialect, descTmSrcJB, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcJB.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[18], sqlDialect, descTmSrcJB, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -2829,56 +2850,57 @@ func (q *Queries) TmSrcJB(ctx context.Context) (string, error) {
 func (pl *Pipeline) TmSrcJB() *runtime.RowFuture[string] {
 	p := paramsTmSrcJB{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcJBKey(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
+	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandTmSrcJBParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[runtime.ManagedStmt]
+	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[18]
 	}
-	return runtime.QueueRow(pl.p, descTmSrcJB.StmtID, descTmSrcJB, in, vk, slot, argBuf, expandErr,
-		func(rs runtime.RowScanner, dst *string) error { return scanTmSrcJBRow(rs, dst, colMask, p) },
+	fut := rt.QueueRow(pl.p, descTmSrcJB.StmtID, descTmSrcJB, in, vk, slot, argBuf, expandErr,
+		func(rs rt.RowScanner, dst *string) error { return scanTmSrcJBRow(rs, dst, colMask, p) },
 	)
+	return (*runtime.RowFuture[string])(fut)
 }
 
 type paramsTmSrcBO struct {
 }
 
-var descTmSrcBO = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
+var descTmSrcBO = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TmSrcBO",
-	StmtVerb:  runtime.VerbSelect,
+	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT bo FROM sg_tm_src",
 	Segments:  []string{"SELECT bo ", "FROM sg_tm_src", ""},
-	Slots: []runtime.Slot{
-		{Kind: runtime.SlotColPreds},
-		{Kind: runtime.SlotSelectGuardHaving},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotSelectGuardHaving},
 	},
 	ResultCols: []string{"bo"},
 	ResultExpr: "bo",
 })
 
-func expandTmSrcBOParams(dst *[]any, dialect runtime.Dialect, p paramsTmSrcBO) error {
+func expandTmSrcBOParams(dst *[]any, dialect rt.Dialect, p paramsTmSrcBO) error {
 	_ = dialect
 	_ = p
 	return nil
 }
 
-func expandTmSrcBOArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+func expandTmSrcBOArgs(dst *[]any, dialect rt.Dialect, params any) error {
 	return expandTmSrcBOParams(dst, dialect, paramsTmSrcBO{})
 }
 
-func computeTmSrcBOKey(p paramsTmSrcBO) (runtime.VariantKey, uint64, uint64, int) {
+func computeTmSrcBOKey(p paramsTmSrcBO) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec runtime.Order
+	var orderSpec rt.Order
 	var hasSeek bool
-	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 4
-	vk := runtime.MakeVariantKey(descTmSrcBO.StmtID, colMask, flagMask, orderKey)
+	vk := rt.MakeVariantKey(descTmSrcBO.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -2886,11 +2908,11 @@ func computeTmSrcBOKey(p paramsTmSrcBO) (runtime.VariantKey, uint64, uint64, int
 func TmSrcBOQuery() runtime.Query {
 	p := paramsTmSrcBO{}
 	_, colMask, flagMask, _ := computeTmSrcBOKey(p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return runtime.NewQuery(descTmSrcBO, in, p, expandTmSrcBOArgs)
+	return rt.NewQuery(descTmSrcBO, in, p, expandTmSrcBOArgs)
 }
 
 func scanTmSrcBORow(scanner interface{ Scan(...any) error }, dst *bool, colMask uint64, p paramsTmSrcBO) error {
@@ -2911,14 +2933,14 @@ func (q *Queries) TmSrcBO(ctx context.Context) (bool, error) {
 	p := paramsTmSrcBO{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcBOKey(p)
 	_ = colMask
-	argBuf := runtime.AcquireArgsCap(approxArgs)
-	defer runtime.ReleaseArgs(argBuf)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
 	_ = expandTmSrcBOParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcBO.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[19], sqlDialect, descTmSrcBO, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcBO.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[19], sqlDialect, descTmSrcBO, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -2934,56 +2956,57 @@ func (q *Queries) TmSrcBO(ctx context.Context) (bool, error) {
 func (pl *Pipeline) TmSrcBO() *runtime.RowFuture[bool] {
 	p := paramsTmSrcBO{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcBOKey(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
+	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandTmSrcBOParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[runtime.ManagedStmt]
+	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[19]
 	}
-	return runtime.QueueRow(pl.p, descTmSrcBO.StmtID, descTmSrcBO, in, vk, slot, argBuf, expandErr,
-		func(rs runtime.RowScanner, dst *bool) error { return scanTmSrcBORow(rs, dst, colMask, p) },
+	fut := rt.QueueRow(pl.p, descTmSrcBO.StmtID, descTmSrcBO, in, vk, slot, argBuf, expandErr,
+		func(rs rt.RowScanner, dst *bool) error { return scanTmSrcBORow(rs, dst, colMask, p) },
 	)
+	return (*runtime.RowFuture[bool])(fut)
 }
 
 type paramsTmSrcE struct {
 }
 
-var descTmSrcE = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
+var descTmSrcE = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TmSrcE",
-	StmtVerb:  runtime.VerbSelect,
+	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT e::text AS e FROM sg_tm_src",
 	Segments:  []string{"SELECT e::text AS e ", "FROM sg_tm_src", ""},
-	Slots: []runtime.Slot{
-		{Kind: runtime.SlotColPreds},
-		{Kind: runtime.SlotSelectGuardHaving},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotSelectGuardHaving},
 	},
 	ResultCols: []string{"e"},
 	ResultExpr: "e::text",
 })
 
-func expandTmSrcEParams(dst *[]any, dialect runtime.Dialect, p paramsTmSrcE) error {
+func expandTmSrcEParams(dst *[]any, dialect rt.Dialect, p paramsTmSrcE) error {
 	_ = dialect
 	_ = p
 	return nil
 }
 
-func expandTmSrcEArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+func expandTmSrcEArgs(dst *[]any, dialect rt.Dialect, params any) error {
 	return expandTmSrcEParams(dst, dialect, paramsTmSrcE{})
 }
 
-func computeTmSrcEKey(p paramsTmSrcE) (runtime.VariantKey, uint64, uint64, int) {
+func computeTmSrcEKey(p paramsTmSrcE) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec runtime.Order
+	var orderSpec rt.Order
 	var hasSeek bool
-	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 4
-	vk := runtime.MakeVariantKey(descTmSrcE.StmtID, colMask, flagMask, orderKey)
+	vk := rt.MakeVariantKey(descTmSrcE.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -2991,11 +3014,11 @@ func computeTmSrcEKey(p paramsTmSrcE) (runtime.VariantKey, uint64, uint64, int) 
 func TmSrcEQuery() runtime.Query {
 	p := paramsTmSrcE{}
 	_, colMask, flagMask, _ := computeTmSrcEKey(p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return runtime.NewQuery(descTmSrcE, in, p, expandTmSrcEArgs)
+	return rt.NewQuery(descTmSrcE, in, p, expandTmSrcEArgs)
 }
 
 func scanTmSrcERow(scanner interface{ Scan(...any) error }, dst *string, colMask uint64, p paramsTmSrcE) error {
@@ -3016,14 +3039,14 @@ func (q *Queries) TmSrcE(ctx context.Context) (string, error) {
 	p := paramsTmSrcE{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcEKey(p)
 	_ = colMask
-	argBuf := runtime.AcquireArgsCap(approxArgs)
-	defer runtime.ReleaseArgs(argBuf)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
 	_ = expandTmSrcEParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcE.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[20], sqlDialect, descTmSrcE, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcE.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[20], sqlDialect, descTmSrcE, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -3039,56 +3062,57 @@ func (q *Queries) TmSrcE(ctx context.Context) (string, error) {
 func (pl *Pipeline) TmSrcE() *runtime.RowFuture[string] {
 	p := paramsTmSrcE{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcEKey(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
+	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandTmSrcEParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[runtime.ManagedStmt]
+	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[20]
 	}
-	return runtime.QueueRow(pl.p, descTmSrcE.StmtID, descTmSrcE, in, vk, slot, argBuf, expandErr,
-		func(rs runtime.RowScanner, dst *string) error { return scanTmSrcERow(rs, dst, colMask, p) },
+	fut := rt.QueueRow(pl.p, descTmSrcE.StmtID, descTmSrcE, in, vk, slot, argBuf, expandErr,
+		func(rs rt.RowScanner, dst *string) error { return scanTmSrcERow(rs, dst, colMask, p) },
 	)
+	return (*runtime.RowFuture[string])(fut)
 }
 
 type paramsTmSrcDM struct {
 }
 
-var descTmSrcDM = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
+var descTmSrcDM = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TmSrcDM",
-	StmtVerb:  runtime.VerbSelect,
+	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT dm::int4 AS dm FROM sg_tm_src",
 	Segments:  []string{"SELECT dm::int4 AS dm ", "FROM sg_tm_src", ""},
-	Slots: []runtime.Slot{
-		{Kind: runtime.SlotColPreds},
-		{Kind: runtime.SlotSelectGuardHaving},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotSelectGuardHaving},
 	},
 	ResultCols: []string{"dm"},
 	ResultExpr: "dm::int4",
 })
 
-func expandTmSrcDMParams(dst *[]any, dialect runtime.Dialect, p paramsTmSrcDM) error {
+func expandTmSrcDMParams(dst *[]any, dialect rt.Dialect, p paramsTmSrcDM) error {
 	_ = dialect
 	_ = p
 	return nil
 }
 
-func expandTmSrcDMArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+func expandTmSrcDMArgs(dst *[]any, dialect rt.Dialect, params any) error {
 	return expandTmSrcDMParams(dst, dialect, paramsTmSrcDM{})
 }
 
-func computeTmSrcDMKey(p paramsTmSrcDM) (runtime.VariantKey, uint64, uint64, int) {
+func computeTmSrcDMKey(p paramsTmSrcDM) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec runtime.Order
+	var orderSpec rt.Order
 	var hasSeek bool
-	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 4
-	vk := runtime.MakeVariantKey(descTmSrcDM.StmtID, colMask, flagMask, orderKey)
+	vk := rt.MakeVariantKey(descTmSrcDM.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -3096,11 +3120,11 @@ func computeTmSrcDMKey(p paramsTmSrcDM) (runtime.VariantKey, uint64, uint64, int
 func TmSrcDMQuery() runtime.Query {
 	p := paramsTmSrcDM{}
 	_, colMask, flagMask, _ := computeTmSrcDMKey(p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return runtime.NewQuery(descTmSrcDM, in, p, expandTmSrcDMArgs)
+	return rt.NewQuery(descTmSrcDM, in, p, expandTmSrcDMArgs)
 }
 
 func scanTmSrcDMRow(scanner interface{ Scan(...any) error }, dst *int32, colMask uint64, p paramsTmSrcDM) error {
@@ -3121,14 +3145,14 @@ func (q *Queries) TmSrcDM(ctx context.Context) (int32, error) {
 	p := paramsTmSrcDM{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcDMKey(p)
 	_ = colMask
-	argBuf := runtime.AcquireArgsCap(approxArgs)
-	defer runtime.ReleaseArgs(argBuf)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
 	_ = expandTmSrcDMParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcDM.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[21], sqlDialect, descTmSrcDM, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcDM.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[21], sqlDialect, descTmSrcDM, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -3144,56 +3168,57 @@ func (q *Queries) TmSrcDM(ctx context.Context) (int32, error) {
 func (pl *Pipeline) TmSrcDM() *runtime.RowFuture[int32] {
 	p := paramsTmSrcDM{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcDMKey(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
+	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandTmSrcDMParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[runtime.ManagedStmt]
+	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[21]
 	}
-	return runtime.QueueRow(pl.p, descTmSrcDM.StmtID, descTmSrcDM, in, vk, slot, argBuf, expandErr,
-		func(rs runtime.RowScanner, dst *int32) error { return scanTmSrcDMRow(rs, dst, colMask, p) },
+	fut := rt.QueueRow(pl.p, descTmSrcDM.StmtID, descTmSrcDM, in, vk, slot, argBuf, expandErr,
+		func(rs rt.RowScanner, dst *int32) error { return scanTmSrcDMRow(rs, dst, colMask, p) },
 	)
+	return (*runtime.RowFuture[int32])(fut)
 }
 
 type paramsTmSrcIA struct {
 }
 
-var descTmSrcIA = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
+var descTmSrcIA = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TmSrcIA",
-	StmtVerb:  runtime.VerbSelect,
+	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT ia::text AS ia FROM sg_tm_src",
 	Segments:  []string{"SELECT ia::text AS ia ", "FROM sg_tm_src", ""},
-	Slots: []runtime.Slot{
-		{Kind: runtime.SlotColPreds},
-		{Kind: runtime.SlotSelectGuardHaving},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotSelectGuardHaving},
 	},
 	ResultCols: []string{"ia"},
 	ResultExpr: "ia::text",
 })
 
-func expandTmSrcIAParams(dst *[]any, dialect runtime.Dialect, p paramsTmSrcIA) error {
+func expandTmSrcIAParams(dst *[]any, dialect rt.Dialect, p paramsTmSrcIA) error {
 	_ = dialect
 	_ = p
 	return nil
 }
 
-func expandTmSrcIAArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+func expandTmSrcIAArgs(dst *[]any, dialect rt.Dialect, params any) error {
 	return expandTmSrcIAParams(dst, dialect, paramsTmSrcIA{})
 }
 
-func computeTmSrcIAKey(p paramsTmSrcIA) (runtime.VariantKey, uint64, uint64, int) {
+func computeTmSrcIAKey(p paramsTmSrcIA) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec runtime.Order
+	var orderSpec rt.Order
 	var hasSeek bool
-	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 4
-	vk := runtime.MakeVariantKey(descTmSrcIA.StmtID, colMask, flagMask, orderKey)
+	vk := rt.MakeVariantKey(descTmSrcIA.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -3201,11 +3226,11 @@ func computeTmSrcIAKey(p paramsTmSrcIA) (runtime.VariantKey, uint64, uint64, int
 func TmSrcIAQuery() runtime.Query {
 	p := paramsTmSrcIA{}
 	_, colMask, flagMask, _ := computeTmSrcIAKey(p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return runtime.NewQuery(descTmSrcIA, in, p, expandTmSrcIAArgs)
+	return rt.NewQuery(descTmSrcIA, in, p, expandTmSrcIAArgs)
 }
 
 func scanTmSrcIARow(scanner interface{ Scan(...any) error }, dst *string, colMask uint64, p paramsTmSrcIA) error {
@@ -3226,14 +3251,14 @@ func (q *Queries) TmSrcIA(ctx context.Context) (string, error) {
 	p := paramsTmSrcIA{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcIAKey(p)
 	_ = colMask
-	argBuf := runtime.AcquireArgsCap(approxArgs)
-	defer runtime.ReleaseArgs(argBuf)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
 	_ = expandTmSrcIAParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcIA.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[22], sqlDialect, descTmSrcIA, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcIA.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[22], sqlDialect, descTmSrcIA, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -3249,56 +3274,57 @@ func (q *Queries) TmSrcIA(ctx context.Context) (string, error) {
 func (pl *Pipeline) TmSrcIA() *runtime.RowFuture[string] {
 	p := paramsTmSrcIA{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcIAKey(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
+	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandTmSrcIAParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[runtime.ManagedStmt]
+	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[22]
 	}
-	return runtime.QueueRow(pl.p, descTmSrcIA.StmtID, descTmSrcIA, in, vk, slot, argBuf, expandErr,
-		func(rs runtime.RowScanner, dst *string) error { return scanTmSrcIARow(rs, dst, colMask, p) },
+	fut := rt.QueueRow(pl.p, descTmSrcIA.StmtID, descTmSrcIA, in, vk, slot, argBuf, expandErr,
+		func(rs rt.RowScanner, dst *string) error { return scanTmSrcIARow(rs, dst, colMask, p) },
 	)
+	return (*runtime.RowFuture[string])(fut)
 }
 
 type paramsTmSrcTA struct {
 }
 
-var descTmSrcTA = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
+var descTmSrcTA = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TmSrcTA",
-	StmtVerb:  runtime.VerbSelect,
+	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT ta::text AS ta FROM sg_tm_src",
 	Segments:  []string{"SELECT ta::text AS ta ", "FROM sg_tm_src", ""},
-	Slots: []runtime.Slot{
-		{Kind: runtime.SlotColPreds},
-		{Kind: runtime.SlotSelectGuardHaving},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotSelectGuardHaving},
 	},
 	ResultCols: []string{"ta"},
 	ResultExpr: "ta::text",
 })
 
-func expandTmSrcTAParams(dst *[]any, dialect runtime.Dialect, p paramsTmSrcTA) error {
+func expandTmSrcTAParams(dst *[]any, dialect rt.Dialect, p paramsTmSrcTA) error {
 	_ = dialect
 	_ = p
 	return nil
 }
 
-func expandTmSrcTAArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+func expandTmSrcTAArgs(dst *[]any, dialect rt.Dialect, params any) error {
 	return expandTmSrcTAParams(dst, dialect, paramsTmSrcTA{})
 }
 
-func computeTmSrcTAKey(p paramsTmSrcTA) (runtime.VariantKey, uint64, uint64, int) {
+func computeTmSrcTAKey(p paramsTmSrcTA) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec runtime.Order
+	var orderSpec rt.Order
 	var hasSeek bool
-	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 4
-	vk := runtime.MakeVariantKey(descTmSrcTA.StmtID, colMask, flagMask, orderKey)
+	vk := rt.MakeVariantKey(descTmSrcTA.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -3306,11 +3332,11 @@ func computeTmSrcTAKey(p paramsTmSrcTA) (runtime.VariantKey, uint64, uint64, int
 func TmSrcTAQuery() runtime.Query {
 	p := paramsTmSrcTA{}
 	_, colMask, flagMask, _ := computeTmSrcTAKey(p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return runtime.NewQuery(descTmSrcTA, in, p, expandTmSrcTAArgs)
+	return rt.NewQuery(descTmSrcTA, in, p, expandTmSrcTAArgs)
 }
 
 func scanTmSrcTARow(scanner interface{ Scan(...any) error }, dst *string, colMask uint64, p paramsTmSrcTA) error {
@@ -3331,14 +3357,14 @@ func (q *Queries) TmSrcTA(ctx context.Context) (string, error) {
 	p := paramsTmSrcTA{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcTAKey(p)
 	_ = colMask
-	argBuf := runtime.AcquireArgsCap(approxArgs)
-	defer runtime.ReleaseArgs(argBuf)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
 	_ = expandTmSrcTAParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcTA.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[23], sqlDialect, descTmSrcTA, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcTA.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[23], sqlDialect, descTmSrcTA, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -3354,56 +3380,57 @@ func (q *Queries) TmSrcTA(ctx context.Context) (string, error) {
 func (pl *Pipeline) TmSrcTA() *runtime.RowFuture[string] {
 	p := paramsTmSrcTA{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcTAKey(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
+	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandTmSrcTAParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[runtime.ManagedStmt]
+	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[23]
 	}
-	return runtime.QueueRow(pl.p, descTmSrcTA.StmtID, descTmSrcTA, in, vk, slot, argBuf, expandErr,
-		func(rs runtime.RowScanner, dst *string) error { return scanTmSrcTARow(rs, dst, colMask, p) },
+	fut := rt.QueueRow(pl.p, descTmSrcTA.StmtID, descTmSrcTA, in, vk, slot, argBuf, expandErr,
+		func(rs rt.RowScanner, dst *string) error { return scanTmSrcTARow(rs, dst, colMask, p) },
 	)
+	return (*runtime.RowFuture[string])(fut)
 }
 
 type paramsTmSrcIV struct {
 }
 
-var descTmSrcIV = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
+var descTmSrcIV = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TmSrcIV",
-	StmtVerb:  runtime.VerbSelect,
+	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT iv::text AS iv FROM sg_tm_src",
 	Segments:  []string{"SELECT iv::text AS iv ", "FROM sg_tm_src", ""},
-	Slots: []runtime.Slot{
-		{Kind: runtime.SlotColPreds},
-		{Kind: runtime.SlotSelectGuardHaving},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotSelectGuardHaving},
 	},
 	ResultCols: []string{"iv"},
 	ResultExpr: "iv::text",
 })
 
-func expandTmSrcIVParams(dst *[]any, dialect runtime.Dialect, p paramsTmSrcIV) error {
+func expandTmSrcIVParams(dst *[]any, dialect rt.Dialect, p paramsTmSrcIV) error {
 	_ = dialect
 	_ = p
 	return nil
 }
 
-func expandTmSrcIVArgs(dst *[]any, dialect runtime.Dialect, params any) error {
+func expandTmSrcIVArgs(dst *[]any, dialect rt.Dialect, params any) error {
 	return expandTmSrcIVParams(dst, dialect, paramsTmSrcIV{})
 }
 
-func computeTmSrcIVKey(p paramsTmSrcIV) (runtime.VariantKey, uint64, uint64, int) {
+func computeTmSrcIVKey(p paramsTmSrcIV) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec runtime.Order
+	var orderSpec rt.Order
 	var hasSeek bool
-	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 4
-	vk := runtime.MakeVariantKey(descTmSrcIV.StmtID, colMask, flagMask, orderKey)
+	vk := rt.MakeVariantKey(descTmSrcIV.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -3411,11 +3438,11 @@ func computeTmSrcIVKey(p paramsTmSrcIV) (runtime.VariantKey, uint64, uint64, int
 func TmSrcIVQuery() runtime.Query {
 	p := paramsTmSrcIV{}
 	_, colMask, flagMask, _ := computeTmSrcIVKey(p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return runtime.NewQuery(descTmSrcIV, in, p, expandTmSrcIVArgs)
+	return rt.NewQuery(descTmSrcIV, in, p, expandTmSrcIVArgs)
 }
 
 func scanTmSrcIVRow(scanner interface{ Scan(...any) error }, dst *string, colMask uint64, p paramsTmSrcIV) error {
@@ -3436,14 +3463,14 @@ func (q *Queries) TmSrcIV(ctx context.Context) (string, error) {
 	p := paramsTmSrcIV{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcIVKey(p)
 	_ = colMask
-	argBuf := runtime.AcquireArgsCap(approxArgs)
-	defer runtime.ReleaseArgs(argBuf)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
 	_ = expandTmSrcIVParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcIV.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[24], sqlDialect, descTmSrcIV, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcIV.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[24], sqlDialect, descTmSrcIV, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -3459,17 +3486,18 @@ func (q *Queries) TmSrcIV(ctx context.Context) (string, error) {
 func (pl *Pipeline) TmSrcIV() *runtime.RowFuture[string] {
 	p := paramsTmSrcIV{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcIVKey(p)
-	argBuf := runtime.AcquireArgsCap(approxArgs)
+	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandTmSrcIVParams(argBuf, sqlDialect, p)
-	in := runtime.RenderInput{
+	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[runtime.ManagedStmt]
+	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[24]
 	}
-	return runtime.QueueRow(pl.p, descTmSrcIV.StmtID, descTmSrcIV, in, vk, slot, argBuf, expandErr,
-		func(rs runtime.RowScanner, dst *string) error { return scanTmSrcIVRow(rs, dst, colMask, p) },
+	fut := rt.QueueRow(pl.p, descTmSrcIV.StmtID, descTmSrcIV, in, vk, slot, argBuf, expandErr,
+		func(rs rt.RowScanner, dst *string) error { return scanTmSrcIVRow(rs, dst, colMask, p) },
 	)
+	return (*runtime.RowFuture[string])(fut)
 }

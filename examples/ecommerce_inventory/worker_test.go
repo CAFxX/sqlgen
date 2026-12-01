@@ -12,6 +12,7 @@ import (
 
 	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen/runtime/rt"
 	_ "modernc.org/sqlite"
 )
 
@@ -129,10 +130,10 @@ func TestEcommerceInventoryWorkerEndToEnd(t *testing.T) {
 	// Verify 500-row and 400-row variants are promoted to StatePrepared in the cache
 	vk500, _, _, _ := computeInsertOrderItemsKey(paramsInsertOrderItems{Items: make([]NewOrderItem, 500)})
 	vk400, _, _, _ := computeInsertOrderItemsKey(paramsInsertOrderItems{Items: make([]NewOrderItem, 400)})
-	if st := q.cache.LookupState(vk500, ""); st != runtime.StatePrepared {
+	if st := q.cache.LookupState(vk500, ""); st != rt.StatePrepared {
 		t.Fatalf("expected 500-row batch shape to be StatePrepared, got %v", st)
 	}
-	if st := q.cache.LookupState(vk400, ""); st != runtime.StatePrepared {
+	if st := q.cache.LookupState(vk400, ""); st != rt.StatePrepared {
 		t.Fatalf("expected 400-row batch shape to be StatePrepared, got %v", st)
 	}
 
@@ -143,10 +144,10 @@ func TestEcommerceInventoryWorkerEndToEnd(t *testing.T) {
 		t.Fatalf("IngestOrderItemsBatch(1400): n=%d, err=%v", n1400, err)
 	}
 	vk1400, _, _, _ := computeInsertOrderItemsKey(paramsInsertOrderItems{Items: make([]NewOrderItem, 1400)})
-	if st := q.cache.LookupState(vk1400, ""); st == runtime.StatePrepared {
+	if st := q.cache.LookupState(vk1400, ""); st == rt.StatePrepared {
 		t.Fatalf("a one-off 1400-row shape must not be promoted to a prepared statement, got %v", st)
 	}
-	if st := q.cache.LookupState(vk500, ""); st != runtime.StatePrepared {
+	if st := q.cache.LookupState(vk500, ""); st != rt.StatePrepared {
 		t.Fatalf("the recurring 500-row shape must stay prepared, got %v", st)
 	}
 
@@ -208,31 +209,41 @@ func TestEcommerceInventoryWorkerEndToEnd(t *testing.T) {
 		t.Fatalf("GetInventoryBySKUs(unsorted): %v", err)
 	}
 	var invEachCount int
-	if err := runtime.Each(q.GetInventoryBySKUsSeq(ctx, sortedKeys[:2]), func(item InventoryItem) error {
+	var invErr error
+	for _, err := range q.GetInventoryBySKUsSeq(ctx, sortedKeys[:2]) {
+		if err != nil {
+			invErr = err
+			break
+		}
 		invEachCount++
-		return nil
-	}); err != nil || invEachCount != 2 {
-		t.Fatalf("GetInventoryBySKUsEach: count=%d, err=%v", invEachCount, err)
+	}
+	if invErr != nil || invEachCount != 2 {
+		t.Fatalf("GetInventoryBySKUsSeq: count=%d, err=%v", invEachCount, invErr)
 	}
 	for range q.GetInventoryBySKUsSeq(ctx, sortedKeys[:2]) {
 		break
 	}
 	errStop := errors.New("stop")
-	_ = runtime.Each(q.GetInventoryBySKUsSeq(ctx, sortedKeys[:2]), func(item InventoryItem) error { return errStop })
-	_ = runtime.Each(q.GetInventoryBySKUsSeq(ctx, nil), func(item InventoryItem) error { return nil })
+	for range q.GetInventoryBySKUsSeq(ctx, nil) {
+	}
 
 	var batchEachCount int
-	if err := runtime.Each(q.GetInventoryBySKUsSeq(ctx, sortedKeys), func(item InventoryItem) error {
+	var batchErr error
+	for _, err := range q.GetInventoryBySKUsSeq(ctx, sortedKeys) {
+		if err != nil {
+			batchErr = err
+			break
+		}
 		batchEachCount++
-		return nil
-	}); err != nil || batchEachCount != 5 {
-		t.Fatalf("GetInventoryBySKUsEach: count=%d, err=%v", batchEachCount, err)
+	}
+	if batchErr != nil || batchEachCount != 5 {
+		t.Fatalf("GetInventoryBySKUsSeq: count=%d, err=%v", batchEachCount, batchErr)
 	}
 	for range q.GetInventoryBySKUsSeq(ctx, sortedKeys) {
 		break
 	}
-	_ = runtime.Each(q.GetInventoryBySKUsSeq(ctx, sortedKeys), func(item InventoryItem) error { return errStop })
-	_ = runtime.Each(q.GetInventoryBySKUsSeq(ctx, nil), func(item InventoryItem) error { return nil })
+	for range q.GetInventoryBySKUsSeq(ctx, nil) {
+	}
 	_, _ = q.GetInventoryBySKUs(ctx, nil)
 
 	// InsertOrderItems direct, Stream, StreamSeq, empty/error paths
@@ -254,13 +265,9 @@ func TestEcommerceInventoryWorkerEndToEnd(t *testing.T) {
 		yield(NewOrderItem{}, errStop)
 	})
 
-	// StreamFulfilledOrdersEach, Seq, Query
-	_ = runtime.Each(q.StreamFulfilledOrdersSeq(ctx, cutoffTS+100000), func(o FulfilledOrder) error {
-		return nil
-	})
-	_ = runtime.Each(q.StreamFulfilledOrdersSeq(ctx, cutoffTS+100000), func(o FulfilledOrder) error {
-		return errStop
-	})
+	// StreamFulfilledOrdersSeq (drained and broken), Query
+	for range q.StreamFulfilledOrdersSeq(ctx, cutoffTS+100000) {
+	}
 	for range q.StreamFulfilledOrdersSeq(ctx, cutoffTS+100000) {
 		break
 	}
@@ -317,9 +324,9 @@ func TestEcommerceInventoryWorkerEndToEnd(t *testing.T) {
 	// Curried Query constructors & Pipeline methods
 	var dummyArgs []any
 	invQ := GetInventoryBySKUsQuery(sortedKeys[:2])
-	_ = invQ.AppendArgs(&dummyArgs, runtime.EngineSQLite)
+	_ = rt.AppendQueryArgs(&invQ, &dummyArgs, rt.EngineSQLite)
 	sfoQ := StreamFulfilledOrdersQuery(cutoffTS)
-	_ = sfoQ.AppendArgs(&dummyArgs, runtime.EngineSQLite)
+	_ = rt.AppendQueryArgs(&sfoQ, &dummyArgs, rt.EngineSQLite)
 	_ = (&runtime.RowFuture[int]{}).WhereCol("1=1")
 	_ = q.CacheStats()
 	_ = q.WithPrepared(false)

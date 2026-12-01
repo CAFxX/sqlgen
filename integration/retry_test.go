@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen/runtime/rt"
 )
 
 // provokeDeadlock makes two transactions lock two rows in opposite order and returns the error the
@@ -80,7 +81,7 @@ func TestRealEngineDeadlockIsRetryable(t *testing.T) {
 			t.Fatal("expected one transaction to be chosen as a deadlock victim")
 		}
 		t.Logf("%s deadlock error (%T): %v", e.name, err, err)
-		if !runtime.IsRetryableTxError(err, false) {
+		if !rt.IsRetryableTxError(err, false) {
 			t.Fatalf("real %s deadlock error not classified as retryable: %T %v", e.name, err, err)
 		}
 	})
@@ -126,7 +127,7 @@ func TestRealEngineSerializationFailureIsRetryable(t *testing.T) {
 			t.Fatal("expected a serialization failure")
 		}
 		t.Logf("%s serialization error (%T): %v", e.name, err, err)
-		if !runtime.IsRetryableTxError(err, false) {
+		if !rt.IsRetryableTxError(err, false) {
 			t.Fatalf("real %s serialization failure not classified as retryable: %T %v", e.name, err, err)
 		}
 		var _ = errors.Is
@@ -190,14 +191,14 @@ func TestRealEngineTiDBOptimisticConflictIsRetryable(t *testing.T) {
 			t.Fatal("expected a write conflict at commit")
 		}
 		t.Logf("%s optimistic conflict (%T): %v", e.name, err, err)
-		if !runtime.IsRetryableTxError(err, true) {
+		if !rt.IsRetryableTxError(err, true) {
 			t.Fatalf("TiDB optimistic write conflict not classified as retryable: %T %v", err, err)
 		}
 
 		// End to end: the attempt is re-run after the conflict and then commits.
 		attempts := 0
 		policy := runtime.TxRetryPolicy{MaxRetries: 5, BaseDelay: time.Millisecond, MaxDelay: 5 * time.Millisecond}
-		err = runtime.RunTxWithRetry(ctx, odb, nil, nil, []runtime.TxOption{runtime.WithTxRetry(policy)}, func(tc *runtime.TxStmtCache) error {
+		err = rt.RunTxWithRetry(ctx, odb, nil, nil, []runtime.TxOption{runtime.WithTxRetry(policy)}, func(tc *rt.TxStmtCache) error {
 			attempts++
 			if err := upd(tc.Tx(), "100"); err != nil {
 				return err
