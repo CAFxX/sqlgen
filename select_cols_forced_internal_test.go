@@ -125,6 +125,14 @@ func TestSelectColsProjectionOnlyWhereItKeepsTheRows(t *testing.T) {
 		{"union in a derived table", "mysql", "SELECT id:int64, name:string FROM (SELECT id, name FROM t UNION ALL SELECT id, name FROM u) AS w", true},
 		{"distinct in a subquery", "postgres", "SELECT id:int64, name:string FROM t WHERE id IN (SELECT DISTINCT a FROM x)", true},
 		{"count distinct", "postgres", "SELECT org_id:int64, COUNT(DISTINCT name) AS n:int64 FROM t GROUP BY org_id", true},
+		// An ordinal position names an output column by its place, which a projection moves.
+		{"order by position", "postgres", "SELECT id:int64, name:string, score:int64 FROM t ORDER BY 3 DESC", false},
+		{"order by position after a name", "sqlite", "SELECT id:int64, name:string FROM t ORDER BY name, 1", false},
+		{"group by position", "mysql", "SELECT org_id:int64, COUNT(*) AS n:int64 FROM t GROUP BY 1", false},
+		{"position in an optional block", "mariadb", "SELECT id:int64, name:string FROM t {?Sorted: ORDER BY 2}", false},
+		{"order by position, lower case, no space", "postgres", "select id:int64, name:string from t order by 2,1", false},
+		{"numbers that are not positions", "mysql", "SELECT id:int64, name:string FROM t WHERE id IN (1, 2) ORDER BY FIELD(id, 3, 1), id + 1 LIMIT 5, 10", true},
+		{"a decimal is not a position", "postgres", "SELECT id:int64, name:string FROM t ORDER BY 1.5, id", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

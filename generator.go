@@ -1428,7 +1428,7 @@ type stmtParser struct {
 	// distinctOn: the main SELECT is DISTINCT ON (...); topCompound: the UNION / INTERSECT / EXCEPT is the
 	// statement's own (outside any parentheses), not one of a subquery. Neither a plain DISTINCT (it would
 	// keep other rows) nor such a compound statement (only its first SELECT would be projected) gets a
-	// SelectCols projection.
+	// SelectCols projection; nor does one that names an output column by position (refersByPosition).
 	distinctOn  bool
 	topCompound bool
 
@@ -2581,7 +2581,7 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 	// Section 4.4: Unconditional SlotSelectCols splicing whenever len(UncondCols) > 1
 	if len(cs.UncondCols) > 1 && parser.projActive && !parser.projHasParamSlot &&
 		parser.projStartSegIdx == parser.projEndSegIdx &&
-		!parser.topCompound && (!parser.selDistinct || parser.distinctOn) {
+		!parser.topCompound && (!parser.selDistinct || parser.distinctOn) && !refersByPosition(&cs.Root) {
 		segIdx := parser.projStartSegIdx
 		origSeg := cs.Root.Segments[segIdx]
 		prefix := origSeg[:parser.projStartByteIdx]
@@ -4465,6 +4465,85 @@ func (cs *compiledStmt) forcedColBits() uint64 {
 	}
 	walk(&cs.Root)
 	return bits
+}
+
+// refersByPosition reports whether blk (optional blocks included) may name an output column by its ordinal
+// position, as in ORDER BY 2 or GROUP BY 1, 3: an item of a BY list that is an integer. A projection
+// would move or remove the column the position names. It reads string literals and comments as SQL, so
+// it may report a position that is not there, never miss one.
+func refersByPosition(blk *parsedBlock) bool {
+	var flat []byte
+	var flatten func(blk *parsedBlock)
+	flatten = func(blk *parsedBlock) {
+		for i, seg := range blk.Segments {
+			flat = append(flat, seg...)
+			if i < len(blk.Slots) {
+				flat = append(flat, " \x00 "...) // a slot: it ends the item before it, and is not an integer
+				if blk.Slots[i].Inner != nil {
+					flatten(blk.Slots[i].Inner)
+					flat = append(flat, " \x00 "...)
+				}
+			}
+		}
+	}
+	flatten(blk)
+	s := string(flat)
+
+	byList := map[int]bool{} // the list at this parenthesis depth follows a BY
+	depth, itemStart := 0, false
+	for i := 0; i < len(s); {
+		c := s[i]
+		switch {
+		case isSpaceByte(c):
+			i++
+			continue
+		case isIdentStartByte(c):
+			j := i
+			for j < len(s) && isIdentContByte(s[j]) {
+				j++
+			}
+			switch w := strings.ToLower(s[i:j]); w {
+			case "by":
+				byList[depth] = true
+				i, itemStart = j, true
+				continue
+			case "from", "where", "having", "window", "limit", "offset", "fetch", "for", "union", "intersect", "except", "order", "group", "returning", "qualify", "select":
+				byList[depth] = false
+			}
+			i = j
+		case c >= '0' && c <= '9':
+			j := i
+			for j < len(s) && isIdentContByte(s[j]) {
+				j++
+			}
+			if itemStart && byList[depth] && (j == len(s) || s[j] != '.') {
+				// an integer that starts an item: an ordinal position when it is the whole sort / group key
+				k := j
+				for k < len(s) && isSpaceByte(s[k]) {
+					k++
+				}
+				if k == len(s) || s[k] == ',' || s[k] == ')' || s[k] == ';' || s[k] == 0 || isIdentStartByte(s[k]) {
+					return true
+				}
+			}
+			i = j
+		case c == '(':
+			depth++
+			byList[depth] = false
+			i++
+		case c == ')':
+			byList[depth] = false
+			depth--
+			i++
+		case c == ',' && byList[depth]:
+			i, itemStart = i+1, true
+			continue
+		default:
+			i++
+		}
+		itemStart = false
+	}
+	return false
 }
 
 // unqualifiedNames returns the identifiers of an SQL fragment, lower-cased and unquoted ("x", `x` and [x]
