@@ -924,6 +924,7 @@ func TestFailRecoversAndAttributes(t *testing.T) {
 		{"recovery row missing", []resp{{rows: rowsOf(fset{cols: []string{"p"}})}}, false, -1, 2, true},
 		{"recovery close fails", []resp{{rows: &frows{sets: []fset{one(int64(1))}, closeErr: errTransport}}}, false, -1, 2, true},
 		{"DEALLOCATE of an unknown statement is ignored", []resp{{rows: &frows{sets: []fset{one(int64(1))}, closeErr: myErr(1243)}}}, false, 1, 2, false},
+		{"TiDB's DEALLOCATE of an unknown statement is ignored", []resp{{rows: &frows{sets: []fset{one(int64(1))}, closeErr: myErr(8111)}}}, false, 1, 2, false},
 		{"other server error of the recovery", []resp{{rows: &frows{sets: []fset{one(int64(1))}, closeErr: myErr(1105)}}}, false, -1, 2, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

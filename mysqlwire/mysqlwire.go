@@ -660,7 +660,7 @@ func (c *conn) recover(ctx context.Context, b *runtime.MySQLBatch) (p int, known
 	q := "ROLLBACK;SELECT @sqlgen_p;"
 	if b.UsesPrepare() {
 		// A failed COMMIT leaves the prepared statement behind; any other failure does not have one, and
-		// the DEALLOCATE then fails with error 1243, which is ignored below.
+		// the DEALLOCATE then fails with error 1243 (TiDB: 8111), which is ignored below.
 		q += "DEALLOCATE PREPARE sqlgen_s;"
 	}
 	rows, err := c.qc.QueryContext(rctx, q, nil)
@@ -671,7 +671,7 @@ func (c *conn) recover(ctx context.Context, b *runtime.MySQLBatch) (p int, known
 	nerr := rows.Next(dest)
 	cerr := rows.Close()
 	var me *mysql.MySQLError
-	if cerr != nil && !(errors.As(cerr, &me) && me.Number == 1243) {
+	if cerr != nil && !(errors.As(cerr, &me) && (me.Number == 1243 || me.Number == 8111)) {
 		return 0, false
 	}
 	if nerr != nil {
