@@ -4631,6 +4631,9 @@ func refersByPositionIn(s string, m sqlLexMode) bool {
 		case c == ',' && posList[depth]:
 			i, itemStart = i+1, true
 			continue
+		case (c == '+' || c == '-') && itemStart:
+			i++ // a unary sign: SQLite reads ORDER BY +2 as a position
+			continue
 		default:
 			i++
 		}

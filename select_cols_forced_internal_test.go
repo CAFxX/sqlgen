@@ -140,6 +140,8 @@ func TestSelectColsProjectionOnlyWhereItKeepsTheRows(t *testing.T) {
 		{"position after an optional item", "postgres", "SELECT id:int64, name:string FROM t ORDER BY {?ByName: name,} 2", false},
 		{"position after a dash comment without a blank", "postgres", "SELECT id:int64, name:string FROM t ORDER BY name --)\n, 2", false},
 		{"quoted integer is not a position", "postgres", "SELECT id:int64, name:string FROM t ORDER BY '2', id", true},
+		{"signed position", "sqlite", "SELECT id:int64, name:string FROM t ORDER BY id, +2", false},
+		{"sum with an integer is not a position", "sqlite", "SELECT id:int64, name:string FROM t ORDER BY 2+0, id - 1", true},
 		{"position after a comment", "postgres", "SELECT id:int64, name:string FROM t ORDER BY /* the name */ 2", false},
 		{"position before a comment", "mysql", "SELECT id:int64, name:string FROM t ORDER BY 2 -- the name", false},
 		{"distinct on position", "postgres", "SELECT DISTINCT ON (1) org_id:int64, name:string FROM t ORDER BY org_id", false},
