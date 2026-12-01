@@ -174,14 +174,12 @@ func (e *myEngine) run(ctx context.Context, st *plan.Statement, r *plan.Render) 
 		return nil, myErr(err)
 	}
 	defer func() { _ = stmt.Close() }()
-	// A SELECT runs with NULL arguments, which match no row. A data-modifying statement gets a value of each
-	// argument's type: an INSERT must not store NULL into a NOT NULL column, and MariaDB answers a DELETE whose
-	// WHERE is NULL without a result set (so without its RETURNING columns).
+	// Every argument is a value of its type, not NULL: an INSERT cannot store NULL into a NOT NULL column,
+	// TiDB rejects LIMIT NULL, and MariaDB answers a DELETE whose WHERE is NULL without a result set (so
+	// without its RETURNING columns).
 	args := make([]any, len(r.Args))
-	if st.Verb != "select" {
-		for i, a := range r.Args {
-			args[i] = sampleValue(a.GoType)
-		}
+	for i, a := range r.Args {
+		args[i] = sampleValue(a.GoType)
 	}
 	rows, err := stmt.QueryContext(ctx, args...)
 	if err != nil {
@@ -207,7 +205,7 @@ func (e *myEngine) run(ctx context.Context, st *plan.Statement, r *plan.Render) 
 	return d, nil
 }
 
-// sampleValue is a value of Go type t that an INSERT can store (MySQL rejects NULL in a NOT NULL column).
+// sampleValue is a value of Go type t (nil for a type of the user's).
 func sampleValue(t string) any {
 	g := parseGoType(t)
 	switch g.class {

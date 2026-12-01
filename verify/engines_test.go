@@ -272,7 +272,7 @@ var typesDDL = map[family][2]string{
 		n0 NUMERIC(10,0) NOT NULL, f4 REAL NOT NULL, f8 DOUBLE PRECISION NOT NULL, t TEXT NOT NULL, vc VARCHAR(8) NOT NULL,
 		b BYTEA NOT NULL, bo BOOLEAN NOT NULL, ts TIMESTAMP NOT NULL, tz TIMESTAMPTZ NOT NULL, d DATE NOT NULL, tm TIME NOT NULL,
 		j JSONB NOT NULL, u UUID NOT NULL)`,
-		`INSERT INTO vtypes VALUES (7, 7, 7, 7.5, 7, 7.5, 7.5, 'abc', 'abc', '\x0102', true, now(), now(), now(), now(), '{"a":1}',
+		`INSERT INTO vtypes VALUES (7, 7, 7, 7.5, 7, 7.5, 7.5, 'abc', 'abc', '\x0102', true, '2024-01-02 03:04:05', '2024-01-02 03:04:05+00', '2024-01-02', '03:04:05', '{"a":1}',
 		'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11')`},
 	famMySQL: {`CREATE TABLE vtypes (i1 TINYINT NOT NULL, i2 SMALLINT NOT NULL, i4 INT NOT NULL, i8 BIGINT NOT NULL,
 		u8 BIGINT UNSIGNED NOT NULL, n DECIMAL(10,2) NOT NULL, n0 DECIMAL(10,0) NOT NULL, f4 FLOAT NOT NULL, f8 DOUBLE NOT NULL,
@@ -399,8 +399,9 @@ func TestMySQLNotes(t *testing.T) {
 		if err != nil || d.colsKnown || !strings.Contains(d.note, "only SELECT and INSERT / UPDATE / DELETE ... RETURNING statements are run") {
 			t.Errorf("%+v %v", d, err)
 		}
-		table(t, db, "vnote", "CREATE TABLE vnote (id INT PRIMARY KEY, CHECK (id > 5))")
-		st.Verb = "insert" // the value of each argument's type is 1, which the CHECK rejects
+		table(t, db, "vnote", "CREATE TABLE vnote (id INT PRIMARY KEY)")
+		exec(t, db, "INSERT INTO vnote VALUES (1)")
+		st.Verb = "insert" // the value of each argument's type is 1, a duplicate key
 		d, err = eng.describe(ctx, st, nil, &plan.Render{SQL: "INSERT INTO vnote (id) VALUES (?)", Args: []plan.Arg{{Name: ":id", GoType: "int64"}}})
 		if err != nil || d.colsKnown || !strings.Contains(d.note, "running it with placeholder values (rolled back) failed") {
 			t.Errorf("%+v %v", d, err)
