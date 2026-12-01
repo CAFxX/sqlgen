@@ -4482,19 +4482,60 @@ func flatSQL(blk *parsedBlock) string {
 	return string(flat)
 }
 
-// skipSQLComment returns the end of the /* ... */ or "-- " comment at s[i], or i when none starts there.
-// Only a "--" followed by a blank counts (MySQL's rule; elsewhere "--x" is read as SQL, which can only
-// make the callers see more).
-func skipSQLComment(s string, i int) int {
-	switch {
+// sqlLexMode is one reading of the lexical rules that differ between the engines: whether "--" needs a
+// blank after it to start a comment (MySQL), whether "#" starts one (MySQL), and how quoted text ends.
+type sqlLexMode struct {
+	dashNeedsBlank bool
+	hashComment    bool
+	quotes         int // quotesNone: quotes are read as SQL; quotesDoubled: '' escapes; quotesBackslash: \ escapes too
+}
+
+const (
+	quotesNone = iota
+	quotesDoubled
+	quotesBackslash
+)
+
+// sqlLexModes are every combination of sqlLexMode: a scanner that must not miss anything runs once per mode.
+var sqlLexModes = func() (ms []sqlLexMode) {
+	for _, dash := range []bool{false, true} {
+		for _, hash := range []bool{false, true} {
+			for q := quotesNone; q <= quotesBackslash; q++ {
+				ms = append(ms, sqlLexMode{dash, hash, q})
+			}
+		}
+	}
+	return ms
+}()
+
+// skip returns the end of the comment or quoted text at s[i] under m, or i when none starts there.
+func (m sqlLexMode) skip(s string, i int) int {
+	toEOL := func(i int) int {
+		if end := strings.IndexByte(s[i:], '\n'); end >= 0 {
+			return i + end
+		}
+		return len(s)
+	}
+	switch c := s[i]; {
 	case strings.HasPrefix(s[i:], "/*"):
 		if end := strings.Index(s[i+2:], "*/"); end >= 0 {
 			return i + 2 + end + 2
 		}
 		return len(s)
-	case strings.HasPrefix(s[i:], "--") && (i+2 == len(s) || isSpaceByte(s[i+2])):
-		if end := strings.IndexByte(s[i:], '\n'); end >= 0 {
-			return i + end
+	case strings.HasPrefix(s[i:], "--") && (!m.dashNeedsBlank || i+2 == len(s) || isSpaceByte(s[i+2])):
+		return toEOL(i)
+	case c == '#' && m.hashComment:
+		return toEOL(i)
+	case (c == '\'' || c == '"' || c == '`') && m.quotes != quotesNone:
+		for j := i + 1; j < len(s); j++ {
+			switch {
+			case s[j] == '\\' && m.quotes == quotesBackslash:
+				j++
+			case s[j] == c && j+1 < len(s) && s[j+1] == c:
+				j++
+			case s[j] == c:
+				return j + 1
+			}
 		}
 		return len(s)
 	}
@@ -4503,20 +4544,34 @@ func skipSQLComment(s string, i int) int {
 
 // refersByPosition reports whether the SQL may name an output column by its ordinal position: an integer
 // item of a BY list (ORDER BY 2, GROUP BY 1, 3), of a ROLLUP / CUBE / GROUPING SETS list or of a DISTINCT ON
-// list. A projection would move or remove the column the position names. It reads string literals as
-// SQL, so it may report a position that is not there, never miss one.
+// list. A projection would move or remove the column the position names. It scans once for each reading
+// of comments and quotes (sqlLexModes), and a slot (the NUL of flatSQL) is transparent, so that both
+// states of an optional block count: it may report a position that is not there, never miss one.
 func refersByPosition(s string) bool {
+	for _, m := range sqlLexModes {
+		if refersByPositionIn(s, m) {
+			return true
+		}
+	}
+	return false
+}
+
+// refersByPositionIn is refersByPosition for one reading of the lexical rules.
+func refersByPositionIn(s string, m sqlLexMode) bool {
 	posList := map[int]bool{} // the list at this parenthesis depth holds output column references
 	depth, itemStart := 0, false
 	prev, prev2 := "", "" // the last two words
 	for i := 0; i < len(s); {
-		if j := skipSQLComment(s, i); j != i {
+		if j := m.skip(s, i); j != i {
+			if s[i] == '\'' || s[i] == '"' || s[i] == '`' {
+				itemStart, prev, prev2 = false, "", prev // a quoted item is not an integer
+			}
 			i = j
 			continue
 		}
 		c := s[i]
 		switch {
-		case isSpaceByte(c):
+		case isSpaceByte(c) || c == 0:
 			i++
 			continue
 		case isIdentStartByte(c):
@@ -4545,15 +4600,15 @@ func refersByPosition(s string) bool {
 				// an integer that starts an item: an ordinal position when it is the whole key
 				k := j
 				for k < len(s) {
-					if e := skipSQLComment(s, k); e != k {
+					if e := m.skip(s, k); e != k && s[k] != '\'' && s[k] != '"' && s[k] != '`' {
 						k = e
-					} else if isSpaceByte(s[k]) {
+					} else if isSpaceByte(s[k]) || s[k] == 0 {
 						k++
 					} else {
 						break
 					}
 				}
-				if k == len(s) || s[k] == ',' || s[k] == ')' || s[k] == ';' || s[k] == 0 || isIdentStartByte(s[k]) {
+				if k == len(s) || s[k] == ',' || s[k] == ')' || s[k] == ';' || isIdentStartByte(s[k]) {
 					return true
 				}
 			}
@@ -4652,7 +4707,7 @@ var selectModifiers = map[string]bool{
 // select modifier (see selectModifiers).
 func startsWithSelectModifier(expr string) bool {
 	expr = strings.TrimSpace(expr)
-	if skipSQLComment(expr, 0) != 0 || strings.HasPrefix(expr, "#") {
+	if strings.HasPrefix(expr, "/*") || strings.HasPrefix(expr, "--") || strings.HasPrefix(expr, "#") {
 		return true
 	}
 	j := 0

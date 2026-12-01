@@ -136,6 +136,10 @@ func TestSelectColsProjectionOnlyWhereItKeepsTheRows(t *testing.T) {
 		{"order by position, lower case, no space", "postgres", "select id:int64, name:string from t order by 2,1", false},
 		{"numbers that are not positions", "mysql", "SELECT id:int64, name:string FROM t WHERE id IN (1, 2) ORDER BY FIELD(id, 3, 1), id + 1 LIMIT 5, 10", true},
 		{"a decimal is not a position", "postgres", "SELECT id:int64, name:string FROM t ORDER BY 1.5, id", true},
+		{"position after a quoted parenthesis", "postgres", "SELECT id:int64, name:string FROM t ORDER BY COALESCE(name, ')'), 2", false},
+		{"position after an optional item", "postgres", "SELECT id:int64, name:string FROM t ORDER BY {?ByName: name,} 2", false},
+		{"position after a dash comment without a blank", "postgres", "SELECT id:int64, name:string FROM t ORDER BY name --)\n, 2", false},
+		{"quoted integer is not a position", "postgres", "SELECT id:int64, name:string FROM t ORDER BY '2', id", true},
 		{"position after a comment", "postgres", "SELECT id:int64, name:string FROM t ORDER BY /* the name */ 2", false},
 		{"position before a comment", "mysql", "SELECT id:int64, name:string FROM t ORDER BY 2 -- the name", false},
 		{"distinct on position", "postgres", "SELECT DISTINCT ON (1) org_id:int64, name:string FROM t ORDER BY org_id", false},
@@ -145,6 +149,7 @@ func TestSelectColsProjectionOnlyWhereItKeepsTheRows(t *testing.T) {
 		// A modifier or a comment before the first column sits in that column's text, which a projection drops.
 		{"distinct after a hint", "mysql", "SELECT /*+ MAX_EXECUTION_TIME(500) */ DISTINCT city:string, country:string FROM addr", false},
 		{"distinctrow", "mariadb", "SELECT DISTINCTROW city:string, country:string FROM addr", false},
+		{"distinct after a dash comment", "postgres", "SELECT --note\nDISTINCT city:string, country:string FROM addr", false},
 		{"calc found rows", "mysql", "SELECT SQL_CALC_FOUND_ROWS id:int64, name:string FROM t LIMIT 10", false},
 		{"column named like a modifier", "postgres", "SELECT all_items:int64, name:string FROM t", true},
 	}
