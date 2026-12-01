@@ -75,7 +75,7 @@ PostgreSQL 15 and 18, CockroachDB, YugabyteDB 2025.2, MySQL 8.4 and 9.7, MariaDB
 (`modernc.org/sqlite`). Every engine runs the whole suite per push; a nightly workflow adds a larger-scale fuzz soak. See "Engine support" in DOCS.md for what each engine supports. The single-roundtrip pipeline path has one
 driver per wire protocol, each a nested module so the main module keeps its two dependencies:
 `github.com/CAFxX/sqlgen/pgxwire` (PostgreSQL 15, 18, CockroachDB and YugabyteDB) and `github.com/CAFxX/sqlgen/mysqlwire`
-(MySQL 8.4, 9.7, MariaDB 10.11, 12.3 and TiDB; it needs `multiStatements`, see DOCS.md 3.4). Both are verified to take
+(MySQL 8.4, 9.7, MariaDB 10.11, 12.3 and TiDB; your pool keeps `multiStatements` off, the batches run on a private companion connection, see DOCS.md 3.4). Both are verified to take
 exactly one network turn per `PipelineTx`, first-seen statements included; every other engine and driver (SQLite,
 a plain `*sql.DB`) runs the equivalent sequential path, as does any batch a wire driver declines (for example one
 larger than MySQL's `max_allowed_packet`).

@@ -440,30 +440,17 @@ func myRunOnce(t *testing.T, e engine, pr myPair, wire bool, mode myMode, sc myS
 	return o
 }
 
-// myPrefixState is the fixture after the one statement every guard-matrix scenario runs first.
-const myPrefixState = "1/1/n1/11/new;2/1/n2/20/new;3/1/n3/30/new;4/1/n4/40/new;"
-
 // myCompare runs sc on both paths and fails unless they observe the same. In a user-managed transaction
-// the failing operation of a FAILED ASSERTION is the one documented difference (DOCS.md): the sequential
-// path has already run it when the assertion is checked in Go, so its effect stays; the single-round-trip
-// path undoes it (savepoint). That difference is asserted instead of skipped: when strict is set (the
-// scenario's first and only earlier statement is AddScoreOne(1, 1)), the wire state must be exactly the
-// state before the failing operation.
-func myCompare(t *testing.T, e engine, pr myPair, mode myMode, sc myScn, strict bool) {
+// the mysqlwire pool runs the pipeline on the sequential path too (its batches run on a companion
+// connection, which cannot see that transaction): the outcome, final state included, must be identical.
+func myCompare(t *testing.T, e engine, pr myPair, mode myMode, sc myScn) {
 	t.Helper()
 	seq, wire := myRunOnce(t, e, pr, false, mode, sc), myRunOnce(t, e, pr, true, mode, sc)
-	userTxAssertion := mode.name == "user-managed tx" && strings.HasPrefix(seq.Err, "ErrAssertionFailed")
-	same := seq.Err == wire.Err && seq.Report == wire.Report && slices.Equal(seq.Taken, wire.Taken)
-	if !userTxAssertion {
-		same = same && seq.State == wire.State
-	} else if strict && !sc.fallback && wire.State != myPrefixState {
-		t.Fatalf("user-managed tx, failed assertion: the wire path must undo the failing operation\n  sequential %+v\n  wire       %+v\n  want state %s", seq, wire, myPrefixState)
-	}
-	if !same {
+	if seq.Err != wire.Err || seq.Report != wire.Report || !slices.Equal(seq.Taken, wire.Taken) || seq.State != wire.State {
 		t.Fatalf("wire pipeline diverges from sequential fallback:\n  sequential %+v\n  wire       %+v", seq, wire)
 	}
 	wantSeq, wantWire := [2]uint64{0, 1}, [2]uint64{1, 0}
-	if sc.fallback {
+	if sc.fallback || mode.name == "user-managed tx" {
 		wantWire = [2]uint64{0, 1}
 	}
 	if seq.Stats != wantSeq || wire.Stats != wantWire {
@@ -600,7 +587,7 @@ func TestRealEngineMySQLPipelineGuardMatrix(t *testing.T) {
 			for _, sc := range myGuardScenarios(returning, mode.name == "PipelineTx") {
 				n++
 				t.Run(strings.ReplaceAll(mode.name+"/"+sc.name, " ", "_"), func(t *testing.T) {
-					myCompare(t, e, pr, mode, sc, true)
+					myCompare(t, e, pr, mode, sc)
 				})
 			}
 		}
@@ -669,7 +656,7 @@ func TestRealEngineMySQLPipelineUserOverflowIsNotAnAssertion(t *testing.T) {
 		for _, mode := range myModes {
 			for _, sc := range myOverflowScenarios {
 				t.Run(strings.ReplaceAll(mode.name+"/"+sc.name, " ", "_"), func(t *testing.T) {
-					myCompare(t, e, pr, mode, sc, false)
+					myCompare(t, e, pr, mode, sc)
 					// a server error is a server error: never an assertion (the failed-assertion cases excepted)
 					if o := myRunOnce(t, e, pr, true, mode, sc); strings.Contains(sc.name, "overflowing") &&
 						strings.Contains(o.Err, "ErrAssertionFailed") {

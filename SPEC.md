@@ -70,8 +70,8 @@ Target Go version: **Go 1.27+** (matches `go.mod`)
 │   ├── args.go                         # argument resolution for typeless placeholders: time.Time keeps its offset, []byte -> raw binary, [16]byte -> uuid text, map/struct -> JSON, Valuers resolved (DOCS.md 3.4)
 │   ├── rows.go                         # text-format results -> database/sql driver values
 │   └── *_test.go                       # engine tests (skipped without SQLGEN_*_DSN)
-├── mysqlwire/                          # NESTED MODULE (go-sql-driver/mysql): single-round-trip wire.Pipeliner / wire.TxPipeliner for MySQL, MariaDB & TiDB (WireFlavorMySQL)
-│   ├── mysqlwire.go                    # OpenDB / Connector (forces multiStatements), conn.ExecPipeline / ExecTxPipeline (one QueryContext of the multi-statement text), capability probe, max_allowed_packet check, failure recovery turn
+├── mysqlwire/                          # NESTED MODULE (go-sql-driver/mysql): single-round-trip wire.TxPipeliner for MySQL, MariaDB & TiDB (WireFlavorMySQL)
+│   ├── mysqlwire.go                    # OpenDB / Connector (the pool keeps the caller's config; each pooled conn lazily opens a multiStatements companion that runs only sqlgen batches, closed with it), userConn.ExecTxPipeline (one QueryContext of the multi-statement text on the companion), capability probe, max_allowed_packet check, failure recovery turn; user-tx pipelines run sequentially
 │   └── *_test.go                       # engine tests (skipped without SQLGEN_*_DSN) and hermetic fake-connection tests
 ├── integration/                        # NESTED MODULE: real-engine suite incl. wire-vs-sequential differential, network-turn counts, failure/concurrency tests
 └── examples/                           # Clean-room dogfooding applications built strictly from DOCS.md

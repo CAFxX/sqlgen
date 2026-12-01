@@ -1,9 +1,9 @@
 package integration
 
-// The single-round-trip pipeline path (pgxwire) must be observationally equivalent to the sequential
+// The single-round-trip pipeline path (mysqlwire) must be observationally equivalent to the sequential
 // fallback: same final table state, same error kind, same IfChain.Taken(i) of every arm and the same future values,
-// on every PostgreSQL-protocol engine and for every way of running a pipeline (PipelineTx, a standalone
-// Flush, and a Flush inside a user-managed transaction).
+// on every MySQL-protocol engine and for every way of running a pipeline (PipelineTx, a standalone Flush, and a
+// Flush inside a user-managed transaction, which runs on the sequential path on the mysqlwire pool too).
 
 import (
 	"context"
@@ -385,9 +385,15 @@ func compareMyWireSeq(t *testing.T, db *sql.DB, dsn string, mode myRunMode, sc m
 	if seq.Err != wire.Err || seq.State != wire.State || seq.Report != wire.Report || !slices.Equal(seq.Taken, wire.Taken) {
 		t.Fatalf("wire pipeline diverges from sequential fallback:\n  sequential %+v\n  wire       %+v", seq, wire)
 	}
-	// the counters must tell the two paths apart
-	if seq.Stats != [2]uint64{0, 1} || wire.Stats != [2]uint64{1, 0} {
-		t.Fatalf("CacheStats{Wire,Sequential}: sequential run %v, wire run %v", seq.Stats, wire.Stats)
+	// the counters must tell the two paths apart; in a transaction the caller began the mysqlwire pool runs
+	// the pipeline on the sequential path too (its batches run on a companion connection, which cannot see
+	// that transaction), with the identical outcome checked above
+	wantWire := [2]uint64{1, 0}
+	if mode.name == "user-managed tx" {
+		wantWire = [2]uint64{0, 1}
+	}
+	if seq.Stats != [2]uint64{0, 1} || wire.Stats != wantWire {
+		t.Fatalf("CacheStats{Wire,Sequential}: sequential run %v, wire run %v (want %v)", seq.Stats, wire.Stats, wantWire)
 	}
 }
 
@@ -404,6 +410,43 @@ func TestRealEngineMySQLPipelineWireMatchesSequential(t *testing.T) {
 					compareMyWireSeq(t, db, dsn, mode, sc)
 				})
 			}
+		}
+	})
+}
+
+// The mysqlwire pool keeps the configuration it was given: without multiStatements in the DSN a stacked
+// statement (the classic injection that appends "; DROP TABLE ...") is refused exactly like on the plain
+// driver and nothing of it runs (MySQL / MariaDB: syntax error 1064; TiDB: 8130, multi-statements
+// disabled), while sqlgen's own pipelines on the same pool still take the single-round-trip path (their
+// batches run on a companion connection that only ever sends sqlgen's rendered text).
+func TestRealEngineMySQLWirePoolRefusesStackedStatements(t *testing.T) {
+	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
+		if !e.isMySQL() {
+			t.Skip("MySQL-protocol engines only")
+		}
+		seedItems(t, db)
+		myReseed(t, db)
+		ctx := ctxT(t)
+		wdb := openMyWire(t, os.Getenv(e.env), true)
+		q := myq.New(wdb)
+		defer q.Close()
+		injected := "1; DROP TABLE sg_items"
+		_, err := wdb.ExecContext(ctx, "UPDATE sg_items SET score = score + 1 WHERE id = "+injected)
+		t.Logf("%s: stacked statement on the mysqlwire pool -> %v", e.name, err)
+		if n := myErrNum(err); n != 1064 && (e.family != famTiDB || n != 8130) {
+			t.Fatalf("a stacked statement on the mysqlwire pool: err = %v, want it refused", err)
+		}
+		if got := mySnap(t, db); got != myPristine { // the table is still there, untouched
+			t.Fatalf("state after the refused statement: %s", got)
+		}
+		if err := q.PipelineTx(ctx, nil, func(p *myq.Pipeline) error { p.AddScoreOne(1, 1).AssertRows(1); return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if st := q.CacheStats(); st.WirePipelines != 1 || st.SequentialPipelines != 0 {
+			t.Fatalf("the pipeline on the same pool did not take the single-round-trip path: %+v", st)
+		}
+		if got := mySnap(t, db); got != "1/1/n1/11/new;2/1/n2/20/new;3/1/n3/30/new;4/1/n4/40/new;" {
+			t.Fatalf("state after the pipeline: %s", got)
 		}
 	})
 }

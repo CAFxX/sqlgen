@@ -326,12 +326,11 @@ func myFuzzRun(t *testing.T, e engine, pr myPair, wire bool, seed uint64, mode s
 		_ = build(p)
 		err = flush()
 		// A failed assertion, an Abort or a database error leaves the transaction usable (MySQL does not
-		// abort a transaction on a statement error): both paths must agree. The final state is not compared:
-		// the sequential path keeps the effect of an operation whose assertion failed, the wire path
-		// undoes it.
+		// abort a transaction on a statement error), and the mysqlwire pool runs the pipeline on the
+		// sequential path too: both pools must agree, on what the caller's COMMIT keeps as well.
 		_, lerr := tx.ExecContext(ctx, "SELECT 1")
-		_ = tx.Rollback()
-		return myFuzzClassify(err) + "|later=" + myFuzzClassify(lerr) + "|" + g.describe(err), strings.Join(g.trace, "\n")
+		cerr := tx.Commit()
+		return myFuzzClassify(err) + "|later=" + myFuzzClassify(lerr) + "|commit=" + myFuzzClassify(cerr) + "|" + mySnapshot(t, pr.admin) + "|" + g.describe(err), strings.Join(g.trace, "\n")
 	}
 	return myFuzzClassify(err) + "|" + mySnapshot(t, pr.admin) + "|" + g.describe(err), strings.Join(g.trace, "\n")
 }
@@ -521,7 +520,7 @@ func TestRealEngineMySQLPipelineCompoundConditions(t *testing.T) {
 		for _, mode := range myModes {
 			for _, sc := range myCondScenarios() {
 				t.Run(strings.ReplaceAll(mode.name+"/"+sc.name, " ", "_"), func(t *testing.T) {
-					myCompare(t, e, pr, mode, sc, false)
+					myCompare(t, e, pr, mode, sc)
 				})
 			}
 		}
