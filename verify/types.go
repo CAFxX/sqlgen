@@ -169,6 +169,11 @@ func resultVerdict(f family, s sqlType, g goType) (severity, string) {
 		switch s.class {
 		case clInt:
 			return sevOK, ""
+		case clBool:
+			if f == famPostgres {
+				return sevError, ""
+			}
+			return sevOK, "" // MySQL and SQLite booleans are integers
 		case clFloat:
 			if s.bits > g.bits {
 				return sevWarning, "a " + strconv.Itoa(s.bits) + "-bit float loses precision in " + g.name
@@ -195,23 +200,24 @@ func resultVerdict(f family, s sqlType, g goType) (severity, string) {
 		case clJSON, clBytes:
 			return sevOK, ""
 		case clString, clText, clUUID, clDecimal:
-			if f == famPostgres {
+			switch f {
+			case famPostgres:
 				return sevWarning, "only text that is valid JSON scans into " + g.name
+			case famMySQL:
+				return sevOK, "" // go-sql-driver/mysql returns text as bytes
 			}
-			return sevOK, ""
 		}
 		return sevError, ""
 	case clBool:
-		switch s.class {
-		case clBool:
+		switch {
+		case s.class == clBool:
 			return sevOK, ""
-		case clInt:
-			if f == famPostgres {
-				return sevError, ""
-			}
-			return sevOK, "" // MySQL and SQLite booleans are integers
+		case s.class != clInt || f == famPostgres:
+			return sevError, ""
+		case f == famMySQL && s.bits == 8 && !s.unsigned:
+			return sevOK, "" // BOOLEAN is TINYINT on MySQL
 		}
-		return sevError, ""
+		return sevWarning, "only 0 and 1 scan into " + g.name
 	case clTime:
 		if s.class == clTime {
 			return sevOK, ""
@@ -258,6 +264,8 @@ func paramVerdict(s sqlType, g goType) (severity, string) {
 		switch s.class {
 		case clJSON, clString, clText, clBytes:
 			return sevOK, ""
+		case clUUID:
+			return sevWarning, "only bytes that are a valid UUID are accepted"
 		}
 	case clBool:
 		switch s.class {

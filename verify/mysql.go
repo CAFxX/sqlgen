@@ -16,11 +16,12 @@ import (
 // reports no usable result metadata through go-sql-driver/mysql, so a statement that returns rows (a SELECT,
 // or MariaDB's INSERT / DELETE ... RETURNING) is executed with placeholder values inside a transaction that
 // is always rolled back, and described from its result metadata (type, NOT NULL flag); any other statement
-// is only prepared. Parameters are untyped on these engines. The table a sort column reads is resolved from
-// the statement's FROM / JOIN clauses and information_schema.
+// is only prepared. Parameters are untyped on these engines. The table column a result column reads is
+// resolved from its declared expression, the statement's FROM / JOIN clauses and information_schema.
 type myEngine struct {
-	db   *sql.DB
-	conn *sql.Conn
+	db     *sql.DB
+	conn   *sql.Conn
+	tables map[string]myColumns
 }
 
 func openMySQL(ctx context.Context, dsn string) (engine, error) {
@@ -38,7 +39,7 @@ func openMySQL(ctx context.Context, dsn string) (engine, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	return &myEngine{db: db, conn: conn}, nil
+	return &myEngine{db: db, conn: conn, tables: map[string]myColumns{}}, nil
 }
 
 func (e *myEngine) family() family { return famMySQL }
@@ -56,7 +57,7 @@ func myErr(err error) error {
 	return err
 }
 
-func (e *myEngine) describe(ctx context.Context, st *plan.Statement, r *plan.Render) (*description, error) {
+func (e *myEngine) describe(ctx context.Context, st *plan.Statement, v *plan.Variant, r *plan.Render) (*description, error) {
 	if len(st.Columns) == 0 || st.Verb == "" {
 		stmt, err := e.conn.PrepareContext(ctx, r.SQL)
 		if err != nil {
@@ -69,6 +70,100 @@ func (e *myEngine) describe(ctx context.Context, st *plan.Statement, r *plan.Ren
 		}
 		return d, nil
 	}
+	d, err := e.run(ctx, st, r)
+	if err != nil || !d.colsKnown {
+		return d, err
+	}
+	// The NOT NULL flag of the result metadata is not used: it is conservative for expressions (MOD(x, 2), the
+	// SUM of a group) and MariaDB drops it from every column of a query with a window function. A column
+	// declared as a plain column reference gets its table column's nullability instead, like on the other
+	// engines.
+	if v != nil && len(v.Columns) == len(d.cols) {
+		for k, ci := range v.Columns {
+			if err := e.origin(ctx, r.SQL, st.Columns[ci].Expr, &d.cols[k]); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return d, nil
+}
+
+// myColumns maps the lower-cased column names of a table to whether they are nullable (nil: no such table).
+type myColumns map[string]bool
+
+// table reads a table's columns from information_schema, cached.
+func (e *myEngine) table(ctx context.Context, name string) (myColumns, error) {
+	if cols, ok := e.tables[name]; ok {
+		return cols, nil
+	}
+	rows, err := e.conn.QueryContext(ctx, `SELECT COLUMN_NAME, IS_NULLABLE FROM information_schema.COLUMNS
+		WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?`, name)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var cols myColumns
+	for rows.Next() {
+		var col, isNullable string
+		if err := rows.Scan(&col, &isNullable); err != nil {
+			return nil, err
+		}
+		if cols == nil {
+			cols = myColumns{}
+		}
+		cols[strings.ToLower(col)] = isNullable == "YES"
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	e.tables[name] = cols
+	return cols, nil
+}
+
+// origin sets the origin and nullability of a result column declared as expr, a plain column reference
+// (otherwise it stays unknown): a qualified one names its table through the FROM / JOIN aliases of sql, an
+// unqualified one must be a column of exactly one of the FROM / JOIN tables (a CTE or derived table is not a
+// table: it has no information_schema entry).
+func (e *myEngine) origin(ctx context.Context, sql, expr string, col *column) error {
+	m := identExprRE.FindStringSubmatch(strings.TrimSpace(expr))
+	if m == nil {
+		return nil
+	}
+	name := unquoteIdent(m[2])
+	aliases, tables := tableRefs(sql)
+	if m[1] != "" {
+		t, ok := aliases[strings.ToLower(unquoteIdent(m[1]))]
+		if !ok {
+			return nil
+		}
+		tables = []string{t}
+	}
+	found, isNullable := "", false
+	for _, t := range tables {
+		cols, err := e.table(ctx, t)
+		if err != nil {
+			return err
+		}
+		if n, ok := cols[strings.ToLower(name)]; ok {
+			if found != "" && found != t {
+				return nil // ambiguous
+			}
+			found, isNullable = t, n
+		}
+	}
+	if found == "" {
+		return nil
+	}
+	col.origin = origin{table: found, column: name}
+	col.null = notNull
+	if isNullable {
+		col.null = nullable
+	}
+	return nil
+}
+
+// run executes r in a transaction that it rolls back, and describes its result columns' names and types.
+func (e *myEngine) run(ctx context.Context, st *plan.Statement, r *plan.Render) (*description, error) {
 	tx, err := e.conn.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -107,14 +202,7 @@ func (e *myEngine) describe(ctx context.Context, st *plan.Statement, r *plan.Ren
 		if _, s, ok := ct.DecimalSize(); ok {
 			scale = int(s)
 		}
-		col := column{name: ct.Name(), typ: mysqlType(ct.DatabaseTypeName(), scale), null: nullUnknown, exprNull: true}
-		if n, ok := ct.Nullable(); ok {
-			col.null = notNull
-			if n {
-				col.null = nullable
-			}
-		}
-		d.cols = append(d.cols, col)
+		d.cols = append(d.cols, column{name: ct.Name(), typ: mysqlType(ct.DatabaseTypeName(), scale)})
 	}
 	return d, nil
 }
@@ -137,27 +225,6 @@ func sampleValue(t string) any {
 		return time.Date(2000, 1, 2, 3, 4, 5, 0, time.UTC)
 	}
 	return nil
-}
-
-func (e *myEngine) resolve(ctx context.Context, r *plan.Render, d *description, cols []int, exprs []string) error {
-	return resolveFromSQL(r.SQL, d, cols, exprs, func(tables []string, column string) (string, error) {
-		var found []string
-		for _, t := range tables {
-			var n int
-			err := e.conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.COLUMNS
-				WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?`, t, column).Scan(&n)
-			if err != nil {
-				return "", err
-			}
-			if n > 0 {
-				found = append(found, t)
-			}
-		}
-		if len(found) == 1 {
-			return found[0], nil
-		}
-		return "", nil
-	})
 }
 
 func (e *myEngine) uniqueKeys(ctx context.Context, col origin) ([][]string, error) {
@@ -229,37 +296,3 @@ func unquoteIdent(s string) string {
 
 // identExprRE matches a column reference: a column, optionally qualified by a table or alias.
 var identExprRE = regexp.MustCompile("^(?:([A-Za-z_][\\w$]*|`[^`]+`|\"[^\"]+\")\\.)?([A-Za-z_][\\w$]*|`[^`]+`|\"[^\"]+\")$")
-
-// resolveFromSQL sets the origin of the result columns at positions cols whose declared expression is a
-// plain column reference: lookup returns the one table of the candidates (the aliased table of a qualified
-// reference, every FROM / JOIN table of an unqualified one) that has the column, or "".
-func resolveFromSQL(sql string, d *description, cols []int, exprs []string, lookup func(tables []string, column string) (string, error)) error {
-	aliases, tables := tableRefs(sql)
-	for j, k := range cols {
-		if d.cols[k].origin.known() {
-			continue
-		}
-		m := identExprRE.FindStringSubmatch(strings.TrimSpace(exprs[j]))
-		if m == nil {
-			continue
-		}
-		col := unquoteIdent(m[2])
-		cands := tables
-		if m[1] != "" {
-			t, ok := aliases[strings.ToLower(unquoteIdent(m[1]))]
-			if !ok {
-				continue
-			}
-			cands = []string{t}
-		}
-		// the lookup also proves that the table exists (a CTE or derived table is not one)
-		table, err := lookup(cands, col)
-		if err != nil {
-			return err
-		}
-		if table != "" {
-			d.cols[k].origin = origin{table: table, column: col}
-		}
-	}
-	return nil
-}

@@ -54,7 +54,7 @@ func (e *liteEngine) close() {
 	_ = e.db.Close()
 }
 
-func (e *liteEngine) describe(ctx context.Context, _ *plan.Statement, r *plan.Render) (*description, error) {
+func (e *liteEngine) describe(ctx context.Context, _ *plan.Statement, _ *plan.Variant, r *plan.Render) (*description, error) {
 	var info []sqlite.ColumnInfo
 	err := e.conn.Raw(func(dc any) error {
 		var err error
@@ -120,11 +120,6 @@ func (e *liteEngine) tableCol(ctx context.Context, table, column string) (*liteC
 		}
 	}
 	return nil, nil
-}
-
-// resolve: ColumnInfo reports every origin SQLite knows.
-func (e *liteEngine) resolve(context.Context, *plan.Render, *description, []int, []string) error {
-	return nil
 }
 
 func (e *liteEngine) uniqueKeys(ctx context.Context, col origin) ([][]string, error) {

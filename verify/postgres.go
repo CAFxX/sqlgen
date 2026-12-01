@@ -52,7 +52,7 @@ func pgErr(err error) error {
 	return err
 }
 
-func (e *pgEngine) describe(ctx context.Context, _ *plan.Statement, r *plan.Render) (*description, error) {
+func (e *pgEngine) describe(ctx context.Context, _ *plan.Statement, _ *plan.Variant, r *plan.Render) (*description, error) {
 	sd, err := e.conn.PgConn().Prepare(ctx, "", r.SQL, nil)
 	if err != nil {
 		return nil, pgErr(err)
@@ -128,11 +128,6 @@ func (e *pgEngine) attr(ctx context.Context, table uint32, num uint16) (pgAttr, 
 	a.isTable = relkind == "r" || relkind == "p"
 	e.attrs[key] = a
 	return a, nil
-}
-
-// resolve: the describe reports every origin PostgreSQL knows.
-func (e *pgEngine) resolve(context.Context, *plan.Render, *description, []int, []string) error {
-	return nil
 }
 
 // uniqueKeys lists the key columns (INCLUDE columns left out) of the unique indexes (the primary key is

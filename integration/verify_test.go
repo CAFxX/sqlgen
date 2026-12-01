@@ -19,8 +19,8 @@ import (
 )
 
 // sqlgen-verify (module ../verify) against the engines: every configuration of the repository verifies clean
-// against the schema its tests use, and a configuration with one mistake of each kind is reported precisely.
-// `make verify` runs these tests.
+// against the schema its tests use (the verify module's own tests check that mistakes are reported). `make
+// verify` runs this test.
 
 var dialectRE = regexp.MustCompile(`(?m)^dialect:\s*(\w+)`)
 
@@ -182,138 +182,5 @@ func TestVerifyRepoConfigsAreClean(t *testing.T) {
 			_, dsn := sqliteDB(t, ddl)
 			checkClean(t, ctx, filepath.Join("..", "examples", name, "sqlgen.yaml"), dsn)
 		}
-	})
-}
-
-// mistakesYAML has one mistake per statement (and one clean statement); %s is the dialect.
-const mistakesYAML = `package: mistakes
-dialect: %s
-statements:
-  - name: WrongType
-    kind: many
-    sql: SELECT id:int64, name:int64 FROM vt
-
-  - name: NullableIntoValue
-    kind: many
-    sql: SELECT id:int64, nick:string FROM vt
-
-  - name: NullableSortColumn
-    kind: many
-    args: struct
-    sql: |
-      SELECT id:int64, nick:*string FROM vt
-      ORDER BY :sort:sqlgen.Order(nick, id)
-
-  - name: TieBreakerNotUnique
-    kind: many
-    args: struct
-    sql: |
-      SELECT id:int64, score:int64, grp:int64 FROM vt
-      WHERE :after:sqlgen.Seek
-      ORDER BY :sort:sqlgen.Order(score, grp)
-
-  - name: UnknownColumnInBlock
-    kind: many
-    sql: |
-      SELECT id:int64 FROM vt
-      WHERE grp = :g:int64
-        {?ByX: AND nosuch = :x:int64 }
-
-  - name: TextParamFromInt
-    kind: one
-    sql: SELECT id:int64 FROM vt WHERE name = :n:int64
-
-  - name: Clean
-    kind: many
-    args: struct
-    sql: |
-      SELECT v.id:int64, v.nick:*string, v.score:int64 FROM vt v
-      WHERE v.grp IN (:grps:[]int64) AND :after:sqlgen.Seek
-      ORDER BY :sort:sqlgen.Order(v.score, v.id)
-`
-
-type wantFinding struct {
-	sev      verify.Severity
-	stmt     string
-	variant  string // prefix of the variant label
-	line     int
-	contains []string
-	pgOnly   bool // only the PostgreSQL-protocol engines report it
-}
-
-var wantMistakes = []wantFinding{
-	{verify.Error, "WrongType", "base", 6, []string{"column name is ", "but declared int64"}, false},
-	{verify.Error, "NullableIntoValue", "base", 10, []string{"column nick can be NULL", "but declared string, which cannot hold NULL: declare *string"}, false},
-	{verify.Error, "NullableSortColumn", "", 12, []string{"sort column nick", "can be NULL"}, false},
-	{verify.Error, "TieBreakerNotUnique", "", 19, []string{"the last sort column grp (vt.grp) is not unique"}, false},
-	{verify.Error, "UnknownColumnInBlock", "blocks ByX", 32, []string{"does not prepare: ", "nosuch"}, false},
-	// only PostgreSQL types parameters
-	{verify.Error, "TextParamFromInt", "base", 36, []string{"parameter :n ($1) is text on the server but bound from int64"}, true},
-}
-
-func TestVerifyReportsMistakes(t *testing.T) {
-	run := func(t *testing.T, e engine, dialect, dsn string, ddl string, db *sql.DB) {
-		mustExec(t, db, "DROP TABLE IF EXISTS vt")
-		mustExec(t, db, ddl)
-		t.Cleanup(func() { _, _ = db.Exec("DROP TABLE IF EXISTS vt") })
-		cfg := filepath.Join(t.TempDir(), "sqlgen.yaml")
-		if err := os.WriteFile(cfg, fmt.Appendf(nil, mistakesYAML, dialect), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		findings, _, err := verify.Check(verifyCtx(t), cfg, dsn)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var want []wantFinding
-		for _, w := range wantMistakes {
-			if !w.pgOnly || e.isPG() {
-				want = append(want, w)
-			}
-		}
-		matched := make([]bool, len(findings))
-	next:
-		for _, w := range want {
-			for i, f := range findings {
-				if matched[i] || f.Statement != w.stmt || f.Severity != w.sev || !strings.HasPrefix(f.Variant, w.variant) || f.Line != w.line || f.File != cfg {
-					continue
-				}
-				for _, s := range w.contains {
-					if !strings.Contains(f.Message, s) {
-						continue next
-					}
-				}
-				matched[i] = true
-				continue next
-			}
-			t.Errorf("missing: %+v", w)
-		}
-		for i, f := range findings {
-			if !matched[i] {
-				t.Errorf("unexpected: %s", f)
-			}
-		}
-		if t.Failed() {
-			for _, f := range findings {
-				t.Logf("got: %s", f)
-			}
-		}
-	}
-	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
-		text, dialect := "TEXT", "postgres"
-		switch {
-		case e.isMySQL():
-			text, dialect = "VARCHAR(64)", "mysql"
-		case e.family == famCockroach:
-			dialect = "cockroachdb"
-		}
-		run(t, e, dialect, os.Getenv(e.env), "CREATE TABLE vt (id BIGINT PRIMARY KEY, name "+text+" NOT NULL, nick "+text+
-			", score BIGINT NOT NULL, grp BIGINT NOT NULL)", db)
-	})
-	if sel := selectedEngines(); sel != nil && !sel["sqlite"] {
-		return
-	}
-	t.Run("sqlite", func(t *testing.T) {
-		db, dsn := sqliteDB(t)
-		run(t, sqliteEngine, "sqlite", dsn, "CREATE TABLE vt (id INTEGER PRIMARY KEY, name TEXT NOT NULL, nick TEXT, score INTEGER NOT NULL, grp INTEGER NOT NULL)", db)
 	})
 }

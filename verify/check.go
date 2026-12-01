@@ -34,15 +34,6 @@ type column struct {
 	typ    sqlType
 	null   nullability
 	origin origin
-	// exprNull: null is the engine's judgement of any expression, not only of a table column. MySQL's is
-	// conservative (MOD(x, 2) and the SUM of a group can be NULL to it), so it is trusted only for a column
-	// declared as a plain column reference.
-	exprNull bool
-}
-
-// canBeNull reports whether a result column whose declared expression is expr can be NULL.
-func (c *column) canBeNull(expr string) bool {
-	return c.null == nullable && (!c.exprNull || identExprRE.MatchString(strings.TrimSpace(expr)))
 }
 
 // description is what the engine reports for a prepared statement.
@@ -60,12 +51,9 @@ type description struct {
 // engine is one database connection that can describe statements.
 type engine interface {
 	family() family
-	// describe prepares r.SQL of statement st (without changing any data) and describes it. A statement
-	// the database rejects is an *errSQL; any other error aborts the check.
-	describe(ctx context.Context, st *plan.Statement, r *plan.Render) (*description, error)
-	// resolve fills in the origins the engine's metadata does not carry, for the result columns at
-	// positions cols, whose declared expressions are exprs (plan.Column.Expr), from the statement's SQL.
-	resolve(ctx context.Context, r *plan.Render, d *description, cols []int, exprs []string) error
+	// describe prepares r, a render of variant v of statement st (without changing any data), and describes
+	// it. A statement the database rejects is an *errSQL; any other error aborts the check.
+	describe(ctx context.Context, st *plan.Statement, v *plan.Variant, r *plan.Render) (*description, error)
 	// uniqueKeys lists the key columns of the primary key and of every unique index of col's table that
 	// has no predicate (an expression key part is "").
 	uniqueKeys(ctx context.Context, col origin) ([][]string, error)
@@ -151,7 +139,7 @@ func (c *checker) statement(ctx context.Context, st *plan.Statement) error {
 		for ri := range v.Renders {
 			r := &v.Renders[ri]
 			c.sum.Prepared++
-			got, err := c.eng.describe(ctx, st, r)
+			got, err := c.eng.describe(ctx, st, v, r)
 			if err != nil {
 				if !isSQLError(err) {
 					return fmt.Errorf("%s: statement %s: %w", c.file, st.Name, err)
@@ -226,7 +214,7 @@ func (c *checker) columns(st *plan.Statement, v *plan.Variant, d *description) {
 			}
 			c.add(severityOf(sev), st, v, msg)
 		}
-		if col.canBeNull(decl.Expr) && g.known && !g.nullOK {
+		if col.null == nullable && g.known && !g.nullOK {
 			where := ""
 			if col.origin.known() {
 				where = " (" + col.origin.String() + ")"
@@ -272,15 +260,8 @@ func (c *checker) keyset(ctx context.Context, st *plan.Statement, v *plan.Varian
 	if len(idx) != len(st.Order) {
 		return nil // the column count did not match: reported already
 	}
-	exprs := make([]string, len(st.Order))
-	for j, ci := range st.Order {
-		exprs[j] = st.Columns[ci].Expr
-	}
-	if err := c.eng.resolve(ctx, r, d, idx, exprs); err != nil {
-		return err
-	}
 	for j, k := range idx {
-		if d.cols[k].canBeNull(exprs[j]) {
+		if d.cols[k].null == nullable {
 			where := ""
 			if o := d.cols[k].origin; o.known() {
 				where = " (" + o.String() + ")"
