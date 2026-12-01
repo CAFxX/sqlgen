@@ -2193,7 +2193,7 @@ var descOrgStats = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescripto
 		{Kind: runtime.SlotScalar},
 		{Kind: runtime.SlotSelectGuardHaving},
 	},
-	SelectColExprs: []string{"i.org_id", "COUNT(*) AS n", "COALESCE(SUM(i.score), 0) AS total"},
+	SelectColExprs: []string{"i.org_id", "COUNT(*) AS n", "COALESCE(SUM(i.score), 0)::bigint AS total"},
 	NumSubs:        1,
 })
 
@@ -4441,9 +4441,9 @@ var descScoreByParity = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDesc
 	Name:        "ScoreByParity",
 	StmtVerb:    runtime.VerbSelect,
 	TopOrderBy:  true,
-	SortKeys:    []string{"(SUM(score))"},
+	SortKeys:    []string{"(SUM(score)::bigint)"},
 	SortKeyMods: []string{"DESC"},
-	StaticSQL:   "SELECT MOD(id, 2) AS k, SUM(score) AS total\nFROM sg_items\nGROUP BY MOD(id, 2)\nHAVING SUM(score) > $1\nORDER BY total DESC",
+	StaticSQL:   "SELECT MOD(id, 2) AS k, SUM(score)::bigint AS total\nFROM sg_items\nGROUP BY MOD(id, 2)\nHAVING SUM(score) > $1\nORDER BY total DESC",
 	Segments:    []string{"SELECT ", "\n", "FROM sg_items\nGROUP BY MOD(id, 2)\nHAVING ", "SUM(score) > ", "\n", "ORDER BY total DESC"},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotSelectCols},
@@ -4452,7 +4452,7 @@ var descScoreByParity = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDesc
 		{Kind: runtime.SlotScalar},
 		{Kind: runtime.SlotSelectGuardClose},
 	},
-	SelectColExprs: []string{"MOD(id, 2) AS k", "SUM(score) AS total"},
+	SelectColExprs: []string{"MOD(id, 2) AS k", "SUM(score)::bigint AS total"},
 })
 
 func expandScoreByParityParams(dst *[]any, dialect runtime.Dialect, p paramsScoreByParity) error {

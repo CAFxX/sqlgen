@@ -338,15 +338,16 @@ func TestFuzzIterationVariants(t *testing.T) {
 
 func setupTyped(t *testing.T, e engine, db *sql.DB) {
 	t.Helper()
-	f64, blob := "DOUBLE PRECISION", "BYTEA"
+	// INT4: on CockroachDB INT is 64 bits wide, and the fixtures scan i32 and ni into int32 (sqlgen-verify)
+	f64, blob, i32 := "DOUBLE PRECISION", "BYTEA", "INT4"
 	switch {
 	case e.isMySQL():
-		f64, blob = "DOUBLE", "VARBINARY(32)"
+		f64, blob, i32 = "DOUBLE", "VARBINARY(32)", "INT"
 	case e.family == famSQLite:
-		f64, blob = "REAL", "BLOB"
+		f64, blob, i32 = "REAL", "BLOB", "INT"
 	}
 	mustExec(t, db, "DROP TABLE IF EXISTS fz_typed")
-	mustExec(t, db, "CREATE TABLE fz_typed (id BIGINT PRIMARY KEY, i32 INT NOT NULL, f64 "+f64+" NOT NULL, flag BOOLEAN NOT NULL, bin "+blob+" NOT NULL, ni INT NULL)")
+	mustExec(t, db, "CREATE TABLE fz_typed (id BIGINT PRIMARY KEY, i32 "+i32+" NOT NULL, f64 "+f64+" NOT NULL, flag BOOLEAN NOT NULL, bin "+blob+" NOT NULL, ni "+i32+" NULL)")
 	shortGC(t, db, "fz_typed")
 	t.Cleanup(func() { _, _ = db.Exec("DROP TABLE IF EXISTS fz_typed") })
 }

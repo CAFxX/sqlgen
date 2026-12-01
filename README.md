@@ -59,6 +59,15 @@ CockroachDB or YugabyteDB, or the `mysqlwire` driver on MySQL, MariaDB or TiDB, 
 value an earlier one produced (`:order_id:Arg[int64]` fed by `order.Arg()`, the id an `INSERT ... RETURNING` generated). A two-tier adaptive statement cache
 (rendered SQL, then prepared statements) keeps hot statements prepared without any caller bookkeeping.
 
+The types, nullability and keys the SQL declares are checked against a real database by `sqlgen-verify`, which
+prepares every variant a statement can render (each optional block, projection, sort and cursor) against a dev
+database whose schema is applied, and turns a wrong type, a missing `*T` for a nullable column or a non-unique
+keyset tie-breaker into a CI failure:
+
+```sh
+go run github.com/CAFxX/sqlgen/verify/cmd/sqlgen-verify -config sqlgen.yaml -dsn "$DEV_DATABASE_URL"
+```
+
 **Examples:** [modular marketplace](examples/modular_marketplace) shows typed operations from two generated packages sharing one transaction.
 
 **Documentation:** [DOCS.md](DOCS.md) is the user manual and DSL cookbook; [SPEC.md](SPEC.md) is the
@@ -96,6 +105,7 @@ make test-integration ENGINES=postgres18   # only the integration module (also w
 make test-integration ENGINES=yugabyte SMOKE=1   # a quick smoke subset (SMOKE_RUN in the Makefile; RUN=<regex> for any other)
 make test-pgxwire ENGINES=postgres18       # the pgxwire driver's own tests (PostgreSQL / CockroachDB / YugabyteDB)
 make test-mysqlwire ENGINES=mysql84        # the mysqlwire driver's own tests (MySQL / MariaDB / TiDB)
+make verify ENGINES=postgres18,mysql84     # sqlgen-verify's tests, and every configuration of the repo verified clean (+ SQLite)
 make bench-engines ENGINES=postgres18      # generated call vs hand-written database/sql, PipelineTx wire vs sequential
 make engines-down
 ```
@@ -107,8 +117,9 @@ The per-engine fixtures (`integration/{pgq,myq,mdbq,fzpg,fzmy,fzsl}/sqlgen.yaml`
 one template each by `make gen`; never edit them by hand. `SQLGEN_FUZZ_SCALE=<n>` grows every fuzz suite and
 `SQLGEN_FUZZ_SEED=<n>` replays one failing seed.
 
-The real-engine suite lives in the nested module `integration/` and the pipeline drivers in `pgxwire/` (pgx) and
-`mysqlwire/` (go-sql-driver/mysql), so the main module depends only on `yaml` and (for its tests) `sqlite`.
+The real-engine suite lives in the nested module `integration/`, the pipeline drivers in `pgxwire/` (pgx) and
+`mysqlwire/` (go-sql-driver/mysql), and `sqlgen-verify` in `verify/` (all three drivers), so the main module depends only
+on `yaml` and (for its tests) `sqlite`.
 
 ## License
 

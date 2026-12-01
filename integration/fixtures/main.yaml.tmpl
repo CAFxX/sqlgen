@@ -90,7 +90,7 @@ statements:
     result_type: OrgStat
     sql: |
       WITH picked AS (:orgs:sqlgen.Query)
-      SELECT i.org_id:int64, COUNT(*) AS n:int64, COALESCE(SUM(i.score), 0) AS total:int64
+      SELECT i.org_id:int64, COUNT(*) AS n:int64, COALESCE(SUM(i.score), 0)<%if eq .Dialect "postgres"%>::bigint<%end%> AS total:int64
       FROM sg_items i
       WHERE i.org_id IN (SELECT org_id FROM picked) AND i.status = :status:string
       GROUP BY i.org_id
@@ -210,7 +210,7 @@ statements:
     kind: many
     result_type: ParityTotal
     sql: |
-      SELECT MOD(id, 2) AS k:int64, SUM(score) AS total:int64
+      SELECT MOD(id, 2) AS k:int64, SUM(score)<%if eq .Dialect "postgres"%>::bigint<%end%> AS total:int64
       FROM sg_items
       GROUP BY MOD(id, 2)
       HAVING SUM(score) > :min:int64

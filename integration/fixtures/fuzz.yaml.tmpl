@@ -90,7 +90,7 @@ statements:
     result_type: FzAggRow
     sql: |
       WITH picked AS (:pick:sqlgen.Query)
-      SELECT grp:int64, COUNT(*) AS n:int64, COALESCE(SUM(k1), 0) AS total:int64
+      SELECT grp:int64, COUNT(*) AS n:int64, COALESCE(SUM(k1), 0)<%if eq .Dialect "postgres"%>::bigint<%end%> AS total:int64
       FROM fz_rows
       WHERE id IN (SELECT id FROM picked)
         {?ByTag: AND tag = :tag:string}

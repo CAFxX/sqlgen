@@ -23,7 +23,7 @@ run_regex = $(if $(SMOKE),$(SMOKE_RUN),$(RUN))
 comma := ,
 ENV := . scripts/engines-env.sh &&
 
-.PHONY: all test check gen engines-up engines-down test-engines test-integration test-pgxwire test-mysqlwire test-wire-hermetic test-fuzz-sqlite bench-engines
+.PHONY: all test check gen engines-up engines-down test-engines test-integration test-pgxwire test-mysqlwire test-wire-hermetic test-fuzz-sqlite bench-engines test-verify verify
 
 all: check test
 
@@ -34,7 +34,7 @@ test:
 # gofmt, vet of every module, the committed fixtures and generated code are up to date.
 check:
 	@out=$$(gofmt -l .); if [ -n "$$out" ]; then echo "needs gofmt:"; echo "$$out"; exit 1; fi
-	@for m in . integration pgxwire mysqlwire; do (cd $$m && go vet ./...) || exit 1; done
+	@for m in . integration pgxwire mysqlwire verify; do (cd $$m && go vet ./...) || exit 1; done
 	cd integration && go run ./fixtures -check
 	scripts/sqlgen-all.sh -check
 
@@ -75,6 +75,19 @@ test-mysqlwire:
 test-wire-hermetic:
 	cd pgxwire && go test -race -count=1 ./...
 	cd mysqlwire && go test -race -count=1 ./...
+
+# sqlgen-verify (module ./verify): its own tests on SQLite and on every engine in ENGINES (all of them when
+# ENGINES is empty) whose DSN is set: mistakes are reported exactly, the type tables match the drivers.
+test-verify:
+	$(ENV) cd verify && SQLGEN_ENGINES=$(verify_engines) go test -race -count=1 ./...
+
+# make verify ENGINES=postgres18,mysql84 -> test-verify, then every configuration of the repository (examples,
+# integration fixtures, internal testdata) must verify clean against SQLite and the named engines (all of
+# them when ENGINES is empty; a missing DSN fails). test-integration runs the same check on its engines.
+verify: test-verify
+	$(ENV) cd integration && SQLGEN_REQUIRE_ENGINES=1 SQLGEN_ENGINES=$(verify_engines) go test -race -count=1 -run '^TestVerify' ./
+
+verify_engines = $(if $(ENGINES),$(ENGINES)$(comma)sqlite)
 
 # The seeded differential suite against in-process SQLite (the engines run it as part of test-integration).
 test-fuzz-sqlite:

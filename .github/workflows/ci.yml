@@ -29,6 +29,11 @@ jobs:
       - name: pgxwire and mysqlwire build and their hermetic tests pass (engine tests run in the engines job)
         run: make test-wire-hermetic
 
+      # sqlgen-verify's own tests and every configuration of the repository verified against SQLite (the
+      # engines job verifies them against each engine).
+      - name: sqlgen-verify against SQLite (race)
+        run: make verify ENGINES=sqlite
+
       # The seeded differential suite (integration/fuzz_*_test.go) needs no server for SQLite; the engines
       # job below runs the same cases on every server engine.
       - name: differential fuzz against SQLite (race)
@@ -68,10 +73,15 @@ jobs:
             integration/go.sum
             pgxwire/go.sum
             mysqlwire/go.sum
+            verify/go.sum
       - name: start ${{ matrix.engine }}
         run: make engines-up ENGINES=${{ matrix.engine }}
       - name: integration tests against ${{ matrix.engine }}
         run: make test-integration ENGINES=${{ matrix.engine }} INTEG_TIMEOUT=15m GOTESTFLAGS=-v
+      # sqlgen-verify's own engine tests (the integration tests above include verifying every configuration of
+      # the repository against the engine).
+      - name: sqlgen-verify tests against ${{ matrix.engine }}
+        run: make test-verify ENGINES=${{ matrix.engine }}
       # The pgxwire driver (single-round-trip pipelines) has its own tests against the PostgreSQL-protocol
       # engines; the integration module above additionally runs the wire-vs-sequential differential,
       # the network round-trip counts and the failure/concurrency tests through it.

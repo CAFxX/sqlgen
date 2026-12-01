@@ -2322,7 +2322,7 @@ var descFzAgg = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 		}},
 		{Kind: runtime.SlotSelectGuardHaving},
 	},
-	SelectColExprs: []string{"grp", "COUNT(*) AS n", "COALESCE(SUM(k1), 0) AS total"},
+	SelectColExprs: []string{"grp", "COUNT(*) AS n", "COALESCE(SUM(k1), 0)::bigint AS total"},
 	NumSubs:        1,
 })
 
