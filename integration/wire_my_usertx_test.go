@@ -1,12 +1,14 @@
 package integration
 
-// A pipeline flushed on a transaction the caller began (and PipelineTx with explicit TxOptions) on the
-// MySQL / MariaDB single-round-trip path: the transaction stays the caller's, a failed assertion or an
-// Abort leaves it usable with the failing operation undone (SAVEPOINT) and the earlier work kept, a database
-// error leaves it open exactly like the sequential path (MySQL does not abort a transaction on a statement
-// error, unlike PostgreSQL). The fallbacks (a batch above max_allowed_packet, an argument that cannot be
-// inlined, an isolation level without a MySQL equivalent) run on the sequential path with identical
-// results. Counterpart of wire_usertx_test.go.
+// A pipeline flushed on a transaction the caller began on a mysqlwire pool, and PipelineTx with explicit
+// TxOptions on the MySQL / MariaDB single-round-trip path. In the caller's transaction the pipeline runs on
+// the sequential path (mysqlwire's batches run on a companion connection, which cannot see that
+// transaction), with exactly the plain driver's results: the transaction stays the caller's and usable, a
+// failed assertion or an Abort keeps the earlier work (and the failing statement's own effect), a database
+// error leaves it open (MySQL does not abort a transaction on a statement error, unlike PostgreSQL). The
+// fallbacks of PipelineTx (a batch above max_allowed_packet, an argument that cannot be inlined, an
+// isolation level without a MySQL equivalent) run on the sequential path with identical results.
+// Counterpart of wire_usertx_test.go.
 
 import (
 	"context"
@@ -33,68 +35,66 @@ type myUserTxFlow struct {
 	name  string
 	build func(p *myq.Pipeline)
 	check func(error) bool // nil: the flush must succeed
-	state string           // the table after the caller's later statement and COMMIT
-	// seqState, when set, is the table on the sequential path: there the failing operation has already run
-	// when its assertion is checked in Go, so its own effect stays (DOCS.md, "user-managed transaction");
-	// on the single-round-trip path it is undone with its savepoint.
-	seqState string
+	// state is the table after the caller's later statement and COMMIT. The failing operation has already
+	// run when its assertion is checked, so its own effect stays (DOCS.md, "user-managed transaction").
+	state string
 }
 
 func myUserTxFlows() []myUserTxFlow {
 	stop := errors.New("user tx abort")
 	return []myUserTxFlow{
-		{"failed assertion: earlier work kept, the failing operation undone, later operations never run", func(p *myq.Pipeline) {
+		{"failed assertion: earlier work kept, the failing operation's own effect too, later operations never run", func(p *myq.Pipeline) {
 			p.AddScoreOne(1, 1).AssertRows(1)
 			p.AddScoreOne(5, 2).AssertRows(2) // affects one row
 			p.AddScoreOne(1000, 3)
 		}, func(err error) bool {
 			var ae *runtime.AssertionError
 			return errors.As(err, &ae) && ae.Statement == "AddScoreOne" && ae.Op == 1 && ae.Want == 2 && ae.Got == 1 && ae.GotKnown
-		}, myUserTxState(11, 20, 30, 40), myUserTxState(11, 25, 30, 40)},
+		}, myUserTxState(11, 25, 30, 40)},
 		{"failed assertion on a read", func(p *myq.Pipeline) {
 			p.AddScoreOne(5, 1)
 			p.GetItem(999).AssertFound()
-		}, myIsAssertion, myUserTxState(15, 20, 30, 40), ""},
+		}, myIsAssertion, myUserTxState(15, 20, 30, 40)},
 		{"failed assertion on the first operation", func(p *myq.Pipeline) {
 			p.AddScoreOne(5, 999).AssertRows(1)
 			p.AddScoreOne(5, 1)
-		}, myIsAssertion, myUserTxState(10, 20, 30, 40), ""},
+		}, myIsAssertion, myUserTxState(10, 20, 30, 40)},
 		{"two asserted operations, the second fails", func(p *myq.Pipeline) {
 			p.AddScoreOne(1, 1).AssertRows(1)
 			p.AddScoreOne(2, 2).AssertRows(1)
 			p.DeleteItems([]int64{98}).AssertRows(1)
 			p.AddScoreOne(4, 4).AssertRows(1)
-		}, myIsAssertion, myUserTxState(11, 22, 30, 40), ""},
+		}, myIsAssertion, myUserTxState(11, 22, 30, 40)},
 		{"Abort in a taken branch keeps the earlier work", func(p *myq.Pipeline) {
 			p.AddScoreOne(1, 1)
 			g := p.GetItem(1)
 			p.If(g.Found(), func(p *myq.Pipeline) { p.Abort(stop) })
 			p.AddScoreOne(1000, 3)
-		}, func(err error) bool { return errors.Is(err, stop) }, myUserTxState(11, 20, 30, 40), ""},
+		}, func(err error) bool { return errors.Is(err, stop) }, myUserTxState(11, 20, 30, 40)},
 		{"duplicate key leaves the transaction open, earlier work kept", func(p *myq.Pipeline) {
 			p.AddScoreOne(1, 1)
 			p.InsertItem(2, 1, "dup", 0, "x")
 			p.AddScoreOne(1000, 3) // never runs
-		}, myIsDup, myUserTxState(11, 20, 30, 40), ""},
+		}, myIsDup, myUserTxState(11, 20, 30, 40)},
 		{"duplicate key in an asserted operation", func(p *myq.Pipeline) {
 			p.AddScoreOne(1, 1)
 			p.InsertItem(2, 1, "dup", 0, "x").AssertRows(1)
-		}, myIsDup, myUserTxState(11, 20, 30, 40), ""},
+		}, myIsDup, myUserTxState(11, 20, 30, 40)},
 		{"the caller's own error 1146 is returned unchanged, never mistaken for a guard", func(p *myq.Pipeline) {
 			p.AddScoreOne(1, 1)
 			myQueue(p, myMissingDesc).AssertRows(1)
 		}, func(err error) bool {
 			return myErrNum(err) == 1146 && !errors.Is(err, runtime.ErrAssertionFailed)
-		}, myUserTxState(11, 20, 30, 40), ""},
+		}, myUserTxState(11, 20, 30, 40)},
 		{"syntax error", func(p *myq.Pipeline) {
 			p.AddScoreOne(1, 1).AssertRows(1)
 			myQueue(p, myBadSyntaxDesc)
-		}, func(err error) bool { return myErrNum(err) == 1064 }, myUserTxState(11, 20, 30, 40), ""},
+		}, func(err error) bool { return myErrNum(err) == 1064 }, myUserTxState(11, 20, 30, 40)},
 		{"successful pipeline (control)", func(p *myq.Pipeline) {
 			p.AddScoreOne(1, 1).AssertRows(1)
 			g := p.GetItem(2)
 			p.If(g.Found(), func(p *myq.Pipeline) { p.AddScoreOne(2, 3).AssertRows(1) })
-		}, nil, myUserTxState(11, 20, 32, 40), ""},
+		}, nil, myUserTxState(11, 20, 32, 40)},
 	}
 }
 
@@ -107,7 +107,8 @@ func TestRealEngineMySQLWireUserTransactionAfterFailure(t *testing.T) {
 		setupItems(t, db)
 		for _, fl := range myUserTxFlows() {
 			t.Run(strings.ReplaceAll(fl.name, " ", "_"), func(t *testing.T) {
-				for _, wire := range []bool{false, true} {
+				var errs [2]string
+				for wi, wire := range []bool{false, true} {
 					myReseed(t, db)
 					wdb := openMyWire(t, dsn, wire)
 					wdb.SetMaxOpenConns(2)
@@ -127,6 +128,7 @@ func TestRealEngineMySQLWireUserTransactionAfterFailure(t *testing.T) {
 						_ = tx.Rollback()
 						t.Fatalf("wire=%v: flush error = %v", wire, flushErr)
 					}
+					errs[wi] = fmt.Sprint(flushErr)
 					// the transaction is still the caller's and still usable, and sees its own work
 					var before int64
 					if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM sg_items WHERE id = 50").Scan(&before); err != nil || before != 1 {
@@ -140,36 +142,26 @@ func TestRealEngineMySQLWireUserTransactionAfterFailure(t *testing.T) {
 					if err := tx.Commit(); err != nil {
 						t.Fatalf("wire=%v: commit: %v", wire, err)
 					}
-					want := fl.state
-					if !wire && fl.seqState != "" {
-						want = fl.seqState
+					if got := mySnap(t, db); got != fl.state {
+						t.Fatalf("wire=%v: final state\n got  %s\n want %s", wire, got, fl.state)
 					}
-					if wire && fl.name == "syntax error" && e.family == famTiDB {
-						// TiDB parses a whole multi-statement batch before executing any of it: a syntax
-						// error anywhere means none of the pipeline ran (the sequential path ran the operations
-						// before the bad one). The caller's own statements are kept either way.
-						want = myUserTxState(10, 20, 30, 40)
-					}
-					if got := mySnap(t, db); got != want {
-						t.Fatalf("wire=%v: final state\n got  %s\n want %s", wire, got, want)
-					}
-					st := q.CacheStats()
-					if wire && (st.WirePipelines != 1 || st.SequentialPipelines != 0) || !wire && (st.SequentialPipelines != 1 || st.WirePipelines != 0) {
+					// the sequential path on both pools
+					if st := q.CacheStats(); st.SequentialPipelines != 1 || st.WirePipelines != 0 {
 						t.Fatalf("wire=%v: the wrong path ran: %+v", wire, st)
 					}
-					if wire {
-						myNoPrepared(t, wdb, "user-managed transaction")
-					}
 					q.Close()
+				}
+				if errs[0] != errs[1] {
+					t.Fatalf("flush errors differ:\n plain     %s\n mysqlwire %s", errs[0], errs[1])
 				}
 			})
 		}
 	})
 }
 
-// Several pipelines in one user-managed transaction, some failing: every one runs on the wire path, the
-// savepoints of one never interfere with the next, and the caller's COMMIT persists exactly the surviving
-// work.
+// Several pipelines in one user-managed transaction, some failing: on the mysqlwire pool every one runs on
+// the sequential path, exactly like on the plain driver's, and the caller's COMMIT persists exactly the
+// surviving work.
 func TestRealEngineMySQLWireTwoPipelinesInOneUserTransaction(t *testing.T) {
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if !e.isMySQL() {
@@ -218,11 +210,8 @@ func TestRealEngineMySQLWireTwoPipelinesInOneUserTransaction(t *testing.T) {
 			}
 			states[wi] = mySnap(t, db)
 			st := q.CacheStats()
-			if wire && (st.WirePipelines != 3 || st.SequentialPipelines != 0) || !wire && st.SequentialPipelines != 3 {
+			if st.WirePipelines != 0 || st.SequentialPipelines != 3 {
 				t.Fatalf("wire=%v: stats %+v", wire, st)
-			}
-			if wire {
-				myNoPrepared(t, wdb, "two pipelines in one transaction")
 			}
 			q.Close()
 		}
@@ -253,7 +242,6 @@ func myTiDBUnsupportedTxOptions(t *testing.T, db *sql.DB, dsn string) {
 		for _, wire := range []bool{false, true} {
 			myReseed(t, db)
 			wdb, _ := myOpenCounted(t, dsn, wire, nil)
-			wdb.SetMaxOpenConns(1)
 			q := myq.New(wdb)
 			err := q.PipelineTx(ctx, c.opts, func(p *myq.Pipeline) error {
 				p.AddScoreOne(1, 1).AssertRows(1)
@@ -267,6 +255,9 @@ func myTiDBUnsupportedTxOptions(t *testing.T, db *sql.DB, dsn string) {
 			}
 			if got := mySnap(t, db); got != "1/1/n1/10/new;2/1/n2/22/new;3/1/n3/30/new;4/1/n4/40/new;" {
 				t.Fatalf("%s wire=%v: state %s", c.name, wire, got)
+			}
+			if st := q.CacheStats(); wire && st.WirePipelines != 2 || !wire && st.WirePipelines != 0 {
+				t.Fatalf("%s wire=%v: stats %+v", c.name, wire, st)
 			}
 			q.Close()
 		}

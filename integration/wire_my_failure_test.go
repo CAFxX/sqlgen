@@ -59,15 +59,25 @@ func myWaitRunning(t testing.TB, admin *sql.DB, id int64, needle string) {
 	}
 }
 
-// myNoPrepared asserts that the connection db (a pool with exactly one connection) has no server-side
-// prepared statement named sqlgen_s: DEALLOCATE of an absent statement is error 1243 (TiDB: 8111 "Prepared statement not found").
+// myNoPrepared asserts that the session the batches of the mysqlwire pool db run on (the pipeline companion
+// of the pooled connection database/sql hands out next, see myConnID) has no server-side prepared statement
+// named sqlgen_s: a batch of its own (and its own statement cache) runs DEALLOCATE PREPARE there, which
+// fails with error 1243 (TiDB: 8111 "Prepared statement not found") when the statement is absent.
 func myNoPrepared(t testing.TB, db *sql.DB, what string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	_, err := db.ExecContext(ctx, "DEALLOCATE PREPARE sqlgen_s")
+	cache := runtime.NewStmtCache()
+	defer cache.Close()
+	err := runtime.RunPipelineTx(ctx, db, cache, nil, true, runtime.EngineMySQL, nil, nil, func(p *runtime.Pipeline) error {
+		p.QueueExec(myDeallocDesc.StmtID, myDeallocDesc, runtime.RenderInput{}, runtime.MakeVariantKey(myDeallocDesc.StmtID, 0, 0, 0), nil, myRawArgs(), nil)
+		return nil
+	})
+	if st := cache.Stats(); st.WirePipelines != 1 {
+		t.Fatalf("%s: the DEALLOCATE PREPARE batch did not run on the pipeline connection: %+v", what, st)
+	}
 	if n := myErrNum(err); n != 1243 && n != 8111 {
-		t.Fatalf("%s: a server-side prepared statement was left behind on the connection (DEALLOCATE PREPARE: %v)", what, err)
+		t.Fatalf("%s: a server-side prepared statement was left behind on the pipeline connection (DEALLOCATE PREPARE: %v)", what, err)
 	}
 }
 
@@ -191,12 +201,16 @@ func TestRealEngineMySQLWireFailurePathsLeaveTheConnectionClean(t *testing.T) {
 			}},
 		}
 		for _, f := range failures {
+			seqBefore := q.CacheStats().SequentialPipelines
 			err := f.run()
+			sequential := q.CacheStats().SequentialPipelines > seqBefore
 			if err == nil || !f.check(err) {
 				t.Fatalf("%s: err = %v", f.name, err)
 			}
 			t.Logf("%s: %s -> %v", e.name, f.name, err)
-			if st := wdb.Stats(); st.InUse != 0 || st.OpenConnections != 1 {
+			// (a pipeline that ran on the sequential path, a user-managed transaction's or a fallback, may have
+			// prepared its statements on the pool's second connection while its transaction held the first)
+			if st := wdb.Stats(); st.InUse != 0 || st.OpenConnections != 1 && !sequential {
 				t.Fatalf("%s: pool state after the failure: %+v", f.name, st)
 			}
 			if got := myConnID(t, wdb); got != id {
@@ -234,13 +248,14 @@ func TestRealEngineMySQLWireFailurePathsLeaveTheConnectionClean(t *testing.T) {
 		}
 
 		// many failures in a row must not leak connections or statements
+		open := wdb.Stats().OpenConnections
 		for i := 0; i < 100; i++ {
 			err := q.PipelineTx(ctx, nil, func(p *myq.Pipeline) error { p.AddScoreOne(1, 999).AssertFound(); return nil })
 			if !errors.Is(err, runtime.ErrAssertionFailed) {
 				t.Fatalf("iteration %d: %v", i, err)
 			}
 		}
-		if st := wdb.Stats(); st.InUse != 0 || st.OpenConnections != 1 || st.MaxIdleClosed != 0 {
+		if st := wdb.Stats(); st.InUse != 0 || st.OpenConnections != open || st.MaxIdleClosed != 0 {
 			t.Fatalf("pool after 100 failures: %+v", st)
 		}
 		myNoPrepared(t, wdb, "after 100 failures")
@@ -454,25 +469,25 @@ func TestRealEngineMySQLWireKilledConnection(t *testing.T) {
 			t.Fatalf("pipeline afterwards (the pool must have discarded the dead connection): %v", err)
 		}
 
-		// at driver level
+		// at driver level: the batches of a pinned connection run on its companion, whose id a first batch reads
 		conn, err := wdb.Conn(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
-		var cid int64
-		if err := conn.QueryRowContext(ctx, "SELECT CONNECTION_ID()").Scan(&cid); err != nil {
-			t.Fatal(err)
-		}
-		go func() {
-			myWaitRunning(t, db, cid, "SLEEP")
-			myKill(t, db, cid, false)
-		}()
 		var rawErr error
 		if err := conn.Raw(func(dc any) error {
 			wtp, ok := dc.(wire.TxPipeliner)
 			if !ok {
 				return fmt.Errorf("%T is not a WireTxPipeliner", dc)
 			}
+			var cid int64
+			if err := wtp.ExecTxPipeline(ctx, nil, []runtime.PipelineOp{myConnIDOp(&cid)}); err != nil || cid == 0 {
+				return fmt.Errorf("reading the companion's CONNECTION_ID(): %d, %v", cid, err)
+			}
+			go func() {
+				myWaitRunning(t, db, cid, "SLEEP")
+				myKill(t, db, cid, false)
+			}()
 			ops := []runtime.PipelineOp{
 				{Desc: myTouchStructArg, Args: []any{int64(1), int64(1)}, Decorators: runtime.OpDecorators{AssertRows: -1}},
 				{Desc: mySleepDesc, Args: []any{int64(3)}, Decorators: runtime.OpDecorators{AssertRows: -1}},
@@ -724,9 +739,13 @@ func TestRealEngineMySQLWireSessionVariablesDoNotLeakBetweenBatches(t *testing.T
 		defer dq.Close()
 		id := myConnID(t, dirty)
 
+		userTxRuns := 0 // a pipeline in a transaction of the caller runs on the sequential path
 		for pi, poison := range poisons {
 			for _, mode := range myRunModes {
 				for _, sc := range myWireScenarios {
+					if mode.name == "user-managed tx" {
+						userTxRuns++
+					}
 					name := fmt.Sprintf("poison%d/%s/%s", pi, mode.name, sc.name)
 					// a brand new connection for the reference
 					freshO := func() myScenarioOutcome {
@@ -746,8 +765,8 @@ func TestRealEngineMySQLWireSessionVariablesDoNotLeakBetweenBatches(t *testing.T
 		if got := myConnID(t, dirty); got != id {
 			t.Fatalf("the long-lived connection was replaced (%d -> %d)", id, got)
 		}
-		if st := dq.CacheStats(); st.SequentialPipelines != 0 {
-			t.Fatalf("stats = %+v", st)
+		if st := dq.CacheStats(); st.SequentialPipelines != uint64(userTxRuns) {
+			t.Fatalf("stats = %+v, want %d sequential pipelines (those in a transaction of the caller)", st, userTxRuns)
 		}
 	})
 }
@@ -848,10 +867,13 @@ func TestRealEngineMySQLWireRandomShapesMatchSequential(t *testing.T) {
 		r := rand.New(rand.NewPCG(20260101, uint64(len(e.name))))
 		iterations := 160
 		ctx := ctxT(t)
-		failed := 0
+		failed, userTx := 0, 0
 		for i := 0; i < iterations; i++ {
 			sc := myRandomScenario(r)
 			mode := myRunModes[i%len(myRunModes)]
+			if mode.name == "user-managed tx" {
+				userTx++ // runs on the sequential path on both pools
+			}
 			before := mySnap(t, db)
 			rowsBefore := mySnapshotRows(t, db)
 			// sequential reference
@@ -889,14 +911,15 @@ func TestRealEngineMySQLWireRandomShapesMatchSequential(t *testing.T) {
 			t.Logf("%s: the long-lived connection was replaced (%d -> %d)", e.name, id, got)
 		}
 		st := wq.CacheStats()
+		owned := uint64(iterations - userTx)
 		if e.family == famTiDB {
 			// scenarios with a backslash in a string argument run sequentially on TiDB
 			// (runtime.MySQLFlavor.HexLiteralIsNumber); every other one still takes the wire path
-			if st.SequentialPipelines+st.WirePipelines != uint64(iterations) || st.WirePipelines < uint64(iterations)/2 {
-				t.Fatalf("wire stats = %+v", st)
+			if st.SequentialPipelines+st.WirePipelines != uint64(iterations) || st.WirePipelines < owned/2 {
+				t.Fatalf("wire stats = %+v (%d in a transaction of the caller)", st, userTx)
 			}
-		} else if st.SequentialPipelines != 0 || st.WirePipelines != uint64(iterations) {
-			t.Fatalf("wire stats = %+v", st)
+		} else if st.SequentialPipelines != uint64(userTx) || st.WirePipelines != owned {
+			t.Fatalf("wire stats = %+v, want %d wire and %d sequential (in a transaction of the caller)", st, owned, userTx)
 		}
 		myNoPrepared(t, wire, "after the random run")
 	})
