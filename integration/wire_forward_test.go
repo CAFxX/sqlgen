@@ -379,10 +379,11 @@ func TestRealEngineForwardMariaDBReturning(t *testing.T) {
 // ---- type fidelity: one producer per type, one consumer, both paths, every engine ------------------------
 
 const (
-	fwdPgSrcDDL = `CREATE TABLE %s (k TEXT PRIMARY KEY, i8 BIGINT, i8n BIGINT, s TEXT, ts TIMESTAMPTZ, tsl TIMESTAMP,
-		b BYTEA, bo BOOLEAN, f8 DOUBLE PRECISION, u UUID)`
-	fwdMySrcDDL = `CREATE TABLE %s (k VARCHAR(16) PRIMARY KEY, i8 BIGINT, i8n BIGINT NULL, s VARCHAR(200) CHARACTER SET utf8mb4,
-		ts DATETIME(6), tsl TIMESTAMP(6) NULL, b VARBINARY(64), bo BOOLEAN, f8 DOUBLE, u CHAR(36))`
+	fwdPgSrcDDL = `CREATE TABLE %s (k TEXT PRIMARY KEY, i8 BIGINT NOT NULL, i8n BIGINT, s TEXT NOT NULL, ts TIMESTAMPTZ NOT NULL,
+		tsl TIMESTAMP NOT NULL, b BYTEA NOT NULL, bo BOOLEAN NOT NULL, f8 DOUBLE PRECISION NOT NULL, u UUID NOT NULL)`
+	fwdMySrcDDL = `CREATE TABLE %s (k VARCHAR(16) PRIMARY KEY, i8 BIGINT NOT NULL, i8n BIGINT NULL,
+		s VARCHAR(200) CHARACTER SET utf8mb4 NOT NULL, ts DATETIME(6) NOT NULL, tsl TIMESTAMP(6) NOT NULL, b VARBINARY(64) NOT NULL,
+		bo BOOLEAN NOT NULL, f8 DOUBLE NOT NULL, u CHAR(36) NOT NULL)`
 	fwdPgText = `SELECT k, i8::text, COALESCE(i8n::text, 'NULL'), s, ts::text, tsl::text, encode(b, 'hex'), bo::text, f8::text, u::text FROM %s ORDER BY k`
 	fwdMyText = `SELECT k, CAST(i8 AS CHAR), COALESCE(CAST(i8n AS CHAR), 'NULL'), HEX(s), CAST(ts AS CHAR), CAST(tsl AS CHAR), HEX(b), CAST(bo AS CHAR), CAST(f8 AS CHAR), u FROM %s ORDER BY k`
 )
