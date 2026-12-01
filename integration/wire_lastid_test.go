@@ -90,6 +90,14 @@ func TestRealEngineMySQLLastInsertIDMatchesSequential(t *testing.T) {
 				x := p.FwdAutoInsertIgnore(200, 1)
 				return func() string { return lastIDString(x) }
 			}},
+			{"ODKU update (documented difference)", true, func(p *myq.Pipeline) func() string {
+				x := p.FwdAutoUpsert(100, 1)
+				return func() string { return lastIDString(x) }
+			}},
+			{"REPLACE (documented difference)", true, func(p *myq.Pipeline) func() string {
+				x := p.FwdAutoReplace(100, 1)
+				return func() string { return lastIDString(x) }
+			}},
 			{"an INSERT that generates no id does not leak the previous one (no AUTO_INCREMENT column)", true, func(p *myq.Pipeline) func() string {
 				p.FwdAutoInsert(1)
 				i := p.InsertItem(9, 1, "plain", 1, "new")
@@ -138,8 +146,14 @@ func TestRealEngineMySQLLastInsertIDMatchesSequential(t *testing.T) {
 				if strings.Contains(sc.name, "documented difference") {
 					// DOCS "Known divergences": the driver reports the explicit value, the server's
 					// LAST_INSERT_ID() (the single-round-trip path) does not change
-					if got[0].report != "id=200 rows=1" || got[1].report != "id=0 rows=1" || got[0].state != got[1].state {
-						t.Fatalf("explicit AUTO_INCREMENT value: sequential %+v, wire %+v", got[0], got[1])
+					// (an ODKU that updates and a REPLACE report the key of the row they set, here 100, and
+					// touched two rows: the old one and the new one)
+					seq, wire := "id=200 rows=1", "id=0 rows=1"
+					if !strings.Contains(sc.name, "AUTO_INCREMENT") {
+						seq, wire = "id=100 rows=2", "id=0 rows=2"
+					}
+					if got[0].report != seq || got[1].report != wire || got[0].state != got[1].state {
+						t.Fatalf("key set by the statement: sequential %+v, wire %+v", got[0], got[1])
 					}
 				} else if got[0].report != got[1].report || got[0].state != got[1].state {
 					t.Fatalf("wire path diverges from the sequential path:\n  sequential %+v\n  wire       %+v", got[0], got[1])

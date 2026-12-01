@@ -425,7 +425,7 @@ func TestWireTxPipelinerHelpers(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 	var nilCache *StmtCache
-	nilCache.notePipeline(true) // must not panic
+	nilCache.noteWire() // must not panic
 
 	ce := &CommitError{Err: io.EOF}
 	if ce.Error() != io.EOF.Error() || !errors.Is(ce, io.EOF) {

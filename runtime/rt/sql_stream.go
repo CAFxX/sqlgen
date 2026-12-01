@@ -132,7 +132,7 @@ func (cur *streamCursor) writeScalar(b *strings.Builder) {
 func (cur *streamCursor) writeParamType(b *strings.Builder, idx int) {
 	if idx < 1 || idx > len(cur.types) || cur.types[idx-1] == "" {
 		if cur.err == nil {
-			cur.err = fmt.Errorf("the server's type of parameter $%d is unknown: %w", idx, ErrWireNotApplicable)
+			cur.err = NotApplicable(FallbackServer, "the server's type of parameter $%d is unknown", idx)
 		}
 		return
 	}
@@ -983,7 +983,7 @@ func streamCoreStatement(b *strings.Builder, cur *streamCursor, desc *QueryDescr
 			return
 		}
 		if desc.TopOrderBy && cur.my.st.err == nil {
-			cur.my.st.err = fmt.Errorf("a gated SELECT whose ORDER BY a derived table would not keep (a UNION, or a clause in an optional block): %w", ErrWireNotApplicable)
+			cur.my.st.err = NotApplicable(FallbackStatement, "a gated SELECT whose ORDER BY a derived table would not keep (a UNION, or a clause in an optional block)")
 		}
 	}
 	if desc.StmtVerb == VerbSelect && hasGates {
@@ -1004,7 +1004,7 @@ func streamCoreStatement(b *strings.Builder, cur *streamCursor, desc *QueryDescr
 // QueryDescriptor.SortKeys): its rows would leave the wrapper in an unspecified order.
 func (cur *streamCursor) checkSortKeys() {
 	if cur.sortKeys && !cur.sortKeysDone && cur.err == nil {
-		cur.err = fmt.Errorf("an ordered SELECT whose ORDER BY the single-round-trip wrapper cannot carry (an ordinal position, a parameter, DISTINCT, a UNION, or a clause in an optional block): %w", ErrWireNotApplicable)
+		cur.err = NotApplicable(FallbackStatement, "an ordered SELECT whose ORDER BY the single-round-trip wrapper cannot carry (an ordinal position, a parameter, DISTINCT, a UNION, or a clause in an optional block)")
 	}
 }
 
@@ -1266,10 +1266,10 @@ func renderPipelineBatch(ctx context.Context, d paramDescriber, dialect Dialect,
 		op := &ops[i]
 		dropCondArgs(ops[i : i+1]) // a batch rendered again (retried) binds them once
 		if (op.nRefs > 0 || len(op.Decorators.ValRecs) > 0) && dialect != DialectDollar {
-			return fmt.Errorf("%s: forwarded values need the $N dialect on this flavor: %w", opLabel(op), ErrWireNotApplicable)
+			return NotApplicable(FallbackServer, "%s: forwarded values need the $N dialect on this flavor", opLabel(op))
 		}
 		if why := op.gatedNeedsSequential(); why != "" {
-			return fmt.Errorf("%s: %s: %w", opLabel(op), why, ErrWireNotApplicable)
+			return NotApplicable(FallbackStatement, "%s: %s", opLabel(op), why)
 		}
 		plain := !op.Decorators.IsAbort &&
 			!op.Decorators.guarded() &&

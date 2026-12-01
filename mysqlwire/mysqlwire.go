@@ -111,7 +111,9 @@ type connector struct {
 	forward   bool // the server runs forwarded values (rt.MySQLFlavor.Forwarding)
 }
 
-func (c *connector) Driver() driver.Driver { return c.user.Driver() }
+// Driver is the pooled connections' driver, marked so that the runtime can tell a pipeline that runs in a
+// transaction the caller began (sequentially, see DOCS "Known divergences") from a *sql.DB that has no wire driver.
+func (c *connector) Driver() driver.Driver { return rt.MarkWireDriver(c.user.Driver()) }
 
 // Connect opens a pooled connection: a plain go-sql-driver connection (no extra round-trip) that runs
 // pipelines on a companion it opens when the first one runs.
@@ -280,7 +282,7 @@ var (
 func (u *userConn) WireFlavor() rt.WireFlavor { return rt.WireFlavorMySQL }
 
 // errNotCapable declines a pipeline on a server that cannot run the batches.
-var errNotCapable = fmt.Errorf("mysqlwire: the server does not run the pipeline statement sequences: %w", rt.ErrWireNotApplicable)
+var errNotCapable = rt.NotApplicable(rt.FallbackServer, "mysqlwire: the server does not run the pipeline statement sequences")
 
 // ExecTxPipeline sends START TRANSACTION (with the isolation level and read-only mode of txOpts), ops and
 // COMMIT in one round-trip, on the companion; the pooled connection itself sends nothing. The companion is
@@ -305,7 +307,7 @@ func (u *userConn) ExecTxPipeline(ctx context.Context, txOpts *sql.TxOptions, op
 			if !retried {
 				continue
 			}
-			return fmt.Errorf("mysqlwire: the pipeline connection is unusable: %w: %w", rt.ErrWireNotApplicable, err)
+			return rt.NotApplicableCause(rt.FallbackServer, err, "mysqlwire: the pipeline connection is unusable")
 		}
 		return err
 	}
@@ -325,7 +327,7 @@ func (u *userConn) pipeline(ctx context.Context) (*conn, error) {
 	}
 	p, err := u.c.connectPipe(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("mysqlwire: opening the pipeline connection: %w: %w", rt.ErrWireNotApplicable, err)
+		return nil, rt.NotApplicableCause(rt.FallbackServer, err, "mysqlwire: opening the pipeline connection")
 	}
 	if p == nil {
 		return nil, errNotCapable
@@ -503,7 +505,7 @@ func (c *conn) exec(ctx context.Context, txOpts *sql.TxOptions, ops []rt.Pipelin
 		return err
 	}
 	if 1+len(batch.SQL) > c.maxPacket {
-		return fmt.Errorf("mysqlwire: batch of %d bytes exceeds max_allowed_packet (%d): %w", len(batch.SQL), c.maxPacket, rt.ErrWireNotApplicable)
+		return rt.NotApplicable(rt.FallbackPacketSize, "mysqlwire: batch of %d bytes exceeds max_allowed_packet (%d)", len(batch.SQL), c.maxPacket)
 	}
 	return c.send(ctx, batch, ops)
 }

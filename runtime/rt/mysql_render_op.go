@@ -2,7 +2,6 @@ package rt
 
 import (
 	"errors"
-	"fmt"
 	"strconv"
 	"sync/atomic"
 )
@@ -65,19 +64,23 @@ func (r *mysqlBatchRender) renderOp(i int, op *PipelineOp, failGate bool) error 
 		return errors.New("operation without a statement descriptor")
 	}
 	if why := op.gatedNeedsSequential(); why != "" {
-		return fmt.Errorf("%s: %w", why, ErrWireNotApplicable)
+		return NotApplicable(FallbackStatement, "%s", why)
+	}
+	if desc.readsLastInsertID() {
+		// the batch resets the server's value around every INSERT to read the key it generated
+		return NotApplicable(FallbackStatement, "the statement reads LAST_INSERT_ID() itself, which the batch resets around INSERTs to report LastInsertId")
 	}
 	hasRes := op.HasResultCols
 	isSelect := desc.StmtVerb == VerbSelect
 	if hasRes && !isSelect && !r.o.Flavor.Returning {
-		return fmt.Errorf("a statement with RETURNING has no equivalent on this server: %w", ErrWireNotApplicable)
+		return NotApplicable(FallbackServer, "a statement with RETURNING has no equivalent on this server")
 	}
 	guarded := dec.guarded()
 	counter := hasRes && !isSelect && guarded
 	if counter {
 		for _, pc := range r.condsOf(op) {
 			if pc.Cond.countColPred() > 0 {
-				return fmt.Errorf("a column condition over a RETURNING statement would run it twice: %w", ErrWireNotApplicable)
+				return NotApplicable(FallbackStatement, "a column condition over a RETURNING statement would run it twice")
 			}
 		}
 	}
@@ -110,9 +113,6 @@ func (r *mysqlBatchRender) renderOp(i int, op *PipelineOp, failGate bool) error 
 	capID, resetID := false, false
 	op.lastID, op.lastIDKnown = 0, false
 	if !hasRes && (desc.StmtVerb == VerbInsert || desc.StmtVerb == VerbOther) {
-		if desc.readsLastInsertID() {
-			return fmt.Errorf("the statement reads LAST_INSERT_ID() itself, which the batch resets around it to report LastInsertId: %w", ErrWireNotApplicable)
-		}
 		capID, resetID = true, true
 		r.writeLastIDReset(op.Input.BranchGates)
 	} else if !hasRes {
@@ -127,7 +127,7 @@ func (r *mysqlBatchRender) renderOp(i int, op *PipelineOp, failGate bool) error 
 			continue
 		}
 		if !hasRes || rowRec != nil || vr.Col == "" {
-			return fmt.Errorf("a forwarded value needs a statement with one result column: %w", ErrWireNotApplicable)
+			return NotApplicable(FallbackStatement, "a forwarded value needs a statement with one result column")
 		}
 		rowRec = vr
 		r.b.WriteString("SET @sqlgen_v")
@@ -311,7 +311,7 @@ func (r *mysqlBatchRender) writeRefChecks(i int, op *PipelineOp) error {
 		j := opIndex(r.ops, ref.op)
 		if j < 0 || j >= i {
 			if err == nil {
-				err = fmt.Errorf("a forwarded value's producer is not an earlier operation of the batch: %w", ErrWireNotApplicable)
+				err = NotApplicable(FallbackStatement, "a forwarded value's producer is not an earlier operation of the batch")
 			}
 			return
 		}
@@ -455,7 +455,7 @@ func (r *mysqlBatchRender) writeLeaf(c *PipelineCond, i int, op *PipelineOp) err
 		r.b.Write(strconv.AppendInt(r.numBuf[:0], c.threshold, 10))
 	case CondColPred:
 		if op.Desc == nil || op.Desc.StmtVerb != VerbSelect {
-			return fmt.Errorf("a column condition over a statement that is not a SELECT cannot run it twice: %w", ErrWireNotApplicable)
+			return NotApplicable(FallbackStatement, "a column condition over a statement that is not a SELECT cannot run it twice")
 		}
 		if c.col == 0 {
 			r.b.WriteByte('0')

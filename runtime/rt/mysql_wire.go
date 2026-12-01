@@ -184,7 +184,7 @@ func (fl *MySQLFlavor) normalize(args []any) ([]any, error) {
 			}
 		}
 		if err != nil {
-			return nil, fmt.Errorf("argument %d: %v: %w", i+1, err, ErrWireNotApplicable)
+			return nil, NotApplicableCause(FallbackArgument, err, "argument %d", i+1)
 		}
 		if changed {
 			if len(out) > 0 && &out[0] == &args[0] {
@@ -375,7 +375,7 @@ func (m *mysqlCursor) forSub() *mysqlCursor {
 func (m *mysqlCursor) writeArg(b *strings.Builder, idx int) {
 	if idx < 1 || idx > len(m.st.args) {
 		if m.st.err == nil {
-			m.st.err = fmt.Errorf("placeholder %d has no argument (%d given): %w", idx, len(m.st.args), ErrWireNotApplicable)
+			m.st.err = NotApplicable(FallbackArgument, "placeholder %d has no argument (%d given)", idx, len(m.st.args))
 		}
 		b.WriteString("NULL")
 		return
@@ -626,7 +626,7 @@ func mysqlBeginSQL(b *strings.Builder, o *sql.TxOptions) error {
 		case sql.LevelSerializable:
 			b.WriteString("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;")
 		default:
-			return fmt.Errorf("isolation level %v has no MySQL equivalent: %w", o.Isolation, ErrWireNotApplicable)
+			return NotApplicable(FallbackTxOptions, "isolation level %v has no MySQL equivalent", o.Isolation)
 		}
 	}
 	b.WriteString("START TRANSACTION")
@@ -705,7 +705,7 @@ func RenderMySQLBatch(ops []PipelineOp, o MySQLRenderOptions) (*MySQLBatch, erro
 		}
 		if ops[i].nRefs > 0 || len(ops[i].Decorators.ValRecs) > 0 {
 			if !o.Flavor.Forwarding {
-				return nil, fmt.Errorf("%s: the server does not run what forwarded values are made of: %w", opLabel(&ops[i]), ErrWireNotApplicable)
+				return nil, NotApplicable(FallbackServer, "%s: the server does not run what forwarded values are made of", opLabel(&ops[i]))
 			}
 			hasRefs = hasRefs || ops[i].nRefs > 0
 		}

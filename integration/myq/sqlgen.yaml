@@ -201,6 +201,12 @@ statements:
   - name: FwdAutoInsertTwo
     kind: exec
     sql: INSERT INTO sg_fwd_auto (v) VALUES (:a:int64), (:b:int64)
+  - name: FwdAutoUpsert
+    kind: exec
+    sql: INSERT INTO sg_fwd_auto (id, v) VALUES (:id:int64, :v:int64) ON DUPLICATE KEY UPDATE v = v + 1
+  - name: FwdAutoReplace
+    kind: exec
+    sql: REPLACE INTO sg_fwd_auto (id, v) VALUES (:id:int64, :v:int64)
   # reads the key of the previous INSERT itself: a pipeline with it cannot also report LastInsertId from
   # the batch, so it runs sequentially
   - name: FwdAutoChild

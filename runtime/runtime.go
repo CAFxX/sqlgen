@@ -69,6 +69,10 @@ var (
 	// dialects (PostgreSQL, CockroachDB, YugabyteDB), on every path: they have no generated-key result. Use
 	// INSERT ... RETURNING, or read the key back with a SELECT. The MySQL family reports the key.
 	ErrLastInsertIDNotAvailable = rt.ErrLastInsertIDNotAvailable
+	// ErrWireNotApplicable is what the flush of a pipeline returns (as a *WireRequiredError, with the reason)
+	// on a Queries made with WithWire(WireRequired) when the pipeline could not run in a single round trip.
+	// Nothing was executed.
+	ErrWireNotApplicable = rt.ErrWireNotApplicable
 )
 
 // AssertionError is the error returned when AssertRows/AssertFound fails; errors.Is(err,
@@ -99,13 +103,14 @@ type PipelineRanError = rt.PipelineRanError
 
 // CacheStats is the telemetry of a generated Queries' statement cache (Queries.CacheStats): PreparedHits,
 // PartialHits, Misses, Promotions, Demotions, Evictions and RejectedAdmits count the cache's decisions;
-// ActivePrepared, ActivePartial and PartialBytes are its current size; WirePipelines, SequentialPipelines
-// and SQLKeyed report which path pipelines took and how many statements were looked up by rendered SQL (DOCS,
-// "Verifying which path ran"). Each field is documented in package rt, where the type is declared.
+// ActivePrepared, ActivePartial and PartialBytes are its current size; WirePipelines, SequentialPipelines,
+// FallbackReasons (why the sequential ones were) and SQLKeyed report which path pipelines took and how many
+// statements were looked up by rendered SQL (DOCS, "Verifying which path ran"). Each field is documented in package rt, where the type is declared.
 type CacheStats = rt.CacheStats
 
-// CacheOption configures the statement cache of a generated Queries (New); see WithMaxPreparedStmts,
-// WithMaxSQLVariants and WithMaxBatchParams.
+// CacheOption configures a generated Queries (New): its statement cache (WithMaxPreparedStmts,
+// WithMaxSQLVariants, WithMaxBatchParams) and what it does with a pipeline that cannot run in a single round
+// trip (WithWire).
 type CacheOption = rt.CacheOption
 
 // WithMaxPreparedStmts bounds the number of prepared statements the cache keeps open.
@@ -117,6 +122,59 @@ func WithMaxSQLVariants(n int) CacheOption { return rt.WithMaxSQLVariants(n) }
 // WithMaxBatchParams bounds the number of bind parameters of one statement of a chunked batch (the
 // default is the engine's limit).
 func WithMaxBatchParams(n int) CacheOption { return rt.WithMaxBatchParams(n) }
+
+// WireMode says what a Queries does with a pipeline that cannot run in a single network round trip.
+type WireMode = rt.WireMode
+
+const (
+	// WirePreferred (the default): run the pipeline in a single round trip when the connection and the batch
+	// allow it, otherwise statement by statement with identical results; the fallback is counted
+	// (CacheStats.SequentialPipelines, CacheStats.FallbackReasons).
+	WirePreferred = rt.WirePreferred
+	// WireRequired: a pipeline that would fall back runs nothing and its flush returns an error that wraps
+	// ErrWireNotApplicable and says why.
+	WireRequired = rt.WireRequired
+)
+
+// WireRequiredError is the error the flush of a pipeline returns on a Queries made with WireRequired when
+// the pipeline would have run statement by statement; nothing was executed. errors.Is(err,
+// ErrWireNotApplicable) is true for it. Reason is the FallbackReason it would have been counted under and
+// Detail says what is wrong.
+type WireRequiredError = rt.WireRequiredError
+
+// WithWire sets the WireMode of a Queries (New): a pipeline-heavy service passes WireRequired to fail where
+// it would otherwise silently lose the single round trip (a *sql.DB opened with a plain driver, a pipeline in
+// a transaction the driver cannot batch in, a statement the single-round-trip form cannot carry). It applies
+// to every pipeline of the Queries and of its views (WithTx, WithPrepared).
+func WithWire(mode WireMode) CacheOption { return rt.WithWire(mode) }
+
+// FallbackReason says why a pipeline ran statement by statement; index CacheStats.FallbackReasons with it.
+type FallbackReason = rt.FallbackReason
+
+const (
+	// FallbackOther: a wire driver declined the batch without saying why.
+	FallbackOther = rt.FallbackOther
+	// FallbackNotWireConn: the connections are not sqlgen wire connections (a plain database/sql driver,
+	// SQLite, a *sql.DB not opened through pgxwire or mysqlwire).
+	FallbackNotWireConn = rt.FallbackNotWireConn
+	// FallbackUserTx: the pipeline runs in a transaction you began, on a driver that cannot run a batch in it.
+	FallbackUserTx = rt.FallbackUserTx
+	// FallbackSingleConn: db.SetMaxOpenConns(1) on a driver whose batches need a second connection.
+	FallbackSingleConn = rt.FallbackSingleConn
+	// FallbackStatement: a statement of the batch has no single-round-trip form.
+	FallbackStatement = rt.FallbackStatement
+	// FallbackArgument: an argument cannot be sent in the batch.
+	FallbackArgument = rt.FallbackArgument
+	// FallbackTxOptions: the isolation level has no equivalent on the server.
+	FallbackTxOptions = rt.FallbackTxOptions
+	// FallbackPacketSize: the batch is larger than the connection's max_allowed_packet.
+	FallbackPacketSize = rt.FallbackPacketSize
+	// FallbackServer: the server cannot run what the batch is made of (no RETURNING, no forwarded values,
+	// parameter types that cannot be described, a capability probe that failed).
+	FallbackServer = rt.FallbackServer
+	// NumFallbackReasons is the length of CacheStats.FallbackReasons.
+	NumFallbackReasons = rt.NumFallbackReasons
+)
 
 // TxOption configures InTx and PipelineTx; see WithTxRetry.
 type TxOption = rt.TxOption
