@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"regexp"
@@ -206,5 +207,21 @@ func TestForwardedValueIsCastToTheDescribedType(t *testing.T) {
 	}
 	if !strings.Contains(ops[0].SQL, "INSERT INTO orders (customer) VALUES ($1)") {
 		t.Fatalf("the producer needs no types: %s", ops[0].SQL)
+	}
+}
+
+// A connection wrapped by WrapConnector forwards DescribeParams to the driver's connection, and says
+// driver.ErrSkip for one that cannot describe.
+func TestWrappedConnectionForwardsDescribeParams(t *testing.T) {
+	cfg := &mockDriverConfig{describe: &fakeDescriber{}}
+	w := &pipelineConnWrapper{Conn: &mockWireConn{mockConn: mockConn{cfg: cfg}}}
+	if got, err := w.DescribeParams(context.Background(), []string{"SELECT $1"}); err != nil || !slices.Equal(got[0], []string{"t1"}) {
+		t.Fatalf("%q, %v", got, err)
+	}
+	if paramDescriberOf(w) == nil || paramDescriberOf(&pipelineConnWrapper{Conn: &mockConn{cfg: cfg}}) != nil {
+		t.Fatal("paramDescriberOf must look through the wrapper")
+	}
+	if _, err := (&pipelineConnWrapper{Conn: &mockConn{cfg: cfg}}).DescribeParams(context.Background(), nil); err != driver.ErrSkip {
+		t.Fatalf("err = %v", err)
 	}
 }

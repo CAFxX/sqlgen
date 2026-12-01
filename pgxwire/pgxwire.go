@@ -14,8 +14,11 @@
 //
 // A first-seen pipeline must not cost an extra describe round-trip, so statements are sent with
 // pgx's QueryExecModeExec semantics: unnamed Parse/Bind/Execute, parameters in text format and without
-// declared types (the server infers them from context), results in text format decoded here. sqlgen
-// already casts the placeholders whose type the server could not otherwise infer. The consequences:
+// declared types (the server infers them from context), results in text format decoded here. Where
+// sqlgen's rewrite of a statement takes a placeholder out of the context that typed it (a forwarded value,
+// the rows of a gated multi-row INSERT), the runtime casts it to the type the server describes for the
+// plain statement (DescribeParams: one extra round trip the first time a statement shape is seen, cached
+// afterwards). The consequences:
 //
 //   - pgx's statement cache is not used for pipelines, so the server parses every statement of every
 //     flush. That costs server CPU, never a round-trip. Parse-heavy hot paths that gain nothing from
@@ -171,8 +174,9 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, ops []r
 	}
 	for i := range ops {
 		op := &ops[i]
-		// Declared parameter types stay empty: the server infers them, so no describe round-trip is ever
-		// needed, even for a statement text pgx has never seen. The arguments are first resolved to
+		// Declared parameter types stay empty: the server infers them, so the batch needs no describe
+		// round-trip, even for a statement text pgx has never seen (the runtime asked DescribeParams
+		// beforehand for the few statements it casts). The arguments are first resolved to
 		// forms that are read correctly whatever type the server infers (see args.go).
 		args, raws, err := resolveArgs(pc.TypeMap(), op.Args)
 		if err == nil {
