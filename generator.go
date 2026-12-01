@@ -4326,7 +4326,7 @@ func emitStatementCode(
 		if acc := cs.valuesAccess(); acc != "" {
 			fmt.Fprintf(b, "\tif len(%s) == 0 {\n\t\treturn nil, nil\n\t}\n", acc)
 		}
-		fmt.Fprintf(b, "\treturn runtime.Collect(q.%sSeq(ctx%s))\n", cs.Name, callWithLeadingComma)
+		fmt.Fprintf(b, "\treturn runtime.AppendTo(nil, q.%sSeq(ctx%s))\n", cs.Name, callWithLeadingComma)
 	}
 	b.WriteString("}\n\n")
 
@@ -5027,7 +5027,7 @@ func emitManyChunkedCollect(b *bytes.Buffer, cs *compiledStmt, paramsStructName,
 	b.WriteString("\t\ttargetQ = q.WithTx(autoTx)\n")
 	b.WriteString("\t\tdefer func() { _ = targetQ.Close() }()\n")
 	b.WriteString("\t}\n")
-	fmt.Fprintf(b, "\tout, err := runtime.Collect(targetQ.%sSeq(ctx%s))\n", cs.Name, callWithLeadingComma)
+	fmt.Fprintf(b, "\tout, err := runtime.AppendTo(nil, targetQ.%sSeq(ctx%s))\n", cs.Name, callWithLeadingComma)
 	b.WriteString("\tif autoTx != nil {\n")
 	b.WriteString("\t\tif err != nil {\n\t\t\t_ = autoTx.Rollback()\n\t\t\treturn nil, err\n\t\t}\n")
 	b.WriteString("\t\tif err := autoTx.Commit(); err != nil {\n\t\t\treturn nil, err\n\t\t}\n")
@@ -5198,7 +5198,7 @@ func emitManyStream(b *bytes.Buffer, cs *compiledStmt, paramsStructName string) 
 			forwardArgs = append(append(forwardArgs, ", "...), selectColsCall...)
 		}
 	}
-	fmt.Fprintf(b, "\treturn runtime.Collect(q.%sStreamSeq(ctx%s))\n", cs.Name, string(forwardArgs))
+	fmt.Fprintf(b, "\treturn runtime.AppendTo(nil, q.%sStreamSeq(ctx%s))\n", cs.Name, string(forwardArgs))
 	b.WriteString("}\n\n")
 }
 

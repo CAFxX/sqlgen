@@ -1444,7 +1444,7 @@ func TestExpandOrderAndSeekAndHelpers(t *testing.T) {
 		t.Fatalf("expected 7 expanded seek args for mixed Question, got %d", len(*dst))
 	}
 
-	// Test Seq helpers (FromSeq, FromSlice, MapSeq2, MapSeq) and BatchExecResult
+	// Test Seq helpers (FromSeq, FromSlice, MapSeq2) and BatchExecResult
 	rawSeq := func(yield func(int) bool) {
 		for _, v := range []int{1, 2, 3} {
 			if !yield(v) {
@@ -1452,7 +1452,7 @@ func TestExpandOrderAndSeekAndHelpers(t *testing.T) {
 			}
 		}
 	}
-	mapped := MapSeq(FromSeq(rawSeq), func(v int) int { return v * 10 })
+	mapped := MapSeq2(FromSeq(rawSeq), func(v int) (int, error) { return v * 10, nil })
 	var gotMapped []int
 	for v, err := range mapped {
 		if err != nil {
@@ -1466,16 +1466,11 @@ func TestExpandOrderAndSeekAndHelpers(t *testing.T) {
 	for range FromSeq(rawSeq) {
 		break
 	}
-	for range MapSeq(FromSlice([]int{1, 2}), func(v int) int { return v }) {
+	for range MapSeq2(FromSlice([]int{1, 2}), func(v int) (int, error) { return v, nil }) {
 		break
 	}
 	errSeq := func(yield func(int, error) bool) {
 		yield(0, errors.New("upstream error"))
-	}
-	for _, err := range MapSeq(errSeq, func(v int) int { return v }) {
-		if err == nil {
-			t.Fatal("expected upstream error")
-		}
 	}
 	for _, err := range MapSeq2(errSeq, func(v int) (int, error) { return v, nil }) {
 		if err == nil {

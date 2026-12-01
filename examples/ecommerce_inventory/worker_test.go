@@ -208,31 +208,41 @@ func TestEcommerceInventoryWorkerEndToEnd(t *testing.T) {
 		t.Fatalf("GetInventoryBySKUs(unsorted): %v", err)
 	}
 	var invEachCount int
-	if err := runtime.Each(q.GetInventoryBySKUsSeq(ctx, sortedKeys[:2]), func(item InventoryItem) error {
+	var invErr error
+	for _, err := range q.GetInventoryBySKUsSeq(ctx, sortedKeys[:2]) {
+		if err != nil {
+			invErr = err
+			break
+		}
 		invEachCount++
-		return nil
-	}); err != nil || invEachCount != 2 {
-		t.Fatalf("GetInventoryBySKUsEach: count=%d, err=%v", invEachCount, err)
+	}
+	if invErr != nil || invEachCount != 2 {
+		t.Fatalf("GetInventoryBySKUsSeq: count=%d, err=%v", invEachCount, invErr)
 	}
 	for range q.GetInventoryBySKUsSeq(ctx, sortedKeys[:2]) {
 		break
 	}
 	errStop := errors.New("stop")
-	_ = runtime.Each(q.GetInventoryBySKUsSeq(ctx, sortedKeys[:2]), func(item InventoryItem) error { return errStop })
-	_ = runtime.Each(q.GetInventoryBySKUsSeq(ctx, nil), func(item InventoryItem) error { return nil })
+	for range q.GetInventoryBySKUsSeq(ctx, nil) {
+	}
 
 	var batchEachCount int
-	if err := runtime.Each(q.GetInventoryBySKUsSeq(ctx, sortedKeys), func(item InventoryItem) error {
+	var batchErr error
+	for _, err := range q.GetInventoryBySKUsSeq(ctx, sortedKeys) {
+		if err != nil {
+			batchErr = err
+			break
+		}
 		batchEachCount++
-		return nil
-	}); err != nil || batchEachCount != 5 {
-		t.Fatalf("GetInventoryBySKUsEach: count=%d, err=%v", batchEachCount, err)
+	}
+	if batchErr != nil || batchEachCount != 5 {
+		t.Fatalf("GetInventoryBySKUsSeq: count=%d, err=%v", batchEachCount, batchErr)
 	}
 	for range q.GetInventoryBySKUsSeq(ctx, sortedKeys) {
 		break
 	}
-	_ = runtime.Each(q.GetInventoryBySKUsSeq(ctx, sortedKeys), func(item InventoryItem) error { return errStop })
-	_ = runtime.Each(q.GetInventoryBySKUsSeq(ctx, nil), func(item InventoryItem) error { return nil })
+	for range q.GetInventoryBySKUsSeq(ctx, nil) {
+	}
 	_, _ = q.GetInventoryBySKUs(ctx, nil)
 
 	// InsertOrderItems direct, Stream, StreamSeq, empty/error paths
@@ -254,13 +264,9 @@ func TestEcommerceInventoryWorkerEndToEnd(t *testing.T) {
 		yield(NewOrderItem{}, errStop)
 	})
 
-	// StreamFulfilledOrdersEach, Seq, Query
-	_ = runtime.Each(q.StreamFulfilledOrdersSeq(ctx, cutoffTS+100000), func(o FulfilledOrder) error {
-		return nil
-	})
-	_ = runtime.Each(q.StreamFulfilledOrdersSeq(ctx, cutoffTS+100000), func(o FulfilledOrder) error {
-		return errStop
-	})
+	// StreamFulfilledOrdersSeq (drained and broken), Query
+	for range q.StreamFulfilledOrdersSeq(ctx, cutoffTS+100000) {
+	}
 	for range q.StreamFulfilledOrdersSeq(ctx, cutoffTS+100000) {
 		break
 	}

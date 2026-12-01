@@ -24,18 +24,11 @@ func TestNilIteratorAndCallbackArgumentsAreErrors(t *testing.T) {
 	q := New(db)
 	defer func() { _ = q.Close() }()
 	ctx := context.Background()
-	keys := []SKUKey{{WarehouseID: 1, SKU: "a"}}
-	if _, err := db.Exec(`INSERT INTO inventory (warehouse_id, sku, quantity, updated_at) VALUES (1, 'a', 1, 1)`); err != nil {
-		t.Fatal(err)
-	}
-
 	_, execStream := q.InsertOrderItemsStream(ctx, nil)
 	for name, err := range map[string]error{
-		"exec Stream":     execStream,
-		"Each":            runtime.Each(q.GetInventoryBySKUsSeq(ctx, keys), nil),
-		"single-row Each": runtime.Each(q.StreamFulfilledOrdersSeq(ctx, 1), nil),
-		"InTx":            q.InTx(ctx, nil, nil),
-		"PipelineTx":      q.PipelineTx(ctx, nil, nil),
+		"exec Stream": execStream,
+		"InTx":        q.InTx(ctx, nil, nil),
+		"PipelineTx":  q.PipelineTx(ctx, nil, nil),
 	} {
 		if !errors.Is(err, runtime.ErrNilArgument) {
 			t.Errorf("%s: err = %v, want runtime.ErrNilArgument", name, err)

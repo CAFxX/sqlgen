@@ -72,10 +72,6 @@ func TestRealEngineReturningVariantsAgree(t *testing.T) {
 			{"Seq", func(r []pgq.NewItem) ([]pgq.Written, error) {
 				return collectSeq(t, q.UpsertItemsReturningSeq(ctx, r)), nil
 			}},
-			{"Each", func(r []pgq.NewItem) (out []pgq.Written, err error) {
-				err = runtime.Each(q.UpsertItemsReturningSeq(ctx, r), func(w pgq.Written) error { out = append(out, w); return nil })
-				return
-			}},
 			{"Stream", func(r []pgq.NewItem) ([]pgq.Written, error) {
 				return q.UpsertItemsReturningStream(ctx, func(y func(pgq.NewItem, error) bool) {
 					for _, it := range r {

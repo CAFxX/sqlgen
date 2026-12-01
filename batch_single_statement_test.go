@@ -434,7 +434,7 @@ func TestOneDimensionalSliceStream(t *testing.T) {
 		}
 	}
 	trs.reset()
-	got, err := runtime.Collect(q.UserIDsNearScoreStreamSeq(ctx, 7, runtime.FromSlice(ids)))
+	got, err := runtime.AppendTo(nil, q.UserIDsNearScoreStreamSeq(ctx, 7, runtime.FromSlice(ids)))
 	if err != nil {
 		t.Fatal(err)
 	}

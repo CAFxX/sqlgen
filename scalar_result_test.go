@@ -63,8 +63,7 @@ func TestSingleColumnStatementsReturnTheValue(t *testing.T) {
 		t.Fatalf("pipeline many = %v, %v", v, err)
 	}
 	// The value form composes with the runtime helpers.
-	var got []int64
-	if err := runtime.Each(q.UserIDsNearScoreSeq(ctx, 3, []int64{3}), func(id int64) error { got = append(got, id); return nil }); err != nil || !slices.Equal(got, []int64{3}) {
-		t.Fatalf("Each over scalars = %v, %v", got, err)
+	if got, err := runtime.AppendTo(nil, q.UserIDsNearScoreSeq(ctx, 3, []int64{3})); err != nil || !slices.Equal(got, []int64{3}) {
+		t.Fatalf("AppendTo over scalars = %v, %v", got, err)
 	}
 }

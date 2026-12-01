@@ -290,8 +290,8 @@ func TestNoRowsIsANilSliceEverywhere(t *testing.T) {
 	if rows, err := q.SelectUserProfileSubset(ctx, SelectUserProfileSubsetParams{OrgID: 404}); err != nil || rows != nil {
 		t.Fatalf("plain many with no match = %#v, %v; want nil, nil", rows, err)
 	}
-	if rows, err := runtime.Collect(q.ListUsersByIDsSeq(ctx, []int64{404})); err != nil || rows != nil {
-		t.Fatalf("Collect with no match = %#v, %v; want nil, nil", rows, err)
+	if rows, err := runtime.AppendTo(nil, q.ListUsersByIDsSeq(ctx, []int64{404})); err != nil || rows != nil {
+		t.Fatalf("AppendTo(nil) with no match = %#v, %v; want nil, nil", rows, err)
 	}
 	keep := []User{{ID: 1}}
 	if out, err := runtime.AppendTo(keep, q.ListUsersByIDsSeq(ctx, []int64{404})); err != nil || len(out) != 1 || out[0].ID != 1 {

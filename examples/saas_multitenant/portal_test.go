@@ -326,79 +326,66 @@ func TestSaaSMultitenantPortalEndToEnd(t *testing.T) {
 		t.Fatalf("CohortBillingReport mismatch:\ngot:  %+v\nwant: %+v", gotSummary, wantSummary)
 	}
 
-	// 5. Exercise Seq, Each, Query currying, Pipeline, and error paths
+	// 5. Exercise Seq, Query currying, Pipeline, and error paths
 	var eachMembers int
-	if err := runtime.Each(q.SearchMembersSeq(ctx, SearchMembersParams{OrgID: 1}), func(r MemberRow) error {
+	for _, err := range q.SearchMembersSeq(ctx, SearchMembersParams{OrgID: 1}) {
+		if err != nil {
+			t.Fatalf("SearchMembersSeq: %v", err)
+		}
 		eachMembers++
-		return nil
-	}); err != nil || eachMembers != 60 {
-		t.Fatalf("SearchMembersEach: count=%d, err=%v", eachMembers, err)
 	}
-	// Early break in Seq and error paths in Seq/Each
+	if eachMembers != 60 {
+		t.Fatalf("SearchMembersSeq: count=%d", eachMembers)
+	}
+	// Early break in Seq and error paths in Seq
 	for range q.SearchMembersSeq(ctx, SearchMembersParams{OrgID: 1}) {
 		break
 	}
-	errStop := errors.New("stop iteration")
-	if err := runtime.Each(q.SearchMembersSeq(ctx, SearchMembersParams{OrgID: 1}), func(r MemberRow) error {
-		return errStop
-	}); !errors.Is(err, errStop) {
-		t.Fatalf("expected errStop from SearchMembersEach, got %v", err)
-	}
-	if err := runtime.Each(q.SearchMembersSeq(ctx, SearchMembersParams{OrgID: 1, FilterStatuses: true, Statuses: nil}), func(r MemberRow) error {
-		return nil
-	}); !errors.Is(err, runtime.ErrEmptySliceParam) {
-		t.Fatalf("expected ErrEmptySliceParam from SearchMembersEach, got %v", err)
+	if _, err := runtime.AppendTo(nil, q.SearchMembersSeq(ctx, SearchMembersParams{OrgID: 1, FilterStatuses: true, Statuses: nil})); !errors.Is(err, runtime.ErrEmptySliceParam) {
+		t.Fatalf("expected ErrEmptySliceParam from SearchMembersSeq, got %v", err)
 	}
 
 	var eachPaged int
-	if err := runtime.Each(q.ListMembersPaginatedSeq(ctx, ListMembersPaginatedParams{
+	for r, err := range q.ListMembersPaginatedSeq(ctx, ListMembersPaginatedParams{
 		OrgID:      1,
 		Sort:       sortConfigs[0].order,
 		Limit:      10,
 		SelectCols: ListMembersPaginatedColID | ListMembersPaginatedColEmail | ListMembersPaginatedColRole,
-	}), func(r MemberItem) error {
+	}) {
+		if err != nil {
+			t.Fatalf("ListMembersPaginatedSeq: %v", err)
+		}
 		eachPaged++
 		_ = ListMembersPaginatedSeekAfter(r, sortConfigs[0].order)
 		_ = ListMembersPaginatedSeekAfter(r, sortConfigs[0].order)
-		return nil
-	}); err != nil || eachPaged != 10 {
-		t.Fatalf("ListMembersPaginatedEach: count=%d, err=%v", eachPaged, err)
+	}
+	if eachPaged != 10 {
+		t.Fatalf("ListMembersPaginatedSeq: count=%d", eachPaged)
 	}
 	for range q.ListMembersPaginatedSeq(ctx, ListMembersPaginatedParams{OrgID: 1, Sort: sortConfigs[0].order, Limit: 5}) {
 		break
 	}
-	if err := runtime.Each(q.ListMembersPaginatedSeq(ctx, ListMembersPaginatedParams{OrgID: 1, Sort: sortConfigs[0].order, Limit: 5}), func(r MemberItem) error {
-		return errStop
-	}); !errors.Is(err, errStop) {
-		t.Fatalf("expected errStop from ListMembersPaginatedEach, got %v", err)
-	}
-	if err := runtime.Each(q.ListMembersPaginatedSeq(ctx, ListMembersPaginatedParams{OrgID: 1, After: ListMembersPaginatedSeekAt(sortConfigs[1].order, ListMembersPaginatedSeekKey{}), Sort: sortConfigs[0].order, Limit: 5}), func(r MemberItem) error {
-		return nil
-	}); !errors.Is(err, runtime.ErrInvalidArgument) {
-		t.Fatalf("expected ErrInvalidArgument from ListMembersPaginatedEach for a cursor of another order, got %v", err)
+	if _, err := runtime.AppendTo(nil, q.ListMembersPaginatedSeq(ctx, ListMembersPaginatedParams{OrgID: 1, After: ListMembersPaginatedSeekAt(sortConfigs[1].order, ListMembersPaginatedSeekKey{}), Sort: sortConfigs[0].order, Limit: 5})); !errors.Is(err, runtime.ErrInvalidArgument) {
+		t.Fatalf("expected ErrInvalidArgument from ListMembersPaginatedSeq for a cursor of another order, got %v", err)
 	}
 
 	activeQ := ActiveOrgsQuery(plans)
 	cohortQ := CohortMemberIDsQuery(activeQ, minScore)
 	var eachSummary int
-	if err := runtime.Each(q.AggregateCohortInvoicesSeq(ctx, cohortQ, invStatus), func(r CohortInvoiceSummary) error {
+	for _, err := range q.AggregateCohortInvoicesSeq(ctx, cohortQ, invStatus) {
+		if err != nil {
+			t.Fatalf("AggregateCohortInvoicesSeq: %v", err)
+		}
 		eachSummary++
-		return nil
-	}); err != nil || eachSummary != len(wantSummary) {
-		t.Fatalf("AggregateCohortInvoicesEach: count=%d, err=%v", eachSummary, err)
+	}
+	if eachSummary != len(wantSummary) {
+		t.Fatalf("AggregateCohortInvoicesSeq: count=%d", eachSummary)
 	}
 	for range q.AggregateCohortInvoicesSeq(ctx, cohortQ, invStatus) {
 		break
 	}
-	if err := runtime.Each(q.AggregateCohortInvoicesSeq(ctx, cohortQ, invStatus), func(r CohortInvoiceSummary) error {
-		return errStop
-	}); !errors.Is(err, errStop) {
-		t.Fatalf("expected errStop from AggregateCohortInvoicesEach, got %v", err)
-	}
-	if err := runtime.Each(q.AggregateCohortInvoicesSeq(ctx, CohortMemberIDsQuery(ActiveOrgsQuery(nil), 0), invStatus), func(r CohortInvoiceSummary) error {
-		return nil
-	}); !errors.Is(err, runtime.ErrEmptySliceParam) {
-		t.Fatalf("expected ErrEmptySliceParam from AggregateCohortInvoicesEach, got %v", err)
+	if _, err := runtime.AppendTo(nil, q.AggregateCohortInvoicesSeq(ctx, CohortMemberIDsQuery(ActiveOrgsQuery(nil), 0), invStatus)); !errors.Is(err, runtime.ErrEmptySliceParam) {
+		t.Fatalf("expected ErrEmptySliceParam from AggregateCohortInvoicesSeq, got %v", err)
 	}
 
 	// Curried Query constructors & Expand helpers
@@ -454,6 +441,7 @@ func TestSaaSMultitenantPortalEndToEnd(t *testing.T) {
 	}, runtime.WithTxRetry(runtime.DefaultRetryPolicy())); err != nil {
 		t.Fatalf("PipelineTx: %v", err)
 	}
+	errStop := errors.New("stop iteration")
 	if err := q.PipelineTx(ctx, nil, func(p *Pipeline) error {
 		return errStop
 	}); !errors.Is(err, errStop) {

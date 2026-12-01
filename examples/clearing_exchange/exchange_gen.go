@@ -1282,7 +1282,7 @@ func (q *Queries) IngestOrders(ctx context.Context, rows []OrderSubmission, epoc
 		targetQ = q.WithTx(autoTx)
 		defer func() { _ = targetQ.Close() }()
 	}
-	out, err := runtime.Collect(targetQ.IngestOrdersSeq(ctx, rows, epochSeq, selectCols...))
+	out, err := runtime.AppendTo(nil, targetQ.IngestOrdersSeq(ctx, rows, epochSeq, selectCols...))
 	if autoTx != nil {
 		if err != nil {
 			_ = autoTx.Rollback()
@@ -1464,7 +1464,7 @@ func (q *Queries) IngestOrdersStreamSeq(ctx context.Context, seq iter.Seq2[Order
 // seq provides the rows of the collection parameter.
 // An empty seq inserts nothing (a successful no-op).
 func (q *Queries) IngestOrdersStream(ctx context.Context, seq iter.Seq2[OrderSubmission, error], epochSeq int64, selectCols ...IngestOrdersCols) ([]OrderAck, error) {
-	return runtime.Collect(q.IngestOrdersStreamSeq(ctx, seq, epochSeq, selectCols...))
+	return runtime.AppendTo(nil, q.IngestOrdersStreamSeq(ctx, seq, epochSeq, selectCols...))
 }
 
 // CancelOrdersByIDsCols selects output columns of CancelOrdersByIDs: OR the CancelOrdersByIDsCol<X> constants together. The zero value
@@ -1621,7 +1621,7 @@ func (q *Queries) CancelOrdersByIDs(ctx context.Context, cancelSeq int64, firmID
 		targetQ = q.WithTx(autoTx)
 		defer func() { _ = targetQ.Close() }()
 	}
-	out, err := runtime.Collect(targetQ.CancelOrdersByIDsSeq(ctx, cancelSeq, firmID, orderIDs, selectCols...))
+	out, err := runtime.AppendTo(nil, targetQ.CancelOrdersByIDsSeq(ctx, cancelSeq, firmID, orderIDs, selectCols...))
 	if autoTx != nil {
 		if err != nil {
 			_ = autoTx.Rollback()
@@ -1802,7 +1802,7 @@ func (q *Queries) CancelOrdersByIDsStreamSeq(ctx context.Context, cancelSeq int6
 // seq provides the rows of the collection parameter.
 // An empty seq is runtime.ErrEmptySliceParam, like an empty IN list.
 func (q *Queries) CancelOrdersByIDsStream(ctx context.Context, cancelSeq int64, firmID int64, seq iter.Seq2[int64, error], selectCols ...CancelOrdersByIDsCols) ([]OrderAck, error) {
-	return runtime.Collect(q.CancelOrdersByIDsStreamSeq(ctx, cancelSeq, firmID, seq, selectCols...))
+	return runtime.AppendTo(nil, q.CancelOrdersByIDsStreamSeq(ctx, cancelSeq, firmID, seq, selectCols...))
 }
 
 // ListOpenOrdersForSymbolCols selects output columns of ListOpenOrdersForSymbol: OR the ListOpenOrdersForSymbolCol<X> constants together. The zero value
@@ -1947,7 +1947,7 @@ func scanListOpenOrdersForSymbolRow(scanner interface{ Scan(...any) error }, dst
 }
 
 func (q *Queries) ListOpenOrdersForSymbol(ctx context.Context, symbol string, side string, limit int64, selectCols ...ListOpenOrdersForSymbolCols) ([]OpenOrderRow, error) {
-	return runtime.Collect(q.ListOpenOrdersForSymbolSeq(ctx, symbol, side, limit, selectCols...))
+	return runtime.AppendTo(nil, q.ListOpenOrdersForSymbolSeq(ctx, symbol, side, limit, selectCols...))
 }
 
 func (q *Queries) ListOpenOrdersForSymbolSeq(ctx context.Context, symbol string, side string, limit int64, selectCols ...ListOpenOrdersForSymbolCols) iter.Seq2[OpenOrderRow, error] {
@@ -3219,7 +3219,7 @@ func scanQueryRiskPositionsPageRow(scanner interface{ Scan(...any) error }, dst 
 }
 
 func (q *Queries) QueryRiskPositionsPage(ctx context.Context, p QueryRiskPositionsPageParams) ([]RiskPositionView, error) {
-	return runtime.Collect(q.QueryRiskPositionsPageSeq(ctx, p))
+	return runtime.AppendTo(nil, q.QueryRiskPositionsPageSeq(ctx, p))
 }
 
 func (q *Queries) QueryRiskPositionsPageSeq(ctx context.Context, p QueryRiskPositionsPageParams) iter.Seq2[RiskPositionView, error] {

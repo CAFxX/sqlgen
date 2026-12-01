@@ -367,7 +367,7 @@ func scanSearchMembersRow(scanner interface{ Scan(...any) error }, dst *MemberRo
 }
 
 func (q *Queries) SearchMembers(ctx context.Context, p SearchMembersParams) ([]MemberRow, error) {
-	return runtime.Collect(q.SearchMembersSeq(ctx, p))
+	return runtime.AppendTo(nil, q.SearchMembersSeq(ctx, p))
 }
 
 func (q *Queries) SearchMembersSeq(ctx context.Context, p SearchMembersParams) iter.Seq2[MemberRow, error] {
@@ -630,7 +630,7 @@ func scanListMembersPaginatedRow(scanner interface{ Scan(...any) error }, dst *M
 }
 
 func (q *Queries) ListMembersPaginated(ctx context.Context, p ListMembersPaginatedParams) ([]MemberItem, error) {
-	return runtime.Collect(q.ListMembersPaginatedSeq(ctx, p))
+	return runtime.AppendTo(nil, q.ListMembersPaginatedSeq(ctx, p))
 }
 
 func (q *Queries) ListMembersPaginatedSeq(ctx context.Context, p ListMembersPaginatedParams) iter.Seq2[MemberItem, error] {
@@ -943,7 +943,7 @@ func scanAggregateCohortInvoicesRow(scanner interface{ Scan(...any) error }, dst
 }
 
 func (q *Queries) AggregateCohortInvoices(ctx context.Context, memberQuery runtime.Query, invoiceStatus string, selectCols ...AggregateCohortInvoicesCols) ([]CohortInvoiceSummary, error) {
-	return runtime.Collect(q.AggregateCohortInvoicesSeq(ctx, memberQuery, invoiceStatus, selectCols...))
+	return runtime.AppendTo(nil, q.AggregateCohortInvoicesSeq(ctx, memberQuery, invoiceStatus, selectCols...))
 }
 
 func (q *Queries) AggregateCohortInvoicesSeq(ctx context.Context, memberQuery runtime.Query, invoiceStatus string, selectCols ...AggregateCohortInvoicesCols) iter.Seq2[CohortInvoiceSummary, error] {

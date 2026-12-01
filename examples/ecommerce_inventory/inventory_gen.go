@@ -394,7 +394,7 @@ func (q *Queries) GetInventoryBySKUs(ctx context.Context, keys []SKUKey, selectC
 		targetQ = q.WithTx(autoTx)
 		defer func() { _ = targetQ.Close() }()
 	}
-	out, err := runtime.Collect(targetQ.GetInventoryBySKUsSeq(ctx, keys, selectCols...))
+	out, err := runtime.AppendTo(nil, targetQ.GetInventoryBySKUsSeq(ctx, keys, selectCols...))
 	if autoTx != nil {
 		if err != nil {
 			_ = autoTx.Rollback()
@@ -805,7 +805,7 @@ func scanStreamFulfilledOrdersRow(scanner interface{ Scan(...any) error }, dst *
 }
 
 func (q *Queries) StreamFulfilledOrders(ctx context.Context, cutoffTs int64, selectCols ...StreamFulfilledOrdersCols) ([]FulfilledOrder, error) {
-	return runtime.Collect(q.StreamFulfilledOrdersSeq(ctx, cutoffTs, selectCols...))
+	return runtime.AppendTo(nil, q.StreamFulfilledOrdersSeq(ctx, cutoffTs, selectCols...))
 }
 
 func (q *Queries) StreamFulfilledOrdersSeq(ctx context.Context, cutoffTs int64, selectCols ...StreamFulfilledOrdersCols) iter.Seq2[FulfilledOrder, error] {

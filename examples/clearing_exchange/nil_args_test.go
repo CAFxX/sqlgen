@@ -19,15 +19,11 @@ func TestNilIteratorAndCallbackArgumentsAreErrors(t *testing.T) {
 	}
 	_, manyStream := q.IngestOrdersStream(ctx, nil, 0)
 	for name, err := range map[string]error{
-		"many StreamSeq":              seqErr,
-		"many Stream":                 manyStream,
-		"Stream":                      stream,
-		"IngestOrdersEach":            runtime.Each(q.IngestOrdersSeq(ctx, nil, 0), nil),
-		"CancelOrdersByIDsEach":       runtime.Each(q.CancelOrdersByIDsSeq(ctx, 0, 0, nil), nil),
-		"ListOpenOrdersForSymbolEach": runtime.Each(q.ListOpenOrdersForSymbolSeq(ctx, "", "", 0), nil),
-		"QueryRiskPositionsPageEach":  runtime.Each(q.QueryRiskPositionsPageSeq(ctx, QueryRiskPositionsPageParams{}), nil),
-		"InTx":                        q.InTx(ctx, nil, nil),
-		"PipelineTx":                  q.PipelineTx(ctx, nil, nil),
+		"many StreamSeq": seqErr,
+		"many Stream":    manyStream,
+		"Stream":         stream,
+		"InTx":           q.InTx(ctx, nil, nil),
+		"PipelineTx":     q.PipelineTx(ctx, nil, nil),
 	} {
 		if !errors.Is(err, runtime.ErrNilArgument) {
 			t.Errorf("%s: err = %v, want runtime.ErrNilArgument", name, err)

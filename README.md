@@ -47,8 +47,8 @@ n, err := q.CountItems(ctx)                 // (int64, error)
 res, err := q.InsertItems(ctx, newItems)    // chunked automatically; an empty slice is a no-op
 ```
 
-A `many` statement has two forms, `X` (a slice) and `XSeq` (an iterator); `runtime.Collect`, `runtime.AppendTo`
-and `runtime.Each` consume any iterator as a new slice, appended to yours, or through a callback.
+A `many` statement has two forms, `X` (a slice) and `XSeq` (an iterator: `for row, err := range q.XSeq(ctx, ...)`);
+`runtime.AppendTo(dst, seq)` appends any iterator's rows to your slice (`dst[:0]` reuses a buffer, `nil` gives a new slice).
 
 Typed output columns and parameters, slices (`IN (:ids:[]int64)`), multi-row tuple inserts with automatic
 wire-limit-aware batching and streaming, optional `{?Flag: ...}` blocks, keyset pagination (`Seek`/`Order`),

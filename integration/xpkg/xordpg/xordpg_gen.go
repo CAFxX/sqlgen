@@ -300,7 +300,7 @@ func scanProductsRow(scanner interface{ Scan(...any) error }, dst *Product, colM
 }
 
 func (q *Queries) Products(ctx context.Context, skus runtime.Query, selectCols ...ProductsCols) ([]Product, error) {
-	return runtime.Collect(q.ProductsSeq(ctx, skus, selectCols...))
+	return runtime.AppendTo(nil, q.ProductsSeq(ctx, skus, selectCols...))
 }
 
 func (q *Queries) ProductsSeq(ctx context.Context, skus runtime.Query, selectCols ...ProductsCols) iter.Seq2[Product, error] {

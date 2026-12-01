@@ -22,7 +22,7 @@ Everything below is the whole surface; each item has one spelling and the sectio
   - on every `*Queries`: `WithTx(tx)`, `InTx(ctx, opts, fn, ...runtime.TxOption)`, `Pipeline(ctx)`, `PipelineTx(ctx, opts, fn, ...)`, `WithPrepared(bool)`, `CacheStats()`, `Close()`; package-level `New(db, ...runtime.CacheOption)`.
 - **Commands**: `sqlgen` (generate, `-check`) and `sqlgen-verify` (check the configuration against a database, module `github.com/CAFxX/sqlgen/verify`).
 - **Runtime user API** (import `github.com/CAFxX/sqlgen/runtime`; the generated file declares no aliases):
-  - reading: `Collect`, `AppendTo`, `Each` (+ `ErrStop`), `FromSlice`, `FromSeq`, `MapSeq2`.
+  - reading: `AppendTo`, `FromSlice`, `FromSeq`, `MapSeq2` (rows are consumed with range-over-func).
   - values: `Query`. (A statement's column mask, order and cursor are generated types of the statement, `NameCols`, `NameOrder` and `NameSeek`; `runtime.Order`, `runtime.Seek` and `runtime.OrCols` are what generated code builds them with.)
   - transactions: `WithTxRetry`, `DefaultRetryPolicy`, `TxRetryPolicy`.
   - pipelines: futures (`ExecFuture`, `RowFuture`, `SliceFuture`: `Rows{Eq,Gt,Ge,Lt,Le}`, `Found`, `NotFound`, `AssertRows`, `AssertFound`, `Label`, `WhereCol`, `Result`, `Get`), `PipelineCond` (`And`, `Or`, `Not`), `p.If(cond, fn).ElseIf(cond, fn).Else(fn)` (`IfChain`: `Taken(i)`, `Skipped`), `p.Abort`, `p.Flush`, `AssertionError`.
@@ -558,16 +558,19 @@ For a `kind: many` statement `<Name>` there are exactly two methods:
 
 `<RowType>` is the row struct (`<Name>Row`, or your `result_type`), or, for a statement with a single output column and no `result_type`, the column's own type (`int64`, `time.Time`, `[]byte`, `*string`, ...): `q.CountUsers(ctx) (int64, error)`, `q.UserEmails(ctx) ([]string, error)`.
 
-The other consumption styles are helpers over the iterator, in `runtime`, and work for every `iter.Seq2[T, error]` (every `<Name>Seq`, `<Name>StreamSeq`, `runtime.MapSeq2(...)`):
-- `runtime.Collect(seq) ([]T, error)` — the rows as a new slice (what `q.<Name>` does). On an error it returns `(nil, err)`, never a partial slice.
-- `runtime.AppendTo(dst []T, seq) ([]T, error)` — appends the rows to the caller's slice (like `append`: use the returned slice, which reuses `dst`'s backing array while its capacity suffices; pass `buf[:0]` to reuse a buffer across calls and avoid growing a new slice per call). On an error it returns `(dst, err)` with `dst` exactly as you passed it, so the data you already held is never dropped. It allocates nothing beyond what `append` grows.
-- `runtime.Each(seq, fn func(T) error) error` — invokes `fn` for each row, in order. The first error of the sequence or of `fn` stops the iteration and is returned unchanged; `fn` returns `runtime.ErrStop` (or an error wrapping it) to end the iteration early without an error (`Each` then returns `nil`). A nil `seq` or `fn` is `runtime.ErrNilArgument`. A panic in `fn` still releases the rows.
+Iterate with a `for row, err := range q.<Name>Seq(ctx, ...)` loop: it is the way to consume rows one at a time (check `err` first on every iteration; `break`, `return` and a panic in the body all release the rows). To gather the rows into a slice there is one helper in `runtime`, which works for every `iter.Seq2[T, error]` (every `<Name>Seq`, `<Name>StreamSeq`, `runtime.MapSeq2(...)`):
+- `runtime.AppendTo(dst []T, seq) ([]T, error)` — appends the rows to the caller's slice (like `append`: use the returned slice, which reuses `dst`'s backing array while its capacity suffices; pass `buf[:0]` to reuse a buffer across calls and avoid growing a new slice per call; pass `nil` to get a new slice, which is what `q.<Name>` does). On an error it returns `(dst, err)` with `dst` exactly as you passed it, so the data you already held is never dropped (never a partial slice). It allocates nothing beyond what `append` grows. A nil `seq` is `runtime.ErrNilArgument`.
 
 ```go
-rows, err := runtime.AppendTo(buf[:0], q.ListOpenOrdersSeq(ctx, symbol))        // reuse a buffer
-err = runtime.Each(q.ListOpenOrdersSeq(ctx, symbol), func(o OpenOrderRow) error { // callback style
-    return process(o)
-})
+for o, err := range q.ListOpenOrdersSeq(ctx, symbol) { // one row at a time
+    if err != nil {
+        return err
+    }
+    if err := process(o); err != nil {
+        return err
+    }
+}
+rows, err := runtime.AppendTo(buf[:0], q.ListOpenOrdersSeq(ctx, symbol)) // reuse a buffer
 ```
 
 ---
@@ -614,13 +617,12 @@ When a statement is chunked (it is decomposable, see above), whether its collect
 
 `seq` is the only source of rows. With the struct argument style (`q.<Name>Stream(ctx, p, seq)`) the collection field of `p` must be empty: setting it returns an error matching `runtime.ErrInvalidArgument` that names the field (it used to be silently ignored). Emptiness follows the same structural rule as the plain method: an empty `seq` for an `INSERT ... VALUES` statement is a successful no-op, for a tuple `IN (...)` list it is `runtime.ErrEmptySliceParam` (nothing is sent).
 
-**Atomicity.** `<Name>` of more than one chunk runs in its own transaction (all or nothing, unless called on a `WithTx`/`InTx` query, which uses the caller's): when a later chunk fails, the earlier ones are rolled back. A stream is not one transaction: every flush (up to `256` items) is atomic, but an error or a cancelled context part-way leaves the earlier flushes committed. Run the stream inside `q.InTx` for all-or-nothing ingestion. An error yielded by `seq` stops the stream and is returned (or yielded) as-is. A nil `seq` (and a nil callback passed to `runtime.Each`, `InTx` or `PipelineTx`) returns `runtime.ErrNilArgument` instead of panicking. A stream of an empty iterator inserts nothing (section 2.3).
+**Atomicity.** `<Name>` of more than one chunk runs in its own transaction (all or nothing, unless called on a `WithTx`/`InTx` query, which uses the caller's): when a later chunk fails, the earlier ones are rolled back. A stream is not one transaction: every flush (up to `256` items) is atomic, but an error or a cancelled context part-way leaves the earlier flushes committed. Run the stream inside `q.InTx` for all-or-nothing ingestion. An error yielded by `seq` stops the stream and is returned (or yielded) as-is. A nil `seq` (and a nil callback passed to `InTx` or `PipelineTx`) returns `runtime.ErrNilArgument` instead of panicking. A stream of an empty iterator inserts nothing (section 2.3).
 
 **Iterator Adapters in `runtime`** (all return plain `iter.Seq2[T, error]`):
 - `runtime.FromSlice(items []T) iter.Seq2[T, error]` — wraps an in-memory slice.
 - `runtime.FromSeq(seq iter.Seq[T]) iter.Seq2[T, error]` — wraps a non-error `iter.Seq[T]`.
 - `runtime.MapSeq2(seq iter.Seq2[In, error], fn func(In) (Out, error)) iter.Seq2[Out, error]` — transforms a streaming query (`q.StreamOrdersSeq(...)`) directly into the input stream of a `<Name>Stream` or `<Name>StreamSeq` in $O(1)$ memory; the first error from `seq` or `fn` ends the stream.
-- `runtime.MapSeq(seq iter.Seq2[In, error], fn func(In) Out) iter.Seq2[Out, error]` — infallible mapping helper.
 
 ```go
 // Insert a slice through the streaming path:

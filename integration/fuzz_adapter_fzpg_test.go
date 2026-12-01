@@ -128,18 +128,18 @@ func pageParamsFzpg(s fzPageArgs) fzpg.FzPageParams {
 func (a *fzpgAPI) SearchV(ctx context.Context, s fzSearchArgs) fzVar {
 	p := searchParamsFzpg(s)
 	return varFzpg(func(dst []fzpg.FzRow) ([]fzpg.FzRow, error) { return runtime.AppendTo(dst, a.q.FzSearchSeq(ctx, p)) },
-		a.q.FzSearchSeq(ctx, p), func(fn func(fzpg.FzRow) error) error { return runtime.Each(a.q.FzSearchSeq(ctx, p), fn) })
+		a.q.FzSearchSeq(ctx, p), func(fn func(fzpg.FzRow) error) error { return eachSeq(a.q.FzSearchSeq(ctx, p), fn) })
 }
 
 func (a *fzpgAPI) PageV(ctx context.Context, s fzPageArgs) fzVar {
 	p := pageParamsFzpg(s)
 	return varFzpg(func(dst []fzpg.FzRow) ([]fzpg.FzRow, error) { return runtime.AppendTo(dst, a.q.FzPageSeq(ctx, p)) },
-		a.q.FzPageSeq(ctx, p), func(fn func(fzpg.FzRow) error) error { return runtime.Each(a.q.FzPageSeq(ctx, p), fn) })
+		a.q.FzPageSeq(ctx, p), func(fn func(fzpg.FzRow) error) error { return eachSeq(a.q.FzPageSeq(ctx, p), fn) })
 }
 
 func (a *fzpgAPI) ByIDsV(ctx context.Context, ids []int64) fzVar {
 	return varFzpg(func(dst []fzpg.FzRow) ([]fzpg.FzRow, error) { return runtime.AppendTo(dst, a.q.FzByIDsSeq(ctx, ids)) },
-		a.q.FzByIDsSeq(ctx, ids), func(fn func(fzpg.FzRow) error) error { return runtime.Each(a.q.FzByIDsSeq(ctx, ids), fn) })
+		a.q.FzByIDsSeq(ctx, ids), func(fn func(fzpg.FzRow) error) error { return eachSeq(a.q.FzByIDsSeq(ctx, ids), fn) })
 }
 
 func (a *fzpgAPI) ByKeysV(ctx context.Context, keys [][2]int64) fzVar {
@@ -148,7 +148,7 @@ func (a *fzpgAPI) ByKeysV(ctx context.Context, keys [][2]int64) fzVar {
 		ks[i] = fzpg.FzKey{Grp: k[0], K1: k[1]}
 	}
 	return varFzpg(func(dst []fzpg.FzRow) ([]fzpg.FzRow, error) { return runtime.AppendTo(dst, a.q.FzByKeysSeq(ctx, ks)) },
-		a.q.FzByKeysSeq(ctx, ks), func(fn func(fzpg.FzRow) error) error { return runtime.Each(a.q.FzByKeysSeq(ctx, ks), fn) })
+		a.q.FzByKeysSeq(ctx, ks), func(fn func(fzpg.FzRow) error) error { return eachSeq(a.q.FzByKeysSeq(ctx, ks), fn) })
 }
 
 func fromTRowsFzpg(rows []fzpg.FzTypedRow, err error) ([]fzTRow, error) {
@@ -354,7 +354,7 @@ func (a *fzpgAPI) InsertRet(ctx context.Context, rows []fzRow, mode int) ([]fzOu
 	case 1:
 		return outsFzpg(a.q.FzInsertRetStream(ctx, src))
 	case 2:
-		return outsFzpg(runtime.Collect(a.q.FzInsertRetStreamSeq(ctx, src)))
+		return outsFzpg(runtime.AppendTo(nil, a.q.FzInsertRetStreamSeq(ctx, src)))
 	}
 	return outsFzpg(a.q.FzInsertRet(ctx, toNewsFzpg(rows)))
 }

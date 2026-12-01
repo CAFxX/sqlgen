@@ -2,7 +2,6 @@ package runtime
 
 import (
 	"errors"
-	"fmt"
 	"iter"
 	"slices"
 	"testing"
@@ -26,19 +25,20 @@ func seqOf(rows []int, failAt int, failure error) iter.Seq2[int, error] {
 	}
 }
 
-func TestCollectAppendToEach(t *testing.T) {
+func TestAppendTo(t *testing.T) {
 	boom := errors.New("boom")
 	rows := []int{1, 2, 3, 4}
 
-	got, err := Collect(seqOf(rows, -1, nil))
+	// AppendTo(nil, seq) gathers every row into a new slice.
+	got, err := AppendTo(nil, seqOf(rows, -1, nil))
 	if err != nil || !slices.Equal(got, rows) {
-		t.Fatalf("Collect = %v, %v", got, err)
+		t.Fatalf("AppendTo(nil, rows) = %v, %v", got, err)
 	}
-	if got, err := Collect(seqOf(nil, -1, nil)); err != nil || got != nil || len(got) != 0 {
-		t.Fatalf("Collect of no rows = %#v, %v; want a nil slice and no error", got, err)
+	if got, err := AppendTo(nil, seqOf(nil, -1, nil)); err != nil || got != nil || len(got) != 0 {
+		t.Fatalf("AppendTo(nil, no rows) = %#v, %v; want a nil slice and no error", got, err)
 	}
-	if got, err := Collect(seqOf(rows, 2, boom)); !errors.Is(err, boom) || got != nil {
-		t.Fatalf("Collect on error = %v, %v; want nil and the error", got, err)
+	if got, err := AppendTo(nil, seqOf(rows, 2, boom)); !errors.Is(err, boom) || got != nil {
+		t.Fatalf("AppendTo(nil, failing seq) = %v, %v; want nil and the error", got, err)
 	}
 
 	// AppendTo keeps the caller's data and appends after it.
@@ -62,85 +62,6 @@ func TestCollectAppendToEach(t *testing.T) {
 	if out, err := AppendTo(dst, nil); !errors.Is(err, ErrNilArgument) || len(out) != 2 {
 		t.Fatalf("AppendTo(nil seq) = %v, %v", out, err)
 	}
-
-	// Each: in order; the callback's error is returned unchanged and stops the iteration.
-	var seen []int
-	if err := Each(seqOf(rows, -1, nil), func(v int) error { seen = append(seen, v); return nil }); err != nil || !slices.Equal(seen, rows) {
-		t.Fatalf("Each = %v, %v", seen, err)
-	}
-	seen = nil
-	if err := Each(seqOf(rows, -1, nil), func(v int) error {
-		seen = append(seen, v)
-		if v == 2 {
-			return boom
-		}
-		return nil
-	}); err != boom || !slices.Equal(seen, []int{1, 2}) {
-		t.Fatalf("Each with failing callback = %v, %v", seen, err)
-	}
-	// ErrStop ends the iteration early without an error.
-	seen = nil
-	if err := Each(seqOf(rows, -1, nil), func(v int) error {
-		seen = append(seen, v)
-		if v == 3 {
-			return ErrStop
-		}
-		return nil
-	}); err != nil || !slices.Equal(seen, []int{1, 2, 3}) {
-		t.Fatalf("Each with ErrStop = %v, %v", seen, err)
-	}
-	// A wrapped ErrStop stops just as cleanly.
-	seen = nil
-	if err := Each(seqOf(rows, -1, nil), func(v int) error {
-		seen = append(seen, v)
-		if v == 2 {
-			return fmt.Errorf("done early: %w", ErrStop)
-		}
-		return nil
-	}); err != nil || !slices.Equal(seen, []int{1, 2}) {
-		t.Fatalf("Each with wrapped ErrStop = %v, %v", seen, err)
-	}
-	// ErrStop is a callback-only signal: a sequence error wrapping it is still returned.
-	seqStop := fmt.Errorf("driver: %w", ErrStop)
-	if err := Each(seqOf(rows, 1, seqStop), func(int) error { return nil }); err != seqStop {
-		t.Fatalf("Each on a sequence failing with a wrapped ErrStop = %v", err)
-	}
-	// An error from the sequence is returned and the callback is not called for it.
-	seen = nil
-	if err := Each(seqOf(rows, 2, boom), func(v int) error { seen = append(seen, v); return nil }); !errors.Is(err, boom) || !slices.Equal(seen, []int{1, 2}) {
-		t.Fatalf("Each on a failing sequence = %v, %v", seen, err)
-	}
-	if err := Each(seqOf(rows, -1, nil), nil); !errors.Is(err, ErrNilArgument) {
-		t.Fatalf("Each(nil fn) = %v", err)
-	}
-	if err := Each[int](nil, func(int) error { return nil }); !errors.Is(err, ErrNilArgument) {
-		t.Fatalf("Each(nil seq) = %v", err)
-	}
-}
-
-// A panic in the callback unwinds through the sequence, whose deferred cleanup (releasing the rows of a
-// generated <Name>Seq) must run.
-func TestEachPanicRunsSequenceCleanup(t *testing.T) {
-	released := false
-	seq := func(yield func(int, error) bool) {
-		defer func() { released = true }()
-		for i := 0; ; i++ {
-			if !yield(i, nil) {
-				return
-			}
-		}
-	}
-	func() {
-		defer func() {
-			if r := recover(); r != "cb" {
-				t.Fatalf("recovered %v, want the callback's panic", r)
-			}
-		}()
-		_ = Each(seq, func(int) error { panic("cb") })
-	}()
-	if !released {
-		t.Fatal("the sequence's cleanup did not run after a panic in the callback")
-	}
 }
 
 // The helpers add nothing to the allocations of the append itself (the closure handed to the sequence stays
@@ -152,12 +73,8 @@ func TestSeqHelpersAllocations(t *testing.T) {
 	if n := testing.AllocsPerRun(100, func() { dst, _ = AppendTo(dst[:0], seq) }); n != 0 {
 		t.Errorf("AppendTo into a slice with capacity: %v allocs/op, want 0", n)
 	}
-	sum := 0
-	if n := testing.AllocsPerRun(100, func() { _ = Each(seq, func(v int) error { sum += v; return nil }) }); n != 0 {
-		t.Errorf("Each: %v allocs/op, want 0", n)
-	}
-	if n := testing.AllocsPerRun(100, func() { _, _ = Collect(seq) }); n > 7 {
-		t.Errorf("Collect of 64 rows: %v allocs/op; want only the slice growth (<=7)", n)
+	if n := testing.AllocsPerRun(100, func() { _, _ = AppendTo(nil, seq) }); n > 7 {
+		t.Errorf("AppendTo(nil, 64 rows): %v allocs/op; want only the slice growth (<=7)", n)
 	}
 }
 

@@ -691,11 +691,11 @@ func TestE2EFixedArityAndDualConsumption(t *testing.T) {
 	}
 
 	var eachIDs []int64
-	if err := runtime.Each(q.ListUsersByIDsSeq(ctx, []int64{4, 6}), func(u User) error {
+	for u, err := range q.ListUsersByIDsSeq(ctx, []int64{4, 6}) {
+		if err != nil {
+			t.Fatalf("ListUsersByIDsSeq: %v", err)
+		}
 		eachIDs = append(eachIDs, u.ID)
-		return nil
-	}); err != nil {
-		t.Fatalf("ListUsersByIDsEach: %v", err)
 	}
 	if !slices.Equal(eachIDs, []int64{4, 6}) {
 		t.Fatalf("unexpected eachIDs: %v", eachIDs)
@@ -1736,8 +1736,10 @@ func TestGeneratorAndE2EAdditionalCoverage(t *testing.T) {
 			t.Fatalf("InsertUsersBatchReturningSeq: %v", err)
 		}
 	}
-	_ = runtime.Each(q.InsertUsersBatchReturningSeq(ctx, []BatchUserInput{{ID: 5, Name: "e", Points: 50}}), func(InsertUsersBatchReturningRow) error { return nil })
-	_ = runtime.Each(q.InsertUsersBatchReturningSeq(ctx, []BatchUserInput{{ID: 6, Name: "f", Points: 60}}), func(InsertUsersBatchReturningRow) error { return nil })
+	for range q.InsertUsersBatchReturningSeq(ctx, []BatchUserInput{{ID: 5, Name: "e", Points: 50}}) {
+	}
+	for range q.InsertUsersBatchReturningSeq(ctx, []BatchUserInput{{ID: 6, Name: "f", Points: 60}}) {
+	}
 	if _, err := q.InsertUsersBatchReturningStream(ctx, runtime.FromSlice([]BatchUserInput{{ID: 7, Name: "g", Points: 70}})); err != nil {
 		t.Fatalf("InsertUsersBatchReturningStream: %v", err)
 	}
@@ -1765,14 +1767,16 @@ func TestGeneratorAndE2EAdditionalCoverage(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	_ = runtime.Each(q.SelectUserProfileSubsetSeq(ctx, SelectUserProfileSubsetParams{OrgID: 1}), func(SelectUserProfileSubsetRow) error { return nil })
+	for range q.SelectUserProfileSubsetSeq(ctx, SelectUserProfileSubsetParams{OrgID: 1}) {
+	}
 
 	for _, err := range q.SearchUsersCoupledSeq(ctx, SearchUsersCoupledParams{}) {
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	_ = runtime.Each(q.SearchUsersCoupledSeq(ctx, SearchUsersCoupledParams{}), func(SearchUsersCoupledRow) error { return nil })
+	for range q.SearchUsersCoupledSeq(ctx, SearchUsersCoupledParams{}) {
+	}
 	_ = SearchUsersCoupledQuery(SearchUsersCoupledParams{})
 
 	for _, err := range q.PageUsersSeq(ctx, PageUsersParams{Limit: 5}) {
@@ -1780,7 +1784,8 @@ func TestGeneratorAndE2EAdditionalCoverage(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	_ = runtime.Each(q.PageUsersSeq(ctx, PageUsersParams{Limit: 5}), func(PageUsersRow) error { return nil })
+	for range q.PageUsersSeq(ctx, PageUsersParams{Limit: 5}) {
+	}
 	_, _ = runtime.AppendTo(nil, q.PageUsersSeq(ctx, PageUsersParams{Limit: 5}))
 
 	for _, err := range q.UsersFromCTEAndInSubquerySeq(ctx, PageUsersQuery(PageUsersParams{Limit: 5}), SubUserIDsByScoreQuery(0)) {
@@ -1788,7 +1793,8 @@ func TestGeneratorAndE2EAdditionalCoverage(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	_ = runtime.Each(q.UsersFromCTEAndInSubquerySeq(ctx, PageUsersQuery(PageUsersParams{Limit: 5}), SubUserIDsByScoreQuery(0)), func(UsersFromCTEAndInSubqueryRow) error { return nil })
+	for range q.UsersFromCTEAndInSubquerySeq(ctx, PageUsersQuery(PageUsersParams{Limit: 5}), SubUserIDsByScoreQuery(0)) {
+	}
 	_, _ = runtime.AppendTo(nil, q.UsersFromCTEAndInSubquerySeq(ctx, PageUsersQuery(PageUsersParams{Limit: 5}), SubUserIDsByScoreQuery(0)))
 	_ = UsersFromCTEAndInSubqueryQuery(PageUsersQuery(PageUsersParams{Limit: 5}), SubUserIDsByScoreQuery(0))
 
@@ -1797,7 +1803,8 @@ func TestGeneratorAndE2EAdditionalCoverage(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	_ = runtime.Each(q.PageQuadSeq(ctx, PageQuadParams{Limit: 5}), func(QuadItem) error { return nil })
+	for range q.PageQuadSeq(ctx, PageQuadParams{Limit: 5}) {
+	}
 	_, _ = runtime.AppendTo(nil, q.PageQuadSeq(ctx, PageQuadParams{Limit: 5}))
 
 	// Pipeline queueing methods for all statements

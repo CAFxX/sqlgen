@@ -1547,7 +1547,7 @@ func scanFzSearchRow(scanner interface{ Scan(...any) error }, dst *FzRow, colMas
 }
 
 func (q *Queries) FzSearch(ctx context.Context, p FzSearchParams) ([]FzRow, error) {
-	return runtime.Collect(q.FzSearchSeq(ctx, p))
+	return runtime.AppendTo(nil, q.FzSearchSeq(ctx, p))
 }
 
 func (q *Queries) FzSearchSeq(ctx context.Context, p FzSearchParams) iter.Seq2[FzRow, error] {
@@ -1762,7 +1762,7 @@ func scanFzNarrowRow(scanner interface{ Scan(...any) error }, dst *FzNarrowRow, 
 }
 
 func (q *Queries) FzNarrow(ctx context.Context, p FzNarrowParams) ([]FzNarrowRow, error) {
-	return runtime.Collect(q.FzNarrowSeq(ctx, p))
+	return runtime.AppendTo(nil, q.FzNarrowSeq(ctx, p))
 }
 
 func (q *Queries) FzNarrowSeq(ctx context.Context, p FzNarrowParams) iter.Seq2[FzNarrowRow, error] {
@@ -2134,7 +2134,7 @@ func scanFzPageRow(scanner interface{ Scan(...any) error }, dst *FzRow, colMask 
 }
 
 func (q *Queries) FzPage(ctx context.Context, p FzPageParams) ([]FzRow, error) {
-	return runtime.Collect(q.FzPageSeq(ctx, p))
+	return runtime.AppendTo(nil, q.FzPageSeq(ctx, p))
 }
 
 func (q *Queries) FzPageSeq(ctx context.Context, p FzPageParams) iter.Seq2[FzRow, error] {
@@ -2484,7 +2484,7 @@ func scanFzAggRow(scanner interface{ Scan(...any) error }, dst *FzAggRow, colMas
 }
 
 func (q *Queries) FzAgg(ctx context.Context, p FzAggParams) ([]FzAggRow, error) {
-	return runtime.Collect(q.FzAggSeq(ctx, p))
+	return runtime.AppendTo(nil, q.FzAggSeq(ctx, p))
 }
 
 func (q *Queries) FzAggSeq(ctx context.Context, p FzAggParams) iter.Seq2[FzAggRow, error] {
@@ -2744,7 +2744,7 @@ func (q *Queries) FzByKeys(ctx context.Context, keys []FzKey, selectCols ...FzBy
 		targetQ = q.WithTx(autoTx)
 		defer func() { _ = targetQ.Close() }()
 	}
-	out, err := runtime.Collect(targetQ.FzByKeysSeq(ctx, keys, selectCols...))
+	out, err := runtime.AppendTo(nil, targetQ.FzByKeysSeq(ctx, keys, selectCols...))
 	if autoTx != nil {
 		if err != nil {
 			_ = autoTx.Rollback()
@@ -2920,7 +2920,7 @@ func (q *Queries) FzByKeysStreamSeq(ctx context.Context, seq iter.Seq2[FzKey, er
 // seq provides the rows of the collection parameter.
 // An empty seq is runtime.ErrEmptySliceParam, like an empty IN list.
 func (q *Queries) FzByKeysStream(ctx context.Context, seq iter.Seq2[FzKey, error], selectCols ...FzByKeysCols) ([]FzRow, error) {
-	return runtime.Collect(q.FzByKeysStreamSeq(ctx, seq, selectCols...))
+	return runtime.AppendTo(nil, q.FzByKeysStreamSeq(ctx, seq, selectCols...))
 }
 
 // FzByIDsCols selects output columns of FzByIDs: OR the FzByIDsCol<X> constants together. The zero value
@@ -3109,7 +3109,7 @@ func (q *Queries) FzByIDs(ctx context.Context, ids []int64, selectCols ...FzByID
 		targetQ = q.WithTx(autoTx)
 		defer func() { _ = targetQ.Close() }()
 	}
-	out, err := runtime.Collect(targetQ.FzByIDsSeq(ctx, ids, selectCols...))
+	out, err := runtime.AppendTo(nil, targetQ.FzByIDsSeq(ctx, ids, selectCols...))
 	if autoTx != nil {
 		if err != nil {
 			_ = autoTx.Rollback()
@@ -3271,7 +3271,7 @@ func (q *Queries) FzByIDsStreamSeq(ctx context.Context, seq iter.Seq2[int64, err
 // seq provides the rows of the collection parameter.
 // An empty seq is runtime.ErrEmptySliceParam, like an empty IN list.
 func (q *Queries) FzByIDsStream(ctx context.Context, seq iter.Seq2[int64, error], selectCols ...FzByIDsCols) ([]FzRow, error) {
-	return runtime.Collect(q.FzByIDsStreamSeq(ctx, seq, selectCols...))
+	return runtime.AppendTo(nil, q.FzByIDsStreamSeq(ctx, seq, selectCols...))
 }
 
 type FzBumpParams struct {
@@ -3919,7 +3919,7 @@ func scanFzSubsRow(scanner interface{ Scan(...any) error }, dst *FzRow, colMask 
 }
 
 func (q *Queries) FzSubs(ctx context.Context, p FzSubsParams) ([]FzRow, error) {
-	return runtime.Collect(q.FzSubsSeq(ctx, p))
+	return runtime.AppendTo(nil, q.FzSubsSeq(ctx, p))
 }
 
 func (q *Queries) FzSubsSeq(ctx context.Context, p FzSubsParams) iter.Seq2[FzRow, error] {
@@ -4138,7 +4138,7 @@ func scanFzJoinRow(scanner interface{ Scan(...any) error }, dst *FzJoinRow, colM
 }
 
 func (q *Queries) FzJoin(ctx context.Context, p FzJoinParams) ([]FzJoinRow, error) {
-	return runtime.Collect(q.FzJoinSeq(ctx, p))
+	return runtime.AppendTo(nil, q.FzJoinSeq(ctx, p))
 }
 
 func (q *Queries) FzJoinSeq(ctx context.Context, p FzJoinParams) iter.Seq2[FzJoinRow, error] {
@@ -4624,7 +4624,7 @@ func scanFzTypedSearchRow(scanner interface{ Scan(...any) error }, dst *FzTypedR
 }
 
 func (q *Queries) FzTypedSearch(ctx context.Context, p FzTypedSearchParams) ([]FzTypedRow, error) {
-	return runtime.Collect(q.FzTypedSearchSeq(ctx, p))
+	return runtime.AppendTo(nil, q.FzTypedSearchSeq(ctx, p))
 }
 
 func (q *Queries) FzTypedSearchSeq(ctx context.Context, p FzTypedSearchParams) iter.Seq2[FzTypedRow, error] {
@@ -4896,7 +4896,7 @@ func scanFzTypedPageRow(scanner interface{ Scan(...any) error }, dst *FzTypedRow
 }
 
 func (q *Queries) FzTypedPage(ctx context.Context, after FzTypedPageSeek, sort FzTypedPageOrder, limit int64, selectCols ...FzTypedPageCols) ([]FzTypedRow, error) {
-	return runtime.Collect(q.FzTypedPageSeq(ctx, after, sort, limit, selectCols...))
+	return runtime.AppendTo(nil, q.FzTypedPageSeq(ctx, after, sort, limit, selectCols...))
 }
 
 func (q *Queries) FzTypedPageSeq(ctx context.Context, after FzTypedPageSeek, sort FzTypedPageOrder, limit int64, selectCols ...FzTypedPageCols) iter.Seq2[FzTypedRow, error] {
@@ -5121,7 +5121,7 @@ func (q *Queries) FzInsertRet(ctx context.Context, rows []FzNew, selectCols ...F
 		targetQ = q.WithTx(autoTx)
 		defer func() { _ = targetQ.Close() }()
 	}
-	out, err := runtime.Collect(targetQ.FzInsertRetSeq(ctx, rows, selectCols...))
+	out, err := runtime.AppendTo(nil, targetQ.FzInsertRetSeq(ctx, rows, selectCols...))
 	if autoTx != nil {
 		if err != nil {
 			_ = autoTx.Rollback()
@@ -5304,7 +5304,7 @@ func (q *Queries) FzInsertRetStreamSeq(ctx context.Context, seq iter.Seq2[FzNew,
 // seq provides the rows of the collection parameter.
 // An empty seq inserts nothing (a successful no-op).
 func (q *Queries) FzInsertRetStream(ctx context.Context, seq iter.Seq2[FzNew, error], selectCols ...FzInsertRetCols) ([]FzOut, error) {
-	return runtime.Collect(q.FzInsertRetStreamSeq(ctx, seq, selectCols...))
+	return runtime.AppendTo(nil, q.FzInsertRetStreamSeq(ctx, seq, selectCols...))
 }
 
 // FzDeleteRetCols selects output columns of FzDeleteRet: OR the FzDeleteRetCol<X> constants together. The zero value
@@ -5443,7 +5443,7 @@ func (q *Queries) FzDeleteRet(ctx context.Context, p FzDeleteRetParams) ([]FzOut
 		targetQ = q.WithTx(autoTx)
 		defer func() { _ = targetQ.Close() }()
 	}
-	out, err := runtime.Collect(targetQ.FzDeleteRetSeq(ctx, p))
+	out, err := runtime.AppendTo(nil, targetQ.FzDeleteRetSeq(ctx, p))
 	if autoTx != nil {
 		if err != nil {
 			_ = autoTx.Rollback()
@@ -5619,5 +5619,5 @@ func (q *Queries) FzDeleteRetStreamSeq(ctx context.Context, p FzDeleteRetParams,
 // seq provides the rows: p.IDs must be empty (runtime.ErrInvalidArgument otherwise).
 // An empty seq is runtime.ErrEmptySliceParam, like an empty IN list.
 func (q *Queries) FzDeleteRetStream(ctx context.Context, p FzDeleteRetParams, seq iter.Seq2[int64, error]) ([]FzOut, error) {
-	return runtime.Collect(q.FzDeleteRetStreamSeq(ctx, p, seq))
+	return runtime.AppendTo(nil, q.FzDeleteRetStreamSeq(ctx, p, seq))
 }

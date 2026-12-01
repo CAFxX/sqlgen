@@ -781,7 +781,7 @@ func (q *Queries) ItemsByIDs(ctx context.Context, ids []int64, selectCols ...Ite
 		targetQ = q.WithTx(autoTx)
 		defer func() { _ = targetQ.Close() }()
 	}
-	out, err := runtime.Collect(targetQ.ItemsByIDsSeq(ctx, ids, selectCols...))
+	out, err := runtime.AppendTo(nil, targetQ.ItemsByIDsSeq(ctx, ids, selectCols...))
 	if autoTx != nil {
 		if err != nil {
 			_ = autoTx.Rollback()
@@ -1073,7 +1073,7 @@ func scanSearchItemsRow(scanner interface{ Scan(...any) error }, dst *Item, colM
 }
 
 func (q *Queries) SearchItems(ctx context.Context, p SearchItemsParams) ([]Item, error) {
-	return runtime.Collect(q.SearchItemsSeq(ctx, p))
+	return runtime.AppendTo(nil, q.SearchItemsSeq(ctx, p))
 }
 
 func (q *Queries) SearchItemsSeq(ctx context.Context, p SearchItemsParams) iter.Seq2[Item, error] {
@@ -1325,7 +1325,7 @@ func scanPageItemsRow(scanner interface{ Scan(...any) error }, dst *PagedItem, c
 }
 
 func (q *Queries) PageItems(ctx context.Context, p PageItemsParams) ([]PagedItem, error) {
-	return runtime.Collect(q.PageItemsSeq(ctx, p))
+	return runtime.AppendTo(nil, q.PageItemsSeq(ctx, p))
 }
 
 func (q *Queries) PageItemsSeq(ctx context.Context, p PageItemsParams) iter.Seq2[PagedItem, error] {
@@ -1621,7 +1621,7 @@ func scanWideRowsRow(scanner interface{ Scan(...any) error }, dst *Wide, colMask
 }
 
 func (q *Queries) WideRows(ctx context.Context, p WideRowsParams) ([]Wide, error) {
-	return runtime.Collect(q.WideRowsSeq(ctx, p))
+	return runtime.AppendTo(nil, q.WideRowsSeq(ctx, p))
 }
 
 func (q *Queries) WideRowsSeq(ctx context.Context, p WideRowsParams) iter.Seq2[Wide, error] {
@@ -2336,7 +2336,7 @@ func scanOrgStatsRow(scanner interface{ Scan(...any) error }, dst *OrgStat, colM
 }
 
 func (q *Queries) OrgStats(ctx context.Context, orgs runtime.Query, status string, selectCols ...OrgStatsCols) ([]OrgStat, error) {
-	return runtime.Collect(q.OrgStatsSeq(ctx, orgs, status, selectCols...))
+	return runtime.AppendTo(nil, q.OrgStatsSeq(ctx, orgs, status, selectCols...))
 }
 
 func (q *Queries) OrgStatsSeq(ctx context.Context, orgs runtime.Query, status string, selectCols ...OrgStatsCols) iter.Seq2[OrgStat, error] {
@@ -2788,7 +2788,7 @@ func (q *Queries) NamesByIDs(ctx context.Context, ids []int64) ([]string, error)
 		targetQ = q.WithTx(autoTx)
 		defer func() { _ = targetQ.Close() }()
 	}
-	out, err := runtime.Collect(targetQ.NamesByIDsSeq(ctx, ids))
+	out, err := runtime.AppendTo(nil, targetQ.NamesByIDsSeq(ctx, ids))
 	if autoTx != nil {
 		if err != nil {
 			_ = autoTx.Rollback()
@@ -3379,7 +3379,7 @@ func scanFwdItemsAboveRow(scanner interface{ Scan(...any) error }, dst *int64, c
 }
 
 func (q *Queries) FwdItemsAbove(ctx context.Context, minParam int64) ([]int64, error) {
-	return runtime.Collect(q.FwdItemsAboveSeq(ctx, minParam))
+	return runtime.AppendTo(nil, q.FwdItemsAboveSeq(ctx, minParam))
 }
 
 func (q *Queries) FwdItemsAboveSeq(ctx context.Context, minParam int64) iter.Seq2[int64, error] {
@@ -3511,7 +3511,7 @@ func scanItemsByScoreDescRow(scanner interface{ Scan(...any) error }, dst *int64
 }
 
 func (q *Queries) ItemsByScoreDesc(ctx context.Context, org int64) ([]int64, error) {
-	return runtime.Collect(q.ItemsByScoreDescSeq(ctx, org))
+	return runtime.AppendTo(nil, q.ItemsByScoreDescSeq(ctx, org))
 }
 
 func (q *Queries) ItemsByScoreDescSeq(ctx context.Context, org int64) iter.Seq2[int64, error] {
@@ -3682,7 +3682,7 @@ func scanScoreByParityRow(scanner interface{ Scan(...any) error }, dst *ParityTo
 }
 
 func (q *Queries) ScoreByParity(ctx context.Context, minParam int64, selectCols ...ScoreByParityCols) ([]ParityTotal, error) {
-	return runtime.Collect(q.ScoreByParitySeq(ctx, minParam, selectCols...))
+	return runtime.AppendTo(nil, q.ScoreByParitySeq(ctx, minParam, selectCols...))
 }
 
 func (q *Queries) ScoreByParitySeq(ctx context.Context, minParam int64, selectCols ...ScoreByParityCols) iter.Seq2[ParityTotal, error] {

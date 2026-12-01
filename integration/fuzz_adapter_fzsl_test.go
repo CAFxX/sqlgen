@@ -128,18 +128,18 @@ func pageParamsFzsl(s fzPageArgs) fzsl.FzPageParams {
 func (a *fzslAPI) SearchV(ctx context.Context, s fzSearchArgs) fzVar {
 	p := searchParamsFzsl(s)
 	return varFzsl(func(dst []fzsl.FzRow) ([]fzsl.FzRow, error) { return runtime.AppendTo(dst, a.q.FzSearchSeq(ctx, p)) },
-		a.q.FzSearchSeq(ctx, p), func(fn func(fzsl.FzRow) error) error { return runtime.Each(a.q.FzSearchSeq(ctx, p), fn) })
+		a.q.FzSearchSeq(ctx, p), func(fn func(fzsl.FzRow) error) error { return eachSeq(a.q.FzSearchSeq(ctx, p), fn) })
 }
 
 func (a *fzslAPI) PageV(ctx context.Context, s fzPageArgs) fzVar {
 	p := pageParamsFzsl(s)
 	return varFzsl(func(dst []fzsl.FzRow) ([]fzsl.FzRow, error) { return runtime.AppendTo(dst, a.q.FzPageSeq(ctx, p)) },
-		a.q.FzPageSeq(ctx, p), func(fn func(fzsl.FzRow) error) error { return runtime.Each(a.q.FzPageSeq(ctx, p), fn) })
+		a.q.FzPageSeq(ctx, p), func(fn func(fzsl.FzRow) error) error { return eachSeq(a.q.FzPageSeq(ctx, p), fn) })
 }
 
 func (a *fzslAPI) ByIDsV(ctx context.Context, ids []int64) fzVar {
 	return varFzsl(func(dst []fzsl.FzRow) ([]fzsl.FzRow, error) { return runtime.AppendTo(dst, a.q.FzByIDsSeq(ctx, ids)) },
-		a.q.FzByIDsSeq(ctx, ids), func(fn func(fzsl.FzRow) error) error { return runtime.Each(a.q.FzByIDsSeq(ctx, ids), fn) })
+		a.q.FzByIDsSeq(ctx, ids), func(fn func(fzsl.FzRow) error) error { return eachSeq(a.q.FzByIDsSeq(ctx, ids), fn) })
 }
 
 func (a *fzslAPI) ByKeysV(ctx context.Context, keys [][2]int64) fzVar {
@@ -148,7 +148,7 @@ func (a *fzslAPI) ByKeysV(ctx context.Context, keys [][2]int64) fzVar {
 		ks[i] = fzsl.FzKey{Grp: k[0], K1: k[1]}
 	}
 	return varFzsl(func(dst []fzsl.FzRow) ([]fzsl.FzRow, error) { return runtime.AppendTo(dst, a.q.FzByKeysSeq(ctx, ks)) },
-		a.q.FzByKeysSeq(ctx, ks), func(fn func(fzsl.FzRow) error) error { return runtime.Each(a.q.FzByKeysSeq(ctx, ks), fn) })
+		a.q.FzByKeysSeq(ctx, ks), func(fn func(fzsl.FzRow) error) error { return eachSeq(a.q.FzByKeysSeq(ctx, ks), fn) })
 }
 
 func fromTRowsFzsl(rows []fzsl.FzTypedRow, err error) ([]fzTRow, error) {
@@ -354,7 +354,7 @@ func (a *fzslAPI) InsertRet(ctx context.Context, rows []fzRow, mode int) ([]fzOu
 	case 1:
 		return outsFzsl(a.q.FzInsertRetStream(ctx, src))
 	case 2:
-		return outsFzsl(runtime.Collect(a.q.FzInsertRetStreamSeq(ctx, src)))
+		return outsFzsl(runtime.AppendTo(nil, a.q.FzInsertRetStreamSeq(ctx, src)))
 	}
 	return outsFzsl(a.q.FzInsertRet(ctx, toNewsFzsl(rows)))
 }

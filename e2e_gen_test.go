@@ -790,7 +790,7 @@ func (q *Queries) ListUsersByIDs(ctx context.Context, ids []int64, selectCols ..
 		targetQ = q.WithTx(autoTx)
 		defer func() { _ = targetQ.Close() }()
 	}
-	out, err := runtime.Collect(targetQ.ListUsersByIDsSeq(ctx, ids, selectCols...))
+	out, err := runtime.AppendTo(nil, targetQ.ListUsersByIDsSeq(ctx, ids, selectCols...))
 	if autoTx != nil {
 		if err != nil {
 			_ = autoTx.Rollback()
@@ -1031,7 +1031,7 @@ func scanSelectUserProfileSubsetRow(scanner interface{ Scan(...any) error }, dst
 }
 
 func (q *Queries) SelectUserProfileSubset(ctx context.Context, p SelectUserProfileSubsetParams) ([]SelectUserProfileSubsetRow, error) {
-	return runtime.Collect(q.SelectUserProfileSubsetSeq(ctx, p))
+	return runtime.AppendTo(nil, q.SelectUserProfileSubsetSeq(ctx, p))
 }
 
 func (q *Queries) SelectUserProfileSubsetSeq(ctx context.Context, p SelectUserProfileSubsetParams) iter.Seq2[SelectUserProfileSubsetRow, error] {
@@ -1274,7 +1274,7 @@ func scanSearchUsersCoupledRow(scanner interface{ Scan(...any) error }, dst *Sea
 }
 
 func (q *Queries) SearchUsersCoupled(ctx context.Context, p SearchUsersCoupledParams) ([]SearchUsersCoupledRow, error) {
-	return runtime.Collect(q.SearchUsersCoupledSeq(ctx, p))
+	return runtime.AppendTo(nil, q.SearchUsersCoupledSeq(ctx, p))
 }
 
 func (q *Queries) SearchUsersCoupledSeq(ctx context.Context, p SearchUsersCoupledParams) iter.Seq2[SearchUsersCoupledRow, error] {
@@ -1614,7 +1614,7 @@ func scanPageUsersRow(scanner interface{ Scan(...any) error }, dst *PageUsersRow
 }
 
 func (q *Queries) PageUsers(ctx context.Context, p PageUsersParams) ([]PageUsersRow, error) {
-	return runtime.Collect(q.PageUsersSeq(ctx, p))
+	return runtime.AppendTo(nil, q.PageUsersSeq(ctx, p))
 }
 
 func (q *Queries) PageUsersSeq(ctx context.Context, p PageUsersParams) iter.Seq2[PageUsersRow, error] {
@@ -1794,7 +1794,7 @@ func scanUsersFromCTEAndInSubqueryRow(scanner interface{ Scan(...any) error }, d
 }
 
 func (q *Queries) UsersFromCTEAndInSubquery(ctx context.Context, ctesub runtime.Query, idsub runtime.Query, selectCols ...UsersFromCTEAndInSubqueryCols) ([]UsersFromCTEAndInSubqueryRow, error) {
-	return runtime.Collect(q.UsersFromCTEAndInSubquerySeq(ctx, ctesub, idsub, selectCols...))
+	return runtime.AppendTo(nil, q.UsersFromCTEAndInSubquerySeq(ctx, ctesub, idsub, selectCols...))
 }
 
 func (q *Queries) UsersFromCTEAndInSubquerySeq(ctx context.Context, ctesub runtime.Query, idsub runtime.Query, selectCols ...UsersFromCTEAndInSubqueryCols) iter.Seq2[UsersFromCTEAndInSubqueryRow, error] {
@@ -2060,7 +2060,7 @@ func (q *Queries) InsertUsersBatchReturning(ctx context.Context, rows []BatchUse
 		targetQ = q.WithTx(autoTx)
 		defer func() { _ = targetQ.Close() }()
 	}
-	out, err := runtime.Collect(targetQ.InsertUsersBatchReturningSeq(ctx, rows, selectCols...))
+	out, err := runtime.AppendTo(nil, targetQ.InsertUsersBatchReturningSeq(ctx, rows, selectCols...))
 	if autoTx != nil {
 		if err != nil {
 			_ = autoTx.Rollback()
@@ -2235,7 +2235,7 @@ func (q *Queries) InsertUsersBatchReturningStreamSeq(ctx context.Context, seq it
 // seq provides the rows of the collection parameter.
 // An empty seq inserts nothing (a successful no-op).
 func (q *Queries) InsertUsersBatchReturningStream(ctx context.Context, seq iter.Seq2[BatchUserInput, error], selectCols ...InsertUsersBatchReturningCols) ([]InsertUsersBatchReturningRow, error) {
-	return runtime.Collect(q.InsertUsersBatchReturningStreamSeq(ctx, seq, selectCols...))
+	return runtime.AppendTo(nil, q.InsertUsersBatchReturningStreamSeq(ctx, seq, selectCols...))
 }
 
 type paramsUpdateUsersBatchFromValues struct {
@@ -2699,7 +2699,7 @@ func (q *Queries) UserIDsNearScore(ctx context.Context, score int64, ids []int64
 		targetQ = q.WithTx(autoTx)
 		defer func() { _ = targetQ.Close() }()
 	}
-	out, err := runtime.Collect(targetQ.UserIDsNearScoreSeq(ctx, score, ids))
+	out, err := runtime.AppendTo(nil, targetQ.UserIDsNearScoreSeq(ctx, score, ids))
 	if autoTx != nil {
 		if err != nil {
 			_ = autoTx.Rollback()
@@ -2861,7 +2861,7 @@ func (q *Queries) UserIDsNearScoreStreamSeq(ctx context.Context, score int64, se
 // seq provides the rows of the collection parameter.
 // An empty seq is runtime.ErrEmptySliceParam, like an empty IN list.
 func (q *Queries) UserIDsNearScoreStream(ctx context.Context, score int64, seq iter.Seq2[int64, error]) ([]int64, error) {
-	return runtime.Collect(q.UserIDsNearScoreStreamSeq(ctx, score, seq))
+	return runtime.AppendTo(nil, q.UserIDsNearScoreStreamSeq(ctx, score, seq))
 }
 
 type paramsUserEmailBytes struct {
@@ -3042,7 +3042,7 @@ func scanUserBioIfSetRow(scanner interface{ Scan(...any) error }, dst **string, 
 }
 
 func (q *Queries) UserBioIfSet(ctx context.Context) ([]*string, error) {
-	return runtime.Collect(q.UserBioIfSetSeq(ctx))
+	return runtime.AppendTo(nil, q.UserBioIfSetSeq(ctx))
 }
 
 func (q *Queries) UserBioIfSetSeq(ctx context.Context) iter.Seq2[*string, error] {
@@ -3350,7 +3350,7 @@ func (q *Queries) UserRoleCountsIn(ctx context.Context, ids []int64, selectCols 
 		targetQ = q.WithTx(autoTx)
 		defer func() { _ = targetQ.Close() }()
 	}
-	out, err := runtime.Collect(targetQ.UserRoleCountsInSeq(ctx, ids, selectCols...))
+	out, err := runtime.AppendTo(nil, targetQ.UserRoleCountsInSeq(ctx, ids, selectCols...))
 	if autoTx != nil {
 		if err != nil {
 			_ = autoTx.Rollback()
@@ -3559,7 +3559,7 @@ func (q *Queries) TopUsersIn(ctx context.Context, ids []int64) ([]int64, error) 
 		targetQ = q.WithTx(autoTx)
 		defer func() { _ = targetQ.Close() }()
 	}
-	out, err := runtime.Collect(targetQ.TopUsersInSeq(ctx, ids))
+	out, err := runtime.AppendTo(nil, targetQ.TopUsersInSeq(ctx, ids))
 	if autoTx != nil {
 		if err != nil {
 			_ = autoTx.Rollback()
@@ -4131,7 +4131,7 @@ func (q *Queries) QuadIDsByKeys(ctx context.Context, p QuadIDsByKeysParams) ([]i
 		targetQ = q.WithTx(autoTx)
 		defer func() { _ = targetQ.Close() }()
 	}
-	out, err := runtime.Collect(targetQ.QuadIDsByKeysSeq(ctx, p))
+	out, err := runtime.AppendTo(nil, targetQ.QuadIDsByKeysSeq(ctx, p))
 	if autoTx != nil {
 		if err != nil {
 			_ = autoTx.Rollback()
@@ -4291,7 +4291,7 @@ func (q *Queries) QuadIDsByKeysStreamSeq(ctx context.Context, p QuadIDsByKeysPar
 // seq provides the rows: p.Keys must be empty (runtime.ErrInvalidArgument otherwise).
 // An empty seq is runtime.ErrEmptySliceParam, like an empty IN list.
 func (q *Queries) QuadIDsByKeysStream(ctx context.Context, p QuadIDsByKeysParams, seq iter.Seq2[QuadKey, error]) ([]int64, error) {
-	return runtime.Collect(q.QuadIDsByKeysStreamSeq(ctx, p, seq))
+	return runtime.AppendTo(nil, q.QuadIDsByKeysStreamSeq(ctx, p, seq))
 }
 
 // PageQuadCols selects output columns of PageQuad: OR the PageQuadCol<X> constants together. The zero value
@@ -4474,7 +4474,7 @@ func scanPageQuadRow(scanner interface{ Scan(...any) error }, dst *QuadItem, col
 }
 
 func (q *Queries) PageQuad(ctx context.Context, p PageQuadParams) ([]QuadItem, error) {
-	return runtime.Collect(q.PageQuadSeq(ctx, p))
+	return runtime.AppendTo(nil, q.PageQuadSeq(ctx, p))
 }
 
 func (q *Queries) PageQuadSeq(ctx context.Context, p PageQuadParams) iter.Seq2[QuadItem, error] {
@@ -5402,7 +5402,7 @@ func scanFwdLineSkusRow(scanner interface{ Scan(...any) error }, dst *string, co
 }
 
 func (q *Queries) FwdLineSkus(ctx context.Context, orderID int64, minQty int64) ([]string, error) {
-	return runtime.Collect(q.FwdLineSkusSeq(ctx, orderID, minQty))
+	return runtime.AppendTo(nil, q.FwdLineSkusSeq(ctx, orderID, minQty))
 }
 
 func (q *Queries) FwdLineSkusSeq(ctx context.Context, orderID int64, minQty int64) iter.Seq2[string, error] {

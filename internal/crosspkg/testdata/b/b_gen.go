@@ -373,7 +373,7 @@ func scanListItemsRow(scanner interface{ Scan(...any) error }, dst *Item, colMas
 }
 
 func (q *Queries) ListItems(ctx context.Context, ids runtime.Query, selectCols ...ListItemsCols) ([]Item, error) {
-	return runtime.Collect(q.ListItemsSeq(ctx, ids, selectCols...))
+	return runtime.AppendTo(nil, q.ListItemsSeq(ctx, ids, selectCols...))
 }
 
 func (q *Queries) ListItemsSeq(ctx context.Context, ids runtime.Query, selectCols ...ListItemsCols) iter.Seq2[Item, error] {
