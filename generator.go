@@ -1425,6 +1425,12 @@ type stmtParser struct {
 	colPredSlot bool
 	selDistinct bool
 	compound    bool
+	// distinctOn: the main SELECT is DISTINCT ON (...); topCompound: the UNION / INTERSECT / EXCEPT is the
+	// statement's own (outside any parentheses), not one of a subquery. Neither a plain DISTINCT (it would
+	// keep other rows) nor such a compound statement (only its first SELECT would be projected) gets a
+	// SelectCols projection.
+	distinctOn  bool
+	topCompound bool
 
 	// The HAVING guard of the main SELECT (SlotSelectGuard*, see runtime.SlotSelectGuardHaving):
 	// selGuardDone once placed, selGuardClose while a HAVING of the statement's own is open, selGuardBad
@@ -2067,6 +2073,9 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 
 					if low == "union" || low == "intersect" || low == "except" {
 						p.compound = true
+						if p.parenDepth == 0 && p.bracketDepth == 0 {
+							p.topCompound = true
+						}
 					}
 					if low == "order" && p.cs.StmtVerb == runtime.VerbSelect {
 						p.cs.TopOrderBy = true
@@ -2123,6 +2132,7 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 								}
 								if j < len(span) && span[j] == '(' {
 									if closeParen, err := findMatchingParen(span, j); err == nil {
+										p.distinctOn = true
 										seg = append(seg, span[i:closeParen+1]...)
 										i = closeParen + 1
 										for i < len(span) && isSpaceByte(span[i]) {
@@ -2570,7 +2580,8 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 
 	// Section 4.4: Unconditional SlotSelectCols splicing whenever len(UncondCols) > 1
 	if len(cs.UncondCols) > 1 && parser.projActive && !parser.projHasParamSlot &&
-		parser.projStartSegIdx == parser.projEndSegIdx {
+		parser.projStartSegIdx == parser.projEndSegIdx &&
+		!parser.topCompound && (!parser.selDistinct || parser.distinctOn) {
 		segIdx := parser.projStartSegIdx
 		origSeg := cs.Root.Segments[segIdx]
 		prefix := origSeg[:parser.projStartByteIdx]

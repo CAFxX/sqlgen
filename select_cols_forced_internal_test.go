@@ -105,3 +105,32 @@ statements:
 		t.Fatalf("no projected variant:\n%s", planDump(p))
 	}
 }
+
+// A projection must keep the statement's rows: a plain DISTINCT would keep other rows without a column, and
+// only the first SELECT of a UNION / INTERSECT / EXCEPT would lose it (invalid SQL). Neither gets one; DISTINCT
+// ON and a compound subquery do.
+func TestSelectColsProjectionOnlyWhereItKeepsTheRows(t *testing.T) {
+	cases := []struct {
+		name, family, sql string
+		projection        bool
+	}{
+		{"plain", "postgres", "SELECT id:int64, name:string FROM t", true},
+		{"distinct", "postgres", "SELECT DISTINCT org_id:int64, name:string FROM t", false},
+		{"distinct, lower case", "mysql", "select distinct org_id:int64, name:string from t", false},
+		{"distinct on", "postgres", "SELECT DISTINCT ON (org_id) org_id:int64, name:string FROM t ORDER BY org_id, name", true},
+		{"union all", "postgres", "SELECT id:int64, name:string FROM t UNION ALL SELECT id, name FROM u", false},
+		{"intersect", "sqlite", "SELECT id:int64, name:string FROM t INTERSECT SELECT id, name FROM u", false},
+		{"except in an optional block", "mariadb", "SELECT id:int64, name:string FROM t {?NotU: EXCEPT SELECT id, name FROM u}", false},
+		{"union in a subquery", "postgres", "SELECT id:int64, name:string FROM t WHERE id IN (SELECT a FROM x UNION SELECT b FROM y)", true},
+		{"union in a derived table", "mysql", "SELECT id:int64, name:string FROM (SELECT id, name FROM t UNION ALL SELECT id, name FROM u) AS w", true},
+		{"distinct in a subquery", "postgres", "SELECT id:int64, name:string FROM t WHERE id IN (SELECT DISTINCT a FROM x)", true},
+		{"count distinct", "postgres", "SELECT org_id:int64, COUNT(DISTINCT name) AS n:int64 FROM t GROUP BY org_id", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, got := forcedColNames(t, tc.family, tc.sql); got != tc.projection {
+				t.Errorf("projection = %v, want %v", got, tc.projection)
+			}
+		})
+	}
+}
