@@ -1428,7 +1428,8 @@ type stmtParser struct {
 	// distinctOn: the main SELECT is DISTINCT ON (...); topCompound: the UNION / INTERSECT / EXCEPT is the
 	// statement's own (outside any parentheses), not one of a subquery. Neither a plain DISTINCT (it would
 	// keep other rows) nor such a compound statement (only its first SELECT would be projected) gets a
-	// SelectCols projection; nor does one that names an output column by position (refersByPosition).
+	// SelectCols projection; nor does one that names an output column by position (refersByPosition) or
+	// whose first column starts with a select modifier (startsWithSelectModifier).
 	distinctOn  bool
 	topCompound bool
 
@@ -2581,7 +2582,8 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 	// Section 4.4: Unconditional SlotSelectCols splicing whenever len(UncondCols) > 1
 	if len(cs.UncondCols) > 1 && parser.projActive && !parser.projHasParamSlot &&
 		parser.projStartSegIdx == parser.projEndSegIdx &&
-		!parser.topCompound && (!parser.selDistinct || parser.distinctOn) && !refersByPosition(&cs.Root) {
+		!parser.topCompound && (!parser.selDistinct || parser.distinctOn) &&
+		!startsWithSelectModifier(cs.UncondCols[0].SQLExpr) && !refersByPosition(flatSQL(&cs.Root)) {
 		segIdx := parser.projStartSegIdx
 		origSeg := cs.Root.Segments[segIdx]
 		prefix := origSeg[:parser.projStartByteIdx]
@@ -4432,66 +4434,86 @@ func (cs *compiledStmt) valuesAccess() string {
 // selecting one too few is invalid SQL: it ignores case and quoting ("total", `total`, [total]) and does
 // not skip string literals or comments. It leaves out only a name qualified by a table (t.total, which is
 // never the output column), a name followed by "(" (a function call), and a column that is the bare
-// column of the same name (SELECT id ... ORDER BY id: without it, id is the same table column).
+// column of the same name (SELECT id ... ORDER BY id: without it, id is the same table column) unless the
+// name follows a HAVING (MySQL and MariaDB resolve a HAVING name against the select list only).
 func (cs *compiledStmt) forcedColBits() uint64 {
 	var bits uint64
 	for _, oc := range cs.OrderCols {
 		bits |= 1 << uint(cs.Cols[oc.ColIdx].UncondIdx)
 	}
-	byName := map[string]uint64{}
+	aliased, bare := map[string]uint64{}, map[string]uint64{}
 	for _, c := range cs.UncondCols {
-		if !strings.EqualFold(c.SQLExpr, c.RawName) {
-			byName[strings.ToLower(c.RawName)] = 1 << uint(c.UncondIdx)
+		if strings.EqualFold(c.SQLExpr, c.RawName) {
+			bare[strings.ToLower(c.RawName)] = 1 << uint(c.UncondIdx)
+		} else {
+			aliased[strings.ToLower(c.RawName)] = 1 << uint(c.UncondIdx)
 		}
 	}
-	if len(byName) == 0 {
-		return bits
-	}
-	var walk func(blk *parsedBlock)
-	walk = func(blk *parsedBlock) {
-		for _, seg := range blk.Segments {
-			for _, name := range unqualifiedNames(seg) {
-				bits |= byName[name]
-			}
-		}
-		for _, sl := range blk.Slots {
-			if sl.Inner != nil {
-				walk(sl.Inner)
-			}
-			if sl.Tuple != nil {
-				walk(&parsedBlock{Segments: sl.Tuple.Segments})
-			}
+	for _, ref := range unqualifiedNames(flatSQL(&cs.Root)) {
+		bits |= aliased[ref.name]
+		if ref.afterHaving {
+			bits |= bare[ref.name]
 		}
 	}
-	walk(&cs.Root)
 	return bits
 }
 
-// refersByPosition reports whether blk (optional blocks included) may name an output column by its ordinal
-// position, as in ORDER BY 2 or GROUP BY 1, 3: an item of a BY list that is an integer. A projection
-// would move or remove the column the position names. It reads string literals and comments as SQL, so
-// it may report a position that is not there, never miss one.
-func refersByPosition(blk *parsedBlock) bool {
+// flatSQL joins the text of blk and of its optional blocks and tuple templates, in order, with a NUL
+// (surrounded by spaces) for each slot: an argument, a block boundary or a generated fragment.
+func flatSQL(blk *parsedBlock) string {
 	var flat []byte
-	var flatten func(blk *parsedBlock)
-	flatten = func(blk *parsedBlock) {
+	var walk func(blk *parsedBlock)
+	walk = func(blk *parsedBlock) {
 		for i, seg := range blk.Segments {
 			flat = append(flat, seg...)
 			if i < len(blk.Slots) {
-				flat = append(flat, " \x00 "...) // a slot: it ends the item before it, and is not an integer
-				if blk.Slots[i].Inner != nil {
-					flatten(blk.Slots[i].Inner)
+				flat = append(flat, " \x00 "...)
+				if sl := blk.Slots[i]; sl.Inner != nil {
+					walk(sl.Inner)
+					flat = append(flat, " \x00 "...)
+				} else if sl.Tuple != nil {
+					walk(&parsedBlock{Segments: sl.Tuple.Segments})
 					flat = append(flat, " \x00 "...)
 				}
 			}
 		}
 	}
-	flatten(blk)
-	s := string(flat)
+	walk(blk)
+	return string(flat)
+}
 
-	byList := map[int]bool{} // the list at this parenthesis depth follows a BY
+// skipSQLComment returns the end of the /* ... */ or "-- " comment at s[i], or i when none starts there.
+// Only a "--" followed by a blank counts (MySQL's rule; elsewhere "--x" is read as SQL, which can only
+// make the callers see more).
+func skipSQLComment(s string, i int) int {
+	switch {
+	case strings.HasPrefix(s[i:], "/*"):
+		if end := strings.Index(s[i+2:], "*/"); end >= 0 {
+			return i + 2 + end + 2
+		}
+		return len(s)
+	case strings.HasPrefix(s[i:], "--") && (i+2 == len(s) || isSpaceByte(s[i+2])):
+		if end := strings.IndexByte(s[i:], '\n'); end >= 0 {
+			return i + end
+		}
+		return len(s)
+	}
+	return i
+}
+
+// refersByPosition reports whether the SQL may name an output column by its ordinal position: an integer
+// item of a BY list (ORDER BY 2, GROUP BY 1, 3), of a ROLLUP / CUBE / GROUPING SETS list or of a DISTINCT ON
+// list. A projection would move or remove the column the position names. It reads string literals as
+// SQL, so it may report a position that is not there, never miss one.
+func refersByPosition(s string) bool {
+	posList := map[int]bool{} // the list at this parenthesis depth holds output column references
 	depth, itemStart := 0, false
+	prev, prev2 := "", "" // the last two words
 	for i := 0; i < len(s); {
+		if j := skipSQLComment(s, i); j != i {
+			i = j
+			continue
+		}
 		c := s[i]
 		switch {
 		case isSpaceByte(c):
@@ -4502,40 +4524,56 @@ func refersByPosition(blk *parsedBlock) bool {
 			for j < len(s) && isIdentContByte(s[j]) {
 				j++
 			}
-			switch w := strings.ToLower(s[i:j]); w {
+			w := strings.ToLower(s[i:j])
+			switch w {
 			case "by":
-				byList[depth] = true
+				posList[depth] = true
+				prev, prev2 = w, prev
 				i, itemStart = j, true
 				continue
 			case "from", "where", "having", "window", "limit", "offset", "fetch", "for", "union", "intersect", "except", "order", "group", "returning", "qualify", "select":
-				byList[depth] = false
+				posList[depth] = false
 			}
+			prev, prev2 = w, prev
 			i = j
 		case c >= '0' && c <= '9':
 			j := i
 			for j < len(s) && isIdentContByte(s[j]) {
 				j++
 			}
-			if itemStart && byList[depth] && (j == len(s) || s[j] != '.') {
-				// an integer that starts an item: an ordinal position when it is the whole sort / group key
+			if itemStart && posList[depth] && (j == len(s) || s[j] != '.') {
+				// an integer that starts an item: an ordinal position when it is the whole key
 				k := j
-				for k < len(s) && isSpaceByte(s[k]) {
-					k++
+				for k < len(s) {
+					if e := skipSQLComment(s, k); e != k {
+						k = e
+					} else if isSpaceByte(s[k]) {
+						k++
+					} else {
+						break
+					}
 				}
 				if k == len(s) || s[k] == ',' || s[k] == ')' || s[k] == ';' || s[k] == 0 || isIdentStartByte(s[k]) {
 					return true
 				}
 			}
+			prev, prev2 = "", prev
 			i = j
 		case c == '(':
+			// a grouping-set list, a DISTINCT ON list, or a parenthesised item of a positional list
+			inner := prev == "rollup" || prev == "cube" || prev == "sets" || (prev == "on" && prev2 == "distinct") ||
+				(itemStart && posList[depth])
 			depth++
-			byList[depth] = false
+			posList[depth] = inner
+			prev, prev2 = "", ""
 			i++
+			itemStart = inner
+			continue
 		case c == ')':
-			byList[depth] = false
+			posList[depth] = false
 			depth--
 			i++
-		case c == ',' && byList[depth]:
+		case c == ',' && posList[depth]:
 			i, itemStart = i+1, true
 			continue
 		default:
@@ -4546,12 +4584,19 @@ func refersByPosition(blk *parsedBlock) bool {
 	return false
 }
 
-// unqualifiedNames returns the identifiers of an SQL fragment, lower-cased and unquoted ("x", `x` and [x]
-// are x), that may name an output column: it leaves out an identifier qualified by a dot (t.x, t."x") and
-// one followed by "(" (a function call). It reads string literals and comments as SQL, so its callers see
-// a superset of the real references.
-func unqualifiedNames(s string) []string {
-	var out []string
+// nameRef is an identifier that may name an output column (see unqualifiedNames).
+type nameRef struct {
+	name        string
+	afterHaving bool // a HAVING comes before it
+}
+
+// unqualifiedNames returns the identifiers of an SQL text, lower-cased and unquoted ("x", `x` and [x] are
+// x), that may name an output column: it leaves out an identifier qualified by a dot (t.x, t."x") and one
+// followed by "(" (a function call). It reads string literals and comments as SQL, so its callers see a
+// superset of the real references.
+func unqualifiedNames(s string) []nameRef {
+	var out []nameRef
+	afterHaving := false
 	for i := 0; i < len(s); {
 		c := s[i]
 		if !isIdentStartByte(c) && !(c >= '0' && c <= '9') {
@@ -4564,6 +4609,10 @@ func unqualifiedNames(s string) []string {
 		}
 		if c >= '0' && c <= '9' {
 			continue // a number, or a word that cannot be an identifier
+		}
+		name := strings.ToLower(s[start:i])
+		if name == "having" {
+			afterHaving = true
 		}
 		before := start - 1
 		if before >= 0 && (s[before] == '"' || s[before] == '`' || s[before] == '[') {
@@ -4585,9 +4634,32 @@ func unqualifiedNames(s string) []string {
 		if after < len(s) && s[after] == '(' {
 			continue
 		}
-		out = append(out, strings.ToLower(s[start:i]))
+		out = append(out, nameRef{name, afterHaving})
 	}
 	return out
+}
+
+// selectModifiers are the words that may follow SELECT before its first output column. One there (or a
+// comment, an optimizer hint) sits in the first column's text, which a projection may drop: DISTINCT /
+// DISTINCTROW after a hint, or a modifier that changes the result (SQL_CALC_FOUND_ROWS).
+var selectModifiers = map[string]bool{
+	"distinct": true, "distinctrow": true, "all": true, "high_priority": true, "straight_join": true,
+	"sql_small_result": true, "sql_big_result": true, "sql_buffer_result": true, "sql_no_cache": true,
+	"sql_cache": true, "sql_calc_found_rows": true,
+}
+
+// startsWithSelectModifier reports whether a first output column's text starts with a comment or a
+// select modifier (see selectModifiers).
+func startsWithSelectModifier(expr string) bool {
+	expr = strings.TrimSpace(expr)
+	if skipSQLComment(expr, 0) != 0 || strings.HasPrefix(expr, "#") {
+		return true
+	}
+	j := 0
+	for j < len(expr) && isIdentContByte(expr[j]) {
+		j++
+	}
+	return selectModifiers[strings.ToLower(expr[:j])]
 }
 
 // batchAccess returns the Go expression of the collection a CanBatch statement chunks.

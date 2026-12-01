@@ -41,6 +41,9 @@ func TestSelectColsForcesColumnsReferencedByName(t *testing.T) {
 		{"quoted qualified table column is not the alias", "postgres", `SELECT SUM(x) AS total:int64, MAX(y) AS hi:int64, MIN(y) AS lo:int64 FROM t WHERE t."total" > 0`, nil},
 		{"function of the same name is not the alias", "mysql", "SELECT g:int64, MAX(x) AS max:int64, MIN(x) AS min:int64 FROM t GROUP BY g HAVING MAX(x) > 1 AND MIN (x) < 9", nil},
 		{"bare column selected as itself", "postgres", "SELECT id:int64, name:string, score:int64 FROM t WHERE score > 0 ORDER BY id", nil},
+		// MySQL / MariaDB resolve a HAVING name against the select list only: there even a bare column counts.
+		{"bare column in HAVING", "mysql", "SELECT id:int64, status:string, n:int64 FROM orders HAVING status <> :s:string", []string{"status"}},
+		{"bare column in ORDER BY after a HAVING", "mariadb", "SELECT g:int64, COUNT(*) AS c:int64, MAX(x) AS hi:int64 FROM t GROUP BY g HAVING COUNT(*) > 1 ORDER BY g", []string{"g"}},
 		{"qualified column without alias", "postgres", "SELECT u.id:int64, u.name:string, o.name AS org:string FROM u JOIN o ON o.id = u.org_id ORDER BY id", []string{"id"}},
 		{"renamed column", "mysql", "SELECT u.name AS label:string, u.id:int64, u.email:string FROM u WHERE label <> ''", []string{"label"}},
 		// Quoted identifiers: PostgreSQL and SQLite "...", MySQL / MariaDB / SQLite `...`, SQLite [...]. Matching
@@ -133,6 +136,17 @@ func TestSelectColsProjectionOnlyWhereItKeepsTheRows(t *testing.T) {
 		{"order by position, lower case, no space", "postgres", "select id:int64, name:string from t order by 2,1", false},
 		{"numbers that are not positions", "mysql", "SELECT id:int64, name:string FROM t WHERE id IN (1, 2) ORDER BY FIELD(id, 3, 1), id + 1 LIMIT 5, 10", true},
 		{"a decimal is not a position", "postgres", "SELECT id:int64, name:string FROM t ORDER BY 1.5, id", true},
+		{"position after a comment", "postgres", "SELECT id:int64, name:string FROM t ORDER BY /* the name */ 2", false},
+		{"position before a comment", "mysql", "SELECT id:int64, name:string FROM t ORDER BY 2 -- the name", false},
+		{"distinct on position", "postgres", "SELECT DISTINCT ON (1) org_id:int64, name:string FROM t ORDER BY org_id", false},
+		{"rollup position", "postgres", "SELECT a:string, b:string, COUNT(*) AS n:int64 FROM t GROUP BY ROLLUP (1, 2)", false},
+		{"grouping sets position", "postgres", "SELECT a:string, b:string, COUNT(*) AS n:int64 FROM t GROUP BY GROUPING SETS ((a), (2))", false},
+		{"rollup of names", "mysql", "SELECT a:string, b:string, COUNT(*) AS n:int64 FROM t GROUP BY a, b WITH ROLLUP", true},
+		// A modifier or a comment before the first column sits in that column's text, which a projection drops.
+		{"distinct after a hint", "mysql", "SELECT /*+ MAX_EXECUTION_TIME(500) */ DISTINCT city:string, country:string FROM addr", false},
+		{"distinctrow", "mariadb", "SELECT DISTINCTROW city:string, country:string FROM addr", false},
+		{"calc found rows", "mysql", "SELECT SQL_CALC_FOUND_ROWS id:int64, name:string FROM t LIMIT 10", false},
+		{"column named like a modifier", "postgres", "SELECT all_items:int64, name:string FROM t", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
