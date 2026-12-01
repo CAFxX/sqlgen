@@ -55,7 +55,7 @@ func TestPerStatementValuesDoNotMix(t *testing.T) {
 	}
 	// check type-checks body (the declarations of a consumer package) and returns its errors.
 	check := func(body string) []error {
-		cf, err := parser.ParseFile(typeCheckFset, "main.go", "package main\n\nimport (\n\t\"context\"\n\t\"github.com/CAFxX/sqlgen/runtime\"\n\tp \"example.com/p\"\n)\n\nvar _ context.Context\nvar _ runtime.Order\n\n"+body, parser.AllErrors)
+		cf, err := parser.ParseFile(typeCheckFset, "main.go", "package main\n\nimport (\n\t\"context\"\n\t\"github.com/CAFxX/sqlgen/runtime/rt\"\n\tp \"example.com/p\"\n)\n\nvar _ context.Context\nvar _ rt.Order\n\n"+body, parser.AllErrors)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -99,23 +99,23 @@ func _(ctx context.Context, q *p.Queries) {
 		"column of another statement":      `var _ = p.BOrderOf(p.AOrderByX.Asc())`,
 		"plain uint8 as a term":            `var _ = p.AOrderOf(uint8(2))`,
 		// Invariant 2: a mask is not an order, an order is not a cursor, and none is a number.
-		"mask as an order":        `var _ = p.AParams{Sort: p.AColX}`,
-		"order as a mask":         `var _ = p.AParams{SelectCols: p.AOrderOf()}`,
-		"order as a cursor":       `var _ = p.AParams{After: p.AOrderOf()}`,
-		"cursor as an order":      `var _ = p.AParams{Sort: p.ASeek{}}`,
-		"number as an order":      `var _ = p.AParams{Sort: 0}`,
-		"number as a cursor":      `var _ = p.AParams{After: 0}`,
-		"mask as a runtime.Order": `var _ runtime.Order = p.AColX`,
+		"mask as an order":   `var _ = p.AParams{Sort: p.AColX}`,
+		"order as a mask":    `var _ = p.AParams{SelectCols: p.AOrderOf()}`,
+		"order as a cursor":  `var _ = p.AParams{After: p.AOrderOf()}`,
+		"cursor as an order": `var _ = p.AParams{Sort: p.ASeek{}}`,
+		"number as an order": `var _ = p.AParams{Sort: 0}`,
+		"number as a cursor": `var _ = p.AParams{After: 0}`,
+		"mask as a rt.Order": `var _ rt.Order = p.AColX`,
 		// The runtime types are not the statement's: scratch cases 3 and 4.
-		"runtime.Seek as a cursor":  `var _ = p.AParams{After: runtime.Seek{}}`,
-		"runtime.Order as an order": `var _ = p.AParams{Sort: runtime.Order(0)}`,
-		"uint64 as a mask":          `func _(m uint64) { _ = p.AParams{SelectCols: m} }`,
+		"rt.Seek as a cursor":  `var _ = p.AParams{After: rt.Seek{}}`,
+		"rt.Order as an order": `var _ = p.AParams{Sort: rt.Order(0)}`,
+		"uint64 as a mask":     `func _(m uint64) { _ = p.AParams{SelectCols: m} }`,
 		// Invariant 4: no cursor, order or mask is built by hand.
-		"runtime.Seek with values": `var _ = runtime.Seek{Values: nil}`,
-		"cursor with its field":    `var _ = p.ASeek{s: runtime.Seek{}}`,
+		"rt.Seek with values":      `var _ = rt.Seek{Values: nil}`,
+		"cursor with its field":    `var _ = p.ASeek{s: rt.Seek{}}`,
 		"reading the cursor field": `var _ = p.ASeek{}.s`,
-		"cursor by position":       `var _ = p.ASeek{runtime.Seek{}}`,
-		"order by position":        `var _ = p.AOrder{runtime.Order(5)}`,
+		"cursor by position":       `var _ = p.ASeek{rt.Seek{}}`,
+		"order by position":        `var _ = p.AOrder{rt.Order(5)}`,
 		"order with its field":     `var _ = p.AOrder{o: 5}`,
 		"reading the order field":  `var _ = p.AOrder{}.o`,
 	} {

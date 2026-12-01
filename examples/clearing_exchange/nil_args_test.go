@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen/runtime/rt"
 )
 
 // A nil iterator or callback is reported as runtime.ErrNilArgument before the database is touched.
@@ -36,7 +37,7 @@ func TestInvalidOrderFailsArgumentExpansion(t *testing.T) {
 	bad := QueryRiskPositionsPageOrderOf(QueryRiskPositionsPageOrderByNotionalCents.Asc(), QueryRiskPositionsPageOrderByNotionalCents.Desc())
 	var dst []any
 	sub := TotalExchangeEquityCentsQuery()
-	err := expandQueryRiskPositionsPageParams(&dst, runtime.DialectQuestion, QueryRiskPositionsPageParams{MatchingPositions: sub, Order: bad})
+	err := expandQueryRiskPositionsPageParams(&dst, rt.DialectQuestion, QueryRiskPositionsPageParams{MatchingPositions: sub, Order: bad})
 	if !errors.Is(err, runtime.ErrInvalidArgument) {
 		t.Fatalf("err = %v, want runtime.ErrInvalidArgument", err)
 	}

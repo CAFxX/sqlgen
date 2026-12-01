@@ -11,13 +11,13 @@ a's rows, on the direct and the pipeline paths, prepared or not, also under conc
 
 ## Design
 1. **One identity, the descriptor's.** Every generated descriptor is created by
-   `runtime.RegisterDescriptor(engine, desc)` at package initialisation, which assigns `StmtID` from a
+   `rt.RegisterDescriptor(engine, desc)` at package initialisation, which assigns `StmtID` from a
    process-wide counter. Cache keys (`MakeVariantKey`) and composed-query tags use it, so they are globally
    exact. Ids beyond 15 bits (keys) or 14 bits (tags) make the key or tag inexact. Those statements are looked
    up by rendered SQL and counted in `CacheStats.SQLKeyed`. No hash is treated as an identity.
-2. **Opaque `runtime.Query`.** It has unexported fields only, and `runtime.NewQuery(desc, in, params, expand)`
+2. **Opaque `runtime.Query`.** It has unexported fields only, and `rt.NewQuery(desc, in, params, expand)`
    derives the tag from `desc` and `in`. A tag therefore cannot disagree with the SQL its query renders.
-3. **Typed engine.** `runtime.Engine` (postgres, cockroachdb, mysql, mariadb, sqlite) fixes the dialect.
+3. **Typed engine.** `rt.Engine` (postgres, cockroachdb, mysql, mariadb, sqlite) fixes the dialect.
    `NewPipeline` and `RunPipelineTx` take it, so a pipeline always knows its engine. An operation whose
    descriptor was registered for another engine fails the pipeline when it is queued (`appendOp`). A query
    composed into a statement of another engine fails `Query.AppendArgs(dst, engine)`. Both errors are
@@ -27,7 +27,7 @@ a's rows, on the direct and the pipeline paths, prepared or not, also under conc
    `p`, and exposes `Runtime()`, `If`, `Abort` and `Flush` (a view's `Flush` returns `ErrInvalidArgument`).
    A view uses the owner's cache under the same exact keys. It never uses its own package's fast slot,
    which belongs to another cache.
-5. **Generator contract.** Generated code says `const _ = runtime.GeneratedCodeV1`.
+5. **Generator contract.** Generated code says `const _ = rt.GeneratedCodeV2`.
 
 ## Invariants and their tests
 - An exact key or tag encodes the statement id and the dynamic shape bijectively.

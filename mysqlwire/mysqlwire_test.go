@@ -4,7 +4,7 @@ package mysqlwire_test
 //
 //	. ../scripts/engines-env.sh && go test -race ./...
 //
-// They drive runtime.Pipeline directly with hand-written descriptors (the integration module covers the
+// They drive rt.Pipeline directly with hand-written descriptors (the integration module covers the
 // generated-code path and the wire-vs-sequential differential on top of this driver). internal_test.go
 // covers the error paths that need a scripted server.
 
@@ -29,6 +29,7 @@ import (
 
 	"github.com/CAFxX/sqlgen/mysqlwire"
 	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen/runtime/rt"
 	"github.com/CAFxX/sqlgen/runtime/wire"
 )
 
@@ -111,43 +112,43 @@ func ctxT(t *testing.T) context.Context {
 
 type kv struct {
 	table                      string
-	upd, get, ins, many, setTS *runtime.QueryDescriptor
-	cache                      *runtime.StmtCache
+	upd, get, ins, many, setTS *rt.QueryDescriptor
+	cache                      *rt.StmtCache
 }
 
 func newKV(table string) *kv {
-	k := &kv{table: table, cache: runtime.NewStmtCache()}
-	k.upd = &runtime.QueryDescriptor{
-		Name: "Upd", StmtID: 1, StmtVerb: runtime.VerbUpdate,
+	k := &kv{table: table, cache: rt.NewStmtCache()}
+	k.upd = &rt.QueryDescriptor{
+		Name: "Upd", StmtID: 1, StmtVerb: rt.VerbUpdate,
 		StaticSQL: "UPDATE " + table + " SET v = v + ? WHERE id = ?",
 		Segments:  []string{"UPDATE " + table + " SET v = v + ", " WHERE ", "id = ", "", ""},
-		Slots:     []runtime.Slot{{Kind: runtime.SlotScalar}, {Kind: runtime.SlotBranchGuardOpen}, {Kind: runtime.SlotScalar}, {Kind: runtime.SlotBranchGuardClose}},
+		Slots:     []rt.Slot{{Kind: rt.SlotScalar}, {Kind: rt.SlotBranchGuardOpen}, {Kind: rt.SlotScalar}, {Kind: rt.SlotBranchGuardClose}},
 	}
-	k.get = &runtime.QueryDescriptor{
-		Name: "Get", StmtID: 2, StmtVerb: runtime.VerbSelect,
+	k.get = &rt.QueryDescriptor{
+		Name: "Get", StmtID: 2, StmtVerb: rt.VerbSelect,
 		StaticSQL:      "SELECT id, v FROM " + table + " WHERE id = ?",
 		Segments:       []string{"SELECT ", " ", "FROM " + table + " WHERE id = ", "", ""},
-		Slots:          []runtime.Slot{{Kind: runtime.SlotSelectCols}, {Kind: runtime.SlotColPreds}, {Kind: runtime.SlotScalar}, {Kind: runtime.SlotSelectGuardHaving}},
+		Slots:          []rt.Slot{{Kind: rt.SlotSelectCols}, {Kind: rt.SlotColPreds}, {Kind: rt.SlotScalar}, {Kind: rt.SlotSelectGuardHaving}},
 		SelectColExprs: []string{"id", "v"},
 	}
-	k.ins = &runtime.QueryDescriptor{
-		Name: "Ins", StmtID: 3, StmtVerb: runtime.VerbInsert,
+	k.ins = &rt.QueryDescriptor{
+		Name: "Ins", StmtID: 3, StmtVerb: rt.VerbInsert,
 		StaticSQL: "INSERT INTO " + table + " (id, v) VALUES (?, ?)",
 		Segments:  []string{"INSERT INTO " + table + " (id, v) ", "", ", ", "", ""},
-		Slots:     []runtime.Slot{{Kind: runtime.SlotInsertValuesOpen}, {Kind: runtime.SlotScalar}, {Kind: runtime.SlotScalar}, {Kind: runtime.SlotInsertValuesClose}},
+		Slots:     []rt.Slot{{Kind: rt.SlotInsertValuesOpen}, {Kind: rt.SlotScalar}, {Kind: rt.SlotScalar}, {Kind: rt.SlotInsertValuesClose}},
 	}
-	k.many = &runtime.QueryDescriptor{
-		Name: "All", StmtID: 4, StmtVerb: runtime.VerbSelect,
+	k.many = &rt.QueryDescriptor{
+		Name: "All", StmtID: 4, StmtVerb: rt.VerbSelect,
 		StaticSQL:      "SELECT id, v FROM " + table + " ORDER BY id",
 		Segments:       []string{"SELECT ", " FROM " + table + " ORDER BY id"},
-		Slots:          []runtime.Slot{{Kind: runtime.SlotSelectCols}},
+		Slots:          []rt.Slot{{Kind: rt.SlotSelectCols}},
 		SelectColExprs: []string{"id", "v"},
 	}
-	k.setTS = &runtime.QueryDescriptor{
-		Name: "SetTS", StmtID: 5, StmtVerb: runtime.VerbUpdate,
+	k.setTS = &rt.QueryDescriptor{
+		Name: "SetTS", StmtID: 5, StmtVerb: rt.VerbUpdate,
 		StaticSQL: "UPDATE " + table + " SET ts = ? WHERE id = ?",
 		Segments:  []string{"UPDATE " + table + " SET ts = ", " WHERE ", "id = ", "", ""},
-		Slots:     []runtime.Slot{{Kind: runtime.SlotScalar}, {Kind: runtime.SlotBranchGuardOpen}, {Kind: runtime.SlotScalar}, {Kind: runtime.SlotBranchGuardClose}},
+		Slots:     []rt.Slot{{Kind: rt.SlotScalar}, {Kind: rt.SlotBranchGuardOpen}, {Kind: rt.SlotScalar}, {Kind: rt.SlotBranchGuardClose}},
 	}
 	return k
 }
@@ -155,44 +156,44 @@ func newKV(table string) *kv {
 type row struct{ ID, V int64 }
 
 func args(vs ...any) *[]any {
-	b := runtime.AcquireArgsCap(len(vs))
+	b := rt.AcquireArgsCap(len(vs))
 	*b = append(*b, vs...)
 	return b
 }
 
-func (k *kv) Upd(p *runtime.Pipeline, delta, id int64) *runtime.ExecFuture {
-	return p.QueueExec(1, k.upd, runtime.RenderInput{}, runtime.MakeVariantKey(1, 0, 0, 0), nil, args(delta, id), nil)
+func (k *kv) Upd(p *rt.Pipeline, delta, id int64) *rt.ExecFuture {
+	return p.QueueExec(1, k.upd, rt.RenderInput{}, rt.MakeVariantKey(1, 0, 0, 0), nil, args(delta, id), nil)
 }
 
 // UpdAny is Upd with arbitrary argument values.
-func (k *kv) UpdAny(p *runtime.Pipeline, delta, id any) *runtime.ExecFuture {
-	return p.QueueExec(1, k.upd, runtime.RenderInput{}, runtime.MakeVariantKey(1, 0, 0, 0), nil, args(delta, id), nil)
+func (k *kv) UpdAny(p *rt.Pipeline, delta, id any) *rt.ExecFuture {
+	return p.QueueExec(1, k.upd, rt.RenderInput{}, rt.MakeVariantKey(1, 0, 0, 0), nil, args(delta, id), nil)
 }
 
-func (k *kv) Ins(p *runtime.Pipeline, id, v int64) *runtime.ExecFuture {
-	return p.QueueExec(3, k.ins, runtime.RenderInput{}, runtime.MakeVariantKey(3, 0, 0, 0), nil, args(id, v), nil)
+func (k *kv) Ins(p *rt.Pipeline, id, v int64) *rt.ExecFuture {
+	return p.QueueExec(3, k.ins, rt.RenderInput{}, rt.MakeVariantKey(3, 0, 0, 0), nil, args(id, v), nil)
 }
 
-func (k *kv) SetTS(p *runtime.Pipeline, ts time.Time, id int64) *runtime.ExecFuture {
-	return p.QueueExec(5, k.setTS, runtime.RenderInput{}, runtime.MakeVariantKey(5, 0, 0, 0), nil, args(ts, id), nil)
+func (k *kv) SetTS(p *rt.Pipeline, ts time.Time, id int64) *rt.ExecFuture {
+	return p.QueueExec(5, k.setTS, rt.RenderInput{}, rt.MakeVariantKey(5, 0, 0, 0), nil, args(ts, id), nil)
 }
 
-func (k *kv) Get(p *runtime.Pipeline, id int64) *runtime.RowFuture[row] {
-	return runtime.QueueRow[row](p, 2, k.get, runtime.RenderInput{}, runtime.MakeVariantKey(2, 0, 0, 0), nil, args(id), nil,
-		func(s runtime.RowScanner, d *row) error { return s.Scan(&d.ID, &d.V) })
+func (k *kv) Get(p *rt.Pipeline, id int64) *rt.RowFuture[row] {
+	return rt.QueueRow[row](p, 2, k.get, rt.RenderInput{}, rt.MakeVariantKey(2, 0, 0, 0), nil, args(id), nil,
+		func(s rt.RowScanner, d *row) error { return s.Scan(&d.ID, &d.V) })
 }
 
-func (k *kv) All(p *runtime.Pipeline) *runtime.SliceFuture[row] {
-	return runtime.QueueSlice[row](p, 4, k.many, runtime.RenderInput{}, runtime.MakeVariantKey(4, 0, 0, 0), nil, args(), nil,
-		func(s runtime.RowScanner, d *row) error { return s.Scan(&d.ID, &d.V) })
+func (k *kv) All(p *rt.Pipeline) *rt.SliceFuture[row] {
+	return rt.QueueSlice[row](p, 4, k.many, rt.RenderInput{}, rt.MakeVariantKey(4, 0, 0, 0), nil, args(), nil,
+		func(s rt.RowScanner, d *row) error { return s.Scan(&d.ID, &d.V) })
 }
 
-func (k *kv) tx(ctx context.Context, db *sql.DB, txOpts *sql.TxOptions, opts []runtime.TxOption, build func(p *runtime.Pipeline) error) error {
-	return runtime.RunPipelineTx(ctx, db, k.cache, nil, true, runtime.EngineMySQL, txOpts, opts, build)
+func (k *kv) tx(ctx context.Context, db *sql.DB, txOpts *sql.TxOptions, opts []runtime.TxOption, build func(p *rt.Pipeline) error) error {
+	return rt.RunPipelineTx(ctx, db, k.cache, nil, true, rt.EngineMySQL, txOpts, opts, build)
 }
 
-func (k *kv) flush(ctx context.Context, db *sql.DB, build func(p *runtime.Pipeline)) error {
-	p := runtime.NewPipeline(ctx, db, k.cache, nil, true, runtime.EngineMySQL)
+func (k *kv) flush(ctx context.Context, db *sql.DB, build func(p *rt.Pipeline)) error {
+	p := rt.NewPipeline(ctx, db, k.cache, nil, true, rt.EngineMySQL)
 	build(p)
 	return p.Flush()
 }
@@ -202,7 +203,7 @@ func (k *kv) flush(ctx context.Context, db *sql.DB, build func(p *runtime.Pipeli
 func (k *kv) fresh(t *testing.T) *kv {
 	t.Helper()
 	c := *k
-	c.cache = runtime.NewStmtCache()
+	c.cache = rt.NewStmtCache()
 	t.Cleanup(func() { _ = c.cache.Close() })
 	return &c
 }
@@ -326,10 +327,10 @@ func TestPipelineTxAndFlushRunOnTheWire(t *testing.T) {
 	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
 		k := newKVTable(t, db)
 		ctx := ctxT(t)
-		var up1, up2, noop *runtime.ExecFuture
-		var g, miss *runtime.RowFuture[row]
-		var all *runtime.SliceFuture[row]
-		err := k.tx(ctx, db, nil, nil, func(p *runtime.Pipeline) error {
+		var up1, up2, noop *rt.ExecFuture
+		var g, miss *rt.RowFuture[row]
+		var all *rt.SliceFuture[row]
+		err := k.tx(ctx, db, nil, nil, func(p *rt.Pipeline) error {
 			up1 = k.Upd(p, -5, 1).AssertRows(1)
 			up2 = k.Upd(p, 5, 2).AssertFound()
 			noop = k.Upd(p, 5, 99) // matches nothing
@@ -342,7 +343,7 @@ func TestPipelineTxAndFlushRunOnTheWire(t *testing.T) {
 			t.Fatal(err)
 		}
 		sameRows(t, k.rows(t, plain), []row{{1, 5}, {2, 25}, {3, 30}})
-		for i, f := range []*runtime.ExecFuture{up1, up2} {
+		for i, f := range []*rt.ExecFuture{up1, up2} {
 			if n, err := f.RowsAffected(); n != 1 || err != nil {
 				t.Fatalf("up%d = %d, %v", i+1, n, err)
 			}
@@ -363,11 +364,11 @@ func TestPipelineTxAndFlushRunOnTheWire(t *testing.T) {
 		stats(t, k, 1, 0)
 
 		// a standalone flush is atomic and on the wire too
-		if err := k.flush(ctx, db, func(p *runtime.Pipeline) { k.Upd(p, 1, 1); k.Upd(p, 1, 2) }); err != nil {
+		if err := k.flush(ctx, db, func(p *rt.Pipeline) { k.Upd(p, 1, 1); k.Upd(p, 1, 2) }); err != nil {
 			t.Fatal(err)
 		}
 		sameRows(t, k.rows(t, plain), []row{{1, 6}, {2, 26}, {3, 30}})
-		err = k.flush(ctx, db, func(p *runtime.Pipeline) { k.Upd(p, 1, 1); k.Ins(p, 2, 0); k.Upd(p, 1, 3) })
+		err = k.flush(ctx, db, func(p *rt.Pipeline) { k.Upd(p, 1, 1); k.Ins(p, 2, 0); k.Upd(p, 1, 3) })
 		if mysqlNumber(err) != 1062 {
 			t.Fatalf("err = %v", err)
 		}
@@ -375,7 +376,7 @@ func TestPipelineTxAndFlushRunOnTheWire(t *testing.T) {
 		stats(t, k, 3, 0)
 
 		// the session is clean for the next pipeline (user variables are overwritten, not inherited)
-		if err := k.tx(ctx, db, nil, nil, func(p *runtime.Pipeline) error { k.Upd(p, 1, 3).AssertFound(); return nil }); err != nil {
+		if err := k.tx(ctx, db, nil, nil, func(p *rt.Pipeline) error { k.Upd(p, 1, 3).AssertFound(); return nil }); err != nil {
 			t.Fatal(err)
 		}
 		sameRows(t, k.rows(t, plain), []row{{1, 6}, {2, 26}, {3, 31}})
@@ -389,11 +390,11 @@ func TestAssertionFailureRollsBackAndKeepsTheConnectionClean(t *testing.T) {
 		ctx := ctxT(t)
 		db.SetMaxOpenConns(2) // one would keep the pipelines off the wire
 
-		if err := k.tx(ctx, db, nil, nil, func(p *runtime.Pipeline) error { k.Get(p, 1); return nil }); err != nil {
+		if err := k.tx(ctx, db, nil, nil, func(p *rt.Pipeline) error { k.Get(p, 1); return nil }); err != nil {
 			t.Fatal(err)
 		}
 		companion := companionID(t, db)
-		err := k.tx(ctx, db, nil, nil, func(p *runtime.Pipeline) error {
+		err := k.tx(ctx, db, nil, nil, func(p *rt.Pipeline) error {
 			k.Upd(p, 1, 1).AssertRows(1)
 			k.Upd(p, 1, 99).AssertRows(1) // no such row
 			k.Upd(p, 1, 2)
@@ -415,13 +416,13 @@ func TestAssertionFailureRollsBackAndKeepsTheConnectionClean(t *testing.T) {
 		if err := db.Ping(); err != nil {
 			t.Fatal(err)
 		}
-		if err := k.tx(ctx, db, nil, nil, func(p *runtime.Pipeline) error { k.Upd(p, 7, 1).AssertFound(); return nil }); err != nil {
+		if err := k.tx(ctx, db, nil, nil, func(p *rt.Pipeline) error { k.Upd(p, 7, 1).AssertFound(); return nil }); err != nil {
 			t.Fatalf("pipeline after the failure: %v", err)
 		}
 		sameRows(t, k.rows(t, plain), []row{{1, 17}, {2, 20}, {3, 30}})
 
 		// a failed assertion on a flush of a read (select with an assertion) names the select
-		err = k.flush(ctx, db, func(p *runtime.Pipeline) { k.Get(p, 99).AssertFound() })
+		err = k.flush(ctx, db, func(p *rt.Pipeline) { k.Get(p, 99).AssertFound() })
 		if !errors.As(err, &ae) || ae.Statement != "Get" {
 			t.Fatalf("err = %v", err)
 		}
@@ -459,12 +460,12 @@ func TestAbortAndConditionsOverTheWire(t *testing.T) {
 		db.SetMaxOpenConns(2) // one would keep the pipelines off the wire
 
 		// If/Else on rows found, with the skipped branch inert
-		var thenRes, elseRes *runtime.IfChain[*runtime.Pipeline]
-		var skipped, taken *runtime.ExecFuture
-		err := k.tx(ctx, db, nil, nil, func(p *runtime.Pipeline) error {
+		var thenRes, elseRes *rt.IfChain[*rt.Pipeline]
+		var skipped, taken *rt.ExecFuture
+		err := k.tx(ctx, db, nil, nil, func(p *rt.Pipeline) error {
 			hit, miss := k.Get(p, 1), k.Get(p, 99)
-			thenRes = ifp(p, hit.Found(), func(p *runtime.Pipeline) { taken = k.Upd(p, 1, 1) }).Else(func(p *runtime.Pipeline) { skipped = k.Upd(p, 1000, 2) })
-			elseRes = ifp(p, miss.Found(), func(p *runtime.Pipeline) { k.Upd(p, 1000, 3) })
+			thenRes = ifp(p, hit.Found(), func(p *rt.Pipeline) { taken = k.Upd(p, 1, 1) }).Else(func(p *rt.Pipeline) { skipped = k.Upd(p, 1000, 2) })
+			elseRes = ifp(p, miss.Found(), func(p *rt.Pipeline) { k.Upd(p, 1000, 3) })
 			return nil
 		})
 		if err != nil {
@@ -478,13 +479,13 @@ func TestAbortAndConditionsOverTheWire(t *testing.T) {
 		sameRows(t, k.rows(t, plain), []row{{1, 11}, {2, 20}, {3, 30}})
 
 		// conditions on RowsAffected of an exec and on several reads of one future
-		var c1, c2, c3 *runtime.IfChain[*runtime.Pipeline]
-		err = k.tx(ctx, db, nil, nil, func(p *runtime.Pipeline) error {
+		var c1, c2, c3 *rt.IfChain[*rt.Pipeline]
+		err = k.tx(ctx, db, nil, nil, func(p *rt.Pipeline) error {
 			up := k.Upd(p, 1, 1)
-			c1 = ifp(p, up.RowsEq(1), func(p *runtime.Pipeline) { k.Upd(p, 1, 2) }).Else(func(p *runtime.Pipeline) { k.Upd(p, 1000, 2) })
-			c2 = ifp(p, up.RowsGt(1).Or(up.NotFound()), func(p *runtime.Pipeline) { k.Upd(p, 1000, 2) }).Else(func(p *runtime.Pipeline) { k.Upd(p, 1, 3) })
+			c1 = ifp(p, up.RowsEq(1), func(p *rt.Pipeline) { k.Upd(p, 1, 2) }).Else(func(p *rt.Pipeline) { k.Upd(p, 1000, 2) })
+			c2 = ifp(p, up.RowsGt(1).Or(up.NotFound()), func(p *rt.Pipeline) { k.Upd(p, 1000, 2) }).Else(func(p *rt.Pipeline) { k.Upd(p, 1, 3) })
 			hit := k.Get(p, 1)
-			c3 = ifp(p, hit.RowsGe(1).And(hit.RowsLe(1)).And(hit.RowsLt(2)), func(p *runtime.Pipeline) { k.Upd(p, 3, 3) })
+			c3 = ifp(p, hit.RowsGe(1).And(hit.RowsLe(1)).And(hit.RowsLt(2)), func(p *rt.Pipeline) { k.Upd(p, 3, 3) })
 			return nil
 		})
 		if err != nil {
@@ -497,12 +498,12 @@ func TestAbortAndConditionsOverTheWire(t *testing.T) {
 
 		// WhereCol (the select runs a second time, inside the aggregate) and a compound condition over two
 		// operations
-		var w1, w2, w3 *runtime.IfChain[*runtime.Pipeline]
-		err = k.tx(ctx, db, nil, nil, func(p *runtime.Pipeline) error {
+		var w1, w2, w3 *rt.IfChain[*rt.Pipeline]
+		err = k.tx(ctx, db, nil, nil, func(p *rt.Pipeline) error {
 			a, b := k.Get(p, 1), k.Get(p, 2)
-			w1 = ifp(p, a.WhereCol("v > 10"), func(p *runtime.Pipeline) { k.Upd(p, 100, 1) })
-			w2 = ifp(p, a.Found().And(b.WhereCol("v >= 1000")), func(p *runtime.Pipeline) { k.Upd(p, 1000, 2) }).Else(func(p *runtime.Pipeline) { k.Upd(p, 7, 2) })
-			w3 = ifp(p, a.NotFound().Or(b.WhereCol("v = 28")).Not(), func(p *runtime.Pipeline) { k.Upd(p, 11, 3) })
+			w1 = ifp(p, a.WhereCol("v > 10"), func(p *rt.Pipeline) { k.Upd(p, 100, 1) })
+			w2 = ifp(p, a.Found().And(b.WhereCol("v >= 1000")), func(p *rt.Pipeline) { k.Upd(p, 1000, 2) }).Else(func(p *rt.Pipeline) { k.Upd(p, 7, 2) })
+			w3 = ifp(p, a.NotFound().Or(b.WhereCol("v = 28")).Not(), func(p *rt.Pipeline) { k.Upd(p, 11, 3) })
 			return nil
 		})
 		if err != nil {
@@ -515,10 +516,10 @@ func TestAbortAndConditionsOverTheWire(t *testing.T) {
 
 		// Abort in an untaken branch is inert
 		stop := errors.New("stop here")
-		err = k.tx(ctx, db, nil, nil, func(p *runtime.Pipeline) error {
+		err = k.tx(ctx, db, nil, nil, func(p *rt.Pipeline) error {
 			k.Upd(p, 1, 1)
 			miss := k.Get(p, 99)
-			ifp(p, miss.Found(), func(p *runtime.Pipeline) { p.Abort(stop) })
+			ifp(p, miss.Found(), func(p *rt.Pipeline) { p.Abort(stop) })
 			k.Upd(p, 1, 2)
 			return nil
 		})
@@ -528,10 +529,10 @@ func TestAbortAndConditionsOverTheWire(t *testing.T) {
 		sameRows(t, k.rows(t, plain), []row{{1, 113}, {2, 29}, {3, 45}})
 
 		// Abort in the taken branch returns the caller's error and rolls everything back
-		err = k.tx(ctx, db, nil, nil, func(p *runtime.Pipeline) error {
+		err = k.tx(ctx, db, nil, nil, func(p *rt.Pipeline) error {
 			k.Upd(p, 100, 1)
 			hit := k.Get(p, 1)
-			ifp(p, hit.Found(), func(p *runtime.Pipeline) { p.Abort(stop) })
+			ifp(p, hit.Found(), func(p *rt.Pipeline) { p.Abort(stop) })
 			k.Upd(p, 100, 2)
 			return nil
 		})
@@ -552,8 +553,8 @@ func TestServerErrorMidBatchRollsBackAndIsAttributed(t *testing.T) {
 		db.SetMaxOpenConns(2) // one would keep the pipelines off the wire
 		companion := ""
 		for _, withGuard := range []bool{false, true} { // the guard makes the batch end through a prepared COMMIT
-			var failing *runtime.ExecFuture
-			err := k.tx(ctx, db, nil, nil, func(p *runtime.Pipeline) error {
+			var failing *rt.ExecFuture
+			err := k.tx(ctx, db, nil, nil, func(p *rt.Pipeline) error {
 				f := k.Upd(p, 1, 1)
 				if withGuard {
 					f.AssertRows(1)
@@ -586,18 +587,18 @@ func TestServerErrorMidBatchRollsBackAndIsAttributed(t *testing.T) {
 		stats(t, k, 2, 0)
 
 		// the first statement failing and a bad statement text are server errors too
-		err := k.tx(ctx, db, nil, nil, func(p *runtime.Pipeline) error { k.Ins(p, 3, 0); return nil })
+		err := k.tx(ctx, db, nil, nil, func(p *rt.Pipeline) error { k.Ins(p, 3, 0); return nil })
 		if mysqlNumber(err) != 1062 {
 			t.Fatalf("err = %v", err)
 		}
-		if err := k.tx(ctx, db, nil, nil, func(p *runtime.Pipeline) error { k.Upd(p, 1, 1).AssertFound(); return nil }); err != nil {
+		if err := k.tx(ctx, db, nil, nil, func(p *rt.Pipeline) error { k.Upd(p, 1, 1).AssertFound(); return nil }); err != nil {
 			t.Fatal(err)
 		}
 		sameRows(t, k.rows(t, plain), []row{{1, 11}, {2, 20}, {3, 30}})
 
 		// retries: a permanent error is not retried
 		attempts := 0
-		err = k.tx(ctx, db, nil, []runtime.TxOption{runtime.WithTxRetry(runtime.TxRetryPolicy{MaxRetries: 3, BaseDelay: time.Millisecond})}, func(p *runtime.Pipeline) error {
+		err = k.tx(ctx, db, nil, []runtime.TxOption{runtime.WithTxRetry(runtime.TxRetryPolicy{MaxRetries: 3, BaseDelay: time.Millisecond})}, func(p *rt.Pipeline) error {
 			attempts++
 			k.Ins(p, 3, 0)
 			return nil
@@ -622,39 +623,39 @@ func TestUserManagedTransaction(t *testing.T) {
 		isAssertion := func(err error) bool { return errors.Is(err, runtime.ErrAssertionFailed) }
 		for _, tc := range []struct {
 			name   string
-			build  func(k *kv, p *runtime.Pipeline) (read func() any)
+			build  func(k *kv, p *rt.Pipeline) (read func() any)
 			check  func(err error) bool
 			commit bool
 			want   []row
 		}{
-			{"rolled back by the caller", func(k *kv, p *runtime.Pipeline) func() any {
+			{"rolled back by the caller", func(k *kv, p *rt.Pipeline) func() any {
 				k.Upd(p, 1, 1)
 				g := k.Get(p, 1)
 				return func() any { v, err := g.Get(); return fmt.Sprint(v, err) }
 			}, func(err error) bool { return err == nil }, false, orig},
-			{"committed by the caller", func(k *kv, p *runtime.Pipeline) func() any {
+			{"committed by the caller", func(k *kv, p *rt.Pipeline) func() any {
 				f := k.Upd(p, 1, 1)
 				return func() any { n, err := f.RowsAffected(); return fmt.Sprint(n, err) }
 			}, func(err error) bool { return err == nil }, true, []row{{1, 11}, {2, 20}, {3, 130}}},
-			{"assertion", func(k *kv, p *runtime.Pipeline) func() any {
+			{"assertion", func(k *kv, p *rt.Pipeline) func() any {
 				k.Upd(p, 1, 1).AssertRows(1)
 				k.Upd(p, 5, 2)
 				k.Upd(p, 1, 404).AssertRows(1) // fails
 				k.Upd(p, 1000, 3)
 				return nil
 			}, isAssertion, true, []row{{1, 11}, {2, 25}, {3, 130}}},
-			{"abort", func(k *kv, p *runtime.Pipeline) func() any {
+			{"abort", func(k *kv, p *rt.Pipeline) func() any {
 				k.Upd(p, 1, 1).AssertRows(1)
 				g := k.Get(p, 1)
-				ifp(p, g.Found(), func(p *runtime.Pipeline) { p.Abort(abortErr) })
+				ifp(p, g.Found(), func(p *rt.Pipeline) { p.Abort(abortErr) })
 				k.Upd(p, 1000, 3)
 				return nil
 			}, func(err error) bool { return errors.Is(err, abortErr) }, true, []row{{1, 11}, {2, 20}, {3, 130}}},
-			{"assertion on the update that fails after changing a row", func(k *kv, p *runtime.Pipeline) func() any {
+			{"assertion on the update that fails after changing a row", func(k *kv, p *rt.Pipeline) func() any {
 				k.Upd(p, 5, 2).AssertRows(2) // changes row 2, then fails: the change stays in the caller's transaction
 				return nil
 			}, isAssertion, true, []row{{1, 10}, {2, 25}, {3, 130}}},
-			{"database error", func(k *kv, p *runtime.Pipeline) func() any {
+			{"database error", func(k *kv, p *rt.Pipeline) func() any {
 				k.Upd(p, 1, 1).AssertRows(1)
 				k.Ins(p, 1, 0).AssertRows(1) // duplicate key: the transaction stays open, like on the sequential path
 				return nil
@@ -670,7 +671,7 @@ func TestUserManagedTransaction(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				p := runtime.NewPipeline(ctx, pool, k.cache, runtime.NewTxStmtCache(tx), true, runtime.EngineMySQL)
+				p := rt.NewPipeline(ctx, pool, k.cache, rt.NewTxStmtCache(tx), true, rt.EngineMySQL)
 				read := tc.build(k, p)
 				err = p.Flush()
 				if !tc.check(err) {
@@ -731,16 +732,16 @@ func TestUnsupportedBatchesFallBackToTheSequentialPath(t *testing.T) {
 
 		type tree struct{ A int }
 		both("NaN", func(k *kv, db *sql.DB) error {
-			return k.tx(ctx, db, nil, nil, func(p *runtime.Pipeline) error { k.UpdAny(p, math.NaN(), int64(1)); return nil })
+			return k.tx(ctx, db, nil, nil, func(p *rt.Pipeline) error { k.UpdAny(p, math.NaN(), int64(1)); return nil })
 		}, 1)
 		both("struct", func(k *kv, db *sql.DB) error {
-			return k.tx(ctx, db, nil, nil, func(p *runtime.Pipeline) error { k.UpdAny(p, tree{1}, int64(1)); return nil })
+			return k.tx(ctx, db, nil, nil, func(p *rt.Pipeline) error { k.UpdAny(p, tree{1}, int64(1)); return nil })
 		}, 1)
 		both("snapshot isolation", func(k *kv, db *sql.DB) error {
-			return k.tx(ctx, db, &sql.TxOptions{Isolation: sql.LevelSnapshot}, nil, func(p *runtime.Pipeline) error { k.Upd(p, 1, 1); return nil })
+			return k.tx(ctx, db, &sql.TxOptions{Isolation: sql.LevelSnapshot}, nil, func(p *rt.Pipeline) error { k.Upd(p, 1, 1); return nil })
 		}, 0) // the transaction cannot even begin on the sequential path
 		both("far-away year", func(k *kv, db *sql.DB) error {
-			return k.flush(ctx, db, func(p *runtime.Pipeline) { k.SetTS(p, time.Date(12000, 1, 1, 0, 0, 0, 0, time.UTC), 1) })
+			return k.flush(ctx, db, func(p *rt.Pipeline) { k.SetTS(p, time.Date(12000, 1, 1, 0, 0, 0, 0, time.UTC), 1) })
 		}, 1)
 		sameRows(t, base.rows(t, plain), orig)
 
@@ -758,7 +759,7 @@ func TestUnsupportedBatchesFallBackToTheSequentialPath(t *testing.T) {
 		small := sql.OpenDB(c)
 		defer small.Close()
 		kw := base.fresh(t)
-		err = kw.tx(ctx, small, nil, nil, func(p *runtime.Pipeline) error {
+		err = kw.tx(ctx, small, nil, nil, func(p *rt.Pipeline) error {
 			for i := 0; i < 60; i++ {
 				kw.Upd(p, 1, int64(1+i%3)).AssertFound()
 			}
@@ -769,7 +770,7 @@ func TestUnsupportedBatchesFallBackToTheSequentialPath(t *testing.T) {
 		}
 		stats(t, kw, 0, 1)
 		sameRows(t, base.rows(t, plain), []row{{1, 30}, {2, 40}, {3, 50}})
-		if err := kw.tx(ctx, small, nil, nil, func(p *runtime.Pipeline) error { kw.Upd(p, 1, 1); return nil }); err != nil {
+		if err := kw.tx(ctx, small, nil, nil, func(p *rt.Pipeline) error { kw.Upd(p, 1, 1); return nil }); err != nil {
 			t.Fatal(err)
 		}
 		stats(t, kw, 1, 1)
@@ -795,7 +796,7 @@ func tidbTransactionOptions(t *testing.T, k *kv, db *sql.DB) {
 		{&sql.TxOptions{Isolation: sql.LevelReadCommitted}, 0},
 		{&sql.TxOptions{Isolation: sql.LevelRepeatableRead}, 0},
 	} {
-		err := k.tx(ctx, db, c.opts, nil, func(p *runtime.Pipeline) error { k.Upd(p, 1, 1); return nil })
+		err := k.tx(ctx, db, c.opts, nil, func(p *rt.Pipeline) error { k.Upd(p, 1, 1); return nil })
 		if mysqlNumber(err) != c.num || (c.num == 0 && err != nil) {
 			t.Fatalf("%+v: err = %v, want error %d", c.opts, err, c.num)
 		}
@@ -816,11 +817,11 @@ func TestTransactionOptionsOverTheWire(t *testing.T) {
 			return
 		}
 
-		err := k.tx(ctx, db, &sql.TxOptions{ReadOnly: true}, nil, func(p *runtime.Pipeline) error { k.Upd(p, 1, 1); return nil })
+		err := k.tx(ctx, db, &sql.TxOptions{ReadOnly: true}, nil, func(p *rt.Pipeline) error { k.Upd(p, 1, 1); return nil })
 		if mysqlNumber(err) != 1792 {
 			t.Fatalf("a write in a read-only transaction: err = %v", err)
 		}
-		if err := k.tx(ctx, db, &sql.TxOptions{ReadOnly: true}, nil, func(p *runtime.Pipeline) error { k.Get(p, 1); return nil }); err != nil {
+		if err := k.tx(ctx, db, &sql.TxOptions{ReadOnly: true}, nil, func(p *rt.Pipeline) error { k.Get(p, 1); return nil }); err != nil {
 			t.Fatal(err)
 		}
 
@@ -830,26 +831,26 @@ func TestTransactionOptionsOverTheWire(t *testing.T) {
 		}
 		// the isolation level a transaction actually runs with (read after the transaction did an InnoDB
 		// read, which is when it shows up in innodb_trx)
-		iso := &runtime.QueryDescriptor{
-			Name: "Iso", StmtID: 9, StmtVerb: runtime.VerbSelect,
+		iso := &rt.QueryDescriptor{
+			Name: "Iso", StmtID: 9, StmtVerb: rt.VerbSelect,
 			StaticSQL: "SELECT trx_isolation_level FROM information_schema.innodb_trx WHERE trx_mysql_thread_id = CONNECTION_ID()",
 			Segments:  []string{"SELECT trx_isolation_level FROM information_schema.innodb_trx WHERE trx_mysql_thread_id = CONNECTION_ID()"},
 		}
-		nap := &runtime.QueryDescriptor{Name: "Nap", StmtID: 10, StmtVerb: runtime.VerbSelect, StaticSQL: "SELECT SLEEP(0.15)", Segments: []string{"SELECT SLEEP(0.15)"}}
+		nap := &rt.QueryDescriptor{Name: "Nap", StmtID: 10, StmtVerb: rt.VerbSelect, StaticSQL: "SELECT SLEEP(0.15)", Segments: []string{"SELECT SLEEP(0.15)"}}
 		for lvl, want := range map[sql.IsolationLevel]string{
 			sql.LevelReadUncommitted: "READ UNCOMMITTED",
 			sql.LevelReadCommitted:   "READ COMMITTED",
 			sql.LevelRepeatableRead:  "REPEATABLE READ",
 			sql.LevelSerializable:    "SERIALIZABLE",
 		} {
-			var got *runtime.RowFuture[string]
-			err := k.tx(ctx, db, &sql.TxOptions{Isolation: lvl}, nil, func(p *runtime.Pipeline) error {
+			var got *rt.RowFuture[string]
+			err := k.tx(ctx, db, &sql.TxOptions{Isolation: lvl}, nil, func(p *rt.Pipeline) error {
 				k.Get(p, 1)
 				// innodb_trx is a cache that is refreshed at most every 100ms: let it expire
-				runtime.QueueRow[int64](p, 10, nap, runtime.RenderInput{}, runtime.MakeVariantKey(10, 0, 0, 0), nil, args(), nil,
-					func(s runtime.RowScanner, d *int64) error { return s.Scan(d) })
-				got = runtime.QueueRow[string](p, 9, iso, runtime.RenderInput{}, runtime.MakeVariantKey(9, 0, 0, 0), nil, args(), nil,
-					func(s runtime.RowScanner, d *string) error { return s.Scan(d) })
+				rt.QueueRow[int64](p, 10, nap, rt.RenderInput{}, rt.MakeVariantKey(10, 0, 0, 0), nil, args(), nil,
+					func(s rt.RowScanner, d *int64) error { return s.Scan(d) })
+				got = rt.QueueRow[string](p, 9, iso, rt.RenderInput{}, rt.MakeVariantKey(9, 0, 0, 0), nil, args(), nil,
+					func(s rt.RowScanner, d *string) error { return s.Scan(d) })
 				return nil
 			})
 			if err != nil {
@@ -873,17 +874,17 @@ func TestReturningOnMariaDB(t *testing.T) {
 	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
 		k := newKVTable(t, db)
 		ctx := ctxT(t)
-		ret := &runtime.QueryDescriptor{
-			Name: "InsRet", StmtID: 8, StmtVerb: runtime.VerbInsert,
+		ret := &rt.QueryDescriptor{
+			Name: "InsRet", StmtID: 8, StmtVerb: rt.VerbInsert,
 			StaticSQL:      "INSERT INTO " + k.table + " (id, v) VALUES (?, ?) RETURNING id, v",
 			Segments:       []string{"INSERT INTO " + k.table + " (id, v) ", "", ", ", "", " RETURNING ", ""},
-			Slots:          []runtime.Slot{{Kind: runtime.SlotInsertValuesOpen}, {Kind: runtime.SlotScalar}, {Kind: runtime.SlotScalar}, {Kind: runtime.SlotInsertValuesClose}, {Kind: runtime.SlotSelectCols}},
+			Slots:          []rt.Slot{{Kind: rt.SlotInsertValuesOpen}, {Kind: rt.SlotScalar}, {Kind: rt.SlotScalar}, {Kind: rt.SlotInsertValuesClose}, {Kind: rt.SlotSelectCols}},
 			SelectColExprs: []string{"id", "v"},
 		}
-		var got *runtime.RowFuture[row]
-		err := k.tx(ctx, db, nil, nil, func(p *runtime.Pipeline) error {
-			got = runtime.QueueRow[row](p, 8, ret, runtime.RenderInput{}, runtime.MakeVariantKey(8, 0, 0, 0), nil, args(int64(10), int64(100)), nil,
-				func(s runtime.RowScanner, d *row) error { return s.Scan(&d.ID, &d.V) }).AssertRows(1)
+		var got *rt.RowFuture[row]
+		err := k.tx(ctx, db, nil, nil, func(p *rt.Pipeline) error {
+			got = rt.QueueRow[row](p, 8, ret, rt.RenderInput{}, rt.MakeVariantKey(8, 0, 0, 0), nil, args(int64(10), int64(100)), nil,
+				func(s rt.RowScanner, d *row) error { return s.Scan(&d.ID, &d.V) }).AssertRows(1)
 			k.Upd(p, 1, 10)
 			return nil
 		})
@@ -914,8 +915,8 @@ func TestRawConnectionContract(t *testing.T) {
 	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
 		k := newKVTable(t, db)
 		ctx := ctxT(t)
-		upd := func(delta, id int64, assert int64) runtime.PipelineOp {
-			return runtime.PipelineOp{Desc: k.upd, Args: []any{delta, id}, Decorators: runtime.OpDecorators{AssertRows: assert}}
+		upd := func(delta, id int64, assert int64) rt.PipelineOp {
+			return rt.PipelineOp{Desc: k.upd, Args: []any{delta, id}, Decorators: rt.OpDecorators{AssertRows: assert}}
 		}
 		conn, err := db.Conn(ctx)
 		if err != nil {
@@ -925,18 +926,18 @@ func TestRawConnectionContract(t *testing.T) {
 		err = conn.Raw(func(dc any) error {
 			wtp, ok := dc.(wire.TxPipeliner)
 			fl, ok2 := dc.(wire.Flavored)
-			if !ok || !ok2 || fl.WireFlavor() != runtime.WireFlavorMySQL {
+			if !ok || !ok2 || fl.WireFlavor() != rt.WireFlavorMySQL {
 				return errors.New("mysqlwire connections must implement wire.TxPipeliner and wire.Flavored (MySQL)")
 			}
 			// a pipeline in a transaction of the caller is never offered to the connection: the batches run on
 			// the companion, which cannot see that transaction
 			if _, ok := dc.(interface {
-				ExecPipeline(context.Context, []runtime.PipelineOp) error
+				ExecPipeline(context.Context, []rt.PipelineOp) error
 			}); ok {
 				return errors.New("mysqlwire connections must not run pipelines in a transaction of the caller")
 			}
 			// the batch begins and commits a transaction of its own
-			ops := []runtime.PipelineOp{upd(1, 1, 1), upd(1, 2, -1)}
+			ops := []rt.PipelineOp{upd(1, 1, 1), upd(1, 2, -1)}
 			if err := wtp.ExecTxPipeline(ctx, nil, ops); err != nil {
 				return err
 			}
@@ -944,11 +945,11 @@ func TestRawConnectionContract(t *testing.T) {
 				return fmt.Errorf("row counts = %d, %d", ops[0].RowCount, ops[1].RowCount)
 			}
 			// unsupported isolation and argument: rejected before anything is sent
-			if err := wtp.ExecTxPipeline(ctx, &sql.TxOptions{Isolation: sql.LevelLinearizable}, []runtime.PipelineOp{upd(1, 1, -1)}); !errors.Is(err, runtime.ErrWireNotApplicable) {
+			if err := wtp.ExecTxPipeline(ctx, &sql.TxOptions{Isolation: sql.LevelLinearizable}, []rt.PipelineOp{upd(1, 1, -1)}); !errors.Is(err, rt.ErrWireNotApplicable) {
 				return fmt.Errorf("linearizable: %v", err)
 			}
-			bad := []runtime.PipelineOp{{Desc: k.upd, Args: []any{make(chan int), int64(1)}, Decorators: runtime.OpDecorators{AssertRows: -1}}}
-			if err := wtp.ExecTxPipeline(ctx, nil, bad); !errors.Is(err, runtime.ErrWireNotApplicable) {
+			bad := []rt.PipelineOp{{Desc: k.upd, Args: []any{make(chan int), int64(1)}, Decorators: rt.OpDecorators{AssertRows: -1}}}
+			if err := wtp.ExecTxPipeline(ctx, nil, bad); !errors.Is(err, rt.ErrWireNotApplicable) {
 				return fmt.Errorf("chan argument: %v", err)
 			}
 			return nil
@@ -959,7 +960,7 @@ func TestRawConnectionContract(t *testing.T) {
 		sameRows(t, k.rows(t, plain), []row{{1, 11}, {2, 21}, {3, 30}})
 
 		// a server error is attributed to the operation that raised it, the batch is rolled back
-		dup := []runtime.PipelineOp{upd(1, 1, -1), {Desc: k.ins, Args: []any{int64(1), int64(0)}, Decorators: runtime.OpDecorators{AssertRows: -1}}}
+		dup := []rt.PipelineOp{upd(1, 1, -1), {Desc: k.ins, Args: []any{int64(1), int64(0)}, Decorators: rt.OpDecorators{AssertRows: -1}}}
 		err = conn.Raw(func(dc any) error {
 			err := dc.(wire.TxPipeliner).ExecTxPipeline(ctx, nil, dup)
 			if mysqlNumber(err) != 1062 || dup[0].Err != nil || mysqlNumber(dup[1].Err) != 1062 {
@@ -1018,8 +1019,8 @@ func TestTransportErrorInOwnTransactionIsACommitError(t *testing.T) {
 		}
 		defer conn.Close()
 
-		sleep := runtime.PipelineOp{
-			Desc: &runtime.QueryDescriptor{Name: "Sleep", StmtVerb: runtime.VerbSelect, Segments: []string{"SELECT SLEEP(3)"}},
+		sleep := rt.PipelineOp{
+			Desc: &rt.QueryDescriptor{Name: "Sleep", StmtVerb: rt.VerbSelect, Segments: []string{"SELECT SLEEP(3)"}},
 			ScanWireRows: func(rows *sql.Rows) (int64, error) {
 				var n int64
 				for rows.Next() {
@@ -1028,9 +1029,9 @@ func TestTransportErrorInOwnTransactionIsACommitError(t *testing.T) {
 				return n, rows.Err()
 			},
 			HasResultCols: true,
-			Decorators:    runtime.OpDecorators{AssertRows: -1},
+			Decorators:    rt.OpDecorators{AssertRows: -1},
 		}
-		ops := []runtime.PipelineOp{{Desc: k.upd, Args: []any{int64(1), int64(1)}, Decorators: runtime.OpDecorators{AssertRows: -1}}, sleep}
+		ops := []rt.PipelineOp{{Desc: k.upd, Args: []any{int64(1), int64(1)}, Decorators: rt.OpDecorators{AssertRows: -1}}, sleep}
 		// cut the network connection while the batch is (about to be) in flight: whether the write or the
 		// read notices first, the answer is a transport error
 		timer := time.AfterFunc(100*time.Millisecond, func() {
@@ -1108,7 +1109,7 @@ func TestConnectorAndPlainBehaviour(t *testing.T) {
 			t.Fatalf("multi-statement exec on a mysqlwire pool with multiStatements=true: %v", err)
 		}
 		km := k.fresh(t)
-		if err := km.tx(ctx, multi, nil, nil, func(p *runtime.Pipeline) error { km.Get(p, 1).AssertFound(); return nil }); err != nil {
+		if err := km.tx(ctx, multi, nil, nil, func(p *rt.Pipeline) error { km.Get(p, 1).AssertFound(); return nil }); err != nil {
 			t.Fatal(err)
 		}
 		stats(t, km, 1, 0)
@@ -1158,7 +1159,7 @@ func TestConnectorAndPlainBehaviour(t *testing.T) {
 		// a pipeline can follow a transaction on the same connection, and a pooled connection is reset
 		// between uses (two connections at most: one would keep the pipelines off the wire)
 		db.SetMaxOpenConns(2)
-		if err := k.tx(ctx, db, nil, nil, func(p *runtime.Pipeline) error { k.Upd(p, 1, 3); return nil }); err != nil {
+		if err := k.tx(ctx, db, nil, nil, func(p *rt.Pipeline) error { k.Upd(p, 1, 3); return nil }); err != nil {
 			t.Fatal(err)
 		}
 		tx, err = db.BeginTx(ctx, nil)
@@ -1166,7 +1167,7 @@ func TestConnectorAndPlainBehaviour(t *testing.T) {
 			t.Fatal(err)
 		}
 		_ = tx.Rollback()
-		if err := k.tx(ctx, db, nil, nil, func(p *runtime.Pipeline) error { k.Upd(p, 1, 3); return nil }); err != nil {
+		if err := k.tx(ctx, db, nil, nil, func(p *rt.Pipeline) error { k.Upd(p, 1, 3); return nil }); err != nil {
 			t.Fatal(err)
 		}
 		stats(t, k, 2, 0)
@@ -1228,7 +1229,7 @@ func TestConnectorKeepsTheConfig(t *testing.T) {
 
 		// Loc: the time literal is rendered in the configured location, like a bound argument would be
 		want := time.Date(2024, 6, 1, 12, 30, 15, 123456000, time.UTC)
-		if err := k.flush(ctx, cdb, func(p *runtime.Pipeline) { k.SetTS(p, want, 1) }); err != nil {
+		if err := k.flush(ctx, cdb, func(p *rt.Pipeline) { k.SetTS(p, want, 1) }); err != nil {
 			t.Fatal(err)
 		}
 		var viaWire, viaPrepared time.Time
@@ -1254,8 +1255,8 @@ func TestConnectorKeepsTheConfig(t *testing.T) {
 		// ClientFoundRows: ROW_COUNT() counts found rows, so a no-op update still has an affected row and
 		// satisfies the assertion, exactly like the sequential path
 		for _, db := range []*sql.DB{cdb} {
-			var f *runtime.ExecFuture
-			err := k.tx(ctx, db, nil, nil, func(p *runtime.Pipeline) error {
+			var f *rt.ExecFuture
+			err := k.tx(ctx, db, nil, nil, func(p *rt.Pipeline) error {
 				f = k.Upd(p, 0, 1).AssertRows(1)
 				return nil
 			})
@@ -1270,7 +1271,7 @@ func TestConnectorKeepsTheConfig(t *testing.T) {
 	})
 }
 
-// ifp is the generated Pipeline.If for tests that queue on a *runtime.Pipeline directly.
-func ifp(p *runtime.Pipeline, cond runtime.PipelineCond, fn func(*runtime.Pipeline)) *runtime.IfChain[*runtime.Pipeline] {
-	return runtime.If(p, cond, fn, func(h *runtime.Pipeline) *runtime.Pipeline { return h })
+// ifp is the generated Pipeline.If for tests that queue on a *rt.Pipeline directly.
+func ifp(p *rt.Pipeline, cond rt.PipelineCond, fn func(*rt.Pipeline)) *rt.IfChain[*rt.Pipeline] {
+	return rt.If(p, cond, fn, func(h *rt.Pipeline) *rt.Pipeline { return h })
 }

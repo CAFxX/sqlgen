@@ -46,6 +46,7 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen/runtime/rt"
 	"github.com/CAFxX/sqlgen/runtime/wire"
 )
 
@@ -108,12 +109,12 @@ var (
 // batch is wrapped in BEGIN ... COMMIT, exactly like ExecTxPipeline with default options: atomicity
 // then does not depend on the engine's handling of implicit transactions (CockroachDB, for one, rejects
 // the transaction-local set_config the condition recording relies on outside an explicit transaction).
-func (c *conn) ExecPipeline(ctx context.Context, ops []runtime.PipelineOp) error {
+func (c *conn) ExecPipeline(ctx context.Context, ops []rt.PipelineOp) error {
 	return c.exec(ctx, false, nil, ops)
 }
 
 // ExecTxPipeline sends BEGIN, ops and COMMIT in one round-trip.
-func (c *conn) ExecTxPipeline(ctx context.Context, txOpts *sql.TxOptions, ops []runtime.PipelineOp) error {
+func (c *conn) ExecTxPipeline(ctx context.Context, txOpts *sql.TxOptions, ops []rt.PipelineOp) error {
 	return c.exec(ctx, true, txOpts, ops)
 }
 
@@ -132,7 +133,7 @@ const (
 
 type stmtRef struct {
 	role  stmtRole
-	op    *runtime.PipelineOp
+	op    *rt.PipelineOp
 	extra int // index into op.ExtraConds for roleExtraCond
 	// rawArgs are the 1-based numbers of the []byte arguments of a roleOp statement, which travel as raw
 	// binary parameters (see args.go).
@@ -142,7 +143,7 @@ type stmtRef struct {
 	savepoint string
 }
 
-func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, ops []runtime.PipelineOp) error {
+func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, ops []rt.PipelineOp) error {
 	pc := c.Conn.Conn()
 	if pc.IsClosed() {
 		return driver.ErrBadConn
@@ -288,13 +289,13 @@ func (c *conn) fail(ctx context.Context, pg *pgconn.PgConn, tx bool, refs []stmt
 	}
 	switch ref := refs[failed]; ref.role {
 	case roleCheck:
-		terr := runtime.TranslateWireError(ref.op, err)
+		terr := rt.TranslateWireError(ref.op, err)
 		if ref.savepoint != "" && isGuardError(ref.op, terr) {
 			c.rollbackToSavepoint(ctx, pg, ref.savepoint, refs)
 		}
 		return terr
 	case roleOp:
-		terr := runtime.TranslateWireError(ref.op, err)
+		terr := rt.TranslateWireError(ref.op, err)
 		if ref.savepoint != "" && isGuardError(ref.op, terr) {
 			c.rollbackToSavepoint(ctx, pg, ref.savepoint, refs)
 		}
@@ -329,11 +330,11 @@ func (c *conn) deliver(ctx context.Context, refs []stmtRef, results []*pgconn.Re
 	return nil
 }
 
-func (c *conn) deliverOp(ctx context.Context, op *runtime.PipelineOp, res *pgconn.Result) error {
+func (c *conn) deliverOp(ctx context.Context, op *rt.PipelineOp, res *pgconn.Result) error {
 	switch op.WireResult() {
-	case runtime.WireResultCommandTag:
+	case rt.WireResultCommandTag:
 		op.RowCount = res.CommandTag.RowsAffected()
-	case runtime.WireResultGuarded:
+	case rt.WireResultGuarded:
 		op.RowCount = 0
 		if len(res.Rows) > 0 && len(res.Rows[0]) > 0 {
 			n, err := strconv.ParseInt(string(res.Rows[0][0]), 10, 64)
@@ -342,7 +343,7 @@ func (c *conn) deliverOp(ctx context.Context, op *runtime.PipelineOp, res *pgcon
 			}
 			op.RowCount = n
 		}
-	case runtime.WireResultRows:
+	case rt.WireResultRows:
 		sqlRows, err := wire.RowsFromDriverRows(ctx, c.driverRows(res))
 		if err != nil {
 			return err
@@ -352,7 +353,7 @@ func (c *conn) deliverOp(ctx context.Context, op *runtime.PipelineOp, res *pgcon
 		if err != nil {
 			return err
 		}
-	case runtime.WireResultDiscard:
+	case rt.WireResultDiscard:
 	}
 	return nil
 }
@@ -361,7 +362,7 @@ func savepointName(opIndex int) string { return "sqlgen_sp" + strconv.Itoa(opInd
 
 // isGuardError reports whether err is the assertion / abort error TranslateWireError made of the
 // guard's own failure on op (as opposed to a database error of the caller's statement).
-func isGuardError(op *runtime.PipelineOp, err error) bool {
+func isGuardError(op *rt.PipelineOp, err error) bool {
 	switch err.(type) {
 	case *runtime.AssertionError, *runtime.ArgError:
 		return true
@@ -409,7 +410,7 @@ func condValue(res *pgconn.Result) (val, set bool) {
 	return false, false
 }
 
-func opName(op *runtime.PipelineOp) string {
+func opName(op *rt.PipelineOp) string {
 	if op.Desc != nil && op.Desc.Name != "" {
 		return op.Desc.Name
 	}

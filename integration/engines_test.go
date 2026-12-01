@@ -21,7 +21,7 @@ import (
 	_ "github.com/go-sql-driver/mysql"
 	_ "github.com/jackc/pgx/v5/stdlib"
 
-	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen/runtime/rt"
 )
 
 type family int
@@ -41,26 +41,26 @@ type engine struct {
 	env     string // DSN environment variable: SQLGEN_<NAME>_DSN (see dsnEnv)
 	driver  string
 	family  family
-	dialect runtime.Dialect
+	dialect rt.Dialect
 }
 
 var engines = []engine{
-	newEngine("postgres15", "pgx", famPostgres, runtime.DialectDollar),
-	newEngine("postgres18", "pgx", famPostgres, runtime.DialectDollar),
-	newEngine("cockroach", "pgx", famCockroach, runtime.DialectDollar),
-	newEngine("mysql84", "mysql", famMySQL, runtime.DialectQuestion),
-	newEngine("mysql97", "mysql", famMySQL, runtime.DialectQuestion),
-	newEngine("mariadb1011", "mysql", famMariaDB, runtime.DialectQuestion),
-	newEngine("mariadb123", "mysql", famMariaDB, runtime.DialectQuestion),
-	newEngine("tidb", "mysql", famTiDB, runtime.DialectQuestion),
-	newEngine("yugabyte", "pgx", famYugabyte, runtime.DialectDollar),
+	newEngine("postgres15", "pgx", famPostgres, rt.DialectDollar),
+	newEngine("postgres18", "pgx", famPostgres, rt.DialectDollar),
+	newEngine("cockroach", "pgx", famCockroach, rt.DialectDollar),
+	newEngine("mysql84", "mysql", famMySQL, rt.DialectQuestion),
+	newEngine("mysql97", "mysql", famMySQL, rt.DialectQuestion),
+	newEngine("mariadb1011", "mysql", famMariaDB, rt.DialectQuestion),
+	newEngine("mariadb123", "mysql", famMariaDB, rt.DialectQuestion),
+	newEngine("tidb", "mysql", famTiDB, rt.DialectQuestion),
+	newEngine("yugabyte", "pgx", famYugabyte, rt.DialectDollar),
 }
 
 // dsnEnv is the DSN environment variable of an engine id: every engine is spelled the same way in the
 // compose file, SQLGEN_ENGINES, the CI matrix and here.
 func dsnEnv(name string) string { return "SQLGEN_" + strings.ToUpper(name) + "_DSN" }
 
-func newEngine(name, driver string, f family, d runtime.Dialect) engine {
+func newEngine(name, driver string, f family, d rt.Dialect) engine {
 	return engine{name: name, env: dsnEnv(name), driver: driver, family: f, dialect: d}
 }
 

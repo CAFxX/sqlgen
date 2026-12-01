@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen/runtime/rt"
 	_ "modernc.org/sqlite"
 )
 
@@ -391,11 +392,11 @@ func TestSaaSMultitenantPortalEndToEnd(t *testing.T) {
 	// Curried Query constructors & Expand helpers
 	var dummyArgs []any
 	smQ := SearchMembersQuery(SearchMembersParams{OrgID: 1, FilterStatuses: true, Statuses: []string{"active"}})
-	_ = smQ.AppendArgs(&dummyArgs, runtime.EngineSQLite)
+	_ = rt.AppendQueryArgs(&smQ, &dummyArgs, rt.EngineSQLite)
 	lmpQ := ListMembersPaginatedQuery(ListMembersPaginatedParams{OrgID: 1, Sort: sortConfigs[0].order, Limit: 5})
-	_ = lmpQ.AppendArgs(&dummyArgs, runtime.EngineSQLite)
+	_ = rt.AppendQueryArgs(&lmpQ, &dummyArgs, rt.EngineSQLite)
 	aciQ := AggregateCohortInvoicesQuery(cohortQ, invStatus)
-	_ = aciQ.AppendArgs(&dummyArgs, runtime.EngineSQLite)
+	_ = rt.AppendQueryArgs(&aciQ, &dummyArgs, rt.EngineSQLite)
 
 	// Error paths: empty slice & a cursor of another order
 	if _, err := q.SearchMembers(ctx, SearchMembersParams{OrgID: 1, FilterStatuses: true, Statuses: nil}); !errors.Is(err, runtime.ErrEmptySliceParam) {

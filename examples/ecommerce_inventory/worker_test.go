@@ -12,6 +12,7 @@ import (
 
 	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen/runtime/rt"
 	_ "modernc.org/sqlite"
 )
 
@@ -129,10 +130,10 @@ func TestEcommerceInventoryWorkerEndToEnd(t *testing.T) {
 	// Verify 500-row and 400-row variants are promoted to StatePrepared in the cache
 	vk500, _, _, _ := computeInsertOrderItemsKey(paramsInsertOrderItems{Items: make([]NewOrderItem, 500)})
 	vk400, _, _, _ := computeInsertOrderItemsKey(paramsInsertOrderItems{Items: make([]NewOrderItem, 400)})
-	if st := q.cache.LookupState(vk500, ""); st != runtime.StatePrepared {
+	if st := q.cache.LookupState(vk500, ""); st != rt.StatePrepared {
 		t.Fatalf("expected 500-row batch shape to be StatePrepared, got %v", st)
 	}
-	if st := q.cache.LookupState(vk400, ""); st != runtime.StatePrepared {
+	if st := q.cache.LookupState(vk400, ""); st != rt.StatePrepared {
 		t.Fatalf("expected 400-row batch shape to be StatePrepared, got %v", st)
 	}
 
@@ -143,10 +144,10 @@ func TestEcommerceInventoryWorkerEndToEnd(t *testing.T) {
 		t.Fatalf("IngestOrderItemsBatch(1400): n=%d, err=%v", n1400, err)
 	}
 	vk1400, _, _, _ := computeInsertOrderItemsKey(paramsInsertOrderItems{Items: make([]NewOrderItem, 1400)})
-	if st := q.cache.LookupState(vk1400, ""); st == runtime.StatePrepared {
+	if st := q.cache.LookupState(vk1400, ""); st == rt.StatePrepared {
 		t.Fatalf("a one-off 1400-row shape must not be promoted to a prepared statement, got %v", st)
 	}
-	if st := q.cache.LookupState(vk500, ""); st != runtime.StatePrepared {
+	if st := q.cache.LookupState(vk500, ""); st != rt.StatePrepared {
 		t.Fatalf("the recurring 500-row shape must stay prepared, got %v", st)
 	}
 
@@ -323,9 +324,9 @@ func TestEcommerceInventoryWorkerEndToEnd(t *testing.T) {
 	// Curried Query constructors & Pipeline methods
 	var dummyArgs []any
 	invQ := GetInventoryBySKUsQuery(sortedKeys[:2])
-	_ = invQ.AppendArgs(&dummyArgs, runtime.EngineSQLite)
+	_ = rt.AppendQueryArgs(&invQ, &dummyArgs, rt.EngineSQLite)
 	sfoQ := StreamFulfilledOrdersQuery(cutoffTS)
-	_ = sfoQ.AppendArgs(&dummyArgs, runtime.EngineSQLite)
+	_ = rt.AppendQueryArgs(&sfoQ, &dummyArgs, rt.EngineSQLite)
 	_ = (&runtime.RowFuture[int]{}).WhereCol("1=1")
 	_ = q.CacheStats()
 	_ = q.WithPrepared(false)

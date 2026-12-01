@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen/runtime/rt"
 )
 
 type foreignConn struct{ driver.Conn }
@@ -81,7 +82,7 @@ func TestCondValueAndOpName(t *testing.T) {
 			t.Errorf("condValue(%v) = %v, %v", tc.res.Rows, v, s)
 		}
 	}
-	if opName(&runtime.PipelineOp{}) != "pipeline statement" || opName(&runtime.PipelineOp{Desc: &runtime.QueryDescriptor{Name: "Upd"}}) != "Upd" {
+	if opName(&rt.PipelineOp{}) != "pipeline statement" || opName(&rt.PipelineOp{Desc: &rt.QueryDescriptor{Name: "Upd"}}) != "Upd" {
 		t.Error("opName")
 	}
 }
@@ -141,7 +142,7 @@ func TestDeliverOpErrors(t *testing.T) {
 	c, done := rawConn(t)
 	defer done()
 	ctx := context.Background()
-	guarded := &runtime.PipelineOp{Decorators: runtime.OpDecorators{AssertRows: 1}}
+	guarded := &rt.PipelineOp{Decorators: rt.OpDecorators{AssertRows: 1}}
 	if err := c.deliverOp(ctx, guarded, &pgconn.Result{Rows: [][][]byte{{[]byte("not a number")}}}); err == nil || !strings.Contains(err.Error(), "affected-row count") {
 		t.Fatalf("err = %v", err)
 	}
@@ -149,7 +150,7 @@ func TestDeliverOpErrors(t *testing.T) {
 		t.Fatalf("no row: %v, RowCount=%d", err, guarded.RowCount)
 	}
 	boom := errors.New("scan failed")
-	rowsOp := &runtime.PipelineOp{HasResultCols: true, Decorators: runtime.OpDecorators{AssertRows: -1},
+	rowsOp := &rt.PipelineOp{HasResultCols: true, Decorators: rt.OpDecorators{AssertRows: -1},
 		ScanWireRows: func(*sql.Rows) (int64, error) { return 0, boom }}
 	if err := c.deliverOp(ctx, rowsOp, &pgconn.Result{FieldDescriptions: []pgconn.FieldDescription{{Name: "x", DataTypeOID: pgtype.Int8OID}}}); !errors.Is(err, boom) {
 		t.Fatalf("err = %v", err)
@@ -161,7 +162,7 @@ func TestFailTranslatesByStatementRole(t *testing.T) {
 	defer done()
 	pg := c.Conn.Conn().PgConn()
 	ctx := context.Background()
-	op := &runtime.PipelineOp{Decorators: runtime.OpDecorators{AssertRows: 1}}
+	op := &rt.PipelineOp{Decorators: rt.OpDecorators{AssertRows: 1}}
 	refs := []stmtRef{{role: roleBegin}, {role: roleOp, op: op}, {role: roleCond, op: op}, {role: roleCommit}}
 	ok := &pgconn.Result{}
 	// the guard's own error: invalid_text_representation carrying the assertion marker

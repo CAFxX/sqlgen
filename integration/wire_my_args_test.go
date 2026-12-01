@@ -22,7 +22,7 @@ import (
 	"github.com/go-sql-driver/mysql"
 
 	"github.com/CAFxX/sqlgen/integration/myq"
-	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen/runtime/rt"
 )
 
 // myArgVariant is a session configuration: both pools of a pair (prepared and wire) are opened with it.
@@ -225,18 +225,18 @@ var myArgColumns = []myArgColumn{
 var myArgSeq atomic.Uint32
 
 // myInsertDesc is INSERT INTO tbl (id, v) VALUES (?, ?).
-func myInsertDesc(tbl string) *runtime.QueryDescriptor {
-	return &runtime.QueryDescriptor{
-		Name: "ArgInsert", StmtID: 30000 + myArgSeq.Add(1), StmtVerb: runtime.VerbInsert,
+func myInsertDesc(tbl string) *rt.QueryDescriptor {
+	return &rt.QueryDescriptor{
+		Name: "ArgInsert", StmtID: 30000 + myArgSeq.Add(1), StmtVerb: rt.VerbInsert,
 		StaticSQL: "INSERT INTO " + tbl + " (id, v) VALUES (?, ?)",
 		Segments:  []string{"INSERT INTO " + tbl + " (id, v) VALUES (", ", ", ")"},
-		Slots:     []runtime.Slot{{Kind: runtime.SlotScalar}, {Kind: runtime.SlotScalar}},
+		Slots:     []rt.Slot{{Kind: rt.SlotScalar}, {Kind: rt.SlotScalar}},
 	}
 }
 
 // myWireInsert runs the insert as a one-statement PipelineTx on the wire pool and reports which path
 // the pipeline took.
-func myWireInsert(t *testing.T, q *myq.Queries, desc *runtime.QueryDescriptor, id int64, arg any) (err error, wire bool) {
+func myWireInsert(t *testing.T, q *myq.Queries, desc *rt.QueryDescriptor, id int64, arg any) (err error, wire bool) {
 	t.Helper()
 	before := q.CacheStats()
 	err = q.PipelineTx(ctxT(t), nil, func(p *myq.Pipeline) error {
@@ -285,7 +285,7 @@ func myStored(t testing.TB, db *sql.DB, tbl string) map[int64]string {
 // myArgDocumentedResidual names the divergences between the two paths that are known and understood.
 // Each one is matched by its exact shape (case, column kind, which side refused), so a change of
 // behaviour, in either direction, fails the test instead of being absorbed. The literal rules live in
-// runtime.MySQLFlavor.WriteLiteral; none of these is silent for a value of the column's own kind.
+// rt.MySQLFlavor.WriteLiteral; none of these is silent for a value of the column's own kind.
 //
 //   - bytes as a hex literal: 0x3132 is the NUMBER 12594 in a numeric context, while the prepared path
 //     sends the text "12" (the prepared path refuses non-numeric text, the literal stores a huge number,
@@ -345,7 +345,7 @@ func myArgDocumentedResidual(e engine, variant, column string, c myArgCase, pe, 
 }
 
 // myTiDBFallsBack: on TiDB a string argument that would need a _charset 0x... literal (a backslash, or any
-// non-empty string in a gbk session) is not inlined (runtime.MySQLFlavor.HexLiteralIsNumber): TiDB reads
+// non-empty string in a gbk session) is not inlined (rt.MySQLFlavor.HexLiteralIsNumber): TiDB reads
 // that literal as a number in a numeric, temporal or JSON context.
 func myTiDBFallsBack(e engine, variant string, arg any) bool {
 	if e.family != famTiDB {
@@ -535,11 +535,11 @@ func TestRealEngineMySQLPipelineArgumentsNeverTravelUnescaped(t *testing.T) {
 				defer q.Close()
 				// binary columns: the stored bytes are the argument's bytes in every session
 				tbl := makeTable(t, db, "sg_hostile", "CREATE TABLE %s (id INT PRIMARY KEY, v MEDIUMBLOB, w VARBINARY(200))")
-				desc := &runtime.QueryDescriptor{
-					Name: "HostileInsert", StmtID: 30000 + myArgSeq.Add(1), StmtVerb: runtime.VerbInsert,
+				desc := &rt.QueryDescriptor{
+					Name: "HostileInsert", StmtID: 30000 + myArgSeq.Add(1), StmtVerb: rt.VerbInsert,
 					StaticSQL: "INSERT INTO " + tbl + " (id, v, w) VALUES (?, ?, ?)",
 					Segments:  []string{"INSERT INTO " + tbl + " (id, v, w) VALUES (", ", ", ", ", ")"},
-					Slots:     []runtime.Slot{{Kind: runtime.SlotScalar}, {Kind: runtime.SlotScalar}, {Kind: runtime.SlotScalar}},
+					Slots:     []rt.Slot{{Kind: rt.SlotScalar}, {Kind: rt.SlotScalar}, {Kind: rt.SlotScalar}},
 				}
 				all := append(append([]string(nil), myHostile...), myHostileBytes...)
 				// even ids: the prepared path (the reference), odd ids: the wire path. Every hostile string also

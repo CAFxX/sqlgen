@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen/runtime/rt"
 )
 
 // provokeDeadlock makes two transactions lock two rows in opposite order and returns the error the
@@ -197,7 +198,7 @@ func TestRealEngineTiDBOptimisticConflictIsRetryable(t *testing.T) {
 		// End to end: the attempt is re-run after the conflict and then commits.
 		attempts := 0
 		policy := runtime.TxRetryPolicy{MaxRetries: 5, BaseDelay: time.Millisecond, MaxDelay: 5 * time.Millisecond}
-		err = runtime.RunTxWithRetry(ctx, odb, nil, nil, []runtime.TxOption{runtime.WithTxRetry(policy)}, func(tc *runtime.TxStmtCache) error {
+		err = rt.RunTxWithRetry(ctx, odb, nil, nil, []runtime.TxOption{runtime.WithTxRetry(policy)}, func(tc *rt.TxStmtCache) error {
 			attempts++
 			if err := upd(tc.Tx(), "100"); err != nil {
 				return err

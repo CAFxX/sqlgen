@@ -48,7 +48,7 @@ func TestParseSQLValidAndInvalid(t *testing.T) {
 		"SELECT id:int64 FROM t WHERE :Seek:sqlgen.Seek ORDER BY Order:sqlgen.Order(id)",
 		"SELECT id:int64 FROM t WHERE id IN (Sub:sqlgen.Query)",
 		"SELECT id:int64 FROM t WHERE id IN (:Sub:runtime.Query)",
-		"SELECT id:int64 FROM t WHERE :Seek:runtime.Seek ORDER BY :Order:runtime.Order(id)",
+		"SELECT id:int64 FROM t WHERE :Seek:rt.Seek ORDER BY :Order:rt.Order(id)",
 		"SELECT id:int64 FROM t WHERE :Sub:Query",
 		"INSERT INTO t VALUES Rows:[]Tup(A:int64)",
 		"INSERT INTO t VALUES :Rows:[]Tup(A:int64...)",

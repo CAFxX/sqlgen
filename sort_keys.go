@@ -4,7 +4,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen/runtime/rt"
 )
 
 // sqlTok is a token of the lexer of sortKeys: a word (identifier or keyword, lower-cased in low), a
@@ -101,13 +101,13 @@ func startsClauseEnd(blk *parsedBlock, k int, canEnd bool) bool {
 			return canEnd
 		}
 		sl := blk.Slots[k]
-		return sl.Kind == runtime.SlotOptBlock && sl.Inner != nil && startsClauseEnd(sl.Inner, 0, false)
+		return sl.Kind == rt.SlotOptBlock && sl.Inner != nil && startsClauseEnd(sl.Inner, 0, false)
 	}
 	toks, _, _ := lexSQLAt(blk.Segments[k], 0)
 	return len(toks) > 0 && (sortClauseEnd[toks[0].low] || blk.Segments[k][toks[0].start] == ';')
 }
 
-// sortKeys derives the sort keys of an ordered SELECT (see runtime.QueryDescriptor.SortKeys): for a
+// sortKeys derives the sort keys of an ordered SELECT (see rt.QueryDescriptor.SortKeys): for a
 // static ORDER BY, each item's key and its modifiers (mods has one entry per key); for an ORDER BY that is
 // one sqlgen.Order directive, the expression of each order column (mods is nil). It returns no keys when
 // it cannot prove them equivalent; the wire path then runs the statement sequentially whenever it would
@@ -119,13 +119,13 @@ func startsClauseEnd(blk *parsedBlock, k int, canEnd bool) bool {
 // statement's top level give up. DISTINCT and compound statements have no SlotColPreds to put the keys at.
 func (p *stmtParser) sortKeys() (keys, mods []string) {
 	cs := p.cs
-	if cs.StmtVerb != runtime.VerbSelect || !cs.TopOrderBy || p.compound || p.selDistinct {
+	if cs.StmtVerb != rt.VerbSelect || !cs.TopOrderBy || p.compound || p.selDistinct {
 		return nil, nil
 	}
 	blk := &cs.Root
 	c := -1
 	for i := range blk.Slots {
-		if blk.Slots[i].Kind == runtime.SlotColPreds {
+		if blk.Slots[i].Kind == rt.SlotColPreds {
 			c = i
 			break
 		}
@@ -161,9 +161,9 @@ func (p *stmtParser) sortKeys() (keys, mods []string) {
 				// static items followed by an optional LIMIT / OFFSET / FETCH / FOR
 				sl := blk.Slots[k]
 				switch {
-				case strings.TrimSpace(clause) == "" && sl.Kind == runtime.SlotOrder && startsClauseEnd(blk, k+1, true):
+				case strings.TrimSpace(clause) == "" && sl.Kind == rt.SlotOrder && startsClauseEnd(blk, k+1, true):
 					return p.sortKeyCols(), nil
-				case strings.TrimSpace(clause) != "" && sl.Kind == runtime.SlotOptBlock && sl.Inner != nil && startsClauseEnd(sl.Inner, 0, false):
+				case strings.TrimSpace(clause) != "" && sl.Kind == rt.SlotOptBlock && sl.Inner != nil && startsClauseEnd(sl.Inner, 0, false):
 				default:
 					return nil, nil
 				}
@@ -243,7 +243,7 @@ func (p *stmtParser) verbatimColExpr(expr string) bool {
 		if strings.Contains(seg, expr) {
 			return true
 		}
-		if k < len(blk.Slots) && blk.Slots[k].Kind == runtime.SlotColPreds {
+		if k < len(blk.Slots) && blk.Slots[k].Kind == rt.SlotColPreds {
 			break
 		}
 	}

@@ -28,3 +28,14 @@ statements:
     kind: exec
     sql: |
       UPDATE items SET grp = :g:Arg[int64] WHERE id = :id:int64
+
+  - name: GetItem
+    kind: one
+    result_type: Item
+    sql: |
+      SELECT id:int64, name:string FROM items WHERE id = :id:int64
+
+  - name: GetGrp
+    kind: one
+    sql: |
+      SELECT grp:int64 FROM items WHERE id = :id:int64

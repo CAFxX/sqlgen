@@ -76,11 +76,16 @@ func TestDocsYAMLBlocksGenerate(t *testing.T) {
 	}
 }
 
-// runtimeExports is the set of exported package-level identifiers of ./runtime.
-func runtimeExports(t *testing.T) map[string]bool {
+// runtimeExports is the set of exported package-level identifiers of ./runtime (what applications use);
+// rtExports that of ./runtime/rt (generated code and wire drivers).
+func runtimeExports(t *testing.T) map[string]bool { return packageExports(t, "runtime") }
+
+func rtExports(t *testing.T) map[string]bool { return packageExports(t, "runtime/rt") }
+
+func packageExports(t *testing.T, dir string) map[string]bool {
 	t.Helper()
 	fset := token.NewFileSet()
-	files, _ := filepath.Glob("runtime/*.go")
+	files, _ := filepath.Glob(dir + "/*.go")
 	names := map[string]bool{}
 	for _, f := range files {
 		if strings.HasSuffix(f, "_test.go") {
@@ -116,6 +121,12 @@ func runtimeExports(t *testing.T) map[string]bool {
 var elided = regexp.MustCompile(`\{\s*\.\.\.\s*\}`)
 
 var runtimeRef = regexp.MustCompile(`\bruntime\.([A-Z][A-Za-z0-9_]*)`)
+
+var rtRef = regexp.MustCompile(`\brt\.([A-Z][A-Za-z0-9_]*)`)
+
+// driverSection starts the one paragraph of the user documentation that is for wire driver authors, the only
+// reader of package rt besides generated code.
+const driverSection = "**Writing a driver for another engine or protocol.**"
 
 // parseDocGo accepts what a documentation snippet is: a whole file, declarations, statements, or declarations
 // followed by statements (imports are hoisted).
@@ -178,6 +189,37 @@ func TestDocsGoBlocksParseAndRuntimeNamesExist(t *testing.T) {
 				t.Errorf("%s mentions runtime.%s, which does not exist", f, m[1])
 			}
 		}
+	}
+}
+
+// The documentation names the plumbing package rt (generated code and wire drivers only) in the driver
+// authors' paragraph and nowhere else, and only with symbols that exist.
+func TestDocsNameRtOnlyForDriverAuthors(t *testing.T) {
+	rtNames := rtExports(t)
+	if !rtNames["Pipeline"] || runtimeExports(t)["QueueRow"] {
+		t.Fatal("the rt/runtime split is not what this test expects")
+	}
+	n := 0
+	for _, f := range []string{"DOCS.md", "README.md"} {
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, l := range strings.Split(string(raw), "\n") {
+			for _, m := range rtRef.FindAllStringSubmatch(l, -1) {
+				if !strings.HasPrefix(l, driverSection) {
+					t.Errorf("%s:%d names rt.%s: package rt is for generated code and wire drivers; only the driver authors' paragraph may name it", f, i+1, m[1])
+					continue
+				}
+				n++
+				if !rtNames[m[1]] {
+					t.Errorf("%s:%d mentions rt.%s, which does not exist", f, i+1, m[1])
+				}
+			}
+		}
+	}
+	if n == 0 {
+		t.Fatal("the driver authors' paragraph names no rt symbol: the extraction is broken")
 	}
 }
 

@@ -1,0 +1,253 @@
+package runtime
+
+import (
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// userSurface is the whole exported surface of package runtime: every symbol an application may use. It is
+// the classification of design-audit item #13: a symbol belongs here only if an application plausibly needs
+// it in a signature, an error check or an option. Anything that generated code or a wire driver needs, and
+// whose misuse would corrupt a pipeline or the statement cache, belongs in package runtime/rt instead.
+// Adding a symbol to package runtime fails TestSurfaceIsClassified until it is listed here, on purpose.
+var userSurface = []string{
+	// errors and their types
+	"var ErrArgUnresolved", "var ErrAssertionFailed", "var ErrBranchNotTaken", "var ErrCollectionTooLarge",
+	"var ErrCommittedResultUnreadable", "var ErrEmptySliceParam", "var ErrFlushInPipelineTx", "var ErrFutureNotReady",
+	"var ErrInvalidArgument", "var ErrLastInsertIDNotAvailable", "var ErrNilArgument", "var ErrPipelineRan",
+	"var ErrUninitializedQuery",
+	"type ArgError", "type AssertionError", "type CollectionTooLargeError", "type CommitError", "type PipelineRanError",
+	"func IsRetryableTxError",
+	// options and telemetry
+	"type CacheOption", "type CacheStats", "type TxOption", "type TxRetryPolicy",
+	"func DefaultRetryPolicy", "func WithMaxBatchParams", "func WithMaxPreparedStmts", "func WithMaxSQLVariants", "func WithTxRetry",
+	"func WrapConnector",
+	// values the generated API takes and returns
+	"type Query", "type Arg", "func Val", "type BatchExecResult",
+	// pipelines: handle, futures, conditions, chains
+	"type Pipeline",
+	"type PipelineCond", "method PipelineCond.And", "method PipelineCond.Not", "method PipelineCond.Or",
+	"type IfChain", "method IfChain.Else", "method IfChain.ElseIf", "method IfChain.Skipped", "method IfChain.Taken",
+	"type ExecFuture",
+	"method ExecFuture.AssertFound", "method ExecFuture.AssertRows", "method ExecFuture.Found", "method ExecFuture.Label",
+	"method ExecFuture.LastInsertIDArg", "method ExecFuture.NotFound", "method ExecFuture.Result", "method ExecFuture.RowsAffected",
+	"method ExecFuture.RowsEq", "method ExecFuture.RowsGe", "method ExecFuture.RowsGt", "method ExecFuture.RowsLe", "method ExecFuture.RowsLt",
+	"type RowFuture",
+	"method RowFuture.Arg", "method RowFuture.AssertFound", "method RowFuture.AssertRows", "method RowFuture.Found", "method RowFuture.Get",
+	"method RowFuture.Label", "method RowFuture.NotFound", "method RowFuture.RowsEq", "method RowFuture.RowsGe", "method RowFuture.RowsGt",
+	"method RowFuture.RowsLe", "method RowFuture.RowsLt", "method RowFuture.WhereCol",
+	"type SliceFuture",
+	"method SliceFuture.AssertFound", "method SliceFuture.AssertRows", "method SliceFuture.Found", "method SliceFuture.Get",
+	"method SliceFuture.Label", "method SliceFuture.NotFound", "method SliceFuture.RowsEq", "method SliceFuture.RowsGe", "method SliceFuture.RowsGt",
+	"method SliceFuture.RowsLe", "method SliceFuture.RowsLt", "method SliceFuture.WhereCol",
+	// iterators
+	"func AppendTo", "func FromSeq", "func FromSlice", "func MapSeq2",
+}
+
+// aliasMethods lists, per type of package runtime that is an alias of a package rt type, the exported methods
+// of the rt type: they are callable on the alias, so each must be something an application may call.
+var aliasMethods = map[string][]string{
+	"ArgError":                {"Error", "Unwrap"},
+	"AssertionError":          {"Error", "Unwrap"},
+	"CollectionTooLargeError": {"Error", "Unwrap"},
+	"CommitError":             {"Error", "Unwrap"},
+	"PipelineRanError":        {"Error", "Unwrap"},
+	"BatchExecResult":         {"LastInsertId", "RowsAffected"},
+	"Query":                   {"IsValid"},
+	"Arg":                     nil,
+	"CacheStats":              nil,
+	"CacheOption":             nil,
+	"TxOption":                nil,
+	"TxRetryPolicy":           nil,
+}
+
+func parsePkg(t *testing.T, dir string) []*ast.File {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	var files []*ast.File
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") || strings.HasSuffix(e.Name(), "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, dir+"/"+e.Name(), nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, f)
+	}
+	return files
+}
+
+func recvName(e ast.Expr) string {
+	switch x := e.(type) {
+	case *ast.StarExpr:
+		return recvName(x.X)
+	case *ast.Ident:
+		return x.Name
+	case *ast.IndexExpr:
+		return recvName(x.X)
+	case *ast.IndexListExpr:
+		return recvName(x.X)
+	}
+	return ""
+}
+
+// TestSurfaceIsClassified fails when an exported symbol, method or struct field appears in (or disappears
+// from) package runtime without being classified in userSurface.
+func TestSurfaceIsClassified(t *testing.T) {
+	var got []string
+	for _, f := range parsePkg(t, ".") {
+		for _, d := range f.Decls {
+			switch d := d.(type) {
+			case *ast.FuncDecl:
+				if !d.Name.IsExported() {
+					continue
+				}
+				if d.Recv == nil {
+					got = append(got, "func "+d.Name.Name)
+				} else if r := recvName(d.Recv.List[0].Type); ast.IsExported(r) {
+					got = append(got, "method "+r+"."+d.Name.Name)
+				}
+			case *ast.GenDecl:
+				for _, sp := range d.Specs {
+					switch sp := sp.(type) {
+					case *ast.TypeSpec:
+						if !sp.Name.IsExported() {
+							continue
+						}
+						got = append(got, "type "+sp.Name.Name)
+						if st, ok := sp.Type.(*ast.StructType); ok {
+							for _, fl := range st.Fields.List {
+								for _, n := range fl.Names {
+									if n.IsExported() {
+										got = append(got, "field "+sp.Name.Name+"."+n.Name)
+									}
+								}
+							}
+						}
+					case *ast.ValueSpec:
+						for _, n := range sp.Names {
+							if n.IsExported() {
+								got = append(got, d.Tok.String()+" "+n.Name)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	want := slices.Clone(userSurface)
+	slices.Sort(got)
+	slices.Sort(want)
+	for _, g := range got {
+		if !slices.Contains(want, g) {
+			t.Errorf("package runtime exports %q, which is not classified as application-facing: if generated code or a wire driver needs it, declare it in runtime/rt; if applications need it, add it to userSurface (design-audit #13)", g)
+		}
+	}
+	for _, w := range want {
+		if !slices.Contains(got, w) {
+			t.Errorf("userSurface lists %q, which package runtime does not export", w)
+		}
+	}
+}
+
+// TestAliasTargetsExposeOnlyUserMethods checks the types of package runtime that are aliases of package rt types:
+// an alias carries every exported method of its target, so an SPI method on such a target would be callable
+// by applications.
+func TestAliasTargetsExposeOnlyUserMethods(t *testing.T) {
+	aliasOf := map[string]string{} // runtime name -> rt name
+	for _, f := range parsePkg(t, ".") {
+		for _, d := range f.Decls {
+			g, ok := d.(*ast.GenDecl)
+			if !ok {
+				continue
+			}
+			for _, sp := range g.Specs {
+				ts, ok := sp.(*ast.TypeSpec)
+				if !ok || !ts.Assign.IsValid() || !ts.Name.IsExported() {
+					continue
+				}
+				switch x := ts.Type.(type) {
+				case *ast.SelectorExpr:
+					aliasOf[ts.Name.Name] = x.Sel.Name
+				case *ast.IndexExpr:
+					aliasOf[ts.Name.Name] = x.X.(*ast.SelectorExpr).Sel.Name
+				default:
+					t.Fatalf("alias %s: unexpected form %T", ts.Name.Name, ts.Type)
+				}
+			}
+		}
+	}
+	for name := range aliasOf {
+		if _, ok := aliasMethods[name]; !ok {
+			t.Errorf("type %s is an alias of a package rt type: list its exported methods in aliasMethods", name)
+		}
+	}
+	methods := map[string][]string{}
+	for _, f := range parsePkg(t, "rt") {
+		for _, d := range f.Decls {
+			fd, ok := d.(*ast.FuncDecl)
+			if ok && fd.Recv != nil && fd.Name.IsExported() {
+				r := recvName(fd.Recv.List[0].Type)
+				methods[r] = append(methods[r], fd.Name.Name)
+			}
+		}
+	}
+	for name, target := range aliasOf {
+		got := slices.Clone(methods[target])
+		want := slices.Clone(aliasMethods[name])
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s = rt.%s: rt declares the exported methods %v, applications may use %v: make the others unexported or functions (an alias carries every method)",
+				name, target, got, want)
+		}
+	}
+}
+
+// Generated code refers to the contract guard in package rt only: generated code of another contract (which
+// says runtime.GeneratedCodeV1) must fail to compile, so package runtime declares no such symbol.
+func TestGeneratedCodeGuardLivesInRt(t *testing.T) {
+	for _, f := range parsePkg(t, ".") {
+		for _, d := range f.Decls {
+			if g, ok := d.(*ast.GenDecl); ok {
+				for _, sp := range g.Specs {
+					if vs, ok := sp.(*ast.ValueSpec); ok {
+						for _, n := range vs.Names {
+							if strings.HasPrefix(n.Name, "GeneratedCode") {
+								t.Errorf("package runtime declares %s: the guard belongs to package rt only", n.Name)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	found := false
+	for _, f := range parsePkg(t, "rt") {
+		for _, d := range f.Decls {
+			if g, ok := d.(*ast.GenDecl); ok {
+				for _, sp := range g.Specs {
+					if vs, ok := sp.(*ast.ValueSpec); ok {
+						for _, n := range vs.Names {
+							found = found || n.Name == "GeneratedCodeV2"
+						}
+					}
+				}
+			}
+		}
+	}
+	if !found {
+		t.Error(fmt.Sprint("package rt does not declare GeneratedCodeV2"))
+	}
+}

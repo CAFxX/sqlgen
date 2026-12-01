@@ -24,6 +24,7 @@ import (
 
 	"github.com/CAFxX/sqlgen/integration/myq"
 	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen/runtime/rt"
 	"github.com/CAFxX/sqlgen/runtime/wire"
 )
 
@@ -67,10 +68,10 @@ func myNoPrepared(t testing.TB, db *sql.DB, what string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	cache := runtime.NewStmtCache()
+	cache := rt.NewStmtCache()
 	defer cache.Close()
-	err := runtime.RunPipelineTx(ctx, db, cache, nil, true, runtime.EngineMySQL, nil, nil, func(p *runtime.Pipeline) error {
-		p.QueueExec(myDeallocDesc.StmtID, myDeallocDesc, runtime.RenderInput{}, runtime.MakeVariantKey(myDeallocDesc.StmtID, 0, 0, 0), nil, myRawArgs(), nil)
+	err := rt.RunPipelineTx(ctx, db, cache, nil, true, rt.EngineMySQL, nil, nil, func(p *rt.Pipeline) error {
+		p.QueueExec(myDeallocDesc.StmtID, myDeallocDesc, rt.RenderInput{}, rt.MakeVariantKey(myDeallocDesc.StmtID, 0, 0, 0), nil, myRawArgs(), nil)
 		return nil
 	})
 	if st := cache.Stats(); st.WirePipelines != 1 {
@@ -481,16 +482,16 @@ func TestRealEngineMySQLWireKilledConnection(t *testing.T) {
 				return fmt.Errorf("%T is not a WireTxPipeliner", dc)
 			}
 			var cid int64
-			if err := wtp.ExecTxPipeline(ctx, nil, []runtime.PipelineOp{myConnIDOp(&cid)}); err != nil || cid == 0 {
+			if err := wtp.ExecTxPipeline(ctx, nil, []rt.PipelineOp{myConnIDOp(&cid)}); err != nil || cid == 0 {
 				return fmt.Errorf("reading the companion's CONNECTION_ID(): %d, %v", cid, err)
 			}
 			go func() {
 				myWaitRunning(t, db, cid, "SLEEP")
 				myKill(t, db, cid, false)
 			}()
-			ops := []runtime.PipelineOp{
-				{Desc: myTouchStructArg, Args: []any{int64(1), int64(1)}, Decorators: runtime.OpDecorators{AssertRows: -1}},
-				{Desc: mySleepDesc, Args: []any{int64(3)}, Decorators: runtime.OpDecorators{AssertRows: -1}},
+			ops := []rt.PipelineOp{
+				{Desc: myTouchStructArg, Args: []any{int64(1), int64(1)}, Decorators: rt.OpDecorators{AssertRows: -1}},
+				{Desc: mySleepDesc, Args: []any{int64(3)}, Decorators: rt.OpDecorators{AssertRows: -1}},
 			}
 			rawErr = wtp.ExecTxPipeline(ctx, nil, ops)
 			return nil
@@ -914,7 +915,7 @@ func TestRealEngineMySQLWireRandomShapesMatchSequential(t *testing.T) {
 		owned := uint64(iterations - userTx)
 		if e.family == famTiDB {
 			// scenarios with a backslash in a string argument run sequentially on TiDB
-			// (runtime.MySQLFlavor.HexLiteralIsNumber); every other one still takes the wire path
+			// (rt.MySQLFlavor.HexLiteralIsNumber); every other one still takes the wire path
 			if st.SequentialPipelines+st.WirePipelines != uint64(iterations) || st.WirePipelines < owned/2 {
 				t.Fatalf("wire stats = %+v (%d in a transaction of the caller)", st, userTx)
 			}

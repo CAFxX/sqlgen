@@ -1,0 +1,247 @@
+package runtime
+
+import (
+	"database/sql"
+
+	"github.com/CAFxX/sqlgen/runtime/rt"
+)
+
+// Pipeline is the handle of the pipeline a generated Pipeline queues on. It has no methods: the
+// generated Pipeline's Runtime method returns it so that another generated package can queue on the same
+// pipeline with its own WrapPipeline.
+type Pipeline rt.Pipeline
+
+// PipelineCond is a boolean condition over the results of operations queued on a pipeline, made by the
+// Found, NotFound, Rows* and WhereCol methods of the futures and combined with And, Or and Not. It is
+// passed to the If and ElseIf of a pipeline. The zero PipelineCond is invalid: using it fails the
+// pipeline with ErrInvalidArgument.
+type PipelineCond rt.PipelineCond
+
+// And combines c and other with a logical AND.
+func (c PipelineCond) And(other PipelineCond) PipelineCond {
+	return PipelineCond(rt.PipelineCond(c).And(rt.PipelineCond(other)))
+}
+
+// Or combines c and other with a logical OR.
+func (c PipelineCond) Or(other PipelineCond) PipelineCond {
+	return PipelineCond(rt.PipelineCond(c).Or(rt.PipelineCond(other)))
+}
+
+// Not negates c.
+func (c PipelineCond) Not() PipelineCond { return PipelineCond(rt.PipelineCond(c).Not()) }
+
+// IfChain is an If block of a pipeline: If starts it with its first arm, ElseIf adds an arm, Else adds
+// the final arm and ends the chain. At most one arm runs: the first whose condition holds, else the Else
+// arm. Each arm's closure receives a handle scoped to that arm: it can queue only while the closure runs.
+// Once the pipeline ran, Taken reports which arm ran.
+type IfChain[P any] rt.IfChain[P]
+
+// ElseIf adds an arm that runs when no earlier arm of the chain ran and cond holds. It must directly follow
+// the chain's previous arm, on the same pipeline handle.
+func (c *IfChain[P]) ElseIf(cond PipelineCond, fn func(P)) *IfChain[P] {
+	return (*IfChain[P])((*rt.IfChain[P])(c).ElseIf(rt.PipelineCond(cond), fn))
+}
+
+// Else adds the final arm, which runs when no other arm of the chain ran, and ends the chain: adding
+// another arm afterwards fails the pipeline with ErrInvalidArgument.
+func (c *IfChain[P]) Else(fn func(P)) *IfChain[P] {
+	return (*IfChain[P])((*rt.IfChain[P])(c).Else(fn))
+}
+
+// Taken reports whether arm i ran: 0 is the If arm, 1 the first ElseIf, and so on; the Else arm (if any)
+// is the index after the last ElseIf. It is false for every arm before the pipeline ran successfully, and
+// when the chain sits inside an enclosing arm that did not run (Skipped). An i that names no arm of the
+// chain panics.
+func (c *IfChain[P]) Taken(i int) bool { return (*rt.IfChain[P])(c).Taken(i) }
+
+// Skipped reports whether the chain sat inside an enclosing If arm that did not run, so that none of its
+// conditions was considered (false before the pipeline ran successfully).
+func (c *IfChain[P]) Skipped() bool { return (*rt.IfChain[P])(c).Skipped() }
+
+// ExecFuture represents the pending result of an exec statement queued in a Pipeline.
+type ExecFuture rt.ExecFuture
+
+// RowsEq is the condition "the operation affects exactly n rows".
+func (f *ExecFuture) RowsEq(n int64) PipelineCond { return PipelineCond((*rt.ExecFuture)(f).RowsEq(n)) }
+
+// RowsGt is the condition "the operation affects more than n rows".
+func (f *ExecFuture) RowsGt(n int64) PipelineCond { return PipelineCond((*rt.ExecFuture)(f).RowsGt(n)) }
+
+// RowsGe is the condition "the operation affects at least n rows".
+func (f *ExecFuture) RowsGe(n int64) PipelineCond { return PipelineCond((*rt.ExecFuture)(f).RowsGe(n)) }
+
+// RowsLt is the condition "the operation affects fewer than n rows".
+func (f *ExecFuture) RowsLt(n int64) PipelineCond { return PipelineCond((*rt.ExecFuture)(f).RowsLt(n)) }
+
+// RowsLe is the condition "the operation affects at most n rows".
+func (f *ExecFuture) RowsLe(n int64) PipelineCond { return PipelineCond((*rt.ExecFuture)(f).RowsLe(n)) }
+
+// Found is the condition "the operation affects at least one row".
+func (f *ExecFuture) Found() PipelineCond { return PipelineCond((*rt.ExecFuture)(f).Found()) }
+
+// NotFound is the condition "the operation affects no row".
+func (f *ExecFuture) NotFound() PipelineCond { return PipelineCond((*rt.ExecFuture)(f).NotFound()) }
+
+// Label names the operation for error reports: a failed assertion on it returns an *AssertionError whose
+// Label field (and message) carry label, next to the operation's queue position (AssertionError.Op).
+func (f *ExecFuture) Label(label string) *ExecFuture {
+	return (*ExecFuture)((*rt.ExecFuture)(f).Label(label))
+}
+
+// AssertRows requires the operation to affect exactly n rows, rolling back with ErrAssertionFailed otherwise.
+func (f *ExecFuture) AssertRows(n int64) *ExecFuture {
+	return (*ExecFuture)((*rt.ExecFuture)(f).AssertRows(n))
+}
+
+// AssertFound requires the operation to affect exactly 1 row, rolling back with ErrAssertionFailed otherwise.
+func (f *ExecFuture) AssertFound() *ExecFuture {
+	return (*ExecFuture)((*rt.ExecFuture)(f).AssertFound())
+}
+
+// Result returns the sql.Result of the operation after the pipeline has flushed (ErrFutureNotReady before).
+func (f *ExecFuture) Result() (sql.Result, error) { return (*rt.ExecFuture)(f).Result() }
+
+// RowsAffected returns the number of rows affected by the operation after the pipeline has flushed
+// (ErrFutureNotReady before).
+func (f *ExecFuture) RowsAffected() (int64, error) { return (*rt.ExecFuture)(f).RowsAffected() }
+
+// LastInsertIDArg forwards the id the INSERT generated to a later operation of the same pipeline, as an
+// Arg. The later operation fails with an *ArgError unless this one affected exactly one row.
+func (f *ExecFuture) LastInsertIDArg() Arg[int64] { return (*rt.ExecFuture)(f).LastInsertIDArg() }
+
+// RowFuture[T] represents the pending result of a single-row ("one") statement queued in a Pipeline.
+type RowFuture[T any] rt.RowFuture[T]
+
+// RowsEq is the condition "the operation returns exactly n rows".
+func (f *RowFuture[T]) RowsEq(n int64) PipelineCond {
+	return PipelineCond((*rt.RowFuture[T])(f).RowsEq(n))
+}
+
+// RowsGt is the condition "the operation returns more than n rows".
+func (f *RowFuture[T]) RowsGt(n int64) PipelineCond {
+	return PipelineCond((*rt.RowFuture[T])(f).RowsGt(n))
+}
+
+// RowsGe is the condition "the operation returns at least n rows".
+func (f *RowFuture[T]) RowsGe(n int64) PipelineCond {
+	return PipelineCond((*rt.RowFuture[T])(f).RowsGe(n))
+}
+
+// RowsLt is the condition "the operation returns fewer than n rows".
+func (f *RowFuture[T]) RowsLt(n int64) PipelineCond {
+	return PipelineCond((*rt.RowFuture[T])(f).RowsLt(n))
+}
+
+// RowsLe is the condition "the operation returns at most n rows".
+func (f *RowFuture[T]) RowsLe(n int64) PipelineCond {
+	return PipelineCond((*rt.RowFuture[T])(f).RowsLe(n))
+}
+
+// Found is the condition "the operation returns at least one row".
+func (f *RowFuture[T]) Found() PipelineCond { return PipelineCond((*rt.RowFuture[T])(f).Found()) }
+
+// NotFound is the condition "the operation returns no row".
+func (f *RowFuture[T]) NotFound() PipelineCond { return PipelineCond((*rt.RowFuture[T])(f).NotFound()) }
+
+// Label names the operation for error reports: a failed assertion on it returns an *AssertionError whose
+// Label field (and message) carry label, next to the operation's queue position (AssertionError.Op).
+func (f *RowFuture[T]) Label(label string) *RowFuture[T] {
+	return (*RowFuture[T])((*rt.RowFuture[T])(f).Label(label))
+}
+
+// AssertRows requires the operation to return exactly n rows, rolling back with ErrAssertionFailed otherwise.
+func (f *RowFuture[T]) AssertRows(n int64) *RowFuture[T] {
+	return (*RowFuture[T])((*rt.RowFuture[T])(f).AssertRows(n))
+}
+
+// AssertFound requires the operation to return exactly 1 row, rolling back with ErrAssertionFailed otherwise.
+func (f *RowFuture[T]) AssertFound() *RowFuture[T] {
+	return (*RowFuture[T])((*rt.RowFuture[T])(f).AssertFound())
+}
+
+// Get returns the scanned row after the pipeline has flushed (ErrFutureNotReady before, sql.ErrNoRows
+// when the flushed statement matched no row).
+func (f *RowFuture[T]) Get() (T, error) { return (*rt.RowFuture[T])(f).Get() }
+
+// Arg forwards the row's value to a later operation of the same pipeline, as an Arg. The later operation
+// fails with an *ArgError unless this one returned exactly one row.
+func (f *RowFuture[T]) Arg() Arg[T] { return (*rt.RowFuture[T])(f).Arg() }
+
+// WhereCol constructs a column-level PipelineCond: true when the operation returned its row and the
+// predicate is TRUE for it (NULL counts as false). sqlPred is a boolean SQL expression evaluated by the
+// server in the scope of the statement's output column list (as if it were one more output column: it can
+// use the tables, columns and aggregates the list can, but not the list's own aliases), with one '?'
+// placeholder (outside quotes) per value in args, which are bound, never written into the SQL text. The
+// condition is decided by the server in the same round trip as the statement itself. The statement needs
+// such a column list: a SELECT (neither DISTINCT nor a UNION / INTERSECT / EXCEPT) or a RETURNING clause;
+// otherwise the pipeline fails with ErrInvalidArgument.
+func (f *RowFuture[T]) WhereCol(sqlPred string, args ...any) PipelineCond {
+	return PipelineCond((*rt.RowFuture[T])(f).WhereCol(sqlPred, args...))
+}
+
+// SliceFuture[T] represents the pending result of a multi-row ("many") statement queued in a Pipeline.
+type SliceFuture[T any] rt.SliceFuture[T]
+
+// RowsEq is the condition "the operation returns exactly n rows".
+func (f *SliceFuture[T]) RowsEq(n int64) PipelineCond {
+	return PipelineCond((*rt.SliceFuture[T])(f).RowsEq(n))
+}
+
+// RowsGt is the condition "the operation returns more than n rows".
+func (f *SliceFuture[T]) RowsGt(n int64) PipelineCond {
+	return PipelineCond((*rt.SliceFuture[T])(f).RowsGt(n))
+}
+
+// RowsGe is the condition "the operation returns at least n rows".
+func (f *SliceFuture[T]) RowsGe(n int64) PipelineCond {
+	return PipelineCond((*rt.SliceFuture[T])(f).RowsGe(n))
+}
+
+// RowsLt is the condition "the operation returns fewer than n rows".
+func (f *SliceFuture[T]) RowsLt(n int64) PipelineCond {
+	return PipelineCond((*rt.SliceFuture[T])(f).RowsLt(n))
+}
+
+// RowsLe is the condition "the operation returns at most n rows".
+func (f *SliceFuture[T]) RowsLe(n int64) PipelineCond {
+	return PipelineCond((*rt.SliceFuture[T])(f).RowsLe(n))
+}
+
+// Found is the condition "the operation returns at least one row".
+func (f *SliceFuture[T]) Found() PipelineCond { return PipelineCond((*rt.SliceFuture[T])(f).Found()) }
+
+// NotFound is the condition "the operation returns no row".
+func (f *SliceFuture[T]) NotFound() PipelineCond {
+	return PipelineCond((*rt.SliceFuture[T])(f).NotFound())
+}
+
+// Label names the operation for error reports: a failed assertion on it returns an *AssertionError whose
+// Label field (and message) carry label, next to the operation's queue position (AssertionError.Op).
+func (f *SliceFuture[T]) Label(label string) *SliceFuture[T] {
+	return (*SliceFuture[T])((*rt.SliceFuture[T])(f).Label(label))
+}
+
+// AssertRows requires the operation to return exactly n rows, rolling back with ErrAssertionFailed otherwise.
+func (f *SliceFuture[T]) AssertRows(n int64) *SliceFuture[T] {
+	return (*SliceFuture[T])((*rt.SliceFuture[T])(f).AssertRows(n))
+}
+
+// AssertFound requires the operation to return exactly 1 row, rolling back with ErrAssertionFailed otherwise.
+func (f *SliceFuture[T]) AssertFound() *SliceFuture[T] {
+	return (*SliceFuture[T])((*rt.SliceFuture[T])(f).AssertFound())
+}
+
+// Get returns the scanned slice of rows after the pipeline has flushed (ErrFutureNotReady before).
+func (f *SliceFuture[T]) Get() ([]T, error) { return (*rt.SliceFuture[T])(f).Get() }
+
+// WhereCol constructs a column-level PipelineCond: true when the operation returned at least one row and the
+// predicate is TRUE for every row (NULL counts as false). sqlPred is a boolean SQL expression evaluated by the
+// server in the scope of the statement's output column list (as if it were one more output column: it can
+// use the tables, columns and aggregates the list can, but not the list's own aliases), with one '?'
+// placeholder (outside quotes) per value in args, which are bound, never written into the SQL text. The
+// condition is decided by the server in the same round trip as the statement itself. The statement needs
+// such a column list: a SELECT (neither DISTINCT nor a UNION / INTERSECT / EXCEPT) or a RETURNING clause;
+// otherwise the pipeline fails with ErrInvalidArgument.
+func (f *SliceFuture[T]) WhereCol(sqlPred string, args ...any) PipelineCond {
+	return PipelineCond((*rt.SliceFuture[T])(f).WhereCol(sqlPred, args...))
+}
