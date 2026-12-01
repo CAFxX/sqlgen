@@ -2184,6 +2184,9 @@ func computeOrgStatsKey(p paramsOrgStats) (runtime.VariantKey, uint64, uint64, i
 	_ = p
 	var colMask uint64
 	colMask = p.SelectCols & OrgStatsColsAll
+	if colMask != 0 {
+		colMask |= 0x1
+	}
 	if colMask == OrgStatsColsAll {
 		colMask = 0
 	}
@@ -4416,6 +4419,9 @@ func computeScoreByParityKey(p paramsScoreByParity) (runtime.VariantKey, uint64,
 	_ = p
 	var colMask uint64
 	colMask = p.SelectCols & ScoreByParityColsAll
+	if colMask != 0 {
+		colMask |= 0x2
+	}
 	if colMask == ScoreByParityColsAll {
 		colMask = 0
 	}
