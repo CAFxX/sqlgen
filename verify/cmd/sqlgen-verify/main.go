@@ -68,10 +68,18 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			_, _ = fmt.Fprintln(stdout, f)
 		}
 	}
-	_, _ = fmt.Fprintf(stderr, "sqlgen-verify: %s: %d statements, %d variants (%d prepared): %d errors, %d warnings\n",
-		cfgPath, sum.Statements, sum.Variants, sum.Prepared, sum.Errors, sum.Warnings)
+	_, _ = fmt.Fprintf(stderr, "sqlgen-verify: %s: %s, %s (%d prepared): %s, %s\n", cfgPath, count(sum.Statements, "statement"),
+		count(sum.Variants, "variant"), sum.Prepared, count(sum.Errors, "error"), count(sum.Warnings, "warning"))
 	if sum.Errors > 0 || (strict && sum.Warnings > 0) {
 		return 2
 	}
 	return 0
+}
+
+// count spells n things: "1 error", "2 errors".
+func count(n int, thing string) string {
+	if n == 1 {
+		return "1 " + thing
+	}
+	return fmt.Sprintf("%d %ss", n, thing)
 }
