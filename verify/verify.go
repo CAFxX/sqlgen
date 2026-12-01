@@ -32,10 +32,13 @@ const (
 )
 
 func (s Severity) String() string {
-	if s == Error {
+	switch s {
+	case Error:
 		return "error"
+	case Warning:
+		return "warning"
 	}
-	return "warning"
+	return fmt.Sprintf("Severity(%d)", s)
 }
 
 // MarshalText makes a Severity a JSON string ("error", "warning").

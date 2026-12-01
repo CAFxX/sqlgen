@@ -246,6 +246,9 @@ func TestFindingFormat(t *testing.T) {
 	if len(c.findings) != 1 || c.findings[0].Severity != Error || c.findings[0].Variant != "base +1 more" || c.findings[0].Line != 2 {
 		t.Errorf("%+v", c.findings)
 	}
+	if Severity(0).String() != "Severity(0)" {
+		t.Error("the zero Severity")
+	}
 	if oneLine("a\nb") != "a" || severityOf(sevWarning) != Warning || severityOf(sevError) != Error {
 		t.Error("helpers")
 	}
