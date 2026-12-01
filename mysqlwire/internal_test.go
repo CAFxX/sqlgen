@@ -301,15 +301,15 @@ func TestSummaryIntAndAsString(t *testing.T) {
 }
 
 func TestWireFlavorAndErrorTypes(t *testing.T) {
-	if (&conn{}).WireFlavor() != runtime.WireFlavorMySQL {
+	if (&userConn{}).WireFlavor() != runtime.WireFlavorMySQL {
 		t.Error("WireFlavor")
 	}
 	se := &scanError{err: errTransport}
 	if se.Error() != errTransport.Error() || !errors.Is(se, errTransport) {
 		t.Error("scanError")
 	}
-	if (&connector{base: fakeConnector{}}).Driver() == nil {
-		t.Error("connector.Driver forwards to the base connector")
+	if (&connector{user: fakeConnector{}}).Driver() == nil {
+		t.Error("connector.Driver forwards to the user connector")
 	}
 }
 
@@ -434,23 +434,24 @@ func TestInit(t *testing.T) {
 		wantErr    bool
 		pipelining bool
 		maxPacket  int
+		state      capState // after init
 	}{
-		{"success", func() (driver.Rows, error) { return facts(int64(4096)), nil }, func() (driver.Rows, error) { return goodProbe(), nil }, 0, false, true, 4096},
-		{"the driver's limit is smaller", func() (driver.Rows, error) { return facts(int64(4096)), nil }, func() (driver.Rows, error) { return goodProbe(), nil }, 1000, false, true, 1000},
-		{"the driver's limit is larger", func() (driver.Rows, error) { return facts([]byte("4096")), nil }, func() (driver.Rows, error) { return goodProbe(), nil }, 1 << 20, false, true, 4096},
-		{"query refused by the server", func() (driver.Rows, error) { return nil, myErr(1193) }, nil, 0, false, false, 0},
-		{"transport error", func() (driver.Rows, error) { return nil, errTransport }, nil, 0, true, false, 0},
+		{"success", func() (driver.Rows, error) { return facts(int64(4096)), nil }, func() (driver.Rows, error) { return goodProbe(), nil }, 0, false, true, 4096, capYes},
+		{"the driver's limit is smaller", func() (driver.Rows, error) { return facts(int64(4096)), nil }, func() (driver.Rows, error) { return goodProbe(), nil }, 1000, false, true, 1000, capYes},
+		{"the driver's limit is larger", func() (driver.Rows, error) { return facts([]byte("4096")), nil }, func() (driver.Rows, error) { return goodProbe(), nil }, 1 << 20, false, true, 4096, capYes},
+		{"query refused by the server", func() (driver.Rows, error) { return nil, myErr(1193) }, nil, 0, false, false, 0, capNo},
+		{"transport error", func() (driver.Rows, error) { return nil, errTransport }, nil, 0, true, false, 0, capUnknown},
 		{"row refused by the server", func() (driver.Rows, error) {
 			return rowsOf(fset{cols: []string{"a", "b", "c"}, rowErr: myErr(1105)}), nil
-		}, nil, 0, false, false, 0},
+		}, nil, 0, false, false, 0, capNo},
 		{"row read fails", func() (driver.Rows, error) {
 			return rowsOf(fset{cols: []string{"a", "b", "c"}, rowErr: errTransport}), nil
-		}, nil, 0, true, false, 0},
-		{"close fails", func() (driver.Rows, error) { r := facts(int64(1)); r.closeErr = errTransport; return r, nil }, nil, 0, true, false, 0},
-		{"unknown max_allowed_packet", func() (driver.Rows, error) { return facts(nil), nil }, nil, 0, false, false, 0},
-		{"zero max_allowed_packet", func() (driver.Rows, error) { return facts(int64(0)), nil }, nil, 0, false, false, 0},
-		{"probe transport error", func() (driver.Rows, error) { return facts(int64(4096)), nil }, func() (driver.Rows, error) { return nil, errTransport }, 0, true, false, 4096},
-		{"probe says no", func() (driver.Rows, error) { return facts(int64(4096)), nil }, func() (driver.Rows, error) { return nil, myErr(1064) }, 0, false, true, 4096},
+		}, nil, 0, true, false, 0, capUnknown},
+		{"close fails", func() (driver.Rows, error) { r := facts(int64(1)); r.closeErr = errTransport; return r, nil }, nil, 0, true, false, 0, capUnknown},
+		{"unknown max_allowed_packet", func() (driver.Rows, error) { return facts(nil), nil }, nil, 0, false, false, 0, capNo},
+		{"zero max_allowed_packet", func() (driver.Rows, error) { return facts(int64(0)), nil }, nil, 0, false, false, 0, capNo},
+		{"probe transport error", func() (driver.Rows, error) { return facts(int64(4096)), nil }, func() (driver.Rows, error) { return nil, errTransport }, 0, true, false, 4096, capUnknown},
+		{"probe says no", func() (driver.Rows, error) { return facts(int64(4096)), nil }, func() (driver.Rows, error) { return nil, myErr(1064) }, 0, false, false, 4096, capNo},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mc := &minConn{route: func(q string) (driver.Rows, error, bool) {
@@ -470,8 +471,8 @@ func TestInit(t *testing.T) {
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("init err = %v", err)
 			}
-			if cn.pipelining != tc.pipelining || cn.maxPacket != tc.maxPacket {
-				t.Fatalf("pipelining = %v maxPacket = %d", cn.pipelining, cn.maxPacket)
+			if cn.pipelining != tc.pipelining || cn.maxPacket != tc.maxPacket || c.state != tc.state {
+				t.Fatalf("pipelining = %v maxPacket = %d state = %v", cn.pipelining, cn.maxPacket, c.state)
 			}
 			if tc.pipelining && (cn.charset != "utf8mb4" || cn.version != "10.11.4-MariaDB") {
 				t.Fatalf("charset = %q version = %q", cn.charset, cn.version)
@@ -480,39 +481,179 @@ func TestInit(t *testing.T) {
 	}
 }
 
-func TestConnectorConnect(t *testing.T) {
+func TestConnectorConnectSendsNothing(t *testing.T) {
 	ctx := context.Background()
-	if _, err := (&connector{base: fakeConnector{err: errTransport}}).Connect(ctx); !errors.Is(err, errTransport) {
+	if _, err := (&connector{user: fakeConnector{err: errTransport}}).Connect(ctx); !errors.Is(err, errTransport) {
 		t.Fatalf("err = %v", err)
 	}
-	closed := false
-	if _, err := (&connector{base: fakeConnector{conn: connNoQuery{&closed}}}).Connect(ctx); err == nil || !strings.Contains(err.Error(), "unexpected connection type") || !closed {
-		t.Fatalf("err = %v, closed = %v", err, closed)
-	}
-	// an init failure closes the connection
-	mc := &minConn{script: []resp{{err: errTransport}}}
-	if _, err := (&connector{base: fakeConnector{conn: mc}}).Connect(ctx); !errors.Is(err, errTransport) || !mc.closed {
-		t.Fatalf("err = %v, closed = %v", err, mc.closed)
-	}
-	// success
-	mc = &minConn{script: []resp{
-		{rows: rowsOf(one(int64(1<<20), []byte("utf8mb4"), []byte("8.4.0")))},
-		{rows: goodProbe()},
-	}}
-	dc, err := (&connector{base: fakeConnector{conn: mc}}).Connect(ctx)
+	mc := &minConn{}
+	c := &connector{user: fakeConnector{conn: mc}, multi: fakeConnector{err: errors.New("must not be opened")}}
+	dc, err := c.Connect(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cn := dc.(*conn)
-	if !cn.pipelining || cn.version != "8.4.0" || cn.charset != "utf8mb4" {
-		t.Fatalf("%+v", cn)
+	if u := dc.(*userConn); u.Conn != mc || u.pipe != nil || len(mc.log()) != 0 || c.state != capUnknown {
+		t.Fatalf("a pooled connection must be the plain driver connection, opened without queries: %+v %q", u, mc.log())
+	}
+}
+
+// capableConn answers init and the probe like a capable MySQL 8.4.
+func capableConn() *minConn {
+	return &minConn{script: []resp{
+		{rows: rowsOf(one(int64(1<<20), []byte("utf8mb4"), []byte("8.4.0")))},
+		{rows: goodProbe()},
+	}}
+}
+
+func TestConnectPipe(t *testing.T) {
+	ctx := context.Background()
+	if _, err := (&connector{multi: fakeConnector{err: errTransport}}).connectPipe(ctx); !errors.Is(err, errTransport) {
+		t.Fatalf("err = %v", err)
+	}
+	closed := false
+	if _, err := (&connector{multi: fakeConnector{conn: connNoQuery{&closed}}}).connectPipe(ctx); err == nil || !strings.Contains(err.Error(), "unexpected connection type") || !closed {
+		t.Fatalf("err = %v, closed = %v", err, closed)
+	}
+	// an init failure closes the companion
+	mc := &minConn{script: []resp{{err: errTransport}}}
+	if _, err := (&connector{multi: fakeConnector{conn: mc}}).connectPipe(ctx); !errors.Is(err, errTransport) || !mc.closed {
+		t.Fatalf("err = %v, closed = %v", err, mc.closed)
+	}
+	// a server that cannot run pipelines: nothing stays open, and the verdict is kept
+	mc = &minConn{script: []resp{{err: myErr(1193)}}}
+	c := &connector{multi: fakeConnector{conn: mc}}
+	if cn, err := c.connectPipe(ctx); cn != nil || err != nil || !mc.closed || !c.refused() {
+		t.Fatalf("cn = %v err = %v closed = %v refused = %v", cn, err, mc.closed, c.refused())
+	}
+	// success
+	mc = capableConn()
+	cn, err := (&connector{multi: fakeConnector{conn: mc}}).connectPipe(ctx)
+	if err != nil || cn == nil || !cn.pipelining || cn.version != "8.4.0" || cn.charset != "utf8mb4" || mc.closed {
+		t.Fatalf("cn = %+v, err = %v", cn, err)
+	}
+}
+
+// seqConnector hands out its connections in order.
+type seqConnector struct {
+	mu    sync.Mutex
+	conns []driver.Conn
+	n     int
+}
+
+func (s *seqConnector) Connect(context.Context) (driver.Conn, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.conns) == 0 {
+		return nil, errTransport
+	}
+	c := s.conns[0]
+	s.conns = s.conns[1:]
+	s.n++
+	return c, nil
+}
+func (s *seqConnector) Driver() driver.Driver { return fakeDriver{} }
+
+// validConn is a companion whose validity the test controls.
+type validConn struct {
+	*minConn
+	valid bool
+}
+
+func (c *validConn) IsValid() bool { return c.valid && !c.closed }
+
+func TestUserConnPipelines(t *testing.T) {
+	ctx := context.Background()
+	ops := func() []runtime.PipelineOp { return selUpdOps(nil, nil) }
+	facts := func() resp { return resp{rows: rowsOf(one(int64(1<<20), []byte("utf8mb4"), []byte("8.4.0")))} }
+	// a later companion: the connector has probed already, init reads the session facts only
+	next := func(batches ...resp) *validConn {
+		return &validConn{minConn: &minConn{script: append([]resp{facts()}, batches...)}, valid: true}
+	}
+	ok := func() resp { return resp{rows: okSets()} }
+
+	// the first pipeline opens the companion; the pooled connection sends nothing; the next one reuses it
+	user := &minConn{}
+	first := &validConn{minConn: capableConn(), valid: true}
+	first.script = append(first.script, ok(), ok())
+	multi := &seqConnector{conns: []driver.Conn{first}}
+	u := &userConn{Conn: user, c: &connector{loc: time.UTC, multi: multi}}
+	for i := 0; i < 2; i++ {
+		if err := u.ExecTxPipeline(ctx, nil, ops()); err != nil {
+			t.Fatalf("pipeline %d: %v", i, err)
+		}
+	}
+	if multi.n != 1 || len(user.log()) != 0 || len(first.log()) != 5 { // init, the two probes, two batches
+		t.Fatalf("companions opened %d, user queries %q, companion queries %d", multi.n, user.log(), len(first.log()))
+	}
+	// a companion the driver reports closed is replaced before anything is sent
+	first.valid = false
+	second := next(ok())
+	multi.conns = []driver.Conn{second}
+	if err := u.ExecTxPipeline(ctx, nil, ops()); err != nil || multi.n != 2 || !first.closed || len(second.log()) != 2 {
+		t.Fatalf("err = %v, opened = %d, old closed = %v, new queries = %d", err, multi.n, first.closed, len(second.log()))
+	}
+	// the driver refusing to send (driver.ErrBadConn: a dead socket found before writing) retries once on a new companion...
+	second.script = []resp{{err: driver.ErrBadConn}}
+	third := next(ok())
+	multi.conns = []driver.Conn{third}
+	if err := u.ExecTxPipeline(ctx, nil, ops()); err != nil || multi.n != 3 || !second.closed || u.pipe.Conn != third {
+		t.Fatalf("err = %v, opened = %d, old closed = %v", err, multi.n, second.closed)
+	}
+	// ...and then gives up to the sequential path
+	third.script = []resp{{err: driver.ErrBadConn}}
+	fourth := next(resp{err: driver.ErrBadConn})
+	multi.conns = []driver.Conn{fourth}
+	if err := u.ExecTxPipeline(ctx, nil, ops()); !errors.Is(err, runtime.ErrWireNotApplicable) || !errors.Is(err, driver.ErrBadConn) || isCommitError(err) || u.pipe != nil {
+		t.Fatalf("err = %v", err)
+	}
+	// a batch that breaks the companion (the driver marks it invalid) drops it
+	fifth := next()
+	fifth.route = func(q string) (driver.Rows, error, bool) {
+		if strings.HasPrefix(q, "SET @sqlgen_p=-1;") {
+			fifth.valid = false
+			return nil, errTransport, true
+		}
+		return nil, nil, false
+	}
+	multi.conns = []driver.Conn{fifth}
+	if err := u.ExecTxPipeline(ctx, nil, ops()); !isCommitError(err) || u.pipe != nil || !fifth.closed {
+		t.Fatalf("err = %v, companion kept = %v", err, u.pipe != nil)
+	}
+	// a companion that cannot be opened: the sequential path
+	if err := u.ExecTxPipeline(ctx, nil, ops()); !errors.Is(err, runtime.ErrWireNotApplicable) || !errors.Is(err, errTransport) || u.pipe != nil {
+		t.Fatalf("no companion can be opened: err = %v", err)
+	}
+	// closing the pooled connection closes its companion
+	sixth := next(ok())
+	multi.conns = []driver.Conn{sixth}
+	if err := u.ExecTxPipeline(ctx, &sql.TxOptions{ReadOnly: true}, ops()); err != nil {
+		t.Fatal(err)
+	}
+	if err := u.Close(); err != nil || !user.closed || !sixth.closed || u.pipe != nil {
+		t.Fatalf("Close = %v, user closed = %v, companion closed = %v", err, user.closed, sixth.closed)
+	}
+	if err := (&userConn{Conn: &minConn{}}).Close(); err != nil {
+		t.Fatalf("Close without a companion = %v", err)
+	}
+
+	// a server that cannot run pipelines: declined before anything is opened or sent
+	refusing := &minConn{script: []resp{{rows: rowsOf(one(int64(1<<20), []byte("utf8mb4"), []byte("8.4.0")))}, {err: myErr(1064)}}}
+	multi = &seqConnector{conns: []driver.Conn{refusing}}
+	u = &userConn{Conn: &minConn{}, c: &connector{loc: time.UTC, multi: multi}}
+	for i := 0; i < 2; i++ {
+		if err := u.ExecTxPipeline(ctx, nil, ops()); !errors.Is(err, runtime.ErrWireNotApplicable) {
+			t.Fatalf("not capable, pipeline %d: %v", i, err)
+		}
+	}
+	if multi.n != 1 || !refusing.closed {
+		t.Fatalf("a refused probe must close its companion and open no more: opened %d", multi.n)
 	}
 }
 
 func TestForwardingToABasicDriverConn(t *testing.T) {
 	ctx := context.Background()
 	mc := &minConn{}
-	cn := newConn(mc)
+	cn := &userConn{Conn: mc, c: &connector{}}
 	if _, err := cn.ExecContext(ctx, "x", nil); !errors.Is(err, driver.ErrSkip) {
 		t.Fatalf("ExecContext = %v", err)
 	}
@@ -525,33 +666,29 @@ func TestForwardingToABasicDriverConn(t *testing.T) {
 	if err := cn.CheckNamedValue(&driver.NamedValue{}); !errors.Is(err, driver.ErrSkip) {
 		t.Fatalf("CheckNamedValue = %v", err)
 	}
-	// Begin falls back to the driver's own Begin and tracks the transaction
-	tx, err := cn.Begin()
-	if err != nil || !cn.inTx {
-		t.Fatalf("Begin = %v, inTx = %v", err, cn.inTx)
-	}
-	if err := tx.Commit(); err != nil || cn.inTx {
-		t.Fatalf("Commit = %v, inTx = %v", err, cn.inTx)
-	}
-	tx, _ = cn.BeginTx(ctx, driver.TxOptions{})
-	if err := tx.Rollback(); err != nil || cn.inTx {
-		t.Fatalf("Rollback = %v, inTx = %v", err, cn.inTx)
+	// BeginTx falls back to the driver's own Begin
+	if tx, err := cn.BeginTx(ctx, driver.TxOptions{}); err != nil || tx.Commit() != nil {
+		t.Fatalf("BeginTx = %v", err)
 	}
 	mc.beginE = errTransport
-	if _, err := cn.BeginTx(ctx, driver.TxOptions{}); !errors.Is(err, errTransport) || cn.inTx {
-		t.Fatalf("a failed BeginTx must not mark the connection: %v, inTx = %v", err, cn.inTx)
+	if _, err := cn.BeginTx(ctx, driver.TxOptions{}); !errors.Is(err, errTransport) {
+		t.Fatalf("BeginTx = %v", err)
 	}
-	// QueryContext goes straight through
+	// QueryContext goes straight through, or is skipped without driver support
 	mc.script = []resp{{rows: rowsOf(one(int64(1)))}}
 	if r, err := cn.QueryContext(ctx, "SELECT 1", nil); err != nil || r == nil {
 		t.Fatalf("QueryContext = %v, %v", r, err)
+	}
+	closed := false
+	if _, err := (&userConn{Conn: connNoQuery{&closed}}).QueryContext(ctx, "SELECT 1", nil); !errors.Is(err, driver.ErrSkip) {
+		t.Fatalf("QueryContext without driver support = %v", err)
 	}
 }
 
 func TestForwardingToADriverConnWithEveryInterface(t *testing.T) {
 	ctx := context.Background()
 	fc := &fullConn{minConn: &minConn{}, valid: true}
-	cn := &conn{Conn: fc, qc: fc.minConn, c: &connector{}}
+	cn := &userConn{Conn: fc, c: &connector{}}
 	if _, err := cn.ExecContext(ctx, "x", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -565,8 +702,8 @@ func TestForwardingToADriverConnWithEveryInterface(t *testing.T) {
 	if cn.IsValid() {
 		t.Fatal("IsValid must reflect the driver connection")
 	}
-	if _, err := cn.BeginTx(ctx, driver.TxOptions{ReadOnly: true}); err != nil || !fc.beginOpts.ReadOnly || !cn.inTx {
-		t.Fatalf("BeginTx: %v %+v %v", err, fc.beginOpts, cn.inTx)
+	if _, err := cn.BeginTx(ctx, driver.TxOptions{ReadOnly: true}); err != nil || !fc.beginOpts.ReadOnly {
+		t.Fatalf("BeginTx: %v %+v", err, fc.beginOpts)
 	}
 	if got := strings.Join(fc.calls, ","); got != "exec:x,prepare:p,ping,reset,check,begintx" {
 		t.Fatalf("calls = %s", got)
@@ -577,44 +714,20 @@ func TestExecGuards(t *testing.T) {
 	ctx := context.Background()
 	ops := func() []runtime.PipelineOp { return selUpdOps(nil, nil) }
 
-	// a connection that cannot pipeline
-	cn := newConn(&minConn{})
-	cn.pipelining = false
-	if err := cn.ExecPipeline(ctx, ops()); !errors.Is(err, runtime.ErrWireNotApplicable) {
-		t.Fatalf("not pipelining: %v", err)
-	}
-	// a server that failed the probe
-	cn = newConn(&minConn{})
-	cn.c.state = capNo
-	if err := cn.ExecTxPipeline(ctx, nil, ops()); !errors.Is(err, runtime.ErrWireNotApplicable) {
-		t.Fatalf("probe says no: %v", err)
-	}
-	// inside a user transaction ExecTxPipeline refuses before looking at anything
-	cn = newConn(&minConn{})
-	cn.inTx = true
-	if err := cn.ExecTxPipeline(ctx, nil, ops()); !errors.Is(err, runtime.ErrWireNotApplicable) {
-		t.Fatalf("in a tx: %v", err)
-	}
-	// a connection the driver has marked invalid
-	fc := &fullConn{minConn: &minConn{}, valid: false}
-	cn = &conn{Conn: fc, qc: fc.minConn, c: &connector{state: capYes}, pipelining: true, maxPacket: 1 << 20}
-	if err := cn.ExecPipeline(ctx, ops()); !errors.Is(err, driver.ErrBadConn) {
-		t.Fatalf("invalid connection: %v", err)
-	}
 	// render errors pass through, nothing is sent
 	mc := &minConn{}
-	cn = newConn(mc)
+	cn := newConn(mc)
 	bad := ops()
 	bad[1].Args = []any{make(chan int), int64(1)}
-	if err := cn.ExecPipeline(ctx, bad); !errors.Is(err, runtime.ErrWireNotApplicable) {
+	if err := cn.exec(ctx, nil, bad); !errors.Is(err, runtime.ErrWireNotApplicable) {
 		t.Fatalf("render error: %v", err)
 	}
-	if err := cn.ExecTxPipeline(ctx, &sql.TxOptions{Isolation: sql.LevelLinearizable}, ops()); !errors.Is(err, runtime.ErrWireNotApplicable) {
+	if err := cn.exec(ctx, &sql.TxOptions{Isolation: sql.LevelLinearizable}, ops()); !errors.Is(err, runtime.ErrWireNotApplicable) {
 		t.Fatalf("isolation: %v", err)
 	}
 	// oversized batch
 	cn.maxPacket = 64
-	if err := cn.ExecPipeline(ctx, ops()); !errors.Is(err, runtime.ErrWireNotApplicable) || !strings.Contains(err.Error(), "max_allowed_packet") {
+	if err := cn.exec(ctx, nil, ops()); !errors.Is(err, runtime.ErrWireNotApplicable) || !strings.Contains(err.Error(), "max_allowed_packet") {
 		t.Fatalf("oversized: %v", err)
 	}
 	if len(mc.log()) != 0 {
@@ -632,7 +745,7 @@ func TestSendDeliversRowsAndCounts(t *testing.T) {
 	mc := &minConn{script: []resp{{rows: okSets()}}}
 	cn := newConn(mc)
 	ops := selUpdOps(nil, &scanned)
-	if err := cn.ExecTxPipeline(ctx, nil, ops); err != nil {
+	if err := cn.exec(ctx, nil, ops); err != nil {
 		t.Fatal(err)
 	}
 	if scanned != 2 || ops[0].RowCount != 2 || ops[1].RowCount != 1 {
@@ -651,7 +764,7 @@ func TestSendAssertionFailure(t *testing.T) {
 	// own transaction: the batch rolled itself back; the error carries the counts
 	mc := &minConn{script: []resp{{rows: failing()}}}
 	ops := selUpdOps(nil, nil)
-	err := newConn(mc).ExecTxPipeline(ctx, nil, ops)
+	err := newConn(mc).exec(ctx, nil, ops)
 	var ae *runtime.AssertionError
 	if !errors.As(err, &ae) || ae.Statement != "Upd" || ae.Want != 1 || ae.Got != 0 || !ae.GotKnown || ops[1].Err != err {
 		t.Fatalf("err = %v (%+v)", err, ae)
@@ -662,25 +775,6 @@ func TestSendAssertionFailure(t *testing.T) {
 	if len(mc.log()) != 1 {
 		t.Fatalf("queries = %q", mc.log())
 	}
-
-	// user transaction: the failed operation is undone with ROLLBACK TO SAVEPOINT
-	mc = &minConn{script: []resp{{rows: failing()}, {rows: rowsOf(one())}}}
-	cn := newConn(mc)
-	cn.inTx = true
-	err = cn.ExecPipeline(ctx, selUpdOps(nil, nil))
-	if !errors.As(err, &ae) {
-		t.Fatalf("err = %v", err)
-	}
-	if q := mc.log(); len(q) != 2 || q[1] != "ROLLBACK TO SAVEPOINT sqlgen_sp1" {
-		t.Fatalf("queries = %q", q)
-	}
-	// the savepoint rollback failing changes nothing for the caller
-	mc = &minConn{script: []resp{{rows: failing()}, {err: errTransport}}}
-	cn = newConn(mc)
-	cn.inTx = true
-	if err := cn.ExecPipeline(ctx, selUpdOps(nil, nil)); !errors.As(err, &ae) {
-		t.Fatalf("err = %v", err)
-	}
 }
 
 func TestSendAbort(t *testing.T) {
@@ -689,7 +783,7 @@ func TestSendAbort(t *testing.T) {
 	abortOp := runtime.PipelineOp{Desc: &runtime.QueryDescriptor{Name: "Abort"}, Decorators: runtime.OpDecorators{AssertRows: -1, IsAbort: true}, AbortErr: stop}
 	mc := &minConn{script: []resp{{rows: rowsOf(sumSet(int64(0)))}}}
 	ops := []runtime.PipelineOp{abortOp}
-	err := newConn(mc).ExecTxPipeline(ctx, nil, ops)
+	err := newConn(mc).exec(ctx, nil, ops)
 	if err != stop || ops[0].Err != stop {
 		t.Fatalf("err = %v", err)
 	}
@@ -720,17 +814,9 @@ func TestSendProtocolAnomalies(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			// own transaction: the outcome of the COMMIT is unknown
 			mc := &minConn{script: []resp{{rows: tc.rows()}}}
-			err := newConn(mc).ExecTxPipeline(ctx, nil, selUpdOps(nil, nil))
+			err := newConn(mc).exec(ctx, nil, selUpdOps(nil, nil))
 			if err == nil || !strings.Contains(err.Error(), tc.wantMessage) || !isCommitError(err) {
 				t.Fatalf("own tx: err = %v (commit error: %v), want %q", err, isCommitError(err), tc.wantMessage)
-			}
-			// user transaction: a plain error
-			mc = &minConn{script: []resp{{rows: tc.rows()}}}
-			cn := newConn(mc)
-			cn.inTx = true
-			err = cn.ExecPipeline(ctx, selUpdOps(nil, nil))
-			if err == nil || !strings.Contains(err.Error(), tc.wantMessage) || isCommitError(err) {
-				t.Fatalf("user tx: err = %v (commit error: %v), want %q", err, isCommitError(err), tc.wantMessage)
 			}
 		})
 	}
@@ -738,14 +824,13 @@ func TestSendProtocolAnomalies(t *testing.T) {
 
 // A scan error of a result is read after the whole batch answered: in a transaction of its own that COMMITTED
 // (no guard failed) the error says so (ErrCommittedResultUnreadable, never a *CommitError: the outcome is
-// known); when a guard failed the batch rolled back and the scan error is returned as is; in a user-managed
-// transaction (still open) too.
+// known); when a guard failed the batch rolled back and the scan error is returned as is.
 func TestSendScanErrorIsNotACommitError(t *testing.T) {
 	ctx := context.Background()
 	scanErr := errors.New("fake: scan")
 	var scanned int64
 	mc := &minConn{script: []resp{{rows: okSets()}}}
-	err := newConn(mc).ExecTxPipeline(ctx, nil, selUpdOps(scanErr, &scanned))
+	err := newConn(mc).exec(ctx, nil, selUpdOps(scanErr, &scanned))
 	if !errors.Is(err, runtime.ErrCommittedResultUnreadable) || !errors.Is(err, scanErr) || isCommitError(err) {
 		t.Fatalf("committed: err = %v", err)
 	}
@@ -754,24 +839,8 @@ func TestSendScanErrorIsNotACommitError(t *testing.T) {
 	}
 	// the assertion of the update failed: rolled back
 	mc = &minConn{script: []resp{{rows: rowsOf(selSet([]driver.Value{int64(1), int64(10)}), sumSet(int64(1), int64(0)))}}}
-	if err := newConn(mc).ExecTxPipeline(ctx, nil, selUpdOps(scanErr, nil)); err != scanErr {
+	if err := newConn(mc).exec(ctx, nil, selUpdOps(scanErr, nil)); err != scanErr {
 		t.Fatalf("rolled back: err = %v", err)
-	}
-	// user-managed transaction: still open; a failed guard is undone to its savepoint as usual
-	mc = &minConn{script: []resp{{rows: okSets()}}}
-	cn := newConn(mc)
-	cn.inTx = true
-	if err := cn.ExecPipeline(ctx, selUpdOps(scanErr, nil)); err != scanErr {
-		t.Fatalf("user tx: err = %v", err)
-	}
-	mc = &minConn{script: []resp{{rows: rowsOf(selSet([]driver.Value{int64(1), int64(10)}), sumSet(int64(1), int64(0)))}, {rows: rowsOf(one())}}}
-	cn = newConn(mc)
-	cn.inTx = true
-	if err := cn.ExecPipeline(ctx, selUpdOps(scanErr, nil)); err != scanErr {
-		t.Fatalf("user tx, failed guard: err = %v", err)
-	}
-	if q := mc.log(); len(q) != 2 || q[1] != "ROLLBACK TO SAVEPOINT sqlgen_sp1" {
-		t.Fatalf("queries = %q", q)
 	}
 }
 
@@ -792,8 +861,7 @@ func TestScanErrorDrainsTheRemainingResultSets(t *testing.T) {
 	r := rowsOf(selSet([]driver.Value{int64(1), int64(1)}), selSet([]driver.Value{int64(2), int64(2)}))
 	mc := &minConn{script: []resp{{rows: r}}}
 	cn := newConn(mc)
-	cn.inTx = true
-	if err := cn.ExecPipeline(ctx, mk()); err != scanErr {
+	if err := cn.exec(ctx, nil, mk()); !errors.Is(err, scanErr) {
 		t.Fatalf("err = %v", err)
 	}
 	if r.cur != 1 || second != 0 || !r.closed {
@@ -805,34 +873,31 @@ func TestScanErrorDrainsTheRemainingResultSets(t *testing.T) {
 	ops[0].ScanWireRows = scanFn(nil, nil)
 	mc = &minConn{script: []resp{{rows: r}}}
 	cn = newConn(mc)
-	cn.inTx = true
-	if err := cn.ExecPipeline(ctx, ops); err != nil || second != 1 || ops[1].RowCount != 1 {
+	if err := cn.exec(ctx, nil, ops); err != nil || second != 1 || ops[1].RowCount != 1 {
 		t.Fatalf("err = %v, scanned = %d", err, second)
 	}
 	r = rowsOf(selSet(), selSet())
 	r.closeErr = errTransport
 	mc = &minConn{script: []resp{{rows: r}}}
 	cn = newConn(mc)
-	cn.inTx = true
-	if err := cn.ExecPipeline(ctx, mk()); !errors.Is(err, errTransport) {
+	if err := cn.exec(ctx, nil, mk()); !errors.Is(err, errTransport) {
 		t.Fatalf("err = %v", err)
 	}
 	// without summary: the next result set is missing
 	mc = &minConn{script: []resp{{rows: rowsOf(selSet())}}}
 	cn = newConn(mc)
-	cn.inTx = true
-	if err := cn.ExecPipeline(ctx, mk()); err == nil || !strings.Contains(err.Error(), "fewer result sets") {
+	if err := cn.exec(ctx, nil, mk()); err == nil || !strings.Contains(err.Error(), "fewer result sets") {
 		t.Fatalf("err = %v", err)
 	}
 	// with a summary the scan error of the first set wins over everything after it
 	withSummary := selUpdOps(scanErr, nil)
 	mc = &minConn{script: []resp{{rows: okSets()}}}
-	if err := newConn(mc).ExecTxPipeline(ctx, nil, withSummary); !errors.Is(err, scanErr) {
+	if err := newConn(mc).exec(ctx, nil, withSummary); !errors.Is(err, scanErr) {
 		t.Fatalf("err = %v", err)
 	}
 	// without summary, in a transaction of its own: the plain COMMIT answered, the batch committed
 	mc = &minConn{script: []resp{{rows: rowsOf(selSet([]driver.Value{int64(1), int64(1)}), selSet([]driver.Value{int64(2), int64(2)}))}}}
-	if err := newConn(mc).ExecTxPipeline(ctx, nil, mk()); !errors.Is(err, runtime.ErrCommittedResultUnreadable) || !errors.Is(err, scanErr) || isCommitError(err) {
+	if err := newConn(mc).exec(ctx, nil, mk()); !errors.Is(err, runtime.ErrCommittedResultUnreadable) || !errors.Is(err, scanErr) || isCommitError(err) {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -846,25 +911,26 @@ func TestFailRecoversAndAttributes(t *testing.T) {
 		wantCommit bool
 		wantErrOp  int // -1: none
 		queries    int
+		closed     bool // the position is unknown: the companion is closed, which rolls the transaction back
 	}{
-		{"error of the first operation", []resp{pRow(int64(0))}, false, 0, 2},
-		{"error of the second operation", []resp{pRow(int64(1))}, false, 1, 2},
-		{"error of the COMMIT", []resp{pRow(int64(2))}, true, -1, 2},
-		{"error of START TRANSACTION", []resp{pRow(int64(-1))}, false, -1, 2},
-		{"position as bytes", []resp{pRow([]byte("1"))}, false, 1, 2},
-		{"unreadable position", []resp{pRow("x")}, false, -1, 2},
-		{"recovery turn refused", []resp{{err: myErr(1105)}}, false, -1, 2},
-		{"recovery turn on a dead connection", []resp{{err: errTransport}}, false, -1, 2},
-		{"recovery row missing", []resp{{rows: rowsOf(fset{cols: []string{"p"}})}}, false, -1, 2},
-		{"recovery close fails", []resp{{rows: &frows{sets: []fset{one(int64(1))}, closeErr: errTransport}}}, false, -1, 2},
-		{"DEALLOCATE of an unknown statement is ignored", []resp{{rows: &frows{sets: []fset{one(int64(1))}, closeErr: myErr(1243)}}}, false, 1, 2},
-		{"other server error of the recovery", []resp{{rows: &frows{sets: []fset{one(int64(1))}, closeErr: myErr(1105)}}}, false, -1, 2},
+		{"error of the first operation", []resp{pRow(int64(0))}, false, 0, 2, false},
+		{"error of the second operation", []resp{pRow(int64(1))}, false, 1, 2, false},
+		{"error of the COMMIT", []resp{pRow(int64(2))}, true, -1, 2, false},
+		{"error of START TRANSACTION", []resp{pRow(int64(-1))}, false, -1, 2, false},
+		{"position as bytes", []resp{pRow([]byte("1"))}, false, 1, 2, false},
+		{"unreadable position", []resp{pRow("x")}, false, -1, 2, true},
+		{"recovery turn refused", []resp{{err: myErr(1105)}}, false, -1, 2, true},
+		{"recovery turn on a dead connection", []resp{{err: errTransport}}, false, -1, 2, true},
+		{"recovery row missing", []resp{{rows: rowsOf(fset{cols: []string{"p"}})}}, false, -1, 2, true},
+		{"recovery close fails", []resp{{rows: &frows{sets: []fset{one(int64(1))}, closeErr: errTransport}}}, false, -1, 2, true},
+		{"DEALLOCATE of an unknown statement is ignored", []resp{{rows: &frows{sets: []fset{one(int64(1))}, closeErr: myErr(1243)}}}, false, 1, 2, false},
+		{"other server error of the recovery", []resp{{rows: &frows{sets: []fset{one(int64(1))}, closeErr: myErr(1105)}}}, false, -1, 2, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dbErr := myErr(1062)
 			mc := &minConn{script: append([]resp{{err: dbErr}}, tc.recovery...)}
 			ops := selUpdOps(nil, nil)
-			err := newConn(mc).ExecTxPipeline(ctx, nil, ops)
+			err := newConn(mc).exec(ctx, nil, ops)
 			if !isMySQL(err, 1062) {
 				t.Fatalf("err = %v", err)
 			}
@@ -880,6 +946,9 @@ func TestFailRecoversAndAttributes(t *testing.T) {
 			if len(q) != tc.queries || q[1] != "ROLLBACK;SELECT @sqlgen_p;DEALLOCATE PREPARE sqlgen_s;" {
 				t.Fatalf("queries = %q", q[1:])
 			}
+			if mc.closed != tc.closed {
+				t.Fatalf("companion closed = %v, want %v", mc.closed, tc.closed)
+			}
 		})
 	}
 
@@ -890,52 +959,27 @@ func TestFailRecoversAndAttributes(t *testing.T) {
 		return ops
 	}
 	mc := &minConn{script: []resp{{err: myErr(1062)}, pRow(int64(1))}}
-	if err := newConn(mc).ExecTxPipeline(ctx, nil, noGuard()); !isMySQL(err, 1062) {
+	if err := newConn(mc).exec(ctx, nil, noGuard()); !isMySQL(err, 1062) {
 		t.Fatal(err)
 	}
 	if q := mc.log(); q[1] != "ROLLBACK;SELECT @sqlgen_p;" {
 		t.Fatalf("queries = %q", q)
 	}
-	// in a transaction of the caller nothing is rolled back; only the position is read
-	mc = &minConn{script: []resp{{err: myErr(1062)}, pRow(int64(1))}}
-	cn := newConn(mc)
-	cn.inTx = true
-	ops := noGuard()
-	if err := cn.ExecPipeline(ctx, ops); !isMySQL(err, 1062) || isCommitError(err) || ops[1].Err == nil {
-		t.Fatalf("err = %v", err)
-	}
-	if q := mc.log(); q[1] != "SELECT @sqlgen_p" {
-		t.Fatalf("queries = %q", q)
-	}
-	// even a failing COMMIT position is no commit error there (there is no COMMIT)
-	mc = &minConn{script: []resp{{err: myErr(1062)}, pRow(int64(2))}}
-	cn = newConn(mc)
-	cn.inTx = true
-	if err := cn.ExecPipeline(ctx, noGuard()); !isMySQL(err, 1062) || isCommitError(err) {
-		t.Fatalf("err = %v", err)
-	}
 }
 
-func TestTransportErrorMarksOnlyOwnTransactionsAsCommitErrors(t *testing.T) {
+func TestTransportErrorIsACommitError(t *testing.T) {
 	ctx := context.Background()
 	mc := &minConn{script: []resp{{err: errTransport}}}
-	err := newConn(mc).ExecTxPipeline(ctx, nil, selUpdOps(nil, nil))
+	err := newConn(mc).exec(ctx, nil, selUpdOps(nil, nil))
 	if !isCommitError(err) || !errors.Is(err, errTransport) {
 		t.Fatalf("own tx: %v", err)
 	}
 	if len(mc.log()) != 1 {
 		t.Fatal("no recovery turn is attempted on a dead connection")
 	}
-	mc = &minConn{script: []resp{{err: errTransport}}}
-	cn := newConn(mc)
-	cn.inTx = true
-	err = cn.ExecPipeline(ctx, selUpdOps(nil, nil))
-	if isCommitError(err) || err != errTransport {
-		t.Fatalf("user tx: %v", err)
-	}
 	// a canceled context is a non-server error as well
 	mc = &minConn{script: []resp{{err: context.Canceled}}}
-	if err := newConn(mc).ExecPipeline(ctx, selUpdOps(nil, nil)); !isCommitError(err) || !errors.Is(err, context.Canceled) {
+	if err := newConn(mc).exec(ctx, nil, selUpdOps(nil, nil)); !isCommitError(err) || !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled: %v", err)
 	}
 }
@@ -989,7 +1033,7 @@ func TestReturningStatementTrimsTheCounter(t *testing.T) {
 	)}}}
 	cn := newConn(mc)
 	cn.c.returning = true
-	if err := cn.ExecTxPipeline(ctx, nil, ops); err != nil {
+	if err := cn.exec(ctx, nil, ops); err != nil {
 		t.Fatal(err)
 	}
 	if ops[0].RowCount != 1 {
@@ -997,7 +1041,7 @@ func TestReturningStatementTrimsTheCounter(t *testing.T) {
 	}
 	// without RETURNING support the batch cannot be expressed
 	cn.c.returning = false
-	if err := cn.ExecTxPipeline(ctx, nil, ops); !errors.Is(err, runtime.ErrWireNotApplicable) {
+	if err := cn.exec(ctx, nil, ops); !errors.Is(err, runtime.ErrWireNotApplicable) {
 		t.Fatalf("err = %v", err)
 	}
 }
