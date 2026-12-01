@@ -3267,156 +3267,182 @@ func Generate(cfg Config) ([]byte, error) {
 	return formatted, nil
 }
 
-func emitBlockLiteral(b *bytes.Buffer, cs *compiledStmt, blk *parsedBlock, isRoot bool) {
+// blockDescriptor builds the runtime descriptor of a statement block (the root block with isRoot), the value
+// that emitBlockLiteral writes into the generated file. Building the value first gives the generated code
+// and the verification plan (plan.go) one source: a plan renders exactly the SQL the generated code renders.
+func blockDescriptor(cs *compiledStmt, blk *parsedBlock, isRoot bool) *runtime.QueryDescriptor {
+	d := &runtime.QueryDescriptor{Segments: blk.Segments, NumSlices: blk.NumSlices, NumTuples: blk.NumTuples, NumSubs: blk.NumSubs}
+	if isRoot {
+		d.Name = cs.Name
+		d.StmtVerb = cs.StmtVerb
+		d.TopOrderBy = cs.TopOrderBy
+		d.SortKeys = cs.SortKeys
+		d.SortKeyMods = cs.SortKeyMods
+		d.HasReturning = cs.HasReturning
+		d.StaticSQL = cs.StaticSQL
+		d.SelectColExprs = cs.SelectColExprs
+		if cs.Kind == KindOne {
+			// what RowFuture.Arg forwards (it needs exactly one column)
+			d.ResultCols = make([]string, len(cs.Cols))
+			for i, c := range cs.Cols {
+				d.ResultCols[i] = c.RawName
+			}
+			if len(cs.Cols) == 1 {
+				d.ResultExpr = resultExpr(cs.Cols[0])
+			}
+		}
+		for _, oc := range cs.OrderCols {
+			d.OrderCols = append(d.OrderCols, oc.RawRef)
+		}
+	}
+	for _, sl := range blk.Slots {
+		rs := runtime.Slot{Kind: sl.Kind}
+		switch sl.Kind {
+		case runtime.SlotScalar:
+			if sl.ParamIdx >= 0 && sl.ParamIdx < len(cs.Params) && (cs.PGCasts || (cs.Dollar && cs.Params[sl.ParamIdx].IsArg)) {
+				rs.Cast = pgCastForGoType(cs.Params[sl.ParamIdx].GoType)
+			}
+		case runtime.SlotTupleSlice:
+			td := &runtime.TupleDescriptor{Segments: sl.Tuple.Segments, NumFields: len(sl.Tuple.Fields)}
+			if cs.PGCasts {
+				casts := make([]string, len(sl.Tuple.Fields))
+				hasCast := false
+				for i, f := range sl.Tuple.Fields {
+					casts[i] = pgCastForGoType(f.GoType)
+					hasCast = hasCast || casts[i] != ""
+				}
+				if hasCast {
+					td.Casts = casts
+				}
+			}
+			rs.Tuple = td
+		case runtime.SlotOptBlock:
+			rs.FlagBit = sl.FlagBit
+			rs.Inner = blockDescriptor(cs, sl.Inner, false)
+		}
+		d.Slots = append(d.Slots, rs)
+	}
+	return d
+}
+
+// slotKindNames spells each slot kind as the generated code writes it.
+var slotKindNames = map[runtime.SlotKind]string{
+	runtime.SlotScalar:                 "runtime.SlotScalar",
+	runtime.SlotSlice:                  "runtime.SlotSlice",
+	runtime.SlotTupleSlice:             "runtime.SlotTupleSlice",
+	runtime.SlotQuery:                  "runtime.SlotQuery",
+	runtime.SlotSelectCols:             "runtime.SlotSelectCols",
+	runtime.SlotOptBlock:               "runtime.SlotOptBlock",
+	runtime.SlotSeek:                   "runtime.SlotSeek",
+	runtime.SlotOrder:                  "runtime.SlotOrder",
+	runtime.SlotBranchGuardOpen:        "runtime.SlotBranchGuardOpen",
+	runtime.SlotBranchGuardClose:       "runtime.SlotBranchGuardClose",
+	runtime.SlotBranchGuardWhere:       "runtime.SlotBranchGuardWhere",
+	runtime.SlotInsertValuesOpen:       "runtime.SlotInsertValuesOpen",
+	runtime.SlotInsertValuesClose:      "runtime.SlotInsertValuesClose",
+	runtime.SlotInsertTupleValuesOpen:  "runtime.SlotInsertTupleValuesOpen",
+	runtime.SlotInsertTupleValuesClose: "runtime.SlotInsertTupleValuesClose",
+	runtime.SlotColPreds:               "runtime.SlotColPreds",
+	runtime.SlotSelectGuardOpen:        "runtime.SlotSelectGuardOpen",
+	runtime.SlotSelectGuardClose:       "runtime.SlotSelectGuardClose",
+	runtime.SlotSelectGuardHaving:      "runtime.SlotSelectGuardHaving",
+}
+
+// stmtVerbNames spells the statement verbs the generated code writes (VerbOther is the zero value, omitted).
+var stmtVerbNames = map[runtime.StmtVerb]string{
+	runtime.VerbSelect: "runtime.VerbSelect",
+	runtime.VerbInsert: "runtime.VerbInsert",
+	runtime.VerbUpdate: "runtime.VerbUpdate",
+	runtime.VerbDelete: "runtime.VerbDelete",
+}
+
+// emitBlockLiteral writes d (built by blockDescriptor) as a Go composite literal.
+func emitBlockLiteral(b *bytes.Buffer, d *runtime.QueryDescriptor, isRoot bool) {
 	b.WriteString("&runtime.QueryDescriptor{\n")
 	if isRoot {
-		fmt.Fprintf(b, "\tName: %s,\n", strconv.Quote(cs.Name))
-		switch cs.StmtVerb {
-		case runtime.VerbSelect:
-			b.WriteString("\tStmtVerb: runtime.VerbSelect,\n")
-		case runtime.VerbInsert:
-			b.WriteString("\tStmtVerb: runtime.VerbInsert,\n")
-		case runtime.VerbUpdate:
-			b.WriteString("\tStmtVerb: runtime.VerbUpdate,\n")
-		case runtime.VerbDelete:
-			b.WriteString("\tStmtVerb: runtime.VerbDelete,\n")
+		fmt.Fprintf(b, "\tName: %s,\n", strconv.Quote(d.Name))
+		if v, ok := stmtVerbNames[d.StmtVerb]; ok {
+			b.WriteString("\tStmtVerb: " + v + ",\n")
 		}
-		if cs.TopOrderBy {
+		if d.TopOrderBy {
 			b.WriteString("\tTopOrderBy: true,\n")
 		}
-		emitStringSlice(b, "SortKeys", cs.SortKeys)
-		emitStringSlice(b, "SortKeyMods", cs.SortKeyMods)
-		if cs.HasReturning {
+		emitStringSlice(b, "SortKeys", d.SortKeys)
+		emitStringSlice(b, "SortKeyMods", d.SortKeyMods)
+		if d.HasReturning {
 			b.WriteString("\tHasReturning: true,\n")
 		}
-		if cs.StaticSQL != "" {
-			fmt.Fprintf(b, "\tStaticSQL: %s,\n", strconv.Quote(cs.StaticSQL))
+		if d.StaticSQL != "" {
+			fmt.Fprintf(b, "\tStaticSQL: %s,\n", strconv.Quote(d.StaticSQL))
 		}
 	}
 	b.WriteString("\tSegments: []string{")
-	for i, seg := range blk.Segments {
+	for i, seg := range d.Segments {
 		if i > 0 {
 			b.WriteString(", ")
 		}
 		b.WriteString(strconv.Quote(seg))
 	}
 	b.WriteString("},\n")
-	if len(blk.Slots) > 0 {
+	if len(d.Slots) > 0 {
 		b.WriteString("\tSlots: []runtime.Slot{\n")
-		for _, sl := range blk.Slots {
-			b.WriteString("\t\t{Kind: ")
+		for _, sl := range d.Slots {
+			b.WriteString("\t\t{Kind: " + slotKindNames[sl.Kind])
 			switch sl.Kind {
 			case runtime.SlotScalar:
-				b.WriteString("runtime.SlotScalar")
-				if sl.ParamIdx >= 0 && sl.ParamIdx < len(cs.Params) && (cs.PGCasts || (cs.Dollar && cs.Params[sl.ParamIdx].IsArg)) {
-					if c := pgCastForGoType(cs.Params[sl.ParamIdx].GoType); c != "" {
-						fmt.Fprintf(b, ", Cast: %s", strconv.Quote(c))
-					}
+				if sl.Cast != "" {
+					fmt.Fprintf(b, ", Cast: %s", strconv.Quote(sl.Cast))
 				}
-			case runtime.SlotSlice:
-				b.WriteString("runtime.SlotSlice")
 			case runtime.SlotTupleSlice:
-				b.WriteString("runtime.SlotTupleSlice, Tuple: &runtime.TupleDescriptor{Segments: []string{")
+				b.WriteString(", Tuple: &runtime.TupleDescriptor{Segments: []string{")
 				for j, ts := range sl.Tuple.Segments {
 					if j > 0 {
 						b.WriteString(", ")
 					}
 					b.WriteString(strconv.Quote(ts))
 				}
-				fmt.Fprintf(b, "}, NumFields: %d", len(sl.Tuple.Fields))
-				if cs.PGCasts {
-					var casts []string
-					hasCast := false
-					for _, f := range sl.Tuple.Fields {
-						c := pgCastForGoType(f.GoType)
-						hasCast = hasCast || c != ""
-						casts = append(casts, strconv.Quote(c))
+				fmt.Fprintf(b, "}, NumFields: %d", sl.Tuple.NumFields)
+				if len(sl.Tuple.Casts) > 0 {
+					casts := make([]string, len(sl.Tuple.Casts))
+					for j, c := range sl.Tuple.Casts {
+						casts[j] = strconv.Quote(c)
 					}
-					if hasCast {
-						b.WriteString(", Casts: []string{" + strings.Join(casts, ", ") + "}")
-					}
+					b.WriteString(", Casts: []string{" + strings.Join(casts, ", ") + "}")
 				}
 				b.WriteString("}")
 			case runtime.SlotOptBlock:
-				fmt.Fprintf(b, "runtime.SlotOptBlock, FlagBit: %d, Inner: ", sl.FlagBit)
-				emitBlockLiteral(b, cs, sl.Inner, false)
-			case runtime.SlotQuery:
-				b.WriteString("runtime.SlotQuery")
-			case runtime.SlotSelectCols:
-				b.WriteString("runtime.SlotSelectCols")
-			case runtime.SlotOrder:
-				b.WriteString("runtime.SlotOrder")
-			case runtime.SlotSeek:
-				b.WriteString("runtime.SlotSeek")
-			case runtime.SlotBranchGuardOpen:
-				b.WriteString("runtime.SlotBranchGuardOpen")
-			case runtime.SlotBranchGuardClose:
-				b.WriteString("runtime.SlotBranchGuardClose")
-			case runtime.SlotBranchGuardWhere:
-				b.WriteString("runtime.SlotBranchGuardWhere")
-			case runtime.SlotColPreds:
-				b.WriteString("runtime.SlotColPreds")
-			case runtime.SlotSelectGuardOpen:
-				b.WriteString("runtime.SlotSelectGuardOpen")
-			case runtime.SlotSelectGuardClose:
-				b.WriteString("runtime.SlotSelectGuardClose")
-			case runtime.SlotSelectGuardHaving:
-				b.WriteString("runtime.SlotSelectGuardHaving")
-			case runtime.SlotInsertValuesOpen:
-				b.WriteString("runtime.SlotInsertValuesOpen")
-			case runtime.SlotInsertValuesClose:
-				b.WriteString("runtime.SlotInsertValuesClose")
-			case runtime.SlotInsertTupleValuesOpen:
-				b.WriteString("runtime.SlotInsertTupleValuesOpen")
-			case runtime.SlotInsertTupleValuesClose:
-				b.WriteString("runtime.SlotInsertTupleValuesClose")
+				fmt.Fprintf(b, ", FlagBit: %d, Inner: ", sl.FlagBit)
+				emitBlockLiteral(b, sl.Inner, false)
 			}
 			b.WriteString("},\n")
 		}
 		b.WriteString("\t},\n")
 	}
-	if isRoot && len(cs.SelectColExprs) > 0 {
-		b.WriteString("\tSelectColExprs: []string{")
-		for i, expr := range cs.SelectColExprs {
-			if i > 0 {
-				b.WriteString(", ")
+	if isRoot {
+		emitStringSlice(b, "SelectColExprs", d.SelectColExprs)
+		if d.ResultCols != nil {
+			b.WriteString("\tResultCols: []string{")
+			for i, c := range d.ResultCols {
+				if i > 0 {
+					b.WriteString(", ")
+				}
+				b.WriteString(strconv.Quote(c))
 			}
-			b.WriteString(strconv.Quote(expr))
-		}
-		b.WriteString("},\n")
-	}
-	if isRoot && cs.Kind == KindOne {
-		// what RowFuture.Arg forwards (it needs exactly one column)
-		b.WriteString("\tResultCols: []string{")
-		for i, c := range cs.Cols {
-			if i > 0 {
-				b.WriteString(", ")
+			b.WriteString("},\n")
+			if len(d.ResultCols) == 1 {
+				fmt.Fprintf(b, "\tResultExpr: %s,\n", strconv.Quote(d.ResultExpr))
 			}
-			b.WriteString(strconv.Quote(c.RawName))
 		}
-		b.WriteString("},\n")
-		if len(cs.Cols) == 1 {
-			fmt.Fprintf(b, "\tResultExpr: %s,\n", strconv.Quote(resultExpr(cs.Cols[0])))
-		}
+		emitStringSlice(b, "OrderCols", d.OrderCols)
 	}
-	if isRoot && len(cs.OrderCols) > 0 {
-		b.WriteString("\tOrderCols: []string{")
-		for i, oc := range cs.OrderCols {
-			if i > 0 {
-				b.WriteString(", ")
-			}
-			b.WriteString(strconv.Quote(oc.RawRef))
-		}
-		b.WriteString("},\n")
+	if d.NumSlices > 0 {
+		fmt.Fprintf(b, "\tNumSlices: %d,\n", d.NumSlices)
 	}
-	if blk.NumSlices > 0 {
-		fmt.Fprintf(b, "\tNumSlices: %d,\n", blk.NumSlices)
+	if d.NumTuples > 0 {
+		fmt.Fprintf(b, "\tNumTuples: %d,\n", d.NumTuples)
 	}
-	if blk.NumTuples > 0 {
-		fmt.Fprintf(b, "\tNumTuples: %d,\n", blk.NumTuples)
-	}
-	if blk.NumSubs > 0 {
-		fmt.Fprintf(b, "\tNumSubs: %d,\n", blk.NumSubs)
+	if d.NumSubs > 0 {
+		fmt.Fprintf(b, "\tNumSubs: %d,\n", d.NumSubs)
 	}
 	b.WriteString("}")
 }
@@ -3633,7 +3659,7 @@ func emitStatementCode(
 	b.WriteString("}\n\n")
 
 	fmt.Fprintf(b, "var desc%s = runtime.RegisterDescriptor(sqlEngine, ", cs.Name)
-	emitBlockLiteral(b, cs, &cs.Root, true)
+	emitBlockLiteral(b, blockDescriptor(cs, &cs.Root, true), true)
 	b.WriteString(")\n\n")
 
 	fmt.Fprintf(b, "func expand%sParams(dst *[]any, dialect runtime.Dialect, p %s) error {\n", cs.Name, paramsStructName)
