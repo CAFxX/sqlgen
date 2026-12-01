@@ -752,10 +752,10 @@ The table above ("When the single-round-trip path is used") applies with `START 
 | 1 guarded update + read + `If`/`Else` + assertion | 12 first-seen / 10 warmed | **1** |
 | 3 / 8 / 25 guarded updates (same shape) | 8 / 13 / 30 | **1 / 1 / 1** |
 | standalone `Flush()` | 4 | **1** |
-| `Flush()` in a user-managed tx | 2 | 2 (the sequential path: Known divergences, row 14) |
+| `Flush()` in a user-managed tx | 2 | the sequential path: 2 or more (statement-cache promotion; Known divergences, row 14) |
 | failed assertion or `Abort` (own transaction) | 4 | **1** (no server error, no recovery turn) |
-| failed assertion in a user-managed tx | 2 | 2 (the sequential path) |
-| database error (duplicate key) in `PipelineTx` / `Flush` / user tx | 6 / 4 / 2 | 2 / 2 (the batch + the recovery turn; the next pipeline is back to 1) / 2 (sequential) |
+| failed assertion in a user-managed tx | 2 | the sequential path: 2 or more |
+| database error (duplicate key) in `PipelineTx` / `Flush` / user tx | 6 / 4 / 2 | 2 / 2 (the batch + the recovery turn; the next pipeline is back to 1) / the sequential path, 2 or more |
 
 The sequential figures are lower bounds that include statement-cache promotion turns. Wall clock (`make bench-engines ENGINES=mysql84,mariadb1011`, `BenchmarkMySQLPipelineTx`, loopback server in a VM, milliseconds per `PipelineTx`, sequential -> mysqlwire, turns in brackets; the server is fsync-bound so the 1 ms simulated latency per turn adds less than it would on a real network):
 
