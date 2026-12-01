@@ -66,9 +66,9 @@ func TestRun(t *testing.T) {
 	dir, dsn := fixture(t)
 	cfg := func(name string) string { return filepath.Join(dir, name) }
 	for _, c := range []struct {
-		name       string
-		args       []string
-		code       int
+		name        string
+		args        []string
+		code        int
 		out, errOut string
 	}{
 		{"clean", []string{"-config", cfg("clean.yaml"), "-dsn", dsn}, 0, "", "1 statements, 3 variants (3 prepared): 0 errors, 0 warnings"},

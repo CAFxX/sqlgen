@@ -28,7 +28,9 @@ func (f *fakeEngine) describe(_ context.Context, _ *plan.Statement, _ *plan.Vari
 	return f.fn(r.SQL)
 }
 
-func (f *fakeEngine) uniqueKeys(context.Context, origin) ([][]string, error) { return f.keys, f.keysErr }
+func (f *fakeEngine) uniqueKeys(context.Context, origin) ([][]string, error) {
+	return f.keys, f.keysErr
+}
 
 func mustPlan(t *testing.T, yaml string) *plan.Plan {
 	t.Helper()
