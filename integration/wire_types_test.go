@@ -214,3 +214,55 @@ func tmRows(t *testing.T, db *sql.DB, table string) map[string]string {
 	}
 	return out
 }
+
+// An INSERT whose gated form could not mean the plain statement, queued inside an If arm, sends the pipeline
+// down the sequential path on the single-round-trip drivers: an INSERT ... SELECT (no value list to gate:
+// it used to run whatever the branch) and a DEFAULT value (an INSERT ... SELECT has none). Both arms: the
+// taken one inserts, the other does not, on both paths; outside an If the statements keep the single round
+// trip.
+func TestRealEngineGatedInsertWithoutAValueListRunsSequentially(t *testing.T) {
+	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
+		if !e.isPG() {
+			t.Skip("the type matrix's tables are PostgreSQL-protocol ones")
+		}
+		ctx := ctxT(t)
+		tmSetup(t, e, db)
+		for _, wire := range []bool{false, true} {
+			mustExec(t, db, "DELETE FROM sg_tm")
+			q := typq.New(openWire(t, os.Getenv(e.env), wire))
+			err := q.PipelineTx(ctx, nil, func(p *typq.Pipeline) error {
+				src := p.TmSrcI8()
+				p.If(src.Found(), func(p *typq.Pipeline) {
+					p.TmInsSelect("sel-taken").AssertRows(1)
+					p.TmInsDefault("def-taken").AssertRows(1)
+				}).Else(func(p *typq.Pipeline) {
+					p.TmInsSelect("sel-never")
+					p.TmInsDefault("def-never")
+				})
+				return nil
+			})
+			if err != nil {
+				t.Fatalf("wire=%v: %v", wire, err)
+			}
+			if st := q.CacheStats(); st.WirePipelines != 0 || st.SequentialPipelines != 1 {
+				t.Errorf("wire=%v: %+v, want the sequential path", wire, st)
+			}
+			if got := strings.Join(slices.Sorted(maps.Keys(tmRows(t, db, "sg_tm"))), ","); got != "def-taken,sel-taken" {
+				t.Errorf("wire=%v: stored %s", wire, got)
+			}
+			// ungated, the single round trip
+			mustExec(t, db, "DELETE FROM sg_tm")
+			if err := q.PipelineTx(ctx, nil, func(p *typq.Pipeline) error {
+				p.TmInsSelect("sel").AssertRows(1)
+				p.TmInsDefault("def").AssertRows(1)
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if st := q.CacheStats(); wire && st.WirePipelines != 1 {
+				t.Errorf("ungated: %+v, want the single round trip", st)
+			}
+			_ = q.Close()
+		}
+	})
+}

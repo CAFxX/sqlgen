@@ -62,7 +62,7 @@ func (d *QueryDescriptor) hasInsertValues() bool {
 // path with the plain statement's meaning ("" when it can): an INSERT without a value list the runtime can
 // gate (INSERT ... SELECT, several literal VALUES rows) would run whatever the branch, and an INSERT with a
 // DEFAULT value, or an untyped literal among its rows, fails or stores another value in its gated form
-// (QueryDescriptor.GatedPlainOnly).
+// (QueryDescriptor.UngatableValues).
 func (op *PipelineOp) gatedNeedsSequential() string {
 	d := op.Desc
 	if len(op.Input.BranchGates) == 0 || d == nil || d.StmtVerb != VerbInsert {
@@ -71,7 +71,7 @@ func (op *PipelineOp) gatedNeedsSequential() string {
 	switch {
 	case !d.hasInsertValues():
 		return "an INSERT inside an If arm whose rows are not a VALUES list the runtime can gate"
-	case d.GatedPlainOnly:
+	case d.UngatableValues:
 		return "an INSERT inside an If arm with a DEFAULT value or a literal among its rows"
 	}
 	return ""
@@ -167,15 +167,15 @@ func describeParamTypes(ctx context.Context, d paramDescriber, cache *StmtCache,
 	if d == nil {
 		return nil, fmt.Errorf("the connection cannot describe the parameter types of a pipeline statement: %w", ErrWireNotApplicable)
 	}
-	if cache != nil {
-		cache.wireDescribes.Add(1)
-	}
 	got, err := d.DescribeParams(ctx, miss)
 	if err == nil && len(got) != len(miss) {
 		err = fmt.Errorf("described %d statements, want %d", len(got), len(miss))
 	}
 	if err != nil {
-		return nil, fmt.Errorf("describing the parameter types of a pipeline statement: %v: %w", err, ErrWireNotApplicable)
+		return nil, fmt.Errorf("describing the parameter types of a pipeline statement: %w: %w", err, ErrWireNotApplicable)
+	}
+	if cache != nil {
+		cache.wireDescribes.Add(1)
 	}
 	for i, plain := range miss {
 		cache.storeParamTypes(plain, got[i])

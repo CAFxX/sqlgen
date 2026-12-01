@@ -547,10 +547,11 @@ type CacheStats struct {
 	WirePipelines       uint64
 	SequentialPipelines uint64
 
-	// WireDescribes counts the single-round-trip flushes that first asked the server for the parameter
-	// types of statements they had not seen before (an operation that uses a forwarded value, or a gated
-	// multi-row INSERT without a column list): each cost one extra round trip before the batch. The types
-	// are cached per statement shape, so a warm pipeline never describes.
+	// WireDescribes counts the single-round-trip flushes that first described the parameter types of
+	// statement shapes they had not seen before (an operation that uses a forwarded value, or the rows of a
+	// gated multi-row INSERT): each cost one extra round trip before the batch (two when the connection
+	// also named a user-defined type for the first time). The types are cached per statement shape, so a
+	// warm pipeline never describes. A failed describe is not counted (the flush runs sequentially).
 	WireDescribes uint64
 
 	// SQLKeyed counts the statements looked up by their rendered SQL instead of their structural key: a

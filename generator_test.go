@@ -2014,7 +2014,7 @@ func FuzzParseYAML(f *testing.F) {
 
 // The generated descriptors carry no casts: the server types every placeholder (the runtime asks it where
 // the gated form of a statement needs the types). An INSERT whose gated form cannot keep its meaning is
-// marked GatedPlainOnly: a DEFAULT value on every dialect, a literal among multi-row VALUES on the $N one.
+// marked UngatableValues: a DEFAULT value on every dialect, a literal among multi-row VALUES on the $N one.
 func TestGeneratedDescriptorsMarkInsertsWhoseGatedFormChangesMeaning(t *testing.T) {
 	const stmts = `
 statements:
@@ -2041,10 +2041,10 @@ statements:
 		}
 		return string(out)
 	}
-	// marked returns the statements whose descriptor carries GatedPlainOnly.
+	// marked returns the statements whose descriptor carries UngatableValues.
 	marked := func(src string) (names []string) {
 		for _, chunk := range strings.Split(src, "var desc")[1:] {
-			if head, _, _ := strings.Cut(chunk, "Segments:"); strings.Contains(head, "GatedPlainOnly: true") {
+			if head, _, _ := strings.Cut(chunk, "Segments:"); strings.Contains(head, "UngatableValues: true") {
 				names = append(names, chunk[:strings.Index(chunk, " ")])
 			}
 		}

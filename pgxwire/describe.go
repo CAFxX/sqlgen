@@ -19,13 +19,17 @@ import (
 type typeNames struct{ m sync.Map } // uint32 -> string
 
 // builtinTypeNames are the built-in types a cast names directly, valid on PostgreSQL, CockroachDB and
-// YugabyteDB. Never a name that implies a length: format_type says "character" for bpchar, which as a cast
-// means char(1).
+// YugabyteDB (each only where the server has the type). Never a name that implies a length:
+// format_type says "character" for bpchar, which as a cast means char(1) (bit is left out for the same
+// reason).
 var builtinTypeNames = map[uint32]string{
 	16: "bool", 17: "bytea", 18: `"char"`, 19: "name", 20: "int8", 21: "int2", 23: "int4", 25: "text", 26: "oid",
 	114: "json", 650: "cidr", 700: "float4", 701: "float8", 869: "inet", 1042: "bpchar", 1043: "varchar",
 	1082: "date", 1083: "time", 1114: "timestamp", 1184: "timestamptz", 1186: "interval", 1266: "timetz",
 	1700: "numeric", 2950: "uuid", 3802: "jsonb",
+	142: "xml", 600: "point", 774: "macaddr8", 790: "money", 829: "macaddr", 1562: "varbit", 3614: "tsvector",
+	3615: "tsquery", 3904: "int4range", 3906: "numrange", 3908: "tsrange", 3910: "tstzrange", 3912: "daterange",
+	3926: "int8range", 4072: "jsonpath",
 	199: "json[]", 651: "cidr[]", 1000: "bool[]", 1001: "bytea[]", 1002: `"char"[]`, 1003: "name[]", 1005: "int2[]",
 	1007: "int4[]", 1009: "text[]", 1014: "bpchar[]", 1015: "varchar[]", 1016: "int8[]", 1021: "float4[]",
 	1022: "float8[]", 1028: "oid[]", 1041: "inet[]", 1115: "timestamp[]", 1182: "date[]", 1183: "time[]",
@@ -85,15 +89,10 @@ func (c *conn) DescribeParams(ctx context.Context, sqls []string) ([][]string, e
 		err = fmt.Errorf("pgxwire: the server described %d of %d statements", len(oids), len(sqls))
 	}
 	if err != nil {
-		var pgErr *pgconn.PgError
-		if inTx && errors.As(err, &pgErr) && !pg.IsClosed() {
-			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			_, _ = pg.Exec(rctx, "ROLLBACK TO SAVEPOINT "+describeSavepoint+"; RELEASE SAVEPOINT "+describeSavepoint).ReadAll()
-			cancel()
-		}
+		rollbackDescribe(ctx, pg, inTx, err)
 		return nil, err
 	}
-	if err := c.names.resolve(ctx, pg, oids); err != nil {
+	if err := c.names.resolve(ctx, pg, inTx, oids); err != nil {
 		return nil, err
 	}
 	out := make([][]string, len(oids))
@@ -106,6 +105,17 @@ func (c *conn) DescribeParams(ctx context.Context, sqls []string) ([][]string, e
 	return out, nil
 }
 
+// rollbackDescribe returns a caller's transaction to the state before the describe after a server error
+// (one more round trip, on that error path only). A transport error has already closed the connection.
+func rollbackDescribe(ctx context.Context, pg *pgconn.PgConn, inTx bool, err error) {
+	var pgErr *pgconn.PgError
+	if inTx && errors.As(err, &pgErr) && !pg.IsClosed() {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		_, _ = pg.Exec(rctx, "ROLLBACK TO SAVEPOINT "+describeSavepoint+"; RELEASE SAVEPOINT "+describeSavepoint).ReadAll()
+		cancel()
+	}
+}
+
 func (t *typeNames) name(oid uint32) string {
 	if n, ok := builtinTypeNames[oid]; ok {
 		return n
@@ -116,8 +126,9 @@ func (t *typeNames) name(oid uint32) string {
 	return ""
 }
 
-// resolve asks the server for the names of the user-defined types among oids it has not named yet.
-func (t *typeNames) resolve(ctx context.Context, pg *pgconn.PgConn, oids [][]uint32) error {
+// resolve asks the server for the names of the user-defined types among oids it has not named yet; inside a
+// transaction under a savepoint, so that a failure (a canceled context) leaves the transaction usable.
+func (t *typeNames) resolve(ctx context.Context, pg *pgconn.PgConn, inTx bool, oids [][]uint32) error {
 	var missing []string
 	seen := map[uint32]bool{}
 	for _, stmt := range oids {
@@ -134,10 +145,23 @@ func (t *typeNames) resolve(ctx context.Context, pg *pgconn.PgConn, oids [][]uin
 	if len(missing) == 0 {
 		return nil
 	}
-	res := pg.ExecParams(ctx, "SELECT o, format_type(o::oid, NULL) FROM unnest($1::int8[]) AS u(o)",
-		[][]byte{[]byte("{" + strings.Join(missing, ",") + "}")}, nil, nil, nil).Read()
-	if res.Err != nil {
-		return res.Err
+	var batch pgconn.Batch
+	if inTx {
+		batch.ExecParams("SAVEPOINT "+describeSavepoint, nil, nil, nil, nil)
+	}
+	batch.ExecParams("SELECT o, format_type(o::oid, NULL) FROM unnest($1::int8[]) AS u(o)",
+		[][]byte{[]byte("{" + strings.Join(missing, ",") + "}")}, nil, nil, nil)
+	if inTx {
+		batch.ExecParams("RELEASE SAVEPOINT "+describeSavepoint, nil, nil, nil, nil)
+	}
+	results, err := pg.ExecBatch(ctx, &batch).ReadAll()
+	if err != nil {
+		rollbackDescribe(ctx, pg, inTx, err)
+		return err
+	}
+	res := results[0]
+	if inTx {
+		res = results[1]
 	}
 	for _, row := range res.Rows {
 		oid, err := strconv.ParseUint(string(row[0]), 10, 32)

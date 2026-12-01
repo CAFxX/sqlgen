@@ -2843,7 +2843,7 @@ func resolveImports(cfg *Config, stmts []*compiledStmt, runtimePkg string) ([]st
 // statement's meaning on the PostgreSQL flavor: DEFAULT (an INSERT ... SELECT has no DEFAULT), and, for the
 // rows of a multi-row INSERT (rows), a string literal or NULL, which the plain statement types by the
 // target column and the gated rows (a CTE's VALUES) type as text. Such an INSERT, when gated, runs on the
-// sequential path (runtime.QueryDescriptor.GatedPlainOnly).
+// sequential path (runtime.QueryDescriptor.UngatableValues).
 func valuesNeedPlainInsert(segs []string, rows bool) bool {
 	const field = "\x00" // where a placeholder goes, between two segments
 	joined := strings.Join(segs, field)
@@ -3317,14 +3317,14 @@ func blockDescriptor(cs *compiledStmt, blk *parsedBlock, isRoot bool) *runtime.Q
 			// the one-row value list: the segments up to the matching close
 			for j := i + 1; j < len(blk.Slots); j++ {
 				if blk.Slots[j].Kind == runtime.SlotInsertValuesClose {
-					d.GatedPlainOnly = d.GatedPlainOnly || valuesNeedPlainInsert(blk.Segments[i+1:j+1], false)
+					d.UngatableValues = d.UngatableValues || valuesNeedPlainInsert(blk.Segments[i+1:j+1], false)
 					break
 				}
 			}
 		case runtime.SlotTupleSlice:
 			rs.Tuple = &runtime.TupleDescriptor{Segments: sl.Tuple.Segments, NumFields: len(sl.Tuple.Fields)}
 			if i > 0 && blk.Slots[i-1].Kind == runtime.SlotInsertTupleValuesOpen {
-				d.GatedPlainOnly = d.GatedPlainOnly || valuesNeedPlainInsert(sl.Tuple.Segments, cs.Dollar)
+				d.UngatableValues = d.UngatableValues || valuesNeedPlainInsert(sl.Tuple.Segments, cs.Dollar)
 			}
 		case runtime.SlotOptBlock:
 			rs.FlagBit = sl.FlagBit
@@ -3385,8 +3385,8 @@ func emitBlockLiteral(b *bytes.Buffer, d *runtime.QueryDescriptor, isRoot bool) 
 		if d.StaticSQL != "" {
 			fmt.Fprintf(b, "\tStaticSQL: %s,\n", strconv.Quote(d.StaticSQL))
 		}
-		if d.GatedPlainOnly {
-			b.WriteString("\tGatedPlainOnly: true,\n")
+		if d.UngatableValues {
+			b.WriteString("\tUngatableValues: true,\n")
 		}
 	}
 	b.WriteString("\tSegments: []string{")

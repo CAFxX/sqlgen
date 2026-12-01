@@ -43,6 +43,14 @@ statements:
         :vc:Arg[string], :c:Arg[string], :b:Arg[[]byte], :j:Arg[string], :jb:Arg[string], :bo:Arg[bool], :e:Arg[string],
         :dm:Arg[int32], :ia:Arg[string], :ta:Arg[string], :iv:Arg[string])
 
+  # Gated forms that cannot keep the plain statement's meaning: they run on the sequential path.
+  - name: TmInsSelect
+    kind: exec
+    sql: INSERT INTO sg_tm SELECT :k:string, ts, tstz, d, u, n, i2, i4, i8, f4, f8, t, vc, c, b, j, jb, bo, e, dm, ia, ta, iv FROM sg_tm_src
+  - name: TmInsDefault
+    kind: exec
+    sql: INSERT INTO sg_tm (k, ts) VALUES (:k:string, DEFAULT)
+
   # A forwarded value in a WHERE clause is typed by its comparison, here with a uuid and a timestamp.
   - name: TmCountFwd
     kind: one

@@ -830,8 +830,8 @@ func (w *pipelineConnWrapper) ExecTxPipeline(ctx context.Context, txOpts *sql.Tx
 	return driver.ErrSkip
 }
 
-// DescribeParams forwards wire.ParamDescriber to the wrapped connection (the runtime itself unwraps it,
-// see paramDescriberOf).
+// DescribeParams forwards wire.ParamDescriber to the wrapped connection, so that a connection obtained
+// through database/sql (sql.Conn.Raw) still describes; the runtime itself unwraps it (paramDescriberOf).
 func (w *pipelineConnWrapper) DescribeParams(ctx context.Context, sqls []string) ([][]string, error) {
 	if d, ok := w.Conn.(paramDescriber); ok {
 		return d.DescribeParams(ctx, sqls)

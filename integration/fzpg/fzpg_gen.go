@@ -1024,10 +1024,10 @@ type paramsFzInsertLit struct {
 }
 
 var descFzInsertLit = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
-	Name:           "FzInsertLit",
-	StmtVerb:       runtime.VerbInsert,
-	GatedPlainOnly: true,
-	Segments:       []string{"INSERT INTO fz_rows (id, grp, k1, k2, k3, k4, k5, k6, k7, k8, tag, tag2, note)\n", "", "", ""},
+	Name:            "FzInsertLit",
+	StmtVerb:        runtime.VerbInsert,
+	UngatableValues: true,
+	Segments:        []string{"INSERT INTO fz_rows (id, grp, k1, k2, k3, k4, k5, k6, k7, k8, tag, tag2, note)\n", "", "", ""},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotInsertTupleValuesOpen},
 		{Kind: runtime.SlotTupleSlice, Tuple: &runtime.TupleDescriptor{Segments: []string{"", ", ", ", ", ", 1, 2, 3, 4, 5, 6, 7, ", ", 'a,)(', NULL"}, NumFields: 4}},

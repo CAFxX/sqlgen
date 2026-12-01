@@ -24,7 +24,7 @@ type Queries struct {
 	cache       *runtime.StmtCache
 	txCache     *runtime.TxStmtCache
 	usePrepared bool
-	fastSlots   *[23]atomic.Pointer[runtime.ManagedStmt]
+	fastSlots   *[25]atomic.Pointer[runtime.ManagedStmt]
 }
 
 // New creates a new Queries instance with a dedicated StmtCache configured by opts. The views made by
@@ -34,7 +34,7 @@ func New(db *sql.DB, opts ...runtime.CacheOption) *Queries {
 		db:          db,
 		cache:       runtime.NewStmtCache(opts...),
 		usePrepared: true,
-		fastSlots:   new([23]atomic.Pointer[runtime.ManagedStmt]),
+		fastSlots:   new([25]atomic.Pointer[runtime.ManagedStmt]),
 	}
 }
 
@@ -894,6 +894,141 @@ func (pl *Pipeline) TmInsFwd(pa TmInsFwdPipelineParams) *runtime.ExecFuture {
 	return fut
 }
 
+type paramsTmInsSelect struct {
+	K string
+}
+
+var descTmInsSelect = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
+	Name:      "TmInsSelect",
+	StmtVerb:  runtime.VerbInsert,
+	StaticSQL: "INSERT INTO sg_tm SELECT $1, ts, tstz, d, u, n, i2, i4, i8, f4, f8, t, vc, c, b, j, jb, bo, e, dm, ia, ta, iv FROM sg_tm_src",
+	Segments:  []string{"INSERT INTO sg_tm SELECT ", ", ts, tstz, d, u, n, i2, i4, i8, f4, f8, t, vc, c, b, j, jb, bo, e, dm, ia, ta, iv FROM sg_tm_src"},
+	Slots: []runtime.Slot{
+		{Kind: runtime.SlotScalar},
+	},
+})
+
+func expandTmInsSelectParams(dst *[]any, dialect runtime.Dialect, p paramsTmInsSelect) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.K)
+	return nil
+}
+
+func computeTmInsSelectKey(p paramsTmInsSelect) (runtime.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec runtime.Order
+	var hasSeek bool
+	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 5
+	vk := runtime.MakeVariantKey(descTmInsSelect.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+func (q *Queries) TmInsSelect(ctx context.Context, kParam string) (sql.Result, error) {
+	p := paramsTmInsSelect{
+		K: kParam,
+	}
+	vk, colMask, flagMask, approxArgs := computeTmInsSelectKey(p)
+	argBuf := runtime.AcquireArgsCap(approxArgs)
+	defer runtime.ReleaseArgs(argBuf)
+	_ = expandTmInsSelectParams(argBuf, sqlDialect, p)
+	in := runtime.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descTmInsSelect.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[0], sqlDialect, descTmInsSelect, &in, (*argBuf)...)
+}
+
+func (pl *Pipeline) TmInsSelect(kParam string) *runtime.ExecFuture {
+	p := paramsTmInsSelect{
+		K: kParam,
+	}
+	vk, colMask, flagMask, approxArgs := computeTmInsSelectKey(p)
+	argBuf := runtime.AcquireArgsCap(approxArgs)
+	expandErr := expandTmInsSelectParams(argBuf, sqlDialect, p)
+	in := runtime.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[runtime.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[0]
+	}
+	return pl.p.QueueExec(descTmInsSelect.StmtID, descTmInsSelect, in, vk, slot, argBuf, expandErr)
+}
+
+type paramsTmInsDefault struct {
+	K string
+}
+
+var descTmInsDefault = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
+	Name:            "TmInsDefault",
+	StmtVerb:        runtime.VerbInsert,
+	StaticSQL:       "INSERT INTO sg_tm (k, ts) VALUES ($1, DEFAULT)",
+	UngatableValues: true,
+	Segments:        []string{"INSERT INTO sg_tm (k, ts) ", "", ", DEFAULT", ""},
+	Slots: []runtime.Slot{
+		{Kind: runtime.SlotInsertValuesOpen},
+		{Kind: runtime.SlotScalar},
+		{Kind: runtime.SlotInsertValuesClose},
+	},
+})
+
+func expandTmInsDefaultParams(dst *[]any, dialect runtime.Dialect, p paramsTmInsDefault) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.K)
+	return nil
+}
+
+func computeTmInsDefaultKey(p paramsTmInsDefault) (runtime.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec runtime.Order
+	var hasSeek bool
+	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 5
+	vk := runtime.MakeVariantKey(descTmInsDefault.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+func (q *Queries) TmInsDefault(ctx context.Context, kParam string) (sql.Result, error) {
+	p := paramsTmInsDefault{
+		K: kParam,
+	}
+	vk, colMask, flagMask, approxArgs := computeTmInsDefaultKey(p)
+	argBuf := runtime.AcquireArgsCap(approxArgs)
+	defer runtime.ReleaseArgs(argBuf)
+	_ = expandTmInsDefaultParams(argBuf, sqlDialect, p)
+	in := runtime.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descTmInsDefault.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[1], sqlDialect, descTmInsDefault, &in, (*argBuf)...)
+}
+
+func (pl *Pipeline) TmInsDefault(kParam string) *runtime.ExecFuture {
+	p := paramsTmInsDefault{
+		K: kParam,
+	}
+	vk, colMask, flagMask, approxArgs := computeTmInsDefaultKey(p)
+	argBuf := runtime.AcquireArgsCap(approxArgs)
+	expandErr := expandTmInsDefaultParams(argBuf, sqlDialect, p)
+	in := runtime.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[runtime.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[1]
+	}
+	return pl.p.QueueExec(descTmInsDefault.StmtID, descTmInsDefault, in, vk, slot, argBuf, expandErr)
+}
+
 type paramsTmCountFwd struct {
 	U  string
 	Ts time.Time
@@ -994,7 +1129,7 @@ func (q *Queries) TmCountFwd(ctx context.Context, u string, ts time.Time, kParam
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmCountFwd.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[0], sqlDialect, descTmCountFwd, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmCountFwd.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[2], sqlDialect, descTmCountFwd, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -1020,7 +1155,7 @@ func (pl *Pipeline) TmCountFwd(u runtime.Arg[string], ts runtime.Arg[time.Time],
 	}
 	var slot *atomic.Pointer[runtime.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[0]
+		slot = &pl.q.fastSlots[2]
 	}
 	fut := runtime.QueueRow(pl.p, descTmCountFwd.StmtID, descTmCountFwd, in, vk, slot, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *int64) error { return scanTmCountFwdRow(rs, dst, colMask, p) },
@@ -1103,7 +1238,7 @@ func (q *Queries) TmSrcTS(ctx context.Context) (time.Time, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcTS.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[1], sqlDialect, descTmSrcTS, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcTS.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[3], sqlDialect, descTmSrcTS, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -1127,7 +1262,7 @@ func (pl *Pipeline) TmSrcTS() *runtime.RowFuture[time.Time] {
 	}
 	var slot *atomic.Pointer[runtime.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[1]
+		slot = &pl.q.fastSlots[3]
 	}
 	return runtime.QueueRow(pl.p, descTmSrcTS.StmtID, descTmSrcTS, in, vk, slot, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *time.Time) error { return scanTmSrcTSRow(rs, dst, colMask, p) },
@@ -1208,7 +1343,7 @@ func (q *Queries) TmSrcTSTZ(ctx context.Context) (time.Time, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcTSTZ.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[2], sqlDialect, descTmSrcTSTZ, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcTSTZ.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[4], sqlDialect, descTmSrcTSTZ, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -1232,7 +1367,7 @@ func (pl *Pipeline) TmSrcTSTZ() *runtime.RowFuture[time.Time] {
 	}
 	var slot *atomic.Pointer[runtime.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[2]
+		slot = &pl.q.fastSlots[4]
 	}
 	return runtime.QueueRow(pl.p, descTmSrcTSTZ.StmtID, descTmSrcTSTZ, in, vk, slot, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *time.Time) error { return scanTmSrcTSTZRow(rs, dst, colMask, p) },
@@ -1313,7 +1448,7 @@ func (q *Queries) TmSrcD(ctx context.Context) (time.Time, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcD.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[3], sqlDialect, descTmSrcD, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcD.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[5], sqlDialect, descTmSrcD, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -1337,7 +1472,7 @@ func (pl *Pipeline) TmSrcD() *runtime.RowFuture[time.Time] {
 	}
 	var slot *atomic.Pointer[runtime.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[3]
+		slot = &pl.q.fastSlots[5]
 	}
 	return runtime.QueueRow(pl.p, descTmSrcD.StmtID, descTmSrcD, in, vk, slot, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *time.Time) error { return scanTmSrcDRow(rs, dst, colMask, p) },
@@ -1418,7 +1553,7 @@ func (q *Queries) TmSrcU(ctx context.Context) (string, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcU.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[4], sqlDialect, descTmSrcU, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcU.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[6], sqlDialect, descTmSrcU, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -1442,7 +1577,7 @@ func (pl *Pipeline) TmSrcU() *runtime.RowFuture[string] {
 	}
 	var slot *atomic.Pointer[runtime.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[4]
+		slot = &pl.q.fastSlots[6]
 	}
 	return runtime.QueueRow(pl.p, descTmSrcU.StmtID, descTmSrcU, in, vk, slot, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *string) error { return scanTmSrcURow(rs, dst, colMask, p) },
@@ -1523,7 +1658,7 @@ func (q *Queries) TmSrcN(ctx context.Context) (string, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcN.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[5], sqlDialect, descTmSrcN, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcN.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[7], sqlDialect, descTmSrcN, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -1547,7 +1682,7 @@ func (pl *Pipeline) TmSrcN() *runtime.RowFuture[string] {
 	}
 	var slot *atomic.Pointer[runtime.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[5]
+		slot = &pl.q.fastSlots[7]
 	}
 	return runtime.QueueRow(pl.p, descTmSrcN.StmtID, descTmSrcN, in, vk, slot, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *string) error { return scanTmSrcNRow(rs, dst, colMask, p) },
@@ -1628,7 +1763,7 @@ func (q *Queries) TmSrcI2(ctx context.Context) (int16, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcI2.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[6], sqlDialect, descTmSrcI2, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcI2.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[8], sqlDialect, descTmSrcI2, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -1652,7 +1787,7 @@ func (pl *Pipeline) TmSrcI2() *runtime.RowFuture[int16] {
 	}
 	var slot *atomic.Pointer[runtime.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[6]
+		slot = &pl.q.fastSlots[8]
 	}
 	return runtime.QueueRow(pl.p, descTmSrcI2.StmtID, descTmSrcI2, in, vk, slot, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *int16) error { return scanTmSrcI2Row(rs, dst, colMask, p) },
@@ -1733,7 +1868,7 @@ func (q *Queries) TmSrcI4(ctx context.Context) (int32, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcI4.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[7], sqlDialect, descTmSrcI4, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcI4.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[9], sqlDialect, descTmSrcI4, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -1757,7 +1892,7 @@ func (pl *Pipeline) TmSrcI4() *runtime.RowFuture[int32] {
 	}
 	var slot *atomic.Pointer[runtime.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[7]
+		slot = &pl.q.fastSlots[9]
 	}
 	return runtime.QueueRow(pl.p, descTmSrcI4.StmtID, descTmSrcI4, in, vk, slot, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *int32) error { return scanTmSrcI4Row(rs, dst, colMask, p) },
@@ -1838,7 +1973,7 @@ func (q *Queries) TmSrcI8(ctx context.Context) (int64, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcI8.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[8], sqlDialect, descTmSrcI8, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcI8.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[10], sqlDialect, descTmSrcI8, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -1862,7 +1997,7 @@ func (pl *Pipeline) TmSrcI8() *runtime.RowFuture[int64] {
 	}
 	var slot *atomic.Pointer[runtime.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[8]
+		slot = &pl.q.fastSlots[10]
 	}
 	return runtime.QueueRow(pl.p, descTmSrcI8.StmtID, descTmSrcI8, in, vk, slot, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *int64) error { return scanTmSrcI8Row(rs, dst, colMask, p) },
@@ -1943,7 +2078,7 @@ func (q *Queries) TmSrcF4(ctx context.Context) (float32, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcF4.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[9], sqlDialect, descTmSrcF4, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcF4.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[11], sqlDialect, descTmSrcF4, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -1967,7 +2102,7 @@ func (pl *Pipeline) TmSrcF4() *runtime.RowFuture[float32] {
 	}
 	var slot *atomic.Pointer[runtime.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[9]
+		slot = &pl.q.fastSlots[11]
 	}
 	return runtime.QueueRow(pl.p, descTmSrcF4.StmtID, descTmSrcF4, in, vk, slot, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *float32) error { return scanTmSrcF4Row(rs, dst, colMask, p) },
@@ -2048,7 +2183,7 @@ func (q *Queries) TmSrcF8(ctx context.Context) (float64, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcF8.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[10], sqlDialect, descTmSrcF8, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcF8.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[12], sqlDialect, descTmSrcF8, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -2072,7 +2207,7 @@ func (pl *Pipeline) TmSrcF8() *runtime.RowFuture[float64] {
 	}
 	var slot *atomic.Pointer[runtime.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[10]
+		slot = &pl.q.fastSlots[12]
 	}
 	return runtime.QueueRow(pl.p, descTmSrcF8.StmtID, descTmSrcF8, in, vk, slot, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *float64) error { return scanTmSrcF8Row(rs, dst, colMask, p) },
@@ -2153,7 +2288,7 @@ func (q *Queries) TmSrcT(ctx context.Context) (string, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcT.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[11], sqlDialect, descTmSrcT, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcT.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[13], sqlDialect, descTmSrcT, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -2177,7 +2312,7 @@ func (pl *Pipeline) TmSrcT() *runtime.RowFuture[string] {
 	}
 	var slot *atomic.Pointer[runtime.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[11]
+		slot = &pl.q.fastSlots[13]
 	}
 	return runtime.QueueRow(pl.p, descTmSrcT.StmtID, descTmSrcT, in, vk, slot, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *string) error { return scanTmSrcTRow(rs, dst, colMask, p) },
@@ -2258,7 +2393,7 @@ func (q *Queries) TmSrcVC(ctx context.Context) (string, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcVC.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[12], sqlDialect, descTmSrcVC, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcVC.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[14], sqlDialect, descTmSrcVC, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -2282,7 +2417,7 @@ func (pl *Pipeline) TmSrcVC() *runtime.RowFuture[string] {
 	}
 	var slot *atomic.Pointer[runtime.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[12]
+		slot = &pl.q.fastSlots[14]
 	}
 	return runtime.QueueRow(pl.p, descTmSrcVC.StmtID, descTmSrcVC, in, vk, slot, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *string) error { return scanTmSrcVCRow(rs, dst, colMask, p) },
@@ -2363,7 +2498,7 @@ func (q *Queries) TmSrcC(ctx context.Context) (string, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcC.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[13], sqlDialect, descTmSrcC, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcC.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[15], sqlDialect, descTmSrcC, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -2387,7 +2522,7 @@ func (pl *Pipeline) TmSrcC() *runtime.RowFuture[string] {
 	}
 	var slot *atomic.Pointer[runtime.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[13]
+		slot = &pl.q.fastSlots[15]
 	}
 	return runtime.QueueRow(pl.p, descTmSrcC.StmtID, descTmSrcC, in, vk, slot, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *string) error { return scanTmSrcCRow(rs, dst, colMask, p) },
@@ -2468,7 +2603,7 @@ func (q *Queries) TmSrcB(ctx context.Context) ([]byte, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcB.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[14], sqlDialect, descTmSrcB, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcB.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[16], sqlDialect, descTmSrcB, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -2492,7 +2627,7 @@ func (pl *Pipeline) TmSrcB() *runtime.RowFuture[[]byte] {
 	}
 	var slot *atomic.Pointer[runtime.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[14]
+		slot = &pl.q.fastSlots[16]
 	}
 	return runtime.QueueRow(pl.p, descTmSrcB.StmtID, descTmSrcB, in, vk, slot, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *[]byte) error { return scanTmSrcBRow(rs, dst, colMask, p) },
@@ -2573,7 +2708,7 @@ func (q *Queries) TmSrcJ(ctx context.Context) (string, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcJ.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[15], sqlDialect, descTmSrcJ, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcJ.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[17], sqlDialect, descTmSrcJ, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -2597,7 +2732,7 @@ func (pl *Pipeline) TmSrcJ() *runtime.RowFuture[string] {
 	}
 	var slot *atomic.Pointer[runtime.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[15]
+		slot = &pl.q.fastSlots[17]
 	}
 	return runtime.QueueRow(pl.p, descTmSrcJ.StmtID, descTmSrcJ, in, vk, slot, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *string) error { return scanTmSrcJRow(rs, dst, colMask, p) },
@@ -2678,7 +2813,7 @@ func (q *Queries) TmSrcJB(ctx context.Context) (string, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcJB.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[16], sqlDialect, descTmSrcJB, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcJB.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[18], sqlDialect, descTmSrcJB, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -2702,7 +2837,7 @@ func (pl *Pipeline) TmSrcJB() *runtime.RowFuture[string] {
 	}
 	var slot *atomic.Pointer[runtime.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[16]
+		slot = &pl.q.fastSlots[18]
 	}
 	return runtime.QueueRow(pl.p, descTmSrcJB.StmtID, descTmSrcJB, in, vk, slot, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *string) error { return scanTmSrcJBRow(rs, dst, colMask, p) },
@@ -2783,7 +2918,7 @@ func (q *Queries) TmSrcBO(ctx context.Context) (bool, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcBO.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[17], sqlDialect, descTmSrcBO, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcBO.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[19], sqlDialect, descTmSrcBO, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -2807,7 +2942,7 @@ func (pl *Pipeline) TmSrcBO() *runtime.RowFuture[bool] {
 	}
 	var slot *atomic.Pointer[runtime.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[17]
+		slot = &pl.q.fastSlots[19]
 	}
 	return runtime.QueueRow(pl.p, descTmSrcBO.StmtID, descTmSrcBO, in, vk, slot, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *bool) error { return scanTmSrcBORow(rs, dst, colMask, p) },
@@ -2888,7 +3023,7 @@ func (q *Queries) TmSrcE(ctx context.Context) (string, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcE.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[18], sqlDialect, descTmSrcE, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcE.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[20], sqlDialect, descTmSrcE, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -2912,7 +3047,7 @@ func (pl *Pipeline) TmSrcE() *runtime.RowFuture[string] {
 	}
 	var slot *atomic.Pointer[runtime.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[18]
+		slot = &pl.q.fastSlots[20]
 	}
 	return runtime.QueueRow(pl.p, descTmSrcE.StmtID, descTmSrcE, in, vk, slot, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *string) error { return scanTmSrcERow(rs, dst, colMask, p) },
@@ -2993,7 +3128,7 @@ func (q *Queries) TmSrcDM(ctx context.Context) (int32, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcDM.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[19], sqlDialect, descTmSrcDM, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcDM.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[21], sqlDialect, descTmSrcDM, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -3017,7 +3152,7 @@ func (pl *Pipeline) TmSrcDM() *runtime.RowFuture[int32] {
 	}
 	var slot *atomic.Pointer[runtime.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[19]
+		slot = &pl.q.fastSlots[21]
 	}
 	return runtime.QueueRow(pl.p, descTmSrcDM.StmtID, descTmSrcDM, in, vk, slot, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *int32) error { return scanTmSrcDMRow(rs, dst, colMask, p) },
@@ -3098,7 +3233,7 @@ func (q *Queries) TmSrcIA(ctx context.Context) (string, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcIA.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[20], sqlDialect, descTmSrcIA, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcIA.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[22], sqlDialect, descTmSrcIA, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -3122,7 +3257,7 @@ func (pl *Pipeline) TmSrcIA() *runtime.RowFuture[string] {
 	}
 	var slot *atomic.Pointer[runtime.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[20]
+		slot = &pl.q.fastSlots[22]
 	}
 	return runtime.QueueRow(pl.p, descTmSrcIA.StmtID, descTmSrcIA, in, vk, slot, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *string) error { return scanTmSrcIARow(rs, dst, colMask, p) },
@@ -3203,7 +3338,7 @@ func (q *Queries) TmSrcTA(ctx context.Context) (string, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcTA.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[21], sqlDialect, descTmSrcTA, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcTA.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[23], sqlDialect, descTmSrcTA, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -3227,7 +3362,7 @@ func (pl *Pipeline) TmSrcTA() *runtime.RowFuture[string] {
 	}
 	var slot *atomic.Pointer[runtime.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[21]
+		slot = &pl.q.fastSlots[23]
 	}
 	return runtime.QueueRow(pl.p, descTmSrcTA.StmtID, descTmSrcTA, in, vk, slot, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *string) error { return scanTmSrcTARow(rs, dst, colMask, p) },
@@ -3308,7 +3443,7 @@ func (q *Queries) TmSrcIV(ctx context.Context) (string, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcIV.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[22], sqlDialect, descTmSrcIV, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTmSrcIV.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[24], sqlDialect, descTmSrcIV, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -3332,7 +3467,7 @@ func (pl *Pipeline) TmSrcIV() *runtime.RowFuture[string] {
 	}
 	var slot *atomic.Pointer[runtime.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[22]
+		slot = &pl.q.fastSlots[24]
 	}
 	return runtime.QueueRow(pl.p, descTmSrcIV.StmtID, descTmSrcIV, in, vk, slot, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *string) error { return scanTmSrcIVRow(rs, dst, colMask, p) },

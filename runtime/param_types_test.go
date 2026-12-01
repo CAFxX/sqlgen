@@ -172,7 +172,7 @@ func TestGatedInsertDeclinesTheWirePath(t *testing.T) {
 	}
 	insSelect := &QueryDescriptor{StmtVerb: VerbInsert, Segments: []string{"INSERT INTO t (a) SELECT ", ""}, Slots: []Slot{{Kind: SlotScalar}}}
 	insTwo := &QueryDescriptor{StmtVerb: VerbInsert, Segments: []string{"INSERT INTO t (a) VALUES (", "), (", ")"}, Slots: []Slot{{Kind: SlotScalar}, {Kind: SlotScalar}}}
-	withDefault := &QueryDescriptor{StmtVerb: VerbInsert, GatedPlainOnly: true, Segments: ptSingleIns.Segments, Slots: ptSingleIns.Slots}
+	withDefault := &QueryDescriptor{StmtVerb: VerbInsert, UngatableValues: true, Segments: ptSingleIns.Segments, Slots: ptSingleIns.Slots}
 	for name, desc := range map[string]*QueryDescriptor{"INSERT ... SELECT": insSelect, "two VALUES rows": insTwo, "DEFAULT": withDefault} {
 		op := PipelineOp{Desc: desc, Args: []any{1, 2}, Decorators: OpDecorators{AssertRows: -1}}
 		if _, err := ptRender(t, nil, nil, op); err != nil {

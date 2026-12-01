@@ -591,16 +591,16 @@ type QueryDescriptor struct {
 	engine    Engine // set by RegisterDescriptor; zero only for descriptors built by hand in tests
 	StmtVerb  StmtVerb
 	StaticSQL string
-	// GatedPlainOnly: the INSERT has a value that its gated form (INSERT ... SELECT ... WHERE <gates>, or
+	// UngatableValues: the INSERT has a value that its gated form (INSERT ... SELECT ... WHERE <gates>, or
 	// the rows in a CTE) cannot carry with the plain statement's meaning: DEFAULT, or (DialectDollar) a
 	// string literal or NULL among the rows of a multi-row INSERT, which the plain statement types by the
 	// target column. Queued inside an If arm, such an operation sends its pipeline down the sequential
 	// path. Set by the generator.
-	GatedPlainOnly bool
-	Segments       []string // len(Segments) == len(Slots) + 1
-	Slots          []Slot
-	SelectColExprs []string
-	OrderCols      []string
+	UngatableValues bool
+	Segments        []string // len(Segments) == len(Slots) + 1
+	Slots           []Slot
+	SelectColExprs  []string
+	OrderCols       []string
 	// ResultCols are the names of the output columns of a kind-one statement, and ResultExpr the
 	// expression of the column when there is exactly one (what RowFuture.Arg forwards).
 	ResultCols   []string
