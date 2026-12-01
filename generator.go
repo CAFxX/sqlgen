@@ -2543,7 +2543,9 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 			// two columns of that kind are an error (the cursor would otherwise read the wrong row field).
 			matchedIdx := -1
 			for _, kind := range []func(c colDef) bool{
-				func(c colDef) bool { return strings.EqualFold(c.SQLExpr, rawRef) || strings.EqualFold(selectItemExpr(c.SQLExpr), rawRef) },
+				func(c colDef) bool {
+					return strings.EqualFold(c.SQLExpr, rawRef) || strings.EqualFold(selectItemExpr(c.SQLExpr), rawRef)
+				},
 				func(c colDef) bool { return strings.EqualFold(c.RawName, rawRef) },
 				func(c colDef) bool { return strings.EqualFold(c.RawName, shortRef) },
 			} {
@@ -3626,7 +3628,9 @@ func (cs *compiledStmt) generatedTypeNames() []string {
 var aliasSuffix = regexp.MustCompile(`(?i)\s+AS\s+[^\s]+$`)
 
 // selectItemExpr is a select item without its trailing "AS alias".
-func selectItemExpr(item string) string { return strings.TrimSpace(aliasSuffix.ReplaceAllString(item, "")) }
+func selectItemExpr(item string) string {
+	return strings.TrimSpace(aliasSuffix.ReplaceAllString(item, ""))
+}
 
 // emitMaskCheck emits, at the start of a params expansion, the check that SelectCols holds only bits of the
 // statement's columns (a bit the statement does not have is an error, not silently ignored).
