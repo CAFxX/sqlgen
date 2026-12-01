@@ -234,14 +234,14 @@ func planSpecs(cs *compiledStmt) []planSpec {
 	return specs
 }
 
-// effectiveColMask is the projection mask the generated code renders for a requested one: the sort columns
-// join any non-zero mask, and a mask of every column is the canonical 0.
+// effectiveColMask is the projection mask the generated code renders for a requested one: the forced
+// columns (cs.ForcedCols) join any non-zero mask, and a mask of every column is the canonical 0.
 func effectiveColMask(cs *compiledStmt, requested uint64) uint64 {
 	if !cs.SelectCols || requested == 0 {
 		return 0
 	}
 	all := ^uint64(0) >> uint(64-len(cs.UncondCols)) // a projection has 2 to 64 columns
-	m := (requested | cs.orderColBits()) & all
+	m := (requested | cs.ForcedCols) & all
 	if m == all {
 		return 0
 	}

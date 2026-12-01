@@ -85,12 +85,7 @@ func verifySchema(t *testing.T, e engine, db *sql.DB) {
 // knownFindings are product bugs that sqlgen-verify finds in the repository's configurations. Each is
 // asserted to be reported (so it is not hidden and the entry goes when the bug is fixed); every other
 // finding fails the test.
-var knownFindings = []struct{ stmt, variant, contains string }{
-	// The SelectCols projection drops an output column that the statement's ORDER BY names by its alias
-	// (ORDER BY total): q.ScoreByParity(ctx, min, ScoreByParityColK) renders
-	// "SELECT MOD(id, 2) AS k FROM sg_items ... ORDER BY total DESC", which every server engine rejects.
-	{"ScoreByParity", "columns k", "total"},
-}
+var knownFindings = []struct{ stmt, variant, contains string }{}
 
 // checkClean fails the test on every finding of the configuration but the known ones, and on a known one
 // that is not reported.

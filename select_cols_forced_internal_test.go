@@ -1,0 +1,107 @@
+package sqlgen
+
+import (
+	"slices"
+	"strings"
+	"testing"
+)
+
+// forcedColNames compiles one statement for a dialect and returns the names of the columns that every
+// non-zero SelectCols mask selects (nil when the statement has no projection).
+func forcedColNames(t *testing.T, family, sqlText string) (names []string, hasProjection bool) {
+	t.Helper()
+	cs, err := compileStatement(1, StatementSpec{Name: "S", Kind: KindMany, SQL: sqlText}, stmtDialect{known: true, style: engineStyle[family], family: family})
+	if err != nil {
+		t.Fatalf("%s: %v", sqlText, err)
+	}
+	for _, c := range cs.UncondCols {
+		if cs.ForcedCols&(1<<uint(c.UncondIdx)) != 0 {
+			names = append(names, c.RawName)
+		}
+	}
+	return names, cs.SelectCols
+}
+
+// A SelectCols mask always selects the output columns that the SQL outside the select list names: dropping
+// one would leave that reference dangling (or silently rebind it to a table column).
+func TestSelectColsForcesColumnsReferencedByName(t *testing.T) {
+	const grouped = "SELECT MOD(id, 2) AS k:int64, SUM(score) AS total:int64, COUNT(*) AS n:int64 FROM t GROUP BY MOD(id, 2) "
+	cases := []struct {
+		name, family, sql string
+		forced            []string
+	}{
+		{"order by alias", "postgres", grouped + "ORDER BY total DESC", []string{"total"}},
+		{"order by alias, several", "sqlite", grouped + "ORDER BY total DESC, n", []string{"total", "n"}},
+		{"group by alias", "mysql", "SELECT MOD(id, 2) AS k:int64, SUM(score) AS total:int64, MAX(id) AS hi:int64 FROM t GROUP BY k", []string{"k"}},
+		{"having alias", "mariadb", grouped + "HAVING total > :min:int64", []string{"total"}},
+		{"alias without AS", "postgres", "SELECT a + 1 inc:int64, b:int64, c:int64 FROM t ORDER BY inc", []string{"inc"}},
+		{"only in an optional block", "postgres", grouped + "{?Sorted: ORDER BY n DESC}", []string{"n"}},
+		{"only in a later optional block", "sqlite", grouped + "{?H: HAVING COUNT(*) > 1} {?Sorted: ORDER BY total}", []string{"total"}},
+		{"qualified table column is not the alias", "postgres", "SELECT SUM(t.x) AS total:int64, MAX(t.y) AS hi:int64, MIN(t.y) AS lo:int64 FROM t WHERE t.total > 0 GROUP BY t.g ORDER BY t.total", nil},
+		{"quoted qualified table column is not the alias", "postgres", `SELECT SUM(x) AS total:int64, MAX(y) AS hi:int64, MIN(y) AS lo:int64 FROM t WHERE t."total" > 0`, nil},
+		{"function of the same name is not the alias", "mysql", "SELECT g:int64, MAX(x) AS max:int64, MIN(x) AS min:int64 FROM t GROUP BY g HAVING MAX(x) > 1 AND MIN (x) < 9", nil},
+		{"bare column selected as itself", "postgres", "SELECT id:int64, name:string, score:int64 FROM t WHERE score > 0 ORDER BY id", nil},
+		{"qualified column without alias", "postgres", "SELECT u.id:int64, u.name:string, o.name AS org:string FROM u JOIN o ON o.id = u.org_id ORDER BY id", []string{"id"}},
+		{"renamed column", "mysql", "SELECT u.name AS label:string, u.id:int64, u.email:string FROM u WHERE label <> ''", []string{"label"}},
+		// Quoted identifiers: PostgreSQL and SQLite "...", MySQL / MariaDB / SQLite `...`, SQLite [...]. Matching
+		// ignores case even where the engine would not (PostgreSQL "Total"): over-selecting is harmless.
+		{"postgres quoted", "postgres", grouped + `ORDER BY "total" DESC`, []string{"total"}},
+		{"postgres quoted, other case", "postgres", grouped + `ORDER BY "Total" DESC`, []string{"total"}},
+		{"mysql backquoted", "mysql", grouped + "ORDER BY `total` DESC", []string{"total"}},
+		{"mariadb backquoted, other case", "mariadb", grouped + "HAVING `N` > 1", []string{"n"}},
+		{"sqlite bracketed", "sqlite", grouped + "ORDER BY [total]", []string{"total"}},
+		{"sqlite double-quoted", "sqlite", grouped + `ORDER BY "n"`, []string{"n"}},
+		{"unquoted, other case", "postgres", grouped + "ORDER BY TOTAL", []string{"total"}},
+		// Conservative: a name in a string literal or a comment still counts.
+		{"name in a string literal", "postgres", grouped + "HAVING MAX(tag) <> 'total'", []string{"total"}},
+		// The sqlgen.Order columns are forced as before, and combine with the named ones.
+		{"order directive and alias", "postgres", "SELECT id:int64, score + 1 AS s:int64, name:string FROM t GROUP BY id, s ORDER BY :sort:sqlgen.Order(name, id)", []string{"id", "s", "name"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := forcedColNames(t, tc.family, tc.sql)
+			if !ok {
+				t.Fatalf("no projection")
+			}
+			if !slices.Equal(got, tc.forced) {
+				t.Errorf("forced columns = %v, want %v", got, tc.forced)
+			}
+		})
+	}
+}
+
+// The repro of the sqlgen-verify finding: q.ScoreByParity(ctx, min, ScoreByParityColK) rendered
+// "SELECT MOD(id, 2) AS k FROM sg_items ... ORDER BY total DESC". Every rendered projection keeps total.
+func TestSelectColsKeepsOrderByAliasInRenderedSQL(t *testing.T) {
+	const cfg = `package: q
+out: q_gen.go
+dialect: postgres
+statements:
+  - name: ScoreByParity
+    kind: many
+    sql: |
+      SELECT MOD(id, 2) AS k:int64, SUM(score)::bigint AS total:int64, COUNT(*) AS n:int64
+      FROM sg_items
+      GROUP BY MOD(id, 2)
+      HAVING SUM(score) > :min:int64
+      ORDER BY total DESC
+`
+	p, err := planFromYAML([]byte(cfg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	projected := 0
+	for _, v := range p.Statements[0].Variants {
+		for _, r := range v.Renders {
+			if !strings.Contains(r.SQL, "AS total") {
+				t.Errorf("%s: %s", v.Label, r.SQL)
+			}
+		}
+		if strings.HasPrefix(v.Label, "columns ") {
+			projected++
+		}
+	}
+	if projected == 0 {
+		t.Fatalf("no projected variant:\n%s", planDump(p))
+	}
+}

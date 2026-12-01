@@ -728,6 +728,8 @@ type compiledStmt struct {
 	StructArgs   bool // args style is ArgsStruct; false is ArgsPositional
 	// SelectCols reports whether the statement has the row projection (SelectCols mask / variadic selectCols).
 	SelectCols bool
+	// ForcedCols are the SelectCols bits that every non-zero mask also selects (see forcedColBits).
+	ForcedCols uint64
 	CanBatch   bool
 	CanStream  bool
 	// Decomposable reports whether a CanBatch statement may be chunked: its result is the concatenation
@@ -2592,6 +2594,9 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 	}
 
 	cs.SelectCols = len(cs.SelectColExprs) > 0
+	if cs.SelectCols {
+		cs.ForcedCols = cs.forcedColBits()
+	}
 	cs.SortKeys, cs.SortKeyMods = parser.sortKeys()
 
 	style, err := resolveArgsStyle(spec.Name, spec.Args, len(cs.Flags) > 0)
@@ -3786,8 +3791,9 @@ func emitStatementCode(
 	if cs.SelectCols {
 		// 0 is the canonical "every column": the static SQL, fast slot and one variant cover it.
 		fmt.Fprintf(b, "\tcolMask = p.SelectCols & %sColsAll\n", cs.Name)
-		if bits := cs.orderColBits(); bits != 0 {
-			// The sort/cursor columns are always selected: Seek<Name>(row) builds the next cursor from them.
+		if bits := cs.ForcedCols; bits != 0 {
+			// The sort/cursor columns (Seek<Name>(row) builds the next cursor from them) and the columns the
+			// SQL names outside the select list are always selected.
 			fmt.Fprintf(b, "\tif colMask != 0 {\n\t\tcolMask |= %#x\n\t}\n", bits)
 		}
 		fmt.Fprintf(b, "\tif colMask == %sColsAll {\n\t\tcolMask = 0\n\t}\n", cs.Name)
@@ -4404,14 +4410,94 @@ func (cs *compiledStmt) valuesAccess() string {
 	return p.ParamName
 }
 
-// orderColBits returns the SelectCols bits of the sqlgen.Order columns (the columns a Seek cursor is built
-// from), or 0 when the statement has no sqlgen.Order.
-func (cs *compiledStmt) orderColBits() uint64 {
+// forcedColBits returns the SelectCols bits that every non-zero mask also selects, computed once when the
+// statement is compiled (cs.ForcedCols):
+//   - the sqlgen.Order columns, the columns a Seek cursor is built from;
+//   - every column whose output name the statement's SQL outside its select list uses (ORDER BY total,
+//     GROUP BY k, HAVING total > 0, in an optional block or not): dropping the column would leave that
+//     reference dangling, or rebind it to a table column of the same name.
+//
+// The name match is deliberately conservative, since selecting a column too many costs a few bytes and
+// selecting one too few is invalid SQL: it ignores case and quoting ("total", `total`, [total]) and does
+// not skip string literals or comments. It leaves out only a name qualified by a table (t.total, which is
+// never the output column), a name followed by "(" (a function call), and a column that is the bare
+// column of the same name (SELECT id ... ORDER BY id: without it, id is the same table column).
+func (cs *compiledStmt) forcedColBits() uint64 {
 	var bits uint64
 	for _, oc := range cs.OrderCols {
 		bits |= 1 << uint(cs.Cols[oc.ColIdx].UncondIdx)
 	}
+	byName := map[string]uint64{}
+	for _, c := range cs.UncondCols {
+		if !strings.EqualFold(c.SQLExpr, c.RawName) {
+			byName[strings.ToLower(c.RawName)] = 1 << uint(c.UncondIdx)
+		}
+	}
+	if len(byName) == 0 {
+		return bits
+	}
+	var walk func(blk *parsedBlock)
+	walk = func(blk *parsedBlock) {
+		for _, seg := range blk.Segments {
+			for _, name := range unqualifiedNames(seg) {
+				bits |= byName[name]
+			}
+		}
+		for _, sl := range blk.Slots {
+			if sl.Inner != nil {
+				walk(sl.Inner)
+			}
+			if sl.Tuple != nil {
+				walk(&parsedBlock{Segments: sl.Tuple.Segments})
+			}
+		}
+	}
+	walk(&cs.Root)
 	return bits
+}
+
+// unqualifiedNames returns the identifiers of an SQL fragment, lower-cased and unquoted ("x", `x` and [x]
+// are x), that may name an output column: it leaves out an identifier qualified by a dot (t.x, t."x") and
+// one followed by "(" (a function call). It reads string literals and comments as SQL, so its callers see
+// a superset of the real references.
+func unqualifiedNames(s string) []string {
+	var out []string
+	for i := 0; i < len(s); {
+		c := s[i]
+		if !isIdentStartByte(c) && !(c >= '0' && c <= '9') {
+			i++
+			continue
+		}
+		start := i
+		for i < len(s) && isIdentContByte(s[i]) {
+			i++
+		}
+		if c >= '0' && c <= '9' {
+			continue // a number, or a word that cannot be an identifier
+		}
+		before := start - 1
+		if before >= 0 && (s[before] == '"' || s[before] == '`' || s[before] == '[') {
+			before--
+		}
+		for before >= 0 && isSpaceByte(s[before]) {
+			before--
+		}
+		if before >= 0 && s[before] == '.' {
+			continue
+		}
+		after := i
+		if after < len(s) && (s[after] == '"' || s[after] == '`' || s[after] == ']') {
+			after++
+		}
+		for after < len(s) && isSpaceByte(s[after]) {
+			after++
+		}
+		if after < len(s) && s[after] == '(' {
+			continue
+		}
+		out = append(out, strings.ToLower(s[start:i]))
+	}
+	return out
 }
 
 // batchAccess returns the Go expression of the collection a CanBatch statement chunks.

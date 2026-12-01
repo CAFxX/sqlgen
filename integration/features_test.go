@@ -326,4 +326,47 @@ func TestRealEngineSeekWithSelectColsOmittingSortColumns(t *testing.T) {
 	})
 }
 
+// A SelectCols mask keeps a column that the SQL names outside the select list: ScoreByParity orders by its
+// alias total, so a mask of k alone still selects total (it used to render "SELECT MOD(id, 2) AS k ...
+// ORDER BY total DESC", which every server engine rejects).
+func TestRealEngineSelectColsKeepsColumnNamedByOrderBy(t *testing.T) {
+	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
+		setupItems(t, db)
+		ctx := ctxT(t)
+		a := newAPI(e, db)
+		defer a.Close()
+		if err := a.Insert(ctx, genItems(1, 20)); err != nil {
+			t.Fatal(err)
+		}
+		type kt struct{ k, total int64 }
+		run := func(cols ...uint64) ([]kt, error) {
+			var out []kt
+			if e.isPG() {
+				r, err := pgq.New(db).ScoreByParity(ctx, 0, cols...)
+				for _, x := range r {
+					out = append(out, kt{x.K, x.Total})
+				}
+				return out, err
+			}
+			r, err := myq.New(db).ScoreByParity(ctx, 0, cols...)
+			for _, x := range r {
+				out = append(out, kt{x.K, x.Total})
+			}
+			return out, err
+		}
+		full, err := run()
+		if err != nil || len(full) != 2 {
+			t.Fatalf("no mask: %v, %v", full, err)
+		}
+		colK := pgq.ScoreByParityColK
+		if !e.isPG() {
+			colK = myq.ScoreByParityColK
+		}
+		got, err := run(colK)
+		if err != nil || !slices.Equal(got, full) {
+			t.Fatalf("mask k: %v, %v; want %v", got, err, full)
+		}
+	})
+}
+
 var _ = context.Background
