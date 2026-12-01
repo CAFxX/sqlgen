@@ -264,68 +264,90 @@ func myTiDBUnsupportedTxOptions(t *testing.T, db *sql.DB, dsn string) {
 	}
 }
 
-// myObserveIsolation runs a PipelineTx with opts that reads rows 1 and 2, sleeps, and reads them again, and
-// from the outside tries to change row 1 (committed) and row 2 (left uncommitted) while it sleeps. What
-// the second read sees and whether the writers are blocked tells the isolation level the transaction
-// really ran at (the session variables @@transaction_isolation / @@tx_isolation only report the session's
-// default, and InnoDB's transaction list is a cache that lags behind).
+// myObserveIsolation runs a PipelineTx with opts that reads rows 1 and 2, parks on a user lock the test
+// holds, and reads them again, and from the outside tries to change row 1 (committed) and row 2 (left
+// uncommitted) while it is parked. What the second read sees and whether the writers are blocked tells the
+// isolation level the transaction really ran at (the session variables @@transaction_isolation /
+// @@tx_isolation only report the session's default, and InnoDB's transaction list is a cache that lags
+// behind). Nothing here depends on timing: the pipeline stays parked until the test releases the lock, and a
+// writer is "blocked" when a NOWAIT locking read of its row fails (an UPDATE needs the same exclusive record
+// lock), so no lock wait is ever waited out.
 func myObserveIsolation(t *testing.T, admin *sql.DB, q *myq.Queries, opts *sql.TxOptions) string {
 	t.Helper()
 	ctx := ctxT(t)
 	myReseed(t, admin)
+	lockName := fmt.Sprintf("sqlgen_iso_%d", time.Now().UnixNano())
+	hold, err := admin.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hold.Close()
+	var got int
+	if err := hold.QueryRowContext(ctx, "SELECT GET_LOCK(?, 0)", lockName).Scan(&got); err != nil || got != 1 {
+		t.Fatalf("taking the parking lock: %v (got %d)", err, got)
+	}
 	var first, second *runtime.SliceFuture[myq.Item]
 	done := make(chan error, 1)
 	go func() {
 		done <- q.PipelineTx(ctx, opts, func(p *myq.Pipeline) error {
 			first = p.ItemsByIDs([]int64{1, 2})
-			myQueue(p, mySleepDesc, 2)
+			myQueue(p, myParkDesc, lockName)   // blocks until the test releases the lock
+			myQueue(p, myUnparkDesc, lockName) // and gives it back
 			second = p.ItemsByIDs([]int64{1, 2})
 			return nil
 		})
 	}()
-	// wait until the pipeline sleeps (the monitor's own statement mentions the text too: skip it)
+	// wait until the pipeline is parked (the monitor's own statement mentions the text too: skip it)
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		var n int
-		if err := admin.QueryRow("SELECT COUNT(*) FROM information_schema.processlist WHERE id <> CONNECTION_ID() AND command = 'Query' AND info LIKE '%DO SLEEP(2)%'").Scan(&n); err != nil {
+		if err := admin.QueryRow("SELECT COUNT(*) FROM information_schema.processlist WHERE id <> CONNECTION_ID() AND command = 'Query' AND info LIKE '%DO GET_LOCK(%' AND info LIKE ?", "%"+lockName+"%").Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		if n > 0 {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("the pipeline never started sleeping")
+			t.Fatal("the pipeline never parked")
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	writer := func(autocommit bool, stmt string) (blocked bool, finish func()) {
+	writer := func(commit bool, id, delta int) (blocked bool, finish func()) {
 		c, err := admin.Conn(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := c.ExecContext(ctx, "SET SESSION innodb_lock_wait_timeout = 1"); err != nil {
-			t.Fatal(err)
-		}
 		finish = func() {
 			_, _ = c.ExecContext(ctx, "ROLLBACK")
-			_, _ = c.ExecContext(ctx, "SET SESSION innodb_lock_wait_timeout = DEFAULT")
 			_ = c.Close()
 		}
-		if !autocommit {
-			if _, err := c.ExecContext(ctx, "START TRANSACTION"); err != nil {
+		if _, err := c.ExecContext(ctx, "START TRANSACTION"); err != nil {
+			t.Fatal(err)
+		}
+		// 1205: MariaDB reports a NOWAIT conflict as a lock wait timeout; 3572: MySQL and TiDB
+		if _, err := c.ExecContext(ctx, "SELECT id FROM sg_items WHERE id = ? FOR UPDATE NOWAIT", id); err != nil {
+			if n := myErrNum(err); n != 1205 && n != 3572 {
+				t.Fatal(err)
+			}
+			return true, finish
+		}
+		if _, err := c.ExecContext(ctx, "UPDATE sg_items SET score = score + ? WHERE id = ?", delta, id); err != nil {
+			t.Fatal(err)
+		}
+		if commit {
+			if _, err := c.ExecContext(ctx, "COMMIT"); err != nil {
 				t.Fatal(err)
 			}
 		}
-		_, err = c.ExecContext(ctx, stmt)
-		if err != nil && myErrNum(err) != 1205 {
-			t.Fatal(err)
-		}
-		return err != nil, finish
+		return false, finish
 	}
-	b1, f1 := writer(true, "UPDATE sg_items SET score = score + 100 WHERE id = 1")
+	b1, f1 := writer(true, 1, 100)
 	defer f1()
-	b2, f2 := writer(false, "UPDATE sg_items SET score = score + 1000 WHERE id = 2")
+	b2, f2 := writer(false, 2, 1000)
 	defer f2()
+	if err := hold.QueryRowContext(ctx, "SELECT RELEASE_LOCK(?)", lockName).Scan(&got); err != nil || got != 1 {
+		t.Fatalf("releasing the parking lock: %v (got %d)", err, got)
+	}
 	if err := <-done; err != nil {
 		t.Fatalf("pipeline: %v", err)
 	}

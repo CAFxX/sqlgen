@@ -209,6 +209,16 @@ var (
 		Name: "Sleep", StmtID: 9001, StmtVerb: rt.VerbOther,
 		StaticSQL: "DO SLEEP(?)", Segments: []string{"DO SLEEP(", ")"}, Slots: []rt.Slot{{Kind: rt.SlotScalar}},
 	}
+	// DO GET_LOCK(?, 60) parks the pipeline until the test releases the user lock; DO RELEASE_LOCK(?) gives
+	// it back (a condition to wait on instead of a sleep).
+	myParkDesc = &rt.QueryDescriptor{
+		Name: "Park", StmtID: 9009, StmtVerb: rt.VerbOther,
+		StaticSQL: "DO GET_LOCK(?, 60)", Segments: []string{"DO GET_LOCK(", ", 60)"}, Slots: []rt.Slot{{Kind: rt.SlotScalar}},
+	}
+	myUnparkDesc = &rt.QueryDescriptor{
+		Name: "Unpark", StmtID: 9010, StmtVerb: rt.VerbOther,
+		StaticSQL: "DO RELEASE_LOCK(?)", Segments: []string{"DO RELEASE_LOCK(", ")"}, Slots: []rt.Slot{{Kind: rt.SlotScalar}},
+	}
 	// DO SLEEP(5) alone returns 1 and no error when KILL QUERY interrupts it; as part of a larger statement
 	// the interruption is error 1317.
 	myKillableDesc   = myStaticDesc(9005, "Killable", rt.VerbUpdate, "UPDATE sg_items SET score = score WHERE id = 2 AND SLEEP(5) = 0")
