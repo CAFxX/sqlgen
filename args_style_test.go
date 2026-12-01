@@ -65,7 +65,7 @@ func TestArgsStyleMatrix(t *testing.T) {
 			if !strings.Contains(string(structSrc), "type FooParams struct") {
 				t.Fatal("args: struct does not generate FooParams")
 			}
-			if sh.projects != strings.Contains(string(structSrc), "\tSelectCols uint64\n") {
+			if sh.projects != strings.Contains(string(structSrc), "\tSelectCols FooCols\n") {
 				t.Fatalf("struct style: SelectCols field present = %v, want %v", !sh.projects, sh.projects)
 			}
 
@@ -88,7 +88,7 @@ func TestArgsStyleMatrix(t *testing.T) {
 			if strings.Contains(string(posSrc), "type FooParams struct") {
 				t.Fatal("positional style generated FooParams")
 			}
-			if sh.projects != strings.Contains(string(posSrc), "selectCols ...uint64") {
+			if sh.projects != strings.Contains(string(posSrc), "selectCols ...FooCols") {
 				t.Fatalf("positional style: variadic selectCols present = %v, want %v", !sh.projects, sh.projects)
 			}
 		})

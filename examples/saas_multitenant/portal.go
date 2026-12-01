@@ -73,11 +73,11 @@ func (s *PortalService) SearchDirectoryCompact(ctx context.Context, p SearchMemb
 func (s *PortalService) FetchAllMembersPaginated(
 	ctx context.Context,
 	orgID int64,
-	sortOrder runtime.Order,
+	sortOrder ListMembersPaginatedOrder,
 	pageSize int64,
 ) ([]MemberItem, error) {
 	var all []MemberItem
-	var cursor runtime.Seek
+	var cursor ListMembersPaginatedSeek
 	for {
 		page, err := s.q.ListMembersPaginated(ctx, ListMembersPaginatedParams{
 			OrgID: orgID,
@@ -92,7 +92,7 @@ func (s *PortalService) FetchAllMembersPaginated(
 		if int64(len(page)) < pageSize || len(page) == 0 {
 			break
 		}
-		cursor = SeekListMembersPaginated(page[len(page)-1])
+		cursor = ListMembersPaginatedSeekAfter(page[len(page)-1], sortOrder)
 	}
 	return all, nil
 }

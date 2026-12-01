@@ -320,6 +320,8 @@ func isint64DescSorted(s []int64) bool {
 	return true
 }
 
+// FzRow is a row of the statements that return it. A field the call did not fill holds its zero value:
+// a column left out of the call's SelectCols mask.
 type FzRow struct {
 	ID   int64
 	Grp  int64
@@ -336,6 +338,8 @@ type FzRow struct {
 	Note *string
 }
 
+// FzNarrowRow is a row of the statements that return it. A field the call did not fill holds its zero value:
+// a column left out of the call's SelectCols mask.
 type FzNarrowRow struct {
 	ID   int64
 	Grp  int64
@@ -345,12 +349,17 @@ type FzNarrowRow struct {
 	Note *string
 }
 
+// FzAggRow is a row of the statements that return it. A field the call did not fill holds its zero value:
+// a column left out of the call's SelectCols mask.
 type FzAggRow struct {
 	Grp   int64
 	N     int64
 	Total int64
 }
 
+// FzJoinRow is a row of the statements that return it. A field the call did not fill holds its zero value:
+// a column left out of the call's SelectCols mask.
+// A column of an optional block (PeerID, PeerTag) is filled only when the flag of its block is true.
 type FzJoinRow struct {
 	ID      int64
 	Grp     int64
@@ -359,6 +368,8 @@ type FzJoinRow struct {
 	PeerTag string
 }
 
+// FzTypedRow is a row of the statements that return it. A field the call did not fill holds its zero value:
+// a column left out of the call's SelectCols mask.
 type FzTypedRow struct {
 	ID   int64
 	I32  int32
@@ -368,6 +379,8 @@ type FzTypedRow struct {
 	Ni   *int32
 }
 
+// FzOut is a row of the statements that return it. A field the call did not fill holds its zero value:
+// a column left out of the call's SelectCols mask.
 type FzOut struct {
 	ID int64
 	K1 int64
@@ -1223,21 +1236,26 @@ func (q *Queries) FzInsertLitStream(ctx context.Context, seq iter.Seq2[FzLit, er
 	return batchRes, nil
 }
 
+// FzSearchCols selects output columns of FzSearch: OR the FzSearchCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// runtime.ErrInvalidArgument.
+type FzSearchCols uint64
+
 const (
-	FzSearchColID   uint64 = 1 << 0
-	FzSearchColGrp  uint64 = 1 << 1
-	FzSearchColK1   uint64 = 1 << 2
-	FzSearchColK2   uint64 = 1 << 3
-	FzSearchColK3   uint64 = 1 << 4
-	FzSearchColK4   uint64 = 1 << 5
-	FzSearchColK5   uint64 = 1 << 6
-	FzSearchColK6   uint64 = 1 << 7
-	FzSearchColK7   uint64 = 1 << 8
-	FzSearchColK8   uint64 = 1 << 9
-	FzSearchColTag  uint64 = 1 << 10
-	FzSearchColTag2 uint64 = 1 << 11
-	FzSearchColNote uint64 = 1 << 12
-	FzSearchColsAll uint64 = (1 << 13) - 1
+	FzSearchColID   FzSearchCols = 1 << 0
+	FzSearchColGrp  FzSearchCols = 1 << 1
+	FzSearchColK1   FzSearchCols = 1 << 2
+	FzSearchColK2   FzSearchCols = 1 << 3
+	FzSearchColK3   FzSearchCols = 1 << 4
+	FzSearchColK4   FzSearchCols = 1 << 5
+	FzSearchColK5   FzSearchCols = 1 << 6
+	FzSearchColK6   FzSearchCols = 1 << 7
+	FzSearchColK7   FzSearchCols = 1 << 8
+	FzSearchColK8   FzSearchCols = 1 << 9
+	FzSearchColTag  FzSearchCols = 1 << 10
+	FzSearchColTag2 FzSearchCols = 1 << 11
+	FzSearchColNote FzSearchCols = 1 << 12
+	FzSearchColsAll FzSearchCols = (1 << 13) - 1
 )
 
 type FzSearchParams struct {
@@ -1256,7 +1274,7 @@ type FzSearchParams struct {
 	ByPairs    bool
 	Narrow     bool
 	HiK4       bool
-	SelectCols uint64
+	SelectCols FzSearchCols
 }
 
 var descFzSearch = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
@@ -1329,6 +1347,9 @@ var descFzSearch = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescripto
 func expandFzSearchParams(dst *[]any, dialect runtime.Dialect, p FzSearchParams) error {
 	_ = dialect
 	_ = p
+	if err := runtime.CheckCols("FzSearch", uint64(p.SelectCols), uint64(FzSearchColsAll)); err != nil {
+		return err
+	}
 	*dst = append(*dst, p.Lo)
 	if p.ByGrp {
 		*dst = append(*dst, p.Grp)
@@ -1380,8 +1401,8 @@ func expandFzSearchArgs(dst *[]any, dialect runtime.Dialect, params any) error {
 func computeFzSearchKey(p FzSearchParams) (runtime.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	colMask = p.SelectCols & FzSearchColsAll
-	if colMask == FzSearchColsAll {
+	colMask = uint64(p.SelectCols & FzSearchColsAll)
+	if colMask == uint64(FzSearchColsAll) {
 		colMask = 0
 	}
 	var flagMask uint64
@@ -1463,7 +1484,7 @@ func scanFzSearchRow(scanner interface{ Scan(...any) error }, dst *FzRow, colMas
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
-		effMask = FzSearchColsAll
+		effMask = uint64(FzSearchColsAll)
 	}
 	if (effMask & (1 << 0)) != 0 {
 		scanBuf[scanCount] = &item.ID
@@ -1608,21 +1629,26 @@ func (pl *Pipeline) FzSearch(p FzSearchParams) *runtime.SliceFuture[FzRow] {
 	)
 }
 
+// FzNarrowCols selects output columns of FzNarrow: OR the FzNarrowCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// runtime.ErrInvalidArgument.
+type FzNarrowCols uint64
+
 const (
-	FzNarrowColID   uint64 = 1 << 0
-	FzNarrowColGrp  uint64 = 1 << 1
-	FzNarrowColK1   uint64 = 1 << 2
-	FzNarrowColK2   uint64 = 1 << 3
-	FzNarrowColTag  uint64 = 1 << 4
-	FzNarrowColNote uint64 = 1 << 5
-	FzNarrowColsAll uint64 = (1 << 6) - 1
+	FzNarrowColID   FzNarrowCols = 1 << 0
+	FzNarrowColGrp  FzNarrowCols = 1 << 1
+	FzNarrowColK1   FzNarrowCols = 1 << 2
+	FzNarrowColK2   FzNarrowCols = 1 << 3
+	FzNarrowColTag  FzNarrowCols = 1 << 4
+	FzNarrowColNote FzNarrowCols = 1 << 5
+	FzNarrowColsAll FzNarrowCols = (1 << 6) - 1
 )
 
 type FzNarrowParams struct {
 	MinID      int64
 	Grp        int64
 	ByGrp      bool
-	SelectCols uint64
+	SelectCols FzNarrowCols
 }
 
 var descFzNarrow = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
@@ -1650,6 +1676,9 @@ var descFzNarrow = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescripto
 func expandFzNarrowParams(dst *[]any, dialect runtime.Dialect, p FzNarrowParams) error {
 	_ = dialect
 	_ = p
+	if err := runtime.CheckCols("FzNarrow", uint64(p.SelectCols), uint64(FzNarrowColsAll)); err != nil {
+		return err
+	}
 	*dst = append(*dst, p.MinID)
 	if p.ByGrp {
 		*dst = append(*dst, p.Grp)
@@ -1664,8 +1693,8 @@ func expandFzNarrowArgs(dst *[]any, dialect runtime.Dialect, params any) error {
 func computeFzNarrowKey(p FzNarrowParams) (runtime.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	colMask = p.SelectCols & FzNarrowColsAll
-	if colMask == FzNarrowColsAll {
+	colMask = uint64(p.SelectCols & FzNarrowColsAll)
+	if colMask == uint64(FzNarrowColsAll) {
 		colMask = 0
 	}
 	var flagMask uint64
@@ -1698,7 +1727,7 @@ func scanFzNarrowRow(scanner interface{ Scan(...any) error }, dst *FzNarrowRow, 
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
-		effMask = FzNarrowColsAll
+		effMask = uint64(FzNarrowColsAll)
 	}
 	if (effMask & (1 << 0)) != 0 {
 		scanBuf[scanCount] = &item.ID
@@ -1743,7 +1772,10 @@ func (q *Queries) FzNarrowSeq(ctx context.Context, p FzNarrowParams) iter.Seq2[F
 		_ = colMask
 		argBuf := runtime.AcquireArgsCap(approxArgs)
 		defer runtime.ReleaseArgs(argBuf)
-		_ = expandFzNarrowParams(argBuf, sqlDialect, p)
+		if err := expandFzNarrowParams(argBuf, sqlDialect, p); err != nil {
+			yield(zero, err)
+			return
+		}
 		in := runtime.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -1786,73 +1818,108 @@ func (pl *Pipeline) FzNarrow(p FzNarrowParams) *runtime.SliceFuture[FzNarrowRow]
 	)
 }
 
-const (
-	FzPageColID   uint64 = 1 << 0
-	FzPageColGrp  uint64 = 1 << 1
-	FzPageColK1   uint64 = 1 << 2
-	FzPageColK2   uint64 = 1 << 3
-	FzPageColK3   uint64 = 1 << 4
-	FzPageColK4   uint64 = 1 << 5
-	FzPageColK5   uint64 = 1 << 6
-	FzPageColK6   uint64 = 1 << 7
-	FzPageColK7   uint64 = 1 << 8
-	FzPageColK8   uint64 = 1 << 9
-	FzPageColTag  uint64 = 1 << 10
-	FzPageColTag2 uint64 = 1 << 11
-	FzPageColNote uint64 = 1 << 12
-	FzPageColsAll uint64 = (1 << 13) - 1
-)
-
-type FzPageSortCol uint8
-
-// FzPageSortTerm is a sort column with a direction, accepted by OrderFzPage.
-type FzPageSortTerm uint8
-
-func (c FzPageSortCol) Asc() FzPageSortTerm  { return FzPageSortTerm(runtime.Asc(uint8(c))) }
-func (c FzPageSortCol) Desc() FzPageSortTerm { return FzPageSortTerm(runtime.Desc(uint8(c))) }
+// FzPageCols selects output columns of FzPage: OR the FzPageCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// runtime.ErrInvalidArgument.
+type FzPageCols uint64
 
 const (
-	FzPageOrderByGrp  FzPageSortCol = 0
-	FzPageOrderByK1   FzPageSortCol = 1
-	FzPageOrderByK2   FzPageSortCol = 2
-	FzPageOrderByK3   FzPageSortCol = 3
-	FzPageOrderByK4   FzPageSortCol = 4
-	FzPageOrderByK5   FzPageSortCol = 5
-	FzPageOrderByK6   FzPageSortCol = 6
-	FzPageOrderByK7   FzPageSortCol = 7
-	FzPageOrderByK8   FzPageSortCol = 8
-	FzPageOrderByTag  FzPageSortCol = 9
-	FzPageOrderByTag2 FzPageSortCol = 10
-	FzPageOrderByID   FzPageSortCol = 11
+	FzPageColID   FzPageCols = 1 << 0
+	FzPageColGrp  FzPageCols = 1 << 1
+	FzPageColK1   FzPageCols = 1 << 2
+	FzPageColK2   FzPageCols = 1 << 3
+	FzPageColK3   FzPageCols = 1 << 4
+	FzPageColK4   FzPageCols = 1 << 5
+	FzPageColK5   FzPageCols = 1 << 6
+	FzPageColK6   FzPageCols = 1 << 7
+	FzPageColK7   FzPageCols = 1 << 8
+	FzPageColK8   FzPageCols = 1 << 9
+	FzPageColTag  FzPageCols = 1 << 10
+	FzPageColTag2 FzPageCols = 1 << 11
+	FzPageColNote FzPageCols = 1 << 12
+	FzPageColsAll FzPageCols = (1 << 13) - 1
 )
 
-func OrderFzPage(terms ...FzPageSortTerm) runtime.Order {
-	return runtime.PackOrder(terms...)
+// FzPageOrderCol is a sort column of FzPage: FzPageOrderBy<Col>.Asc() or .Desc() gives it a direction.
+type FzPageOrderCol uint8
+
+// FzPageOrderTerm is a sort column with a direction, accepted by FzPageOrderOf.
+type FzPageOrderTerm uint8
+
+func (c FzPageOrderCol) Asc() FzPageOrderTerm  { return FzPageOrderTerm(runtime.Asc(uint8(c))) }
+func (c FzPageOrderCol) Desc() FzPageOrderTerm { return FzPageOrderTerm(runtime.Desc(uint8(c))) }
+
+const (
+	FzPageOrderByGrp  FzPageOrderCol = 0
+	FzPageOrderByK1   FzPageOrderCol = 1
+	FzPageOrderByK2   FzPageOrderCol = 2
+	FzPageOrderByK3   FzPageOrderCol = 3
+	FzPageOrderByK4   FzPageOrderCol = 4
+	FzPageOrderByK5   FzPageOrderCol = 5
+	FzPageOrderByK6   FzPageOrderCol = 6
+	FzPageOrderByK7   FzPageOrderCol = 7
+	FzPageOrderByK8   FzPageOrderCol = 8
+	FzPageOrderByTag  FzPageOrderCol = 9
+	FzPageOrderByTag2 FzPageOrderCol = 10
+	FzPageOrderByID   FzPageOrderCol = 11
+)
+
+// FzPageOrder is the sort of FzPage, built by FzPageOrderOf. The zero FzPageOrder sorts by the last sort column
+// ascending. A cursor (FzPageSeek) is only valid with the order it was built under.
+type FzPageOrder struct{ o runtime.Order }
+
+// FzPageOrderOf returns the sort of the given terms in their order; the last sort column, which breaks every
+// tie, is appended ascending (or descending after a descending term) when not named. A term list that repeats
+// a column makes the statement fail with runtime.ErrInvalidArgument.
+func FzPageOrderOf(terms ...FzPageOrderTerm) FzPageOrder {
+	return FzPageOrder{runtime.PackOrder(12, terms...)}
 }
 
-// NewSeekFzPage returns the keyset cursor positioned after the row whose sort columns (grp, k1, k2, k3, k4, k5, k6, k7, k8, tag, tag2, id) hold these
-// values, for example the values of a decoded page token.
-func NewSeekFzPage(grp int64, k1 int64, k2 int64, k3 int64, k4 int64, k5 int64, k6 int64, k7 int64, k8 int64, tag string, tag2 string, id int64) runtime.Seek {
-	return runtime.Seek{Values: []any{grp, k1, k2, k3, k4, k5, k6, k7, k8, tag, tag2, id}}
+// FzPageSeek is the keyset cursor of FzPage: the position after one row in the sort order it was built with
+// (FzPageSeekAfter, FzPageSeekAt). It is only valid with that order: any other order makes the statement
+// fail with runtime.ErrInvalidArgument. The zero value is the first page.
+type FzPageSeek struct{ s runtime.Seek }
+
+// FzPageSeekKey holds the values of the sort columns (grp, k1, k2, k3, k4, k5, k6, k7, k8, tag, tag2, id) of the row a page follows, for
+// example the values of a decoded page token. Pass it to FzPageSeekAt.
+type FzPageSeekKey struct {
+	Grp  int64
+	K1   int64
+	K2   int64
+	K3   int64
+	K4   int64
+	K5   int64
+	K6   int64
+	K7   int64
+	K8   int64
+	Tag  string
+	Tag2 string
+	ID   int64
 }
 
-// SeekFzPage returns the keyset cursor positioned after row.
-func SeekFzPage(row FzRow) runtime.Seek {
-	return NewSeekFzPage(row.Grp, row.K1, row.K2, row.K3, row.K4, row.K5, row.K6, row.K7, row.K8, row.Tag, row.Tag2, row.ID)
+// FzPageSeekAt returns the cursor positioned after the row with the sort column values key, in order.
+func FzPageSeekAt(order FzPageOrder, key FzPageSeekKey) FzPageSeek {
+	return FzPageSeek{runtime.NewSeek(order.o, []any{key.Grp, key.K1, key.K2, key.K3, key.K4, key.K5, key.K6, key.K7, key.K8, key.Tag, key.Tag2, key.ID})}
+}
+
+// FzPageSeekAfter returns the cursor positioned after row in the sort order order: the rows that follow row
+// when the rows are sorted by order. Use it with that same order as the statement's sort.
+func FzPageSeekAfter(row FzRow, order FzPageOrder) FzPageSeek {
+	return FzPageSeek{runtime.NewSeek(order.o, []any{row.Grp, row.K1, row.K2, row.K3, row.K4, row.K5, row.K6, row.K7, row.K8, row.Tag, row.Tag2, row.ID})}
 }
 
 type FzPageParams struct {
 	Lo         int64
 	Grps       []int64
-	After      runtime.Seek
+	After      FzPageSeek
 	Sub        runtime.Query
 	ExTag      string
-	Sort       runtime.Order
+	Sort       FzPageOrder
 	Limit      int64
 	ByGrps     bool
 	InSub      bool
 	SkipTag    bool
-	SelectCols uint64
+	SelectCols FzPageCols
 }
 
 var descFzPage = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
@@ -1899,6 +1966,9 @@ var descFzPage = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 func expandFzPageParams(dst *[]any, dialect runtime.Dialect, p FzPageParams) error {
 	_ = dialect
 	_ = p
+	if err := runtime.CheckCols("FzPage", uint64(p.SelectCols), uint64(FzPageColsAll)); err != nil {
+		return err
+	}
 	*dst = append(*dst, p.Lo)
 	if p.ByGrps {
 		if len(p.Grps) == 0 {
@@ -1908,11 +1978,10 @@ func expandFzPageParams(dst *[]any, dialect runtime.Dialect, p FzPageParams) err
 			*dst = append(*dst, v)
 		}
 	}
-	if p.After.IsActive() {
-		if len(p.After.Values) != 12 {
-			return runtime.ErrInvalidSeek
+	if p.After.s.IsActive() {
+		if err := runtime.AppendSeekArgs(dst, dialect, "FzPage", descFzPage.OrderCols, p.Sort.o, p.After.s); err != nil {
+			return err
 		}
-		runtime.AppendSeekArgs(dst, dialect, p.Sort, 12, p.After.Values)
 	}
 	if p.InSub {
 		if err := p.Sub.AppendArgs(dst, sqlEngine); err != nil {
@@ -1922,8 +1991,8 @@ func expandFzPageParams(dst *[]any, dialect runtime.Dialect, p FzPageParams) err
 	if p.SkipTag {
 		*dst = append(*dst, p.ExTag)
 	}
-	if !runtime.OrderValid(p.Sort) {
-		return runtime.ErrInvalidOrder
+	if err := runtime.CheckOrder("FzPage", descFzPage.OrderCols, p.Sort.o); err != nil {
+		return err
 	}
 	*dst = append(*dst, p.Limit)
 	return nil
@@ -1936,11 +2005,11 @@ func expandFzPageArgs(dst *[]any, dialect runtime.Dialect, params any) error {
 func computeFzPageKey(p FzPageParams) (runtime.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	colMask = p.SelectCols & FzPageColsAll
+	colMask = uint64(p.SelectCols & FzPageColsAll)
 	if colMask != 0 {
 		colMask |= 0xfff
 	}
-	if colMask == FzPageColsAll {
+	if colMask == uint64(FzPageColsAll) {
 		colMask = 0
 	}
 	var flagMask uint64
@@ -1955,8 +2024,8 @@ func computeFzPageKey(p FzPageParams) (runtime.VariantKey, uint64, uint64, int) 
 	}
 	var orderSpec runtime.Order
 	var hasSeek bool
-	hasSeek = p.After.IsActive()
-	orderSpec = p.Sort
+	hasSeek = p.After.s.IsActive()
+	orderSpec = p.Sort.o
 	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 11
 	var d0 uint64
@@ -1986,8 +2055,8 @@ func FzPageQuery(p FzPageParams) runtime.Query {
 	in := runtime.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
-		OrderSpec: p.Sort,
-		HasSeek:   p.After.IsActive(),
+		OrderSpec: p.Sort.o,
+		HasSeek:   p.After.s.IsActive(),
 		SliceLens: sliceLensBuf[:],
 		Subs:      subsBuf[:],
 	}
@@ -2002,7 +2071,7 @@ func scanFzPageRow(scanner interface{ Scan(...any) error }, dst *FzRow, colMask 
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
-		effMask = FzPageColsAll
+		effMask = uint64(FzPageColsAll)
 	}
 	if (effMask & (1 << 0)) != 0 {
 		scanBuf[scanCount] = &item.ID
@@ -2090,8 +2159,8 @@ func (q *Queries) FzPageSeq(ctx context.Context, p FzPageParams) iter.Seq2[FzRow
 		in := runtime.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
-			OrderSpec: p.Sort,
-			HasSeek:   p.After.IsActive(),
+			OrderSpec: p.Sort.o,
+			HasSeek:   p.After.s.IsActive(),
 			SliceLens: sliceLensBuf[:],
 			Subs:      subsBuf[:],
 		}
@@ -2135,8 +2204,8 @@ func (pl *Pipeline) FzPage(p FzPageParams) *runtime.SliceFuture[FzRow] {
 	in := runtime.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
-		OrderSpec: p.Sort,
-		HasSeek:   p.After.IsActive(),
+		OrderSpec: p.Sort.o,
+		HasSeek:   p.After.s.IsActive(),
 		SliceLens: sliceLensBuf[:],
 		Subs:      subsBuf[:],
 	}
@@ -2289,18 +2358,23 @@ func FzSubNoteQuery(p FzSubNoteParams) runtime.Query {
 	return runtime.NewQuery(descFzSubNote, in, p, expandFzSubNoteArgs)
 }
 
+// FzAggCols selects output columns of FzAgg: OR the FzAggCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// runtime.ErrInvalidArgument.
+type FzAggCols uint64
+
 const (
-	FzAggColGrp   uint64 = 1 << 0
-	FzAggColN     uint64 = 1 << 1
-	FzAggColTotal uint64 = 1 << 2
-	FzAggColsAll  uint64 = (1 << 3) - 1
+	FzAggColGrp   FzAggCols = 1 << 0
+	FzAggColN     FzAggCols = 1 << 1
+	FzAggColTotal FzAggCols = 1 << 2
+	FzAggColsAll  FzAggCols = (1 << 3) - 1
 )
 
 type FzAggParams struct {
 	Pick       runtime.Query
 	Tag        string
 	ByTag      bool
-	SelectCols uint64
+	SelectCols FzAggCols
 }
 
 var descFzAgg = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
@@ -2329,6 +2403,9 @@ var descFzAgg = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 func expandFzAggParams(dst *[]any, dialect runtime.Dialect, p FzAggParams) error {
 	_ = dialect
 	_ = p
+	if err := runtime.CheckCols("FzAgg", uint64(p.SelectCols), uint64(FzAggColsAll)); err != nil {
+		return err
+	}
 	if err := p.Pick.AppendArgs(dst, sqlEngine); err != nil {
 		return err
 	}
@@ -2345,8 +2422,8 @@ func expandFzAggArgs(dst *[]any, dialect runtime.Dialect, params any) error {
 func computeFzAggKey(p FzAggParams) (runtime.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	colMask = p.SelectCols & FzAggColsAll
-	if colMask == FzAggColsAll {
+	colMask = uint64(p.SelectCols & FzAggColsAll)
+	if colMask == uint64(FzAggColsAll) {
 		colMask = 0
 	}
 	var flagMask uint64
@@ -2384,7 +2461,7 @@ func scanFzAggRow(scanner interface{ Scan(...any) error }, dst *FzAggRow, colMas
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
-		effMask = FzAggColsAll
+		effMask = uint64(FzAggColsAll)
 	}
 	if (effMask & (1 << 0)) != 0 {
 		scanBuf[scanCount] = &item.Grp
@@ -2469,26 +2546,31 @@ func (pl *Pipeline) FzAgg(p FzAggParams) *runtime.SliceFuture[FzAggRow] {
 	)
 }
 
+// FzByKeysCols selects output columns of FzByKeys: OR the FzByKeysCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// runtime.ErrInvalidArgument.
+type FzByKeysCols uint64
+
 const (
-	FzByKeysColID   uint64 = 1 << 0
-	FzByKeysColGrp  uint64 = 1 << 1
-	FzByKeysColK1   uint64 = 1 << 2
-	FzByKeysColK2   uint64 = 1 << 3
-	FzByKeysColK3   uint64 = 1 << 4
-	FzByKeysColK4   uint64 = 1 << 5
-	FzByKeysColK5   uint64 = 1 << 6
-	FzByKeysColK6   uint64 = 1 << 7
-	FzByKeysColK7   uint64 = 1 << 8
-	FzByKeysColK8   uint64 = 1 << 9
-	FzByKeysColTag  uint64 = 1 << 10
-	FzByKeysColTag2 uint64 = 1 << 11
-	FzByKeysColNote uint64 = 1 << 12
-	FzByKeysColsAll uint64 = (1 << 13) - 1
+	FzByKeysColID   FzByKeysCols = 1 << 0
+	FzByKeysColGrp  FzByKeysCols = 1 << 1
+	FzByKeysColK1   FzByKeysCols = 1 << 2
+	FzByKeysColK2   FzByKeysCols = 1 << 3
+	FzByKeysColK3   FzByKeysCols = 1 << 4
+	FzByKeysColK4   FzByKeysCols = 1 << 5
+	FzByKeysColK5   FzByKeysCols = 1 << 6
+	FzByKeysColK6   FzByKeysCols = 1 << 7
+	FzByKeysColK7   FzByKeysCols = 1 << 8
+	FzByKeysColK8   FzByKeysCols = 1 << 9
+	FzByKeysColTag  FzByKeysCols = 1 << 10
+	FzByKeysColTag2 FzByKeysCols = 1 << 11
+	FzByKeysColNote FzByKeysCols = 1 << 12
+	FzByKeysColsAll FzByKeysCols = (1 << 13) - 1
 )
 
 type paramsFzByKeys struct {
 	Keys       []FzKey
-	SelectCols uint64
+	SelectCols FzByKeysCols
 }
 
 var descFzByKeys = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
@@ -2508,6 +2590,9 @@ var descFzByKeys = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescripto
 func expandFzByKeysParams(dst *[]any, dialect runtime.Dialect, p paramsFzByKeys) error {
 	_ = dialect
 	_ = p
+	if err := runtime.CheckCols("FzByKeys", uint64(p.SelectCols), uint64(FzByKeysColsAll)); err != nil {
+		return err
+	}
 	if len(p.Keys) == 0 {
 		return runtime.ErrEmptySliceParam
 	}
@@ -2536,8 +2621,8 @@ func expandFzByKeysArgs(dst *[]any, dialect runtime.Dialect, params any) error {
 func computeFzByKeysKey(p paramsFzByKeys) (runtime.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	colMask = p.SelectCols & FzByKeysColsAll
-	if colMask == FzByKeysColsAll {
+	colMask = uint64(p.SelectCols & FzByKeysColsAll)
+	if colMask == uint64(FzByKeysColsAll) {
 		colMask = 0
 	}
 	var flagMask uint64
@@ -2553,7 +2638,7 @@ func computeFzByKeysKey(p paramsFzByKeys) (runtime.VariantKey, uint64, uint64, i
 }
 
 // FzByKeysQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func FzByKeysQuery(keys []FzKey, selectCols ...uint64) runtime.Query {
+func FzByKeysQuery(keys []FzKey, selectCols ...FzByKeysCols) runtime.Query {
 	p := paramsFzByKeys{
 		Keys:       keys,
 		SelectCols: runtime.OrCols(selectCols),
@@ -2577,7 +2662,7 @@ func scanFzByKeysRow(scanner interface{ Scan(...any) error }, dst *FzRow, colMas
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
-		effMask = FzByKeysColsAll
+		effMask = uint64(FzByKeysColsAll)
 	}
 	if (effMask & (1 << 0)) != 0 {
 		scanBuf[scanCount] = &item.ID
@@ -2639,7 +2724,7 @@ func scanFzByKeysRow(scanner interface{ Scan(...any) error }, dst *FzRow, colMas
 	return nil
 }
 
-func (q *Queries) FzByKeys(ctx context.Context, keys []FzKey, selectCols ...uint64) ([]FzRow, error) {
+func (q *Queries) FzByKeys(ctx context.Context, keys []FzKey, selectCols ...FzByKeysCols) ([]FzRow, error) {
 	totalRows := len(keys)
 	p := paramsFzByKeys{
 		Keys:       keys,
@@ -2672,7 +2757,7 @@ func (q *Queries) FzByKeys(ctx context.Context, keys []FzKey, selectCols ...uint
 	return out, err
 }
 
-func (q *Queries) FzByKeysSeq(ctx context.Context, keys []FzKey, selectCols ...uint64) iter.Seq2[FzRow, error] {
+func (q *Queries) FzByKeysSeq(ctx context.Context, keys []FzKey, selectCols ...FzByKeysCols) iter.Seq2[FzRow, error] {
 	return func(yield func(FzRow, error) bool) {
 		var zero FzRow
 		totalRows := len(keys)
@@ -2752,7 +2837,7 @@ func (q *Queries) FzByKeysSeq(ctx context.Context, keys []FzKey, selectCols ...u
 	}
 }
 
-func (pl *Pipeline) FzByKeys(keys []FzKey, selectCols ...uint64) *runtime.SliceFuture[FzRow] {
+func (pl *Pipeline) FzByKeys(keys []FzKey, selectCols ...FzByKeysCols) *runtime.SliceFuture[FzRow] {
 	p := paramsFzByKeys{
 		Keys:       keys,
 		SelectCols: runtime.OrCols(selectCols),
@@ -2778,7 +2863,7 @@ func (pl *Pipeline) FzByKeys(keys []FzKey, selectCols ...uint64) *runtime.SliceF
 // FzByKeysStreamSeq runs FzByKeys over the keys rows pulled from seq, in chunks, and yields their rows in order.
 // seq provides the rows of the collection parameter.
 // An empty seq is runtime.ErrEmptySliceParam, like an empty IN list.
-func (q *Queries) FzByKeysStreamSeq(ctx context.Context, seq iter.Seq2[FzKey, error], selectCols ...uint64) iter.Seq2[FzRow, error] {
+func (q *Queries) FzByKeysStreamSeq(ctx context.Context, seq iter.Seq2[FzKey, error], selectCols ...FzByKeysCols) iter.Seq2[FzRow, error] {
 	return func(yield func(FzRow, error) bool) {
 		var zero FzRow
 		if seq == nil {
@@ -2834,30 +2919,35 @@ func (q *Queries) FzByKeysStreamSeq(ctx context.Context, seq iter.Seq2[FzKey, er
 // FzByKeysStream runs FzByKeys over the keys rows pulled from seq, in chunks, and returns their rows in order.
 // seq provides the rows of the collection parameter.
 // An empty seq is runtime.ErrEmptySliceParam, like an empty IN list.
-func (q *Queries) FzByKeysStream(ctx context.Context, seq iter.Seq2[FzKey, error], selectCols ...uint64) ([]FzRow, error) {
+func (q *Queries) FzByKeysStream(ctx context.Context, seq iter.Seq2[FzKey, error], selectCols ...FzByKeysCols) ([]FzRow, error) {
 	return runtime.Collect(q.FzByKeysStreamSeq(ctx, seq, selectCols...))
 }
 
+// FzByIDsCols selects output columns of FzByIDs: OR the FzByIDsCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// runtime.ErrInvalidArgument.
+type FzByIDsCols uint64
+
 const (
-	FzByIDsColID   uint64 = 1 << 0
-	FzByIDsColGrp  uint64 = 1 << 1
-	FzByIDsColK1   uint64 = 1 << 2
-	FzByIDsColK2   uint64 = 1 << 3
-	FzByIDsColK3   uint64 = 1 << 4
-	FzByIDsColK4   uint64 = 1 << 5
-	FzByIDsColK5   uint64 = 1 << 6
-	FzByIDsColK6   uint64 = 1 << 7
-	FzByIDsColK7   uint64 = 1 << 8
-	FzByIDsColK8   uint64 = 1 << 9
-	FzByIDsColTag  uint64 = 1 << 10
-	FzByIDsColTag2 uint64 = 1 << 11
-	FzByIDsColNote uint64 = 1 << 12
-	FzByIDsColsAll uint64 = (1 << 13) - 1
+	FzByIDsColID   FzByIDsCols = 1 << 0
+	FzByIDsColGrp  FzByIDsCols = 1 << 1
+	FzByIDsColK1   FzByIDsCols = 1 << 2
+	FzByIDsColK2   FzByIDsCols = 1 << 3
+	FzByIDsColK3   FzByIDsCols = 1 << 4
+	FzByIDsColK4   FzByIDsCols = 1 << 5
+	FzByIDsColK5   FzByIDsCols = 1 << 6
+	FzByIDsColK6   FzByIDsCols = 1 << 7
+	FzByIDsColK7   FzByIDsCols = 1 << 8
+	FzByIDsColK8   FzByIDsCols = 1 << 9
+	FzByIDsColTag  FzByIDsCols = 1 << 10
+	FzByIDsColTag2 FzByIDsCols = 1 << 11
+	FzByIDsColNote FzByIDsCols = 1 << 12
+	FzByIDsColsAll FzByIDsCols = (1 << 13) - 1
 )
 
 type paramsFzByIDs struct {
 	IDs        []int64
-	SelectCols uint64
+	SelectCols FzByIDsCols
 }
 
 var descFzByIDs = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
@@ -2877,6 +2967,9 @@ var descFzByIDs = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor
 func expandFzByIDsParams(dst *[]any, dialect runtime.Dialect, p paramsFzByIDs) error {
 	_ = dialect
 	_ = p
+	if err := runtime.CheckCols("FzByIDs", uint64(p.SelectCols), uint64(FzByIDsColsAll)); err != nil {
+		return err
+	}
 	if len(p.IDs) == 0 {
 		return runtime.ErrEmptySliceParam
 	}
@@ -2893,8 +2986,8 @@ func expandFzByIDsArgs(dst *[]any, dialect runtime.Dialect, params any) error {
 func computeFzByIDsKey(p paramsFzByIDs) (runtime.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	colMask = p.SelectCols & FzByIDsColsAll
-	if colMask == FzByIDsColsAll {
+	colMask = uint64(p.SelectCols & FzByIDsColsAll)
+	if colMask == uint64(FzByIDsColsAll) {
 		colMask = 0
 	}
 	var flagMask uint64
@@ -2910,7 +3003,7 @@ func computeFzByIDsKey(p paramsFzByIDs) (runtime.VariantKey, uint64, uint64, int
 }
 
 // FzByIDsQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func FzByIDsQuery(ids []int64, selectCols ...uint64) runtime.Query {
+func FzByIDsQuery(ids []int64, selectCols ...FzByIDsCols) runtime.Query {
 	p := paramsFzByIDs{
 		IDs:        ids,
 		SelectCols: runtime.OrCols(selectCols),
@@ -2934,7 +3027,7 @@ func scanFzByIDsRow(scanner interface{ Scan(...any) error }, dst *FzRow, colMask
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
-		effMask = FzByIDsColsAll
+		effMask = uint64(FzByIDsColsAll)
 	}
 	if (effMask & (1 << 0)) != 0 {
 		scanBuf[scanCount] = &item.ID
@@ -2996,7 +3089,7 @@ func scanFzByIDsRow(scanner interface{ Scan(...any) error }, dst *FzRow, colMask
 	return nil
 }
 
-func (q *Queries) FzByIDs(ctx context.Context, ids []int64, selectCols ...uint64) ([]FzRow, error) {
+func (q *Queries) FzByIDs(ctx context.Context, ids []int64, selectCols ...FzByIDsCols) ([]FzRow, error) {
 	totalRows := len(ids)
 	p := paramsFzByIDs{
 		IDs:        ids,
@@ -3029,7 +3122,7 @@ func (q *Queries) FzByIDs(ctx context.Context, ids []int64, selectCols ...uint64
 	return out, err
 }
 
-func (q *Queries) FzByIDsSeq(ctx context.Context, ids []int64, selectCols ...uint64) iter.Seq2[FzRow, error] {
+func (q *Queries) FzByIDsSeq(ctx context.Context, ids []int64, selectCols ...FzByIDsCols) iter.Seq2[FzRow, error] {
 	return func(yield func(FzRow, error) bool) {
 		var zero FzRow
 		totalRows := len(ids)
@@ -3095,7 +3188,7 @@ func (q *Queries) FzByIDsSeq(ctx context.Context, ids []int64, selectCols ...uin
 	}
 }
 
-func (pl *Pipeline) FzByIDs(ids []int64, selectCols ...uint64) *runtime.SliceFuture[FzRow] {
+func (pl *Pipeline) FzByIDs(ids []int64, selectCols ...FzByIDsCols) *runtime.SliceFuture[FzRow] {
 	p := paramsFzByIDs{
 		IDs:        ids,
 		SelectCols: runtime.OrCols(selectCols),
@@ -3121,7 +3214,7 @@ func (pl *Pipeline) FzByIDs(ids []int64, selectCols ...uint64) *runtime.SliceFut
 // FzByIDsStreamSeq runs FzByIDs over the ids rows pulled from seq, in chunks, and yields their rows in order.
 // seq provides the rows of the collection parameter.
 // An empty seq is runtime.ErrEmptySliceParam, like an empty IN list.
-func (q *Queries) FzByIDsStreamSeq(ctx context.Context, seq iter.Seq2[int64, error], selectCols ...uint64) iter.Seq2[FzRow, error] {
+func (q *Queries) FzByIDsStreamSeq(ctx context.Context, seq iter.Seq2[int64, error], selectCols ...FzByIDsCols) iter.Seq2[FzRow, error] {
 	return func(yield func(FzRow, error) bool) {
 		var zero FzRow
 		if seq == nil {
@@ -3177,7 +3270,7 @@ func (q *Queries) FzByIDsStreamSeq(ctx context.Context, seq iter.Seq2[int64, err
 // FzByIDsStream runs FzByIDs over the ids rows pulled from seq, in chunks, and returns their rows in order.
 // seq provides the rows of the collection parameter.
 // An empty seq is runtime.ErrEmptySliceParam, like an empty IN list.
-func (q *Queries) FzByIDsStream(ctx context.Context, seq iter.Seq2[int64, error], selectCols ...uint64) ([]FzRow, error) {
+func (q *Queries) FzByIDsStream(ctx context.Context, seq iter.Seq2[int64, error], selectCols ...FzByIDsCols) ([]FzRow, error) {
 	return runtime.Collect(q.FzByIDsStreamSeq(ctx, seq, selectCols...))
 }
 
@@ -3614,21 +3707,26 @@ func (q *Queries) FzDeleteStream(ctx context.Context, p FzDeleteParams, seq iter
 	return batchRes, nil
 }
 
+// FzSubsCols selects output columns of FzSubs: OR the FzSubsCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// runtime.ErrInvalidArgument.
+type FzSubsCols uint64
+
 const (
-	FzSubsColID   uint64 = 1 << 0
-	FzSubsColGrp  uint64 = 1 << 1
-	FzSubsColK1   uint64 = 1 << 2
-	FzSubsColK2   uint64 = 1 << 3
-	FzSubsColK3   uint64 = 1 << 4
-	FzSubsColK4   uint64 = 1 << 5
-	FzSubsColK5   uint64 = 1 << 6
-	FzSubsColK6   uint64 = 1 << 7
-	FzSubsColK7   uint64 = 1 << 8
-	FzSubsColK8   uint64 = 1 << 9
-	FzSubsColTag  uint64 = 1 << 10
-	FzSubsColTag2 uint64 = 1 << 11
-	FzSubsColNote uint64 = 1 << 12
-	FzSubsColsAll uint64 = (1 << 13) - 1
+	FzSubsColID   FzSubsCols = 1 << 0
+	FzSubsColGrp  FzSubsCols = 1 << 1
+	FzSubsColK1   FzSubsCols = 1 << 2
+	FzSubsColK2   FzSubsCols = 1 << 3
+	FzSubsColK3   FzSubsCols = 1 << 4
+	FzSubsColK4   FzSubsCols = 1 << 5
+	FzSubsColK5   FzSubsCols = 1 << 6
+	FzSubsColK6   FzSubsCols = 1 << 7
+	FzSubsColK7   FzSubsCols = 1 << 8
+	FzSubsColK8   FzSubsCols = 1 << 9
+	FzSubsColTag  FzSubsCols = 1 << 10
+	FzSubsColTag2 FzSubsCols = 1 << 11
+	FzSubsColNote FzSubsCols = 1 << 12
+	FzSubsColsAll FzSubsCols = (1 << 13) - 1
 )
 
 type FzSubsParams struct {
@@ -3637,7 +3735,7 @@ type FzSubsParams struct {
 	B          runtime.Query
 	ExcludeB   bool
 	AgainA     bool
-	SelectCols uint64
+	SelectCols FzSubsCols
 }
 
 var descFzSubs = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
@@ -3675,6 +3773,9 @@ var descFzSubs = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 func expandFzSubsParams(dst *[]any, dialect runtime.Dialect, p FzSubsParams) error {
 	_ = dialect
 	_ = p
+	if err := runtime.CheckCols("FzSubs", uint64(p.SelectCols), uint64(FzSubsColsAll)); err != nil {
+		return err
+	}
 	if err := p.A.AppendArgs(dst, sqlEngine); err != nil {
 		return err
 	}
@@ -3699,8 +3800,8 @@ func expandFzSubsArgs(dst *[]any, dialect runtime.Dialect, params any) error {
 func computeFzSubsKey(p FzSubsParams) (runtime.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	colMask = p.SelectCols & FzSubsColsAll
-	if colMask == FzSubsColsAll {
+	colMask = uint64(p.SelectCols & FzSubsColsAll)
+	if colMask == uint64(FzSubsColsAll) {
 		colMask = 0
 	}
 	var flagMask uint64
@@ -3755,7 +3856,7 @@ func scanFzSubsRow(scanner interface{ Scan(...any) error }, dst *FzRow, colMask 
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
-		effMask = FzSubsColsAll
+		effMask = uint64(FzSubsColsAll)
 	}
 	if (effMask & (1 << 0)) != 0 {
 		scanBuf[scanCount] = &item.ID
@@ -3892,11 +3993,16 @@ func (pl *Pipeline) FzSubs(p FzSubsParams) *runtime.SliceFuture[FzRow] {
 	)
 }
 
+// FzJoinCols selects output columns of FzJoin: OR the FzJoinCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// runtime.ErrInvalidArgument.
+type FzJoinCols uint64
+
 const (
-	FzJoinColID   uint64 = 1 << 0
-	FzJoinColGrp  uint64 = 1 << 1
-	FzJoinColK1   uint64 = 1 << 2
-	FzJoinColsAll uint64 = (1 << 3) - 1
+	FzJoinColID   FzJoinCols = 1 << 0
+	FzJoinColGrp  FzJoinCols = 1 << 1
+	FzJoinColK1   FzJoinCols = 1 << 2
+	FzJoinColsAll FzJoinCols = (1 << 3) - 1
 )
 
 type FzJoinParams struct {
@@ -3905,7 +4011,7 @@ type FzJoinParams struct {
 	Grp        int64
 	WithPeer   bool
 	ByGrp      bool
-	SelectCols uint64
+	SelectCols FzJoinCols
 }
 
 var descFzJoin = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
@@ -3942,6 +4048,9 @@ var descFzJoin = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 func expandFzJoinParams(dst *[]any, dialect runtime.Dialect, p FzJoinParams) error {
 	_ = dialect
 	_ = p
+	if err := runtime.CheckCols("FzJoin", uint64(p.SelectCols), uint64(FzJoinColsAll)); err != nil {
+		return err
+	}
 	if p.WithPeer {
 	}
 	if p.WithPeer {
@@ -3961,8 +4070,8 @@ func expandFzJoinArgs(dst *[]any, dialect runtime.Dialect, params any) error {
 func computeFzJoinKey(p FzJoinParams) (runtime.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	colMask = p.SelectCols & FzJoinColsAll
-	if colMask == FzJoinColsAll {
+	colMask = uint64(p.SelectCols & FzJoinColsAll)
+	if colMask == uint64(FzJoinColsAll) {
 		colMask = 0
 	}
 	var flagMask uint64
@@ -3998,7 +4107,7 @@ func scanFzJoinRow(scanner interface{ Scan(...any) error }, dst *FzJoinRow, colM
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
-		effMask = FzJoinColsAll
+		effMask = uint64(FzJoinColsAll)
 	}
 	if (effMask & (1 << 0)) != 0 {
 		scanBuf[scanCount] = &item.ID
@@ -4039,7 +4148,10 @@ func (q *Queries) FzJoinSeq(ctx context.Context, p FzJoinParams) iter.Seq2[FzJoi
 		_ = colMask
 		argBuf := runtime.AcquireArgsCap(approxArgs)
 		defer runtime.ReleaseArgs(argBuf)
-		_ = expandFzJoinParams(argBuf, sqlDialect, p)
+		if err := expandFzJoinParams(argBuf, sqlDialect, p); err != nil {
+			yield(zero, err)
+			return
+		}
 		in := runtime.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -4292,14 +4404,19 @@ func (q *Queries) FzTypedInsertStream(ctx context.Context, seq iter.Seq2[FzTyped
 	return batchRes, nil
 }
 
+// FzTypedSearchCols selects output columns of FzTypedSearch: OR the FzTypedSearchCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// runtime.ErrInvalidArgument.
+type FzTypedSearchCols uint64
+
 const (
-	FzTypedSearchColID   uint64 = 1 << 0
-	FzTypedSearchColI32  uint64 = 1 << 1
-	FzTypedSearchColF64  uint64 = 1 << 2
-	FzTypedSearchColFlag uint64 = 1 << 3
-	FzTypedSearchColBin  uint64 = 1 << 4
-	FzTypedSearchColNi   uint64 = 1 << 5
-	FzTypedSearchColsAll uint64 = (1 << 6) - 1
+	FzTypedSearchColID   FzTypedSearchCols = 1 << 0
+	FzTypedSearchColI32  FzTypedSearchCols = 1 << 1
+	FzTypedSearchColF64  FzTypedSearchCols = 1 << 2
+	FzTypedSearchColFlag FzTypedSearchCols = 1 << 3
+	FzTypedSearchColBin  FzTypedSearchCols = 1 << 4
+	FzTypedSearchColNi   FzTypedSearchCols = 1 << 5
+	FzTypedSearchColsAll FzTypedSearchCols = (1 << 6) - 1
 )
 
 type FzTypedSearchParams struct {
@@ -4314,7 +4431,7 @@ type FzTypedSearchParams struct {
 	ByFlag     bool
 	ByBin      bool
 	NiAtLeast  bool
-	SelectCols uint64
+	SelectCols FzTypedSearchCols
 }
 
 var descFzTypedSearch = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
@@ -4369,6 +4486,9 @@ var descFzTypedSearch = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDesc
 func expandFzTypedSearchParams(dst *[]any, dialect runtime.Dialect, p FzTypedSearchParams) error {
 	_ = dialect
 	_ = p
+	if err := runtime.CheckCols("FzTypedSearch", uint64(p.SelectCols), uint64(FzTypedSearchColsAll)); err != nil {
+		return err
+	}
 	*dst = append(*dst, p.Lo)
 	if p.ByI32s {
 		if len(p.I32s) == 0 {
@@ -4405,8 +4525,8 @@ func expandFzTypedSearchArgs(dst *[]any, dialect runtime.Dialect, params any) er
 func computeFzTypedSearchKey(p FzTypedSearchParams) (runtime.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	colMask = p.SelectCols & FzTypedSearchColsAll
-	if colMask == FzTypedSearchColsAll {
+	colMask = uint64(p.SelectCols & FzTypedSearchColsAll)
+	if colMask == uint64(FzTypedSearchColsAll) {
 		colMask = 0
 	}
 	var flagMask uint64
@@ -4469,7 +4589,7 @@ func scanFzTypedSearchRow(scanner interface{ Scan(...any) error }, dst *FzTypedR
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
-		effMask = FzTypedSearchColsAll
+		effMask = uint64(FzTypedSearchColsAll)
 	}
 	if (effMask & (1 << 0)) != 0 {
 		scanBuf[scanCount] = &item.ID
@@ -4576,55 +4696,82 @@ func (pl *Pipeline) FzTypedSearch(p FzTypedSearchParams) *runtime.SliceFuture[Fz
 	)
 }
 
-const (
-	FzTypedPageColID   uint64 = 1 << 0
-	FzTypedPageColI32  uint64 = 1 << 1
-	FzTypedPageColF64  uint64 = 1 << 2
-	FzTypedPageColFlag uint64 = 1 << 3
-	FzTypedPageColBin  uint64 = 1 << 4
-	FzTypedPageColNi   uint64 = 1 << 5
-	FzTypedPageColsAll uint64 = (1 << 6) - 1
-)
-
-type FzTypedPageSortCol uint8
-
-// FzTypedPageSortTerm is a sort column with a direction, accepted by OrderFzTypedPage.
-type FzTypedPageSortTerm uint8
-
-func (c FzTypedPageSortCol) Asc() FzTypedPageSortTerm {
-	return FzTypedPageSortTerm(runtime.Asc(uint8(c)))
-}
-func (c FzTypedPageSortCol) Desc() FzTypedPageSortTerm {
-	return FzTypedPageSortTerm(runtime.Desc(uint8(c)))
-}
+// FzTypedPageCols selects output columns of FzTypedPage: OR the FzTypedPageCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// runtime.ErrInvalidArgument.
+type FzTypedPageCols uint64
 
 const (
-	FzTypedPageOrderByF64  FzTypedPageSortCol = 0
-	FzTypedPageOrderByI32  FzTypedPageSortCol = 1
-	FzTypedPageOrderByFlag FzTypedPageSortCol = 2
-	FzTypedPageOrderByID   FzTypedPageSortCol = 3
+	FzTypedPageColID   FzTypedPageCols = 1 << 0
+	FzTypedPageColI32  FzTypedPageCols = 1 << 1
+	FzTypedPageColF64  FzTypedPageCols = 1 << 2
+	FzTypedPageColFlag FzTypedPageCols = 1 << 3
+	FzTypedPageColBin  FzTypedPageCols = 1 << 4
+	FzTypedPageColNi   FzTypedPageCols = 1 << 5
+	FzTypedPageColsAll FzTypedPageCols = (1 << 6) - 1
 )
 
-func OrderFzTypedPage(terms ...FzTypedPageSortTerm) runtime.Order {
-	return runtime.PackOrder(terms...)
+// FzTypedPageOrderCol is a sort column of FzTypedPage: FzTypedPageOrderBy<Col>.Asc() or .Desc() gives it a direction.
+type FzTypedPageOrderCol uint8
+
+// FzTypedPageOrderTerm is a sort column with a direction, accepted by FzTypedPageOrderOf.
+type FzTypedPageOrderTerm uint8
+
+func (c FzTypedPageOrderCol) Asc() FzTypedPageOrderTerm {
+	return FzTypedPageOrderTerm(runtime.Asc(uint8(c)))
+}
+func (c FzTypedPageOrderCol) Desc() FzTypedPageOrderTerm {
+	return FzTypedPageOrderTerm(runtime.Desc(uint8(c)))
 }
 
-// NewSeekFzTypedPage returns the keyset cursor positioned after the row whose sort columns (f64, i32, flag, id) hold these
-// values, for example the values of a decoded page token.
-func NewSeekFzTypedPage(f64 float64, i32 int32, flag bool, id int64) runtime.Seek {
-	return runtime.Seek{Values: []any{f64, i32, flag, id}}
+const (
+	FzTypedPageOrderByF64  FzTypedPageOrderCol = 0
+	FzTypedPageOrderByI32  FzTypedPageOrderCol = 1
+	FzTypedPageOrderByFlag FzTypedPageOrderCol = 2
+	FzTypedPageOrderByID   FzTypedPageOrderCol = 3
+)
+
+// FzTypedPageOrder is the sort of FzTypedPage, built by FzTypedPageOrderOf. The zero FzTypedPageOrder sorts by the last sort column
+// ascending. A cursor (FzTypedPageSeek) is only valid with the order it was built under.
+type FzTypedPageOrder struct{ o runtime.Order }
+
+// FzTypedPageOrderOf returns the sort of the given terms in their order; the last sort column, which breaks every
+// tie, is appended ascending (or descending after a descending term) when not named. A term list that repeats
+// a column makes the statement fail with runtime.ErrInvalidArgument.
+func FzTypedPageOrderOf(terms ...FzTypedPageOrderTerm) FzTypedPageOrder {
+	return FzTypedPageOrder{runtime.PackOrder(4, terms...)}
 }
 
-// SeekFzTypedPage returns the keyset cursor positioned after row.
-func SeekFzTypedPage(row FzTypedRow) runtime.Seek {
-	return NewSeekFzTypedPage(row.F64, row.I32, row.Flag, row.ID)
+// FzTypedPageSeek is the keyset cursor of FzTypedPage: the position after one row in the sort order it was built with
+// (FzTypedPageSeekAfter, FzTypedPageSeekAt). It is only valid with that order: any other order makes the statement
+// fail with runtime.ErrInvalidArgument. The zero value is the first page.
+type FzTypedPageSeek struct{ s runtime.Seek }
+
+// FzTypedPageSeekKey holds the values of the sort columns (f64, i32, flag, id) of the row a page follows, for
+// example the values of a decoded page token. Pass it to FzTypedPageSeekAt.
+type FzTypedPageSeekKey struct {
+	F64  float64
+	I32  int32
+	Flag bool
+	ID   int64
+}
+
+// FzTypedPageSeekAt returns the cursor positioned after the row with the sort column values key, in order.
+func FzTypedPageSeekAt(order FzTypedPageOrder, key FzTypedPageSeekKey) FzTypedPageSeek {
+	return FzTypedPageSeek{runtime.NewSeek(order.o, []any{key.F64, key.I32, key.Flag, key.ID})}
+}
+
+// FzTypedPageSeekAfter returns the cursor positioned after row in the sort order order: the rows that follow row
+// when the rows are sorted by order. Use it with that same order as the statement's sort.
+func FzTypedPageSeekAfter(row FzTypedRow, order FzTypedPageOrder) FzTypedPageSeek {
+	return FzTypedPageSeek{runtime.NewSeek(order.o, []any{row.F64, row.I32, row.Flag, row.ID})}
 }
 
 type paramsFzTypedPage struct {
-	After      runtime.Seek
-	Sort       runtime.Order
+	After      FzTypedPageSeek
+	Sort       FzTypedPageOrder
 	Limit      int64
-	SelectCols uint64
+	SelectCols FzTypedPageCols
 }
 
 var descFzTypedPage = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
@@ -4648,14 +4795,16 @@ var descFzTypedPage = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescri
 func expandFzTypedPageParams(dst *[]any, dialect runtime.Dialect, p paramsFzTypedPage) error {
 	_ = dialect
 	_ = p
-	if p.After.IsActive() {
-		if len(p.After.Values) != 4 {
-			return runtime.ErrInvalidSeek
-		}
-		runtime.AppendSeekArgs(dst, dialect, p.Sort, 4, p.After.Values)
+	if err := runtime.CheckCols("FzTypedPage", uint64(p.SelectCols), uint64(FzTypedPageColsAll)); err != nil {
+		return err
 	}
-	if !runtime.OrderValid(p.Sort) {
-		return runtime.ErrInvalidOrder
+	if p.After.s.IsActive() {
+		if err := runtime.AppendSeekArgs(dst, dialect, "FzTypedPage", descFzTypedPage.OrderCols, p.Sort.o, p.After.s); err != nil {
+			return err
+		}
+	}
+	if err := runtime.CheckOrder("FzTypedPage", descFzTypedPage.OrderCols, p.Sort.o); err != nil {
+		return err
 	}
 	*dst = append(*dst, p.Limit)
 	return nil
@@ -4668,18 +4817,18 @@ func expandFzTypedPageArgs(dst *[]any, dialect runtime.Dialect, params any) erro
 func computeFzTypedPageKey(p paramsFzTypedPage) (runtime.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	colMask = p.SelectCols & FzTypedPageColsAll
+	colMask = uint64(p.SelectCols & FzTypedPageColsAll)
 	if colMask != 0 {
 		colMask |= 0xf
 	}
-	if colMask == FzTypedPageColsAll {
+	if colMask == uint64(FzTypedPageColsAll) {
 		colMask = 0
 	}
 	var flagMask uint64
 	var orderSpec runtime.Order
 	var hasSeek bool
-	hasSeek = p.After.IsActive()
-	orderSpec = p.Sort
+	hasSeek = p.After.s.IsActive()
+	orderSpec = p.Sort.o
 	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 7
 	vk := runtime.MakeVariantKey(descFzTypedPage.StmtID, colMask, flagMask, orderKey)
@@ -4687,7 +4836,7 @@ func computeFzTypedPageKey(p paramsFzTypedPage) (runtime.VariantKey, uint64, uin
 }
 
 // FzTypedPageQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func FzTypedPageQuery(after runtime.Seek, sort runtime.Order, limit int64, selectCols ...uint64) runtime.Query {
+func FzTypedPageQuery(after FzTypedPageSeek, sort FzTypedPageOrder, limit int64, selectCols ...FzTypedPageCols) runtime.Query {
 	p := paramsFzTypedPage{
 		After:      after,
 		Sort:       sort,
@@ -4698,8 +4847,8 @@ func FzTypedPageQuery(after runtime.Seek, sort runtime.Order, limit int64, selec
 	in := runtime.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
-		OrderSpec: p.Sort,
-		HasSeek:   p.After.IsActive(),
+		OrderSpec: p.Sort.o,
+		HasSeek:   p.After.s.IsActive(),
 	}
 	return runtime.NewQuery(descFzTypedPage, in, p, expandFzTypedPageArgs)
 }
@@ -4712,7 +4861,7 @@ func scanFzTypedPageRow(scanner interface{ Scan(...any) error }, dst *FzTypedRow
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
-		effMask = FzTypedPageColsAll
+		effMask = uint64(FzTypedPageColsAll)
 	}
 	if (effMask & (1 << 0)) != 0 {
 		scanBuf[scanCount] = &item.ID
@@ -4746,11 +4895,11 @@ func scanFzTypedPageRow(scanner interface{ Scan(...any) error }, dst *FzTypedRow
 	return nil
 }
 
-func (q *Queries) FzTypedPage(ctx context.Context, after runtime.Seek, sort runtime.Order, limit int64, selectCols ...uint64) ([]FzTypedRow, error) {
+func (q *Queries) FzTypedPage(ctx context.Context, after FzTypedPageSeek, sort FzTypedPageOrder, limit int64, selectCols ...FzTypedPageCols) ([]FzTypedRow, error) {
 	return runtime.Collect(q.FzTypedPageSeq(ctx, after, sort, limit, selectCols...))
 }
 
-func (q *Queries) FzTypedPageSeq(ctx context.Context, after runtime.Seek, sort runtime.Order, limit int64, selectCols ...uint64) iter.Seq2[FzTypedRow, error] {
+func (q *Queries) FzTypedPageSeq(ctx context.Context, after FzTypedPageSeek, sort FzTypedPageOrder, limit int64, selectCols ...FzTypedPageCols) iter.Seq2[FzTypedRow, error] {
 	return func(yield func(FzTypedRow, error) bool) {
 		var zero FzTypedRow
 		p := paramsFzTypedPage{
@@ -4770,8 +4919,8 @@ func (q *Queries) FzTypedPageSeq(ctx context.Context, after runtime.Seek, sort r
 		in := runtime.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
-			OrderSpec: p.Sort,
-			HasSeek:   p.After.IsActive(),
+			OrderSpec: p.Sort.o,
+			HasSeek:   p.After.s.IsActive(),
 		}
 		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descFzTypedPage.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descFzTypedPage, &in, (*argBuf)...)
 		if err != nil {
@@ -4798,7 +4947,7 @@ func (q *Queries) FzTypedPageSeq(ctx context.Context, after runtime.Seek, sort r
 	}
 }
 
-func (pl *Pipeline) FzTypedPage(after runtime.Seek, sort runtime.Order, limit int64, selectCols ...uint64) *runtime.SliceFuture[FzTypedRow] {
+func (pl *Pipeline) FzTypedPage(after FzTypedPageSeek, sort FzTypedPageOrder, limit int64, selectCols ...FzTypedPageCols) *runtime.SliceFuture[FzTypedRow] {
 	p := paramsFzTypedPage{
 		After:      after,
 		Sort:       sort,
@@ -4811,23 +4960,28 @@ func (pl *Pipeline) FzTypedPage(after runtime.Seek, sort runtime.Order, limit in
 	in := runtime.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
-		OrderSpec: p.Sort,
-		HasSeek:   p.After.IsActive(),
+		OrderSpec: p.Sort.o,
+		HasSeek:   p.After.s.IsActive(),
 	}
 	return runtime.QueueSlice(pl.p, descFzTypedPage.StmtID, descFzTypedPage, in, vk, nil, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *FzTypedRow) error { return scanFzTypedPageRow(rs, dst, colMask, p) },
 	)
 }
 
+// FzInsertRetCols selects output columns of FzInsertRet: OR the FzInsertRetCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// runtime.ErrInvalidArgument.
+type FzInsertRetCols uint64
+
 const (
-	FzInsertRetColID   uint64 = 1 << 0
-	FzInsertRetColK1   uint64 = 1 << 1
-	FzInsertRetColsAll uint64 = (1 << 2) - 1
+	FzInsertRetColID   FzInsertRetCols = 1 << 0
+	FzInsertRetColK1   FzInsertRetCols = 1 << 1
+	FzInsertRetColsAll FzInsertRetCols = (1 << 2) - 1
 )
 
 type paramsFzInsertRet struct {
 	Rows       []FzNew
-	SelectCols uint64
+	SelectCols FzInsertRetCols
 }
 
 var descFzInsertRet = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
@@ -4849,6 +5003,9 @@ var descFzInsertRet = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescri
 func expandFzInsertRetParams(dst *[]any, dialect runtime.Dialect, p paramsFzInsertRet) error {
 	_ = dialect
 	_ = p
+	if err := runtime.CheckCols("FzInsertRet", uint64(p.SelectCols), uint64(FzInsertRetColsAll)); err != nil {
+		return err
+	}
 	if len(p.Rows) == 0 {
 		return runtime.ErrEmptySliceParam
 	}
@@ -4899,8 +5056,8 @@ func expandFzInsertRetArgs(dst *[]any, dialect runtime.Dialect, params any) erro
 func computeFzInsertRetKey(p paramsFzInsertRet) (runtime.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	colMask = p.SelectCols & FzInsertRetColsAll
-	if colMask == FzInsertRetColsAll {
+	colMask = uint64(p.SelectCols & FzInsertRetColsAll)
+	if colMask == uint64(FzInsertRetColsAll) {
 		colMask = 0
 	}
 	var flagMask uint64
@@ -4923,7 +5080,7 @@ func scanFzInsertRetRow(scanner interface{ Scan(...any) error }, dst *FzOut, col
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
-		effMask = FzInsertRetColsAll
+		effMask = uint64(FzInsertRetColsAll)
 	}
 	if (effMask & (1 << 0)) != 0 {
 		scanBuf[scanCount] = &item.ID
@@ -4941,7 +5098,7 @@ func scanFzInsertRetRow(scanner interface{ Scan(...any) error }, dst *FzOut, col
 	return nil
 }
 
-func (q *Queries) FzInsertRet(ctx context.Context, rows []FzNew, selectCols ...uint64) ([]FzOut, error) {
+func (q *Queries) FzInsertRet(ctx context.Context, rows []FzNew, selectCols ...FzInsertRetCols) ([]FzOut, error) {
 	if len(rows) == 0 {
 		return nil, nil
 	}
@@ -4977,7 +5134,7 @@ func (q *Queries) FzInsertRet(ctx context.Context, rows []FzNew, selectCols ...u
 	return out, err
 }
 
-func (q *Queries) FzInsertRetSeq(ctx context.Context, rows []FzNew, selectCols ...uint64) iter.Seq2[FzOut, error] {
+func (q *Queries) FzInsertRetSeq(ctx context.Context, rows []FzNew, selectCols ...FzInsertRetCols) iter.Seq2[FzOut, error] {
 	return func(yield func(FzOut, error) bool) {
 		var zero FzOut
 		totalRows := len(rows)
@@ -5067,7 +5224,7 @@ func (q *Queries) FzInsertRetSeq(ctx context.Context, rows []FzNew, selectCols .
 	}
 }
 
-func (pl *Pipeline) FzInsertRet(rows []FzNew, selectCols ...uint64) *runtime.SliceFuture[FzOut] {
+func (pl *Pipeline) FzInsertRet(rows []FzNew, selectCols ...FzInsertRetCols) *runtime.SliceFuture[FzOut] {
 	if len(rows) == 0 {
 		return runtime.QueueSliceNoop[FzOut](pl.p)
 	}
@@ -5096,7 +5253,7 @@ func (pl *Pipeline) FzInsertRet(rows []FzNew, selectCols ...uint64) *runtime.Sli
 // FzInsertRetStreamSeq runs FzInsertRet over the rows rows pulled from seq, in chunks, and yields their rows in order.
 // seq provides the rows of the collection parameter.
 // An empty seq inserts nothing (a successful no-op).
-func (q *Queries) FzInsertRetStreamSeq(ctx context.Context, seq iter.Seq2[FzNew, error], selectCols ...uint64) iter.Seq2[FzOut, error] {
+func (q *Queries) FzInsertRetStreamSeq(ctx context.Context, seq iter.Seq2[FzNew, error], selectCols ...FzInsertRetCols) iter.Seq2[FzOut, error] {
 	return func(yield func(FzOut, error) bool) {
 		var zero FzOut
 		if seq == nil {
@@ -5146,21 +5303,26 @@ func (q *Queries) FzInsertRetStreamSeq(ctx context.Context, seq iter.Seq2[FzNew,
 // FzInsertRetStream runs FzInsertRet over the rows rows pulled from seq, in chunks, and returns their rows in order.
 // seq provides the rows of the collection parameter.
 // An empty seq inserts nothing (a successful no-op).
-func (q *Queries) FzInsertRetStream(ctx context.Context, seq iter.Seq2[FzNew, error], selectCols ...uint64) ([]FzOut, error) {
+func (q *Queries) FzInsertRetStream(ctx context.Context, seq iter.Seq2[FzNew, error], selectCols ...FzInsertRetCols) ([]FzOut, error) {
 	return runtime.Collect(q.FzInsertRetStreamSeq(ctx, seq, selectCols...))
 }
 
+// FzDeleteRetCols selects output columns of FzDeleteRet: OR the FzDeleteRetCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// runtime.ErrInvalidArgument.
+type FzDeleteRetCols uint64
+
 const (
-	FzDeleteRetColID   uint64 = 1 << 0
-	FzDeleteRetColK1   uint64 = 1 << 1
-	FzDeleteRetColsAll uint64 = (1 << 2) - 1
+	FzDeleteRetColID   FzDeleteRetCols = 1 << 0
+	FzDeleteRetColK1   FzDeleteRetCols = 1 << 1
+	FzDeleteRetColsAll FzDeleteRetCols = (1 << 2) - 1
 )
 
 type FzDeleteRetParams struct {
 	IDs        []int64
 	Tag        string
 	OnlyTag    bool
-	SelectCols uint64
+	SelectCols FzDeleteRetCols
 }
 
 var descFzDeleteRet = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
@@ -5188,6 +5350,9 @@ var descFzDeleteRet = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescri
 func expandFzDeleteRetParams(dst *[]any, dialect runtime.Dialect, p FzDeleteRetParams) error {
 	_ = dialect
 	_ = p
+	if err := runtime.CheckCols("FzDeleteRet", uint64(p.SelectCols), uint64(FzDeleteRetColsAll)); err != nil {
+		return err
+	}
 	if len(p.IDs) == 0 {
 		return runtime.ErrEmptySliceParam
 	}
@@ -5217,8 +5382,8 @@ func expandFzDeleteRetArgs(dst *[]any, dialect runtime.Dialect, params any) erro
 func computeFzDeleteRetKey(p FzDeleteRetParams) (runtime.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	colMask = p.SelectCols & FzDeleteRetColsAll
-	if colMask == FzDeleteRetColsAll {
+	colMask = uint64(p.SelectCols & FzDeleteRetColsAll)
+	if colMask == uint64(FzDeleteRetColsAll) {
 		colMask = 0
 	}
 	var flagMask uint64
@@ -5244,7 +5409,7 @@ func scanFzDeleteRetRow(scanner interface{ Scan(...any) error }, dst *FzOut, col
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
-		effMask = FzDeleteRetColsAll
+		effMask = uint64(FzDeleteRetColsAll)
 	}
 	if (effMask & (1 << 0)) != 0 {
 		scanBuf[scanCount] = &item.ID
@@ -5457,10 +5622,15 @@ func (q *Queries) FzDeleteRetStream(ctx context.Context, p FzDeleteRetParams, se
 	return runtime.Collect(q.FzDeleteRetStreamSeq(ctx, p, seq))
 }
 
+// FzBumpRetCols selects output columns of FzBumpRet: OR the FzBumpRetCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// runtime.ErrInvalidArgument.
+type FzBumpRetCols uint64
+
 const (
-	FzBumpRetColID   uint64 = 1 << 0
-	FzBumpRetColK1   uint64 = 1 << 1
-	FzBumpRetColsAll uint64 = (1 << 2) - 1
+	FzBumpRetColID   FzBumpRetCols = 1 << 0
+	FzBumpRetColK1   FzBumpRetCols = 1 << 1
+	FzBumpRetColsAll FzBumpRetCols = (1 << 2) - 1
 )
 
 type FzBumpRetParams struct {
@@ -5468,7 +5638,7 @@ type FzBumpRetParams struct {
 	IDs        []int64
 	Grp        int64
 	OnlyGrp    bool
-	SelectCols uint64
+	SelectCols FzBumpRetCols
 }
 
 var descFzBumpRet = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
@@ -5498,6 +5668,9 @@ var descFzBumpRet = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescript
 func expandFzBumpRetParams(dst *[]any, dialect runtime.Dialect, p FzBumpRetParams) error {
 	_ = dialect
 	_ = p
+	if err := runtime.CheckCols("FzBumpRet", uint64(p.SelectCols), uint64(FzBumpRetColsAll)); err != nil {
+		return err
+	}
 	*dst = append(*dst, p.Delta)
 	*dst = append(*dst, p.Delta)
 	if len(p.IDs) == 0 {
@@ -5529,8 +5702,8 @@ func expandFzBumpRetArgs(dst *[]any, dialect runtime.Dialect, params any) error 
 func computeFzBumpRetKey(p FzBumpRetParams) (runtime.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	colMask = p.SelectCols & FzBumpRetColsAll
-	if colMask == FzBumpRetColsAll {
+	colMask = uint64(p.SelectCols & FzBumpRetColsAll)
+	if colMask == uint64(FzBumpRetColsAll) {
 		colMask = 0
 	}
 	var flagMask uint64
@@ -5556,7 +5729,7 @@ func scanFzBumpRetRow(scanner interface{ Scan(...any) error }, dst *FzOut, colMa
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
-		effMask = FzBumpRetColsAll
+		effMask = uint64(FzBumpRetColsAll)
 	}
 	if (effMask & (1 << 0)) != 0 {
 		scanBuf[scanCount] = &item.ID

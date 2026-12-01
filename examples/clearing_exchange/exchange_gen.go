@@ -276,6 +276,8 @@ func isstringAscSorted(s []string) bool {
 	return true
 }
 
+// MarginAccount is a row of the statements that return it. A field the call did not fill holds its zero value:
+// a column left out of the call's SelectCols mask.
 type MarginAccount struct {
 	FirmID           int64
 	AccountID        int64
@@ -287,6 +289,8 @@ type MarginAccount struct {
 	UpdatedSeq       int64
 }
 
+// OrderAck is a row of the statements that return it. A field the call did not fill holds its zero value:
+// a column left out of the call's SelectCols mask.
 type OrderAck struct {
 	OrderID    int64
 	FirmID     int64
@@ -296,6 +300,8 @@ type OrderAck struct {
 	UpdatedSeq int64
 }
 
+// OpenOrderRow is a row of the statements that return it. A field the call did not fill holds its zero value:
+// a column left out of the call's SelectCols mask.
 type OpenOrderRow struct {
 	OrderID         int64
 	FirmID          int64
@@ -307,6 +313,9 @@ type OpenOrderRow struct {
 	Status          string
 }
 
+// RiskPositionView is a row of the statements that return it. A field the call did not fill holds its zero value:
+// a column left out of the call's SelectCols mask.
+// A column of an optional block (DeltaBps, GammaBps, FirmName, RegulatorCode) is filled only when the flag of its block is true.
 type RiskPositionView struct {
 	PositionID         int64
 	FirmID             int64
@@ -709,22 +718,27 @@ func (q *Queries) ApplyMarginSettlementsStream(ctx context.Context, seq iter.Seq
 	return batchRes, nil
 }
 
+// GetMarginAccountCols selects output columns of GetMarginAccount: OR the GetMarginAccountCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// runtime.ErrInvalidArgument.
+type GetMarginAccountCols uint64
+
 const (
-	GetMarginAccountColFirmID           uint64 = 1 << 0
-	GetMarginAccountColAccountID        uint64 = 1 << 1
-	GetMarginAccountColStatus           uint64 = 1 << 2
-	GetMarginAccountColCollateralCents  uint64 = 1 << 3
-	GetMarginAccountColRealizedPnlCents uint64 = 1 << 4
-	GetMarginAccountColMarginRatioBps   uint64 = 1 << 5
-	GetMarginAccountColKycVerified      uint64 = 1 << 6
-	GetMarginAccountColUpdatedSeq       uint64 = 1 << 7
-	GetMarginAccountColsAll             uint64 = (1 << 8) - 1
+	GetMarginAccountColFirmID           GetMarginAccountCols = 1 << 0
+	GetMarginAccountColAccountID        GetMarginAccountCols = 1 << 1
+	GetMarginAccountColStatus           GetMarginAccountCols = 1 << 2
+	GetMarginAccountColCollateralCents  GetMarginAccountCols = 1 << 3
+	GetMarginAccountColRealizedPnlCents GetMarginAccountCols = 1 << 4
+	GetMarginAccountColMarginRatioBps   GetMarginAccountCols = 1 << 5
+	GetMarginAccountColKycVerified      GetMarginAccountCols = 1 << 6
+	GetMarginAccountColUpdatedSeq       GetMarginAccountCols = 1 << 7
+	GetMarginAccountColsAll             GetMarginAccountCols = (1 << 8) - 1
 )
 
 type paramsGetMarginAccount struct {
 	FirmID     int64
 	AccountID  int64
-	SelectCols uint64
+	SelectCols GetMarginAccountCols
 }
 
 var descGetMarginAccount = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
@@ -746,6 +760,9 @@ var descGetMarginAccount = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryD
 func expandGetMarginAccountParams(dst *[]any, dialect runtime.Dialect, p paramsGetMarginAccount) error {
 	_ = dialect
 	_ = p
+	if err := runtime.CheckCols("GetMarginAccount", uint64(p.SelectCols), uint64(GetMarginAccountColsAll)); err != nil {
+		return err
+	}
 	*dst = append(*dst, p.FirmID)
 	*dst = append(*dst, p.AccountID)
 	return nil
@@ -758,8 +775,8 @@ func expandGetMarginAccountArgs(dst *[]any, dialect runtime.Dialect, params any)
 func computeGetMarginAccountKey(p paramsGetMarginAccount) (runtime.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	colMask = p.SelectCols & GetMarginAccountColsAll
-	if colMask == GetMarginAccountColsAll {
+	colMask = uint64(p.SelectCols & GetMarginAccountColsAll)
+	if colMask == uint64(GetMarginAccountColsAll) {
 		colMask = 0
 	}
 	var flagMask uint64
@@ -772,7 +789,7 @@ func computeGetMarginAccountKey(p paramsGetMarginAccount) (runtime.VariantKey, u
 }
 
 // GetMarginAccountQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func GetMarginAccountQuery(firmID int64, accountID int64, selectCols ...uint64) runtime.Query {
+func GetMarginAccountQuery(firmID int64, accountID int64, selectCols ...GetMarginAccountCols) runtime.Query {
 	p := paramsGetMarginAccount{
 		FirmID:     firmID,
 		AccountID:  accountID,
@@ -794,7 +811,7 @@ func scanGetMarginAccountRow(scanner interface{ Scan(...any) error }, dst *Margi
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
-		effMask = GetMarginAccountColsAll
+		effMask = uint64(GetMarginAccountColsAll)
 	}
 	if (effMask & (1 << 0)) != 0 {
 		scanBuf[scanCount] = &item.FirmID
@@ -836,7 +853,7 @@ func scanGetMarginAccountRow(scanner interface{ Scan(...any) error }, dst *Margi
 	return nil
 }
 
-func (q *Queries) GetMarginAccount(ctx context.Context, firmID int64, accountID int64, selectCols ...uint64) (MarginAccount, error) {
+func (q *Queries) GetMarginAccount(ctx context.Context, firmID int64, accountID int64, selectCols ...GetMarginAccountCols) (MarginAccount, error) {
 	var zero MarginAccount
 	p := paramsGetMarginAccount{
 		FirmID:     firmID,
@@ -847,7 +864,9 @@ func (q *Queries) GetMarginAccount(ctx context.Context, firmID int64, accountID 
 	_ = colMask
 	argBuf := runtime.AcquireArgsCap(approxArgs)
 	defer runtime.ReleaseArgs(argBuf)
-	_ = expandGetMarginAccountParams(argBuf, sqlDialect, p)
+	if err := expandGetMarginAccountParams(argBuf, sqlDialect, p); err != nil {
+		return zero, err
+	}
 	in := runtime.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -865,7 +884,7 @@ func (q *Queries) GetMarginAccount(ctx context.Context, firmID int64, accountID 
 	return item, nil
 }
 
-func (pl *Pipeline) GetMarginAccount(firmID int64, accountID int64, selectCols ...uint64) *runtime.RowFuture[MarginAccount] {
+func (pl *Pipeline) GetMarginAccount(firmID int64, accountID int64, selectCols ...GetMarginAccountCols) *runtime.RowFuture[MarginAccount] {
 	p := paramsGetMarginAccount{
 		FirmID:     firmID,
 		AccountID:  accountID,
@@ -1094,20 +1113,25 @@ func (pl *Pipeline) SetAccountStatus(status string, seqParam int64, firmID int64
 	return pl.p.QueueExec(descSetAccountStatus.StmtID, descSetAccountStatus, in, vk, slot, argBuf, expandErr)
 }
 
+// IngestOrdersCols selects output columns of IngestOrders: OR the IngestOrdersCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// runtime.ErrInvalidArgument.
+type IngestOrdersCols uint64
+
 const (
-	IngestOrdersColOrderID    uint64 = 1 << 0
-	IngestOrdersColFirmID     uint64 = 1 << 1
-	IngestOrdersColAccountID  uint64 = 1 << 2
-	IngestOrdersColSymbol     uint64 = 1 << 3
-	IngestOrdersColStatus     uint64 = 1 << 4
-	IngestOrdersColUpdatedSeq uint64 = 1 << 5
-	IngestOrdersColsAll       uint64 = (1 << 6) - 1
+	IngestOrdersColOrderID    IngestOrdersCols = 1 << 0
+	IngestOrdersColFirmID     IngestOrdersCols = 1 << 1
+	IngestOrdersColAccountID  IngestOrdersCols = 1 << 2
+	IngestOrdersColSymbol     IngestOrdersCols = 1 << 3
+	IngestOrdersColStatus     IngestOrdersCols = 1 << 4
+	IngestOrdersColUpdatedSeq IngestOrdersCols = 1 << 5
+	IngestOrdersColsAll       IngestOrdersCols = (1 << 6) - 1
 )
 
 type paramsIngestOrders struct {
 	Rows       []OrderSubmission
 	EpochSeq   int64
-	SelectCols uint64
+	SelectCols IngestOrdersCols
 }
 
 var descIngestOrders = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
@@ -1130,6 +1154,9 @@ var descIngestOrders = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescr
 func expandIngestOrdersParams(dst *[]any, dialect runtime.Dialect, p paramsIngestOrders) error {
 	_ = dialect
 	_ = p
+	if err := runtime.CheckCols("IngestOrders", uint64(p.SelectCols), uint64(IngestOrdersColsAll)); err != nil {
+		return err
+	}
 	if len(p.Rows) == 0 {
 		return runtime.ErrEmptySliceParam
 	}
@@ -1173,8 +1200,8 @@ func expandIngestOrdersArgs(dst *[]any, dialect runtime.Dialect, params any) err
 func computeIngestOrdersKey(p paramsIngestOrders) (runtime.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	colMask = p.SelectCols & IngestOrdersColsAll
-	if colMask == IngestOrdersColsAll {
+	colMask = uint64(p.SelectCols & IngestOrdersColsAll)
+	if colMask == uint64(IngestOrdersColsAll) {
 		colMask = 0
 	}
 	var flagMask uint64
@@ -1197,7 +1224,7 @@ func scanIngestOrdersRow(scanner interface{ Scan(...any) error }, dst *OrderAck,
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
-		effMask = IngestOrdersColsAll
+		effMask = uint64(IngestOrdersColsAll)
 	}
 	if (effMask & (1 << 0)) != 0 {
 		scanBuf[scanCount] = &item.OrderID
@@ -1231,7 +1258,7 @@ func scanIngestOrdersRow(scanner interface{ Scan(...any) error }, dst *OrderAck,
 	return nil
 }
 
-func (q *Queries) IngestOrders(ctx context.Context, rows []OrderSubmission, epochSeq int64, selectCols ...uint64) ([]OrderAck, error) {
+func (q *Queries) IngestOrders(ctx context.Context, rows []OrderSubmission, epochSeq int64, selectCols ...IngestOrdersCols) ([]OrderAck, error) {
 	if len(rows) == 0 {
 		return nil, nil
 	}
@@ -1268,7 +1295,7 @@ func (q *Queries) IngestOrders(ctx context.Context, rows []OrderSubmission, epoc
 	return out, err
 }
 
-func (q *Queries) IngestOrdersSeq(ctx context.Context, rows []OrderSubmission, epochSeq int64, selectCols ...uint64) iter.Seq2[OrderAck, error] {
+func (q *Queries) IngestOrdersSeq(ctx context.Context, rows []OrderSubmission, epochSeq int64, selectCols ...IngestOrdersCols) iter.Seq2[OrderAck, error] {
 	return func(yield func(OrderAck, error) bool) {
 		var zero OrderAck
 		totalRows := len(rows)
@@ -1356,7 +1383,7 @@ func (q *Queries) IngestOrdersSeq(ctx context.Context, rows []OrderSubmission, e
 	}
 }
 
-func (pl *Pipeline) IngestOrders(rows []OrderSubmission, epochSeq int64, selectCols ...uint64) *runtime.SliceFuture[OrderAck] {
+func (pl *Pipeline) IngestOrders(rows []OrderSubmission, epochSeq int64, selectCols ...IngestOrdersCols) *runtime.SliceFuture[OrderAck] {
 	if len(rows) == 0 {
 		return runtime.QueueSliceNoop[OrderAck](pl.p)
 	}
@@ -1386,7 +1413,7 @@ func (pl *Pipeline) IngestOrders(rows []OrderSubmission, epochSeq int64, selectC
 // IngestOrdersStreamSeq runs IngestOrders over the Rows rows pulled from seq, in chunks, and yields their rows in order.
 // seq provides the rows of the collection parameter.
 // An empty seq inserts nothing (a successful no-op).
-func (q *Queries) IngestOrdersStreamSeq(ctx context.Context, seq iter.Seq2[OrderSubmission, error], epochSeq int64, selectCols ...uint64) iter.Seq2[OrderAck, error] {
+func (q *Queries) IngestOrdersStreamSeq(ctx context.Context, seq iter.Seq2[OrderSubmission, error], epochSeq int64, selectCols ...IngestOrdersCols) iter.Seq2[OrderAck, error] {
 	return func(yield func(OrderAck, error) bool) {
 		var zero OrderAck
 		if seq == nil {
@@ -1436,25 +1463,30 @@ func (q *Queries) IngestOrdersStreamSeq(ctx context.Context, seq iter.Seq2[Order
 // IngestOrdersStream runs IngestOrders over the Rows rows pulled from seq, in chunks, and returns their rows in order.
 // seq provides the rows of the collection parameter.
 // An empty seq inserts nothing (a successful no-op).
-func (q *Queries) IngestOrdersStream(ctx context.Context, seq iter.Seq2[OrderSubmission, error], epochSeq int64, selectCols ...uint64) ([]OrderAck, error) {
+func (q *Queries) IngestOrdersStream(ctx context.Context, seq iter.Seq2[OrderSubmission, error], epochSeq int64, selectCols ...IngestOrdersCols) ([]OrderAck, error) {
 	return runtime.Collect(q.IngestOrdersStreamSeq(ctx, seq, epochSeq, selectCols...))
 }
 
+// CancelOrdersByIDsCols selects output columns of CancelOrdersByIDs: OR the CancelOrdersByIDsCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// runtime.ErrInvalidArgument.
+type CancelOrdersByIDsCols uint64
+
 const (
-	CancelOrdersByIDsColOrderID    uint64 = 1 << 0
-	CancelOrdersByIDsColFirmID     uint64 = 1 << 1
-	CancelOrdersByIDsColAccountID  uint64 = 1 << 2
-	CancelOrdersByIDsColSymbol     uint64 = 1 << 3
-	CancelOrdersByIDsColStatus     uint64 = 1 << 4
-	CancelOrdersByIDsColUpdatedSeq uint64 = 1 << 5
-	CancelOrdersByIDsColsAll       uint64 = (1 << 6) - 1
+	CancelOrdersByIDsColOrderID    CancelOrdersByIDsCols = 1 << 0
+	CancelOrdersByIDsColFirmID     CancelOrdersByIDsCols = 1 << 1
+	CancelOrdersByIDsColAccountID  CancelOrdersByIDsCols = 1 << 2
+	CancelOrdersByIDsColSymbol     CancelOrdersByIDsCols = 1 << 3
+	CancelOrdersByIDsColStatus     CancelOrdersByIDsCols = 1 << 4
+	CancelOrdersByIDsColUpdatedSeq CancelOrdersByIDsCols = 1 << 5
+	CancelOrdersByIDsColsAll       CancelOrdersByIDsCols = (1 << 6) - 1
 )
 
 type paramsCancelOrdersByIDs struct {
 	CancelSeq  int64
 	FirmID     int64
 	OrderIDs   []int64
-	SelectCols uint64
+	SelectCols CancelOrdersByIDsCols
 }
 
 var descCancelOrdersByIDs = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
@@ -1478,6 +1510,9 @@ var descCancelOrdersByIDs = runtime.RegisterDescriptor(sqlEngine, &runtime.Query
 func expandCancelOrdersByIDsParams(dst *[]any, dialect runtime.Dialect, p paramsCancelOrdersByIDs) error {
 	_ = dialect
 	_ = p
+	if err := runtime.CheckCols("CancelOrdersByIDs", uint64(p.SelectCols), uint64(CancelOrdersByIDsColsAll)); err != nil {
+		return err
+	}
 	*dst = append(*dst, p.CancelSeq)
 	*dst = append(*dst, p.FirmID)
 	if len(p.OrderIDs) == 0 {
@@ -1506,8 +1541,8 @@ func expandCancelOrdersByIDsArgs(dst *[]any, dialect runtime.Dialect, params any
 func computeCancelOrdersByIDsKey(p paramsCancelOrdersByIDs) (runtime.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	colMask = p.SelectCols & CancelOrdersByIDsColsAll
-	if colMask == CancelOrdersByIDsColsAll {
+	colMask = uint64(p.SelectCols & CancelOrdersByIDsColsAll)
+	if colMask == uint64(CancelOrdersByIDsColsAll) {
 		colMask = 0
 	}
 	var flagMask uint64
@@ -1530,7 +1565,7 @@ func scanCancelOrdersByIDsRow(scanner interface{ Scan(...any) error }, dst *Orde
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
-		effMask = CancelOrdersByIDsColsAll
+		effMask = uint64(CancelOrdersByIDsColsAll)
 	}
 	if (effMask & (1 << 0)) != 0 {
 		scanBuf[scanCount] = &item.OrderID
@@ -1564,7 +1599,7 @@ func scanCancelOrdersByIDsRow(scanner interface{ Scan(...any) error }, dst *Orde
 	return nil
 }
 
-func (q *Queries) CancelOrdersByIDs(ctx context.Context, cancelSeq int64, firmID int64, orderIDs []int64, selectCols ...uint64) ([]OrderAck, error) {
+func (q *Queries) CancelOrdersByIDs(ctx context.Context, cancelSeq int64, firmID int64, orderIDs []int64, selectCols ...CancelOrdersByIDsCols) ([]OrderAck, error) {
 	totalRows := len(orderIDs)
 	p := paramsCancelOrdersByIDs{
 		CancelSeq:  cancelSeq,
@@ -1599,7 +1634,7 @@ func (q *Queries) CancelOrdersByIDs(ctx context.Context, cancelSeq int64, firmID
 	return out, err
 }
 
-func (q *Queries) CancelOrdersByIDsSeq(ctx context.Context, cancelSeq int64, firmID int64, orderIDs []int64, selectCols ...uint64) iter.Seq2[OrderAck, error] {
+func (q *Queries) CancelOrdersByIDsSeq(ctx context.Context, cancelSeq int64, firmID int64, orderIDs []int64, selectCols ...CancelOrdersByIDsCols) iter.Seq2[OrderAck, error] {
 	return func(yield func(OrderAck, error) bool) {
 		var zero OrderAck
 		totalRows := len(orderIDs)
@@ -1682,7 +1717,7 @@ func (q *Queries) CancelOrdersByIDsSeq(ctx context.Context, cancelSeq int64, fir
 	}
 }
 
-func (pl *Pipeline) CancelOrdersByIDs(cancelSeq int64, firmID int64, orderIDs []int64, selectCols ...uint64) *runtime.SliceFuture[OrderAck] {
+func (pl *Pipeline) CancelOrdersByIDs(cancelSeq int64, firmID int64, orderIDs []int64, selectCols ...CancelOrdersByIDsCols) *runtime.SliceFuture[OrderAck] {
 	p := paramsCancelOrdersByIDs{
 		CancelSeq:  cancelSeq,
 		FirmID:     firmID,
@@ -1710,7 +1745,7 @@ func (pl *Pipeline) CancelOrdersByIDs(cancelSeq int64, firmID int64, orderIDs []
 // CancelOrdersByIDsStreamSeq runs CancelOrdersByIDs over the OrderIDs rows pulled from seq, in chunks, and yields their rows in order.
 // seq provides the rows of the collection parameter.
 // An empty seq is runtime.ErrEmptySliceParam, like an empty IN list.
-func (q *Queries) CancelOrdersByIDsStreamSeq(ctx context.Context, cancelSeq int64, firmID int64, seq iter.Seq2[int64, error], selectCols ...uint64) iter.Seq2[OrderAck, error] {
+func (q *Queries) CancelOrdersByIDsStreamSeq(ctx context.Context, cancelSeq int64, firmID int64, seq iter.Seq2[int64, error], selectCols ...CancelOrdersByIDsCols) iter.Seq2[OrderAck, error] {
 	return func(yield func(OrderAck, error) bool) {
 		var zero OrderAck
 		if seq == nil {
@@ -1766,27 +1801,32 @@ func (q *Queries) CancelOrdersByIDsStreamSeq(ctx context.Context, cancelSeq int6
 // CancelOrdersByIDsStream runs CancelOrdersByIDs over the OrderIDs rows pulled from seq, in chunks, and returns their rows in order.
 // seq provides the rows of the collection parameter.
 // An empty seq is runtime.ErrEmptySliceParam, like an empty IN list.
-func (q *Queries) CancelOrdersByIDsStream(ctx context.Context, cancelSeq int64, firmID int64, seq iter.Seq2[int64, error], selectCols ...uint64) ([]OrderAck, error) {
+func (q *Queries) CancelOrdersByIDsStream(ctx context.Context, cancelSeq int64, firmID int64, seq iter.Seq2[int64, error], selectCols ...CancelOrdersByIDsCols) ([]OrderAck, error) {
 	return runtime.Collect(q.CancelOrdersByIDsStreamSeq(ctx, cancelSeq, firmID, seq, selectCols...))
 }
 
+// ListOpenOrdersForSymbolCols selects output columns of ListOpenOrdersForSymbol: OR the ListOpenOrdersForSymbolCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// runtime.ErrInvalidArgument.
+type ListOpenOrdersForSymbolCols uint64
+
 const (
-	ListOpenOrdersForSymbolColOrderID         uint64 = 1 << 0
-	ListOpenOrdersForSymbolColFirmID          uint64 = 1 << 1
-	ListOpenOrdersForSymbolColAccountID       uint64 = 1 << 2
-	ListOpenOrdersForSymbolColSymbol          uint64 = 1 << 3
-	ListOpenOrdersForSymbolColSide            uint64 = 1 << 4
-	ListOpenOrdersForSymbolColLimitPriceCents uint64 = 1 << 5
-	ListOpenOrdersForSymbolColQuantity        uint64 = 1 << 6
-	ListOpenOrdersForSymbolColStatus          uint64 = 1 << 7
-	ListOpenOrdersForSymbolColsAll            uint64 = (1 << 8) - 1
+	ListOpenOrdersForSymbolColOrderID         ListOpenOrdersForSymbolCols = 1 << 0
+	ListOpenOrdersForSymbolColFirmID          ListOpenOrdersForSymbolCols = 1 << 1
+	ListOpenOrdersForSymbolColAccountID       ListOpenOrdersForSymbolCols = 1 << 2
+	ListOpenOrdersForSymbolColSymbol          ListOpenOrdersForSymbolCols = 1 << 3
+	ListOpenOrdersForSymbolColSide            ListOpenOrdersForSymbolCols = 1 << 4
+	ListOpenOrdersForSymbolColLimitPriceCents ListOpenOrdersForSymbolCols = 1 << 5
+	ListOpenOrdersForSymbolColQuantity        ListOpenOrdersForSymbolCols = 1 << 6
+	ListOpenOrdersForSymbolColStatus          ListOpenOrdersForSymbolCols = 1 << 7
+	ListOpenOrdersForSymbolColsAll            ListOpenOrdersForSymbolCols = (1 << 8) - 1
 )
 
 type paramsListOpenOrdersForSymbol struct {
 	Symbol     string
 	Side       string
 	Limit      int64
-	SelectCols uint64
+	SelectCols ListOpenOrdersForSymbolCols
 }
 
 var descListOpenOrdersForSymbol = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
@@ -1811,6 +1851,9 @@ var descListOpenOrdersForSymbol = runtime.RegisterDescriptor(sqlEngine, &runtime
 func expandListOpenOrdersForSymbolParams(dst *[]any, dialect runtime.Dialect, p paramsListOpenOrdersForSymbol) error {
 	_ = dialect
 	_ = p
+	if err := runtime.CheckCols("ListOpenOrdersForSymbol", uint64(p.SelectCols), uint64(ListOpenOrdersForSymbolColsAll)); err != nil {
+		return err
+	}
 	*dst = append(*dst, p.Symbol)
 	*dst = append(*dst, p.Side)
 	*dst = append(*dst, p.Limit)
@@ -1824,8 +1867,8 @@ func expandListOpenOrdersForSymbolArgs(dst *[]any, dialect runtime.Dialect, para
 func computeListOpenOrdersForSymbolKey(p paramsListOpenOrdersForSymbol) (runtime.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	colMask = p.SelectCols & ListOpenOrdersForSymbolColsAll
-	if colMask == ListOpenOrdersForSymbolColsAll {
+	colMask = uint64(p.SelectCols & ListOpenOrdersForSymbolColsAll)
+	if colMask == uint64(ListOpenOrdersForSymbolColsAll) {
 		colMask = 0
 	}
 	var flagMask uint64
@@ -1838,7 +1881,7 @@ func computeListOpenOrdersForSymbolKey(p paramsListOpenOrdersForSymbol) (runtime
 }
 
 // ListOpenOrdersForSymbolQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func ListOpenOrdersForSymbolQuery(symbol string, side string, limit int64, selectCols ...uint64) runtime.Query {
+func ListOpenOrdersForSymbolQuery(symbol string, side string, limit int64, selectCols ...ListOpenOrdersForSymbolCols) runtime.Query {
 	p := paramsListOpenOrdersForSymbol{
 		Symbol:     symbol,
 		Side:       side,
@@ -1861,7 +1904,7 @@ func scanListOpenOrdersForSymbolRow(scanner interface{ Scan(...any) error }, dst
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
-		effMask = ListOpenOrdersForSymbolColsAll
+		effMask = uint64(ListOpenOrdersForSymbolColsAll)
 	}
 	if (effMask & (1 << 0)) != 0 {
 		scanBuf[scanCount] = &item.OrderID
@@ -1903,11 +1946,11 @@ func scanListOpenOrdersForSymbolRow(scanner interface{ Scan(...any) error }, dst
 	return nil
 }
 
-func (q *Queries) ListOpenOrdersForSymbol(ctx context.Context, symbol string, side string, limit int64, selectCols ...uint64) ([]OpenOrderRow, error) {
+func (q *Queries) ListOpenOrdersForSymbol(ctx context.Context, symbol string, side string, limit int64, selectCols ...ListOpenOrdersForSymbolCols) ([]OpenOrderRow, error) {
 	return runtime.Collect(q.ListOpenOrdersForSymbolSeq(ctx, symbol, side, limit, selectCols...))
 }
 
-func (q *Queries) ListOpenOrdersForSymbolSeq(ctx context.Context, symbol string, side string, limit int64, selectCols ...uint64) iter.Seq2[OpenOrderRow, error] {
+func (q *Queries) ListOpenOrdersForSymbolSeq(ctx context.Context, symbol string, side string, limit int64, selectCols ...ListOpenOrdersForSymbolCols) iter.Seq2[OpenOrderRow, error] {
 	return func(yield func(OpenOrderRow, error) bool) {
 		var zero OpenOrderRow
 		p := paramsListOpenOrdersForSymbol{
@@ -1920,7 +1963,10 @@ func (q *Queries) ListOpenOrdersForSymbolSeq(ctx context.Context, symbol string,
 		_ = colMask
 		argBuf := runtime.AcquireArgsCap(approxArgs)
 		defer runtime.ReleaseArgs(argBuf)
-		_ = expandListOpenOrdersForSymbolParams(argBuf, sqlDialect, p)
+		if err := expandListOpenOrdersForSymbolParams(argBuf, sqlDialect, p); err != nil {
+			yield(zero, err)
+			return
+		}
 		in := runtime.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -1950,7 +1996,7 @@ func (q *Queries) ListOpenOrdersForSymbolSeq(ctx context.Context, symbol string,
 	}
 }
 
-func (pl *Pipeline) ListOpenOrdersForSymbol(symbol string, side string, limit int64, selectCols ...uint64) *runtime.SliceFuture[OpenOrderRow] {
+func (pl *Pipeline) ListOpenOrdersForSymbol(symbol string, side string, limit int64, selectCols ...ListOpenOrdersForSymbolCols) *runtime.SliceFuture[OpenOrderRow] {
 	p := paramsListOpenOrdersForSymbol{
 		Symbol:     symbol,
 		Side:       side,
@@ -2864,64 +2910,91 @@ func FilteredPositionsSubqueryQuery(p FilteredPositionsSubqueryParams) runtime.Q
 	return runtime.NewQuery(descFilteredPositionsSubquery, in, p, expandFilteredPositionsSubqueryArgs)
 }
 
-const (
-	QueryRiskPositionsPageColPositionID         uint64 = 1 << 0
-	QueryRiskPositionsPageColFirmID             uint64 = 1 << 1
-	QueryRiskPositionsPageColAccountID          uint64 = 1 << 2
-	QueryRiskPositionsPageColSymbol             uint64 = 1 << 3
-	QueryRiskPositionsPageColNetQuantity        uint64 = 1 << 4
-	QueryRiskPositionsPageColNotionalCents      uint64 = 1 << 5
-	QueryRiskPositionsPageColUnrealizedPnlCents uint64 = 1 << 6
-	QueryRiskPositionsPageColUpdatedSeq         uint64 = 1 << 7
-	QueryRiskPositionsPageColsAll               uint64 = (1 << 8) - 1
-)
-
-type QueryRiskPositionsPageSortCol uint8
-
-// QueryRiskPositionsPageSortTerm is a sort column with a direction, accepted by OrderQueryRiskPositionsPage.
-type QueryRiskPositionsPageSortTerm uint8
-
-func (c QueryRiskPositionsPageSortCol) Asc() QueryRiskPositionsPageSortTerm {
-	return QueryRiskPositionsPageSortTerm(runtime.Asc(uint8(c)))
-}
-func (c QueryRiskPositionsPageSortCol) Desc() QueryRiskPositionsPageSortTerm {
-	return QueryRiskPositionsPageSortTerm(runtime.Desc(uint8(c)))
-}
+// QueryRiskPositionsPageCols selects output columns of QueryRiskPositionsPage: OR the QueryRiskPositionsPageCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// runtime.ErrInvalidArgument.
+type QueryRiskPositionsPageCols uint64
 
 const (
-	QueryRiskPositionsPageOrderByNotionalCents      QueryRiskPositionsPageSortCol = 0
-	QueryRiskPositionsPageOrderByUnrealizedPnlCents QueryRiskPositionsPageSortCol = 1
-	QueryRiskPositionsPageOrderByUpdatedSeq         QueryRiskPositionsPageSortCol = 2
-	QueryRiskPositionsPageOrderByPositionID         QueryRiskPositionsPageSortCol = 3
+	QueryRiskPositionsPageColPositionID         QueryRiskPositionsPageCols = 1 << 0
+	QueryRiskPositionsPageColFirmID             QueryRiskPositionsPageCols = 1 << 1
+	QueryRiskPositionsPageColAccountID          QueryRiskPositionsPageCols = 1 << 2
+	QueryRiskPositionsPageColSymbol             QueryRiskPositionsPageCols = 1 << 3
+	QueryRiskPositionsPageColNetQuantity        QueryRiskPositionsPageCols = 1 << 4
+	QueryRiskPositionsPageColNotionalCents      QueryRiskPositionsPageCols = 1 << 5
+	QueryRiskPositionsPageColUnrealizedPnlCents QueryRiskPositionsPageCols = 1 << 6
+	QueryRiskPositionsPageColUpdatedSeq         QueryRiskPositionsPageCols = 1 << 7
+	QueryRiskPositionsPageColsAll               QueryRiskPositionsPageCols = (1 << 8) - 1
 )
 
-func OrderQueryRiskPositionsPage(terms ...QueryRiskPositionsPageSortTerm) runtime.Order {
-	return runtime.PackOrder(terms...)
+// QueryRiskPositionsPageOrderCol is a sort column of QueryRiskPositionsPage: QueryRiskPositionsPageOrderBy<Col>.Asc() or .Desc() gives it a direction.
+type QueryRiskPositionsPageOrderCol uint8
+
+// QueryRiskPositionsPageOrderTerm is a sort column with a direction, accepted by QueryRiskPositionsPageOrderOf.
+type QueryRiskPositionsPageOrderTerm uint8
+
+func (c QueryRiskPositionsPageOrderCol) Asc() QueryRiskPositionsPageOrderTerm {
+	return QueryRiskPositionsPageOrderTerm(runtime.Asc(uint8(c)))
+}
+func (c QueryRiskPositionsPageOrderCol) Desc() QueryRiskPositionsPageOrderTerm {
+	return QueryRiskPositionsPageOrderTerm(runtime.Desc(uint8(c)))
 }
 
-// NewSeekQueryRiskPositionsPage returns the keyset cursor positioned after the row whose sort columns (notional_cents, unrealized_pnl_cents, updated_seq, position_id) hold these
-// values, for example the values of a decoded page token.
-func NewSeekQueryRiskPositionsPage(notionalCents int64, unrealizedPnlCents int64, updatedSeq int64, positionID int64) runtime.Seek {
-	return runtime.Seek{Values: []any{notionalCents, unrealizedPnlCents, updatedSeq, positionID}}
+const (
+	QueryRiskPositionsPageOrderByNotionalCents      QueryRiskPositionsPageOrderCol = 0
+	QueryRiskPositionsPageOrderByUnrealizedPnlCents QueryRiskPositionsPageOrderCol = 1
+	QueryRiskPositionsPageOrderByUpdatedSeq         QueryRiskPositionsPageOrderCol = 2
+	QueryRiskPositionsPageOrderByPositionID         QueryRiskPositionsPageOrderCol = 3
+)
+
+// QueryRiskPositionsPageOrder is the sort of QueryRiskPositionsPage, built by QueryRiskPositionsPageOrderOf. The zero QueryRiskPositionsPageOrder sorts by the last sort column
+// ascending. A cursor (QueryRiskPositionsPageSeek) is only valid with the order it was built under.
+type QueryRiskPositionsPageOrder struct{ o runtime.Order }
+
+// QueryRiskPositionsPageOrderOf returns the sort of the given terms in their order; the last sort column, which breaks every
+// tie, is appended ascending (or descending after a descending term) when not named. A term list that repeats
+// a column makes the statement fail with runtime.ErrInvalidArgument.
+func QueryRiskPositionsPageOrderOf(terms ...QueryRiskPositionsPageOrderTerm) QueryRiskPositionsPageOrder {
+	return QueryRiskPositionsPageOrder{runtime.PackOrder(4, terms...)}
 }
 
-// SeekQueryRiskPositionsPage returns the keyset cursor positioned after row.
-func SeekQueryRiskPositionsPage(row RiskPositionView) runtime.Seek {
-	return NewSeekQueryRiskPositionsPage(row.NotionalCents, row.UnrealizedPnlCents, row.UpdatedSeq, row.PositionID)
+// QueryRiskPositionsPageSeek is the keyset cursor of QueryRiskPositionsPage: the position after one row in the sort order it was built with
+// (QueryRiskPositionsPageSeekAfter, QueryRiskPositionsPageSeekAt). It is only valid with that order: any other order makes the statement
+// fail with runtime.ErrInvalidArgument. The zero value is the first page.
+type QueryRiskPositionsPageSeek struct{ s runtime.Seek }
+
+// QueryRiskPositionsPageSeekKey holds the values of the sort columns (notional_cents, unrealized_pnl_cents, updated_seq, position_id) of the row a page follows, for
+// example the values of a decoded page token. Pass it to QueryRiskPositionsPageSeekAt.
+type QueryRiskPositionsPageSeekKey struct {
+	NotionalCents      int64
+	UnrealizedPnlCents int64
+	UpdatedSeq         int64
+	PositionID         int64
+}
+
+// QueryRiskPositionsPageSeekAt returns the cursor positioned after the row with the sort column values key, in order.
+func QueryRiskPositionsPageSeekAt(order QueryRiskPositionsPageOrder, key QueryRiskPositionsPageSeekKey) QueryRiskPositionsPageSeek {
+	return QueryRiskPositionsPageSeek{runtime.NewSeek(order.o, []any{key.NotionalCents, key.UnrealizedPnlCents, key.UpdatedSeq, key.PositionID})}
+}
+
+// QueryRiskPositionsPageSeekAfter returns the cursor positioned after row in the sort order order: the rows that follow row
+// when the rows are sorted by order. Use it with that same order as the statement's sort.
+func QueryRiskPositionsPageSeekAfter(row RiskPositionView, order QueryRiskPositionsPageOrder) QueryRiskPositionsPageSeek {
+	return QueryRiskPositionsPageSeek{runtime.NewSeek(order.o, []any{row.NotionalCents, row.UnrealizedPnlCents, row.UpdatedSeq, row.PositionID})}
 }
 
 type QueryRiskPositionsPageParams struct {
 	MatchingPositions runtime.Query
 	AccountIDs        []int64
 	MinNotionalCents  int64
-	Seek              runtime.Seek
-	Order             runtime.Order
+	Seek              QueryRiskPositionsPageSeek
+	Order             QueryRiskPositionsPageOrder
 	Limit             int64
 	IncludeGreeks     bool
 	IncludeFirmInfo   bool
 	FilterAccounts    bool
 	MinNotional       bool
-	SelectCols        uint64
+	SelectCols        QueryRiskPositionsPageCols
 }
 
 var descQueryRiskPositionsPage = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
@@ -2970,6 +3043,9 @@ var descQueryRiskPositionsPage = runtime.RegisterDescriptor(sqlEngine, &runtime.
 func expandQueryRiskPositionsPageParams(dst *[]any, dialect runtime.Dialect, p QueryRiskPositionsPageParams) error {
 	_ = dialect
 	_ = p
+	if err := runtime.CheckCols("QueryRiskPositionsPage", uint64(p.SelectCols), uint64(QueryRiskPositionsPageColsAll)); err != nil {
+		return err
+	}
 	if p.IncludeGreeks {
 	}
 	if p.IncludeFirmInfo {
@@ -3000,14 +3076,13 @@ func expandQueryRiskPositionsPageParams(dst *[]any, dialect runtime.Dialect, p Q
 	if p.MinNotional {
 		*dst = append(*dst, p.MinNotionalCents)
 	}
-	if p.Seek.IsActive() {
-		if len(p.Seek.Values) != 4 {
-			return runtime.ErrInvalidSeek
+	if p.Seek.s.IsActive() {
+		if err := runtime.AppendSeekArgs(dst, dialect, "QueryRiskPositionsPage", descQueryRiskPositionsPage.OrderCols, p.Order.o, p.Seek.s); err != nil {
+			return err
 		}
-		runtime.AppendSeekArgs(dst, dialect, p.Order, 4, p.Seek.Values)
 	}
-	if !runtime.OrderValid(p.Order) {
-		return runtime.ErrInvalidOrder
+	if err := runtime.CheckOrder("QueryRiskPositionsPage", descQueryRiskPositionsPage.OrderCols, p.Order.o); err != nil {
+		return err
 	}
 	*dst = append(*dst, p.Limit)
 	return nil
@@ -3020,11 +3095,11 @@ func expandQueryRiskPositionsPageArgs(dst *[]any, dialect runtime.Dialect, param
 func computeQueryRiskPositionsPageKey(p QueryRiskPositionsPageParams) (runtime.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	colMask = p.SelectCols & QueryRiskPositionsPageColsAll
+	colMask = uint64(p.SelectCols & QueryRiskPositionsPageColsAll)
 	if colMask != 0 {
 		colMask |= 0xe1
 	}
-	if colMask == QueryRiskPositionsPageColsAll {
+	if colMask == uint64(QueryRiskPositionsPageColsAll) {
 		colMask = 0
 	}
 	var flagMask uint64
@@ -3042,8 +3117,8 @@ func computeQueryRiskPositionsPageKey(p QueryRiskPositionsPageParams) (runtime.V
 	}
 	var orderSpec runtime.Order
 	var hasSeek bool
-	hasSeek = p.Seek.IsActive()
-	orderSpec = p.Order
+	hasSeek = p.Seek.s.IsActive()
+	orderSpec = p.Order.o
 	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 10
 	var d0 uint64
@@ -3069,8 +3144,8 @@ func QueryRiskPositionsPageQuery(p QueryRiskPositionsPageParams) runtime.Query {
 	in := runtime.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
-		OrderSpec: p.Order,
-		HasSeek:   p.Seek.IsActive(),
+		OrderSpec: p.Order.o,
+		HasSeek:   p.Seek.s.IsActive(),
 		SliceLens: sliceLensBuf[:],
 		Subs:      subsBuf[:],
 	}
@@ -3085,7 +3160,7 @@ func scanQueryRiskPositionsPageRow(scanner interface{ Scan(...any) error }, dst 
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
-		effMask = QueryRiskPositionsPageColsAll
+		effMask = uint64(QueryRiskPositionsPageColsAll)
 	}
 	if (effMask & (1 << 0)) != 0 {
 		scanBuf[scanCount] = &item.PositionID
@@ -3167,8 +3242,8 @@ func (q *Queries) QueryRiskPositionsPageSeq(ctx context.Context, p QueryRiskPosi
 		in := runtime.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
-			OrderSpec: p.Order,
-			HasSeek:   p.Seek.IsActive(),
+			OrderSpec: p.Order.o,
+			HasSeek:   p.Seek.s.IsActive(),
 			SliceLens: sliceLensBuf[:],
 			Subs:      subsBuf[:],
 		}
@@ -3210,8 +3285,8 @@ func (pl *Pipeline) QueryRiskPositionsPage(p QueryRiskPositionsPageParams) *runt
 	in := runtime.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
-		OrderSpec: p.Order,
-		HasSeek:   p.Seek.IsActive(),
+		OrderSpec: p.Order.o,
+		HasSeek:   p.Seek.s.IsActive(),
 		SliceLens: sliceLensBuf[:],
 		Subs:      subsBuf[:],
 	}

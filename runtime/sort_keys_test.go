@@ -39,7 +39,7 @@ func TestWrappedOrderedSelectCarriesItsSortKeys(t *testing.T) {
 	for _, d := range []struct {
 		name, cols, outer string // outer: the wrapper's ORDER BY, with A for its alias
 		desc              *QueryDescriptor
-		spec              uint64
+		spec              Order
 	}{
 		{"static", ", (SUM(score)) AS _sqlgen_k0, k AS _sqlgen_k1 ", " ORDER BY A._sqlgen_k0 DESC, A._sqlgen_k1", static, 0},
 		{"dynamic", ", (a.score) AS _sqlgen_k0, id AS _sqlgen_k1 ", " ORDER BY A._sqlgen_k1 DESC, A._sqlgen_k0 ASC", dynamic, 5 | 2<<orderTermBits},

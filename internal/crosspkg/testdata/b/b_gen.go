@@ -130,6 +130,8 @@ func (pl *Pipeline) If(cond runtime.PipelineCond, fn func(*Pipeline)) *runtime.I
 
 func (pl *Pipeline) arm(h *runtime.Pipeline) *Pipeline { return &Pipeline{p: h, q: pl.q} }
 
+// Item is a row of the statements that return it. A field the call did not fill holds its zero value:
+// a column left out of the call's SelectCols mask.
 type Item struct {
 	ID   int64
 	Name string
@@ -260,15 +262,20 @@ func (pl *Pipeline) Touch(name string, id int64) *runtime.ExecFuture {
 	return pl.p.QueueExec(descTouch.StmtID, descTouch, in, vk, slot, argBuf, expandErr)
 }
 
+// ListItemsCols selects output columns of ListItems: OR the ListItemsCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// runtime.ErrInvalidArgument.
+type ListItemsCols uint64
+
 const (
-	ListItemsColID   uint64 = 1 << 0
-	ListItemsColName uint64 = 1 << 1
-	ListItemsColsAll uint64 = (1 << 2) - 1
+	ListItemsColID   ListItemsCols = 1 << 0
+	ListItemsColName ListItemsCols = 1 << 1
+	ListItemsColsAll ListItemsCols = (1 << 2) - 1
 )
 
 type paramsListItems struct {
 	IDs        runtime.Query
-	SelectCols uint64
+	SelectCols ListItemsCols
 }
 
 var descListItems = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
@@ -291,6 +298,9 @@ var descListItems = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescript
 func expandListItemsParams(dst *[]any, dialect runtime.Dialect, p paramsListItems) error {
 	_ = dialect
 	_ = p
+	if err := runtime.CheckCols("ListItems", uint64(p.SelectCols), uint64(ListItemsColsAll)); err != nil {
+		return err
+	}
 	if err := p.IDs.AppendArgs(dst, sqlEngine); err != nil {
 		return err
 	}
@@ -304,8 +314,8 @@ func expandListItemsArgs(dst *[]any, dialect runtime.Dialect, params any) error 
 func computeListItemsKey(p paramsListItems) (runtime.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	colMask = p.SelectCols & ListItemsColsAll
-	if colMask == ListItemsColsAll {
+	colMask = uint64(p.SelectCols & ListItemsColsAll)
+	if colMask == uint64(ListItemsColsAll) {
 		colMask = 0
 	}
 	var flagMask uint64
@@ -320,7 +330,7 @@ func computeListItemsKey(p paramsListItems) (runtime.VariantKey, uint64, uint64,
 }
 
 // ListItemsQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func ListItemsQuery(ids runtime.Query, selectCols ...uint64) runtime.Query {
+func ListItemsQuery(ids runtime.Query, selectCols ...ListItemsCols) runtime.Query {
 	p := paramsListItems{
 		IDs:        ids,
 		SelectCols: runtime.OrCols(selectCols),
@@ -344,7 +354,7 @@ func scanListItemsRow(scanner interface{ Scan(...any) error }, dst *Item, colMas
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
-		effMask = ListItemsColsAll
+		effMask = uint64(ListItemsColsAll)
 	}
 	if (effMask & (1 << 0)) != 0 {
 		scanBuf[scanCount] = &item.ID
@@ -362,11 +372,11 @@ func scanListItemsRow(scanner interface{ Scan(...any) error }, dst *Item, colMas
 	return nil
 }
 
-func (q *Queries) ListItems(ctx context.Context, ids runtime.Query, selectCols ...uint64) ([]Item, error) {
+func (q *Queries) ListItems(ctx context.Context, ids runtime.Query, selectCols ...ListItemsCols) ([]Item, error) {
 	return runtime.Collect(q.ListItemsSeq(ctx, ids, selectCols...))
 }
 
-func (q *Queries) ListItemsSeq(ctx context.Context, ids runtime.Query, selectCols ...uint64) iter.Seq2[Item, error] {
+func (q *Queries) ListItemsSeq(ctx context.Context, ids runtime.Query, selectCols ...ListItemsCols) iter.Seq2[Item, error] {
 	return func(yield func(Item, error) bool) {
 		var zero Item
 		p := paramsListItems{
@@ -413,7 +423,7 @@ func (q *Queries) ListItemsSeq(ctx context.Context, ids runtime.Query, selectCol
 	}
 }
 
-func (pl *Pipeline) ListItems(ids runtime.Query, selectCols ...uint64) *runtime.SliceFuture[Item] {
+func (pl *Pipeline) ListItems(ids runtime.Query, selectCols ...ListItemsCols) *runtime.SliceFuture[Item] {
 	p := paramsListItems{
 		IDs:        ids,
 		SelectCols: runtime.OrCols(selectCols),

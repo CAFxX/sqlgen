@@ -97,9 +97,9 @@ func (a *<%.Pkg%>API) Page(ctx context.Context, orgID int64, scoreDesc, idDesc b
 	if idDesc {
 		id = <%.Pkg%>.PageItemsOrderByID.Desc()
 	}
-	order := <%.Pkg%>.OrderPageItems(sc, id)
+	order := <%.Pkg%>.PageItemsOrderOf(sc, id)
 	var all []item
-	var cursor runtime.Seek
+	var cursor <%.Pkg%>.PageItemsSeek
 	for {
 		page, err := a.q.PageItems(ctx, <%.Pkg%>.PageItemsParams{OrgID: orgID, After: cursor, Sort: order, Limit: limit})
 		if err != nil {
@@ -111,7 +111,7 @@ func (a *<%.Pkg%>API) Page(ctx context.Context, orgID int64, scoreDesc, idDesc b
 		if int64(len(page)) < limit {
 			return all, nil
 		}
-		cursor = <%.Pkg%>.SeekPageItems(page[len(page)-1])
+		cursor = <%.Pkg%>.PageItemsSeekAfter(page[len(page)-1], order)
 	}
 }
 func (a *<%.Pkg%>API) AddScore(ctx context.Context, orgID, delta int64, ids []int64) (int64, error) {

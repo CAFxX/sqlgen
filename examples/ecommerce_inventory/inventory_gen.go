@@ -217,6 +217,8 @@ func isint64AscSorted(s []int64) bool {
 	return true
 }
 
+// InventoryItem is a row of the statements that return it. A field the call did not fill holds its zero value:
+// a column left out of the call's SelectCols mask.
 type InventoryItem struct {
 	WarehouseID int64
 	SKU         string
@@ -224,6 +226,8 @@ type InventoryItem struct {
 	UpdatedAt   int64
 }
 
+// FulfilledOrder is a row of the statements that return it. A field the call did not fill holds its zero value:
+// a column left out of the call's SelectCols mask.
 type FulfilledOrder struct {
 	ID          int64
 	CustomerID  int64
@@ -231,17 +235,22 @@ type FulfilledOrder struct {
 	FulfilledAt int64
 }
 
+// GetInventoryBySKUsCols selects output columns of GetInventoryBySKUs: OR the GetInventoryBySKUsCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// runtime.ErrInvalidArgument.
+type GetInventoryBySKUsCols uint64
+
 const (
-	GetInventoryBySKUsColWarehouseID uint64 = 1 << 0
-	GetInventoryBySKUsColSKU         uint64 = 1 << 1
-	GetInventoryBySKUsColQuantity    uint64 = 1 << 2
-	GetInventoryBySKUsColUpdatedAt   uint64 = 1 << 3
-	GetInventoryBySKUsColsAll        uint64 = (1 << 4) - 1
+	GetInventoryBySKUsColWarehouseID GetInventoryBySKUsCols = 1 << 0
+	GetInventoryBySKUsColSKU         GetInventoryBySKUsCols = 1 << 1
+	GetInventoryBySKUsColQuantity    GetInventoryBySKUsCols = 1 << 2
+	GetInventoryBySKUsColUpdatedAt   GetInventoryBySKUsCols = 1 << 3
+	GetInventoryBySKUsColsAll        GetInventoryBySKUsCols = (1 << 4) - 1
 )
 
 type paramsGetInventoryBySKUs struct {
 	Keys       []SKUKey
-	SelectCols uint64
+	SelectCols GetInventoryBySKUsCols
 }
 
 var descGetInventoryBySKUs = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
@@ -264,6 +273,9 @@ var descGetInventoryBySKUs = runtime.RegisterDescriptor(sqlEngine, &runtime.Quer
 func expandGetInventoryBySKUsParams(dst *[]any, dialect runtime.Dialect, p paramsGetInventoryBySKUs) error {
 	_ = dialect
 	_ = p
+	if err := runtime.CheckCols("GetInventoryBySKUs", uint64(p.SelectCols), uint64(GetInventoryBySKUsColsAll)); err != nil {
+		return err
+	}
 	if len(p.Keys) == 0 {
 		return runtime.ErrEmptySliceParam
 	}
@@ -292,8 +304,8 @@ func expandGetInventoryBySKUsArgs(dst *[]any, dialect runtime.Dialect, params an
 func computeGetInventoryBySKUsKey(p paramsGetInventoryBySKUs) (runtime.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	colMask = p.SelectCols & GetInventoryBySKUsColsAll
-	if colMask == GetInventoryBySKUsColsAll {
+	colMask = uint64(p.SelectCols & GetInventoryBySKUsColsAll)
+	if colMask == uint64(GetInventoryBySKUsColsAll) {
 		colMask = 0
 	}
 	var flagMask uint64
@@ -309,7 +321,7 @@ func computeGetInventoryBySKUsKey(p paramsGetInventoryBySKUs) (runtime.VariantKe
 }
 
 // GetInventoryBySKUsQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func GetInventoryBySKUsQuery(keys []SKUKey, selectCols ...uint64) runtime.Query {
+func GetInventoryBySKUsQuery(keys []SKUKey, selectCols ...GetInventoryBySKUsCols) runtime.Query {
 	p := paramsGetInventoryBySKUs{
 		Keys:       keys,
 		SelectCols: runtime.OrCols(selectCols),
@@ -333,7 +345,7 @@ func scanGetInventoryBySKUsRow(scanner interface{ Scan(...any) error }, dst *Inv
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
-		effMask = GetInventoryBySKUsColsAll
+		effMask = uint64(GetInventoryBySKUsColsAll)
 	}
 	if (effMask & (1 << 0)) != 0 {
 		scanBuf[scanCount] = &item.WarehouseID
@@ -359,7 +371,7 @@ func scanGetInventoryBySKUsRow(scanner interface{ Scan(...any) error }, dst *Inv
 	return nil
 }
 
-func (q *Queries) GetInventoryBySKUs(ctx context.Context, keys []SKUKey, selectCols ...uint64) ([]InventoryItem, error) {
+func (q *Queries) GetInventoryBySKUs(ctx context.Context, keys []SKUKey, selectCols ...GetInventoryBySKUsCols) ([]InventoryItem, error) {
 	totalRows := len(keys)
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 2) {
 		return nil, &runtime.CollectionTooLargeError{Statement: "GetInventoryBySKUs", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)}
@@ -395,7 +407,7 @@ func (q *Queries) GetInventoryBySKUs(ctx context.Context, keys []SKUKey, selectC
 	return out, err
 }
 
-func (q *Queries) GetInventoryBySKUsSeq(ctx context.Context, keys []SKUKey, selectCols ...uint64) iter.Seq2[InventoryItem, error] {
+func (q *Queries) GetInventoryBySKUsSeq(ctx context.Context, keys []SKUKey, selectCols ...GetInventoryBySKUsCols) iter.Seq2[InventoryItem, error] {
 	return func(yield func(InventoryItem, error) bool) {
 		var zero InventoryItem
 		totalRows := len(keys)
@@ -479,7 +491,7 @@ func (q *Queries) GetInventoryBySKUsSeq(ctx context.Context, keys []SKUKey, sele
 	}
 }
 
-func (pl *Pipeline) GetInventoryBySKUs(keys []SKUKey, selectCols ...uint64) *runtime.SliceFuture[InventoryItem] {
+func (pl *Pipeline) GetInventoryBySKUs(keys []SKUKey, selectCols ...GetInventoryBySKUsCols) *runtime.SliceFuture[InventoryItem] {
 	p := paramsGetInventoryBySKUs{
 		Keys:       keys,
 		SelectCols: runtime.OrCols(selectCols),
@@ -679,17 +691,22 @@ func (q *Queries) InsertOrderItemsStream(ctx context.Context, seq iter.Seq2[NewO
 	return batchRes, nil
 }
 
+// StreamFulfilledOrdersCols selects output columns of StreamFulfilledOrders: OR the StreamFulfilledOrdersCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// runtime.ErrInvalidArgument.
+type StreamFulfilledOrdersCols uint64
+
 const (
-	StreamFulfilledOrdersColID          uint64 = 1 << 0
-	StreamFulfilledOrdersColCustomerID  uint64 = 1 << 1
-	StreamFulfilledOrdersColTotalCents  uint64 = 1 << 2
-	StreamFulfilledOrdersColFulfilledAt uint64 = 1 << 3
-	StreamFulfilledOrdersColsAll        uint64 = (1 << 4) - 1
+	StreamFulfilledOrdersColID          StreamFulfilledOrdersCols = 1 << 0
+	StreamFulfilledOrdersColCustomerID  StreamFulfilledOrdersCols = 1 << 1
+	StreamFulfilledOrdersColTotalCents  StreamFulfilledOrdersCols = 1 << 2
+	StreamFulfilledOrdersColFulfilledAt StreamFulfilledOrdersCols = 1 << 3
+	StreamFulfilledOrdersColsAll        StreamFulfilledOrdersCols = (1 << 4) - 1
 )
 
 type paramsStreamFulfilledOrders struct {
 	CutoffTs   int64
-	SelectCols uint64
+	SelectCols StreamFulfilledOrdersCols
 }
 
 var descStreamFulfilledOrders = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
@@ -712,6 +729,9 @@ var descStreamFulfilledOrders = runtime.RegisterDescriptor(sqlEngine, &runtime.Q
 func expandStreamFulfilledOrdersParams(dst *[]any, dialect runtime.Dialect, p paramsStreamFulfilledOrders) error {
 	_ = dialect
 	_ = p
+	if err := runtime.CheckCols("StreamFulfilledOrders", uint64(p.SelectCols), uint64(StreamFulfilledOrdersColsAll)); err != nil {
+		return err
+	}
 	*dst = append(*dst, p.CutoffTs)
 	return nil
 }
@@ -723,8 +743,8 @@ func expandStreamFulfilledOrdersArgs(dst *[]any, dialect runtime.Dialect, params
 func computeStreamFulfilledOrdersKey(p paramsStreamFulfilledOrders) (runtime.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	colMask = p.SelectCols & StreamFulfilledOrdersColsAll
-	if colMask == StreamFulfilledOrdersColsAll {
+	colMask = uint64(p.SelectCols & StreamFulfilledOrdersColsAll)
+	if colMask == uint64(StreamFulfilledOrdersColsAll) {
 		colMask = 0
 	}
 	var flagMask uint64
@@ -737,7 +757,7 @@ func computeStreamFulfilledOrdersKey(p paramsStreamFulfilledOrders) (runtime.Var
 }
 
 // StreamFulfilledOrdersQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func StreamFulfilledOrdersQuery(cutoffTs int64, selectCols ...uint64) runtime.Query {
+func StreamFulfilledOrdersQuery(cutoffTs int64, selectCols ...StreamFulfilledOrdersCols) runtime.Query {
 	p := paramsStreamFulfilledOrders{
 		CutoffTs:   cutoffTs,
 		SelectCols: runtime.OrCols(selectCols),
@@ -758,7 +778,7 @@ func scanStreamFulfilledOrdersRow(scanner interface{ Scan(...any) error }, dst *
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
-		effMask = StreamFulfilledOrdersColsAll
+		effMask = uint64(StreamFulfilledOrdersColsAll)
 	}
 	if (effMask & (1 << 0)) != 0 {
 		scanBuf[scanCount] = &item.ID
@@ -784,11 +804,11 @@ func scanStreamFulfilledOrdersRow(scanner interface{ Scan(...any) error }, dst *
 	return nil
 }
 
-func (q *Queries) StreamFulfilledOrders(ctx context.Context, cutoffTs int64, selectCols ...uint64) ([]FulfilledOrder, error) {
+func (q *Queries) StreamFulfilledOrders(ctx context.Context, cutoffTs int64, selectCols ...StreamFulfilledOrdersCols) ([]FulfilledOrder, error) {
 	return runtime.Collect(q.StreamFulfilledOrdersSeq(ctx, cutoffTs, selectCols...))
 }
 
-func (q *Queries) StreamFulfilledOrdersSeq(ctx context.Context, cutoffTs int64, selectCols ...uint64) iter.Seq2[FulfilledOrder, error] {
+func (q *Queries) StreamFulfilledOrdersSeq(ctx context.Context, cutoffTs int64, selectCols ...StreamFulfilledOrdersCols) iter.Seq2[FulfilledOrder, error] {
 	return func(yield func(FulfilledOrder, error) bool) {
 		var zero FulfilledOrder
 		p := paramsStreamFulfilledOrders{
@@ -799,7 +819,10 @@ func (q *Queries) StreamFulfilledOrdersSeq(ctx context.Context, cutoffTs int64, 
 		_ = colMask
 		argBuf := runtime.AcquireArgsCap(approxArgs)
 		defer runtime.ReleaseArgs(argBuf)
-		_ = expandStreamFulfilledOrdersParams(argBuf, sqlDialect, p)
+		if err := expandStreamFulfilledOrdersParams(argBuf, sqlDialect, p); err != nil {
+			yield(zero, err)
+			return
+		}
 		in := runtime.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -829,7 +852,7 @@ func (q *Queries) StreamFulfilledOrdersSeq(ctx context.Context, cutoffTs int64, 
 	}
 }
 
-func (pl *Pipeline) StreamFulfilledOrders(cutoffTs int64, selectCols ...uint64) *runtime.SliceFuture[FulfilledOrder] {
+func (pl *Pipeline) StreamFulfilledOrders(cutoffTs int64, selectCols ...StreamFulfilledOrdersCols) *runtime.SliceFuture[FulfilledOrder] {
 	p := paramsStreamFulfilledOrders{
 		CutoffTs:   cutoffTs,
 		SelectCols: runtime.OrCols(selectCols),

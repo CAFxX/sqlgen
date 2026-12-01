@@ -55,6 +55,10 @@ type fzTerm struct {
 	Desc bool
 }
 
+// fzCursor is the keyset cursor of an engine package (<pkg>.FzPageSeek, <pkg>.FzTypedPageSeek), built by the API's
+// Cursor under the terms of the page that follows it; nil is the first page.
+type fzCursor any
+
 type fzSearchArgs struct {
 	Lo, Hi     int64
 	ByGrp      bool
@@ -92,8 +96,8 @@ type fzPageArgs struct {
 	Sub     *fzSub
 	SkipTag bool
 	ExTag   string
-	Terms   []fzTerm // nil: zero runtime.Order
-	After   runtime.Seek
+	Terms   []fzTerm // nil: the zero order
+	After   fzCursor // nil: the first page
 	Limit   int64
 	Cols    uint64
 }
@@ -140,8 +144,8 @@ type fzAPI interface {
 	TypedInsert(ctx context.Context, rows []fzTRow) (int64, error)
 	TypedSearch(ctx context.Context, a fzTSearch) ([]fzTRow, error)
 	// TypedPage: terms index [f64, i32, flag, id].
-	TypedPage(ctx context.Context, terms []fzTerm, after runtime.Seek, limit int64) ([]fzTRow, error)
-	TypedCursor(r fzTRow) runtime.Seek
+	TypedPage(ctx context.Context, terms []fzTerm, after fzCursor, limit int64) ([]fzTRow, error)
+	TypedCursor(r fzTRow, terms []fzTerm) fzCursor
 	SearchV(ctx context.Context, a fzSearchArgs) fzVar
 	PageV(ctx context.Context, a fzPageArgs) fzVar
 	ByIDsV(ctx context.Context, ids []int64) fzVar
@@ -151,7 +155,7 @@ type fzAPI interface {
 	Search(ctx context.Context, a fzSearchArgs) ([]fzRow, error)
 	Narrow(ctx context.Context, minID int64, byGrp bool, grp int64, cols uint64) ([]fzRow, error)
 	Page(ctx context.Context, a fzPageArgs) ([]fzRow, error)
-	Cursor(r fzRow) runtime.Seek
+	Cursor(r fzRow, terms []fzTerm) fzCursor
 	Agg(ctx context.Context, pick *fzSub, byTag bool, tag string) ([]fzAggRow, error)
 	Subs(ctx context.Context, a, b *fzSub, lo int64, excludeB, againA bool) ([]fzRow, error)
 	Join(ctx context.Context, peerOff, minID int64, withPeer, byGrp bool, grp int64, cols uint64) ([]fzJoinRow, error)

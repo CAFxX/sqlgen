@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -28,7 +29,7 @@ func TestOrderHonoursEveryTermUpToMaxOrderCols(t *testing.T) {
 				wantOrder = append(wantOrder, names[i]+" DESC")
 			}
 		}
-		spec := PackOrder(terms...)
+		spec := PackOrder(n, terms...)
 
 		cols, desc, count, _ := expandOrder(spec, n)
 		if count != n {
@@ -57,7 +58,9 @@ func TestOrderHonoursEveryTermUpToMaxOrderCols(t *testing.T) {
 				vals = append(vals, i+1)
 			}
 			var args []any
-			AppendSeekArgs(&args, dialect, spec, n, vals)
+			if err := AppendSeekArgs(&args, dialect, "S", names, spec, NewSeek(spec, vals)); err != nil {
+				t.Fatal(err)
+			}
 			if want := seekArgCount(dialect, spec, n, true); len(args) != want {
 				t.Fatalf("n=%d dialect=%v: %d seek args, seekArgCount says %d", n, dialect, len(args), want)
 			}
@@ -96,15 +99,15 @@ func TestOrderDefaultsAndFirstPageSeek(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name string
-		spec uint64
+		spec Order
 		want string
 	}{
 		{"zero Order", 0, "id ASC"},
-		{"partial ascending", PackOrder(Asc(1)), "b ASC, id ASC"},
-		{"partial descending", PackOrder(Desc(0)), "a DESC, id DESC"},
-		{"partial mixed: last given term decides", PackOrder(Desc(0), Asc(1)), "a DESC, b ASC, id ASC"},
-		{"partial mixed, descending last", PackOrder(Asc(0), Desc(1)), "a ASC, b DESC, id DESC"},
-		{"tie-break named explicitly", PackOrder(Desc(0), Asc(2)), "a DESC, id ASC"},
+		{"partial ascending", PackOrder(3, Asc(1)), "b ASC, id ASC"},
+		{"partial descending", PackOrder(3, Desc(0)), "a DESC, id DESC"},
+		{"partial mixed: last given term decides", PackOrder(3, Desc(0), Asc(1)), "a DESC, b ASC, id ASC"},
+		{"partial mixed, descending last", PackOrder(3, Asc(0), Desc(1)), "a ASC, b DESC, id DESC"},
+		{"tie-break named explicitly", PackOrder(3, Desc(0), Asc(2)), "a DESC, id ASC"},
 	} {
 		for _, dialect := range []Dialect{DialectDollar, DialectQuestion} {
 			sql := BuildComposedSQL(d, &RenderInput{OrderSpec: tc.spec}, dialect)
@@ -136,7 +139,7 @@ func TestMaxRowsPerBatchDefaultsAndWireLimits(t *testing.T) {
 	}
 }
 
-type testTerm uint8 // stands in for a generated per-statement <Stmt>SortTerm
+type testTerm uint8 // stands in for a generated per-statement <Stmt>OrderTerm
 
 func TestPackOrderMarksInvalidTermLists(t *testing.T) {
 	valid := [][]testTerm{
@@ -145,7 +148,7 @@ func TestPackOrderMarksInvalidTermLists(t *testing.T) {
 		{testTerm(Desc(3)), testTerm(Asc(0))},
 	}
 	for _, terms := range valid {
-		if !OrderValid(PackOrder(terms...)) {
+		if !OrderValid(PackOrder(MaxOrderCols, terms...)) {
 			t.Errorf("%v must be valid", terms)
 		}
 	}
@@ -153,7 +156,7 @@ func TestPackOrderMarksInvalidTermLists(t *testing.T) {
 	for i := range all {
 		all[i] = testTerm(Asc(uint8(i)))
 	}
-	if !OrderValid(PackOrder(all...)) {
+	if !OrderValid(PackOrder(MaxOrderCols, all...)) {
 		t.Error("every column named once must be valid")
 	}
 	for name, terms := range map[string][]testTerm{
@@ -162,15 +165,19 @@ func TestPackOrderMarksInvalidTermLists(t *testing.T) {
 		"beyond MaxOrderCols":     {testTerm(Asc(MaxOrderCols))},
 		"valid then out of range": {testTerm(Asc(0)), testTerm(Desc(60))},
 	} {
-		if OrderValid(PackOrder(terms...)) {
+		if OrderValid(PackOrder(MaxOrderCols, terms...)) {
 			t.Errorf("%s: must be invalid", name)
 		}
 	}
 	if !OrderValid(0) {
 		t.Error("the zero Order must be valid")
 	}
+	// A column the statement does not have (here 3 sort columns) is invalid even below MaxOrderCols.
+	if OrderValid(PackOrder(3, testTerm(Asc(3)))) || !OrderValid(PackOrder(3, testTerm(Asc(2)))) {
+		t.Error("terms must be checked against the statement's own number of sort columns")
+	}
 	// The invalid flag must not disturb the terms that were kept.
-	cols, _, count, _ := expandOrder(PackOrder(testTerm(Asc(1)), testTerm(Desc(1)), testTerm(Desc(0))), 3)
+	cols, _, count, _ := expandOrder(PackOrder(3, testTerm(Asc(1)), testTerm(Desc(1)), testTerm(Desc(0))), 3)
 	if count != 3 || cols[0] != 1 || cols[1] != 0 || cols[2] != 2 {
 		t.Errorf("expandOrder over an invalid spec: cols=%v count=%d", cols[:count], count)
 	}
@@ -178,7 +185,82 @@ func TestPackOrderMarksInvalidTermLists(t *testing.T) {
 
 func TestPackOrderOfTypedTermsAllocatesNothing(t *testing.T) {
 	a, b := testTerm(Asc(0)), testTerm(Desc(1))
-	if n := testing.AllocsPerRun(100, func() { _ = PackOrder(a, b) }); n != 0 {
+	if n := testing.AllocsPerRun(100, func() { _ = PackOrder(3, a, b) }); n != 0 {
 		t.Fatalf("PackOrder allocated %.1f objects", n)
+	}
+}
+
+type testCols uint64 // stands in for a generated per-statement <Stmt>Cols
+
+func TestOrColsAndCheckCols(t *testing.T) {
+	if got := OrCols([]testCols{1, 4, 4}); got != 5 {
+		t.Errorf("OrCols = %d, want 5", got)
+	}
+	if got := OrCols[testCols](nil); got != 0 {
+		t.Errorf("OrCols(nil) = %d, want 0 (every column)", got)
+	}
+	if err := CheckCols("S", 0b101, 0b111); err != nil {
+		t.Errorf("a mask inside the columns: %v", err)
+	}
+	err := CheckCols("S", 0b1000, 0b111)
+	if !errors.Is(err, ErrInvalidArgument) || !strings.Contains(err.Error(), "S") || !strings.Contains(err.Error(), "0x8") {
+		t.Errorf("a bit outside the columns: err = %v, want ErrInvalidArgument naming the statement and the mask", err)
+	}
+}
+
+// A cursor is only valid with the order it was built under (canonical forms compare equal, so a partial order
+// and the same order with its tie-breaker spelled out are interchangeable); every other use is an error that
+// names the statement and both orders, and appends nothing.
+func TestAppendSeekArgsChecksTheOrderAndTheCursor(t *testing.T) {
+	cols := []string{"a", "b", "id"}
+	asc, desc := PackOrder(3, Asc(1)), PackOrder(3, Desc(1))
+	cursor := NewSeek(asc, []any{1, 2, 3})
+	var dst []any
+	if err := AppendSeekArgs(&dst, DialectDollar, "S", cols, PackOrder(3, Asc(1), Asc(2)), cursor); err != nil || len(dst) != 2 {
+		t.Fatalf("the same order spelled out: err = %v, args = %v", err, dst)
+	}
+	for name, order := range map[string]Order{"opposite direction": desc, "default order": 0, "other column": PackOrder(3, Asc(0))} {
+		dst = dst[:0]
+		err := AppendSeekArgs(&dst, DialectDollar, "S", cols, order, cursor)
+		if !errors.Is(err, ErrInvalidArgument) || len(dst) != 0 {
+			t.Errorf("%s: err = %v, args = %v", name, err, dst)
+			continue
+		}
+		if msg := err.Error(); !strings.Contains(msg, "S:") || !strings.Contains(msg, "b ASC, id ASC") {
+			t.Errorf("%s: %q must name the statement and the order of the cursor", name, msg)
+		}
+	}
+	if err := AppendSeekArgs(&dst, DialectDollar, "S", cols, desc, cursor); !strings.Contains(err.Error(), "b DESC, id DESC") {
+		t.Errorf("the message must name the order of the call too: %v", err)
+	}
+	// An invalid order is reported as such, before the cursor is compared.
+	bad := PackOrder(3, Asc(1), Desc(1))
+	if err := AppendSeekArgs(&dst, DialectDollar, "S", cols, bad, NewSeek(bad, []any{1, 2, 3})); !errors.Is(err, ErrInvalidArgument) || !strings.Contains(err.Error(), "repeats a column") {
+		t.Errorf("invalid order: err = %v", err)
+	}
+	if err := CheckOrder("S", cols, bad); !errors.Is(err, ErrInvalidArgument) {
+		t.Errorf("CheckOrder(invalid) = %v", err)
+	}
+	if err := CheckOrder("S", cols, asc); err != nil {
+		t.Errorf("CheckOrder(valid) = %v", err)
+	}
+	// A cursor built from an invalid order never matches a valid one.
+	if err := AppendSeekArgs(&dst, DialectDollar, "S", cols, asc, NewSeek(bad, []any{1, 2, 3})); !errors.Is(err, ErrInvalidArgument) {
+		t.Errorf("a cursor of an invalid order: err = %v", err)
+	}
+}
+
+// A column index that does not fit a term must not wrap around into the term of another column.
+func TestAscDescDoNotWrapAround(t *testing.T) {
+	for _, idx := range []uint8{MaxOrderCols, 60, 127, 128, 129, 200, 254, 255} {
+		if Asc(idx) != 0 || Desc(idx) != 0 {
+			t.Errorf("Asc/Desc(%d) = %d/%d, want the zero term", idx, Asc(idx), Desc(idx))
+		}
+		if OrderValid(PackOrder(MaxOrderCols, Asc(idx))) {
+			t.Errorf("an order with column %d must be invalid", idx)
+		}
+	}
+	if Asc(0) != 2 || Desc(MaxOrderCols-1) != (MaxOrderCols<<1|1) {
+		t.Errorf("valid terms changed: Asc(0)=%d Desc(%d)=%d", Asc(0), MaxOrderCols-1, Desc(MaxOrderCols-1))
 	}
 }

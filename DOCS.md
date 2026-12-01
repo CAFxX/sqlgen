@@ -18,12 +18,12 @@ Everything below is the whole surface; each item has one spelling and the sectio
   - `exec`: `q.Name(ctx, ...) (sql.Result, error)`; when chunked (a decomposable one-collection statement) also `q.NameStream(ctx, seq, ...)`. A one-collection statement is chunked by the base method.
   - `one`: `q.Name(ctx, ...) (Row, error)`. `many`: `q.Name(ctx, ...) ([]Row, error)` and `q.NameSeq(ctx, ...) iter.Seq2[Row, error]`; when chunked also `NameStream` / `NameStreamSeq`.
   - `subquery` statements and `one` / `many` statements that are a `SELECT` (also `WITH ... SELECT`): package-level `NameQuery(...) runtime.Query` (compose into `:sub:sqlgen.Query` slots; a data-modifying `INSERT`/`UPDATE`/`DELETE ... RETURNING` gets none, engines reject it inside `IN (...)`); every non-`subquery` kind: `p.Name(...)` returning a future (`ExecFuture`, `RowFuture[T]`, `SliceFuture[T]`).
-  - types and helpers: `Row` struct, `NameParams` (struct style), `NameCol<X>` / `NameColsAll` projection masks (trailing `selectCols ...uint64`, or a `SelectCols` field; only for statements that have the projection, i.e. two or more unconditional output columns), and per statement with `sqlgen.Order`: `NameOrderBy<Col>.Asc()/.Desc()`, `OrderName(...)`; with a `sqlgen.Seek` also `NewSeekName(<one typed value per Order column>)` and `SeekName(row)`.
+  - types and helpers (every per-statement name starts with the statement's name, so typing `Name` completes all of them): `Row` struct, `NameParams` (struct style); the projection mask type `NameCols` with its constants `NameCol<X>` / `NameColsAll` (trailing `selectCols ...NameCols`, or a `SelectCols NameCols` field; only for statements that have the projection, i.e. two or more unconditional output columns); per statement with `sqlgen.Order`: the order type `NameOrder`, built by `NameOrderOf(NameOrderBy<Col>.Asc(), ...)` (terms `NameOrderTerm`, columns `NameOrderCol`); with a `sqlgen.Seek` also the cursor type `NameSeek`, built by `NameSeekAfter(row, order)` or, from decoded values, `NameSeekAt(order, NameSeekKey{...})`. A mask, an order and a cursor belong to their statement: another statement's does not compile (section 2.6).
   - on every `*Queries`: `WithTx(tx)`, `InTx(ctx, opts, fn, ...runtime.TxOption)`, `Pipeline(ctx)`, `PipelineTx(ctx, opts, fn, ...)`, `WithPrepared(bool)`, `CacheStats()`, `Close()`; package-level `New(db, ...runtime.CacheOption)`.
 - **Commands**: `sqlgen` (generate, `-check`) and `sqlgen-verify` (check the configuration against a database, module `github.com/CAFxX/sqlgen/verify`).
 - **Runtime user API** (import `github.com/CAFxX/sqlgen/runtime`; the generated file declares no aliases):
   - reading: `Collect`, `AppendTo`, `Each` (+ `ErrStop`), `FromSlice`, `FromSeq`, `MapSeq2`.
-  - values: `Query`, `Order`, `Seek` (the zero value is the first page), `OrCols`.
+  - values: `Query`. (A statement's column mask, order and cursor are generated types of the statement, `NameCols`, `NameOrder` and `NameSeek`; `runtime.Order`, `runtime.Seek` and `runtime.OrCols` are what generated code builds them with.)
   - transactions: `WithTxRetry`, `DefaultRetryPolicy`, `TxRetryPolicy`.
   - pipelines: futures (`ExecFuture`, `RowFuture`, `SliceFuture`: `Rows{Eq,Gt,Ge,Lt,Le}`, `Found`, `NotFound`, `AssertRows`, `AssertFound`, `Label`, `WhereCol`, `Result`, `Get`), `PipelineCond` (`And`, `Or`, `Not`), `p.If(cond, fn).ElseIf(cond, fn).Else(fn)` (`IfChain`: `Taken(i)`, `Skipped`), `p.Abort`, `p.Flush`, `AssertionError`.
   - cache: `WithMaxPreparedStmts`, `WithMaxSQLVariants`, `WithMaxBatchParams`, `CacheStats`; drivers: `WrapConnector` and the `pgxwire` / `mysqlwire` modules.
@@ -352,14 +352,15 @@ statements:
 
 - When a flag is `false`, its SQL block is omitted and any parameters exclusively inside disabled blocks are not bound.
 - Flag blocks work anywhere in the statement, including the `SET` list of an `UPDATE`, which gives a partial update (PATCH) in one statement: `UPDATE members SET {?SetRole: role = :role:string, }{?SetScore: score = :score:int64, }updated_at = CURRENT_TIMESTAMP WHERE id = :id:int64`. A block is plain text, so put each assignment's comma inside its block and keep one unconditional assignment last (here `updated_at`), so that every combination of flags is valid SQL.
-- If a `{?Flag: ...}` block wraps columns in the `SELECT` clause (`WithOrgDetails` above), those struct fields (`OrgName`, `OrgPlan`) are left at their zero values when `WithOrgDetails == false`, and scanned normally when `WithOrgDetails == true`.
+- If a `{?Flag: ...}` block wraps columns in the `SELECT` clause (`WithOrgDetails` above), those struct fields (`OrgName`, `OrgPlan`) are left at their zero values when `WithOrgDetails == false`, and scanned normally when `WithOrgDetails == true`. This is one rule for every row field a call does not fill (a flag-off block's column, a column outside the `SelectCols` mask below): it holds its zero value, which is also a real value, so a row alone cannot tell "not selected" from "zero". The generated row type says so in its Go doc.
 
 #### Runtime Column Projection (`SelectCols`)
 
-Every `kind: one` or `kind: many` statement with at least two unconditional output columns can return a subset of them, in either argument style. The column constants are generated per statement, `<Name>Col<X>` and `<Name>ColsAll` (statements sharing a `result_type` each get their own set, since each projects its own columns):
+Every `kind: one` or `kind: many` statement with at least two unconditional output columns can return a subset of them, in either argument style. The mask is a type of its own per statement, `<Name>Cols`, with the constants `<Name>Col<X>` and `<Name>ColsAll` (statements sharing a `result_type` each get their own set, since each projects its own columns). A mask of another statement, a number variable, an order or a cursor does not compile where a `<Name>Cols` is expected:
 
 ```go
-// Generated bitmask constants for SearchMembers (returning MemberRow):
+// Generated mask type and constants for SearchMembers (returning MemberRow):
+// type SearchMembersCols uint64
 // SearchMembersColID, SearchMembersColOrgID, SearchMembersColEmail, SearchMembersColRole,
 // SearchMembersColStatus, SearchMembersColScore, SearchMembersColsAll
 
@@ -370,15 +371,15 @@ rows, err := q.SearchMembers(ctx, SearchMembersParams{
     SelectCols: SearchMembersColID | SearchMembersColEmail | SearchMembersColRole,
 })
 
-// Positional style (a kind: one statement GetMember returning MemberRow): a trailing variadic argument, selectCols ...uint64. Several constants are
+// Positional style (a kind: one statement GetMember returning MemberRow): a trailing variadic argument, selectCols ...GetMemberCols. Several constants are
 // combined (an already OR-ed mask works too); no argument returns every column.
 m, err := q.GetMember(ctx, memberID, GetMemberColID, GetMemberColEmail)
 ```
 
-- Selecting nothing (`SelectCols: 0`, or no variadic argument) or `SearchMembersColsAll` selects all unconditional columns.
+- Selecting nothing (`SelectCols: 0`, or no variadic argument) or `SearchMembersColsAll` selects all unconditional columns. A bit that is none of the statement's constants (`SearchMembersCols(1 << 40)`) is not ignored: the call returns `runtime.ErrInvalidArgument` and nothing is sent.
 - Setting specific bits omits unselected unconditional columns from the rendered `SELECT` list and skips scanning them, saving network bandwidth and allocation for wide rows; unselected fields keep their zero values.
 - **Some columns are always selected.** Every non-zero mask also selects, decided when the code is generated (no runtime cost):
-  - in a statement with `sqlgen.Order` (and `sqlgen.Seek`), every column of the `Order(...)` list (which includes the tie-break column), because `Seek<Name>(row)` builds the next page's cursor from those fields: `SelectCols: PageItemsColName` returns `name` plus the sort columns;
+  - in a statement with `sqlgen.Order` (and `sqlgen.Seek`), every column of the `Order(...)` list (which includes the tie-break column), because `<Name>SeekAfter(row, order)` builds the next page's cursor from those fields: `SelectCols: PageItemsColName` returns `name` plus the sort columns;
   - every column whose output name the SQL outside the select list uses, in or out of a `{?Flag: ...}` block (`SUM(score) AS total` with `ORDER BY total DESC`, `GROUP BY k`, `HAVING total > 0`), because without it that name would be undefined or would bind to a table column. The match errs toward selecting a column too many: it ignores case and quoting (`"total"`, `` `total` ``, `[total]`) and also counts a name inside a string literal or a comment. It leaves out a name qualified by a table (`t.total`), a function call (`max(...)` for `MAX(x) AS max`) and, before any `HAVING`, a column that is the bare table column of the same name (`SELECT id ... ORDER BY id` stays valid without it; MySQL and MariaDB resolve a `HAVING` name against the select list only, so there it counts).
 
   Their `<Name>Col<X>` constants exist like the others, so a mask can name them or not and means the same.
@@ -419,24 +420,27 @@ statements:
 
 **Important Rules for `Seek` & `Order`**:
 1. Every column listed in `sqlgen.Order(col1, col2, ...)` must match an unconditional selected column name (or alias) in the `SELECT` list, and at most 12 columns may be listed (`runtime.MaxOrderCols`: the sort selection is packed into 5 bits per term, so every column of a valid directive can be named in one sort and none is silently dropped).
-2. `sqlgen` generates strongly-typed sort column tokens (`<Stmt>OrderBy<Field>.Asc()` and `.Desc()`), a type-safe constructor `Order<Stmt>(...)`, and cursor helpers:
-   - `Seek<Stmt>(row)` $\rightarrow$ returns a `runtime.Seek` cursor populated from `row` (a `<RowType>`) for the next page.
-   - `NewSeek<Stmt>(...)` $\rightarrow$ the same cursor from the values of the `sqlgen.Order` columns, typed and in their declared order (`NewSeekListMembersPaginated(role string, score int64, createdAt int64, id int64)` for the statement above): the way to rebuild a cursor from a decoded page token. A token decoded into a value of the wrong type does not compile.
-   - `Order<Stmt>(ListMembersPaginatedOrderByScore.Desc(), ListMembersPaginatedOrderByID.Asc())` $\rightarrow$ builds the `runtime.Order` value.
+2. `sqlgen` generates, per statement, the types the statement takes and the helpers that build them. Every name starts with the statement's name `<Stmt>`:
+   - `<Stmt>Order`: the sort, a type of its own (the `Sort` field above). Build it with `<Stmt>OrderOf(<Stmt>OrderBy<Col>.Asc(), <Stmt>OrderBy<Col>.Desc(), ...)`; the terms are `<Stmt>OrderTerm` values, the columns `<Stmt>OrderCol` constants. The zero value is the default order (rule 4).
+   - `<Stmt>Seek`: the keyset cursor, a type of its own (the `After` field above). Its zero value is the first page. Build the cursor of the next page with `<Stmt>SeekAfter(row, order)` (`row` is the last row of the page, a `<RowType>`; `order` is the `<Stmt>Order` that page was sorted by), or, from values you stored, with `<Stmt>SeekAt(order, <Stmt>SeekKey{Role: "admin", Score: 50, CreatedAt: 7, ID: 9})`: `<Stmt>SeekKey` has one named, typed field per `sqlgen.Order` column (a page token decoded into the wrong type does not compile, and two values of the same type cannot be swapped by position).
 
-   **One set per statement.** Every statement with a `sqlgen.Order` gets `Order<Stmt>`, `<Stmt>OrderBy<Col>`, `<Stmt>SortCol` / `<Stmt>SortTerm` and (with a `sqlgen.Seek`) `Seek<Stmt>`; nothing is keyed by the row type. Statements that share one `result_type` may therefore declare different `sqlgen.Order` lists, each with its own tokens and its own `Seek<Stmt>` (there is no cursor method on the row type: a row type shared by statements with different sort lists has no single cursor).
+   **One set per statement.** Every statement with a `sqlgen.Order` gets its own types and tokens; nothing is keyed by the row type. Statements that share one `result_type` may therefore declare different `sqlgen.Order` lists, each with its own `<Stmt>OrderBy<Col>` tokens and its own `<Stmt>SeekAfter` (there is no cursor method on the row type: a row type shared by statements with different sort lists has no single cursor).
 
-   **Misuse is caught.** `Order<Stmt>` takes `<Stmt>SortTerm` values, a type of its own per statement, so passing the tokens of another statement, a column without a direction, or a plain `uint8`, does not compile. A term list that repeats a column, or contains a term for a column the statement does not have (only reachable by converting an arbitrary number, `<Stmt>SortCol(40).Asc()`), makes the statement method return `runtime.ErrInvalidOrder` instead of running a different sort. A cursor (`Seek<Stmt>(row)`, or `NewSeek<Stmt>(...)`) always carries every `sqlgen.Order` column of its statement, with its Go type, so it cannot disagree with the sort, and a value of the wrong type does not compile (a wrongly typed value would otherwise bind silently, and SQLite, which compares across types, would return a wrong page). A hand-built `runtime.Seek{Values: ...}` with the wrong number of values returns `runtime.ErrInvalidSeek`; do not build one.
+   **Misuse does not compile, or fails loudly.**
+   - A column mask (`<Stmt>Cols`, section 2.5), an order (`<Stmt>Order`) and a cursor (`<Stmt>Seek`) are three different types per statement. Passing the one of another statement, an order where a cursor is expected, a mask where an order is expected, a number variable, or a `runtime.Order` or `runtime.Seek`, does not compile. The fields of `<Stmt>Order` and `<Stmt>Seek` are unexported: outside the generated package the only way to get one is the generated constructors above (an explicit conversion between two statements' struct types, or code in the generated package itself, can bypass this; the runtime checks below still apply). An untyped constant such as `SelectCols: 3` converts to the mask type: its bits are checked at runtime.
+   - `<Stmt>OrderOf` takes `<Stmt>OrderTerm` values, so the tokens of another statement, a column without a direction and a plain `uint8` do not compile either. A term list that repeats a column, contains a zero term, or names a column the statement does not have (only reachable by converting an arbitrary number, `<Stmt>OrderCol(40).Asc()`) makes the statement method return `runtime.ErrInvalidArgument` instead of running a different sort.
+   - A cursor remembers the order it was built under, because it is the position after one row **in that order** (the last row of an ascending page is the first row of a descending one). Using it with another order returns `runtime.ErrInvalidArgument`, and the error names the statement and both orders: `ListMembersPaginated: the cursor was built under the order (score ASC, id ASC) and cannot be used with the order (score DESC, id DESC)`. Two spellings of the same order are the same order (`OrderOf(Score.Desc())` and `OrderOf(Score.Desc(), ID.Desc())`, rule 4), and the default order (`<Stmt>Order{}`) is an order like any other: a cursor built under it is only valid with it or a spelling of it.
+   - A mask with a bit the statement has no column for returns `runtime.ErrInvalidArgument` (section 2.5). The generated cursor always carries every `sqlgen.Order` column of its statement, with its Go type, so it cannot disagree with the sort in arity or type (a wrongly typed value would otherwise bind silently, and SQLite, which compares across types, would return a wrong page).
 3. **First Page vs. Subsequent Pages**:
-   - On Page 1, pass a zero `runtime.Seek{}` (`After: runtime.Seek{}`). `sqlgen` renders `TRUE` and binds `0` cursor parameters.
-   - On Page 2+, pass `After: Seek<Stmt>(lastRow)`.
+   - On Page 1, pass the zero cursor (`After: ListMembersPaginatedSeek{}`, or leave the field out). `sqlgen` renders `TRUE` and binds `0` cursor parameters.
+   - On Page 2+, pass `After: <Stmt>SeekAfter(lastRow, order)` with the same `order` as `Sort`.
    - If all sort columns share the same direction (all `ASC` or all `DESC`), `sqlgen` renders compact row-value comparison `(col1, col2) > (?, ?)` (or `<`).
    - If sort directions are **mixed** (e.g. `score DESC, id ASC`), `sqlgen` automatically renders a B-tree index-friendly bounding-box prefix (`col1 <= ?`) combined with exact lexicographical tie-breaking `OR` branches!
 
-4. **Defaults for a short or empty `Sort`.** The last column listed in `sqlgen.Order(...)` (the unique tie-breaker) is always part of the sort. A zero `runtime.Order` (an unset `Sort` field, or `Order<Stmt>()`) sorts by that column ascending only: `ORDER BY id ASC`. A partial `Order` keeps the terms you gave, in your order, and appends the tie-breaker if you did not name it, using the direction of the **last term you gave** (so `Desc(score)` gives `score DESC, id DESC`, and `Desc(score), Asc(role)` gives `score DESC, role ASC, id ASC`); name the tie-breaker yourself to choose its direction.
+4. **Defaults for a short or empty `Sort`.** The last column listed in `sqlgen.Order(...)` (the unique tie-breaker) is always part of the sort. A zero `<Stmt>Order` (an unset `Sort` field, or `<Stmt>OrderOf()`) sorts by that column ascending only: `ORDER BY id ASC`. A partial `Order` keeps the terms you gave, in your order, and appends the tie-breaker if you did not name it, using the direction of the **last term you gave** (so `Desc(score)` gives `score DESC, id DESC`, and `Desc(score), Asc(role)` gives `score DESC, role ASC, id ASC`); name the tie-breaker yourself to choose its direction.
 
 ```go
-sortSpec := OrderListMembersPaginated(
+sortSpec := ListMembersPaginatedOrderOf(
     ListMembersPaginatedOrderByRole.Asc(),
     ListMembersPaginatedOrderByScore.Desc(),
     ListMembersPaginatedOrderByCreatedAt.Asc(),
@@ -446,17 +450,17 @@ sortSpec := OrderListMembersPaginated(
 // Page 1:
 page1, err := q.ListMembersPaginated(ctx, ListMembersPaginatedParams{
     OrgID: orgID,
-    After: runtime.Seek{}, // first page
+    After: ListMembersPaginatedSeek{}, // first page
     Sort:  sortSpec,
     Limit: 25,
 })
 
-// Page 2 (using the last row from Page 1):
+// Page 2 (using the last row from Page 1 and the order Page 1 was sorted by):
 if len(page1) > 0 {
     last := page1[len(page1)-1]
     page2, err := q.ListMembersPaginated(ctx, ListMembersPaginatedParams{
         OrgID: orgID,
-        After: SeekListMembersPaginated(last),
+        After: ListMembersPaginatedSeekAfter(last, sortSpec),
         Sort:  sortSpec,
         Limit: 25,
     })
@@ -1122,7 +1126,7 @@ Every generated file declares the same fixed set of exported top-level names in 
 | Types | `Queries`, `Pipeline` |
 | Functions | `New`, `WrapPipeline` |
 
-The generated file never re-declares runtime symbols: everything user-facing from the runtime (`runtime.Query`, `runtime.Order`, `runtime.Seek`, `runtime.WithTxRetry`, `runtime.DefaultRetryPolicy`, `runtime.PipelineCond`, `runtime.ExecFuture`, `runtime.IfChain`, ...) is spelled `runtime.X` in application code, which imports `github.com/CAFxX/sqlgen/runtime` itself. For example `q.InTx(ctx, nil, fn, runtime.WithTxRetry(runtime.DefaultRetryPolicy()))` and `After: runtime.Seek{}` (the first page).
+The generated file never re-declares runtime symbols: everything user-facing from the runtime (`runtime.Query`, `runtime.WithTxRetry`, `runtime.DefaultRetryPolicy`, `runtime.PipelineCond`, `runtime.ExecFuture`, `runtime.IfChain`, ...) is spelled `runtime.X` in application code, which imports `github.com/CAFxX/sqlgen/runtime` itself. For example `q.InTx(ctx, nil, fn, runtime.WithTxRetry(runtime.DefaultRetryPolicy()))` (the mask, order and cursor of a statement are not runtime types: they are the statement's own `<Stmt>Cols`, `<Stmt>Order` and `<Stmt>Seek`, section 2.6).
 
 **Method names generated on `*Queries` and `*Pipeline`** that a statement name must avoid (`reservedStatementNames`): `CacheStats`, `Close`, `If`, `InTx`, `Pipeline`, `PipelineTx`, `WithPrepared`, `WithTx`, `Abort`, `Flush` and `Runtime`. A statement becomes a method with its own name on both `*Queries` and `*Pipeline`, so it must not shadow any of them. (The generated `Pipeline` keeps its `*runtime.Pipeline` in an unexported field: no runtime method is promoted onto it.)
 

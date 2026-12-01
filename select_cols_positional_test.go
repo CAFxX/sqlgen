@@ -2,7 +2,10 @@ package sqlgen_test
 
 import (
 	"context"
+	"errors"
 	"testing"
+
+	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // The SelectCols row projection is available in both argument styles: a struct-style statement carries the
@@ -39,9 +42,9 @@ func TestPositionalSelectColsProjectsColumns(t *testing.T) {
 	if got, err := q.GetUserByID(ctx, 2, GetUserByIDColsAll); err != nil || got != full {
 		t.Fatalf("all columns = %+v, %v; want %+v", got, err, full)
 	}
-	// Bits outside the statement's columns select nothing extra: the mask falls back to every column.
-	if got, err := q.GetUserByID(ctx, 2, 1<<40); err != nil || got != full {
-		t.Fatalf("out-of-range mask = %+v, %v; want %+v", got, err, full)
+	// Bits outside the statement's columns are an error (not silently ignored), and nothing is queried.
+	if _, err := q.GetUserByID(ctx, 2, GetUserByIDCols(1<<40)); !errors.Is(err, runtime.ErrInvalidArgument) {
+		t.Fatalf("out-of-range mask: err = %v, want runtime.ErrInvalidArgument", err)
 	}
 
 	rows, err := q.ListUsersByIDs(ctx, []int64{3, 1}, ListUsersByIDsColID, ListUsersByIDsColScore)
@@ -88,7 +91,7 @@ func TestPositionalSelectColsAddsNoAllocation(t *testing.T) {
 	if _, err := q.CreateUser(ctx, 1, 1, "u@x", "member", 1, "b"); err != nil {
 		t.Fatal(err)
 	}
-	get := func(cols ...uint64) float64 {
+	get := func(cols ...GetUserByIDCols) float64 {
 		return testing.AllocsPerRun(50, func() {
 			if _, err := q.GetUserByID(ctx, 1, cols...); err != nil {
 				t.Fatal(err)

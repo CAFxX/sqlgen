@@ -152,7 +152,7 @@ func writeValSetting(b *strings.Builder, numBuf []byte, id int) {
 // counted by estimateWireOpBytes).
 const refSlotBytes = 200
 
-func formatOrderSQL(b *strings.Builder, orderCols []string, orderSpec uint64) {
+func formatOrderSQL(b *strings.Builder, orderCols []string, orderSpec Order) {
 	cols, desc, count, _ := expandOrder(orderSpec, len(orderCols))
 	for i := 0; i < count; i++ {
 		if i > 0 {
@@ -167,7 +167,7 @@ func formatOrderSQL(b *strings.Builder, orderCols []string, orderSpec uint64) {
 	}
 }
 
-func (cur *streamCursor) formatSeekSQL(b *strings.Builder, orderCols []string, orderSpec uint64, hasSeek bool) {
+func (cur *streamCursor) formatSeekSQL(b *strings.Builder, orderCols []string, orderSpec Order, hasSeek bool) {
 	if !hasSeek || len(orderCols) == 0 {
 		b.WriteString("TRUE")
 		return

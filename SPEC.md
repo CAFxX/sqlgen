@@ -243,7 +243,7 @@ Whenever a statement has `len(UncondCols) > 1` (inline output columns in `SELECT
 2. In the top-level `QueryDescriptor`, the entire span of unconditional column expressions (from after the `SELECT ` / `RETURNING ` whitespace to the end of the last unconditional column) is replaced by a single `SlotSelectCols` slot in `QueryDescriptor.Slots`.
 3. Any conditional output columns (`{?WithOrg: , o.name AS org_name:string}`) remain as `SlotOptBlock` occurrences immediately following `SlotSelectCols`.
 4. When no columns are selected (`p.SelectCols & ColsAll` is `0` or every column; the canonical value is `0`, in both argument styles), `in.ColMask` is `0`, which `SlotSelectCols` renders as all unconditional columns (`effectiveMask = validMask`). When `DynamicSlots == 0`, `StaticSQL` also expands `SlotSelectCols` with `ColMask == 0`. This guarantees that discovering a `{?Flag: ...}` block later in `WHERE` never invalidates the already-scanned `SELECT` clause.
-5. In a statement with `sqlgen.Order`, a non-zero mask is OR-ed with the bits of every `Order(...)` column before the "all columns" canonicalisation (`compute<Name>Key`): the sort/cursor columns are always selected, since `Seek<Name>(row)` reads them.
+5. In a statement with `sqlgen.Order`, a non-zero mask is OR-ed with the bits of every `Order(...)` column before the "all columns" canonicalisation (`compute<Name>Key`): the sort/cursor columns are always selected, since `<Name>SeekAfter(row, order)` reads them.
 
 ### 4.5. Inline Branch-Guard Slots (`SlotBranchGuard*` & `SlotInsertValues*`)
 To allow any statement inside a pipelined `p.If(...)` branch to be gated on the server in a **single streaming pass** with **one `strings.Builder`** across both PostgreSQL and SQLite:
@@ -376,7 +376,7 @@ var (
 	ErrUninitializedQuery = errors.New("sqlgen: curried Query argument is uninitialized")
 	ErrAssertionFailed    = errors.New("sqlgen: pipeline row-count assertion failed")
 	ErrBranchNotTaken     = errors.New("sqlgen: pipeline if/else branch was not taken")
-	ErrInvalidOrder       = errors.New("sqlgen: invalid order specification")
+	ErrInvalidArgument    = errors.New("sqlgen: invalid argument")
 	ErrNilArgument        = errors.New("sqlgen: nil iterator or callback argument")
 	ErrStop               = errors.New("sqlgen: stop iteration") // returned by an Each callback to end early without an error
 	ErrFutureNotReady     = errors.New("sqlgen: pipeline future read before the pipeline was flushed")
@@ -518,7 +518,7 @@ const orderInvalidBit = uint64(1) << 62
 // type is uint8, so the generated per-statement term types (which make mixing the tokens of two
 // statements a compile error) pack without conversion. A term that is zero, names a column beyond
 // MaxOrderCols, or repeats a column already named marks the result invalid: OrderValid reports false
-// and the generated statement methods return ErrInvalidOrder instead of running a sort the caller did
+// and the generated statement methods return ErrInvalidArgument instead of running a sort the caller did
 // not ask for.
 func PackOrder[T ~uint8](terms ...T) uint64 {
 	var (
@@ -891,7 +891,7 @@ func (s *tinyLFUSketch) estimate(h uint64) uint8 {
 For each statement `<Name>` in `sqlgen.yaml`, `Generate` emits into a single `bytes.Buffer`:
 1. Tuple structs (`<TupleStruct>`), `<tupleStruct>ChunkPool`, `compare<TupleStruct>`, and `is<TupleStruct>Sorted` (when `HasSort == true`).
 2. 1D slice presort helpers `is<Type>AscSorted` / `is<Type>DescSorted` (when `HasSort == true`).
-3. Output row struct (`<RowType>`) and, per statement with unconditional output columns, the `<Stmt>Col<X>` bitmask constants (`1 << iota`) and `<Stmt>ColsAll`; per statement that declares `sqlgen.Order`, the helpers `<Stmt>SortCol` / `<Stmt>SortTerm` / `<Stmt>OrderBy<Col>` / `Order<Stmt>(...)` and (with `sqlgen.Seek`) `NewSeek<Stmt>(<c1> T1, ...) runtime.Seek` (one parameter per `sqlgen.Order` column in declared order, typed with the column's Go type, named after its field in lowerCamelCase, with a `Val` suffix for a Go keyword, `runtime` or `any`; it returns `runtime.Seek{Values: []any{...}}`) and, unless the result is a scalar, `Seek<Stmt>(row <RowType>) runtime.Seek` (`NewSeek<Stmt>` over the row's fields); the runtime has no untyped cursor constructor (`Order<Stmt>` takes `<Stmt>SortTerm`, so the sort tokens of another statement do not compile; a repeated or out-of-range term yields `runtime.ErrInvalidOrder`). Nothing is keyed by the row type: statements sharing a `result_type` may declare different `sqlgen.Order` lists, each with its own `Seek<Stmt>`.
+3. Output row struct (`<RowType>`) and, per statement with unconditional output columns, the mask type `<Stmt>Cols` (`uint64`) with its constants `<Stmt>Col<X>` (`1 << iota`) and `<Stmt>ColsAll`; per statement that declares `sqlgen.Order`, the types `<Stmt>Order` (`struct{ o runtime.Order }`), `<Stmt>OrderCol` / `<Stmt>OrderTerm`, the constants `<Stmt>OrderBy<Col>` and `<Stmt>OrderOf(terms ...<Stmt>OrderTerm)` (which calls `runtime.PackOrder(<number of sort columns>, terms...)`: a term for a column the statement does not have marks the order invalid) and (with `sqlgen.Seek`) the cursor type `<Stmt>Seek` (`struct{ s runtime.Seek }`; `runtime.Seek` has unexported fields: the order it was built under, canonical, and one value per sort column), `<Stmt>SeekKey` (one named, typed field per `sqlgen.Order` column), `<Stmt>SeekAt(order, key)` and, unless the result is a scalar without a row type, `<Stmt>SeekAfter(row <RowType>, order)`. The params struct holds `Sort <Stmt>Order`, `After <Stmt>Seek` and `SelectCols <Stmt>Cols`; the expansion fails with `runtime.ErrInvalidArgument` on a mask bit outside `<Stmt>ColsAll`, an invalid order, and a cursor whose order differs from the order of the call (`runtime.AppendSeekArgs` compares the canonical orders). Nothing is keyed by the row type: statements sharing a `result_type` may declare different `sqlgen.Order` lists, each with its own `<Stmt>SeekAfter`.
 4. `<Name>Params` struct (when `StructArgs == true`, i.e. `args: struct`, or `args: auto` with `{?Flag: ...}` blocks).
 5. Static `QueryDescriptor` (`<name>Desc`) and non-capturing `expand<Name>Args` function.
 6. Currying constructors: `func <Name>Query(...) runtime.Query` (package-level only; stateless, so no `*Queries` method form), emitted only for `kind: subquery` and for `one`/`many` statements with `StmtVerb == VerbSelect` (a data-modifying statement cannot be embedded in a composition slot). The generated file never declares aliases or wrappers of runtime symbols (no `type Query = runtime.Query`, no `WhereCol` helper): signatures spell `runtime.X`, and applications import `runtime` for the user-facing API. The only package-level names it declares are `Queries`, `Pipeline`, `New` and the per-statement names (`reservedTypeNames`).
@@ -912,7 +912,7 @@ Because the Clean-Room Dogfooding Protocol (Section 11) requires users/sub-agent
    - Scalar parameters (`:ID:int64`, `:Payload:[]byte`), parameter deduplication when the same parameter name appears multiple times in one statement, 1D slices (`:IDs:[]int64`), and multi-row tuple slices (`:Users:[]NewUser(OrgID:int64, Email:string, NOW())`).
    - Deadlock-prevention presorting (`:IDs:[]int64 ASC`, `OrgID:int64 ASC, Email:string DESC`), PostgreSQL `::type` casts inside `VALUES` tuples (`ID:int64::bigint ASC`), and a clear note that `RETURNING` rows of a presorted multi-row `INSERT`/upsert are returned in presorted order (verified on PostgreSQL/CockroachDB by `integration/features_test.go`) while the caller's input slice remains unmutated, and that the returned order of `UPDATE`/`DELETE ... WHERE col IN (...) RETURNING` is unspecified.
    - Conditional blocks (`{?FlagName: ...}`) across `SELECT`, `JOIN`, and `WHERE`, and `SelectCols` bitmask projection (`UserColID | UserColEmail`).
-   - Keyset pagination (`After:sqlgen.Seek` and `Sort:sqlgen.Order(col1, col2, id)`) and constructing sort orders via `Order<Stmt>(<Stmt>OrderBy<Col>.Asc(), ...)`.
+   - Keyset pagination (`After:sqlgen.Seek` and `Sort:sqlgen.Order(col1, col2, id)`) and constructing sort orders via `<Stmt>OrderOf(<Stmt>OrderBy<Col>.Asc(), ...)`.
    - Runtime query composition (`<Name>Query(...)` passed into `Sub:sqlgen.Query` slots in `WITH` CTEs or `WHERE IN`).
 3. **Generated Go API & Execution Modes Reference**:
    - Reading: `<Name>`, `<Name>Seq`, and the `runtime.Collect` / `AppendTo` / `Each` helpers.

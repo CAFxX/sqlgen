@@ -99,9 +99,9 @@ func (a *pgqAPI) Page(ctx context.Context, orgID int64, scoreDesc, idDesc bool, 
 	if idDesc {
 		id = pgq.PageItemsOrderByID.Desc()
 	}
-	order := pgq.OrderPageItems(sc, id)
+	order := pgq.PageItemsOrderOf(sc, id)
 	var all []item
-	var cursor runtime.Seek
+	var cursor pgq.PageItemsSeek
 	for {
 		page, err := a.q.PageItems(ctx, pgq.PageItemsParams{OrgID: orgID, After: cursor, Sort: order, Limit: limit})
 		if err != nil {
@@ -113,7 +113,7 @@ func (a *pgqAPI) Page(ctx context.Context, orgID int64, scoreDesc, idDesc bool, 
 		if int64(len(page)) < limit {
 			return all, nil
 		}
-		cursor = pgq.SeekPageItems(page[len(page)-1])
+		cursor = pgq.PageItemsSeekAfter(page[len(page)-1], order)
 	}
 }
 func (a *pgqAPI) AddScore(ctx context.Context, orgID, delta int64, ids []int64) (int64, error) {

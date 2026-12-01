@@ -130,6 +130,8 @@ func (pl *Pipeline) If(cond runtime.PipelineCond, fn func(*Pipeline)) *runtime.I
 
 func (pl *Pipeline) arm(h *runtime.Pipeline) *Pipeline { return &Pipeline{p: h, q: pl.q} }
 
+// Product is a row of the statements that return it. A field the call did not fill holds its zero value:
+// a column left out of the call's SelectCols mask.
 type Product struct {
 	SKU   string
 	Stock int64
@@ -187,15 +189,20 @@ func PickQuery(n int64) runtime.Query {
 	return runtime.NewQuery(descPick, in, p, expandPickArgs)
 }
 
+// ProductsCols selects output columns of Products: OR the ProductsCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// runtime.ErrInvalidArgument.
+type ProductsCols uint64
+
 const (
-	ProductsColSKU   uint64 = 1 << 0
-	ProductsColStock uint64 = 1 << 1
-	ProductsColsAll  uint64 = (1 << 2) - 1
+	ProductsColSKU   ProductsCols = 1 << 0
+	ProductsColStock ProductsCols = 1 << 1
+	ProductsColsAll  ProductsCols = (1 << 2) - 1
 )
 
 type paramsProducts struct {
 	SKUs       runtime.Query
-	SelectCols uint64
+	SelectCols ProductsCols
 }
 
 var descProducts = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
@@ -218,6 +225,9 @@ var descProducts = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescripto
 func expandProductsParams(dst *[]any, dialect runtime.Dialect, p paramsProducts) error {
 	_ = dialect
 	_ = p
+	if err := runtime.CheckCols("Products", uint64(p.SelectCols), uint64(ProductsColsAll)); err != nil {
+		return err
+	}
 	if err := p.SKUs.AppendArgs(dst, sqlEngine); err != nil {
 		return err
 	}
@@ -231,8 +241,8 @@ func expandProductsArgs(dst *[]any, dialect runtime.Dialect, params any) error {
 func computeProductsKey(p paramsProducts) (runtime.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	colMask = p.SelectCols & ProductsColsAll
-	if colMask == ProductsColsAll {
+	colMask = uint64(p.SelectCols & ProductsColsAll)
+	if colMask == uint64(ProductsColsAll) {
 		colMask = 0
 	}
 	var flagMask uint64
@@ -247,7 +257,7 @@ func computeProductsKey(p paramsProducts) (runtime.VariantKey, uint64, uint64, i
 }
 
 // ProductsQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func ProductsQuery(skus runtime.Query, selectCols ...uint64) runtime.Query {
+func ProductsQuery(skus runtime.Query, selectCols ...ProductsCols) runtime.Query {
 	p := paramsProducts{
 		SKUs:       skus,
 		SelectCols: runtime.OrCols(selectCols),
@@ -271,7 +281,7 @@ func scanProductsRow(scanner interface{ Scan(...any) error }, dst *Product, colM
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
-		effMask = ProductsColsAll
+		effMask = uint64(ProductsColsAll)
 	}
 	if (effMask & (1 << 0)) != 0 {
 		scanBuf[scanCount] = &item.SKU
@@ -289,11 +299,11 @@ func scanProductsRow(scanner interface{ Scan(...any) error }, dst *Product, colM
 	return nil
 }
 
-func (q *Queries) Products(ctx context.Context, skus runtime.Query, selectCols ...uint64) ([]Product, error) {
+func (q *Queries) Products(ctx context.Context, skus runtime.Query, selectCols ...ProductsCols) ([]Product, error) {
 	return runtime.Collect(q.ProductsSeq(ctx, skus, selectCols...))
 }
 
-func (q *Queries) ProductsSeq(ctx context.Context, skus runtime.Query, selectCols ...uint64) iter.Seq2[Product, error] {
+func (q *Queries) ProductsSeq(ctx context.Context, skus runtime.Query, selectCols ...ProductsCols) iter.Seq2[Product, error] {
 	return func(yield func(Product, error) bool) {
 		var zero Product
 		p := paramsProducts{
@@ -340,7 +350,7 @@ func (q *Queries) ProductsSeq(ctx context.Context, skus runtime.Query, selectCol
 	}
 }
 
-func (pl *Pipeline) Products(skus runtime.Query, selectCols ...uint64) *runtime.SliceFuture[Product] {
+func (pl *Pipeline) Products(skus runtime.Query, selectCols ...ProductsCols) *runtime.SliceFuture[Product] {
 	p := paramsProducts{
 		SKUs:       skus,
 		SelectCols: runtime.OrCols(selectCols),

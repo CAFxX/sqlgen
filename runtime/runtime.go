@@ -3,8 +3,10 @@ package runtime
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"iter"
 	"strconv"
+	"strings"
 	"sync"
 )
 
@@ -137,12 +139,11 @@ var (
 	ErrPipelineRan = errors.New("sqlgen: operation queued on a pipeline that already ran")
 	// ErrBranchNotTaken is returned when reading a future from an untaken If/Else branch.
 	ErrBranchNotTaken = errors.New("sqlgen: pipeline if/else branch was not taken")
-	// ErrInvalidSeek is returned when a Seek cursor has an invalid column count.
-	ErrInvalidSeek = errors.New("sqlgen: invalid seek cursor")
-	// ErrInvalidOrder is returned when an Order specification is invalid.
-	ErrInvalidOrder = errors.New("sqlgen: invalid order specification")
-	// ErrInvalidArgument is matched (errors.Is) by the errors of generated methods called with arguments
-	// that contradict each other, such as a <Name>Stream whose params struct also carries the collection.
+	// ErrInvalidArgument is matched (errors.Is) by the errors of generated methods called with arguments that
+	// are invalid or contradict each other: a <Name>Stream whose params struct also carries the collection, a
+	// column mask with bits the statement does not have, an order that repeats a column or names one the
+	// statement does not have, a cursor used with another order than the one it was built under. The message
+	// names the statement and the offending value; nothing is sent to the database.
 	ErrInvalidArgument = errors.New("sqlgen: invalid argument")
 	// ErrCollectionTooLarge is matched (errors.Is) by the error a statement whose result cannot be split
 	// into chunks (an aggregate, GROUP BY, DISTINCT, ORDER BY, LIMIT, ... over its collection, see DOCS
@@ -378,40 +379,50 @@ const (
 	orderTermMask = 1<<orderTermBits - 1
 )
 
-// Order encodes up to MaxOrderCols packed sort terms in a 64-bit integer.
-type Order = uint64
+// Order is the packed sort selection of a statement (up to MaxOrderCols terms). Generated code wraps it in a
+// per-statement type (<Stmt>Order) that users hold; the zero Order sorts by the tie-breaker column ascending.
+type Order uint64
 
-// Asc encodes a 0-based sortable column index as an ascending sort term.
+// Asc encodes a 0-based sortable column index as an ascending sort term. An index of MaxOrderCols or more
+// has no term: it encodes as the zero term, which PackOrder marks invalid (the encoding must not wrap
+// around into the term of another column).
 func Asc(colIdx uint8) uint8 {
-	return ((colIdx + 1) << 1) | 0
+	if colIdx >= MaxOrderCols {
+		return 0
+	}
+	return (colIdx + 1) << 1
 }
 
-// Desc encodes a 0-based sortable column index as a descending sort term.
+// Desc encodes a 0-based sortable column index as a descending sort term (the zero term, as Asc, for an
+// index of MaxOrderCols or more).
 func Desc(colIdx uint8) uint8 {
-	return ((colIdx + 1) << 1) | 1
+	if colIdx >= MaxOrderCols {
+		return 0
+	}
+	return (colIdx+1)<<1 | 1
 }
 
 // orderInvalidBit marks a packed Order built from an invalid term list (see PackOrder). It sits above the
 // 60 term bits and below the Seek flag, and is ignored by expandOrder.
-const orderInvalidBit = uint64(1) << 62
+const orderInvalidBit = Order(1) << 62
 
 // PackOrder packs up to MaxOrderCols sort column terms (each encoded as ((colIdx1Based) << 1) | descBit)
-// into a single collision-free uint64 with zero heap allocations. It accepts any type whose underlying
-// type is uint8, so the generated per-statement term types (which make mixing the tokens of two
-// statements a compile error) pack without conversion. A term that is zero, names a column beyond
-// MaxOrderCols, or repeats a column already named marks the result invalid: OrderValid reports false
-// and the generated statement methods return ErrInvalidOrder instead of running a sort the caller did
-// not ask for.
-func PackOrder[T ~uint8](terms ...T) uint64 {
+// of a statement with numCols sort columns into a single collision-free Order with zero heap allocations.
+// It accepts any type whose underlying type is uint8, so the generated per-statement term types (which make
+// mixing the tokens of two statements a compile error) pack without conversion. A term that is zero, names
+// a column the statement does not have, or repeats a column already named marks the result invalid:
+// OrderValid reports false and the generated statement methods return ErrInvalidArgument instead of
+// running a sort the caller did not ask for.
+func PackOrder[T ~uint8](numCols int, terms ...T) Order {
 	var (
-		packed uint64
+		packed Order
 		seen   uint64
 		shift  uint
 	)
 	for _, term := range terms {
 		t := uint8(term)
-		col1 := t >> 1
-		if col1 == 0 || col1 > MaxOrderCols {
+		col1 := int(t >> 1)
+		if col1 == 0 || col1 > min(numCols, MaxOrderCols) {
 			packed |= orderInvalidBit
 			continue
 		}
@@ -421,7 +432,7 @@ func PackOrder[T ~uint8](terms ...T) uint64 {
 			continue
 		}
 		seen |= bit
-		packed |= uint64(t) << shift
+		packed |= Order(t) << shift
 		shift += orderTermBits
 	}
 	return packed
@@ -434,17 +445,17 @@ func OrderValid(orderSpec Order) bool { return orderSpec&orderInvalidBit == 0 }
 // EncodeOrderKey combines a packed Order specification (60 term bits plus the invalid flag) and a boolean hasSeek flag into a 64-bit key.
 func EncodeOrderKey(orderSpec Order, hasSeek bool) uint64 {
 	if hasSeek {
-		return orderSpec | (1 << 63)
+		return uint64(orderSpec) | (1 << 63)
 	}
-	return orderSpec &^ (1 << 63)
+	return uint64(orderSpec) &^ (1 << 63)
 }
 
-// expandOrder unpacks a packed uint64 order specification into column indices (0..numCols-1)
+// expandOrder unpacks a packed order specification into column indices (0..numCols-1)
 // and direction flags (true == DESC), automatically appending the tie-breaker column (numCols-1)
 // if not already present (inheriting the preceding sort column's direction so single-direction
 // DESC sorts use uniform tuple comparison). numCols must not exceed MaxOrderCols (the generator
 // rejects larger Order directives); count is at most numCols.
-func expandOrder(orderSpec uint64, numCols int) (cols [MaxOrderCols]int, desc [MaxOrderCols]bool, count int, allSameDir bool) {
+func expandOrder(orderSpec Order, numCols int) (cols [MaxOrderCols]int, desc [MaxOrderCols]bool, count int, allSameDir bool) {
 	if numCols <= 0 {
 		return cols, desc, 0, true
 	}
@@ -491,39 +502,83 @@ func expandOrder(orderSpec uint64, numCols int) (cols [MaxOrderCols]int, desc [M
 	return cols, desc, count, allSameDir
 }
 
-// Seek holds keyset pagination cursor values: the zero Seek is the first page; the generated
-// NewSeek<Stmt>(...) (typed, one argument per sqlgen.Order column) and Seek<Stmt>(row) build the others.
+// canonOrder is the order expandOrder expands orderSpec to, packed again: two orders sort identically
+// exactly when their canonical forms are equal (a partial order and the same order with its tie-breaker
+// spelled out are equal). numCols is the number of sort columns of the statement.
+func canonOrder(orderSpec Order, numCols int) Order {
+	cols, desc, count, _ := expandOrder(orderSpec, numCols)
+	return packExpanded(&cols, &desc, count)
+}
+
+// packExpanded packs the first count terms of an expanded order (see expandOrder) into an Order.
+func packExpanded(cols *[MaxOrderCols]int, desc *[MaxOrderCols]bool, count int) Order {
+	var packed Order
+	for i := range count {
+		t := Order(cols[i]+1) << 1
+		if desc[i] {
+			t |= 1
+		}
+		packed |= t << (uint(i) * orderTermBits)
+	}
+	return packed
+}
+
+// formatOrder spells the order orderSpec of a statement with sort columns orderCols as "a ASC, b DESC"
+// (the tie-breaker included). It is used by error messages only.
+func formatOrder(orderCols []string, orderSpec Order) string {
+	cols, desc, count, _ := expandOrder(orderSpec, len(orderCols))
+	terms := make([]string, count)
+	for i := range count {
+		terms[i] = orderCols[cols[i]] + " ASC"
+		if desc[i] {
+			terms[i] = orderCols[cols[i]] + " DESC"
+		}
+	}
+	return strings.Join(terms, ", ")
+}
+
+// Seek is the keyset cursor of a generated statement: the values of the statement's sort columns for the
+// row a page follows, and the order the cursor was built under. The zero Seek is the first page. Generated
+// code wraps it in a per-statement type (<Stmt>Seek) that users hold and builds it with NewSeek; it has no
+// exported fields, so a cursor can only come from the generated constructors.
 type Seek struct {
-	Values []any // one value per sqlgen.Order column, in their declared order (written by generated code)
+	order Order // as given; compared in canonical form (see canonOrder)
+	vals  []any // one value per sort column, in their declared order
+}
+
+// NewSeek returns the cursor positioned after the row whose sort columns hold vals (in their declared
+// order), built under the order orderSpec. It is used by generated code, and is small enough to be inlined
+// there with the vals literal (which then needs no allocation of its own while the cursor does not escape).
+func NewSeek(orderSpec Order, vals []any) Seek {
+	return Seek{order: orderSpec, vals: vals}
+}
+
+// IsActive reports whether the cursor is populated (false for the zero Seek, the first page).
+func (s Seek) IsActive() bool {
+	return len(s.vals) > 0
 }
 
 // OrCols combines the column constants a positional statement receives in its variadic selectCols argument
-// into the projection mask (no argument: 0, which renders every column).
-func OrCols(cols []uint64) uint64 {
-	var m uint64
+// into the projection mask (no argument: 0, which renders every column). The mask type is the statement's.
+func OrCols[T ~uint64](cols []T) T {
+	var m T
 	for _, c := range cols {
 		m |= c
 	}
 	return m
 }
 
-// IsActive reports whether the Seek cursor is populated.
-func (s Seek) IsActive() bool {
-	return len(s.Values) > 0
-}
-
-// Count returns the number of values stored in the Seek cursor.
-func (s Seek) Count() int {
-	return len(s.Values)
-}
-
-// Val returns the i-th stored value in the Seek cursor.
-func (s Seek) Val(i int) any {
-	return s.Values[i]
+// CheckCols returns an error matching ErrInvalidArgument when mask has a bit outside all, the mask of every
+// column of the statement stmt. It is used by generated code.
+func CheckCols(stmt string, mask, all uint64) error {
+	if mask&^all == 0 {
+		return nil
+	}
+	return fmt.Errorf("%w: %s: column mask %#x has bits the statement does not have (all columns: %#x)", ErrInvalidArgument, stmt, mask, all)
 }
 
 // seekArgCount returns the number of positional parameters consumed by SlotSeek.
-func seekArgCount(dialect Dialect, orderSpec uint64, numCols int, hasSeek bool) int {
+func seekArgCount(dialect Dialect, orderSpec Order, numCols int, hasSeek bool) int {
 	if !hasSeek || numCols <= 0 {
 		return 0
 	}
@@ -536,27 +591,41 @@ func seekArgCount(dialect Dialect, orderSpec uint64, numCols int, hasSeek bool) 
 	return 1 + (count*(count+1))/2
 }
 
-// AppendSeekArgs appends cursor column values into dst in the exact order expected by formatSeekSQL.
-func AppendSeekArgs(dst *[]any, dialect Dialect, orderSpec uint64, numCols int, colValues []any) {
-	if len(colValues) == 0 || numCols <= 0 {
-		return
+// CheckOrder returns an error matching ErrInvalidArgument when orderSpec was packed from an invalid term list
+// (see PackOrder) for the statement stmt, whose sort columns are orderCols. It is used by generated code.
+func CheckOrder(stmt string, orderCols []string, orderSpec Order) error {
+	if OrderValid(orderSpec) {
+		return nil
 	}
-	cols, _, count, allSameDir := expandOrder(orderSpec, numCols)
-	valAt := func(i int) any {
-		cIdx := cols[i]
-		if len(colValues) == numCols && cIdx >= 0 && cIdx < len(colValues) {
-			return colValues[cIdx]
-		}
-		if i < len(colValues) {
-			return colValues[i]
-		}
-		return colValues[len(colValues)-1]
+	return fmt.Errorf("%w: %s: the order repeats a column, has a zero term or names a column the statement does not have (sort columns: %s)",
+		ErrInvalidArgument, stmt, strings.Join(orderCols, ", "))
+}
+
+// AppendSeekArgs appends the cursor values s into dst in the exact order expected by formatSeekSQL, for the
+// statement stmt running with the order orderSpec over the sort columns orderCols. It returns an error
+// matching ErrInvalidArgument, and appends nothing, when orderSpec is invalid or the cursor was built under
+// another order (the cursor of one page is only the position of the next page in the order of that page).
+// It is used by generated code.
+func AppendSeekArgs(dst *[]any, dialect Dialect, stmt string, orderCols []string, orderSpec Order, s Seek) error {
+	numCols := len(orderCols)
+	if err := CheckOrder(stmt, orderCols, orderSpec); err != nil {
+		return err
 	}
+	if len(s.vals) != numCols {
+		return fmt.Errorf("%w: %s: the cursor has %d values, the statement has %d sort columns (%s)",
+			ErrInvalidArgument, stmt, len(s.vals), numCols, strings.Join(orderCols, ", "))
+	}
+	cols, desc, count, allSameDir := expandOrder(orderSpec, numCols)
+	if !OrderValid(s.order) || packExpanded(&cols, &desc, count) != canonOrder(s.order, numCols) {
+		return fmt.Errorf("%w: %s: the cursor was built under the order (%s) and cannot be used with the order (%s)",
+			ErrInvalidArgument, stmt, formatOrder(orderCols, s.order), formatOrder(orderCols, orderSpec))
+	}
+	valAt := func(i int) any { return s.vals[cols[i]] }
 	if dialect == DialectDollar || count == 1 || allSameDir {
 		for i := 0; i < count; i++ {
 			*dst = append(*dst, valAt(i))
 		}
-		return
+		return nil
 	}
 	*dst = append(*dst, valAt(0))
 	for i := 0; i < count; i++ {
@@ -564,6 +633,7 @@ func AppendSeekArgs(dst *[]any, dialect Dialect, orderSpec uint64, numCols int, 
 			*dst = append(*dst, valAt(j))
 		}
 	}
+	return nil
 }
 
 // TupleDescriptor describes the SQL template of a single tuple in a SlotTupleSlice.
@@ -746,7 +816,7 @@ type BranchGate struct {
 type RenderInput struct {
 	ColMask     uint64
 	FlagMask    uint64
-	OrderSpec   uint64
+	OrderSpec   Order
 	HasSeek     bool
 	SliceLens   []int
 	TupleLens   []int

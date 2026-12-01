@@ -2328,7 +2328,7 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 				}
 				p.rawOrderCols = cols
 				p.cs.HasOrder = true
-				pIdx, err := p.addOrGetParam(ident, paramOrder, "runtime.Order", "", nil, false, false, false)
+				pIdx, err := p.addOrGetParam(ident, paramOrder, p.spec.Name+"Order", "", nil, false, false, false)
 				if err != nil {
 					return err
 				}
@@ -2373,7 +2373,7 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 			// Seek directive ":name:sqlgen.Seek".
 			if goType == "sqlgen.Seek" {
 				p.cs.HasSeek = true
-				pIdx, err := p.addOrGetParam(ident, paramSeek, "runtime.Seek", "", nil, false, false, false)
+				pIdx, err := p.addOrGetParam(ident, paramSeek, p.spec.Name+"Seek", "", nil, false, false, false)
 				if err != nil {
 					return err
 				}
@@ -2538,14 +2538,33 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 			if dot := strings.LastIndexByte(rawRef, '.'); dot >= 0 {
 				shortRef = rawRef[dot+1:]
 			}
+			// The column is named by its expression ("b.id"), its output name or alias, or its output name
+			// without the qualifier, in that order of preference; the first kind that matches decides, and
+			// two columns of that kind are an error (the cursor would otherwise read the wrong row field).
 			matchedIdx := -1
-			for idx, col := range cs.Cols {
-				if col.CondFlag != "" {
-					continue
-				}
-				if strings.EqualFold(col.SQLExpr, rawRef) || strings.EqualFold(col.RawName, rawRef) || strings.EqualFold(col.RawName, shortRef) {
+			for _, kind := range []func(c colDef) bool{
+				func(c colDef) bool {
+					return strings.EqualFold(c.SQLExpr, rawRef) || strings.EqualFold(selectItemExpr(c.SQLExpr), rawRef)
+				},
+				func(c colDef) bool { return strings.EqualFold(c.RawName, rawRef) },
+				func(c colDef) bool { return strings.EqualFold(c.RawName, shortRef) },
+			} {
+				for idx, col := range cs.Cols {
+					if col.CondFlag != "" || !kind(col) {
+						continue
+					}
+					if matchedIdx >= 0 {
+						return nil, fmt.Errorf("statement %s: sqlgen.Order column %q matches the output columns %s and %s; write the expression of the one you mean (for example %s)", spec.Name, rawRef, cs.Cols[matchedIdx].FieldName, col.FieldName, cs.Cols[matchedIdx].SQLExpr)
+					}
 					matchedIdx = idx
+				}
+				if matchedIdx >= 0 {
 					break
+				}
+			}
+			for _, prev := range cs.OrderCols {
+				if prev.ColIdx == matchedIdx {
+					return nil, fmt.Errorf("statement %s: sqlgen.Order lists the column %q twice", spec.Name, rawRef)
 				}
 			}
 			if matchedIdx < 0 {
@@ -2961,6 +2980,7 @@ func Generate(cfg Config) ([]byte, error) {
 
 	rowStructs := make(map[string][]colDef)
 	rowStructOwner := make(map[string]string) // the statement that first declared a shared result_type
+	rowProjected := make(map[string]bool)     // a statement returning the row type has the SelectCols projection
 	var rowStructOrder []string
 	tupleStructs := make(map[string]*tupleStructDef)
 	var tupleStructOrder []string
@@ -2984,6 +3004,7 @@ func Generate(cfg Config) ([]byte, error) {
 		compiled = append(compiled, cs)
 
 		if (cs.Kind == KindOne || cs.Kind == KindMany) && !cs.ScalarResult {
+			rowProjected[cs.RowTypeName] = rowProjected[cs.RowTypeName] || cs.SelectCols
 			if prevCols, exists := rowStructs[cs.RowTypeName]; exists {
 				owner := rowStructOwner[cs.RowTypeName]
 				if len(prevCols) != len(cs.Cols) {
@@ -3261,9 +3282,29 @@ func Generate(cfg Config) ([]byte, error) {
 		}
 	}
 
+	// A result_type or tuple struct spelled like a name generated for a statement (<Stmt>Cols, <Stmt>Order,
+	// <Stmt>Seek, ...) would redeclare it: an error here instead of a generated file that does not compile.
+	generated := map[string]string{}
+	for _, cs := range compiled {
+		for _, n := range cs.generatedTypeNames() {
+			generated[n] = cs.Name
+		}
+	}
+	for _, n := range rowStructOrder {
+		if owner, clash := generated[n]; clash {
+			return nil, fmt.Errorf("sqlgen: result_type %q collides with a name generated for statement %s; rename the result_type", n, owner)
+		}
+	}
+	for _, n := range tupleStructOrder {
+		if owner, clash := generated[n]; clash {
+			return nil, fmt.Errorf("sqlgen: tuple struct %q collides with a name generated for statement %s; rename the struct", n, owner)
+		}
+	}
+
 	// Emit result row struct definitions
 	for _, rName := range rowStructOrder {
 		cols := rowStructs[rName]
+		emitRowDoc(&b, rName, cols, rowProjected[rName])
 		fmt.Fprintf(&b, "type %s struct {\n", rName)
 		for _, c := range cols {
 			fmt.Fprintf(&b, "\t%s %s\n", c.FieldName, c.GoType)
@@ -3448,6 +3489,28 @@ func emitBlockLiteral(b *bytes.Buffer, d *runtime.QueryDescriptor, isRoot bool) 
 	b.WriteString("}")
 }
 
+// emitRowDoc documents, once and in the place a user reads it, that a row field a call did not fill holds its
+// zero value: a column left out of the SelectCols mask of the call, and a column of an optional block
+// {?Flag: ...} whose flag is false. The zero value is also a real value, so it cannot tell the two apart.
+func emitRowDoc(b *bytes.Buffer, name string, cols []colDef, projected bool) {
+	var flagged []string
+	for _, c := range cols {
+		if c.CondFlag != "" {
+			flagged = append(flagged, c.FieldName)
+		}
+	}
+	if !projected && len(flagged) == 0 {
+		return
+	}
+	fmt.Fprintf(b, "// %s is a row of the statements that return it. A field the call did not fill holds its zero value:\n", name)
+	if projected {
+		b.WriteString("// a column left out of the call's SelectCols mask.\n")
+	}
+	if len(flagged) > 0 {
+		fmt.Fprintf(b, "// A column of an optional block (%s) is filled only when the flag of its block is true.\n", strings.Join(flagged, ", "))
+	}
+}
+
 func emitSlotArgExpansion(b *bytes.Buffer, cs *compiledStmt, blk *parsedBlock, paramAccess func(p paramDef) string) {
 	for _, sl := range blk.Slots {
 		switch sl.Kind {
@@ -3457,7 +3520,7 @@ func emitSlotArgExpansion(b *bytes.Buffer, cs *compiledStmt, blk *parsedBlock, p
 		case runtime.SlotOrder:
 			for _, op := range cs.Params {
 				if op.Kind == paramOrder {
-					fmt.Fprintf(b, "\tif !runtime.OrderValid(%s) {\n\t\treturn runtime.ErrInvalidOrder\n\t}\n", paramAccess(op))
+					fmt.Fprintf(b, "\tif err := runtime.CheckOrder(%q, desc%s.OrderCols, %s.o); err != nil {\n\t\treturn err\n\t}\n", cs.Name, cs.Name, paramAccess(op))
 					break
 				}
 			}
@@ -3516,16 +3579,15 @@ func emitSlotArgExpansion(b *bytes.Buffer, cs *compiledStmt, blk *parsedBlock, p
 		case runtime.SlotSeek:
 			p := cs.Params[sl.ParamIdx]
 			acc := paramAccess(p)
-			orderExpr := "uint64(0)"
+			orderExpr := "runtime.Order(0)"
 			for _, op := range cs.Params {
 				if op.Kind == paramOrder {
-					orderExpr = paramAccess(op)
+					orderExpr = paramAccess(op) + ".o"
 					break
 				}
 			}
-			fmt.Fprintf(b, "\tif %s.IsActive() {\n", acc)
-			fmt.Fprintf(b, "\t\tif len(%s.Values) != %d {\n\t\t\treturn runtime.ErrInvalidSeek\n\t\t}\n", acc, len(cs.OrderCols))
-			fmt.Fprintf(b, "\t\truntime.AppendSeekArgs(dst, dialect, %s, %d, %s.Values)\n", orderExpr, len(cs.OrderCols), acc)
+			fmt.Fprintf(b, "\tif %s.s.IsActive() {\n", acc)
+			fmt.Fprintf(b, "\t\tif err := runtime.AppendSeekArgs(dst, dialect, %q, desc%s.OrderCols, %s, %s.s); err != nil {\n\t\t\treturn err\n\t\t}\n", cs.Name, cs.Name, orderExpr, acc)
 			b.WriteString("\t}\n")
 		case runtime.SlotOptBlock:
 			flag := cs.Flags[sl.FlagBit]
@@ -3536,89 +3598,139 @@ func emitSlotArgExpansion(b *bytes.Buffer, cs *compiledStmt, blk *parsedBlock, p
 	}
 }
 
-// emitSortHelpers emits the per-statement sort vocabulary: the <Stmt>SortCol / <Stmt>SortTerm types (distinct per
-// statement, so the tokens of one statement cannot be passed to the Order constructor of another: a compile error),
-// the <Stmt>OrderBy<Col> constants (each with .Asc() / .Desc()) and Order<Stmt>(terms...).
+// generatedTypeNames are the exported package-level types and functions generated for the statement besides
+// its methods: the params structs, the mask, order and cursor types and their constructors.
+func (cs *compiledStmt) generatedTypeNames() []string {
+	n := cs.Name
+	var names []string
+	if cs.StructArgs {
+		names = append(names, n+"Params")
+		if cs.HasArgs {
+			names = append(names, n+"PipelineParams")
+		}
+	}
+	if cs.Kind == KindSubquery || (cs.Kind != KindExec && cs.StmtVerb == runtime.VerbSelect) {
+		names = append(names, n+"Query")
+	}
+	if cs.SelectCols {
+		names = append(names, n+"Cols", n+"ColsAll")
+	}
+	if cs.HasOrder {
+		names = append(names, n+"Order", n+"OrderCol", n+"OrderTerm", n+"OrderOf")
+	}
+	if cs.HasSeek {
+		names = append(names, n+"Seek", n+"SeekKey", n+"SeekAt", n+"SeekAfter")
+	}
+	return names
+}
+
+// aliasSuffix matches the "AS alias" that ends a select item.
+var aliasSuffix = regexp.MustCompile(`(?i)\s+AS\s+[^\s]+$`)
+
+// selectItemExpr is a select item without its trailing "AS alias".
+func selectItemExpr(item string) string {
+	return strings.TrimSpace(aliasSuffix.ReplaceAllString(item, ""))
+}
+
+// emitMaskCheck emits, at the start of a params expansion, the check that SelectCols holds only bits of the
+// statement's columns (a bit the statement does not have is an error, not silently ignored).
+func emitMaskCheck(b *bytes.Buffer, cs *compiledStmt) {
+	if !cs.SelectCols {
+		return
+	}
+	fmt.Fprintf(b, "\tif err := runtime.CheckCols(%q, uint64(p.SelectCols), uint64(%sColsAll)); err != nil {\n\t\treturn err\n\t}\n", cs.Name, cs.Name)
+}
+
+// emitSortHelpers emits the per-statement sort vocabulary. Every type is distinct per statement, so the tokens
+// of one statement cannot be passed to another (a compile error): <Stmt>OrderCol (a sort column) and
+// <Stmt>OrderTerm (a column with a direction), the <Stmt>OrderBy<Col> constants (each with .Asc() / .Desc()),
+// the <Stmt>Order value the statement takes and <Stmt>OrderOf(terms...) that builds it.
 func emitSortHelpers(b *bytes.Buffer, tag string, orderCols []orderColRef) {
-	fmt.Fprintf(b, "type %sSortCol uint8\n\n", tag)
-	fmt.Fprintf(b, "// %sSortTerm is a sort column with a direction, accepted by Order%s.\n", tag, tag)
-	fmt.Fprintf(b, "type %sSortTerm uint8\n\n", tag)
-	fmt.Fprintf(b, "func (c %sSortCol) Asc() %sSortTerm  { return %sSortTerm(runtime.Asc(uint8(c))) }\n", tag, tag, tag)
-	fmt.Fprintf(b, "func (c %sSortCol) Desc() %sSortTerm { return %sSortTerm(runtime.Desc(uint8(c))) }\n\n", tag, tag, tag)
+	fmt.Fprintf(b, "// %sOrderCol is a sort column of %s: %sOrderBy<Col>.Asc() or .Desc() gives it a direction.\n", tag, tag, tag)
+	fmt.Fprintf(b, "type %sOrderCol uint8\n\n", tag)
+	fmt.Fprintf(b, "// %sOrderTerm is a sort column with a direction, accepted by %sOrderOf.\n", tag, tag)
+	fmt.Fprintf(b, "type %sOrderTerm uint8\n\n", tag)
+	fmt.Fprintf(b, "func (c %sOrderCol) Asc() %sOrderTerm  { return %sOrderTerm(runtime.Asc(uint8(c))) }\n", tag, tag, tag)
+	fmt.Fprintf(b, "func (c %sOrderCol) Desc() %sOrderTerm { return %sOrderTerm(runtime.Desc(uint8(c))) }\n\n", tag, tag, tag)
 
 	b.WriteString("const (\n")
 	for idx, oc := range orderCols {
-		fmt.Fprintf(b, "\t%sOrderBy%s %sSortCol = %d\n", tag, oc.FieldName, tag, idx)
+		fmt.Fprintf(b, "\t%sOrderBy%s %sOrderCol = %d\n", tag, oc.FieldName, tag, idx)
 	}
 	b.WriteString(")\n\n")
 
-	fmt.Fprintf(b, "func Order%s(terms ...%sSortTerm) runtime.Order {\n", tag, tag)
-	b.WriteString("\treturn runtime.PackOrder(terms...)\n")
+	fmt.Fprintf(b, "// %sOrder is the sort of %s, built by %sOrderOf. The zero %sOrder sorts by the last sort column\n", tag, tag, tag, tag)
+	fmt.Fprintf(b, "// ascending. A cursor (%sSeek) is only valid with the order it was built under.\n", tag)
+	fmt.Fprintf(b, "type %sOrder struct{ o runtime.Order }\n\n", tag)
+	fmt.Fprintf(b, "// %sOrderOf returns the sort of the given terms in their order; the last sort column, which breaks every\n", tag)
+	b.WriteString("// tie, is appended ascending (or descending after a descending term) when not named. A term list that repeats\n")
+	b.WriteString("// a column makes the statement fail with runtime.ErrInvalidArgument.\n")
+	fmt.Fprintf(b, "func %sOrderOf(terms ...%sOrderTerm) %sOrder {\n", tag, tag, tag)
+	fmt.Fprintf(b, "\treturn %sOrder{runtime.PackOrder(%d, terms...)}\n", tag, len(orderCols))
 	b.WriteString("}\n\n")
 }
 
-// emitSeekConstructors emits NewSeek<Stmt>, the typed keyset cursor built from the values of the
-// statement's sqlgen.Order columns (in their declared order, with their Go types, so a value decoded from a
-// page token cannot bind with the wrong type or arity), and Seek<Stmt>(row), the cursor after a row.
+// emitSeekConstructors emits the keyset cursor of a statement: <Stmt>Seek (the value the statement takes; it
+// remembers the order it was built under and is only valid with it), <Stmt>SeekKey (the values of the
+// sqlgen.Order columns, by name, so that none can be swapped), <Stmt>SeekAt(order, key) and, when the
+// statement has a row type, <Stmt>SeekAfter(row, order).
 func emitSeekConstructors(b *bytes.Buffer, cs *compiledStmt) {
-	names := make([]string, len(cs.OrderCols))
+	tag := cs.Name
 	cols := make([]string, len(cs.OrderCols))
 	for i, oc := range cs.OrderCols {
-		names[i] = seekParamName(oc.FieldName)
 		cols[i] = oc.RawRef
 	}
-	fmt.Fprintf(b, "// NewSeek%s returns the keyset cursor positioned after the row whose sort columns (%s) hold these\n", cs.Name, strings.Join(cols, ", "))
-	b.WriteString("// values, for example the values of a decoded page token.\n")
-	fmt.Fprintf(b, "func NewSeek%s(", cs.Name)
-	for i, oc := range cs.OrderCols {
-		if i > 0 {
-			b.WriteString(", ")
-		}
-		fmt.Fprintf(b, "%s %s", names[i], oc.GoType)
+	fmt.Fprintf(b, "// %sSeek is the keyset cursor of %s: the position after one row in the sort order it was built with\n", tag, tag)
+	fmt.Fprintf(b, "// (%sSeekAfter, %sSeekAt). It is only valid with that order: any other order makes the statement\n", tag, tag)
+	b.WriteString("// fail with runtime.ErrInvalidArgument. The zero value is the first page.\n")
+	fmt.Fprintf(b, "type %sSeek struct{ s runtime.Seek }\n\n", tag)
+
+	fmt.Fprintf(b, "// %sSeekKey holds the values of the sort columns (%s) of the row a page follows, for\n", tag, strings.Join(cols, ", "))
+	fmt.Fprintf(b, "// example the values of a decoded page token. Pass it to %sSeekAt.\n", tag)
+	fmt.Fprintf(b, "type %sSeekKey struct {\n", tag)
+	for _, oc := range cs.OrderCols {
+		fmt.Fprintf(b, "\t%s %s\n", oc.FieldName, oc.GoType)
 	}
-	fmt.Fprintf(b, ") runtime.Seek {\n\treturn runtime.Seek{Values: []any{%s}}\n}\n\n", strings.Join(names, ", "))
-	if cs.ScalarResult || cs.RowTypeName == "" {
+	b.WriteString("}\n\n")
+
+	fmt.Fprintf(b, "// %sSeekAt returns the cursor positioned after the row with the sort column values key, in order.\n", tag)
+	fmt.Fprintf(b, "func %sSeekAt(order %sOrder, key %sSeekKey) %sSeek {\n", tag, tag, tag, tag)
+	vals := make([]string, len(cs.OrderCols))
+	for i, oc := range cs.OrderCols {
+		vals[i] = "key." + oc.FieldName
+	}
+	// The vals literal is spelled in the function itself and NewSeek is inlined, so a cursor that does not
+	// escape the caller costs no allocation for its slice.
+	fmt.Fprintf(b, "\treturn %sSeek{runtime.NewSeek(order.o, []any{%s})}\n}\n\n", tag, strings.Join(vals, ", "))
+	if cs.RowTypeName == "" {
 		return
 	}
-	fmt.Fprintf(b, "// Seek%s returns the keyset cursor positioned after row.\n", cs.Name)
-	fmt.Fprintf(b, "func Seek%s(row %s) runtime.Seek {\n\treturn NewSeek%s(", cs.Name, cs.RowTypeName, cs.Name)
+	fmt.Fprintf(b, "// %sSeekAfter returns the cursor positioned after row in the sort order order: the rows that follow row\n", tag)
+	b.WriteString("// when the rows are sorted by order. Use it with that same order as the statement's sort.\n")
+	fmt.Fprintf(b, "func %sSeekAfter(row %s, order %sOrder) %sSeek {\n", tag, cs.RowTypeName, tag, tag)
+	rowVals := make([]string, len(cs.OrderCols))
 	for i, oc := range cs.OrderCols {
-		if i > 0 {
-			b.WriteString(", ")
+		if cs.ScalarResult {
+			rowVals[i] = "row"
+		} else {
+			rowVals[i] = "row." + oc.FieldName
 		}
-		fmt.Fprintf(b, "row.%s", oc.FieldName)
 	}
-	b.WriteString(")\n}\n\n")
+	fmt.Fprintf(b, "\treturn %sSeek{runtime.NewSeek(order.o, []any{%s})}\n}\n\n", tag, strings.Join(rowVals, ", "))
 }
 
-// seekParamName is the parameter of NewSeek<Stmt> for the sort column whose row field is field: the field
-// in lowerCamelCase with a leading initialism lowered whole (ID -> id, URLPath -> urlPath), suffixed with
-// "Val" when that would be a Go keyword or a name the body uses (runtime, any).
-func seekParamName(field string) string {
-	r := []rune(field)
-	n := 0
-	for n < len(r) && unicode.IsUpper(r[n]) {
-		n++
-	}
-	if n > 1 && n < len(r) {
-		n-- // URLPath: the P starts the next word
-	}
-	for i := 0; i < n; i++ {
-		r[i] = unicode.ToLower(r[i])
-	}
-	name := string(r)
-	if token.IsKeyword(name) || name == "runtime" || name == "any" || name == "" {
-		name += "Val"
-	}
-	return name
-}
-
+// emitColMaskConstants emits the projection mask type of a statement, <Stmt>Cols (distinct per statement, so
+// the constants of one statement cannot be passed to another and a mask is not an Order: a compile error),
+// and its constants <Stmt>Col<X> and <Stmt>ColsAll.
 func emitColMaskConstants(b *bytes.Buffer, prefix string, uncondCols []colDef) {
+	fmt.Fprintf(b, "// %sCols selects output columns of %s: OR the %sCol<X> constants together. The zero value\n", prefix, prefix, prefix)
+	b.WriteString("// selects every column; a bit that is not one of the constants makes the call fail with\n// runtime.ErrInvalidArgument.\n")
+	fmt.Fprintf(b, "type %sCols uint64\n\n", prefix)
 	b.WriteString("const (\n")
 	for i, uc := range uncondCols {
-		fmt.Fprintf(b, "\t%sCol%s uint64 = 1 << %d\n", prefix, uc.FieldName, i)
+		fmt.Fprintf(b, "\t%sCol%s %sCols = 1 << %d\n", prefix, uc.FieldName, prefix, i)
 	}
-	fmt.Fprintf(b, "\t%sColsAll uint64 = (1 << %d) - 1\n", prefix, len(uncondCols))
+	fmt.Fprintf(b, "\t%sColsAll %sCols = (1 << %d) - 1\n", prefix, prefix, len(uncondCols))
 	b.WriteString(")\n\n")
 }
 
@@ -3655,7 +3767,7 @@ func emitStatementCode(
 		fmt.Fprintf(b, "\t%s bool\n", f.FieldName)
 	}
 	if cs.SelectCols {
-		b.WriteString("\tSelectCols uint64\n")
+		fmt.Fprintf(b, "\tSelectCols %sCols\n", cs.Name)
 	}
 	b.WriteString("}\n\n")
 
@@ -3665,6 +3777,7 @@ func emitStatementCode(
 
 	fmt.Fprintf(b, "func expand%sParams(dst *[]any, dialect runtime.Dialect, p %s) error {\n", cs.Name, paramsStructName)
 	b.WriteString("\t_ = dialect\n\t_ = p\n")
+	emitMaskCheck(b, cs)
 	emitSlotArgExpansion(b, cs, &cs.Root, func(p paramDef) string {
 		return "p." + p.FieldName
 	})
@@ -3696,7 +3809,7 @@ func emitStatementCode(
 				fmt.Fprintf(b, "\t%s bool\n", f.FieldName)
 			}
 			if cs.SelectCols {
-				b.WriteString("\tSelectCols uint64\n")
+				fmt.Fprintf(b, "\tSelectCols %sCols\n", cs.Name)
 			}
 			b.WriteString("}\n\n")
 		}
@@ -3706,6 +3819,7 @@ func emitStatementCode(
 		}
 		b.WriteString(") error {\n")
 		b.WriteString("\t_ = dialect\n\t_ = p\n")
+		emitMaskCheck(b, cs)
 		emitSlotArgExpansion(b, cs, &cs.Root, func(prm paramDef) string {
 			for k, pi := range argParams {
 				if cs.Params[pi].RawName == prm.RawName {
@@ -3747,7 +3861,7 @@ func emitStatementCode(
 				sigParams = append(sigParams, ", "...)
 				callArgs = append(callArgs, ", "...)
 			}
-			sigParams = append(sigParams, selectColsSig...)
+			sigParams = append(sigParams, selectColsSig(cs)...)
 			callArgs = append(callArgs, selectColsCall...)
 		}
 	}
@@ -3768,7 +3882,7 @@ func emitStatementCode(
 				}
 			}
 			if cs.SelectCols {
-				ps = append(ps, selectColsSig)
+				ps = append(ps, selectColsSig(cs))
 			}
 			pipeSigStr = strings.Join(ps, ", ")
 		}
@@ -3786,13 +3900,13 @@ func emitStatementCode(
 	b.WriteString("\tvar colMask uint64\n")
 	if cs.SelectCols {
 		// 0 is the canonical "every column": the static SQL, fast slot and one variant cover it.
-		fmt.Fprintf(b, "\tcolMask = p.SelectCols & %sColsAll\n", cs.Name)
+		fmt.Fprintf(b, "\tcolMask = uint64(p.SelectCols & %sColsAll)\n", cs.Name)
 		if bits := cs.ForcedCols; bits != 0 {
-			// The sort/cursor columns (Seek<Name>(row) builds the next cursor from them) and the columns the
+			// The sort/cursor columns (<Name>SeekAfter(row, order) builds the next cursor from them) and the columns the
 			// SQL names outside the select list are always selected.
 			fmt.Fprintf(b, "\tif colMask != 0 {\n\t\tcolMask |= %#x\n\t}\n", bits)
 		}
-		fmt.Fprintf(b, "\tif colMask == %sColsAll {\n\t\tcolMask = 0\n\t}\n", cs.Name)
+		fmt.Fprintf(b, "\tif colMask == uint64(%sColsAll) {\n\t\tcolMask = 0\n\t}\n", cs.Name)
 	}
 	b.WriteString("\tvar flagMask uint64\n")
 	for _, f := range cs.Flags {
@@ -3802,17 +3916,18 @@ func emitStatementCode(
 	b.WriteString("\tvar hasSeek bool\n")
 	for _, p := range cs.Params {
 		if p.Kind == paramOrder {
-			fmt.Fprintf(b, "\torderSpec = p.%s\n", p.FieldName)
+			fmt.Fprintf(b, "\torderSpec = p.%s.o\n", p.FieldName)
 		}
 		if p.Kind == paramSeek {
-			fmt.Fprintf(b, "\thasSeek = p.%s.IsActive()\n", p.FieldName)
+			fmt.Fprintf(b, "\thasSeek = p.%s.s.IsActive()\n", p.FieldName)
 		}
 	}
 	b.WriteString("\torderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)\n")
 	fmt.Fprintf(b, "\tapproxArgs := %d\n", len(cs.Params)+4)
 
 	totalDims := cs.TotalSlices + cs.TotalTuples + cs.TotalSubs
-	canFailExpand := totalDims > 0 || cs.HasSeek
+	// The expansion also fails on an invalid SelectCols mask or Order, and on a cursor of another order.
+	canFailExpand := totalDims > 0 || cs.HasSeek || cs.HasOrder || cs.SelectCols
 	dimIdx := 0
 	var emitFastDims func(blk *parsedBlock, activeCond string)
 	emitFastDims = func(blk *parsedBlock, activeCond string) {
@@ -3872,10 +3987,10 @@ func emitStatementCode(
 		var orderField, seekField string
 		for _, p := range cs.Params {
 			if p.Kind == paramOrder {
-				orderField = pVar + "." + p.FieldName
+				orderField = pVar + "." + p.FieldName + ".o"
 			}
 			if p.Kind == paramSeek {
-				seekField = pVar + "." + p.FieldName + ".IsActive()"
+				seekField = pVar + "." + p.FieldName + ".s.IsActive()"
 			}
 		}
 		if cs.TotalSlices > 0 {
@@ -4113,7 +4228,7 @@ func emitStatementCode(
 		if cs.SelectCols {
 			fmt.Fprintf(b, "%sscanCount := 0\n", indent)
 			fmt.Fprintf(b, "%seffMask := colMask\n", indent)
-			fmt.Fprintf(b, "%sif effMask == 0 {\n%s\teffMask = %sColsAll\n%s}\n", indent, indent, cs.Name, indent)
+			fmt.Fprintf(b, "%sif effMask == 0 {\n%s\teffMask = uint64(%sColsAll)\n%s}\n", indent, indent, cs.Name, indent)
 			for i, uc := range cs.UncondCols {
 				fmt.Fprintf(b, "%sif (effMask & (1 << %d)) != 0 {\n", indent, i)
 				fmt.Fprintf(b, "%s\tscanBuf[scanCount] = &item.%s\n", indent, uc.FieldName)
@@ -4379,7 +4494,7 @@ func buildStreamSignatures(cs *compiledStmt, paramsStructName string) (sigStream
 		}
 	}
 	if cs.SelectCols {
-		sig = append(append(sig, ", "...), selectColsSig...)
+		sig = append(append(sig, ", "...), selectColsSig(cs)...)
 		call = append(append(call, ", "...), selectColsCall...)
 	}
 	return string(sig), string(call)
@@ -4388,10 +4503,11 @@ func buildStreamSignatures(cs *compiledStmt, paramsStructName string) (sigStream
 // The row projection of a positional statement is a trailing variadic argument: the column constants to
 // return, combined (OR-ed) into the mask that struct-style statements carry in the SelectCols field. No
 // argument returns every column.
-const (
-	selectColsSig  = "selectCols ...uint64"
-	selectColsCall = "selectCols..."
-)
+const selectColsCall = "selectCols..."
+
+// selectColsSig is the variadic parameter of a positional statement: the statement's own mask type, so the
+// constants of another statement do not compile.
+func selectColsSig(cs *compiledStmt) string { return "selectCols ..." + cs.Name + "Cols" }
 
 // valuesAccess returns the Go expression of the multi-row VALUES collection of an INSERT statement
 // (see compiledStmt.ValuesParamIdx), or "" when the statement has none.

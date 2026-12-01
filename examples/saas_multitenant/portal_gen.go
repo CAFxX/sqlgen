@@ -127,6 +127,9 @@ func (pl *Pipeline) If(cond runtime.PipelineCond, fn func(*Pipeline)) *runtime.I
 
 func (pl *Pipeline) arm(h *runtime.Pipeline) *Pipeline { return &Pipeline{p: h, q: pl.q} }
 
+// MemberRow is a row of the statements that return it. A field the call did not fill holds its zero value:
+// a column left out of the call's SelectCols mask.
+// A column of an optional block (OrgName, OrgPlan) is filled only when the flag of its block is true.
 type MemberRow struct {
 	ID        int64
 	OrgID     int64
@@ -139,6 +142,8 @@ type MemberRow struct {
 	OrgPlan   string
 }
 
+// MemberItem is a row of the statements that return it. A field the call did not fill holds its zero value:
+// a column left out of the call's SelectCols mask.
 type MemberItem struct {
 	ID        int64
 	OrgID     int64
@@ -148,6 +153,8 @@ type MemberItem struct {
 	CreatedAt int64
 }
 
+// CohortInvoiceSummary is a row of the statements that return it. A field the call did not fill holds its zero value:
+// a column left out of the call's SelectCols mask.
 type CohortInvoiceSummary struct {
 	OrgID        int64
 	Role         string
@@ -155,15 +162,20 @@ type CohortInvoiceSummary struct {
 	TotalCents   int64
 }
 
+// SearchMembersCols selects output columns of SearchMembers: OR the SearchMembersCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// runtime.ErrInvalidArgument.
+type SearchMembersCols uint64
+
 const (
-	SearchMembersColID        uint64 = 1 << 0
-	SearchMembersColOrgID     uint64 = 1 << 1
-	SearchMembersColEmail     uint64 = 1 << 2
-	SearchMembersColRole      uint64 = 1 << 3
-	SearchMembersColStatus    uint64 = 1 << 4
-	SearchMembersColScore     uint64 = 1 << 5
-	SearchMembersColCreatedAt uint64 = 1 << 6
-	SearchMembersColsAll      uint64 = (1 << 7) - 1
+	SearchMembersColID        SearchMembersCols = 1 << 0
+	SearchMembersColOrgID     SearchMembersCols = 1 << 1
+	SearchMembersColEmail     SearchMembersCols = 1 << 2
+	SearchMembersColRole      SearchMembersCols = 1 << 3
+	SearchMembersColStatus    SearchMembersCols = 1 << 4
+	SearchMembersColScore     SearchMembersCols = 1 << 5
+	SearchMembersColCreatedAt SearchMembersCols = 1 << 6
+	SearchMembersColsAll      SearchMembersCols = (1 << 7) - 1
 )
 
 type SearchMembersParams struct {
@@ -175,7 +187,7 @@ type SearchMembersParams struct {
 	FilterRole     bool
 	FilterStatuses bool
 	FilterMinScore bool
-	SelectCols     uint64
+	SelectCols     SearchMembersCols
 }
 
 var descSearchMembers = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
@@ -223,6 +235,9 @@ var descSearchMembers = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDesc
 func expandSearchMembersParams(dst *[]any, dialect runtime.Dialect, p SearchMembersParams) error {
 	_ = dialect
 	_ = p
+	if err := runtime.CheckCols("SearchMembers", uint64(p.SelectCols), uint64(SearchMembersColsAll)); err != nil {
+		return err
+	}
 	if p.WithOrgDetails {
 	}
 	if p.WithOrgDetails {
@@ -252,8 +267,8 @@ func expandSearchMembersArgs(dst *[]any, dialect runtime.Dialect, params any) er
 func computeSearchMembersKey(p SearchMembersParams) (runtime.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	colMask = p.SelectCols & SearchMembersColsAll
-	if colMask == SearchMembersColsAll {
+	colMask = uint64(p.SelectCols & SearchMembersColsAll)
+	if colMask == uint64(SearchMembersColsAll) {
 		colMask = 0
 	}
 	var flagMask uint64
@@ -305,7 +320,7 @@ func scanSearchMembersRow(scanner interface{ Scan(...any) error }, dst *MemberRo
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
-		effMask = SearchMembersColsAll
+		effMask = uint64(SearchMembersColsAll)
 	}
 	if (effMask & (1 << 0)) != 0 {
 		scanBuf[scanCount] = &item.ID
@@ -418,56 +433,83 @@ func (pl *Pipeline) SearchMembers(p SearchMembersParams) *runtime.SliceFuture[Me
 	)
 }
 
-const (
-	ListMembersPaginatedColID        uint64 = 1 << 0
-	ListMembersPaginatedColOrgID     uint64 = 1 << 1
-	ListMembersPaginatedColEmail     uint64 = 1 << 2
-	ListMembersPaginatedColRole      uint64 = 1 << 3
-	ListMembersPaginatedColScore     uint64 = 1 << 4
-	ListMembersPaginatedColCreatedAt uint64 = 1 << 5
-	ListMembersPaginatedColsAll      uint64 = (1 << 6) - 1
-)
-
-type ListMembersPaginatedSortCol uint8
-
-// ListMembersPaginatedSortTerm is a sort column with a direction, accepted by OrderListMembersPaginated.
-type ListMembersPaginatedSortTerm uint8
-
-func (c ListMembersPaginatedSortCol) Asc() ListMembersPaginatedSortTerm {
-	return ListMembersPaginatedSortTerm(runtime.Asc(uint8(c)))
-}
-func (c ListMembersPaginatedSortCol) Desc() ListMembersPaginatedSortTerm {
-	return ListMembersPaginatedSortTerm(runtime.Desc(uint8(c)))
-}
+// ListMembersPaginatedCols selects output columns of ListMembersPaginated: OR the ListMembersPaginatedCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// runtime.ErrInvalidArgument.
+type ListMembersPaginatedCols uint64
 
 const (
-	ListMembersPaginatedOrderByRole      ListMembersPaginatedSortCol = 0
-	ListMembersPaginatedOrderByScore     ListMembersPaginatedSortCol = 1
-	ListMembersPaginatedOrderByCreatedAt ListMembersPaginatedSortCol = 2
-	ListMembersPaginatedOrderByID        ListMembersPaginatedSortCol = 3
+	ListMembersPaginatedColID        ListMembersPaginatedCols = 1 << 0
+	ListMembersPaginatedColOrgID     ListMembersPaginatedCols = 1 << 1
+	ListMembersPaginatedColEmail     ListMembersPaginatedCols = 1 << 2
+	ListMembersPaginatedColRole      ListMembersPaginatedCols = 1 << 3
+	ListMembersPaginatedColScore     ListMembersPaginatedCols = 1 << 4
+	ListMembersPaginatedColCreatedAt ListMembersPaginatedCols = 1 << 5
+	ListMembersPaginatedColsAll      ListMembersPaginatedCols = (1 << 6) - 1
 )
 
-func OrderListMembersPaginated(terms ...ListMembersPaginatedSortTerm) runtime.Order {
-	return runtime.PackOrder(terms...)
+// ListMembersPaginatedOrderCol is a sort column of ListMembersPaginated: ListMembersPaginatedOrderBy<Col>.Asc() or .Desc() gives it a direction.
+type ListMembersPaginatedOrderCol uint8
+
+// ListMembersPaginatedOrderTerm is a sort column with a direction, accepted by ListMembersPaginatedOrderOf.
+type ListMembersPaginatedOrderTerm uint8
+
+func (c ListMembersPaginatedOrderCol) Asc() ListMembersPaginatedOrderTerm {
+	return ListMembersPaginatedOrderTerm(runtime.Asc(uint8(c)))
+}
+func (c ListMembersPaginatedOrderCol) Desc() ListMembersPaginatedOrderTerm {
+	return ListMembersPaginatedOrderTerm(runtime.Desc(uint8(c)))
 }
 
-// NewSeekListMembersPaginated returns the keyset cursor positioned after the row whose sort columns (m.role, m.score, m.created_at, m.id) hold these
-// values, for example the values of a decoded page token.
-func NewSeekListMembersPaginated(role string, score int64, createdAt int64, id int64) runtime.Seek {
-	return runtime.Seek{Values: []any{role, score, createdAt, id}}
+const (
+	ListMembersPaginatedOrderByRole      ListMembersPaginatedOrderCol = 0
+	ListMembersPaginatedOrderByScore     ListMembersPaginatedOrderCol = 1
+	ListMembersPaginatedOrderByCreatedAt ListMembersPaginatedOrderCol = 2
+	ListMembersPaginatedOrderByID        ListMembersPaginatedOrderCol = 3
+)
+
+// ListMembersPaginatedOrder is the sort of ListMembersPaginated, built by ListMembersPaginatedOrderOf. The zero ListMembersPaginatedOrder sorts by the last sort column
+// ascending. A cursor (ListMembersPaginatedSeek) is only valid with the order it was built under.
+type ListMembersPaginatedOrder struct{ o runtime.Order }
+
+// ListMembersPaginatedOrderOf returns the sort of the given terms in their order; the last sort column, which breaks every
+// tie, is appended ascending (or descending after a descending term) when not named. A term list that repeats
+// a column makes the statement fail with runtime.ErrInvalidArgument.
+func ListMembersPaginatedOrderOf(terms ...ListMembersPaginatedOrderTerm) ListMembersPaginatedOrder {
+	return ListMembersPaginatedOrder{runtime.PackOrder(4, terms...)}
 }
 
-// SeekListMembersPaginated returns the keyset cursor positioned after row.
-func SeekListMembersPaginated(row MemberItem) runtime.Seek {
-	return NewSeekListMembersPaginated(row.Role, row.Score, row.CreatedAt, row.ID)
+// ListMembersPaginatedSeek is the keyset cursor of ListMembersPaginated: the position after one row in the sort order it was built with
+// (ListMembersPaginatedSeekAfter, ListMembersPaginatedSeekAt). It is only valid with that order: any other order makes the statement
+// fail with runtime.ErrInvalidArgument. The zero value is the first page.
+type ListMembersPaginatedSeek struct{ s runtime.Seek }
+
+// ListMembersPaginatedSeekKey holds the values of the sort columns (m.role, m.score, m.created_at, m.id) of the row a page follows, for
+// example the values of a decoded page token. Pass it to ListMembersPaginatedSeekAt.
+type ListMembersPaginatedSeekKey struct {
+	Role      string
+	Score     int64
+	CreatedAt int64
+	ID        int64
+}
+
+// ListMembersPaginatedSeekAt returns the cursor positioned after the row with the sort column values key, in order.
+func ListMembersPaginatedSeekAt(order ListMembersPaginatedOrder, key ListMembersPaginatedSeekKey) ListMembersPaginatedSeek {
+	return ListMembersPaginatedSeek{runtime.NewSeek(order.o, []any{key.Role, key.Score, key.CreatedAt, key.ID})}
+}
+
+// ListMembersPaginatedSeekAfter returns the cursor positioned after row in the sort order order: the rows that follow row
+// when the rows are sorted by order. Use it with that same order as the statement's sort.
+func ListMembersPaginatedSeekAfter(row MemberItem, order ListMembersPaginatedOrder) ListMembersPaginatedSeek {
+	return ListMembersPaginatedSeek{runtime.NewSeek(order.o, []any{row.Role, row.Score, row.CreatedAt, row.ID})}
 }
 
 type ListMembersPaginatedParams struct {
 	OrgID      int64
-	After      runtime.Seek
-	Sort       runtime.Order
+	After      ListMembersPaginatedSeek
+	Sort       ListMembersPaginatedOrder
 	Limit      int64
-	SelectCols uint64
+	SelectCols ListMembersPaginatedCols
 }
 
 var descListMembersPaginated = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
@@ -492,15 +534,17 @@ var descListMembersPaginated = runtime.RegisterDescriptor(sqlEngine, &runtime.Qu
 func expandListMembersPaginatedParams(dst *[]any, dialect runtime.Dialect, p ListMembersPaginatedParams) error {
 	_ = dialect
 	_ = p
-	*dst = append(*dst, p.OrgID)
-	if p.After.IsActive() {
-		if len(p.After.Values) != 4 {
-			return runtime.ErrInvalidSeek
-		}
-		runtime.AppendSeekArgs(dst, dialect, p.Sort, 4, p.After.Values)
+	if err := runtime.CheckCols("ListMembersPaginated", uint64(p.SelectCols), uint64(ListMembersPaginatedColsAll)); err != nil {
+		return err
 	}
-	if !runtime.OrderValid(p.Sort) {
-		return runtime.ErrInvalidOrder
+	*dst = append(*dst, p.OrgID)
+	if p.After.s.IsActive() {
+		if err := runtime.AppendSeekArgs(dst, dialect, "ListMembersPaginated", descListMembersPaginated.OrderCols, p.Sort.o, p.After.s); err != nil {
+			return err
+		}
+	}
+	if err := runtime.CheckOrder("ListMembersPaginated", descListMembersPaginated.OrderCols, p.Sort.o); err != nil {
+		return err
 	}
 	*dst = append(*dst, p.Limit)
 	return nil
@@ -513,18 +557,18 @@ func expandListMembersPaginatedArgs(dst *[]any, dialect runtime.Dialect, params 
 func computeListMembersPaginatedKey(p ListMembersPaginatedParams) (runtime.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	colMask = p.SelectCols & ListMembersPaginatedColsAll
+	colMask = uint64(p.SelectCols & ListMembersPaginatedColsAll)
 	if colMask != 0 {
 		colMask |= 0x39
 	}
-	if colMask == ListMembersPaginatedColsAll {
+	if colMask == uint64(ListMembersPaginatedColsAll) {
 		colMask = 0
 	}
 	var flagMask uint64
 	var orderSpec runtime.Order
 	var hasSeek bool
-	hasSeek = p.After.IsActive()
-	orderSpec = p.Sort
+	hasSeek = p.After.s.IsActive()
+	orderSpec = p.Sort.o
 	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 8
 	vk := runtime.MakeVariantKey(descListMembersPaginated.StmtID, colMask, flagMask, orderKey)
@@ -537,8 +581,8 @@ func ListMembersPaginatedQuery(p ListMembersPaginatedParams) runtime.Query {
 	in := runtime.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
-		OrderSpec: p.Sort,
-		HasSeek:   p.After.IsActive(),
+		OrderSpec: p.Sort.o,
+		HasSeek:   p.After.s.IsActive(),
 	}
 	return runtime.NewQuery(descListMembersPaginated, in, p, expandListMembersPaginatedArgs)
 }
@@ -551,7 +595,7 @@ func scanListMembersPaginatedRow(scanner interface{ Scan(...any) error }, dst *M
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
-		effMask = ListMembersPaginatedColsAll
+		effMask = uint64(ListMembersPaginatedColsAll)
 	}
 	if (effMask & (1 << 0)) != 0 {
 		scanBuf[scanCount] = &item.ID
@@ -603,8 +647,8 @@ func (q *Queries) ListMembersPaginatedSeq(ctx context.Context, p ListMembersPagi
 		in := runtime.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
-			OrderSpec: p.Sort,
-			HasSeek:   p.After.IsActive(),
+			OrderSpec: p.Sort.o,
+			HasSeek:   p.After.s.IsActive(),
 		}
 		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descListMembersPaginated.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descListMembersPaginated, &in, (*argBuf)...)
 		if err != nil {
@@ -638,8 +682,8 @@ func (pl *Pipeline) ListMembersPaginated(p ListMembersPaginatedParams) *runtime.
 	in := runtime.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
-		OrderSpec: p.Sort,
-		HasSeek:   p.After.IsActive(),
+		OrderSpec: p.Sort.o,
+		HasSeek:   p.After.s.IsActive(),
 	}
 	return runtime.QueueSlice(pl.p, descListMembersPaginated.StmtID, descListMembersPaginated, in, vk, nil, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *MemberItem) error {
@@ -774,18 +818,23 @@ func CohortMemberIDsQuery(activeOrgs runtime.Query, minScore int64) runtime.Quer
 	return runtime.NewQuery(descCohortMemberIDs, in, p, expandCohortMemberIDsArgs)
 }
 
+// AggregateCohortInvoicesCols selects output columns of AggregateCohortInvoices: OR the AggregateCohortInvoicesCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// runtime.ErrInvalidArgument.
+type AggregateCohortInvoicesCols uint64
+
 const (
-	AggregateCohortInvoicesColOrgID        uint64 = 1 << 0
-	AggregateCohortInvoicesColRole         uint64 = 1 << 1
-	AggregateCohortInvoicesColInvoiceCount uint64 = 1 << 2
-	AggregateCohortInvoicesColTotalCents   uint64 = 1 << 3
-	AggregateCohortInvoicesColsAll         uint64 = (1 << 4) - 1
+	AggregateCohortInvoicesColOrgID        AggregateCohortInvoicesCols = 1 << 0
+	AggregateCohortInvoicesColRole         AggregateCohortInvoicesCols = 1 << 1
+	AggregateCohortInvoicesColInvoiceCount AggregateCohortInvoicesCols = 1 << 2
+	AggregateCohortInvoicesColTotalCents   AggregateCohortInvoicesCols = 1 << 3
+	AggregateCohortInvoicesColsAll         AggregateCohortInvoicesCols = (1 << 4) - 1
 )
 
 type paramsAggregateCohortInvoices struct {
 	MemberQuery   runtime.Query
 	InvoiceStatus string
-	SelectCols    uint64
+	SelectCols    AggregateCohortInvoicesCols
 }
 
 var descAggregateCohortInvoices = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
@@ -809,6 +858,9 @@ var descAggregateCohortInvoices = runtime.RegisterDescriptor(sqlEngine, &runtime
 func expandAggregateCohortInvoicesParams(dst *[]any, dialect runtime.Dialect, p paramsAggregateCohortInvoices) error {
 	_ = dialect
 	_ = p
+	if err := runtime.CheckCols("AggregateCohortInvoices", uint64(p.SelectCols), uint64(AggregateCohortInvoicesColsAll)); err != nil {
+		return err
+	}
 	if err := p.MemberQuery.AppendArgs(dst, sqlEngine); err != nil {
 		return err
 	}
@@ -823,8 +875,8 @@ func expandAggregateCohortInvoicesArgs(dst *[]any, dialect runtime.Dialect, para
 func computeAggregateCohortInvoicesKey(p paramsAggregateCohortInvoices) (runtime.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	colMask = p.SelectCols & AggregateCohortInvoicesColsAll
-	if colMask == AggregateCohortInvoicesColsAll {
+	colMask = uint64(p.SelectCols & AggregateCohortInvoicesColsAll)
+	if colMask == uint64(AggregateCohortInvoicesColsAll) {
 		colMask = 0
 	}
 	var flagMask uint64
@@ -839,7 +891,7 @@ func computeAggregateCohortInvoicesKey(p paramsAggregateCohortInvoices) (runtime
 }
 
 // AggregateCohortInvoicesQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func AggregateCohortInvoicesQuery(memberQuery runtime.Query, invoiceStatus string, selectCols ...uint64) runtime.Query {
+func AggregateCohortInvoicesQuery(memberQuery runtime.Query, invoiceStatus string, selectCols ...AggregateCohortInvoicesCols) runtime.Query {
 	p := paramsAggregateCohortInvoices{
 		MemberQuery:   memberQuery,
 		InvoiceStatus: invoiceStatus,
@@ -864,7 +916,7 @@ func scanAggregateCohortInvoicesRow(scanner interface{ Scan(...any) error }, dst
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
-		effMask = AggregateCohortInvoicesColsAll
+		effMask = uint64(AggregateCohortInvoicesColsAll)
 	}
 	if (effMask & (1 << 0)) != 0 {
 		scanBuf[scanCount] = &item.OrgID
@@ -890,11 +942,11 @@ func scanAggregateCohortInvoicesRow(scanner interface{ Scan(...any) error }, dst
 	return nil
 }
 
-func (q *Queries) AggregateCohortInvoices(ctx context.Context, memberQuery runtime.Query, invoiceStatus string, selectCols ...uint64) ([]CohortInvoiceSummary, error) {
+func (q *Queries) AggregateCohortInvoices(ctx context.Context, memberQuery runtime.Query, invoiceStatus string, selectCols ...AggregateCohortInvoicesCols) ([]CohortInvoiceSummary, error) {
 	return runtime.Collect(q.AggregateCohortInvoicesSeq(ctx, memberQuery, invoiceStatus, selectCols...))
 }
 
-func (q *Queries) AggregateCohortInvoicesSeq(ctx context.Context, memberQuery runtime.Query, invoiceStatus string, selectCols ...uint64) iter.Seq2[CohortInvoiceSummary, error] {
+func (q *Queries) AggregateCohortInvoicesSeq(ctx context.Context, memberQuery runtime.Query, invoiceStatus string, selectCols ...AggregateCohortInvoicesCols) iter.Seq2[CohortInvoiceSummary, error] {
 	return func(yield func(CohortInvoiceSummary, error) bool) {
 		var zero CohortInvoiceSummary
 		p := paramsAggregateCohortInvoices{
@@ -942,7 +994,7 @@ func (q *Queries) AggregateCohortInvoicesSeq(ctx context.Context, memberQuery ru
 	}
 }
 
-func (pl *Pipeline) AggregateCohortInvoices(memberQuery runtime.Query, invoiceStatus string, selectCols ...uint64) *runtime.SliceFuture[CohortInvoiceSummary] {
+func (pl *Pipeline) AggregateCohortInvoices(memberQuery runtime.Query, invoiceStatus string, selectCols ...AggregateCohortInvoicesCols) *runtime.SliceFuture[CohortInvoiceSummary] {
 	p := paramsAggregateCohortInvoices{
 		MemberQuery:   memberQuery,
 		InvoiceStatus: invoiceStatus,

@@ -212,6 +212,8 @@ func isint64DescSorted(s []int64) bool {
 	return true
 }
 
+// Item is a row of the statements that return it. A field the call did not fill holds its zero value:
+// a column left out of the call's SelectCols mask.
 type Item struct {
 	ID     int64
 	OrgID  int64
@@ -220,6 +222,8 @@ type Item struct {
 	Status string
 }
 
+// PagedItem is a row of the statements that return it. A field the call did not fill holds its zero value:
+// a column left out of the call's SelectCols mask.
 type PagedItem struct {
 	ID     int64
 	OrgID  int64
@@ -228,6 +232,8 @@ type PagedItem struct {
 	Status string
 }
 
+// Wide is a row of the statements that return it. A field the call did not fill holds its zero value:
+// a column left out of the call's SelectCols mask.
 type Wide struct {
 	C1  int64
 	C2  int64
@@ -243,17 +249,23 @@ type Wide struct {
 	ID  int64
 }
 
+// OrgStat is a row of the statements that return it. A field the call did not fill holds its zero value:
+// a column left out of the call's SelectCols mask.
 type OrgStat struct {
 	OrgID int64
 	N     int64
 	Total int64
 }
 
+// Written is a row of the statements that return it. A field the call did not fill holds its zero value:
+// a column left out of the call's SelectCols mask.
 type Written struct {
 	ID    int64
 	Score int64
 }
 
+// ParityTotal is a row of the statements that return it. A field the call did not fill holds its zero value:
+// a column left out of the call's SelectCols mask.
 type ParityTotal struct {
 	K     int64
 	Total int64
@@ -466,18 +478,23 @@ func (q *Queries) InsertItemsStream(ctx context.Context, seq iter.Seq2[NewItem, 
 	return batchRes, nil
 }
 
+// GetItemCols selects output columns of GetItem: OR the GetItemCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// runtime.ErrInvalidArgument.
+type GetItemCols uint64
+
 const (
-	GetItemColID     uint64 = 1 << 0
-	GetItemColOrgID  uint64 = 1 << 1
-	GetItemColName   uint64 = 1 << 2
-	GetItemColScore  uint64 = 1 << 3
-	GetItemColStatus uint64 = 1 << 4
-	GetItemColsAll   uint64 = (1 << 5) - 1
+	GetItemColID     GetItemCols = 1 << 0
+	GetItemColOrgID  GetItemCols = 1 << 1
+	GetItemColName   GetItemCols = 1 << 2
+	GetItemColScore  GetItemCols = 1 << 3
+	GetItemColStatus GetItemCols = 1 << 4
+	GetItemColsAll   GetItemCols = (1 << 5) - 1
 )
 
 type paramsGetItem struct {
 	ID         int64
-	SelectCols uint64
+	SelectCols GetItemCols
 }
 
 var descGetItem = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
@@ -498,6 +515,9 @@ var descGetItem = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor
 func expandGetItemParams(dst *[]any, dialect runtime.Dialect, p paramsGetItem) error {
 	_ = dialect
 	_ = p
+	if err := runtime.CheckCols("GetItem", uint64(p.SelectCols), uint64(GetItemColsAll)); err != nil {
+		return err
+	}
 	*dst = append(*dst, p.ID)
 	return nil
 }
@@ -509,8 +529,8 @@ func expandGetItemArgs(dst *[]any, dialect runtime.Dialect, params any) error {
 func computeGetItemKey(p paramsGetItem) (runtime.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	colMask = p.SelectCols & GetItemColsAll
-	if colMask == GetItemColsAll {
+	colMask = uint64(p.SelectCols & GetItemColsAll)
+	if colMask == uint64(GetItemColsAll) {
 		colMask = 0
 	}
 	var flagMask uint64
@@ -523,7 +543,7 @@ func computeGetItemKey(p paramsGetItem) (runtime.VariantKey, uint64, uint64, int
 }
 
 // GetItemQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func GetItemQuery(id int64, selectCols ...uint64) runtime.Query {
+func GetItemQuery(id int64, selectCols ...GetItemCols) runtime.Query {
 	p := paramsGetItem{
 		ID:         id,
 		SelectCols: runtime.OrCols(selectCols),
@@ -544,7 +564,7 @@ func scanGetItemRow(scanner interface{ Scan(...any) error }, dst *Item, colMask 
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
-		effMask = GetItemColsAll
+		effMask = uint64(GetItemColsAll)
 	}
 	if (effMask & (1 << 0)) != 0 {
 		scanBuf[scanCount] = &item.ID
@@ -574,7 +594,7 @@ func scanGetItemRow(scanner interface{ Scan(...any) error }, dst *Item, colMask 
 	return nil
 }
 
-func (q *Queries) GetItem(ctx context.Context, id int64, selectCols ...uint64) (Item, error) {
+func (q *Queries) GetItem(ctx context.Context, id int64, selectCols ...GetItemCols) (Item, error) {
 	var zero Item
 	p := paramsGetItem{
 		ID:         id,
@@ -584,7 +604,9 @@ func (q *Queries) GetItem(ctx context.Context, id int64, selectCols ...uint64) (
 	_ = colMask
 	argBuf := runtime.AcquireArgsCap(approxArgs)
 	defer runtime.ReleaseArgs(argBuf)
-	_ = expandGetItemParams(argBuf, sqlDialect, p)
+	if err := expandGetItemParams(argBuf, sqlDialect, p); err != nil {
+		return zero, err
+	}
 	in := runtime.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -602,7 +624,7 @@ func (q *Queries) GetItem(ctx context.Context, id int64, selectCols ...uint64) (
 	return item, nil
 }
 
-func (pl *Pipeline) GetItem(id int64, selectCols ...uint64) *runtime.RowFuture[Item] {
+func (pl *Pipeline) GetItem(id int64, selectCols ...GetItemCols) *runtime.RowFuture[Item] {
 	p := paramsGetItem{
 		ID:         id,
 		SelectCols: runtime.OrCols(selectCols),
@@ -623,18 +645,23 @@ func (pl *Pipeline) GetItem(id int64, selectCols ...uint64) *runtime.RowFuture[I
 	)
 }
 
+// ItemsByIDsCols selects output columns of ItemsByIDs: OR the ItemsByIDsCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// runtime.ErrInvalidArgument.
+type ItemsByIDsCols uint64
+
 const (
-	ItemsByIDsColID     uint64 = 1 << 0
-	ItemsByIDsColOrgID  uint64 = 1 << 1
-	ItemsByIDsColName   uint64 = 1 << 2
-	ItemsByIDsColScore  uint64 = 1 << 3
-	ItemsByIDsColStatus uint64 = 1 << 4
-	ItemsByIDsColsAll   uint64 = (1 << 5) - 1
+	ItemsByIDsColID     ItemsByIDsCols = 1 << 0
+	ItemsByIDsColOrgID  ItemsByIDsCols = 1 << 1
+	ItemsByIDsColName   ItemsByIDsCols = 1 << 2
+	ItemsByIDsColScore  ItemsByIDsCols = 1 << 3
+	ItemsByIDsColStatus ItemsByIDsCols = 1 << 4
+	ItemsByIDsColsAll   ItemsByIDsCols = (1 << 5) - 1
 )
 
 type paramsItemsByIDs struct {
 	IDs        []int64
-	SelectCols uint64
+	SelectCols ItemsByIDsCols
 }
 
 var descItemsByIDs = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
@@ -657,6 +684,9 @@ var descItemsByIDs = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescrip
 func expandItemsByIDsParams(dst *[]any, dialect runtime.Dialect, p paramsItemsByIDs) error {
 	_ = dialect
 	_ = p
+	if err := runtime.CheckCols("ItemsByIDs", uint64(p.SelectCols), uint64(ItemsByIDsColsAll)); err != nil {
+		return err
+	}
 	if len(p.IDs) == 0 {
 		return runtime.ErrEmptySliceParam
 	}
@@ -683,8 +713,8 @@ func expandItemsByIDsArgs(dst *[]any, dialect runtime.Dialect, params any) error
 func computeItemsByIDsKey(p paramsItemsByIDs) (runtime.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	colMask = p.SelectCols & ItemsByIDsColsAll
-	if colMask == ItemsByIDsColsAll {
+	colMask = uint64(p.SelectCols & ItemsByIDsColsAll)
+	if colMask == uint64(ItemsByIDsColsAll) {
 		colMask = 0
 	}
 	var flagMask uint64
@@ -700,7 +730,7 @@ func computeItemsByIDsKey(p paramsItemsByIDs) (runtime.VariantKey, uint64, uint6
 }
 
 // ItemsByIDsQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func ItemsByIDsQuery(ids []int64, selectCols ...uint64) runtime.Query {
+func ItemsByIDsQuery(ids []int64, selectCols ...ItemsByIDsCols) runtime.Query {
 	p := paramsItemsByIDs{
 		IDs:        ids,
 		SelectCols: runtime.OrCols(selectCols),
@@ -724,7 +754,7 @@ func scanItemsByIDsRow(scanner interface{ Scan(...any) error }, dst *Item, colMa
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
-		effMask = ItemsByIDsColsAll
+		effMask = uint64(ItemsByIDsColsAll)
 	}
 	if (effMask & (1 << 0)) != 0 {
 		scanBuf[scanCount] = &item.ID
@@ -754,7 +784,7 @@ func scanItemsByIDsRow(scanner interface{ Scan(...any) error }, dst *Item, colMa
 	return nil
 }
 
-func (q *Queries) ItemsByIDs(ctx context.Context, ids []int64, selectCols ...uint64) ([]Item, error) {
+func (q *Queries) ItemsByIDs(ctx context.Context, ids []int64, selectCols ...ItemsByIDsCols) ([]Item, error) {
 	totalRows := len(ids)
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 1) {
 		return nil, &runtime.CollectionTooLargeError{Statement: "ItemsByIDs", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)}
@@ -790,7 +820,7 @@ func (q *Queries) ItemsByIDs(ctx context.Context, ids []int64, selectCols ...uin
 	return out, err
 }
 
-func (q *Queries) ItemsByIDsSeq(ctx context.Context, ids []int64, selectCols ...uint64) iter.Seq2[Item, error] {
+func (q *Queries) ItemsByIDsSeq(ctx context.Context, ids []int64, selectCols ...ItemsByIDsCols) iter.Seq2[Item, error] {
 	return func(yield func(Item, error) bool) {
 		var zero Item
 		totalRows := len(ids)
@@ -873,7 +903,7 @@ func (q *Queries) ItemsByIDsSeq(ctx context.Context, ids []int64, selectCols ...
 	}
 }
 
-func (pl *Pipeline) ItemsByIDs(ids []int64, selectCols ...uint64) *runtime.SliceFuture[Item] {
+func (pl *Pipeline) ItemsByIDs(ids []int64, selectCols ...ItemsByIDsCols) *runtime.SliceFuture[Item] {
 	p := paramsItemsByIDs{
 		IDs:        ids,
 		SelectCols: runtime.OrCols(selectCols),
@@ -896,13 +926,18 @@ func (pl *Pipeline) ItemsByIDs(ids []int64, selectCols ...uint64) *runtime.Slice
 	)
 }
 
+// SearchItemsCols selects output columns of SearchItems: OR the SearchItemsCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// runtime.ErrInvalidArgument.
+type SearchItemsCols uint64
+
 const (
-	SearchItemsColID     uint64 = 1 << 0
-	SearchItemsColOrgID  uint64 = 1 << 1
-	SearchItemsColName   uint64 = 1 << 2
-	SearchItemsColScore  uint64 = 1 << 3
-	SearchItemsColStatus uint64 = 1 << 4
-	SearchItemsColsAll   uint64 = (1 << 5) - 1
+	SearchItemsColID     SearchItemsCols = 1 << 0
+	SearchItemsColOrgID  SearchItemsCols = 1 << 1
+	SearchItemsColName   SearchItemsCols = 1 << 2
+	SearchItemsColScore  SearchItemsCols = 1 << 3
+	SearchItemsColStatus SearchItemsCols = 1 << 4
+	SearchItemsColsAll   SearchItemsCols = (1 << 5) - 1
 )
 
 type SearchItemsParams struct {
@@ -913,7 +948,7 @@ type SearchItemsParams struct {
 	FilterOrg        bool
 	FilterStatuses   bool
 	FilterNamePrefix bool
-	SelectCols       uint64
+	SelectCols       SearchItemsCols
 }
 
 var descSearchItems = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
@@ -955,6 +990,9 @@ var descSearchItems = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescri
 func expandSearchItemsParams(dst *[]any, dialect runtime.Dialect, p SearchItemsParams) error {
 	_ = dialect
 	_ = p
+	if err := runtime.CheckCols("SearchItems", uint64(p.SelectCols), uint64(SearchItemsColsAll)); err != nil {
+		return err
+	}
 	*dst = append(*dst, p.MinScore)
 	if p.FilterOrg {
 		*dst = append(*dst, p.OrgID)
@@ -980,8 +1018,8 @@ func expandSearchItemsArgs(dst *[]any, dialect runtime.Dialect, params any) erro
 func computeSearchItemsKey(p SearchItemsParams) (runtime.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	colMask = p.SelectCols & SearchItemsColsAll
-	if colMask == SearchItemsColsAll {
+	colMask = uint64(p.SelectCols & SearchItemsColsAll)
+	if colMask == uint64(SearchItemsColsAll) {
 		colMask = 0
 	}
 	var flagMask uint64
@@ -1030,7 +1068,7 @@ func scanSearchItemsRow(scanner interface{ Scan(...any) error }, dst *Item, colM
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
-		effMask = SearchItemsColsAll
+		effMask = uint64(SearchItemsColsAll)
 	}
 	if (effMask & (1 << 0)) != 0 {
 		scanBuf[scanCount] = &item.ID
@@ -1127,49 +1165,76 @@ func (pl *Pipeline) SearchItems(p SearchItemsParams) *runtime.SliceFuture[Item] 
 	)
 }
 
-const (
-	PageItemsColID     uint64 = 1 << 0
-	PageItemsColOrgID  uint64 = 1 << 1
-	PageItemsColName   uint64 = 1 << 2
-	PageItemsColScore  uint64 = 1 << 3
-	PageItemsColStatus uint64 = 1 << 4
-	PageItemsColsAll   uint64 = (1 << 5) - 1
-)
-
-type PageItemsSortCol uint8
-
-// PageItemsSortTerm is a sort column with a direction, accepted by OrderPageItems.
-type PageItemsSortTerm uint8
-
-func (c PageItemsSortCol) Asc() PageItemsSortTerm  { return PageItemsSortTerm(runtime.Asc(uint8(c))) }
-func (c PageItemsSortCol) Desc() PageItemsSortTerm { return PageItemsSortTerm(runtime.Desc(uint8(c))) }
+// PageItemsCols selects output columns of PageItems: OR the PageItemsCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// runtime.ErrInvalidArgument.
+type PageItemsCols uint64
 
 const (
-	PageItemsOrderByScore PageItemsSortCol = 0
-	PageItemsOrderByID    PageItemsSortCol = 1
+	PageItemsColID     PageItemsCols = 1 << 0
+	PageItemsColOrgID  PageItemsCols = 1 << 1
+	PageItemsColName   PageItemsCols = 1 << 2
+	PageItemsColScore  PageItemsCols = 1 << 3
+	PageItemsColStatus PageItemsCols = 1 << 4
+	PageItemsColsAll   PageItemsCols = (1 << 5) - 1
 )
 
-func OrderPageItems(terms ...PageItemsSortTerm) runtime.Order {
-	return runtime.PackOrder(terms...)
+// PageItemsOrderCol is a sort column of PageItems: PageItemsOrderBy<Col>.Asc() or .Desc() gives it a direction.
+type PageItemsOrderCol uint8
+
+// PageItemsOrderTerm is a sort column with a direction, accepted by PageItemsOrderOf.
+type PageItemsOrderTerm uint8
+
+func (c PageItemsOrderCol) Asc() PageItemsOrderTerm { return PageItemsOrderTerm(runtime.Asc(uint8(c))) }
+func (c PageItemsOrderCol) Desc() PageItemsOrderTerm {
+	return PageItemsOrderTerm(runtime.Desc(uint8(c)))
 }
 
-// NewSeekPageItems returns the keyset cursor positioned after the row whose sort columns (score, id) hold these
-// values, for example the values of a decoded page token.
-func NewSeekPageItems(score int64, id int64) runtime.Seek {
-	return runtime.Seek{Values: []any{score, id}}
+const (
+	PageItemsOrderByScore PageItemsOrderCol = 0
+	PageItemsOrderByID    PageItemsOrderCol = 1
+)
+
+// PageItemsOrder is the sort of PageItems, built by PageItemsOrderOf. The zero PageItemsOrder sorts by the last sort column
+// ascending. A cursor (PageItemsSeek) is only valid with the order it was built under.
+type PageItemsOrder struct{ o runtime.Order }
+
+// PageItemsOrderOf returns the sort of the given terms in their order; the last sort column, which breaks every
+// tie, is appended ascending (or descending after a descending term) when not named. A term list that repeats
+// a column makes the statement fail with runtime.ErrInvalidArgument.
+func PageItemsOrderOf(terms ...PageItemsOrderTerm) PageItemsOrder {
+	return PageItemsOrder{runtime.PackOrder(2, terms...)}
 }
 
-// SeekPageItems returns the keyset cursor positioned after row.
-func SeekPageItems(row PagedItem) runtime.Seek {
-	return NewSeekPageItems(row.Score, row.ID)
+// PageItemsSeek is the keyset cursor of PageItems: the position after one row in the sort order it was built with
+// (PageItemsSeekAfter, PageItemsSeekAt). It is only valid with that order: any other order makes the statement
+// fail with runtime.ErrInvalidArgument. The zero value is the first page.
+type PageItemsSeek struct{ s runtime.Seek }
+
+// PageItemsSeekKey holds the values of the sort columns (score, id) of the row a page follows, for
+// example the values of a decoded page token. Pass it to PageItemsSeekAt.
+type PageItemsSeekKey struct {
+	Score int64
+	ID    int64
+}
+
+// PageItemsSeekAt returns the cursor positioned after the row with the sort column values key, in order.
+func PageItemsSeekAt(order PageItemsOrder, key PageItemsSeekKey) PageItemsSeek {
+	return PageItemsSeek{runtime.NewSeek(order.o, []any{key.Score, key.ID})}
+}
+
+// PageItemsSeekAfter returns the cursor positioned after row in the sort order order: the rows that follow row
+// when the rows are sorted by order. Use it with that same order as the statement's sort.
+func PageItemsSeekAfter(row PagedItem, order PageItemsOrder) PageItemsSeek {
+	return PageItemsSeek{runtime.NewSeek(order.o, []any{row.Score, row.ID})}
 }
 
 type PageItemsParams struct {
 	OrgID      int64
-	After      runtime.Seek
-	Sort       runtime.Order
+	After      PageItemsSeek
+	Sort       PageItemsOrder
 	Limit      int64
-	SelectCols uint64
+	SelectCols PageItemsCols
 }
 
 var descPageItems = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
@@ -1194,15 +1259,17 @@ var descPageItems = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescript
 func expandPageItemsParams(dst *[]any, dialect runtime.Dialect, p PageItemsParams) error {
 	_ = dialect
 	_ = p
-	*dst = append(*dst, p.OrgID)
-	if p.After.IsActive() {
-		if len(p.After.Values) != 2 {
-			return runtime.ErrInvalidSeek
-		}
-		runtime.AppendSeekArgs(dst, dialect, p.Sort, 2, p.After.Values)
+	if err := runtime.CheckCols("PageItems", uint64(p.SelectCols), uint64(PageItemsColsAll)); err != nil {
+		return err
 	}
-	if !runtime.OrderValid(p.Sort) {
-		return runtime.ErrInvalidOrder
+	*dst = append(*dst, p.OrgID)
+	if p.After.s.IsActive() {
+		if err := runtime.AppendSeekArgs(dst, dialect, "PageItems", descPageItems.OrderCols, p.Sort.o, p.After.s); err != nil {
+			return err
+		}
+	}
+	if err := runtime.CheckOrder("PageItems", descPageItems.OrderCols, p.Sort.o); err != nil {
+		return err
 	}
 	*dst = append(*dst, p.Limit)
 	return nil
@@ -1215,18 +1282,18 @@ func expandPageItemsArgs(dst *[]any, dialect runtime.Dialect, params any) error 
 func computePageItemsKey(p PageItemsParams) (runtime.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	colMask = p.SelectCols & PageItemsColsAll
+	colMask = uint64(p.SelectCols & PageItemsColsAll)
 	if colMask != 0 {
 		colMask |= 0x9
 	}
-	if colMask == PageItemsColsAll {
+	if colMask == uint64(PageItemsColsAll) {
 		colMask = 0
 	}
 	var flagMask uint64
 	var orderSpec runtime.Order
 	var hasSeek bool
-	hasSeek = p.After.IsActive()
-	orderSpec = p.Sort
+	hasSeek = p.After.s.IsActive()
+	orderSpec = p.Sort.o
 	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 8
 	vk := runtime.MakeVariantKey(descPageItems.StmtID, colMask, flagMask, orderKey)
@@ -1239,8 +1306,8 @@ func PageItemsQuery(p PageItemsParams) runtime.Query {
 	in := runtime.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
-		OrderSpec: p.Sort,
-		HasSeek:   p.After.IsActive(),
+		OrderSpec: p.Sort.o,
+		HasSeek:   p.After.s.IsActive(),
 	}
 	return runtime.NewQuery(descPageItems, in, p, expandPageItemsArgs)
 }
@@ -1253,7 +1320,7 @@ func scanPageItemsRow(scanner interface{ Scan(...any) error }, dst *PagedItem, c
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
-		effMask = PageItemsColsAll
+		effMask = uint64(PageItemsColsAll)
 	}
 	if (effMask & (1 << 0)) != 0 {
 		scanBuf[scanCount] = &item.ID
@@ -1301,8 +1368,8 @@ func (q *Queries) PageItemsSeq(ctx context.Context, p PageItemsParams) iter.Seq2
 		in := runtime.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
-			OrderSpec: p.Sort,
-			HasSeek:   p.After.IsActive(),
+			OrderSpec: p.Sort.o,
+			HasSeek:   p.After.s.IsActive(),
 		}
 		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descPageItems.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descPageItems, &in, (*argBuf)...)
 		if err != nil {
@@ -1336,73 +1403,108 @@ func (pl *Pipeline) PageItems(p PageItemsParams) *runtime.SliceFuture[PagedItem]
 	in := runtime.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
-		OrderSpec: p.Sort,
-		HasSeek:   p.After.IsActive(),
+		OrderSpec: p.Sort.o,
+		HasSeek:   p.After.s.IsActive(),
 	}
 	return runtime.QueueSlice(pl.p, descPageItems.StmtID, descPageItems, in, vk, nil, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *PagedItem) error { return scanPageItemsRow(rs, dst, colMask, p) },
 	)
 }
 
-const (
-	WideRowsColC1   uint64 = 1 << 0
-	WideRowsColC2   uint64 = 1 << 1
-	WideRowsColC3   uint64 = 1 << 2
-	WideRowsColC4   uint64 = 1 << 3
-	WideRowsColC5   uint64 = 1 << 4
-	WideRowsColC6   uint64 = 1 << 5
-	WideRowsColC7   uint64 = 1 << 6
-	WideRowsColC8   uint64 = 1 << 7
-	WideRowsColC9   uint64 = 1 << 8
-	WideRowsColC10  uint64 = 1 << 9
-	WideRowsColC11  uint64 = 1 << 10
-	WideRowsColID   uint64 = 1 << 11
-	WideRowsColsAll uint64 = (1 << 12) - 1
-)
-
-type WideRowsSortCol uint8
-
-// WideRowsSortTerm is a sort column with a direction, accepted by OrderWideRows.
-type WideRowsSortTerm uint8
-
-func (c WideRowsSortCol) Asc() WideRowsSortTerm  { return WideRowsSortTerm(runtime.Asc(uint8(c))) }
-func (c WideRowsSortCol) Desc() WideRowsSortTerm { return WideRowsSortTerm(runtime.Desc(uint8(c))) }
+// WideRowsCols selects output columns of WideRows: OR the WideRowsCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// runtime.ErrInvalidArgument.
+type WideRowsCols uint64
 
 const (
-	WideRowsOrderByC1  WideRowsSortCol = 0
-	WideRowsOrderByC2  WideRowsSortCol = 1
-	WideRowsOrderByC3  WideRowsSortCol = 2
-	WideRowsOrderByC4  WideRowsSortCol = 3
-	WideRowsOrderByC5  WideRowsSortCol = 4
-	WideRowsOrderByC6  WideRowsSortCol = 5
-	WideRowsOrderByC7  WideRowsSortCol = 6
-	WideRowsOrderByC8  WideRowsSortCol = 7
-	WideRowsOrderByC9  WideRowsSortCol = 8
-	WideRowsOrderByC10 WideRowsSortCol = 9
-	WideRowsOrderByC11 WideRowsSortCol = 10
-	WideRowsOrderByID  WideRowsSortCol = 11
+	WideRowsColC1   WideRowsCols = 1 << 0
+	WideRowsColC2   WideRowsCols = 1 << 1
+	WideRowsColC3   WideRowsCols = 1 << 2
+	WideRowsColC4   WideRowsCols = 1 << 3
+	WideRowsColC5   WideRowsCols = 1 << 4
+	WideRowsColC6   WideRowsCols = 1 << 5
+	WideRowsColC7   WideRowsCols = 1 << 6
+	WideRowsColC8   WideRowsCols = 1 << 7
+	WideRowsColC9   WideRowsCols = 1 << 8
+	WideRowsColC10  WideRowsCols = 1 << 9
+	WideRowsColC11  WideRowsCols = 1 << 10
+	WideRowsColID   WideRowsCols = 1 << 11
+	WideRowsColsAll WideRowsCols = (1 << 12) - 1
 )
 
-func OrderWideRows(terms ...WideRowsSortTerm) runtime.Order {
-	return runtime.PackOrder(terms...)
+// WideRowsOrderCol is a sort column of WideRows: WideRowsOrderBy<Col>.Asc() or .Desc() gives it a direction.
+type WideRowsOrderCol uint8
+
+// WideRowsOrderTerm is a sort column with a direction, accepted by WideRowsOrderOf.
+type WideRowsOrderTerm uint8
+
+func (c WideRowsOrderCol) Asc() WideRowsOrderTerm  { return WideRowsOrderTerm(runtime.Asc(uint8(c))) }
+func (c WideRowsOrderCol) Desc() WideRowsOrderTerm { return WideRowsOrderTerm(runtime.Desc(uint8(c))) }
+
+const (
+	WideRowsOrderByC1  WideRowsOrderCol = 0
+	WideRowsOrderByC2  WideRowsOrderCol = 1
+	WideRowsOrderByC3  WideRowsOrderCol = 2
+	WideRowsOrderByC4  WideRowsOrderCol = 3
+	WideRowsOrderByC5  WideRowsOrderCol = 4
+	WideRowsOrderByC6  WideRowsOrderCol = 5
+	WideRowsOrderByC7  WideRowsOrderCol = 6
+	WideRowsOrderByC8  WideRowsOrderCol = 7
+	WideRowsOrderByC9  WideRowsOrderCol = 8
+	WideRowsOrderByC10 WideRowsOrderCol = 9
+	WideRowsOrderByC11 WideRowsOrderCol = 10
+	WideRowsOrderByID  WideRowsOrderCol = 11
+)
+
+// WideRowsOrder is the sort of WideRows, built by WideRowsOrderOf. The zero WideRowsOrder sorts by the last sort column
+// ascending. A cursor (WideRowsSeek) is only valid with the order it was built under.
+type WideRowsOrder struct{ o runtime.Order }
+
+// WideRowsOrderOf returns the sort of the given terms in their order; the last sort column, which breaks every
+// tie, is appended ascending (or descending after a descending term) when not named. A term list that repeats
+// a column makes the statement fail with runtime.ErrInvalidArgument.
+func WideRowsOrderOf(terms ...WideRowsOrderTerm) WideRowsOrder {
+	return WideRowsOrder{runtime.PackOrder(12, terms...)}
 }
 
-// NewSeekWideRows returns the keyset cursor positioned after the row whose sort columns (c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, id) hold these
-// values, for example the values of a decoded page token.
-func NewSeekWideRows(c1 int64, c2 int64, c3 int64, c4 int64, c5 int64, c6 int64, c7 int64, c8 int64, c9 int64, c10 int64, c11 int64, id int64) runtime.Seek {
-	return runtime.Seek{Values: []any{c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, id}}
+// WideRowsSeek is the keyset cursor of WideRows: the position after one row in the sort order it was built with
+// (WideRowsSeekAfter, WideRowsSeekAt). It is only valid with that order: any other order makes the statement
+// fail with runtime.ErrInvalidArgument. The zero value is the first page.
+type WideRowsSeek struct{ s runtime.Seek }
+
+// WideRowsSeekKey holds the values of the sort columns (c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, id) of the row a page follows, for
+// example the values of a decoded page token. Pass it to WideRowsSeekAt.
+type WideRowsSeekKey struct {
+	C1  int64
+	C2  int64
+	C3  int64
+	C4  int64
+	C5  int64
+	C6  int64
+	C7  int64
+	C8  int64
+	C9  int64
+	C10 int64
+	C11 int64
+	ID  int64
 }
 
-// SeekWideRows returns the keyset cursor positioned after row.
-func SeekWideRows(row Wide) runtime.Seek {
-	return NewSeekWideRows(row.C1, row.C2, row.C3, row.C4, row.C5, row.C6, row.C7, row.C8, row.C9, row.C10, row.C11, row.ID)
+// WideRowsSeekAt returns the cursor positioned after the row with the sort column values key, in order.
+func WideRowsSeekAt(order WideRowsOrder, key WideRowsSeekKey) WideRowsSeek {
+	return WideRowsSeek{runtime.NewSeek(order.o, []any{key.C1, key.C2, key.C3, key.C4, key.C5, key.C6, key.C7, key.C8, key.C9, key.C10, key.C11, key.ID})}
+}
+
+// WideRowsSeekAfter returns the cursor positioned after row in the sort order order: the rows that follow row
+// when the rows are sorted by order. Use it with that same order as the statement's sort.
+func WideRowsSeekAfter(row Wide, order WideRowsOrder) WideRowsSeek {
+	return WideRowsSeek{runtime.NewSeek(order.o, []any{row.C1, row.C2, row.C3, row.C4, row.C5, row.C6, row.C7, row.C8, row.C9, row.C10, row.C11, row.ID})}
 }
 
 type WideRowsParams struct {
-	After      runtime.Seek
-	Sort       runtime.Order
+	After      WideRowsSeek
+	Sort       WideRowsOrder
 	Limit      int64
-	SelectCols uint64
+	SelectCols WideRowsCols
 }
 
 var descWideRows = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
@@ -1426,14 +1528,16 @@ var descWideRows = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescripto
 func expandWideRowsParams(dst *[]any, dialect runtime.Dialect, p WideRowsParams) error {
 	_ = dialect
 	_ = p
-	if p.After.IsActive() {
-		if len(p.After.Values) != 12 {
-			return runtime.ErrInvalidSeek
-		}
-		runtime.AppendSeekArgs(dst, dialect, p.Sort, 12, p.After.Values)
+	if err := runtime.CheckCols("WideRows", uint64(p.SelectCols), uint64(WideRowsColsAll)); err != nil {
+		return err
 	}
-	if !runtime.OrderValid(p.Sort) {
-		return runtime.ErrInvalidOrder
+	if p.After.s.IsActive() {
+		if err := runtime.AppendSeekArgs(dst, dialect, "WideRows", descWideRows.OrderCols, p.Sort.o, p.After.s); err != nil {
+			return err
+		}
+	}
+	if err := runtime.CheckOrder("WideRows", descWideRows.OrderCols, p.Sort.o); err != nil {
+		return err
 	}
 	*dst = append(*dst, p.Limit)
 	return nil
@@ -1446,18 +1550,18 @@ func expandWideRowsArgs(dst *[]any, dialect runtime.Dialect, params any) error {
 func computeWideRowsKey(p WideRowsParams) (runtime.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	colMask = p.SelectCols & WideRowsColsAll
+	colMask = uint64(p.SelectCols & WideRowsColsAll)
 	if colMask != 0 {
 		colMask |= 0xfff
 	}
-	if colMask == WideRowsColsAll {
+	if colMask == uint64(WideRowsColsAll) {
 		colMask = 0
 	}
 	var flagMask uint64
 	var orderSpec runtime.Order
 	var hasSeek bool
-	hasSeek = p.After.IsActive()
-	orderSpec = p.Sort
+	hasSeek = p.After.s.IsActive()
+	orderSpec = p.Sort.o
 	orderKey := runtime.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 7
 	vk := runtime.MakeVariantKey(descWideRows.StmtID, colMask, flagMask, orderKey)
@@ -1470,8 +1574,8 @@ func WideRowsQuery(p WideRowsParams) runtime.Query {
 	in := runtime.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
-		OrderSpec: p.Sort,
-		HasSeek:   p.After.IsActive(),
+		OrderSpec: p.Sort.o,
+		HasSeek:   p.After.s.IsActive(),
 	}
 	return runtime.NewQuery(descWideRows, in, p, expandWideRowsArgs)
 }
@@ -1484,7 +1588,7 @@ func scanWideRowsRow(scanner interface{ Scan(...any) error }, dst *Wide, colMask
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
-		effMask = WideRowsColsAll
+		effMask = uint64(WideRowsColsAll)
 	}
 	if (effMask & (1 << 0)) != 0 {
 		scanBuf[scanCount] = &item.C1
@@ -1560,8 +1664,8 @@ func (q *Queries) WideRowsSeq(ctx context.Context, p WideRowsParams) iter.Seq2[W
 		in := runtime.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
-			OrderSpec: p.Sort,
-			HasSeek:   p.After.IsActive(),
+			OrderSpec: p.Sort.o,
+			HasSeek:   p.After.s.IsActive(),
 		}
 		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descWideRows.StmtID, runtime.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descWideRows, &in, (*argBuf)...)
 		if err != nil {
@@ -1595,8 +1699,8 @@ func (pl *Pipeline) WideRows(p WideRowsParams) *runtime.SliceFuture[Wide] {
 	in := runtime.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
-		OrderSpec: p.Sort,
-		HasSeek:   p.After.IsActive(),
+		OrderSpec: p.Sort.o,
+		HasSeek:   p.After.s.IsActive(),
 	}
 	return runtime.QueueSlice(pl.p, descWideRows.StmtID, descWideRows, in, vk, nil, argBuf, expandErr,
 		func(rs runtime.RowScanner, dst *Wide) error { return scanWideRowsRow(rs, dst, colMask, p) },
@@ -2135,17 +2239,22 @@ func TopOrgsQuery(minItems int64) runtime.Query {
 	return runtime.NewQuery(descTopOrgs, in, p, expandTopOrgsArgs)
 }
 
+// OrgStatsCols selects output columns of OrgStats: OR the OrgStatsCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// runtime.ErrInvalidArgument.
+type OrgStatsCols uint64
+
 const (
-	OrgStatsColOrgID uint64 = 1 << 0
-	OrgStatsColN     uint64 = 1 << 1
-	OrgStatsColTotal uint64 = 1 << 2
-	OrgStatsColsAll  uint64 = (1 << 3) - 1
+	OrgStatsColOrgID OrgStatsCols = 1 << 0
+	OrgStatsColN     OrgStatsCols = 1 << 1
+	OrgStatsColTotal OrgStatsCols = 1 << 2
+	OrgStatsColsAll  OrgStatsCols = (1 << 3) - 1
 )
 
 type paramsOrgStats struct {
 	Orgs       runtime.Query
 	Status     string
-	SelectCols uint64
+	SelectCols OrgStatsCols
 }
 
 var descOrgStats = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
@@ -2169,6 +2278,9 @@ var descOrgStats = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescripto
 func expandOrgStatsParams(dst *[]any, dialect runtime.Dialect, p paramsOrgStats) error {
 	_ = dialect
 	_ = p
+	if err := runtime.CheckCols("OrgStats", uint64(p.SelectCols), uint64(OrgStatsColsAll)); err != nil {
+		return err
+	}
 	if err := p.Orgs.AppendArgs(dst, sqlEngine); err != nil {
 		return err
 	}
@@ -2183,11 +2295,11 @@ func expandOrgStatsArgs(dst *[]any, dialect runtime.Dialect, params any) error {
 func computeOrgStatsKey(p paramsOrgStats) (runtime.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	colMask = p.SelectCols & OrgStatsColsAll
+	colMask = uint64(p.SelectCols & OrgStatsColsAll)
 	if colMask != 0 {
 		colMask |= 0x1
 	}
-	if colMask == OrgStatsColsAll {
+	if colMask == uint64(OrgStatsColsAll) {
 		colMask = 0
 	}
 	var flagMask uint64
@@ -2202,7 +2314,7 @@ func computeOrgStatsKey(p paramsOrgStats) (runtime.VariantKey, uint64, uint64, i
 }
 
 // OrgStatsQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func OrgStatsQuery(orgs runtime.Query, status string, selectCols ...uint64) runtime.Query {
+func OrgStatsQuery(orgs runtime.Query, status string, selectCols ...OrgStatsCols) runtime.Query {
 	p := paramsOrgStats{
 		Orgs:       orgs,
 		Status:     status,
@@ -2227,7 +2339,7 @@ func scanOrgStatsRow(scanner interface{ Scan(...any) error }, dst *OrgStat, colM
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
-		effMask = OrgStatsColsAll
+		effMask = uint64(OrgStatsColsAll)
 	}
 	if (effMask & (1 << 0)) != 0 {
 		scanBuf[scanCount] = &item.OrgID
@@ -2249,11 +2361,11 @@ func scanOrgStatsRow(scanner interface{ Scan(...any) error }, dst *OrgStat, colM
 	return nil
 }
 
-func (q *Queries) OrgStats(ctx context.Context, orgs runtime.Query, status string, selectCols ...uint64) ([]OrgStat, error) {
+func (q *Queries) OrgStats(ctx context.Context, orgs runtime.Query, status string, selectCols ...OrgStatsCols) ([]OrgStat, error) {
 	return runtime.Collect(q.OrgStatsSeq(ctx, orgs, status, selectCols...))
 }
 
-func (q *Queries) OrgStatsSeq(ctx context.Context, orgs runtime.Query, status string, selectCols ...uint64) iter.Seq2[OrgStat, error] {
+func (q *Queries) OrgStatsSeq(ctx context.Context, orgs runtime.Query, status string, selectCols ...OrgStatsCols) iter.Seq2[OrgStat, error] {
 	return func(yield func(OrgStat, error) bool) {
 		var zero OrgStat
 		p := paramsOrgStats{
@@ -2301,7 +2413,7 @@ func (q *Queries) OrgStatsSeq(ctx context.Context, orgs runtime.Query, status st
 	}
 }
 
-func (pl *Pipeline) OrgStats(orgs runtime.Query, status string, selectCols ...uint64) *runtime.SliceFuture[OrgStat] {
+func (pl *Pipeline) OrgStats(orgs runtime.Query, status string, selectCols ...OrgStatsCols) *runtime.SliceFuture[OrgStat] {
 	p := paramsOrgStats{
 		Orgs:       orgs,
 		Status:     status,
@@ -2477,10 +2589,15 @@ func (pl *Pipeline) SetAllStatus(status string) *runtime.ExecFuture {
 	return pl.p.QueueExec(descSetAllStatus.StmtID, descSetAllStatus, in, vk, slot, argBuf, expandErr)
 }
 
+// InsertItemReturningCols selects output columns of InsertItemReturning: OR the InsertItemReturningCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// runtime.ErrInvalidArgument.
+type InsertItemReturningCols uint64
+
 const (
-	InsertItemReturningColID    uint64 = 1 << 0
-	InsertItemReturningColScore uint64 = 1 << 1
-	InsertItemReturningColsAll  uint64 = (1 << 2) - 1
+	InsertItemReturningColID    InsertItemReturningCols = 1 << 0
+	InsertItemReturningColScore InsertItemReturningCols = 1 << 1
+	InsertItemReturningColsAll  InsertItemReturningCols = (1 << 2) - 1
 )
 
 type paramsInsertItemReturning struct {
@@ -2489,7 +2606,7 @@ type paramsInsertItemReturning struct {
 	Name       string
 	Score      int64
 	Status     string
-	SelectCols uint64
+	SelectCols InsertItemReturningCols
 }
 
 var descInsertItemReturning = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
@@ -2516,6 +2633,9 @@ var descInsertItemReturning = runtime.RegisterDescriptor(sqlEngine, &runtime.Que
 func expandInsertItemReturningParams(dst *[]any, dialect runtime.Dialect, p paramsInsertItemReturning) error {
 	_ = dialect
 	_ = p
+	if err := runtime.CheckCols("InsertItemReturning", uint64(p.SelectCols), uint64(InsertItemReturningColsAll)); err != nil {
+		return err
+	}
 	*dst = append(*dst, p.ID)
 	*dst = append(*dst, p.OrgID)
 	*dst = append(*dst, p.Name)
@@ -2531,8 +2651,8 @@ func expandInsertItemReturningArgs(dst *[]any, dialect runtime.Dialect, params a
 func computeInsertItemReturningKey(p paramsInsertItemReturning) (runtime.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	colMask = p.SelectCols & InsertItemReturningColsAll
-	if colMask == InsertItemReturningColsAll {
+	colMask = uint64(p.SelectCols & InsertItemReturningColsAll)
+	if colMask == uint64(InsertItemReturningColsAll) {
 		colMask = 0
 	}
 	var flagMask uint64
@@ -2552,7 +2672,7 @@ func scanInsertItemReturningRow(scanner interface{ Scan(...any) error }, dst *Wr
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
-		effMask = InsertItemReturningColsAll
+		effMask = uint64(InsertItemReturningColsAll)
 	}
 	if (effMask & (1 << 0)) != 0 {
 		scanBuf[scanCount] = &item.ID
@@ -2570,7 +2690,7 @@ func scanInsertItemReturningRow(scanner interface{ Scan(...any) error }, dst *Wr
 	return nil
 }
 
-func (q *Queries) InsertItemReturning(ctx context.Context, id int64, orgID int64, name string, score int64, status string, selectCols ...uint64) (Written, error) {
+func (q *Queries) InsertItemReturning(ctx context.Context, id int64, orgID int64, name string, score int64, status string, selectCols ...InsertItemReturningCols) (Written, error) {
 	var zero Written
 	p := paramsInsertItemReturning{
 		ID:         id,
@@ -2584,7 +2704,9 @@ func (q *Queries) InsertItemReturning(ctx context.Context, id int64, orgID int64
 	_ = colMask
 	argBuf := runtime.AcquireArgsCap(approxArgs)
 	defer runtime.ReleaseArgs(argBuf)
-	_ = expandInsertItemReturningParams(argBuf, sqlDialect, p)
+	if err := expandInsertItemReturningParams(argBuf, sqlDialect, p); err != nil {
+		return zero, err
+	}
 	in := runtime.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -2602,7 +2724,7 @@ func (q *Queries) InsertItemReturning(ctx context.Context, id int64, orgID int64
 	return item, nil
 }
 
-func (pl *Pipeline) InsertItemReturning(id int64, orgID int64, name string, score int64, status string, selectCols ...uint64) *runtime.RowFuture[Written] {
+func (pl *Pipeline) InsertItemReturning(id int64, orgID int64, name string, score int64, status string, selectCols ...InsertItemReturningCols) *runtime.RowFuture[Written] {
 	p := paramsInsertItemReturning{
 		ID:         id,
 		OrgID:      orgID,
@@ -2629,15 +2751,20 @@ func (pl *Pipeline) InsertItemReturning(id int64, orgID int64, name string, scor
 	)
 }
 
+// InsertItemsReturningCols selects output columns of InsertItemsReturning: OR the InsertItemsReturningCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// runtime.ErrInvalidArgument.
+type InsertItemsReturningCols uint64
+
 const (
-	InsertItemsReturningColID    uint64 = 1 << 0
-	InsertItemsReturningColScore uint64 = 1 << 1
-	InsertItemsReturningColsAll  uint64 = (1 << 2) - 1
+	InsertItemsReturningColID    InsertItemsReturningCols = 1 << 0
+	InsertItemsReturningColScore InsertItemsReturningCols = 1 << 1
+	InsertItemsReturningColsAll  InsertItemsReturningCols = (1 << 2) - 1
 )
 
 type paramsInsertItemsReturning struct {
 	Rows       []NewItem
-	SelectCols uint64
+	SelectCols InsertItemsReturningCols
 }
 
 var descInsertItemsReturning = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
@@ -2659,6 +2786,9 @@ var descInsertItemsReturning = runtime.RegisterDescriptor(sqlEngine, &runtime.Qu
 func expandInsertItemsReturningParams(dst *[]any, dialect runtime.Dialect, p paramsInsertItemsReturning) error {
 	_ = dialect
 	_ = p
+	if err := runtime.CheckCols("InsertItemsReturning", uint64(p.SelectCols), uint64(InsertItemsReturningColsAll)); err != nil {
+		return err
+	}
 	if len(p.Rows) == 0 {
 		return runtime.ErrEmptySliceParam
 	}
@@ -2693,8 +2823,8 @@ func expandInsertItemsReturningArgs(dst *[]any, dialect runtime.Dialect, params 
 func computeInsertItemsReturningKey(p paramsInsertItemsReturning) (runtime.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	colMask = p.SelectCols & InsertItemsReturningColsAll
-	if colMask == InsertItemsReturningColsAll {
+	colMask = uint64(p.SelectCols & InsertItemsReturningColsAll)
+	if colMask == uint64(InsertItemsReturningColsAll) {
 		colMask = 0
 	}
 	var flagMask uint64
@@ -2717,7 +2847,7 @@ func scanInsertItemsReturningRow(scanner interface{ Scan(...any) error }, dst *W
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
-		effMask = InsertItemsReturningColsAll
+		effMask = uint64(InsertItemsReturningColsAll)
 	}
 	if (effMask & (1 << 0)) != 0 {
 		scanBuf[scanCount] = &item.ID
@@ -2735,7 +2865,7 @@ func scanInsertItemsReturningRow(scanner interface{ Scan(...any) error }, dst *W
 	return nil
 }
 
-func (q *Queries) InsertItemsReturning(ctx context.Context, rows []NewItem, selectCols ...uint64) ([]Written, error) {
+func (q *Queries) InsertItemsReturning(ctx context.Context, rows []NewItem, selectCols ...InsertItemsReturningCols) ([]Written, error) {
 	if len(rows) == 0 {
 		return nil, nil
 	}
@@ -2771,7 +2901,7 @@ func (q *Queries) InsertItemsReturning(ctx context.Context, rows []NewItem, sele
 	return out, err
 }
 
-func (q *Queries) InsertItemsReturningSeq(ctx context.Context, rows []NewItem, selectCols ...uint64) iter.Seq2[Written, error] {
+func (q *Queries) InsertItemsReturningSeq(ctx context.Context, rows []NewItem, selectCols ...InsertItemsReturningCols) iter.Seq2[Written, error] {
 	return func(yield func(Written, error) bool) {
 		var zero Written
 		totalRows := len(rows)
@@ -2853,7 +2983,7 @@ func (q *Queries) InsertItemsReturningSeq(ctx context.Context, rows []NewItem, s
 	}
 }
 
-func (pl *Pipeline) InsertItemsReturning(rows []NewItem, selectCols ...uint64) *runtime.SliceFuture[Written] {
+func (pl *Pipeline) InsertItemsReturning(rows []NewItem, selectCols ...InsertItemsReturningCols) *runtime.SliceFuture[Written] {
 	if len(rows) == 0 {
 		return runtime.QueueSliceNoop[Written](pl.p)
 	}
@@ -2884,7 +3014,7 @@ func (pl *Pipeline) InsertItemsReturning(rows []NewItem, selectCols ...uint64) *
 // InsertItemsReturningStreamSeq runs InsertItemsReturning over the rows rows pulled from seq, in chunks, and yields their rows in order.
 // seq provides the rows of the collection parameter.
 // An empty seq inserts nothing (a successful no-op).
-func (q *Queries) InsertItemsReturningStreamSeq(ctx context.Context, seq iter.Seq2[NewItem, error], selectCols ...uint64) iter.Seq2[Written, error] {
+func (q *Queries) InsertItemsReturningStreamSeq(ctx context.Context, seq iter.Seq2[NewItem, error], selectCols ...InsertItemsReturningCols) iter.Seq2[Written, error] {
 	return func(yield func(Written, error) bool) {
 		var zero Written
 		if seq == nil {
@@ -2934,19 +3064,24 @@ func (q *Queries) InsertItemsReturningStreamSeq(ctx context.Context, seq iter.Se
 // InsertItemsReturningStream runs InsertItemsReturning over the rows rows pulled from seq, in chunks, and returns their rows in order.
 // seq provides the rows of the collection parameter.
 // An empty seq inserts nothing (a successful no-op).
-func (q *Queries) InsertItemsReturningStream(ctx context.Context, seq iter.Seq2[NewItem, error], selectCols ...uint64) ([]Written, error) {
+func (q *Queries) InsertItemsReturningStream(ctx context.Context, seq iter.Seq2[NewItem, error], selectCols ...InsertItemsReturningCols) ([]Written, error) {
 	return runtime.Collect(q.InsertItemsReturningStreamSeq(ctx, seq, selectCols...))
 }
 
+// DeleteReturningCols selects output columns of DeleteReturning: OR the DeleteReturningCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// runtime.ErrInvalidArgument.
+type DeleteReturningCols uint64
+
 const (
-	DeleteReturningColID    uint64 = 1 << 0
-	DeleteReturningColScore uint64 = 1 << 1
-	DeleteReturningColsAll  uint64 = (1 << 2) - 1
+	DeleteReturningColID    DeleteReturningCols = 1 << 0
+	DeleteReturningColScore DeleteReturningCols = 1 << 1
+	DeleteReturningColsAll  DeleteReturningCols = (1 << 2) - 1
 )
 
 type paramsDeleteReturning struct {
 	IDs        []int64
-	SelectCols uint64
+	SelectCols DeleteReturningCols
 }
 
 var descDeleteReturning = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
@@ -2968,6 +3103,9 @@ var descDeleteReturning = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDe
 func expandDeleteReturningParams(dst *[]any, dialect runtime.Dialect, p paramsDeleteReturning) error {
 	_ = dialect
 	_ = p
+	if err := runtime.CheckCols("DeleteReturning", uint64(p.SelectCols), uint64(DeleteReturningColsAll)); err != nil {
+		return err
+	}
 	if len(p.IDs) == 0 {
 		return runtime.ErrEmptySliceParam
 	}
@@ -2994,8 +3132,8 @@ func expandDeleteReturningArgs(dst *[]any, dialect runtime.Dialect, params any) 
 func computeDeleteReturningKey(p paramsDeleteReturning) (runtime.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	colMask = p.SelectCols & DeleteReturningColsAll
-	if colMask == DeleteReturningColsAll {
+	colMask = uint64(p.SelectCols & DeleteReturningColsAll)
+	if colMask == uint64(DeleteReturningColsAll) {
 		colMask = 0
 	}
 	var flagMask uint64
@@ -3018,7 +3156,7 @@ func scanDeleteReturningRow(scanner interface{ Scan(...any) error }, dst *Writte
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
-		effMask = DeleteReturningColsAll
+		effMask = uint64(DeleteReturningColsAll)
 	}
 	if (effMask & (1 << 0)) != 0 {
 		scanBuf[scanCount] = &item.ID
@@ -3036,7 +3174,7 @@ func scanDeleteReturningRow(scanner interface{ Scan(...any) error }, dst *Writte
 	return nil
 }
 
-func (q *Queries) DeleteReturning(ctx context.Context, ids []int64, selectCols ...uint64) ([]Written, error) {
+func (q *Queries) DeleteReturning(ctx context.Context, ids []int64, selectCols ...DeleteReturningCols) ([]Written, error) {
 	totalRows := len(ids)
 	p := paramsDeleteReturning{
 		IDs:        ids,
@@ -3069,7 +3207,7 @@ func (q *Queries) DeleteReturning(ctx context.Context, ids []int64, selectCols .
 	return out, err
 }
 
-func (q *Queries) DeleteReturningSeq(ctx context.Context, ids []int64, selectCols ...uint64) iter.Seq2[Written, error] {
+func (q *Queries) DeleteReturningSeq(ctx context.Context, ids []int64, selectCols ...DeleteReturningCols) iter.Seq2[Written, error] {
 	return func(yield func(Written, error) bool) {
 		var zero Written
 		totalRows := len(ids)
@@ -3148,7 +3286,7 @@ func (q *Queries) DeleteReturningSeq(ctx context.Context, ids []int64, selectCol
 	}
 }
 
-func (pl *Pipeline) DeleteReturning(ids []int64, selectCols ...uint64) *runtime.SliceFuture[Written] {
+func (pl *Pipeline) DeleteReturning(ids []int64, selectCols ...DeleteReturningCols) *runtime.SliceFuture[Written] {
 	p := paramsDeleteReturning{
 		IDs:        ids,
 		SelectCols: runtime.OrCols(selectCols),
@@ -3174,7 +3312,7 @@ func (pl *Pipeline) DeleteReturning(ids []int64, selectCols ...uint64) *runtime.
 // DeleteReturningStreamSeq runs DeleteReturning over the ids rows pulled from seq, in chunks, and yields their rows in order.
 // seq provides the rows of the collection parameter.
 // An empty seq is runtime.ErrEmptySliceParam, like an empty IN list.
-func (q *Queries) DeleteReturningStreamSeq(ctx context.Context, seq iter.Seq2[int64, error], selectCols ...uint64) iter.Seq2[Written, error] {
+func (q *Queries) DeleteReturningStreamSeq(ctx context.Context, seq iter.Seq2[int64, error], selectCols ...DeleteReturningCols) iter.Seq2[Written, error] {
 	return func(yield func(Written, error) bool) {
 		var zero Written
 		if seq == nil {
@@ -3230,19 +3368,24 @@ func (q *Queries) DeleteReturningStreamSeq(ctx context.Context, seq iter.Seq2[in
 // DeleteReturningStream runs DeleteReturning over the ids rows pulled from seq, in chunks, and returns their rows in order.
 // seq provides the rows of the collection parameter.
 // An empty seq is runtime.ErrEmptySliceParam, like an empty IN list.
-func (q *Queries) DeleteReturningStream(ctx context.Context, seq iter.Seq2[int64, error], selectCols ...uint64) ([]Written, error) {
+func (q *Queries) DeleteReturningStream(ctx context.Context, seq iter.Seq2[int64, error], selectCols ...DeleteReturningCols) ([]Written, error) {
 	return runtime.Collect(q.DeleteReturningStreamSeq(ctx, seq, selectCols...))
 }
 
+// DeleteOneReturningCols selects output columns of DeleteOneReturning: OR the DeleteOneReturningCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// runtime.ErrInvalidArgument.
+type DeleteOneReturningCols uint64
+
 const (
-	DeleteOneReturningColID    uint64 = 1 << 0
-	DeleteOneReturningColScore uint64 = 1 << 1
-	DeleteOneReturningColsAll  uint64 = (1 << 2) - 1
+	DeleteOneReturningColID    DeleteOneReturningCols = 1 << 0
+	DeleteOneReturningColScore DeleteOneReturningCols = 1 << 1
+	DeleteOneReturningColsAll  DeleteOneReturningCols = (1 << 2) - 1
 )
 
 type paramsDeleteOneReturning struct {
 	ID         int64
-	SelectCols uint64
+	SelectCols DeleteOneReturningCols
 }
 
 var descDeleteOneReturning = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
@@ -3265,6 +3408,9 @@ var descDeleteOneReturning = runtime.RegisterDescriptor(sqlEngine, &runtime.Quer
 func expandDeleteOneReturningParams(dst *[]any, dialect runtime.Dialect, p paramsDeleteOneReturning) error {
 	_ = dialect
 	_ = p
+	if err := runtime.CheckCols("DeleteOneReturning", uint64(p.SelectCols), uint64(DeleteOneReturningColsAll)); err != nil {
+		return err
+	}
 	*dst = append(*dst, p.ID)
 	return nil
 }
@@ -3276,8 +3422,8 @@ func expandDeleteOneReturningArgs(dst *[]any, dialect runtime.Dialect, params an
 func computeDeleteOneReturningKey(p paramsDeleteOneReturning) (runtime.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	colMask = p.SelectCols & DeleteOneReturningColsAll
-	if colMask == DeleteOneReturningColsAll {
+	colMask = uint64(p.SelectCols & DeleteOneReturningColsAll)
+	if colMask == uint64(DeleteOneReturningColsAll) {
 		colMask = 0
 	}
 	var flagMask uint64
@@ -3297,7 +3443,7 @@ func scanDeleteOneReturningRow(scanner interface{ Scan(...any) error }, dst *Wri
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
-		effMask = DeleteOneReturningColsAll
+		effMask = uint64(DeleteOneReturningColsAll)
 	}
 	if (effMask & (1 << 0)) != 0 {
 		scanBuf[scanCount] = &item.ID
@@ -3315,7 +3461,7 @@ func scanDeleteOneReturningRow(scanner interface{ Scan(...any) error }, dst *Wri
 	return nil
 }
 
-func (q *Queries) DeleteOneReturning(ctx context.Context, id int64, selectCols ...uint64) (Written, error) {
+func (q *Queries) DeleteOneReturning(ctx context.Context, id int64, selectCols ...DeleteOneReturningCols) (Written, error) {
 	var zero Written
 	p := paramsDeleteOneReturning{
 		ID:         id,
@@ -3325,7 +3471,9 @@ func (q *Queries) DeleteOneReturning(ctx context.Context, id int64, selectCols .
 	_ = colMask
 	argBuf := runtime.AcquireArgsCap(approxArgs)
 	defer runtime.ReleaseArgs(argBuf)
-	_ = expandDeleteOneReturningParams(argBuf, sqlDialect, p)
+	if err := expandDeleteOneReturningParams(argBuf, sqlDialect, p); err != nil {
+		return zero, err
+	}
 	in := runtime.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -3343,7 +3491,7 @@ func (q *Queries) DeleteOneReturning(ctx context.Context, id int64, selectCols .
 	return item, nil
 }
 
-func (pl *Pipeline) DeleteOneReturning(id int64, selectCols ...uint64) *runtime.RowFuture[Written] {
+func (pl *Pipeline) DeleteOneReturning(id int64, selectCols ...DeleteOneReturningCols) *runtime.RowFuture[Written] {
 	p := paramsDeleteOneReturning{
 		ID:         id,
 		SelectCols: runtime.OrCols(selectCols),
@@ -4375,15 +4523,20 @@ func (pl *Pipeline) ItemsByScoreDesc(org int64) *runtime.SliceFuture[int64] {
 	)
 }
 
+// ScoreByParityCols selects output columns of ScoreByParity: OR the ScoreByParityCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// runtime.ErrInvalidArgument.
+type ScoreByParityCols uint64
+
 const (
-	ScoreByParityColK     uint64 = 1 << 0
-	ScoreByParityColTotal uint64 = 1 << 1
-	ScoreByParityColsAll  uint64 = (1 << 2) - 1
+	ScoreByParityColK     ScoreByParityCols = 1 << 0
+	ScoreByParityColTotal ScoreByParityCols = 1 << 1
+	ScoreByParityColsAll  ScoreByParityCols = (1 << 2) - 1
 )
 
 type paramsScoreByParity struct {
 	Min        int64
-	SelectCols uint64
+	SelectCols ScoreByParityCols
 }
 
 var descScoreByParity = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
@@ -4407,6 +4560,9 @@ var descScoreByParity = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDesc
 func expandScoreByParityParams(dst *[]any, dialect runtime.Dialect, p paramsScoreByParity) error {
 	_ = dialect
 	_ = p
+	if err := runtime.CheckCols("ScoreByParity", uint64(p.SelectCols), uint64(ScoreByParityColsAll)); err != nil {
+		return err
+	}
 	*dst = append(*dst, p.Min)
 	return nil
 }
@@ -4418,11 +4574,11 @@ func expandScoreByParityArgs(dst *[]any, dialect runtime.Dialect, params any) er
 func computeScoreByParityKey(p paramsScoreByParity) (runtime.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	colMask = p.SelectCols & ScoreByParityColsAll
+	colMask = uint64(p.SelectCols & ScoreByParityColsAll)
 	if colMask != 0 {
 		colMask |= 0x2
 	}
-	if colMask == ScoreByParityColsAll {
+	if colMask == uint64(ScoreByParityColsAll) {
 		colMask = 0
 	}
 	var flagMask uint64
@@ -4435,7 +4591,7 @@ func computeScoreByParityKey(p paramsScoreByParity) (runtime.VariantKey, uint64,
 }
 
 // ScoreByParityQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func ScoreByParityQuery(minParam int64, selectCols ...uint64) runtime.Query {
+func ScoreByParityQuery(minParam int64, selectCols ...ScoreByParityCols) runtime.Query {
 	p := paramsScoreByParity{
 		Min:        minParam,
 		SelectCols: runtime.OrCols(selectCols),
@@ -4456,7 +4612,7 @@ func scanScoreByParityRow(scanner interface{ Scan(...any) error }, dst *ParityTo
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
-		effMask = ScoreByParityColsAll
+		effMask = uint64(ScoreByParityColsAll)
 	}
 	if (effMask & (1 << 0)) != 0 {
 		scanBuf[scanCount] = &item.K
@@ -4474,11 +4630,11 @@ func scanScoreByParityRow(scanner interface{ Scan(...any) error }, dst *ParityTo
 	return nil
 }
 
-func (q *Queries) ScoreByParity(ctx context.Context, minParam int64, selectCols ...uint64) ([]ParityTotal, error) {
+func (q *Queries) ScoreByParity(ctx context.Context, minParam int64, selectCols ...ScoreByParityCols) ([]ParityTotal, error) {
 	return runtime.Collect(q.ScoreByParitySeq(ctx, minParam, selectCols...))
 }
 
-func (q *Queries) ScoreByParitySeq(ctx context.Context, minParam int64, selectCols ...uint64) iter.Seq2[ParityTotal, error] {
+func (q *Queries) ScoreByParitySeq(ctx context.Context, minParam int64, selectCols ...ScoreByParityCols) iter.Seq2[ParityTotal, error] {
 	return func(yield func(ParityTotal, error) bool) {
 		var zero ParityTotal
 		p := paramsScoreByParity{
@@ -4489,7 +4645,10 @@ func (q *Queries) ScoreByParitySeq(ctx context.Context, minParam int64, selectCo
 		_ = colMask
 		argBuf := runtime.AcquireArgsCap(approxArgs)
 		defer runtime.ReleaseArgs(argBuf)
-		_ = expandScoreByParityParams(argBuf, sqlDialect, p)
+		if err := expandScoreByParityParams(argBuf, sqlDialect, p); err != nil {
+			yield(zero, err)
+			return
+		}
 		in := runtime.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -4519,7 +4678,7 @@ func (q *Queries) ScoreByParitySeq(ctx context.Context, minParam int64, selectCo
 	}
 }
 
-func (pl *Pipeline) ScoreByParity(minParam int64, selectCols ...uint64) *runtime.SliceFuture[ParityTotal] {
+func (pl *Pipeline) ScoreByParity(minParam int64, selectCols ...ScoreByParityCols) *runtime.SliceFuture[ParityTotal] {
 	p := paramsScoreByParity{
 		Min:        minParam,
 		SelectCols: runtime.OrCols(selectCols),

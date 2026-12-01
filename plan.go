@@ -196,7 +196,7 @@ func planSpecs(cs *compiledStmt) []planSpec {
 	var ascT, descT, mixedT []string
 	if cs.HasOrder {
 		for i, oc := range cs.OrderCols {
-			specs = append(specs, planSpec{order: runtime.PackOrder(runtime.Asc(uint8(i))), terms: []string{oc.RawRef + " ASC"}})
+			specs = append(specs, planSpec{order: runtime.PackOrder(len(cs.OrderCols), runtime.Asc(uint8(i))), terms: []string{oc.RawRef + " ASC"}})
 			asc = append(asc, runtime.Asc(uint8(i)))
 			ascT = append(ascT, oc.RawRef+" ASC")
 			desc = append(desc, runtime.Desc(uint8(i)))
@@ -208,16 +208,16 @@ func planSpecs(cs *compiledStmt) []planSpec {
 			}
 		}
 		specs = append(specs,
-			planSpec{order: runtime.PackOrder(asc...), terms: ascT},
-			planSpec{order: runtime.PackOrder(desc...), terms: descT},
-			planSpec{order: runtime.PackOrder(mixed...), terms: mixedT})
+			planSpec{order: runtime.PackOrder(len(cs.OrderCols), asc...), terms: ascT},
+			planSpec{order: runtime.PackOrder(len(cs.OrderCols), desc...), terms: descT},
+			planSpec{order: runtime.PackOrder(len(cs.OrderCols), mixed...), terms: mixedT})
 	}
 	if cs.HasSeek {
 		specs = append(specs,
 			planSpec{seek: true},
-			planSpec{seek: true, order: runtime.PackOrder(asc...), terms: ascT},
-			planSpec{seek: true, order: runtime.PackOrder(desc...), terms: descT},
-			planSpec{seek: true, order: runtime.PackOrder(mixed...), terms: mixedT})
+			planSpec{seek: true, order: runtime.PackOrder(len(cs.OrderCols), asc...), terms: ascT},
+			planSpec{seek: true, order: runtime.PackOrder(len(cs.OrderCols), desc...), terms: descT},
+			planSpec{seek: true, order: runtime.PackOrder(len(cs.OrderCols), mixed...), terms: mixedT})
 	}
 	if n > 0 && (cs.SelectCols || cs.HasOrder) {
 		// every dimension at once: all blocks, the narrowest projection, a mixed sort, a cursor
@@ -226,7 +226,7 @@ func planSpecs(cs *compiledStmt) []planSpec {
 			sp.colMask = 1
 		}
 		if cs.HasOrder {
-			sp.order, sp.terms = runtime.PackOrder(mixed...), mixedT
+			sp.order, sp.terms = runtime.PackOrder(len(cs.OrderCols), mixed...), mixedT
 		}
 		specs = append(specs, sp)
 	}
@@ -420,8 +420,15 @@ func planArgs(cs *compiledStmt, blk *parsedBlock, in runtime.RenderInput, subArg
 				for i, oc := range cs.OrderCols {
 					vals[i] = plan.Arg{Name: "seek " + oc.RawRef, GoType: oc.GoType}
 				}
+				names := make([]string, len(cs.OrderCols))
+				for i, oc := range cs.OrderCols {
+					names[i] = oc.RawRef
+				}
 				var dst []any
-				runtime.AppendSeekArgs(&dst, dialect, in.OrderSpec, len(cs.OrderCols), vals)
+				// The cursor is built under the order it is used with, so this cannot fail.
+				if err := runtime.AppendSeekArgs(&dst, dialect, cs.Name, names, in.OrderSpec, runtime.NewSeek(in.OrderSpec, vals)); err != nil {
+					panic("sqlgen: internal error: " + err.Error())
+				}
 				for _, v := range dst {
 					out = append(out, v.(plan.Arg))
 				}

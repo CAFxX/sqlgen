@@ -547,7 +547,7 @@ func runClearingExchangeStressSuite(t *testing.T, mode string, db *sql.DB) {
 	}
 
 	// 7. Verify 3-level nested curried sqlgen.Query composition + coupled {?Flag} + SelectCols + 4-column Order/Seek pagination
-	mixedOrder := OrderQueryRiskPositionsPage(
+	mixedOrder := QueryRiskPositionsPageOrderOf(
 		QueryRiskPositionsPageOrderByNotionalCents.Desc(),
 		QueryRiskPositionsPageOrderByUnrealizedPnlCents.Asc(),
 		QueryRiskPositionsPageOrderByUpdatedSeq.Desc(),
@@ -612,7 +612,7 @@ func runClearingExchangeStressSuite(t *testing.T, mode string, db *sql.DB) {
 		FilterAccounts:    true,
 		AccountIDs:        []int64{3, 1, 2}, // unsorted to trigger ASC presort
 		SelectCols:        subsetMask,
-		Order:             OrderQueryRiskPositionsPage(QueryRiskPositionsPageOrderByNotionalCents.Asc()),
+		Order:             QueryRiskPositionsPageOrderOf(QueryRiskPositionsPageOrderByNotionalCents.Asc()),
 		Limit:             10,
 	}
 	var seqCount int
@@ -904,10 +904,11 @@ func exerciseRemainingExchangeVariants(t *testing.T, ctx context.Context, mode s
 	acctSub := EligibleAccountsSubqueryQuery(EligibleAccountsSubqueryParams{FirmIDs: []int64{1}, RequiredStatus: "active"})
 	instSub := ActiveInstrumentsSubqueryQuery(ActiveInstrumentsSubqueryParams{AssetClasses: []string{"crypto"}})
 	posSub := FilteredPositionsSubqueryQuery(FilteredPositionsSubqueryParams{EligibleAccounts: acctSub, ActiveInstruments: instSub})
+	riskOrder := QueryRiskPositionsPageOrderOf(QueryRiskPositionsPageOrderByNotionalCents.Asc(), QueryRiskPositionsPageOrderByPositionID.Desc())
 	riskParams := QueryRiskPositionsPageParams{
 		MatchingPositions: posSub,
-		Order:             OrderQueryRiskPositionsPage(QueryRiskPositionsPageOrderByNotionalCents.Asc(), QueryRiskPositionsPageOrderByPositionID.Desc()),
-		Seek:              SeekQueryRiskPositionsPage(RiskPositionView{PositionID: 0}),
+		Order:             riskOrder,
+		Seek:              QueryRiskPositionsPageSeekAfter(RiskPositionView{PositionID: 0}, riskOrder),
 		Limit:             5,
 	}
 	if err := runtime.Each(q.QueryRiskPositionsPageSeq(ctx, riskParams), func(_ RiskPositionView) error { return nil }); err != nil {
