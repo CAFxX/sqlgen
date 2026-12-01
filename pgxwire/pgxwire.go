@@ -61,10 +61,13 @@ func OpenDB(dsn string) (*sql.DB, error) {
 // wire.Pipeliner and wire.TxPipeliner and are already wrapped with runtime.WrapConnector
 // so that user-managed transactions (q.WithTx(tx).Pipeline(ctx)) also flush in one round-trip.
 func Connector(cfg *pgx.ConnConfig, opts ...stdlib.OptionOpenDB) driver.Connector {
-	return runtime.WrapConnector(&connector{base: stdlib.GetConnector(*cfg, opts...)})
+	return runtime.WrapConnector(&connector{base: stdlib.GetConnector(*cfg, opts...), names: &typeNames{}})
 }
 
-type connector struct{ base driver.Connector }
+type connector struct {
+	base  driver.Connector
+	names *typeNames // shared by the connections: user-defined type OIDs are per database
+}
 
 func (c *connector) Driver() driver.Driver { return c.base.Driver() }
 
@@ -78,19 +81,21 @@ func (c *connector) Connect(ctx context.Context) (driver.Conn, error) {
 		_ = dc.Close()
 		return nil, fmt.Errorf("pgxwire: unexpected connection type %T", dc)
 	}
-	return &conn{Conn: sc}, nil
+	return &conn{Conn: sc, names: c.names}, nil
 }
 
 // conn is a pgx stdlib connection that can also run pipelines. Everything else (prepare, query, exec,
 // begin, reset, validity) is promoted from the embedded *stdlib.Conn.
 type conn struct {
 	*stdlib.Conn
-	conv map[uint32]converter // result decoders by type OID, built lazily (a conn is used by one goroutine at a time)
+	conv  map[uint32]converter // result decoders by type OID, built lazily (a conn is used by one goroutine at a time)
+	names *typeNames           // the connector's, see DescribeParams
 }
 
 var (
-	_ wire.Pipeliner   = (*conn)(nil)
-	_ wire.TxPipeliner = (*conn)(nil)
+	_ wire.Pipeliner      = (*conn)(nil)
+	_ wire.TxPipeliner    = (*conn)(nil)
+	_ wire.ParamDescriber = (*conn)(nil)
 )
 
 // ExecPipeline sends ops in one round-trip. Inside a transaction the caller began (a user-managed

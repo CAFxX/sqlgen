@@ -244,20 +244,15 @@ statements:
   - name: FwdSrcU
     kind: one
     sql: SELECT u AS v:string FROM sg_fwd_src WHERE k = :k:string
-<%- if eq .Flavor "pg" %>
-  - name: FwdDst
-    kind: exec
-    sql: |
-      INSERT INTO sg_fwd_dst (k, i8, i8n, s, ts, tsl, b, bo, f8, u)
-      VALUES (:k:string, :i8:Arg[int64], :i8n:Arg[*int64], :s:Arg[string]::text, :ts:Arg[time.Time], :tsl:Arg[time.Time]::timestamp,
-        :b:Arg[[]byte], :bo:Arg[bool], :f8:Arg[float64], :u:Arg[string]::uuid)
-<%- else %>
+  # The same SQL on every engine: on the $N dialect the runtime casts each forwarded value to the type the
+  # server gives its parameter (text, timestamp, uuid, ...), nothing is written by hand.
   - name: FwdDst
     kind: exec
     sql: |
       INSERT INTO sg_fwd_dst (k, i8, i8n, s, ts, tsl, b, bo, f8, u)
       VALUES (:k:string, :i8:Arg[int64], :i8n:Arg[*int64], :s:Arg[string], :ts:Arg[time.Time], :tsl:Arg[time.Time],
         :b:Arg[[]byte], :bo:Arg[bool], :f8:Arg[float64], :u:Arg[string])
+<%- if ne .Flavor "pg" %>
 
   # AUTO_INCREMENT ids forwarded with LastInsertIDArg (MySQL family)
   - name: FwdAutoInsert

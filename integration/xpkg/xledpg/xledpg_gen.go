@@ -193,8 +193,8 @@ var descPost = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Segments:  []string{"INSERT INTO xp_ledger (order_id, stock_after) ", "", ", ", "", ""},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotInsertValuesOpen},
-		{Kind: runtime.SlotScalar, Cast: "bigint"},
-		{Kind: runtime.SlotScalar, Cast: "bigint"},
+		{Kind: runtime.SlotScalar},
+		{Kind: runtime.SlotScalar},
 		{Kind: runtime.SlotInsertValuesClose},
 	},
 })

@@ -38,7 +38,9 @@ func fmtExec(f *runtime.ExecFuture) string {
 
 // Forwarded values keep a PipelineTx at one network round trip (wire_roundtrip_test.go,
 // wire_my_roundtrip_test.go); the sequential path pays BEGIN + one turn per statement + COMMIT.
-var forwardWorkload = workload{"forwarded values", 6, func(ctx context.Context, q *pgq.Queries) error {
+// First-seen, the single-round-trip path describes the two consumers (their forwarded values are cast to
+// the server's parameter types) in one extra turn.
+var forwardWorkload = workload{name: "forwarded values", seqMin: 6, describes: 1, fn: func(ctx context.Context, q *pgq.Queries) error {
 	return q.PipelineTx(ctx, nil, func(p *pgq.Pipeline) error {
 		s := p.FwdScoreOf(2)
 		p.FwdSetScore(s.Arg(), runtime.Val(int64(1))).AssertRows(1)

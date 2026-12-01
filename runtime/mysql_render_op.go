@@ -63,6 +63,9 @@ func (r *mysqlBatchRender) renderOp(i int, op *PipelineOp, failGate bool) error 
 	if desc == nil {
 		return errors.New("operation without a statement descriptor")
 	}
+	if why := op.gatedNeedsSequential(); why != "" {
+		return fmt.Errorf("%s: %w", why, ErrWireNotApplicable)
+	}
 	hasRes := op.HasResultCols
 	isSelect := desc.StmtVerb == VerbSelect
 	if hasRes && !isSelect && !r.o.Flavor.Returning {

@@ -84,13 +84,13 @@ func TestWrappedOrderedSelectWithoutSortKeysRunsSequentially(t *testing.T) {
 			"asserted": {Desc: desc, Decorators: OpDecorators{AssertRows: 1}},
 		} {
 			ops := []PipelineOp{{Desc: &QueryDescriptor{StmtVerb: VerbSelect, Segments: []string{"SELECT 1"}}, Decorators: OpDecorators{AssertRows: 1}}, op}
-			if err := renderPipelineBatch(DialectDollar, nil, ops); !errors.Is(err, ErrWireNotApplicable) {
+			if err := renderPipelineBatch(context.Background(), nil, DialectDollar, nil, ops); !errors.Is(err, ErrWireNotApplicable) {
 				t.Errorf("%s/%s: err = %v, want ErrWireNotApplicable", name, shape, err)
 			}
 		}
 		// unwrapped, it is sent as is
 		ops := []PipelineOp{{Desc: desc, Decorators: OpDecorators{AssertRows: -1}}}
-		if err := renderPipelineBatch(DialectDollar, nil, ops); err != nil || strings.Contains(ops[0].SQL, "_sqlgen_k") {
+		if err := renderPipelineBatch(context.Background(), nil, DialectDollar, nil, ops); err != nil || strings.Contains(ops[0].SQL, "_sqlgen_k") {
 			t.Errorf("%s/plain: err = %v, SQL %q", name, err, ops[0].SQL)
 		}
 	}

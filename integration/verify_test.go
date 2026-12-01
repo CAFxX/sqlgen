@@ -33,6 +33,11 @@ func repoConfigs(t *testing.T, f family) []string {
 	for _, g := range []string{"*/sqlgen.yaml", "xpkg/*/sqlgen.yaml", "../internal/*/testdata/*/sqlgen.yaml"} {
 		files, _ := filepath.Glob(g)
 		for _, file := range files {
+			if file == filepath.Join("typq", "sqlgen.yaml") {
+				// The type matrix binds text to every server type on purpose (json, numeric, enum, arrays,
+				// ...), which sqlgen-verify rightly warns about; TestRealEngineServerTypedParams checks it.
+				continue
+			}
 			c := parseConfig(t, file)
 			ok := false
 			switch d := c.Dialect; f {

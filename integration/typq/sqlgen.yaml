@@ -1,0 +1,117 @@
+# The type matrix of TestRealEngineServerTypedParams (wire_types_test.go): one column per server type, each
+# inserted by a one-row INSERT, a multi-row INSERT (with and without a column list) and forwarded values,
+# inside and outside an If, on the sequential and the single-round-trip path. No cast is written anywhere:
+# the server types every value. PostgreSQL-protocol engines only (dialect postgres).
+package: typq
+out: typq_gen.go
+dialect: postgres
+
+statements:
+  - name: TmIns
+    kind: exec
+    args: struct
+    sql: |
+      INSERT INTO sg_tm (k, ts, tstz, d, u, n, i2, i4, i8, f4, f8, t, vc, c, b, j, jb, bo, e, dm, ia, ta, iv)
+      VALUES (:k:string, :ts:time.Time, :tstz:time.Time, :d:time.Time, :u:string, :n:string, :i2:int16, :i4:int32,
+        :i8:int64, :f4:float32, :f8:float64, :t:string, :vc:string, :c:string, :b:[]byte, :j:string, :jb:string,
+        :bo:bool, :e:string, :dm:int32, :ia:string, :ta:string, :iv:string)
+
+  - name: TmInsRows
+    kind: exec
+    sql: |
+      INSERT INTO sg_tm (k, ts, tstz, d, u, n, i2, i4, i8, f4, f8, t, vc, c, b, j, jb, bo, e, dm, ia, ta, iv)
+      VALUES :rows:[]TmRow(K:string, TS:time.Time, TSTZ:time.Time, D:time.Time, U:string, N:string, I2:int16,
+        I4:int32, I8:int64, F4:float32, F8:float64, T:string, VC:string, C:string, B:[]byte, J:string, JB:string,
+        BO:bool, E:string, DM:int32, IA:string, TA:string, IV:string)
+
+  # No column list: the rows are typed by the parameter types the server describes.
+  - name: TmInsRowsAll
+    kind: exec
+    sql: |
+      INSERT INTO sg_tm
+      VALUES :rows:[]TmRowAll(K:string, TS:time.Time, TSTZ:time.Time, D:time.Time, U:string, N:string, I2:int16,
+        I4:int32, I8:int64, F4:float32, F8:float64, T:string, VC:string, C:string, B:[]byte, J:string, JB:string,
+        BO:bool, E:string, DM:int32, IA:string, TA:string, IV:string)
+
+  - name: TmInsFwd
+    kind: exec
+    args: struct
+    sql: |
+      INSERT INTO sg_tm (k, ts, tstz, d, u, n, i2, i4, i8, f4, f8, t, vc, c, b, j, jb, bo, e, dm, ia, ta, iv)
+      VALUES (:k:string, :ts:Arg[time.Time], :tstz:Arg[time.Time], :d:Arg[time.Time], :u:Arg[string], :n:Arg[string],
+        :i2:Arg[int16], :i4:Arg[int32], :i8:Arg[int64], :f4:Arg[float32], :f8:Arg[float64], :t:Arg[string],
+        :vc:Arg[string], :c:Arg[string], :b:Arg[[]byte], :j:Arg[string], :jb:Arg[string], :bo:Arg[bool], :e:Arg[string],
+        :dm:Arg[int32], :ia:Arg[string], :ta:Arg[string], :iv:Arg[string])
+
+  # A forwarded value in a WHERE clause is typed by its comparison, here with a uuid and a timestamp.
+  - name: TmCountFwd
+    kind: one
+    sql: SELECT COUNT(*) AS n:int64 FROM sg_tm WHERE u = :u:Arg[string] AND ts = :ts:Arg[time.Time] AND k LIKE :k:string
+
+  # The producers: one value of the source row each (the types without a Go scan target travel as text).
+  - name: TmSrcTS
+    kind: one
+    sql: SELECT ts:time.Time FROM sg_tm_src
+  - name: TmSrcTSTZ
+    kind: one
+    sql: SELECT tstz:time.Time FROM sg_tm_src
+  - name: TmSrcD
+    kind: one
+    sql: SELECT d:time.Time FROM sg_tm_src
+  - name: TmSrcU
+    kind: one
+    sql: SELECT u::text AS u:string FROM sg_tm_src
+  - name: TmSrcN
+    kind: one
+    sql: SELECT n::text AS n:string FROM sg_tm_src
+  - name: TmSrcI2
+    kind: one
+    sql: SELECT i2:int16 FROM sg_tm_src
+  - name: TmSrcI4
+    kind: one
+    sql: SELECT i4:int32 FROM sg_tm_src
+  - name: TmSrcI8
+    kind: one
+    sql: SELECT i8:int64 FROM sg_tm_src
+  - name: TmSrcF4
+    kind: one
+    sql: SELECT f4:float32 FROM sg_tm_src
+  - name: TmSrcF8
+    kind: one
+    sql: SELECT f8:float64 FROM sg_tm_src
+  - name: TmSrcT
+    kind: one
+    sql: SELECT t:string FROM sg_tm_src
+  - name: TmSrcVC
+    kind: one
+    sql: SELECT vc:string FROM sg_tm_src
+  - name: TmSrcC
+    kind: one
+    sql: SELECT c::text AS c:string FROM sg_tm_src
+  - name: TmSrcB
+    kind: one
+    sql: SELECT b:[]byte FROM sg_tm_src
+  - name: TmSrcJ
+    kind: one
+    sql: SELECT j::text AS j:string FROM sg_tm_src
+  - name: TmSrcJB
+    kind: one
+    sql: SELECT jb::text AS jb:string FROM sg_tm_src
+  - name: TmSrcBO
+    kind: one
+    sql: SELECT bo:bool FROM sg_tm_src
+  - name: TmSrcE
+    kind: one
+    sql: SELECT e::text AS e:string FROM sg_tm_src
+  - name: TmSrcDM
+    kind: one
+    sql: SELECT dm::int4 AS dm:int32 FROM sg_tm_src
+  - name: TmSrcIA
+    kind: one
+    sql: SELECT ia::text AS ia:string FROM sg_tm_src
+  - name: TmSrcTA
+    kind: one
+    sql: SELECT ta::text AS ta:string FROM sg_tm_src
+  - name: TmSrcIV
+    kind: one
+    sql: SELECT iv::text AS iv:string FROM sg_tm_src

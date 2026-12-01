@@ -40,7 +40,7 @@ func TestCompoundConditionLeavesAreRecordedByTheirOwnOperation(t *testing.T) {
 	r := p.If(cond, func(p *Pipeline) { p.QueueExec(3, upd, RenderInput{}, MakeVariantKey(3, 0, 0, 0), nil, nil, nil) })
 	_ = r
 	p.syncOpsFromPtrs()
-	renderPipelineBatch(DialectDollar, nil, p.ops)
+	renderPipelineBatch(context.Background(), nil, DialectDollar, nil, p.ops)
 
 	del, get := p.ops[0], p.ops[1]
 	if cond.Left.Recorded != 0 || cond.Right.Recorded != 0 || cond.Left.Op != d.op {
@@ -83,7 +83,7 @@ func TestCompoundConditionBindingShapes(t *testing.T) {
 	// a WhereCol with a different predicate is a different leaf
 	p.If(g.WhereCol("id > 1").And(d.Found()).Not(), queueUpd)
 	p.syncOpsFromPtrs()
-	renderPipelineBatch(DialectDollar, nil, p.ops)
+	renderPipelineBatch(context.Background(), nil, DialectDollar, nil, p.ops)
 
 	del, get := p.ops[0], p.ops[1]
 	if n := len(del.Decorators.LeafRecs); n != 3 { // d.NotFound (shared), d.Eq(3), d.Found

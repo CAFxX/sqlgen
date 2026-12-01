@@ -54,6 +54,18 @@ type TxPipeliner interface {
 	ExecTxPipeline(ctx context.Context, txOpts *sql.TxOptions, ops []runtime.PipelineOp) error
 }
 
+// ParamDescriber is implemented by a runtime.WireFlavorPostgres Pipeliner / TxPipeliner to tell the
+// runtime which type the server gives each parameter ($1, $2, ...) of each statement in sqls, as a SQL type
+// name usable in a cast ("int8", "timestamp", "my_enum", "int4[]"; "" for a type it cannot name). The
+// statements are the plain statements of operations whose single-round-trip rendering needs those types:
+// a forwarded value (runtime.Arg) reaches its statement as text and is cast to its parameter's type. The
+// runtime asks once per statement shape and caches the answer. DescribeParams must not execute anything,
+// and must leave a transaction the connection is in usable when it fails. An error, or a connection without
+// this interface when the types are needed, makes the runtime run that pipeline sequentially.
+type ParamDescriber interface {
+	DescribeParams(ctx context.Context, sqls []string) ([][]string, error)
+}
+
 // Flavored is optionally implemented by a Pipeliner / TxPipeliner to tell the runtime which rendering
 // it needs. A connection without it is runtime.WireFlavorPostgres.
 type Flavored interface {

@@ -13,7 +13,7 @@ import (
 
 var (
 	fwdInsertOrder = &QueryDescriptor{Name: "InsertOrder", StmtID: 101, StmtVerb: VerbInsert, HasReturning: true,
-		Segments: []string{"INSERT INTO orders (customer) ", "", "", " RETURNING id"}, Slots: []Slot{{Kind: SlotInsertValuesOpen}, {Kind: SlotScalar, Cast: "text"}, {Kind: SlotInsertValuesClose}},
+		Segments: []string{"INSERT INTO orders (customer) ", "", "", " RETURNING id"}, Slots: []Slot{{Kind: SlotInsertValuesOpen}, {Kind: SlotScalar}, {Kind: SlotInsertValuesClose}},
 		ResultCols: []string{"id"}, ResultExpr: "id"}
 	fwdGetOrder = &QueryDescriptor{Name: "GetOrder", StmtID: 102, StmtVerb: VerbSelect,
 		Segments: []string{"SELECT id FROM orders WHERE customer = ", ""}, Slots: []Slot{{Kind: SlotScalar}},
@@ -24,10 +24,10 @@ var (
 		Segments: []string{"INSERT INTO orders (customer) ", "", "", ""}, Slots: []Slot{{Kind: SlotInsertValuesOpen}, {Kind: SlotScalar}, {Kind: SlotInsertValuesClose}}}
 	fwdInsertLine = &QueryDescriptor{Name: "InsertLine", StmtID: 105, StmtVerb: VerbInsert,
 		Segments: []string{"INSERT INTO lines (order_id, sku, qty) ", "", ", ", ", ", "", ""},
-		Slots:    []Slot{{Kind: SlotInsertValuesOpen}, {Kind: SlotScalar, Cast: "bigint"}, {Kind: SlotScalar, Cast: "text"}, {Kind: SlotScalar, Cast: "bigint"}, {Kind: SlotInsertValuesClose}}}
+		Slots:    []Slot{{Kind: SlotInsertValuesOpen}, {Kind: SlotScalar}, {Kind: SlotScalar}, {Kind: SlotScalar}, {Kind: SlotInsertValuesClose}}}
 	fwdUpdate = &QueryDescriptor{Name: "Touch", StmtID: 106, StmtVerb: VerbUpdate,
 		Segments: []string{"UPDATE orders SET a = ", ", b = ", " WHERE id = ", ""},
-		Slots:    []Slot{{Kind: SlotScalar, Cast: "bigint"}, {Kind: SlotScalar}, {Kind: SlotScalar, Cast: "bigint"}}}
+		Slots:    []Slot{{Kind: SlotScalar}, {Kind: SlotScalar}, {Kind: SlotScalar}}}
 )
 
 func fwdPipeline(d Engine) *Pipeline {
@@ -68,7 +68,7 @@ func TestForwardPostgresShapes(t *testing.T) {
 		thenLine = fwdExec(p, fwdUpdate, id.Bind(), "b", id.Bind())
 	})
 	ops := fwdOps(p)
-	if err := renderPipelineBatch(DialectDollar, nil, ops); err != nil {
+	if err := renderPipelineBatch(context.Background(), &fakeDescriber{}, DialectDollar, nil, ops); err != nil {
 		t.Fatal(err)
 	}
 	want := "WITH _sqlgen_op AS (INSERT INTO orders (customer) VALUES ($1) RETURNING id), " +
@@ -82,7 +82,7 @@ func TestForwardPostgresShapes(t *testing.T) {
 	if ops[0].CheckSQL != "" {
 		t.Fatal("a producer has no check")
 	}
-	if want := "INSERT INTO lines (order_id, sku, qty) VALUES (" + fwdSlot1 + "::bigint, $1, $2)"; ops[1].SQL != want {
+	if want := "INSERT INTO lines (order_id, sku, qty) VALUES (" + fwdSlot1 + "::t1, $1, $2)"; ops[1].SQL != want {
 		t.Fatalf("consumer:\n got %s\nwant %s", ops[1].SQL, want)
 	}
 	if want := "SELECT CASE WHEN COALESCE(left(current_setting('sqlgen.v1', true), 1), '') NOT IN ('v', 'n') THEN ('sqlgen:ref:1:' || COALESCE(current_setting('sqlgen.v1', true), '?'))::int ELSE 1 END"; ops[1].CheckSQL != want {
@@ -92,7 +92,7 @@ func TestForwardPostgresShapes(t *testing.T) {
 		t.Fatalf("compacted args %v", ops[1].Args)
 	}
 	// gated, the same value twice: one check per value, the gates first
-	if want := "UPDATE orders SET a = " + fwdSlot1 + "::bigint, b = $1 WHERE id = " + fwdSlot1 + "::bigint AND current_setting('sqlgen.c1', true) = 'true'"; !strings.HasPrefix(ops[2].SQL, "UPDATE orders SET a = "+fwdSlot1+"::bigint, b = $1 WHERE ") || strings.Count(ops[2].SQL, fwdSlot1) != 2 {
+	if want := "UPDATE orders SET a = " + fwdSlot1 + "::t1, b = $1 WHERE id = " + fwdSlot1 + "::t3 AND current_setting('sqlgen.c1', true) = 'true'"; !strings.HasPrefix(ops[2].SQL, "UPDATE orders SET a = "+fwdSlot1+"::t1, b = $1 WHERE ") || strings.Count(ops[2].SQL, fwdSlot1) != 2 {
 		t.Fatalf("gated consumer:\n got %s\nwant like %s", ops[2].SQL, want)
 	}
 	if want := "SELECT CASE WHEN (current_setting('sqlgen.c1', true) = 'true') IS NOT TRUE THEN 1 WHEN COALESCE(left(current_setting('sqlgen.v1', true), 1), '') NOT IN ('v', 'n') THEN ('sqlgen:ref:1:' || COALESCE(current_setting('sqlgen.v1', true), '?'))::int ELSE 1 END"; ops[2].CheckSQL != want {
@@ -109,7 +109,7 @@ func TestForwardPostgresShapes(t *testing.T) {
 	if _, ok := ops[1].Args[0].(*argRef); !ok {
 		t.Fatal("the forwarded value must be restored")
 	}
-	if err := renderPipelineBatch(DialectDollar, nil, ops); err != nil || len(ops[1].Args) != 2 {
+	if err := renderPipelineBatch(context.Background(), &fakeDescriber{}, DialectDollar, nil, ops); err != nil || len(ops[1].Args) != 2 {
 		t.Fatalf("second render: %v %v", err, ops[1].Args)
 	}
 	_ = thenLine
@@ -143,7 +143,7 @@ func (e *fakeSQLState) SQLState() string { return e.state }
 func TestForwardQuestionDialectIsNotPostgresWire(t *testing.T) {
 	p := fwdPipeline(EngineSQLite)
 	fwdExec(p, fwdInsertLine, fwdRow(p, fwdInsertOrder, "a").Arg().Bind(), "s", int64(1))
-	if err := renderPipelineBatch(DialectQuestion, nil, fwdOps(p)); !errors.Is(err, ErrWireNotApplicable) {
+	if err := renderPipelineBatch(context.Background(), nil, DialectQuestion, nil, fwdOps(p)); !errors.Is(err, ErrWireNotApplicable) {
 		t.Fatalf("err = %v", err)
 	}
 }

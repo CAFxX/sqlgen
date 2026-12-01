@@ -1,19 +1,28 @@
 package runtime
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
 )
 
 type streamCursor struct {
-	dialect  Dialect
-	castVals bool // inside a branch-gated INSERT's value list under DialectDollar: write Slot.Cast
-	paramIdx int
-	numBuf   [20]byte
-	sliceIdx int
-	tupleIdx int
-	subIdx   int
+	dialect Dialect
+	// gatedRows: inside the rows of a branch-gated INSERT ... VALUES under DialectDollar, whose
+	// placeholders are cast to types.
+	gatedRows bool
+	// types (PostgreSQL flavor) are the server's type names of the parameters of the canonical plain
+	// statement (see PipelineOp.plainSQL: every multi-row slot with at most one row); nil when the
+	// operation needs none (needsParamTypes). Parameter paramIdx is canonical parameter
+	// paramIdx-typeShift, outside the rows of a tuple slot.
+	types     []string
+	typeShift int
+	paramIdx  int
+	numBuf    [20]byte
+	sliceIdx  int
+	tupleIdx  int
+	subIdx    int
 	// colArgs collects the arguments of the WhereCol columns written at SlotColPreds (nil: they are written
 	// as literals on the MySQL flavor, or not at all). Under DialectDollar they are numbered after the
 	// operation's own colBase arguments (the driver appends them); under DialectQuestion they must be
@@ -99,27 +108,36 @@ func (cur *streamCursor) writePlaceholder(b *strings.Builder) {
 }
 
 // writeScalar writes the placeholder of a scalar slot: on the PostgreSQL flavor a forwarded value reads the
-// producer's record, cast to the parameter's type (cast; an explicit cast in the SQL follows it).
-func (cur *streamCursor) writeScalar(b *strings.Builder, cast string) {
+// producer's record, cast to the type the server gives the parameter in the plain statement (an explicit
+// cast in the SQL follows it).
+func (cur *streamCursor) writeScalar(b *strings.Builder) {
 	r := cur.refs.ref(cur.paramIdx)
 	if r == nil || cur.my != nil {
 		cur.writePlaceholder(b)
-		if cur.castVals && cast != "" {
-			b.WriteString("::")
-			b.WriteString(cast)
-		}
 		return
 	}
+	idx := cur.paramIdx - cur.typeShift
 	cur.paramIdx++
 	b.WriteString("(CASE WHEN ")
 	writeValSetting(b, cur.numBuf[:0], r.id)
 	b.WriteString(" LIKE 'v%' THEN substr(")
 	writeValSetting(b, cur.numBuf[:0], r.id)
 	b.WriteString(", 2) END)")
-	if cast != "" {
-		b.WriteString("::")
-		b.WriteString(cast)
+	cur.writeParamType(b, idx)
+}
+
+// writeParamType writes "::<type>", the server's type of the idx-th (1-based) parameter of the canonical
+// plain statement. A type the runtime was not given makes the operation unrenderable
+// (ErrWireNotApplicable): without it the value would reach the statement as text.
+func (cur *streamCursor) writeParamType(b *strings.Builder, idx int) {
+	if idx < 1 || idx > len(cur.types) || cur.types[idx-1] == "" {
+		if cur.err == nil {
+			cur.err = fmt.Errorf("the server's type of parameter $%d is unknown: %w", idx, ErrWireNotApplicable)
+		}
+		return
 	}
+	b.WriteString("::")
+	b.WriteString(cur.types[idx-1])
 }
 
 // writeValSetting writes current_setting('sqlgen.v<id>', true): the record a producer made of a forwarded
@@ -130,8 +148,9 @@ func writeValSetting(b *strings.Builder, numBuf []byte, id int) {
 	b.WriteString("', true)")
 }
 
-// refSlotBytes bounds what writeScalar writes for a forwarded value, cast excluded.
-const refSlotBytes = 200 // the cast included (pgCastForGoType names at most 16 bytes)
+// refSlotBytes bounds what writeScalar writes for a forwarded value, its cast excluded (the casts are
+// counted by estimateWireOpBytes).
+const refSlotBytes = 200
 
 func formatOrderSQL(b *strings.Builder, orderCols []string, orderSpec uint64) {
 	cols, desc, count, _ := expandOrder(orderSpec, len(orderCols))
@@ -431,9 +450,6 @@ func estimateDescriptorBytes(rootDesc, desc *QueryDescriptor, in *RenderInput, c
 		switch slot.Kind {
 		case SlotScalar:
 			total += 12
-			if len(in.BranchGates) > 0 {
-				total += len(slot.Cast) + 2
-			}
 		case SlotSlice:
 			n := 0
 			if cur.sliceIdx < len(in.SliceLens) {
@@ -453,11 +469,6 @@ func estimateDescriptorBytes(rootDesc, desc *QueryDescriptor, in *RenderInput, c
 				rowBytes := 4
 				for _, seg := range slot.Tuple.Segments {
 					rowBytes += len(seg) + 12
-				}
-				if len(in.BranchGates) > 0 {
-					for _, c := range slot.Tuple.Casts {
-						rowBytes += len(c) + 2
-					}
 				}
 				total += numRows * rowBytes
 			}
@@ -527,12 +538,16 @@ const (
 	checkBaseBytes = 64
 )
 
-// estimateWireOpBytes bounds what renderPipelineBatch writes for op: its SQL and, for an operation that
-// uses forwarded values, the slots that read them and its CheckSQL.
-func estimateWireOpBytes(op *PipelineOp) int {
+// estimateWireOpBytes bounds what renderPipelineBatch writes for op: its SQL, for an operation that uses
+// forwarded values the slots that read them and its CheckSQL, and the casts to types (the server's types
+// of its parameters; each parameter is cast at most once).
+func estimateWireOpBytes(op *PipelineOp, types []string) int {
 	n := estimateOpBytes(op.Desc, &op.Input, &op.Decorators)
 	if op.nRefs > 0 {
 		n += op.nRefs*(refSlotBytes+checkRefBytes) + checkBaseBytes + 56*len(op.Input.BranchGates)
+	}
+	for _, t := range types {
+		n += len(t) + 2
 	}
 	return n
 }
@@ -607,7 +622,7 @@ func streamDescriptorSQL(b *strings.Builder, rootDesc, desc *QueryDescriptor, in
 			}
 
 		case SlotScalar:
-			cur.writeScalar(b, slot.Cast)
+			cur.writeScalar(b)
 
 		case SlotSlice:
 			n := 0
@@ -647,6 +662,10 @@ func streamDescriptorSQL(b *strings.Builder, rootDesc, desc *QueryDescriptor, in
 					cur.writeBranchGates(b, in.BranchGates)
 				}
 			} else if td != nil {
+				// Gated rows are a CTE's VALUES, which the server types by themselves, not by the target
+				// columns: every placeholder is cast to the server's type of its parameter, the same in every
+				// row (row r of the slot is the canonical statement's only row).
+				base := cur.paramIdx - cur.typeShift
 				for r := 0; r < numRows; r++ {
 					if r > 0 {
 						b.WriteString(", ")
@@ -655,13 +674,15 @@ func streamDescriptorSQL(b *strings.Builder, rootDesc, desc *QueryDescriptor, in
 					for f := 0; f < td.NumFields; f++ {
 						b.WriteString(td.Segments[f])
 						cur.writePlaceholder(b)
-						if cur.castVals && f < len(td.Casts) && td.Casts[f] != "" {
-							b.WriteString("::")
-							b.WriteString(td.Casts[f])
+						if cur.gatedRows {
+							cur.writeParamType(b, base+f)
 						}
 					}
 					b.WriteString(td.Segments[td.NumFields])
 					b.WriteByte(')')
+				}
+				if numRows > 1 {
+					cur.typeShift += (numRows - 1) * td.NumFields
 				}
 			}
 
@@ -673,13 +694,15 @@ func streamDescriptorSQL(b *strings.Builder, rootDesc, desc *QueryDescriptor, in
 			cur.subIdx++
 			if sub.desc != nil {
 				subCur := streamCursor{
-					dialect:  cur.dialect,
-					paramIdx: cur.paramIdx,
-					my:       cur.my.forSub(),
-					refs:     cur.refs,
+					dialect:   cur.dialect,
+					paramIdx:  cur.paramIdx,
+					my:        cur.my.forSub(),
+					refs:      cur.refs,
+					types:     cur.types,
+					typeShift: cur.typeShift,
 				}
 				streamDescriptorSQL(b, sub.desc, sub.desc, &sub.in, &subCur)
-				cur.paramIdx = subCur.paramIdx
+				cur.paramIdx, cur.typeShift = subCur.paramIdx, subCur.typeShift
 			}
 
 		case SlotOptBlock:
@@ -700,14 +723,14 @@ func streamDescriptorSQL(b *strings.Builder, rootDesc, desc *QueryDescriptor, in
 
 		case SlotInsertValuesOpen:
 			if cur.hasGates(in) {
-				cur.castVals = cur.dialect == DialectDollar
+				// No casts: PostgreSQL, CockroachDB and YugabyteDB type an untyped value of a one-row
+				// INSERT ... SELECT list by its target column, as in VALUES.
 				b.WriteString("SELECT ")
 			} else {
 				b.WriteString("VALUES (")
 			}
 
 		case SlotInsertValuesClose:
-			cur.castVals = false
 			if cur.hasGates(in) {
 				b.WriteString(" FROM (SELECT 1) AS _sqlgen_dual WHERE ")
 				cur.writeBranchGates(b, in.BranchGates)
@@ -719,14 +742,14 @@ func streamDescriptorSQL(b *strings.Builder, rootDesc, desc *QueryDescriptor, in
 			if cur.my != nil && cur.hasGates(in) {
 				// the rows are SELECTs (see SlotTupleSlice): no prefix
 			} else if cur.hasGates(in) {
-				cur.castVals = cur.dialect == DialectDollar
+				cur.gatedRows = cur.dialect == DialectDollar
 				b.WriteString("WITH _sqlgen_v AS (VALUES ")
 			} else {
 				b.WriteString("VALUES ")
 			}
 
 		case SlotInsertTupleValuesClose:
-			cur.castVals = false
+			cur.gatedRows = false
 			if cur.my == nil && cur.hasGates(in) {
 				b.WriteString(") SELECT * FROM _sqlgen_v WHERE ")
 				cur.writeBranchGates(b, in.BranchGates)
@@ -990,7 +1013,7 @@ func (cur *streamCursor) checkSortKeys() {
 // operation sends itself; it returns the colAt of the cursor. An error (wrapping ErrWireNotApplicable)
 // means the operation cannot be rendered for the flavor with its semantics (the SQL written is then
 // unusable).
-func streamOpSQL(b *strings.Builder, dialect Dialect, desc *QueryDescriptor, in *RenderInput, dec *OpDecorators, colArgs *[]any, colBase int, refs *refSlots) (colAt int, err error) {
+func streamOpSQL(b *strings.Builder, dialect Dialect, desc *QueryDescriptor, in *RenderInput, dec *OpDecorators, colArgs *[]any, colBase int, refs *refSlots, types []string) (colAt int, err error) {
 	var emptyIn RenderInput
 	if in == nil {
 		in = &emptyIn
@@ -1001,6 +1024,7 @@ func streamOpSQL(b *strings.Builder, dialect Dialect, desc *QueryDescriptor, in 
 		colArgs:  colArgs,
 		colBase:  colBase,
 		refs:     refs,
+		types:    types,
 	}
 	defer func() { colAt, err = cur.colAt, cur.err }()
 	hasGates := len(in.BranchGates) > 0
@@ -1172,7 +1196,7 @@ func BuildComposedSQL(desc *QueryDescriptor, in *RenderInput, dialect Dialect) s
 	est := estimateOpBytes(desc, in, nil)
 	var b strings.Builder
 	b.Grow(est)
-	_, _ = streamOpSQL(&b, dialect, desc, in, nil, nil, 0, nil) // no guard; gates only in tests
+	_, _ = streamOpSQL(&b, dialect, desc, in, nil, nil, 0, nil, nil) // no guard; gates only in tests
 	return b.String()
 }
 
@@ -1216,9 +1240,11 @@ func writeCheckSQL(b *strings.Builder, op *PipelineOp) {
 }
 
 // renderPipelineBatch renders all PipelineOp SQL strings for a batch using at most a single strings.Builder.
-// An error (wrapping ErrWireNotApplicable) means the batch cannot be rendered for the PostgreSQL flavor:
-// forwarded values need the $N dialect (set_config / current_setting).
-func renderPipelineBatch(dialect Dialect, cache *StmtCache, ops []PipelineOp) error {
+// The operations that need the server's parameter types (needsParamTypes) get them from cache or from d
+// (describeParamTypes). An error (wrapping ErrWireNotApplicable) means the batch cannot be rendered for the
+// PostgreSQL flavor: forwarded values need the $N dialect (set_config / current_setting), and the
+// parameter types must be known.
+func renderPipelineBatch(ctx context.Context, d paramDescriber, dialect Dialect, cache *StmtCache, ops []PipelineOp) error {
 	if len(ops) == 0 {
 		return nil
 	}
@@ -1242,6 +1268,9 @@ func renderPipelineBatch(dialect Dialect, cache *StmtCache, ops []PipelineOp) er
 		if (op.nRefs > 0 || len(op.Decorators.ValRecs) > 0) && dialect != DialectDollar {
 			return fmt.Errorf("%s: forwarded values need the $N dialect on this flavor: %w", opLabel(op), ErrWireNotApplicable)
 		}
+		if why := op.gatedNeedsSequential(); why != "" {
+			return fmt.Errorf("%s: %s: %w", opLabel(op), why, ErrWireNotApplicable)
+		}
 		plain := !op.Decorators.IsAbort &&
 			!op.Decorators.guarded() &&
 			len(op.Input.BranchGates) == 0 &&
@@ -1260,9 +1289,24 @@ func renderPipelineBatch(dialect Dialect, cache *StmtCache, ops []PipelineOp) er
 			}
 		}
 		spans[i].render = true
-		totalEst += estimateWireOpBytes(op)
 	}
 
+	var types [][]string
+	if dialect == DialectDollar {
+		var err error
+		if types, err = describeParamTypes(ctx, d, cache, ops); err != nil {
+			return err
+		}
+	}
+	for i := range ops {
+		if spans[i].render {
+			var t []string
+			if types != nil {
+				t = types[i]
+			}
+			totalEst += estimateWireOpBytes(&ops[i], t)
+		}
+	}
 	if totalEst == 0 {
 		return nil
 	}
@@ -1287,7 +1331,11 @@ func renderPipelineBatch(dialect Dialect, cache *StmtCache, ops []PipelineOp) er
 		spans[i].start = b.Len()
 		extra = extra[:0]
 		own := len(op.Args) - op.nRefs
-		at, err := streamOpSQL(&b, dialect, op.Desc, &op.Input, &op.Decorators, &extra, own, refs)
+		var opTypes []string
+		if types != nil {
+			opTypes = types[i]
+		}
+		at, err := streamOpSQL(&b, dialect, op.Desc, &op.Input, &op.Decorators, &extra, own, refs, opTypes)
 		if err != nil {
 			return fmt.Errorf("%s: %w", opLabel(op), err) // the caller restores the arguments (dropCondArgs)
 		}

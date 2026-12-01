@@ -182,6 +182,8 @@ statements:
   - name: FwdSrcU
     kind: one
     sql: SELECT u AS v:string FROM sg_fwd_src WHERE k = :k:string
+  # The same SQL on every engine: on the $N dialect the runtime casts each forwarded value to the type the
+  # server gives its parameter (text, timestamp, uuid, ...), nothing is written by hand.
   - name: FwdDst
     kind: exec
     sql: |

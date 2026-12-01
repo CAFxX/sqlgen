@@ -80,6 +80,9 @@ func crossRunMy(t *testing.T, db, qdb *sql.DB, turns func(func()) int64) string 
 	// A batch that fails costs one more round trip on pgxwire (its ROLLBACK; DOCS "Failure semantics"),
 	// none on mysqlwire (the batch chooses COMMIT or ROLLBACK itself).
 	const failTurns = 1
+	// First-seen, pgxwire describes the ledger entry's statement once (its forwarded stock_after is cast to
+	// the parameter's server type; CacheStats.WireDescribes): one more round trip, never again.
+	const firstSeenTurns = 1
 	step := func(name string, want int64, fn func() string) {
 		var got string
 		run := func() { got = fn() }
@@ -96,7 +99,7 @@ func crossRunMy(t *testing.T, db, qdb *sql.DB, turns func(func()) int64) string 
 			return fmt.Sprintf("%s listed=%v taken=%s", crossErr(err), listed, taken)
 		})
 	}
-	checkout("first-seen checkout", 1, 1, "A", 2, 1)
+	checkout("first-seen checkout", firstSeenTurns, 1, "A", 2, 1)
 	checkout("warm checkout", 1, 2, "C", 2, 1)
 	checkout("out of stock", failTurns, 3, "B", 1, 1)
 	checkout("unknown sku", failTurns, 4, "Z", 1, 1)

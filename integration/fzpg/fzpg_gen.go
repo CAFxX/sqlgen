@@ -383,7 +383,7 @@ var descFzInsertAsc = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescri
 	Segments: []string{"INSERT INTO fz_rows (id, grp, k1, k2, k3, k4, k5, k6, k7, k8, tag, tag2, note)\n", "", "", ""},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotInsertTupleValuesOpen},
-		{Kind: runtime.SlotTupleSlice, Tuple: &runtime.TupleDescriptor{Segments: []string{"", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ""}, NumFields: 13, Casts: []string{"bigint", "bigint", "bigint", "bigint", "bigint", "bigint", "bigint", "bigint", "bigint", "bigint", "text", "text", "text"}}},
+		{Kind: runtime.SlotTupleSlice, Tuple: &runtime.TupleDescriptor{Segments: []string{"", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ""}, NumFields: 13}},
 		{Kind: runtime.SlotInsertTupleValuesClose},
 	},
 	NumTuples: 1,
@@ -614,7 +614,7 @@ var descFzInsertDesc = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescr
 	Segments: []string{"INSERT INTO fz_rows (id, grp, k1, k2, k3, k4, k5, k6, k7, k8, tag, tag2, note)\n", "", "", ""},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotInsertTupleValuesOpen},
-		{Kind: runtime.SlotTupleSlice, Tuple: &runtime.TupleDescriptor{Segments: []string{"", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ""}, NumFields: 13, Casts: []string{"bigint", "bigint", "bigint", "bigint", "bigint", "bigint", "bigint", "bigint", "bigint", "bigint", "text", "text", "text"}}},
+		{Kind: runtime.SlotTupleSlice, Tuple: &runtime.TupleDescriptor{Segments: []string{"", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ""}, NumFields: 13}},
 		{Kind: runtime.SlotInsertTupleValuesClose},
 	},
 	NumTuples: 1,
@@ -845,7 +845,7 @@ var descFzInsertRaw = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescri
 	Segments: []string{"INSERT INTO fz_rows (id, grp, k1, k2, k3, k4, k5, k6, k7, k8, tag, tag2, note)\n", "", "", ""},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotInsertTupleValuesOpen},
-		{Kind: runtime.SlotTupleSlice, Tuple: &runtime.TupleDescriptor{Segments: []string{"", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ""}, NumFields: 13, Casts: []string{"bigint", "bigint", "bigint", "bigint", "bigint", "bigint", "bigint", "bigint", "bigint", "bigint", "text", "text", "text"}}},
+		{Kind: runtime.SlotTupleSlice, Tuple: &runtime.TupleDescriptor{Segments: []string{"", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ""}, NumFields: 13}},
 		{Kind: runtime.SlotInsertTupleValuesClose},
 	},
 	NumTuples: 1,
@@ -1024,12 +1024,13 @@ type paramsFzInsertLit struct {
 }
 
 var descFzInsertLit = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
-	Name:     "FzInsertLit",
-	StmtVerb: runtime.VerbInsert,
-	Segments: []string{"INSERT INTO fz_rows (id, grp, k1, k2, k3, k4, k5, k6, k7, k8, tag, tag2, note)\n", "", "", ""},
+	Name:           "FzInsertLit",
+	StmtVerb:       runtime.VerbInsert,
+	GatedPlainOnly: true,
+	Segments:       []string{"INSERT INTO fz_rows (id, grp, k1, k2, k3, k4, k5, k6, k7, k8, tag, tag2, note)\n", "", "", ""},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotInsertTupleValuesOpen},
-		{Kind: runtime.SlotTupleSlice, Tuple: &runtime.TupleDescriptor{Segments: []string{"", ", ", ", ", ", 1, 2, 3, 4, 5, 6, 7, ", ", 'a,)(', NULL"}, NumFields: 4, Casts: []string{"bigint", "bigint", "bigint", "text"}}},
+		{Kind: runtime.SlotTupleSlice, Tuple: &runtime.TupleDescriptor{Segments: []string{"", ", ", ", ", ", 1, 2, 3, 4, 5, 6, 7, ", ", 'a,)(', NULL"}, NumFields: 4}},
 		{Kind: runtime.SlotInsertTupleValuesClose},
 	},
 	NumTuples: 1,
@@ -4092,7 +4093,7 @@ var descFzTypedInsert = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDesc
 	Segments: []string{"INSERT INTO fz_typed (id, i32, f64, flag, bin, ni)\n", "", "", ""},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotInsertTupleValuesOpen},
-		{Kind: runtime.SlotTupleSlice, Tuple: &runtime.TupleDescriptor{Segments: []string{"", ", ", ", ", ", ", ", ", ", ", ""}, NumFields: 6, Casts: []string{"bigint", "integer", "double precision", "boolean", "bytea", "integer"}}},
+		{Kind: runtime.SlotTupleSlice, Tuple: &runtime.TupleDescriptor{Segments: []string{"", ", ", ", ", ", ", ", ", ", ", ""}, NumFields: 6}},
 		{Kind: runtime.SlotInsertTupleValuesClose},
 	},
 	NumTuples: 1,
@@ -4837,7 +4838,7 @@ var descFzInsertRet = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescri
 	Segments:     []string{"INSERT INTO fz_rows (id, grp, k1, k2, k3, k4, k5, k6, k7, k8, tag, tag2, note)\n", "", "", "\nRETURNING ", "", ""},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotInsertTupleValuesOpen},
-		{Kind: runtime.SlotTupleSlice, Tuple: &runtime.TupleDescriptor{Segments: []string{"", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ""}, NumFields: 13, Casts: []string{"bigint", "bigint", "bigint", "bigint", "bigint", "bigint", "bigint", "bigint", "bigint", "bigint", "text", "text", "text"}}},
+		{Kind: runtime.SlotTupleSlice, Tuple: &runtime.TupleDescriptor{Segments: []string{"", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ""}, NumFields: 13}},
 		{Kind: runtime.SlotInsertTupleValuesClose},
 		{Kind: runtime.SlotSelectCols},
 		{Kind: runtime.SlotColPreds},

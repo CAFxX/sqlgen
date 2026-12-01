@@ -49,7 +49,6 @@ func planFromYAML(data []byte) (*plan.Plan, error) {
 	compiled := make([]*compiledStmt, len(cfg.Statements))
 	for i, spec := range cfg.Statements {
 		cs, _ := compileStatement(uint32(i+1), spec, stmtDialect{known: true, style: dialect, family: cfg.Dialect}) // Generate compiled it
-		cs.PGCasts = dialect == runtime.DialectDollar && cs.StmtVerb == runtime.VerbInsert
 		cs.Dollar = dialect == runtime.DialectDollar
 		compiled[i] = cs
 	}

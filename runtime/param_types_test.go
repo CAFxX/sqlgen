@@ -1,0 +1,210 @@
+package runtime
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// fakeDescriber stands for a wire.ParamDescriber: it names the parameters of a statement t1, t2, ... (by
+// the highest $N in its text), or gives n copies of name when n is set, and records the statements.
+type fakeDescriber struct {
+	n     int
+	name  string
+	err   error
+	short bool // answer one statement too few
+	calls int
+	sqls  []string
+}
+
+var dollarRe = regexp.MustCompile(`\$(\d+)`)
+
+func (d *fakeDescriber) DescribeParams(_ context.Context, sqls []string) ([][]string, error) {
+	d.calls++
+	d.sqls = append(d.sqls, sqls...)
+	if d.err != nil {
+		return nil, d.err
+	}
+	out := make([][]string, len(sqls))
+	for i, s := range sqls {
+		n := d.n
+		if n == 0 {
+			for _, m := range dollarRe.FindAllStringSubmatch(s, -1) {
+				k, _ := strconv.Atoi(m[1])
+				n = max(n, k)
+			}
+		}
+		for k := 1; k <= n; k++ {
+			if d.n > 0 {
+				out[i] = append(out[i], d.name)
+			} else {
+				out[i] = append(out[i], "t"+strconv.Itoa(k))
+			}
+		}
+	}
+	if d.short {
+		out = out[1:]
+	}
+	return out, nil
+}
+
+var (
+	ptGates     = []BranchGate{{CondID: 1, WantTrue: true}}
+	ptGate      = "current_setting('sqlgen.c1', true) = 'true'"
+	ptSingleIns = &QueryDescriptor{StmtVerb: VerbInsert,
+		Segments: []string{"INSERT INTO t (id, name) ", "", ", ", "", ""},
+		Slots:    []Slot{{Kind: SlotInsertValuesOpen}, {Kind: SlotScalar}, {Kind: SlotScalar}, {Kind: SlotInsertValuesClose}}}
+	// rows, then a scalar after them
+	ptTupleIns = &QueryDescriptor{StmtVerb: VerbInsert, NumTuples: 1,
+		Segments: []string{"INSERT INTO t (id, name) ", "", "", " ON CONFLICT (id) DO UPDATE SET name = ", ""},
+		Slots: []Slot{{Kind: SlotInsertTupleValuesOpen},
+			{Kind: SlotTupleSlice, Tuple: &TupleDescriptor{Segments: []string{"", ", ", ""}, NumFields: 2}},
+			{Kind: SlotInsertTupleValuesClose}, {Kind: SlotScalar}}}
+)
+
+func ptRender(t *testing.T, d paramDescriber, cache *StmtCache, ops ...PipelineOp) ([]PipelineOp, error) {
+	t.Helper()
+	err := renderPipelineBatch(context.Background(), d, DialectDollar, cache, ops)
+	return ops, err
+}
+
+func ptRows(n int, gated bool) PipelineOp {
+	op := PipelineOp{Desc: ptTupleIns, Input: RenderInput{TupleLens: []int{n}}, Decorators: OpDecorators{AssertRows: -1}}
+	if gated {
+		op.Input.BranchGates = ptGates
+	}
+	for i := range n {
+		op.Args = append(op.Args, i, "x")
+	}
+	op.Args = append(op.Args, "y")
+	return op
+}
+
+// A gated one-row INSERT is sent as INSERT ... SELECT, whose untyped values the server types by their
+// target columns, as in VALUES: no cast, no describe. Ungated, every INSERT is the plain statement.
+func TestGatedOneRowInsertIsTypedByTheServer(t *testing.T) {
+	d := &fakeDescriber{}
+	ops, err := ptRender(t, d, nil,
+		PipelineOp{Desc: ptSingleIns, Input: RenderInput{BranchGates: ptGates}, Args: []any{1, "a"}, Decorators: OpDecorators{AssertRows: -1}},
+		PipelineOp{Desc: ptSingleIns, Args: []any{1, "a"}, Decorators: OpDecorators{AssertRows: -1}},
+		ptRows(2, false),
+	)
+	if err != nil || d.calls != 0 {
+		t.Fatalf("err %v, %d describes", err, d.calls)
+	}
+	for i, want := range []string{
+		"INSERT INTO t (id, name) SELECT $1, $2 FROM (SELECT 1) AS _sqlgen_dual WHERE " + ptGate,
+		"INSERT INTO t (id, name) VALUES ($1, $2)",
+		"INSERT INTO t (id, name) VALUES ($1, $2), ($3, $4) ON CONFLICT (id) DO UPDATE SET name = $5",
+	} {
+		if ops[i].SQL != want {
+			t.Errorf("op %d:\n got %s\nwant %s", i, ops[i].SQL, want)
+		}
+	}
+}
+
+// The rows of a gated multi-row INSERT are a CTE's VALUES: each placeholder is cast to the server's type of
+// its parameter, described once per statement shape whatever the row count (the canonical statement has
+// one row), cached and counted; the parameters after the rows map back to the canonical numbers.
+func TestGatedRowsAreCastToTheDescribedTypes(t *testing.T) {
+	d := &fakeDescriber{}
+	cache := NewStmtCache()
+	for _, n := range []int{3, 1, 2} {
+		ops, err := ptRender(t, d, cache, ptRows(n, true))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rows []string
+		for r := range n {
+			rows = append(rows, fmt.Sprintf("($%d::t1, $%d::t2)", 2*r+1, 2*r+2))
+		}
+		want := "INSERT INTO t (id, name) WITH _sqlgen_v AS (VALUES " + strings.Join(rows, ", ") + ") SELECT * FROM _sqlgen_v WHERE " + ptGate +
+			fmt.Sprintf(" ON CONFLICT (id) DO UPDATE SET name = $%d", 2*n+1)
+		if ops[0].SQL != want {
+			t.Fatalf("%d rows:\n got %s\nwant %s", n, ops[0].SQL, want)
+		}
+	}
+	if want := []string{"INSERT INTO t (id, name) VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET name = $3"}; d.calls != 1 || !slices.Equal(d.sqls, want) {
+		t.Fatalf("%d describes of %q, want one of %q", d.calls, d.sqls, want)
+	}
+	if st := cache.Stats(); st.WireDescribes != 1 {
+		t.Fatalf("WireDescribes = %d", st.WireDescribes)
+	}
+	// Two operations of one shape in one batch: one statement described. A nil cache describes every time.
+	if _, err := ptRender(t, d, nil, ptRows(2, true), ptRows(4, true)); err != nil || d.calls != 2 || len(d.sqls) != 2 {
+		t.Fatalf("%v, %d describes of %q", err, d.calls, d.sqls)
+	}
+	// A forwarded value after the rows reads the canonical parameter number (3, not 7).
+	p := fwdPipeline(EnginePostgres)
+	id := fwdRow(p, fwdInsertOrder, "alice").Arg()
+	args := []any{1, "a", 2, "b", 3, "c", id.Bind()}
+	p.QueueExec(ptTupleIns.StmtID, ptTupleIns, RenderInput{TupleLens: []int{3}}, MakeVariantKey(1, 0, 0, 0, 3), nil, &args, nil)
+	p.BindForwarded()
+	ops := fwdOps(p)
+	if err := renderPipelineBatch(context.Background(), &fakeDescriber{}, DialectDollar, nil, ops); err != nil {
+		t.Fatal(err)
+	}
+	if want := "INSERT INTO t (id, name) VALUES ($1, $2), ($3, $4), ($5, $6) ON CONFLICT (id) DO UPDATE SET name = " + fwdSlot1 + "::t3"; ops[1].SQL != want {
+		t.Fatalf("\n got %s\nwant %s", ops[1].SQL, want)
+	}
+}
+
+// When the types cannot be had, nothing is sent and the pipeline runs on the sequential path: a connection
+// without a describer, a failing or short description, a type the server did not name or did not describe.
+// Neither do the gated INSERTs whose gated form would not mean the plain statement.
+func TestGatedInsertDeclinesTheWirePath(t *testing.T) {
+	for name, d := range map[string]paramDescriber{
+		"no describer": nil,
+		"error":        &fakeDescriber{err: errors.New("boom")},
+		"short":        &fakeDescriber{short: true},
+		"unnamed":      &fakeDescriber{n: 3},
+		"too few":      &fakeDescriber{n: 1, name: "int8"},
+	} {
+		if _, err := ptRender(t, d, NewStmtCache(), ptRows(1, true)); !errors.Is(err, ErrWireNotApplicable) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+	insSelect := &QueryDescriptor{StmtVerb: VerbInsert, Segments: []string{"INSERT INTO t (a) SELECT ", ""}, Slots: []Slot{{Kind: SlotScalar}}}
+	insTwo := &QueryDescriptor{StmtVerb: VerbInsert, Segments: []string{"INSERT INTO t (a) VALUES (", "), (", ")"}, Slots: []Slot{{Kind: SlotScalar}, {Kind: SlotScalar}}}
+	withDefault := &QueryDescriptor{StmtVerb: VerbInsert, GatedPlainOnly: true, Segments: ptSingleIns.Segments, Slots: ptSingleIns.Slots}
+	for name, desc := range map[string]*QueryDescriptor{"INSERT ... SELECT": insSelect, "two VALUES rows": insTwo, "DEFAULT": withDefault} {
+		op := PipelineOp{Desc: desc, Args: []any{1, 2}, Decorators: OpDecorators{AssertRows: -1}}
+		if _, err := ptRender(t, nil, nil, op); err != nil {
+			t.Errorf("%s, ungated: %v", name, err)
+		}
+		op.Input.BranchGates = ptGates
+		_, err := ptRender(t, nil, nil, op)
+		if !errors.Is(err, ErrWireNotApplicable) || !strings.Contains(err.Error(), "INSERT inside an If arm") {
+			t.Errorf("%s, gated: %v", name, err)
+		}
+		if _, err := RenderMySQLBatch([]PipelineOp{op}, MySQLRenderOptions{Flavor: &MySQLFlavor{}}); !errors.Is(err, ErrWireNotApplicable) {
+			t.Errorf("%s, gated, MySQL flavor: %v", name, err)
+		}
+	}
+}
+
+func TestForwardedValueIsCastToTheDescribedType(t *testing.T) {
+	p := fwdPipeline(EnginePostgres)
+	id := fwdRow(p, fwdInsertOrder, "alice").Arg()
+	fwdExec(p, fwdUpdate, "x", id.Bind(), id.Bind())
+	d := &fakeDescriber{}
+	cache := NewStmtCache()
+	ops := fwdOps(p)
+	if err := renderPipelineBatch(context.Background(), d, DialectDollar, cache, ops); err != nil {
+		t.Fatal(err)
+	}
+	if want := "UPDATE orders SET a = $1, b = " + fwdSlot1 + "::t2 WHERE id = " + fwdSlot1 + "::t3"; ops[1].SQL != want {
+		t.Fatalf("\n got %s\nwant %s", ops[1].SQL, want)
+	}
+	if want := []string{"UPDATE orders SET a = $1, b = $2 WHERE id = $3"}; !slices.Equal(d.sqls, want) {
+		t.Fatalf("described %q, want %q", d.sqls, want)
+	}
+	if !strings.Contains(ops[0].SQL, "INSERT INTO orders (customer) VALUES ($1)") {
+		t.Fatalf("the producer needs no types: %s", ops[0].SQL)
+	}
+}

@@ -130,8 +130,8 @@ func newKV(table string) *kv {
 		Name: "Ins", StmtID: 3, StmtVerb: runtime.VerbInsert,
 		StaticSQL: "INSERT INTO " + table + " (id, v) VALUES ($1, $2)",
 		Segments:  []string{"INSERT INTO " + table + " (id, v) ", "", ", ", "", ""},
-		Slots: []runtime.Slot{{Kind: runtime.SlotInsertValuesOpen}, {Kind: runtime.SlotScalar, Cast: "bigint"},
-			{Kind: runtime.SlotScalar, Cast: "bigint"}, {Kind: runtime.SlotInsertValuesClose}},
+		Slots: []runtime.Slot{{Kind: runtime.SlotInsertValuesOpen}, {Kind: runtime.SlotScalar},
+			{Kind: runtime.SlotScalar}, {Kind: runtime.SlotInsertValuesClose}},
 	}
 	k.many = &runtime.QueryDescriptor{
 		Name: "All", StmtID: 4, StmtVerb: runtime.VerbSelect,
@@ -591,7 +591,7 @@ func TestCommitTimeErrorsAreMarkedAndReusable(t *testing.T) {
 			Name: "DupInsert", StmtID: 9, StmtVerb: runtime.VerbInsert,
 			StaticSQL: "INSERT INTO " + table + " (id) VALUES ($1)",
 			Segments:  []string{"INSERT INTO " + table + " (id) ", "", "", ""},
-			Slots:     []runtime.Slot{{Kind: runtime.SlotInsertValuesOpen}, {Kind: runtime.SlotScalar, Cast: "bigint"}, {Kind: runtime.SlotInsertValuesClose}},
+			Slots:     []runtime.Slot{{Kind: runtime.SlotInsertValuesOpen}, {Kind: runtime.SlotScalar}, {Kind: runtime.SlotInsertValuesClose}},
 		}
 		cache := runtime.NewStmtCache()
 		defer cache.Close()
