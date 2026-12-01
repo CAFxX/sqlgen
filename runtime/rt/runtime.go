@@ -694,6 +694,8 @@ type QueryDescriptor struct {
 	NumSlices   int
 	NumTuples   int
 	NumSubs     int
+	// readsLastID caches readsLastInsertID (0: not computed, 1: no, 2: yes).
+	readsLastID uint32
 }
 
 var descriptorIDs struct {

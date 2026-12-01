@@ -180,10 +180,15 @@ type PipelineOp struct {
 	OnDone       func(rowCount int64, err error)
 	AbortErr     error
 	RowCount     int64
-	Skipped      bool
-	CondVal      bool
-	CondSet      bool
-	Err          error
+	// lastID / lastIDKnown: the generated key of an INSERT that ran on the MySQL-family single-round-trip
+	// path (read back in the batch's summary row), or 0 for a statement that generates none. Unknown (false)
+	// where the path has no such value (the $N dialects).
+	lastID      int64
+	lastIDKnown bool
+	Skipped     bool
+	CondVal     bool
+	CondSet     bool
+	Err         error
 	// overflowGuard is set by renderPipelineBatch for an operation whose guard was rendered for the
 	// question dialect (SQLite, which the example suites use to simulate a wire driver): that dialect
 	// cannot carry a marker in an error message, its guard is a constant integer overflow, and
@@ -285,14 +290,37 @@ func (f *ExecFuture) Result() (sql.Result, error) {
 	if f.res != nil {
 		return f.res, nil
 	}
-	return BatchExecResult{rowsAffected: f.op.RowCount, lastInsertIDErr: ErrLastInsertIDNotAvailable}, nil
+	id, err := f.op.wireLastInsertID(f.pl.dialect)
+	return BatchExecResult{rowsAffected: f.op.RowCount, lastInsertID: id, lastInsertIDErr: err}, nil
 }
 
-// ErrLastInsertIDNotAvailable is what LastInsertId of the sql.Result of an ExecFuture reports when the
-// operation ran on the single-round-trip path: the wire drivers read the affected-row count of every
-// operation, not the generated key. Use RETURNING (PostgreSQL, MariaDB), or read the key back with a
-// SELECT, or run the statement outside a pipeline.
-var ErrLastInsertIDNotAvailable = errors.New("sqlgen: LastInsertId is not available for a pipeline operation that ran on the single-round-trip path")
+// wireLastInsertID is the LastInsertId of an operation that ran on a single-round-trip path (or had nothing
+// to run): the key the MySQL-family batch read back, 0 for a statement that generates none, and
+// ErrLastInsertIDNotAvailable where there is none to report (the $N dialects, whichever way the statement
+// ran).
+func (op *PipelineOp) wireLastInsertID(d Dialect) (int64, error) {
+	switch {
+	case d == DialectDollar:
+		return 0, ErrLastInsertIDNotAvailable
+	case op.lastIDKnown:
+		return op.lastID, nil
+	case op.NoOp:
+		return 0, nil
+	}
+	return 0, ErrLastInsertIDNotAvailable
+}
+
+// noLastInsertID is the sql.Result of an exec the sequential path ran on a $N dialect: the driver's own
+// LastInsertId error (pgx: "not supported") is replaced by ErrLastInsertIDNotAvailable, which the wire path
+// reports as well.
+type noLastInsertID struct{ sql.Result }
+
+func (noLastInsertID) LastInsertId() (int64, error) { return 0, ErrLastInsertIDNotAvailable }
+
+// ErrLastInsertIDNotAvailable is what LastInsertId of the sql.Result of an ExecFuture reports when there is
+// no generated key to report: the $N dialects (PostgreSQL, CockroachDB, YugabyteDB) have none, on every path.
+// Use INSERT ... RETURNING, or read the key back with a SELECT.
+var ErrLastInsertIDNotAvailable = errors.New("sqlgen: LastInsertId is not available on the $N dialects (PostgreSQL, CockroachDB, YugabyteDB); use INSERT ... RETURNING")
 
 // RowsAffected returns the number of rows affected by the operation after the pipeline has flushed
 // (ErrFutureNotReady before).
@@ -1271,6 +1299,9 @@ func (p *Pipeline) QueueExec(
 				fut.err = err
 				op.Err = err
 				return err
+			}
+			if res != nil && pl.dialect == DialectDollar {
+				res = noLastInsertID{res}
 			}
 			fut.res = res
 			if res != nil {

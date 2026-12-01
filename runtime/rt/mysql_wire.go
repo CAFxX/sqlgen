@@ -428,11 +428,12 @@ type MySQLRenderOptions struct {
 type sumKind uint8
 
 const (
-	sumFail  sumKind = iota // @sqlgen_f
-	sumCount                // @sqlgen_n<op>
-	sumCond                 // @sqlgen_c<CondID> of op.Decorators.ProduceCond
-	sumExtra                // @sqlgen_c<CondID> of op.ExtraConds[extra]
-	sumRef                  // @sqlgen_r: the ID of the unresolved forwarded value of a failed consumer
+	sumFail   sumKind = iota // @sqlgen_f
+	sumCount                 // @sqlgen_n<op>
+	sumCond                  // @sqlgen_c<CondID> of op.Decorators.ProduceCond
+	sumExtra                 // @sqlgen_c<CondID> of op.ExtraConds[extra]
+	sumRef                   // @sqlgen_r: the ID of the unresolved forwarded value of a failed consumer
+	sumLastID                // @sqlgen_l<op>: the key the INSERT generated (ExecFuture.Result().LastInsertId())
 )
 
 type sumCol struct {
@@ -530,6 +531,8 @@ func (m *MySQLBatch) Apply(ops []PipelineOp, row []any) (failed int, err error) 
 			if op := &ops[c.op]; !op.HasResultCols {
 				op.RowCount = v
 			}
+		case sumLastID:
+			ops[c.op].lastID, ops[c.op].lastIDKnown = v, true
 		case sumCond:
 			ops[c.op].CondVal, ops[c.op].CondSet = v != 0, true
 		case sumExtra:
@@ -688,7 +691,15 @@ func RenderMySQLBatch(ops []PipelineOp, o MySQLRenderOptions) (*MySQLBatch, erro
 	r.b.Grow(est)
 
 	hasFail, hasRefs := false, false
+	nSum := 2 // the failed guard, the unresolved forwarded value
 	for i := range ops {
+		nSum++ // the row count
+		if ops[i].Desc != nil && !ops[i].HasResultCols && (ops[i].Desc.StmtVerb == VerbInsert || ops[i].Desc.StmtVerb == VerbOther) {
+			nSum++ // the generated key
+		}
+		if ops[i].Decorators.ProduceCond != nil {
+			nSum += 1 + len(ops[i].Decorators.ExtraConds)
+		}
 		if ops[i].Decorators.IsAbort || ops[i].Decorators.AssertRows >= 0 || ops[i].nRefs > 0 {
 			hasFail = true
 		}
@@ -699,6 +710,7 @@ func RenderMySQLBatch(ops []PipelineOp, o MySQLRenderOptions) (*MySQLBatch, erro
 			hasRefs = hasRefs || ops[i].nRefs > 0
 		}
 	}
+	r.batch.sum = make([]sumCol, 0, nSum)
 	r.b.WriteString("SET @sqlgen_p=-1;")
 	if hasFail {
 		r.b.WriteString("SET @sqlgen_f=-1;")
@@ -760,6 +772,14 @@ func RenderMySQLBatch(ops []PipelineOp, o MySQLRenderOptions) (*MySQLBatch, erro
 				r.num(ops[c.op].ExtraConds[c.extra].CondID)
 			case sumRef:
 				r.b.WriteString("@sqlgen_r")
+			case sumLastID:
+				if c.extra > 0 {
+					r.b.WriteString("@sqlgen_v")
+					r.num(c.extra)
+				} else {
+					r.b.WriteString("@sqlgen_l")
+					r.num(c.op)
+				}
 			}
 		}
 		r.b.WriteByte(';')

@@ -65,10 +65,9 @@ var (
 	// ErrFlushInPipelineTx is returned by the Flush of a Pipeline when called from inside a PipelineTx
 	// callback: the transaction flushes the pipeline itself once the callback returns.
 	ErrFlushInPipelineTx = rt.ErrFlushInPipelineTx
-	// ErrLastInsertIDNotAvailable is what LastInsertId of the sql.Result of an ExecFuture reports when the
-	// operation ran on the single-round-trip path: the wire drivers read the affected-row count of every
-	// operation, not the generated key. Use RETURNING (PostgreSQL, MariaDB), or read the key back with a
-	// SELECT, or run the statement outside a pipeline.
+	// ErrLastInsertIDNotAvailable is what LastInsertId of the sql.Result of an ExecFuture reports on the $N
+	// dialects (PostgreSQL, CockroachDB, YugabyteDB), on every path: they have no generated-key result. Use
+	// INSERT ... RETURNING, or read the key back with a SELECT. The MySQL family reports the key.
 	ErrLastInsertIDNotAvailable = rt.ErrLastInsertIDNotAvailable
 )
 

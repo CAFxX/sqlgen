@@ -191,11 +191,11 @@ func TestForwardMySQLShapes(t *testing.T) {
 		"SET @sqlgen_p=-1;SET @sqlgen_f=-1;SET @sqlgen_r=0;START TRANSACTION;",
 		"SET @sqlgen_p=0;SET @sqlgen_v1=NULL;SELECT _sqlgen_op.*,(@sqlgen_v1:=_sqlgen_op.id) FROM (SELECT id FROM orders WHERE customer = 'alice') AS _sqlgen_op;SET @sqlgen_n0=FOUND_ROWS();",
 		"SET @sqlgen_p=1;SET @sqlgen_k=0;SET @sqlgen_v2=NULL;INSERT INTO orders (customer) VALUES ('bob') RETURNING id, (@sqlgen_k:=@sqlgen_k+1), (@sqlgen_v2:=id);SET @sqlgen_n1=@sqlgen_k;",
-		"SET @sqlgen_p=2;DO LAST_INSERT_ID(0);INSERT INTO orders (customer) VALUES ('carol');SET @sqlgen_n2=ROW_COUNT();SET @sqlgen_v3=LAST_INSERT_ID();",
+		"SET @sqlgen_p=2;DO LAST_INSERT_ID(9223372036854775807);INSERT INTO orders (customer) VALUES ('carol');SET @sqlgen_n2=ROW_COUNT();SET @sqlgen_v3=IF(LAST_INSERT_ID()=9223372036854775807,0,LAST_INSERT_ID());",
 		"SET @sqlgen_p=3;SET @sqlgen_r=IF(@sqlgen_f<0 AND (1) AND NOT COALESCE(@sqlgen_n0=1,0),1,@sqlgen_r);SET @sqlgen_f=IF(@sqlgen_f<0 AND (1) AND NOT COALESCE(@sqlgen_n0=1,0),7,@sqlgen_f);",
 		"SET @sqlgen_r=IF(@sqlgen_f<0 AND (1) AND NOT COALESCE(@sqlgen_n2=1 AND @sqlgen_v3<>0,0),3,@sqlgen_r);",
-		"INSERT INTO lines (order_id, sku, qty) SELECT @sqlgen_v1, @sqlgen_v2, @sqlgen_v3 FROM (SELECT 1) AS _sqlgen_dual WHERE @sqlgen_f<0;",
-		"SELECT @sqlgen_f,@sqlgen_r,@sqlgen_n0,@sqlgen_n1,@sqlgen_n2,@sqlgen_n3;",
+		"DO LAST_INSERT_ID(9223372036854775807);INSERT INTO lines (order_id, sku, qty) SELECT @sqlgen_v1, @sqlgen_v2, @sqlgen_v3 FROM (SELECT 1) AS _sqlgen_dual WHERE @sqlgen_f<0;SET @sqlgen_n3=ROW_COUNT();SET @sqlgen_l3=IF(LAST_INSERT_ID()=9223372036854775807,0,LAST_INSERT_ID());",
+		"SELECT @sqlgen_f,@sqlgen_r,@sqlgen_n0,@sqlgen_n1,@sqlgen_n2,@sqlgen_v3,@sqlgen_n3,@sqlgen_l3;",
 	} {
 		if !strings.Contains(b.SQL, want) {
 			t.Fatalf("batch lacks\n%s\nin\n%s", want, b.SQL)
@@ -210,7 +210,7 @@ func TestForwardMySQLShapes(t *testing.T) {
 	}
 
 	// The summary of a failed consumer: @sqlgen_f = len(ops)+3, @sqlgen_r names the value.
-	failed, err := b.Apply(ops, []any{int64(4 + 3), int64(1), int64(2), int64(1), int64(1), int64(0)})
+	failed, err := b.Apply(ops, []any{int64(4 + 3), int64(1), int64(2), int64(1), int64(1), int64(5), int64(0), int64(0)})
 	var ae *ArgError
 	if failed != 3 || !errors.As(err, &ae) {
 		t.Fatalf("Apply = %d, %v", failed, err)
@@ -218,10 +218,10 @@ func TestForwardMySQLShapes(t *testing.T) {
 	if want := (ArgError{Statement: "InsertLine", Op: 3, Producer: "GetOrder", ProducerOp: 0, ProducerLabel: "lookup", Got: 2, GotKnown: true}); *ae != want {
 		t.Fatalf("%+v", *ae)
 	}
-	if _, err := b.Apply(ops, []any{int64(4 + 3), int64(99), int64(2), int64(1), int64(1), int64(0)}); err == nil {
+	if _, err := b.Apply(ops, []any{int64(4 + 3), int64(99), int64(2), int64(1), int64(1), int64(5), int64(0), int64(0)}); err == nil {
 		t.Fatal("an unknown value ID must be an error")
 	}
-	if f, err := b.Apply(ops, []any{int64(-1), int64(0), int64(1), int64(1), int64(1), int64(1)}); f != -1 || err != nil {
+	if f, err := b.Apply(ops, []any{int64(-1), int64(0), int64(1), int64(1), int64(1), int64(5), int64(1), int64(7)}); f != -1 || err != nil {
 		t.Fatalf("success: %d %v", f, err)
 	}
 

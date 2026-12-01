@@ -26,7 +26,7 @@ type Queries struct {
 	cache       *rt.StmtCache
 	txCache     *rt.TxStmtCache
 	usePrepared bool
-	fastSlots   *[25]atomic.Pointer[rt.ManagedStmt]
+	fastSlots   *[26]atomic.Pointer[rt.ManagedStmt]
 }
 
 // New creates a new Queries instance with a dedicated StmtCache configured by opts. The views made by
@@ -36,7 +36,7 @@ func New(db *sql.DB, opts ...runtime.CacheOption) *Queries {
 		db:          db,
 		cache:       rt.NewStmtCache(opts...),
 		usePrepared: true,
-		fastSlots:   new([25]atomic.Pointer[rt.ManagedStmt]),
+		fastSlots:   new([26]atomic.Pointer[rt.ManagedStmt]),
 	}
 }
 
@@ -5136,5 +5136,67 @@ func (pl *Pipeline) FwdAutoInsertTwo(a int64, b int64) *runtime.ExecFuture {
 		slot = &pl.q.fastSlots[24]
 	}
 	fut := pl.p.QueueExec(descFwdAutoInsertTwo.StmtID, descFwdAutoInsertTwo, in, vk, slot, argBuf, expandErr)
+	return (*runtime.ExecFuture)(fut)
+}
+
+type paramsFwdAutoChild struct {
+}
+
+var descFwdAutoChild = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:      "FwdAutoChild",
+	StmtVerb:  rt.VerbInsert,
+	StaticSQL: "INSERT INTO sg_fwd_auto (v) VALUES (LAST_INSERT_ID())",
+	Segments:  []string{"INSERT INTO sg_fwd_auto (v) ", "LAST_INSERT_ID()", ""},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotInsertValuesOpen},
+		{Kind: rt.SlotInsertValuesClose},
+	},
+})
+
+func expandFwdAutoChildParams(dst *[]any, dialect rt.Dialect, p paramsFwdAutoChild) error {
+	_ = dialect
+	_ = p
+	return nil
+}
+
+func computeFwdAutoChildKey(p paramsFwdAutoChild) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 4
+	vk := rt.MakeVariantKey(descFwdAutoChild.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+func (q *Queries) FwdAutoChild(ctx context.Context) (sql.Result, error) {
+	p := paramsFwdAutoChild{}
+	vk, colMask, flagMask, approxArgs := computeFwdAutoChildKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
+	_ = expandFwdAutoChildParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdAutoChild.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[25], sqlDialect, descFwdAutoChild, &in, (*argBuf)...)
+}
+
+func (pl *Pipeline) FwdAutoChild() *runtime.ExecFuture {
+	p := paramsFwdAutoChild{}
+	vk, colMask, flagMask, approxArgs := computeFwdAutoChildKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	expandErr := expandFwdAutoChildParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[rt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[25]
+	}
+	fut := pl.p.QueueExec(descFwdAutoChild.StmtID, descFwdAutoChild, in, vk, slot, argBuf, expandErr)
 	return (*runtime.ExecFuture)(fut)
 }

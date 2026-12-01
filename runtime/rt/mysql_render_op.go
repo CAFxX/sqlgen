@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"sync/atomic"
 )
 
 func opLabel(op *PipelineOp) string {
@@ -100,11 +101,29 @@ func (r *mysqlBatchRender) renderOp(i int, op *PipelineOp, failGate bool) error 
 	}
 	// Forwarded values this operation produces: a row value is assigned while the row is returned (an
 	// extra, trimmed column), the generated id is read after the statement. Every variable is reset first.
+	//
+	//
+	// The generated key an INSERT reports as LastInsertId is read the same way (LAST_INSERT_ID() after the
+	// statement, reset before it so that "no key generated" reads 0 as the OK packet does). A statement that
+	// reads LAST_INSERT_ID() itself would see the reset, so such a batch runs sequentially.
 	var rowRec *ValRec
+	capID, resetID := false, false
+	op.lastID, op.lastIDKnown = 0, false
+	if !hasRes && (desc.StmtVerb == VerbInsert || desc.StmtVerb == VerbOther) {
+		if desc.readsLastInsertID() {
+			return fmt.Errorf("the statement reads LAST_INSERT_ID() itself, which the batch resets around it to report LastInsertId: %w", ErrWireNotApplicable)
+		}
+		capID, resetID = true, true
+		r.writeLastIDReset(op.Input.BranchGates)
+	} else if !hasRes {
+		op.lastID, op.lastIDKnown = 0, true // an UPDATE / DELETE generates no key
+	}
 	for k := range dec.ValRecs {
 		vr := &dec.ValRecs[k]
 		if vr.LastInsertID {
-			r.b.WriteString("DO LAST_INSERT_ID(0);")
+			if !resetID {
+				r.b.WriteString("DO LAST_INSERT_ID(" + mysqlNoID + ");")
+			}
 			continue
 		}
 		if !hasRes || rowRec != nil || vr.Col == "" {
@@ -164,12 +183,22 @@ func (r *mysqlBatchRender) renderOp(i int, op *PipelineOp, failGate bool) error 
 			r.batch.sum = append(r.batch.sum, sumCol{kind: sumCount, op: i})
 		}
 	}
+	idVal := 0 // the forwarded value that already holds the key (LastInsertIDArg), if any
 	for k := range dec.ValRecs {
 		if vr := &dec.ValRecs[k]; vr.LastInsertID {
 			r.b.WriteString("SET @sqlgen_v")
 			r.num(vr.ID)
-			r.b.WriteString("=LAST_INSERT_ID();")
+			r.b.WriteString("=" + mysqlReadID + ";")
+			idVal = vr.ID
 		}
+	}
+	if capID {
+		if idVal == 0 {
+			r.b.WriteString("SET @sqlgen_l")
+			r.num(i)
+			r.b.WriteString("=" + mysqlReadID + ";")
+		}
+		r.batch.sum = append(r.batch.sum, sumCol{kind: sumLastID, op: i, extra: idVal})
 	}
 	if dec.AssertRows >= 0 {
 		r.writeFailSet(i, op.Input.BranchGates, &dec.AssertRows)
@@ -194,6 +223,82 @@ func (r *mysqlBatchRender) renderOp(i int, op *PipelineOp, failGate bool) error 
 		}
 	}
 	return nil
+}
+
+const (
+	// mysqlNoID is what LAST_INSERT_ID() is set to before an INSERT: no id is generated while the value is
+	// still this one. It is not 0 because TiDB does not take LAST_INSERT_ID(0) (a value that is not
+	// positive leaves the previous one in place). No AUTO_INCREMENT column reaches it.
+	mysqlNoID = "9223372036854775807"
+	// mysqlReadID is the id an INSERT generated: its first one, or 0 when it generated none.
+	mysqlReadID = "IF(LAST_INSERT_ID()=" + mysqlNoID + ",0,LAST_INSERT_ID())"
+)
+
+// writeLastIDReset writes the statement that resets the server's LAST_INSERT_ID() to mysqlNoID before an
+// INSERT, when the operation's own If gates are open (a statement that does not run leaves the value alone).
+func (r *mysqlBatchRender) writeLastIDReset(gates []BranchGate) {
+	if len(gates) == 0 {
+		r.b.WriteString("DO LAST_INSERT_ID(" + mysqlNoID + ");")
+		return
+	}
+	r.b.WriteString("DO IF(")
+	r.writeOwnGates(gates)
+	r.b.WriteString(",LAST_INSERT_ID(" + mysqlNoID + "),0);")
+}
+
+// readsLastInsertID reports whether the statement's own SQL mentions LAST_INSERT_ID (a child INSERT that takes
+// its parent's key from the server, for one). The answer is cached.
+func (d *QueryDescriptor) readsLastInsertID() bool {
+	switch atomic.LoadUint32(&d.readsLastID) {
+	case 1:
+		return false
+	case 2:
+		return true
+	}
+	v := uint32(1)
+	if descMentions(d, "last_insert_id", 0) {
+		v = 2
+	}
+	atomic.StoreUint32(&d.readsLastID, v)
+	return v == 2
+}
+
+func descMentions(d *QueryDescriptor, lower string, depth int) bool {
+	if d == nil || depth > 8 {
+		return false
+	}
+	for _, s := range d.Segments {
+		if containsFold(s, lower) {
+			return true
+		}
+	}
+	for i := range d.Slots {
+		if descMentions(d.Slots[i].Inner, lower, depth+1) {
+			return true
+		}
+	}
+	return false
+}
+
+// containsFold reports whether s contains lower (ASCII lower case) ignoring the case of s.
+func containsFold(s, lower string) bool {
+	n := len(lower)
+	for i := 0; i+n <= len(s); i++ {
+		j := 0
+		for ; j < n; j++ {
+			c := s[i+j]
+			if 'A' <= c && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			if c != lower[j] {
+				break
+			}
+		}
+		if j == n {
+			return true
+		}
+	}
+	return false
 }
 
 // writeRefChecks writes, for consumer i, one check per forwarded value it uses (in argument order): when
@@ -415,6 +520,9 @@ func estimateMySQLOpBytes(fl *MySQLFlavor, op *PipelineOp, args []any) int {
 		}
 		core += rows * (40 + g)
 		core += 64 // RETURNING counter
+		if op.Desc.StmtVerb == VerbInsert || op.Desc.StmtVerb == VerbOther {
+			core += 200 + g // the generated key: reset, read, summary column
+		}
 	}
 	total += core + 160 + g
 	add := func(c *PipelineCond) {
