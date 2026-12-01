@@ -12,7 +12,7 @@ func fwdYAML(dialect, kind, sql string) string {
 }
 
 // Arg[T] is validated when the code is generated: only scalar T, never in a statement without a Pipeline
-// method, and on the $N dialect a T that travels as text needs an explicit cast.
+// method.
 func TestForwardGenerateErrors(t *testing.T) {
 	for _, tc := range []struct {
 		name, dialect, kind, sql, want string
@@ -25,9 +25,6 @@ func TestForwardGenerateErrors(t *testing.T) {
 		{"empty Arg", "mysql", "exec", "UPDATE t SET v = :x:Arg[]", "invalid type in Arg"},
 		{"unterminated", "mysql", "exec", "UPDATE t SET v = :x:Arg[int64", "unterminated Arg"},
 		{"unknown type", "mysql", "exec", "UPDATE t SET v = :x:Arg[strng]", "did you mean"},
-		{"string needs a cast on $N", "postgres", "exec", "UPDATE t SET v = :x:Arg[string]", "explicit SQL cast"},
-		{"unmapped type needs a cast on $N", "cockroachdb", "exec", "UPDATE t SET v = :x:Arg[sql.NullInt64]", "explicit SQL cast"},
-		{"repeated reference needs a cast", "postgres", "exec", "UPDATE t SET v = :x:Arg[string]::text WHERE w = :x", "repeated reference"},
 		{"subquery", "postgres", "subquery", "SELECT id FROM t WHERE v = :x:Arg[int64]", "kind subquery"},
 		{"plain then Arg", "mysql", "exec", "UPDATE t SET v = :x:int64 WHERE w = :x:Arg[int64]", "both as Arg"},
 		{"Arg then plain", "mysql", "exec", "UPDATE t SET v = :x:Arg[int64] WHERE w = :x:int64", "both as Arg"},
@@ -47,10 +44,12 @@ func TestForwardGenerateAccepts(t *testing.T) {
 		name, dialect, kind, sql string
 		want                     []string
 	}{
-		{"cast from the Go type on $N", "postgres", "exec", "UPDATE t SET v = :x:Arg[int64] WHERE ts < :ts:Arg[time.Time]",
-			[]string{`Cast: "bigint"`, `Cast: "timestamptz"`, "func (pl *Pipeline) S(x runtime.Arg[int64], ts runtime.Arg[time.Time]) *runtime.ExecFuture", "func (q *Queries) S(ctx context.Context, x int64, ts time.Time)"}},
-		{"explicit casts", "postgres", "exec", "UPDATE t SET u = :u:Arg[string]::uuid, w = :u::uuid, n = :n:Arg[sql.NullInt64]::numeric",
-			[]string{`Cast: "text"`, "u runtime.Arg[string], n runtime.Arg[sql.NullInt64]"}},
+		// On $N the runtime casts a forwarded value to the type the server gives its parameter: no cast is
+		// written in the SQL, and none is derived from the Go type.
+		{"no cast on $N", "postgres", "exec", "UPDATE t SET v = :x:Arg[int64], u = :u:Arg[string], n = :n:Arg[sql.NullInt64] WHERE ts < :ts:Arg[time.Time] AND w = :u",
+			[]string{"func (pl *Pipeline) S(x runtime.Arg[int64], u runtime.Arg[string], n runtime.Arg[sql.NullInt64], ts runtime.Arg[time.Time]) *runtime.ExecFuture", "func (q *Queries) S(ctx context.Context, x int64, u string, n sql.NullInt64, ts time.Time)"}},
+		{"explicit casts are kept", "cockroachdb", "exec", "UPDATE t SET u = :u:Arg[string]::uuid, w = :u::uuid",
+			[]string{`"UPDATE t SET u = ", "::uuid, w = ", "::uuid"`}},
 		{"question dialect needs no cast", "mysql", "one", "SELECT COUNT(*) AS n:int64 FROM t WHERE s = :s:Arg[string]",
 			[]string{"func (pl *Pipeline) S(s runtime.Arg[string]) *runtime.RowFuture[int64]", `ResultCols: []string{"n"}`, `ResultExpr: "COUNT(*)"`}},
 		{"struct style", "mariadb", "one", "INSERT INTO t (a, b) VALUES (:a:Arg[int64], :b:string) RETURNING id AS order_id:int64",

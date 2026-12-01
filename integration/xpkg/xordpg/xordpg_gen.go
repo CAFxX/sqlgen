@@ -373,9 +373,9 @@ var descAddOrder = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescripto
 	Segments:  []string{"INSERT INTO xp_orders (id, sku, qty) ", "", ", ", ", ", "", ""},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotInsertValuesOpen},
-		{Kind: runtime.SlotScalar, Cast: "bigint"},
-		{Kind: runtime.SlotScalar, Cast: "text"},
-		{Kind: runtime.SlotScalar, Cast: "bigint"},
+		{Kind: runtime.SlotScalar},
+		{Kind: runtime.SlotScalar},
+		{Kind: runtime.SlotScalar},
 		{Kind: runtime.SlotInsertValuesClose},
 	},
 })

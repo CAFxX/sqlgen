@@ -570,10 +570,6 @@ func AppendSeekArgs(dst *[]any, dialect Dialect, orderSpec uint64, numCols int, 
 type TupleDescriptor struct {
 	Segments  []string // len(Segments) == NumFields + 1
 	NumFields int
-	// Casts optionally holds, per field, a PostgreSQL type name (e.g. "bigint") applied to the field's
-	// placeholder when the tuple is rendered inside a branch-gated INSERT (see Slot.Cast). nil or
-	// len(Casts) == NumFields.
-	Casts []string
 }
 
 // Slot represents a single dynamic expansion site in a QueryDescriptor.
@@ -582,12 +578,6 @@ type Slot struct {
 	FlagBit uint8
 	Tuple   *TupleDescriptor
 	Inner   *QueryDescriptor
-	// Cast, for a SlotScalar, is a PostgreSQL type name (e.g. "bigint") appended to the placeholder
-	// ("$1::bigint") only when it is rendered inside a branch-gated INSERT under DialectDollar. A
-	// gated INSERT is rewritten from VALUES (...) to SELECT ... WHERE <gates>, and in a SELECT list an
-	// untyped placeholder is not inferred from the target column (it resolves to text, or fails with
-	// "could not determine data type"), unlike in VALUES.
-	Cast string
 }
 
 // QueryDescriptor holds the pre-parsed static SQL segments and dynamic slots for a statement. Generated
@@ -597,14 +587,20 @@ type QueryDescriptor struct {
 	// StmtID identifies the statement in the statement caches. RegisterDescriptor assigns it from a
 	// process-wide counter, so statements of independently generated packages never share an id: every
 	// cache key and every composed-query shape tag is built from it.
-	StmtID         uint32
-	engine         Engine // set by RegisterDescriptor; zero only for descriptors built by hand in tests
-	StmtVerb       StmtVerb
-	StaticSQL      string
-	Segments       []string // len(Segments) == len(Slots) + 1
-	Slots          []Slot
-	SelectColExprs []string
-	OrderCols      []string
+	StmtID    uint32
+	engine    Engine // set by RegisterDescriptor; zero only for descriptors built by hand in tests
+	StmtVerb  StmtVerb
+	StaticSQL string
+	// UngatableValues: the INSERT has a value that its gated form (INSERT ... SELECT ... WHERE <gates>, or
+	// the rows in a CTE) cannot carry with the plain statement's meaning: DEFAULT, or (DialectDollar) a
+	// string literal or NULL among the rows of a multi-row INSERT, which the plain statement types by the
+	// target column. Queued inside an If arm, such an operation sends its pipeline down the sequential
+	// path. Set by the generator.
+	UngatableValues bool
+	Segments        []string // len(Segments) == len(Slots) + 1
+	Slots           []Slot
+	SelectColExprs  []string
+	OrderCols       []string
 	// ResultCols are the names of the output columns of a kind-one statement, and ResultExpr the
 	// expression of the column when there is exactly one (what RowFuture.Arg forwards).
 	ResultCols   []string

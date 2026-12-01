@@ -173,6 +173,7 @@ type mockDriverConfig struct {
 	enableWireTx   bool // connections also implement wire.TxPipeliner
 	wireTxCalls    atomic.Int64
 	wireTxHandler  func(ctx context.Context, txOpts *sql.TxOptions, ops []PipelineOp) error
+	describe       paramDescriber // answers the wire connections' DescribeParams
 	rowsData       [][]driver.Value
 	rowsCols       []string
 	lastSQL        string
@@ -279,6 +280,14 @@ func (c *mockConn) QueryContext(ctx context.Context, query string, args []driver
 
 type mockWireConn struct {
 	mockConn
+}
+
+// DescribeParams makes the wire connections wire.ParamDescribers: cfg.describe answers, or none is configured.
+func (w *mockWireConn) DescribeParams(ctx context.Context, sqls []string) ([][]string, error) {
+	if w.cfg.describe == nil {
+		return nil, errors.New("mock: no describer configured")
+	}
+	return w.cfg.describe.DescribeParams(ctx, sqls)
 }
 
 func (w *mockWireConn) ExecPipeline(ctx context.Context, ops []PipelineOp) error {
@@ -750,6 +759,9 @@ func TestPropertyEstimateOpBytesStrictUpperBound(t *testing.T) {
 	for iter := 0; iter < 2000; iter++ {
 		dialect := dialects[rng.IntN(len(dialects))]
 		verb := StmtVerb(rng.IntN(5))
+		if verb == VerbInsert {
+			verb = VerbOther // this shape has no INSERT value list: gated, a real INSERT like it is declined
+		}
 
 		numCols := rng.IntN(6) + 1
 		colExprs := make([]string, numCols)
@@ -883,7 +895,6 @@ func TestPropertyEstimateOpBytesStrictUpperBound(t *testing.T) {
 				dec.ValRecs = append(dec.ValRecs, ValRec{ID: rng.IntN(1000) + 1, Col: fmt.Sprintf("col_with_a_long_name_%d", rng.IntN(1000))})
 			}
 			if rng.IntN(2) == 0 {
-				desc.Slots[2].Cast = [...]string{"", "bigint", "double precision"}[rng.IntN(3)]
 				producer := &PipelineOp{}
 				args[0] = &argRef{op: producer, id: rng.IntN(100000) + 1}
 				nRefs = 1
@@ -902,8 +913,14 @@ func TestPropertyEstimateOpBytesStrictUpperBound(t *testing.T) {
 			Args:          args,
 			nRefs:         nRefs,
 		}}
-		estDec := estimateWireOpBytes(&ops[0])
-		if err := renderPipelineBatch(dialect, nil, ops); err != nil {
+		// The server's types of the parameters, of a random length (a user-defined type can be long).
+		typeName := strings.Repeat("t", rng.IntN(130)+1)
+		var types []string
+		if nRefs > 0 {
+			types = slices.Repeat([]string{typeName}, len(args))
+		}
+		estDec := estimateWireOpBytes(&ops[0], types)
+		if err := renderPipelineBatch(context.Background(), &fakeDescriber{n: len(args), name: typeName}, dialect, nil, ops); err != nil {
 			t.Fatal(err)
 		}
 		if got := len(ops[0].SQL) + len(ops[0].CheckSQL); got > estDec {
@@ -1106,7 +1123,7 @@ func FuzzEstimateOpBytesUpperBound(f *testing.F) {
 			Input:      in,
 			Decorators: dec,
 		}}
-		renderPipelineBatch(dialect, nil, ops)
+		renderPipelineBatch(context.Background(), nil, dialect, nil, ops)
 		if len(ops[0].SQL) > est {
 			t.Fatalf("estimateOpBytes (%d) < len(op.SQL) (%d): %q", est, len(ops[0].SQL), ops[0].SQL)
 		}
@@ -1636,8 +1653,10 @@ func TestPipelineWirePipelinerAndSequentialCoverage(t *testing.T) {
 	ctx := context.Background()
 
 	// 1. Test PostgreSQL CTE wire.Pipeliner rendering and execution via mockdriver
+	describer := &fakeDescriber{}
 	cfg := &mockDriverConfig{
 		enableWire: true,
+		describe:   describer, // the gated multi-row insert below casts its rows to the described types
 	}
 	cfg.wireHandler = func(ctx context.Context, ops []PipelineOp) error {
 		for i := range ops {
@@ -1769,6 +1788,9 @@ func TestPipelineWirePipelinerAndSequentialCoverage(t *testing.T) {
 
 	if err := p.Flush(); err != nil {
 		t.Fatalf("wirePipeliner Flush: %v", err)
+	}
+	if describer.calls != 1 {
+		t.Fatalf("the gated multi-row insert was described %d times, want 1", describer.calls)
 	}
 	if !ifRes.Taken(0) {
 		t.Fatalf("expected ifRes.Taken(0) == true")
@@ -2102,7 +2124,7 @@ func TestPipelineWirePipelinerAndSequentialCoverage(t *testing.T) {
 	_ = msB.Release()
 
 	// Test renderPipelineBatch with >32 ops and cached SQL lookup
-	renderPipelineBatch(DialectDollar, sqliteCache, nil)
+	renderPipelineBatch(context.Background(), nil, DialectDollar, sqliteCache, nil)
 	manyOps := make([]PipelineOp, 36)
 	for i := range manyOps {
 		if i%2 == 0 {
@@ -2121,7 +2143,7 @@ func TestPipelineWirePipelinerAndSequentialCoverage(t *testing.T) {
 			}
 		}
 	}
-	renderPipelineBatch(DialectDollar, sqliteCache, manyOps)
+	renderPipelineBatch(context.Background(), nil, DialectDollar, sqliteCache, manyOps)
 	for i, op := range manyOps {
 		if op.SQL == "" {
 			t.Fatalf("op %d SQL empty", i)
@@ -2893,7 +2915,7 @@ func TestStmtCacheConcurrentAdversarialStress(t *testing.T) {
 func renderPipelineOp(t *testing.T, dialect Dialect, desc *QueryDescriptor, in RenderInput, dec OpDecorators) string {
 	t.Helper()
 	ops := []PipelineOp{{Desc: desc, Input: in, Decorators: dec}}
-	renderPipelineBatch(dialect, nil, ops)
+	renderPipelineBatch(context.Background(), nil, dialect, nil, ops)
 	if est := estimateOpBytes(desc, &in, &dec); len(ops[0].SQL) > est {
 		t.Fatalf("estimateOpBytes %d < rendered length %d:\n%s", est, len(ops[0].SQL), ops[0].SQL)
 	}
@@ -2938,36 +2960,6 @@ func TestPipelineSQLSideEffectCTEsCannotBePruned(t *testing.T) {
 	}
 	if strings.Contains(got, "JOIN _sqlgen_op ON TRUE") {
 		t.Errorf("prunable join shape is back:\n%s", got)
-	}
-}
-
-func TestGatedInsertPlaceholdersAreTypedOnlyForDollar(t *testing.T) {
-	single := &QueryDescriptor{
-		StmtVerb: VerbInsert,
-		Segments: []string{"INSERT INTO t (id, name) ", "", ", ", "", ""},
-		Slots:    []Slot{{Kind: SlotInsertValuesOpen}, {Kind: SlotScalar, Cast: "bigint"}, {Kind: SlotScalar, Cast: "text"}, {Kind: SlotInsertValuesClose}},
-	}
-	tuple := &QueryDescriptor{
-		StmtVerb:  VerbInsert,
-		Segments:  []string{"INSERT INTO t (id, name) ", "", "", ""},
-		Slots:     []Slot{{Kind: SlotInsertTupleValuesOpen}, {Kind: SlotTupleSlice, Tuple: &TupleDescriptor{Segments: []string{"", ", ", ""}, NumFields: 2, Casts: []string{"bigint", "text"}}}, {Kind: SlotInsertTupleValuesClose}},
-		NumTuples: 1,
-	}
-	gates := []BranchGate{{CondID: 1, WantTrue: true}}
-	in := RenderInput{BranchGates: gates, TupleLens: []int{2}}
-
-	if got := renderPipelineOp(t, DialectDollar, single, RenderInput{BranchGates: gates}, OpDecorators{AssertRows: -1}); !strings.Contains(got, "SELECT $1::bigint, $2::text FROM (SELECT 1)") {
-		t.Errorf("gated single-row insert placeholders untyped:\n%s", got)
-	}
-	if got := renderPipelineOp(t, DialectDollar, tuple, in, OpDecorators{AssertRows: -1}); !strings.Contains(got, "VALUES ($1::bigint, $2::text), ($3::bigint, $4::text)") {
-		t.Errorf("gated tuple insert placeholders untyped:\n%s", got)
-	}
-	// Ungated inserts keep plain VALUES, where PostgreSQL infers types from the target columns.
-	if got := renderPipelineOp(t, DialectDollar, single, RenderInput{}, OpDecorators{AssertRows: -1}); strings.Contains(got, "::") {
-		t.Errorf("ungated insert must not carry casts:\n%s", got)
-	}
-	if got := renderPipelineOp(t, DialectQuestion, single, RenderInput{BranchGates: gates}, OpDecorators{AssertRows: -1}); strings.Contains(got, "::") {
-		t.Errorf("question dialect must not carry PostgreSQL casts:\n%s", got)
 	}
 }
 

@@ -14,8 +14,11 @@
 //
 // A first-seen pipeline must not cost an extra describe round-trip, so statements are sent with
 // pgx's QueryExecModeExec semantics: unnamed Parse/Bind/Execute, parameters in text format and without
-// declared types (the server infers them from context), results in text format decoded here. sqlgen
-// already casts the placeholders whose type the server could not otherwise infer. The consequences:
+// declared types (the server infers them from context), results in text format decoded here. Where
+// sqlgen's rewrite of a statement takes a placeholder out of the context that typed it (a forwarded value,
+// the rows of a gated multi-row INSERT), the runtime casts it to the type the server describes for the
+// plain statement (DescribeParams: one extra round trip the first time a statement shape is seen, cached
+// afterwards). The consequences:
 //
 //   - pgx's statement cache is not used for pipelines, so the server parses every statement of every
 //     flush. That costs server CPU, never a round-trip. Parse-heavy hot paths that gain nothing from
@@ -61,10 +64,13 @@ func OpenDB(dsn string) (*sql.DB, error) {
 // wire.Pipeliner and wire.TxPipeliner and are already wrapped with runtime.WrapConnector
 // so that user-managed transactions (q.WithTx(tx).Pipeline(ctx)) also flush in one round-trip.
 func Connector(cfg *pgx.ConnConfig, opts ...stdlib.OptionOpenDB) driver.Connector {
-	return runtime.WrapConnector(&connector{base: stdlib.GetConnector(*cfg, opts...)})
+	return runtime.WrapConnector(&connector{base: stdlib.GetConnector(*cfg, opts...), names: &typeNames{}})
 }
 
-type connector struct{ base driver.Connector }
+type connector struct {
+	base  driver.Connector
+	names *typeNames // shared by the connections: user-defined type OIDs are per database
+}
 
 func (c *connector) Driver() driver.Driver { return c.base.Driver() }
 
@@ -78,19 +84,21 @@ func (c *connector) Connect(ctx context.Context) (driver.Conn, error) {
 		_ = dc.Close()
 		return nil, fmt.Errorf("pgxwire: unexpected connection type %T", dc)
 	}
-	return &conn{Conn: sc}, nil
+	return &conn{Conn: sc, names: c.names}, nil
 }
 
 // conn is a pgx stdlib connection that can also run pipelines. Everything else (prepare, query, exec,
 // begin, reset, validity) is promoted from the embedded *stdlib.Conn.
 type conn struct {
 	*stdlib.Conn
-	conv map[uint32]converter // result decoders by type OID, built lazily (a conn is used by one goroutine at a time)
+	conv  map[uint32]converter // result decoders by type OID, built lazily (a conn is used by one goroutine at a time)
+	names *typeNames           // the connector's, see DescribeParams
 }
 
 var (
-	_ wire.Pipeliner   = (*conn)(nil)
-	_ wire.TxPipeliner = (*conn)(nil)
+	_ wire.Pipeliner      = (*conn)(nil)
+	_ wire.TxPipeliner    = (*conn)(nil)
+	_ wire.ParamDescriber = (*conn)(nil)
 )
 
 // ExecPipeline sends ops in one round-trip. Inside a transaction the caller began (a user-managed
@@ -166,8 +174,9 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, ops []r
 	}
 	for i := range ops {
 		op := &ops[i]
-		// Declared parameter types stay empty: the server infers them, so no describe round-trip is ever
-		// needed, even for a statement text pgx has never seen. The arguments are first resolved to
+		// Declared parameter types stay empty: the server infers them, so the batch needs no describe
+		// round-trip, even for a statement text pgx has never seen (the runtime asked DescribeParams
+		// beforehand for the few statements it casts). The arguments are first resolved to
 		// forms that are read correctly whatever type the server infers (see args.go).
 		args, raws, err := resolveArgs(pc.TypeMap(), op.Args)
 		if err == nil {

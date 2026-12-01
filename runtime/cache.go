@@ -547,6 +547,13 @@ type CacheStats struct {
 	WirePipelines       uint64
 	SequentialPipelines uint64
 
+	// WireDescribes counts the single-round-trip flushes that first described the parameter types of
+	// statement shapes they had not seen before (an operation that uses a forwarded value, or the rows of a
+	// gated multi-row INSERT): each cost one extra round trip before the batch (two when the connection
+	// also named a user-defined type for the first time). The types are cached per statement shape, so a
+	// warm pipeline never describes. A failed describe is not counted (the flush runs sequentially).
+	WireDescribes uint64
+
 	// SQLKeyed counts the statements looked up by their rendered SQL instead of their structural key: a
 	// statement that composes a query which itself composes queries, a shape too large to pack, or a
 	// statement beyond the process-wide id budget. Each such lookup renders the SQL first.
@@ -570,6 +577,7 @@ type StmtCache struct {
 	sqlKeyed       atomic.Uint64
 	wirePipelines  atomic.Uint64
 	seqPipelines   atomic.Uint64
+	wireDescribes  atomic.Uint64
 	totalPrepared  atomic.Int64
 	globalMaxPrep  int
 	promoteThresh  uint8
@@ -578,6 +586,11 @@ type StmtCache struct {
 
 	batchMu       sync.RWMutex
 	batchTrackers map[batchShapeKey]*batchShapeTracker
+
+	// paramTypes caches, by the plain SQL text of a statement shape, the parameter types the server
+	// described for it (see describeParamTypes).
+	paramTypesMu sync.Mutex
+	paramTypes   map[string][]string
 }
 
 // NewStmtCache creates a new 16-shard two-tier adaptive statement cache.
@@ -1262,6 +1275,7 @@ func (c *StmtCache) Stats() CacheStats {
 		SQLKeyed:            c.sqlKeyed.Load(),
 		WirePipelines:       c.wirePipelines.Load(),
 		SequentialPipelines: c.seqPipelines.Load(),
+		WireDescribes:       c.wireDescribes.Load(),
 	}
 	for i := range c.shards {
 		sh := &c.shards[i]

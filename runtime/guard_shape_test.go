@@ -30,7 +30,7 @@ func TestEveryGuardCTEIsReferencedByTheFinalSelect(t *testing.T) {
 		"update":           {StmtVerb: VerbUpdate, Segments: []string{"UPDATE t SET v = ", ""}, Slots: []Slot{{Kind: SlotScalar}}},
 		"update-returning": {StmtVerb: VerbUpdate, HasReturning: true, Segments: []string{"UPDATE t SET v = ", " RETURNING id"}, Slots: []Slot{{Kind: SlotScalar}}},
 		"delete":           {StmtVerb: VerbDelete, Segments: []string{"DELETE FROM t WHERE id = ", ""}, Slots: []Slot{{Kind: SlotScalar}}},
-		"insert":           {StmtVerb: VerbInsert, Segments: []string{"INSERT INTO t (id) VALUES (", ")"}, Slots: []Slot{{Kind: SlotScalar}}},
+		"insert":           {StmtVerb: VerbInsert, Segments: []string{"INSERT INTO t (id) ", "", "", ""}, Slots: []Slot{{Kind: SlotInsertValuesOpen}, {Kind: SlotScalar}, {Kind: SlotInsertValuesClose}}},
 	}
 	rows := func(k CondKind, n int64) *PipelineCond { return &PipelineCond{Kind: k, Threshold: n} }
 	condShapes := map[string]func() (*PipelineCond, []ProducedCond){

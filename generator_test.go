@@ -2012,10 +2012,10 @@ func FuzzParseYAML(f *testing.F) {
 	})
 }
 
-// Branch-gated INSERTs are rewritten to INSERT ... SELECT, where PostgreSQL does not infer placeholder
-// types from the target columns, so the dollar dialect must carry per-placeholder casts. Other
-// dialects and statement kinds must not.
-func TestGeneratedDescriptorsCarryPlaceholderCastsOnlyForDollarInserts(t *testing.T) {
+// The generated descriptors carry no casts: the server types every placeholder (the runtime asks it where
+// the gated form of a statement needs the types). An INSERT whose gated form cannot keep its meaning is
+// marked UngatableValues: a DEFAULT value on every dialect, a literal among multi-row VALUES on the $N one.
+func TestGeneratedDescriptorsMarkInsertsWhoseGatedFormChangesMeaning(t *testing.T) {
 	const stmts = `
 statements:
   - name: InsertOne
@@ -2023,7 +2023,13 @@ statements:
     sql: INSERT INTO t (id, name, ok, at, n) VALUES (:id:int64, :name:string, :ok:bool, :at:time.Time, :n:uint64)
   - name: InsertMany
     kind: exec
-    sql: INSERT INTO t (id, name, blob) VALUES :rows:[]Row(ID:int64, Name:string, Blob:[]byte, Odd:uint64)
+    sql: INSERT INTO t (id, name, blob, odd) VALUES :rows:[]Row(ID:int64, Name:string, Blob:[]byte, Odd:uint64)
+  - name: InsertDefault
+    kind: exec
+    sql: INSERT INTO t (id, name) VALUES (:id:int64, DEFAULT)
+  - name: InsertManyLiteral
+    kind: exec
+    sql: INSERT INTO t (id, status) VALUES :rows:[]Row2(ID:int64, 'new')
   - name: UpdateOne
     kind: exec
     sql: UPDATE t SET name = :name:string WHERE id = :id:int64
@@ -2035,24 +2041,21 @@ statements:
 		}
 		return string(out)
 	}
-	pg := gen("postgres")
-	for _, want := range []string{
-		`{Kind: runtime.SlotScalar, Cast: "bigint"}`,
-		`{Kind: runtime.SlotScalar, Cast: "text"}`,
-		`{Kind: runtime.SlotScalar, Cast: "boolean"}`,
-		`{Kind: runtime.SlotScalar, Cast: "timestamptz"}`,
-		`Casts: []string{"bigint", "text", "bytea", ""}`,
-	} {
-		if !strings.Contains(pg, want) {
-			t.Errorf("postgres output missing %s", want)
+	// marked returns the statements whose descriptor carries UngatableValues.
+	marked := func(src string) (names []string) {
+		for _, chunk := range strings.Split(src, "var desc")[1:] {
+			if head, _, _ := strings.Cut(chunk, "Segments:"); strings.Contains(head, "UngatableValues: true") {
+				names = append(names, chunk[:strings.Index(chunk, " ")])
+			}
 		}
+		return names
 	}
-	// uint64 has no safe mapping: its slot stays untyped; and UPDATE statements never get casts.
-	if strings.Count(pg, "Cast:") != 4 || strings.Count(pg, "Casts:") != 1 {
-		t.Errorf("unexpected number of casts in postgres output:\n%s", pg)
+	pg := gen("postgres")
+	if got := marked(pg); strings.Contains(pg, "Cast") || !slices.Equal(got, []string{"InsertDefault", "InsertManyLiteral"}) {
+		t.Errorf("postgres: marked %q", got)
 	}
-	if my := gen("mysql"); strings.Contains(my, "Cast") {
-		t.Error("mysql (question) output must not contain PostgreSQL casts")
+	if got := marked(gen("mysql")); !slices.Equal(got, []string{"InsertDefault"}) {
+		t.Errorf("mysql: marked %q, want only the DEFAULT one", got)
 	}
 }
 

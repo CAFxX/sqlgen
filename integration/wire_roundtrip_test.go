@@ -113,10 +113,13 @@ type workload struct {
 	name   string
 	seqMin int64 // fewest turns the sequential path can take: BEGIN + one per executed statement + COMMIT
 	fn     func(ctx context.Context, q *pgq.Queries) error
+	// describes is the extra turn the single-round-trip path takes first-seen to describe the statements
+	// whose parameter types it needs (a forwarded value; CacheStats.WireDescribes), 0 or 1.
+	describes int64
 }
 
 func transferN(n int) workload {
-	return workload{fmt.Sprintf("%d guarded updates", n), int64(n) + 2, func(ctx context.Context, q *pgq.Queries) error {
+	return workload{name: fmt.Sprintf("%d guarded updates", n), seqMin: int64(n) + 2, fn: func(ctx context.Context, q *pgq.Queries) error {
 		return q.PipelineTx(ctx, nil, func(p *pgq.Pipeline) error {
 			for i := 0; i < n; i++ {
 				p.AddScoreOne(1, int64(i%4)+1).AssertRows(1)
@@ -126,7 +129,7 @@ func transferN(n int) workload {
 	}}
 }
 
-var mixedWorkload = workload{"read + If/Else + assertions", 6, func(ctx context.Context, q *pgq.Queries) error {
+var mixedWorkload = workload{name: "read + If/Else + assertions", seqMin: 6, fn: func(ctx context.Context, q *pgq.Queries) error {
 	return q.PipelineTx(ctx, nil, func(p *pgq.Pipeline) error {
 		get := p.GetItem(1).AssertFound()
 		p.If(get.Found(),
@@ -184,7 +187,11 @@ func TestRealEngineWirePipelineTxIsOneRoundTrip(t *testing.T) {
 				results[w.name] = pair
 			}
 			st := q.CacheStats()
-			if wire && (st.SequentialPipelines != 0 || st.WirePipelines != uint64(2*len(loads))) {
+			var describes uint64
+			for _, w := range loads {
+				describes += uint64(w.describes)
+			}
+			if wire && (st.SequentialPipelines != 0 || st.WirePipelines != uint64(2*len(loads)) || st.WireDescribes != describes) {
 				t.Fatalf("wire stats: %+v", st)
 			}
 			if !wire && (st.WirePipelines != 0 || st.SequentialPipelines != uint64(2*len(loads))) {
@@ -200,8 +207,8 @@ func TestRealEngineWirePipelineTxIsOneRoundTrip(t *testing.T) {
 		}
 		for _, w := range loads {
 			r := results[w.name]
-			if r[1].firstSeen != 1 || r[1].warmed != 1 {
-				t.Errorf("%s: a PipelineTx must cost exactly one network turn (first-seen and warmed), got %d / %d", w.name, r[1].firstSeen, r[1].warmed)
+			if r[1].firstSeen != 1+w.describes || r[1].warmed != 1 {
+				t.Errorf("%s: a PipelineTx must cost exactly one network turn (first-seen: plus %d describe), got %d / %d", w.name, w.describes, r[1].firstSeen, r[1].warmed)
 			}
 			if r[0].warmed < w.seqMin || r[0].firstSeen < w.seqMin {
 				t.Errorf("%s: the sequential baseline should cost at least %d turns, got first-seen=%d warmed=%d", w.name, w.seqMin, r[0].firstSeen, r[0].warmed)

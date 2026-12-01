@@ -749,12 +749,9 @@ type compiledStmt struct {
 	MaxRowsPerStmt int
 	IsStatic       bool
 	StaticSQL      string
-	// PGCasts is set for INSERT statements under the dollar dialect: their value placeholders get a
-	// type cast in the descriptor so that branch-gated INSERTs (rewritten to INSERT ... SELECT) type-check.
-	PGCasts bool
 	// HasArgs: some parameter is declared :name:Arg[T] (see paramDef.IsArg).
 	HasArgs bool
-	// Dollar: the statement is generated for the $N dialect (an Arg slot then carries its cast).
+	// Dollar: the statement is generated for the $N dialect.
 	Dollar bool
 
 	Root           parsedBlock
@@ -1551,9 +1548,7 @@ func findMatchingBracket(s string, open int) (int, error) {
 
 // addArgParam declares the forwardable scalar parameter :ident:Arg[inner]; rest is the SQL that follows
 // the annotation. Arg[T] is only for a scalar T (a forwarded value is one value). On the $N dialect a
-// forwarded value travels as text and is cast back by T (pgCastForGoType); a T that maps to text or to no
-// type at all needs an explicit cast in the SQL (::uuid, ::numeric, ::text, ...): without it the server
-// would type the value as text, which a column of another type refuses on the single-round-trip path only.
+// forwarded value travels as text and the runtime casts it to the type the server gives the parameter.
 func (p *stmtParser) addArgParam(ident, inner, rest string) (int, error) {
 	t, end, ok := scanGoType(inner, 0)
 	if !ok || end != len(inner) {
@@ -1576,11 +1571,6 @@ func (p *stmtParser) addArgParam(ident, inner, rest string) (int, error) {
 	}
 	if p.cs.Kind == KindSubquery {
 		return -1, fmt.Errorf("statement %s: parameter %q: Arg[T] parameters are for pipeline methods, and a statement of kind subquery has none; declare it :%s:%s", p.spec.Name, ident, ident, fullType)
-	}
-	if p.sd.known && p.sd.style == runtime.DialectDollar && !strings.HasPrefix(rest, "::") {
-		if c := pgCastForGoType(fullType); c == "" || c == "text" {
-			return -1, fmt.Errorf("statement %s: parameter :%s:Arg[%s] needs an explicit SQL cast right after it on the $N dialect (for example :%s:Arg[%s]::text for a text column, ::uuid, ::numeric, ::jsonb, ...): a forwarded value reaches the statement as text and is cast to the parameter's type, and %s does not say which column type that is", p.spec.Name, ident, fullType, ident, fullType, fullType)
-		}
 	}
 	p.cs.HasArgs = true
 	return p.addOrGetParam(ident, paramScalar, fullType, "", nil, false, false, true)
@@ -2031,11 +2021,6 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 						}
 						if sk == runtime.SlotSlice && !sliceContextOK(seg, span, afterIdent) {
 							return sliceContextErr(p.spec.Name, ident, ep.GoType)
-						}
-						if ep.IsArg && p.sd.known && p.sd.style == runtime.DialectDollar && !strings.HasPrefix(span[afterIdent:], "::") {
-							if c := pgCastForGoType(ep.GoType); c == "" || c == "text" {
-								return fmt.Errorf("statement %s: the repeated reference :%s to the Arg[%s] parameter needs an explicit SQL cast right after it on the $N dialect, as its declaration does (for example :%s::text)", p.spec.Name, ident, ep.GoType, ident)
-							}
 						}
 						emitSlot(slotRef{Kind: sk, ParamIdx: existingIdx})
 						i = afterIdent
@@ -2853,31 +2838,44 @@ func resolveImports(cfg *Config, stmts []*compiledStmt, runtimePkg string) ([]st
 	return out, nil
 }
 
-// pgCastForGoType maps a scalar Go parameter type to the PostgreSQL type used to type its placeholder
-// inside branch-gated INSERTs. It returns "" when no safe mapping exists (the placeholder is then left
-// untyped and the user can add an explicit ::type in the SQL).
-func pgCastForGoType(goType string) string {
-	switch strings.TrimPrefix(strings.TrimSpace(goType), "*") {
-	case "int", "int64", "uint32":
-		return "bigint"
-	case "int32", "rune", "uint16":
-		return "integer"
-	case "int16", "int8", "uint8", "byte":
-		return "smallint"
-	case "string":
-		return "text"
-	case "bool":
-		return "boolean"
-	case "float64":
-		return "double precision"
-	case "float32":
-		return "real"
-	case "[]byte", "[]uint8":
-		return "bytea"
-	case "time.Time":
-		return "timestamptz"
+// valuesNeedPlainInsert reports whether the values of an INSERT ... VALUES list (segs: the text around its
+// placeholders, one value list) contain one that the gated form of the INSERT cannot carry with the plain
+// statement's meaning on the PostgreSQL flavor: DEFAULT (an INSERT ... SELECT has no DEFAULT), and, for the
+// rows of a multi-row INSERT (rows), a string literal or NULL, which the plain statement types by the
+// target column and the gated rows (a CTE's VALUES) type as text. Such an INSERT, when gated, runs on the
+// sequential path (runtime.QueryDescriptor.UngatableValues).
+func valuesNeedPlainInsert(segs []string, rows bool) bool {
+	const field = "\x00" // where a placeholder goes, between two segments
+	joined := strings.Join(segs, field)
+	var items []string
+	depth, start := 0, 0
+	for i := 0; i < len(joined); i++ {
+		switch c := joined[i]; c {
+		case '\'', '"':
+			for i++; i < len(joined) && joined[i] != c; i++ {
+			}
+		case '(', '[':
+			depth++
+		case ')', ']':
+			depth--
+		case ',':
+			if depth == 0 {
+				items = append(items, joined[start:i])
+				start = i + 1
+			}
+		}
 	}
-	return ""
+	items = append(items, joined[start:])
+	for _, item := range items {
+		v := strings.TrimSpace(item)
+		if strings.EqualFold(v, "DEFAULT") {
+			return true
+		}
+		if rows && (strings.EqualFold(v, "NULL") || (len(v) >= 2 && v[0] == '\'' && v[len(v)-1] == '\'')) {
+			return true
+		}
+	}
+	return false
 }
 
 func buildRuntimeDescriptor(cs *compiledStmt, blk *parsedBlock) *runtime.QueryDescriptor {
@@ -2978,7 +2976,6 @@ func Generate(cfg Config) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		cs.PGCasts = dialect == runtime.DialectDollar && cs.StmtVerb == runtime.VerbInsert
 		cs.Dollar = dialect == runtime.DialectDollar
 		if cs.IsStatic {
 			rtDesc := buildRuntimeDescriptor(cs, &cs.Root)
@@ -3313,27 +3310,22 @@ func blockDescriptor(cs *compiledStmt, blk *parsedBlock, isRoot bool) *runtime.Q
 			d.OrderCols = append(d.OrderCols, oc.RawRef)
 		}
 	}
-	for _, sl := range blk.Slots {
+	for i, sl := range blk.Slots {
 		rs := runtime.Slot{Kind: sl.Kind}
 		switch sl.Kind {
-		case runtime.SlotScalar:
-			if sl.ParamIdx >= 0 && sl.ParamIdx < len(cs.Params) && (cs.PGCasts || (cs.Dollar && cs.Params[sl.ParamIdx].IsArg)) {
-				rs.Cast = pgCastForGoType(cs.Params[sl.ParamIdx].GoType)
+		case runtime.SlotInsertValuesOpen:
+			// the one-row value list: the segments up to the matching close
+			for j := i + 1; j < len(blk.Slots); j++ {
+				if blk.Slots[j].Kind == runtime.SlotInsertValuesClose {
+					d.UngatableValues = d.UngatableValues || valuesNeedPlainInsert(blk.Segments[i+1:j+1], false)
+					break
+				}
 			}
 		case runtime.SlotTupleSlice:
-			td := &runtime.TupleDescriptor{Segments: sl.Tuple.Segments, NumFields: len(sl.Tuple.Fields)}
-			if cs.PGCasts {
-				casts := make([]string, len(sl.Tuple.Fields))
-				hasCast := false
-				for i, f := range sl.Tuple.Fields {
-					casts[i] = pgCastForGoType(f.GoType)
-					hasCast = hasCast || casts[i] != ""
-				}
-				if hasCast {
-					td.Casts = casts
-				}
+			rs.Tuple = &runtime.TupleDescriptor{Segments: sl.Tuple.Segments, NumFields: len(sl.Tuple.Fields)}
+			if i > 0 && blk.Slots[i-1].Kind == runtime.SlotInsertTupleValuesOpen {
+				d.UngatableValues = d.UngatableValues || valuesNeedPlainInsert(sl.Tuple.Segments, cs.Dollar)
 			}
-			rs.Tuple = td
 		case runtime.SlotOptBlock:
 			rs.FlagBit = sl.FlagBit
 			rs.Inner = blockDescriptor(cs, sl.Inner, false)
@@ -3393,6 +3385,9 @@ func emitBlockLiteral(b *bytes.Buffer, d *runtime.QueryDescriptor, isRoot bool) 
 		if d.StaticSQL != "" {
 			fmt.Fprintf(b, "\tStaticSQL: %s,\n", strconv.Quote(d.StaticSQL))
 		}
+		if d.UngatableValues {
+			b.WriteString("\tUngatableValues: true,\n")
+		}
 	}
 	b.WriteString("\tSegments: []string{")
 	for i, seg := range d.Segments {
@@ -3407,10 +3402,6 @@ func emitBlockLiteral(b *bytes.Buffer, d *runtime.QueryDescriptor, isRoot bool) 
 		for _, sl := range d.Slots {
 			b.WriteString("\t\t{Kind: " + slotKindNames[sl.Kind])
 			switch sl.Kind {
-			case runtime.SlotScalar:
-				if sl.Cast != "" {
-					fmt.Fprintf(b, ", Cast: %s", strconv.Quote(sl.Cast))
-				}
 			case runtime.SlotTupleSlice:
 				b.WriteString(", Tuple: &runtime.TupleDescriptor{Segments: []string{")
 				for j, ts := range sl.Tuple.Segments {
@@ -3419,15 +3410,7 @@ func emitBlockLiteral(b *bytes.Buffer, d *runtime.QueryDescriptor, isRoot bool) 
 					}
 					b.WriteString(strconv.Quote(ts))
 				}
-				fmt.Fprintf(b, "}, NumFields: %d", sl.Tuple.NumFields)
-				if len(sl.Tuple.Casts) > 0 {
-					casts := make([]string, len(sl.Tuple.Casts))
-					for j, c := range sl.Tuple.Casts {
-						casts[j] = strconv.Quote(c)
-					}
-					b.WriteString(", Casts: []string{" + strings.Join(casts, ", ") + "}")
-				}
-				b.WriteString("}")
+				fmt.Fprintf(b, "}, NumFields: %d}", sl.Tuple.NumFields)
 			case runtime.SlotOptBlock:
 				fmt.Fprintf(b, ", FlagBit: %d, Inner: ", sl.FlagBit)
 				emitBlockLiteral(b, sl.Inner, false)

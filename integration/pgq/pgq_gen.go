@@ -300,7 +300,7 @@ var descInsertItems = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescri
 	Segments: []string{"INSERT INTO sg_items (id, org_id, name, score, status)\n", "", "", ""},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotInsertTupleValuesOpen},
-		{Kind: runtime.SlotTupleSlice, Tuple: &runtime.TupleDescriptor{Segments: []string{"", ", ", ", ", ", ", ", ", ""}, NumFields: 5, Casts: []string{"bigint", "bigint", "text", "bigint", "text"}}},
+		{Kind: runtime.SlotTupleSlice, Tuple: &runtime.TupleDescriptor{Segments: []string{"", ", ", ", ", ", ", ", ", ""}, NumFields: 5}},
 		{Kind: runtime.SlotInsertTupleValuesClose},
 	},
 	NumTuples: 1,
@@ -2368,11 +2368,11 @@ var descInsertItem = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescrip
 	Segments:  []string{"INSERT INTO sg_items (id, org_id, name, score, status)\n", "", ", ", ", ", ", ", ", ", "", ""},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotInsertValuesOpen},
-		{Kind: runtime.SlotScalar, Cast: "bigint"},
-		{Kind: runtime.SlotScalar, Cast: "bigint"},
-		{Kind: runtime.SlotScalar, Cast: "text"},
-		{Kind: runtime.SlotScalar, Cast: "bigint"},
-		{Kind: runtime.SlotScalar, Cast: "text"},
+		{Kind: runtime.SlotScalar},
+		{Kind: runtime.SlotScalar},
+		{Kind: runtime.SlotScalar},
+		{Kind: runtime.SlotScalar},
+		{Kind: runtime.SlotScalar},
 		{Kind: runtime.SlotInsertValuesClose},
 	},
 })
@@ -2526,7 +2526,7 @@ var descUpsertItemsReturning = runtime.RegisterDescriptor(sqlEngine, &runtime.Qu
 	Segments:     []string{"INSERT INTO sg_items (id, org_id, name, score, status)\n", "", "", "\nON CONFLICT (id) DO UPDATE SET score = sg_items.score + EXCLUDED.score\nRETURNING ", "", ""},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotInsertTupleValuesOpen},
-		{Kind: runtime.SlotTupleSlice, Tuple: &runtime.TupleDescriptor{Segments: []string{"", "::bigint, ", "::bigint, ", "::text, ", "::bigint, ", "::text"}, NumFields: 5, Casts: []string{"bigint", "bigint", "text", "bigint", "text"}}},
+		{Kind: runtime.SlotTupleSlice, Tuple: &runtime.TupleDescriptor{Segments: []string{"", "::bigint, ", "::bigint, ", "::text, ", "::bigint, ", "::text"}, NumFields: 5}},
 		{Kind: runtime.SlotInsertTupleValuesClose},
 		{Kind: runtime.SlotSelectCols},
 		{Kind: runtime.SlotColPreds},
@@ -4002,9 +4002,9 @@ var descFwdSetScore = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescri
 	StaticSQL: "UPDATE sg_items SET score = $1 WHERE id = $2",
 	Segments:  []string{"UPDATE sg_items SET score = ", " WHERE ", "id = ", "", ""},
 	Slots: []runtime.Slot{
-		{Kind: runtime.SlotScalar, Cast: "bigint"},
+		{Kind: runtime.SlotScalar},
 		{Kind: runtime.SlotBranchGuardOpen},
-		{Kind: runtime.SlotScalar, Cast: "bigint"},
+		{Kind: runtime.SlotScalar},
 		{Kind: runtime.SlotBranchGuardClose},
 	},
 })
@@ -4084,9 +4084,9 @@ var descFwdInsertItem = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDesc
 	Segments:  []string{"INSERT INTO sg_items (id, org_id, name, score, status)\n", "", ", 1, ", ", ", ", 'fwd'", ""},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotInsertValuesOpen},
-		{Kind: runtime.SlotScalar, Cast: "bigint"},
-		{Kind: runtime.SlotScalar, Cast: "text"},
-		{Kind: runtime.SlotScalar, Cast: "bigint"},
+		{Kind: runtime.SlotScalar},
+		{Kind: runtime.SlotScalar},
+		{Kind: runtime.SlotScalar},
 		{Kind: runtime.SlotInsertValuesClose},
 	},
 })
@@ -4172,7 +4172,7 @@ var descFwdItemsAbove = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDesc
 	Segments:    []string{"SELECT id ", "FROM sg_items WHERE score > ", " ", "ORDER BY id"},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotColPreds},
-		{Kind: runtime.SlotScalar, Cast: "bigint"},
+		{Kind: runtime.SlotScalar},
 		{Kind: runtime.SlotSelectGuardHaving},
 	},
 })
@@ -5636,20 +5636,20 @@ type paramsFwdDst struct {
 var descFwdDst = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
 	Name:      "FwdDst",
 	StmtVerb:  runtime.VerbInsert,
-	StaticSQL: "INSERT INTO sg_fwd_dst (k, i8, i8n, s, ts, tsl, b, bo, f8, u)\nVALUES ($1, $2, $3, $4::text, $5, $6::timestamp,\n  $7, $8, $9, $10::uuid)",
-	Segments:  []string{"INSERT INTO sg_fwd_dst (k, i8, i8n, s, ts, tsl, b, bo, f8, u)\n", "", ", ", ", ", ", ", "::text, ", ", ", "::timestamp,\n  ", ", ", ", ", ", ", "::uuid", ""},
+	StaticSQL: "INSERT INTO sg_fwd_dst (k, i8, i8n, s, ts, tsl, b, bo, f8, u)\nVALUES ($1, $2, $3, $4, $5, $6,\n  $7, $8, $9, $10)",
+	Segments:  []string{"INSERT INTO sg_fwd_dst (k, i8, i8n, s, ts, tsl, b, bo, f8, u)\n", "", ", ", ", ", ", ", ", ", ", ", ",\n  ", ", ", ", ", ", ", "", ""},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotInsertValuesOpen},
-		{Kind: runtime.SlotScalar, Cast: "text"},
-		{Kind: runtime.SlotScalar, Cast: "bigint"},
-		{Kind: runtime.SlotScalar, Cast: "bigint"},
-		{Kind: runtime.SlotScalar, Cast: "text"},
-		{Kind: runtime.SlotScalar, Cast: "timestamptz"},
-		{Kind: runtime.SlotScalar, Cast: "timestamptz"},
-		{Kind: runtime.SlotScalar, Cast: "bytea"},
-		{Kind: runtime.SlotScalar, Cast: "boolean"},
-		{Kind: runtime.SlotScalar, Cast: "double precision"},
-		{Kind: runtime.SlotScalar, Cast: "text"},
+		{Kind: runtime.SlotScalar},
+		{Kind: runtime.SlotScalar},
+		{Kind: runtime.SlotScalar},
+		{Kind: runtime.SlotScalar},
+		{Kind: runtime.SlotScalar},
+		{Kind: runtime.SlotScalar},
+		{Kind: runtime.SlotScalar},
+		{Kind: runtime.SlotScalar},
+		{Kind: runtime.SlotScalar},
+		{Kind: runtime.SlotScalar},
 		{Kind: runtime.SlotInsertValuesClose},
 	},
 })
@@ -5756,9 +5756,9 @@ var descFwdInsertReturningID = runtime.RegisterDescriptor(sqlEngine, &runtime.Qu
 	Segments:     []string{"INSERT INTO sg_items (id, org_id, name, score, status)\n", "", ", ", ", ", ", 0, 'new'", "\nRETURNING id AS new_id", ""},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotInsertValuesOpen},
-		{Kind: runtime.SlotScalar, Cast: "bigint"},
-		{Kind: runtime.SlotScalar, Cast: "bigint"},
-		{Kind: runtime.SlotScalar, Cast: "text"},
+		{Kind: runtime.SlotScalar},
+		{Kind: runtime.SlotScalar},
+		{Kind: runtime.SlotScalar},
 		{Kind: runtime.SlotInsertValuesClose},
 		{Kind: runtime.SlotColPreds},
 	},
@@ -5866,7 +5866,7 @@ var descInsertedIDs = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescri
 	Segments:     []string{"INSERT INTO sg_items (id, org_id, name, score, status)\n", "", "", "\nRETURNING id", ""},
 	Slots: []runtime.Slot{
 		{Kind: runtime.SlotInsertTupleValuesOpen},
-		{Kind: runtime.SlotTupleSlice, Tuple: &runtime.TupleDescriptor{Segments: []string{"", ", ", ", ", ", ", ", ", ""}, NumFields: 5, Casts: []string{"bigint", "bigint", "text", "bigint", "text"}}},
+		{Kind: runtime.SlotTupleSlice, Tuple: &runtime.TupleDescriptor{Segments: []string{"", ", ", ", ", ", ", ", ", ""}, NumFields: 5}},
 		{Kind: runtime.SlotInsertTupleValuesClose},
 		{Kind: runtime.SlotColPreds},
 	},

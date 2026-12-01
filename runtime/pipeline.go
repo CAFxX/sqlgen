@@ -830,6 +830,15 @@ func (w *pipelineConnWrapper) ExecTxPipeline(ctx context.Context, txOpts *sql.Tx
 	return driver.ErrSkip
 }
 
+// DescribeParams forwards wire.ParamDescriber to the wrapped connection, so that a connection obtained
+// through database/sql (sql.Conn.Raw) still describes; the runtime itself unwraps it (paramDescriberOf).
+func (w *pipelineConnWrapper) DescribeParams(ctx context.Context, sqls []string) ([][]string, error) {
+	if d, ok := w.Conn.(paramDescriber); ok {
+		return d.DescribeParams(ctx, sqls)
+	}
+	return nil, driver.ErrSkip
+}
+
 func (w *pipelineConnWrapper) ExecPipeline(ctx context.Context, ops []PipelineOp) error {
 	if wp, ok := w.Conn.(wirePipeliner); ok {
 		return wp.ExecPipeline(ctx, ops)
@@ -844,7 +853,7 @@ func (w *pipelineConnWrapper) ExecContext(ctx context.Context, query string, arg
 				payload.handled = true
 				var err error
 				if prerenders(wp) {
-					err = renderPipelineBatch(payload.dialect, payload.cache, payload.ops)
+					err = renderPipelineBatch(ctx, paramDescriberOf(w.Conn), payload.dialect, payload.cache, payload.ops)
 				}
 				if err == nil {
 					err = wp.ExecPipeline(ctx, payload.ops)
@@ -1970,7 +1979,7 @@ func (p *Pipeline) flushWireConn(txOpts *sql.TxOptions, allowPlain bool) (handle
 			handled = true
 			ops, restore := p.wireOps()
 			if prerenders(tp) {
-				wireErr = renderPipelineBatch(p.dialect, p.cache, ops)
+				wireErr = renderPipelineBatch(p.ctx, paramDescriberOf(driverConn), p.dialect, p.cache, ops)
 			}
 			if wireErr == nil {
 				wireErr = tp.ExecTxPipeline(p.ctx, txOpts, ops)
@@ -1986,7 +1995,7 @@ func (p *Pipeline) flushWireConn(txOpts *sql.TxOptions, allowPlain bool) (handle
 			handled = true
 			ops, restore := p.wireOps()
 			if prerenders(wp) {
-				wireErr = renderPipelineBatch(p.dialect, p.cache, ops)
+				wireErr = renderPipelineBatch(p.ctx, paramDescriberOf(driverConn), p.dialect, p.cache, ops)
 			}
 			if wireErr == nil {
 				wireErr = wp.ExecPipeline(p.ctx, ops)
