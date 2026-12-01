@@ -102,8 +102,8 @@ func (q *Queries) PipelineTx(ctx context.Context, txOpts *sql.TxOptions, fn func
 // and round trip. p keeps its database, transaction, cache and lifecycle; the view cannot Flush it. An
 // operation fails the pipeline with runtime.ErrInvalidArgument when p runs on another engine.
 func WrapPipeline(p *runtime.Pipeline) *Pipeline {
-	if p == nil {
-		panic("sqlgen: WrapPipeline of a nil *runtime.Pipeline")
+	if !rt.ValidPipeline((*rt.Pipeline)(p)) {
+		panic("sqlgen: WrapPipeline of a nil or zero *runtime.Pipeline: pass the Runtime() of a pipeline")
 	}
 	return &Pipeline{p: (*rt.Pipeline)(p)}
 }
@@ -2332,7 +2332,7 @@ func (q *Queries) UpdateUsersBatchFromValues(ctx context.Context, rows []BatchBo
 		txCache = rt.NewTxStmtCache(autoTx)
 		defer func() { _ = txCache.Close() }()
 	}
-	var batchRes runtime.BatchExecResult
+	var batchRes rt.BatchExecResult
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
 		if offset > 0 {
@@ -2460,7 +2460,7 @@ func computeInsertQuadBatchKey(p paramsInsertQuadBatch) (rt.VariantKey, uint64, 
 
 func (q *Queries) InsertQuadBatch(ctx context.Context, rows []QuadInput) (sql.Result, error) {
 	if len(rows) == 0 {
-		return runtime.BatchExecResult{}, nil
+		return rt.BatchExecResult{}, nil
 	}
 	totalRows := len(rows)
 	p := paramsInsertQuadBatch{
@@ -2487,7 +2487,7 @@ func (q *Queries) InsertQuadBatch(ctx context.Context, rows []QuadInput) (sql.Re
 		txCache = rt.NewTxStmtCache(autoTx)
 		defer func() { _ = txCache.Close() }()
 	}
-	var batchRes runtime.BatchExecResult
+	var batchRes rt.BatchExecResult
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
 		if offset > 0 {
@@ -2574,7 +2574,7 @@ func (q *Queries) InsertQuadBatchStream(ctx context.Context, seq iter.Seq2[QuadI
 		*bufPtr = chunk[:0]
 		quadInputChunkPool.Put(bufPtr)
 	}()
-	var batchRes runtime.BatchExecResult
+	var batchRes rt.BatchExecResult
 	flushChunk := func() error {
 		if len(chunk) == 0 {
 			return nil
@@ -3764,7 +3764,7 @@ func (q *Queries) BumpUsersByIDs(ctx context.Context, bonus int64, ids []int64) 
 		txCache = rt.NewTxStmtCache(autoTx)
 		defer func() { _ = txCache.Close() }()
 	}
-	var batchRes runtime.BatchExecResult
+	var batchRes rt.BatchExecResult
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
 		if offset > 0 {
@@ -3848,7 +3848,7 @@ func (q *Queries) BumpUsersByIDsStream(ctx context.Context, bonus int64, seq ite
 		*bufPtr = chunk[:0]
 		chunkPool_int64.Put(bufPtr)
 	}()
-	var batchRes runtime.BatchExecResult
+	var batchRes rt.BatchExecResult
 	flushChunk := func() error {
 		if len(chunk) == 0 {
 			return nil
@@ -3949,7 +3949,7 @@ func (q *Queries) DeleteQuadsByKeys(ctx context.Context, keys []QuadDelKey) (sql
 		txCache = rt.NewTxStmtCache(autoTx)
 		defer func() { _ = txCache.Close() }()
 	}
-	var batchRes runtime.BatchExecResult
+	var batchRes rt.BatchExecResult
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
 		if offset > 0 {
@@ -4024,7 +4024,7 @@ func (q *Queries) DeleteQuadsByKeysStream(ctx context.Context, seq iter.Seq2[Qua
 		*bufPtr = chunk[:0]
 		quadDelKeyChunkPool.Put(bufPtr)
 	}()
-	var batchRes runtime.BatchExecResult
+	var batchRes rt.BatchExecResult
 	flushChunk := func() error {
 		if len(chunk) == 0 {
 			return nil
@@ -4787,7 +4787,7 @@ func computeFwdInsertOrdersKey(p paramsFwdInsertOrders) (rt.VariantKey, uint64, 
 
 func (q *Queries) FwdInsertOrders(ctx context.Context, rows []FwdOrderRow) (sql.Result, error) {
 	if len(rows) == 0 {
-		return runtime.BatchExecResult{}, nil
+		return rt.BatchExecResult{}, nil
 	}
 	totalRows := len(rows)
 	p := paramsFwdInsertOrders{
@@ -4808,7 +4808,7 @@ func (q *Queries) FwdInsertOrders(ctx context.Context, rows []FwdOrderRow) (sql.
 		txCache = rt.NewTxStmtCache(autoTx)
 		defer func() { _ = txCache.Close() }()
 	}
-	var batchRes runtime.BatchExecResult
+	var batchRes rt.BatchExecResult
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
 		if offset > 0 {
@@ -4885,7 +4885,7 @@ func (q *Queries) FwdInsertOrdersStream(ctx context.Context, seq iter.Seq2[FwdOr
 		*bufPtr = chunk[:0]
 		fwdOrderRowChunkPool.Put(bufPtr)
 	}()
-	var batchRes runtime.BatchExecResult
+	var batchRes rt.BatchExecResult
 	flushChunk := func() error {
 		if len(chunk) == 0 {
 			return nil

@@ -3176,8 +3176,8 @@ func Generate(cfg Config) ([]byte, error) {
 	b.WriteString("// and round trip. p keeps its database, transaction, cache and lifecycle; the view cannot Flush it. An\n")
 	b.WriteString("// operation fails the pipeline with runtime.ErrInvalidArgument when p runs on another engine.\n")
 	b.WriteString("func WrapPipeline(p *runtime.Pipeline) *Pipeline {\n")
-	b.WriteString("\tif p == nil {\n")
-	b.WriteString("\t\tpanic(\"sqlgen: WrapPipeline of a nil *runtime.Pipeline\")\n")
+	b.WriteString("\tif !rt.ValidPipeline((*rt.Pipeline)(p)) {\n")
+	b.WriteString("\t\tpanic(\"sqlgen: WrapPipeline of a nil or zero *runtime.Pipeline: pass the Runtime() of a pipeline\")\n")
 	b.WriteString("\t}\n")
 	b.WriteString("\treturn &Pipeline{p: (*rt.Pipeline)(p)}\n")
 	b.WriteString("}\n\n")
@@ -4173,7 +4173,7 @@ func emitStatementCode(
 		fmt.Fprintf(b, "func (q *Queries) %s(ctx context.Context%s) (sql.Result, error) {\n", cs.Name, sigWithLeadingComma)
 		if acc := cs.valuesAccess(); acc != "" {
 			// An empty multi-row VALUES collection inserts nothing: a successful no-op, no SQL, no transaction.
-			fmt.Fprintf(b, "\tif len(%s) == 0 {\n\t\treturn runtime.BatchExecResult{}, nil\n\t}\n", acc)
+			fmt.Fprintf(b, "\tif len(%s) == 0 {\n\t\treturn rt.BatchExecResult{}, nil\n\t}\n", acc)
 		}
 		if cs.CanBatch {
 			emitExecChunkedBody(b, cs, paramsStructName, emitStackRenderInput)
@@ -4914,7 +4914,7 @@ func emitExecChunkedBody(
 	b.WriteString("\t\ttxCache = rt.NewTxStmtCache(autoTx)\n")
 	b.WriteString("\t\tdefer func() { _ = txCache.Close() }()\n")
 	b.WriteString("\t}\n")
-	b.WriteString("\tvar batchRes runtime.BatchExecResult\n")
+	b.WriteString("\tvar batchRes rt.BatchExecResult\n")
 	b.WriteString("\tfor offset := 0; offset < totalRows; {\n")
 	b.WriteString("\t\tchunkSize := firstChunk\n")
 	b.WriteString("\t\tif offset > 0 {\n")
@@ -4973,7 +4973,7 @@ func emitExecStream(b *bytes.Buffer, cs *compiledStmt, paramsStructName string) 
 	b.WriteString("\tchunk := (*bufPtr)[:0]\n")
 	b.WriteString("\tdefer func() {\n\t\tclear(chunk[:cap(chunk)])\n\t\t*bufPtr = chunk[:0]\n")
 	fmt.Fprintf(b, "\t\t%s.Put(bufPtr)\n\t}()\n", poolName)
-	b.WriteString("\tvar batchRes runtime.BatchExecResult\n")
+	b.WriteString("\tvar batchRes rt.BatchExecResult\n")
 	b.WriteString("\tflushChunk := func() error {\n")
 	b.WriteString("\t\tif len(chunk) == 0 {\n\t\t\treturn nil\n\t\t}\n")
 	if cs.StructArgs {

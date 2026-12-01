@@ -27,7 +27,25 @@ a's rows, on the direct and the pipeline paths, prepared or not, also under conc
    `p`, and exposes `Runtime()`, `If`, `Abort` and `Flush` (a view's `Flush` returns `ErrInvalidArgument`).
    A view uses the owner's cache under the same exact keys. It never uses its own package's fast slot,
    which belongs to another cache.
-5. **Generator contract.** Generated code says `const _ = rt.GeneratedCodeV2`.
+5. **Generator contract.** Generated code says `const _ = rt.GeneratedCodeV2` (package `runtime/rt`, see below).
+
+## Runtime surface split (design-audit #13)
+`runtime` is what an application imports; `runtime/rt` is the plumbing generated code and the wire drivers share
+(statement cache, descriptors, pipeline engine, wire contract data), with a "no API promise" banner.
+- The implementation lives in `rt`. `runtime` re-declares the user-facing part: errors, options and data types as
+  aliases (`type CacheStats = rt.CacheStats`), and the types with behaviour (`ExecFuture`, `RowFuture[T]`,
+  `SliceFuture[T]`, `IfChain[P]`, `PipelineCond`, `Pipeline`) as defined types over the `rt` ones, with forwarding
+  methods for exactly what an application may call. Conversions between the two are free and generated code makes
+  them at the user-visible boundary (the future a Pipeline method returns, `If`, `Runtime`, `WrapPipeline`).
+- An alias carries every exported method of its target, so an SPI method on an aliased type would leak: those
+  became functions of `rt` (`BindArg`, `AddResult`, `QueryShapeTag`, `AppendQueryArgs`, `QuerySQL`, `EvalCond`), and
+  `PipelineCond` has unexported fields.
+- Guard: generated code says `rt.GeneratedCodeV2`; code generated for the earlier contract (`runtime.GeneratedCodeV1`)
+  fails to compile with `undefined: runtime.GeneratedCodeV1`.
+- Tests: `TestSurfaceIsClassified` (an exported symbol, method or field added to `runtime` must be classified),
+  `TestAliasTargetsExposeOnlyUserMethods`, `TestGeneratedCodeGuardLivesInRt` and `TestDocsNameRtOnlyForDriverAuthors`.
+- Alternative rejected: all-aliases (no conversions) would put the methods of every user type in `rt`'s documentation
+  only; an internal core package with two facades was the same shape with one more package.
 
 ## Invariants and their tests
 - An exact key or tag encodes the statement id and the dynamic shape bijectively.

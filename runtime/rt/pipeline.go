@@ -120,6 +120,10 @@ func (c *PipelineCond) eval() bool {
 	}
 }
 
+// ValidPipeline reports whether p is a pipeline made by NewPipeline or RunPipelineTx (or an If arm handle of
+// one): neither nil nor the zero value. Used by generated WrapPipeline.
+func ValidPipeline(p *Pipeline) bool { return p != nil && p.pipelineState != nil }
+
 // EvalCond evaluates c in Go, for a wire driver (or a test double of one) that has to decide a condition
 // itself, as the sequential path does.
 func EvalCond(c *PipelineCond) bool { return c.eval() }
@@ -281,7 +285,7 @@ func (f *ExecFuture) Result() (sql.Result, error) {
 	if f.res != nil {
 		return f.res, nil
 	}
-	return BatchExecResult{RowsAffectedVal: f.op.RowCount, LastInsertIDErr: ErrLastInsertIDNotAvailable}, nil
+	return BatchExecResult{rowsAffected: f.op.RowCount, lastInsertIDErr: ErrLastInsertIDNotAvailable}, nil
 }
 
 // ErrLastInsertIDNotAvailable is what LastInsertId of the sql.Result of an ExecFuture reports when the

@@ -102,8 +102,8 @@ func (q *Queries) PipelineTx(ctx context.Context, txOpts *sql.TxOptions, fn func
 // and round trip. p keeps its database, transaction, cache and lifecycle; the view cannot Flush it. An
 // operation fails the pipeline with runtime.ErrInvalidArgument when p runs on another engine.
 func WrapPipeline(p *runtime.Pipeline) *Pipeline {
-	if p == nil {
-		panic("sqlgen: WrapPipeline of a nil *runtime.Pipeline")
+	if !rt.ValidPipeline((*rt.Pipeline)(p)) {
+		panic("sqlgen: WrapPipeline of a nil or zero *runtime.Pipeline: pass the Runtime() of a pipeline")
 	}
 	return &Pipeline{p: (*rt.Pipeline)(p)}
 }
@@ -390,7 +390,7 @@ func computeTmInsRowsKey(p paramsTmInsRows) (rt.VariantKey, uint64, uint64, int)
 
 func (q *Queries) TmInsRows(ctx context.Context, rows []TmRow) (sql.Result, error) {
 	if len(rows) == 0 {
-		return runtime.BatchExecResult{}, nil
+		return rt.BatchExecResult{}, nil
 	}
 	totalRows := len(rows)
 	p := paramsTmInsRows{
@@ -411,7 +411,7 @@ func (q *Queries) TmInsRows(ctx context.Context, rows []TmRow) (sql.Result, erro
 		txCache = rt.NewTxStmtCache(autoTx)
 		defer func() { _ = txCache.Close() }()
 	}
-	var batchRes runtime.BatchExecResult
+	var batchRes rt.BatchExecResult
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
 		if offset > 0 {
@@ -488,7 +488,7 @@ func (q *Queries) TmInsRowsStream(ctx context.Context, seq iter.Seq2[TmRow, erro
 		*bufPtr = chunk[:0]
 		tmRowChunkPool.Put(bufPtr)
 	}()
-	var batchRes runtime.BatchExecResult
+	var batchRes rt.BatchExecResult
 	flushChunk := func() error {
 		if len(chunk) == 0 {
 			return nil
@@ -585,7 +585,7 @@ func computeTmInsRowsAllKey(p paramsTmInsRowsAll) (rt.VariantKey, uint64, uint64
 
 func (q *Queries) TmInsRowsAll(ctx context.Context, rows []TmRowAll) (sql.Result, error) {
 	if len(rows) == 0 {
-		return runtime.BatchExecResult{}, nil
+		return rt.BatchExecResult{}, nil
 	}
 	totalRows := len(rows)
 	p := paramsTmInsRowsAll{
@@ -606,7 +606,7 @@ func (q *Queries) TmInsRowsAll(ctx context.Context, rows []TmRowAll) (sql.Result
 		txCache = rt.NewTxStmtCache(autoTx)
 		defer func() { _ = txCache.Close() }()
 	}
-	var batchRes runtime.BatchExecResult
+	var batchRes rt.BatchExecResult
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
 		if offset > 0 {
@@ -683,7 +683,7 @@ func (q *Queries) TmInsRowsAllStream(ctx context.Context, seq iter.Seq2[TmRowAll
 		*bufPtr = chunk[:0]
 		tmRowAllChunkPool.Put(bufPtr)
 	}()
-	var batchRes runtime.BatchExecResult
+	var batchRes rt.BatchExecResult
 	flushChunk := func() error {
 		if len(chunk) == 0 {
 			return nil

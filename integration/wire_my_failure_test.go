@@ -574,8 +574,8 @@ func TestRealEngineMySQLWireDeadlockIsRetried(t *testing.T) {
 		}
 		var ce *runtime.CommitError
 		t.Logf("%s: deadlock victim error: %T %v", e.name, victim, victim)
-		if myErrNum(victim) != 1213 || errors.As(victim, &ce) || !runtime.IsRetryableTxError(victim, false) {
-			t.Fatalf("victim error %v: number %d, retryable=%v", victim, myErrNum(victim), runtime.IsRetryableTxError(victim, false))
+		if myErrNum(victim) != 1213 || errors.As(victim, &ce) || !rt.IsRetryableTxError(victim, false) {
+			t.Fatalf("victim error %v: number %d, retryable=%v", victim, myErrNum(victim), rt.IsRetryableTxError(victim, false))
 		}
 		if got := mySnap(t, db); got != "1/1/n1/11/new;2/1/n2/21/new;3/1/n3/30/new;4/1/n4/40/new;" {
 			t.Fatalf("state after the deadlock = %s (only the survivor may have committed)", got)
@@ -642,7 +642,7 @@ func TestRealEngineMySQLWireLockWaitTimeoutIsRetried(t *testing.T) {
 		})
 		var ce *runtime.CommitError
 		t.Logf("%s: lock wait timeout error: %T %v", e.name, err, err)
-		if myErrNum(err) != 1205 || errors.As(err, &ce) || !runtime.IsRetryableTxError(err, false) {
+		if myErrNum(err) != 1205 || errors.As(err, &ce) || !rt.IsRetryableTxError(err, false) {
 			t.Fatalf("err = %v (number %d)", err, myErrNum(err))
 		}
 		if got := myConnID(t, wdb); got != id {

@@ -98,13 +98,11 @@ type CommitError = rt.CommitError
 // errors.Is(err, ErrPipelineRan) is true for it. Its fields are Statement and Op.
 type PipelineRanError = rt.PipelineRanError
 
-// BatchExecResult is the sql.Result of a chunked exec statement: the sum of RowsAffected over the chunks
-// and the LastInsertId of the final one.
-type BatchExecResult = rt.BatchExecResult
-
-// CacheStats is the telemetry of a generated Queries' statement cache (Queries.CacheStats): hits, misses,
-// promotions, evictions and the number of single-round-trip and sequential pipelines. The fields are
-// documented where the type is declared, in package rt.
+// CacheStats is the telemetry of a generated Queries' statement cache (Queries.CacheStats): PreparedHits,
+// PartialHits, Misses, Promotions, Demotions, Evictions and RejectedAdmits count the cache's decisions;
+// ActivePrepared, ActivePartial and PartialBytes are its current size; WirePipelines, SequentialPipelines
+// and SQLKeyed report which path pipelines took and how many statements were looked up by rendered SQL (DOCS,
+// "Verifying which path ran"). Each field is documented in package rt, where the type is declared.
 type CacheStats = rt.CacheStats
 
 // CacheOption configures the statement cache of a generated Queries (New); see WithMaxPreparedStmts,
@@ -134,12 +132,6 @@ func DefaultRetryPolicy() TxRetryPolicy { return rt.DefaultRetryPolicy() }
 // WithTxRetry makes InTx and PipelineTx retry the whole transaction when it fails with a transient
 // conflict, according to policy.
 func WithTxRetry(policy TxRetryPolicy) TxOption { return rt.WithTxRetry(policy) }
-
-// IsRetryableTxError reports whether err is a transient deadlock, lock timeout, or serialization
-// failure safe to retry. Transport drops during Commit are never retried.
-func IsRetryableTxError(err error, duringCommit bool) bool {
-	return rt.IsRetryableTxError(err, duringCommit)
-}
 
 // Query is a composable SQL query with bound typed parameters, made by a generated <Name>Query
 // constructor and passed to a :name:sqlgen.Query parameter of a statement of any generated package of

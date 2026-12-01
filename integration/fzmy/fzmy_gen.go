@@ -99,8 +99,8 @@ func (q *Queries) PipelineTx(ctx context.Context, txOpts *sql.TxOptions, fn func
 // and round trip. p keeps its database, transaction, cache and lifecycle; the view cannot Flush it. An
 // operation fails the pipeline with runtime.ErrInvalidArgument when p runs on another engine.
 func WrapPipeline(p *runtime.Pipeline) *Pipeline {
-	if p == nil {
-		panic("sqlgen: WrapPipeline of a nil *runtime.Pipeline")
+	if !rt.ValidPipeline((*rt.Pipeline)(p)) {
+		panic("sqlgen: WrapPipeline of a nil or zero *runtime.Pipeline: pass the Runtime() of a pipeline")
 	}
 	return &Pipeline{p: (*rt.Pipeline)(p)}
 }
@@ -466,7 +466,7 @@ func computeFzInsertAscKey(p paramsFzInsertAsc) (rt.VariantKey, uint64, uint64, 
 
 func (q *Queries) FzInsertAsc(ctx context.Context, rows []FzNew) (sql.Result, error) {
 	if len(rows) == 0 {
-		return runtime.BatchExecResult{}, nil
+		return rt.BatchExecResult{}, nil
 	}
 	totalRows := len(rows)
 	p := paramsFzInsertAsc{
@@ -493,7 +493,7 @@ func (q *Queries) FzInsertAsc(ctx context.Context, rows []FzNew) (sql.Result, er
 		txCache = rt.NewTxStmtCache(autoTx)
 		defer func() { _ = txCache.Close() }()
 	}
-	var batchRes runtime.BatchExecResult
+	var batchRes rt.BatchExecResult
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
 		if offset > 0 {
@@ -589,7 +589,7 @@ func (q *Queries) FzInsertAscStream(ctx context.Context, seq iter.Seq2[FzNew, er
 		*bufPtr = chunk[:0]
 		fzNewChunkPool.Put(bufPtr)
 	}()
-	var batchRes runtime.BatchExecResult
+	var batchRes rt.BatchExecResult
 	flushChunk := func() error {
 		if len(chunk) == 0 {
 			return nil
@@ -698,7 +698,7 @@ func computeFzInsertDescKey(p paramsFzInsertDesc) (rt.VariantKey, uint64, uint64
 
 func (q *Queries) FzInsertDesc(ctx context.Context, rows []FzNew) (sql.Result, error) {
 	if len(rows) == 0 {
-		return runtime.BatchExecResult{}, nil
+		return rt.BatchExecResult{}, nil
 	}
 	totalRows := len(rows)
 	p := paramsFzInsertDesc{
@@ -725,7 +725,7 @@ func (q *Queries) FzInsertDesc(ctx context.Context, rows []FzNew) (sql.Result, e
 		txCache = rt.NewTxStmtCache(autoTx)
 		defer func() { _ = txCache.Close() }()
 	}
-	var batchRes runtime.BatchExecResult
+	var batchRes rt.BatchExecResult
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
 		if offset > 0 {
@@ -821,7 +821,7 @@ func (q *Queries) FzInsertDescStream(ctx context.Context, seq iter.Seq2[FzNew, e
 		*bufPtr = chunk[:0]
 		fzNewChunkPool.Put(bufPtr)
 	}()
-	var batchRes runtime.BatchExecResult
+	var batchRes rt.BatchExecResult
 	flushChunk := func() error {
 		if len(chunk) == 0 {
 			return nil
@@ -908,7 +908,7 @@ func computeFzInsertRawKey(p paramsFzInsertRaw) (rt.VariantKey, uint64, uint64, 
 
 func (q *Queries) FzInsertRaw(ctx context.Context, rows []FzNew) (sql.Result, error) {
 	if len(rows) == 0 {
-		return runtime.BatchExecResult{}, nil
+		return rt.BatchExecResult{}, nil
 	}
 	totalRows := len(rows)
 	p := paramsFzInsertRaw{
@@ -929,7 +929,7 @@ func (q *Queries) FzInsertRaw(ctx context.Context, rows []FzNew) (sql.Result, er
 		txCache = rt.NewTxStmtCache(autoTx)
 		defer func() { _ = txCache.Close() }()
 	}
-	var batchRes runtime.BatchExecResult
+	var batchRes rt.BatchExecResult
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
 		if offset > 0 {
@@ -1006,7 +1006,7 @@ func (q *Queries) FzInsertRawStream(ctx context.Context, seq iter.Seq2[FzNew, er
 		*bufPtr = chunk[:0]
 		fzNewChunkPool.Put(bufPtr)
 	}()
-	var batchRes runtime.BatchExecResult
+	var batchRes rt.BatchExecResult
 	flushChunk := func() error {
 		if len(chunk) == 0 {
 			return nil
@@ -1097,7 +1097,7 @@ func computeFzInsertLitKey(p paramsFzInsertLit) (rt.VariantKey, uint64, uint64, 
 
 func (q *Queries) FzInsertLit(ctx context.Context, rows []FzLit) (sql.Result, error) {
 	if len(rows) == 0 {
-		return runtime.BatchExecResult{}, nil
+		return rt.BatchExecResult{}, nil
 	}
 	totalRows := len(rows)
 	p := paramsFzInsertLit{
@@ -1124,7 +1124,7 @@ func (q *Queries) FzInsertLit(ctx context.Context, rows []FzLit) (sql.Result, er
 		txCache = rt.NewTxStmtCache(autoTx)
 		defer func() { _ = txCache.Close() }()
 	}
-	var batchRes runtime.BatchExecResult
+	var batchRes rt.BatchExecResult
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
 		if offset > 0 {
@@ -1211,7 +1211,7 @@ func (q *Queries) FzInsertLitStream(ctx context.Context, seq iter.Seq2[FzLit, er
 		*bufPtr = chunk[:0]
 		fzLitChunkPool.Put(bufPtr)
 	}()
-	var batchRes runtime.BatchExecResult
+	var batchRes rt.BatchExecResult
 	flushChunk := func() error {
 		if len(chunk) == 0 {
 			return nil
@@ -3383,7 +3383,7 @@ func (q *Queries) FzBump(ctx context.Context, p FzBumpParams) (sql.Result, error
 		txCache = rt.NewTxStmtCache(autoTx)
 		defer func() { _ = txCache.Close() }()
 	}
-	var batchRes runtime.BatchExecResult
+	var batchRes rt.BatchExecResult
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
 		if offset > 0 {
@@ -3470,7 +3470,7 @@ func (q *Queries) FzBumpStream(ctx context.Context, p FzBumpParams, seq iter.Seq
 		*bufPtr = chunk[:0]
 		chunkPool_int64.Put(bufPtr)
 	}()
-	var batchRes runtime.BatchExecResult
+	var batchRes rt.BatchExecResult
 	flushChunk := func() error {
 		if len(chunk) == 0 {
 			return nil
@@ -3599,7 +3599,7 @@ func (q *Queries) FzDelete(ctx context.Context, p FzDeleteParams) (sql.Result, e
 		txCache = rt.NewTxStmtCache(autoTx)
 		defer func() { _ = txCache.Close() }()
 	}
-	var batchRes runtime.BatchExecResult
+	var batchRes rt.BatchExecResult
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
 		if offset > 0 {
@@ -3684,7 +3684,7 @@ func (q *Queries) FzDeleteStream(ctx context.Context, p FzDeleteParams, seq iter
 		*bufPtr = chunk[:0]
 		chunkPool_int64.Put(bufPtr)
 	}()
-	var batchRes runtime.BatchExecResult
+	var batchRes rt.BatchExecResult
 	flushChunk := func() error {
 		if len(chunk) == 0 {
 			return nil
@@ -4274,7 +4274,7 @@ func computeFzTypedInsertKey(p paramsFzTypedInsert) (rt.VariantKey, uint64, uint
 
 func (q *Queries) FzTypedInsert(ctx context.Context, rows []FzTypedNew) (sql.Result, error) {
 	if len(rows) == 0 {
-		return runtime.BatchExecResult{}, nil
+		return rt.BatchExecResult{}, nil
 	}
 	totalRows := len(rows)
 	p := paramsFzTypedInsert{
@@ -4301,7 +4301,7 @@ func (q *Queries) FzTypedInsert(ctx context.Context, rows []FzTypedNew) (sql.Res
 		txCache = rt.NewTxStmtCache(autoTx)
 		defer func() { _ = txCache.Close() }()
 	}
-	var batchRes runtime.BatchExecResult
+	var batchRes rt.BatchExecResult
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
 		if offset > 0 {
@@ -4390,7 +4390,7 @@ func (q *Queries) FzTypedInsertStream(ctx context.Context, seq iter.Seq2[FzTyped
 		*bufPtr = chunk[:0]
 		fzTypedNewChunkPool.Put(bufPtr)
 	}()
-	var batchRes runtime.BatchExecResult
+	var batchRes rt.BatchExecResult
 	flushChunk := func() error {
 		if len(chunk) == 0 {
 			return nil

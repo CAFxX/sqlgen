@@ -6,6 +6,7 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -23,13 +24,12 @@ var userSurface = []string{
 	"var ErrInvalidArgument", "var ErrLastInsertIDNotAvailable", "var ErrNilArgument", "var ErrPipelineRan",
 	"var ErrUninitializedQuery",
 	"type ArgError", "type AssertionError", "type CollectionTooLargeError", "type CommitError", "type PipelineRanError",
-	"func IsRetryableTxError",
 	// options and telemetry
 	"type CacheOption", "type CacheStats", "type TxOption", "type TxRetryPolicy",
 	"func DefaultRetryPolicy", "func WithMaxBatchParams", "func WithMaxPreparedStmts", "func WithMaxSQLVariants", "func WithTxRetry",
 	"func WrapConnector",
 	// values the generated API takes and returns
-	"type Query", "type Arg", "func Val", "type BatchExecResult",
+	"type Query", "type Arg", "func Val",
 	// pipelines: handle, futures, conditions, chains
 	"type Pipeline",
 	"type PipelineCond", "method PipelineCond.And", "method PipelineCond.Not", "method PipelineCond.Or",
@@ -58,7 +58,6 @@ var aliasMethods = map[string][]string{
 	"CollectionTooLargeError": {"Error", "Unwrap"},
 	"CommitError":             {"Error", "Unwrap"},
 	"PipelineRanError":        {"Error", "Unwrap"},
-	"BatchExecResult":         {"LastInsertId", "RowsAffected"},
 	"Query":                   {"IsValid"},
 	"Arg":                     nil,
 	"CacheStats":              nil,
@@ -249,5 +248,60 @@ func TestGeneratedCodeGuardLivesInRt(t *testing.T) {
 	}
 	if !found {
 		t.Error(fmt.Sprint("package rt does not declare GeneratedCodeV2"))
+	}
+}
+
+// The method set and the fields of every application-facing type, as the compiler sees them: this includes
+// what the syntactic checks above cannot, the methods promoted from embedded fields and the exported fields
+// of alias targets. Only the classified methods are callable, and only the data types have exported fields.
+func TestTypesExposeOnlyClassifiedMethodsAndFields(t *testing.T) {
+	types := map[string]reflect.Type{
+		"Pipeline":                reflect.TypeFor[*Pipeline](),
+		"PipelineCond":            reflect.TypeFor[*PipelineCond](),
+		"IfChain":                 reflect.TypeFor[*IfChain[int]](),
+		"ExecFuture":              reflect.TypeFor[*ExecFuture](),
+		"RowFuture":               reflect.TypeFor[*RowFuture[int]](),
+		"SliceFuture":             reflect.TypeFor[*SliceFuture[int]](),
+		"Query":                   reflect.TypeFor[*Query](),
+		"Arg":                     reflect.TypeFor[*Arg[int]](),
+		"ArgError":                reflect.TypeFor[*ArgError](),
+		"AssertionError":          reflect.TypeFor[*AssertionError](),
+		"CollectionTooLargeError": reflect.TypeFor[*CollectionTooLargeError](),
+		"CommitError":             reflect.TypeFor[*CommitError](),
+		"PipelineRanError":        reflect.TypeFor[*PipelineRanError](),
+		"CacheStats":              reflect.TypeFor[*CacheStats](),
+		"CacheOption":             reflect.TypeFor[*CacheOption](),
+		"TxOption":                reflect.TypeFor[*TxOption](),
+		"TxRetryPolicy":           reflect.TypeFor[*TxRetryPolicy](),
+	}
+	dataTypes := map[string]bool{"ArgError": true, "AssertionError": true, "CollectionTooLargeError": true,
+		"CommitError": true, "PipelineRanError": true, "CacheStats": true, "TxRetryPolicy": true}
+	for name, ty := range types {
+		var want []string
+		if m, ok := aliasMethods[name]; ok {
+			want = slices.Clone(m)
+		} else {
+			for _, e := range userSurface {
+				if after, ok := strings.CutPrefix(e, "method "+name+"."); ok {
+					want = append(want, after)
+				}
+			}
+		}
+		var got []string
+		for i := range ty.NumMethod() {
+			got = append(got, ty.Method(i).Name)
+		}
+		slices.Sort(want)
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: the callable methods are %v, the classified ones %v", name, got, want)
+		}
+		if st := ty.Elem(); st.Kind() == reflect.Struct && !dataTypes[name] {
+			for f := range st.Fields() {
+				if f.IsExported() {
+					t.Errorf("%s has the exported field %s: it is not a data type", name, f.Name)
+				}
+			}
+		}
 	}
 }

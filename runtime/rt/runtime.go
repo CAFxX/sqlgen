@@ -702,7 +702,7 @@ var descriptorIDs struct {
 }
 
 // RegisterDescriptor gives d its process-unique StmtID and its engine, and returns d. Generated code calls
-// it once per statement when the package is initialised (var descX = runtime.RegisterDescriptor(...)).
+// it once per statement when the package is initialised (var descX = rt.RegisterDescriptor(...)).
 // Ids beyond what a cache key can hold exactly still work: those statements are keyed by their rendered
 // SQL (CacheStats.SQLKeyed counts such lookups). Registering a descriptor twice panics.
 func RegisterDescriptor(engine Engine, d *QueryDescriptor) *QueryDescriptor {
@@ -921,22 +921,22 @@ func QuerySQL(q Query, dialect Dialect) string { return q.buildSQL(dialect) }
 
 // BatchExecResult aggregates sql.Result across multiple batch chunks.
 type BatchExecResult struct {
-	RowsAffectedVal int64
-	// RowsAffectedErr is the first error a chunk's RowsAffected reported; the sum is then incomplete.
-	RowsAffectedErr error
-	LastInsertIDVal int64
-	LastInsertIDErr error
+	rowsAffected int64
+	// rowsAffectedErr is the first error a chunk's RowsAffected reported; the sum is then incomplete.
+	rowsAffectedErr error
+	lastInsertID    int64
+	lastInsertIDErr error
 }
 
 // LastInsertId returns the last insert ID from the final batch chunk.
 func (r BatchExecResult) LastInsertId() (int64, error) {
-	return r.LastInsertIDVal, r.LastInsertIDErr
+	return r.lastInsertID, r.lastInsertIDErr
 }
 
 // RowsAffected returns the sum of rows affected across all executed batch chunks, or the first error a
 // chunk reported (the sum would otherwise silently undercount).
 func (r BatchExecResult) RowsAffected() (int64, error) {
-	return r.RowsAffectedVal, r.RowsAffectedErr
+	return r.rowsAffected, r.rowsAffectedErr
 }
 
 // add accumulates a chunk sql.Result into r.
@@ -945,13 +945,13 @@ func (r *BatchExecResult) add(res sql.Result) {
 		return
 	}
 	if n, err := res.RowsAffected(); err == nil {
-		r.RowsAffectedVal += n
-	} else if r.RowsAffectedErr == nil {
-		r.RowsAffectedErr = err
+		r.rowsAffected += n
+	} else if r.rowsAffectedErr == nil {
+		r.rowsAffectedErr = err
 	}
 	id, err := res.LastInsertId()
-	r.LastInsertIDVal = id
-	r.LastInsertIDErr = err
+	r.lastInsertID = id
+	r.lastInsertIDErr = err
 }
 
 // AddResult adds the result of one executed chunk to r (used by generated code).

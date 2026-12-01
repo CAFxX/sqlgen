@@ -20,7 +20,7 @@ not only demonstrated bugs.
 - [ ] Is a lifecycle or ordering rule enforced by the API's shape, or only by DOCS?
 
 **Idiomatic Go and leakage**
-- [ ] Are new exported symbols ones that users call? Diff `go doc -short ./runtime` before and after.
+- [ ] Are new exported symbols ones that users call? Diff `go doc -short ./runtime` before and after (a symbol that only generated code or a wire driver uses belongs in `runtime/rt`).
 - [ ] Callbacks where a value or iterator would do? Same-typed or `bool` positional parameters? `any` in a signature?
 - [ ] Is naming consistent with the per-statement scheme and the existing DSL directives?
 - [ ] Does new DOCS text say "must", "remember", "keep in sync", "add a cast", "do not ... again", "only on the X path"? Each one is fixed or recorded in "Known divergences".

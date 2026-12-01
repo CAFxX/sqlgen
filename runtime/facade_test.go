@@ -118,7 +118,7 @@ func TestZeroConditionAndNilArguments(t *testing.T) {
 	}
 }
 
-// A transaction with the retry option, and the classification of its errors.
+// A transaction with the retry option.
 func TestRetryOptionsThroughTheFacade(t *testing.T) {
 	ctx := context.Background()
 	q := a.New(openItems(t))
@@ -130,9 +130,6 @@ func TestRetryOptionsThroughTheFacade(t *testing.T) {
 	calls := 0
 	if err := q.InTx(ctx, nil, func(*a.Queries) error { calls++; return nil }, runtime.WithTxRetry(pol)); err != nil || calls != 1 {
 		t.Fatalf("InTx = %v after %d calls", err, calls)
-	}
-	if runtime.IsRetryableTxError(errors.New("boom"), false) || runtime.IsRetryableTxError(nil, true) {
-		t.Fatal("a plain error is not retryable")
 	}
 }
 
