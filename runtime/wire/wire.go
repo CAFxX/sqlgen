@@ -2,8 +2,9 @@
 // network round trip. Applications never import it: generated code and the user-facing API live in
 // package runtime; this package is for the authors of wire drivers (pgxwire, mysqlwire and your own).
 //
-// A driver connection (the driver.Conn behind a driver.Connector wrapped with runtime.WrapConnector)
-// implements Pipeliner, and optionally TxPipeliner and Flavored. The runtime discovers them by
+// A driver connection implements Pipeliner, TxPipeliner or both, and optionally Flavored (a Pipeliner
+// that also serves user-managed transactions sits behind a connector wrapped with runtime.WrapConnector;
+// a TxPipeliner is found on any pooled connection). The runtime discovers them by
 // structural type assertion, so the interfaces below are the documentation of the contract rather than
 // a dependency of the runtime: a connection that has the methods is used, whichever package declared
 // the interface. The data a driver receives and fills in (runtime.PipelineOp, runtime.ProducedCond,
