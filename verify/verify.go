@@ -4,7 +4,7 @@
 // requirements of keyset pagination). The sqlgen-verify command (./cmd/sqlgen-verify) is its CLI; DOCS.md
 // section 1 ("Verifying against a database") describes the checks.
 //
-// Nothing is changed in the database: statements are prepared (PostgreSQL, CockroachDB, YugabyteDB, SQLite)
+// Nothing is changed in a transactional table: statements are prepared (PostgreSQL, CockroachDB, YugabyteDB, SQLite)
 // or, on MySQL, MariaDB and TiDB, whose prepared statements describe no result columns, statements that
 // return rows are executed inside a transaction that is always rolled back.
 package verify

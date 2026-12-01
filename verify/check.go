@@ -171,7 +171,7 @@ func (c *checker) statement(ctx context.Context, st *plan.Statement) error {
 		c.columns(st, v, d)
 		c.params(st, v, used, d)
 	}
-	if len(st.Order) > 0 && base != nil && base.colsKnown {
+	if len(st.Order) > 0 && base != nil && base.colsKnown && len(base.cols) == len(st.Variants[0].Columns) {
 		return c.keyset(ctx, st, &st.Variants[0], baseRender, base)
 	}
 	return nil

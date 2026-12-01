@@ -6,11 +6,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/CAFxX/sqlgen"
 	clearing "github.com/CAFxX/sqlgen/examples/clearing_exchange"
 	inventory "github.com/CAFxX/sqlgen/examples/ecommerce_inventory"
 	ledger "github.com/CAFxX/sqlgen/examples/fintech_ledger"
@@ -22,8 +23,6 @@ import (
 // against the schema its tests use (the verify module's own tests check that mistakes are reported). `make
 // verify` runs this test.
 
-var dialectRE = regexp.MustCompile(`(?m)^dialect:\s*(\w+)`)
-
 // repoConfigs lists the repository's configuration files whose dialect an engine of family f runs: the
 // PostgreSQL-protocol engines run the postgres and cockroachdb dialects, MySQL and TiDB the mysql one,
 // MariaDB both mysql and mariadb, SQLite its own (the examples are verified separately, each against its
@@ -34,16 +33,9 @@ func repoConfigs(t *testing.T, f family) []string {
 	for _, g := range []string{"*/sqlgen.yaml", "xpkg/*/sqlgen.yaml", "../internal/*/testdata/*/sqlgen.yaml"} {
 		files, _ := filepath.Glob(g)
 		for _, file := range files {
-			data, err := os.ReadFile(file)
-			if err != nil {
-				t.Fatal(err)
-			}
-			m := dialectRE.FindSubmatch(data)
-			if m == nil {
-				t.Fatalf("%s: no dialect", file)
-			}
+			c := parseConfig(t, file)
 			ok := false
-			switch d := string(m[1]); f {
+			switch d := c.Dialect; f {
 			case famPostgres, famCockroach, famYugabyte:
 				ok = d == "postgres" || d == "cockroachdb"
 			case famMySQL, famTiDB:
@@ -97,7 +89,7 @@ var knownFindings = []struct{ stmt, variant, contains string }{
 	// The SelectCols projection drops an output column that the statement's ORDER BY names by its alias
 	// (ORDER BY total): q.ScoreByParity(ctx, min, ScoreByParityColK) renders
 	// "SELECT MOD(id, 2) AS k FROM sg_items ... ORDER BY total DESC", which every server engine rejects.
-	{"ScoreByParity", "columns k", "does not prepare: "},
+	{"ScoreByParity", "columns k", "total"},
 }
 
 // checkClean fails the test on every finding of the configuration but the known ones, and on a known one
@@ -128,13 +120,23 @@ func checkClean(t *testing.T, ctx context.Context, cfg, dsn string) {
 	t.Logf("%s: %d statements, %d variants, %d prepared", cfg, sum.Statements, sum.Variants, sum.Prepared)
 }
 
-// declares reports whether the configuration file has a statement of that name.
-func declares(t *testing.T, cfg, stmt string) bool {
-	data, err := os.ReadFile(cfg)
+// parseConfig reads a configuration file.
+func parseConfig(t *testing.T, file string) sqlgen.Config {
+	t.Helper()
+	data, err := os.ReadFile(file)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return regexp.MustCompile(`(?m)^\s*- name: ` + regexp.QuoteMeta(stmt) + `\s*$`).Match(data)
+	c, err := sqlgen.ParseYAML(data)
+	if err != nil {
+		t.Fatalf("%s: %v", file, err)
+	}
+	return c
+}
+
+// declares reports whether the configuration file has a statement of that name.
+func declares(t *testing.T, cfg, stmt string) bool {
+	return slices.ContainsFunc(parseConfig(t, cfg).Statements, func(s sqlgen.StatementSpec) bool { return s.Name == stmt })
 }
 
 func verifyCtx(t *testing.T) context.Context {

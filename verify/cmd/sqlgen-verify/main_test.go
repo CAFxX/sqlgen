@@ -76,7 +76,7 @@ func TestRun(t *testing.T) {
 			cfg("findings.yaml") + ":6: error: Nick [base +1 more]: column nick can be NULL (t.nick) but declared string", "1 error, 1 warning"},
 		{"warnings pass", []string{"-config", cfg("warning.yaml"), "-dsn", dsn}, 0, "warning: Page: the last sort column b (t.b) is unique only together with a", "0 errors, 1 warning"},
 		{"strict", []string{"-strict", "-config", cfg("warning.yaml"), "-dsn", dsn}, 2, "warning: Page", "0 errors, 1 warning"},
-		{"json", []string{"-json", "-config", cfg("findings.yaml"), "-dsn", dsn}, 2, `{"severity":"error","file":"` + cfg("findings.yaml") + `","line":6,"statement":"Nick","variant":"base +1 more","message":"column nick can be NULL`, ""},
+		{"json", []string{"-json", "-config", cfg("findings.yaml"), "-dsn", dsn}, 2, `"line":6,"statement":"Nick","variant":"base +1 more","message":"column nick can be NULL`, ""},
 		{"no dsn", []string{"-config", cfg("clean.yaml")}, 2, "", "-dsn is required"},
 		{"positional", []string{"-dsn", dsn, "sqlgen.yaml"}, 2, "", `unexpected argument "sqlgen.yaml"`},
 		{"bad flag", []string{"-nope"}, 2, "", "flag provided but not defined"},
@@ -93,7 +93,7 @@ func TestRun(t *testing.T) {
 			if c.name == "json" {
 				for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
 					var m map[string]any
-					if err := json.Unmarshal([]byte(line), &m); err != nil {
+					if err := json.Unmarshal([]byte(line), &m); err != nil || m["file"] != cfg("findings.yaml") {
 						t.Errorf("%q: %v", line, err)
 					}
 				}

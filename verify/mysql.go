@@ -194,6 +194,9 @@ func (e *myEngine) run(ctx context.Context, st *plan.Statement, r *plan.Render) 
 	if err != nil {
 		return nil, err
 	}
+	if len(cts) == 0 { // MariaDB answers a DELETE / UPDATE ... RETURNING whose WHERE is NULL without a result set
+		return &description{note: "result columns not checked: running it with placeholder values (rolled back) returned no result set"}, nil
+	}
 	d := &description{colsKnown: true}
 	for _, ct := range cts {
 		scale := -1

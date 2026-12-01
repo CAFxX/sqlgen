@@ -47,6 +47,13 @@ var testEngines = []testEngine{
 func forEachTestEngine(t *testing.T, fn func(t *testing.T, e testEngine, db *sql.DB, dsn string)) {
 	t.Helper()
 	sel := strings.TrimSpace(os.Getenv("SQLGEN_ENGINES"))
+	if sel != "" {
+		for _, n := range strings.Split(sel, ",") {
+			if !slices.ContainsFunc(testEngines, func(e testEngine) bool { return e.name == n }) {
+				t.Fatalf("SQLGEN_ENGINES names an unknown engine %q", n)
+			}
+		}
+	}
 	for _, e := range testEngines {
 		if sel != "" && !slices.Contains(strings.Split(sel, ","), e.name) {
 			continue
@@ -56,7 +63,10 @@ func forEachTestEngine(t *testing.T, fn func(t *testing.T, e testEngine, db *sql
 			dsn = filepath.Join(t.TempDir(), "verify.db")
 		}
 		if dsn == "" {
-			continue
+			if sel != "" {
+				t.Fatalf("SQLGEN_ENGINES names %s but %s is not set", e.name, e.env)
+			}
+			continue // every engine: those with a DSN
 		}
 		t.Run(e.name, func(t *testing.T) {
 			open := dsn
@@ -405,6 +415,13 @@ func TestMySQLNotes(t *testing.T) {
 		d, err = eng.describe(ctx, st, nil, &plan.Render{SQL: "INSERT INTO vnote (id) VALUES (?)", Args: []plan.Arg{{Name: ":id", GoType: "int64"}}})
 		if err != nil || d.colsKnown || !strings.Contains(d.note, "running it with placeholder values (rolled back) failed") {
 			t.Errorf("%+v %v", d, err)
+		}
+		if e.dialect == "mariadb" { // a NULL argument (of a type of the user's) in the WHERE of a DELETE ... RETURNING
+			st.Verb = "delete"
+			d, err = eng.describe(ctx, st, nil, &plan.Render{SQL: "DELETE FROM vnote WHERE id = ? RETURNING id AS x", Args: []plan.Arg{{Name: ":id", GoType: "uuid.UUID"}}})
+			if err != nil || d.colsKnown || !strings.Contains(d.note, "returned no result set") {
+				t.Errorf("%+v %v", d, err)
+			}
 		}
 	})
 }
