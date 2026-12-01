@@ -116,7 +116,10 @@ func pageOrderFzmy(terms []fzTerm) fzmy.FzPageOrder {
 }
 
 func pageParamsFzmy(s fzPageArgs) fzmy.FzPageParams {
-	after, _ := s.After.(fzmy.FzPageSeek) // nil: the zero cursor, the first page
+	var after fzmy.FzPageSeek // the zero cursor is the first page
+	if s.After != nil {
+		after = s.After.(fzmy.FzPageSeek)
+	}
 	return fzmy.FzPageParams{Lo: s.Lo, Grps: s.Grps, After: after, Sub: buildSubFzmy(s.Sub), ExTag: s.ExTag,
 		Sort: pageOrderFzmy(s.Terms), Limit: s.Limit, ByGrps: s.ByGrps, InSub: s.InSub, SkipTag: s.SkipTag,
 		SelectCols: fzmy.FzPageCols(s.Cols)}
@@ -183,7 +186,10 @@ func typedPageOrderFzmy(terms []fzTerm) fzmy.FzTypedPageOrder {
 }
 
 func (a *fzmyAPI) TypedPage(ctx context.Context, terms []fzTerm, after fzCursor, limit int64) ([]fzTRow, error) {
-	cur, _ := after.(fzmy.FzTypedPageSeek) // nil: the zero cursor, the first page
+	var cur fzmy.FzTypedPageSeek // the zero cursor is the first page
+	if after != nil {
+		cur = after.(fzmy.FzTypedPageSeek)
+	}
 	return fromTRowsFzmy(a.q.FzTypedPage(ctx, cur, typedPageOrderFzmy(terms), limit))
 }
 

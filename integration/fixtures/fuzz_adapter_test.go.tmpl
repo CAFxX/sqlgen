@@ -114,7 +114,10 @@ func pageOrder<%.Title%>(terms []fzTerm) <%.Pkg%>.FzPageOrder {
 }
 
 func pageParams<%.Title%>(s fzPageArgs) <%.Pkg%>.FzPageParams {
-	after, _ := s.After.(<%.Pkg%>.FzPageSeek) // nil: the zero cursor, the first page
+	var after <%.Pkg%>.FzPageSeek // the zero cursor is the first page
+	if s.After != nil {
+		after = s.After.(<%.Pkg%>.FzPageSeek)
+	}
 	return <%.Pkg%>.FzPageParams{Lo: s.Lo, Grps: s.Grps, After: after, Sub: buildSub<%.Title%>(s.Sub), ExTag: s.ExTag,
 		Sort: pageOrder<%.Title%>(s.Terms), Limit: s.Limit, ByGrps: s.ByGrps, InSub: s.InSub, SkipTag: s.SkipTag,
 		SelectCols: <%.Pkg%>.FzPageCols(s.Cols)}
@@ -181,7 +184,10 @@ func typedPageOrder<%.Title%>(terms []fzTerm) <%.Pkg%>.FzTypedPageOrder {
 }
 
 func (a *<%.Pkg%>API) TypedPage(ctx context.Context, terms []fzTerm, after fzCursor, limit int64) ([]fzTRow, error) {
-	cur, _ := after.(<%.Pkg%>.FzTypedPageSeek) // nil: the zero cursor, the first page
+	var cur <%.Pkg%>.FzTypedPageSeek // the zero cursor is the first page
+	if after != nil {
+		cur = after.(<%.Pkg%>.FzTypedPageSeek)
+	}
 	return fromTRows<%.Title%>(a.q.FzTypedPage(ctx, cur, typedPageOrder<%.Title%>(terms), limit))
 }
 

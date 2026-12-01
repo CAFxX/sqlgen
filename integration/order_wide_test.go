@@ -94,7 +94,10 @@ func TestRealEngineWidestOrder(t *testing.T) {
 		pgOrder, myOrder := pgq.WideRowsOrderOf(pgTerms...), myq.WideRowsOrderOf(myTerms...)
 		page := func(after any) (rs []row, next any, err error) { // a cursor of the engine's package; nil is the first page
 			if e.isPG() {
-				cur, _ := after.(pgq.WideRowsSeek)
+				var cur pgq.WideRowsSeek // the zero cursor is the first page
+				if after != nil {
+					cur = after.(pgq.WideRowsSeek)
+				}
 				r, err := pgq.New(db).WideRows(ctxT(t), pgq.WideRowsParams{After: cur, Sort: pgOrder, Limit: 7})
 				for _, w := range r {
 					rs = append(rs, row{w.C1, w.C2, w.C3, w.C4, w.C5, w.C6, w.C7, w.C8, w.C9, w.C10, w.C11, w.ID})
@@ -104,7 +107,10 @@ func TestRealEngineWidestOrder(t *testing.T) {
 				}
 				return rs, next, err
 			}
-			cur, _ := after.(myq.WideRowsSeek)
+			var cur myq.WideRowsSeek
+			if after != nil {
+				cur = after.(myq.WideRowsSeek)
+			}
 			r, err := myq.New(db).WideRows(ctxT(t), myq.WideRowsParams{After: cur, Sort: myOrder, Limit: 7})
 			for _, w := range r {
 				rs = append(rs, row{w.C1, w.C2, w.C3, w.C4, w.C5, w.C6, w.C7, w.C8, w.C9, w.C10, w.C11, w.ID})

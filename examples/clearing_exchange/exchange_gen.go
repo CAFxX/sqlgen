@@ -2977,8 +2977,8 @@ func QueryRiskPositionsPageSeekAt(order QueryRiskPositionsPageOrder, key QueryRi
 	return QueryRiskPositionsPageSeek{runtime.NewSeek(order.o, []any{key.NotionalCents, key.UnrealizedPnlCents, key.UpdatedSeq, key.PositionID})}
 }
 
-// QueryRiskPositionsPageSeekAfter returns the cursor positioned after row in the sort order order: the page that follows
-// the page row ended, when that page was sorted by order.
+// QueryRiskPositionsPageSeekAfter returns the cursor positioned after row in the sort order order: the rows that follow row
+// when the rows are sorted by order. Use it with that same order as the statement's sort.
 func QueryRiskPositionsPageSeekAfter(row RiskPositionView, order QueryRiskPositionsPageOrder) QueryRiskPositionsPageSeek {
 	return QueryRiskPositionsPageSeek{runtime.NewSeek(order.o, []any{row.NotionalCents, row.UnrealizedPnlCents, row.UpdatedSeq, row.PositionID})}
 }

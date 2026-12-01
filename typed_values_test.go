@@ -213,3 +213,38 @@ func TestPerStatementNamesStartWithTheStatementName(t *testing.T) {
 		t.Error("the scalar statement's SeekAfter must take the value")
 	}
 }
+
+// An sqlgen.Order column is matched to the output column it names (its expression first, then its name or
+// alias), so the cursor reads the field of that column and no other; a name that two columns answer to, a
+// column listed twice, and a result_type spelled like a generated name are generate-time errors.
+func TestOrderColumnsAreMatchedExactly(t *testing.T) {
+	src, err := genYAML("sqlite", `  - name: J
+    kind: many
+    sql: |
+      SELECT a.id:int64, b.id AS bid:int64, a.v:int64 FROM a JOIN b ON b.a_id = a.id WHERE :After:sqlgen.Seek ORDER BY :Sort:sqlgen.Order(a.v, b.id)
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(src), "[]any{row.V, row.Bid}") {
+		t.Errorf("the cursor of Order(a.v, b.id) must read V and Bid:\n%s", src)
+	}
+	for name, tc := range map[string]struct{ stmts, want string }{
+		"column twice": {`  - name: D
+    kind: many
+    sql: |
+      SELECT x:int64, id:int64 FROM a WHERE :After:sqlgen.Seek ORDER BY :Sort:sqlgen.Order(x, x, id)
+`, "twice"},
+		"result_type of a generated name": {`  - name: A
+    kind: many
+    result_type: ACols
+    sql: |
+      SELECT x:int64, id:int64 FROM a WHERE :After:sqlgen.Seek ORDER BY :Sort:sqlgen.Order(x, id)
+`, "collides with a name generated for statement A"},
+	} {
+		_, err := genYAML("sqlite", tc.stmts)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v, want one containing %q", name, err, tc.want)
+		}
+	}
+}

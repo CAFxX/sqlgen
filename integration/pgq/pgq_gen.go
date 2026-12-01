@@ -1254,8 +1254,8 @@ func PageItemsSeekAt(order PageItemsOrder, key PageItemsSeekKey) PageItemsSeek {
 	return PageItemsSeek{runtime.NewSeek(order.o, []any{key.Score, key.ID})}
 }
 
-// PageItemsSeekAfter returns the cursor positioned after row in the sort order order: the page that follows
-// the page row ended, when that page was sorted by order.
+// PageItemsSeekAfter returns the cursor positioned after row in the sort order order: the rows that follow row
+// when the rows are sorted by order. Use it with that same order as the statement's sort.
 func PageItemsSeekAfter(row PagedItem, order PageItemsOrder) PageItemsSeek {
 	return PageItemsSeek{runtime.NewSeek(order.o, []any{row.Score, row.ID})}
 }
@@ -1525,8 +1525,8 @@ func WideRowsSeekAt(order WideRowsOrder, key WideRowsSeekKey) WideRowsSeek {
 	return WideRowsSeek{runtime.NewSeek(order.o, []any{key.C1, key.C2, key.C3, key.C4, key.C5, key.C6, key.C7, key.C8, key.C9, key.C10, key.C11, key.ID})}
 }
 
-// WideRowsSeekAfter returns the cursor positioned after row in the sort order order: the page that follows
-// the page row ended, when that page was sorted by order.
+// WideRowsSeekAfter returns the cursor positioned after row in the sort order order: the rows that follow row
+// when the rows are sorted by order. Use it with that same order as the statement's sort.
 func WideRowsSeekAfter(row Wide, order WideRowsOrder) WideRowsSeek {
 	return WideRowsSeek{runtime.NewSeek(order.o, []any{row.C1, row.C2, row.C3, row.C4, row.C5, row.C6, row.C7, row.C8, row.C9, row.C10, row.C11, row.ID})}
 }

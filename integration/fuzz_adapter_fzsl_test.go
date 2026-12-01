@@ -116,7 +116,10 @@ func pageOrderFzsl(terms []fzTerm) fzsl.FzPageOrder {
 }
 
 func pageParamsFzsl(s fzPageArgs) fzsl.FzPageParams {
-	after, _ := s.After.(fzsl.FzPageSeek) // nil: the zero cursor, the first page
+	var after fzsl.FzPageSeek // the zero cursor is the first page
+	if s.After != nil {
+		after = s.After.(fzsl.FzPageSeek)
+	}
 	return fzsl.FzPageParams{Lo: s.Lo, Grps: s.Grps, After: after, Sub: buildSubFzsl(s.Sub), ExTag: s.ExTag,
 		Sort: pageOrderFzsl(s.Terms), Limit: s.Limit, ByGrps: s.ByGrps, InSub: s.InSub, SkipTag: s.SkipTag,
 		SelectCols: fzsl.FzPageCols(s.Cols)}
@@ -183,7 +186,10 @@ func typedPageOrderFzsl(terms []fzTerm) fzsl.FzTypedPageOrder {
 }
 
 func (a *fzslAPI) TypedPage(ctx context.Context, terms []fzTerm, after fzCursor, limit int64) ([]fzTRow, error) {
-	cur, _ := after.(fzsl.FzTypedPageSeek) // nil: the zero cursor, the first page
+	var cur fzsl.FzTypedPageSeek // the zero cursor is the first page
+	if after != nil {
+		cur = after.(fzsl.FzTypedPageSeek)
+	}
 	return fromTRowsFzsl(a.q.FzTypedPage(ctx, cur, typedPageOrderFzsl(terms), limit))
 }
 

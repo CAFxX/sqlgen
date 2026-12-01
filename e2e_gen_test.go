@@ -1479,8 +1479,8 @@ func PageUsersSeekAt(order PageUsersOrder, key PageUsersSeekKey) PageUsersSeek {
 	return PageUsersSeek{runtime.NewSeek(order.o, []any{key.Role, key.Score, key.ID})}
 }
 
-// PageUsersSeekAfter returns the cursor positioned after row in the sort order order: the page that follows
-// the page row ended, when that page was sorted by order.
+// PageUsersSeekAfter returns the cursor positioned after row in the sort order order: the rows that follow row
+// when the rows are sorted by order. Use it with that same order as the statement's sort.
 func PageUsersSeekAfter(row PageUsersRow, order PageUsersOrder) PageUsersSeek {
 	return PageUsersSeek{runtime.NewSeek(order.o, []any{row.Role, row.Score, row.ID})}
 }
@@ -4353,8 +4353,8 @@ func PageQuadSeekAt(order PageQuadOrder, key PageQuadSeekKey) PageQuadSeek {
 	return PageQuadSeek{runtime.NewSeek(order.o, []any{key.GroupKey, key.Priority, key.CreatedTs, key.ID})}
 }
 
-// PageQuadSeekAfter returns the cursor positioned after row in the sort order order: the page that follows
-// the page row ended, when that page was sorted by order.
+// PageQuadSeekAfter returns the cursor positioned after row in the sort order order: the rows that follow row
+// when the rows are sorted by order. Use it with that same order as the statement's sort.
 func PageQuadSeekAfter(row QuadItem, order PageQuadOrder) PageQuadSeek {
 	return PageQuadSeek{runtime.NewSeek(order.o, []any{row.GroupKey, row.Priority, row.CreatedTs, row.ID})}
 }

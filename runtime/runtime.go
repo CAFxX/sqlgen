@@ -383,14 +383,23 @@ const (
 // per-statement type (<Stmt>Order) that users hold; the zero Order sorts by the tie-breaker column ascending.
 type Order uint64
 
-// Asc encodes a 0-based sortable column index as an ascending sort term.
+// Asc encodes a 0-based sortable column index as an ascending sort term. An index of MaxOrderCols or more
+// has no term: it encodes as the zero term, which PackOrder marks invalid (the encoding must not wrap
+// around into the term of another column).
 func Asc(colIdx uint8) uint8 {
-	return ((colIdx + 1) << 1) | 0
+	if colIdx >= MaxOrderCols {
+		return 0
+	}
+	return (colIdx + 1) << 1
 }
 
-// Desc encodes a 0-based sortable column index as a descending sort term.
+// Desc encodes a 0-based sortable column index as a descending sort term (the zero term, as Asc, for an
+// index of MaxOrderCols or more).
 func Desc(colIdx uint8) uint8 {
-	return ((colIdx + 1) << 1) | 1
+	if colIdx >= MaxOrderCols {
+		return 0
+	}
+	return (colIdx+1)<<1 | 1
 }
 
 // orderInvalidBit marks a packed Order built from an invalid term list (see PackOrder). It sits above the

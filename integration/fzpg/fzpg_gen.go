@@ -1903,8 +1903,8 @@ func FzPageSeekAt(order FzPageOrder, key FzPageSeekKey) FzPageSeek {
 	return FzPageSeek{runtime.NewSeek(order.o, []any{key.Grp, key.K1, key.K2, key.K3, key.K4, key.K5, key.K6, key.K7, key.K8, key.Tag, key.Tag2, key.ID})}
 }
 
-// FzPageSeekAfter returns the cursor positioned after row in the sort order order: the page that follows
-// the page row ended, when that page was sorted by order.
+// FzPageSeekAfter returns the cursor positioned after row in the sort order order: the rows that follow row
+// when the rows are sorted by order. Use it with that same order as the statement's sort.
 func FzPageSeekAfter(row FzRow, order FzPageOrder) FzPageSeek {
 	return FzPageSeek{runtime.NewSeek(order.o, []any{row.Grp, row.K1, row.K2, row.K3, row.K4, row.K5, row.K6, row.K7, row.K8, row.Tag, row.Tag2, row.ID})}
 }
@@ -4762,8 +4762,8 @@ func FzTypedPageSeekAt(order FzTypedPageOrder, key FzTypedPageSeekKey) FzTypedPa
 	return FzTypedPageSeek{runtime.NewSeek(order.o, []any{key.F64, key.I32, key.Flag, key.ID})}
 }
 
-// FzTypedPageSeekAfter returns the cursor positioned after row in the sort order order: the page that follows
-// the page row ended, when that page was sorted by order.
+// FzTypedPageSeekAfter returns the cursor positioned after row in the sort order order: the rows that follow row
+// when the rows are sorted by order. Use it with that same order as the statement's sort.
 func FzTypedPageSeekAfter(row FzTypedRow, order FzTypedPageOrder) FzTypedPageSeek {
 	return FzTypedPageSeek{runtime.NewSeek(order.o, []any{row.F64, row.I32, row.Flag, row.ID})}
 }

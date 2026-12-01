@@ -498,8 +498,8 @@ func ListMembersPaginatedSeekAt(order ListMembersPaginatedOrder, key ListMembers
 	return ListMembersPaginatedSeek{runtime.NewSeek(order.o, []any{key.Role, key.Score, key.CreatedAt, key.ID})}
 }
 
-// ListMembersPaginatedSeekAfter returns the cursor positioned after row in the sort order order: the page that follows
-// the page row ended, when that page was sorted by order.
+// ListMembersPaginatedSeekAfter returns the cursor positioned after row in the sort order order: the rows that follow row
+// when the rows are sorted by order. Use it with that same order as the statement's sort.
 func ListMembersPaginatedSeekAfter(row MemberItem, order ListMembersPaginatedOrder) ListMembersPaginatedSeek {
 	return ListMembersPaginatedSeek{runtime.NewSeek(order.o, []any{row.Role, row.Score, row.CreatedAt, row.ID})}
 }

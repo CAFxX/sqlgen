@@ -139,7 +139,7 @@ func TestMaxRowsPerBatchDefaultsAndWireLimits(t *testing.T) {
 	}
 }
 
-type testTerm uint8 // stands in for a generated per-statement <Stmt>SortTerm
+type testTerm uint8 // stands in for a generated per-statement <Stmt>OrderTerm
 
 func TestPackOrderMarksInvalidTermLists(t *testing.T) {
 	valid := [][]testTerm{
@@ -247,5 +247,20 @@ func TestAppendSeekArgsChecksTheOrderAndTheCursor(t *testing.T) {
 	// A cursor built from an invalid order never matches a valid one.
 	if err := AppendSeekArgs(&dst, DialectDollar, "S", cols, asc, NewSeek(bad, []any{1, 2, 3})); !errors.Is(err, ErrInvalidArgument) {
 		t.Errorf("a cursor of an invalid order: err = %v", err)
+	}
+}
+
+// A column index that does not fit a term must not wrap around into the term of another column.
+func TestAscDescDoNotWrapAround(t *testing.T) {
+	for _, idx := range []uint8{MaxOrderCols, 60, 127, 128, 129, 200, 254, 255} {
+		if Asc(idx) != 0 || Desc(idx) != 0 {
+			t.Errorf("Asc/Desc(%d) = %d/%d, want the zero term", idx, Asc(idx), Desc(idx))
+		}
+		if OrderValid(PackOrder(MaxOrderCols, Asc(idx))) {
+			t.Errorf("an order with column %d must be invalid", idx)
+		}
+	}
+	if Asc(0) != 2 || Desc(MaxOrderCols-1) != (MaxOrderCols<<1|1) {
+		t.Errorf("valid terms changed: Asc(0)=%d Desc(%d)=%d", Asc(0), MaxOrderCols-1, Desc(MaxOrderCols-1))
 	}
 }

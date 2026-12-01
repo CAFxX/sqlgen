@@ -2538,14 +2538,31 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 			if dot := strings.LastIndexByte(rawRef, '.'); dot >= 0 {
 				shortRef = rawRef[dot+1:]
 			}
+			// The column is named by its expression ("b.id"), its output name or alias, or its output name
+			// without the qualifier, in that order of preference; the first kind that matches decides, and
+			// two columns of that kind are an error (the cursor would otherwise read the wrong row field).
 			matchedIdx := -1
-			for idx, col := range cs.Cols {
-				if col.CondFlag != "" {
-					continue
-				}
-				if strings.EqualFold(col.SQLExpr, rawRef) || strings.EqualFold(col.RawName, rawRef) || strings.EqualFold(col.RawName, shortRef) {
+			for _, kind := range []func(c colDef) bool{
+				func(c colDef) bool { return strings.EqualFold(c.SQLExpr, rawRef) || strings.EqualFold(selectItemExpr(c.SQLExpr), rawRef) },
+				func(c colDef) bool { return strings.EqualFold(c.RawName, rawRef) },
+				func(c colDef) bool { return strings.EqualFold(c.RawName, shortRef) },
+			} {
+				for idx, col := range cs.Cols {
+					if col.CondFlag != "" || !kind(col) {
+						continue
+					}
+					if matchedIdx >= 0 {
+						return nil, fmt.Errorf("statement %s: sqlgen.Order column %q matches the output columns %s and %s; write the expression of the one you mean (for example %s)", spec.Name, rawRef, cs.Cols[matchedIdx].FieldName, col.FieldName, cs.Cols[matchedIdx].SQLExpr)
+					}
 					matchedIdx = idx
+				}
+				if matchedIdx >= 0 {
 					break
+				}
+			}
+			for _, prev := range cs.OrderCols {
+				if prev.ColIdx == matchedIdx {
+					return nil, fmt.Errorf("statement %s: sqlgen.Order lists the column %q twice", spec.Name, rawRef)
 				}
 			}
 			if matchedIdx < 0 {
@@ -3263,6 +3280,25 @@ func Generate(cfg Config) ([]byte, error) {
 		}
 	}
 
+	// A result_type or tuple struct spelled like a name generated for a statement (<Stmt>Cols, <Stmt>Order,
+	// <Stmt>Seek, ...) would redeclare it: an error here instead of a generated file that does not compile.
+	generated := map[string]string{}
+	for _, cs := range compiled {
+		for _, n := range cs.generatedTypeNames() {
+			generated[n] = cs.Name
+		}
+	}
+	for _, n := range rowStructOrder {
+		if owner, clash := generated[n]; clash {
+			return nil, fmt.Errorf("sqlgen: result_type %q collides with a name generated for statement %s; rename the result_type", n, owner)
+		}
+	}
+	for _, n := range tupleStructOrder {
+		if owner, clash := generated[n]; clash {
+			return nil, fmt.Errorf("sqlgen: tuple struct %q collides with a name generated for statement %s; rename the struct", n, owner)
+		}
+	}
+
 	// Emit result row struct definitions
 	for _, rName := range rowStructOrder {
 		cols := rowStructs[rName]
@@ -3560,6 +3596,38 @@ func emitSlotArgExpansion(b *bytes.Buffer, cs *compiledStmt, blk *parsedBlock, p
 	}
 }
 
+// generatedTypeNames are the exported package-level types and functions generated for the statement besides
+// its methods: the params structs, the mask, order and cursor types and their constructors.
+func (cs *compiledStmt) generatedTypeNames() []string {
+	n := cs.Name
+	var names []string
+	if cs.StructArgs {
+		names = append(names, n+"Params")
+		if cs.HasArgs {
+			names = append(names, n+"PipelineParams")
+		}
+	}
+	if cs.Kind == KindSubquery || (cs.Kind != KindExec && cs.StmtVerb == runtime.VerbSelect) {
+		names = append(names, n+"Query")
+	}
+	if cs.SelectCols {
+		names = append(names, n+"Cols", n+"ColsAll")
+	}
+	if cs.HasOrder {
+		names = append(names, n+"Order", n+"OrderCol", n+"OrderTerm", n+"OrderOf")
+	}
+	if cs.HasSeek {
+		names = append(names, n+"Seek", n+"SeekKey", n+"SeekAt", n+"SeekAfter")
+	}
+	return names
+}
+
+// aliasSuffix matches the "AS alias" that ends a select item.
+var aliasSuffix = regexp.MustCompile(`(?i)\s+AS\s+[^\s]+$`)
+
+// selectItemExpr is a select item without its trailing "AS alias".
+func selectItemExpr(item string) string { return strings.TrimSpace(aliasSuffix.ReplaceAllString(item, "")) }
+
 // emitMaskCheck emits, at the start of a params expansion, the check that SelectCols holds only bits of the
 // statement's columns (a bit the statement does not have is an error, not silently ignored).
 func emitMaskCheck(b *bytes.Buffer, cs *compiledStmt) {
@@ -3633,8 +3701,8 @@ func emitSeekConstructors(b *bytes.Buffer, cs *compiledStmt) {
 	if cs.RowTypeName == "" {
 		return
 	}
-	fmt.Fprintf(b, "// %sSeekAfter returns the cursor positioned after row in the sort order order: the page that follows\n", tag)
-	b.WriteString("// the page row ended, when that page was sorted by order.\n")
+	fmt.Fprintf(b, "// %sSeekAfter returns the cursor positioned after row in the sort order order: the rows that follow row\n", tag)
+	b.WriteString("// when the rows are sorted by order. Use it with that same order as the statement's sort.\n")
 	fmt.Fprintf(b, "func %sSeekAfter(row %s, order %sOrder) %sSeek {\n", tag, cs.RowTypeName, tag, tag)
 	rowVals := make([]string, len(cs.OrderCols))
 	for i, oc := range cs.OrderCols {
@@ -3830,7 +3898,7 @@ func emitStatementCode(
 		// 0 is the canonical "every column": the static SQL, fast slot and one variant cover it.
 		fmt.Fprintf(b, "\tcolMask = uint64(p.SelectCols & %sColsAll)\n", cs.Name)
 		if bits := cs.ForcedCols; bits != 0 {
-			// The sort/cursor columns (Seek<Name>(row) builds the next cursor from them) and the columns the
+			// The sort/cursor columns (<Name>SeekAfter(row, order) builds the next cursor from them) and the columns the
 			// SQL names outside the select list are always selected.
 			fmt.Fprintf(b, "\tif colMask != 0 {\n\t\tcolMask |= %#x\n\t}\n", bits)
 		}
