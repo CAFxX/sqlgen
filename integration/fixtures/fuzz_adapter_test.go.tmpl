@@ -94,25 +94,30 @@ func var<%.Title%>(
 func searchParams<%.Title%>(s fzSearchArgs) <%.Pkg%>.FzSearchParams {
 	p := <%.Pkg%>.FzSearchParams{Lo: s.Lo, Grp: s.Grp, Grps: s.Grps, Tags: s.Tags, NoteLike: s.NoteLike, Hi: s.Hi,
 		ByGrp: s.ByGrp, ByGrps: s.ByGrps, ByTags: s.ByTags, FilterNote: s.FilterNote, NoteNull: s.NoteNull,
-		ByPairs: s.ByPairs, Narrow: s.Narrow, HiK4: s.HiK4, SelectCols: s.SelectCols}
+		ByPairs: s.ByPairs, Narrow: s.Narrow, HiK4: s.HiK4, SelectCols: <%.Pkg%>.FzSearchCols(s.SelectCols)}
 	for _, pr := range s.Pairs {
 		p.Pairs = append(p.Pairs, <%.Pkg%>.FzPair{Grp: pr[0], K2: pr[1]})
 	}
 	return p
 }
 
-func pageParams<%.Title%>(s fzPageArgs) <%.Pkg%>.FzPageParams {
-	var terms []<%.Pkg%>.FzPageSortTerm
-	for _, t := range s.Terms {
+func pageOrder<%.Title%>(terms []fzTerm) <%.Pkg%>.FzPageOrder {
+	var ts []<%.Pkg%>.FzPageOrderTerm
+	for _, t := range terms {
 		if t.Desc {
-			terms = append(terms, <%.Pkg%>.FzPageSortCol(t.Col).Desc())
+			ts = append(ts, <%.Pkg%>.FzPageOrderCol(t.Col).Desc())
 		} else {
-			terms = append(terms, <%.Pkg%>.FzPageSortCol(t.Col).Asc())
+			ts = append(ts, <%.Pkg%>.FzPageOrderCol(t.Col).Asc())
 		}
 	}
-	return <%.Pkg%>.FzPageParams{Lo: s.Lo, Grps: s.Grps, After: s.After, Sub: buildSub<%.Title%>(s.Sub), ExTag: s.ExTag,
-		Sort: <%.Pkg%>.OrderFzPage(terms...), Limit: s.Limit, ByGrps: s.ByGrps, InSub: s.InSub, SkipTag: s.SkipTag,
-		SelectCols: s.Cols}
+	return <%.Pkg%>.FzPageOrderOf(ts...)
+}
+
+func pageParams<%.Title%>(s fzPageArgs) <%.Pkg%>.FzPageParams {
+	after, _ := s.After.(<%.Pkg%>.FzPageSeek) // nil: the zero cursor, the first page
+	return <%.Pkg%>.FzPageParams{Lo: s.Lo, Grps: s.Grps, After: after, Sub: buildSub<%.Title%>(s.Sub), ExTag: s.ExTag,
+		Sort: pageOrder<%.Title%>(s.Terms), Limit: s.Limit, ByGrps: s.ByGrps, InSub: s.InSub, SkipTag: s.SkipTag,
+		SelectCols: <%.Pkg%>.FzPageCols(s.Cols)}
 }
 
 func (a *<%.Pkg%>API) SearchV(ctx context.Context, s fzSearchArgs) fzVar {
@@ -163,20 +168,25 @@ func (a *<%.Pkg%>API) TypedSearch(ctx context.Context, s fzTSearch) ([]fzTRow, e
 		ByBin: s.ByBlob, NiAtLeast: s.NiAtLeast}))
 }
 
-func (a *<%.Pkg%>API) TypedPage(ctx context.Context, terms []fzTerm, after runtime.Seek, limit int64) ([]fzTRow, error) {
-	var ts []<%.Pkg%>.FzTypedPageSortTerm
+func typedPageOrder<%.Title%>(terms []fzTerm) <%.Pkg%>.FzTypedPageOrder {
+	var ts []<%.Pkg%>.FzTypedPageOrderTerm
 	for _, t := range terms {
 		if t.Desc {
-			ts = append(ts, <%.Pkg%>.FzTypedPageSortCol(t.Col).Desc())
+			ts = append(ts, <%.Pkg%>.FzTypedPageOrderCol(t.Col).Desc())
 		} else {
-			ts = append(ts, <%.Pkg%>.FzTypedPageSortCol(t.Col).Asc())
+			ts = append(ts, <%.Pkg%>.FzTypedPageOrderCol(t.Col).Asc())
 		}
 	}
-	return fromTRows<%.Title%>(a.q.FzTypedPage(ctx, after, <%.Pkg%>.OrderFzTypedPage(ts...), limit))
+	return <%.Pkg%>.FzTypedPageOrderOf(ts...)
 }
 
-func (a *<%.Pkg%>API) TypedCursor(r fzTRow) runtime.Seek {
-	return <%.Pkg%>.SeekFzTypedPage(<%.Pkg%>.FzTypedRow{ID: r.ID, I32: r.I32, F64: r.F64, Flag: r.Flag, Bin: r.Blob, Ni: r.NI})
+func (a *<%.Pkg%>API) TypedPage(ctx context.Context, terms []fzTerm, after fzCursor, limit int64) ([]fzTRow, error) {
+	cur, _ := after.(<%.Pkg%>.FzTypedPageSeek) // nil: the zero cursor, the first page
+	return fromTRows<%.Title%>(a.q.FzTypedPage(ctx, cur, typedPageOrder<%.Title%>(terms), limit))
+}
+
+func (a *<%.Pkg%>API) TypedCursor(r fzTRow, terms []fzTerm) fzCursor {
+	return <%.Pkg%>.FzTypedPageSeekAfter(<%.Pkg%>.FzTypedRow{ID: r.ID, I32: r.I32, F64: r.F64, Flag: r.Flag, Bin: r.Blob, Ni: r.NI}, typedPageOrder<%.Title%>(terms))
 }
 
 func (a *<%.Pkg%>API) Insert(ctx context.Context, v fzIns, rows []fzRow) (int64, error) {
@@ -245,7 +255,7 @@ func (a *<%.Pkg%>API) Search(ctx context.Context, s fzSearchArgs) ([]fzRow, erro
 }
 
 func (a *<%.Pkg%>API) Narrow(ctx context.Context, minID int64, byGrp bool, grp int64, cols uint64) ([]fzRow, error) {
-	rows, err := a.q.FzNarrow(ctx, <%.Pkg%>.FzNarrowParams{MinID: minID, Grp: grp, ByGrp: byGrp, SelectCols: cols})
+	rows, err := a.q.FzNarrow(ctx, <%.Pkg%>.FzNarrowParams{MinID: minID, Grp: grp, ByGrp: byGrp, SelectCols: <%.Pkg%>.FzNarrowCols(cols)})
 	out := make([]fzRow, len(rows))
 	for i, r := range rows {
 		out[i] = fzRow{ID: r.ID, Grp: r.Grp, Tag: r.Tag, Note: r.Note}
@@ -268,7 +278,9 @@ func (a *<%.Pkg%>API) Page(ctx context.Context, s fzPageArgs) ([]fzRow, error) {
 	return fromRows<%.Title%>(a.q.FzPage(ctx, pageParams<%.Title%>(s)))
 }
 
-func (a *<%.Pkg%>API) Cursor(r fzRow) runtime.Seek { return <%.Pkg%>.SeekFzPage(toRow<%.Title%>(r)) }
+func (a *<%.Pkg%>API) Cursor(r fzRow, terms []fzTerm) fzCursor {
+	return <%.Pkg%>.FzPageSeekAfter(toRow<%.Title%>(r), pageOrder<%.Title%>(terms))
+}
 
 func (a *<%.Pkg%>API) Agg(ctx context.Context, pick *fzSub, byTag bool, tag string) ([]fzAggRow, error) {
 	rows, err := a.q.FzAgg(ctx, <%.Pkg%>.FzAggParams{Pick: buildSub<%.Title%>(pick), Tag: tag, ByTag: byTag})
@@ -286,7 +298,7 @@ func (a *<%.Pkg%>API) Subs(ctx context.Context, sa, sb *fzSub, lo int64, exclude
 
 func (a *<%.Pkg%>API) Join(ctx context.Context, peerOff, minID int64, withPeer, byGrp bool, grp int64, cols uint64) ([]fzJoinRow, error) {
 	rows, err := a.q.FzJoin(ctx, <%.Pkg%>.FzJoinParams{PeerOff: peerOff, MinID: minID, Grp: grp, WithPeer: withPeer,
-		ByGrp: byGrp, SelectCols: cols})
+		ByGrp: byGrp, SelectCols: <%.Pkg%>.FzJoinCols(cols)})
 	out := make([]fzJoinRow, len(rows))
 	for i, r := range rows {
 		out[i] = fzJoinRow{r.ID, r.Grp, r.K1, r.PeerID, r.PeerTag}

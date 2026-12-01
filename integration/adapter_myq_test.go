@@ -99,9 +99,9 @@ func (a *myqAPI) Page(ctx context.Context, orgID int64, scoreDesc, idDesc bool, 
 	if idDesc {
 		id = myq.PageItemsOrderByID.Desc()
 	}
-	order := myq.OrderPageItems(sc, id)
+	order := myq.PageItemsOrderOf(sc, id)
 	var all []item
-	var cursor runtime.Seek
+	var cursor myq.PageItemsSeek
 	for {
 		page, err := a.q.PageItems(ctx, myq.PageItemsParams{OrgID: orgID, After: cursor, Sort: order, Limit: limit})
 		if err != nil {
@@ -113,7 +113,7 @@ func (a *myqAPI) Page(ctx context.Context, orgID int64, scoreDesc, idDesc bool, 
 		if int64(len(page)) < limit {
 			return all, nil
 		}
-		cursor = myq.SeekPageItems(page[len(page)-1])
+		cursor = myq.PageItemsSeekAfter(page[len(page)-1], order)
 	}
 }
 func (a *myqAPI) AddScore(ctx context.Context, orgID, delta int64, ids []int64) (int64, error) {

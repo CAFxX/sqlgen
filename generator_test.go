@@ -539,11 +539,12 @@ func TestPostgresSQLGeneration(t *testing.T) {
 		t.Fatalf("SelectUserProfileSubset Postgres SQL mismatch:\ngot:  %q\nwant: %q", got, wantQ3)
 	}
 
+	descScore := PageUsersOrderOf(PageUsersOrderByScore.Desc())
 	cteSub := PageUsersQuery(PageUsersParams{
 		RoleFilter: true,
 		FilterRole: "admin",
-		Order:      OrderPageUsers(PageUsersOrderByScore.Desc()),
-		Seek:       NewSeekPageUsers("admin", 50, 5),
+		Order:      descScore,
+		Seek:       PageUsersSeekAt(descScore, PageUsersSeekKey{Role: "admin", Score: 50, ID: 5}),
 		Limit:      10,
 	})
 	idSub := SubUserIDsByScoreQuery(30)
@@ -801,19 +802,19 @@ func TestE2EKeysetPaginationUniformAndMixedOrders(t *testing.T) {
 
 	orders := []struct {
 		name  string
-		order runtime.Order
+		order PageUsersOrder
 	}{
 		{
 			name:  "Uniform ASC, ASC (score ASC, id ASC)",
-			order: OrderPageUsers(PageUsersOrderByScore.Asc(), PageUsersOrderByID.Asc()),
+			order: PageUsersOrderOf(PageUsersOrderByScore.Asc(), PageUsersOrderByID.Asc()),
 		},
 		{
 			name:  "Uniform DESC, DESC (score DESC, auto-tiebreaker id DESC)",
-			order: OrderPageUsers(PageUsersOrderByScore.Desc()),
+			order: PageUsersOrderOf(PageUsersOrderByScore.Desc()),
 		},
 		{
 			name:  "Mixed ASC, DESC, ASC (role ASC, score DESC, id ASC)",
-			order: OrderPageUsers(PageUsersOrderByRole.Asc(), PageUsersOrderByScore.Desc(), PageUsersOrderByID.Asc()),
+			order: PageUsersOrderOf(PageUsersOrderByRole.Asc(), PageUsersOrderByScore.Desc(), PageUsersOrderByID.Asc()),
 		},
 	}
 
@@ -828,11 +829,11 @@ func TestE2EKeysetPaginationUniformAndMixedOrders(t *testing.T) {
 			}
 
 			// The sort/cursor columns (role, score, id) are always selected, so a SelectCols mask that leaves
-			// them out still paginates: SeekPageUsers(lastRow) used to build the cursor from zeroed fields
+			// them out still paginates: PageUsersSeekAfter(lastRow, order) used to build the cursor from zeroed fields
 			// (ASC looped forever, DESC stopped after page 1).
-			for _, mask := range []uint64{0, PageUsersColEmail, PageUsersColScore} {
+			for _, mask := range []PageUsersCols{0, PageUsersColEmail, PageUsersColScore} {
 				var collected []PageUsersRow
-				var seek runtime.Seek
+				var seek PageUsersSeek
 				for page := 0; page < 10; page++ {
 					pageRows, err := q.PageUsers(ctx, PageUsersParams{
 						Seek:       seek,
@@ -848,7 +849,7 @@ func TestE2EKeysetPaginationUniformAndMixedOrders(t *testing.T) {
 					}
 					collected = append(collected, pageRows...)
 					lastRow := pageRows[len(pageRows)-1]
-					seek = SeekPageUsers(lastRow)
+					seek = PageUsersSeekAfter(lastRow, tc.order)
 				}
 
 				if len(collected) != len(expectedAll) {
@@ -882,11 +883,12 @@ func TestE2ECurriedQueryComposition(t *testing.T) {
 		}
 	}
 
+	ascScore := PageUsersOrderOf(PageUsersOrderByScore.Asc(), PageUsersOrderByID.Asc())
 	cteSub := PageUsersQuery(PageUsersParams{
 		RoleFilter: true,
 		FilterRole: "admin",
-		Order:      OrderPageUsers(PageUsersOrderByScore.Asc(), PageUsersOrderByID.Asc()),
-		Seek:       NewSeekPageUsers("admin", 20, 2),
+		Order:      ascScore,
+		Seek:       PageUsersSeekAt(ascScore, PageUsersSeekKey{Role: "admin", Score: 20, ID: 2}),
 		Limit:      3,
 	})
 	idSub := SubUserIDsByScoreQuery(40)
@@ -1284,7 +1286,7 @@ func TestPropertyKeysetPaginationEquivalence(t *testing.T) {
 
 	// Test all 16 sort-direction masks over the 4 columns (group_key, priority, created_ts, id)
 	for mask := 0; mask < 16; mask++ {
-		var terms [4]PageQuadSortTerm
+		var terms [4]PageQuadOrderTerm
 		if (mask & 1) == 0 {
 			terms[0] = PageQuadOrderByGroupKey.Asc()
 		} else {
@@ -1305,7 +1307,7 @@ func TestPropertyKeysetPaginationEquivalence(t *testing.T) {
 		} else {
 			terms[3] = PageQuadOrderByID.Desc()
 		}
-		orderSpec := OrderPageQuad(terms[0], terms[1], terms[2], terms[3])
+		orderSpec := PageQuadOrderOf(terms[0], terms[1], terms[2], terms[3])
 
 		// Ground truth: fetch all 250 rows in a single unpaginated query
 		expected, err := q.PageQuad(ctx, PageQuadParams{
@@ -1317,7 +1319,7 @@ func TestPropertyKeysetPaginationEquivalence(t *testing.T) {
 		}
 
 		// Verify Postgres ($1) vs SQLite (?) SQL & parameter count consistency on active Seek
-		sampleSeek := SeekPageQuad(expected[0])
+		sampleSeek := PageQuadSeekAfter(expected[0], orderSpec)
 		curriedParams := PageQuadParams{
 			Seek:  sampleSeek,
 			Order: orderSpec,
@@ -1338,7 +1340,7 @@ func TestPropertyKeysetPaginationEquivalence(t *testing.T) {
 
 		for _, pageSize := range pageSizes {
 			var collected []QuadItem
-			var seek runtime.Seek
+			var seek PageQuadSeek
 			for page := 0; page <= totalRows+2; page++ {
 				rows, err := q.PageQuad(ctx, PageQuadParams{
 					Seek:  seek,
@@ -1352,7 +1354,7 @@ func TestPropertyKeysetPaginationEquivalence(t *testing.T) {
 					break
 				}
 				collected = append(collected, rows...)
-				seek = SeekPageQuad(rows[len(rows)-1])
+				seek = PageQuadSeekAfter(rows[len(rows)-1], orderSpec)
 			}
 			if !slices.Equal(collected, expected) {
 				t.Fatalf("mask=%04b pageSize=%d pagination mismatch (got %d rows, want %d)", mask, pageSize, len(collected), len(expected))
@@ -2118,12 +2120,12 @@ func TestGeneratorHandlesTrickyButValidInputs(t *testing.T) {
 		{"shared result_type with different Order lists", "  - name: A\n    kind: many\n    result_type: M\n    sql: |\n      SELECT name:string, age:int64 FROM t WHERE :After:sqlgen.Seek ORDER BY :Sort:sqlgen.Order(name, age)\n  - name: B\n    kind: many\n    result_type: M\n    sql: |\n      SELECT name:string, age:int64 FROM u WHERE :After:sqlgen.Seek ORDER BY :Sort:sqlgen.Order(age, name)\n",
 			func(t *testing.T, src string) {
 				// One helper set per statement; no row-type-keyed duplicate and no ambiguous row.Seek().
-				for _, want := range []string{"func SeekA(row M) runtime.Seek", "return NewSeekA(row.Name, row.Age)", "func NewSeekA(name string, age int64) runtime.Seek", "func SeekB(row M) runtime.Seek", "return NewSeekB(row.Age, row.Name)", "func NewSeekB(age int64, name string) runtime.Seek", "return runtime.Seek{Values: []any{age, name}}", "AOrderByName", "BOrderByAge"} {
+				for _, want := range []string{"func ASeekAfter(row M, order AOrder) ASeek", "return ASeek{runtime.NewSeek(order.o, []any{row.Name, row.Age})}", "func ASeekAt(order AOrder, key ASeekKey) ASeek", "func BSeekAfter(row M, order BOrder) BSeek", "return BSeek{runtime.NewSeek(order.o, []any{row.Age, row.Name})}", "runtime.NewSeek(order.o, []any{key.Age, key.Name})", "AOrderByName", "BOrderByAge"} {
 					if !strings.Contains(src, want) {
 						t.Errorf("missing %q", want)
 					}
 				}
-				for _, bad := range []string{"SeekM(", ") Seek()", "OrderM(", "MOrderBy"} {
+				for _, bad := range []string{"MSeekAfter(", "MSeek ", ") Seek()", "MOrderOf(", "MOrderBy"} {
 					if strings.Contains(src, bad) {
 						t.Errorf("unexpected row-type-keyed helper %q", bad)
 					}

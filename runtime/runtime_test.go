@@ -846,7 +846,7 @@ func TestPropertyEstimateOpBytesStrictUpperBound(t *testing.T) {
 		in := RenderInput{
 			ColMask:     uint64(rng.IntN((1<<numCols)-1) + 1),
 			FlagMask:    uint64(rng.IntN(2)),
-			OrderSpec:   PackOrder(orderTerms...),
+			OrderSpec:   PackOrder(numOrder, orderTerms...),
 			HasSeek:     rng.IntN(2) == 1,
 			SliceLens:   []int{s1, s2},
 			TupleLens:   []int{t1},
@@ -1094,7 +1094,7 @@ func FuzzEstimateOpBytesUpperBound(f *testing.F) {
 		in := RenderInput{
 			ColMask:     colMask,
 			FlagMask:    flagMask,
-			OrderSpec:   PackOrder(Asc(0), Desc(1)),
+			OrderSpec:   PackOrder(2, Asc(0), Desc(1)),
 			HasSeek:     hasSeek,
 			SliceLens:   []int{sLen},
 			TupleLens:   []int{tLen},
@@ -1395,13 +1395,13 @@ func TestExpandOrderAndSeekAndHelpers(t *testing.T) {
 		t.Fatalf("unexpected default expandOrder: count=%d cols=%v desc=%v", count, cols[:count], desc[:count])
 	}
 
-	spec := PackOrder(Desc(0))
+	spec := PackOrder(3, Desc(0))
 	cols, desc, count, allSame = expandOrder(spec, 3)
 	if count != 2 || cols[0] != 0 || !desc[0] || cols[1] != 2 || !desc[1] || !allSame {
 		t.Fatalf("unexpected single-DESC expandOrder: count=%d cols=%v desc=%v", count, cols[:count], desc[:count])
 	}
 
-	mixedSpec := PackOrder(Asc(0), Desc(1))
+	mixedSpec := PackOrder(3, Asc(0), Desc(1))
 	_, _, count, allSame = expandOrder(mixedSpec, 3)
 	if count != 3 || allSame {
 		t.Fatalf("expected 3 mixed terms, got count=%d allSame=%v", count, allSame)
@@ -1416,25 +1416,30 @@ func TestExpandOrderAndSeekAndHelpers(t *testing.T) {
 		t.Fatalf("expected 0 seek args when hasSeek=false, got %d", n)
 	}
 
-	sEmpty := Seek{}
-	if sEmpty.IsActive() || sEmpty.Count() != 0 {
+	cols3 := []string{"a", "b", "c"}
+	if (Seek{}).IsActive() {
 		t.Fatalf("expected inactive empty Seek")
 	}
-	sGood := Seek{Values: []any{"cat_a", 999, 42}}
-	if !sGood.IsActive() || sGood.Count() != 3 || sGood.Val(0) != "cat_a" {
-		t.Fatalf("unexpected Seek accessors")
+	sGood := NewSeek(spec, []any{"cat_a", 999, 42})
+	sMixed := NewSeek(mixedSpec, []any{"cat_a", 999, 42})
+	if !sGood.IsActive() {
+		t.Fatalf("expected an active Seek")
 	}
 
 	dst := AcquireArgsCap(8)
 	defer ReleaseArgs(dst)
-	AppendSeekArgs(dst, DialectQuestion, spec, 3, sGood.Values)
+	if err := AppendSeekArgs(dst, DialectQuestion, "S", cols3, spec, sGood); err != nil {
+		t.Fatal(err)
+	}
 	wantArgs := []any{"cat_a", 42}
 	if !slices.Equal(*dst, wantArgs) {
 		t.Fatalf("got %v, want %v", *dst, wantArgs)
 	}
 
 	*dst = (*dst)[:0]
-	AppendSeekArgs(dst, DialectQuestion, mixedSpec, 3, sGood.Values)
+	if err := AppendSeekArgs(dst, DialectQuestion, "S", cols3, mixedSpec, sMixed); err != nil {
+		t.Fatal(err)
+	}
 	if len(*dst) != 7 {
 		t.Fatalf("expected 7 expanded seek args for mixed Question, got %d", len(*dst))
 	}
@@ -1536,7 +1541,7 @@ func TestArgAndIndexPoolsAndZeroAllocHotPaths(t *testing.T) {
 	}
 
 	if allocs := testing.AllocsPerRun(100, func() {
-		ord := PackOrder(Asc(0), Desc(1), Asc(2))
+		ord := PackOrder(3, Asc(0), Desc(1), Asc(2))
 		_, _, _, _ = expandOrder(ord, 4)
 	}); allocs != 0 {
 		t.Fatalf("PackOrder/expandOrder allocated %.1f objects", allocs)
@@ -2327,13 +2332,18 @@ func TestPipelineWirePipelinerAndSequentialCoverage(t *testing.T) {
 	// PackOrder, expandOrder, and AppendSeekArgs edge cases
 	_ = PackOrder(0, Asc(0), Desc(0), Asc(1), Asc(2), Asc(3), Asc(4), Asc(5), Asc(6), Asc(7), Asc(8))
 	// A hand-built spec with a repeated column and a column beyond numCols: expandOrder skips both.
-	dupOrderSpec := uint64(Asc(0)) | (uint64(Desc(0)) << orderTermBits) | (uint64(Asc(3)) << (2 * orderTermBits))
+	dupOrderSpec := Order(Asc(0)) | (Order(Desc(0)) << orderTermBits) | (Order(Asc(3)) << (2 * orderTermBits))
 	_, _, _, _ = expandOrder(dupOrderSpec, 3)
-	sevenOrder := PackOrder(Asc(0), Asc(1), Asc(2), Asc(3), Asc(4), Asc(5), Asc(6))
+	sevenOrder := PackOrder(8, Asc(0), Asc(1), Asc(2), Asc(3), Asc(4), Asc(5), Asc(6))
 	_, _, _, _ = expandOrder(sevenOrder, 8)
 	var seekArgs []any
-	AppendSeekArgs(&seekArgs, DialectQuestion, PackOrder(Asc(0), Desc(1)), 3, nil)
-	AppendSeekArgs(&seekArgs, DialectQuestion, PackOrder(Asc(0), Desc(1)), 3, []any{10})
+	cols3 := []string{"a", "b", "c"}
+	if err := AppendSeekArgs(&seekArgs, DialectQuestion, "S", cols3, PackOrder(3, Asc(0), Desc(1)), Seek{}); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("an inactive cursor has no values for 3 sort columns: %v", err)
+	}
+	if err := AppendSeekArgs(&seekArgs, DialectQuestion, "S", cols3, PackOrder(3, Asc(0), Desc(1)), NewSeek(PackOrder(3, Asc(0), Desc(1)), []any{10})); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("a cursor of 1 value for 3 sort columns: %v", err)
+	}
 
 	// Exercise partialProt touch non-head and step-down, plus NewStmtCache small variants/bytes
 	protCache := NewStmtCache(
@@ -2647,7 +2657,7 @@ func BenchmarkZeroAllocHotPath(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		ord := PackOrder[uint8](1, 0x01, 0x82)
+		ord := PackOrder[uint8](2, Asc(0), Desc(1))
 		vk := MakeVariantKey(1, 0b11, 0b1, EncodeOrderKey(ord, true), 4)
 		_ = vk
 		sqlStr := BuildComposedSQL(staticDesc, &in, DialectQuestion)

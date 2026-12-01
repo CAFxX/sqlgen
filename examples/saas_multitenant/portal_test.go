@@ -211,12 +211,12 @@ func TestSaaSMultitenantPortalEndToEnd(t *testing.T) {
 
 	sortConfigs := []struct {
 		name  string
-		order runtime.Order
+		order ListMembersPaginatedOrder
 		cmpFn func(a, b MemberItem) int
 	}{
 		{
 			name: "RoleAsc_ScoreDesc_CreatedAtDesc_IDAsc",
-			order: OrderListMembersPaginated(
+			order: ListMembersPaginatedOrderOf(
 				ListMembersPaginatedOrderByRole.Asc(),
 				ListMembersPaginatedOrderByScore.Desc(),
 				ListMembersPaginatedOrderByCreatedAt.Desc(),
@@ -237,7 +237,7 @@ func TestSaaSMultitenantPortalEndToEnd(t *testing.T) {
 		},
 		{
 			name: "RoleDesc_ScoreAsc_CreatedAtAsc_IDDesc",
-			order: OrderListMembersPaginated(
+			order: ListMembersPaginatedOrderOf(
 				ListMembersPaginatedOrderByRole.Desc(),
 				ListMembersPaginatedOrderByScore.Asc(),
 				ListMembersPaginatedOrderByCreatedAt.Asc(),
@@ -358,8 +358,8 @@ func TestSaaSMultitenantPortalEndToEnd(t *testing.T) {
 		SelectCols: ListMembersPaginatedColID | ListMembersPaginatedColEmail | ListMembersPaginatedColRole,
 	}), func(r MemberItem) error {
 		eachPaged++
-		_ = SeekListMembersPaginated(r)
-		_ = SeekListMembersPaginated(r)
+		_ = ListMembersPaginatedSeekAfter(r, sortConfigs[0].order)
+		_ = ListMembersPaginatedSeekAfter(r, sortConfigs[0].order)
 		return nil
 	}); err != nil || eachPaged != 10 {
 		t.Fatalf("ListMembersPaginatedEach: count=%d, err=%v", eachPaged, err)
@@ -372,10 +372,10 @@ func TestSaaSMultitenantPortalEndToEnd(t *testing.T) {
 	}); !errors.Is(err, errStop) {
 		t.Fatalf("expected errStop from ListMembersPaginatedEach, got %v", err)
 	}
-	if err := runtime.Each(q.ListMembersPaginatedSeq(ctx, ListMembersPaginatedParams{OrgID: 1, After: runtime.Seek{Values: []any{"bad"}}, Sort: sortConfigs[0].order, Limit: 5}), func(r MemberItem) error {
+	if err := runtime.Each(q.ListMembersPaginatedSeq(ctx, ListMembersPaginatedParams{OrgID: 1, After: ListMembersPaginatedSeekAt(sortConfigs[1].order, ListMembersPaginatedSeekKey{}), Sort: sortConfigs[0].order, Limit: 5}), func(r MemberItem) error {
 		return nil
-	}); !errors.Is(err, runtime.ErrInvalidSeek) {
-		t.Fatalf("expected ErrInvalidSeek from ListMembersPaginatedEach, got %v", err)
+	}); !errors.Is(err, runtime.ErrInvalidArgument) {
+		t.Fatalf("expected ErrInvalidArgument from ListMembersPaginatedEach for a cursor of another order, got %v", err)
 	}
 
 	activeQ := ActiveOrgsQuery(plans)
@@ -410,17 +410,17 @@ func TestSaaSMultitenantPortalEndToEnd(t *testing.T) {
 	aciQ := AggregateCohortInvoicesQuery(cohortQ, invStatus)
 	_ = aciQ.AppendArgs(&dummyArgs, runtime.EngineSQLite)
 
-	// Error paths: empty slice & invalid seek arity
+	// Error paths: empty slice & a cursor of another order
 	if _, err := q.SearchMembers(ctx, SearchMembersParams{OrgID: 1, FilterStatuses: true, Statuses: nil}); !errors.Is(err, runtime.ErrEmptySliceParam) {
 		t.Fatalf("expected ErrEmptySliceParam, got %v", err)
 	}
 	if _, err := q.ListMembersPaginated(ctx, ListMembersPaginatedParams{
 		OrgID: 1,
-		After: runtime.Seek{Values: []any{"admin"}}, // wrong arity (1 instead of 4): only a hand-built cursor can have it
+		After: ListMembersPaginatedSeekAt(sortConfigs[1].order, ListMembersPaginatedSeekKey{Role: "admin"}),
 		Sort:  sortConfigs[0].order,
 		Limit: 5,
-	}); !errors.Is(err, runtime.ErrInvalidSeek) {
-		t.Fatalf("expected ErrInvalidSeek, got %v", err)
+	}); !errors.Is(err, runtime.ErrInvalidArgument) {
+		t.Fatalf("expected ErrInvalidArgument, got %v", err)
 	}
 	emptyActiveQ := ActiveOrgsQuery(nil)
 	if _, err := q.AggregateCohortInvoices(ctx, CohortMemberIDsQuery(emptyActiveQ, 0), invStatus); !errors.Is(err, runtime.ErrEmptySliceParam) {

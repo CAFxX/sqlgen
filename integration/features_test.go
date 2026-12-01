@@ -225,11 +225,11 @@ func TestRealEngineSelectColsProjection(t *testing.T) {
 			var err error
 			if e.isPG() {
 				var r []pgq.Item
-				r, err = pgq.New(db).SearchItems(ctx, pgq.SearchItemsParams{SelectCols: p.mask})
+				r, err = pgq.New(db).SearchItems(ctx, pgq.SearchItemsParams{SelectCols: pgq.SearchItemsCols(p.mask)})
 				got = fromItemsPgq(r)
 			} else {
 				var r []myq.Item
-				r, err = myq.New(db).SearchItems(ctx, myq.SearchItemsParams{SelectCols: p.mask})
+				r, err = myq.New(db).SearchItems(ctx, myq.SearchItemsParams{SelectCols: myq.SearchItemsCols(p.mask)})
 				got = fromItemsMyq(r)
 			}
 			if err != nil {
@@ -248,7 +248,7 @@ func TestRealEngineSelectColsProjection(t *testing.T) {
 }
 
 // A SelectCols mask that leaves out the sqlgen.Order columns must still paginate: the sort/cursor columns
-// are always selected, so Seek<Name>(lastRow) builds the next cursor from real values (it used to build it
+// are always selected, so <Name>SeekAfter(lastRow, order) builds the next cursor from real values (it used to build it
 // from zeroed fields: an ASC walk looped, a DESC walk stopped after the first page).
 func TestRealEngineSeekWithSelectColsOmittingSortColumns(t *testing.T) {
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
@@ -270,9 +270,10 @@ func TestRealEngineSeekWithSelectColsOmittingSortColumns(t *testing.T) {
 					id = pgq.PageItemsOrderByID.Desc()
 				}
 				q := pgq.New(db)
-				var cursor runtime.Seek
+				order := pgq.PageItemsOrderOf(id)
+				var cursor pgq.PageItemsSeek
 				for page := 0; page < 10; page++ {
-					r, err := q.PageItems(ctx, pgq.PageItemsParams{OrgID: 1, After: cursor, Sort: pgq.OrderPageItems(id), Limit: limit, SelectCols: pgq.PageItemsColName})
+					r, err := q.PageItems(ctx, pgq.PageItemsParams{OrgID: 1, After: cursor, Sort: order, Limit: limit, SelectCols: pgq.PageItemsColName})
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -282,7 +283,7 @@ func TestRealEngineSeekWithSelectColsOmittingSortColumns(t *testing.T) {
 					if len(r) < limit {
 						break
 					}
-					cursor = pgq.SeekPageItems(r[len(r)-1])
+					cursor = pgq.PageItemsSeekAfter(r[len(r)-1], order)
 				}
 			} else {
 				id := myq.PageItemsOrderByID.Asc()
@@ -290,9 +291,10 @@ func TestRealEngineSeekWithSelectColsOmittingSortColumns(t *testing.T) {
 					id = myq.PageItemsOrderByID.Desc()
 				}
 				q := myq.New(db)
-				var cursor runtime.Seek
+				order := myq.PageItemsOrderOf(id)
+				var cursor myq.PageItemsSeek
 				for page := 0; page < 10; page++ {
-					r, err := q.PageItems(ctx, myq.PageItemsParams{OrgID: 1, After: cursor, Sort: myq.OrderPageItems(id), Limit: limit, SelectCols: myq.PageItemsColName})
+					r, err := q.PageItems(ctx, myq.PageItemsParams{OrgID: 1, After: cursor, Sort: order, Limit: limit, SelectCols: myq.PageItemsColName})
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -302,7 +304,7 @@ func TestRealEngineSeekWithSelectColsOmittingSortColumns(t *testing.T) {
 					if len(r) < limit {
 						break
 					}
-					cursor = myq.SeekPageItems(r[len(r)-1])
+					cursor = myq.PageItemsSeekAfter(r[len(r)-1], order)
 				}
 			}
 			var want []int64
@@ -342,13 +344,21 @@ func TestRealEngineSelectColsKeepsColumnNamedByOrderBy(t *testing.T) {
 		run := func(cols ...uint64) ([]kt, error) {
 			var out []kt
 			if e.isPG() {
-				r, err := pgq.New(db).ScoreByParity(ctx, 0, cols...)
+				var pc []pgq.ScoreByParityCols
+				for _, c := range cols {
+					pc = append(pc, pgq.ScoreByParityCols(c))
+				}
+				r, err := pgq.New(db).ScoreByParity(ctx, 0, pc...)
 				for _, x := range r {
 					out = append(out, kt{x.K, x.Total})
 				}
 				return out, err
 			}
-			r, err := myq.New(db).ScoreByParity(ctx, 0, cols...)
+			var mc []myq.ScoreByParityCols
+			for _, c := range cols {
+				mc = append(mc, myq.ScoreByParityCols(c))
+			}
+			r, err := myq.New(db).ScoreByParity(ctx, 0, mc...)
 			for _, x := range r {
 				out = append(out, kt{x.K, x.Total})
 			}
@@ -358,9 +368,9 @@ func TestRealEngineSelectColsKeepsColumnNamedByOrderBy(t *testing.T) {
 		if err != nil || len(full) != 2 {
 			t.Fatalf("no mask: %v, %v", full, err)
 		}
-		colK := pgq.ScoreByParityColK
+		colK := uint64(pgq.ScoreByParityColK)
 		if !e.isPG() {
-			colK = myq.ScoreByParityColK
+			colK = uint64(myq.ScoreByParityColK)
 		}
 		got, err := run(colK)
 		if err != nil || !slices.Equal(got, full) {

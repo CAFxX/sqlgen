@@ -171,6 +171,8 @@ func isAccountSettlementSorted(rows []AccountSettlement) bool {
 	return true
 }
 
+// Account is a row of the statements that return it. A field the call did not fill holds its zero value:
+// a column left out of the call's SelectCols mask.
 type Account struct {
 	OrgID        int64
 	ID           int64
@@ -179,19 +181,24 @@ type Account struct {
 	Status       string
 }
 
+// GetAccountCols selects output columns of GetAccount: OR the GetAccountCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// runtime.ErrInvalidArgument.
+type GetAccountCols uint64
+
 const (
-	GetAccountColOrgID        uint64 = 1 << 0
-	GetAccountColID           uint64 = 1 << 1
-	GetAccountColCurrency     uint64 = 1 << 2
-	GetAccountColBalanceCents uint64 = 1 << 3
-	GetAccountColStatus       uint64 = 1 << 4
-	GetAccountColsAll         uint64 = (1 << 5) - 1
+	GetAccountColOrgID        GetAccountCols = 1 << 0
+	GetAccountColID           GetAccountCols = 1 << 1
+	GetAccountColCurrency     GetAccountCols = 1 << 2
+	GetAccountColBalanceCents GetAccountCols = 1 << 3
+	GetAccountColStatus       GetAccountCols = 1 << 4
+	GetAccountColsAll         GetAccountCols = (1 << 5) - 1
 )
 
 type paramsGetAccount struct {
 	OrgID      int64
 	AccountID  int64
-	SelectCols uint64
+	SelectCols GetAccountCols
 }
 
 var descGetAccount = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescriptor{
@@ -213,6 +220,9 @@ var descGetAccount = runtime.RegisterDescriptor(sqlEngine, &runtime.QueryDescrip
 func expandGetAccountParams(dst *[]any, dialect runtime.Dialect, p paramsGetAccount) error {
 	_ = dialect
 	_ = p
+	if err := runtime.CheckCols("GetAccount", uint64(p.SelectCols), uint64(GetAccountColsAll)); err != nil {
+		return err
+	}
 	*dst = append(*dst, p.OrgID)
 	*dst = append(*dst, p.AccountID)
 	return nil
@@ -225,8 +235,8 @@ func expandGetAccountArgs(dst *[]any, dialect runtime.Dialect, params any) error
 func computeGetAccountKey(p paramsGetAccount) (runtime.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	colMask = p.SelectCols & GetAccountColsAll
-	if colMask == GetAccountColsAll {
+	colMask = uint64(p.SelectCols & GetAccountColsAll)
+	if colMask == uint64(GetAccountColsAll) {
 		colMask = 0
 	}
 	var flagMask uint64
@@ -239,7 +249,7 @@ func computeGetAccountKey(p paramsGetAccount) (runtime.VariantKey, uint64, uint6
 }
 
 // GetAccountQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func GetAccountQuery(orgID int64, accountID int64, selectCols ...uint64) runtime.Query {
+func GetAccountQuery(orgID int64, accountID int64, selectCols ...GetAccountCols) runtime.Query {
 	p := paramsGetAccount{
 		OrgID:      orgID,
 		AccountID:  accountID,
@@ -261,7 +271,7 @@ func scanGetAccountRow(scanner interface{ Scan(...any) error }, dst *Account, co
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
-		effMask = GetAccountColsAll
+		effMask = uint64(GetAccountColsAll)
 	}
 	if (effMask & (1 << 0)) != 0 {
 		scanBuf[scanCount] = &item.OrgID
@@ -291,7 +301,7 @@ func scanGetAccountRow(scanner interface{ Scan(...any) error }, dst *Account, co
 	return nil
 }
 
-func (q *Queries) GetAccount(ctx context.Context, orgID int64, accountID int64, selectCols ...uint64) (Account, error) {
+func (q *Queries) GetAccount(ctx context.Context, orgID int64, accountID int64, selectCols ...GetAccountCols) (Account, error) {
 	var zero Account
 	p := paramsGetAccount{
 		OrgID:      orgID,
@@ -302,7 +312,9 @@ func (q *Queries) GetAccount(ctx context.Context, orgID int64, accountID int64, 
 	_ = colMask
 	argBuf := runtime.AcquireArgsCap(approxArgs)
 	defer runtime.ReleaseArgs(argBuf)
-	_ = expandGetAccountParams(argBuf, sqlDialect, p)
+	if err := expandGetAccountParams(argBuf, sqlDialect, p); err != nil {
+		return zero, err
+	}
 	in := runtime.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -320,7 +332,7 @@ func (q *Queries) GetAccount(ctx context.Context, orgID int64, accountID int64, 
 	return item, nil
 }
 
-func (pl *Pipeline) GetAccount(orgID int64, accountID int64, selectCols ...uint64) *runtime.RowFuture[Account] {
+func (pl *Pipeline) GetAccount(orgID int64, accountID int64, selectCols ...GetAccountCols) *runtime.RowFuture[Account] {
 	p := paramsGetAccount{
 		OrgID:      orgID,
 		AccountID:  accountID,

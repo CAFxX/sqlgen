@@ -78,40 +78,43 @@ func TestRealEngineWidestOrder(t *testing.T) {
 			return 0
 		})
 
-		var pgTerms []pgq.WideRowsSortTerm
-		var myTerms []myq.WideRowsSortTerm
+		var pgTerms []pgq.WideRowsOrderTerm
+		var myTerms []myq.WideRowsOrderTerm
 		for i := 0; i < n; i++ {
 			if desc(i) {
-				pgTerms = append(pgTerms, pgq.WideRowsSortCol(i).Desc())
-				myTerms = append(myTerms, myq.WideRowsSortCol(i).Desc())
+				pgTerms = append(pgTerms, pgq.WideRowsOrderCol(i).Desc())
+				myTerms = append(myTerms, myq.WideRowsOrderCol(i).Desc())
 			} else {
-				pgTerms = append(pgTerms, pgq.WideRowsSortCol(i).Asc())
-				myTerms = append(myTerms, myq.WideRowsSortCol(i).Asc())
+				pgTerms = append(pgTerms, pgq.WideRowsOrderCol(i).Asc())
+				myTerms = append(myTerms, myq.WideRowsOrderCol(i).Asc())
 			}
 		}
 
 		var got []row
-		page := func(after runtime.Seek) (rs []row, next runtime.Seek, err error) {
+		pgOrder, myOrder := pgq.WideRowsOrderOf(pgTerms...), myq.WideRowsOrderOf(myTerms...)
+		page := func(after any) (rs []row, next any, err error) { // a cursor of the engine's package; nil is the first page
 			if e.isPG() {
-				r, err := pgq.New(db).WideRows(ctxT(t), pgq.WideRowsParams{After: after, Sort: pgq.OrderWideRows(pgTerms...), Limit: 7})
+				cur, _ := after.(pgq.WideRowsSeek)
+				r, err := pgq.New(db).WideRows(ctxT(t), pgq.WideRowsParams{After: cur, Sort: pgOrder, Limit: 7})
 				for _, w := range r {
 					rs = append(rs, row{w.C1, w.C2, w.C3, w.C4, w.C5, w.C6, w.C7, w.C8, w.C9, w.C10, w.C11, w.ID})
 				}
 				if len(r) > 0 {
-					next = pgq.SeekWideRows(r[len(r)-1])
+					next = pgq.WideRowsSeekAfter(r[len(r)-1], pgOrder)
 				}
 				return rs, next, err
 			}
-			r, err := myq.New(db).WideRows(ctxT(t), myq.WideRowsParams{After: after, Sort: myq.OrderWideRows(myTerms...), Limit: 7})
+			cur, _ := after.(myq.WideRowsSeek)
+			r, err := myq.New(db).WideRows(ctxT(t), myq.WideRowsParams{After: cur, Sort: myOrder, Limit: 7})
 			for _, w := range r {
 				rs = append(rs, row{w.C1, w.C2, w.C3, w.C4, w.C5, w.C6, w.C7, w.C8, w.C9, w.C10, w.C11, w.ID})
 			}
 			if len(r) > 0 {
-				next = myq.SeekWideRows(r[len(r)-1])
+				next = myq.WideRowsSeekAfter(r[len(r)-1], myOrder)
 			}
 			return rs, next, err
 		}
-		var cursor runtime.Seek
+		var cursor any
 		for {
 			rs, next, err := page(cursor)
 			if err != nil {

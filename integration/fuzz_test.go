@@ -291,7 +291,7 @@ func (f *fz) walk(a fzAPI, args fzPageArgs, want []fzRow, label string) {
 		if int64(len(got)) < args.Limit {
 			break
 		}
-		args.After = a.Cursor(got[len(got)-1])
+		args.After = a.Cursor(got[len(got)-1], args.Terms)
 	}
 	if off != len(want) {
 		f.failf("%s: walked %d rows, want %d", label, off, len(want))
@@ -305,7 +305,7 @@ func (f *fz) randomAccess(a fzAPI, args fzPageArgs, want []fzRow, label string) 
 	f.t.Helper()
 	for i := 0; i < 3 && len(want) > 0; i++ {
 		k := f.intn(len(want))
-		args.After = a.Cursor(want[k])
+		args.After = a.Cursor(want[k], args.Terms)
 		got, err := a.Page(f.ctx, args)
 		if err != nil {
 			f.failf("%s: page after row %d: %v", label, k, err)
@@ -342,12 +342,12 @@ func TestFuzzKeysetPagination(t *testing.T) {
 			bad := f.pageTermsRand()
 			if len(bad) > 0 {
 				bad = append(bad, bad[f.intn(len(bad))])
-				if _, err := a.Page(f.ctx, fzPageArgs{Terms: bad, Limit: 5}); !errors.Is(err, runtime.ErrInvalidOrder) {
-					f.failf("ds %d: repeated term in %s: err = %v, want ErrInvalidOrder", ds, fmtTerms(bad), err)
+				if _, err := a.Page(f.ctx, fzPageArgs{Terms: bad, Limit: 5}); !errors.Is(err, runtime.ErrInvalidArgument) {
+					f.failf("ds %d: repeated term in %s: err = %v, want ErrInvalidArgument", ds, fmtTerms(bad), err)
 				}
 			}
-			if _, err := a.Page(f.ctx, fzPageArgs{Terms: []fzTerm{{Col: len(fzOrderCols) + f.intn(10)}}, Limit: 5}); !errors.Is(err, runtime.ErrInvalidOrder) {
-				f.failf("ds %d: out-of-range term: err = %v, want ErrInvalidOrder", ds, err)
+			if _, err := a.Page(f.ctx, fzPageArgs{Terms: []fzTerm{{Col: len(fzOrderCols) + f.intn(10)}}, Limit: 5}); !errors.Is(err, runtime.ErrInvalidArgument) {
+				f.failf("ds %d: out-of-range term: err = %v, want ErrInvalidArgument", ds, err)
 			}
 			for i := 0; i < 12; i++ {
 				terms := f.pageTermsRand()

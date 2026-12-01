@@ -317,8 +317,8 @@ type RiskQueryFilter struct {
 	MinNotionalCents int64
 	IncludeGreeks    bool
 	IncludeFirmInfo  bool
-	SelectCols       uint64
-	Order            runtime.Order
+	SelectCols       QueryRiskPositionsPageCols
+	Order            QueryRiskPositionsPageOrder
 	PageSize         int64
 }
 
@@ -352,7 +352,7 @@ func (e *ClearingEngine) CollectAllRiskPositions(ctx context.Context, cfg RiskQu
 	}
 
 	var all []RiskPositionView
-	var cursor runtime.Seek
+	var cursor QueryRiskPositionsPageSeek
 	for {
 		page, err := e.q.QueryRiskPositionsPage(ctx, QueryRiskPositionsPageParams{
 			MatchingPositions: posSub,
@@ -377,7 +377,7 @@ func (e *ClearingEngine) CollectAllRiskPositions(ctx context.Context, cfg RiskQu
 		if int64(len(page)) < pageSize {
 			break
 		}
-		cursor = SeekQueryRiskPositionsPage(page[len(page)-1])
+		cursor = QueryRiskPositionsPageSeekAfter(page[len(page)-1], cfg.Order)
 	}
 	return all, nil
 }

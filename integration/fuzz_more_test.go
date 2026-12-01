@@ -548,7 +548,7 @@ func TestFuzzColumnTypes(t *testing.T) {
 				})
 				limit := int64(f.pick(1, 2, 3, 7, 50))
 				var got []fzTRow
-				var cur runtime.Seek
+				var cur fzCursor
 				for pages := 0; pages <= len(want)+2; pages++ {
 					page, err := a.TypedPage(f.ctx, terms, cur, limit)
 					if err != nil {
@@ -559,7 +559,7 @@ func TestFuzzColumnTypes(t *testing.T) {
 					if int64(len(page)) < limit {
 						break
 					}
-					cur = a.TypedCursor(page[len(page)-1])
+					cur = a.TypedCursor(page[len(page)-1], terms)
 				}
 				if d := diffTRows(got, want); d != "" {
 					f.failf("ds %d order %s limit %d: %s", ds, fmtTerms(terms), limit, d)
