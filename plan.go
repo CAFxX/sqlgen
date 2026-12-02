@@ -214,6 +214,9 @@ func planSpecs(cs *compiledStmt) []planSpec {
 			planSpec{order: rt.PackOrder(len(cs.OrderCols), mixed...), terms: mixedT})
 	}
 	if cs.HasSeek {
+		if n := len(cs.OrderCols); n > 1 { // the tie-breaker alone: the one-column cursor
+			specs = append(specs, planSpec{seek: true, order: rt.PackOrder(n, rt.Asc(uint8(n-1))), terms: []string{cs.OrderCols[n-1].RawRef + " ASC"}})
+		}
 		specs = append(specs,
 			planSpec{seek: true},
 			planSpec{seek: true, order: rt.PackOrder(len(cs.OrderCols), asc...), terms: ascT},

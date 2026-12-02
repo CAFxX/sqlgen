@@ -270,7 +270,8 @@ type SearchFilter struct {
 	OptionValue string
 }
 
-// SearchSort is the order of search results: TitleAsc, TitleDesc, or the zero value (creation order).
+// SearchSort is the order of search results: TitleAsc, TitleDesc, or the zero value (the statement's own order:
+// title ascending, then id).
 type SearchSort = catalogdb.SearchProductsOrder
 
 // SearchCursor continues a search after a hit: the zero value is the first page.

@@ -946,13 +946,13 @@ const (
 	ListSellersOrderByID   ListSellersOrderCol = 1
 )
 
-// ListSellersOrder is the sort of ListSellers, built by ListSellersOrderOf. The zero ListSellersOrder sorts by the last sort column
-// ascending. A cursor (ListSellersSeek) is only valid with the order it was built under.
+// ListSellersOrder is the sort of ListSellers, built by ListSellersOrderOf. The zero ListSellersOrder is the order the statement lists:
+// every sort column, in that order, ascending. A cursor (ListSellersSeek) is only valid with the order it was built under.
 type ListSellersOrder struct{ o rt.Order }
 
 // ListSellersOrderOf returns the sort of the given terms in their order; the last sort column, which breaks every
-// tie, is appended ascending (or descending after a descending term) when not named. A term list that repeats
-// a column makes the statement fail with runtime.ErrInvalidArgument.
+// tie, is appended ascending (or descending after a descending term) when not named. No term is the zero
+// order. A term list that repeats a column makes the statement fail with runtime.ErrInvalidArgument.
 func ListSellersOrderOf(terms ...ListSellersOrderTerm) ListSellersOrder {
 	return ListSellersOrder{rt.PackOrder(2, terms...)}
 }
@@ -1007,6 +1007,8 @@ var descListSellers = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	},
 	SelectColExprs: []string{"s.id", "s.slug", "s.status", "pd.display_name"},
 	OrderCols:      []string{"slug", "id"},
+	OrderSQL:       []string{"s.slug", "s.id"},
+	SeekExprs:      []string{"s.slug", "s.id"},
 	NumSubs:        1,
 })
 
@@ -2298,13 +2300,13 @@ const (
 	StorefrontListingsOrderByListingID  StorefrontListingsOrderCol = 1
 )
 
-// StorefrontListingsOrder is the sort of StorefrontListings, built by StorefrontListingsOrderOf. The zero StorefrontListingsOrder sorts by the last sort column
-// ascending. A cursor (StorefrontListingsSeek) is only valid with the order it was built under.
+// StorefrontListingsOrder is the sort of StorefrontListings, built by StorefrontListingsOrderOf. The zero StorefrontListingsOrder is the order the statement lists:
+// every sort column, in that order, ascending. A cursor (StorefrontListingsSeek) is only valid with the order it was built under.
 type StorefrontListingsOrder struct{ o rt.Order }
 
 // StorefrontListingsOrderOf returns the sort of the given terms in their order; the last sort column, which breaks every
-// tie, is appended ascending (or descending after a descending term) when not named. A term list that repeats
-// a column makes the statement fail with runtime.ErrInvalidArgument.
+// tie, is appended ascending (or descending after a descending term) when not named. No term is the zero
+// order. A term list that repeats a column makes the statement fail with runtime.ErrInvalidArgument.
 func StorefrontListingsOrderOf(terms ...StorefrontListingsOrderTerm) StorefrontListingsOrder {
 	return StorefrontListingsOrder{rt.PackOrder(2, terms...)}
 }

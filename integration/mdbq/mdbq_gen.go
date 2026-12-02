@@ -1198,13 +1198,13 @@ const (
 	PageItemsOrderByID    PageItemsOrderCol = 1
 )
 
-// PageItemsOrder is the sort of PageItems, built by PageItemsOrderOf. The zero PageItemsOrder sorts by the last sort column
-// ascending. A cursor (PageItemsSeek) is only valid with the order it was built under.
+// PageItemsOrder is the sort of PageItems, built by PageItemsOrderOf. The zero PageItemsOrder is the order the statement lists:
+// every sort column, in that order, ascending. A cursor (PageItemsSeek) is only valid with the order it was built under.
 type PageItemsOrder struct{ o rt.Order }
 
 // PageItemsOrderOf returns the sort of the given terms in their order; the last sort column, which breaks every
-// tie, is appended ascending (or descending after a descending term) when not named. A term list that repeats
-// a column makes the statement fail with runtime.ErrInvalidArgument.
+// tie, is appended ascending (or descending after a descending term) when not named. No term is the zero
+// order. A term list that repeats a column makes the statement fail with runtime.ErrInvalidArgument.
 func PageItemsOrderOf(terms ...PageItemsOrderTerm) PageItemsOrder {
 	return PageItemsOrder{rt.PackOrder(2, terms...)}
 }
@@ -1460,13 +1460,13 @@ const (
 	WideRowsOrderByID  WideRowsOrderCol = 11
 )
 
-// WideRowsOrder is the sort of WideRows, built by WideRowsOrderOf. The zero WideRowsOrder sorts by the last sort column
-// ascending. A cursor (WideRowsSeek) is only valid with the order it was built under.
+// WideRowsOrder is the sort of WideRows, built by WideRowsOrderOf. The zero WideRowsOrder is the order the statement lists:
+// every sort column, in that order, ascending. A cursor (WideRowsSeek) is only valid with the order it was built under.
 type WideRowsOrder struct{ o rt.Order }
 
 // WideRowsOrderOf returns the sort of the given terms in their order; the last sort column, which breaks every
-// tie, is appended ascending (or descending after a descending term) when not named. A term list that repeats
-// a column makes the statement fail with runtime.ErrInvalidArgument.
+// tie, is appended ascending (or descending after a descending term) when not named. No term is the zero
+// order. A term list that repeats a column makes the statement fail with runtime.ErrInvalidArgument.
 func WideRowsOrderOf(terms ...WideRowsOrderTerm) WideRowsOrder {
 	return WideRowsOrder{rt.PackOrder(12, terms...)}
 }

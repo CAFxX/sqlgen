@@ -4411,13 +4411,13 @@ const (
 	SearchProductsOrderByID    SearchProductsOrderCol = 1
 )
 
-// SearchProductsOrder is the sort of SearchProducts, built by SearchProductsOrderOf. The zero SearchProductsOrder sorts by the last sort column
-// ascending. A cursor (SearchProductsSeek) is only valid with the order it was built under.
+// SearchProductsOrder is the sort of SearchProducts, built by SearchProductsOrderOf. The zero SearchProductsOrder is the order the statement lists:
+// every sort column, in that order, ascending. A cursor (SearchProductsSeek) is only valid with the order it was built under.
 type SearchProductsOrder struct{ o rt.Order }
 
 // SearchProductsOrderOf returns the sort of the given terms in their order; the last sort column, which breaks every
-// tie, is appended ascending (or descending after a descending term) when not named. A term list that repeats
-// a column makes the statement fail with runtime.ErrInvalidArgument.
+// tie, is appended ascending (or descending after a descending term) when not named. No term is the zero
+// order. A term list that repeats a column makes the statement fail with runtime.ErrInvalidArgument.
 func SearchProductsOrderOf(terms ...SearchProductsOrderTerm) SearchProductsOrder {
 	return SearchProductsOrder{rt.PackOrder(2, terms...)}
 }
@@ -4505,6 +4505,8 @@ var descSearchProducts = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	},
 	SelectColExprs: []string{"p.id", "p.slug", "p.title", "(SELECT b.name FROM catalog.brands b WHERE b.tenant_id = p.tenant_id AND b.id = p.brand_id) AS brand_name", "p.category_id"},
 	OrderCols:      []string{"title", "id"},
+	OrderSQL:       []string{"p.title", "p.id"},
+	SeekExprs:      []string{"p.title", "p.id"},
 	NumSubs:        1,
 })
 

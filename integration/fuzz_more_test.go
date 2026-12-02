@@ -515,6 +515,9 @@ func TestFuzzColumnTypes(t *testing.T) {
 					terms = append(terms, fzTerm{c, mode == 1 || (mode > 1 && f.chance(0.5))})
 				}
 				eff := slices.Clone(terms)
+				if len(eff) == 0 { // the declared order: every sort column ascending
+					eff = []fzTerm{{0, false}, {1, false}, {2, false}, {3, false}}
+				}
 				if !slices.ContainsFunc(eff, func(t fzTerm) bool { return t.Col == 3 }) {
 					eff = append(eff, fzTerm{3, len(eff) > 0 && eff[len(eff)-1].Desc})
 				}

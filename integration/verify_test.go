@@ -70,9 +70,11 @@ func verifySchema(t *testing.T, e engine, db *sql.DB) {
 		wide += fmt.Sprintf(", c%d BIGINT NOT NULL", i)
 	}
 	ddls := []string{itemsDDL, wide + ")", fzDDL, "CREATE TABLE items (id BIGINT PRIMARY KEY, grp BIGINT NOT NULL, name VARCHAR(64) NOT NULL)"}
+	ddls = append(ddls, ksDDL...)
 	switch {
 	case e.isPG():
 		ddls = append(ddls, fmt.Sprintf(fwdPgSrcDDL, "sg_fwd_src"), fmt.Sprintf(fwdPgSrcDDL, "sg_fwd_dst"))
+		ddls = append(ddls, cteDDL...)
 	case e.isMySQL():
 		ddls = append(ddls, fmt.Sprintf(fwdMySrcDDL, "sg_fwd_src"), fmt.Sprintf(fwdMySrcDDL, "sg_fwd_dst"),
 			"CREATE TABLE sg_fwd_auto (id BIGINT AUTO_INCREMENT PRIMARY KEY, v BIGINT NOT NULL)")

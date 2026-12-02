@@ -55,7 +55,33 @@ var (
 		{Dialect: "sqlite", Flavor: "sl"},
 	}
 	crossDomains = []string{"xcat", "xord", "xled"}
+	// keysetEngines: the keyset-over-a-join fixture, one package per SQL dialect (PostgreSQL covers CockroachDB and
+	// YugabyteDB, MySQL covers TiDB).
+	keysetEngines = []engine{
+		{Pkg: "kspg", Dialect: "postgres", Flavor: "pg"},
+		{Pkg: "ksmy", Dialect: "mysql", Flavor: "mysql"},
+		{Pkg: "ksmd", Dialect: "mariadb", Flavor: "mariadb"},
+		{Pkg: "kssl", Dialect: "sqlite", Flavor: "sqlite"},
+	}
 )
+
+// ksStmt is one statement of keyset.yaml.tmpl as keyset_test.go.tmpl binds it: its sort columns, by the name they
+// are listed under and by the Go field name the generated OrderBy<Field> constants use.
+type ksStmt struct {
+	Name, Label, Var string
+	Cols             []ksCol
+}
+
+type ksCol struct{ Name, Field string }
+
+func ksStatements() []ksStmt {
+	return []ksStmt{
+		{"KsAlias", "aliases of qualified columns", "alias", []ksCol{{"score", "Score"}, {"label", "Label"}, {"a_id", "AID"}, {"b_id", "BID"}}},
+		{"KsExpr", "aliases of expressions and an alias that is a real column name", "expr", []ksCol{{"lbl", "Lbl"}, {"rnk", "Rnk"}, {"id", "ID"}}},
+		{"KsShared", "bare names that both tables have", "shared", []ksCol{{"grp", "Grp"}, {"score", "Score"}, {"id", "ID"}}},
+		{"KsQualified", "qualified names", "qualified", []ksCol{{"b.score", "Score"}, {"b.id", "ID"}}},
+	}
+}
 
 type output struct {
 	path, tmpl string
@@ -84,11 +110,16 @@ func outputs() []output {
 		}
 		out = append(out, output{"cross_" + e.Flavor + "_test.go", "cross_test.go.tmpl", e})
 	}
+	for _, e := range keysetEngines {
+		out = append(out,
+			output{e.Pkg + "/sqlgen.yaml", "keyset.yaml.tmpl", e},
+			output{"keyset_" + e.Pkg + "_test.go", "keyset_test.go.tmpl", e})
+	}
 	return out
 }
 
 func render(o output) ([]byte, error) {
-	t, err := template.New(o.tmpl).Delims("<%", "%>").ParseFS(templates, o.tmpl)
+	t, err := template.New(o.tmpl).Delims("<%", "%>").Funcs(template.FuncMap{"ksStatements": ksStatements}).ParseFS(templates, o.tmpl)
 	if err != nil {
 		return nil, err
 	}

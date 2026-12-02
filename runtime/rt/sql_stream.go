@@ -45,8 +45,21 @@ type streamCursor struct {
 	sortKeys     bool
 	sortKeysDone bool
 	inGuard      bool
-	err          error
+	// hoist (PostgreSQL flavor) renders a statement with a data-modifying WITH in two passes over the same
+	// descriptor: hoistHead writes its CTE list and stops, hoistBody resumes with the statement proper (see
+	// QueryDescriptor.HoistWith).
+	hoist hoistPass
+	err   error
 }
+
+// hoistPass says which part of a statement streamDescriptorSQL writes.
+type hoistPass uint8
+
+const (
+	hoistAll  hoistPass = iota // the whole statement
+	hoistHead                  // up to the end of the top-level CTE list
+	hoistBody                  // from the statement proper on
+)
 
 type refSlots struct {
 	args   []any
@@ -495,6 +508,9 @@ func estimateDescriptorBytes(rootDesc, desc *QueryDescriptor, in *RenderInput, c
 				cur.subIdx += slot.Inner.NumSubs
 			}
 		case SlotOrder:
+			for _, col := range rootDesc.OrderSQL {
+				total += len(col) + 7
+			}
 			for _, col := range rootDesc.OrderCols {
 				total += len(col) + 7
 			}
@@ -504,6 +520,16 @@ func estimateDescriptorBytes(rootDesc, desc *QueryDescriptor, in *RenderInput, c
 			} else {
 				k := len(rootDesc.OrderCols)
 				maxColLen := 0
+				for _, col := range rootDesc.SeekExprs {
+					if len(col) > maxColLen {
+						maxColLen = len(col)
+					}
+				}
+				for _, col := range rootDesc.OrderSQL {
+					if len(col) > maxColLen {
+						maxColLen = len(col)
+					}
+				}
 				for _, col := range rootDesc.OrderCols {
 					if len(col) > maxColLen {
 						maxColLen = len(col)
@@ -598,8 +624,15 @@ func streamDescriptorSQL(b *strings.Builder, rootDesc, desc *QueryDescriptor, in
 	if desc == nil {
 		return
 	}
-	for i, slot := range desc.Slots {
-		b.WriteString(desc.Segments[i])
+	first := 0
+	if cur.hoist == hoistBody && desc == rootDesc {
+		first = desc.WithSeg
+	}
+	for i := first; i < len(desc.Slots); i++ {
+		slot := desc.Slots[i]
+		if !cur.writeSegment(b, rootDesc, desc, i) {
+			return
+		}
 		switch slot.Kind {
 		case SlotSelectCols:
 			numCols := len(rootDesc.SelectColExprs)
@@ -716,10 +749,18 @@ func streamDescriptorSQL(b *strings.Builder, rootDesc, desc *QueryDescriptor, in
 			}
 
 		case SlotOrder:
-			formatOrderSQL(b, rootDesc.OrderCols, in.OrderSpec)
+			orderCols := rootDesc.OrderSQL
+			if len(orderCols) == 0 {
+				orderCols = rootDesc.OrderCols
+			}
+			formatOrderSQL(b, orderCols, in.OrderSpec)
 
 		case SlotSeek:
-			cur.formatSeekSQL(b, rootDesc.OrderCols, in.OrderSpec, in.HasSeek)
+			seekCols := rootDesc.SeekExprs
+			if len(seekCols) == 0 {
+				seekCols = rootDesc.OrderCols
+			}
+			cur.formatSeekSQL(b, seekCols, in.OrderSpec, in.HasSeek)
 
 		case SlotInsertValuesOpen:
 			if cur.hasGates(in) {
@@ -803,9 +844,24 @@ func streamDescriptorSQL(b *strings.Builder, rootDesc, desc *QueryDescriptor, in
 			}
 		}
 	}
-	if len(desc.Segments) > len(desc.Slots) {
-		b.WriteString(desc.Segments[len(desc.Slots)])
+	if len(desc.Segments) > len(desc.Slots) && len(desc.Slots) >= first {
+		cur.writeSegment(b, rootDesc, desc, len(desc.Slots))
 	}
+}
+
+// writeSegment writes the i-th text segment of desc, or of it what the pass of cur.hoist asks for. It reports
+// false when the pass ends there (the end of the CTE list).
+func (cur *streamCursor) writeSegment(b *strings.Builder, rootDesc, desc *QueryDescriptor, i int) bool {
+	seg := desc.Segments[i]
+	if cur.hoist != hoistAll && desc == rootDesc && i == desc.WithSeg {
+		if cur.hoist == hoistHead {
+			b.WriteString(seg[:desc.WithEnd])
+			return false
+		}
+		seg = seg[desc.WithMain:]
+	}
+	b.WriteString(seg)
+	return true
 }
 
 // colPredBytes bounds what writeColPreds writes for preds, their arguments' placeholders included (the
@@ -1042,6 +1098,12 @@ func streamOpSQL(b *strings.Builder, dialect Dialect, desc *QueryDescriptor, in 
 		return
 	}
 
+	if hasGates && desc != nil && desc.DataModCTE {
+		// The data-modifying CTEs of a statement run whether or not anything reads them, so no gate could
+		// keep them from running in an If arm that is not taken.
+		cur.err = NotApplicable(FallbackStatement, "a statement with a data-modifying WITH inside an If arm (its CTEs run whether or not the arm's conditions hold)")
+		return
+	}
 	hasAssert := dec != nil && dec.AssertRows >= 0
 	hasCond := dec != nil && dec.ProduceCond != nil
 	var leafRecs []ProducedCond
@@ -1060,8 +1122,24 @@ func streamOpSQL(b *strings.Builder, dialect Dialect, desc *QueryDescriptor, in 
 		// does not keep it): the rows carry their sort keys out of it.
 		cur.sortKeys, cur.inGuard = true, true
 	}
-	b.WriteString("WITH _sqlgen_op AS (")
-	streamCoreStatement(b, &cur, desc, in)
+	if desc != nil && desc.DataModCTE {
+		// PostgreSQL accepts a data-modifying WITH only at the top level: the statement's CTE list becomes the
+		// head of the wrapper's own, "WITH <its CTEs>, _sqlgen_op AS (<the statement proper>)". The names the
+		// wrapper adds start with _sqlgen_, which the generator checked the list does not use.
+		if !desc.HoistWith {
+			cur.err = NotApplicable(FallbackStatement, "a data-modifying WITH whose CTE list the wrapper cannot hoist (a CTE named _sqlgen_..., or an optional block among the CTEs)")
+			return
+		}
+		cur.hoist = hoistHead
+		streamDescriptorSQL(b, desc, desc, in, &cur)
+		b.WriteString(", _sqlgen_op AS (")
+		cur.hoist = hoistBody
+		streamCoreStatement(b, &cur, desc, in)
+		cur.hoist = hoistAll
+	} else {
+		b.WriteString("WITH _sqlgen_op AS (")
+		streamCoreStatement(b, &cur, desc, in)
+	}
 	if desc != nil && desc.StmtVerb != VerbSelect && !desc.HasReturning {
 		b.WriteString(" RETURNING 1")
 	}

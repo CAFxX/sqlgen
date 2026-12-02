@@ -1871,13 +1871,13 @@ const (
 	FzPageOrderByID   FzPageOrderCol = 11
 )
 
-// FzPageOrder is the sort of FzPage, built by FzPageOrderOf. The zero FzPageOrder sorts by the last sort column
-// ascending. A cursor (FzPageSeek) is only valid with the order it was built under.
+// FzPageOrder is the sort of FzPage, built by FzPageOrderOf. The zero FzPageOrder is the order the statement lists:
+// every sort column, in that order, ascending. A cursor (FzPageSeek) is only valid with the order it was built under.
 type FzPageOrder struct{ o rt.Order }
 
 // FzPageOrderOf returns the sort of the given terms in their order; the last sort column, which breaks every
-// tie, is appended ascending (or descending after a descending term) when not named. A term list that repeats
-// a column makes the statement fail with runtime.ErrInvalidArgument.
+// tie, is appended ascending (or descending after a descending term) when not named. No term is the zero
+// order. A term list that repeats a column makes the statement fail with runtime.ErrInvalidArgument.
 func FzPageOrderOf(terms ...FzPageOrderTerm) FzPageOrder {
 	return FzPageOrder{rt.PackOrder(12, terms...)}
 }
@@ -4748,13 +4748,13 @@ const (
 	FzTypedPageOrderByID   FzTypedPageOrderCol = 3
 )
 
-// FzTypedPageOrder is the sort of FzTypedPage, built by FzTypedPageOrderOf. The zero FzTypedPageOrder sorts by the last sort column
-// ascending. A cursor (FzTypedPageSeek) is only valid with the order it was built under.
+// FzTypedPageOrder is the sort of FzTypedPage, built by FzTypedPageOrderOf. The zero FzTypedPageOrder is the order the statement lists:
+// every sort column, in that order, ascending. A cursor (FzTypedPageSeek) is only valid with the order it was built under.
 type FzTypedPageOrder struct{ o rt.Order }
 
 // FzTypedPageOrderOf returns the sort of the given terms in their order; the last sort column, which breaks every
-// tie, is appended ascending (or descending after a descending term) when not named. A term list that repeats
-// a column makes the statement fail with runtime.ErrInvalidArgument.
+// tie, is appended ascending (or descending after a descending term) when not named. No term is the zero
+// order. A term list that repeats a column makes the statement fail with runtime.ErrInvalidArgument.
 func FzTypedPageOrderOf(terms ...FzTypedPageOrderTerm) FzTypedPageOrder {
 	return FzTypedPageOrder{rt.PackOrder(4, terms...)}
 }

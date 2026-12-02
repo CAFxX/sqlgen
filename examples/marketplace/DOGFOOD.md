@@ -36,6 +36,8 @@ user's statement starts with `WITH`, hoist its CTEs into the wrapper (`WITH <use
 fall back to the sequential path observably (a new `FallbackReason`), never send SQL that the server refuses; and a
 differential test with a data-modifying CTE.
 
+**Fixed** (branch `fix/dogfood-correctness`): the wrapper hoists the statement's CTE list into its own `WITH` (`WITH <your CTEs>, _sqlgen_op AS (...)`), still one round trip, on PostgreSQL, CockroachDB and YugabyteDB (`TestRealEnginePipelineDataModifyingCTE`, a differential matrix of 14 statement shapes by 8 modes). Found on the way: the same statement inside an `If` arm that did not run still wrote on the wire path (a data-modifying CTE runs whether or not anything reads it); such a statement now runs the pipeline sequentially, counted as `FallbackStatement`. The two-statement shape above stays a legitimate design.
+
 ### 2. An alias in `sqlgen.Order` makes the seek predicate invalid SQL (high)
 
 Tried: page a join by `(price_minor, listing_id)` where `listing_id` is `l.id AS listing_id`. DOCS 2.6 rule 1 says an
@@ -51,6 +53,8 @@ the sort names (`SELECT ... FROM (SELECT l.id AS listing_id, ... JOIN ...) AS of
 Proposed: render the seek (and `ORDER BY`) with the resolved expressions the generator already derives, or reject an
 alias at generate time with this hint. The paged-oracle tests (`TestStorefrontComposesOtherModulesQueries`) caught it.
 
+**Fixed**: the seek predicate is written with the sort columns' own select-list expressions (`WHERE (l.price_minor, l.id) > ($4, $5)`), so an alias, an alias that is also a real column of another joined table, and a bare name that two tables share all page correctly; `ORDER BY` keeps the output name. An alias of an expression that holds a parameter cannot be repeated in `WHERE` and is a generate-time error. The derived-table workaround is no longer needed (`TestRealEngineKeysetOverJoins`).
+
 ### 3. A placeholder inside `ARRAY[...]` is silently left in the SQL (medium)
 
 Tried: `ARRAY[:root_id::bigint]` and then `ARRAY[CAST(:root_id AS bigint)]` in a recursive CTE, where `:root_id` was
@@ -62,6 +66,8 @@ lists `[total]` among the quoting styles it understands; in PostgreSQL brackets 
 subscript, never an identifier quote). Workaround: `array_append(ARRAY[]::bigint[], CAST(:root_id AS bigint))`.
 Proposed: brackets are identifier quotes only for dialects that have them; and a leftover `:name` that looks like a
 parameter after rendering is a generate-time error ("unresolved parameter reference").
+
+**Fixed**: square brackets are an identifier quote on SQLite only; on the other dialects they nest and their contents are scanned, so `ARRAY[:root_id::bigint]` is a placeholder. A `:name` that is still in the SQL after generation is now a generate-time error (`unresolved parameter reference`).
 
 ### 4. `sqlgen-verify` rejects keyset pages over tenant-scoped keys (medium)
 
@@ -111,6 +117,8 @@ Proposed: wrap a set operation as `SELECT * FROM (<union>) ORDER BY <output name
 A zero `SearchProductsOrder` is `ORDER BY id`, not `ORDER BY title, id`, which is what the `Order(title, id)` list
 suggests; the facade's first doc comment said so wrongly and the oracle test found it. The example defines
 `TitleAsc`/`PriceAsc` explicitly. Proposed: the default order is the declared list, ascending.
+
+**Fixed**: a zero `<Stmt>Order` is the order the statement lists (every `sqlgen.Order` column, in the listed order, ascending): `Order(title, id)` sorts by `title, id`. `OrderOf(ID.Asc())` is the tie-breaker alone.
 
 ### 9. Positional parameters follow their first textual position (low)
 

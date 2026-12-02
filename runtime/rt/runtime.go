@@ -379,7 +379,8 @@ const (
 )
 
 // Order is the packed sort selection of a statement (up to MaxOrderCols terms). Generated code wraps it in a
-// per-statement type (<Stmt>Order) that users hold; the zero Order sorts by the tie-breaker column ascending.
+// per-statement type (<Stmt>Order) that users hold; the zero Order sorts by every sort column, in the order the
+// statement lists them, ascending (the order the statement declares).
 type Order uint64
 
 // Asc encodes a 0-based sortable column index as an ascending sort term. An index of MaxOrderCols or more
@@ -452,7 +453,8 @@ func EncodeOrderKey(orderSpec Order, hasSeek bool) uint64 {
 // expandOrder unpacks a packed order specification into column indices (0..numCols-1)
 // and direction flags (true == DESC), automatically appending the tie-breaker column (numCols-1)
 // if not already present (inheriting the preceding sort column's direction so single-direction
-// DESC sorts use uniform tuple comparison). numCols must not exceed MaxOrderCols (the generator
+// DESC sorts use uniform tuple comparison). A specification without a term is the statement's declared
+// order: every sort column, in the order they are listed, ascending. numCols must not exceed MaxOrderCols (the generator
 // rejects larger Order directives); count is at most numCols.
 func expandOrder(orderSpec Order, numCols int) (cols [MaxOrderCols]int, desc [MaxOrderCols]bool, count int, allSameDir bool) {
 	if numCols <= 0 {
@@ -479,6 +481,13 @@ func expandOrder(orderSpec Order, numCols int) (cols [MaxOrderCols]int, desc [Ma
 		cols[count] = colIdx
 		desc[count] = (t & 1) != 0
 		count++
+	}
+	if count == 0 {
+		// no term: the order the statement declares, every sort column in its listed order, ascending
+		for i := range numCols {
+			cols[i] = i
+		}
+		return cols, desc, numCols, true
 	}
 	tieIdx := numCols - 1
 	tieBit := uint64(1) << uint(tieIdx)
@@ -670,11 +679,32 @@ type QueryDescriptor struct {
 	Slots           []Slot
 	SelectColExprs  []string
 	OrderCols       []string
+	// OrderSQL: what ORDER BY writes for each OrderCols entry when that is not the name itself: the qualified
+	// name of an unaliased column ("a.grp" for the output column grp), which SQLite cannot tell from the
+	// "grp" of another joined table. Empty when OrderCols already is that.
+	OrderSQL []string
+	// SeekExprs: the SQL each OrderCols entry stands for in the WHERE clause of a keyset predicate (the
+	// select-list expression of the column, where OrderCols names the column as ORDER BY reads it: a WHERE
+	// clause cannot read an output alias). Empty when OrderCols already is that.
+	SeekExprs []string
 	// ResultCols are the names of the output columns of a kind-one statement, and ResultExpr the
 	// expression of the column when there is exactly one (what RowFuture.Arg forwards).
 	ResultCols   []string
 	ResultExpr   string
 	HasReturning bool
+	// DataModCTE: a CTE of the statement's top-level WITH is an INSERT, UPDATE, DELETE, MERGE or UPSERT.
+	// PostgreSQL, CockroachDB and YugabyteDB accept such a WITH only at the top level of a statement, and run
+	// it whether or not the statement reads it: the wrapper of the PostgreSQL flavor (an assertion, a recorded
+	// condition or value) hoists the CTE list into its own WITH (HoistWith), and the statement cannot be gated
+	// at all (an If arm that is not taken must not run the CTE): it runs sequentially. Set by the generator
+	// for the $N dialect.
+	DataModCTE bool
+	// HoistWith: the CTE list of the top-level WITH can be cut out of the statement. It ends in segment
+	// WithSeg right after offset WithEnd (just past the closing parenthesis of the last CTE), and the
+	// statement proper starts at offset WithMain of that segment. False when a CTE is named like one of the
+	// wrapper's (_sqlgen_...) or an optional block sits among the CTEs.
+	HoistWith                  bool
+	WithSeg, WithEnd, WithMain int
 	// TopOrderBy: the statement has a top-level ORDER BY, which a derived table around it would not keep.
 	TopOrderBy bool
 	// SortKeys / SortKeyMods: the sort keys of the statement's top-level ORDER BY, as select-list

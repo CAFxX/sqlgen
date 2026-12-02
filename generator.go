@@ -753,6 +753,8 @@ type compiledStmt struct {
 	HasArgs bool
 	// Dollar: the statement is generated for the $N dialect.
 	Dollar bool
+	// With: the top-level WITH clause of a statement generated for PostgreSQL or CockroachDB (see analyzeWith).
+	With withSplit
 
 	Root           parsedBlock
 	SelectColExprs []string
@@ -762,11 +764,15 @@ type compiledStmt struct {
 	CondCols       []colDef
 	Flags          []optFlagDef
 	OrderCols      []orderColRef
-	HasOrder       bool
-	HasSeek        bool
-	TotalSlices    int
-	TotalTuples    int
-	TotalSubs      int
+	// SeekExprs: the SQL each OrderCols entry stands for in the WHERE clause of sqlgen.Seek (seekExprs).
+	SeekExprs []string
+	// OrderSQL: what ORDER BY writes for each OrderCols entry (orderSQL).
+	OrderSQL    []string
+	HasOrder    bool
+	HasSeek     bool
+	TotalSlices int
+	TotalTuples int
+	TotalSubs   int
 }
 
 // stmtDialect tells the statement compiler which engine it is generating for. The zero value (used by
@@ -1851,7 +1857,18 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 			continue
 		}
 
-		// 7. Bracket tracking [ ... ]
+		// 7. Brackets. SQLite quotes an identifier as [name] (no escape, no nesting): its text is not SQL. On every
+		// other dialect they are the array constructor and subscripts (ARRAY[:a, :b], col[1], '{1}'::int[]): they
+		// only nest, and what is inside them is SQL like any other (a parameter, a string, a cast).
+		if ch == '[' && p.sd.family == "sqlite" {
+			end := strings.IndexByte(span[i+1:], ']')
+			if end < 0 {
+				return fmt.Errorf("statement %s: unclosed bracket-quoted identifier", p.spec.Name)
+			}
+			seg = append(seg, span[i:i+end+2]...)
+			i += end + 2
+			continue
+		}
 		if ch == '[' {
 			p.bracketDepth++
 			seg = append(seg, ch)
@@ -1863,12 +1880,6 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 				return fmt.Errorf("statement %s: unmatched closing bracket ']'", p.spec.Name)
 			}
 			p.bracketDepth--
-			seg = append(seg, ch)
-			i++
-			continue
-		}
-
-		if p.bracketDepth > 0 {
 			seg = append(seg, ch)
 			i++
 			continue
@@ -1978,7 +1989,8 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 		hasLeadingColon := false
 		tokenStart := i
 		identStart := i
-		if ch == ':' && i+1 < len(span) && isIdentStartByte(span[i+1]) && (i == 0 || !isIdentContByte(span[i-1])) {
+		if ch == ':' && i+1 < len(span) && isIdentStartByte(span[i+1]) && (i == 0 || !isIdentContByte(span[i-1])) &&
+			!(p.bracketDepth > 0 && i > 0 && isSliceBoundEnd(span[i-1])) {
 			hasLeadingColon = true
 			identStart = i + 1
 		}
@@ -1995,8 +2007,11 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 				return fmt.Errorf("statement %s: %q: the \"...\" slice spelling is not supported; declare a slice as :%s:[]Type", p.spec.Name, ident+"...", ident)
 			}
 
+			// "name:Type" declares an output column (or, after a leading colon, a parameter); inside brackets a
+			// colon after a name is an array slice (arr[lo:hi]).
 			hasTypeColon := afterIdent < len(span) && span[afterIdent] == ':' &&
-				(afterIdent+1 >= len(span) || (span[afterIdent+1] != ':' && span[afterIdent+1] != '='))
+				(afterIdent+1 >= len(span) || (span[afterIdent+1] != ':' && span[afterIdent+1] != '=')) &&
+				(hasLeadingColon || p.bracketDepth == 0)
 
 			if !hasTypeColon {
 				if hasLeadingColon {
@@ -2614,7 +2629,23 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 	if cs.SelectCols {
 		cs.ForcedCols = cs.forcedColBits()
 	}
+	if err := checkNoUnresolvedParams(spec.Name, &cs.Root, sd.family); err != nil {
+		return nil, err
+	}
 	cs.SortKeys, cs.SortKeyMods = parser.sortKeys()
+	if cs.HasSeek {
+		exprs, err := parser.seekExprs()
+		if err != nil {
+			return nil, err
+		}
+		cs.SeekExprs = exprs
+	}
+	if cs.HasOrder {
+		cs.OrderSQL = parser.orderSQL()
+	}
+	if sd.known && sd.style == rt.DialectDollar {
+		cs.With = analyzeWith(cs.Root.Segments)
+	}
 
 	style, err := resolveArgsStyle(spec.Name, spec.Args, len(cs.Flags) > 0)
 	if err != nil {
@@ -2923,12 +2954,11 @@ func resultExpr(c colDef) string {
 	if e == "" {
 		return c.RawName
 	}
-	low, name := strings.ToLower(e), strings.ToLower(c.RawName)
-	if strings.HasSuffix(low, " as "+name) {
-		return strings.TrimSpace(e[:len(e)-len(name)-4])
-	}
-	if strings.HasSuffix(low, " "+name) {
-		return strings.TrimSpace(e[:len(e)-len(name)-1])
+	name := regexp.QuoteMeta(c.RawName)
+	for _, re := range []string{`(?is)\s+AS\s+` + name + `$`, `(?is)\s+` + name + `$`} {
+		if loc := regexp.MustCompile(re).FindStringIndex(e); loc != nil {
+			return strings.TrimSpace(e[:loc[0]])
+		}
 	}
 	return e
 }
@@ -3337,6 +3367,10 @@ func blockDescriptor(cs *compiledStmt, blk *parsedBlock, isRoot bool) *rt.QueryD
 		d.SortKeys = cs.SortKeys
 		d.SortKeyMods = cs.SortKeyMods
 		d.HasReturning = cs.HasReturning
+		d.DataModCTE = cs.With.dataMod
+		if cs.With.dataMod && cs.With.hoistable {
+			d.HoistWith, d.WithSeg, d.WithEnd, d.WithMain = true, cs.With.seg, cs.With.end, cs.With.main
+		}
 		d.StaticSQL = cs.StaticSQL
 		d.SelectColExprs = cs.SelectColExprs
 		if cs.Kind == KindOne {
@@ -3351,6 +3385,12 @@ func blockDescriptor(cs *compiledStmt, blk *parsedBlock, isRoot bool) *rt.QueryD
 		}
 		for _, oc := range cs.OrderCols {
 			d.OrderCols = append(d.OrderCols, oc.RawRef)
+		}
+		if !slices.Equal(cs.SeekExprs, d.OrderCols) {
+			d.SeekExprs = cs.SeekExprs
+		}
+		if !slices.Equal(cs.OrderSQL, d.OrderCols) {
+			d.OrderSQL = cs.OrderSQL
 		}
 	}
 	for i, sl := range blk.Slots {
@@ -3425,6 +3465,12 @@ func emitBlockLiteral(b *bytes.Buffer, d *rt.QueryDescriptor, isRoot bool) {
 		if d.HasReturning {
 			b.WriteString("\tHasReturning: true,\n")
 		}
+		if d.DataModCTE {
+			b.WriteString("\tDataModCTE: true,\n")
+		}
+		if d.HoistWith {
+			fmt.Fprintf(b, "\tHoistWith: true, WithSeg: %d, WithEnd: %d, WithMain: %d,\n", d.WithSeg, d.WithEnd, d.WithMain)
+		}
 		if d.StaticSQL != "" {
 			fmt.Fprintf(b, "\tStaticSQL: %s,\n", strconv.Quote(d.StaticSQL))
 		}
@@ -3478,6 +3524,8 @@ func emitBlockLiteral(b *bytes.Buffer, d *rt.QueryDescriptor, isRoot bool) {
 			}
 		}
 		emitStringSlice(b, "OrderCols", d.OrderCols)
+		emitStringSlice(b, "OrderSQL", d.OrderSQL)
+		emitStringSlice(b, "SeekExprs", d.SeekExprs)
 	}
 	if d.NumSlices > 0 {
 		fmt.Fprintf(b, "\tNumSlices: %d,\n", d.NumSlices)
@@ -3661,12 +3709,12 @@ func emitSortHelpers(b *bytes.Buffer, tag string, orderCols []orderColRef) {
 	}
 	b.WriteString(")\n\n")
 
-	fmt.Fprintf(b, "// %sOrder is the sort of %s, built by %sOrderOf. The zero %sOrder sorts by the last sort column\n", tag, tag, tag, tag)
-	fmt.Fprintf(b, "// ascending. A cursor (%sSeek) is only valid with the order it was built under.\n", tag)
+	fmt.Fprintf(b, "// %sOrder is the sort of %s, built by %sOrderOf. The zero %sOrder is the order the statement lists:\n", tag, tag, tag, tag)
+	fmt.Fprintf(b, "// every sort column, in that order, ascending. A cursor (%sSeek) is only valid with the order it was built under.\n", tag)
 	fmt.Fprintf(b, "type %sOrder struct{ o rt.Order }\n\n", tag)
 	fmt.Fprintf(b, "// %sOrderOf returns the sort of the given terms in their order; the last sort column, which breaks every\n", tag)
-	b.WriteString("// tie, is appended ascending (or descending after a descending term) when not named. A term list that repeats\n")
-	b.WriteString("// a column makes the statement fail with runtime.ErrInvalidArgument.\n")
+	b.WriteString("// tie, is appended ascending (or descending after a descending term) when not named. No term is the zero\n")
+	b.WriteString("// order. A term list that repeats a column makes the statement fail with runtime.ErrInvalidArgument.\n")
 	fmt.Fprintf(b, "func %sOrderOf(terms ...%sOrderTerm) %sOrder {\n", tag, tag, tag)
 	fmt.Fprintf(b, "\treturn %sOrder{rt.PackOrder(%d, terms...)}\n", tag, len(orderCols))
 	b.WriteString("}\n\n")
