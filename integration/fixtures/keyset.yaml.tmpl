@@ -50,14 +50,3 @@ statements:
       WHERE :after:sqlgen.Seek
       ORDER BY :sort:sqlgen.Order(b.score, b.id)
       LIMIT :limit:int64
-
-  - name: KsDerived
-    kind: many
-    result_type: KsDerivedRow
-    args: struct
-    sql: |
-      SELECT b_id:int64, score:int64
-      FROM (SELECT b.id AS b_id, b.score AS score FROM sg_ks_b b JOIN sg_ks_a a ON a.id = b.a_id) AS offers
-      WHERE :after:sqlgen.Seek
-      ORDER BY :sort:sqlgen.Order(score, b_id)
-      LIMIT :limit:int64

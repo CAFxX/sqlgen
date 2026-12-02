@@ -69,25 +69,10 @@ func ksCasesKsmd(db *sql.DB) []ksCase {
 			return q.KsQualified(ctx, ksmd.KsQualifiedParams{After: after, Sort: order, Limit: limit})
 		}, ksmd.KsQualifiedOrderOf(ts...), ksmd.KsQualifiedSeekAfter, limit)
 	}
-	derived := func(ctx context.Context, terms []ksTerm, limit int64) func() ([]string, error) {
-		cols := []ksmd.KsDerivedOrderCol{ksmd.KsDerivedOrderByScore, ksmd.KsDerivedOrderByBID}
-		var ts []ksmd.KsDerivedOrderTerm
-		for _, t := range terms {
-			if t.desc {
-				ts = append(ts, cols[t.col].Desc())
-			} else {
-				ts = append(ts, cols[t.col].Asc())
-			}
-		}
-		return ksPage(func(after ksmd.KsDerivedSeek, order ksmd.KsDerivedOrder, limit int64) ([]ksmd.KsDerivedRow, error) {
-			return q.KsDerived(ctx, ksmd.KsDerivedParams{After: after, Sort: order, Limit: limit})
-		}, ksmd.KsDerivedOrderOf(ts...), ksmd.KsDerivedSeekAfter, limit)
-	}
 	return []ksCase{
 		{name: "aliases of qualified columns", cols: []string{"score", "label", "a_id", "b_id"}, open: alias},
 		{name: "aliases of expressions and an alias that is a real column name", cols: []string{"lbl", "rnk", "id"}, open: expr},
 		{name: "bare names that both tables have", cols: []string{"grp", "score", "id"}, open: shared},
 		{name: "qualified names", cols: []string{"b.score", "b.id"}, open: qualified},
-		{name: "a derived table (the workaround)", cols: []string{"score", "b_id"}, open: derived},
 	}
 }

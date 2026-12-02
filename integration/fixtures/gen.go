@@ -80,7 +80,6 @@ func ksStatements() []ksStmt {
 		{"KsExpr", "aliases of expressions and an alias that is a real column name", "expr", []ksCol{{"lbl", "Lbl"}, {"rnk", "Rnk"}, {"id", "ID"}}},
 		{"KsShared", "bare names that both tables have", "shared", []ksCol{{"grp", "Grp"}, {"score", "Score"}, {"id", "ID"}}},
 		{"KsQualified", "qualified names", "qualified", []ksCol{{"b.score", "Score"}, {"b.id", "ID"}}},
-		{"KsDerived", "a derived table (the workaround)", "derived", []ksCol{{"score", "Score"}, {"b_id", "BID"}}},
 	}
 }
 

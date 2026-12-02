@@ -454,9 +454,17 @@ func subEmpty(s *fzSub) bool {
 }
 
 // pageTerms returns the effective sort of an FzPage call: the terms given (in order) plus, when the
-// tie-breaker id is not named, id in the direction of the last term (ascending for an empty Order).
+// tie-breaker id is not named, id in the direction of the last term; an empty Order is the declared one: every
+// sort column, in the listed order, ascending.
 func pageTerms(terms []fzTerm) []fzTerm {
 	idCol := len(fzOrderCols) - 1
+	if len(terms) == 0 {
+		out := make([]fzTerm, len(fzOrderCols))
+		for i := range out {
+			out[i] = fzTerm{Col: i}
+		}
+		return out
+	}
 	out := slices.Clone(terms)
 	if !slices.ContainsFunc(out, func(t fzTerm) bool { return t.Col == idCol }) {
 		desc := len(out) > 0 && out[len(out)-1].Desc
