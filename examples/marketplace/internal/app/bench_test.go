@@ -12,7 +12,7 @@ import (
 
 // What a composed pipeline costs against the same number of operations queued from one package, on the wire path:
 //
-//	make test-marketplace RUN=XXX GOTESTFLAGS='-bench=. -benchmem -run=^$'   (or: go test -bench . -benchmem -run '^$' ./internal/app)
+//	make test-marketplace RUN='^$' GOTESTFLAGS='-bench=. -benchmem -benchtime=300x'
 //
 // BenchmarkStorefrontPage is the real use case: four reads from three modules (one of them composing two other
 // modules' queries). BenchmarkCatalogReads queues four reads of one module. BenchmarkViews isolates the cost of the

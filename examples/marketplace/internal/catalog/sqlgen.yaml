@@ -29,7 +29,8 @@ statements:
 
   # ---- Category tree ----
 
-  # Parents come before children in one call (or in an earlier call): the parent is resolved by slug.
+  # The parent is named by slug and must already exist when the statement starts (a statement does not see its own
+  # inserts): write one level per call, parents first, and assert the row count; a child whose parent is missing is skipped.
   - name: UpsertCategories
     kind: exec
     sql: |
@@ -151,7 +152,8 @@ statements:
       ORDER BY o.attribute_id, o.position, o.value
 
   # Typed values, written by natural key. The column that matches the attribute's type must be set; the
-  # database checks the type, the applicability to the product's category and the option.
+  # database checks the type, the applicability to the product's category and the option. A decimal is a
+  # specification (a screen size), carried as float64: never an amount of money.
   - name: SetProductAttributes
     kind: exec
     sql: |

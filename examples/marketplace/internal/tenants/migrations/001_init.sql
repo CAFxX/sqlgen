@@ -15,11 +15,13 @@ CREATE TABLE tenants.tenants (
     status     text        NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended')),
     created_at timestamptz NOT NULL DEFAULT now()
 );
--- A tenant sees its own row and nothing else. There is no INSERT policy: only the control plane
+-- A tenant sees its own row and nothing else. It has no write privilege and no write policy: only the control plane
 -- (marketplace_operator, which bypasses row-level security) provisions tenants.
 ALTER TABLE tenants.tenants ENABLE ROW LEVEL SECURITY;
 ALTER TABLE tenants.tenants FORCE ROW LEVEL SECURITY;
-CREATE POLICY own_row ON tenants.tenants USING (id = platform.current_tenant_id());
+CREATE POLICY own_row ON tenants.tenants FOR SELECT USING (id = platform.current_tenant_id());
+-- Reads only: the application role cannot create, change or delete a tenant even under its own context.
+REVOKE INSERT, UPDATE, DELETE ON tenants.tenants FROM marketplace_app;
 
 -- Party model: a party is a person or an organization. Buyers and sellers are parties; B2C is the primary
 -- journey (a person buys from a person or an organization), C2C and B2B are the same tables with other kinds.
@@ -28,7 +30,7 @@ CREATE TABLE tenants.parties (
     id           bigint      GENERATED ALWAYS AS IDENTITY,
     kind         text        NOT NULL CHECK (kind IN ('person', 'organization')),
     display_name text        NOT NULL CHECK (display_name <> ''),
-    -- The caller's own identifier of the party (an import key): unique per tenant, so a retried import is a no-op.
+    -- The caller's own identifier of the party (an import key): unique per tenant, so registering the same party twice is refused by the database.
     external_ref text,
     created_at   timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (tenant_id, id),
@@ -102,6 +104,7 @@ CREATE TABLE tenants.memberships (
     FOREIGN KEY (tenant_id, role_id) REFERENCES tenants.roles (tenant_id, id)
 );
 CREATE INDEX memberships_by_user ON tenants.memberships (tenant_id, user_id);
+CREATE INDEX memberships_by_role ON tenants.memberships (tenant_id, role_id);
 
 -- Flexible per-tenant configuration: the one place a JSONB document is the right shape.
 CREATE TABLE tenants.settings (

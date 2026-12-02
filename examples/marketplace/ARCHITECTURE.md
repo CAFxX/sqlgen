@@ -115,12 +115,14 @@ it (an order line cannot point at a listing of another marketplace).
 - **The tenant comes from trusted context only**: authenticated request context into `platform.TenantID`, an
   opaque type. No function takes "a tenant id from the request body"; every operation takes a `TenantID` its caller
   obtained from the session.
-- **Every statement carries its tenant predicate** (`WHERE tenant_id = :tenant_id`), so the planner uses the
+- **Every tenant-plane statement carries its tenant predicate** (`WHERE tenant_id = :tenant_id`; only the control-plane
+  statements that list tenants do not), so the planner uses the
   tenant-first indexes and a missing RLS context can never widen a result.
 - **Row-level security as defense in depth.** Every tenant table has `ENABLE` and `FORCE ROW LEVEL SECURITY` and one
   policy `tenant_id = platform.current_tenant_id()` for reads and for `WITH CHECK`; the helper
   `platform.enable_tenant_rls(table)` makes it one line per table in a migration. With no tenant context the function
-  returns NULL, the policy is false, and the table reads as empty and refuses writes: default deny.
+  returns NULL, the policy is false, and the table reads as empty and refuses writes: default deny. `tenants.tenants` is read-only for the application role
+  (a SELECT policy and no write privilege): provisioning is the control plane's.
 - **The context is transaction-local.** `platform.DB.Read/Write` queue `set_config('app.tenant_id', $1, true)` as
   the first step of the pipeline's transaction; `is_local = true` makes it vanish at COMMIT/ROLLBACK, so it can never
   leak to the next user of a pooled connection. On the wire path the step costs nothing (it is one more statement in
@@ -152,19 +154,24 @@ it (an order line cannot point at a listing of another marketplace).
   never for something a query filters on. Variants and attributes that drive a purchase are relational or typed EAV.
 - **EAV** (catalog): definitions tied to a category and inherited by its subtree; values typed by a discriminator
   checked against the definition by a composite FK, exactly one typed column set (a `CHECK`), enum options tied to
-  the same attribute by FK, applicability to the product's category by trigger. Tests: `TestAttributeValuesAreTypedAndScoped`.
+  the same attribute by FK, applicability to the product's category by triggers (on a value write, a product's
+  category change, a category move, and a definition changing category, which is refused; value writers take the
+  tenant's category lock shared, category moves exclusive, so a move and a value written below it cannot both pass).
+  Decimal attributes are specifications carried as `float64`, never money. Tests: `TestAttributeValuesAreTypedAndScoped`.
 - **Graph** (catalog): the category tree is an adjacency list with recursive CTEs and a concurrency-safe acyclicity
   trigger (a per-tenant advisory lock taken by every re-parenting, so the second of two opposite moves waits and
   then sees the first; `TestCategoryTreeCannotBecomeCyclic` includes a deterministic race that fails without the
-  lock); `product_relations` is a typed edge table with real FKs (symmetric kinds stored once, smaller id first),
+  lock; the guard needs READ COMMITTED and raises a serialization failure under any other isolation level, because a
+  snapshot taken before the wait cannot see the move it waited for); `product_relations` is a typed edge table with real FKs (symmetric kinds stored once, smaller id first),
   traversed with cycle-safe recursive CTEs and a bill-of-materials explosion.
 - **Idempotency convention**: an operation that a client or a job may repeat carries a natural key that is unique per
-  tenant (`external_ref` of a party, slug of a product, `seller_sku` of a listing, later `(tenant, buyer,
-  idempotency_key)` plus a request fingerprint for checkout, `(workflow_id, effect)` for durable effects, provider
-  event id for webhooks). Bulk statements are upserts by natural key, so a retried import returns the same ids
-  (`TestImportsAreIdempotent`).
-- **Soft retire, not delete**: referenced rows are retired by status. The audit log cannot be updated or deleted at
-  all (`marketplace_app` has no privilege; a trigger refuses it for everyone).
+  tenant, and a bulk statement is an upsert by it; a single-entity registration (a party, a seller) is duplicate-guarded
+  instead: the repeat fails on the unique key and the caller reads the row. The keys: `external_ref` of a party, slug
+  of a product, `seller_sku` of a listing; later `(tenant, buyer, idempotency_key)` plus a request fingerprint for
+  checkout, `(workflow_id, effect)` for durable effects, the provider event id for webhooks. A retried bulk import
+  returns the same ids (`TestImportsAreIdempotent`).
+- **Soft retire, not delete**: referenced rows are retired by status. The audit log cannot be updated, deleted or
+  truncated at all (`marketplace_app` has no privilege; triggers refuse it for everyone, the owner included).
 
 ## 6. Migrations
 
@@ -313,9 +320,9 @@ deliberately PostgreSQL-specific (RLS, advisory locks, range and partial indexes
 ## 11. The seed
 
 `internal/seed` produces a deterministic marketplace per `Spec`: tenants with a 33-category tree, 25 typed
-attributes (enum, integer, decimal, boolean, text) with required ones, about 145 products per tenant (typed
+attributes (enum, integer, decimal, boolean, text) with required ones, about 145 products per tenant with `seed.Small()` (`seed.Demo()` is about three times that; typed
 values, up to four variants each, images, a relation graph with nested bundles), two drafts that cannot go live, and
-sellers onboarded through the application use case with a few hundred published listings. It is a client of the
+sellers onboarded through the application use case with 180 published listings per tenant (`Small`). It is a client of the
 modules, not a shortcut around them.
 
 ## 12. Where the classic patterns live
@@ -356,7 +363,8 @@ modules, not a shortcut around them.
 9. **Attribute keys are unique per tenant**, so an attribute shared by several categories is defined once at their
    common ancestor (and applies to the whole subtree); applicability is a trigger because a foreign key cannot say it.
 10. **A sellers' invariant in the database**: a published listing needs an active seller, checked by a deferred
-    constraint trigger at COMMIT, so a use case may do both steps in any order but cannot commit a violation.
+    constraint trigger at COMMIT that share-locks the seller row (so a concurrent suspension waits and then pauses the
+    listing), so a use case may do both steps in any order but cannot commit a violation.
 11. **Dependencies**: no third-party dependency beyond pgx (through pgxwire) and the repository's own `verify`; DBOS
     arrives in stage 4 as the only addition.
 

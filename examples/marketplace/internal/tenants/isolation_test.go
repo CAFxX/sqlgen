@@ -121,8 +121,22 @@ func TestRowLevelSecurity(t *testing.T) {
 			if err := tx.QueryRow(`SELECT count(*) FROM tenants.tenants`).Scan(&n); err != nil || n != 1 {
 				t.Fatalf("tenants visible to a tenant: %d, %v", n, err)
 			}
-			if _, err := tx.Exec(`INSERT INTO tenants.tenants (slug, name, currency) VALUES ('sneaky', 'Sneaky', 'EUR')`); platform.SQLState(err) != "42501" {
-				t.Fatalf("a tenant provisioned a tenant: %v", err)
+			// Not even its own row, with its own tenant context: no write privilege (SQLSTATE 42501).
+			for name, stmt := range map[string]string{
+				"insert with an explicit id": fmt.Sprintf(`INSERT INTO tenants.tenants (id, slug, name, currency) OVERRIDING SYSTEM VALUE VALUES (%d, 'sneaky', 'Sneaky', 'EUR')`, int64(a)+100000),
+				"insert":                     `INSERT INTO tenants.tenants (slug, name, currency) VALUES ('sneaky', 'Sneaky', 'EUR')`,
+				"update":                     `UPDATE tenants.tenants SET currency = 'JPY'`,
+				"delete":                     `DELETE FROM tenants.tenants`,
+			} {
+				if _, err := tx.Exec(`SAVEPOINT s`); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := tx.Exec(stmt); platform.SQLState(err) != "42501" {
+					t.Fatalf("%s on tenants.tenants by a tenant: %v, want 42501", name, err)
+				}
+				if _, err := tx.Exec(`ROLLBACK TO s`); err != nil {
+					t.Fatal(err)
+				}
 			}
 		})
 	})

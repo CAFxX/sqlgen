@@ -38,12 +38,18 @@ CREATE INDEX categories_children ON catalog.categories (tenant_id, parent_id, po
 -- a trigger is not enough on its own: two concurrent moves (A under B, B under A) each look fine against a
 -- tree that does not yet contain the other, and both commit. Every re-parenting of a tenant therefore takes
 -- one transaction-scoped advisory lock first, so the second move runs its check after the first has committed
--- and sees its result (READ COMMITTED gives every statement of the trigger a fresh snapshot).
+-- and sees its result (READ COMMITTED gives every statement of the trigger a fresh snapshot). That is why the
+-- check refuses any other isolation level: under REPEATABLE READ or SERIALIZABLE the second transaction would check
+-- against its old snapshot (SQLSTATE 40001, which a retry policy re-runs on a fresh one).
 CREATE FUNCTION catalog.forbid_category_cycle() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
 BEGIN
     PERFORM pg_advisory_xact_lock(hashtextextended('catalog.categories', NEW.tenant_id));
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'category moves need READ COMMITTED: the check must see the moves that committed while it waited'
+            USING ERRCODE = 'serialization_failure';
+    END IF;
     IF EXISTS (
         WITH RECURSIVE up AS (
             SELECT c.id, c.parent_id FROM catalog.categories c WHERE c.tenant_id = NEW.tenant_id AND c.id = NEW.parent_id
@@ -94,6 +100,7 @@ CREATE TABLE catalog.products (
     FOREIGN KEY (tenant_id, category_id) REFERENCES catalog.categories (tenant_id, id)
 );
 CREATE INDEX products_by_category ON catalog.products (tenant_id, category_id, id);
+CREATE INDEX products_by_brand ON catalog.products (tenant_id, brand_id) WHERE brand_id IS NOT NULL;
 CREATE INDEX products_by_title ON catalog.products (tenant_id, title, id) WHERE status = 'active';
 CREATE INDEX products_search ON catalog.products USING gin (search);
 
@@ -148,6 +155,8 @@ CREATE TABLE catalog.attribute_definitions (
     FOREIGN KEY (tenant_id, category_id) REFERENCES catalog.categories (tenant_id, id)
 );
 
+CREATE INDEX attribute_definitions_by_category ON catalog.attribute_definitions (tenant_id, category_id);
+
 CREATE TABLE catalog.attribute_options (
     tenant_id    bigint NOT NULL,
     id           bigint GENERATED ALWAYS AS IDENTITY,
@@ -193,7 +202,10 @@ CREATE INDEX product_attribute_values_dec  ON catalog.product_attribute_values (
 CREATE INDEX product_attribute_values_enum ON catalog.product_attribute_values (tenant_id, attribute_id, option_id)   WHERE option_id   IS NOT NULL;
 
 -- A value is only valid for a product whose category is the attribute's category or below it. A foreign key
--- cannot say that, so two triggers do: one when a value is written, one when a product changes category.
+-- cannot say that, so triggers do: when a value is written, when a product changes category, when a category is
+-- moved (every product of its subtree) and when a definition would change category (never). Writers of values and
+-- products take the tenant's category lock in SHARED mode, category moves in exclusive mode (forbid_category_cycle),
+-- so a move and a value written for a product below it cannot both pass their checks.
 CREATE FUNCTION catalog.attribute_applies(p_tenant bigint, p_attribute bigint, p_category bigint) RETURNS boolean
     LANGUAGE sql STABLE
     AS $$
@@ -208,8 +220,9 @@ CREATE FUNCTION catalog.check_value_applies() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
 BEGIN
+    PERFORM pg_advisory_xact_lock_shared(hashtextextended('catalog.categories', NEW.tenant_id));
     IF NOT catalog.attribute_applies(NEW.tenant_id, NEW.attribute_id,
-        (SELECT p.category_id FROM catalog.products p WHERE p.tenant_id = NEW.tenant_id AND p.id = NEW.product_id)) THEN
+        (SELECT p.category_id FROM catalog.products p WHERE p.tenant_id = NEW.tenant_id AND p.id = NEW.product_id FOR SHARE)) THEN
         RAISE EXCEPTION 'attribute % does not apply to the category of product %', NEW.attribute_id, NEW.product_id
             USING ERRCODE = 'check_violation', CONSTRAINT = 'product_attribute_values_applies';
     END IF;
@@ -223,6 +236,7 @@ CREATE FUNCTION catalog.check_category_keeps_values() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
 BEGIN
+    PERFORM pg_advisory_xact_lock_shared(hashtextextended('catalog.categories', NEW.tenant_id));
     IF EXISTS (
         SELECT 1 FROM catalog.product_attribute_values v
         WHERE v.tenant_id = NEW.tenant_id AND v.product_id = NEW.id
@@ -237,6 +251,44 @@ $$;
 CREATE TRIGGER products_category_keeps_values AFTER UPDATE OF category_id ON catalog.products
     FOR EACH ROW WHEN (NEW.category_id IS DISTINCT FROM OLD.category_id)
     EXECUTE FUNCTION catalog.check_category_keeps_values();
+
+CREATE FUNCTION catalog.check_move_keeps_values() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    -- forbid_category_cycle (BEFORE) already holds the tenant's exclusive category lock.
+    IF EXISTS (
+        WITH RECURSIVE below AS (
+            SELECT c.id FROM catalog.categories c WHERE c.tenant_id = NEW.tenant_id AND c.id = NEW.id
+            UNION
+            SELECT c.id FROM catalog.categories c JOIN below b ON c.tenant_id = NEW.tenant_id AND c.parent_id = b.id
+        )
+        SELECT 1 FROM catalog.products p
+        JOIN catalog.product_attribute_values v ON v.tenant_id = p.tenant_id AND v.product_id = p.id
+        WHERE p.tenant_id = NEW.tenant_id AND p.category_id IN (SELECT id FROM below)
+          AND NOT catalog.attribute_applies(p.tenant_id, v.attribute_id, p.category_id)
+    ) THEN
+        RAISE EXCEPTION 'moving category % would leave products with attribute values that no longer apply', NEW.id
+            USING ERRCODE = 'check_violation', CONSTRAINT = 'categories_move_keeps_values';
+    END IF;
+    RETURN NULL;
+END
+$$;
+CREATE TRIGGER categories_move_keeps_values AFTER UPDATE OF parent_id ON catalog.categories
+    FOR EACH ROW WHEN (NEW.parent_id IS DISTINCT FROM OLD.parent_id)
+    EXECUTE FUNCTION catalog.check_move_keeps_values();
+
+CREATE FUNCTION catalog.refuse_definition_move() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    RAISE EXCEPTION 'an attribute definition stays in its category (define a new attribute instead)'
+        USING ERRCODE = 'check_violation', CONSTRAINT = 'attribute_definitions_category_is_fixed';
+END
+$$;
+CREATE TRIGGER attribute_definitions_category_is_fixed BEFORE UPDATE OF category_id ON catalog.attribute_definitions
+    FOR EACH ROW WHEN (NEW.category_id IS DISTINCT FROM OLD.category_id)
+    EXECUTE FUNCTION catalog.refuse_definition_move();
 
 -- ---- Product relation graph: typed edges with real foreign keys ----
 -- (from) <relation> (to): 'A accessory_to B', 'A replacement_for B', 'A part_of_bundle B' (A is a component of the

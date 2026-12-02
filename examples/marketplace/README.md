@@ -25,7 +25,7 @@ internal/catalog    brands, category tree, products, variants, typed attributes,
 internal/sellers    seller accounts, fulfillment location, listings
 internal/audit      append-only audit log
 internal/app        the use cases that span modules (onboard a seller, publish, suspend, the storefront page)
-internal/seed       a deterministic generator: tenants, ~145 products each, sellers, live listings
+internal/seed       a deterministic generator: tenants, ~145 products each (Small), sellers, live listings
 internal/migrate    the migration runner      internal/bootstrap  module order, roles, migrate
 internal/testpg     a throwaway PostgreSQL database per test run, counting dialer, shared datasets
 ```

@@ -46,10 +46,10 @@ func justification(f verify.Finding) string {
 	switch {
 	case strings.Contains(f.Message, "is not unique: no primary key or unique index") && strings.Contains(f.Message, "(products.id)"):
 		return "sqlgen-verify wants a unique index on the last sort column alone, but every tenant-owned key is (tenant_id, id) and the " +
-			"statement filters tenant_id = $1, which makes id unique within the result; DOGFOOD.md, 'verify and tenant-scoped keys'"
+			"statement filters tenant_id = $1, which makes id unique within the result; DOGFOOD.md, finding 4"
 	case strings.Contains(f.Message, "does not prepare with any query of this configuration in its sqlgen.Query slots"):
 		return "the slot takes another module's public query (tenants.PartyDirectory, catalog.VariantCards), which is not in this " +
-			"configuration; the statement is exercised against the database by the sellers and app tests; DOGFOOD.md, 'verify and composition'"
+			"configuration; the statement is exercised against the database by the sellers and app tests; DOGFOOD.md, finding 5"
 	}
 	return ""
 }

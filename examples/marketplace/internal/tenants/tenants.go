@@ -3,6 +3,12 @@
 //
 // What other modules may use is in this file and contract.go: typed operations that queue on a shared pipeline
 // (In, Provision) and named queries (PartyDirectory). The tables and the generated package stay private.
+//
+// Composition idioms (the same in every module; ARCHITECTURE.md, "Composition across modules"): operations are
+// methods of Ops, a tenant-bound view of a shared pipeline, In(p, tenant).Step(...), which queue one typed step and
+// return its future; the orchestrator owns the transaction and steps never begin one; a step takes a value from an
+// earlier step as runtime.Arg (future.Arg()) and a known value as runtime.Val(v); data of other modules arrives as
+// their public queries, composed into this module's SQL, never through their tables.
 package tenants
 
 import (
@@ -75,7 +81,8 @@ func In(p *runtime.Pipeline, tenant platform.TenantID) Ops {
 func (o Ops) Tenant() *runtime.RowFuture[Tenant] { return o.pl.GetTenant(o.tenant) }
 
 // RegisterPerson creates a person party and returns its id. externalRef, when not nil, is the caller's
-// idempotency key: it is unique per tenant.
+// duplicate guard: it is unique per tenant, so registering the same party twice fails with a constraint error
+// (the caller then looks the party up) instead of creating it twice.
 func (o Ops) RegisterPerson(givenName, familyName string, externalRef *string) *runtime.RowFuture[int64] {
 	party := o.pl.InsertParty(o.tenant, KindPerson, givenName+" "+familyName, externalRef).AssertFound()
 	return o.pl.InsertPerson(o.tenant, party.Arg(), givenName, familyName).AssertFound()

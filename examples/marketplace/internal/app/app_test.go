@@ -14,6 +14,7 @@ import (
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/seed"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/sellers"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/tenants"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/testpg"
 	"github.com/CAFxX/sqlgen/runtime"
 )
@@ -21,6 +22,8 @@ import (
 func TestMain(m *testing.M) { os.Exit(testpg.Run(m)) }
 
 var ctx = context.Background()
+
+func ptr[T any](v T) *T { return &v }
 
 // turnsOf is the number of network round trips fn costs on warm connections and statement shapes: it runs fn
 // once to warm up (shapes that forward values are described by the server the first time) and measures the second.
@@ -65,7 +68,10 @@ func sellerState(t *testing.T, db *platform.DB, tenant platform.TenantID, seller
 	if err != nil {
 		t.Fatal(err)
 	}
-	entries, _ := h.Get()
+	entries, err := h.Get()
+	if err != nil {
+		t.Fatal(err)
+	}
 	var actions []string
 	for _, e := range entries {
 		actions = append(actions, e.Action)
@@ -113,10 +119,23 @@ func TestOnboardSellerIsOneAtomicRoundTrip(t *testing.T) {
 		}
 	})
 	t.Run("a seller without a location cannot be activated", func(t *testing.T) {
-		_, err := a.OnboardSeller(ctx, tenant, app.SellerApplication{Slug: "nowhere", GivenName: "No", FamilyName: "Where", ExternalRef: "ref-nowhere"})
+		// The guard of ActivateSeller, not a constraint of an earlier step: the party and the seller are created, the
+		// location is not, and the activation's row-count assertion aborts all of it.
+		err := db.Write(ctx, tenant, func(p *platform.Pipeline) error {
+			people, sel := tenants.In(p.Runtime(), tenant), sellers.In(p.Runtime(), tenant)
+			party := people.RegisterPerson("No", "Where", ptr("ref-nowhere"))
+			seller := sel.OpenSeller(party.Arg(), "nowhere").AssertFound()
+			sel.Activate(seller.Arg()).AssertRows(1).Label("activate seller")
+			return nil
+		})
 		var ae *runtime.AssertionError
-		if !errors.As(err, &ae) && platform.Constraint(err) == "" {
-			t.Fatalf("err = %v, want an assertion or a constraint", err)
+		if !errors.As(err, &ae) || ae.Label != "activate seller" || ae.Got != 0 {
+			t.Fatalf("err = %v, want the activation assertion", err)
+		}
+		var n int
+		d.Open(t, platform.RoleOperator, false).QueryRow(`SELECT count(*) FROM sellers.sellers WHERE tenant_id = $1 AND slug = 'nowhere'`, int64(tenant)).Scan(&n)
+		if n != 0 {
+			t.Fatalf("the rolled back seller exists")
 		}
 	})
 	if s := db.Stats(); s.SequentialPipelines != 0 {
@@ -218,16 +237,19 @@ func TestPublishListing(t *testing.T) {
 		id, _ := listing(t, d, db, tn.ID, s.SellerID, tn.SKUs[10+i], 500)
 		ids = append(ids, id)
 	}
-	for name, pick := range map[string]func(i int) int64{
-		"published": func(i int) int64 { return ids[i] }, // each run publishes a draft
-		"blocked":   func(int) int64 { return ids[0] },   // already live: the reasons are read instead
+	for _, c := range []struct {
+		name string
+		pick func(i int) int64
+	}{
+		{"published", func(i int) int64 { return ids[i] }}, // each run publishes a draft
+		{"blocked", func(int) int64 { return ids[0] }},     // already live: the reasons are read instead
 	} {
 		if got := turnsOf(t, turns, func(i int) {
-			if _, err := a.PublishListing(ctx, tn.ID, pick(i), nil); err != nil {
+			if _, err := a.PublishListing(ctx, tn.ID, c.pick(i), nil); err != nil {
 				t.Fatal(err)
 			}
 		}); got != 1 {
-			t.Errorf("publish (%s) took %d round trips, want 1", name, got)
+			t.Errorf("publish (%s) took %d round trips, want 1", c.name, got)
 		}
 	}
 	if st := db.Stats(); st.SequentialPipelines != 0 {

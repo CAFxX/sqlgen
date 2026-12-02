@@ -97,7 +97,7 @@ shapes it has seen N times (`Parse` once, then `Bind/Execute` in the batch: stil
 counter; until then the heaviest reads would be plain prepared queries inside a scoped transaction.
 (Single measurement on one machine; the direction is what matters.)
 
-### 7. A `UNION` read with `ORDER BY` inside an `If` arm forces the sequential path (low)
+### 7. A `UNION` read with `ORDER BY` inside an `If` arm forces the sequential path (low, documented, not reproduced)
 
 `PublishBlockers` and `ActivationBlockers` are `UNION ALL` of reasons. With an `ORDER BY` they cannot be wrapped in
 an arm (DOCS 3.4, "Ordered SELECTs keep their order": a `UNION`, or an ordinal `ORDER BY 1`, makes a pipeline that would wrap the

@@ -76,6 +76,9 @@ BEGIN
     ELSE
         v_seller := NEW.seller_id;
     END IF;
+    -- Lock the seller row first: a concurrent suspension (an UPDATE of that row) then waits for this transaction
+    -- to finish and pauses the listing this transaction publishes, instead of both committing (write skew).
+    PERFORM 1 FROM sellers.sellers s WHERE s.tenant_id = NEW.tenant_id AND s.id = v_seller FOR SHARE;
     IF EXISTS (
         SELECT 1 FROM sellers.listings l
         JOIN sellers.sellers s ON s.tenant_id = l.tenant_id AND s.id = l.seller_id

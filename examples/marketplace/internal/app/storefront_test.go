@@ -59,6 +59,7 @@ func TestStorefrontPageIsOneRoundTripOnOneSnapshot(t *testing.T) {
 	var inElectronics int
 	d.Open(t, platform.RoleOperator, false).QueryRow(`
 		SELECT count(*) FROM sellers.listings l
+		JOIN sellers.sellers s ON s.tenant_id = l.tenant_id AND s.id = l.seller_id AND s.status = 'active'
 		JOIN catalog.variants v ON v.tenant_id = l.tenant_id AND v.id = l.variant_id
 		JOIN catalog.products p ON p.tenant_id = v.tenant_id AND p.id = v.product_id AND p.status = 'active'
 		JOIN catalog.categories c ON c.tenant_id = p.tenant_id AND c.id = p.category_id

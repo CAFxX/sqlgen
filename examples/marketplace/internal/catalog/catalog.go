@@ -5,6 +5,12 @@
 // (In), the streaming lane (Module) and named queries (VariantCards, CategorySubtree). The tables and the
 // generated package stay private; the one thing another module's migration may reference is a key table
 // (products, variants, categories: see ARCHITECTURE.md).
+//
+// Composition idioms (the same in every module; ARCHITECTURE.md, "Composition across modules"): operations are
+// methods of Ops, a tenant-bound view of a shared pipeline, In(p, tenant).Step(...), which queue one typed step and
+// return its future; the orchestrator owns the transaction and steps never begin one; a step takes a value from an
+// earlier step as runtime.Arg (future.Arg()) and a known value as runtime.Val(v); data of other modules arrives as
+// their public queries, composed into this module's SQL, never through their tables.
 package catalog
 
 import (
@@ -105,7 +111,8 @@ func (o Ops) UpsertBrands(brands []BrandInput) *runtime.ExecFuture {
 }
 func (o Ops) Brands() *runtime.SliceFuture[Brand] { return o.pl.ListBrands(o.tenant) }
 
-// UpsertCategories writes categories, parents first (a parent is named by slug and must exist or come earlier).
+// UpsertCategories writes categories. A parent is named by slug and must already exist: write one level per call,
+// parents first, and assert the row count (a child whose parent is missing is skipped).
 func (o Ops) UpsertCategories(categories []CategoryInput) *runtime.ExecFuture {
 	return o.pl.UpsertCategories(o.tenant, categories)
 }
@@ -240,9 +247,13 @@ func (o Ops) Related(product int64, relations ...string) *runtime.SliceFuture[Re
 	return o.pl.RelatedProducts(product, o.tenant, relations)
 }
 
-// Neighbourhood lists every product reachable from root over the given relation kinds within maxDepth hops.
+// MaxNeighbourhoodDepth bounds Neighbourhood: the walk enumerates paths, which grows quickly on a dense graph.
+const MaxNeighbourhoodDepth = 6
+
+// Neighbourhood lists every product reachable from root over the given relation kinds within maxDepth hops
+// (at most MaxNeighbourhoodDepth).
 func (o Ops) Neighbourhood(root int64, maxDepth int32, relations ...string) *runtime.SliceFuture[Reachable] {
-	return o.pl.ProductNeighbourhood(root, o.tenant, relations, maxDepth)
+	return o.pl.ProductNeighbourhood(root, o.tenant, relations, min(maxDepth, MaxNeighbourhoodDepth))
 }
 
 // BundleComponents explodes a bundle into its leaf components with their total quantities.

@@ -169,6 +169,10 @@ func TestCategoryTreeCannotBecomeCyclic(t *testing.T) {
 			t.Fatal(err)
 		}
 		first, second := begin(), begin()
+		var secondPID int
+		if err := second.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&secondPID); err != nil {
+			t.Fatal(err)
+		}
 		defer first.Rollback()
 		defer second.Rollback()
 		if _, err := first.ExecContext(ctx, mv, a, b); err != nil {
@@ -188,7 +192,7 @@ func TestCategoryTreeCannotBecomeCyclic(t *testing.T) {
 				t.Fatalf("the second move did not wait for the first (%v): both would commit and form a cycle", err)
 			default:
 			}
-			if err := pool.QueryRowContext(ctx, `SELECT count(*) > 0 FROM pg_stat_activity WHERE datname = current_database() AND wait_event = 'advisory'`).Scan(&waiting); err != nil {
+			if err := pool.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid = $1 AND wait_event = 'advisory')`, secondPID).Scan(&waiting); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -248,7 +252,7 @@ func TestAttributeValuesAreTypedAndScoped(t *testing.T) {
 	op := d.Open(t, platform.RoleOperator, false)
 	ctx := context.Background()
 
-	var laptop, monitor, memory, processor, refresh, layoutOpt int64
+	var laptop, memory, processor, refresh, layoutOpt int64
 	scan := func(dst *int64, q string, args ...any) {
 		t.Helper()
 		if err := op.QueryRowContext(ctx, q, append([]any{int64(tn.ID)}, args...)...).Scan(dst); err != nil {
@@ -256,7 +260,6 @@ func TestAttributeValuesAreTypedAndScoped(t *testing.T) {
 		}
 	}
 	scan(&laptop, `SELECT id FROM catalog.products WHERE tenant_id = $1 AND id = $2`, tn.DraftMissingAttribute) // a laptop with no memory or processor yet
-	scan(&monitor, `SELECT id FROM catalog.products WHERE tenant_id = $1 AND slug = $2`, tn.ByCategory["monitors"][0])
 	scan(&memory, `SELECT id FROM catalog.attribute_definitions WHERE tenant_id = $1 AND key = 'memory_gb'`)
 	scan(&processor, `SELECT id FROM catalog.attribute_definitions WHERE tenant_id = $1 AND key = 'processor'`)
 	scan(&refresh, `SELECT id FROM catalog.attribute_definitions WHERE tenant_id = $1 AND key = 'refresh_hz'`)
@@ -292,7 +295,6 @@ func TestAttributeValuesAreTypedAndScoped(t *testing.T) {
 		`UPDATE catalog.products SET category_id = (SELECT id FROM catalog.categories WHERE tenant_id = $1 AND slug = 'fiction') WHERE tenant_id = $1 AND id = $2`, laptop)
 	try("options exist only for enum attributes", "attribute_options_tenant_id_attribute_id_value_type_fkey",
 		`INSERT INTO catalog.attribute_options (tenant_id, attribute_id, value, label) VALUES ($1, $2, 'x', 'X')`, memory)
-	_ = monitor
 }
 
 // SetAttributes writes typed values by natural key and reads them back typed; an enum option the attribute does

@@ -19,6 +19,7 @@ CREATE TABLE audit.entries (
     FOREIGN KEY (tenant_id) REFERENCES tenants.tenants (id),
     FOREIGN KEY (tenant_id, actor_user_id) REFERENCES tenants.users (tenant_id, id)
 );
+CREATE INDEX entries_by_actor ON audit.entries (tenant_id, actor_user_id) WHERE actor_user_id IS NOT NULL;
 CREATE INDEX entries_by_subject ON audit.entries (tenant_id, subject_type, subject_id, id DESC);
 
 CREATE FUNCTION audit.refuse_change() RETURNS trigger
@@ -30,5 +31,7 @@ END
 $$;
 CREATE TRIGGER entries_append_only BEFORE UPDATE OR DELETE ON audit.entries
     FOR EACH ROW EXECUTE FUNCTION audit.refuse_change();
+CREATE TRIGGER entries_no_truncate BEFORE TRUNCATE ON audit.entries
+    FOR EACH STATEMENT EXECUTE FUNCTION audit.refuse_change();
 
 SELECT platform.enable_tenant_rls('audit.entries');

@@ -239,10 +239,21 @@ var (
 func (d *DB) Seeded(tb testing.TB) []seed.Tenant {
 	tb.Helper()
 	seedOnce.Do(func() {
-		op := platform.New(d.Open(tb, platform.RoleOperator, true))
+		pool, err := pgxwire.OpenDB(d.DSN(platform.RoleOperator))
+		if err != nil {
+			seedErr = err
+			return
+		}
+		defer pool.Close()
+		op := platform.New(pool) // the pool is the process's, not the first test's: it is closed with the seeding
+		defer op.Close()
 		seeded, seedErr = seed.Run(context.Background(), op, seed.Small())
 		if seedErr == nil { // a bulk load is followed by ANALYZE, so that plans are made from statistics
-			_, seedErr = d.Open(tb, platform.RoleOwner, false).Exec("ANALYZE")
+			var owner *sql.DB
+			if owner, seedErr = sql.Open("pgx", d.DSN(platform.RoleOwner)); seedErr == nil {
+				_, seedErr = owner.Exec("ANALYZE")
+				owner.Close()
+			}
 		}
 	})
 	if seedErr != nil {

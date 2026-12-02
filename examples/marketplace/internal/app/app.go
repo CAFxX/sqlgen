@@ -42,7 +42,7 @@ type SellerApplication struct {
 	Slug                  string
 	LegalName, TaxID      string
 	GivenName, FamilyName string
-	ExternalRef           string // the caller's idempotency key for the party
+	ExternalRef           string // the caller's reference of the party: unique per marketplace, a repeated submission is refused
 	Location              Location
 	Actor                 *int64 // the user submitting it
 }
