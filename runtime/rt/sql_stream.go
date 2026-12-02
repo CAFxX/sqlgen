@@ -1011,6 +1011,13 @@ func renderColPredSQL(dialect Dialect, op *PipelineOp) (string, []any) {
 	return b.String(), spliceColArgs(dialect, op.Args, col, cur.colAt)
 }
 
+// RenderWithCondColumns renders desc with the condition columns of in.ColPreds as the sequential path sends it
+// (the verification of a configuration prepares exactly this), and returns the arguments in binding order:
+// own, the statement's own arguments, with those of the conditions at their placeholders.
+func RenderWithCondColumns(desc *QueryDescriptor, in *RenderInput, dialect Dialect, own []any) (string, []any) {
+	return renderColPredSQL(dialect, &PipelineOp{Desc: desc, Input: *in, Args: own})
+}
+
 // hasSelectGuard reports whether the statement carries its gates in its own HAVING (MySQL flavor).
 func (d *QueryDescriptor) hasSelectGuard() bool {
 	for i := range d.Slots {

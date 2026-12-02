@@ -260,3 +260,49 @@ func planDump(p *plan.Plan) string {
 	}
 	return b.String()
 }
+
+// The plan renders each condition as the statement sends it with the condition's column: the server prepares
+// it against the statement's tables, and its arguments sit where the dialect puts them (after the statement's
+// own under $N, before them under ? because the column is in the select list).
+func TestPlanRendersEveryCondOfAStatement(t *testing.T) {
+	for _, c := range []struct{ dialect, want string }{
+		{"postgres", "SELECT org_id, balance_cents , CASE WHEN (status = 'active' AND currency = $2 AND balance_cents >= $3) THEN 1 ELSE 0 END AS _sqlgen_wc1 FROM accounts WHERE org_id = $1"},
+		{"sqlite", "SELECT org_id, balance_cents , CASE WHEN (status = 'active' AND currency = ? AND balance_cents >= ?) THEN 1 ELSE 0 END AS _sqlgen_wc1 FROM accounts WHERE org_id = ?"},
+	} {
+		y := "package: p\nout: p_gen.go\ndialect: " + c.dialect + `
+statements:
+  - name: GetAccount
+    kind: one
+    result_type: Account
+    sql: |
+      SELECT org_id:int64, balance_cents:int64 FROM accounts WHERE org_id = :org_id:int64
+    conds:
+      - name: CanDebit
+        sql: status = 'active' AND currency = :currency:string AND balance_cents >= :amount:int64
+`
+		p, err := plan.FromYAML([]byte(y))
+		if err != nil {
+			t.Fatal(err)
+		}
+		st := p.Statements[0]
+		v := st.Variants[len(st.Variants)-1]
+		if v.Label != "cond CanDebit" || v.Hidden != 1 || len(v.Renders) != 1 {
+			t.Fatalf("%s: variants = %+v", c.dialect, st.Variants)
+		}
+		r := v.Renders[0]
+		if strings.Join(strings.Fields(r.SQL), " ") != c.want {
+			t.Errorf("%s: SQL\n got %s\nwant %s", c.dialect, r.SQL, c.want)
+		}
+		var names []string
+		for _, a := range r.Args {
+			names = append(names, a.Name)
+		}
+		want := ":org_id :currency :amount"
+		if c.dialect == "sqlite" {
+			want = ":currency :amount :org_id"
+		}
+		if got := strings.Join(names, " "); got != want {
+			t.Errorf("%s: args %q, want %q", c.dialect, got, want)
+		}
+	}
+}

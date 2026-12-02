@@ -140,10 +140,10 @@ func planStatement(cs *compiledStmt, rawSQL string, ln stmtLines, all []*compile
 		in.SliceLens = repeatInt(planSliceLen, cs.TotalSlices)
 		in.TupleLens = repeatInt(planSliceLen, cs.TotalTuples)
 		if cs.TotalSubs == 0 {
-			v.Renders = []plan.Render{renderPlan(cs, desc, in, nil, dialect)}
+			v.Renders = []plan.Render{renderPlan(cs, desc, in, nil, dialect, nil)}
 		} else {
 			for _, q := range subs {
-				v.Renders = append(v.Renders, renderPlan(cs, desc, in, &q, dialect))
+				v.Renders = append(v.Renders, renderPlan(cs, desc, in, &q, dialect, nil))
 			}
 		}
 		key := v.Label
@@ -154,6 +154,25 @@ func planStatement(cs *compiledStmt, rawSQL string, ln stmtLines, all []*compile
 			continue
 		}
 		seen[key] = true
+		st.Variants = append(st.Variants, v)
+	}
+	// Each condition of the statement: its base variant with the condition's computed column, rendered as the
+	// statement sends it when a pipeline uses the condition, so that the server prepares (and type-checks)
+	// the condition's SQL against the statement's tables.
+	for i := range cs.Conds {
+		cc := &cs.Conds[i]
+		sp := planSpec{}
+		v := plan.Variant{Label: "cond " + cc.Name, Line: ln.name, Columns: variantColumns(cs, sp), Hidden: 1}
+		in := rt.RenderInput{ColMask: effectiveColMask(cs, sp.colMask)}
+		in.SliceLens = repeatInt(planSliceLen, cs.TotalSlices)
+		in.TupleLens = repeatInt(planSliceLen, cs.TotalTuples)
+		if cs.TotalSubs == 0 {
+			v.Renders = []plan.Render{renderPlan(cs, desc, in, nil, dialect, cc)}
+		} else {
+			for _, q := range subs {
+				v.Renders = append(v.Renders, renderPlan(cs, desc, in, &q, dialect, cc))
+			}
+		}
 		st.Variants = append(st.Variants, v)
 	}
 	return st
@@ -381,7 +400,7 @@ func composeBase(c *compiledStmt, all []*compiledStmt, dialect rt.Dialect, nest 
 
 // renderPlan renders cs (descriptor desc) with in, composing sub (if not nil) into every sqlgen.Query slot,
 // and lists the Go type bound to each placeholder in the order the generated code binds them.
-func renderPlan(cs *compiledStmt, desc *rt.QueryDescriptor, in rt.RenderInput, sub *composedQuery, dialect rt.Dialect) plan.Render {
+func renderPlan(cs *compiledStmt, desc *rt.QueryDescriptor, in rt.RenderInput, sub *composedQuery, dialect rt.Dialect, cond *compiledCond) plan.Render {
 	var r plan.Render
 	var subArgs []plan.Arg
 	if sub != nil {
@@ -391,8 +410,28 @@ func renderPlan(cs *compiledStmt, desc *rt.QueryDescriptor, in rt.RenderInput, s
 			r.Composed = append(r.Composed, sub.name)
 		}
 	}
-	r.SQL = rt.BuildComposedSQL(desc, &in, dialect)
 	r.Args = planArgs(cs, &cs.Root, in, subArgs, dialect)
+	if cond == nil {
+		r.SQL = rt.BuildComposedSQL(desc, &in, dialect)
+		return r
+	}
+	// The condition's column and its arguments, where the sequential path puts them.
+	pred := rt.ColPred{SQL: cond.SQL}
+	for _, a := range cond.Args {
+		p := cond.Params[a]
+		pred.Args = append(pred.Args, plan.Arg{Name: ":" + p.RawName, GoType: p.GoType})
+	}
+	in.ColPreds = []rt.ColPred{pred}
+	own := make([]any, len(r.Args))
+	for i, a := range r.Args {
+		own[i] = a
+	}
+	var args []any
+	r.SQL, args = rt.RenderWithCondColumns(desc, &in, dialect, own)
+	r.Args = make([]plan.Arg, len(args))
+	for i, a := range args {
+		r.Args[i] = a.(plan.Arg)
+	}
 	return r
 }
 

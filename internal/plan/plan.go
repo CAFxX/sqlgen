@@ -48,6 +48,9 @@ type Variant struct {
 	Line int
 	// Columns holds the Statement.Columns indexes the variant returns, in order.
 	Columns []int
+	// Hidden is the number of result columns the variant returns after Columns: the computed column of a
+	// condition (the "cond" variants), which no generated row carries.
+	Hidden int
 	// Renders holds the SQL of the variant: one per candidate query composed into its sqlgen.Query slots
 	// (exactly one when it has none). Empty when a slot has no candidate in the configuration.
 	Renders []Render
