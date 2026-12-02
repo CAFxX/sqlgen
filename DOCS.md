@@ -148,6 +148,8 @@ Statement names are exported Go identifiers: `name: getAccount` is rejected at g
 Write parameters as `:name:type` and let `sqlgen` emit the engine's placeholders. A hand-written placeholder would collide with the generated numbering and arguments, so it is a generate-time error when it can be recognised without ambiguity (placeholder-looking text inside string literals, quoted identifiers, dollar-quoted strings and comments is never flagged):
 - `dialect: postgres` / `cockroachdb` (`$N`): a literal `$1`, `$2`, ... is rejected. A bare `?` is left alone, because PostgreSQL's `jsonb` operators (`?`, `?|`, `?&`) use it.
 - `dialect: mysql` / `mariadb` / `sqlite` (`?`): a literal `?` is rejected (none of these engines has a `?` operator, so outside literals it can only be a placeholder). `$1` text is left alone.
+- A `:name` that is still in the SQL after generation (a parameter reference the scanner did not replace) fails the generation with `unresolved parameter reference :name`, never a syntax error at run time. Literals, quoted identifiers, dollar-quoted strings, comments, `::` casts, `:=` and a colon that follows a name (`arr[lo:hi]`, `name:type`) are not parameter references.
+- Square brackets are an identifier quote on SQLite only (`[total]`: the text inside is not SQL). On PostgreSQL, CockroachDB, MySQL and MariaDB they are the array constructor and subscripts, so a placeholder inside them is a placeholder: `ARRAY[:a, :b]`, `ids = ARRAY[CAST(:root AS bigint)]`, `tags[1] = :tag`.
 - A tuple slice (`:rows:[]T(...)`) expands to a comma-separated list of parenthesised rows, so it is only accepted after `VALUES` or inside `IN (...)`; anywhere else (`WHERE x = :rows:[]T(...)`) is an error.
 
 ### Engine support

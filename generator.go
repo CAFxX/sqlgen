@@ -1857,7 +1857,18 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 			continue
 		}
 
-		// 7. Bracket tracking [ ... ]
+		// 7. Brackets. SQLite quotes an identifier as [name] (no escape, no nesting): its text is not SQL. On every
+		// other dialect they are the array constructor and subscripts (ARRAY[:a, :b], col[1], '{1}'::int[]): they
+		// only nest, and what is inside them is SQL like any other (a parameter, a string, a cast).
+		if ch == '[' && p.sd.family == "sqlite" {
+			end := strings.IndexByte(span[i+1:], ']')
+			if end < 0 {
+				return fmt.Errorf("statement %s: unclosed bracket-quoted identifier", p.spec.Name)
+			}
+			seg = append(seg, span[i:i+end+2]...)
+			i += end + 2
+			continue
+		}
 		if ch == '[' {
 			p.bracketDepth++
 			seg = append(seg, ch)
@@ -1869,12 +1880,6 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 				return fmt.Errorf("statement %s: unmatched closing bracket ']'", p.spec.Name)
 			}
 			p.bracketDepth--
-			seg = append(seg, ch)
-			i++
-			continue
-		}
-
-		if p.bracketDepth > 0 {
 			seg = append(seg, ch)
 			i++
 			continue
@@ -2001,8 +2006,11 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 				return fmt.Errorf("statement %s: %q: the \"...\" slice spelling is not supported; declare a slice as :%s:[]Type", p.spec.Name, ident+"...", ident)
 			}
 
+			// "name:Type" declares an output column (or, after a leading colon, a parameter); inside brackets a
+			// colon after a name is an array slice (arr[lo:hi]).
 			hasTypeColon := afterIdent < len(span) && span[afterIdent] == ':' &&
-				(afterIdent+1 >= len(span) || (span[afterIdent+1] != ':' && span[afterIdent+1] != '='))
+				(afterIdent+1 >= len(span) || (span[afterIdent+1] != ':' && span[afterIdent+1] != '=')) &&
+				(hasLeadingColon || p.bracketDepth == 0)
 
 			if !hasTypeColon {
 				if hasLeadingColon {
@@ -2619,6 +2627,9 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 	cs.SelectCols = len(cs.SelectColExprs) > 0
 	if cs.SelectCols {
 		cs.ForcedCols = cs.forcedColBits()
+	}
+	if err := checkNoUnresolvedParams(spec.Name, &cs.Root, sd.family); err != nil {
+		return nil, err
 	}
 	cs.SortKeys, cs.SortKeyMods = parser.sortKeys()
 	if cs.HasSeek {

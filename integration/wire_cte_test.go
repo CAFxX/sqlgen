@@ -260,3 +260,23 @@ func TestRealEnginePipelineDataModifyingCTE(t *testing.T) {
 		}
 	})
 }
+
+// A placeholder inside ARRAY[...] is a placeholder: the brackets are the array constructor, not an identifier quote.
+func TestRealEnginePlaceholdersInArrayConstructors(t *testing.T) {
+	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
+		if !e.isPG() {
+			t.Skip("array constructors are PostgreSQL syntax")
+		}
+		setupCTE(t, db)
+		resetCTE(t, db)
+		q := ctepg.New(db)
+		defer q.Close()
+		rows, err := q.ArrayIDs(ctxT(t), 101, 103, 20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 2 || rows[0].ID != 101 || rows[1].ID != 103 {
+			t.Fatalf("rows = %+v, want ids 101 and 103", rows)
+		}
+	})
+}

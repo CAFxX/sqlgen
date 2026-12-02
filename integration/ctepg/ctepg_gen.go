@@ -23,7 +23,7 @@ type Queries struct {
 	cache       *rt.StmtCache
 	txCache     *rt.TxStmtCache
 	usePrepared bool
-	fastSlots   *[12]atomic.Pointer[rt.ManagedStmt]
+	fastSlots   *[13]atomic.Pointer[rt.ManagedStmt]
 }
 
 // New creates a new Queries instance with a dedicated StmtCache configured by opts. The views made by
@@ -33,7 +33,7 @@ func New(db *sql.DB, opts ...runtime.CacheOption) *Queries {
 		db:          db,
 		cache:       rt.NewStmtCache(opts...),
 		usePrepared: true,
-		fastSlots:   new([12]atomic.Pointer[rt.ManagedStmt]),
+		fastSlots:   new([13]atomic.Pointer[rt.ManagedStmt]),
 	}
 }
 
@@ -2283,6 +2283,199 @@ func (pl *Pipeline) UseID(id runtime.Arg[int64], note string) *runtime.ExecFutur
 	return (*runtime.ExecFuture)(fut)
 }
 
+// ArrayIDsCols selects output columns of ArrayIDs: OR the ArrayIDsCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// runtime.ErrInvalidArgument.
+type ArrayIDsCols uint64
+
+const (
+	ArrayIDsColID   ArrayIDsCols = 1 << 0
+	ArrayIDsColK    ArrayIDsCols = 1 << 1
+	ArrayIDsColsAll ArrayIDsCols = (1 << 2) - 1
+)
+
+type paramsArrayIDs struct {
+	A          int64
+	B          int64
+	C          int64
+	SelectCols ArrayIDsCols
+}
+
+var descArrayIDs = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:        "ArrayIDs",
+	StmtVerb:    rt.VerbSelect,
+	TopOrderBy:  true,
+	SortKeys:    []string{"id"},
+	SortKeyMods: []string{""},
+	StaticSQL:   "SELECT id, k FROM sg_cte_a\nWHERE id = ANY(ARRAY[$1, $2, CAST($3 AS bigint)])\n  AND (ARRAY[CAST($4 AS bigint), $5::bigint])[1] = $6\n  AND (ARRAY[10, 20, 30])[2] = 20 + $7 - 20\nORDER BY id",
+	Segments:    []string{"SELECT ", " ", "FROM sg_cte_a\nWHERE id = ANY(ARRAY[", ", ", ", CAST(", " AS bigint)])\n  AND (ARRAY[CAST(", " AS bigint), ", "::bigint])[1] = ", "\n  AND (ARRAY[10, 20, 30])[2] = 20 + ", " - 20\n", "ORDER BY id"},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotSelectCols},
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotSelectGuardHaving},
+	},
+	SelectColExprs: []string{"id", "k"},
+})
+
+func expandArrayIDsParams(dst *[]any, dialect rt.Dialect, p paramsArrayIDs) error {
+	_ = dialect
+	_ = p
+	if err := rt.CheckCols("ArrayIDs", uint64(p.SelectCols), uint64(ArrayIDsColsAll)); err != nil {
+		return err
+	}
+	*dst = append(*dst, p.A)
+	*dst = append(*dst, p.B)
+	*dst = append(*dst, p.A)
+	*dst = append(*dst, p.B)
+	*dst = append(*dst, p.A)
+	*dst = append(*dst, p.B)
+	*dst = append(*dst, p.C)
+	return nil
+}
+
+func expandArrayIDsArgs(dst *[]any, dialect rt.Dialect, params any) error {
+	return expandArrayIDsParams(dst, dialect, params.(paramsArrayIDs))
+}
+
+func computeArrayIDsKey(p paramsArrayIDs) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	colMask = uint64(p.SelectCols & ArrayIDsColsAll)
+	if colMask == uint64(ArrayIDsColsAll) {
+		colMask = 0
+	}
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 7
+	vk := rt.MakeVariantKey(descArrayIDs.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// ArrayIDsQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
+func ArrayIDsQuery(a int64, b int64, c int64, selectCols ...ArrayIDsCols) runtime.Query {
+	p := paramsArrayIDs{
+		A:          a,
+		B:          b,
+		C:          c,
+		SelectCols: rt.OrCols(selectCols),
+	}
+	_, colMask, flagMask, _ := computeArrayIDsKey(p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return rt.NewQuery(descArrayIDs, in, p, expandArrayIDsArgs)
+}
+
+func scanArrayIDsRow(scanner interface{ Scan(...any) error }, dst *KeyRow, colMask uint64, p paramsArrayIDs) error {
+	_ = colMask
+	_ = p
+	var item KeyRow
+	var scanBuf [2]any
+	scanCount := 0
+	effMask := colMask
+	if effMask == 0 {
+		effMask = uint64(ArrayIDsColsAll)
+	}
+	if (effMask & (1 << 0)) != 0 {
+		scanBuf[scanCount] = &item.ID
+		scanCount++
+	}
+	if (effMask & (1 << 1)) != 0 {
+		scanBuf[scanCount] = &item.K
+		scanCount++
+	}
+	scanSlice := scanBuf[:scanCount]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) ArrayIDs(ctx context.Context, a int64, b int64, c int64, selectCols ...ArrayIDsCols) ([]KeyRow, error) {
+	return runtime.AppendTo(nil, q.ArrayIDsSeq(ctx, a, b, c, selectCols...))
+}
+
+func (q *Queries) ArrayIDsSeq(ctx context.Context, a int64, b int64, c int64, selectCols ...ArrayIDsCols) iter.Seq2[KeyRow, error] {
+	return func(yield func(KeyRow, error) bool) {
+		var zero KeyRow
+		p := paramsArrayIDs{
+			A:          a,
+			B:          b,
+			C:          c,
+			SelectCols: rt.OrCols(selectCols),
+		}
+		vk, colMask, flagMask, approxArgs := computeArrayIDsKey(p)
+		_ = colMask
+		argBuf := rt.AcquireArgsCap(approxArgs)
+		defer rt.ReleaseArgs(argBuf)
+		if err := expandArrayIDsParams(argBuf, sqlDialect, p); err != nil {
+			yield(zero, err)
+			return
+		}
+		in := rt.RenderInput{
+			ColMask:  colMask,
+			FlagMask: flagMask,
+		}
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descArrayIDs.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[10]), sqlDialect, descArrayIDs, &in, (*argBuf)...)
+		if err != nil {
+			yield(zero, err)
+			return
+		}
+		defer rt.ReleaseRows(&sqlRows, &ms)
+		var item KeyRow
+		for sqlRows.Next() {
+			if err := scanArrayIDsRow(sqlRows, &item, colMask, p); err != nil {
+				rt.ReleaseRows(&sqlRows, &ms)
+				yield(zero, err)
+				return
+			}
+			if !yield(item, nil) {
+				return
+			}
+		}
+		err = sqlRows.Err()
+		rt.ReleaseRows(&sqlRows, &ms)
+		if err != nil {
+			yield(zero, err)
+		}
+	}
+}
+
+func (pl *Pipeline) ArrayIDs(a int64, b int64, c int64, selectCols ...ArrayIDsCols) *runtime.SliceFuture[KeyRow] {
+	p := paramsArrayIDs{
+		A:          a,
+		B:          b,
+		C:          c,
+		SelectCols: rt.OrCols(selectCols),
+	}
+	vk, colMask, flagMask, approxArgs := computeArrayIDsKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	expandErr := expandArrayIDsParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[rt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[10]
+	}
+	fut := rt.QueueSlice(pl.p, descArrayIDs.StmtID, descArrayIDs, in, vk, rt.FastSlot(colMask, slot), argBuf, expandErr,
+		func(rs rt.RowScanner, dst *KeyRow) error { return scanArrayIDsRow(rs, dst, colMask, p) },
+	)
+	return (*runtime.SliceFuture[KeyRow])(fut)
+}
+
 // ListACols selects output columns of ListA: OR the ListACol<X> constants together. The zero value
 // selects every column; a bit that is not one of the constants makes the call fail with
 // runtime.ErrInvalidArgument.
@@ -2404,7 +2597,7 @@ func (q *Queries) ListASeq(ctx context.Context, selectCols ...ListACols) iter.Se
 			ColMask:  colMask,
 			FlagMask: flagMask,
 		}
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descListA.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[10]), sqlDialect, descListA, &in, (*argBuf)...)
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descListA.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[11]), sqlDialect, descListA, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
@@ -2442,7 +2635,7 @@ func (pl *Pipeline) ListA(selectCols ...ListACols) *runtime.SliceFuture[KeyRow] 
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[10]
+		slot = &pl.q.fastSlots[11]
 	}
 	fut := rt.QueueSlice(pl.p, descListA.StmtID, descListA, in, vk, rt.FastSlot(colMask, slot), argBuf, expandErr,
 		func(rs rt.RowScanner, dst *KeyRow) error { return scanListARow(rs, dst, colMask, p) },
@@ -2571,7 +2764,7 @@ func (q *Queries) ListBSeq(ctx context.Context, selectCols ...ListBCols) iter.Se
 			ColMask:  colMask,
 			FlagMask: flagMask,
 		}
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descListB.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[11]), sqlDialect, descListB, &in, (*argBuf)...)
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descListB.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[12]), sqlDialect, descListB, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
@@ -2609,7 +2802,7 @@ func (pl *Pipeline) ListB(selectCols ...ListBCols) *runtime.SliceFuture[NoteRow]
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[11]
+		slot = &pl.q.fastSlots[12]
 	}
 	fut := rt.QueueSlice(pl.p, descListB.StmtID, descListB, in, vk, rt.FastSlot(colMask, slot), argBuf, expandErr,
 		func(rs rt.RowScanner, dst *NoteRow) error { return scanListBRow(rs, dst, colMask, p) },

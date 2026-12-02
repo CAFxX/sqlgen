@@ -1,4 +1,5 @@
-# Statements whose top-level WITH holds a data-modifying CTE (wire_cte_test.go runs them on the single-round-trip
+# Statements whose top-level WITH holds a data-modifying CTE, and one with placeholders in an array
+# constructor (wire_cte_test.go runs them on the single-round-trip
 # path and on the sequential one and compares). Tables: sg_cte_a (id, k), sg_cte_b (id, note).
 package: ctepg
 out: ctepg_gen.go
@@ -110,6 +111,17 @@ statements:
   - name: UseID
     kind: exec
     sql: INSERT INTO sg_cte_b (id, note) VALUES (:id:Arg[int64], :note:string)
+
+  # Placeholders inside an array constructor (the brackets are not an identifier quote here) and next to a subscript.
+  - name: ArrayIDs
+    kind: many
+    result_type: KeyRow
+    sql: |
+      SELECT id:int64, k:string FROM sg_cte_a
+      WHERE id = ANY(ARRAY[:a:int64, :b:int64, CAST(:a AS bigint)])
+        AND (ARRAY[CAST(:b AS bigint), :a::bigint])[1] = :b
+        AND (ARRAY[10, 20, 30])[2] = 20 + :c:int64 - 20
+      ORDER BY id
 
   - name: ListA
     kind: many
