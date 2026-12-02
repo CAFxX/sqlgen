@@ -743,10 +743,10 @@ var descriptorIDs struct {
 // SQL (CacheStats.SQLKeyed counts such lookups). Registering a descriptor twice panics.
 func RegisterDescriptor(engine Engine, d *QueryDescriptor) *QueryDescriptor {
 	if d.engine != 0 {
-		panic("sqlgen: query descriptor " + strconv.Quote(d.Name) + " registered twice")
+		panic("sqlgen: query descriptor " + strconv.Quote(d.QualifiedName()) + " registered twice")
 	}
 	if engine == 0 {
-		panic("sqlgen: query descriptor " + strconv.Quote(d.Name) + " registered without an engine")
+		panic("sqlgen: query descriptor " + strconv.Quote(d.QualifiedName()) + " registered without an engine")
 	}
 	descriptorIDs.Lock()
 	if descriptorIDs.next < ^uint32(0) {

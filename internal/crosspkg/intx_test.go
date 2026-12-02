@@ -2,6 +2,7 @@ package crosspkg_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"strings"
 	"testing"
@@ -111,4 +112,29 @@ func TestWithTxOfNilTxPanics(t *testing.T) {
 		}
 	}()
 	qa.WithTx(qa.Tx())
+}
+
+// Transaction options cannot change a transaction that is already running: InTx and PipelineTx on a joined view
+// refuse them (they would be ignored), and nothing runs.
+func TestJoinedViewsRefuseTxOptions(t *testing.T) {
+	db := openDB(t)
+	qa, qb := a.New(db), b.New(db)
+	ctx := context.Background()
+	ro := &sql.TxOptions{ReadOnly: true}
+	err := qa.InTx(ctx, nil, func(o *a.Queries) error {
+		cat := qb.WithTx(o.Tx())
+		defer cat.Close()
+		ran := false
+		if err := cat.InTx(ctx, ro, func(c *b.Queries) error { ran = true; return nil }); !errors.Is(err, runtime.ErrInvalidArgument) || ran {
+			t.Errorf("InTx with options on a joined view: err = %v, ran = %v", err, ran)
+		}
+		err := cat.PipelineTx(ctx, ro, func(p *b.Pipeline) error { ran = true; return nil })
+		if !errors.Is(err, runtime.ErrInvalidArgument) || ran {
+			t.Errorf("PipelineTx with options on a joined view: err = %v, ran = %v", err, ran)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 }

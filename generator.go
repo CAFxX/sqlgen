@@ -3239,7 +3239,7 @@ func Generate(cfg Config) ([]byte, error) {
 
 	b.WriteString("// InTx executes fn inside a database transaction with optional retry policy. Called on a view that is\n")
 	b.WriteString("// already in a transaction (WithTx, or the *Queries of an enclosing InTx) it runs fn in that transaction\n")
-	b.WriteString("// and does not retry: the outermost InTx owns the retries, the commit and the rollback.\n")
+	b.WriteString("// and does not retry: the outermost InTx owns the retries, the commit and the rollback. txOpts must then be nil.\n")
 	b.WriteString("func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Queries) error, opts ...runtime.TxOption) error {\n")
 	b.WriteString("\tif fn == nil {\n\t\treturn runtime.ErrNilArgument\n\t}\n")
 	b.WriteString("\treturn rt.RunTxWithRetry(ctx, q.db, q.txCache, txOpts, opts, func(tc *rt.TxStmtCache) error {\n")

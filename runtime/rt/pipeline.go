@@ -2371,6 +2371,16 @@ var transientErrorMarkers = []string{
 	"sqlite_busy", "sqlite_locked", "database is locked", "database table is locked", // SQLite
 }
 
+// joinedTxOptions refuses transaction options for work that joins a transaction somebody else began: the
+// isolation level and the read-only mode of that transaction are fixed, so asking for others would be ignored.
+// (A retry policy is accepted and not used: the outermost scope owns the retries.)
+func joinedTxOptions(txOpts *sql.TxOptions) error {
+	if txOpts != nil {
+		return InvalidArgument("transaction options (isolation level, read-only) were passed to InTx or PipelineTx on a view that already runs in a transaction; they are fixed by the transaction's owner, so pass nil")
+	}
+	return nil
+}
+
 // RunTxWithRetry executes attemptFn inside a transaction managed by db, applying opts (such as WithTxRetry).
 func RunTxWithRetry(
 	ctx context.Context,
@@ -2381,6 +2391,9 @@ func RunTxWithRetry(
 	attemptFn func(txCache *TxStmtCache) error,
 ) error {
 	if existingTxCache != nil {
+		if err := joinedTxOptions(txOpts); err != nil {
+			return err
+		}
 		return attemptFn(existingTxCache)
 	}
 	return retryTx(ctx, txConfig(opts).RetryPolicy, func() (bool, error) {
@@ -2427,6 +2440,9 @@ func RunPipelineTx(
 	build func(p *Pipeline) error,
 ) error {
 	if existingTxCache != nil {
+		if err := joinedTxOptions(txOpts); err != nil {
+			return err
+		}
 		p := NewPipeline(ctx, db, cache, existingTxCache, usePrepared, engine)
 		if err := build(p); err != nil {
 			p.finish(err)
