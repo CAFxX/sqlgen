@@ -15,6 +15,22 @@ statements:
         status:string
       FROM accounts
       WHERE org_id = :org_id:int64 AND id = :account_id:int64
+    # What a pipeline may ask of the account row it read, decided by the database on that very row (no second
+    # read): the ledger owns the meaning of 'frozen' and 'active' and the overflow rule, callers only choose
+    # a condition and give its values.
+    conds:
+      - name: Frozen
+        doc: The account is frozen, so nothing may move in or out of it.
+        sql: status = 'frozen'
+      - name: Covers
+        doc: The balance covers the amount.
+        sql: balance_cents >= :amount_cents:int64
+      - name: CanDebit
+        doc: The account is active, held in the currency, and covers the amount.
+        sql: status = 'active' AND currency = :currency:string AND balance_cents >= :amount_cents:int64
+      - name: CanCredit
+        doc: The account is active, held in the currency, and the amount can be added to its balance without overflowing.
+        sql: status = 'active' AND currency = :currency:string AND balance_cents <= 9223372036854775807 - :amount_cents:int64
 
   - name: TotalSupplyByOrg
     kind: one

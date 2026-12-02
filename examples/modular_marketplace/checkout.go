@@ -55,15 +55,8 @@ func (s *Service) Checkout(ctx context.Context, in CheckoutInput) error {
 		ledger := fintech_ledger.WrapPipeline(p.Runtime())
 		buyer := ledger.GetAccount(in.MarketplaceID, in.BuyerAccountID)
 		seller := ledger.GetAccount(in.MarketplaceID, in.SellerAccountID)
-		const maxInt64 = int64(^uint64(0) >> 1)
-		canSettle := buyer.Found().
-			And(buyer.WhereCol("status = 'active'")).
-			And(buyer.WhereCol("currency = ?", in.Currency)).
-			And(buyer.WhereCol("balance_cents >= ?", total)).
-			And(seller.Found()).
-			And(seller.WhereCol("status = 'active'")).
-			And(seller.WhereCol("currency = ?", in.Currency)).
-			And(seller.WhereCol("balance_cents <= ?", maxInt64-total))
+		canSettle := buyer.Found().And(fintech_ledger.GetAccountWhere(buyer).CanDebit(in.Currency, total)).
+			And(seller.Found()).And(fintech_ledger.GetAccountWhere(seller).CanCredit(in.Currency, total))
 
 		ledger.If(canSettle, func(approved *fintech_ledger.Pipeline) {
 			approved.DebitAccount(total, in.MarketplaceID, in.BuyerAccountID).AssertRows(1)

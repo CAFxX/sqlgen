@@ -927,6 +927,41 @@ func (pl *Pipeline) GetMarginAccount(firmID int64, accountID int64, selectCols .
 	return (*runtime.RowFuture[MarginAccount])(fut)
 }
 
+// GetMarginAccountConds are the conditions that sqlgen.yaml declares on GetMarginAccount (the conds: key of the statement), as
+// methods of the pipeline conditions they return. Each is decided by the server, on the row the operation returned,
+// in the same round trip as the statement; NULL counts as false.
+type GetMarginAccountConds struct{ f *rt.RowFuture[MarginAccount] }
+
+// GetMarginAccountWhere returns the conditions of GetMarginAccount for f, the future of a GetMarginAccount operation. A condition applied to
+// the future of another statement fails the pipeline with runtime.ErrInvalidArgument before anything is sent.
+func GetMarginAccountWhere(f *runtime.RowFuture[MarginAccount]) GetMarginAccountConds {
+	return GetMarginAccountConds{(*rt.RowFuture[MarginAccount])(f)}
+}
+
+// NotActive is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// The account is not active (halted, frozen, closed).
+//
+// SQL:
+//
+//	status <> 'active'
+func (fut GetMarginAccountConds) NotActive() runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descGetMarginAccount, "status <> 'active'"))
+}
+
+// Institutional is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// The account is KYC verified and its margin ratio is at least 15% (1500 bps), the institutional tier.
+//
+// SQL:
+//
+//	kyc_verified = 1 AND margin_ratio_bps >= 1500
+func (fut GetMarginAccountConds) Institutional() runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descGetMarginAccount, "kyc_verified = 1 AND margin_ratio_bps >= 1500"))
+}
+
 type paramsGetAccountCollateralCents struct {
 	FirmID    int64
 	AccountID int64
@@ -1047,6 +1082,29 @@ func (pl *Pipeline) GetAccountCollateralCents(firmID int64, accountID int64) *ru
 		func(rs rt.RowScanner, dst *int64) error { return scanGetAccountCollateralCentsRow(rs, dst, colMask, p) },
 	)
 	return (*runtime.RowFuture[int64])(fut)
+}
+
+// GetAccountCollateralCentsConds are the conditions that sqlgen.yaml declares on GetAccountCollateralCents (the conds: key of the statement), as
+// methods of the pipeline conditions they return. Each is decided by the server, on the row the operation returned,
+// in the same round trip as the statement; NULL counts as false.
+type GetAccountCollateralCentsConds struct{ f *rt.RowFuture[int64] }
+
+// GetAccountCollateralCentsWhere returns the conditions of GetAccountCollateralCents for f, the future of a GetAccountCollateralCents operation. A condition applied to
+// the future of another statement fails the pipeline with runtime.ErrInvalidArgument before anything is sent.
+func GetAccountCollateralCentsWhere(f *runtime.RowFuture[int64]) GetAccountCollateralCentsConds {
+	return GetAccountCollateralCentsConds{(*rt.RowFuture[int64])(f)}
+}
+
+// Covers is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// The collateral covers the required margin.
+//
+// SQL (each ? is bound to the arguments, in order):
+//
+//	collateral_cents >= ?
+func (fut GetAccountCollateralCentsConds) Covers(requiredCents int64) runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descGetAccountCollateralCents, "collateral_cents >= ?", requiredCents))
 }
 
 type paramsSetAccountStatus struct {
@@ -2046,6 +2104,29 @@ func (pl *Pipeline) ListOpenOrdersForSymbol(symbol string, side string, limit in
 		},
 	)
 	return (*runtime.SliceFuture[OpenOrderRow])(fut)
+}
+
+// ListOpenOrdersForSymbolConds are the conditions that sqlgen.yaml declares on ListOpenOrdersForSymbol (the conds: key of the statement), as
+// methods of the pipeline conditions they return. Each is decided by the server, on every row the operation returned (and it returned at least one),
+// in the same round trip as the statement; NULL counts as false.
+type ListOpenOrdersForSymbolConds struct{ f *rt.SliceFuture[OpenOrderRow] }
+
+// ListOpenOrdersForSymbolWhere returns the conditions of ListOpenOrdersForSymbol for f, the future of a ListOpenOrdersForSymbol operation. A condition applied to
+// the future of another statement fails the pipeline with runtime.ErrInvalidArgument before anything is sent.
+func ListOpenOrdersForSymbolWhere(f *runtime.SliceFuture[OpenOrderRow]) ListOpenOrdersForSymbolConds {
+	return ListOpenOrdersForSymbolConds{(*rt.SliceFuture[OpenOrderRow])(f)}
+}
+
+// PricedAtMost is true when the operation returned at least one row and the SQL below holds for every row
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// Every open order is priced at or below the limit.
+//
+// SQL (each ? is bound to the arguments, in order):
+//
+//	limit_price_cents <= ?
+func (fut ListOpenOrdersForSymbolConds) PricedAtMost(maxPriceCents int64) runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descListOpenOrdersForSymbol, "limit_price_cents <= ?", maxPriceCents))
 }
 
 type paramsAdjustAccountMarginAndPnl struct {

@@ -222,7 +222,9 @@ err := db.Write(ctx, tenant, func(p *runtime.Pipeline) error {
    aborts and rolls back everything queued, in any module, and the error names the statement, the queue position and
    the label. They are also how a bulk step that skips unresolved natural keys is made strict.
 4. **Branches are `p.If(cond, arm).ElseIf(...).Else(...)`** on a future's condition (`Found`, `NotFound`,
-   `RowsGt`, `WhereCol`, combined with `And/Or/Not`); an arm queues on its own handle
+   `RowsGt`, or a condition the owning module declares in its `sqlgen.yaml` (`conds:`) and generates as a typed
+   method, `<module>db.<Statement>Where(f).<Cond>(args)`, combined with `And/Or/Not`: the SQL of a
+   condition lives in the module's YAML and application code never writes any); an arm queues on its own handle
    (`func(p *runtime.Pipeline)`, the same shared handle type) and may call any module's steps. `app.PublishListing` shows the shape: a sellers
    update guarded by a catalog query, then an `If` that records the audit entry when it applied and reads the
    reasons when it did not: three modules, two outcomes, one round trip either way.

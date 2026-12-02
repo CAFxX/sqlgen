@@ -369,6 +369,65 @@ func (pl *Pipeline) GetAccount(orgID int64, accountID int64, selectCols ...GetAc
 	return (*runtime.RowFuture[Account])(fut)
 }
 
+// GetAccountConds are the conditions that sqlgen.yaml declares on GetAccount (the conds: key of the statement), as
+// methods of the pipeline conditions they return. Each is decided by the server, on the row the operation returned,
+// in the same round trip as the statement; NULL counts as false.
+type GetAccountConds struct{ f *rt.RowFuture[Account] }
+
+// GetAccountWhere returns the conditions of GetAccount for f, the future of a GetAccount operation. A condition applied to
+// the future of another statement fails the pipeline with runtime.ErrInvalidArgument before anything is sent.
+func GetAccountWhere(f *runtime.RowFuture[Account]) GetAccountConds {
+	return GetAccountConds{(*rt.RowFuture[Account])(f)}
+}
+
+// Frozen is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// The account is frozen, so nothing may move in or out of it.
+//
+// SQL:
+//
+//	status = 'frozen'
+func (fut GetAccountConds) Frozen() runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descGetAccount, "status = 'frozen'"))
+}
+
+// Covers is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// The balance covers the amount.
+//
+// SQL (each ? is bound to the arguments, in order):
+//
+//	balance_cents >= ?
+func (fut GetAccountConds) Covers(amountCents int64) runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descGetAccount, "balance_cents >= ?", amountCents))
+}
+
+// CanDebit is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// The account is active, held in the currency, and covers the amount.
+//
+// SQL (each ? is bound to the arguments, in order):
+//
+//	status = 'active' AND currency = ? AND balance_cents >= ?
+func (fut GetAccountConds) CanDebit(currency string, amountCents int64) runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descGetAccount, "status = 'active' AND currency = ? AND balance_cents >= ?", currency, amountCents))
+}
+
+// CanCredit is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// The account is active, held in the currency, and the amount can be added to its balance without overflowing.
+//
+// SQL (each ? is bound to the arguments, in order):
+//
+//	status = 'active' AND currency = ? AND balance_cents <= 9223372036854775807 - ?
+func (fut GetAccountConds) CanCredit(currency string, amountCents int64) runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descGetAccount, "status = 'active' AND currency = ? AND balance_cents <= 9223372036854775807 - ?", currency, amountCents))
+}
+
 type paramsTotalSupplyByOrg struct {
 	OrgID int64
 }
