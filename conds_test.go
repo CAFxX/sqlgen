@@ -1,6 +1,8 @@
 package sqlgen_test
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -209,4 +211,22 @@ func TestCondsParameterNamesDoNotShadow(t *testing.T) {
 		t.Fatal(err)
 	}
 	typeCheckGenerated(t, "conds_shadow", src)
+}
+
+// A configuration error names the file, the statement and the cond.
+func TestCondsErrorsNameTheFile(t *testing.T) {
+	cfg := filepath.Join(t.TempDir(), "ledger.yaml")
+	y := condsYAML("sqlite", accountSQL, "- name: Bad\n  sql: org_id = :org_id")
+	if err := os.WriteFile(cfg, []byte(y), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := sqlgen.GenerateFromYAMLFile(cfg, "")
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	for _, want := range []string{cfg, "statement GetAccount", `cond "Bad"`} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q lacks %q", err, want)
+		}
+	}
 }

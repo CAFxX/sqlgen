@@ -323,11 +323,11 @@ func GenerateFromYAMLFile(cfgPath, outOverride string) error {
 	}
 	cfg, err := ParseYAML(data)
 	if err != nil {
-		return err
+		return fmt.Errorf("%s: %w", cfgPath, err)
 	}
 	src, err := Generate(cfg)
 	if err != nil {
-		return err
+		return fmt.Errorf("%s: %w", cfgPath, err)
 	}
 	outPath, err := OutputPath(cfgPath, cfg, outOverride)
 	if err != nil {
