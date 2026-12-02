@@ -34,9 +34,37 @@ type myFut struct {
 	src         fuzzCondSrc
 	assertRows  func(n int64)
 	assertFound func()
-	colPred     func(minScore int64) runtime.PipelineCond // nil: no column predicate (exec futures)
-	where       func(sqlPred string, args ...any) runtime.PipelineCond
-	desc        func() string // what a caller observes after a successful flush
+	colPred     func(minScore int64) runtime.PipelineCond // the declared ScoreAtLeast; nil: no declared condition (exec futures)
+	items       myItemConds                               // GetItem / ItemsByIDs only: the other declared conditions
+	desc        func() string                             // what a caller observes after a successful flush
+}
+
+// myScoreConds is the set of conditions the generated <Stmt>Where(future) of a statement offers, seen through the
+// ones every one of them declares; nil for a future that has none.
+type myScoreConds interface {
+	ScoreAtLeast(minParam int64) runtime.PipelineCond
+}
+
+// myItemConds are the conditions GetItem and ItemsByIDs declare beyond ScoreAtLeast (the myq and mdbq packages
+// generate the same methods). nil when the future has none.
+type myItemConds interface {
+	myScoreConds
+	ScoreAtLeast10() runtime.PipelineCond
+	ScoreAtLeast20() runtime.PipelineCond
+	ScoreAtLeast30() runtime.PipelineCond
+	ScoreAtLeast31() runtime.PipelineCond
+	ScoreNonNegative() runtime.PipelineCond
+	NullScore() runtime.PipelineCond
+	ScoreNameOther(minParam int64, name string, other string) runtime.PipelineCond
+	NameLength(n int64) runtime.PipelineCond
+}
+
+func (m *myFut) setConds(c myScoreConds) {
+	if c == nil {
+		return
+	}
+	m.colPred = c.ScoreAtLeast
+	m.items, _ = c.(myItemConds)
 }
 
 type myNew struct {
@@ -117,7 +145,7 @@ func myExecFut(f *runtime.ExecFuture) myFut {
 	}
 }
 
-func myRowFut[T any](f *runtime.RowFuture[T], hasScore bool) myFut {
+func myRowFut[T any](f *runtime.RowFuture[T], conds myScoreConds) myFut {
 	m := myFut{
 		src:         f,
 		assertRows:  func(n int64) { f.AssertRows(n) },
@@ -127,16 +155,11 @@ func myRowFut[T any](f *runtime.RowFuture[T], hasScore bool) myFut {
 			return myDescribe(v, err)
 		},
 	}
-	if hasScore {
-		m.colPred = func(min int64) runtime.PipelineCond {
-			return f.WhereCol(fmt.Sprintf("score >= %d", min))
-		}
-		m.where = f.WhereCol
-	}
+	m.setConds(conds)
 	return m
 }
 
-func mySliceFut[T any](f *runtime.SliceFuture[T], hasScore bool) myFut {
+func mySliceFut[T any](f *runtime.SliceFuture[T], conds myScoreConds) myFut {
 	m := myFut{
 		src:         f,
 		assertRows:  func(n int64) { f.AssertRows(n) },
@@ -146,12 +169,7 @@ func mySliceFut[T any](f *runtime.SliceFuture[T], hasScore bool) myFut {
 			return myDescribe(v, err)
 		},
 	}
-	if hasScore {
-		m.colPred = func(min int64) runtime.PipelineCond {
-			return f.WhereCol(fmt.Sprintf("score >= %d", min))
-		}
-		m.where = f.WhereCol
-	}
+	m.setConds(conds)
 	return m
 }
 
@@ -161,7 +179,7 @@ func mySliceFut[T any](f *runtime.SliceFuture[T], hasScore bool) myFut {
 // exactly one row, the only case in which the value is forwarded, there is no order.) A gated SELECT keeps
 // its order: its gates are in its own HAVING.
 func fwdManyRowsFut(f *runtime.RowFuture[int64]) myFut {
-	m := myRowFut(f, false)
+	m := myRowFut(f, nil)
 	m.desc = func() string {
 		_, err := f.Get()
 		return myDescribe("-", err)
@@ -191,10 +209,12 @@ func (a myqPipe) InsertItems(rows []myNew) myFut   { return myExecFut(a.p.Insert
 func (a myqPipe) DeleteItems(ids []int64) myFut    { return myExecFut(a.p.DeleteItems(ids)) }
 func (a myqPipe) SetAllStatus(status string) myFut { return myExecFut(a.p.SetAllStatus(status)) }
 func (a myqPipe) GetItem(id int64) myFut {
-	return myRowFut(a.p.GetItem(id), true)
+	f := a.p.GetItem(id)
+	return myRowFut(f, myq.GetItemWhere(f))
 }
 func (a myqPipe) ItemsByIDs(ids []int64) myFut {
-	return mySliceFut(a.p.ItemsByIDs(ids), true)
+	f := a.p.ItemsByIDs(ids)
+	return mySliceFut(f, myq.ItemsByIDsWhere(f))
 }
 func (a myqPipe) InsertItemReturning(id, org int64, name string, score int64, status string) myFut {
 	panic("RETURNING does not exist on MySQL")
@@ -206,7 +226,7 @@ func (a myqPipe) Returning() bool                    { return false }
 func (a myqPipe) Abort(err error)                    { a.p.Abort(err) }
 func (a myqPipe) FwdScoreOf(id int64) (myFut, runtime.Arg[int64]) {
 	f := a.p.FwdScoreOf(id)
-	return myRowFut(f, false), f.Arg()
+	return myRowFut(f, nil), f.Arg()
 }
 func (a myqPipe) FwdIDsByStatus(status string) (myFut, runtime.Arg[int64]) {
 	f := a.p.FwdIDsByStatus(status)
@@ -214,13 +234,13 @@ func (a myqPipe) FwdIDsByStatus(status string) (myFut, runtime.Arg[int64]) {
 }
 func (a myqPipe) CountOrgItems(org int64) (myFut, runtime.Arg[int64]) {
 	f := a.p.CountOrgItems(org)
-	return myRowFut(f, false), f.Arg()
+	return myRowFut(f, nil), f.Arg()
 }
 func (a myqPipe) FwdSetScore(score, id runtime.Arg[int64]) myFut {
 	return myExecFut(a.p.FwdSetScore(score, id))
 }
 func (a myqPipe) FwdItemsAbove(min runtime.Arg[int64]) myFut {
-	return mySliceFut(a.p.FwdItemsAbove(min), false)
+	return mySliceFut(a.p.FwdItemsAbove(min), nil)
 }
 func (a myqPipe) FwdInsertItem(id int64, score runtime.Arg[int64]) myFut {
 	return myExecFut(a.p.FwdInsertItem(runtime.Val(id), "f", score))
@@ -273,28 +293,34 @@ func (a mdbqPipe) InsertItems(rows []myNew) myFut   { return myExecFut(a.p.Inser
 func (a mdbqPipe) DeleteItems(ids []int64) myFut    { return myExecFut(a.p.DeleteItems(ids)) }
 func (a mdbqPipe) SetAllStatus(status string) myFut { return myExecFut(a.p.SetAllStatus(status)) }
 func (a mdbqPipe) GetItem(id int64) myFut {
-	return myRowFut(a.p.GetItem(id), true)
+	f := a.p.GetItem(id)
+	return myRowFut(f, mdbq.GetItemWhere(f))
 }
 func (a mdbqPipe) ItemsByIDs(ids []int64) myFut {
-	return mySliceFut(a.p.ItemsByIDs(ids), true)
+	f := a.p.ItemsByIDs(ids)
+	return mySliceFut(f, mdbq.ItemsByIDsWhere(f))
 }
 func (a mdbqPipe) InsertItemReturning(id, org int64, name string, score int64, status string) myFut {
-	return myRowFut(a.p.InsertItemReturning(id, org, name, score, status), true)
+	f := a.p.InsertItemReturning(id, org, name, score, status)
+	return myRowFut(f, mdbq.InsertItemReturningWhere(f))
 }
 func (a mdbqPipe) InsertItemsReturning(rows []myNew) myFut {
-	return mySliceFut(a.p.InsertItemsReturning(mdbqRows(rows)), true)
+	f := a.p.InsertItemsReturning(mdbqRows(rows))
+	return mySliceFut(f, mdbq.InsertItemsReturningWhere(f))
 }
 func (a mdbqPipe) DeleteReturning(ids []int64) myFut {
-	return mySliceFut(a.p.DeleteReturning(ids), true)
+	f := a.p.DeleteReturning(ids)
+	return mySliceFut(f, mdbq.DeleteReturningWhere(f))
 }
 func (a mdbqPipe) DeleteOneReturning(id int64) myFut {
-	return myRowFut(a.p.DeleteOneReturning(id), true)
+	f := a.p.DeleteOneReturning(id)
+	return myRowFut(f, mdbq.DeleteOneReturningWhere(f))
 }
 func (a mdbqPipe) Returning() bool { return true }
 func (a mdbqPipe) Abort(err error) { a.p.Abort(err) }
 func (a mdbqPipe) FwdScoreOf(id int64) (myFut, runtime.Arg[int64]) {
 	f := a.p.FwdScoreOf(id)
-	return myRowFut(f, false), f.Arg()
+	return myRowFut(f, nil), f.Arg()
 }
 func (a mdbqPipe) FwdIDsByStatus(status string) (myFut, runtime.Arg[int64]) {
 	f := a.p.FwdIDsByStatus(status)
@@ -302,20 +328,20 @@ func (a mdbqPipe) FwdIDsByStatus(status string) (myFut, runtime.Arg[int64]) {
 }
 func (a mdbqPipe) CountOrgItems(org int64) (myFut, runtime.Arg[int64]) {
 	f := a.p.CountOrgItems(org)
-	return myRowFut(f, false), f.Arg()
+	return myRowFut(f, nil), f.Arg()
 }
 func (a mdbqPipe) FwdSetScore(score, id runtime.Arg[int64]) myFut {
 	return myExecFut(a.p.FwdSetScore(score, id))
 }
 func (a mdbqPipe) FwdItemsAbove(min runtime.Arg[int64]) myFut {
-	return mySliceFut(a.p.FwdItemsAbove(min), false)
+	return mySliceFut(a.p.FwdItemsAbove(min), nil)
 }
 func (a mdbqPipe) FwdInsertItem(id int64, score runtime.Arg[int64]) myFut {
 	return myExecFut(a.p.FwdInsertItem(runtime.Val(id), "f", score))
 }
 func (a mdbqPipe) FwdInsertReturningID(id int64) (myFut, runtime.Arg[int64]) {
 	f := a.p.FwdInsertReturningID(id, 1, "r")
-	return myRowFut(f, false), f.Arg()
+	return myRowFut(f, nil), f.Arg()
 }
 func (a mdbqPipe) If(cond runtime.PipelineCond, fn func(myPipe)) myChain {
 	arm := func(fn func(myPipe)) func(*mdbq.Pipeline) {

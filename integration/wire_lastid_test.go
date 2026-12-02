@@ -108,7 +108,7 @@ func TestRealEngineMySQLLastInsertIDMatchesSequential(t *testing.T) {
 				var in, out *runtime.ExecFuture
 				p.If(g.Found(), func(p *myq.Pipeline) { in = p.FwdAutoInsert(8) }).
 					Else(func(p *myq.Pipeline) { out = p.FwdAutoInsert(9) })
-				p.If(g.WhereCol("score > ?", int64(1000)), func(p *myq.Pipeline) { p.FwdAutoInsert(10) })
+				p.If(myq.GetItemWhere(g).ScoreAbove(1000), func(p *myq.Pipeline) { p.FwdAutoInsert(10) })
 				return func() string { return lastIDString(in) + " | " + lastIDString(out) }
 			}},
 			{"with value forwarding", true, func(p *myq.Pipeline) func() string {
