@@ -1,0 +1,22 @@
+package: auditdb
+out: internal/auditdb/auditdb_gen.go
+dialect: postgres
+
+statements:
+  # The subject is usually the id another operation of the same pipeline just produced: pass it as a forwarded
+  # value and the entry is written on the server in the same round trip.
+  - name: Record
+    kind: exec
+    sql: |
+      INSERT INTO audit.entries (tenant_id, actor_user_id, action, subject_type, subject_id, details)
+      VALUES (:tenant_id:int64, :actor_user_id:*int64, :action:string, :subject_type:string, :subject_id:Arg[int64], :details:json.RawMessage)
+
+  - name: SubjectHistory
+    kind: many
+    result_type: Entry
+    sql: |
+      SELECT id:int64, at:time.Time, actor_user_id:*int64, action:string, details:json.RawMessage
+      FROM audit.entries
+      WHERE tenant_id = :tenant_id:int64 AND subject_type = :subject_type:string AND subject_id = :subject_id:int64
+      ORDER BY id DESC
+      LIMIT :limit:int64

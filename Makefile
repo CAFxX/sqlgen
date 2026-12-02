@@ -23,7 +23,7 @@ run_regex = $(if $(SMOKE),$(SMOKE_RUN),$(RUN))
 comma := ,
 ENV := . scripts/engines-env.sh &&
 
-.PHONY: all test check gen engines-up engines-down test-engines test-integration test-pgxwire test-mysqlwire test-wire-hermetic test-fuzz-sqlite bench-engines test-verify verify
+.PHONY: all test check gen test-marketplace engines-up engines-down test-engines test-integration test-pgxwire test-mysqlwire test-wire-hermetic test-fuzz-sqlite bench-engines test-verify verify
 
 all: check test
 
@@ -34,7 +34,7 @@ test:
 # gofmt, vet of every module, the committed fixtures and generated code are up to date.
 check:
 	@out=$$(gofmt -l .); if [ -n "$$out" ]; then echo "needs gofmt:"; echo "$$out"; exit 1; fi
-	@for m in . integration pgxwire mysqlwire verify; do (cd $$m && go vet ./...) || exit 1; done
+	@for m in . integration pgxwire mysqlwire verify examples/marketplace; do (cd $$m && go vet ./...) || exit 1; done
 	cd integration && go run ./fixtures -check
 	scripts/sqlgen-all.sh -check
 
@@ -42,6 +42,12 @@ check:
 gen:
 	cd integration && go run ./fixtures
 	scripts/sqlgen-all.sh
+
+# The flagship marketplace example (nested module ./examples/marketplace) against PostgreSQL 18: every test
+# creates a throwaway database (dropped afterwards) on the server named by SQLGEN_POSTGRES18_DSN, and
+# sqlgen-verify checks every module's configuration against it. `make engines-up ENGINES=postgres18` first.
+test-marketplace:
+	$(ENV) cd examples/marketplace && SQLGEN_REQUIRE_ENGINES=1 go test -race -count=1 $(if $(RUN),-run '$(RUN)') $(GOTESTFLAGS) ./...
 
 # Real engines: PostgreSQL 15/18, CockroachDB, YugabyteDB, MySQL 8.4/9.7, MariaDB 10.11/12.3, TiDB. The integration module
 # also exercises pgxwire and mysqlwire (single-round-trip pipelines); `test-pgxwire` / `test-mysqlwire`

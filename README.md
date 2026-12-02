@@ -69,7 +69,7 @@ keyset tie-breaker into a CI failure:
 go run github.com/CAFxX/sqlgen/verify/cmd/sqlgen-verify -config sqlgen.yaml -dsn "$DEV_DATABASE_URL"
 ```
 
-**Examples:** [modular marketplace](examples/modular_marketplace) shows typed operations from two generated packages sharing one transaction.
+**Examples:** [marketplace](examples/marketplace) is a large multi-tenant marketplace under construction (separate module, PostgreSQL 18): independently owned SQL modules composing queries and sharing one transaction and one round trip. [modular marketplace](examples/modular_marketplace) is the 110-line version of the idea: typed operations from two generated packages sharing one transaction.
 
 **Documentation:** [DOCS.md](DOCS.md) is the user manual and DSL cookbook; [SPEC.md](SPEC.md) is the
 engineering specification.
