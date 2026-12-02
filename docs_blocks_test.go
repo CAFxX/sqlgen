@@ -240,42 +240,184 @@ func TestDocsDoNotMentionRemovedNames(t *testing.T) {
 	}
 }
 
-// WhereCol takes the SQL predicate and its arguments only: the server evaluates it on every path. The
-// documentation must not show the retired form with a Go predicate (a func literal or a goPred argument).
-func TestDocsWhereColHasNoGoPredicate(t *testing.T) {
-	n := 0
-	for _, f := range []string{"DOCS.md", "README.md", "SPEC.md"} {
+// SQL text lives only in a module's sqlgen.yaml (docs/DESIGN-PRINCIPLES.md, 5): a pipeline condition over a row
+// is a generated method (`GetAccountWhere(fut).CanDebit("EUR", 5)`), never a call that takes SQL. No
+// documentation file shows the removed `WhereCol(sql, args...)`, or a call of a condition or of `If` / `ElseIf` /
+// `And` / `Or` that passes SQL text. SPEC.md describes the internal primitive of package rt that the generated
+// methods call: only its lines that say "primitive" may spell the name.
+func docFiles(t *testing.T) []string {
+	t.Helper()
+	files := []string{"DOCS.md", "README.md", "SPEC.md"}
+	more, err := filepath.Glob("docs/*.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files = append(files, more...)
+	err = filepath.WalkDir("examples", func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() && strings.HasSuffix(path, ".md") {
+			files = append(files, path)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+// goFences returns the body of every ```go fence of the text, with the 1-based line the fence opens on.
+func goFences(text string) (bodies []string, lines []int) {
+	all := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	for i := 0; i < len(all); i++ {
+		if strings.TrimSpace(all[i]) != "```go" {
+			continue
+		}
+		start := i + 1
+		var body []string
+		for i++; i < len(all) && !strings.HasPrefix(strings.TrimSpace(all[i]), "```"); i++ {
+			body = append(body, all[i])
+		}
+		bodies, lines = append(bodies, strings.Join(body, "\n")), append(lines, start)
+	}
+	return bodies, lines
+}
+
+var (
+	goStringLit = regexp.MustCompile("\"(?:[^\"\\\\]|\\\\.)*\"|`[^`]*`")
+	// A string that is SQL, not a value: an operator or placeholder, or a clause keyword.
+	sqlLooking = regexp.MustCompile(`(?i)[=<>?]|\b(select|where|from|is null|is not null|like|between)\b`)
+	// If, ElseIf, And and Or take a condition: a string as first argument is SQL text.
+	condTaker  = regexp.MustCompile("\\.(If|ElseIf|And|Or)\\(\\s*[\"`]")
+	methodCall = regexp.MustCompile(`^\s*\.\s*\w+\(`)
+)
+
+// balancedCall returns the text between the parenthesis at s[open] and its match (false when there is none).
+func balancedCall(s string, open int) (string, bool) {
+	depth := 0
+	for i := open; i < len(s); i++ {
+		switch s[i] {
+		case '"':
+			for i++; i < len(s) && s[i] != '"'; i++ {
+				if s[i] == '\\' {
+					i++
+				}
+			}
+		case '`':
+			for i++; i < len(s) && s[i] != '`'; i++ {
+			}
+		case '(':
+			depth++
+		case ')':
+			if depth--; depth == 0 {
+				return s[open+1 : i], true
+			}
+		}
+	}
+	return "", false
+}
+
+func isIdentByte(c byte) bool {
+	return c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+}
+
+// sqlInConditionCalls lists the calls of a Go snippet that pass SQL text into a pipeline condition: a WhereCol
+// call, a `<Stmt>Where(...)` given a string, a condition method of one (`<Stmt>Where(f).Name(...)`) given a
+// string that looks like SQL, and If / ElseIf / And / Or given a string. binders counts the `<Stmt>Where(...)`
+// calls it looked at.
+func sqlInConditionCalls(body string) (bad []string, binders int) {
+	if m := condTaker.FindString(body); m != "" {
+		bad = append(bad, m)
+	}
+	if strings.Contains(body, "WhereCol(") {
+		bad = append(bad, "WhereCol(")
+	}
+	for off := 0; ; {
+		k := strings.Index(body[off:], "Where(")
+		if k < 0 {
+			break
+		}
+		at := off + k
+		off = at + 1
+		if at == 0 || !isIdentByte(body[at-1]) {
+			continue // not the binder of a statement (`<Stmt>Where`)
+		}
+		binders++
+		open := at + len("Where")
+		arg, ok := balancedCall(body, open)
+		if !ok {
+			continue
+		}
+		if goStringLit.MatchString(arg) {
+			bad = append(bad, "Where("+arg+")")
+			continue
+		}
+		rest := body[open+len(arg)+2:]
+		m := methodCall.FindString(rest)
+		if m == "" {
+			continue
+		}
+		args, ok := balancedCall(rest, len(m)-1)
+		if !ok {
+			continue
+		}
+		for _, lit := range goStringLit.FindAllString(args, -1) {
+			if sqlLooking.MatchString(lit) {
+				bad = append(bad, strings.TrimSpace(m)+args+")")
+				break
+			}
+		}
+	}
+	return bad, binders
+}
+
+func TestDocsShowNoSQLTextInPipelineConditions(t *testing.T) {
+	// The detector itself: it flags each retired or SQL-taking spelling and passes the generated methods.
+	for _, c := range []struct {
+		src string
+		bad bool
+	}{
+		{`p.If(fut.WhereCol("status = 'frozen'"), fn)`, true},
+		{`ok := fut.WhereCol("balance >= ?", n)`, true},
+		{`GetAccountWhere(fut).Covers("balance >= ?")`, true},
+		{`GetAccountWhere(fut).Covers("balance_cents >= " + x)`, true},
+		{`GetAccountWhere("status = 'x'")`, true},
+		{"p.If(`a = 1`, fn)", true},
+		{`a.And("a = 1")`, true},
+		{`GetAccountWhere(fut).CanDebit("EUR", amountCents)`, false},
+		{`GetAccountWhere(f).Frozen().Or(GetAccountWhere(g).Frozen())`, false},
+		{`c := OrderWhere(f).Status("shipped (late)")`, false},
+	} {
+		if bad, _ := sqlInConditionCalls(c.src); (len(bad) > 0) != c.bad {
+			t.Errorf("detector: %q flagged=%v (%v), want %v", c.src, len(bad) > 0, bad, c.bad)
+		}
+	}
+
+	files, binders := docFiles(t), 0
+	for _, f := range files {
 		raw, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)
 		}
-		s := string(raw)
-		for i := strings.Index(s, "WhereCol("); i >= 0; {
-			n++
-			open := i + len("WhereCol")
-			depth, j := 0, open
-			for ; j < len(s); j++ {
-				if s[j] == '(' {
-					depth++
-				} else if s[j] == ')' {
-					if depth--; depth == 0 {
-						break
-					}
-				}
+		text := string(raw)
+		for n, l := range strings.Split(text, "\n") {
+			if strings.Contains(l, "WhereCol") && (f != "SPEC.md" || !strings.Contains(l, "primitive")) {
+				t.Errorf("%s:%d names WhereCol, which was removed: the generated condition methods replace it (SPEC.md may name it on a line that says \"primitive\")", f, n+1)
 			}
-			call := s[i:min(j+1, len(s))]
-			if strings.Contains(call, "func(") || strings.Contains(call, "goPred") {
-				t.Errorf("%s:%d shows WhereCol with a Go predicate: %s", f, strings.Count(s[:i], "\n")+1, call)
+		}
+		bodies, lines := goFences(text)
+		for i, body := range bodies {
+			bad, n := sqlInConditionCalls(body)
+			binders += n
+			for _, b := range bad {
+				t.Errorf("%s:%d passes SQL text to a pipeline condition: %s (declare it in the statement's conds: and call the generated method)", f, lines[i], b)
 			}
-			k := strings.Index(s[open:], "WhereCol(")
-			if k < 0 {
-				break
-			}
-			i = open + k
 		}
 	}
-	if n == 0 {
-		t.Fatal("no WhereCol call found in the documentation: the scan is broken")
+	if len(files) < 6 || binders == 0 {
+		t.Fatalf("the scan is broken: %d files, %d <Stmt>Where(...) calls found in Go blocks", len(files), binders)
 	}
 }
 

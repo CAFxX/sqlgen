@@ -22,6 +22,7 @@ not only demonstrated bugs.
 **Idiomatic Go and leakage**
 - [ ] Are new exported symbols ones that users call? Diff `go doc -short ./runtime` before and after (a symbol that only generated code or a wire driver uses belongs in `runtime/rt`).
 - [ ] Callbacks where a value or iterator would do? Same-typed or `bool` positional parameters? `any` in a signature?
+- [ ] Does any exported signature accept SQL text or `any` for values? SQL belongs in the module's sqlgen.yaml.
 - [ ] Is naming consistent with the per-statement scheme and the existing DSL directives?
 - [ ] Does new DOCS text say "must", "remember", "keep in sync", "add a cast", "do not ... again", "only on the X path"? Each one is fixed or recorded in "Known divergences".
 
