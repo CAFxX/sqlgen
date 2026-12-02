@@ -157,18 +157,26 @@ statements:
     kind: many
     result_type: StorefrontListing
     args: struct
+    # The page is cut from a derived table: the seek compares output names (listing_id is an alias, and an
+    # unqualified name would be ambiguous across the joins), see DOGFOOD.md.
     sql: |
-      SELECT l.id AS listing_id:int64, l.price_minor:int64, l.condition:string, l.seller_sku:string,
-             pd.display_name AS seller_name:string,
-             cards.variant_id:int64, cards.sku:string, cards.color:*string, cards.size:*string,
-             cards.product_id:int64, cards.product_slug:string, cards.title:string, cards.brand_name:*string,
-             cards.category_id:int64, cards.category_name:string, cards.image_url:*string
-      FROM sellers.listings l
-      JOIN sellers.sellers s ON s.tenant_id = l.tenant_id AND s.id = l.seller_id AND s.status = 'active'
-      JOIN (:parties:sqlgen.Query) AS pd ON pd.party_id = s.party_id
-      JOIN (:cards:sqlgen.Query) AS cards ON cards.variant_id = l.variant_id
-      WHERE l.tenant_id = :tenant_id:int64 AND l.state = 'published' AND :after:sqlgen.Seek
-        {?InCategories: AND cards.category_id IN (SELECT cs.category_id FROM (:categories:sqlgen.Query) AS cs) }
+      SELECT listing_id:int64, price_minor:int64, condition:string, seller_sku:string, seller_name:string,
+             variant_id:int64, sku:string, color:*string, size:*string,
+             product_id:int64, product_slug:string, title:string, brand_name:*string,
+             category_id:int64, category_name:string, image_url:*string
+      FROM (
+        SELECT l.id AS listing_id, l.price_minor, l.condition, l.seller_sku, pd.display_name AS seller_name,
+               cards.variant_id, cards.sku, cards.color, cards.size,
+               cards.product_id, cards.product_slug, cards.title, cards.brand_name,
+               cards.category_id, cards.category_name, cards.image_url
+        FROM sellers.listings l
+        JOIN sellers.sellers s ON s.tenant_id = l.tenant_id AND s.id = l.seller_id AND s.status = 'active'
+        JOIN (:parties:sqlgen.Query) AS pd ON pd.party_id = s.party_id
+        JOIN (:cards:sqlgen.Query) AS cards ON cards.variant_id = l.variant_id
+        WHERE l.tenant_id = :tenant_id:int64 AND l.state = 'published'
+          {?InCategories: AND cards.category_id IN (SELECT cs.category_id FROM (:categories:sqlgen.Query) AS cs) }
+      ) AS offers
+      WHERE :after:sqlgen.Seek
       ORDER BY :sort:sqlgen.Order(price_minor, listing_id)
       LIMIT :limit:int64
 

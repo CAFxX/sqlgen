@@ -241,6 +241,9 @@ func (d *DB) Seeded(tb testing.TB) []seed.Tenant {
 	seedOnce.Do(func() {
 		op := platform.New(d.Open(tb, platform.RoleOperator, true))
 		seeded, seedErr = seed.Run(context.Background(), op, seed.Small())
+		if seedErr == nil { // a bulk load is followed by ANALYZE, so that plans are made from statistics
+			_, seedErr = d.Open(tb, platform.RoleOwner, false).Exec("ANALYZE")
+		}
 	})
 	if seedErr != nil {
 		tb.Fatal(seedErr)

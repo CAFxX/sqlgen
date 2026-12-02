@@ -173,7 +173,7 @@ statements:
     result_type: ProductAttribute
     sql: |
       SELECT d.key:string, d.label:string, d.value_type:string, d.unit:*string,
-             v.text_value:*string, v.int_value:*int64, v.dec_value:*float64, v.bool_value:*bool,
+             v.text_value:*string, v.int_value:*int64, v.dec_value::float8 AS dec_value:*float64, v.bool_value:*bool,
              o.value AS option_value:*string, o.label AS option_label:*string
       FROM catalog.product_attribute_values v
       JOIN catalog.attribute_definitions d ON d.tenant_id = v.tenant_id AND d.id = v.attribute_id

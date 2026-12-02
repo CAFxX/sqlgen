@@ -2336,8 +2336,8 @@ type StorefrontListingsParams struct {
 	Parties      runtime.Query
 	Cards        runtime.Query
 	TenantID     int64
-	After        StorefrontListingsSeek
 	Categories   runtime.Query
+	After        StorefrontListingsSeek
 	Sort         StorefrontListingsOrder
 	Limit        int64
 	InCategories bool
@@ -2348,15 +2348,14 @@ var descStorefrontListings = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescripto
 	Name:       "StorefrontListings",
 	StmtVerb:   rt.VerbSelect,
 	TopOrderBy: true,
-	SortKeys:   []string{"(l.price_minor)", "(l.id)"},
-	Segments:   []string{"SELECT ", "\n", "FROM sellers.listings l\nJOIN sellers.sellers s ON s.tenant_id = l.tenant_id AND s.id = l.seller_id AND s.status = 'active'\nJOIN (", ") AS pd ON pd.party_id = s.party_id\nJOIN (", ") AS cards ON cards.variant_id = l.variant_id\nWHERE l.tenant_id = ", " AND l.state = 'published' AND ", "\n  ", "\n", "ORDER BY ", "\nLIMIT ", ""},
+	SortKeys:   []string{"price_minor", "listing_id"},
+	Segments:   []string{"SELECT ", "\n", "FROM (\n  SELECT l.id AS listing_id, l.price_minor, l.condition, l.seller_sku, pd.display_name AS seller_name,\n         cards.variant_id, cards.sku, cards.color, cards.size,\n         cards.product_id, cards.product_slug, cards.title, cards.brand_name,\n         cards.category_id, cards.category_name, cards.image_url\n  FROM sellers.listings l\n  JOIN sellers.sellers s ON s.tenant_id = l.tenant_id AND s.id = l.seller_id AND s.status = 'active'\n  JOIN (", ") AS pd ON pd.party_id = s.party_id\n  JOIN (", ") AS cards ON cards.variant_id = l.variant_id\n  WHERE l.tenant_id = ", " AND l.state = 'published'\n    ", "\n) AS offers\nWHERE ", "\n", "ORDER BY ", "\nLIMIT ", ""},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotSelectCols},
 		{Kind: rt.SlotColPreds},
 		{Kind: rt.SlotQuery},
 		{Kind: rt.SlotQuery},
 		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotSeek},
 		{Kind: rt.SlotOptBlock, FlagBit: 0, Inner: &rt.QueryDescriptor{
 			Segments: []string{" AND cards.category_id IN (SELECT cs.category_id FROM (", ") AS cs) "},
 			Slots: []rt.Slot{
@@ -2364,11 +2363,12 @@ var descStorefrontListings = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescripto
 			},
 			NumSubs: 1,
 		}},
+		{Kind: rt.SlotSeek},
 		{Kind: rt.SlotSelectGuardHaving},
 		{Kind: rt.SlotOrder},
 		{Kind: rt.SlotScalar},
 	},
-	SelectColExprs: []string{"l.id AS listing_id", "l.price_minor", "l.condition", "l.seller_sku", "pd.display_name AS seller_name", "cards.variant_id", "cards.sku", "cards.color", "cards.size", "cards.product_id", "cards.product_slug", "cards.title", "cards.brand_name", "cards.category_id", "cards.category_name", "cards.image_url"},
+	SelectColExprs: []string{"listing_id", "price_minor", "condition", "seller_sku", "seller_name", "variant_id", "sku", "color", "size", "product_id", "product_slug", "title", "brand_name", "category_id", "category_name", "image_url"},
 	OrderCols:      []string{"price_minor", "listing_id"},
 	NumSubs:        3,
 })
@@ -2386,13 +2386,13 @@ func expandStorefrontListingsParams(dst *[]any, dialect rt.Dialect, p Storefront
 		return err
 	}
 	*dst = append(*dst, p.TenantID)
-	if p.After.s.IsActive() {
-		if err := rt.AppendSeekArgs(dst, dialect, "StorefrontListings", descStorefrontListings.OrderCols, p.Sort.o, p.After.s); err != nil {
+	if p.InCategories {
+		if err := rt.AppendQueryArgs(&p.Categories, dst, sqlEngine); err != nil {
 			return err
 		}
 	}
-	if p.InCategories {
-		if err := rt.AppendQueryArgs(&p.Categories, dst, sqlEngine); err != nil {
+	if p.After.s.IsActive() {
+		if err := rt.AppendSeekArgs(dst, dialect, "StorefrontListings", descStorefrontListings.OrderCols, p.Sort.o, p.After.s); err != nil {
 			return err
 		}
 	}
