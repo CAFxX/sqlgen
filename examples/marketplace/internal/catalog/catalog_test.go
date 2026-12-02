@@ -25,7 +25,7 @@ func ptr[T any](v T) *T { return &v }
 // read runs fn as one scoped read pipeline and fails the test on error.
 func read(t *testing.T, db *platform.DB, tenant platform.TenantID, fn func(c catalog.Ops)) {
 	t.Helper()
-	if err := db.Read(context.Background(), tenant, func(p *platform.Pipeline) error { fn(catalog.In(p.Runtime(), tenant)); return nil }); err != nil {
+	if err := db.Read(context.Background(), tenant, func(p *runtime.Pipeline) error { fn(catalog.In(p, tenant)); return nil }); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -107,8 +107,8 @@ func TestCategoryTreeCannotBecomeCyclic(t *testing.T) {
 
 	const n = 10
 	ids := make([]int64, n)
-	if err := app.Write(ctx, tenant, func(p *platform.Pipeline) error {
-		c := catalog.In(p.Runtime(), tenant)
+	if err := app.Write(ctx, tenant, func(p *runtime.Pipeline) error {
+		c := catalog.In(p, tenant)
 		c.UpsertCategories([]catalog.CategoryInput{{Slug: "c0", Name: "C0"}}).AssertRows(1)
 		for i := 1; i < n; i++ { // a chain c0 <- c1 <- c2 ...: one level per statement, parents resolve by slug
 			c.UpsertCategories([]catalog.CategoryInput{{Slug: fmt.Sprintf("c%d", i), Name: "C", ParentSlug: ptr(fmt.Sprintf("c%d", i-1))}}).AssertRows(1)
@@ -128,8 +128,8 @@ func TestCategoryTreeCannotBecomeCyclic(t *testing.T) {
 	}
 
 	move := func(id int64, parent *int64) error {
-		return app.Write(ctx, tenant, func(p *platform.Pipeline) error {
-			catalog.In(p.Runtime(), tenant).MoveCategory(id, parent).AssertFound()
+		return app.Write(ctx, tenant, func(p *runtime.Pipeline) error {
+			catalog.In(p, tenant).MoveCategory(id, parent).AssertFound()
 			return nil
 		})
 	}
@@ -308,8 +308,8 @@ func TestSetAndReadAttributes(t *testing.T) {
 	slug := tn.ByCategory["laptops"][0]
 
 	var attrs *runtime.SliceFuture[catalog.ProductAttribute]
-	if err := app.Write(ctx, tn.ID, func(p *platform.Pipeline) error {
-		c := catalog.In(p.Runtime(), tn.ID)
+	if err := app.Write(ctx, tn.ID, func(p *runtime.Pipeline) error {
+		c := catalog.In(p, tn.ID)
 		c.SetAttributes([]catalog.AttributeValueInput{
 			{ProductSlug: slug, Key: "screen_in", Decimal: ptr(15.6)},
 			{ProductSlug: slug, Key: "memory_gb", Int: ptr(int64(64))},
@@ -338,8 +338,8 @@ func TestSetAndReadAttributes(t *testing.T) {
 		t.Errorf("touchscreen = %+v", a)
 	}
 
-	err := app.Write(ctx, tn.ID, func(p *platform.Pipeline) error {
-		catalog.In(p.Runtime(), tn.ID).SetAttributes([]catalog.AttributeValueInput{{ProductSlug: slug, Key: "processor", Option: ptr("quantum")}})
+	err := app.Write(ctx, tn.ID, func(p *runtime.Pipeline) error {
+		catalog.In(p, tn.ID).SetAttributes([]catalog.AttributeValueInput{{ProductSlug: slug, Key: "processor", Option: ptr("quantum")}})
 		return nil
 	})
 	if platform.Constraint(err) != "product_attribute_values_one_typed_column" {
@@ -358,7 +358,7 @@ func TestActivationNeedsVariantsAndRequiredAttributes(t *testing.T) {
 
 	activate := func(id int64) (bool, []catalog.ActivationBlocker) {
 		var a *catalog.Activation
-		if err := app.Write(ctx, tn.ID, func(p *platform.Pipeline) error { a = catalog.In(p.Runtime(), tn.ID).Activate(id); return nil }); err != nil {
+		if err := app.Write(ctx, tn.ID, func(p *runtime.Pipeline) error { a = catalog.In(p, tn.ID).Activate(id); return nil }); err != nil {
 			t.Fatal(err)
 		}
 		ok, blockers, err := a.Result()
@@ -385,8 +385,8 @@ func TestActivationNeedsVariantsAndRequiredAttributes(t *testing.T) {
 	}
 
 	slug := tn.ByCategory["laptops"][len(tn.ByCategory["laptops"])-1] // the draft is the last one of the category
-	if err := app.Write(ctx, tn.ID, func(p *platform.Pipeline) error {
-		c := catalog.In(p.Runtime(), tn.ID)
+	if err := app.Write(ctx, tn.ID, func(p *runtime.Pipeline) error {
+		c := catalog.In(p, tn.ID)
 		c.SetAttributes([]catalog.AttributeValueInput{
 			{ProductSlug: slug, Key: "memory_gb", Int: ptr(int64(16))}, {ProductSlug: slug, Key: "processor", Option: ptr("m-class-8")},
 		}).AssertRows(2)
@@ -611,8 +611,8 @@ func TestImportsAreIdempotent(t *testing.T) {
 
 	run := func() []catalog.ProductRef {
 		var f *runtime.SliceFuture[catalog.ProductRef]
-		if err := app.Write(ctx, tenant, func(p *platform.Pipeline) error {
-			c := catalog.In(p.Runtime(), tenant)
+		if err := app.Write(ctx, tenant, func(p *runtime.Pipeline) error {
+			c := catalog.In(p, tenant)
 			c.UpsertBrands([]catalog.BrandInput{{Slug: "acme", Name: "Acme"}}).AssertRows(1)
 			c.UpsertCategories([]catalog.CategoryInput{{Slug: "tools", Name: "Tools"}}).AssertRows(1)
 			f = c.ImportProducts([]catalog.ProductInput{

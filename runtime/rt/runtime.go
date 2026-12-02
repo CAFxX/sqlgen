@@ -662,6 +662,10 @@ type Slot struct {
 // code creates each one with RegisterDescriptor.
 type QueryDescriptor struct {
 	Name string // statement name, used in diagnostics
+	// Package is the name of the generated package the statement belongs to (its package: key); with Name it
+	// identifies the statement in an error, so that a failure in a pipeline that queues the statements of several
+	// packages names the package that owns it. Set by the generator.
+	Package string
 	// StmtID identifies the statement in the statement caches. RegisterDescriptor assigns it from a
 	// process-wide counter, so statements of independently generated packages never share an id: every
 	// cache key and every composed-query shape tag is built from it.
@@ -739,10 +743,10 @@ var descriptorIDs struct {
 // SQL (CacheStats.SQLKeyed counts such lookups). Registering a descriptor twice panics.
 func RegisterDescriptor(engine Engine, d *QueryDescriptor) *QueryDescriptor {
 	if d.engine != 0 {
-		panic("sqlgen: query descriptor " + strconv.Quote(d.Name) + " registered twice")
+		panic("sqlgen: query descriptor " + strconv.Quote(d.QualifiedName()) + " registered twice")
 	}
 	if engine == 0 {
-		panic("sqlgen: query descriptor " + strconv.Quote(d.Name) + " registered without an engine")
+		panic("sqlgen: query descriptor " + strconv.Quote(d.QualifiedName()) + " registered without an engine")
 	}
 	descriptorIDs.Lock()
 	if descriptorIDs.next < ^uint32(0) {
@@ -754,12 +758,24 @@ func RegisterDescriptor(engine Engine, d *QueryDescriptor) *QueryDescriptor {
 	return d
 }
 
+// QualifiedName is the statement as errors name it: "pkg.Name", or just Name for a descriptor without a package.
+func (d *QueryDescriptor) QualifiedName() string { return qualify(d.Package, d.Name) }
+
+// qualify joins a generated package's name and one of its statements' names.
+func qualify(pkg, name string) string {
+	if pkg == "" {
+		return name
+	}
+	return pkg + "." + name
+}
+
 // AssertionError is the error returned when AssertRows/AssertFound fails. errors.Is(err,
 // ErrAssertionFailed) is true for it. Op tells which queued operation failed when one pipeline queues
 // the same statement several times. GotKnown is false only when the actual row count could not be
 // determined.
 type AssertionError struct {
-	Statement string // statement name; empty when unknown
+	Statement string // statement name, without its package (the machine-readable key with Package); empty when unknown
+	Package   string // name of the generated package that owns the statement; empty when unknown
 	// Op is the failing operation's 0-based position among the operations queued on the pipeline, in
 	// queue order: every p.<Stmt>(...) call and every p.Abort counts, inside If branches too (taken or
 	// not). It is the same on the single-round-trip and the sequential path.
@@ -772,7 +788,7 @@ type AssertionError struct {
 func (e *AssertionError) Error() string {
 	msg := "sqlgen: pipeline assertion failed on "
 	if e.Statement != "" {
-		msg += "statement " + strconv.Quote(e.Statement) + ", "
+		msg += "statement " + strconv.Quote(qualify(e.Package, e.Statement)) + ", "
 	}
 	msg += "operation " + strconv.Itoa(e.Op)
 	if e.Label != "" {
@@ -791,11 +807,12 @@ func (e *AssertionError) Unwrap() error { return ErrAssertionFailed }
 // PipelineRanError is the error of an operation queued on a pipeline that already ran (ErrPipelineRan).
 type PipelineRanError struct {
 	Statement string // the statement's name ("" for Abort)
+	Package   string // the name of the generated package that owns the statement ("" for Abort)
 	Op        int    // the operation's position in the pipeline's queue
 }
 
 func (e *PipelineRanError) Error() string {
-	return ErrPipelineRan.Error() + ": statement " + strconv.Quote(e.Statement) + " (operation " + strconv.Itoa(e.Op) +
+	return ErrPipelineRan.Error() + ": statement " + strconv.Quote(qualify(e.Package, e.Statement)) + " (operation " + strconv.Itoa(e.Op) +
 		") was queued after Flush or after the PipelineTx callback returned, and was not executed; queue every operation before the pipeline runs"
 }
 
@@ -818,6 +835,7 @@ func (e *invalidArgumentError) Unwrap() error { return ErrInvalidArgument }
 // WithMaxBatchParams). errors.Is(err, ErrCollectionTooLarge) is true for it.
 type CollectionTooLargeError struct {
 	Statement    string
+	Package      string // the name of the generated package that owns the statement
 	Items, Limit int
 	// Pipeline is set when the collection was queued as a pipeline operation, which is never chunked
 	// (whether or not the statement's own method would chunk it).
@@ -825,7 +843,7 @@ type CollectionTooLargeError struct {
 }
 
 func (e *CollectionTooLargeError) Error() string {
-	msg := "sqlgen: statement " + strconv.Quote(e.Statement) + ": collection of " + strconv.Itoa(e.Items) +
+	msg := "sqlgen: statement " + strconv.Quote(qualify(e.Package, e.Statement)) + ": collection of " + strconv.Itoa(e.Items) +
 		" items exceeds the single-statement limit of " + strconv.Itoa(e.Limit) + " items"
 	if e.Pipeline {
 		return msg + ", and a pipeline operation is never chunked (split the collection over several operations, or call the statement's own method)"
@@ -931,7 +949,7 @@ func (q *Query) appendArgs(dst *[]any, engine Engine) error {
 		return ErrUninitializedQuery
 	}
 	if q.desc.engine != 0 && q.desc.engine != engine {
-		return InvalidArgument("query " + strconv.Quote(q.desc.Name) + " was generated for " + q.desc.engine.String() +
+		return InvalidArgument("query " + strconv.Quote(q.desc.QualifiedName()) + " was generated for " + q.desc.engine.String() +
 			" and cannot be composed into a statement generated for " + engine.String())
 	}
 	return q.expand(dst, engine.Dialect(), q.params)

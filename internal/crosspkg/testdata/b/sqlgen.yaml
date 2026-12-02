@@ -23,3 +23,8 @@ statements:
     kind: one
     sql: |
       SELECT COUNT(*) AS n:int64 FROM items WHERE grp = :g:int64
+
+  - name: GrpOf
+    kind: one
+    sql: |
+      SELECT grp:int64 FROM items WHERE id = :id:int64

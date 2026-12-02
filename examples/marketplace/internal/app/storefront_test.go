@@ -85,8 +85,8 @@ func TestSuspendSeller(t *testing.T) {
 
 	onStorefront := func() (n int) {
 		var f *runtime.SliceFuture[sellers.StorefrontListing]
-		if err := db.Read(ctx, tn.ID, func(p *platform.Pipeline) error {
-			f = sellers.In(p.Runtime(), tn.ID).Storefront(nil, sellers.PriceAsc, sellers.StorefrontCursor{}, 500)
+		if err := db.Read(ctx, tn.ID, func(p *runtime.Pipeline) error {
+			f = sellers.In(p, tn.ID).Storefront(nil, sellers.PriceAsc, sellers.StorefrontCursor{}, 500)
 			return nil
 		}); err != nil {
 			t.Fatal(err)
@@ -139,8 +139,8 @@ func TestSuspendSeller(t *testing.T) {
 		ids = append(ids, id)
 	}
 	r.Close()
-	if err := db.Write(ctx, tn.ID, func(p *platform.Pipeline) error {
-		s := sellers.In(p.Runtime(), tn.ID)
+	if err := db.Write(ctx, tn.ID, func(p *runtime.Pipeline) error {
+		s := sellers.In(p, tn.ID)
 		s.Activate(runtime.Val(seller)).AssertRows(1)
 		s.Publish(ids).AssertRows(int64(len(ids)))
 		return nil

@@ -11,6 +11,7 @@ package integration
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -35,6 +36,117 @@ func TestCrossPackagePipelineMd(t *testing.T) {
 			t.Fatalf("the paths disagree\n--- sequential\n%s\n--- single round trip\n%s", seq, wire)
 		}
 	})
+}
+func TestCrossPackageInTxMd(t *testing.T) {
+	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
+		if crossFlavor(e) != "md" {
+			t.Skip("packages generated for another engine")
+		}
+		crossSetup(t, db)
+		seqDB, _ := crossOpen(t, e, false)
+		wireDB, _ := crossOpen(t, e, true)
+		seq := crossInTxMd(t, seqDB, db, crossForceRetry(t, &e, db))
+		wire := crossInTxMd(t, wireDB, db, crossForceRetry(t, &e, db))
+		if seq != wire {
+			t.Fatalf("the paths disagree\n--- sequential\n%s\n--- single round trip\n%s", seq, wire)
+		}
+	})
+}
+
+// crossInTxMd shares ONE retried transaction scope between the three packages: xord's InTx owns it, and xcat and
+// xled join it with WithTx on the scope's transaction (Tx). Inside, plain methods of all three, a PipelineTx
+// whose steps come from all three (flushed inside the scope), and an InTx of another package (which joins
+// the scope instead of retrying on its own) all run in the same transaction. A retryable failure after all
+// of that work, raised by the server where the engine can be made to (PostgreSQL) and by the test elsewhere,
+// must re-execute ALL packages' work atomically: the result of the retry is the result of a run that never
+// failed, and nothing is done twice. pool is where the scenarios run, observer a connection that sees only
+// what committed.
+func crossInTxMd(t *testing.T, pool, observer *sql.DB, force func(context.Context, *sql.Tx) error) string {
+	t.Helper()
+	ctx := ctxT(t)
+	qo, qc, ql := xordmd.New(pool), xcatmd.New(pool), xledmd.New(pool)
+	defer qo.Close()
+	defer qc.Close()
+	defer ql.Close()
+	type outcome struct {
+		err             error
+		attempts, inner int
+		atStart         []string // what the scope saw of the committed data when each attempt began
+	}
+	scope := func(failOuter, failInner bool, ledgerRows int64) (res outcome) {
+		crossReset(t, observer)
+		retry := runtime.WithTxRetry(runtime.TxRetryPolicy{MaxRetries: 3, BaseDelay: 1, MaxDelay: 2})
+		res.err = qo.InTx(ctx, nil, func(o *xordmd.Queries) error {
+			res.attempts++
+			res.atStart = append(res.atStart, crossSnapshot(t, observer))
+			tx := o.Tx()
+			cat, led := qc.WithTx(tx), ql.WithTx(tx)
+			defer cat.Close()
+			defer led.Close()
+			if _, err := cat.Reserve(ctx, 2, "A"); err != nil { // plain methods of the packages: one transaction
+				return err
+			}
+			if _, err := o.AddOrder(ctx, 1, "A", 2); err != nil {
+				return err
+			}
+			err := o.PipelineTx(ctx, nil, func(p *xordmd.Pipeline) error { // steps of the three packages: one flush
+				after := xcatmd.WrapPipeline(p.Runtime()).Stock("A").AssertFound()
+				xledmd.WrapPipeline(p.Runtime()).Post(1, after.Arg()).AssertRows(ledgerRows)
+				return nil
+			})
+			if err != nil {
+				return err
+			}
+			err = cat.InTx(ctx, nil, func(c *xcatmd.Queries) error { // joins the scope: no retry of its own
+				res.inner++
+				if failInner && res.inner == 1 {
+					return crossTransient{}
+				}
+				_, err := c.Reserve(ctx, 1, "C")
+				return err
+			}, retry)
+			if err != nil {
+				return err
+			}
+			if failOuter && res.attempts == 1 {
+				return force(ctx, tx)
+			}
+			return nil
+		}, retry)
+		return res
+	}
+
+	var log strings.Builder
+	crossReset(t, observer)
+	initial := crossSnapshot(t, observer)
+	check := func(name string, res outcome, wantErr bool, attempts, inner int, want string) {
+		t.Helper()
+		got := crossSnapshot(t, observer)
+		if (res.err != nil) != wantErr || res.attempts != attempts || res.inner != inner || got != want {
+			t.Errorf("%s: err=%v attempts=%d (want %d) inner runs=%d (want %d)\ncommitted:\n%swant:\n%s", name, res.err, res.attempts, attempts, res.inner, inner, got, want)
+		}
+		for i, s := range res.atStart {
+			if s != initial {
+				t.Errorf("%s: attempt %d began on data that an earlier attempt left behind:\n%s", name, i+1, s)
+			}
+		}
+		fmt.Fprintf(&log, "%s: %s\n%s", name, crossErr(res.err), got)
+	}
+	res := scope(false, false, 1)
+	done := crossSnapshot(t, observer)
+	if done == initial {
+		t.Fatalf("the scope committed nothing")
+	}
+	check("clean", res, false, 1, 1, done)
+	check("the scope fails after the work", scope(true, false, 1), false, 2, 2, done)
+	check("a nested InTx fails", scope(false, true, 1), false, 2, 2, done)
+	var ae *runtime.AssertionError
+	res = scope(false, false, 2) // the flush inside the scope asserts too much: not retryable, nothing committed
+	if !errors.As(res.err, &ae) {
+		t.Errorf("a failed assertion in the scope: err = %v", res.err)
+	}
+	check("failed assertion", res, true, 1, 0, initial)
+	return log.String()
 }
 
 // crossCheckout is the orchestrated checkout: an order line (xord), a stock reservation and a stock read

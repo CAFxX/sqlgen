@@ -57,14 +57,26 @@ func (q *Queries) WithPrepared(enabled bool) *Queries {
 	return &cp
 }
 
-// WithTx returns a Queries view bound to tx with safe ManagedStmt reference tracking.
+// Tx returns the transaction q runs in: the one of the *Queries an InTx callback receives, or of a WithTx view.
+// Other generated packages join it with their own WithTx(tx) (and Close that view when they are done), so
+// that one InTx, which owns the retries, covers all of them. It is nil when q is not in a transaction.
+func (q *Queries) Tx() *sql.Tx {
+	if q.txCache == nil {
+		return nil
+	}
+	return q.txCache.Tx()
+}
+
+// WithTx returns a Queries view bound to tx with safe ManagedStmt reference tracking. tx must not be nil.
 func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 	cp := *q
 	cp.txCache = rt.NewTxStmtCache(tx)
 	return &cp
 }
 
-// InTx executes fn inside a database transaction with optional retry policy.
+// InTx executes fn inside a database transaction with optional retry policy. Called on a view that is
+// already in a transaction (WithTx, or the *Queries of an enclosing InTx) it runs fn in that transaction
+// and does not retry: the outermost InTx owns the retries, the commit and the rollback. txOpts must then be nil.
 func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Queries) error, opts ...runtime.TxOption) error {
 	if fn == nil {
 		return runtime.ErrNilArgument
@@ -256,6 +268,7 @@ type paramsGetInventoryBySKUs struct {
 
 var descGetInventoryBySKUs = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "GetInventoryBySKUs",
+	Package:     "ecommerce_inventory",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"warehouse_id", "sku"},
@@ -375,7 +388,7 @@ func scanGetInventoryBySKUsRow(scanner interface{ Scan(...any) error }, dst *Inv
 func (q *Queries) GetInventoryBySKUs(ctx context.Context, keys []SKUKey, selectCols ...GetInventoryBySKUsCols) ([]InventoryItem, error) {
 	totalRows := len(keys)
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 2) {
-		return nil, &runtime.CollectionTooLargeError{Statement: "GetInventoryBySKUs", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)}
+		return nil, &runtime.CollectionTooLargeError{Statement: "GetInventoryBySKUs", Package: "ecommerce_inventory", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)}
 	}
 	p := paramsGetInventoryBySKUs{
 		Keys:       keys,
@@ -417,7 +430,7 @@ func (q *Queries) GetInventoryBySKUsSeq(ctx context.Context, keys []SKUKey, sele
 			return
 		}
 		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 2) {
-			yield(zero, &runtime.CollectionTooLargeError{Statement: "GetInventoryBySKUs", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)})
+			yield(zero, &runtime.CollectionTooLargeError{Statement: "GetInventoryBySKUs", Package: "ecommerce_inventory", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)})
 			return
 		}
 		p := paramsGetInventoryBySKUs{
@@ -501,7 +514,7 @@ func (pl *Pipeline) GetInventoryBySKUs(keys []SKUKey, selectCols ...GetInventory
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandGetInventoryBySKUsParams(argBuf, sqlDialect, p)
 	if len(p.Keys) > rt.MaxRowsPerStatement(sqlDialect, 0, 2) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "GetInventoryBySKUs", Items: len(p.Keys), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 2), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "GetInventoryBySKUs", Package: "ecommerce_inventory", Items: len(p.Keys), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 2), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Keys)
@@ -524,6 +537,7 @@ type paramsInsertOrderItems struct {
 
 var descInsertOrderItems = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "InsertOrderItems",
+	Package:  "ecommerce_inventory",
 	StmtVerb: rt.VerbInsert,
 	Segments: []string{"INSERT INTO order_items (order_id, sku, quantity, unit_price_cents)\n", "", "", ""},
 	Slots: []rt.Slot{
@@ -636,7 +650,7 @@ func (pl *Pipeline) InsertOrderItems(items []NewOrderItem) *runtime.ExecFuture {
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandInsertOrderItemsParams(argBuf, sqlDialect, p)
 	if len(p.Items) > rt.MaxRowsPerStatement(sqlDialect, 0, 4) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "InsertOrderItems", Items: len(p.Items), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 4), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "InsertOrderItems", Package: "ecommerce_inventory", Items: len(p.Items), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 4), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Items)
@@ -714,6 +728,7 @@ type paramsStreamFulfilledOrders struct {
 
 var descStreamFulfilledOrders = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "StreamFulfilledOrders",
+	Package:     "ecommerce_inventory",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"id"},
@@ -885,6 +900,7 @@ type paramsInsertArchivedOrders struct {
 
 var descInsertArchivedOrders = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "InsertArchivedOrders",
+	Package:  "ecommerce_inventory",
 	StmtVerb: rt.VerbInsert,
 	Segments: []string{"INSERT INTO archived_orders (id, customer_id, total_cents, fulfilled_at, archived_at)\n", "", "", ""},
 	Slots: []rt.Slot{
@@ -998,7 +1014,7 @@ func (pl *Pipeline) InsertArchivedOrders(rows []ArchivedOrderRow) *runtime.ExecF
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandInsertArchivedOrdersParams(argBuf, sqlDialect, p)
 	if len(p.Rows) > rt.MaxRowsPerStatement(sqlDialect, 0, 5) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "InsertArchivedOrders", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 5), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "InsertArchivedOrders", Package: "ecommerce_inventory", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 5), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
@@ -1062,6 +1078,7 @@ type paramsDeleteFulfilledOrdersByIDs struct {
 
 var descDeleteFulfilledOrdersByIDs = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "DeleteFulfilledOrdersByIDs",
+	Package:  "ecommerce_inventory",
 	StmtVerb: rt.VerbDelete,
 	Segments: []string{"DELETE FROM orders\nWHERE ", "id IN (", ")", ""},
 	Slots: []rt.Slot{
@@ -1191,7 +1208,7 @@ func (pl *Pipeline) DeleteFulfilledOrdersByIDs(ids []int64) *runtime.ExecFuture 
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandDeleteFulfilledOrdersByIDsParams(argBuf, sqlDialect, p)
 	if len(p.IDs) > rt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "DeleteFulfilledOrdersByIDs", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "DeleteFulfilledOrdersByIDs", Package: "ecommerce_inventory", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = len(p.IDs)

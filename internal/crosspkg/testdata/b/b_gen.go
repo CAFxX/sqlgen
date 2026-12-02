@@ -23,7 +23,7 @@ type Queries struct {
 	cache       *rt.StmtCache
 	txCache     *rt.TxStmtCache
 	usePrepared bool
-	fastSlots   *[2]atomic.Pointer[rt.ManagedStmt]
+	fastSlots   *[3]atomic.Pointer[rt.ManagedStmt]
 }
 
 // New creates a new Queries instance with a dedicated StmtCache configured by opts. The views made by
@@ -33,7 +33,7 @@ func New(db *sql.DB, opts ...runtime.CacheOption) *Queries {
 		db:          db,
 		cache:       rt.NewStmtCache(opts...),
 		usePrepared: true,
-		fastSlots:   new([2]atomic.Pointer[rt.ManagedStmt]),
+		fastSlots:   new([3]atomic.Pointer[rt.ManagedStmt]),
 	}
 }
 
@@ -55,14 +55,26 @@ func (q *Queries) WithPrepared(enabled bool) *Queries {
 	return &cp
 }
 
-// WithTx returns a Queries view bound to tx with safe ManagedStmt reference tracking.
+// Tx returns the transaction q runs in: the one of the *Queries an InTx callback receives, or of a WithTx view.
+// Other generated packages join it with their own WithTx(tx) (and Close that view when they are done), so
+// that one InTx, which owns the retries, covers all of them. It is nil when q is not in a transaction.
+func (q *Queries) Tx() *sql.Tx {
+	if q.txCache == nil {
+		return nil
+	}
+	return q.txCache.Tx()
+}
+
+// WithTx returns a Queries view bound to tx with safe ManagedStmt reference tracking. tx must not be nil.
 func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 	cp := *q
 	cp.txCache = rt.NewTxStmtCache(tx)
 	return &cp
 }
 
-// InTx executes fn inside a database transaction with optional retry policy.
+// InTx executes fn inside a database transaction with optional retry policy. Called on a view that is
+// already in a transaction (WithTx, or the *Queries of an enclosing InTx) it runs fn in that transaction
+// and does not retry: the outermost InTx owns the retries, the commit and the rollback. txOpts must then be nil.
 func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Queries) error, opts ...runtime.TxOption) error {
 	if fn == nil {
 		return runtime.ErrNilArgument
@@ -144,6 +156,7 @@ type paramsPick struct {
 
 var descPick = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "Pick",
+	Package:   "b",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT id FROM items WHERE grp <> ?",
 	Segments:  []string{"SELECT id ", "FROM items WHERE grp <> ", "", ""},
@@ -197,6 +210,7 @@ type paramsTouch struct {
 
 var descTouch = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "Touch",
+	Package:   "b",
 	StmtVerb:  rt.VerbUpdate,
 	StaticSQL: "UPDATE items SET name = name || '-b' || ? WHERE id = ?",
 	Segments:  []string{"UPDATE items SET name = name || '-b' || ", " WHERE ", "id = ", "", ""},
@@ -282,6 +296,7 @@ type paramsListItems struct {
 
 var descListItems = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "ListItems",
+	Package:     "b",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"id"},
@@ -452,6 +467,7 @@ type paramsCountGrp struct {
 
 var descCountGrp = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "CountGrp",
+	Package:   "b",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT COUNT(*) AS n FROM items WHERE grp = ?",
 	Segments:  []string{"SELECT COUNT(*) AS n ", "FROM items WHERE grp = ", "", ""},
@@ -557,6 +573,122 @@ func (pl *Pipeline) CountGrp(g int64) *runtime.RowFuture[int64] {
 	}
 	fut := rt.QueueRow(pl.p, descCountGrp.StmtID, descCountGrp, in, vk, slot, argBuf, expandErr,
 		func(rs rt.RowScanner, dst *int64) error { return scanCountGrpRow(rs, dst, colMask, p) },
+	)
+	return (*runtime.RowFuture[int64])(fut)
+}
+
+type paramsGrpOf struct {
+	ID int64
+}
+
+var descGrpOf = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:      "GrpOf",
+	Package:   "b",
+	StmtVerb:  rt.VerbSelect,
+	StaticSQL: "SELECT grp FROM items WHERE id = ?",
+	Segments:  []string{"SELECT grp ", "FROM items WHERE id = ", "", ""},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotSelectGuardHaving},
+	},
+	ResultCols: []string{"grp"},
+	ResultExpr: "grp",
+})
+
+func expandGrpOfParams(dst *[]any, dialect rt.Dialect, p paramsGrpOf) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.ID)
+	return nil
+}
+
+func expandGrpOfArgs(dst *[]any, dialect rt.Dialect, params any) error {
+	return expandGrpOfParams(dst, dialect, params.(paramsGrpOf))
+}
+
+func computeGrpOfKey(p paramsGrpOf) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 5
+	vk := rt.MakeVariantKey(descGrpOf.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// GrpOfQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
+func GrpOfQuery(id int64) runtime.Query {
+	p := paramsGrpOf{
+		ID: id,
+	}
+	_, colMask, flagMask, _ := computeGrpOfKey(p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return rt.NewQuery(descGrpOf, in, p, expandGrpOfArgs)
+}
+
+func scanGrpOfRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64, p paramsGrpOf) error {
+	_ = colMask
+	_ = p
+	var item int64
+	scanDest := [1]any{&item}
+	scanSlice := scanDest[:1]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) GrpOf(ctx context.Context, id int64) (int64, error) {
+	var zero int64
+	p := paramsGrpOf{
+		ID: id,
+	}
+	vk, colMask, flagMask, approxArgs := computeGrpOfKey(p)
+	_ = colMask
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
+	_ = expandGrpOfParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descGrpOf.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[2], sqlDialect, descGrpOf, &in, (*argBuf)...)
+	if err != nil {
+		return zero, err
+	}
+	var item int64
+	err = scanGrpOfRow(sqlRow, &item, colMask, p)
+	_ = ms.Release()
+	if err != nil {
+		return zero, err
+	}
+	return item, nil
+}
+
+func (pl *Pipeline) GrpOf(id int64) *runtime.RowFuture[int64] {
+	p := paramsGrpOf{
+		ID: id,
+	}
+	vk, colMask, flagMask, approxArgs := computeGrpOfKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	expandErr := expandGrpOfParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[rt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[2]
+	}
+	fut := rt.QueueRow(pl.p, descGrpOf.StmtID, descGrpOf, in, vk, slot, argBuf, expandErr,
+		func(rs rt.RowScanner, dst *int64) error { return scanGrpOfRow(rs, dst, colMask, p) },
 	)
 	return (*runtime.RowFuture[int64])(fut)
 }

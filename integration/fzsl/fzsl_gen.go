@@ -54,14 +54,26 @@ func (q *Queries) WithPrepared(enabled bool) *Queries {
 	return &cp
 }
 
-// WithTx returns a Queries view bound to tx with safe ManagedStmt reference tracking.
+// Tx returns the transaction q runs in: the one of the *Queries an InTx callback receives, or of a WithTx view.
+// Other generated packages join it with their own WithTx(tx) (and Close that view when they are done), so
+// that one InTx, which owns the retries, covers all of them. It is nil when q is not in a transaction.
+func (q *Queries) Tx() *sql.Tx {
+	if q.txCache == nil {
+		return nil
+	}
+	return q.txCache.Tx()
+}
+
+// WithTx returns a Queries view bound to tx with safe ManagedStmt reference tracking. tx must not be nil.
 func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 	cp := *q
 	cp.txCache = rt.NewTxStmtCache(tx)
 	return &cp
 }
 
-// InTx executes fn inside a database transaction with optional retry policy.
+// InTx executes fn inside a database transaction with optional retry policy. Called on a view that is
+// already in a transaction (WithTx, or the *Queries of an enclosing InTx) it runs fn in that transaction
+// and does not retry: the outermost InTx owns the retries, the commit and the rollback. txOpts must then be nil.
 func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Queries) error, opts ...runtime.TxOption) error {
 	if fn == nil {
 		return runtime.ErrNilArgument
@@ -393,6 +405,7 @@ type paramsFzInsertAsc struct {
 
 var descFzInsertAsc = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "FzInsertAsc",
+	Package:  "fzsl",
 	StmtVerb: rt.VerbInsert,
 	Segments: []string{"INSERT INTO fz_rows (id, grp, k1, k2, k3, k4, k5, k6, k7, k8, tag, tag2, note)\n", "", "", ""},
 	Slots: []rt.Slot{
@@ -561,7 +574,7 @@ func (pl *Pipeline) FzInsertAsc(rows []FzNew) *runtime.ExecFuture {
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandFzInsertAscParams(argBuf, sqlDialect, p)
 	if len(p.Rows) > rt.MaxRowsPerStatement(sqlDialect, 0, 13) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "FzInsertAsc", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 13), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "FzInsertAsc", Package: "fzsl", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 13), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
@@ -625,6 +638,7 @@ type paramsFzInsertDesc struct {
 
 var descFzInsertDesc = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "FzInsertDesc",
+	Package:  "fzsl",
 	StmtVerb: rt.VerbInsert,
 	Segments: []string{"INSERT INTO fz_rows (id, grp, k1, k2, k3, k4, k5, k6, k7, k8, tag, tag2, note)\n", "", "", ""},
 	Slots: []rt.Slot{
@@ -793,7 +807,7 @@ func (pl *Pipeline) FzInsertDesc(rows []FzNew) *runtime.ExecFuture {
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandFzInsertDescParams(argBuf, sqlDialect, p)
 	if len(p.Rows) > rt.MaxRowsPerStatement(sqlDialect, 0, 13) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "FzInsertDesc", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 13), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "FzInsertDesc", Package: "fzsl", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 13), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
@@ -857,6 +871,7 @@ type paramsFzInsertRaw struct {
 
 var descFzInsertRaw = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "FzInsertRaw",
+	Package:  "fzsl",
 	StmtVerb: rt.VerbInsert,
 	Segments: []string{"INSERT INTO fz_rows (id, grp, k1, k2, k3, k4, k5, k6, k7, k8, tag, tag2, note)\n", "", "", ""},
 	Slots: []rt.Slot{
@@ -978,7 +993,7 @@ func (pl *Pipeline) FzInsertRaw(rows []FzNew) *runtime.ExecFuture {
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandFzInsertRawParams(argBuf, sqlDialect, p)
 	if len(p.Rows) > rt.MaxRowsPerStatement(sqlDialect, 0, 13) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "FzInsertRaw", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 13), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "FzInsertRaw", Package: "fzsl", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 13), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
@@ -1042,6 +1057,7 @@ type paramsFzInsertLit struct {
 
 var descFzInsertLit = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "FzInsertLit",
+	Package:  "fzsl",
 	StmtVerb: rt.VerbInsert,
 	Segments: []string{"INSERT INTO fz_rows (id, grp, k1, k2, k3, k4, k5, k6, k7, k8, tag, tag2, note)\n", "", "", ""},
 	Slots: []rt.Slot{
@@ -1183,7 +1199,7 @@ func (pl *Pipeline) FzInsertLit(rows []FzLit) *runtime.ExecFuture {
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandFzInsertLitParams(argBuf, sqlDialect, p)
 	if len(p.Rows) > rt.MaxRowsPerStatement(sqlDialect, 0, 4) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "FzInsertLit", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 4), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "FzInsertLit", Package: "fzsl", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 4), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
@@ -1284,6 +1300,7 @@ type FzSearchParams struct {
 
 var descFzSearch = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "FzSearch",
+	Package:     "fzsl",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"id"},
@@ -1659,6 +1676,7 @@ type FzNarrowParams struct {
 
 var descFzNarrow = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "FzNarrow",
+	Package:     "fzsl",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"id"},
@@ -1931,6 +1949,7 @@ type FzPageParams struct {
 
 var descFzPage = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:       "FzPage",
+	Package:    "fzsl",
 	StmtVerb:   rt.VerbSelect,
 	TopOrderBy: true,
 	SortKeys:   []string{"grp", "k1", "k2", "k3", "k4", "k5", "k6", "k7", "k8", "tag", "tag2", "id"},
@@ -2230,6 +2249,7 @@ type FzSubGrpsParams struct {
 
 var descFzSubGrps = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "FzSubGrps",
+	Package:  "fzsl",
 	StmtVerb: rt.VerbSelect,
 	Segments: []string{"SELECT id ", "FROM fz_rows\nWHERE grp IN (", ")\n  ", "", ""},
 	Slots: []rt.Slot{
@@ -2304,6 +2324,7 @@ type FzSubNoteParams struct {
 
 var descFzSubNote = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "FzSubNote",
+	Package:  "fzsl",
 	StmtVerb: rt.VerbSelect,
 	Segments: []string{"SELECT id ", "FROM fz_rows\nWHERE note IS NOT NULL AND id IN (", ")\n  ", "", ""},
 	Slots: []rt.Slot{
@@ -2387,6 +2408,7 @@ type FzAggParams struct {
 
 var descFzAgg = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "FzAgg",
+	Package:     "fzsl",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"grp"},
@@ -2584,6 +2606,7 @@ type paramsFzByKeys struct {
 
 var descFzByKeys = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "FzByKeys",
+	Package:  "fzsl",
 	StmtVerb: rt.VerbSelect,
 	Segments: []string{"SELECT ", "\n", "FROM fz_rows\nWHERE (grp, k1) IN (", ")", ""},
 	Slots: []rt.Slot{
@@ -2855,7 +2878,7 @@ func (pl *Pipeline) FzByKeys(keys []FzKey, selectCols ...FzByKeysCols) *runtime.
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandFzByKeysParams(argBuf, sqlDialect, p)
 	if len(p.Keys) > rt.MaxRowsPerStatement(sqlDialect, 0, 2) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "FzByKeys", Items: len(p.Keys), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 2), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "FzByKeys", Package: "fzsl", Items: len(p.Keys), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 2), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Keys)
@@ -2962,6 +2985,7 @@ type paramsFzByIDs struct {
 
 var descFzByIDs = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "FzByIDs",
+	Package:  "fzsl",
 	StmtVerb: rt.VerbSelect,
 	Segments: []string{"SELECT ", "\n", "FROM fz_rows\nWHERE id IN (", ")", ""},
 	Slots: []rt.Slot{
@@ -3207,7 +3231,7 @@ func (pl *Pipeline) FzByIDs(ids []int64, selectCols ...FzByIDsCols) *runtime.Sli
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandFzByIDsParams(argBuf, sqlDialect, p)
 	if len(p.IDs) > rt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "FzByIDs", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "FzByIDs", Package: "fzsl", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = len(p.IDs)
@@ -3294,6 +3318,7 @@ type FzBumpParams struct {
 
 var descFzBump = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "FzBump",
+	Package:  "fzsl",
 	StmtVerb: rt.VerbUpdate,
 	Segments: []string{"UPDATE fz_rows SET k1 = k1 + ", ", k2 = k2 - ", "\nWHERE ", "id IN (", ")\n  ", "", ""},
 	Slots: []rt.Slot{
@@ -3438,7 +3463,7 @@ func (pl *Pipeline) FzBump(p FzBumpParams) *runtime.ExecFuture {
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandFzBumpParams(argBuf, sqlDialect, p)
 	if len(p.IDs) > rt.MaxRowsPerStatement(sqlDialect, 3, 1) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "FzBump", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 3, 1), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "FzBump", Package: "fzsl", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 3, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = len(p.IDs)
@@ -3514,6 +3539,7 @@ type FzDeleteParams struct {
 
 var descFzDelete = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "FzDelete",
+	Package:  "fzsl",
 	StmtVerb: rt.VerbDelete,
 	Segments: []string{"DELETE FROM fz_rows\nWHERE ", "id IN (", ")\n  ", "", ""},
 	Slots: []rt.Slot{
@@ -3652,7 +3678,7 @@ func (pl *Pipeline) FzDelete(p FzDeleteParams) *runtime.ExecFuture {
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandFzDeleteParams(argBuf, sqlDialect, p)
 	if len(p.IDs) > rt.MaxRowsPerStatement(sqlDialect, 1, 1) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "FzDelete", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 1, 1), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "FzDelete", Package: "fzsl", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 1, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = len(p.IDs)
@@ -3753,6 +3779,7 @@ type FzSubsParams struct {
 
 var descFzSubs = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "FzSubs",
+	Package:     "fzsl",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"id"},
@@ -4030,6 +4057,7 @@ type FzJoinParams struct {
 
 var descFzJoin = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "FzJoin",
+	Package:     "fzsl",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"r.id"},
@@ -4215,6 +4243,7 @@ type paramsFzTypedInsert struct {
 
 var descFzTypedInsert = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "FzTypedInsert",
+	Package:  "fzsl",
 	StmtVerb: rt.VerbInsert,
 	Segments: []string{"INSERT INTO fz_typed (id, i32, f64, flag, bin, ni)\n", "", "", ""},
 	Slots: []rt.Slot{
@@ -4362,7 +4391,7 @@ func (pl *Pipeline) FzTypedInsert(rows []FzTypedNew) *runtime.ExecFuture {
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandFzTypedInsertParams(argBuf, sqlDialect, p)
 	if len(p.Rows) > rt.MaxRowsPerStatement(sqlDialect, 0, 6) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "FzTypedInsert", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 6), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "FzTypedInsert", Package: "fzsl", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 6), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
@@ -4452,6 +4481,7 @@ type FzTypedSearchParams struct {
 
 var descFzTypedSearch = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "FzTypedSearch",
+	Package:     "fzsl",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"id"},
@@ -4793,6 +4823,7 @@ type paramsFzTypedPage struct {
 
 var descFzTypedPage = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:       "FzTypedPage",
+	Package:    "fzsl",
 	StmtVerb:   rt.VerbSelect,
 	TopOrderBy: true,
 	SortKeys:   []string{"f64", "i32", "flag", "id"},
@@ -5004,6 +5035,7 @@ type paramsFzInsertRet struct {
 
 var descFzInsertRet = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:         "FzInsertRet",
+	Package:      "fzsl",
 	StmtVerb:     rt.VerbInsert,
 	HasReturning: true,
 	Segments:     []string{"INSERT INTO fz_rows (id, grp, k1, k2, k3, k4, k5, k6, k7, k8, tag, tag2, note)\n", "", "", "\nRETURNING ", "", ""},
@@ -5254,7 +5286,7 @@ func (pl *Pipeline) FzInsertRet(rows []FzNew, selectCols ...FzInsertRetCols) *ru
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandFzInsertRetParams(argBuf, sqlDialect, p)
 	if len(p.Rows) > rt.MaxRowsPerStatement(sqlDialect, 0, 13) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "FzInsertRet", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 13), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "FzInsertRet", Package: "fzsl", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 13), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
@@ -5346,6 +5378,7 @@ type FzDeleteRetParams struct {
 
 var descFzDeleteRet = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:         "FzDeleteRet",
+	Package:      "fzsl",
 	StmtVerb:     rt.VerbDelete,
 	HasReturning: true,
 	Segments:     []string{"DELETE FROM fz_rows\nWHERE ", "id IN (", ")\n  ", "\n", "RETURNING ", "", ""},
@@ -5558,7 +5591,7 @@ func (pl *Pipeline) FzDeleteRet(p FzDeleteRetParams) *runtime.SliceFuture[FzOut]
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandFzDeleteRetParams(argBuf, sqlDialect, p)
 	if len(p.IDs) > rt.MaxRowsPerStatement(sqlDialect, 1, 1) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "FzDeleteRet", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 1, 1), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "FzDeleteRet", Package: "fzsl", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 1, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = len(p.IDs)
@@ -5663,6 +5696,7 @@ type FzBumpRetParams struct {
 
 var descFzBumpRet = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:         "FzBumpRet",
+	Package:      "fzsl",
 	StmtVerb:     rt.VerbUpdate,
 	HasReturning: true,
 	Segments:     []string{"UPDATE fz_rows SET k1 = k1 + ", ", k2 = k2 - ", "\nWHERE ", "id IN (", ")\n  ", "\n", "RETURNING ", "", ""},
@@ -5881,7 +5915,7 @@ func (pl *Pipeline) FzBumpRet(p FzBumpRetParams) *runtime.SliceFuture[FzOut] {
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandFzBumpRetParams(argBuf, sqlDialect, p)
 	if len(p.IDs) > rt.MaxRowsPerStatement(sqlDialect, 3, 1) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "FzBumpRet", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 3, 1), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "FzBumpRet", Package: "fzsl", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 3, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = len(p.IDs)

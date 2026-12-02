@@ -57,14 +57,26 @@ func (q *Queries) WithPrepared(enabled bool) *Queries {
 	return &cp
 }
 
-// WithTx returns a Queries view bound to tx with safe ManagedStmt reference tracking.
+// Tx returns the transaction q runs in: the one of the *Queries an InTx callback receives, or of a WithTx view.
+// Other generated packages join it with their own WithTx(tx) (and Close that view when they are done), so
+// that one InTx, which owns the retries, covers all of them. It is nil when q is not in a transaction.
+func (q *Queries) Tx() *sql.Tx {
+	if q.txCache == nil {
+		return nil
+	}
+	return q.txCache.Tx()
+}
+
+// WithTx returns a Queries view bound to tx with safe ManagedStmt reference tracking. tx must not be nil.
 func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 	cp := *q
 	cp.txCache = rt.NewTxStmtCache(tx)
 	return &cp
 }
 
-// InTx executes fn inside a database transaction with optional retry policy.
+// InTx executes fn inside a database transaction with optional retry policy. Called on a view that is
+// already in a transaction (WithTx, or the *Queries of an enclosing InTx) it runs fn in that transaction
+// and does not retry: the outermost InTx owns the retries, the commit and the rollback. txOpts must then be nil.
 func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Queries) error, opts ...runtime.TxOption) error {
 	if fn == nil {
 		return runtime.ErrNilArgument
@@ -191,6 +203,7 @@ type paramsCreateTenant struct {
 
 var descCreateTenant = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:         "CreateTenant",
+	Package:      "tenantsdb",
 	StmtVerb:     rt.VerbInsert,
 	HasReturning: true,
 	StaticSQL:    "INSERT INTO tenants.tenants (slug, name, currency)\nVALUES ($1, $2, $3)\nRETURNING id",
@@ -319,6 +332,7 @@ type paramsGetTenantBySlug struct {
 
 var descGetTenantBySlug = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "GetTenantBySlug",
+	Package:   "tenantsdb",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT id, slug, name, currency, status, created_at\nFROM tenants.tenants\nWHERE slug = $1",
 	Segments:  []string{"SELECT ", "\n", "FROM tenants.tenants\nWHERE slug = ", "", ""},
@@ -491,6 +505,7 @@ type paramsListTenants struct {
 
 var descListTenants = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "ListTenants",
+	Package:     "tenantsdb",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"id"},
@@ -679,6 +694,7 @@ type paramsGetTenant struct {
 
 var descGetTenant = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "GetTenant",
+	Package:   "tenantsdb",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT id, slug, name, currency, status, created_at\nFROM tenants.tenants\nWHERE id = $1",
 	Segments:  []string{"SELECT ", "\n", "FROM tenants.tenants\nWHERE id = ", "", ""},
@@ -839,6 +855,7 @@ type paramsInsertParty struct {
 
 var descInsertParty = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:         "InsertParty",
+	Package:      "tenantsdb",
 	StmtVerb:     rt.VerbInsert,
 	HasReturning: true,
 	StaticSQL:    "INSERT INTO tenants.parties (tenant_id, kind, display_name, external_ref)\nVALUES ($1, $2, $3, $4)\nRETURNING id",
@@ -958,6 +975,7 @@ type paramsInsertPerson struct {
 
 var descInsertPerson = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:         "InsertPerson",
+	Package:      "tenantsdb",
 	StmtVerb:     rt.VerbInsert,
 	HasReturning: true,
 	StaticSQL:    "INSERT INTO tenants.people (tenant_id, party_id, given_name, family_name)\nVALUES ($1, $2, $3, $4)\nRETURNING party_id",
@@ -1087,6 +1105,7 @@ type paramsInsertOrganization struct {
 
 var descInsertOrganization = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:         "InsertOrganization",
+	Package:      "tenantsdb",
 	StmtVerb:     rt.VerbInsert,
 	HasReturning: true,
 	StaticSQL:    "INSERT INTO tenants.organizations (tenant_id, party_id, legal_name, tax_id)\nVALUES ($1, $2, $3, $4)\nRETURNING party_id",
@@ -1215,6 +1234,7 @@ type paramsCreateUser struct {
 
 var descCreateUser = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:         "CreateUser",
+	Package:      "tenantsdb",
 	StmtVerb:     rt.VerbInsert,
 	HasReturning: true,
 	StaticSQL:    "INSERT INTO tenants.users (tenant_id, person_id, email)\nVALUES ($1, $2, $3)\nRETURNING id",
@@ -1352,6 +1372,7 @@ type paramsGetUserByEmail struct {
 
 var descGetUserByEmail = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "GetUserByEmail",
+	Package:   "tenantsdb",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT u.id, u.person_id, u.email, u.status, p.display_name\nFROM tenants.users u\nJOIN tenants.parties p ON p.tenant_id = u.tenant_id AND p.id = u.person_id\nWHERE u.tenant_id = $1 AND u.email = $2",
 	Segments:  []string{"SELECT ", "\n", "FROM tenants.users u\nJOIN tenants.parties p ON p.tenant_id = u.tenant_id AND p.id = u.person_id\nWHERE u.tenant_id = ", " AND u.email = ", "", ""},
@@ -1512,6 +1533,7 @@ type paramsCreateRole struct {
 
 var descCreateRole = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:         "CreateRole",
+	Package:      "tenantsdb",
 	StmtVerb:     rt.VerbInsert,
 	HasReturning: true,
 	StaticSQL:    "INSERT INTO tenants.roles (tenant_id, key, name)\nVALUES ($1, $2, $3)\nON CONFLICT (tenant_id, key) DO UPDATE SET name = EXCLUDED.name\nRETURNING id",
@@ -1625,6 +1647,7 @@ type paramsGrantPermissions struct {
 
 var descGrantPermissions = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "GrantPermissions",
+	Package:  "tenantsdb",
 	StmtVerb: rt.VerbInsert,
 	Segments: []string{"INSERT INTO tenants.role_permissions (tenant_id, role_id, permission)\nSELECT ", ", r.id, g.permission\nFROM (VALUES ", ") AS g(role_key, permission)\nJOIN tenants.roles r ON r.tenant_id = ", " AND r.key = g.role_key\nON CONFLICT DO NOTHING"},
 	Slots: []rt.Slot{
@@ -1671,7 +1694,7 @@ func (q *Queries) GrantPermissions(ctx context.Context, tenantID int64, grants [
 		return nil, runtime.ErrEmptySliceParam
 	}
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 2, 2) {
-		return nil, &runtime.CollectionTooLargeError{Statement: "GrantPermissions", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 2, 2)}
+		return nil, &runtime.CollectionTooLargeError{Statement: "GrantPermissions", Package: "tenantsdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 2, 2)}
 	}
 	p := paramsGrantPermissions{
 		TenantID: tenantID,
@@ -1739,7 +1762,7 @@ func (pl *Pipeline) GrantPermissions(tenantID int64, grants []RoleGrant) *runtim
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandGrantPermissionsParams(argBuf, sqlDialect, p)
 	if len(p.Grants) > rt.MaxRowsPerStatement(sqlDialect, 2, 2) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "GrantPermissions", Items: len(p.Grants), Limit: rt.MaxRowsPerStatement(sqlDialect, 2, 2), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "GrantPermissions", Package: "tenantsdb", Items: len(p.Grants), Limit: rt.MaxRowsPerStatement(sqlDialect, 2, 2), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Grants)
@@ -1761,6 +1784,7 @@ type paramsAddMember struct {
 
 var descAddMember = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "AddMember",
+	Package:   "tenantsdb",
 	StmtVerb:  rt.VerbInsert,
 	StaticSQL: "INSERT INTO tenants.memberships (tenant_id, organization_id, user_id, role_id)\nSELECT $1, $2, $3, r.id\nFROM tenants.roles r\nWHERE r.tenant_id = $4 AND r.key = $5\nON CONFLICT (tenant_id, organization_id, user_id) DO UPDATE SET role_id = EXCLUDED.role_id",
 	Segments:  []string{"INSERT INTO tenants.memberships (tenant_id, organization_id, user_id, role_id)\nSELECT ", ", ", ", ", ", r.id\nFROM tenants.roles r\nWHERE r.tenant_id = ", " AND r.key = ", "\nON CONFLICT (tenant_id, organization_id, user_id) DO UPDATE SET role_id = EXCLUDED.role_id"},
@@ -1857,6 +1881,7 @@ type paramsOrganizationMembers struct {
 
 var descOrganizationMembers = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "OrganizationMembers",
+	Package:     "tenantsdb",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"u.id"},
@@ -2044,6 +2069,7 @@ type paramsUserPermissions struct {
 
 var descUserPermissions = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "UserPermissions",
+	Package:     "tenantsdb",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"m.organization_id", "rp.permission"},
@@ -2212,6 +2238,7 @@ type paramsPutSetting struct {
 
 var descPutSetting = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "PutSetting",
+	Package:   "tenantsdb",
 	StmtVerb:  rt.VerbInsert,
 	StaticSQL: "INSERT INTO tenants.settings (tenant_id, key, value)\nVALUES ($1, $2, $3)\nON CONFLICT (tenant_id, key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()",
 	Segments:  []string{"INSERT INTO tenants.settings (tenant_id, key, value)\n", "", ", ", ", ", "", "\nON CONFLICT (tenant_id, key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()"},
@@ -2290,6 +2317,7 @@ type paramsGetSetting struct {
 
 var descGetSetting = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "GetSetting",
+	Package:   "tenantsdb",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT value\nFROM tenants.settings\nWHERE tenant_id = $1 AND key = $2",
 	Segments:  []string{"SELECT value\n", "FROM tenants.settings\nWHERE tenant_id = ", " AND key = ", "", ""},
@@ -2423,6 +2451,7 @@ type paramsListSettings struct {
 
 var descListSettings = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "ListSettings",
+	Package:     "tenantsdb",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"key"},
@@ -2588,6 +2617,7 @@ type paramsPartyDirectory struct {
 
 var descPartyDirectory = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "PartyDirectory",
+	Package:   "tenantsdb",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT p.id AS party_id, p.kind, p.display_name\nFROM tenants.parties p\nWHERE p.tenant_id = $1",
 	Segments:  []string{"SELECT p.id AS party_id, p.kind, p.display_name\n", "FROM tenants.parties p\nWHERE p.tenant_id = ", "", ""},

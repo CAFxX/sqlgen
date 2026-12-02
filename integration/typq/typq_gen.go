@@ -57,14 +57,26 @@ func (q *Queries) WithPrepared(enabled bool) *Queries {
 	return &cp
 }
 
-// WithTx returns a Queries view bound to tx with safe ManagedStmt reference tracking.
+// Tx returns the transaction q runs in: the one of the *Queries an InTx callback receives, or of a WithTx view.
+// Other generated packages join it with their own WithTx(tx) (and Close that view when they are done), so
+// that one InTx, which owns the retries, covers all of them. It is nil when q is not in a transaction.
+func (q *Queries) Tx() *sql.Tx {
+	if q.txCache == nil {
+		return nil
+	}
+	return q.txCache.Tx()
+}
+
+// WithTx returns a Queries view bound to tx with safe ManagedStmt reference tracking. tx must not be nil.
 func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 	cp := *q
 	cp.txCache = rt.NewTxStmtCache(tx)
 	return &cp
 }
 
-// InTx executes fn inside a database transaction with optional retry policy.
+// InTx executes fn inside a database transaction with optional retry policy. Called on a view that is
+// already in a transaction (WithTx, or the *Queries of an enclosing InTx) it runs fn in that transaction
+// and does not retry: the outermost InTx owns the retries, the commit and the rollback. txOpts must then be nil.
 func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Queries) error, opts ...runtime.TxOption) error {
 	if fn == nil {
 		return runtime.ErrNilArgument
@@ -227,6 +239,7 @@ type TmInsParams struct {
 
 var descTmIns = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "TmIns",
+	Package:  "typq",
 	StmtVerb: rt.VerbInsert,
 	Segments: []string{"INSERT INTO sg_tm (k, ts, tstz, d, u, n, i2, i4, i8, f4, f8, t, vc, c, b, j, jb, bo, e, dm, ia, ta, iv)\n", "", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ",\n  ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ", ",\n  ", ", ", ", ", ", ", ", ", ", ", "", ""},
 	Slots: []rt.Slot{
@@ -329,6 +342,7 @@ type paramsTmInsRows struct {
 
 var descTmInsRows = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "TmInsRows",
+	Package:  "typq",
 	StmtVerb: rt.VerbInsert,
 	Segments: []string{"INSERT INTO sg_tm (k, ts, tstz, d, u, n, i2, i4, i8, f4, f8, t, vc, c, b, j, jb, bo, e, dm, ia, ta, iv)\n", "", "", ""},
 	Slots: []rt.Slot{
@@ -460,7 +474,7 @@ func (pl *Pipeline) TmInsRows(rows []TmRow) *runtime.ExecFuture {
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandTmInsRowsParams(argBuf, sqlDialect, p)
 	if len(p.Rows) > rt.MaxRowsPerStatement(sqlDialect, 0, 23) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "TmInsRows", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 23), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "TmInsRows", Package: "typq", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 23), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
@@ -524,6 +538,7 @@ type paramsTmInsRowsAll struct {
 
 var descTmInsRowsAll = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "TmInsRowsAll",
+	Package:  "typq",
 	StmtVerb: rt.VerbInsert,
 	Segments: []string{"INSERT INTO sg_tm\n", "", "", ""},
 	Slots: []rt.Slot{
@@ -655,7 +670,7 @@ func (pl *Pipeline) TmInsRowsAll(rows []TmRowAll) *runtime.ExecFuture {
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandTmInsRowsAllParams(argBuf, sqlDialect, p)
 	if len(p.Rows) > rt.MaxRowsPerStatement(sqlDialect, 0, 23) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "TmInsRowsAll", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 23), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "TmInsRowsAll", Package: "typq", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 23), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
@@ -741,6 +756,7 @@ type TmInsFwdParams struct {
 
 var descTmInsFwd = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "TmInsFwd",
+	Package:  "typq",
 	StmtVerb: rt.VerbInsert,
 	Segments: []string{"INSERT INTO sg_tm (k, ts, tstz, d, u, n, i2, i4, i8, f4, f8, t, vc, c, b, j, jb, bo, e, dm, ia, ta, iv)\n", "", ", ", ", ", ", ", ", ", ", ", ",\n  ", ", ", ", ", ", ", ", ", ", ", ",\n  ", ", ", ", ", ", ", ", ", ", ", ", ", ",\n  ", ", ", ", ", ", ", "", ""},
 	Slots: []rt.Slot{
@@ -904,6 +920,7 @@ type paramsTmInsSelect struct {
 
 var descTmInsSelect = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TmInsSelect",
+	Package:   "typq",
 	StmtVerb:  rt.VerbInsert,
 	StaticSQL: "INSERT INTO sg_tm SELECT $1, ts, tstz, d, u, n, i2, i4, i8, f4, f8, t, vc, c, b, j, jb, bo, e, dm, ia, ta, iv FROM sg_tm_src",
 	Segments:  []string{"INSERT INTO sg_tm SELECT ", ", ts, tstz, d, u, n, i2, i4, i8, f4, f8, t, vc, c, b, j, jb, bo, e, dm, ia, ta, iv FROM sg_tm_src"},
@@ -971,6 +988,7 @@ type paramsTmInsDefault struct {
 
 var descTmInsDefault = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:            "TmInsDefault",
+	Package:         "typq",
 	StmtVerb:        rt.VerbInsert,
 	StaticSQL:       "INSERT INTO sg_tm (k, ts) VALUES ($1, DEFAULT)",
 	UngatableValues: true,
@@ -1043,6 +1061,7 @@ type paramsTmCountFwd struct {
 
 var descTmCountFwd = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TmCountFwd",
+	Package:   "typq",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT COUNT(*) AS n FROM sg_tm WHERE u = $1 AND ts = $2 AND k LIKE $3",
 	Segments:  []string{"SELECT COUNT(*) AS n ", "FROM sg_tm WHERE u = ", " AND ts = ", " AND k LIKE ", "", ""},
@@ -1175,6 +1194,7 @@ type paramsTmSrcTS struct {
 
 var descTmSrcTS = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TmSrcTS",
+	Package:   "typq",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT ts FROM sg_tm_src",
 	Segments:  []string{"SELECT ts ", "FROM sg_tm_src", ""},
@@ -1281,6 +1301,7 @@ type paramsTmSrcTSTZ struct {
 
 var descTmSrcTSTZ = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TmSrcTSTZ",
+	Package:   "typq",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT tstz FROM sg_tm_src",
 	Segments:  []string{"SELECT tstz ", "FROM sg_tm_src", ""},
@@ -1387,6 +1408,7 @@ type paramsTmSrcD struct {
 
 var descTmSrcD = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TmSrcD",
+	Package:   "typq",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT d FROM sg_tm_src",
 	Segments:  []string{"SELECT d ", "FROM sg_tm_src", ""},
@@ -1493,6 +1515,7 @@ type paramsTmSrcU struct {
 
 var descTmSrcU = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TmSrcU",
+	Package:   "typq",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT u::text AS u FROM sg_tm_src",
 	Segments:  []string{"SELECT u::text AS u ", "FROM sg_tm_src", ""},
@@ -1599,6 +1622,7 @@ type paramsTmSrcN struct {
 
 var descTmSrcN = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TmSrcN",
+	Package:   "typq",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT n::text AS n FROM sg_tm_src",
 	Segments:  []string{"SELECT n::text AS n ", "FROM sg_tm_src", ""},
@@ -1705,6 +1729,7 @@ type paramsTmSrcI2 struct {
 
 var descTmSrcI2 = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TmSrcI2",
+	Package:   "typq",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT i2 FROM sg_tm_src",
 	Segments:  []string{"SELECT i2 ", "FROM sg_tm_src", ""},
@@ -1811,6 +1836,7 @@ type paramsTmSrcI4 struct {
 
 var descTmSrcI4 = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TmSrcI4",
+	Package:   "typq",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT i4 FROM sg_tm_src",
 	Segments:  []string{"SELECT i4 ", "FROM sg_tm_src", ""},
@@ -1917,6 +1943,7 @@ type paramsTmSrcI8 struct {
 
 var descTmSrcI8 = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TmSrcI8",
+	Package:   "typq",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT i8 FROM sg_tm_src",
 	Segments:  []string{"SELECT i8 ", "FROM sg_tm_src", ""},
@@ -2023,6 +2050,7 @@ type paramsTmSrcF4 struct {
 
 var descTmSrcF4 = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TmSrcF4",
+	Package:   "typq",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT f4 FROM sg_tm_src",
 	Segments:  []string{"SELECT f4 ", "FROM sg_tm_src", ""},
@@ -2129,6 +2157,7 @@ type paramsTmSrcF8 struct {
 
 var descTmSrcF8 = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TmSrcF8",
+	Package:   "typq",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT f8 FROM sg_tm_src",
 	Segments:  []string{"SELECT f8 ", "FROM sg_tm_src", ""},
@@ -2235,6 +2264,7 @@ type paramsTmSrcT struct {
 
 var descTmSrcT = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TmSrcT",
+	Package:   "typq",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT t FROM sg_tm_src",
 	Segments:  []string{"SELECT t ", "FROM sg_tm_src", ""},
@@ -2341,6 +2371,7 @@ type paramsTmSrcVC struct {
 
 var descTmSrcVC = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TmSrcVC",
+	Package:   "typq",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT vc FROM sg_tm_src",
 	Segments:  []string{"SELECT vc ", "FROM sg_tm_src", ""},
@@ -2447,6 +2478,7 @@ type paramsTmSrcC struct {
 
 var descTmSrcC = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TmSrcC",
+	Package:   "typq",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT c::text AS c FROM sg_tm_src",
 	Segments:  []string{"SELECT c::text AS c ", "FROM sg_tm_src", ""},
@@ -2553,6 +2585,7 @@ type paramsTmSrcB struct {
 
 var descTmSrcB = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TmSrcB",
+	Package:   "typq",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT b FROM sg_tm_src",
 	Segments:  []string{"SELECT b ", "FROM sg_tm_src", ""},
@@ -2659,6 +2692,7 @@ type paramsTmSrcJ struct {
 
 var descTmSrcJ = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TmSrcJ",
+	Package:   "typq",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT j::text AS j FROM sg_tm_src",
 	Segments:  []string{"SELECT j::text AS j ", "FROM sg_tm_src", ""},
@@ -2765,6 +2799,7 @@ type paramsTmSrcJB struct {
 
 var descTmSrcJB = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TmSrcJB",
+	Package:   "typq",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT jb::text AS jb FROM sg_tm_src",
 	Segments:  []string{"SELECT jb::text AS jb ", "FROM sg_tm_src", ""},
@@ -2871,6 +2906,7 @@ type paramsTmSrcBO struct {
 
 var descTmSrcBO = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TmSrcBO",
+	Package:   "typq",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT bo FROM sg_tm_src",
 	Segments:  []string{"SELECT bo ", "FROM sg_tm_src", ""},
@@ -2977,6 +3013,7 @@ type paramsTmSrcE struct {
 
 var descTmSrcE = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TmSrcE",
+	Package:   "typq",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT e::text AS e FROM sg_tm_src",
 	Segments:  []string{"SELECT e::text AS e ", "FROM sg_tm_src", ""},
@@ -3083,6 +3120,7 @@ type paramsTmSrcDM struct {
 
 var descTmSrcDM = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TmSrcDM",
+	Package:   "typq",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT dm::int4 AS dm FROM sg_tm_src",
 	Segments:  []string{"SELECT dm::int4 AS dm ", "FROM sg_tm_src", ""},
@@ -3189,6 +3227,7 @@ type paramsTmSrcIA struct {
 
 var descTmSrcIA = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TmSrcIA",
+	Package:   "typq",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT ia::text AS ia FROM sg_tm_src",
 	Segments:  []string{"SELECT ia::text AS ia ", "FROM sg_tm_src", ""},
@@ -3295,6 +3334,7 @@ type paramsTmSrcTA struct {
 
 var descTmSrcTA = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TmSrcTA",
+	Package:   "typq",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT ta::text AS ta FROM sg_tm_src",
 	Segments:  []string{"SELECT ta::text AS ta ", "FROM sg_tm_src", ""},
@@ -3401,6 +3441,7 @@ type paramsTmSrcIV struct {
 
 var descTmSrcIV = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TmSrcIV",
+	Package:   "typq",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT iv::text AS iv FROM sg_tm_src",
 	Segments:  []string{"SELECT iv::text AS iv ", "FROM sg_tm_src", ""},

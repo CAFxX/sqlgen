@@ -9,6 +9,7 @@ import (
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/catalog"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/testpg"
+	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // The cycle guard relies on seeing the moves that committed while it waited for the lock, which only READ COMMITTED
@@ -23,8 +24,8 @@ func TestCategoryMoveRefusesSnapshotIsolation(t *testing.T) {
 	tenant := d.NewTenant(t)
 	ctx := context.Background()
 
-	if err := app.Write(ctx, tenant, func(p *platform.Pipeline) error {
-		c := catalog.In(p.Runtime(), tenant)
+	if err := app.Write(ctx, tenant, func(p *runtime.Pipeline) error {
+		c := catalog.In(p, tenant)
 		c.UpsertCategories([]catalog.CategoryInput{{Slug: "a", Name: "A"}, {Slug: "b", Name: "B"}}).AssertRows(2)
 		return nil
 	}); err != nil {

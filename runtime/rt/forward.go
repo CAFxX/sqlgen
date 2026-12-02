@@ -51,13 +51,15 @@ var ErrArgUnresolved = errors.New("sqlgen: forwarded pipeline argument unresolve
 // (ExecFuture.LastInsertIDArg). errors.Is(err, ErrArgUnresolved) is true for it. The fields name the
 // consuming operation (as AssertionError does) and the producing one.
 type ArgError struct {
-	Statement string // the consuming statement; empty when unknown
+	Statement string // the consuming statement, without its package; empty when unknown
+	Package   string // the generated package that owns the consuming statement; empty when unknown
 	Op        int    // the consuming operation's queue position (see AssertionError.Op)
 	Label     string // the consuming operation's Label
 	// Producer, ProducerOp and ProducerLabel identify the operation whose value was forwarded.
-	Producer      string
-	ProducerOp    int
-	ProducerLabel string
+	Producer        string
+	ProducerPackage string
+	ProducerOp      int
+	ProducerLabel   string
 	// Got is the producer's row count (rows returned, or rows affected for LastInsertIDArg); GotKnown is
 	// false when it could not be determined.
 	Got      int64
@@ -70,7 +72,7 @@ func (e *ArgError) Error() string {
 	var b strings.Builder
 	b.WriteString("sqlgen: forwarded argument unresolved on ")
 	if e.Statement != "" {
-		b.WriteString("statement " + strconv.Quote(e.Statement) + ", ")
+		b.WriteString("statement " + strconv.Quote(qualify(e.Package, e.Statement)) + ", ")
 	}
 	b.WriteString("operation " + strconv.Itoa(e.Op))
 	if e.Label != "" {
@@ -78,7 +80,7 @@ func (e *ArgError) Error() string {
 	}
 	b.WriteString(": its producer, ")
 	if e.Producer != "" {
-		b.WriteString("statement " + strconv.Quote(e.Producer) + ", ")
+		b.WriteString("statement " + strconv.Quote(qualify(e.ProducerPackage, e.Producer)) + ", ")
 	}
 	b.WriteString("operation " + strconv.Itoa(e.ProducerOp))
 	if e.ProducerLabel != "" {
@@ -152,7 +154,7 @@ func (f *RowFuture[T]) Arg() Arg[T] {
 			if op.Desc != nil {
 				n = len(op.Desc.ResultCols)
 			}
-			f.pl.SetBuildError(InvalidArgument("Arg: statement " + strconv.Quote(op.stmtName()) + " returns " +
+			f.pl.SetBuildError(InvalidArgument("Arg: statement " + strconv.Quote(op.qualName()) + " returns " +
 				strconv.Itoa(n) + " columns; only the value of a statement with exactly one output column can be forwarded"))
 		}
 		op.countRows = true
@@ -173,7 +175,7 @@ func (f *ExecFuture) LastInsertIDArg() Arg[int64] {
 	}
 	if f.ref == nil {
 		if f.pl.dialect == DialectDollar {
-			f.pl.SetBuildError(InvalidArgument("LastInsertIDArg: statement " + strconv.Quote(f.op.stmtName()) +
+			f.pl.SetBuildError(InvalidArgument("LastInsertIDArg: statement " + strconv.Quote(f.op.qualName()) +
 				": the $N dialect has no generated-id result; declare the id with INSERT ... RETURNING id:int64 (kind: one) and forward it with Arg()"))
 		}
 		f.ref = f.pl.newRef(f.op, true, func() (any, bool) {
@@ -207,11 +209,11 @@ func (p *Pipeline) BindForwarded() {
 		n++
 		switch {
 		case r.pl.pipelineState != p.pipelineState:
-			p.SetBuildError(InvalidArgument("statement " + strconv.Quote(op.stmtName()) + " (operation " + strconv.Itoa(op.opIdx) +
+			p.SetBuildError(InvalidArgument("statement " + strconv.Quote(op.qualName()) + " (operation " + strconv.Itoa(op.opIdx) +
 				") uses a value forwarded from another pipeline (a future of an earlier Pipeline, Flush or PipelineTx attempt); forward values within one pipeline only"))
 		case !gatePrefix(r.op.Input.BranchGates, op.Input.BranchGates):
-			p.SetBuildError(InvalidArgument("statement " + strconv.Quote(op.stmtName()) + " (operation " + strconv.Itoa(op.opIdx) +
-				") uses a value forwarded from statement " + strconv.Quote(r.op.stmtName()) + " (operation " + strconv.Itoa(r.op.opIdx) +
+			p.SetBuildError(InvalidArgument("statement " + strconv.Quote(op.qualName()) + " (operation " + strconv.Itoa(op.opIdx) +
+				") uses a value forwarded from statement " + strconv.Quote(r.op.qualName()) + " (operation " + strconv.Itoa(r.op.opIdx) +
 				") outside the If branch that operation was queued in; queue the consumer in the same branch as its producer or in one nested in it"))
 		}
 	}
@@ -235,8 +237,8 @@ func gatePrefix(producer, consumer []BranchGate) bool {
 // argError builds the *ArgError of consumer op for the forwarded value r.
 func (r *argRef) argError(op *PipelineOp, got int64, gotKnown bool) *ArgError {
 	return &ArgError{
-		Statement: op.stmtName(), Op: op.opIdx, Label: op.label,
-		Producer: r.op.stmtName(), ProducerOp: r.op.opIdx, ProducerLabel: r.op.label,
+		Statement: op.stmtName(), Package: op.pkgName(), Op: op.opIdx, Label: op.label,
+		Producer: r.op.stmtName(), ProducerPackage: r.op.pkgName(), ProducerOp: r.op.opIdx, ProducerLabel: r.op.label,
 		Got: got, GotKnown: gotKnown, LastInsertID: r.lastID,
 	}
 }

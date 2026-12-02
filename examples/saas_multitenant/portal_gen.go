@@ -52,14 +52,26 @@ func (q *Queries) WithPrepared(enabled bool) *Queries {
 	return &cp
 }
 
-// WithTx returns a Queries view bound to tx with safe ManagedStmt reference tracking.
+// Tx returns the transaction q runs in: the one of the *Queries an InTx callback receives, or of a WithTx view.
+// Other generated packages join it with their own WithTx(tx) (and Close that view when they are done), so
+// that one InTx, which owns the retries, covers all of them. It is nil when q is not in a transaction.
+func (q *Queries) Tx() *sql.Tx {
+	if q.txCache == nil {
+		return nil
+	}
+	return q.txCache.Tx()
+}
+
+// WithTx returns a Queries view bound to tx with safe ManagedStmt reference tracking. tx must not be nil.
 func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 	cp := *q
 	cp.txCache = rt.NewTxStmtCache(tx)
 	return &cp
 }
 
-// InTx executes fn inside a database transaction with optional retry policy.
+// InTx executes fn inside a database transaction with optional retry policy. Called on a view that is
+// already in a transaction (WithTx, or the *Queries of an enclosing InTx) it runs fn in that transaction
+// and does not retry: the outermost InTx owns the retries, the commit and the rollback. txOpts must then be nil.
 func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Queries) error, opts ...runtime.TxOption) error {
 	if fn == nil {
 		return runtime.ErrNilArgument
@@ -193,6 +205,7 @@ type SearchMembersParams struct {
 
 var descSearchMembers = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "SearchMembers",
+	Package:     "saas_multitenant",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"m.id"},
@@ -516,6 +529,7 @@ type ListMembersPaginatedParams struct {
 
 var descListMembersPaginated = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:       "ListMembersPaginated",
+	Package:    "saas_multitenant",
 	StmtVerb:   rt.VerbSelect,
 	TopOrderBy: true,
 	SortKeys:   []string{"m.role", "m.score", "m.created_at", "m.id"},
@@ -699,6 +713,7 @@ type paramsActiveOrgs struct {
 
 var descActiveOrgs = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "ActiveOrgs",
+	Package:  "saas_multitenant",
 	StmtVerb: rt.VerbSelect,
 	Segments: []string{"SELECT id\n", "FROM orgs\nWHERE status = 'active'\n  AND plan IN (", ")", ""},
 	Slots: []rt.Slot{
@@ -763,6 +778,7 @@ type paramsCohortMemberIDs struct {
 
 var descCohortMemberIDs = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "CohortMemberIDs",
+	Package:  "saas_multitenant",
 	StmtVerb: rt.VerbSelect,
 	Segments: []string{"SELECT id, org_id, role\n", "FROM members\nWHERE org_id IN (", ")\n  AND score >= ", "", ""},
 	Slots: []rt.Slot{
@@ -840,6 +856,7 @@ type paramsAggregateCohortInvoices struct {
 
 var descAggregateCohortInvoices = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "AggregateCohortInvoices",
+	Package:     "saas_multitenant",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"tm.org_id", "tm.role"},

@@ -57,14 +57,26 @@ func (q *Queries) WithPrepared(enabled bool) *Queries {
 	return &cp
 }
 
-// WithTx returns a Queries view bound to tx with safe ManagedStmt reference tracking.
+// Tx returns the transaction q runs in: the one of the *Queries an InTx callback receives, or of a WithTx view.
+// Other generated packages join it with their own WithTx(tx) (and Close that view when they are done), so
+// that one InTx, which owns the retries, covers all of them. It is nil when q is not in a transaction.
+func (q *Queries) Tx() *sql.Tx {
+	if q.txCache == nil {
+		return nil
+	}
+	return q.txCache.Tx()
+}
+
+// WithTx returns a Queries view bound to tx with safe ManagedStmt reference tracking. tx must not be nil.
 func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 	cp := *q
 	cp.txCache = rt.NewTxStmtCache(tx)
 	return &cp
 }
 
-// InTx executes fn inside a database transaction with optional retry policy.
+// InTx executes fn inside a database transaction with optional retry policy. Called on a view that is
+// already in a transaction (WithTx, or the *Queries of an enclosing InTx) it runs fn in that transaction
+// and does not retry: the outermost InTx owns the retries, the commit and the rollback. txOpts must then be nil.
 func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Queries) error, opts ...runtime.TxOption) error {
 	if fn == nil {
 		return runtime.ErrNilArgument
@@ -249,6 +261,7 @@ type paramsOpenSeller struct {
 
 var descOpenSeller = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:         "OpenSeller",
+	Package:      "sellersdb",
 	StmtVerb:     rt.VerbInsert,
 	HasReturning: true,
 	StaticSQL:    "INSERT INTO sellers.sellers (tenant_id, party_id, slug)\nVALUES ($1, $2, $3)\nRETURNING id",
@@ -312,6 +325,8 @@ func scanOpenSellerRow(scanner interface{ Scan(...any) error }, dst *int64, colM
 	return nil
 }
 
+// OpenSeller opens a seller account for a party, pending until it is activated. The party may come from the
+// tenants module in the same pipeline (a forwarded value).
 func (q *Queries) OpenSeller(ctx context.Context, tenantID int64, partyID int64, slug string) (int64, error) {
 	var zero int64
 	p := paramsOpenSeller{
@@ -341,6 +356,8 @@ func (q *Queries) OpenSeller(ctx context.Context, tenantID int64, partyID int64,
 	return item, nil
 }
 
+// OpenSeller opens a seller account for a party, pending until it is activated. The party may come from the
+// tenants module in the same pipeline (a forwarded value).
 func (pl *Pipeline) OpenSeller(tenantID int64, partyID runtime.Arg[int64], slug string) *runtime.RowFuture[int64] {
 	p := paramsOpenSeller{
 		TenantID: tenantID,
@@ -376,6 +393,7 @@ type paramsSetFulfillmentLocation struct {
 
 var descSetFulfillmentLocation = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "SetFulfillmentLocation",
+	Package:   "sellersdb",
 	StmtVerb:  rt.VerbInsert,
 	StaticSQL: "INSERT INTO sellers.fulfillment_locations (tenant_id, seller_id, country, region, city, postal_code, address_line)\nVALUES ($1, $2, $3, $4, $5, $6, $7)\nON CONFLICT (tenant_id, seller_id) DO UPDATE SET\n  country = EXCLUDED.country, region = EXCLUDED.region, city = EXCLUDED.city,\n  postal_code = EXCLUDED.postal_code, address_line = EXCLUDED.address_line",
 	Segments:  []string{"INSERT INTO sellers.fulfillment_locations (tenant_id, seller_id, country, region, city, postal_code, address_line)\n", "", ", ", ", ", ", ", ", ", ", ", ", ", "", "\nON CONFLICT (tenant_id, seller_id) DO UPDATE SET\n  country = EXCLUDED.country, region = EXCLUDED.region, city = EXCLUDED.city,\n  postal_code = EXCLUDED.postal_code, address_line = EXCLUDED.address_line"},
@@ -483,6 +501,7 @@ type paramsActivateSeller struct {
 
 var descActivateSeller = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "ActivateSeller",
+	Package:   "sellersdb",
 	StmtVerb:  rt.VerbUpdate,
 	StaticSQL: "UPDATE sellers.sellers s SET status = 'active', suspended_reason = NULL, suspended_at = NULL\nWHERE s.tenant_id = $1 AND s.id = $2 AND s.status IN ('pending', 'suspended')\n  AND EXISTS (SELECT 1 FROM sellers.fulfillment_locations f WHERE f.tenant_id = s.tenant_id AND f.seller_id = s.id)",
 	Segments:  []string{"UPDATE sellers.sellers s SET status = 'active', suspended_reason = NULL, suspended_at = NULL\nWHERE ", "s.tenant_id = ", " AND s.id = ", " AND s.status IN ('pending', 'suspended')\n  AND EXISTS (SELECT 1 FROM sellers.fulfillment_locations f WHERE f.tenant_id = s.tenant_id AND f.seller_id = s.id)", ""},
@@ -566,6 +585,7 @@ type paramsSuspendSeller struct {
 
 var descSuspendSeller = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "SuspendSeller",
+	Package:   "sellersdb",
 	StmtVerb:  rt.VerbUpdate,
 	StaticSQL: "UPDATE sellers.sellers SET status = 'suspended', suspended_reason = $1, suspended_at = now()\nWHERE tenant_id = $2 AND id = $3 AND status = 'active'",
 	Segments:  []string{"UPDATE sellers.sellers SET status = 'suspended', suspended_reason = ", ", suspended_at = now()\nWHERE ", "tenant_id = ", " AND id = ", " AND status = 'active'", ""},
@@ -644,6 +664,7 @@ type paramsPauseSellerListings struct {
 
 var descPauseSellerListings = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "PauseSellerListings",
+	Package:   "sellersdb",
 	StmtVerb:  rt.VerbUpdate,
 	StaticSQL: "UPDATE sellers.listings SET state = 'paused', updated_at = now()\nWHERE tenant_id = $1 AND seller_id = $2 AND state = 'published'",
 	Segments:  []string{"UPDATE sellers.listings SET state = 'paused', updated_at = now()\nWHERE ", "tenant_id = ", " AND seller_id = ", " AND state = 'published'", ""},
@@ -675,6 +696,8 @@ func computePauseSellerListingsKey(p paramsPauseSellerListings) (rt.VariantKey, 
 	return vk, colMask, flagMask, approxArgs
 }
 
+// PauseSellerListings pauses the seller's published listings. It is what makes a suspension legal: the deferred
+// constraint refuses a commit that leaves a published listing behind a seller that is not active.
 func (q *Queries) PauseSellerListings(ctx context.Context, tenantID int64, sellerID int64) (sql.Result, error) {
 	p := paramsPauseSellerListings{
 		TenantID: tenantID,
@@ -691,6 +714,8 @@ func (q *Queries) PauseSellerListings(ctx context.Context, tenantID int64, selle
 	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descPauseSellerListings.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[4], sqlDialect, descPauseSellerListings, &in, (*argBuf)...)
 }
 
+// PauseSellerListings pauses the seller's published listings. It is what makes a suspension legal: the deferred
+// constraint refuses a commit that leaves a published listing behind a seller that is not active.
 func (pl *Pipeline) PauseSellerListings(tenantID int64, sellerID int64) *runtime.ExecFuture {
 	p := paramsPauseSellerListings{
 		TenantID: tenantID,
@@ -737,6 +762,7 @@ type paramsGetSeller struct {
 
 var descGetSeller = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "GetSeller",
+	Package:  "sellersdb",
 	StmtVerb: rt.VerbSelect,
 	Segments: []string{"SELECT ", "\n", "FROM sellers.sellers s\nJOIN (", ") AS pd ON pd.party_id = s.party_id\nLEFT JOIN sellers.fulfillment_locations f ON f.tenant_id = s.tenant_id AND f.seller_id = s.id\nWHERE s.tenant_id = ", " AND s.id = ", "", ""},
 	Slots: []rt.Slot{
@@ -991,6 +1017,7 @@ type ListSellersParams struct {
 
 var descListSellers = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:       "ListSellers",
+	Package:    "sellersdb",
 	StmtVerb:   rt.VerbSelect,
 	TopOrderBy: true,
 	SortKeys:   []string{"(s.slug)", "(s.id)"},
@@ -1197,6 +1224,7 @@ type paramsSellerListingCounts struct {
 
 var descSellerListingCounts = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "SellerListingCounts",
+	Package:     "sellersdb",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"state"},
@@ -1378,6 +1406,7 @@ type paramsImportListings struct {
 
 var descImportListings = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:         "ImportListings",
+	Package:      "sellersdb",
 	StmtVerb:     rt.VerbInsert,
 	HasReturning: true,
 	Segments:     []string{"INSERT INTO sellers.listings (tenant_id, seller_id, variant_id, seller_sku, condition, price_minor)\nSELECT ", ", ", ", cards.variant_id, l.seller_sku, l.condition, l.price_minor\nFROM (VALUES ", ")\n  AS l(variant_sku, seller_sku, condition, price_minor)\nJOIN (", ") AS cards ON cards.sku = l.variant_sku\nON CONFLICT (tenant_id, seller_id, seller_sku) DO UPDATE SET price_minor = EXCLUDED.price_minor, condition = EXCLUDED.condition, updated_at = now()\nRETURNING ", "", ""},
@@ -1577,6 +1606,7 @@ type paramsGetListing struct {
 
 var descGetListing = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "GetListing",
+	Package:   "sellersdb",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT id, seller_id, variant_id, seller_sku, condition, price_minor, state, published_at\nFROM sellers.listings\nWHERE tenant_id = $1 AND id = $2",
 	Segments:  []string{"SELECT ", "\n", "FROM sellers.listings\nWHERE tenant_id = ", " AND id = ", "", ""},
@@ -1749,6 +1779,7 @@ type paramsChangeListingPrice struct {
 
 var descChangeListingPrice = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "ChangeListingPrice",
+	Package:   "sellersdb",
 	StmtVerb:  rt.VerbUpdate,
 	StaticSQL: "UPDATE sellers.listings SET price_minor = $1, updated_at = now()\nWHERE tenant_id = $2 AND id = $3 AND state <> 'ended'",
 	Segments:  []string{"UPDATE sellers.listings SET price_minor = ", ", updated_at = now()\nWHERE ", "tenant_id = ", " AND id = ", " AND state <> 'ended'", ""},
@@ -1840,6 +1871,7 @@ type paramsPublishListings struct {
 
 var descPublishListings = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:         "PublishListings",
+	Package:      "sellersdb",
 	StmtVerb:     rt.VerbUpdate,
 	HasReturning: true,
 	Segments:     []string{"UPDATE sellers.listings l SET state = 'published', published_at = COALESCE(l.published_at, now()), updated_at = now()\nWHERE ", "l.tenant_id = ", " AND l.id IN (", ") AND l.state IN ('draft', 'paused')\n  AND EXISTS (SELECT 1 FROM sellers.sellers s WHERE s.tenant_id = l.tenant_id AND s.id = l.seller_id AND s.status = 'active')\n  AND l.variant_id IN (SELECT cards.variant_id FROM (", ") AS cards)\n", "RETURNING ", "", ""},
@@ -1937,10 +1969,18 @@ func scanPublishListingsRow(scanner interface{ Scan(...any) error }, dst *Publis
 	return nil
 }
 
+// PublishListings puts the draft and paused listings among ids live and returns the ones that went live. A
+// listing goes live when its seller is active and the catalog has the variant on an active product (the card
+// query is catalog's public contract: this module does not know how "active" is stored there).
 func (q *Queries) PublishListings(ctx context.Context, tenantID int64, ids []int64, cards runtime.Query, selectCols ...PublishListingsCols) ([]PublishedListing, error) {
 	return runtime.AppendTo(nil, q.PublishListingsSeq(ctx, tenantID, ids, cards, selectCols...))
 }
 
+// PublishListingsSeq is PublishListings returning the rows as an iterator.
+//
+// PublishListings puts the draft and paused listings among ids live and returns the ones that went live. A
+// listing goes live when its seller is active and the catalog has the variant on an active product (the card
+// query is catalog's public contract: this module does not know how "active" is stored there).
 func (q *Queries) PublishListingsSeq(ctx context.Context, tenantID int64, ids []int64, cards runtime.Query, selectCols ...PublishListingsCols) iter.Seq2[PublishedListing, error] {
 	return func(yield func(PublishedListing, error) bool) {
 		var zero PublishedListing
@@ -1993,6 +2033,9 @@ func (q *Queries) PublishListingsSeq(ctx context.Context, tenantID int64, ids []
 	}
 }
 
+// PublishListings puts the draft and paused listings among ids live and returns the ones that went live. A
+// listing goes live when its seller is active and the catalog has the variant on an active product (the card
+// query is catalog's public contract: this module does not know how "active" is stored there).
 func (pl *Pipeline) PublishListings(tenantID int64, ids []int64, cards runtime.Query, selectCols ...PublishListingsCols) *runtime.SliceFuture[PublishedListing] {
 	p := paramsPublishListings{
 		TenantID:   tenantID,
@@ -2029,6 +2072,7 @@ type paramsPublishBlockers struct {
 
 var descPublishBlockers = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "PublishBlockers",
+	Package:  "sellersdb",
 	StmtVerb: rt.VerbSelect,
 	Segments: []string{"SELECT 'state' AS reason, l.state AS detail\nFROM sellers.listings l\nWHERE l.tenant_id = ", " AND l.id = ", " AND l.state NOT IN ('draft', 'paused')\nUNION ALL\nSELECT 'seller', s.status\nFROM sellers.listings l\nJOIN sellers.sellers s ON s.tenant_id = l.tenant_id AND s.id = l.seller_id\nWHERE l.tenant_id = ", " AND l.id = ", " AND s.status <> 'active'\nUNION ALL\nSELECT 'product', 'the catalog does not offer this variant'\nFROM sellers.listings l\nWHERE l.tenant_id = ", " AND l.id = ", "\n  AND l.variant_id NOT IN (SELECT cards.variant_id FROM (", ") AS cards)"},
 	Slots: []rt.Slot{
@@ -2077,6 +2121,9 @@ func computePublishBlockersKey(p paramsPublishBlockers) (rt.VariantKey, uint64, 
 }
 
 // PublishBlockersQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
+//
+// PublishBlockers explains why a listing cannot be published: one row per reason, in the order state, seller,
+// product.
 func PublishBlockersQuery(tenantID int64, id int64, cards runtime.Query) runtime.Query {
 	p := paramsPublishBlockers{
 		TenantID: tenantID,
@@ -2109,10 +2156,16 @@ func scanPublishBlockersRow(scanner interface{ Scan(...any) error }, dst *Publis
 	return nil
 }
 
+// PublishBlockers explains why a listing cannot be published: one row per reason, in the order state, seller,
+// product.
 func (q *Queries) PublishBlockers(ctx context.Context, tenantID int64, id int64, cards runtime.Query) ([]PublishBlocker, error) {
 	return runtime.AppendTo(nil, q.PublishBlockersSeq(ctx, tenantID, id, cards))
 }
 
+// PublishBlockersSeq is PublishBlockers returning the rows as an iterator.
+//
+// PublishBlockers explains why a listing cannot be published: one row per reason, in the order state, seller,
+// product.
 func (q *Queries) PublishBlockersSeq(ctx context.Context, tenantID int64, id int64, cards runtime.Query) iter.Seq2[PublishBlocker, error] {
 	return func(yield func(PublishBlocker, error) bool) {
 		var zero PublishBlocker
@@ -2161,6 +2214,8 @@ func (q *Queries) PublishBlockersSeq(ctx context.Context, tenantID int64, id int
 	}
 }
 
+// PublishBlockers explains why a listing cannot be published: one row per reason, in the order state, seller,
+// product.
 func (pl *Pipeline) PublishBlockers(tenantID int64, id int64, cards runtime.Query) *runtime.SliceFuture[PublishBlocker] {
 	p := paramsPublishBlockers{
 		TenantID: tenantID,
@@ -2190,6 +2245,7 @@ type paramsEndListing struct {
 
 var descEndListing = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "EndListing",
+	Package:   "sellersdb",
 	StmtVerb:  rt.VerbUpdate,
 	StaticSQL: "UPDATE sellers.listings SET state = 'ended', updated_at = now()\nWHERE tenant_id = $1 AND id = $2 AND state <> 'ended'",
 	Segments:  []string{"UPDATE sellers.listings SET state = 'ended', updated_at = now()\nWHERE ", "tenant_id = ", " AND id = ", " AND state <> 'ended'", ""},
@@ -2348,6 +2404,7 @@ type StorefrontListingsParams struct {
 
 var descStorefrontListings = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:       "StorefrontListings",
+	Package:    "sellersdb",
 	StmtVerb:   rt.VerbSelect,
 	TopOrderBy: true,
 	SortKeys:   []string{"price_minor", "listing_id"},
@@ -2626,6 +2683,7 @@ type paramsPublishedOffers struct {
 
 var descPublishedOffers = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "PublishedOffers",
+	Package:   "sellersdb",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT l.id AS listing_id, l.seller_id, l.variant_id, l.seller_sku, l.condition, l.price_minor, l.published_at\nFROM sellers.listings l\nJOIN sellers.sellers s ON s.tenant_id = l.tenant_id AND s.id = l.seller_id AND s.status = 'active'\nWHERE l.tenant_id = $1 AND l.state = 'published'",
 	Segments:  []string{"SELECT l.id AS listing_id, l.seller_id, l.variant_id, l.seller_sku, l.condition, l.price_minor, l.published_at\n", "FROM sellers.listings l\nJOIN sellers.sellers s ON s.tenant_id = l.tenant_id AND s.id = l.seller_id AND s.status = 'active'\nWHERE l.tenant_id = ", " AND l.state = 'published'", ""},

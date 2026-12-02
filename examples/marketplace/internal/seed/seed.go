@@ -79,8 +79,8 @@ func seedTenant(ctx context.Context, db *platform.DB, spec Spec, index int) (Ten
 	r := rand.New(rand.NewPCG(spec.Seed, uint64(index)))
 
 	var id *runtime.RowFuture[int64]
-	if err := db.Control(ctx, func(p *platform.Pipeline) error {
-		id = tenants.Provision(p.Runtime()).CreateTenant(spec.Namespace+def.slug, def.name, def.currency).AssertFound()
+	if err := db.Control(ctx, func(p *runtime.Pipeline) error {
+		id = tenants.Provision(p).CreateTenant(spec.Namespace+def.slug, def.name, def.currency).AssertFound()
 		return nil
 	}); err != nil {
 		return Tenant{}, err
@@ -94,8 +94,8 @@ func seedTenant(ctx context.Context, db *platform.DB, spec Spec, index int) (Ten
 
 	// Phase 1: reference data, the whole catalog and its relations: one pipeline, one transaction.
 	var products *runtime.SliceFuture[catalog.ProductRef]
-	if err := db.Write(ctx, t.ID, func(p *platform.Pipeline) error {
-		people, cats := tenants.In(p.Runtime(), t.ID), catalog.In(p.Runtime(), t.ID)
+	if err := db.Write(ctx, t.ID, func(p *runtime.Pipeline) error {
+		people, cats := tenants.In(p, t.ID), catalog.In(p, t.ID)
 
 		people.CreateRole("seller_admin", "Seller administrator").AssertFound()
 		people.CreateRole("seller_staff", "Seller staff").AssertFound()
@@ -141,8 +141,8 @@ func seedTenant(ctx context.Context, db *platform.DB, spec Spec, index int) (Ten
 		slugs = append(slugs, c.slug)
 	}
 	byslug := map[string]*runtime.RowFuture[catalog.Category]{}
-	if err := db.Write(ctx, t.ID, func(p *platform.Pipeline) error {
-		cats := catalog.In(p.Runtime(), t.ID)
+	if err := db.Write(ctx, t.ID, func(p *runtime.Pipeline) error {
+		cats := catalog.In(p, t.ID)
 		cats.ActivateProducts(live).AssertRows(int64(len(live))).Label("activate products")
 		for _, s := range slugs {
 			byslug[s] = cats.CategoryBySlug(s).AssertFound()
@@ -182,8 +182,8 @@ func seedTenant(ctx context.Context, db *platform.DB, spec Spec, index int) (Ten
 
 		var listed *runtime.SliceFuture[sellers.ListingRef]
 		inputs := listingsFor(r, cat, spec.ListingsPerSeller, s)
-		if err := db.Write(ctx, t.ID, func(p *platform.Pipeline) error {
-			listed = sellers.In(p.Runtime(), t.ID).ImportListings(onboarded.SellerID, inputs).AssertRows(int64(len(inputs)))
+		if err := db.Write(ctx, t.ID, func(p *runtime.Pipeline) error {
+			listed = sellers.In(p, t.ID).ImportListings(onboarded.SellerID, inputs).AssertRows(int64(len(inputs)))
 			return nil
 		}); err != nil {
 			return Tenant{}, err

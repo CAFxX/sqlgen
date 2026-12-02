@@ -144,7 +144,10 @@ facade is that boilerplate (catalog: ~30 one-line methods). Proposed: a package-
 the bound parameters; and optionally `bind` of a query slot to a constructor, so `ImportListings(...)` need not be
 re-typed to pass `catalog.VariantCards(tenant)` every time.
 
-### C2. The orchestrator must pick one package's generated `Pipeline` as the handle
+### C2. The orchestrator must pick one package's generated `Pipeline` as the handle (fixed)
+
+Fixed: `runtime.Pipeline` has `If` and `Abort`, and `platform.DB` hands the shared handle out (`func(p *runtime.Pipeline)
+error`); the text below is the report as it was written.
 
 `runtime.Pipeline` has no methods, so `If`, `Abort` and `Flush` exist only on a generated package's `Pipeline`. The
 orchestrator's callback therefore receives `platform.Pipeline` (an alias of `platformdb.Pipeline`), `If` arms receive
@@ -172,7 +175,9 @@ Proposed: nothing now; if a later stage needs a column of a multi-column row, DO
 
 Fine in principle (DOCS 3.4), but a use case that wants to report "which step failed" has to use `AssertionError.Label`,
 so every assertion in a use case carries a `Label` (the example does where the failure is a business outcome).
-Proposed: nothing; the label mechanism is good, it only has to be taught.
+Proposed: nothing; the label mechanism is good, it only has to be taught. (Added since: an error also names the
+generated package of the statement, `AssertionError.Package` and `sellersdb.Publish` in the message, so a failure in
+a pipeline of several modules says which module.)
 
 ## What worked well
 

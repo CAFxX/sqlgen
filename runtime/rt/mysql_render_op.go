@@ -8,7 +8,7 @@ import (
 )
 
 func opLabel(op *PipelineOp) string {
-	if n := op.stmtName(); n != "" {
+	if n := op.qualName(); n != "" {
 		return n
 	}
 	return "pipeline statement"

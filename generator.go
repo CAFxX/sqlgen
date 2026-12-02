@@ -58,6 +58,9 @@ type StatementSpec struct {
 	Name       string    `yaml:"name"`
 	Kind       QueryKind `yaml:"kind"`
 	ResultType string    `yaml:"result_type"`
+	// Doc is free text that becomes the Go doc comment of the statement's generated methods (the *Queries
+	// method and its variants, the Pipeline method, the <Name>Query constructor).
+	Doc string `yaml:"doc"`
 	// Args selects the argument style of the generated methods of this statement, see ArgsStyle. Empty is auto.
 	Args string `yaml:"args"`
 	SQL  string `yaml:"sql"`
@@ -613,7 +616,7 @@ var reservedParamNames = func() map[string]bool {
 var (
 	reservedTypeNames      = setOf("New", "Pipeline", "Queries", "WrapPipeline")
 	reservedStatementNames = setOf("CacheStats", "Close", "If", "InTx", "Pipeline", "PipelineTx",
-		"WithPrepared", "WithTx", "Abort", "Flush", "Runtime")
+		"WithPrepared", "WithTx", "Tx", "Abort", "Flush", "Runtime")
 )
 
 func setOf(names ...string) map[string]bool {
@@ -716,6 +719,8 @@ type orderColRef struct {
 type compiledStmt struct {
 	ID           uint32
 	Name         string
+	Doc          string // normalizeDoc of the statement's doc: key; empty when there is none
+	Pkg          string // the name of the generated package (the package: key), for the descriptor's diagnostics
 	Kind         QueryKind
 	StmtVerb     rt.StmtVerb
 	HasReturning bool
@@ -2466,6 +2471,57 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 	return nil
 }
 
+// normalizeDoc trims the doc: text of a statement: line ends are \n, no trailing whitespace on a line, no
+// blank line at either end. Empty (or only whitespace) means the statement has no doc.
+func normalizeDoc(doc string) string {
+	lines := strings.Split(strings.ReplaceAll(doc, "\r\n", "\n"), "\n")
+	for i, l := range lines {
+		lines[i] = strings.TrimRight(l, " \t\r")
+	}
+	return strings.Trim(strings.Join(lines, "\n"), "\n")
+}
+
+// docParagraph is the statement's doc: text as a paragraph that follows the comment a generated method already
+// has: "//" and the "//" lines of the text, or nothing for a statement without a doc.
+func (cs *compiledStmt) docParagraph() string {
+	if cs.Doc == "" {
+		return ""
+	}
+	return "//\n" + cs.docComment("")
+}
+
+// docVariant is docComment for a form of the statement's method (Seq, Stream): the comment exists only when the
+// statement has a doc, so that a statement without one generates what it always did.
+func (cs *compiledStmt) docVariant(lead string) string {
+	if cs.Doc == "" {
+		return ""
+	}
+	return cs.docComment(lead)
+}
+
+// docComment is the Go doc comment of one generated method of the statement: lead (the sentence that says what
+// the method is, when it is not the statement's own method) and the statement's doc: text, as "//" lines, each
+// ending in a newline. It is empty for a statement without a doc and a method without a lead.
+func (cs *compiledStmt) docComment(lead string) string {
+	var b bytes.Buffer
+	if lead != "" {
+		b.WriteString("// " + lead + "\n")
+	}
+	if cs.Doc != "" {
+		if lead != "" {
+			b.WriteString("//\n")
+		}
+		for _, l := range strings.Split(cs.Doc, "\n") {
+			if l == "" {
+				b.WriteString("//\n")
+			} else {
+				b.WriteString("// " + l + "\n")
+			}
+		}
+	}
+	return b.String()
+}
+
 func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledStmt, error) {
 	if !isValidGoIdent(spec.Name) {
 		return nil, fmt.Errorf("sqlgen: invalid statement name %q", spec.Name)
@@ -2507,6 +2563,7 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 	cs := &compiledStmt{
 		ID:             id,
 		Name:           spec.Name,
+		Doc:            normalizeDoc(spec.Doc),
 		Kind:           kind,
 		BatchParamIdx:  -1,
 		ValuesParamIdx: -1,
@@ -3028,6 +3085,7 @@ func Generate(cfg Config) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
+		cs.Pkg = cfg.PackageName
 		cs.Dollar = dialect == rt.DialectDollar
 		if cs.IsStatic {
 			rtDesc := buildRuntimeDescriptor(cs, &cs.Root)
@@ -3164,14 +3222,24 @@ func Generate(cfg Config) ([]byte, error) {
 	b.WriteString("\treturn &cp\n")
 	b.WriteString("}\n\n")
 
-	b.WriteString("// WithTx returns a Queries view bound to tx with safe ManagedStmt reference tracking.\n")
+	b.WriteString("// Tx returns the transaction q runs in: the one of the *Queries an InTx callback receives, or of a WithTx view.\n")
+	b.WriteString("// Other generated packages join it with their own WithTx(tx) (and Close that view when they are done), so\n")
+	b.WriteString("// that one InTx, which owns the retries, covers all of them. It is nil when q is not in a transaction.\n")
+	b.WriteString("func (q *Queries) Tx() *sql.Tx {\n")
+	b.WriteString("\tif q.txCache == nil {\n\t\treturn nil\n\t}\n")
+	b.WriteString("\treturn q.txCache.Tx()\n")
+	b.WriteString("}\n\n")
+
+	b.WriteString("// WithTx returns a Queries view bound to tx with safe ManagedStmt reference tracking. tx must not be nil.\n")
 	b.WriteString("func (q *Queries) WithTx(tx *sql.Tx) *Queries {\n")
 	b.WriteString("\tcp := *q\n")
 	b.WriteString("\tcp.txCache = rt.NewTxStmtCache(tx)\n")
 	b.WriteString("\treturn &cp\n")
 	b.WriteString("}\n\n")
 
-	b.WriteString("// InTx executes fn inside a database transaction with optional retry policy.\n")
+	b.WriteString("// InTx executes fn inside a database transaction with optional retry policy. Called on a view that is\n")
+	b.WriteString("// already in a transaction (WithTx, or the *Queries of an enclosing InTx) it runs fn in that transaction\n")
+	b.WriteString("// and does not retry: the outermost InTx owns the retries, the commit and the rollback. txOpts must then be nil.\n")
 	b.WriteString("func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Queries) error, opts ...runtime.TxOption) error {\n")
 	b.WriteString("\tif fn == nil {\n\t\treturn runtime.ErrNilArgument\n\t}\n")
 	b.WriteString("\treturn rt.RunTxWithRetry(ctx, q.db, q.txCache, txOpts, opts, func(tc *rt.TxStmtCache) error {\n")
@@ -3362,6 +3430,7 @@ func blockDescriptor(cs *compiledStmt, blk *parsedBlock, isRoot bool) *rt.QueryD
 	d := &rt.QueryDescriptor{Segments: blk.Segments, NumSlices: blk.NumSlices, NumTuples: blk.NumTuples, NumSubs: blk.NumSubs}
 	if isRoot {
 		d.Name = cs.Name
+		d.Package = cs.Pkg
 		d.StmtVerb = cs.StmtVerb
 		d.TopOrderBy = cs.TopOrderBy
 		d.SortKeys = cs.SortKeys
@@ -3454,6 +3523,9 @@ func emitBlockLiteral(b *bytes.Buffer, d *rt.QueryDescriptor, isRoot bool) {
 	b.WriteString("&rt.QueryDescriptor{\n")
 	if isRoot {
 		fmt.Fprintf(b, "\tName: %s,\n", strconv.Quote(d.Name))
+		if d.Package != "" {
+			fmt.Fprintf(b, "\tPackage: %s,\n", strconv.Quote(d.Package))
+		}
 		if v, ok := stmtVerbNames[d.StmtVerb]; ok {
 			b.WriteString("\tStmtVerb: " + v + ",\n")
 		}
@@ -4119,7 +4191,7 @@ func emitStatementCode(
 	// subquery, the only shapes a composition slot (IN (...), a CTE body, a derived table) can embed; a
 	// data-modifying statement (INSERT/UPDATE/DELETE ... RETURNING) is rejected there by the engines.
 	if cs.Kind == KindSubquery || (cs.Kind != KindExec && cs.StmtVerb == rt.VerbSelect) {
-		fmt.Fprintf(b, "// %sQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).\n", cs.Name)
+		b.WriteString(cs.docComment(cs.Name + "Query constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed)."))
 		fmt.Fprintf(b, "func %sQuery(%s) runtime.Query {\n", cs.Name, sigStr)
 		emitArgsInit(b, cs, "\t", paramsStructName)
 		fmt.Fprintf(b, "\t_, colMask, flagMask, _ := compute%sKey(p)\n", cs.Name)
@@ -4218,6 +4290,7 @@ func emitStatementCode(
 
 	// 2. KindExec methods
 	if cs.Kind == KindExec {
+		b.WriteString(cs.docComment(""))
 		fmt.Fprintf(b, "func (q *Queries) %s(ctx context.Context%s) (sql.Result, error) {\n", cs.Name, sigWithLeadingComma)
 		if acc := cs.valuesAccess(); acc != "" {
 			// An empty multi-row VALUES collection inserts nothing: a successful no-op, no SQL, no transaction.
@@ -4243,6 +4316,7 @@ func emitStatementCode(
 		b.WriteString("}\n\n")
 
 		// Pipeline queuing method for KindExec
+		b.WriteString(cs.docComment(""))
 		fmt.Fprintf(b, "func (pl *Pipeline) %s(%s) *runtime.ExecFuture {\n", cs.Name, pipeSigStr)
 		pipeHead()
 		if acc := cs.valuesAccess(); acc != "" {
@@ -4321,6 +4395,7 @@ func emitStatementCode(
 
 	// 3. KindOne method
 	if cs.Kind == KindOne {
+		b.WriteString(cs.docComment(""))
 		fmt.Fprintf(b, "func (q *Queries) %s(ctx context.Context%s) (%s, error) {\n", cs.Name, sigWithLeadingComma, cs.RowTypeName)
 		fmt.Fprintf(b, "\tvar zero %s\n", cs.RowTypeName)
 		emitLocalParamsInit("\t")
@@ -4350,6 +4425,7 @@ func emitStatementCode(
 		b.WriteString("}\n\n")
 
 		// Pipeline queuing method for KindOne
+		b.WriteString(cs.docComment(""))
 		fmt.Fprintf(b, "func (pl *Pipeline) %s(%s) *runtime.RowFuture[%s] {\n", cs.Name, pipeSigStr, cs.RowTypeName)
 		pipeHead()
 		pipeLocalInit()
@@ -4367,6 +4443,7 @@ func emitStatementCode(
 	}
 
 	// 4. KindMany methods: <Name> (the rows as a slice) and <Name>Seq (the same rows as an iterator).
+	b.WriteString(cs.docComment(""))
 	fmt.Fprintf(b, "func (q *Queries) %s(ctx context.Context%s) ([]%s, error) {\n", cs.Name, sigWithLeadingComma, cs.RowTypeName)
 	if cs.CanBatch {
 		emitManyChunkedCollect(b, cs, paramsStructName, callWithLeadingComma)
@@ -4381,6 +4458,7 @@ func emitStatementCode(
 	if cs.CanBatch {
 		emitManyChunkedSeq(b, cs, sigWithLeadingComma, paramsStructName, emitStackRenderInput)
 	} else {
+		b.WriteString(cs.docVariant(cs.Name + "Seq is " + cs.Name + " returning the rows as an iterator."))
 		fmt.Fprintf(b, "func (q *Queries) %sSeq(ctx context.Context%s) iter.Seq2[%s, error] {\n", cs.Name, sigWithLeadingComma, cs.RowTypeName)
 		b.WriteString("\treturn func(yield func(" + cs.RowTypeName + ", error) bool) {\n")
 		if acc := cs.valuesAccess(); acc != "" {
@@ -4430,6 +4508,7 @@ func emitStatementCode(
 	}
 
 	// Pipeline queuing method for KindMany
+	b.WriteString(cs.docComment(""))
 	fmt.Fprintf(b, "func (pl *Pipeline) %s(%s) *runtime.SliceFuture[%s] {\n", cs.Name, pipeSigStr, cs.RowTypeName)
 	pipeHead()
 	if acc := cs.valuesAccess(); acc != "" {
@@ -4909,7 +4988,7 @@ func emitPipelineTooLargeGuard(b *bytes.Buffer, cs *compiledStmt) {
 	coll := "len(p." + cs.Params[cs.BatchParamIdx].FieldName + ")"
 	limit := fmt.Sprintf("rt.MaxRowsPerStatement(sqlDialect, %d, %d)", cs.ScalarParamCnt, cs.BatchArity)
 	fmt.Fprintf(b, "\tif %s > %s && expandErr == nil {\n", coll, limit)
-	fmt.Fprintf(b, "\t\texpandErr = &runtime.CollectionTooLargeError{Statement: %q, Items: %s, Limit: %s, Pipeline: true}\n\t}\n", cs.Name, coll, limit)
+	fmt.Fprintf(b, "\t\texpandErr = &runtime.CollectionTooLargeError{Statement: %q, Package: %q, Items: %s, Limit: %s, Pipeline: true}\n\t}\n", cs.Name, cs.Pkg, coll, limit)
 }
 
 // emitTooLargeGuard emits, for a non-decomposable statement (which never chunks), the check that its
@@ -4921,7 +5000,7 @@ func emitTooLargeGuard(b *bytes.Buffer, cs *compiledStmt, indent, ret string) {
 	}
 	limit := fmt.Sprintf("q.cache.MaxRowsPerBatch(sqlDialect, %d, %d)", cs.ScalarParamCnt, cs.BatchArity)
 	fmt.Fprintf(b, "%sif totalRows > %s {\n", indent, limit)
-	err := fmt.Sprintf("&runtime.CollectionTooLargeError{Statement: %q, Items: totalRows, Limit: %s}", cs.Name, limit)
+	err := fmt.Sprintf("&runtime.CollectionTooLargeError{Statement: %q, Package: %q, Items: totalRows, Limit: %s}", cs.Name, cs.Pkg, limit)
 	if strings.HasPrefix(ret, "yield") {
 		fmt.Fprintf(b, "%s\t%s%s)\n%s\treturn\n", indent, ret, err, indent)
 	} else {
@@ -5008,6 +5087,7 @@ func emitExecStream(b *bytes.Buffer, cs *compiledStmt, paramsStructName string) 
 	poolName := streamPoolName(cs)
 
 	emitStreamDoc(b, cs, cs.Name+"Stream", "and sums the results")
+	b.WriteString(cs.docParagraph())
 	fmt.Fprintf(b, "func (q *Queries) %sStream(ctx context.Context%s) (sql.Result, error) {\n", cs.Name, sigStream)
 	b.WriteString("\tif seq == nil {\n\t\treturn nil, runtime.ErrNilArgument\n\t}\n")
 	if cs.StructArgs {
@@ -5094,6 +5174,7 @@ func emitManyChunkedSeq(
 	batchParam := cs.Params[cs.BatchParamIdx]
 	collAccess := cs.batchAccess()
 
+	b.WriteString(cs.docVariant(cs.Name + "Seq is " + cs.Name + " returning the rows as an iterator."))
 	fmt.Fprintf(b, "func (q *Queries) %sSeq(ctx context.Context%s) iter.Seq2[%s, error] {\n", cs.Name, sigWithLeadingComma, cs.RowTypeName)
 	b.WriteString("\treturn func(yield func(" + cs.RowTypeName + ", error) bool) {\n")
 	fmt.Fprintf(b, "\t\tvar zero %s\n", cs.RowTypeName)
@@ -5186,6 +5267,7 @@ func emitManyStream(b *bytes.Buffer, cs *compiledStmt, paramsStructName string) 
 	poolName := streamPoolName(cs)
 
 	emitStreamDoc(b, cs, cs.Name+"StreamSeq", "and yields their rows in order")
+	b.WriteString(cs.docParagraph())
 	fmt.Fprintf(b, "func (q *Queries) %sStreamSeq(ctx context.Context%s) iter.Seq2[%s, error] {\n", cs.Name, sigStream, cs.RowTypeName)
 	b.WriteString("\treturn func(yield func(" + cs.RowTypeName + ", error) bool) {\n")
 	fmt.Fprintf(b, "\t\tvar zero %s\n", cs.RowTypeName)
@@ -5229,6 +5311,7 @@ func emitManyStream(b *bytes.Buffer, cs *compiledStmt, paramsStructName string) 
 	b.WriteString("}\n\n")
 
 	emitStreamDoc(b, cs, cs.Name+"Stream", "and returns their rows in order")
+	b.WriteString(cs.docParagraph())
 	fmt.Fprintf(b, "func (q *Queries) %sStream(ctx context.Context%s) ([]%s, error) {\n", cs.Name, sigStream, cs.RowTypeName)
 	var forwardArgs []byte
 	if cs.StructArgs {

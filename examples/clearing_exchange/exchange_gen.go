@@ -57,14 +57,26 @@ func (q *Queries) WithPrepared(enabled bool) *Queries {
 	return &cp
 }
 
-// WithTx returns a Queries view bound to tx with safe ManagedStmt reference tracking.
+// Tx returns the transaction q runs in: the one of the *Queries an InTx callback receives, or of a WithTx view.
+// Other generated packages join it with their own WithTx(tx) (and Close that view when they are done), so
+// that one InTx, which owns the retries, covers all of them. It is nil when q is not in a transaction.
+func (q *Queries) Tx() *sql.Tx {
+	if q.txCache == nil {
+		return nil
+	}
+	return q.txCache.Tx()
+}
+
+// WithTx returns a Queries view bound to tx with safe ManagedStmt reference tracking. tx must not be nil.
 func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 	cp := *q
 	cp.txCache = rt.NewTxStmtCache(tx)
 	return &cp
 }
 
-// InTx executes fn inside a database transaction with optional retry policy.
+// InTx executes fn inside a database transaction with optional retry policy. Called on a view that is
+// already in a transaction (WithTx, or the *Queries of an enclosing InTx) it runs fn in that transaction
+// and does not retry: the outermost InTx owns the retries, the commit and the rollback. txOpts must then be nil.
 func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Queries) error, opts ...runtime.TxOption) error {
 	if fn == nil {
 		return runtime.ErrNilArgument
@@ -342,6 +354,7 @@ type paramsUpsertInstrument struct {
 
 var descUpsertInstrument = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "UpsertInstrument",
+	Package:   "clearing_exchange",
 	StmtVerb:  rt.VerbInsert,
 	StaticSQL: "INSERT INTO instruments (symbol, asset_class, is_marginable, haircut_bps, tick_size_cents)\nVALUES (?, ?, ?, ?, ?)\nON CONFLICT (symbol) DO UPDATE SET\n  asset_class = excluded.asset_class,\n  is_marginable = excluded.is_marginable,\n  haircut_bps = excluded.haircut_bps,\n  tick_size_cents = excluded.tick_size_cents",
 	Segments:  []string{"INSERT INTO instruments (symbol, asset_class, is_marginable, haircut_bps, tick_size_cents)\n", "", ", ", ", ", ", ", ", ", "", "\nON CONFLICT (symbol) DO UPDATE SET\n  asset_class = excluded.asset_class,\n  is_marginable = excluded.is_marginable,\n  haircut_bps = excluded.haircut_bps,\n  tick_size_cents = excluded.tick_size_cents"},
@@ -430,6 +443,7 @@ type paramsUpsertFirm struct {
 
 var descUpsertFirm = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "UpsertFirm",
+	Package:   "clearing_exchange",
 	StmtVerb:  rt.VerbInsert,
 	StaticSQL: "INSERT INTO firms (firm_id, firm_name, regulator_code, max_leverage_bps)\nVALUES (?, ?, ?, ?)\nON CONFLICT (firm_id) DO UPDATE SET\n  firm_name = excluded.firm_name,\n  regulator_code = excluded.regulator_code,\n  max_leverage_bps = excluded.max_leverage_bps",
 	Segments:  []string{"INSERT INTO firms (firm_id, firm_name, regulator_code, max_leverage_bps)\n", "", ", ", ", ", ", ", "", "\nON CONFLICT (firm_id) DO UPDATE SET\n  firm_name = excluded.firm_name,\n  regulator_code = excluded.regulator_code,\n  max_leverage_bps = excluded.max_leverage_bps"},
@@ -511,6 +525,7 @@ type paramsApplyMarginSettlements struct {
 
 var descApplyMarginSettlements = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "ApplyMarginSettlements",
+	Package:  "clearing_exchange",
 	StmtVerb: rt.VerbInsert,
 	Segments: []string{"INSERT INTO margin_accounts (\n  firm_id, account_id, status, collateral_cents, realized_pnl_cents, margin_ratio_bps, kyc_verified, updated_seq\n)\n", "", "", "\nON CONFLICT (firm_id, account_id) DO UPDATE SET\n  collateral_cents = margin_accounts.collateral_cents + excluded.collateral_cents,\n  realized_pnl_cents = margin_accounts.realized_pnl_cents + excluded.realized_pnl_cents,\n  margin_ratio_bps = excluded.margin_ratio_bps,\n  kyc_verified = excluded.kyc_verified,\n  updated_seq = excluded.updated_seq"},
 	Slots: []rt.Slot{
@@ -664,7 +679,7 @@ func (pl *Pipeline) ApplyMarginSettlements(rows []MarginSettlement) *runtime.Exe
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandApplyMarginSettlementsParams(argBuf, sqlDialect, p)
 	if len(p.Rows) > rt.MaxRowsPerStatement(sqlDialect, 0, 8) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "ApplyMarginSettlements", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 8), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "ApplyMarginSettlements", Package: "clearing_exchange", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 8), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
@@ -747,6 +762,7 @@ type paramsGetMarginAccount struct {
 
 var descGetMarginAccount = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "GetMarginAccount",
+	Package:   "clearing_exchange",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT\n  firm_id, account_id, status, collateral_cents, realized_pnl_cents, margin_ratio_bps, kyc_verified, updated_seq\nFROM margin_accounts\nWHERE firm_id = ? AND account_id = ?",
 	Segments:  []string{"SELECT\n  ", "\n", "FROM margin_accounts\nWHERE firm_id = ", " AND account_id = ", "", ""},
@@ -918,6 +934,7 @@ type paramsGetAccountCollateralCents struct {
 
 var descGetAccountCollateralCents = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "GetAccountCollateralCents",
+	Package:   "clearing_exchange",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT collateral_cents\nFROM margin_accounts\nWHERE firm_id = ? AND account_id = ?",
 	Segments:  []string{"SELECT collateral_cents\n", "FROM margin_accounts\nWHERE firm_id = ", " AND account_id = ", "", ""},
@@ -1041,6 +1058,7 @@ type paramsSetAccountStatus struct {
 
 var descSetAccountStatus = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "SetAccountStatus",
+	Package:   "clearing_exchange",
 	StmtVerb:  rt.VerbUpdate,
 	StaticSQL: "UPDATE margin_accounts\nSET status = ?, updated_seq = ?\nWHERE firm_id = ? AND account_id = ?",
 	Segments:  []string{"UPDATE margin_accounts\nSET status = ", ", updated_seq = ", "\nWHERE ", "firm_id = ", " AND account_id = ", "", ""},
@@ -1139,6 +1157,7 @@ type paramsIngestOrders struct {
 
 var descIngestOrders = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:         "IngestOrders",
+	Package:      "clearing_exchange",
 	StmtVerb:     rt.VerbInsert,
 	HasReturning: true,
 	Segments:     []string{"INSERT INTO orders (\n  firm_id, account_id, symbol, side, limit_price_cents, quantity, status, client_order_id, updated_seq\n)\n", "", "", "\nON CONFLICT (firm_id, client_order_id) DO UPDATE SET\n  quantity = excluded.quantity,\n  limit_price_cents = excluded.limit_price_cents,\n  status = excluded.status,\n  updated_seq = ", "\nRETURNING\n  ", "", ""},
@@ -1399,7 +1418,7 @@ func (pl *Pipeline) IngestOrders(rows []OrderSubmission, epochSeq int64, selectC
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandIngestOrdersParams(argBuf, sqlDialect, p)
 	if len(p.Rows) > rt.MaxRowsPerStatement(sqlDialect, 1, 9) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "IngestOrders", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 1, 9), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "IngestOrders", Package: "clearing_exchange", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 1, 9), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
@@ -1495,6 +1514,7 @@ type paramsCancelOrdersByIDs struct {
 
 var descCancelOrdersByIDs = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:         "CancelOrdersByIDs",
+	Package:      "clearing_exchange",
 	StmtVerb:     rt.VerbUpdate,
 	HasReturning: true,
 	Segments:     []string{"UPDATE orders\nSET status = 'cancelled', updated_seq = ", "\nWHERE ", "firm_id = ", "\n  AND status = 'open'\n  AND order_id IN (", ")\n", "RETURNING\n  ", "", ""},
@@ -1732,7 +1752,7 @@ func (pl *Pipeline) CancelOrdersByIDs(cancelSeq int64, firmID int64, orderIDs []
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandCancelOrdersByIDsParams(argBuf, sqlDialect, p)
 	if len(p.OrderIDs) > rt.MaxRowsPerStatement(sqlDialect, 2, 1) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "CancelOrdersByIDs", Items: len(p.OrderIDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 2, 1), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "CancelOrdersByIDs", Package: "clearing_exchange", Items: len(p.OrderIDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 2, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = len(p.OrderIDs)
@@ -1836,6 +1856,7 @@ type paramsListOpenOrdersForSymbol struct {
 
 var descListOpenOrdersForSymbol = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "ListOpenOrdersForSymbol",
+	Package:     "clearing_exchange",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"limit_price_cents", "order_id"},
@@ -2037,6 +2058,7 @@ type paramsAdjustAccountMarginAndPnl struct {
 
 var descAdjustAccountMarginAndPnl = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "AdjustAccountMarginAndPnl",
+	Package:   "clearing_exchange",
 	StmtVerb:  rt.VerbUpdate,
 	StaticSQL: "UPDATE margin_accounts\nSET collateral_cents = collateral_cents + ?,\n    realized_pnl_cents = realized_pnl_cents + ?,\n    updated_seq = ?\nWHERE firm_id = ?\n  AND account_id = ?\n  AND status = 'active'",
 	Segments:  []string{"UPDATE margin_accounts\nSET collateral_cents = collateral_cents + ", ",\n    realized_pnl_cents = realized_pnl_cents + ", ",\n    updated_seq = ", "\nWHERE ", "firm_id = ", "\n  AND account_id = ", "\n  AND status = 'active'", ""},
@@ -2125,6 +2147,7 @@ type paramsMarkOrderFilled struct {
 
 var descMarkOrderFilled = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "MarkOrderFilled",
+	Package:   "clearing_exchange",
 	StmtVerb:  rt.VerbUpdate,
 	StaticSQL: "UPDATE orders\nSET status = ?,\n    quantity = ?,\n    updated_seq = ?\nWHERE order_id = ?\n  AND status = 'open'",
 	Segments:  []string{"UPDATE orders\nSET status = ", ",\n    quantity = ", ",\n    updated_seq = ", "\nWHERE ", "order_id = ", "\n  AND status = 'open'", ""},
@@ -2216,6 +2239,7 @@ type paramsUpsertPositionSnapshot struct {
 
 var descUpsertPositionSnapshot = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "UpsertPositionSnapshot",
+	Package:   "clearing_exchange",
 	StmtVerb:  rt.VerbInsert,
 	StaticSQL: "INSERT INTO positions (\n  position_id, firm_id, account_id, symbol, net_quantity, avg_entry_cents,\n  notional_cents, unrealized_pnl_cents, delta_bps, gamma_bps, updated_seq\n)\nVALUES (\n  ?, ?, ?, ?, ?, ?,\n  ?, ?, ?, ?, ?\n)\nON CONFLICT (position_id) DO UPDATE SET\n  net_quantity = positions.net_quantity + excluded.net_quantity,\n  avg_entry_cents = excluded.avg_entry_cents,\n  notional_cents = excluded.notional_cents,\n  unrealized_pnl_cents = positions.unrealized_pnl_cents + excluded.unrealized_pnl_cents,\n  delta_bps = excluded.delta_bps,\n  gamma_bps = excluded.gamma_bps,\n  updated_seq = excluded.updated_seq",
 	Segments:  []string{"INSERT INTO positions (\n  position_id, firm_id, account_id, symbol, net_quantity, avg_entry_cents,\n  notional_cents, unrealized_pnl_cents, delta_bps, gamma_bps, updated_seq\n)\n", "\n  ", ", ", ", ", ", ", ", ", ", ", ",\n  ", ", ", ", ", ", ", ", ", "\n", "\nON CONFLICT (position_id) DO UPDATE SET\n  net_quantity = positions.net_quantity + excluded.net_quantity,\n  avg_entry_cents = excluded.avg_entry_cents,\n  notional_cents = excluded.notional_cents,\n  unrealized_pnl_cents = positions.unrealized_pnl_cents + excluded.unrealized_pnl_cents,\n  delta_bps = excluded.delta_bps,\n  gamma_bps = excluded.gamma_bps,\n  updated_seq = excluded.updated_seq"},
@@ -2334,6 +2358,7 @@ type paramsInsertClearingFill struct {
 
 var descInsertClearingFill = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "InsertClearingFill",
+	Package:   "clearing_exchange",
 	StmtVerb:  rt.VerbInsert,
 	StaticSQL: "INSERT INTO clearing_fills (\n  fill_id, buy_order_id, sell_order_id, buyer_account_id, seller_account_id,\n  symbol, price_cents, quantity, notional_cents, seq\n)\nVALUES (\n  ?, ?, ?, ?, ?,\n  ?, ?, ?, ?, ?\n)",
 	Segments:  []string{"INSERT INTO clearing_fills (\n  fill_id, buy_order_id, sell_order_id, buyer_account_id, seller_account_id,\n  symbol, price_cents, quantity, notional_cents, seq\n)\n", "\n  ", ", ", ", ", ", ", ", ", ",\n  ", ", ", ", ", ", ", ", ", "\n", ""},
@@ -2444,6 +2469,7 @@ type paramsInsertComplianceNotice struct {
 
 var descInsertComplianceNotice = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "InsertComplianceNotice",
+	Package:   "clearing_exchange",
 	StmtVerb:  rt.VerbInsert,
 	StaticSQL: "INSERT INTO compliance_notices (\n  fill_id, firm_id, account_id, notice_kind, notional_cents, seq\n)\nVALUES (\n  ?, ?, ?, ?, ?, ?\n)",
 	Segments:  []string{"INSERT INTO compliance_notices (\n  fill_id, firm_id, account_id, notice_kind, notional_cents, seq\n)\n", "\n  ", ", ", ", ", ", ", ", ", ", ", "\n", ""},
@@ -2533,6 +2559,7 @@ type paramsTouchExchangeHeartbeat struct {
 
 var descTouchExchangeHeartbeat = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TouchExchangeHeartbeat",
+	Package:   "clearing_exchange",
 	StmtVerb:  rt.VerbUpdate,
 	StaticSQL: "UPDATE exchange_heartbeat\nSET last_seq = ?,\n    total_events = total_events + 1",
 	Segments:  []string{"UPDATE exchange_heartbeat\nSET last_seq = ", ",\n    total_events = total_events + 1", ""},
@@ -2600,6 +2627,7 @@ type paramsPurgeExpiredLocks struct {
 
 var descPurgeExpiredLocks = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "PurgeExpiredLocks",
+	Package:   "clearing_exchange",
 	StmtVerb:  rt.VerbDelete,
 	StaticSQL: "DELETE FROM temp_locks",
 	Segments:  []string{"DELETE FROM temp_locks", ""},
@@ -2666,6 +2694,7 @@ type EligibleAccountsSubqueryParams struct {
 
 var descEligibleAccountsSubquery = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "EligibleAccountsSubquery",
+	Package:  "clearing_exchange",
 	StmtVerb: rt.VerbSelect,
 	Segments: []string{"-- Level-1 subquery filtering margin accounts by presorted FirmIDs and optional KYC / margin gates\nSELECT account_id\n", "FROM margin_accounts\nWHERE firm_id IN (", ")\n  AND status = ", "\n  ", "\n  ", "", ""},
 	Slots: []rt.Slot{
@@ -2761,6 +2790,7 @@ type ActiveInstrumentsSubqueryParams struct {
 
 var descActiveInstrumentsSubquery = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "ActiveInstrumentsSubquery",
+	Package:  "clearing_exchange",
 	StmtVerb: rt.VerbSelect,
 	Segments: []string{"/* Level-1 subquery filtering tradeable instruments */\nSELECT symbol\n", "FROM instruments\nWHERE asset_class IN (", ")\n  ", "\n  ", "", ""},
 	Slots: []rt.Slot{
@@ -2854,6 +2884,7 @@ type FilteredPositionsSubqueryParams struct {
 
 var descFilteredPositionsSubquery = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "FilteredPositionsSubquery",
+	Package:  "clearing_exchange",
 	StmtVerb: rt.VerbSelect,
 	Segments: []string{"-- Level-2 subquery composing EligibleAccountsSubquery and ActiveInstrumentsSubquery\nSELECT position_id\n", "FROM positions\nWHERE account_id IN (", ")\n  AND symbol IN (", ")\n  ", "", ""},
 	Slots: []rt.Slot{
@@ -3012,6 +3043,7 @@ type QueryRiskPositionsPageParams struct {
 
 var descQueryRiskPositionsPage = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:       "QueryRiskPositionsPage",
+	Package:    "clearing_exchange",
 	StmtVerb:   rt.VerbSelect,
 	TopOrderBy: true,
 	SortKeys:   []string{"(p.notional_cents)", "(p.unrealized_pnl_cents)", "(p.updated_seq)", "(p.position_id)"},
@@ -3318,6 +3350,7 @@ type paramsTotalExchangeEquityCents struct {
 
 var descTotalExchangeEquityCents = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TotalExchangeEquityCents",
+	Package:   "clearing_exchange",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT COALESCE(SUM(collateral_cents + realized_pnl_cents), 0) AS total_equity\nFROM margin_accounts",
 	Segments:  []string{"SELECT COALESCE(SUM(collateral_cents + realized_pnl_cents), 0) AS total_equity\n", "FROM margin_accounts", ""},
@@ -3425,6 +3458,7 @@ type paramsTotalNetPositionBySymbol struct {
 
 var descTotalNetPositionBySymbol = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TotalNetPositionBySymbol",
+	Package:   "clearing_exchange",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT COALESCE(SUM(net_quantity), 0) AS net_qty\nFROM positions\nWHERE symbol = ?",
 	Segments:  []string{"SELECT COALESCE(SUM(net_quantity), 0) AS net_qty\n", "FROM positions\nWHERE symbol = ", "", ""},
@@ -3539,6 +3573,7 @@ type paramsCountClearingFills struct {
 
 var descCountClearingFills = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "CountClearingFills",
+	Package:   "clearing_exchange",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT COUNT(*) AS cnt\nFROM clearing_fills",
 	Segments:  []string{"SELECT COUNT(*) AS cnt\n", "FROM clearing_fills", ""},
@@ -3646,6 +3681,7 @@ type paramsCountComplianceNotices struct {
 
 var descCountComplianceNotices = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "CountComplianceNotices",
+	Package:   "clearing_exchange",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT COUNT(*) AS cnt\nFROM compliance_notices\nWHERE notice_kind = ?",
 	Segments:  []string{"SELECT COUNT(*) AS cnt\n", "FROM compliance_notices\nWHERE notice_kind = ", "", ""},

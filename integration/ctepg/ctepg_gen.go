@@ -55,14 +55,26 @@ func (q *Queries) WithPrepared(enabled bool) *Queries {
 	return &cp
 }
 
-// WithTx returns a Queries view bound to tx with safe ManagedStmt reference tracking.
+// Tx returns the transaction q runs in: the one of the *Queries an InTx callback receives, or of a WithTx view.
+// Other generated packages join it with their own WithTx(tx) (and Close that view when they are done), so
+// that one InTx, which owns the retries, covers all of them. It is nil when q is not in a transaction.
+func (q *Queries) Tx() *sql.Tx {
+	if q.txCache == nil {
+		return nil
+	}
+	return q.txCache.Tx()
+}
+
+// WithTx returns a Queries view bound to tx with safe ManagedStmt reference tracking. tx must not be nil.
 func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 	cp := *q
 	cp.txCache = rt.NewTxStmtCache(tx)
 	return &cp
 }
 
-// InTx executes fn inside a database transaction with optional retry policy.
+// InTx executes fn inside a database transaction with optional retry policy. Called on a view that is
+// already in a transaction (WithTx, or the *Queries of an enclosing InTx) it runs fn in that transaction
+// and does not retry: the outermost InTx owns the retries, the commit and the rollback. txOpts must then be nil.
 func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Queries) error, opts ...runtime.TxOption) error {
 	if fn == nil {
 		return runtime.ErrNilArgument
@@ -180,6 +192,7 @@ type paramsInsReturning struct {
 
 var descInsReturning = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:       "InsReturning",
+	Package:    "ctepg",
 	StmtVerb:   rt.VerbSelect,
 	DataModCTE: true,
 	HoistWith:  true, WithSeg: 2, WithEnd: 18, WithMain: 19,
@@ -347,6 +360,7 @@ type paramsInsThenLog struct {
 
 var descInsThenLog = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:         "InsThenLog",
+	Package:      "ctepg",
 	StmtVerb:     rt.VerbInsert,
 	HasReturning: true,
 	DataModCTE:   true,
@@ -459,6 +473,7 @@ type paramsMoveRows struct {
 
 var descMoveRows = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:       "MoveRows",
+	Package:    "ctepg",
 	StmtVerb:   rt.VerbInsert,
 	DataModCTE: true,
 	HoistWith:  true, WithSeg: 1, WithEnd: 17, WithMain: 18,
@@ -529,6 +544,7 @@ type paramsRecursiveIns struct {
 
 var descRecursiveIns = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "RecursiveIns",
+	Package:     "ctepg",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"id"},
@@ -683,6 +699,7 @@ type paramsMatIns struct {
 
 var descMatIns = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:       "MatIns",
+	Package:    "ctepg",
 	StmtVerb:   rt.VerbSelect,
 	DataModCTE: true,
 	HoistWith:  true, WithSeg: 2, WithEnd: 18, WithMain: 19,
@@ -848,6 +865,7 @@ type paramsDeleteIDs struct {
 
 var descDeleteIDs = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:       "DeleteIDs",
+	Package:    "ctepg",
 	StmtVerb:   rt.VerbUpdate,
 	DataModCTE: true,
 	HoistWith:  true, WithSeg: 1, WithEnd: 15, WithMain: 16,
@@ -893,7 +911,7 @@ func (q *Queries) DeleteIDs(ctx context.Context, ids []int64) (sql.Result, error
 		return nil, runtime.ErrEmptySliceParam
 	}
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 1) {
-		return nil, &runtime.CollectionTooLargeError{Statement: "DeleteIDs", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)}
+		return nil, &runtime.CollectionTooLargeError{Statement: "DeleteIDs", Package: "ctepg", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)}
 	}
 	p := paramsDeleteIDs{
 		IDs: ids,
@@ -959,7 +977,7 @@ func (pl *Pipeline) DeleteIDs(ids []int64) *runtime.ExecFuture {
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandDeleteIDsParams(argBuf, sqlDialect, p)
 	if len(p.IDs) > rt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "DeleteIDs", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "DeleteIDs", Package: "ctepg", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = len(p.IDs)
@@ -978,6 +996,7 @@ type paramsInsRows struct {
 
 var descInsRows = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "InsRows",
+	Package:     "ctepg",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"id"},
@@ -1058,7 +1077,7 @@ func scanInsRowsRow(scanner interface{ Scan(...any) error }, dst *IDRow, colMask
 func (q *Queries) InsRows(ctx context.Context, rows []NewA) ([]IDRow, error) {
 	totalRows := len(rows)
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 2) {
-		return nil, &runtime.CollectionTooLargeError{Statement: "InsRows", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)}
+		return nil, &runtime.CollectionTooLargeError{Statement: "InsRows", Package: "ctepg", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)}
 	}
 	p := paramsInsRows{
 		Rows: rows,
@@ -1099,7 +1118,7 @@ func (q *Queries) InsRowsSeq(ctx context.Context, rows []NewA) iter.Seq2[IDRow, 
 			return
 		}
 		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 2) {
-			yield(zero, &runtime.CollectionTooLargeError{Statement: "InsRows", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)})
+			yield(zero, &runtime.CollectionTooLargeError{Statement: "InsRows", Package: "ctepg", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)})
 			return
 		}
 		p := paramsInsRows{
@@ -1167,7 +1186,7 @@ func (pl *Pipeline) InsRows(rows []NewA) *runtime.SliceFuture[IDRow] {
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandInsRowsParams(argBuf, sqlDialect, p)
 	if len(p.Rows) > rt.MaxRowsPerStatement(sqlDialect, 0, 2) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "InsRows", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 2), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "InsRows", Package: "ctepg", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 2), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
@@ -1189,6 +1208,7 @@ type paramsLexing struct {
 
 var descLexing = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:       "Lexing",
+	Package:    "ctepg",
 	StmtVerb:   rt.VerbSelect,
 	DataModCTE: true,
 	HoistWith:  true, WithSeg: 2, WithEnd: 15, WithMain: 34,
@@ -1339,6 +1359,7 @@ type paramsInsOrdered struct {
 
 var descInsOrdered = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "InsOrdered",
+	Package:     "ctepg",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"k", "id"},
@@ -1441,7 +1462,7 @@ func scanInsOrderedRow(scanner interface{ Scan(...any) error }, dst *KeyRow, col
 func (q *Queries) InsOrdered(ctx context.Context, rows []NewA, selectCols ...InsOrderedCols) ([]KeyRow, error) {
 	totalRows := len(rows)
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 2) {
-		return nil, &runtime.CollectionTooLargeError{Statement: "InsOrdered", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)}
+		return nil, &runtime.CollectionTooLargeError{Statement: "InsOrdered", Package: "ctepg", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)}
 	}
 	p := paramsInsOrdered{
 		Rows:       rows,
@@ -1483,7 +1504,7 @@ func (q *Queries) InsOrderedSeq(ctx context.Context, rows []NewA, selectCols ...
 			return
 		}
 		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 2) {
-			yield(zero, &runtime.CollectionTooLargeError{Statement: "InsOrdered", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)})
+			yield(zero, &runtime.CollectionTooLargeError{Statement: "InsOrdered", Package: "ctepg", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)})
 			return
 		}
 		p := paramsInsOrdered{
@@ -1553,7 +1574,7 @@ func (pl *Pipeline) InsOrdered(rows []NewA, selectCols ...InsOrderedCols) *runti
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandInsOrderedParams(argBuf, sqlDialect, p)
 	if len(p.Rows) > rt.MaxRowsPerStatement(sqlDialect, 0, 2) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "InsOrdered", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 2), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "InsOrdered", Package: "ctepg", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 2), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
@@ -1576,6 +1597,7 @@ type InsFilteredParams struct {
 
 var descInsFiltered = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "InsFiltered",
+	Package:     "ctepg",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"id"},
@@ -1665,7 +1687,7 @@ func scanInsFilteredRow(scanner interface{ Scan(...any) error }, dst *IDRow, col
 func (q *Queries) InsFiltered(ctx context.Context, p InsFilteredParams) ([]IDRow, error) {
 	totalRows := len(p.Rows)
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 1, 2) {
-		return nil, &runtime.CollectionTooLargeError{Statement: "InsFiltered", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 1, 2)}
+		return nil, &runtime.CollectionTooLargeError{Statement: "InsFiltered", Package: "ctepg", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 1, 2)}
 	}
 	_, colMask, flagMask, _ := computeInsFilteredKey(p)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 2)
@@ -1703,7 +1725,7 @@ func (q *Queries) InsFilteredSeq(ctx context.Context, p InsFilteredParams) iter.
 			return
 		}
 		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 1, 2) {
-			yield(zero, &runtime.CollectionTooLargeError{Statement: "InsFiltered", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 1, 2)})
+			yield(zero, &runtime.CollectionTooLargeError{Statement: "InsFiltered", Package: "ctepg", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 1, 2)})
 			return
 		}
 		_, colMask, flagMask, _ := computeInsFilteredKey(p)
@@ -1765,7 +1787,7 @@ func (pl *Pipeline) InsFiltered(p InsFilteredParams) *runtime.SliceFuture[IDRow]
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandInsFilteredParams(argBuf, sqlDialect, p)
 	if len(p.Rows) > rt.MaxRowsPerStatement(sqlDialect, 1, 2) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "InsFiltered", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 1, 2), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "InsFiltered", Package: "ctepg", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 1, 2), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
@@ -1798,6 +1820,7 @@ type paramsReadOnly struct {
 
 var descReadOnly = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "ReadOnly",
+	Package:     "ctepg",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"id"},
@@ -1958,6 +1981,7 @@ type paramsSubquery struct {
 
 var descSubquery = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "Subquery",
+	Package:     "ctepg",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"id"},
@@ -2085,6 +2109,7 @@ type paramsInsOne struct {
 
 var descInsOne = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:       "InsOne",
+	Package:    "ctepg",
 	StmtVerb:   rt.VerbSelect,
 	DataModCTE: true,
 	HoistWith:  true, WithSeg: 2, WithEnd: 15, WithMain: 16,
@@ -2208,6 +2233,7 @@ type paramsUseID struct {
 
 var descUseID = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "UseID",
+	Package:   "ctepg",
 	StmtVerb:  rt.VerbInsert,
 	StaticSQL: "INSERT INTO sg_cte_b (id, note) VALUES ($1, $2)",
 	Segments:  []string{"INSERT INTO sg_cte_b (id, note) ", "", ", ", "", ""},
@@ -2303,6 +2329,7 @@ type paramsArrayIDs struct {
 
 var descArrayIDs = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "ArrayIDs",
+	Package:     "ctepg",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"id"},
@@ -2493,6 +2520,7 @@ type paramsListA struct {
 
 var descListA = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "ListA",
+	Package:     "ctepg",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"id"},
@@ -2660,6 +2688,7 @@ type paramsListB struct {
 
 var descListB = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "ListB",
+	Package:     "ctepg",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"id"},

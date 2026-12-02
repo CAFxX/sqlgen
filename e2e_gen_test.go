@@ -57,14 +57,26 @@ func (q *Queries) WithPrepared(enabled bool) *Queries {
 	return &cp
 }
 
-// WithTx returns a Queries view bound to tx with safe ManagedStmt reference tracking.
+// Tx returns the transaction q runs in: the one of the *Queries an InTx callback receives, or of a WithTx view.
+// Other generated packages join it with their own WithTx(tx) (and Close that view when they are done), so
+// that one InTx, which owns the retries, covers all of them. It is nil when q is not in a transaction.
+func (q *Queries) Tx() *sql.Tx {
+	if q.txCache == nil {
+		return nil
+	}
+	return q.txCache.Tx()
+}
+
+// WithTx returns a Queries view bound to tx with safe ManagedStmt reference tracking. tx must not be nil.
 func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 	cp := *q
 	cp.txCache = rt.NewTxStmtCache(tx)
 	return &cp
 }
 
-// InTx executes fn inside a database transaction with optional retry policy.
+// InTx executes fn inside a database transaction with optional retry policy. Called on a view that is
+// already in a transaction (WithTx, or the *Queries of an enclosing InTx) it runs fn in that transaction
+// and does not retry: the outermost InTx owns the retries, the commit and the rollback. txOpts must then be nil.
 func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Queries) error, opts ...runtime.TxOption) error {
 	if fn == nil {
 		return runtime.ErrNilArgument
@@ -370,6 +382,7 @@ type paramsCreateUser struct {
 
 var descCreateUser = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "CreateUser",
+	Package:   "sqlgen_test",
 	StmtVerb:  rt.VerbInsert,
 	StaticSQL: "INSERT INTO users (id, org_id, email, role, score, bio)\nVALUES (?, ?, ?, ?, ?, ?)",
 	Segments:  []string{"INSERT INTO users (id, org_id, email, role, score, bio)\n", "", ", ", ", ", ", ", ", ", ", ", "", ""},
@@ -475,6 +488,7 @@ type paramsGetUserByID struct {
 
 var descGetUserByID = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "GetUserByID",
+	Package:   "sqlgen_test",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT id, org_id, email, role, score, bio\nFROM users\nWHERE id = ?",
 	Segments:  []string{"SELECT ", "\n", "FROM users\nWHERE id = ", "", ""},
@@ -648,6 +662,7 @@ type paramsListUsersByIDs struct {
 
 var descListUsersByIDs = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "ListUsersByIDs",
+	Package:     "sqlgen_test",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"id"},
@@ -773,7 +788,7 @@ func scanListUsersByIDsRow(scanner interface{ Scan(...any) error }, dst *User, c
 func (q *Queries) ListUsersByIDs(ctx context.Context, ids []int64, selectCols ...ListUsersByIDsCols) ([]User, error) {
 	totalRows := len(ids)
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 1) {
-		return nil, &runtime.CollectionTooLargeError{Statement: "ListUsersByIDs", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)}
+		return nil, &runtime.CollectionTooLargeError{Statement: "ListUsersByIDs", Package: "sqlgen_test", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)}
 	}
 	p := paramsListUsersByIDs{
 		IDs:        ids,
@@ -815,7 +830,7 @@ func (q *Queries) ListUsersByIDsSeq(ctx context.Context, ids []int64, selectCols
 			return
 		}
 		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 1) {
-			yield(zero, &runtime.CollectionTooLargeError{Statement: "ListUsersByIDs", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)})
+			yield(zero, &runtime.CollectionTooLargeError{Statement: "ListUsersByIDs", Package: "sqlgen_test", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)})
 			return
 		}
 		p := paramsListUsersByIDs{
@@ -898,7 +913,7 @@ func (pl *Pipeline) ListUsersByIDs(ids []int64, selectCols ...ListUsersByIDsCols
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandListUsersByIDsParams(argBuf, sqlDialect, p)
 	if len(p.IDs) > rt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "ListUsersByIDs", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "ListUsersByIDs", Package: "sqlgen_test", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = len(p.IDs)
@@ -934,6 +949,7 @@ type SelectUserProfileSubsetParams struct {
 
 var descSelectUserProfileSubset = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "SelectUserProfileSubset",
+	Package:     "sqlgen_test",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"u.id"},
@@ -1116,6 +1132,7 @@ type SearchUsersCoupledParams struct {
 
 var descSearchUsersCoupled = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "SearchUsersCoupled",
+	Package:     "sqlgen_test",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"u.id"},
@@ -1372,6 +1389,7 @@ type SubOrgsByMinIDParams struct {
 
 var descSubOrgsByMinID = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "SubOrgsByMinID",
+	Package:  "sqlgen_test",
 	StmtVerb: rt.VerbSelect,
 	Segments: []string{"SELECT id ", "FROM orgs WHERE id >= ", " ", "", ""},
 	Slots: []rt.Slot{
@@ -1500,6 +1518,7 @@ type PageUsersParams struct {
 
 var descPageUsers = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:       "PageUsers",
+	Package:    "sqlgen_test",
 	StmtVerb:   rt.VerbSelect,
 	TopOrderBy: true,
 	SortKeys:   []string{"role", "score", "id"},
@@ -1698,6 +1717,7 @@ type paramsUsersFromCTEAndInSubquery struct {
 
 var descUsersFromCTEAndInSubquery = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "UsersFromCTEAndInSubquery",
+	Package:     "sqlgen_test",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"f.id"},
@@ -1882,6 +1902,7 @@ type paramsSubUserIDsByScore struct {
 
 var descSubUserIDsByScore = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "SubUserIDsByScore",
+	Package:   "sqlgen_test",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT id FROM users WHERE score >= ?",
 	Segments:  []string{"SELECT id ", "FROM users WHERE score >= ", "", ""},
@@ -1947,6 +1968,7 @@ type paramsInsertUsersBatchReturning struct {
 
 var descInsertUsersBatchReturning = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:         "InsertUsersBatchReturning",
+	Package:      "sqlgen_test",
 	StmtVerb:     rt.VerbInsert,
 	HasReturning: true,
 	Segments:     []string{"INSERT INTO batch_users (id, name, points)\n", "", "", "\nRETURNING ", "", ""},
@@ -2171,7 +2193,7 @@ func (pl *Pipeline) InsertUsersBatchReturning(rows []BatchUserInput, selectCols 
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandInsertUsersBatchReturningParams(argBuf, sqlDialect, p)
 	if len(p.Rows) > rt.MaxRowsPerStatement(sqlDialect, 0, 3) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "InsertUsersBatchReturning", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 3), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "InsertUsersBatchReturning", Package: "sqlgen_test", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 3), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
@@ -2251,6 +2273,7 @@ type paramsUpdateUsersBatchFromValues struct {
 
 var descUpdateUsersBatchFromValues = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "UpdateUsersBatchFromValues",
+	Package:  "sqlgen_test",
 	StmtVerb: rt.VerbUpdate,
 	Segments: []string{"WITH updates(id, bonus) AS (\n  VALUES ", "\n)\nUPDATE batch_users\nSET points = batch_users.points + (SELECT u.bonus FROM updates u WHERE u.id = batch_users.id)\nWHERE ", "batch_users.id IN (SELECT u.id FROM updates u)", ""},
 	Slots: []rt.Slot{
@@ -2306,7 +2329,7 @@ func (q *Queries) UpdateUsersBatchFromValues(ctx context.Context, rows []BatchBo
 		return nil, runtime.ErrEmptySliceParam
 	}
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 2) {
-		return nil, &runtime.CollectionTooLargeError{Statement: "UpdateUsersBatchFromValues", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)}
+		return nil, &runtime.CollectionTooLargeError{Statement: "UpdateUsersBatchFromValues", Package: "sqlgen_test", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)}
 	}
 	p := paramsUpdateUsersBatchFromValues{
 		Rows: rows,
@@ -2386,7 +2409,7 @@ func (pl *Pipeline) UpdateUsersBatchFromValues(rows []BatchBonusInput) *runtime.
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandUpdateUsersBatchFromValuesParams(argBuf, sqlDialect, p)
 	if len(p.Rows) > rt.MaxRowsPerStatement(sqlDialect, 0, 2) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "UpdateUsersBatchFromValues", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 2), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "UpdateUsersBatchFromValues", Package: "sqlgen_test", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 2), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
@@ -2405,6 +2428,7 @@ type paramsInsertQuadBatch struct {
 
 var descInsertQuadBatch = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "InsertQuadBatch",
+	Package:  "sqlgen_test",
 	StmtVerb: rt.VerbInsert,
 	Segments: []string{"INSERT INTO quad_items (id, group_key, priority, created_ts)\n", "", "", ""},
 	Slots: []rt.Slot{
@@ -2546,7 +2570,7 @@ func (pl *Pipeline) InsertQuadBatch(rows []QuadInput) *runtime.ExecFuture {
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandInsertQuadBatchParams(argBuf, sqlDialect, p)
 	if len(p.Rows) > rt.MaxRowsPerStatement(sqlDialect, 0, 4) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "InsertQuadBatch", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 4), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "InsertQuadBatch", Package: "sqlgen_test", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 4), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
@@ -2611,6 +2635,7 @@ type paramsUserIDsNearScore struct {
 
 var descUserIDsNearScore = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "UserIDsNearScore",
+	Package:  "sqlgen_test",
 	StmtVerb: rt.VerbSelect,
 	Segments: []string{"SELECT id ", "FROM users\nWHERE (score = ", " OR score + 1 = ", " OR score + 2 = ", ") AND id IN (", ")", ""},
 	Slots: []rt.Slot{
@@ -2796,7 +2821,7 @@ func (pl *Pipeline) UserIDsNearScore(score int64, ids []int64) *runtime.SliceFut
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandUserIDsNearScoreParams(argBuf, sqlDialect, p)
 	if len(p.IDs) > rt.MaxRowsPerStatement(sqlDialect, 3, 1) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "UserIDsNearScore", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 3, 1), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "UserIDsNearScore", Package: "sqlgen_test", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 3, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = len(p.IDs)
@@ -2880,6 +2905,7 @@ type paramsUserEmailBytes struct {
 
 var descUserEmailBytes = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "UserEmailBytes",
+	Package:   "sqlgen_test",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT CAST(email AS BLOB) AS raw FROM users WHERE id = ?",
 	Segments:  []string{"SELECT CAST(email AS BLOB) AS raw ", "FROM users WHERE id = ", "", ""},
@@ -2994,6 +3020,7 @@ type paramsUserBioIfSet struct {
 
 var descUserBioIfSet = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "UserBioIfSet",
+	Package:     "sqlgen_test",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"id"},
@@ -3119,6 +3146,7 @@ type paramsUserEmailOnly struct {
 
 var descUserEmailOnly = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "UserEmailOnly",
+	Package:   "sqlgen_test",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT email FROM users WHERE id = ?",
 	Segments:  []string{"SELECT email ", "FROM users WHERE id = ", "", ""},
@@ -3247,6 +3275,7 @@ type paramsUserRoleCountsIn struct {
 
 var descUserRoleCountsIn = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "UserRoleCountsIn",
+	Package:  "sqlgen_test",
 	StmtVerb: rt.VerbSelect,
 	Segments: []string{"SELECT ", " ", "FROM users WHERE id IN (", ") GROUP BY role", ""},
 	Slots: []rt.Slot{
@@ -3343,7 +3372,7 @@ func scanUserRoleCountsInRow(scanner interface{ Scan(...any) error }, dst *UserR
 func (q *Queries) UserRoleCountsIn(ctx context.Context, ids []int64, selectCols ...UserRoleCountsInCols) ([]UserRoleCountsInRow, error) {
 	totalRows := len(ids)
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 1) {
-		return nil, &runtime.CollectionTooLargeError{Statement: "UserRoleCountsIn", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)}
+		return nil, &runtime.CollectionTooLargeError{Statement: "UserRoleCountsIn", Package: "sqlgen_test", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)}
 	}
 	p := paramsUserRoleCountsIn{
 		IDs:        ids,
@@ -3385,7 +3414,7 @@ func (q *Queries) UserRoleCountsInSeq(ctx context.Context, ids []int64, selectCo
 			return
 		}
 		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 1) {
-			yield(zero, &runtime.CollectionTooLargeError{Statement: "UserRoleCountsIn", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)})
+			yield(zero, &runtime.CollectionTooLargeError{Statement: "UserRoleCountsIn", Package: "sqlgen_test", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)})
 			return
 		}
 		p := paramsUserRoleCountsIn{
@@ -3455,7 +3484,7 @@ func (pl *Pipeline) UserRoleCountsIn(ids []int64, selectCols ...UserRoleCountsIn
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandUserRoleCountsInParams(argBuf, sqlDialect, p)
 	if len(p.IDs) > rt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "UserRoleCountsIn", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "UserRoleCountsIn", Package: "sqlgen_test", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = len(p.IDs)
@@ -3478,6 +3507,7 @@ type paramsTopUsersIn struct {
 
 var descTopUsersIn = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "TopUsersIn",
+	Package:     "sqlgen_test",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"id"},
@@ -3554,7 +3584,7 @@ func scanTopUsersInRow(scanner interface{ Scan(...any) error }, dst *int64, colM
 func (q *Queries) TopUsersIn(ctx context.Context, ids []int64) ([]int64, error) {
 	totalRows := len(ids)
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 1) {
-		return nil, &runtime.CollectionTooLargeError{Statement: "TopUsersIn", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)}
+		return nil, &runtime.CollectionTooLargeError{Statement: "TopUsersIn", Package: "sqlgen_test", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)}
 	}
 	p := paramsTopUsersIn{
 		IDs: ids,
@@ -3595,7 +3625,7 @@ func (q *Queries) TopUsersInSeq(ctx context.Context, ids []int64) iter.Seq2[int6
 			return
 		}
 		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 1) {
-			yield(zero, &runtime.CollectionTooLargeError{Statement: "TopUsersIn", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)})
+			yield(zero, &runtime.CollectionTooLargeError{Statement: "TopUsersIn", Package: "sqlgen_test", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)})
 			return
 		}
 		p := paramsTopUsersIn{
@@ -3663,7 +3693,7 @@ func (pl *Pipeline) TopUsersIn(ids []int64) *runtime.SliceFuture[int64] {
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandTopUsersInParams(argBuf, sqlDialect, p)
 	if len(p.IDs) > rt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "TopUsersIn", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "TopUsersIn", Package: "sqlgen_test", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = len(p.IDs)
@@ -3685,6 +3715,7 @@ type paramsBumpUsersByIDs struct {
 
 var descBumpUsersByIDs = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "BumpUsersByIDs",
+	Package:  "sqlgen_test",
 	StmtVerb: rt.VerbUpdate,
 	Segments: []string{"UPDATE batch_users SET points = points + ", " WHERE ", "id IN (", ")", ""},
 	Slots: []rt.Slot{
@@ -3819,7 +3850,7 @@ func (pl *Pipeline) BumpUsersByIDs(bonus int64, ids []int64) *runtime.ExecFuture
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandBumpUsersByIDsParams(argBuf, sqlDialect, p)
 	if len(p.IDs) > rt.MaxRowsPerStatement(sqlDialect, 1, 1) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "BumpUsersByIDs", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 1, 1), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "BumpUsersByIDs", Package: "sqlgen_test", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 1, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = len(p.IDs)
@@ -3888,6 +3919,7 @@ type paramsDeleteQuadsByKeys struct {
 
 var descDeleteQuadsByKeys = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "DeleteQuadsByKeys",
+	Package:  "sqlgen_test",
 	StmtVerb: rt.VerbDelete,
 	Segments: []string{"DELETE FROM quad_items WHERE ", "(group_key, id) IN (", ")", ""},
 	Slots: []rt.Slot{
@@ -3995,7 +4027,7 @@ func (pl *Pipeline) DeleteQuadsByKeys(keys []QuadDelKey) *runtime.ExecFuture {
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandDeleteQuadsByKeysParams(argBuf, sqlDialect, p)
 	if len(p.Keys) > rt.MaxRowsPerStatement(sqlDialect, 0, 2) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "DeleteQuadsByKeys", Items: len(p.Keys), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 2), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "DeleteQuadsByKeys", Package: "sqlgen_test", Items: len(p.Keys), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 2), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Keys)
@@ -4064,6 +4096,7 @@ type QuadIDsByKeysParams struct {
 
 var descQuadIDsByKeys = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "QuadIDsByKeys",
+	Package:  "sqlgen_test",
 	StmtVerb: rt.VerbSelect,
 	Segments: []string{"SELECT id ", "FROM quad_items WHERE (group_key, id) IN (", ")", ""},
 	Slots: []rt.Slot{
@@ -4228,7 +4261,7 @@ func (pl *Pipeline) QuadIDsByKeys(p QuadIDsByKeysParams) *runtime.SliceFuture[in
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandQuadIDsByKeysParams(argBuf, sqlDialect, p)
 	if len(p.Keys) > rt.MaxRowsPerStatement(sqlDialect, 0, 2) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "QuadIDsByKeys", Items: len(p.Keys), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 2), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "QuadIDsByKeys", Package: "sqlgen_test", Items: len(p.Keys), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 2), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Keys)
@@ -4386,6 +4419,7 @@ type PageQuadParams struct {
 
 var descPageQuad = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:       "PageQuad",
+	Package:    "sqlgen_test",
 	StmtVerb:   rt.VerbSelect,
 	TopOrderBy: true,
 	SortKeys:   []string{"group_key", "priority", "created_ts", "id"},
@@ -4560,6 +4594,7 @@ type paramsFwdInsertOrder struct {
 
 var descFwdInsertOrder = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:         "FwdInsertOrder",
+	Package:      "sqlgen_test",
 	StmtVerb:     rt.VerbInsert,
 	HasReturning: true,
 	StaticSQL:    "INSERT INTO fwd_orders (customer, total) VALUES (?, ?) RETURNING id",
@@ -4670,6 +4705,7 @@ type paramsFwdInsertOrderPlain struct {
 
 var descFwdInsertOrderPlain = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "FwdInsertOrderPlain",
+	Package:   "sqlgen_test",
 	StmtVerb:  rt.VerbInsert,
 	StaticSQL: "INSERT OR IGNORE INTO fwd_orders (id, customer, total) VALUES (?, ?, ?)",
 	Segments:  []string{"INSERT OR IGNORE INTO fwd_orders (id, customer, total) ", "", ", ", ", ", "", ""},
@@ -4747,6 +4783,7 @@ type paramsFwdInsertOrders struct {
 
 var descFwdInsertOrders = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "FwdInsertOrders",
+	Package:  "sqlgen_test",
 	StmtVerb: rt.VerbInsert,
 	Segments: []string{"INSERT INTO fwd_orders (customer, total) ", "", "", ""},
 	Slots: []rt.Slot{
@@ -4857,7 +4894,7 @@ func (pl *Pipeline) FwdInsertOrders(rows []FwdOrderRow) *runtime.ExecFuture {
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandFwdInsertOrdersParams(argBuf, sqlDialect, p)
 	if len(p.Rows) > rt.MaxRowsPerStatement(sqlDialect, 0, 2) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "FwdInsertOrders", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 2), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "FwdInsertOrders", Package: "sqlgen_test", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 2), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
@@ -4921,6 +4958,7 @@ type paramsFwdOrderByCustomer struct {
 
 var descFwdOrderByCustomer = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "FwdOrderByCustomer",
+	Package:     "sqlgen_test",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"id"},
@@ -5041,6 +5079,7 @@ type paramsFwdInsertLine struct {
 
 var descFwdInsertLine = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "FwdInsertLine",
+	Package:   "sqlgen_test",
 	StmtVerb:  rt.VerbInsert,
 	StaticSQL: "INSERT INTO fwd_lines (order_id, sku, qty) VALUES (?, ?, ?)",
 	Segments:  []string{"INSERT INTO fwd_lines (order_id, sku, qty) ", "", ", ", ", ", "", ""},
@@ -5129,6 +5168,7 @@ type FwdInsertLineStructParams struct {
 
 var descFwdInsertLineStruct = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "FwdInsertLineStruct",
+	Package:  "sqlgen_test",
 	StmtVerb: rt.VerbInsert,
 	Segments: []string{"INSERT INTO fwd_lines (order_id, sku, qty) ", "", ", ", ", ", "", ""},
 	Slots: []rt.Slot{
@@ -5214,6 +5254,7 @@ type FwdCountLinesParams struct {
 
 var descFwdCountLines = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "FwdCountLines",
+	Package:  "sqlgen_test",
 	StmtVerb: rt.VerbSelect,
 	Segments: []string{"SELECT COUNT(*) AS n ", "FROM fwd_lines WHERE order_id = ", " ", "", ""},
 	Slots: []rt.Slot{
@@ -5351,6 +5392,7 @@ type paramsFwdLineSkus struct {
 
 var descFwdLineSkus = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "FwdLineSkus",
+	Package:     "sqlgen_test",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"sku"},

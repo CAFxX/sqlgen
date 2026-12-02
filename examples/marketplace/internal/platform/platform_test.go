@@ -24,7 +24,7 @@ func TestTenantContextDoesNotLeakAcrossPooledConnections(t *testing.T) {
 	ctx := context.Background()
 
 	var seen *runtime.RowFuture[*int64]
-	if err := app.Write(ctx, 42, func(p *platform.Pipeline) error {
+	if err := app.Write(ctx, 42, func(p *runtime.Pipeline) error {
 		seen = platform.CurrentTenant(p)
 		return nil
 	}); err != nil {
@@ -44,7 +44,7 @@ func TestTenantContextDoesNotLeakAcrossPooledConnections(t *testing.T) {
 	}
 
 	var after *runtime.RowFuture[*int64]
-	if err := app.Control(ctx, func(p *platform.Pipeline) error {
+	if err := app.Control(ctx, func(p *runtime.Pipeline) error {
 		after = platform.CurrentTenant(p)
 		return nil
 	}); err != nil {
@@ -52,5 +52,49 @@ func TestTenantContextDoesNotLeakAcrossPooledConnections(t *testing.T) {
 	}
 	if got, err := after.Get(); err != nil || got != nil {
 		t.Fatalf("an unscoped transaction sees tenant %v, %v; want none", got, err)
+	}
+}
+
+type serializationFailure struct{}
+
+func (serializationFailure) Error() string    { return "forced serialization failure" }
+func (serializationFailure) SQLState() string { return "40001" }
+
+// InTx hands out one retried, tenant-scoped transaction: a retryable failure re-runs the callback as a whole in a
+// new transaction (the tenant scope queued again, the first attempt's writes gone), and the tenant context is
+// the transaction's, never the pool's.
+func TestInTxRetriesTheScopeAsAWhole(t *testing.T) {
+	d := testpg.Get(t)
+	pool := d.Open(t, platform.RoleApp, true)
+	app := platform.New(pool)
+	defer app.Close()
+	ctx := context.Background()
+
+	attempts := 0
+	var rows int
+	err := app.InTx(ctx, 42, func(tx *sql.Tx) error {
+		attempts++
+		var tenant string
+		if err := tx.QueryRowContext(ctx, "SELECT current_setting('app.tenant_id')").Scan(&tenant); err != nil || tenant != "42" {
+			t.Errorf("attempt %d: tenant = %q, %v; want 42", attempts, tenant, err)
+		}
+		// A temporary table lives and dies with the transaction: the failed attempt's rows must not survive it.
+		if _, err := tx.ExecContext(ctx, "CREATE TEMPORARY TABLE scope_probe (n int) ON COMMIT DROP"); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO scope_probe VALUES (1)"); err != nil {
+			return err
+		}
+		if attempts == 1 {
+			return serializationFailure{}
+		}
+		return tx.QueryRowContext(ctx, "SELECT count(*) FROM scope_probe").Scan(&rows)
+	})
+	if err != nil || attempts != 2 || rows != 1 {
+		t.Fatalf("err = %v, attempts = %d, rows = %d; want one retry and one row", err, attempts, rows)
+	}
+	var raw sql.NullString
+	if err := pool.QueryRowContext(ctx, "SELECT current_setting('app.tenant_id', true)").Scan(&raw); err != nil || raw.String != "" {
+		t.Fatalf("tenant context leaked to the pool: %q, %v", raw.String, err)
 	}
 }

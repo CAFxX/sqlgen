@@ -9,7 +9,7 @@
 Everything below is the whole surface; each item has one spelling and the sections that follow detail it.
 
 - **YAML file keys**: `package`, `out`, `dialect` (`postgres` | `cockroachdb` | `mysql` | `mariadb` | `sqlite`, required), `extra_imports`, `statements`.
-- **Statement keys**: `name`, `kind` (`exec` | `one` | `many` | `subquery`), `sql`, `result_type` (names the row struct: an exported identifier, never a predeclared type), `args` (`auto` | `positional` | `struct`).
+- **Statement keys**: `name`, `kind` (`exec` | `one` | `many` | `subquery`), `sql`, `result_type` (names the row struct: an exported identifier, never a predeclared type), `args` (`auto` | `positional` | `struct`), `doc` (free text: the Go doc comment of the statement's methods).
 - **Token grammar inside `sql`** (placeholders are never written by hand):
   - output column `col:Type`, `expr AS alias:Type`, nullable `*Type`; one unconditional column and no `result_type` returns the value itself.
   - parameter `:name:Type`, repeat of an earlier parameter `:name`, 1D slice `:name:[]Type` (optionally `ASC` / `DESC` to presort), tuple slice `:rows:[]Struct(Field:Type [ASC|DESC] [::cast], ...)`.
@@ -19,13 +19,13 @@ Everything below is the whole surface; each item has one spelling and the sectio
   - `one`: `q.Name(ctx, ...) (Row, error)`. `many`: `q.Name(ctx, ...) ([]Row, error)` and `q.NameSeq(ctx, ...) iter.Seq2[Row, error]`; when chunked also `NameStream` / `NameStreamSeq`.
   - `subquery` statements and `one` / `many` statements that are a `SELECT` (also `WITH ... SELECT`): package-level `NameQuery(...) runtime.Query` (compose into `:sub:sqlgen.Query` slots; a data-modifying `INSERT`/`UPDATE`/`DELETE ... RETURNING` gets none, engines reject it inside `IN (...)`); every non-`subquery` kind: `p.Name(...)` returning a future (`ExecFuture`, `RowFuture[T]`, `SliceFuture[T]`).
   - types and helpers (every per-statement name starts with the statement's name, so typing `Name` completes all of them): `Row` struct, `NameParams` (struct style); the projection mask type `NameCols` with its constants `NameCol<X>` / `NameColsAll` (trailing `selectCols ...NameCols`, or a `SelectCols NameCols` field; only for statements that have the projection, i.e. two or more unconditional output columns); per statement with `sqlgen.Order`: the order type `NameOrder`, built by `NameOrderOf(NameOrderBy<Col>.Asc(), ...)` (terms `NameOrderTerm`, columns `NameOrderCol`); with a `sqlgen.Seek` also the cursor type `NameSeek`, built by `NameSeekAfter(row, order)` or, from decoded values, `NameSeekAt(order, NameSeekKey{...})`. A mask, an order and a cursor belong to their statement: another statement's does not compile (section 2.6).
-  - on every `*Queries`: `WithTx(tx)`, `InTx(ctx, opts, fn, ...runtime.TxOption)`, `Pipeline(ctx)`, `PipelineTx(ctx, opts, fn, ...)`, `WithPrepared(bool)`, `CacheStats()`, `Close()`; package-level `New(db, ...runtime.CacheOption)`.
+  - on every `*Queries`: `WithTx(tx)`, `Tx()` (the transaction of an `InTx` callback or a `WithTx` view, for other packages to join), `InTx(ctx, opts, fn, ...runtime.TxOption)`, `Pipeline(ctx)`, `PipelineTx(ctx, opts, fn, ...)`, `WithPrepared(bool)`, `CacheStats()`, `Close()`; package-level `New(db, ...runtime.CacheOption)`.
 - **Commands**: `sqlgen` (generate, `-check`) and `sqlgen-verify` (check the configuration against a database, module `github.com/CAFxX/sqlgen/verify`).
 - **Runtime user API** (import `github.com/CAFxX/sqlgen/runtime`; the generated file declares no aliases):
   - reading: `AppendTo`, `FromSlice`, `FromSeq`, `MapSeq2` (rows are consumed with range-over-func).
   - values: `Query`, `Arg` and `Val` (pipeline value forwarding). (A statement's column mask, order and cursor are generated types of the statement, `NameCols`, `NameOrder` and `NameSeek`; none of them is a `runtime` type.)
   - transactions: `WithTxRetry`, `DefaultRetryPolicy`, `TxRetryPolicy`.
-  - pipelines: futures (`ExecFuture`, `RowFuture`, `SliceFuture`: `Rows{Eq,Gt,Ge,Lt,Le}`, `Found`, `NotFound`, `AssertRows`, `AssertFound`, `Label`, `WhereCol`, `Result`, `Get`), `PipelineCond` (`And`, `Or`, `Not`), `p.If(cond, fn).ElseIf(cond, fn).Else(fn)` (`IfChain`: `Taken(i)`, `Skipped`), `p.Abort`, `p.Flush`, `AssertionError`.
+  - pipelines: futures (`ExecFuture`, `RowFuture`, `SliceFuture`: `Rows{Eq,Gt,Ge,Lt,Le}`, `Found`, `NotFound`, `AssertRows`, `AssertFound`, `Label`, `WhereCol`, `Result`, `Get`), `PipelineCond` (`And`, `Or`, `Not`), `p.If(cond, fn).ElseIf(cond, fn).Else(fn)` (`IfChain`: `Taken(i)`, `Skipped`), `p.Abort`, `p.Flush`, `AssertionError`; `runtime.Pipeline`, the handle shared by every generated package (`pl.Runtime()` gives it, `WrapPipeline` takes it) with its own `If` and `Abort`, for code that is not written against one package.
   - cache: `WithMaxPreparedStmts`, `WithMaxSQLVariants`, `WithMaxBatchParams`, `CacheStats`; drivers: `WrapConnector` and the `pgxwire` / `mysqlwire` modules.
   - errors: the `Err...` sentinels and the error types `AssertionError`, `ArgError`, `CollectionTooLargeError`, `CommitError`, `PipelineRanError`.
   - Everything else the generated code needs lives in `github.com/CAFxX/sqlgen/runtime/rt`, a package for generated code and wire drivers only (no API promise: it may change in any release; applications never import it).
@@ -131,11 +131,15 @@ statements:
     kind: one                                   # Required: "exec" | "one" | "many" | "subquery"
     result_type: Account                        # Optional exported row struct name for "one"/"many" (default: "<Name>Row"); never a predeclared type
     args: auto                                  # Optional argument style: auto (default) | positional | struct (section 2.2)
+    doc: |                                      # Optional free text: the Go doc comment of the statement's generated methods
+      GetAccount returns one account of an organization.
     sql: |                                      # Output columns and parameters are typed inline (section 2)
       SELECT id:int64, balance:int64, status:string
       FROM accounts
       WHERE org_id = :org_id:int64 AND id = :account_id:int64
 ```
+
+`doc:` is the statement's documentation, free text (a YAML `|` block for several lines). The generator writes it, trimmed, as the Go doc comment of every method the statement generates: the `*Queries` method and its `Seq` / `Stream` / `StreamSeq` forms, the `Pipeline` method and the `<Name>Query` constructor (the variants add a first line saying which form they are). A package that re-exports a statement therefore keeps its documentation without writing a forwarding method for it, and the text lives with the SQL it describes. A statement without `doc:` gets no comment on its own methods, as before; `sqlgen-verify` ignores the key.
 
 Statement names are exported Go identifiers: `name: getAccount` is rejected at generate time (`must be an exported Go identifier`), as are names that collide with generated methods. The `out:` directory is created if it does not exist.
 
@@ -650,7 +654,7 @@ insertedCount, _ := res.RowsAffected()
 
 ---
 
-### 3.3. Transactions & Automatic Retries (`WithTx`, `InTx`, `WithTxRetry`)
+### 3.3. Transactions & Automatic Retries (`WithTx`, `InTx`, `Tx`, `WithTxRetry`)
 
 #### Manual `*sql.Tx` Binding
 
@@ -678,6 +682,33 @@ err := q.InTx(ctx, nil, func(txQ *Queries) error {
 
 - `runtime.WithTxRetry(policy runtime.TxRetryPolicy)` automatically retries the entire transaction closure with exponential backoff + full jitter when the database returns a transient serialization failure (`SQLSTATE 40001`), deadlock (`SQLSTATE 40P01`, MySQL `1213`), a TiDB optimistic write conflict (`9007`, `8022`), or lock timeout (`SQLSTATE 55P03`, MySQL `1205`, SQLite `SQLITE_BUSY` / `SQLITE_LOCKED`).
 - **Ambiguous Commit Protection**: If a network drop (`driver.ErrBadConn`, `io.EOF`, `net.Error`) occurs *during* `tx.Commit()`, `InTx` **never** retries automatically because the transaction may have already committed on the server.
+
+#### Several generated packages in one transaction (`Tx`)
+
+Packages generated separately (section 3.4, "Several generated packages in one pipeline") share one retried transaction scope: one package's `InTx` owns it, and the others join it with `WithTx` on the transaction that `Tx()` returns (the `*sql.Tx` of an `InTx` callback's `*Queries` or of a `WithTx` view; `nil` outside a transaction).
+
+```go
+err := ordersQ.InTx(ctx, nil, func(o *orders.Queries) error { // orders: the outermost scope, owns commit, rollback and retries
+    cat := catalogQ.WithTx(o.Tx())                               // catalog joins it
+    defer cat.Close()                                            // releases the view's statements
+    if _, err := cat.Reserve(ctx, 2, "SKU-1"); err != nil {      // plain methods of every package
+        return err
+    }
+    var order *runtime.RowFuture[int64]
+    err := o.PipelineTx(ctx, nil, func(p *orders.Pipeline) error { // steps of any package, flushed inside the scope
+        order = p.CreateOrder(buyerID).AssertFound()
+        catalog.WrapPipeline(p.Runtime()).Reserve(1, "SKU-2").AssertRows(1)
+        return nil
+    })
+    if err != nil {
+        return err
+    }
+    id, _ := order.Get() // Go reads the answer and decides what the scope does next
+    return recordAudit(ctx, o.Tx(), id)
+}, runtime.WithTxRetry(runtime.DefaultRetryPolicy()))
+```
+
+A serialization failure or deadlock anywhere in the callback, from any package, re-runs the callback as a whole in a new transaction: the first attempt's work of every package is rolled back and nothing is done twice. `InTx`, `PipelineTx` and `Pipeline` of a package that joined the scope (`WithTx`, or the `*Queries` of an enclosing `InTx`) run in it without a transaction of their own: the outermost `InTx` owns the retries, the commit, the rollback and the isolation level, so a retry option passed to a joined `InTx` is not used and `txOpts` must be `nil` (anything else returns `runtime.ErrInvalidArgument`, since the transaction's isolation level and read-only mode cannot change). A joined `InTx` has no savepoint: its writes belong to the scope, and when it returns an error the scope's callback decides; if the callback carries on, they commit with the rest. A joined view holds the statements it prepared until its `Close` (or until it is garbage collected), so close each one when the callback is done with it; a view used after the transaction ended returns `sql.ErrTxDone`. A pipeline flushed in the scope runs as in any transaction you began (section 3.4, "Known divergences": a failed assertion leaves the transaction usable, and where the paths differ for a caught error the register says how): one round trip per flush on `pgxwire` (the transaction's `BEGIN` and `COMMIT` are the scope's), the sequential path on `mysqlwire` (`FallbackUserTx`). When every step of the transaction can be queued without reading an answer in Go, `PipelineTx` on the owner is the cheaper form: one round trip for the whole transaction.
 
 ---
 
@@ -965,7 +996,7 @@ err := q.PipelineTx(ctx, nil, func(p *Pipeline) error {
    - **One mechanism for "this operation did not run"**: reading a future whose operation sits in an untaken `If`/`Else` branch returns `runtime.ErrBranchNotTaken` (test it with `errors.Is`); there is no separate `Skipped()` on futures. `ch.Skipped()` is about the chain (it is inside an outer untaken branch), which has no error to carry the answer.
    - **Empty `VALUES` operations**: queuing an `INSERT ... VALUES` statement with an empty collection (section 2.3) queues an operation that sends no SQL: its future reports zero rows affected / no rows (a `Found()`/`RowsGt(0)` condition over it is false, `NotFound()` is true; `AssertRows(0)` holds), it is never handed to `pgxwire` / `mysqlwire`, and the other operations of the pipeline still run in one round trip. A pipeline in which an empty operation carries an assertion or a condition runs on the sequential path (counted in `CacheStats.SequentialPipelines`) so that the assertion and condition are evaluated in order; a pipeline made only of empty operations sends nothing at all. A failing assertion on an empty operation (say `AssertFound()`) fails the pipeline with a `*runtime.AssertionError` (got 0) before anything is sent, and the operation's own future reports that same error, like the future of any other failing operation.
    - `p.Abort(err)`: when reached inside an active branch, aborts the pipeline, returning `err` from `PipelineTx` / `Flush` (the transaction is rolled back only inside `PipelineTx` or a standalone `Pipeline`; see below).
-3. **Assertion errors**: a failed assertion returns a `*runtime.AssertionError` (`errors.Is(err, runtime.ErrAssertionFailed)` is true; use `errors.As` to read the fields `Statement`, `Op`, `Label`, `Want`, `Got`, `GotKnown`). `Op` says *which* queued operation failed when one pipeline queues the same statement several times: it is the operation's 0-based position in the pipeline's queue (every `p.<Stmt>(...)` call and every `p.Abort` counts, in queue order, inside `If` branches too, taken or not). `Label` is an optional caller tag set with `.Label("...")` on any future (chainable: `p.Reserve(sku, qty).Label("cart line 3").AssertFound()`). The message names the statement, the operation, its label if any and the expected count, for example `sqlgen: pipeline assertion failed on statement "Reserve", operation 3 ("cart line 3"): expected 1 rows affected, got 0`. `Op` and `Label` are the same on the single-round-trip and the sequential path. On the single-roundtrip wire path the guard's error carries the actual row count too, so `Got` / `GotKnown` and the message are the same on both paths. Only the guard's own, marked error is translated: a genuine database error of one of your statements (an integer overflow, a unique violation, ...) that happens to carry an assertion is returned as that database error, identically on both paths.
+3. **Assertion errors**: a failed assertion returns a `*runtime.AssertionError` (`errors.Is(err, runtime.ErrAssertionFailed)` is true; use `errors.As` to read the fields `Statement`, `Package`, `Op`, `Label`, `Want`, `Got`, `GotKnown`). `Statement` is the statement's name as in the YAML and `Package` the name of the generated package that owns it (its `package:` key), so a failure in a pipeline that queues the statements of several packages says which one failed: `Package` and `Statement` together are the machine-readable identity, and the message prints them as `package.Statement`. (`ArgError` has the same pair for the consuming statement and `ProducerPackage` next to `Producer`; `PipelineRanError` and `CollectionTooLargeError` have `Package` too, and every other message that quotes a statement quotes `"package.Statement"`.) Two generated packages with the same `package:` name and a statement of the same name have the same identity in an error; name each package after its module. `Op` says *which* queued operation failed when one pipeline queues the same statement several times: it is the operation's 0-based position in the pipeline's queue (every `p.<Stmt>(...)` call and every `p.Abort` counts, in queue order, inside `If` branches too, taken or not). `Label` is an optional caller tag set with `.Label("...")` on any future (chainable: `p.Reserve(sku, qty).Label("cart line 3").AssertFound()`). The message names the statement, the operation, its label if any and the expected count, for example `sqlgen: pipeline assertion failed on statement "catalog.Reserve", operation 3 ("cart line 3"): expected 1 rows affected, got 0`. `Op` and `Label` are the same on the single-round-trip and the sequential path. On the single-roundtrip wire path the guard's error carries the actual row count too, so `Got` / `GotKnown` and the message are the same on both paths. Only the guard's own, marked error is translated: a genuine database error of one of your statements (an integer overflow, a unique violation, ...) that happens to carry an assertion is returned as that database error, identically on both paths.
 4. **Who rolls back**:
    - `PipelineTx(ctx, opts, fn)` and a standalone `q.Pipeline(ctx)` (which runs in its own implicit transaction): a failed assertion, `Abort`, or any other error rolls the transaction back automatically; nothing the pipeline wrote is committed. The one exception is on the single-round-trip path: an error reading a result into Go after the batch's `COMMIT` succeeded (it wraps `runtime.ErrCommittedResultUnreadable`; the writes are committed, see "Failure semantics" above and "Known divergences", row 10).
    - A pipeline on a **user-managed transaction** (`q.WithTx(tx).Pipeline(ctx).Flush()`): the pipeline never rolls the transaction back, and a failed assertion or `Abort` leaves it **usable on both paths**. `Flush` returns the error; the writes of the operations *before* the failing one (and everything else done on `tx`) stay in the open transaction; the operations after it never run; the caller then calls `tx.Rollback()` or deliberately `tx.Commit()`. One difference remains, by construction ("Known divergences", row 1): sequentially the failing operation has already run when its assertion is checked in Go, so its own effect (say an update that touched 2 rows where 1 was asserted) also stays; on the single-round-trip path the guard fails that statement on the server, whose effect is therefore discarded. To keep the transaction alive pgxwire (mysqlwire runs these pipelines sequentially: row 11) takes a `SAVEPOINT` before each guarded operation (inside the same batch, so no extra round-trip on success), releases it at the end of the batch, and on a guard failure rolls back to it, which costs one extra round-trip on that error path only. A *database* error raised by one of your own statements (a unique violation, a deadlock, ...) is not a guard failure: on PostgreSQL and CockroachDB it aborts the transaction on both paths (further commands fail with SQLSTATE 25P02 until you roll back), exactly as it does without sqlgen; MySQL, MariaDB and SQLite keep the transaction open.
@@ -1007,7 +1038,7 @@ err := q.PipelineTx(ctx, nil, func(p *store.Pipeline) error {
 - `fut.Arg()` on a `*runtime.RowFuture[T]` of a statement with exactly **one output column** (`RETURNING id:int64`, `SELECT COUNT(*) AS n:int64`): that column's value (calling it twice returns the same value; a statement with several columns fails the pipeline with `runtime.ErrInvalidArgument`);
 - `fut.LastInsertIDArg()` on a `*runtime.ExecFuture` (MySQL, MariaDB, TiDB, SQLite): the `AUTO_INCREMENT` id the `INSERT` generated, as an `Arg[int64]`. The `$N` dialect has none (use `RETURNING` and `Arg()`); queuing it there fails the pipeline with `runtime.ErrInvalidArgument`.
 
-`arg.Forwarded()` tells the two apart. The producer's type must be the consumer's `T`: the compiler checks it.
+The runtime tells a forwarded value from a plain one itself: there is nothing to call. The producer's type must be the consumer's `T`: the compiler checks it.
 
 **Semantics** (the same on the sequential and on both single-round-trip paths, asserted by a differential test on every engine):
 
@@ -1046,7 +1077,16 @@ func WrapPipeline(p *runtime.Pipeline) *Pipeline     // this package's view of a
 func (pl *Pipeline) Runtime() *runtime.Pipeline      // the pipeline to hand to another package's WrapPipeline
 ```
 
-A view queues this package's typed operations on the pipeline it wraps, in queue order, with every pipeline rule: futures, `Arg[T]` forwarding between packages, assertions, `If` / `ElseIf` / `Else` (wrap the arm's handle to queue another package's operations in that arm), `Abort`, the check that a value is not forwarded from another pipeline, and `ErrPipelineRan` after the pipeline ran. The view has no database, transaction or cache of its own: the package that made the pipeline owns them, its `PipelineTx` (or `Flush`) runs everything, and the view's `Flush` returns `runtime.ErrInvalidArgument`. An operation of a package generated for another engine than the pipeline's (a `mysql` package on a `sqlite` pipeline) fails the pipeline with `runtime.ErrInvalidArgument` before anything is sent.
+A view queues this package's typed operations on the pipeline it wraps, in queue order, with every pipeline rule: futures, `Arg[T]` forwarding between packages, assertions, `If` / `ElseIf` / `Else` (wrap the arm's handle to queue another package's operations in that arm), `Abort`, the check that a value is not forwarded from another pipeline, and `ErrPipelineRan` after the pipeline ran.
+
+**The shared handle.** `runtime.Pipeline` is the one pipeline handle every package agrees on, so code that belongs to none of them (an application layer composing several modules' steps, or a module's own multi-statement step) holds a `*runtime.Pipeline` and needs no generated type: it has `If(cond, fn func(*runtime.Pipeline)) *runtime.IfChain[*runtime.Pipeline]` (with `ElseIf`, `Else`, `Taken`, `Skipped`) and `Abort(err)`, with the rules of the typed ones, and the arm's closure receives a `*runtime.Pipeline` again. The generated `Pipeline.If` stays for code written against one package: its arms receive that package's typed `Pipeline`, so the arm calls the package's statements directly.
+
+| You are writing | Hold | Branch with |
+| :--- | :--- | :--- |
+| statements of one package (a module's own queries, a single-package program) | the generated `*Pipeline` | `pl.If(cond, func(pl *Pipeline) {...})` |
+| a step that other packages' steps run beside (an orchestrator, a module's step taking the pipeline as an argument) | `*runtime.Pipeline` | `p.If(cond, func(p *runtime.Pipeline) {...})`, with `pkg.WrapPipeline(p)` to queue a package's statements |
+
+The two spellings are one chain: the same misuse is refused with the same errors (a closed arm's handle, the outer handle while an arm runs, a condition of another pipeline, a statement of another engine), whichever you use, and a condition made by one package's future works on the other's `If`. The shared handle cannot flush: whoever made the pipeline (`PipelineTx`, or the `Pipeline` whose `Runtime()` it is) runs it. A nil or zero `*runtime.Pipeline` panics on `If` and `Abort`, as `WrapPipeline` does. The view has no database, transaction or cache of its own: the package that made the pipeline owns them, its `PipelineTx` (or `Flush`) runs everything, and the view's `Flush` returns `runtime.ErrInvalidArgument`. An operation of a package generated for another engine than the pipeline's (a `mysql` package on a `sqlite` pipeline) fails the pipeline with `runtime.ErrInvalidArgument` before anything is sent.
 
 Two packages, `catalog` and `orders`, generated separately for `postgres`:
 
@@ -1096,6 +1136,21 @@ err = ordersQ.PipelineTx(ctx, nil, func(p *orders.Pipeline) error {
     })
     return nil
 })
+```
+
+The same transaction written as a step of an application layer that holds only the shared handle (`orders.WrapPipeline` and `catalog.WrapPipeline` queue each package's statements; the arm's closure receives the shared handle again):
+
+```go
+func PlaceOrder(p *runtime.Pipeline, buyerID int64) {
+    reserved := catalog.WrapPipeline(p).Reserve(2, "SKU-1")
+    p.If(reserved.Found(), func(p *runtime.Pipeline) {
+        o := orders.WrapPipeline(p)
+        order := o.CreateOrder(buyerID).AssertFound()
+        o.AddLine(order.Arg(), "SKU-1", 2).AssertRows(1)
+    }).Else(func(p *runtime.Pipeline) { p.Abort(ErrOutOfStock) })
+}
+
+err = ordersQ.PipelineTx(ctx, nil, func(pl *orders.Pipeline) error { PlaceOrder(pl.Runtime(), buyerID); return nil })
 ```
 
 **Cache identity.** Every generated statement gets a process-wide id when its package is initialised (a call in the generated file), and the cache keys and the shape tags of composed queries are built from it. Statements of different packages therefore never share a cache entry, even when they have the same name, position and parameters. An operation queued on a view is cached in the owner's statement cache under that same exact key. It does not use the prepared-statement fast slot of its own package, which belongs to another cache. A statement whose key cannot be packed exactly is looked up by its rendered SQL: one that composes a query that itself composes queries, a shape too large to pack, or more than 32767 registered statements in one process (16383 for a composed query's tag). `CacheStats.SQLKeyed` counts these lookups. No hash is ever treated as an identity.
@@ -1151,7 +1206,7 @@ Every generated file declares the same fixed set of exported top-level names in 
 
 The generated file never re-declares runtime symbols: everything user-facing from the runtime (`runtime.Query`, `runtime.WithTxRetry`, `runtime.DefaultRetryPolicy`, `runtime.PipelineCond`, `runtime.ExecFuture`, `runtime.IfChain`, ...) is spelled `runtime.X` in application code, which imports `github.com/CAFxX/sqlgen/runtime` itself. For example `q.InTx(ctx, nil, fn, runtime.WithTxRetry(runtime.DefaultRetryPolicy()))` (the mask, order and cursor of a statement are not runtime types: they are the statement's own `<Stmt>Cols`, `<Stmt>Order` and `<Stmt>Seek`, section 2.6).
 
-**Method names generated on `*Queries` and `*Pipeline`** that a statement name must avoid (`reservedStatementNames`): `CacheStats`, `Close`, `If`, `InTx`, `Pipeline`, `PipelineTx`, `WithPrepared`, `WithTx`, `Abort`, `Flush` and `Runtime`. A statement becomes a method with its own name on both `*Queries` and `*Pipeline`, so it must not shadow any of them. (The generated `Pipeline` keeps the pipeline it queues on in an unexported field: no runtime method is promoted onto it.)
+**Method names generated on `*Queries` and `*Pipeline`** that a statement name must avoid (`reservedStatementNames`): `CacheStats`, `Close`, `If`, `InTx`, `Pipeline`, `PipelineTx`, `WithPrepared`, `WithTx`, `Tx`, `Abort`, `Flush` and `Runtime`. A statement becomes a method with its own name on both `*Queries` and `*Pipeline`, so it must not shadow any of them. (The generated `Pipeline` keeps the pipeline it queues on in an unexported field: no runtime method is promoted onto it.)
 
 **What happens on a clash.** Generation fails with a clear error instead of emitting code that does not compile:
 

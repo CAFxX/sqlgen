@@ -55,14 +55,26 @@ func (q *Queries) WithPrepared(enabled bool) *Queries {
 	return &cp
 }
 
-// WithTx returns a Queries view bound to tx with safe ManagedStmt reference tracking.
+// Tx returns the transaction q runs in: the one of the *Queries an InTx callback receives, or of a WithTx view.
+// Other generated packages join it with their own WithTx(tx) (and Close that view when they are done), so
+// that one InTx, which owns the retries, covers all of them. It is nil when q is not in a transaction.
+func (q *Queries) Tx() *sql.Tx {
+	if q.txCache == nil {
+		return nil
+	}
+	return q.txCache.Tx()
+}
+
+// WithTx returns a Queries view bound to tx with safe ManagedStmt reference tracking. tx must not be nil.
 func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 	cp := *q
 	cp.txCache = rt.NewTxStmtCache(tx)
 	return &cp
 }
 
-// InTx executes fn inside a database transaction with optional retry policy.
+// InTx executes fn inside a database transaction with optional retry policy. Called on a view that is
+// already in a transaction (WithTx, or the *Queries of an enclosing InTx) it runs fn in that transaction
+// and does not retry: the outermost InTx owns the retries, the commit and the rollback. txOpts must then be nil.
 func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Queries) error, opts ...runtime.TxOption) error {
 	if fn == nil {
 		return runtime.ErrNilArgument
@@ -144,6 +156,7 @@ type paramsPick struct {
 
 var descPick = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "Pick",
+	Package:   "xordsl",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT sku FROM xp_products WHERE stock < ?",
 	Segments:  []string{"SELECT sku ", "FROM xp_products WHERE stock < ", "", ""},
@@ -208,6 +221,7 @@ type paramsProducts struct {
 
 var descProducts = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "Products",
+	Package:     "xordsl",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"sku"},
@@ -380,6 +394,7 @@ type paramsAddOrder struct {
 
 var descAddOrder = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "AddOrder",
+	Package:   "xordsl",
 	StmtVerb:  rt.VerbInsert,
 	StaticSQL: "INSERT INTO xp_orders (id, sku, qty) VALUES (?, ?, ?)",
 	Segments:  []string{"INSERT INTO xp_orders (id, sku, qty) ", "", ", ", ", ", "", ""},

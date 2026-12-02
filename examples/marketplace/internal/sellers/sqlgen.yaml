@@ -10,9 +10,11 @@ dialect: postgres
 statements:
   # ---- Seller accounts ----
 
-  # The party may come from the tenants module in the same pipeline (forwarded value).
   - name: OpenSeller
     kind: one
+    doc: |
+      OpenSeller opens a seller account for a party, pending until it is activated. The party may come from the
+      tenants module in the same pipeline (a forwarded value).
     sql: |
       INSERT INTO sellers.sellers (tenant_id, party_id, slug)
       VALUES (:tenant_id:int64, :party_id:Arg[int64], :slug:string)
@@ -40,10 +42,11 @@ statements:
       UPDATE sellers.sellers SET status = 'suspended', suspended_reason = :reason:string, suspended_at = now()
       WHERE tenant_id = :tenant_id:int64 AND id = :id:int64 AND status = 'active'
 
-  # Pausing is what makes a suspension legal: the deferred constraint refuses a commit that leaves a published
-  # listing behind a seller that is not active.
   - name: PauseSellerListings
     kind: exec
+    doc: |
+      PauseSellerListings pauses the seller's published listings. It is what makes a suspension legal: the deferred
+      constraint refuses a commit that leaves a published listing behind a seller that is not active.
     sql: |
       UPDATE sellers.listings SET state = 'paused', updated_at = now()
       WHERE tenant_id = :tenant_id:int64 AND seller_id = :seller_id:int64 AND state = 'published'
@@ -113,11 +116,13 @@ statements:
       UPDATE sellers.listings SET price_minor = :price_minor:int64, updated_at = now()
       WHERE tenant_id = :tenant_id:int64 AND id = :id:int64 AND state <> 'ended'
 
-  # A listing goes live when its seller is active and the catalog has the variant on an active product (the card
-  # query is catalog's public contract: this module does not know how "active" is stored there).
   - name: PublishListings
     kind: many
     result_type: PublishedListing
+    doc: |
+      PublishListings puts the draft and paused listings among ids live and returns the ones that went live. A
+      listing goes live when its seller is active and the catalog has the variant on an active product (the card
+      query is catalog's public contract: this module does not know how "active" is stored there).
     sql: |
       UPDATE sellers.listings l SET state = 'published', published_at = COALESCE(l.published_at, now()), updated_at = now()
       WHERE l.tenant_id = :tenant_id:int64 AND l.id IN (:ids:[]int64 ASC) AND l.state IN ('draft', 'paused')
@@ -125,11 +130,13 @@ statements:
         AND l.variant_id IN (SELECT cards.variant_id FROM (:cards:sqlgen.Query) AS cards)
       RETURNING l.id:int64, l.seller_id:int64
 
-  # Why a listing cannot be published: one row per reason, in the order state, seller, product (an arm of an If,
-  # so no ORDER BY: see DOGFOOD.md).
+  # (An arm of an If, so no ORDER BY: see DOGFOOD.md.)
   - name: PublishBlockers
     kind: many
     result_type: PublishBlocker
+    doc: |
+      PublishBlockers explains why a listing cannot be published: one row per reason, in the order state, seller,
+      product.
     sql: |
       SELECT 'state' AS reason:string, l.state AS detail:string
       FROM sellers.listings l
