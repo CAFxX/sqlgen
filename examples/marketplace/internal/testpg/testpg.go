@@ -1,0 +1,203 @@
+// Package testpg gives tests a throwaway PostgreSQL database: created from the server named by
+// SQLGEN_POSTGRES18_DSN (a superuser DSN of any PostgreSQL 15+), migrated with every module, dropped when the
+// test binary exits. Nothing but that database is ever touched (the three roles are cluster-wide and created
+// only when missing).
+package testpg
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"fmt"
+	"net"
+	"net/url"
+	"os"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
+
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/bootstrap"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
+	"github.com/CAFxX/sqlgen/pgxwire"
+	"github.com/CAFxX/sqlgen/runtime"
+)
+
+// EnvDSN names the environment variable that holds the superuser DSN of the PostgreSQL server.
+const EnvDSN = "SQLGEN_POSTGRES18_DSN"
+
+var passwords = bootstrap.Passwords{Owner: "owner-pw", App: "app-pw", Operator: "operator-pw"}
+
+// DB is one throwaway database.
+type DB struct {
+	Name  string
+	admin *sql.DB
+	base  *url.URL
+}
+
+var current *DB
+
+// Run is the body of TestMain: it creates the database (unless no server is configured), runs the tests and
+// drops it. Tests get it with Get.
+func Run(m *testing.M) int {
+	dsn := os.Getenv(EnvDSN)
+	if dsn == "" {
+		if os.Getenv("SQLGEN_REQUIRE_ENGINES") != "" {
+			fmt.Fprintf(os.Stderr, "testpg: %s is not set\n", EnvDSN)
+			return 1
+		}
+		return m.Run()
+	}
+	d, err := create(context.Background(), dsn)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "testpg:", err)
+		return 1
+	}
+	current = d
+	code := m.Run()
+	d.drop()
+	return code
+}
+
+// Get returns the package's database, or skips the test when no server is configured.
+func Get(tb testing.TB) *DB {
+	tb.Helper()
+	if current == nil {
+		tb.Skipf("%s is not set", EnvDSN)
+	}
+	return current
+}
+
+func create(ctx context.Context, adminDSN string) (*DB, error) {
+	base, err := url.Parse(adminDSN)
+	if err != nil {
+		return nil, err
+	}
+	admin, err := sql.Open("pgx", adminDSN)
+	if err != nil {
+		return nil, err
+	}
+	if err := bootstrap.ProvisionRoles(ctx, admin, passwords); err != nil {
+		return nil, err
+	}
+	var b [6]byte
+	rand.Read(b[:])
+	name := "mkt_test_" + hex.EncodeToString(b[:])
+	if _, err := admin.ExecContext(ctx, fmt.Sprintf("CREATE DATABASE %s OWNER %s", name, platform.RoleOwner)); err != nil {
+		return nil, err
+	}
+	d := &DB{Name: name, admin: admin, base: base}
+	owner, err := sql.Open("pgx", d.DSN(platform.RoleOwner))
+	if err == nil {
+		err = bootstrap.Migrate(ctx, owner)
+		owner.Close()
+	}
+	if err != nil {
+		d.drop()
+		return nil, err
+	}
+	return d, nil
+}
+
+func (d *DB) drop() {
+	d.admin.Exec(fmt.Sprintf("DROP DATABASE IF EXISTS %s WITH (FORCE)", d.Name))
+	d.admin.Close()
+}
+
+// DSN connects to the database as one of the platform roles.
+func (d *DB) DSN(role string) string {
+	u := *d.base
+	pw := map[string]string{platform.RoleOwner: passwords.Owner, platform.RoleApp: passwords.App, platform.RoleOperator: passwords.Operator}[role]
+	u.User = url.UserPassword(role, pw)
+	u.Path = "/" + d.Name
+	return u.String()
+}
+
+// Open returns a pool for role through plain pgx (the sequential baseline), or through pgxwire when wire is set.
+func (d *DB) Open(tb testing.TB, role string, wire bool) *sql.DB {
+	db, _ := d.open(tb, role, wire, nil)
+	return db
+}
+
+// Turns counts network turns of a pool: a turn is a read from the server that follows a write.
+type Turns struct{ n atomic.Int64 }
+
+// Count is the number of turns so far.
+func (t *Turns) Count() int64 { return t.n.Load() }
+
+type turnConn struct {
+	net.Conn
+	t     *Turns
+	wrote atomic.Bool
+}
+
+func (c *turnConn) Write(p []byte) (int, error) { c.wrote.Store(true); return c.Conn.Write(p) }
+func (c *turnConn) Read(p []byte) (int, error) {
+	if c.wrote.Swap(false) {
+		c.t.n.Add(1)
+	}
+	return c.Conn.Read(p)
+}
+
+// OpenCounting is Open on a pgxwire pool whose connections count network turns.
+func (d *DB) OpenCounting(tb testing.TB, role string) (*sql.DB, *Turns) {
+	turns := new(Turns)
+	return d.open(tb, role, true, turns)
+}
+
+func (d *DB) open(tb testing.TB, role string, wire bool, turns *Turns) (*sql.DB, *Turns) {
+	tb.Helper()
+	cfg, err := pgx.ParseConfig(d.DSN(role))
+	if err != nil {
+		tb.Fatal(err)
+	}
+	if turns != nil {
+		cfg.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			c, err := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			return &turnConn{Conn: c, t: turns}, nil
+		}
+	}
+	// pgx pings a pooled connection that was idle for over a second: a turn that is not the application's.
+	noPing := stdlib.OptionShouldPing(func(context.Context, stdlib.ShouldPingParams) bool { return false })
+	var db *sql.DB
+	if wire {
+		db = sql.OpenDB(pgxwire.Connector(cfg, noPing))
+	} else {
+		db = sql.OpenDB(stdlib.GetConnector(*cfg, noPing))
+	}
+	db.SetMaxOpenConns(8)
+	tb.Cleanup(func() { db.Close() })
+	return db, turns
+}
+
+// Platform opens the application's *platform.DB for role. Pipelines must take the single-round-trip path
+// (runtime.WireRequired): a test that would fall back fails instead of passing slowly.
+func (d *DB) Platform(tb testing.TB, role string) *platform.DB {
+	tb.Helper()
+	p := platform.New(d.Open(tb, role, true), runtime.WithWire(runtime.WireRequired))
+	tb.Cleanup(func() { p.Close() })
+	return p
+}
+
+// PlatformSequential is Platform on the plain pgx driver: every pipeline runs statement by statement.
+func (d *DB) PlatformSequential(tb testing.TB, role string) *platform.DB {
+	tb.Helper()
+	p := platform.New(d.Open(tb, role, false))
+	tb.Cleanup(func() { p.Close() })
+	return p
+}
+
+// PlatformCounting is Platform on a pool that counts network turns.
+func (d *DB) PlatformCounting(tb testing.TB, role string) (*platform.DB, *Turns) {
+	tb.Helper()
+	db, turns := d.OpenCounting(tb, role)
+	p := platform.New(db, runtime.WithWire(runtime.WireRequired))
+	tb.Cleanup(func() { p.Close() })
+	return p, turns
+}
