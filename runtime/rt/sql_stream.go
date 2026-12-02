@@ -508,6 +508,9 @@ func estimateDescriptorBytes(rootDesc, desc *QueryDescriptor, in *RenderInput, c
 				cur.subIdx += slot.Inner.NumSubs
 			}
 		case SlotOrder:
+			for _, col := range rootDesc.OrderSQL {
+				total += len(col) + 7
+			}
 			for _, col := range rootDesc.OrderCols {
 				total += len(col) + 7
 			}
@@ -517,6 +520,16 @@ func estimateDescriptorBytes(rootDesc, desc *QueryDescriptor, in *RenderInput, c
 			} else {
 				k := len(rootDesc.OrderCols)
 				maxColLen := 0
+				for _, col := range rootDesc.SeekExprs {
+					if len(col) > maxColLen {
+						maxColLen = len(col)
+					}
+				}
+				for _, col := range rootDesc.OrderSQL {
+					if len(col) > maxColLen {
+						maxColLen = len(col)
+					}
+				}
 				for _, col := range rootDesc.OrderCols {
 					if len(col) > maxColLen {
 						maxColLen = len(col)
@@ -736,10 +749,18 @@ func streamDescriptorSQL(b *strings.Builder, rootDesc, desc *QueryDescriptor, in
 			}
 
 		case SlotOrder:
-			formatOrderSQL(b, rootDesc.OrderCols, in.OrderSpec)
+			orderCols := rootDesc.OrderSQL
+			if len(orderCols) == 0 {
+				orderCols = rootDesc.OrderCols
+			}
+			formatOrderSQL(b, orderCols, in.OrderSpec)
 
 		case SlotSeek:
-			cur.formatSeekSQL(b, rootDesc.OrderCols, in.OrderSpec, in.HasSeek)
+			seekCols := rootDesc.SeekExprs
+			if len(seekCols) == 0 {
+				seekCols = rootDesc.OrderCols
+			}
+			cur.formatSeekSQL(b, seekCols, in.OrderSpec, in.HasSeek)
 
 		case SlotInsertValuesOpen:
 			if cur.hasGates(in) {

@@ -764,11 +764,15 @@ type compiledStmt struct {
 	CondCols       []colDef
 	Flags          []optFlagDef
 	OrderCols      []orderColRef
-	HasOrder       bool
-	HasSeek        bool
-	TotalSlices    int
-	TotalTuples    int
-	TotalSubs      int
+	// SeekExprs: the SQL each OrderCols entry stands for in the WHERE clause of sqlgen.Seek (seekExprs).
+	SeekExprs []string
+	// OrderSQL: what ORDER BY writes for each OrderCols entry (orderSQL).
+	OrderSQL    []string
+	HasOrder    bool
+	HasSeek     bool
+	TotalSlices int
+	TotalTuples int
+	TotalSubs   int
 }
 
 // stmtDialect tells the statement compiler which engine it is generating for. The zero value (used by
@@ -2617,6 +2621,16 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 		cs.ForcedCols = cs.forcedColBits()
 	}
 	cs.SortKeys, cs.SortKeyMods = parser.sortKeys()
+	if cs.HasSeek {
+		exprs, err := parser.seekExprs()
+		if err != nil {
+			return nil, err
+		}
+		cs.SeekExprs = exprs
+	}
+	if cs.HasOrder {
+		cs.OrderSQL = parser.orderSQL()
+	}
 	if sd.known && sd.style == rt.DialectDollar {
 		cs.With = analyzeWith(cs.Root.Segments)
 	}
@@ -3361,6 +3375,12 @@ func blockDescriptor(cs *compiledStmt, blk *parsedBlock, isRoot bool) *rt.QueryD
 		for _, oc := range cs.OrderCols {
 			d.OrderCols = append(d.OrderCols, oc.RawRef)
 		}
+		if !slices.Equal(cs.SeekExprs, d.OrderCols) {
+			d.SeekExprs = cs.SeekExprs
+		}
+		if !slices.Equal(cs.OrderSQL, d.OrderCols) {
+			d.OrderSQL = cs.OrderSQL
+		}
 	}
 	for i, sl := range blk.Slots {
 		rs := rt.Slot{Kind: sl.Kind}
@@ -3493,6 +3513,8 @@ func emitBlockLiteral(b *bytes.Buffer, d *rt.QueryDescriptor, isRoot bool) {
 			}
 		}
 		emitStringSlice(b, "OrderCols", d.OrderCols)
+		emitStringSlice(b, "OrderSQL", d.OrderSQL)
+		emitStringSlice(b, "SeekExprs", d.SeekExprs)
 	}
 	if d.NumSlices > 0 {
 		fmt.Fprintf(b, "\tNumSlices: %d,\n", d.NumSlices)

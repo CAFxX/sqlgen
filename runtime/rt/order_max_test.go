@@ -264,3 +264,52 @@ func TestAscDescDoNotWrapAround(t *testing.T) {
 		t.Errorf("valid terms changed: Asc(0)=%d Desc(%d)=%d", Asc(0), MaxOrderCols-1, Desc(MaxOrderCols-1))
 	}
 }
+
+// A keyset predicate is a WHERE condition: it names each sort column by its SQL expression (SeekExprs), never by
+// the output alias ORDER BY reads, and ORDER BY writes OrderSQL where the name would be ambiguous.
+func TestSeekAndOrderByUseTheColumnSQL(t *testing.T) {
+	d := &QueryDescriptor{
+		StmtID:    1,
+		Segments:  []string{"SELECT 1 FROM t WHERE ", " ORDER BY ", ""},
+		Slots:     []Slot{{Kind: SlotSeek}, {Kind: SlotOrder}},
+		OrderCols: []string{"price", "listing_id"},
+		SeekExprs: []string{"(l.price_minor * 2)", "l.id"},
+		OrderSQL:  []string{"(l.price_minor * 2)", "listing_id"},
+	}
+	for _, tc := range []struct {
+		name     string
+		spec     Order
+		dollar   string // WHERE ... ORDER BY ...
+		question string
+	}{
+		{"zero order: the tie-breaker alone", 0,
+			"l.id > $1 ORDER BY listing_id ASC",
+			"l.id > ? ORDER BY listing_id ASC"},
+		{"ascending", PackOrder(2, Asc(0), Asc(1)),
+			"((l.price_minor * 2), l.id) > ($1, $2) ORDER BY (l.price_minor * 2) ASC, listing_id ASC",
+			"((l.price_minor * 2), l.id) > (?, ?) ORDER BY (l.price_minor * 2) ASC, listing_id ASC"},
+		{"descending", PackOrder(2, Desc(0), Desc(1)),
+			"((l.price_minor * 2), l.id) < ($1, $2) ORDER BY (l.price_minor * 2) DESC, listing_id DESC",
+			"((l.price_minor * 2), l.id) < (?, ?) ORDER BY (l.price_minor * 2) DESC, listing_id DESC"},
+		{"mixed", PackOrder(2, Desc(0), Asc(1)),
+			"((l.price_minor * 2) <= $1 AND ((l.price_minor * 2) < $1 OR ((l.price_minor * 2) = $1 AND l.id > $2))) ORDER BY (l.price_minor * 2) DESC, listing_id ASC",
+			"((l.price_minor * 2) <= ? AND ((l.price_minor * 2) < ? OR ((l.price_minor * 2) = ? AND l.id > ?))) ORDER BY (l.price_minor * 2) DESC, listing_id ASC"},
+	} {
+		for _, dialect := range []Dialect{DialectDollar, DialectQuestion} {
+			want := tc.dollar
+			if dialect == DialectQuestion {
+				want = tc.question
+			}
+			got := BuildComposedSQL(d, &RenderInput{OrderSpec: tc.spec, HasSeek: true}, dialect)
+			if want = "SELECT 1 FROM t WHERE " + want; got != want {
+				t.Errorf("%s dialect=%v:\n got  %s\n want %s", tc.name, dialect, got, want)
+			}
+		}
+	}
+	// without expressions the names stand for themselves (a statement whose columns are what they are called)
+	plain := &QueryDescriptor{StmtID: 2, Segments: d.Segments, Slots: d.Slots, OrderCols: []string{"a", "id"}}
+	if got, want := BuildComposedSQL(plain, &RenderInput{OrderSpec: PackOrder(2, Asc(0), Asc(1)), HasSeek: true}, DialectDollar),
+		"SELECT 1 FROM t WHERE (a, id) > ($1, $2) ORDER BY a ASC, id ASC"; got != want {
+		t.Errorf("got %s want %s", got, want)
+	}
+}

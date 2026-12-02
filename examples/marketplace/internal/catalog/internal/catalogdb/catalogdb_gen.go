@@ -4505,6 +4505,8 @@ var descSearchProducts = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	},
 	SelectColExprs: []string{"p.id", "p.slug", "p.title", "(SELECT b.name FROM catalog.brands b WHERE b.tenant_id = p.tenant_id AND b.id = p.brand_id) AS brand_name", "p.category_id"},
 	OrderCols:      []string{"title", "id"},
+	OrderSQL:       []string{"p.title", "p.id"},
+	SeekExprs:      []string{"p.title", "p.id"},
 	NumSubs:        1,
 })
 

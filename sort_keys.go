@@ -1,6 +1,7 @@
 package sqlgen
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 
@@ -287,4 +288,91 @@ func (p *stmtParser) sortKey(key string) (string, bool) {
 		return "(" + e + ")", true
 	}
 	return key, true
+}
+
+// seekExprs returns the SQL the keyset predicate (sqlgen.Seek, a WHERE condition) compares for each
+// sqlgen.Order column: the select-list expression of the output column it names. A WHERE clause cannot read an
+// output alias (WHERE listing_id > $1 with "l.id AS listing_id" fails), and a bare name that is a real column
+// of two joined tables is ambiguous there, so the expression is written out, parenthesized when it is not a
+// plain (qualified) name. It fails for an alias of an expression the generator cannot repeat (one that holds a
+// parameter, an optional block or text it does not read).
+func (p *stmtParser) seekExprs() ([]string, error) {
+	exprs := make([]string, len(p.cs.OrderCols))
+	for i, oc := range p.cs.OrderCols {
+		col := p.cs.Cols[oc.ColIdx]
+		e, ok := p.sortKey(oc.RawRef)
+		if !ok && strings.EqualFold(resultExpr(col), col.RawName) && strings.EqualFold(oc.RawRef, col.RawName) {
+			e, ok = oc.RawRef, true // a column that is selected under its own name: the name is the expression
+		}
+		if !ok {
+			return nil, fmt.Errorf("statement %s: sqlgen.Order column %q is the output name of %q, an expression the generator cannot repeat in the WHERE clause of sqlgen.Seek (it holds a parameter, an optional block or text it does not read); select it from a derived table under that name, or order by a plain column", p.spec.Name, oc.RawRef, col.SQLExpr)
+		}
+		exprs[i] = parenthesizeSeekExpr(e)
+	}
+	return exprs, nil
+}
+
+// orderSQL returns what ORDER BY writes for each sqlgen.Order column: the name as the statement lists it, except
+// for an output column that is a plain qualified column without an alias ("a.grp"): its output name (grp) is
+// ambiguous for SQLite when another joined table has a column of that name, and the qualified name cannot be
+// (a compound statement only accepts output names, and keeps them).
+func (p *stmtParser) orderSQL() []string {
+	out := make([]string, len(p.cs.OrderCols))
+	for i, oc := range p.cs.OrderCols {
+		out[i] = oc.RawRef
+		col := p.cs.Cols[oc.ColIdx]
+		if e := resultExpr(col); !p.compound && strings.Contains(e, ".") && isPlainName(e) && strings.TrimSpace(col.SQLExpr) == e && p.verbatimColExpr(col.SQLExpr) {
+			out[i] = e
+		}
+	}
+	return out
+}
+
+// parenthesizeSeekExpr returns e as one operand of a comparison: a (qualified, optionally quoted) name as it is,
+// anything else in exactly one pair of parentheses.
+func parenthesizeSeekExpr(e string) string {
+	e = strings.TrimSpace(e)
+	for {
+		inner, ok := unwrapParens(e)
+		if !ok {
+			break
+		}
+		e = inner
+	}
+	if isPlainName(e) {
+		return e
+	}
+	return "(" + e + ")"
+}
+
+// unwrapParens returns what e holds when e is wholly one parenthesized group ("(a + b)", not "(a) + (b)").
+func unwrapParens(e string) (string, bool) {
+	toks, ok := lexSQL(e)
+	if !ok || len(toks) < 2 || e[toks[0].start] != '(' || !toks[0].other || e[toks[len(toks)-1].start] != ')' || !toks[len(toks)-1].other {
+		return "", false
+	}
+	for _, t := range toks[1 : len(toks)-1] {
+		if t.depth == 0 {
+			return "", false // the first group closed before the end
+		}
+	}
+	return strings.TrimSpace(e[toks[0].end:toks[len(toks)-1].start]), true
+}
+
+// isPlainName reports whether e is identifiers (bare or quoted) separated by dots: name, t.name, s.t.name.
+func isPlainName(e string) bool {
+	toks, ok := lexSQL(e)
+	if !ok || len(toks) == 0 || len(toks)%2 == 0 {
+		return false
+	}
+	for i, t := range toks {
+		if i%2 == 0 {
+			if !t.quoted && (t.low == "" || t.other) {
+				return false
+			}
+		} else if !t.other || e[t.start] != '.' {
+			return false
+		}
+	}
+	return true
 }

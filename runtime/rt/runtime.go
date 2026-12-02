@@ -670,6 +670,14 @@ type QueryDescriptor struct {
 	Slots           []Slot
 	SelectColExprs  []string
 	OrderCols       []string
+	// OrderSQL: what ORDER BY writes for each OrderCols entry when that is not the name itself: the qualified
+	// name of an unaliased column ("a.grp" for the output column grp), which SQLite cannot tell from the
+	// "grp" of another joined table. Empty when OrderCols already is that.
+	OrderSQL []string
+	// SeekExprs: the SQL each OrderCols entry stands for in the WHERE clause of a keyset predicate (the
+	// select-list expression of the column, where OrderCols names the column as ORDER BY reads it: a WHERE
+	// clause cannot read an output alias). Empty when OrderCols already is that.
+	SeekExprs []string
 	// ResultCols are the names of the output columns of a kind-one statement, and ResultExpr the
 	// expression of the column when there is exactly one (what RowFuture.Arg forwards).
 	ResultCols   []string

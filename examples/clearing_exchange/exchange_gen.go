@@ -3049,6 +3049,8 @@ var descQueryRiskPositionsPage = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescr
 	},
 	SelectColExprs: []string{"p.position_id", "p.firm_id", "p.account_id", "p.symbol", "p.net_quantity", "p.notional_cents", "p.unrealized_pnl_cents", "p.updated_seq"},
 	OrderCols:      []string{"notional_cents", "unrealized_pnl_cents", "updated_seq", "position_id"},
+	OrderSQL:       []string{"p.notional_cents", "p.unrealized_pnl_cents", "p.updated_seq", "p.position_id"},
+	SeekExprs:      []string{"p.notional_cents", "p.unrealized_pnl_cents", "p.updated_seq", "p.position_id"},
 	NumSlices:      1,
 	NumSubs:        1,
 })

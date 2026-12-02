@@ -1007,6 +1007,8 @@ var descListSellers = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	},
 	SelectColExprs: []string{"s.id", "s.slug", "s.status", "pd.display_name"},
 	OrderCols:      []string{"slug", "id"},
+	OrderSQL:       []string{"s.slug", "s.id"},
+	SeekExprs:      []string{"s.slug", "s.id"},
 	NumSubs:        1,
 })
 
