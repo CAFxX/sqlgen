@@ -304,6 +304,9 @@ func (p *stmtParser) seekExprs() ([]string, error) {
 		if !ok && strings.EqualFold(resultExpr(col), col.RawName) && strings.EqualFold(oc.RawRef, col.RawName) {
 			e, ok = oc.RawRef, true // a column that is selected under its own name: the name is the expression
 		}
+		if !ok && p.sd.style != rt.DialectDollar {
+			e, ok = oc.RawRef, true // MySQL (HAVING) and SQLite read an output alias in the predicate
+		}
 		if !ok {
 			return nil, fmt.Errorf("statement %s: sqlgen.Order column %q is the output name of %q, an expression the generator cannot repeat in the WHERE clause of sqlgen.Seek (it holds a parameter, an optional block or text it does not read); select it from a derived table under that name, or order by a plain column", p.spec.Name, oc.RawRef, col.SQLExpr)
 		}

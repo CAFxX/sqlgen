@@ -28,6 +28,11 @@ func TestBracketsAreIdentifierQuotesOnlyOnSQLite(t *testing.T) {
 				{"nested", "SELECT id:int64 FROM t WHERE m = ARRAY[ARRAY[:a:int64, 2], ARRAY[3, :b:int64]]", "SELECT id FROM t WHERE m = ARRAY[ARRAY[\x00, 2], ARRAY[3, \x00]]"},
 				{"subscripts", "SELECT id:int64 FROM t WHERE tags[1] = :a:string AND m[2][3] = 4", "SELECT id FROM t WHERE tags[1] = \x00 AND m[2][3] = 4"},
 				{"a slice with a column bound", "SELECT id:int64 FROM t WHERE tags[lo:hi] = :a:string", "SELECT id FROM t WHERE tags[lo:hi] = \x00"},
+				{"a slice bound that is a call", "SELECT id:int64 FROM t WHERE x[f(i):j] = :a:int64", "SELECT id FROM t WHERE x[f(i):j] = \x00"},
+				{"a slice bound that is a parenthesis", "SELECT id:int64 FROM t WHERE x[(i+1):j] = :a:int64", "SELECT id FROM t WHERE x[(i+1):j] = \x00"},
+				{"a slice bound that is a subscript", "SELECT id:int64 FROM t WHERE x[a[1]:j] = :a:int64", "SELECT id FROM t WHERE x[a[1]:j] = \x00"},
+				{"a slice bound that is quoted", "SELECT id:int64 FROM t WHERE x[\"lo\":j] = :a:int64", "SELECT id FROM t WHERE x[\"lo\":j] = \x00"},
+				{"a slice with a parameter bound", "SELECT id:int64 FROM t WHERE k = :j:int64 AND x[f(i) : :j] = :a:int64", "SELECT id FROM t WHERE k = \x00 AND x[f(i) : \x00] = \x00"},
 				{"a slice in the select list", "SELECT tags[lo:hi] AS s:string FROM t WHERE id = :a:int64", "SELECT tags[lo:hi] AS s FROM t WHERE id = \x00"},
 				{"a slice of constants", "SELECT id:int64 FROM t WHERE tags[1:2] = :a:string", "SELECT id FROM t WHERE tags[1:2] = \x00"},
 				{"an array cast", "SELECT id:int64 FROM t WHERE ids = '{1,2}'::int[] AND x = :a:int64", "SELECT id FROM t WHERE ids = '{1,2}'::int[] AND x = \x00"},
@@ -123,6 +128,9 @@ func TestLeftoverParam(t *testing.T) {
 		{"SELECT [a:b] FROM t", false, ""},
 		{"SELECT [a :b] FROM t", false, "b"},
 		{"SELECT x :a", false, "a"},
+		{"SELECT x[f(i):j], x[(i):j], x[a[1]:j], x[\"lo\":j]", false, ""},
+		{"SELECT f(i):j", false, "j"},
+		{"SELECT x[f(i) :j]", false, "j"},
 		{"SELECT x:1, x: a", false, ""},
 	} {
 		got, ok := leftoverParam(tc.sql, tc.sqlite)

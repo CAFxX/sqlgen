@@ -46,6 +46,7 @@ func checkNoUnresolvedParams(stmt string, root *parsedBlock, family string) erro
 
 // leftoverParam returns the name of the first :name placeholder in seg, outside what SQL does not read as such.
 func leftoverParam(seg string, bracketQuotes bool) (string, bool) {
+	depth := 0 // [ ] nesting where brackets are not a quote: "x[f(i):j]" is a slice, not a parameter
 	for i := 0; i < len(seg); {
 		switch c := seg[i]; {
 		case c == '\'' || c == '"' || c == '`':
@@ -88,12 +89,18 @@ func leftoverParam(seg string, bracketQuotes bool) (string, bool) {
 			} else {
 				i = len(seg)
 			}
+		case c == '[' && !bracketQuotes:
+			depth++
+			i++
+		case c == ']' && !bracketQuotes:
+			depth--
+			i++
 		case c == ':':
 			if i+1 < len(seg) && seg[i+1] == ':' {
 				i += 2 // a cast
 				continue
 			}
-			if i+1 < len(seg) && isIdentStartByte(seg[i+1]) && (i == 0 || !isIdentContByte(seg[i-1])) {
+			if i+1 < len(seg) && isIdentStartByte(seg[i+1]) && (i == 0 || !isIdentContByte(seg[i-1])) && !(depth > 0 && i > 0 && isSliceBoundEnd(seg[i-1])) {
 				j := i + 2
 				for j < len(seg) && isIdentContByte(seg[j]) {
 					j++
@@ -107,3 +114,7 @@ func leftoverParam(seg string, bracketQuotes bool) (string, bool) {
 	}
 	return "", false
 }
+
+// isSliceBoundEnd reports whether b, right before a colon inside [...], ends the lower bound of an array slice
+// (x[f(i):j], x[a[1]:j], x["lo":j]) rather than starting a parameter.
+func isSliceBoundEnd(b byte) bool { return b == ')' || b == ']' || b == '"' }

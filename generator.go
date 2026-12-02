@@ -1989,7 +1989,8 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 		hasLeadingColon := false
 		tokenStart := i
 		identStart := i
-		if ch == ':' && i+1 < len(span) && isIdentStartByte(span[i+1]) && (i == 0 || !isIdentContByte(span[i-1])) {
+		if ch == ':' && i+1 < len(span) && isIdentStartByte(span[i+1]) && (i == 0 || !isIdentContByte(span[i-1])) &&
+			!(p.bracketDepth > 0 && i > 0 && isSliceBoundEnd(span[i-1])) {
 			hasLeadingColon = true
 			identStart = i + 1
 		}
@@ -2953,12 +2954,11 @@ func resultExpr(c colDef) string {
 	if e == "" {
 		return c.RawName
 	}
-	low, name := strings.ToLower(e), strings.ToLower(c.RawName)
-	if strings.HasSuffix(low, " as "+name) {
-		return strings.TrimSpace(e[:len(e)-len(name)-4])
-	}
-	if strings.HasSuffix(low, " "+name) {
-		return strings.TrimSpace(e[:len(e)-len(name)-1])
+	name := regexp.QuoteMeta(c.RawName)
+	for _, re := range []string{`(?is)\s+AS\s+` + name + `$`, `(?is)\s+` + name + `$`} {
+		if loc := regexp.MustCompile(re).FindStringIndex(e); loc != nil {
+			return strings.TrimSpace(e[:loc[0]])
+		}
 	}
 	return e
 }

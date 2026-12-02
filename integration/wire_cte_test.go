@@ -139,12 +139,18 @@ var cteModes = []cteMode{
 	}},
 }
 
+var cteDDL = []string{
+	"CREATE TABLE sg_cte_a (id BIGINT PRIMARY KEY, k TEXT NOT NULL)",
+	"CREATE TABLE sg_cte_b (id BIGINT PRIMARY KEY, note TEXT NOT NULL)",
+}
+
 func setupCTE(t *testing.T, db *sql.DB) {
 	t.Helper()
 	mustExec(t, db, "DROP TABLE IF EXISTS sg_cte_a")
 	mustExec(t, db, "DROP TABLE IF EXISTS sg_cte_b")
-	mustExec(t, db, "CREATE TABLE sg_cte_a (id BIGINT PRIMARY KEY, k TEXT NOT NULL)")
-	mustExec(t, db, "CREATE TABLE sg_cte_b (id BIGINT PRIMARY KEY, note TEXT NOT NULL)")
+	for _, ddl := range cteDDL {
+		mustExec(t, db, ddl)
+	}
 	t.Cleanup(func() {
 		_, _ = db.Exec("DROP TABLE IF EXISTS sg_cte_a")
 		_, _ = db.Exec("DROP TABLE IF EXISTS sg_cte_b")
@@ -153,30 +159,28 @@ func setupCTE(t *testing.T, db *sql.DB) {
 
 func resetCTE(t *testing.T, db *sql.DB) {
 	t.Helper()
-	mustExec(t, db, "DELETE FROM sg_cte_a")
-	mustExec(t, db, "DELETE FROM sg_cte_b")
-	mustExec(t, db, "INSERT INTO sg_cte_a VALUES (101, 'a'), (102, 'b'), (103, 'c')")
-	mustExec(t, db, "INSERT INTO sg_cte_b VALUES (1, 'x'), (2, 'y'), (101, 'z')")
+	// one statement, so one turn (a turn costs milliseconds on the distributed engines)
+	mustExec(t, db, "DELETE FROM sg_cte_a; DELETE FROM sg_cte_b; INSERT INTO sg_cte_a VALUES (101, 'a'), (102, 'b'), (103, 'c'); INSERT INTO sg_cte_b VALUES (1, 'x'), (2, 'y'), (101, 'z')")
 }
 
 func cteSnapshot(t *testing.T, db *sql.DB) string {
 	t.Helper()
+	rows, err := db.Query("SELECT 'a', id, k FROM sg_cte_a UNION ALL SELECT 'b', id, note FROM sg_cte_b ORDER BY 1, 2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
 	var sb strings.Builder
-	for _, q := range []string{"SELECT id, k FROM sg_cte_a ORDER BY id", "SELECT id, note FROM sg_cte_b ORDER BY id"} {
-		rows, err := db.Query(q)
-		if err != nil {
+	for rows.Next() {
+		var tbl, s string
+		var id int64
+		if err := rows.Scan(&tbl, &id, &s); err != nil {
 			t.Fatal(err)
 		}
-		for rows.Next() {
-			var id int64
-			var s string
-			if err := rows.Scan(&id, &s); err != nil {
-				t.Fatal(err)
-			}
-			fmt.Fprintf(&sb, "%d/%s;", id, s)
-		}
-		_ = rows.Close()
-		sb.WriteString("|")
+		fmt.Fprintf(&sb, "%s%d/%s;", tbl, id, s)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
 	}
 	return sb.String()
 }

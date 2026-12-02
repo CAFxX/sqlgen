@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/CAFxX/sqlgen/runtime/rt"
 )
 
 // The keyset predicate (sqlgen.Seek) is a WHERE condition: it writes each sqlgen.Order column as the expression of
@@ -40,6 +42,10 @@ func TestSeekExprsAndOrderSQL(t *testing.T) {
 		{"a function call alias",
 			"SELECT lower(t.name) AS n:string, t.id:int64 FROM t", "n, id",
 			l("(lower(t.name))", "t.id"), l("n", "t.id"), ""},
+		{"AS with any white space", "SELECT lower(t.v)\tAS  lv:string, t.id:int64 FROM t", "lv, id",
+			l("(lower(t.v))", "t.id"), l("lv", "t.id"), ""},
+		{"AS after a line break", "SELECT lower(t.v)\nAS\nlv:string, t.id:int64 FROM t", "lv, id",
+			l("(lower(t.v))", "t.id"), l("lv", "t.id"), ""},
 		{"a cast", "SELECT t.v::bigint AS v:int64, t.id:int64 FROM t", "v, id",
 			l("(t.v::bigint)", "t.id"), l("v", "t.id"), ""},
 		{"a string literal that looks like SQL",
@@ -60,6 +66,16 @@ func TestSeekExprsAndOrderSQL(t *testing.T) {
 			t.Run(c.name+"/"+family, func(t *testing.T) {
 				sql := c.sql + strings.Replace(tail, "%s", c.order, 1)
 				cs, err := compileStatement(1, StatementSpec{Name: "S", Kind: KindMany, SQL: sql}, stmtDialect{known: true, style: engineStyle[family], family: family})
+				if c.err != "" && engineStyle[family] != rt.DialectDollar {
+					// MySQL (HAVING) and SQLite read an output alias in the predicate: the name stands
+					if err != nil {
+						t.Fatal(err)
+					}
+					if !slices.Equal(cs.SeekExprs, []string{"v", "id"}) && !slices.Equal(cs.SeekExprs, []string{"v", "t.id"}) {
+						t.Errorf("seek %q, want the output names", cs.SeekExprs)
+					}
+					return
+				}
 				if c.err != "" {
 					if err == nil || !strings.Contains(err.Error(), c.err) {
 						t.Fatalf("err = %v, want one with %q", err, c.err)

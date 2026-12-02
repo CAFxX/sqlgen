@@ -57,13 +57,19 @@ func ksPage[Row, Order, Seek any](read func(after Seek, order Order, limit int64
 
 // ksSchema: 6 parents (grp 1..3, labels with duplicates) and 14 children (scores 0..4, so ties on every
 // non-key column). Both tables have id and grp.
+var ksDDL = []string{
+	"CREATE TABLE sg_ks_a (id BIGINT PRIMARY KEY, grp BIGINT NOT NULL, label VARCHAR(20) NOT NULL)",
+	"CREATE TABLE sg_ks_b (id BIGINT PRIMARY KEY, a_id BIGINT NOT NULL, grp BIGINT NOT NULL, score BIGINT NOT NULL)",
+}
+
 func ksSchema(t *testing.T, db *sql.DB) {
 	t.Helper()
 	for _, tbl := range []string{"sg_ks_b", "sg_ks_a"} {
 		mustExec(t, db, "DROP TABLE IF EXISTS "+tbl)
 	}
-	mustExec(t, db, "CREATE TABLE sg_ks_a (id BIGINT PRIMARY KEY, grp BIGINT NOT NULL, label VARCHAR(20) NOT NULL)")
-	mustExec(t, db, "CREATE TABLE sg_ks_b (id BIGINT PRIMARY KEY, a_id BIGINT NOT NULL, grp BIGINT NOT NULL, score BIGINT NOT NULL)")
+	for _, ddl := range ksDDL {
+		mustExec(t, db, ddl)
+	}
 	t.Cleanup(func() {
 		_, _ = db.Exec("DROP TABLE IF EXISTS sg_ks_b")
 		_, _ = db.Exec("DROP TABLE IF EXISTS sg_ks_a")

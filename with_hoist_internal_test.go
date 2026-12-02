@@ -56,6 +56,10 @@ func TestAnalyzeWith(t *testing.T) {
 		{"no statement after the list", "WITH ins AS (INSERT INTO a VALUES (1) RETURNING id)", true, false},
 		{"unparsable but data-modifying", "WITH ins AS INSERT INTO a VALUES (1) RETURNING id SELECT 1", true, false},
 		{"unparsable, nothing modified", "WITH 1 AS (SELECT 1) SELECT 1", false, false},
+		{"SEARCH clause after a CTE", "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM r WHERE n<3) SEARCH DEPTH FIRST BY n SET ord, d AS (DELETE FROM a RETURNING id) SELECT id FROM d", true, false},
+		{"CYCLE clause after a CTE", "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM r) CYCLE n SET c USING p, d AS (DELETE FROM a RETURNING id) SELECT id FROM d", true, false},
+		{"nested block comments", "WITH d AS (DELETE FROM a RETURNING id)| /* a /* b */ SELECT 1 */ |SELECT id FROM d", true, true},
+		{"a parenthesized statement proper", "WITH d AS (DELETE FROM a RETURNING id)| |(SELECT id FROM d)", true, true},
 		{"unterminated body", "WITH ins AS (INSERT INTO a VALUES (1) SELECT 1", true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

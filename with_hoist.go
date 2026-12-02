@@ -91,6 +91,8 @@ func analyzeWith(segs []string) withSplit {
 		}
 		if p >= len(text) || text[p] == 0 {
 			hoistable = false // an optional block or a slot among the CTEs, or no statement after them
+		} else if first, _ := w.word(p); !statementStart[first] && text[p] != '(' {
+			return w.unparsed() // SEARCH ... / CYCLE ... after a CTE, or text this reader does not know
 		}
 		// The cut: the CTE list ends right after the last closing parenthesis (end), the statement proper
 		// starts at p. Both must lie in one segment, so that the runtime can cut the rendered text there.
@@ -108,6 +110,9 @@ func analyzeWith(segs []string) withSplit {
 		return res
 	}
 }
+
+// statementStart lists the words a statement under a WITH starts with.
+var statementStart = map[string]bool{"select": true, "insert": true, "update": true, "delete": true, "merge": true, "upsert": true, "values": true, "table": true}
 
 // withLexer reads SQL text for analyzeWith, with the lexical rules of the statement parser (stmtParser.scanSpan):
 // '...' strings, "..." and `...` identifiers, dollar-quoted strings, -- and /* */ comments.
@@ -165,8 +170,21 @@ func (w withLexer) skipQuoted(i int) int {
 		}
 		return len(s)
 	case c == '/' && strings.HasPrefix(s[i:], "/*"):
-		if k := strings.Index(s[i+2:], "*/"); k >= 0 {
-			return i + 2 + k + 2
+		depth := 0 // PostgreSQL nests block comments
+		for j := i; j+1 < len(s); {
+			switch {
+			case s[j] == '/' && s[j+1] == '*':
+				depth++
+				j += 2
+			case s[j] == '*' && s[j+1] == '/':
+				depth--
+				j += 2
+				if depth == 0 {
+					return j
+				}
+			default:
+				j++
+			}
 		}
 		return len(s)
 	}
