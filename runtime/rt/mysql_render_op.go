@@ -2,6 +2,7 @@ package rt
 
 import (
 	"errors"
+	"slices"
 	"strconv"
 	"sync/atomic"
 )
@@ -136,32 +137,63 @@ func (r *mysqlBatchRender) renderOp(i int, op *PipelineOp, failGate bool) error 
 		r.batch.flags[i] |= opTrimVal
 	}
 
+	// The WhereCol columns a condition recorded by this operation reads: each is folded, while the rows are
+	// returned, into @sqlgen_w<col> (1 until a row has a 0 in the column), so that the SELECT runs once and
+	// the condition comes from the rows it returned.
+	var wcCols []int
+	if isSelect && hasRes {
+		wcCols = r.colPredCols(op)
+	}
+	if len(wcCols) > 0 && !r.o.Flavor.Forwarding {
+		return NotApplicable(FallbackServer, "the server does not run an assignment inside an expression, which a WhereCol condition needs")
+	}
+	for _, k := range wcCols {
+		r.b.WriteString("SET @sqlgen_w")
+		r.num(k)
+		r.b.WriteString("=1;")
+	}
+	if len(wcCols) > 0 {
+		r.batch.setExtraTrim(i, len(wcCols))
+	}
+
 	cur := r.cursor(i, failGate)
 	cur.my.keepResultSet = hasRes && desc.StmtVerb == VerbDelete
-	if rowRec != nil && isSelect {
-		// The assignment runs over the rows actually returned: a derived table fixes the evaluation order
+	wrapped := isSelect && (rowRec != nil || len(wcCols) > 0)
+	if wrapped {
+		// The assignments run over the rows actually returned: a derived table fixes the evaluation order
 		// relative to ORDER BY / LIMIT (unspecified for a user variable in the select list otherwise).
-		r.b.WriteString("SELECT _sqlgen_op.*,(@sqlgen_v")
-		r.num(rowRec.ID)
-		r.b.WriteString(":=_sqlgen_op.")
-		r.b.WriteString(rowRec.Col)
-		r.b.WriteString(") FROM (")
+		r.b.WriteString("SELECT _sqlgen_op.*")
+		if rowRec != nil {
+			r.b.WriteString(",(@sqlgen_v")
+			r.num(rowRec.ID)
+			r.b.WriteString(":=_sqlgen_op.")
+			r.b.WriteString(rowRec.Col)
+			r.b.WriteByte(')')
+		}
+		for _, k := range wcCols {
+			r.b.WriteString(",(@sqlgen_w")
+			r.num(k)
+			r.b.WriteString(":=@sqlgen_w")
+			r.num(k)
+			r.b.WriteString(" AND _sqlgen_op._sqlgen_wc")
+			r.num(k)
+			r.b.WriteByte(')')
+		}
+		r.b.WriteString(" FROM (")
 	}
 	streamCoreStatement(&r.b, cur, desc, &op.Input)
 	if counter {
 		r.b.WriteString(", (@sqlgen_k:=@sqlgen_k+1)")
 	}
-	if rowRec != nil {
-		if isSelect {
-			r.b.WriteString(") AS _sqlgen_op")
-		} else {
-			// MariaDB INSERT / DELETE ... RETURNING: one more item of the RETURNING list.
-			r.b.WriteString(", (@sqlgen_v")
-			r.num(rowRec.ID)
-			r.b.WriteString(":=")
-			r.b.WriteString(rowRec.Expr)
-			r.b.WriteByte(')')
-		}
+	if wrapped {
+		r.b.WriteString(") AS _sqlgen_op")
+	} else if rowRec != nil {
+		// MariaDB INSERT / DELETE ... RETURNING: one more item of the RETURNING list.
+		r.b.WriteString(", (@sqlgen_v")
+		r.num(rowRec.ID)
+		r.b.WriteString(":=")
+		r.b.WriteString(rowRec.Expr)
+		r.b.WriteByte(')')
 	}
 	if cur.my.st.err != nil {
 		return cur.my.st.err
@@ -342,6 +374,39 @@ func (r *mysqlBatchRender) writeRefChecks(i int, op *PipelineOp) error {
 	return err
 }
 
+// colPredCols lists, in order, the distinct WhereCol columns (1-based) that the conditions op records read
+// from its own rows.
+func (r *mysqlBatchRender) colPredCols(op *PipelineOp) []int {
+	var cols []int
+	var walk func(c *PipelineCond)
+	walk = func(c *PipelineCond) {
+		if c == nil {
+			return
+		}
+		switch c.kind {
+		case CondColPred:
+			if c.recorded == 0 && c.op != nil && c.col != 0 && !slices.Contains(cols, c.col) {
+				cols = append(cols, c.col)
+			}
+		case CondAnd, CondOr:
+			walk(c.left)
+			walk(c.right)
+		case CondNot:
+			walk(c.left)
+		}
+	}
+	dec := &op.Decorators
+	walk(dec.ProduceCond)
+	for i := range dec.ExtraConds {
+		walk(dec.ExtraConds[i].Cond)
+	}
+	for i := range dec.LeafRecs {
+		walk(dec.LeafRecs[i].Cond)
+	}
+	slices.Sort(cols)
+	return cols
+}
+
 // condsOf lists every condition an operation records.
 func (r *mysqlBatchRender) condsOf(op *PipelineOp) []ProducedCond {
 	var out []ProducedCond
@@ -461,20 +526,13 @@ func (r *mysqlBatchRender) writeLeaf(c *PipelineCond, i int, op *PipelineOp) err
 			r.b.WriteByte('0')
 			break
 		}
-		// MySQL cannot aggregate over the rows a statement just returned to the client, so the select runs
-		// a second time, inside the aggregate (same transaction, same arguments), with the same WhereCol
-		// columns (their arguments inlined by the rules of the operation's own, MySQLFlavor.WriteLiteral).
-		r.b.WriteString("(SELECT COALESCE(COUNT(*)>0 AND MIN(_sqlgen_wc")
+		// At least one row, and the column was 1 in every row the statement returned (renderOp folded it into
+		// @sqlgen_w<col> while the rows were sent): the condition comes from the rows the client got.
+		r.b.WriteString("(@sqlgen_n")
+		r.num(i)
+		r.b.WriteString(">0 AND @sqlgen_w")
 		r.num(c.col)
-		r.b.WriteString(")=1,0) FROM (")
-		in := op.Input
-		in.BranchGates = nil
-		cur := r.cursor(i, false)
-		streamCoreStatement(&r.b, cur, op.Desc, &in)
-		if cur.my.st.err != nil {
-			return cur.my.st.err
-		}
-		r.b.WriteString(") AS _sqlgen_op)")
+		r.b.WriteString("=1)")
 	}
 	if gated {
 		r.b.WriteString(",0)")
@@ -528,7 +586,7 @@ func estimateMySQLOpBytes(fl *MySQLFlavor, op *PipelineOp, args []any) int {
 	add := func(c *PipelineCond) {
 		total += 480 + c.estimateBytes(numGates+1)
 		if k := c.countColPred(); k > 0 {
-			total += k * (core + 160)
+			total += k * 120 // the column's fold in the wrapper
 		}
 	}
 	if dec.ProduceCond != nil {
@@ -542,7 +600,7 @@ func estimateMySQLOpBytes(fl *MySQLFlavor, op *PipelineOp, args []any) int {
 	}
 	// the WhereCol columns' literals, in the statement and in every copy of it a condition runs
 	if n := colPredLitBound(fl, in.ColPreds); n > 0 {
-		total += n * (1 + nColPredCopies(dec))
+		total += n
 	}
 	for i := range dec.ValRecs {
 		total += 160 + len(dec.ValRecs[i].Col) + len(dec.ValRecs[i].Expr)
@@ -561,21 +619,6 @@ func colPredLitBound(fl *MySQLFlavor, preds []ColPred) int {
 				n += fl.literalBound(a)
 			}
 		}
-	}
-	return n
-}
-
-// nColPredCopies counts the copies of the statement the conditions recorded by an operation run.
-func nColPredCopies(dec *OpDecorators) int {
-	n := 0
-	if dec.ProduceCond != nil {
-		n += dec.ProduceCond.countColPred()
-		for i := range dec.ExtraConds {
-			n += dec.ExtraConds[i].Cond.countColPred()
-		}
-	}
-	for i := range dec.LeafRecs {
-		n += dec.LeafRecs[i].Cond.countColPred()
 	}
 	return n
 }

@@ -452,6 +452,7 @@ type MySQLBatch struct {
 	own      bool // the batch begins and ends its own transaction
 	sets     []int
 	flags    []uint8 // per operation: opTrim, opSavepoint
+	extra    []uint8 // per operation (nil when none): hidden WhereCol columns after the result's own
 	prepared bool
 	sum      []sumCol
 }
@@ -471,6 +472,9 @@ func (m *MySQLBatch) ResultSetOps() []int { return m.sets }
 // forwarded value). They are the last columns; drop them.
 func (m *MySQLBatch) TrimColumns(i int) int {
 	n := 0
+	if i < len(m.extra) {
+		n += int(m.extra[i])
+	}
 	if m.flags[i]&opTrim != 0 {
 		n++
 	}
@@ -478,6 +482,14 @@ func (m *MySQLBatch) TrimColumns(i int) int {
 		n++
 	}
 	return n
+}
+
+// setExtraTrim records that the result set of operation i has n hidden columns after its own.
+func (m *MySQLBatch) setExtraTrim(i, n int) {
+	if m.extra == nil {
+		m.extra = make([]uint8, m.nOps)
+	}
+	m.extra[i] = uint8(n)
 }
 
 // HasSummary reports whether the batch ends with the summary row.

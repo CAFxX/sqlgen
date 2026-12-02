@@ -147,7 +147,7 @@ func argsOf(vals ...any) *[]any {
 
 // MySQL inlines the arguments as literals, by the same rules as the operation's own arguments.
 func TestWhereColArgumentsInlinedOnMySQL(t *testing.T) {
-	fl := &MySQLFlavor{Returning: true}
+	fl := &MySQLFlavor{Returning: true, Forwarding: true}
 	var sel shapeDesc
 	for _, sd := range shapeDescs() {
 		if sd.name == "select" {
