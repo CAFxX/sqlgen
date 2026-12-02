@@ -1,0 +1,183 @@
+package: sellersdb
+out: internal/sellersdb/sellersdb_gen.go
+dialect: postgres
+
+# Statements that need another module's data compose that module's public query (a :name:sqlgen.Query slot): the
+# party directory of tenants, the variant cards and category subtrees of catalog. This module never reads their
+# tables. A composed query is written as a derived table (FROM (:q:sqlgen.Query) AS alias), never as a WITH
+# clause of a data-modifying statement: see DOGFOOD.md.
+
+statements:
+  # ---- Seller accounts ----
+
+  # The party may come from the tenants module in the same pipeline (forwarded value).
+  - name: OpenSeller
+    kind: one
+    sql: |
+      INSERT INTO sellers.sellers (tenant_id, party_id, slug)
+      VALUES (:tenant_id:int64, :party_id:Arg[int64], :slug:string)
+      RETURNING id:int64
+
+  - name: SetFulfillmentLocation
+    kind: exec
+    sql: |
+      INSERT INTO sellers.fulfillment_locations (tenant_id, seller_id, country, region, city, postal_code, address_line)
+      VALUES (:tenant_id:int64, :seller_id:Arg[int64], :country:string, :region:string, :city:string, :postal_code:string, :address_line:string)
+      ON CONFLICT (tenant_id, seller_id) DO UPDATE SET
+        country = EXCLUDED.country, region = EXCLUDED.region, city = EXCLUDED.city,
+        postal_code = EXCLUDED.postal_code, address_line = EXCLUDED.address_line
+
+  - name: ActivateSeller
+    kind: exec
+    sql: |
+      UPDATE sellers.sellers s SET status = 'active', suspended_reason = NULL, suspended_at = NULL
+      WHERE s.tenant_id = :tenant_id:int64 AND s.id = :id:Arg[int64] AND s.status IN ('pending', 'suspended')
+        AND EXISTS (SELECT 1 FROM sellers.fulfillment_locations f WHERE f.tenant_id = s.tenant_id AND f.seller_id = s.id)
+
+  - name: SuspendSeller
+    kind: exec
+    sql: |
+      UPDATE sellers.sellers SET status = 'suspended', suspended_reason = :reason:string, suspended_at = now()
+      WHERE tenant_id = :tenant_id:int64 AND id = :id:int64 AND status = 'active'
+
+  # Pausing is what makes a suspension legal: the deferred constraint refuses a commit that leaves a published
+  # listing behind a seller that is not active.
+  - name: PauseSellerListings
+    kind: exec
+    sql: |
+      UPDATE sellers.listings SET state = 'paused', updated_at = now()
+      WHERE tenant_id = :tenant_id:int64 AND seller_id = :seller_id:int64 AND state = 'published'
+
+  - name: GetSeller
+    kind: one
+    result_type: Seller
+    sql: |
+      SELECT s.id:int64, s.slug:string, s.status:string, s.suspended_reason:*string,
+             pd.kind AS party_kind:string, pd.display_name:string,
+             f.country:*string, f.city:*string
+      FROM sellers.sellers s
+      JOIN (:parties:sqlgen.Query) AS pd ON pd.party_id = s.party_id
+      LEFT JOIN sellers.fulfillment_locations f ON f.tenant_id = s.tenant_id AND f.seller_id = s.id
+      WHERE s.tenant_id = :tenant_id:int64 AND s.id = :id:int64
+
+  - name: ListSellers
+    kind: many
+    result_type: SellerSummary
+    args: struct
+    sql: |
+      SELECT s.id:int64, s.slug:string, s.status:string, pd.display_name:string
+      FROM sellers.sellers s
+      JOIN (:parties:sqlgen.Query) AS pd ON pd.party_id = s.party_id
+      WHERE s.tenant_id = :tenant_id:int64 AND :after:sqlgen.Seek
+      ORDER BY :sort:sqlgen.Order(slug, id)
+      LIMIT :limit:int64
+
+  - name: SellerListingCounts
+    kind: many
+    result_type: StateCount
+    sql: |
+      SELECT state:string, COUNT(*) AS listings:int64
+      FROM sellers.listings
+      WHERE tenant_id = :tenant_id:int64 AND seller_id = :seller_id:int64
+      GROUP BY state
+      ORDER BY state
+
+  # ---- Listings ----
+
+  # Variants are named by catalog SKU and resolved through catalog's public card query. Listings of one seller
+  # are drafts until published. A SKU the catalog does not know (or whose product is not active) is skipped.
+  - name: ImportListings
+    kind: many
+    result_type: ListingRef
+    sql: |
+      INSERT INTO sellers.listings (tenant_id, seller_id, variant_id, seller_sku, condition, price_minor)
+      SELECT :tenant_id:int64, :seller_id:int64, cards.variant_id, l.seller_sku, l.condition, l.price_minor
+      FROM (VALUES :listings:[]ListingInput(VariantSKU:string, SellerSKU:string, Condition:string, PriceMinor:int64::bigint))
+        AS l(variant_sku, seller_sku, condition, price_minor)
+      JOIN (:cards:sqlgen.Query) AS cards ON cards.sku = l.variant_sku
+      ON CONFLICT (tenant_id, seller_id, seller_sku) DO UPDATE SET price_minor = EXCLUDED.price_minor, condition = EXCLUDED.condition, updated_at = now()
+      RETURNING id:int64, seller_sku:string
+
+  - name: GetListing
+    kind: one
+    result_type: Listing
+    sql: |
+      SELECT id:int64, seller_id:int64, variant_id:int64, seller_sku:string, condition:string, price_minor:int64,
+             state:string, published_at:*time.Time
+      FROM sellers.listings
+      WHERE tenant_id = :tenant_id:int64 AND id = :id:int64
+
+  - name: ChangeListingPrice
+    kind: exec
+    sql: |
+      UPDATE sellers.listings SET price_minor = :price_minor:int64, updated_at = now()
+      WHERE tenant_id = :tenant_id:int64 AND id = :id:int64 AND state <> 'ended'
+
+  # A listing goes live when its seller is active and the catalog has the variant on an active product (the card
+  # query is catalog's public contract: this module does not know how "active" is stored there).
+  - name: PublishListings
+    kind: many
+    result_type: PublishedListing
+    sql: |
+      UPDATE sellers.listings l SET state = 'published', published_at = COALESCE(l.published_at, now()), updated_at = now()
+      WHERE l.tenant_id = :tenant_id:int64 AND l.id IN (:ids:[]int64 ASC) AND l.state IN ('draft', 'paused')
+        AND EXISTS (SELECT 1 FROM sellers.sellers s WHERE s.tenant_id = l.tenant_id AND s.id = l.seller_id AND s.status = 'active')
+        AND l.variant_id IN (SELECT cards.variant_id FROM (:cards:sqlgen.Query) AS cards)
+      RETURNING l.id:int64, l.seller_id:int64
+
+  # Why a listing cannot be published: one row per reason, in the order state, seller, product (an arm of an If,
+  # so no ORDER BY: see DOGFOOD.md).
+  - name: PublishBlockers
+    kind: many
+    result_type: PublishBlocker
+    sql: |
+      SELECT 'state' AS reason:string, l.state AS detail:string
+      FROM sellers.listings l
+      WHERE l.tenant_id = :tenant_id:int64 AND l.id = :id:int64 AND l.state NOT IN ('draft', 'paused')
+      UNION ALL
+      SELECT 'seller', s.status
+      FROM sellers.listings l
+      JOIN sellers.sellers s ON s.tenant_id = l.tenant_id AND s.id = l.seller_id
+      WHERE l.tenant_id = :tenant_id AND l.id = :id AND s.status <> 'active'
+      UNION ALL
+      SELECT 'product', 'the catalog does not offer this variant'
+      FROM sellers.listings l
+      WHERE l.tenant_id = :tenant_id AND l.id = :id
+        AND l.variant_id NOT IN (SELECT cards.variant_id FROM (:cards:sqlgen.Query) AS cards)
+
+  - name: EndListing
+    kind: exec
+    sql: |
+      UPDATE sellers.listings SET state = 'ended', updated_at = now()
+      WHERE tenant_id = :tenant_id:int64 AND id = :id:int64 AND state <> 'ended'
+
+  # ---- The storefront: published listings of active sellers, with catalog's card and tenants' party name ----
+
+  - name: StorefrontListings
+    kind: many
+    result_type: StorefrontListing
+    args: struct
+    sql: |
+      SELECT l.id AS listing_id:int64, l.price_minor:int64, l.condition:string, l.seller_sku:string,
+             pd.display_name AS seller_name:string,
+             cards.variant_id:int64, cards.sku:string, cards.color:*string, cards.size:*string,
+             cards.product_id:int64, cards.product_slug:string, cards.title:string, cards.brand_name:*string,
+             cards.category_id:int64, cards.category_name:string, cards.image_url:*string
+      FROM sellers.listings l
+      JOIN sellers.sellers s ON s.tenant_id = l.tenant_id AND s.id = l.seller_id AND s.status = 'active'
+      JOIN (:parties:sqlgen.Query) AS pd ON pd.party_id = s.party_id
+      JOIN (:cards:sqlgen.Query) AS cards ON cards.variant_id = l.variant_id
+      WHERE l.tenant_id = :tenant_id:int64 AND l.state = 'published' AND :after:sqlgen.Seek
+        {?InCategories: AND cards.category_id IN (SELECT cs.category_id FROM (:categories:sqlgen.Query) AS cs) }
+      ORDER BY :sort:sqlgen.Order(price_minor, listing_id)
+      LIMIT :limit:int64
+
+  # ---- Public query contract (see contract.go) ----
+
+  - name: PublishedOffers
+    kind: subquery
+    sql: |
+      SELECT l.id AS listing_id, l.seller_id, l.variant_id, l.seller_sku, l.condition, l.price_minor, l.published_at
+      FROM sellers.listings l
+      JOIN sellers.sellers s ON s.tenant_id = l.tenant_id AND s.id = l.seller_id AND s.status = 'active'
+      WHERE l.tenant_id = :tenant_id:int64 AND l.state = 'published'

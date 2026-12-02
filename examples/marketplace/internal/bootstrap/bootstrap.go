@@ -7,8 +7,11 @@ import (
 	"database/sql"
 	"fmt"
 
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/audit"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/catalog"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/migrate"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/sellers"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/tenants"
 )
 
@@ -17,6 +20,9 @@ func Migrations() []migrate.Module {
 	return []migrate.Module{
 		platform.Migrations(),
 		tenants.Migrations(),
+		catalog.Migrations(),
+		sellers.Migrations(),
+		audit.Migrations(),
 	}
 }
 
