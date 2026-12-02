@@ -5107,8 +5107,9 @@ var descProductNeighbourhood = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescrip
 	TopOrderBy:  true,
 	SortKeys:    []string{"w.depth", "p.title", "p.id"},
 	SortKeyMods: []string{"", "", ""},
-	Segments:    []string{"WITH RECURSIVE walk(product_id, depth, path) AS (\n  SELECT ", ", 0, ARRAY[:root_id::bigint]\n  UNION ALL\n  SELECT n.next_id, w.depth + 1, w.path || n.next_id\n  FROM walk w\n  JOIN catalog.product_relations r ON r.tenant_id = ", "\n    AND (r.from_product_id = w.product_id OR r.to_product_id = w.product_id)\n    AND r.relation IN (", ")\n  CROSS JOIN LATERAL (SELECT CASE WHEN r.from_product_id = w.product_id THEN r.to_product_id ELSE r.from_product_id END AS next_id) n\n  WHERE w.depth < ", " AND n.next_id <> ALL (w.path)\n)\nSELECT ", "\n", "FROM (SELECT product_id, min(depth) AS depth FROM walk GROUP BY product_id) w\nJOIN catalog.products p ON p.tenant_id = ", " AND p.id = w.product_id\n", "ORDER BY w.depth, p.title, p.id"},
+	Segments:    []string{"WITH RECURSIVE walk(product_id, depth, path) AS (\n  SELECT CAST(", " AS bigint), 0, array_append(ARRAY[]::bigint[], CAST(", " AS bigint))\n  UNION ALL\n  SELECT n.next_id, w.depth + 1, w.path || n.next_id\n  FROM walk w\n  JOIN catalog.product_relations r ON r.tenant_id = ", "\n    AND (r.from_product_id = w.product_id OR r.to_product_id = w.product_id)\n    AND r.relation IN (", ")\n  CROSS JOIN LATERAL (SELECT CASE WHEN r.from_product_id = w.product_id THEN r.to_product_id ELSE r.from_product_id END AS next_id) n\n  WHERE w.depth < ", " AND n.next_id <> ALL (w.path)\n)\nSELECT ", "\n", "FROM (SELECT product_id, min(depth) AS depth FROM walk GROUP BY product_id) w\nJOIN catalog.products p ON p.tenant_id = ", " AND p.id = w.product_id\n", "ORDER BY w.depth, p.title, p.id"},
 	Slots: []rt.Slot{
+		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotSlice},
@@ -5128,6 +5129,7 @@ func expandProductNeighbourhoodParams(dst *[]any, dialect rt.Dialect, p paramsPr
 	if err := rt.CheckCols("ProductNeighbourhood", uint64(p.SelectCols), uint64(ProductNeighbourhoodColsAll)); err != nil {
 		return err
 	}
+	*dst = append(*dst, p.RootID)
 	*dst = append(*dst, p.RootID)
 	*dst = append(*dst, p.TenantID)
 	if len(p.Relations) == 0 {
@@ -5223,8 +5225,8 @@ func scanProductNeighbourhoodRow(scanner interface{ Scan(...any) error }, dst *R
 
 func (q *Queries) ProductNeighbourhood(ctx context.Context, rootID int64, tenantID int64, relations []string, maxDepth int32, selectCols ...ProductNeighbourhoodCols) ([]Reachable, error) {
 	totalRows := len(relations)
-	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 4, 1) {
-		return nil, &runtime.CollectionTooLargeError{Statement: "ProductNeighbourhood", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 4, 1)}
+	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 5, 1) {
+		return nil, &runtime.CollectionTooLargeError{Statement: "ProductNeighbourhood", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 5, 1)}
 	}
 	p := paramsProductNeighbourhood{
 		RootID:     rootID,
@@ -5234,7 +5236,7 @@ func (q *Queries) ProductNeighbourhood(ctx context.Context, rootID int64, tenant
 		SelectCols: rt.OrCols(selectCols),
 	}
 	_, colMask, flagMask, _ := computeProductNeighbourhoodKey(p)
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 4, 1)
+	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 5, 1)
 	firstChunk := q.cache.PlanBatchChunk(descProductNeighbourhood.StmtID, colMask, flagMask, totalRows, maxRows, false)
 	targetQ := q
 	var autoTx *sql.Tx
@@ -5268,8 +5270,8 @@ func (q *Queries) ProductNeighbourhoodSeq(ctx context.Context, rootID int64, ten
 			yield(zero, runtime.ErrEmptySliceParam)
 			return
 		}
-		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 4, 1) {
-			yield(zero, &runtime.CollectionTooLargeError{Statement: "ProductNeighbourhood", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 4, 1)})
+		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 5, 1) {
+			yield(zero, &runtime.CollectionTooLargeError{Statement: "ProductNeighbourhood", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 5, 1)})
 			return
 		}
 		p := paramsProductNeighbourhood{
@@ -5281,7 +5283,7 @@ func (q *Queries) ProductNeighbourhoodSeq(ctx context.Context, rootID int64, ten
 		}
 		_, colMask, flagMask, _ := computeProductNeighbourhoodKey(p)
 		shapeTag := rt.ComputeBatchShapeTag(colMask, flagMask)
-		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 4, 1)
+		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 5, 1)
 		firstChunk := q.cache.PlanBatchChunk(descProductNeighbourhood.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var ms *rt.ManagedStmt
@@ -5344,8 +5346,8 @@ func (pl *Pipeline) ProductNeighbourhood(rootID int64, tenantID int64, relations
 	vk, colMask, flagMask, approxArgs := computeProductNeighbourhoodKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandProductNeighbourhoodParams(argBuf, sqlDialect, p)
-	if len(p.Relations) > rt.MaxRowsPerStatement(sqlDialect, 4, 1) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "ProductNeighbourhood", Items: len(p.Relations), Limit: rt.MaxRowsPerStatement(sqlDialect, 4, 1), Pipeline: true}
+	if len(p.Relations) > rt.MaxRowsPerStatement(sqlDialect, 5, 1) && expandErr == nil {
+		expandErr = &runtime.CollectionTooLargeError{Statement: "ProductNeighbourhood", Items: len(p.Relations), Limit: rt.MaxRowsPerStatement(sqlDialect, 5, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = len(p.Relations)

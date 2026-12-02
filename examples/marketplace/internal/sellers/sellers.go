@@ -156,11 +156,14 @@ func (o Ops) PublishBlockers(listing int64) *runtime.SliceFuture[PublishBlocker]
 
 func (o Ops) End(listing int64) *runtime.ExecFuture { return o.pl.EndListing(int64(o.tenant), listing) }
 
-// StorefrontSort is the order of a storefront page; the zero value is price ascending.
+// StorefrontSort is the order of a storefront page: PriceAsc, PriceDesc, or the zero value (listing id).
 type StorefrontSort = sellersdb.StorefrontListingsOrder
 
-// PriceDesc sorts a storefront page by price, highest first.
-var PriceDesc = sellersdb.StorefrontListingsOrderOf(sellersdb.StorefrontListingsOrderByPriceMinor.Desc())
+// PriceAsc sorts a storefront page by price, lowest first; PriceDesc highest first. The listing id breaks ties.
+var (
+	PriceAsc  = sellersdb.StorefrontListingsOrderOf(sellersdb.StorefrontListingsOrderByPriceMinor.Asc())
+	PriceDesc = sellersdb.StorefrontListingsOrderOf(sellersdb.StorefrontListingsOrderByPriceMinor.Desc())
+)
 
 // StorefrontCursor continues a storefront page; the zero value is the first page.
 type StorefrontCursor = sellersdb.StorefrontListingsSeek

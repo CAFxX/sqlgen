@@ -368,7 +368,7 @@ statements:
     result_type: Reachable
     sql: |
       WITH RECURSIVE walk(product_id, depth, path) AS (
-        SELECT :root_id:int64, 0, ARRAY[:root_id::bigint]
+        SELECT CAST(:root_id:int64 AS bigint), 0, array_append(ARRAY[]::bigint[], CAST(:root_id AS bigint))
         UNION ALL
         SELECT n.next_id, w.depth + 1, w.path || n.next_id
         FROM walk w

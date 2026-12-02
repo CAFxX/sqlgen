@@ -259,14 +259,17 @@ type SearchFilter struct {
 	OptionValue string
 }
 
-// SearchSort is the order of search results; the zero value is title ascending.
+// SearchSort is the order of search results: TitleAsc, TitleDesc, or the zero value (creation order).
 type SearchSort = catalogdb.SearchProductsOrder
 
 // SearchCursor continues a search after a hit: the zero value is the first page.
 type SearchCursor = catalogdb.SearchProductsSeek
 
-// TitleDesc sorts by title, descending.
-var TitleDesc = catalogdb.SearchProductsOrderOf(catalogdb.SearchProductsOrderByTitle.Desc())
+// TitleAsc sorts by title, ascending; TitleDesc descending. The unique id breaks ties.
+var (
+	TitleAsc  = catalogdb.SearchProductsOrderOf(catalogdb.SearchProductsOrderByTitle.Asc())
+	TitleDesc = catalogdb.SearchProductsOrderOf(catalogdb.SearchProductsOrderByTitle.Desc())
+)
 
 // NextCursor is the cursor after the last hit of a page that was sorted by sort.
 func NextCursor(last ProductHit, sort SearchSort) SearchCursor {
