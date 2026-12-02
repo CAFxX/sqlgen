@@ -9,7 +9,7 @@
 Everything below is the whole surface; each item has one spelling and the sections that follow detail it.
 
 - **YAML file keys**: `package`, `out`, `dialect` (`postgres` | `cockroachdb` | `mysql` | `mariadb` | `sqlite`, required), `extra_imports`, `statements`.
-- **Statement keys**: `name`, `kind` (`exec` | `one` | `many` | `subquery`), `sql`, `result_type` (names the row struct: an exported identifier, never a predeclared type), `args` (`auto` | `positional` | `struct`).
+- **Statement keys**: `name`, `kind` (`exec` | `one` | `many` | `subquery`), `sql`, `result_type` (names the row struct: an exported identifier, never a predeclared type), `args` (`auto` | `positional` | `struct`), `doc` (free text: the Go doc comment of the statement's methods).
 - **Token grammar inside `sql`** (placeholders are never written by hand):
   - output column `col:Type`, `expr AS alias:Type`, nullable `*Type`; one unconditional column and no `result_type` returns the value itself.
   - parameter `:name:Type`, repeat of an earlier parameter `:name`, 1D slice `:name:[]Type` (optionally `ASC` / `DESC` to presort), tuple slice `:rows:[]Struct(Field:Type [ASC|DESC] [::cast], ...)`.
@@ -131,11 +131,15 @@ statements:
     kind: one                                   # Required: "exec" | "one" | "many" | "subquery"
     result_type: Account                        # Optional exported row struct name for "one"/"many" (default: "<Name>Row"); never a predeclared type
     args: auto                                  # Optional argument style: auto (default) | positional | struct (section 2.2)
+    doc: |                                      # Optional free text: the Go doc comment of the statement's generated methods
+      GetAccount returns one account of an organization.
     sql: |                                      # Output columns and parameters are typed inline (section 2)
       SELECT id:int64, balance:int64, status:string
       FROM accounts
       WHERE org_id = :org_id:int64 AND id = :account_id:int64
 ```
+
+`doc:` is the statement's documentation, free text (a YAML `|` block for several lines). The generator writes it, trimmed, as the Go doc comment of every method the statement generates: the `*Queries` method and its `Seq` / `Stream` / `StreamSeq` forms, the `Pipeline` method and the `<Name>Query` constructor (the variants add a first line saying which form they are). A package that re-exports a statement therefore keeps its documentation without writing a forwarding method for it, and the text lives with the SQL it describes. A statement without `doc:` gets no comment on its own methods, as before; `sqlgen-verify` ignores the key.
 
 Statement names are exported Go identifiers: `name: getAccount` is rejected at generate time (`must be an exported Go identifier`), as are names that collide with generated methods. The `out:` directory is created if it does not exist.
 

@@ -217,6 +217,8 @@ func computeRecordKey(p paramsRecord) (rt.VariantKey, uint64, uint64, int) {
 	return vk, colMask, flagMask, approxArgs
 }
 
+// Record appends an audit entry. The subject is usually the id another operation of the same pipeline just
+// produced: pass it as a forwarded value and the entry is written on the server in the same round trip.
 func (q *Queries) Record(ctx context.Context, tenantID int64, actorUserID *int64, action string, subjectType string, subjectID int64, details json.RawMessage) (sql.Result, error) {
 	p := paramsRecord{
 		TenantID:    tenantID,
@@ -237,6 +239,8 @@ func (q *Queries) Record(ctx context.Context, tenantID int64, actorUserID *int64
 	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descRecord.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[0], sqlDialect, descRecord, &in, (*argBuf)...)
 }
 
+// Record appends an audit entry. The subject is usually the id another operation of the same pipeline just
+// produced: pass it as a forwarded value and the entry is written on the server in the same round trip.
 func (pl *Pipeline) Record(tenantID int64, actorUserID *int64, action string, subjectType string, subjectID runtime.Arg[int64], details json.RawMessage) *runtime.ExecFuture {
 	p := paramsRecord{
 		TenantID:    tenantID,
@@ -337,6 +341,8 @@ func computeSubjectHistoryKey(p paramsSubjectHistory) (rt.VariantKey, uint64, ui
 }
 
 // SubjectHistoryQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
+//
+// SubjectHistory lists the latest entries about one entity, newest first.
 func SubjectHistoryQuery(tenantID int64, subjectType string, subjectID int64, limit int64, selectCols ...SubjectHistoryCols) runtime.Query {
 	p := paramsSubjectHistory{
 		TenantID:    tenantID,
@@ -391,10 +397,14 @@ func scanSubjectHistoryRow(scanner interface{ Scan(...any) error }, dst *Entry, 
 	return nil
 }
 
+// SubjectHistory lists the latest entries about one entity, newest first.
 func (q *Queries) SubjectHistory(ctx context.Context, tenantID int64, subjectType string, subjectID int64, limit int64, selectCols ...SubjectHistoryCols) ([]Entry, error) {
 	return runtime.AppendTo(nil, q.SubjectHistorySeq(ctx, tenantID, subjectType, subjectID, limit, selectCols...))
 }
 
+// SubjectHistorySeq is SubjectHistory returning the rows as an iterator.
+//
+// SubjectHistory lists the latest entries about one entity, newest first.
 func (q *Queries) SubjectHistorySeq(ctx context.Context, tenantID int64, subjectType string, subjectID int64, limit int64, selectCols ...SubjectHistoryCols) iter.Seq2[Entry, error] {
 	return func(yield func(Entry, error) bool) {
 		var zero Entry
@@ -442,6 +452,7 @@ func (q *Queries) SubjectHistorySeq(ctx context.Context, tenantID int64, subject
 	}
 }
 
+// SubjectHistory lists the latest entries about one entity, newest first.
 func (pl *Pipeline) SubjectHistory(tenantID int64, subjectType string, subjectID int64, limit int64, selectCols ...SubjectHistoryCols) *runtime.SliceFuture[Entry] {
 	p := paramsSubjectHistory{
 		TenantID:    tenantID,

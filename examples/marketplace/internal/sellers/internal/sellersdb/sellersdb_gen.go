@@ -324,6 +324,8 @@ func scanOpenSellerRow(scanner interface{ Scan(...any) error }, dst *int64, colM
 	return nil
 }
 
+// OpenSeller opens a seller account for a party, pending until it is activated. The party may come from the
+// tenants module in the same pipeline (a forwarded value).
 func (q *Queries) OpenSeller(ctx context.Context, tenantID int64, partyID int64, slug string) (int64, error) {
 	var zero int64
 	p := paramsOpenSeller{
@@ -353,6 +355,8 @@ func (q *Queries) OpenSeller(ctx context.Context, tenantID int64, partyID int64,
 	return item, nil
 }
 
+// OpenSeller opens a seller account for a party, pending until it is activated. The party may come from the
+// tenants module in the same pipeline (a forwarded value).
 func (pl *Pipeline) OpenSeller(tenantID int64, partyID runtime.Arg[int64], slug string) *runtime.RowFuture[int64] {
 	p := paramsOpenSeller{
 		TenantID: tenantID,
@@ -687,6 +691,8 @@ func computePauseSellerListingsKey(p paramsPauseSellerListings) (rt.VariantKey, 
 	return vk, colMask, flagMask, approxArgs
 }
 
+// PauseSellerListings pauses the seller's published listings. It is what makes a suspension legal: the deferred
+// constraint refuses a commit that leaves a published listing behind a seller that is not active.
 func (q *Queries) PauseSellerListings(ctx context.Context, tenantID int64, sellerID int64) (sql.Result, error) {
 	p := paramsPauseSellerListings{
 		TenantID: tenantID,
@@ -703,6 +709,8 @@ func (q *Queries) PauseSellerListings(ctx context.Context, tenantID int64, selle
 	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descPauseSellerListings.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[4], sqlDialect, descPauseSellerListings, &in, (*argBuf)...)
 }
 
+// PauseSellerListings pauses the seller's published listings. It is what makes a suspension legal: the deferred
+// constraint refuses a commit that leaves a published listing behind a seller that is not active.
 func (pl *Pipeline) PauseSellerListings(tenantID int64, sellerID int64) *runtime.ExecFuture {
 	p := paramsPauseSellerListings{
 		TenantID: tenantID,
@@ -1949,10 +1957,18 @@ func scanPublishListingsRow(scanner interface{ Scan(...any) error }, dst *Publis
 	return nil
 }
 
+// PublishListings puts the draft and paused listings among ids live and returns the ones that went live. A
+// listing goes live when its seller is active and the catalog has the variant on an active product (the card
+// query is catalog's public contract: this module does not know how "active" is stored there).
 func (q *Queries) PublishListings(ctx context.Context, tenantID int64, ids []int64, cards runtime.Query, selectCols ...PublishListingsCols) ([]PublishedListing, error) {
 	return runtime.AppendTo(nil, q.PublishListingsSeq(ctx, tenantID, ids, cards, selectCols...))
 }
 
+// PublishListingsSeq is PublishListings returning the rows as an iterator.
+//
+// PublishListings puts the draft and paused listings among ids live and returns the ones that went live. A
+// listing goes live when its seller is active and the catalog has the variant on an active product (the card
+// query is catalog's public contract: this module does not know how "active" is stored there).
 func (q *Queries) PublishListingsSeq(ctx context.Context, tenantID int64, ids []int64, cards runtime.Query, selectCols ...PublishListingsCols) iter.Seq2[PublishedListing, error] {
 	return func(yield func(PublishedListing, error) bool) {
 		var zero PublishedListing
@@ -2005,6 +2021,9 @@ func (q *Queries) PublishListingsSeq(ctx context.Context, tenantID int64, ids []
 	}
 }
 
+// PublishListings puts the draft and paused listings among ids live and returns the ones that went live. A
+// listing goes live when its seller is active and the catalog has the variant on an active product (the card
+// query is catalog's public contract: this module does not know how "active" is stored there).
 func (pl *Pipeline) PublishListings(tenantID int64, ids []int64, cards runtime.Query, selectCols ...PublishListingsCols) *runtime.SliceFuture[PublishedListing] {
 	p := paramsPublishListings{
 		TenantID:   tenantID,
@@ -2089,6 +2108,9 @@ func computePublishBlockersKey(p paramsPublishBlockers) (rt.VariantKey, uint64, 
 }
 
 // PublishBlockersQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
+//
+// PublishBlockers explains why a listing cannot be published: one row per reason, in the order state, seller,
+// product.
 func PublishBlockersQuery(tenantID int64, id int64, cards runtime.Query) runtime.Query {
 	p := paramsPublishBlockers{
 		TenantID: tenantID,
@@ -2121,10 +2143,16 @@ func scanPublishBlockersRow(scanner interface{ Scan(...any) error }, dst *Publis
 	return nil
 }
 
+// PublishBlockers explains why a listing cannot be published: one row per reason, in the order state, seller,
+// product.
 func (q *Queries) PublishBlockers(ctx context.Context, tenantID int64, id int64, cards runtime.Query) ([]PublishBlocker, error) {
 	return runtime.AppendTo(nil, q.PublishBlockersSeq(ctx, tenantID, id, cards))
 }
 
+// PublishBlockersSeq is PublishBlockers returning the rows as an iterator.
+//
+// PublishBlockers explains why a listing cannot be published: one row per reason, in the order state, seller,
+// product.
 func (q *Queries) PublishBlockersSeq(ctx context.Context, tenantID int64, id int64, cards runtime.Query) iter.Seq2[PublishBlocker, error] {
 	return func(yield func(PublishBlocker, error) bool) {
 		var zero PublishBlocker
@@ -2173,6 +2201,8 @@ func (q *Queries) PublishBlockersSeq(ctx context.Context, tenantID int64, id int
 	}
 }
 
+// PublishBlockers explains why a listing cannot be published: one row per reason, in the order state, seller,
+// product.
 func (pl *Pipeline) PublishBlockers(tenantID int64, id int64, cards runtime.Query) *runtime.SliceFuture[PublishBlocker] {
 	p := paramsPublishBlockers{
 		TenantID: tenantID,

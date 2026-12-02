@@ -110,6 +110,24 @@ statements:
     sql: SELECT id:int64 FROM t WHERE id IN (:q:sqlgen.Query) AND grp IN (:q2:sqlgen.Query)
 `
 
+// A statement's doc: is documentation of the generated methods only: the plan sqlgen-verify checks has the
+// same statements, lines, columns and variants with or without it.
+func TestPlanIgnoresStatementDoc(t *testing.T) {
+	const yml = "package: p\ndialect: postgres\nstatements:\n  - name: S\n%s    kind: many\n    sql: SELECT id:int64 FROM t WHERE id = :id:int64\n"
+	with, err := planFromYAML([]byte(fmt.Sprintf(yml, "    doc: |\n      S lists ids.\n\n      More text.\n")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	without, err := planFromYAML([]byte(fmt.Sprintf(yml, "")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// the statement's line is the one of its name: key, which the doc: lines below do not move
+	if a, b := with.Statements[0], without.Statements[0]; a.Name != b.Name || a.Line != b.Line || len(a.Variants) != len(b.Variants) || len(a.Columns) != len(b.Columns) {
+		t.Fatalf("with doc %+v, without %+v", a, b)
+	}
+}
+
 func TestPlanVariantsAndBounds(t *testing.T) {
 	p, err := planFromYAML([]byte(planTestYAML))
 	if err != nil {

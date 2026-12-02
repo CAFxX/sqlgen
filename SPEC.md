@@ -123,6 +123,7 @@ type StatementSpec struct {
 	Kind       QueryKind `yaml:"kind"`
 	ResultType string    `yaml:"result_type"`
 	Args       string    `yaml:"args"` // "" or "auto" | "positional" | "struct"
+	Doc        string    `yaml:"doc"`  // free text: the Go doc comment of the statement's generated methods
 	SQL        string    `yaml:"sql"`
 }
 
