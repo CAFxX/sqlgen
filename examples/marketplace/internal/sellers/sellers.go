@@ -56,10 +56,10 @@ const (
 
 // Listing conditions.
 const (
-	New         = "new"
-	LikeNew     = "like_new"
-	Used        = "used"
-	Refurbished = "refurbished"
+	ConditionNew         = "new"
+	ConditionLikeNew     = "like_new"
+	ConditionUsed        = "used"
+	ConditionRefurbished = "refurbished"
 )
 
 // ConstraintNeedsActiveSeller names the deferred constraint that refuses a commit leaving a published listing

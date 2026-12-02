@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/bootstrap"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/seed"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/tenants"
 	"github.com/CAFxX/sqlgen/pgxwire"
 	"github.com/CAFxX/sqlgen/runtime"
@@ -223,4 +225,37 @@ func (d *DB) NewTenant(tb testing.TB) platform.TenantID {
 		tb.Fatal(err)
 	}
 	return platform.TenantID(v)
+}
+
+var (
+	seedOnce sync.Once
+	seeded   []seed.Tenant
+	seedErr  error
+	oneSeq   atomic.Int64
+)
+
+// Seeded is the shared read-only dataset (seed.Small: two marketplaces), created on first use. Tests must not
+// modify it; a test that writes seeds its own marketplace with SeedOne.
+func (d *DB) Seeded(tb testing.TB) []seed.Tenant {
+	tb.Helper()
+	seedOnce.Do(func() {
+		op := platform.New(d.Open(tb, platform.RoleOperator, true))
+		seeded, seedErr = seed.Run(context.Background(), op, seed.Small())
+	})
+	if seedErr != nil {
+		tb.Fatal(seedErr)
+	}
+	return seeded
+}
+
+// SeedOne seeds one small marketplace of its own, for a test that changes data.
+func (d *DB) SeedOne(tb testing.TB) seed.Tenant {
+	tb.Helper()
+	n := oneSeq.Add(1)
+	spec := seed.Spec{Seed: uint64(n), Namespace: fmt.Sprintf("s%d-", n), Tenants: 1, ProductsPerLeaf: 3, Sellers: 4, ListingsPerSeller: 12}
+	ts, err := seed.Run(context.Background(), d.Platform(tb, platform.RoleOperator), spec)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return ts[0]
 }

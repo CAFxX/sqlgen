@@ -69,8 +69,13 @@ CREATE FUNCTION sellers.assert_published_listings_have_active_seller() RETURNS t
     LANGUAGE plpgsql
     AS $$
 DECLARE
-    v_seller bigint := CASE TG_TABLE_NAME WHEN 'sellers' THEN NEW.id ELSE NEW.seller_id END;
+    v_seller bigint;
 BEGIN
+    IF TG_TABLE_NAME = 'sellers' THEN
+        v_seller := NEW.id;
+    ELSE
+        v_seller := NEW.seller_id;
+    END IF;
     IF EXISTS (
         SELECT 1 FROM sellers.listings l
         JOIN sellers.sellers s ON s.tenant_id = l.tenant_id AND s.id = l.seller_id
