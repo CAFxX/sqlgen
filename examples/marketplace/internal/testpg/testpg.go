@@ -22,6 +22,7 @@ import (
 
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/bootstrap"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/tenants"
 	"github.com/CAFxX/sqlgen/pgxwire"
 	"github.com/CAFxX/sqlgen/runtime"
 )
@@ -200,4 +201,26 @@ func (d *DB) PlatformCounting(tb testing.TB, role string) (*platform.DB, *Turns)
 	p := platform.New(db, runtime.WithWire(runtime.WireRequired))
 	tb.Cleanup(func() { p.Close() })
 	return p, turns
+}
+
+var tenantSeq atomic.Int64
+
+// NewTenant provisions a marketplace (as the control plane does) with a fresh slug and returns its id.
+func (d *DB) NewTenant(tb testing.TB) platform.TenantID {
+	tb.Helper()
+	n := tenantSeq.Add(1)
+	ctx := context.Background()
+	ops := d.Platform(tb, platform.RoleOperator)
+	var id *runtime.RowFuture[int64]
+	if err := ops.Control(ctx, func(p *platform.Pipeline) error {
+		id = tenants.Provision(p.Runtime()).CreateTenant(fmt.Sprintf("test-%d-%s", n, d.Name[len(d.Name)-6:]), fmt.Sprintf("Test marketplace %d", n), "EUR")
+		return nil
+	}); err != nil {
+		tb.Fatal(err)
+	}
+	v, err := id.Get()
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return platform.TenantID(v)
 }

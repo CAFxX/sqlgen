@@ -9,12 +9,14 @@ import (
 
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/migrate"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/tenants"
 )
 
 // Migrations are every module's migrations, dependencies first: a module may reference only modules above it.
 func Migrations() []migrate.Module {
 	return []migrate.Module{
 		platform.Migrations(),
+		tenants.Migrations(),
 	}
 }
 
