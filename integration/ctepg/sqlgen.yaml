@@ -1,0 +1,122 @@
+# Statements whose top-level WITH holds a data-modifying CTE (wire_cte_test.go runs them on the single-round-trip
+# path and on the sequential one and compares). Tables: sg_cte_a (id, k), sg_cte_b (id, note).
+package: ctepg
+out: ctepg_gen.go
+dialect: postgres
+
+statements:
+  # The minimal shape: the CTE inserts, the statement proper reads it.
+  - name: InsReturning
+    kind: many
+    result_type: KeyRow
+    sql: |
+      WITH ins AS (INSERT INTO sg_cte_a (id, k) VALUES (:id:int64, :k:string) RETURNING id, k)
+      SELECT id:int64, k:string FROM ins
+
+  # The statement proper modifies data too, and returns a row.
+  - name: InsThenLog
+    kind: one
+    sql: |
+      WITH a AS (INSERT INTO sg_cte_a (id, k) VALUES (:id:int64, :k:string) RETURNING id)
+      INSERT INTO sg_cte_b (id, note) SELECT id, :note:string FROM a RETURNING id:int64
+
+  # ... or returns nothing.
+  - name: MoveRows
+    kind: exec
+    sql: |
+      WITH d AS (DELETE FROM sg_cte_a WHERE id < :below:int64 RETURNING id, k)
+      INSERT INTO sg_cte_b (id, note) SELECT id + 1000, k FROM d
+
+  # WITH RECURSIVE ahead of a data-modifying CTE.
+  - name: RecursiveIns
+    kind: many
+    result_type: IDRow
+    sql: |
+      WITH RECURSIVE r(n) AS (SELECT CAST(:first:int64 AS bigint) UNION ALL SELECT n + 1 FROM r WHERE n < :last:int64),
+        ins AS (INSERT INTO sg_cte_a (id, k) SELECT n, 'r' || n FROM r RETURNING id)
+      SELECT id:int64 FROM ins ORDER BY id
+
+  # A column list and a MATERIALIZED hint.
+  - name: MatIns
+    kind: many
+    result_type: MatRow
+    sql: |
+      WITH ins(new_id, new_k) AS MATERIALIZED (INSERT INTO sg_cte_a (id, k) VALUES (:id:int64, :k:string) RETURNING id, k)
+      SELECT new_id:int64, new_k:string FROM ins
+
+  # A slice parameter in a CTE, and an UPDATE as the statement proper.
+  - name: DeleteIDs
+    kind: exec
+    sql: |
+      WITH d AS (DELETE FROM sg_cte_a WHERE id IN (:ids:[]int64) RETURNING id)
+      UPDATE sg_cte_b SET note = 'gone' WHERE id IN (SELECT id FROM d)
+
+  # A tuple parameter in a CTE.
+  - name: InsRows
+    kind: many
+    result_type: IDRow
+    sql: |
+      WITH ins AS (INSERT INTO sg_cte_a (id, k) VALUES :rows:[]NewA(id:int64, k:string) RETURNING id)
+      SELECT id:int64 FROM ins ORDER BY id
+
+  # Comments and string literals that look like SQL around the CTE list.
+  - name: Lexing
+    kind: many
+    result_type: IDRow
+    sql: |
+      /* WITH x AS (DELETE FROM sg_cte_a) */ WITH -- ) , nope
+        ins AS (INSERT INTO sg_cte_a (id, k) VALUES (:id:int64, ') SELECT (' || :k:string) RETURNING id) /* ; */ -- tail )
+      SELECT id:int64 FROM ins
+
+  # An ordered statement proper (the wrapper keeps its order).
+  - name: InsOrdered
+    kind: many
+    result_type: KeyRow
+    sql: |
+      WITH ins AS (INSERT INTO sg_cte_a (id, k) VALUES :rows:[]NewA(id:int64, k:string) RETURNING id, k)
+      SELECT id:int64, k:string FROM ins ORDER BY k DESC, id
+
+  # An optional block after the CTE list (the cut is still in one segment).
+  - name: InsFiltered
+    kind: many
+    result_type: IDRow
+    sql: |
+      WITH ins AS (INSERT INTO sg_cte_a (id, k) VALUES :rows:[]NewA(id:int64, k:string) RETURNING id)
+      SELECT id:int64 FROM ins WHERE true {?Big: AND id > :min_id:int64} ORDER BY id
+
+  # A read-only WITH (kept nested), and a WITH in a subquery (never touched).
+  - name: ReadOnly
+    kind: many
+    result_type: KeyRow
+    sql: |
+      WITH s AS (SELECT id, k FROM sg_cte_a WHERE id >= :min:int64)
+      SELECT id:int64, k:string FROM s ORDER BY id
+
+  - name: Subquery
+    kind: many
+    result_type: IDRow
+    sql: |
+      SELECT id:int64 FROM sg_cte_a
+      WHERE id IN (WITH s AS (SELECT id FROM sg_cte_b) SELECT id FROM s)
+      ORDER BY id
+
+  # A single-column producer (its value is forwarded), and its consumer.
+  - name: InsOne
+    kind: one
+    sql: |
+      WITH ins AS (INSERT INTO sg_cte_a (id, k) VALUES (:id:int64, :k:string) RETURNING id)
+      SELECT id:int64 FROM ins
+
+  - name: UseID
+    kind: exec
+    sql: INSERT INTO sg_cte_b (id, note) VALUES (:id:Arg[int64], :note:string)
+
+  - name: ListA
+    kind: many
+    result_type: KeyRow
+    sql: SELECT id:int64, k:string FROM sg_cte_a ORDER BY id
+
+  - name: ListB
+    kind: many
+    result_type: NoteRow
+    sql: SELECT id:int64, note:string FROM sg_cte_b ORDER BY id

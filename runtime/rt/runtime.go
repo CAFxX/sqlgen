@@ -675,6 +675,19 @@ type QueryDescriptor struct {
 	ResultCols   []string
 	ResultExpr   string
 	HasReturning bool
+	// DataModCTE: a CTE of the statement's top-level WITH is an INSERT, UPDATE, DELETE, MERGE or UPSERT.
+	// PostgreSQL, CockroachDB and YugabyteDB accept such a WITH only at the top level of a statement, and run
+	// it whether or not the statement reads it: the wrapper of the PostgreSQL flavor (an assertion, a recorded
+	// condition or value) hoists the CTE list into its own WITH (HoistWith), and the statement cannot be gated
+	// at all (an If arm that is not taken must not run the CTE): it runs sequentially. Set by the generator
+	// for the $N dialect.
+	DataModCTE bool
+	// HoistWith: the CTE list of the top-level WITH can be cut out of the statement. It ends in segment
+	// WithSeg right after offset WithEnd (just past the closing parenthesis of the last CTE), and the
+	// statement proper starts at offset WithMain of that segment. False when a CTE is named like one of the
+	// wrapper's (_sqlgen_...) or an optional block sits among the CTEs.
+	HoistWith                  bool
+	WithSeg, WithEnd, WithMain int
 	// TopOrderBy: the statement has a top-level ORDER BY, which a derived table around it would not keep.
 	TopOrderBy bool
 	// SortKeys / SortKeyMods: the sort keys of the statement's top-level ORDER BY, as select-list

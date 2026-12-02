@@ -753,6 +753,8 @@ type compiledStmt struct {
 	HasArgs bool
 	// Dollar: the statement is generated for the $N dialect.
 	Dollar bool
+	// With: the top-level WITH clause of a statement generated for PostgreSQL or CockroachDB (see analyzeWith).
+	With withSplit
 
 	Root           parsedBlock
 	SelectColExprs []string
@@ -2615,6 +2617,9 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 		cs.ForcedCols = cs.forcedColBits()
 	}
 	cs.SortKeys, cs.SortKeyMods = parser.sortKeys()
+	if sd.known && sd.style == rt.DialectDollar {
+		cs.With = analyzeWith(cs.Root.Segments)
+	}
 
 	style, err := resolveArgsStyle(spec.Name, spec.Args, len(cs.Flags) > 0)
 	if err != nil {
@@ -3337,6 +3342,10 @@ func blockDescriptor(cs *compiledStmt, blk *parsedBlock, isRoot bool) *rt.QueryD
 		d.SortKeys = cs.SortKeys
 		d.SortKeyMods = cs.SortKeyMods
 		d.HasReturning = cs.HasReturning
+		d.DataModCTE = cs.With.dataMod
+		if cs.With.dataMod && cs.With.hoistable {
+			d.HoistWith, d.WithSeg, d.WithEnd, d.WithMain = true, cs.With.seg, cs.With.end, cs.With.main
+		}
 		d.StaticSQL = cs.StaticSQL
 		d.SelectColExprs = cs.SelectColExprs
 		if cs.Kind == KindOne {
@@ -3424,6 +3433,12 @@ func emitBlockLiteral(b *bytes.Buffer, d *rt.QueryDescriptor, isRoot bool) {
 		emitStringSlice(b, "SortKeyMods", d.SortKeyMods)
 		if d.HasReturning {
 			b.WriteString("\tHasReturning: true,\n")
+		}
+		if d.DataModCTE {
+			b.WriteString("\tDataModCTE: true,\n")
+		}
+		if d.HoistWith {
+			fmt.Fprintf(b, "\tHoistWith: true, WithSeg: %d, WithEnd: %d, WithMain: %d,\n", d.WithSeg, d.WithEnd, d.WithMain)
 		}
 		if d.StaticSQL != "" {
 			fmt.Fprintf(b, "\tStaticSQL: %s,\n", strconv.Quote(d.StaticSQL))
