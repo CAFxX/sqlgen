@@ -337,7 +337,7 @@ func checkMySQLBatch(t *testing.T, name string, b *MySQLBatch, ops []PipelineOp,
 }
 
 func TestMySQLShapeMatrix(t *testing.T) {
-	fl := &MySQLFlavor{Returning: true}
+	fl := &MySQLFlavor{Returning: true, Forwarding: true}
 	rows := func(k CondKind, n int64) *PipelineCond { return &PipelineCond{kind: k, threshold: n} }
 	type condShape struct {
 		build func(self *PipelineOp) (*PipelineCond, []ProducedCond)
@@ -497,7 +497,7 @@ func hasTopLevelComma(s string) bool {
 // --- golden shapes --------------------------------------------------------------------------------
 
 func TestMySQLGoldenShapes(t *testing.T) {
-	fl := &MySQLFlavor{Returning: true}
+	fl := &MySQLFlavor{Returning: true, Forwarding: true}
 	descs := map[string]shapeDesc{}
 	for _, sd := range shapeDescs() {
 		descs[sd.name] = sd
@@ -614,7 +614,7 @@ func TestMySQLGoldenShapes(t *testing.T) {
 		}
 	})
 
-	t.Run("a column condition runs the select a second time", func(t *testing.T) {
+	t.Run("a column condition folds the WhereCol column over the rows the select returns", func(t *testing.T) {
 		ops := []PipelineOp{mkOp(descs["select"], []BranchGate{{CondID: 9, WantTrue: true}}, OpDecorators{AssertRows: -1})}
 		ops[0].Args = []any{int64(5)}
 		ops[0].Input.ColPreds = []ColPred{{SQL: "score > ?", Args: []any{int64(1)}}}
@@ -624,12 +624,35 @@ func TestMySQLGoldenShapes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := "SELECT * FROM (SELECT id , CASE WHEN (score > 1) THEN 1 ELSE 0 END AS _sqlgen_wc1 FROM t WHERE id = 5) AS _sqlgen_if WHERE @sqlgen_c9=1;SET @sqlgen_n0=FOUND_ROWS();" +
-			"SET @sqlgen_c2=COALESCE(IF(@sqlgen_c9=1,(SELECT COALESCE(COUNT(*)>0 AND MIN(_sqlgen_wc1)=1,0) FROM (SELECT id , CASE WHEN (score > 1) THEN 1 ELSE 0 END AS _sqlgen_wc1 FROM t WHERE id = 5) AS _sqlgen_op),0),0);"
+		if b.TrimColumns(0) != 1 || strings.Count(b.SQL, "FROM t WHERE id = 5") != 1 {
+			t.Fatalf("trim %d; the select must run once:\n%s", b.TrimColumns(0), b.SQL)
+		}
+		want := "SET @sqlgen_w1=1;SELECT _sqlgen_op.*,(@sqlgen_w1:=@sqlgen_w1 AND _sqlgen_op._sqlgen_wc1) FROM (SELECT * FROM (SELECT id , CASE WHEN (score > 1) THEN 1 ELSE 0 END AS _sqlgen_wc1 FROM t WHERE id = 5) AS _sqlgen_if WHERE @sqlgen_c9=1) AS _sqlgen_op;SET @sqlgen_n0=FOUND_ROWS();" +
+			"SET @sqlgen_c2=COALESCE(IF(@sqlgen_c9=1,(@sqlgen_n0>0 AND @sqlgen_w1=1),0),0);"
 		if !strings.Contains(b.SQL, want) {
 			t.Fatalf("got\n%s\nwant it to contain\n%s", b.SQL, want)
 		}
 	})
+}
+
+// A WhereCol condition folds its column in an assignment inside the SELECT: a server that does not run
+// those (the capability probe of forwarded values) keeps the pipeline sequential.
+func TestMySQLWhereColNeedsInExpressionAssignment(t *testing.T) {
+	var sel shapeDesc
+	for _, d := range shapeDescs() {
+		if d.name == "select" {
+			sel = d
+			break
+		}
+	}
+	ops := []PipelineOp{mkOp(sel, nil, OpDecorators{AssertRows: -1})}
+	ops[0].Input.ColPreds = []ColPred{{SQL: "score > 1"}}
+	ops[0].Decorators.ProduceCond = &PipelineCond{kind: CondColPred, op: &ops[0], col: 1}
+	ops[0].Decorators.CondID = 2
+	_, err := RenderMySQLBatch(ops, MySQLRenderOptions{Flavor: &MySQLFlavor{}, InTx: true})
+	if !errors.Is(err, ErrWireNotApplicable) || fallbackReasonOf(err) != FallbackServer {
+		t.Fatalf("err = %v (reason %v)", err, fallbackReasonOf(err))
+	}
 }
 
 // --- MariaDB RETURNING ------------------------------------------------------------------------------

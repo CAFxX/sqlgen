@@ -2,8 +2,9 @@ package rt
 
 import (
 	"errors"
-	"fmt"
+	"slices"
 	"strconv"
+	"sync/atomic"
 )
 
 func opLabel(op *PipelineOp) string {
@@ -64,19 +65,23 @@ func (r *mysqlBatchRender) renderOp(i int, op *PipelineOp, failGate bool) error 
 		return errors.New("operation without a statement descriptor")
 	}
 	if why := op.gatedNeedsSequential(); why != "" {
-		return fmt.Errorf("%s: %w", why, ErrWireNotApplicable)
+		return NotApplicable(FallbackStatement, "%s", why)
+	}
+	if desc.readsLastInsertID() {
+		// the batch resets the server's value around every INSERT to read the key it generated
+		return NotApplicable(FallbackStatement, "the statement reads LAST_INSERT_ID() itself, which the batch resets around INSERTs to report LastInsertId")
 	}
 	hasRes := op.HasResultCols
 	isSelect := desc.StmtVerb == VerbSelect
 	if hasRes && !isSelect && !r.o.Flavor.Returning {
-		return fmt.Errorf("a statement with RETURNING has no equivalent on this server: %w", ErrWireNotApplicable)
+		return NotApplicable(FallbackServer, "a statement with RETURNING has no equivalent on this server")
 	}
 	guarded := dec.guarded()
 	counter := hasRes && !isSelect && guarded
 	if counter {
 		for _, pc := range r.condsOf(op) {
 			if pc.Cond.countColPred() > 0 {
-				return fmt.Errorf("a column condition over a RETURNING statement would run it twice: %w", ErrWireNotApplicable)
+				return NotApplicable(FallbackStatement, "a column condition over a RETURNING statement would run it twice")
 			}
 		}
 	}
@@ -100,15 +105,30 @@ func (r *mysqlBatchRender) renderOp(i int, op *PipelineOp, failGate bool) error 
 	}
 	// Forwarded values this operation produces: a row value is assigned while the row is returned (an
 	// extra, trimmed column), the generated id is read after the statement. Every variable is reset first.
+	//
+	//
+	// The generated key an INSERT reports as LastInsertId is read the same way (LAST_INSERT_ID() after the
+	// statement, reset before it so that "no key generated" reads 0 as the OK packet does). A statement that
+	// reads LAST_INSERT_ID() itself would see the reset, so such a batch runs sequentially.
 	var rowRec *ValRec
+	capID, resetID := false, false
+	op.lastID, op.lastIDKnown = 0, false
+	if !hasRes && (desc.StmtVerb == VerbInsert || desc.StmtVerb == VerbOther) {
+		capID, resetID = true, true
+		r.writeLastIDReset(op.Input.BranchGates)
+	} else if !hasRes {
+		op.lastID, op.lastIDKnown = 0, true // an UPDATE / DELETE generates no key
+	}
 	for k := range dec.ValRecs {
 		vr := &dec.ValRecs[k]
 		if vr.LastInsertID {
-			r.b.WriteString("DO LAST_INSERT_ID(0);")
+			if !resetID {
+				r.b.WriteString("DO LAST_INSERT_ID(" + mysqlNoID + ");")
+			}
 			continue
 		}
 		if !hasRes || rowRec != nil || vr.Col == "" {
-			return fmt.Errorf("a forwarded value needs a statement with one result column: %w", ErrWireNotApplicable)
+			return NotApplicable(FallbackStatement, "a forwarded value needs a statement with one result column")
 		}
 		rowRec = vr
 		r.b.WriteString("SET @sqlgen_v")
@@ -117,32 +137,63 @@ func (r *mysqlBatchRender) renderOp(i int, op *PipelineOp, failGate bool) error 
 		r.batch.flags[i] |= opTrimVal
 	}
 
+	// The WhereCol columns a condition recorded by this operation reads: each is folded, while the rows are
+	// returned, into @sqlgen_w<col> (1 until a row has a 0 in the column), so that the SELECT runs once and
+	// the condition comes from the rows it returned.
+	var wcCols []int
+	if isSelect && hasRes {
+		wcCols = r.colPredCols(op)
+	}
+	if len(wcCols) > 0 && !r.o.Flavor.Forwarding {
+		return NotApplicable(FallbackServer, "the server does not run an assignment inside an expression, which a WhereCol condition needs")
+	}
+	for _, k := range wcCols {
+		r.b.WriteString("SET @sqlgen_w")
+		r.num(k)
+		r.b.WriteString("=1;")
+	}
+	if len(wcCols) > 0 {
+		r.batch.setExtraTrim(i, len(wcCols))
+	}
+
 	cur := r.cursor(i, failGate)
 	cur.my.keepResultSet = hasRes && desc.StmtVerb == VerbDelete
-	if rowRec != nil && isSelect {
-		// The assignment runs over the rows actually returned: a derived table fixes the evaluation order
+	wrapped := isSelect && (rowRec != nil || len(wcCols) > 0)
+	if wrapped {
+		// The assignments run over the rows actually returned: a derived table fixes the evaluation order
 		// relative to ORDER BY / LIMIT (unspecified for a user variable in the select list otherwise).
-		r.b.WriteString("SELECT _sqlgen_op.*,(@sqlgen_v")
-		r.num(rowRec.ID)
-		r.b.WriteString(":=_sqlgen_op.")
-		r.b.WriteString(rowRec.Col)
-		r.b.WriteString(") FROM (")
+		r.b.WriteString("SELECT _sqlgen_op.*")
+		if rowRec != nil {
+			r.b.WriteString(",(@sqlgen_v")
+			r.num(rowRec.ID)
+			r.b.WriteString(":=_sqlgen_op.")
+			r.b.WriteString(rowRec.Col)
+			r.b.WriteByte(')')
+		}
+		for _, k := range wcCols {
+			r.b.WriteString(",(@sqlgen_w")
+			r.num(k)
+			r.b.WriteString(":=@sqlgen_w")
+			r.num(k)
+			r.b.WriteString(" AND _sqlgen_op._sqlgen_wc")
+			r.num(k)
+			r.b.WriteByte(')')
+		}
+		r.b.WriteString(" FROM (")
 	}
 	streamCoreStatement(&r.b, cur, desc, &op.Input)
 	if counter {
 		r.b.WriteString(", (@sqlgen_k:=@sqlgen_k+1)")
 	}
-	if rowRec != nil {
-		if isSelect {
-			r.b.WriteString(") AS _sqlgen_op")
-		} else {
-			// MariaDB INSERT / DELETE ... RETURNING: one more item of the RETURNING list.
-			r.b.WriteString(", (@sqlgen_v")
-			r.num(rowRec.ID)
-			r.b.WriteString(":=")
-			r.b.WriteString(rowRec.Expr)
-			r.b.WriteByte(')')
-		}
+	if wrapped {
+		r.b.WriteString(") AS _sqlgen_op")
+	} else if rowRec != nil {
+		// MariaDB INSERT / DELETE ... RETURNING: one more item of the RETURNING list.
+		r.b.WriteString(", (@sqlgen_v")
+		r.num(rowRec.ID)
+		r.b.WriteString(":=")
+		r.b.WriteString(rowRec.Expr)
+		r.b.WriteByte(')')
 	}
 	if cur.my.st.err != nil {
 		return cur.my.st.err
@@ -164,12 +215,22 @@ func (r *mysqlBatchRender) renderOp(i int, op *PipelineOp, failGate bool) error 
 			r.batch.sum = append(r.batch.sum, sumCol{kind: sumCount, op: i})
 		}
 	}
+	idVal := 0 // the forwarded value that already holds the key (LastInsertIDArg), if any
 	for k := range dec.ValRecs {
 		if vr := &dec.ValRecs[k]; vr.LastInsertID {
 			r.b.WriteString("SET @sqlgen_v")
 			r.num(vr.ID)
-			r.b.WriteString("=LAST_INSERT_ID();")
+			r.b.WriteString("=" + mysqlReadID + ";")
+			idVal = vr.ID
 		}
+	}
+	if capID {
+		if idVal == 0 {
+			r.b.WriteString("SET @sqlgen_l")
+			r.num(i)
+			r.b.WriteString("=" + mysqlReadID + ";")
+		}
+		r.batch.sum = append(r.batch.sum, sumCol{kind: sumLastID, op: i, extra: idVal})
 	}
 	if dec.AssertRows >= 0 {
 		r.writeFailSet(i, op.Input.BranchGates, &dec.AssertRows)
@@ -196,6 +257,82 @@ func (r *mysqlBatchRender) renderOp(i int, op *PipelineOp, failGate bool) error 
 	return nil
 }
 
+const (
+	// mysqlNoID is what LAST_INSERT_ID() is set to before an INSERT: no id is generated while the value is
+	// still this one. It is not 0 because TiDB does not take LAST_INSERT_ID(0) (a value that is not
+	// positive leaves the previous one in place). No AUTO_INCREMENT column reaches it.
+	mysqlNoID = "9223372036854775807"
+	// mysqlReadID is the id an INSERT generated: its first one, or 0 when it generated none.
+	mysqlReadID = "IF(LAST_INSERT_ID()=" + mysqlNoID + ",0,LAST_INSERT_ID())"
+)
+
+// writeLastIDReset writes the statement that resets the server's LAST_INSERT_ID() to mysqlNoID before an
+// INSERT, when the operation's own If gates are open (a statement that does not run leaves the value alone).
+func (r *mysqlBatchRender) writeLastIDReset(gates []BranchGate) {
+	if len(gates) == 0 {
+		r.b.WriteString("DO LAST_INSERT_ID(" + mysqlNoID + ");")
+		return
+	}
+	r.b.WriteString("DO IF(")
+	r.writeOwnGates(gates)
+	r.b.WriteString(",LAST_INSERT_ID(" + mysqlNoID + "),0);")
+}
+
+// readsLastInsertID reports whether the statement's own SQL mentions LAST_INSERT_ID (a child INSERT that takes
+// its parent's key from the server, for one). The answer is cached.
+func (d *QueryDescriptor) readsLastInsertID() bool {
+	switch atomic.LoadUint32(&d.readsLastID) {
+	case 1:
+		return false
+	case 2:
+		return true
+	}
+	v := uint32(1)
+	if descMentions(d, "last_insert_id", 0) {
+		v = 2
+	}
+	atomic.StoreUint32(&d.readsLastID, v)
+	return v == 2
+}
+
+func descMentions(d *QueryDescriptor, lower string, depth int) bool {
+	if d == nil || depth > 8 {
+		return false
+	}
+	for _, s := range d.Segments {
+		if containsFold(s, lower) {
+			return true
+		}
+	}
+	for i := range d.Slots {
+		if descMentions(d.Slots[i].Inner, lower, depth+1) {
+			return true
+		}
+	}
+	return false
+}
+
+// containsFold reports whether s contains lower (ASCII lower case) ignoring the case of s.
+func containsFold(s, lower string) bool {
+	n := len(lower)
+	for i := 0; i+n <= len(s); i++ {
+		j := 0
+		for ; j < n; j++ {
+			c := s[i+j]
+			if 'A' <= c && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			if c != lower[j] {
+				break
+			}
+		}
+		if j == n {
+			return true
+		}
+	}
+	return false
+}
+
 // writeRefChecks writes, for consumer i, one check per forwarded value it uses (in argument order): when
 // its gates are open, no earlier guard failed and the value is unresolved, it records the value's ID in
 // @sqlgen_r and len(ops)+i in @sqlgen_f, which gates the consumer and everything after it off (nothing of
@@ -206,7 +343,7 @@ func (r *mysqlBatchRender) writeRefChecks(i int, op *PipelineOp) error {
 		j := opIndex(r.ops, ref.op)
 		if j < 0 || j >= i {
 			if err == nil {
-				err = fmt.Errorf("a forwarded value's producer is not an earlier operation of the batch: %w", ErrWireNotApplicable)
+				err = NotApplicable(FallbackStatement, "a forwarded value's producer is not an earlier operation of the batch")
 			}
 			return
 		}
@@ -235,6 +372,39 @@ func (r *mysqlBatchRender) writeRefChecks(i int, op *PipelineOp) error {
 		}
 	})
 	return err
+}
+
+// colPredCols lists, in order, the distinct WhereCol columns (1-based) that the conditions op records read
+// from its own rows.
+func (r *mysqlBatchRender) colPredCols(op *PipelineOp) []int {
+	var cols []int
+	var walk func(c *PipelineCond)
+	walk = func(c *PipelineCond) {
+		if c == nil {
+			return
+		}
+		switch c.kind {
+		case CondColPred:
+			if c.recorded == 0 && c.op != nil && c.col != 0 && !slices.Contains(cols, c.col) {
+				cols = append(cols, c.col)
+			}
+		case CondAnd, CondOr:
+			walk(c.left)
+			walk(c.right)
+		case CondNot:
+			walk(c.left)
+		}
+	}
+	dec := &op.Decorators
+	walk(dec.ProduceCond)
+	for i := range dec.ExtraConds {
+		walk(dec.ExtraConds[i].Cond)
+	}
+	for i := range dec.LeafRecs {
+		walk(dec.LeafRecs[i].Cond)
+	}
+	slices.Sort(cols)
+	return cols
 }
 
 // condsOf lists every condition an operation records.
@@ -350,26 +520,19 @@ func (r *mysqlBatchRender) writeLeaf(c *PipelineCond, i int, op *PipelineOp) err
 		r.b.Write(strconv.AppendInt(r.numBuf[:0], c.threshold, 10))
 	case CondColPred:
 		if op.Desc == nil || op.Desc.StmtVerb != VerbSelect {
-			return fmt.Errorf("a column condition over a statement that is not a SELECT cannot run it twice: %w", ErrWireNotApplicable)
+			return NotApplicable(FallbackStatement, "a column condition over a statement that is not a SELECT cannot run it twice")
 		}
 		if c.col == 0 {
 			r.b.WriteByte('0')
 			break
 		}
-		// MySQL cannot aggregate over the rows a statement just returned to the client, so the select runs
-		// a second time, inside the aggregate (same transaction, same arguments), with the same WhereCol
-		// columns (their arguments inlined by the rules of the operation's own, MySQLFlavor.WriteLiteral).
-		r.b.WriteString("(SELECT COALESCE(COUNT(*)>0 AND MIN(_sqlgen_wc")
+		// At least one row, and the column was 1 in every row the statement returned (renderOp folded it into
+		// @sqlgen_w<col> while the rows were sent): the condition comes from the rows the client got.
+		r.b.WriteString("(@sqlgen_n")
+		r.num(i)
+		r.b.WriteString(">0 AND @sqlgen_w")
 		r.num(c.col)
-		r.b.WriteString(")=1,0) FROM (")
-		in := op.Input
-		in.BranchGates = nil
-		cur := r.cursor(i, false)
-		streamCoreStatement(&r.b, cur, op.Desc, &in)
-		if cur.my.st.err != nil {
-			return cur.my.st.err
-		}
-		r.b.WriteString(") AS _sqlgen_op)")
+		r.b.WriteString("=1)")
 	}
 	if gated {
 		r.b.WriteString(",0)")
@@ -415,12 +578,15 @@ func estimateMySQLOpBytes(fl *MySQLFlavor, op *PipelineOp, args []any) int {
 		}
 		core += rows * (40 + g)
 		core += 64 // RETURNING counter
+		if op.Desc.StmtVerb == VerbInsert || op.Desc.StmtVerb == VerbOther {
+			core += 200 + g // the generated key: reset, read, summary column
+		}
 	}
 	total += core + 160 + g
 	add := func(c *PipelineCond) {
 		total += 480 + c.estimateBytes(numGates+1)
 		if k := c.countColPred(); k > 0 {
-			total += k * (core + 160)
+			total += k * 120 // the column's fold in the wrapper
 		}
 	}
 	if dec.ProduceCond != nil {
@@ -434,7 +600,7 @@ func estimateMySQLOpBytes(fl *MySQLFlavor, op *PipelineOp, args []any) int {
 	}
 	// the WhereCol columns' literals, in the statement and in every copy of it a condition runs
 	if n := colPredLitBound(fl, in.ColPreds); n > 0 {
-		total += n * (1 + nColPredCopies(dec))
+		total += n
 	}
 	for i := range dec.ValRecs {
 		total += 160 + len(dec.ValRecs[i].Col) + len(dec.ValRecs[i].Expr)
@@ -453,21 +619,6 @@ func colPredLitBound(fl *MySQLFlavor, preds []ColPred) int {
 				n += fl.literalBound(a)
 			}
 		}
-	}
-	return n
-}
-
-// nColPredCopies counts the copies of the statement the conditions recorded by an operation run.
-func nColPredCopies(dec *OpDecorators) int {
-	n := 0
-	if dec.ProduceCond != nil {
-		n += dec.ProduceCond.countColPred()
-		for i := range dec.ExtraConds {
-			n += dec.ExtraConds[i].Cond.countColPred()
-		}
-	}
-	for i := range dec.LeafRecs {
-		n += dec.LeafRecs[i].Cond.countColPred()
 	}
 	return n
 }

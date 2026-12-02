@@ -180,10 +180,15 @@ type PipelineOp struct {
 	OnDone       func(rowCount int64, err error)
 	AbortErr     error
 	RowCount     int64
-	Skipped      bool
-	CondVal      bool
-	CondSet      bool
-	Err          error
+	// lastID / lastIDKnown: the generated key of an INSERT that ran on the MySQL-family single-round-trip
+	// path (read back in the batch's summary row), or 0 for a statement that generates none. Unknown (false)
+	// where the path has no such value (the $N dialects).
+	lastID      int64
+	lastIDKnown bool
+	Skipped     bool
+	CondVal     bool
+	CondSet     bool
+	Err         error
 	// overflowGuard is set by renderPipelineBatch for an operation whose guard was rendered for the
 	// question dialect (SQLite, which the example suites use to simulate a wire driver): that dialect
 	// cannot carry a marker in an error message, its guard is a constant integer overflow, and
@@ -285,14 +290,37 @@ func (f *ExecFuture) Result() (sql.Result, error) {
 	if f.res != nil {
 		return f.res, nil
 	}
-	return BatchExecResult{rowsAffected: f.op.RowCount, lastInsertIDErr: ErrLastInsertIDNotAvailable}, nil
+	id, err := f.op.wireLastInsertID(f.pl.dialect)
+	return BatchExecResult{rowsAffected: f.op.RowCount, lastInsertID: id, lastInsertIDErr: err}, nil
 }
 
-// ErrLastInsertIDNotAvailable is what LastInsertId of the sql.Result of an ExecFuture reports when the
-// operation ran on the single-round-trip path: the wire drivers read the affected-row count of every
-// operation, not the generated key. Use RETURNING (PostgreSQL, MariaDB), or read the key back with a
-// SELECT, or run the statement outside a pipeline.
-var ErrLastInsertIDNotAvailable = errors.New("sqlgen: LastInsertId is not available for a pipeline operation that ran on the single-round-trip path")
+// wireLastInsertID is the LastInsertId of an operation that ran on a single-round-trip path (or had nothing
+// to run): the key the MySQL-family batch read back, 0 for a statement that generates none, and
+// ErrLastInsertIDNotAvailable where there is none to report (the $N dialects, whichever way the statement
+// ran).
+func (op *PipelineOp) wireLastInsertID(d Dialect) (int64, error) {
+	switch {
+	case d == DialectDollar:
+		return 0, ErrLastInsertIDNotAvailable
+	case op.lastIDKnown:
+		return op.lastID, nil
+	case op.NoOp:
+		return 0, nil
+	}
+	return 0, ErrLastInsertIDNotAvailable
+}
+
+// noLastInsertID is the sql.Result of an exec the sequential path ran on a $N dialect: the driver's own
+// LastInsertId error (pgx: "not supported") is replaced by ErrLastInsertIDNotAvailable, which the wire path
+// reports as well.
+type noLastInsertID struct{ sql.Result }
+
+func (noLastInsertID) LastInsertId() (int64, error) { return 0, ErrLastInsertIDNotAvailable }
+
+// ErrLastInsertIDNotAvailable is what LastInsertId of the sql.Result of an ExecFuture reports when there is
+// no generated key to report: the $N dialects (PostgreSQL, CockroachDB, YugabyteDB) have none, on every path.
+// Use INSERT ... RETURNING, or read the key back with a SELECT.
+var ErrLastInsertIDNotAvailable = errors.New("sqlgen: LastInsertId is not available on the $N dialects (PostgreSQL, CockroachDB, YugabyteDB); use INSERT ... RETURNING")
 
 // RowsAffected returns the number of rows affected by the operation after the pipeline has flushed
 // (ErrFutureNotReady before).
@@ -702,7 +730,9 @@ var ErrFlushInPipelineTx = errors.New("sqlgen: Flush must not be called inside P
 // server, to say that it cannot run this particular batch in one round-trip (a batch larger than the
 // server's packet limit, an argument it cannot represent, a transaction option it has no equivalent for,
 // a server that failed the capability probe, ...). The runtime then runs the pipeline on the sequential
-// path, counts it in CacheStats.SequentialPipelines, and the results are identical. Nothing may have been
+// path, counts it in CacheStats.SequentialPipelines (by reason, in CacheStats.FallbackReasons), and the
+// results are identical; on a Queries made with WireRequired the flush returns an error wrapping it
+// instead. A driver builds the error with NotApplicable, which names the reason. Nothing may have been
 // executed when it is returned; any other error means the batch was (at least partly) sent.
 var ErrWireNotApplicable = errors.New("sqlgen: pipeline not applicable to the single-round-trip path")
 
@@ -744,6 +774,8 @@ type pipelineCtxPayload struct {
 	cache   *StmtCache
 	ops     []PipelineOp
 	handled bool
+	// declined is the ErrWireNotApplicable error the connection answered instead of running the batch.
+	declined error
 }
 
 // withPipelineOps attaches ops to ctx for driver-level wire.Pipeliner interception.
@@ -871,6 +903,7 @@ func (w *pipelineConnWrapper) ExecContext(ctx context.Context, query string, arg
 						// Nothing was sent: the caller runs the operations sequentially.
 						dropCondArgs(payload.ops)
 						payload.handled = false
+						payload.declined = err
 						return driver.RowsAffected(0), nil
 					}
 					return nil, err
@@ -1130,6 +1163,12 @@ type pipelineState struct {
 	// noWire is set once a wire pipeliner answered ErrWireNotApplicable: the pipeline then runs entirely on
 	// the sequential path instead of being offered to another wire attempt inside the fallback transaction.
 	noWire bool
+	// fbSet / fbReason / fbDetail: why this pipeline cannot run in a single round trip, once something
+	// found out (flushWireConn, the wire connection of a transaction); runSequential uses it.
+	fbSet    bool
+	fbReason FallbackReason
+	fbDetail string // the runtime's words for the reason
+	fbErr    error  // or the driver's decline, whose text is built only when somebody asks
 }
 
 // NewPipeline creates a new Pipeline for engine. Used by generated code.
@@ -1272,6 +1311,9 @@ func (p *Pipeline) QueueExec(
 				op.Err = err
 				return err
 			}
+			if res != nil && pl.dialect == DialectDollar {
+				res = noLastInsertID{res}
+			}
 			fut.res = res
 			if res != nil {
 				if n, err := res.RowsAffected(); err == nil {
@@ -1383,6 +1425,7 @@ func (p *Pipeline) prepareNoOps() (done bool, err error) {
 		}
 		if op.NoOp && !op.plainNoOp() {
 			p.noWire = true
+			p.noteNoWireDetail(FallbackStatement, "an operation with nothing to send that a later assertion or condition depends on")
 		}
 		if !op.plainNoOp() {
 			allPlain = false
@@ -1956,16 +1999,88 @@ func (p *Pipeline) flushInTx() error {
 			_, err := p.txCache.tx.ExecContext(withPipelinePayload(p.ctx, payload), "--sqlgen:pipeline")
 			if payload.handled {
 				restore()
-				p.cache.notePipeline(true)
+				p.cache.noteWire()
 				if err != nil {
 					return err
 				}
 				return p.executePipelineOps(p.ctx, true)
 			}
+			if payload.declined != nil {
+				p.noteNoWire(payload.declined)
+			}
 		}
 	}
-	p.cache.notePipeline(false)
+	return p.runSequential()
+}
+
+// noteNoWire records that a wire driver declined the batch (err wraps ErrWireNotApplicable).
+func (p *Pipeline) noteNoWire(err error) {
+	p.fbSet = true
+	p.fbReason, p.fbErr = fallbackReasonOf(err), err
+}
+
+// noteNoWireDetail records a reason the runtime itself found, with its own words.
+func (p *Pipeline) noteNoWireDetail(reason FallbackReason, detail string) {
+	if !p.fbSet {
+		p.fbSet, p.fbReason, p.fbDetail = true, reason, detail
+	}
+}
+
+// requiredError is the error a WireRequired flush ends with (its text is built here, not on the counted path).
+func (p *Pipeline) requiredError() error {
+	detail := p.fbDetail
+	if p.fbErr != nil {
+		detail = fallbackText(p.fbErr)
+	}
+	return &WireRequiredError{Reason: p.fbReason, Detail: detail}
+}
+
+// noteNoWireWhy records a reason the runtime itself found, unless a driver's is known already.
+func (p *Pipeline) noteNoWireWhy(reason FallbackReason) {
+	p.noteNoWireDetail(reason, reason.detail())
+}
+
+// refuseSequential is the check before the sequential fallback begins a transaction of its own: on a
+// Queries made with WireRequired, when no wire connection can carry the pipeline (the *sql.DB is not
+// opened through a wire driver, or a driver declined it), it returns the error the flush ends with, before
+// anything was sent. (A wrapped connector may still take the batch inside the transaction: flushInTx.)
+func (p *Pipeline) refuseSequential() error {
+	if !p.cache.requiresWire() {
+		return nil
+	}
+	if p.db != nil {
+		if _, wrapped := p.db.Driver().(*wrappedDriver); wrapped && !p.noWire {
+			return nil
+		}
+	}
+	if !p.fbSet {
+		p.noteNoWireWhy(p.unwiredReason())
+	}
+	return p.requiredError()
+}
+
+// runSequential runs the pipeline statement by statement (the portable fallback), counting why, or, on a
+// Queries made with WireRequired, refuses to: nothing has been sent when this is called.
+func (p *Pipeline) runSequential() error {
+	if !p.fbSet {
+		p.noteNoWireWhy(p.unwiredReason())
+	}
+	if p.cache.requiresWire() {
+		return p.requiredError()
+	}
+	p.cache.noteSequential(p.fbReason)
 	return p.executePipelineOps(p.ctx, false)
+}
+
+// unwiredReason says why a pipeline that no driver declined has no wire connection: the *sql.DB is not
+// opened through a wire driver, or it is and the pipeline runs in a transaction the caller began.
+func (p *Pipeline) unwiredReason() FallbackReason {
+	if p.db != nil {
+		if _, ok := p.db.Driver().(markedDriver); ok {
+			return FallbackUserTx
+		}
+	}
+	return FallbackNotWireConn
 }
 
 // flushWireConn tries the single-round-trip paths on a pooled connection obtained through db.Conn and
@@ -1974,15 +2089,26 @@ func (p *Pipeline) flushInTx() error {
 // A wire.TxPipeliner (BEGIN + ops + COMMIT) is always preferred; a plain wire.Pipeliner is used only when
 // allowPlain is set, because it cannot begin or commit a transaction by itself.
 func (p *Pipeline) flushWireConn(txOpts *sql.TxOptions, allowPlain bool) (handled bool, err error) {
-	if p.db == nil || p.noWire || p.db.Stats().MaxOpenConnections == 1 {
+	if p.db == nil || p.noWire {
+		return false, nil
+	}
+	if p.db.Stats().MaxOpenConnections == 1 {
+		if _, ok := p.db.Driver().(markedDriver); ok {
+			p.noteNoWireWhy(FallbackSingleConn)
+		}
 		return false, nil
 	}
 	conn, cerr := p.db.Conn(p.ctx)
 	if cerr != nil {
+		if p.cache.requiresWire() {
+			return true, cerr // the real error, not a reason: nothing is wrong with the wiring
+		}
 		return false, nil
 	}
 	var wireErr error
+	canPipeline := false
 	rawErr := conn.Raw(func(driverConn any) error {
+		canPipeline = wireTxPipelinerOf(driverConn) != nil || wirePipelinerOf(driverConn) != nil
 		if tp := wireTxPipelinerOf(driverConn); tp != nil {
 			handled = true
 			ops, restore := p.wireOps()
@@ -2017,14 +2143,26 @@ func (p *Pipeline) flushWireConn(txOpts *sql.TxOptions, allowPlain bool) (handle
 		return nil
 	})
 	_ = conn.Close()
-	if rawErr != nil || !handled {
+	if rawErr != nil {
+		if p.cache.requiresWire() {
+			return true, rawErr
+		}
+		return false, nil
+	}
+	if !handled {
+		if !canPipeline {
+			// the connection runs no batches at all (a wrapped plain driver): nothing else will either
+			p.noWire = true
+			p.noteNoWireWhy(FallbackNotWireConn)
+		}
 		return false, nil
 	}
 	if errors.Is(wireErr, ErrWireNotApplicable) {
 		p.noWire = true
+		p.noteNoWire(wireErr)
 		return false, nil
 	}
-	p.cache.notePipeline(true)
+	p.cache.noteWire()
 	if wireErr != nil {
 		return true, wireErr
 	}
@@ -2047,6 +2185,9 @@ func (p *Pipeline) flushStandalone() error {
 	}
 
 	// Sequential fallback inside an implicit transaction.
+	if err := p.refuseSequential(); err != nil {
+		return err
+	}
 	tx, err := p.db.BeginTx(p.ctx, nil)
 	if err != nil {
 		return err
@@ -2066,6 +2207,9 @@ func (p *Pipeline) flushStandalone() error {
 // BeginTx + flushInTx + Commit. Errors raised by COMMIT are wrapped in a *CommitError.
 func (p *Pipeline) flushOwnTx() error {
 	if handled, err := p.flushWireConn(p.txOpts, false); handled {
+		return err
+	}
+	if err := p.refuseSequential(); err != nil {
 		return err
 	}
 	tx, err := p.db.BeginTx(p.ctx, p.txOpts)

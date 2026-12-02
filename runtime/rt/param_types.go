@@ -165,14 +165,14 @@ func describeParamTypes(ctx context.Context, d paramDescriber, cache *StmtCache,
 		return types, nil
 	}
 	if d == nil {
-		return nil, fmt.Errorf("the connection cannot describe the parameter types of a pipeline statement: %w", ErrWireNotApplicable)
+		return nil, NotApplicable(FallbackServer, "the connection cannot describe the parameter types of a pipeline statement")
 	}
 	got, err := d.DescribeParams(ctx, miss)
 	if err == nil && len(got) != len(miss) {
 		err = fmt.Errorf("described %d statements, want %d", len(got), len(miss))
 	}
 	if err != nil {
-		return nil, fmt.Errorf("describing the parameter types of a pipeline statement: %w: %w", err, ErrWireNotApplicable)
+		return nil, NotApplicableCause(FallbackServer, err, "describing the parameter types of a pipeline statement")
 	}
 	if cache != nil {
 		cache.wireDescribes.Add(1)

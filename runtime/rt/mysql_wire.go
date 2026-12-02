@@ -184,7 +184,7 @@ func (fl *MySQLFlavor) normalize(args []any) ([]any, error) {
 			}
 		}
 		if err != nil {
-			return nil, fmt.Errorf("argument %d: %v: %w", i+1, err, ErrWireNotApplicable)
+			return nil, NotApplicableCause(FallbackArgument, err, "argument %d", i+1)
 		}
 		if changed {
 			if len(out) > 0 && &out[0] == &args[0] {
@@ -375,7 +375,7 @@ func (m *mysqlCursor) forSub() *mysqlCursor {
 func (m *mysqlCursor) writeArg(b *strings.Builder, idx int) {
 	if idx < 1 || idx > len(m.st.args) {
 		if m.st.err == nil {
-			m.st.err = fmt.Errorf("placeholder %d has no argument (%d given): %w", idx, len(m.st.args), ErrWireNotApplicable)
+			m.st.err = NotApplicable(FallbackArgument, "placeholder %d has no argument (%d given)", idx, len(m.st.args))
 		}
 		b.WriteString("NULL")
 		return
@@ -428,11 +428,12 @@ type MySQLRenderOptions struct {
 type sumKind uint8
 
 const (
-	sumFail  sumKind = iota // @sqlgen_f
-	sumCount                // @sqlgen_n<op>
-	sumCond                 // @sqlgen_c<CondID> of op.Decorators.ProduceCond
-	sumExtra                // @sqlgen_c<CondID> of op.ExtraConds[extra]
-	sumRef                  // @sqlgen_r: the ID of the unresolved forwarded value of a failed consumer
+	sumFail   sumKind = iota // @sqlgen_f
+	sumCount                 // @sqlgen_n<op>
+	sumCond                  // @sqlgen_c<CondID> of op.Decorators.ProduceCond
+	sumExtra                 // @sqlgen_c<CondID> of op.ExtraConds[extra]
+	sumRef                   // @sqlgen_r: the ID of the unresolved forwarded value of a failed consumer
+	sumLastID                // @sqlgen_l<op>: the key the INSERT generated (ExecFuture.Result().LastInsertId())
 )
 
 type sumCol struct {
@@ -451,6 +452,7 @@ type MySQLBatch struct {
 	own      bool // the batch begins and ends its own transaction
 	sets     []int
 	flags    []uint8 // per operation: opTrim, opSavepoint
+	extra    []uint8 // per operation (nil when none): hidden WhereCol columns after the result's own
 	prepared bool
 	sum      []sumCol
 }
@@ -470,6 +472,9 @@ func (m *MySQLBatch) ResultSetOps() []int { return m.sets }
 // forwarded value). They are the last columns; drop them.
 func (m *MySQLBatch) TrimColumns(i int) int {
 	n := 0
+	if i < len(m.extra) {
+		n += int(m.extra[i])
+	}
 	if m.flags[i]&opTrim != 0 {
 		n++
 	}
@@ -477,6 +482,14 @@ func (m *MySQLBatch) TrimColumns(i int) int {
 		n++
 	}
 	return n
+}
+
+// setExtraTrim records that the result set of operation i has n hidden columns after its own.
+func (m *MySQLBatch) setExtraTrim(i, n int) {
+	if m.extra == nil {
+		m.extra = make([]uint8, m.nOps)
+	}
+	m.extra[i] = uint8(n)
 }
 
 // HasSummary reports whether the batch ends with the summary row.
@@ -530,6 +543,8 @@ func (m *MySQLBatch) Apply(ops []PipelineOp, row []any) (failed int, err error) 
 			if op := &ops[c.op]; !op.HasResultCols {
 				op.RowCount = v
 			}
+		case sumLastID:
+			ops[c.op].lastID, ops[c.op].lastIDKnown = v, true
 		case sumCond:
 			ops[c.op].CondVal, ops[c.op].CondSet = v != 0, true
 		case sumExtra:
@@ -623,7 +638,7 @@ func mysqlBeginSQL(b *strings.Builder, o *sql.TxOptions) error {
 		case sql.LevelSerializable:
 			b.WriteString("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;")
 		default:
-			return fmt.Errorf("isolation level %v has no MySQL equivalent: %w", o.Isolation, ErrWireNotApplicable)
+			return NotApplicable(FallbackTxOptions, "isolation level %v has no MySQL equivalent", o.Isolation)
 		}
 	}
 	b.WriteString("START TRANSACTION")
@@ -688,17 +703,26 @@ func RenderMySQLBatch(ops []PipelineOp, o MySQLRenderOptions) (*MySQLBatch, erro
 	r.b.Grow(est)
 
 	hasFail, hasRefs := false, false
+	nSum := 2 // the failed guard, the unresolved forwarded value
 	for i := range ops {
+		nSum++ // the row count
+		if ops[i].Desc != nil && !ops[i].HasResultCols && (ops[i].Desc.StmtVerb == VerbInsert || ops[i].Desc.StmtVerb == VerbOther) {
+			nSum++ // the generated key
+		}
+		if ops[i].Decorators.ProduceCond != nil {
+			nSum += 1 + len(ops[i].Decorators.ExtraConds)
+		}
 		if ops[i].Decorators.IsAbort || ops[i].Decorators.AssertRows >= 0 || ops[i].nRefs > 0 {
 			hasFail = true
 		}
 		if ops[i].nRefs > 0 || len(ops[i].Decorators.ValRecs) > 0 {
 			if !o.Flavor.Forwarding {
-				return nil, fmt.Errorf("%s: the server does not run what forwarded values are made of: %w", opLabel(&ops[i]), ErrWireNotApplicable)
+				return nil, NotApplicable(FallbackServer, "%s: the server does not run what forwarded values are made of", opLabel(&ops[i]))
 			}
 			hasRefs = hasRefs || ops[i].nRefs > 0
 		}
 	}
+	r.batch.sum = make([]sumCol, 0, nSum)
 	r.b.WriteString("SET @sqlgen_p=-1;")
 	if hasFail {
 		r.b.WriteString("SET @sqlgen_f=-1;")
@@ -760,6 +784,14 @@ func RenderMySQLBatch(ops []PipelineOp, o MySQLRenderOptions) (*MySQLBatch, erro
 				r.num(ops[c.op].ExtraConds[c.extra].CondID)
 			case sumRef:
 				r.b.WriteString("@sqlgen_r")
+			case sumLastID:
+				if c.extra > 0 {
+					r.b.WriteString("@sqlgen_v")
+					r.num(c.extra)
+				} else {
+					r.b.WriteString("@sqlgen_l")
+					r.num(c.op)
+				}
 			}
 		}
 		r.b.WriteByte(';')

@@ -26,7 +26,7 @@ type Queries struct {
 	cache       *rt.StmtCache
 	txCache     *rt.TxStmtCache
 	usePrepared bool
-	fastSlots   *[28]atomic.Pointer[rt.ManagedStmt]
+	fastSlots   *[31]atomic.Pointer[rt.ManagedStmt]
 }
 
 // New creates a new Queries instance with a dedicated StmtCache configured by opts. The views made by
@@ -36,7 +36,7 @@ func New(db *sql.DB, opts ...runtime.CacheOption) *Queries {
 		db:          db,
 		cache:       rt.NewStmtCache(opts...),
 		usePrepared: true,
-		fastSlots:   new([28]atomic.Pointer[rt.ManagedStmt]),
+		fastSlots:   new([31]atomic.Pointer[rt.ManagedStmt]),
 	}
 }
 
@@ -6088,6 +6088,213 @@ func (pl *Pipeline) FwdAutoInsertTwo(a int64, b int64) *runtime.ExecFuture {
 	return (*runtime.ExecFuture)(fut)
 }
 
+type paramsFwdAutoUpsert struct {
+	ID int64
+	V  int64
+}
+
+var descFwdAutoUpsert = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:      "FwdAutoUpsert",
+	StmtVerb:  rt.VerbInsert,
+	StaticSQL: "INSERT INTO sg_fwd_auto (id, v) VALUES (?, ?) ON DUPLICATE KEY UPDATE v = v + 1",
+	Segments:  []string{"INSERT INTO sg_fwd_auto (id, v) ", "", ", ", "", " ON DUPLICATE KEY UPDATE v = v + 1"},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotInsertValuesOpen},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotInsertValuesClose},
+	},
+})
+
+func expandFwdAutoUpsertParams(dst *[]any, dialect rt.Dialect, p paramsFwdAutoUpsert) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.ID)
+	*dst = append(*dst, p.V)
+	return nil
+}
+
+func computeFwdAutoUpsertKey(p paramsFwdAutoUpsert) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 6
+	vk := rt.MakeVariantKey(descFwdAutoUpsert.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+func (q *Queries) FwdAutoUpsert(ctx context.Context, id int64, vParam int64) (sql.Result, error) {
+	p := paramsFwdAutoUpsert{
+		ID: id,
+		V:  vParam,
+	}
+	vk, colMask, flagMask, approxArgs := computeFwdAutoUpsertKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
+	_ = expandFwdAutoUpsertParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdAutoUpsert.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[27], sqlDialect, descFwdAutoUpsert, &in, (*argBuf)...)
+}
+
+func (pl *Pipeline) FwdAutoUpsert(id int64, vParam int64) *runtime.ExecFuture {
+	p := paramsFwdAutoUpsert{
+		ID: id,
+		V:  vParam,
+	}
+	vk, colMask, flagMask, approxArgs := computeFwdAutoUpsertKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	expandErr := expandFwdAutoUpsertParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[rt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[27]
+	}
+	fut := pl.p.QueueExec(descFwdAutoUpsert.StmtID, descFwdAutoUpsert, in, vk, slot, argBuf, expandErr)
+	return (*runtime.ExecFuture)(fut)
+}
+
+type paramsFwdAutoReplace struct {
+	ID int64
+	V  int64
+}
+
+var descFwdAutoReplace = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:      "FwdAutoReplace",
+	StaticSQL: "REPLACE INTO sg_fwd_auto (id, v) VALUES (?, ?)",
+	Segments:  []string{"REPLACE INTO sg_fwd_auto (id, v) VALUES (", ", ", ")"},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+	},
+})
+
+func expandFwdAutoReplaceParams(dst *[]any, dialect rt.Dialect, p paramsFwdAutoReplace) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.ID)
+	*dst = append(*dst, p.V)
+	return nil
+}
+
+func computeFwdAutoReplaceKey(p paramsFwdAutoReplace) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 6
+	vk := rt.MakeVariantKey(descFwdAutoReplace.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+func (q *Queries) FwdAutoReplace(ctx context.Context, id int64, vParam int64) (sql.Result, error) {
+	p := paramsFwdAutoReplace{
+		ID: id,
+		V:  vParam,
+	}
+	vk, colMask, flagMask, approxArgs := computeFwdAutoReplaceKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
+	_ = expandFwdAutoReplaceParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdAutoReplace.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[28], sqlDialect, descFwdAutoReplace, &in, (*argBuf)...)
+}
+
+func (pl *Pipeline) FwdAutoReplace(id int64, vParam int64) *runtime.ExecFuture {
+	p := paramsFwdAutoReplace{
+		ID: id,
+		V:  vParam,
+	}
+	vk, colMask, flagMask, approxArgs := computeFwdAutoReplaceKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	expandErr := expandFwdAutoReplaceParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[rt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[28]
+	}
+	fut := pl.p.QueueExec(descFwdAutoReplace.StmtID, descFwdAutoReplace, in, vk, slot, argBuf, expandErr)
+	return (*runtime.ExecFuture)(fut)
+}
+
+type paramsFwdAutoChild struct {
+}
+
+var descFwdAutoChild = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:      "FwdAutoChild",
+	StmtVerb:  rt.VerbInsert,
+	StaticSQL: "INSERT INTO sg_fwd_auto (v) VALUES (LAST_INSERT_ID())",
+	Segments:  []string{"INSERT INTO sg_fwd_auto (v) ", "LAST_INSERT_ID()", ""},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotInsertValuesOpen},
+		{Kind: rt.SlotInsertValuesClose},
+	},
+})
+
+func expandFwdAutoChildParams(dst *[]any, dialect rt.Dialect, p paramsFwdAutoChild) error {
+	_ = dialect
+	_ = p
+	return nil
+}
+
+func computeFwdAutoChildKey(p paramsFwdAutoChild) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 4
+	vk := rt.MakeVariantKey(descFwdAutoChild.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+func (q *Queries) FwdAutoChild(ctx context.Context) (sql.Result, error) {
+	p := paramsFwdAutoChild{}
+	vk, colMask, flagMask, approxArgs := computeFwdAutoChildKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
+	_ = expandFwdAutoChildParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdAutoChild.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[29], sqlDialect, descFwdAutoChild, &in, (*argBuf)...)
+}
+
+func (pl *Pipeline) FwdAutoChild() *runtime.ExecFuture {
+	p := paramsFwdAutoChild{}
+	vk, colMask, flagMask, approxArgs := computeFwdAutoChildKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	expandErr := expandFwdAutoChildParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[rt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[29]
+	}
+	fut := pl.p.QueueExec(descFwdAutoChild.StmtID, descFwdAutoChild, in, vk, slot, argBuf, expandErr)
+	return (*runtime.ExecFuture)(fut)
+}
+
 type paramsFwdInsertReturningID struct {
 	ID    int64
 	OrgID int64
@@ -6166,7 +6373,7 @@ func (q *Queries) FwdInsertReturningID(ctx context.Context, id int64, orgID int6
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdInsertReturningID.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[27], sqlDialect, descFwdInsertReturningID, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdInsertReturningID.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[30], sqlDialect, descFwdInsertReturningID, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -6194,7 +6401,7 @@ func (pl *Pipeline) FwdInsertReturningID(id int64, orgID int64, name string) *ru
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[27]
+		slot = &pl.q.fastSlots[30]
 	}
 	fut := rt.QueueRow(pl.p, descFwdInsertReturningID.StmtID, descFwdInsertReturningID, in, vk, slot, argBuf, expandErr,
 		func(rs rt.RowScanner, dst *int64) error { return scanFwdInsertReturningIDRow(rs, dst, colMask, p) },

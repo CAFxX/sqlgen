@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	stdruntime "runtime"
+	"strconv"
 	"sync"
 	"sync/atomic"
 )
@@ -494,6 +495,34 @@ type cacheConfig struct {
 	MaxPreparedStmts int
 	PromoteThreshold uint8
 	MaxBatchParams   int
+	Wire             WireMode
+}
+
+// WireMode says what a Queries does with a pipeline that cannot run in a single network round trip.
+type WireMode uint8
+
+const (
+	// WirePreferred (the default) runs a pipeline in a single round trip when the connection and the
+	// batch allow it and otherwise statement by statement, with identical results. The fallback is counted
+	// in CacheStats.SequentialPipelines and, by reason, in CacheStats.FallbackReasons.
+	WirePreferred WireMode = iota
+	// WireRequired turns every fallback into an error: the flush runs nothing and returns an error that
+	// wraps ErrWireNotApplicable and says why. Use it where the single round trip is the point (a
+	// latency budget, a service that must not silently lose it) and a test or a deployment that opened
+	// the *sql.DB through the wrong driver should fail instead of running slower.
+	WireRequired
+)
+
+// WithWire sets the WireMode of a Queries (New). It applies to every pipeline of the Queries and of the
+// views made from it (WithTx, WithPrepared); a pipeline that must be allowed to fall back belongs to a
+// Queries made with another New.
+func WithWire(mode WireMode) CacheOption {
+	if mode > WireRequired {
+		panic("sqlgen: WithWire: unknown WireMode " + strconv.Itoa(int(mode)))
+	}
+	return func(cfg *cacheConfig) {
+		cfg.Wire = mode
+	}
 }
 
 // CacheOption configures a StmtCache (and, through the generated New, a Queries).
@@ -547,6 +576,11 @@ type CacheStats struct {
 	WirePipelines       uint64
 	SequentialPipelines uint64
 
+	// FallbackReasons breaks SequentialPipelines down by FallbackReason (index it with one): why each
+	// flush ran statement by statement. The entries add up to SequentialPipelines. A flush that WireRequired
+	// refused ran nothing and is in neither.
+	FallbackReasons [NumFallbackReasons]uint64
+
 	// WireDescribes counts the single-round-trip flushes that first described the parameter types of
 	// statement shapes they had not seen before (an operation that uses a forwarded value, or the rows of a
 	// gated multi-row INSERT): each cost one extra round trip before the batch (two when the connection
@@ -577,6 +611,8 @@ type StmtCache struct {
 	sqlKeyed       atomic.Uint64
 	wirePipelines  atomic.Uint64
 	seqPipelines   atomic.Uint64
+	fallbacks      [NumFallbackReasons]atomic.Uint64
+	wireRequired   bool
 	wireDescribes  atomic.Uint64
 	totalPrepared  atomic.Int64
 	globalMaxPrep  int
@@ -612,6 +648,7 @@ func NewStmtCache(opts ...CacheOption) *StmtCache {
 		promoteThresh:  cfg.PromoteThreshold,
 		maxBatchParams: cfg.MaxBatchParams,
 		batchTrackers:  make(map[batchShapeKey]*batchShapeTracker),
+		wireRequired:   cfg.Wire == WireRequired,
 	}
 
 	perShardPartial := 0
@@ -1253,17 +1290,27 @@ func (c *StmtCache) LookupState(key VariantKey, sqlStr string) EntryState {
 	return StatePartial
 }
 
-// notePipeline records one flushed pipeline (wire or sequential) for CacheStats. Safe on a nil cache.
-func (c *StmtCache) notePipeline(wire bool) {
+// noteWire records one pipeline that ran in a single round trip for CacheStats. Safe on a nil cache.
+func (c *StmtCache) noteWire() {
+	if c != nil {
+		c.wirePipelines.Add(1)
+	}
+}
+
+// noteSequential records one pipeline that ran statement by statement, and why. Safe on a nil cache.
+func (c *StmtCache) noteSequential(reason FallbackReason) {
 	if c == nil {
 		return
 	}
-	if wire {
-		c.wirePipelines.Add(1)
-	} else {
-		c.seqPipelines.Add(1)
+	if reason >= NumFallbackReasons {
+		reason = FallbackOther
 	}
+	c.seqPipelines.Add(1)
+	c.fallbacks[reason].Add(1)
 }
+
+// requiresWire reports whether the cache's Queries were made with WireRequired. Safe on a nil cache.
+func (c *StmtCache) requiresWire() bool { return c != nil && c.wireRequired }
 
 // Stats returns aggregated telemetry across all 16 shards.
 func (c *StmtCache) Stats() CacheStats {
@@ -1276,6 +1323,9 @@ func (c *StmtCache) Stats() CacheStats {
 		WirePipelines:       c.wirePipelines.Load(),
 		SequentialPipelines: c.seqPipelines.Load(),
 		WireDescribes:       c.wireDescribes.Load(),
+	}
+	for i := range c.fallbacks {
+		st.FallbackReasons[i] = c.fallbacks[i].Load()
 	}
 	for i := range c.shards {
 		sh := &c.shards[i]
