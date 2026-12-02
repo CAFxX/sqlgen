@@ -25,8 +25,8 @@ func TestRecordWithForwardedSubjectAndHistory(t *testing.T) {
 	ctx := context.Background()
 
 	var party, user *runtime.RowFuture[int64]
-	if err := app.Write(ctx, tenant, func(p *platform.Pipeline) error {
-		people, log := tenants.In(p.Runtime(), tenant), audit.In(p.Runtime(), tenant)
+	if err := app.Write(ctx, tenant, func(p *runtime.Pipeline) error {
+		people, log := tenants.In(p, tenant), audit.In(p, tenant)
 		party = people.RegisterPerson("Ada", "Lovelace", nil)
 		user = people.CreateUser(party.Arg(), "ada@example.com")
 		log.Record(nil, "party.registered", "party", party.Arg(), audit.NoDetails).AssertRows(1)
@@ -38,8 +38,8 @@ func TestRecordWithForwardedSubjectAndHistory(t *testing.T) {
 	actor, _ := user.Get()
 
 	var history *runtime.SliceFuture[audit.Entry]
-	if err := app.Write(ctx, tenant, func(p *platform.Pipeline) error {
-		log := audit.In(p.Runtime(), tenant)
+	if err := app.Write(ctx, tenant, func(p *runtime.Pipeline) error {
+		log := audit.In(p, tenant)
 		log.Record(&actor, "party.renamed", "party", runtime.Val(subject), json.RawMessage(`{"to":"Ada King"}`)).AssertRows(1)
 		history = log.History("party", subject, 10)
 		return nil

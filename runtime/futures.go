@@ -6,10 +6,42 @@ import (
 	"github.com/CAFxX/sqlgen/runtime/rt"
 )
 
-// Pipeline is the handle of the pipeline a generated Pipeline queues on. It has no methods: the
-// generated Pipeline's Runtime method returns it so that another generated package can queue on the same
-// pipeline with its own WrapPipeline.
+// Pipeline is the handle of a pipeline that is shared by every generated package queuing on it: the
+// Runtime method of a generated Pipeline returns it, and each package's WrapPipeline turns it back into
+// that package's typed view. Code that owns no generated package (an application layer composing the steps
+// of several packages) holds this type, and branches on it with If and Abort.
+//
+// The handle an If arm's closure receives is scoped to that arm: it can queue only while the closure runs,
+// and while it runs no other handle can queue (doing so fails the pipeline with ErrInvalidArgument), so
+// every operation lands in the branch its code is written in. A Pipeline cannot flush: the pipeline's
+// owner (the generated Pipeline it came from, or the PipelineTx that made it) does. Like every pipeline
+// handle it is not safe for concurrent use.
 type Pipeline rt.Pipeline
+
+// If starts an If chain on p: fn queues the arm's operations (of any generated package, through its
+// WrapPipeline) on the handle it receives, which runs them only when cond holds. That handle can queue only
+// while fn runs, and no other handle can meanwhile. Add arms with ElseIf and Else (at most one arm runs);
+// Taken(i) reports which one ran. It is the same chain as a generated Pipeline's If, for code that is not
+// written against one package. It panics on a nil or zero *Pipeline, which has no pipeline to report the
+// error on.
+func (p *Pipeline) If(cond PipelineCond, fn func(*Pipeline)) *IfChain[*Pipeline] {
+	return (*IfChain[*Pipeline])(rt.If((*rt.Pipeline)(p.valid("If")), rt.PipelineCond(cond), fn, armHandle))
+}
+
+// Abort fails the pipeline with err when the operation runs (inside an If arm: when the arm is taken); the
+// transaction rolls back. A nil err fails it with ErrAssertionFailed. It panics on a nil or zero *Pipeline.
+func (p *Pipeline) Abort(err error) { (*rt.Pipeline)(p.valid("Abort")).Abort(err) }
+
+// armHandle makes the handle an If arm's closure receives. It captures nothing, so queuing an arm
+// allocates no closure.
+func armHandle(h *rt.Pipeline) *Pipeline { return (*Pipeline)(h) }
+
+func (p *Pipeline) valid(what string) *Pipeline {
+	if !rt.ValidPipeline((*rt.Pipeline)(p)) {
+		panic("sqlgen: " + what + " on a nil or zero *runtime.Pipeline: use the handle a generated Pipeline's Runtime() returns")
+	}
+	return p
+}
 
 // PipelineCond is a boolean condition over the results of operations queued on a pipeline, made by the
 // Found, NotFound, Rows* and WhereCol methods of the futures and combined with And, Or and Not. It is

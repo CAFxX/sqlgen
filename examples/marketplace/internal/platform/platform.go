@@ -39,9 +39,6 @@ func Migrations() migrate.Module {
 // TenantID identifies a marketplace. It must come from authenticated context, never from a request parameter.
 type TenantID int64
 
-// Pipeline is the pipeline handle a transaction callback receives. Other modules queue on Pipeline.Runtime().
-type Pipeline = platformdb.Pipeline
-
 // DB is the application's database: one connection pool, one statement cache.
 type DB struct {
 	db *sql.DB
@@ -64,28 +61,29 @@ func (d *DB) Stats() runtime.CacheStats { return d.q.CacheStats() }
 
 // Read runs fn's queued operations as one read-only transaction on a single snapshot (REPEATABLE READ), scoped
 // to the tenant, in one network round trip on the wire path. fn only queues: it may be called again on retry.
-func (d *DB) Read(ctx context.Context, tenant TenantID, fn func(p *Pipeline) error) error {
+func (d *DB) Read(ctx context.Context, tenant TenantID, fn func(p *runtime.Pipeline) error) error {
 	return d.q.PipelineTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}, d.scoped(tenant, fn),
 		runtime.WithTxRetry(runtime.DefaultRetryPolicy()))
 }
 
 // Write runs fn's queued operations as one atomic read-committed transaction scoped to the tenant. Deadlocks and
 // serialization failures are retried; fn only queues, so it is safe to run again.
-func (d *DB) Write(ctx context.Context, tenant TenantID, fn func(p *Pipeline) error) error {
+func (d *DB) Write(ctx context.Context, tenant TenantID, fn func(p *runtime.Pipeline) error) error {
 	return d.q.PipelineTx(ctx, nil, d.scoped(tenant, fn), runtime.WithTxRetry(runtime.DefaultRetryPolicy()))
 }
 
-func (d *DB) scoped(tenant TenantID, fn func(p *Pipeline) error) func(p *Pipeline) error {
-	return func(p *Pipeline) error {
+func (d *DB) scoped(tenant TenantID, fn func(p *runtime.Pipeline) error) func(p *platformdb.Pipeline) error {
+	return func(p *platformdb.Pipeline) error {
 		p.ScopeToTenant(int64(tenant)).AssertFound().Label("tenant scope")
-		return fn(p)
+		return fn(p.Runtime())
 	}
 }
 
 // Control runs fn's queued operations as one transaction without a tenant context: control-plane work that
 // spans tenants. Only RoleOperator sees any row there; for RoleApp every tenant-owned table is empty.
-func (d *DB) Control(ctx context.Context, fn func(p *Pipeline) error) error {
-	return d.q.PipelineTx(ctx, nil, fn, runtime.WithTxRetry(runtime.DefaultRetryPolicy()))
+func (d *DB) Control(ctx context.Context, fn func(p *runtime.Pipeline) error) error {
+	return d.q.PipelineTx(ctx, nil, func(p *platformdb.Pipeline) error { return fn(p.Runtime()) },
+		runtime.WithTxRetry(runtime.DefaultRetryPolicy()))
 }
 
 // ReadTx is the streaming lane: a scoped read-only transaction handed to fn as a *sql.Tx, for a module's
@@ -108,7 +106,9 @@ func (d *DB) ReadTx(ctx context.Context, tenant TenantID, fn func(tx *sql.Tx) er
 }
 
 // CurrentTenant reports the tenant context of the calling transaction, for tests and diagnostics.
-func CurrentTenant(p *Pipeline) *runtime.RowFuture[*int64] { return p.CurrentTenant() }
+func CurrentTenant(p *runtime.Pipeline) *runtime.RowFuture[*int64] {
+	return platformdb.WrapPipeline(p).CurrentTenant()
+}
 
 // Constraint returns the name of the database constraint err violated, or "" when it is not a constraint error.
 func Constraint(err error) string {

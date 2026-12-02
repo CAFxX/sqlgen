@@ -29,8 +29,8 @@ func ok[T any](t *testing.T, get func() (T, error)) T {
 func storefrontPage(t *testing.T, db *platform.DB, tenant platform.TenantID, categories *runtime.Query, sort sellers.StorefrontSort, after sellers.StorefrontCursor, limit int) []sellers.StorefrontListing {
 	t.Helper()
 	var f *runtime.SliceFuture[sellers.StorefrontListing]
-	if err := db.Read(context.Background(), tenant, func(p *platform.Pipeline) error {
-		f = sellers.In(p.Runtime(), tenant).Storefront(categories, sort, after, limit)
+	if err := db.Read(context.Background(), tenant, func(p *runtime.Pipeline) error {
+		f = sellers.In(p, tenant).Storefront(categories, sort, after, limit)
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -144,8 +144,8 @@ func TestSellerAndListingInvariants(t *testing.T) {
 	}
 
 	t.Run("a suspended seller cannot keep published listings", func(t *testing.T) {
-		err := app.Write(ctx, tn.ID, func(p *platform.Pipeline) error {
-			sellers.In(p.Runtime(), tn.ID).Suspend(seller, "chargebacks").AssertRows(1) // listings not paused
+		err := app.Write(ctx, tn.ID, func(p *runtime.Pipeline) error {
+			sellers.In(p, tn.ID).Suspend(seller, "chargebacks").AssertRows(1) // listings not paused
 			return nil
 		})
 		if got := platform.Constraint(err); got != sellers.ConstraintNeedsActiveSeller {
@@ -166,8 +166,8 @@ func TestSellerAndListingInvariants(t *testing.T) {
 	})
 
 	t.Run("one location per seller, replaced when set again", func(t *testing.T) {
-		if err := app.Write(ctx, tn.ID, func(p *platform.Pipeline) error {
-			sellers.In(p.Runtime(), tn.ID).SetFulfillmentLocation(runtime.Val(seller), "NL", "NH", "Amsterdam", "1011", "1 Canal Street").AssertRows(1)
+		if err := app.Write(ctx, tn.ID, func(p *runtime.Pipeline) error {
+			sellers.In(p, tn.ID).SetFulfillmentLocation(runtime.Val(seller), "NL", "NH", "Amsterdam", "1011", "1 Canal Street").AssertRows(1)
 			return nil
 		}); err != nil {
 			t.Fatal(err)

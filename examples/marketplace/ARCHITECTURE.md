@@ -190,15 +190,16 @@ This is the chapter the rest of the application is built on. There are three idi
 
 **Roles.** The *orchestrator* (an `internal/app` use case, later a workflow step) owns the transaction: it calls
 `platform.DB.Write` or `Read`, which begins the pipeline's transaction, queues the tenant scope, and runs the callback
-that **only queues**. A *module* contributes **typed steps**: `catalog.In(p.Runtime(), tenant).Activate(id)` queues
+that **only queues**. The callback receives sqlgen's shared handle, `*runtime.Pipeline`: no module owns it, so every
+module and the orchestrator hold the same type. A *module* contributes **typed steps**: `catalog.In(p, tenant).Activate(id)` queues
 statements of the catalog's generated package on the orchestrator's pipeline (sqlgen's `WrapPipeline`) and returns
 futures. The callback is pure queuing, so the retry policy of `Write` may run it again; nothing in it touches the
 database or global state.
 
 ```go
 // internal/app: the onboarding of a seller reads like a script. One transaction, one round trip.
-err := db.Write(ctx, tenant, func(p *platform.Pipeline) error {
-    people, sel, log := tenants.In(p.Runtime(), tenant), sellers.In(p.Runtime(), tenant), audit.In(p.Runtime(), tenant)
+err := db.Write(ctx, tenant, func(p *runtime.Pipeline) error {
+    people, sel, log := tenants.In(p, tenant), sellers.In(p, tenant), audit.In(p, tenant)
 
     party  := people.RegisterOrganization(in.LegalName, taxID, ref)          // tenants
     seller := sel.OpenSeller(party.Arg(), in.Slug).AssertFound()             // sellers, takes tenants' id
@@ -222,11 +223,11 @@ err := db.Write(ctx, tenant, func(p *platform.Pipeline) error {
    the label. They are also how a bulk step that skips unresolved natural keys is made strict.
 4. **Branches are `p.If(cond, arm).ElseIf(...).Else(...)`** on a future's condition (`Found`, `NotFound`,
    `RowsGt`, `WhereCol`, combined with `And/Or/Not`); an arm queues on its own handle
-   (`func(p *platform.Pipeline)`) and may call any module's steps. `app.PublishListing` shows the shape: a sellers
+   (`func(p *runtime.Pipeline)`, the same shared handle type) and may call any module's steps. `app.PublishListing` shows the shape: a sellers
    update guarded by a catalog query, then an `If` that records the audit entry when it applied and reads the
    reasons when it did not: three modules, two outcomes, one round trip either way.
-5. **A module that needs its own branch** (catalog's `Activate`) uses the `If` of its own generated pipeline on the
-   same shared pipeline: composition and branching nest.
+5. **A module that needs its own branch** (catalog's `Activate`) uses the `If` of its own generated pipeline (typed
+   arms) or `p.If` of the shared handle on the same shared pipeline: composition and branching nest.
 6. **Data of other modules enters through their contracts** (query composition), inside the step: `sellers.Publish`
    composes `catalog.VariantCards` into its `UPDATE`, so "active product" is the catalog's definition.
    Query composition and pipeline composition are two halves of one style: queries share *data*, steps share *work*.
@@ -250,7 +251,8 @@ makes a fallback an error, and `CacheStats` assertions (`SequentialPipelines == 
 fast path ran.
 
 **Friction.** Several parts of this style are heavier than they should be (a forwarding wrapper per statement per
-module, the `If` handle of the owner leaking into facades, `p.Runtime()` plumbing). They are recorded with
+module; the shared handle (`*runtime.Pipeline`, with `If` and `Abort`) already removed the owner's `If` handle
+leaking into facades and the `p.Runtime()` plumbing). They are recorded with
 proposed API changes in `DOGFOOD.md` (section "Composition ergonomics"); this document describes the idiom as it is
 today, and later stages should not invent a second one.
 
@@ -388,8 +390,6 @@ modules, not a shortcut around them.
   UUIDv7 column, or hashids). Decide in stage 2.
 - **Search**: PostgreSQL full-text with a `simple` configuration for now; per-language configurations and trigram
   matching need a per-tenant language setting.
-- **Where `If` lives**: orchestrators receive the generated `Pipeline` of the owning package (`platform`); a
-  `runtime`-level handle with `If`/`Abort` would remove that coupling (DOGFOOD). Until then it is `platform.Pipeline`.
 - **Plan caching on the wire path**: the unprepared single-round-trip path plans every statement every time; for the
   heaviest composed reads that costs more than the saved round trip (DOGFOOD). Either sqlgen adds prepared-statement
   reuse to `pgxwire`, or the heaviest reads become plain prepared queries inside a tenant-scoped transaction.

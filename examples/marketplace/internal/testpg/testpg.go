@@ -214,8 +214,8 @@ func (d *DB) NewTenant(tb testing.TB) platform.TenantID {
 	ctx := context.Background()
 	ops := d.Platform(tb, platform.RoleOperator)
 	var id *runtime.RowFuture[int64]
-	if err := ops.Control(ctx, func(p *platform.Pipeline) error {
-		id = tenants.Provision(p.Runtime()).CreateTenant(fmt.Sprintf("test-%d-%s", n, d.Name[len(d.Name)-6:]), fmt.Sprintf("Test marketplace %d", n), "EUR")
+	if err := ops.Control(ctx, func(p *runtime.Pipeline) error {
+		id = tenants.Provision(p).CreateTenant(fmt.Sprintf("test-%d-%s", n, d.Name[len(d.Name)-6:]), fmt.Sprintf("Test marketplace %d", n), "EUR")
 		return nil
 	}); err != nil {
 		tb.Fatal(err)

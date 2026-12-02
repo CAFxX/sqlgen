@@ -57,7 +57,8 @@ composable sub-queries, deadlock-avoiding presorting, automatic transaction retr
 CockroachDB or YugabyteDB, or the `mysqlwire` driver on MySQL, MariaDB or TiDB, a whole transaction (`BEGIN`, every statement,
 `COMMIT`) is one network round-trip, measured, with `CacheStats` counters to verify it, also when a later statement uses a
 value an earlier one produced (`:order_id:Arg[int64]` fed by `order.Arg()`, the id an `INSERT ... RETURNING` generated; on
-`pgxwire` such a statement shape costs one describe round trip the first time it is seen). A two-tier adaptive statement cache
+`pgxwire` such a statement shape costs one describe round trip the first time it is seen). Independently generated packages share one pipeline
+(`pkg.WrapPipeline(p)`; `*runtime.Pipeline` is the shared handle, with its own `If` and `Abort`, for code that belongs to none of them). A two-tier adaptive statement cache
 (rendered SQL, then prepared statements) keeps hot statements prepared without any caller bookkeeping.
 
 The types, nullability and keys the SQL declares are checked against a real database by `sqlgen-verify`, which

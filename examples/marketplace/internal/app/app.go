@@ -1,17 +1,18 @@
 // Package app is the application layer: the use cases that span modules. Each one is a short script over the
 // modules' typed steps, run as ONE transaction (and, on the wire path, one network round trip):
 //
-//	err := db.Write(ctx, tenant, func(p *platform.Pipeline) error {
-//	    cat, sel := catalog.In(p.Runtime(), tenant), sellers.In(p.Runtime(), tenant)
+//	err := db.Write(ctx, tenant, func(p *runtime.Pipeline) error {
+//	    cat, sel := catalog.In(p, tenant), sellers.In(p, tenant)
 //	    id := sel.OpenSeller(...)            // a step: returns a future
 //	    sel.SetFulfillmentLocation(id.Arg()) // a later step takes the earlier step's value (on the server)
-//	    p.If(cond, func(p *platform.Pipeline) { ... })
+//	    p.If(cond, func(p *runtime.Pipeline) { ... })
 //	    return nil                           // the callback only queues; the pipeline runs when it returns
 //	})
 //
 // Rules of the idiom: the orchestrator owns the transaction (platform.DB.Read / Write); modules contribute steps
 // (In(p, tenant).Step(...)) and never reach into each other's tables; values flow between steps as runtime.Arg;
-// branches are p.If on a future's condition; an assertion on a step (AssertRows, AssertFound) aborts and rolls
+// p is the shared *runtime.Pipeline (no module owns it: every module's In takes it), so branches are p.If on a
+// future's condition, and the arm's closure receives the same type; an assertion on a step (AssertRows, AssertFound) aborts and rolls
 // back the whole pipeline; the callback is pure queuing, so the retry policy of Write can run it again.
 package app
 
@@ -55,8 +56,8 @@ type OnboardedSeller struct{ PartyID, SellerID int64 }
 // flow between the steps on the server. A seller that cannot be activated (no location) rolls everything back.
 func (a *App) OnboardSeller(ctx context.Context, tenant platform.TenantID, in SellerApplication) (OnboardedSeller, error) {
 	var party, seller *runtime.RowFuture[int64]
-	err := a.db.Write(ctx, tenant, func(p *platform.Pipeline) error {
-		people, sel, log := tenants.In(p.Runtime(), tenant), sellers.In(p.Runtime(), tenant), audit.In(p.Runtime(), tenant)
+	err := a.db.Write(ctx, tenant, func(p *runtime.Pipeline) error {
+		people, sel, log := tenants.In(p, tenant), sellers.In(p, tenant), audit.In(p, tenant)
 
 		ref := optional(in.ExternalRef)
 		if in.LegalName != "" {
@@ -94,12 +95,12 @@ type PublishResult struct {
 func (a *App) PublishListing(ctx context.Context, tenant platform.TenantID, listing int64, actor *int64) (PublishResult, error) {
 	var live *runtime.SliceFuture[sellers.PublishedListing]
 	var blockers *runtime.SliceFuture[sellers.PublishBlocker]
-	err := a.db.Write(ctx, tenant, func(p *platform.Pipeline) error {
-		live = sellers.In(p.Runtime(), tenant).Publish([]int64{listing})
-		p.If(live.Found(), func(p *platform.Pipeline) {
-			audit.In(p.Runtime(), tenant).Record(actor, "listing.published", "listing", runtime.Val(listing), audit.NoDetails).AssertRows(1)
-		}).Else(func(p *platform.Pipeline) {
-			blockers = sellers.In(p.Runtime(), tenant).PublishBlockers(listing)
+	err := a.db.Write(ctx, tenant, func(p *runtime.Pipeline) error {
+		live = sellers.In(p, tenant).Publish([]int64{listing})
+		p.If(live.Found(), func(p *runtime.Pipeline) {
+			audit.In(p, tenant).Record(actor, "listing.published", "listing", runtime.Val(listing), audit.NoDetails).AssertRows(1)
+		}).Else(func(p *runtime.Pipeline) {
+			blockers = sellers.In(p, tenant).PublishBlockers(listing)
 		})
 		return nil
 	})
@@ -116,8 +117,8 @@ func (a *App) PublishListing(ctx context.Context, tenant platform.TenantID, list
 
 // PublishListings puts all the listings live or none: the first one that cannot go live aborts the transaction.
 func (a *App) PublishListings(ctx context.Context, tenant platform.TenantID, listings []int64, actor *int64) error {
-	return a.db.Write(ctx, tenant, func(p *platform.Pipeline) error {
-		sel, log := sellers.In(p.Runtime(), tenant), audit.In(p.Runtime(), tenant)
+	return a.db.Write(ctx, tenant, func(p *runtime.Pipeline) error {
+		sel, log := sellers.In(p, tenant), audit.In(p, tenant)
 		sel.Publish(listings).AssertRows(int64(len(listings))).Label("publish batch")
 		for _, id := range listings {
 			log.Record(actor, "listing.published", "listing", runtime.Val(id), audit.NoDetails)
@@ -130,8 +131,8 @@ func (a *App) PublishListings(ctx context.Context, tenant platform.TenantID, lis
 // listings went off the storefront. The database would refuse the commit if the listings were left published.
 func (a *App) SuspendSeller(ctx context.Context, tenant platform.TenantID, seller int64, reason string, actor *int64) (paused int64, err error) {
 	var pause *runtime.ExecFuture
-	err = a.db.Write(ctx, tenant, func(p *platform.Pipeline) error {
-		sel, log := sellers.In(p.Runtime(), tenant), audit.In(p.Runtime(), tenant)
+	err = a.db.Write(ctx, tenant, func(p *runtime.Pipeline) error {
+		sel, log := sellers.In(p, tenant), audit.In(p, tenant)
 		sel.Suspend(seller, reason).AssertRows(1).Label("suspend seller")
 		pause = sel.PauseListings(seller)
 		details, _ := json.Marshal(map[string]string{"reason": reason})
@@ -164,13 +165,12 @@ func (a *App) Storefront(ctx context.Context, tenant platform.TenantID, category
 		children *runtime.SliceFuture[catalog.Category]
 		listings *runtime.SliceFuture[sellers.StorefrontListing]
 	)
-	err := a.db.Read(ctx, tenant, func(p *platform.Pipeline) error {
-		rt := p.Runtime()
+	err := a.db.Read(ctx, tenant, func(p *runtime.Pipeline) error {
 		subtree := catalog.CategorySubtree(tenant, category)
-		market = tenants.In(rt, tenant).Tenant().AssertFound()
-		crumbs = catalog.In(rt, tenant).Breadcrumb(category)
-		children = catalog.In(rt, tenant).Children(&category)
-		listings = sellers.In(rt, tenant).Storefront(&subtree, sort, after, limit+1) // one more: is there a next page?
+		market = tenants.In(p, tenant).Tenant().AssertFound()
+		crumbs = catalog.In(p, tenant).Breadcrumb(category)
+		children = catalog.In(p, tenant).Children(&category)
+		listings = sellers.In(p, tenant).Storefront(&subtree, sort, after, limit+1) // one more: is there a next page?
 		return nil
 	})
 	if err != nil {

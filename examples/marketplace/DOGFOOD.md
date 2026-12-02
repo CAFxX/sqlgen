@@ -144,7 +144,10 @@ facade is that boilerplate (catalog: ~30 one-line methods). Proposed: a package-
 the bound parameters; and optionally `bind` of a query slot to a constructor, so `ImportListings(...)` need not be
 re-typed to pass `catalog.VariantCards(tenant)` every time.
 
-### C2. The orchestrator must pick one package's generated `Pipeline` as the handle
+### C2. The orchestrator must pick one package's generated `Pipeline` as the handle (fixed)
+
+Fixed: `runtime.Pipeline` has `If` and `Abort`, and `platform.DB` hands the shared handle out (`func(p *runtime.Pipeline)
+error`); the text below is the report as it was written.
 
 `runtime.Pipeline` has no methods, so `If`, `Abort` and `Flush` exist only on a generated package's `Pipeline`. The
 orchestrator's callback therefore receives `platform.Pipeline` (an alias of `platformdb.Pipeline`), `If` arms receive

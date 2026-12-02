@@ -58,8 +58,8 @@ func sellerState(t *testing.T, db *platform.DB, tenant platform.TenantID, seller
 	t.Helper()
 	var s *runtime.RowFuture[sellers.Seller]
 	var h *runtime.SliceFuture[audit.Entry]
-	if err := db.Read(ctx, tenant, func(p *platform.Pipeline) error {
-		s, h = sellers.In(p.Runtime(), tenant).Seller(seller), audit.In(p.Runtime(), tenant).History("seller", seller, 10)
+	if err := db.Read(ctx, tenant, func(p *runtime.Pipeline) error {
+		s, h = sellers.In(p, tenant).Seller(seller), audit.In(p, tenant).History("seller", seller, 10)
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -121,8 +121,8 @@ func TestOnboardSellerIsOneAtomicRoundTrip(t *testing.T) {
 	t.Run("a seller without a location cannot be activated", func(t *testing.T) {
 		// The guard of ActivateSeller, not a constraint of an earlier step: the party and the seller are created, the
 		// location is not, and the activation's row-count assertion aborts all of it.
-		err := db.Write(ctx, tenant, func(p *platform.Pipeline) error {
-			people, sel := tenants.In(p.Runtime(), tenant), sellers.In(p.Runtime(), tenant)
+		err := db.Write(ctx, tenant, func(p *runtime.Pipeline) error {
+			people, sel := tenants.In(p, tenant), sellers.In(p, tenant)
 			party := people.RegisterPerson("No", "Where", ptr("ref-nowhere"))
 			seller := sel.OpenSeller(party.Arg(), "nowhere").AssertFound()
 			sel.Activate(seller.Arg()).AssertRows(1).Label("activate seller")
@@ -148,8 +148,8 @@ func TestOnboardSellerIsOneAtomicRoundTrip(t *testing.T) {
 func listing(t *testing.T, d *testpg.DB, db *platform.DB, tenant platform.TenantID, seller int64, sku string, price int64) (id, product int64) {
 	t.Helper()
 	var f *runtime.SliceFuture[sellers.ListingRef]
-	if err := db.Write(ctx, tenant, func(p *platform.Pipeline) error {
-		f = sellers.In(p.Runtime(), tenant).ImportListings(seller, []sellers.ListingInput{{VariantSKU: sku, SellerSKU: "L-" + sku, Condition: sellers.ConditionNew, PriceMinor: price}}).AssertRows(1)
+	if err := db.Write(ctx, tenant, func(p *runtime.Pipeline) error {
+		f = sellers.In(p, tenant).ImportListings(seller, []sellers.ListingInput{{VariantSKU: sku, SellerSKU: "L-" + sku, Condition: sellers.ConditionNew, PriceMinor: price}}).AssertRows(1)
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -182,8 +182,8 @@ func TestPublishListing(t *testing.T) {
 		if _, err := a.SuspendSeller(ctx, tn.ID, dark.SellerID, "under review", nil); err != nil {
 			t.Fatal(err)
 		}
-		if err := db.Write(ctx, tn.ID, func(p *platform.Pipeline) error {
-			catalog.In(p.Runtime(), tn.ID).Retire(retiredProduct).AssertRows(1)
+		if err := db.Write(ctx, tn.ID, func(p *runtime.Pipeline) error {
+			catalog.In(p, tn.ID).Retire(retiredProduct).AssertRows(1)
 			return nil
 		}); err != nil {
 			t.Fatal(err)
@@ -206,8 +206,8 @@ func TestPublishListing(t *testing.T) {
 			out[name] = fmt.Sprint(r.Published, why)
 		}
 		var h *runtime.SliceFuture[audit.Entry]
-		db.Read(ctx, tn.ID, func(p *platform.Pipeline) error {
-			h = audit.In(p.Runtime(), tn.ID).History("listing", okListing, 10)
+		db.Read(ctx, tn.ID, func(p *runtime.Pipeline) error {
+			h = audit.In(p, tn.ID).History("listing", okListing, 10)
 			return nil
 		})
 		es, _ := h.Get()

@@ -25,7 +25,7 @@ Everything below is the whole surface; each item has one spelling and the sectio
   - reading: `AppendTo`, `FromSlice`, `FromSeq`, `MapSeq2` (rows are consumed with range-over-func).
   - values: `Query`, `Arg` and `Val` (pipeline value forwarding). (A statement's column mask, order and cursor are generated types of the statement, `NameCols`, `NameOrder` and `NameSeek`; none of them is a `runtime` type.)
   - transactions: `WithTxRetry`, `DefaultRetryPolicy`, `TxRetryPolicy`.
-  - pipelines: futures (`ExecFuture`, `RowFuture`, `SliceFuture`: `Rows{Eq,Gt,Ge,Lt,Le}`, `Found`, `NotFound`, `AssertRows`, `AssertFound`, `Label`, `WhereCol`, `Result`, `Get`), `PipelineCond` (`And`, `Or`, `Not`), `p.If(cond, fn).ElseIf(cond, fn).Else(fn)` (`IfChain`: `Taken(i)`, `Skipped`), `p.Abort`, `p.Flush`, `AssertionError`.
+  - pipelines: futures (`ExecFuture`, `RowFuture`, `SliceFuture`: `Rows{Eq,Gt,Ge,Lt,Le}`, `Found`, `NotFound`, `AssertRows`, `AssertFound`, `Label`, `WhereCol`, `Result`, `Get`), `PipelineCond` (`And`, `Or`, `Not`), `p.If(cond, fn).ElseIf(cond, fn).Else(fn)` (`IfChain`: `Taken(i)`, `Skipped`), `p.Abort`, `p.Flush`, `AssertionError`; `runtime.Pipeline`, the handle shared by every generated package (`pl.Runtime()` gives it, `WrapPipeline` takes it) with its own `If` and `Abort`, for code that is not written against one package.
   - cache: `WithMaxPreparedStmts`, `WithMaxSQLVariants`, `WithMaxBatchParams`, `CacheStats`; drivers: `WrapConnector` and the `pgxwire` / `mysqlwire` modules.
   - errors: the `Err...` sentinels and the error types `AssertionError`, `ArgError`, `CollectionTooLargeError`, `CommitError`, `PipelineRanError`.
   - Everything else the generated code needs lives in `github.com/CAFxX/sqlgen/runtime/rt`, a package for generated code and wire drivers only (no API promise: it may change in any release; applications never import it).
@@ -1007,7 +1007,7 @@ err := q.PipelineTx(ctx, nil, func(p *store.Pipeline) error {
 - `fut.Arg()` on a `*runtime.RowFuture[T]` of a statement with exactly **one output column** (`RETURNING id:int64`, `SELECT COUNT(*) AS n:int64`): that column's value (calling it twice returns the same value; a statement with several columns fails the pipeline with `runtime.ErrInvalidArgument`);
 - `fut.LastInsertIDArg()` on a `*runtime.ExecFuture` (MySQL, MariaDB, TiDB, SQLite): the `AUTO_INCREMENT` id the `INSERT` generated, as an `Arg[int64]`. The `$N` dialect has none (use `RETURNING` and `Arg()`); queuing it there fails the pipeline with `runtime.ErrInvalidArgument`.
 
-`arg.Forwarded()` tells the two apart. The producer's type must be the consumer's `T`: the compiler checks it.
+The runtime tells a forwarded value from a plain one itself: there is nothing to call. The producer's type must be the consumer's `T`: the compiler checks it.
 
 **Semantics** (the same on the sequential and on both single-round-trip paths, asserted by a differential test on every engine):
 
@@ -1046,7 +1046,16 @@ func WrapPipeline(p *runtime.Pipeline) *Pipeline     // this package's view of a
 func (pl *Pipeline) Runtime() *runtime.Pipeline      // the pipeline to hand to another package's WrapPipeline
 ```
 
-A view queues this package's typed operations on the pipeline it wraps, in queue order, with every pipeline rule: futures, `Arg[T]` forwarding between packages, assertions, `If` / `ElseIf` / `Else` (wrap the arm's handle to queue another package's operations in that arm), `Abort`, the check that a value is not forwarded from another pipeline, and `ErrPipelineRan` after the pipeline ran. The view has no database, transaction or cache of its own: the package that made the pipeline owns them, its `PipelineTx` (or `Flush`) runs everything, and the view's `Flush` returns `runtime.ErrInvalidArgument`. An operation of a package generated for another engine than the pipeline's (a `mysql` package on a `sqlite` pipeline) fails the pipeline with `runtime.ErrInvalidArgument` before anything is sent.
+A view queues this package's typed operations on the pipeline it wraps, in queue order, with every pipeline rule: futures, `Arg[T]` forwarding between packages, assertions, `If` / `ElseIf` / `Else` (wrap the arm's handle to queue another package's operations in that arm), `Abort`, the check that a value is not forwarded from another pipeline, and `ErrPipelineRan` after the pipeline ran.
+
+**The shared handle.** `runtime.Pipeline` is the one pipeline handle every package agrees on, so code that belongs to none of them (an application layer composing several modules' steps, or a module's own multi-statement step) holds a `*runtime.Pipeline` and needs no generated type: it has `If(cond, fn func(*runtime.Pipeline)) *runtime.IfChain[*runtime.Pipeline]` (with `ElseIf`, `Else`, `Taken`, `Skipped`) and `Abort(err)`, with the rules of the typed ones, and the arm's closure receives a `*runtime.Pipeline` again. The generated `Pipeline.If` stays for code written against one package: its arms receive that package's typed `Pipeline`, so the arm calls the package's statements directly.
+
+| You are writing | Hold | Branch with |
+| :--- | :--- | :--- |
+| statements of one package (a module's own queries, a single-package program) | the generated `*Pipeline` | `pl.If(cond, func(pl *Pipeline) {...})` |
+| a step that other packages' steps run beside (an orchestrator, a module's step taking the pipeline as an argument) | `*runtime.Pipeline` | `p.If(cond, func(p *runtime.Pipeline) {...})`, with `pkg.WrapPipeline(p)` to queue a package's statements |
+
+The two spellings are one chain: the same misuse is refused with the same errors (a closed arm's handle, the outer handle while an arm runs, a condition of another pipeline, a statement of another engine), whichever you use, and a condition made by one package's future works on the other's `If`. The shared handle cannot flush: whoever made the pipeline (`PipelineTx`, or the `Pipeline` whose `Runtime()` it is) runs it. A nil or zero `*runtime.Pipeline` panics on `If` and `Abort`, as `WrapPipeline` does. The view has no database, transaction or cache of its own: the package that made the pipeline owns them, its `PipelineTx` (or `Flush`) runs everything, and the view's `Flush` returns `runtime.ErrInvalidArgument`. An operation of a package generated for another engine than the pipeline's (a `mysql` package on a `sqlite` pipeline) fails the pipeline with `runtime.ErrInvalidArgument` before anything is sent.
 
 Two packages, `catalog` and `orders`, generated separately for `postgres`:
 
@@ -1096,6 +1105,21 @@ err = ordersQ.PipelineTx(ctx, nil, func(p *orders.Pipeline) error {
     })
     return nil
 })
+```
+
+The same transaction written as a step of an application layer that holds only the shared handle (`orders.WrapPipeline` and `catalog.WrapPipeline` queue each package's statements; the arm's closure receives the shared handle again):
+
+```go
+func PlaceOrder(p *runtime.Pipeline, buyerID int64) {
+    reserved := catalog.WrapPipeline(p).Reserve(2, "SKU-1")
+    p.If(reserved.Found(), func(p *runtime.Pipeline) {
+        o := orders.WrapPipeline(p)
+        order := o.CreateOrder(buyerID).AssertFound()
+        o.AddLine(order.Arg(), "SKU-1", 2).AssertRows(1)
+    }).Else(func(p *runtime.Pipeline) { p.Abort(ErrOutOfStock) })
+}
+
+err = ordersQ.PipelineTx(ctx, nil, func(pl *orders.Pipeline) error { PlaceOrder(pl.Runtime(), buyerID); return nil })
 ```
 
 **Cache identity.** Every generated statement gets a process-wide id when its package is initialised (a call in the generated file), and the cache keys and the shape tags of composed queries are built from it. Statements of different packages therefore never share a cache entry, even when they have the same name, position and parameters. An operation queued on a view is cached in the owner's statement cache under that same exact key. It does not use the prepared-statement fast slot of its own package, which belongs to another cache. A statement whose key cannot be packed exactly is looked up by its rendered SQL: one that composes a query that itself composes queries, a shape too large to pack, or more than 32767 registered statements in one process (16383 for a composed query's tag). `CacheStats.SQLKeyed` counts these lookups. No hash is ever treated as an identity.

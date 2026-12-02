@@ -24,7 +24,7 @@ func TestTenantContextDoesNotLeakAcrossPooledConnections(t *testing.T) {
 	ctx := context.Background()
 
 	var seen *runtime.RowFuture[*int64]
-	if err := app.Write(ctx, 42, func(p *platform.Pipeline) error {
+	if err := app.Write(ctx, 42, func(p *runtime.Pipeline) error {
 		seen = platform.CurrentTenant(p)
 		return nil
 	}); err != nil {
@@ -44,7 +44,7 @@ func TestTenantContextDoesNotLeakAcrossPooledConnections(t *testing.T) {
 	}
 
 	var after *runtime.RowFuture[*int64]
-	if err := app.Control(ctx, func(p *platform.Pipeline) error {
+	if err := app.Control(ctx, func(p *runtime.Pipeline) error {
 		after = platform.CurrentTenant(p)
 		return nil
 	}); err != nil {

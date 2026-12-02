@@ -31,8 +31,8 @@ func TestOnboardingIsOneAtomicRoundTrip(t *testing.T) {
 	onboard := func(suffix string) (org int64, user int64) {
 		t.Helper()
 		var orgF, userF *runtime.RowFuture[int64]
-		if err := app.Write(ctx, tenant, func(p *platform.Pipeline) error {
-			ops := tenants.In(p.Runtime(), tenant)
+		if err := app.Write(ctx, tenant, func(p *runtime.Pipeline) error {
+			ops := tenants.In(p, tenant)
 			person := ops.RegisterPerson("Ada", "Lovelace "+suffix, nil)
 			userF = ops.CreateUser(person.Arg(), "ada."+suffix+"@example.com")
 			orgF = ops.RegisterOrganization("Analytical Engines "+suffix, ptr("TAX-"+suffix), nil)
@@ -59,8 +59,8 @@ func TestOnboardingIsOneAtomicRoundTrip(t *testing.T) {
 
 	var members *runtime.SliceFuture[tenants.Member]
 	var perms *runtime.SliceFuture[tenants.Grant]
-	if err := app.Write(ctx, tenant, func(p *platform.Pipeline) error {
-		ops := tenants.In(p.Runtime(), tenant)
+	if err := app.Write(ctx, tenant, func(p *runtime.Pipeline) error {
+		ops := tenants.In(p, tenant)
 		ops.AddMember(org, user, "owner_b").AssertRows(1)
 		members = ops.Members(org)
 		perms = ops.Permissions(user)
@@ -89,8 +89,8 @@ func TestOnboardingRollsBackAsOne(t *testing.T) {
 	tenant := d.NewTenant(t)
 	ctx := context.Background()
 
-	err := app.Write(ctx, tenant, func(p *platform.Pipeline) error {
-		ops := tenants.In(p.Runtime(), tenant)
+	err := app.Write(ctx, tenant, func(p *runtime.Pipeline) error {
+		ops := tenants.In(p, tenant)
 		ops.CreateUser(ops.RegisterPerson("Grace", "Hopper", nil).Arg(), "grace@example.com")
 		ops.AddMember(1, 1, "no-such-role").AssertRows(1).Label("membership")
 		return nil
@@ -100,8 +100,8 @@ func TestOnboardingRollsBackAsOne(t *testing.T) {
 		t.Fatalf("err = %v, want the membership assertion", err)
 	}
 	var user *runtime.RowFuture[tenants.User]
-	if err := app.Read(ctx, tenant, func(p *platform.Pipeline) error {
-		user = tenants.In(p.Runtime(), tenant).UserByEmail("grace@example.com")
+	if err := app.Read(ctx, tenant, func(p *runtime.Pipeline) error {
+		user = tenants.In(p, tenant).UserByEmail("grace@example.com")
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -163,8 +163,8 @@ func TestSettingsAreJSONDocuments(t *testing.T) {
 	tenant := d.NewTenant(t)
 	ctx := context.Background()
 
-	if err := app.Write(ctx, tenant, func(p *platform.Pipeline) error {
-		ops := tenants.In(p.Runtime(), tenant)
+	if err := app.Write(ctx, tenant, func(p *runtime.Pipeline) error {
+		ops := tenants.In(p, tenant)
 		ops.PutSetting("listing.moderation", json.RawMessage(`{"mode": "post", "max_images": 8}`)).AssertRows(1)
 		ops.PutSetting("listing.moderation", json.RawMessage(`{"mode": "pre", "max_images": 8}`)).AssertRows(1)
 		ops.PutSetting("checkout.max_items", json.RawMessage(`50`)).AssertRows(1)
@@ -174,8 +174,8 @@ func TestSettingsAreJSONDocuments(t *testing.T) {
 	}
 	var one *runtime.RowFuture[json.RawMessage]
 	var all *runtime.SliceFuture[tenants.Setting]
-	if err := app.Read(ctx, tenant, func(p *platform.Pipeline) error {
-		ops := tenants.In(p.Runtime(), tenant)
+	if err := app.Read(ctx, tenant, func(p *runtime.Pipeline) error {
+		ops := tenants.In(p, tenant)
 		one, all = ops.Setting("listing.moderation"), ops.Settings()
 		return nil
 	}); err != nil {
