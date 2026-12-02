@@ -1391,7 +1391,7 @@ func TestVariantKeyAndSubqueryShape(t *testing.T) {
 
 func TestExpandOrderAndSeekAndHelpers(t *testing.T) {
 	cols, desc, count, allSame := expandOrder(0, 3)
-	if count != 1 || cols[0] != 2 || desc[0] || !allSame {
+	if count != 3 || cols[0] != 0 || cols[1] != 1 || cols[2] != 2 || desc[0] || desc[1] || desc[2] || !allSame {
 		t.Fatalf("unexpected default expandOrder: count=%d cols=%v desc=%v", count, cols[:count], desc[:count])
 	}
 

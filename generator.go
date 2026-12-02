@@ -3709,12 +3709,12 @@ func emitSortHelpers(b *bytes.Buffer, tag string, orderCols []orderColRef) {
 	}
 	b.WriteString(")\n\n")
 
-	fmt.Fprintf(b, "// %sOrder is the sort of %s, built by %sOrderOf. The zero %sOrder sorts by the last sort column\n", tag, tag, tag, tag)
-	fmt.Fprintf(b, "// ascending. A cursor (%sSeek) is only valid with the order it was built under.\n", tag)
+	fmt.Fprintf(b, "// %sOrder is the sort of %s, built by %sOrderOf. The zero %sOrder is the order the statement lists:\n", tag, tag, tag, tag)
+	fmt.Fprintf(b, "// every sort column, in that order, ascending. A cursor (%sSeek) is only valid with the order it was built under.\n", tag)
 	fmt.Fprintf(b, "type %sOrder struct{ o rt.Order }\n\n", tag)
 	fmt.Fprintf(b, "// %sOrderOf returns the sort of the given terms in their order; the last sort column, which breaks every\n", tag)
-	b.WriteString("// tie, is appended ascending (or descending after a descending term) when not named. A term list that repeats\n")
-	b.WriteString("// a column makes the statement fail with runtime.ErrInvalidArgument.\n")
+	b.WriteString("// tie, is appended ascending (or descending after a descending term) when not named. No term is the zero\n")
+	b.WriteString("// order. A term list that repeats a column makes the statement fail with runtime.ErrInvalidArgument.\n")
 	fmt.Fprintf(b, "func %sOrderOf(terms ...%sOrderTerm) %sOrder {\n", tag, tag, tag)
 	fmt.Fprintf(b, "\treturn %sOrder{rt.PackOrder(%d, terms...)}\n", tag, len(orderCols))
 	b.WriteString("}\n\n")

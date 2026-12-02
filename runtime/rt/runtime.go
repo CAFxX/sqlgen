@@ -379,7 +379,8 @@ const (
 )
 
 // Order is the packed sort selection of a statement (up to MaxOrderCols terms). Generated code wraps it in a
-// per-statement type (<Stmt>Order) that users hold; the zero Order sorts by the tie-breaker column ascending.
+// per-statement type (<Stmt>Order) that users hold; the zero Order sorts by every sort column, in the order the
+// statement lists them, ascending (the order the statement declares).
 type Order uint64
 
 // Asc encodes a 0-based sortable column index as an ascending sort term. An index of MaxOrderCols or more
@@ -452,7 +453,8 @@ func EncodeOrderKey(orderSpec Order, hasSeek bool) uint64 {
 // expandOrder unpacks a packed order specification into column indices (0..numCols-1)
 // and direction flags (true == DESC), automatically appending the tie-breaker column (numCols-1)
 // if not already present (inheriting the preceding sort column's direction so single-direction
-// DESC sorts use uniform tuple comparison). numCols must not exceed MaxOrderCols (the generator
+// DESC sorts use uniform tuple comparison). A specification without a term is the statement's declared
+// order: every sort column, in the order they are listed, ascending. numCols must not exceed MaxOrderCols (the generator
 // rejects larger Order directives); count is at most numCols.
 func expandOrder(orderSpec Order, numCols int) (cols [MaxOrderCols]int, desc [MaxOrderCols]bool, count int, allSameDir bool) {
 	if numCols <= 0 {
@@ -479,6 +481,13 @@ func expandOrder(orderSpec Order, numCols int) (cols [MaxOrderCols]int, desc [Ma
 		cols[count] = colIdx
 		desc[count] = (t & 1) != 0
 		count++
+	}
+	if count == 0 {
+		// no term: the order the statement declares, every sort column in its listed order, ascending
+		for i := range numCols {
+			cols[i] = i
+		}
+		return cols, desc, numCols, true
 	}
 	tieIdx := numCols - 1
 	tieBit := uint64(1) << uint(tieIdx)

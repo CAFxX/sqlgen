@@ -470,13 +470,13 @@ const (
 	ListMembersPaginatedOrderByID        ListMembersPaginatedOrderCol = 3
 )
 
-// ListMembersPaginatedOrder is the sort of ListMembersPaginated, built by ListMembersPaginatedOrderOf. The zero ListMembersPaginatedOrder sorts by the last sort column
-// ascending. A cursor (ListMembersPaginatedSeek) is only valid with the order it was built under.
+// ListMembersPaginatedOrder is the sort of ListMembersPaginated, built by ListMembersPaginatedOrderOf. The zero ListMembersPaginatedOrder is the order the statement lists:
+// every sort column, in that order, ascending. A cursor (ListMembersPaginatedSeek) is only valid with the order it was built under.
 type ListMembersPaginatedOrder struct{ o rt.Order }
 
 // ListMembersPaginatedOrderOf returns the sort of the given terms in their order; the last sort column, which breaks every
-// tie, is appended ascending (or descending after a descending term) when not named. A term list that repeats
-// a column makes the statement fail with runtime.ErrInvalidArgument.
+// tie, is appended ascending (or descending after a descending term) when not named. No term is the zero
+// order. A term list that repeats a column makes the statement fail with runtime.ErrInvalidArgument.
 func ListMembersPaginatedOrderOf(terms ...ListMembersPaginatedOrderTerm) ListMembersPaginatedOrder {
 	return ListMembersPaginatedOrder{rt.PackOrder(4, terms...)}
 }

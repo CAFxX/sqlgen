@@ -2960,13 +2960,13 @@ const (
 	QueryRiskPositionsPageOrderByPositionID         QueryRiskPositionsPageOrderCol = 3
 )
 
-// QueryRiskPositionsPageOrder is the sort of QueryRiskPositionsPage, built by QueryRiskPositionsPageOrderOf. The zero QueryRiskPositionsPageOrder sorts by the last sort column
-// ascending. A cursor (QueryRiskPositionsPageSeek) is only valid with the order it was built under.
+// QueryRiskPositionsPageOrder is the sort of QueryRiskPositionsPage, built by QueryRiskPositionsPageOrderOf. The zero QueryRiskPositionsPageOrder is the order the statement lists:
+// every sort column, in that order, ascending. A cursor (QueryRiskPositionsPageSeek) is only valid with the order it was built under.
 type QueryRiskPositionsPageOrder struct{ o rt.Order }
 
 // QueryRiskPositionsPageOrderOf returns the sort of the given terms in their order; the last sort column, which breaks every
-// tie, is appended ascending (or descending after a descending term) when not named. A term list that repeats
-// a column makes the statement fail with runtime.ErrInvalidArgument.
+// tie, is appended ascending (or descending after a descending term) when not named. No term is the zero
+// order. A term list that repeats a column makes the statement fail with runtime.ErrInvalidArgument.
 func QueryRiskPositionsPageOrderOf(terms ...QueryRiskPositionsPageOrderTerm) QueryRiskPositionsPageOrder {
 	return QueryRiskPositionsPageOrder{rt.PackOrder(4, terms...)}
 }

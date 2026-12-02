@@ -88,7 +88,7 @@ func TestOrderHonoursEveryTermUpToMaxOrderCols(t *testing.T) {
 	}
 }
 
-// Documented defaults (DOCS.md 2.6): no Order falls back to the last listed column ascending, a partial
+// Documented defaults (DOCS.md 2.6): no Order is every listed column ascending, a partial
 // Order appends that column with the direction of the last term given, and a first page renders TRUE.
 func TestOrderDefaultsAndFirstPageSeek(t *testing.T) {
 	d := &QueryDescriptor{
@@ -102,7 +102,8 @@ func TestOrderDefaultsAndFirstPageSeek(t *testing.T) {
 		spec Order
 		want string
 	}{
-		{"zero Order", 0, "id ASC"},
+		{"zero Order: the declared list", 0, "a ASC, b ASC, id ASC"},
+		{"the tie-breaker alone", PackOrder(3, Asc(2)), "id ASC"},
 		{"partial ascending", PackOrder(3, Asc(1)), "b ASC, id ASC"},
 		{"partial descending", PackOrder(3, Desc(0)), "a DESC, id DESC"},
 		{"partial mixed: last given term decides", PackOrder(3, Desc(0), Asc(1)), "a DESC, b ASC, id ASC"},
@@ -282,7 +283,10 @@ func TestSeekAndOrderByUseTheColumnSQL(t *testing.T) {
 		dollar   string // WHERE ... ORDER BY ...
 		question string
 	}{
-		{"zero order: the tie-breaker alone", 0,
+		{"zero order: the declared list", 0,
+			"((l.price_minor * 2), l.id) > ($1, $2) ORDER BY (l.price_minor * 2) ASC, listing_id ASC",
+			"((l.price_minor * 2), l.id) > (?, ?) ORDER BY (l.price_minor * 2) ASC, listing_id ASC"},
+		{"the tie-breaker alone", PackOrder(2, Asc(1)),
 			"l.id > $1 ORDER BY listing_id ASC",
 			"l.id > ? ORDER BY listing_id ASC"},
 		{"ascending", PackOrder(2, Asc(0), Asc(1)),

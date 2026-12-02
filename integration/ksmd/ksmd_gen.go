@@ -196,13 +196,13 @@ const (
 	KsAliasOrderByBID   KsAliasOrderCol = 3
 )
 
-// KsAliasOrder is the sort of KsAlias, built by KsAliasOrderOf. The zero KsAliasOrder sorts by the last sort column
-// ascending. A cursor (KsAliasSeek) is only valid with the order it was built under.
+// KsAliasOrder is the sort of KsAlias, built by KsAliasOrderOf. The zero KsAliasOrder is the order the statement lists:
+// every sort column, in that order, ascending. A cursor (KsAliasSeek) is only valid with the order it was built under.
 type KsAliasOrder struct{ o rt.Order }
 
 // KsAliasOrderOf returns the sort of the given terms in their order; the last sort column, which breaks every
-// tie, is appended ascending (or descending after a descending term) when not named. A term list that repeats
-// a column makes the statement fail with runtime.ErrInvalidArgument.
+// tie, is appended ascending (or descending after a descending term) when not named. No term is the zero
+// order. A term list that repeats a column makes the statement fail with runtime.ErrInvalidArgument.
 func KsAliasOrderOf(terms ...KsAliasOrderTerm) KsAliasOrder {
 	return KsAliasOrder{rt.PackOrder(4, terms...)}
 }
@@ -437,13 +437,13 @@ const (
 	KsExprOrderByID  KsExprOrderCol = 2
 )
 
-// KsExprOrder is the sort of KsExpr, built by KsExprOrderOf. The zero KsExprOrder sorts by the last sort column
-// ascending. A cursor (KsExprSeek) is only valid with the order it was built under.
+// KsExprOrder is the sort of KsExpr, built by KsExprOrderOf. The zero KsExprOrder is the order the statement lists:
+// every sort column, in that order, ascending. A cursor (KsExprSeek) is only valid with the order it was built under.
 type KsExprOrder struct{ o rt.Order }
 
 // KsExprOrderOf returns the sort of the given terms in their order; the last sort column, which breaks every
-// tie, is appended ascending (or descending after a descending term) when not named. A term list that repeats
-// a column makes the statement fail with runtime.ErrInvalidArgument.
+// tie, is appended ascending (or descending after a descending term) when not named. No term is the zero
+// order. A term list that repeats a column makes the statement fail with runtime.ErrInvalidArgument.
 func KsExprOrderOf(terms ...KsExprOrderTerm) KsExprOrder {
 	return KsExprOrder{rt.PackOrder(3, terms...)}
 }
@@ -672,13 +672,13 @@ const (
 	KsSharedOrderByID    KsSharedOrderCol = 2
 )
 
-// KsSharedOrder is the sort of KsShared, built by KsSharedOrderOf. The zero KsSharedOrder sorts by the last sort column
-// ascending. A cursor (KsSharedSeek) is only valid with the order it was built under.
+// KsSharedOrder is the sort of KsShared, built by KsSharedOrderOf. The zero KsSharedOrder is the order the statement lists:
+// every sort column, in that order, ascending. A cursor (KsSharedSeek) is only valid with the order it was built under.
 type KsSharedOrder struct{ o rt.Order }
 
 // KsSharedOrderOf returns the sort of the given terms in their order; the last sort column, which breaks every
-// tie, is appended ascending (or descending after a descending term) when not named. A term list that repeats
-// a column makes the statement fail with runtime.ErrInvalidArgument.
+// tie, is appended ascending (or descending after a descending term) when not named. No term is the zero
+// order. A term list that repeats a column makes the statement fail with runtime.ErrInvalidArgument.
 func KsSharedOrderOf(terms ...KsSharedOrderTerm) KsSharedOrder {
 	return KsSharedOrder{rt.PackOrder(3, terms...)}
 }
@@ -910,13 +910,13 @@ const (
 	KsQualifiedOrderByID    KsQualifiedOrderCol = 1
 )
 
-// KsQualifiedOrder is the sort of KsQualified, built by KsQualifiedOrderOf. The zero KsQualifiedOrder sorts by the last sort column
-// ascending. A cursor (KsQualifiedSeek) is only valid with the order it was built under.
+// KsQualifiedOrder is the sort of KsQualified, built by KsQualifiedOrderOf. The zero KsQualifiedOrder is the order the statement lists:
+// every sort column, in that order, ascending. A cursor (KsQualifiedSeek) is only valid with the order it was built under.
 type KsQualifiedOrder struct{ o rt.Order }
 
 // KsQualifiedOrderOf returns the sort of the given terms in their order; the last sort column, which breaks every
-// tie, is appended ascending (or descending after a descending term) when not named. A term list that repeats
-// a column makes the statement fail with runtime.ErrInvalidArgument.
+// tie, is appended ascending (or descending after a descending term) when not named. No term is the zero
+// order. A term list that repeats a column makes the statement fail with runtime.ErrInvalidArgument.
 func KsQualifiedOrderOf(terms ...KsQualifiedOrderTerm) KsQualifiedOrder {
 	return KsQualifiedOrder{rt.PackOrder(2, terms...)}
 }
@@ -1137,13 +1137,13 @@ const (
 	KsDerivedOrderByBID   KsDerivedOrderCol = 1
 )
 
-// KsDerivedOrder is the sort of KsDerived, built by KsDerivedOrderOf. The zero KsDerivedOrder sorts by the last sort column
-// ascending. A cursor (KsDerivedSeek) is only valid with the order it was built under.
+// KsDerivedOrder is the sort of KsDerived, built by KsDerivedOrderOf. The zero KsDerivedOrder is the order the statement lists:
+// every sort column, in that order, ascending. A cursor (KsDerivedSeek) is only valid with the order it was built under.
 type KsDerivedOrder struct{ o rt.Order }
 
 // KsDerivedOrderOf returns the sort of the given terms in their order; the last sort column, which breaks every
-// tie, is appended ascending (or descending after a descending term) when not named. A term list that repeats
-// a column makes the statement fail with runtime.ErrInvalidArgument.
+// tie, is appended ascending (or descending after a descending term) when not named. No term is the zero
+// order. A term list that repeats a column makes the statement fail with runtime.ErrInvalidArgument.
 func KsDerivedOrderOf(terms ...KsDerivedOrderTerm) KsDerivedOrder {
 	return KsDerivedOrder{rt.PackOrder(2, terms...)}
 }

@@ -129,13 +129,13 @@ func TestPlanVariantsAndBounds(t *testing.T) {
 	}
 	// five blocks: each alone, all, all but one (2n+1 = 11 besides the base); the projections (the sort
 	// columns join every mask, so "columns name" and "columns score" render like the base and "columns id");
-	// the sorts (a sort on the tie-breaker alone, and an all-ASC one, render like the base and the
-	// single-column one); four cursors; one of everything
+	// the sorts (the zero order is every column ascending, which a one-term sort on the first column and the all-ASC
+	// one render like); four cursors (the zero order's is the all-ASC one's); one of everything
 	want := []string{
 		"base", "blocks A", "blocks E", "blocks A+B+C+D+E", "blocks B+C+D+E", "blocks A+B+C+D",
 		"columns id",
-		"order score ASC", "order score DESC, id DESC", "order score ASC, id DESC",
-		"seek", "order score ASC, id ASC; seek", "order score DESC, id DESC; seek", "order score ASC, id DESC; seek",
+		"order id ASC", "order score DESC, id DESC", "order score ASC, id DESC",
+		"seek", "order id ASC; seek", "order score DESC, id DESC; seek", "order score ASC, id DESC; seek",
 		"blocks A+B+C+D+E; columns id; order score ASC, id DESC; seek",
 	}
 	for _, l := range want {

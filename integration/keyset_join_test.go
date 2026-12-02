@@ -127,6 +127,15 @@ func ksCheck(t *testing.T, cases []ksCase) {
 					if len(whole) != 14 {
 						t.Fatalf("the unpaged read has %d rows, want 14: %v", len(whole), whole)
 					}
+					if terms == nil { // the zero order is the declared list, every column ascending
+						declared, err := c.open(ctx, ksOrders(len(c.cols))[0], 1000)()
+						if err != nil {
+							t.Fatal(err)
+						}
+						if !slices.Equal(whole, declared) {
+							t.Fatalf("the zero order is not every sort column ascending:\n zero     %v\n declared %v", whole, declared)
+						}
+					}
 					var paged []string
 					next := c.open(ctx, terms, 4)
 					for pages := 0; ; pages++ {
