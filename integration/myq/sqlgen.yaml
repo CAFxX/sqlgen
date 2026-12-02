@@ -18,6 +18,53 @@ statements:
       SELECT id:int64, org_id:int64, name:string, score:int64, status:string
       FROM sg_items
       WHERE id = :id:int64
+    conds:
+      - name: ScoreAtLeast
+        doc: the score is at least min (bound parameter)
+        sql: score >= :min:int64
+      - name: ScoreAbove
+        sql: score > :min:int64
+      - name: ScoreBelow
+        sql: score < :max:int64
+      - name: ScoreNot
+        sql: score <> :n:int64
+      - name: ScoreAtLeast10
+        doc: the same as ScoreAtLeast(10), with the threshold a constant of the SQL
+        sql: score >= 10
+      - name: ScoreAtLeast20
+        sql: score >= 20
+      - name: ScoreAtLeast30
+        sql: score >= 30
+      - name: ScoreAtLeast31
+        sql: score >= 31
+      - name: ScoreNonNegative
+        doc: true of every row of the test data (no score is negative)
+        sql: score >= 0
+      - name: NullScore
+        doc: NULL on every row because the sub-select has no row (NULL is not TRUE, and neither is its negation)
+        sql: score > (SELECT MAX(score) FROM sg_items WHERE id < 0)
+      - name: NullIfSeven
+        doc: NULL on the rows whose score is 7
+        sql: NULLIF(score, 7) >= 0
+      - name: ScoreNameOther
+        doc: several columns and bound strings, next to a '?' inside a literal
+        sql: score >= :min:int64 AND name = :name:string AND name <> :other:string AND status <> '?'
+      - name: QuoteTrap
+        doc: a '?' inside a literal before the bound parameters, which must not be taken for a placeholder
+        sql: name <> '?' AND name = :name:string AND score < :max:int64
+      - name: NameLength
+        doc: SQL-only functions and a LIKE pattern
+        sql: CHAR_LENGTH(name) = :n:int64 AND upper(name) LIKE 'N%'
+
+  # The same row type as GetItem, found another way: a condition declared on GetItem applied to the future of this
+  # statement is the cross-statement misuse that must fail the pipeline build (TestRealEngineCondOfAnotherStatement).
+  - name: GetItemByName
+    kind: one
+    result_type: Item
+    sql: |
+      SELECT id:int64, org_id:int64, name:string, score:int64, status:string
+      FROM sg_items
+      WHERE name = :name:string
 
   - name: ItemsByIDs
     kind: many
@@ -27,6 +74,43 @@ statements:
       FROM sg_items
       WHERE id IN (:ids:[]int64 ASC)
       ORDER BY id
+    conds:
+      - name: ScoreAtLeast
+        doc: the score is at least min (bound parameter)
+        sql: score >= :min:int64
+      - name: ScoreAbove
+        sql: score > :min:int64
+      - name: ScoreBelow
+        sql: score < :max:int64
+      - name: ScoreNot
+        sql: score <> :n:int64
+      - name: ScoreAtLeast10
+        doc: the same as ScoreAtLeast(10), with the threshold a constant of the SQL
+        sql: score >= 10
+      - name: ScoreAtLeast20
+        sql: score >= 20
+      - name: ScoreAtLeast30
+        sql: score >= 30
+      - name: ScoreAtLeast31
+        sql: score >= 31
+      - name: ScoreNonNegative
+        doc: true of every row of the test data (no score is negative)
+        sql: score >= 0
+      - name: NullScore
+        doc: NULL on every row because the sub-select has no row (NULL is not TRUE, and neither is its negation)
+        sql: score > (SELECT MAX(score) FROM sg_items WHERE id < 0)
+      - name: NullIfSeven
+        doc: NULL on the rows whose score is 7
+        sql: NULLIF(score, 7) >= 0
+      - name: ScoreNameOther
+        doc: several columns and bound strings, next to a '?' inside a literal
+        sql: score >= :min:int64 AND name = :name:string AND name <> :other:string AND status <> '?'
+      - name: QuoteTrap
+        doc: a '?' inside a literal before the bound parameters, which must not be taken for a placeholder
+        sql: name <> '?' AND name = :name:string AND score < :max:int64
+      - name: NameLength
+        doc: SQL-only functions and a LIKE pattern
+        sql: CHAR_LENGTH(name) = :n:int64 AND upper(name) LIKE 'N%'
 
   - name: SearchItems
     kind: many
@@ -51,6 +135,43 @@ statements:
         AND :After:sqlgen.Seek
       ORDER BY :Sort:sqlgen.Order(score, id)
       LIMIT :limit:int64
+    conds:
+      - name: ScoreAtLeast
+        doc: the score is at least min (bound parameter)
+        sql: score >= :min:int64
+      - name: ScoreAbove
+        sql: score > :min:int64
+      - name: ScoreBelow
+        sql: score < :max:int64
+      - name: ScoreNot
+        sql: score <> :n:int64
+      - name: ScoreAtLeast10
+        doc: the same as ScoreAtLeast(10), with the threshold a constant of the SQL
+        sql: score >= 10
+      - name: ScoreAtLeast20
+        sql: score >= 20
+      - name: ScoreAtLeast30
+        sql: score >= 30
+      - name: ScoreAtLeast31
+        sql: score >= 31
+      - name: ScoreNonNegative
+        doc: true of every row of the test data (no score is negative)
+        sql: score >= 0
+      - name: NullScore
+        doc: NULL on every row because the sub-select has no row (NULL is not TRUE, and neither is its negation)
+        sql: score > (SELECT MAX(score) FROM sg_items WHERE id < 0)
+      - name: NullIfSeven
+        doc: NULL on the rows whose score is 7
+        sql: NULLIF(score, 7) >= 0
+      - name: ScoreNameOther
+        doc: several columns and bound strings, next to a '?' inside a literal
+        sql: score >= :min:int64 AND name = :name:string AND name <> :other:string AND status <> '?'
+      - name: QuoteTrap
+        doc: a '?' inside a literal before the bound parameters, which must not be taken for a placeholder
+        sql: name <> '?' AND name = :name:string AND score < :max:int64
+      - name: NameLength
+        doc: SQL-only functions and a LIKE pattern
+        sql: CHAR_LENGTH(name) = :n:int64 AND upper(name) LIKE 'N%'
 
   # Widest sqlgen.Order the generator accepts (rt.MaxOrderCols): every column is sortable.
   - name: WideRows
