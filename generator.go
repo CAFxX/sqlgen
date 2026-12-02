@@ -64,6 +64,9 @@ type StatementSpec struct {
 	// Args selects the argument style of the generated methods of this statement, see ArgsStyle. Empty is auto.
 	Args string `yaml:"args"`
 	SQL  string `yaml:"sql"`
+	// Conds are the conditions of the statement's rows that pipelines can branch on (see CondSpec). They are
+	// generated as the methods of <Name>Conds, the only way application code expresses a condition over a column.
+	Conds []CondSpec `yaml:"conds"`
 }
 
 // Argument styles of the args: key of a statement. The style is a presentation choice: every statement is
@@ -778,6 +781,8 @@ type compiledStmt struct {
 	TotalSlices int
 	TotalTuples int
 	TotalSubs   int
+	// Conds are the compiled conds: of the statement (compileConds).
+	Conds []compiledCond
 }
 
 // stmtDialect tells the statement compiler which engine it is generating for. The zero value (used by
@@ -2710,6 +2715,10 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 	}
 	cs.StructArgs = style == ArgsStruct
 
+	if cs.Conds, err = compileConds(spec, cs, sd); err != nil {
+		return nil, err
+	}
+
 	// Fields of the generated params struct (the argument of the struct style, the internal value of the
 	// positional one) share one namespace: parameters, optional-block flags and the SelectCols projection
 	// mask. A collision would otherwise surface as a Go compile error in the generated file. The struct
@@ -2901,6 +2910,11 @@ func resolveImports(cfg *Config, stmts []*compiledStmt, runtimePkg, rtPkg string
 		}
 		for _, c := range s.Cols {
 			checkType(c.GoType)
+		}
+		for _, cd := range s.Conds {
+			for _, p := range cd.Params {
+				checkType(p.GoType)
+			}
 		}
 	}
 	if hasStatic {
@@ -3414,6 +3428,7 @@ func Generate(cfg Config) ([]byte, error) {
 
 	for _, cs := range compiled {
 		emitStatementCode(&b, cs, staticIdxByStmt)
+		emitConds(&b, cs)
 	}
 
 	formatted, err := format.Source(b.Bytes())
@@ -3742,6 +3757,9 @@ func (cs *compiledStmt) generatedTypeNames() []string {
 	}
 	if cs.HasSeek {
 		names = append(names, n+"Seek", n+"SeekKey", n+"SeekAt", n+"SeekAfter")
+	}
+	if len(cs.Conds) > 0 {
+		names = append(names, n+"Conds", n+"Where")
 	}
 	return names
 }

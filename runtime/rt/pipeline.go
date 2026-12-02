@@ -404,19 +404,63 @@ func (f *RowFuture[T]) NotFound() PipelineCond {
 // in the same round trip as the statement itself. The statement needs such a column list: a SELECT
 // (neither DISTINCT nor a UNION / INTERSECT / EXCEPT) or a RETURNING clause; otherwise the pipeline fails
 // with ErrInvalidArgument.
+//
+// WhereCol is the primitive under CondOf, kept for the tests of the renderers: no application-facing API
+// takes SQL text (the conditions of a module are declared in the conds: key of its sqlgen.yaml).
 func (f *RowFuture[T]) WhereCol(sqlPred string, args ...any) PipelineCond {
 	if f == nil {
 		return PipelineCond{kind: CondColPred}
 	}
-	return colPredCond(f.pl, f.op, sqlPred, args)
+	return colPredCond(f.pl, f.op, sqlPred, args, false)
+}
+
+// CondOf is what the method of a condition declared in a statement's sqlgen.yaml calls: the condition
+// whose SQL sqlPred (a constant the generator wrote, with one '?' per entry of args) is evaluated, as for
+// WhereCol, on the row f's operation returned. desc is the descriptor of the statement the condition was
+// declared on: a future of another statement fails the pipeline's build with ErrInvalidArgument naming both
+// statements, before anything is sent.
+func (f *RowFuture[T]) CondOf(desc *QueryDescriptor, sqlPred string, args ...any) PipelineCond {
+	if f == nil {
+		return PipelineCond{kind: CondColPred}
+	}
+	if !condFuture(f.pl, f.op, desc) {
+		return PipelineCond{kind: CondColPred, op: f.op}
+	}
+	return colPredCond(f.pl, f.op, sqlPred, args, true)
+}
+
+// condFuture reports whether op is an operation of the statement desc (a condition of one statement
+// applied to the future of another is recorded as the pipeline's build error).
+func condFuture(pl *Pipeline, op *PipelineOp, desc *QueryDescriptor) bool {
+	if op == nil || op.NoOp || op.Desc == desc {
+		return true
+	}
+	if pl != nil {
+		pl.SetBuildError(InvalidArgument("a condition declared on statement " + strconv.Quote(qualify(desc.Package, desc.Name)) +
+			" was applied to a future of statement " + strconv.Quote(op.qualName()) + "; use the conditions of the statement that produced the future"))
+	}
+	return false
+}
+
+// PredPlaceholders returns the byte offset of every '?' placeholder of the condition text s, as the runtime
+// reads them (every '?' outside '...' string literals and "..." / `...` quoted identifiers). The generator
+// checks its own reading of a condition against it.
+func PredPlaceholders(s string) []int {
+	var out []int
+	forPredMarkers(s, func(i int) { out = append(out, i) })
+	return out
 }
 
 // colPredCond adds sqlPred as a WhereCol column of op and returns the CondColPred leaf that reads it. A
-// placeholder count that does not match args, or a statement without a place for the column, fails the
-// pipeline's build (ErrInvalidArgument from Flush / PipelineTx).
-func colPredCond(pl *Pipeline, op *PipelineOp, sqlPred string, args []any) PipelineCond {
-	n := 0
-	forPredMarkers(sqlPred, func(int) { n++ })
+// placeholder count that does not match args (checked unless trusted: the text is a generator constant
+// whose placeholders the generator already matched), or a statement without a place for the column, fails
+// the pipeline's build (ErrInvalidArgument from Flush / PipelineTx).
+func colPredCond(pl *Pipeline, op *PipelineOp, sqlPred string, args []any, trusted bool) PipelineCond {
+	n := len(args)
+	if !trusted {
+		n = 0
+		forPredMarkers(sqlPred, func(int) { n++ })
+	}
 	if n != len(args) && pl != nil {
 		pl.SetBuildError(InvalidArgument("WhereCol: the predicate " + strconv.Quote(sqlPred) + " has " +
 			strconv.Itoa(n) + " '?' placeholders but " + strconv.Itoa(len(args)) + " arguments were given"))
@@ -569,7 +613,19 @@ func (f *SliceFuture[T]) WhereCol(sqlPred string, args ...any) PipelineCond {
 	if f == nil {
 		return PipelineCond{kind: CondColPred}
 	}
-	return colPredCond(f.pl, f.op, sqlPred, args)
+	return colPredCond(f.pl, f.op, sqlPred, args, false)
+}
+
+// CondOf is RowFuture.CondOf for the rows of a "many" statement: true when the operation returned at least
+// one row and the condition holds for every row.
+func (f *SliceFuture[T]) CondOf(desc *QueryDescriptor, sqlPred string, args ...any) PipelineCond {
+	if f == nil {
+		return PipelineCond{kind: CondColPred}
+	}
+	if !condFuture(f.pl, f.op, desc) {
+		return PipelineCond{kind: CondColPred, op: f.op}
+	}
+	return colPredCond(f.pl, f.op, sqlPred, args, true)
 }
 
 // Get returns the scanned slice of rows after the pipeline has flushed (ErrFutureNotReady before).
@@ -1809,7 +1865,7 @@ func (p *Pipeline) checkCond(c *PipelineCond) string {
 	case c.kind == CondNot:
 		return p.checkCond(c.left)
 	case c.op == nil:
-		return "the condition is a zero PipelineCond; build conditions from a future (f.Found(), f.RowsEq(n), f.WhereCol(...))"
+		return "the condition is a zero PipelineCond; build conditions from a future (f.Found(), f.RowsEq(n), a condition of the statement)"
 	case c.op.opIdx >= len(p.opPtrs) || p.opPtrs[c.op.opIdx] != c.op:
 		return "the condition is over an operation of another pipeline; use the futures of this pipeline"
 	}
