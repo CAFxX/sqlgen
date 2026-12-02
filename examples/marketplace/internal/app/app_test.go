@@ -171,8 +171,12 @@ func TestPublishListing(t *testing.T) {
 		}
 
 		out := map[string]string{}
-		for name, id := range map[string]int64{"ok": okListing, "again": okListing, "retired product": retiredListing, "suspended seller": darkListing} {
-			r, err := a.PublishListing(ctx, tn.ID, id, nil)
+		for _, c := range []struct {
+			name string
+			id   int64
+		}{{"ok", okListing}, {"again", okListing}, {"retired product", retiredListing}, {"suspended seller", darkListing}} {
+			name := c.name
+			r, err := a.PublishListing(ctx, tn.ID, c.id, nil)
 			if err != nil {
 				t.Fatalf("%s: %v", name, err)
 			}
