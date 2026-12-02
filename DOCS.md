@@ -19,7 +19,7 @@ Everything below is the whole surface; each item has one spelling and the sectio
   - `one`: `q.Name(ctx, ...) (Row, error)`. `many`: `q.Name(ctx, ...) ([]Row, error)` and `q.NameSeq(ctx, ...) iter.Seq2[Row, error]`; when chunked also `NameStream` / `NameStreamSeq`.
   - `subquery` statements and `one` / `many` statements that are a `SELECT` (also `WITH ... SELECT`): package-level `NameQuery(...) runtime.Query` (compose into `:sub:sqlgen.Query` slots; a data-modifying `INSERT`/`UPDATE`/`DELETE ... RETURNING` gets none, engines reject it inside `IN (...)`); every non-`subquery` kind: `p.Name(...)` returning a future (`ExecFuture`, `RowFuture[T]`, `SliceFuture[T]`).
   - types and helpers (every per-statement name starts with the statement's name, so typing `Name` completes all of them): `Row` struct, `NameParams` (struct style); the projection mask type `NameCols` with its constants `NameCol<X>` / `NameColsAll` (trailing `selectCols ...NameCols`, or a `SelectCols NameCols` field; only for statements that have the projection, i.e. two or more unconditional output columns); per statement with `sqlgen.Order`: the order type `NameOrder`, built by `NameOrderOf(NameOrderBy<Col>.Asc(), ...)` (terms `NameOrderTerm`, columns `NameOrderCol`); with a `sqlgen.Seek` also the cursor type `NameSeek`, built by `NameSeekAfter(row, order)` or, from decoded values, `NameSeekAt(order, NameSeekKey{...})`. A mask, an order and a cursor belong to their statement: another statement's does not compile (section 2.6).
-  - on every `*Queries`: `WithTx(tx)`, `InTx(ctx, opts, fn, ...runtime.TxOption)`, `Pipeline(ctx)`, `PipelineTx(ctx, opts, fn, ...)`, `WithPrepared(bool)`, `CacheStats()`, `Close()`; package-level `New(db, ...runtime.CacheOption)`.
+  - on every `*Queries`: `WithTx(tx)`, `Tx()` (the transaction of an `InTx` callback or a `WithTx` view, for other packages to join), `InTx(ctx, opts, fn, ...runtime.TxOption)`, `Pipeline(ctx)`, `PipelineTx(ctx, opts, fn, ...)`, `WithPrepared(bool)`, `CacheStats()`, `Close()`; package-level `New(db, ...runtime.CacheOption)`.
 - **Commands**: `sqlgen` (generate, `-check`) and `sqlgen-verify` (check the configuration against a database, module `github.com/CAFxX/sqlgen/verify`).
 - **Runtime user API** (import `github.com/CAFxX/sqlgen/runtime`; the generated file declares no aliases):
   - reading: `AppendTo`, `FromSlice`, `FromSeq`, `MapSeq2` (rows are consumed with range-over-func).
@@ -650,7 +650,7 @@ insertedCount, _ := res.RowsAffected()
 
 ---
 
-### 3.3. Transactions & Automatic Retries (`WithTx`, `InTx`, `WithTxRetry`)
+### 3.3. Transactions & Automatic Retries (`WithTx`, `InTx`, `Tx`, `WithTxRetry`)
 
 #### Manual `*sql.Tx` Binding
 
@@ -678,6 +678,33 @@ err := q.InTx(ctx, nil, func(txQ *Queries) error {
 
 - `runtime.WithTxRetry(policy runtime.TxRetryPolicy)` automatically retries the entire transaction closure with exponential backoff + full jitter when the database returns a transient serialization failure (`SQLSTATE 40001`), deadlock (`SQLSTATE 40P01`, MySQL `1213`), a TiDB optimistic write conflict (`9007`, `8022`), or lock timeout (`SQLSTATE 55P03`, MySQL `1205`, SQLite `SQLITE_BUSY` / `SQLITE_LOCKED`).
 - **Ambiguous Commit Protection**: If a network drop (`driver.ErrBadConn`, `io.EOF`, `net.Error`) occurs *during* `tx.Commit()`, `InTx` **never** retries automatically because the transaction may have already committed on the server.
+
+#### Several generated packages in one transaction (`Tx`)
+
+Packages generated separately (section 3.4, "Several generated packages in one pipeline") share one retried transaction scope: one package's `InTx` owns it, and the others join it with `WithTx` on the transaction that `Tx()` returns (the `*sql.Tx` of an `InTx` callback's `*Queries` or of a `WithTx` view; `nil` outside a transaction).
+
+```go
+err := ordersQ.InTx(ctx, nil, func(o *orders.Queries) error { // orders: the outermost scope, owns commit, rollback and retries
+    cat := catalogQ.WithTx(o.Tx())                               // catalog joins it
+    defer cat.Close()                                            // releases the view's statements
+    if _, err := cat.Reserve(ctx, 2, "SKU-1"); err != nil {      // plain methods of every package
+        return err
+    }
+    var order *runtime.RowFuture[int64]
+    err := o.PipelineTx(ctx, nil, func(p *orders.Pipeline) error { // steps of any package, flushed inside the scope
+        order = p.CreateOrder(buyerID).AssertFound()
+        catalog.WrapPipeline(p.Runtime()).Reserve(1, "SKU-2").AssertRows(1)
+        return nil
+    })
+    if err != nil {
+        return err
+    }
+    id, _ := order.Get() // Go reads the answer and decides what the scope does next
+    return recordAudit(ctx, o.Tx(), id)
+}, runtime.WithTxRetry(runtime.DefaultRetryPolicy()))
+```
+
+A serialization failure or deadlock anywhere in the callback, from any package, re-runs the callback as a whole in a new transaction: the first attempt's work of every package is rolled back and nothing is done twice. `InTx`, `PipelineTx` and `Pipeline` of a package that joined the scope (`WithTx`, or the `*Queries` of an enclosing `InTx`) run in it without a transaction or retry policy of their own: the outermost `InTx` owns both. A pipeline flushed in the scope costs one round trip per flush on `pgxwire` (the transaction's `BEGIN` and `COMMIT` are the scope's) and takes the sequential path on `mysqlwire` (`FallbackUserTx`, section 3.4); results are the same. When every step of the transaction can be queued without reading an answer in Go, `PipelineTx` is the cheaper form: one round trip for the whole transaction.
 
 ---
 
@@ -1175,7 +1202,7 @@ Every generated file declares the same fixed set of exported top-level names in 
 
 The generated file never re-declares runtime symbols: everything user-facing from the runtime (`runtime.Query`, `runtime.WithTxRetry`, `runtime.DefaultRetryPolicy`, `runtime.PipelineCond`, `runtime.ExecFuture`, `runtime.IfChain`, ...) is spelled `runtime.X` in application code, which imports `github.com/CAFxX/sqlgen/runtime` itself. For example `q.InTx(ctx, nil, fn, runtime.WithTxRetry(runtime.DefaultRetryPolicy()))` (the mask, order and cursor of a statement are not runtime types: they are the statement's own `<Stmt>Cols`, `<Stmt>Order` and `<Stmt>Seek`, section 2.6).
 
-**Method names generated on `*Queries` and `*Pipeline`** that a statement name must avoid (`reservedStatementNames`): `CacheStats`, `Close`, `If`, `InTx`, `Pipeline`, `PipelineTx`, `WithPrepared`, `WithTx`, `Abort`, `Flush` and `Runtime`. A statement becomes a method with its own name on both `*Queries` and `*Pipeline`, so it must not shadow any of them. (The generated `Pipeline` keeps the pipeline it queues on in an unexported field: no runtime method is promoted onto it.)
+**Method names generated on `*Queries` and `*Pipeline`** that a statement name must avoid (`reservedStatementNames`): `CacheStats`, `Close`, `If`, `InTx`, `Pipeline`, `PipelineTx`, `WithPrepared`, `WithTx`, `Tx`, `Abort`, `Flush` and `Runtime`. A statement becomes a method with its own name on both `*Queries` and `*Pipeline`, so it must not shadow any of them. (The generated `Pipeline` keeps the pipeline it queues on in an unexported field: no runtime method is promoted onto it.)
 
 **What happens on a clash.** Generation fails with a clear error instead of emitting code that does not compile:
 

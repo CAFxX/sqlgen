@@ -129,6 +129,9 @@ type TxStmtCache struct {
 // NewTxStmtCache creates a transaction statement cache for tx and registers a GC
 // cleanup fallback in case the caller used WithTx manually without InTx.
 func NewTxStmtCache(tx *sql.Tx) *TxStmtCache {
+	if tx == nil {
+		panic("sqlgen: WithTx of a nil *sql.Tx (Tx() is nil on a *Queries that is not in a transaction)")
+	}
 	state := &txState{}
 	tc := &TxStmtCache{
 		tx:     tx,

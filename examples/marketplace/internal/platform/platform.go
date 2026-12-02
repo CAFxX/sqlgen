@@ -86,6 +86,20 @@ func (d *DB) Control(ctx context.Context, fn func(p *runtime.Pipeline) error) er
 		runtime.WithTxRetry(runtime.DefaultRetryPolicy()))
 }
 
+// InTx is the lane for Go that must read before it decides what to write next (a pipeline cannot): fn receives the
+// transaction of one retried, read-committed scope that is tenant-scoped, and every module joins it with its own
+// WithTx(tx) (and Close of that view). A serialization failure or deadlock anywhere in fn re-runs fn as a whole in
+// a new transaction, tenant scope included; modules' views and pipelines flushed inside it never retry on their
+// own. fn may therefore run more than once: it must not have effects outside the transaction.
+func (d *DB) InTx(ctx context.Context, tenant TenantID, fn func(tx *sql.Tx) error) error {
+	return d.q.InTx(ctx, nil, func(txq *platformdb.Queries) error {
+		if _, err := txq.ScopeToTenant(ctx, int64(tenant)); err != nil {
+			return err
+		}
+		return fn(txq.Tx())
+	}, runtime.WithTxRetry(runtime.DefaultRetryPolicy()))
+}
+
 // ReadTx is the streaming lane: a scoped read-only transaction handed to fn as a *sql.Tx, for a module's
 // iterator (rows are consumed one at a time and cannot be a pipeline future).
 func (d *DB) ReadTx(ctx context.Context, tenant TenantID, fn func(tx *sql.Tx) error) error {

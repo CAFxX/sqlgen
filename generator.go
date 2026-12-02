@@ -613,7 +613,7 @@ var reservedParamNames = func() map[string]bool {
 var (
 	reservedTypeNames      = setOf("New", "Pipeline", "Queries", "WrapPipeline")
 	reservedStatementNames = setOf("CacheStats", "Close", "If", "InTx", "Pipeline", "PipelineTx",
-		"WithPrepared", "WithTx", "Abort", "Flush", "Runtime")
+		"WithPrepared", "WithTx", "Tx", "Abort", "Flush", "Runtime")
 )
 
 func setOf(names ...string) map[string]bool {
@@ -3164,14 +3164,24 @@ func Generate(cfg Config) ([]byte, error) {
 	b.WriteString("\treturn &cp\n")
 	b.WriteString("}\n\n")
 
-	b.WriteString("// WithTx returns a Queries view bound to tx with safe ManagedStmt reference tracking.\n")
+	b.WriteString("// Tx returns the transaction q runs in: the one of the *Queries an InTx callback receives, or of a WithTx view.\n")
+	b.WriteString("// Other generated packages join it with their own WithTx(tx) (and Close that view when they are done), so\n")
+	b.WriteString("// that one InTx, which owns the retries, covers all of them. It is nil when q is not in a transaction.\n")
+	b.WriteString("func (q *Queries) Tx() *sql.Tx {\n")
+	b.WriteString("\tif q.txCache == nil {\n\t\treturn nil\n\t}\n")
+	b.WriteString("\treturn q.txCache.Tx()\n")
+	b.WriteString("}\n\n")
+
+	b.WriteString("// WithTx returns a Queries view bound to tx with safe ManagedStmt reference tracking. tx must not be nil.\n")
 	b.WriteString("func (q *Queries) WithTx(tx *sql.Tx) *Queries {\n")
 	b.WriteString("\tcp := *q\n")
 	b.WriteString("\tcp.txCache = rt.NewTxStmtCache(tx)\n")
 	b.WriteString("\treturn &cp\n")
 	b.WriteString("}\n\n")
 
-	b.WriteString("// InTx executes fn inside a database transaction with optional retry policy.\n")
+	b.WriteString("// InTx executes fn inside a database transaction with optional retry policy. Called on a view that is\n")
+	b.WriteString("// already in a transaction (WithTx, or the *Queries of an enclosing InTx) it runs fn in that transaction\n")
+	b.WriteString("// and does not retry: the outermost InTx owns the retries, the commit and the rollback.\n")
 	b.WriteString("func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Queries) error, opts ...runtime.TxOption) error {\n")
 	b.WriteString("\tif fn == nil {\n\t\treturn runtime.ErrNilArgument\n\t}\n")
 	b.WriteString("\treturn rt.RunTxWithRetry(ctx, q.db, q.txCache, txOpts, opts, func(tc *rt.TxStmtCache) error {\n")

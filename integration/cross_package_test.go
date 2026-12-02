@@ -3,6 +3,7 @@ package integration
 // Helpers of the cross-package tests (cross_<flavor>_test.go, generated from fixtures/cross_test.go.tmpl).
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -129,6 +130,45 @@ func crossErr(err error) string {
 		return fmt.Sprintf("assertion failed: %s, operation %d, got %d", ae.Statement, ae.Op, ae.Got)
 	}
 	return "error: " + err.Error()
+}
+
+// crossTransient is a retryable failure (SQLSTATE 40001) that the test raises itself where the engine cannot
+// be made to.
+type crossTransient struct{}
+
+func (crossTransient) Error() string    { return "forced serialization failure (SQLSTATE 40001)" }
+func (crossTransient) SQLState() string { return "40001" }
+
+// crossForceRetry returns what a scope runs to fail once with a retryable error after its work: on
+// PostgreSQL a real server-side serialization failure (a function that raises SQLSTATE 40001 the first time
+// it is called after the call below, counted by a sequence, which a rollback does not undo), crossTransient
+// elsewhere. e is nil for SQLite.
+func crossForceRetry(t *testing.T, e *engine, db *sql.DB) func(context.Context, *sql.Tx) error {
+	t.Helper()
+	if e == nil || e.family != famPostgres {
+		return func(context.Context, *sql.Tx) error { return crossTransient{} }
+	}
+	mustExec(t, db, "DROP FUNCTION IF EXISTS xp_fail_once()")
+	mustExec(t, db, "DROP SEQUENCE IF EXISTS xp_once")
+	mustExec(t, db, "CREATE SEQUENCE xp_once")
+	mustExec(t, db, `CREATE FUNCTION xp_fail_once() RETURNS bigint LANGUAGE plpgsql AS $$
+		BEGIN
+			IF nextval('xp_once') = 1 THEN
+				RAISE EXCEPTION 'forced serialization failure' USING ERRCODE = '40001';
+			END IF;
+			RETURN 0;
+		END $$`)
+	t.Cleanup(func() {
+		_, _ = db.Exec("DROP FUNCTION IF EXISTS xp_fail_once()")
+		_, _ = db.Exec("DROP SEQUENCE IF EXISTS xp_once")
+	})
+	return func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "SELECT xp_fail_once()")
+		if err == nil {
+			err = errors.New("the server did not raise the forced serialization failure")
+		}
+		return err
+	}
 }
 
 // crossSQLite opens two pools on one new SQLite database: one to run the scenarios on, one to look at

@@ -263,9 +263,11 @@ and cannot express the decision in SQL, a call into a library that wants a `*sql
 pipelines, with the transaction in the orchestrator's hands:
 
 - The outermost scope owns the transaction and its retries: `platform.DB.ReadTx` (read-only, REPEATABLE READ, tenant
-  scoped) for reads; for writes, `q.InTx(ctx, opts, fn, runtime.WithTxRetry(...))` on the owning `*Queries`, with the
-  tenant scope set by the first statement of `fn`. Retries are decided only there: inner functions never begin a
-  transaction and never retry (an inner retry would re-run work the outer transaction has already committed to).
+  scoped) for reads; for writes `platform.DB.InTx` (retried, READ COMMITTED, tenant scoped: it queues the scope again
+  on every attempt and hands `fn` the `*sql.Tx`, which is `Tx()` of the kernel's generated `*Queries` inside its own
+  `InTx`). Retries are decided only there: inner functions never begin a transaction and never retry (an inner retry
+  would re-run work the outer transaction has already committed to); a pipeline or `InTx` of a module that joined with
+  `WithTx` runs in the scope without one.
 - Each module offers its non-pipeline operations as methods on its own `Module`, taking the `*sql.Tx`
   (`catalog.Module.ExportProducts(ctx, tx, tenant)`), which uses `q.WithTx(tx)` and releases the transaction-scoped
   statements when it is done. Several modules' `*Queries` can share one `*sql.Tx` this way, in one atomic unit.
