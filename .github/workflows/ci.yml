@@ -95,3 +95,27 @@ jobs:
       - name: engine logs on failure
         if: failure()
         run: docker compose logs --no-color ${{ matrix.engine }} | tail -200
+
+  # The flagship marketplace example (nested module examples/marketplace) against PostgreSQL 18: every test creates a
+  # throwaway database, sqlgen-verify checks every module configuration. Its own job, parallel to the others, so it
+  # does not lengthen them; `make check` (in the test job) vets the module and checks its generated code.
+  marketplace:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            pgxwire/go.sum
+            verify/go.sum
+            examples/marketplace/go.sum
+      - name: start postgres18
+        run: make engines-up ENGINES=postgres18
+      - name: marketplace tests (race) and sqlgen-verify against postgres18
+        run: make test-marketplace
+      - name: engine logs on failure
+        if: failure()
+        run: docker compose logs --no-color postgres18 | tail -200
