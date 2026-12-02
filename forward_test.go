@@ -97,7 +97,7 @@ func TestForwardSequential(t *testing.T) {
 			if !errors.As(err, &ae) || !errors.Is(err, runtime.ErrArgUnresolved) {
 				t.Fatalf("%s: err = %v", tc.customer, err)
 			}
-			want := runtime.ArgError{Statement: "FwdInsertLine", Op: 2, Label: "line", Producer: "FwdOrderByCustomer", ProducerOp: 1, ProducerLabel: "lookup", Got: tc.got, GotKnown: true}
+			want := runtime.ArgError{Statement: "FwdInsertLine", Package: "sqlgen_test", Op: 2, Label: "line", Producer: "FwdOrderByCustomer", ProducerPackage: "sqlgen_test", ProducerOp: 1, ProducerLabel: "lookup", Got: tc.got, GotKnown: true}
 			if *ae != want {
 				t.Fatalf("%s: %+v, want %+v", tc.customer, *ae, want)
 			}

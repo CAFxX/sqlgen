@@ -321,6 +321,7 @@ type paramsInsertItems struct {
 
 var descInsertItems = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "InsertItems",
+	Package:  "pgq",
 	StmtVerb: rt.VerbInsert,
 	Segments: []string{"INSERT INTO sg_items (id, org_id, name, score, status)\n", "", "", ""},
 	Slots: []rt.Slot{
@@ -465,7 +466,7 @@ func (pl *Pipeline) InsertItems(rows []NewItem) *runtime.ExecFuture {
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandInsertItemsParams(argBuf, sqlDialect, p)
 	if len(p.Rows) > rt.MaxRowsPerStatement(sqlDialect, 0, 5) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "InsertItems", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 5), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "InsertItems", Package: "pgq", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 5), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
@@ -544,6 +545,7 @@ type paramsGetItem struct {
 
 var descGetItem = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "GetItem",
+	Package:   "pgq",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT id, org_id, name, score, status\nFROM sg_items\nWHERE id = $1",
 	Segments:  []string{"SELECT ", "\n", "FROM sg_items\nWHERE id = ", "", ""},
@@ -712,6 +714,7 @@ type paramsItemsByIDs struct {
 
 var descItemsByIDs = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "ItemsByIDs",
+	Package:     "pgq",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"id"},
@@ -833,7 +836,7 @@ func scanItemsByIDsRow(scanner interface{ Scan(...any) error }, dst *Item, colMa
 func (q *Queries) ItemsByIDs(ctx context.Context, ids []int64, selectCols ...ItemsByIDsCols) ([]Item, error) {
 	totalRows := len(ids)
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 1) {
-		return nil, &runtime.CollectionTooLargeError{Statement: "ItemsByIDs", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)}
+		return nil, &runtime.CollectionTooLargeError{Statement: "ItemsByIDs", Package: "pgq", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)}
 	}
 	p := paramsItemsByIDs{
 		IDs:        ids,
@@ -875,7 +878,7 @@ func (q *Queries) ItemsByIDsSeq(ctx context.Context, ids []int64, selectCols ...
 			return
 		}
 		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 1) {
-			yield(zero, &runtime.CollectionTooLargeError{Statement: "ItemsByIDs", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)})
+			yield(zero, &runtime.CollectionTooLargeError{Statement: "ItemsByIDs", Package: "pgq", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)})
 			return
 		}
 		p := paramsItemsByIDs{
@@ -958,7 +961,7 @@ func (pl *Pipeline) ItemsByIDs(ids []int64, selectCols ...ItemsByIDsCols) *runti
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandItemsByIDsParams(argBuf, sqlDialect, p)
 	if len(p.IDs) > rt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "ItemsByIDs", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "ItemsByIDs", Package: "pgq", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = len(p.IDs)
@@ -1000,6 +1003,7 @@ type SearchItemsParams struct {
 
 var descSearchItems = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "SearchItems",
+	Package:     "pgq",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"id"},
@@ -1285,6 +1289,7 @@ type PageItemsParams struct {
 
 var descPageItems = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:       "PageItems",
+	Package:    "pgq",
 	StmtVerb:   rt.VerbSelect,
 	TopOrderBy: true,
 	SortKeys:   []string{"score", "id"},
@@ -1556,6 +1561,7 @@ type WideRowsParams struct {
 
 var descWideRows = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:       "WideRows",
+	Package:    "pgq",
 	StmtVerb:   rt.VerbSelect,
 	TopOrderBy: true,
 	SortKeys:   []string{"c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8", "c9", "c10", "c11", "id"},
@@ -1763,6 +1769,7 @@ type paramsAddScore struct {
 
 var descAddScore = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "AddScore",
+	Package:  "pgq",
 	StmtVerb: rt.VerbUpdate,
 	Segments: []string{"UPDATE sg_items SET score = score + ", "\nWHERE ", "id IN (", ") AND org_id = ", "", ""},
 	Slots: []rt.Slot{
@@ -1902,7 +1909,7 @@ func (pl *Pipeline) AddScore(delta int64, ids []int64, orgID int64) *runtime.Exe
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandAddScoreParams(argBuf, sqlDialect, p)
 	if len(p.IDs) > rt.MaxRowsPerStatement(sqlDialect, 2, 1) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "AddScore", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 2, 1), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "AddScore", Package: "pgq", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 2, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = len(p.IDs)
@@ -1972,6 +1979,7 @@ type paramsAddScoreOne struct {
 
 var descAddScoreOne = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "AddScoreOne",
+	Package:   "pgq",
 	StmtVerb:  rt.VerbUpdate,
 	StaticSQL: "UPDATE sg_items SET score = score + $1 WHERE id = $2",
 	Segments:  []string{"UPDATE sg_items SET score = score + ", " WHERE ", "id = ", "", ""},
@@ -2045,6 +2053,7 @@ type paramsDeleteItems struct {
 
 var descDeleteItems = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "DeleteItems",
+	Package:  "pgq",
 	StmtVerb: rt.VerbDelete,
 	Segments: []string{"DELETE FROM sg_items WHERE ", "id IN (", ")", ""},
 	Slots: []rt.Slot{
@@ -2174,7 +2183,7 @@ func (pl *Pipeline) DeleteItems(ids []int64) *runtime.ExecFuture {
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandDeleteItemsParams(argBuf, sqlDialect, p)
 	if len(p.IDs) > rt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "DeleteItems", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "DeleteItems", Package: "pgq", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = len(p.IDs)
@@ -2243,6 +2252,7 @@ type paramsTopOrgs struct {
 
 var descTopOrgs = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TopOrgs",
+	Package:   "pgq",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT org_id FROM sg_items GROUP BY org_id HAVING COUNT(*) >= $1",
 	Segments:  []string{"SELECT org_id ", "FROM sg_items GROUP BY org_id HAVING ", "COUNT(*) >= ", "", ""},
@@ -2310,6 +2320,7 @@ type paramsOrgStats struct {
 
 var descOrgStats = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "OrgStats",
+	Package:     "pgq",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"i.org_id"},
@@ -2496,6 +2507,7 @@ type paramsInsertItem struct {
 
 var descInsertItem = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "InsertItem",
+	Package:   "pgq",
 	StmtVerb:  rt.VerbInsert,
 	StaticSQL: "INSERT INTO sg_items (id, org_id, name, score, status)\nVALUES ($1, $2, $3, $4, $5)",
 	Segments:  []string{"INSERT INTO sg_items (id, org_id, name, score, status)\n", "", ", ", ", ", ", ", ", ", "", ""},
@@ -2581,6 +2593,7 @@ type paramsSetAllStatus struct {
 
 var descSetAllStatus = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "SetAllStatus",
+	Package:   "pgq",
 	StmtVerb:  rt.VerbUpdate,
 	StaticSQL: "UPDATE sg_items SET status = $1",
 	Segments:  []string{"UPDATE sg_items SET status = ", "", ""},
@@ -2661,6 +2674,7 @@ type paramsUpsertItemsReturning struct {
 
 var descUpsertItemsReturning = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:         "UpsertItemsReturning",
+	Package:      "pgq",
 	StmtVerb:     rt.VerbInsert,
 	HasReturning: true,
 	Segments:     []string{"INSERT INTO sg_items (id, org_id, name, score, status)\n", "", "", "\nON CONFLICT (id) DO UPDATE SET score = sg_items.score + EXCLUDED.score\nRETURNING ", "", ""},
@@ -2887,7 +2901,7 @@ func (pl *Pipeline) UpsertItemsReturning(rows []NewItem, selectCols ...UpsertIte
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandUpsertItemsReturningParams(argBuf, sqlDialect, p)
 	if len(p.Rows) > rt.MaxRowsPerStatement(sqlDialect, 0, 5) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "UpsertItemsReturning", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 5), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "UpsertItemsReturning", Package: "pgq", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 5), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
@@ -2978,6 +2992,7 @@ type paramsBumpScoresReturning struct {
 
 var descBumpScoresReturning = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:         "BumpScoresReturning",
+	Package:      "pgq",
 	StmtVerb:     rt.VerbUpdate,
 	HasReturning: true,
 	Segments:     []string{"UPDATE sg_items SET score = score + ", "\nWHERE ", "id IN (", ")\n", "RETURNING ", "", ""},
@@ -3193,7 +3208,7 @@ func (pl *Pipeline) BumpScoresReturning(delta int64, ids []int64, selectCols ...
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandBumpScoresReturningParams(argBuf, sqlDialect, p)
 	if len(p.IDs) > rt.MaxRowsPerStatement(sqlDialect, 1, 1) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "BumpScoresReturning", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 1, 1), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "BumpScoresReturning", Package: "pgq", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 1, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = len(p.IDs)
@@ -3289,6 +3304,7 @@ type paramsDeleteReturning struct {
 
 var descDeleteReturning = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:         "DeleteReturning",
+	Package:      "pgq",
 	StmtVerb:     rt.VerbDelete,
 	HasReturning: true,
 	Segments:     []string{"DELETE FROM sg_items WHERE ", "id IN (", ")\n", "RETURNING ", "", ""},
@@ -3498,7 +3514,7 @@ func (pl *Pipeline) DeleteReturning(ids []int64, selectCols ...DeleteReturningCo
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandDeleteReturningParams(argBuf, sqlDialect, p)
 	if len(p.IDs) > rt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "DeleteReturning", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "DeleteReturning", Package: "pgq", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = len(p.IDs)
@@ -3582,6 +3598,7 @@ type paramsCountOrgItems struct {
 
 var descCountOrgItems = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "CountOrgItems",
+	Package:   "pgq",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT COUNT(*) AS n FROM sg_items WHERE org_id = $1",
 	Segments:  []string{"SELECT COUNT(*) AS n ", "FROM sg_items WHERE org_id = ", "", ""},
@@ -3697,6 +3714,7 @@ type paramsNamesByIDs struct {
 
 var descNamesByIDs = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "NamesByIDs",
+	Package:     "pgq",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"id"},
@@ -3783,7 +3801,7 @@ func scanNamesByIDsRow(scanner interface{ Scan(...any) error }, dst *string, col
 func (q *Queries) NamesByIDs(ctx context.Context, ids []int64) ([]string, error) {
 	totalRows := len(ids)
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 1) {
-		return nil, &runtime.CollectionTooLargeError{Statement: "NamesByIDs", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)}
+		return nil, &runtime.CollectionTooLargeError{Statement: "NamesByIDs", Package: "pgq", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)}
 	}
 	p := paramsNamesByIDs{
 		IDs: ids,
@@ -3824,7 +3842,7 @@ func (q *Queries) NamesByIDsSeq(ctx context.Context, ids []int64) iter.Seq2[stri
 			return
 		}
 		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 1) {
-			yield(zero, &runtime.CollectionTooLargeError{Statement: "NamesByIDs", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)})
+			yield(zero, &runtime.CollectionTooLargeError{Statement: "NamesByIDs", Package: "pgq", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)})
 			return
 		}
 		p := paramsNamesByIDs{
@@ -3905,7 +3923,7 @@ func (pl *Pipeline) NamesByIDs(ids []int64) *runtime.SliceFuture[string] {
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandNamesByIDsParams(argBuf, sqlDialect, p)
 	if len(p.IDs) > rt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "NamesByIDs", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "NamesByIDs", Package: "pgq", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = len(p.IDs)
@@ -3926,6 +3944,7 @@ type paramsFwdScoreOf struct {
 
 var descFwdScoreOf = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "FwdScoreOf",
+	Package:   "pgq",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT score AS fwd FROM sg_items WHERE id = $1",
 	Segments:  []string{"SELECT score AS fwd ", "FROM sg_items WHERE id = ", "", ""},
@@ -4041,6 +4060,7 @@ type paramsFwdIDsByStatus struct {
 
 var descFwdIDsByStatus = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "FwdIDsByStatus",
+	Package:     "pgq",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"id"},
@@ -4160,6 +4180,7 @@ type paramsFwdSetScore struct {
 
 var descFwdSetScore = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "FwdSetScore",
+	Package:   "pgq",
 	StmtVerb:  rt.VerbUpdate,
 	StaticSQL: "UPDATE sg_items SET score = $1 WHERE id = $2",
 	Segments:  []string{"UPDATE sg_items SET score = ", " WHERE ", "id = ", "", ""},
@@ -4241,6 +4262,7 @@ type paramsFwdInsertItem struct {
 
 var descFwdInsertItem = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "FwdInsertItem",
+	Package:   "pgq",
 	StmtVerb:  rt.VerbInsert,
 	StaticSQL: "INSERT INTO sg_items (id, org_id, name, score, status)\nVALUES ($1, 1, $2, $3, 'fwd')",
 	Segments:  []string{"INSERT INTO sg_items (id, org_id, name, score, status)\n", "", ", 1, ", ", ", ", 'fwd'", ""},
@@ -4326,6 +4348,7 @@ type paramsFwdItemsAbove struct {
 
 var descFwdItemsAbove = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "FwdItemsAbove",
+	Package:     "pgq",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"id"},
@@ -4465,6 +4488,7 @@ type paramsItemsByScoreDesc struct {
 
 var descItemsByScoreDesc = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "ItemsByScoreDesc",
+	Package:     "pgq",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"score", "id"},
@@ -4610,6 +4634,7 @@ type paramsScoreByParity struct {
 
 var descScoreByParity = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "ScoreByParity",
+	Package:     "pgq",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"(SUM(score)::bigint)"},
@@ -4775,6 +4800,7 @@ type paramsFwdSrcI8 struct {
 
 var descFwdSrcI8 = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "FwdSrcI8",
+	Package:   "pgq",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT i8 AS v FROM sg_fwd_src WHERE k = $1",
 	Segments:  []string{"SELECT i8 AS v ", "FROM sg_fwd_src WHERE k = ", "", ""},
@@ -4890,6 +4916,7 @@ type paramsFwdSrcI8N struct {
 
 var descFwdSrcI8N = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "FwdSrcI8N",
+	Package:   "pgq",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT i8n AS v FROM sg_fwd_src WHERE k = $1",
 	Segments:  []string{"SELECT i8n AS v ", "FROM sg_fwd_src WHERE k = ", "", ""},
@@ -5005,6 +5032,7 @@ type paramsFwdSrcS struct {
 
 var descFwdSrcS = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "FwdSrcS",
+	Package:   "pgq",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT s AS v FROM sg_fwd_src WHERE k = $1",
 	Segments:  []string{"SELECT s AS v ", "FROM sg_fwd_src WHERE k = ", "", ""},
@@ -5120,6 +5148,7 @@ type paramsFwdSrcTS struct {
 
 var descFwdSrcTS = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "FwdSrcTS",
+	Package:   "pgq",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT ts AS v FROM sg_fwd_src WHERE k = $1",
 	Segments:  []string{"SELECT ts AS v ", "FROM sg_fwd_src WHERE k = ", "", ""},
@@ -5235,6 +5264,7 @@ type paramsFwdSrcTSL struct {
 
 var descFwdSrcTSL = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "FwdSrcTSL",
+	Package:   "pgq",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT tsl AS v FROM sg_fwd_src WHERE k = $1",
 	Segments:  []string{"SELECT tsl AS v ", "FROM sg_fwd_src WHERE k = ", "", ""},
@@ -5350,6 +5380,7 @@ type paramsFwdSrcB struct {
 
 var descFwdSrcB = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "FwdSrcB",
+	Package:   "pgq",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT b AS v FROM sg_fwd_src WHERE k = $1",
 	Segments:  []string{"SELECT b AS v ", "FROM sg_fwd_src WHERE k = ", "", ""},
@@ -5465,6 +5496,7 @@ type paramsFwdSrcBo struct {
 
 var descFwdSrcBo = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "FwdSrcBo",
+	Package:   "pgq",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT bo AS v FROM sg_fwd_src WHERE k = $1",
 	Segments:  []string{"SELECT bo AS v ", "FROM sg_fwd_src WHERE k = ", "", ""},
@@ -5580,6 +5612,7 @@ type paramsFwdSrcF8 struct {
 
 var descFwdSrcF8 = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "FwdSrcF8",
+	Package:   "pgq",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT f8 AS v FROM sg_fwd_src WHERE k = $1",
 	Segments:  []string{"SELECT f8 AS v ", "FROM sg_fwd_src WHERE k = ", "", ""},
@@ -5695,6 +5728,7 @@ type paramsFwdSrcU struct {
 
 var descFwdSrcU = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "FwdSrcU",
+	Package:   "pgq",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT u AS v FROM sg_fwd_src WHERE k = $1",
 	Segments:  []string{"SELECT u AS v ", "FROM sg_fwd_src WHERE k = ", "", ""},
@@ -5819,6 +5853,7 @@ type paramsFwdDst struct {
 
 var descFwdDst = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "FwdDst",
+	Package:   "pgq",
 	StmtVerb:  rt.VerbInsert,
 	StaticSQL: "INSERT INTO sg_fwd_dst (k, i8, i8n, s, ts, tsl, b, bo, f8, u)\nVALUES ($1, $2, $3, $4, $5, $6,\n  $7, $8, $9, $10)",
 	Segments:  []string{"INSERT INTO sg_fwd_dst (k, i8, i8n, s, ts, tsl, b, bo, f8, u)\n", "", ", ", ", ", ", ", ", ", ", ", ",\n  ", ", ", ", ", ", ", "", ""},
@@ -5934,6 +5969,7 @@ type paramsFwdInsertReturningID struct {
 
 var descFwdInsertReturningID = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:         "FwdInsertReturningID",
+	Package:      "pgq",
 	StmtVerb:     rt.VerbInsert,
 	HasReturning: true,
 	StaticSQL:    "INSERT INTO sg_items (id, org_id, name, score, status)\nVALUES ($1, $2, $3, 0, 'new')\nRETURNING id AS new_id",
@@ -6046,6 +6082,7 @@ type paramsInsertedIDs struct {
 
 var descInsertedIDs = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:         "InsertedIDs",
+	Package:      "pgq",
 	StmtVerb:     rt.VerbInsert,
 	HasReturning: true,
 	Segments:     []string{"INSERT INTO sg_items (id, org_id, name, score, status)\n", "", "", "\nRETURNING id", ""},
@@ -6247,7 +6284,7 @@ func (pl *Pipeline) InsertedIDs(rows []NewItem) *runtime.SliceFuture[int64] {
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandInsertedIDsParams(argBuf, sqlDialect, p)
 	if len(p.Rows) > rt.MaxRowsPerStatement(sqlDialect, 0, 5) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "InsertedIDs", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 5), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "InsertedIDs", Package: "pgq", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 5), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
@@ -6325,6 +6362,7 @@ type paramsApplyDeltas struct {
 
 var descApplyDeltas = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "ApplyDeltas",
+	Package:  "pgq",
 	StmtVerb: rt.VerbUpdate,
 	Segments: []string{"WITH v(id, delta) AS (VALUES ", ")\nUPDATE sg_items SET score = score + v.delta FROM v WHERE ", "sg_items.id = v.id", ""},
 	Slots: []rt.Slot{
@@ -6457,7 +6495,7 @@ func (pl *Pipeline) ApplyDeltas(rows []ScoreDelta) *runtime.ExecFuture {
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandApplyDeltasParams(argBuf, sqlDialect, p)
 	if len(p.Rows) > rt.MaxRowsPerStatement(sqlDialect, 0, 2) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "ApplyDeltas", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 2), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "ApplyDeltas", Package: "pgq", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 2), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)

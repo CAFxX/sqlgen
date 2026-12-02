@@ -261,6 +261,7 @@ type paramsOpenSeller struct {
 
 var descOpenSeller = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:         "OpenSeller",
+	Package:      "sellersdb",
 	StmtVerb:     rt.VerbInsert,
 	HasReturning: true,
 	StaticSQL:    "INSERT INTO sellers.sellers (tenant_id, party_id, slug)\nVALUES ($1, $2, $3)\nRETURNING id",
@@ -392,6 +393,7 @@ type paramsSetFulfillmentLocation struct {
 
 var descSetFulfillmentLocation = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "SetFulfillmentLocation",
+	Package:   "sellersdb",
 	StmtVerb:  rt.VerbInsert,
 	StaticSQL: "INSERT INTO sellers.fulfillment_locations (tenant_id, seller_id, country, region, city, postal_code, address_line)\nVALUES ($1, $2, $3, $4, $5, $6, $7)\nON CONFLICT (tenant_id, seller_id) DO UPDATE SET\n  country = EXCLUDED.country, region = EXCLUDED.region, city = EXCLUDED.city,\n  postal_code = EXCLUDED.postal_code, address_line = EXCLUDED.address_line",
 	Segments:  []string{"INSERT INTO sellers.fulfillment_locations (tenant_id, seller_id, country, region, city, postal_code, address_line)\n", "", ", ", ", ", ", ", ", ", ", ", ", ", "", "\nON CONFLICT (tenant_id, seller_id) DO UPDATE SET\n  country = EXCLUDED.country, region = EXCLUDED.region, city = EXCLUDED.city,\n  postal_code = EXCLUDED.postal_code, address_line = EXCLUDED.address_line"},
@@ -499,6 +501,7 @@ type paramsActivateSeller struct {
 
 var descActivateSeller = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "ActivateSeller",
+	Package:   "sellersdb",
 	StmtVerb:  rt.VerbUpdate,
 	StaticSQL: "UPDATE sellers.sellers s SET status = 'active', suspended_reason = NULL, suspended_at = NULL\nWHERE s.tenant_id = $1 AND s.id = $2 AND s.status IN ('pending', 'suspended')\n  AND EXISTS (SELECT 1 FROM sellers.fulfillment_locations f WHERE f.tenant_id = s.tenant_id AND f.seller_id = s.id)",
 	Segments:  []string{"UPDATE sellers.sellers s SET status = 'active', suspended_reason = NULL, suspended_at = NULL\nWHERE ", "s.tenant_id = ", " AND s.id = ", " AND s.status IN ('pending', 'suspended')\n  AND EXISTS (SELECT 1 FROM sellers.fulfillment_locations f WHERE f.tenant_id = s.tenant_id AND f.seller_id = s.id)", ""},
@@ -582,6 +585,7 @@ type paramsSuspendSeller struct {
 
 var descSuspendSeller = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "SuspendSeller",
+	Package:   "sellersdb",
 	StmtVerb:  rt.VerbUpdate,
 	StaticSQL: "UPDATE sellers.sellers SET status = 'suspended', suspended_reason = $1, suspended_at = now()\nWHERE tenant_id = $2 AND id = $3 AND status = 'active'",
 	Segments:  []string{"UPDATE sellers.sellers SET status = 'suspended', suspended_reason = ", ", suspended_at = now()\nWHERE ", "tenant_id = ", " AND id = ", " AND status = 'active'", ""},
@@ -660,6 +664,7 @@ type paramsPauseSellerListings struct {
 
 var descPauseSellerListings = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "PauseSellerListings",
+	Package:   "sellersdb",
 	StmtVerb:  rt.VerbUpdate,
 	StaticSQL: "UPDATE sellers.listings SET state = 'paused', updated_at = now()\nWHERE tenant_id = $1 AND seller_id = $2 AND state = 'published'",
 	Segments:  []string{"UPDATE sellers.listings SET state = 'paused', updated_at = now()\nWHERE ", "tenant_id = ", " AND seller_id = ", " AND state = 'published'", ""},
@@ -757,6 +762,7 @@ type paramsGetSeller struct {
 
 var descGetSeller = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "GetSeller",
+	Package:  "sellersdb",
 	StmtVerb: rt.VerbSelect,
 	Segments: []string{"SELECT ", "\n", "FROM sellers.sellers s\nJOIN (", ") AS pd ON pd.party_id = s.party_id\nLEFT JOIN sellers.fulfillment_locations f ON f.tenant_id = s.tenant_id AND f.seller_id = s.id\nWHERE s.tenant_id = ", " AND s.id = ", "", ""},
 	Slots: []rt.Slot{
@@ -1011,6 +1017,7 @@ type ListSellersParams struct {
 
 var descListSellers = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:       "ListSellers",
+	Package:    "sellersdb",
 	StmtVerb:   rt.VerbSelect,
 	TopOrderBy: true,
 	SortKeys:   []string{"(s.slug)", "(s.id)"},
@@ -1217,6 +1224,7 @@ type paramsSellerListingCounts struct {
 
 var descSellerListingCounts = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "SellerListingCounts",
+	Package:     "sellersdb",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"state"},
@@ -1398,6 +1406,7 @@ type paramsImportListings struct {
 
 var descImportListings = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:         "ImportListings",
+	Package:      "sellersdb",
 	StmtVerb:     rt.VerbInsert,
 	HasReturning: true,
 	Segments:     []string{"INSERT INTO sellers.listings (tenant_id, seller_id, variant_id, seller_sku, condition, price_minor)\nSELECT ", ", ", ", cards.variant_id, l.seller_sku, l.condition, l.price_minor\nFROM (VALUES ", ")\n  AS l(variant_sku, seller_sku, condition, price_minor)\nJOIN (", ") AS cards ON cards.sku = l.variant_sku\nON CONFLICT (tenant_id, seller_id, seller_sku) DO UPDATE SET price_minor = EXCLUDED.price_minor, condition = EXCLUDED.condition, updated_at = now()\nRETURNING ", "", ""},
@@ -1597,6 +1606,7 @@ type paramsGetListing struct {
 
 var descGetListing = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "GetListing",
+	Package:   "sellersdb",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT id, seller_id, variant_id, seller_sku, condition, price_minor, state, published_at\nFROM sellers.listings\nWHERE tenant_id = $1 AND id = $2",
 	Segments:  []string{"SELECT ", "\n", "FROM sellers.listings\nWHERE tenant_id = ", " AND id = ", "", ""},
@@ -1769,6 +1779,7 @@ type paramsChangeListingPrice struct {
 
 var descChangeListingPrice = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "ChangeListingPrice",
+	Package:   "sellersdb",
 	StmtVerb:  rt.VerbUpdate,
 	StaticSQL: "UPDATE sellers.listings SET price_minor = $1, updated_at = now()\nWHERE tenant_id = $2 AND id = $3 AND state <> 'ended'",
 	Segments:  []string{"UPDATE sellers.listings SET price_minor = ", ", updated_at = now()\nWHERE ", "tenant_id = ", " AND id = ", " AND state <> 'ended'", ""},
@@ -1860,6 +1871,7 @@ type paramsPublishListings struct {
 
 var descPublishListings = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:         "PublishListings",
+	Package:      "sellersdb",
 	StmtVerb:     rt.VerbUpdate,
 	HasReturning: true,
 	Segments:     []string{"UPDATE sellers.listings l SET state = 'published', published_at = COALESCE(l.published_at, now()), updated_at = now()\nWHERE ", "l.tenant_id = ", " AND l.id IN (", ") AND l.state IN ('draft', 'paused')\n  AND EXISTS (SELECT 1 FROM sellers.sellers s WHERE s.tenant_id = l.tenant_id AND s.id = l.seller_id AND s.status = 'active')\n  AND l.variant_id IN (SELECT cards.variant_id FROM (", ") AS cards)\n", "RETURNING ", "", ""},
@@ -2060,6 +2072,7 @@ type paramsPublishBlockers struct {
 
 var descPublishBlockers = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "PublishBlockers",
+	Package:  "sellersdb",
 	StmtVerb: rt.VerbSelect,
 	Segments: []string{"SELECT 'state' AS reason, l.state AS detail\nFROM sellers.listings l\nWHERE l.tenant_id = ", " AND l.id = ", " AND l.state NOT IN ('draft', 'paused')\nUNION ALL\nSELECT 'seller', s.status\nFROM sellers.listings l\nJOIN sellers.sellers s ON s.tenant_id = l.tenant_id AND s.id = l.seller_id\nWHERE l.tenant_id = ", " AND l.id = ", " AND s.status <> 'active'\nUNION ALL\nSELECT 'product', 'the catalog does not offer this variant'\nFROM sellers.listings l\nWHERE l.tenant_id = ", " AND l.id = ", "\n  AND l.variant_id NOT IN (SELECT cards.variant_id FROM (", ") AS cards)"},
 	Slots: []rt.Slot{
@@ -2232,6 +2245,7 @@ type paramsEndListing struct {
 
 var descEndListing = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "EndListing",
+	Package:   "sellersdb",
 	StmtVerb:  rt.VerbUpdate,
 	StaticSQL: "UPDATE sellers.listings SET state = 'ended', updated_at = now()\nWHERE tenant_id = $1 AND id = $2 AND state <> 'ended'",
 	Segments:  []string{"UPDATE sellers.listings SET state = 'ended', updated_at = now()\nWHERE ", "tenant_id = ", " AND id = ", " AND state <> 'ended'", ""},
@@ -2390,6 +2404,7 @@ type StorefrontListingsParams struct {
 
 var descStorefrontListings = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:       "StorefrontListings",
+	Package:    "sellersdb",
 	StmtVerb:   rt.VerbSelect,
 	TopOrderBy: true,
 	SortKeys:   []string{"price_minor", "listing_id"},
@@ -2668,6 +2683,7 @@ type paramsPublishedOffers struct {
 
 var descPublishedOffers = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "PublishedOffers",
+	Package:   "sellersdb",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT l.id AS listing_id, l.seller_id, l.variant_id, l.seller_sku, l.condition, l.price_minor, l.published_at\nFROM sellers.listings l\nJOIN sellers.sellers s ON s.tenant_id = l.tenant_id AND s.id = l.seller_id AND s.status = 'active'\nWHERE l.tenant_id = $1 AND l.state = 'published'",
 	Segments:  []string{"SELECT l.id AS listing_id, l.seller_id, l.variant_id, l.seller_sku, l.condition, l.price_minor, l.published_at\n", "FROM sellers.listings l\nJOIN sellers.sellers s ON s.tenant_id = l.tenant_id AND s.id = l.seller_id AND s.status = 'active'\nWHERE l.tenant_id = ", " AND l.state = 'published'", ""},

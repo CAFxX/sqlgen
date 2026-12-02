@@ -149,6 +149,7 @@ type paramsTouch struct {
 
 var descTouch = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "Touch",
+	Package:   "e",
 	StmtVerb:  rt.VerbUpdate,
 	StaticSQL: "UPDATE items SET name = CONCAT(name, '-e', ?) WHERE id = ?",
 	Segments:  []string{"UPDATE items SET name = CONCAT(name, '-e', ", ") WHERE ", "id = ", "", ""},

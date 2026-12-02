@@ -720,6 +720,7 @@ type compiledStmt struct {
 	ID           uint32
 	Name         string
 	Doc          string // normalizeDoc of the statement's doc: key; empty when there is none
+	Pkg          string // the name of the generated package (the package: key), for the descriptor's diagnostics
 	Kind         QueryKind
 	StmtVerb     rt.StmtVerb
 	HasReturning bool
@@ -2502,7 +2503,7 @@ func (cs *compiledStmt) docVariant(lead string) string {
 // the method is, when it is not the statement's own method) and the statement's doc: text, as "//" lines, each
 // ending in a newline. It is empty for a statement without a doc and a method without a lead.
 func (cs *compiledStmt) docComment(lead string) string {
-	var b strings.Builder
+	var b bytes.Buffer
 	if lead != "" {
 		b.WriteString("// " + lead + "\n")
 	}
@@ -3084,6 +3085,7 @@ func Generate(cfg Config) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
+		cs.Pkg = cfg.PackageName
 		cs.Dollar = dialect == rt.DialectDollar
 		if cs.IsStatic {
 			rtDesc := buildRuntimeDescriptor(cs, &cs.Root)
@@ -3428,6 +3430,7 @@ func blockDescriptor(cs *compiledStmt, blk *parsedBlock, isRoot bool) *rt.QueryD
 	d := &rt.QueryDescriptor{Segments: blk.Segments, NumSlices: blk.NumSlices, NumTuples: blk.NumTuples, NumSubs: blk.NumSubs}
 	if isRoot {
 		d.Name = cs.Name
+		d.Package = cs.Pkg
 		d.StmtVerb = cs.StmtVerb
 		d.TopOrderBy = cs.TopOrderBy
 		d.SortKeys = cs.SortKeys
@@ -3520,6 +3523,9 @@ func emitBlockLiteral(b *bytes.Buffer, d *rt.QueryDescriptor, isRoot bool) {
 	b.WriteString("&rt.QueryDescriptor{\n")
 	if isRoot {
 		fmt.Fprintf(b, "\tName: %s,\n", strconv.Quote(d.Name))
+		if d.Package != "" {
+			fmt.Fprintf(b, "\tPackage: %s,\n", strconv.Quote(d.Package))
+		}
 		if v, ok := stmtVerbNames[d.StmtVerb]; ok {
 			b.WriteString("\tStmtVerb: " + v + ",\n")
 		}
@@ -4982,7 +4988,7 @@ func emitPipelineTooLargeGuard(b *bytes.Buffer, cs *compiledStmt) {
 	coll := "len(p." + cs.Params[cs.BatchParamIdx].FieldName + ")"
 	limit := fmt.Sprintf("rt.MaxRowsPerStatement(sqlDialect, %d, %d)", cs.ScalarParamCnt, cs.BatchArity)
 	fmt.Fprintf(b, "\tif %s > %s && expandErr == nil {\n", coll, limit)
-	fmt.Fprintf(b, "\t\texpandErr = &runtime.CollectionTooLargeError{Statement: %q, Items: %s, Limit: %s, Pipeline: true}\n\t}\n", cs.Name, coll, limit)
+	fmt.Fprintf(b, "\t\texpandErr = &runtime.CollectionTooLargeError{Statement: %q, Package: %q, Items: %s, Limit: %s, Pipeline: true}\n\t}\n", cs.Name, cs.Pkg, coll, limit)
 }
 
 // emitTooLargeGuard emits, for a non-decomposable statement (which never chunks), the check that its
@@ -4994,7 +5000,7 @@ func emitTooLargeGuard(b *bytes.Buffer, cs *compiledStmt, indent, ret string) {
 	}
 	limit := fmt.Sprintf("q.cache.MaxRowsPerBatch(sqlDialect, %d, %d)", cs.ScalarParamCnt, cs.BatchArity)
 	fmt.Fprintf(b, "%sif totalRows > %s {\n", indent, limit)
-	err := fmt.Sprintf("&runtime.CollectionTooLargeError{Statement: %q, Items: totalRows, Limit: %s}", cs.Name, limit)
+	err := fmt.Sprintf("&runtime.CollectionTooLargeError{Statement: %q, Package: %q, Items: totalRows, Limit: %s}", cs.Name, cs.Pkg, limit)
 	if strings.HasPrefix(ret, "yield") {
 		fmt.Fprintf(b, "%s\t%s%s)\n%s\treturn\n", indent, ret, err, indent)
 	} else {

@@ -246,6 +246,7 @@ type KsAliasParams struct {
 
 var descKsAlias = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:       "KsAlias",
+	Package:    "ksmy",
 	StmtVerb:   rt.VerbSelect,
 	TopOrderBy: true,
 	SortKeys:   []string{"(b.score)", "(a.label)", "(a.id)", "(b.id)"},
@@ -486,6 +487,7 @@ type KsExprParams struct {
 
 var descKsExpr = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:       "KsExpr",
+	Package:    "ksmy",
 	StmtVerb:   rt.VerbSelect,
 	TopOrderBy: true,
 	SortKeys:   []string{"(COALESCE(a.label, 'z'))", "((b.score * 10 + a.grp))", "(b.id)"},
@@ -721,6 +723,7 @@ type KsSharedParams struct {
 
 var descKsShared = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:       "KsShared",
+	Package:    "ksmy",
 	StmtVerb:   rt.VerbSelect,
 	TopOrderBy: true,
 	SortKeys:   []string{"(a.grp)", "(b.score)", "(b.id)"},
@@ -958,6 +961,7 @@ type KsQualifiedParams struct {
 
 var descKsQualified = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:       "KsQualified",
+	Package:    "ksmy",
 	StmtVerb:   rt.VerbSelect,
 	TopOrderBy: true,
 	SortKeys:   []string{"b.score", "b.id"},

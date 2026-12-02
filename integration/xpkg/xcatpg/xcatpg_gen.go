@@ -148,6 +148,7 @@ type paramsPick struct {
 
 var descPick = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "Pick",
+	Package:   "xcatpg",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT sku FROM xp_products WHERE stock >= $1",
 	Segments:  []string{"SELECT sku ", "FROM xp_products WHERE stock >= ", "", ""},
@@ -199,6 +200,7 @@ type paramsInStock struct {
 
 var descInStock = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "InStock",
+	Package:   "xcatpg",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT sku FROM xp_products WHERE stock > 0",
 	Segments:  []string{"SELECT sku ", "FROM xp_products WHERE stock > 0", ""},
@@ -248,6 +250,7 @@ type paramsReserve struct {
 
 var descReserve = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "Reserve",
+	Package:   "xcatpg",
 	StmtVerb:  rt.VerbUpdate,
 	StaticSQL: "UPDATE xp_products SET stock = stock - $1 WHERE sku = $2 AND stock >= $3",
 	Segments:  []string{"UPDATE xp_products SET stock = stock - ", " WHERE ", "sku = ", " AND stock >= ", "", ""},
@@ -323,6 +326,7 @@ type paramsStock struct {
 
 var descStock = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "Stock",
+	Package:   "xcatpg",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT stock AS n FROM xp_products WHERE sku = $1",
 	Segments:  []string{"SELECT stock AS n ", "FROM xp_products WHERE sku = ", "", ""},

@@ -148,6 +148,7 @@ type paramsPick struct {
 
 var descPick = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "Pick",
+	Package:   "d",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT id FROM items WHERE grp <> $1",
 	Segments:  []string{"SELECT id ", "FROM items WHERE grp <> ", "", ""},
@@ -201,6 +202,7 @@ type paramsTouch struct {
 
 var descTouch = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "Touch",
+	Package:   "d",
 	StmtVerb:  rt.VerbUpdate,
 	StaticSQL: "UPDATE items SET name = name || '-d' || $1 WHERE id = $2",
 	Segments:  []string{"UPDATE items SET name = name || '-d' || ", " WHERE ", "id = ", "", ""},

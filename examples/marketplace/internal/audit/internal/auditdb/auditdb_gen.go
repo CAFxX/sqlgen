@@ -166,6 +166,7 @@ type paramsRecord struct {
 
 var descRecord = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "Record",
+	Package:   "auditdb",
 	StmtVerb:  rt.VerbInsert,
 	StaticSQL: "INSERT INTO audit.entries (tenant_id, actor_user_id, action, subject_type, subject_id, details)\nVALUES ($1, $2, $3, $4, $5, $6)",
 	Segments:  []string{"INSERT INTO audit.entries (tenant_id, actor_user_id, action, subject_type, subject_id, details)\n", "", ", ", ", ", ", ", ", ", ", ", "", ""},
@@ -289,6 +290,7 @@ type paramsSubjectHistory struct {
 
 var descSubjectHistory = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "SubjectHistory",
+	Package:     "auditdb",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"id"},

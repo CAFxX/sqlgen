@@ -417,6 +417,7 @@ type paramsUpsertBrands struct {
 
 var descUpsertBrands = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "UpsertBrands",
+	Package:  "catalogdb",
 	StmtVerb: rt.VerbInsert,
 	Segments: []string{"INSERT INTO catalog.brands (tenant_id, slug, name)\nSELECT ", ", b.slug, b.name\nFROM (VALUES ", ") AS b(slug, name)\nON CONFLICT (tenant_id, slug) DO UPDATE SET name = EXCLUDED.name"},
 	Slots: []rt.Slot{
@@ -461,7 +462,7 @@ func (q *Queries) UpsertBrands(ctx context.Context, tenantID int64, brands []Bra
 		return nil, runtime.ErrEmptySliceParam
 	}
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 1, 2) {
-		return nil, &runtime.CollectionTooLargeError{Statement: "UpsertBrands", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 1, 2)}
+		return nil, &runtime.CollectionTooLargeError{Statement: "UpsertBrands", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 1, 2)}
 	}
 	p := paramsUpsertBrands{
 		TenantID: tenantID,
@@ -529,7 +530,7 @@ func (pl *Pipeline) UpsertBrands(tenantID int64, brands []BrandInput) *runtime.E
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandUpsertBrandsParams(argBuf, sqlDialect, p)
 	if len(p.Brands) > rt.MaxRowsPerStatement(sqlDialect, 1, 2) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "UpsertBrands", Items: len(p.Brands), Limit: rt.MaxRowsPerStatement(sqlDialect, 1, 2), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "UpsertBrands", Package: "catalogdb", Items: len(p.Brands), Limit: rt.MaxRowsPerStatement(sqlDialect, 1, 2), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Brands)
@@ -561,6 +562,7 @@ type paramsListBrands struct {
 
 var descListBrands = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "ListBrands",
+	Package:     "catalogdb",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"name", "id"},
@@ -727,6 +729,7 @@ type paramsUpsertCategories struct {
 
 var descUpsertCategories = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "UpsertCategories",
+	Package:  "catalogdb",
 	StmtVerb: rt.VerbInsert,
 	Segments: []string{"INSERT INTO catalog.categories (tenant_id, parent_id, slug, name, position)\nSELECT ", ", parent.id, c.slug, c.name, c.position\nFROM (VALUES ", ")\n  AS c(slug, name, parent_slug, position)\nLEFT JOIN catalog.categories parent ON parent.tenant_id = ", " AND parent.slug = c.parent_slug\nWHERE c.parent_slug IS NULL OR parent.id IS NOT NULL\nON CONFLICT (tenant_id, slug) DO UPDATE SET name = EXCLUDED.name, position = EXCLUDED.position"},
 	Slots: []rt.Slot{
@@ -775,7 +778,7 @@ func (q *Queries) UpsertCategories(ctx context.Context, tenantID int64, categori
 		return nil, runtime.ErrEmptySliceParam
 	}
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 2, 4) {
-		return nil, &runtime.CollectionTooLargeError{Statement: "UpsertCategories", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 2, 4)}
+		return nil, &runtime.CollectionTooLargeError{Statement: "UpsertCategories", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 2, 4)}
 	}
 	p := paramsUpsertCategories{
 		TenantID:   tenantID,
@@ -843,7 +846,7 @@ func (pl *Pipeline) UpsertCategories(tenantID int64, categories []CategoryInput)
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandUpsertCategoriesParams(argBuf, sqlDialect, p)
 	if len(p.Categories) > rt.MaxRowsPerStatement(sqlDialect, 2, 4) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "UpsertCategories", Items: len(p.Categories), Limit: rt.MaxRowsPerStatement(sqlDialect, 2, 4), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "UpsertCategories", Package: "catalogdb", Items: len(p.Categories), Limit: rt.MaxRowsPerStatement(sqlDialect, 2, 4), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Categories)
@@ -878,6 +881,7 @@ type paramsGetCategoryBySlug struct {
 
 var descGetCategoryBySlug = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "GetCategoryBySlug",
+	Package:   "catalogdb",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT id, parent_id, slug, name, position\nFROM catalog.categories\nWHERE tenant_id = $1 AND slug = $2",
 	Segments:  []string{"SELECT ", "\n", "FROM catalog.categories\nWHERE tenant_id = ", " AND slug = ", "", ""},
@@ -1038,6 +1042,7 @@ type paramsMoveCategory struct {
 
 var descMoveCategory = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "MoveCategory",
+	Package:   "catalogdb",
 	StmtVerb:  rt.VerbUpdate,
 	StaticSQL: "UPDATE catalog.categories SET parent_id = $1\nWHERE tenant_id = $2 AND id = $3",
 	Segments:  []string{"UPDATE catalog.categories SET parent_id = ", "\nWHERE ", "tenant_id = ", " AND id = ", "", ""},
@@ -1131,6 +1136,7 @@ type paramsChildCategories struct {
 
 var descChildCategories = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "ChildCategories",
+	Package:     "catalogdb",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"position", "id"},
@@ -1325,6 +1331,7 @@ type paramsCategoryTree struct {
 
 var descCategoryTree = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "CategoryTree",
+	Package:     "catalogdb",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"sort_path"},
@@ -1519,6 +1526,7 @@ type paramsCategoryAncestors struct {
 
 var descCategoryAncestors = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "CategoryAncestors",
+	Package:     "catalogdb",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"up_by"},
@@ -1692,6 +1700,7 @@ type paramsUpsertAttributeDefinitions struct {
 
 var descUpsertAttributeDefinitions = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "UpsertAttributeDefinitions",
+	Package:  "catalogdb",
 	StmtVerb: rt.VerbInsert,
 	Segments: []string{"INSERT INTO catalog.attribute_definitions (tenant_id, category_id, key, label, value_type, unit, is_required, is_filterable, position)\nSELECT ", ", c.id, d.key, d.label, d.value_type, d.unit, d.is_required, d.is_filterable, d.position\nFROM (VALUES ", ")\n  AS d(category_slug, key, label, value_type, unit, is_required, is_filterable, position)\nJOIN catalog.categories c ON c.tenant_id = ", " AND c.slug = d.category_slug\nON CONFLICT (tenant_id, key) DO UPDATE SET\n  label = EXCLUDED.label, unit = EXCLUDED.unit, is_required = EXCLUDED.is_required,\n  is_filterable = EXCLUDED.is_filterable, position = EXCLUDED.position"},
 	Slots: []rt.Slot{
@@ -1744,7 +1753,7 @@ func (q *Queries) UpsertAttributeDefinitions(ctx context.Context, tenantID int64
 		return nil, runtime.ErrEmptySliceParam
 	}
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 2, 8) {
-		return nil, &runtime.CollectionTooLargeError{Statement: "UpsertAttributeDefinitions", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 2, 8)}
+		return nil, &runtime.CollectionTooLargeError{Statement: "UpsertAttributeDefinitions", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 2, 8)}
 	}
 	p := paramsUpsertAttributeDefinitions{
 		TenantID:    tenantID,
@@ -1812,7 +1821,7 @@ func (pl *Pipeline) UpsertAttributeDefinitions(tenantID int64, definitions []Att
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandUpsertAttributeDefinitionsParams(argBuf, sqlDialect, p)
 	if len(p.Definitions) > rt.MaxRowsPerStatement(sqlDialect, 2, 8) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "UpsertAttributeDefinitions", Items: len(p.Definitions), Limit: rt.MaxRowsPerStatement(sqlDialect, 2, 8), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "UpsertAttributeDefinitions", Package: "catalogdb", Items: len(p.Definitions), Limit: rt.MaxRowsPerStatement(sqlDialect, 2, 8), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Definitions)
@@ -1832,6 +1841,7 @@ type paramsUpsertAttributeOptions struct {
 
 var descUpsertAttributeOptions = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "UpsertAttributeOptions",
+	Package:  "catalogdb",
 	StmtVerb: rt.VerbInsert,
 	Segments: []string{"INSERT INTO catalog.attribute_options (tenant_id, attribute_id, value, label, position)\nSELECT ", ", d.id, o.value, o.label, o.position\nFROM (VALUES ", ")\n  AS o(attribute_key, value, label, position)\nJOIN catalog.attribute_definitions d ON d.tenant_id = ", " AND d.key = o.attribute_key\nON CONFLICT (tenant_id, attribute_id, value) DO UPDATE SET label = EXCLUDED.label, position = EXCLUDED.position"},
 	Slots: []rt.Slot{
@@ -1880,7 +1890,7 @@ func (q *Queries) UpsertAttributeOptions(ctx context.Context, tenantID int64, op
 		return nil, runtime.ErrEmptySliceParam
 	}
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 2, 4) {
-		return nil, &runtime.CollectionTooLargeError{Statement: "UpsertAttributeOptions", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 2, 4)}
+		return nil, &runtime.CollectionTooLargeError{Statement: "UpsertAttributeOptions", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 2, 4)}
 	}
 	p := paramsUpsertAttributeOptions{
 		TenantID: tenantID,
@@ -1948,7 +1958,7 @@ func (pl *Pipeline) UpsertAttributeOptions(tenantID int64, options []AttributeOp
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandUpsertAttributeOptionsParams(argBuf, sqlDialect, p)
 	if len(p.Options) > rt.MaxRowsPerStatement(sqlDialect, 2, 4) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "UpsertAttributeOptions", Items: len(p.Options), Limit: rt.MaxRowsPerStatement(sqlDialect, 2, 4), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "UpsertAttributeOptions", Package: "catalogdb", Items: len(p.Options), Limit: rt.MaxRowsPerStatement(sqlDialect, 2, 4), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Options)
@@ -1985,6 +1995,7 @@ type paramsApplicableAttributes struct {
 
 var descApplicableAttributes = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "ApplicableAttributes",
+	Package:     "catalogdb",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"d.position", "d.key"},
@@ -2190,6 +2201,7 @@ type paramsApplicableAttributeOptions struct {
 
 var descApplicableAttributeOptions = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "ApplicableAttributeOptions",
+	Package:     "catalogdb",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"o.attribute_id", "o.position", "o.value"},
@@ -2369,6 +2381,7 @@ type paramsSetProductAttributes struct {
 
 var descSetProductAttributes = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "SetProductAttributes",
+	Package:  "catalogdb",
 	StmtVerb: rt.VerbInsert,
 	Segments: []string{"INSERT INTO catalog.product_attribute_values (tenant_id, product_id, attribute_id, value_type, text_value, int_value, dec_value, bool_value, option_id)\nSELECT ", ", p.id, d.id, d.value_type, v.text_value, v.int_value, v.dec_value, v.bool_value, o.id\nFROM (VALUES ", ")\n  AS v(product_slug, key, text_value, int_value, dec_value, bool_value, option_value)\nJOIN catalog.products p ON p.tenant_id = ", " AND p.slug = v.product_slug\nJOIN catalog.attribute_definitions d ON d.tenant_id = ", " AND d.key = v.key\nLEFT JOIN catalog.attribute_options o ON o.tenant_id = ", " AND o.attribute_id = d.id AND o.value = v.option_value\nON CONFLICT (tenant_id, product_id, attribute_id) DO UPDATE SET\n  value_type = EXCLUDED.value_type, text_value = EXCLUDED.text_value, int_value = EXCLUDED.int_value,\n  dec_value = EXCLUDED.dec_value, bool_value = EXCLUDED.bool_value, option_id = EXCLUDED.option_id"},
 	Slots: []rt.Slot{
@@ -2424,7 +2437,7 @@ func (q *Queries) SetProductAttributes(ctx context.Context, tenantID int64, valu
 		return nil, runtime.ErrEmptySliceParam
 	}
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 4, 7) {
-		return nil, &runtime.CollectionTooLargeError{Statement: "SetProductAttributes", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 4, 7)}
+		return nil, &runtime.CollectionTooLargeError{Statement: "SetProductAttributes", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 4, 7)}
 	}
 	p := paramsSetProductAttributes{
 		TenantID: tenantID,
@@ -2492,7 +2505,7 @@ func (pl *Pipeline) SetProductAttributes(tenantID int64, values []AttributeValue
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandSetProductAttributesParams(argBuf, sqlDialect, p)
 	if len(p.Values) > rt.MaxRowsPerStatement(sqlDialect, 4, 7) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "SetProductAttributes", Items: len(p.Values), Limit: rt.MaxRowsPerStatement(sqlDialect, 4, 7), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "SetProductAttributes", Package: "catalogdb", Items: len(p.Values), Limit: rt.MaxRowsPerStatement(sqlDialect, 4, 7), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Values)
@@ -2532,6 +2545,7 @@ type paramsProductAttributes struct {
 
 var descProductAttributes = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "ProductAttributes",
+	Package:     "catalogdb",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"d.position", "d.key"},
@@ -2745,6 +2759,7 @@ type paramsImportProducts struct {
 
 var descImportProducts = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:         "ImportProducts",
+	Package:      "catalogdb",
 	StmtVerb:     rt.VerbInsert,
 	HasReturning: true,
 	Segments:     []string{"INSERT INTO catalog.products (tenant_id, slug, title, description, brand_id, category_id)\nSELECT ", ", p.slug, p.title, p.description, b.id, c.id\nFROM (VALUES ", ")\n  AS p(slug, title, description, brand_slug, category_slug)\nJOIN catalog.categories c ON c.tenant_id = ", " AND c.slug = p.category_slug\nLEFT JOIN catalog.brands b ON b.tenant_id = ", " AND b.slug = p.brand_slug\nWHERE p.brand_slug IS NULL OR b.id IS NOT NULL\nON CONFLICT (tenant_id, slug) DO UPDATE SET\n  title = EXCLUDED.title, description = EXCLUDED.description, brand_id = EXCLUDED.brand_id,\n  category_id = EXCLUDED.category_id, updated_at = now()\nRETURNING ", "", ""},
@@ -2834,7 +2849,7 @@ func scanImportProductsRow(scanner interface{ Scan(...any) error }, dst *Product
 func (q *Queries) ImportProducts(ctx context.Context, tenantID int64, products []ProductInput, selectCols ...ImportProductsCols) ([]ProductRef, error) {
 	totalRows := len(products)
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 3, 5) {
-		return nil, &runtime.CollectionTooLargeError{Statement: "ImportProducts", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 3, 5)}
+		return nil, &runtime.CollectionTooLargeError{Statement: "ImportProducts", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 3, 5)}
 	}
 	p := paramsImportProducts{
 		TenantID:   tenantID,
@@ -2877,7 +2892,7 @@ func (q *Queries) ImportProductsSeq(ctx context.Context, tenantID int64, product
 			return
 		}
 		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 3, 5) {
-			yield(zero, &runtime.CollectionTooLargeError{Statement: "ImportProducts", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 3, 5)})
+			yield(zero, &runtime.CollectionTooLargeError{Statement: "ImportProducts", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 3, 5)})
 			return
 		}
 		p := paramsImportProducts{
@@ -2949,7 +2964,7 @@ func (pl *Pipeline) ImportProducts(tenantID int64, products []ProductInput, sele
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandImportProductsParams(argBuf, sqlDialect, p)
 	if len(p.Products) > rt.MaxRowsPerStatement(sqlDialect, 3, 5) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "ImportProducts", Items: len(p.Products), Limit: rt.MaxRowsPerStatement(sqlDialect, 3, 5), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "ImportProducts", Package: "catalogdb", Items: len(p.Products), Limit: rt.MaxRowsPerStatement(sqlDialect, 3, 5), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Products)
@@ -2989,6 +3004,7 @@ type paramsGetProduct struct {
 
 var descGetProduct = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "GetProduct",
+	Package:   "catalogdb",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT p.id, p.slug, p.title, p.description, (SELECT b.name FROM catalog.brands b WHERE b.tenant_id = p.tenant_id AND b.id = p.brand_id) AS brand_name, p.category_id, p.status, p.metadata\nFROM catalog.products p\nWHERE p.tenant_id = $1 AND p.id = $2",
 	Segments:  []string{"SELECT ", "\n", "FROM catalog.products p\nWHERE p.tenant_id = ", " AND p.id = ", "", ""},
@@ -3161,6 +3177,7 @@ type paramsMergeProductMetadata struct {
 
 var descMergeProductMetadata = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "MergeProductMetadata",
+	Package:   "catalogdb",
 	StmtVerb:  rt.VerbUpdate,
 	StaticSQL: "UPDATE catalog.products SET metadata = metadata || $1, updated_at = now()\nWHERE tenant_id = $2 AND id = $3",
 	Segments:  []string{"UPDATE catalog.products SET metadata = metadata || ", ", updated_at = now()\nWHERE ", "tenant_id = ", " AND id = ", "", ""},
@@ -3239,6 +3256,7 @@ type paramsActivateProducts struct {
 
 var descActivateProducts = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:         "ActivateProducts",
+	Package:      "catalogdb",
 	StmtVerb:     rt.VerbUpdate,
 	HasReturning: true,
 	Segments:     []string{"UPDATE catalog.products p SET status = 'active', updated_at = now()\nWHERE ", "p.tenant_id = ", " AND p.id IN (", ") AND p.status = 'draft'\n  AND EXISTS (SELECT 1 FROM catalog.variants v WHERE v.tenant_id = p.tenant_id AND v.product_id = p.id)\n  AND NOT EXISTS (\n    SELECT 1 FROM catalog.attribute_definitions d\n    WHERE d.tenant_id = p.tenant_id AND d.is_required\n      AND d.category_id IN (SELECT catalog.category_lineage(p.tenant_id, p.category_id))\n      AND NOT EXISTS (\n        SELECT 1 FROM catalog.product_attribute_values v\n        WHERE v.tenant_id = p.tenant_id AND v.product_id = p.id AND v.attribute_id = d.id))\n", "RETURNING p.id", ""},
@@ -3429,7 +3447,7 @@ func (pl *Pipeline) ActivateProducts(tenantID int64, ids []int64) *runtime.Slice
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandActivateProductsParams(argBuf, sqlDialect, p)
 	if len(p.IDs) > rt.MaxRowsPerStatement(sqlDialect, 1, 1) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "ActivateProducts", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 1, 1), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "ActivateProducts", Package: "catalogdb", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 1, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = len(p.IDs)
@@ -3514,6 +3532,7 @@ type paramsActivationBlockers struct {
 
 var descActivationBlockers = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "ActivationBlockers",
+	Package:   "catalogdb",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT 'attribute' AS kind, d.key AS detail\nFROM catalog.products p\nJOIN catalog.attribute_definitions d ON d.tenant_id = p.tenant_id AND d.is_required\n  AND d.category_id IN (SELECT catalog.category_lineage(p.tenant_id, p.category_id))\nWHERE p.tenant_id = $1 AND p.id = $2\n  AND NOT EXISTS (\n    SELECT 1 FROM catalog.product_attribute_values v\n    WHERE v.tenant_id = p.tenant_id AND v.product_id = p.id AND v.attribute_id = d.id)\nUNION ALL\nSELECT 'variant', 'at least one variant'\nFROM catalog.products p\nWHERE p.tenant_id = $3 AND p.id = $4\n  AND NOT EXISTS (SELECT 1 FROM catalog.variants v WHERE v.tenant_id = p.tenant_id AND v.product_id = p.id)",
 	Segments:  []string{"SELECT 'attribute' AS kind, d.key AS detail\nFROM catalog.products p\nJOIN catalog.attribute_definitions d ON d.tenant_id = p.tenant_id AND d.is_required\n  AND d.category_id IN (SELECT catalog.category_lineage(p.tenant_id, p.category_id))\nWHERE p.tenant_id = ", " AND p.id = ", "\n  AND NOT EXISTS (\n    SELECT 1 FROM catalog.product_attribute_values v\n    WHERE v.tenant_id = p.tenant_id AND v.product_id = p.id AND v.attribute_id = d.id)\nUNION ALL\nSELECT 'variant', 'at least one variant'\nFROM catalog.products p\nWHERE p.tenant_id = ", " AND p.id = ", "\n  AND NOT EXISTS (SELECT 1 FROM catalog.variants v WHERE v.tenant_id = p.tenant_id AND v.product_id = p.id)"},
@@ -3656,6 +3675,7 @@ type paramsRetireProduct struct {
 
 var descRetireProduct = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "RetireProduct",
+	Package:   "catalogdb",
 	StmtVerb:  rt.VerbUpdate,
 	StaticSQL: "UPDATE catalog.products SET status = 'retired', updated_at = now()\nWHERE tenant_id = $1 AND id = $2 AND status <> 'retired'",
 	Segments:  []string{"UPDATE catalog.products SET status = 'retired', updated_at = now()\nWHERE ", "tenant_id = ", " AND id = ", " AND status <> 'retired'", ""},
@@ -3730,6 +3750,7 @@ type paramsImportVariants struct {
 
 var descImportVariants = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "ImportVariants",
+	Package:  "catalogdb",
 	StmtVerb: rt.VerbInsert,
 	Segments: []string{"INSERT INTO catalog.variants (tenant_id, product_id, sku, color, size, gtin, weight_g)\nSELECT ", ", p.id, v.sku, v.color, v.size, v.gtin, v.weight_g\nFROM (VALUES ", ")\n  AS v(product_slug, sku, color, size, gtin, weight_g)\nJOIN catalog.products p ON p.tenant_id = ", " AND p.slug = v.product_slug\nON CONFLICT (tenant_id, sku) DO UPDATE SET\n  color = EXCLUDED.color, size = EXCLUDED.size, gtin = EXCLUDED.gtin, weight_g = EXCLUDED.weight_g"},
 	Slots: []rt.Slot{
@@ -3780,7 +3801,7 @@ func (q *Queries) ImportVariants(ctx context.Context, tenantID int64, variants [
 		return nil, runtime.ErrEmptySliceParam
 	}
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 2, 6) {
-		return nil, &runtime.CollectionTooLargeError{Statement: "ImportVariants", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 2, 6)}
+		return nil, &runtime.CollectionTooLargeError{Statement: "ImportVariants", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 2, 6)}
 	}
 	p := paramsImportVariants{
 		TenantID: tenantID,
@@ -3848,7 +3869,7 @@ func (pl *Pipeline) ImportVariants(tenantID int64, variants []VariantInput) *run
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandImportVariantsParams(argBuf, sqlDialect, p)
 	if len(p.Variants) > rt.MaxRowsPerStatement(sqlDialect, 2, 6) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "ImportVariants", Items: len(p.Variants), Limit: rt.MaxRowsPerStatement(sqlDialect, 2, 6), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "ImportVariants", Package: "catalogdb", Items: len(p.Variants), Limit: rt.MaxRowsPerStatement(sqlDialect, 2, 6), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Variants)
@@ -3884,6 +3905,7 @@ type paramsListVariants struct {
 
 var descListVariants = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "ListVariants",
+	Package:     "catalogdb",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"sku"},
@@ -4067,6 +4089,7 @@ type paramsImportImages struct {
 
 var descImportImages = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "ImportImages",
+	Package:  "catalogdb",
 	StmtVerb: rt.VerbInsert,
 	Segments: []string{"INSERT INTO catalog.product_images (tenant_id, product_id, url, alt, position, is_primary)\nSELECT ", ", p.id, i.url, i.alt, i.position, i.is_primary\nFROM (VALUES ", ")\n  AS i(product_slug, url, alt, position, is_primary)\nJOIN catalog.products p ON p.tenant_id = ", " AND p.slug = i.product_slug\nON CONFLICT (tenant_id, product_id, position) DO UPDATE SET url = EXCLUDED.url, alt = EXCLUDED.alt, is_primary = EXCLUDED.is_primary"},
 	Slots: []rt.Slot{
@@ -4116,7 +4139,7 @@ func (q *Queries) ImportImages(ctx context.Context, tenantID int64, images []Ima
 		return nil, runtime.ErrEmptySliceParam
 	}
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 2, 5) {
-		return nil, &runtime.CollectionTooLargeError{Statement: "ImportImages", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 2, 5)}
+		return nil, &runtime.CollectionTooLargeError{Statement: "ImportImages", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 2, 5)}
 	}
 	p := paramsImportImages{
 		TenantID: tenantID,
@@ -4184,7 +4207,7 @@ func (pl *Pipeline) ImportImages(tenantID int64, images []ImageInput) *runtime.E
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandImportImagesParams(argBuf, sqlDialect, p)
 	if len(p.Images) > rt.MaxRowsPerStatement(sqlDialect, 2, 5) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "ImportImages", Items: len(p.Images), Limit: rt.MaxRowsPerStatement(sqlDialect, 2, 5), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "ImportImages", Package: "catalogdb", Items: len(p.Images), Limit: rt.MaxRowsPerStatement(sqlDialect, 2, 5), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Images)
@@ -4219,6 +4242,7 @@ type paramsListImages struct {
 
 var descListImages = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "ListImages",
+	Package:     "catalogdb",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"position"},
@@ -4476,6 +4500,7 @@ type SearchProductsParams struct {
 
 var descSearchProducts = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:       "SearchProducts",
+	Package:    "catalogdb",
 	StmtVerb:   rt.VerbSelect,
 	TopOrderBy: true,
 	SortKeys:   []string{"(p.title)", "(p.id)"},
@@ -4731,6 +4756,7 @@ type paramsImportRelations struct {
 
 var descImportRelations = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "ImportRelations",
+	Package:  "catalogdb",
 	StmtVerb: rt.VerbInsert,
 	Segments: []string{"INSERT INTO catalog.product_relations (tenant_id, from_product_id, to_product_id, relation, quantity)\nSELECT ", ",\n       CASE WHEN r.relation IN ('compatible_with', 'substitute_for') THEN LEAST(f.id, t.id) ELSE f.id END,\n       CASE WHEN r.relation IN ('compatible_with', 'substitute_for') THEN GREATEST(f.id, t.id) ELSE t.id END,\n       r.relation, r.quantity\nFROM (VALUES ", ")\n  AS r(from_slug, to_slug, relation, quantity)\nJOIN catalog.products f ON f.tenant_id = ", " AND f.slug = r.from_slug\nJOIN catalog.products t ON t.tenant_id = ", " AND t.slug = r.to_slug\nON CONFLICT DO NOTHING"},
 	Slots: []rt.Slot{
@@ -4781,7 +4807,7 @@ func (q *Queries) ImportRelations(ctx context.Context, tenantID int64, relations
 		return nil, runtime.ErrEmptySliceParam
 	}
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 3, 4) {
-		return nil, &runtime.CollectionTooLargeError{Statement: "ImportRelations", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 3, 4)}
+		return nil, &runtime.CollectionTooLargeError{Statement: "ImportRelations", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 3, 4)}
 	}
 	p := paramsImportRelations{
 		TenantID:  tenantID,
@@ -4849,7 +4875,7 @@ func (pl *Pipeline) ImportRelations(tenantID int64, relations []RelationInput) *
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandImportRelationsParams(argBuf, sqlDialect, p)
 	if len(p.Relations) > rt.MaxRowsPerStatement(sqlDialect, 3, 4) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "ImportRelations", Items: len(p.Relations), Limit: rt.MaxRowsPerStatement(sqlDialect, 3, 4), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "ImportRelations", Package: "catalogdb", Items: len(p.Relations), Limit: rt.MaxRowsPerStatement(sqlDialect, 3, 4), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Relations)
@@ -4870,6 +4896,7 @@ type paramsRelatedProducts struct {
 
 var descRelatedProducts = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "RelatedProducts",
+	Package:     "catalogdb",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"r.relation", "p.title", "p.id"},
@@ -4964,7 +4991,7 @@ func scanRelatedProductsRow(scanner interface{ Scan(...any) error }, dst *Relate
 func (q *Queries) RelatedProducts(ctx context.Context, productID int64, tenantID int64, relations []string) ([]Related, error) {
 	totalRows := len(relations)
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 5, 1) {
-		return nil, &runtime.CollectionTooLargeError{Statement: "RelatedProducts", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 5, 1)}
+		return nil, &runtime.CollectionTooLargeError{Statement: "RelatedProducts", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 5, 1)}
 	}
 	p := paramsRelatedProducts{
 		ProductID: productID,
@@ -5007,7 +5034,7 @@ func (q *Queries) RelatedProductsSeq(ctx context.Context, productID int64, tenan
 			return
 		}
 		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 5, 1) {
-			yield(zero, &runtime.CollectionTooLargeError{Statement: "RelatedProducts", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 5, 1)})
+			yield(zero, &runtime.CollectionTooLargeError{Statement: "RelatedProducts", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 5, 1)})
 			return
 		}
 		p := paramsRelatedProducts{
@@ -5079,7 +5106,7 @@ func (pl *Pipeline) RelatedProducts(productID int64, tenantID int64, relations [
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandRelatedProductsParams(argBuf, sqlDialect, p)
 	if len(p.Relations) > rt.MaxRowsPerStatement(sqlDialect, 5, 1) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "RelatedProducts", Items: len(p.Relations), Limit: rt.MaxRowsPerStatement(sqlDialect, 5, 1), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "RelatedProducts", Package: "catalogdb", Items: len(p.Relations), Limit: rt.MaxRowsPerStatement(sqlDialect, 5, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = len(p.Relations)
@@ -5117,6 +5144,7 @@ type paramsProductNeighbourhood struct {
 
 var descProductNeighbourhood = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "ProductNeighbourhood",
+	Package:     "catalogdb",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"w.depth", "p.title", "p.id"},
@@ -5240,7 +5268,7 @@ func scanProductNeighbourhoodRow(scanner interface{ Scan(...any) error }, dst *R
 func (q *Queries) ProductNeighbourhood(ctx context.Context, rootID int64, tenantID int64, relations []string, maxDepth int32, selectCols ...ProductNeighbourhoodCols) ([]Reachable, error) {
 	totalRows := len(relations)
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 5, 1) {
-		return nil, &runtime.CollectionTooLargeError{Statement: "ProductNeighbourhood", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 5, 1)}
+		return nil, &runtime.CollectionTooLargeError{Statement: "ProductNeighbourhood", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 5, 1)}
 	}
 	p := paramsProductNeighbourhood{
 		RootID:     rootID,
@@ -5285,7 +5313,7 @@ func (q *Queries) ProductNeighbourhoodSeq(ctx context.Context, rootID int64, ten
 			return
 		}
 		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 5, 1) {
-			yield(zero, &runtime.CollectionTooLargeError{Statement: "ProductNeighbourhood", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 5, 1)})
+			yield(zero, &runtime.CollectionTooLargeError{Statement: "ProductNeighbourhood", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 5, 1)})
 			return
 		}
 		p := paramsProductNeighbourhood{
@@ -5361,7 +5389,7 @@ func (pl *Pipeline) ProductNeighbourhood(rootID int64, tenantID int64, relations
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandProductNeighbourhoodParams(argBuf, sqlDialect, p)
 	if len(p.Relations) > rt.MaxRowsPerStatement(sqlDialect, 5, 1) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "ProductNeighbourhood", Items: len(p.Relations), Limit: rt.MaxRowsPerStatement(sqlDialect, 5, 1), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "ProductNeighbourhood", Package: "catalogdb", Items: len(p.Relations), Limit: rt.MaxRowsPerStatement(sqlDialect, 5, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = len(p.Relations)
@@ -5397,6 +5425,7 @@ type paramsBundleComponents struct {
 
 var descBundleComponents = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "BundleComponents",
+	Package:     "catalogdb",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"p.title", "p.id"},
@@ -5598,6 +5627,7 @@ type paramsExportProducts struct {
 
 var descExportProducts = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "ExportProducts",
+	Package:     "catalogdb",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"p.id"},
@@ -5775,6 +5805,7 @@ type paramsVariantCards struct {
 
 var descVariantCards = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "VariantCards",
+	Package:   "catalogdb",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT v.id AS variant_id, v.sku, v.color, v.size,\n       p.id AS product_id, p.slug AS product_slug, p.title,\n       b.name AS brand_name,\n       c.id AS category_id, c.name AS category_name,\n       (SELECT i.url FROM catalog.product_images i\n         WHERE i.tenant_id = p.tenant_id AND i.product_id = p.id AND i.is_primary) AS image_url\nFROM catalog.variants v\nJOIN catalog.products p ON p.tenant_id = v.tenant_id AND p.id = v.product_id AND p.status = 'active'\nJOIN catalog.categories c ON c.tenant_id = p.tenant_id AND c.id = p.category_id\nLEFT JOIN catalog.brands b ON b.tenant_id = p.tenant_id AND b.id = p.brand_id\nWHERE v.tenant_id = $1",
 	Segments:  []string{"SELECT v.id AS variant_id, v.sku, v.color, v.size,\n       p.id AS product_id, p.slug AS product_slug, p.title,\n       b.name AS brand_name,\n       c.id AS category_id, c.name AS category_name,\n       (SELECT i.url FROM catalog.product_images i\n         WHERE i.tenant_id = p.tenant_id AND i.product_id = p.id AND i.is_primary) AS image_url\n", "FROM catalog.variants v\nJOIN catalog.products p ON p.tenant_id = v.tenant_id AND p.id = v.product_id AND p.status = 'active'\nJOIN catalog.categories c ON c.tenant_id = p.tenant_id AND c.id = p.category_id\nLEFT JOIN catalog.brands b ON b.tenant_id = p.tenant_id AND b.id = p.brand_id\nWHERE v.tenant_id = ", "", ""},
@@ -5828,6 +5859,7 @@ type paramsCategorySubtree struct {
 
 var descCategorySubtree = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "CategorySubtree",
+	Package:   "catalogdb",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "WITH RECURSIVE tree AS (\n  SELECT c.id AS category_id, 0 AS depth\n  FROM catalog.categories c\n  WHERE c.tenant_id = $1 AND c.id = $2\n  UNION ALL\n  SELECT c.id, t.depth + 1\n  FROM catalog.categories c\n  JOIN tree t ON c.tenant_id = $3 AND c.parent_id = t.category_id\n)\nSELECT category_id, depth FROM tree",
 	Segments:  []string{"WITH RECURSIVE tree AS (\n  SELECT c.id AS category_id, 0 AS depth\n  FROM catalog.categories c\n  WHERE c.tenant_id = ", " AND c.id = ", "\n  UNION ALL\n  SELECT c.id, t.depth + 1\n  FROM catalog.categories c\n  JOIN tree t ON c.tenant_id = ", " AND c.parent_id = t.category_id\n)\nSELECT category_id, depth ", "FROM tree", ""},

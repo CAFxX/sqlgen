@@ -205,6 +205,7 @@ type SearchMembersParams struct {
 
 var descSearchMembers = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "SearchMembers",
+	Package:     "saas_multitenant",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"m.id"},
@@ -528,6 +529,7 @@ type ListMembersPaginatedParams struct {
 
 var descListMembersPaginated = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:       "ListMembersPaginated",
+	Package:    "saas_multitenant",
 	StmtVerb:   rt.VerbSelect,
 	TopOrderBy: true,
 	SortKeys:   []string{"m.role", "m.score", "m.created_at", "m.id"},
@@ -711,6 +713,7 @@ type paramsActiveOrgs struct {
 
 var descActiveOrgs = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "ActiveOrgs",
+	Package:  "saas_multitenant",
 	StmtVerb: rt.VerbSelect,
 	Segments: []string{"SELECT id\n", "FROM orgs\nWHERE status = 'active'\n  AND plan IN (", ")", ""},
 	Slots: []rt.Slot{
@@ -775,6 +778,7 @@ type paramsCohortMemberIDs struct {
 
 var descCohortMemberIDs = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "CohortMemberIDs",
+	Package:  "saas_multitenant",
 	StmtVerb: rt.VerbSelect,
 	Segments: []string{"SELECT id, org_id, role\n", "FROM members\nWHERE org_id IN (", ")\n  AND score >= ", "", ""},
 	Slots: []rt.Slot{
@@ -852,6 +856,7 @@ type paramsAggregateCohortInvoices struct {
 
 var descAggregateCohortInvoices = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "AggregateCohortInvoices",
+	Package:     "saas_multitenant",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"tm.org_id", "tm.role"},

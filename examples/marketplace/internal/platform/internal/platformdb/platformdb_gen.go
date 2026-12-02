@@ -148,6 +148,7 @@ type paramsScopeToTenant struct {
 
 var descScopeToTenant = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "ScopeToTenant",
+	Package:   "platformdb",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT set_config('app.tenant_id', CAST(CAST($1 AS bigint) AS text), true) AS tenant",
 	Segments:  []string{"SELECT set_config('app.tenant_id', CAST(CAST(", " AS bigint) AS text), true) AS tenant", "", ""},
@@ -262,6 +263,7 @@ type paramsCurrentTenant struct {
 
 var descCurrentTenant = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "CurrentTenant",
+	Package:   "platformdb",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT platform.current_tenant_id() AS tenant_id",
 	Segments:  []string{"SELECT platform.current_tenant_id() AS tenant_id", "", ""},

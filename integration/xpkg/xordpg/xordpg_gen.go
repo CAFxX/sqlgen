@@ -156,6 +156,7 @@ type paramsPick struct {
 
 var descPick = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "Pick",
+	Package:   "xordpg",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT sku FROM xp_products WHERE stock < $1",
 	Segments:  []string{"SELECT sku ", "FROM xp_products WHERE stock < ", "", ""},
@@ -220,6 +221,7 @@ type paramsProducts struct {
 
 var descProducts = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "Products",
+	Package:     "xordpg",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"sku"},
@@ -392,6 +394,7 @@ type paramsAddOrder struct {
 
 var descAddOrder = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "AddOrder",
+	Package:   "xordpg",
 	StmtVerb:  rt.VerbInsert,
 	StaticSQL: "INSERT INTO xp_orders (id, sku, qty) VALUES ($1, $2, $3)",
 	Segments:  []string{"INSERT INTO xp_orders (id, sku, qty) ", "", ", ", ", ", "", ""},

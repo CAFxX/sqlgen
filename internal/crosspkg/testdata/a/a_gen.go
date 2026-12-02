@@ -156,6 +156,7 @@ type paramsPick struct {
 
 var descPick = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "Pick",
+	Package:   "a",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT id FROM items WHERE grp = ?",
 	Segments:  []string{"SELECT id ", "FROM items WHERE grp = ", "", ""},
@@ -220,6 +221,7 @@ type paramsListItems struct {
 
 var descListItems = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:        "ListItems",
+	Package:     "a",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"id"},
@@ -390,6 +392,7 @@ type paramsWrap struct {
 
 var descWrap = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "Wrap",
+	Package:  "a",
 	StmtVerb: rt.VerbSelect,
 	Segments: []string{"SELECT id ", "FROM items WHERE id IN (", ")", ""},
 	Slots: []rt.Slot{
@@ -450,6 +453,7 @@ type paramsTouch struct {
 
 var descTouch = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "Touch",
+	Package:   "a",
 	StmtVerb:  rt.VerbUpdate,
 	StaticSQL: "UPDATE items SET name = ? WHERE id = ?",
 	Segments:  []string{"UPDATE items SET name = ", " WHERE ", "id = ", "", ""},
@@ -524,6 +528,7 @@ type paramsSetGrp struct {
 
 var descSetGrp = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "SetGrp",
+	Package:   "a",
 	StmtVerb:  rt.VerbUpdate,
 	StaticSQL: "UPDATE items SET grp = ? WHERE id = ?",
 	Segments:  []string{"UPDATE items SET grp = ", " WHERE ", "id = ", "", ""},
@@ -617,6 +622,7 @@ type paramsGetItem struct {
 
 var descGetItem = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "GetItem",
+	Package:   "a",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT id, name FROM items WHERE id = ?",
 	Segments:  []string{"SELECT ", " ", "FROM items WHERE id = ", "", ""},
@@ -758,6 +764,7 @@ type paramsGetGrp struct {
 
 var descGetGrp = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "GetGrp",
+	Package:   "a",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT grp FROM items WHERE id = ?",
 	Segments:  []string{"SELECT grp ", "FROM items WHERE id = ", "", ""},

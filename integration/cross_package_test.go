@@ -127,7 +127,7 @@ func crossErr(err error) string {
 	case errors.Is(err, errCrossUnknownSKU):
 		return "aborted: unknown sku"
 	case errors.As(err, &ae):
-		return fmt.Sprintf("assertion failed: %s, operation %d, got %d", ae.Statement, ae.Op, ae.Got)
+		return fmt.Sprintf("assertion failed: %s.%s, operation %d, got %d", ae.Package, ae.Statement, ae.Op, ae.Got)
 	}
 	return "error: " + err.Error()
 }

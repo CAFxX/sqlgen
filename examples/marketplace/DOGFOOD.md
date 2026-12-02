@@ -175,7 +175,9 @@ Proposed: nothing now; if a later stage needs a column of a multi-column row, DO
 
 Fine in principle (DOCS 3.4), but a use case that wants to report "which step failed" has to use `AssertionError.Label`,
 so every assertion in a use case carries a `Label` (the example does where the failure is a business outcome).
-Proposed: nothing; the label mechanism is good, it only has to be taught.
+Proposed: nothing; the label mechanism is good, it only has to be taught. (Added since: an error also names the
+generated package of the statement, `AssertionError.Package` and `sellersdb.Publish` in the message, so a failure in
+a pipeline of several modules says which module.)
 
 ## What worked well
 

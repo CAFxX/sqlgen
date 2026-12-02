@@ -216,6 +216,7 @@ type paramsGetAccount struct {
 
 var descGetAccount = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "GetAccount",
+	Package:   "fintech_ledger",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT\n  org_id, id, currency, balance_cents, status\nFROM accounts\nWHERE org_id = ? AND id = ?",
 	Segments:  []string{"SELECT\n  ", "\n", "FROM accounts\nWHERE org_id = ", " AND id = ", "", ""},
@@ -374,6 +375,7 @@ type paramsTotalSupplyByOrg struct {
 
 var descTotalSupplyByOrg = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "TotalSupplyByOrg",
+	Package:   "fintech_ledger",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT COALESCE(SUM(balance_cents), 0) AS total_cents\nFROM accounts\nWHERE org_id = ?",
 	Segments:  []string{"SELECT COALESCE(SUM(balance_cents), 0) AS total_cents\n", "FROM accounts\nWHERE org_id = ", "", ""},
@@ -491,6 +493,7 @@ type paramsSetAccountStatus struct {
 
 var descSetAccountStatus = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "SetAccountStatus",
+	Package:   "fintech_ledger",
 	StmtVerb:  rt.VerbUpdate,
 	StaticSQL: "UPDATE accounts\nSET status = ?\nWHERE org_id = ? AND id = ?",
 	Segments:  []string{"UPDATE accounts\nSET status = ", "\nWHERE ", "org_id = ", " AND id = ", "", ""},
@@ -570,6 +573,7 @@ type paramsDebitAccount struct {
 
 var descDebitAccount = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "DebitAccount",
+	Package:   "fintech_ledger",
 	StmtVerb:  rt.VerbUpdate,
 	StaticSQL: "UPDATE accounts\nSET balance_cents = balance_cents - ?\nWHERE org_id = ? AND id = ?",
 	Segments:  []string{"UPDATE accounts\nSET balance_cents = balance_cents - ", "\nWHERE ", "org_id = ", " AND id = ", "", ""},
@@ -649,6 +653,7 @@ type paramsCreditAccount struct {
 
 var descCreditAccount = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "CreditAccount",
+	Package:   "fintech_ledger",
 	StmtVerb:  rt.VerbUpdate,
 	StaticSQL: "UPDATE accounts\nSET balance_cents = balance_cents + ?\nWHERE org_id = ? AND id = ?",
 	Segments:  []string{"UPDATE accounts\nSET balance_cents = balance_cents + ", "\nWHERE ", "org_id = ", " AND id = ", "", ""},
@@ -730,6 +735,7 @@ type paramsInsertTransferReceipt struct {
 
 var descInsertTransferReceipt = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "InsertTransferReceipt",
+	Package:   "fintech_ledger",
 	StmtVerb:  rt.VerbInsert,
 	StaticSQL: "INSERT INTO transfer_receipts (idempotency_key, org_id, sender_id, receiver_id, amount_cents)\nVALUES (?, ?, ?, ?, ?)",
 	Segments:  []string{"INSERT INTO transfer_receipts (idempotency_key, org_id, sender_id, receiver_id, amount_cents)\n", "", ", ", ", ", ", ", ", ", "", ""},
@@ -818,6 +824,7 @@ type paramsInsertAuditEvent struct {
 
 var descInsertAuditEvent = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "InsertAuditEvent",
+	Package:   "fintech_ledger",
 	StmtVerb:  rt.VerbInsert,
 	StaticSQL: "INSERT INTO audit_events (org_id, account_id, event_type, amount_cents)\nVALUES (?, ?, ?, ?)",
 	Segments:  []string{"INSERT INTO audit_events (org_id, account_id, event_type, amount_cents)\n", "", ", ", ", ", ", ", "", ""},
@@ -899,6 +906,7 @@ type paramsUpsertAccountBalances struct {
 
 var descUpsertAccountBalances = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "UpsertAccountBalances",
+	Package:  "fintech_ledger",
 	StmtVerb: rt.VerbInsert,
 	Segments: []string{"INSERT INTO accounts (org_id, id, currency, balance_cents, status)\n", "", "", "\nON CONFLICT (org_id, id)\nDO UPDATE SET balance_cents = accounts.balance_cents + EXCLUDED.balance_cents"},
 	Slots: []rt.Slot{
@@ -1040,7 +1048,7 @@ func (pl *Pipeline) UpsertAccountBalances(items []AccountSettlement) *runtime.Ex
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandUpsertAccountBalancesParams(argBuf, sqlDialect, p)
 	if len(p.Items) > rt.MaxRowsPerStatement(sqlDialect, 0, 4) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "UpsertAccountBalances", Items: len(p.Items), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 4), Pipeline: true}
+		expandErr = &runtime.CollectionTooLargeError{Statement: "UpsertAccountBalances", Package: "fintech_ledger", Items: len(p.Items), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 4), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Items)

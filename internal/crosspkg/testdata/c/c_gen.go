@@ -145,6 +145,7 @@ type paramsPick struct {
 
 var descPick = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "Pick",
+	Package:   "c",
 	StmtVerb:  rt.VerbSelect,
 	StaticSQL: "SELECT id FROM items WHERE id > ?",
 	Segments:  []string{"SELECT id ", "FROM items WHERE id > ", "", ""},
@@ -197,6 +198,7 @@ type paramsWrap struct {
 
 var descWrap = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "Wrap",
+	Package:  "c",
 	StmtVerb: rt.VerbSelect,
 	Segments: []string{"SELECT id ", "FROM items WHERE id NOT IN (", ")", ""},
 	Slots: []rt.Slot{

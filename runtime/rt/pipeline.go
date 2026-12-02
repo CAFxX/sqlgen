@@ -427,7 +427,7 @@ func colPredCond(pl *Pipeline, op *PipelineOp, sqlPred string, args []any) Pipel
 	}
 	if !op.Desc.hasColPredSlot() {
 		if pl != nil {
-			pl.SetBuildError(InvalidArgument("WhereCol: statement " + strconv.Quote(op.stmtName()) +
+			pl.SetBuildError(InvalidArgument("WhereCol: statement " + strconv.Quote(op.qualName()) +
 				" has no output column list a predicate column can be added to (a SELECT that is neither DISTINCT nor a UNION / INTERSECT / EXCEPT, or a RETURNING clause)"))
 		}
 		return PipelineCond{kind: CondColPred, op: op}
@@ -1011,6 +1011,17 @@ func (op *PipelineOp) stmtName() string {
 	return op.Desc.Name
 }
 
+// pkgName is the name of the generated package that owns the operation's statement ("" for an Abort).
+func (op *PipelineOp) pkgName() string {
+	if op.Desc == nil {
+		return ""
+	}
+	return op.Desc.Package
+}
+
+// qualName is the statement as an error message names it: "pkg.Name".
+func (op *PipelineOp) qualName() string { return qualify(op.pkgName(), op.stmtName()) }
+
 // TranslateWireError maps the error a guard raised on the server back to what the caller expects:
 // op.AbortErr for an Abort operation, an *AssertionError (with the actual row count) for an operation
 // with an assertion. A guard fails its statement with invalid_text_representation (22P02) and an
@@ -1042,7 +1053,7 @@ func TranslateWireError(op *PipelineOp, err error) error {
 	}
 	if op.Decorators.AssertRows >= 0 {
 		if i := strings.Index(msg, wireAssertMarker); i >= 0 {
-			aerr := &AssertionError{Statement: op.stmtName(), Op: op.opIdx, Label: op.label, Want: op.Decorators.AssertRows}
+			aerr := &AssertionError{Statement: op.stmtName(), Package: op.pkgName(), Op: op.opIdx, Label: op.label, Want: op.Decorators.AssertRows}
 			// The marker carries the row count the statement produced.
 			rest := msg[i+len(wireAssertMarker):]
 			n := 0
@@ -1116,7 +1127,7 @@ func translateOverflowGuard(op *PipelineOp, err error) error {
 			return op.AbortErr
 		}
 		if op.Decorators.AssertRows >= 0 {
-			op.Err = &AssertionError{Statement: op.stmtName(), Op: op.opIdx, Label: op.label, Want: op.Decorators.AssertRows}
+			op.Err = &AssertionError{Statement: op.stmtName(), Package: op.pkgName(), Op: op.opIdx, Label: op.label, Want: op.Decorators.AssertRows}
 			return op.Err
 		}
 	}
@@ -1236,17 +1247,17 @@ func (p *Pipeline) cloneGates() []BranchGate {
 func (p *Pipeline) appendOp(op PipelineOp) *PipelineOp {
 	op.opIdx = len(p.opPtrs)
 	if p.flushed {
-		op.queueErr = &PipelineRanError{Statement: op.stmtName(), Op: op.opIdx}
+		op.queueErr = &PipelineRanError{Statement: op.stmtName(), Package: op.pkgName(), Op: op.opIdx}
 		p.noteLate(op.queueErr)
 	} else if p.scope != p.cur {
 		what := "Abort"
 		if !op.Decorators.IsAbort {
-			what = "statement " + strconv.Quote(op.stmtName())
+			what = "statement " + strconv.Quote(op.qualName())
 		}
 		p.checkHandle(what + " (operation " + strconv.Itoa(op.opIdx) + ")")
 	}
 	if op.Desc != nil && op.Desc.engine != 0 && op.Desc.engine != p.engine {
-		p.SetBuildError(InvalidArgument("statement " + strconv.Quote(op.stmtName()) + " (operation " + strconv.Itoa(op.opIdx) +
+		p.SetBuildError(InvalidArgument("statement " + strconv.Quote(op.qualName()) + " (operation " + strconv.Itoa(op.opIdx) +
 			") was generated for " + op.Desc.engine.String() + " and cannot run on a pipeline for " + p.engine.String()))
 	}
 	opPtr := new(PipelineOp)
@@ -1413,7 +1424,7 @@ func (p *Pipeline) prepareNoOps() (done bool, err error) {
 		op := &p.ops[i]
 		if op.NoOp && op.Decorators.AssertRows >= 0 && len(op.Input.BranchGates) == 0 {
 			if op.Decorators.AssertRows != 0 {
-				aerr := &AssertionError{Statement: op.stmtName(), Op: op.opIdx, Label: op.label, Want: op.Decorators.AssertRows, Got: 0, GotKnown: true}
+				aerr := &AssertionError{Statement: op.stmtName(), Package: op.pkgName(), Op: op.opIdx, Label: op.label, Want: op.Decorators.AssertRows, Got: 0, GotKnown: true}
 				op.Err = aerr
 				*p.opPtrs[i] = *op
 				if op.OnDone != nil {
@@ -1891,7 +1902,7 @@ func (p *Pipeline) executePipelineOps(ctx context.Context, wireMode bool) error 
 		}
 		*p.opPtrs[i] = *op
 		if op.Decorators.AssertRows >= 0 && op.RowCount != op.Decorators.AssertRows {
-			aerr := &AssertionError{Statement: op.stmtName(), Op: op.opIdx, Label: op.label, Want: op.Decorators.AssertRows, Got: op.RowCount, GotKnown: true}
+			aerr := &AssertionError{Statement: op.stmtName(), Package: op.pkgName(), Op: op.opIdx, Label: op.label, Want: op.Decorators.AssertRows, Got: op.RowCount, GotKnown: true}
 			op.Err = aerr
 			*p.opPtrs[i] = *op
 			if op.OnDone != nil {

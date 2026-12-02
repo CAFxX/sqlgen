@@ -412,7 +412,7 @@ func condValue(res *pgconn.Result) (val, set bool) {
 
 func opName(op *rt.PipelineOp) string {
 	if op.Desc != nil && op.Desc.Name != "" {
-		return op.Desc.Name
+		return op.Desc.QualifiedName()
 	}
 	return "pipeline statement"
 }
