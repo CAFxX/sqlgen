@@ -38,11 +38,11 @@ var (
 // errors.Is and errors.As reach it.
 type TxFailedError struct {
 	Cause   error // the first error that doomed the transaction
-	Aborted bool  // the database aborted it; false: a joined InTx or PipelineTx failed
+	Aborted bool  // the database aborted it; false: a pipeline or a joined InTx / PipelineTx in it failed
 }
 
 func (e *TxFailedError) Error() string {
-	why := "a joined InTx or PipelineTx failed"
+	why := "a pipeline or a joined scope in it failed"
 	if e.Aborted {
 		why = "the database aborted it"
 	}
@@ -65,6 +65,7 @@ type txScope struct {
 	failure atomic.Pointer[TxFailedError]
 	refs    int  // open TxStmtCaches; guarded by txScopes.mu
 	private bool // the runtime's own transaction around one pipeline: any error rolls it back at once
+	managed bool // InTx began the transaction and commits it: a failed pipeline dooms it (set before use)
 
 	mu  sync.Mutex
 	own []error // transient errors sqlgen's statements returned in this transaction, oldest first
@@ -385,6 +386,19 @@ func retryableAttempt(err error, duringCommit bool, own []error) bool {
 		}
 	}
 	return false
+}
+
+// pipelineFailed records a pipeline of tc's transaction that ended with err, nil when its run did not return.
+// A failed pipeline has no results, so a transaction InTx manages must not commit what it did, or what came
+// before it, on the strength of a caller that carries on. A transaction the caller began is theirs to commit.
+func (tc *TxStmtCache) pipelineFailed(err error) {
+	if tc == nil || tc.scope == nil || !tc.scope.managed {
+		return
+	}
+	if err == nil {
+		err = errors.New("sqlgen: a pipeline run did not return")
+	}
+	tc.scope.fail(err, false)
 }
 
 // runJoined runs fn as a scope that joins tc's transaction. A failure (an error or a panic) makes the whole

@@ -1975,17 +1975,26 @@ func (p *Pipeline) executePipelineOps(ctx context.Context, wireMode bool) error 
 	return nil
 }
 
-// Flush executes all queued operations in the pipeline.
-func (p *Pipeline) Flush() error {
+// Flush executes all queued operations in the pipeline. In a transaction InTx manages, a Flush that fails, for
+// whatever reason and whether or not anything was sent, makes the transaction rollback-only (TxFailedError).
+func (p *Pipeline) Flush() (err error) {
 	if p.ownsTx {
 		return ErrFlushInPipelineTx
 	}
+	returned := false
+	defer func() {
+		if err != nil || !returned {
+			p.txCache.pipelineFailed(err)
+		}
+	}()
 	if p.scope != nil || p.cur != nil {
-		err := InvalidArgument("Flush was called on an If arm's handle or while an If arm's closure is running; flush the pipeline itself, after its If chains")
+		err = InvalidArgument("Flush was called on an If arm's handle or while an If arm's closure is running; flush the pipeline itself, after its If chains")
 		p.SetBuildError(err)
-		return err
+	} else {
+		err = p.run()
 	}
-	return p.run()
+	returned = true
+	return err
 }
 
 func (p *Pipeline) run() (err error) {
@@ -2023,6 +2032,14 @@ func (p *Pipeline) run() (err error) {
 	default:
 		return p.flushStandalone()
 	}
+}
+
+// RefuseViewFlush is Flush on a view of p made by WrapPipeline, which cannot run the pipeline. It is a failed
+// Flush like any other for the transaction. Used by generated code.
+func RefuseViewFlush(p *Pipeline) error {
+	err := InvalidArgument("Flush was called on a view made by WrapPipeline; the pipeline's owner flushes it")
+	p.txCache.pipelineFailed(err)
+	return err
 }
 
 // flushInTx runs the pipeline inside a transaction somebody else began (a user-managed *sql.Tx, or the
@@ -2443,6 +2460,7 @@ func RunTxWithRetry(
 			return attemptFailure{err: err, own: []error{err}}
 		}
 		tc := NewTxStmtCache(tx)
+		tc.scope.managed = true
 		ended := false
 		defer func() {
 			_ = tc.Close()

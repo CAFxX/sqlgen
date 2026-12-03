@@ -3291,7 +3291,7 @@ func Generate(cfg Config) ([]byte, error) {
 	b.WriteString("// WrapPipeline cannot flush: the pipeline's owner does.\n")
 	b.WriteString("func (pl *Pipeline) Flush() error {\n")
 	b.WriteString("\tif pl.q == nil {\n")
-	b.WriteString("\t\treturn rt.InvalidArgument(\"Flush was called on a view made by WrapPipeline; the pipeline's owner flushes it\")\n")
+	b.WriteString("\t\treturn rt.RefuseViewFlush(pl.p)\n")
 	b.WriteString("\t}\n")
 	b.WriteString("\treturn pl.p.Flush()\n")
 	b.WriteString("}\n\n")

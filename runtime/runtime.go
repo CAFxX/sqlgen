@@ -63,8 +63,8 @@ var (
 	// before its COMMIT, so the same failure there rolls the transaction back (DOCS, Known divergences).
 	ErrCommittedResultUnreadable = rt.ErrCommittedResultUnreadable
 	// ErrTxRollbackOnly is matched (errors.Is) by every *TxFailedError: the transaction can only be rolled
-	// back, because the database aborted it or because a joined InTx or PipelineTx failed. sqlgen sends
-	// nothing more in it and does not commit it.
+	// back, because the database aborted it, a joined InTx or PipelineTx failed, or a pipeline failed in a
+	// transaction InTx manages. sqlgen sends nothing more in it and does not commit it.
 	ErrTxRollbackOnly = rt.ErrTxRollbackOnly
 	// ErrTxAborted is matched (errors.Is) by the *TxFailedError of a transaction the database aborted.
 	ErrTxAborted = rt.ErrTxAborted
@@ -105,7 +105,8 @@ type CommitError = rt.CommitError
 
 // TxFailedError is the error of a transaction that can only be rolled back: every sqlgen statement refused
 // in it returns it, and so does the InTx that would otherwise have committed. Aborted says that the database
-// aborted the transaction; otherwise a joined InTx or PipelineTx failed. It unwraps to the first cause.
+// aborted the transaction; otherwise a pipeline or a joined InTx / PipelineTx in it failed. It unwraps to the
+// first cause.
 type TxFailedError = rt.TxFailedError
 
 // PipelineRanError is the error of an operation queued on a pipeline that already ran;

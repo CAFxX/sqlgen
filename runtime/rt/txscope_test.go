@@ -163,51 +163,75 @@ func TestRowsErrorsAreObserved(t *testing.T) {
 	}
 }
 
-// A pipeline flushed in a scope through a wrapped connector: a server error dooms the scope; a failed assertion,
-// the application's Abort (whatever it wraps) and a failure to describe the batch do not.
+// A pipeline flushed through a wrapped connector. In a transaction InTx manages any failure dooms it, and a
+// swallowed failure is retried exactly when a returned one would be; only the database's errors count as an
+// abort. A transaction the caller began is doomed by those only.
 func TestWirePipelineInScope(t *testing.T) {
 	serialization := &mockError{msg: "serialize", sqlState: "40001"}
+	assertion := &AssertionError{}
+	unique := &mockError{msg: "the application's", sqlState: "23505"}
+	transient := &mockError{msg: "the application's, typed", sqlState: "40001"}
+	aborted := func(_ context.Context, ops []PipelineOp) error { return ops[len(ops)-1].AbortErr }
 	for name, tc := range map[string]struct {
 		handler  func(context.Context, []PipelineOp) error
 		abort    error
-		doomed   bool
+		cause    error
+		server   bool
 		attempts int
 	}{
-		"server error": {handler: func(context.Context, []PipelineOp) error { return serialization }, doomed: true, attempts: 3},
-		"assertion":    {handler: func(context.Context, []PipelineOp) error { return &AssertionError{} }, attempts: 1},
-		"abort": {
-			abort:    &mockError{msg: "the application's", sqlState: "23505"},
-			handler:  func(_ context.Context, ops []PipelineOp) error { return ops[len(ops)-1].AbortErr },
-			attempts: 1,
-		},
+		"server error":     {handler: func(context.Context, []PipelineOp) error { return serialization }, cause: serialization, server: true, attempts: 3},
+		"assertion":        {handler: func(context.Context, []PipelineOp) error { return assertion }, cause: assertion, attempts: 1},
+		"abort":            {abort: unique, handler: aborted, cause: unique, attempts: 1},
+		"abort, retryable": {abort: transient, handler: aborted, cause: transient, attempts: 3},
 	} {
-		t.Run(name, func(t *testing.T) {
-			cfg := &mockDriverConfig{enableWire: true, wireHandler: tc.handler}
-			db, cache := newWireTxDB(t, cfg)
-			attempts := 0
-			var flush, later error
-			err := RunTxWithRetry(context.Background(), db, nil, nil, scopeTestRetry, func(s *TxStmtCache) error {
-				attempts++
-				p := NewPipeline(context.Background(), db, cache, s, false, EnginePostgres)
-				queueTestExec(p)
-				if tc.abort != nil {
-					p.Abort(tc.abort)
+		for _, managed := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/managed %v", name, managed), func(t *testing.T) {
+				cfg := &mockDriverConfig{enableWire: true, wireHandler: tc.handler}
+				db, cache := newWireTxDB(t, cfg)
+				attempts := 0
+				var flush, later error
+				body := func(s *TxStmtCache) error {
+					attempts++
+					p := NewPipeline(context.Background(), db, cache, s, false, EnginePostgres)
+					queueTestExec(p)
+					if tc.abort != nil {
+						p.Abort(tc.abort)
+					}
+					flush = p.Flush()
+					p = NewPipeline(context.Background(), db, cache, s, false, EnginePostgres)
+					queueTestExec(p)
+					cfg.wireHandler = nil
+					later = p.Flush()
+					cfg.wireHandler = tc.handler
+					return nil
 				}
-				flush = p.Flush()
-				p = NewPipeline(context.Background(), db, cache, s, false, EnginePostgres)
-				queueTestExec(p)
-				cfg.wireHandler = nil
-				later = p.Flush()
-				cfg.wireHandler = tc.handler
-				return nil
+				var err error
+				if managed {
+					err = RunTxWithRetry(context.Background(), db, nil, nil, scopeTestRetry, body)
+				} else {
+					tx, berr := db.BeginTx(context.Background(), nil)
+					if berr != nil {
+						t.Fatal(berr)
+					}
+					defer func() { _ = tx.Rollback() }()
+					s := NewTxStmtCache(tx)
+					defer func() { _ = s.Close() }()
+					err = body(s)
+				}
+				want := 1
+				if managed {
+					want = tc.attempts
+				}
+				if !errors.Is(flush, tc.cause) || attempts != want {
+					t.Fatalf("flush = %v, attempts = %d, want %d", flush, attempts, want)
+				}
+				doomed := managed || tc.server
+				if doomed != errors.Is(later, ErrTxRollbackOnly) || !doomed && later != nil || tc.server != errors.Is(later, ErrTxAborted) ||
+					managed != errors.Is(err, tc.cause) || !managed && err != nil {
+					t.Fatalf("later = %v, scope = %v", later, err)
+				}
 			})
-			if flush == nil || attempts != tc.attempts {
-				t.Fatalf("flush = %v, attempts = %d, want %d", flush, attempts, tc.attempts)
-			}
-			if tc.doomed != errors.Is(later, ErrTxAborted) || tc.doomed != errors.Is(err, serialization) {
-				t.Fatalf("later = %v, scope = %v, doomed want %v", later, err, tc.doomed)
-			}
-		})
+		}
 	}
 }
 
@@ -302,7 +326,7 @@ func TestSQLiteIsAskedWhetherTheTransactionSurvived(t *testing.T) {
 			_ = s.Observe(EngineSQLite, cause)
 			return nil
 		})
-		if cause == nil || errors.Is(err, ErrTxAborted) != gone || errors.Is(err, cause) != gone {
+		if cause == nil || !gone && err != nil || errors.Is(err, ErrTxAborted) != gone || errors.Is(err, cause) != gone {
 			t.Errorf("id %d: cause = %v, scope = %v", id, cause, err)
 		}
 	}
@@ -320,7 +344,7 @@ func TestPanicInJoinedScopeIsTheCause(t *testing.T) {
 			return RunTxWithRetry(context.Background(), db, s, nil, nil, func(*TxStmtCache) error { panic(value) })
 		})
 		// the outer callback recovered and returned its zero result
-		want := fmt.Sprintf("sqlgen: the transaction can only be rolled back, a joined InTx or PipelineTx failed: sqlgen: a joined transaction scope panicked: %v", value)
+		want := fmt.Sprintf("sqlgen: the transaction can only be rolled back, a pipeline or a joined scope in it failed: sqlgen: a joined transaction scope panicked: %v", value)
 		if cause, ok := value.(error); !errors.Is(err, ErrTxRollbackOnly) || ok && !errors.Is(err, cause) || err.Error() != want {
 			t.Errorf("err = %v, want %s", err, want)
 		}

@@ -17,6 +17,150 @@ import (
 
 var quickRetry = runtime.WithTxRetry(runtime.TxRetryPolicy{MaxRetries: 3, BaseDelay: 1, MaxDelay: time.Microsecond})
 
+// A failed pipeline has no results, so in a transaction sqlgen manages it must not leave anything committable:
+// every way Flush can fail makes the transaction rollback-only, whether or not something was sent.
+func TestFailedPipelineDoomsAManagedTransaction(t *testing.T) {
+	errAbort := errors.New("changed my mind")
+	type scope struct {
+		ctx context.Context
+		o   *a.Queries
+		cat *b.Queries
+	}
+	pipe := func(s scope) *a.Pipeline {
+		p := s.o.Pipeline(s.ctx)
+		p.Touch("partial", 2)
+		return p
+	}
+	for name, fail := range map[string]func(s scope) error{
+		"assertion": func(s scope) error {
+			p := pipe(s)
+			p.Touch("nobody", 99).AssertRows(1)
+			return p.Flush()
+		},
+		"abort": func(s scope) error {
+			p := pipe(s)
+			p.Abort(errAbort)
+			return p.Flush()
+		},
+		"statement error": func(s scope) error {
+			p := pipe(s)
+			p.Touch("refused", 3)
+			return p.Flush()
+		},
+		"unresolved value": func(s scope) error {
+			p := pipe(s)
+			p.SetGrp(p.GetGrp(99).Arg(), 3)
+			return p.Flush()
+		},
+		"build error, nothing sent": func(s scope) error {
+			p := pipe(s)
+			p.SetGrp(s.o.Pipeline(s.ctx).GetGrp(1).Arg(), 3) // a value of another pipeline
+			return p.Flush()
+		},
+		"Flush on an If arm": func(s scope) (err error) {
+			p := pipe(s)
+			p.If(p.GetGrp(1).Found(), func(arm *a.Pipeline) { err = arm.Flush() })
+			return err // the pipeline itself is never flushed
+		},
+		"canceled context": func(s scope) error {
+			ctx, cancel := context.WithCancel(s.ctx)
+			cancel()
+			p := s.o.Pipeline(ctx)
+			p.Touch("partial", 2)
+			return p.Flush()
+		},
+		"queued after Flush": func(s scope) error {
+			p := pipe(s)
+			if err := p.Flush(); err != nil {
+				return nil
+			}
+			p.Touch("too late", 3)
+			return p.Flush()
+		},
+		"another package's pipeline": func(s scope) error {
+			p := s.cat.Pipeline(s.ctx)
+			p.Touch("partial", 2).AssertRows(2)
+			return p.Flush()
+		},
+		"Flush on a WrapPipeline view": func(s scope) error {
+			return b.WrapPipeline(pipe(s).Runtime()).Flush() // the owner never flushes
+		},
+		"swallowed inside a joined InTx": func(s scope) error {
+			var flush error
+			err := s.o.InTx(s.ctx, nil, func(j *a.Queries) error {
+				p := j.Pipeline(s.ctx)
+				p.Abort(errAbort)
+				flush = p.Flush()
+				return nil
+			})
+			if !errors.Is(err, flush) {
+				return nil
+			}
+			return flush
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := openDB(t)
+			if _, err := db.Exec(`CREATE TRIGGER refuse BEFORE UPDATE ON items WHEN new.name = 'refused'
+				BEGIN SELECT RAISE(ABORT, 'refused'); END`); err != nil {
+				t.Fatal(err)
+			}
+			qa, qb := a.New(db), b.New(db)
+			ctx := context.Background()
+			var first, later error
+			attempts := 0
+			err := qa.InTx(ctx, nil, func(o *a.Queries) error {
+				attempts++
+				cat := qb.WithTx(o.Tx())
+				defer cat.Close()
+				if _, err := o.Touch(ctx, "outer", 1); err != nil {
+					return err
+				}
+				first = fail(scope{ctx, o, cat}) // swallowed
+				_, later = cat.Touch(ctx, "later", 3)
+				return nil
+			}, quickRetry)
+			if first == nil || !errors.Is(later, runtime.ErrTxRollbackOnly) || errors.Is(later, runtime.ErrTxAborted) || !errors.Is(later, first) {
+				t.Errorf("first = %v, later statement = %v: want it refused, wrapping the first cause", first, later)
+			}
+			if !errors.Is(err, runtime.ErrTxRollbackOnly) || !errors.Is(err, first) || attempts != 1 {
+				t.Errorf("scope: err = %v after %d attempts, want one that wraps %v", err, attempts, first)
+			}
+			if n1, n2, n3 := nameOf(t, db, 1), nameOf(t, db, 2), nameOf(t, db, 3); n1 != "x" || n2 != "y" || n3 != "z" {
+				t.Errorf("names = %q %q %q: a rollback-only transaction committed", n1, n2, n3)
+			}
+		})
+	}
+}
+
+// A transaction the caller began is the caller's to commit: a failed pipeline in it leaves it usable.
+func TestFailedPipelineLeavesAUserTransactionUsable(t *testing.T) {
+	db := openDB(t)
+	ctx := context.Background()
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	q := a.New(db).WithTx(tx)
+	defer q.Close()
+	p := q.Pipeline(ctx)
+	p.Touch("partial", 2)
+	p.Touch("nobody", 99).AssertRows(1)
+	if err := p.Flush(); !errors.Is(err, runtime.ErrAssertionFailed) {
+		t.Fatalf("flush: %v", err)
+	}
+	if _, err := q.Touch(ctx, "later", 3); err != nil {
+		t.Fatalf("the transaction is the caller's: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if n2, n3 := nameOf(t, db, 2), nameOf(t, db, 3); n2 != "partial" || n3 != "later" {
+		t.Errorf("names = %q %q", n2, n3)
+	}
+}
+
 // An application error is never retried, whatever it looks like: *url.Error is a net.Error, a decoder returns
 // io.EOF, and a message may quote a database's. Re-running the closure would repeat its external effects.
 func TestApplicationErrorsAreNotRetried(t *testing.T) {
@@ -161,6 +305,15 @@ func TestServerAbortedTransactionIsNotUsedAgain(t *testing.T) {
 	}
 }
 
+// sqliteCode is the primary SQLite result code of err, 0 when it has none.
+func sqliteCode(err error) int {
+	var e interface{ Code() int }
+	if !errors.As(err, &e) {
+		return 0
+	}
+	return e.Code() & 0xFF
+}
+
 // SQLITE_BUSY undoes the statement and leaves the transaction open: swallowed, the scope goes on and commits;
 // returned, it is retried.
 func TestSQLiteBusyStatementKeepsTheTransaction(t *testing.T) {
@@ -218,7 +371,7 @@ func TestSQLiteBusyStatementKeepsTheTransaction(t *testing.T) {
 		if returned {
 			want, wantAttempts = "retried", 2
 		}
-		if busy == nil || err != nil || attempts != wantAttempts || nameOf(t, db, 1) != want {
+		if sqliteCode(busy) != 5 /* SQLITE_BUSY */ || err != nil || attempts != wantAttempts || nameOf(t, db, 1) != want {
 			t.Errorf("returned %v: busy = %v, scope = %v after %d attempts, name %q", returned, busy, err, attempts, nameOf(t, db, 1))
 		}
 	}

@@ -21,6 +21,7 @@ type scopeOps struct {
 	bump     func(id int64) error    // one plain statement: UPDATE ... WHERE id
 	insert   func(id int64) error    // one plain statement
 	pipeBump func(id int64) error    // the same UPDATE, as a pipeline flushed in the scope
+	guard    func(id int64) error    // pipeBump with an assertion that the row exists
 	get      func(id int64) error    // a single-row SELECT
 	iterate  func(ids []int64) error // a streamed SELECT: the error ends the iteration
 }
@@ -42,6 +43,7 @@ func newScopeRunner(t *testing.T, e engine, db *sql.DB) scopeRunner {
 						return err
 					},
 					pipeBump: func(id int64) error { p := tq.Pipeline(ctx); p.AddScoreOne(1, id); return p.Flush() },
+					guard:    func(id int64) error { p := tq.Pipeline(ctx); p.AddScoreOne(1, id).AssertRows(1); return p.Flush() },
 					get:      func(id int64) error { _, err := tq.GetItem(ctx, id); return err },
 					iterate: func(ids []int64) (err error) {
 						for _, e := range tq.ItemsByIDsSeq(ctx, ids) {
@@ -65,6 +67,7 @@ func newScopeRunner(t *testing.T, e engine, db *sql.DB) scopeRunner {
 					return err
 				},
 				pipeBump: func(id int64) error { p := tq.Pipeline(ctx); p.AddScoreOne(1, id); return p.Flush() },
+				guard:    func(id int64) error { p := tq.Pipeline(ctx); p.AddScoreOne(1, id).AssertRows(1); return p.Flush() },
 				get:      func(id int64) error { _, err := tq.GetItem(ctx, id); return err },
 				iterate: func(ids []int64) (err error) {
 					for _, e := range tq.ItemsByIDsSeq(ctx, ids) {
@@ -108,6 +111,7 @@ func TestRealEngineTxScope(t *testing.T) {
 			{"swallowed conflict is retried", testSwallowedConflictRetriesTheScope},
 			{"returned raw conflict is retried", testRawConflictReturnedIsRetried},
 			{"swallowed statement errors", testSwallowedStatementErrors},
+			{"swallowed pipeline guard", testSwallowedPipelineGuardDoomsTheScope},
 			{"MariaDB snapshot conflict", testMariaDBSnapshotConflictAbortsTheScope},
 		} {
 			t.Run(c.name, func(t *testing.T) {
@@ -287,6 +291,32 @@ func testRawConflictReturnedIsRetried(t *testing.T, e engine, db *sql.DB) {
 // Errors that only undo their statement leave the transaction usable: a duplicate key on the MySQL family, and
 // its lock wait timeout unless the server runs with innodb_rollback_on_timeout. On PostgreSQL every error
 // aborts the transaction: swallowed, the scope fails with it instead of "commit resulted in rollback".
+// A failed assertion is not the database's error and aborts nothing on the server, yet InTx must not commit a
+// scope in which a pipeline failed, on the sequential path or through the wire driver.
+func testSwallowedPipelineGuardDoomsTheScope(t *testing.T, e engine, plain *sql.DB) {
+	for _, wire := range []bool{false, true} {
+		run := newScopeRunner(t, e, openScopeDB(t, e, plain, os.Getenv(e.env), wire))
+		attempts := 0
+		var first, later error
+		err := run(ctxT(t), nil, func(o scopeOps) error {
+			attempts++
+			if err := o.bump(1); err != nil {
+				return err
+			}
+			first = o.guard(999)
+			later = o.insert(100)
+			return nil
+		}, scopeRetry)
+		if !errors.Is(first, runtime.ErrAssertionFailed) || !errors.Is(later, runtime.ErrTxRollbackOnly) || errors.Is(later, runtime.ErrTxAborted) ||
+			!errors.Is(err, first) || attempts != 1 {
+			t.Fatalf("wire %v: guard = %v, later = %v, scope = %v after %d attempts", wire, first, later, err, attempts)
+		}
+		if s1, _, n := scoreAndCount(t, plain, 100); s1 != 0 || n != 0 {
+			t.Fatalf("wire %v: a rollback-only scope left score(1) = %d, late rows = %d", wire, s1, n)
+		}
+	}
+}
+
 func testSwallowedStatementErrors(t *testing.T, e engine, db *sql.DB) {
 	run := newScopeRunner(t, e, db)
 	ctx := ctxT(t)
