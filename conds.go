@@ -274,6 +274,15 @@ func condQuoted(s string, i int, family string) (int, error) {
 	return i, nil
 }
 
+// stmtSkip returns the end of the comment, string literal or quoted identifier that starts at s[i], in the SQL
+// of a statement or of a condition, or i when none starts there.
+func stmtSkip(s string, i int, family string) int {
+	if j, err := condQuoted(s, i, family); err == nil && j != i {
+		return j
+	}
+	return condLexMode(family).skip(s, i)
+}
+
 // checkCondText rejects text that cannot be written as a column of the statement, whatever it means: an open
 // quote or parenthesis, a comment, a semicolon, a parameter not written :name:type. It reads the text as
 // written in sqlgen.yaml, before the statement parser does.
@@ -460,7 +469,7 @@ var aggregateNames = setOf("count", "sum", "avg", "min", "max", "total", "string
 func condClose(s string, open int, family string) (end int, comma bool) {
 	depth := 0
 	for i := open; i < len(s); {
-		if j, _ := condQuoted(s, i, family); j != i {
+		if j := stmtSkip(s, i, family); j != i {
 			i = j
 			continue
 		}
@@ -501,7 +510,7 @@ func nextWord(s string, i int) (string, int) {
 // built-in aggregates only.
 func aggregateCall(s, family string) (string, bool) {
 	for i := 0; i < len(s); {
-		if j, err := condQuoted(s, i, family); err == nil && j != i {
+		if j := stmtSkip(s, i, family); j != i {
 			i = j
 			continue
 		}
@@ -551,9 +560,9 @@ func statementAggregates(spec StatementSpec, cs *compiledStmt, family string) bo
 			return true
 		}
 	}
-	mode, depth, prev := condLexMode(family), 0, ""
+	depth, prev := 0, ""
 	for i := 0; i < len(spec.SQL); {
-		if j := mode.skip(spec.SQL, i); j != i {
+		if j := stmtSkip(spec.SQL, i, family); j != i {
 			i = j
 			continue
 		}

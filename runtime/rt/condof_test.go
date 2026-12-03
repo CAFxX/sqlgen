@@ -26,8 +26,12 @@ func TestCondOfRendersLikeWhereCol(t *testing.T) {
 		pb.If(cb, func(*Pipeline) {})
 		pa.syncOpsFromPtrs()
 		pb.syncOpsFromPtrs()
-		renderPipelineBatch(context.Background(), nil, dialect, nil, pa.ops)
-		renderPipelineBatch(context.Background(), nil, dialect, nil, pb.ops)
+		if err := renderPipelineBatch(context.Background(), nil, dialect, nil, pa.ops); err != nil {
+			t.Fatal(err)
+		}
+		if err := renderPipelineBatch(context.Background(), nil, dialect, nil, pb.ops); err != nil {
+			t.Fatal(err)
+		}
 		if pa.ops[1].SQL != pb.ops[1].SQL || !reflect.DeepEqual(pa.ops[1].Args, pb.ops[1].Args) {
 			t.Fatalf("dialect %v: test primitive %q %v, CondOf %q %v", dialect, pa.ops[1].SQL, pa.ops[1].Args, pb.ops[1].SQL, pb.ops[1].Args)
 		}
