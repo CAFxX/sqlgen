@@ -166,6 +166,21 @@ Write parameters as `:name:type` and let `sqlgen` emit the engine's placeholders
 - Square brackets are an identifier quote on SQLite only (`[total]`: the text inside is not SQL). On PostgreSQL, CockroachDB, MySQL and MariaDB they are the array constructor and subscripts, so a placeholder inside them is a placeholder: `ARRAY[:a, :b]`, `ids = ARRAY[CAST(:root AS bigint)]`, `tags[1] = :tag`.
 - A tuple slice (`:rows:[]T(...)`) expands to a comma-separated list of parenthesised rows, so it is only accepted after `VALUES` or inside `IN (...)`; anywhere else (`WHERE x = :rows:[]T(...)`) is an error.
 
+#### Comments and strings are read as the server reads them
+
+`sqlgen` finds parameters only outside comments, string literals and quoted identifiers, and it reads those as the engine of the `dialect:` does: `:name:type` inside one is text, never a parameter, and one outside them is always a parameter.
+- MySQL / MariaDB (and TiDB): `#` starts a comment, `--` starts one only before a blank or a control character (`1--:x` subtracts), a backslash escapes the next character in `'...'` and `"..."` (which is a string), and `/* */` does not nest.
+- PostgreSQL / CockroachDB: `/* */` nests, `E'...'` has backslash escapes, `$tag$...$tag$` is a string; `#` is an operator.
+- SQLite: `[name]` is a quoted identifier, a backslash is an ordinary character.
+
+Text whose meaning depends on the server's settings or version is a generate-time error that says how to rewrite it, because a setting could make the server see a parameter where `sqlgen` saw text (on the MySQL flavor of the single-round-trip pipeline, which writes values into the SQL, that would be SQL injection):
+- a MySQL string with a backslash before a quote, which ends elsewhere under `NO_BACKSLASH_ESCAPES` (`'it\'s'`: write `'it''s'`) or, for `"..."`, under `ANSI_QUOTES`;
+- a PostgreSQL standard string with a backslash before a quote, which ends elsewhere with `standard_conforming_strings` off (`'C:\'`: write `E'C:\\'`);
+- a MySQL executable comment or optimizer hint (`/*! */`, `/*M! */`, `/*T! */`, `/*+ */`) that holds a quote, a backslash, a comment or a parameter (`/*+ INDEX(t i) */` is fine);
+- a PostgreSQL dollar-quoted string glued to a number (`1$q$...$q$`: put a space before it).
+
+The generator then renders every statement the way the runtime does (each optional block on and off, collections, conditions) and reads the result again: the text around a parameter or an optional block must not join into a comment, a string or a quoted identifier (`2 -{?F:- 1}` would become `2 -- 1`, a comment; on MySQL a parameter right next to a quote, a backslash or an `@`, as in `'x':p:string`, would join the inlined value with it). A line comment at the end of a statement is ended with a line break, so what the runtime writes after the statement is never in it.
+
 ### Engine support
 
 | Feature | PostgreSQL | CockroachDB | YugabyteDB | SQLite | MySQL | MariaDB | TiDB |
