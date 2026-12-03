@@ -1,0 +1,422 @@
+package rt
+
+// A transaction scope is the state shared by everything sqlgen runs on one *sql.Tx: the *Queries of an InTx
+// callback, the WithTx views of every generated package, their pipelines and the InTx / PipelineTx scopes
+// joined to it. It remembers that the transaction can only be rolled back, either because the server aborted
+// it or because a joined scope failed, and which errors sqlgen's own statements returned, so that a retry is
+// only ever asked for by the database.
+
+import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"reflect"
+	stdruntime "runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+	"weak"
+)
+
+var (
+	// ErrTxRollbackOnly is matched (errors.Is) by every *TxFailedError: the transaction can only be rolled
+	// back. sqlgen sends nothing more in it and does not commit it.
+	ErrTxRollbackOnly = errors.New("sqlgen: the transaction can only be rolled back")
+	// ErrTxAborted is matched (errors.Is) by the *TxFailedError of a transaction the database aborted: an error
+	// after which the server has rolled it back (MySQL deadlock) or refuses to go on (any PostgreSQL error).
+	ErrTxAborted = errors.New("sqlgen: the database aborted the transaction")
+)
+
+// TxFailedError is the error of a transaction that can only be rolled back: every sqlgen statement refused in
+// it returns it, and so does the InTx that would otherwise have committed. It unwraps to the first cause, so
+// errors.Is and errors.As reach it.
+type TxFailedError struct {
+	Cause   error // the first error that doomed the transaction
+	Aborted bool  // the database aborted it; false: a joined InTx or PipelineTx failed
+}
+
+func (e *TxFailedError) Error() string {
+	why := "a joined InTx or PipelineTx failed"
+	if e.Aborted {
+		why = "the database aborted it"
+	}
+	return "sqlgen: the transaction can only be rolled back, " + why + ": " + e.Cause.Error()
+}
+
+// Unwrap returns the first cause.
+func (e *TxFailedError) Unwrap() error { return e.Cause }
+
+// Is matches ErrTxRollbackOnly, and ErrTxAborted when the database aborted the transaction.
+func (e *TxFailedError) Is(target error) bool {
+	return target == ErrTxRollbackOnly || (e.Aborted && target == ErrTxAborted)
+}
+
+// maxOwnErrors bounds the errors a scope remembers for retry classification; a callback that swallows more
+// transient errors than this and then returns one of the oldest is not retried.
+const maxOwnErrors = 8
+
+type txScope struct {
+	failure atomic.Pointer[TxFailedError]
+	refs    int  // open TxStmtCaches; guarded by txScopes.mu
+	private bool // the runtime's own transaction around one pipeline: any error rolls it back at once
+
+	mu  sync.Mutex
+	own []error // transient errors sqlgen's statements returned in this transaction, oldest first
+}
+
+// txScopes maps a transaction to its scope, so that views made separately on one *sql.Tx share it.
+var txScopes = struct {
+	mu   sync.Mutex
+	live map[*sql.Tx]*txScope // transactions with an open TxStmtCache
+	// dead keeps the failure of a transaction whose views are all closed: a later view must not use it either.
+	dead map[weak.Pointer[sql.Tx]]*TxFailedError
+}{live: map[*sql.Tx]*txScope{}, dead: map[weak.Pointer[sql.Tx]]*TxFailedError{}}
+
+// acquireScope returns the scope of tx, using fresh when tx has none yet.
+func acquireScope(tx *sql.Tx, fresh *txScope) *txScope {
+	txScopes.mu.Lock()
+	defer txScopes.mu.Unlock()
+	s := txScopes.live[tx]
+	if s == nil {
+		s = fresh
+		if len(txScopes.dead) > 0 {
+			s.failure.Store(txScopes.dead[weak.Make(tx)])
+		}
+		txScopes.live[tx] = s
+	}
+	s.refs++
+	return s
+}
+
+func releaseScope(tx *sql.Tx, s *txScope) {
+	if s.private {
+		return
+	}
+	txScopes.mu.Lock()
+	defer txScopes.mu.Unlock()
+	if s.refs--; s.refs > 0 {
+		return
+	}
+	delete(txScopes.live, tx)
+	if f := s.failure.Load(); f != nil {
+		key := weak.Make(tx)
+		if _, known := txScopes.dead[key]; !known {
+			txScopes.dead[key] = f
+			stdruntime.AddCleanup(tx, forgetDeadTx, key)
+		}
+	}
+}
+
+func forgetDeadTx(key weak.Pointer[sql.Tx]) {
+	txScopes.mu.Lock()
+	delete(txScopes.dead, key)
+	txScopes.mu.Unlock()
+}
+
+// refusal returns the error with which tc's transaction refuses further work, nil while it is usable.
+func (tc *TxStmtCache) refusal() error {
+	if tc == nil || tc.scope == nil {
+		return nil
+	}
+	if f := tc.scope.failure.Load(); f != nil {
+		return f
+	}
+	return nil
+}
+
+func (s *txScope) fail(cause error, aborted bool) {
+	s.failure.CompareAndSwap(nil, &TxFailedError{Cause: cause, Aborted: aborted})
+}
+
+// Observe records err, the outcome of a statement of engine run in tc's transaction, and returns it. When the
+// error means that the server aborted the transaction, tc's scope refuses all further statements. Generated
+// code calls it where an error surfaces after the statement was sent (reading rows); tc may be nil.
+func (tc *TxStmtCache) Observe(engine Engine, err error) error {
+	if err != nil && tc != nil && tc.scope != nil {
+		tc.scope.observe(tc.tx, engine, err)
+	}
+	return err
+}
+
+func (s *txScope) observe(tx *sql.Tx, engine Engine, err error) {
+	if s.private || !isDatabaseError(err) {
+		return
+	}
+	if IsRetryableTxError(err, false) && !s.remember(err) {
+		return // already seen on its way up
+	}
+	if s.failure.Load() == nil && serverAbortedTx(tx, engine, err) {
+		s.fail(err, true)
+	}
+}
+
+// remember adds err to the scope's own errors; false when it is the latest one already.
+func (s *txScope) remember(err error) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if n := len(s.own); n > 0 && sameError(s.own[n-1], err) {
+		return false
+	}
+	if len(s.own) == maxOwnErrors {
+		s.own = append(s.own[:0], s.own[1:]...)
+	}
+	s.own = append(s.own, err)
+	return true
+}
+
+func (s *txScope) ownErrors() []error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]error(nil), s.own...)
+}
+
+func sameError(a, b error) bool {
+	t := reflect.TypeOf(a)
+	return t == reflect.TypeOf(b) && t.Comparable() && a == b
+}
+
+// isDatabaseError reports whether err, returned by one of sqlgen's database calls, can be the database's: not
+// an empty result, a use of a finished transaction, a canceled context (the driver closes a connection it
+// had to interrupt), database/sql's own complaint about arguments and scan destinations (whose text quotes
+// data) or one of the runtime's verdicts (a refusal, a failed assertion, an unresolved argument).
+func isDatabaseError(err error) bool {
+	if err == nil || errors.Is(err, sql.ErrNoRows) || errors.Is(err, sql.ErrTxDone) ||
+		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, ErrTxRollbackOnly) || errors.Is(err, ErrAssertionFailed) || errors.Is(err, ErrArgUnresolved) {
+		return false
+	}
+	return !strings.HasPrefix(err.Error(), "sql: ")
+}
+
+func isConnectionError(err error) bool {
+	if errors.Is(err, driver.ErrBadConn) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr)
+}
+
+// serverAbortedTx reports whether err means that the transaction tx is gone: rolled back by the server (so
+// that later statements would run on their own), refusing further statements, or lost with its connection.
+// Errors that only undo their statement report false.
+func serverAbortedTx(tx *sql.Tx, engine Engine, err error) bool {
+	if isConnectionError(err) {
+		return true
+	}
+	switch engine {
+	case EngineSQLite:
+		return sqliteRolledBack(tx)
+	case EngineMySQL, EngineMariaDB:
+		return mysqlAborted(tx, mysqlErrorNumber(err))
+	}
+	// PostgreSQL and CockroachDB: every error the server raises aborts the transaction block.
+	if sqlState(err) != "" {
+		return true
+	}
+	if engine == EnginePostgres || engine == EngineCockroachDB {
+		return IsRetryableTxError(err, false) // a driver that only has the message
+	}
+	return mysqlAborted(tx, mysqlErrorNumber(err)) // a descriptor without an engine
+}
+
+// mysqlAborted: the MySQL-family errors after which InnoDB (or TiDB) has rolled back the whole transaction.
+// Every other error undoes its statement only.
+func mysqlAborted(tx *sql.Tx, number int) bool {
+	switch number {
+	case 1213, // deadlock
+		1206,             // the lock table is full
+		1614,             // XA branch rolled back: deadlock
+		1020,             // MariaDB innodb_snapshot_isolation: record changed since last read
+		9007, 8022, 8028: // TiDB: write conflict, retryable KV error, schema changed
+		return true
+	case 1205: // lock wait timeout: the statement, unless the server runs with innodb_rollback_on_timeout
+		ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+		defer cancel()
+		var whole string
+		if err := tx.QueryRowContext(ctx, "SELECT @@innodb_rollback_on_timeout").Scan(&whole); err != nil {
+			return true // cannot tell: assume the worst
+		}
+		return whole != "0" && !strings.EqualFold(whole, "OFF")
+	}
+	return false
+}
+
+const probeTimeout = 5 * time.Second
+
+// sqliteRolledBack asks SQLite whether the failed statement took the transaction with it (SQLITE_FULL, IOERR,
+// NOMEM, BUSY, INTERRUPT may, ON CONFLICT ROLLBACK and RAISE(ROLLBACK) do): BEGIN only succeeds outside a
+// transaction. It leaves the connection as it found it.
+func sqliteRolledBack(tx *sql.Tx) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+	defer cancel()
+	_, err := tx.ExecContext(ctx, "BEGIN")
+	if err == nil {
+		_, _ = tx.ExecContext(ctx, "ROLLBACK")
+		return true
+	}
+	return !errors.Is(err, sql.ErrTxDone) && !strings.Contains(err.Error(), "within a transaction")
+}
+
+// walkErrors calls match on err and on everything it wraps until match returns true.
+func walkErrors(err error, match func(error) bool) bool {
+	if err == nil {
+		return false
+	}
+	if match(err) {
+		return true
+	}
+	switch w := err.(type) {
+	case interface{ Unwrap() error }:
+		return walkErrors(w.Unwrap(), match)
+	case interface{ Unwrap() []error }:
+		for _, e := range w.Unwrap() {
+			if walkErrors(e, match) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func sqlState(err error) string {
+	var st interface{ SQLState() string }
+	if errors.As(err, &st) {
+		return st.SQLState()
+	}
+	return ""
+}
+
+// driverField returns the integer field name of e when e is the type pkg.typ: the codes of a driver the
+// runtime does not import. Only used on error paths.
+func driverField(e error, pkg, typ, name string) (int, bool) {
+	v := reflect.ValueOf(e)
+	if v.Kind() != reflect.Pointer || v.IsNil() {
+		return 0, false
+	}
+	v = v.Elem()
+	if v.Kind() != reflect.Struct || v.Type().PkgPath() != pkg || v.Type().Name() != typ {
+		return 0, false
+	}
+	f := v.FieldByName(name)
+	if !f.IsValid() || !f.CanUint() {
+		return 0, false
+	}
+	return int(f.Uint()), true
+}
+
+// typedMySQLNumber is the MySQL error number e itself carries, 0 when it has none.
+func typedMySQLNumber(e error) int {
+	if num, ok := e.(interface{ Number() uint16 }); ok {
+		return int(num.Number())
+	}
+	n, _ := driverField(e, "github.com/go-sql-driver/mysql", "MySQLError", "Number")
+	return n
+}
+
+// mysqlErrorNumber is the MySQL error number of an error a MySQL-family statement returned.
+func mysqlErrorNumber(err error) (number int) {
+	if walkErrors(err, func(e error) bool {
+		if number = typedMySQLNumber(e); number == 0 {
+			if cd, ok := e.(interface{ Code() int }); ok {
+				number = cd.Code()
+			}
+		}
+		return number != 0
+	}) {
+		return number
+	}
+	msg := err.Error()
+	if i := strings.Index(msg, "Error "); i >= 0 {
+		digits := msg[i+len("Error "):]
+		if end := strings.IndexAny(digits, " :"); end > 0 {
+			number, _ = strconv.Atoi(digits[:end])
+		}
+	}
+	return number
+}
+
+// transientDatabaseCode reports whether err carries the typed code of a database driver for a transient
+// failure. It is the only evidence accepted from an error sqlgen did not produce itself: message texts,
+// connection errors and bare Code methods occur in errors that have nothing to do with the database.
+func transientDatabaseCode(err error) bool {
+	return walkErrors(err, func(e error) bool {
+		if st, ok := e.(interface{ SQLState() string }); ok {
+			switch st.SQLState() {
+			case "40001", "40P01", "55P03":
+				return true
+			}
+		}
+		if retryableMySQLNumber(typedMySQLNumber(e)) {
+			return true
+		}
+		cd, ok := e.(interface{ Code() int })
+		if !ok {
+			return false
+		}
+		t := reflect.TypeOf(e)
+		if t.Kind() == reflect.Pointer {
+			t = t.Elem()
+		}
+		low := cd.Code() & 0xFF
+		return t.PkgPath() == "modernc.org/sqlite" && (low == 5 || low == 6)
+	})
+}
+
+// retryableAttempt reports whether a transaction attempt that ended with err may be run again. Only the
+// database can ask for that: err carries a driver's typed code of a transient failure, or reaches one of own,
+// the errors the attempt's own begin, statements or commit returned, which IsRetryableTxError classifies,
+// connection errors and message texts included. Everything else is the application's and is final.
+func retryableAttempt(err error, duringCommit bool, own []error) bool {
+	if err == nil || neverRetried(err) {
+		return false
+	}
+	if transientDatabaseCode(err) {
+		return true
+	}
+	for _, o := range own {
+		if errors.Is(err, o) && IsRetryableTxError(o, duringCommit) {
+			return true
+		}
+	}
+	return false
+}
+
+// runJoined runs fn as a scope that joins tc's transaction. A failure (an error or a panic) makes the whole
+// transaction rollback-only: the scope has no savepoint, so its partial writes cannot be undone on their own.
+func (tc *TxStmtCache) runJoined(fn func() error) (err error) {
+	if err := tc.refusal(); err != nil {
+		return err
+	}
+	returned := false
+	defer func() {
+		if returned {
+			return
+		}
+		r := recover()
+		if r == nil { // runtime.Goexit
+			tc.scope.fail(errors.New("sqlgen: a joined transaction scope did not return"), false)
+			return
+		}
+		cause, ok := r.(error)
+		if ok {
+			cause = fmt.Errorf("sqlgen: a joined transaction scope panicked: %w", cause)
+		} else {
+			cause = fmt.Errorf("sqlgen: a joined transaction scope panicked: %v", r)
+		}
+		tc.scope.fail(cause, false)
+		panic(r)
+	}()
+	err = fn()
+	returned = true
+	if err != nil {
+		tc.scope.fail(err, false)
+		return err
+	}
+	return tc.refusal() // fn swallowed what doomed the transaction
+}

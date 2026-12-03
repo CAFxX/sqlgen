@@ -14,7 +14,7 @@ import (
 )
 
 // The runtime contract this file was generated for: it does not compile against another.
-const _ = rt.GeneratedCodeV2
+const _ = rt.GeneratedCodeV3
 
 const sqlDialect = rt.DialectQuestion
 const sqlEngine = rt.EngineSQLite
@@ -449,7 +449,7 @@ func (q *Queries) GetInventoryBySKUsSeq(ctx context.Context, keys []SKUKey, sele
 		firstChunk := q.cache.PlanBatchChunk(descGetInventoryBySKUs.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var ms *rt.ManagedStmt
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -486,7 +486,7 @@ func (q *Queries) GetInventoryBySKUsSeq(ctx context.Context, keys []SKUKey, sele
 			var item InventoryItem
 			for sqlRows.Next() {
 				if err := scanGetInventoryBySKUsRow(sqlRows, &item, colMask, chunkP); err != nil {
-					rt.ReleaseRows(&sqlRows, &ms)
+					rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 					yield(zero, err)
 					return
 				}
@@ -495,7 +495,7 @@ func (q *Queries) GetInventoryBySKUsSeq(ctx context.Context, keys []SKUKey, sele
 				}
 			}
 			err = sqlRows.Err()
-			rt.ReleaseRows(&sqlRows, &ms)
+			rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 			if err != nil {
 				yield(zero, err)
 				return
@@ -850,11 +850,11 @@ func (q *Queries) StreamFulfilledOrdersSeq(ctx context.Context, cutoffTs int64, 
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item FulfilledOrder
 		for sqlRows.Next() {
 			if err := scanStreamFulfilledOrdersRow(sqlRows, &item, colMask, p); err != nil {
-				rt.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -863,7 +863,7 @@ func (q *Queries) StreamFulfilledOrdersSeq(ctx context.Context, cutoffTs int64, 
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}

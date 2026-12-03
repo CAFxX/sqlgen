@@ -12,7 +12,7 @@ import (
 )
 
 // The runtime contract this file was generated for: it does not compile against another.
-const _ = rt.GeneratedCodeV2
+const _ = rt.GeneratedCodeV3
 
 const sqlDialect = rt.DialectQuestion
 const sqlEngine = rt.EngineSQLite
@@ -345,11 +345,11 @@ func (q *Queries) ListItemsSeq(ctx context.Context, ids runtime.Query, selectCol
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item Item
 		for sqlRows.Next() {
 			if err := scanListItemsRow(sqlRows, &item, colMask, p); err != nil {
-				rt.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -358,7 +358,7 @@ func (q *Queries) ListItemsSeq(ctx context.Context, ids runtime.Query, selectCol
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -728,7 +728,7 @@ func (q *Queries) GetItem(ctx context.Context, id int64, selectCols ...GetItemCo
 		return zero, err
 	}
 	var item Item
-	err = scanGetItemRow(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanGetItemRow(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -845,7 +845,7 @@ func (q *Queries) GetGrp(ctx context.Context, id int64) (int64, error) {
 		return zero, err
 	}
 	var item int64
-	err = scanGetGrpRow(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanGetGrpRow(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err

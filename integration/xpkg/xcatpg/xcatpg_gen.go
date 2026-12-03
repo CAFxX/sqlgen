@@ -11,7 +11,7 @@ import (
 )
 
 // The runtime contract this file was generated for: it does not compile against another.
-const _ = rt.GeneratedCodeV2
+const _ = rt.GeneratedCodeV3
 
 const sqlDialect = rt.DialectDollar
 const sqlEngine = rt.EnginePostgres
@@ -407,7 +407,7 @@ func (q *Queries) Stock(ctx context.Context, sku string) (int64, error) {
 		return zero, err
 	}
 	var item int64
-	err = scanStockRow(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanStockRow(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err

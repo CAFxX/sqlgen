@@ -14,7 +14,7 @@ import (
 )
 
 // The runtime contract this file was generated for: it does not compile against another.
-const _ = rt.GeneratedCodeV2
+const _ = rt.GeneratedCodeV3
 
 const sqlDialect = rt.DialectDollar
 const sqlEngine = rt.EnginePostgres
@@ -348,7 +348,7 @@ func (q *Queries) OpenSeller(ctx context.Context, tenantID int64, partyID int64,
 		return zero, err
 	}
 	var item int64
-	err = scanOpenSellerRow(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanOpenSellerRow(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -910,7 +910,7 @@ func (q *Queries) GetSeller(ctx context.Context, parties runtime.Query, tenantID
 		return zero, err
 	}
 	var item Seller
-	err = scanGetSellerRow(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanGetSellerRow(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1166,11 +1166,11 @@ func (q *Queries) ListSellersSeq(ctx context.Context, p ListSellersParams) iter.
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item SellerSummary
 		for sqlRows.Next() {
 			if err := scanListSellersRow(sqlRows, &item, colMask, p); err != nil {
-				rt.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -1179,7 +1179,7 @@ func (q *Queries) ListSellersSeq(ctx context.Context, p ListSellersParams) iter.
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -1342,11 +1342,11 @@ func (q *Queries) SellerListingCountsSeq(ctx context.Context, tenantID int64, se
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item StateCount
 		for sqlRows.Next() {
 			if err := scanSellerListingCountsRow(sqlRows, &item, colMask, p); err != nil {
-				rt.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -1355,7 +1355,7 @@ func (q *Queries) SellerListingCountsSeq(ctx context.Context, tenantID int64, se
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -1534,11 +1534,11 @@ func (q *Queries) ImportListingsSeq(ctx context.Context, tenantID int64, sellerI
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item ListingRef
 		for sqlRows.Next() {
 			if err := scanImportListingsRow(sqlRows, &item, colMask, p); err != nil {
-				rt.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -1547,7 +1547,7 @@ func (q *Queries) ImportListingsSeq(ctx context.Context, tenantID int64, sellerI
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -1740,7 +1740,7 @@ func (q *Queries) GetListing(ctx context.Context, tenantID int64, id int64, sele
 		return zero, err
 	}
 	var item Listing
-	err = scanGetListingRow(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanGetListingRow(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -2013,11 +2013,11 @@ func (q *Queries) PublishListingsSeq(ctx context.Context, tenantID int64, ids []
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item PublishedListing
 		for sqlRows.Next() {
 			if err := scanPublishListingsRow(sqlRows, &item, colMask, p); err != nil {
-				rt.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -2026,7 +2026,7 @@ func (q *Queries) PublishListingsSeq(ctx context.Context, tenantID int64, ids []
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -2194,11 +2194,11 @@ func (q *Queries) PublishBlockersSeq(ctx context.Context, tenantID int64, id int
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item PublishBlocker
 		for sqlRows.Next() {
 			if err := scanPublishBlockersRow(sqlRows, &item, colMask, p); err != nil {
-				rt.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -2207,7 +2207,7 @@ func (q *Queries) PublishBlockersSeq(ctx context.Context, tenantID int64, id int
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -2632,11 +2632,11 @@ func (q *Queries) StorefrontListingsSeq(ctx context.Context, p StorefrontListing
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item StorefrontListing
 		for sqlRows.Next() {
 			if err := scanStorefrontListingsRow(sqlRows, &item, colMask, p); err != nil {
-				rt.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -2645,7 +2645,7 @@ func (q *Queries) StorefrontListingsSeq(ctx context.Context, p StorefrontListing
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}

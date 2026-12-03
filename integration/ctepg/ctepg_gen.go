@@ -12,7 +12,7 @@ import (
 )
 
 // The runtime contract this file was generated for: it does not compile against another.
-const _ = rt.GeneratedCodeV2
+const _ = rt.GeneratedCodeV3
 
 const sqlDialect = rt.DialectDollar
 const sqlEngine = rt.EnginePostgres
@@ -309,11 +309,11 @@ func (q *Queries) InsReturningSeq(ctx context.Context, id int64, kParam string, 
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item KeyRow
 		for sqlRows.Next() {
 			if err := scanInsReturningRow(sqlRows, &item, colMask, p); err != nil {
-				rt.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -322,7 +322,7 @@ func (q *Queries) InsReturningSeq(ctx context.Context, id int64, kParam string, 
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -436,7 +436,7 @@ func (q *Queries) InsThenLog(ctx context.Context, id int64, kParam string, note 
 		return zero, err
 	}
 	var item int64
-	err = scanInsThenLogRow(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanInsThenLogRow(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -638,11 +638,11 @@ func (q *Queries) RecursiveInsSeq(ctx context.Context, first int64, last int64) 
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item IDRow
 		for sqlRows.Next() {
 			if err := scanRecursiveInsRow(sqlRows, &item, colMask, p); err != nil {
-				rt.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -651,7 +651,7 @@ func (q *Queries) RecursiveInsSeq(ctx context.Context, first int64, last int64) 
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -816,11 +816,11 @@ func (q *Queries) MatInsSeq(ctx context.Context, id int64, kParam string, select
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item MatRow
 		for sqlRows.Next() {
 			if err := scanMatInsRow(sqlRows, &item, colMask, p); err != nil {
-				rt.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -829,7 +829,7 @@ func (q *Queries) MatInsSeq(ctx context.Context, id int64, kParam string, select
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -1130,7 +1130,7 @@ func (q *Queries) InsRowsSeq(ctx context.Context, rows []NewA) iter.Seq2[IDRow, 
 		firstChunk := q.cache.PlanBatchChunk(descInsRows.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var ms *rt.ManagedStmt
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -1159,7 +1159,7 @@ func (q *Queries) InsRowsSeq(ctx context.Context, rows []NewA) iter.Seq2[IDRow, 
 			var item IDRow
 			for sqlRows.Next() {
 				if err := scanInsRowsRow(sqlRows, &item, colMask, chunkP); err != nil {
-					rt.ReleaseRows(&sqlRows, &ms)
+					rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 					yield(zero, err)
 					return
 				}
@@ -1168,7 +1168,7 @@ func (q *Queries) InsRowsSeq(ctx context.Context, rows []NewA) iter.Seq2[IDRow, 
 				}
 			}
 			err = sqlRows.Err()
-			rt.ReleaseRows(&sqlRows, &ms)
+			rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 			if err != nil {
 				yield(zero, err)
 				return
@@ -1299,11 +1299,11 @@ func (q *Queries) LexingSeq(ctx context.Context, id int64, kParam string) iter.S
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item IDRow
 		for sqlRows.Next() {
 			if err := scanLexingRow(sqlRows, &item, colMask, p); err != nil {
-				rt.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -1312,7 +1312,7 @@ func (q *Queries) LexingSeq(ctx context.Context, id int64, kParam string) iter.S
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -1517,7 +1517,7 @@ func (q *Queries) InsOrderedSeq(ctx context.Context, rows []NewA, selectCols ...
 		firstChunk := q.cache.PlanBatchChunk(descInsOrdered.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var ms *rt.ManagedStmt
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -1546,7 +1546,7 @@ func (q *Queries) InsOrderedSeq(ctx context.Context, rows []NewA, selectCols ...
 			var item KeyRow
 			for sqlRows.Next() {
 				if err := scanInsOrderedRow(sqlRows, &item, colMask, chunkP); err != nil {
-					rt.ReleaseRows(&sqlRows, &ms)
+					rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 					yield(zero, err)
 					return
 				}
@@ -1555,7 +1555,7 @@ func (q *Queries) InsOrderedSeq(ctx context.Context, rows []NewA, selectCols ...
 				}
 			}
 			err = sqlRows.Err()
-			rt.ReleaseRows(&sqlRows, &ms)
+			rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 			if err != nil {
 				yield(zero, err)
 				return
@@ -1734,7 +1734,7 @@ func (q *Queries) InsFilteredSeq(ctx context.Context, p InsFilteredParams) iter.
 		firstChunk := q.cache.PlanBatchChunk(descInsFiltered.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var ms *rt.ManagedStmt
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -1763,7 +1763,7 @@ func (q *Queries) InsFilteredSeq(ctx context.Context, p InsFilteredParams) iter.
 			var item IDRow
 			for sqlRows.Next() {
 				if err := scanInsFilteredRow(sqlRows, &item, colMask, chunkP); err != nil {
-					rt.ReleaseRows(&sqlRows, &ms)
+					rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 					yield(zero, err)
 					return
 				}
@@ -1772,7 +1772,7 @@ func (q *Queries) InsFilteredSeq(ctx context.Context, p InsFilteredParams) iter.
 				}
 			}
 			err = sqlRows.Err()
-			rt.ReleaseRows(&sqlRows, &ms)
+			rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 			if err != nil {
 				yield(zero, err)
 				return
@@ -1934,11 +1934,11 @@ func (q *Queries) ReadOnlySeq(ctx context.Context, minParam int64, selectCols ..
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item KeyRow
 		for sqlRows.Next() {
 			if err := scanReadOnlyRow(sqlRows, &item, colMask, p); err != nil {
-				rt.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -1947,7 +1947,7 @@ func (q *Queries) ReadOnlySeq(ctx context.Context, minParam int64, selectCols ..
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -2063,11 +2063,11 @@ func (q *Queries) SubquerySeq(ctx context.Context) iter.Seq2[IDRow, error] {
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item IDRow
 		for sqlRows.Next() {
 			if err := scanSubqueryRow(sqlRows, &item, colMask, p); err != nil {
-				rt.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -2076,7 +2076,7 @@ func (q *Queries) SubquerySeq(ctx context.Context) iter.Seq2[IDRow, error] {
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -2196,7 +2196,7 @@ func (q *Queries) InsOne(ctx context.Context, id int64, kParam string) (int64, e
 		return zero, err
 	}
 	var item int64
-	err = scanInsOneRow(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanInsOneRow(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -2459,11 +2459,11 @@ func (q *Queries) ArrayIDsSeq(ctx context.Context, a int64, b int64, c int64, se
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item KeyRow
 		for sqlRows.Next() {
 			if err := scanArrayIDsRow(sqlRows, &item, colMask, p); err != nil {
-				rt.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -2472,7 +2472,7 @@ func (q *Queries) ArrayIDsSeq(ctx context.Context, a int64, b int64, c int64, se
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -2630,11 +2630,11 @@ func (q *Queries) ListASeq(ctx context.Context, selectCols ...ListACols) iter.Se
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item KeyRow
 		for sqlRows.Next() {
 			if err := scanListARow(sqlRows, &item, colMask, p); err != nil {
-				rt.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -2643,7 +2643,7 @@ func (q *Queries) ListASeq(ctx context.Context, selectCols ...ListACols) iter.Se
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -2798,11 +2798,11 @@ func (q *Queries) ListBSeq(ctx context.Context, selectCols ...ListBCols) iter.Se
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item NoteRow
 		for sqlRows.Next() {
 			if err := scanListBRow(sqlRows, &item, colMask, p); err != nil {
-				rt.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -2811,7 +2811,7 @@ func (q *Queries) ListBSeq(ctx context.Context, selectCols ...ListBCols) iter.Se
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}

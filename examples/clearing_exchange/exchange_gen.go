@@ -14,7 +14,7 @@ import (
 )
 
 // The runtime contract this file was generated for: it does not compile against another.
-const _ = rt.GeneratedCodeV2
+const _ = rt.GeneratedCodeV3
 
 const sqlDialect = rt.DialectQuestion
 const sqlEngine = rt.EngineSQLite
@@ -896,7 +896,7 @@ func (q *Queries) GetMarginAccount(ctx context.Context, firmID int64, accountID 
 		return zero, err
 	}
 	var item MarginAccount
-	err = scanGetMarginAccountRow(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanGetMarginAccountRow(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1019,7 +1019,7 @@ func (q *Queries) GetAccountCollateralCents(ctx context.Context, firmID int64, a
 		return zero, err
 	}
 	var item int64
-	err = scanGetAccountCollateralCentsRow(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanGetAccountCollateralCentsRow(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1341,7 +1341,7 @@ func (q *Queries) IngestOrdersSeq(ctx context.Context, rows []OrderSubmission, e
 		firstChunk := q.cache.PlanBatchChunk(descIngestOrders.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var ms *rt.ManagedStmt
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -1386,7 +1386,7 @@ func (q *Queries) IngestOrdersSeq(ctx context.Context, rows []OrderSubmission, e
 			var item OrderAck
 			for sqlRows.Next() {
 				if err := scanIngestOrdersRow(sqlRows, &item, colMask, chunkP); err != nil {
-					rt.ReleaseRows(&sqlRows, &ms)
+					rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 					yield(zero, err)
 					return
 				}
@@ -1395,7 +1395,7 @@ func (q *Queries) IngestOrdersSeq(ctx context.Context, rows []OrderSubmission, e
 				}
 			}
 			err = sqlRows.Err()
-			rt.ReleaseRows(&sqlRows, &ms)
+			rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 			if err != nil {
 				yield(zero, err)
 				return
@@ -1684,7 +1684,7 @@ func (q *Queries) CancelOrdersByIDsSeq(ctx context.Context, cancelSeq int64, fir
 		firstChunk := q.cache.PlanBatchChunk(descCancelOrdersByIDs.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var ms *rt.ManagedStmt
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -1722,7 +1722,7 @@ func (q *Queries) CancelOrdersByIDsSeq(ctx context.Context, cancelSeq int64, fir
 			var item OrderAck
 			for sqlRows.Next() {
 				if err := scanCancelOrdersByIDsRow(sqlRows, &item, colMask, chunkP); err != nil {
-					rt.ReleaseRows(&sqlRows, &ms)
+					rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 					yield(zero, err)
 					return
 				}
@@ -1731,7 +1731,7 @@ func (q *Queries) CancelOrdersByIDsSeq(ctx context.Context, cancelSeq int64, fir
 				}
 			}
 			err = sqlRows.Err()
-			rt.ReleaseRows(&sqlRows, &ms)
+			rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 			if err != nil {
 				yield(zero, err)
 				return
@@ -2002,11 +2002,11 @@ func (q *Queries) ListOpenOrdersForSymbolSeq(ctx context.Context, symbol string,
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item OpenOrderRow
 		for sqlRows.Next() {
 			if err := scanListOpenOrdersForSymbolRow(sqlRows, &item, colMask, p); err != nil {
-				rt.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -2015,7 +2015,7 @@ func (q *Queries) ListOpenOrdersForSymbolSeq(ctx context.Context, symbol string,
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -3299,11 +3299,11 @@ func (q *Queries) QueryRiskPositionsPageSeq(ctx context.Context, p QueryRiskPosi
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item RiskPositionView
 		for sqlRows.Next() {
 			if err := scanQueryRiskPositionsPageRow(sqlRows, &item, colMask, p); err != nil {
-				rt.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -3312,7 +3312,7 @@ func (q *Queries) QueryRiskPositionsPageSeq(ctx context.Context, p QueryRiskPosi
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -3425,7 +3425,7 @@ func (q *Queries) TotalExchangeEquityCents(ctx context.Context) (int64, error) {
 		return zero, err
 	}
 	var item int64
-	err = scanTotalExchangeEquityCentsRow(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanTotalExchangeEquityCentsRow(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -3539,7 +3539,7 @@ func (q *Queries) TotalNetPositionBySymbol(ctx context.Context, symbol string) (
 		return zero, err
 	}
 	var item int64
-	err = scanTotalNetPositionBySymbolRow(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanTotalNetPositionBySymbolRow(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -3648,7 +3648,7 @@ func (q *Queries) CountClearingFills(ctx context.Context) (int64, error) {
 		return zero, err
 	}
 	var item int64
-	err = scanCountClearingFillsRow(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanCountClearingFillsRow(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -3762,7 +3762,7 @@ func (q *Queries) CountComplianceNotices(ctx context.Context, noticeKind string)
 		return zero, err
 	}
 	var item int64
-	err = scanCountComplianceNoticesRow(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanCountComplianceNoticesRow(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err

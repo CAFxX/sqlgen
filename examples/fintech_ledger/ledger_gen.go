@@ -14,7 +14,7 @@ import (
 )
 
 // The runtime contract this file was generated for: it does not compile against another.
-const _ = rt.GeneratedCodeV2
+const _ = rt.GeneratedCodeV3
 
 const sqlDialect = rt.DialectQuestion
 const sqlEngine = rt.EngineSQLite
@@ -338,7 +338,7 @@ func (q *Queries) GetAccount(ctx context.Context, orgID int64, accountID int64, 
 		return zero, err
 	}
 	var item Account
-	err = scanGetAccountRow(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanGetAccountRow(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -456,7 +456,7 @@ func (q *Queries) TotalSupplyByOrg(ctx context.Context, orgID int64) (int64, err
 		return zero, err
 	}
 	var item int64
-	err = scanTotalSupplyByOrgRow(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanTotalSupplyByOrgRow(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err

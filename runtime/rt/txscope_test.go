@@ -1,0 +1,283 @@
+package rt
+
+import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"errors"
+	"fmt"
+	"io"
+	"runtime"
+	"testing"
+	"time"
+)
+
+var scopeTestRetry = []TxOption{WithTxRetry(TxRetryPolicy{MaxRetries: 2, BaseDelay: 1, MaxDelay: time.Microsecond})}
+
+// scopeExec runs one statement of engine in tc's transaction, as a generated exec method does.
+func scopeExec(cache *StmtCache, db *sql.DB, tc *TxStmtCache, engine Engine) error {
+	desc := &QueryDescriptor{StmtID: 7, StmtVerb: VerbUpdate, StaticSQL: wireTxTestDesc.StaticSQL, Segments: wireTxTestDesc.Segments, engine: engine}
+	_, err := cache.Exec(context.Background(), db, tc, false, MakeVariantKey(7, 0, 0, 0), 7, 0, 0, nil, engine.Dialect(), desc, &RenderInput{})
+	return err
+}
+
+// What the attempt's own database calls return may ask for a retry, whatever its form; the same value coming
+// from the application may not.
+func TestRetryNeedsTheDatabase(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err       error
+		statement int // attempts when the scope's statement returns it
+		app       int // attempts when the callback produces it itself
+	}{
+		"bad connection":   {driver.ErrBadConn, 3, 1},
+		"EOF":              {io.ErrUnexpectedEOF, 3, 1},
+		"net error":        {&mockNetError{msg: "reset"}, 3, 1},
+		"message only":     {errors.New("database is locked"), 3, 1},
+		"bare Code method": {&mockError{msg: "opaque", errCode: 5}, 3, 1},
+		"SQLSTATE":         {&mockError{msg: "opaque", sqlState: "40001"}, 3, 3},
+		"permanent":        {&mockError{msg: "opaque", sqlState: "23505"}, 1, 1},
+		// database/sql's complaints quote data
+		"scan error": {errors.New(`sql: Scan error on column index 0: converting "deadlock detected"`), 1, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := &mockDriverConfig{failExec: tc.err}
+			db, cache := newWireTxDB(t, cfg)
+			ctx := context.Background()
+			run := func(fn func(tc *TxStmtCache) error) int {
+				attempts := 0
+				err := RunTxWithRetry(ctx, db, nil, nil, scopeTestRetry, func(tc *TxStmtCache) error { attempts++; return fn(tc) })
+				if !errors.Is(err, tc.err) {
+					t.Errorf("err = %v, want %v", err, tc.err)
+				}
+				return attempts
+			}
+			// database/sql itself retries driver.ErrBadConn outside transactions only
+			got := run(func(s *TxStmtCache) error { return fmt.Errorf("use case: %w", scopeExec(cache, db, s, EnginePostgres)) })
+			if got != tc.statement {
+				t.Errorf("a statement of the scope: %d attempts, want %d", got, tc.statement)
+			}
+			if got = run(func(*TxStmtCache) error { return fmt.Errorf("use case: %w", tc.err) }); got != tc.app {
+				t.Errorf("the application's own error: %d attempts, want %d", got, tc.app)
+			}
+			builds := 0
+			err := pipelineTx(ctx, db, cache, nil, scopeTestRetry, func(p *Pipeline) error { builds++; queueTestExec(p); return nil })
+			if !errors.Is(err, tc.err) || builds != tc.statement {
+				t.Errorf("a statement of a PipelineTx: err = %v after %d attempts, want %d", err, builds, tc.statement)
+			}
+		})
+	}
+	t.Run("begin", func(t *testing.T) {
+		cfg := &mockDriverConfig{failBegin: io.ErrUnexpectedEOF}
+		db, cache := newWireTxDB(t, cfg)
+		err := RunTxWithRetry(context.Background(), db, nil, nil, scopeTestRetry, func(*TxStmtCache) error { return nil })
+		if !errors.Is(err, io.ErrUnexpectedEOF) || cfg.beginCalls.Load() != 3 {
+			t.Fatalf("InTx: err = %v after %d begins", err, cfg.beginCalls.Load())
+		}
+		err = pipelineTx(context.Background(), db, cache, nil, scopeTestRetry, func(p *Pipeline) error { queueTestExec(p); return nil })
+		if !errors.Is(err, io.ErrUnexpectedEOF) || cfg.beginCalls.Load() != 6 {
+			t.Fatalf("PipelineTx: err = %v after %d begins", err, cfg.beginCalls.Load())
+		}
+	})
+}
+
+// What aborts the transaction depends on the engine; after it nothing is sent and nothing is committed.
+func TestAbortingErrorsDoomTheScope(t *testing.T) {
+	deadlock := &mockError{msg: "opaque", errCode: 1213}
+	for name, tc := range map[string]struct {
+		engine Engine
+		err    error
+		doomed bool
+	}{
+		"postgres, any server error":  {EnginePostgres, &mockError{msg: "opaque", sqlState: "23505"}, true},
+		"postgres, a client error":    {EnginePostgres, errors.New("cannot encode"), false},
+		"cockroach, message only":     {EngineCockroachDB, errors.New("restart transaction"), true},
+		"mysql deadlock":              {EngineMySQL, deadlock, true},
+		"mysql deadlock, text":        {EngineMySQL, errors.New("Error 1213 (40001): Deadlock found"), true},
+		"mysql duplicate key":         {EngineMySQL, errors.New("Error 1062 (23000): Duplicate entry 'Error 1213'"), false},
+		"mariadb snapshot conflict":   {EngineMariaDB, &mockError{msg: "opaque", errCode: 1020}, true},
+		"lost connection":             {EngineMySQL, io.ErrUnexpectedEOF, true},
+		"canceled statement":          {EnginePostgres, fmt.Errorf("x: %w", context.DeadlineExceeded), false},
+		"lock wait timeout, unknown":  {EngineMySQL, &mockError{msg: "opaque", errCode: 1205}, true}, // the setting cannot be read
+		"descriptor without engine":   {0, deadlock, true},
+		"empty result is not a fault": {EnginePostgres, sql.ErrNoRows, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := &mockDriverConfig{failExec: tc.err, failQuery: errors.New("no variables here")}
+			db, cache := newWireTxDB(t, cfg)
+			attempts := 0
+			var later error
+			err := RunTxWithRetry(context.Background(), db, nil, nil, nil, func(s *TxStmtCache) error {
+				attempts++
+				_ = scopeExec(cache, db, s, tc.engine) // swallowed
+				cfg.mu.Lock()
+				cfg.failExec = nil
+				cfg.mu.Unlock()
+				later = scopeExec(cache, db, s, tc.engine)
+				return nil
+			})
+			if !tc.doomed {
+				if later != nil || err != nil || cfg.commitCalls.Load() != 1 {
+					t.Fatalf("later = %v, scope = %v: the transaction must stay usable", later, err)
+				}
+				return
+			}
+			var failed *TxFailedError
+			if !errors.As(later, &failed) || !errors.Is(later, ErrTxAborted) || !errors.Is(later, ErrTxRollbackOnly) || !errors.Is(later, tc.err) {
+				t.Fatalf("later statement: %v", later)
+			}
+			if err != later || cfg.execCalls.Load() != 1 || cfg.commitCalls.Load() != 0 || cfg.rollbackCalls.Load() != 1 {
+				t.Fatalf("scope = %v, execs = %d, commits = %d, rollbacks = %d", err, cfg.execCalls.Load(), cfg.commitCalls.Load(), cfg.rollbackCalls.Load())
+			}
+		})
+	}
+}
+
+// An error that surfaces while the rows are read dooms the scope like one the statement returned.
+func TestRowsErrorsAreObserved(t *testing.T) {
+	deadlock := &mockError{msg: "deadlock", sqlState: "40P01"}
+	for _, atClose := range []bool{false, true} {
+		cfg := &mockDriverConfig{rowsData: [][]driver.Value{{int64(1)}, {int64(2)}}}
+		if atClose {
+			cfg.failRowsClose = deadlock
+		} else {
+			cfg.failRowsNext, cfg.failRowsNextAt = deadlock, 2
+		}
+		db, _ := newWireTxDB(t, cfg)
+		err := RunTxWithRetry(context.Background(), db, nil, nil, nil, func(s *TxStmtCache) error {
+			rows, err := s.Tx().Query("SELECT id")
+			if err != nil {
+				return err
+			}
+			rows.Next()
+			if !atClose {
+				for rows.Next() {
+				}
+			}
+			var ms *ManagedStmt
+			ReleaseRows(s, EnginePostgres, &rows, &ms) // closing early or after the iteration ended
+			return nil
+		})
+		if !errors.Is(err, ErrTxAborted) || !errors.Is(err, deadlock) || cfg.commitCalls.Load() != 0 {
+			t.Errorf("at close %v: err = %v, commits = %d", atClose, err, cfg.commitCalls.Load())
+		}
+	}
+}
+
+// A pipeline flushed in a scope through a wrapped connector: a server error dooms the scope; a failed assertion,
+// the application's Abort (whatever it wraps) and a failure to describe the batch do not.
+func TestWirePipelineInScope(t *testing.T) {
+	serialization := &mockError{msg: "serialize", sqlState: "40001"}
+	for name, tc := range map[string]struct {
+		handler  func(context.Context, []PipelineOp) error
+		abort    error
+		doomed   bool
+		attempts int
+	}{
+		"server error": {handler: func(context.Context, []PipelineOp) error { return serialization }, doomed: true, attempts: 3},
+		"assertion":    {handler: func(context.Context, []PipelineOp) error { return &AssertionError{} }, attempts: 1},
+		"abort": {
+			abort:    &mockError{msg: "the application's", sqlState: "23505"},
+			handler:  func(_ context.Context, ops []PipelineOp) error { return ops[len(ops)-1].AbortErr },
+			attempts: 1,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := &mockDriverConfig{enableWire: true, wireHandler: tc.handler}
+			db, cache := newWireTxDB(t, cfg)
+			attempts := 0
+			var flush, later error
+			err := RunTxWithRetry(context.Background(), db, nil, nil, scopeTestRetry, func(s *TxStmtCache) error {
+				attempts++
+				p := NewPipeline(context.Background(), db, cache, s, false, EnginePostgres)
+				queueTestExec(p)
+				if tc.abort != nil {
+					p.Abort(tc.abort)
+				}
+				flush = p.Flush()
+				p = NewPipeline(context.Background(), db, cache, s, false, EnginePostgres)
+				queueTestExec(p)
+				cfg.wireHandler = nil
+				later = p.Flush()
+				cfg.wireHandler = tc.handler
+				return nil
+			})
+			if flush == nil || attempts != tc.attempts {
+				t.Fatalf("flush = %v, attempts = %d, want %d", flush, attempts, tc.attempts)
+			}
+			if tc.doomed != errors.Is(later, ErrTxAborted) || tc.doomed != errors.Is(err, serialization) {
+				t.Fatalf("later = %v, scope = %v, doomed want %v", later, err, tc.doomed)
+			}
+		})
+	}
+}
+
+// Views made separately on one transaction share its scope, a view made after the others were closed still
+// refuses, and a scope that cannot be left never runs.
+func TestViewsOfOneTransactionShareItsFailure(t *testing.T) {
+	cfg := &mockDriverConfig{}
+	db, cache := newWireTxDB(t, cfg)
+	tx, err := db.BeginTx(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	one, two := NewTxStmtCache(tx), NewTxStmtCache(tx)
+	boom := errors.New("boom")
+	if err := RunTxWithRetry(context.Background(), db, one, nil, nil, func(*TxStmtCache) error { return boom }); err != boom {
+		t.Fatalf("err = %v", err)
+	}
+	refused := func(what string, err error) {
+		t.Helper()
+		if !errors.Is(err, ErrTxRollbackOnly) || errors.Is(err, ErrTxAborted) || !errors.Is(err, boom) {
+			t.Errorf("%s: %v, want rollback-only wrapping %v", what, err, boom)
+		}
+	}
+	refused("the other view", scopeExec(cache, db, two, EnginePostgres))
+	ran := false
+	refused("a joined InTx", RunTxWithRetry(context.Background(), db, two, nil, nil, func(*TxStmtCache) error { ran = true; return nil }))
+	refused("a joined PipelineTx", RunPipelineTx(context.Background(), db, cache, two, false, EnginePostgres, nil, nil, func(*Pipeline) error { ran = true; return nil }))
+	_ = one.Close()
+	_ = two.Close()
+	three := NewTxStmtCache(tx)
+	defer func() { _ = three.Close() }()
+	refused("a view made later", scopeExec(cache, db, three, EnginePostgres))
+	if ran || cfg.execCalls.Load() != 0 {
+		t.Fatalf("a doomed transaction ran something: callback %v, execs %d", ran, cfg.execCalls.Load())
+	}
+}
+
+// A joined scope that leaves through runtime.Goexit has failed too.
+func TestJoinedScopeThatDoesNotReturnDoomsTheTransaction(t *testing.T) {
+	cfg := &mockDriverConfig{}
+	db, _ := newWireTxDB(t, cfg)
+	err := RunTxWithRetry(context.Background(), db, nil, nil, nil, func(s *TxStmtCache) error {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_ = RunTxWithRetry(context.Background(), db, s, nil, nil, func(*TxStmtCache) error { runtime.Goexit(); return nil })
+		}()
+		<-done
+		return nil
+	})
+	if !errors.Is(err, ErrTxRollbackOnly) || cfg.commitCalls.Load() != 0 {
+		t.Fatalf("err = %v, commits = %d", err, cfg.commitCalls.Load())
+	}
+}
+
+// Transactions that ended leave nothing behind in the registry of scopes.
+func TestScopeRegistryIsEmptiedWhenViewsClose(t *testing.T) {
+	cfg := &mockDriverConfig{}
+	db, _ := newWireTxDB(t, cfg)
+	var seen *sql.Tx
+	if err := RunTxWithRetry(context.Background(), db, nil, nil, nil, func(s *TxStmtCache) error {
+		seen = s.Tx()
+		return NewTxStmtCache(seen).Close()
+	}); err != nil {
+		t.Fatal(err)
+	}
+	txScopes.mu.Lock()
+	defer txScopes.mu.Unlock()
+	if _, live := txScopes.live[seen]; live {
+		t.Fatal("the scope of a finished InTx is still registered")
+	}
+}

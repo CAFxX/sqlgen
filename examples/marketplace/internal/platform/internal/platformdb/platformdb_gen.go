@@ -11,7 +11,7 @@ import (
 )
 
 // The runtime contract this file was generated for: it does not compile against another.
-const _ = rt.GeneratedCodeV2
+const _ = rt.GeneratedCodeV3
 
 const sqlDialect = rt.DialectDollar
 const sqlEngine = rt.EnginePostgres
@@ -229,7 +229,7 @@ func (q *Queries) ScopeToTenant(ctx context.Context, tenantID int64) (string, er
 		return zero, err
 	}
 	var item string
-	err = scanScopeToTenantRow(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanScopeToTenantRow(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -338,7 +338,7 @@ func (q *Queries) CurrentTenant(ctx context.Context) (*int64, error) {
 		return zero, err
 	}
 	var item *int64
-	err = scanCurrentTenantRow(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanCurrentTenantRow(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
