@@ -75,6 +75,10 @@ func checkPlaceholderReading(lx sqlLexer, style rt.Dialect, q, d string) error {
 	for i < len(q) && j < len(d) {
 		switch {
 		case q[i] == '?' && d[j] == '$':
+			if i+1 < len(q) && isPGIdentCont(q[i+1]) {
+				// $1 then 0 reads as $10, an inlined -1 then 0 as -10, $1 then x as junk after a parameter.
+				return fmt.Errorf("a letter, digit, _ or $ is written right after a parameter (%s), which would join it with the parameter", excerpt(q, max(i-8, 0)))
+			}
 			atQ, atD = append(atQ, i), append(atD, j)
 			i++
 			for j++; j < len(d) && d[j] >= '0' && d[j] <= '9'; j++ {

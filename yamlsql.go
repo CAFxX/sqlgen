@@ -30,8 +30,12 @@ func checkSQLScalars(data []byte) error {
 		}
 		if n.Kind == yaml.MappingNode {
 			for i := 0; i+1 < len(n.Content); i += 2 {
-				if k := n.Content[i]; k.Kind == yaml.ScalarNode && k.Value == "sql" {
-					if err := checkSQLScalar(n, n.Content[i+1], lines); err != nil {
+				k := n.Content[i]
+				for k.Kind == yaml.AliasNode && k.Alias != nil { // an alias used as the key
+					k = k.Alias
+				}
+				if k.Kind == yaml.ScalarNode && k.Value == "sql" {
+					if err := checkSQLScalar(n, n.Content[i], n.Content[i+1], lines); err != nil {
 						return err
 					}
 				}
@@ -47,8 +51,8 @@ func checkSQLScalars(data []byte) error {
 	return walk(&doc)
 }
 
-// checkSQLScalar checks the sql: value v of the mapping m (see checkSQLScalars).
-func checkSQLScalar(m, v *yaml.Node, lines []string) error {
+// checkSQLScalar checks the sql: value v of the key k of the mapping m (see checkSQLScalars).
+func checkSQLScalar(m, k, v *yaml.Node, lines []string) error {
 	for v.Kind == yaml.AliasNode && v.Alias != nil {
 		v = v.Alias
 	}
@@ -67,8 +71,8 @@ func checkSQLScalar(m, v *yaml.Node, lines []string) error {
 		line = strings.TrimRight(lines[v.Line-1], "\r")
 	}
 	rest := ""
-	if v.Column >= 1 && v.Column <= len(line) {
-		rest = line[v.Column-1:]
+	if at := runeOffset(line, v.Column-1); at >= 0 {
+		rest = line[at:] // yaml.v3 counts columns in characters
 	}
 	for rest != "" && (rest[0] == '&' || rest[0] == '!') { // an anchor or a tag before the value
 		if k := strings.IndexAny(rest, " \t"); k >= 0 {
@@ -97,10 +101,50 @@ func checkSQLScalar(m, v *yaml.Node, lines []string) error {
 	if !strings.HasPrefix(rest, v.Value) {
 		return fmt.Errorf("sqlgen: %s is a plain scalar over several lines, which YAML joins with spaces: a -- comment of the SQL would swallow the lines after it; %s", where, fix)
 	}
-	if after := strings.TrimLeft(rest[len(v.Value):], " \t"); after != "" && !strings.ContainsRune(",]}", rune(after[0])) {
+	after := strings.TrimLeft(rest[len(v.Value):], " \t")
+	if after != "" && !strings.ContainsRune(",]}", rune(after[0])) {
 		return fmt.Errorf("sqlgen: %s is followed by %q: in a plain scalar, \" #\" starts a YAML comment, which silently drops the rest of the SQL; %s (or quote it)", where, excerptText(after), fix)
 	}
+	if after == "" {
+		// The value ends its line in block context: a line below it indented deeper than its key would be a
+		// continuation of it (and is refused above as a scalar over several lines) unless it is a comment,
+		// which YAML drops. Every such line, up to the next one that is not blank or a comment, is refused.
+		indent := len(line) - len(strings.TrimLeft(line, " \t")) // the value's own key is elsewhere (an alias)
+		if k.Line == v.Line {
+			indent = runeOffset(line, k.Column-1)
+		}
+		for _, l := range lines[v.Line:] {
+			l = strings.TrimRight(l, "\r")
+			t := strings.TrimLeft(l, " \t")
+			if t == "" {
+				continue
+			}
+			if t[0] != '#' {
+				break
+			}
+			if len(l)-len(t) > indent {
+				return fmt.Errorf("sqlgen: %s is followed by the more indented line %q, which YAML reads as a comment and drops rather than as more SQL; %s, or indent the comment no deeper than the sql: key", where, excerptText(t), fix)
+			}
+		}
+	}
 	return nil
+}
+
+// runeOffset returns the byte offset of the character at index col of line, or -1 past its end.
+func runeOffset(line string, col int) int {
+	if col < 0 {
+		return -1
+	}
+	for at := range line {
+		if col == 0 {
+			return at
+		}
+		col--
+	}
+	if col == 0 {
+		return len(line)
+	}
+	return -1
 }
 
 // quotedEnd returns the offset after the quote that closes the YAML quoted scalar s starts with ('...' with ”

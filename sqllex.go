@@ -81,7 +81,16 @@ func (lx sqlLexer) token(s string, i int) (int, tokKind, error) {
 		if lx.fam == lexMySQL && i+2 < len(s) && !isMySQLBlankOrControl(s[i+2]) {
 			return i, tokNone, nil // MySQL: "--" starts a comment only before a blank or a control character
 		}
-		return lx.lineEnd(s, i), tokComment, nil
+		if lx.fam == lexMySQL && i+2 < len(s) && s[i+2] != ' ' && strings.IndexByte("\t\n\v\f\r", s[i+2]) < 0 {
+			// TiDB reads "--" before any other control character as an operator.
+			return lx.lineEnd(s, i), tokComment, fmt.Errorf("\"--\" is followed by the control character %q, which makes it a comment on MySQL and MariaDB but not on TiDB. Put a space after it", s[i+2])
+		}
+		end := lx.lineEnd(s, i)
+		if lx.fam == lexPostgres && end < len(s) && s[end] == '\r' && (end+1 == len(s) || s[end+1] != '\n') {
+			// PostgreSQL ends the comment at a lone carriage return, CockroachDB runs it to the line feed.
+			return end, tokComment, fmt.Errorf("a line comment holds a carriage return that is not followed by a line feed (%s): PostgreSQL ends the comment there, CockroachDB does not. End the line with a line feed", excerpt(s, i))
+		}
+		return end, tokComment, nil
 	case c == '#' && lx.fam == lexMySQL:
 		return lx.lineEnd(s, i), tokComment, nil
 	case c == '/' && strings.HasPrefix(s[i:], "/*"):
@@ -296,10 +305,15 @@ func (lx sqlLexer) dollar(s string, i int) (int, tokKind, error) {
 	}
 	if i > 0 && isPGIdentCont(s[i-1]) {
 		// Inside a word: an identifier (a$b$) goes on, but after a number the server's reading depends on
-		// its version.
+		// its version. The walk back to the start of the word is bounded (a word may hold many $), and a
+		// longer word is refused as if it started with a number.
+		const maxWalk = 64
 		k := i
-		for k > 0 && isPGIdentCont(s[k-1]) {
+		for k > 0 && i-k < maxWalk && isPGIdentCont(s[k-1]) {
 			k--
+		}
+		if k > 0 && isPGIdentCont(s[k-1]) {
+			return i, tokNone, fmt.Errorf("the dollar-quoted string at %s follows a word of more than %d characters without a space, which sqlgen does not read: put a space before it", excerpt(s, i), maxWalk)
 		}
 		if s[k] >= '0' && s[k] <= '9' || s[k] == '$' {
 			return i, tokNone, fmt.Errorf("the dollar-quoted string at %s follows %q without a space, which servers read differently: put a space before it", excerpt(s, i), s[k:i])

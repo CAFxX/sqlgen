@@ -37,6 +37,13 @@ func TestStatementLexingMatchesTheServer(t *testing.T) {
 		{"mysql dash without blank", "mysql", "SELECT a:int64 FROM t WHERE b = 1 --:x:int64", 1, "1 --?", ""},
 		{"mysql dash with blank", "mysql", "SELECT a:int64 FROM t WHERE b = 1 -- :x:int64", 0, "-- :x:int64", ""},
 		{"mysql dash at the end", "mysql", "SELECT a:int64 FROM t WHERE b = :b:int64 --", 1, "", ""},
+		{"V1 lone CR in a cockroachdb line comment", "cockroachdb", "SELECT x:int64 FROM t WHERE true -- note\r{?Only: AND x = 1}", 0, "", "CockroachDB does not"},
+		{"V1 lone CR in a postgres line comment", "postgres", "SELECT x:int64 FROM t WHERE b = :b:int64 -- note\rAND c = 1", 0, "", "carriage return"},
+		{"CR LF ends a postgres line comment", "postgres", "SELECT x:int64 FROM t -- note\r\nWHERE b = :b:int64", 1, "\r\nWHERE b = $1", ""},
+		{"V5 digit after a slot", "postgres", "SELECT x:int64 FROM t WHERE b = {?C::b:int64}0", 0, "", "right after a parameter"},
+		{"V5 digit after a slot mysql", "mysql", "SELECT x:int64 FROM t WHERE b = {?C::b:int64}0", 0, "", "right after a parameter"},
+		{"V6 dash before a control byte", "mysql", "SELECT x:int64 FROM t WHERE b = 1 --\x01 :b:int64", 0, "", "not on TiDB"},
+		{"dash before a tab", "mysql", "SELECT x:int64 FROM t WHERE b = :b:int64 --\tx", 1, "", ""},
 		{"postgres dash without blank", "postgres", "SELECT a:int64 FROM t WHERE b = :b:int64 --:x:int64", 1, "--:x:int64", ""},
 		// F2: backslash escapes in MySQL strings: refused where the two sql_mode readings end differently
 		{"F2 escaped quotes", "mysql", `SELECT id:int64 FROM t WHERE body = 'it\'s' OR body = :b:string`, 0, "", "NO_BACKSLASH_ESCAPES"},
@@ -204,7 +211,7 @@ func FuzzSQLLexer(f *testing.F) {
 	for _, s := range []string{
 		"# x\n:a:int64", "--x :a:int64", "-- :a:int64\n", `'a\' :a:int64 \''`, `"a\" :a:int64"`, "/* /* */ :a:int64 */",
 		"E'\\' :a:int64'", "$q$ :a:int64 $q$", "1$q$x$q$", "/*!50000 :a:int64 */", "/*+ INDEX(t `i`) */", "[a :a:int64]",
-		"@a", "#a", "$a", ":1", "-{?F:- 1} :a:int64", "'x':a:string", "U&'\\' :a:int64'", "$é$ :a:int64 $é$",
+		"@a", "#a", "$a", ":1", "-{?F:- 1} :a:int64", "'x':a:string", "U&'\\' :a:int64'", "$é$ :a:int64 $é$", "{?C::A:A}0",
 	} {
 		f.Add(s)
 	}
@@ -239,10 +246,11 @@ func TestSQLLexerTokens(t *testing.T) {
 		{"mysql", "# x\ny", 3, tokComment},
 		{"postgres", "# x", 0, tokNone},
 		{"mysql", "--\tx\ny", 4, tokComment},
-		{"mysql", "--\x01", 3, tokComment},
+		{"mysql", "--\x01", -1, tokComment}, // TiDB: an operator
 		{"mysql", "--x", 0, tokNone},
 		{"mysql", "--", 2, tokComment},
-		{"postgres", "-- x\ry", 4, tokComment},
+		{"postgres", "-- x\ry", -1, tokComment}, // CockroachDB: up to the line feed
+		{"postgres", "-- x\r\ny", 4, tokComment},
 		{"sqlite", "-- x\ry", 6, tokComment},
 		{"postgres", "/* /* */ */x", 11, tokComment},
 		{"mysql", "/* /* */ */x", 8, tokComment},
@@ -274,5 +282,31 @@ func TestSQLLexerTokens(t *testing.T) {
 		if end != c.end || kind != c.kind || err != nil {
 			t.Errorf("%s %q: (%d, %v, %v), want (%d, %v)", c.family, c.s, end, kind, err, c.end, c.kind)
 		}
+	}
+}
+
+// V7: a $ inside a word looks back at most 64 bytes for the start of the word (the walk was quadratic over
+// a word of many $), and refuses a dollar quote after a longer word.
+func TestDollarInsideAWord(t *testing.T) {
+	lx := lexerFor("postgres")
+	for _, c := range []struct {
+		s   string
+		err bool
+	}{
+		{"a$q$x$q$", false},
+		{"1$q$x$q$", true},
+		{"a" + strings.Repeat("1", 62) + "$q$", false},
+		{"1" + strings.Repeat("a", 62) + "$q$", true},
+		{"a" + strings.Repeat("1", 63) + "$q$", false},
+		{"a" + strings.Repeat("1", 64) + "$q$", true}, // past the walk
+	} {
+		i := strings.Index(c.s, "$q$")
+		if end, kind, err := lx.token(c.s, i); end != i || kind != tokNone || (err != nil) != c.err {
+			t.Errorf("%.12q...: (%d, %v, %v), want (%d, none, error %v)", c.s, end, kind, err, i, c.err)
+		}
+	}
+	s := "a" + strings.Repeat("$$", 20000)
+	for i := 1; i < len(s); i++ { // linear: 64 bytes back at most per $
+		lx.token(s, i)
 	}
 }
