@@ -93,9 +93,16 @@ func (c *connector) Connect(ctx context.Context) (driver.Conn, error) {
 // begin, reset, validity) is promoted from the embedded *stdlib.Conn.
 type conn struct {
 	*stdlib.Conn
-	conv  map[uint32]converter // result decoders by type OID, built lazily (a conn is used by one goroutine at a time)
-	names *typeNames           // the connector's, see DescribeParams
+	conv   map[uint32]converter    // result decoders by type OID, built lazily (a conn is used by one goroutine at a time)
+	names  *typeNames              // the connector's, see DescribeParams
+	fronts map[string]pgconn.Batch // see front
+	// refs and results are the room a batch's bookkeeping takes, kept (empty) for the next one.
+	refs    []stmtRef
+	results []*pgconn.Result
 }
+
+// maxKeptStmts bounds the room a connection keeps between batches.
+const maxKeptStmts = 64
 
 var (
 	_ wire.Pipeliner      = (*conn)(nil)
@@ -165,10 +172,18 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, ops []r
 	var (
 		batch pgconn.Batch
 		eqb   pgx.ExtendedQueryBuilder
-		refs  = make([]stmtRef, 0, len(ops)+4) // BEGIN and COMMIT or a savepoint around, two checkSettings
+		// BEGIN and COMMIT or a savepoint around, two checkSettings
+		refs = slices.Grow(c.refs, len(ops)+4)
 
 		firstSavepoint string
 	)
+	c.refs = nil
+	defer func() {
+		if cap(refs) <= maxKeptStmts {
+			clear(refs) // nothing of the operations is kept alive
+			c.refs = refs[:0]
+		}
+	}()
 	check, checkAfter, err := settingsChecks(pg.ParameterStatus("DateStyle"), userTx, ops)
 	if err != nil {
 		return err
@@ -177,13 +192,27 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, ops []r
 		batch.ExecParams(sql, nil, nil, nil, nil)
 		refs = append(refs, ref)
 	}
+	var begin string
 	if tx {
-		begin, err := beginSQL(txOpts)
-		if err != nil {
+		if begin, err = beginSQL(txOpts); err != nil {
 			return err
 		}
-		batch.ExecParams(begin, nil, nil, nil, nil)
 		refs = append(refs, stmtRef{role: roleBegin})
+	}
+	switch {
+	case check == 0: // the usual case: everything ahead of the first operation is the same every time
+		batch = c.front(begin)
+		if tx {
+			refs = append(refs, stmtRef{role: roleSettings})
+		} else {
+			refs = append(refs, stmtRef{role: rolePlain}, stmtRef{role: roleSettings, savepoint: settingsSavepoint}, stmtRef{role: rolePlain})
+		}
+	case tx:
+		batch.ExecParams(begin, nil, nil, nil, nil)
+	case check > 0:
+		// In a transaction the caller began, declining must undo the statements that run ahead of the check
+		// too: the savepoint is taken before them.
+		add("SAVEPOINT "+settingsSavepoint, stmtRef{role: rolePlain})
 	}
 	for i := range ops {
 		op := &ops[i]
@@ -199,9 +228,8 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, ops []r
 			return fmt.Errorf("pgxwire: %s: %w (the single-round-trip path sends arguments without declared types: convert the value yourself or give its placeholder an explicit cast in the SQL, for example $N::text; see DOCS.md section 3.4)", opName(op), err)
 		}
 		switch {
-		case i != check:
+		case i != check || i == 0:
 		case userTx: // its failure must leave the caller's transaction usable
-			add("SAVEPOINT "+settingsSavepoint, stmtRef{role: rolePlain})
 			add(checkSettings, stmtRef{role: roleSettings, savepoint: settingsSavepoint})
 			add("RELEASE SAVEPOINT "+settingsSavepoint, stmtRef{role: rolePlain})
 		default:
@@ -253,7 +281,14 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, ops []r
 		refs = append(refs, stmtRef{role: roleCommit})
 	}
 
-	results := make([]*pgconn.Result, 0, len(refs))
+	results := slices.Grow(c.results, len(refs))
+	c.results = nil
+	defer func() {
+		if cap(results) <= maxKeptStmts {
+			clear(results)
+			c.results = results[:0]
+		}
+	}()
 	mrr := pg.ExecBatch(ctx, &batch)
 	for mrr.NextResult() {
 		res, err := readResult(mrr.ResultReader(), refs, len(results))
@@ -278,6 +313,32 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, ops []r
 		return err // a user-managed transaction: still open, the caller decides
 	}
 	return nil
+}
+
+// front returns the front of a batch whose settings check comes before its first operation: begin and
+// checkSettings, or, when begin is empty (a transaction the caller began), checkSettings between a SAVEPOINT
+// and its RELEASE. It is encoded once per connection and copied: the copy appends the rest of the batch into
+// the spare room of the same buffer, which is free again once the batch has been written (the connection
+// runs one batch at a time). This leans on pgconn.Batch only ever appending to what it holds, which
+// TestBatchFront checks.
+func (c *conn) front(begin string) pgconn.Batch {
+	b, ok := c.fronts[begin]
+	if !ok {
+		first, last := begin, ""
+		if begin == "" {
+			first, last = "SAVEPOINT "+settingsSavepoint, "RELEASE SAVEPOINT "+settingsSavepoint
+		}
+		b.ExecParams(first, nil, nil, nil, nil)
+		b.ExecParams(checkSettings, nil, nil, nil, nil)
+		if last != "" {
+			b.ExecParams(last, nil, nil, nil, nil)
+		}
+		if c.fronts == nil {
+			c.fronts = make(map[string]pgconn.Batch)
+		}
+		c.fronts[begin] = b
+	}
+	return b
 }
 
 // readResult takes the answer to refs[i] off rr. The result is nil for a statement of which only success or
@@ -492,13 +553,14 @@ func settingsChecks(dateStyle string, userTx bool, ops []rt.PipelineOp) (check i
 		if mentionsSetting(sql) {
 			return 0, false, rt.NotApplicable(rt.FallbackSession, "a statement of the batch names a session setting its results are read under")
 		}
-		if i == check && ops[i].WireResult() != rt.WireResultRows && precedesQueries(sql) {
+		if i == check && ops[i].WireResult() == rt.WireResultCommandTag && ops[i].CheckSQL == "" && precedesQueries(sql) {
 			check++
-			setTransaction = setTransaction || startsWithWords(sql, "SET TRANSACTION")
+			setTransaction = setTransaction || setsTransactionMode(sql)
 		}
 	}
 	if userTx && setTransaction {
-		// were checkSettings to fail behind it, the statement could not run again after that query
+		// checkSettings could only go behind it, with no savepoint before it (it cannot run in one): were the
+		// check to fail, the statement could not run again after that query
 		return 0, false, rt.NotApplicable(rt.FallbackStatement, "SET TRANSACTION ahead of statements that return rows, in a transaction the caller began")
 	}
 	return check, last > check, nil

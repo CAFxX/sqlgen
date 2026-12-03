@@ -6,6 +6,8 @@ import (
 	"database/sql/driver"
 	"errors"
 	"os"
+	"reflect"
+	goruntime "runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -272,8 +274,12 @@ func parseInt(t *testing.T, b []byte) int64 {
 }
 
 func TestSettingsChecksPlacement(t *testing.T) {
-	read := func(q string) rt.PipelineOp { return rt.PipelineOp{SQL: q, HasResultCols: true} }
-	write := func(q string) rt.PipelineOp { return rt.PipelineOp{SQL: q} }
+	read := func(q string) rt.PipelineOp {
+		return rt.PipelineOp{SQL: q, HasResultCols: true, Decorators: rt.OpDecorators{AssertRows: -1}}
+	}
+	write := func(q string) rt.PipelineOp {
+		return rt.PipelineOp{SQL: q, Decorators: rt.OpDecorators{AssertRows: -1}}
+	}
 	for _, tc := range []struct {
 		name      string
 		dateStyle string
@@ -291,6 +297,7 @@ func TestSettingsChecksPlacement(t *testing.T) {
 		{"preamble", "ISO", false, []rt.PipelineOp{write(" -- a\n set transaction read only"), write("/* b */LOCK t"), read("SELECT 1")}, 2, false, ""},
 		{"preamble in a caller's", "ISO", true, []rt.PipelineOp{write("LOCK TABLE t"), write("SET LOCAL x = 1"), read("SELECT 1")}, 2, false, ""},
 		{"set transaction in a caller's", "ISO", true, []rt.PipelineOp{write("SET\tTRANSACTION READ ONLY"), read("SELECT 1")}, 0, false, "SET TRANSACTION"},
+		{"transaction mode in a caller's", "ISO", true, []rt.PipelineOp{write("SET LOCAL transaction_read_only = on"), read("SELECT 1")}, 0, false, "SET TRANSACTION"},
 		{"date style", "German, DMY", false, []rt.PipelineOp{read("SELECT 1")}, 0, false, "DateStyle"},
 		{"named", "ISO", false, []rt.PipelineOp{read("SELECT 1"), write("select SET_CONFIG('Extra_Float_Digits', '0', true)")}, 0, false, "names"},
 		{"named bytea", "ISO", false, []rt.PipelineOp{write("RESET bytea_output"), read("SELECT 1")}, 0, false, "names"},
@@ -314,6 +321,59 @@ func TestSettingsChecksPlacement(t *testing.T) {
 	}
 	if mentionsSetting("SELECT date, extra, bytea FROM t WHERE d = 'datestyl'") {
 		t.Error("a column is not a setting")
+	}
+}
+
+// The front of a batch is encoded once and appended to in place: that gives the bytes encoding the whole
+// batch anew would, as long as pgconn.Batch only appends to what it holds, and it costs a batch no buffer.
+func TestBatchFront(t *testing.T) {
+	var names []string
+	for f := range reflect.TypeFor[pgconn.Batch]().Fields() {
+		names = append(names, f.Name)
+	}
+	if want := []string{"buf", "statementDescriptions", "resultFormats", "err"}; !slices.Equal(names, want) {
+		t.Fatalf("pgconn.Batch holds %v, not %v: is a copy of one still independent of it?", names, want)
+	}
+	wire := func(b *pgconn.Batch) string { return string(reflect.ValueOf(b).Elem().FieldByName("buf").Bytes()) }
+	encode := func(b pgconn.Batch, sqls ...string) pgconn.Batch {
+		for _, q := range sqls {
+			b.ExecParams(q, nil, nil, nil, nil)
+		}
+		return b
+	}
+	c := &conn{}
+	for begin, front := range map[string][]string{
+		"BEGIN": {"BEGIN", checkSettings},
+		"":      {"SAVEPOINT " + settingsSavepoint, checkSettings, "RELEASE SAVEPOINT " + settingsSavepoint},
+	} {
+		for _, rest := range [][]string{{"SELECT 1"}, {"SELECT 22", "SELECT 333", checkSettings, "COMMIT"}, {"SELECT 4"}} {
+			got, want := encode(c.front(begin), rest...), encode(pgconn.Batch{}, append(slices.Clone(front), rest...)...)
+			kept := c.fronts[begin]
+			if alone := encode(pgconn.Batch{}, front...); wire(&got) != wire(&want) || wire(&kept) != wire(&alone) {
+				t.Fatalf("%q then %q: encoded %q, front now %q", begin, rest, wire(&got), wire(&kept))
+			}
+		}
+	}
+
+	// bytes allocated by encoding a one-statement batch
+	cost := func(f func()) uint64 {
+		defer goruntime.GOMAXPROCS(goruntime.GOMAXPROCS(1))
+		const runs = 200
+		var before, after goruntime.MemStats
+		f()
+		goruntime.ReadMemStats(&before)
+		for range runs {
+			f()
+		}
+		goruntime.ReadMemStats(&after)
+		return (after.TotalAlloc - before.TotalAlloc) / runs
+	}
+	var sink pgconn.Batch
+	unchecked := cost(func() { sink = encode(pgconn.Batch{}, "BEGIN", "SELECT 1", "COMMIT") })
+	checked := cost(func() { sink = encode(c.front("BEGIN"), "SELECT 1", "COMMIT") })
+	goruntime.KeepAlive(&sink)
+	if checked > unchecked+100 {
+		t.Errorf("a batch with the settings check allocates %d bytes, one without %d", checked, unchecked)
 	}
 }
 

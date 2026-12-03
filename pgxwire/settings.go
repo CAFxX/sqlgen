@@ -17,10 +17,12 @@ import (
 //   - bytea_output: hex and escape are read, CockroachDB's base64 is not.
 //
 // The server does not report the last two: a statement ahead of the batch's own fails it when they do not
-// allow exact results, before any of those has run. The same statement closes a batch in which a statement
-// that returns rows follows another one, which may have changed a setting in a way its text does not show:
-// the batch then fails. What this cannot see is a function that changes a setting and puts it back, or
-// changes it inside the very statement whose results are formatted under it.
+// allow exact results, before any of those has run. Only the SET and LOCK statements a batch starts with run
+// ahead of it, and declining the batch undoes them (in a transaction the caller began, by rolling back to a
+// savepoint taken ahead of them). The same statement closes a batch in which a statement that returns rows
+// follows another one, which may have changed a setting in a way its text does not show: the batch then
+// fails. What this cannot see is a function that changes a setting and puts it back, or changes it inside
+// the very statement whose results are formatted under it.
 
 // checkSettings fails with a division by zero unless the session's results can be read exactly.
 const checkSettings = "SELECT 1/(CASE WHEN pg_catalog.current_setting('extra_float_digits')::int >= " +
@@ -89,6 +91,12 @@ func startsWithWords(sql, words string) bool {
 		sql = sql[len(word):]
 	}
 	return true
+}
+
+// setsTransactionMode reports whether sql, a statement that precedes queries, may set a mode of the
+// transaction (SET TRANSACTION, SET transaction_isolation, ...), which some servers refuse in a subtransaction.
+func setsTransactionMode(sql string) bool {
+	return startsWithWords(sql, "SET") && strings.Contains(strings.ToLower(sql), "transaction")
 }
 
 // precedesQueries reports whether sql is a statement that may have to run before the transaction's first

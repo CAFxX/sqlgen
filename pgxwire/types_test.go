@@ -393,6 +393,9 @@ func TestStatementsThatChangeSessionSettings(t *testing.T) {
 			{"SET TRANSACTION ahead", "1", []rt.PipelineOp{stmt(" /* c */ SET TRANSACTION ISOLATION LEVEL SERIALIZABLE"),
 				stmt("-- c\nLOCK TABLE " + table + " IN ACCESS SHARE MODE"), read("SELECT current_setting('transaction_isolation')")}, runs, declines},
 			{"LOCK ahead, bad settings", "0", []rt.PipelineOp{stmt("LOCK TABLE " + table + " IN ACCESS SHARE MODE"), sum}, declines, declines},
+			{"SET ahead, bad settings", "0", []rt.PipelineOp{stmt("SET LOCAL application_name = 'sqlgen_ahead'"), sum}, declines, declines},
+			{"SET of the transaction's mode ahead", "1", []rt.PipelineOp{stmt("SET transaction_isolation = 'serializable'"),
+				read("SELECT current_setting('transaction_isolation')")}, runs, declines},
 			{"SET ahead, good settings", "1", []rt.PipelineOp{stmt("SET LOCAL application_name = 'x'"), sum, failingAssertion()}, fails, fails},
 		} {
 			if strings.HasPrefix(tc.name, "a function") && ferr != nil {
@@ -434,6 +437,12 @@ func TestStatementsThatChangeSessionSettings(t *testing.T) {
 				} else if err == nil && want != runs && efd != tc.session &&
 					(e.name != "cockroach" || want != fails) { // there a rollback keeps what a function set
 					t.Errorf("%s, %s: extra_float_digits is %s, was %s", tc.name, mode, efd, tc.session)
+				}
+				if user && want == declines { // nothing of a declined batch has run
+					var name string
+					if err := conn.QueryRowContext(ctx, "SHOW application_name").Scan(&name); err != nil || name == "sqlgen_ahead" {
+						t.Errorf("%s, %s: application_name %q: %v", tc.name, mode, name, err)
+					}
 				}
 				if user {
 					if _, err := conn.ExecContext(ctx, "ROLLBACK"); err != nil {
