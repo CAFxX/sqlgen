@@ -374,7 +374,7 @@ func checkCondExpr(flat, family string) error {
 					}
 				}
 			}
-			if first == "" {
+			if tokens == 1 {
 				first = w
 			}
 			prev, last, i = w, w, j
@@ -403,7 +403,7 @@ func checkCondExpr(flat, family string) error {
 		return fmt.Errorf("it starts with %s: a condition is a whole boolean expression", strings.ToUpper(first))
 	case condTrailing[last]:
 		return fmt.Errorf("it ends with %q: the expression is not complete", strings.ToUpper(last))
-	case tokens == 1 && (isNumberLiteral(flat) || isQuotedLiteral(flat)):
+	case tokens == 1 && (isNumberLiteral(flat) || isStringLiteral(flat, family)):
 		return errors.New("a number or a string is not a boolean expression")
 	}
 	return nil
@@ -530,7 +530,7 @@ func aggregateCall(s, family string) (string, bool) {
 			if after != "over" {
 				return w, true
 			}
-			i = end + 1
+			i += len(w) // a window function: its arguments and its window may still hold an aggregate
 			continue
 		case c >= '0' && c <= '9':
 			for i < len(s) && isIdentContByte(s[i]) {
@@ -568,6 +568,9 @@ func statementAggregates(spec StatementSpec, cs *compiledStmt, family string) bo
 				j++
 			}
 			w := strings.ToLower(spec.SQL[i:j])
+			if i > 0 && strings.IndexByte(":.?", spec.SQL[i-1]) >= 0 {
+				w = "" // the name or type of a parameter or column, a flag, a qualified name
+			}
 			if depth == 0 && (w == "having" || w == "by" && prev == "group") {
 				return true
 			}
@@ -584,9 +587,10 @@ func isNumberLiteral(s string) bool {
 	return err == nil
 }
 
-func isQuotedLiteral(s string) bool {
+// isStringLiteral reports whether s, one token, is a string: "..." is one on the MySQL family only.
+func isStringLiteral(s, family string) bool {
 	s = strings.TrimSpace(s)
-	return len(s) >= 2 && (s[0] == '\'' || s[0] == '"') && s[len(s)-1] == s[0]
+	return s != "" && (s[0] == '\'' || s[0] == '$' || s[0] == '"' && (family == "mysql" || family == "mariadb"))
 }
 
 // condParamNames are the Go names of the parameters of a condition of statement n in its generated method:

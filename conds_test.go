@@ -150,6 +150,8 @@ func TestCondsErrors(t *testing.T) {
 		{"question mark in a dollar quote", "postgres", accountSQL, "- name: A\n  sql: status = $q$?$q$", "runtime would read differently"},
 		{"aggregate on a plain select", "sqlite", accountSQL, "- name: A\n  sql: COUNT(*) > 1", "the statement does not aggregate"},
 		{"filtered aggregate on a plain select", "postgres", accountSQL, "- name: A\n  sql: SUM(id) FILTER (WHERE id > 0) > 1", "the statement does not aggregate"},
+		{"aggregate inside a window function", "postgres", accountSQL, "- name: A\n  sql: SUM(COUNT(*)) OVER () > 1", "the statement does not aggregate"},
+		{"a parameter named like a clause", "sqlite", "SELECT id:int64 FROM accounts WHERE id >= :having:int64 AND id <> :having", "- name: A\n  sql: COUNT(*) > 1", "the statement does not aggregate"},
 		{"two expressions", "sqlite", accountSQL, "- name: A\n  sql: id > 0, 1", "comma"},
 		{"trailing operator", "sqlite", accountSQL, "- name: A\n  sql: id > 0 AND", "not complete"},
 		{"leading operator", "sqlite", accountSQL, "- name: A\n  sql: OR id > 0", "starts with OR"},
@@ -274,10 +276,11 @@ GROUP BY a.status, a.balance_cents, a.id`
 		"a.status IS NOT DISTINCT FROM 'x' AND a.status IS NOT NULL",
 		"a.id <> :desc_get_account:int64 AND a.id <> :desc_get_account_param:int64",
 		"a.id IN (1, 2) AND a.status <> '--;)$x@'",
+		":enabled:bool AND a.id > 0",
 	}
 	perDialect := map[string][]string{
 		"postgres": {"percentile_cont(0.5) WITHIN GROUP (ORDER BY a.balance_cents) > 0", "a.id = ANY(ARRAY[1, 2]) AND ARRAY[1, 2] IS NOT NULL",
-			"a.status <> $t$it's -- fine$t$"},
+			"a.status <> $t$it's -- fine$t$", `"status"`},
 		"mysql":  {"a.`order` > 0 OR a.order > 0", "a.status <> 'it''s'", "a.status <> \"limit\""},
 		"sqlite": {"a.[order] > 0 OR [a].[group] > 0", "a.offset > 0"},
 	}
