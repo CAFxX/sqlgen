@@ -137,7 +137,7 @@ func (r *mysqlBatchRender) renderOp(i int, op *PipelineOp, failGate bool) error 
 		r.batch.flags[i] |= opTrimVal
 	}
 
-	// The WhereCol columns a condition recorded by this operation reads: each is folded, while the rows are
+	// The condition columns a condition recorded by this operation reads: each is folded, while the rows are
 	// returned, into @sqlgen_w<col> (1 until a row has a 0 in the column), so that the SELECT runs once and
 	// the condition comes from the rows it returned.
 	var wcCols []int
@@ -145,7 +145,7 @@ func (r *mysqlBatchRender) renderOp(i int, op *PipelineOp, failGate bool) error 
 		wcCols = r.colPredCols(op)
 	}
 	if len(wcCols) > 0 && !r.o.Flavor.Forwarding {
-		return NotApplicable(FallbackServer, "the server does not run an assignment inside an expression, which a WhereCol condition needs")
+		return NotApplicable(FallbackServer, "the server does not run an assignment inside an expression, which a condition on a column needs")
 	}
 	for _, k := range wcCols {
 		r.b.WriteString("SET @sqlgen_w")
@@ -374,7 +374,7 @@ func (r *mysqlBatchRender) writeRefChecks(i int, op *PipelineOp) error {
 	return err
 }
 
-// colPredCols lists, in order, the distinct WhereCol columns (1-based) that the conditions op records read
+// colPredCols lists, in order, the distinct condition columns (1-based) that the conditions op records read
 // from its own rows.
 func (r *mysqlBatchRender) colPredCols(op *PipelineOp) []int {
 	var cols []int
@@ -598,7 +598,7 @@ func estimateMySQLOpBytes(fl *MySQLFlavor, op *PipelineOp, args []any) int {
 	for i := range dec.LeafRecs {
 		add(dec.LeafRecs[i].Cond)
 	}
-	// the WhereCol columns' literals, in the statement and in every copy of it a condition runs
+	// the condition columns' literals, in the statement and in every copy of it a condition runs
 	if n := colPredLitBound(fl, in.ColPreds); n > 0 {
 		total += n
 	}
@@ -610,7 +610,7 @@ func estimateMySQLOpBytes(fl *MySQLFlavor, op *PipelineOp, args []any) int {
 	return total
 }
 
-// colPredLitBound bounds the bytes of the literals of every WhereCol argument of preds.
+// colPredLitBound bounds the bytes of the literals of every condition argument of preds.
 func colPredLitBound(fl *MySQLFlavor, preds []ColPred) int {
 	n := 0
 	for i := range preds {

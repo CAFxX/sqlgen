@@ -2,6 +2,7 @@ package sqlgen
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"go/token"
 	"regexp"
@@ -85,7 +86,7 @@ func compileConds(spec StatementSpec, cs *compiledStmt, sd stmtDialect) ([]compi
 	uncond := map[string]bool{}
 	for _, c := range cs.UncondCols {
 		uncond[strings.ToLower(c.RawName)] = true
-		if selectItemExpr(c.SQLExpr) != c.SQLExpr {
+		if expr := selectItemExpr(c.SQLExpr); expr != c.SQLExpr && !isColumnNamed(expr, c.RawName) {
 			forbiddenNames[strings.ToLower(c.RawName)] = fmt.Sprintf("the output alias %q of %s: write the expression it stands for (%s)", c.RawName, c.FieldName, selectItemExpr(c.SQLExpr))
 		}
 	}
@@ -96,7 +97,7 @@ func compileConds(spec StatementSpec, cs *compiledStmt, sd stmtDialect) ([]compi
 		}
 	}
 
-	mode := condLexMode(sd.family)
+	aggregates := statementAggregates(spec, cs, sd.family)
 	seenNames := map[string]bool{}
 	out := make([]compiledCond, 0, len(spec.Conds))
 	for _, c := range spec.Conds {
@@ -112,8 +113,11 @@ func compileConds(spec StatementSpec, cs *compiledStmt, sd stmtDialect) ([]compi
 			return nil, fail(c, "the name is declared twice")
 		}
 		seenNames[c.Name] = true
+		if r, bad := controlRune(c.Doc); bad {
+			return nil, fail(c, "the doc contains a control character (U+%04X)", r)
+		}
 
-		cc, err := compileCond(spec, cs, c, sd, mode, stmtParams, forbiddenNames)
+		cc, err := compileCond(spec, cs, c, sd, aggregates, stmtParams, forbiddenNames)
 		if err != nil {
 			return nil, err
 		}
@@ -122,7 +126,7 @@ func compileConds(spec StatementSpec, cs *compiledStmt, sd stmtDialect) ([]compi
 	return out, nil
 }
 
-func compileCond(spec StatementSpec, cs *compiledStmt, c CondSpec, sd stmtDialect, mode sqlLexMode, stmtParams map[string]bool, forbidden map[string]string) (compiledCond, error) {
+func compileCond(spec StatementSpec, cs *compiledStmt, c CondSpec, sd stmtDialect, aggregates bool, stmtParams map[string]bool, forbidden map[string]string) (compiledCond, error) {
 	fail := func(format string, args ...any) (compiledCond, error) {
 		return compiledCond{}, fmt.Errorf("statement %s: cond %q: %s", spec.Name, c.Name, fmt.Sprintf(format, args...))
 	}
@@ -130,7 +134,7 @@ func compileCond(spec StatementSpec, cs *compiledStmt, c CondSpec, sd stmtDialec
 	if text == "" {
 		return fail("sql is empty")
 	}
-	if err := checkCondShape(text, mode); err != nil {
+	if err := checkCondText(text, sd.family); err != nil {
 		return fail("%v", err)
 	}
 
@@ -163,13 +167,6 @@ func compileCond(spec StatementSpec, cs *compiledStmt, c CondSpec, sd stmtDialec
 			return fail("parameter :%s has the name of a parameter of the statement, which a condition cannot use: rename the condition's parameter", p.RawName)
 		}
 	}
-	// A condition names columns in the scope of the output list, not what the statement computed.
-	for _, n := range unqualifiedNames(text) {
-		if why, bad := forbidden[n.name]; bad {
-			return fail("it names %s", why)
-		}
-	}
-
 	// Flatten the probe: its SQL after the prefix, a '?' per placeholder, and the parameter of each.
 	var sb strings.Builder
 	var args, slotAt []int
@@ -206,6 +203,20 @@ func compileCond(spec StatementSpec, cs *compiledStmt, c CondSpec, sd stmtDialec
 		return fail("the SQL has a '?' or a quote the runtime would read differently from sqlgen (a '?' outside a string literal or quoted identifier, for example a jsonb operator, which needs its function form such as jsonb_exists(); or a quote inside a comment or a backslash escape); write values as :name:type and keep quotes balanced")
 	}
 
+	// The remaining checks read the flattened text, where a parameter and its type are a '?'.
+	if err := checkCondExpr(flat, sd.family); err != nil {
+		return fail("%v", err)
+	}
+	// A condition names columns in the scope of the output list, not what the statement computed.
+	for _, n := range unqualifiedNames(maskLiterals(flat, sd.family)) {
+		if why, bad := forbidden[n.name]; bad {
+			return fail("it names %s", why)
+		}
+	}
+	if agg, ok := aggregateCall(flat, sd.family); ok && !aggregates {
+		return fail("it uses the aggregate %s, but the statement does not aggregate: the condition's column would collapse the rows the statement returns into one. Aggregate in the statement's own select list, or write a subquery between parentheses", strings.ToUpper(agg))
+	}
+
 	cc := compiledCond{Name: c.Name, Doc: normalizeDoc(c.Doc), SQL: flat}
 	idx := map[int]int{} // probe parameter index -> index in cc.Params
 	for _, pi := range args {
@@ -221,108 +232,376 @@ func compileCond(spec StatementSpec, cs *compiledStmt, c CondSpec, sd stmtDialec
 	return cc, nil
 }
 
-// checkCondShape rejects text that is not one expression: it would otherwise change the statement the
-// runtime wraps it in (CASE WHEN (<text>) THEN 1 ELSE 0 END). mode is the lexical reading of the dialect.
-func checkCondShape(s string, mode sqlLexMode) error {
-	depth := 0
-	prev := ""
-	words := 0
-	for i := 0; i < len(s); {
-		if j := mode.skip(s, i); j != i {
-			if s[i] == '\'' || s[i] == '"' || s[i] == '`' {
-				if j > len(s) || s[j-1] != s[i] || j-i < 2 {
-					return fmt.Errorf("a quote is not closed")
-				}
-				prev = ""
-				words++
-				i = j
-				continue
-			}
-			return fmt.Errorf("a comment is not allowed (it would swallow the closing of the column the condition is written as); describe the condition in its doc: text")
+// controlRune returns the first control character of s other than a tab and a line break (a byte order mark
+// counts): the generated source cannot carry one.
+func controlRune(s string) (rune, bool) {
+	for _, r := range s {
+		if r == 0xFEFF || r < ' ' && r != '\t' && r != '\n' && r != '\r' {
+			return r, true
 		}
-		c := s[i]
-		switch {
-		case c == '$':
-			if tag, ok := matchDollarQuoteTag(s, i); ok {
-				k := strings.Index(s[i+len(tag):], tag)
-				if k < 0 {
-					return fmt.Errorf("a dollar-quoted string is not closed")
-				}
-				i += len(tag) + k + len(tag)
-				prev = ""
-				words++
-				continue
+	}
+	return 0, false
+}
+
+func isPostgresFamily(family string) bool { return family == "postgres" || family == "cockroachdb" }
+
+// condQuoted returns the end of the string literal or quoted identifier that starts at s[i], or i when none
+// starts there.
+func condQuoted(s string, i int, family string) (int, error) {
+	switch c := s[i]; {
+	case c == '\'' || c == '"' || c == '`':
+		m := condLexMode(family)
+		// An unterminated quote also swallows whatever is appended to the text.
+		if m.skip(s+" ", i) > len(s) {
+			return i, errors.New("a quote is not closed")
+		}
+		return m.skip(s, i), nil
+	case c == '[' && family == "sqlite":
+		k := strings.IndexByte(s[i:], ']')
+		if k < 0 {
+			return i, errors.New("a [quoted] identifier is not closed")
+		}
+		return i + k + 1, nil
+	case c == '$' && isPostgresFamily(family) && (i == 0 || !isIdentContByte(s[i-1])):
+		if tag, ok := matchDollarQuoteTag(s, i); ok {
+			k := strings.Index(s[i+len(tag):], tag)
+			if k < 0 {
+				return i, errors.New("a dollar-quoted string is not closed")
 			}
+			return i + 2*len(tag) + k, nil
+		}
+	}
+	return i, nil
+}
+
+// checkCondText rejects text that cannot be written as a column of the statement, whatever it means: an open
+// quote or parenthesis, a comment, a semicolon, a parameter not written :name:type. It reads the text as
+// written in sqlgen.yaml, before the statement parser does.
+func checkCondText(s, family string) error {
+	if r, bad := controlRune(s); bad {
+		return fmt.Errorf("it contains a control character (U+%04X)", r)
+	}
+	mysql := family == "mysql" || family == "mariadb"
+	parens, brackets := 0, 0
+	for i := 0; i < len(s); {
+		j, err := condQuoted(s, i, family)
+		if err != nil {
+			return err
+		}
+		if j != i {
+			i = j
+			continue
+		}
+		switch c := s[i]; {
+		case strings.HasPrefix(s[i:], "--") || strings.HasPrefix(s[i:], "/*") || c == '#' && mysql:
+			return errors.New("a comment is not allowed (it would swallow the closing of the column the condition is written as); describe the condition in its doc: text")
+		case c == '$':
 			if i+1 < len(s) && s[i+1] >= '0' && s[i+1] <= '9' {
 				return fmt.Errorf("a positional parameter reference ($%c...) is not allowed: write values as :name:type", s[i+1])
 			}
-			i++
+			return errors.New("a '$' outside a string literal is not allowed: write values as :name:type, and quote an identifier that contains one")
+		case c == '@' && family == "sqlite":
+			return errors.New("an '@name' parameter is not allowed: write values as :name:type")
 		case c == ';':
-			return fmt.Errorf("a semicolon is not allowed: a condition is one expression")
+			return errors.New("a semicolon is not allowed: a condition is one expression")
 		case c == '(':
-			depth++
-			i++
+			parens++
 		case c == ')':
-			depth--
-			if depth < 0 {
-				return fmt.Errorf("a closing parenthesis has no opening one")
+			if parens--; parens < 0 {
+				return errors.New("a closing parenthesis has no opening one")
 			}
+		case c == '[':
+			brackets++
+		case c == ']':
+			if brackets--; brackets < 0 {
+				return errors.New("a closing bracket has no opening one")
+			}
+		}
+		i++
+	}
+	if parens != 0 {
+		return errors.New("a parenthesis is not closed")
+	}
+	if brackets != 0 {
+		return errors.New("a bracket is not closed")
+	}
+	return nil
+}
+
+// condTrailing are the words and bytes after which an expression is not complete.
+var condTrailing = setOf("and", "or", "not", "is", "in", "like", "ilike", "between", "xor",
+	"=", "<", ">", "+", "-", "*", "/", "%", "|", "&", "^", "~", "!", ".")
+
+// checkCondExpr rejects text that is visibly not one expression: it would change the statement the runtime
+// wraps it in (CASE WHEN (<text>) THEN 1 ELSE 0 END). flat is the condition with a '?' for each parameter,
+// already passed by checkCondText. The database checks the rest of the syntax, as for a statement.
+func checkCondExpr(flat, family string) error {
+	depth, cases, tokens := 0, 0, 0
+	first, prev, last := "", "", ""
+	for i := 0; i < len(flat); {
+		c := flat[i]
+		if isSpaceByte(c) {
 			i++
+			continue
+		}
+		tokens++
+		if j, _ := condQuoted(flat, i, family); j != i {
+			prev, last, i = "", "'", j
+			continue
+		}
+		switch {
 		case isIdentStartByte(c):
 			j := i
-			for j < len(s) && isIdentContByte(s[j]) {
+			for j < len(flat) && isIdentContByte(flat[j]) {
 				j++
 			}
-			w := strings.ToLower(s[i:j])
-			if depth == 0 && isCondTopKeyword(w, prev) {
-				return fmt.Errorf("%q at the top level is not part of an expression: a condition is a boolean expression (a subquery goes between parentheses)", strings.ToUpper(w))
+			w := strings.ToLower(flat[i:j])
+			if strings.HasSuffix(strings.TrimRight(flat[:i], " \t\r\n"), ".") {
+				w = "x" // a qualified name, whatever it is called
 			}
-			prev = w
-			words++
-			i = j
+			if depth == 0 {
+				switch {
+				case isCondTopKeyword(w, prev):
+					return fmt.Errorf("%q at the top level is not part of an expression: a condition is a boolean expression (a subquery goes between parentheses, and a column with such a name is written quoted or qualified)", strings.ToUpper(w))
+				case w == "case":
+					cases++
+				case w == "end" || w == "when" || w == "then" || w == "else":
+					if cases == 0 {
+						return fmt.Errorf("%q has no CASE: a condition is one boolean expression", strings.ToUpper(w))
+					}
+					if w == "end" {
+						cases--
+					}
+				}
+			}
+			if first == "" {
+				first = w
+			}
+			prev, last, i = w, w, j
+			continue
 		case c >= '0' && c <= '9':
 			j := i
-			for j < len(s) && (isIdentContByte(s[j]) || s[j] == '.') {
+			for j < len(flat) && (isIdentContByte(flat[j]) || flat[j] == '.') {
 				j++
 			}
-			prev = ""
-			words++
-			i = j
-		default:
-			i++
+			prev, last, i = "", "0", j
+			continue
+		case c == '(' || c == '[':
+			depth++
+		case c == ')' || c == ']':
+			depth--
+		case c == ',' && depth == 0:
+			return errors.New("a comma at the top level makes two expressions: a condition is one boolean expression")
 		}
+		prev, last = "", flat[i:i+1]
+		i++
 	}
-	if depth != 0 {
-		return fmt.Errorf("a parenthesis is not closed")
-	}
-	if words == 1 && (isNumberLiteral(s) || isQuotedLiteral(s)) {
-		return fmt.Errorf("a number or a string is not a boolean expression")
+	switch {
+	case cases != 0:
+		return errors.New("a CASE has no END")
+	case first == "and" || first == "or":
+		return fmt.Errorf("it starts with %s: a condition is a whole boolean expression", strings.ToUpper(first))
+	case condTrailing[last]:
+		return fmt.Errorf("it ends with %q: the expression is not complete", strings.ToUpper(last))
+	case tokens == 1 && (isNumberLiteral(flat) || isQuotedLiteral(flat)):
+		return errors.New("a number or a string is not a boolean expression")
 	}
 	return nil
 }
 
 func isCondTopKeyword(w, prev string) bool {
 	switch w {
-	case "select", "union", "intersect", "except", "order", "group", "having", "limit", "offset", "returning", "window", "values", "into":
+	case "select", "union", "intersect", "except", "order", "having", "limit", "offset", "returning", "window", "values", "into", "for":
 		return true
+	case "group":
+		return prev != "within" // percentile_cont(...) WITHIN GROUP (...)
 	case "from":
 		return prev != "distinct" // a IS [NOT] DISTINCT FROM b
 	}
 	return false
 }
 
-func isNumberLiteral(s string) bool {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return false
+// maskLiterals blanks the string literals of s, keeping its identifiers, quoted ones included.
+func maskLiterals(s, family string) string {
+	b := []byte(s)
+	for i := 0; i < len(s); {
+		j, _ := condQuoted(s, i, family)
+		if j == i {
+			i++
+			continue
+		}
+		if s[i] == '\'' || s[i] == '$' || s[i] == '"' && (family == "mysql" || family == "mariadb") {
+			for k := i; k < j; k++ {
+				b[k] = ' '
+			}
+		}
+		i = j
 	}
-	_, err := strconv.ParseFloat(s, 64)
+	return string(b)
+}
+
+var columnRefRE = regexp.MustCompile("^(?:(?:\\w+|\"[^\"]*\"|`[^`]*`|\\[[^\\]]*\\])\\s*\\.\\s*)*[\"`\\[]?(\\w+)[\"`\\]]?$")
+
+// isColumnNamed reports whether the select item expr is a reference to a column called name: aliasing it
+// with its own name leaves the name meaning the column.
+func isColumnNamed(expr, name string) bool {
+	m := columnRefRE.FindStringSubmatch(strings.TrimSpace(expr))
+	return m != nil && strings.EqualFold(m[1], name)
+}
+
+var aggregateNames = setOf("count", "sum", "avg", "min", "max", "total", "string_agg", "array_agg", "group_concat",
+	"json_agg", "jsonb_agg", "json_object_agg", "jsonb_object_agg", "json_arrayagg", "json_objectagg",
+	"json_group_array", "json_group_object", "bool_and", "bool_or", "every", "bit_and", "bit_or", "bit_xor",
+	"stddev", "stddev_pop", "stddev_samp", "variance", "var_pop", "var_samp", "std", "corr", "covar_pop",
+	"covar_samp", "percentile_cont", "percentile_disc")
+
+// condClose returns the offset of the parenthesis that closes the one at s[open] (len(s) when none does) and
+// whether a comma separates items directly inside it.
+func condClose(s string, open int, family string) (end int, comma bool) {
+	depth := 0
+	for i := open; i < len(s); {
+		if j, _ := condQuoted(s, i, family); j != i {
+			i = j
+			continue
+		}
+		switch s[i] {
+		case '(', '[':
+			depth++
+		case ')', ']':
+			if depth--; depth == 0 {
+				return i, comma
+			}
+		case ',':
+			comma = comma || depth == 1
+		}
+		i++
+	}
+	return len(s), comma
+}
+
+// nextWord returns the lower-cased word that follows s[i:] after blanks ("" when something else does) and
+// the offset after it and the blanks that follow.
+func nextWord(s string, i int) (string, int) {
+	for i < len(s) && isSpaceByte(s[i]) {
+		i++
+	}
+	j := i
+	for j < len(s) && isIdentContByte(s[j]) {
+		j++
+	}
+	w := strings.ToLower(s[i:j])
+	for j < len(s) && isSpaceByte(s[j]) {
+		j++
+	}
+	return w, j
+}
+
+// aggregateCall returns the name of an aggregate function that s calls in its own query level: not inside a
+// subquery, not as a window function, and not the scalar min / max of several arguments. It knows the
+// built-in aggregates only.
+func aggregateCall(s, family string) (string, bool) {
+	for i := 0; i < len(s); {
+		if j, err := condQuoted(s, i, family); err == nil && j != i {
+			i = j
+			continue
+		}
+		switch c := s[i]; {
+		case c == '(':
+			if w, _ := nextWord(s, i+1); w == "select" || w == "with" {
+				end, _ := condClose(s, i, family)
+				i = end + 1
+				continue
+			}
+		case isIdentStartByte(c):
+			w, k := nextWord(s, i)
+			if !aggregateNames[w] || k >= len(s) || s[k] != '(' {
+				i += len(w)
+				continue
+			}
+			end, comma := condClose(s, k, family)
+			if comma && (w == "min" || w == "max") {
+				break
+			}
+			after, n := nextWord(s, end+1)
+			if after == "filter" && n < len(s) && s[n] == '(' {
+				end, _ = condClose(s, n, family)
+				after, _ = nextWord(s, end+1)
+			}
+			if after != "over" {
+				return w, true
+			}
+			i = end + 1
+			continue
+		case c >= '0' && c <= '9':
+			for i < len(s) && isIdentContByte(s[i]) {
+				i++
+			}
+			continue
+		}
+		i++
+	}
+	return "", false
+}
+
+// statementAggregates reports whether the statement returns aggregated rows: an unconditional output column
+// calls an aggregate, or its own query level has GROUP BY or HAVING.
+func statementAggregates(spec StatementSpec, cs *compiledStmt, family string) bool {
+	for _, c := range cs.UncondCols {
+		if _, ok := aggregateCall(c.SQLExpr, family); ok {
+			return true
+		}
+	}
+	mode, depth, prev := condLexMode(family), 0, ""
+	for i := 0; i < len(spec.SQL); {
+		if j := mode.skip(spec.SQL, i); j != i {
+			i = j
+			continue
+		}
+		switch c := spec.SQL[i]; {
+		case c == '(':
+			depth++
+		case c == ')':
+			depth--
+		case isIdentStartByte(c):
+			j := i
+			for j < len(spec.SQL) && isIdentContByte(spec.SQL[j]) {
+				j++
+			}
+			w := strings.ToLower(spec.SQL[i:j])
+			if depth == 0 && (w == "having" || w == "by" && prev == "group") {
+				return true
+			}
+			prev, i = w, j
+			continue
+		}
+		i++
+	}
+	return false
+}
+
+func isNumberLiteral(s string) bool {
+	_, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
 	return err == nil
 }
 
 func isQuotedLiteral(s string) bool {
 	s = strings.TrimSpace(s)
 	return len(s) >= 2 && (s[0] == '\'' || s[0] == '"') && s[len(s)-1] == s[0]
+}
+
+// condParamNames are the Go names of the parameters of a condition of statement n in its generated method:
+// distinct, and none that of the statement's descriptor, desc<n>, which the method refers to.
+func condParamNames(params []paramDef, n string) []string {
+	used := map[string]bool{"desc" + n: true}
+	names := make([]string, len(params))
+	for i, p := range params {
+		name := p.ParamName
+		for used[name] {
+			name += "Param"
+		}
+		used[name], names[i] = true, name
+	}
+	return names
 }
 
 // emitConds writes, for a statement that declares conds, the type of its conditions, the function that
@@ -365,22 +644,15 @@ func emitConds(b *bytes.Buffer, cs *compiledStmt) {
 		for _, l := range strings.Split(c.SQL, "\n") {
 			b.WriteString("//\t" + strings.TrimRight(l, " \t") + "\n")
 		}
+		names := condParamNames(c.Params, n)
 		params := make([]string, len(c.Params))
 		for i, p := range c.Params {
-			name := p.ParamName
-			if name == "desc"+n {
-				name += "Param"
-			}
-			params[i] = name + " " + p.GoType
+			params[i] = names[i] + " " + p.GoType
 		}
 		fmt.Fprintf(b, "func (fut %sConds) %s(%s) runtime.PipelineCond {\n", n, c.Name, strings.Join(params, ", "))
 		fmt.Fprintf(b, "\treturn runtime.PipelineCond(fut.f.CondOf(desc%s, %s", n, strconv.Quote(c.SQL))
 		for _, a := range c.Args {
-			name := c.Params[a].ParamName
-			if name == "desc"+n {
-				name += "Param"
-			}
-			b.WriteString(", " + name)
+			b.WriteString(", " + names[a])
 		}
 		b.WriteString("))\n}\n\n")
 	}

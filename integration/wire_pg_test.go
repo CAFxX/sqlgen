@@ -185,13 +185,13 @@ var wireScenarios = []scenario{
 			func(p *pgq.Pipeline) { p.DeleteItems([]int64{1}) }).Else(func(p *pgq.Pipeline) { p.DeleteItems([]int64{4}) })}, nil
 	}},
 	{"cond predicate true -> then", func(p *pgq.Pipeline) ([]ifRes, func() string) {
-		get := p.GetItem(3) // score 30
-		return []ifRes{p.If(pgq.GetItemWhere(get).ScoreAtLeast30(),
+		get := p.GetItem(2) // score 20
+		return []ifRes{p.If(pgq.GetItemWhere(get).ScoreAtLeast20(),
 			func(p *pgq.Pipeline) { p.AddScoreOne(1, 2).AssertRows(1) }).Else(func(p *pgq.Pipeline) { p.AddScoreOne(2, 3).AssertRows(1) })}, nil
 	}},
 	{"cond predicate false -> else", func(p *pgq.Pipeline) ([]ifRes, func() string) {
 		get := p.GetItem(2)
-		return []ifRes{p.If(pgq.GetItemWhere(get).ScoreAtLeast31(),
+		return []ifRes{p.If(pgq.GetItemWhere(get).ScoreAtLeast21(),
 			func(p *pgq.Pipeline) { p.AddScoreOne(1, 2).AssertRows(1) }).Else(func(p *pgq.Pipeline) { p.AddScoreOne(2, 3).AssertRows(1) })}, nil
 	}},
 	{"gated single-row insert (then) / multi-row insert (else)", func(p *pgq.Pipeline) ([]ifRes, func() string) {

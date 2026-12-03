@@ -29,7 +29,7 @@ func TestCondOfRendersLikeWhereCol(t *testing.T) {
 		renderPipelineBatch(context.Background(), nil, dialect, nil, pa.ops)
 		renderPipelineBatch(context.Background(), nil, dialect, nil, pb.ops)
 		if pa.ops[1].SQL != pb.ops[1].SQL || !reflect.DeepEqual(pa.ops[1].Args, pb.ops[1].Args) {
-			t.Fatalf("dialect %v: WhereCol %q %v, CondOf %q %v", dialect, pa.ops[1].SQL, pa.ops[1].Args, pb.ops[1].SQL, pb.ops[1].Args)
+			t.Fatalf("dialect %v: test primitive %q %v, CondOf %q %v", dialect, pa.ops[1].SQL, pa.ops[1].Args, pb.ops[1].SQL, pb.ops[1].Args)
 		}
 	}
 }
@@ -37,10 +37,10 @@ func TestCondOfRendersLikeWhereCol(t *testing.T) {
 // A condition declared on one statement, applied to the future of another, fails the build and names both
 // statements; the future is still usable (nothing was recorded on it).
 func TestCondOfOfAnotherStatementFailsTheBuild(t *testing.T) {
-	p, d, g, _ := compoundFixture(t)
+	p, _, g, _ := compoundFixture(t)
 	other := &QueryDescriptor{Name: "Other", Package: "pkgb"}
 	g.op.Desc.Name, g.op.Desc.Package = "GetThing", "pkga"
-	cond := g.CondOf(other, "id = ?", int64(1))
+	g.CondOf(other, "id = ?", int64(1))
 	if !errors.Is(p.buildErr, ErrInvalidArgument) {
 		t.Fatalf("build error = %v, want ErrInvalidArgument", p.buildErr)
 	}
@@ -52,20 +52,18 @@ func TestCondOfOfAnotherStatementFailsTheBuild(t *testing.T) {
 	if len(g.op.Input.ColPreds) != 0 {
 		t.Fatalf("a rejected condition was recorded: %+v", g.op.Input.ColPreds)
 	}
-	_ = d
-	_ = cond
 
 	// the same on a slice future
 	p2 := NewPipeline(context.Background(), nil, nil, nil, true, EnginePostgres)
 	s := QueueSlice[int64](p2, 2, g.op.Desc, RenderInput{}, MakeVariantKey(2, 0, 0, 0), nil, nil, nil,
 		func(s RowScanner, dst *int64) error { return s.Scan(dst) })
-	_ = s.CondOf(other, "id = ?", int64(1))
+	s.CondOf(other, "id = ?", int64(1))
 	if !errors.Is(p2.buildErr, ErrInvalidArgument) || !strings.Contains(p2.buildErr.Error(), `"pkga.GetThing"`) {
 		t.Fatalf("slice build error = %v", p2.buildErr)
 	}
 }
 
-// A nil future yields the zero-valued leaf condition (false), as for WhereCol, and a statement without a
+// A nil future yields the zero-valued leaf condition (false), and a statement without a
 // place for the column still fails the build.
 func TestCondOfNilAndNoSlot(t *testing.T) {
 	var rf *RowFuture[int64]
@@ -99,5 +97,22 @@ func TestPredPlaceholders(t *testing.T) {
 		if got := PredPlaceholders(text); !reflect.DeepEqual(got, want) {
 			t.Errorf("PredPlaceholders(%q) = %v, want %v", text, got, want)
 		}
+	}
+}
+
+// An empty multi-row call queues nothing, but its future is still the statement's: a condition of another
+// statement is refused whatever the collection held, and one of its own is false.
+func TestCondOfOnANoOpFutureOfAnotherStatement(t *testing.T) {
+	own := &QueryDescriptor{Name: "InsertThings", Package: "pkga"}
+	other := &QueryDescriptor{Name: "ListThings", Package: "pkga"}
+	p := NewPipeline(context.Background(), nil, nil, nil, true, EnginePostgres)
+	f := QueueSliceNoop[int64](p, own)
+	if c := f.CondOf(own, "id > 0"); p.buildErr != nil || c.kind != CondColPred {
+		t.Fatalf("own condition: %+v, %v", c, p.buildErr)
+	}
+	f.CondOf(other, "id > 0")
+	if !errors.Is(p.buildErr, ErrInvalidArgument) || !strings.Contains(p.buildErr.Error(), `"pkga.ListThings"`) ||
+		!strings.Contains(p.buildErr.Error(), `"pkga.InsertThings"`) {
+		t.Fatalf("build error = %v", p.buildErr)
 	}
 }

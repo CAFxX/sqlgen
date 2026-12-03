@@ -35,7 +35,7 @@ type PipelineCond struct {
 	kind      CondKind
 	op        *PipelineOp
 	threshold int64
-	// col is the WhereCol predicate of a CondColPred leaf: the 1-based index into Op.Input.ColPreds,
+	// col is the condition predicate of a CondColPred leaf: the 1-based index into Op.Input.ColPreds,
 	// whose value the operation's statement returns as its column _sqlgen_wc<col> (0: none, false).
 	col   int
 	left  *PipelineCond
@@ -142,7 +142,7 @@ type ProducedCond struct {
 type PipelineOp struct {
 	opIdx int    // position in the pipeline's queue (AssertionError.Op)
 	label string // set by the future's Label (AssertionError.Label)
-	// argsRewritten is set when renderPipelineBatch replaced Args for the wire (WhereCol arguments appended,
+	// argsRewritten is set when renderPipelineBatch replaced Args for the wire (condition arguments appended,
 	// forwarded values removed); origArgs are the operation's own arguments, restored by dropCondArgs.
 	argsRewritten bool
 	origArgs      []any
@@ -165,7 +165,7 @@ type PipelineOp struct {
 	// error (TranslateWireError makes an *ArgError of it) when the operation would run and a forwarded value
 	// is unresolved. Inside a transaction the caller began, take the operation's savepoint before it.
 	CheckSQL string
-	// colFail[k] is set when a row the statement returned had a value other than 1 in its WhereCol column
+	// colFail[k] is set when a row the statement returned had a value other than 1 in its condition column
 	// _sqlgen_wc<k+1> (Input.ColPreds[k]); reset whenever the statement's rows are scanned again.
 	colFail       []bool
 	argBuf        *[]any
@@ -173,7 +173,10 @@ type PipelineOp struct {
 	IsSingleRow   bool
 	// NoOp marks an operation that has nothing to send: a statement whose multi-row VALUES collection was
 	// empty (see QueueExecNoop). It never reaches a wire driver; its result is zero rows, no error.
-	NoOp         bool
+	NoOp bool
+	// noOpDesc is the statement a multi-row NoOp stands for (Desc is nil: nothing is sent); conditions
+	// declared on another statement are refused on it.
+	noOpDesc     *QueryDescriptor
 	ExecSeq      func(ctx context.Context, p *Pipeline, op *PipelineOp) error
 	ScanWireRows func(rows *sql.Rows) (int64, error)
 	OnSkipped    func()
@@ -395,29 +398,13 @@ func (f *RowFuture[T]) NotFound() PipelineCond {
 	return PipelineCond{kind: CondRowsEq, op: f.op, threshold: 0}
 }
 
-// WhereCol constructs a column-level PipelineCond: true when the operation returned its row and the
-// predicate is TRUE for it (NULL counts as false). sqlPred is a boolean SQL expression evaluated by the
-// server in the scope of the statement's output column list (as if it were one more output column: it can
-// use the tables, columns and aggregates the list can, but not the list's own aliases), with one '?'
-// placeholder (outside quotes) per value in args, which are bound, never written into the SQL text. The
-// statement returns it as one more (hidden) column on every path, so the condition is decided by the server
-// in the same round trip as the statement itself. The statement needs such a column list: a SELECT
-// (neither DISTINCT nor a UNION / INTERSECT / EXCEPT) or a RETURNING clause; otherwise the pipeline fails
-// with ErrInvalidArgument.
-//
-// WhereCol is the primitive under CondOf, kept for the tests of the renderers: no application-facing API
-// takes SQL text (the conditions of a module are declared in the conds: key of its sqlgen.yaml).
-func (f *RowFuture[T]) WhereCol(sqlPred string, args ...any) PipelineCond {
-	if f == nil {
-		return PipelineCond{kind: CondColPred}
-	}
-	return colPredCond(f.pl, f.op, sqlPred, args, false)
-}
-
-// CondOf is what the method of a condition declared in a statement's sqlgen.yaml calls: the condition
-// whose SQL sqlPred (a constant the generator wrote, with one '?' per entry of args) is evaluated, as for
-// WhereCol, on the row f's operation returned. desc is the descriptor of the statement the condition was
-// declared on: a future of another statement fails the pipeline's build with ErrInvalidArgument naming both
+// CondOf is what the method of a condition declared in a statement's sqlgen.yaml calls: true when the
+// operation returned its row and sqlPred is TRUE for it (NULL counts as false). sqlPred is a boolean SQL
+// expression the generator wrote as a constant, evaluated by the server in the scope of the statement's
+// output column list, with one '?' per entry of args, which are bound, never written into the SQL text.
+// The statement returns it as one more (hidden) column on every path, so the condition is decided in the
+// same round trip as the statement. desc is the descriptor of the statement the condition was declared on:
+// a future of another statement fails the pipeline's build with ErrInvalidArgument naming both
 // statements, before anything is sent.
 func (f *RowFuture[T]) CondOf(desc *QueryDescriptor, sqlPred string, args ...any) PipelineCond {
 	if f == nil {
@@ -426,18 +413,26 @@ func (f *RowFuture[T]) CondOf(desc *QueryDescriptor, sqlPred string, args ...any
 	if !condFuture(f.pl, f.op, desc) {
 		return PipelineCond{kind: CondColPred, op: f.op}
 	}
-	return colPredCond(f.pl, f.op, sqlPred, args, true)
+	return colPredCond(f.pl, f.op, sqlPred, args)
 }
 
 // condFuture reports whether op is an operation of the statement desc (a condition of one statement
-// applied to the future of another is recorded as the pipeline's build error).
+// applied to the future of another is recorded as the pipeline's build error). A multi-row NoOp stands
+// for its statement: whether a call is refused does not depend on whether its collection was empty.
 func condFuture(pl *Pipeline, op *PipelineOp, desc *QueryDescriptor) bool {
-	if op == nil || op.NoOp || op.Desc == desc {
+	if op == nil {
+		return true
+	}
+	of := op.Desc
+	if op.NoOp {
+		of = op.noOpDesc
+	}
+	if of == nil || of == desc {
 		return true
 	}
 	if pl != nil {
 		pl.SetBuildError(InvalidArgument("a condition declared on statement " + strconv.Quote(qualify(desc.Package, desc.Name)) +
-			" was applied to a future of statement " + strconv.Quote(op.qualName()) + "; use the conditions of the statement that produced the future"))
+			" was applied to a future of statement " + strconv.Quote(qualify(of.Package, of.Name)) + "; use the conditions of the statement that produced the future"))
 	}
 	return false
 }
@@ -451,20 +446,10 @@ func PredPlaceholders(s string) []int {
 	return out
 }
 
-// colPredCond adds sqlPred as a WhereCol column of op and returns the CondColPred leaf that reads it. A
-// placeholder count that does not match args (checked unless trusted: the text is a generator constant
-// whose placeholders the generator already matched), or a statement without a place for the column, fails
-// the pipeline's build (ErrInvalidArgument from Flush / PipelineTx).
-func colPredCond(pl *Pipeline, op *PipelineOp, sqlPred string, args []any, trusted bool) PipelineCond {
-	n := len(args)
-	if !trusted {
-		n = 0
-		forPredMarkers(sqlPred, func(int) { n++ })
-	}
-	if n != len(args) && pl != nil {
-		pl.SetBuildError(InvalidArgument("condition: the predicate " + strconv.Quote(sqlPred) + " has " +
-			strconv.Itoa(n) + " '?' placeholders but " + strconv.Itoa(len(args)) + " arguments were given"))
-	}
+// colPredCond adds sqlPred as a condition column of op and returns the CondColPred leaf that reads it. A
+// statement without a place for the column fails the pipeline's build (ErrInvalidArgument from Flush /
+// PipelineTx). The generator has already matched the '?' placeholders of sqlPred with args.
+func colPredCond(pl *Pipeline, op *PipelineOp, sqlPred string, args []any) PipelineCond {
 	if op == nil || op.NoOp {
 		// A NoOp sends no statement and returns no row: the condition is false, as for any empty result.
 		return PipelineCond{kind: CondColPred, op: op}
@@ -481,13 +466,13 @@ func colPredCond(pl *Pipeline, op *PipelineOp, sqlPred string, args []any, trust
 	return PipelineCond{kind: CondColPred, op: op, col: len(op.Input.ColPreds)}
 }
 
-// colPredHolds reports whether the WhereCol column col (1-based) of op was 1 in every row of a non-empty
+// colPredHolds reports whether the condition column col (1-based) of op was 1 in every row of a non-empty
 // result.
 func (op *PipelineOp) colPredHolds(col int) bool {
 	return col > 0 && col <= len(op.colFail) && op.RowCount > 0 && !op.colFail[col-1]
 }
 
-// hasColPredSlot reports whether the statement has the place WhereCol columns are rendered at.
+// hasColPredSlot reports whether the statement has the place condition columns are rendered at.
 func (d *QueryDescriptor) hasColPredSlot() bool {
 	if d == nil {
 		return false
@@ -500,7 +485,7 @@ func (d *QueryDescriptor) hasColPredSlot() bool {
 	return false
 }
 
-// forPredMarkers calls fn with the byte offset of every '?' placeholder of a WhereCol predicate: every '?'
+// forPredMarkers calls fn with the byte offset of every '?' placeholder of a condition predicate: every '?'
 // outside '...' string literals and "..." / `...` quoted identifiers (a doubled quote inside one closes
 // and reopens it, which keeps the scan right).
 func forPredMarkers(s string, fn func(i int)) {
@@ -606,16 +591,6 @@ func (f *SliceFuture[T]) NotFound() PipelineCond {
 	return PipelineCond{kind: CondRowsEq, op: f.op, threshold: 0}
 }
 
-// WhereCol constructs a column-level PipelineCond: true when the operation returned at least one row and
-// the predicate is TRUE for every row (NULL counts as false); sqlPred and args are as for
-// RowFuture.WhereCol.
-func (f *SliceFuture[T]) WhereCol(sqlPred string, args ...any) PipelineCond {
-	if f == nil {
-		return PipelineCond{kind: CondColPred}
-	}
-	return colPredCond(f.pl, f.op, sqlPred, args, false)
-}
-
 // CondOf is RowFuture.CondOf for the rows of a "many" statement: true when the operation returned at least
 // one row and the condition holds for every row.
 func (f *SliceFuture[T]) CondOf(desc *QueryDescriptor, sqlPred string, args ...any) PipelineCond {
@@ -625,7 +600,7 @@ func (f *SliceFuture[T]) CondOf(desc *QueryDescriptor, sqlPred string, args ...a
 	if !condFuture(f.pl, f.op, desc) {
 		return PipelineCond{kind: CondColPred, op: f.op}
 	}
-	return colPredCond(f.pl, f.op, sqlPred, args, true)
+	return colPredCond(f.pl, f.op, sqlPred, args)
 }
 
 // Get returns the scanned slice of rows after the pipeline has flushed (ErrFutureNotReady before).
@@ -1407,10 +1382,11 @@ func (p *Pipeline) QueueExecNoop() *ExecFuture {
 	return fut
 }
 
-// QueueSliceNoop is QueueExecNoop for a multi-row statement: the SliceFuture resolves to no rows.
-func QueueSliceNoop[T any](p *Pipeline) *SliceFuture[T] {
+// QueueSliceNoop is QueueExecNoop for a multi-row statement, desc: the SliceFuture resolves to no rows.
+func QueueSliceNoop[T any](p *Pipeline, desc *QueryDescriptor) *SliceFuture[T] {
 	fut := &SliceFuture[T]{pl: p}
 	fut.op = p.queueNoop(func() { fut.skipped = true }, func(err error) { fut.err = err })
+	fut.op.noOpDesc = desc
 	return fut
 }
 
@@ -1505,10 +1481,10 @@ func (p *Pipeline) prepareNoOps() (done bool, err error) {
 }
 
 // RowScanner is what a generated scan function reads one row from: *sql.Row, *sql.Rows, or the reader of a
-// row that also carries WhereCol columns.
+// row that also carries condition columns.
 type RowScanner interface{ Scan(dest ...any) error }
 
-// colPredScanner reads the rows of a statement with WhereCol columns: the caller's destinations, then one
+// colPredScanner reads the rows of a statement with condition columns: the caller's destinations, then one
 // integer per column (Input.ColPreds order), recorded in op.colFail, then the sort-key columns a wrapped
 // ordered SELECT carries on the wire path (see QueryDescriptor.SortKeys), dropped.
 type colPredScanner struct {
@@ -1519,7 +1495,7 @@ type colPredScanner struct {
 	keys []any
 }
 
-// newRowScanner returns the scanner of rows for op: rows itself unless op has WhereCol columns. It resets
+// newRowScanner returns the scanner of rows for op: rows itself unless op has condition columns. It resets
 // what the columns recorded (the statement may run again: a retried transaction, a fallback).
 func newRowScanner(rows *sql.Rows, op *PipelineOp) RowScanner {
 	if op == nil || len(op.Input.ColPreds) == 0 {
@@ -1561,7 +1537,7 @@ func (s *colPredScanner) Scan(dest ...any) error {
 	return nil
 }
 
-// querySeq runs a query operation on the sequential path. A statement with WhereCol columns is rendered
+// querySeq runs a query operation on the sequential path. A statement with condition columns is rendered
 // on its own (the predicates and their arguments are not part of the cached variants).
 func (p *Pipeline) querySeq(ctx context.Context, op *PipelineOp) (*sql.Rows, *ManagedStmt, error) {
 	if len(op.Input.ColPreds) == 0 {
@@ -1649,7 +1625,7 @@ func QueueRow[T any](
 		},
 		ExecSeq: func(ctx context.Context, pl *Pipeline, op *PipelineOp) error {
 			if op.countRows || len(op.Input.ColPreds) > 0 {
-				// A producer of a forwarded value, or a statement with WhereCol columns: count (and read)
+				// A producer of a forwarded value, or a statement with condition columns: count (and read)
 				// every row, as the wire paths do.
 				rows, ms, err := pl.querySeq(ctx, op)
 				if err != nil {

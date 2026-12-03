@@ -711,6 +711,28 @@ func (fut GetItemConds) ScoreAtLeast20() runtime.PipelineCond {
 	return runtime.PipelineCond(fut.f.CondOf(descGetItem, "score >= 20"))
 }
 
+// ScoreAtLeast21 is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// SQL:
+//
+//	score >= 21
+func (fut GetItemConds) ScoreAtLeast21() runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descGetItem, "score >= 21"))
+}
+
+// ScoreAtLeastInt32 is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// # ScoreAtLeast with a narrower Go type for the bound value
+//
+// SQL (each ? is bound to the arguments, in order):
+//
+//	score >= ?
+func (fut GetItemConds) ScoreAtLeastInt32(minParam int32) runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descGetItem, "score >= ?", minParam))
+}
+
 // ScoreAtLeast30 is true when the operation returned its row and the SQL below holds for it
 // (NULL counts as false); the server decides it, in the same round trip as the statement.
 //
@@ -1328,6 +1350,28 @@ func (fut ItemsByIDsConds) ScoreAtLeast10() runtime.PipelineCond {
 //	score >= 20
 func (fut ItemsByIDsConds) ScoreAtLeast20() runtime.PipelineCond {
 	return runtime.PipelineCond(fut.f.CondOf(descItemsByIDs, "score >= 20"))
+}
+
+// ScoreAtLeast21 is true when the operation returned at least one row and the SQL below holds for every row
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// SQL:
+//
+//	score >= 21
+func (fut ItemsByIDsConds) ScoreAtLeast21() runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descItemsByIDs, "score >= 21"))
+}
+
+// ScoreAtLeastInt32 is true when the operation returned at least one row and the SQL below holds for every row
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// # ScoreAtLeast with a narrower Go type for the bound value
+//
+// SQL (each ? is bound to the arguments, in order):
+//
+//	score >= ?
+func (fut ItemsByIDsConds) ScoreAtLeastInt32(minParam int32) runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descItemsByIDs, "score >= ?", minParam))
 }
 
 // ScoreAtLeast30 is true when the operation returned at least one row and the SQL below holds for every row
@@ -1982,6 +2026,28 @@ func (fut PageItemsConds) ScoreAtLeast10() runtime.PipelineCond {
 //	score >= 20
 func (fut PageItemsConds) ScoreAtLeast20() runtime.PipelineCond {
 	return runtime.PipelineCond(fut.f.CondOf(descPageItems, "score >= 20"))
+}
+
+// ScoreAtLeast21 is true when the operation returned at least one row and the SQL below holds for every row
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// SQL:
+//
+//	score >= 21
+func (fut PageItemsConds) ScoreAtLeast21() runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descPageItems, "score >= 21"))
+}
+
+// ScoreAtLeastInt32 is true when the operation returned at least one row and the SQL below holds for every row
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// # ScoreAtLeast with a narrower Go type for the bound value
+//
+// SQL (each ? is bound to the arguments, in order):
+//
+//	score >= ?
+func (fut PageItemsConds) ScoreAtLeastInt32(minParam int32) runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descPageItems, "score >= ?", minParam))
 }
 
 // ScoreAtLeast30 is true when the operation returned at least one row and the SQL below holds for every row

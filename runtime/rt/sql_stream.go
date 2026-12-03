@@ -23,7 +23,7 @@ type streamCursor struct {
 	sliceIdx  int
 	tupleIdx  int
 	subIdx    int
-	// colArgs collects the arguments of the WhereCol columns written at SlotColPreds (nil: they are written
+	// colArgs collects the arguments of the condition columns written at SlotColPreds (nil: they are written
 	// as literals on the MySQL flavor, or not at all). Under DialectDollar they are numbered after the
 	// operation's own colBase arguments (the driver appends them); under DialectQuestion they must be
 	// inserted after the first colAt of the operation's own arguments (the placeholders written before).
@@ -874,7 +874,7 @@ func colPredBytes(preds []ColPred) int {
 	return n
 }
 
-// writeColPreds writes the WhereCol columns: ", CASE WHEN (<pred>) THEN 1 ELSE 0 END AS _sqlgen_wc<k>" per
+// writeColPreds writes the condition columns: ", CASE WHEN (<pred>) THEN 1 ELSE 0 END AS _sqlgen_wc<k>" per
 // predicate, then a space (the slot may sit right before FROM). The CASE makes the column 1 exactly when
 // the predicate is TRUE, on every engine (a bare boolean is a bool on PostgreSQL, an integer elsewhere).
 func (cur *streamCursor) writeColPreds(b *strings.Builder, preds []ColPred) {
@@ -985,7 +985,7 @@ func sortKeyBytes(desc *QueryDescriptor) int {
 	return n
 }
 
-// spliceColArgs returns the arguments of a statement rendered with WhereCol columns: own (the operation's
+// spliceColArgs returns the arguments of a statement rendered with condition columns: own (the operation's
 // arguments as sent) with the columns' arguments, appended under DialectDollar, inserted at their
 // placeholders' position under DialectQuestion. It never writes into own.
 func spliceColArgs(dialect Dialect, own, col []any, at int) []any {
@@ -1000,7 +1000,7 @@ func spliceColArgs(dialect Dialect, own, col []any, at int) []any {
 	return append(out, col...)
 }
 
-// renderColPredSQL renders op (a statement with WhereCol columns) for the sequential path, with its
+// renderColPredSQL renders op (a statement with condition columns) for the sequential path, with its
 // arguments.
 func renderColPredSQL(dialect Dialect, op *PipelineOp) (string, []any) {
 	var b strings.Builder
@@ -1071,7 +1071,7 @@ func (cur *streamCursor) checkSortKeys() {
 	}
 }
 
-// streamOpSQL writes the SQL of one operation. The arguments of its WhereCol columns are appended to
+// streamOpSQL writes the SQL of one operation. The arguments of its condition columns are appended to
 // *colArgs (see streamCursor.colArgs; nil when in has none), numbered after the colBase arguments the
 // operation sends itself; it returns the colAt of the cursor. An error (wrapping ErrWireNotApplicable)
 // means the operation cannot be rendered for the flavor with its semantics (the SQL written is then
@@ -1285,7 +1285,7 @@ func BuildComposedSQL(desc *QueryDescriptor, in *RenderInput, dialect Dialect) s
 	return b.String()
 }
 
-// dropCondArgs restores the operations' own Args where renderPipelineBatch rewrote them (WhereCol
+// dropCondArgs restores the operations' own Args where renderPipelineBatch rewrote them (condition
 // arguments appended, forwarded values removed), so that a batch a pipeliner declined
 // (ErrWireNotApplicable) runs sequentially with the statements' own arguments.
 func dropCondArgs(ops []PipelineOp) {

@@ -2913,7 +2913,11 @@ func resolveImports(cfg *Config, stmts []*compiledStmt, runtimePkg, rtPkg string
 		}
 		for _, cd := range s.Conds {
 			for _, p := range cd.Params {
+				n := len(used)
 				checkType(p.GoType)
+				for i := n; i < len(used); i++ {
+					used[i].stmt = fmt.Sprintf("%s: cond %q", s.Name, cd.Name)
+				}
 			}
 		}
 	}
@@ -4530,7 +4534,7 @@ func emitStatementCode(
 	fmt.Fprintf(b, "func (pl *Pipeline) %s(%s) *runtime.SliceFuture[%s] {\n", cs.Name, pipeSigStr, cs.RowTypeName)
 	pipeHead()
 	if acc := cs.valuesAccess(); acc != "" {
-		fmt.Fprintf(b, "\tif len(%s) == 0 {\n\t\treturn (*runtime.SliceFuture[%s])(rt.QueueSliceNoop[%s](pl.p))\n\t}\n", acc, cs.RowTypeName, cs.RowTypeName)
+		fmt.Fprintf(b, "\tif len(%s) == 0 {\n\t\treturn (*runtime.SliceFuture[%s])(rt.QueueSliceNoop[%s](pl.p, desc%s))\n\t}\n", acc, cs.RowTypeName, cs.RowTypeName, cs.Name)
 	}
 	pipeLocalInit()
 	fmt.Fprintf(b, "\tvk, colMask, flagMask, approxArgs := compute%sKey(p)\n", cs.Name)

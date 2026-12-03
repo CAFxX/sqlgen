@@ -214,13 +214,13 @@ var myWireScenarios = []myScenario{
 			func(p *myq.Pipeline) { p.DeleteItems([]int64{1}) }).Else(func(p *myq.Pipeline) { p.DeleteItems([]int64{4}) })}, nil
 	}},
 	{"cond predicate true -> then", func(p *myq.Pipeline) ([]ifRes, func() string) {
-		get := p.GetItem(3) // score 30
-		return []ifRes{p.If(myq.GetItemWhere(get).ScoreAtLeast30(),
+		get := p.GetItem(2) // score 20
+		return []ifRes{p.If(myq.GetItemWhere(get).ScoreAtLeast20(),
 			func(p *myq.Pipeline) { p.AddScoreOne(1, 2).AssertRows(1) }).Else(func(p *myq.Pipeline) { p.AddScoreOne(2, 3).AssertRows(1) })}, nil
 	}},
 	{"cond predicate false -> else", func(p *myq.Pipeline) ([]ifRes, func() string) {
 		get := p.GetItem(2)
-		return []ifRes{p.If(myq.GetItemWhere(get).ScoreAtLeast31(),
+		return []ifRes{p.If(myq.GetItemWhere(get).ScoreAtLeast21(),
 			func(p *myq.Pipeline) { p.AddScoreOne(1, 2).AssertRows(1) }).Else(func(p *myq.Pipeline) { p.AddScoreOne(2, 3).AssertRows(1) })}, nil
 	}},
 	{"cond bound arguments true -> then", func(p *myq.Pipeline) ([]ifRes, func() string) {
@@ -230,7 +230,7 @@ var myWireScenarios = []myScenario{
 	}},
 	{"cond bound arguments false -> else", func(p *myq.Pipeline) ([]ifRes, func() string) {
 		get := p.GetItem(2)
-		return []ifRes{p.If(myq.GetItemWhere(get).ScoreAtLeast(21).Or(get.NotFound()),
+		return []ifRes{p.If(myq.GetItemWhere(get).ScoreAtLeastInt32(21).Or(get.NotFound()),
 			func(p *myq.Pipeline) { p.AddScoreOne(1, 2).AssertRows(1) }).Else(func(p *myq.Pipeline) { p.AddScoreOne(2, 3).AssertRows(1) })}, nil
 	}},
 	{"gated single-row insert (then) / multi-row insert (else)", func(p *myq.Pipeline) ([]ifRes, func() string) {

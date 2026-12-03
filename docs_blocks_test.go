@@ -403,8 +403,8 @@ func TestDocsShowNoSQLTextInPipelineConditions(t *testing.T) {
 		}
 		text := string(raw)
 		for n, l := range strings.Split(text, "\n") {
-			if strings.Contains(l, "WhereCol") && (f != "SPEC.md" || !strings.Contains(l, "primitive")) {
-				t.Errorf("%s:%d names WhereCol, which was removed: the generated condition methods replace it (SPEC.md may name it on a line that says \"primitive\")", f, n+1)
+			if strings.Contains(l, "WhereCol") {
+				t.Errorf("%s:%d names WhereCol, which was removed: the generated condition methods replace it", f, n+1)
 			}
 		}
 		bodies, lines := goFences(text)

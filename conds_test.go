@@ -1,6 +1,7 @@
 package sqlgen_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -146,6 +147,24 @@ func TestCondsErrors(t *testing.T) {
 		{"top-level from", "sqlite", accountSQL, "- name: A\n  sql: status = 'x' FROM accounts", "FROM"},
 		{"unclosed dollar quote", "postgres", accountSQL, "- name: A\n  sql: status = $$x", "dollar-quoted"},
 		{"question mark in a dollar quote", "postgres", accountSQL, "- name: A\n  sql: status = $q$?$q$", "runtime would read differently"},
+		{"aggregate on a plain select", "sqlite", accountSQL, "- name: A\n  sql: COUNT(*) > 1", "the statement does not aggregate"},
+		{"filtered aggregate on a plain select", "postgres", accountSQL, "- name: A\n  sql: SUM(id) FILTER (WHERE id > 0) > 1", "the statement does not aggregate"},
+		{"two expressions", "sqlite", accountSQL, "- name: A\n  sql: id > 0, 1", "comma"},
+		{"trailing operator", "sqlite", accountSQL, "- name: A\n  sql: id > 0 AND", "not complete"},
+		{"leading operator", "sqlite", accountSQL, "- name: A\n  sql: OR id > 0", "starts with OR"},
+		{"stray then", "sqlite", accountSQL, "- name: A\n  sql: id > 0 THEN 1 ELSE 0", "has no CASE"},
+		{"open case", "sqlite", accountSQL, "- name: A\n  sql: CASE WHEN id > 0 THEN 1", "has no END"},
+		{"escaped quote left open", "mysql", accountSQL, "- name: A\n  sql: status = '\\'", "quote is not closed"},
+		{"dollars on mysql", "mysql", accountSQL, "- name: A\n  sql: status = $$a$$", "'$' outside"},
+		{"dollars after a name", "postgres", accountSQL, "- name: A\n  sql: a$$ = 1", "'$' outside"},
+		{"double dash on mysql", "mysql", accountSQL, "- name: A\n  sql: id --:m:int64 > 0", "comment"},
+		{"sqlite dollar name", "sqlite", accountSQL, "- name: A\n  sql: id > $floor", "'$' outside"},
+		{"sqlite at name", "sqlite", accountSQL, "- name: A\n  sql: id > @floor", "'@name'"},
+		{"open bracket", "sqlite", accountSQL, "- name: A\n  sql: '[id > 0'", "not closed"},
+		{"stray bracket", "postgres", accountSQL, "- name: A\n  sql: id > 0]", "bracket"},
+		{"control character", "sqlite", accountSQL, "- name: A\n  sql: \"id > 0\\u0000\"", "control character"},
+		{"byte order mark in doc", "sqlite", accountSQL, "- name: A\n  doc: \"\\uFEFF\"\n  sql: id > 0", "control character"},
+		{"unknown package", "sqlite", accountSQL, "- name: A\n  sql: id > :o:foo.Bar", "cond \"A\""},
 		{"number is not boolean", "sqlite", accountSQL, "- name: A\n  sql: '1'", "not a boolean"},
 		{"string is not boolean", "sqlite", accountSQL, "- name: A\n  sql: \"'yes'\"", "not a boolean"},
 		{"output alias", "sqlite", "SELECT id:int64, SUM(qty) AS total:int64 FROM t WHERE id = :id:int64 GROUP BY id", "- name: A\n  sql: total > 5", "output alias"},
@@ -246,4 +265,53 @@ func TestCondsDollarQuotedString(t *testing.T) {
 		t.Fatal(err)
 	}
 	typeCheckGenerated(t, "conds_dollar", src)
+}
+
+// The checks of a condition's text read SQL, not the names and types of its parameters, its string
+// literals or its qualified and quoted identifiers. One configuration per dialect holds the accepted texts.
+func TestCondsAcceptedText(t *testing.T) {
+	const aliased = `
+SELECT a.status AS status, MAX(a.currency) AS active, a.balance_cents AS amount, a.id:int64
+FROM accounts a
+GROUP BY a.status, a.balance_cents, a.id`
+	typed := strings.NewReplacer("a.status AS status", "a.status AS status:string", "MAX(a.currency) AS active",
+		"MAX(a.currency) AS active:string", "a.balance_cents AS amount", "a.balance_cents AS amount:int64").Replace(aliased)
+	common := []string{
+		"a.status = :limit:string",
+		"a.status = 'active' AND MAX(a.currency) <> 'amount'",
+		"a.balance_cents >= :amount_min:int64 AND a.id <> :from:int64 AND a.id <> :offset:int64 AND a.id <> :order:int64",
+		"status = :time:time.Time OR a.balance_cents > 0",
+		"CASE WHEN a.id > 0 THEN 1 ELSE 0 END = 1",
+		"SUM(a.balance_cents) >= :min:int64",
+		"a.status IS NOT DISTINCT FROM 'x' AND a.status IS NOT NULL",
+		"a.id <> :desc_get_account:int64 AND a.id <> :desc_get_account_param:int64",
+		"a.id IN (1, 2) AND a.status <> '--;)$x@'",
+	}
+	perDialect := map[string][]string{
+		"postgres": {"percentile_cont(0.5) WITHIN GROUP (ORDER BY a.balance_cents) > 0", "a.id = ANY(ARRAY[1, 2]) AND ARRAY[1, 2] IS NOT NULL",
+			"a.status <> $t$it's -- fine$t$"},
+		"mysql":  {"a.`order` > 0 OR a.order > 0", "a.status <> 'it''s'", "a.status <> \"limit\""},
+		"sqlite": {"a.[order] > 0 OR [a].[group] > 0", "a.offset > 0"},
+	}
+	for dialect, own := range perDialect {
+		var conds strings.Builder
+		for i, sql := range append(own, common...) {
+			fmt.Fprintf(&conds, "- name: C%d\n  sql: |-\n    %s\n", i, sql)
+		}
+		src, err := sqlgen.GenerateFromYAML([]byte(condsYAML(dialect, typed, conds.String())))
+		if err != nil {
+			t.Fatalf("%s: %v", dialect, err)
+		}
+		typeCheckGenerated(t, "conds_text_"+dialect, src)
+	}
+	// An aggregate in a subquery or as a window function leaves the rows alone.
+	src, err := sqlgen.GenerateFromYAML([]byte(condsYAML("sqlite", accountSQL, `
+- name: Many
+  sql: (SELECT COUNT(*) FROM accounts) > 1 AND COUNT(*) OVER () > 0 AND max(id, org_id) > 0
+- name: Filtered
+  sql: SUM(id) FILTER (WHERE id > 0) OVER () > 0`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	typeCheckGenerated(t, "conds_window", src)
 }

@@ -1465,7 +1465,7 @@ func (q *Queries) IngestOrdersSeq(ctx context.Context, rows []OrderSubmission, e
 
 func (pl *Pipeline) IngestOrders(rows []OrderSubmission, epochSeq int64, selectCols ...IngestOrdersCols) *runtime.SliceFuture[OrderAck] {
 	if len(rows) == 0 {
-		return (*runtime.SliceFuture[OrderAck])(rt.QueueSliceNoop[OrderAck](pl.p))
+		return (*runtime.SliceFuture[OrderAck])(rt.QueueSliceNoop[OrderAck](pl.p, descIngestOrders))
 	}
 	p := paramsIngestOrders{
 		Rows:       rows,

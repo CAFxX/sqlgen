@@ -85,7 +85,7 @@ func TestWhereColSequentialIsEvaluatedByTheServer(t *testing.T) {
 	n := wcOneRow(p, wcCount, int64(0))
 	is("aggregate in the predicate", n.WhereCol("COUNT(*) = ?", int64(3)).And(g.Found()), true)
 
-	empty := QueueSliceNoop[wcRow](p)
+	empty := QueueSliceNoop[wcRow](p, nil)
 	is("NoOp: no row", empty.WhereCol("1 = 1"), false)
 
 	if err := p.Flush(); err != nil {

@@ -2204,7 +2204,7 @@ func (q *Queries) InsertUsersBatchReturningSeq(ctx context.Context, rows []Batch
 
 func (pl *Pipeline) InsertUsersBatchReturning(rows []BatchUserInput, selectCols ...InsertUsersBatchReturningCols) *runtime.SliceFuture[InsertUsersBatchReturningRow] {
 	if len(rows) == 0 {
-		return (*runtime.SliceFuture[InsertUsersBatchReturningRow])(rt.QueueSliceNoop[InsertUsersBatchReturningRow](pl.p))
+		return (*runtime.SliceFuture[InsertUsersBatchReturningRow])(rt.QueueSliceNoop[InsertUsersBatchReturningRow](pl.p, descInsertUsersBatchReturning))
 	}
 	p := paramsInsertUsersBatchReturning{
 		Rows:       rows,

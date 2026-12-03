@@ -496,14 +496,14 @@ func TestAbortAndConditionsOverTheWire(t *testing.T) {
 		}
 		sameRows(t, k.rows(t, plain), []row{{1, 12}, {2, 21}, {3, 34}})
 
-		// WhereCol (the select runs a second time, inside the aggregate) and a compound condition over two
-		// operations
+		// A condition on a column (the select runs once; the column is folded into a session variable) and a
+		// compound condition over two operations
 		var w1, w2, w3 *rt.IfChain[*rt.Pipeline]
 		err = k.tx(ctx, db, nil, nil, func(p *rt.Pipeline) error {
 			a, b := k.Get(p, 1), k.Get(p, 2)
-			w1 = ifp(p, a.WhereCol("v > 10"), func(p *rt.Pipeline) { k.Upd(p, 100, 1) })
-			w2 = ifp(p, a.Found().And(b.WhereCol("v >= 1000")), func(p *rt.Pipeline) { k.Upd(p, 1000, 2) }).Else(func(p *rt.Pipeline) { k.Upd(p, 7, 2) })
-			w3 = ifp(p, a.NotFound().Or(b.WhereCol("v = 28")).Not(), func(p *rt.Pipeline) { k.Upd(p, 11, 3) })
+			w1 = ifp(p, a.CondOf(k.get, "v > 10"), func(p *rt.Pipeline) { k.Upd(p, 100, 1) })
+			w2 = ifp(p, a.Found().And(b.CondOf(k.get, "v >= 1000")), func(p *rt.Pipeline) { k.Upd(p, 1000, 2) }).Else(func(p *rt.Pipeline) { k.Upd(p, 7, 2) })
+			w3 = ifp(p, a.NotFound().Or(b.CondOf(k.get, "v = 28")).Not(), func(p *rt.Pipeline) { k.Upd(p, 11, 3) })
 			return nil
 		})
 		if err != nil {

@@ -33,6 +33,11 @@ statements:
         sql: score >= 10
       - name: ScoreAtLeast20
         sql: score >= 20
+      - name: ScoreAtLeast21
+        sql: score >= 21
+      - name: ScoreAtLeastInt32
+        doc: ScoreAtLeast with a narrower Go type for the bound value
+        sql: score >= :min:int32
       - name: ScoreAtLeast30
         sql: score >= 30
       - name: ScoreAtLeast31
@@ -89,6 +94,11 @@ statements:
         sql: score >= 10
       - name: ScoreAtLeast20
         sql: score >= 20
+      - name: ScoreAtLeast21
+        sql: score >= 21
+      - name: ScoreAtLeastInt32
+        doc: ScoreAtLeast with a narrower Go type for the bound value
+        sql: score >= :min:int32
       - name: ScoreAtLeast30
         sql: score >= 30
       - name: ScoreAtLeast31
@@ -150,6 +160,11 @@ statements:
         sql: score >= 10
       - name: ScoreAtLeast20
         sql: score >= 20
+      - name: ScoreAtLeast21
+        sql: score >= 21
+      - name: ScoreAtLeastInt32
+        doc: ScoreAtLeast with a narrower Go type for the bound value
+        sql: score >= :min:int32
       - name: ScoreAtLeast30
         sql: score >= 30
       - name: ScoreAtLeast31
