@@ -28,8 +28,10 @@ jobs:
       - name: locate the fuzz corpus
         id: go
         run: echo "corpus=$(go env GOCACHE)/fuzz" >> "$GITHUB_OUTPUT"
-      # the inputs found so far: each night continues where the last successful one stopped
+      # the inputs found so far: each night continues where the last successful one stopped. (Not on pull
+      # requests: replaying a grown corpus would take their whole 10s.)
       - uses: actions/cache@v4
+        if: github.event_name != 'pull_request'
         with:
           path: ${{ steps.go.outputs.corpus }}
           key: fuzz-corpus-${{ github.run_id }}

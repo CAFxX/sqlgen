@@ -64,9 +64,12 @@ func runWireMatrix(t *testing.T, e engine, db *sql.DB, scenarios []scenario) {
 // changes are slow one at a time on CockroachDB.
 func schemaFixtures(t *testing.T, db *sql.DB, dsn string, n int) []wireFixture {
 	t.Helper()
-	sep := "?"
-	if strings.Contains(dsn, "?") {
-		sep = "&"
+	sep := " " // a keyword=value DSN
+	if strings.Contains(dsn, "://") {
+		sep = "?"
+		if strings.Contains(dsn, "?") {
+			sep = "&"
+		}
 	}
 	fixtures := make([]wireFixture, n)
 	names := make([]string, n)

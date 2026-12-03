@@ -50,7 +50,8 @@ run() {
 			# the failing input go test wrote: print it, it is lost with the runner otherwise
 			git ls-files --others --exclude-standard -- "$dir/testdata/fuzz/$target" |
 				while read -r f; do echo "--- $f"; cat "$f"; done
-		elif ! grep -q '^fuzz: elapsed:' "$log"; then
+		elif ! grep -q '^fuzz: elapsed:.* now fuzzing with ' "$log"; then
+			# nothing matched, or replaying the corpus took the whole time: no input was mutated
 			failed+=("$dir $target: go test exited 0 without fuzzing")
 		fi
 	done 3< <(listed)
