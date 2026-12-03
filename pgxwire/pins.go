@@ -3,8 +3,8 @@ package pgxwire
 import "strings"
 
 // A pipeline reads every result in the text format, where the plain pgx driver reads numbers, times and
-// bytea in the binary one. The session settings that change what that text says are therefore pinned for
-// the statements of a batch that returns rows, with no extra round-trip:
+// bytea in the binary one. The session settings that change what that text says are therefore pinned in a
+// batch, from its first statement that returns rows on, with no extra round-trip:
 //
 //   - extra_float_digits: at 0 or below floats are rounded to 15 (6) digits; 3 is the shortest exact form.
 //     The server does not report it, so it is always set.

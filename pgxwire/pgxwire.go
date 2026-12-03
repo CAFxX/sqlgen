@@ -37,7 +37,6 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -183,16 +182,7 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, ops []r
 		batch.ExecParams(sql, nil, nil, nil, nil)
 		refs = append(refs, stmtRef{role: rolePin})
 	}
-	if slices.ContainsFunc(ops, func(op rt.PipelineOp) bool { return op.WireResult() == rt.WireResultRows }) {
-		p := pinsFor(pg.ParameterStatus("DateStyle"))
-		if userTx {
-			pin(p.save)
-			restore = p.restore
-		}
-		for _, sql := range p.set {
-			pin(sql)
-		}
-	}
+	pinned := false
 	for i := range ops {
 		op := &ops[i]
 		// Declared parameter types stay empty: the server infers them, so the batch needs no describe
@@ -205,6 +195,19 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, ops []r
 		}
 		if err != nil {
 			return fmt.Errorf("pgxwire: %s: %w (the single-round-trip path sends arguments without declared types: convert the value yourself or give its placeholder an explicit cast in the SQL, for example $N::text; see DOCS.md section 3.4)", opName(op), err)
+		}
+		if !pinned && op.WireResult() == rt.WireResultRows {
+			// In front of the first statement that returns rows: those before it may have to precede the
+			// transaction's first query (SET TRANSACTION, LOCK TABLE under REPEATABLE READ).
+			pinned = true
+			p := pinsFor(pg.ParameterStatus("DateStyle"))
+			if userTx {
+				pin(p.save)
+				restore = p.restore
+			}
+			for _, sql := range p.set {
+				pin(sql)
+			}
 		}
 		ref := stmtRef{role: roleOp, op: op}
 		if userTx && (op.Decorators.AssertRows >= 0 || op.Decorators.IsAbort || op.CheckSQL != "") {
@@ -396,19 +399,30 @@ func isGuardError(op *rt.PipelineOp, err error) bool {
 
 // rollbackToSavepoint revives the user-managed transaction a guard failure aborted: it returns to the
 // state right before the failing operation (the work of the operations before it stays) and drops the
-// batch's savepoints, and restores the settings the batch pinned before the first of them. When this fails (a connection error, or an engine that needs a full restart) the
-// transaction stays aborted and the caller's own rollback handles it; the original error is returned
-// either way.
+// batch's savepoints, and restores the settings the batch had pinned before the failing operation. When
+// this fails (a connection error, or an engine that needs a full restart) the transaction stays aborted
+// and the caller's own rollback handles it; the original error is returned either way.
 func (c *conn) rollbackToSavepoint(ctx context.Context, pg *pgconn.PgConn, savepoint string, refs []stmtRef) {
 	if pg.IsClosed() || pg.TxStatus() == 'I' {
 		return
 	}
 	first, restore := "", ""
+	pinned, keeps := false, false // keeps: the pins precede savepoint, so rolling back to it keeps them
 	for _, r := range refs {
-		if r.role == roleSavepoint && first == "" {
-			first = r.savepoint
+		switch r.role {
+		case rolePin:
+			pinned = true
+			if keeps {
+				restore += r.restore
+			}
+		case roleSavepoint:
+			if first == "" {
+				first = r.savepoint
+			}
+			if r.savepoint == savepoint {
+				keeps = pinned
+			}
 		}
-		restore += r.restore
 	}
 	if first == "" {
 		first = savepoint

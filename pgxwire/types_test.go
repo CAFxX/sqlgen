@@ -300,3 +300,53 @@ func TestResultValuesIgnoreSessionSettings(t *testing.T) {
 		}
 	})
 }
+
+// The pins go in front of the first statement that returns rows, not in front of the batch: statements
+// before it that must precede the transaction's first query still can, and a guard failing before them
+// leaves nothing to restore.
+func TestPinsFollowStatementsWithoutRows(t *testing.T) {
+	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
+		ctx := ctxT(t)
+		conn, err := db.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		var got [][]any
+		first := rt.PipelineOp{SQL: "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE", Decorators: rt.OpDecorators{AssertRows: -1}}
+		failing := rt.PipelineOp{SQL: "WITH _sqlgen_op AS (SELECT 1), _g AS (SELECT CASE WHEN COUNT(*) = 0 THEN 1 ELSE ('sqlgen:assert:' || COUNT(*)::text)::int END FROM _sqlgen_op) SELECT * FROM _g",
+			Decorators: rt.OpDecorators{AssertRows: 0}}
+		read := rt.PipelineOp{SQL: "SELECT current_setting('transaction_isolation')", HasResultCols: true, Decorators: rt.OpDecorators{AssertRows: -1}, ScanWireRows: readAll(&got, 1)}
+		for _, tc := range []struct {
+			ops  []rt.PipelineOp
+			fail bool
+		}{{[]rt.PipelineOp{first, read}, false}, {[]rt.PipelineOp{failing, read}, true}} {
+			got = nil
+			var before, after string
+			if err := conn.QueryRowContext(ctx, "SHOW extra_float_digits").Scan(&before); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := conn.ExecContext(ctx, "BEGIN"); err != nil {
+				t.Fatal(err)
+			}
+			var err error
+			if rerr := conn.Raw(func(dc any) error {
+				err = dc.(wire.Pipeliner).ExecPipeline(ctx, tc.ops)
+				return nil
+			}); rerr != nil {
+				t.Fatal(rerr)
+			}
+			var assert *runtime.AssertionError
+			if errors.As(err, &assert) != tc.fail || (!tc.fail && (err != nil || len(got) != 1 || got[0][0] != "serializable")) {
+				t.Fatalf("failing=%v: %v %v", tc.fail, got, err)
+			}
+			// the transaction is usable and its settings are its own
+			if err := conn.QueryRowContext(ctx, "SHOW extra_float_digits").Scan(&after); err != nil || after != before {
+				t.Fatalf("failing=%v: extra_float_digits %q (was %q), %v", tc.fail, after, before, err)
+			}
+			if _, err := conn.ExecContext(ctx, "ROLLBACK"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+}
