@@ -8,10 +8,12 @@ package rt
 
 import (
 	"errors"
+	"math/rand/v2"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 )
 
 // staleRoutines names, per SQLSTATE of a stale statement, the PostgreSQL routines that raise it while
@@ -66,25 +68,44 @@ func errorField(e any, name string) string {
 
 const replanMarker = "\n/* sqlgen:replan "
 
-// replanText returns text with the marker of the n-th replacement, in place of an earlier one.
-func replanText(text string, n uint64) string {
-	return unplannedText(text) + replanMarker + strconv.FormatUint(n, 10) + " */"
+// replans numbers the replacement texts: caches can share a connection, directly or through a pooler, so no
+// two of them may produce the same text. It starts anywhere for the sake of other processes, and of the
+// ones before this one, behind such a pooler.
+var replans = func() *atomic.Uint64 {
+	n := new(atomic.Uint64)
+	n.Store(rand.Uint64() >> 1)
+	return n
+}()
+
+// replanText returns a new replacement text for the statement sql. The text is only ever made from the
+// statement itself and never taken apart: whatever it contains, a comment like the marker included, is the
+// caller's.
+func replanText(sql string) string {
+	return sql + replanMarker + strconv.FormatUint(replans.Add(1), 10) + " */"
 }
 
-// unplannedText returns text without a replacement marker.
-func unplannedText(text string) string {
-	if i := strings.LastIndex(text, replanMarker); i >= 0 && strings.HasSuffix(text, " */") {
-		return text[:i]
+// maxReplaced bounds cacheShard.replaced; a full map is emptied (a variant that then leaves the cache and
+// goes stale again is replaced again).
+const maxReplaced = 128
+
+// textLocked is what to send for the statement sql: sql itself, or its replacement once it went stale. It
+// is kept apart from the cache entries, which come and go.
+func (s *cacheShard) textLocked(sql string) string {
+	if text, ok := s.replaced[sql]; ok {
+		return text
 	}
-	return text
+	return sql
 }
 
-// replaceStale deals with err, the failure of the statement variant key, run as text (the prepared statement
-// ms, or unprepared when ms is nil). When err says the statement is stale, its prepared statement is evicted,
-// the variant gets a new text and every cached parameter description is dropped. Outside a transaction, and
-// when err proves that nothing ran, it returns that text: the call is to be made again with it, once.
-// Otherwise the error is the caller's; a transaction (tc) lets go of the stale statement.
-func (c *StmtCache) replaceStale(tc *TxStmtCache, key VariantKey, ms *ManagedStmt, text string, err error) (string, bool) {
+// replaceStale deals with err, the failure of the statement variant key (rendered by desc, dialect and in),
+// run as text (the prepared statement ms, or unprepared when ms is nil). When err says the statement is
+// stale, its prepared statement is evicted, the variant gets a new text and every cached parameter
+// description is dropped. Outside a transaction, and when err proves that nothing ran, it returns that text:
+// the call is to be made again with it, once. Otherwise the error is the caller's; a transaction (tc) lets
+// go of the stale statement.
+func (c *StmtCache) replaceStale(tc *TxStmtCache, key VariantKey, ms *ManagedStmt, text string, err error,
+	desc *QueryDescriptor, dialect Dialect, in *RenderInput,
+) (string, bool) {
 	stale, unexecuted := staleStatement(err)
 	if c == nil || c.closed.Load() || !stale {
 		return "", false
@@ -92,28 +113,35 @@ func (c *StmtCache) replaceStale(tc *TxStmtCache, key VariantKey, ms *ManagedStm
 	if ms != nil {
 		text = ms.text
 	}
-	next := replanText(text, c.invalidations.Add(1))
+	sql := BuildComposedSQL(desc, in, dialect)
+	c.invalidations.Add(1)
 	c.forgetParamTypes()
 
 	var h uint64
 	exact := key.IsExact()
-	var mapText string
 	if exact {
 		h = key.hash()
 	} else {
-		mapText = unplannedText(text)
-		h = hashString(mapText)
+		h = hashString(sql)
 	}
 	sh := &c.shards[h&(numCacheShards-1)]
 	var demoted *ManagedStmt
 	sh.mu.Lock()
-	if e := sh.lookupLocked(exact, key, mapText); e != nil {
-		if e.text == text {
-			e.text = next
-		} else {
-			next = e.text // a concurrent call replaced it already
+	e := sh.lookupLocked(exact, key, sql)
+	next := sh.textLocked(sql)
+	if e != nil {
+		next = e.text
+	}
+	if next == text || next == sql { // else a concurrent call replaced it already
+		next = replanText(sql)
+		if sh.replaced == nil || len(sh.replaced) >= maxReplaced {
+			sh.replaced = make(map[string]string)
 		}
-		if cur := e.ms.Load(); cur != nil && (cur == ms || cur.text != e.text) {
+		sh.replaced[sql] = next
+	}
+	if e != nil {
+		e.text = next
+		if cur := e.ms.Load(); cur != nil && (cur == ms || cur.text != next) {
 			demoted = sh.demoteToPartialLocked(e, c)
 		}
 	}

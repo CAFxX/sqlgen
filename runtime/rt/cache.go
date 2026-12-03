@@ -325,6 +325,7 @@ type cacheShard struct {
 	sketch           tinyLFUSketch
 	byKey            map[VariantKey]*cacheEntry
 	bySQL            map[string]*cacheEntry
+	replaced         map[string]string // rendered statement -> its replacement text (replaceStale)
 	partialProb      entryList
 	partialProt      entryList
 	preparedProb     entryList
@@ -505,7 +506,7 @@ func (s *cacheShard) demoteToPartialLocked(victim *cacheEntry, c *StmtCache) *Ma
 func (s *cacheShard) initEntry(e *cacheEntry, exact bool, key VariantKey, sqlStr string, h uint64, stmtID uint32, shapeTag uint64, batchSize int, fastSlot *atomic.Pointer[ManagedStmt]) {
 	e.key = key
 	e.sqlStr = sqlStr
-	e.text = sqlStr
+	e.text = s.textLocked(sqlStr)
 	e.hash = h
 	e.stmtID = stmtID
 	e.shapeTag = shapeTag
@@ -664,6 +665,7 @@ type StmtCache struct {
 	// described for it (see describeParamTypes).
 	paramTypesMu sync.Mutex
 	paramTypes   map[string]*paramShape
+	paramEpoch   uint64 // advanced whenever descriptions are dropped (see storeParamTypes)
 }
 
 // NewStmtCache creates a new 16-shard two-tier adaptive statement cache.
@@ -1013,6 +1015,9 @@ func (c *StmtCache) tryPromoteLocked(
 		// The statement went stale while it was being prepared: it serves this call only. (An entry that
 		// left the map is unreachable while partialVictim skips preparing entries; the guard keeps a future
 		// eviction path from attaching the statement to an entry that was recycled.)
+		if entry.tier == tierNone {
+			sh.removeMapLocked(entry)
+		}
 		newMS := newManagedStmt(prepared, 1)
 		newMS.text = s
 		sh.mu.Unlock()
@@ -1172,8 +1177,9 @@ func (c *StmtCache) Resolve(
 
 	// Standard Tier-1 W-TinyLFU Admission
 	sh.admitToTier1Locked(exact, key, sqlStr, h, freq, stmtID, shapeTag, batchSize, fastSlot, false)
+	text := sh.textLocked(sqlStr)
 	sh.mu.Unlock()
-	return nil, sqlStr, nil
+	return nil, text, nil
 }
 
 // Query resolves the statement variation in the two-tier cache and executes QueryContext.
@@ -1210,7 +1216,7 @@ func (c *StmtCache) Query(
 			}
 			rows, err := txStmt.QueryContext(ctx, args...)
 			if err != nil {
-				c.replaceStale(txCache, key, ms, "", err)
+				c.replaceStale(txCache, key, ms, "", err, desc, dialect, in)
 				_ = ms.Release()
 				return nil, nil, txCache.Observe(desc.dbEngine(), err)
 			}
@@ -1218,7 +1224,7 @@ func (c *StmtCache) Query(
 		}
 		rows, err := ms.stmt.QueryContext(ctx, args...)
 		if err != nil {
-			next, again := c.replaceStale(nil, key, ms, "", err)
+			next, again := c.replaceStale(nil, key, ms, "", err, desc, dialect, in)
 			_ = ms.Release()
 			if !again {
 				return nil, nil, err
@@ -1232,13 +1238,13 @@ func (c *StmtCache) Query(
 	if txCache != nil {
 		rows, err := txCache.tx.QueryContext(ctx, sqlStr, args...)
 		if err != nil {
-			c.replaceStale(txCache, key, nil, sqlStr, err)
+			c.replaceStale(txCache, key, nil, sqlStr, err, desc, dialect, in)
 		}
 		return rows, nil, txCache.Observe(desc.dbEngine(), err)
 	}
 	rows, err := db.QueryContext(ctx, sqlStr, args...)
 	if err != nil {
-		if next, again := c.replaceStale(nil, key, nil, sqlStr, err); again {
+		if next, again := c.replaceStale(nil, key, nil, sqlStr, err, desc, dialect, in); again {
 			rows, err = db.QueryContext(ctx, next, args...)
 		}
 	}
@@ -1278,13 +1284,13 @@ func (c *StmtCache) QueryRow(
 			}
 			row := txStmt.QueryRowContext(ctx, args...)
 			if err := row.Err(); err != nil {
-				c.replaceStale(txCache, key, ms, "", err)
+				c.replaceStale(txCache, key, ms, "", err, desc, dialect, in)
 			}
 			return row, ms, nil
 		}
 		row := ms.stmt.QueryRowContext(ctx, args...)
 		if err := row.Err(); err != nil {
-			if next, again := c.replaceStale(nil, key, ms, "", err); again {
+			if next, again := c.replaceStale(nil, key, ms, "", err, desc, dialect, in); again {
 				_ = ms.Release()
 				return db.QueryRowContext(ctx, next, args...), nil, nil
 			}
@@ -1295,13 +1301,13 @@ func (c *StmtCache) QueryRow(
 	if txCache != nil {
 		row := txCache.tx.QueryRowContext(ctx, sqlStr, args...)
 		if err := row.Err(); err != nil {
-			c.replaceStale(txCache, key, nil, sqlStr, err)
+			c.replaceStale(txCache, key, nil, sqlStr, err, desc, dialect, in)
 		}
 		return row, nil, nil
 	}
 	row := db.QueryRowContext(ctx, sqlStr, args...)
 	if err := row.Err(); err != nil {
-		if next, again := c.replaceStale(nil, key, nil, sqlStr, err); again {
+		if next, again := c.replaceStale(nil, key, nil, sqlStr, err, desc, dialect, in); again {
 			row = db.QueryRowContext(ctx, next, args...)
 		}
 	}
@@ -1340,13 +1346,13 @@ func (c *StmtCache) Exec(
 			}
 			res, err := txStmt.ExecContext(ctx, args...)
 			if err != nil {
-				c.replaceStale(txCache, key, ms, "", err)
+				c.replaceStale(txCache, key, ms, "", err, desc, dialect, in)
 			}
 			return res, txCache.Observe(desc.dbEngine(), err)
 		}
 		res, err := ms.stmt.ExecContext(ctx, args...)
 		if err != nil {
-			if next, again := c.replaceStale(nil, key, ms, "", err); again {
+			if next, again := c.replaceStale(nil, key, ms, "", err, desc, dialect, in); again {
 				return db.ExecContext(ctx, next, args...)
 			}
 		}
@@ -1356,13 +1362,13 @@ func (c *StmtCache) Exec(
 	if txCache != nil {
 		res, err := txCache.tx.ExecContext(ctx, sqlStr, args...)
 		if err != nil {
-			c.replaceStale(txCache, key, nil, sqlStr, err)
+			c.replaceStale(txCache, key, nil, sqlStr, err, desc, dialect, in)
 		}
 		return res, txCache.Observe(desc.dbEngine(), err)
 	}
 	res, err := db.ExecContext(ctx, sqlStr, args...)
 	if err != nil {
-		if next, again := c.replaceStale(nil, key, nil, sqlStr, err); again {
+		if next, again := c.replaceStale(nil, key, nil, sqlStr, err, desc, dialect, in); again {
 			return db.ExecContext(ctx, next, args...)
 		}
 	}

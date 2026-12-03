@@ -45,16 +45,31 @@ func (c *StmtCache) lookupParamTypes(plain string) *paramShape {
 	return c.paramTypes[plain]
 }
 
-func (c *StmtCache) storeParamTypes(plain string, types []string) {
+// storeParamTypes caches an answer that was asked for in epoch: one that arrives after descriptions were
+// dropped may describe the schema of before.
+func (c *StmtCache) storeParamTypes(epoch uint64, plain string, types []string) {
 	if c == nil {
 		return
 	}
 	c.paramTypesMu.Lock()
 	defer c.paramTypesMu.Unlock()
+	if epoch != c.paramEpoch {
+		return
+	}
 	if c.paramTypes == nil || len(c.paramTypes) >= maxParamTypeShapes {
 		c.paramTypes = make(map[string]*paramShape)
 	}
 	c.paramTypes[plain] = &paramShape{plain: plain, types: types}
+}
+
+// paramTypesEpoch is to be read before asking the server for a description.
+func (c *StmtCache) paramTypesEpoch() uint64 {
+	if c == nil {
+		return 0
+	}
+	c.paramTypesMu.Lock()
+	defer c.paramTypesMu.Unlock()
+	return c.paramEpoch
 }
 
 // forgetParamTypes drops every cached parameter description (the schema they describe changed); the next
@@ -63,6 +78,7 @@ func (c *StmtCache) forgetParamTypes() {
 	c.paramTypesMu.Lock()
 	defer c.paramTypesMu.Unlock()
 	c.paramTypes = nil
+	c.paramEpoch++
 }
 
 // doubtParamTypes returns the cached descriptions the single-round-trip batch ops cast with, when err, its
@@ -87,8 +103,12 @@ func (c *StmtCache) doubtParamTypes(ops []PipelineOp, err error) []*paramShape {
 			doubted = append(doubted, s)
 		}
 	}
+	if len(doubted) == 0 {
+		return nil
+	}
 	c.paramTypesMu.Lock()
 	defer c.paramTypesMu.Unlock()
+	c.paramEpoch++
 	for _, s := range doubted {
 		if c.paramTypes[s.plain] == s {
 			delete(c.paramTypes, s.plain)
@@ -107,6 +127,7 @@ func (c *StmtCache) lookAgain(ctx context.Context, d paramDescriber, doubted []*
 	for i, s := range doubted {
 		sqls[i] = s.plain
 	}
+	epoch := c.paramTypesEpoch()
 	got, err := d.DescribeParams(ctx, sqls)
 	if err != nil || len(got) != len(sqls) {
 		return false
@@ -114,7 +135,7 @@ func (c *StmtCache) lookAgain(ctx context.Context, d paramDescriber, doubted []*
 	c.wireDescribes.Add(1)
 	changed := false
 	for i, s := range doubted {
-		c.storeParamTypes(s.plain, got[i])
+		c.storeParamTypes(epoch, s.plain, got[i])
 		changed = changed || !slices.Equal(s.types, got[i])
 	}
 	return changed
@@ -273,6 +294,7 @@ func describeParamTypes(ctx context.Context, d paramDescriber, cache *StmtCache,
 	if d == nil {
 		return nil, NotApplicable(FallbackServer, "the connection cannot describe the parameter types of a pipeline statement")
 	}
+	epoch := cache.paramTypesEpoch()
 	got, err := d.DescribeParams(ctx, miss)
 	if err == nil && len(got) != len(miss) {
 		err = fmt.Errorf("described %d statements, want %d", len(got), len(miss))
@@ -284,7 +306,7 @@ func describeParamTypes(ctx context.Context, d paramDescriber, cache *StmtCache,
 		cache.wireDescribes.Add(1)
 	}
 	for i, plain := range miss {
-		cache.storeParamTypes(plain, got[i])
+		cache.storeParamTypes(epoch, plain, got[i])
 	}
 	for i := range ops {
 		if types[i] == nil && plains[i] != "" {

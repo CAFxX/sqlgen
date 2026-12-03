@@ -22,6 +22,7 @@ type staleServer struct {
 	err     staleErr // what a stale plan raises
 	runs    []string // the text of every statement that executed
 	raise   error    // raised once by the next statement, after it executed (a procedure that commits and fails)
+	prepare func()   // called while a statement is being prepared
 }
 
 type staleErr struct {
@@ -73,6 +74,9 @@ func (c *staleConn) Close() error              { return nil }
 func (c *staleConn) Begin() (driver.Tx, error) { return staleTx{}, nil }
 
 func (c *staleConn) Prepare(q string) (driver.Stmt, error) {
+	if f := c.s.prepare; f != nil {
+		f()
+	}
 	p := c.explicit[q]
 	if p == nil {
 		p = &stalePlan{version: c.s.version.Load()}
@@ -594,4 +598,138 @@ func TestStaleParamTypesAreDescribedAgain(t *testing.T) {
 			_ = db.Close()
 		}
 	}
+}
+
+// The text of a statement is the caller's: whatever it contains, its replacement keeps all of it.
+func TestStaleReplacementKeepsTheStatement(t *testing.T) {
+	const authored = "DELETE FROM d\n/* sqlgen:replan notes */\nWHERE id = 99 /* end */"
+	for _, key := range []VariantKey{MakeVariantKey(901, 0, 0, 0, 1), MakeVariantKey(0, 0, 0, 0, 1)} {
+		for _, prepared := range []bool{true, false} {
+			for _, c := range staleCalls {
+				f := newStaleFixture(t, "26000", `ERROR: prepared statement "x" does not exist`, 1)
+				f.key = key
+				f.desc.StaticSQL, f.desc.Segments = authored, []string{authored}
+				f.warm(t, c.call, prepared)
+				for range 3 {
+					f.s.change()
+					f.warm(t, c.call, prepared)
+				}
+				for _, run := range f.s.runs {
+					if !strings.HasPrefix(run, authored) || strings.Count(run, replanMarker) > 2 {
+						t.Fatalf("%s exact=%v prepared=%v: sent %q", c.name, key.IsExact(), prepared, run)
+					}
+				}
+				verifyCacheInvariants(t, f.cache)
+			}
+		}
+	}
+}
+
+// Caches that share a connection give a statement different replacement texts.
+func TestStaleReplacementIsUniqueAcrossCaches(t *testing.T) {
+	for _, c := range staleCalls {
+		a := newStaleFixture(t, "0A000", stalePlanMsg, 1)
+		b := &staleFixture{s: a.s, db: a.db, cache: NewStmtCache(), key: a.key, desc: a.desc}
+		t.Cleanup(func() { _ = b.cache.Close() })
+		a.warm(t, c.call, true)
+		b.warm(t, c.call, true)
+		a.s.change()
+		a.warm(t, c.call, true) // a holds a plan for its replacement
+		a.s.change()
+		b.warm(t, c.call, true) // b's first replacement must not be that text
+	}
+}
+
+// A replacement text outlives the entry: with Tier 1 off a demoted entry leaves the cache, and the next call
+// of the variant must not go back to the text that went stale.
+func TestStaleReplacementOutlivesItsEntry(t *testing.T) {
+	for _, prepared := range []bool{true, false} {
+		for _, c := range staleCalls {
+			f := newStaleFixture(t, "0A000", stalePlanMsg, 1, WithMaxSQLVariants(0))
+			promoteAtOnce(f.cache) // so that the demoted entry, with nowhere to go, leaves the cache
+			f.warm(t, c.call, prepared)
+			f.s.change()
+			f.warm(t, c.call, prepared)
+			if last := f.s.runs[len(f.s.runs)-1]; !strings.Contains(last, replanMarker) {
+				t.Fatalf("%s prepared=%v: back to %q", c.name, prepared, last)
+			}
+			verifyCacheInvariants(t, f.cache)
+		}
+	}
+}
+
+// promoteAtOnce makes c prepare a statement the first time it sees it.
+func promoteAtOnce(c *StmtCache) {
+	c.promoteThresh = 1
+	for i := range c.shards {
+		c.shards[i].promoteThreshold = 1
+	}
+}
+
+// A statement that goes stale while an entry that is on no list is being prepared leaves nothing behind.
+func TestStaleDuringPromotionLeavesNoOrphan(t *testing.T) {
+	f := newStaleFixture(t, "0A000", stalePlanMsg, 1, WithMaxSQLVariants(0))
+	promoteAtOnce(f.cache)
+	once := false
+	f.s.prepare = func() {
+		if !once {
+			once = true
+			f.cache.replaceStale(nil, f.key, nil, f.desc.StaticSQL, f.s.err, f.desc, DialectDollar, &RenderInput{})
+		}
+	}
+	if err := staleCalls[2].call(f, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if st := f.cache.LookupState(f.key, ""); !once || st != StateAbsent {
+		t.Fatalf("replaced=%v, state %v", once, st)
+	}
+	verifyCacheInvariants(t, f.cache)
+}
+
+// A description that was asked for before the descriptions were forgotten is not cached when it arrives.
+func TestLateDescribeReplyIsNotCached(t *testing.T) {
+	ctx := context.Background()
+	for _, forget := range []struct {
+		name string
+		do   func(c *StmtCache)
+	}{
+		{"forgotten", (*StmtCache).forgetParamTypes},
+		{"doubted", func(c *StmtCache) {
+			c.doubtParamTypes([]PipelineOp{{described: &paramShape{plain: "other"}}}, staleErr{state: "22003"})
+		}},
+	} {
+		cache := NewStmtCache()
+		d := &hookDescriber{fakeDescriber: fakeDescriber{n: 1, name: "int4"}}
+		d.hook = func() { forget.do(cache) }
+		ops := []PipelineOp{{Desc: fwdUpdate, nRefs: 1, Input: RenderInput{}}}
+		plain := ops[0].plainSQL()
+		types, err := describeParamTypes(ctx, d, cache, ops)
+		if err != nil || len(types[0]) != 1 {
+			t.Fatalf("%s: %v %v", forget.name, types, err)
+		}
+		if s := cache.lookupParamTypes(plain); s != nil {
+			t.Fatalf("%s: describeParamTypes cached %v", forget.name, s.types)
+		}
+		if cache.lookAgain(ctx, d, []*paramShape{{plain: plain, types: []string{"int2"}}}); cache.lookupParamTypes(plain) != nil {
+			t.Fatalf("%s: lookAgain cached the late reply", forget.name)
+		}
+		d.hook = nil
+		if _, err := describeParamTypes(ctx, d, cache, ops); err != nil || cache.lookupParamTypes(plain) == nil {
+			t.Fatalf("%s: an undisturbed description is cached: %v", forget.name, err)
+		}
+	}
+}
+
+// hookDescriber runs hook between the question and the answer.
+type hookDescriber struct {
+	fakeDescriber
+	hook func()
+}
+
+func (d *hookDescriber) DescribeParams(ctx context.Context, sqls []string) ([][]string, error) {
+	got, err := d.fakeDescriber.DescribeParams(ctx, sqls)
+	if d.hook != nil {
+		d.hook()
+	}
+	return got, err
 }
