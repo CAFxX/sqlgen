@@ -46,6 +46,7 @@ func TestConfigErrorsNameFileAndLine(t *testing.T) {
 		{"string", stmt("  - name: A", "    kind: [x]"), []string{"5: statement A: kind: found a list where a string is expected"}},
 		{"configuration", "hello\n", []string{`1: found the string "hello" where a mapping of the configuration's keys is expected`}},
 		{"duplicate key", stmt("  - name: A", "    kind: exec", "    kind: one"), []string{`6: statement A: duplicate key "kind" (first defined at line 5)`}},
+		{"sql on the next line", stmt("  - name: A", "    kind: exec", "    sql:", "      DELETE", "      FROM t"), []string{`6: statement A: the sql: value (of "A") is`}},
 		{"folded sql", stmt("  - name: A", "    kind: exec", "    sql: >", "      DELETE FROM t"), []string{`6: statement A: the sql: value (of "A") is a folded block scalar`}},
 		// the configuration
 		{"package", "package: a b\ndialect: sqlite\nstatements:\n" + ok, []string{`1: invalid package name "a b"`}},
@@ -148,11 +149,13 @@ func TestConfigErrorsWithoutLines(t *testing.T) {
 	_, err = Generate(cfg)
 	check("added", err, path+": statement New: invalid kind")
 
-	cfg.Out = `a\b.go`
-	_, err = OutputPath(path, cfg, "")
-	check("out", err, path+`:3: output path "a\\b.go" contains a backslash`)
-	_, err = OutputPath(path, cfg, `c\d.go`)
-	check("-out", err, `sqlgen: output path "c\\d.go"`)
+	if filepath.Separator == '/' { // elsewhere a backslash separates
+		cfg.Out = `a\b.go`
+		_, err = OutputPath(path, cfg, "")
+		check("out", err, path+`:3: output path "a\\b.go" contains a backslash`)
+		_, err = OutputPath(path, cfg, `c\d.go`)
+		check("-out", err, `sqlgen: output path "c\\d.go"`)
+	}
 
 	if err := os.WriteFile(filepath.Join(dir, "x.go"), []byte("package p\n"), 0o644); err != nil {
 		t.Fatal(err)

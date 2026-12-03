@@ -66,6 +66,17 @@ func TestChunkingCallsFailClosed(t *testing.T) {
 		{"postgres", "(SELECT max(t.n) FROM u) AS s:int64", "does not select from t"},
 		{"mysql", "(SELECT max(t.n) FROM u WHERE u.t = 1) AS s:int64", "does not select from t"},
 		{"postgres", "(SELECT zz_total(t.n) FROM u) AS s:int64", "calls zz_total() in a sub-query"},
+		{"postgres", "(SELECT count(*) FILTER (WHERE t.n > 0)) AS s:int64", "has no FROM"},
+		{"postgres", "(SELECT count(*) FILTER (WHERE t.n > 0) FROM u) AS s:int64", "does not select from t"},
+		{"postgres", "(SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY t.n)) AS s:float64", "has no FROM"},
+		{"postgres", "(SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY t.n) FROM u) AS s:float64", "does not select from t"},
+		{"postgres", "(SELECT sum(t.n) FROM u WHERE t = 1) AS s:int64", "does not select from t"},
+		{"postgres", "(SELECT sum(t.n) FROM u JOIN w ON w.a = t) AS s:int64", "does not select from t"},
+		{"postgres", "(SELECT sum(t.n) FROM t t2) AS s:int64", "does not select from t"},
+		{"postgres", "(SELECT sum(t.n) FROM u AS v WHERE v.a = 1) AS s:int64", "does not select from t"},
+		{"postgres", "(SELECT sum(t.n) UNION SELECT 1 FROM t) AS s:int64", "has no FROM"},
+		{"postgres", "(SELECT 1 FROM t UNION SELECT sum(t.n)) AS s:int64", "has no FROM"},
+		{"postgres", "(SELECT sum(t.n + (SELECT max(u.v) FROM u)) FROM u) AS s:int64", "does not select from t"},
 
 		// legitimate select lists stay chunkable
 		{"postgres", "id:int64", ""},
@@ -91,6 +102,13 @@ func TestChunkingCallsFailClosed(t *testing.T) {
 		{"postgres", "n SIMILAR TO (p) AS a:bool, CAST(n AS bit varying(3)) AS b:string", ""},
 		{"postgres", "(WITH w AS MATERIALIZED (SELECT 1 AS v), x AS NOT MATERIALIZED (SELECT 2) SELECT v FROM w) AS s:int64", ""},
 		{"postgres", "(SELECT v FROM (SELECT 1) w(v)) AS s:int64", ""},
+		{"postgres", "(SELECT sum(y.v) FROM u AS y JOIN w ON w.a = y.a, z) AS s:int64", ""},
+		{"postgres", "(SELECT max(w.v) FROM a, LATERAL (SELECT 1) b, ONLY w) AS s:int64", ""},
+		{"postgres", "(SELECT max(x.v) FROM (u x JOIN w ON w.a = x.a)) AS s:int64", ""},
+		{"postgres", "(SELECT max(g.v) FROM generate_series(1, 2) WITH ORDINALITY AS g(v, o)) AS s:int64", ""},
+		{"postgres", "(SELECT max(generate_series.v) FROM pg_catalog.generate_series(1, 2) WHERE 1 = 1) AS s:int64", ""},
+		{"postgres", "(SELECT max(u.v) FROM app.u UNION SELECT 1) AS s:int64", ""},
+		{"postgres", "(SELECT count(*) FILTER (WHERE u.v > t.n) FROM u) AS s:int64", ""},
 	}
 	for _, tc := range cases {
 		cs, err := compileCalls(t, tc.dialect, "SELECT "+tc.list+tail)
@@ -121,6 +139,20 @@ func TestChunkingCallsOutsideSelectList(t *testing.T) {
 		} else if !cs.Decomposable {
 			t.Errorf("%s: not chunkable: %s", tc.sql, cs.NotDecomposableWhy)
 		}
+	}
+}
+
+// TestRecordedCalls: what sqlgen-verify looks up includes the known scalar calls of a sub-query that may be
+// the statement's (the database may overload their names with aggregates), and keeps a quoted schema whole.
+func TestRecordedCalls(t *testing.T) {
+	cs, err := compileCalls(t, "postgres", `SELECT (SELECT lower(t.name)) AS a:string, (SELECT upper(u.name) FROM u) AS b:string, "app.v1".fn(n) AS c:int64, db.app.fn2(n) AS d:int64 FROM t WHERE id IN (:ids:[]int64)`, `"app.v1".fn`, "db.app.fn2")
+	want := []plan.Call{
+		{Name: "lower", Written: "lower"},
+		{Schema: "app.v1", Name: "fn", Written: `"app.v1".fn`, Declared: true},
+		{Schema: "app", Name: "fn2", Written: "db.app.fn2", Declared: true},
+	}
+	if err != nil || !slices.Equal(cs.ChunkCalls, want) {
+		t.Fatalf("%v %+v", err, cs)
 	}
 }
 

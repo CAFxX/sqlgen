@@ -17,7 +17,7 @@ import (
 //
 // A literal block scalar (sql: |) keeps the text as written; a plain or quoted scalar on one line has nothing
 // to fold.
-// The line returned with an error is the one of the value.
+// The line returned with an error is the one of the sql: key.
 func checkSQLScalars(data []byte) (int, error) {
 	var doc yaml.Node
 	if err := yaml.Unmarshal(data, &doc); err != nil {
@@ -38,7 +38,7 @@ func checkSQLScalars(data []byte) (int, error) {
 				}
 				if k.Kind == yaml.ScalarNode && k.Value == "sql" {
 					if err := checkSQLScalar(n, n.Content[i], n.Content[i+1], lines); err != nil {
-						line = resolve(n.Content[i+1]).Line
+						line = n.Content[i].Line
 						return err
 					}
 				}

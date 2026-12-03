@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/CAFxX/sqlgen/internal/plan"
 	"github.com/go-sql-driver/mysql"
@@ -35,13 +34,12 @@ func (c *checker) calls(ctx context.Context, st *plan.Statement) error {
 
 // aggregate looks call up in pg_proc: in its schema, or in the schemas of the search path.
 func (e *pgEngine) aggregate(ctx context.Context, call plan.Call) (string, string, error) {
-	schema := call.Schema[strings.LastIndexByte(call.Schema, '.')+1:] // database.schema on CockroachDB
 	var found string
 	err := e.conn.QueryRow(ctx, `SELECT n.nspname::text || '.' || p.proname::text
 		FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
 		WHERE p.proname = $1 AND p.prokind = 'a'
 		AND CASE WHEN $2 IN ('', '?') THEN n.nspname = ANY(current_schemas(true)) ELSE n.nspname = $2 END
-		ORDER BY 1 LIMIT 1`, call.Name, schema).Scan(&found)
+		ORDER BY 1 LIMIT 1`, call.Name, call.Schema).Scan(&found)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", "", nil
 	}

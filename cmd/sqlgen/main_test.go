@@ -265,8 +265,8 @@ func TestRunCLIDiagnosticsHaveASinglePrefix(t *testing.T) {
 		{"out", "package: p\ndialect: sqlite\nout: a\\b.go\nstatements:\n  - name: A\n    kind: exec\n    sql: DELETE FROM t\n", ":3: output path "},
 	} {
 		for _, mode := range [][]string{nil, {"-check"}, {"-stdout"}} {
-			if len(mode) > 0 && mode[0] == "-stdout" && tc.name == "out" {
-				continue // nothing is written, so out: is not read
+			if tc.name == "out" && (filepath.Separator != '/' || len(mode) > 0 && mode[0] == "-stdout") {
+				continue // a backslash separates there; with -stdout nothing is written, so out: is not read
 			}
 			var stdout, stderr bytes.Buffer
 			args := append([]string{"-config", write("c.yaml", tc.yaml)}, mode...)

@@ -18,10 +18,11 @@ import (
 // Anything else, a user function, a qualified or quoted name, a built-in sqlgen does not list, counts as a
 // possible aggregate.
 //
-// An aggregate inside a sub-query of the select list belongs to the sub-query, unless its arguments are
-// columns of the enclosing statement only. That is recognised when they are qualified (sum(t.n)) or when the
-// sub-query has no FROM; an unqualified column of the enclosing statement inside a sub-query that has a FROM
-// cannot be told from one of the sub-query's own.
+// An aggregate inside a sub-query of the select list belongs to the sub-query, unless its arguments (FILTER and
+// WITHIN GROUP included) are columns of the enclosing statement only. That is recognised when they are
+// qualified by names the sub-query's FROM gives no table (sum(t.n)) or when the sub-query has no FROM; an
+// unqualified column of the enclosing statement inside a sub-query that has a FROM cannot be told from one of
+// the sub-query's own.
 
 // sqlFunc is the name of a called function.
 type sqlFunc struct {
@@ -59,11 +60,7 @@ func funcName(parts []dtok, dialect string) sqlFunc {
 	}
 	f := sqlFunc{key: strings.Join(texts, "."), name: unquoteName(parts[len(parts)-1], dialect)}
 	if len(parts) > 1 {
-		var s []string
-		for _, p := range parts[:len(parts)-1] {
-			s = append(s, unquoteName(p, dialect))
-		}
-		f.schema = strings.Join(s, ".")
+		f.schema = unquoteName(parts[len(parts)-2], dialect) // of database.schema.name, the schema
 		if f.schema == "pg_catalog" && (dialect == "postgres" || dialect == "cockroachdb" || dialect == "") {
 			f.schema = ""
 		}
@@ -269,18 +266,17 @@ func (w *callCheck) aggregateSyntax(open int) string {
 
 // call judges one call.
 func (w *callCheck) call(f sqlFunc, open, sub int) string {
-	if sub < 0 {
-		w.record(f)
-	}
-	if f.isScalar(w.dialect) {
-		return ""
-	}
 	outer := ""
 	if sub >= 0 {
 		if outer = w.outerCall(open, sub); outer == "" {
 			return "" // it belongs to its sub-query
 		}
 		outer = " in a sub-query that " + outer + ", so it may aggregate the statement's own rows"
+	}
+	// The call is the statement's own, or may be: sqlgen-verify looks it up.
+	if f.isScalar(w.dialect) {
+		w.record(f)
+		return ""
 	}
 	if f.isAggregate(w.dialect) {
 		return "it uses the aggregate function " + f.key + "()" + outer
@@ -306,10 +302,12 @@ func (w *callCheck) record(f sqlFunc) {
 }
 
 // outerCall reports why the call at toks[open], inside the sub-query opened at toks[sub], may take its
-// arguments from the enclosing statement only (such an aggregate belongs to that statement), or "".
+// arguments from the enclosing statement only (such an aggregate belongs to that statement), or "". The
+// arguments are those between its parentheses and those of its WITHIN GROUP (...) and FILTER (...).
 func (w *callCheck) outerCall(open, sub int) string {
+	lo, hi := w.branch(open, sub)
 	from := -1
-	for i := sub + 1; i < w.match[sub]; i++ {
+	for i := lo; i < hi; i++ {
 		if w.toks[i].kind == dtOpen {
 			i = w.match[i]
 		} else if w.word(i, "from") && !w.word(i-1, "distinct") {
@@ -317,29 +315,41 @@ func (w *callCheck) outerCall(open, sub int) string {
 			break
 		}
 	}
-	end := w.match[open]
-	if from < 0 {
-		for i := open + 1; i < end; i++ {
-			t := w.toks[i]
-			if t.kind == dtName || t.kind == dtWord && !constantWords[t.text] && !w.isSyntaxWord(i) && !w.isTypeName(i) && !(i+1 < end && w.toks[i+1].kind == dtOpen) {
-				return "has no FROM"
-			}
-		}
-		return ""
+	args := [][2]int{{open + 1, w.match[open]}}
+	next := w.match[open] + 1
+	if w.word(next, "within") && w.word(next+1, "group") && next+2 < hi && w.toks[next+2].kind == dtOpen {
+		args = append(args, [2]int{next + 3, w.match[next+2]})
+		next = w.match[next+2] + 1
+	}
+	if w.word(next, "filter") && next+1 < hi && w.toks[next+1].kind == dtOpen {
+		args = append(args, [2]int{next + 2, w.match[next+1]})
 	}
 	foreign := ""
-	for i := open + 1; i+2 < end; i++ {
-		// the qualifier of a column: name "." (column | "*"), not followed by another "." or "("
-		if !isNameTok(w.toks[i]) || !isDotTok(w.toks[i+1]) || w.isTypeName(i) {
-			continue
+	for _, a := range args {
+		nested := 0 // the end of the sub-query inside the arguments that is being read
+		for i := a[0]; i < a[1]; i++ {
+			t := w.toks[i]
+			if t.kind == dtOpen && (w.word(i+1, "select") || w.word(i+1, "with")) {
+				nested = max(nested, w.match[i])
+			}
+			if from < 0 {
+				if t.kind == dtName || t.kind == dtWord && !constantWords[t.text] && !w.isSyntaxWord(i) && !w.isTypeName(i) && !(i+1 < a[1] && w.toks[i+1].kind == dtOpen) {
+					return "has no FROM"
+				}
+				continue
+			}
+			// the qualifier of a column: name "." (column | "*"), not followed by another "." or "("
+			if i+2 >= a[1] || !isNameTok(t) || !isDotTok(w.toks[i+1]) || w.isTypeName(i) ||
+				i+3 < a[1] && (isDotTok(w.toks[i+3]) || w.toks[i+3].kind == dtOpen) {
+				continue
+			}
+			switch {
+			case !w.introduces(from, hi, t.text):
+				foreign = t.text
+			case i > nested:
+				return "" // a column of the sub-query's own
+			}
 		}
-		if i+3 < end && (isDotTok(w.toks[i+3]) || w.toks[i+3].kind == dtOpen) {
-			continue
-		}
-		if w.introduces(sub, from, w.toks[i].text) {
-			return ""
-		}
-		foreign = w.toks[i].text
 	}
 	if foreign != "" {
 		return "does not select from " + foreign
@@ -347,18 +357,84 @@ func (w *callCheck) outerCall(open, sub int) string {
 	return ""
 }
 
-// introduces reports whether the sub-query opened at toks[sub], whose FROM is at toks[from], names a table or
-// alias q.
-func (w *callCheck) introduces(sub, from int, q string) bool {
-	for i := from + 1; i < w.match[sub]; i++ {
-		if !isNameTok(w.toks[i]) || w.toks[i].text != q || i+1 < len(w.toks) && isDotTok(w.toks[i+1]) {
+// branch returns the token range of the SELECT of the sub-query opened at toks[sub] that holds toks[at]: the
+// whole of it, unless UNION, INTERSECT or EXCEPT combine several.
+func (w *callCheck) branch(at, sub int) (lo, hi int) {
+	lo = sub + 1
+	for i := lo; i < w.match[sub]; i++ {
+		switch {
+		case w.toks[i].kind == dtOpen:
+			i = w.match[i]
+		case (w.word(i, "union") || w.word(i, "intersect") || w.word(i, "except")) && !isDotTok(w.toks[i-1]):
+			if i > at {
+				return lo, i
+			}
+			lo = i + 1
+		}
+	}
+	return lo, w.match[sub]
+}
+
+// afterTable are the words that can follow a table of a FROM clause and are not its alias; fromEnd those that
+// end the clause.
+var (
+	fromEnd    = setOf("where", "group", "having", "window", "order", "limit", "offset", "fetch", "for", "returning")
+	afterTable = setOf("where", "group", "having", "window", "order", "limit", "offset", "fetch", "for", "returning",
+		"join", "inner", "left", "right", "full", "cross", "natural", "outer", "on", "using", "straight_join",
+		"use", "force", "ignore", "tablesample", "partition")
+)
+
+// introduces reports whether the FROM clause that starts at toks[from] (or the parenthesized join opened
+// there), read up to toks[hi], qualifies columns by q: of each of its tables the alias, else the name. What it
+// cannot read introduces nothing.
+func (w *callCheck) introduces(from, hi int, q string) bool {
+	table := true // a table comes next
+	for i := from + 1; i < hi; i++ {
+		t := w.toks[i]
+		if !table {
+			switch {
+			case t.kind == dtOpen:
+				i = w.match[i]
+			case t.kind == dtComma || w.word(i, "join") || w.word(i, "straight_join"):
+				table = true
+			case t.kind == dtWord && fromEnd[t.text] && !isDotTok(w.toks[i-1]):
+				return false
+			}
 			continue
 		}
-		first := i
-		for first >= 2 && isDotTok(w.toks[first-1]) && isNameTok(w.toks[first-2]) {
-			first -= 2
+		if w.word(i, "lateral") || w.word(i, "only") {
+			continue
 		}
-		if first == i || w.word(first-1, "from") || w.word(first-1, "join") || w.toks[first-1].kind == dtComma {
+		table = false
+		name := ""
+		switch {
+		case t.kind == dtOpen: // a sub-query or a parenthesized join
+			if !w.word(i+1, "select") && !w.word(i+1, "with") && !w.word(i+1, "values") && w.introduces(i, w.match[i], q) {
+				return true
+			}
+			i = w.match[i]
+		case isNameTok(t):
+			for i+2 < hi && isDotTok(w.toks[i+1]) && isNameTok(w.toks[i+2]) {
+				i += 2
+			}
+			name = w.toks[i].text
+			if i+1 < hi && w.toks[i+1].kind == dtOpen { // a function
+				i = w.match[i+1]
+			}
+		default:
+			continue
+		}
+		j := i + 1
+		if w.word(j, "with") && w.word(j+1, "ordinality") {
+			j += 2
+		}
+		if w.word(j, "as") {
+			j++
+		}
+		if j < hi && isNameTok(w.toks[j]) && !(w.toks[j].kind == dtWord && afterTable[w.toks[j].text]) {
+			name, i = w.toks[j].text, j
+		}
+		if name == q {
 			return true
 		}
 	}
