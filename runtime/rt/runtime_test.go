@@ -1161,6 +1161,11 @@ func FuzzVariantKeyAndSubqueryShapeBijectivity(f *testing.F) {
 
 func verifyCacheInvariants(t testing.TB, c *StmtCache) {
 	t.Helper()
+	defer func() {
+		if n, live := int(c.totalPrepared.Load()), c.Stats().ActivePrepared; n != live {
+			t.Errorf("totalPrepared = %d, %d statements are prepared", n, live)
+		}
+	}()
 	for sIdx := range c.shards {
 		sh := &c.shards[sIdx]
 		sh.mu.Lock()
