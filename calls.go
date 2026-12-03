@@ -2,6 +2,7 @@ package sqlgen
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -18,11 +19,15 @@ import (
 // Anything else, a user function, a qualified or quoted name, a built-in sqlgen does not list, counts as a
 // possible aggregate.
 //
-// An aggregate inside a sub-query of the select list belongs to the sub-query, unless its arguments (FILTER and
-// WITHIN GROUP included) are columns of the enclosing statement only. That is recognised when they are
-// qualified by names the sub-query's FROM gives no table (sum(t.n)) or when the sub-query has no FROM; an
-// unqualified column of the enclosing statement inside a sub-query that has a FROM cannot be told from one of
-// the sub-query's own.
+// An aggregate inside a sub-query of the select list belongs to the statement when the columns it takes
+// (arguments, FILTER and WITHIN GROUP) are all the statement's. sqlgen knows no table's columns, so it takes the
+// aggregate to be the sub-query's own only when the sub-query has a FROM and every column it takes is qualified
+// by a name that
+//   - the sub-query's FROM gives a table, spelled as there, and
+//   - the FROM of the statement does not use at all. This is what keeps the statement's columns out, however
+//     the sub-query's FROM reads: a qualified column can be the statement's only if the statement's FROM has its
+//     qualifier, and MySQL, MariaDB and SQLite do take t.n from an outer t when the inner t has no column n.
+// Anything it cannot read refuses.
 
 // sqlFunc is the name of a called function.
 type sqlFunc struct {
@@ -105,14 +110,27 @@ var syntaxWords = setOf(
 // mySyntaxWords are the MySQL family's further operators.
 var mySyntaxWords = setOf("binary", "div", "regexp", "rlike", "xor")
 
-// constantWords are operands that name no column.
-var constantWords = setOf("true", "false", "null", "unknown", "current_date", "current_time", "current_timestamp", "localtime", "localtimestamp", "current_user", "session_user")
+// The words that, unquoted and not before "(" or a string, are no column in the arguments of a call: anywhere,
+// or only after an operand, where no column can stand. The value: the word ends an operand.
+var (
+	argWords = map[string]bool{"all": false, "case": false, "distinct": false, "else": false, "from": false, "order": false,
+		"then": false, "when": false, "where": false,
+		"null": true, "true": true, "false": true, "current_date": true, "current_time": true, "current_timestamp": true}
+	argInfixWords = map[string]bool{"and": false, "as": false, "between": false, "collate": false, "div": false, "for": false,
+		"ilike": false, "in": false, "is": false, "like": false, "mod": false, "nulls": false, "or": false, "regexp": false,
+		"rlike": false, "similar": false, "xor": false,
+		"asc": true, "desc": true, "end": true}
+)
+
+// numberRx matches the runs starting with a digit that are numbers; the others may be MySQL names.
+var numberRx = regexp.MustCompile(`^([0-9_]+(\.[0-9_]*)?(e[0-9_]*)?|0[xob][0-9a-f_]+)$`)
 
 // callCheck walks the select list of a statement.
 type callCheck struct {
 	toks     []dtok
 	match    []int // the matching parenthesis of every open / close token
 	dialect  string
+	outer    int             // the FROM of the statement's own SELECT, -1 without one
 	declared map[string]bool // the keys of scalar_functions:
 	used     map[string]bool // the declared keys the statement needs to be chunked
 	calls    []plan.Call     // what sqlgen-verify looks up in the catalog
@@ -139,6 +157,10 @@ func (w *callCheck) isSyntaxWord(i int) bool {
 		return w.word(i-1, "member")
 	case "materialized":
 		return w.word(i-1, "as") || w.word(i-1, "not")
+	case "by":
+		return w.word(i-1, "order") || w.word(i-1, "group") || w.word(i-1, "partition")
+	case "index", "key": // MySQL's index hints
+		return w.word(i-1, "use") || w.word(i-1, "force") || w.word(i-1, "ignore")
 	}
 	return false
 }
@@ -151,7 +173,8 @@ func (w *callCheck) isTypeName(i int) bool {
 	if p := w.toks[i-1]; p.kind == dtOp && strings.HasSuffix(p.text, "::") || w.word(i-1, "as") {
 		return true
 	}
-	return w.word(i, "varying") && (w.word(i-1, "character") || w.word(i-1, "char") || w.word(i-1, "bit") || w.word(i-1, "nchar"))
+	return w.word(i, "precision") && w.word(i-1, "double") ||
+		w.word(i, "varying") && (w.word(i-1, "character") || w.word(i-1, "char") || w.word(i-1, "bit") || w.word(i-1, "nchar"))
 }
 
 // funcAt returns the function that the parenthesis at toks[open] calls, if it is a call.
@@ -186,6 +209,16 @@ func (w *callCheck) funcAt(open int) (sqlFunc, bool) {
 	return f, true
 }
 
+// isString reports whether toks[i] is a string literal.
+func (w *callCheck) isString(i int) bool {
+	return w.toks[i].kind == dtValue && w.toks[i].text == "" && w.toks[i].raw != ""
+}
+
+// keyword reports whether toks[i] is the word s and not a name after "." or AS.
+func (w *callCheck) keyword(i int, s string) bool {
+	return w.word(i, s) && !(i > 0 && isDotTok(w.toks[i-1])) && !w.word(i-1, "as")
+}
+
 // selectList returns the token range of the select list of the statement's own SELECT.
 func (w *callCheck) selectList() (lo, hi int, ok bool) {
 	lo = -1
@@ -195,15 +228,12 @@ func (w *callCheck) selectList() (lo, hi int, ok bool) {
 			i = w.match[i]
 			continue
 		}
-		if t.kind != dtWord || i > 0 && (isDotTok(w.toks[i-1]) || w.word(i-1, "as")) {
-			continue
-		}
 		switch {
 		case lo < 0:
-			if t.text == "select" {
+			if w.keyword(i, "select") {
 				lo = i + 1
 			}
-		case t.text == "where" || t.text == "from" && !w.word(i-1, "distinct"):
+		case w.keyword(i, "where") || w.keyword(i, "from") && !w.word(i-1, "distinct"):
 			return lo, i, true
 		}
 	}
@@ -301,19 +331,22 @@ func (w *callCheck) record(f sqlFunc) {
 	}
 }
 
-// outerCall reports why the call at toks[open], inside the sub-query opened at toks[sub], may take its
-// arguments from the enclosing statement only (such an aggregate belongs to that statement), or "". The
-// arguments are those between its parentheses and those of its WITHIN GROUP (...) and FILTER (...).
+// outerCall reports why the call at toks[open], inside the sub-query opened at toks[sub], may take its columns
+// from the enclosing statement (such an aggregate belongs to that statement), or "". The columns are those
+// between its parentheses and those of its WITHIN GROUP (...) and FILTER (...).
 func (w *callCheck) outerCall(open, sub int) string {
 	lo, hi := w.branch(open, sub)
 	from := -1
 	for i := lo; i < hi; i++ {
 		if w.toks[i].kind == dtOpen {
 			i = w.match[i]
-		} else if w.word(i, "from") && !w.word(i-1, "distinct") {
+		} else if w.keyword(i, "from") && !w.word(i-1, "distinct") {
 			from = i
 			break
 		}
+	}
+	if from < 0 {
+		return "has no FROM"
 	}
 	args := [][2]int{{open + 1, w.match[open]}}
 	next := w.match[open] + 1
@@ -324,37 +357,101 @@ func (w *callCheck) outerCall(open, sub int) string {
 	if w.word(next, "filter") && next+1 < hi && w.toks[next+1].kind == dtOpen {
 		args = append(args, [2]int{next + 2, w.match[next+1]})
 	}
-	foreign := ""
 	for _, a := range args {
-		nested := 0 // the end of the sub-query inside the arguments that is being read
-		for i := a[0]; i < a[1]; i++ {
-			t := w.toks[i]
-			if t.kind == dtOpen && (w.word(i+1, "select") || w.word(i+1, "with")) {
-				nested = max(nested, w.match[i])
-			}
-			if from < 0 {
-				if t.kind == dtName || t.kind == dtWord && !constantWords[t.text] && !w.isSyntaxWord(i) && !w.isTypeName(i) && !(i+1 < a[1] && w.toks[i+1].kind == dtOpen) {
-					return "has no FROM"
-				}
-				continue
-			}
-			// the qualifier of a column: name "." (column | "*"), not followed by another "." or "("
-			if i+2 >= a[1] || !isNameTok(t) || !isDotTok(w.toks[i+1]) || w.isTypeName(i) ||
-				i+3 < a[1] && (isDotTok(w.toks[i+3]) || w.toks[i+3].kind == dtOpen) {
-				continue
-			}
-			switch {
-			case !w.introduces(from, hi, t.text):
-				foreign = t.text
-			case i > nested:
-				return "" // a column of the sub-query's own
-			}
+		if why := w.foreignColumn(a[0], a[1], from, hi); why != "" {
+			return why
 		}
 	}
-	if foreign != "" {
-		return "does not select from " + foreign
+	return ""
+}
+
+// foreignColumn reads toks[lo:end], arguments of a call, and reports the first thing there that may be a column
+// not of a table of the sub-query's FROM (toks[from], read up to toks[hi]), or "".
+func (w *callCheck) foreignColumn(lo, end, from, hi int) string {
+	operand := false // the previous token ends an operand
+	for i := lo; i < end; i++ {
+		t := w.toks[i]
+		switch {
+		case t.kind == dtOpen:
+			if w.word(i+1, "select") || w.word(i+1, "with") {
+				return "takes a sub-query as an argument"
+			}
+			operand = false
+		case t.kind == dtComma:
+			operand = false
+		case t.kind == dtOp:
+			operand = strings.HasSuffix(t.text, "]")
+		case !isNameTok(t): // a closing parenthesis, a literal, a parameter
+			operand = true
+		default:
+			parts := []string{t.raw} // name [. name ...] [. *]
+			j := i
+			for j+2 < end && isDotTok(w.toks[j+1]) && (isNameTok(w.toks[j+2]) || w.toks[j+2].text == "*") {
+				j += 2
+				parts = append(parts, w.toks[j].raw) // "" for *
+			}
+			prefix, isPrefix := argWords[t.text]
+			infix, isInfix := argInfixWords[t.text]
+			switch {
+			case w.isTypeName(i) || w.word(i-1, "collate"):
+				operand = true
+			case j+1 < end && (w.toks[j+1].kind == dtOpen || len(parts) == 1 && w.isString(j+1)):
+				operand = false // a function, or the type or prefix of a literal: date '...', E'...'
+			case len(parts) > 1: // a column
+				q := parts[:len(parts)-1]
+				name := strings.Join(q, ".")
+				if !w.introduces(from, hi, q) {
+					return "takes a column of " + name + ", which its FROM does not name so spelled (qualify the column with a table or alias of that FROM)"
+				}
+				if w.outerNames(q[len(q)-1]) {
+					return "takes a column of " + name + ", a name the FROM of the statement uses too (give the sub-query's table another alias)"
+				}
+				operand = true
+			case t.kind == dtValue && numberRx.MatchString(t.text):
+				operand = true
+			case t.kind == dtWord && t.text == "not": // keeps the state: x NOT LIKE y
+			case t.kind == dtWord && isPrefix:
+				operand = prefix
+			case t.kind == dtWord && isInfix && operand:
+				operand = infix
+			case t.kind == dtWord && t.text == "by" && w.word(i-1, "order"):
+				operand = false
+			case t.kind == dtWord && (t.text == "first" || t.text == "last") && w.word(i-1, "nulls"):
+				operand = true
+			default:
+				return "takes " + t.raw + ", which is not qualified by a table of its FROM (qualify the column)"
+			}
+			i = j
+		}
 	}
 	return ""
+}
+
+// outerNames reports whether name stands in the FROM clause of the statement's own SELECT, in any spelling.
+func (w *callCheck) outerNames(name string) bool {
+	if w.outer < 0 {
+		return false
+	}
+	depth := 0
+	for i := w.outer + 1; i < len(w.toks) && !(depth == 0 && w.keyword(i, "where")); i++ {
+		switch t := w.toks[i]; {
+		case t.kind == dtOpen:
+			depth++
+		case t.kind == dtClose:
+			depth--
+		case t.raw != "" && strings.EqualFold(unquoted(t.raw), unquoted(name)):
+			return true
+		}
+	}
+	return false
+}
+
+// unquoted strips the quotes of an identifier or string, if it has them.
+func unquoted(s string) string {
+	if len(s) >= 2 && strings.IndexByte("\"'`[", s[0]) >= 0 {
+		return s[1 : len(s)-1]
+	}
+	return s
 }
 
 // branch returns the token range of the SELECT of the sub-query opened at toks[sub] that holds toks[at]: the
@@ -385,9 +482,10 @@ var (
 )
 
 // introduces reports whether the FROM clause that starts at toks[from] (or the parenthesized join opened
-// there), read up to toks[hi], qualifies columns by q: of each of its tables the alias, else the name. What it
-// cannot read introduces nothing.
-func (w *callCheck) introduces(from, hi int, q string) bool {
+// there), read up to toks[hi], has a table that q qualifies: its alias or, without one, its name as written or
+// the name's last part (of a function, the bare name). An alias on a parenthesized join hides the tables
+// inside. What it cannot read introduces nothing.
+func (w *callCheck) introduces(from, hi int, q []string) bool {
 	table := true // a table comes next
 	for i := from + 1; i < hi; i++ {
 		t := w.toks[i]
@@ -406,20 +504,23 @@ func (w *callCheck) introduces(from, hi int, q string) bool {
 			continue
 		}
 		table = false
-		name := ""
+		var name []string // what the table is called
+		join := -1        // the parenthesized join
 		switch {
 		case t.kind == dtOpen: // a sub-query or a parenthesized join
-			if !w.word(i+1, "select") && !w.word(i+1, "with") && !w.word(i+1, "values") && w.introduces(i, w.match[i], q) {
-				return true
+			if !w.word(i+1, "select") && !w.word(i+1, "with") && !w.word(i+1, "values") {
+				join = i
 			}
 			i = w.match[i]
 		case isNameTok(t):
+			name = []string{t.raw}
 			for i+2 < hi && isDotTok(w.toks[i+1]) && isNameTok(w.toks[i+2]) {
 				i += 2
+				name = append(name, w.toks[i].raw)
 			}
-			name = w.toks[i].text
 			if i+1 < hi && w.toks[i+1].kind == dtOpen { // a function
 				i = w.match[i+1]
+				name = name[len(name)-1:]
 			}
 		default:
 			continue
@@ -432,9 +533,10 @@ func (w *callCheck) introduces(from, hi int, q string) bool {
 			j++
 		}
 		if j < hi && isNameTok(w.toks[j]) && !(w.toks[j].kind == dtWord && afterTable[w.toks[j].text]) {
-			name, i = w.toks[j].text, j
+			name, join, i = []string{w.toks[j].raw}, -1, j
 		}
-		if name == q {
+		if len(name) > 0 && (slices.Equal(q, name) || len(q) == 1 && q[0] == name[len(name)-1]) ||
+			join >= 0 && w.introduces(join, w.match[join], q) {
 			return true
 		}
 	}
@@ -470,10 +572,20 @@ func checkChunking(cs *compiledStmt, declared []string) error {
 	cs.Decomposable, cs.NotDecomposableWhy = decomposable(cs)
 	if cs.Decomposable && cs.StmtVerb == rt.VerbSelect {
 		toks := lexDecomp(cs)
-		w.toks, w.match = toks, matchParens(toks)
+		w.toks, w.match, w.outer = toks, matchParens(toks), -1
 		lo, hi, ok := w.selectList()
-		why := "its select list was not found"
-		if ok {
+		var why string
+		switch {
+		case !ok:
+			why = "its select list was not found"
+		case hasExecutableComment(cs.lx, &cs.Root, cs.SelectColExprs...):
+			why = "it has an executable comment (/*! */), whose SQL sqlgen does not read"
+		case slices.ContainsFunc(toks[lo:min(hi+1, len(toks))], func(t dtok) bool { return t.opt }):
+			why = "an optional block stands in its select list"
+		default:
+			if w.word(hi, "from") {
+				w.outer = hi
+			}
 			why = w.walk(lo, hi, -1)
 		}
 		if why != "" {
@@ -491,6 +603,22 @@ func checkChunking(cs *compiledStmt, declared []string) error {
 		}
 	}
 	return nil
+}
+
+// hasExecutableComment reports whether the statement has a comment that some MySQL-family server runs as SQL.
+func hasExecutableComment(lx sqlLexer, blk *parsedBlock, more ...string) bool {
+	for _, s := range slices.Concat(more, blk.Segments) {
+		for i := 0; i < len(s); {
+			end, kind, _ := lx.token(s, i)
+			if lx.fam == lexMySQL && kind == tokComment && strings.HasPrefix(s[i:], "/*") && !strings.HasPrefix(s[i:], "/*+") {
+				if _, ok := mysqlExecutableBody(s[i+2:]); ok {
+					return true
+				}
+			}
+			i = max(end, i+1)
+		}
+	}
+	return slices.ContainsFunc(blk.Slots, func(sl slotRef) bool { return sl.Inner != nil && hasExecutableComment(lx, sl.Inner) })
 }
 
 // matchParens pairs the parentheses of balanced tokens (decomposable has checked them).

@@ -39,6 +39,8 @@ const (
 type dtok struct {
 	kind dtokKind
 	text string
+	raw  string // a word, name or literal as written
+	opt  bool   // it stands in an optional block
 }
 
 // nonDecomposableWords are the clauses that make a level's result depend on rows outside one chunk.
@@ -73,7 +75,11 @@ func lexDecomp(cs *compiledStmt) []dtok {
 				toks = lexDecompSQL(cs.lx, toks, strings.Join(cs.SelectColExprs, ", "))
 			case rt.SlotOptBlock:
 				if sl.Inner != nil {
+					n := len(toks)
 					walk(sl.Inner, false)
+					for k := n; k < len(toks); k++ {
+						toks[k].opt = true
+					}
 				}
 			case rt.SlotSlice, rt.SlotTupleSlice:
 				if root && sl.ParamIdx == cs.BatchParamIdx {
@@ -102,9 +108,9 @@ func lexDecompSQL(lx sqlLexer, toks []dtok, s string) []dtok {
 		if end, kind, _ := lx.token(s, i); kind != tokNone {
 			switch {
 			case kind == tokQuotedIdent || kind == tokString && c == '"':
-				toks = append(toks, dtok{kind: dtName, text: s[i:end]})
+				toks = append(toks, dtok{kind: dtName, text: s[i:end], raw: s[i:end]})
 			case kind == tokString:
-				toks = append(toks, dtok{kind: dtValue})
+				toks = append(toks, dtok{kind: dtValue, raw: s[i:end]})
 			}
 			i = end
 			continue
@@ -124,14 +130,16 @@ func lexDecompSQL(lx sqlLexer, toks []dtok, s string) []dtok {
 			for j < len(s) && isPGIdentCont(s[j]) {
 				j++
 			}
-			toks = append(toks, dtok{kind: dtWord, text: strings.ToLower(s[i:j])})
+			toks = append(toks, dtok{kind: dtWord, text: strings.ToLower(s[i:j]), raw: s[i:j]})
 			i = j
 		case c >= '0' && c <= '9':
 			j := i + 1
-			for j < len(s) && (isIdentContByte(s[j]) || s[j] == '.') {
+			// A "." is the number's only after digits that no "." precedes: 2t.n and x.2.n are names.
+			point := len(toks) == 0 || !isDotTok(toks[len(toks)-1])
+			for j < len(s) && (isIdentContByte(s[j]) || s[j] == '.' && point && strings.Trim(s[i:j], "0123456789_") == "") {
 				j++
 			}
-			toks = append(toks, dtok{kind: dtValue, text: strings.ToLower(s[i:j])})
+			toks = append(toks, dtok{kind: dtValue, text: strings.ToLower(s[i:j]), raw: s[i:j]})
 			i = j
 		case c == '(':
 			toks = append(toks, dtok{kind: dtOpen})

@@ -63,20 +63,81 @@ func TestChunkingCallsFailClosed(t *testing.T) {
 		// aggregates of a sub-query that may belong to the statement
 		{"postgres", "(SELECT sum(t.n)) AS s:int64", "has no FROM"},
 		{"sqlite", "(SELECT sum(n)) AS s:int64", "has no FROM"},
-		{"postgres", "(SELECT max(t.n) FROM u) AS s:int64", "does not select from t"},
-		{"mysql", "(SELECT max(t.n) FROM u WHERE u.t = 1) AS s:int64", "does not select from t"},
+		{"postgres", "(SELECT count(*)) AS s:int64", "has no FROM"},
+		{"postgres", "(SELECT max(t.n) FROM u) AS s:int64", "takes a column of t, which its FROM does not name"},
+		{"mysql", "(SELECT max(t.n) FROM u WHERE u.t = 1) AS s:int64", "takes a column of t"},
 		{"postgres", "(SELECT zz_total(t.n) FROM u) AS s:int64", "calls zz_total() in a sub-query"},
 		{"postgres", "(SELECT count(*) FILTER (WHERE t.n > 0)) AS s:int64", "has no FROM"},
-		{"postgres", "(SELECT count(*) FILTER (WHERE t.n > 0) FROM u) AS s:int64", "does not select from t"},
+		{"postgres", "(SELECT count(*) FILTER (WHERE t.n > 0) FROM u) AS s:int64", "takes a column of t"},
 		{"postgres", "(SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY t.n)) AS s:float64", "has no FROM"},
-		{"postgres", "(SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY t.n) FROM u) AS s:float64", "does not select from t"},
-		{"postgres", "(SELECT sum(t.n) FROM u WHERE t = 1) AS s:int64", "does not select from t"},
-		{"postgres", "(SELECT sum(t.n) FROM u JOIN w ON w.a = t) AS s:int64", "does not select from t"},
-		{"postgres", "(SELECT sum(t.n) FROM t t2) AS s:int64", "does not select from t"},
-		{"postgres", "(SELECT sum(t.n) FROM u AS v WHERE v.a = 1) AS s:int64", "does not select from t"},
+		{"postgres", "(SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY t.n) FROM u) AS s:float64", "takes a column of t"},
+		{"postgres", "(SELECT sum(t.n) FROM u WHERE t = 1) AS s:int64", "takes a column of t"},
+		{"postgres", "(SELECT sum(t.n) FROM u JOIN w ON w.a = t) AS s:int64", "takes a column of t"},
+		{"postgres", "(SELECT sum(t.n) FROM t t2) AS s:int64", "takes a column of t"},
+		{"postgres", "(SELECT sum(t.n) FROM u AS v WHERE v.a = 1) AS s:int64", "takes a column of t"},
 		{"postgres", "(SELECT sum(t.n) UNION SELECT 1 FROM t) AS s:int64", "has no FROM"},
 		{"postgres", "(SELECT 1 FROM t UNION SELECT sum(t.n)) AS s:int64", "has no FROM"},
-		{"postgres", "(SELECT sum(t.n + (SELECT max(u.v) FROM u)) FROM u) AS s:int64", "does not select from t"},
+		{"postgres", "(SELECT max(u.v) FROM u UNION SELECT max(u.v) FROM w) AS s:int64", "takes a column of u"},
+		{"postgres", "(SELECT sum(t.n + (SELECT max(u.v) FROM u)) FROM u) AS s:int64", "takes a column of t"},
+		{"postgres", "(SELECT sum(u.v + (SELECT max(w.v) FROM w)) FROM u) AS s:int64", "takes a sub-query"},
+		{"postgres", "(SELECT (SELECT max(t.n) FROM w) FROM u) AS s:int64", "takes a column of t"},
+		{"postgres", "(SELECT (SELECT sum(u.v) FROM w) FROM u) AS s:int64", "takes a column of u"},
+		{"postgres", "(SELECT l.v FROM u, LATERAL (SELECT sum(t.n) AS v) l) AS s:int64", "has no FROM"},
+		{"postgres", "(WITH t AS (SELECT 1 AS n) SELECT sum(t.n) FROM u) AS s:int64", "takes a column of t"},
+		// an unqualified column may be the statement's, even in a sub-query with a FROM
+		{"postgres", "(SELECT sum(amount) FROM u WHERE u.t = t.id) AS s:int64", "takes amount, which is not qualified by a table of its FROM (qualify the column)"},
+		{"mysql", "(SELECT sum(`amount`) FROM u) AS s:int64", "takes `amount`, which is not qualified"},
+		{"sqlite", "(SELECT count(u) FROM u) AS s:int64", "takes u, which is not qualified"},
+		{"postgres", "(SELECT sum(u.v * t.rate) FROM app.u WHERE u.t = t.id) AS s:int64", "takes a column of t"},
+		{"postgres", "(SELECT sum(u.v + amount) FROM u) AS s:int64", "takes amount"},
+		{"postgres", "(SELECT count(*) FILTER (WHERE u.v > t.n) FROM u) AS s:int64", "takes a column of t"},
+		{"postgres", "(SELECT count(*) FILTER (WHERE active) FROM u) AS s:int64", "takes active"},
+		{"postgres", "(SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY n) FROM u) AS s:float64", "takes n"},
+		{"postgres", "(SELECT string_agg(u.name, ', ' ORDER BY name) FROM u) AS s:string", "takes name"},
+		// words that name a column in some engine are not read as syntax
+		{"postgres", "(SELECT sum(values) FROM u) AS s:int64", "takes values"},
+		{"postgres", "(SELECT sum(row) FROM u) AS s:int64", "takes row"},
+		{"mysql", "(SELECT max(end) FROM u) AS s:int64", "takes end"},
+		{"mysql", "(SELECT max(u.v + offset) FROM u) AS s:int64", "takes offset"},
+		{"sqlite", "(SELECT max(asc) FROM u) AS s:int64", "takes asc"},
+		{"sqlite", "(SELECT max(localtime) FROM u) AS s:int64", "takes localtime"},
+		{"postgres", "(SELECT max(CASE WHEN u.v > 0 THEN first END) FROM u) AS s:int64", "takes first"},
+		{"mysql", "(SELECT sum(2t.n) FROM u) AS s:int64", "takes a column of 2t"},
+		{"mysql", "(SELECT sum(1e.n + 1) FROM u) AS s:int64", "takes a column of 1e"},
+		{"mysql", "(SELECT sum(2t) FROM u) AS s:int64", "takes 2t, which is not qualified"},
+		{"mysql", "(SELECT sum(x.2t.n) FROM x) AS s:int64", "takes a column of x.2t"},
+		// the qualifier is matched as written, schema included
+		{"postgres", "(SELECT sum(a.t.n) FROM b.t) AS s:int64", "takes a column of a.t"},
+		{"mysql", "(SELECT sum(a.t.n) FROM b.t) AS s:int64", "takes a column of a.t"},
+		{"postgres", "(SELECT sum(a.u.n) FROM u) AS s:int64", "takes a column of a.u"},
+		{"postgres", "(SELECT sum(app.x.n) FROM app.u AS x) AS s:int64", "takes a column of app.x"},
+		{"postgres", "(SELECT sum(app.generate_series.n) FROM app.generate_series(1, 2)) AS s:int64", "takes a column of app.generate_series"},
+		{"postgres", "(SELECT sum(db.app.u.n) FROM app.u) AS s:int64", "takes a column of db.app.u"},
+		{"mysql", "(SELECT sum(x.n) FROM u AS X) AS s:int64", "takes a column of x"},
+		{"postgres", `(SELECT sum(x.n) FROM u AS "X") AS s:int64`, "takes a column of x"},
+		{"postgres", `(SELECT sum("X".n) FROM u AS X) AS s:int64`, `takes a column of "X"`},
+		{"postgres", "(SELECT sum(é.n) FROM u É) AS s:int64", "takes a column of é"},
+		// an alias on a parenthesized join hides the names inside it
+		{"postgres", "(SELECT sum(u.n) FROM (u CROSS JOIN w) AS j WHERE j.id = 1) AS s:int64", "takes a column of u, which its FROM does not name"},
+		{"sqlite", "(SELECT sum(u.n) FROM (u CROSS JOIN w) j) AS s:int64", "takes a column of u"},
+		{"postgres", "(SELECT sum(u.n) FROM ((u CROSS JOIN w) AS k CROSS JOIN v) AS j) AS s:int64", "takes a column of u"},
+		{"postgres", "(SELECT sum(t.n) FROM (t CROSS JOIN u) AS j WHERE j.id = 1) AS s:int64", "takes a column of t"},
+		// the statement's t, in sub-queries whose FROM seems to name a t of their own
+		{"postgres", "(SELECT sum(t.n) FROM t use) AS s:int64", "a name the FROM of the statement uses too"},
+		{"postgres", "(SELECT sum(t.n) FROM u t partition) AS s:int64", "a name the FROM of the statement uses too"},
+		{"mysql", "(SELECT sum(t.n) FROM t offset) AS s:int64", "a name the FROM of the statement uses too"},
+		{"sqlite", "(SELECT sum(t.n) FROM t window) AS s:int64", "a name the FROM of the statement uses too"},
+		{"sqlite", "(SELECT sum(t.n) FROM t 'x') AS s:int64", "a name the FROM of the statement uses too"},
+		{"mariadb", "(SELECT sum(t.n) FROM t FOR SYSTEM_TIME ALL x) AS s:int64", "a name the FROM of the statement uses too"},
+		{"cockroachdb", "(SELECT sum(t.n) FROM t@i x) AS s:int64", "a name the FROM of the statement uses too"},
+		{"postgres", "(SELECT 1 FROM generate_series(1, max(t.n)) g, t) AS s:int64", "a name the FROM of the statement uses too"},
+		{"postgres", "(SELECT 1 FROM w JOIN v ON max(t.n) > 0, t) AS s:int64", "a name the FROM of the statement uses too"},
+		{"postgres", "EXISTS (SELECT w.from, max(t.n) FROM u, w) AS s:bool", "takes a column of t"},
+		// MySQL, MariaDB and SQLite take a column the inner table lacks from the statement's table of that name
+		{"mysql", "(SELECT sum(t.n) FROM u AS t) AS s:int64", "takes a column of t, a name the FROM of the statement uses too"},
+		{"sqlite", "(SELECT sum(t.n) FROM t) AS s:int64", "a name the FROM of the statement uses too"},
+		{"mariadb", "(SELECT sum(T.n) FROM u AS T) AS s:int64", "a name the FROM of the statement uses too"},
+		{"postgres", `(SELECT sum("t".n) FROM u AS "t") AS s:int64`, "a name the FROM of the statement uses too"},
 
 		// legitimate select lists stay chunkable
 		{"postgres", "id:int64", ""},
@@ -89,13 +150,9 @@ func TestChunkingCallsFailClosed(t *testing.T) {
 		{"postgres", "EXISTS (SELECT 1 FROM u WHERE u.t = t.id) AS e:bool", ""},
 		{"postgres", "ARRAY(SELECT u.v FROM u WHERE u.t = t.id) AS s:string", ""},
 		{"postgres", "(SELECT count(*) FROM u WHERE u.t = t.id) AS s:int64", ""},
-		{"postgres", "(SELECT count(*)) AS s:int64", ""},
-		{"postgres", "(SELECT sum(1)) AS s:int64", ""},
 		{"postgres", "(SELECT max(u.v) FROM u WHERE u.t = t.id) AS s:int64", ""},
 		{"postgres", "(SELECT max(x.v) FROM app.u AS x WHERE x.t = t.id) AS s:int64", ""},
 		{"postgres", "(SELECT max(y.v) FROM u y, w WHERE y.t = t.id) AS s:int64", ""},
-		{"postgres", "(SELECT sum(u.v * t.rate) FROM app.u WHERE u.t = t.id) AS s:int64", ""},
-		{"postgres", "(SELECT sum(amount) FROM u WHERE u.t = t.id) AS s:int64", ""},
 		{"postgres", "(WITH w(v) AS (SELECT 1) SELECT max(w.v) FROM w) AS s:int64", ""},
 		{"mysql", "IF(a, 1, 2) AS s:int64, any_value(b) AS t:int64, a DIV (2) AS u:int64, 1 MEMBER OF (j) AS v:bool", ""},
 		{"sqlite", "ifnull(json_extract(j, '$.a'), '') AS s:string", ""},
@@ -108,7 +165,21 @@ func TestChunkingCallsFailClosed(t *testing.T) {
 		{"postgres", "(SELECT max(g.v) FROM generate_series(1, 2) WITH ORDINALITY AS g(v, o)) AS s:int64", ""},
 		{"postgres", "(SELECT max(generate_series.v) FROM pg_catalog.generate_series(1, 2) WHERE 1 = 1) AS s:int64", ""},
 		{"postgres", "(SELECT max(u.v) FROM app.u UNION SELECT 1) AS s:int64", ""},
-		{"postgres", "(SELECT count(*) FILTER (WHERE u.v > t.n) FROM u) AS s:int64", ""},
+		{"postgres", "(SELECT count(1) FROM u WHERE u.v > t.n) AS s:int64", ""},
+		{"postgres", `(SELECT string_agg(u.name, E'\n') FILTER (WHERE u.at > date '2020-01-01' AND u.a IS DISTINCT FROM u.b) FROM u) AS s:string`, ""},
+		{"postgres", "(SELECT sum(u.v * 1.5e+3 + .5 - 2.) FROM u WHERE u.n SIMILAR TO 'a') AS s:float64", ""},
+		{"mysql", "(SELECT sum(u.v + 0x1f) FROM u) AS s:int64", ""},
+		{"postgres", "(SELECT count(DISTINCT u.v) FILTER (WHERE u.a IS NOT NULL AND u.b NOT LIKE 'x%' AND u.c) FROM u) AS s:int64", ""},
+		{"postgres", "(SELECT string_agg(u.name::text, ', ' ORDER BY u.name COLLATE \"C\" DESC NULLS LAST) FROM u) AS s:string", ""},
+		{"postgres", "(SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY u.v) FROM u) AS s:float64", ""},
+		{"postgres", "(SELECT sum(CASE WHEN u.a BETWEEN 1 AND :hi:int64 THEN CAST(u.v AS double precision) ELSE 0 END) FROM u) AS s:float64", ""},
+		{"postgres", "(SELECT coalesce(sum(u.v * u.w), 0) + count(u.*) FROM u) AS s:int64", ""},
+		{"postgres", "(SELECT sum(app.u.v) FROM app.u) AS s:int64", ""},
+		{"postgres", "(SELECT sum(u.v) FROM app.u HAVING max(u.v) > t.n) AS s:int64", ""},
+		{"mysql", "(SELECT group_concat(DISTINCT u.name ORDER BY u.name DESC SEPARATOR ';') FROM u USE INDEX (i)) AS s:string", ""},
+		{"mysql", "(SELECT sum(u.v DIV 2 MOD 3) FROM u FORCE INDEX FOR JOIN (i)) AS s:int64", ""},
+		{"postgres", "(SELECT sum(u.v) OVER (PARTITION BY (g) ORDER BY (h)) FROM u LIMIT 1) AS s:int64", ""},
+		{"postgres", "(SELECT max(u.v) FROM u GROUP BY (g) ORDER BY (1) LIMIT 1) AS s:int64", ""},
 	}
 	for _, tc := range cases {
 		cs, err := compileCalls(t, tc.dialect, "SELECT "+tc.list+tail)
@@ -118,6 +189,37 @@ func TestChunkingCallsFailClosed(t *testing.T) {
 		}
 		if !cs.CanBatch || cs.Decomposable != (tc.want == "") || !strings.Contains(cs.NotDecomposableWhy, tc.want) {
 			t.Errorf("%s %s: chunkable %v (%q), want %q", tc.dialect, tc.list, cs.Decomposable, cs.NotDecomposableWhy, tc.want)
+		}
+	}
+}
+
+// TestChunkingWholeStatements: a SELECT whose select list is not the same text on every call and server is not
+// chunked (with the block off, the first two return one aggregated row); the statement's tables are found
+// however its FROM is written.
+func TestChunkingWholeStatements(t *testing.T) {
+	const tail = " FROM t WHERE id IN (:ids:[]int64)"
+	for _, tc := range []struct{ dialect, sql, want string }{
+		{"postgres", "SELECT {?W: (SELECT} count(*) {?W: FROM u)} AS s:int64" + tail, "an optional block stands in its select list"},
+		{"postgres", "SELECT abs {?W: + zz} (n) AS s:int64" + tail, "optional block"},
+		{"postgres", "SELECT n AS s:int64 {?W: FROM t}" + tail, "optional block"},
+		{"postgres", "SELECT (SELECT count(*) FROM u WHERE u.t = t.id {?W: AND u.a}) AS s:int64" + tail, "optional block"},
+		{"mysql", "SELECT /*!sum*/(n) AS s:int64" + tail, "executable comment"},
+		{"mysql", "SELECT (SELECT sum(t.n) FROM u t) AS s:int64 FROM 1db.t WHERE id IN (:ids:[]int64)", "a name the FROM of the statement uses too"},
+		{"mysql", "SELECT (SELECT sum(t.n) FROM u t) AS s:int64 FROM v JOIN w ON w.where = v.a, t WHERE id IN (:ids:[]int64)", "a name the FROM of the statement uses too"},
+		{"sqlite", "SELECT (SELECT sum(x.n) FROM u x) AS s:int64 FROM t AS 'x' WHERE id IN (:ids:[]int64)", "a name the FROM of the statement uses too"},
+		{"postgres", "SELECT (SELECT sum(t.n) FROM u t) AS s:int64 FROM v {?W: , t} WHERE id IN (:ids:[]int64)", "a name the FROM of the statement uses too"},
+		{"mariadb", "SELECT n /*M! + count(*) */ AS s:int64" + tail, "executable comment"},
+		{"mysql", "SELECT n AS s:int64" + tail + " {?W: AND /*T! 1 */ a = 1}", "executable comment"},
+		{"mysql", "SELECT a AS a:int64, /*!sum*/(n) AS s:int64" + tail, "executable comment"},
+		{"mysql", "SELECT /*+ NO_ICP(t) */ n /* sum(n) */ AS s:int64" + tail, ""},
+		{"postgres", "SELECT /*! sum(n) */ n AS s:int64" + tail, ""},
+		{"postgres", "SELECT n AS s:int64" + tail + " {?W: AND n > 0}", ""},
+	} {
+		cs, err := compileCalls(t, tc.dialect, tc.sql)
+		if err != nil {
+			t.Errorf("%s: %v", tc.sql, err)
+		} else if cs.Decomposable != (tc.want == "") || !strings.Contains(cs.NotDecomposableWhy, tc.want) {
+			t.Errorf("%s: chunkable %v (%q), want %q", tc.sql, cs.Decomposable, cs.NotDecomposableWhy, tc.want)
 		}
 	}
 }

@@ -681,7 +681,22 @@ A statement whose select list calls your own scalar functions says so, naming ea
 
 The declaration is checked against the database by `sqlgen-verify` (section 1), so run it: declaring an aggregate scalar brings the silent per-chunk results back. An entry that is a built-in aggregate, a function sqlgen already knows, or that the statement does not need to be chunked, is an error.
 
-An aggregate in a sub-query of the select list belongs to the sub-query, unless its arguments are columns of the enclosing statement only. sqlgen treats it as the statement's own (not decomposable) when the `SELECT` holding it (one branch of a `UNION`) has no `FROM`, or when the arguments, those of `FILTER (...)` and `WITHIN GROUP (...)` included, qualify columns only by names its `FROM` does not give a table (the alias, else the table name: `(SELECT max(t.n) FROM u)`, `(SELECT max(t.n) FROM t t2)`). An *unqualified* column of the enclosing statement inside a sub-query that has a `FROM` cannot be told lexically from one of the sub-query's own: do not write that (qualify it).
+An aggregate in a sub-query of the select list belongs to the sub-query, unless the columns it takes are the enclosing statement's, and sqlgen knows no table's columns. So it counts a possible aggregate there as the sub-query's own only when the `SELECT` holding it (one branch of a `UNION`) has a `FROM` and **every column it takes**, as an argument, in `FILTER (...)` or in `WITHIN GROUP (...)`, **is qualified by a name that**
+
+- that `FROM` gives a table: its alias or, without one, its name, with or without the schema as written there; spelled identically (`FROM u AS X` does not name `x`); an alias on a parenthesized join hides the tables inside, and
+- the `FROM` of the statement does not use anywhere, in any spelling: MySQL, MariaDB and SQLite take `t.n` from an outer `t` when the inner `t` has no column `n`.
+
+```sql
+SELECT o.id, (SELECT sum(l.amount) FROM lines l WHERE l.order_id = o.id) AS total:int64  -- chunked
+FROM orders o WHERE o.id IN (:ids:[]int64)
+--   sum(amount)                            refused: qualify the column
+--   sum(l.amount * o.rate)                 refused: o is the statement's
+--   (SELECT sum(o.amount) FROM lines o ...)  refused: give lines an alias the statement does not use
+```
+
+An aggregate that takes no column (`count(*)`, `count(1)`) is the sub-query's own when it has a `FROM`. A sub-query among the arguments, and any word that may be a column (only literals, parameters, calls, types and unambiguous keywords are read as anything else), refuse the statement. The same holds for calls sqlgen does not know to be scalar.
+
+The select list must also be the same text on every call and every server: an optional block in it, or an executable comment (`/*! */`, `/*M! */`, `/*T! */`) anywhere in a MySQL or MariaDB `SELECT`, refuses chunking.
 
 The generated method of a statement refused for a call says which one in a comment. A non-decomposable statement is never chunked and has no `<Name>Stream` / `<Name>StreamSeq` form. A collection that fits one statement runs exactly as before (one statement); one that does not fit returns an error matching `runtime.ErrCollectionTooLarge` (a `*runtime.CollectionTooLargeError` naming the statement, the collection size and the limit) **before anything is sent**: no statement, no transaction. Raise `WithMaxBatchParams` (up to the wire limit) or split the work yourself when a larger collection is legitimate (for example, run a `GROUP BY` per slice of ids and merge the groups in Go). Pipeline operations never chunk any statement (see above).
 
