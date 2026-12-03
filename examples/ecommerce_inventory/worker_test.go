@@ -327,7 +327,6 @@ func TestEcommerceInventoryWorkerEndToEnd(t *testing.T) {
 	_ = rt.AppendQueryArgs(&invQ, &dummyArgs, rt.EngineSQLite)
 	sfoQ := StreamFulfilledOrdersQuery(cutoffTS)
 	_ = rt.AppendQueryArgs(&sfoQ, &dummyArgs, rt.EngineSQLite)
-	_ = (&runtime.RowFuture[int]{}).WhereCol("1=1")
 	_ = q.CacheStats()
 	_ = q.WithPrepared(false)
 

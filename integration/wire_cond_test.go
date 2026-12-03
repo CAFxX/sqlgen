@@ -6,7 +6,6 @@ package integration
 import (
 	"database/sql"
 	"os"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -16,12 +15,12 @@ import (
 
 // condOps are the operations a compound condition is built from. Over the fixture rows (ids 1..4):
 // d deletes nothing (0 rows), u updates one row, g finds id 3, m finds nothing, s finds two rows,
-// r is a RETURNING update of two rows. skipped sits in a branch that is never taken.
+// e is a SELECT of no rows, r is a RETURNING update of two rows. skipped sits in a branch that is never taken.
 type condOps struct {
 	d       *runtime.ExecFuture
 	u       *runtime.ExecFuture
 	g, m    *runtime.RowFuture[pgq.Item]
-	s       *runtime.SliceFuture[pgq.Item]
+	s, e    *runtime.SliceFuture[pgq.Item]
 	r       *runtime.SliceFuture[pgq.Written]
 	skipped *runtime.RowFuture[pgq.Item]
 }
@@ -29,15 +28,6 @@ type condOps struct {
 type condVariant struct {
 	name string
 	mk   func(o condOps) runtime.PipelineCond
-}
-
-func scoreAtLeast(n int64) string {
-	return "score >= " + strconv.FormatInt(n, 10)
-}
-
-// scoreAtLeastArg is scoreAtLeast with the threshold bound, not written into the SQL.
-func scoreAtLeastArg(n int64) (string, int64) {
-	return "score >= ?", n
 }
 
 var condVariants = []condVariant{
@@ -63,67 +53,74 @@ var condVariants = []condVariant{
 	{"s.Gt1&u.Lt1", func(o condOps) runtime.PipelineCond { return o.s.RowsGt(1).And(o.u.RowsLt(1)) }},
 	{"s.Le1|u.Le1", func(o condOps) runtime.PipelineCond { return o.s.RowsLe(1).Or(o.u.RowsLe(1)) }},
 	{"r.Eq2&d.Eq0", func(o condOps) runtime.PipelineCond { return o.r.RowsEq(2).And(o.d.RowsEq(0)) }},
-	// column predicates
-	{"g.WhereCol(true)", func(o condOps) runtime.PipelineCond {
-		sq := scoreAtLeast(30)
-		return o.g.WhereCol(sq)
+	// declared conditions whose threshold is a constant of the SQL (the typed methods of GetItemWhere and
+	// ItemsByIDsWhere that take no argument)
+	{"g.cond(true)", func(o condOps) runtime.PipelineCond {
+		return pgq.GetItemWhere(o.g).ScoreAtLeast30()
 	}},
-	{"g.WhereCol(false)&d.NotFound", func(o condOps) runtime.PipelineCond {
-		sq := scoreAtLeast(31)
-		return o.g.WhereCol(sq).And(o.d.NotFound())
+	{"g.cond(false)&d.NotFound", func(o condOps) runtime.PipelineCond {
+		return pgq.GetItemWhere(o.g).ScoreAtLeast31().And(o.d.NotFound())
 	}},
-	{"d.NotFound&g.WhereCol(true)", func(o condOps) runtime.PipelineCond {
-		sq := scoreAtLeast(30)
-		return o.d.NotFound().And(o.g.WhereCol(sq))
+	{"d.NotFound&g.cond(true)", func(o condOps) runtime.PipelineCond {
+		return o.d.NotFound().And(pgq.GetItemWhere(o.g).ScoreAtLeast30())
 	}},
-	{"s.WhereCol(all)&u.Found", func(o condOps) runtime.PipelineCond {
-		sq := scoreAtLeast(10)
-		return o.s.WhereCol(sq).And(o.u.Found())
+	{"s.cond(all)&u.Found", func(o condOps) runtime.PipelineCond {
+		return pgq.ItemsByIDsWhere(o.s).ScoreAtLeast10().And(o.u.Found())
 	}},
-	{"!s.WhereCol(some)|d.Found", func(o condOps) runtime.PipelineCond {
-		sq := scoreAtLeast(20)
-		return o.s.WhereCol(sq).Not().Or(o.d.Found())
+	{"!s.cond(some)|d.Found", func(o condOps) runtime.PipelineCond {
+		return pgq.ItemsByIDsWhere(o.s).ScoreAtLeast20().Not().Or(o.d.Found())
 	}},
-	{"m.WhereCol&g.Found", func(o condOps) runtime.PipelineCond {
-		sq := scoreAtLeast(0)
-		return o.m.WhereCol(sq).And(o.g.Found())
+	{"m.cond&g.Found", func(o condOps) runtime.PipelineCond {
+		return pgq.GetItemWhere(o.m).ScoreNonNegative().And(o.g.Found())
 	}},
-	// column predicates with bound arguments: on the operation that evaluates the condition, recorded
+	// a condition of a many-statement is true only if there is at least one row and every row satisfies it:
+	// no rows (even for a condition every row would satisfy) is false, all rows pass is true, one row failing is false
+	{"e.cond(no rows)|d.Found", func(o condOps) runtime.PipelineCond {
+		return pgq.ItemsByIDsWhere(o.e).ScoreNonNegative().Or(o.d.Found())
+	}},
+	{"!e.cond(no rows)&g.Found", func(o condOps) runtime.PipelineCond {
+		return pgq.ItemsByIDsWhere(o.e).ScoreNonNegative().Not().And(o.g.Found())
+	}},
+	{"s.cond(all rows pass)", func(o condOps) runtime.PipelineCond {
+		return pgq.ItemsByIDsWhere(o.s).ScoreNonNegative()
+	}},
+	{"s.cond(one row fails)", func(o condOps) runtime.PipelineCond {
+		return pgq.ItemsByIDsWhere(o.s).ScoreNot(20)
+	}},
+	// declared conditions with parameters: on the operation that evaluates the condition, recorded
 	// by an earlier operation, over a slice, and with a string argument next to a '?' inside a literal
-	{"g.WhereCol(arg true)", func(o condOps) runtime.PipelineCond {
-		sq, n := scoreAtLeastArg(30)
-		return o.g.WhereCol(sq, n)
+	{"g.cond(arg true)", func(o condOps) runtime.PipelineCond {
+		return pgq.GetItemWhere(o.g).ScoreAtLeast(30)
 	}},
-	{"g.WhereCol(arg false)&s.Found", func(o condOps) runtime.PipelineCond {
-		sq, n := scoreAtLeastArg(31)
-		return o.g.WhereCol(sq, n).And(o.s.Found())
+	{"g.cond(arg false)&s.Found", func(o condOps) runtime.PipelineCond {
+		return pgq.GetItemWhere(o.g).ScoreAtLeast(31).And(o.s.Found())
 	}},
-	{"d.NotFound&s.WhereCol(arg all)", func(o condOps) runtime.PipelineCond {
-		sq, n := scoreAtLeastArg(10)
-		return o.d.NotFound().And(o.s.WhereCol(sq, n))
+	{"d.NotFound&s.cond(arg all)", func(o condOps) runtime.PipelineCond {
+		return o.d.NotFound().And(pgq.ItemsByIDsWhere(o.s).ScoreAtLeast(10))
 	}},
-	{"g.WhereCol(args)|m.Found", func(o condOps) runtime.PipelineCond {
-		return o.g.WhereCol("name <> '?' AND name = ? AND score < ?", "n3", int64(31)).Or(o.m.Found())
+	{"g.cond(args)|m.Found", func(o condOps) runtime.PipelineCond {
+		return pgq.GetItemWhere(o.g).QuoteTrap("n3", 31).Or(o.m.Found())
 	}},
 	// the server evaluates the predicate on every path: NULL is not TRUE (and its negation is), SQL-only
 	// functions, several columns on one future, RETURNING rows
-	{"g.WhereCol(NULL)", func(o condOps) runtime.PipelineCond {
-		return o.g.WhereCol("score > (SELECT MAX(score) FROM sg_items WHERE id < 0)")
+	{"g.cond(NULL)", func(o condOps) runtime.PipelineCond {
+		return pgq.GetItemWhere(o.g).NullScore()
 	}},
-	{"!g.WhereCol(NULL)&d.NotFound", func(o condOps) runtime.PipelineCond {
-		return o.g.WhereCol("score > (SELECT MAX(score) FROM sg_items WHERE id < 0)").Not().And(o.d.NotFound())
+	{"!g.cond(NULL)&d.NotFound", func(o condOps) runtime.PipelineCond {
+		return pgq.GetItemWhere(o.g).NullScore().Not().And(o.d.NotFound())
 	}},
-	{"g.WhereCol&!g.WhereCol", func(o condOps) runtime.PipelineCond {
-		return o.g.WhereCol("score >= ?", int64(30)).And(o.g.WhereCol("score >= ?", int64(31)).Not())
+	{"g.cond&!g.cond", func(o condOps) runtime.PipelineCond {
+		w := pgq.GetItemWhere(o.g)
+		return w.ScoreAtLeast(30).And(w.ScoreAtLeast(31).Not())
 	}},
-	{"s.WhereCol(fn)&g.Found", func(o condOps) runtime.PipelineCond {
-		return o.s.WhereCol("length(name) = ? AND upper(name) LIKE 'N%'", int64(2)).And(o.g.Found())
+	{"s.cond(fn)&g.Found", func(o condOps) runtime.PipelineCond {
+		return pgq.ItemsByIDsWhere(o.s).NameLength(2).And(o.g.Found())
 	}},
-	{"r.WhereCol(RETURNING)|m.Found", func(o condOps) runtime.PipelineCond {
-		return o.r.WhereCol("score > ?", int64(14)).Or(o.m.Found())
+	{"r.cond(RETURNING)|m.Found", func(o condOps) runtime.PipelineCond {
+		return pgq.BumpScoresReturningWhere(o.r).ScoreAbove(14).Or(o.m.Found())
 	}},
-	{"d.NotFound&r.WhereCol(RETURNING some)", func(o condOps) runtime.PipelineCond {
-		return o.d.NotFound().And(o.r.WhereCol("score > ?", int64(15)))
+	{"d.NotFound&r.cond(RETURNING some)", func(o condOps) runtime.PipelineCond {
+		return o.d.NotFound().And(pgq.BumpScoresReturningWhere(o.r).ScoreAbove(15))
 	}},
 	// three operations, nested
 	{"(d.NotFound&g.Found)&s.Eq2", func(o condOps) runtime.PipelineCond {
@@ -166,6 +163,7 @@ func condScenarios() []scenario {
 				o.g = p.GetItem(3)
 				o.m = p.GetItem(999)
 				o.s = p.ItemsByIDs([]int64{1, 2})
+				o.e = p.ItemsByIDs([]int64{998, 999})
 				o.r = p.BumpScoresReturning(5, []int64{1, 2})
 				// never taken: m finds nothing
 				p.If(o.m.Found(), func(p *pgq.Pipeline) { o.skipped = p.GetItem(2) })

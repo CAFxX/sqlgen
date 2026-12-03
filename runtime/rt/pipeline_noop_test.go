@@ -50,7 +50,7 @@ func TestPipelineNoOpIsNotSentOnTheWire(t *testing.T) {
 			p := NewPipeline(context.Background(), db, cache, nil, true, EnginePostgres)
 			before = queueTestExec(p)
 			noop = p.QueueExecNoop()
-			noopRows = QueueSliceNoop[int64](p)
+			noopRows = QueueSliceNoop[int64](p, nil)
 			after = queueTestExec(p)
 			if err := p.Flush(); err != nil {
 				t.Fatalf("Flush: %v", err)
@@ -95,11 +95,11 @@ func TestPipelineOnlyNoOpsSendNothing(t *testing.T) {
 			var err error
 			if mode == "standalone" {
 				p := NewPipeline(context.Background(), db, cache, nil, true, EnginePostgres)
-				ex, sl = p.QueueExecNoop(), QueueSliceNoop[int64](p)
+				ex, sl = p.QueueExecNoop(), QueueSliceNoop[int64](p, nil)
 				err = p.Flush()
 			} else {
 				err = pipelineTx(context.Background(), db, cache, nil, nil, func(p *Pipeline) error {
-					ex, sl = p.QueueExecNoop(), QueueSliceNoop[int64](p)
+					ex, sl = p.QueueExecNoop(), QueueSliceNoop[int64](p, nil)
 					return nil
 				})
 			}
@@ -265,7 +265,7 @@ func TestPipelineNoOpAssertion(t *testing.T) {
 	p = NewPipeline(context.Background(), db, cache, nil, true, EnginePostgres)
 	gate = queueTestExec(p)
 	var inBranch *SliceFuture[int]
-	p.If(gate.Found(), func(p *Pipeline) { inBranch = QueueSliceNoop[int](p).AssertRows(2) })
+	p.If(gate.Found(), func(p *Pipeline) { inBranch = QueueSliceNoop[int](p, nil).AssertRows(2) })
 	err = p.Flush()
 	if !errors.As(err, &ae) || ae.Want != 2 || ae.Got != 0 {
 		t.Fatalf("err = %v, want an assertion error (wanted 2, got 0)", err)

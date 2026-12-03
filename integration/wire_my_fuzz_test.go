@@ -386,7 +386,23 @@ type myCondVariant struct {
 	mk   func(o myCondOps) runtime.PipelineCond
 }
 
-func myScoreAtLeast(f myFut, n int64) runtime.PipelineCond { return f.colPred(n) }
+// myScoreLiteral is ScoreAtLeast<n> of the future (n is 0, 10, 20, 30 or 31): the threshold is a constant of the SQL,
+// not a bound parameter like f.colPred(n).
+func myScoreLiteral(f myFut, n int64) runtime.PipelineCond {
+	switch n {
+	case 0:
+		return f.items.ScoreNonNegative()
+	case 10:
+		return f.items.ScoreAtLeast10()
+	case 20:
+		return f.items.ScoreAtLeast20()
+	case 30:
+		return f.items.ScoreAtLeast30()
+	case 31:
+		return f.items.ScoreAtLeast31()
+	}
+	panic("no literal ScoreAtLeast declared for this threshold")
+}
 
 var myCondVariants = []myCondVariant{
 	// single leaves
@@ -419,35 +435,35 @@ var myCondVariants = []myCondVariant{
 	}},
 	{"r.Found&!d.Found", func(o myCondOps) runtime.PipelineCond { return o.r.src.Found().And(o.d.src.Found().Not()) }},
 	// column predicates
-	{"g.WhereCol(true)", func(o myCondOps) runtime.PipelineCond { return myScoreAtLeast(o.g, 30) }},
-	{"g.WhereCol(false)&d.NotFound", func(o myCondOps) runtime.PipelineCond {
-		return myScoreAtLeast(o.g, 31).And(o.d.src.NotFound())
+	{"g.cond(true)", func(o myCondOps) runtime.PipelineCond { return myScoreLiteral(o.g, 30) }},
+	{"g.cond(false)&d.NotFound", func(o myCondOps) runtime.PipelineCond {
+		return myScoreLiteral(o.g, 31).And(o.d.src.NotFound())
 	}},
-	{"d.NotFound&g.WhereCol(true)", func(o myCondOps) runtime.PipelineCond {
-		return o.d.src.NotFound().And(myScoreAtLeast(o.g, 30))
+	{"d.NotFound&g.cond(true)", func(o myCondOps) runtime.PipelineCond {
+		return o.d.src.NotFound().And(myScoreLiteral(o.g, 30))
 	}},
-	{"s.WhereCol(all)&u.Found", func(o myCondOps) runtime.PipelineCond {
-		return myScoreAtLeast(o.s, 10).And(o.u.src.Found())
+	{"s.cond(all)&u.Found", func(o myCondOps) runtime.PipelineCond {
+		return myScoreLiteral(o.s, 10).And(o.u.src.Found())
 	}},
-	{"!s.WhereCol(some)|d.Found", func(o myCondOps) runtime.PipelineCond {
-		return myScoreAtLeast(o.s, 20).Not().Or(o.d.src.Found())
+	{"!s.cond(some)|d.Found", func(o myCondOps) runtime.PipelineCond {
+		return myScoreLiteral(o.s, 20).Not().Or(o.d.src.Found())
 	}},
-	{"m.WhereCol&g.Found", func(o myCondOps) runtime.PipelineCond {
-		return myScoreAtLeast(o.m, 0).And(o.g.src.Found())
+	{"m.cond&g.Found", func(o myCondOps) runtime.PipelineCond {
+		return myScoreLiteral(o.m, 0).And(o.g.src.Found())
 	}},
 	// the server evaluates the predicate on every path: NULL is not TRUE (and its negation is), bound
 	// arguments, SQL-only functions, several columns on one future
-	{"g.WhereCol(NULL)", func(o myCondOps) runtime.PipelineCond {
-		return o.g.where("score > (SELECT MAX(score) FROM sg_items WHERE id < 0)")
+	{"g.cond(NULL)", func(o myCondOps) runtime.PipelineCond {
+		return o.g.items.NullScore()
 	}},
-	{"!g.WhereCol(NULL)&d.NotFound", func(o myCondOps) runtime.PipelineCond {
-		return o.g.where("score > (SELECT MAX(score) FROM sg_items WHERE id < 0)").Not().And(o.d.src.NotFound())
+	{"!g.cond(NULL)&d.NotFound", func(o myCondOps) runtime.PipelineCond {
+		return o.g.items.NullScore().Not().And(o.d.src.NotFound())
 	}},
-	{"g.WhereCol&!g.WhereCol(args)", func(o myCondOps) runtime.PipelineCond {
-		return o.g.where("score >= ? AND name = ?", int64(30), "n3").And(o.g.where("score >= ?", int64(31)).Not())
+	{"g.cond&!g.cond(args)", func(o myCondOps) runtime.PipelineCond {
+		return o.g.items.ScoreNameOther(30, "n3", "zz").And(o.g.colPred(31).Not())
 	}},
-	{"s.WhereCol(fn)&g.Found", func(o myCondOps) runtime.PipelineCond {
-		return o.s.where("CHAR_LENGTH(name) = ? AND UPPER(name) LIKE 'N%'", int64(2)).And(o.g.src.Found())
+	{"s.cond(fn)&g.Found", func(o myCondOps) runtime.PipelineCond {
+		return o.s.items.NameLength(2).And(o.g.src.Found())
 	}},
 	// three operations, nested
 	{"(d.NotFound&g.Found)&s.Eq2", func(o myCondOps) runtime.PipelineCond {

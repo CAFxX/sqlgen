@@ -98,7 +98,7 @@ var myWireScenarios = []myScenario{
 		r := p.If(miss.Found(), func(p *myq.Pipeline) {
 			inArm = p.GetItem(2)
 			p.AddScoreOne(100, 1).AssertRows(1)
-		}).ElseIf(hit.WhereCol("score >= ?", 10), func(p *myq.Pipeline) {
+		}).ElseIf(myq.GetItemWhere(hit).ScoreAtLeast(10), func(p *myq.Pipeline) {
 			p.AddScoreOne(1, 1).AssertRows(1)
 			inner = p.If(hit.RowsGt(1), func(p *myq.Pipeline) { p.AddScoreOne(1000, 2) }).
 				ElseIf(hit.Found(), func(p *myq.Pipeline) { p.AddScoreOne(2, 2).AssertRows(1) }).
@@ -213,24 +213,24 @@ var myWireScenarios = []myScenario{
 		return []ifRes{p.If(get.Found(),
 			func(p *myq.Pipeline) { p.DeleteItems([]int64{1}) }).Else(func(p *myq.Pipeline) { p.DeleteItems([]int64{4}) })}, nil
 	}},
-	{"WhereCol predicate true -> then", func(p *myq.Pipeline) ([]ifRes, func() string) {
+	{"cond predicate true -> then", func(p *myq.Pipeline) ([]ifRes, func() string) {
 		get := p.GetItem(2) // score 20
-		return []ifRes{p.If(get.WhereCol("score >= 20"),
+		return []ifRes{p.If(myq.GetItemWhere(get).ScoreAtLeast20(),
 			func(p *myq.Pipeline) { p.AddScoreOne(1, 2).AssertRows(1) }).Else(func(p *myq.Pipeline) { p.AddScoreOne(2, 3).AssertRows(1) })}, nil
 	}},
-	{"WhereCol predicate false -> else", func(p *myq.Pipeline) ([]ifRes, func() string) {
+	{"cond predicate false -> else", func(p *myq.Pipeline) ([]ifRes, func() string) {
 		get := p.GetItem(2)
-		return []ifRes{p.If(get.WhereCol("score >= 21"),
+		return []ifRes{p.If(myq.GetItemWhere(get).ScoreAtLeast21(),
 			func(p *myq.Pipeline) { p.AddScoreOne(1, 2).AssertRows(1) }).Else(func(p *myq.Pipeline) { p.AddScoreOne(2, 3).AssertRows(1) })}, nil
 	}},
-	{"WhereCol bound arguments true -> then", func(p *myq.Pipeline) ([]ifRes, func() string) {
-		get := p.GetItem(2)                                                                                                   // name n2, score 20
-		return []ifRes{p.If(get.WhereCol("score >= ? AND name = ? AND name <> ? AND status <> '?'", int64(20), "n2", "o'k?"), // no backslash: TiDB reads its hex literal as a number (sequential fallback)
+	{"cond bound arguments true -> then", func(p *myq.Pipeline) ([]ifRes, func() string) {
+		get := p.GetItem(2)                                                         // name n2, score 20
+		return []ifRes{p.If(myq.GetItemWhere(get).ScoreNameOther(20, "n2", "o'k?"), // no backslash: TiDB reads its hex literal as a number (sequential fallback)
 			func(p *myq.Pipeline) { p.AddScoreOne(1, 2).AssertRows(1) }).Else(func(p *myq.Pipeline) { p.AddScoreOne(2, 3).AssertRows(1) })}, nil
 	}},
-	{"WhereCol bound arguments false -> else", func(p *myq.Pipeline) ([]ifRes, func() string) {
+	{"cond bound arguments false -> else", func(p *myq.Pipeline) ([]ifRes, func() string) {
 		get := p.GetItem(2)
-		return []ifRes{p.If(get.WhereCol("score >= ?", int32(21)).Or(get.NotFound()),
+		return []ifRes{p.If(myq.GetItemWhere(get).ScoreAtLeastInt32(21).Or(get.NotFound()),
 			func(p *myq.Pipeline) { p.AddScoreOne(1, 2).AssertRows(1) }).Else(func(p *myq.Pipeline) { p.AddScoreOne(2, 3).AssertRows(1) })}, nil
 	}},
 	{"gated single-row insert (then) / multi-row insert (else)", func(p *myq.Pipeline) ([]ifRes, func() string) {

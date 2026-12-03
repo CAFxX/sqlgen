@@ -13,6 +13,9 @@ statements:
     result_type: Item
     sql: |
       SELECT id:int64, name:string FROM items WHERE id IN (:ids:sqlgen.Query) ORDER BY id
+    conds:
+      - name: IDAbove
+        sql: id > :n:int64
 
   - name: Wrap
     kind: subquery
@@ -34,6 +37,9 @@ statements:
     result_type: Item
     sql: |
       SELECT id:int64, name:string FROM items WHERE id = :id:int64
+    conds:
+      - name: IsID
+        sql: id = :want:int64
 
   - name: GetGrp
     kind: one

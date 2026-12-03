@@ -80,7 +80,7 @@ func TestWhereColPlaceholderCountMismatchFailsTheBuild(t *testing.T) {
 	} {
 		p, _, g, _ := compoundFixture(t)
 		_ = g.WhereCol(c.pred, c.args...)
-		if !errors.Is(p.buildErr, ErrInvalidArgument) || !strings.Contains(p.buildErr.Error(), "WhereCol") {
+		if !errors.Is(p.buildErr, ErrInvalidArgument) || !strings.Contains(p.buildErr.Error(), "condition: ") {
 			t.Fatalf("%q with %d args: build error %v", c.pred, len(c.args), p.buildErr)
 		}
 		p2 := NewPipeline(context.Background(), nil, nil, nil, true, EnginePostgres)

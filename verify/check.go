@@ -188,7 +188,7 @@ func (c *checker) columns(st *plan.Statement, v *plan.Variant, d *description) {
 		}
 		return
 	}
-	if len(d.cols) != len(v.Columns) {
+	if len(d.cols) != len(v.Columns)+v.Hidden {
 		var got, want []string
 		for _, col := range d.cols {
 			got = append(got, col.name)
@@ -196,8 +196,11 @@ func (c *checker) columns(st *plan.Statement, v *plan.Variant, d *description) {
 		for _, i := range v.Columns {
 			want = append(want, st.Columns[i].Name)
 		}
+		if v.Hidden > 0 {
+			want = append(want, "and the column of the condition")
+		}
 		c.add(Error, st, v, fmt.Sprintf("returns %d columns (%s) but declares %d (%s)",
-			len(d.cols), strings.Join(got, ", "), len(want), strings.Join(want, ", ")))
+			len(d.cols), strings.Join(got, ", "), len(v.Columns), strings.Join(want, ", ")))
 		return
 	}
 	fam := c.eng.family()

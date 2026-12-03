@@ -61,6 +61,14 @@ statements:
         updated_seq:int64
       FROM margin_accounts
       WHERE firm_id = :FirmID:int64 AND account_id = :AccountID:int64
+    conds:
+      - name: NotActive
+        doc: The account is not active (halted, frozen, closed).
+        sql: status <> 'active'
+      - name: Institutional
+        doc: The account is KYC verified and its margin ratio is at least 15% (1500 bps), the institutional tier.
+        sql: kyc_verified = 1 AND margin_ratio_bps >= 1500
+
 
   - name: GetAccountCollateralCents
     kind: one
@@ -68,6 +76,11 @@ statements:
       SELECT collateral_cents:int64
       FROM margin_accounts
       WHERE firm_id = :FirmID:int64 AND account_id = :AccountID:int64
+    conds:
+      - name: Covers
+        doc: The collateral covers the required margin.
+        sql: collateral_cents >= :required_cents:int64
+
 
   - name: SetAccountStatus
     kind: exec
@@ -143,6 +156,11 @@ statements:
         AND status = 'open'
       ORDER BY limit_price_cents DESC, order_id ASC
       LIMIT :Limit:int64
+    conds:
+      - name: PricedAtMost
+        doc: Every open order is priced at or below the limit.
+        sql: limit_price_cents <= :max_price_cents:int64
+
 
   - name: AdjustAccountMarginAndPnl
     kind: exec

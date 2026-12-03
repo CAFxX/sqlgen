@@ -45,6 +45,9 @@ statements:
       SELECT id:int64, org_id:int64, email:string, role:string, score:int64, bio:string
       FROM users
       WHERE id = :ID:int64
+    conds:
+      - name: ScoreAtLeast
+        sql: score >= :min:int64
 
   - name: ListUsersByIDs
     kind: many
@@ -1474,7 +1477,7 @@ func (c *parityWireConn) ExecPipeline(ctx context.Context, ops []rt.PipelineOp) 
 			return rt.TranslateWireError(op, errors.New("SQLSTATE 22003: integer out of range"))
 		}
 		if op.HasResultCols {
-			// Render clean core statement for mirror SQLite execution, with its WhereCol columns (op.Args
+			// Render clean core statement for mirror SQLite execution, with its condition columns (op.Args
 			// already carries their arguments, at their placeholders' position)
 			coreSQL := rt.BuildComposedSQL(op.Desc, &rt.RenderInput{
 				ColMask:   op.Input.ColMask,
@@ -1580,7 +1583,7 @@ func TestPropertyPipelineWireVsSequentialParity(t *testing.T) {
 			var ifRes *runtime.IfChain[*Pipeline]
 			err := q.PipelineTx(ctx, nil, func(p *Pipeline) error {
 				getFut = p.GetUserByID(targetID)
-				cond := getFut.WhereCol("score >= ?", minScore).And(getFut.Found())
+				cond := GetUserByIDWhere(getFut).ScoreAtLeast(minScore).And(getFut.Found())
 
 				ifRes = p.If(cond, func(p *Pipeline) {
 					p.CreateUser(100+int64(trial), 1, "then@p.com", "admin", 99, "ok").AssertRows(1)

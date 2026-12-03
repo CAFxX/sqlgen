@@ -100,11 +100,10 @@ func (s *LedgerService) Transfer(
 			receiverFut = firstFut
 		}
 
-		eitherFrozenCond := senderFut.WhereCol("status = 'frozen'").Or(receiverFut.WhereCol("status = 'frozen'"))
+		sender, receiver := GetAccountWhere(senderFut), GetAccountWhere(receiverFut)
+		eitherFrozenCond := sender.Frozen().Or(receiver.Frozen())
 
-		sufficientCond := senderFut.Found().And(
-			senderFut.WhereCol("balance_cents >= ?", amountCents),
-		)
+		sufficientCond := senderFut.Found().And(sender.Covers(amountCents))
 
 		p.If(
 			eitherFrozenCond,

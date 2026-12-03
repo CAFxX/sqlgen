@@ -1,6 +1,6 @@
 package integration
 
-// A WhereCol condition over many rows on the MySQL family: the SELECT runs once and the condition comes from
+// A declared condition (ItemsByIDs / PageItems conds:) over many rows on the MySQL family: the SELECT runs once and the condition comes from
 // the rows it returned (every row satisfies the predicate, and there is at least one), exactly like the
 // sequential path, whatever the ORDER BY / LIMIT / row count.
 
@@ -16,7 +16,7 @@ import (
 	"github.com/CAFxX/sqlgen/runtime"
 )
 
-func TestRealEngineMySQLWhereColManyRows(t *testing.T) {
+func TestRealEngineMySQLCondManyRows(t *testing.T) {
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if !e.isMySQL() {
 			t.Skip("MySQL family; the PostgreSQL flavor is TestRealEnginePipelineWireMatchesSequential")
@@ -65,32 +65,48 @@ func TestRealEngineMySQLWhereColManyRows(t *testing.T) {
 			want bool
 			run  func(p *myq.Pipeline) ifRes
 		}{
-			{"all 50 rows pass", true, func(p *myq.Pipeline) ifRes { return branch(p, page(p, 1, 50, false).WhereCol("score < 50")) }},
-			{"the last of 51 rows fails", false, func(p *myq.Pipeline) ifRes { return branch(p, page(p, 1, 51, false).WhereCol("score < 50")) }},
-			{"the first row fails", false, func(p *myq.Pipeline) ifRes { return branch(p, page(p, 1, 50, false).WhereCol("score > 0")) }},
-			{"a row in the middle fails", false, func(p *myq.Pipeline) ifRes { return branch(p, page(p, 1, 50, false).WhereCol("score <> 25")) }},
-			{"the failing row is beyond the LIMIT", true, func(p *myq.Pipeline) ifRes { return branch(p, page(p, 1, 50, false).WhereCol("score <> 77")) }},
-			{"descending, all pass", true, func(p *myq.Pipeline) ifRes { return branch(p, page(p, 1, 50, true).WhereCol("score >= 250")) }},
-			{"descending, the last fails", false, func(p *myq.Pipeline) ifRes { return branch(p, page(p, 1, 51, true).WhereCol("score >= 250")) }},
-			{"3000 rows, all pass", true, func(p *myq.Pipeline) ifRes { return branch(p, page(p, 2, 3000, false).WhereCol("score < 3000")) }},
-			{"3000 rows, the last fails", false, func(p *myq.Pipeline) ifRes { return branch(p, page(p, 2, 3000, false).WhereCol("score <> 2999")) }},
-			{"3000 rows, one in the second chunk fails", false, func(p *myq.Pipeline) ifRes { return branch(p, page(p, 2, 3000, false).WhereCol("score <> 1500")) }},
-			{"no rows", false, func(p *myq.Pipeline) ifRes { return branch(p, page(p, 9, 50, false).WhereCol("score >= 0")) }},
-			{"200 ids, all pass", true, func(p *myq.Pipeline) ifRes { return branch(p, p.ItemsByIDs(all).WhereCol("score < 200")) }},
-			{"200 ids, the last fails", false, func(p *myq.Pipeline) ifRes { return branch(p, p.ItemsByIDs(all).WhereCol("score < 199")) }},
-			{"a NULL predicate is not true", false, func(p *myq.Pipeline) ifRes { return branch(p, page(p, 1, 50, false).WhereCol("NULLIF(score, 7) >= 0")) }},
+			{"all 50 rows pass", true, func(p *myq.Pipeline) ifRes {
+				return branch(p, myq.PageItemsWhere(page(p, 1, 50, false)).ScoreBelow(50))
+			}},
+			{"the last of 51 rows fails", false, func(p *myq.Pipeline) ifRes {
+				return branch(p, myq.PageItemsWhere(page(p, 1, 51, false)).ScoreBelow(50))
+			}},
+			{"the first row fails", false, func(p *myq.Pipeline) ifRes { return branch(p, myq.PageItemsWhere(page(p, 1, 50, false)).ScoreAbove(0)) }},
+			{"a row in the middle fails", false, func(p *myq.Pipeline) ifRes { return branch(p, myq.PageItemsWhere(page(p, 1, 50, false)).ScoreNot(25)) }},
+			{"the failing row is beyond the LIMIT", true, func(p *myq.Pipeline) ifRes { return branch(p, myq.PageItemsWhere(page(p, 1, 50, false)).ScoreNot(77)) }},
+			{"descending, all pass", true, func(p *myq.Pipeline) ifRes {
+				return branch(p, myq.PageItemsWhere(page(p, 1, 50, true)).ScoreAtLeast(250))
+			}},
+			{"descending, the last fails", false, func(p *myq.Pipeline) ifRes {
+				return branch(p, myq.PageItemsWhere(page(p, 1, 51, true)).ScoreAtLeast(250))
+			}},
+			{"3000 rows, all pass", true, func(p *myq.Pipeline) ifRes {
+				return branch(p, myq.PageItemsWhere(page(p, 2, 3000, false)).ScoreBelow(3000))
+			}},
+			{"3000 rows, the last fails", false, func(p *myq.Pipeline) ifRes {
+				return branch(p, myq.PageItemsWhere(page(p, 2, 3000, false)).ScoreNot(2999))
+			}},
+			{"3000 rows, one in the second chunk fails", false, func(p *myq.Pipeline) ifRes {
+				return branch(p, myq.PageItemsWhere(page(p, 2, 3000, false)).ScoreNot(1500))
+			}},
+			{"no rows", false, func(p *myq.Pipeline) ifRes {
+				return branch(p, myq.PageItemsWhere(page(p, 9, 50, false)).ScoreAtLeast(0))
+			}},
+			{"200 ids, all pass", true, func(p *myq.Pipeline) ifRes { return branch(p, myq.ItemsByIDsWhere(p.ItemsByIDs(all)).ScoreBelow(200)) }},
+			{"200 ids, the last fails", false, func(p *myq.Pipeline) ifRes { return branch(p, myq.ItemsByIDsWhere(p.ItemsByIDs(all)).ScoreBelow(199)) }},
+			{"a NULL predicate is not true", false, func(p *myq.Pipeline) ifRes { return branch(p, myq.PageItemsWhere(page(p, 1, 50, false)).NullIfSeven()) }},
 			{"two columns of the same rows", false, func(p *myq.Pipeline) ifRes {
-				s := page(p, 1, 50, false)
-				return branch(p, s.WhereCol("score < 50").And(s.WhereCol("score <> 3")))
+				w := myq.PageItemsWhere(page(p, 1, 50, false))
+				return branch(p, w.ScoreBelow(50).And(w.ScoreNot(3)))
 			}},
 			{"two columns, one decides", true, func(p *myq.Pipeline) ifRes {
-				s := page(p, 1, 50, false)
-				return branch(p, s.WhereCol("score < 40").Or(s.WhereCol("score < 50")))
+				w := myq.PageItemsWhere(page(p, 1, 50, false))
+				return branch(p, w.ScoreBelow(40).Or(w.ScoreBelow(50)))
 			}},
 			{"inside an If arm that is not taken", false, func(p *myq.Pipeline) ifRes {
 				none := p.GetItem(99999)
 				var inner ifRes
-				p.If(none.Found(), func(p *myq.Pipeline) { inner = branch(p, page(p, 1, 50, false).WhereCol("score < 50")) }).Else(func(p *myq.Pipeline) {})
+				p.If(none.Found(), func(p *myq.Pipeline) { inner = branch(p, myq.PageItemsWhere(page(p, 1, 50, false)).ScoreBelow(50)) }).Else(func(p *myq.Pipeline) {})
 				return inner
 			}},
 		} {

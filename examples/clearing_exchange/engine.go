@@ -219,14 +219,15 @@ func (e *ClearingEngine) ExecuteMatchAndClear(ctx context.Context, req MatchRequ
 		openSellsFut := p.ListOpenOrdersForSymbol(req.Symbol, "sell", 5)
 
 		// Condition 1: Either buyer or seller account is not active (e.g. frozen/halted)
-		eitherHaltedCond := buyerFut.WhereCol("status != 'active'").Or(sellerFut.WhereCol("status != 'active'"))
+		buyerWhere, sellerWhere := GetMarginAccountWhere(buyerFut), GetMarginAccountWhere(sellerFut)
+		eitherHaltedCond := buyerWhere.NotActive().Or(sellerWhere.NotActive())
 
 		// Condition 2: Buyer has sufficient collateral AND open sell orders exist with limit_price_cents <= req.PriceCents
 		sufficientMarginCond := buyerFut.Found().And(sellerFut.Found()).And(
-			buyerCollatFut.WhereCol("collateral_cents >= ?", req.RequiredMarginCents),
+			GetAccountCollateralCentsWhere(buyerCollatFut).Covers(req.RequiredMarginCents),
 		)
 		bookMatchCond := openSellsFut.Found().And(openSellsFut.RowsGe(1)).And(
-			openSellsFut.WhereCol("limit_price_cents <= ?", req.PriceCents),
+			ListOpenOrdersForSymbolWhere(openSellsFut).PricedAtMost(req.PriceCents),
 		)
 		canClearCond := sufficientMarginCond.And(bookMatchCond)
 
@@ -268,7 +269,7 @@ func (e *ClearingEngine) ExecuteMatchAndClear(ctx context.Context, req MatchRequ
 
 					// Level 3 Nested If: Large-trader institutional KYC compliance filing vs. standard audit notice
 					isInstitutionalCond := fillFut.RowsEq(1).And(
-						buyerFut.WhereCol("kyc_verified = 1 AND margin_ratio_bps >= 1500"),
+						buyerWhere.Institutional(),
 					)
 					complianceBranch = clearP.If(
 						isInstitutionalCond,

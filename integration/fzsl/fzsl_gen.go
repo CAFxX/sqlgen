@@ -5276,7 +5276,7 @@ func (q *Queries) FzInsertRetSeq(ctx context.Context, rows []FzNew, selectCols .
 
 func (pl *Pipeline) FzInsertRet(rows []FzNew, selectCols ...FzInsertRetCols) *runtime.SliceFuture[FzOut] {
 	if len(rows) == 0 {
-		return (*runtime.SliceFuture[FzOut])(rt.QueueSliceNoop[FzOut](pl.p))
+		return (*runtime.SliceFuture[FzOut])(rt.QueueSliceNoop[FzOut](pl.p, descFzInsertRet))
 	}
 	p := paramsFzInsertRet{
 		Rows:       rows,

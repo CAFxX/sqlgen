@@ -64,6 +64,9 @@ type StatementSpec struct {
 	// Args selects the argument style of the generated methods of this statement, see ArgsStyle. Empty is auto.
 	Args string `yaml:"args"`
 	SQL  string `yaml:"sql"`
+	// Conds are the conditions of the statement's rows that pipelines can branch on (see CondSpec). They are
+	// generated as the methods of <Name>Conds, the only way application code expresses a condition over a column.
+	Conds []CondSpec `yaml:"conds"`
 }
 
 // Argument styles of the args: key of a statement. The style is a presentation choice: every statement is
@@ -320,11 +323,11 @@ func GenerateFromYAMLFile(cfgPath, outOverride string) error {
 	}
 	cfg, err := ParseYAML(data)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w (in %s)", err, cfgPath)
 	}
 	src, err := Generate(cfg)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w (in %s)", err, cfgPath)
 	}
 	outPath, err := OutputPath(cfgPath, cfg, outOverride)
 	if err != nil {
@@ -778,6 +781,8 @@ type compiledStmt struct {
 	TotalSlices int
 	TotalTuples int
 	TotalSubs   int
+	// Conds are the compiled conds: of the statement (compileConds).
+	Conds []compiledCond
 }
 
 // stmtDialect tells the statement compiler which engine it is generating for. The zero value (used by
@@ -1427,7 +1432,7 @@ type stmtParser struct {
 
 	// projTop: the output column list being parsed (inProjection) is the statement's own, at the top level
 	// and outside any optional block; colPredSlot: its SlotColPreds was emitted; selDistinct / compound:
-	// the main SELECT is DISTINCT, the statement has a top-level UNION / INTERSECT / EXCEPT (no WhereCol
+	// the main SELECT is DISTINCT, the statement has a top-level UNION / INTERSECT / EXCEPT (no condition
 	// column can be added to either: the slot is removed again).
 	projTop     bool
 	colPredSlot bool
@@ -2581,7 +2586,7 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 		return nil, err
 	}
 	if parser.selDistinct || parser.compound {
-		// A WhereCol column would change which rows a DISTINCT keeps, and only the first SELECT of a
+		// A condition column would change which rows a DISTINCT keeps, and only the first SELECT of a
 		// compound statement would get it.
 		removeSlotKind(&cs.Root, rt.SlotColPreds)
 	}
@@ -2709,6 +2714,10 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 		return nil, err
 	}
 	cs.StructArgs = style == ArgsStruct
+
+	if cs.Conds, err = compileConds(spec, cs, sd); err != nil {
+		return nil, err
+	}
 
 	// Fields of the generated params struct (the argument of the struct style, the internal value of the
 	// positional one) share one namespace: parameters, optional-block flags and the SelectCols projection
@@ -2901,6 +2910,15 @@ func resolveImports(cfg *Config, stmts []*compiledStmt, runtimePkg, rtPkg string
 		}
 		for _, c := range s.Cols {
 			checkType(c.GoType)
+		}
+		for _, cd := range s.Conds {
+			for _, p := range cd.Params {
+				n := len(used)
+				checkType(p.GoType)
+				for i := n; i < len(used); i++ {
+					used[i].stmt = fmt.Sprintf("%s: cond %q", s.Name, cd.Name)
+				}
+			}
 		}
 	}
 	if hasStatic {
@@ -3414,6 +3432,7 @@ func Generate(cfg Config) ([]byte, error) {
 
 	for _, cs := range compiled {
 		emitStatementCode(&b, cs, staticIdxByStmt)
+		emitConds(&b, cs)
 	}
 
 	formatted, err := format.Source(b.Bytes())
@@ -3742,6 +3761,9 @@ func (cs *compiledStmt) generatedTypeNames() []string {
 	}
 	if cs.HasSeek {
 		names = append(names, n+"Seek", n+"SeekKey", n+"SeekAt", n+"SeekAfter")
+	}
+	if len(cs.Conds) > 0 {
+		names = append(names, n+"Conds", n+"Where")
 	}
 	return names
 }
@@ -4512,7 +4534,7 @@ func emitStatementCode(
 	fmt.Fprintf(b, "func (pl *Pipeline) %s(%s) *runtime.SliceFuture[%s] {\n", cs.Name, pipeSigStr, cs.RowTypeName)
 	pipeHead()
 	if acc := cs.valuesAccess(); acc != "" {
-		fmt.Fprintf(b, "\tif len(%s) == 0 {\n\t\treturn (*runtime.SliceFuture[%s])(rt.QueueSliceNoop[%s](pl.p))\n\t}\n", acc, cs.RowTypeName, cs.RowTypeName)
+		fmt.Fprintf(b, "\tif len(%s) == 0 {\n\t\treturn (*runtime.SliceFuture[%s])(rt.QueueSliceNoop[%s](pl.p, desc%s))\n\t}\n", acc, cs.RowTypeName, cs.RowTypeName, cs.Name)
 	}
 	pipeLocalInit()
 	fmt.Fprintf(b, "\tvk, colMask, flagMask, approxArgs := compute%sKey(p)\n", cs.Name)

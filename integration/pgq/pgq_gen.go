@@ -26,7 +26,7 @@ type Queries struct {
 	cache       *rt.StmtCache
 	txCache     *rt.TxStmtCache
 	usePrepared bool
-	fastSlots   *[23]atomic.Pointer[rt.ManagedStmt]
+	fastSlots   *[24]atomic.Pointer[rt.ManagedStmt]
 }
 
 // New creates a new Queries instance with a dedicated StmtCache configured by opts. The views made by
@@ -36,7 +36,7 @@ func New(db *sql.DB, opts ...runtime.CacheOption) *Queries {
 		db:          db,
 		cache:       rt.NewStmtCache(opts...),
 		usePrepared: true,
-		fastSlots:   new([23]atomic.Pointer[rt.ManagedStmt]),
+		fastSlots:   new([24]atomic.Pointer[rt.ManagedStmt]),
 	}
 }
 
@@ -693,6 +693,364 @@ func (pl *Pipeline) GetItem(id int64, selectCols ...GetItemCols) *runtime.RowFut
 	return (*runtime.RowFuture[Item])(fut)
 }
 
+// GetItemConds are the conditions that sqlgen.yaml declares on GetItem (the conds: key of the statement), as
+// methods of the pipeline conditions they return. Each is decided by the server, on the row the operation returned,
+// in the same round trip as the statement; NULL counts as false.
+type GetItemConds struct{ f *rt.RowFuture[Item] }
+
+// GetItemWhere returns the conditions of GetItem for f, the future of a GetItem operation. A condition applied to
+// the future of another statement fails the pipeline with runtime.ErrInvalidArgument before anything is sent.
+func GetItemWhere(f *runtime.RowFuture[Item]) GetItemConds {
+	return GetItemConds{(*rt.RowFuture[Item])(f)}
+}
+
+// ScoreAtLeast is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// the score is at least min (bound parameter)
+//
+// SQL (each ? is bound to the arguments, in order):
+//
+//	score >= ?
+func (fut GetItemConds) ScoreAtLeast(minParam int64) runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descGetItem, "score >= ?", minParam))
+}
+
+// ScoreAbove is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// SQL (each ? is bound to the arguments, in order):
+//
+//	score > ?
+func (fut GetItemConds) ScoreAbove(minParam int64) runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descGetItem, "score > ?", minParam))
+}
+
+// ScoreBelow is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// SQL (each ? is bound to the arguments, in order):
+//
+//	score < ?
+func (fut GetItemConds) ScoreBelow(maxParam int64) runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descGetItem, "score < ?", maxParam))
+}
+
+// ScoreNot is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// SQL (each ? is bound to the arguments, in order):
+//
+//	score <> ?
+func (fut GetItemConds) ScoreNot(n int64) runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descGetItem, "score <> ?", n))
+}
+
+// ScoreAtLeast10 is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// the same as ScoreAtLeast(10), with the threshold a constant of the SQL
+//
+// SQL:
+//
+//	score >= 10
+func (fut GetItemConds) ScoreAtLeast10() runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descGetItem, "score >= 10"))
+}
+
+// ScoreAtLeast20 is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// SQL:
+//
+//	score >= 20
+func (fut GetItemConds) ScoreAtLeast20() runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descGetItem, "score >= 20"))
+}
+
+// ScoreAtLeast21 is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// SQL:
+//
+//	score >= 21
+func (fut GetItemConds) ScoreAtLeast21() runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descGetItem, "score >= 21"))
+}
+
+// ScoreAtLeastInt32 is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// # ScoreAtLeast with a narrower Go type for the bound value
+//
+// SQL (each ? is bound to the arguments, in order):
+//
+//	score >= ?
+func (fut GetItemConds) ScoreAtLeastInt32(minParam int32) runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descGetItem, "score >= ?", minParam))
+}
+
+// ScoreAtLeast30 is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// SQL:
+//
+//	score >= 30
+func (fut GetItemConds) ScoreAtLeast30() runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descGetItem, "score >= 30"))
+}
+
+// ScoreAtLeast31 is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// SQL:
+//
+//	score >= 31
+func (fut GetItemConds) ScoreAtLeast31() runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descGetItem, "score >= 31"))
+}
+
+// ScoreNonNegative is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// true of every row of the test data (no score is negative)
+//
+// SQL:
+//
+//	score >= 0
+func (fut GetItemConds) ScoreNonNegative() runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descGetItem, "score >= 0"))
+}
+
+// NullScore is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// NULL on every row because the sub-select has no row (NULL is not TRUE, and neither is its negation)
+//
+// SQL:
+//
+//	score > (SELECT MAX(score) FROM sg_items WHERE id < 0)
+func (fut GetItemConds) NullScore() runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descGetItem, "score > (SELECT MAX(score) FROM sg_items WHERE id < 0)"))
+}
+
+// NullIfSeven is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// # NULL on the rows whose score is 7
+//
+// SQL:
+//
+//	NULLIF(score, 7) >= 0
+func (fut GetItemConds) NullIfSeven() runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descGetItem, "NULLIF(score, 7) >= 0"))
+}
+
+// ScoreNameOther is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// several columns and bound strings, next to a '?' inside a literal
+//
+// SQL (each ? is bound to the arguments, in order):
+//
+//	score >= ? AND name = ? AND name <> ? AND status <> '?'
+func (fut GetItemConds) ScoreNameOther(minParam int64, name string, other string) runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descGetItem, "score >= ? AND name = ? AND name <> ? AND status <> '?'", minParam, name, other))
+}
+
+// QuoteTrap is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// a '?' inside a literal before the bound parameters, which must not be taken for a placeholder
+//
+// SQL (each ? is bound to the arguments, in order):
+//
+//	name <> '?' AND name = ? AND score < ?
+func (fut GetItemConds) QuoteTrap(name string, maxParam int64) runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descGetItem, "name <> '?' AND name = ? AND score < ?", name, maxParam))
+}
+
+// NameLength is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// # SQL-only functions and a LIKE pattern
+//
+// SQL (each ? is bound to the arguments, in order):
+//
+//	length(name) = ? AND upper(name) LIKE 'N%'
+func (fut GetItemConds) NameLength(n int64) runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descGetItem, "length(name) = ? AND upper(name) LIKE 'N%'", n))
+}
+
+// GetItemByNameCols selects output columns of GetItemByName: OR the GetItemByNameCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// runtime.ErrInvalidArgument.
+type GetItemByNameCols uint64
+
+const (
+	GetItemByNameColID     GetItemByNameCols = 1 << 0
+	GetItemByNameColOrgID  GetItemByNameCols = 1 << 1
+	GetItemByNameColName   GetItemByNameCols = 1 << 2
+	GetItemByNameColScore  GetItemByNameCols = 1 << 3
+	GetItemByNameColStatus GetItemByNameCols = 1 << 4
+	GetItemByNameColsAll   GetItemByNameCols = (1 << 5) - 1
+)
+
+type paramsGetItemByName struct {
+	Name       string
+	SelectCols GetItemByNameCols
+}
+
+var descGetItemByName = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:      "GetItemByName",
+	Package:   "pgq",
+	StmtVerb:  rt.VerbSelect,
+	StaticSQL: "SELECT id, org_id, name, score, status\nFROM sg_items\nWHERE name = $1",
+	Segments:  []string{"SELECT ", "\n", "FROM sg_items\nWHERE name = ", "", ""},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotSelectCols},
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotSelectGuardHaving},
+	},
+	SelectColExprs: []string{"id", "org_id", "name", "score", "status"},
+	ResultCols:     []string{"id", "org_id", "name", "score", "status"},
+})
+
+func expandGetItemByNameParams(dst *[]any, dialect rt.Dialect, p paramsGetItemByName) error {
+	_ = dialect
+	_ = p
+	if err := rt.CheckCols("GetItemByName", uint64(p.SelectCols), uint64(GetItemByNameColsAll)); err != nil {
+		return err
+	}
+	*dst = append(*dst, p.Name)
+	return nil
+}
+
+func expandGetItemByNameArgs(dst *[]any, dialect rt.Dialect, params any) error {
+	return expandGetItemByNameParams(dst, dialect, params.(paramsGetItemByName))
+}
+
+func computeGetItemByNameKey(p paramsGetItemByName) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	colMask = uint64(p.SelectCols & GetItemByNameColsAll)
+	if colMask == uint64(GetItemByNameColsAll) {
+		colMask = 0
+	}
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 5
+	vk := rt.MakeVariantKey(descGetItemByName.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// GetItemByNameQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
+func GetItemByNameQuery(name string, selectCols ...GetItemByNameCols) runtime.Query {
+	p := paramsGetItemByName{
+		Name:       name,
+		SelectCols: rt.OrCols(selectCols),
+	}
+	_, colMask, flagMask, _ := computeGetItemByNameKey(p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return rt.NewQuery(descGetItemByName, in, p, expandGetItemByNameArgs)
+}
+
+func scanGetItemByNameRow(scanner interface{ Scan(...any) error }, dst *Item, colMask uint64, p paramsGetItemByName) error {
+	_ = colMask
+	_ = p
+	var item Item
+	var scanBuf [5]any
+	scanCount := 0
+	effMask := colMask
+	if effMask == 0 {
+		effMask = uint64(GetItemByNameColsAll)
+	}
+	if (effMask & (1 << 0)) != 0 {
+		scanBuf[scanCount] = &item.ID
+		scanCount++
+	}
+	if (effMask & (1 << 1)) != 0 {
+		scanBuf[scanCount] = &item.OrgID
+		scanCount++
+	}
+	if (effMask & (1 << 2)) != 0 {
+		scanBuf[scanCount] = &item.Name
+		scanCount++
+	}
+	if (effMask & (1 << 3)) != 0 {
+		scanBuf[scanCount] = &item.Score
+		scanCount++
+	}
+	if (effMask & (1 << 4)) != 0 {
+		scanBuf[scanCount] = &item.Status
+		scanCount++
+	}
+	scanSlice := scanBuf[:scanCount]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) GetItemByName(ctx context.Context, name string, selectCols ...GetItemByNameCols) (Item, error) {
+	var zero Item
+	p := paramsGetItemByName{
+		Name:       name,
+		SelectCols: rt.OrCols(selectCols),
+	}
+	vk, colMask, flagMask, approxArgs := computeGetItemByNameKey(p)
+	_ = colMask
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
+	if err := expandGetItemByNameParams(argBuf, sqlDialect, p); err != nil {
+		return zero, err
+	}
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descGetItemByName.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[1]), sqlDialect, descGetItemByName, &in, (*argBuf)...)
+	if err != nil {
+		return zero, err
+	}
+	var item Item
+	err = q.txCache.Observe(sqlEngine, scanGetItemByNameRow(sqlRow, &item, colMask, p))
+	_ = ms.Release()
+	if err != nil {
+		return zero, err
+	}
+	return item, nil
+}
+
+func (pl *Pipeline) GetItemByName(name string, selectCols ...GetItemByNameCols) *runtime.RowFuture[Item] {
+	p := paramsGetItemByName{
+		Name:       name,
+		SelectCols: rt.OrCols(selectCols),
+	}
+	vk, colMask, flagMask, approxArgs := computeGetItemByNameKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	expandErr := expandGetItemByNameParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[rt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[1]
+	}
+	fut := rt.QueueRow(pl.p, descGetItemByName.StmtID, descGetItemByName, in, vk, rt.FastSlot(colMask, slot), argBuf, expandErr,
+		func(rs rt.RowScanner, dst *Item) error { return scanGetItemByNameRow(rs, dst, colMask, p) },
+	)
+	return (*runtime.RowFuture[Item])(fut)
+}
+
 // ItemsByIDsCols selects output columns of ItemsByIDs: OR the ItemsByIDsCol<X> constants together. The zero value
 // selects every column; a bit that is not one of the constants makes the call fail with
 // runtime.ErrInvalidArgument.
@@ -974,6 +1332,195 @@ func (pl *Pipeline) ItemsByIDs(ids []int64, selectCols ...ItemsByIDsCols) *runti
 		func(rs rt.RowScanner, dst *Item) error { return scanItemsByIDsRow(rs, dst, colMask, p) },
 	)
 	return (*runtime.SliceFuture[Item])(fut)
+}
+
+// ItemsByIDsConds are the conditions that sqlgen.yaml declares on ItemsByIDs (the conds: key of the statement), as
+// methods of the pipeline conditions they return. Each is decided by the server, on every row the operation returned (and it returned at least one),
+// in the same round trip as the statement; NULL counts as false.
+type ItemsByIDsConds struct{ f *rt.SliceFuture[Item] }
+
+// ItemsByIDsWhere returns the conditions of ItemsByIDs for f, the future of a ItemsByIDs operation. A condition applied to
+// the future of another statement fails the pipeline with runtime.ErrInvalidArgument before anything is sent.
+func ItemsByIDsWhere(f *runtime.SliceFuture[Item]) ItemsByIDsConds {
+	return ItemsByIDsConds{(*rt.SliceFuture[Item])(f)}
+}
+
+// ScoreAtLeast is true when the operation returned at least one row and the SQL below holds for every row
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// the score is at least min (bound parameter)
+//
+// SQL (each ? is bound to the arguments, in order):
+//
+//	score >= ?
+func (fut ItemsByIDsConds) ScoreAtLeast(minParam int64) runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descItemsByIDs, "score >= ?", minParam))
+}
+
+// ScoreAbove is true when the operation returned at least one row and the SQL below holds for every row
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// SQL (each ? is bound to the arguments, in order):
+//
+//	score > ?
+func (fut ItemsByIDsConds) ScoreAbove(minParam int64) runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descItemsByIDs, "score > ?", minParam))
+}
+
+// ScoreBelow is true when the operation returned at least one row and the SQL below holds for every row
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// SQL (each ? is bound to the arguments, in order):
+//
+//	score < ?
+func (fut ItemsByIDsConds) ScoreBelow(maxParam int64) runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descItemsByIDs, "score < ?", maxParam))
+}
+
+// ScoreNot is true when the operation returned at least one row and the SQL below holds for every row
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// SQL (each ? is bound to the arguments, in order):
+//
+//	score <> ?
+func (fut ItemsByIDsConds) ScoreNot(n int64) runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descItemsByIDs, "score <> ?", n))
+}
+
+// ScoreAtLeast10 is true when the operation returned at least one row and the SQL below holds for every row
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// the same as ScoreAtLeast(10), with the threshold a constant of the SQL
+//
+// SQL:
+//
+//	score >= 10
+func (fut ItemsByIDsConds) ScoreAtLeast10() runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descItemsByIDs, "score >= 10"))
+}
+
+// ScoreAtLeast20 is true when the operation returned at least one row and the SQL below holds for every row
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// SQL:
+//
+//	score >= 20
+func (fut ItemsByIDsConds) ScoreAtLeast20() runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descItemsByIDs, "score >= 20"))
+}
+
+// ScoreAtLeast21 is true when the operation returned at least one row and the SQL below holds for every row
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// SQL:
+//
+//	score >= 21
+func (fut ItemsByIDsConds) ScoreAtLeast21() runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descItemsByIDs, "score >= 21"))
+}
+
+// ScoreAtLeastInt32 is true when the operation returned at least one row and the SQL below holds for every row
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// # ScoreAtLeast with a narrower Go type for the bound value
+//
+// SQL (each ? is bound to the arguments, in order):
+//
+//	score >= ?
+func (fut ItemsByIDsConds) ScoreAtLeastInt32(minParam int32) runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descItemsByIDs, "score >= ?", minParam))
+}
+
+// ScoreAtLeast30 is true when the operation returned at least one row and the SQL below holds for every row
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// SQL:
+//
+//	score >= 30
+func (fut ItemsByIDsConds) ScoreAtLeast30() runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descItemsByIDs, "score >= 30"))
+}
+
+// ScoreAtLeast31 is true when the operation returned at least one row and the SQL below holds for every row
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// SQL:
+//
+//	score >= 31
+func (fut ItemsByIDsConds) ScoreAtLeast31() runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descItemsByIDs, "score >= 31"))
+}
+
+// ScoreNonNegative is true when the operation returned at least one row and the SQL below holds for every row
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// true of every row of the test data (no score is negative)
+//
+// SQL:
+//
+//	score >= 0
+func (fut ItemsByIDsConds) ScoreNonNegative() runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descItemsByIDs, "score >= 0"))
+}
+
+// NullScore is true when the operation returned at least one row and the SQL below holds for every row
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// NULL on every row because the sub-select has no row (NULL is not TRUE, and neither is its negation)
+//
+// SQL:
+//
+//	score > (SELECT MAX(score) FROM sg_items WHERE id < 0)
+func (fut ItemsByIDsConds) NullScore() runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descItemsByIDs, "score > (SELECT MAX(score) FROM sg_items WHERE id < 0)"))
+}
+
+// NullIfSeven is true when the operation returned at least one row and the SQL below holds for every row
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// # NULL on the rows whose score is 7
+//
+// SQL:
+//
+//	NULLIF(score, 7) >= 0
+func (fut ItemsByIDsConds) NullIfSeven() runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descItemsByIDs, "NULLIF(score, 7) >= 0"))
+}
+
+// ScoreNameOther is true when the operation returned at least one row and the SQL below holds for every row
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// several columns and bound strings, next to a '?' inside a literal
+//
+// SQL (each ? is bound to the arguments, in order):
+//
+//	score >= ? AND name = ? AND name <> ? AND status <> '?'
+func (fut ItemsByIDsConds) ScoreNameOther(minParam int64, name string, other string) runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descItemsByIDs, "score >= ? AND name = ? AND name <> ? AND status <> '?'", minParam, name, other))
+}
+
+// QuoteTrap is true when the operation returned at least one row and the SQL below holds for every row
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// a '?' inside a literal before the bound parameters, which must not be taken for a placeholder
+//
+// SQL (each ? is bound to the arguments, in order):
+//
+//	name <> '?' AND name = ? AND score < ?
+func (fut ItemsByIDsConds) QuoteTrap(name string, maxParam int64) runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descItemsByIDs, "name <> '?' AND name = ? AND score < ?", name, maxParam))
+}
+
+// NameLength is true when the operation returned at least one row and the SQL below holds for every row
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// # SQL-only functions and a LIKE pattern
+//
+// SQL (each ? is bound to the arguments, in order):
+//
+//	length(name) = ? AND upper(name) LIKE 'N%'
+func (fut ItemsByIDsConds) NameLength(n int64) runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descItemsByIDs, "length(name) = ? AND upper(name) LIKE 'N%'", n))
 }
 
 // SearchItemsCols selects output columns of SearchItems: OR the SearchItemsCol<X> constants together. The zero value
@@ -1461,6 +2008,195 @@ func (pl *Pipeline) PageItems(p PageItemsParams) *runtime.SliceFuture[PagedItem]
 		func(rs rt.RowScanner, dst *PagedItem) error { return scanPageItemsRow(rs, dst, colMask, p) },
 	)
 	return (*runtime.SliceFuture[PagedItem])(fut)
+}
+
+// PageItemsConds are the conditions that sqlgen.yaml declares on PageItems (the conds: key of the statement), as
+// methods of the pipeline conditions they return. Each is decided by the server, on every row the operation returned (and it returned at least one),
+// in the same round trip as the statement; NULL counts as false.
+type PageItemsConds struct{ f *rt.SliceFuture[PagedItem] }
+
+// PageItemsWhere returns the conditions of PageItems for f, the future of a PageItems operation. A condition applied to
+// the future of another statement fails the pipeline with runtime.ErrInvalidArgument before anything is sent.
+func PageItemsWhere(f *runtime.SliceFuture[PagedItem]) PageItemsConds {
+	return PageItemsConds{(*rt.SliceFuture[PagedItem])(f)}
+}
+
+// ScoreAtLeast is true when the operation returned at least one row and the SQL below holds for every row
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// the score is at least min (bound parameter)
+//
+// SQL (each ? is bound to the arguments, in order):
+//
+//	score >= ?
+func (fut PageItemsConds) ScoreAtLeast(minParam int64) runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descPageItems, "score >= ?", minParam))
+}
+
+// ScoreAbove is true when the operation returned at least one row and the SQL below holds for every row
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// SQL (each ? is bound to the arguments, in order):
+//
+//	score > ?
+func (fut PageItemsConds) ScoreAbove(minParam int64) runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descPageItems, "score > ?", minParam))
+}
+
+// ScoreBelow is true when the operation returned at least one row and the SQL below holds for every row
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// SQL (each ? is bound to the arguments, in order):
+//
+//	score < ?
+func (fut PageItemsConds) ScoreBelow(maxParam int64) runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descPageItems, "score < ?", maxParam))
+}
+
+// ScoreNot is true when the operation returned at least one row and the SQL below holds for every row
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// SQL (each ? is bound to the arguments, in order):
+//
+//	score <> ?
+func (fut PageItemsConds) ScoreNot(n int64) runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descPageItems, "score <> ?", n))
+}
+
+// ScoreAtLeast10 is true when the operation returned at least one row and the SQL below holds for every row
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// the same as ScoreAtLeast(10), with the threshold a constant of the SQL
+//
+// SQL:
+//
+//	score >= 10
+func (fut PageItemsConds) ScoreAtLeast10() runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descPageItems, "score >= 10"))
+}
+
+// ScoreAtLeast20 is true when the operation returned at least one row and the SQL below holds for every row
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// SQL:
+//
+//	score >= 20
+func (fut PageItemsConds) ScoreAtLeast20() runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descPageItems, "score >= 20"))
+}
+
+// ScoreAtLeast21 is true when the operation returned at least one row and the SQL below holds for every row
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// SQL:
+//
+//	score >= 21
+func (fut PageItemsConds) ScoreAtLeast21() runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descPageItems, "score >= 21"))
+}
+
+// ScoreAtLeastInt32 is true when the operation returned at least one row and the SQL below holds for every row
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// # ScoreAtLeast with a narrower Go type for the bound value
+//
+// SQL (each ? is bound to the arguments, in order):
+//
+//	score >= ?
+func (fut PageItemsConds) ScoreAtLeastInt32(minParam int32) runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descPageItems, "score >= ?", minParam))
+}
+
+// ScoreAtLeast30 is true when the operation returned at least one row and the SQL below holds for every row
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// SQL:
+//
+//	score >= 30
+func (fut PageItemsConds) ScoreAtLeast30() runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descPageItems, "score >= 30"))
+}
+
+// ScoreAtLeast31 is true when the operation returned at least one row and the SQL below holds for every row
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// SQL:
+//
+//	score >= 31
+func (fut PageItemsConds) ScoreAtLeast31() runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descPageItems, "score >= 31"))
+}
+
+// ScoreNonNegative is true when the operation returned at least one row and the SQL below holds for every row
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// true of every row of the test data (no score is negative)
+//
+// SQL:
+//
+//	score >= 0
+func (fut PageItemsConds) ScoreNonNegative() runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descPageItems, "score >= 0"))
+}
+
+// NullScore is true when the operation returned at least one row and the SQL below holds for every row
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// NULL on every row because the sub-select has no row (NULL is not TRUE, and neither is its negation)
+//
+// SQL:
+//
+//	score > (SELECT MAX(score) FROM sg_items WHERE id < 0)
+func (fut PageItemsConds) NullScore() runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descPageItems, "score > (SELECT MAX(score) FROM sg_items WHERE id < 0)"))
+}
+
+// NullIfSeven is true when the operation returned at least one row and the SQL below holds for every row
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// # NULL on the rows whose score is 7
+//
+// SQL:
+//
+//	NULLIF(score, 7) >= 0
+func (fut PageItemsConds) NullIfSeven() runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descPageItems, "NULLIF(score, 7) >= 0"))
+}
+
+// ScoreNameOther is true when the operation returned at least one row and the SQL below holds for every row
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// several columns and bound strings, next to a '?' inside a literal
+//
+// SQL (each ? is bound to the arguments, in order):
+//
+//	score >= ? AND name = ? AND name <> ? AND status <> '?'
+func (fut PageItemsConds) ScoreNameOther(minParam int64, name string, other string) runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descPageItems, "score >= ? AND name = ? AND name <> ? AND status <> '?'", minParam, name, other))
+}
+
+// QuoteTrap is true when the operation returned at least one row and the SQL below holds for every row
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// a '?' inside a literal before the bound parameters, which must not be taken for a placeholder
+//
+// SQL (each ? is bound to the arguments, in order):
+//
+//	name <> '?' AND name = ? AND score < ?
+func (fut PageItemsConds) QuoteTrap(name string, maxParam int64) runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descPageItems, "name <> '?' AND name = ? AND score < ?", name, maxParam))
+}
+
+// NameLength is true when the operation returned at least one row and the SQL below holds for every row
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// # SQL-only functions and a LIKE pattern
+//
+// SQL (each ? is bound to the arguments, in order):
+//
+//	length(name) = ? AND upper(name) LIKE 'N%'
+func (fut PageItemsConds) NameLength(n int64) runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descPageItems, "length(name) = ? AND upper(name) LIKE 'N%'", n))
 }
 
 // WideRowsCols selects output columns of WideRows: OR the WideRowsCol<X> constants together. The zero value
@@ -2024,7 +2760,7 @@ func (q *Queries) AddScoreOne(ctx context.Context, delta int64, id int64) (sql.R
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descAddScoreOne.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[1], sqlDialect, descAddScoreOne, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descAddScoreOne.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[2], sqlDialect, descAddScoreOne, &in, (*argBuf)...)
 }
 
 func (pl *Pipeline) AddScoreOne(delta int64, id int64) *runtime.ExecFuture {
@@ -2041,7 +2777,7 @@ func (pl *Pipeline) AddScoreOne(delta int64, id int64) *runtime.ExecFuture {
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[1]
+		slot = &pl.q.fastSlots[2]
 	}
 	fut := pl.p.QueueExec(descAddScoreOne.StmtID, descAddScoreOne, in, vk, slot, argBuf, expandErr)
 	return (*runtime.ExecFuture)(fut)
@@ -2561,7 +3297,7 @@ func (q *Queries) InsertItem(ctx context.Context, id int64, orgID int64, name st
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descInsertItem.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[2], sqlDialect, descInsertItem, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descInsertItem.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[3], sqlDialect, descInsertItem, &in, (*argBuf)...)
 }
 
 func (pl *Pipeline) InsertItem(id int64, orgID int64, name string, score int64, status string) *runtime.ExecFuture {
@@ -2581,7 +3317,7 @@ func (pl *Pipeline) InsertItem(id int64, orgID int64, name string, score int64, 
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[2]
+		slot = &pl.q.fastSlots[3]
 	}
 	fut := pl.p.QueueExec(descInsertItem.StmtID, descInsertItem, in, vk, slot, argBuf, expandErr)
 	return (*runtime.ExecFuture)(fut)
@@ -2634,7 +3370,7 @@ func (q *Queries) SetAllStatus(ctx context.Context, status string) (sql.Result, 
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descSetAllStatus.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[3], sqlDialect, descSetAllStatus, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descSetAllStatus.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[4], sqlDialect, descSetAllStatus, &in, (*argBuf)...)
 }
 
 func (pl *Pipeline) SetAllStatus(status string) *runtime.ExecFuture {
@@ -2650,7 +3386,7 @@ func (pl *Pipeline) SetAllStatus(status string) *runtime.ExecFuture {
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[3]
+		slot = &pl.q.fastSlots[4]
 	}
 	fut := pl.p.QueueExec(descSetAllStatus.StmtID, descSetAllStatus, in, vk, slot, argBuf, expandErr)
 	return (*runtime.ExecFuture)(fut)
@@ -2891,7 +3627,7 @@ func (q *Queries) UpsertItemsReturningSeq(ctx context.Context, rows []NewItem, s
 
 func (pl *Pipeline) UpsertItemsReturning(rows []NewItem, selectCols ...UpsertItemsReturningCols) *runtime.SliceFuture[Written] {
 	if len(rows) == 0 {
-		return (*runtime.SliceFuture[Written])(rt.QueueSliceNoop[Written](pl.p))
+		return (*runtime.SliceFuture[Written])(rt.QueueSliceNoop[Written](pl.p, descUpsertItemsReturning))
 	}
 	p := paramsUpsertItemsReturning{
 		Rows:       rows,
@@ -3286,6 +4022,37 @@ func (q *Queries) BumpScoresReturningStream(ctx context.Context, delta int64, se
 	return runtime.AppendTo(nil, q.BumpScoresReturningStreamSeq(ctx, delta, seq, selectCols...))
 }
 
+// BumpScoresReturningConds are the conditions that sqlgen.yaml declares on BumpScoresReturning (the conds: key of the statement), as
+// methods of the pipeline conditions they return. Each is decided by the server, on every row the operation returned (and it returned at least one),
+// in the same round trip as the statement; NULL counts as false.
+type BumpScoresReturningConds struct{ f *rt.SliceFuture[Written] }
+
+// BumpScoresReturningWhere returns the conditions of BumpScoresReturning for f, the future of a BumpScoresReturning operation. A condition applied to
+// the future of another statement fails the pipeline with runtime.ErrInvalidArgument before anything is sent.
+func BumpScoresReturningWhere(f *runtime.SliceFuture[Written]) BumpScoresReturningConds {
+	return BumpScoresReturningConds{(*rt.SliceFuture[Written])(f)}
+}
+
+// ScoreAtLeast is true when the operation returned at least one row and the SQL below holds for every row
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// SQL (each ? is bound to the arguments, in order):
+//
+//	score >= ?
+func (fut BumpScoresReturningConds) ScoreAtLeast(minParam int64) runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descBumpScoresReturning, "score >= ?", minParam))
+}
+
+// ScoreAbove is true when the operation returned at least one row and the SQL below holds for every row
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// SQL (each ? is bound to the arguments, in order):
+//
+//	score > ?
+func (fut BumpScoresReturningConds) ScoreAbove(minParam int64) runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descBumpScoresReturning, "score > ?", minParam))
+}
+
 // DeleteReturningCols selects output columns of DeleteReturning: OR the DeleteReturningCol<X> constants together. The zero value
 // selects every column; a bit that is not one of the constants makes the call fail with
 // runtime.ErrInvalidArgument.
@@ -3592,6 +4359,37 @@ func (q *Queries) DeleteReturningStream(ctx context.Context, seq iter.Seq2[int64
 	return runtime.AppendTo(nil, q.DeleteReturningStreamSeq(ctx, seq, selectCols...))
 }
 
+// DeleteReturningConds are the conditions that sqlgen.yaml declares on DeleteReturning (the conds: key of the statement), as
+// methods of the pipeline conditions they return. Each is decided by the server, on every row the operation returned (and it returned at least one),
+// in the same round trip as the statement; NULL counts as false.
+type DeleteReturningConds struct{ f *rt.SliceFuture[Written] }
+
+// DeleteReturningWhere returns the conditions of DeleteReturning for f, the future of a DeleteReturning operation. A condition applied to
+// the future of another statement fails the pipeline with runtime.ErrInvalidArgument before anything is sent.
+func DeleteReturningWhere(f *runtime.SliceFuture[Written]) DeleteReturningConds {
+	return DeleteReturningConds{(*rt.SliceFuture[Written])(f)}
+}
+
+// ScoreAtLeast is true when the operation returned at least one row and the SQL below holds for every row
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// SQL (each ? is bound to the arguments, in order):
+//
+//	score >= ?
+func (fut DeleteReturningConds) ScoreAtLeast(minParam int64) runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descDeleteReturning, "score >= ?", minParam))
+}
+
+// ScoreAbove is true when the operation returned at least one row and the SQL below holds for every row
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// SQL (each ? is bound to the arguments, in order):
+//
+//	score > ?
+func (fut DeleteReturningConds) ScoreAbove(minParam int64) runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descDeleteReturning, "score > ?", minParam))
+}
+
 type paramsCountOrgItems struct {
 	OrgID int64
 }
@@ -3674,7 +4472,7 @@ func (q *Queries) CountOrgItems(ctx context.Context, orgID int64) (int64, error)
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descCountOrgItems.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[4], sqlDialect, descCountOrgItems, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descCountOrgItems.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[5], sqlDialect, descCountOrgItems, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -3700,7 +4498,7 @@ func (pl *Pipeline) CountOrgItems(orgID int64) *runtime.RowFuture[int64] {
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[4]
+		slot = &pl.q.fastSlots[5]
 	}
 	fut := rt.QueueRow(pl.p, descCountOrgItems.StmtID, descCountOrgItems, in, vk, slot, argBuf, expandErr,
 		func(rs rt.RowScanner, dst *int64) error { return scanCountOrgItemsRow(rs, dst, colMask, p) },
@@ -4020,7 +4818,7 @@ func (q *Queries) FwdScoreOf(ctx context.Context, id int64) (int64, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdScoreOf.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[5], sqlDialect, descFwdScoreOf, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdScoreOf.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[6], sqlDialect, descFwdScoreOf, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -4046,7 +4844,7 @@ func (pl *Pipeline) FwdScoreOf(id int64) *runtime.RowFuture[int64] {
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[5]
+		slot = &pl.q.fastSlots[6]
 	}
 	fut := rt.QueueRow(pl.p, descFwdScoreOf.StmtID, descFwdScoreOf, in, vk, slot, argBuf, expandErr,
 		func(rs rt.RowScanner, dst *int64) error { return scanFwdScoreOfRow(rs, dst, colMask, p) },
@@ -4139,7 +4937,7 @@ func (q *Queries) FwdIDsByStatus(ctx context.Context, status string) (int64, err
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdIDsByStatus.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[6], sqlDialect, descFwdIDsByStatus, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdIDsByStatus.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[7], sqlDialect, descFwdIDsByStatus, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -4165,7 +4963,7 @@ func (pl *Pipeline) FwdIDsByStatus(status string) *runtime.RowFuture[int64] {
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[6]
+		slot = &pl.q.fastSlots[7]
 	}
 	fut := rt.QueueRow(pl.p, descFwdIDsByStatus.StmtID, descFwdIDsByStatus, in, vk, slot, argBuf, expandErr,
 		func(rs rt.RowScanner, dst *int64) error { return scanFwdIDsByStatusRow(rs, dst, colMask, p) },
@@ -4233,7 +5031,7 @@ func (q *Queries) FwdSetScore(ctx context.Context, score int64, id int64) (sql.R
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdSetScore.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[7], sqlDialect, descFwdSetScore, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdSetScore.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[8], sqlDialect, descFwdSetScore, &in, (*argBuf)...)
 }
 
 func (pl *Pipeline) FwdSetScore(score runtime.Arg[int64], id runtime.Arg[int64]) *runtime.ExecFuture {
@@ -4247,7 +5045,7 @@ func (pl *Pipeline) FwdSetScore(score runtime.Arg[int64], id runtime.Arg[int64])
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[7]
+		slot = &pl.q.fastSlots[8]
 	}
 	fut := pl.p.QueueExec(descFwdSetScore.StmtID, descFwdSetScore, in, vk, slot, argBuf, expandErr)
 	pl.p.BindForwarded()
@@ -4319,7 +5117,7 @@ func (q *Queries) FwdInsertItem(ctx context.Context, id int64, name string, scor
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdInsertItem.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[8], sqlDialect, descFwdInsertItem, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdInsertItem.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[9], sqlDialect, descFwdInsertItem, &in, (*argBuf)...)
 }
 
 func (pl *Pipeline) FwdInsertItem(id runtime.Arg[int64], name string, score runtime.Arg[int64]) *runtime.ExecFuture {
@@ -4335,7 +5133,7 @@ func (pl *Pipeline) FwdInsertItem(id runtime.Arg[int64], name string, score runt
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[8]
+		slot = &pl.q.fastSlots[9]
 	}
 	fut := pl.p.QueueExec(descFwdInsertItem.StmtID, descFwdInsertItem, in, vk, slot, argBuf, expandErr)
 	pl.p.BindForwarded()
@@ -4437,7 +5235,7 @@ func (q *Queries) FwdItemsAboveSeq(ctx context.Context, minParam int64) iter.Seq
 			ColMask:  colMask,
 			FlagMask: flagMask,
 		}
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdItemsAbove.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[9], sqlDialect, descFwdItemsAbove, &in, (*argBuf)...)
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdItemsAbove.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[10], sqlDialect, descFwdItemsAbove, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
@@ -4473,7 +5271,7 @@ func (pl *Pipeline) FwdItemsAbove(minParam runtime.Arg[int64]) *runtime.SliceFut
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[9]
+		slot = &pl.q.fastSlots[10]
 	}
 	fut := rt.QueueSlice(pl.p, descFwdItemsAbove.StmtID, descFwdItemsAbove, in, vk, slot, argBuf, expandErr,
 		func(rs rt.RowScanner, dst *int64) error { return scanFwdItemsAboveRow(rs, dst, colMask, p) },
@@ -4570,7 +5368,7 @@ func (q *Queries) ItemsByScoreDescSeq(ctx context.Context, org int64) iter.Seq2[
 			ColMask:  colMask,
 			FlagMask: flagMask,
 		}
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descItemsByScoreDesc.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[10], sqlDialect, descItemsByScoreDesc, &in, (*argBuf)...)
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descItemsByScoreDesc.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[11], sqlDialect, descItemsByScoreDesc, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
@@ -4608,7 +5406,7 @@ func (pl *Pipeline) ItemsByScoreDesc(org int64) *runtime.SliceFuture[int64] {
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[10]
+		slot = &pl.q.fastSlots[11]
 	}
 	fut := rt.QueueSlice(pl.p, descItemsByScoreDesc.StmtID, descItemsByScoreDesc, in, vk, slot, argBuf, expandErr,
 		func(rs rt.RowScanner, dst *int64) error { return scanItemsByScoreDescRow(rs, dst, colMask, p) },
@@ -4747,7 +5545,7 @@ func (q *Queries) ScoreByParitySeq(ctx context.Context, minParam int64, selectCo
 			ColMask:  colMask,
 			FlagMask: flagMask,
 		}
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descScoreByParity.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[11]), sqlDialect, descScoreByParity, &in, (*argBuf)...)
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descScoreByParity.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[12]), sqlDialect, descScoreByParity, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
@@ -4786,7 +5584,7 @@ func (pl *Pipeline) ScoreByParity(minParam int64, selectCols ...ScoreByParityCol
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[11]
+		slot = &pl.q.fastSlots[12]
 	}
 	fut := rt.QueueSlice(pl.p, descScoreByParity.StmtID, descScoreByParity, in, vk, rt.FastSlot(colMask, slot), argBuf, expandErr,
 		func(rs rt.RowScanner, dst *ParityTotal) error { return scanScoreByParityRow(rs, dst, colMask, p) },
@@ -4876,7 +5674,7 @@ func (q *Queries) FwdSrcI8(ctx context.Context, kParam string) (int64, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdSrcI8.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[12], sqlDialect, descFwdSrcI8, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdSrcI8.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[13], sqlDialect, descFwdSrcI8, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -4902,7 +5700,7 @@ func (pl *Pipeline) FwdSrcI8(kParam string) *runtime.RowFuture[int64] {
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[12]
+		slot = &pl.q.fastSlots[13]
 	}
 	fut := rt.QueueRow(pl.p, descFwdSrcI8.StmtID, descFwdSrcI8, in, vk, slot, argBuf, expandErr,
 		func(rs rt.RowScanner, dst *int64) error { return scanFwdSrcI8Row(rs, dst, colMask, p) },
@@ -4992,7 +5790,7 @@ func (q *Queries) FwdSrcI8N(ctx context.Context, kParam string) (*int64, error) 
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdSrcI8N.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[13], sqlDialect, descFwdSrcI8N, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdSrcI8N.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[14], sqlDialect, descFwdSrcI8N, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -5018,7 +5816,7 @@ func (pl *Pipeline) FwdSrcI8N(kParam string) *runtime.RowFuture[*int64] {
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[13]
+		slot = &pl.q.fastSlots[14]
 	}
 	fut := rt.QueueRow(pl.p, descFwdSrcI8N.StmtID, descFwdSrcI8N, in, vk, slot, argBuf, expandErr,
 		func(rs rt.RowScanner, dst **int64) error { return scanFwdSrcI8NRow(rs, dst, colMask, p) },
@@ -5108,7 +5906,7 @@ func (q *Queries) FwdSrcS(ctx context.Context, kParam string) (string, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdSrcS.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[14], sqlDialect, descFwdSrcS, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdSrcS.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[15], sqlDialect, descFwdSrcS, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -5134,7 +5932,7 @@ func (pl *Pipeline) FwdSrcS(kParam string) *runtime.RowFuture[string] {
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[14]
+		slot = &pl.q.fastSlots[15]
 	}
 	fut := rt.QueueRow(pl.p, descFwdSrcS.StmtID, descFwdSrcS, in, vk, slot, argBuf, expandErr,
 		func(rs rt.RowScanner, dst *string) error { return scanFwdSrcSRow(rs, dst, colMask, p) },
@@ -5224,7 +6022,7 @@ func (q *Queries) FwdSrcTS(ctx context.Context, kParam string) (time.Time, error
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdSrcTS.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[15], sqlDialect, descFwdSrcTS, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdSrcTS.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[16], sqlDialect, descFwdSrcTS, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -5250,7 +6048,7 @@ func (pl *Pipeline) FwdSrcTS(kParam string) *runtime.RowFuture[time.Time] {
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[15]
+		slot = &pl.q.fastSlots[16]
 	}
 	fut := rt.QueueRow(pl.p, descFwdSrcTS.StmtID, descFwdSrcTS, in, vk, slot, argBuf, expandErr,
 		func(rs rt.RowScanner, dst *time.Time) error { return scanFwdSrcTSRow(rs, dst, colMask, p) },
@@ -5340,7 +6138,7 @@ func (q *Queries) FwdSrcTSL(ctx context.Context, kParam string) (time.Time, erro
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdSrcTSL.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[16], sqlDialect, descFwdSrcTSL, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdSrcTSL.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[17], sqlDialect, descFwdSrcTSL, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -5366,7 +6164,7 @@ func (pl *Pipeline) FwdSrcTSL(kParam string) *runtime.RowFuture[time.Time] {
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[16]
+		slot = &pl.q.fastSlots[17]
 	}
 	fut := rt.QueueRow(pl.p, descFwdSrcTSL.StmtID, descFwdSrcTSL, in, vk, slot, argBuf, expandErr,
 		func(rs rt.RowScanner, dst *time.Time) error { return scanFwdSrcTSLRow(rs, dst, colMask, p) },
@@ -5456,7 +6254,7 @@ func (q *Queries) FwdSrcB(ctx context.Context, kParam string) ([]byte, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdSrcB.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[17], sqlDialect, descFwdSrcB, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdSrcB.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[18], sqlDialect, descFwdSrcB, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -5482,7 +6280,7 @@ func (pl *Pipeline) FwdSrcB(kParam string) *runtime.RowFuture[[]byte] {
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[17]
+		slot = &pl.q.fastSlots[18]
 	}
 	fut := rt.QueueRow(pl.p, descFwdSrcB.StmtID, descFwdSrcB, in, vk, slot, argBuf, expandErr,
 		func(rs rt.RowScanner, dst *[]byte) error { return scanFwdSrcBRow(rs, dst, colMask, p) },
@@ -5572,7 +6370,7 @@ func (q *Queries) FwdSrcBo(ctx context.Context, kParam string) (bool, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdSrcBo.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[18], sqlDialect, descFwdSrcBo, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdSrcBo.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[19], sqlDialect, descFwdSrcBo, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -5598,7 +6396,7 @@ func (pl *Pipeline) FwdSrcBo(kParam string) *runtime.RowFuture[bool] {
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[18]
+		slot = &pl.q.fastSlots[19]
 	}
 	fut := rt.QueueRow(pl.p, descFwdSrcBo.StmtID, descFwdSrcBo, in, vk, slot, argBuf, expandErr,
 		func(rs rt.RowScanner, dst *bool) error { return scanFwdSrcBoRow(rs, dst, colMask, p) },
@@ -5688,7 +6486,7 @@ func (q *Queries) FwdSrcF8(ctx context.Context, kParam string) (float64, error) 
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdSrcF8.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[19], sqlDialect, descFwdSrcF8, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdSrcF8.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[20], sqlDialect, descFwdSrcF8, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -5714,7 +6512,7 @@ func (pl *Pipeline) FwdSrcF8(kParam string) *runtime.RowFuture[float64] {
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[19]
+		slot = &pl.q.fastSlots[20]
 	}
 	fut := rt.QueueRow(pl.p, descFwdSrcF8.StmtID, descFwdSrcF8, in, vk, slot, argBuf, expandErr,
 		func(rs rt.RowScanner, dst *float64) error { return scanFwdSrcF8Row(rs, dst, colMask, p) },
@@ -5804,7 +6602,7 @@ func (q *Queries) FwdSrcU(ctx context.Context, kParam string) (string, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdSrcU.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[20], sqlDialect, descFwdSrcU, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdSrcU.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[21], sqlDialect, descFwdSrcU, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -5830,7 +6628,7 @@ func (pl *Pipeline) FwdSrcU(kParam string) *runtime.RowFuture[string] {
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[20]
+		slot = &pl.q.fastSlots[21]
 	}
 	fut := rt.QueueRow(pl.p, descFwdSrcU.StmtID, descFwdSrcU, in, vk, slot, argBuf, expandErr,
 		func(rs rt.RowScanner, dst *string) error { return scanFwdSrcURow(rs, dst, colMask, p) },
@@ -5938,7 +6736,7 @@ func (q *Queries) FwdDst(ctx context.Context, kParam string, i8 int64, i8n *int6
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdDst.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[21], sqlDialect, descFwdDst, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdDst.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[22], sqlDialect, descFwdDst, &in, (*argBuf)...)
 }
 
 func (pl *Pipeline) FwdDst(kParam string, i8 runtime.Arg[int64], i8n runtime.Arg[*int64], s runtime.Arg[string], ts runtime.Arg[time.Time], tsl runtime.Arg[time.Time], b runtime.Arg[[]byte], bo runtime.Arg[bool], f8 runtime.Arg[float64], u runtime.Arg[string]) *runtime.ExecFuture {
@@ -5954,7 +6752,7 @@ func (pl *Pipeline) FwdDst(kParam string, i8 runtime.Arg[int64], i8n runtime.Arg
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[21]
+		slot = &pl.q.fastSlots[22]
 	}
 	fut := pl.p.QueueExec(descFwdDst.StmtID, descFwdDst, in, vk, slot, argBuf, expandErr)
 	pl.p.BindForwarded()
@@ -6040,7 +6838,7 @@ func (q *Queries) FwdInsertReturningID(ctx context.Context, id int64, orgID int6
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdInsertReturningID.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[22], sqlDialect, descFwdInsertReturningID, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdInsertReturningID.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[23], sqlDialect, descFwdInsertReturningID, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -6068,7 +6866,7 @@ func (pl *Pipeline) FwdInsertReturningID(id int64, orgID int64, name string) *ru
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[22]
+		slot = &pl.q.fastSlots[23]
 	}
 	fut := rt.QueueRow(pl.p, descFwdInsertReturningID.StmtID, descFwdInsertReturningID, in, vk, slot, argBuf, expandErr,
 		func(rs rt.RowScanner, dst *int64) error { return scanFwdInsertReturningIDRow(rs, dst, colMask, p) },
@@ -6275,7 +7073,7 @@ func (q *Queries) InsertedIDsSeq(ctx context.Context, rows []NewItem) iter.Seq2[
 
 func (pl *Pipeline) InsertedIDs(rows []NewItem) *runtime.SliceFuture[int64] {
 	if len(rows) == 0 {
-		return (*runtime.SliceFuture[int64])(rt.QueueSliceNoop[int64](pl.p))
+		return (*runtime.SliceFuture[int64])(rt.QueueSliceNoop[int64](pl.p, descInsertedIDs))
 	}
 	p := paramsInsertedIDs{
 		Rows: rows,

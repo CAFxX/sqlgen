@@ -42,6 +42,8 @@ accepts. Reviewers and implementers are briefed with this file and [API-REVIEW-C
 - Prefer values and ranges over callbacks. Avoid several positional parameters of the same type and positional
   `bool` parameters.
 - Every per-statement name starts with the statement's name.
+- SQL text lives only in the module's `sqlgen.yaml`. No exported signature takes SQL text, or `any` for a value:
+  a condition on a row is declared in the statement's `conds:` and called as a generated, typed method.
 - A knob ships only with a measured use case. Defaults must be safe.
 
 ## 6. Premises are reviewable

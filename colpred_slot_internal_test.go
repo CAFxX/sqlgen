@@ -8,7 +8,7 @@ import (
 	"github.com/CAFxX/sqlgen/runtime/rt"
 )
 
-// SlotColPreds (where WhereCol columns go) sits at the end of the statement's own output column list,
+// SlotColPreds (where condition columns go) sits at the end of the statement's own output column list,
 // after any optional column, and is absent where a column cannot be added without changing the rows.
 func TestColPredSlotPlacement(t *testing.T) {
 	const wc = ", CASE WHEN (x) THEN 1 ELSE 0 END AS _sqlgen_wc1 "
@@ -42,7 +42,7 @@ func TestColPredSlotPlacement(t *testing.T) {
 		}
 		if c.want == "" {
 			if hasSlot || strings.Contains(got, "_sqlgen_wc") {
-				t.Errorf("%s: must not take a WhereCol column:\n%s", c.sql, got)
+				t.Errorf("%s: must not take a condition column:\n%s", c.sql, got)
 			}
 			continue
 		}

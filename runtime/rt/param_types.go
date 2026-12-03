@@ -98,7 +98,7 @@ func (op *PipelineOp) needsParamTypes() bool {
 }
 
 // plainSQL is the canonical plain statement of op: the statement the sequential path sends (no branch
-// gates, no WhereCol columns, a placeholder for every argument, forwarded values included), with at most one
+// gates, no condition columns, a placeholder for every argument, forwarded values included), with at most one
 // row in each tuple slot, so that one description serves every row count (the rows of a slot have the same
 // types; see streamCursor.typeShift).
 func (op *PipelineOp) plainSQL() string {

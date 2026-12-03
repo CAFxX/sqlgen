@@ -452,7 +452,7 @@ type MySQLBatch struct {
 	own      bool // the batch begins and ends its own transaction
 	sets     []int
 	flags    []uint8 // per operation: opTrim, opSavepoint
-	extra    []uint8 // per operation (nil when none): hidden WhereCol columns after the result's own
+	extra    []uint8 // per operation (nil when none): hidden condition columns after the result's own
 	prepared bool
 	sum      []sumCol
 }

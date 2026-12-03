@@ -95,10 +95,10 @@ func (g *fuzzGen) tr(depth int, f string, a ...any) {
 func (g *fuzzGen) leaf(f fuzzFut) runtime.PipelineCond {
 	n := int64(g.rnd.IntN(3))
 	if f.r != nil && g.rnd.IntN(5) == 0 {
-		return f.r.WhereCol("score >= 50")
+		return pgq.GetItemWhere(f.r).ScoreAtLeast(50)
 	}
 	if f.s != nil && g.rnd.IntN(5) == 0 {
-		return f.s.WhereCol("score >= 20")
+		return pgq.ItemsByIDsWhere(f.s).ScoreAtLeast20()
 	}
 	c := f.src()
 	switch g.rnd.IntN(7) {

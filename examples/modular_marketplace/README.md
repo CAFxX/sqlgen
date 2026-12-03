@@ -11,7 +11,7 @@ err := inventory.PipelineTx(ctx, nil, func(p *ecommerce_inventory.Pipeline) erro
 
     ledger := fintech_ledger.WrapPipeline(p.Runtime())
     buyer := ledger.GetAccount(marketplaceID, buyerID)
-    ledger.If(buyer.WhereCol("balance_cents >= ?", total), func(ok *fintech_ledger.Pipeline) {
+    ledger.If(fintech_ledger.GetAccountWhere(buyer).Covers(total), func(ok *fintech_ledger.Pipeline) {
         ok.DebitAccount(total, marketplaceID, buyerID).AssertRows(1)
         // ...
     }).Else(func(no *fintech_ledger.Pipeline) {
