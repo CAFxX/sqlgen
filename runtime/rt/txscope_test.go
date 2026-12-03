@@ -281,3 +281,80 @@ func TestScopeRegistryIsEmptiedWhenViewsClose(t *testing.T) {
 		t.Fatal("the scope of a finished InTx is still registered")
 	}
 }
+
+// SQLite is asked whether a failed statement took the transaction with it.
+func TestSQLiteIsAskedWhetherTheTransactionSurvived(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(`CREATE TABLE t (id INTEGER PRIMARY KEY);
+		CREATE TRIGGER no BEFORE INSERT ON t WHEN new.id = 2 BEGIN SELECT RAISE(ROLLBACK, 'no'); END;
+		INSERT INTO t VALUES (1)`); err != nil {
+		t.Fatal(err)
+	}
+	for id, gone := range map[int]bool{1: false, 2: true} { // a duplicate key, then the trigger
+		var cause error
+		err := RunTxWithRetry(context.Background(), db, nil, nil, nil, func(s *TxStmtCache) error {
+			_, cause = s.Tx().Exec("INSERT INTO t VALUES (?)", id)
+			_ = s.Observe(EngineSQLite, cause)
+			return nil
+		})
+		if cause == nil || errors.Is(err, ErrTxAborted) != gone || errors.Is(err, cause) != gone {
+			t.Errorf("id %d: cause = %v, scope = %v", id, cause, err)
+		}
+	}
+}
+
+func TestPanicInJoinedScopeIsTheCause(t *testing.T) {
+	for _, value := range []any{errors.New("boom"), "text"} {
+		db, _ := newWireTxDB(t, &mockDriverConfig{})
+		err := RunTxWithRetry(context.Background(), db, nil, nil, nil, func(s *TxStmtCache) error {
+			defer func() {
+				if recover() != value {
+					t.Error("the panic did not pass through the joined scope")
+				}
+			}()
+			return RunTxWithRetry(context.Background(), db, s, nil, nil, func(*TxStmtCache) error { panic(value) })
+		})
+		// the outer callback recovered and returned its zero result
+		want := fmt.Sprintf("sqlgen: the transaction can only be rolled back, a joined InTx or PipelineTx failed: sqlgen: a joined transaction scope panicked: %v", value)
+		if cause, ok := value.(error); !errors.Is(err, ErrTxRollbackOnly) || ok && !errors.Is(err, cause) || err.Error() != want {
+			t.Errorf("err = %v, want %s", err, want)
+		}
+	}
+}
+
+type numberedError uint16
+
+func (e numberedError) Error() string  { return "numbered" }
+func (e numberedError) Number() uint16 { return uint16(e) }
+
+type fieldError struct {
+	Number uint16
+	Text   string
+}
+
+func (*fieldError) Error() string { return "field" }
+
+// Driver codes are found anywhere in an error tree, and read from the types of drivers the runtime does not import.
+func TestDriverCodes(t *testing.T) {
+	joined := errors.Join(errors.New("other"), fmt.Errorf("x: %w", numberedError(1213)))
+	if !transientDatabaseCode(joined) || mysqlErrorNumber(joined) != 1213 || transientDatabaseCode(errors.Join(errors.New("other"))) {
+		t.Error("a code inside errors.Join")
+	}
+	const pkg = "github.com/CAFxX/sqlgen/runtime/rt"
+	if n, ok := driverField(&fieldError{Number: 1205}, pkg, "fieldError", "Number"); !ok || n != 1205 {
+		t.Errorf("driverField = %d, %v", n, ok)
+	}
+	for _, field := range []string{"Text", "Missing"} {
+		if _, ok := driverField(&fieldError{}, pkg, "fieldError", field); ok {
+			t.Errorf("driverField read %s", field)
+		}
+	}
+	if _, ok := driverField(numberedError(1), pkg, "numberedError", "Number"); ok {
+		t.Error("driverField read a non-struct")
+	}
+}

@@ -268,6 +268,10 @@ pipelines, with the transaction in the orchestrator's hands:
   `InTx`). Retries are decided only there: inner functions never begin a transaction and never retry (an inner retry
   would re-run work the outer transaction has already committed to); a pipeline or `InTx` of a module that joined with
   `WithTx` runs in the scope without one.
+- A joined scope that fails (a module's `PipelineTx` or `InTx` on its view) dooms the whole transaction, as does a
+  statement error after which the server aborted it: handling the error does not make `platform.DB.InTx` commit
+  (DOCS 3.3, "A transaction that can only be rolled back"). `ReadTx` calls `Commit` itself, so `fn` must return the
+  errors it gets.
 - Each module offers its non-pipeline operations as methods on its own `Module`, taking the `*sql.Tx`
   (`catalog.Module.ExportProducts(ctx, tx, tenant)`), which uses `q.WithTx(tx)` and releases the transaction-scoped
   statements when it is done. Several modules' `*Queries` can share one `*sql.Tx` this way, in one atomic unit.
