@@ -1,8 +1,13 @@
 #!/bin/sh
 # Run sqlgen over every example and integration fixture config; extra arguments (for example -check) are
-# passed through. Used by `make gen`, `make check` and CI.
+# passed through. Used by `make gen`, `make check` and CI. The generator is built once: `go run` per config
+# re-linked it every time.
 set -e
 cd "$(dirname "$0")/.."
+tmp=$(mktemp -d)
+trap 'rm -f "$tmp/sqlgen"; rmdir "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+go build -o "$tmp/sqlgen" ./cmd/sqlgen
 for c in examples/*/sqlgen.yaml integration/*/sqlgen.yaml integration/xpkg/*/sqlgen.yaml internal/*/testdata/*/sqlgen.yaml examples/marketplace/internal/*/sqlgen.yaml; do
-	go run ./cmd/sqlgen -config "$c" "$@"
+	"$tmp/sqlgen" -config "$c" "$@" || { echo "sqlgen failed for $c" >&2; exit 1; }
 done
