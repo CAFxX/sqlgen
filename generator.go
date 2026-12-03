@@ -165,6 +165,9 @@ func ParseYAML(data []byte) (Config, error) {
 		}
 		return Config{}, fmt.Errorf("sqlgen: trailing YAML content: %w", err)
 	}
+	if err := checkSQLScalars(data); err != nil {
+		return Config{}, err
+	}
 	return cfg, nil
 }
 
