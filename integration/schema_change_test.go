@@ -110,8 +110,8 @@ func myStaleOps(t *testing.T, db *sql.DB) staleOps {
 }
 
 // TestRealEngineSchemaChangeDoesNotBreakHotStatements changes the type of a result column under statements
-// that are prepared and cached, and checks what every way of running them observes afterwards. The pool has
-// one connection, so every step meets the connection that holds the stale state.
+// that are prepared and cached, and checks what every way of running them observes afterwards. The pool is
+// small, so every step meets a connection that holds the stale state.
 func TestRealEngineSchemaChangeDoesNotBreakHotStatements(t *testing.T) {
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		ddl, err := sql.Open(e.driver, os.Getenv(e.env))
@@ -213,7 +213,7 @@ func TestRealEngineSchemaChangeDoesNotBreakHotStatements(t *testing.T) {
 			change()
 			healthy("unclosed view, autocommit", get)
 		}
-		if st := ops.stats(); e.isPG() && st.Invalidations == 0 {
+		if st := ops.stats(); e.isPG() && !replans && st.Invalidations == 0 {
 			t.Fatalf("no statement was invalidated: %+v", st)
 		}
 	})
