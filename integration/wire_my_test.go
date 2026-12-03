@@ -355,18 +355,18 @@ func myErrKind(err error) string {
 
 // compareMyWireSeq (the sg_items table must exist: setupItems) runs sc in mode on the sequential fallback (plain pgx) and on the single-round-trip path
 // (pgxwire), each from the same fixture rows, and fails unless both observe the same myOutcome.
-func compareMyWireSeq(t *testing.T, db *sql.DB, dsn string, mode myRunMode, sc myScenario) {
+func compareMyWireSeq(t *testing.T, pr myPair, mode myRunMode, sc myScenario) {
 	t.Helper()
 	run := func(wire bool) myOutcome {
-		mustExec(t, db, "DELETE FROM sg_items")
-		for i := int64(1); i <= 4; i++ {
-			mustExec(t, db, fmt.Sprintf("INSERT INTO sg_items VALUES (%d, 1, 'n%d', %d, 'new')", i, i, i*10))
+		myResetFixture(t, pr.admin)
+		wdb := pr.seq
+		if wire {
+			wdb = pr.wire
 		}
-		wdb := openMyWire(t, dsn, wire)
 		q := myq.New(wdb)
 		defer q.Close()
 		ifs, report, err := mode.run(ctxT(t), wdb, q, sc)
-		o := myOutcome{State: mySnapshot(t, db), Err: myErrKind(err)}
+		o := myOutcome{State: mySnapshot(t, pr.admin), Err: myErrKind(err)}
 		for _, r := range ifs {
 			if r != nil {
 				o.Taken = append(o.Taken, takenArms(r)...)
@@ -377,6 +377,10 @@ func compareMyWireSeq(t *testing.T, db *sql.DB, dsn string, mode myRunMode, sc m
 		}
 		st := q.CacheStats()
 		o.Stats = [2]uint64{st.WirePipelines, st.SequentialPipelines}
+		// the pool is reused by the next subtest: nothing may still hold a connection of it
+		if n := wdb.Stats().InUse; n != 0 {
+			t.Errorf("wire=%v: %d connections still in use after the run", wire, n)
+		}
 		return o
 	}
 	seq, wire := run(false), run(true)
@@ -402,12 +406,12 @@ func TestRealEngineMySQLPipelineWireMatchesSequential(t *testing.T) {
 		if !e.isMySQL() {
 			t.Skip("MySQL-protocol engines only")
 		}
-		dsn := os.Getenv(e.env)
 		setupItems(t, db)
+		pr := openMyPair(t, db, os.Getenv(e.env))
 		for _, mode := range myRunModes {
 			for _, sc := range myWireScenarios {
 				t.Run(strings.ReplaceAll(mode.name+"/"+sc.name, " ", "_"), func(t *testing.T) {
-					compareMyWireSeq(t, db, dsn, mode, sc)
+					compareMyWireSeq(t, pr, mode, sc)
 				})
 			}
 		}

@@ -70,11 +70,13 @@ const itemsDDL = `CREATE TABLE sg_items (
 	status VARCHAR(16) NOT NULL
 )`
 
+const itemsIndexDDL = "CREATE INDEX sg_items_org_score ON sg_items (org_id, score, id)"
+
 func setupItems(t *testing.T, db *sql.DB) {
 	t.Helper()
 	mustExec(t, db, "DROP TABLE IF EXISTS sg_items")
 	mustExec(t, db, itemsDDL)
-	mustExec(t, db, "CREATE INDEX sg_items_org_score ON sg_items (org_id, score, id)")
+	mustExec(t, db, itemsIndexDDL)
 	t.Cleanup(func() { _, _ = db.Exec("DROP TABLE IF EXISTS sg_items") })
 }
 
