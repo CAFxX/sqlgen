@@ -72,7 +72,7 @@ func TestForwardPostgresShapes(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := "WITH _sqlgen_op AS (INSERT INTO orders (customer) VALUES ($1) RETURNING id), " +
-		"_sqlgen_cond AS (SELECT COUNT(*) AS _cnt, set_config('sqlgen.c1', CASE WHEN (COUNT(*) > 0) THEN 'true' ELSE 'false' END, true) = 'true' AS _ok FROM _sqlgen_op), " +
+		"_sqlgen_cond AS (SELECT COUNT(*) AS _cnt, set_config('sqlgen.c1', CASE WHEN (LEAST(COUNT(*),1) > 0) THEN 'true' ELSE 'false' END, true) = 'true' AS _ok FROM _sqlgen_op), " +
 		"_sqlgen_v1 AS (SELECT set_config('sqlgen.v1', CASE COUNT(*) WHEN 1 THEN COALESCE('v' || MIN((id)::text), 'n') ELSE 'x' || COUNT(*)::text END, true) AS _ok FROM _sqlgen_op) " +
 		"SELECT _r.* FROM (SELECT 1 AS _o, (SELECT _ok FROM _sqlgen_cond) AS _c, (SELECT _ok FROM _sqlgen_v1) AS _v1) AS _f " +
 		"CROSS JOIN LATERAL (SELECT * FROM _sqlgen_op WHERE _f._o IS NOT NULL AND _f._c IS NOT NULL AND _f._v1 IS NOT NULL) AS _r"

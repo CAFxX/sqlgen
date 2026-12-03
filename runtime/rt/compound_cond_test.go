@@ -61,7 +61,7 @@ func TestCompoundConditionLeavesAreRecordedByTheirOwnOperation(t *testing.T) {
 	}
 	// ... and the later one combines the recorded value with its own leaf; it must NOT evaluate the
 	// earlier operation's leaf (COUNT(*) = 0) over its own rows
-	want := "set_config('sqlgen.c1', CASE WHEN ((COALESCE(current_setting('sqlgen.l2', true) = 'true', false) AND COUNT(*) > 0)) THEN 'true' ELSE 'false' END, true)"
+	want := "set_config('sqlgen.c1', CASE WHEN ((COALESCE(current_setting('sqlgen.l2', true) = 'true', false) AND LEAST(COUNT(*),1) > 0)) THEN 'true' ELSE 'false' END, true)"
 	if !strings.Contains(get.SQL, want) || strings.Contains(get.SQL, "COUNT(*) = 0") {
 		t.Fatalf("get SQL does not combine the recorded leaf:\n%s", get.SQL)
 	}

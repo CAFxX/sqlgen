@@ -186,6 +186,9 @@ type PipelineOp struct {
 	OnDone       func(rowCount int64, err error)
 	AbortErr     error
 	RowCount     int64
+	// matched is, on the sequential path, the number of rows the statement of a producer matched (RowCount
+	// of a one operation is at most 1): its value is forwarded only when that is exactly one.
+	matched int64
 	// lastID / lastIDKnown: the generated key of an INSERT that ran on the MySQL-family single-round-trip
 	// path (read back in the batch's summary row), or 0 for a statement that generates none. Unknown (false)
 	// where the path has no such value (the $N dialects).
@@ -354,13 +357,15 @@ type RowFuture[T any] struct {
 	ref     *argRef // Arg
 }
 
-// AssertFound requires the query to return 1 row, rolling back with ErrAssertionFailed otherwise.
+// AssertFound requires the query to return a row, rolling back with ErrAssertionFailed otherwise. The row
+// count of a one operation is 0 or 1 whatever its statement matches (the future holds the first row); to
+// count rows, declare the statement kind: many.
 func (f *RowFuture[T]) AssertFound() *RowFuture[T] {
 	f.op.Decorators.AssertRows = 1
 	return f
 }
 
-// AssertRows requires the query to return n rows (0 or 1).
+// AssertRows requires the query to return n rows (0 or 1, see AssertFound).
 func (f *RowFuture[T]) AssertRows(n int64) *RowFuture[T] {
 	f.op.Decorators.AssertRows = n
 	return f
@@ -1546,6 +1551,25 @@ func (p *Pipeline) querySeq(ctx context.Context, op *PipelineOp) (*sql.Rows, *Ma
 	return rows, nil, err
 }
 
+// readRows reads the result of a one operation and returns the number of rows in it. The first row is the
+// future's value; the others are scanned only when the operation has condition columns, which they all have
+// to satisfy.
+func (f *RowFuture[T]) readRows(rows *sql.Rows, sc RowScanner, op *PipelineOp, scan func(RowScanner, *T) error) (n int64, err error) {
+	for ; rows.Next(); n++ {
+		if n > 0 && len(op.Input.ColPreds) == 0 {
+			continue
+		}
+		var item T
+		if err := scan(sc, &item); err != nil {
+			return n, err
+		}
+		if n == 0 {
+			f.val, f.found = item, true
+		}
+	}
+	return n, rows.Err()
+}
+
 // QueueRow queues a single-row ("one") operation on p and returns its *RowFuture[T].
 func QueueRow[T any](
 	p *Pipeline,
@@ -1593,57 +1617,28 @@ func QueueRow[T any](
 			}
 		},
 		ScanWireRows: func(rows *sql.Rows) (int64, error) {
-			var count int64
-			sc := newWireRowScanner(rows, fut.op)
-			for rows.Next() {
-				var item T
-				if err := scan(sc, &item); err != nil {
-					fut.err = err
-					return count, err
-				}
-				if count == 0 {
-					fut.val = item
-					fut.found = true
-				}
-				count++
-			}
-			err := rows.Err()
+			matched, err := fut.readRows(rows, newWireRowScanner(rows, fut.op), fut.op, scan)
 			fut.err = err
-			return count, err
+			return min(matched, 1), err
 		},
 		ExecSeq: func(ctx context.Context, pl *Pipeline, op *PipelineOp) error {
 			if op.countRows || len(op.Input.ColPreds) > 0 {
-				// A producer of a forwarded value, or a statement with condition columns: count (and read)
-				// every row, as the wire paths do.
+				// A producer of a forwarded value, which must know whether it matched one row, or a statement
+				// with condition columns, which every matched row must satisfy.
 				rows, ms, err := pl.querySeq(ctx, op)
 				if err != nil {
 					fut.err = err
 					op.Err = err
 					return err
 				}
-				var count int64
-				sc := newRowScanner(rows, op)
-				for rows.Next() {
-					var item T
-					if err := scan(sc, &item); err != nil {
-						closeRows(rows, ms)
-						fut.err = err
-						op.Err = err
-						return err
-					}
-					if count == 0 {
-						fut.val, fut.found = item, true
-					}
-					count++
-				}
-				err = rows.Err()
+				op.matched, err = fut.readRows(rows, newRowScanner(rows, op), op, scan)
 				closeRows(rows, ms)
 				if err != nil {
 					fut.err = err
 					op.Err = err
 					return err
 				}
-				op.RowCount = count
+				op.RowCount = min(op.matched, 1)
 				return nil
 			}
 			shapeTag := ComputeBatchShapeTag(op.Input.ColMask, op.Input.FlagMask)

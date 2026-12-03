@@ -35,13 +35,26 @@ func (r *mysqlBatchRender) writeOwnGates(gates []BranchGate) {
 
 // writeFailSet writes the statement that records operation i as the first failed guard when it is not
 // already failed, its own gates are open and, for an assertion, the recorded count differs from want.
+// writeCount writes the row count of operation i, op: at most 1 for a one operation, as on the sequential
+// path (see RowFuture.AssertFound).
+func (r *mysqlBatchRender) writeCount(i int, op *PipelineOp) {
+	if op.IsSingleRow {
+		r.b.WriteString("LEAST(@sqlgen_n")
+		r.num(i)
+		r.b.WriteString(",1)")
+		return
+	}
+	r.b.WriteString("@sqlgen_n")
+	r.num(i)
+}
+
 func (r *mysqlBatchRender) writeFailSet(i int, gates []BranchGate, want *int64) {
 	r.b.WriteString("SET @sqlgen_f=IF(@sqlgen_f<0 AND (")
 	r.writeOwnGates(gates)
 	r.b.WriteByte(')')
 	if want != nil {
-		r.b.WriteString(" AND NOT (@sqlgen_n")
-		r.num(i)
+		r.b.WriteString(" AND NOT (")
+		r.writeCount(i, &r.ops[i])
 		r.b.WriteString("<=>")
 		r.b.Write(strconv.AppendInt(r.numBuf[:0], *want, 10))
 		r.b.WriteByte(')')
@@ -503,8 +516,7 @@ func (r *mysqlBatchRender) writeLeaf(c *PipelineCond, i int, op *PipelineOp) err
 	}
 	switch c.kind {
 	case CondRowsEq, CondRowsGt, CondRowsGe, CondRowsLt, CondRowsLe:
-		r.b.WriteString("@sqlgen_n")
-		r.num(i)
+		r.writeCount(i, op)
 		switch c.kind {
 		case CondRowsEq:
 			r.b.WriteByte('=')

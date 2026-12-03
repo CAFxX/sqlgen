@@ -140,8 +140,8 @@ func (p *Pipeline) newRef(op *PipelineOp, lastID bool, value func() (any, bool))
 }
 
 // Arg returns the value of the operation's single result column, forwarded to a later operation of the
-// same pipeline (a parameter declared :name:Arg[T]). The consumer receives it when this operation
-// returned exactly one row; otherwise the consumer fails with an *ArgError (ErrArgUnresolved) when it
+// same pipeline (a parameter declared :name:Arg[T]). The consumer receives it when this operation's
+// statement returned exactly one row (several are ambiguous, though the future holds the first); otherwise the consumer fails with an *ArgError (ErrArgUnresolved) when it
 // runs. The statement must have exactly one output column (RETURNING id:int64, SELECT COUNT(*) AS n:int64).
 func (f *RowFuture[T]) Arg() Arg[T] {
 	if f == nil || f.pl == nil || f.op == nil {
@@ -252,8 +252,8 @@ func resolveRefs(op *PipelineOp) error {
 			continue
 		}
 		v, has := r.value()
-		if r.op.Skipped || r.op.RowCount != 1 || !has {
-			return r.argError(op, r.op.RowCount, !r.op.Skipped)
+		if r.op.Skipped || r.op.RowCount != 1 || r.op.matched > 1 || !has {
+			return r.argError(op, max(r.op.RowCount, r.op.matched), !r.op.Skipped)
 		}
 		op.Args[i] = v
 	}
