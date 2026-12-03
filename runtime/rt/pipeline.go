@@ -149,17 +149,20 @@ type PipelineOp struct {
 	// nRefs is the number of forwarded values among Args (BindForwarded); countRows is set on a producer
 	// whose value is forwarded (RowFuture.Arg): the sequential path then counts every row it returns, so
 	// that "more than one row" is detected as on the single-round-trip paths.
-	nRefs      int
-	countRows  bool
-	StmtID     uint32
-	Desc       *QueryDescriptor
-	Input      RenderInput
-	Decorators OpDecorators
-	ExtraConds []ProducedCond
-	Key        VariantKey
-	FastSlot   *atomic.Pointer[ManagedStmt]
-	SQL        string
-	Args       []any
+	nRefs     int
+	countRows bool
+	// describedAs is the statement text under which the cached parameter types the operation was last
+	// rendered with are kept, "" when it used none or they were described for that flush.
+	describedAs string
+	StmtID      uint32
+	Desc        *QueryDescriptor
+	Input       RenderInput
+	Decorators  OpDecorators
+	ExtraConds  []ProducedCond
+	Key         VariantKey
+	FastSlot    *atomic.Pointer[ManagedStmt]
+	SQL         string
+	Args        []any
 	// CheckSQL, set by renderPipelineBatch (PostgreSQL flavor) on an operation that uses forwarded values,
 	// is a statement the driver must send right before SQL, inside the same batch: it fails with a marked
 	// error (TranslateWireError makes an *ArgError of it) when the operation would run and a forwarded value
@@ -2187,38 +2190,41 @@ func (p *Pipeline) flushWireConn(txOpts *sql.TxOptions, allowPlain bool) (handle
 	}
 	var wireErr error
 	canPipeline := false
+	// send runs the pipeline's operations through exec, a method of pipeliner. A batch that failed because
+	// a parameter description cached before a schema change no longer fits was rolled back as a whole: it
+	// is described again and sent once more.
+	send := func(pipeliner, driverConn any, exec func(ops []PipelineOp) error) {
+		handled = true
+		ops, restore := p.wireOps()
+		for retried := false; ; retried = true {
+			wireErr = nil
+			if prerenders(pipeliner) {
+				wireErr = renderPipelineBatch(p.ctx, paramDescriberOf(driverConn), p.dialect, p.cache, ops)
+			}
+			if wireErr == nil {
+				wireErr = exec(ops)
+			}
+			if !p.cache.dropStaleParamTypes(ops, wireErr) || retried {
+				break
+			}
+			for i := range ops {
+				ops[i].Err = nil
+			}
+		}
+		if !errors.Is(wireErr, ErrWireNotApplicable) {
+			restore()
+		} else {
+			dropCondArgs(ops)
+		}
+	}
 	rawErr := conn.Raw(func(driverConn any) error {
 		canPipeline = wireTxPipelinerOf(driverConn) != nil || wirePipelinerOf(driverConn) != nil
 		if tp := wireTxPipelinerOf(driverConn); tp != nil {
-			handled = true
-			ops, restore := p.wireOps()
-			if prerenders(tp) {
-				wireErr = renderPipelineBatch(p.ctx, paramDescriberOf(driverConn), p.dialect, p.cache, ops)
-			}
-			if wireErr == nil {
-				wireErr = tp.ExecTxPipeline(p.ctx, txOpts, ops)
-			}
-			if !errors.Is(wireErr, ErrWireNotApplicable) {
-				restore()
-			} else {
-				dropCondArgs(ops)
-			}
+			send(tp, driverConn, func(ops []PipelineOp) error { return tp.ExecTxPipeline(p.ctx, txOpts, ops) })
 			return nil
 		}
 		if wp := wirePipelinerOf(driverConn); allowPlain && wp != nil {
-			handled = true
-			ops, restore := p.wireOps()
-			if prerenders(wp) {
-				wireErr = renderPipelineBatch(p.ctx, paramDescriberOf(driverConn), p.dialect, p.cache, ops)
-			}
-			if wireErr == nil {
-				wireErr = wp.ExecPipeline(p.ctx, ops)
-			}
-			if !errors.Is(wireErr, ErrWireNotApplicable) {
-				restore()
-			} else {
-				dropCondArgs(ops)
-			}
+			send(wp, driverConn, func(ops []PipelineOp) error { return wp.ExecPipeline(p.ctx, ops) })
 		}
 		return nil
 	})

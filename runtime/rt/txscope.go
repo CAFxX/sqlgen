@@ -160,7 +160,7 @@ func (s *txScope) observe(tx *sql.Tx, engine Engine, err error) {
 		}
 		return
 	}
-	if IsRetryableTxError(err, false) {
+	if IsRetryableTxError(err, false) || isStaleStatement(err) {
 		s.remember(err)
 	}
 	if !offTx && s.failure.Load() == nil && serverAbortedTx(tx, engine, err) {
@@ -409,7 +409,7 @@ func retryableAttempt(err error, duringCommit bool, own []error) bool {
 		return true
 	}
 	for _, o := range own {
-		if errors.Is(err, o) && IsRetryableTxError(o, duringCommit) {
+		if errors.Is(err, o) && (IsRetryableTxError(o, duringCommit) || isStaleStatement(o)) {
 			return true
 		}
 	}

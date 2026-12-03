@@ -1,0 +1,269 @@
+package integration
+
+// A schema change under a running application must not leave hot statements broken: the statements the
+// runtime prepared on its own initiative (and what the drivers cached for their text) go stale.
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"os"
+	"testing"
+
+	"github.com/CAFxX/sqlgen/integration/myq"
+	"github.com/CAFxX/sqlgen/integration/pgq"
+	"github.com/CAFxX/sqlgen/runtime"
+)
+
+// staleOps is what the schema-change test needs from a generated package.
+type staleOps struct {
+	get      func(ctx context.Context, id int64) error
+	inTx     func(ctx context.Context, opts ...runtime.TxOption) error
+	pipeline func(ctx context.Context, opts ...runtime.TxOption) error
+	userTx   func(ctx context.Context) error // runs the statement in a transaction the caller owns
+	holdView func(ctx context.Context) error // like userTx, but the view is never closed
+	stats    func() runtime.CacheStats
+}
+
+func pgStaleOps(t *testing.T, db *sql.DB) staleOps {
+	q := pgq.New(db)
+	t.Cleanup(func() { _ = q.Close() })
+	get := func(q *pgq.Queries, ctx context.Context) error { _, err := q.GetItem(ctx, 1); return err }
+	var held []*pgq.Queries // views of finished transactions the caller never closed
+	t.Cleanup(func() { held = nil })
+	user := func(ctx context.Context, closeView bool) error {
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback() }()
+		view := q.WithTx(tx)
+		if closeView {
+			defer func() { _ = view.Close() }()
+		} else {
+			held = append(held, view)
+		}
+		if err := get(view, ctx); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	return staleOps{
+		get: func(ctx context.Context, _ int64) error { return get(q, ctx) },
+		inTx: func(ctx context.Context, opts ...runtime.TxOption) error {
+			return q.InTx(ctx, nil, func(q *pgq.Queries) error { return get(q, ctx) }, opts...)
+		},
+		pipeline: func(ctx context.Context, opts ...runtime.TxOption) error {
+			var f *runtime.RowFuture[pgq.Item]
+			if err := q.PipelineTx(ctx, nil, func(p *pgq.Pipeline) error { f = p.GetItem(1); return nil }, opts...); err != nil {
+				return err
+			}
+			_, err := f.Get()
+			return err
+		},
+		userTx:   func(ctx context.Context) error { return user(ctx, true) },
+		holdView: func(ctx context.Context) error { return user(ctx, false) },
+		stats:    q.CacheStats,
+	}
+}
+
+func myStaleOps(t *testing.T, db *sql.DB) staleOps {
+	q := myq.New(db)
+	t.Cleanup(func() { _ = q.Close() })
+	get := func(q *myq.Queries, ctx context.Context) error { _, err := q.GetItem(ctx, 1); return err }
+	var held []*myq.Queries
+	t.Cleanup(func() { held = nil })
+	user := func(ctx context.Context, closeView bool) error {
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback() }()
+		view := q.WithTx(tx)
+		if closeView {
+			defer func() { _ = view.Close() }()
+		} else {
+			held = append(held, view)
+		}
+		if err := get(view, ctx); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	return staleOps{
+		get: func(ctx context.Context, _ int64) error { return get(q, ctx) },
+		inTx: func(ctx context.Context, opts ...runtime.TxOption) error {
+			return q.InTx(ctx, nil, func(q *myq.Queries) error { return get(q, ctx) }, opts...)
+		},
+		pipeline: func(ctx context.Context, opts ...runtime.TxOption) error {
+			var f *runtime.RowFuture[myq.Item]
+			if err := q.PipelineTx(ctx, nil, func(p *myq.Pipeline) error { f = p.GetItem(1); return nil }, opts...); err != nil {
+				return err
+			}
+			_, err := f.Get()
+			return err
+		},
+		userTx:   func(ctx context.Context) error { return user(ctx, true) },
+		holdView: func(ctx context.Context) error { return user(ctx, false) },
+		stats:    q.CacheStats,
+	}
+}
+
+// TestRealEngineSchemaChangeDoesNotBreakHotStatements changes the type of a result column under statements
+// that are prepared and cached, and checks what every way of running them observes afterwards. The pool has
+// one connection, so every step meets the connection that holds the stale state.
+func TestRealEngineSchemaChangeDoesNotBreakHotStatements(t *testing.T) {
+	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
+		ddl, err := sql.Open(e.driver, os.Getenv(e.env))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = ddl.Close() })
+		db.SetMaxOpenConns(2) // one for the statements, one for a promotion inside a transaction
+		db.SetMaxIdleConns(2)
+		setupItems(t, ddl)
+		mustExec(t, ddl, "INSERT INTO sg_items VALUES (1, 1, 'a', 10, 'new')")
+		var ops staleOps
+		if e.isPG() {
+			ops = pgStaleOps(t, db)
+		} else {
+			ops = myStaleOps(t, db)
+		}
+		ctx := ctxT(t)
+		types := [2]string{"TEXT", "VARCHAR(100)"}
+		if e.isMySQL() {
+			types = [2]string{"VARCHAR(120)", "VARCHAR(100)"}
+		}
+		version := 0
+		// change gives the name column another string type. Dropping and adding it works everywhere.
+		change := func() {
+			t.Helper()
+			typ := types[version%2]
+			version++
+			mustExec(t, ddl, "ALTER TABLE sg_items DROP COLUMN name")
+			mustExec(t, ddl, fmt.Sprintf("ALTER TABLE sg_items ADD COLUMN name %s NOT NULL DEFAULT 'a'", typ))
+		}
+		warm := func(step string, run func(context.Context) error) {
+			t.Helper()
+			for i := 0; i < 6; i++ {
+				if err := run(ctx); err != nil {
+					t.Fatalf("%s: warm-up call %d: %v", step, i, err)
+				}
+			}
+		}
+		healthy := func(step string, run func(context.Context) error) {
+			t.Helper()
+			for i := 0; i < 6; i++ {
+				if err := run(ctx); err != nil {
+					t.Fatalf("%s: call %d after the schema change: %v", step, i, err)
+				}
+			}
+		}
+		get := func(ctx context.Context) error { return ops.get(ctx, 1) }
+		inTxRetry := func(ctx context.Context) error { return ops.inTx(ctx, scopeRetry) }
+		pipelineRetry := func(ctx context.Context) error { return ops.pipeline(ctx, scopeRetry) }
+		// CockroachDB plans again after this change (and its DDL is slow): only the other cases run there.
+		replans := e.family == famCockroach
+
+		// Outside a transaction every call succeeds: the stale statement is replaced and the call run again.
+		warm("autocommit", get)
+		change()
+		healthy("autocommit", get)
+
+		if !replans {
+			// A managed transaction with a retry policy runs the attempt again (a pipeline's alike).
+			warm("InTx with retry", inTxRetry)
+			warm("PipelineTx with retry", pipelineRetry)
+			change()
+			healthy("InTx with retry", inTxRetry)
+			healthy("PipelineTx with retry", pipelineRetry)
+
+			// In a transaction the caller owns the error reaches the caller once; the cache is healthy.
+			warm("user transaction", ops.userTx)
+			change()
+			if err := ops.userTx(ctx); err != nil {
+				t.Logf("user transaction: first call after the schema change: %v", err)
+			}
+			healthy("user transaction", ops.userTx)
+			healthy("after a user transaction, autocommit", get)
+		}
+
+		// A prepared statement the server no longer has (a pooler, DEALLOCATE ALL) is stale as well.
+		if e.isPG() {
+			warm("deallocated", get)
+			var conns [2]*sql.Conn
+			for i := range conns {
+				if conns[i], err = db.Conn(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := conns[i].ExecContext(ctx, "DEALLOCATE ALL"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, c := range conns {
+				_ = c.Close()
+			}
+			healthy("deallocated", get)
+		}
+
+		// A view of a finished transaction that was never closed still holds the stale statement.
+		if !replans {
+			warm("unclosed view", ops.holdView)
+			warm("unclosed view, autocommit", get)
+			change()
+			healthy("unclosed view, autocommit", get)
+		}
+		if st := ops.stats(); e.isPG() && st.Invalidations == 0 {
+			t.Fatalf("no statement was invalidated: %+v", st)
+		}
+	})
+}
+
+// TestRealEngineWireParamTypesSurviveASchemaChange widens a column a forwarded value is written to: the
+// single-round-trip path casts the value to the parameter type it had cached, which no longer fits.
+func TestRealEngineWireParamTypesSurviveASchemaChange(t *testing.T) {
+	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
+		if !e.isPG() {
+			t.Skip("only the $N dialect describes parameter types")
+		}
+		setupItems(t, db)
+		narrow := func(typ string, score int64) {
+			mustExec(t, db, "ALTER TABLE sg_items DROP COLUMN score")
+			mustExec(t, db, fmt.Sprintf("ALTER TABLE sg_items ADD COLUMN score %s NOT NULL DEFAULT %d", typ, score))
+		}
+		mustExec(t, db, "INSERT INTO sg_items VALUES (1, 1, 'a', 10, 'new'), (2, 1, 'b', 10, 'two')")
+		q := pgq.New(openWire(t, os.Getenv(e.env), true), runtime.WithWire(runtime.WireRequired))
+		t.Cleanup(func() { _ = q.Close() })
+		ctx := ctxT(t)
+		copyScore := func(p *pgq.Pipeline) { p.FwdSetScore(p.FwdScoreOf(1).Arg(), p.FwdIDsByStatus("two").Arg()) }
+		flush := map[string]func() error{
+			"PipelineTx": func() error {
+				return q.PipelineTx(ctx, nil, func(p *pgq.Pipeline) error { copyScore(p); return nil })
+			},
+			"Flush": func() error {
+				p := q.Pipeline(ctx)
+				copyScore(p)
+				return p.Flush()
+			},
+		}
+		for name, run := range flush {
+			narrow("INT4", 10)
+			// the description cached before the change above is stale too
+			for i := 0; i < 3; i++ {
+				if err := run(); err != nil {
+					t.Fatalf("%s: warm-up %d: %v", name, i, err)
+				}
+			}
+			narrow("BIGINT", 3_000_000_000)
+			for i := 0; i < 2; i++ {
+				if err := run(); err != nil {
+					t.Fatalf("%s: call %d after the column widened: %v", name, i, err)
+				}
+			}
+			var got int64
+			if err := db.QueryRow("SELECT score FROM sg_items WHERE id = 2").Scan(&got); err != nil || got != 3_000_000_000 {
+				t.Fatalf("%s: score = %d, %v", name, got, err)
+			}
+		}
+	})
+}

@@ -2,7 +2,9 @@ package rt
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 )
 
 // paramDescriber is the method set of wire.ParamDescriber: a PostgreSQL-flavor pipeliner that can tell the
@@ -45,6 +47,42 @@ func (c *StmtCache) storeParamTypes(plain string, types []string) {
 		c.paramTypes = make(map[string][]string)
 	}
 	c.paramTypes[plain] = types
+}
+
+// forgetParamTypes drops every cached parameter description (the schema they describe changed); the next
+// flush of each shape describes it again.
+func (c *StmtCache) forgetParamTypes() {
+	c.paramTypesMu.Lock()
+	defer c.paramTypesMu.Unlock()
+	c.paramTypes = nil
+}
+
+// dropStaleParamTypes reports whether the single-round-trip batch ops, which failed with err, may have
+// failed because it cast a value to a parameter type described before a schema change: the server reports a
+// type or data error and descriptions from the cache were used. Those are dropped. The failure rolled the
+// batch back (a failed COMMIT, whose outcome may be unknown, never counts), so it may be sent again.
+func (c *StmtCache) dropStaleParamTypes(ops []PipelineOp, err error) bool {
+	var st interface{ SQLState() string }
+	var commit *CommitError
+	if c == nil || err == nil || errors.As(err, &commit) || errors.Is(err, ErrCommittedResultUnreadable) || !errors.As(err, &st) {
+		return false
+	}
+	if s := st.SQLState(); !isStaleStatement(err) && !strings.HasPrefix(s, "22") && !strings.HasPrefix(s, "42") {
+		return false
+	}
+	stale := false
+	c.paramTypesMu.Lock()
+	defer c.paramTypesMu.Unlock()
+	for i := range ops {
+		if ops[i].Decorators.IsAbort && ops[i].AbortErr != nil && errors.Is(err, ops[i].AbortErr) {
+			return false
+		}
+		if t := ops[i].describedAs; t != "" {
+			delete(c.paramTypes, t)
+			stale = true
+		}
+	}
+	return stale
 }
 
 // hasInsertValues reports whether d is an INSERT whose value list the runtime can gate (a one-row VALUES
@@ -141,6 +179,7 @@ func describeParamTypes(ctx context.Context, d paramDescriber, cache *StmtCache,
 	)
 	for i := range ops {
 		op := &ops[i]
+		op.describedAs = ""
 		if op.NoOp || !op.needsParamTypes() {
 			continue
 		}
@@ -150,7 +189,7 @@ func describeParamTypes(ctx context.Context, d paramDescriber, cache *StmtCache,
 		plain := op.plainSQL()
 		plains[i] = plain
 		if t, ok := cache.lookupParamTypes(plain); ok {
-			types[i] = t
+			types[i], op.describedAs = t, plain
 			continue
 		}
 		if seen == nil {
