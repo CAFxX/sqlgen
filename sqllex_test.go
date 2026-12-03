@@ -126,6 +126,18 @@ func TestTrailingLineCommentsAreEnded(t *testing.T) {
 	}
 }
 
+// A positional ORDER BY after a "--" glued to a parameter is seen: on MySQL that "--" is two minus signs once
+// the parameter is rendered, so the statement gets no projection that would move the column it names.
+func TestPositionalReferenceAfterDashBeforeSlot(t *testing.T) {
+	cs, _, err := lexCompile("mysql", KindMany, "SELECT a:int64, b:int64 FROM t WHERE x = 1 --:p:int64 ORDER BY 2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cs.SelectCols {
+		t.Fatal("the statement got a SelectCols projection although it orders by position")
+	}
+}
+
 // F2b: a condition is read with the same rules as its statement, and its arguments go where the generator
 // put markers, never where the text has a '?' of its own.
 func TestCondLexingMatchesTheServer(t *testing.T) {

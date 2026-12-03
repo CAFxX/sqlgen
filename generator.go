@@ -4412,6 +4412,10 @@ func refersByPosition(lx sqlLexer, s string) bool {
 	depth, itemStart := 0, false
 	prev, prev2 := "", "" // the last two words
 	for i := 0; i < len(s); {
+		if strings.HasPrefix(s[i:], "-- \x00") {
+			i += 2 // "--" right before a slot: on MySQL not a comment once the slot is rendered
+			continue
+		}
 		if j, kind, _ := lx.token(s, i); kind != tokNone {
 			if kind != tokComment {
 				itemStart, prev, prev2 = false, "", prev // a quoted item is not an integer
