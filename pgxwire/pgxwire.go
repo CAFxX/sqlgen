@@ -37,6 +37,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -164,7 +165,7 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, ops []r
 	var (
 		batch pgconn.Batch
 		eqb   pgx.ExtendedQueryBuilder
-		refs  = make([]stmtRef, 0, len(ops)+2)
+		refs  = make([]stmtRef, 0, len(ops)+4) // BEGIN and COMMIT or a savepoint around, two checkSettings
 
 		firstSavepoint string
 	)
@@ -255,9 +256,9 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, ops []r
 	results := make([]*pgconn.Result, 0, len(refs))
 	mrr := pg.ExecBatch(ctx, &batch)
 	for mrr.NextResult() {
-		res := mrr.ResultReader().Read()
+		res, err := readResult(mrr.ResultReader(), refs, len(results))
 		results = append(results, res)
-		if res.Err != nil {
+		if err != nil {
 			break
 		}
 	}
@@ -279,6 +280,48 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, ops []r
 	return nil
 }
 
+// readResult takes the answer to refs[i] off rr. The result is nil for a statement of which only success or
+// failure matters: reading it would only allocate.
+func readResult(rr *pgconn.ResultReader, refs []stmtRef, i int) (*pgconn.Result, error) {
+	if i < len(refs) {
+		switch refs[i].role {
+		case roleOp, roleCond, roleExtraCond:
+		default:
+			if _, err := rr.Close(); err != nil {
+				return &pgconn.Result{Err: err}, err
+			}
+			return nil, nil
+		}
+	}
+	res := collect(rr)
+	return res, res.Err
+}
+
+// collect is rr.Read with one buffer for the values of a row where pgconn allocates each of them.
+func collect(rr *pgconn.ResultReader) *pgconn.Result {
+	res := &pgconn.Result{}
+	for rr.NextRow() {
+		if res.FieldDescriptions == nil {
+			res.FieldDescriptions = slices.Clone(rr.FieldDescriptions())
+		}
+		values := rr.Values()
+		size := 0
+		for _, v := range values {
+			size += len(v)
+		}
+		row, buf := make([][]byte, len(values)), make([]byte, size)
+		for i, v := range values {
+			if v != nil { // NULL stays nil, an empty value does not
+				n := copy(buf, v)
+				row[i], buf = buf[:n:n], buf[n:]
+			}
+		}
+		res.Rows = append(res.Rows, row)
+	}
+	res.CommandTag, res.Err = rr.Close()
+	return res
+}
+
 // fail leaves the connection clean after a failed batch and translates err for the runtime.
 func (c *conn) fail(ctx context.Context, pg *pgconn.PgConn, tx bool, refs []stmtRef, results []*pgconn.Result, err error) error {
 	var pgErr *pgconn.PgError
@@ -296,7 +339,7 @@ func (c *conn) fail(ctx context.Context, pg *pgconn.PgConn, tx bool, refs []stmt
 
 	// Statements are answered in order, so the failed one is the first without a clean result.
 	failed := len(results)
-	if failed > 0 && results[failed-1].Err != nil {
+	if failed > 0 && results[failed-1] != nil && results[failed-1].Err != nil {
 		failed--
 	}
 	switch {

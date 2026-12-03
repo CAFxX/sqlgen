@@ -26,7 +26,7 @@ import (
 const checkSettings = "SELECT 1/(CASE WHEN pg_catalog.current_setting('extra_float_digits')::int >= " +
 	"CASE WHEN pg_catalog.current_setting('server_version_num')::int >= 120000 THEN 1 ELSE 3 END " +
 	"AND pg_catalog.current_setting('bytea_output') IN ('hex', 'escape') " +
-	"AND pg_catalog.current_setting('DateStyle') LIKE 'ISO%' THEN 1 ELSE 0 END)"
+	"AND pg_catalog.current_setting('DateStyle') LIKE 'ISO%' THEN 1 ELSE 0 END) AS s"
 
 const (
 	settingsFailed    = "22012" // the SQLSTATE of checkSettings' own failure
