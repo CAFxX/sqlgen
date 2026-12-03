@@ -334,6 +334,9 @@ func parenthesizeSeekExpr(lx sqlLexer, e string) string {
 	if isPlainName(lx, e) {
 		return e
 	}
+	if lx.endsInLineComment(e) {
+		e += "\n" // the closing parenthesis must not be in the comment
+	}
 	return "(" + e + ")"
 }
 

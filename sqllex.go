@@ -328,6 +328,19 @@ func dollarTag(s string, i int) (string, bool) {
 	return "", false
 }
 
+// endsInLineComment reports whether s ends inside a line comment: text written after it would be in the
+// comment.
+func (lx sqlLexer) endsInLineComment(s string) bool {
+	for i := 0; i < len(s); {
+		end, kind, _ := lx.token(s, i)
+		if kind == tokComment && end == len(s) && s[i] != '/' {
+			return true
+		}
+		i = max(end, i+1)
+	}
+	return false
+}
+
 // skipBlank returns the offset of the first byte of s[i:] that is neither white space nor in a comment.
 func (lx sqlLexer) skipBlank(s string, i int) int {
 	for i < len(s) {

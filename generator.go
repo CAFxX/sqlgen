@@ -1502,6 +1502,11 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 			return fmt.Errorf("statement %s: %w", p.spec.Name, err)
 		} else if kind != tokNone {
 			seg = append(seg, span[i:end]...)
+			if kind == tokComment && end == len(span) && span[i] != '/' {
+				// A line comment that ends the text is ended, so that whatever the runtime writes after the
+				// statement (the next statement of a batch, a guard, a wrapper) is not in the comment.
+				seg = append(seg, '\n')
+			}
 			i = end
 			continue
 		}
@@ -2340,7 +2345,11 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 		cs.Root.Segments = newSegs
 		cs.Root.Slots = newSlots
 		for _, uc := range cs.UncondCols {
-			cs.SelectColExprs = append(cs.SelectColExprs, uc.SQLExpr)
+			e := uc.SQLExpr
+			if parser.lx.endsInLineComment(e) {
+				e += "\n" // the projection writes ", " and the next column after it
+			}
+			cs.SelectColExprs = append(cs.SelectColExprs, e)
 		}
 	}
 

@@ -31,6 +31,7 @@ func checkRenderedPlaceholders(cs *compiledStmt, sd stmtDialect) error {
 	for range cs.TotalTuples {
 		in.TupleLens = append(in.TupleLens, 2)
 	}
+	in.HasSeek = cs.HasSeek
 	for _, c := range cs.Conds {
 		in.ColPreds = append(in.ColPreds, rt.ColPred{SQL: c.Marked, Args: make([]any, len(c.Args))})
 	}
@@ -42,8 +43,10 @@ func checkRenderedPlaceholders(cs *compiledStmt, sd stmtDialect) error {
 	slices.Sort(masks)
 	for _, mask := range slices.Compact(masks) {
 		in.FlagMask = mask
-		q := rt.BuildComposedSQL(desc, &in, rt.DialectQuestion)
-		d := rt.BuildComposedSQL(desc, &in, rt.DialectDollar)
+		// The runtime writes more after the statement (the next statement of a batch, a wrapper): a
+		// placeholder after it must still be one.
+		q := rt.BuildComposedSQL(desc, &in, rt.DialectQuestion) + ";?"
+		d := rt.BuildComposedSQL(desc, &in, rt.DialectDollar) + ";$1"
 		if err := checkPlaceholderReading(cs.lx, sd.style, q, d); err != nil {
 			var on []string
 			for _, f := range cs.Flags {

@@ -109,6 +109,23 @@ func TestStatementLexingMatchesTheServer(t *testing.T) {
 	}
 }
 
+// A line comment never swallows what the runtime writes after a piece of the statement: the next statement of
+// a batch (where the MySQL flavor inlines values: a string with a line break would end the comment and run),
+// the parenthesis around a seek expression.
+func TestTrailingLineCommentsAreEnded(t *testing.T) {
+	_, got, err := lexCompile("mysql", KindExec, "INSERT INTO t (id, body) VALUES (:id:int64, 'x')  # old body = :body:string")
+	if err != nil || !strings.HasSuffix(got, "# old body = :body:string\n") {
+		t.Fatalf("rendered %q, %v: want the comment ended by a line break", got, err)
+	}
+	cs, got, err := lexCompile("postgres", KindMany, "SELECT a -- x\n AS k:int64, b:int64 FROM t WHERE c = :c:int64")
+	if err != nil || len(cs.SelectColExprs) != 2 || !strings.Contains(got, "a -- x\n AS k, b FROM t WHERE c = $1") {
+		t.Fatalf("rendered %q (columns %q), %v", got, cs.SelectColExprs, err)
+	}
+	if got := parenthesizeSeekExpr(lexerFor("mysql"), "a # x"); got != "(a # x\n)" {
+		t.Fatalf("seek expression %q", got)
+	}
+}
+
 // F2b: a condition is read with the same rules as its statement, and its arguments go where the generator
 // put markers, never where the text has a '?' of its own.
 func TestCondLexingMatchesTheServer(t *testing.T) {
