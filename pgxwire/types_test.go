@@ -2,11 +2,14 @@ package pgxwire_test
 
 import (
 	"database/sql"
+	"database/sql/driver"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/CAFxX/sqlgen/runtime"
 	"github.com/CAFxX/sqlgen/runtime/rt"
 	"github.com/CAFxX/sqlgen/runtime/wire"
 )
@@ -188,5 +191,112 @@ func TestResultCountsAndConditionReadBack(t *testing.T) {
 			ops[2].CondSet, ops[3].CondSet = false, false
 		}
 		sameRows(t, k.rows(t, plain), []row{{1, 14}, {2, 22}, {3, 32}})
+	})
+}
+
+// A pipeline reads results in the text format, the plain driver most of these types in the binary one: no
+// session setting that changes the text may change what reaches database/sql, and a pipeline leaves the
+// settings of a transaction it did not begin as they were.
+func TestResultValuesIgnoreSessionSettings(t *testing.T) {
+	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
+		cols := []string{
+			"0.1::float8 + 0.2::float8", "1.0::float4 / 3", "123456789.123456789::float8", "'Infinity'::float8",
+			`'\x005c27ff4142'::bytea`, `''::bytea`,
+			"'2024-03-17 10:11:12.123456+00'::timestamptz", "'1900-01-01 00:00:00+00'::timestamptz",
+			"'2024-03-17 10:11:12.123456'::timestamp", "'2024-03-04'::date",
+			"'1 year 2 mons -3 days 04:05:06.5'::interval", "'h' || chr(233) || 'llo'",
+		}
+		q := "SELECT " + strings.Join(cols, ", ")
+		settings := []string{
+			"extra_float_digits = -15", "bytea_output = 'escape'", "bytea_output = 'base64'", "DateStyle = 'SQL, DMY'",
+			"DateStyle = 'German'", "IntervalStyle = 'iso_8601'", "TimeZone = 'Europe/Amsterdam'",
+			"TimeZone = '<+00:19:32>-00:19:32'", "client_encoding = 'LATIN1'",
+		}
+		ctx := ctxT(t)
+		var conns [2]*sql.Conn // the plain driver's, the pipeline's
+		for i, d := range []*sql.DB{plain, db} {
+			c, err := d.Conn(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			conns[i] = c
+			defer func() {
+				_ = c.Raw(func(any) error { return driver.ErrBadConn }) // its settings must not reach other tests
+				_ = c.Close()
+			}()
+		}
+		for _, setting := range settings {
+			var rejected error
+			for _, c := range conns {
+				if _, err := c.ExecContext(ctx, "RESET ALL"); err != nil {
+					t.Fatal(err)
+				}
+				_, rejected = c.ExecContext(ctx, "SET "+setting)
+			}
+			name, _, _ := strings.Cut(setting, " ")
+			show := func(c *sql.Conn) (v string) {
+				if err := c.QueryRowContext(ctx, "SHOW "+name).Scan(&v); err != nil {
+					t.Fatalf("%s: %v", setting, err)
+				}
+				return v
+			}
+			if rejected == nil { // an engine need not know every setting or value
+				want := make([]any, len(cols))
+				ptrs := make([]any, len(cols))
+				for i := range want {
+					ptrs[i] = &want[i]
+				}
+				if err := conns[0].QueryRowContext(ctx, q).Scan(ptrs...); err != nil {
+					t.Fatalf("%s: plain driver: %v", setting, err)
+				}
+				before := show(conns[1])
+				for _, mode := range []string{"own transaction", "idle connection", "caller's transaction", "caller's transaction, failed assertion"} {
+					var got [][]any
+					ops := []rt.PipelineOp{{SQL: q, HasResultCols: true, Decorators: rt.OpDecorators{AssertRows: -1}, ScanWireRows: readAll(&got, len(cols))}}
+					user := strings.HasPrefix(mode, "caller")
+					failing := strings.HasSuffix(mode, "assertion")
+					if failing {
+						ops = append(ops, rt.PipelineOp{SQL: "WITH _sqlgen_op AS (SELECT 1), _g AS (SELECT CASE WHEN COUNT(*) = 0 THEN 1 ELSE ('sqlgen:assert:' || COUNT(*)::text)::int END FROM _sqlgen_op) SELECT * FROM _g",
+							Decorators: rt.OpDecorators{AssertRows: 0}})
+					}
+					if user {
+						if _, err := conns[1].ExecContext(ctx, "BEGIN"); err != nil {
+							t.Fatal(err)
+						}
+					}
+					var err error
+					if rerr := conns[1].Raw(func(dc any) error {
+						if mode == "own transaction" {
+							err = dc.(wire.TxPipeliner).ExecTxPipeline(ctx, nil, ops)
+						} else {
+							err = dc.(wire.Pipeliner).ExecPipeline(ctx, ops)
+						}
+						return nil
+					}); rerr != nil {
+						t.Fatal(rerr)
+					}
+					var assert *runtime.AssertionError
+					if failing != errors.As(err, &assert) || (!failing && err != nil) {
+						t.Fatalf("%s, %s: %v", setting, mode, err)
+					}
+					if (len(got) == 1) == failing { // a failed batch delivers nothing
+						t.Fatalf("%s, %s: %d rows", setting, mode, len(got))
+					}
+					for i := 0; !failing && i < len(cols); i++ {
+						if !equalValue(got[0][i], want[i]) {
+							t.Errorf("%s, %s: %s: wire %T(%v), plain driver %T(%v)", setting, mode, cols[i], got[0][i], got[0][i], want[i], want[i])
+						}
+					}
+					if now := show(conns[1]); now != before {
+						t.Errorf("%s, %s: the setting is %q after the pipeline, was %q", setting, mode, now, before)
+					}
+					if user {
+						if _, err := conns[1].ExecContext(ctx, "ROLLBACK"); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+			}
+		}
 	})
 }

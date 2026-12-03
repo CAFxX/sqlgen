@@ -37,6 +37,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -129,6 +130,7 @@ const (
 	roleSavepoint // SAVEPOINT before a guarded operation of a user-managed transaction
 	roleRelease   // RELEASE of the first savepoint (and with it every later one)
 	roleCheck     // op.CheckSQL: fails when a forwarded value of the operation is unresolved
+	rolePin       // saves, pins or restores the settings the results depend on (pins.go)
 )
 
 type stmtRef struct {
@@ -141,6 +143,9 @@ type stmtRef struct {
 	// savepoint is, for a roleOp, the savepoint taken right before it (a guarded operation inside a
 	// user-managed transaction), and for roleSavepoint / roleRelease the savepoint's name.
 	savepoint string
+	// restore is, for the rolePin that restores the pinned settings, its SQL: a rollback to a savepoint,
+	// which skips it, runs it too.
+	restore string
 }
 
 func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, ops []rt.PipelineOp) error {
@@ -164,6 +169,7 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, ops []r
 		refs  = make([]stmtRef, 0, len(ops)+2)
 
 		firstSavepoint string
+		restore        string // restores the pinned settings of a transaction the caller began
 	)
 	if tx {
 		begin, err := beginSQL(txOpts)
@@ -172,6 +178,20 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, ops []r
 		}
 		batch.ExecParams(begin, nil, nil, nil, nil)
 		refs = append(refs, stmtRef{role: roleBegin})
+	}
+	pin := func(sql string) {
+		batch.ExecParams(sql, nil, nil, nil, nil)
+		refs = append(refs, stmtRef{role: rolePin})
+	}
+	if slices.ContainsFunc(ops, func(op rt.PipelineOp) bool { return op.WireResult() == rt.WireResultRows }) {
+		p := pinsFor(pg.ParameterStatus("DateStyle"))
+		if userTx {
+			pin(p.save)
+			restore = p.restore
+		}
+		for _, sql := range p.set {
+			pin(sql)
+		}
 	}
 	for i := range ops {
 		op := &ops[i]
@@ -223,6 +243,10 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, ops []r
 		// releasing the first savepoint releases every later one: no subtransaction outlives the batch
 		batch.ExecParams("RELEASE SAVEPOINT "+firstSavepoint, nil, nil, nil, nil)
 		refs = append(refs, stmtRef{role: roleRelease, savepoint: firstSavepoint})
+	}
+	if restore != "" {
+		pin(restore)
+		refs[len(refs)-1].restore = restore
 	}
 	if tx {
 		batch.ExecParams("COMMIT", nil, nil, nil, nil)
@@ -372,23 +396,26 @@ func isGuardError(op *rt.PipelineOp, err error) bool {
 
 // rollbackToSavepoint revives the user-managed transaction a guard failure aborted: it returns to the
 // state right before the failing operation (the work of the operations before it stays) and drops the
-// batch's savepoints. When this fails (a connection error, or an engine that needs a full restart) the
+// batch's savepoints, and restores the settings the batch pinned before the first of them. When this fails (a connection error, or an engine that needs a full restart) the
 // transaction stays aborted and the caller's own rollback handles it; the original error is returned
 // either way.
 func (c *conn) rollbackToSavepoint(ctx context.Context, pg *pgconn.PgConn, savepoint string, refs []stmtRef) {
 	if pg.IsClosed() || pg.TxStatus() == 'I' {
 		return
 	}
-	first := savepoint
+	first, restore := "", ""
 	for _, r := range refs {
-		if r.role == roleSavepoint {
+		if r.role == roleSavepoint && first == "" {
 			first = r.savepoint
-			break
 		}
+		restore += r.restore
+	}
+	if first == "" {
+		first = savepoint
 	}
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	_, _ = pg.Exec(rctx, "ROLLBACK TO SAVEPOINT "+savepoint+"; RELEASE SAVEPOINT "+first).ReadAll()
+	_, _ = pg.Exec(rctx, "ROLLBACK TO SAVEPOINT "+savepoint+"; RELEASE SAVEPOINT "+first+"; "+restore).ReadAll()
 }
 
 func condSQL(id int) string {
