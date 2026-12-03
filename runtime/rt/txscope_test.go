@@ -288,6 +288,123 @@ func TestJoinedScopeThatDoesNotReturnDoomsTheTransaction(t *testing.T) {
 	}
 }
 
+// A statement promoted to a prepared one is prepared on another connection of the pool: its failure is the
+// attempt's own, so a transient one is retried, and it says nothing about the transaction.
+func TestPrepareFailureOnThePoolIsRetriedAndAbortsNothing(t *testing.T) {
+	desc := &QueryDescriptor{StmtID: 7, StmtVerb: VerbUpdate, StaticSQL: wireTxTestDesc.StaticSQL, Segments: wireTxTestDesc.Segments, engine: EnginePostgres}
+	key := MakeVariantKey(7, 0, 0, 0)
+	ctx := context.Background()
+	type call func(db *sql.DB, cache *StmtCache, s *TxStmtCache) error
+	exec := func(db *sql.DB, cache *StmtCache, s *TxStmtCache) error {
+		_, err := cache.Exec(ctx, db, s, true, key, 7, 0, 0, nil, DialectDollar, desc, &RenderInput{})
+		return err
+	}
+	for name, run := range map[string]call{
+		"exec": exec,
+		"query": func(db *sql.DB, cache *StmtCache, s *TxStmtCache) error {
+			rows, ms, err := cache.Query(ctx, db, s, true, key, 7, 0, 0, nil, DialectDollar, desc, &RenderInput{})
+			if err == nil {
+				ReleaseRows(s, EnginePostgres, &rows, &ms)
+			}
+			return err
+		},
+		"query row": func(db *sql.DB, cache *StmtCache, s *TxStmtCache) error {
+			row, ms, err := cache.QueryRow(ctx, db, s, true, key, 7, 0, 0, nil, DialectDollar, desc, &RenderInput{})
+			if err == nil {
+				_ = row.Scan()
+				_ = ms.Release()
+			}
+			return err
+		},
+		"pipeline": func(db *sql.DB, cache *StmtCache, s *TxStmtCache) error {
+			p := NewPipeline(ctx, db, cache, s, true, EnginePostgres)
+			p.QueueExec(7, desc, RenderInput{}, key, nil, nil, nil)
+			return p.Flush()
+		},
+	} {
+		for cause, fault := range map[string]error{"lost connection": io.ErrUnexpectedEOF, "server error": &mockError{msg: "opaque", sqlState: "XX000"}} {
+			t.Run(name+"/"+cause, func(t *testing.T) {
+				cfg := &mockDriverConfig{}
+				db, cache := newWireTxDB(t, cfg)
+				failOnce := func() {
+					cfg.mu.Lock()
+					defer cfg.mu.Unlock()
+					cfg.failPrepare = fault
+				}
+				cfg.prepareHook = func(string) {
+					cfg.mu.Lock()
+					defer cfg.mu.Unlock()
+					if cfg.prepareCalls.Load() > 1 {
+						cfg.failPrepare = nil
+					}
+				}
+				if err := exec(db, cache, nil); err != nil { // seen once: the next use promotes it
+					t.Fatal(err)
+				}
+				failOnce()
+				// a transaction the caller began stays usable, whatever failed on the other connection
+				tx, err := db.BeginTx(ctx, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				s := NewTxStmtCache(tx)
+				if err := run(db, cache, s); !errors.Is(err, fault) {
+					t.Fatalf("prepare failure: %v", err)
+				}
+				if err := exec(db, cache, s); err != nil {
+					t.Fatalf("after it: %v", err)
+				}
+				_ = s.Close()
+				_ = tx.Rollback()
+				if cause != "lost connection" {
+					return
+				}
+				// returned from an InTx attempt, a transient one is retried
+				cfg2 := &mockDriverConfig{}
+				db, cache = newWireTxDB(t, cfg2)
+				if err := exec(db, cache, nil); err != nil {
+					t.Fatal(err)
+				}
+				cfg2.prepareHook = func(string) {
+					cfg2.mu.Lock()
+					defer cfg2.mu.Unlock()
+					cfg2.failPrepare = nil
+					if cfg2.prepareCalls.Load() == 1 {
+						cfg2.failPrepare = fault
+					}
+				}
+				attempts := 0
+				err = RunTxWithRetry(ctx, db, nil, nil, scopeTestRetry, func(s *TxStmtCache) error { attempts++; return run(db, cache, s) })
+				if err != nil || attempts != 2 {
+					t.Fatalf("InTx: err = %v after %d attempts, want a successful retry", err, attempts)
+				}
+			})
+		}
+	}
+}
+
+// The same error value seen twice is judged twice: what it did the first time says nothing about the second.
+func TestRepeatedErrorValueIsStillExamined(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	db.SetMaxOpenConns(1)
+	busy := errors.New("database is locked")
+	err = RunTxWithRetry(context.Background(), db, nil, nil, nil, func(s *TxStmtCache) error {
+		_ = s.Observe(EngineSQLite, busy) // the transaction survived
+		if _, err := s.Tx().Exec("ROLLBACK"); err != nil {
+			t.Fatal(err)
+		}
+		_ = s.Observe(EngineSQLite, busy) // this time it is gone
+		return nil
+	})
+	if !errors.Is(err, ErrTxAborted) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
 // Transactions that ended leave nothing behind in the registry of scopes.
 func TestScopeRegistryIsEmptiedWhenViewsClose(t *testing.T) {
 	cfg := &mockDriverConfig{}

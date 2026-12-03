@@ -1188,7 +1188,7 @@ func (c *StmtCache) Query(
 	}
 	ms, sqlStr, err := c.Resolve(ctx, db, txCache, usePrepared, key, stmtID, shapeTag, batchSize, fastSlot, dialect, desc, in)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, txCache.offTx(desc.dbEngine(), err)
 	}
 	if ms != nil {
 		if txCache != nil {
@@ -1242,7 +1242,7 @@ func (c *StmtCache) QueryRow(
 	}
 	ms, sqlStr, err := c.Resolve(ctx, db, txCache, usePrepared, key, stmtID, shapeTag, batchSize, fastSlot, dialect, desc, in)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, txCache.offTx(desc.dbEngine(), err)
 	}
 	if ms != nil {
 		if txCache != nil {
@@ -1283,7 +1283,7 @@ func (c *StmtCache) Exec(
 	}
 	ms, sqlStr, err := c.Resolve(ctx, db, txCache, usePrepared, key, stmtID, shapeTag, batchSize, fastSlot, dialect, desc, in)
 	if err != nil {
-		return nil, err
+		return nil, txCache.offTx(desc.dbEngine(), err)
 	}
 	if ms != nil {
 		defer func() { _ = ms.Release() }()

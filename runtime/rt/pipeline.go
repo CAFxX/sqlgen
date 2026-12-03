@@ -776,7 +776,7 @@ type pipelineCtxPayload struct {
 	handled bool
 	// declined is the ErrWireNotApplicable error the connection answered instead of running the batch.
 	declined error
-	unsent   bool // the error is of rendering the batch (describing its parameters): nothing of it ran
+	unsent   bool // the error is of rendering the batch: nothing of it was sent
 }
 
 // withPipelineOps attaches ops to ctx for driver-level wire.Pipeliner interception.
@@ -1878,9 +1878,11 @@ func evalGatesGo(gates []BranchGate, condVals map[int]bool) bool {
 // only such errors can ask for a retry, and in a transaction p was given (not one it began itself) they may
 // doom the transaction.
 func (p *Pipeline) dbFailed(err error) error {
-	if isDatabaseError(err) && !p.isAbortError(err) {
-		p.dbErr = err
-		_ = p.txCache.Observe(p.engine, err)
+	if !p.isAbortError(err) {
+		if isDatabaseError(err) {
+			p.dbErr = err
+		}
+		_ = p.txCache.Observe(p.engine, err) // which also looks into a canceled context on SQLite
 	}
 	return err
 }
@@ -2060,7 +2062,7 @@ func (p *Pipeline) flushInTx() error {
 				p.cache.noteWire()
 				if err != nil {
 					if payload.unsent {
-						return err // describing the batch failed, under a savepoint inside a transaction
+						return err // rendering failed (a failed description declines the batch instead)
 					}
 					return p.dbFailed(err)
 				}

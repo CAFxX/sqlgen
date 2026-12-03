@@ -146,29 +146,54 @@ func (tc *TxStmtCache) Observe(engine Engine, err error) error {
 }
 
 func (s *txScope) observe(tx *sql.Tx, engine Engine, err error) {
-	if s.private || !isDatabaseError(err) {
+	if s.private {
 		return
 	}
-	if IsRetryableTxError(err, false) && !s.remember(err) {
-		return // already seen on its way up
+	var off *offTxError
+	offTx := errors.As(err, &off)
+	if !isDatabaseError(err) {
+		// SQLite rolls the whole transaction back when it interrupts a write, and the driver reports the
+		// context's error: only SQLite can say. (The server drivers close the connection or keep the failed
+		// transaction open, so a later statement cannot run outside it.)
+		if engine == EngineSQLite && !offTx && isContextError(err) && s.failure.Load() == nil && sqliteRolledBack(tx) {
+			s.fail(err, true)
+		}
+		return
 	}
-	if s.failure.Load() == nil && serverAbortedTx(tx, engine, err) {
+	if IsRetryableTxError(err, false) {
+		s.remember(err)
+	}
+	if !offTx && s.failure.Load() == nil && serverAbortedTx(tx, engine, err) {
 		s.fail(err, true)
 	}
 }
 
-// remember adds err to the scope's own errors; false when it is the latest one already.
-func (s *txScope) remember(err error) bool {
+// offTxError is the failure of a database call made for a statement of a transaction on another connection of
+// the pool (preparing it): the attempt's own, retried if transient, and no news about the transaction.
+type offTxError struct{ err error }
+
+func (e *offTxError) Error() string { return e.err.Error() }
+func (e *offTxError) Unwrap() error { return e.err }
+
+// offTx records err, the failure to prepare a statement for tc's transaction; tc may be nil.
+func (tc *TxStmtCache) offTx(engine Engine, err error) error {
+	if tc == nil {
+		return err
+	}
+	return tc.Observe(engine, &offTxError{err})
+}
+
+// remember adds err to the scope's own errors, unless it is the latest one already.
+func (s *txScope) remember(err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if n := len(s.own); n > 0 && sameError(s.own[n-1], err) {
-		return false
+		return
 	}
 	if len(s.own) == maxOwnErrors {
 		s.own = append(s.own[:0], s.own[1:]...)
 	}
 	s.own = append(s.own, err)
-	return true
 }
 
 func (s *txScope) ownErrors() []error {
@@ -183,16 +208,19 @@ func sameError(a, b error) bool {
 }
 
 // isDatabaseError reports whether err, returned by one of sqlgen's database calls, can be the database's: not
-// an empty result, a use of a finished transaction, a canceled context (the driver closes a connection it
-// had to interrupt), database/sql's own complaint about arguments and scan destinations (whose text quotes
+// an empty result, a use of a finished transaction, a canceled context (see observe), database/sql's own complaint about arguments and scan destinations (whose text quotes
 // data) or one of the runtime's verdicts (a refusal, a failed assertion, an unresolved argument).
 func isDatabaseError(err error) bool {
 	if err == nil || errors.Is(err, sql.ErrNoRows) || errors.Is(err, sql.ErrTxDone) ||
-		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		isContextError(err) ||
 		errors.Is(err, ErrTxRollbackOnly) || errors.Is(err, ErrAssertionFailed) || errors.Is(err, ErrArgUnresolved) {
 		return false
 	}
 	return !strings.HasPrefix(err.Error(), "sql: ")
+}
+
+func isContextError(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
 func isConnectionError(err error) bool {
