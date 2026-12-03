@@ -35,9 +35,9 @@ func checkRenderedPlaceholders(cs *compiledStmt, sd stmtDialect) error {
 	for _, c := range cs.Conds {
 		in.ColPreds = append(in.ColPreds, rt.ColPred{SQL: c.Marked, Args: make([]any, len(c.Args))})
 	}
-	all := uint64(1)<<len(cs.Flags) - 1
+	all := uint64(1)<<len(cs.Blocks) - 1
 	masks := []uint64{0, all}
-	for _, f := range cs.Flags {
+	for _, f := range cs.Blocks {
 		masks = append(masks, uint64(1)<<f.Bit, all&^(uint64(1)<<f.Bit))
 	}
 	slices.Sort(masks)
@@ -49,9 +49,9 @@ func checkRenderedPlaceholders(cs *compiledStmt, sd stmtDialect) error {
 		d := rt.BuildComposedSQL(desc, &in, rt.DialectDollar) + ";$1"
 		if err := checkPlaceholderReading(cs.lx, sd.style, q, d); err != nil {
 			var on []string
-			for _, f := range cs.Flags {
+			for _, f := range cs.Blocks {
 				if mask&(uint64(1)<<f.Bit) != 0 {
-					on = append(on, f.RawName)
+					on = append(on, f.Name)
 				}
 			}
 			state := "with no optional block"

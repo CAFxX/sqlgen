@@ -55,22 +55,21 @@ func (a *pgqAPI) ByIDs(ctx context.Context, ids []int64) ([]item, error) {
 	r, err := a.q.ItemsByIDs(ctx, ids)
 	return fromItemsPgq(r), err
 }
-func toSearchParamsPgq(s searchArgs) pgq.SearchItemsParams {
-	p := pgq.SearchItemsParams{MinScore: s.MinScore}
+func searchOptsPgq(s searchArgs) (opts []pgq.SearchItemsOption) {
 	if s.OrgID != nil {
-		p.FilterOrg, p.OrgID = true, *s.OrgID
+		opts = append(opts, pgq.FilterOrg(*s.OrgID))
 	}
 	if s.Statuses != nil {
-		p.FilterStatuses, p.Statuses = true, s.Statuses
+		opts = append(opts, pgq.FilterStatuses(s.Statuses))
 	}
 	if s.NamePrefix != nil {
-		p.FilterNamePrefix, p.NameLike = true, *s.NamePrefix+"%"
+		opts = append(opts, pgq.FilterNamePrefix(*s.NamePrefix+"%"))
 	}
-	return p
+	return opts
 }
 
 func (a *pgqAPI) Search(ctx context.Context, s searchArgs) ([]item, error) {
-	r, err := a.q.SearchItems(ctx, toSearchParamsPgq(s))
+	r, err := a.q.SearchItems(ctx, s.MinScore, searchOptsPgq(s)...)
 	return fromItemsPgq(r), err
 }
 
@@ -78,7 +77,7 @@ func (a *pgqAPI) Search(ctx context.Context, s searchArgs) ([]item, error) {
 // transaction-scoped statement cache).
 func (a *pgqAPI) ReadInTx(ctx context.Context, s searchArgs, idl []int64) (found, byID []item, err error) {
 	err = a.q.InTx(ctx, nil, func(q *pgq.Queries) error {
-		r1, err := q.SearchItems(ctx, toSearchParamsPgq(s))
+		r1, err := q.SearchItems(ctx, s.MinScore, searchOptsPgq(s)...)
 		if err != nil {
 			return err
 		}

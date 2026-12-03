@@ -55,17 +55,23 @@ func (s *PortalService) Close() error {
 	return s.q.Close()
 }
 
-// SearchDirectory executes a dynamic multi-facet member search with all unconditional columns
-// (plus optional joined organization details if WithOrgDetails is true).
-func (s *PortalService) SearchDirectory(ctx context.Context, p SearchMembersParams) ([]MemberRow, error) {
-	return s.q.SearchMembers(ctx, p)
+// SearchDirectory executes a dynamic multi-facet member search with all unconditional columns; opts turn on
+// the filters (WithRole, WithStatuses, WithMinScore) and the joined organization details (WithOrgDetails).
+func (s *PortalService) SearchDirectory(ctx context.Context, orgID int64, opts ...SearchMembersOption) ([]MemberRow, error) {
+	return s.q.SearchMembers(ctx, orgID, opts...)
 }
 
 // SearchDirectoryCompact executes a dynamic multi-facet member search projecting only
-// (id, email, role, status) via the SelectCols bitmask, leaving unrequested fields zero-valued.
-func (s *PortalService) SearchDirectoryCompact(ctx context.Context, p SearchMembersParams) ([]MemberRow, error) {
-	p.SelectCols = CompactMemberCols
-	return s.q.SearchMembers(ctx, p)
+// (id, email, role, status) via the column mask option, leaving unrequested fields zero-valued. Column masks
+// among opts are ignored: masks add up, and this method's projection is fixed.
+func (s *PortalService) SearchDirectoryCompact(ctx context.Context, orgID int64, opts ...SearchMembersOption) ([]MemberRow, error) {
+	compact := []SearchMembersOption{CompactMemberCols}
+	for _, o := range opts {
+		if _, isCols := o.(SearchMembersCols); !isCols {
+			compact = append(compact, o)
+		}
+	}
+	return s.q.SearchMembers(ctx, orgID, compact...)
 }
 
 // FetchAllMembersPaginated walks all pages of an organization's members using composite keyset

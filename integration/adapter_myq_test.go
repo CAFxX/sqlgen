@@ -55,22 +55,21 @@ func (a *myqAPI) ByIDs(ctx context.Context, ids []int64) ([]item, error) {
 	r, err := a.q.ItemsByIDs(ctx, ids)
 	return fromItemsMyq(r), err
 }
-func toSearchParamsMyq(s searchArgs) myq.SearchItemsParams {
-	p := myq.SearchItemsParams{MinScore: s.MinScore}
+func searchOptsMyq(s searchArgs) (opts []myq.SearchItemsOption) {
 	if s.OrgID != nil {
-		p.FilterOrg, p.OrgID = true, *s.OrgID
+		opts = append(opts, myq.FilterOrg(*s.OrgID))
 	}
 	if s.Statuses != nil {
-		p.FilterStatuses, p.Statuses = true, s.Statuses
+		opts = append(opts, myq.FilterStatuses(s.Statuses))
 	}
 	if s.NamePrefix != nil {
-		p.FilterNamePrefix, p.NameLike = true, *s.NamePrefix+"%"
+		opts = append(opts, myq.FilterNamePrefix(*s.NamePrefix+"%"))
 	}
-	return p
+	return opts
 }
 
 func (a *myqAPI) Search(ctx context.Context, s searchArgs) ([]item, error) {
-	r, err := a.q.SearchItems(ctx, toSearchParamsMyq(s))
+	r, err := a.q.SearchItems(ctx, s.MinScore, searchOptsMyq(s)...)
 	return fromItemsMyq(r), err
 }
 
@@ -78,7 +77,7 @@ func (a *myqAPI) Search(ctx context.Context, s searchArgs) ([]item, error) {
 // transaction-scoped statement cache).
 func (a *myqAPI) ReadInTx(ctx context.Context, s searchArgs, idl []int64) (found, byID []item, err error) {
 	err = a.q.InTx(ctx, nil, func(q *myq.Queries) error {
-		r1, err := q.SearchItems(ctx, toSearchParamsMyq(s))
+		r1, err := q.SearchItems(ctx, s.MinScore, searchOptsMyq(s)...)
 		if err != nil {
 			return err
 		}

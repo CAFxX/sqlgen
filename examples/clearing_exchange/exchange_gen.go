@@ -328,7 +328,7 @@ type OpenOrderRow struct {
 
 // RiskPositionView is a row of the statements that return it. A field the call did not fill holds its zero value:
 // a column left out of the call's SelectCols mask.
-// A column of an optional block (DeltaBps, GammaBps, FirmName, RegulatorCode) is filled only when the flag of its block is true.
+// A column of an optional block (DeltaBps, GammaBps, FirmName, RegulatorCode) is filled only when the call passes the option of its block.
 type RiskPositionView struct {
 	PositionID         int64
 	FirmID             int64
@@ -823,9 +823,8 @@ func GetMarginAccountQuery(firmID int64, accountID int64, selectCols ...GetMargi
 	return rt.NewQuery(descGetMarginAccount, in, p, expandGetMarginAccountArgs)
 }
 
-func scanGetMarginAccountRow(scanner interface{ Scan(...any) error }, dst *MarginAccount, colMask uint64, p paramsGetMarginAccount) error {
+func scanGetMarginAccountRow(scanner interface{ Scan(...any) error }, dst *MarginAccount, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item MarginAccount
 	var scanBuf [8]any
 	scanCount := 0
@@ -896,7 +895,7 @@ func (q *Queries) GetMarginAccount(ctx context.Context, firmID int64, accountID 
 		return zero, err
 	}
 	var item MarginAccount
-	err = q.txCache.Observe(sqlEngine, scanGetMarginAccountRow(sqlRow, &item, colMask, p))
+	err = q.txCache.Observe(sqlEngine, scanGetMarginAccountRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -922,7 +921,7 @@ func (pl *Pipeline) GetMarginAccount(firmID int64, accountID int64, selectCols .
 		slot = &pl.q.fastSlots[2]
 	}
 	fut := rt.QueueRow(pl.p, descGetMarginAccount.StmtID, descGetMarginAccount, in, vk, rt.FastSlot(colMask, slot), argBuf, expandErr,
-		func(rs rt.RowScanner, dst *MarginAccount) error { return scanGetMarginAccountRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *MarginAccount) error { return scanGetMarginAccountRow(rs, dst, colMask) },
 	)
 	return (*runtime.RowFuture[MarginAccount])(fut)
 }
@@ -1021,9 +1020,8 @@ func GetAccountCollateralCentsQuery(firmID int64, accountID int64) runtime.Query
 	return rt.NewQuery(descGetAccountCollateralCents, in, p, expandGetAccountCollateralCentsArgs)
 }
 
-func scanGetAccountCollateralCentsRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64, p paramsGetAccountCollateralCents) error {
+func scanGetAccountCollateralCentsRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item int64
 	scanDest := [1]any{&item}
 	scanSlice := scanDest[:1]
@@ -1054,7 +1052,7 @@ func (q *Queries) GetAccountCollateralCents(ctx context.Context, firmID int64, a
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.Observe(sqlEngine, scanGetAccountCollateralCentsRow(sqlRow, &item, colMask, p))
+	err = q.txCache.Observe(sqlEngine, scanGetAccountCollateralCentsRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1079,7 +1077,7 @@ func (pl *Pipeline) GetAccountCollateralCents(firmID int64, accountID int64) *ru
 		slot = &pl.q.fastSlots[3]
 	}
 	fut := rt.QueueRow(pl.p, descGetAccountCollateralCents.StmtID, descGetAccountCollateralCents, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *int64) error { return scanGetAccountCollateralCentsRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *int64) error { return scanGetAccountCollateralCentsRow(rs, dst, colMask) },
 	)
 	return (*runtime.RowFuture[int64])(fut)
 }
@@ -1296,9 +1294,8 @@ func computeIngestOrdersKey(p paramsIngestOrders) (rt.VariantKey, uint64, uint64
 	return vk, colMask, flagMask, approxArgs
 }
 
-func scanIngestOrdersRow(scanner interface{ Scan(...any) error }, dst *OrderAck, colMask uint64, p paramsIngestOrders) error {
+func scanIngestOrdersRow(scanner interface{ Scan(...any) error }, dst *OrderAck, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item OrderAck
 	var scanBuf [6]any
 	scanCount := 0
@@ -1348,6 +1345,9 @@ func (q *Queries) IngestOrders(ctx context.Context, rows []OrderSubmission, epoc
 		EpochSeq:   epochSeq,
 		SelectCols: rt.OrCols(selectCols),
 	}
+	if err := rt.CheckCols("IngestOrders", uint64(p.SelectCols), uint64(IngestOrdersColsAll)); err != nil {
+		return nil, err
+	}
 	_, colMask, flagMask, _ := computeIngestOrdersKey(p)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 9)
 	firstChunk := q.cache.PlanBatchChunk(descIngestOrders.StmtID, colMask, flagMask, totalRows, maxRows, false)
@@ -1386,6 +1386,10 @@ func (q *Queries) IngestOrdersSeq(ctx context.Context, rows []OrderSubmission, e
 			Rows:       rows,
 			EpochSeq:   epochSeq,
 			SelectCols: rt.OrCols(selectCols),
+		}
+		if err := rt.CheckCols("IngestOrders", uint64(p.SelectCols), uint64(IngestOrdersColsAll)); err != nil {
+			yield(zero, err)
+			return
 		}
 		var sortedIdx *[]int
 		if !isOrderSubmissionSorted(rows) {
@@ -1443,7 +1447,7 @@ func (q *Queries) IngestOrdersSeq(ctx context.Context, rows []OrderSubmission, e
 			}
 			var item OrderAck
 			for sqlRows.Next() {
-				if err := scanIngestOrdersRow(sqlRows, &item, colMask, chunkP); err != nil {
+				if err := scanIngestOrdersRow(sqlRows, &item, colMask); err != nil {
 					rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 					yield(zero, err)
 					return
@@ -1486,7 +1490,7 @@ func (pl *Pipeline) IngestOrders(rows []OrderSubmission, epochSeq int64, selectC
 		TupleLens: tupleLensBuf[:],
 	}
 	fut := rt.QueueSlice(pl.p, descIngestOrders.StmtID, descIngestOrders, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *OrderAck) error { return scanIngestOrdersRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *OrderAck) error { return scanIngestOrdersRow(rs, dst, colMask) },
 	)
 	return (*runtime.SliceFuture[OrderAck])(fut)
 }
@@ -1639,9 +1643,8 @@ func computeCancelOrdersByIDsKey(p paramsCancelOrdersByIDs) (rt.VariantKey, uint
 	return vk, colMask, flagMask, approxArgs
 }
 
-func scanCancelOrdersByIDsRow(scanner interface{ Scan(...any) error }, dst *OrderAck, colMask uint64, p paramsCancelOrdersByIDs) error {
+func scanCancelOrdersByIDsRow(scanner interface{ Scan(...any) error }, dst *OrderAck, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item OrderAck
 	var scanBuf [6]any
 	scanCount := 0
@@ -1689,6 +1692,9 @@ func (q *Queries) CancelOrdersByIDs(ctx context.Context, cancelSeq int64, firmID
 		OrderIDs:   orderIDs,
 		SelectCols: rt.OrCols(selectCols),
 	}
+	if err := rt.CheckCols("CancelOrdersByIDs", uint64(p.SelectCols), uint64(CancelOrdersByIDsColsAll)); err != nil {
+		return nil, err
+	}
 	_, colMask, flagMask, _ := computeCancelOrdersByIDsKey(p)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 2, 1)
 	firstChunk := q.cache.PlanBatchChunk(descCancelOrdersByIDs.StmtID, colMask, flagMask, totalRows, maxRows, false)
@@ -1729,6 +1735,10 @@ func (q *Queries) CancelOrdersByIDsSeq(ctx context.Context, cancelSeq int64, fir
 			FirmID:     firmID,
 			OrderIDs:   orderIDs,
 			SelectCols: rt.OrCols(selectCols),
+		}
+		if err := rt.CheckCols("CancelOrdersByIDs", uint64(p.SelectCols), uint64(CancelOrdersByIDsColsAll)); err != nil {
+			yield(zero, err)
+			return
 		}
 		var sortedIdx *[]int
 		if !isint64AscSorted(orderIDs) {
@@ -1779,7 +1789,7 @@ func (q *Queries) CancelOrdersByIDsSeq(ctx context.Context, cancelSeq int64, fir
 			}
 			var item OrderAck
 			for sqlRows.Next() {
-				if err := scanCancelOrdersByIDsRow(sqlRows, &item, colMask, chunkP); err != nil {
+				if err := scanCancelOrdersByIDsRow(sqlRows, &item, colMask); err != nil {
 					rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 					yield(zero, err)
 					return
@@ -1820,7 +1830,7 @@ func (pl *Pipeline) CancelOrdersByIDs(cancelSeq int64, firmID int64, orderIDs []
 		SliceLens: sliceLensBuf[:],
 	}
 	fut := rt.QueueSlice(pl.p, descCancelOrdersByIDs.StmtID, descCancelOrdersByIDs, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *OrderAck) error { return scanCancelOrdersByIDsRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *OrderAck) error { return scanCancelOrdersByIDsRow(rs, dst, colMask) },
 	)
 	return (*runtime.SliceFuture[OrderAck])(fut)
 }
@@ -1980,9 +1990,8 @@ func ListOpenOrdersForSymbolQuery(symbol string, side string, limit int64, selec
 	return rt.NewQuery(descListOpenOrdersForSymbol, in, p, expandListOpenOrdersForSymbolArgs)
 }
 
-func scanListOpenOrdersForSymbolRow(scanner interface{ Scan(...any) error }, dst *OpenOrderRow, colMask uint64, p paramsListOpenOrdersForSymbol) error {
+func scanListOpenOrdersForSymbolRow(scanner interface{ Scan(...any) error }, dst *OpenOrderRow, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item OpenOrderRow
 	var scanBuf [8]any
 	scanCount := 0
@@ -2063,7 +2072,7 @@ func (q *Queries) ListOpenOrdersForSymbolSeq(ctx context.Context, symbol string,
 		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item OpenOrderRow
 		for sqlRows.Next() {
-			if err := scanListOpenOrdersForSymbolRow(sqlRows, &item, colMask, p); err != nil {
+			if err := scanListOpenOrdersForSymbolRow(sqlRows, &item, colMask); err != nil {
 				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
@@ -2100,7 +2109,7 @@ func (pl *Pipeline) ListOpenOrdersForSymbol(symbol string, side string, limit in
 	}
 	fut := rt.QueueSlice(pl.p, descListOpenOrdersForSymbol.StmtID, descListOpenOrdersForSymbol, in, vk, rt.FastSlot(colMask, slot), argBuf, expandErr,
 		func(rs rt.RowScanner, dst *OpenOrderRow) error {
-			return scanListOpenOrdersForSymbolRow(rs, dst, colMask, p)
+			return scanListOpenOrdersForSymbolRow(rs, dst, colMask)
 		},
 	)
 	return (*runtime.SliceFuture[OpenOrderRow])(fut)
@@ -2765,12 +2774,40 @@ func (pl *Pipeline) PurgeExpiredLocks() *runtime.ExecFuture {
 	return (*runtime.ExecFuture)(fut)
 }
 
-type EligibleAccountsSubqueryParams struct {
+type paramsEligibleAccountsSubquery struct {
 	FirmIDs           []int64
 	RequiredStatus    string
 	MinMarginRatioBps int64
-	RequireKyc        bool
-	MinMarginRatio    bool
+	blocks            uint64
+}
+
+// EligibleAccountsSubqueryOption is an option of EligibleAccountsSubquery: it switches on one optional block of its SQL, with the block's values.
+// Its values are made by RequireKYC, WithMinMarginRatio. A block without its option is
+// off. Passing a block twice, or a nil option, fails the call with runtime.ErrInvalidArgument.
+type EligibleAccountsSubqueryOption interface {
+	isEligibleAccountsSubqueryOption()
+}
+
+// newParamsEligibleAccountsSubquery returns p with the options of a call of EligibleAccountsSubquery applied.
+func newParamsEligibleAccountsSubquery(p paramsEligibleAccountsSubquery, opts []EligibleAccountsSubqueryOption) (paramsEligibleAccountsSubquery, error) {
+	for _, opt_ := range opts {
+		switch o_ := opt_.(type) {
+		case block_RequireKYC:
+			if p.blocks&(1<<0) != 0 {
+				return p, rt.InvalidArgument("EligibleAccountsSubquery: option RequireKYC is passed twice")
+			}
+			p.blocks |= 1 << 0
+		case block_WithMinMarginRatio:
+			if p.blocks&(1<<1) != 0 {
+				return p, rt.InvalidArgument("EligibleAccountsSubquery: option WithMinMarginRatio is passed twice")
+			}
+			p.blocks |= 1 << 1
+			p.MinMarginRatioBps = o_.minMarginRatioBps_
+		default:
+			return p, rt.InvalidArgument("EligibleAccountsSubquery: nil option, or a value no option constructor of this package made")
+		}
+	}
+	return p, nil
 }
 
 var descEligibleAccountsSubquery = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
@@ -2796,7 +2833,7 @@ var descEligibleAccountsSubquery = rt.RegisterDescriptor(sqlEngine, &rt.QueryDes
 	NumSlices: 1,
 })
 
-func expandEligibleAccountsSubqueryParams(dst *[]any, dialect rt.Dialect, p EligibleAccountsSubqueryParams) error {
+func expandEligibleAccountsSubqueryParams(dst *[]any, dialect rt.Dialect, p paramsEligibleAccountsSubquery) error {
 	_ = dialect
 	_ = p
 	if len(p.FirmIDs) == 0 {
@@ -2816,28 +2853,22 @@ func expandEligibleAccountsSubqueryParams(dst *[]any, dialect rt.Dialect, p Elig
 		rt.ReleaseIndices(idxBuf)
 	}
 	*dst = append(*dst, p.RequiredStatus)
-	if p.RequireKyc {
+	if p.blocks&(1<<0) != 0 {
 	}
-	if p.MinMarginRatio {
+	if p.blocks&(1<<1) != 0 {
 		*dst = append(*dst, p.MinMarginRatioBps)
 	}
 	return nil
 }
 
 func expandEligibleAccountsSubqueryArgs(dst *[]any, dialect rt.Dialect, params any) error {
-	return expandEligibleAccountsSubqueryParams(dst, dialect, params.(EligibleAccountsSubqueryParams))
+	return expandEligibleAccountsSubqueryParams(dst, dialect, params.(paramsEligibleAccountsSubquery))
 }
 
-func computeEligibleAccountsSubqueryKey(p EligibleAccountsSubqueryParams) (rt.VariantKey, uint64, uint64, int) {
+func computeEligibleAccountsSubqueryKey(p paramsEligibleAccountsSubquery) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	var flagMask uint64
-	if p.RequireKyc {
-		flagMask |= 1 << 0
-	}
-	if p.MinMarginRatio {
-		flagMask |= 1 << 1
-	}
+	flagMask := p.blocks
 	var orderSpec rt.Order
 	var hasSeek bool
 	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
@@ -2850,7 +2881,14 @@ func computeEligibleAccountsSubqueryKey(p EligibleAccountsSubqueryParams) (rt.Va
 }
 
 // EligibleAccountsSubqueryQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func EligibleAccountsSubqueryQuery(p EligibleAccountsSubqueryParams) runtime.Query {
+func EligibleAccountsSubqueryQuery(firmIDs []int64, requiredStatus string, opts ...EligibleAccountsSubqueryOption) runtime.Query {
+	p, optErr := newParamsEligibleAccountsSubquery(paramsEligibleAccountsSubquery{
+		FirmIDs:        firmIDs,
+		RequiredStatus: requiredStatus,
+	}, opts)
+	if optErr != nil {
+		return rt.NewInvalidQuery(optErr)
+	}
 	_, colMask, flagMask, _ := computeEligibleAccountsSubqueryKey(p)
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = len(p.FirmIDs)
@@ -2862,11 +2900,39 @@ func EligibleAccountsSubqueryQuery(p EligibleAccountsSubqueryParams) runtime.Que
 	return rt.NewQuery(descEligibleAccountsSubquery, in, p, expandEligibleAccountsSubqueryArgs)
 }
 
-type ActiveInstrumentsSubqueryParams struct {
-	AssetClasses   []string
-	MaxHaircutBps  int64
-	OnlyMarginable bool
-	MaxHaircut     bool
+type paramsActiveInstrumentsSubquery struct {
+	AssetClasses  []string
+	MaxHaircutBps int64
+	blocks        uint64
+}
+
+// ActiveInstrumentsSubqueryOption is an option of ActiveInstrumentsSubquery: it switches on one optional block of its SQL, with the block's values.
+// Its values are made by OnlyMarginable, WithMaxHaircut. A block without its option is
+// off. Passing a block twice, or a nil option, fails the call with runtime.ErrInvalidArgument.
+type ActiveInstrumentsSubqueryOption interface {
+	isActiveInstrumentsSubqueryOption()
+}
+
+// newParamsActiveInstrumentsSubquery returns p with the options of a call of ActiveInstrumentsSubquery applied.
+func newParamsActiveInstrumentsSubquery(p paramsActiveInstrumentsSubquery, opts []ActiveInstrumentsSubqueryOption) (paramsActiveInstrumentsSubquery, error) {
+	for _, opt_ := range opts {
+		switch o_ := opt_.(type) {
+		case block_OnlyMarginable:
+			if p.blocks&(1<<0) != 0 {
+				return p, rt.InvalidArgument("ActiveInstrumentsSubquery: option OnlyMarginable is passed twice")
+			}
+			p.blocks |= 1 << 0
+		case block_WithMaxHaircut:
+			if p.blocks&(1<<1) != 0 {
+				return p, rt.InvalidArgument("ActiveInstrumentsSubquery: option WithMaxHaircut is passed twice")
+			}
+			p.blocks |= 1 << 1
+			p.MaxHaircutBps = o_.maxHaircutBps_
+		default:
+			return p, rt.InvalidArgument("ActiveInstrumentsSubquery: nil option, or a value no option constructor of this package made")
+		}
+	}
+	return p, nil
 }
 
 var descActiveInstrumentsSubquery = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
@@ -2891,7 +2957,7 @@ var descActiveInstrumentsSubquery = rt.RegisterDescriptor(sqlEngine, &rt.QueryDe
 	NumSlices: 1,
 })
 
-func expandActiveInstrumentsSubqueryParams(dst *[]any, dialect rt.Dialect, p ActiveInstrumentsSubqueryParams) error {
+func expandActiveInstrumentsSubqueryParams(dst *[]any, dialect rt.Dialect, p paramsActiveInstrumentsSubquery) error {
 	_ = dialect
 	_ = p
 	if len(p.AssetClasses) == 0 {
@@ -2910,28 +2976,22 @@ func expandActiveInstrumentsSubqueryParams(dst *[]any, dialect rt.Dialect, p Act
 		}
 		rt.ReleaseIndices(idxBuf)
 	}
-	if p.OnlyMarginable {
+	if p.blocks&(1<<0) != 0 {
 	}
-	if p.MaxHaircut {
+	if p.blocks&(1<<1) != 0 {
 		*dst = append(*dst, p.MaxHaircutBps)
 	}
 	return nil
 }
 
 func expandActiveInstrumentsSubqueryArgs(dst *[]any, dialect rt.Dialect, params any) error {
-	return expandActiveInstrumentsSubqueryParams(dst, dialect, params.(ActiveInstrumentsSubqueryParams))
+	return expandActiveInstrumentsSubqueryParams(dst, dialect, params.(paramsActiveInstrumentsSubquery))
 }
 
-func computeActiveInstrumentsSubqueryKey(p ActiveInstrumentsSubqueryParams) (rt.VariantKey, uint64, uint64, int) {
+func computeActiveInstrumentsSubqueryKey(p paramsActiveInstrumentsSubquery) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	var flagMask uint64
-	if p.OnlyMarginable {
-		flagMask |= 1 << 0
-	}
-	if p.MaxHaircut {
-		flagMask |= 1 << 1
-	}
+	flagMask := p.blocks
 	var orderSpec rt.Order
 	var hasSeek bool
 	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
@@ -2944,7 +3004,13 @@ func computeActiveInstrumentsSubqueryKey(p ActiveInstrumentsSubqueryParams) (rt.
 }
 
 // ActiveInstrumentsSubqueryQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func ActiveInstrumentsSubqueryQuery(p ActiveInstrumentsSubqueryParams) runtime.Query {
+func ActiveInstrumentsSubqueryQuery(assetClasses []string, opts ...ActiveInstrumentsSubqueryOption) runtime.Query {
+	p, optErr := newParamsActiveInstrumentsSubquery(paramsActiveInstrumentsSubquery{
+		AssetClasses: assetClasses,
+	}, opts)
+	if optErr != nil {
+		return rt.NewInvalidQuery(optErr)
+	}
 	_, colMask, flagMask, _ := computeActiveInstrumentsSubqueryKey(p)
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = len(p.AssetClasses)
@@ -2956,11 +3022,35 @@ func ActiveInstrumentsSubqueryQuery(p ActiveInstrumentsSubqueryParams) runtime.Q
 	return rt.NewQuery(descActiveInstrumentsSubquery, in, p, expandActiveInstrumentsSubqueryArgs)
 }
 
-type FilteredPositionsSubqueryParams struct {
+type paramsFilteredPositionsSubquery struct {
 	EligibleAccounts  runtime.Query
 	ActiveInstruments runtime.Query
 	MinAbsQty         int64
-	MinAbsQuantity    bool
+	blocks            uint64
+}
+
+// FilteredPositionsSubqueryOption is an option of FilteredPositionsSubquery: it switches on one optional block of its SQL, with the block's values.
+// Its values are made by WithMinAbsQuantity. A block without its option is
+// off. Passing a block twice, or a nil option, fails the call with runtime.ErrInvalidArgument.
+type FilteredPositionsSubqueryOption interface {
+	isFilteredPositionsSubqueryOption()
+}
+
+// newParamsFilteredPositionsSubquery returns p with the options of a call of FilteredPositionsSubquery applied.
+func newParamsFilteredPositionsSubquery(p paramsFilteredPositionsSubquery, opts []FilteredPositionsSubqueryOption) (paramsFilteredPositionsSubquery, error) {
+	for _, opt_ := range opts {
+		switch o_ := opt_.(type) {
+		case block_WithMinAbsQuantity:
+			if p.blocks&(1<<0) != 0 {
+				return p, rt.InvalidArgument("FilteredPositionsSubquery: option WithMinAbsQuantity is passed twice")
+			}
+			p.blocks |= 1 << 0
+			p.MinAbsQty = o_.minAbsQty_
+		default:
+			return p, rt.InvalidArgument("FilteredPositionsSubquery: nil option, or a value no option constructor of this package made")
+		}
+	}
+	return p, nil
 }
 
 var descFilteredPositionsSubquery = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
@@ -2983,7 +3073,7 @@ var descFilteredPositionsSubquery = rt.RegisterDescriptor(sqlEngine, &rt.QueryDe
 	NumSubs: 2,
 })
 
-func expandFilteredPositionsSubqueryParams(dst *[]any, dialect rt.Dialect, p FilteredPositionsSubqueryParams) error {
+func expandFilteredPositionsSubqueryParams(dst *[]any, dialect rt.Dialect, p paramsFilteredPositionsSubquery) error {
 	_ = dialect
 	_ = p
 	if err := rt.AppendQueryArgs(&p.EligibleAccounts, dst, sqlEngine); err != nil {
@@ -2992,23 +3082,20 @@ func expandFilteredPositionsSubqueryParams(dst *[]any, dialect rt.Dialect, p Fil
 	if err := rt.AppendQueryArgs(&p.ActiveInstruments, dst, sqlEngine); err != nil {
 		return err
 	}
-	if p.MinAbsQuantity {
+	if p.blocks&(1<<0) != 0 {
 		*dst = append(*dst, p.MinAbsQty)
 	}
 	return nil
 }
 
 func expandFilteredPositionsSubqueryArgs(dst *[]any, dialect rt.Dialect, params any) error {
-	return expandFilteredPositionsSubqueryParams(dst, dialect, params.(FilteredPositionsSubqueryParams))
+	return expandFilteredPositionsSubqueryParams(dst, dialect, params.(paramsFilteredPositionsSubquery))
 }
 
-func computeFilteredPositionsSubqueryKey(p FilteredPositionsSubqueryParams) (rt.VariantKey, uint64, uint64, int) {
+func computeFilteredPositionsSubqueryKey(p paramsFilteredPositionsSubquery) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	var flagMask uint64
-	if p.MinAbsQuantity {
-		flagMask |= 1 << 0
-	}
+	flagMask := p.blocks
 	var orderSpec rt.Order
 	var hasSeek bool
 	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
@@ -3022,7 +3109,14 @@ func computeFilteredPositionsSubqueryKey(p FilteredPositionsSubqueryParams) (rt.
 }
 
 // FilteredPositionsSubqueryQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func FilteredPositionsSubqueryQuery(p FilteredPositionsSubqueryParams) runtime.Query {
+func FilteredPositionsSubqueryQuery(eligibleAccounts runtime.Query, activeInstruments runtime.Query, opts ...FilteredPositionsSubqueryOption) runtime.Query {
+	p, optErr := newParamsFilteredPositionsSubquery(paramsFilteredPositionsSubquery{
+		EligibleAccounts:  eligibleAccounts,
+		ActiveInstruments: activeInstruments,
+	}, opts)
+	if optErr != nil {
+		return rt.NewInvalidQuery(optErr)
+	}
 	_, colMask, flagMask, _ := computeFilteredPositionsSubqueryKey(p)
 	var subsBuf [2]runtime.Query
 	subsBuf[0] = p.EligibleAccounts
@@ -3108,18 +3202,62 @@ func QueryRiskPositionsPageSeekAfter(row RiskPositionView, order QueryRiskPositi
 	return QueryRiskPositionsPageSeek{rt.NewSeek(order.o, []any{row.NotionalCents, row.UnrealizedPnlCents, row.UpdatedSeq, row.PositionID})}
 }
 
-type QueryRiskPositionsPageParams struct {
+type paramsQueryRiskPositionsPage struct {
 	MatchingPositions runtime.Query
 	AccountIDs        []int64
 	MinNotionalCents  int64
 	Seek              QueryRiskPositionsPageSeek
 	Order             QueryRiskPositionsPageOrder
 	Limit             int64
-	IncludeGreeks     bool
-	IncludeFirmInfo   bool
-	FilterAccounts    bool
-	MinNotional       bool
+	blocks            uint64
 	SelectCols        QueryRiskPositionsPageCols
+}
+
+// QueryRiskPositionsPageOption is an option of QueryRiskPositionsPage: it switches on one optional block of its SQL, with the block's values.
+// Its values are made by WithGreeks, WithFirmInfo, ForAccounts, WithMinNotional, and QueryRiskPositionsPageCols, the columns to return (OR-ed when passed more than once; none returns all). A block without its option is
+// off. Passing a block twice, or a nil option, fails the call with runtime.ErrInvalidArgument.
+type QueryRiskPositionsPageOption interface {
+	isQueryRiskPositionsPageOption()
+}
+
+func (QueryRiskPositionsPageCols) isQueryRiskPositionsPageOption() {}
+
+// newParamsQueryRiskPositionsPage returns p with the options of a call of QueryRiskPositionsPage applied.
+func newParamsQueryRiskPositionsPage(p paramsQueryRiskPositionsPage, opts []QueryRiskPositionsPageOption) (paramsQueryRiskPositionsPage, error) {
+	for _, opt_ := range opts {
+		switch o_ := opt_.(type) {
+		case block_WithGreeks:
+			if p.blocks&(1<<0) != 0 {
+				return p, rt.InvalidArgument("QueryRiskPositionsPage: option WithGreeks is passed twice")
+			}
+			p.blocks |= 1 << 0
+		case block_WithFirmInfo:
+			if p.blocks&(1<<1) != 0 {
+				return p, rt.InvalidArgument("QueryRiskPositionsPage: option WithFirmInfo is passed twice")
+			}
+			p.blocks |= 1 << 1
+		case block_ForAccounts:
+			if p.blocks&(1<<2) != 0 {
+				return p, rt.InvalidArgument("QueryRiskPositionsPage: option ForAccounts is passed twice")
+			}
+			p.blocks |= 1 << 2
+			p.AccountIDs = o_.accountIDs_
+		case block_WithMinNotional:
+			if p.blocks&(1<<3) != 0 {
+				return p, rt.InvalidArgument("QueryRiskPositionsPage: option WithMinNotional is passed twice")
+			}
+			p.blocks |= 1 << 3
+			p.MinNotionalCents = o_.minNotionalCents_
+		case QueryRiskPositionsPageCols:
+			if err := rt.CheckCols("QueryRiskPositionsPage", uint64(o_), uint64(QueryRiskPositionsPageColsAll)); err != nil {
+				return p, err
+			}
+			p.SelectCols |= o_
+		default:
+			return p, rt.InvalidArgument("QueryRiskPositionsPage: nil option, or a value no option constructor of this package made")
+		}
+	}
+	return p, nil
 }
 
 var descQueryRiskPositionsPage = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
@@ -3168,22 +3306,22 @@ var descQueryRiskPositionsPage = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescr
 	NumSubs:        1,
 })
 
-func expandQueryRiskPositionsPageParams(dst *[]any, dialect rt.Dialect, p QueryRiskPositionsPageParams) error {
+func expandQueryRiskPositionsPageParams(dst *[]any, dialect rt.Dialect, p paramsQueryRiskPositionsPage) error {
 	_ = dialect
 	_ = p
 	if err := rt.CheckCols("QueryRiskPositionsPage", uint64(p.SelectCols), uint64(QueryRiskPositionsPageColsAll)); err != nil {
 		return err
 	}
-	if p.IncludeGreeks {
+	if p.blocks&(1<<0) != 0 {
 	}
-	if p.IncludeFirmInfo {
+	if p.blocks&(1<<1) != 0 {
 	}
-	if p.IncludeFirmInfo {
+	if p.blocks&(1<<1) != 0 {
 	}
 	if err := rt.AppendQueryArgs(&p.MatchingPositions, dst, sqlEngine); err != nil {
 		return err
 	}
-	if p.FilterAccounts {
+	if p.blocks&(1<<2) != 0 {
 		if len(p.AccountIDs) == 0 {
 			return runtime.ErrEmptySliceParam
 		}
@@ -3201,7 +3339,7 @@ func expandQueryRiskPositionsPageParams(dst *[]any, dialect rt.Dialect, p QueryR
 			rt.ReleaseIndices(idxBuf)
 		}
 	}
-	if p.MinNotional {
+	if p.blocks&(1<<3) != 0 {
 		*dst = append(*dst, p.MinNotionalCents)
 	}
 	if p.Seek.s.IsActive() {
@@ -3217,10 +3355,10 @@ func expandQueryRiskPositionsPageParams(dst *[]any, dialect rt.Dialect, p QueryR
 }
 
 func expandQueryRiskPositionsPageArgs(dst *[]any, dialect rt.Dialect, params any) error {
-	return expandQueryRiskPositionsPageParams(dst, dialect, params.(QueryRiskPositionsPageParams))
+	return expandQueryRiskPositionsPageParams(dst, dialect, params.(paramsQueryRiskPositionsPage))
 }
 
-func computeQueryRiskPositionsPageKey(p QueryRiskPositionsPageParams) (rt.VariantKey, uint64, uint64, int) {
+func computeQueryRiskPositionsPageKey(p paramsQueryRiskPositionsPage) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & QueryRiskPositionsPageColsAll)
@@ -3230,19 +3368,7 @@ func computeQueryRiskPositionsPageKey(p QueryRiskPositionsPageParams) (rt.Varian
 	if colMask == uint64(QueryRiskPositionsPageColsAll) {
 		colMask = 0
 	}
-	var flagMask uint64
-	if p.IncludeGreeks {
-		flagMask |= 1 << 0
-	}
-	if p.IncludeFirmInfo {
-		flagMask |= 1 << 1
-	}
-	if p.FilterAccounts {
-		flagMask |= 1 << 2
-	}
-	if p.MinNotional {
-		flagMask |= 1 << 3
-	}
+	flagMask := p.blocks
 	var orderSpec rt.Order
 	var hasSeek bool
 	hasSeek = p.Seek.s.IsActive()
@@ -3252,7 +3378,7 @@ func computeQueryRiskPositionsPageKey(p QueryRiskPositionsPageParams) (rt.Varian
 	var d0 uint64
 	d0 = rt.QueryShapeTag(p.MatchingPositions)
 	var d1 uint64
-	if p.FilterAccounts {
+	if p.blocks&(1<<2) != 0 {
 		d1 = uint64(len(p.AccountIDs))
 		approxArgs += len(p.AccountIDs)
 	}
@@ -3261,12 +3387,21 @@ func computeQueryRiskPositionsPageKey(p QueryRiskPositionsPageParams) (rt.Varian
 }
 
 // QueryRiskPositionsPageQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func QueryRiskPositionsPageQuery(p QueryRiskPositionsPageParams) runtime.Query {
+func QueryRiskPositionsPageQuery(matchingPositions runtime.Query, seek QueryRiskPositionsPageSeek, order QueryRiskPositionsPageOrder, limit int64, opts ...QueryRiskPositionsPageOption) runtime.Query {
+	p, optErr := newParamsQueryRiskPositionsPage(paramsQueryRiskPositionsPage{
+		MatchingPositions: matchingPositions,
+		Seek:              seek,
+		Order:             order,
+		Limit:             limit,
+	}, opts)
+	if optErr != nil {
+		return rt.NewInvalidQuery(optErr)
+	}
 	_, colMask, flagMask, _ := computeQueryRiskPositionsPageKey(p)
 	var sliceLensBuf [1]int
 	var subsBuf [1]runtime.Query
 	subsBuf[0] = p.MatchingPositions
-	if p.FilterAccounts {
+	if p.blocks&(1<<2) != 0 {
 		sliceLensBuf[0] = len(p.AccountIDs)
 	}
 	in := rt.RenderInput{
@@ -3280,9 +3415,8 @@ func QueryRiskPositionsPageQuery(p QueryRiskPositionsPageParams) runtime.Query {
 	return rt.NewQuery(descQueryRiskPositionsPage, in, p, expandQueryRiskPositionsPageArgs)
 }
 
-func scanQueryRiskPositionsPageRow(scanner interface{ Scan(...any) error }, dst *RiskPositionView, colMask uint64, p QueryRiskPositionsPageParams) error {
+func scanQueryRiskPositionsPageRow(scanner interface{ Scan(...any) error }, dst *RiskPositionView, colMask uint64, flagMask uint64) error {
 	_ = colMask
-	_ = p
 	var item RiskPositionView
 	var scanBuf [12]any
 	scanCount := 0
@@ -3322,19 +3456,19 @@ func scanQueryRiskPositionsPageRow(scanner interface{ Scan(...any) error }, dst 
 		scanBuf[scanCount] = &item.UpdatedSeq
 		scanCount++
 	}
-	if p.IncludeGreeks {
+	if flagMask&(1<<0) != 0 {
 		scanBuf[scanCount] = &item.DeltaBps
 		scanCount++
 	}
-	if p.IncludeGreeks {
+	if flagMask&(1<<0) != 0 {
 		scanBuf[scanCount] = &item.GammaBps
 		scanCount++
 	}
-	if p.IncludeFirmInfo {
+	if flagMask&(1<<1) != 0 {
 		scanBuf[scanCount] = &item.FirmName
 		scanCount++
 	}
-	if p.IncludeFirmInfo {
+	if flagMask&(1<<1) != 0 {
 		scanBuf[scanCount] = &item.RegulatorCode
 		scanCount++
 	}
@@ -3346,13 +3480,23 @@ func scanQueryRiskPositionsPageRow(scanner interface{ Scan(...any) error }, dst 
 	return nil
 }
 
-func (q *Queries) QueryRiskPositionsPage(ctx context.Context, p QueryRiskPositionsPageParams) ([]RiskPositionView, error) {
-	return runtime.AppendTo(nil, q.QueryRiskPositionsPageSeq(ctx, p))
+func (q *Queries) QueryRiskPositionsPage(ctx context.Context, matchingPositions runtime.Query, seek QueryRiskPositionsPageSeek, order QueryRiskPositionsPageOrder, limit int64, opts ...QueryRiskPositionsPageOption) ([]RiskPositionView, error) {
+	return runtime.AppendTo(nil, q.QueryRiskPositionsPageSeq(ctx, matchingPositions, seek, order, limit, opts...))
 }
 
-func (q *Queries) QueryRiskPositionsPageSeq(ctx context.Context, p QueryRiskPositionsPageParams) iter.Seq2[RiskPositionView, error] {
+func (q *Queries) QueryRiskPositionsPageSeq(ctx context.Context, matchingPositions runtime.Query, seek QueryRiskPositionsPageSeek, order QueryRiskPositionsPageOrder, limit int64, opts ...QueryRiskPositionsPageOption) iter.Seq2[RiskPositionView, error] {
 	return func(yield func(RiskPositionView, error) bool) {
 		var zero RiskPositionView
+		p, optErr := newParamsQueryRiskPositionsPage(paramsQueryRiskPositionsPage{
+			MatchingPositions: matchingPositions,
+			Seek:              seek,
+			Order:             order,
+			Limit:             limit,
+		}, opts)
+		if optErr != nil {
+			yield(zero, optErr)
+			return
+		}
 		vk, colMask, flagMask, approxArgs := computeQueryRiskPositionsPageKey(p)
 		_ = colMask
 		argBuf := rt.AcquireArgsCap(approxArgs)
@@ -3364,7 +3508,7 @@ func (q *Queries) QueryRiskPositionsPageSeq(ctx context.Context, p QueryRiskPosi
 		var sliceLensBuf [1]int
 		var subsBuf [1]runtime.Query
 		subsBuf[0] = p.MatchingPositions
-		if p.FilterAccounts {
+		if p.blocks&(1<<2) != 0 {
 			sliceLensBuf[0] = len(p.AccountIDs)
 		}
 		in := rt.RenderInput{
@@ -3383,7 +3527,7 @@ func (q *Queries) QueryRiskPositionsPageSeq(ctx context.Context, p QueryRiskPosi
 		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item RiskPositionView
 		for sqlRows.Next() {
-			if err := scanQueryRiskPositionsPageRow(sqlRows, &item, colMask, p); err != nil {
+			if err := scanQueryRiskPositionsPageRow(sqlRows, &item, colMask, flagMask); err != nil {
 				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
@@ -3400,14 +3544,23 @@ func (q *Queries) QueryRiskPositionsPageSeq(ctx context.Context, p QueryRiskPosi
 	}
 }
 
-func (pl *Pipeline) QueryRiskPositionsPage(p QueryRiskPositionsPageParams) *runtime.SliceFuture[RiskPositionView] {
+func (pl *Pipeline) QueryRiskPositionsPage(matchingPositions runtime.Query, seek QueryRiskPositionsPageSeek, order QueryRiskPositionsPageOrder, limit int64, opts ...QueryRiskPositionsPageOption) *runtime.SliceFuture[RiskPositionView] {
+	p, optErr := newParamsQueryRiskPositionsPage(paramsQueryRiskPositionsPage{
+		MatchingPositions: matchingPositions,
+		Seek:              seek,
+		Order:             order,
+		Limit:             limit,
+	}, opts)
 	vk, colMask, flagMask, approxArgs := computeQueryRiskPositionsPageKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)
-	expandErr := expandQueryRiskPositionsPageParams(argBuf, sqlDialect, p)
+	expandErr := optErr
+	if expandErr == nil {
+		expandErr = expandQueryRiskPositionsPageParams(argBuf, sqlDialect, p)
+	}
 	var sliceLensBuf [1]int
 	var subsBuf [1]runtime.Query
 	subsBuf[0] = p.MatchingPositions
-	if p.FilterAccounts {
+	if p.blocks&(1<<2) != 0 {
 		sliceLensBuf[0] = len(p.AccountIDs)
 	}
 	in := rt.RenderInput{
@@ -3420,7 +3573,7 @@ func (pl *Pipeline) QueryRiskPositionsPage(p QueryRiskPositionsPageParams) *runt
 	}
 	fut := rt.QueueSlice(pl.p, descQueryRiskPositionsPage.StmtID, descQueryRiskPositionsPage, in, vk, nil, argBuf, expandErr,
 		func(rs rt.RowScanner, dst *RiskPositionView) error {
-			return scanQueryRiskPositionsPageRow(rs, dst, colMask, p)
+			return scanQueryRiskPositionsPageRow(rs, dst, colMask, flagMask)
 		},
 	)
 	return (*runtime.SliceFuture[RiskPositionView])(fut)
@@ -3476,9 +3629,8 @@ func TotalExchangeEquityCentsQuery() runtime.Query {
 	return rt.NewQuery(descTotalExchangeEquityCents, in, p, expandTotalExchangeEquityCentsArgs)
 }
 
-func scanTotalExchangeEquityCentsRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64, p paramsTotalExchangeEquityCents) error {
+func scanTotalExchangeEquityCentsRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item int64
 	scanDest := [1]any{&item}
 	scanSlice := scanDest[:1]
@@ -3506,7 +3658,7 @@ func (q *Queries) TotalExchangeEquityCents(ctx context.Context) (int64, error) {
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.Observe(sqlEngine, scanTotalExchangeEquityCentsRow(sqlRow, &item, colMask, p))
+	err = q.txCache.Observe(sqlEngine, scanTotalExchangeEquityCentsRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -3528,7 +3680,7 @@ func (pl *Pipeline) TotalExchangeEquityCents() *runtime.RowFuture[int64] {
 		slot = &pl.q.fastSlots[13]
 	}
 	fut := rt.QueueRow(pl.p, descTotalExchangeEquityCents.StmtID, descTotalExchangeEquityCents, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *int64) error { return scanTotalExchangeEquityCentsRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *int64) error { return scanTotalExchangeEquityCentsRow(rs, dst, colMask) },
 	)
 	return (*runtime.RowFuture[int64])(fut)
 }
@@ -3588,9 +3740,8 @@ func TotalNetPositionBySymbolQuery(symbol string) runtime.Query {
 	return rt.NewQuery(descTotalNetPositionBySymbol, in, p, expandTotalNetPositionBySymbolArgs)
 }
 
-func scanTotalNetPositionBySymbolRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64, p paramsTotalNetPositionBySymbol) error {
+func scanTotalNetPositionBySymbolRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item int64
 	scanDest := [1]any{&item}
 	scanSlice := scanDest[:1]
@@ -3620,7 +3771,7 @@ func (q *Queries) TotalNetPositionBySymbol(ctx context.Context, symbol string) (
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.Observe(sqlEngine, scanTotalNetPositionBySymbolRow(sqlRow, &item, colMask, p))
+	err = q.txCache.Observe(sqlEngine, scanTotalNetPositionBySymbolRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -3644,7 +3795,7 @@ func (pl *Pipeline) TotalNetPositionBySymbol(symbol string) *runtime.RowFuture[i
 		slot = &pl.q.fastSlots[14]
 	}
 	fut := rt.QueueRow(pl.p, descTotalNetPositionBySymbol.StmtID, descTotalNetPositionBySymbol, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *int64) error { return scanTotalNetPositionBySymbolRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *int64) error { return scanTotalNetPositionBySymbolRow(rs, dst, colMask) },
 	)
 	return (*runtime.RowFuture[int64])(fut)
 }
@@ -3699,9 +3850,8 @@ func CountClearingFillsQuery() runtime.Query {
 	return rt.NewQuery(descCountClearingFills, in, p, expandCountClearingFillsArgs)
 }
 
-func scanCountClearingFillsRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64, p paramsCountClearingFills) error {
+func scanCountClearingFillsRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item int64
 	scanDest := [1]any{&item}
 	scanSlice := scanDest[:1]
@@ -3729,7 +3879,7 @@ func (q *Queries) CountClearingFills(ctx context.Context) (int64, error) {
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.Observe(sqlEngine, scanCountClearingFillsRow(sqlRow, &item, colMask, p))
+	err = q.txCache.Observe(sqlEngine, scanCountClearingFillsRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -3751,7 +3901,7 @@ func (pl *Pipeline) CountClearingFills() *runtime.RowFuture[int64] {
 		slot = &pl.q.fastSlots[15]
 	}
 	fut := rt.QueueRow(pl.p, descCountClearingFills.StmtID, descCountClearingFills, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *int64) error { return scanCountClearingFillsRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *int64) error { return scanCountClearingFillsRow(rs, dst, colMask) },
 	)
 	return (*runtime.RowFuture[int64])(fut)
 }
@@ -3811,9 +3961,8 @@ func CountComplianceNoticesQuery(noticeKind string) runtime.Query {
 	return rt.NewQuery(descCountComplianceNotices, in, p, expandCountComplianceNoticesArgs)
 }
 
-func scanCountComplianceNoticesRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64, p paramsCountComplianceNotices) error {
+func scanCountComplianceNoticesRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item int64
 	scanDest := [1]any{&item}
 	scanSlice := scanDest[:1]
@@ -3843,7 +3992,7 @@ func (q *Queries) CountComplianceNotices(ctx context.Context, noticeKind string)
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.Observe(sqlEngine, scanCountComplianceNoticesRow(sqlRow, &item, colMask, p))
+	err = q.txCache.Observe(sqlEngine, scanCountComplianceNoticesRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -3867,7 +4016,102 @@ func (pl *Pipeline) CountComplianceNotices(noticeKind string) *runtime.RowFuture
 		slot = &pl.q.fastSlots[16]
 	}
 	fut := rt.QueueRow(pl.p, descCountComplianceNotices.StmtID, descCountComplianceNotices, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *int64) error { return scanCountComplianceNoticesRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *int64) error { return scanCountComplianceNoticesRow(rs, dst, colMask) },
 	)
 	return (*runtime.RowFuture[int64])(fut)
 }
+
+type block_RequireKYC struct {
+}
+
+// RequireKYC switches on the optional block {?RequireKYC: ...} of EligibleAccountsSubquery.
+func RequireKYC() EligibleAccountsSubqueryOption {
+	return block_RequireKYC{}
+}
+
+func (block_RequireKYC) isEligibleAccountsSubqueryOption() {}
+
+type block_WithMinMarginRatio struct {
+	minMarginRatioBps_ int64
+}
+
+// WithMinMarginRatio switches on the optional block {?WithMinMarginRatio: ...} of EligibleAccountsSubquery.
+func WithMinMarginRatio(minMarginRatioBps int64) EligibleAccountsSubqueryOption {
+	return block_WithMinMarginRatio{minMarginRatioBps_: minMarginRatioBps}
+}
+
+func (block_WithMinMarginRatio) isEligibleAccountsSubqueryOption() {}
+
+type block_OnlyMarginable struct {
+}
+
+// OnlyMarginable switches on the optional block {?OnlyMarginable: ...} of ActiveInstrumentsSubquery.
+func OnlyMarginable() ActiveInstrumentsSubqueryOption {
+	return block_OnlyMarginable{}
+}
+
+func (block_OnlyMarginable) isActiveInstrumentsSubqueryOption() {}
+
+type block_WithMaxHaircut struct {
+	maxHaircutBps_ int64
+}
+
+// WithMaxHaircut switches on the optional block {?WithMaxHaircut: ...} of ActiveInstrumentsSubquery.
+func WithMaxHaircut(maxHaircutBps int64) ActiveInstrumentsSubqueryOption {
+	return block_WithMaxHaircut{maxHaircutBps_: maxHaircutBps}
+}
+
+func (block_WithMaxHaircut) isActiveInstrumentsSubqueryOption() {}
+
+type block_WithMinAbsQuantity struct {
+	minAbsQty_ int64
+}
+
+// WithMinAbsQuantity switches on the optional block {?WithMinAbsQuantity: ...} of FilteredPositionsSubquery.
+func WithMinAbsQuantity(minAbsQty int64) FilteredPositionsSubqueryOption {
+	return block_WithMinAbsQuantity{minAbsQty_: minAbsQty}
+}
+
+func (block_WithMinAbsQuantity) isFilteredPositionsSubqueryOption() {}
+
+type block_WithGreeks struct {
+}
+
+// WithGreeks switches on the optional block {?WithGreeks: ...} of QueryRiskPositionsPage.
+func WithGreeks() QueryRiskPositionsPageOption {
+	return block_WithGreeks{}
+}
+
+func (block_WithGreeks) isQueryRiskPositionsPageOption() {}
+
+type block_WithFirmInfo struct {
+}
+
+// WithFirmInfo switches on the optional block {?WithFirmInfo: ...} of QueryRiskPositionsPage.
+func WithFirmInfo() QueryRiskPositionsPageOption {
+	return block_WithFirmInfo{}
+}
+
+func (block_WithFirmInfo) isQueryRiskPositionsPageOption() {}
+
+type block_ForAccounts struct {
+	accountIDs_ []int64
+}
+
+// ForAccounts switches on the optional block {?ForAccounts: ...} of QueryRiskPositionsPage.
+func ForAccounts(accountIDs []int64) QueryRiskPositionsPageOption {
+	return block_ForAccounts{accountIDs_: accountIDs}
+}
+
+func (block_ForAccounts) isQueryRiskPositionsPageOption() {}
+
+type block_WithMinNotional struct {
+	minNotionalCents_ int64
+}
+
+// WithMinNotional switches on the optional block {?WithMinNotional: ...} of QueryRiskPositionsPage.
+func WithMinNotional(minNotionalCents int64) QueryRiskPositionsPageOption {
+	return block_WithMinNotional{minNotionalCents_: minNotionalCents}
+}
+
+func (block_WithMinNotional) isQueryRiskPositionsPageOption() {}

@@ -226,6 +226,7 @@ statements:
 
   - name: FwdCountLines
     kind: one
+    args: struct
     sql: |
       SELECT COUNT(*) AS n:int64 FROM fwd_lines WHERE order_id = :OrderID:Arg[int64] {?WithSku: AND sku = :Sku:string}
 
@@ -233,6 +234,69 @@ statements:
     kind: many
     sql: |
       SELECT sku:string FROM fwd_lines WHERE order_id = :OrderID:Arg[int64] AND qty >= :MinQty:Arg[int64] ORDER BY sku
+
+  - name: FwdSumQty
+    kind: one
+    sql: |
+      SELECT COALESCE(SUM(qty), 0) AS n:int64 FROM fwd_lines WHERE 1=1 {?ForOrder: AND order_id = :ForID:Arg[int64]}
+
+  - name: CountUsersWithRoles
+    kind: one
+    sql: |
+      SELECT COUNT(*) AS n:int64 FROM users WHERE 1=1 {?WithRoles: AND role IN (:Roles:[]string) }
+
+  - name: ImportFwdOrders
+    kind: exec
+    sql: |
+      INSERT INTO fwd_orders (customer, total) VALUES :rows:[]FwdOrderRow(Customer:string, Total:int64)
+      {?SkipConflicts: ON CONFLICT DO NOTHING }
+
+  - name: ImportFwdOrderIDs
+    kind: many
+    sql: |
+      INSERT INTO fwd_orders (customer, total) VALUES :rows:[]FwdOrderRow(Customer:string, Total:int64)
+      {?SkipConflicts: ON CONFLICT DO NOTHING }
+      RETURNING id:int64
+
+  - name: ImportFwdOrderPairs
+    kind: many
+    sql: |
+      INSERT INTO fwd_orders (customer, total) VALUES :rows:[]FwdOrderRow(Customer:string, Total:int64)
+      {?SkipPairs: ON CONFLICT DO NOTHING }
+      RETURNING id:int64, total:int64
+
+  - name: CollidingOptionField
+    kind: many
+    sql: |
+      SELECT id:int64 FROM fwd_orders WHERE 1=1 {?ByMarker: AND total = :is_colliding_option_field_option:int64 }
+
+  - name: ImportFwdOrdersKeeping
+    kind: many
+    sql: |
+      INSERT INTO fwd_orders (id, customer, total) VALUES :rows:[]FwdKeepRow(ID:int64, Customer:string, Total:int64)
+      {?Overwrite: ON CONFLICT (id) DO UPDATE SET total = excluded.total
+        WHERE fwd_orders.customer NOT IN (:Keep:[]string) }
+      RETURNING id:int64
+
+  - name: FwdOrdersAbove
+    kind: many
+    sql: |
+      SELECT id:int64, customer:string FROM fwd_orders
+      WHERE total > :Min:int64 {?FromOrder: AND id >= :FromID:Arg[int64]} ORDER BY id
+
+  - name: FwdLinesOfOrder
+    kind: many
+    args: struct
+    sql: |
+      SELECT sku:string, qty:int64 FROM fwd_lines
+      WHERE order_id = :OrderID:Arg[int64] {?AtLeast: AND qty >= :AtLeastQty:Arg[int64]} ORDER BY sku
+
+  - name: FwdOrdersByID
+    kind: many
+    args: struct
+    sql: |
+      SELECT id:int64 FROM fwd_orders
+      WHERE total >= :Min:int64 {?OfCustomer: AND customer = :Customer:string} AND id IN (:IDs:[]int64)
 `
 
 func TestParserProtectedContexts(t *testing.T) {
@@ -349,9 +413,13 @@ statements:
 			t.Fatalf("expected row field %q in generated code:\n%s", rowField, code)
 		}
 	}
-	for _, paramField := range []string{"Rate float64", "OrgID int64", "Tax float64", "BonusAdd float64", "Active bool", "WithBonus bool"} {
-		if !strings.Contains(normalizedCode, paramField) {
-			t.Fatalf("expected param field %q in generated code:\n%s", paramField, code)
+	// Required parameters are arguments; the block's parameter travels in its option.
+	for _, want := range []string{
+		"func (q *Queries) ComplexProjection(ctx context.Context, rate float64, orgID int64, tax float64, active bool, opts ...ComplexProjectionOption)",
+		"func WithBonus(bonusAdd float64) ComplexProjectionOption",
+	} {
+		if !strings.Contains(normalizedCode, want) {
+			t.Fatalf("expected %q in generated code:\n%s", want, code)
 		}
 	}
 	// One unconditional column leaves nothing to project: no SelectCols field.
@@ -535,9 +603,8 @@ func TestPostgresSQLGeneration(t *testing.T) {
 
 	q3 := SelectUserProfileSubsetQuery(SelectUserProfileSubsetParams{
 		OrgID:      7,
-		WithExtra:  true,
 		SelectCols: SelectUserProfileSubsetColID | SelectUserProfileSubsetColScore,
-	})
+	}, WithExtra())
 	wantQ3 := "SELECT u.id, u.score\n , u.bio \nFROM users u\nWHERE u.org_id = $1\nORDER BY u.id ASC"
 	if got := rt.QuerySQL(q3, rt.DialectDollar); got != wantQ3 {
 		t.Fatalf("SelectUserProfileSubset Postgres SQL mismatch:\ngot:  %q\nwant: %q", got, wantQ3)
@@ -545,12 +612,10 @@ func TestPostgresSQLGeneration(t *testing.T) {
 
 	descScore := PageUsersOrderOf(PageUsersOrderByScore.Desc())
 	cteSub := PageUsersQuery(PageUsersParams{
-		RoleFilter: true,
-		FilterRole: "admin",
-		Order:      descScore,
-		Seek:       PageUsersSeekAt(descScore, PageUsersSeekKey{Role: "admin", Score: 50, ID: 5}),
-		Limit:      10,
-	})
+		Order: descScore,
+		Seek:  PageUsersSeekAt(descScore, PageUsersSeekKey{Role: "admin", Score: 50, ID: 5}),
+		Limit: 10,
+	}, RoleFilter("admin"))
 	idSub := SubUserIDsByScoreQuery(30)
 	composed := UsersFromCTEAndInSubqueryQuery(cteSub, idSub)
 	gotComposed := rt.QuerySQL(composed, rt.DialectDollar)
@@ -719,16 +784,15 @@ func TestE2ESelectColsBitmaskSubsetting(t *testing.T) {
 
 	params := SelectUserProfileSubsetParams{
 		OrgID:      1,
-		WithExtra:  true,
 		SelectCols: SelectUserProfileSubsetColID | SelectUserProfileSubsetColScore,
 	}
 
-	qBuilt := rt.QuerySQL(SelectUserProfileSubsetQuery(params), rt.DialectQuestion)
+	qBuilt := rt.QuerySQL(SelectUserProfileSubsetQuery(params, WithExtra()), rt.DialectQuestion)
 	if !strings.HasPrefix(qBuilt, "SELECT u.id, u.score\n , u.bio \nFROM users u") {
 		t.Fatalf("expected exact 3-column SELECT list, got:\n%s", qBuilt)
 	}
 
-	rows, err := q.SelectUserProfileSubset(ctx, params)
+	rows, err := q.SelectUserProfileSubset(ctx, params, WithExtra())
 	if err != nil {
 		t.Fatalf("SelectUserProfileSubset failed: %v", err)
 	}
@@ -751,13 +815,7 @@ func TestE2ECoupledConditionalBlocks(t *testing.T) {
 	_, _ = q.CreateUser(ctx, 2, 2, "u2@beta.com", "member", 60, "b2")
 	_, _ = q.CreateUser(ctx, 3, 3, "u3@gamma.com", "admin", 70, "b3")
 
-	rowsNoOrg, err := q.SearchUsersCoupled(ctx, SearchUsersCoupledParams{
-		WithOrg:   false,
-		OrgTiers:  nil,
-		OrgSub:    runtime.Query{},
-		WithRoles: true,
-		Roles:     []string{"admin"},
-	})
+	rowsNoOrg, err := q.SearchUsersCoupled(ctx, WithRoles([]string{"admin"}))
 	if err != nil {
 		t.Fatalf("SearchUsersCoupled with disabled WithOrg failed: %v", err)
 	}
@@ -765,18 +823,8 @@ func TestE2ECoupledConditionalBlocks(t *testing.T) {
 		t.Fatalf("unexpected rows with WithOrg=false: %+v", rowsNoOrg)
 	}
 
-	orgSub := SubOrgsByMinIDQuery(SubOrgsByMinIDParams{
-		MinID:      1,
-		OnlyActive: true,
-		ActiveVal:  1,
-	})
-	rowsWithOrg, err := q.SearchUsersCoupled(ctx, SearchUsersCoupledParams{
-		WithOrg:   true,
-		OrgTiers:  []string{"enterprise", "pro"},
-		OrgSub:    orgSub,
-		WithRoles: false,
-		Roles:     nil,
-	})
+	orgSub := SubOrgsByMinIDQuery(1, OnlyActive(1))
+	rowsWithOrg, err := q.SearchUsersCoupled(ctx, WithOrg([]string{"enterprise", "pro"}, orgSub))
 	if err != nil {
 		t.Fatalf("SearchUsersCoupled with enabled WithOrg failed: %v", err)
 	}
@@ -889,12 +937,10 @@ func TestE2ECurriedQueryComposition(t *testing.T) {
 
 	ascScore := PageUsersOrderOf(PageUsersOrderByScore.Asc(), PageUsersOrderByID.Asc())
 	cteSub := PageUsersQuery(PageUsersParams{
-		RoleFilter: true,
-		FilterRole: "admin",
-		Order:      ascScore,
-		Seek:       PageUsersSeekAt(ascScore, PageUsersSeekKey{Role: "admin", Score: 20, ID: 2}),
-		Limit:      3,
-	})
+		Order: ascScore,
+		Seek:  PageUsersSeekAt(ascScore, PageUsersSeekKey{Role: "admin", Score: 20, ID: 2}),
+		Limit: 3,
+	}, RoleFilter("admin"))
 	idSub := SubUserIDsByScoreQuery(40)
 
 	res, err := q.UsersFromCTEAndInSubquery(ctx, cteSub, idSub)
@@ -1777,14 +1823,14 @@ func TestGeneratorAndE2EAdditionalCoverage(t *testing.T) {
 	for range q.SelectUserProfileSubsetSeq(ctx, SelectUserProfileSubsetParams{OrgID: 1}) {
 	}
 
-	for _, err := range q.SearchUsersCoupledSeq(ctx, SearchUsersCoupledParams{}) {
+	for _, err := range q.SearchUsersCoupledSeq(ctx) {
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	for range q.SearchUsersCoupledSeq(ctx, SearchUsersCoupledParams{}) {
+	for range q.SearchUsersCoupledSeq(ctx) {
 	}
-	_ = SearchUsersCoupledQuery(SearchUsersCoupledParams{})
+	_ = SearchUsersCoupledQuery()
 
 	for _, err := range q.PageUsersSeq(ctx, PageUsersParams{Limit: 5}) {
 		if err != nil {
@@ -1818,7 +1864,7 @@ func TestGeneratorAndE2EAdditionalCoverage(t *testing.T) {
 	pl := q.Pipeline(ctx)
 	_ = pl.ListUsersByIDs([]int64{1})
 	_ = pl.SelectUserProfileSubset(SelectUserProfileSubsetParams{OrgID: 1})
-	_ = pl.SearchUsersCoupled(SearchUsersCoupledParams{})
+	_ = pl.SearchUsersCoupled()
 	_ = pl.PageUsers(PageUsersParams{Limit: 5})
 	_ = pl.UsersFromCTEAndInSubquery(PageUsersQuery(PageUsersParams{Limit: 5}), SubUserIDsByScoreQuery(0))
 	_ = pl.InsertUsersBatchReturning([]BatchUserInput{{ID: 20, Name: "p", Points: 1}})
@@ -2089,8 +2135,8 @@ func TestGeneratorRejectsInputsThatCannotGenerateCorrectCode(t *testing.T) {
 		sixtyFive = append(sixtyFive, fmt.Sprintf("c%d:int64", i))
 	}
 	for _, tc := range []struct{ name, stmts, want string }{
-		{"flag and param share a Go field", "  - name: Q\n    kind: many\n    sql: |\n      SELECT id:int64 FROM t WHERE 1=1 {?Name: AND name = :name:string}\n", `collides with parameter "name"`},
-		{"flag named SelectCols", "  - name: Q\n    kind: many\n    sql: |\n      SELECT id:int64 FROM t WHERE 1=1 {?SelectCols: AND x = 1}\n", "SelectCols projection mask"},
+		{"block constructor collides with a generated declaration", "  - name: Q\n    kind: many\n    sql: |\n      SELECT id:int64 FROM t WHERE 1=1 {?Queries: AND x = 1}\n", "option constructor Queries of the optional block {?Queries: ...} of statement Q collides"},
+		{"unexported block name", "  - name: Q\n    kind: many\n    sql: |\n      SELECT id:int64 FROM t WHERE 1=1 {?byName: AND x = 1}\n", `must be an exported Go identifier (start with an upper-case letter, e.g. "ByName")`},
 		{"param named SelectCols in params struct", "  - name: Q\n    kind: many\n    args: struct\n    sql: |\n      SELECT id:int64 FROM t WHERE x = :select_cols:int64\n", "SelectCols projection mask"},
 		{"unconditional column after a conditional one", "  - name: Q\n    kind: many\n    sql: |\n      SELECT id:int64 {?WithName: , name:string}, created:time.Time FROM t\n", "follows a conditional"},
 		{"more than 64 columns", "  - name: Q\n    kind: many\n    sql: |\n      SELECT " + strings.Join(sixtyFive, ", ") + " FROM t\n", "more than 64 unconditional output columns"},

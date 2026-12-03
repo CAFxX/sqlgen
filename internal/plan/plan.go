@@ -35,7 +35,7 @@ type Column struct {
 	Name   string // the output column name (alias)
 	Expr   string // the SQL expression without its alias, as written; "" for a column of an optional block
 	GoType string
-	Flag   string // the {?Flag: ...} block that holds it, "" for an unconditional column
+	Block  string // the {?Name: ...} block that holds it, "" for an unconditional column
 }
 
 // Variant is one combination of the statement's dynamic dimensions (optional blocks, projection, sort,

@@ -85,7 +85,7 @@ func compileConds(spec StatementSpec, cs *compiledStmt, sd stmtDialect) ([]compi
 	for _, c := range cs.CondCols {
 		k := strings.ToLower(c.RawName)
 		if !uncond[k] {
-			forbiddenNames[k] = fmt.Sprintf("the column %q of the optional block {?%s: ...}: a condition cannot depend on a block that may be off", c.RawName, c.CondFlag)
+			forbiddenNames[k] = fmt.Sprintf("the column %q of the optional block {?%s: ...}: a condition cannot depend on a block that may be off", c.RawName, c.CondBlock)
 		}
 	}
 
@@ -143,8 +143,8 @@ func compileCond(spec StatementSpec, cs *compiledStmt, c CondSpec, sd stmtDialec
 		}
 		return fail("%s", msg)
 	}
-	if len(probe.Flags) > 0 {
-		return fail("an optional block {?%s: ...} is not allowed in a condition", probe.Flags[0].RawName)
+	if len(probe.Blocks) > 0 {
+		return fail("an optional block {?%s: ...} is not allowed in a condition", probe.Blocks[0].Name)
 	}
 	if probe.HasOrder || probe.HasSeek {
 		return fail("sqlgen.Order / sqlgen.Seek are not allowed in a condition")

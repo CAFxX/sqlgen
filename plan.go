@@ -12,15 +12,15 @@ import (
 // The verification plan (internal/plan, checked by sqlgen-verify) renders every statement in the variants
 // listed here. Its size is bounded per statement: the dimensions are varied one at a time from the base
 // variant (every block off, all columns, the default sort, no cursor, every collection of planSliceLen
-// items), except the optional blocks, whose combinations are all rendered up to planAllFlagCombos blocks.
+// items), except the optional blocks, whose combinations are all rendered up to planAllBlockCombos blocks.
 const (
 	// planSliceLen is the representative size of every 1D slice and tuple slice: two items, so the
 	// separators between items are rendered too.
 	planSliceLen = 2
-	// planAllFlagCombos: a statement with at most this many {?Flag: ...} blocks is rendered with every
+	// planAllBlockCombos: a statement with at most this many {?Name: ...} blocks is rendered with every
 	// combination of them (2^n - 1 variants besides the base); one with more is rendered with each block
 	// alone, all of them, and all of them but one (2n + 1).
-	planAllFlagCombos = 4
+	planAllBlockCombos = 4
 	// planMaxCandidates bounds the statements tried in a sqlgen.Query slot.
 	planMaxCandidates = 8
 )
@@ -29,7 +29,7 @@ func init() { plan.FromYAML = planFromYAML }
 
 // planSpec is one combination of a statement's dynamic dimensions.
 type planSpec struct {
-	flags   uint64
+	blocks  uint64
 	colMask uint64 // the requested projection (0: every column), before the sort columns are added
 	order   rt.Order
 	terms   []string // the order terms, for the label
@@ -118,10 +118,10 @@ func planStatement(cs *compiledStmt, rawSQL string, ln stmtLines, all []*compile
 	}
 	for _, c := range cs.Cols {
 		expr := ""
-		if c.CondFlag == "" {
+		if c.CondBlock == "" {
 			expr = resultExpr(c)
 		}
-		st.Columns = append(st.Columns, plan.Column{Name: c.RawName, Expr: expr, GoType: c.GoType, Flag: c.CondFlag})
+		st.Columns = append(st.Columns, plan.Column{Name: c.RawName, Expr: expr, GoType: c.GoType, Block: c.CondBlock})
 	}
 	for _, oc := range cs.OrderCols {
 		st.Order = append(st.Order, oc.ColIdx)
@@ -135,8 +135,8 @@ func planStatement(cs *compiledStmt, rawSQL string, ln stmtLines, all []*compile
 	}
 	seen := map[string]bool{}
 	for _, sp := range planSpecs(cs) {
-		v := plan.Variant{Label: planLabel(cs, sp), Line: variantLine(cs, sp.flags, rawSQL, ln.sql), Columns: variantColumns(cs, sp)}
-		in := rt.RenderInput{ColMask: effectiveColMask(cs, sp.colMask), FlagMask: sp.flags, OrderSpec: sp.order, HasSeek: sp.seek}
+		v := plan.Variant{Label: planLabel(cs, sp), Line: variantLine(cs, sp.blocks, rawSQL, ln.sql), Columns: variantColumns(cs, sp)}
+		in := rt.RenderInput{ColMask: effectiveColMask(cs, sp.colMask), FlagMask: sp.blocks, OrderSpec: sp.order, HasSeek: sp.seek}
 		in.SliceLens = repeatInt(planSliceLen, cs.TotalSlices)
 		in.TupleLens = repeatInt(planSliceLen, cs.TotalTuples)
 		if cs.TotalSubs == 0 {
@@ -192,19 +192,19 @@ func repeatInt(v, n int) []int {
 // planSpecs lists the combinations a statement is rendered in, the base one first (see the constants).
 func planSpecs(cs *compiledStmt) []planSpec {
 	specs := []planSpec{{}}
-	n := len(cs.Flags)
+	n := len(cs.Blocks)
 	all := uint64(1)<<uint(n) - 1
-	if n <= planAllFlagCombos {
+	if n <= planAllBlockCombos {
 		for m := uint64(1); m <= all; m++ {
-			specs = append(specs, planSpec{flags: m})
+			specs = append(specs, planSpec{blocks: m})
 		}
 	} else {
 		for i := range n {
-			specs = append(specs, planSpec{flags: 1 << uint(i)})
+			specs = append(specs, planSpec{blocks: 1 << uint(i)})
 		}
-		specs = append(specs, planSpec{flags: all})
+		specs = append(specs, planSpec{blocks: all})
 		for i := range n {
-			specs = append(specs, planSpec{flags: all &^ (1 << uint(i))})
+			specs = append(specs, planSpec{blocks: all &^ (1 << uint(i))})
 		}
 	}
 	if cs.SelectCols {
@@ -244,7 +244,7 @@ func planSpecs(cs *compiledStmt) []planSpec {
 	}
 	if n > 0 && (cs.SelectCols || cs.HasOrder) {
 		// every dimension at once: all blocks, the narrowest projection, a mixed sort, a cursor
-		sp := planSpec{flags: all, seek: cs.HasSeek}
+		sp := planSpec{blocks: all, seek: cs.HasSeek}
 		if cs.SelectCols {
 			sp.colMask = 1
 		}
@@ -275,14 +275,14 @@ func variantColumns(cs *compiledStmt, sp planSpec) []int {
 	mask := effectiveColMask(cs, sp.colMask)
 	var out []int
 	for i, c := range cs.Cols {
-		if c.CondFlag == "" {
+		if c.CondBlock == "" {
 			if mask == 0 || mask&(1<<uint(c.UncondIdx)) != 0 {
 				out = append(out, i)
 			}
 			continue
 		}
-		for _, f := range cs.Flags {
-			if f.RawName == c.CondFlag && sp.flags&(1<<f.Bit) != 0 {
+		for _, f := range cs.Blocks {
+			if f.Name == c.CondBlock && sp.blocks&(1<<f.Bit) != 0 {
 				out = append(out, i)
 			}
 		}
@@ -292,11 +292,11 @@ func variantColumns(cs *compiledStmt, sp planSpec) []int {
 
 func planLabel(cs *compiledStmt, sp planSpec) string {
 	var parts []string
-	if sp.flags != 0 {
+	if sp.blocks != 0 {
 		var names []string
-		for _, f := range cs.Flags {
-			if sp.flags&(1<<f.Bit) != 0 {
-				names = append(names, f.RawName)
+		for _, f := range cs.Blocks {
+			if sp.blocks&(1<<f.Bit) != 0 {
+				names = append(names, f.Name)
 			}
 		}
 		parts = append(parts, "blocks "+strings.Join(names, "+"))
@@ -323,15 +323,15 @@ func planLabel(cs *compiledStmt, sp planSpec) string {
 }
 
 // variantLine is the line of the first enabled block of a variant, else the first line of the SQL.
-func variantLine(cs *compiledStmt, flags uint64, rawSQL string, sqlLine int) int {
+func variantLine(cs *compiledStmt, blocks uint64, rawSQL string, sqlLine int) int {
 	if sqlLine == 0 {
 		return 0
 	}
-	for _, f := range cs.Flags {
-		if flags&(1<<f.Bit) == 0 {
+	for _, f := range cs.Blocks {
+		if blocks&(1<<f.Bit) == 0 {
 			continue
 		}
-		if i := strings.Index(rawSQL, "{?"+f.RawName+":"); i >= 0 {
+		if i := strings.Index(rawSQL, "{?"+f.Name+":"); i >= 0 {
 			return sqlLine + strings.Count(rawSQL[:i], "\n")
 		}
 	}

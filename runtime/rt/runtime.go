@@ -83,7 +83,7 @@ const (
 	SlotTupleSlice                             // (?, ?), (?, ?)
 	SlotQuery                                  // Composed runtime.Query
 	SlotSelectCols                             // Dynamic SELECT column projection (ColMask)
-	SlotOptBlock                               // Conditional block {?Flag: ...} (FlagMask)
+	SlotOptBlock                               // Optional block {?Name: ...} (FlagMask)
 	SlotSeek                                   // Keyset pagination WHERE predicate
 	SlotOrder                                  // Custom multi-column ORDER BY
 	SlotBranchGuardOpen                        // "(" + gates + ") AND (" after WHERE in UPDATE/DELETE
@@ -930,6 +930,7 @@ type Query struct {
 	params any
 	expand func(dst *[]any, dialect Dialect, params any) error
 	shape  uint64
+	err    error // why the constructor could not make the query (a bad option)
 }
 
 // NewQuery makes the Query of statement desc with shape in and parameters params, whose arguments expand
@@ -937,6 +938,10 @@ type Query struct {
 func NewQuery(desc *QueryDescriptor, in RenderInput, params any, expand func(dst *[]any, dialect Dialect, params any) error) Query {
 	return Query{desc: desc, in: in, params: params, expand: expand, shape: queryShape(desc, &in)}
 }
+
+// NewInvalidQuery makes the Query a constructor returns when its options are bad: it is not valid, and a
+// statement that composes it fails with err. Used by generated code.
+func NewInvalidQuery(err error) Query { return Query{err: err} }
 
 // IsValid reports whether q was made by a statement Query constructor.
 func (q Query) IsValid() bool {
@@ -953,6 +958,9 @@ func QueryShapeTag(q Query) uint64 { return q.shapeTag() }
 // appendArgs appends the bind arguments of q to dst for a statement generated for engine. A query
 // generated for another engine fails with ErrInvalidArgument. Used by generated code.
 func (q *Query) appendArgs(dst *[]any, engine Engine) error {
+	if q.err != nil {
+		return q.err
+	}
 	if !q.IsValid() {
 		return ErrUninitializedQuery
 	}

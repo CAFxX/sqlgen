@@ -37,7 +37,7 @@ func TestInvalidOrderFailsArgumentExpansion(t *testing.T) {
 	bad := QueryRiskPositionsPageOrderOf(QueryRiskPositionsPageOrderByNotionalCents.Asc(), QueryRiskPositionsPageOrderByNotionalCents.Desc())
 	var dst []any
 	sub := TotalExchangeEquityCentsQuery()
-	err := expandQueryRiskPositionsPageParams(&dst, rt.DialectQuestion, QueryRiskPositionsPageParams{MatchingPositions: sub, Order: bad})
+	err := expandQueryRiskPositionsPageParams(&dst, rt.DialectQuestion, paramsQueryRiskPositionsPage{MatchingPositions: sub, Order: bad})
 	if !errors.Is(err, runtime.ErrInvalidArgument) {
 		t.Fatalf("err = %v, want runtime.ErrInvalidArgument", err)
 	}

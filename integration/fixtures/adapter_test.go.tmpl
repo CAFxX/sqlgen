@@ -53,22 +53,21 @@ func (a *<%.Pkg%>API) ByIDs(ctx context.Context, ids []int64) ([]item, error) {
 	r, err := a.q.ItemsByIDs(ctx, ids)
 	return fromItems<%.Title%>(r), err
 }
-func toSearchParams<%.Title%>(s searchArgs) <%.Pkg%>.SearchItemsParams {
-	p := <%.Pkg%>.SearchItemsParams{MinScore: s.MinScore}
+func searchOpts<%.Title%>(s searchArgs) (opts []<%.Pkg%>.SearchItemsOption) {
 	if s.OrgID != nil {
-		p.FilterOrg, p.OrgID = true, *s.OrgID
+		opts = append(opts, <%.Pkg%>.FilterOrg(*s.OrgID))
 	}
 	if s.Statuses != nil {
-		p.FilterStatuses, p.Statuses = true, s.Statuses
+		opts = append(opts, <%.Pkg%>.FilterStatuses(s.Statuses))
 	}
 	if s.NamePrefix != nil {
-		p.FilterNamePrefix, p.NameLike = true, *s.NamePrefix+"%"
+		opts = append(opts, <%.Pkg%>.FilterNamePrefix(*s.NamePrefix+"%"))
 	}
-	return p
+	return opts
 }
 
 func (a *<%.Pkg%>API) Search(ctx context.Context, s searchArgs) ([]item, error) {
-	r, err := a.q.SearchItems(ctx, toSearchParams<%.Title%>(s))
+	r, err := a.q.SearchItems(ctx, s.MinScore, searchOpts<%.Title%>(s)...)
 	return fromItems<%.Title%>(r), err
 }
 
@@ -76,7 +75,7 @@ func (a *<%.Pkg%>API) Search(ctx context.Context, s searchArgs) ([]item, error) 
 // transaction-scoped statement cache).
 func (a *<%.Pkg%>API) ReadInTx(ctx context.Context, s searchArgs, idl []int64) (found, byID []item, err error) {
 	err = a.q.InTx(ctx, nil, func(q *<%.Pkg%>.Queries) error {
-		r1, err := q.SearchItems(ctx, toSearchParams<%.Title%>(s))
+		r1, err := q.SearchItems(ctx, s.MinScore, searchOpts<%.Title%>(s)...)
 		if err != nil {
 			return err
 		}

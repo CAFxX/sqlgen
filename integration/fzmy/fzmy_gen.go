@@ -372,7 +372,7 @@ type FzAggRow struct {
 
 // FzJoinRow is a row of the statements that return it. A field the call did not fill holds its zero value:
 // a column left out of the call's SelectCols mask.
-// A column of an optional block (PeerID, PeerTag) is filled only when the flag of its block is true.
+// A column of an optional block (PeerID, PeerTag) is filled only when the call passes the option of its block.
 type FzJoinRow struct {
 	ID      int64
 	Grp     int64
@@ -1279,7 +1279,7 @@ const (
 	FzSearchColsAll FzSearchCols = (1 << 13) - 1
 )
 
-type FzSearchParams struct {
+type paramsFzSearch struct {
 	Lo         int64
 	Grp        int64
 	Grps       []int64
@@ -1287,15 +1287,81 @@ type FzSearchParams struct {
 	NoteLike   string
 	Pairs      []FzPair
 	Hi         int64
-	ByGrp      bool
-	ByGrps     bool
-	ByTags     bool
-	FilterNote bool
-	NoteNull   bool
-	ByPairs    bool
-	Narrow     bool
-	HiK4       bool
+	Hi4        int64
+	blocks     uint64
 	SelectCols FzSearchCols
+}
+
+// FzSearchOption is an option of FzSearch: it switches on one optional block of its SQL, with the block's values.
+// Its values are made by ByGrp, ByGrps, ByTags, FilterNote, NoteNull, ByPairs, Narrow, HiK4, and FzSearchCols, the columns to return (OR-ed when passed more than once; none returns all). A block without its option is
+// off. Passing a block twice, or a nil option, fails the call with runtime.ErrInvalidArgument.
+type FzSearchOption interface {
+	isFzSearchOption()
+}
+
+func (FzSearchCols) isFzSearchOption() {}
+
+// newParamsFzSearch returns p with the options of a call of FzSearch applied.
+func newParamsFzSearch(p paramsFzSearch, opts []FzSearchOption) (paramsFzSearch, error) {
+	for _, opt_ := range opts {
+		switch o_ := opt_.(type) {
+		case block_ByGrp:
+			if p.blocks&(1<<0) != 0 {
+				return p, rt.InvalidArgument("FzSearch: option ByGrp is passed twice")
+			}
+			p.blocks |= 1 << 0
+			p.Grp = o_.grp_
+		case block_ByGrps:
+			if p.blocks&(1<<1) != 0 {
+				return p, rt.InvalidArgument("FzSearch: option ByGrps is passed twice")
+			}
+			p.blocks |= 1 << 1
+			p.Grps = o_.grps_
+		case block_ByTags:
+			if p.blocks&(1<<2) != 0 {
+				return p, rt.InvalidArgument("FzSearch: option ByTags is passed twice")
+			}
+			p.blocks |= 1 << 2
+			p.Tags = o_.tags_
+		case block_FilterNote:
+			if p.blocks&(1<<3) != 0 {
+				return p, rt.InvalidArgument("FzSearch: option FilterNote is passed twice")
+			}
+			p.blocks |= 1 << 3
+			p.NoteLike = o_.noteLike_
+		case block_NoteNull:
+			if p.blocks&(1<<4) != 0 {
+				return p, rt.InvalidArgument("FzSearch: option NoteNull is passed twice")
+			}
+			p.blocks |= 1 << 4
+		case block_ByPairs:
+			if p.blocks&(1<<5) != 0 {
+				return p, rt.InvalidArgument("FzSearch: option ByPairs is passed twice")
+			}
+			p.blocks |= 1 << 5
+			p.Pairs = o_.pairs_
+		case block_Narrow:
+			if p.blocks&(1<<6) != 0 {
+				return p, rt.InvalidArgument("FzSearch: option Narrow is passed twice")
+			}
+			p.blocks |= 1 << 6
+			p.Hi = o_.hi_
+		case block_HiK4:
+			if p.blocks&(1<<7) != 0 {
+				return p, rt.InvalidArgument("FzSearch: option HiK4 is passed twice")
+			}
+			p.blocks |= 1 << 7
+			p.Hi4 = o_.hi4_
+		case FzSearchCols:
+			if err := rt.CheckCols("FzSearch", uint64(o_), uint64(FzSearchColsAll)); err != nil {
+				return p, err
+			}
+			p.SelectCols |= o_
+		default:
+			return p, rt.InvalidArgument("FzSearch: nil option, or a value no option constructor of this package made")
+		}
+	}
+	return p, nil
 }
 
 var descFzSearch = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
@@ -1366,17 +1432,17 @@ var descFzSearch = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	NumTuples:      1,
 })
 
-func expandFzSearchParams(dst *[]any, dialect rt.Dialect, p FzSearchParams) error {
+func expandFzSearchParams(dst *[]any, dialect rt.Dialect, p paramsFzSearch) error {
 	_ = dialect
 	_ = p
 	if err := rt.CheckCols("FzSearch", uint64(p.SelectCols), uint64(FzSearchColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.Lo)
-	if p.ByGrp {
+	if p.blocks&(1<<0) != 0 {
 		*dst = append(*dst, p.Grp)
 	}
-	if p.ByGrps {
+	if p.blocks&(1<<1) != 0 {
 		if len(p.Grps) == 0 {
 			return runtime.ErrEmptySliceParam
 		}
@@ -1384,7 +1450,7 @@ func expandFzSearchParams(dst *[]any, dialect rt.Dialect, p FzSearchParams) erro
 			*dst = append(*dst, v)
 		}
 	}
-	if p.ByTags {
+	if p.blocks&(1<<2) != 0 {
 		if len(p.Tags) == 0 {
 			return runtime.ErrEmptySliceParam
 		}
@@ -1392,12 +1458,12 @@ func expandFzSearchParams(dst *[]any, dialect rt.Dialect, p FzSearchParams) erro
 			*dst = append(*dst, v)
 		}
 	}
-	if p.FilterNote {
+	if p.blocks&(1<<3) != 0 {
 		*dst = append(*dst, p.NoteLike)
 	}
-	if p.NoteNull {
+	if p.blocks&(1<<4) != 0 {
 	}
-	if p.ByPairs {
+	if p.blocks&(1<<5) != 0 {
 		if len(p.Pairs) == 0 {
 			return runtime.ErrEmptySliceParam
 		}
@@ -1406,68 +1472,44 @@ func expandFzSearchParams(dst *[]any, dialect rt.Dialect, p FzSearchParams) erro
 			*dst = append(*dst, p.Pairs[i].K2)
 		}
 	}
-	if p.Narrow {
+	if p.blocks&(1<<6) != 0 {
 		*dst = append(*dst, p.Lo)
 		*dst = append(*dst, p.Hi)
 	}
-	if p.HiK4 {
-		*dst = append(*dst, p.Hi)
+	if p.blocks&(1<<7) != 0 {
+		*dst = append(*dst, p.Hi4)
 	}
 	return nil
 }
 
 func expandFzSearchArgs(dst *[]any, dialect rt.Dialect, params any) error {
-	return expandFzSearchParams(dst, dialect, params.(FzSearchParams))
+	return expandFzSearchParams(dst, dialect, params.(paramsFzSearch))
 }
 
-func computeFzSearchKey(p FzSearchParams) (rt.VariantKey, uint64, uint64, int) {
+func computeFzSearchKey(p paramsFzSearch) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & FzSearchColsAll)
 	if colMask == uint64(FzSearchColsAll) {
 		colMask = 0
 	}
-	var flagMask uint64
-	if p.ByGrp {
-		flagMask |= 1 << 0
-	}
-	if p.ByGrps {
-		flagMask |= 1 << 1
-	}
-	if p.ByTags {
-		flagMask |= 1 << 2
-	}
-	if p.FilterNote {
-		flagMask |= 1 << 3
-	}
-	if p.NoteNull {
-		flagMask |= 1 << 4
-	}
-	if p.ByPairs {
-		flagMask |= 1 << 5
-	}
-	if p.Narrow {
-		flagMask |= 1 << 6
-	}
-	if p.HiK4 {
-		flagMask |= 1 << 7
-	}
+	flagMask := p.blocks
 	var orderSpec rt.Order
 	var hasSeek bool
 	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
-	approxArgs := 11
+	approxArgs := 12
 	var d0 uint64
-	if p.ByGrps {
+	if p.blocks&(1<<1) != 0 {
 		d0 = uint64(len(p.Grps))
 		approxArgs += len(p.Grps)
 	}
 	var d1 uint64
-	if p.ByTags {
+	if p.blocks&(1<<2) != 0 {
 		d1 = uint64(len(p.Tags))
 		approxArgs += len(p.Tags)
 	}
 	var d2 uint64
-	if p.ByPairs {
+	if p.blocks&(1<<5) != 0 {
 		d2 = uint64(len(p.Pairs))
 		approxArgs += len(p.Pairs) * 2
 	}
@@ -1476,17 +1518,23 @@ func computeFzSearchKey(p FzSearchParams) (rt.VariantKey, uint64, uint64, int) {
 }
 
 // FzSearchQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func FzSearchQuery(p FzSearchParams) runtime.Query {
+func FzSearchQuery(lo int64, opts ...FzSearchOption) runtime.Query {
+	p, optErr := newParamsFzSearch(paramsFzSearch{
+		Lo: lo,
+	}, opts)
+	if optErr != nil {
+		return rt.NewInvalidQuery(optErr)
+	}
 	_, colMask, flagMask, _ := computeFzSearchKey(p)
 	var sliceLensBuf [2]int
 	var tupleLensBuf [1]int
-	if p.ByGrps {
+	if p.blocks&(1<<1) != 0 {
 		sliceLensBuf[0] = len(p.Grps)
 	}
-	if p.ByTags {
+	if p.blocks&(1<<2) != 0 {
 		sliceLensBuf[1] = len(p.Tags)
 	}
-	if p.ByPairs {
+	if p.blocks&(1<<5) != 0 {
 		tupleLensBuf[0] = len(p.Pairs)
 	}
 	in := rt.RenderInput{
@@ -1498,9 +1546,8 @@ func FzSearchQuery(p FzSearchParams) runtime.Query {
 	return rt.NewQuery(descFzSearch, in, p, expandFzSearchArgs)
 }
 
-func scanFzSearchRow(scanner interface{ Scan(...any) error }, dst *FzRow, colMask uint64, p FzSearchParams) error {
+func scanFzSearchRow(scanner interface{ Scan(...any) error }, dst *FzRow, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item FzRow
 	var scanBuf [13]any
 	scanCount := 0
@@ -1568,13 +1615,20 @@ func scanFzSearchRow(scanner interface{ Scan(...any) error }, dst *FzRow, colMas
 	return nil
 }
 
-func (q *Queries) FzSearch(ctx context.Context, p FzSearchParams) ([]FzRow, error) {
-	return runtime.AppendTo(nil, q.FzSearchSeq(ctx, p))
+func (q *Queries) FzSearch(ctx context.Context, lo int64, opts ...FzSearchOption) ([]FzRow, error) {
+	return runtime.AppendTo(nil, q.FzSearchSeq(ctx, lo, opts...))
 }
 
-func (q *Queries) FzSearchSeq(ctx context.Context, p FzSearchParams) iter.Seq2[FzRow, error] {
+func (q *Queries) FzSearchSeq(ctx context.Context, lo int64, opts ...FzSearchOption) iter.Seq2[FzRow, error] {
 	return func(yield func(FzRow, error) bool) {
 		var zero FzRow
+		p, optErr := newParamsFzSearch(paramsFzSearch{
+			Lo: lo,
+		}, opts)
+		if optErr != nil {
+			yield(zero, optErr)
+			return
+		}
 		vk, colMask, flagMask, approxArgs := computeFzSearchKey(p)
 		_ = colMask
 		argBuf := rt.AcquireArgsCap(approxArgs)
@@ -1585,13 +1639,13 @@ func (q *Queries) FzSearchSeq(ctx context.Context, p FzSearchParams) iter.Seq2[F
 		}
 		var sliceLensBuf [2]int
 		var tupleLensBuf [1]int
-		if p.ByGrps {
+		if p.blocks&(1<<1) != 0 {
 			sliceLensBuf[0] = len(p.Grps)
 		}
-		if p.ByTags {
+		if p.blocks&(1<<2) != 0 {
 			sliceLensBuf[1] = len(p.Tags)
 		}
-		if p.ByPairs {
+		if p.blocks&(1<<5) != 0 {
 			tupleLensBuf[0] = len(p.Pairs)
 		}
 		in := rt.RenderInput{
@@ -1608,7 +1662,7 @@ func (q *Queries) FzSearchSeq(ctx context.Context, p FzSearchParams) iter.Seq2[F
 		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item FzRow
 		for sqlRows.Next() {
-			if err := scanFzSearchRow(sqlRows, &item, colMask, p); err != nil {
+			if err := scanFzSearchRow(sqlRows, &item, colMask); err != nil {
 				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
@@ -1625,19 +1679,25 @@ func (q *Queries) FzSearchSeq(ctx context.Context, p FzSearchParams) iter.Seq2[F
 	}
 }
 
-func (pl *Pipeline) FzSearch(p FzSearchParams) *runtime.SliceFuture[FzRow] {
+func (pl *Pipeline) FzSearch(lo int64, opts ...FzSearchOption) *runtime.SliceFuture[FzRow] {
+	p, optErr := newParamsFzSearch(paramsFzSearch{
+		Lo: lo,
+	}, opts)
 	vk, colMask, flagMask, approxArgs := computeFzSearchKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)
-	expandErr := expandFzSearchParams(argBuf, sqlDialect, p)
+	expandErr := optErr
+	if expandErr == nil {
+		expandErr = expandFzSearchParams(argBuf, sqlDialect, p)
+	}
 	var sliceLensBuf [2]int
 	var tupleLensBuf [1]int
-	if p.ByGrps {
+	if p.blocks&(1<<1) != 0 {
 		sliceLensBuf[0] = len(p.Grps)
 	}
-	if p.ByTags {
+	if p.blocks&(1<<2) != 0 {
 		sliceLensBuf[1] = len(p.Tags)
 	}
-	if p.ByPairs {
+	if p.blocks&(1<<5) != 0 {
 		tupleLensBuf[0] = len(p.Pairs)
 	}
 	in := rt.RenderInput{
@@ -1647,7 +1707,7 @@ func (pl *Pipeline) FzSearch(p FzSearchParams) *runtime.SliceFuture[FzRow] {
 		TupleLens: tupleLensBuf[:],
 	}
 	fut := rt.QueueSlice(pl.p, descFzSearch.StmtID, descFzSearch, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *FzRow) error { return scanFzSearchRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *FzRow) error { return scanFzSearchRow(rs, dst, colMask) },
 	)
 	return (*runtime.SliceFuture[FzRow])(fut)
 }
@@ -1667,11 +1727,42 @@ const (
 	FzNarrowColsAll FzNarrowCols = (1 << 6) - 1
 )
 
-type FzNarrowParams struct {
+type paramsFzNarrow struct {
 	MinID      int64
 	Grp        int64
-	ByGrp      bool
+	blocks     uint64
 	SelectCols FzNarrowCols
+}
+
+// FzNarrowOption is an option of FzNarrow: it switches on one optional block of its SQL, with the block's values.
+// Its values are made by ByGrp, and FzNarrowCols, the columns to return (OR-ed when passed more than once; none returns all). A block without its option is
+// off. Passing a block twice, or a nil option, fails the call with runtime.ErrInvalidArgument.
+type FzNarrowOption interface {
+	isFzNarrowOption()
+}
+
+func (FzNarrowCols) isFzNarrowOption() {}
+
+// newParamsFzNarrow returns p with the options of a call of FzNarrow applied.
+func newParamsFzNarrow(p paramsFzNarrow, opts []FzNarrowOption) (paramsFzNarrow, error) {
+	for _, opt_ := range opts {
+		switch o_ := opt_.(type) {
+		case block_ByGrp:
+			if p.blocks&(1<<0) != 0 {
+				return p, rt.InvalidArgument("FzNarrow: option ByGrp is passed twice")
+			}
+			p.blocks |= 1 << 0
+			p.Grp = o_.grp_
+		case FzNarrowCols:
+			if err := rt.CheckCols("FzNarrow", uint64(o_), uint64(FzNarrowColsAll)); err != nil {
+				return p, err
+			}
+			p.SelectCols |= o_
+		default:
+			return p, rt.InvalidArgument("FzNarrow: nil option, or a value no option constructor of this package made")
+		}
+	}
+	return p, nil
 }
 
 var descFzNarrow = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
@@ -1697,34 +1788,31 @@ var descFzNarrow = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	SelectColExprs: []string{"id", "grp", "k1", "k2", "tag", "note"},
 })
 
-func expandFzNarrowParams(dst *[]any, dialect rt.Dialect, p FzNarrowParams) error {
+func expandFzNarrowParams(dst *[]any, dialect rt.Dialect, p paramsFzNarrow) error {
 	_ = dialect
 	_ = p
 	if err := rt.CheckCols("FzNarrow", uint64(p.SelectCols), uint64(FzNarrowColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.MinID)
-	if p.ByGrp {
+	if p.blocks&(1<<0) != 0 {
 		*dst = append(*dst, p.Grp)
 	}
 	return nil
 }
 
 func expandFzNarrowArgs(dst *[]any, dialect rt.Dialect, params any) error {
-	return expandFzNarrowParams(dst, dialect, params.(FzNarrowParams))
+	return expandFzNarrowParams(dst, dialect, params.(paramsFzNarrow))
 }
 
-func computeFzNarrowKey(p FzNarrowParams) (rt.VariantKey, uint64, uint64, int) {
+func computeFzNarrowKey(p paramsFzNarrow) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & FzNarrowColsAll)
 	if colMask == uint64(FzNarrowColsAll) {
 		colMask = 0
 	}
-	var flagMask uint64
-	if p.ByGrp {
-		flagMask |= 1 << 0
-	}
+	flagMask := p.blocks
 	var orderSpec rt.Order
 	var hasSeek bool
 	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
@@ -1734,7 +1822,13 @@ func computeFzNarrowKey(p FzNarrowParams) (rt.VariantKey, uint64, uint64, int) {
 }
 
 // FzNarrowQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func FzNarrowQuery(p FzNarrowParams) runtime.Query {
+func FzNarrowQuery(minID int64, opts ...FzNarrowOption) runtime.Query {
+	p, optErr := newParamsFzNarrow(paramsFzNarrow{
+		MinID: minID,
+	}, opts)
+	if optErr != nil {
+		return rt.NewInvalidQuery(optErr)
+	}
 	_, colMask, flagMask, _ := computeFzNarrowKey(p)
 	in := rt.RenderInput{
 		ColMask:  colMask,
@@ -1743,9 +1837,8 @@ func FzNarrowQuery(p FzNarrowParams) runtime.Query {
 	return rt.NewQuery(descFzNarrow, in, p, expandFzNarrowArgs)
 }
 
-func scanFzNarrowRow(scanner interface{ Scan(...any) error }, dst *FzNarrowRow, colMask uint64, p FzNarrowParams) error {
+func scanFzNarrowRow(scanner interface{ Scan(...any) error }, dst *FzNarrowRow, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item FzNarrowRow
 	var scanBuf [6]any
 	scanCount := 0
@@ -1785,13 +1878,20 @@ func scanFzNarrowRow(scanner interface{ Scan(...any) error }, dst *FzNarrowRow, 
 	return nil
 }
 
-func (q *Queries) FzNarrow(ctx context.Context, p FzNarrowParams) ([]FzNarrowRow, error) {
-	return runtime.AppendTo(nil, q.FzNarrowSeq(ctx, p))
+func (q *Queries) FzNarrow(ctx context.Context, minID int64, opts ...FzNarrowOption) ([]FzNarrowRow, error) {
+	return runtime.AppendTo(nil, q.FzNarrowSeq(ctx, minID, opts...))
 }
 
-func (q *Queries) FzNarrowSeq(ctx context.Context, p FzNarrowParams) iter.Seq2[FzNarrowRow, error] {
+func (q *Queries) FzNarrowSeq(ctx context.Context, minID int64, opts ...FzNarrowOption) iter.Seq2[FzNarrowRow, error] {
 	return func(yield func(FzNarrowRow, error) bool) {
 		var zero FzNarrowRow
+		p, optErr := newParamsFzNarrow(paramsFzNarrow{
+			MinID: minID,
+		}, opts)
+		if optErr != nil {
+			yield(zero, optErr)
+			return
+		}
 		vk, colMask, flagMask, approxArgs := computeFzNarrowKey(p)
 		_ = colMask
 		argBuf := rt.AcquireArgsCap(approxArgs)
@@ -1812,7 +1912,7 @@ func (q *Queries) FzNarrowSeq(ctx context.Context, p FzNarrowParams) iter.Seq2[F
 		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item FzNarrowRow
 		for sqlRows.Next() {
-			if err := scanFzNarrowRow(sqlRows, &item, colMask, p); err != nil {
+			if err := scanFzNarrowRow(sqlRows, &item, colMask); err != nil {
 				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
@@ -1829,16 +1929,22 @@ func (q *Queries) FzNarrowSeq(ctx context.Context, p FzNarrowParams) iter.Seq2[F
 	}
 }
 
-func (pl *Pipeline) FzNarrow(p FzNarrowParams) *runtime.SliceFuture[FzNarrowRow] {
+func (pl *Pipeline) FzNarrow(minID int64, opts ...FzNarrowOption) *runtime.SliceFuture[FzNarrowRow] {
+	p, optErr := newParamsFzNarrow(paramsFzNarrow{
+		MinID: minID,
+	}, opts)
 	vk, colMask, flagMask, approxArgs := computeFzNarrowKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)
-	expandErr := expandFzNarrowParams(argBuf, sqlDialect, p)
+	expandErr := optErr
+	if expandErr == nil {
+		expandErr = expandFzNarrowParams(argBuf, sqlDialect, p)
+	}
 	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
 	fut := rt.QueueSlice(pl.p, descFzNarrow.StmtID, descFzNarrow, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *FzNarrowRow) error { return scanFzNarrowRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *FzNarrowRow) error { return scanFzNarrowRow(rs, dst, colMask) },
 	)
 	return (*runtime.SliceFuture[FzNarrowRow])(fut)
 }
@@ -1933,7 +2039,7 @@ func FzPageSeekAfter(row FzRow, order FzPageOrder) FzPageSeek {
 	return FzPageSeek{rt.NewSeek(order.o, []any{row.Grp, row.K1, row.K2, row.K3, row.K4, row.K5, row.K6, row.K7, row.K8, row.Tag, row.Tag2, row.ID})}
 }
 
-type FzPageParams struct {
+type paramsFzPage struct {
 	Lo         int64
 	Grps       []int64
 	After      FzPageSeek
@@ -1941,10 +2047,51 @@ type FzPageParams struct {
 	ExTag      string
 	Sort       FzPageOrder
 	Limit      int64
-	ByGrps     bool
-	InSub      bool
-	SkipTag    bool
+	blocks     uint64
 	SelectCols FzPageCols
+}
+
+// FzPageOption is an option of FzPage: it switches on one optional block of its SQL, with the block's values.
+// Its values are made by ByGrps, InSub, SkipTag, and FzPageCols, the columns to return (OR-ed when passed more than once; none returns all). A block without its option is
+// off. Passing a block twice, or a nil option, fails the call with runtime.ErrInvalidArgument.
+type FzPageOption interface {
+	isFzPageOption()
+}
+
+func (FzPageCols) isFzPageOption() {}
+
+// newParamsFzPage returns p with the options of a call of FzPage applied.
+func newParamsFzPage(p paramsFzPage, opts []FzPageOption) (paramsFzPage, error) {
+	for _, opt_ := range opts {
+		switch o_ := opt_.(type) {
+		case block_ByGrps:
+			if p.blocks&(1<<0) != 0 {
+				return p, rt.InvalidArgument("FzPage: option ByGrps is passed twice")
+			}
+			p.blocks |= 1 << 0
+			p.Grps = o_.grps_
+		case block_InSub:
+			if p.blocks&(1<<1) != 0 {
+				return p, rt.InvalidArgument("FzPage: option InSub is passed twice")
+			}
+			p.blocks |= 1 << 1
+			p.Sub = o_.subParam_
+		case block_SkipTag:
+			if p.blocks&(1<<2) != 0 {
+				return p, rt.InvalidArgument("FzPage: option SkipTag is passed twice")
+			}
+			p.blocks |= 1 << 2
+			p.ExTag = o_.exTag_
+		case FzPageCols:
+			if err := rt.CheckCols("FzPage", uint64(o_), uint64(FzPageColsAll)); err != nil {
+				return p, err
+			}
+			p.SelectCols |= o_
+		default:
+			return p, rt.InvalidArgument("FzPage: nil option, or a value no option constructor of this package made")
+		}
+	}
+	return p, nil
 }
 
 var descFzPage = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
@@ -1989,14 +2136,14 @@ var descFzPage = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	NumSubs:        1,
 })
 
-func expandFzPageParams(dst *[]any, dialect rt.Dialect, p FzPageParams) error {
+func expandFzPageParams(dst *[]any, dialect rt.Dialect, p paramsFzPage) error {
 	_ = dialect
 	_ = p
 	if err := rt.CheckCols("FzPage", uint64(p.SelectCols), uint64(FzPageColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.Lo)
-	if p.ByGrps {
+	if p.blocks&(1<<0) != 0 {
 		if len(p.Grps) == 0 {
 			return runtime.ErrEmptySliceParam
 		}
@@ -2009,12 +2156,12 @@ func expandFzPageParams(dst *[]any, dialect rt.Dialect, p FzPageParams) error {
 			return err
 		}
 	}
-	if p.InSub {
+	if p.blocks&(1<<1) != 0 {
 		if err := rt.AppendQueryArgs(&p.Sub, dst, sqlEngine); err != nil {
 			return err
 		}
 	}
-	if p.SkipTag {
+	if p.blocks&(1<<2) != 0 {
 		*dst = append(*dst, p.ExTag)
 	}
 	if err := rt.CheckOrder("FzPage", descFzPage.OrderCols, p.Sort.o); err != nil {
@@ -2025,10 +2172,10 @@ func expandFzPageParams(dst *[]any, dialect rt.Dialect, p FzPageParams) error {
 }
 
 func expandFzPageArgs(dst *[]any, dialect rt.Dialect, params any) error {
-	return expandFzPageParams(dst, dialect, params.(FzPageParams))
+	return expandFzPageParams(dst, dialect, params.(paramsFzPage))
 }
 
-func computeFzPageKey(p FzPageParams) (rt.VariantKey, uint64, uint64, int) {
+func computeFzPageKey(p paramsFzPage) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & FzPageColsAll)
@@ -2038,16 +2185,7 @@ func computeFzPageKey(p FzPageParams) (rt.VariantKey, uint64, uint64, int) {
 	if colMask == uint64(FzPageColsAll) {
 		colMask = 0
 	}
-	var flagMask uint64
-	if p.ByGrps {
-		flagMask |= 1 << 0
-	}
-	if p.InSub {
-		flagMask |= 1 << 1
-	}
-	if p.SkipTag {
-		flagMask |= 1 << 2
-	}
+	flagMask := p.blocks
 	var orderSpec rt.Order
 	var hasSeek bool
 	hasSeek = p.After.s.IsActive()
@@ -2055,12 +2193,12 @@ func computeFzPageKey(p FzPageParams) (rt.VariantKey, uint64, uint64, int) {
 	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 11
 	var d0 uint64
-	if p.ByGrps {
+	if p.blocks&(1<<0) != 0 {
 		d0 = uint64(len(p.Grps))
 		approxArgs += len(p.Grps)
 	}
 	var d1 uint64
-	if p.InSub {
+	if p.blocks&(1<<1) != 0 {
 		d1 = rt.QueryShapeTag(p.Sub)
 	}
 	vk := rt.MakeVariantKey(descFzPage.StmtID, colMask, flagMask, orderKey, d0, d1)
@@ -2068,14 +2206,23 @@ func computeFzPageKey(p FzPageParams) (rt.VariantKey, uint64, uint64, int) {
 }
 
 // FzPageQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func FzPageQuery(p FzPageParams) runtime.Query {
+func FzPageQuery(lo int64, after FzPageSeek, sort FzPageOrder, limit int64, opts ...FzPageOption) runtime.Query {
+	p, optErr := newParamsFzPage(paramsFzPage{
+		Lo:    lo,
+		After: after,
+		Sort:  sort,
+		Limit: limit,
+	}, opts)
+	if optErr != nil {
+		return rt.NewInvalidQuery(optErr)
+	}
 	_, colMask, flagMask, _ := computeFzPageKey(p)
 	var sliceLensBuf [1]int
 	var subsBuf [1]runtime.Query
-	if p.ByGrps {
+	if p.blocks&(1<<0) != 0 {
 		sliceLensBuf[0] = len(p.Grps)
 	}
-	if p.InSub {
+	if p.blocks&(1<<1) != 0 {
 		subsBuf[0] = p.Sub
 	}
 	in := rt.RenderInput{
@@ -2089,9 +2236,8 @@ func FzPageQuery(p FzPageParams) runtime.Query {
 	return rt.NewQuery(descFzPage, in, p, expandFzPageArgs)
 }
 
-func scanFzPageRow(scanner interface{ Scan(...any) error }, dst *FzRow, colMask uint64, p FzPageParams) error {
+func scanFzPageRow(scanner interface{ Scan(...any) error }, dst *FzRow, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item FzRow
 	var scanBuf [13]any
 	scanCount := 0
@@ -2159,13 +2305,23 @@ func scanFzPageRow(scanner interface{ Scan(...any) error }, dst *FzRow, colMask 
 	return nil
 }
 
-func (q *Queries) FzPage(ctx context.Context, p FzPageParams) ([]FzRow, error) {
-	return runtime.AppendTo(nil, q.FzPageSeq(ctx, p))
+func (q *Queries) FzPage(ctx context.Context, lo int64, after FzPageSeek, sort FzPageOrder, limit int64, opts ...FzPageOption) ([]FzRow, error) {
+	return runtime.AppendTo(nil, q.FzPageSeq(ctx, lo, after, sort, limit, opts...))
 }
 
-func (q *Queries) FzPageSeq(ctx context.Context, p FzPageParams) iter.Seq2[FzRow, error] {
+func (q *Queries) FzPageSeq(ctx context.Context, lo int64, after FzPageSeek, sort FzPageOrder, limit int64, opts ...FzPageOption) iter.Seq2[FzRow, error] {
 	return func(yield func(FzRow, error) bool) {
 		var zero FzRow
+		p, optErr := newParamsFzPage(paramsFzPage{
+			Lo:    lo,
+			After: after,
+			Sort:  sort,
+			Limit: limit,
+		}, opts)
+		if optErr != nil {
+			yield(zero, optErr)
+			return
+		}
 		vk, colMask, flagMask, approxArgs := computeFzPageKey(p)
 		_ = colMask
 		argBuf := rt.AcquireArgsCap(approxArgs)
@@ -2176,10 +2332,10 @@ func (q *Queries) FzPageSeq(ctx context.Context, p FzPageParams) iter.Seq2[FzRow
 		}
 		var sliceLensBuf [1]int
 		var subsBuf [1]runtime.Query
-		if p.ByGrps {
+		if p.blocks&(1<<0) != 0 {
 			sliceLensBuf[0] = len(p.Grps)
 		}
-		if p.InSub {
+		if p.blocks&(1<<1) != 0 {
 			subsBuf[0] = p.Sub
 		}
 		in := rt.RenderInput{
@@ -2198,7 +2354,7 @@ func (q *Queries) FzPageSeq(ctx context.Context, p FzPageParams) iter.Seq2[FzRow
 		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item FzRow
 		for sqlRows.Next() {
-			if err := scanFzPageRow(sqlRows, &item, colMask, p); err != nil {
+			if err := scanFzPageRow(sqlRows, &item, colMask); err != nil {
 				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
@@ -2215,16 +2371,25 @@ func (q *Queries) FzPageSeq(ctx context.Context, p FzPageParams) iter.Seq2[FzRow
 	}
 }
 
-func (pl *Pipeline) FzPage(p FzPageParams) *runtime.SliceFuture[FzRow] {
+func (pl *Pipeline) FzPage(lo int64, after FzPageSeek, sort FzPageOrder, limit int64, opts ...FzPageOption) *runtime.SliceFuture[FzRow] {
+	p, optErr := newParamsFzPage(paramsFzPage{
+		Lo:    lo,
+		After: after,
+		Sort:  sort,
+		Limit: limit,
+	}, opts)
 	vk, colMask, flagMask, approxArgs := computeFzPageKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)
-	expandErr := expandFzPageParams(argBuf, sqlDialect, p)
+	expandErr := optErr
+	if expandErr == nil {
+		expandErr = expandFzPageParams(argBuf, sqlDialect, p)
+	}
 	var sliceLensBuf [1]int
 	var subsBuf [1]runtime.Query
-	if p.ByGrps {
+	if p.blocks&(1<<0) != 0 {
 		sliceLensBuf[0] = len(p.Grps)
 	}
-	if p.InSub {
+	if p.blocks&(1<<1) != 0 {
 		subsBuf[0] = p.Sub
 	}
 	in := rt.RenderInput{
@@ -2236,15 +2401,39 @@ func (pl *Pipeline) FzPage(p FzPageParams) *runtime.SliceFuture[FzRow] {
 		Subs:      subsBuf[:],
 	}
 	fut := rt.QueueSlice(pl.p, descFzPage.StmtID, descFzPage, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *FzRow) error { return scanFzPageRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *FzRow) error { return scanFzPageRow(rs, dst, colMask) },
 	)
 	return (*runtime.SliceFuture[FzRow])(fut)
 }
 
-type FzSubGrpsParams struct {
-	Grps  []int64
-	K2min int64
-	MinK2 bool
+type paramsFzSubGrps struct {
+	Grps   []int64
+	K2min  int64
+	blocks uint64
+}
+
+// FzSubGrpsOption is an option of FzSubGrps: it switches on one optional block of its SQL, with the block's values.
+// Its values are made by MinK2. A block without its option is
+// off. Passing a block twice, or a nil option, fails the call with runtime.ErrInvalidArgument.
+type FzSubGrpsOption interface {
+	isFzSubGrpsOption()
+}
+
+// newParamsFzSubGrps returns p with the options of a call of FzSubGrps applied.
+func newParamsFzSubGrps(p paramsFzSubGrps, opts []FzSubGrpsOption) (paramsFzSubGrps, error) {
+	for _, opt_ := range opts {
+		switch o_ := opt_.(type) {
+		case block_MinK2:
+			if p.blocks&(1<<0) != 0 {
+				return p, rt.InvalidArgument("FzSubGrps: option MinK2 is passed twice")
+			}
+			p.blocks |= 1 << 0
+			p.K2min = o_.k2min_
+		default:
+			return p, rt.InvalidArgument("FzSubGrps: nil option, or a value no option constructor of this package made")
+		}
+	}
+	return p, nil
 }
 
 var descFzSubGrps = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
@@ -2266,7 +2455,7 @@ var descFzSubGrps = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	NumSlices: 1,
 })
 
-func expandFzSubGrpsParams(dst *[]any, dialect rt.Dialect, p FzSubGrpsParams) error {
+func expandFzSubGrpsParams(dst *[]any, dialect rt.Dialect, p paramsFzSubGrps) error {
 	_ = dialect
 	_ = p
 	if len(p.Grps) == 0 {
@@ -2275,23 +2464,20 @@ func expandFzSubGrpsParams(dst *[]any, dialect rt.Dialect, p FzSubGrpsParams) er
 	for _, v := range p.Grps {
 		*dst = append(*dst, v)
 	}
-	if p.MinK2 {
+	if p.blocks&(1<<0) != 0 {
 		*dst = append(*dst, p.K2min)
 	}
 	return nil
 }
 
 func expandFzSubGrpsArgs(dst *[]any, dialect rt.Dialect, params any) error {
-	return expandFzSubGrpsParams(dst, dialect, params.(FzSubGrpsParams))
+	return expandFzSubGrpsParams(dst, dialect, params.(paramsFzSubGrps))
 }
 
-func computeFzSubGrpsKey(p FzSubGrpsParams) (rt.VariantKey, uint64, uint64, int) {
+func computeFzSubGrpsKey(p paramsFzSubGrps) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	var flagMask uint64
-	if p.MinK2 {
-		flagMask |= 1 << 0
-	}
+	flagMask := p.blocks
 	var orderSpec rt.Order
 	var hasSeek bool
 	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
@@ -2304,7 +2490,13 @@ func computeFzSubGrpsKey(p FzSubGrpsParams) (rt.VariantKey, uint64, uint64, int)
 }
 
 // FzSubGrpsQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func FzSubGrpsQuery(p FzSubGrpsParams) runtime.Query {
+func FzSubGrpsQuery(grps []int64, opts ...FzSubGrpsOption) runtime.Query {
+	p, optErr := newParamsFzSubGrps(paramsFzSubGrps{
+		Grps: grps,
+	}, opts)
+	if optErr != nil {
+		return rt.NewInvalidQuery(optErr)
+	}
 	_, colMask, flagMask, _ := computeFzSubGrpsKey(p)
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = len(p.Grps)
@@ -2316,10 +2508,34 @@ func FzSubGrpsQuery(p FzSubGrpsParams) runtime.Query {
 	return rt.NewQuery(descFzSubGrps, in, p, expandFzSubGrpsArgs)
 }
 
-type FzSubNoteParams struct {
-	Inner runtime.Query
-	K3max int64
-	MaxK3 bool
+type paramsFzSubNote struct {
+	Inner  runtime.Query
+	K3max  int64
+	blocks uint64
+}
+
+// FzSubNoteOption is an option of FzSubNote: it switches on one optional block of its SQL, with the block's values.
+// Its values are made by MaxK3. A block without its option is
+// off. Passing a block twice, or a nil option, fails the call with runtime.ErrInvalidArgument.
+type FzSubNoteOption interface {
+	isFzSubNoteOption()
+}
+
+// newParamsFzSubNote returns p with the options of a call of FzSubNote applied.
+func newParamsFzSubNote(p paramsFzSubNote, opts []FzSubNoteOption) (paramsFzSubNote, error) {
+	for _, opt_ := range opts {
+		switch o_ := opt_.(type) {
+		case block_MaxK3:
+			if p.blocks&(1<<0) != 0 {
+				return p, rt.InvalidArgument("FzSubNote: option MaxK3 is passed twice")
+			}
+			p.blocks |= 1 << 0
+			p.K3max = o_.k3max_
+		default:
+			return p, rt.InvalidArgument("FzSubNote: nil option, or a value no option constructor of this package made")
+		}
+	}
+	return p, nil
 }
 
 var descFzSubNote = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
@@ -2341,29 +2557,26 @@ var descFzSubNote = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	NumSubs: 1,
 })
 
-func expandFzSubNoteParams(dst *[]any, dialect rt.Dialect, p FzSubNoteParams) error {
+func expandFzSubNoteParams(dst *[]any, dialect rt.Dialect, p paramsFzSubNote) error {
 	_ = dialect
 	_ = p
 	if err := rt.AppendQueryArgs(&p.Inner, dst, sqlEngine); err != nil {
 		return err
 	}
-	if p.MaxK3 {
+	if p.blocks&(1<<0) != 0 {
 		*dst = append(*dst, p.K3max)
 	}
 	return nil
 }
 
 func expandFzSubNoteArgs(dst *[]any, dialect rt.Dialect, params any) error {
-	return expandFzSubNoteParams(dst, dialect, params.(FzSubNoteParams))
+	return expandFzSubNoteParams(dst, dialect, params.(paramsFzSubNote))
 }
 
-func computeFzSubNoteKey(p FzSubNoteParams) (rt.VariantKey, uint64, uint64, int) {
+func computeFzSubNoteKey(p paramsFzSubNote) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	var flagMask uint64
-	if p.MaxK3 {
-		flagMask |= 1 << 0
-	}
+	flagMask := p.blocks
 	var orderSpec rt.Order
 	var hasSeek bool
 	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
@@ -2375,7 +2588,13 @@ func computeFzSubNoteKey(p FzSubNoteParams) (rt.VariantKey, uint64, uint64, int)
 }
 
 // FzSubNoteQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func FzSubNoteQuery(p FzSubNoteParams) runtime.Query {
+func FzSubNoteQuery(inner runtime.Query, opts ...FzSubNoteOption) runtime.Query {
+	p, optErr := newParamsFzSubNote(paramsFzSubNote{
+		Inner: inner,
+	}, opts)
+	if optErr != nil {
+		return rt.NewInvalidQuery(optErr)
+	}
 	_, colMask, flagMask, _ := computeFzSubNoteKey(p)
 	var subsBuf [1]runtime.Query
 	subsBuf[0] = p.Inner
@@ -2399,11 +2618,42 @@ const (
 	FzAggColsAll  FzAggCols = (1 << 3) - 1
 )
 
-type FzAggParams struct {
+type paramsFzAgg struct {
 	Pick       runtime.Query
 	Tag        string
-	ByTag      bool
+	blocks     uint64
 	SelectCols FzAggCols
+}
+
+// FzAggOption is an option of FzAgg: it switches on one optional block of its SQL, with the block's values.
+// Its values are made by ByTag, and FzAggCols, the columns to return (OR-ed when passed more than once; none returns all). A block without its option is
+// off. Passing a block twice, or a nil option, fails the call with runtime.ErrInvalidArgument.
+type FzAggOption interface {
+	isFzAggOption()
+}
+
+func (FzAggCols) isFzAggOption() {}
+
+// newParamsFzAgg returns p with the options of a call of FzAgg applied.
+func newParamsFzAgg(p paramsFzAgg, opts []FzAggOption) (paramsFzAgg, error) {
+	for _, opt_ := range opts {
+		switch o_ := opt_.(type) {
+		case block_ByTag:
+			if p.blocks&(1<<0) != 0 {
+				return p, rt.InvalidArgument("FzAgg: option ByTag is passed twice")
+			}
+			p.blocks |= 1 << 0
+			p.Tag = o_.tag_
+		case FzAggCols:
+			if err := rt.CheckCols("FzAgg", uint64(o_), uint64(FzAggColsAll)); err != nil {
+				return p, err
+			}
+			p.SelectCols |= o_
+		default:
+			return p, rt.InvalidArgument("FzAgg: nil option, or a value no option constructor of this package made")
+		}
+	}
+	return p, nil
 }
 
 var descFzAgg = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
@@ -2430,7 +2680,7 @@ var descFzAgg = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	NumSubs:        1,
 })
 
-func expandFzAggParams(dst *[]any, dialect rt.Dialect, p FzAggParams) error {
+func expandFzAggParams(dst *[]any, dialect rt.Dialect, p paramsFzAgg) error {
 	_ = dialect
 	_ = p
 	if err := rt.CheckCols("FzAgg", uint64(p.SelectCols), uint64(FzAggColsAll)); err != nil {
@@ -2439,27 +2689,24 @@ func expandFzAggParams(dst *[]any, dialect rt.Dialect, p FzAggParams) error {
 	if err := rt.AppendQueryArgs(&p.Pick, dst, sqlEngine); err != nil {
 		return err
 	}
-	if p.ByTag {
+	if p.blocks&(1<<0) != 0 {
 		*dst = append(*dst, p.Tag)
 	}
 	return nil
 }
 
 func expandFzAggArgs(dst *[]any, dialect rt.Dialect, params any) error {
-	return expandFzAggParams(dst, dialect, params.(FzAggParams))
+	return expandFzAggParams(dst, dialect, params.(paramsFzAgg))
 }
 
-func computeFzAggKey(p FzAggParams) (rt.VariantKey, uint64, uint64, int) {
+func computeFzAggKey(p paramsFzAgg) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & FzAggColsAll)
 	if colMask == uint64(FzAggColsAll) {
 		colMask = 0
 	}
-	var flagMask uint64
-	if p.ByTag {
-		flagMask |= 1 << 0
-	}
+	flagMask := p.blocks
 	var orderSpec rt.Order
 	var hasSeek bool
 	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
@@ -2471,7 +2718,13 @@ func computeFzAggKey(p FzAggParams) (rt.VariantKey, uint64, uint64, int) {
 }
 
 // FzAggQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func FzAggQuery(p FzAggParams) runtime.Query {
+func FzAggQuery(pick runtime.Query, opts ...FzAggOption) runtime.Query {
+	p, optErr := newParamsFzAgg(paramsFzAgg{
+		Pick: pick,
+	}, opts)
+	if optErr != nil {
+		return rt.NewInvalidQuery(optErr)
+	}
 	_, colMask, flagMask, _ := computeFzAggKey(p)
 	var subsBuf [1]runtime.Query
 	subsBuf[0] = p.Pick
@@ -2483,9 +2736,8 @@ func FzAggQuery(p FzAggParams) runtime.Query {
 	return rt.NewQuery(descFzAgg, in, p, expandFzAggArgs)
 }
 
-func scanFzAggRow(scanner interface{ Scan(...any) error }, dst *FzAggRow, colMask uint64, p FzAggParams) error {
+func scanFzAggRow(scanner interface{ Scan(...any) error }, dst *FzAggRow, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item FzAggRow
 	var scanBuf [3]any
 	scanCount := 0
@@ -2513,13 +2765,20 @@ func scanFzAggRow(scanner interface{ Scan(...any) error }, dst *FzAggRow, colMas
 	return nil
 }
 
-func (q *Queries) FzAgg(ctx context.Context, p FzAggParams) ([]FzAggRow, error) {
-	return runtime.AppendTo(nil, q.FzAggSeq(ctx, p))
+func (q *Queries) FzAgg(ctx context.Context, pick runtime.Query, opts ...FzAggOption) ([]FzAggRow, error) {
+	return runtime.AppendTo(nil, q.FzAggSeq(ctx, pick, opts...))
 }
 
-func (q *Queries) FzAggSeq(ctx context.Context, p FzAggParams) iter.Seq2[FzAggRow, error] {
+func (q *Queries) FzAggSeq(ctx context.Context, pick runtime.Query, opts ...FzAggOption) iter.Seq2[FzAggRow, error] {
 	return func(yield func(FzAggRow, error) bool) {
 		var zero FzAggRow
+		p, optErr := newParamsFzAgg(paramsFzAgg{
+			Pick: pick,
+		}, opts)
+		if optErr != nil {
+			yield(zero, optErr)
+			return
+		}
 		vk, colMask, flagMask, approxArgs := computeFzAggKey(p)
 		_ = colMask
 		argBuf := rt.AcquireArgsCap(approxArgs)
@@ -2543,7 +2802,7 @@ func (q *Queries) FzAggSeq(ctx context.Context, p FzAggParams) iter.Seq2[FzAggRo
 		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item FzAggRow
 		for sqlRows.Next() {
-			if err := scanFzAggRow(sqlRows, &item, colMask, p); err != nil {
+			if err := scanFzAggRow(sqlRows, &item, colMask); err != nil {
 				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
@@ -2560,10 +2819,16 @@ func (q *Queries) FzAggSeq(ctx context.Context, p FzAggParams) iter.Seq2[FzAggRo
 	}
 }
 
-func (pl *Pipeline) FzAgg(p FzAggParams) *runtime.SliceFuture[FzAggRow] {
+func (pl *Pipeline) FzAgg(pick runtime.Query, opts ...FzAggOption) *runtime.SliceFuture[FzAggRow] {
+	p, optErr := newParamsFzAgg(paramsFzAgg{
+		Pick: pick,
+	}, opts)
 	vk, colMask, flagMask, approxArgs := computeFzAggKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)
-	expandErr := expandFzAggParams(argBuf, sqlDialect, p)
+	expandErr := optErr
+	if expandErr == nil {
+		expandErr = expandFzAggParams(argBuf, sqlDialect, p)
+	}
 	var subsBuf [1]runtime.Query
 	subsBuf[0] = p.Pick
 	in := rt.RenderInput{
@@ -2572,7 +2837,7 @@ func (pl *Pipeline) FzAgg(p FzAggParams) *runtime.SliceFuture[FzAggRow] {
 		Subs:     subsBuf[:],
 	}
 	fut := rt.QueueSlice(pl.p, descFzAgg.StmtID, descFzAgg, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *FzAggRow) error { return scanFzAggRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *FzAggRow) error { return scanFzAggRow(rs, dst, colMask) },
 	)
 	return (*runtime.SliceFuture[FzAggRow])(fut)
 }
@@ -2686,9 +2951,8 @@ func FzByKeysQuery(keys []FzKey, selectCols ...FzByKeysCols) runtime.Query {
 	return rt.NewQuery(descFzByKeys, in, p, expandFzByKeysArgs)
 }
 
-func scanFzByKeysRow(scanner interface{ Scan(...any) error }, dst *FzRow, colMask uint64, p paramsFzByKeys) error {
+func scanFzByKeysRow(scanner interface{ Scan(...any) error }, dst *FzRow, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item FzRow
 	var scanBuf [13]any
 	scanCount := 0
@@ -2762,6 +3026,9 @@ func (q *Queries) FzByKeys(ctx context.Context, keys []FzKey, selectCols ...FzBy
 		Keys:       keys,
 		SelectCols: rt.OrCols(selectCols),
 	}
+	if err := rt.CheckCols("FzByKeys", uint64(p.SelectCols), uint64(FzByKeysColsAll)); err != nil {
+		return nil, err
+	}
 	_, colMask, flagMask, _ := computeFzByKeysKey(p)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
 	firstChunk := q.cache.PlanBatchChunk(descFzByKeys.StmtID, colMask, flagMask, totalRows, maxRows, false)
@@ -2800,6 +3067,10 @@ func (q *Queries) FzByKeysSeq(ctx context.Context, keys []FzKey, selectCols ...F
 		p := paramsFzByKeys{
 			Keys:       keys,
 			SelectCols: rt.OrCols(selectCols),
+		}
+		if err := rt.CheckCols("FzByKeys", uint64(p.SelectCols), uint64(FzByKeysColsAll)); err != nil {
+			yield(zero, err)
+			return
 		}
 		var sortedIdx *[]int
 		if !isFzKeySorted(keys) {
@@ -2849,7 +3120,7 @@ func (q *Queries) FzByKeysSeq(ctx context.Context, keys []FzKey, selectCols ...F
 			}
 			var item FzRow
 			for sqlRows.Next() {
-				if err := scanFzByKeysRow(sqlRows, &item, colMask, chunkP); err != nil {
+				if err := scanFzByKeysRow(sqlRows, &item, colMask); err != nil {
 					rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 					yield(zero, err)
 					return
@@ -2888,7 +3159,7 @@ func (pl *Pipeline) FzByKeys(keys []FzKey, selectCols ...FzByKeysCols) *runtime.
 		TupleLens: tupleLensBuf[:],
 	}
 	fut := rt.QueueSlice(pl.p, descFzByKeys.StmtID, descFzByKeys, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *FzRow) error { return scanFzByKeysRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *FzRow) error { return scanFzByKeysRow(rs, dst, colMask) },
 	)
 	return (*runtime.SliceFuture[FzRow])(fut)
 }
@@ -3053,9 +3324,8 @@ func FzByIDsQuery(ids []int64, selectCols ...FzByIDsCols) runtime.Query {
 	return rt.NewQuery(descFzByIDs, in, p, expandFzByIDsArgs)
 }
 
-func scanFzByIDsRow(scanner interface{ Scan(...any) error }, dst *FzRow, colMask uint64, p paramsFzByIDs) error {
+func scanFzByIDsRow(scanner interface{ Scan(...any) error }, dst *FzRow, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item FzRow
 	var scanBuf [13]any
 	scanCount := 0
@@ -3129,6 +3399,9 @@ func (q *Queries) FzByIDs(ctx context.Context, ids []int64, selectCols ...FzByID
 		IDs:        ids,
 		SelectCols: rt.OrCols(selectCols),
 	}
+	if err := rt.CheckCols("FzByIDs", uint64(p.SelectCols), uint64(FzByIDsColsAll)); err != nil {
+		return nil, err
+	}
 	_, colMask, flagMask, _ := computeFzByIDsKey(p)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
 	firstChunk := q.cache.PlanBatchChunk(descFzByIDs.StmtID, colMask, flagMask, totalRows, maxRows, false)
@@ -3168,6 +3441,10 @@ func (q *Queries) FzByIDsSeq(ctx context.Context, ids []int64, selectCols ...FzB
 			IDs:        ids,
 			SelectCols: rt.OrCols(selectCols),
 		}
+		if err := rt.CheckCols("FzByIDs", uint64(p.SelectCols), uint64(FzByIDsColsAll)); err != nil {
+			yield(zero, err)
+			return
+		}
 		_, colMask, flagMask, _ := computeFzByIDsKey(p)
 		shapeTag := rt.ComputeBatchShapeTag(colMask, flagMask)
 		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
@@ -3202,7 +3479,7 @@ func (q *Queries) FzByIDsSeq(ctx context.Context, ids []int64, selectCols ...FzB
 			}
 			var item FzRow
 			for sqlRows.Next() {
-				if err := scanFzByIDsRow(sqlRows, &item, colMask, chunkP); err != nil {
+				if err := scanFzByIDsRow(sqlRows, &item, colMask); err != nil {
 					rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 					yield(zero, err)
 					return
@@ -3241,7 +3518,7 @@ func (pl *Pipeline) FzByIDs(ids []int64, selectCols ...FzByIDsCols) *runtime.Sli
 		SliceLens: sliceLensBuf[:],
 	}
 	fut := rt.QueueSlice(pl.p, descFzByIDs.StmtID, descFzByIDs, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *FzRow) error { return scanFzByIDsRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *FzRow) error { return scanFzByIDsRow(rs, dst, colMask) },
 	)
 	return (*runtime.SliceFuture[FzRow])(fut)
 }
@@ -3309,11 +3586,35 @@ func (q *Queries) FzByIDsStream(ctx context.Context, seq iter.Seq2[int64, error]
 	return runtime.AppendTo(nil, q.FzByIDsStreamSeq(ctx, seq, selectCols...))
 }
 
-type FzBumpParams struct {
-	Delta   int64
-	IDs     []int64
-	Grp     int64
-	OnlyGrp bool
+type paramsFzBump struct {
+	Delta  int64
+	IDs    []int64
+	Grp    int64
+	blocks uint64
+}
+
+// FzBumpOption is an option of FzBump: it switches on one optional block of its SQL, with the block's values.
+// Its values are made by OnlyGrp. A block without its option is
+// off. Passing a block twice, or a nil option, fails the call with runtime.ErrInvalidArgument.
+type FzBumpOption interface {
+	isFzBumpOption()
+}
+
+// newParamsFzBump returns p with the options of a call of FzBump applied.
+func newParamsFzBump(p paramsFzBump, opts []FzBumpOption) (paramsFzBump, error) {
+	for _, opt_ := range opts {
+		switch o_ := opt_.(type) {
+		case block_OnlyGrp:
+			if p.blocks&(1<<0) != 0 {
+				return p, rt.InvalidArgument("FzBump: option OnlyGrp is passed twice")
+			}
+			p.blocks |= 1 << 0
+			p.Grp = o_.grp_
+		default:
+			return p, rt.InvalidArgument("FzBump: nil option, or a value no option constructor of this package made")
+		}
+	}
+	return p, nil
 }
 
 var descFzBump = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
@@ -3337,7 +3638,7 @@ var descFzBump = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	NumSlices: 1,
 })
 
-func expandFzBumpParams(dst *[]any, dialect rt.Dialect, p FzBumpParams) error {
+func expandFzBumpParams(dst *[]any, dialect rt.Dialect, p paramsFzBump) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.Delta)
@@ -3358,19 +3659,16 @@ func expandFzBumpParams(dst *[]any, dialect rt.Dialect, p FzBumpParams) error {
 		}
 		rt.ReleaseIndices(idxBuf)
 	}
-	if p.OnlyGrp {
+	if p.blocks&(1<<0) != 0 {
 		*dst = append(*dst, p.Grp)
 	}
 	return nil
 }
 
-func computeFzBumpKey(p FzBumpParams) (rt.VariantKey, uint64, uint64, int) {
+func computeFzBumpKey(p paramsFzBump) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	var flagMask uint64
-	if p.OnlyGrp {
-		flagMask |= 1 << 0
-	}
+	flagMask := p.blocks
 	var orderSpec rt.Order
 	var hasSeek bool
 	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
@@ -3382,16 +3680,23 @@ func computeFzBumpKey(p FzBumpParams) (rt.VariantKey, uint64, uint64, int) {
 	return vk, colMask, flagMask, approxArgs
 }
 
-func (q *Queries) FzBump(ctx context.Context, p FzBumpParams) (sql.Result, error) {
-	totalRows := len(p.IDs)
+func (q *Queries) FzBump(ctx context.Context, delta int64, ids []int64, opts ...FzBumpOption) (sql.Result, error) {
+	p, optErr := newParamsFzBump(paramsFzBump{
+		Delta: delta,
+		IDs:   ids,
+	}, opts)
+	if optErr != nil {
+		return nil, optErr
+	}
+	totalRows := len(ids)
 	if totalRows == 0 {
 		return nil, runtime.ErrEmptySliceParam
 	}
 	var sortedIdx *[]int
-	if !isint64AscSorted(p.IDs) {
+	if !isint64AscSorted(ids) {
 		sortedIdx = rt.AcquireIndices(totalRows)
 		defer rt.ReleaseIndices(sortedIdx)
-		slices.SortFunc(*sortedIdx, func(i, j int) int { return compareint64Asc(p.IDs[i], p.IDs[j]) })
+		slices.SortFunc(*sortedIdx, func(i, j int) int { return compareint64Asc(ids[i], ids[j]) })
 	}
 	_, colMask, flagMask, _ := computeFzBumpKey(p)
 	shapeTag := rt.ComputeBatchShapeTag(colMask, flagMask)
@@ -3414,7 +3719,7 @@ func (q *Queries) FzBump(ctx context.Context, p FzBumpParams) (sql.Result, error
 		if offset > 0 {
 			chunkSize = q.cache.PlanBatchChunk(descFzBump.StmtID, colMask, flagMask, totalRows-offset, maxRows, false)
 		}
-		chunkRows := p.IDs[offset : offset+chunkSize]
+		chunkRows := ids[offset : offset+chunkSize]
 		chunkP := p
 		chunkP.IDs = chunkRows
 		vk, _, _, approxArgs := computeFzBumpKey(chunkP)
@@ -3426,9 +3731,9 @@ func (q *Queries) FzBump(ctx context.Context, p FzBumpParams) (sql.Result, error
 			*argBuf = append(*argBuf, chunkP.Delta)
 			idx := (*sortedIdx)[offset : offset+chunkSize]
 			for _, k := range idx {
-				*argBuf = append(*argBuf, p.IDs[k])
+				*argBuf = append(*argBuf, ids[k])
 			}
-			if chunkP.OnlyGrp {
+			if chunkP.blocks&(1<<0) != 0 {
 				*argBuf = append(*argBuf, chunkP.Grp)
 			}
 		}
@@ -3458,10 +3763,17 @@ func (q *Queries) FzBump(ctx context.Context, p FzBumpParams) (sql.Result, error
 	return batchRes, nil
 }
 
-func (pl *Pipeline) FzBump(p FzBumpParams) *runtime.ExecFuture {
+func (pl *Pipeline) FzBump(delta int64, ids []int64, opts ...FzBumpOption) *runtime.ExecFuture {
+	p, optErr := newParamsFzBump(paramsFzBump{
+		Delta: delta,
+		IDs:   ids,
+	}, opts)
 	vk, colMask, flagMask, approxArgs := computeFzBumpKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)
-	expandErr := expandFzBumpParams(argBuf, sqlDialect, p)
+	expandErr := optErr
+	if expandErr == nil {
+		expandErr = expandFzBumpParams(argBuf, sqlDialect, p)
+	}
 	if len(p.IDs) > rt.MaxRowsPerStatement(sqlDialect, 3, 1) && expandErr == nil {
 		expandErr = &runtime.CollectionTooLargeError{Statement: "FzBump", Package: "fzmy", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 3, 1), Pipeline: true}
 	}
@@ -3477,14 +3789,15 @@ func (pl *Pipeline) FzBump(p FzBumpParams) *runtime.ExecFuture {
 }
 
 // FzBumpStream runs FzBump over the ids rows pulled from seq, in chunks, and sums the results.
-// seq provides the rows: p.IDs must be empty (runtime.ErrInvalidArgument otherwise).
+// seq provides the rows of the collection parameter.
 // An empty seq is runtime.ErrEmptySliceParam, like an empty IN list.
-func (q *Queries) FzBumpStream(ctx context.Context, p FzBumpParams, seq iter.Seq2[int64, error]) (sql.Result, error) {
+func (q *Queries) FzBumpStream(ctx context.Context, delta int64, seq iter.Seq2[int64, error], opts ...FzBumpOption) (sql.Result, error) {
 	if seq == nil {
 		return nil, runtime.ErrNilArgument
 	}
-	if len(p.IDs) != 0 {
-		return nil, rt.InvalidArgument("FzBumpStream: p.IDs must be empty: the rows come from seq")
+	opts = append([]FzBumpOption(nil), opts...)
+	if _, optErr := newParamsFzBump(paramsFzBump{}, opts); optErr != nil {
+		return nil, optErr
 	}
 	totalRows := 0
 	chunkCap := min(256, q.cache.MaxRowsPerBatch(sqlDialect, 3, 1))
@@ -3500,9 +3813,7 @@ func (q *Queries) FzBumpStream(ctx context.Context, p FzBumpParams, seq iter.Seq
 		if len(chunk) == 0 {
 			return nil
 		}
-		chunkP := p
-		chunkP.IDs = chunk
-		res, err := q.FzBump(ctx, chunkP)
+		res, err := q.FzBump(ctx, delta, chunk, opts...)
 		if err != nil {
 			return err
 		}
@@ -3531,10 +3842,34 @@ func (q *Queries) FzBumpStream(ctx context.Context, p FzBumpParams, seq iter.Seq
 	return batchRes, nil
 }
 
-type FzDeleteParams struct {
-	IDs     []int64
-	Tag     string
-	OnlyTag bool
+type paramsFzDelete struct {
+	IDs    []int64
+	Tag    string
+	blocks uint64
+}
+
+// FzDeleteOption is an option of FzDelete: it switches on one optional block of its SQL, with the block's values.
+// Its values are made by OnlyTag. A block without its option is
+// off. Passing a block twice, or a nil option, fails the call with runtime.ErrInvalidArgument.
+type FzDeleteOption interface {
+	isFzDeleteOption()
+}
+
+// newParamsFzDelete returns p with the options of a call of FzDelete applied.
+func newParamsFzDelete(p paramsFzDelete, opts []FzDeleteOption) (paramsFzDelete, error) {
+	for _, opt_ := range opts {
+		switch o_ := opt_.(type) {
+		case block_OnlyTag:
+			if p.blocks&(1<<0) != 0 {
+				return p, rt.InvalidArgument("FzDelete: option OnlyTag is passed twice")
+			}
+			p.blocks |= 1 << 0
+			p.Tag = o_.tag_
+		default:
+			return p, rt.InvalidArgument("FzDelete: nil option, or a value no option constructor of this package made")
+		}
+	}
+	return p, nil
 }
 
 var descFzDelete = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
@@ -3556,7 +3891,7 @@ var descFzDelete = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	NumSlices: 1,
 })
 
-func expandFzDeleteParams(dst *[]any, dialect rt.Dialect, p FzDeleteParams) error {
+func expandFzDeleteParams(dst *[]any, dialect rt.Dialect, p paramsFzDelete) error {
 	_ = dialect
 	_ = p
 	if len(p.IDs) == 0 {
@@ -3575,19 +3910,16 @@ func expandFzDeleteParams(dst *[]any, dialect rt.Dialect, p FzDeleteParams) erro
 		}
 		rt.ReleaseIndices(idxBuf)
 	}
-	if p.OnlyTag {
+	if p.blocks&(1<<0) != 0 {
 		*dst = append(*dst, p.Tag)
 	}
 	return nil
 }
 
-func computeFzDeleteKey(p FzDeleteParams) (rt.VariantKey, uint64, uint64, int) {
+func computeFzDeleteKey(p paramsFzDelete) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	var flagMask uint64
-	if p.OnlyTag {
-		flagMask |= 1 << 0
-	}
+	flagMask := p.blocks
 	var orderSpec rt.Order
 	var hasSeek bool
 	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
@@ -3599,16 +3931,22 @@ func computeFzDeleteKey(p FzDeleteParams) (rt.VariantKey, uint64, uint64, int) {
 	return vk, colMask, flagMask, approxArgs
 }
 
-func (q *Queries) FzDelete(ctx context.Context, p FzDeleteParams) (sql.Result, error) {
-	totalRows := len(p.IDs)
+func (q *Queries) FzDelete(ctx context.Context, ids []int64, opts ...FzDeleteOption) (sql.Result, error) {
+	p, optErr := newParamsFzDelete(paramsFzDelete{
+		IDs: ids,
+	}, opts)
+	if optErr != nil {
+		return nil, optErr
+	}
+	totalRows := len(ids)
 	if totalRows == 0 {
 		return nil, runtime.ErrEmptySliceParam
 	}
 	var sortedIdx *[]int
-	if !isint64DescSorted(p.IDs) {
+	if !isint64DescSorted(ids) {
 		sortedIdx = rt.AcquireIndices(totalRows)
 		defer rt.ReleaseIndices(sortedIdx)
-		slices.SortFunc(*sortedIdx, func(i, j int) int { return compareint64Desc(p.IDs[i], p.IDs[j]) })
+		slices.SortFunc(*sortedIdx, func(i, j int) int { return compareint64Desc(ids[i], ids[j]) })
 	}
 	_, colMask, flagMask, _ := computeFzDeleteKey(p)
 	shapeTag := rt.ComputeBatchShapeTag(colMask, flagMask)
@@ -3631,7 +3969,7 @@ func (q *Queries) FzDelete(ctx context.Context, p FzDeleteParams) (sql.Result, e
 		if offset > 0 {
 			chunkSize = q.cache.PlanBatchChunk(descFzDelete.StmtID, colMask, flagMask, totalRows-offset, maxRows, false)
 		}
-		chunkRows := p.IDs[offset : offset+chunkSize]
+		chunkRows := ids[offset : offset+chunkSize]
 		chunkP := p
 		chunkP.IDs = chunkRows
 		vk, _, _, approxArgs := computeFzDeleteKey(chunkP)
@@ -3641,9 +3979,9 @@ func (q *Queries) FzDelete(ctx context.Context, p FzDeleteParams) (sql.Result, e
 		} else {
 			idx := (*sortedIdx)[offset : offset+chunkSize]
 			for _, k := range idx {
-				*argBuf = append(*argBuf, p.IDs[k])
+				*argBuf = append(*argBuf, ids[k])
 			}
-			if chunkP.OnlyTag {
+			if chunkP.blocks&(1<<0) != 0 {
 				*argBuf = append(*argBuf, chunkP.Tag)
 			}
 		}
@@ -3673,10 +4011,16 @@ func (q *Queries) FzDelete(ctx context.Context, p FzDeleteParams) (sql.Result, e
 	return batchRes, nil
 }
 
-func (pl *Pipeline) FzDelete(p FzDeleteParams) *runtime.ExecFuture {
+func (pl *Pipeline) FzDelete(ids []int64, opts ...FzDeleteOption) *runtime.ExecFuture {
+	p, optErr := newParamsFzDelete(paramsFzDelete{
+		IDs: ids,
+	}, opts)
 	vk, colMask, flagMask, approxArgs := computeFzDeleteKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)
-	expandErr := expandFzDeleteParams(argBuf, sqlDialect, p)
+	expandErr := optErr
+	if expandErr == nil {
+		expandErr = expandFzDeleteParams(argBuf, sqlDialect, p)
+	}
 	if len(p.IDs) > rt.MaxRowsPerStatement(sqlDialect, 1, 1) && expandErr == nil {
 		expandErr = &runtime.CollectionTooLargeError{Statement: "FzDelete", Package: "fzmy", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 1, 1), Pipeline: true}
 	}
@@ -3692,14 +4036,15 @@ func (pl *Pipeline) FzDelete(p FzDeleteParams) *runtime.ExecFuture {
 }
 
 // FzDeleteStream runs FzDelete over the ids rows pulled from seq, in chunks, and sums the results.
-// seq provides the rows: p.IDs must be empty (runtime.ErrInvalidArgument otherwise).
+// seq provides the rows of the collection parameter.
 // An empty seq is runtime.ErrEmptySliceParam, like an empty IN list.
-func (q *Queries) FzDeleteStream(ctx context.Context, p FzDeleteParams, seq iter.Seq2[int64, error]) (sql.Result, error) {
+func (q *Queries) FzDeleteStream(ctx context.Context, seq iter.Seq2[int64, error], opts ...FzDeleteOption) (sql.Result, error) {
 	if seq == nil {
 		return nil, runtime.ErrNilArgument
 	}
-	if len(p.IDs) != 0 {
-		return nil, rt.InvalidArgument("FzDeleteStream: p.IDs must be empty: the rows come from seq")
+	opts = append([]FzDeleteOption(nil), opts...)
+	if _, optErr := newParamsFzDelete(paramsFzDelete{}, opts); optErr != nil {
+		return nil, optErr
 	}
 	totalRows := 0
 	chunkCap := min(256, q.cache.MaxRowsPerBatch(sqlDialect, 1, 1))
@@ -3715,9 +4060,7 @@ func (q *Queries) FzDeleteStream(ctx context.Context, p FzDeleteParams, seq iter
 		if len(chunk) == 0 {
 			return nil
 		}
-		chunkP := p
-		chunkP.IDs = chunk
-		res, err := q.FzDelete(ctx, chunkP)
+		res, err := q.FzDelete(ctx, chunk, opts...)
 		if err != nil {
 			return err
 		}
@@ -3768,13 +4111,48 @@ const (
 	FzSubsColsAll FzSubsCols = (1 << 13) - 1
 )
 
-type FzSubsParams struct {
+type paramsFzSubs struct {
 	A          runtime.Query
 	Lo         int64
 	B          runtime.Query
-	ExcludeB   bool
-	AgainA     bool
+	blocks     uint64
 	SelectCols FzSubsCols
+}
+
+// FzSubsOption is an option of FzSubs: it switches on one optional block of its SQL, with the block's values.
+// Its values are made by ExcludeB, AgainA, and FzSubsCols, the columns to return (OR-ed when passed more than once; none returns all). A block without its option is
+// off. Passing a block twice, or a nil option, fails the call with runtime.ErrInvalidArgument.
+type FzSubsOption interface {
+	isFzSubsOption()
+}
+
+func (FzSubsCols) isFzSubsOption() {}
+
+// newParamsFzSubs returns p with the options of a call of FzSubs applied.
+func newParamsFzSubs(p paramsFzSubs, opts []FzSubsOption) (paramsFzSubs, error) {
+	for _, opt_ := range opts {
+		switch o_ := opt_.(type) {
+		case block_ExcludeB:
+			if p.blocks&(1<<0) != 0 {
+				return p, rt.InvalidArgument("FzSubs: option ExcludeB is passed twice")
+			}
+			p.blocks |= 1 << 0
+			p.B = o_.b_
+		case block_AgainA:
+			if p.blocks&(1<<1) != 0 {
+				return p, rt.InvalidArgument("FzSubs: option AgainA is passed twice")
+			}
+			p.blocks |= 1 << 1
+		case FzSubsCols:
+			if err := rt.CheckCols("FzSubs", uint64(o_), uint64(FzSubsColsAll)); err != nil {
+				return p, err
+			}
+			p.SelectCols |= o_
+		default:
+			return p, rt.InvalidArgument("FzSubs: nil option, or a value no option constructor of this package made")
+		}
+	}
+	return p, nil
 }
 
 var descFzSubs = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
@@ -3810,7 +4188,7 @@ var descFzSubs = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	NumSubs:        3,
 })
 
-func expandFzSubsParams(dst *[]any, dialect rt.Dialect, p FzSubsParams) error {
+func expandFzSubsParams(dst *[]any, dialect rt.Dialect, p paramsFzSubs) error {
 	_ = dialect
 	_ = p
 	if err := rt.CheckCols("FzSubs", uint64(p.SelectCols), uint64(FzSubsColsAll)); err != nil {
@@ -3820,12 +4198,12 @@ func expandFzSubsParams(dst *[]any, dialect rt.Dialect, p FzSubsParams) error {
 		return err
 	}
 	*dst = append(*dst, p.Lo)
-	if p.ExcludeB {
+	if p.blocks&(1<<0) != 0 {
 		if err := rt.AppendQueryArgs(&p.B, dst, sqlEngine); err != nil {
 			return err
 		}
 	}
-	if p.AgainA {
+	if p.blocks&(1<<1) != 0 {
 		if err := rt.AppendQueryArgs(&p.A, dst, sqlEngine); err != nil {
 			return err
 		}
@@ -3834,23 +4212,17 @@ func expandFzSubsParams(dst *[]any, dialect rt.Dialect, p FzSubsParams) error {
 }
 
 func expandFzSubsArgs(dst *[]any, dialect rt.Dialect, params any) error {
-	return expandFzSubsParams(dst, dialect, params.(FzSubsParams))
+	return expandFzSubsParams(dst, dialect, params.(paramsFzSubs))
 }
 
-func computeFzSubsKey(p FzSubsParams) (rt.VariantKey, uint64, uint64, int) {
+func computeFzSubsKey(p paramsFzSubs) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & FzSubsColsAll)
 	if colMask == uint64(FzSubsColsAll) {
 		colMask = 0
 	}
-	var flagMask uint64
-	if p.ExcludeB {
-		flagMask |= 1 << 0
-	}
-	if p.AgainA {
-		flagMask |= 1 << 1
-	}
+	flagMask := p.blocks
 	var orderSpec rt.Order
 	var hasSeek bool
 	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
@@ -3858,11 +4230,11 @@ func computeFzSubsKey(p FzSubsParams) (rt.VariantKey, uint64, uint64, int) {
 	var d0 uint64
 	d0 = rt.QueryShapeTag(p.A)
 	var d1 uint64
-	if p.ExcludeB {
+	if p.blocks&(1<<0) != 0 {
 		d1 = rt.QueryShapeTag(p.B)
 	}
 	var d2 uint64
-	if p.AgainA {
+	if p.blocks&(1<<1) != 0 {
 		d2 = rt.QueryShapeTag(p.A)
 	}
 	vk := rt.MakeVariantKey(descFzSubs.StmtID, colMask, flagMask, orderKey, d0, d1, d2)
@@ -3870,14 +4242,21 @@ func computeFzSubsKey(p FzSubsParams) (rt.VariantKey, uint64, uint64, int) {
 }
 
 // FzSubsQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func FzSubsQuery(p FzSubsParams) runtime.Query {
+func FzSubsQuery(a runtime.Query, lo int64, opts ...FzSubsOption) runtime.Query {
+	p, optErr := newParamsFzSubs(paramsFzSubs{
+		A:  a,
+		Lo: lo,
+	}, opts)
+	if optErr != nil {
+		return rt.NewInvalidQuery(optErr)
+	}
 	_, colMask, flagMask, _ := computeFzSubsKey(p)
 	var subsBuf [3]runtime.Query
 	subsBuf[0] = p.A
-	if p.ExcludeB {
+	if p.blocks&(1<<0) != 0 {
 		subsBuf[1] = p.B
 	}
-	if p.AgainA {
+	if p.blocks&(1<<1) != 0 {
 		subsBuf[2] = p.A
 	}
 	in := rt.RenderInput{
@@ -3888,9 +4267,8 @@ func FzSubsQuery(p FzSubsParams) runtime.Query {
 	return rt.NewQuery(descFzSubs, in, p, expandFzSubsArgs)
 }
 
-func scanFzSubsRow(scanner interface{ Scan(...any) error }, dst *FzRow, colMask uint64, p FzSubsParams) error {
+func scanFzSubsRow(scanner interface{ Scan(...any) error }, dst *FzRow, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item FzRow
 	var scanBuf [13]any
 	scanCount := 0
@@ -3958,13 +4336,21 @@ func scanFzSubsRow(scanner interface{ Scan(...any) error }, dst *FzRow, colMask 
 	return nil
 }
 
-func (q *Queries) FzSubs(ctx context.Context, p FzSubsParams) ([]FzRow, error) {
-	return runtime.AppendTo(nil, q.FzSubsSeq(ctx, p))
+func (q *Queries) FzSubs(ctx context.Context, a runtime.Query, lo int64, opts ...FzSubsOption) ([]FzRow, error) {
+	return runtime.AppendTo(nil, q.FzSubsSeq(ctx, a, lo, opts...))
 }
 
-func (q *Queries) FzSubsSeq(ctx context.Context, p FzSubsParams) iter.Seq2[FzRow, error] {
+func (q *Queries) FzSubsSeq(ctx context.Context, a runtime.Query, lo int64, opts ...FzSubsOption) iter.Seq2[FzRow, error] {
 	return func(yield func(FzRow, error) bool) {
 		var zero FzRow
+		p, optErr := newParamsFzSubs(paramsFzSubs{
+			A:  a,
+			Lo: lo,
+		}, opts)
+		if optErr != nil {
+			yield(zero, optErr)
+			return
+		}
 		vk, colMask, flagMask, approxArgs := computeFzSubsKey(p)
 		_ = colMask
 		argBuf := rt.AcquireArgsCap(approxArgs)
@@ -3975,10 +4361,10 @@ func (q *Queries) FzSubsSeq(ctx context.Context, p FzSubsParams) iter.Seq2[FzRow
 		}
 		var subsBuf [3]runtime.Query
 		subsBuf[0] = p.A
-		if p.ExcludeB {
+		if p.blocks&(1<<0) != 0 {
 			subsBuf[1] = p.B
 		}
-		if p.AgainA {
+		if p.blocks&(1<<1) != 0 {
 			subsBuf[2] = p.A
 		}
 		in := rt.RenderInput{
@@ -3994,7 +4380,7 @@ func (q *Queries) FzSubsSeq(ctx context.Context, p FzSubsParams) iter.Seq2[FzRow
 		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item FzRow
 		for sqlRows.Next() {
-			if err := scanFzSubsRow(sqlRows, &item, colMask, p); err != nil {
+			if err := scanFzSubsRow(sqlRows, &item, colMask); err != nil {
 				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
@@ -4011,16 +4397,23 @@ func (q *Queries) FzSubsSeq(ctx context.Context, p FzSubsParams) iter.Seq2[FzRow
 	}
 }
 
-func (pl *Pipeline) FzSubs(p FzSubsParams) *runtime.SliceFuture[FzRow] {
+func (pl *Pipeline) FzSubs(a runtime.Query, lo int64, opts ...FzSubsOption) *runtime.SliceFuture[FzRow] {
+	p, optErr := newParamsFzSubs(paramsFzSubs{
+		A:  a,
+		Lo: lo,
+	}, opts)
 	vk, colMask, flagMask, approxArgs := computeFzSubsKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)
-	expandErr := expandFzSubsParams(argBuf, sqlDialect, p)
+	expandErr := optErr
+	if expandErr == nil {
+		expandErr = expandFzSubsParams(argBuf, sqlDialect, p)
+	}
 	var subsBuf [3]runtime.Query
 	subsBuf[0] = p.A
-	if p.ExcludeB {
+	if p.blocks&(1<<0) != 0 {
 		subsBuf[1] = p.B
 	}
-	if p.AgainA {
+	if p.blocks&(1<<1) != 0 {
 		subsBuf[2] = p.A
 	}
 	in := rt.RenderInput{
@@ -4029,7 +4422,7 @@ func (pl *Pipeline) FzSubs(p FzSubsParams) *runtime.SliceFuture[FzRow] {
 		Subs:     subsBuf[:],
 	}
 	fut := rt.QueueSlice(pl.p, descFzSubs.StmtID, descFzSubs, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *FzRow) error { return scanFzSubsRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *FzRow) error { return scanFzSubsRow(rs, dst, colMask) },
 	)
 	return (*runtime.SliceFuture[FzRow])(fut)
 }
@@ -4046,13 +4439,49 @@ const (
 	FzJoinColsAll FzJoinCols = (1 << 3) - 1
 )
 
-type FzJoinParams struct {
+type paramsFzJoin struct {
 	PeerOff    int64
 	MinID      int64
 	Grp        int64
-	WithPeer   bool
-	ByGrp      bool
+	blocks     uint64
 	SelectCols FzJoinCols
+}
+
+// FzJoinOption is an option of FzJoin: it switches on one optional block of its SQL, with the block's values.
+// Its values are made by WithPeer, ByGrp, and FzJoinCols, the columns to return (OR-ed when passed more than once; none returns all). A block without its option is
+// off. Passing a block twice, or a nil option, fails the call with runtime.ErrInvalidArgument.
+type FzJoinOption interface {
+	isFzJoinOption()
+}
+
+func (FzJoinCols) isFzJoinOption() {}
+
+// newParamsFzJoin returns p with the options of a call of FzJoin applied.
+func newParamsFzJoin(p paramsFzJoin, opts []FzJoinOption) (paramsFzJoin, error) {
+	for _, opt_ := range opts {
+		switch o_ := opt_.(type) {
+		case block_WithPeer:
+			if p.blocks&(1<<0) != 0 {
+				return p, rt.InvalidArgument("FzJoin: option WithPeer is passed twice")
+			}
+			p.blocks |= 1 << 0
+			p.PeerOff = o_.peerOff_
+		case block_ByGrp:
+			if p.blocks&(1<<1) != 0 {
+				return p, rt.InvalidArgument("FzJoin: option ByGrp is passed twice")
+			}
+			p.blocks |= 1 << 1
+			p.Grp = o_.grp_
+		case FzJoinCols:
+			if err := rt.CheckCols("FzJoin", uint64(o_), uint64(FzJoinColsAll)); err != nil {
+				return p, err
+			}
+			p.SelectCols |= o_
+		default:
+			return p, rt.InvalidArgument("FzJoin: nil option, or a value no option constructor of this package made")
+		}
+	}
+	return p, nil
 }
 
 var descFzJoin = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
@@ -4087,42 +4516,36 @@ var descFzJoin = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	SelectColExprs: []string{"r.id", "r.grp", "r.k1"},
 })
 
-func expandFzJoinParams(dst *[]any, dialect rt.Dialect, p FzJoinParams) error {
+func expandFzJoinParams(dst *[]any, dialect rt.Dialect, p paramsFzJoin) error {
 	_ = dialect
 	_ = p
 	if err := rt.CheckCols("FzJoin", uint64(p.SelectCols), uint64(FzJoinColsAll)); err != nil {
 		return err
 	}
-	if p.WithPeer {
+	if p.blocks&(1<<0) != 0 {
 	}
-	if p.WithPeer {
+	if p.blocks&(1<<0) != 0 {
 		*dst = append(*dst, p.PeerOff)
 	}
 	*dst = append(*dst, p.MinID)
-	if p.ByGrp {
+	if p.blocks&(1<<1) != 0 {
 		*dst = append(*dst, p.Grp)
 	}
 	return nil
 }
 
 func expandFzJoinArgs(dst *[]any, dialect rt.Dialect, params any) error {
-	return expandFzJoinParams(dst, dialect, params.(FzJoinParams))
+	return expandFzJoinParams(dst, dialect, params.(paramsFzJoin))
 }
 
-func computeFzJoinKey(p FzJoinParams) (rt.VariantKey, uint64, uint64, int) {
+func computeFzJoinKey(p paramsFzJoin) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & FzJoinColsAll)
 	if colMask == uint64(FzJoinColsAll) {
 		colMask = 0
 	}
-	var flagMask uint64
-	if p.WithPeer {
-		flagMask |= 1 << 0
-	}
-	if p.ByGrp {
-		flagMask |= 1 << 1
-	}
+	flagMask := p.blocks
 	var orderSpec rt.Order
 	var hasSeek bool
 	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
@@ -4132,7 +4555,13 @@ func computeFzJoinKey(p FzJoinParams) (rt.VariantKey, uint64, uint64, int) {
 }
 
 // FzJoinQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func FzJoinQuery(p FzJoinParams) runtime.Query {
+func FzJoinQuery(minID int64, opts ...FzJoinOption) runtime.Query {
+	p, optErr := newParamsFzJoin(paramsFzJoin{
+		MinID: minID,
+	}, opts)
+	if optErr != nil {
+		return rt.NewInvalidQuery(optErr)
+	}
 	_, colMask, flagMask, _ := computeFzJoinKey(p)
 	in := rt.RenderInput{
 		ColMask:  colMask,
@@ -4141,9 +4570,8 @@ func FzJoinQuery(p FzJoinParams) runtime.Query {
 	return rt.NewQuery(descFzJoin, in, p, expandFzJoinArgs)
 }
 
-func scanFzJoinRow(scanner interface{ Scan(...any) error }, dst *FzJoinRow, colMask uint64, p FzJoinParams) error {
+func scanFzJoinRow(scanner interface{ Scan(...any) error }, dst *FzJoinRow, colMask uint64, flagMask uint64) error {
 	_ = colMask
-	_ = p
 	var item FzJoinRow
 	var scanBuf [5]any
 	scanCount := 0
@@ -4163,11 +4591,11 @@ func scanFzJoinRow(scanner interface{ Scan(...any) error }, dst *FzJoinRow, colM
 		scanBuf[scanCount] = &item.K1
 		scanCount++
 	}
-	if p.WithPeer {
+	if flagMask&(1<<0) != 0 {
 		scanBuf[scanCount] = &item.PeerID
 		scanCount++
 	}
-	if p.WithPeer {
+	if flagMask&(1<<0) != 0 {
 		scanBuf[scanCount] = &item.PeerTag
 		scanCount++
 	}
@@ -4179,13 +4607,20 @@ func scanFzJoinRow(scanner interface{ Scan(...any) error }, dst *FzJoinRow, colM
 	return nil
 }
 
-func (q *Queries) FzJoin(ctx context.Context, p FzJoinParams) ([]FzJoinRow, error) {
-	return runtime.AppendTo(nil, q.FzJoinSeq(ctx, p))
+func (q *Queries) FzJoin(ctx context.Context, minID int64, opts ...FzJoinOption) ([]FzJoinRow, error) {
+	return runtime.AppendTo(nil, q.FzJoinSeq(ctx, minID, opts...))
 }
 
-func (q *Queries) FzJoinSeq(ctx context.Context, p FzJoinParams) iter.Seq2[FzJoinRow, error] {
+func (q *Queries) FzJoinSeq(ctx context.Context, minID int64, opts ...FzJoinOption) iter.Seq2[FzJoinRow, error] {
 	return func(yield func(FzJoinRow, error) bool) {
 		var zero FzJoinRow
+		p, optErr := newParamsFzJoin(paramsFzJoin{
+			MinID: minID,
+		}, opts)
+		if optErr != nil {
+			yield(zero, optErr)
+			return
+		}
 		vk, colMask, flagMask, approxArgs := computeFzJoinKey(p)
 		_ = colMask
 		argBuf := rt.AcquireArgsCap(approxArgs)
@@ -4206,7 +4641,7 @@ func (q *Queries) FzJoinSeq(ctx context.Context, p FzJoinParams) iter.Seq2[FzJoi
 		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item FzJoinRow
 		for sqlRows.Next() {
-			if err := scanFzJoinRow(sqlRows, &item, colMask, p); err != nil {
+			if err := scanFzJoinRow(sqlRows, &item, colMask, flagMask); err != nil {
 				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
@@ -4223,16 +4658,22 @@ func (q *Queries) FzJoinSeq(ctx context.Context, p FzJoinParams) iter.Seq2[FzJoi
 	}
 }
 
-func (pl *Pipeline) FzJoin(p FzJoinParams) *runtime.SliceFuture[FzJoinRow] {
+func (pl *Pipeline) FzJoin(minID int64, opts ...FzJoinOption) *runtime.SliceFuture[FzJoinRow] {
+	p, optErr := newParamsFzJoin(paramsFzJoin{
+		MinID: minID,
+	}, opts)
 	vk, colMask, flagMask, approxArgs := computeFzJoinKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)
-	expandErr := expandFzJoinParams(argBuf, sqlDialect, p)
+	expandErr := optErr
+	if expandErr == nil {
+		expandErr = expandFzJoinParams(argBuf, sqlDialect, p)
+	}
 	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
 	fut := rt.QueueSlice(pl.p, descFzJoin.StmtID, descFzJoin, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *FzJoinRow) error { return scanFzJoinRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *FzJoinRow) error { return scanFzJoinRow(rs, dst, colMask, flagMask) },
 	)
 	return (*runtime.SliceFuture[FzJoinRow])(fut)
 }
@@ -4464,19 +4905,70 @@ const (
 	FzTypedSearchColsAll FzTypedSearchCols = (1 << 6) - 1
 )
 
-type FzTypedSearchParams struct {
+type paramsFzTypedSearch struct {
 	Lo         float64
 	I32s       []int32
 	F64s       []float64
 	Flag       bool
 	Bin        []byte
 	NiMin      *int32
-	ByI32s     bool
-	ByF64s     bool
-	ByFlag     bool
-	ByBin      bool
-	NiAtLeast  bool
+	blocks     uint64
 	SelectCols FzTypedSearchCols
+}
+
+// FzTypedSearchOption is an option of FzTypedSearch: it switches on one optional block of its SQL, with the block's values.
+// Its values are made by ByI32s, ByF64s, ByFlag, ByBin, NiAtLeast, and FzTypedSearchCols, the columns to return (OR-ed when passed more than once; none returns all). A block without its option is
+// off. Passing a block twice, or a nil option, fails the call with runtime.ErrInvalidArgument.
+type FzTypedSearchOption interface {
+	isFzTypedSearchOption()
+}
+
+func (FzTypedSearchCols) isFzTypedSearchOption() {}
+
+// newParamsFzTypedSearch returns p with the options of a call of FzTypedSearch applied.
+func newParamsFzTypedSearch(p paramsFzTypedSearch, opts []FzTypedSearchOption) (paramsFzTypedSearch, error) {
+	for _, opt_ := range opts {
+		switch o_ := opt_.(type) {
+		case block_ByI32s:
+			if p.blocks&(1<<0) != 0 {
+				return p, rt.InvalidArgument("FzTypedSearch: option ByI32s is passed twice")
+			}
+			p.blocks |= 1 << 0
+			p.I32s = o_.i32s_
+		case block_ByF64s:
+			if p.blocks&(1<<1) != 0 {
+				return p, rt.InvalidArgument("FzTypedSearch: option ByF64s is passed twice")
+			}
+			p.blocks |= 1 << 1
+			p.F64s = o_.f64s_
+		case block_ByFlag:
+			if p.blocks&(1<<2) != 0 {
+				return p, rt.InvalidArgument("FzTypedSearch: option ByFlag is passed twice")
+			}
+			p.blocks |= 1 << 2
+			p.Flag = o_.flag_
+		case block_ByBin:
+			if p.blocks&(1<<3) != 0 {
+				return p, rt.InvalidArgument("FzTypedSearch: option ByBin is passed twice")
+			}
+			p.blocks |= 1 << 3
+			p.Bin = o_.bin_
+		case block_NiAtLeast:
+			if p.blocks&(1<<4) != 0 {
+				return p, rt.InvalidArgument("FzTypedSearch: option NiAtLeast is passed twice")
+			}
+			p.blocks |= 1 << 4
+			p.NiMin = o_.niMin_
+		case FzTypedSearchCols:
+			if err := rt.CheckCols("FzTypedSearch", uint64(o_), uint64(FzTypedSearchColsAll)); err != nil {
+				return p, err
+			}
+			p.SelectCols |= o_
+		default:
+			return p, rt.InvalidArgument("FzTypedSearch: nil option, or a value no option constructor of this package made")
+		}
+	}
+	return p, nil
 }
 
 var descFzTypedSearch = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
@@ -4529,14 +5021,14 @@ var descFzTypedSearch = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	NumSlices:      2,
 })
 
-func expandFzTypedSearchParams(dst *[]any, dialect rt.Dialect, p FzTypedSearchParams) error {
+func expandFzTypedSearchParams(dst *[]any, dialect rt.Dialect, p paramsFzTypedSearch) error {
 	_ = dialect
 	_ = p
 	if err := rt.CheckCols("FzTypedSearch", uint64(p.SelectCols), uint64(FzTypedSearchColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.Lo)
-	if p.ByI32s {
+	if p.blocks&(1<<0) != 0 {
 		if len(p.I32s) == 0 {
 			return runtime.ErrEmptySliceParam
 		}
@@ -4544,7 +5036,7 @@ func expandFzTypedSearchParams(dst *[]any, dialect rt.Dialect, p FzTypedSearchPa
 			*dst = append(*dst, v)
 		}
 	}
-	if p.ByF64s {
+	if p.blocks&(1<<1) != 0 {
 		if len(p.F64s) == 0 {
 			return runtime.ErrEmptySliceParam
 		}
@@ -4552,56 +5044,41 @@ func expandFzTypedSearchParams(dst *[]any, dialect rt.Dialect, p FzTypedSearchPa
 			*dst = append(*dst, v)
 		}
 	}
-	if p.ByFlag {
+	if p.blocks&(1<<2) != 0 {
 		*dst = append(*dst, p.Flag)
 	}
-	if p.ByBin {
+	if p.blocks&(1<<3) != 0 {
 		*dst = append(*dst, p.Bin)
 	}
-	if p.NiAtLeast {
+	if p.blocks&(1<<4) != 0 {
 		*dst = append(*dst, p.NiMin)
 	}
 	return nil
 }
 
 func expandFzTypedSearchArgs(dst *[]any, dialect rt.Dialect, params any) error {
-	return expandFzTypedSearchParams(dst, dialect, params.(FzTypedSearchParams))
+	return expandFzTypedSearchParams(dst, dialect, params.(paramsFzTypedSearch))
 }
 
-func computeFzTypedSearchKey(p FzTypedSearchParams) (rt.VariantKey, uint64, uint64, int) {
+func computeFzTypedSearchKey(p paramsFzTypedSearch) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & FzTypedSearchColsAll)
 	if colMask == uint64(FzTypedSearchColsAll) {
 		colMask = 0
 	}
-	var flagMask uint64
-	if p.ByI32s {
-		flagMask |= 1 << 0
-	}
-	if p.ByF64s {
-		flagMask |= 1 << 1
-	}
-	if p.ByFlag {
-		flagMask |= 1 << 2
-	}
-	if p.ByBin {
-		flagMask |= 1 << 3
-	}
-	if p.NiAtLeast {
-		flagMask |= 1 << 4
-	}
+	flagMask := p.blocks
 	var orderSpec rt.Order
 	var hasSeek bool
 	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 10
 	var d0 uint64
-	if p.ByI32s {
+	if p.blocks&(1<<0) != 0 {
 		d0 = uint64(len(p.I32s))
 		approxArgs += len(p.I32s)
 	}
 	var d1 uint64
-	if p.ByF64s {
+	if p.blocks&(1<<1) != 0 {
 		d1 = uint64(len(p.F64s))
 		approxArgs += len(p.F64s)
 	}
@@ -4610,13 +5087,19 @@ func computeFzTypedSearchKey(p FzTypedSearchParams) (rt.VariantKey, uint64, uint
 }
 
 // FzTypedSearchQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func FzTypedSearchQuery(p FzTypedSearchParams) runtime.Query {
+func FzTypedSearchQuery(lo float64, opts ...FzTypedSearchOption) runtime.Query {
+	p, optErr := newParamsFzTypedSearch(paramsFzTypedSearch{
+		Lo: lo,
+	}, opts)
+	if optErr != nil {
+		return rt.NewInvalidQuery(optErr)
+	}
 	_, colMask, flagMask, _ := computeFzTypedSearchKey(p)
 	var sliceLensBuf [2]int
-	if p.ByI32s {
+	if p.blocks&(1<<0) != 0 {
 		sliceLensBuf[0] = len(p.I32s)
 	}
-	if p.ByF64s {
+	if p.blocks&(1<<1) != 0 {
 		sliceLensBuf[1] = len(p.F64s)
 	}
 	in := rt.RenderInput{
@@ -4627,9 +5110,8 @@ func FzTypedSearchQuery(p FzTypedSearchParams) runtime.Query {
 	return rt.NewQuery(descFzTypedSearch, in, p, expandFzTypedSearchArgs)
 }
 
-func scanFzTypedSearchRow(scanner interface{ Scan(...any) error }, dst *FzTypedRow, colMask uint64, p FzTypedSearchParams) error {
+func scanFzTypedSearchRow(scanner interface{ Scan(...any) error }, dst *FzTypedRow, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item FzTypedRow
 	var scanBuf [6]any
 	scanCount := 0
@@ -4669,13 +5151,20 @@ func scanFzTypedSearchRow(scanner interface{ Scan(...any) error }, dst *FzTypedR
 	return nil
 }
 
-func (q *Queries) FzTypedSearch(ctx context.Context, p FzTypedSearchParams) ([]FzTypedRow, error) {
-	return runtime.AppendTo(nil, q.FzTypedSearchSeq(ctx, p))
+func (q *Queries) FzTypedSearch(ctx context.Context, lo float64, opts ...FzTypedSearchOption) ([]FzTypedRow, error) {
+	return runtime.AppendTo(nil, q.FzTypedSearchSeq(ctx, lo, opts...))
 }
 
-func (q *Queries) FzTypedSearchSeq(ctx context.Context, p FzTypedSearchParams) iter.Seq2[FzTypedRow, error] {
+func (q *Queries) FzTypedSearchSeq(ctx context.Context, lo float64, opts ...FzTypedSearchOption) iter.Seq2[FzTypedRow, error] {
 	return func(yield func(FzTypedRow, error) bool) {
 		var zero FzTypedRow
+		p, optErr := newParamsFzTypedSearch(paramsFzTypedSearch{
+			Lo: lo,
+		}, opts)
+		if optErr != nil {
+			yield(zero, optErr)
+			return
+		}
 		vk, colMask, flagMask, approxArgs := computeFzTypedSearchKey(p)
 		_ = colMask
 		argBuf := rt.AcquireArgsCap(approxArgs)
@@ -4685,10 +5174,10 @@ func (q *Queries) FzTypedSearchSeq(ctx context.Context, p FzTypedSearchParams) i
 			return
 		}
 		var sliceLensBuf [2]int
-		if p.ByI32s {
+		if p.blocks&(1<<0) != 0 {
 			sliceLensBuf[0] = len(p.I32s)
 		}
-		if p.ByF64s {
+		if p.blocks&(1<<1) != 0 {
 			sliceLensBuf[1] = len(p.F64s)
 		}
 		in := rt.RenderInput{
@@ -4704,7 +5193,7 @@ func (q *Queries) FzTypedSearchSeq(ctx context.Context, p FzTypedSearchParams) i
 		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item FzTypedRow
 		for sqlRows.Next() {
-			if err := scanFzTypedSearchRow(sqlRows, &item, colMask, p); err != nil {
+			if err := scanFzTypedSearchRow(sqlRows, &item, colMask); err != nil {
 				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
@@ -4721,15 +5210,21 @@ func (q *Queries) FzTypedSearchSeq(ctx context.Context, p FzTypedSearchParams) i
 	}
 }
 
-func (pl *Pipeline) FzTypedSearch(p FzTypedSearchParams) *runtime.SliceFuture[FzTypedRow] {
+func (pl *Pipeline) FzTypedSearch(lo float64, opts ...FzTypedSearchOption) *runtime.SliceFuture[FzTypedRow] {
+	p, optErr := newParamsFzTypedSearch(paramsFzTypedSearch{
+		Lo: lo,
+	}, opts)
 	vk, colMask, flagMask, approxArgs := computeFzTypedSearchKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)
-	expandErr := expandFzTypedSearchParams(argBuf, sqlDialect, p)
+	expandErr := optErr
+	if expandErr == nil {
+		expandErr = expandFzTypedSearchParams(argBuf, sqlDialect, p)
+	}
 	var sliceLensBuf [2]int
-	if p.ByI32s {
+	if p.blocks&(1<<0) != 0 {
 		sliceLensBuf[0] = len(p.I32s)
 	}
-	if p.ByF64s {
+	if p.blocks&(1<<1) != 0 {
 		sliceLensBuf[1] = len(p.F64s)
 	}
 	in := rt.RenderInput{
@@ -4738,7 +5233,7 @@ func (pl *Pipeline) FzTypedSearch(p FzTypedSearchParams) *runtime.SliceFuture[Fz
 		SliceLens: sliceLensBuf[:],
 	}
 	fut := rt.QueueSlice(pl.p, descFzTypedSearch.StmtID, descFzTypedSearch, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *FzTypedRow) error { return scanFzTypedSearchRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *FzTypedRow) error { return scanFzTypedSearchRow(rs, dst, colMask) },
 	)
 	return (*runtime.SliceFuture[FzTypedRow])(fut)
 }
@@ -4901,9 +5396,8 @@ func FzTypedPageQuery(after FzTypedPageSeek, sort FzTypedPageOrder, limit int64,
 	return rt.NewQuery(descFzTypedPage, in, p, expandFzTypedPageArgs)
 }
 
-func scanFzTypedPageRow(scanner interface{ Scan(...any) error }, dst *FzTypedRow, colMask uint64, p paramsFzTypedPage) error {
+func scanFzTypedPageRow(scanner interface{ Scan(...any) error }, dst *FzTypedRow, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item FzTypedRow
 	var scanBuf [6]any
 	scanCount := 0
@@ -4978,7 +5472,7 @@ func (q *Queries) FzTypedPageSeq(ctx context.Context, after FzTypedPageSeek, sor
 		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item FzTypedRow
 		for sqlRows.Next() {
-			if err := scanFzTypedPageRow(sqlRows, &item, colMask, p); err != nil {
+			if err := scanFzTypedPageRow(sqlRows, &item, colMask); err != nil {
 				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
@@ -5012,7 +5506,7 @@ func (pl *Pipeline) FzTypedPage(after FzTypedPageSeek, sort FzTypedPageOrder, li
 		HasSeek:   p.After.s.IsActive(),
 	}
 	fut := rt.QueueSlice(pl.p, descFzTypedPage.StmtID, descFzTypedPage, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *FzTypedRow) error { return scanFzTypedPageRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *FzTypedRow) error { return scanFzTypedPageRow(rs, dst, colMask) },
 	)
 	return (*runtime.SliceFuture[FzTypedRow])(fut)
 }
@@ -5122,9 +5616,8 @@ func computeFzInsertRetKey(p paramsFzInsertRet) (rt.VariantKey, uint64, uint64, 
 	return vk, colMask, flagMask, approxArgs
 }
 
-func scanFzInsertRetRow(scanner interface{ Scan(...any) error }, dst *FzOut, colMask uint64, p paramsFzInsertRet) error {
+func scanFzInsertRetRow(scanner interface{ Scan(...any) error }, dst *FzOut, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item FzOut
 	var scanBuf [2]any
 	scanCount := 0
@@ -5156,6 +5649,9 @@ func (q *Queries) FzInsertRet(ctx context.Context, rows []FzNew, selectCols ...F
 	p := paramsFzInsertRet{
 		Rows:       rows,
 		SelectCols: rt.OrCols(selectCols),
+	}
+	if err := rt.CheckCols("FzInsertRet", uint64(p.SelectCols), uint64(FzInsertRetColsAll)); err != nil {
+		return nil, err
 	}
 	_, colMask, flagMask, _ := computeFzInsertRetKey(p)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 13)
@@ -5194,6 +5690,10 @@ func (q *Queries) FzInsertRetSeq(ctx context.Context, rows []FzNew, selectCols .
 		p := paramsFzInsertRet{
 			Rows:       rows,
 			SelectCols: rt.OrCols(selectCols),
+		}
+		if err := rt.CheckCols("FzInsertRet", uint64(p.SelectCols), uint64(FzInsertRetColsAll)); err != nil {
+			yield(zero, err)
+			return
 		}
 		var sortedIdx *[]int
 		if !isFzNewSorted(rows) {
@@ -5254,7 +5754,7 @@ func (q *Queries) FzInsertRetSeq(ctx context.Context, rows []FzNew, selectCols .
 			}
 			var item FzOut
 			for sqlRows.Next() {
-				if err := scanFzInsertRetRow(sqlRows, &item, colMask, chunkP); err != nil {
+				if err := scanFzInsertRetRow(sqlRows, &item, colMask); err != nil {
 					rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 					yield(zero, err)
 					return
@@ -5296,7 +5796,7 @@ func (pl *Pipeline) FzInsertRet(rows []FzNew, selectCols ...FzInsertRetCols) *ru
 		TupleLens: tupleLensBuf[:],
 	}
 	fut := rt.QueueSlice(pl.p, descFzInsertRet.StmtID, descFzInsertRet, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *FzOut) error { return scanFzInsertRetRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *FzOut) error { return scanFzInsertRetRow(rs, dst, colMask) },
 	)
 	return (*runtime.SliceFuture[FzOut])(fut)
 }
@@ -5369,11 +5869,42 @@ const (
 	FzDeleteRetColsAll FzDeleteRetCols = (1 << 2) - 1
 )
 
-type FzDeleteRetParams struct {
+type paramsFzDeleteRet struct {
 	IDs        []int64
 	Tag        string
-	OnlyTag    bool
+	blocks     uint64
 	SelectCols FzDeleteRetCols
+}
+
+// FzDeleteRetOption is an option of FzDeleteRet: it switches on one optional block of its SQL, with the block's values.
+// Its values are made by OnlyTag, and FzDeleteRetCols, the columns to return (OR-ed when passed more than once; none returns all). A block without its option is
+// off. Passing a block twice, or a nil option, fails the call with runtime.ErrInvalidArgument.
+type FzDeleteRetOption interface {
+	isFzDeleteRetOption()
+}
+
+func (FzDeleteRetCols) isFzDeleteRetOption() {}
+
+// newParamsFzDeleteRet returns p with the options of a call of FzDeleteRet applied.
+func newParamsFzDeleteRet(p paramsFzDeleteRet, opts []FzDeleteRetOption) (paramsFzDeleteRet, error) {
+	for _, opt_ := range opts {
+		switch o_ := opt_.(type) {
+		case block_OnlyTag:
+			if p.blocks&(1<<0) != 0 {
+				return p, rt.InvalidArgument("FzDeleteRet: option OnlyTag is passed twice")
+			}
+			p.blocks |= 1 << 0
+			p.Tag = o_.tag_
+		case FzDeleteRetCols:
+			if err := rt.CheckCols("FzDeleteRet", uint64(o_), uint64(FzDeleteRetColsAll)); err != nil {
+				return p, err
+			}
+			p.SelectCols |= o_
+		default:
+			return p, rt.InvalidArgument("FzDeleteRet: nil option, or a value no option constructor of this package made")
+		}
+	}
+	return p, nil
 }
 
 var descFzDeleteRet = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
@@ -5399,7 +5930,7 @@ var descFzDeleteRet = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	NumSlices:      1,
 })
 
-func expandFzDeleteRetParams(dst *[]any, dialect rt.Dialect, p FzDeleteRetParams) error {
+func expandFzDeleteRetParams(dst *[]any, dialect rt.Dialect, p paramsFzDeleteRet) error {
 	_ = dialect
 	_ = p
 	if err := rt.CheckCols("FzDeleteRet", uint64(p.SelectCols), uint64(FzDeleteRetColsAll)); err != nil {
@@ -5421,27 +5952,24 @@ func expandFzDeleteRetParams(dst *[]any, dialect rt.Dialect, p FzDeleteRetParams
 		}
 		rt.ReleaseIndices(idxBuf)
 	}
-	if p.OnlyTag {
+	if p.blocks&(1<<0) != 0 {
 		*dst = append(*dst, p.Tag)
 	}
 	return nil
 }
 
 func expandFzDeleteRetArgs(dst *[]any, dialect rt.Dialect, params any) error {
-	return expandFzDeleteRetParams(dst, dialect, params.(FzDeleteRetParams))
+	return expandFzDeleteRetParams(dst, dialect, params.(paramsFzDeleteRet))
 }
 
-func computeFzDeleteRetKey(p FzDeleteRetParams) (rt.VariantKey, uint64, uint64, int) {
+func computeFzDeleteRetKey(p paramsFzDeleteRet) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & FzDeleteRetColsAll)
 	if colMask == uint64(FzDeleteRetColsAll) {
 		colMask = 0
 	}
-	var flagMask uint64
-	if p.OnlyTag {
-		flagMask |= 1 << 0
-	}
+	flagMask := p.blocks
 	var orderSpec rt.Order
 	var hasSeek bool
 	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
@@ -5453,9 +5981,8 @@ func computeFzDeleteRetKey(p FzDeleteRetParams) (rt.VariantKey, uint64, uint64, 
 	return vk, colMask, flagMask, approxArgs
 }
 
-func scanFzDeleteRetRow(scanner interface{ Scan(...any) error }, dst *FzOut, colMask uint64, p FzDeleteRetParams) error {
+func scanFzDeleteRetRow(scanner interface{ Scan(...any) error }, dst *FzOut, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item FzOut
 	var scanBuf [2]any
 	scanCount := 0
@@ -5479,8 +6006,17 @@ func scanFzDeleteRetRow(scanner interface{ Scan(...any) error }, dst *FzOut, col
 	return nil
 }
 
-func (q *Queries) FzDeleteRet(ctx context.Context, p FzDeleteRetParams) ([]FzOut, error) {
-	totalRows := len(p.IDs)
+func (q *Queries) FzDeleteRet(ctx context.Context, ids []int64, opts ...FzDeleteRetOption) ([]FzOut, error) {
+	p, optErr := newParamsFzDeleteRet(paramsFzDeleteRet{
+		IDs: ids,
+	}, opts)
+	if optErr != nil {
+		return nil, optErr
+	}
+	totalRows := len(ids)
+	if err := rt.CheckCols("FzDeleteRet", uint64(p.SelectCols), uint64(FzDeleteRetColsAll)); err != nil {
+		return nil, err
+	}
 	_, colMask, flagMask, _ := computeFzDeleteRetKey(p)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 1)
 	firstChunk := q.cache.PlanBatchChunk(descFzDeleteRet.StmtID, colMask, flagMask, totalRows, maxRows, false)
@@ -5495,7 +6031,7 @@ func (q *Queries) FzDeleteRet(ctx context.Context, p FzDeleteRetParams) ([]FzOut
 		targetQ = q.WithTx(autoTx)
 		defer func() { _ = targetQ.Close() }()
 	}
-	out, err := runtime.AppendTo(nil, targetQ.FzDeleteRetSeq(ctx, p))
+	out, err := runtime.AppendTo(nil, targetQ.FzDeleteRetSeq(ctx, ids, opts...))
 	if autoTx != nil {
 		if err != nil {
 			_ = autoTx.Rollback()
@@ -5508,19 +6044,30 @@ func (q *Queries) FzDeleteRet(ctx context.Context, p FzDeleteRetParams) ([]FzOut
 	return out, err
 }
 
-func (q *Queries) FzDeleteRetSeq(ctx context.Context, p FzDeleteRetParams) iter.Seq2[FzOut, error] {
+func (q *Queries) FzDeleteRetSeq(ctx context.Context, ids []int64, opts ...FzDeleteRetOption) iter.Seq2[FzOut, error] {
 	return func(yield func(FzOut, error) bool) {
 		var zero FzOut
-		totalRows := len(p.IDs)
+		p, optErr := newParamsFzDeleteRet(paramsFzDeleteRet{
+			IDs: ids,
+		}, opts)
+		if optErr != nil {
+			yield(zero, optErr)
+			return
+		}
+		totalRows := len(ids)
 		if totalRows == 0 {
 			yield(zero, runtime.ErrEmptySliceParam)
 			return
 		}
+		if err := rt.CheckCols("FzDeleteRet", uint64(p.SelectCols), uint64(FzDeleteRetColsAll)); err != nil {
+			yield(zero, err)
+			return
+		}
 		var sortedIdx *[]int
-		if !isint64DescSorted(p.IDs) {
+		if !isint64DescSorted(ids) {
 			sortedIdx = rt.AcquireIndices(totalRows)
 			defer rt.ReleaseIndices(sortedIdx)
-			slices.SortFunc(*sortedIdx, func(i, j int) int { return compareint64Desc(p.IDs[i], p.IDs[j]) })
+			slices.SortFunc(*sortedIdx, func(i, j int) int { return compareint64Desc(ids[i], ids[j]) })
 		}
 		_, colMask, flagMask, _ := computeFzDeleteRetKey(p)
 		shapeTag := rt.ComputeBatchShapeTag(colMask, flagMask)
@@ -5534,7 +6081,7 @@ func (q *Queries) FzDeleteRetSeq(ctx context.Context, p FzDeleteRetParams) iter.
 			if offset > 0 {
 				chunkSize = q.cache.PlanBatchChunk(descFzDeleteRet.StmtID, colMask, flagMask, totalRows-offset, maxRows, false)
 			}
-			chunkRows := p.IDs[offset : offset+chunkSize]
+			chunkRows := ids[offset : offset+chunkSize]
 			chunkP := p
 			chunkP.IDs = chunkRows
 			vk, _, _, approxArgs := computeFzDeleteRetKey(chunkP)
@@ -5544,9 +6091,9 @@ func (q *Queries) FzDeleteRetSeq(ctx context.Context, p FzDeleteRetParams) iter.
 			} else {
 				idx := (*sortedIdx)[offset : offset+chunkSize]
 				for _, k := range idx {
-					*argBuf = append(*argBuf, p.IDs[k])
+					*argBuf = append(*argBuf, ids[k])
 				}
-				if chunkP.OnlyTag {
+				if chunkP.blocks&(1<<0) != 0 {
 					*argBuf = append(*argBuf, chunkP.Tag)
 				}
 			}
@@ -5566,7 +6113,7 @@ func (q *Queries) FzDeleteRetSeq(ctx context.Context, p FzDeleteRetParams) iter.
 			}
 			var item FzOut
 			for sqlRows.Next() {
-				if err := scanFzDeleteRetRow(sqlRows, &item, colMask, chunkP); err != nil {
+				if err := scanFzDeleteRetRow(sqlRows, &item, colMask); err != nil {
 					rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 					yield(zero, err)
 					return
@@ -5586,10 +6133,16 @@ func (q *Queries) FzDeleteRetSeq(ctx context.Context, p FzDeleteRetParams) iter.
 	}
 }
 
-func (pl *Pipeline) FzDeleteRet(p FzDeleteRetParams) *runtime.SliceFuture[FzOut] {
+func (pl *Pipeline) FzDeleteRet(ids []int64, opts ...FzDeleteRetOption) *runtime.SliceFuture[FzOut] {
+	p, optErr := newParamsFzDeleteRet(paramsFzDeleteRet{
+		IDs: ids,
+	}, opts)
 	vk, colMask, flagMask, approxArgs := computeFzDeleteRetKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)
-	expandErr := expandFzDeleteRetParams(argBuf, sqlDialect, p)
+	expandErr := optErr
+	if expandErr == nil {
+		expandErr = expandFzDeleteRetParams(argBuf, sqlDialect, p)
+	}
 	if len(p.IDs) > rt.MaxRowsPerStatement(sqlDialect, 1, 1) && expandErr == nil {
 		expandErr = &runtime.CollectionTooLargeError{Statement: "FzDeleteRet", Package: "fzmy", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 1, 1), Pipeline: true}
 	}
@@ -5601,23 +6154,24 @@ func (pl *Pipeline) FzDeleteRet(p FzDeleteRetParams) *runtime.SliceFuture[FzOut]
 		SliceLens: sliceLensBuf[:],
 	}
 	fut := rt.QueueSlice(pl.p, descFzDeleteRet.StmtID, descFzDeleteRet, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *FzOut) error { return scanFzDeleteRetRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *FzOut) error { return scanFzDeleteRetRow(rs, dst, colMask) },
 	)
 	return (*runtime.SliceFuture[FzOut])(fut)
 }
 
 // FzDeleteRetStreamSeq runs FzDeleteRet over the ids rows pulled from seq, in chunks, and yields their rows in order.
-// seq provides the rows: p.IDs must be empty (runtime.ErrInvalidArgument otherwise).
+// seq provides the rows of the collection parameter.
 // An empty seq is runtime.ErrEmptySliceParam, like an empty IN list.
-func (q *Queries) FzDeleteRetStreamSeq(ctx context.Context, p FzDeleteRetParams, seq iter.Seq2[int64, error]) iter.Seq2[FzOut, error] {
+func (q *Queries) FzDeleteRetStreamSeq(ctx context.Context, seq iter.Seq2[int64, error], opts ...FzDeleteRetOption) iter.Seq2[FzOut, error] {
 	return func(yield func(FzOut, error) bool) {
 		var zero FzOut
 		if seq == nil {
 			yield(zero, runtime.ErrNilArgument)
 			return
 		}
-		if len(p.IDs) != 0 {
-			yield(zero, rt.InvalidArgument("FzDeleteRetStream: p.IDs must be empty: the rows come from seq"))
+		opts := append([]FzDeleteRetOption(nil), opts...)
+		if _, optErr := newParamsFzDeleteRet(paramsFzDeleteRet{}, opts); optErr != nil {
+			yield(zero, optErr)
 			return
 		}
 		totalRows := 0
@@ -5633,9 +6187,7 @@ func (q *Queries) FzDeleteRetStreamSeq(ctx context.Context, p FzDeleteRetParams,
 			if len(chunk) == 0 {
 				return true
 			}
-			chunkP := p
-			chunkP.IDs = chunk
-			for r, err := range q.FzDeleteRetSeq(ctx, chunkP) {
+			for r, err := range q.FzDeleteRetSeq(ctx, chunk, opts...) {
 				if err != nil {
 					yield(zero, err)
 					return false
@@ -5669,8 +6221,273 @@ func (q *Queries) FzDeleteRetStreamSeq(ctx context.Context, p FzDeleteRetParams,
 }
 
 // FzDeleteRetStream runs FzDeleteRet over the ids rows pulled from seq, in chunks, and returns their rows in order.
-// seq provides the rows: p.IDs must be empty (runtime.ErrInvalidArgument otherwise).
+// seq provides the rows of the collection parameter.
 // An empty seq is runtime.ErrEmptySliceParam, like an empty IN list.
-func (q *Queries) FzDeleteRetStream(ctx context.Context, p FzDeleteRetParams, seq iter.Seq2[int64, error]) ([]FzOut, error) {
-	return runtime.AppendTo(nil, q.FzDeleteRetStreamSeq(ctx, p, seq))
+func (q *Queries) FzDeleteRetStream(ctx context.Context, seq iter.Seq2[int64, error], opts ...FzDeleteRetOption) ([]FzOut, error) {
+	return runtime.AppendTo(nil, q.FzDeleteRetStreamSeq(ctx, seq, opts...))
 }
+
+type block_ByGrp struct {
+	grp_ int64
+}
+
+// ByGrp switches on the optional block {?ByGrp: ...} of FzSearch, FzNarrow, FzJoin.
+func ByGrp(grp int64) interface {
+	FzSearchOption
+	FzNarrowOption
+	FzJoinOption
+} {
+	return block_ByGrp{grp_: grp}
+}
+
+func (block_ByGrp) isFzSearchOption() {}
+func (block_ByGrp) isFzNarrowOption() {}
+func (block_ByGrp) isFzJoinOption()   {}
+
+type block_ByGrps struct {
+	grps_ []int64
+}
+
+// ByGrps switches on the optional block {?ByGrps: ...} of FzSearch, FzPage.
+func ByGrps(grps []int64) interface {
+	FzSearchOption
+	FzPageOption
+} {
+	return block_ByGrps{grps_: grps}
+}
+
+func (block_ByGrps) isFzSearchOption() {}
+func (block_ByGrps) isFzPageOption()   {}
+
+type block_ByTags struct {
+	tags_ []string
+}
+
+// ByTags switches on the optional block {?ByTags: ...} of FzSearch.
+func ByTags(tags []string) FzSearchOption {
+	return block_ByTags{tags_: tags}
+}
+
+func (block_ByTags) isFzSearchOption() {}
+
+type block_FilterNote struct {
+	noteLike_ string
+}
+
+// FilterNote switches on the optional block {?FilterNote: ...} of FzSearch.
+func FilterNote(noteLike string) FzSearchOption {
+	return block_FilterNote{noteLike_: noteLike}
+}
+
+func (block_FilterNote) isFzSearchOption() {}
+
+type block_NoteNull struct {
+}
+
+// NoteNull switches on the optional block {?NoteNull: ...} of FzSearch.
+func NoteNull() FzSearchOption {
+	return block_NoteNull{}
+}
+
+func (block_NoteNull) isFzSearchOption() {}
+
+type block_ByPairs struct {
+	pairs_ []FzPair
+}
+
+// ByPairs switches on the optional block {?ByPairs: ...} of FzSearch.
+func ByPairs(pairs []FzPair) FzSearchOption {
+	return block_ByPairs{pairs_: pairs}
+}
+
+func (block_ByPairs) isFzSearchOption() {}
+
+type block_Narrow struct {
+	hi_ int64
+}
+
+// Narrow switches on the optional block {?Narrow: ...} of FzSearch.
+func Narrow(hi int64) FzSearchOption {
+	return block_Narrow{hi_: hi}
+}
+
+func (block_Narrow) isFzSearchOption() {}
+
+type block_HiK4 struct {
+	hi4_ int64
+}
+
+// HiK4 switches on the optional block {?HiK4: ...} of FzSearch.
+func HiK4(hi4 int64) FzSearchOption {
+	return block_HiK4{hi4_: hi4}
+}
+
+func (block_HiK4) isFzSearchOption() {}
+
+type block_InSub struct {
+	subParam_ runtime.Query
+}
+
+// InSub switches on the optional block {?InSub: ...} of FzPage.
+func InSub(subParam runtime.Query) FzPageOption {
+	return block_InSub{subParam_: subParam}
+}
+
+func (block_InSub) isFzPageOption() {}
+
+type block_SkipTag struct {
+	exTag_ string
+}
+
+// SkipTag switches on the optional block {?SkipTag: ...} of FzPage.
+func SkipTag(exTag string) FzPageOption {
+	return block_SkipTag{exTag_: exTag}
+}
+
+func (block_SkipTag) isFzPageOption() {}
+
+type block_MinK2 struct {
+	k2min_ int64
+}
+
+// MinK2 switches on the optional block {?MinK2: ...} of FzSubGrps.
+func MinK2(k2min int64) FzSubGrpsOption {
+	return block_MinK2{k2min_: k2min}
+}
+
+func (block_MinK2) isFzSubGrpsOption() {}
+
+type block_MaxK3 struct {
+	k3max_ int64
+}
+
+// MaxK3 switches on the optional block {?MaxK3: ...} of FzSubNote.
+func MaxK3(k3max int64) FzSubNoteOption {
+	return block_MaxK3{k3max_: k3max}
+}
+
+func (block_MaxK3) isFzSubNoteOption() {}
+
+type block_ByTag struct {
+	tag_ string
+}
+
+// ByTag switches on the optional block {?ByTag: ...} of FzAgg.
+func ByTag(tag string) FzAggOption {
+	return block_ByTag{tag_: tag}
+}
+
+func (block_ByTag) isFzAggOption() {}
+
+type block_OnlyGrp struct {
+	grp_ int64
+}
+
+// OnlyGrp switches on the optional block {?OnlyGrp: ...} of FzBump.
+func OnlyGrp(grp int64) FzBumpOption {
+	return block_OnlyGrp{grp_: grp}
+}
+
+func (block_OnlyGrp) isFzBumpOption() {}
+
+type block_OnlyTag struct {
+	tag_ string
+}
+
+// OnlyTag switches on the optional block {?OnlyTag: ...} of FzDelete, FzDeleteRet.
+func OnlyTag(tag string) interface {
+	FzDeleteOption
+	FzDeleteRetOption
+} {
+	return block_OnlyTag{tag_: tag}
+}
+
+func (block_OnlyTag) isFzDeleteOption()    {}
+func (block_OnlyTag) isFzDeleteRetOption() {}
+
+type block_ExcludeB struct {
+	b_ runtime.Query
+}
+
+// ExcludeB switches on the optional block {?ExcludeB: ...} of FzSubs.
+func ExcludeB(b runtime.Query) FzSubsOption {
+	return block_ExcludeB{b_: b}
+}
+
+func (block_ExcludeB) isFzSubsOption() {}
+
+type block_AgainA struct {
+}
+
+// AgainA switches on the optional block {?AgainA: ...} of FzSubs.
+func AgainA() FzSubsOption {
+	return block_AgainA{}
+}
+
+func (block_AgainA) isFzSubsOption() {}
+
+type block_WithPeer struct {
+	peerOff_ int64
+}
+
+// WithPeer switches on the optional block {?WithPeer: ...} of FzJoin.
+func WithPeer(peerOff int64) FzJoinOption {
+	return block_WithPeer{peerOff_: peerOff}
+}
+
+func (block_WithPeer) isFzJoinOption() {}
+
+type block_ByI32s struct {
+	i32s_ []int32
+}
+
+// ByI32s switches on the optional block {?ByI32s: ...} of FzTypedSearch.
+func ByI32s(i32s []int32) FzTypedSearchOption {
+	return block_ByI32s{i32s_: i32s}
+}
+
+func (block_ByI32s) isFzTypedSearchOption() {}
+
+type block_ByF64s struct {
+	f64s_ []float64
+}
+
+// ByF64s switches on the optional block {?ByF64s: ...} of FzTypedSearch.
+func ByF64s(f64s []float64) FzTypedSearchOption {
+	return block_ByF64s{f64s_: f64s}
+}
+
+func (block_ByF64s) isFzTypedSearchOption() {}
+
+type block_ByFlag struct {
+	flag_ bool
+}
+
+// ByFlag switches on the optional block {?ByFlag: ...} of FzTypedSearch.
+func ByFlag(flag bool) FzTypedSearchOption {
+	return block_ByFlag{flag_: flag}
+}
+
+func (block_ByFlag) isFzTypedSearchOption() {}
+
+type block_ByBin struct {
+	bin_ []byte
+}
+
+// ByBin switches on the optional block {?ByBin: ...} of FzTypedSearch.
+func ByBin(bin []byte) FzTypedSearchOption {
+	return block_ByBin{bin_: bin}
+}
+
+func (block_ByBin) isFzTypedSearchOption() {}
+
+type block_NiAtLeast struct {
+	niMin_ *int32
+}
+
+// NiAtLeast switches on the optional block {?NiAtLeast: ...} of FzTypedSearch.
+func NiAtLeast(niMin *int32) FzTypedSearchOption {
+	return block_NiAtLeast{niMin_: niMin}
+}
+
+func (block_NiAtLeast) isFzTypedSearchOption() {}

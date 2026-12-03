@@ -263,7 +263,7 @@ func (p *stmtParser) sortKey(key string) (string, bool) {
 		if (t.quoted && col.RawName != name) || (!t.quoted && !strings.EqualFold(col.RawName, name)) {
 			continue
 		}
-		if col.CondFlag != "" || !p.verbatimColExpr(col.SQLExpr) {
+		if col.CondBlock != "" || !p.verbatimColExpr(col.SQLExpr) {
 			return "", false
 		}
 		e := resultExpr(col)

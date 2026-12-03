@@ -19,9 +19,9 @@ statements:
       FROM members m
       {?WithOrgDetails: JOIN orgs o ON o.id = m.org_id}
       WHERE m.org_id = :org_id:int64
-        {?FilterRole: AND m.role = :role:string}
-        {?FilterStatuses: AND m.status IN (:statuses:[]string)}
-        {?FilterMinScore: AND m.score >= :min_score:int64}
+        {?WithRole: AND m.role = :role:string}
+        {?WithStatuses: AND m.status IN (:statuses:[]string)}
+        {?WithMinScore: AND m.score >= :min_score:int64}
       ORDER BY m.id ASC
 
   - name: ListMembersPaginated

@@ -375,9 +375,8 @@ func StockQuery(sku string) runtime.Query {
 	return rt.NewQuery(descStock, in, p, expandStockArgs)
 }
 
-func scanStockRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64, p paramsStock) error {
+func scanStockRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item int64
 	scanDest := [1]any{&item}
 	scanSlice := scanDest[:1]
@@ -407,7 +406,7 @@ func (q *Queries) Stock(ctx context.Context, sku string) (int64, error) {
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.Observe(sqlEngine, scanStockRow(sqlRow, &item, colMask, p))
+	err = q.txCache.Observe(sqlEngine, scanStockRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -431,7 +430,7 @@ func (pl *Pipeline) Stock(sku string) *runtime.RowFuture[int64] {
 		slot = &pl.q.fastSlots[1]
 	}
 	fut := rt.QueueRow(pl.p, descStock.StmtID, descStock, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *int64) error { return scanStockRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *int64) error { return scanStockRow(rs, dst, colMask) },
 	)
 	return (*runtime.RowFuture[int64])(fut)
 }

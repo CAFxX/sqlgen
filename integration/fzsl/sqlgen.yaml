@@ -44,7 +44,7 @@ statements:
         {?NoteNull: AND note IS NULL}
         {?ByPairs: AND (grp, k2) IN (:pairs:[]FzPair(Grp:int64, K2:int64))}
         {?Narrow: AND k3 >= :lo:int64 AND k3 <= :hi:int64}
-        {?HiK4: AND k4 <= :hi:int64}
+        {?HiK4: AND k4 <= :hi4:int64}
       ORDER BY id
 
   - name: FzNarrow

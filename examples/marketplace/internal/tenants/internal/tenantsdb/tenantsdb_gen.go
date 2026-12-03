@@ -245,9 +245,8 @@ func computeCreateTenantKey(p paramsCreateTenant) (rt.VariantKey, uint64, uint64
 	return vk, colMask, flagMask, approxArgs
 }
 
-func scanCreateTenantRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64, p paramsCreateTenant) error {
+func scanCreateTenantRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item int64
 	scanDest := [1]any{&item}
 	scanSlice := scanDest[:1]
@@ -279,7 +278,7 @@ func (q *Queries) CreateTenant(ctx context.Context, slug string, name string, cu
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.Observe(sqlEngine, scanCreateTenantRow(sqlRow, &item, colMask, p))
+	err = q.txCache.Observe(sqlEngine, scanCreateTenantRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -305,7 +304,7 @@ func (pl *Pipeline) CreateTenant(slug string, name string, currency string) *run
 		slot = &pl.q.fastSlots[0]
 	}
 	fut := rt.QueueRow(pl.p, descCreateTenant.StmtID, descCreateTenant, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *int64) error { return scanCreateTenantRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *int64) error { return scanCreateTenantRow(rs, dst, colMask) },
 	)
 	return (*runtime.RowFuture[int64])(fut)
 }
@@ -390,9 +389,8 @@ func GetTenantBySlugQuery(slug string, selectCols ...GetTenantBySlugCols) runtim
 	return rt.NewQuery(descGetTenantBySlug, in, p, expandGetTenantBySlugArgs)
 }
 
-func scanGetTenantBySlugRow(scanner interface{ Scan(...any) error }, dst *Tenant, colMask uint64, p paramsGetTenantBySlug) error {
+func scanGetTenantBySlugRow(scanner interface{ Scan(...any) error }, dst *Tenant, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item Tenant
 	var scanBuf [6]any
 	scanCount := 0
@@ -454,7 +452,7 @@ func (q *Queries) GetTenantBySlug(ctx context.Context, slug string, selectCols .
 		return zero, err
 	}
 	var item Tenant
-	err = q.txCache.Observe(sqlEngine, scanGetTenantBySlugRow(sqlRow, &item, colMask, p))
+	err = q.txCache.Observe(sqlEngine, scanGetTenantBySlugRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -479,7 +477,7 @@ func (pl *Pipeline) GetTenantBySlug(slug string, selectCols ...GetTenantBySlugCo
 		slot = &pl.q.fastSlots[1]
 	}
 	fut := rt.QueueRow(pl.p, descGetTenantBySlug.StmtID, descGetTenantBySlug, in, vk, rt.FastSlot(colMask, slot), argBuf, expandErr,
-		func(rs rt.RowScanner, dst *Tenant) error { return scanGetTenantBySlugRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *Tenant) error { return scanGetTenantBySlugRow(rs, dst, colMask) },
 	)
 	return (*runtime.RowFuture[Tenant])(fut)
 }
@@ -562,9 +560,8 @@ func ListTenantsQuery(selectCols ...ListTenantsCols) runtime.Query {
 	return rt.NewQuery(descListTenants, in, p, expandListTenantsArgs)
 }
 
-func scanListTenantsRow(scanner interface{ Scan(...any) error }, dst *Tenant, colMask uint64, p paramsListTenants) error {
+func scanListTenantsRow(scanner interface{ Scan(...any) error }, dst *Tenant, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item Tenant
 	var scanBuf [6]any
 	scanCount := 0
@@ -634,7 +631,7 @@ func (q *Queries) ListTenantsSeq(ctx context.Context, selectCols ...ListTenantsC
 		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item Tenant
 		for sqlRows.Next() {
-			if err := scanListTenantsRow(sqlRows, &item, colMask, p); err != nil {
+			if err := scanListTenantsRow(sqlRows, &item, colMask); err != nil {
 				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
@@ -667,7 +664,7 @@ func (pl *Pipeline) ListTenants(selectCols ...ListTenantsCols) *runtime.SliceFut
 		slot = &pl.q.fastSlots[2]
 	}
 	fut := rt.QueueSlice(pl.p, descListTenants.StmtID, descListTenants, in, vk, rt.FastSlot(colMask, slot), argBuf, expandErr,
-		func(rs rt.RowScanner, dst *Tenant) error { return scanListTenantsRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *Tenant) error { return scanListTenantsRow(rs, dst, colMask) },
 	)
 	return (*runtime.SliceFuture[Tenant])(fut)
 }
@@ -752,9 +749,8 @@ func GetTenantQuery(tenantID int64, selectCols ...GetTenantCols) runtime.Query {
 	return rt.NewQuery(descGetTenant, in, p, expandGetTenantArgs)
 }
 
-func scanGetTenantRow(scanner interface{ Scan(...any) error }, dst *Tenant, colMask uint64, p paramsGetTenant) error {
+func scanGetTenantRow(scanner interface{ Scan(...any) error }, dst *Tenant, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item Tenant
 	var scanBuf [6]any
 	scanCount := 0
@@ -816,7 +812,7 @@ func (q *Queries) GetTenant(ctx context.Context, tenantID int64, selectCols ...G
 		return zero, err
 	}
 	var item Tenant
-	err = q.txCache.Observe(sqlEngine, scanGetTenantRow(sqlRow, &item, colMask, p))
+	err = q.txCache.Observe(sqlEngine, scanGetTenantRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -841,7 +837,7 @@ func (pl *Pipeline) GetTenant(tenantID int64, selectCols ...GetTenantCols) *runt
 		slot = &pl.q.fastSlots[3]
 	}
 	fut := rt.QueueRow(pl.p, descGetTenant.StmtID, descGetTenant, in, vk, rt.FastSlot(colMask, slot), argBuf, expandErr,
-		func(rs rt.RowScanner, dst *Tenant) error { return scanGetTenantRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *Tenant) error { return scanGetTenantRow(rs, dst, colMask) },
 	)
 	return (*runtime.RowFuture[Tenant])(fut)
 }
@@ -899,9 +895,8 @@ func computeInsertPartyKey(p paramsInsertParty) (rt.VariantKey, uint64, uint64, 
 	return vk, colMask, flagMask, approxArgs
 }
 
-func scanInsertPartyRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64, p paramsInsertParty) error {
+func scanInsertPartyRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item int64
 	scanDest := [1]any{&item}
 	scanSlice := scanDest[:1]
@@ -934,7 +929,7 @@ func (q *Queries) InsertParty(ctx context.Context, tenantID int64, kind string, 
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.Observe(sqlEngine, scanInsertPartyRow(sqlRow, &item, colMask, p))
+	err = q.txCache.Observe(sqlEngine, scanInsertPartyRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -961,7 +956,7 @@ func (pl *Pipeline) InsertParty(tenantID int64, kind string, displayName string,
 		slot = &pl.q.fastSlots[4]
 	}
 	fut := rt.QueueRow(pl.p, descInsertParty.StmtID, descInsertParty, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *int64) error { return scanInsertPartyRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *int64) error { return scanInsertPartyRow(rs, dst, colMask) },
 	)
 	return (*runtime.RowFuture[int64])(fut)
 }
@@ -1029,9 +1024,8 @@ func computeInsertPersonKey(p paramsInsertPerson) (rt.VariantKey, uint64, uint64
 	return vk, colMask, flagMask, approxArgs
 }
 
-func scanInsertPersonRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64, p paramsInsertPerson) error {
+func scanInsertPersonRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item int64
 	scanDest := [1]any{&item}
 	scanSlice := scanDest[:1]
@@ -1064,7 +1058,7 @@ func (q *Queries) InsertPerson(ctx context.Context, tenantID int64, partyID int6
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.Observe(sqlEngine, scanInsertPersonRow(sqlRow, &item, colMask, p))
+	err = q.txCache.Observe(sqlEngine, scanInsertPersonRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1090,7 +1084,7 @@ func (pl *Pipeline) InsertPerson(tenantID int64, partyID runtime.Arg[int64], giv
 		slot = &pl.q.fastSlots[5]
 	}
 	fut := rt.QueueRow(pl.p, descInsertPerson.StmtID, descInsertPerson, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *int64) error { return scanInsertPersonRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *int64) error { return scanInsertPersonRow(rs, dst, colMask) },
 	)
 	pl.p.BindForwarded()
 	return (*runtime.RowFuture[int64])(fut)
@@ -1159,9 +1153,8 @@ func computeInsertOrganizationKey(p paramsInsertOrganization) (rt.VariantKey, ui
 	return vk, colMask, flagMask, approxArgs
 }
 
-func scanInsertOrganizationRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64, p paramsInsertOrganization) error {
+func scanInsertOrganizationRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item int64
 	scanDest := [1]any{&item}
 	scanSlice := scanDest[:1]
@@ -1194,7 +1187,7 @@ func (q *Queries) InsertOrganization(ctx context.Context, tenantID int64, partyI
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.Observe(sqlEngine, scanInsertOrganizationRow(sqlRow, &item, colMask, p))
+	err = q.txCache.Observe(sqlEngine, scanInsertOrganizationRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1220,7 +1213,7 @@ func (pl *Pipeline) InsertOrganization(tenantID int64, partyID runtime.Arg[int64
 		slot = &pl.q.fastSlots[6]
 	}
 	fut := rt.QueueRow(pl.p, descInsertOrganization.StmtID, descInsertOrganization, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *int64) error { return scanInsertOrganizationRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *int64) error { return scanInsertOrganizationRow(rs, dst, colMask) },
 	)
 	pl.p.BindForwarded()
 	return (*runtime.RowFuture[int64])(fut)
@@ -1285,9 +1278,8 @@ func computeCreateUserKey(p paramsCreateUser) (rt.VariantKey, uint64, uint64, in
 	return vk, colMask, flagMask, approxArgs
 }
 
-func scanCreateUserRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64, p paramsCreateUser) error {
+func scanCreateUserRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item int64
 	scanDest := [1]any{&item}
 	scanSlice := scanDest[:1]
@@ -1319,7 +1311,7 @@ func (q *Queries) CreateUser(ctx context.Context, tenantID int64, personID int64
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.Observe(sqlEngine, scanCreateUserRow(sqlRow, &item, colMask, p))
+	err = q.txCache.Observe(sqlEngine, scanCreateUserRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1344,7 +1336,7 @@ func (pl *Pipeline) CreateUser(tenantID int64, personID runtime.Arg[int64], emai
 		slot = &pl.q.fastSlots[7]
 	}
 	fut := rt.QueueRow(pl.p, descCreateUser.StmtID, descCreateUser, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *int64) error { return scanCreateUserRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *int64) error { return scanCreateUserRow(rs, dst, colMask) },
 	)
 	pl.p.BindForwarded()
 	return (*runtime.RowFuture[int64])(fut)
@@ -1433,9 +1425,8 @@ func GetUserByEmailQuery(tenantID int64, email string, selectCols ...GetUserByEm
 	return rt.NewQuery(descGetUserByEmail, in, p, expandGetUserByEmailArgs)
 }
 
-func scanGetUserByEmailRow(scanner interface{ Scan(...any) error }, dst *User, colMask uint64, p paramsGetUserByEmail) error {
+func scanGetUserByEmailRow(scanner interface{ Scan(...any) error }, dst *User, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item User
 	var scanBuf [5]any
 	scanCount := 0
@@ -1494,7 +1485,7 @@ func (q *Queries) GetUserByEmail(ctx context.Context, tenantID int64, email stri
 		return zero, err
 	}
 	var item User
-	err = q.txCache.Observe(sqlEngine, scanGetUserByEmailRow(sqlRow, &item, colMask, p))
+	err = q.txCache.Observe(sqlEngine, scanGetUserByEmailRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1520,7 +1511,7 @@ func (pl *Pipeline) GetUserByEmail(tenantID int64, email string, selectCols ...G
 		slot = &pl.q.fastSlots[8]
 	}
 	fut := rt.QueueRow(pl.p, descGetUserByEmail.StmtID, descGetUserByEmail, in, vk, rt.FastSlot(colMask, slot), argBuf, expandErr,
-		func(rs rt.RowScanner, dst *User) error { return scanGetUserByEmailRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *User) error { return scanGetUserByEmailRow(rs, dst, colMask) },
 	)
 	return (*runtime.RowFuture[User])(fut)
 }
@@ -1575,9 +1566,8 @@ func computeCreateRoleKey(p paramsCreateRole) (rt.VariantKey, uint64, uint64, in
 	return vk, colMask, flagMask, approxArgs
 }
 
-func scanCreateRoleRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64, p paramsCreateRole) error {
+func scanCreateRoleRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item int64
 	scanDest := [1]any{&item}
 	scanSlice := scanDest[:1]
@@ -1609,7 +1599,7 @@ func (q *Queries) CreateRole(ctx context.Context, tenantID int64, key string, na
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.Observe(sqlEngine, scanCreateRoleRow(sqlRow, &item, colMask, p))
+	err = q.txCache.Observe(sqlEngine, scanCreateRoleRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1635,7 +1625,7 @@ func (pl *Pipeline) CreateRole(tenantID int64, key string, name string) *runtime
 		slot = &pl.q.fastSlots[9]
 	}
 	fut := rt.QueueRow(pl.p, descCreateRole.StmtID, descCreateRole, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *int64) error { return scanCreateRoleRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *int64) error { return scanCreateRoleRow(rs, dst, colMask) },
 	)
 	return (*runtime.RowFuture[int64])(fut)
 }
@@ -1944,9 +1934,8 @@ func OrganizationMembersQuery(tenantID int64, organizationID int64, selectCols .
 	return rt.NewQuery(descOrganizationMembers, in, p, expandOrganizationMembersArgs)
 }
 
-func scanOrganizationMembersRow(scanner interface{ Scan(...any) error }, dst *Member, colMask uint64, p paramsOrganizationMembers) error {
+func scanOrganizationMembersRow(scanner interface{ Scan(...any) error }, dst *Member, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item Member
 	var scanBuf [4]any
 	scanCount := 0
@@ -2010,7 +1999,7 @@ func (q *Queries) OrganizationMembersSeq(ctx context.Context, tenantID int64, or
 		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item Member
 		for sqlRows.Next() {
-			if err := scanOrganizationMembersRow(sqlRows, &item, colMask, p); err != nil {
+			if err := scanOrganizationMembersRow(sqlRows, &item, colMask); err != nil {
 				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
@@ -2045,7 +2034,7 @@ func (pl *Pipeline) OrganizationMembers(tenantID int64, organizationID int64, se
 		slot = &pl.q.fastSlots[11]
 	}
 	fut := rt.QueueSlice(pl.p, descOrganizationMembers.StmtID, descOrganizationMembers, in, vk, rt.FastSlot(colMask, slot), argBuf, expandErr,
-		func(rs rt.RowScanner, dst *Member) error { return scanOrganizationMembersRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *Member) error { return scanOrganizationMembersRow(rs, dst, colMask) },
 	)
 	return (*runtime.SliceFuture[Member])(fut)
 }
@@ -2132,9 +2121,8 @@ func UserPermissionsQuery(tenantID int64, userID int64, selectCols ...UserPermis
 	return rt.NewQuery(descUserPermissions, in, p, expandUserPermissionsArgs)
 }
 
-func scanUserPermissionsRow(scanner interface{ Scan(...any) error }, dst *Grant, colMask uint64, p paramsUserPermissions) error {
+func scanUserPermissionsRow(scanner interface{ Scan(...any) error }, dst *Grant, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item Grant
 	var scanBuf [2]any
 	scanCount := 0
@@ -2190,7 +2178,7 @@ func (q *Queries) UserPermissionsSeq(ctx context.Context, tenantID int64, userID
 		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item Grant
 		for sqlRows.Next() {
-			if err := scanUserPermissionsRow(sqlRows, &item, colMask, p); err != nil {
+			if err := scanUserPermissionsRow(sqlRows, &item, colMask); err != nil {
 				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
@@ -2225,7 +2213,7 @@ func (pl *Pipeline) UserPermissions(tenantID int64, userID int64, selectCols ...
 		slot = &pl.q.fastSlots[12]
 	}
 	fut := rt.QueueSlice(pl.p, descUserPermissions.StmtID, descUserPermissions, in, vk, rt.FastSlot(colMask, slot), argBuf, expandErr,
-		func(rs rt.RowScanner, dst *Grant) error { return scanUserPermissionsRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *Grant) error { return scanUserPermissionsRow(rs, dst, colMask) },
 	)
 	return (*runtime.SliceFuture[Grant])(fut)
 }
@@ -2369,9 +2357,8 @@ func GetSettingQuery(tenantID int64, key string) runtime.Query {
 	return rt.NewQuery(descGetSetting, in, p, expandGetSettingArgs)
 }
 
-func scanGetSettingRow(scanner interface{ Scan(...any) error }, dst *json.RawMessage, colMask uint64, p paramsGetSetting) error {
+func scanGetSettingRow(scanner interface{ Scan(...any) error }, dst *json.RawMessage, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item json.RawMessage
 	scanDest := [1]any{&item}
 	scanSlice := scanDest[:1]
@@ -2402,7 +2389,7 @@ func (q *Queries) GetSetting(ctx context.Context, tenantID int64, key string) (j
 		return zero, err
 	}
 	var item json.RawMessage
-	err = q.txCache.Observe(sqlEngine, scanGetSettingRow(sqlRow, &item, colMask, p))
+	err = q.txCache.Observe(sqlEngine, scanGetSettingRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -2427,7 +2414,7 @@ func (pl *Pipeline) GetSetting(tenantID int64, key string) *runtime.RowFuture[js
 		slot = &pl.q.fastSlots[14]
 	}
 	fut := rt.QueueRow(pl.p, descGetSetting.StmtID, descGetSetting, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *json.RawMessage) error { return scanGetSettingRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *json.RawMessage) error { return scanGetSettingRow(rs, dst, colMask) },
 	)
 	return (*runtime.RowFuture[json.RawMessage])(fut)
 }
@@ -2511,9 +2498,8 @@ func ListSettingsQuery(tenantID int64, selectCols ...ListSettingsCols) runtime.Q
 	return rt.NewQuery(descListSettings, in, p, expandListSettingsArgs)
 }
 
-func scanListSettingsRow(scanner interface{ Scan(...any) error }, dst *Setting, colMask uint64, p paramsListSettings) error {
+func scanListSettingsRow(scanner interface{ Scan(...any) error }, dst *Setting, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item Setting
 	var scanBuf [3]any
 	scanCount := 0
@@ -2572,7 +2558,7 @@ func (q *Queries) ListSettingsSeq(ctx context.Context, tenantID int64, selectCol
 		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item Setting
 		for sqlRows.Next() {
-			if err := scanListSettingsRow(sqlRows, &item, colMask, p); err != nil {
+			if err := scanListSettingsRow(sqlRows, &item, colMask); err != nil {
 				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
@@ -2606,7 +2592,7 @@ func (pl *Pipeline) ListSettings(tenantID int64, selectCols ...ListSettingsCols)
 		slot = &pl.q.fastSlots[15]
 	}
 	fut := rt.QueueSlice(pl.p, descListSettings.StmtID, descListSettings, in, vk, rt.FastSlot(colMask, slot), argBuf, expandErr,
-		func(rs rt.RowScanner, dst *Setting) error { return scanListSettingsRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *Setting) error { return scanListSettingsRow(rs, dst, colMask) },
 	)
 	return (*runtime.SliceFuture[Setting])(fut)
 }

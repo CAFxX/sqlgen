@@ -1465,6 +1465,13 @@ func TestExpandOrderAndSeekAndHelpers(t *testing.T) {
 	if err := zeroQ.appendArgs(dst, EngineSQLite); !errors.Is(err, ErrUninitializedQuery) {
 		t.Fatalf("expected ErrUninitializedQuery, got %v", err)
 	}
+
+	// A constructor given bad options returns an invalid Query that keeps their error.
+	bad := errors.New("bad option")
+	badQ := NewInvalidQuery(bad)
+	if err := badQ.appendArgs(dst, EngineSQLite); badQ.IsValid() || !errors.Is(err, bad) {
+		t.Fatalf("invalid query: valid = %v, err = %v", badQ.IsValid(), err)
+	}
 }
 
 func TestArgAndIndexPoolsAndZeroAllocHotPaths(t *testing.T) {

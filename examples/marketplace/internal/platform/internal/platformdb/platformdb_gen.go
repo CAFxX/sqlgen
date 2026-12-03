@@ -197,9 +197,8 @@ func ScopeToTenantQuery(tenantID int64) runtime.Query {
 	return rt.NewQuery(descScopeToTenant, in, p, expandScopeToTenantArgs)
 }
 
-func scanScopeToTenantRow(scanner interface{ Scan(...any) error }, dst *string, colMask uint64, p paramsScopeToTenant) error {
+func scanScopeToTenantRow(scanner interface{ Scan(...any) error }, dst *string, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item string
 	scanDest := [1]any{&item}
 	scanSlice := scanDest[:1]
@@ -229,7 +228,7 @@ func (q *Queries) ScopeToTenant(ctx context.Context, tenantID int64) (string, er
 		return zero, err
 	}
 	var item string
-	err = q.txCache.Observe(sqlEngine, scanScopeToTenantRow(sqlRow, &item, colMask, p))
+	err = q.txCache.Observe(sqlEngine, scanScopeToTenantRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -253,7 +252,7 @@ func (pl *Pipeline) ScopeToTenant(tenantID int64) *runtime.RowFuture[string] {
 		slot = &pl.q.fastSlots[0]
 	}
 	fut := rt.QueueRow(pl.p, descScopeToTenant.StmtID, descScopeToTenant, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *string) error { return scanScopeToTenantRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *string) error { return scanScopeToTenantRow(rs, dst, colMask) },
 	)
 	return (*runtime.RowFuture[string])(fut)
 }
@@ -308,9 +307,8 @@ func CurrentTenantQuery() runtime.Query {
 	return rt.NewQuery(descCurrentTenant, in, p, expandCurrentTenantArgs)
 }
 
-func scanCurrentTenantRow(scanner interface{ Scan(...any) error }, dst **int64, colMask uint64, p paramsCurrentTenant) error {
+func scanCurrentTenantRow(scanner interface{ Scan(...any) error }, dst **int64, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item *int64
 	scanDest := [1]any{&item}
 	scanSlice := scanDest[:1]
@@ -338,7 +336,7 @@ func (q *Queries) CurrentTenant(ctx context.Context) (*int64, error) {
 		return zero, err
 	}
 	var item *int64
-	err = q.txCache.Observe(sqlEngine, scanCurrentTenantRow(sqlRow, &item, colMask, p))
+	err = q.txCache.Observe(sqlEngine, scanCurrentTenantRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -360,7 +358,7 @@ func (pl *Pipeline) CurrentTenant() *runtime.RowFuture[*int64] {
 		slot = &pl.q.fastSlots[1]
 	}
 	fut := rt.QueueRow(pl.p, descCurrentTenant.StmtID, descCurrentTenant, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst **int64) error { return scanCurrentTenantRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst **int64) error { return scanCurrentTenantRow(rs, dst, colMask) },
 	)
 	return (*runtime.RowFuture[*int64])(fut)
 }

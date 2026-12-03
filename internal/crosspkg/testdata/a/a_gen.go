@@ -288,9 +288,8 @@ func ListItemsQuery(ids runtime.Query, selectCols ...ListItemsCols) runtime.Quer
 	return rt.NewQuery(descListItems, in, p, expandListItemsArgs)
 }
 
-func scanListItemsRow(scanner interface{ Scan(...any) error }, dst *Item, colMask uint64, p paramsListItems) error {
+func scanListItemsRow(scanner interface{ Scan(...any) error }, dst *Item, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item Item
 	var scanBuf [2]any
 	scanCount := 0
@@ -348,7 +347,7 @@ func (q *Queries) ListItemsSeq(ctx context.Context, ids runtime.Query, selectCol
 		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item Item
 		for sqlRows.Next() {
-			if err := scanListItemsRow(sqlRows, &item, colMask, p); err != nil {
+			if err := scanListItemsRow(sqlRows, &item, colMask); err != nil {
 				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
@@ -381,7 +380,7 @@ func (pl *Pipeline) ListItems(ids runtime.Query, selectCols ...ListItemsCols) *r
 		Subs:     subsBuf[:],
 	}
 	fut := rt.QueueSlice(pl.p, descListItems.StmtID, descListItems, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *Item) error { return scanListItemsRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *Item) error { return scanListItemsRow(rs, dst, colMask) },
 	)
 	return (*runtime.SliceFuture[Item])(fut)
 }
@@ -701,9 +700,8 @@ func GetItemQuery(id int64, selectCols ...GetItemCols) runtime.Query {
 	return rt.NewQuery(descGetItem, in, p, expandGetItemArgs)
 }
 
-func scanGetItemRow(scanner interface{ Scan(...any) error }, dst *Item, colMask uint64, p paramsGetItem) error {
+func scanGetItemRow(scanner interface{ Scan(...any) error }, dst *Item, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item Item
 	var scanBuf [2]any
 	scanCount := 0
@@ -749,7 +747,7 @@ func (q *Queries) GetItem(ctx context.Context, id int64, selectCols ...GetItemCo
 		return zero, err
 	}
 	var item Item
-	err = q.txCache.Observe(sqlEngine, scanGetItemRow(sqlRow, &item, colMask, p))
+	err = q.txCache.Observe(sqlEngine, scanGetItemRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -774,7 +772,7 @@ func (pl *Pipeline) GetItem(id int64, selectCols ...GetItemCols) *runtime.RowFut
 		slot = &pl.q.fastSlots[2]
 	}
 	fut := rt.QueueRow(pl.p, descGetItem.StmtID, descGetItem, in, vk, rt.FastSlot(colMask, slot), argBuf, expandErr,
-		func(rs rt.RowScanner, dst *Item) error { return scanGetItemRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *Item) error { return scanGetItemRow(rs, dst, colMask) },
 	)
 	return (*runtime.RowFuture[Item])(fut)
 }
@@ -855,9 +853,8 @@ func GetGrpQuery(id int64) runtime.Query {
 	return rt.NewQuery(descGetGrp, in, p, expandGetGrpArgs)
 }
 
-func scanGetGrpRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64, p paramsGetGrp) error {
+func scanGetGrpRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item int64
 	scanDest := [1]any{&item}
 	scanSlice := scanDest[:1]
@@ -887,7 +884,7 @@ func (q *Queries) GetGrp(ctx context.Context, id int64) (int64, error) {
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.Observe(sqlEngine, scanGetGrpRow(sqlRow, &item, colMask, p))
+	err = q.txCache.Observe(sqlEngine, scanGetGrpRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -911,7 +908,7 @@ func (pl *Pipeline) GetGrp(id int64) *runtime.RowFuture[int64] {
 		slot = &pl.q.fastSlots[3]
 	}
 	fut := rt.QueueRow(pl.p, descGetGrp.StmtID, descGetGrp, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *int64) error { return scanGetGrpRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *int64) error { return scanGetGrpRow(rs, dst, colMask) },
 	)
 	return (*runtime.RowFuture[int64])(fut)
 }

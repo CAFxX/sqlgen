@@ -351,9 +351,8 @@ func GetInventoryBySKUsQuery(keys []SKUKey, selectCols ...GetInventoryBySKUsCols
 	return rt.NewQuery(descGetInventoryBySKUs, in, p, expandGetInventoryBySKUsArgs)
 }
 
-func scanGetInventoryBySKUsRow(scanner interface{ Scan(...any) error }, dst *InventoryItem, colMask uint64, p paramsGetInventoryBySKUs) error {
+func scanGetInventoryBySKUsRow(scanner interface{ Scan(...any) error }, dst *InventoryItem, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item InventoryItem
 	var scanBuf [4]any
 	scanCount := 0
@@ -393,6 +392,9 @@ func (q *Queries) GetInventoryBySKUs(ctx context.Context, keys []SKUKey, selectC
 	p := paramsGetInventoryBySKUs{
 		Keys:       keys,
 		SelectCols: rt.OrCols(selectCols),
+	}
+	if err := rt.CheckCols("GetInventoryBySKUs", uint64(p.SelectCols), uint64(GetInventoryBySKUsColsAll)); err != nil {
+		return nil, err
 	}
 	_, colMask, flagMask, _ := computeGetInventoryBySKUsKey(p)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
@@ -436,6 +438,10 @@ func (q *Queries) GetInventoryBySKUsSeq(ctx context.Context, keys []SKUKey, sele
 		p := paramsGetInventoryBySKUs{
 			Keys:       keys,
 			SelectCols: rt.OrCols(selectCols),
+		}
+		if err := rt.CheckCols("GetInventoryBySKUs", uint64(p.SelectCols), uint64(GetInventoryBySKUsColsAll)); err != nil {
+			yield(zero, err)
+			return
 		}
 		var sortedIdx *[]int
 		if !isSKUKeySorted(keys) {
@@ -485,7 +491,7 @@ func (q *Queries) GetInventoryBySKUsSeq(ctx context.Context, keys []SKUKey, sele
 			}
 			var item InventoryItem
 			for sqlRows.Next() {
-				if err := scanGetInventoryBySKUsRow(sqlRows, &item, colMask, chunkP); err != nil {
+				if err := scanGetInventoryBySKUsRow(sqlRows, &item, colMask); err != nil {
 					rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 					yield(zero, err)
 					return
@@ -524,9 +530,7 @@ func (pl *Pipeline) GetInventoryBySKUs(keys []SKUKey, selectCols ...GetInventory
 		TupleLens: tupleLensBuf[:],
 	}
 	fut := rt.QueueSlice(pl.p, descGetInventoryBySKUs.StmtID, descGetInventoryBySKUs, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *InventoryItem) error {
-			return scanGetInventoryBySKUsRow(rs, dst, colMask, p)
-		},
+		func(rs rt.RowScanner, dst *InventoryItem) error { return scanGetInventoryBySKUsRow(rs, dst, colMask) },
 	)
 	return (*runtime.SliceFuture[InventoryItem])(fut)
 }
@@ -788,9 +792,8 @@ func StreamFulfilledOrdersQuery(cutoffTs int64, selectCols ...StreamFulfilledOrd
 	return rt.NewQuery(descStreamFulfilledOrders, in, p, expandStreamFulfilledOrdersArgs)
 }
 
-func scanStreamFulfilledOrdersRow(scanner interface{ Scan(...any) error }, dst *FulfilledOrder, colMask uint64, p paramsStreamFulfilledOrders) error {
+func scanStreamFulfilledOrdersRow(scanner interface{ Scan(...any) error }, dst *FulfilledOrder, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item FulfilledOrder
 	var scanBuf [4]any
 	scanCount := 0
@@ -853,7 +856,7 @@ func (q *Queries) StreamFulfilledOrdersSeq(ctx context.Context, cutoffTs int64, 
 		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item FulfilledOrder
 		for sqlRows.Next() {
-			if err := scanStreamFulfilledOrdersRow(sqlRows, &item, colMask, p); err != nil {
+			if err := scanStreamFulfilledOrdersRow(sqlRows, &item, colMask); err != nil {
 				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
@@ -888,7 +891,7 @@ func (pl *Pipeline) StreamFulfilledOrders(cutoffTs int64, selectCols ...StreamFu
 	}
 	fut := rt.QueueSlice(pl.p, descStreamFulfilledOrders.StmtID, descStreamFulfilledOrders, in, vk, rt.FastSlot(colMask, slot), argBuf, expandErr,
 		func(rs rt.RowScanner, dst *FulfilledOrder) error {
-			return scanStreamFulfilledOrdersRow(rs, dst, colMask, p)
+			return scanStreamFulfilledOrdersRow(rs, dst, colMask)
 		},
 	)
 	return (*runtime.SliceFuture[FulfilledOrder])(fut)

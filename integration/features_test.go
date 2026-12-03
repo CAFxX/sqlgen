@@ -221,11 +221,11 @@ func TestRealEngineSelectColsProjection(t *testing.T) {
 			var err error
 			if e.isPG() {
 				var r []pgq.Item
-				r, err = pgq.New(db).SearchItems(ctx, pgq.SearchItemsParams{SelectCols: pgq.SearchItemsCols(p.mask)})
+				r, err = pgq.New(db).SearchItems(ctx, 0, pgq.SearchItemsCols(p.mask))
 				got = fromItemsPgq(r)
 			} else {
 				var r []myq.Item
-				r, err = myq.New(db).SearchItems(ctx, myq.SearchItemsParams{SelectCols: myq.SearchItemsCols(p.mask)})
+				r, err = myq.New(db).SearchItems(ctx, 0, myq.SearchItemsCols(p.mask))
 				got = fromItemsMyq(r)
 			}
 			if err != nil {

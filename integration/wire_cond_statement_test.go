@@ -56,7 +56,7 @@ func TestRealEngineCondOfAnotherStatement(t *testing.T) {
 				// a many statement: SearchItems returns []Item like ItemsByIDs
 				err = q.PipelineTx(ctxT(t), nil, func(p *pgq.Pipeline) error {
 					p.AddScoreOne(1, 1).AssertRows(1)
-					other := p.SearchItems(pgq.SearchItemsParams{MinScore: 0})
+					other := p.SearchItems(0)
 					p.If(pgq.ItemsByIDsWhere(other).ScoreAtLeast(1), func(p *pgq.Pipeline) { p.AddScoreOne(1000, 1) })
 					return nil
 				})
@@ -73,7 +73,7 @@ func TestRealEngineCondOfAnotherStatement(t *testing.T) {
 				checkWrongStatement(t, db, err, "myq.GetItem", "myq.GetItemByName")
 				err = q.PipelineTx(ctxT(t), nil, func(p *myq.Pipeline) error {
 					p.AddScoreOne(1, 1).AssertRows(1)
-					other := p.SearchItems(myq.SearchItemsParams{MinScore: 0})
+					other := p.SearchItems(0)
 					p.If(myq.ItemsByIDsWhere(other).ScoreAtLeast(1), func(p *myq.Pipeline) { p.AddScoreOne(1000, 1) })
 					return nil
 				})

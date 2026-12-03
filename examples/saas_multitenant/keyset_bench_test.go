@@ -57,7 +57,7 @@ func BenchmarkSelectCols(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		rows, err := q.SearchMembers(ctx, SearchMembersParams{OrgID: 1, SelectCols: SearchMembersColID | SearchMembersColEmail})
+		rows, err := q.SearchMembers(ctx, 1, SearchMembersColID|SearchMembersColEmail)
 		if err != nil || len(rows) != 200 {
 			b.Fatal(err, len(rows))
 		}

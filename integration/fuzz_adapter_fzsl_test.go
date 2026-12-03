@@ -93,14 +93,37 @@ func varFzsl(
 	}
 }
 
-func searchParamsFzsl(s fzSearchArgs) fzsl.FzSearchParams {
-	p := fzsl.FzSearchParams{Lo: s.Lo, Grp: s.Grp, Grps: s.Grps, Tags: s.Tags, NoteLike: s.NoteLike, Hi: s.Hi,
-		ByGrp: s.ByGrp, ByGrps: s.ByGrps, ByTags: s.ByTags, FilterNote: s.FilterNote, NoteNull: s.NoteNull,
-		ByPairs: s.ByPairs, Narrow: s.Narrow, HiK4: s.HiK4, SelectCols: fzsl.FzSearchCols(s.SelectCols)}
-	for _, pr := range s.Pairs {
-		p.Pairs = append(p.Pairs, fzsl.FzPair{Grp: pr[0], K2: pr[1]})
+func searchOptsFzsl(s fzSearchArgs) []fzsl.FzSearchOption {
+	opts := []fzsl.FzSearchOption{fzsl.FzSearchCols(s.SelectCols)}
+	if s.ByGrp {
+		opts = append(opts, fzsl.ByGrp(s.Grp))
 	}
-	return p
+	if s.ByGrps {
+		opts = append(opts, fzsl.ByGrps(s.Grps))
+	}
+	if s.ByTags {
+		opts = append(opts, fzsl.ByTags(s.Tags))
+	}
+	if s.FilterNote {
+		opts = append(opts, fzsl.FilterNote(s.NoteLike))
+	}
+	if s.NoteNull {
+		opts = append(opts, fzsl.NoteNull())
+	}
+	if s.ByPairs {
+		var pairs []fzsl.FzPair
+		for _, pr := range s.Pairs {
+			pairs = append(pairs, fzsl.FzPair{Grp: pr[0], K2: pr[1]})
+		}
+		opts = append(opts, fzsl.ByPairs(pairs))
+	}
+	if s.Narrow {
+		opts = append(opts, fzsl.Narrow(s.Hi))
+	}
+	if s.HiK4 {
+		opts = append(opts, fzsl.HiK4(s.Hi))
+	}
+	return opts
 }
 
 func pageOrderFzsl(terms []fzTerm) fzsl.FzPageOrder {
@@ -115,26 +138,36 @@ func pageOrderFzsl(terms []fzTerm) fzsl.FzPageOrder {
 	return fzsl.FzPageOrderOf(ts...)
 }
 
-func pageParamsFzsl(s fzPageArgs) fzsl.FzPageParams {
+func pageArgsFzsl(s fzPageArgs) (fzsl.FzPageSeek, fzsl.FzPageOrder, []fzsl.FzPageOption) {
 	var after fzsl.FzPageSeek // the zero cursor is the first page
 	if s.After != nil {
 		after = s.After.(fzsl.FzPageSeek)
 	}
-	return fzsl.FzPageParams{Lo: s.Lo, Grps: s.Grps, After: after, Sub: buildSubFzsl(s.Sub), ExTag: s.ExTag,
-		Sort: pageOrderFzsl(s.Terms), Limit: s.Limit, ByGrps: s.ByGrps, InSub: s.InSub, SkipTag: s.SkipTag,
-		SelectCols: fzsl.FzPageCols(s.Cols)}
+	opts := []fzsl.FzPageOption{fzsl.FzPageCols(s.Cols)}
+	if s.ByGrps {
+		opts = append(opts, fzsl.ByGrps(s.Grps))
+	}
+	if s.InSub {
+		opts = append(opts, fzsl.InSub(buildSubFzsl(s.Sub)))
+	}
+	if s.SkipTag {
+		opts = append(opts, fzsl.SkipTag(s.ExTag))
+	}
+	return after, pageOrderFzsl(s.Terms), opts
 }
 
 func (a *fzslAPI) SearchV(ctx context.Context, s fzSearchArgs) fzVar {
-	p := searchParamsFzsl(s)
-	return varFzsl(func(dst []fzsl.FzRow) ([]fzsl.FzRow, error) { return runtime.AppendTo(dst, a.q.FzSearchSeq(ctx, p)) },
-		a.q.FzSearchSeq(ctx, p), func(fn func(fzsl.FzRow) error) error { return eachSeq(a.q.FzSearchSeq(ctx, p), fn) })
+	opts := searchOptsFzsl(s)
+	seq := func() iter.Seq2[fzsl.FzRow, error] { return a.q.FzSearchSeq(ctx, s.Lo, opts...) }
+	return varFzsl(func(dst []fzsl.FzRow) ([]fzsl.FzRow, error) { return runtime.AppendTo(dst, seq()) },
+		seq(), func(fn func(fzsl.FzRow) error) error { return eachSeq(seq(), fn) })
 }
 
 func (a *fzslAPI) PageV(ctx context.Context, s fzPageArgs) fzVar {
-	p := pageParamsFzsl(s)
-	return varFzsl(func(dst []fzsl.FzRow) ([]fzsl.FzRow, error) { return runtime.AppendTo(dst, a.q.FzPageSeq(ctx, p)) },
-		a.q.FzPageSeq(ctx, p), func(fn func(fzsl.FzRow) error) error { return eachSeq(a.q.FzPageSeq(ctx, p), fn) })
+	after, sort, opts := pageArgsFzsl(s)
+	seq := func() iter.Seq2[fzsl.FzRow, error] { return a.q.FzPageSeq(ctx, s.Lo, after, sort, s.Limit, opts...) }
+	return varFzsl(func(dst []fzsl.FzRow) ([]fzsl.FzRow, error) { return runtime.AppendTo(dst, seq()) },
+		seq(), func(fn func(fzsl.FzRow) error) error { return eachSeq(seq(), fn) })
 }
 
 func (a *fzslAPI) ByIDsV(ctx context.Context, ids []int64) fzVar {
@@ -168,9 +201,23 @@ func (a *fzslAPI) TypedInsert(ctx context.Context, rows []fzTRow) (int64, error)
 }
 
 func (a *fzslAPI) TypedSearch(ctx context.Context, s fzTSearch) ([]fzTRow, error) {
-	return fromTRowsFzsl(a.q.FzTypedSearch(ctx, fzsl.FzTypedSearchParams{Lo: s.Lo, I32s: s.I32s, F64s: s.F64s,
-		Flag: s.Flag, Bin: s.Blob, NiMin: s.NiMin, ByI32s: s.ByI32s, ByF64s: s.ByF64s, ByFlag: s.ByFlag,
-		ByBin: s.ByBlob, NiAtLeast: s.NiAtLeast}))
+	var opts []fzsl.FzTypedSearchOption
+	if s.ByI32s {
+		opts = append(opts, fzsl.ByI32s(s.I32s))
+	}
+	if s.ByF64s {
+		opts = append(opts, fzsl.ByF64s(s.F64s))
+	}
+	if s.ByFlag {
+		opts = append(opts, fzsl.ByFlag(s.Flag))
+	}
+	if s.ByBlob {
+		opts = append(opts, fzsl.ByBin(s.Blob))
+	}
+	if s.NiAtLeast {
+		opts = append(opts, fzsl.NiAtLeast(s.NiMin))
+	}
+	return fromTRowsFzsl(a.q.FzTypedSearch(ctx, s.Lo, opts...))
 }
 
 func typedPageOrderFzsl(terms []fzTerm) fzsl.FzTypedPageOrder {
@@ -259,11 +306,15 @@ func (a *fzslAPI) InsertStreamErr(ctx context.Context, rows []fzRow, n int, err 
 }
 
 func (a *fzslAPI) Search(ctx context.Context, s fzSearchArgs) ([]fzRow, error) {
-	return fromRowsFzsl(a.q.FzSearch(ctx, searchParamsFzsl(s)))
+	return fromRowsFzsl(a.q.FzSearch(ctx, s.Lo, searchOptsFzsl(s)...))
 }
 
 func (a *fzslAPI) Narrow(ctx context.Context, minID int64, byGrp bool, grp int64, cols uint64) ([]fzRow, error) {
-	rows, err := a.q.FzNarrow(ctx, fzsl.FzNarrowParams{MinID: minID, Grp: grp, ByGrp: byGrp, SelectCols: fzsl.FzNarrowCols(cols)})
+	opts := []fzsl.FzNarrowOption{fzsl.FzNarrowCols(cols)}
+	if byGrp {
+		opts = append(opts, fzsl.ByGrp(grp))
+	}
+	rows, err := a.q.FzNarrow(ctx, minID, opts...)
 	out := make([]fzRow, len(rows))
 	for i, r := range rows {
 		out[i] = fzRow{ID: r.ID, Grp: r.Grp, Tag: r.Tag, Note: r.Note}
@@ -277,13 +328,22 @@ func buildSubFzsl(s *fzSub) runtime.Query {
 		return runtime.Query{}
 	}
 	if s.Note {
-		return fzsl.FzSubNoteQuery(fzsl.FzSubNoteParams{Inner: buildSubFzsl(s.Inner), K3max: s.K3Max, MaxK3: s.MaxK3})
+		var opts []fzsl.FzSubNoteOption
+		if s.MaxK3 {
+			opts = append(opts, fzsl.MaxK3(s.K3Max))
+		}
+		return fzsl.FzSubNoteQuery(buildSubFzsl(s.Inner), opts...)
 	}
-	return fzsl.FzSubGrpsQuery(fzsl.FzSubGrpsParams{Grps: s.Grps, K2min: s.K2Min, MinK2: s.MinK2})
+	var opts []fzsl.FzSubGrpsOption
+	if s.MinK2 {
+		opts = append(opts, fzsl.MinK2(s.K2Min))
+	}
+	return fzsl.FzSubGrpsQuery(s.Grps, opts...)
 }
 
 func (a *fzslAPI) Page(ctx context.Context, s fzPageArgs) ([]fzRow, error) {
-	return fromRowsFzsl(a.q.FzPage(ctx, pageParamsFzsl(s)))
+	after, sort, opts := pageArgsFzsl(s)
+	return fromRowsFzsl(a.q.FzPage(ctx, s.Lo, after, sort, s.Limit, opts...))
 }
 
 func (a *fzslAPI) Cursor(r fzRow, terms []fzTerm) fzCursor {
@@ -291,7 +351,11 @@ func (a *fzslAPI) Cursor(r fzRow, terms []fzTerm) fzCursor {
 }
 
 func (a *fzslAPI) Agg(ctx context.Context, pick *fzSub, byTag bool, tag string) ([]fzAggRow, error) {
-	rows, err := a.q.FzAgg(ctx, fzsl.FzAggParams{Pick: buildSubFzsl(pick), Tag: tag, ByTag: byTag})
+	var opts []fzsl.FzAggOption
+	if byTag {
+		opts = append(opts, fzsl.ByTag(tag))
+	}
+	rows, err := a.q.FzAgg(ctx, buildSubFzsl(pick), opts...)
 	out := make([]fzAggRow, len(rows))
 	for i, r := range rows {
 		out[i] = fzAggRow{r.Grp, r.N, r.Total}
@@ -300,13 +364,25 @@ func (a *fzslAPI) Agg(ctx context.Context, pick *fzSub, byTag bool, tag string) 
 }
 
 func (a *fzslAPI) Subs(ctx context.Context, sa, sb *fzSub, lo int64, excludeB, againA bool) ([]fzRow, error) {
-	return fromRowsFzsl(a.q.FzSubs(ctx, fzsl.FzSubsParams{A: buildSubFzsl(sa), Lo: lo, B: buildSubFzsl(sb),
-		ExcludeB: excludeB, AgainA: againA}))
+	var opts []fzsl.FzSubsOption
+	if excludeB {
+		opts = append(opts, fzsl.ExcludeB(buildSubFzsl(sb)))
+	}
+	if againA {
+		opts = append(opts, fzsl.AgainA())
+	}
+	return fromRowsFzsl(a.q.FzSubs(ctx, buildSubFzsl(sa), lo, opts...))
 }
 
 func (a *fzslAPI) Join(ctx context.Context, peerOff, minID int64, withPeer, byGrp bool, grp int64, cols uint64) ([]fzJoinRow, error) {
-	rows, err := a.q.FzJoin(ctx, fzsl.FzJoinParams{PeerOff: peerOff, MinID: minID, Grp: grp, WithPeer: withPeer,
-		ByGrp: byGrp, SelectCols: fzsl.FzJoinCols(cols)})
+	opts := []fzsl.FzJoinOption{fzsl.FzJoinCols(cols)}
+	if withPeer {
+		opts = append(opts, fzsl.WithPeer(peerOff))
+	}
+	if byGrp {
+		opts = append(opts, fzsl.ByGrp(grp))
+	}
+	rows, err := a.q.FzJoin(ctx, minID, opts...)
 	out := make([]fzJoinRow, len(rows))
 	for i, r := range rows {
 		out[i] = fzJoinRow{r.ID, r.Grp, r.K1, r.PeerID, r.PeerTag}
@@ -327,19 +403,19 @@ func (a *fzslAPI) ByIDs(ctx context.Context, ids []int64) ([]fzRow, error) {
 }
 
 func (a *fzslAPI) Bump(ctx context.Context, delta int64, ids []int64, grp *int64) (int64, error) {
-	p := fzsl.FzBumpParams{Delta: delta, IDs: ids}
+	var opts []fzsl.FzBumpOption
 	if grp != nil {
-		p.OnlyGrp, p.Grp = true, *grp
+		opts = append(opts, fzsl.OnlyGrp(*grp))
 	}
-	return rowsAffectedFzsl(a.q.FzBump(ctx, p))
+	return rowsAffectedFzsl(a.q.FzBump(ctx, delta, ids, opts...))
 }
 
 func (a *fzslAPI) Delete(ctx context.Context, ids []int64, tag *string) (int64, error) {
-	p := fzsl.FzDeleteParams{IDs: ids}
+	var opts []fzsl.FzDeleteOption
 	if tag != nil {
-		p.OnlyTag, p.Tag = true, *tag
+		opts = append(opts, fzsl.OnlyTag(*tag))
 	}
-	return rowsAffectedFzsl(a.q.FzDelete(ctx, p))
+	return rowsAffectedFzsl(a.q.FzDelete(ctx, ids, opts...))
 }
 
 func (a *fzslAPI) InsertRet(ctx context.Context, rows []fzRow, mode int) ([]fzOut, error) {
@@ -360,9 +436,9 @@ func (a *fzslAPI) InsertRet(ctx context.Context, rows []fzRow, mode int) ([]fzOu
 }
 
 func (a *fzslAPI) DeleteRet(ctx context.Context, ids []int64, tag *string) ([]fzOut, error) {
-	p := fzsl.FzDeleteRetParams{IDs: ids}
+	var opts []fzsl.FzDeleteRetOption
 	if tag != nil {
-		p.OnlyTag, p.Tag = true, *tag
+		opts = append(opts, fzsl.OnlyTag(*tag))
 	}
-	return outsFzsl(a.q.FzDeleteRet(ctx, p))
+	return outsFzsl(a.q.FzDeleteRet(ctx, ids, opts...))
 }
