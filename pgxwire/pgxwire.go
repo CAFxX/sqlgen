@@ -126,10 +126,12 @@ const (
 	roleCond      // reads back the condition recorded by roleOp's statement
 	roleExtraCond // reads back op.ExtraConds[extra]
 	roleCommit
-	roleSavepoint // SAVEPOINT before a guarded operation of a user-managed transaction
-	roleRelease   // RELEASE of the first savepoint (and with it every later one)
-	roleCheck     // op.CheckSQL: fails when a forwarded value of the operation is unresolved
-	rolePin       // saves, pins or restores the settings the results depend on (pins.go)
+	roleSavepoint     // SAVEPOINT before a guarded operation of a user-managed transaction
+	roleRelease       // RELEASE of the first savepoint (and with it every later one)
+	roleCheck         // op.CheckSQL: fails when a forwarded value of the operation is unresolved
+	rolePlain         // a statement of the driver's own with nothing to read
+	roleSettings      // checkSettings ahead of the statements; savepoint is set in a transaction the caller began
+	roleSettingsAfter // checkSettings behind the statements
 )
 
 type stmtRef struct {
@@ -142,9 +144,6 @@ type stmtRef struct {
 	// savepoint is, for a roleOp, the savepoint taken right before it (a guarded operation inside a
 	// user-managed transaction), and for roleSavepoint / roleRelease the savepoint's name.
 	savepoint string
-	// restore is, for the rolePin that restores the pinned settings, its SQL: a rollback to a savepoint,
-	// which skips it, runs it too.
-	restore string
 }
 
 func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, ops []rt.PipelineOp) error {
@@ -168,8 +167,15 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, ops []r
 		refs  = make([]stmtRef, 0, len(ops)+2)
 
 		firstSavepoint string
-		restore        string // restores the pinned settings of a transaction the caller began
 	)
+	check, checkAfter, err := settingsChecks(pg.ParameterStatus("DateStyle"), userTx, ops)
+	if err != nil {
+		return err
+	}
+	add := func(sql string, ref stmtRef) {
+		batch.ExecParams(sql, nil, nil, nil, nil)
+		refs = append(refs, ref)
+	}
 	if tx {
 		begin, err := beginSQL(txOpts)
 		if err != nil {
@@ -178,11 +184,6 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, ops []r
 		batch.ExecParams(begin, nil, nil, nil, nil)
 		refs = append(refs, stmtRef{role: roleBegin})
 	}
-	pin := func(sql string) {
-		batch.ExecParams(sql, nil, nil, nil, nil)
-		refs = append(refs, stmtRef{role: rolePin})
-	}
-	pinned := false
 	for i := range ops {
 		op := &ops[i]
 		// Declared parameter types stay empty: the server infers them, so the batch needs no describe
@@ -196,18 +197,14 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, ops []r
 		if err != nil {
 			return fmt.Errorf("pgxwire: %s: %w (the single-round-trip path sends arguments without declared types: convert the value yourself or give its placeholder an explicit cast in the SQL, for example $N::text; see DOCS.md section 3.4)", opName(op), err)
 		}
-		if !pinned && op.WireResult() == rt.WireResultRows {
-			// In front of the first statement that returns rows: those before it may have to precede the
-			// transaction's first query (SET TRANSACTION, LOCK TABLE under REPEATABLE READ).
-			pinned = true
-			p := pinsFor(pg.ParameterStatus("DateStyle"))
-			if userTx {
-				pin(p.save)
-				restore = p.restore
-			}
-			for _, sql := range p.set {
-				pin(sql)
-			}
+		switch {
+		case i != check:
+		case userTx: // its failure must leave the caller's transaction usable
+			add("SAVEPOINT "+settingsSavepoint, stmtRef{role: rolePlain})
+			add(checkSettings, stmtRef{role: roleSettings, savepoint: settingsSavepoint})
+			add("RELEASE SAVEPOINT "+settingsSavepoint, stmtRef{role: rolePlain})
+		default:
+			add(checkSettings, stmtRef{role: roleSettings})
 		}
 		ref := stmtRef{role: roleOp, op: op}
 		if userTx && (op.Decorators.AssertRows >= 0 || op.Decorators.IsAbort || op.CheckSQL != "") {
@@ -242,14 +239,13 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, ops []r
 			}
 		}
 	}
+	if checkAfter {
+		add(checkSettings, stmtRef{role: roleSettingsAfter})
+	}
 	if firstSavepoint != "" {
 		// releasing the first savepoint releases every later one: no subtransaction outlives the batch
 		batch.ExecParams("RELEASE SAVEPOINT "+firstSavepoint, nil, nil, nil, nil)
 		refs = append(refs, stmtRef{role: roleRelease, savepoint: firstSavepoint})
-	}
-	if restore != "" {
-		pin(restore)
-		refs[len(refs)-1].restore = restore
 	}
 	if tx {
 		batch.ExecParams("COMMIT", nil, nil, nil, nil)
@@ -265,7 +261,7 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, ops []r
 			break
 		}
 	}
-	err := mrr.Close()
+	err = mrr.Close()
 	if err == nil && len(results) != len(refs) {
 		err = fmt.Errorf("pgxwire: server answered %d of %d statements", len(results), len(refs))
 	}
@@ -333,6 +329,19 @@ func (c *conn) fail(ctx context.Context, pg *pgconn.PgConn, tx bool, refs []stmt
 		return terr
 	case roleCommit:
 		return &runtime.CommitError{Err: err}
+	case roleSettings:
+		if pgErr.Code != settingsFailed {
+			return err
+		}
+		if ref.savepoint != "" {
+			c.rollbackToSavepoint(ctx, pg, ref.savepoint, nil)
+		}
+		return rt.NotApplicable(rt.FallbackSession, "%s", settingsNeeded)
+	case roleSettingsAfter:
+		if pgErr.Code != settingsFailed {
+			return err
+		}
+		return errSettingsChanged // not wrapping err: its SQLSTATE says nothing about the caller's data
 	default:
 		return err
 	}
@@ -399,37 +408,57 @@ func isGuardError(op *rt.PipelineOp, err error) bool {
 
 // rollbackToSavepoint revives the user-managed transaction a guard failure aborted: it returns to the
 // state right before the failing operation (the work of the operations before it stays) and drops the
-// batch's savepoints, and restores the settings the batch had pinned before the failing operation. When
-// this fails (a connection error, or an engine that needs a full restart) the transaction stays aborted
-// and the caller's own rollback handles it; the original error is returned either way.
+// batch's savepoints. When this fails (a connection error, or an engine that needs a full restart) the
+// transaction stays aborted and the caller's own rollback handles it; the original error is returned
+// either way.
 func (c *conn) rollbackToSavepoint(ctx context.Context, pg *pgconn.PgConn, savepoint string, refs []stmtRef) {
 	if pg.IsClosed() || pg.TxStatus() == 'I' {
 		return
 	}
-	first, restore := "", ""
-	pinned, keeps := false, false // keeps: the pins precede savepoint, so rolling back to it keeps them
+	first := savepoint
 	for _, r := range refs {
-		switch r.role {
-		case rolePin:
-			pinned = true
-			if keeps {
-				restore += r.restore
-			}
-		case roleSavepoint:
-			if first == "" {
-				first = r.savepoint
-			}
-			if r.savepoint == savepoint {
-				keeps = pinned
-			}
+		if r.role == roleSavepoint {
+			first = r.savepoint
+			break
 		}
-	}
-	if first == "" {
-		first = savepoint
 	}
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	_, _ = pg.Exec(rctx, "ROLLBACK TO SAVEPOINT "+savepoint+"; RELEASE SAVEPOINT "+first+"; "+restore).ReadAll()
+	_, _ = pg.Exec(rctx, "ROLLBACK TO SAVEPOINT "+savepoint+"; RELEASE SAVEPOINT "+first).ReadAll()
+}
+
+// settingsChecks places checkSettings in a batch (settings.go): ahead of ops[check] (-1: nowhere, nothing
+// returns rows) and, when after is set, behind the last operation. It declines, before anything is sent,
+// the batches whose results are known not to be read exactly and those it cannot check.
+func settingsChecks(dateStyle string, userTx bool, ops []rt.PipelineOp) (check int, after bool, err error) {
+	last := -1 // the last statement that returns rows
+	for i := range ops {
+		if ops[i].WireResult() == rt.WireResultRows {
+			last = i
+		}
+	}
+	if last < 0 {
+		return -1, false, nil
+	}
+	if dateStyle != "" && !strings.HasPrefix(dateStyle, "ISO") {
+		return 0, false, rt.NotApplicable(rt.FallbackSession, "DateStyle is %q: %s", dateStyle, settingsNeeded)
+	}
+	setTransaction := false
+	for i := range ops {
+		sql := ops[i].SQL
+		if mentionsSetting(sql) {
+			return 0, false, rt.NotApplicable(rt.FallbackSession, "a statement of the batch names a session setting its results are read under")
+		}
+		if i == check && ops[i].WireResult() != rt.WireResultRows && precedesQueries(sql) {
+			check++
+			setTransaction = setTransaction || startsWithWords(sql, "SET TRANSACTION")
+		}
+	}
+	if userTx && setTransaction {
+		// were checkSettings to fail behind it, the statement could not run again after that query
+		return 0, false, rt.NotApplicable(rt.FallbackStatement, "SET TRANSACTION ahead of statements that return rows, in a transaction the caller began")
+	}
+	return check, last > check, nil
 }
 
 func condSQL(id int) string {

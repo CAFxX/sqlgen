@@ -4,6 +4,7 @@ import (
 	"database/sql/driver"
 	"fmt"
 	"io"
+	"strconv"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -75,7 +76,17 @@ func (c *conn) converterFor(oid uint32) converter {
 			err := plan.Scan(src, &d)
 			return d, err
 		}
-	case pgtype.ByteaOID, pgtype.JSONOID, pgtype.JSONBOID, pgtype.XMLOID:
+	case pgtype.ByteaOID:
+		hex := m.PlanScan(oid, text, new([]byte))
+		f = func(src []byte) (driver.Value, error) {
+			if len(src) < 2 || src[0] != '\\' || src[1] != 'x' { // bytea_output = 'escape' never starts so
+				return decodeEscapeBytea(src)
+			}
+			var d []byte
+			err := hex.Scan(src, &d)
+			return d, err
+		}
+	case pgtype.JSONOID, pgtype.JSONBOID, pgtype.XMLOID:
 		plan := m.PlanScan(oid, text, new([]byte))
 		f = func(src []byte) (driver.Value, error) {
 			var d []byte
@@ -142,6 +153,31 @@ func (c *conn) converterFor(oid uint32) converter {
 	}
 	c.conv[oid] = f
 	return f
+}
+
+// decodeEscapeBytea decodes the text of bytea_output = 'escape': printable bytes as they are, \\ for a
+// backslash and \ooo (octal) for every other byte.
+func decodeEscapeBytea(src []byte) ([]byte, error) {
+	out := make([]byte, 0, len(src))
+	for i := 0; i < len(src); i++ {
+		b := src[i]
+		if b == '\\' {
+			switch {
+			case i+1 < len(src) && src[i+1] == '\\':
+				i++
+			case i+3 < len(src):
+				n, err := strconv.ParseUint(string(src[i+1:i+4]), 8, 8)
+				if err != nil {
+					return nil, fmt.Errorf("pgxwire: bytea: invalid escape at byte %d", i)
+				}
+				b, i = byte(n), i+3
+			default:
+				return nil, fmt.Errorf("pgxwire: bytea: incomplete escape at byte %d", i)
+			}
+		}
+		out = append(out, b)
+	}
+	return out, nil
 }
 
 // scanValue scans into a fresh T and returns its driver.Value (pgtype's Date, Timestamp, ... types).

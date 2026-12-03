@@ -270,3 +270,65 @@ func parseInt(t *testing.T, b []byte) int64 {
 	}
 	return n
 }
+
+func TestSettingsChecksPlacement(t *testing.T) {
+	read := func(q string) rt.PipelineOp { return rt.PipelineOp{SQL: q, HasResultCols: true} }
+	write := func(q string) rt.PipelineOp { return rt.PipelineOp{SQL: q} }
+	for _, tc := range []struct {
+		name      string
+		dateStyle string
+		userTx    bool
+		ops       []rt.PipelineOp
+		check     int
+		after     bool
+		reason    string // of the decline
+	}{
+		{"writes only", "SQL, DMY", false, []rt.PipelineOp{write("UPDATE t SET datestyle = 1")}, -1, false, ""},
+		{"one read", "ISO, MDY", false, []rt.PipelineOp{read("SELECT 1")}, 0, false, ""},
+		{"read then write", "", true, []rt.PipelineOp{read("SELECT 1"), write("DELETE FROM t")}, 0, false, ""},
+		{"two reads", "ISO", false, []rt.PipelineOp{read("SELECT 1"), read("SELECT 2")}, 0, true, ""},
+		{"write then read", "ISO", false, []rt.PipelineOp{write("DELETE FROM t"), read("SELECT 1")}, 0, true, ""},
+		{"preamble", "ISO", false, []rt.PipelineOp{write(" -- a\n set transaction read only"), write("/* b */LOCK t"), read("SELECT 1")}, 2, false, ""},
+		{"preamble in a caller's", "ISO", true, []rt.PipelineOp{write("LOCK TABLE t"), write("SET LOCAL x = 1"), read("SELECT 1")}, 2, false, ""},
+		{"set transaction in a caller's", "ISO", true, []rt.PipelineOp{write("SET\tTRANSACTION READ ONLY"), read("SELECT 1")}, 0, false, "SET TRANSACTION"},
+		{"date style", "German, DMY", false, []rt.PipelineOp{read("SELECT 1")}, 0, false, "DateStyle"},
+		{"named", "ISO", false, []rt.PipelineOp{read("SELECT 1"), write("select SET_CONFIG('Extra_Float_Digits', '0', true)")}, 0, false, "names"},
+		{"named bytea", "ISO", false, []rt.PipelineOp{write("RESET bytea_output"), read("SELECT 1")}, 0, false, "names"},
+		{"named date style", "ISO", false, []rt.PipelineOp{read("SELECT current_setting('DateStyle')")}, 0, false, "names"},
+	} {
+		check, after, err := settingsChecks(tc.dateStyle, tc.userTx, tc.ops)
+		if tc.reason != "" {
+			if !errors.Is(err, rt.ErrWireNotApplicable) || !strings.Contains(err.Error(), tc.reason) {
+				t.Errorf("%s: %v", tc.name, err)
+			}
+			continue
+		}
+		if err != nil || check != tc.check || after != tc.after {
+			t.Errorf("%s: check %d, after %v, %v", tc.name, check, after, err)
+		}
+	}
+	for _, q := range []string{"", "settle", "SET", "set_config('a', 'b', true)", "-- SET x", "/* SET x", "SELECT 1"} {
+		if precedesQueries(q) {
+			t.Errorf("%q precedes queries", q)
+		}
+	}
+	if mentionsSetting("SELECT date, extra, bytea FROM t WHERE d = 'datestyl'") {
+		t.Error("a column is not a setting")
+	}
+}
+
+func TestDecodeEscapeBytea(t *testing.T) {
+	for in, want := range map[string]string{
+		"": "", "abc": "abc", `\\`: `\`, `a\000\377\\x`: "a\x00\xff\\x", `\012`: "\n",
+	} {
+		got, err := decodeEscapeBytea([]byte(in))
+		if err != nil || got == nil || string(got) != want {
+			t.Errorf("%q: %q %v", in, got, err)
+		}
+	}
+	for _, in := range []string{`\`, `\0`, `\00`, `\400`, `\08a`, `ab\x41`} {
+		if got, err := decodeEscapeBytea([]byte(in)); err == nil {
+			t.Errorf("%q: decoded as %q", in, got)
+		}
+	}
+}

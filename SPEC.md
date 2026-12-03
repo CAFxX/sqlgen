@@ -71,7 +71,7 @@ Target Go version: **Go 1.27+** (matches `go.mod`)
 │   ├── pgxwire.go                      # OpenDB / Connector, ExecPipeline / ExecTxPipeline (pgconn ExecBatch, QueryExecModeExec semantics)
 │   ├── args.go                         # argument resolution for typeless placeholders: time.Time keeps its offset, []byte -> raw binary, [16]byte -> uuid text, map/struct -> JSON, Valuers resolved (DOCS.md 3.4)
 │   ├── rows.go                         # text-format results -> database/sql driver values
-│   ├── pins.go                         # session settings pinned for a batch that returns rows
+│   ├── settings.go                     # session settings under which a batch that returns rows is read exactly
 │   └── *_test.go                       # engine tests (skipped without SQLGEN_*_DSN)
 ├── mysqlwire/                          # NESTED MODULE (go-sql-driver/mysql): single-round-trip wire.TxPipeliner for MySQL, MariaDB & TiDB (WireFlavorMySQL)
 │   ├── mysqlwire.go                    # OpenDB / Connector (the pool keeps the caller's config; each pooled conn lazily opens a multiStatements companion that runs only sqlgen batches, closed with it), userConn.ExecTxPipeline (one QueryContext of the multi-statement text on the companion), capability probe, max_allowed_packet check, failure recovery turn; user-tx pipelines run sequentially
