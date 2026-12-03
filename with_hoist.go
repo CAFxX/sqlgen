@@ -18,7 +18,7 @@ type withSplit struct {
 
 // analyzeWith reads the top-level WITH clause of the statement text segs (a slot between two segments is an
 // opaque token, as in flatSQL). A statement that does not start with WITH yields the zero value.
-func analyzeWith(segs []string) withSplit {
+func analyzeWith(lx sqlLexer, segs []string) withSplit {
 	var flat []byte
 	bases := make([]int, len(segs))
 	for i, s := range segs {
@@ -29,7 +29,7 @@ func analyzeWith(segs []string) withSplit {
 		}
 	}
 	text := string(flat)
-	w := withLexer{s: text}
+	w := withLexer{s: text, lx: lx}
 	p := w.skipBlank(0)
 	if word, next := w.word(p); word != "with" {
 		return withSplit{}
@@ -114,9 +114,11 @@ func analyzeWith(segs []string) withSplit {
 // statementStart lists the words a statement under a WITH starts with.
 var statementStart = map[string]bool{"select": true, "insert": true, "update": true, "delete": true, "merge": true, "upsert": true, "values": true, "table": true}
 
-// withLexer reads SQL text for analyzeWith, with the lexical rules of the statement parser (stmtParser.scanSpan):
-// '...' strings, "..." and `...` identifiers, dollar-quoted strings, -- and /* */ comments.
-type withLexer struct{ s string }
+// withLexer reads SQL text for analyzeWith, with the lexical rules of the statement parser (sqlLexer).
+type withLexer struct {
+	s  string
+	lx sqlLexer
+}
 
 // unparsed is the result for a WITH clause the reader cannot follow: it is not hoisted, and it is assumed to
 // modify data when the text names a data-modifying statement at all.
@@ -143,60 +145,14 @@ func (w withLexer) unparsed() withSplit {
 
 // skipQuoted returns the end of the string, quoted identifier, dollar-quoted string or comment that starts at
 // i, or i when none does.
-func (w withLexer) skipQuoted(i int) int {
-	s := w.s
-	switch c := s[i]; {
-	case c == '\'' || c == '"' || c == '`':
-		for j := i + 1; j < len(s); j++ {
-			if s[j] == c {
-				if j+1 < len(s) && s[j+1] == c {
-					j++
-					continue
-				}
-				return j + 1
-			}
-		}
-		return len(s)
-	case c == '$':
-		if tag, ok := matchDollarQuoteTag(s, i); ok {
-			if k := strings.Index(s[i+len(tag):], tag); k >= 0 {
-				return i + len(tag) + k + len(tag)
-			}
-			return len(s)
-		}
-	case c == '-' && strings.HasPrefix(s[i:], "--"):
-		if k := strings.IndexByte(s[i:], '\n'); k >= 0 {
-			return i + k
-		}
-		return len(s)
-	case c == '/' && strings.HasPrefix(s[i:], "/*"):
-		depth := 0 // PostgreSQL nests block comments
-		for j := i; j+1 < len(s); {
-			switch {
-			case s[j] == '/' && s[j+1] == '*':
-				depth++
-				j += 2
-			case s[j] == '*' && s[j+1] == '/':
-				depth--
-				j += 2
-				if depth == 0 {
-					return j
-				}
-			default:
-				j++
-			}
-		}
-		return len(s)
-	}
-	return i
-}
+func (w withLexer) skipQuoted(i int) int { return w.lx.skip(w.s, i) }
 
 // skipBlank skips white space and comments.
 func (w withLexer) skipBlank(i int) int {
 	for i < len(w.s) {
 		if isSpaceByte(w.s[i]) {
 			i++
-		} else if j := w.skipQuoted(i); j != i && (w.s[i] == '-' || w.s[i] == '/') {
+		} else if j, kind, _ := w.lx.token(w.s, i); kind == tokComment {
 			i = j
 		} else {
 			break

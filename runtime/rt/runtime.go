@@ -886,7 +886,7 @@ type RenderInput struct {
 }
 
 // ColPred is a condition predicate: a boolean SQL expression evaluated in the scope of the statement's
-// output column list, and the values bound to its '?' placeholders.
+// output column list, with a PredMarker byte where each of the values of Args goes.
 type ColPred struct {
 	SQL  string
 	Args []any

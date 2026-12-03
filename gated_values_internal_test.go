@@ -22,10 +22,10 @@ func TestValuesNeedPlainInsert(t *testing.T) {
 		{[]string{"", `, "DEFAULT"`}, false, false, "a quoted identifier"},
 		{[]string{"", ", coalesce(", ", 'x')"}, false, false, "a literal inside an expression"},
 	} {
-		if got := valuesNeedPlainInsert(c.segs, false); got != c.one {
+		if got := valuesNeedPlainInsert(lexerFor("postgres"), c.segs, false); got != c.one {
 			t.Errorf("%s: one row = %v", c.whyOneRows, got)
 		}
-		if got := valuesNeedPlainInsert(c.segs, true); got != c.rows {
+		if got := valuesNeedPlainInsert(lexerFor("postgres"), c.segs, true); got != c.rows {
 			t.Errorf("%s: rows = %v", c.whyOneRows, got)
 		}
 	}

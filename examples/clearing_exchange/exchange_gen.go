@@ -1104,7 +1104,7 @@ func GetAccountCollateralCentsWhere(f *runtime.RowFuture[int64]) GetAccountColla
 //
 //	collateral_cents >= ?
 func (fut GetAccountCollateralCentsConds) Covers(requiredCents int64) runtime.PipelineCond {
-	return runtime.PipelineCond(fut.f.CondOf(descGetAccountCollateralCents, "collateral_cents >= ?", requiredCents))
+	return runtime.PipelineCond(fut.f.CondOf(descGetAccountCollateralCents, "collateral_cents >= \x00", requiredCents))
 }
 
 type paramsSetAccountStatus struct {
@@ -2126,7 +2126,7 @@ func ListOpenOrdersForSymbolWhere(f *runtime.SliceFuture[OpenOrderRow]) ListOpen
 //
 //	limit_price_cents <= ?
 func (fut ListOpenOrdersForSymbolConds) PricedAtMost(maxPriceCents int64) runtime.PipelineCond {
-	return runtime.PipelineCond(fut.f.CondOf(descListOpenOrdersForSymbol, "limit_price_cents <= ?", maxPriceCents))
+	return runtime.PipelineCond(fut.f.CondOf(descListOpenOrdersForSymbol, "limit_price_cents <= \x00", maxPriceCents))
 }
 
 type paramsAdjustAccountMarginAndPnl struct {

@@ -1,9 +1,6 @@
 package sqlgen
 
-import (
-	"fmt"
-	"strings"
-)
+import "fmt"
 
 // checkNoUnresolvedParams fails when the SQL the statement will be generated with still holds text that reads as a
 // :name placeholder: sqlgen replaces every placeholder it understands, so one that is left would reach the server
@@ -14,7 +11,7 @@ import (
 func checkNoUnresolvedParams(stmt string, root *parsedBlock, family string) error {
 	var walk func(blk *parsedBlock) error
 	check := func(seg string) error {
-		if name, ok := leftoverParam(seg, family == "sqlite"); ok {
+		if name, ok := leftoverParam(lexerFor(family), seg); ok {
 			return fmt.Errorf("statement %s: unresolved parameter reference :%s is left in the SQL; a placeholder is written :name:type at its first use and :name after it, outside string literals, comments and quoted identifiers", stmt, name)
 		}
 		return nil
@@ -45,54 +42,18 @@ func checkNoUnresolvedParams(stmt string, root *parsedBlock, family string) erro
 }
 
 // leftoverParam returns the name of the first :name placeholder in seg, outside what SQL does not read as such.
-func leftoverParam(seg string, bracketQuotes bool) (string, bool) {
+func leftoverParam(lx sqlLexer, seg string) (string, bool) {
 	depth := 0 // [ ] nesting where brackets are not a quote: "x[f(i):j]" is a slice, not a parameter
 	for i := 0; i < len(seg); {
+		if end, kind, _ := lx.token(seg, i); kind != tokNone {
+			i = end
+			continue
+		}
 		switch c := seg[i]; {
-		case c == '\'' || c == '"' || c == '`':
-			j := i + 1
-			for ; j < len(seg); j++ {
-				if seg[j] == c {
-					if j+1 < len(seg) && seg[j+1] == c {
-						j++
-						continue
-					}
-					break
-				}
-			}
-			i = j + 1
-		case c == '$':
-			if tag, ok := matchDollarQuoteTag(seg, i); ok {
-				if k := strings.Index(seg[i+len(tag):], tag); k >= 0 {
-					i += len(tag) + k + len(tag)
-				} else {
-					i = len(seg)
-				}
-			} else {
-				i++
-			}
-		case c == '-' && strings.HasPrefix(seg[i:], "--"):
-			if k := strings.IndexByte(seg[i:], '\n'); k >= 0 {
-				i += k
-			} else {
-				i = len(seg)
-			}
-		case c == '/' && strings.HasPrefix(seg[i:], "/*"):
-			if k := strings.Index(seg[i+2:], "*/"); k >= 0 {
-				i += 2 + k + 2
-			} else {
-				i = len(seg)
-			}
-		case c == '[' && bracketQuotes:
-			if k := strings.IndexByte(seg[i+1:], ']'); k >= 0 {
-				i += k + 2
-			} else {
-				i = len(seg)
-			}
-		case c == '[' && !bracketQuotes:
+		case c == '[':
 			depth++
 			i++
-		case c == ']' && !bracketQuotes:
+		case c == ']':
 			depth--
 			i++
 		case c == ':':

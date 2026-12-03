@@ -894,7 +894,7 @@ func (cur *streamCursor) writeColPreds(b *strings.Builder, preds []ColPred) {
 			}
 		}
 		b.WriteString(", CASE WHEN (")
-		writePred(b, pr.SQL, func(j int) {
+		n := writePred(b, pr.SQL, func(j int) {
 			switch {
 			case cur.my != nil:
 				if j < len(lits) {
@@ -916,6 +916,10 @@ func (cur *streamCursor) writeColPreds(b *strings.Builder, preds []ColPred) {
 				*cur.colArgs = append(*cur.colArgs, pr.Args[j])
 			}
 		})
+		if n != len(pr.Args) && cur.err == nil {
+			cur.err = InvalidArgument("condition: the predicate has " + strconv.Itoa(n) + " placeholders but " +
+				strconv.Itoa(len(pr.Args)) + " arguments were given")
+		}
 		b.WriteString(") THEN 1 ELSE 0 END AS _sqlgen_wc")
 		b.Write(strconv.AppendInt(cur.numBuf[:0], int64(k+1), 10))
 	}

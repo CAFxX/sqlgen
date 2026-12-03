@@ -20,42 +20,31 @@ type sqlTok struct {
 
 // lexSQL splits s into tokens, starting at parenthesis depth 0. ok is false when s holds something the
 // callers must not reason about (a comment, an escape string, an unterminated quote, unbalanced parentheses).
-func lexSQL(s string) (toks []sqlTok, ok bool) {
-	toks, depth, ok := lexSQLAt(s, 0)
+func lexSQL(lx sqlLexer, s string) (toks []sqlTok, ok bool) {
+	toks, depth, ok := lexSQLAt(lx, s, 0)
 	return toks, ok && depth == 0
 }
 
 // lexSQLAt is lexSQL for a segment that starts at parenthesis depth (a slot may sit inside parentheses);
 // it returns the depth at the end of s.
-func lexSQLAt(s string, depth int) (toks []sqlTok, end int, ok bool) {
+func lexSQLAt(lx sqlLexer, s string, depth int) (toks []sqlTok, end int, ok bool) {
 	for i := 0; i < len(s); {
 		c := s[i]
+		if j, kind, err := lx.token(s, i); err != nil || kind == tokComment {
+			return nil, depth, false
+		} else if kind != tokNone {
+			if c == '$' || c == '\'' && lx.fam == lexPostgres && pgEscapeStringPrefix(s, i) {
+				return nil, depth, false // a dollar-quoted or an escape string: not reasoned about
+			}
+			toks = append(toks, sqlTok{start: i, end: j, quoted: kind == tokQuotedIdent, other: kind == tokString, depth: depth})
+			i = j
+			continue
+		}
 		switch {
 		case isSpaceByte(c):
 			i++
-		case c == '-' && i+1 < len(s) && s[i+1] == '-', c == '/' && i+1 < len(s) && s[i+1] == '*':
-			return nil, depth, false
-		case c == '\'' || c == '"' || c == '`':
-			if c == '\'' && i > 0 && (s[i-1] == 'e' || s[i-1] == 'E') {
-				return nil, depth, false // E'...' (backslash escapes)
-			}
-			j := i + 1
-			for ; j < len(s); j++ {
-				if s[j] == c {
-					if j+1 < len(s) && s[j+1] == c {
-						j++
-						continue
-					}
-					break
-				}
-			}
-			if j >= len(s) {
-				return nil, depth, false
-			}
-			toks = append(toks, sqlTok{start: i, end: j + 1, quoted: c != '\'', other: c == '\'', depth: depth})
-			i = j + 1
 		case c == '$':
-			return nil, depth, false // a dollar-quoted string or a placeholder: not reasoned about
+			return nil, depth, false // a placeholder: not reasoned about
 		case isIdentStartByte(c):
 			j := i + 1
 			for j < len(s) && isIdentContByte(s[j]) {
@@ -93,7 +82,7 @@ var sortClauseEnd = map[string]bool{"limit": true, "offset": true, "fetch": true
 // an ORDER BY (or, when canEnd, ends there), so that the ORDER BY that reached the end of segment k-1 is
 // complete. An optional block must start with such a clause itself (an empty one would let the text after
 // it continue the ORDER BY).
-func startsClauseEnd(blk *parsedBlock, k int, canEnd bool) bool {
+func startsClauseEnd(lx sqlLexer, blk *parsedBlock, k int, canEnd bool) bool {
 	if k >= len(blk.Segments) {
 		return canEnd
 	}
@@ -102,9 +91,9 @@ func startsClauseEnd(blk *parsedBlock, k int, canEnd bool) bool {
 			return canEnd
 		}
 		sl := blk.Slots[k]
-		return sl.Kind == rt.SlotOptBlock && sl.Inner != nil && startsClauseEnd(sl.Inner, 0, false)
+		return sl.Kind == rt.SlotOptBlock && sl.Inner != nil && startsClauseEnd(lx, sl.Inner, 0, false)
 	}
-	toks, _, _ := lexSQLAt(blk.Segments[k], 0)
+	toks, _, _ := lexSQLAt(lx, blk.Segments[k], 0)
 	return len(toks) > 0 && (sortClauseEnd[toks[0].low] || blk.Segments[k][toks[0].start] == ';')
 }
 
@@ -139,7 +128,7 @@ func (p *stmtParser) sortKeys() (keys, mods []string) {
 	depth := 0
 	for k := c + 1; k < len(blk.Segments); k++ {
 		seg := blk.Segments[k]
-		toks, end, ok := lexSQLAt(seg, depth)
+		toks, end, ok := lexSQLAt(p.lx, seg, depth)
 		if !ok {
 			return nil, nil
 		}
@@ -162,9 +151,9 @@ func (p *stmtParser) sortKeys() (keys, mods []string) {
 				// static items followed by an optional LIMIT / OFFSET / FETCH / FOR
 				sl := blk.Slots[k]
 				switch {
-				case strings.TrimSpace(clause) == "" && sl.Kind == rt.SlotOrder && startsClauseEnd(blk, k+1, true):
+				case strings.TrimSpace(clause) == "" && sl.Kind == rt.SlotOrder && startsClauseEnd(p.lx, blk, k+1, true):
 					return p.sortKeyCols(), nil
-				case strings.TrimSpace(clause) != "" && sl.Kind == rt.SlotOptBlock && sl.Inner != nil && startsClauseEnd(sl.Inner, 0, false):
+				case strings.TrimSpace(clause) != "" && sl.Kind == rt.SlotOptBlock && sl.Inner != nil && startsClauseEnd(p.lx, sl.Inner, 0, false):
 				default:
 					return nil, nil
 				}
@@ -178,7 +167,7 @@ func (p *stmtParser) sortKeys() (keys, mods []string) {
 // sortKeyItems splits the static item list of an ORDER BY into keys and modifiers (see sortKeys), or
 // returns none.
 func (p *stmtParser) sortKeyItems(clause string) (keys, mods []string) {
-	toks, ok := lexSQL(clause)
+	toks, ok := lexSQL(p.lx, clause)
 	if !ok || len(toks) == 0 {
 		return nil, nil
 	}
@@ -255,7 +244,7 @@ func (p *stmtParser) verbatimColExpr(expr string) bool {
 // that column's expression. ok is false for an ordinal position, an empty key, and an output column whose
 // expression is not known exactly (a conditional column, a projection with a slot).
 func (p *stmtParser) sortKey(key string) (string, bool) {
-	toks, ok := lexSQL(key)
+	toks, ok := lexSQL(p.lx, key)
 	if !ok || len(toks) == 0 {
 		return "", false
 	}
@@ -278,7 +267,7 @@ func (p *stmtParser) sortKey(key string) (string, bool) {
 			return "", false
 		}
 		e := resultExpr(col)
-		et, ok := lexSQL(e)
+		et, ok := lexSQL(p.lx, e)
 		if !ok || len(et) == 0 {
 			return "", false
 		}
@@ -310,7 +299,7 @@ func (p *stmtParser) seekExprs() ([]string, error) {
 		if !ok {
 			return nil, fmt.Errorf("statement %s: sqlgen.Order column %q is the output name of %q, an expression the generator cannot repeat in the WHERE clause of sqlgen.Seek (it holds a parameter, an optional block or text it does not read); select it from a derived table under that name, or order by a plain column", p.spec.Name, oc.RawRef, col.SQLExpr)
 		}
-		exprs[i] = parenthesizeSeekExpr(e)
+		exprs[i] = parenthesizeSeekExpr(p.lx, e)
 	}
 	return exprs, nil
 }
@@ -324,7 +313,7 @@ func (p *stmtParser) orderSQL() []string {
 	for i, oc := range p.cs.OrderCols {
 		out[i] = oc.RawRef
 		col := p.cs.Cols[oc.ColIdx]
-		if e := resultExpr(col); !p.compound && strings.Contains(e, ".") && isPlainName(e) && strings.TrimSpace(col.SQLExpr) == e && p.verbatimColExpr(col.SQLExpr) {
+		if e := resultExpr(col); !p.compound && strings.Contains(e, ".") && isPlainName(p.lx, e) && strings.TrimSpace(col.SQLExpr) == e && p.verbatimColExpr(col.SQLExpr) {
 			out[i] = e
 		}
 	}
@@ -333,24 +322,24 @@ func (p *stmtParser) orderSQL() []string {
 
 // parenthesizeSeekExpr returns e as one operand of a comparison: a (qualified, optionally quoted) name as it is,
 // anything else in exactly one pair of parentheses.
-func parenthesizeSeekExpr(e string) string {
+func parenthesizeSeekExpr(lx sqlLexer, e string) string {
 	e = strings.TrimSpace(e)
 	for {
-		inner, ok := unwrapParens(e)
+		inner, ok := unwrapParens(lx, e)
 		if !ok {
 			break
 		}
 		e = inner
 	}
-	if isPlainName(e) {
+	if isPlainName(lx, e) {
 		return e
 	}
 	return "(" + e + ")"
 }
 
 // unwrapParens returns what e holds when e is wholly one parenthesized group ("(a + b)", not "(a) + (b)").
-func unwrapParens(e string) (string, bool) {
-	toks, ok := lexSQL(e)
+func unwrapParens(lx sqlLexer, e string) (string, bool) {
+	toks, ok := lexSQL(lx, e)
 	if !ok || len(toks) < 2 || e[toks[0].start] != '(' || !toks[0].other || e[toks[len(toks)-1].start] != ')' || !toks[len(toks)-1].other {
 		return "", false
 	}
@@ -363,8 +352,8 @@ func unwrapParens(e string) (string, bool) {
 }
 
 // isPlainName reports whether e is identifiers (bare or quoted) separated by dots: name, t.name, s.t.name.
-func isPlainName(e string) bool {
-	toks, ok := lexSQL(e)
+func isPlainName(lx sqlLexer, e string) bool {
+	toks, ok := lexSQL(lx, e)
 	if !ok || len(toks) == 0 || len(toks)%2 == 0 {
 		return false
 	}

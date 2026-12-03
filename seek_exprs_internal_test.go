@@ -133,7 +133,7 @@ func TestParenthesizeSeekExpr(t *testing.T) {
 		"t.id DESC":              "(t.id DESC)",
 		"CASE WHEN a THEN 1 END": "(CASE WHEN a THEN 1 END)",
 	} {
-		if got := parenthesizeSeekExpr(in); got != want {
+		if got := parenthesizeSeekExpr(lexerFor("postgres"), in); got != want {
 			t.Errorf("parenthesizeSeekExpr(%q) = %q, want %q", in, got, want)
 		}
 	}

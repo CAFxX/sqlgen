@@ -40,6 +40,9 @@ func TestBracketsAreIdentifierQuotesOnlyOnSQLite(t *testing.T) {
 				{"brackets in a dollar-quoted string", "SELECT id:int64 FROM t WHERE a = $$[:x$$ AND b = :a:int64", "SELECT id FROM t WHERE a = $$[:x$$ AND b = \x00"},
 				{"a comma inside brackets is not an item separator", "SELECT ARRAY[1, 2] AS a:string, id:int64 FROM t", "FROM t"},
 			} {
+				if strings.Contains(tc.sql, "$$") && (family == "mysql" || family == "mariadb") {
+					continue // no dollar quoting on MySQL: $$ is text there
+				}
 				cs, err := compile(t, family, tc.sql)
 				if err != nil {
 					t.Errorf("%s: %v", tc.name, err)
@@ -133,7 +136,11 @@ func TestLeftoverParam(t *testing.T) {
 		{"SELECT x[f(i) :j]", false, "j"},
 		{"SELECT x:1, x: a", false, ""},
 	} {
-		got, ok := leftoverParam(tc.sql, tc.sqlite)
+		lx := lexerFor("postgres")
+		if tc.sqlite {
+			lx = lexerFor("sqlite")
+		}
+		got, ok := leftoverParam(lx, tc.sql)
 		if ok != (tc.wantName != "") || got != tc.wantName {
 			t.Errorf("leftoverParam(%q, sqlite=%v) = %q, %v; want %q", tc.sql, tc.sqlite, got, ok, tc.wantName)
 		}

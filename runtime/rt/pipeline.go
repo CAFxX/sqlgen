@@ -401,7 +401,8 @@ func (f *RowFuture[T]) NotFound() PipelineCond {
 // CondOf is what the method of a condition declared in a statement's sqlgen.yaml calls: true when the
 // operation returned its row and sqlPred is TRUE for it (NULL counts as false). sqlPred is a boolean SQL
 // expression the generator wrote as a constant, evaluated by the server in the scope of the statement's
-// output column list, with one '?' per entry of args, which are bound, never written into the SQL text.
+// output column list, with a PredMarker byte where each entry of args goes (the generator placed them;
+// SQL text never holds that byte, and the renderer never searches the text for anything else).
 // The statement returns it as one more (hidden) column on every path, so the condition is decided in the
 // same round trip as the statement. desc is the descriptor of the statement the condition was declared on:
 // a future of another statement fails the pipeline's build with ErrInvalidArgument naming both
@@ -437,18 +438,15 @@ func condFuture(pl *Pipeline, op *PipelineOp, desc *QueryDescriptor) bool {
 	return false
 }
 
-// PredPlaceholders returns the byte offset of every '?' placeholder of the condition text s, as the runtime
-// reads them (every '?' outside '...' string literals and "..." / `...` quoted identifiers). The generator
-// checks its own reading of a condition against it.
-func PredPlaceholders(s string) []int {
-	var out []int
-	forPredMarkers(s, func(i int) { out = append(out, i) })
-	return out
-}
+// PredMarker is the byte that stands for a placeholder in the predicate of a condition (CondOf): the
+// generator writes one at the position of each of the condition's parameters, the renderer replaces each with
+// the placeholder (or, on the MySQL flavor, the literal) of the next argument. The generator refuses SQL
+// text that holds it (a control character), so a value can only be placed where the generator put a marker.
+const PredMarker = '\x00'
 
 // colPredCond adds sqlPred as a condition column of op and returns the CondColPred leaf that reads it. A
 // statement without a place for the column fails the pipeline's build (ErrInvalidArgument from Flush /
-// PipelineTx). The generator has already matched the '?' placeholders of sqlPred with args.
+// PipelineTx). The generator has already matched the markers of sqlPred (PredMarker) with args.
 func colPredCond(pl *Pipeline, op *PipelineOp, sqlPred string, args []any) PipelineCond {
 	if op == nil || op.NoOp {
 		// A NoOp sends no statement and returns no row: the condition is false, as for any empty result.
@@ -485,35 +483,22 @@ func (d *QueryDescriptor) hasColPredSlot() bool {
 	return false
 }
 
-// forPredMarkers calls fn with the byte offset of every '?' placeholder of a condition predicate: every '?'
-// outside '...' string literals and "..." / `...` quoted identifiers (a doubled quote inside one closes
-// and reopens it, which keeps the scan right).
-func forPredMarkers(s string, fn func(i int)) {
-	var q byte
-	for i := 0; i < len(s); i++ {
-		switch c := s[i]; {
-		case q != 0:
-			if c == q {
-				q = 0
-			}
-		case c == '\'' || c == '"' || c == '`':
-			q = c
-		case c == '?':
-			fn(i)
+// writePred writes the predicate s, calling ph for its k-th placeholder instead of writing its PredMarker,
+// and returns how many it wrote.
+func writePred(b *strings.Builder, s string, ph func(k int)) int {
+	k := 0
+	for {
+		i := strings.IndexByte(s, PredMarker)
+		if i < 0 {
+			break
 		}
-	}
-}
-
-// writePred writes the predicate s, calling ph for its k-th placeholder instead of writing the '?'.
-func writePred(b *strings.Builder, s string, ph func(k int)) {
-	last, k := 0, 0
-	forPredMarkers(s, func(i int) {
-		b.WriteString(s[last:i])
+		b.WriteString(s[:i])
 		ph(k)
 		k++
-		last = i + 1
-	})
-	b.WriteString(s[last:])
+		s = s[i+1:]
+	}
+	b.WriteString(s)
+	return k
 }
 
 // Get returns the scanned row after the pipeline has flushed (ErrFutureNotReady before, sql.ErrNoRows

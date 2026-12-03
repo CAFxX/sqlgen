@@ -658,7 +658,7 @@ func GetUserByIDWhere(f *runtime.RowFuture[User]) GetUserByIDConds {
 //
 //	score >= ?
 func (fut GetUserByIDConds) ScoreAtLeast(minParam int64) runtime.PipelineCond {
-	return runtime.PipelineCond(fut.f.CondOf(descGetUserByID, "score >= ?", minParam))
+	return runtime.PipelineCond(fut.f.CondOf(descGetUserByID, "score >= \x00", minParam))
 }
 
 // ListUsersByIDsCols selects output columns of ListUsersByIDs: OR the ListUsersByIDsCol<X> constants together. The zero value

@@ -61,7 +61,7 @@ func TestCondsGenerate(t *testing.T) {
 				"func (fut GetAccountConds) Frozen() runtime.PipelineCond {",
 				`fut.f.CondOf(descGetAccount, "status = 'frozen'")`,
 				"func (fut GetAccountConds) CanDebit(currency string, amountCents int64) runtime.PipelineCond {",
-				`"status = 'active' AND currency = ? AND balance_cents >= ?", currency, amountCents)`,
+				`"status = 'active' AND currency = \x00 AND balance_cents >= \x00", currency, amountCents)`,
 				// a parameter used twice is one argument of the method and two of the call
 				"func (fut GetAccountConds) Window(amountCents int64) runtime.PipelineCond {",
 				"amountCents, amountCents)",
@@ -73,7 +73,7 @@ func TestCondsGenerate(t *testing.T) {
 				}
 			}
 			// the quote-heavy condition keeps its literal '?' and its '' escape, with one placeholder
-			if !strings.Contains(out, `status <> '?' AND currency <> 'it''s :x' AND \"status\" <> ?`) {
+			if !strings.Contains(out, `status <> '?' AND currency <> 'it''s :x' AND \"status\" <> \x00`) {
 				t.Errorf("generated code lacks the quoted condition")
 			}
 		})
@@ -134,7 +134,6 @@ func TestCondsErrors(t *testing.T) {
 		{"query parameter", "sqlite", accountSQL, "- name: A\n  sql: id IN (:q:sqlgen.Query)", "not a plain scalar"},
 		{"optional block", "sqlite", accountSQL, "- name: A\n  sql: \"status = 'x' {?F: AND id = :i:int64}\"", "optional block"},
 		{"stray question mark", "sqlite", accountSQL, "- name: A\n  sql: status = ?", "literal placeholder"},
-		{"jsonb question operator", "postgres", accountSQL, "- name: A\n  sql: doc ? 'k'", "'?'"},
 		{"question mark in a comment", "sqlite", accountSQL, "- name: A\n  sql: \"status = 'x' -- why?\"", "comment is not allowed"},
 		{"block comment", "sqlite", accountSQL, "- name: A\n  sql: status = 'x' /* hi */", "comment is not allowed"},
 		{"positional dollar", "postgres", accountSQL, "- name: A\n  sql: status = $1", "positional parameter"},
@@ -142,12 +141,11 @@ func TestCondsErrors(t *testing.T) {
 		{"semicolon", "sqlite", accountSQL, "- name: A\n  sql: status = 'x'; DELETE FROM accounts", "semicolon"},
 		{"unclosed paren", "sqlite", accountSQL, "- name: A\n  sql: (status = 'x'", "not closed"},
 		{"extra paren", "sqlite", accountSQL, "- name: A\n  sql: status = 'x') OR (1=1", "closing parenthesis"},
-		{"unclosed quote", "sqlite", accountSQL, "- name: A\n  sql: status = 'x", "quote"},
+		{"unclosed quote", "sqlite", accountSQL, "- name: A\n  sql: status = 'x", "unclosed string"},
 		{"top-level select", "sqlite", accountSQL, "- name: A\n  sql: 1=1 UNION SELECT 1", "UNION"},
 		{"top-level order by", "sqlite", accountSQL, "- name: A\n  sql: status = 'x' ORDER BY id", "ORDER"},
 		{"top-level from", "sqlite", accountSQL, "- name: A\n  sql: status = 'x' FROM accounts", "FROM"},
 		{"unclosed dollar quote", "postgres", accountSQL, "- name: A\n  sql: status = $$x", "dollar-quoted"},
-		{"question mark in a dollar quote", "postgres", accountSQL, "- name: A\n  sql: status = $q$?$q$", "runtime would read differently"},
 		{"aggregate on a plain select", "sqlite", accountSQL, "- name: A\n  sql: COUNT(*) > 1", "the statement does not aggregate"},
 		{"filtered aggregate on a plain select", "postgres", accountSQL, "- name: A\n  sql: SUM(id) FILTER (WHERE id > 0) > 1", "the statement does not aggregate"},
 		{"aggregate inside a window function", "postgres", accountSQL, "- name: A\n  sql: SUM(COUNT(*)) OVER () > 1", "the statement does not aggregate"},
@@ -161,13 +159,13 @@ func TestCondsErrors(t *testing.T) {
 		{"leading operator", "sqlite", accountSQL, "- name: A\n  sql: OR id > 0", "starts with OR"},
 		{"stray then", "sqlite", accountSQL, "- name: A\n  sql: id > 0 THEN 1 ELSE 0", "has no CASE"},
 		{"open case", "sqlite", accountSQL, "- name: A\n  sql: CASE WHEN id > 0 THEN 1", "has no END"},
-		{"escaped quote left open", "mysql", accountSQL, "- name: A\n  sql: status = '\\'", "quote is not closed"},
+		{"escaped quote left open", "mysql", accountSQL, "- name: A\n  sql: status = '\\'", "NO_BACKSLASH_ESCAPES"},
 		{"dollars on mysql", "mysql", accountSQL, "- name: A\n  sql: status = $$a$$", "'$' outside"},
 		{"dollars after a name", "postgres", accountSQL, "- name: A\n  sql: a$$ = 1", "'$' outside"},
 		{"double dash on mysql", "mysql", accountSQL, "- name: A\n  sql: id --:m:int64 > 0", "comment"},
 		{"sqlite dollar name", "sqlite", accountSQL, "- name: A\n  sql: id > $floor", "'$' outside"},
 		{"sqlite at name", "sqlite", accountSQL, "- name: A\n  sql: id > @floor", "'@name'"},
-		{"open bracket", "sqlite", accountSQL, "- name: A\n  sql: '[id > 0'", "not closed"},
+		{"open bracket", "sqlite", accountSQL, "- name: A\n  sql: '[id > 0'", "unclosed bracket"},
 		{"stray bracket", "postgres", accountSQL, "- name: A\n  sql: id > 0]", "bracket"},
 		{"control character", "sqlite", accountSQL, "- name: A\n  sql: \"id > 0\\u0000\"", "control character"},
 		{"byte order mark in doc", "sqlite", accountSQL, "- name: A\n  doc: \"\\uFEFF\"\n  sql: id > 0", "control character"},
