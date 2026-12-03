@@ -1021,7 +1021,7 @@ func (q *Queries) GetItemByName(ctx context.Context, name string, selectCols ...
 		return zero, err
 	}
 	var item Item
-	err = scanGetItemByNameRow(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanGetItemByNameRow(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
