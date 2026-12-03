@@ -488,21 +488,29 @@ func condClose(s string, open int, family string) (end int, comma bool) {
 	return len(s), comma
 }
 
-// nextWord returns the lower-cased word that follows s[i:] after blanks ("" when something else does) and
-// the offset after it and the blanks that follow.
-func nextWord(s string, i int) (string, int) {
-	for i < len(s) && isSpaceByte(s[i]) {
-		i++
+// skipBlank returns the offset of the first byte of s[i:] that is neither blank nor in a comment.
+func skipBlank(s string, i int, family string) int {
+	for i < len(s) {
+		if isSpaceByte(s[i]) {
+			i++
+		} else if j := condLexMode(family).skip(s, i); j != i && strings.IndexByte("'\"`", s[i]) < 0 {
+			i = j
+		} else {
+			break
+		}
 	}
+	return i
+}
+
+// nextWord returns the lower-cased word that follows s[i:] after blanks and comments ("" when something else
+// does) and the offset after it and the blanks and comments that follow.
+func nextWord(s string, i int, family string) (string, int) {
+	i = skipBlank(s, i, family)
 	j := i
 	for j < len(s) && isIdentContByte(s[j]) {
 		j++
 	}
-	w := strings.ToLower(s[i:j])
-	for j < len(s) && isSpaceByte(s[j]) {
-		j++
-	}
-	return w, j
+	return strings.ToLower(s[i:j]), skipBlank(s, j, family)
 }
 
 // aggregateCall returns the name of an aggregate function that s calls in its own query level: not inside a
@@ -516,13 +524,13 @@ func aggregateCall(s, family string) (string, bool) {
 		}
 		switch c := s[i]; {
 		case c == '(':
-			if w, _ := nextWord(s, i+1); w == "select" || w == "with" {
+			if w, _ := nextWord(s, i+1, family); w == "select" || w == "with" {
 				end, _ := condClose(s, i, family)
 				i = end + 1
 				continue
 			}
 		case isIdentStartByte(c):
-			w, k := nextWord(s, i)
+			w, k := nextWord(s, i, family)
 			if !aggregateNames[w] || k >= len(s) || s[k] != '(' {
 				i += len(w)
 				continue
@@ -531,10 +539,10 @@ func aggregateCall(s, family string) (string, bool) {
 			if comma && (w == "min" || w == "max") {
 				break
 			}
-			after, n := nextWord(s, end+1)
+			after, n := nextWord(s, end+1, family)
 			if after == "filter" && n < len(s) && s[n] == '(' {
 				end, _ = condClose(s, n, family)
-				after, _ = nextWord(s, end+1)
+				after, _ = nextWord(s, end+1, family)
 			}
 			if after != "over" {
 				return w, true

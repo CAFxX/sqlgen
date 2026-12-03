@@ -154,6 +154,8 @@ func TestCondsErrors(t *testing.T) {
 		{"a parameter named like a clause", "sqlite", "SELECT id:int64 FROM accounts WHERE id >= :having:int64 AND id <> :having", "- name: A\n  sql: COUNT(*) > 1", "the statement does not aggregate"},
 		{"a clause word in a dollar-quoted string", "postgres", "SELECT id:int64 FROM accounts WHERE currency = $q$ having $q$", "- name: A\n  sql: COUNT(*) > 1", "the statement does not aggregate"},
 		{"an aggregate in a comment of the select list", "sqlite", "SELECT id:int64, org_id /* count(id) */ + 0 AS n:int64 FROM accounts", "- name: A\n  sql: COUNT(*) > 1", "the statement does not aggregate"},
+		{"a comment before OVER", "postgres", "SELECT COUNT(*) /* all */ OVER () AS n:int64 FROM accounts", "- name: A\n  sql: COUNT(*) > 1", "the statement does not aggregate"},
+		{"a comment before a subquery", "postgres", "SELECT ( /* all */ SELECT COUNT(*) FROM accounts) AS n:int64 FROM accounts", "- name: A\n  sql: COUNT(*) > 1", "the statement does not aggregate"},
 		{"two expressions", "sqlite", accountSQL, "- name: A\n  sql: id > 0, 1", "comma"},
 		{"trailing operator", "sqlite", accountSQL, "- name: A\n  sql: id > 0 AND", "not complete"},
 		{"leading operator", "sqlite", accountSQL, "- name: A\n  sql: OR id > 0", "starts with OR"},
