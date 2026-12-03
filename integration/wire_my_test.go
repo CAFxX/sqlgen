@@ -110,6 +110,28 @@ var myWireScenarios = []myScenario{
 			ElseIf(inArm.NotFound(), func(p *myq.Pipeline) { p.AddScoreOne(4, 4) })
 		return []ifRes{r, inner, after}, func() string { return myFmtRow(inArm) }
 	}},
+	// The gate of an arm is written after the statement: a line comment that ends the statement must not
+	// swallow it, or the arm that did not run writes anyway.
+	{"if arms around statements that end in a line comment", func(p *myq.Pipeline) ([]ifRes, func() string) {
+		miss := p.GetItem(999)
+		var untaken, taken *runtime.RowFuture[int64]
+		r1 := p.If(miss.Found(), func(p *myq.Pipeline) {
+			p.TrailingDelete()
+			p.TrailingUpdate()
+			p.TrailingDeleteOne(1)
+			p.TrailingInsert(900)
+			untaken = p.TrailingCount()
+		}).Else(func(p *myq.Pipeline) {
+			p.TrailingDeleteOne(3).AssertRows(1)
+			p.TrailingInsert(901)
+		})
+		r2 := p.If(miss.NotFound(), func(p *myq.Pipeline) {
+			p.TrailingUpdate()
+			taken = p.TrailingCount()
+		})
+		p.AddScoreOne(1, 2).AssertRows(1)
+		return []ifRes{r1, r2}, func() string { return myFmtRow(untaken) + myFmtRow(taken) }
+	}},
 	{"if chain: no arm runs without an Else, and the Else arm runs", func(p *myq.Pipeline) ([]ifRes, func() string) {
 		miss := p.GetItem(999)
 		r1 := p.If(miss.Found(), func(p *myq.Pipeline) { p.AddScoreOne(1, 1) }).
