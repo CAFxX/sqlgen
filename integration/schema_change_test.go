@@ -6,6 +6,7 @@ package integration
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"testing"
@@ -233,38 +234,95 @@ func TestRealEngineWireParamTypesSurviveASchemaChange(t *testing.T) {
 			mustExec(t, db, fmt.Sprintf("ALTER TABLE sg_items ADD COLUMN score %s NOT NULL DEFAULT %d", typ, score))
 		}
 		mustExec(t, db, "INSERT INTO sg_items VALUES (1, 1, 'a', 10, 'new'), (2, 1, 'b', 10, 'two')")
-		q := pgq.New(openWire(t, os.Getenv(e.env), true), runtime.WithWire(runtime.WireRequired))
-		t.Cleanup(func() { _ = q.Close() })
+		wdb := openWire(t, os.Getenv(e.env), true)
 		ctx := ctxT(t)
+		retry := runtime.WithTxRetry(runtime.DefaultRetryPolicy())
 		copyScore := func(p *pgq.Pipeline) { p.FwdSetScore(p.FwdScoreOf(1).Arg(), p.FwdIDsByStatus("two").Arg()) }
-		flush := map[string]func() error{
-			"PipelineTx": func() error {
-				return q.PipelineTx(ctx, nil, func(p *pgq.Pipeline) error { copyScore(p); return nil })
-			},
-			"Flush": func() error {
-				p := q.Pipeline(ctx)
-				copyScore(p)
-				return p.Flush()
-			},
+		queue := func(p *pgq.Pipeline) error { copyScore(p); return nil }
+		inPipeline := func(q *pgq.Queries) error {
+			p := q.Pipeline(ctx)
+			copyScore(p)
+			return p.Flush()
 		}
-		for name, run := range flush {
-			narrow("INT4", 10)
-			// the description cached before the change above is stale too
-			for i := 0; i < 3; i++ {
-				if err := run(); err != nil {
-					t.Fatalf("%s: warm-up %d: %v", name, i, err)
+		// In a transaction of the caller's, or of sqlgen's without retries, the call that meets the change
+		// fails; every later one casts to the new types.
+		ways := []struct {
+			name      string
+			failsOnce bool
+			run       func(q *pgq.Queries) error
+		}{
+			{"Flush", false, inPipeline},
+			{"PipelineTx", false, func(q *pgq.Queries) error { return q.PipelineTx(ctx, nil, queue) }},
+			{"PipelineTx with retry", false, func(q *pgq.Queries) error { return q.PipelineTx(ctx, nil, queue, retry) }},
+			{"InTx", true, func(q *pgq.Queries) error { return q.InTx(ctx, nil, inPipeline) }},
+			{"InTx with retry", false, func(q *pgq.Queries) error { return q.InTx(ctx, nil, inPipeline, retry) }},
+			{"WithTx", true, func(q *pgq.Queries) error {
+				tx, err := wdb.BeginTx(ctx, nil)
+				if err != nil {
+					return err
+				}
+				defer func() { _ = tx.Rollback() }()
+				if err := inPipeline(q.WithTx(tx)); err != nil {
+					return err
+				}
+				return tx.Commit()
+			}},
+		}
+		fresh := func() *pgq.Queries {
+			q := pgq.New(wdb, runtime.WithWire(runtime.WireRequired))
+			t.Cleanup(func() { _ = q.Close() })
+			return q
+		}
+		narrow("INT4", 10)
+		caches := make([]*pgq.Queries, len(ways)) // each way meets the change with descriptions of its own
+		for i, w := range ways {
+			caches[i] = fresh()
+			for k := range 2 {
+				if err := w.run(caches[i]); err != nil {
+					t.Fatalf("%s: warm-up %d: %v", w.name, k, err)
 				}
 			}
-			narrow("BIGINT", 3_000_000_000)
-			for i := 0; i < 2; i++ {
-				if err := run(); err != nil {
-					t.Fatalf("%s: call %d after the column widened: %v", name, i, err)
+		}
+		narrow("BIGINT", 3_000_000_000)
+		for i, w := range ways {
+			mustExec(t, db, "UPDATE sg_items SET score = 1 WHERE id = 2")
+			for k := range 2 {
+				if err := w.run(caches[i]); (err != nil) != (k == 0 && w.failsOnce) {
+					t.Fatalf("%s: call %d after the column widened: %v", w.name, k, err)
 				}
 			}
 			var got int64
 			if err := db.QueryRow("SELECT score FROM sg_items WHERE id = 2").Scan(&got); err != nil || got != 3_000_000_000 {
-				t.Fatalf("%s: score = %d, %v", name, got, err)
+				t.Fatalf("%s: score = %d, %v", w.name, got, err)
 			}
+		}
+
+		// A data error that no schema change explains is final: the batch ran once, whatever it did that a
+		// rollback does not undo.
+		if e.name == "yugabyte" {
+			return // sequence values are cached per backend: they count nothing
+		}
+		q := fresh()
+		run := ways[1].run
+		if err := run(q); err != nil {
+			t.Fatal(err)
+		}
+		mustExec(t, db, "DROP SEQUENCE IF EXISTS sg_ran")
+		mustExec(t, db, "CREATE SEQUENCE sg_ran CACHE 1")
+		t.Cleanup(func() { _, _ = db.Exec("DROP SEQUENCE IF EXISTS sg_ran CASCADE") })
+		if _, err := db.Exec("ALTER TABLE sg_items ADD CONSTRAINT sg_boom CHECK (status <> 'two' OR score <> 666 OR nextval('sg_ran') / 0 > 0)"); err != nil {
+			t.Logf("no such constraint here: %v", err)
+			return
+		}
+		mustExec(t, db, "UPDATE sg_items SET score = 666 WHERE id = 1")
+		err := run(q)
+		var st interface{ SQLState() string }
+		if !errors.As(err, &st) || st.SQLState() != "22012" {
+			t.Fatalf("PipelineTx under the constraint: %v", err)
+		}
+		var next int64
+		if err := db.QueryRow("SELECT nextval('sg_ran')").Scan(&next); err != nil || next != 2 {
+			t.Fatalf("the failing batch ran %d times, %v", next-1, err)
 		}
 	})
 }
