@@ -9,22 +9,50 @@ permissions:
   contents: read
 
 jobs:
+  # Everything hermetic that does not need the race detector, at full size.
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
 
-      # gofmt, vet of every module, fixtures and generated code up to date (SPEC §13.1).
+      # gofmt, vet of every module, fixtures and generated code up to date (SPEC §13.1), fuzz target list.
       - name: make check
         run: make check
 
-      - name: tests (race) + coverage gate >= 95%
-        run: |
-          go test -race -count=1 -coverprofile=coverage.out ./...
-          scripts/covgate.sh coverage.out 95 total
+      # every test of the root module, the seed corpora of the fuzz targets included (native fuzzing itself is
+      # time-boxed and runs nightly: fuzz.yml)
+      - name: tests + coverage gate >= 95%
+        run: make test-cover
+
+      # The seeded differential suite (integration/fuzz_*_test.go) needs no server for SQLite; the engines
+      # job below runs the same cases on every server engine.
+      - name: differential fuzz against SQLite
+        run: make test-fuzz-sqlite-full
+
+      - name: benchmarks (smoke)
+        run: make bench-smoke
+
+  # The same tests under the race detector, parallel to the job above.
+  race:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          # a build cache of its own: race-instrumented SQLite is slow to compile
+          cache-dependency-path: |
+            go.sum
+            integration/go.sum
+            verify/go.sum
+
+      - name: tests (race)
+        run: make test-race
 
       - name: pgxwire and mysqlwire build and their hermetic tests pass (engine tests run in the engines job)
         run: make test-wire-hermetic
@@ -34,28 +62,13 @@ jobs:
       - name: sqlgen-verify against SQLite (race)
         run: make verify ENGINES=sqlite
 
-      # The seeded differential suite (integration/fuzz_*_test.go) needs no server for SQLite; the engines
-      # job below runs the same cases on every server engine.
       - name: differential fuzz against SQLite (race)
-        run: make test-fuzz-sqlite
-
-      - name: fuzz (short)
-        run: |
-          go test -run '^$' -fuzz=FuzzParseSQL -fuzztime=10s .
-          go test -run '^$' -fuzz=FuzzParseYAML -fuzztime=10s .
-          go test -run '^$' -fuzz=FuzzEstimateOpBytesUpperBound -fuzztime=10s ./runtime
-          go test -run '^$' -fuzz=FuzzEstimateMySQLOpBytesUpperBound -fuzztime=10s ./runtime
-          go test -run '^$' -fuzz=FuzzVariantKeyAndSubqueryShapeBijectivity -fuzztime=10s ./runtime
-          go test -run '^$' -fuzz=FuzzStmtCacheAdversarialStateTransitions -fuzztime=10s ./runtime
-
-      - name: benchmarks (smoke)
-        run: go test -run '^$' -bench=. -benchmem -benchtime=100ms ./runtime
+        run: make test-fuzz-sqlite-race
 
   # Real engines: the same docker-compose.yml used locally (`make engines-up`), one engine per job so a
   # failure names the engine/version. SQLGEN_REQUIRE_ENGINES=1 turns a missing DSN into a failure,
-  # so this job can never go green by skipping. Every engine runs the full suite per push (YugabyteDB's ~5 min
-  # runs in parallel and is shorter than the cockroach and test jobs, so it does not lengthen the gate);
-  # .github/workflows/nightly.yml adds the larger-scale fuzz soak.
+  # so this job can never go green by skipping. Every engine runs the full suite per push (YugabyteDB, the slowest,
+  # takes ~5 min in parallel with the others); .github/workflows/nightly.yml adds the larger-scale fuzz soak.
   engines:
     runs-on: ubuntu-latest
     timeout-minutes: 20

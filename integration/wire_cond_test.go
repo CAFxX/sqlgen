@@ -5,8 +5,6 @@ package integration
 
 import (
 	"database/sql"
-	"os"
-	"strings"
 	"testing"
 
 	"github.com/CAFxX/sqlgen/integration/pgq"
@@ -184,14 +182,6 @@ func TestRealEnginePipelineCompoundConditions(t *testing.T) {
 		if !e.isPG() {
 			t.Skip("the single-round-trip pipeline SQL is only generated for the $N (PostgreSQL-protocol) dialect")
 		}
-		dsn := os.Getenv(e.env)
-		setupItems(t, db)
-		for _, mode := range runModes {
-			for _, sc := range condScenarios() {
-				t.Run(strings.ReplaceAll(mode.name+"/"+sc.name, " ", "_"), func(t *testing.T) {
-					compareWireSeq(t, db, dsn, mode, sc)
-				})
-			}
-		}
+		runWireMatrix(t, e, db, condScenarios())
 	})
 }

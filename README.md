@@ -101,7 +101,7 @@ listed in DOCS "Known divergences".
 ```sh
 make check            # gofmt, go vet (every module), fixtures and generated code up to date
 make gen              # regenerate the engine fixtures (integration/fixtures templates), then every generated package
-make test             # hermetic tests (SQLite + mock driver), race detector
+make test             # hermetic tests (SQLite + mock driver): at full size with the coverage gate, and under -race
 make engines-up       # start every real engine in containers (docker compose); ENGINES=postgres18,mysql84 to select
 make test-engines     # integration suite + both wire drivers against all of them (same ENGINES selection)
 make test-integration ENGINES=postgres18   # only the integration module (also what each CI engine job runs)

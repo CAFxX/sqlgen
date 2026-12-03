@@ -11,7 +11,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -364,20 +363,23 @@ func errKind(err error) string {
 	return "other: " + err.Error()
 }
 
-// compareWireSeq (the sg_items table must exist: setupItems) runs sc in mode on the sequential fallback (plain pgx) and on the single-round-trip path
-// (pgxwire), each from the same fixture rows, and fails unless both observe the same outcome.
-func compareWireSeq(t *testing.T, db *sql.DB, dsn string, mode runMode, sc scenario) {
+// compareWireSeq runs sc in mode on the sequential fallback (plain pgx) and on the single-round-trip path
+// (pgxwire), each from the same fixture rows, and fails unless both observe the same outcome (runWireMatrix).
+func compareWireSeq(t *testing.T, fx wireFixture, mode runMode, sc scenario) {
 	t.Helper()
 	run := func(wire bool) outcome {
-		mustExec(t, db, "DELETE FROM sg_items")
-		for i := int64(1); i <= 4; i++ {
-			mustExec(t, db, fmt.Sprintf("INSERT INTO sg_items VALUES (%d, 1, 'n%d', %d, 'new')", i, i, i*10))
+		// with a deadline: a connection an earlier subtest left in a transaction would block the reset
+		if _, err := fx.admin.ExecContext(ctxT(t), wireFixtureReset); err != nil {
+			t.Fatalf("reset the fixture: %v", err)
 		}
-		wdb := openWire(t, dsn, wire)
+		wdb := fx.seq
+		if wire {
+			wdb = fx.wire
+		}
 		q := pgq.New(wdb)
 		defer q.Close()
 		ifs, report, err := mode.run(ctxT(t), wdb, q, sc)
-		o := outcome{State: snapshot(t, db), Err: errKind(err)}
+		o := outcome{State: snapshot(t, fx.admin), Err: errKind(err)}
 		for _, r := range ifs {
 			if r != nil {
 				o.Taken = append(o.Taken, takenArms(r)...)
@@ -388,6 +390,10 @@ func compareWireSeq(t *testing.T, db *sql.DB, dsn string, mode runMode, sc scena
 		}
 		st := q.CacheStats()
 		o.Stats = [2]uint64{st.WirePipelines, st.SequentialPipelines}
+		// the pool is reused by the next subtest: nothing may still hold a connection of it
+		if n := wdb.Stats().InUse; n != 0 {
+			t.Errorf("wire=%v: %d connections still in use after the run", wire, n)
+		}
 		return o
 	}
 	seq, wire := run(false), run(true)
@@ -407,14 +413,6 @@ func TestRealEnginePipelineWireMatchesSequential(t *testing.T) {
 		if !e.isPG() {
 			t.Skip("the single-round-trip pipeline SQL is only generated for the $N (PostgreSQL-protocol) dialect")
 		}
-		dsn := os.Getenv(e.env)
-		setupItems(t, db)
-		for _, mode := range runModes {
-			for _, sc := range wireScenarios {
-				t.Run(strings.ReplaceAll(mode.name+"/"+sc.name, " ", "_"), func(t *testing.T) {
-					compareWireSeq(t, db, dsn, mode, sc)
-				})
-			}
-		}
+		runWireMatrix(t, e, db, wireScenarios)
 	})
 }

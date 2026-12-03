@@ -1,0 +1,40 @@
+name: fuzz
+
+# Time-boxed native Go fuzzing of every target in scripts/fuzz-targets.txt, nightly. The per-push workflow replays
+# the seed corpora (every `go test` does) and fails if that list and the code disagree. A change to the fuzzing
+# machinery itself runs it briefly on its pull request.
+on:
+  schedule:
+    - cron: '47 2 * * *'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/fuzz.yml
+      - scripts/fuzz.sh
+      - scripts/fuzz-targets.txt
+
+permissions:
+  contents: read
+
+jobs:
+  native-fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: locate the fuzz corpus
+        id: go
+        run: echo "corpus=$(go env GOCACHE)/fuzz" >> "$GITHUB_OUTPUT"
+      # the inputs found so far: each night continues where the last successful one stopped. (Not on pull
+      # requests: replaying a grown corpus would take their whole 10s.)
+      - uses: actions/cache@v4
+        if: github.event_name != 'pull_request'
+        with:
+          path: ${{ steps.go.outputs.corpus }}
+          key: fuzz-corpus-${{ github.run_id }}
+          restore-keys: fuzz-corpus-
+      - name: fuzz every target
+        run: make fuzz FUZZTIME=${{ github.event_name == 'pull_request' && '10s' || '3m' }}

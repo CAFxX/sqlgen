@@ -136,15 +136,7 @@ func TestRealEngineForwardWireMatchesSequential(t *testing.T) {
 		if !e.isPG() {
 			t.Skip("PostgreSQL protocol; the MySQL protocol is TestRealEngineMySQLForwardWireMatchesSequential")
 		}
-		dsn := os.Getenv(e.env)
-		setupItems(t, db)
-		for _, mode := range runModes {
-			for _, sc := range forwardScenarios {
-				t.Run(strings.ReplaceAll(mode.name+"/"+sc.name, " ", "_"), func(t *testing.T) {
-					compareWireSeq(t, db, dsn, mode, sc)
-				})
-			}
-		}
+		runWireMatrix(t, e, db, forwardScenarios)
 	})
 }
 
@@ -225,12 +217,12 @@ func TestRealEngineMySQLForwardWireMatchesSequential(t *testing.T) {
 		if !e.isMySQL() {
 			t.Skip("MySQL protocol; the PostgreSQL protocol is TestRealEngineForwardWireMatchesSequential")
 		}
-		dsn := os.Getenv(e.env)
 		setupItems(t, db)
+		pr := openMyPair(t, db, os.Getenv(e.env))
 		for _, mode := range myRunModes {
 			for _, sc := range myForwardScenarios {
 				t.Run(strings.ReplaceAll(mode.name+"/"+sc.name, " ", "_"), func(t *testing.T) {
-					compareMyWireSeq(t, db, dsn, mode, sc)
+					compareMyWireSeq(t, pr, mode, sc)
 				})
 			}
 		}

@@ -13,7 +13,11 @@ import (
 
 func TestBatchAndStreamBoundarySizesAllModes(t *testing.T) {
 	ctx := context.Background()
-	for _, n := range []int{1, 2, 3, 255, 256, 257, 511, 513, 1000, 4095, 4096, 4097, 8192, 8193, 20000} {
+	sizes := []int{1, 2, 3, 255, 256, 257, 511, 513, 1000, 4095, 4096, 4097, 8192, 8193, 20000}
+	if raceReduced {
+		sizes = []int{1, 257, 4097, 8193} // one row, and one, two and three chunks
+	}
+	for _, n := range sizes {
 		for _, mode := range []string{"batch", "stream", "ret", "retstream", "retbatchseq"} {
 			db, q := setupE2EDB(t)
 			rows := make([]QuadInput, n)

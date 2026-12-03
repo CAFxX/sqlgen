@@ -23,20 +23,42 @@ run_regex = $(if $(SMOKE),$(SMOKE_RUN),$(RUN))
 comma := ,
 ENV := . scripts/engines-env.sh &&
 
-.PHONY: all test check gen test-marketplace engines-up engines-down test-engines test-integration test-pgxwire test-mysqlwire test-wire-hermetic test-fuzz-sqlite bench-engines test-verify verify
+# Per-target time of `make fuzz`; time per benchmark of `make bench-smoke`.
+FUZZTIME ?= 3m
+BENCHTIME ?= 100ms
+
+.PHONY: all test test-cover test-race check gen fuzz bench-smoke test-fuzz-sqlite-full test-fuzz-sqlite-race test-marketplace engines-up engines-down test-engines test-integration test-pgxwire test-mysqlwire test-wire-hermetic test-fuzz-sqlite bench-engines test-verify verify
 
 all: check test
 
-# Hermetic tests (SQLite + mock driver); no containers needed.
-test:
+# Hermetic tests (SQLite + mock driver, the fuzz targets' seed corpora included); no containers needed. Every test
+# runs twice: at full size with the coverage gate, and under the race detector (where only the heavy
+# single-goroutine property loops are smaller: raceReduced in race_test.go; SQLGEN_RACE_FULL=1 runs those in full).
+test: test-cover test-race
+
+test-cover:
+	go test -count=1 -covermode=atomic -coverprofile=coverage.out ./...
+	scripts/covgate.sh coverage.out 95 total
+
+test-race:
 	go test -race -count=1 ./...
 
-# gofmt, vet of every module, the committed fixtures and generated code are up to date.
+# Native Go fuzzing, FUZZTIME per target of scripts/fuzz-targets.txt (.github/workflows/fuzz.yml runs it nightly).
+fuzz:
+	scripts/fuzz.sh run $(FUZZTIME)
+
+# Every benchmark of the root module, briefly: fails if one of them reports nothing.
+bench-smoke:
+	scripts/bench-smoke.sh $(BENCHTIME)
+
+# gofmt, vet of every module, the committed fixtures and generated code are up to date, the list of fuzz targets
+# matches the code.
 check:
 	@out=$$(gofmt -l .); if [ -n "$$out" ]; then echo "needs gofmt:"; echo "$$out"; exit 1; fi
 	@for m in . integration pgxwire mysqlwire verify examples/marketplace; do (cd $$m && go vet ./...) || exit 1; done
 	cd integration && go run ./fixtures -check
 	scripts/sqlgen-all.sh -check
+	scripts/fuzz.sh check
 
 # Regenerate the engine fixtures from their templates (integration/fixtures), then every generated package.
 gen:
@@ -95,8 +117,14 @@ verify: test-verify
 
 verify_engines = $(if $(ENGINES),$(ENGINES)$(comma)sqlite)
 
-# The seeded differential suite against in-process SQLite (the engines run it as part of test-integration).
-test-fuzz-sqlite:
+# The seeded differential suite against in-process SQLite (the engines run it as part of test-integration): the
+# full case counts without the race detector, then under it (fewer cases for the single-goroutine suites).
+test-fuzz-sqlite: test-fuzz-sqlite-full test-fuzz-sqlite-race
+
+test-fuzz-sqlite-full:
+	cd integration && SQLGEN_ENGINES=sqlite go test -count=1 -run 'TestFuzz' ./
+
+test-fuzz-sqlite-race:
 	cd integration && SQLGEN_ENGINES=sqlite go test -race -count=1 -run 'TestFuzz' ./
 
 # Overhead of a generated call vs hand-written database/sql on real servers (ENGINES is required).

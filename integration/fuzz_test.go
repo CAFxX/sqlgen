@@ -18,9 +18,19 @@ import (
 
 // ---- the tests ----
 
-// scale multiplies the case counts: 1 on the server engines (keep each under ~60s), 2 on in-process SQLite (slow under -race),
-// and everything by SQLGEN_FUZZ_SCALE when set (soak runs: `SQLGEN_FUZZ_SCALE=10 SQLGEN_FUZZ_SEED=...`).
+// scale multiplies the case counts: 1 on the server engines (keep each under ~60s), 2 on in-process SQLite (1 under
+// -race, see raceReduced), and everything by SQLGEN_FUZZ_SCALE when set (soak runs:
+// `SQLGEN_FUZZ_SCALE=10 SQLGEN_FUZZ_SEED=...`). Tests with goroutines or transactions (whose cleanups run on their
+// own goroutine) use fullScale.
 func (f *fz) scale() int {
+	if f.e.family == famSQLite && raceReduced {
+		return envFuzzScale()
+	}
+	return f.fullScale()
+}
+
+// fullScale is scale without the reduction under -race.
+func (f *fz) fullScale() int {
 	n := 1
 	if f.e.family == famSQLite {
 		n = 2
@@ -331,7 +341,11 @@ func TestFuzzKeysetPagination(t *testing.T) {
 		a, _ := newFzAPI(e, db)
 		defer a.Close()
 		cases := 0
-		for ds := 0; ds < 10*f.scale(); ds++ {
+		datasets := 10 * f.scale()
+		if e.family == famSQLite && raceReduced {
+			datasets = 4 * f.scale()
+		}
+		for ds := 0; ds < datasets; ds++ {
 			f.extreme = ds%4 == 3 // every fourth dataset sorts on int64 extremes
 			rows := f.genRows(f.rangeI(30, 90))
 			f.reset(rows)
@@ -722,7 +736,7 @@ func TestFuzzConcurrentReaders(t *testing.T) {
 			go func(w int) {
 				defer func() { done <- struct{}{} }()
 				g := f.fork(w)
-				for i := 0; i < 40*f.scale(); i++ {
+				for i := 0; i < 40*f.fullScale(); i++ {
 					switch g.intn(3) {
 					case 0:
 						args := g.searchArgs(rows, g.intn(256))

@@ -1287,6 +1287,9 @@ func TestPropertyKeysetPaginationEquivalence(t *testing.T) {
 	}
 
 	pageSizes := []int64{1, 2, 7, 25, 250, 500}
+	if raceReduced {
+		pageSizes = []int64{7, 25, 250, 500} // the tiny pages are most of the queries
+	}
 
 	// Test all 16 sort-direction masks over the 4 columns (group_key, priority, created_ts, id)
 	for mask := 0; mask < 16; mask++ {
