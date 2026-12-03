@@ -21,11 +21,23 @@ type staleServer struct {
 	mu      sync.Mutex
 	err     staleErr // what a stale plan raises
 	runs    []string // the text of every statement that executed
+	raise   error    // raised once by the next statement, after it executed (a procedure that commits and fails)
 }
 
 type staleErr struct {
-	state, msg string
-	Where      string
+	state, msg     string
+	Where, Routine string // the server's context and the routine that raised, as drivers report them
+}
+
+// pgRoutine is the routine PostgreSQL rejects a stale statement in.
+func pgRoutine(state string) string {
+	switch state {
+	case "0A000":
+		return "RevalidateCachedQuery"
+	case "26000":
+		return "FetchPreparedStatement"
+	}
+	return ""
 }
 
 func (e staleErr) Error() string    { return e.msg + " (SQLSTATE " + e.state + ")" }
@@ -88,7 +100,9 @@ func (c *staleConn) run(q string) error {
 		c.implicit[q] = now
 	}
 	c.s.runs = append(c.s.runs, q)
-	return nil
+	err := c.s.raise
+	c.s.raise = nil
+	return err
 }
 
 func (c *staleConn) QueryContext(_ context.Context, q string, _ []driver.NamedValue) (driver.Rows, error) {
@@ -154,7 +168,7 @@ type staleFixture struct {
 
 func newStaleFixture(t *testing.T, state, msg string, conns int, opts ...CacheOption) *staleFixture {
 	t.Helper()
-	f := &staleFixture{s: &staleServer{err: staleErr{state: state, msg: msg}}, key: MakeVariantKey(901, 0, 0, 0, 1)}
+	f := &staleFixture{s: &staleServer{err: staleErr{state: state, msg: msg, Routine: pgRoutine(state)}}, key: MakeVariantKey(901, 0, 0, 0, 1)}
 	f.db = sql.OpenDB(f.s)
 	f.db.SetMaxOpenConns(conns)
 	f.db.SetMaxIdleConns(conns)
@@ -376,6 +390,55 @@ func TestStaleStatementClassification(t *testing.T) {
 	}
 }
 
+// An error that looks like a stale statement's but does not prove the server rejected the statement before
+// running it (CockroachDB, a pooler, an error the statement raised itself) is never answered by running the
+// statement again: the statement is evicted and the caller gets the error.
+func TestStaleStatementWithoutProofIsNotRunAgain(t *testing.T) {
+	retry := []TxOption{WithTxRetry(TxRetryPolicy{MaxRetries: 2, BaseDelay: 1, MaxDelay: 1})}
+	for _, tc := range []struct {
+		name    string
+		err     staleErr
+		evicted uint64
+	}{
+		{"no routine", staleErr{state: "26000", msg: "boom"}, 1},
+		{"no routine, plan message", staleErr{state: "0A000", msg: stalePlanMsg}, 1},
+		{"another server's routine", staleErr{state: "26000", msg: "boom", Routine: "func1"}, 1},
+		{"a raise", staleErr{state: "0A000", msg: stalePlanMsg, Routine: "exec_stmt_raise"}, 1},
+		{"the routine of the other state", staleErr{state: "26000", msg: "x", Routine: "RevalidateCachedQuery"}, 1},
+		{"inside a function", staleErr{state: "26000", msg: "x", Routine: "FetchPreparedStatement", Where: "SQL statement"}, 0},
+	} {
+		for _, c := range staleCalls {
+			for _, prepared := range []bool{true, false} {
+				f := newStaleFixture(t, "0A000", stalePlanMsg, 2)
+				f.warm(t, c.call, prepared)
+				once := func(what string, call func() error) {
+					t.Helper()
+					f.s.raise = tc.err
+					before := f.s.executed()
+					var se staleErr
+					if err := call(); !errors.As(err, &se) {
+						t.Fatalf("%s %s prepared=%v %s: %v", tc.name, c.name, prepared, what, err)
+					}
+					if got := f.s.executed() - before; got != 1 {
+						t.Fatalf("%s %s prepared=%v %s: the statement ran %d times", tc.name, c.name, prepared, what, got)
+					}
+					f.warm(t, c.call, prepared)
+				}
+				once("autocommit", func() error { return c.call(f, nil, prepared) })
+				if got := f.cache.Stats().Invalidations; got != tc.evicted {
+					t.Fatalf("%s %s prepared=%v: %d invalidations, want %d", tc.name, c.name, prepared, got, tc.evicted)
+				}
+				once("managed transaction", func() error {
+					return RunTxWithRetry(context.Background(), f.db, nil, nil, retry, func(txc *TxStmtCache) error {
+						return c.call(f, txc, prepared)
+					})
+				})
+				verifyCacheInvariants(t, f.cache)
+			}
+		}
+	}
+}
+
 // Many callers of one hot statement meet the schema change at once: none of them fails.
 func TestStaleStatementConcurrentCallers(t *testing.T) {
 	f := newStaleFixture(t, "0A000", stalePlanMsg, 4)
@@ -401,58 +464,134 @@ func TestStaleStatementConcurrentCallers(t *testing.T) {
 	verifyCacheInvariants(t, f.cache)
 }
 
-// The single-round-trip path casts forwarded values to parameter types it described once. A type error of a
-// batch cast with cached descriptions drops them and sends the (rolled back) batch once more.
+// The single-round-trip path casts forwarded values to parameter types it described once. After a data or
+// type error of a batch that used cached descriptions they are described again; the batch is run again only
+// when the server now says otherwise: right away when the pipeline owns its connection, as another attempt
+// of a managed transaction, never in a transaction the caller began.
 func TestStaleParamTypesAreDescribedAgain(t *testing.T) {
-	overflow := staleErr{state: "22003", msg: "integer out of range"}
-	for _, tc := range []struct {
-		name     string
-		err      error
-		failures int // batches that fail after the warm one
-		sent     int // batches the failing flush sends
-		ok       bool
+	ctx := context.Background()
+	retry := []TxOption{WithTxRetry(TxRetryPolicy{MaxRetries: 3, BaseDelay: 1, MaxDelay: 1})}
+	queue := func(p *Pipeline) {
+		id := fwdRow(p, fwdInsertOrder, "alice").Arg()
+		fwdExec(p, fwdUpdate, "x", id.bind(), id.bind())
+	}
+	modes := []struct {
+		name  string
+		wire  bool // a TxPipeliner connection; else a wrapped plain pipeliner, which runs in database/sql's transaction
+		again bool // the batch is run again once the types turn out to differ
+		run   func(db *sql.DB, cache *StmtCache) error
 	}{
-		{"stale description", overflow, 1, 2, true},
-		{"a real data error", overflow, 2, 2, false},
-		{"datatype mismatch", staleErr{state: "42804", msg: "mismatch"}, 1, 2, true},
-		{"unique violation", staleErr{state: "23505", msg: "duplicate"}, 1, 1, false},
-		{"at commit: unknown outcome", &CommitError{Err: overflow}, 1, 1, false},
-		{"not a database error", errors.New("boom"), 1, 1, false},
-	} {
-		d := &fakeDescriber{}
-		fail, sent := 0, 0
-		cfg := &mockDriverConfig{enableWireTx: true, describe: d}
-		cfg.wireTxHandler = func(context.Context, *sql.TxOptions, []PipelineOp) error {
-			sent++
-			if fail > 0 {
-				fail--
-				return tc.err
-			}
-			return nil
-		}
-		db, cache := newWireTxDB(t, cfg)
-		flush := func() error {
-			return pipelineTx(context.Background(), db, cache, nil, nil, func(p *Pipeline) error {
-				id := fwdRow(p, fwdInsertOrder, "alice").Arg()
-				fwdExec(p, fwdUpdate, "x", id.bind(), id.bind())
-				return nil
+		{"own transaction", true, true, func(db *sql.DB, cache *StmtCache) error {
+			return pipelineTx(ctx, db, cache, nil, nil, func(p *Pipeline) error { queue(p); return nil })
+		}},
+		{"PipelineTx with retry", false, true, func(db *sql.DB, cache *StmtCache) error {
+			return pipelineTx(ctx, db, cache, nil, retry, func(p *Pipeline) error { queue(p); return nil })
+		}},
+		{"InTx with retry", false, true, func(db *sql.DB, cache *StmtCache) error {
+			return RunTxWithRetry(ctx, db, nil, nil, retry, func(tc *TxStmtCache) error {
+				p := NewPipeline(ctx, db, cache, tc, true, EnginePostgres)
+				queue(p)
+				return p.Flush()
 			})
-		}
-		if err := flush(); err != nil {
-			t.Fatalf("%s: warm: %v", tc.name, err)
-		}
-		fail, sent = tc.failures, 0
-		if err := flush(); (err == nil) != tc.ok {
-			t.Fatalf("%s: %v", tc.name, err)
-		}
-		if sent != tc.sent || d.calls != tc.sent {
-			t.Fatalf("%s: %d batches sent, %d describes in all, want %d of each", tc.name, sent, d.calls, tc.sent)
-		}
-		// descriptions made for the flush itself are not stale: no second attempt
-		cache.forgetParamTypes()
-		fail, sent = 1, 0
-		if err := flush(); err == nil || sent != 1 {
-			t.Fatalf("%s: fresh descriptions: %d sent, %v", tc.name, sent, err)
+		}},
+		{"InTx", false, false, func(db *sql.DB, cache *StmtCache) error {
+			return RunTxWithRetry(ctx, db, nil, nil, nil, func(tc *TxStmtCache) error {
+				p := NewPipeline(ctx, db, cache, tc, true, EnginePostgres)
+				queue(p)
+				return p.Flush()
+			})
+		}},
+		{"caller's transaction", false, false, func(db *sql.DB, cache *StmtCache) error {
+			tx, err := db.BeginTx(ctx, nil)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = tx.Rollback() }()
+			tc := NewTxStmtCache(tx)
+			defer func() { _ = tc.Close() }()
+			p := NewPipeline(ctx, db, cache, tc, true, EnginePostgres)
+			queue(p)
+			if err := p.Flush(); err != nil {
+				return err
+			}
+			return tx.Commit()
+		}},
+	}
+	overflow := staleErr{state: "22003", msg: "integer out of range"}
+	for _, m := range modes {
+		for _, tc := range []struct {
+			name    string
+			err     error
+			widened bool // the column changed since it was described
+			always  bool // the batch fails every time
+			relook  bool // the types are looked up again
+		}{
+			{"widened column", overflow, true, false, true},
+			{"datatype mismatch", staleErr{state: "42804", msg: "mismatch"}, true, false, true},
+			{"a real data error", overflow, false, true, true},
+			{"an error after a change too", overflow, true, true, true},
+			{"unique violation", staleErr{state: "23505", msg: "duplicate"}, true, true, false},
+			{"not a database error", errors.New("boom"), true, true, false},
+		} {
+			d := &fakeDescriber{n: 3, name: "int4"}
+			var failing bool
+			var sent int
+			var last string
+			cfg := &mockDriverConfig{describe: d}
+			handle := func(ops []PipelineOp) error {
+				sent++
+				last = ops[1].SQL
+				if failing {
+					failing = tc.always
+					return tc.err
+				}
+				return nil
+			}
+			var db *sql.DB
+			cache := NewStmtCache()
+			if m.wire {
+				cfg.enableWireTx = true
+				cfg.wireTxHandler = func(_ context.Context, _ *sql.TxOptions, ops []PipelineOp) error { return handle(ops) }
+				db = newMockDB(t, cfg)
+			} else {
+				cfg.enableWire = true
+				cfg.wireHandler = func(_ context.Context, ops []PipelineOp) error { return handle(ops) }
+				db = sql.OpenDB(WrapConnector(&mockConnector{cfg: cfg}))
+			}
+			what := m.name + ", " + tc.name
+			if err := m.run(db, cache); err != nil || d.calls != 1 {
+				t.Fatalf("%s: warm-up: %v, %d describes", what, err, d.calls)
+			}
+			if tc.widened {
+				d.name = "int8"
+			}
+			failing, sent = true, 0
+			err := m.run(db, cache)
+			again := m.again && tc.widened && tc.relook
+			wantSent := 1
+			if again {
+				wantSent = 2
+			}
+			if wantOK := again && !tc.always; (err == nil) != wantOK || sent != wantSent {
+				t.Fatalf("%s: %v after %d batches, want success %v after %d", what, err, sent, wantOK, wantSent)
+			}
+			if err != nil && !errors.Is(err, tc.err) {
+				t.Fatalf("%s: %v does not carry %v", what, err, tc.err)
+			}
+			// after such an error the cache has been replaced, whatever happened to the batch
+			failing = false
+			cast := d.name
+			if !tc.relook {
+				cast = "int4"
+			}
+			if err := m.run(db, cache); err != nil || !strings.Contains(last, "::"+cast) {
+				t.Fatalf("%s: next flush: %v, cast %q missing in %s", what, err, cast, last)
+			}
+			if relooked := d.calls > 1; relooked != tc.relook {
+				t.Fatalf("%s: %d describes", what, d.calls)
+			}
+			_ = cache.Close()
+			_ = db.Close()
 		}
 	}
 }

@@ -151,18 +151,18 @@ type PipelineOp struct {
 	// that "more than one row" is detected as on the single-round-trip paths.
 	nRefs     int
 	countRows bool
-	// describedAs is the statement text under which the cached parameter types the operation was last
-	// rendered with are kept, "" when it used none or they were described for that flush.
-	describedAs string
-	StmtID      uint32
-	Desc        *QueryDescriptor
-	Input       RenderInput
-	Decorators  OpDecorators
-	ExtraConds  []ProducedCond
-	Key         VariantKey
-	FastSlot    *atomic.Pointer[ManagedStmt]
-	SQL         string
-	Args        []any
+	// described is the cached description of the parameter types the operation was last rendered with, nil
+	// when it needed none or they were described for that very batch.
+	described  *paramShape
+	StmtID     uint32
+	Desc       *QueryDescriptor
+	Input      RenderInput
+	Decorators OpDecorators
+	ExtraConds []ProducedCond
+	Key        VariantKey
+	FastSlot   *atomic.Pointer[ManagedStmt]
+	SQL        string
+	Args       []any
 	// CheckSQL, set by renderPipelineBatch (PostgreSQL flavor) on an operation that uses forwarded values,
 	// is a statement the driver must send right before SQL, inside the same batch: it fails with a marked
 	// error (TranslateWireError makes an *ArgError of it) when the operation would run and a forwarded value
@@ -2073,13 +2073,21 @@ func (p *Pipeline) flushInTx() error {
 			}
 			_, err := p.txCache.tx.ExecContext(withPipelinePayload(p.ctx, payload), "--sqlgen:pipeline")
 			if payload.handled {
+				var doubted []*paramShape
+				if err != nil && !payload.unsent {
+					doubted = p.cache.doubtParamTypes(ops, err)
+				}
 				restore()
 				p.cache.noteWire()
 				if err != nil {
 					if payload.unsent {
 						return err // rendering failed (a failed description declines the batch instead)
 					}
-					return p.dbFailed(err)
+					err = p.dbFailed(err)
+					if doubted != nil && (p.ownsTx || p.txCache.managed()) {
+						err = &doubtError{error: err, db: p.db, cache: p.cache, doubted: doubted}
+					}
+					return err
 				}
 				return p.executePipelineOps(p.ctx, true)
 			}
@@ -2185,9 +2193,8 @@ func (p *Pipeline) flushWireConn(txOpts *sql.TxOptions, allowPlain bool) (handle
 	}
 	var wireErr error
 	canPipeline := false
-	// send runs the pipeline's operations through exec, a method of pipeliner. A batch that failed because
-	// a parameter description cached before a schema change no longer fits was rolled back as a whole: it
-	// is described again and sent once more.
+	// send runs the pipeline's operations through exec, a method of pipeliner. A batch that cast with cached
+	// parameter descriptions the server now contradicts was rolled back as a whole: it is sent once more.
 	send := func(pipeliner, driverConn any, exec func(ops []PipelineOp) error) {
 		handled = true
 		ops, restore := p.wireOps()
@@ -2199,7 +2206,8 @@ func (p *Pipeline) flushWireConn(txOpts *sql.TxOptions, allowPlain bool) (handle
 			if wireErr == nil {
 				wireErr = exec(ops)
 			}
-			if !p.cache.dropStaleParamTypes(ops, wireErr) || retried {
+			doubted := p.cache.doubtParamTypes(ops, wireErr)
+			if doubted == nil || !p.cache.lookAgain(p.ctx, paramDescriberOf(driverConn), doubted) || retried {
 				break
 			}
 			for i := range ops {
@@ -2581,7 +2589,7 @@ func retryTx(ctx context.Context, policy TxRetryPolicy, attempt func() attemptFa
 		if err == nil {
 			return nil
 		}
-		if n >= policy.MaxRetries || !retryableAttempt(err, f.duringCommit, f.own) {
+		if n >= policy.MaxRetries || !retryableAttempt(err, f.duringCommit, f.own) && (f.duringCommit || !describedAnew(ctx, err)) {
 			return err
 		}
 		base := policy.BaseDelay

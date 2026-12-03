@@ -2,8 +2,10 @@ package rt
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -27,14 +29,20 @@ func paramDescriberOf(driverConn any) paramDescriber {
 // describes it again).
 const maxParamTypeShapes = 4096
 
-func (c *StmtCache) lookupParamTypes(plain string) ([]string, bool) {
+// paramShape is the cached description of one statement shape: its canonical plain statement (plainSQL) and
+// the types the server gave its parameters. It is not modified once cached.
+type paramShape struct {
+	plain string
+	types []string
+}
+
+func (c *StmtCache) lookupParamTypes(plain string) *paramShape {
 	if c == nil {
-		return nil, false
+		return nil
 	}
 	c.paramTypesMu.Lock()
 	defer c.paramTypesMu.Unlock()
-	t, ok := c.paramTypes[plain]
-	return t, ok
+	return c.paramTypes[plain]
 }
 
 func (c *StmtCache) storeParamTypes(plain string, types []string) {
@@ -44,9 +52,9 @@ func (c *StmtCache) storeParamTypes(plain string, types []string) {
 	c.paramTypesMu.Lock()
 	defer c.paramTypesMu.Unlock()
 	if c.paramTypes == nil || len(c.paramTypes) >= maxParamTypeShapes {
-		c.paramTypes = make(map[string][]string)
+		c.paramTypes = make(map[string]*paramShape)
 	}
-	c.paramTypes[plain] = types
+	c.paramTypes[plain] = &paramShape{plain: plain, types: types}
 }
 
 // forgetParamTypes drops every cached parameter description (the schema they describe changed); the next
@@ -57,32 +65,91 @@ func (c *StmtCache) forgetParamTypes() {
 	c.paramTypes = nil
 }
 
-// dropStaleParamTypes reports whether the single-round-trip batch ops, which failed with err, may have
-// failed because it cast a value to a parameter type described before a schema change: the server reports a
-// type or data error and descriptions from the cache were used. Those are dropped. The failure rolled the
-// batch back (a failed COMMIT, whose outcome may be unknown, never counts), so it may be sent again.
-func (c *StmtCache) dropStaleParamTypes(ops []PipelineOp, err error) bool {
+// doubtParamTypes returns the cached descriptions the single-round-trip batch ops cast with, when err, its
+// failure, can come from one that a schema change made wrong: a data or type error (or a stale statement),
+// not at COMMIT, whose outcome may be unknown, and not the caller's own Abort. They leave the cache, so that
+// whatever comes next looks them up again.
+func (c *StmtCache) doubtParamTypes(ops []PipelineOp, err error) []*paramShape {
 	var st interface{ SQLState() string }
 	var commit *CommitError
 	if c == nil || err == nil || errors.As(err, &commit) || errors.Is(err, ErrCommittedResultUnreadable) || !errors.As(err, &st) {
-		return false
+		return nil
 	}
-	if s := st.SQLState(); !isStaleStatement(err) && !strings.HasPrefix(s, "22") && !strings.HasPrefix(s, "42") {
-		return false
+	if stale, _ := staleStatement(err); !stale && !strings.HasPrefix(st.SQLState(), "22") && !strings.HasPrefix(st.SQLState(), "42") {
+		return nil
 	}
-	stale := false
-	c.paramTypesMu.Lock()
-	defer c.paramTypesMu.Unlock()
+	var doubted []*paramShape
 	for i := range ops {
 		if ops[i].Decorators.IsAbort && ops[i].AbortErr != nil && errors.Is(err, ops[i].AbortErr) {
-			return false
+			return nil
 		}
-		if t := ops[i].describedAs; t != "" {
-			delete(c.paramTypes, t)
-			stale = true
+		if s := ops[i].described; s != nil && !slices.Contains(doubted, s) {
+			doubted = append(doubted, s)
 		}
 	}
-	return stale
+	c.paramTypesMu.Lock()
+	defer c.paramTypesMu.Unlock()
+	for _, s := range doubted {
+		if c.paramTypes[s.plain] == s {
+			delete(c.paramTypes, s.plain)
+		}
+	}
+	return doubted
+}
+
+// lookAgain describes the doubted statements on d, caches the answers and reports whether any of them
+// differs: only then can running the batch again end otherwise.
+func (c *StmtCache) lookAgain(ctx context.Context, d paramDescriber, doubted []*paramShape) bool {
+	if d == nil || len(doubted) == 0 {
+		return false
+	}
+	sqls := make([]string, len(doubted))
+	for i, s := range doubted {
+		sqls[i] = s.plain
+	}
+	got, err := d.DescribeParams(ctx, sqls)
+	if err != nil || len(got) != len(sqls) {
+		return false
+	}
+	c.wireDescribes.Add(1)
+	changed := false
+	for i, s := range doubted {
+		c.storeParamTypes(s.plain, got[i])
+		changed = changed || !slices.Equal(s.types, got[i])
+	}
+	return changed
+}
+
+// doubtError is the failure of a batch that ran in a transaction of sqlgen's, after casting with cached
+// parameter descriptions that may be wrong. The aborted transaction cannot look them up again; the retry
+// loop does, once the attempt is rolled back (describedAnew).
+type doubtError struct {
+	error
+	db      *sql.DB
+	cache   *StmtCache
+	doubted []*paramShape
+}
+
+func (e *doubtError) Unwrap() error { return e.error }
+
+// describedAnew reports whether err ended a transaction attempt over parameter descriptions that, looked up
+// again now that the attempt is rolled back, have changed.
+func describedAnew(ctx context.Context, err error) bool {
+	var e *doubtError
+	if !errors.As(err, &e) || neverRetried(err) {
+		return false
+	}
+	conn, cerr := e.db.Conn(ctx)
+	if cerr != nil {
+		return false
+	}
+	defer func() { _ = conn.Close() }()
+	changed := false
+	_ = conn.Raw(func(driverConn any) error {
+		changed = e.cache.lookAgain(ctx, paramDescriberOf(driverConn), e.doubted)
+		return nil
+	})
+	return changed
 }
 
 // hasInsertValues reports whether d is an INSERT whose value list the runtime can gate (a one-row VALUES
@@ -179,7 +246,7 @@ func describeParamTypes(ctx context.Context, d paramDescriber, cache *StmtCache,
 	)
 	for i := range ops {
 		op := &ops[i]
-		op.describedAs = ""
+		op.described = nil
 		if op.NoOp || !op.needsParamTypes() {
 			continue
 		}
@@ -188,8 +255,8 @@ func describeParamTypes(ctx context.Context, d paramDescriber, cache *StmtCache,
 		}
 		plain := op.plainSQL()
 		plains[i] = plain
-		if t, ok := cache.lookupParamTypes(plain); ok {
-			types[i], op.describedAs = t, plain
+		if s := cache.lookupParamTypes(plain); s != nil {
+			types[i], op.described = s.types, s
 			continue
 		}
 		if seen == nil {

@@ -663,7 +663,7 @@ type StmtCache struct {
 	// paramTypes caches, by the plain SQL text of a statement shape, the parameter types the server
 	// described for it (see describeParamTypes).
 	paramTypesMu sync.Mutex
-	paramTypes   map[string][]string
+	paramTypes   map[string]*paramShape
 }
 
 // NewStmtCache creates a new 16-shard two-tier adaptive statement cache.

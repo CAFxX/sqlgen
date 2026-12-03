@@ -13,6 +13,7 @@ import (
 	"github.com/CAFxX/sqlgen/integration/myq"
 	"github.com/CAFxX/sqlgen/integration/pgq"
 	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen/runtime/rt"
 )
 
 // staleOps is what the schema-change test needs from a generated package.
@@ -264,6 +265,60 @@ func TestRealEngineWireParamTypesSurviveASchemaChange(t *testing.T) {
 			if err := db.QueryRow("SELECT score FROM sg_items WHERE id = 2").Scan(&got); err != nil || got != 3_000_000_000 {
 				t.Fatalf("%s: score = %d, %v", name, got, err)
 			}
+		}
+	})
+}
+
+// A statement that commits and then fails with the error of a stale statement was executed: it must not be
+// run again, whether the call is prepared or not.
+func TestRealEngineProcedureFailingAfterCommitRunsOnce(t *testing.T) {
+	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
+		if !e.isPG() {
+			t.Skip("PL/pgSQL transaction control")
+		}
+		ctx := ctxT(t)
+		drop := func() {
+			_, _ = db.Exec("DROP PROCEDURE IF EXISTS sg_once_p")
+			_, _ = db.Exec("DROP TABLE IF EXISTS sg_once")
+			_, _ = db.Exec("DROP TABLE IF EXISTS sg_once_fail")
+		}
+		drop()
+		t.Cleanup(drop)
+		mustExec(t, db, "CREATE TABLE sg_once (n INT)")
+		mustExec(t, db, "CREATE TABLE sg_once_fail (fail BOOL)")
+		mustExec(t, db, "INSERT INTO sg_once_fail VALUES (false)")
+		want := 0
+		for _, raise := range []string{"ERRCODE = '26000', MESSAGE = 'gone'", "ERRCODE = '0A000', MESSAGE = 'cached plan must not change result type'"} {
+			mustExec(t, db, "DROP PROCEDURE IF EXISTS sg_once_p")
+			mustExec(t, db, "CREATE PROCEDURE sg_once_p() LANGUAGE plpgsql AS $$ BEGIN "+
+				"IF (SELECT fail FROM sg_once_fail) THEN INSERT INTO sg_once VALUES (1); COMMIT; RAISE EXCEPTION USING "+raise+"; END IF; END $$")
+			// without arguments pgx runs an unprepared call in the simple protocol, which CockroachDB lets commit
+			cache := rt.NewStmtCache()
+			desc := &rt.QueryDescriptor{StmtID: 990, StmtVerb: rt.VerbOther, StaticSQL: "CALL sg_once_p()", Segments: []string{"CALL sg_once_p()"}}
+			for _, prepared := range []bool{false, true} {
+				call := func() error {
+					_, err := cache.Exec(ctx, db, nil, prepared, rt.MakeVariantKey(990, 0, 0, 0), 990, 0, 0, nil, rt.DialectDollar, desc, &rt.RenderInput{})
+					return err
+				}
+				mustExec(t, db, "UPDATE sg_once_fail SET fail = false")
+				for i := 0; i < 6; i++ {
+					if err := call(); err != nil {
+						t.Fatalf("warm-up: %v", err)
+					}
+				}
+				mustExec(t, db, "UPDATE sg_once_fail SET fail = true")
+				err := call()
+				if err == nil {
+					t.Fatalf("%s prepared=%v: no error", raise, prepared)
+				}
+				var got int
+				if qerr := db.QueryRow("SELECT COUNT(*) FROM sg_once").Scan(&got); qerr != nil || got > want+1 {
+					t.Fatalf("%s prepared=%v: one failing call (%v) left %d rows, there were %d (%v)", raise, prepared, err, got, want, qerr)
+				}
+				t.Logf("prepared=%v: %d row(s) added, %v", prepared, got-want, err)
+				want = got
+			}
+			_ = cache.Close()
 		}
 	})
 }

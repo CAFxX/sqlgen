@@ -14,24 +14,38 @@ import (
 	"strings"
 )
 
-// isStaleStatement reports whether err says that the server rejected a stale statement before running it.
-// An error raised inside a function (it has a context) is not one: the statement did start.
-func isStaleStatement(err error) bool {
+// staleRoutines names, per SQLSTATE of a stale statement, the PostgreSQL routines that raise it while
+// looking a statement or its plan up, before anything of it runs.
+var staleRoutines = map[string][]string{
+	"0A000": {"RevalidateCachedQuery"},                       // the plan cache: the result type changed
+	"26000": {"FetchPreparedStatement", "exec_bind_message"}, // the prepared statement is gone
+}
+
+// staleStatement classifies err. stale: it looks like the complaint about a stale statement (the SQLSTATE,
+// and for 0A000, which covers many things, the plan cache's own), so that the statement is not to be used
+// again. unexecuted: it also proves that the server rejected the statement before running it, which takes
+// the routine that raised it. The code and message alone do not: a procedure that committed some work may
+// raise them (CockroachDB reports nothing that tells the two apart). An error raised inside a function (it
+// has a context) is neither: the statement did start.
+func staleStatement(err error) (stale, unexecuted bool) {
 	var st interface{ SQLState() string }
 	if !errors.As(err, &st) {
-		return false
+		return false, false
 	}
-	switch st.SQLState() {
-	case "26000": // invalid_sql_statement_name
-	case "0A000": // feature_not_supported covers many things: only the plan cache's own complaint
-		if errorField(st, "Routine") != "RevalidateCachedQuery" && // not translated, unlike the message
-			!strings.Contains(err.Error(), "cached plan must not change result type") {
-			return false
-		}
-	default:
-		return false
+	state := st.SQLState()
+	routines, ok := staleRoutines[state]
+	if !ok || errorField(st, "Where") != "" {
+		return false, false
 	}
-	return errorField(st, "Where") == ""
+	unexecuted = slices.Contains(routines, errorField(st, "Routine")) // unlike the message, never translated
+	stale = unexecuted || state == "26000" || strings.Contains(err.Error(), "cached plan must not change result type")
+	return stale, unexecuted
+}
+
+// isRejectedUnexecuted reports whether err proves that a stale statement was rejected before running.
+func isRejectedUnexecuted(err error) bool {
+	_, unexecuted := staleStatement(err)
+	return unexecuted
 }
 
 // errorField returns the string field name of the driver error e (pgconn.PgError, pq.Error: types the
@@ -67,11 +81,12 @@ func unplannedText(text string) string {
 
 // replaceStale deals with err, the failure of the statement variant key, run as text (the prepared statement
 // ms, or unprepared when ms is nil). When err says the statement is stale, its prepared statement is evicted,
-// the variant gets a new text and every cached parameter description is dropped. Outside a transaction it
-// returns that text: nothing ran, and the call is to be made again with it, once. In a transaction (tc) the
-// error is the caller's; tc lets go of the stale statement.
+// the variant gets a new text and every cached parameter description is dropped. Outside a transaction, and
+// when err proves that nothing ran, it returns that text: the call is to be made again with it, once.
+// Otherwise the error is the caller's; a transaction (tc) lets go of the stale statement.
 func (c *StmtCache) replaceStale(tc *TxStmtCache, key VariantKey, ms *ManagedStmt, text string, err error) (string, bool) {
-	if c == nil || c.closed.Load() || !isStaleStatement(err) {
+	stale, unexecuted := staleStatement(err)
+	if c == nil || c.closed.Load() || !stale {
 		return "", false
 	}
 	if ms != nil {
@@ -109,7 +124,7 @@ func (c *StmtCache) replaceStale(tc *TxStmtCache, key VariantKey, ms *ManagedStm
 		tc.forget(ms)
 		return "", false
 	}
-	return next, true
+	return next, unexecuted
 }
 
 // forget releases tc's hold on the stale statement ms, so that it can be closed before the transaction ends
