@@ -713,7 +713,7 @@ func GetItemWhere(f *runtime.RowFuture[Item]) GetItemConds {
 //
 //	score >= ?
 func (fut GetItemConds) ScoreAtLeast(minParam int64) runtime.PipelineCond {
-	return runtime.PipelineCond(fut.f.CondOf(descGetItem, "score >= ?", minParam))
+	return runtime.PipelineCond(fut.f.CondOf(descGetItem, "score >= \x00", minParam))
 }
 
 // ScoreAbove is true when the operation returned its row and the SQL below holds for it
@@ -723,7 +723,7 @@ func (fut GetItemConds) ScoreAtLeast(minParam int64) runtime.PipelineCond {
 //
 //	score > ?
 func (fut GetItemConds) ScoreAbove(minParam int64) runtime.PipelineCond {
-	return runtime.PipelineCond(fut.f.CondOf(descGetItem, "score > ?", minParam))
+	return runtime.PipelineCond(fut.f.CondOf(descGetItem, "score > \x00", minParam))
 }
 
 // ScoreBelow is true when the operation returned its row and the SQL below holds for it
@@ -733,7 +733,7 @@ func (fut GetItemConds) ScoreAbove(minParam int64) runtime.PipelineCond {
 //
 //	score < ?
 func (fut GetItemConds) ScoreBelow(maxParam int64) runtime.PipelineCond {
-	return runtime.PipelineCond(fut.f.CondOf(descGetItem, "score < ?", maxParam))
+	return runtime.PipelineCond(fut.f.CondOf(descGetItem, "score < \x00", maxParam))
 }
 
 // ScoreNot is true when the operation returned its row and the SQL below holds for it
@@ -743,7 +743,7 @@ func (fut GetItemConds) ScoreBelow(maxParam int64) runtime.PipelineCond {
 //
 //	score <> ?
 func (fut GetItemConds) ScoreNot(n int64) runtime.PipelineCond {
-	return runtime.PipelineCond(fut.f.CondOf(descGetItem, "score <> ?", n))
+	return runtime.PipelineCond(fut.f.CondOf(descGetItem, "score <> \x00", n))
 }
 
 // ScoreAtLeast10 is true when the operation returned its row and the SQL below holds for it
@@ -787,7 +787,7 @@ func (fut GetItemConds) ScoreAtLeast21() runtime.PipelineCond {
 //
 //	score >= ?
 func (fut GetItemConds) ScoreAtLeastInt32(minParam int32) runtime.PipelineCond {
-	return runtime.PipelineCond(fut.f.CondOf(descGetItem, "score >= ?", minParam))
+	return runtime.PipelineCond(fut.f.CondOf(descGetItem, "score >= \x00", minParam))
 }
 
 // ScoreAtLeast30 is true when the operation returned its row and the SQL below holds for it
@@ -855,7 +855,7 @@ func (fut GetItemConds) NullIfSeven() runtime.PipelineCond {
 //
 //	score >= ? AND name = ? AND name <> ? AND status <> '?'
 func (fut GetItemConds) ScoreNameOther(minParam int64, name string, other string) runtime.PipelineCond {
-	return runtime.PipelineCond(fut.f.CondOf(descGetItem, "score >= ? AND name = ? AND name <> ? AND status <> '?'", minParam, name, other))
+	return runtime.PipelineCond(fut.f.CondOf(descGetItem, "score >= \x00 AND name = \x00 AND name <> \x00 AND status <> '?'", minParam, name, other))
 }
 
 // QuoteTrap is true when the operation returned its row and the SQL below holds for it
@@ -867,7 +867,7 @@ func (fut GetItemConds) ScoreNameOther(minParam int64, name string, other string
 //
 //	name <> '?' AND name = ? AND score < ?
 func (fut GetItemConds) QuoteTrap(name string, maxParam int64) runtime.PipelineCond {
-	return runtime.PipelineCond(fut.f.CondOf(descGetItem, "name <> '?' AND name = ? AND score < ?", name, maxParam))
+	return runtime.PipelineCond(fut.f.CondOf(descGetItem, "name <> '?' AND name = \x00 AND score < \x00", name, maxParam))
 }
 
 // NameLength is true when the operation returned its row and the SQL below holds for it
@@ -879,7 +879,7 @@ func (fut GetItemConds) QuoteTrap(name string, maxParam int64) runtime.PipelineC
 //
 //	length(name) = ? AND upper(name) LIKE 'N%'
 func (fut GetItemConds) NameLength(n int64) runtime.PipelineCond {
-	return runtime.PipelineCond(fut.f.CondOf(descGetItem, "length(name) = ? AND upper(name) LIKE 'N%'", n))
+	return runtime.PipelineCond(fut.f.CondOf(descGetItem, "length(name) = \x00 AND upper(name) LIKE 'N%'", n))
 }
 
 // GetItemByNameCols selects output columns of GetItemByName: OR the GetItemByNameCol<X> constants together. The zero value
@@ -1354,7 +1354,7 @@ func ItemsByIDsWhere(f *runtime.SliceFuture[Item]) ItemsByIDsConds {
 //
 //	score >= ?
 func (fut ItemsByIDsConds) ScoreAtLeast(minParam int64) runtime.PipelineCond {
-	return runtime.PipelineCond(fut.f.CondOf(descItemsByIDs, "score >= ?", minParam))
+	return runtime.PipelineCond(fut.f.CondOf(descItemsByIDs, "score >= \x00", minParam))
 }
 
 // ScoreAbove is true when the operation returned at least one row and the SQL below holds for every row
@@ -1364,7 +1364,7 @@ func (fut ItemsByIDsConds) ScoreAtLeast(minParam int64) runtime.PipelineCond {
 //
 //	score > ?
 func (fut ItemsByIDsConds) ScoreAbove(minParam int64) runtime.PipelineCond {
-	return runtime.PipelineCond(fut.f.CondOf(descItemsByIDs, "score > ?", minParam))
+	return runtime.PipelineCond(fut.f.CondOf(descItemsByIDs, "score > \x00", minParam))
 }
 
 // ScoreBelow is true when the operation returned at least one row and the SQL below holds for every row
@@ -1374,7 +1374,7 @@ func (fut ItemsByIDsConds) ScoreAbove(minParam int64) runtime.PipelineCond {
 //
 //	score < ?
 func (fut ItemsByIDsConds) ScoreBelow(maxParam int64) runtime.PipelineCond {
-	return runtime.PipelineCond(fut.f.CondOf(descItemsByIDs, "score < ?", maxParam))
+	return runtime.PipelineCond(fut.f.CondOf(descItemsByIDs, "score < \x00", maxParam))
 }
 
 // ScoreNot is true when the operation returned at least one row and the SQL below holds for every row
@@ -1384,7 +1384,7 @@ func (fut ItemsByIDsConds) ScoreBelow(maxParam int64) runtime.PipelineCond {
 //
 //	score <> ?
 func (fut ItemsByIDsConds) ScoreNot(n int64) runtime.PipelineCond {
-	return runtime.PipelineCond(fut.f.CondOf(descItemsByIDs, "score <> ?", n))
+	return runtime.PipelineCond(fut.f.CondOf(descItemsByIDs, "score <> \x00", n))
 }
 
 // ScoreAtLeast10 is true when the operation returned at least one row and the SQL below holds for every row
@@ -1428,7 +1428,7 @@ func (fut ItemsByIDsConds) ScoreAtLeast21() runtime.PipelineCond {
 //
 //	score >= ?
 func (fut ItemsByIDsConds) ScoreAtLeastInt32(minParam int32) runtime.PipelineCond {
-	return runtime.PipelineCond(fut.f.CondOf(descItemsByIDs, "score >= ?", minParam))
+	return runtime.PipelineCond(fut.f.CondOf(descItemsByIDs, "score >= \x00", minParam))
 }
 
 // ScoreAtLeast30 is true when the operation returned at least one row and the SQL below holds for every row
@@ -1496,7 +1496,7 @@ func (fut ItemsByIDsConds) NullIfSeven() runtime.PipelineCond {
 //
 //	score >= ? AND name = ? AND name <> ? AND status <> '?'
 func (fut ItemsByIDsConds) ScoreNameOther(minParam int64, name string, other string) runtime.PipelineCond {
-	return runtime.PipelineCond(fut.f.CondOf(descItemsByIDs, "score >= ? AND name = ? AND name <> ? AND status <> '?'", minParam, name, other))
+	return runtime.PipelineCond(fut.f.CondOf(descItemsByIDs, "score >= \x00 AND name = \x00 AND name <> \x00 AND status <> '?'", minParam, name, other))
 }
 
 // QuoteTrap is true when the operation returned at least one row and the SQL below holds for every row
@@ -1508,7 +1508,7 @@ func (fut ItemsByIDsConds) ScoreNameOther(minParam int64, name string, other str
 //
 //	name <> '?' AND name = ? AND score < ?
 func (fut ItemsByIDsConds) QuoteTrap(name string, maxParam int64) runtime.PipelineCond {
-	return runtime.PipelineCond(fut.f.CondOf(descItemsByIDs, "name <> '?' AND name = ? AND score < ?", name, maxParam))
+	return runtime.PipelineCond(fut.f.CondOf(descItemsByIDs, "name <> '?' AND name = \x00 AND score < \x00", name, maxParam))
 }
 
 // NameLength is true when the operation returned at least one row and the SQL below holds for every row
@@ -1520,7 +1520,7 @@ func (fut ItemsByIDsConds) QuoteTrap(name string, maxParam int64) runtime.Pipeli
 //
 //	length(name) = ? AND upper(name) LIKE 'N%'
 func (fut ItemsByIDsConds) NameLength(n int64) runtime.PipelineCond {
-	return runtime.PipelineCond(fut.f.CondOf(descItemsByIDs, "length(name) = ? AND upper(name) LIKE 'N%'", n))
+	return runtime.PipelineCond(fut.f.CondOf(descItemsByIDs, "length(name) = \x00 AND upper(name) LIKE 'N%'", n))
 }
 
 // SearchItemsCols selects output columns of SearchItems: OR the SearchItemsCol<X> constants together. The zero value
@@ -2030,7 +2030,7 @@ func PageItemsWhere(f *runtime.SliceFuture[PagedItem]) PageItemsConds {
 //
 //	score >= ?
 func (fut PageItemsConds) ScoreAtLeast(minParam int64) runtime.PipelineCond {
-	return runtime.PipelineCond(fut.f.CondOf(descPageItems, "score >= ?", minParam))
+	return runtime.PipelineCond(fut.f.CondOf(descPageItems, "score >= \x00", minParam))
 }
 
 // ScoreAbove is true when the operation returned at least one row and the SQL below holds for every row
@@ -2040,7 +2040,7 @@ func (fut PageItemsConds) ScoreAtLeast(minParam int64) runtime.PipelineCond {
 //
 //	score > ?
 func (fut PageItemsConds) ScoreAbove(minParam int64) runtime.PipelineCond {
-	return runtime.PipelineCond(fut.f.CondOf(descPageItems, "score > ?", minParam))
+	return runtime.PipelineCond(fut.f.CondOf(descPageItems, "score > \x00", minParam))
 }
 
 // ScoreBelow is true when the operation returned at least one row and the SQL below holds for every row
@@ -2050,7 +2050,7 @@ func (fut PageItemsConds) ScoreAbove(minParam int64) runtime.PipelineCond {
 //
 //	score < ?
 func (fut PageItemsConds) ScoreBelow(maxParam int64) runtime.PipelineCond {
-	return runtime.PipelineCond(fut.f.CondOf(descPageItems, "score < ?", maxParam))
+	return runtime.PipelineCond(fut.f.CondOf(descPageItems, "score < \x00", maxParam))
 }
 
 // ScoreNot is true when the operation returned at least one row and the SQL below holds for every row
@@ -2060,7 +2060,7 @@ func (fut PageItemsConds) ScoreBelow(maxParam int64) runtime.PipelineCond {
 //
 //	score <> ?
 func (fut PageItemsConds) ScoreNot(n int64) runtime.PipelineCond {
-	return runtime.PipelineCond(fut.f.CondOf(descPageItems, "score <> ?", n))
+	return runtime.PipelineCond(fut.f.CondOf(descPageItems, "score <> \x00", n))
 }
 
 // ScoreAtLeast10 is true when the operation returned at least one row and the SQL below holds for every row
@@ -2104,7 +2104,7 @@ func (fut PageItemsConds) ScoreAtLeast21() runtime.PipelineCond {
 //
 //	score >= ?
 func (fut PageItemsConds) ScoreAtLeastInt32(minParam int32) runtime.PipelineCond {
-	return runtime.PipelineCond(fut.f.CondOf(descPageItems, "score >= ?", minParam))
+	return runtime.PipelineCond(fut.f.CondOf(descPageItems, "score >= \x00", minParam))
 }
 
 // ScoreAtLeast30 is true when the operation returned at least one row and the SQL below holds for every row
@@ -2172,7 +2172,7 @@ func (fut PageItemsConds) NullIfSeven() runtime.PipelineCond {
 //
 //	score >= ? AND name = ? AND name <> ? AND status <> '?'
 func (fut PageItemsConds) ScoreNameOther(minParam int64, name string, other string) runtime.PipelineCond {
-	return runtime.PipelineCond(fut.f.CondOf(descPageItems, "score >= ? AND name = ? AND name <> ? AND status <> '?'", minParam, name, other))
+	return runtime.PipelineCond(fut.f.CondOf(descPageItems, "score >= \x00 AND name = \x00 AND name <> \x00 AND status <> '?'", minParam, name, other))
 }
 
 // QuoteTrap is true when the operation returned at least one row and the SQL below holds for every row
@@ -2184,7 +2184,7 @@ func (fut PageItemsConds) ScoreNameOther(minParam int64, name string, other stri
 //
 //	name <> '?' AND name = ? AND score < ?
 func (fut PageItemsConds) QuoteTrap(name string, maxParam int64) runtime.PipelineCond {
-	return runtime.PipelineCond(fut.f.CondOf(descPageItems, "name <> '?' AND name = ? AND score < ?", name, maxParam))
+	return runtime.PipelineCond(fut.f.CondOf(descPageItems, "name <> '?' AND name = \x00 AND score < \x00", name, maxParam))
 }
 
 // NameLength is true when the operation returned at least one row and the SQL below holds for every row
@@ -2196,7 +2196,7 @@ func (fut PageItemsConds) QuoteTrap(name string, maxParam int64) runtime.Pipelin
 //
 //	length(name) = ? AND upper(name) LIKE 'N%'
 func (fut PageItemsConds) NameLength(n int64) runtime.PipelineCond {
-	return runtime.PipelineCond(fut.f.CondOf(descPageItems, "length(name) = ? AND upper(name) LIKE 'N%'", n))
+	return runtime.PipelineCond(fut.f.CondOf(descPageItems, "length(name) = \x00 AND upper(name) LIKE 'N%'", n))
 }
 
 // WideRowsCols selects output columns of WideRows: OR the WideRowsCol<X> constants together. The zero value
@@ -4040,7 +4040,7 @@ func BumpScoresReturningWhere(f *runtime.SliceFuture[Written]) BumpScoresReturni
 //
 //	score >= ?
 func (fut BumpScoresReturningConds) ScoreAtLeast(minParam int64) runtime.PipelineCond {
-	return runtime.PipelineCond(fut.f.CondOf(descBumpScoresReturning, "score >= ?", minParam))
+	return runtime.PipelineCond(fut.f.CondOf(descBumpScoresReturning, "score >= \x00", minParam))
 }
 
 // ScoreAbove is true when the operation returned at least one row and the SQL below holds for every row
@@ -4050,7 +4050,7 @@ func (fut BumpScoresReturningConds) ScoreAtLeast(minParam int64) runtime.Pipelin
 //
 //	score > ?
 func (fut BumpScoresReturningConds) ScoreAbove(minParam int64) runtime.PipelineCond {
-	return runtime.PipelineCond(fut.f.CondOf(descBumpScoresReturning, "score > ?", minParam))
+	return runtime.PipelineCond(fut.f.CondOf(descBumpScoresReturning, "score > \x00", minParam))
 }
 
 // DeleteReturningCols selects output columns of DeleteReturning: OR the DeleteReturningCol<X> constants together. The zero value
@@ -4377,7 +4377,7 @@ func DeleteReturningWhere(f *runtime.SliceFuture[Written]) DeleteReturningConds 
 //
 //	score >= ?
 func (fut DeleteReturningConds) ScoreAtLeast(minParam int64) runtime.PipelineCond {
-	return runtime.PipelineCond(fut.f.CondOf(descDeleteReturning, "score >= ?", minParam))
+	return runtime.PipelineCond(fut.f.CondOf(descDeleteReturning, "score >= \x00", minParam))
 }
 
 // ScoreAbove is true when the operation returned at least one row and the SQL below holds for every row
@@ -4387,7 +4387,7 @@ func (fut DeleteReturningConds) ScoreAtLeast(minParam int64) runtime.PipelineCon
 //
 //	score > ?
 func (fut DeleteReturningConds) ScoreAbove(minParam int64) runtime.PipelineCond {
-	return runtime.PipelineCond(fut.f.CondOf(descDeleteReturning, "score > ?", minParam))
+	return runtime.PipelineCond(fut.f.CondOf(descDeleteReturning, "score > \x00", minParam))
 }
 
 type paramsCountOrgItems struct {

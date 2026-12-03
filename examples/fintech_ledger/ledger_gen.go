@@ -401,7 +401,7 @@ func (fut GetAccountConds) Frozen() runtime.PipelineCond {
 //
 //	balance_cents >= ?
 func (fut GetAccountConds) Covers(amountCents int64) runtime.PipelineCond {
-	return runtime.PipelineCond(fut.f.CondOf(descGetAccount, "balance_cents >= ?", amountCents))
+	return runtime.PipelineCond(fut.f.CondOf(descGetAccount, "balance_cents >= \x00", amountCents))
 }
 
 // CanDebit is true when the operation returned its row and the SQL below holds for it
@@ -413,7 +413,7 @@ func (fut GetAccountConds) Covers(amountCents int64) runtime.PipelineCond {
 //
 //	status = 'active' AND currency = ? AND balance_cents >= ?
 func (fut GetAccountConds) CanDebit(currency string, amountCents int64) runtime.PipelineCond {
-	return runtime.PipelineCond(fut.f.CondOf(descGetAccount, "status = 'active' AND currency = ? AND balance_cents >= ?", currency, amountCents))
+	return runtime.PipelineCond(fut.f.CondOf(descGetAccount, "status = 'active' AND currency = \x00 AND balance_cents >= \x00", currency, amountCents))
 }
 
 // CanCredit is true when the operation returned its row and the SQL below holds for it
@@ -425,7 +425,7 @@ func (fut GetAccountConds) CanDebit(currency string, amountCents int64) runtime.
 //
 //	status = 'active' AND currency = ? AND balance_cents <= 9223372036854775807 - ?
 func (fut GetAccountConds) CanCredit(currency string, amountCents int64) runtime.PipelineCond {
-	return runtime.PipelineCond(fut.f.CondOf(descGetAccount, "status = 'active' AND currency = ? AND balance_cents <= 9223372036854775807 - ?", currency, amountCents))
+	return runtime.PipelineCond(fut.f.CondOf(descGetAccount, "status = 'active' AND currency = \x00 AND balance_cents <= 9223372036854775807 - \x00", currency, amountCents))
 }
 
 type paramsTotalSupplyByOrg struct {

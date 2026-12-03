@@ -356,7 +356,7 @@ func TestMySQLShapeMatrix(t *testing.T) {
 			return a, []ProducedCond{{CondID: 7, Cond: b}, {CondID: 8, Cond: c}}
 		}},
 		"colpred": {pred: true, build: func(self *PipelineOp) (*PipelineCond, []ProducedCond) {
-			self.Input.ColPreds = []ColPred{{SQL: "score > ? AND name <> ?", Args: []any{int64(1), "it's"}}}
+			self.Input.ColPreds = []ColPred{{SQL: markPred("score > ? AND name <> ?"), Args: []any{int64(1), "it's"}}}
 			self.colFail = make([]bool, 1)
 			return &PipelineCond{kind: CondColPred, op: self, col: 1}, nil
 		}},
@@ -617,7 +617,7 @@ func TestMySQLGoldenShapes(t *testing.T) {
 	t.Run("a column condition folds the WhereCol column over the rows the select returns", func(t *testing.T) {
 		ops := []PipelineOp{mkOp(descs["select"], []BranchGate{{CondID: 9, WantTrue: true}}, OpDecorators{AssertRows: -1})}
 		ops[0].Args = []any{int64(5)}
-		ops[0].Input.ColPreds = []ColPred{{SQL: "score > ?", Args: []any{int64(1)}}}
+		ops[0].Input.ColPreds = []ColPred{{SQL: markPred("score > ?"), Args: []any{int64(1)}}}
 		ops[0].Decorators.ProduceCond = &PipelineCond{kind: CondColPred, op: &ops[0], col: 1}
 		ops[0].Decorators.CondID = 2
 		b, err := RenderMySQLBatch(ops, MySQLRenderOptions{Flavor: fl, InTx: true})
@@ -646,7 +646,7 @@ func TestMySQLWhereColNeedsInExpressionAssignment(t *testing.T) {
 		}
 	}
 	ops := []PipelineOp{mkOp(sel, nil, OpDecorators{AssertRows: -1})}
-	ops[0].Input.ColPreds = []ColPred{{SQL: "score > 1"}}
+	ops[0].Input.ColPreds = []ColPred{{SQL: markPred("score > 1")}}
 	ops[0].Decorators.ProduceCond = &PipelineCond{kind: CondColPred, op: &ops[0], col: 1}
 	ops[0].Decorators.CondID = 2
 	_, err := RenderMySQLBatch(ops, MySQLRenderOptions{Flavor: &MySQLFlavor{}, InTx: true})
@@ -691,7 +691,7 @@ func TestMySQLReturning(t *testing.T) {
 	})
 	t.Run("a column condition over it is not applicable", func(t *testing.T) {
 		ops := mk(OpDecorators{AssertRows: -1})
-		ops[0].Input.ColPreds = []ColPred{{SQL: "id > 1"}}
+		ops[0].Input.ColPreds = []ColPred{{SQL: markPred("id > 1")}}
 		ops[0].Decorators.ProduceCond = &PipelineCond{kind: CondColPred, op: &ops[0], col: 1}
 		_, err := RenderMySQLBatch(ops, MySQLRenderOptions{Flavor: &MySQLFlavor{Returning: true}, InTx: true})
 		if !errors.Is(err, ErrWireNotApplicable) {
@@ -858,7 +858,7 @@ func FuzzEstimateMySQLOpBytesUpperBound(f *testing.F) {
 			if sd.desc.StmtVerb == VerbSelect {
 				// WhereCol columns with inlined arguments (and placeholders in text, which bind NULL)
 				k := int(nArgsRaw)
-				op.Input.ColPreds = []ColPred{{SQL: text + " = ?", Args: []any{pool[k%len(pool)]}}, {SQL: "? <> ?", Args: []any{pool[(k+1)%len(pool)], pool[(k+2)%len(pool)]}}}
+				op.Input.ColPreds = []ColPred{{SQL: markPred(text + " = ?"), Args: []any{pool[k%len(pool)]}}, {SQL: markPred("? <> ?"), Args: []any{pool[(k+1)%len(pool)], pool[(k+2)%len(pool)]}}}
 				op.colFail = make([]bool, 2)
 				op.Decorators.ProduceCond, op.Decorators.CondID = &PipelineCond{kind: CondOr, left: &PipelineCond{kind: CondColPred, op: &op, col: 1},
 					right: &PipelineCond{kind: CondAnd, left: leaf, right: &PipelineCond{kind: CondColPred, op: &op, col: 2}}}, 4

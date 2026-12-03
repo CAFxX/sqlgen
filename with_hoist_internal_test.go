@@ -76,7 +76,7 @@ func TestAnalyzeWith(t *testing.T) {
 			}
 			// "^" splits the text into segments; the cut offsets are relative to the segment that holds them
 			segs = strings.Split(sql, "^")
-			got := analyzeWith(segs)
+			got := analyzeWith(lexerFor("postgres"), segs)
 			if got.dataMod != tc.dataMod || got.hoistable != tc.cut {
 				t.Fatalf("analyzeWith(%q) = %+v, want dataMod=%v hoistable=%v", sql, got, tc.dataMod, tc.cut)
 			}

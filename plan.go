@@ -416,7 +416,7 @@ func renderPlan(cs *compiledStmt, desc *rt.QueryDescriptor, in rt.RenderInput, s
 		return r
 	}
 	// The condition's column and its arguments, where the sequential path puts them.
-	pred := rt.ColPred{SQL: cond.SQL}
+	pred := rt.ColPred{SQL: cond.Marked}
 	for _, a := range cond.Args {
 		p := cond.Params[a]
 		pred.Args = append(pred.Args, plan.Arg{Name: ":" + p.RawName, GoType: p.GoType})

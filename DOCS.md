@@ -141,9 +141,10 @@ statements:
     conds:                                      # Optional, "one" / "many" only: named conditions on the returned row(s), for pipeline If (section 3.4, "Conditions on a statement's rows")
       - name: Frozen                            # Exported Go identifier, unique in the statement (required)
         doc: The account is frozen.             # Optional free text: the Go doc comment of the generated method
-        sql: status = 'frozen'                  # One boolean SQL expression, in the scope of the output column list (required)
-      - name: Above
-        sql: balance > :floor:int64             # its own parameters are typed inline, like any other
+        sql: "status = 'frozen'"                # One boolean SQL expression, in the scope of the output column list (required)
+      - name: Above                             # its own parameters are typed inline, like any other
+        sql: |
+          balance > :floor:int64
 ```
 
 `doc:` is the statement's documentation, free text (a YAML `|` block for several lines). The generator writes it, trimmed, as the Go doc comment of every method the statement generates: the `*Queries` method and its `Seq` / `Stream` / `StreamSeq` forms, the `Pipeline` method and the `<Name>Query` constructor (the variants add a first line saying which form they are). A package that re-exports a statement therefore keeps its documentation without writing a forwarding method for it, and the text lives with the SQL it describes. A statement without `doc:` gets no comment on its own methods, as before; `sqlgen-verify` ignores the key.
@@ -154,16 +155,33 @@ Statement names are exported Go identifiers: `name: getAccount` is rejected at g
 
 > **Strict YAML Validation**: `sqlgen` decodes `sqlgen.yaml` with `KnownFields(true)`. Unknown keys at any level, empty YAML files, or trailing YAML documents produce an immediate compile-time error. Every type is declared inline in the SQL, a condition's parameters included (`:floor:int64` in the `sql:` of a `conds:` entry): there are no `params:` / `columns:` lists, and no `version:` or `runtime_import:` keys. A removed key is reported together with the key that replaces it.
 
-> **Write `sql:` as a block scalar (`sql: |`).** A plain (unquoted) YAML scalar may not contain `: ` or ` #` and may not start with an indicator (`{`, `[`, `*`, `&`, `!`, `'`, `"`, ...): a `{?Flag: ...}` block contains `: `, ` #` starts a YAML comment that silently truncates the SQL, and a multi-line plain scalar is folded into one line, so a `-- comment` line would swallow the rest of the statement. A one-line plain `sql:` works only when it avoids all of these; `sql: |` (a literal block) passes the text through verbatim.
+> **Write `sql:` as a block scalar (`sql: |`).** YAML reads the value before `sqlgen` does, and some of its forms lose or move text: in a plain (unquoted) scalar ` #` starts a YAML comment that drops the rest of the SQL, and a folded block (`sql: >`) or a plain or quoted scalar over several lines is joined into one line, so a `-- comment` would swallow the lines after it. Every such `sql:` (of a statement or of a condition, wherever an anchor or a merge key puts it) is a generate-time error naming its line: a plain scalar followed by anything on its line or by a comment line indented deeper than its key (YAML drops it), and every folded or multi-line one that is not a literal block. `sql: |` (a literal block) passes the text through verbatim; a plain or quoted scalar on one line is accepted (a plain one may not contain `: ` and may not start with an indicator such as `{`, `[`, `*`, `&`, `!`, `'`, `"`).
 
 #### Placeholders are generated, never hand-written
 
 Write parameters as `:name:type` and let `sqlgen` emit the engine's placeholders. A hand-written placeholder would collide with the generated numbering and arguments, so it is a generate-time error when it can be recognised without ambiguity (placeholder-looking text inside string literals, quoted identifiers, dollar-quoted strings and comments is never flagged):
 - `dialect: postgres` / `cockroachdb` (`$N`): a literal `$1`, `$2`, ... is rejected. A bare `?` is left alone, because PostgreSQL's `jsonb` operators (`?`, `?|`, `?&`) use it.
-- `dialect: mysql` / `mariadb` / `sqlite` (`?`): a literal `?` is rejected (none of these engines has a `?` operator, so outside literals it can only be a placeholder). `$1` text is left alone.
+- `dialect: mysql` / `mariadb` / `sqlite` (`?`): a literal `?` is rejected (none of these engines has a `?` operator, so outside literals it can only be a placeholder). `$1` text is left alone. On SQLite, `@name`, `#name`, `$name` and `:1` are parameters too, and are rejected.
 - A `:name` that is still in the SQL after generation (a parameter reference the scanner did not replace) fails the generation with `unresolved parameter reference :name`, never a syntax error at run time. Literals, quoted identifiers, dollar-quoted strings, comments, `::` casts, `:=` and a colon that follows a name (`arr[lo:hi]`, `name:type`) are not parameter references.
 - Square brackets are an identifier quote on SQLite only (`[total]`: the text inside is not SQL). On PostgreSQL, CockroachDB, MySQL and MariaDB they are the array constructor and subscripts, so a placeholder inside them is a placeholder: `ARRAY[:a, :b]`, `ids = ARRAY[CAST(:root AS bigint)]`, `tags[1] = :tag`.
 - A tuple slice (`:rows:[]T(...)`) expands to a comma-separated list of parenthesised rows, so it is only accepted after `VALUES` or inside `IN (...)`; anywhere else (`WHERE x = :rows:[]T(...)`) is an error.
+
+#### Comments and strings are read as the server reads them
+
+`sqlgen` finds parameters only outside comments, string literals and quoted identifiers, and it reads those as the engine of the `dialect:` does: `:name:type` inside one is text, never a parameter, and one outside them is always a parameter.
+- MySQL / MariaDB (and TiDB): `#` starts a comment, `--` starts one only before a blank or a control character (`1--:x` subtracts), a backslash escapes the next character in `'...'` and `"..."` (which is a string), and `/* */` does not nest.
+- PostgreSQL / CockroachDB: `/* */` nests, `E'...'` has backslash escapes, `$tag$...$tag$` is a string; `#` is an operator.
+- SQLite: `[name]` is a quoted identifier, a backslash is an ordinary character.
+
+Text whose meaning depends on the server's settings or version is a generate-time error that says how to rewrite it, because a setting could make the server see a parameter where `sqlgen` saw text (on the MySQL flavor of the single-round-trip pipeline, which writes values into the SQL, that would be SQL injection):
+- a MySQL string with a backslash before a quote, which ends elsewhere under `NO_BACKSLASH_ESCAPES` (`'it\'s'`: write `'it''s'`) or, for `"..."`, under `ANSI_QUOTES`;
+- a PostgreSQL standard string with a backslash before a quote, which ends elsewhere with `standard_conforming_strings` off (`'C:\'`: write `E'C:\\'`);
+- a MySQL executable comment or optimizer hint (`/*! */`, `/*M! */`, `/*T! */`, `/*+ */`) that holds a quote, a backslash, a comment or a parameter (`/*+ INDEX(t i) */` is fine);
+- a PostgreSQL dollar-quoted string glued to a number (`1$q$...$q$`: put a space before it) or to a word of more than 64 characters;
+- a line comment with a carriage return not followed by a line feed on PostgreSQL / CockroachDB (PostgreSQL ends the comment there, CockroachDB does not);
+- a MySQL `--` followed by a control character other than a tab or a line break (`--\x01`: a comment on MySQL and MariaDB, an operator on TiDB).
+
+The generator then renders every statement the way the runtime does (each optional block on and off, collections, conditions) and reads the result again: the text around a parameter or an optional block must not join into a comment, a string or a quoted identifier (`2 -{?F:- 1}` would become `2 -- 1`, a comment; on MySQL a parameter right next to a quote, a backslash or an `@`, as in `'x':p:string`, would join the inlined value with it; a letter, digit, `_` or `$` right after a parameter, as in `{?F::p:int64}0`, would join it too: `$1` then `0` reads as `$10`). A line comment at the end of a statement is ended with a line break, so what the runtime writes after the statement is never in it.
 
 ### Engine support
 
@@ -1108,7 +1126,7 @@ The `sql` is one expression with these rules:
 - Its parameters are its own, written like any other: `:currency:string` at the first use, `:currency` after. Only plain scalar types are accepted: no slice, tuple, `Arg[T]` (a value forwarded from another operation is not supported in a condition: pass a plain value), `sqlgen.Query`, `sqlgen.Order` / `sqlgen.Seek` or optional block. The method takes one parameter per distinct name, in order of first use.
 - No `;`, no comment (describe the condition in `doc:`), parentheses and quotes balanced. At the top level: no comma, no `SELECT`, `UNION`, `INTERSECT`, `EXCEPT`, `ORDER`, `GROUP`, `HAVING`, `LIMIT`, `OFFSET`, `RETURNING`, `WINDOW`, `VALUES`, `INTO`, `FOR` or `FROM` (a subquery goes in parentheses; `IS DISTINCT FROM` and `WITHIN GROUP` are fine; a column with one of these names is written quoted or qualified), and not a lone number or string.
 - An aggregate (`COUNT`, `SUM`, `MAX`, ...) only on a statement that aggregates (its select list calls one, or it has `GROUP BY` / `HAVING`): on any other statement the added column would collapse the rows the statement returns into one. A subquery in parentheses and a window function (`OVER`) are fine anywhere.
-- No `?` outside quotes, no `$N` and (SQLite) no `@name` or `$name`: values are written `:name:type`. A `$` is accepted only in a PostgreSQL dollar-quoted string. A PostgreSQL `jsonb` operator that is spelled `?` is written with its function form (`jsonb_exists(doc, :key:string)`).
+- No `?` outside quotes on MySQL, MariaDB and SQLite, no `$N` and (SQLite) no `@name` or `$name`: values are written `:name:type`. A `$` is accepted only in a PostgreSQL dollar-quoted string. A PostgreSQL `jsonb` operator spelled `?` is fine: the generator marks where each argument goes, and the runtime never searches the text for `?`.
 - The statement has an output column list to add the column to: a `SELECT` that is neither `DISTINCT` nor a `UNION` / `INTERSECT` / `EXCEPT`, or a `RETURNING` clause. `exec` and `subquery` statements declare none.
 
 Every violation is a generate-time error that names the statement and the condition (the `sqlgen` command adds the configuration file), for example `statement GetAccount: cond "CanDebit": it uses :org_id, a parameter of the statement; a condition cannot (...)` or `statement GetAccount: cond "Late": it names the output alias "total" of Total: write the expression it stands for (SUM(balance_cents))`. A name that is not exported, reserved or declared twice, a statement that is not `one` / `many`, and a result type spelled `<Stmt>Conds` or `<Stmt>Where` (the generated names) are errors too.

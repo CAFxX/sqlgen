@@ -34,7 +34,7 @@ func TestWrappedOrderedSelectCarriesItsSortKeys(t *testing.T) {
 		{"condition", RenderInput{}, OpDecorators{AssertRows: -1, ProduceCond: rows, CondID: 3}, "_r"},
 		{"leaf record", RenderInput{}, OpDecorators{AssertRows: -1, LeafRecs: []ProducedCond{{CondID: 4, Cond: rows}}}, "_r"},
 		{"forwarded value", RenderInput{}, OpDecorators{AssertRows: -1, ValRecs: []ValRec{{ID: 5, Col: "k"}}}, "_r"},
-		{"gated+asserted+colpred", RenderInput{BranchGates: gates, ColPreds: []ColPred{{SQL: "k > ?", Args: []any{1}}}}, OpDecorators{AssertRows: 1}, "_r"},
+		{"gated+asserted+colpred", RenderInput{BranchGates: gates, ColPreds: []ColPred{{SQL: markPred("k > ?"), Args: []any{1}}}}, OpDecorators{AssertRows: 1}, "_r"},
 	}
 	for _, d := range []struct {
 		name, cols, outer string // outer: the wrapper's ORDER BY, with A for its alias
@@ -115,7 +115,7 @@ func TestWireRowScannerDropsTheSortKeys(t *testing.T) {
 	} {
 		op := &PipelineOp{Desc: tc.desc, colFail: make([]bool, tc.preds)}
 		for range tc.preds {
-			op.Input.ColPreds = append(op.Input.ColPreds, ColPred{SQL: "id > 1"})
+			op.Input.ColPreds = append(op.Input.ColPreds, ColPred{SQL: markPred("id > 1")})
 		}
 		rows, err := rowsFromDriverRows(ctx, &mockRows{cfg: &mockDriverConfig{}, cols: tc.cols, data: [][]driver.Value{tc.row}})
 		if err != nil {

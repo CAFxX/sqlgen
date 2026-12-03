@@ -165,6 +165,9 @@ func ParseYAML(data []byte) (Config, error) {
 		}
 		return Config{}, fmt.Errorf("sqlgen: trailing YAML content: %w", err)
 	}
+	if err := checkSQLScalars(data); err != nil {
+		return Config{}, err
+	}
 	return cfg, nil
 }
 
@@ -757,6 +760,7 @@ type compiledStmt struct {
 	MaxRowsPerStmt int
 	IsStatic       bool
 	StaticSQL      string
+	lx             sqlLexer // the lexical reading of the statement's dialect
 	// HasArgs: some parameter is declared :name:Arg[T] (see paramDef.IsArg).
 	HasArgs bool
 	// Dollar: the statement is generated for the $N dialect.
@@ -873,104 +877,20 @@ var projectionTerminators = map[string]bool{
 	"except":    true,
 }
 
-func matchDollarQuoteTag(s string, pos int) (string, bool) {
-	if pos >= len(s) || s[pos] != '$' {
-		return "", false
-	}
-	if pos+1 < len(s) && s[pos+1] == '$' {
-		return "$$", true
-	}
-	if pos+1 >= len(s) || (s[pos+1] >= '0' && s[pos+1] <= '9') || !isIdentStartByte(s[pos+1]) {
-		return "", false
-	}
-	end := pos + 2
-	for end < len(s) && isIdentContByte(s[end]) {
-		end++
-	}
-	if end < len(s) && s[end] == '$' {
-		return s[pos : end+1], true
-	}
-	return "", false
-}
-
-func findConditionalBlockClose(s string, bodyStart int) (int, error) {
-	i := bodyStart
-	for i < len(s) {
-		ch := s[i]
-		if ch == '\'' {
-			i++
-			for i < len(s) {
-				if s[i] == '\'' {
-					if i+1 < len(s) && s[i+1] == '\'' {
-						i += 2
-						continue
-					}
-					i++
-					break
-				}
-				i++
-			}
+// findConditionalBlockClose returns the offset of the '}' that closes the optional block whose body starts
+// at s[bodyStart].
+func findConditionalBlockClose(lx sqlLexer, s string, bodyStart int) (int, error) {
+	for i := bodyStart; i < len(s); {
+		if end, kind, err := lx.token(s, i); err != nil {
+			return -1, fmt.Errorf("inside conditional block: %w", err)
+		} else if kind != tokNone {
+			i = end
 			continue
 		}
-		if ch == '"' {
-			i++
-			for i < len(s) {
-				if s[i] == '"' {
-					if i+1 < len(s) && s[i+1] == '"' {
-						i += 2
-						continue
-					}
-					i++
-					break
-				}
-				i++
-			}
-			continue
-		}
-		if ch == '`' {
-			i++
-			for i < len(s) {
-				if s[i] == '`' {
-					if i+1 < len(s) && s[i+1] == '`' {
-						i += 2
-						continue
-					}
-					i++
-					break
-				}
-				i++
-			}
-			continue
-		}
-		if ch == '$' {
-			if tag, ok := matchDollarQuoteTag(s, i); ok {
-				closeIdx := strings.Index(s[i+len(tag):], tag)
-				if closeIdx < 0 {
-					return -1, errors.New("unclosed dollar-quoted string literal inside conditional block")
-				}
-				i += len(tag) + closeIdx + len(tag)
-				continue
-			}
-		}
-		if ch == '-' && i+1 < len(s) && s[i+1] == '-' {
-			i += 2
-			for i < len(s) && s[i] != '\n' {
-				i++
-			}
-			continue
-		}
-		if ch == '/' && i+1 < len(s) && s[i+1] == '*' {
-			closeIdx := strings.Index(s[i+2:], "*/")
-			if closeIdx < 0 {
-				return -1, errors.New("unclosed block comment inside conditional block")
-			}
-			i += 2 + closeIdx + 2
-			continue
-		}
-		if ch == '{' && i+1 < len(s) && s[i+1] == '?' {
+		if s[i] == '{' && i+1 < len(s) && s[i+1] == '?' {
 			return -1, errors.New("nested conditional {?...} blocks are not allowed")
 		}
-		if ch == '}' {
+		if s[i] == '}' {
 			return i, nil
 		}
 		i++
@@ -978,30 +898,19 @@ func findConditionalBlockClose(s string, bodyStart int) (int, error) {
 	return -1, errors.New("unclosed conditional {?...} block")
 }
 
-func isEndOfProjectionItem(span string, pos int) bool {
+func isEndOfProjectionItem(lx sqlLexer, span string, pos int) bool {
 	i := pos
 	for i < len(span) {
 		if isSpaceByte(span[i]) {
 			i++
 			continue
 		}
-		if span[i] == '-' && i+1 < len(span) && span[i+1] == '-' {
-			i += 2
-			for i < len(span) && span[i] != '\n' {
-				i++
-			}
-			continue
-		}
-		if span[i] == '/' && i+1 < len(span) && span[i+1] == '*' {
-			closeIdx := strings.Index(span[i+2:], "*/")
-			if closeIdx < 0 {
-				return false
-			}
-			i += 2 + closeIdx + 2
+		if end, kind, _ := lx.token(span, i); kind == tokComment {
+			i = end // a comment the statement parser refuses is reported when it gets there
 			continue
 		}
 		if span[i] == '{' && i+1 < len(span) && span[i+1] == '?' {
-			closeBrace, err := findConditionalBlockClose(span, i+2)
+			closeBrace, err := findConditionalBlockClose(lx, span, i+2)
 			if err != nil {
 				return false
 			}
@@ -1122,84 +1031,18 @@ func normalizeScalarOrSliceType(rawType string) (isSlice bool, fullGoType string
 	return false, t, "", nil
 }
 
-func findMatchingParen(s string, openPos int) (int, error) {
+func findMatchingParen(lx sqlLexer, s string, openPos int) (int, error) {
 	depth := 1
-	i := openPos + 1
-	for i < len(s) {
-		ch := s[i]
-		if ch == '\'' {
-			i++
-			for i < len(s) {
-				if s[i] == '\'' {
-					if i+1 < len(s) && s[i+1] == '\'' {
-						i += 2
-						continue
-					}
-					i++
-					break
-				}
-				i++
-			}
+	for i := openPos + 1; i < len(s); {
+		if end, kind, err := lx.token(s, i); err != nil {
+			return -1, fmt.Errorf("inside parentheses: %w", err)
+		} else if kind != tokNone {
+			i = end
 			continue
 		}
-		if ch == '"' {
-			i++
-			for i < len(s) {
-				if s[i] == '"' {
-					if i+1 < len(s) && s[i+1] == '"' {
-						i += 2
-						continue
-					}
-					i++
-					break
-				}
-				i++
-			}
-			continue
-		}
-		if ch == '`' {
-			i++
-			for i < len(s) {
-				if s[i] == '`' {
-					if i+1 < len(s) && s[i+1] == '`' {
-						i += 2
-						continue
-					}
-					i++
-					break
-				}
-				i++
-			}
-			continue
-		}
-		if ch == '$' {
-			if tag, ok := matchDollarQuoteTag(s, i); ok {
-				closeIdx := strings.Index(s[i+len(tag):], tag)
-				if closeIdx < 0 {
-					return -1, errors.New("unclosed dollar-quoted string inside parentheses")
-				}
-				i += len(tag) + closeIdx + len(tag)
-				continue
-			}
-		}
-		if ch == '-' && i+1 < len(s) && s[i+1] == '-' {
-			i += 2
-			for i < len(s) && s[i] != '\n' {
-				i++
-			}
-			continue
-		}
-		if ch == '/' && i+1 < len(s) && s[i+1] == '*' {
-			closeIdx := strings.Index(s[i+2:], "*/")
-			if closeIdx < 0 {
-				return -1, errors.New("unclosed block comment inside parentheses")
-			}
-			i += 2 + closeIdx + 2
-			continue
-		}
-		if ch == '(' {
+		if s[i] == '(' {
 			depth++
-		} else if ch == ')' {
+		} else if s[i] == ')' {
 			depth--
 			if depth == 0 {
 				return i, nil
@@ -1210,7 +1053,7 @@ func findMatchingParen(s string, openPos int) (int, error) {
 	return -1, errors.New("unclosed parenthesis")
 }
 
-func parseTupleBody(structName, body string) (*tupleStructDef, error) {
+func parseTupleBody(lx sqlLexer, structName, body string) (*tupleStructDef, error) {
 	if !isValidGoIdent(structName) {
 		return nil, fmt.Errorf("invalid tuple struct name %q", structName)
 	}
@@ -1228,107 +1071,17 @@ func parseTupleBody(structName, body string) (*tupleStructDef, error) {
 	i := 0
 	for i < len(body) {
 		ch := body[i]
-		if ch == '\'' {
-			start := i
-			i++
-			closed := false
-			for i < len(body) {
-				if body[i] == '\'' {
-					if i+1 < len(body) && body[i+1] == '\'' {
-						i += 2
-						continue
-					}
-					i++
-					closed = true
-					break
-				}
-				i++
-			}
-			if !closed {
-				return nil, errors.New("unclosed single-quoted literal in tuple body")
-			}
-			seg = append(seg, body[start:i]...)
-			continue
-		}
-		if ch == '"' {
-			start := i
-			i++
-			closed := false
-			for i < len(body) {
-				if body[i] == '"' {
-					if i+1 < len(body) && body[i+1] == '"' {
-						i += 2
-						continue
-					}
-					i++
-					closed = true
-					break
-				}
-				i++
-			}
-			if !closed {
-				return nil, errors.New("unclosed double-quoted identifier in tuple body")
-			}
-			seg = append(seg, body[start:i]...)
-			continue
-		}
-		if ch == '`' {
-			start := i
-			i++
-			closed := false
-			for i < len(body) {
-				if body[i] == '`' {
-					if i+1 < len(body) && body[i+1] == '`' {
-						i += 2
-						continue
-					}
-					i++
-					closed = true
-					break
-				}
-				i++
-			}
-			if !closed {
-				return nil, errors.New("unclosed backtick identifier in tuple body")
-			}
-			seg = append(seg, body[start:i]...)
-			continue
-		}
-		if ch == '-' && i+1 < len(body) && body[i+1] == '-' {
-			// Line comment: copied verbatim (SPEC 4.1) and always terminated, so a comment at the very end
-			// of the body cannot swallow the ")" that closes each rendered row.
-			start := i
-			for i < len(body) && body[i] != '\n' {
-				i++
-			}
-			if i < len(body) {
-				i++
-			}
-			seg = append(seg, body[start:i]...)
-			if body[i-1] != '\n' {
+		if end, kind, err := lx.token(body, i); err != nil {
+			return nil, fmt.Errorf("tuple body: %w", err)
+		} else if kind != tokNone {
+			seg = append(seg, body[i:end]...)
+			if kind == tokComment && body[i] != '/' && end == len(body) {
+				// A line comment is copied verbatim (SPEC 4.1) and always terminated, so a comment at the very
+				// end of the body cannot swallow the ")" that closes each rendered row.
 				seg = append(seg, '\n')
 			}
+			i = end
 			continue
-		}
-		if ch == '/' && i+1 < len(body) && body[i+1] == '*' {
-			end := strings.Index(body[i+2:], "*/")
-			if end < 0 {
-				return nil, errors.New("unclosed block comment in tuple body")
-			}
-			seg = append(seg, body[i:i+2+end+2]...)
-			i += 2 + end + 2
-			continue
-		}
-		if ch == '$' {
-			if tag, ok := matchDollarQuoteTag(body, i); ok {
-				end := strings.Index(body[i+len(tag):], tag)
-				if end < 0 {
-					return nil, errors.New("unclosed dollar-quoted string in tuple body")
-				}
-				seg = append(seg, body[i:i+len(tag)+end+len(tag)]...)
-				i += len(tag) + end + len(tag)
-				continue
-			}
 		}
 		if ch == ':' && i+1 < len(body) && (body[i+1] == ':' || body[i+1] == '=') {
 			seg = append(seg, body[i:i+2]...)
@@ -1466,6 +1219,7 @@ type stmtParser struct {
 
 	cs *compiledStmt
 	sd stmtDialect
+	lx sqlLexer
 }
 
 // removeSlotKind removes every slot of kind from blk (top level), joining the segments around it. Only
@@ -1742,90 +1496,19 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 	for i < len(span) {
 		ch := span[i]
 
-		// 1. Single-quoted string literal '...'
-		if ch == '\'' {
-			start := i
-			i++
-			closed := false
-			for i < len(span) {
-				if span[i] == '\'' {
-					if i+1 < len(span) && span[i+1] == '\'' {
-						i += 2
-						continue
-					}
-					i++
-					closed = true
-					break
-				}
-				i++
+		// Comments, string literals and quoted identifiers, read as the server reads them (sqlLexer): copied
+		// through, never searched for parameters.
+		if end, kind, err := p.lx.token(span, i); err != nil {
+			return fmt.Errorf("statement %s: %w", p.spec.Name, err)
+		} else if kind != tokNone {
+			seg = append(seg, span[i:end]...)
+			if kind == tokComment && end == len(span) && span[i] != '/' {
+				// A line comment that ends the text is ended, so that whatever the runtime writes after the
+				// statement (the next statement of a batch, a guard, a wrapper) is not in the comment.
+				seg = append(seg, '\n')
 			}
-			if !closed {
-				return fmt.Errorf("statement %s: unclosed single-quoted string literal", p.spec.Name)
-			}
-			seg = append(seg, span[start:i]...)
+			i = end
 			continue
-		}
-
-		// 2. Double-quoted identifier "..."
-		if ch == '"' {
-			start := i
-			i++
-			closed := false
-			for i < len(span) {
-				if span[i] == '"' {
-					if i+1 < len(span) && span[i+1] == '"' {
-						i += 2
-						continue
-					}
-					i++
-					closed = true
-					break
-				}
-				i++
-			}
-			if !closed {
-				return fmt.Errorf("statement %s: unclosed double-quoted identifier", p.spec.Name)
-			}
-			seg = append(seg, span[start:i]...)
-			continue
-		}
-
-		// 3. Backtick-quoted identifier `...`
-		if ch == '`' {
-			start := i
-			i++
-			closed := false
-			for i < len(span) {
-				if span[i] == '`' {
-					if i+1 < len(span) && span[i+1] == '`' {
-						i += 2
-						continue
-					}
-					i++
-					closed = true
-					break
-				}
-				i++
-			}
-			if !closed {
-				return fmt.Errorf("statement %s: unclosed backtick-quoted identifier", p.spec.Name)
-			}
-			seg = append(seg, span[start:i]...)
-			continue
-		}
-
-		// 4. PostgreSQL dollar-quoted string literal $$...$$ or $tag$...$tag$
-		if ch == '$' {
-			if tag, ok := matchDollarQuoteTag(span, i); ok {
-				closeOffset := strings.Index(span[i+len(tag):], tag)
-				if closeOffset < 0 {
-					return fmt.Errorf("statement %s: unclosed dollar-quoted literal %s", p.spec.Name, tag)
-				}
-				end := i + len(tag) + closeOffset + len(tag)
-				seg = append(seg, span[i:end]...)
-				i = end
-				continue
-			}
 		}
 
 		// A hand-written placeholder would collide with the numbering/arguments sqlgen generates.
@@ -1842,43 +1525,20 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 			if ch == '?' && p.sd.style == rt.DialectQuestion {
 				return fmt.Errorf("statement %s: literal placeholder %q in SQL; sqlgen generates the placeholders itself, bind a value with :name:type instead", p.spec.Name, "?")
 			}
-		}
-
-		// 5. Single-line comment --...\n
-		if ch == '-' && i+1 < len(span) && span[i+1] == '-' {
-			start := i
-			i += 2
-			for i < len(span) && span[i] != '\n' {
-				i++
+			// SQLite also reads @name, #name, $name and :NNN as parameters.
+			if p.sd.family == "sqlite" && i+1 < len(span) && (ch == '@' || ch == '#' || ch == '$' && (i == 0 || !isSQLiteIdChar(span[i-1])) ||
+				ch == ':' && span[i+1] >= '0' && span[i+1] <= '9' && (i == 0 || !isIdentContByte(span[i-1]))) && isSQLiteIdChar(span[i+1]) {
+				j := i + 1
+				for j < len(span) && isSQLiteIdChar(span[j]) {
+					j++
+				}
+				return fmt.Errorf("statement %s: %q is a parameter on SQLite; sqlgen generates the placeholders itself, bind a value with :name:type instead (and quote an identifier that contains such a character)", p.spec.Name, span[i:j])
 			}
-			seg = append(seg, span[start:i]...)
-			continue
 		}
 
-		// 6. Multi-line block comment /*...*/
-		if ch == '/' && i+1 < len(span) && span[i+1] == '*' {
-			closeOffset := strings.Index(span[i+2:], "*/")
-			if closeOffset < 0 {
-				return fmt.Errorf("statement %s: unclosed block comment", p.spec.Name)
-			}
-			end := i + 2 + closeOffset + 2
-			seg = append(seg, span[i:end]...)
-			i = end
-			continue
-		}
-
-		// 7. Brackets. SQLite quotes an identifier as [name] (no escape, no nesting): its text is not SQL. On every
-		// other dialect they are the array constructor and subscripts (ARRAY[:a, :b], col[1], '{1}'::int[]): they
+		// Brackets. SQLite quotes an identifier as [name] (read above as a quoted identifier). On every other
+		// dialect they are the array constructor and subscripts (ARRAY[:a, :b], col[1], '{1}'::int[]): they
 		// only nest, and what is inside them is SQL like any other (a parameter, a string, a cast).
-		if ch == '[' && p.sd.family == "sqlite" {
-			end := strings.IndexByte(span[i+1:], ']')
-			if end < 0 {
-				return fmt.Errorf("statement %s: unclosed bracket-quoted identifier", p.spec.Name)
-			}
-			seg = append(seg, span[i:i+end+2]...)
-			i += end + 2
-			continue
-		}
 		if ch == '[' {
 			p.bracketDepth++
 			seg = append(seg, ch)
@@ -1962,7 +1622,7 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 				return fmt.Errorf("statement %s: expected ':' after conditional flag %q", p.spec.Name, flagName)
 			}
 			bodyStart := flagEnd + 1
-			closeBrace, err := findConditionalBlockClose(span, bodyStart)
+			closeBrace, err := findConditionalBlockClose(p.lx, span, bodyStart)
 			if err != nil {
 				return fmt.Errorf("statement %s: %w", p.spec.Name, err)
 			}
@@ -2142,7 +1802,7 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 									j++
 								}
 								if j < len(span) && span[j] == '(' {
-									if closeParen, err := findMatchingParen(span, j); err == nil {
+									if closeParen, err := findMatchingParen(p.lx, span, j); err == nil {
 										p.distinctOn = true
 										seg = append(seg, span[i:closeParen+1]...)
 										i = closeParen + 1
@@ -2205,7 +1865,7 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 							j++
 						}
 						if j < len(span) && span[j] == '(' {
-							if closeParen, err := findMatchingParen(span, j); err == nil {
+							if closeParen, err := findMatchingParen(p.lx, span, j); err == nil {
 								k := closeParen + 1
 								for k < len(span) && isSpaceByte(span[k]) {
 									k++
@@ -2232,11 +1892,11 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 									stEnd++
 								}
 								if stEnd > stStart && stEnd < len(span) && span[stEnd] == '(' {
-									if closeParen, err := findMatchingParen(span, stEnd); err == nil {
+									if closeParen, err := findMatchingParen(p.lx, span, stEnd); err == nil {
 										tIdent := span[tStart:tEnd]
 										structName := span[stStart:stEnd]
 										tupleBody := span[stEnd+1 : closeParen]
-										td, err := parseTupleBody(structName, tupleBody)
+										td, err := parseTupleBody(p.lx, structName, tupleBody)
 										if err != nil {
 											return fmt.Errorf("statement %s: %w", p.spec.Name, err)
 										}
@@ -2277,7 +1937,7 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 			if !hasLeadingColon {
 				// Without a leading ':' the annotation can only declare an output column: the last thing in a
 				// top-level SELECT / RETURNING item, as in "col:Type" or "expr AS alias:Type".
-				if !(p.inProjection && p.parenDepth == 0 && p.bracketDepth == 0 && isEndOfProjectionItem(span, nextPos)) {
+				if !(p.inProjection && p.parenDepth == 0 && p.bracketDepth == 0 && isEndOfProjectionItem(p.lx, span, nextPos)) {
 					return fmt.Errorf("statement %s: %s:%s is not an output column (\"col:Type\" declares one only at the end of a top-level SELECT/RETURNING item); declare a parameter with a leading colon: :%s:%s", p.spec.Name, ident, goType, ident, goType)
 				}
 				seg = append(seg, ident...)
@@ -2303,12 +1963,12 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 			if strings.HasPrefix(rhs, "[]") && nextPos < len(span) && span[nextPos] == '(' && isIdentStartByte(span[rhsStart+2]) && !strings.Contains(goType, ".") {
 				structName := goType[2:]
 				stEnd := nextPos
-				closeParen, err := findMatchingParen(span, stEnd)
+				closeParen, err := findMatchingParen(p.lx, span, stEnd)
 				if err != nil {
 					return fmt.Errorf("statement %s tuple %s: %w", p.spec.Name, ident, err)
 				}
 				tupleBody := span[stEnd+1 : closeParen]
-				td, err := parseTupleBody(structName, tupleBody)
+				td, err := parseTupleBody(p.lx, structName, tupleBody)
 				if err != nil {
 					return fmt.Errorf("statement %s: %w", p.spec.Name, err)
 				}
@@ -2331,7 +1991,7 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 			// Order directive ":name:sqlgen.Order(col1, col2, ...)".
 			if strings.HasPrefix(rhs, "sqlgen.Order(") {
 				openParen := rhsStart + len("sqlgen.Order")
-				closeParen, err := findMatchingParen(span, openParen)
+				closeParen, err := findMatchingParen(p.lx, span, openParen)
 				if err != nil {
 					return fmt.Errorf("statement %s Order directive: %w", p.spec.Name, err)
 				}
@@ -2566,6 +2226,7 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 	}
 
 	cs := &compiledStmt{
+		lx:             lexerFor(sd.family),
 		ID:             id,
 		Name:           spec.Name,
 		Doc:            normalizeDoc(spec.Doc),
@@ -2580,6 +2241,7 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 		flagsByName:   make(map[string]uint8),
 		cs:            cs,
 		sd:            sd,
+		lx:            lexerFor(sd.family),
 	}
 
 	if err := parser.scanSpan(trimmedSQL, &cs.Root, true); err != nil {
@@ -2664,7 +2326,7 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 	if len(cs.UncondCols) > 1 && parser.projActive && !parser.projHasParamSlot &&
 		parser.projStartSegIdx == parser.projEndSegIdx &&
 		!parser.topCompound && (!parser.selDistinct || parser.distinctOn) &&
-		!startsWithSelectModifier(cs.UncondCols[0].SQLExpr) && !refersByPosition(flatSQL(&cs.Root)) {
+		!startsWithSelectModifier(parser.lx, cs.UncondCols[0].SQLExpr) && !refersByPosition(parser.lx, flatSQL(&cs.Root)) {
 		segIdx := parser.projStartSegIdx
 		origSeg := cs.Root.Segments[segIdx]
 		prefix := origSeg[:parser.projStartByteIdx]
@@ -2683,7 +2345,11 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 		cs.Root.Segments = newSegs
 		cs.Root.Slots = newSlots
 		for _, uc := range cs.UncondCols {
-			cs.SelectColExprs = append(cs.SelectColExprs, uc.SQLExpr)
+			e := uc.SQLExpr
+			if parser.lx.endsInLineComment(e) {
+				e += "\n" // the projection writes ", " and the next column after it
+			}
+			cs.SelectColExprs = append(cs.SelectColExprs, e)
 		}
 	}
 
@@ -2706,7 +2372,7 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 		cs.OrderSQL = parser.orderSQL()
 	}
 	if sd.known && sd.style == rt.DialectDollar {
-		cs.With = analyzeWith(cs.Root.Segments)
+		cs.With = analyzeWith(cs.lx, cs.Root.Segments)
 	}
 
 	style, err := resolveArgsStyle(spec.Name, spec.Args, len(cs.Flags) > 0)
@@ -2800,6 +2466,11 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 		!cs.HasOrder &&
 		!cs.HasSeek
 
+	if id != 0 { // 0: the probe statement of a condition, checked with the statement it is declared on
+		if err := checkRenderedPlaceholders(cs, sd); err != nil {
+			return nil, err
+		}
+	}
 	return cs, nil
 }
 
@@ -2970,16 +2641,17 @@ func resolveImports(cfg *Config, stmts []*compiledStmt, runtimePkg, rtPkg string
 // rows of a multi-row INSERT (rows), a string literal or NULL, which the plain statement types by the
 // target column and the gated rows (a CTE's VALUES) type as text. Such an INSERT, when gated, runs on the
 // sequential path (rt.QueryDescriptor.UngatableValues).
-func valuesNeedPlainInsert(segs []string, rows bool) bool {
+func valuesNeedPlainInsert(lx sqlLexer, segs []string, rows bool) bool {
 	const field = "\x00" // where a placeholder goes, between two segments
 	joined := strings.Join(segs, field)
 	var items []string
 	depth, start := 0, 0
 	for i := 0; i < len(joined); i++ {
-		switch c := joined[i]; c {
-		case '\'', '"':
-			for i++; i < len(joined) && joined[i] != c; i++ {
-			}
+		if end := lx.skip(joined, i); end != i {
+			i = end - 1
+			continue
+		}
+		switch joined[i] {
 		case '(', '[':
 			depth++
 		case ')', ']':
@@ -3468,7 +3140,9 @@ func blockDescriptor(cs *compiledStmt, blk *parsedBlock, isRoot bool) *rt.QueryD
 				d.ResultCols[i] = c.RawName
 			}
 			if len(cs.Cols) == 1 {
-				d.ResultExpr = resultExpr(cs.Cols[0])
+				if d.ResultExpr = resultExpr(cs.Cols[0]); cs.lx.endsInLineComment(d.ResultExpr) {
+					d.ResultExpr += "\n" // the runtime writes more after it
+				}
 			}
 		}
 		for _, oc := range cs.OrderCols {
@@ -3488,14 +3162,14 @@ func blockDescriptor(cs *compiledStmt, blk *parsedBlock, isRoot bool) *rt.QueryD
 			// the one-row value list: the segments up to the matching close
 			for j := i + 1; j < len(blk.Slots); j++ {
 				if blk.Slots[j].Kind == rt.SlotInsertValuesClose {
-					d.UngatableValues = d.UngatableValues || valuesNeedPlainInsert(blk.Segments[i+1:j+1], false)
+					d.UngatableValues = d.UngatableValues || valuesNeedPlainInsert(cs.lx, blk.Segments[i+1:j+1], false)
 					break
 				}
 			}
 		case rt.SlotTupleSlice:
 			rs.Tuple = &rt.TupleDescriptor{Segments: sl.Tuple.Segments, NumFields: len(sl.Tuple.Fields)}
 			if i > 0 && blk.Slots[i-1].Kind == rt.SlotInsertTupleValuesOpen {
-				d.UngatableValues = d.UngatableValues || valuesNeedPlainInsert(sl.Tuple.Segments, cs.Dollar)
+				d.UngatableValues = d.UngatableValues || valuesNeedPlainInsert(cs.lx, sl.Tuple.Segments, cs.Dollar)
 			}
 		case rt.SlotOptBlock:
 			rs.FlagBit = sl.FlagBit
@@ -4730,88 +4404,22 @@ func flatSQL(blk *parsedBlock) string {
 	return string(flat)
 }
 
-// sqlLexMode is one reading of the lexical rules that differ between the engines: whether "--" needs a
-// blank after it to start a comment (MySQL), whether "#" starts one (MySQL), and how quoted text ends.
-type sqlLexMode struct {
-	dashNeedsBlank bool
-	hashComment    bool
-	quotes         int // quotesNone: quotes are read as SQL; quotesDoubled: '' escapes; quotesBackslash: \ escapes too
-}
-
-const (
-	quotesNone = iota
-	quotesDoubled
-	quotesBackslash
-)
-
-// sqlLexModes are every combination of sqlLexMode: a scanner that must not miss anything runs once per mode.
-var sqlLexModes = func() (ms []sqlLexMode) {
-	for _, dash := range []bool{false, true} {
-		for _, hash := range []bool{false, true} {
-			for q := quotesNone; q <= quotesBackslash; q++ {
-				ms = append(ms, sqlLexMode{dash, hash, q})
-			}
-		}
-	}
-	return ms
-}()
-
-// skip returns the end of the comment or quoted text at s[i] under m, or i when none starts there.
-func (m sqlLexMode) skip(s string, i int) int {
-	toEOL := func(i int) int {
-		if end := strings.IndexByte(s[i:], '\n'); end >= 0 {
-			return i + end
-		}
-		return len(s)
-	}
-	switch c := s[i]; {
-	case strings.HasPrefix(s[i:], "/*"):
-		if end := strings.Index(s[i+2:], "*/"); end >= 0 {
-			return i + 2 + end + 2
-		}
-		return len(s)
-	case strings.HasPrefix(s[i:], "--") && (!m.dashNeedsBlank || i+2 == len(s) || isSpaceByte(s[i+2])):
-		return toEOL(i)
-	case c == '#' && m.hashComment:
-		return toEOL(i)
-	case (c == '\'' || c == '"' || c == '`') && m.quotes != quotesNone:
-		for j := i + 1; j < len(s); j++ {
-			switch {
-			case s[j] == '\\' && m.quotes == quotesBackslash:
-				j++
-			case s[j] == c && j+1 < len(s) && s[j+1] == c:
-				j++
-			case s[j] == c:
-				return j + 1
-			}
-		}
-		return len(s)
-	}
-	return i
-}
-
 // refersByPosition reports whether the SQL may name an output column by its ordinal position: an integer
 // item of a BY list (ORDER BY 2, GROUP BY 1, 3), of a ROLLUP / CUBE / GROUPING SETS list or of a DISTINCT ON
-// list. A projection would move or remove the column the position names. It scans once for each reading
-// of comments and quotes (sqlLexModes), and a slot (the NUL of flatSQL) is transparent, so that both
-// states of an optional block count: it may report a position that is not there, never miss one.
-func refersByPosition(s string) bool {
-	for _, m := range sqlLexModes {
-		if refersByPositionIn(s, m) {
-			return true
-		}
-	}
-	return false
-}
-
-// refersByPositionIn is refersByPosition for one reading of the lexical rules.
-func refersByPositionIn(s string, m sqlLexMode) bool {
+// list. A projection would move or remove the column the position names. A slot (the NUL of flatSQL) is
+// transparent, so that both states of an optional block count: it may report a position that is not
+// there, never miss one.
+func refersByPosition(lx sqlLexer, s string) bool {
 	posList := map[int]bool{} // the list at this parenthesis depth holds output column references
 	depth, itemStart := 0, false
 	prev, prev2 := "", "" // the last two words
 	for i := 0; i < len(s); {
-		if j := m.skip(s, i); j != i {
-			if s[i] == '\'' || s[i] == '"' || s[i] == '`' {
+		if strings.HasPrefix(s[i:], "-- \x00") {
+			i += 2 // "--" right before a slot: on MySQL not a comment once the slot is rendered
+			continue
+		}
+		if j, kind, _ := lx.token(s, i); kind != tokNone {
+			if kind != tokComment {
 				itemStart, prev, prev2 = false, "", prev // a quoted item is not an integer
 			}
 			i = j
@@ -4848,7 +4456,7 @@ func refersByPositionIn(s string, m sqlLexMode) bool {
 				// an integer that starts an item: an ordinal position when it is the whole key
 				k := j
 				for k < len(s) {
-					if e := m.skip(s, k); e != k && s[k] != '\'' && s[k] != '"' && s[k] != '`' {
+					if e, kind, _ := lx.token(s, k); kind == tokComment {
 						k = e
 					} else if isSpaceByte(s[k]) || s[k] == 0 {
 						k++
@@ -4956,9 +4564,9 @@ var selectModifiers = map[string]bool{
 
 // startsWithSelectModifier reports whether a first output column's text starts with a comment or a
 // select modifier (see selectModifiers).
-func startsWithSelectModifier(expr string) bool {
+func startsWithSelectModifier(lx sqlLexer, expr string) bool {
 	expr = strings.TrimSpace(expr)
-	if strings.HasPrefix(expr, "/*") || strings.HasPrefix(expr, "--") || strings.HasPrefix(expr, "#") {
+	if expr != "" && lx.isComment(expr, 0) {
 		return true
 	}
 	j := 0

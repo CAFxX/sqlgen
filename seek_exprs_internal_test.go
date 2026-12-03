@@ -129,11 +129,11 @@ func TestParenthesizeSeekExpr(t *testing.T) {
 		"f(x)":                   "(f(x))",
 		"x::int":                 "(x::int)",
 		"'a.b'":                  "('a.b')",
-		"a -- c":                 "(a -- c)", // unreadable text is kept whole
+		"a -- c":                 "(a -- c\n)", // unreadable text is kept whole, its line comment ended
 		"t.id DESC":              "(t.id DESC)",
 		"CASE WHEN a THEN 1 END": "(CASE WHEN a THEN 1 END)",
 	} {
-		if got := parenthesizeSeekExpr(in); got != want {
+		if got := parenthesizeSeekExpr(lexerFor("postgres"), in); got != want {
 			t.Errorf("parenthesizeSeekExpr(%q) = %q, want %q", in, got, want)
 		}
 	}

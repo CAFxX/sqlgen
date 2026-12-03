@@ -4,6 +4,7 @@
 . FuzzParseSQL
 . FuzzParseYAML
 . FuzzGeneratedCodeTypeChecks
+. FuzzSQLLexer
 runtime/rt FuzzEstimateOpBytesUpperBound
 runtime/rt FuzzEstimateMySQLOpBytesUpperBound
 runtime/rt FuzzVariantKeyAndSubqueryShapeBijectivity

@@ -73,14 +73,14 @@ func lexDecomp(cs *compiledStmt) []dtok {
 	var walk func(blk *parsedBlock, root bool)
 	walk = func(blk *parsedBlock, root bool) {
 		for i, seg := range blk.Segments {
-			toks = lexDecompSQL(toks, seg)
+			toks = lexDecompSQL(cs.lx, toks, seg)
 			if i >= len(blk.Slots) {
 				continue
 			}
 			sl := blk.Slots[i]
 			switch sl.Kind {
 			case rt.SlotSelectCols:
-				toks = lexDecompSQL(toks, strings.Join(cs.SelectColExprs, ", "))
+				toks = lexDecompSQL(cs.lx, toks, strings.Join(cs.SelectColExprs, ", "))
 			case rt.SlotOptBlock:
 				if sl.Inner != nil {
 					walk(sl.Inner, false)
@@ -106,49 +106,20 @@ const opBytes = "+-*/<>=~!@#%^&|:;[]{}"
 
 // lexDecompSQL appends the tokens of a piece of SQL text (comments dropped, literals and quoted
 // identifiers as dtValue).
-func lexDecompSQL(toks []dtok, s string) []dtok {
+func lexDecompSQL(lx sqlLexer, toks []dtok, s string) []dtok {
 	for i := 0; i < len(s); {
 		c := s[i]
+		if end, kind, _ := lx.token(s, i); kind != tokNone {
+			if kind != tokComment {
+				toks = append(toks, dtok{kind: dtValue})
+			}
+			i = end
+			continue
+		}
 		switch {
 		case isSpaceByte(c):
 			i++
-		case c == '-' && i+1 < len(s) && s[i+1] == '-':
-			for i < len(s) && s[i] != '\n' {
-				i++
-			}
-		case c == '/' && i+1 < len(s) && s[i+1] == '*':
-			end := strings.Index(s[i+2:], "*/")
-			if end < 0 {
-				return toks
-			}
-			i += 2 + end + 2
-		case c == '\'' || c == '"' || c == '`':
-			j := i + 1
-			for j < len(s) {
-				if s[j] == c {
-					if j+1 < len(s) && s[j+1] == c { // doubled quote
-						j += 2
-						continue
-					}
-					break
-				}
-				if s[j] == '\\' && c != '"' {
-					j++
-				}
-				j++
-			}
-			toks = append(toks, dtok{kind: dtValue})
-			i = j + 1
 		case c == '$':
-			if tag, ok := matchDollarQuoteTag(s, i); ok {
-				end := strings.Index(s[i+len(tag):], tag)
-				toks = append(toks, dtok{kind: dtValue})
-				if end < 0 {
-					return toks
-				}
-				i += len(tag) + end + len(tag)
-				continue
-			}
 			j := i + 1
 			for j < len(s) && s[j] >= '0' && s[j] <= '9' {
 				j++
@@ -186,7 +157,7 @@ func lexDecompSQL(toks []dtok, s string) []dtok {
 			i++
 		default:
 			j := i + 1
-			for j < len(s) && strings.IndexByte(opBytes, s[j]) >= 0 {
+			for j < len(s) && strings.IndexByte(opBytes, s[j]) >= 0 && !lx.isComment(s, j) {
 				j++
 			}
 			toks = append(toks, dtok{kind: dtOp, text: s[i:j]})

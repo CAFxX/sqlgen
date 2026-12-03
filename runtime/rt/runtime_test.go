@@ -856,9 +856,9 @@ func TestPropertyEstimateOpBytesStrictUpperBound(t *testing.T) {
 
 		// WhereCol columns, with bound arguments
 		for k := rng.IntN(3); k > 0; k-- {
-			pred := ColPred{SQL: fmt.Sprintf("col_%d > ? AND col_%d <> '?'", k, rng.IntN(100))}
+			pred := ColPred{SQL: markPred(fmt.Sprintf("col_%d > ? AND col_%d <> '?'", k, rng.IntN(100)))}
 			for a := rng.IntN(4); a > 0; a-- {
-				pred.SQL += " AND col_x < ?"
+				pred.SQL += markPred(" AND col_x < ?")
 				pred.Args = append(pred.Args, int64(a))
 			}
 			pred.Args = append(pred.Args, int64(42))
@@ -1101,9 +1101,9 @@ func FuzzEstimateOpBytesUpperBound(f *testing.F) {
 			BranchGates: []BranchGate{{CondID: 0, WantTrue: true}},
 		}
 		for k := 0; k < int(tupleLenRaw%4); k++ { // WhereCol columns
-			pred := ColPred{SQL: "c1 > ? AND c2 <> '?'"}
+			pred := ColPred{SQL: markPred("c1 > ? AND c2 <> '?'")}
 			for a := 0; a <= int(sliceLenRaw%5); a++ {
-				pred.SQL += " AND c3 < ?"
+				pred.SQL += markPred(" AND c3 < ?")
 				pred.Args = append(pred.Args, int64(a))
 			}
 			in.ColPreds = append(in.ColPreds, pred)
@@ -2944,7 +2944,7 @@ func TestEstimateOpBytesCoversEveryPipelineOpShape(t *testing.T) {
 							dec.ExtraConds = []ProducedCond{{CondID: 2147483647, Cond: cond}}
 							dec.LeafRecs = []ProducedCond{{CondID: 2147483647, Cond: conds["col"]}, {CondID: 2147483646, Cond: cond}}
 						}
-						in := RenderInput{BranchGates: gates, ColPreds: []ColPred{{SQL: "score >= ? AND status = 'active'", Args: []any{int64(100)}}, {SQL: "id <> ?", Args: []any{"x"}}}}
+						in := RenderInput{BranchGates: gates, ColPreds: []ColPred{{SQL: markPred("score >= ? AND status = 'active'"), Args: []any{int64(100)}}, {SQL: markPred("id <> ?"), Args: []any{"x"}}}}
 						sql := renderPipelineOp(t, dialect, desc, in, dec) // fails on estimate < len
 						_ = sql
 						_ = dname + dn + cn

@@ -35,9 +35,10 @@ type CondSpec struct {
 type compiledCond struct {
 	Name   string
 	Doc    string
-	SQL    string     // the text with a '?' for every placeholder: a constant of the generated code
+	SQL    string     // the text with a '?' for every placeholder (the documentation of the generated method)
+	Marked string     // SQL with an rt.PredMarker instead of each placeholder: a constant of the generated code
 	Params []paramDef // the distinct parameters, in order of first use: the method's parameters
-	Args   []int      // for each '?' of SQL, the index in Params of the value bound to it
+	Args   []int      // for each placeholder of SQL, the index in Params of the value bound to it
 }
 
 // reservedCondNames are the method names of the futures and of a PipelineCond: a condition named like one
@@ -51,15 +52,6 @@ var reservedCondNames = setOf("And", "Or", "Not", "Found", "NotFound", "RowsEq",
 const condProbePrefix = "DELETE FROM cond_probe WHERE "
 
 var undeclaredParamRE = regexp.MustCompile(`parameter :(\w+) is used before it is declared`)
-
-// condLexMode is the lexical reading of a dialect: how comments and quoted text end.
-func condLexMode(family string) sqlLexMode {
-	switch family {
-	case "mysql", "mariadb":
-		return sqlLexMode{dashNeedsBlank: true, hashComment: true, quotes: quotesBackslash}
-	}
-	return sqlLexMode{quotes: quotesDoubled}
-}
 
 // compileConds compiles the conds: of a statement (see CondSpec). cs is the compiled statement the conditions
 // are declared on.
@@ -195,12 +187,11 @@ func compileCond(spec StatementSpec, cs *compiledStmt, c CondSpec, sd stmtDialec
 	lead := len(condProbePrefix) + len(flat) - len(strings.TrimLeft(flat, " \t\r\n"))
 	flat = strings.TrimSpace(flat)
 
-	// The runtime finds the placeholders of the text itself (quotes only): both readings must agree.
-	for i := range slotAt {
-		slotAt[i] -= lead
-	}
-	if !slices.Equal(slotAt, rt.PredPlaceholders(flat)) {
-		return fail("the SQL has a '?' or a quote the runtime would read differently from sqlgen (a '?' outside a string literal or quoted identifier, for example a jsonb operator, which needs its function form such as jsonb_exists(); or a quote inside a comment or a backslash escape); write values as :name:type and keep quotes balanced")
+	// The runtime places the arguments at markers, which only the generator writes (the text cannot hold a
+	// control character, see checkCondText): never where the text has a '?' of its own.
+	marked := []byte(flat)
+	for _, at := range slotAt {
+		marked[at-lead] = rt.PredMarker
 	}
 
 	// The remaining checks read the flattened text, where a parameter and its type are a '?'.
@@ -217,7 +208,7 @@ func compileCond(spec StatementSpec, cs *compiledStmt, c CondSpec, sd stmtDialec
 		return fail("it uses the aggregate %s, but the statement does not aggregate: the condition's column would collapse the rows the statement returns into one. Aggregate in the statement's own select list, or write a subquery between parentheses", strings.ToUpper(agg))
 	}
 
-	cc := compiledCond{Name: c.Name, Doc: normalizeDoc(c.Doc), SQL: flat}
+	cc := compiledCond{Name: c.Name, Doc: normalizeDoc(c.Doc), SQL: flat, Marked: string(marked)}
 	idx := map[int]int{} // probe parameter index -> index in cc.Params
 	for _, pi := range args {
 		j, seen := idx[pi]
@@ -246,41 +237,19 @@ func controlRune(s string) (rune, bool) {
 func isPostgresFamily(family string) bool { return family == "postgres" || family == "cockroachdb" }
 
 // condQuoted returns the end of the string literal or quoted identifier that starts at s[i], or i when none
-// starts there.
+// starts there (a comment is not one).
 func condQuoted(s string, i int, family string) (int, error) {
-	switch c := s[i]; {
-	case c == '\'' || c == '"' || c == '`':
-		m := condLexMode(family)
-		// An unterminated quote also swallows whatever is appended to the text.
-		if m.skip(s+" ", i) > len(s) {
-			return i, errors.New("a quote is not closed")
-		}
-		return m.skip(s, i), nil
-	case c == '[' && family == "sqlite":
-		k := strings.IndexByte(s[i:], ']')
-		if k < 0 {
-			return i, errors.New("a [quoted] identifier is not closed")
-		}
-		return i + k + 1, nil
-	case c == '$' && isPostgresFamily(family) && (i == 0 || !isIdentContByte(s[i-1])):
-		if tag, ok := matchDollarQuoteTag(s, i); ok {
-			k := strings.Index(s[i+len(tag):], tag)
-			if k < 0 {
-				return i, errors.New("a dollar-quoted string is not closed")
-			}
-			return i + 2*len(tag) + k, nil
-		}
+	end, kind, err := lexerFor(family).token(s, i)
+	if kind == tokNone || kind == tokComment {
+		return i, nil
 	}
-	return i, nil
+	return end, err
 }
 
 // stmtSkip returns the end of the comment, string literal or quoted identifier that starts at s[i], in the SQL
 // of a statement or of a condition, or i when none starts there.
 func stmtSkip(s string, i int, family string) int {
-	if j, err := condQuoted(s, i, family); err == nil && j != i {
-		return j
-	}
-	return condLexMode(family).skip(s, i)
+	return lexerFor(family).skip(s, i)
 }
 
 // checkCondText rejects text that cannot be written as a column of the statement, whatever it means: an open
@@ -290,7 +259,7 @@ func checkCondText(s, family string) error {
 	if r, bad := controlRune(s); bad {
 		return fmt.Errorf("it contains a control character (U+%04X)", r)
 	}
-	mysql := family == "mysql" || family == "mariadb"
+	lx := lexerFor(family)
 	parens, brackets := 0, 0
 	for i := 0; i < len(s); {
 		j, err := condQuoted(s, i, family)
@@ -302,7 +271,7 @@ func checkCondText(s, family string) error {
 			continue
 		}
 		switch c := s[i]; {
-		case strings.HasPrefix(s[i:], "--") || strings.HasPrefix(s[i:], "/*") || c == '#' && mysql:
+		case lx.isComment(s, i) || strings.HasPrefix(s[i:], "--") || strings.HasPrefix(s[i:], "/*"):
 			return errors.New("a comment is not allowed (it would swallow the closing of the column the condition is written as); describe the condition in its doc: text")
 		case c == '$':
 			if i+1 < len(s) && s[i+1] >= '0' && s[i+1] <= '9' {
@@ -434,12 +403,12 @@ func isCondTopKeyword(w, prev string) bool {
 func maskLiterals(s, family string) string {
 	b := []byte(s)
 	for i := 0; i < len(s); {
-		j, _ := condQuoted(s, i, family)
-		if j == i {
-			i++
+		j, kind, _ := lexerFor(family).token(s, i)
+		if kind == tokNone || kind == tokComment {
+			i = max(j, i+1)
 			continue
 		}
-		if s[i] == '\'' || s[i] == '$' || s[i] == '"' && (family == "mysql" || family == "mariadb") {
+		if kind == tokString {
 			for k := i; k < j; k++ {
 				b[k] = ' '
 			}
@@ -488,29 +457,16 @@ func condClose(s string, open int, family string) (end int, comma bool) {
 	return len(s), comma
 }
 
-// skipBlank returns the offset of the first byte of s[i:] that is neither blank nor in a comment.
-func skipBlank(s string, i int, family string) int {
-	for i < len(s) {
-		if isSpaceByte(s[i]) {
-			i++
-		} else if j := condLexMode(family).skip(s, i); j != i && strings.IndexByte("'\"`", s[i]) < 0 {
-			i = j
-		} else {
-			break
-		}
-	}
-	return i
-}
-
 // nextWord returns the lower-cased word that follows s[i:] after blanks and comments ("" when something else
 // does) and the offset after it and the blanks and comments that follow.
 func nextWord(s string, i int, family string) (string, int) {
-	i = skipBlank(s, i, family)
+	lx := lexerFor(family)
+	i = lx.skipBlank(s, i)
 	j := i
 	for j < len(s) && isIdentContByte(s[j]) {
 		j++
 	}
-	return strings.ToLower(s[i:j]), skipBlank(s, j, family)
+	return strings.ToLower(s[i:j]), lx.skipBlank(s, j)
 }
 
 // aggregateCall returns the name of an aggregate function that s calls in its own query level: not inside a
@@ -606,8 +562,11 @@ func isNumberLiteral(s string) bool {
 
 // isStringLiteral reports whether s, one token, is a string: "..." is one on the MySQL family only.
 func isStringLiteral(s, family string) bool {
-	s = strings.TrimSpace(s)
-	return s != "" && (s[0] == '\'' || s[0] == '$' || s[0] == '"' && (family == "mysql" || family == "mariadb"))
+	if s = strings.TrimSpace(s); s == "" {
+		return false
+	}
+	_, kind, _ := lexerFor(family).token(s, 0)
+	return kind == tokString
 }
 
 // condParamNames are the Go names of the parameters of a condition of statement n in its generated method:
@@ -671,7 +630,7 @@ func emitConds(b *bytes.Buffer, cs *compiledStmt) {
 			params[i] = names[i] + " " + p.GoType
 		}
 		fmt.Fprintf(b, "func (fut %sConds) %s(%s) runtime.PipelineCond {\n", n, c.Name, strings.Join(params, ", "))
-		fmt.Fprintf(b, "\treturn runtime.PipelineCond(fut.f.CondOf(desc%s, %s", n, strconv.Quote(c.SQL))
+		fmt.Fprintf(b, "\treturn runtime.PipelineCond(fut.f.CondOf(desc%s, %s", n, strconv.Quote(c.Marked))
 		for _, a := range c.Args {
 			b.WriteString(", " + names[a])
 		}

@@ -404,7 +404,7 @@ func ListItemsWhere(f *runtime.SliceFuture[Item]) ListItemsConds {
 //
 //	id > ?
 func (fut ListItemsConds) IDAbove(n int64) runtime.PipelineCond {
-	return runtime.PipelineCond(fut.f.CondOf(descListItems, "id > ?", n))
+	return runtime.PipelineCond(fut.f.CondOf(descListItems, "id > \x00", n))
 }
 
 type paramsWrap struct {
@@ -797,7 +797,7 @@ func GetItemWhere(f *runtime.RowFuture[Item]) GetItemConds {
 //
 //	id = ?
 func (fut GetItemConds) IsID(want int64) runtime.PipelineCond {
-	return runtime.PipelineCond(fut.f.CondOf(descGetItem, "id = ?", want))
+	return runtime.PipelineCond(fut.f.CondOf(descGetItem, "id = \x00", want))
 }
 
 type paramsGetGrp struct {

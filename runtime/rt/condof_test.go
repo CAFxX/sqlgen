@@ -15,7 +15,7 @@ func TestCondOfRendersLikeWhereCol(t *testing.T) {
 		pa, _, ga, _ := compoundFixture(t)
 		pb, _, gb, _ := compoundFixture(t)
 		ca := ga.WhereCol("id >= ? AND note <> '?' AND id < ?", int64(3), int64(9))
-		cb := gb.CondOf(gb.op.Desc, "id >= ? AND note <> '?' AND id < ?", int64(3), int64(9))
+		cb := gb.CondOf(gb.op.Desc, "id >= \x00 AND note <> '?' AND id < \x00", int64(3), int64(9))
 		if ca.kind != cb.kind || ca.col != cb.col {
 			t.Fatalf("conditions differ: %+v vs %+v", ca, cb)
 		}
@@ -44,7 +44,7 @@ func TestCondOfOfAnotherStatementFailsTheBuild(t *testing.T) {
 	p, _, g, _ := compoundFixture(t)
 	other := &QueryDescriptor{Name: "Other", Package: "pkgb"}
 	g.op.Desc.Name, g.op.Desc.Package = "GetThing", "pkga"
-	g.CondOf(other, "id = ?", int64(1))
+	g.CondOf(other, "id = \x00", int64(1))
 	if !errors.Is(p.buildErr, ErrInvalidArgument) {
 		t.Fatalf("build error = %v, want ErrInvalidArgument", p.buildErr)
 	}
@@ -61,7 +61,7 @@ func TestCondOfOfAnotherStatementFailsTheBuild(t *testing.T) {
 	p2 := NewPipeline(context.Background(), nil, nil, nil, true, EnginePostgres)
 	s := QueueSlice[int64](p2, 2, g.op.Desc, RenderInput{}, MakeVariantKey(2, 0, 0, 0), nil, nil, nil,
 		func(s RowScanner, dst *int64) error { return s.Scan(dst) })
-	s.CondOf(other, "id = ?", int64(1))
+	s.CondOf(other, "id = \x00", int64(1))
 	if !errors.Is(p2.buildErr, ErrInvalidArgument) || !strings.Contains(p2.buildErr.Error(), `"pkga.GetThing"`) {
 		t.Fatalf("slice build error = %v", p2.buildErr)
 	}
@@ -80,26 +80,29 @@ func TestCondOfNilAndNoSlot(t *testing.T) {
 	}
 }
 
-func TestPredPlaceholders(t *testing.T) {
-	for _, c := range []struct {
-		s    string
-		want int // how many placeholders; each is the last '?' of a segment after the marker "|"
-	}{
-		{"a = |?", 1},
-		{"a = '?' AND b = |?", 1},
-		{`"?" = |? AND ` + "`?` = |?", 2},
-		{"a = 'it''s ?' AND b = |?", 1},
-		{"a = 1", 0},
-	} {
-		text := strings.ReplaceAll(c.s, "|", "")
-		var want []int
-		for i := 0; i < len(c.s); i++ {
-			if c.s[i] == '|' {
-				want = append(want, len(strings.ReplaceAll(c.s[:i], "|", "")))
+// The renderer places a value at each marker of a condition and nowhere else, and a predicate whose markers
+// do not match its arguments fails the render instead of shifting them.
+func TestCondOfMarkers(t *testing.T) {
+	for _, dialect := range []Dialect{DialectDollar, DialectQuestion} {
+		for _, c := range []struct {
+			pred string
+			args []any
+			ok   bool
+		}{
+			{"id >= \x00 AND note <> '?' AND \"?\" = 1", []any{int64(3)}, true},
+			{"id >= \x00 AND id < \x00", []any{int64(3)}, false},
+			{"id >= 1", []any{int64(3)}, false},
+		} {
+			p, _, g, _ := compoundFixture(t)
+			p.If(g.CondOf(g.op.Desc, c.pred, c.args...), func(*Pipeline) {})
+			p.syncOpsFromPtrs()
+			err := renderPipelineBatch(context.Background(), nil, dialect, nil, p.ops)
+			if (err == nil) != c.ok {
+				t.Fatalf("dialect %v, %q: err = %v, want ok=%v", dialect, c.pred, err, c.ok)
 			}
-		}
-		if got := PredPlaceholders(text); !reflect.DeepEqual(got, want) {
-			t.Errorf("PredPlaceholders(%q) = %v, want %v", text, got, want)
+			if err == nil && (strings.Contains(p.ops[1].SQL, "\x00") || !strings.Contains(p.ops[1].SQL, "'?'")) {
+				t.Fatalf("dialect %v: rendered %q", dialect, p.ops[1].SQL)
+			}
 		}
 	}
 }
