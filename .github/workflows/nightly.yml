@@ -1,7 +1,8 @@
 name: nightly
 
 # The slow tier the per-push workflow (ci.yml) leaves out: the seeded differential fuzzers at a larger scale
-# on one engine of each protocol family plus TiDB.
+# on one engine of each protocol family plus TiDB, and the hermetic property loops at full size under the race
+# detector. (Native Go fuzzing is fuzz.yml.)
 on:
   schedule:
     - cron: '17 3 * * *'
@@ -11,6 +12,23 @@ permissions:
   contents: read
 
 jobs:
+  race-full:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      SQLGEN_RACE_FULL: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            integration/go.sum
+            verify/go.sum
+      - name: tests and differential fuzz against SQLite (race, full size)
+        run: make test-race test-fuzz-sqlite-race
+
   fuzz-soak:
     runs-on: ubuntu-latest
     timeout-minutes: 45

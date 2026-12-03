@@ -1050,15 +1050,11 @@ go vet ./...
 go test -race -v -count=1 -coverprofile=coverage.out ./...
 go tool cover -func=coverage.out
 
-# 4. Native Fuzzing targets
-go test -fuzz=FuzzParseSQL -fuzztime=5s .
-go test -fuzz=FuzzParseYAML -fuzztime=5s .
-go test -fuzz=FuzzEstimateOpBytesUpperBound -fuzztime=5s ./runtime
-go test -fuzz=FuzzVariantKeyAndSubqueryShapeBijectivity -fuzztime=5s ./runtime
-go test -fuzz=FuzzStmtCacheAdversarialStateTransitions -fuzztime=5s ./runtime
+# 4. Native Fuzzing targets (every target of scripts/fuzz-targets.txt; nightly in .github/workflows/fuzz.yml)
+make fuzz FUZZTIME=5s
 
-# 5. Zero-allocation and throughput benchmarks
-go test -bench=. -benchmem ./runtime
+# 5. Zero-allocation and throughput benchmarks (every benchmark of the root module)
+make bench-smoke
 
 # 6. Nested modules (real engines; `. scripts/engines-env.sh` exports the DSNs of `make engines-up`)
 (cd pgxwire && go vet ./... && go test -race -count=1 -cover ./...)        # >= 90% with the PG/CRDB/YugabyteDB engines up
