@@ -3140,7 +3140,9 @@ func blockDescriptor(cs *compiledStmt, blk *parsedBlock, isRoot bool) *rt.QueryD
 				d.ResultCols[i] = c.RawName
 			}
 			if len(cs.Cols) == 1 {
-				d.ResultExpr = resultExpr(cs.Cols[0])
+				if d.ResultExpr = resultExpr(cs.Cols[0]); cs.lx.endsInLineComment(d.ResultExpr) {
+					d.ResultExpr += "\n" // the runtime writes more after it
+				}
 			}
 		}
 		for _, oc := range cs.OrderCols {

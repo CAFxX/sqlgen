@@ -121,6 +121,13 @@ func TestTrailingLineCommentsAreEnded(t *testing.T) {
 	if err != nil || len(cs.SelectColExprs) != 2 || !strings.Contains(got, "a -- x\n AS k, b FROM t WHERE c = $1") {
 		t.Fatalf("rendered %q (columns %q), %v", got, cs.SelectColExprs, err)
 	}
+	cs, _, err = lexCompile("mariadb", KindOne, "SELECT a # x\n AS k:int64 FROM t WHERE c = :c:int64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := blockDescriptor(cs, &cs.Root, true).ResultExpr; got != "a # x\n" {
+		t.Fatalf("result expression %q", got)
+	}
 	if got := parenthesizeSeekExpr(lexerFor("mysql"), "a # x"); got != "(a # x\n)" {
 		t.Fatalf("seek expression %q", got)
 	}
