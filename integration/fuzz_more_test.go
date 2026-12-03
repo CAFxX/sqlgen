@@ -30,7 +30,7 @@ func TestFuzzInTransaction(t *testing.T) {
 		a, _ := newFzAPI(e, db, runtime.WithMaxBatchParams(40))
 		defer a.Close()
 		cases := 0
-		for i := 0; i < 30*f.scale(); i++ {
+		for i := 0; i < 30*f.fullScale(); i++ {
 			rows := f.genRows(f.rangeI(10, 60))
 			f.reset(rows)
 			tx, err := db.BeginTx(f.ctx, nil)

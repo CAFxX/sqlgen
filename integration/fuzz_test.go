@@ -20,7 +20,8 @@ import (
 
 // scale multiplies the case counts: 1 on the server engines (keep each under ~60s), 2 on in-process SQLite (1 under
 // -race, see raceReduced), and everything by SQLGEN_FUZZ_SCALE when set (soak runs:
-// `SQLGEN_FUZZ_SCALE=10 SQLGEN_FUZZ_SEED=...`). Concurrent tests use fullScale.
+// `SQLGEN_FUZZ_SCALE=10 SQLGEN_FUZZ_SEED=...`). Tests with goroutines or transactions (whose cleanups run on their
+// own goroutine) use fullScale.
 func (f *fz) scale() int {
 	if f.e.family == famSQLite && raceReduced {
 		return envFuzzScale()
