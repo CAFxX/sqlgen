@@ -19,10 +19,10 @@ const (
 	DialectDollar
 )
 
-// GeneratedCodeV2 is referenced by every generated package (const _ = rt.GeneratedCodeV2), so code
+// GeneratedCodeV3 is referenced by every generated package (const _ = rt.GeneratedCodeV3), so code
 // generated for a different runtime contract fails to compile instead of misbehaving. It is renamed when
 // the contract between generated code and this package changes.
-const GeneratedCodeV2 = true
+const GeneratedCodeV3 = true
 
 // Engine is the database engine a generated package targets (the dialect: key of sqlgen.yaml). It fixes
 // the placeholder Dialect, and the engine of a pipeline is fixed when the pipeline is created. Operations
@@ -735,6 +735,14 @@ type QueryDescriptor struct {
 var descriptorIDs struct {
 	sync.Mutex
 	next uint32
+}
+
+// dbEngine is the engine of d's statement; 0 (unknown) for a descriptor built by hand without one.
+func (d *QueryDescriptor) dbEngine() Engine {
+	if d == nil {
+		return 0
+	}
+	return d.engine
 }
 
 // RegisterDescriptor gives d its process-unique StmtID and its engine, and returns d. Generated code calls

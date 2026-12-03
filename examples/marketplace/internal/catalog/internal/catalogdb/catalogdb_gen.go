@@ -15,7 +15,7 @@ import (
 )
 
 // The runtime contract this file was generated for: it does not compile against another.
-const _ = rt.GeneratedCodeV2
+const _ = rt.GeneratedCodeV3
 
 const sqlDialect = rt.DialectDollar
 const sqlEngine = rt.EnginePostgres
@@ -132,7 +132,7 @@ func (pl *Pipeline) Abort(err error) { pl.p.Abort(err) }
 // WrapPipeline cannot flush: the pipeline's owner does.
 func (pl *Pipeline) Flush() error {
 	if pl.q == nil {
-		return rt.InvalidArgument("Flush was called on a view made by WrapPipeline; the pipeline's owner flushes it")
+		return rt.RefuseViewFlush(pl.p)
 	}
 	return pl.p.Flush()
 }
@@ -680,11 +680,11 @@ func (q *Queries) ListBrandsSeq(ctx context.Context, tenantID int64, selectCols 
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item Brand
 		for sqlRows.Next() {
 			if err := scanListBrandsRow(sqlRows, &item, colMask, p); err != nil {
-				rt.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -693,7 +693,7 @@ func (q *Queries) ListBrandsSeq(ctx context.Context, tenantID int64, selectCols 
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -1003,7 +1003,7 @@ func (q *Queries) GetCategoryBySlug(ctx context.Context, tenantID int64, slug st
 		return zero, err
 	}
 	var item Category
-	err = scanGetCategoryBySlugRow(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanGetCategoryBySlugRow(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1266,11 +1266,11 @@ func (q *Queries) ChildCategoriesSeq(ctx context.Context, tenantID int64, parent
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item Category
 		for sqlRows.Next() {
 			if err := scanChildCategoriesRow(sqlRows, &item, colMask, p); err != nil {
-				rt.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -1279,7 +1279,7 @@ func (q *Queries) ChildCategoriesSeq(ctx context.Context, tenantID int64, parent
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -1463,11 +1463,11 @@ func (q *Queries) CategoryTreeSeq(ctx context.Context, tenantID int64, rootID in
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item CategoryNode
 		for sqlRows.Next() {
 			if err := scanCategoryTreeRow(sqlRows, &item, colMask, p); err != nil {
-				rt.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -1476,7 +1476,7 @@ func (q *Queries) CategoryTreeSeq(ctx context.Context, tenantID int64, rootID in
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -1650,11 +1650,11 @@ func (q *Queries) CategoryAncestorsSeq(ctx context.Context, tenantID int64, cate
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item CategoryCrumb
 		for sqlRows.Next() {
 			if err := scanCategoryAncestorsRow(sqlRows, &item, colMask, p); err != nil {
-				rt.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -1663,7 +1663,7 @@ func (q *Queries) CategoryAncestorsSeq(ctx context.Context, tenantID int64, cate
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -2135,11 +2135,11 @@ func (q *Queries) ApplicableAttributesSeq(ctx context.Context, tenantID int64, c
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item AttributeDefinition
 		for sqlRows.Next() {
 			if err := scanApplicableAttributesRow(sqlRows, &item, colMask, p); err != nil {
-				rt.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -2148,7 +2148,7 @@ func (q *Queries) ApplicableAttributesSeq(ctx context.Context, tenantID int64, c
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -2329,11 +2329,11 @@ func (q *Queries) ApplicableAttributeOptionsSeq(ctx context.Context, tenantID in
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item AttributeOption
 		for sqlRows.Next() {
 			if err := scanApplicableAttributeOptionsRow(sqlRows, &item, colMask, p); err != nil {
-				rt.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -2342,7 +2342,7 @@ func (q *Queries) ApplicableAttributeOptionsSeq(ctx context.Context, tenantID in
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -2695,11 +2695,11 @@ func (q *Queries) ProductAttributesSeq(ctx context.Context, tenantID int64, prod
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item ProductAttribute
 		for sqlRows.Next() {
 			if err := scanProductAttributesRow(sqlRows, &item, colMask, p); err != nil {
-				rt.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -2708,7 +2708,7 @@ func (q *Queries) ProductAttributesSeq(ctx context.Context, tenantID int64, prod
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -2906,7 +2906,7 @@ func (q *Queries) ImportProductsSeq(ctx context.Context, tenantID int64, product
 		firstChunk := q.cache.PlanBatchChunk(descImportProducts.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var ms *rt.ManagedStmt
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -2935,7 +2935,7 @@ func (q *Queries) ImportProductsSeq(ctx context.Context, tenantID int64, product
 			var item ProductRef
 			for sqlRows.Next() {
 				if err := scanImportProductsRow(sqlRows, &item, colMask, chunkP); err != nil {
-					rt.ReleaseRows(&sqlRows, &ms)
+					rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 					yield(zero, err)
 					return
 				}
@@ -2944,7 +2944,7 @@ func (q *Queries) ImportProductsSeq(ctx context.Context, tenantID int64, product
 				}
 			}
 			err = sqlRows.Err()
-			rt.ReleaseRows(&sqlRows, &ms)
+			rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 			if err != nil {
 				yield(zero, err)
 				return
@@ -3138,7 +3138,7 @@ func (q *Queries) GetProduct(ctx context.Context, tenantID int64, id int64, sele
 		return zero, err
 	}
 	var item ProductDetail
-	err = scanGetProductRow(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanGetProductRow(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -3382,7 +3382,7 @@ func (q *Queries) ActivateProductsSeq(ctx context.Context, tenantID int64, ids [
 		firstChunk := q.cache.PlanBatchChunk(descActivateProducts.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var ms *rt.ManagedStmt
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -3419,7 +3419,7 @@ func (q *Queries) ActivateProductsSeq(ctx context.Context, tenantID int64, ids [
 			var item int64
 			for sqlRows.Next() {
 				if err := scanActivateProductsRow(sqlRows, &item, colMask, chunkP); err != nil {
-					rt.ReleaseRows(&sqlRows, &ms)
+					rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 					yield(zero, err)
 					return
 				}
@@ -3428,7 +3428,7 @@ func (q *Queries) ActivateProductsSeq(ctx context.Context, tenantID int64, ids [
 				}
 			}
 			err = sqlRows.Err()
-			rt.ReleaseRows(&sqlRows, &ms)
+			rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 			if err != nil {
 				yield(zero, err)
 				return
@@ -3624,11 +3624,11 @@ func (q *Queries) ActivationBlockersSeq(ctx context.Context, tenantID int64, id 
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item ActivationBlocker
 		for sqlRows.Next() {
 			if err := scanActivationBlockersRow(sqlRows, &item, colMask, p); err != nil {
-				rt.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -3637,7 +3637,7 @@ func (q *Queries) ActivationBlockersSeq(ctx context.Context, tenantID int64, id 
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -4039,11 +4039,11 @@ func (q *Queries) ListVariantsSeq(ctx context.Context, tenantID int64, productID
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item Variant
 		for sqlRows.Next() {
 			if err := scanListVariantsRow(sqlRows, &item, colMask, p); err != nil {
-				rt.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -4052,7 +4052,7 @@ func (q *Queries) ListVariantsSeq(ctx context.Context, tenantID int64, productID
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -4372,11 +4372,11 @@ func (q *Queries) ListImagesSeq(ctx context.Context, tenantID int64, productID i
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item Image
 		for sqlRows.Next() {
 			if err := scanListImagesRow(sqlRows, &item, colMask, p); err != nil {
-				rt.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -4385,7 +4385,7 @@ func (q *Queries) ListImagesSeq(ctx context.Context, tenantID int64, productID i
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -4708,11 +4708,11 @@ func (q *Queries) SearchProductsSeq(ctx context.Context, p SearchProductsParams)
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item ProductHit
 		for sqlRows.Next() {
 			if err := scanSearchProductsRow(sqlRows, &item, colMask, p); err != nil {
-				rt.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -4721,7 +4721,7 @@ func (q *Queries) SearchProductsSeq(ctx context.Context, p SearchProductsParams)
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -5048,7 +5048,7 @@ func (q *Queries) RelatedProductsSeq(ctx context.Context, productID int64, tenan
 		firstChunk := q.cache.PlanBatchChunk(descRelatedProducts.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var ms *rt.ManagedStmt
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -5077,7 +5077,7 @@ func (q *Queries) RelatedProductsSeq(ctx context.Context, productID int64, tenan
 			var item Related
 			for sqlRows.Next() {
 				if err := scanRelatedProductsRow(sqlRows, &item, colMask, chunkP); err != nil {
-					rt.ReleaseRows(&sqlRows, &ms)
+					rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 					yield(zero, err)
 					return
 				}
@@ -5086,7 +5086,7 @@ func (q *Queries) RelatedProductsSeq(ctx context.Context, productID int64, tenan
 				}
 			}
 			err = sqlRows.Err()
-			rt.ReleaseRows(&sqlRows, &ms)
+			rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 			if err != nil {
 				yield(zero, err)
 				return
@@ -5329,7 +5329,7 @@ func (q *Queries) ProductNeighbourhoodSeq(ctx context.Context, rootID int64, ten
 		firstChunk := q.cache.PlanBatchChunk(descProductNeighbourhood.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var ms *rt.ManagedStmt
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -5358,7 +5358,7 @@ func (q *Queries) ProductNeighbourhoodSeq(ctx context.Context, rootID int64, ten
 			var item Reachable
 			for sqlRows.Next() {
 				if err := scanProductNeighbourhoodRow(sqlRows, &item, colMask, chunkP); err != nil {
-					rt.ReleaseRows(&sqlRows, &ms)
+					rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 					yield(zero, err)
 					return
 				}
@@ -5367,7 +5367,7 @@ func (q *Queries) ProductNeighbourhoodSeq(ctx context.Context, rootID int64, ten
 				}
 			}
 			err = sqlRows.Err()
-			rt.ReleaseRows(&sqlRows, &ms)
+			rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 			if err != nil {
 				yield(zero, err)
 				return
@@ -5560,11 +5560,11 @@ func (q *Queries) BundleComponentsSeq(ctx context.Context, tenantID int64, bundl
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item BundleComponent
 		for sqlRows.Next() {
 			if err := scanBundleComponentsRow(sqlRows, &item, colMask, p); err != nil {
-				rt.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -5573,7 +5573,7 @@ func (q *Queries) BundleComponentsSeq(ctx context.Context, tenantID int64, bundl
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -5757,11 +5757,11 @@ func (q *Queries) ExportProductsSeq(ctx context.Context, tenantID int64, selectC
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item ProductExport
 		for sqlRows.Next() {
 			if err := scanExportProductsRow(sqlRows, &item, colMask, p); err != nil {
-				rt.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -5770,7 +5770,7 @@ func (q *Queries) ExportProductsSeq(ctx context.Context, tenantID int64, selectC
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}

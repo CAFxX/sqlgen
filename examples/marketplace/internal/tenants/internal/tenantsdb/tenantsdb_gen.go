@@ -14,7 +14,7 @@ import (
 )
 
 // The runtime contract this file was generated for: it does not compile against another.
-const _ = rt.GeneratedCodeV2
+const _ = rt.GeneratedCodeV3
 
 const sqlDialect = rt.DialectDollar
 const sqlEngine = rt.EnginePostgres
@@ -131,7 +131,7 @@ func (pl *Pipeline) Abort(err error) { pl.p.Abort(err) }
 // WrapPipeline cannot flush: the pipeline's owner does.
 func (pl *Pipeline) Flush() error {
 	if pl.q == nil {
-		return rt.InvalidArgument("Flush was called on a view made by WrapPipeline; the pipeline's owner flushes it")
+		return rt.RefuseViewFlush(pl.p)
 	}
 	return pl.p.Flush()
 }
@@ -279,7 +279,7 @@ func (q *Queries) CreateTenant(ctx context.Context, slug string, name string, cu
 		return zero, err
 	}
 	var item int64
-	err = scanCreateTenantRow(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanCreateTenantRow(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -454,7 +454,7 @@ func (q *Queries) GetTenantBySlug(ctx context.Context, slug string, selectCols .
 		return zero, err
 	}
 	var item Tenant
-	err = scanGetTenantBySlugRow(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanGetTenantBySlugRow(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -631,11 +631,11 @@ func (q *Queries) ListTenantsSeq(ctx context.Context, selectCols ...ListTenantsC
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item Tenant
 		for sqlRows.Next() {
 			if err := scanListTenantsRow(sqlRows, &item, colMask, p); err != nil {
-				rt.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -644,7 +644,7 @@ func (q *Queries) ListTenantsSeq(ctx context.Context, selectCols ...ListTenantsC
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -816,7 +816,7 @@ func (q *Queries) GetTenant(ctx context.Context, tenantID int64, selectCols ...G
 		return zero, err
 	}
 	var item Tenant
-	err = scanGetTenantRow(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanGetTenantRow(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -934,7 +934,7 @@ func (q *Queries) InsertParty(ctx context.Context, tenantID int64, kind string, 
 		return zero, err
 	}
 	var item int64
-	err = scanInsertPartyRow(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanInsertPartyRow(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1064,7 +1064,7 @@ func (q *Queries) InsertPerson(ctx context.Context, tenantID int64, partyID int6
 		return zero, err
 	}
 	var item int64
-	err = scanInsertPersonRow(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanInsertPersonRow(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1194,7 +1194,7 @@ func (q *Queries) InsertOrganization(ctx context.Context, tenantID int64, partyI
 		return zero, err
 	}
 	var item int64
-	err = scanInsertOrganizationRow(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanInsertOrganizationRow(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1319,7 +1319,7 @@ func (q *Queries) CreateUser(ctx context.Context, tenantID int64, personID int64
 		return zero, err
 	}
 	var item int64
-	err = scanCreateUserRow(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanCreateUserRow(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1494,7 +1494,7 @@ func (q *Queries) GetUserByEmail(ctx context.Context, tenantID int64, email stri
 		return zero, err
 	}
 	var item User
-	err = scanGetUserByEmailRow(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanGetUserByEmailRow(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1609,7 +1609,7 @@ func (q *Queries) CreateRole(ctx context.Context, tenantID int64, key string, na
 		return zero, err
 	}
 	var item int64
-	err = scanCreateRoleRow(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanCreateRoleRow(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -2007,11 +2007,11 @@ func (q *Queries) OrganizationMembersSeq(ctx context.Context, tenantID int64, or
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item Member
 		for sqlRows.Next() {
 			if err := scanOrganizationMembersRow(sqlRows, &item, colMask, p); err != nil {
-				rt.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -2020,7 +2020,7 @@ func (q *Queries) OrganizationMembersSeq(ctx context.Context, tenantID int64, or
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -2187,11 +2187,11 @@ func (q *Queries) UserPermissionsSeq(ctx context.Context, tenantID int64, userID
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item Grant
 		for sqlRows.Next() {
 			if err := scanUserPermissionsRow(sqlRows, &item, colMask, p); err != nil {
-				rt.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -2200,7 +2200,7 @@ func (q *Queries) UserPermissionsSeq(ctx context.Context, tenantID int64, userID
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -2402,7 +2402,7 @@ func (q *Queries) GetSetting(ctx context.Context, tenantID int64, key string) (j
 		return zero, err
 	}
 	var item json.RawMessage
-	err = scanGetSettingRow(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanGetSettingRow(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -2569,11 +2569,11 @@ func (q *Queries) ListSettingsSeq(ctx context.Context, tenantID int64, selectCol
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item Setting
 		for sqlRows.Next() {
 			if err := scanListSettingsRow(sqlRows, &item, colMask, p); err != nil {
-				rt.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -2582,7 +2582,7 @@ func (q *Queries) ListSettingsSeq(ctx context.Context, tenantID int64, selectCol
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}

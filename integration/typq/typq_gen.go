@@ -14,7 +14,7 @@ import (
 )
 
 // The runtime contract this file was generated for: it does not compile against another.
-const _ = rt.GeneratedCodeV2
+const _ = rt.GeneratedCodeV3
 
 const sqlDialect = rt.DialectDollar
 const sqlEngine = rt.EnginePostgres
@@ -131,7 +131,7 @@ func (pl *Pipeline) Abort(err error) { pl.p.Abort(err) }
 // WrapPipeline cannot flush: the pipeline's owner does.
 func (pl *Pipeline) Flush() error {
 	if pl.q == nil {
-		return rt.InvalidArgument("Flush was called on a view made by WrapPipeline; the pipeline's owner flushes it")
+		return rt.RefuseViewFlush(pl.p)
 	}
 	return pl.p.Flush()
 }
@@ -1159,7 +1159,7 @@ func (q *Queries) TmCountFwd(ctx context.Context, u string, ts time.Time, kParam
 		return zero, err
 	}
 	var item int64
-	err = scanTmCountFwdRow(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanTmCountFwdRow(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1269,7 +1269,7 @@ func (q *Queries) TmSrcTS(ctx context.Context) (time.Time, error) {
 		return zero, err
 	}
 	var item time.Time
-	err = scanTmSrcTSRow(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanTmSrcTSRow(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1376,7 +1376,7 @@ func (q *Queries) TmSrcTSTZ(ctx context.Context) (time.Time, error) {
 		return zero, err
 	}
 	var item time.Time
-	err = scanTmSrcTSTZRow(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanTmSrcTSTZRow(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1483,7 +1483,7 @@ func (q *Queries) TmSrcD(ctx context.Context) (time.Time, error) {
 		return zero, err
 	}
 	var item time.Time
-	err = scanTmSrcDRow(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanTmSrcDRow(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1590,7 +1590,7 @@ func (q *Queries) TmSrcU(ctx context.Context) (string, error) {
 		return zero, err
 	}
 	var item string
-	err = scanTmSrcURow(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanTmSrcURow(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1697,7 +1697,7 @@ func (q *Queries) TmSrcN(ctx context.Context) (string, error) {
 		return zero, err
 	}
 	var item string
-	err = scanTmSrcNRow(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanTmSrcNRow(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1804,7 +1804,7 @@ func (q *Queries) TmSrcI2(ctx context.Context) (int16, error) {
 		return zero, err
 	}
 	var item int16
-	err = scanTmSrcI2Row(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanTmSrcI2Row(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1911,7 +1911,7 @@ func (q *Queries) TmSrcI4(ctx context.Context) (int32, error) {
 		return zero, err
 	}
 	var item int32
-	err = scanTmSrcI4Row(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanTmSrcI4Row(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -2018,7 +2018,7 @@ func (q *Queries) TmSrcI8(ctx context.Context) (int64, error) {
 		return zero, err
 	}
 	var item int64
-	err = scanTmSrcI8Row(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanTmSrcI8Row(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -2125,7 +2125,7 @@ func (q *Queries) TmSrcF4(ctx context.Context) (float32, error) {
 		return zero, err
 	}
 	var item float32
-	err = scanTmSrcF4Row(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanTmSrcF4Row(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -2232,7 +2232,7 @@ func (q *Queries) TmSrcF8(ctx context.Context) (float64, error) {
 		return zero, err
 	}
 	var item float64
-	err = scanTmSrcF8Row(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanTmSrcF8Row(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -2339,7 +2339,7 @@ func (q *Queries) TmSrcT(ctx context.Context) (string, error) {
 		return zero, err
 	}
 	var item string
-	err = scanTmSrcTRow(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanTmSrcTRow(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -2446,7 +2446,7 @@ func (q *Queries) TmSrcVC(ctx context.Context) (string, error) {
 		return zero, err
 	}
 	var item string
-	err = scanTmSrcVCRow(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanTmSrcVCRow(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -2553,7 +2553,7 @@ func (q *Queries) TmSrcC(ctx context.Context) (string, error) {
 		return zero, err
 	}
 	var item string
-	err = scanTmSrcCRow(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanTmSrcCRow(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -2660,7 +2660,7 @@ func (q *Queries) TmSrcB(ctx context.Context) ([]byte, error) {
 		return zero, err
 	}
 	var item []byte
-	err = scanTmSrcBRow(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanTmSrcBRow(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -2767,7 +2767,7 @@ func (q *Queries) TmSrcJ(ctx context.Context) (string, error) {
 		return zero, err
 	}
 	var item string
-	err = scanTmSrcJRow(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanTmSrcJRow(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -2874,7 +2874,7 @@ func (q *Queries) TmSrcJB(ctx context.Context) (string, error) {
 		return zero, err
 	}
 	var item string
-	err = scanTmSrcJBRow(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanTmSrcJBRow(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -2981,7 +2981,7 @@ func (q *Queries) TmSrcBO(ctx context.Context) (bool, error) {
 		return zero, err
 	}
 	var item bool
-	err = scanTmSrcBORow(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanTmSrcBORow(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -3088,7 +3088,7 @@ func (q *Queries) TmSrcE(ctx context.Context) (string, error) {
 		return zero, err
 	}
 	var item string
-	err = scanTmSrcERow(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanTmSrcERow(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -3195,7 +3195,7 @@ func (q *Queries) TmSrcDM(ctx context.Context) (int32, error) {
 		return zero, err
 	}
 	var item int32
-	err = scanTmSrcDMRow(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanTmSrcDMRow(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -3302,7 +3302,7 @@ func (q *Queries) TmSrcIA(ctx context.Context) (string, error) {
 		return zero, err
 	}
 	var item string
-	err = scanTmSrcIARow(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanTmSrcIARow(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -3409,7 +3409,7 @@ func (q *Queries) TmSrcTA(ctx context.Context) (string, error) {
 		return zero, err
 	}
 	var item string
-	err = scanTmSrcTARow(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanTmSrcTARow(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -3516,7 +3516,7 @@ func (q *Queries) TmSrcIV(ctx context.Context) (string, error) {
 		return zero, err
 	}
 	var item string
-	err = scanTmSrcIVRow(sqlRow, &item, colMask, p)
+	err = q.txCache.Observe(sqlEngine, scanTmSrcIVRow(sqlRow, &item, colMask, p))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err

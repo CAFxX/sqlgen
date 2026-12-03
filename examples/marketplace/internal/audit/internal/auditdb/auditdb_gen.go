@@ -14,7 +14,7 @@ import (
 )
 
 // The runtime contract this file was generated for: it does not compile against another.
-const _ = rt.GeneratedCodeV2
+const _ = rt.GeneratedCodeV3
 
 const sqlDialect = rt.DialectDollar
 const sqlEngine = rt.EnginePostgres
@@ -131,7 +131,7 @@ func (pl *Pipeline) Abort(err error) { pl.p.Abort(err) }
 // WrapPipeline cannot flush: the pipeline's owner does.
 func (pl *Pipeline) Flush() error {
 	if pl.q == nil {
-		return rt.InvalidArgument("Flush was called on a view made by WrapPipeline; the pipeline's owner flushes it")
+		return rt.RefuseViewFlush(pl.p)
 	}
 	return pl.p.Flush()
 }
@@ -434,11 +434,11 @@ func (q *Queries) SubjectHistorySeq(ctx context.Context, tenantID int64, subject
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item Entry
 		for sqlRows.Next() {
 			if err := scanSubjectHistoryRow(sqlRows, &item, colMask, p); err != nil {
-				rt.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -447,7 +447,7 @@ func (q *Queries) SubjectHistorySeq(ctx context.Context, tenantID int64, subject
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}

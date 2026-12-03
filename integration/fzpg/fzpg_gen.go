@@ -13,7 +13,7 @@ import (
 )
 
 // The runtime contract this file was generated for: it does not compile against another.
-const _ = rt.GeneratedCodeV2
+const _ = rt.GeneratedCodeV3
 
 const sqlDialect = rt.DialectDollar
 const sqlEngine = rt.EnginePostgres
@@ -128,7 +128,7 @@ func (pl *Pipeline) Abort(err error) { pl.p.Abort(err) }
 // WrapPipeline cannot flush: the pipeline's owner does.
 func (pl *Pipeline) Flush() error {
 	if pl.q == nil {
-		return rt.InvalidArgument("Flush was called on a view made by WrapPipeline; the pipeline's owner flushes it")
+		return rt.RefuseViewFlush(pl.p)
 	}
 	return pl.p.Flush()
 }
@@ -1606,11 +1606,11 @@ func (q *Queries) FzSearchSeq(ctx context.Context, p FzSearchParams) iter.Seq2[F
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item FzRow
 		for sqlRows.Next() {
 			if err := scanFzSearchRow(sqlRows, &item, colMask, p); err != nil {
-				rt.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -1619,7 +1619,7 @@ func (q *Queries) FzSearchSeq(ctx context.Context, p FzSearchParams) iter.Seq2[F
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -1810,11 +1810,11 @@ func (q *Queries) FzNarrowSeq(ctx context.Context, p FzNarrowParams) iter.Seq2[F
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item FzNarrowRow
 		for sqlRows.Next() {
 			if err := scanFzNarrowRow(sqlRows, &item, colMask, p); err != nil {
-				rt.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -1823,7 +1823,7 @@ func (q *Queries) FzNarrowSeq(ctx context.Context, p FzNarrowParams) iter.Seq2[F
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -2196,11 +2196,11 @@ func (q *Queries) FzPageSeq(ctx context.Context, p FzPageParams) iter.Seq2[FzRow
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item FzRow
 		for sqlRows.Next() {
 			if err := scanFzPageRow(sqlRows, &item, colMask, p); err != nil {
-				rt.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -2209,7 +2209,7 @@ func (q *Queries) FzPageSeq(ctx context.Context, p FzPageParams) iter.Seq2[FzRow
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -2541,11 +2541,11 @@ func (q *Queries) FzAggSeq(ctx context.Context, p FzAggParams) iter.Seq2[FzAggRo
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item FzAggRow
 		for sqlRows.Next() {
 			if err := scanFzAggRow(sqlRows, &item, colMask, p); err != nil {
-				rt.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -2554,7 +2554,7 @@ func (q *Queries) FzAggSeq(ctx context.Context, p FzAggParams) iter.Seq2[FzAggRo
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -2814,7 +2814,7 @@ func (q *Queries) FzByKeysSeq(ctx context.Context, keys []FzKey, selectCols ...F
 		firstChunk := q.cache.PlanBatchChunk(descFzByKeys.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var ms *rt.ManagedStmt
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -2851,7 +2851,7 @@ func (q *Queries) FzByKeysSeq(ctx context.Context, keys []FzKey, selectCols ...F
 			var item FzRow
 			for sqlRows.Next() {
 				if err := scanFzByKeysRow(sqlRows, &item, colMask, chunkP); err != nil {
-					rt.ReleaseRows(&sqlRows, &ms)
+					rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 					yield(zero, err)
 					return
 				}
@@ -2860,7 +2860,7 @@ func (q *Queries) FzByKeysSeq(ctx context.Context, keys []FzKey, selectCols ...F
 				}
 			}
 			err = sqlRows.Err()
-			rt.ReleaseRows(&sqlRows, &ms)
+			rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 			if err != nil {
 				yield(zero, err)
 				return
@@ -3175,7 +3175,7 @@ func (q *Queries) FzByIDsSeq(ctx context.Context, ids []int64, selectCols ...FzB
 		firstChunk := q.cache.PlanBatchChunk(descFzByIDs.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var ms *rt.ManagedStmt
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -3204,7 +3204,7 @@ func (q *Queries) FzByIDsSeq(ctx context.Context, ids []int64, selectCols ...FzB
 			var item FzRow
 			for sqlRows.Next() {
 				if err := scanFzByIDsRow(sqlRows, &item, colMask, chunkP); err != nil {
-					rt.ReleaseRows(&sqlRows, &ms)
+					rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 					yield(zero, err)
 					return
 				}
@@ -3213,7 +3213,7 @@ func (q *Queries) FzByIDsSeq(ctx context.Context, ids []int64, selectCols ...FzB
 				}
 			}
 			err = sqlRows.Err()
-			rt.ReleaseRows(&sqlRows, &ms)
+			rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 			if err != nil {
 				yield(zero, err)
 				return
@@ -3992,11 +3992,11 @@ func (q *Queries) FzSubsSeq(ctx context.Context, p FzSubsParams) iter.Seq2[FzRow
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item FzRow
 		for sqlRows.Next() {
 			if err := scanFzSubsRow(sqlRows, &item, colMask, p); err != nil {
-				rt.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -4005,7 +4005,7 @@ func (q *Queries) FzSubsSeq(ctx context.Context, p FzSubsParams) iter.Seq2[FzRow
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -4204,11 +4204,11 @@ func (q *Queries) FzJoinSeq(ctx context.Context, p FzJoinParams) iter.Seq2[FzJoi
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item FzJoinRow
 		for sqlRows.Next() {
 			if err := scanFzJoinRow(sqlRows, &item, colMask, p); err != nil {
-				rt.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -4217,7 +4217,7 @@ func (q *Queries) FzJoinSeq(ctx context.Context, p FzJoinParams) iter.Seq2[FzJoi
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -4702,11 +4702,11 @@ func (q *Queries) FzTypedSearchSeq(ctx context.Context, p FzTypedSearchParams) i
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item FzTypedRow
 		for sqlRows.Next() {
 			if err := scanFzTypedSearchRow(sqlRows, &item, colMask, p); err != nil {
-				rt.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -4715,7 +4715,7 @@ func (q *Queries) FzTypedSearchSeq(ctx context.Context, p FzTypedSearchParams) i
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -4976,11 +4976,11 @@ func (q *Queries) FzTypedPageSeq(ctx context.Context, after FzTypedPageSeek, sor
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item FzTypedRow
 		for sqlRows.Next() {
 			if err := scanFzTypedPageRow(sqlRows, &item, colMask, p); err != nil {
-				rt.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -4989,7 +4989,7 @@ func (q *Queries) FzTypedPageSeq(ctx context.Context, after FzTypedPageSeek, sor
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -5208,7 +5208,7 @@ func (q *Queries) FzInsertRetSeq(ctx context.Context, rows []FzNew, selectCols .
 		firstChunk := q.cache.PlanBatchChunk(descFzInsertRet.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var ms *rt.ManagedStmt
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -5256,7 +5256,7 @@ func (q *Queries) FzInsertRetSeq(ctx context.Context, rows []FzNew, selectCols .
 			var item FzOut
 			for sqlRows.Next() {
 				if err := scanFzInsertRetRow(sqlRows, &item, colMask, chunkP); err != nil {
-					rt.ReleaseRows(&sqlRows, &ms)
+					rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 					yield(zero, err)
 					return
 				}
@@ -5265,7 +5265,7 @@ func (q *Queries) FzInsertRetSeq(ctx context.Context, rows []FzNew, selectCols .
 				}
 			}
 			err = sqlRows.Err()
-			rt.ReleaseRows(&sqlRows, &ms)
+			rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 			if err != nil {
 				yield(zero, err)
 				return
@@ -5529,7 +5529,7 @@ func (q *Queries) FzDeleteRetSeq(ctx context.Context, p FzDeleteRetParams) iter.
 		firstChunk := q.cache.PlanBatchChunk(descFzDeleteRet.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var ms *rt.ManagedStmt
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -5568,7 +5568,7 @@ func (q *Queries) FzDeleteRetSeq(ctx context.Context, p FzDeleteRetParams) iter.
 			var item FzOut
 			for sqlRows.Next() {
 				if err := scanFzDeleteRetRow(sqlRows, &item, colMask, chunkP); err != nil {
-					rt.ReleaseRows(&sqlRows, &ms)
+					rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 					yield(zero, err)
 					return
 				}
@@ -5577,7 +5577,7 @@ func (q *Queries) FzDeleteRetSeq(ctx context.Context, p FzDeleteRetParams) iter.
 				}
 			}
 			err = sqlRows.Err()
-			rt.ReleaseRows(&sqlRows, &ms)
+			rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 			if err != nil {
 				yield(zero, err)
 				return
@@ -5851,7 +5851,7 @@ func (q *Queries) FzBumpRetSeq(ctx context.Context, p FzBumpRetParams) iter.Seq2
 		firstChunk := q.cache.PlanBatchChunk(descFzBumpRet.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var ms *rt.ManagedStmt
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -5892,7 +5892,7 @@ func (q *Queries) FzBumpRetSeq(ctx context.Context, p FzBumpRetParams) iter.Seq2
 			var item FzOut
 			for sqlRows.Next() {
 				if err := scanFzBumpRetRow(sqlRows, &item, colMask, chunkP); err != nil {
-					rt.ReleaseRows(&sqlRows, &ms)
+					rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 					yield(zero, err)
 					return
 				}
@@ -5901,7 +5901,7 @@ func (q *Queries) FzBumpRetSeq(ctx context.Context, p FzBumpRetParams) iter.Seq2
 				}
 			}
 			err = sqlRows.Err()
-			rt.ReleaseRows(&sqlRows, &ms)
+			rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 			if err != nil {
 				yield(zero, err)
 				return

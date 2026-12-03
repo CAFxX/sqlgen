@@ -22,8 +22,8 @@ var userSurface = []string{
 	"var ErrArgUnresolved", "var ErrAssertionFailed", "var ErrBranchNotTaken", "var ErrCollectionTooLarge",
 	"var ErrCommittedResultUnreadable", "var ErrEmptySliceParam", "var ErrFlushInPipelineTx", "var ErrFutureNotReady",
 	"var ErrInvalidArgument", "var ErrLastInsertIDNotAvailable", "var ErrNilArgument", "var ErrPipelineRan",
-	"var ErrUninitializedQuery", "var ErrWireNotApplicable",
-	"type ArgError", "type AssertionError", "type CollectionTooLargeError", "type CommitError", "type PipelineRanError",
+	"var ErrTxAborted", "var ErrTxRollbackOnly", "var ErrUninitializedQuery", "var ErrWireNotApplicable",
+	"type ArgError", "type AssertionError", "type CollectionTooLargeError", "type CommitError", "type PipelineRanError", "type TxFailedError",
 	// options and telemetry
 	"type CacheOption", "type CacheStats", "type TxOption", "type TxRetryPolicy",
 	"func DefaultRetryPolicy", "func WithMaxBatchParams", "func WithMaxPreparedStmts", "func WithMaxSQLVariants", "func WithTxRetry",
@@ -62,6 +62,7 @@ var aliasMethods = map[string][]string{
 	"CollectionTooLargeError": {"Error", "Unwrap"},
 	"CommitError":             {"Error", "Unwrap"},
 	"PipelineRanError":        {"Error", "Unwrap"},
+	"TxFailedError":           {"Error", "Is", "Unwrap"},
 	"Query":                   {"IsValid"},
 	"Arg":                     nil,
 	"FallbackReason":          {"String"},
@@ -246,7 +247,7 @@ func TestGeneratedCodeGuardLivesInRt(t *testing.T) {
 				for _, sp := range g.Specs {
 					if vs, ok := sp.(*ast.ValueSpec); ok {
 						for _, n := range vs.Names {
-							found = found || n.Name == "GeneratedCodeV2"
+							found = found || n.Name == "GeneratedCodeV3"
 						}
 					}
 				}
@@ -254,7 +255,7 @@ func TestGeneratedCodeGuardLivesInRt(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Error(fmt.Sprint("package rt does not declare GeneratedCodeV2"))
+		t.Error(fmt.Sprint("package rt does not declare GeneratedCodeV3"))
 	}
 }
 

@@ -11,7 +11,7 @@ import (
 )
 
 // The runtime contract this file was generated for: it does not compile against another.
-const _ = rt.GeneratedCodeV2
+const _ = rt.GeneratedCodeV3
 
 const sqlDialect = rt.DialectQuestion
 const sqlEngine = rt.EngineSQLite
@@ -126,7 +126,7 @@ func (pl *Pipeline) Abort(err error) { pl.p.Abort(err) }
 // WrapPipeline cannot flush: the pipeline's owner does.
 func (pl *Pipeline) Flush() error {
 	if pl.q == nil {
-		return rt.InvalidArgument("Flush was called on a view made by WrapPipeline; the pipeline's owner flushes it")
+		return rt.RefuseViewFlush(pl.p)
 	}
 	return pl.p.Flush()
 }
@@ -380,11 +380,11 @@ func (q *Queries) KsAliasSeq(ctx context.Context, p KsAliasParams) iter.Seq2[KsA
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item KsAliasRow
 		for sqlRows.Next() {
 			if err := scanKsAliasRow(sqlRows, &item, colMask, p); err != nil {
-				rt.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -393,7 +393,7 @@ func (q *Queries) KsAliasSeq(ctx context.Context, p KsAliasParams) iter.Seq2[KsA
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -616,11 +616,11 @@ func (q *Queries) KsExprSeq(ctx context.Context, p KsExprParams) iter.Seq2[KsExp
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item KsExprRow
 		for sqlRows.Next() {
 			if err := scanKsExprRow(sqlRows, &item, colMask, p); err != nil {
-				rt.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -629,7 +629,7 @@ func (q *Queries) KsExprSeq(ctx context.Context, p KsExprParams) iter.Seq2[KsExp
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -853,11 +853,11 @@ func (q *Queries) KsSharedSeq(ctx context.Context, p KsSharedParams) iter.Seq2[K
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item KsSharedRow
 		for sqlRows.Next() {
 			if err := scanKsSharedRow(sqlRows, &item, colMask, p); err != nil {
-				rt.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -866,7 +866,7 @@ func (q *Queries) KsSharedSeq(ctx context.Context, p KsSharedParams) iter.Seq2[K
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -1085,11 +1085,11 @@ func (q *Queries) KsQualifiedSeq(ctx context.Context, p KsQualifiedParams) iter.
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(&sqlRows, &ms)
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item KsQualifiedRow
 		for sqlRows.Next() {
 			if err := scanKsQualifiedRow(sqlRows, &item, colMask, p); err != nil {
-				rt.ReleaseRows(&sqlRows, &ms)
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -1098,7 +1098,7 @@ func (q *Queries) KsQualifiedSeq(ctx context.Context, p KsQualifiedParams) iter.
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(&sqlRows, &ms)
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}

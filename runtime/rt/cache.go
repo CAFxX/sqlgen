@@ -88,10 +88,15 @@ func closeRows(rows *sql.Rows, ms *ManagedStmt) {
 
 // ReleaseRows closes *rows and releases *ms, then clears both so that a later call is a no-op. Generated
 // iterators defer it (covering a panic in the caller's loop body) and also call it explicitly to release the
-// connection before an error is handed to the caller.
-func ReleaseRows(rows **sql.Rows, ms **ManagedStmt) {
+// connection before an error is handed to the caller. In a transaction (tc, nil outside one) it observes what
+// ended the iteration, or what closing the rows early surfaced.
+func ReleaseRows(tc *TxStmtCache, engine Engine, rows **sql.Rows, ms **ManagedStmt) {
 	r, m := *rows, *ms
 	*rows, *ms = nil, nil
+	if r != nil && tc != nil {
+		_ = tc.Observe(engine, r.Close())
+		_ = tc.Observe(engine, r.Err())
+	}
 	closeRows(r, m)
 }
 
@@ -99,6 +104,10 @@ type txState struct {
 	mu     sync.Mutex
 	heldMS []*ManagedStmt
 	closed bool
+
+	tx    *sql.Tx
+	scope *txScope // shared with every other TxStmtCache of tx; own unless another got there first
+	own   txScope
 }
 
 func (st *txState) releaseAll() {
@@ -115,6 +124,7 @@ func (st *txState) releaseAll() {
 	for _, ms := range held {
 		_ = ms.Release()
 	}
+	releaseScope(st.tx, st.scope)
 }
 
 // TxStmtCache caches transaction-scoped *sql.Stmt handles bound via tx.StmtContext
@@ -124,6 +134,7 @@ type TxStmtCache struct {
 	mu     sync.Mutex
 	byBase map[*ManagedStmt]*sql.Stmt
 	state  *txState
+	scope  *txScope // state.scope
 }
 
 // NewTxStmtCache creates a transaction statement cache for tx and registers a GC
@@ -132,11 +143,26 @@ func NewTxStmtCache(tx *sql.Tx) *TxStmtCache {
 	if tx == nil {
 		panic("sqlgen: WithTx of a nil *sql.Tx (Tx() is nil on a *Queries that is not in a transaction)")
 	}
-	state := &txState{}
+	state := &txState{tx: tx}
+	state.scope = acquireScope(tx, &state.own)
+	return newTxStmtCache(state)
+}
+
+// newPrivateTxStmtCache is NewTxStmtCache for a transaction the runtime began around one pipeline and shows
+// to nobody: whatever fails rolls it back at once, so there is nothing to remember or to share.
+func newPrivateTxStmtCache(tx *sql.Tx) *TxStmtCache {
+	state := &txState{tx: tx}
+	state.own.private = true
+	state.scope = &state.own
+	return newTxStmtCache(state)
+}
+
+func newTxStmtCache(state *txState) *TxStmtCache {
 	tc := &TxStmtCache{
-		tx:     tx,
+		tx:     state.tx,
 		byBase: make(map[*ManagedStmt]*sql.Stmt, 8),
 		state:  state,
+		scope:  state.scope,
 	}
 	stdruntime.AddCleanup(tc, (*txState).releaseAll, state)
 	return tc
@@ -1157,9 +1183,12 @@ func (c *StmtCache) Query(
 	in *RenderInput,
 	args ...any,
 ) (*sql.Rows, *ManagedStmt, error) {
+	if err := txCache.refusal(); err != nil {
+		return nil, nil, err
+	}
 	ms, sqlStr, err := c.Resolve(ctx, db, txCache, usePrepared, key, stmtID, shapeTag, batchSize, fastSlot, dialect, desc, in)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, txCache.offTx(desc.dbEngine(), err)
 	}
 	if ms != nil {
 		if txCache != nil {
@@ -1171,7 +1200,7 @@ func (c *StmtCache) Query(
 			rows, err := txStmt.QueryContext(ctx, args...)
 			if err != nil {
 				_ = ms.Release()
-				return nil, nil, err
+				return nil, nil, txCache.Observe(desc.dbEngine(), err)
 			}
 			return rows, ms, nil
 		}
@@ -1185,7 +1214,7 @@ func (c *StmtCache) Query(
 
 	if txCache != nil {
 		rows, err := txCache.tx.QueryContext(ctx, sqlStr, args...)
-		return rows, nil, err
+		return rows, nil, txCache.Observe(desc.dbEngine(), err)
 	}
 	rows, err := db.QueryContext(ctx, sqlStr, args...)
 	return rows, nil, err
@@ -1208,9 +1237,12 @@ func (c *StmtCache) QueryRow(
 	in *RenderInput,
 	args ...any,
 ) (*sql.Row, *ManagedStmt, error) {
+	if err := txCache.refusal(); err != nil {
+		return nil, nil, err
+	}
 	ms, sqlStr, err := c.Resolve(ctx, db, txCache, usePrepared, key, stmtID, shapeTag, batchSize, fastSlot, dialect, desc, in)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, txCache.offTx(desc.dbEngine(), err)
 	}
 	if ms != nil {
 		if txCache != nil {
@@ -1246,9 +1278,12 @@ func (c *StmtCache) Exec(
 	in *RenderInput,
 	args ...any,
 ) (sql.Result, error) {
+	if err := txCache.refusal(); err != nil {
+		return nil, err
+	}
 	ms, sqlStr, err := c.Resolve(ctx, db, txCache, usePrepared, key, stmtID, shapeTag, batchSize, fastSlot, dialect, desc, in)
 	if err != nil {
-		return nil, err
+		return nil, txCache.offTx(desc.dbEngine(), err)
 	}
 	if ms != nil {
 		defer func() { _ = ms.Release() }()
@@ -1257,13 +1292,15 @@ func (c *StmtCache) Exec(
 			if err != nil {
 				return nil, err
 			}
-			return txStmt.ExecContext(ctx, args...)
+			res, err := txStmt.ExecContext(ctx, args...)
+			return res, txCache.Observe(desc.dbEngine(), err)
 		}
 		return ms.stmt.ExecContext(ctx, args...)
 	}
 
 	if txCache != nil {
-		return txCache.tx.ExecContext(ctx, sqlStr, args...)
+		res, err := txCache.tx.ExecContext(ctx, sqlStr, args...)
+		return res, txCache.Observe(desc.dbEngine(), err)
 	}
 	return db.ExecContext(ctx, sqlStr, args...)
 }
