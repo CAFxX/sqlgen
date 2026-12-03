@@ -13,7 +13,7 @@ import (
 // generated methods; each is generated under every spelling of the args: key.
 var argStyleShapes = []struct {
 	name, body string
-	flags      bool // has {?Flag: ...} blocks: auto picks the struct and positional is rejected
+	blocks     bool // has {?Name: ...} blocks: their parameters travel in options, in either style
 	projects   bool // has the SelectCols row projection (two or more unconditional output columns)
 }{
 	{"one", "kind: one\n    sql: |\n      SELECT id:int64, name:string FROM t WHERE id = :id:int64", false, true},
@@ -23,13 +23,13 @@ var argStyleShapes = []struct {
 	{"many tuple slice", "kind: many\n    sql: |\n      SELECT a:int64, b:string FROM t WHERE (a, b) IN (:keys:[]Key(A:int64 ASC, B:string))", false, true},
 	{"many insert returning", "kind: many\n    sql: |\n      INSERT INTO t (a, b) VALUES :rows:[]Row(A:int64 ASC, B:string) RETURNING a:int64, b:string", false, true},
 	{"many seek order", "kind: many\n    sql: |\n      SELECT id:int64, score:int64 FROM t WHERE org = :org:int64 AND :After:sqlgen.Seek ORDER BY :Sort:sqlgen.Order(score, id) LIMIT :limit:int64", false, true},
-	{"many flags", "kind: many\n    sql: |\n      SELECT id:int64 {?WithName: , name:string} FROM t WHERE 1=1 {?OnlyOrg: AND org = :org:int64} {?FilterRoles: AND role IN (:roles:[]string)}", true, false},
-	{"many flags and columns", "kind: many\n    sql: |\n      SELECT id:int64, k:string {?WithName: , name:string} FROM t WHERE 1=1 {?OnlyOrg: AND org = :org:int64}", true, true},
+	{"many blocks", "kind: many\n    sql: |\n      SELECT id:int64 {?WithName: , name:string} FROM t WHERE 1=1 {?OnlyOrg: AND org = :org:int64} {?FilterRoles: AND role IN (:roles:[]string)}", true, false},
+	{"many blocks and columns", "kind: many\n    sql: |\n      SELECT id:int64, k:string {?WithName: , name:string} FROM t WHERE 1=1 {?OnlyOrg: AND org = :org:int64}", true, true},
 	{"exec", "kind: exec\n    sql: |\n      UPDATE t SET name = :name:string WHERE id = :id:int64", false, false},
 	{"exec no params", "kind: exec\n    sql: |\n      DELETE FROM t", false, false},
 	{"exec slice", "kind: exec\n    sql: |\n      DELETE FROM t WHERE id IN (:ids:[]int64 ASC) AND org = :org:int64", false, false},
 	{"exec tuple slice", "kind: exec\n    sql: |\n      INSERT INTO t (a, b) VALUES :rows:[]Row(A:int64 ASC, B:string)", false, false},
-	{"exec flags", "kind: exec\n    sql: |\n      UPDATE t SET n = n + 1 WHERE 1=1 {?OnlyOrg: AND org = :org:int64}", true, false},
+	{"exec blocks", "kind: exec\n    sql: |\n      UPDATE t SET n = n + 1 WHERE id = :id:int64 {?OnlyOrg: AND org = :org:int64}", true, false},
 	{"subquery", "kind: subquery\n    sql: |\n      SELECT id, name FROM t WHERE x = :x:int64", false, false},
 }
 
@@ -47,7 +47,6 @@ func argStyleYAML(args, body string) []byte {
 func TestArgsStyleMatrix(t *testing.T) {
 	var structStmts, posStmts []string
 	for i, sh := range argStyleShapes {
-		name := "Foo"
 		t.Run(sh.name, func(t *testing.T) {
 			gen := func(args string) ([]byte, error) { return sqlgen.GenerateFromYAML(argStyleYAML(args, sh.body)) }
 
@@ -70,34 +69,31 @@ func TestArgsStyleMatrix(t *testing.T) {
 			}
 
 			posSrc, err := gen(sqlgen.ArgsPositional)
-			if sh.flags {
-				if err == nil || !strings.Contains(err.Error(), "statement Foo: args: positional is not possible") || !strings.Contains(err.Error(), "{?Flag") {
-					t.Fatalf("positional with flag blocks: err = %v", err)
-				}
-				if !bytes.Equal(auto, structSrc) {
-					t.Fatal("auto with flag blocks must be the struct style")
-				}
-				return
-			}
 			if err != nil {
 				t.Fatalf("positional: %v", err)
 			}
 			if !bytes.Equal(auto, posSrc) {
-				t.Fatal("auto without flag blocks must be the positional style")
+				t.Fatal("auto must be the positional style")
 			}
 			if strings.Contains(string(posSrc), "type FooParams struct") {
 				t.Fatal("positional style generated FooParams")
 			}
-			if sh.projects != strings.Contains(string(posSrc), "selectCols ...FooCols") {
-				t.Fatalf("positional style: variadic selectCols present = %v, want %v", !sh.projects, sh.projects)
+			// With blocks the projection is one of the options, otherwise the trailing variadic argument.
+			if want := sh.projects && !sh.blocks; want != strings.Contains(string(posSrc), "selectCols ...FooCols") {
+				t.Fatalf("positional style: variadic selectCols present = %v, want %v", !want, want)
+			}
+			if want := sh.projects && sh.blocks; want != strings.Contains(string(posSrc), "func (FooCols) isFooOption()") {
+				t.Fatalf("positional style: FooCols is an option = %v, want %v", !want, want)
+			}
+			for _, src := range [][]byte{posSrc, structSrc} {
+				if sh.blocks != strings.Contains(string(src), "opts ...FooOption") {
+					t.Fatalf("options parameter present = %v, want %v", !sh.blocks, sh.blocks)
+				}
 			}
 		})
-		_ = name
 		stmt := fmt.Sprintf("  - name: S%d\n    args: %%s\n    %s\n", i, sh.body)
 		structStmts = append(structStmts, fmt.Sprintf(stmt, sqlgen.ArgsStruct))
-		if !sh.flags {
-			posStmts = append(posStmts, fmt.Sprintf(stmt, sqlgen.ArgsPositional))
-		}
+		posStmts = append(posStmts, fmt.Sprintf(stmt, sqlgen.ArgsPositional))
 	}
 	for style, stmts := range map[string][]string{sqlgen.ArgsStruct: structStmts, sqlgen.ArgsPositional: posStmts} {
 		src, err := sqlgen.GenerateFromYAML([]byte("package: p\ndialect: postgres\nstatements:\n" + strings.Join(stmts, "")))

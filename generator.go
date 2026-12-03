@@ -64,22 +64,27 @@ type StatementSpec struct {
 	// Args selects the argument style of the generated methods of this statement, see ArgsStyle. Empty is auto.
 	Args string `yaml:"args"`
 	SQL  string `yaml:"sql"`
+	// AllowUnfiltered permits an UPDATE or DELETE whose restricting condition can disappear when options of
+	// its optional blocks (or of a composed query) are absent (see checkWrites). It is an error on a statement
+	// that does not need it.
+	AllowUnfiltered bool `yaml:"allow_unfiltered"`
 	// Conds are the conditions of the statement's rows that pipelines can branch on (see CondSpec). They are
 	// generated as the methods of <Name>Conds, the only way application code expresses a condition over a column.
 	Conds []CondSpec `yaml:"conds"`
 }
 
-// Argument styles of the args: key of a statement. The style is a presentation choice: every statement is
-// compiled and emitted the same way, only the signature of its generated methods differs. A new style is a
-// new constant here plus its case in resolveArgsStyle, and its branch where the method signature and the
-// local params value are built (emitStatementCode, buildStreamSignatures, emitArgsInit).
+// Argument styles of the args: key of a statement. The style is a presentation choice of the statement's
+// required parameters (those used outside the optional blocks): every statement is compiled and emitted the
+// same way, only the signature of its generated methods differs. The parameters of an optional block travel
+// in the block's option. A new style is a new constant here plus its case in resolveArgsStyle, and its branch
+// where the method signature and the local params value are built (emitStatementCode, buildStreamSignatures,
+// emitArgsInit, emitOptionsInit).
 const (
-	// ArgsAuto (the default) picks ArgsStruct when the statement has optional {?Flag: ...} blocks and
-	// ArgsPositional otherwise.
+	// ArgsAuto (the default) is ArgsPositional.
 	ArgsAuto = "auto"
-	// ArgsPositional passes each parameter as a Go argument: q.Name(ctx, a, b).
+	// ArgsPositional passes each required parameter as a Go argument: q.Name(ctx, a, b, opts...).
 	ArgsPositional = "positional"
-	// ArgsStruct passes one generated <Name>Params struct: q.Name(ctx, NameParams{A: a, B: b}).
+	// ArgsStruct passes one generated <Name>Params struct: q.Name(ctx, NameParams{A: a, B: b}, opts...).
 	ArgsStruct = "struct"
 )
 
@@ -87,18 +92,10 @@ const (
 const argsStyleList = ArgsAuto + ", " + ArgsPositional + ", " + ArgsStruct
 
 // resolveArgsStyle turns the args: value of a statement into the concrete style (ArgsPositional or
-// ArgsStruct) and rejects unknown values and styles the statement cannot use.
-func resolveArgsStyle(name, args string, hasFlags bool) (string, error) {
+// ArgsStruct) and rejects unknown values.
+func resolveArgsStyle(name, args string) (string, error) {
 	switch args {
-	case "", ArgsAuto:
-		if hasFlags {
-			return ArgsStruct, nil
-		}
-		return ArgsPositional, nil
-	case ArgsPositional:
-		if hasFlags {
-			return "", fmt.Errorf("statement %s: args: positional is not possible: the optional {?Flag: ...} blocks are switched by boolean fields, which only the params struct carries; use args: struct (or auto)", name)
-		}
+	case "", ArgsAuto, ArgsPositional:
 		return ArgsPositional, nil
 	case ArgsStruct:
 		return ArgsStruct, nil
@@ -605,7 +602,7 @@ var reservedParamNames = func() map[string]bool {
 		offset orderKey orderSpec out p r res row rs scanBuf scanCount scanDest scanSlice shapeLens shapeTag
 		sliceLensBuf sortedIdx sqlRow sqlRows sub subsBuf tFn targetQ tc totalRows tupleLensBuf txCache txQ v vk
 		yield zero
-		ctx q pl fn seq fut pa slot
+		ctx q pl fn seq fut pa slot opts args optErr bfwd
 		sql runtime context iter slices sync atomic time json big netip url driver errors strconv
 		append cap clear close complete copy delete imag len make max min new panic print println real recover
 		any bool byte comparable complex128 complex64 error float32 float64 int int16 int32 int64 int8 rune string
@@ -679,6 +676,10 @@ type paramDef struct {
 	HasSort    bool
 	Desc       bool
 	InOptBlock bool
+	// blockSet holds the bits of the optional blocks the parameter appears in. Block is the bit of the block
+	// that owns it (it is used nowhere else, so the block's option carries it), or -1 for a required one.
+	blockSet uint64
+	Block    int
 	// IsArg: declared :name:Arg[T] (GoType is T). The statement's Pipeline method takes a runtime.Arg[T]
 	// for it, a plain value or one forwarded from an earlier pipeline operation; every other method T.
 	IsArg bool
@@ -689,14 +690,15 @@ type colDef struct {
 	FieldName string
 	GoType    string
 	SQLExpr   string
-	CondFlag  string
+	CondBlock string
 	UncondIdx int
 }
 
-type optFlagDef struct {
-	RawName   string
-	FieldName string
-	Bit       uint8
+// blockDef is an optional block {?Name: ...} of a statement: Name is its option constructor, Bit its bit in the
+// block mask of a call.
+type blockDef struct {
+	Name string
+	Bit  uint8
 }
 
 type slotRef struct {
@@ -774,7 +776,7 @@ type compiledStmt struct {
 	Cols           []colDef
 	UncondCols     []colDef
 	CondCols       []colDef
-	Flags          []optFlagDef
+	Blocks         []blockDef
 	OrderCols      []orderColRef
 	// SeekExprs: the SQL each OrderCols entry stands for in the WHERE clause of sqlgen.Seek (seekExprs).
 	SeekExprs []string
@@ -1169,10 +1171,11 @@ type stmtParser struct {
 	spec          StatementSpec
 	prevWordLow   string // previous plain SQL word, lower-cased (for IS [NOT] DISTINCT FROM)
 	paramsByCanon map[string]int
-	flagsByName   map[string]uint8
+	blocksByName  map[string]uint8
 	rawOrderCols  []string
 	inOptBlock    bool
-	currentFlag   string
+	currentBlock  string
+	currentBit    uint8
 
 	parenDepth   int
 	bracketDepth int
@@ -1243,7 +1246,8 @@ func stmtScopedParamName(stmt, rawName string) string {
 	n := toGoParamName(rawName)
 	switch n {
 	case "desc" + stmt, "stmtID" + stmt, "params" + stmt, "compute" + stmt + "Key",
-		"expand" + stmt + "Params", "expand" + stmt + "Args", "scan" + stmt + "Row":
+		"expand" + stmt + "Params", "expand" + stmt + "Args", "scan" + stmt + "Row",
+		"newParams" + stmt, "newPipelineParams" + stmt:
 		return n + "Param"
 	}
 	return n
@@ -1266,9 +1270,7 @@ func (p *stmtParser) addOrGetParam(rawName string, kind paramKind, goType, elemG
 			existing.HasSort = true
 			existing.Desc = desc
 		}
-		if !p.inOptBlock {
-			existing.InOptBlock = false
-		}
+		p.noteUse(idx)
 		return idx, nil
 	}
 	if hasSort && kind != paramTupleSlice {
@@ -1294,9 +1296,23 @@ func (p *stmtParser) addOrGetParam(rawName string, kind paramKind, goType, elemG
 		Desc:       desc,
 		InOptBlock: p.inOptBlock,
 		IsArg:      isArg,
+		Block:      -1,
 	})
+	if p.inOptBlock {
+		p.cs.Params[idx].blockSet = 1 << p.currentBit
+	}
 	p.paramsByCanon[canonKey] = idx
 	return idx, nil
+}
+
+// noteUse records where a parameter that was already declared is used again: outside the optional blocks, or
+// in which of them.
+func (p *stmtParser) noteUse(idx int) {
+	if !p.inOptBlock {
+		p.cs.Params[idx].InOptBlock = false
+	} else {
+		p.cs.Params[idx].blockSet |= 1 << p.currentBit
+	}
 }
 
 // findMatchingBracket returns the index of the ']' that closes the '[' at s[open].
@@ -1346,23 +1362,21 @@ func (p *stmtParser) addArgParam(ident, inner, rest string) (int, error) {
 	return p.addOrGetParam(ident, paramScalar, fullType, "", nil, false, false, true)
 }
 
-func (p *stmtParser) addOrGetFlag(rawFlag string) (uint8, error) {
-	fieldName := toGoFieldName(rawFlag)
-	for _, f := range p.cs.Flags {
-		if f.FieldName == fieldName || f.RawName == rawFlag {
-			return f.Bit, nil
-		}
+// addOrGetBlock returns the bit of the optional block name. The name is the constructor of the block's
+// option, so it is an exported Go identifier, used exactly as written.
+func (p *stmtParser) addOrGetBlock(name string) (uint8, error) {
+	if bit, ok := p.blocksByName[name]; ok {
+		return bit, nil
 	}
-	if len(p.cs.Flags) >= 64 {
-		return 0, fmt.Errorf("statement %s: exceeds maximum of 64 conditional flags", p.spec.Name)
+	if !isValidGoIdent(name) || !token.IsExported(name) {
+		return 0, fmt.Errorf("statement %s: optional block {?%s: ...}: the block name is the constructor of its option, so it must be an exported Go identifier (start with an upper-case letter, e.g. %q)", p.spec.Name, name, toGoFieldName(name))
 	}
-	bit := uint8(len(p.cs.Flags))
-	p.cs.Flags = append(p.cs.Flags, optFlagDef{
-		RawName:   rawFlag,
-		FieldName: fieldName,
-		Bit:       bit,
-	})
-	p.flagsByName[rawFlag] = bit
+	if len(p.cs.Blocks) >= 64 {
+		return 0, fmt.Errorf("statement %s: exceeds maximum of 64 optional blocks", p.spec.Name)
+	}
+	bit := uint8(len(p.cs.Blocks))
+	p.cs.Blocks = append(p.cs.Blocks, blockDef{Name: name, Bit: bit})
+	p.blocksByName[name] = bit
 	return bit, nil
 }
 
@@ -1381,10 +1395,10 @@ func (p *stmtParser) addColumn(rawName, goType, sqlExpr string) error {
 		FieldName: fieldName,
 		GoType:    goType,
 		SQLExpr:   strings.TrimSpace(sqlExpr),
-		CondFlag:  p.currentFlag,
+		CondBlock: p.currentBlock,
 		UncondIdx: -1,
 	}
-	if p.currentFlag == "" {
+	if p.currentBlock == "" {
 		if len(p.cs.CondCols) > 0 {
 			return fmt.Errorf("statement %s: unconditional output column %q follows a conditional {?...: ...} column; put every conditional column after all unconditional ones (the unconditional projection is spliced as one unit and scanned first)", p.spec.Name, rawName)
 		}
@@ -1604,29 +1618,29 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 			continue
 		}
 
-		// Conditional block {?FlagName: body }
+		// Conditional block {?Name: body }
 		if ch == '{' && i+1 < len(span) && span[i+1] == '?' {
 			if p.inOptBlock {
 				return fmt.Errorf("statement %s: nested conditional {?...} blocks are not allowed", p.spec.Name)
 			}
 			flagStart := i + 2
 			if flagStart >= len(span) || !isIdentStartByte(span[flagStart]) {
-				return fmt.Errorf("statement %s: expected flag identifier after '{?'", p.spec.Name)
+				return fmt.Errorf("statement %s: expected the block name after '{?'", p.spec.Name)
 			}
 			flagEnd := flagStart + 1
 			for flagEnd < len(span) && isIdentContByte(span[flagEnd]) {
 				flagEnd++
 			}
-			flagName := span[flagStart:flagEnd]
+			blockName := span[flagStart:flagEnd]
 			if flagEnd >= len(span) || span[flagEnd] != ':' {
-				return fmt.Errorf("statement %s: expected ':' after conditional flag %q", p.spec.Name, flagName)
+				return fmt.Errorf("statement %s: expected ':' after the optional block name %q", p.spec.Name, blockName)
 			}
 			bodyStart := flagEnd + 1
 			closeBrace, err := findConditionalBlockClose(p.lx, span, bodyStart)
 			if err != nil {
 				return fmt.Errorf("statement %s: %w", p.spec.Name, err)
 			}
-			flagBit, err := p.addOrGetFlag(flagName)
+			blockBit, err := p.addOrGetBlock(blockName)
 			if err != nil {
 				return err
 			}
@@ -1637,17 +1651,18 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 			innerBody := span[bodyStart:closeBrace]
 			innerBlk := &parsedBlock{}
 			p.inOptBlock = true
-			p.currentFlag = flagName
+			p.currentBlock = blockName
+			p.currentBit = blockBit
 			if err := p.scanSpan(innerBody, innerBlk, false); err != nil {
 				return err
 			}
 			p.inOptBlock = false
-			p.currentFlag = ""
+			p.currentBlock = ""
 
 			emitSlot(slotRef{
 				Kind:     rt.SlotOptBlock,
 				ParamIdx: -1,
-				FlagBit:  flagBit,
+				FlagBit:  blockBit,
 				Inner:    innerBlk,
 			})
 			i = closeBrace + 1
@@ -1707,6 +1722,7 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 						if sk == rt.SlotSlice && !sliceContextOK(seg, span, afterIdent) {
 							return sliceContextErr(p.spec.Name, ident, ep.GoType)
 						}
+						p.noteUse(existingIdx)
 						emitSlot(slotRef{Kind: sk, ParamIdx: existingIdx})
 						i = afterIdent
 						continue
@@ -2238,7 +2254,7 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 	parser := &stmtParser{
 		spec:          spec,
 		paramsByCanon: make(map[string]int),
-		flagsByName:   make(map[string]uint8),
+		blocksByName:  make(map[string]uint8),
 		cs:            cs,
 		sd:            sd,
 		lx:            lexerFor(sd.family),
@@ -2289,7 +2305,7 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 				func(c colDef) bool { return strings.EqualFold(c.RawName, shortRef) },
 			} {
 				for idx, col := range cs.Cols {
-					if col.CondFlag != "" || !kind(col) {
+					if col.CondBlock != "" || !kind(col) {
 						continue
 					}
 					if matchedIdx >= 0 {
@@ -2375,7 +2391,7 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 		cs.With = analyzeWith(cs.lx, cs.Root.Segments)
 	}
 
-	style, err := resolveArgsStyle(spec.Name, spec.Args, len(cs.Flags) > 0)
+	style, err := resolveArgsStyle(spec.Name, spec.Args)
 	if err != nil {
 		return nil, err
 	}
@@ -2385,13 +2401,20 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 		return nil, err
 	}
 
-	// Fields of the generated params struct (the argument of the struct style, the internal value of the
-	// positional one) share one namespace: parameters, optional-block flags and the SelectCols projection
-	// mask. A collision would otherwise surface as a Go compile error in the generated file. The struct
-	// style reserves SelectCols for every statement, a positional one only when it has the projection.
+	if err := cs.assignBlockParams(); err != nil {
+		return nil, err
+	}
+
+	// Fields of the generated params structs (the argument of the struct style, the internal value of every
+	// method) share one namespace: parameters and the SelectCols projection mask. A collision would otherwise
+	// surface as a Go compile error in the generated file. The struct style reserves SelectCols for every
+	// statement, a positional one only when it has the projection.
 	owners := map[string]string{}
 	if cs.StructArgs || cs.SelectCols {
 		owners["SelectCols"] = "the generated SelectCols projection mask"
+	}
+	if cs.StructArgs && cs.hasBlocks() {
+		owners[cs.Name+"Params"] = "the embedded " + cs.Name + "Params of the statement's internal params value"
 	}
 	for _, prm := range cs.Params {
 		if prev, dup := owners[prm.FieldName]; dup {
@@ -2399,19 +2422,13 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 		}
 		owners[prm.FieldName] = fmt.Sprintf("parameter %q", prm.RawName)
 	}
-	for _, fl := range cs.Flags {
-		if prev, dup := owners[fl.FieldName]; dup {
-			return nil, fmt.Errorf("statement %s: conditional flag {?%s: ...} maps to Go field %q, which collides with %s; rename the flag or the parameter", spec.Name, fl.RawName, fl.FieldName, prev)
-		}
-		owners[fl.FieldName] = fmt.Sprintf("flag %q", fl.RawName)
-	}
 
 	if kind == KindOne || kind == KindMany {
 		switch {
 		case spec.ResultType != "":
 			// result_type only names (and shares) the row struct, even for a single column.
 			cs.RowTypeName = spec.ResultType
-		case len(cs.Cols) == 1 && cs.Cols[0].CondFlag == "":
+		case len(cs.Cols) == 1 && cs.Cols[0].CondBlock == "":
 			// One output column and no result_type: the statement returns the column's value itself.
 			cs.RowTypeName = cs.Cols[0].GoType
 			cs.ScalarResult = true
@@ -2461,7 +2478,7 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 	cs.IsStatic = cs.TotalSlices == 0 &&
 		cs.TotalTuples == 0 &&
 		cs.TotalSubs == 0 &&
-		len(cs.Flags) == 0 &&
+		len(cs.Blocks) == 0 &&
 		!cs.StructArgs &&
 		!cs.HasOrder &&
 		!cs.HasSeek
@@ -2775,6 +2792,9 @@ func Generate(cfg Config) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
+		if err := checkWrites(cs, cfg.Dialect, spec.AllowUnfiltered); err != nil {
+			return nil, err
+		}
 		cs.Pkg = cfg.PackageName
 		cs.Dollar = dialect == rt.DialectDollar
 		if cs.IsStatic {
@@ -3076,7 +3096,10 @@ func Generate(cfg Config) ([]byte, error) {
 	// <Stmt>Seek, ...) would redeclare it: an error here instead of a generated file that does not compile.
 	generated := map[string]string{}
 	for _, cs := range compiled {
-		for _, n := range cs.generatedTypeNames() {
+		for _, n := range cs.generatedNames() {
+			if owner, clash := generated[n]; clash && owner != cs.Name {
+				return nil, fmt.Errorf("sqlgen: statements %s and %s both generate the name %s; rename one of them", owner, cs.Name, n)
+			}
 			generated[n] = cs.Name
 		}
 	}
@@ -3089,6 +3112,11 @@ func Generate(cfg Config) ([]byte, error) {
 		if owner, clash := generated[n]; clash {
 			return nil, fmt.Errorf("sqlgen: tuple struct %q collides with a name generated for statement %s; rename the struct", n, owner)
 		}
+	}
+
+	options, err := blockOptions(compiled, rowStructOrder, tupleStructOrder)
+	if err != nil {
+		return nil, err
 	}
 
 	// Emit result row struct definitions
@@ -3105,6 +3133,9 @@ func Generate(cfg Config) ([]byte, error) {
 	for _, cs := range compiled {
 		emitStatementCode(&b, cs, staticIdxByStmt)
 		emitConds(&b, cs)
+	}
+	for _, o := range options {
+		emitBlockOption(&b, o)
 	}
 
 	formatted, err := format.Source(b.Bytes())
@@ -3306,11 +3337,11 @@ func emitBlockLiteral(b *bytes.Buffer, d *rt.QueryDescriptor, isRoot bool) {
 
 // emitRowDoc documents, once and in the place a user reads it, that a row field a call did not fill holds its
 // zero value: a column left out of the SelectCols mask of the call, and a column of an optional block
-// {?Flag: ...} whose flag is false. The zero value is also a real value, so it cannot tell the two apart.
+// {?Name: ...} whose option the call did not pass. The zero value is also a real value, so it cannot tell the two apart.
 func emitRowDoc(b *bytes.Buffer, name string, cols []colDef, projected bool) {
 	var flagged []string
 	for _, c := range cols {
-		if c.CondFlag != "" {
+		if c.CondBlock != "" {
 			flagged = append(flagged, c.FieldName)
 		}
 	}
@@ -3322,7 +3353,7 @@ func emitRowDoc(b *bytes.Buffer, name string, cols []colDef, projected bool) {
 		b.WriteString("// a column left out of the call's SelectCols mask.\n")
 	}
 	if len(flagged) > 0 {
-		fmt.Fprintf(b, "// A column of an optional block (%s) is filled only when the flag of its block is true.\n", strings.Join(flagged, ", "))
+		fmt.Fprintf(b, "// A column of an optional block (%s) is filled only when the call passes the option of its block.\n", strings.Join(flagged, ", "))
 	}
 }
 
@@ -3405,23 +3436,29 @@ func emitSlotArgExpansion(b *bytes.Buffer, cs *compiledStmt, blk *parsedBlock, p
 			fmt.Fprintf(b, "\t\tif err := rt.AppendSeekArgs(dst, dialect, %q, desc%s.OrderCols, %s, %s.s); err != nil {\n\t\t\treturn err\n\t\t}\n", cs.Name, cs.Name, orderExpr, acc)
 			b.WriteString("\t}\n")
 		case rt.SlotOptBlock:
-			flag := cs.Flags[sl.FlagBit]
-			fmt.Fprintf(b, "\tif p.%s {\n", flag.FieldName)
+			fmt.Fprintf(b, "\tif %s {\n", blockCond("p", sl.FlagBit))
 			emitSlotArgExpansion(b, cs, sl.Inner, paramAccess)
 			b.WriteString("\t}\n")
 		}
 	}
 }
 
-// generatedTypeNames are the exported package-level types and functions generated for the statement besides
-// its methods: the params structs, the mask, order and cursor types and their constructors.
-func (cs *compiledStmt) generatedTypeNames() []string {
+// generatedNames are the exported package-level identifiers generated for the statement besides its methods
+// and block constructors: the params structs, the option, mask, order and cursor types, their constants and
+// constructors.
+func (cs *compiledStmt) generatedNames() []string {
 	n := cs.Name
 	var names []string
 	if cs.StructArgs {
 		names = append(names, n+"Params")
-		if cs.HasArgs {
+		if cs.hasRequiredArgs() {
 			names = append(names, n+"PipelineParams")
+		}
+	}
+	if cs.hasBlocks() {
+		names = append(names, cs.optionType())
+		if cs.hasBlockArgs() {
+			names = append(names, cs.pipeOptionType())
 		}
 	}
 	if cs.Kind == KindSubquery || (cs.Kind != KindExec && cs.StmtVerb == rt.VerbSelect) {
@@ -3429,9 +3466,15 @@ func (cs *compiledStmt) generatedTypeNames() []string {
 	}
 	if cs.SelectCols {
 		names = append(names, n+"Cols", n+"ColsAll")
+		for _, c := range cs.UncondCols {
+			names = append(names, n+"Col"+c.FieldName)
+		}
 	}
 	if cs.HasOrder {
 		names = append(names, n+"Order", n+"OrderCol", n+"OrderTerm", n+"OrderOf")
+		for _, c := range cs.OrderCols {
+			names = append(names, n+"OrderBy"+c.FieldName)
+		}
 	}
 	if cs.HasSeek {
 		names = append(names, n+"Seek", n+"SeekKey", n+"SeekAt", n+"SeekAfter")
@@ -3457,6 +3500,15 @@ func emitMaskCheck(b *bytes.Buffer, cs *compiledStmt) {
 		return
 	}
 	fmt.Fprintf(b, "\tif err := rt.CheckCols(%q, uint64(p.SelectCols), uint64(%sColsAll)); err != nil {\n\t\treturn err\n\t}\n", cs.Name, cs.Name)
+}
+
+// emitChunkedMaskCheck is emitMaskCheck for a chunked form, whose chunks expand their arguments without
+// looking at errors (and, in sorted order, without expand<Name>Params).
+func emitChunkedMaskCheck(b *bytes.Buffer, cs *compiledStmt, indent, onErr string) {
+	if !cs.SelectCols {
+		return
+	}
+	fmt.Fprintf(b, "%sif err := rt.CheckCols(%q, uint64(p.SelectCols), uint64(%sColsAll)); err != nil {\n%s\t%s\n%s}\n", indent, cs.Name, cs.Name, indent, onErr, indent)
 }
 
 // emitSortHelpers emits the per-statement sort vocabulary. Every type is distinct per statement, so the tokens
@@ -3573,21 +3625,9 @@ func emitStatementCode(
 		}
 	}
 
-	paramsStructName := cs.Name + "Params"
-	if !cs.StructArgs {
-		paramsStructName = "params" + cs.Name
-	}
-	fmt.Fprintf(b, "type %s struct {\n", paramsStructName)
-	for _, p := range cs.Params {
-		fmt.Fprintf(b, "\t%s %s\n", p.FieldName, p.GoType)
-	}
-	for _, f := range cs.Flags {
-		fmt.Fprintf(b, "\t%s bool\n", f.FieldName)
-	}
-	if cs.SelectCols {
-		fmt.Fprintf(b, "\tSelectCols %sCols\n", cs.Name)
-	}
-	b.WriteString("}\n\n")
+	paramsStructName := cs.paramsType()
+	emitParamsStructs(b, cs)
+	emitOptionTypes(b, cs)
 
 	fmt.Fprintf(b, "var desc%s = rt.RegisterDescriptor(sqlEngine, ", cs.Name)
 	emitBlockLiteral(b, blockDescriptor(cs, &cs.Root, true), true)
@@ -3610,21 +3650,17 @@ func emitStatementCode(
 			argParams = append(argParams, i)
 		}
 	}
-	pipeParamsStructName := paramsStructName
 	if cs.HasArgs {
-		if cs.StructArgs {
-			pipeParamsStructName = cs.Name + "PipelineParams"
-			fmt.Fprintf(b, "// %s is %sParams for the Pipeline method: an Arg[T] parameter takes a plain value (runtime.Val)\n// or a value forwarded from an earlier operation of the pipeline (a RowFuture's Arg, an ExecFuture's LastInsertIDArg).\n", pipeParamsStructName, cs.Name)
-			fmt.Fprintf(b, "type %s struct {\n", pipeParamsStructName)
-			for _, prm := range cs.Params {
+		if cs.StructArgs && cs.hasRequiredArgs() {
+			name := cs.Name + "PipelineParams"
+			fmt.Fprintf(b, "// %s is %sParams for the Pipeline method: an Arg[T] parameter takes a plain value (runtime.Val)\n// or a value forwarded from an earlier operation of the pipeline (a RowFuture's Arg, an ExecFuture's LastInsertIDArg).\n", name, cs.Name)
+			fmt.Fprintf(b, "type %s struct {\n", name)
+			for _, prm := range cs.requiredParams() {
 				if prm.IsArg {
 					fmt.Fprintf(b, "\t%s runtime.Arg[%s]\n", prm.FieldName, prm.GoType)
 				} else {
 					fmt.Fprintf(b, "\t%s %s\n", prm.FieldName, prm.GoType)
 				}
-			}
-			for _, f := range cs.Flags {
-				fmt.Fprintf(b, "\t%s bool\n", f.FieldName)
 			}
 			if cs.SelectCols {
 				fmt.Fprintf(b, "\tSelectCols %sCols\n", cs.Name)
@@ -3652,7 +3688,7 @@ func emitStatementCode(
 
 	if cs.Kind != KindExec {
 		fmt.Fprintf(b, "func expand%sArgs(dst *[]any, dialect rt.Dialect, params any) error {\n", cs.Name)
-		if len(cs.Params) > 0 || len(cs.Flags) > 0 {
+		if len(cs.Params) > 0 || len(cs.Blocks) > 0 {
 			fmt.Fprintf(b, "\treturn expand%sParams(dst, dialect, params.(%s))\n", cs.Name, paramsStructName)
 		} else {
 			fmt.Fprintf(b, "\treturn expand%sParams(dst, dialect, %s{})\n", cs.Name, paramsStructName)
@@ -3660,51 +3696,8 @@ func emitStatementCode(
 		b.WriteString("}\n\n")
 	}
 
-	var sigParams []byte
-	var callArgs []byte
-	if cs.StructArgs {
-		sigParams = append(sigParams, ("p " + paramsStructName)...)
-		callArgs = append(callArgs, 'p')
-	} else {
-		for i, p := range cs.Params {
-			if i > 0 {
-				sigParams = append(sigParams, ", "...)
-				callArgs = append(callArgs, ", "...)
-			}
-			sigParams = append(sigParams, (p.ParamName + " " + p.GoType)...)
-			callArgs = append(callArgs, p.ParamName...)
-		}
-		if cs.SelectCols {
-			if len(cs.Params) > 0 {
-				sigParams = append(sigParams, ", "...)
-				callArgs = append(callArgs, ", "...)
-			}
-			sigParams = append(sigParams, selectColsSig(cs)...)
-			callArgs = append(callArgs, selectColsCall...)
-		}
-	}
-	sigStr := string(sigParams)
-	callStr := string(callArgs)
-	// The Pipeline method's signature: Arg[T] parameters take runtime.Arg[T].
-	pipeSigStr := sigStr
-	if cs.HasArgs {
-		if cs.StructArgs {
-			pipeSigStr = "pa " + pipeParamsStructName
-		} else {
-			var ps []string
-			for _, prm := range cs.Params {
-				if prm.IsArg {
-					ps = append(ps, prm.ParamName+" runtime.Arg["+prm.GoType+"]")
-				} else {
-					ps = append(ps, prm.ParamName+" "+prm.GoType)
-				}
-			}
-			if cs.SelectCols {
-				ps = append(ps, selectColsSig(cs))
-			}
-			pipeSigStr = strings.Join(ps, ", ")
-		}
-	}
+	sigStr, callStr := cs.signature(false)
+	pipeSigStr, _ := cs.signature(true) // Arg[T] parameters take runtime.Arg[T]
 	sigWithLeadingComma := ""
 	callWithLeadingComma := ""
 	if sigStr != "" {
@@ -3726,9 +3719,10 @@ func emitStatementCode(
 		}
 		fmt.Fprintf(b, "\tif colMask == uint64(%sColsAll) {\n\t\tcolMask = 0\n\t}\n", cs.Name)
 	}
-	b.WriteString("\tvar flagMask uint64\n")
-	for _, f := range cs.Flags {
-		fmt.Fprintf(b, "\tif p.%s {\n\t\tflagMask |= 1 << %d\n\t}\n", f.FieldName, f.Bit)
+	if cs.hasBlocks() {
+		b.WriteString("\tflagMask := p.blocks\n")
+	} else {
+		b.WriteString("\tvar flagMask uint64\n")
 	}
 	b.WriteString("\tvar orderSpec rt.Order\n")
 	b.WriteString("\tvar hasSeek bool\n")
@@ -3785,8 +3779,7 @@ func emitStatementCode(
 					fmt.Fprintf(b, "\tif %s {\n\t\t%s = rt.QueryShapeTag(p.%s)\n\t}\n", activeCond, dVar, p.FieldName)
 				}
 			case rt.SlotOptBlock:
-				flag := cs.Flags[sl.FlagBit]
-				emitFastDims(sl.Inner, "p."+flag.FieldName)
+				emitFastDims(sl.Inner, blockCond("p", sl.FlagBit))
 			}
 		}
 	}
@@ -3855,8 +3848,7 @@ func emitStatementCode(
 						fmt.Fprintf(b, "%sif %s {\n%s\tsubsBuf[%d] = %s.%s\n%s}\n", indent, cond, indent, idx, pVar, p.FieldName, indent)
 					}
 				case rt.SlotOptBlock:
-					flag := cs.Flags[sl.FlagBit]
-					fillCoords(sl.Inner, pVar+"."+flag.FieldName)
+					fillCoords(sl.Inner, blockCond(pVar, sl.FlagBit))
 				}
 			}
 		}
@@ -3889,6 +3881,7 @@ func emitStatementCode(
 	if cs.Kind == KindSubquery || (cs.Kind != KindExec && cs.StmtVerb == rt.VerbSelect) {
 		b.WriteString(cs.docComment(cs.Name + "Query constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed)."))
 		fmt.Fprintf(b, "func %sQuery(%s) runtime.Query {\n", cs.Name, sigStr)
+		emitOptionsInit(b, cs, "\t", false, "return rt.NewInvalidQuery(optErr)")
 		emitArgsInit(b, cs, "\t", paramsStructName)
 		fmt.Fprintf(b, "\t_, colMask, flagMask, _ := compute%sKey(p)\n", cs.Name)
 		emitStackRenderInput("\t", "p")
@@ -3921,58 +3914,43 @@ func emitStatementCode(
 
 	emitLocalParamsInit := func(indent string) { emitArgsInit(b, cs, indent, paramsStructName) }
 
-	// The Pipeline method of a statement with Arg[T] parameters builds the plain params without them (they
-	// only matter to the expansion), expands them with Bind and lets the pipeline check the forwarded ones.
-	pipeHead := func() {
-		if cs.HasArgs && cs.StructArgs {
-			fmt.Fprintf(b, "\tp := %s{\n", paramsStructName)
-			for _, prm := range cs.Params {
-				if !prm.IsArg {
-					fmt.Fprintf(b, "\t\t%s: pa.%s,\n", prm.FieldName, prm.FieldName)
-				}
-			}
-			for _, f := range cs.Flags {
-				fmt.Fprintf(b, "\t\t%s: pa.%s,\n", f.FieldName, f.FieldName)
-			}
-			if cs.SelectCols {
-				b.WriteString("\t\tSelectCols: pa.SelectCols,\n")
-			}
-			b.WriteString("\t}\n")
-		}
-	}
+	// pipeLocalInit builds p in a Pipeline method. A statement with blocks already built it, with the options
+	// (emitOptionsInit, at the top of the method); one with required Arg[T] parameters builds the plain params
+	// without them (they only matter to the expansion).
 	pipeLocalInit := func() {
-		if !cs.HasArgs || cs.StructArgs {
+		switch {
+		case cs.hasBlocks():
+		case cs.hasRequiredArgs():
+			fmt.Fprintf(b, "\tp := %s\n", cs.paramsLiteral(true))
+		default:
 			emitLocalParamsInit("\t")
-			return
 		}
-		fmt.Fprintf(b, "\tp := %s{\n", paramsStructName)
-		for _, prm := range cs.Params {
-			if !prm.IsArg {
-				fmt.Fprintf(b, "\t\t%s: %s,\n", prm.FieldName, prm.ParamName)
-			}
-		}
-		if cs.SelectCols {
-			b.WriteString("\t\tSelectCols: rt.OrCols(selectCols),\n")
-		}
-		b.WriteString("\t}\n")
 	}
 	pipeExpand := func() {
+		var call string
 		if !cs.HasArgs {
-			fmt.Fprintf(b, "\texpandErr := expand%sParams(argBuf, sqlDialect, p)\n", cs.Name)
+			call = fmt.Sprintf("expand%sParams(argBuf, sqlDialect, p)", cs.Name)
+		} else {
+			call = fmt.Sprintf("expand%sPipelineParams(argBuf, sqlDialect, p", cs.Name)
+			for _, prm := range cs.Params {
+				switch {
+				case !prm.IsArg:
+				case prm.Block >= 0:
+					call += ", bfwd." + prm.FieldName
+				case cs.StructArgs:
+					call += ", pa." + prm.FieldName
+				default:
+					call += ", " + prm.ParamName
+				}
+			}
+			call += ")"
+		}
+		if cs.hasBlocks() {
+			// A bad option fails the pipeline before anything is sent, like a bad argument.
+			fmt.Fprintf(b, "\texpandErr := optErr\n\tif expandErr == nil {\n\t\texpandErr = %s\n\t}\n", call)
 			return
 		}
-		fmt.Fprintf(b, "\texpandErr := expand%sPipelineParams(argBuf, sqlDialect, p", cs.Name)
-		for _, prm := range cs.Params {
-			if !prm.IsArg {
-				continue
-			}
-			if cs.StructArgs {
-				fmt.Fprintf(b, ", pa.%s", prm.FieldName)
-			} else {
-				fmt.Fprintf(b, ", %s", prm.ParamName)
-			}
-		}
-		b.WriteString(")\n")
+		fmt.Fprintf(b, "\texpandErr := %s\n", call)
 	}
 	pipeQueue := func() string { return "\tfut := " }
 	// pipeReturn emits the end of a Pipeline method: the queued future (a package rt value) is handed to
@@ -3988,6 +3966,7 @@ func emitStatementCode(
 	if cs.Kind == KindExec {
 		b.WriteString(cs.docComment(""))
 		fmt.Fprintf(b, "func (q *Queries) %s(ctx context.Context%s) (sql.Result, error) {\n", cs.Name, sigWithLeadingComma)
+		emitOptionsInit(b, cs, "\t", false, "return nil, optErr")
 		if acc := cs.valuesAccess(); acc != "" {
 			// An empty multi-row VALUES collection inserts nothing: a successful no-op, no SQL, no transaction.
 			fmt.Fprintf(b, "\tif len(%s) == 0 {\n\t\treturn rt.BatchExecResult{}, nil\n\t}\n", acc)
@@ -4014,9 +3993,9 @@ func emitStatementCode(
 		// Pipeline queuing method for KindExec
 		b.WriteString(cs.docComment(""))
 		fmt.Fprintf(b, "func (pl *Pipeline) %s(%s) *runtime.ExecFuture {\n", cs.Name, pipeSigStr)
-		pipeHead()
+		emitOptionsInit(b, cs, "\t", true, "")
 		if acc := cs.valuesAccess(); acc != "" {
-			fmt.Fprintf(b, "\tif len(%s) == 0 {\n\t\treturn (*runtime.ExecFuture)(pl.p.QueueExecNoop())\n\t}\n", acc)
+			fmt.Fprintf(b, "\tif len(%s) == 0%s {\n\t\treturn (*runtime.ExecFuture)(pl.p.QueueExecNoop())\n\t}\n", acc, cs.andNoOptErr())
 		}
 		pipeLocalInit()
 		fmt.Fprintf(b, "\tvk, colMask, flagMask, approxArgs := compute%sKey(p)\n", cs.Name)
@@ -4053,38 +4032,37 @@ func emitStatementCode(
 				fmt.Fprintf(b, "%s\tscanCount++\n", indent)
 				fmt.Fprintf(b, "%s}\n", indent)
 			}
-			for _, cc := range cs.CondCols {
-				flagField := toGoFieldName(cc.CondFlag)
-				fmt.Fprintf(b, "%sif p.%s {\n", indent, flagField)
-				fmt.Fprintf(b, "%s\tscanBuf[scanCount] = &item.%s\n", indent, cc.FieldName)
-				fmt.Fprintf(b, "%s\tscanCount++\n", indent)
-				fmt.Fprintf(b, "%s}\n", indent)
-			}
-			fmt.Fprintf(b, "%sscanSlice := scanBuf[:scanCount]\n", indent)
 		} else if len(cs.CondCols) > 0 {
 			fmt.Fprintf(b, "%sscanCount := %d\n", indent, len(cs.UncondCols))
 			for i, uc := range cs.UncondCols {
 				fmt.Fprintf(b, "%sscanBuf[%d] = &item.%s\n", indent, i, uc.FieldName)
 			}
-			for _, cc := range cs.CondCols {
-				flagField := toGoFieldName(cc.CondFlag)
-				fmt.Fprintf(b, "%sif p.%s {\n", indent, flagField)
-				fmt.Fprintf(b, "%s\tscanBuf[scanCount] = &item.%s\n", indent, cc.FieldName)
-				fmt.Fprintf(b, "%s\tscanCount++\n", indent)
-				fmt.Fprintf(b, "%s}\n", indent)
-			}
-			fmt.Fprintf(b, "%sscanSlice := scanBuf[:scanCount]\n", indent)
 		} else {
 			for i, c := range cs.Cols {
 				fmt.Fprintf(b, "%sscanBuf[%d] = &item.%s\n", indent, i, c.FieldName)
 			}
 			fmt.Fprintf(b, "%sscanSlice := scanBuf[:%d]\n", indent, len(cs.Cols))
+			return
 		}
+		for _, cc := range cs.CondCols {
+			fmt.Fprintf(b, "%sif flagMask&(1<<%d) != 0 {\n", indent, cs.blockBit(cc.CondBlock))
+			fmt.Fprintf(b, "%s\tscanBuf[scanCount] = &item.%s\n", indent, cc.FieldName)
+			fmt.Fprintf(b, "%s\tscanCount++\n", indent)
+			fmt.Fprintf(b, "%s}\n", indent)
+		}
+		fmt.Fprintf(b, "%sscanSlice := scanBuf[:scanCount]\n", indent)
+	}
+
+	// The row scanner needs, of the params, only the block mask (and only when a block adds columns): the
+	// pipeline closures that scan later capture no more than that.
+	blocksSig, blocksArg := "", ""
+	if len(cs.CondCols) > 0 {
+		blocksSig, blocksArg = ", flagMask uint64", ", flagMask"
 	}
 
 	// Emit single unified scan<Name>Row helper (accepts both *sql.Row and *sql.Rows)
-	fmt.Fprintf(b, "func scan%sRow(scanner interface{ Scan(...any) error }, dst *%s, colMask uint64, p %s) error {\n", cs.Name, cs.RowTypeName, paramsStructName)
-	b.WriteString("\t_ = colMask\n\t_ = p\n")
+	fmt.Fprintf(b, "func scan%sRow(scanner interface{ Scan(...any) error }, dst *%s, colMask uint64%s) error {\n", cs.Name, cs.RowTypeName, blocksSig)
+	b.WriteString("\t_ = colMask\n")
 	emitScanSetup("\t")
 	b.WriteString("\tif err := scanner.Scan(scanSlice...); err != nil {\n\t\treturn err\n\t}\n")
 	b.WriteString("\t*dst = item\n\treturn nil\n}\n\n")
@@ -4094,6 +4072,7 @@ func emitStatementCode(
 		b.WriteString(cs.docComment(""))
 		fmt.Fprintf(b, "func (q *Queries) %s(ctx context.Context%s) (%s, error) {\n", cs.Name, sigWithLeadingComma, cs.RowTypeName)
 		fmt.Fprintf(b, "\tvar zero %s\n", cs.RowTypeName)
+		emitOptionsInit(b, cs, "\t", false, "return zero, optErr")
 		emitLocalParamsInit("\t")
 		fmt.Fprintf(b, "\tvk, colMask, flagMask, approxArgs := compute%sKey(p)\n", cs.Name)
 		b.WriteString("\t_ = colMask\n")
@@ -4112,7 +4091,7 @@ func emitStatementCode(
 		b.WriteString("\t\treturn zero, err\n")
 		b.WriteString("\t}\n")
 		fmt.Fprintf(b, "\tvar item %s\n", cs.RowTypeName)
-		fmt.Fprintf(b, "\terr = q.txCache.Observe(sqlEngine, scan%sRow(sqlRow, &item, colMask, p))\n", cs.Name)
+		fmt.Fprintf(b, "\terr = q.txCache.Observe(sqlEngine, scan%sRow(sqlRow, &item, colMask%s))\n", cs.Name, blocksArg)
 		b.WriteString("\t_ = ms.Release()\n")
 		b.WriteString("\tif err != nil {\n")
 		b.WriteString("\t\treturn zero, err\n")
@@ -4123,7 +4102,7 @@ func emitStatementCode(
 		// Pipeline queuing method for KindOne
 		b.WriteString(cs.docComment(""))
 		fmt.Fprintf(b, "func (pl *Pipeline) %s(%s) *runtime.RowFuture[%s] {\n", cs.Name, pipeSigStr, cs.RowTypeName)
-		pipeHead()
+		emitOptionsInit(b, cs, "\t", true, "")
 		pipeLocalInit()
 		fmt.Fprintf(b, "\tvk, colMask, flagMask, approxArgs := compute%sKey(p)\n", cs.Name)
 		b.WriteString("\targBuf := rt.AcquireArgsCap(approxArgs)\n")
@@ -4131,7 +4110,7 @@ func emitStatementCode(
 		emitStackRenderInput("\t", "p")
 		emitPipeSlot()
 		fmt.Fprintf(b, "%srt.QueueRow(pl.p, desc%s.StmtID, desc%s, in, vk, %s, argBuf, expandErr,\n", pipeQueue(), cs.Name, cs.Name, pipelineFastSlotExpr)
-		fmt.Fprintf(b, "\t\tfunc(rs rt.RowScanner, dst *%s) error { return scan%sRow(rs, dst, colMask, p) },\n", cs.RowTypeName, cs.Name)
+		emitScanFunc(b, cs, blocksArg)
 		b.WriteString("\t)\n")
 		pipeReturn("runtime.RowFuture[" + cs.RowTypeName + "]")
 		b.WriteString("}\n\n")
@@ -4145,6 +4124,11 @@ func emitStatementCode(
 		emitManyChunkedCollect(b, cs, paramsStructName, callWithLeadingComma)
 	} else {
 		if acc := cs.valuesAccess(); acc != "" {
+			if cs.hasBlocks() {
+				// A bad option fails even a call that inserts nothing.
+				emitOptionsInit(b, cs, "\t", false, "return nil, optErr")
+				b.WriteString("\t_ = p\n")
+			}
 			fmt.Fprintf(b, "\tif len(%s) == 0 {\n\t\treturn nil, nil\n\t}\n", acc)
 		}
 		fmt.Fprintf(b, "\treturn runtime.AppendTo(nil, q.%sSeq(ctx%s))\n", cs.Name, callWithLeadingComma)
@@ -4152,15 +4136,16 @@ func emitStatementCode(
 	b.WriteString("}\n\n")
 
 	if cs.CanBatch {
-		emitManyChunkedSeq(b, cs, sigWithLeadingComma, paramsStructName, emitStackRenderInput)
+		emitManyChunkedSeq(b, cs, sigWithLeadingComma, paramsStructName, blocksArg, emitStackRenderInput)
 	} else {
 		b.WriteString(cs.docVariant(cs.Name + "Seq is " + cs.Name + " returning the rows as an iterator."))
 		fmt.Fprintf(b, "func (q *Queries) %sSeq(ctx context.Context%s) iter.Seq2[%s, error] {\n", cs.Name, sigWithLeadingComma, cs.RowTypeName)
 		b.WriteString("\treturn func(yield func(" + cs.RowTypeName + ", error) bool) {\n")
+		fmt.Fprintf(b, "\t\tvar zero %s\n", cs.RowTypeName)
+		emitSeqOptionsInit(b, cs, "\t\t")
 		if acc := cs.valuesAccess(); acc != "" {
 			fmt.Fprintf(b, "\t\tif len(%s) == 0 {\n\t\t\treturn\n\t\t}\n", acc)
 		}
-		fmt.Fprintf(b, "\t\tvar zero %s\n", cs.RowTypeName)
 		emitLocalParamsInit("\t\t")
 		fmt.Fprintf(b, "\t\tvk, colMask, flagMask, approxArgs := compute%sKey(p)\n", cs.Name)
 		b.WriteString("\t\t_ = colMask\n")
@@ -4185,7 +4170,7 @@ func emitStatementCode(
 		b.WriteString("\t\tdefer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)\n")
 		fmt.Fprintf(b, "\t\tvar item %s\n", cs.RowTypeName)
 		b.WriteString("\t\tfor sqlRows.Next() {\n")
-		fmt.Fprintf(b, "\t\t\tif err := scan%sRow(sqlRows, &item, colMask, p); err != nil {\n", cs.Name)
+		fmt.Fprintf(b, "\t\t\tif err := scan%sRow(sqlRows, &item, colMask%s); err != nil {\n", cs.Name, blocksArg)
 		b.WriteString("\t\t\t\trt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)\n")
 		b.WriteString("\t\t\t\tyield(zero, err)\n")
 		b.WriteString("\t\t\t\treturn\n")
@@ -4206,9 +4191,9 @@ func emitStatementCode(
 	// Pipeline queuing method for KindMany
 	b.WriteString(cs.docComment(""))
 	fmt.Fprintf(b, "func (pl *Pipeline) %s(%s) *runtime.SliceFuture[%s] {\n", cs.Name, pipeSigStr, cs.RowTypeName)
-	pipeHead()
+	emitOptionsInit(b, cs, "\t", true, "")
 	if acc := cs.valuesAccess(); acc != "" {
-		fmt.Fprintf(b, "\tif len(%s) == 0 {\n\t\treturn (*runtime.SliceFuture[%s])(rt.QueueSliceNoop[%s](pl.p, desc%s))\n\t}\n", acc, cs.RowTypeName, cs.RowTypeName, cs.Name)
+		fmt.Fprintf(b, "\tif len(%s) == 0%s {\n\t\treturn (*runtime.SliceFuture[%s])(rt.QueueSliceNoop[%s](pl.p, desc%s))\n\t}\n", acc, cs.andNoOptErr(), cs.RowTypeName, cs.RowTypeName, cs.Name)
 	}
 	pipeLocalInit()
 	fmt.Fprintf(b, "\tvk, colMask, flagMask, approxArgs := compute%sKey(p)\n", cs.Name)
@@ -4218,7 +4203,7 @@ func emitStatementCode(
 	emitStackRenderInput("\t", "p")
 	emitPipeSlot()
 	fmt.Fprintf(b, "%srt.QueueSlice(pl.p, desc%s.StmtID, desc%s, in, vk, %s, argBuf, expandErr,\n", pipeQueue(), cs.Name, cs.Name, pipelineFastSlotExpr)
-	fmt.Fprintf(b, "\t\tfunc(rs rt.RowScanner, dst *%s) error { return scan%sRow(rs, dst, colMask, p) },\n", cs.RowTypeName, cs.Name)
+	emitScanFunc(b, cs, blocksArg)
 	b.WriteString("\t)\n")
 	pipeReturn("runtime.SliceFuture[" + cs.RowTypeName + "]")
 	b.WriteString("}\n\n")
@@ -4283,8 +4268,7 @@ func emitBatchChunkExpansion(b *bytes.Buffer, cs *compiledStmt, indent, collAcce
 			}
 			fmt.Fprintf(b, "%s\t}\n", indent)
 		case rt.SlotOptBlock:
-			flag := cs.Flags[sl.FlagBit]
-			fmt.Fprintf(b, "%s\tif chunkP.%s {\n", indent, flag.FieldName)
+			fmt.Fprintf(b, "%s\tif %s {\n", indent, blockCond("chunkP", sl.FlagBit))
 			for _, innerSl := range sl.Inner.Slots {
 				if innerSl.Kind == rt.SlotScalar {
 					ip := cs.Params[innerSl.ParamIdx]
@@ -4297,30 +4281,57 @@ func emitBatchChunkExpansion(b *bytes.Buffer, cs *compiledStmt, indent, collAcce
 	fmt.Fprintf(b, "%s}\n", indent)
 }
 
-func buildStreamSignatures(cs *compiledStmt, paramsStructName string) (sigStream, callBatchArgs string) {
+func buildStreamSignatures(cs *compiledStmt) (sigStream, callBatchArgs string) {
 	batchParam := cs.Params[cs.BatchParamIdx]
 	seqType := "iter.Seq2[" + batchParam.ElemGoType + ", error]"
+	var sig []string
 	if cs.StructArgs {
-		return ", p " + paramsStructName + ", seq " + seqType, ", chunkP"
-	}
-	var sig []byte
-	var call []byte
-	for i, p := range cs.Params {
-		sig = append(sig, ", "...)
-		call = append(call, ", "...)
-		if i == cs.BatchParamIdx {
-			sig = append(sig, ("seq " + seqType)...)
-			call = append(call, "chunk"...)
-		} else {
-			sig = append(sig, (p.ParamName + " " + p.GoType)...)
-			call = append(call, p.ParamName...)
+		sig = append(sig, cs.structVar()+" "+cs.Name+"Params", "seq "+seqType)
+	} else {
+		for _, p := range cs.requiredParams() {
+			if p.RawName == batchParam.RawName {
+				sig = append(sig, "seq "+seqType)
+			} else {
+				sig = append(sig, p.ParamName+" "+p.GoType)
+			}
+		}
+		if cs.colsAreVariadic() {
+			sig = append(sig, selectColsSig(cs))
 		}
 	}
-	if cs.SelectCols {
-		sig = append(append(sig, ", "...), selectColsSig(cs)...)
-		call = append(append(call, ", "...), selectColsCall...)
+	if cs.hasBlocks() {
+		sig = append(sig, "opts ..."+cs.optionType())
 	}
-	return string(sig), string(call)
+	chunk := "chunk"
+	if cs.StructArgs {
+		chunk = "chunkP"
+	}
+	return ", " + strings.Join(sig, ", "), streamCall(cs, chunk)
+}
+
+// streamCall is the argument list (after ctx) that forwards the arguments of a Stream method, with collection in
+// place of the batched collection (with the struct style: in place of the params struct).
+func streamCall(cs *compiledStmt, collection string) string {
+	batchParam := cs.Params[cs.BatchParamIdx]
+	var call []string
+	if cs.StructArgs {
+		call = append(call, collection)
+	} else {
+		for _, p := range cs.requiredParams() {
+			if p.RawName == batchParam.RawName {
+				call = append(call, collection)
+			} else {
+				call = append(call, p.ParamName)
+			}
+		}
+		if cs.colsAreVariadic() {
+			call = append(call, selectColsCall)
+		}
+	}
+	if cs.hasBlocks() {
+		call = append(call, "opts...")
+	}
+	return ", " + strings.Join(call, ", ")
 }
 
 // The row projection of a positional statement is a trailing variadic argument: the column constants to
@@ -4591,19 +4602,13 @@ func (cs *compiledStmt) batchIsValues() bool {
 	return cs.BatchParamIdx >= 0 && cs.BatchParamIdx == cs.ValuesParamIdx
 }
 
-// emitArgsInit declares p from the positional arguments; with the struct style p already is the argument.
-func emitArgsInit(b *bytes.Buffer, cs *compiledStmt, indent, paramsStructName string) {
-	if cs.StructArgs {
+// emitArgsInit declares p from the positional arguments; with the struct style p already is the argument, and
+// with optional blocks emitOptionsInit declared it.
+func emitArgsInit(b *bytes.Buffer, cs *compiledStmt, indent, _ string) {
+	if cs.StructArgs || cs.hasBlocks() {
 		return
 	}
-	fmt.Fprintf(b, "%sp := %s{\n", indent, paramsStructName)
-	for _, p := range cs.Params {
-		fmt.Fprintf(b, "%s\t%s: %s,\n", indent, p.FieldName, p.ParamName)
-	}
-	if cs.SelectCols {
-		fmt.Fprintf(b, "%s\tSelectCols: rt.OrCols(selectCols),\n", indent)
-	}
-	fmt.Fprintf(b, "%s}\n", indent)
+	fmt.Fprintf(b, "%sp := %s\n", indent, cs.paramsLiteral(false))
 }
 
 // emitPipelineTooLargeGuard emits, in the pipeline method of a one-collection statement, the check that
@@ -4657,6 +4662,7 @@ func emitExecChunkedBody(
 	}
 	emitTooLargeGuard(b, cs, "\t", "return nil, ")
 	emitArgsInit(b, cs, "\t", paramsStructName)
+	emitChunkedMaskCheck(b, cs, "\t", "return nil, err")
 	emitBatchGlobalPresortSetup(b, cs, "\t", collAccess)
 	fmt.Fprintf(b, "\t_, colMask, flagMask, _ := compute%sKey(p)\n", cs.Name)
 	b.WriteString("\tshapeTag := rt.ComputeBatchShapeTag(colMask, flagMask)\n")
@@ -4713,15 +4719,21 @@ func streamPoolName(cs *compiledStmt) string {
 // pooled chunks, each flushed through <Name>.
 func emitExecStream(b *bytes.Buffer, cs *compiledStmt, paramsStructName string) {
 	batchParam := cs.Params[cs.BatchParamIdx]
-	sigStream, callBatchArgs := buildStreamSignatures(cs, paramsStructName)
+	sigStream, callBatchArgs := buildStreamSignatures(cs)
 	poolName := streamPoolName(cs)
 
 	emitStreamDoc(b, cs, cs.Name+"Stream", "and sums the results")
 	b.WriteString(cs.docParagraph())
 	fmt.Fprintf(b, "func (q *Queries) %sStream(ctx context.Context%s) (sql.Result, error) {\n", cs.Name, sigStream)
 	b.WriteString("\tif seq == nil {\n\t\treturn nil, runtime.ErrNilArgument\n\t}\n")
+	if cs.hasBlocks() {
+		// Bad options fail the call before seq is consumed, and every chunk gets the options checked here,
+		// whatever happens to the caller's slice meanwhile.
+		fmt.Fprintf(b, "\topts = append([]%s(nil), opts...)\n", cs.optionType())
+		fmt.Fprintf(b, "\tif _, optErr := newParams%s(%s{}, opts); optErr != nil {\n\t\treturn nil, optErr\n\t}\n", cs.Name, cs.paramsType())
+	}
 	if cs.StructArgs {
-		fmt.Fprintf(b, "\tif len(p.%s) != 0 {\n\t\treturn nil, %s\n\t}\n", batchParam.FieldName, streamFieldSetErr(cs))
+		fmt.Fprintf(b, "\tif len(%s.%s) != 0 {\n\t\treturn nil, %s\n\t}\n", cs.structVar(), batchParam.FieldName, streamFieldSetErr(cs))
 	}
 	if !cs.batchIsValues() {
 		b.WriteString("\ttotalRows := 0\n")
@@ -4735,7 +4747,7 @@ func emitExecStream(b *bytes.Buffer, cs *compiledStmt, paramsStructName string) 
 	b.WriteString("\tflushChunk := func() error {\n")
 	b.WriteString("\t\tif len(chunk) == 0 {\n\t\t\treturn nil\n\t\t}\n")
 	if cs.StructArgs {
-		b.WriteString("\t\tchunkP := p\n")
+		fmt.Fprintf(b, "\t\tchunkP := %s\n", cs.structVar())
 		fmt.Fprintf(b, "\t\tchunkP.%s = chunk\n", batchParam.FieldName)
 	}
 	fmt.Fprintf(b, "\t\tres, err := q.%s(ctx%s)\n", cs.Name, callBatchArgs)
@@ -4764,6 +4776,7 @@ func emitExecStream(b *bytes.Buffer, cs *compiledStmt, paramsStructName string) 
 // parameter is chunked: like the exec form, more than one chunk runs in an implicit transaction (the rows
 // of an INSERT ... RETURNING are then all or nothing) and the rows of all chunks are concatenated in order.
 func emitManyChunkedCollect(b *bytes.Buffer, cs *compiledStmt, paramsStructName, callWithLeadingComma string) {
+	emitOptionsInit(b, cs, "\t", false, "return nil, optErr")
 	collAccess := cs.batchAccess()
 	if cs.batchIsValues() {
 		fmt.Fprintf(b, "\tif len(%s) == 0 {\n\t\treturn nil, nil\n\t}\n", collAccess)
@@ -4798,7 +4811,7 @@ func emitManyChunkedCollect(b *bytes.Buffer, cs *compiledStmt, paramsStructName,
 func emitManyChunkedSeq(
 	b *bytes.Buffer,
 	cs *compiledStmt,
-	sigWithLeadingComma, paramsStructName string,
+	sigWithLeadingComma, paramsStructName, chunkBlocks string,
 	emitStackRenderInput func(indent, pVar string),
 ) {
 	batchParam := cs.Params[cs.BatchParamIdx]
@@ -4808,6 +4821,7 @@ func emitManyChunkedSeq(
 	fmt.Fprintf(b, "func (q *Queries) %sSeq(ctx context.Context%s) iter.Seq2[%s, error] {\n", cs.Name, sigWithLeadingComma, cs.RowTypeName)
 	b.WriteString("\treturn func(yield func(" + cs.RowTypeName + ", error) bool) {\n")
 	fmt.Fprintf(b, "\t\tvar zero %s\n", cs.RowTypeName)
+	emitSeqOptionsInit(b, cs, "\t\t")
 	fmt.Fprintf(b, "\t\ttotalRows := len(%s)\n", collAccess)
 	if cs.batchIsValues() {
 		b.WriteString("\t\tif totalRows == 0 {\n\t\t\treturn\n\t\t}\n")
@@ -4816,6 +4830,7 @@ func emitManyChunkedSeq(
 	}
 	emitTooLargeGuard(b, cs, "\t\t", "yield(zero, ")
 	emitArgsInit(b, cs, "\t\t", paramsStructName)
+	emitChunkedMaskCheck(b, cs, "\t\t", "yield(zero, err)\n\t\t\treturn")
 	emitBatchGlobalPresortSetup(b, cs, "\t\t", collAccess)
 	fmt.Fprintf(b, "\t\t_, colMask, flagMask, _ := compute%sKey(p)\n", cs.Name)
 	b.WriteString("\t\tshapeTag := rt.ComputeBatchShapeTag(colMask, flagMask)\n")
@@ -4845,7 +4860,7 @@ func emitManyChunkedSeq(
 	b.WriteString("\t\t\t}\n")
 	fmt.Fprintf(b, "\t\t\tvar item %s\n", cs.RowTypeName)
 	b.WriteString("\t\t\tfor sqlRows.Next() {\n")
-	fmt.Fprintf(b, "\t\t\t\tif err := scan%sRow(sqlRows, &item, colMask, chunkP); err != nil {\n", cs.Name)
+	fmt.Fprintf(b, "\t\t\t\tif err := scan%sRow(sqlRows, &item, colMask%s); err != nil {\n", cs.Name, chunkBlocks)
 	b.WriteString("\t\t\t\t\trt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)\n")
 	b.WriteString("\t\t\t\t\tyield(zero, err)\n")
 	b.WriteString("\t\t\t\t\treturn\n")
@@ -4873,7 +4888,7 @@ func emitStreamDoc(b *bytes.Buffer, cs *compiledStmt, method, what string) {
 	f := cs.Params[cs.BatchParamIdx]
 	fmt.Fprintf(b, "// %s runs %s over the %s rows pulled from seq, in chunks, %s.\n", method, cs.Name, f.RawName, what)
 	if cs.StructArgs {
-		fmt.Fprintf(b, "// seq provides the rows: p.%s must be empty (runtime.ErrInvalidArgument otherwise).\n", f.FieldName)
+		fmt.Fprintf(b, "// seq provides the rows: %s.%s must be empty (runtime.ErrInvalidArgument otherwise).\n", cs.structVar(), f.FieldName)
 	} else {
 		b.WriteString("// seq provides the rows of the collection parameter.\n")
 	}
@@ -4888,12 +4903,12 @@ func emitStreamDoc(b *bytes.Buffer, cs *compiledStmt, method, what string) {
 // params struct is set: the rows come from seq, and silently ignoring the field would hide a mistake.
 func streamFieldSetErr(cs *compiledStmt) string {
 	f := cs.Params[cs.BatchParamIdx].FieldName
-	return fmt.Sprintf("rt.InvalidArgument(%q)", cs.Name+"Stream: p."+f+" must be empty: the rows come from seq")
+	return fmt.Sprintf("rt.InvalidArgument(%q)", cs.Name+"Stream: "+cs.structVar()+"."+f+" must be empty: the rows come from seq")
 }
 
 func emitManyStream(b *bytes.Buffer, cs *compiledStmt, paramsStructName string) {
 	batchParam := cs.Params[cs.BatchParamIdx]
-	sigStream, callBatchArgs := buildStreamSignatures(cs, paramsStructName)
+	sigStream, callBatchArgs := buildStreamSignatures(cs)
 	poolName := streamPoolName(cs)
 
 	emitStreamDoc(b, cs, cs.Name+"StreamSeq", "and yields their rows in order")
@@ -4902,8 +4917,14 @@ func emitManyStream(b *bytes.Buffer, cs *compiledStmt, paramsStructName string) 
 	b.WriteString("\treturn func(yield func(" + cs.RowTypeName + ", error) bool) {\n")
 	fmt.Fprintf(b, "\t\tvar zero %s\n", cs.RowTypeName)
 	b.WriteString("\t\tif seq == nil {\n\t\t\tyield(zero, runtime.ErrNilArgument)\n\t\t\treturn\n\t\t}\n")
+	if cs.hasBlocks() {
+		// Bad options fail before seq is read, even one that provides no rows, and every chunk gets the
+		// options checked here, whatever happens to the caller's slice meanwhile.
+		fmt.Fprintf(b, "\t\topts := append([]%s(nil), opts...)\n", cs.optionType())
+		fmt.Fprintf(b, "\t\tif _, optErr := newParams%s(%s{}, opts); optErr != nil {\n\t\t\tyield(zero, optErr)\n\t\t\treturn\n\t\t}\n", cs.Name, cs.paramsType())
+	}
 	if cs.StructArgs {
-		fmt.Fprintf(b, "\t\tif len(p.%s) != 0 {\n\t\t\tyield(zero, %s)\n\t\t\treturn\n\t\t}\n", batchParam.FieldName, streamFieldSetErr(cs))
+		fmt.Fprintf(b, "\t\tif len(%s.%s) != 0 {\n\t\t\tyield(zero, %s)\n\t\t\treturn\n\t\t}\n", cs.structVar(), batchParam.FieldName, streamFieldSetErr(cs))
 	}
 	if !cs.batchIsValues() {
 		b.WriteString("\t\ttotalRows := 0\n")
@@ -4916,7 +4937,7 @@ func emitManyStream(b *bytes.Buffer, cs *compiledStmt, paramsStructName string) 
 	b.WriteString("\t\tflushChunk := func() bool {\n")
 	b.WriteString("\t\t\tif len(chunk) == 0 {\n\t\t\t\treturn true\n\t\t\t}\n")
 	if cs.StructArgs {
-		b.WriteString("\t\t\tchunkP := p\n")
+		fmt.Fprintf(b, "\t\t\tchunkP := %s\n", cs.structVar())
 		fmt.Fprintf(b, "\t\t\tchunkP.%s = chunk\n", batchParam.FieldName)
 	}
 	fmt.Fprintf(b, "\t\t\tfor r, err := range q.%sSeq(ctx%s) {\n", cs.Name, callBatchArgs)
@@ -4943,23 +4964,81 @@ func emitManyStream(b *bytes.Buffer, cs *compiledStmt, paramsStructName string) 
 	emitStreamDoc(b, cs, cs.Name+"Stream", "and returns their rows in order")
 	b.WriteString(cs.docParagraph())
 	fmt.Fprintf(b, "func (q *Queries) %sStream(ctx context.Context%s) ([]%s, error) {\n", cs.Name, sigStream, cs.RowTypeName)
-	var forwardArgs []byte
+	forwardArgs := streamCall(cs, "seq")
 	if cs.StructArgs {
-		forwardArgs = append(forwardArgs, ", p, seq"...)
-	} else {
-		for i, p := range cs.Params {
-			forwardArgs = append(forwardArgs, ", "...)
-			if i == cs.BatchParamIdx {
-				forwardArgs = append(forwardArgs, "seq"...)
-			} else {
-				forwardArgs = append(forwardArgs, p.ParamName...)
-			}
-		}
-		if cs.SelectCols {
-			forwardArgs = append(append(forwardArgs, ", "...), selectColsCall...)
+		forwardArgs = streamCall(cs, cs.structVar()+", seq")
+	}
+	fmt.Fprintf(b, "\treturn runtime.AppendTo(nil, q.%sStreamSeq(ctx%s))\n", cs.Name, forwardArgs)
+	b.WriteString("}\n\n")
+}
+
+// andNoOptErr completes the condition under which a Pipeline method queues the no-op of an empty VALUES list:
+// bad options must still fail the pipeline.
+func (cs *compiledStmt) andNoOptErr() string {
+	if cs.hasBlocks() {
+		return " && optErr == nil"
+	}
+	return ""
+}
+
+// emitSeqOptionsInit applies the options inside an iterator's function, ending it with their error. The
+// method that makes the iterator then only builds a closure, which the compiler inlines into the caller, so
+// that neither the closure nor the options are allocated.
+func emitSeqOptionsInit(b *bytes.Buffer, cs *compiledStmt, indent string) {
+	emitOptionsInit(b, cs, indent, false, "yield(zero, optErr)\n"+indent+"\treturn")
+}
+
+// emitScanFunc writes the row scanner closure of a Pipeline method; blocks is the block mask argument of the
+// scanner, empty when no block adds a column.
+func emitScanFunc(b *bytes.Buffer, cs *compiledStmt, blocks string) {
+	fmt.Fprintf(b, "\t\tfunc(rs rt.RowScanner, dst *%s) error { return scan%sRow(rs, dst, colMask%s) },\n", cs.RowTypeName, cs.Name, blocks)
+}
+
+// blockBit is the bit of the optional block name.
+func (cs *compiledStmt) blockBit(name string) uint8 {
+	for _, bl := range cs.Blocks {
+		if bl.Name == name {
+			return bl.Bit
 		}
 	}
-	fmt.Fprintf(b, "\treturn runtime.AppendTo(nil, q.%sStreamSeq(ctx%s))\n", cs.Name, string(forwardArgs))
+	return 0
+}
+
+// emitParamsStructs writes the params value of a statement: every parameter, the block mask when it has
+// optional blocks, and the SelectCols mask. A struct statement without blocks exports it as <Stmt>Params; one
+// with blocks exports only the required fields there and embeds it in the unexported value.
+func emitParamsStructs(b *bytes.Buffer, cs *compiledStmt) {
+	selectCols := func() {
+		if cs.SelectCols {
+			fmt.Fprintf(b, "\tSelectCols %sCols\n", cs.Name)
+		}
+	}
+	params := cs.Params
+	if cs.StructArgs && cs.hasBlocks() {
+		fmt.Fprintf(b, "// %sParams holds the required parameters of %s; those of its optional blocks travel in their options.\n", cs.Name, cs.Name)
+		fmt.Fprintf(b, "type %sParams struct {\n", cs.Name)
+		for _, p := range cs.requiredParams() {
+			fmt.Fprintf(b, "\t%s %s\n", p.FieldName, p.GoType)
+		}
+		selectCols()
+		b.WriteString("}\n\n")
+		fmt.Fprintf(b, "type %s struct {\n\t%sParams\n", cs.paramsType(), cs.Name)
+		for _, p := range params {
+			if p.Block >= 0 {
+				fmt.Fprintf(b, "\t%s %s\n", p.FieldName, p.GoType)
+			}
+		}
+		b.WriteString("\tblocks uint64\n}\n\n")
+		return
+	}
+	fmt.Fprintf(b, "type %s struct {\n", cs.paramsType())
+	for _, p := range params {
+		fmt.Fprintf(b, "\t%s %s\n", p.FieldName, p.GoType)
+	}
+	if cs.hasBlocks() {
+		b.WriteString("\tblocks uint64\n")
+	}
+	selectCols()
 	b.WriteString("}\n\n")
 }
 

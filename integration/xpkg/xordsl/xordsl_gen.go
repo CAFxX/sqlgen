@@ -288,9 +288,8 @@ func ProductsQuery(skus runtime.Query, selectCols ...ProductsCols) runtime.Query
 	return rt.NewQuery(descProducts, in, p, expandProductsArgs)
 }
 
-func scanProductsRow(scanner interface{ Scan(...any) error }, dst *Product, colMask uint64, p paramsProducts) error {
+func scanProductsRow(scanner interface{ Scan(...any) error }, dst *Product, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item Product
 	var scanBuf [2]any
 	scanCount := 0
@@ -348,7 +347,7 @@ func (q *Queries) ProductsSeq(ctx context.Context, skus runtime.Query, selectCol
 		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item Product
 		for sqlRows.Next() {
-			if err := scanProductsRow(sqlRows, &item, colMask, p); err != nil {
+			if err := scanProductsRow(sqlRows, &item, colMask); err != nil {
 				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
@@ -381,7 +380,7 @@ func (pl *Pipeline) Products(skus runtime.Query, selectCols ...ProductsCols) *ru
 		Subs:     subsBuf[:],
 	}
 	fut := rt.QueueSlice(pl.p, descProducts.StmtID, descProducts, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *Product) error { return scanProductsRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *Product) error { return scanProductsRow(rs, dst, colMask) },
 	)
 	return (*runtime.SliceFuture[Product])(fut)
 }

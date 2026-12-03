@@ -361,9 +361,8 @@ func SubjectHistoryQuery(tenantID int64, subjectType string, subjectID int64, li
 	return rt.NewQuery(descSubjectHistory, in, p, expandSubjectHistoryArgs)
 }
 
-func scanSubjectHistoryRow(scanner interface{ Scan(...any) error }, dst *Entry, colMask uint64, p paramsSubjectHistory) error {
+func scanSubjectHistoryRow(scanner interface{ Scan(...any) error }, dst *Entry, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item Entry
 	var scanBuf [5]any
 	scanCount := 0
@@ -437,7 +436,7 @@ func (q *Queries) SubjectHistorySeq(ctx context.Context, tenantID int64, subject
 		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item Entry
 		for sqlRows.Next() {
-			if err := scanSubjectHistoryRow(sqlRows, &item, colMask, p); err != nil {
+			if err := scanSubjectHistoryRow(sqlRows, &item, colMask); err != nil {
 				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
@@ -475,7 +474,7 @@ func (pl *Pipeline) SubjectHistory(tenantID int64, subjectType string, subjectID
 		slot = &pl.q.fastSlots[1]
 	}
 	fut := rt.QueueSlice(pl.p, descSubjectHistory.StmtID, descSubjectHistory, in, vk, rt.FastSlot(colMask, slot), argBuf, expandErr,
-		func(rs rt.RowScanner, dst *Entry) error { return scanSubjectHistoryRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *Entry) error { return scanSubjectHistoryRow(rs, dst, colMask) },
 	)
 	return (*runtime.SliceFuture[Entry])(fut)
 }

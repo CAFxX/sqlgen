@@ -138,7 +138,7 @@ func TestPlanVariantsAndBounds(t *testing.T) {
 		byName[st.Name] = st
 	}
 	many := byName["Many"]
-	if many.Line != 8 || !many.Seek || len(many.Order) != 2 || many.Order[0] != 2 || many.Columns[3].Flag != "A" || many.Columns[1].Expr != "name" {
+	if many.Line != 8 || !many.Seek || len(many.Order) != 2 || many.Order[0] != 2 || many.Columns[3].Block != "A" || many.Columns[1].Expr != "name" {
 		t.Fatalf("Many: %+v", many)
 	}
 	labels := map[string]plan.Variant{}

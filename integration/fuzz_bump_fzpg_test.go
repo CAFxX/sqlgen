@@ -11,9 +11,9 @@ import (
 // BumpRet is UPDATE ... RETURNING, which MySQL and MariaDB do not have: their fixture (fzmy) has no such
 // statement and reports it as unsupported.
 func (a *fzpgAPI) BumpRet(ctx context.Context, delta int64, ids []int64, grp *int64) ([]fzOut, error) {
-	p := fzpg.FzBumpRetParams{Delta: delta, IDs: ids}
+	var opts []fzpg.FzBumpRetOption
 	if grp != nil {
-		p.OnlyGrp, p.Grp = true, *grp
+		opts = append(opts, fzpg.OnlyGrp(*grp))
 	}
-	return outsFzpg(a.q.FzBumpRet(ctx, p))
+	return outsFzpg(a.q.FzBumpRet(ctx, delta, ids, opts...))
 }

@@ -48,7 +48,8 @@ func TestReservedNamesCoverGeneratedLocals(t *testing.T) {
 		}
 		f := parseGenerated(t, cfgPath, src)
 		add := func(id *ast.Ident) {
-			if id == nil || !isLowerInitial(id.Name) || reservedParamNames[id.Name] {
+			// toGoParamName never keeps an underscore, so no parameter can take a name that has one.
+			if id == nil || !isLowerInitial(id.Name) || reservedParamNames[id.Name] || strings.Contains(id.Name, "_") {
 				return
 			}
 			missing[id.Name] = append(missing[id.Name], cfgPath)

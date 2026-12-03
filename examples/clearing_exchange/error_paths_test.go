@@ -63,10 +63,16 @@ func TestDatabaseErrorsAreReportedByEveryCallShape(t *testing.T) {
 		for _, err := range q.ListOpenOrdersForSymbolSeq(ctx, "X", "buy", 5) {
 			check("ListOpenOrdersForSymbolSeq", err)
 		}
-		_, err = q.QueryRiskPositionsPage(ctx, QueryRiskPositionsPageParams{})
+		positions := FilteredPositionsSubqueryQuery(EligibleAccountsSubqueryQuery([]int64{1}, "active"), ActiveInstrumentsSubqueryQuery([]string{"future"}))
+		_, err = q.QueryRiskPositionsPage(ctx, positions, QueryRiskPositionsPageSeek{}, QueryRiskPositionsPageOrder{}, 0)
 		check("QueryRiskPositionsPage", err)
-		for _, err := range q.QueryRiskPositionsPageSeq(ctx, QueryRiskPositionsPageParams{}) {
+		yielded := false
+		for _, err := range q.QueryRiskPositionsPageSeq(ctx, positions, QueryRiskPositionsPageSeek{}, QueryRiskPositionsPageOrder{}, 10) {
+			yielded = true
 			check("QueryRiskPositionsPageSeq", err)
+		}
+		if !yielded {
+			t.Errorf("%s: QueryRiskPositionsPageSeq yielded nothing", tc.name)
 		}
 		_, err = q.GetMarginAccount(ctx, 1, 1)
 		check("GetMarginAccount", err)

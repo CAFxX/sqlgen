@@ -21,9 +21,9 @@ statements:
     result_type: Item
     sql: |
       SELECT id:int64, name:string, score:int64 FROM items
-      WHERE score >= :min_score:int64
-        {?FilterOrg: AND org_id = :org_id:int64}
-        {?FilterStatuses: AND status IN (:statuses:[]string)}
+      WHERE org_id = :org_id:int64          -- the tenant filter is not optional
+        {?WithMinScore: AND score >= :min_score:int64}
+        {?WithStatuses: AND status IN (:statuses:[]string)}
       ORDER BY id
 
   - name: CountItems            # one output column, no result_type: returns the int64 itself
@@ -33,16 +33,17 @@ statements:
   - name: InsertItems           # multi-row insert: any size, chunked to fit the wire limit
     kind: exec
     sql: |
-      INSERT INTO items (id, name, score)
-      VALUES :items:[]NewItem(ID:int64 ASC, Name:string, Score:int64)
+      INSERT INTO items (id, org_id, name, score)
+      VALUES :items:[]NewItem(ID:int64 ASC, OrgID:int64, Name:string, Score:int64)
 ```
 
 ```go
 //go:generate go run github.com/CAFxX/sqlgen/cmd/sqlgen -config sqlgen.yaml
 q := store.New(db)
 item, err := q.GetItem(ctx, 42)
-rows, err := q.SearchItems(ctx, store.SearchItemsParams{MinScore: 10, FilterOrg: true, OrgID: 7})
-for row, err := range q.SearchItemsSeq(ctx, params) { /* stream rows in O(1) memory */ }
+rows, err := q.SearchItems(ctx, org)         // every item of the organization
+rows, err = q.SearchItems(ctx, org, store.WithMinScore(10), store.WithStatuses(wanted))
+for row, err := range q.SearchItemsSeq(ctx, org) { /* stream rows in O(1) memory */ }
 n, err := q.CountItems(ctx)                 // (int64, error)
 res, err := q.InsertItems(ctx, newItems)    // chunked automatically; an empty slice is a no-op
 ```
@@ -51,7 +52,8 @@ A `many` statement has two forms, `X` (a slice) and `XSeq` (an iterator: `for ro
 `runtime.AppendTo(dst, seq)` appends any iterator's rows to your slice (`dst[:0]` reuses a buffer, `nil` gives a new slice).
 
 Typed output columns and parameters, slices (`IN (:ids:[]int64)`), multi-row tuple inserts with automatic
-wire-limit-aware batching and streaming, optional `{?Flag: ...}` blocks, keyset pagination (`Seek`/`Order`),
+wire-limit-aware batching and streaming, optional `{?Name: ...}` blocks switched on by typed
+options (an `UPDATE` or `DELETE` whose filter could vanish with them is refused), keyset pagination (`Seek`/`Order`),
 composable sub-queries, deadlock-avoiding presorting, automatic transaction retries, and single-roundtrip
 `Pipeline`/`PipelineTx` with server-side assertions, conditions on a returned row that the YAML declares (`conds:`, called as typed methods: `GetAccountWhere(fut).CanDebit(cur, amount)`) and `If`/`ElseIf`/`Else` chains: with the `pgxwire` driver on PostgreSQL,
 CockroachDB or YugabyteDB, or the `mysqlwire` driver on MySQL, MariaDB or TiDB, a whole transaction (`BEGIN`, every statement,

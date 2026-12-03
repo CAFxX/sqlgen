@@ -363,9 +363,8 @@ func ListItemsQuery(ids runtime.Query, selectCols ...ListItemsCols) runtime.Quer
 	return rt.NewQuery(descListItems, in, p, expandListItemsArgs)
 }
 
-func scanListItemsRow(scanner interface{ Scan(...any) error }, dst *Item, colMask uint64, p paramsListItems) error {
+func scanListItemsRow(scanner interface{ Scan(...any) error }, dst *Item, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item Item
 	var scanBuf [2]any
 	scanCount := 0
@@ -423,7 +422,7 @@ func (q *Queries) ListItemsSeq(ctx context.Context, ids runtime.Query, selectCol
 		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item Item
 		for sqlRows.Next() {
-			if err := scanListItemsRow(sqlRows, &item, colMask, p); err != nil {
+			if err := scanListItemsRow(sqlRows, &item, colMask); err != nil {
 				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
@@ -456,7 +455,7 @@ func (pl *Pipeline) ListItems(ids runtime.Query, selectCols ...ListItemsCols) *r
 		Subs:     subsBuf[:],
 	}
 	fut := rt.QueueSlice(pl.p, descListItems.StmtID, descListItems, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *Item) error { return scanListItemsRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *Item) error { return scanListItemsRow(rs, dst, colMask) },
 	)
 	return (*runtime.SliceFuture[Item])(fut)
 }
@@ -516,9 +515,8 @@ func CountGrpQuery(g int64) runtime.Query {
 	return rt.NewQuery(descCountGrp, in, p, expandCountGrpArgs)
 }
 
-func scanCountGrpRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64, p paramsCountGrp) error {
+func scanCountGrpRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item int64
 	scanDest := [1]any{&item}
 	scanSlice := scanDest[:1]
@@ -548,7 +546,7 @@ func (q *Queries) CountGrp(ctx context.Context, g int64) (int64, error) {
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.Observe(sqlEngine, scanCountGrpRow(sqlRow, &item, colMask, p))
+	err = q.txCache.Observe(sqlEngine, scanCountGrpRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -572,7 +570,7 @@ func (pl *Pipeline) CountGrp(g int64) *runtime.RowFuture[int64] {
 		slot = &pl.q.fastSlots[1]
 	}
 	fut := rt.QueueRow(pl.p, descCountGrp.StmtID, descCountGrp, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *int64) error { return scanCountGrpRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *int64) error { return scanCountGrpRow(rs, dst, colMask) },
 	)
 	return (*runtime.RowFuture[int64])(fut)
 }
@@ -632,9 +630,8 @@ func GrpOfQuery(id int64) runtime.Query {
 	return rt.NewQuery(descGrpOf, in, p, expandGrpOfArgs)
 }
 
-func scanGrpOfRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64, p paramsGrpOf) error {
+func scanGrpOfRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item int64
 	scanDest := [1]any{&item}
 	scanSlice := scanDest[:1]
@@ -664,7 +661,7 @@ func (q *Queries) GrpOf(ctx context.Context, id int64) (int64, error) {
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.Observe(sqlEngine, scanGrpOfRow(sqlRow, &item, colMask, p))
+	err = q.txCache.Observe(sqlEngine, scanGrpOfRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -688,7 +685,7 @@ func (pl *Pipeline) GrpOf(id int64) *runtime.RowFuture[int64] {
 		slot = &pl.q.fastSlots[2]
 	}
 	fut := rt.QueueRow(pl.p, descGrpOf.StmtID, descGrpOf, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *int64) error { return scanGrpOfRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *int64) error { return scanGrpOfRow(rs, dst, colMask) },
 	)
 	return (*runtime.RowFuture[int64])(fut)
 }

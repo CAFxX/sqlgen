@@ -1,6 +1,6 @@
 # `sqlgen` User Manual & SQL DSL Cookbook
 
-`sqlgen` is a compile-time Go 1.27+ SQL code generator and zero-reflection execution runtime. Write standard SQL in a YAML configuration file (`sqlgen.yaml`) using lightweight inline type annotations (`:type`, `{?Flag: ...}`, `[]Tuple(...)`, `sqlgen.Seek`, `sqlgen.Order`, `sqlgen.Query`), and `sqlgen` generates strongly-typed, zero-allocation Go methods for direct execution, batching, `iter.Seq2` streaming, retryable transactions, and single-roundtrip speculative pipelines.
+`sqlgen` is a compile-time Go 1.27+ SQL code generator and zero-reflection execution runtime. Write standard SQL in a YAML configuration file (`sqlgen.yaml`) using lightweight inline type annotations (`:type`, `{?Name: ...}`, `[]Tuple(...)`, `sqlgen.Seek`, `sqlgen.Order`, `sqlgen.Query`), and `sqlgen` generates strongly-typed, zero-allocation Go methods for direct execution, batching, `iter.Seq2` streaming, retryable transactions, and single-roundtrip speculative pipelines.
 
 ---
 
@@ -9,17 +9,17 @@
 Everything below is the whole surface; each item has one spelling and the sections that follow detail it.
 
 - **YAML file keys**: `package`, `out`, `dialect` (`postgres` | `cockroachdb` | `mysql` | `mariadb` | `sqlite`, required), `extra_imports`, `statements`.
-- **Statement keys**: `name`, `kind` (`exec` | `one` | `many` | `subquery`), `sql`, `result_type` (names the row struct: an exported identifier, never a predeclared type), `args` (`auto` | `positional` | `struct`), `doc` (free text: the Go doc comment of the statement's methods), `conds` (`one` / `many` only: named conditions on the row(s) the statement returns, for pipeline `If`).
+- **Statement keys**: `name`, `kind` (`exec` | `one` | `many` | `subquery`), `sql`, `result_type` (names the row struct: an exported identifier, never a predeclared type), `args` (`auto` | `positional` | `struct`), `allow_unfiltered` (section 2.5), `doc` (free text: the Go doc comment of the statement's methods), `conds` (`one` / `many` only: named conditions on the row(s) the statement returns, for pipeline `If`).
 - **Token grammar inside `sql`** (placeholders are never written by hand):
   - output column `col:Type`, `expr AS alias:Type`, nullable `*Type`; one unconditional column and no `result_type` returns the value itself.
   - parameter `:name:Type`, repeat of an earlier parameter `:name`, 1D slice `:name:[]Type` (optionally `ASC` / `DESC` to presort), tuple slice `:rows:[]Struct(Field:Type [ASC|DESC] [::cast], ...)`.
-  - directives `:name:sqlgen.Seek`, `:name:sqlgen.Order(col, ...)`, `:name:sqlgen.Query`; optional block `{?Flag: ... }` (switched by a `Flag` bool; its columns and parameters join the statement).
-- **Generated per statement kind** (`q` is a `*Queries`, `p` a `*Pipeline`):
+  - directives `:name:sqlgen.Seek`, `:name:sqlgen.Order(col, ...)`, `:name:sqlgen.Query`; optional block `{?Name: ... }` (switched on by the option `Name(...)`, which carries the parameters used only inside it; its columns join the statement).
+- **Generated per statement kind** (`q` is a `*Queries`, `p` a `*Pipeline`; a statement with optional blocks takes `opts ...NameOption` last on every form):
   - `exec`: `q.Name(ctx, ...) (sql.Result, error)`; when chunked (a decomposable one-collection statement) also `q.NameStream(ctx, seq, ...)`. A one-collection statement is chunked by the base method.
   - `one`: `q.Name(ctx, ...) (Row, error)`. `many`: `q.Name(ctx, ...) ([]Row, error)` and `q.NameSeq(ctx, ...) iter.Seq2[Row, error]`; when chunked also `NameStream` / `NameStreamSeq`.
   - `subquery` statements and `one` / `many` statements that are a `SELECT` (also `WITH ... SELECT`): package-level `NameQuery(...) runtime.Query` (compose into `:sub:sqlgen.Query` slots; a data-modifying `INSERT`/`UPDATE`/`DELETE ... RETURNING` gets none, engines reject it inside `IN (...)`); every non-`subquery` kind: `p.Name(...)` returning a future (`ExecFuture`, `RowFuture[T]`, `SliceFuture[T]`).
   - per `one` / `many` statement with `conds:`: `NameConds`, `NameWhere(fut)` and one typed method per condition returning a `runtime.PipelineCond` (`NameWhere(fut).CanDebit(currency, amountCents)`), see "Conditions on a statement's rows".
-  - types and helpers (every per-statement name starts with the statement's name, so typing `Name` completes all of them): `Row` struct, `NameParams` (struct style); the projection mask type `NameCols` with its constants `NameCol<X>` / `NameColsAll` (trailing `selectCols ...NameCols`, or a `SelectCols NameCols` field; only for statements that have the projection, i.e. two or more unconditional output columns); per statement with `sqlgen.Order`: the order type `NameOrder`, built by `NameOrderOf(NameOrderBy<Col>.Asc(), ...)` (terms `NameOrderTerm`, columns `NameOrderCol`); with a `sqlgen.Seek` also the cursor type `NameSeek`, built by `NameSeekAfter(row, order)` or, from decoded values, `NameSeekAt(order, NameSeekKey{...})`. A mask, an order and a cursor belong to their statement: another statement's does not compile (section 2.6).
+  - types and helpers (every per-statement name starts with the statement's name, so typing `Name` completes all of them): `Row` struct, `NameParams` (struct style); per statement with optional blocks the option type `NameOption` (and `NamePipelineOption` when a block holds an `Arg[T]`) and one constructor per block, named like the block; the projection mask type `NameCols` with its constants `NameCol<X>` / `NameColsAll` (trailing `selectCols ...NameCols`, one more option of a positional statement with blocks, or a `SelectCols NameCols` field; only for statements that have the projection, i.e. two or more unconditional output columns); per statement with `sqlgen.Order`: the order type `NameOrder`, built by `NameOrderOf(NameOrderBy<Col>.Asc(), ...)` (terms `NameOrderTerm`, columns `NameOrderCol`); with a `sqlgen.Seek` also the cursor type `NameSeek`, built by `NameSeekAfter(row, order)` or, from decoded values, `NameSeekAt(order, NameSeekKey{...})`. A mask, an order and a cursor belong to their statement: another statement's does not compile (section 2.6).
   - on every `*Queries`: `WithTx(tx)`, `Tx()` (the transaction of an `InTx` callback or a `WithTx` view, for other packages to join), `InTx(ctx, opts, fn, ...runtime.TxOption)`, `Pipeline(ctx)`, `PipelineTx(ctx, opts, fn, ...)`, `WithPrepared(bool)`, `CacheStats()`, `Close()`; package-level `New(db, ...runtime.CacheOption)`.
 - **Commands**: `sqlgen` (generate, `-check`) and `sqlgen-verify` (check the configuration against a database, module `github.com/CAFxX/sqlgen/verify`).
 - **Runtime user API** (import `github.com/CAFxX/sqlgen/runtime`; the generated file declares no aliases):
@@ -93,7 +93,7 @@ sqlgen.yaml:52: warning: OrgTotals [base]: column total is numeric (decimal) but
 sqlgen-verify: sqlgen.yaml: 12 statements, 140 variants (151 prepared): 3 errors, 1 warning
 ```
 
-The line is the one of the first enabled `{?Flag: ...}` block of the variant, else the statement's SQL (or its `name:` for a statement-wide finding). The variant names the combination it shows in: `base` (every block off, all columns, the default sort, no cursor), `blocks A+B`, `columns id,email`, `order score DESC, id DESC`, `seek`; `+N more` counts the other variants with the same finding. **Exit codes**: `0` no error (and, with `-strict`, no warning); `2` an error (or a warning under `-strict`), or invalid flags, as for `sqlgen -check`; `1` the check could not run (an invalid configuration, an unreachable database).
+The line is the one of the first enabled `{?Name: ...}` block of the variant, else the statement's SQL (or its `name:` for a statement-wide finding). The variant names the combination it shows in: `base` (every block off, all columns, the default sort, no cursor), `blocks A+B`, `columns id,email`, `order score DESC, id DESC`, `seek`; `+N more` counts the other variants with the same finding. **Exit codes**: `0` no error (and, with `-strict`, no warning); `2` an error (or a warning under `-strict`), or invalid flags, as for `sqlgen -check`; `1` the check could not run (an invalid configuration, an unreachable database).
 
 **What is checked.** An *error* is a statement that fails, or returns something its declaration cannot hold; a *warning* is a statement that works but where some values fail or lose information, or a check that could not be made.
 
@@ -132,6 +132,7 @@ statements:
     kind: one                                   # Required: "exec" | "one" | "many" | "subquery"
     result_type: Account                        # Optional exported row struct name for "one"/"many" (default: "<Name>Row"); never a predeclared type
     args: auto                                  # Optional argument style: auto (default) | positional | struct (section 2.2)
+    # allow_unfiltered: true                    # Only for an UPDATE / DELETE whose filter can vanish with the options (section 2.5)
     doc: |                                      # Optional free text: the Go doc comment of the statement's generated methods
       GetAccount returns one account of an organization.
     sql: |                                      # Output columns and parameters are typed inline (section 2)
@@ -191,7 +192,7 @@ The generator then renders every statement the way the runtime does (each option
 | Placeholders | `$N` | `$N` | `$N` | `?` | `?` | `?` | `?` |
 | `RETURNING` (`kind: many` on `INSERT` / `UPDATE` / `DELETE`) | yes | yes | yes | yes | **no** (generate-time error) | `INSERT` and `DELETE` only (no `UPDATE ... RETURNING`) | **no** (as MySQL) |
 | Tested versions | 15, 18 | v25.2 | 2025.2 (YSQL) | `modernc.org/sqlite` | 8.4, 9.7 | 10.11, 12.3 | v8.5 |
-| Keyset `Seek` / `Order`, `SelectCols`, `{?Flag:}` blocks, automatic chunking / `Stream`, `InTx` | yes | yes | yes | yes | yes | yes | yes |
+| Keyset `Seek` / `Order`, `SelectCols`, `{?Name:}` blocks, automatic chunking / `Stream`, `InTx` | yes | yes | yes | yes | yes | yes | yes |
 | Single-round-trip pipelines | yes (`pgxwire`) | yes (`pgxwire`) | yes (`pgxwire`) | no (sequential) | yes (`mysqlwire`) | yes (`mysqlwire`) | yes (`mysqlwire`) |
 | Typed `::type` placeholder casts in gated inserts | yes | yes | yes | n/a | n/a | n/a | n/a |
 | Batch chunk limit (parameters per statement, see `WithMaxBatchParams`) | 16384 default, at most 65535 | same | same | 16384 default, at most 32766 | same as SQLite | same as SQLite | same as SQLite |
@@ -281,15 +282,15 @@ statements:
 - **Empty collections** (the rule is structural: it depends on what the collection is used for, not on the statement kind):
   - An empty 1D slice (`len(userIDs) == 0`) in an active `IN (...)`/`NOT IN (...)`, and an empty tuple slice anywhere but as the row source of an `INSERT`, returns `runtime.ErrEmptySliceParam` before hitting the database: `IN ()` is invalid SQL, and what an empty list *means* (`NOT IN ()` is true for every row) is a decision for the caller, not the generator.
   - The one exception is the multi-row `VALUES` list of an `INSERT` (section 2.3): inserting nothing is a **successful no-op** (details there).
-- **Argument style (`args:`)**: the `args:` key of a statement selects how its generated methods take the parameters. The value is an enum, one of:
+- **Argument style (`args:`)**: the `args:` key of a statement selects how its generated methods take the **required** parameters, those the SQL uses outside every optional block (the others travel in the blocks' options, section 2.5, which follow as `opts ...<Name>Option` in either style). The value is an enum, one of:
 
   | Value | Call shape |
   |---|---|
-  | `auto` (default when the key is omitted) | `struct` when the statement has `{?Flag: ...}` blocks, `positional` otherwise |
-  | `positional` | each parameter is a Go argument: `q.GetUsersByIDs(ctx, orgID, userIDs)` |
+  | `auto` (default when the key is omitted) | `positional` |
+  | `positional` | each required parameter is a Go argument: `q.GetUsersByIDs(ctx, orgID, userIDs)` |
   | `struct` | one generated `<Name>Params` struct: `q.GetUsersByIDs(ctx, GetUsersByIDsParams{OrgID: orgID, UserIDs: userIDs})` |
 
-  Any other value is a generate-time error that lists the valid ones. The style only changes the signature: `Name`, `NameQuery`, the `Pipeline` method, `NameSeq`/`NameStream` and the SQL and caching behaviour are the same in every style, so switching a statement is a mechanical call-site change. `struct` is always legal. `positional` is rejected (`args: positional is not possible: ...`) for a statement with `{?Flag: ...}` blocks, because the blocks are switched by boolean fields that only the struct carries; `Seek` / `Order` parameters, slices, tuple slices and `sqlgen.Query` parameters are ordinary parameters and work in both styles. Choose `struct` explicitly for a statement with many parameters of the same type, where named fields read better than a long positional list. The argument styles are an extension point: a future style is a new value of this key, not a new key.
+  Any other value is a generate-time error that lists the valid ones. The style only changes the signature: `Name`, `NameQuery`, the `Pipeline` method, `NameSeq`/`NameStream` and the SQL and caching behaviour are the same in every style, so switching a statement is a mechanical call-site change. Both styles are always legal; `Seek` / `Order` parameters, slices, tuple slices and `sqlgen.Query` parameters are ordinary parameters. Choose `struct` explicitly for a statement with many parameters of the same type, where named fields read better than a long positional list. The argument styles are an extension point: a future style is a new value of this key, not a new key.
 
 ---
 
@@ -358,9 +359,9 @@ VALUES :items:[]AccountPatch(ID:int64::bigint ASC, Delta:int64::bigint)
 
 ---
 
-### 2.5. Conditional Blocks (`{?FlagName: ...}`) & `SelectCols` Bitmask Projection
+### 2.5. Optional Blocks (`{?Name: ...}`), Options & `SelectCols` Bitmask Projection
 
-Wrap optional SQL clauses in `{?FlagName: ...}`. `sqlgen` adds a `FlagName bool` field to `<Name>Params`, so a statement with flag blocks always takes the params struct (`args: auto` picks it; `args: positional` is an error, section 2.2):
+Wrap an optional SQL clause in `{?Name: ...}`. The block is switched on by a functional option, a constructor named exactly `Name` whose arguments are the parameters the SQL uses only inside the block, in order of first use (none: a zero-argument constructor). Every form of the statement takes the options after the required arguments, as `opts ...<Stmt>Option`; a block whose option is absent is left out. Where a block has an `Arg[T]` parameter, the `Pipeline` method takes `opts ...<Stmt>PipelineOption` instead: every `<Stmt>Option` is one, and so are the `<Block>Arg` constructors, which `<Stmt>Option` does not include.
 
 ```yaml
 statements:
@@ -379,15 +380,48 @@ statements:
       FROM members m
       {?WithOrgDetails: JOIN organizations o ON o.id = m.org_id }
       WHERE m.org_id = :org_id:int64
-        {?FilterRole: AND m.role = :role:string }
-        {?FilterStatuses: AND m.status IN (:statuses:[]string) }
-        {?FilterMinScore: AND m.score >= :min_score:int64 }
+        {?WithRole: AND m.role = :role:string }
+        {?WithStatuses: AND m.status IN (:statuses:[]string) }
+        {?WithMinScore: AND m.score >= :min_score:int64 }
       ORDER BY m.id ASC
 ```
 
-- When a flag is `false`, its SQL block is omitted and any parameters exclusively inside disabled blocks are not bound.
-- Flag blocks work anywhere in the statement, including the `SET` list of an `UPDATE`, which gives a partial update (PATCH) in one statement: `UPDATE members SET {?SetRole: role = :role:string, }{?SetScore: score = :score:int64, }updated_at = CURRENT_TIMESTAMP WHERE id = :id:int64`. A block is plain text, so put each assignment's comma inside its block and keep one unconditional assignment last (here `updated_at`), so that every combination of flags is valid SQL.
-- If a `{?Flag: ...}` block wraps columns in the `SELECT` clause (`WithOrgDetails` above), those struct fields (`OrgName`, `OrgPlan`) are left at their zero values when `WithOrgDetails == false`, and scanned normally when `WithOrgDetails == true`. This is one rule for every row field a call does not fill (a flag-off block's column, a column outside the `SelectCols` mask below): it holds its zero value, which is also a real value, so a row alone cannot tell "not selected" from "zero". The generated row type says so in its Go doc.
+```go
+rows, err := q.SearchMembers(ctx, orgID)                                     // every member of the organization
+rows, err = q.SearchMembers(ctx, orgID, WithRole("admin"), WithMinScore(10)) // two filters
+rows, err = q.SearchMembers(ctx, orgID, WithOrgDetails())                    // more columns
+```
+
+- **Names.** A block name is an exported Go identifier (it is the constructor). Blocks of one name in one statement are one block with one option. A parameter that is also used outside the blocks is a required argument, and the option does not carry it. A parameter used only inside blocks belongs to one block: two blocks that share it are a generate error.
+- **Typed per statement.** `<Stmt>Option` is an interface only the statement's own constructors satisfy: another statement's option does not compile. Statements of one package that declare the same block name with the same parameters (names, types, `Arg`-ness, order) share one constructor, whose result satisfies the option type of each; the same name with other parameters, or a constructor name that collides with another generated identifier, is a generate error naming both places.
+- **Misuse fails before anything is sent.** The same option passed twice (there is no last-one-wins) and a `nil` option are `runtime.ErrInvalidArgument`, naming the statement: the `*Queries` method returns it, `Seq` yields it, `Stream` returns it without reading its input, a `<Name>Query` value fails the statement that composes it, and a `Pipeline` method makes it the pipeline's build error. An empty `VALUES` collection is a no-op only when the options are valid.
+- **Values.** An option is a plain immutable value: build it once and reuse it, collect options in a slice (`var opts []SearchMembersOption`), share them between goroutines. It holds a slice argument by reference, like a direct argument; so does an iterator hold the `opts` slice, which it applies (reporting a bad option) when it runs: do not change either before it has.
+- **Anywhere.** Blocks work anywhere in the statement, including the `SET` list of an `UPDATE`, which gives a partial update (PATCH) in one statement: `UPDATE members SET {?WithRole: role = :role:string, }{?WithScore: score = :score:int64, }updated_at = CURRENT_TIMESTAMP WHERE id = :id:int64`.
+- If a block wraps columns in the `SELECT` clause (`WithOrgDetails` above), those struct fields (`OrgName`, `OrgPlan`) are left at their zero values when the block is off, and scanned normally when it is on. This is one rule for every row field a call does not fill (an absent block's column, a column outside the `SelectCols` mask below): it holds its zero value, which is also a real value, so a row alone cannot tell "not selected" from "zero". The generated row type says so in its Go doc.
+- **Forwarded values.** An `Arg[T]` parameter used only inside a block gives the block two constructors: `Name(v T)`, usable everywhere, and `NameArg(v runtime.Arg[T])`, whose option only a `Pipeline` method takes (section 3.4, "Forwarding values").
+
+#### Writes keep a filter (`allow_unfiltered`)
+
+An absent option widens a statement. For a `SELECT` that is the point; for an `UPDATE` or a `DELETE` it can rewrite or empty a table. So generation fails for an `UPDATE` or `DELETE` (data-modifying CTEs included) of a statement with optional blocks or `sqlgen.Query` slots unless a restricting condition stays however the options fall:
+
+```yaml
+statements:
+  - name: DeleteSessions
+    kind: exec
+    sql: |
+      DELETE FROM sessions
+      WHERE user_id = :user_id:int64                    -- stays whatever the options are
+        {?OlderThan: AND created_at < :before:int64 }
+```
+
+- the `WHERE` keyword is outside every block;
+- every `OR` branch of the condition has an `AND` operand that is outside every block, joined to adjacent blocks by `AND` (no block may add an `OR` beside it), and that names a column outside any subquery: `TRUE`, `1 = 1`, `id = id` or a condition only inside comments or strings do not count;
+- nor does an operand that goes through a composed `sqlgen.Query`, a cursor, or a `WITH` query or derived table that has blocks, nor, when the write joins tables, a comparison of columns with columns (a join condition);
+- a write that joins tables also ties its filter to each table it changes: a restricting condition on `<table or alias>.<column>`, or the `ON` clause of an inner join naming it, outside the blocks;
+- text touching a block is a space, a newline, a parenthesis, a comma or a semicolon, so that leaving the block out cannot join two tokens into another (`-{?A: 0}-` would become a comment);
+- a `MERGE`, and SQL the analysis cannot read (a MySQL `/*! ... */` comment, say), are refused.
+
+The analysis is lexical and errs on the side of refusing. It protects against filters that options can take away, not against a condition written to match every row (`id > 0 OR id <= 0`). `allow_unfiltered: true` on the statement accepts the risk (and is itself an error where it is not needed). Independently of it, the `SET` list of an `UPDATE` or upsert with optional blocks must be valid with every combination of options: keep at least one complete assignment outside the blocks and give each optional one its comma (`{?Name: , name = :name:string}` after it, or `{?Name: name = :name:string,}` before it). `allow_unfiltered` does not skip this check. Two options that assign the same column are left to the database.
 
 #### Runtime Column Projection (`SelectCols`)
 
@@ -399,23 +433,22 @@ Every `kind: one` or `kind: many` statement with at least two unconditional outp
 // SearchMembersColID, SearchMembersColOrgID, SearchMembersColEmail, SearchMembersColRole,
 // SearchMembersColStatus, SearchMembersColScore, SearchMembersColsAll
 
-// Struct style (SearchMembers has {?Flag: ...} blocks): the SelectCols field of <Name>Params.
+// SearchMembers is positional and has blocks: a mask is one more of its options.
 // Compact list view: only fetch ID, Email, and Role over the wire!
-rows, err := q.SearchMembers(ctx, SearchMembersParams{
-    OrgID:      orgID,
-    SelectCols: SearchMembersColID | SearchMembersColEmail | SearchMembersColRole,
-})
+rows, err := q.SearchMembers(ctx, orgID, SearchMembersColID|SearchMembersColEmail|SearchMembersColRole)
 
-// Positional style (a kind: one statement GetMember returning MemberRow): a trailing variadic argument, selectCols ...GetMemberCols. Several constants are
-// combined (an already OR-ed mask works too); no argument returns every column.
+// A positional statement without blocks (a kind: one statement GetMember returning MemberRow): a trailing
+// variadic argument, selectCols ...GetMemberCols. No argument returns every column.
 m, err := q.GetMember(ctx, memberID, GetMemberColID, GetMemberColEmail)
+
+// Struct style: the SelectCols field of <Name>Params.
 ```
 
-- Selecting nothing (`SelectCols: 0`, or no variadic argument) or `SearchMembersColsAll` selects all unconditional columns. A bit that is none of the statement's constants (`SearchMembersCols(1 << 40)`) is not ignored: the call returns `runtime.ErrInvalidArgument` and nothing is sent.
+- Several masks passed to one call add up (they are not "the same option twice"). Selecting nothing (`SelectCols: 0`, or no mask) or `SearchMembersColsAll` selects all unconditional columns. A bit that is none of the statement's constants (`SearchMembersCols(1 << 40)`) is not ignored: the call returns `runtime.ErrInvalidArgument` and nothing is sent.
 - Setting specific bits omits unselected unconditional columns from the rendered `SELECT` list and skips scanning them, saving network bandwidth and allocation for wide rows; unselected fields keep their zero values.
 - **Some columns are always selected.** Every non-zero mask also selects, decided when the code is generated (no runtime cost):
   - in a statement with `sqlgen.Order` (and `sqlgen.Seek`), every column of the `Order(...)` list (which includes the tie-break column), because `<Name>SeekAfter(row, order)` builds the next page's cursor from those fields: `SelectCols: PageItemsColName` returns `name` plus the sort columns;
-  - every column whose output name the SQL outside the select list uses, in or out of a `{?Flag: ...}` block (`SUM(score) AS total` with `ORDER BY total DESC`, `GROUP BY k`, `HAVING total > 0`), because without it that name would be undefined or would bind to a table column. The match errs toward selecting a column too many: it ignores case and quoting (`"total"`, `` `total` ``, `[total]`) and also counts a name inside a string literal or a comment. It leaves out a name qualified by a table (`t.total`), a function call (`max(...)` for `MAX(x) AS max`) and, before any `HAVING`, a column that is the bare table column of the same name (`SELECT id ... ORDER BY id` stays valid without it; MySQL and MariaDB resolve a `HAVING` name against the select list only, so there it counts).
+  - every column whose output name the SQL outside the select list uses, in or out of a `{?Name: ...}` block (`SUM(score) AS total` with `ORDER BY total DESC`, `GROUP BY k`, `HAVING total > 0`), because without it that name would be undefined or would bind to a table column. The match errs toward selecting a column too many: it ignores case and quoting (`"total"`, `` `total` ``, `[total]`) and also counts a name inside a string literal or a comment. It leaves out a name qualified by a table (`t.total`), a function call (`max(...)` for `MAX(x) AS max`) and, before any `HAVING`, a column that is the bare table column of the same name (`SELECT id ... ORDER BY id` stays valid without it; MySQL and MariaDB resolve a `HAVING` name against the select list only, so there it counts).
 
   Their `<Name>Col<X>` constants exist like the others, so a mask can name them or not and means the same.
 - The projection exists whenever the statement has two or more unconditional output columns whose list is a plain span of the `SELECT` / `RETURNING` clause, and none of these holds (each would make a projected statement invalid or return other rows):
@@ -423,8 +456,8 @@ m, err := q.GetMember(ctx, memberID, GetMemberColID, GetMemberColEmail)
   - a `UNION` / `INTERSECT` / `EXCEPT` of the statement's own (one inside a subquery does not count);
   - an integer item in a `BY` list, a `ROLLUP` / `CUBE` / `GROUPING SETS` list or a `DISTINCT ON` list (`ORDER BY 2`, `GROUP BY 1`), which names an output column by its position; a window's `ORDER BY 1` counts too.
 
-  It does not depend on the argument style. The variadic is the same final parameter of `<Name>`, `<Name>Query`, the `Pipeline` method, `<Name>Seq` and `<Name>Stream`, costs no allocation (the arguments live on the caller's stack), and never changes the default path: the call without it uses the same cached statement and fast slot as before. A positional parameter that maps to the Go field `SelectCols` (`:select_cols:...`) is rejected, as in the struct style.
-- Why a trailing variadic: it keeps every existing positional call valid, keeps the parameters in the order of the SQL, and needs no second method per statement; the alternative (a leading mask argument) would make the common call carry a meaningless `0`.
+  It does not depend on the argument style. The mask is passed the same way to `<Name>`, `<Name>Query`, the `Pipeline` method, `<Name>Seq` and `<Name>Stream`, and never changes the default path: the call without it uses the same cached statement and fast slot as before. A positional parameter that maps to the Go field `SelectCols` (`:select_cols:...`) is rejected, as in the struct style.
+- Why a trailing variadic (or one more option): the common call carries nothing, the parameters keep the order of the SQL, and no statement needs a second method; a leading mask argument would make the common call carry a meaningless `0`.
 
 ---
 
@@ -467,7 +500,7 @@ statements:
    - A cursor remembers the order it was built under, because it is the position after one row **in that order** (the last row of an ascending page is the first row of a descending one). Using it with another order returns `runtime.ErrInvalidArgument`, and the error names the statement and both orders: `ListMembersPaginated: the cursor was built under the order (score ASC, id ASC) and cannot be used with the order (score DESC, id DESC)`. Two spellings of the same order are the same order (`OrderOf(Score.Desc())` and `OrderOf(Score.Desc(), ID.Desc())`, rule 4), and the default order (`<Stmt>Order{}`) is an order like any other: a cursor built under it is only valid with it or a spelling of it.
    - A mask with a bit the statement has no column for returns `runtime.ErrInvalidArgument` (section 2.5). The generated cursor always carries every `sqlgen.Order` column of its statement, with its Go type, so it cannot disagree with the sort in arity or type (a wrongly typed value would otherwise bind silently, and SQLite, which compares across types, would return a wrong page).
 3. **First Page vs. Subsequent Pages**:
-   - On Page 1, pass the zero cursor (`After: ListMembersPaginatedSeek{}`, or leave the field out). `sqlgen` renders `TRUE` and binds `0` cursor parameters.
+   - On Page 1, pass the zero cursor (`After: ListMembersPaginatedSeek{}`, or leave the field out; in the positional style the cursor is a required argument, so a first page is asked for explicitly). A `Seek` or `Order` used only inside an optional block travels in that block's option, like any parameter. `sqlgen` renders `TRUE` and binds `0` cursor parameters.
    - On Page 2+, pass `After: <Stmt>SeekAfter(lastRow, order)` with the same `order` as `Sort`.
    - If all sort columns share the same direction (all `ASC` or all `DESC`), `sqlgen` renders compact row-value comparison `(col1, col2) > (?, ?)` (or `<`).
    - If sort directions are **mixed** (e.g. `score DESC, id ASC`), `sqlgen` automatically renders a B-tree index-friendly bounding-box prefix (`col1 <= ?`) combined with exact lexicographical tie-breaking `OR` branches!
@@ -524,7 +557,7 @@ statements:
       SELECT m.id
       FROM members m
       WHERE m.org_id IN (:active_orgs:sqlgen.Query)
-        {?FilterRole: AND m.role = :role:string }
+        {?WithRole: AND m.role = :role:string }
         AND m.score >= :min_score:int64
 
   - name: AggregateCohortInvoices
@@ -548,12 +581,7 @@ Usage in Go:
 
 ```go
 orgsQ := ActiveOrgsQuery([]string{"enterprise", "pro"})
-membersQ := CohortMemberIDsQuery(CohortMemberIDsParams{
-    ActiveOrgs: orgsQ,
-    FilterRole: true,
-    Role:       "admin",
-    MinScore:   50,
-})
+membersQ := CohortMemberIDsQuery(orgsQ, 50, WithRole("admin"))
 summaries, err := q.AggregateCohortInvoices(ctx, AggregateCohortInvoicesParams{
     MemberQuery: membersQ,
     Status:      "paid",
@@ -1112,7 +1140,7 @@ A condition combines with `And`, `Or` and `Not` and feeds `If` / `ElseIf` like `
 **Scope.** A condition is evaluated in the scope of the statement's output column list, as if it were one more output column: the statement's tables, its columns and, in a grouped or aggregate `SELECT`, its aggregates. It does not see:
 - the statement's own parameters, even by name (it is decided on rows that are already returned, whatever the arguments were; give the condition a parameter of its own);
 - the output aliases of the select list: write the expression the alias stands for (`SUM(qty) > :min_qty:int64`, not `total > ...`, for `SUM(qty) AS total`);
-- the columns of an optional `{?Flag: ...}` block, which may be off.
+- the columns of an optional `{?Name: ...}` block, which may be off.
 
 **Grammar.** `conds:` is a list of entries with these keys (strict YAML: any other key is an error):
 
@@ -1171,7 +1199,7 @@ err := q.PipelineTx(ctx, nil, func(p *store.Pipeline) error {
 })
 ```
 
-**What is generated.** Only the statement's **Pipeline** method changes: `func (pl *Pipeline) InsertOrderLine(orderID runtime.Arg[int64], sku string, qty int32) *runtime.ExecFuture`. The `*Queries` method and `<Name>Query` keep the plain type (`q.InsertOrderLine(ctx, orderID int64, ...)`): there is nothing to forward outside a pipeline. With `args: struct` the Pipeline method takes `<Name>PipelineParams`, which is `<Name>Params` with `runtime.Arg[T]` fields for the `Arg` parameters. A `runtime.Arg[T]` is one of:
+**What is generated.** Only the statement's **Pipeline** method changes: `func (pl *Pipeline) InsertOrderLine(orderID runtime.Arg[int64], sku string, qty int32) *runtime.ExecFuture`. The `*Queries` method and `<Name>Query` keep the plain type (`q.InsertOrderLine(ctx, orderID int64, ...)`): there is nothing to forward outside a pipeline. With `args: struct` the Pipeline method takes `<Name>PipelineParams`, which is `<Name>Params` with `runtime.Arg[T]` fields for the `Arg` parameters. An `Arg[T]` used only inside an optional block travels in its option: `Name(v T)`, or `NameArg(v runtime.Arg[T])` which only `Pipeline` methods accept (`<Stmt>PipelineOption`). A `runtime.Arg[T]` is one of:
 - `runtime.Val(v)`: a plain value (no allocation beyond the usual boxing);
 - `fut.Arg()` on a `*runtime.RowFuture[T]` of a statement with exactly **one output column** (`RETURNING id:int64`, `SELECT COUNT(*) AS n:int64`): that column's value (calling it twice returns the same value; a statement with several columns fails the pipeline with `runtime.ErrInvalidArgument`);
 - `fut.LastInsertIDArg()` on a `*runtime.ExecFuture` (MySQL, MariaDB, TiDB, SQLite): the `AUTO_INCREMENT` id the `INSERT` generated, as an `Arg[int64]`. The `$N` dialect has none (use `RETURNING` and `Arg()`); queuing it there fails the pipeline with `runtime.ErrInvalidArgument`.
@@ -1343,12 +1371,15 @@ Every generated file declares the same fixed set of exported top-level names in 
 | Types | `Queries`, `Pipeline` |
 | Functions | `New`, `WrapPipeline` |
 
+Statements add their own names: among them one constructor per optional block, named like the block (`{?ByTag: ...}` declares `ByTag`, and `ByTagArg` when it holds an `Arg[T]`), and the types `<Stmt>Option` / `<Stmt>PipelineOption`.
+
 The generated file never re-declares runtime symbols: everything user-facing from the runtime (`runtime.Query`, `runtime.WithTxRetry`, `runtime.DefaultRetryPolicy`, `runtime.PipelineCond`, `runtime.ExecFuture`, `runtime.IfChain`, ...) is spelled `runtime.X` in application code, which imports `github.com/CAFxX/sqlgen/runtime` itself. For example `q.InTx(ctx, nil, fn, runtime.WithTxRetry(runtime.DefaultRetryPolicy()))` (the mask, order and cursor of a statement are not runtime types: they are the statement's own `<Stmt>Cols`, `<Stmt>Order` and `<Stmt>Seek`, section 2.6).
 
 **Method names generated on `*Queries` and `*Pipeline`** that a statement name must avoid (`reservedStatementNames`): `CacheStats`, `Close`, `If`, `InTx`, `Pipeline`, `PipelineTx`, `WithPrepared`, `WithTx`, `Tx`, `Abort`, `Flush` and `Runtime`. A statement becomes a method with its own name on both `*Queries` and `*Pipeline`, so it must not shadow any of them. (The generated `Pipeline` keeps the pipeline it queues on in an unexported field: no runtime method is promoted onto it.)
 
 **What happens on a clash.** Generation fails with a clear error instead of emitting code that does not compile:
 
+- a block whose constructor is a name above, another statement's generated name, a `result_type` or a tuple struct name, or that another statement declares with other parameters (section 2.5): the error names both places;
 - a statement named like one of the methods above: `statement name "Close" collides with a method generated on *Queries / *Pipeline; rename it`;
 - a `result_type` (or a tuple struct name such as `[]Queries(...)`) equal to a package-level name above: `statement Q: result_type "Queries" collides with a type or function declared in every generated file; rename it`.
 - a `result_type` or tuple struct name equal to a name generated for a statement (`<Stmt>Cols`, `<Stmt>Order`, `<Stmt>Seek`, and for a statement with `conds:` the type `<Stmt>Conds` and the function `<Stmt>Where`): `sqlgen: result_type "GetAccountConds" collides with a name generated for statement GetAccount; rename the result_type`.

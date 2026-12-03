@@ -547,7 +547,7 @@ func runClearingExchangeStressSuite(t *testing.T, mode string, db *sql.DB) {
 		}
 	}
 
-	// 7. Verify 3-level nested curried sqlgen.Query composition + coupled {?Flag} + SelectCols + 4-column Order/Seek pagination
+	// 7. Verify 3-level nested curried sqlgen.Query composition + coupled {?Name} blocks + SelectCols + 4-column Order/Seek pagination
 	mixedOrder := QueryRiskPositionsPageOrderOf(
 		QueryRiskPositionsPageOrderByNotionalCents.Desc(),
 		QueryRiskPositionsPageOrderByUnrealizedPnlCents.Asc(),
@@ -596,28 +596,17 @@ func runClearingExchangeStressSuite(t *testing.T, mode string, db *sql.DB) {
 
 	// Test SelectCols bitmask subsetting + FilterAccounts + QueryRiskPositionsPageSeq iterator
 	subsetMask := QueryRiskPositionsPageColPositionID | QueryRiskPositionsPageColSymbol | QueryRiskPositionsPageColNotionalCents
-	acctSub := EligibleAccountsSubqueryQuery(EligibleAccountsSubqueryParams{
-		FirmIDs:        []int64{1, 2, 3, 4},
-		RequiredStatus: "active",
-	})
-	instSub := ActiveInstrumentsSubqueryQuery(ActiveInstrumentsSubqueryParams{
-		AssetClasses: []string{"crypto", "equity"},
-	})
-	posSub := FilteredPositionsSubqueryQuery(FilteredPositionsSubqueryParams{
-		EligibleAccounts:  acctSub,
-		ActiveInstruments: instSub,
-	})
-	seqParams := QueryRiskPositionsPageParams{
-		MatchingPositions: posSub,
-		IncludeGreeks:     true,
-		FilterAccounts:    true,
-		AccountIDs:        []int64{3, 1, 2}, // unsorted to trigger ASC presort
-		SelectCols:        subsetMask,
-		Order:             QueryRiskPositionsPageOrderOf(QueryRiskPositionsPageOrderByNotionalCents.Asc()),
-		Limit:             10,
+	acctSub := EligibleAccountsSubqueryQuery([]int64{1, 2, 3, 4}, "active")
+	instSub := ActiveInstrumentsSubqueryQuery([]string{"crypto", "equity"})
+	posSub := FilteredPositionsSubqueryQuery(acctSub, instSub)
+	seqOrder := QueryRiskPositionsPageOrderOf(QueryRiskPositionsPageOrderByNotionalCents.Asc())
+	seqOpts := []QueryRiskPositionsPageOption{
+		subsetMask,
+		WithGreeks(),
+		ForAccounts([]int64{3, 1, 2}), // unsorted to trigger ASC presort
 	}
 	var seqCount int
-	for row, err := range q.QueryRiskPositionsPageSeq(ctx, seqParams) {
+	for row, err := range q.QueryRiskPositionsPageSeq(ctx, posSub, QueryRiskPositionsPageSeek{}, seqOrder, 10, seqOpts...) {
 		if err != nil {
 			t.Fatalf("[%s] QueryRiskPositionsPageSeq: %v", mode, err)
 		}
@@ -914,17 +903,12 @@ func exerciseRemainingExchangeVariants(t *testing.T, ctx context.Context, mode s
 	}
 
 	// Curried Query constructors & Pipeline methods
-	acctSub := EligibleAccountsSubqueryQuery(EligibleAccountsSubqueryParams{FirmIDs: []int64{1}, RequiredStatus: "active"})
-	instSub := ActiveInstrumentsSubqueryQuery(ActiveInstrumentsSubqueryParams{AssetClasses: []string{"crypto"}})
-	posSub := FilteredPositionsSubqueryQuery(FilteredPositionsSubqueryParams{EligibleAccounts: acctSub, ActiveInstruments: instSub})
+	acctSub := EligibleAccountsSubqueryQuery([]int64{1}, "active")
+	instSub := ActiveInstrumentsSubqueryQuery([]string{"crypto"})
+	posSub := FilteredPositionsSubqueryQuery(acctSub, instSub)
 	riskOrder := QueryRiskPositionsPageOrderOf(QueryRiskPositionsPageOrderByNotionalCents.Asc(), QueryRiskPositionsPageOrderByPositionID.Desc())
-	riskParams := QueryRiskPositionsPageParams{
-		MatchingPositions: posSub,
-		Order:             riskOrder,
-		Seek:              QueryRiskPositionsPageSeekAfter(RiskPositionView{PositionID: 0}, riskOrder),
-		Limit:             5,
-	}
-	for _, err := range q.QueryRiskPositionsPageSeq(ctx, riskParams) {
+	riskSeek := QueryRiskPositionsPageSeekAfter(RiskPositionView{PositionID: 0}, riskOrder)
+	for _, err := range q.QueryRiskPositionsPageSeq(ctx, posSub, riskSeek, riskOrder, 5) {
 		if err != nil {
 			t.Fatalf("[%s] QueryRiskPositionsPageSeq: %v", mode, err)
 		}
@@ -934,7 +918,7 @@ func exerciseRemainingExchangeVariants(t *testing.T, ctx context.Context, mode s
 		GetMarginAccountQuery(1, 1),
 		GetAccountCollateralCentsQuery(1, 1),
 		ListOpenOrdersForSymbolQuery("SOL-PERP", "buy", 5),
-		QueryRiskPositionsPageQuery(riskParams),
+		QueryRiskPositionsPageQuery(posSub, riskSeek, riskOrder, 5),
 		TotalExchangeEquityCentsQuery(),
 		TotalNetPositionBySymbolQuery("BTC-PERP"),
 		CountClearingFillsQuery(),
@@ -953,7 +937,7 @@ func exerciseRemainingExchangeVariants(t *testing.T, ctx context.Context, mode s
 		_ = p.SetAccountStatus("active", 930, 1, 1)
 		_ = p.IngestOrders(smallOrders[:1], 930)
 		_ = p.CancelOrdersByIDs(930, 1, []int64{cancelIDs[0]})
-		_ = p.QueryRiskPositionsPage(riskParams)
+		_ = p.QueryRiskPositionsPage(posSub, riskSeek, riskOrder, 5)
 		_ = p.TotalExchangeEquityCents()
 		_ = p.TotalNetPositionBySymbol("BTC-PERP")
 		_ = p.CountClearingFills()
@@ -980,11 +964,11 @@ func exerciseRemainingExchangeVariants(t *testing.T, ctx context.Context, mode s
 	for range q.ListOpenOrdersForSymbolSeq(ctx, "SOL-PERP", "buy", 2) {
 		break
 	}
-	for range q.QueryRiskPositionsPageSeq(ctx, riskParams) {
+	for range q.QueryRiskPositionsPageSeq(ctx, posSub, riskSeek, riskOrder, 5) {
 		break
 	}
 	_, _ = q.CancelOrdersByIDs(ctx, 941, 1, []int64{cancelIDs[1], cancelIDs[0], cancelIDs[0]})
-	instDup := ActiveInstrumentsSubqueryQuery(ActiveInstrumentsSubqueryParams{AssetClasses: []string{"equity", "crypto", "crypto"}})
+	instDup := ActiveInstrumentsSubqueryQuery([]string{"equity", "crypto", "crypto"})
 	_ = rt.AppendQueryArgs(&instDup, &dummyArgs, rt.EngineSQLite)
 	_, _ = q.IngestOrders(ctx, []OrderSubmission{
 		{FirmID: 1, AccountID: 1, Symbol: "SOL-PERP", Side: "buy", LimitPriceCents: 140_00, Quantity: 1, Status: "open", ClientOrderID: "dup-1-" + mode, UpdatedSeq: 942},

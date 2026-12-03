@@ -142,7 +142,7 @@ func (pl *Pipeline) arm(h *rt.Pipeline) *Pipeline { return &Pipeline{p: h, q: pl
 
 // MemberRow is a row of the statements that return it. A field the call did not fill holds its zero value:
 // a column left out of the call's SelectCols mask.
-// A column of an optional block (OrgName, OrgPlan) is filled only when the flag of its block is true.
+// A column of an optional block (OrgName, OrgPlan) is filled only when the call passes the option of its block.
 type MemberRow struct {
 	ID        int64
 	OrgID     int64
@@ -191,16 +191,61 @@ const (
 	SearchMembersColsAll      SearchMembersCols = (1 << 7) - 1
 )
 
-type SearchMembersParams struct {
-	OrgID          int64
-	Role           string
-	Statuses       []string
-	MinScore       int64
-	WithOrgDetails bool
-	FilterRole     bool
-	FilterStatuses bool
-	FilterMinScore bool
-	SelectCols     SearchMembersCols
+type paramsSearchMembers struct {
+	OrgID      int64
+	Role       string
+	Statuses   []string
+	MinScore   int64
+	blocks     uint64
+	SelectCols SearchMembersCols
+}
+
+// SearchMembersOption is an option of SearchMembers: it switches on one optional block of its SQL, with the block's values.
+// Its values are made by WithOrgDetails, WithRole, WithStatuses, WithMinScore, and SearchMembersCols, the columns to return (OR-ed when passed more than once; none returns all). A block without its option is
+// off. Passing a block twice, or a nil option, fails the call with runtime.ErrInvalidArgument.
+type SearchMembersOption interface {
+	isSearchMembersOption()
+}
+
+func (SearchMembersCols) isSearchMembersOption() {}
+
+// newParamsSearchMembers returns p with the options of a call of SearchMembers applied.
+func newParamsSearchMembers(p paramsSearchMembers, opts []SearchMembersOption) (paramsSearchMembers, error) {
+	for _, opt_ := range opts {
+		switch o_ := opt_.(type) {
+		case block_WithOrgDetails:
+			if p.blocks&(1<<0) != 0 {
+				return p, rt.InvalidArgument("SearchMembers: option WithOrgDetails is passed twice")
+			}
+			p.blocks |= 1 << 0
+		case block_WithRole:
+			if p.blocks&(1<<1) != 0 {
+				return p, rt.InvalidArgument("SearchMembers: option WithRole is passed twice")
+			}
+			p.blocks |= 1 << 1
+			p.Role = o_.role_
+		case block_WithStatuses:
+			if p.blocks&(1<<2) != 0 {
+				return p, rt.InvalidArgument("SearchMembers: option WithStatuses is passed twice")
+			}
+			p.blocks |= 1 << 2
+			p.Statuses = o_.statuses_
+		case block_WithMinScore:
+			if p.blocks&(1<<3) != 0 {
+				return p, rt.InvalidArgument("SearchMembers: option WithMinScore is passed twice")
+			}
+			p.blocks |= 1 << 3
+			p.MinScore = o_.minScore_
+		case SearchMembersCols:
+			if err := rt.CheckCols("SearchMembers", uint64(o_), uint64(SearchMembersColsAll)); err != nil {
+				return p, err
+			}
+			p.SelectCols |= o_
+		default:
+			return p, rt.InvalidArgument("SearchMembers: nil option, or a value no option constructor of this package made")
+		}
+	}
+	return p, nil
 }
 
 var descSearchMembers = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
@@ -246,21 +291,21 @@ var descSearchMembers = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	NumSlices:      1,
 })
 
-func expandSearchMembersParams(dst *[]any, dialect rt.Dialect, p SearchMembersParams) error {
+func expandSearchMembersParams(dst *[]any, dialect rt.Dialect, p paramsSearchMembers) error {
 	_ = dialect
 	_ = p
 	if err := rt.CheckCols("SearchMembers", uint64(p.SelectCols), uint64(SearchMembersColsAll)); err != nil {
 		return err
 	}
-	if p.WithOrgDetails {
+	if p.blocks&(1<<0) != 0 {
 	}
-	if p.WithOrgDetails {
+	if p.blocks&(1<<0) != 0 {
 	}
 	*dst = append(*dst, p.OrgID)
-	if p.FilterRole {
+	if p.blocks&(1<<1) != 0 {
 		*dst = append(*dst, p.Role)
 	}
-	if p.FilterStatuses {
+	if p.blocks&(1<<2) != 0 {
 		if len(p.Statuses) == 0 {
 			return runtime.ErrEmptySliceParam
 		}
@@ -268,42 +313,30 @@ func expandSearchMembersParams(dst *[]any, dialect rt.Dialect, p SearchMembersPa
 			*dst = append(*dst, v)
 		}
 	}
-	if p.FilterMinScore {
+	if p.blocks&(1<<3) != 0 {
 		*dst = append(*dst, p.MinScore)
 	}
 	return nil
 }
 
 func expandSearchMembersArgs(dst *[]any, dialect rt.Dialect, params any) error {
-	return expandSearchMembersParams(dst, dialect, params.(SearchMembersParams))
+	return expandSearchMembersParams(dst, dialect, params.(paramsSearchMembers))
 }
 
-func computeSearchMembersKey(p SearchMembersParams) (rt.VariantKey, uint64, uint64, int) {
+func computeSearchMembersKey(p paramsSearchMembers) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & SearchMembersColsAll)
 	if colMask == uint64(SearchMembersColsAll) {
 		colMask = 0
 	}
-	var flagMask uint64
-	if p.WithOrgDetails {
-		flagMask |= 1 << 0
-	}
-	if p.FilterRole {
-		flagMask |= 1 << 1
-	}
-	if p.FilterStatuses {
-		flagMask |= 1 << 2
-	}
-	if p.FilterMinScore {
-		flagMask |= 1 << 3
-	}
+	flagMask := p.blocks
 	var orderSpec rt.Order
 	var hasSeek bool
 	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 8
 	var d0 uint64
-	if p.FilterStatuses {
+	if p.blocks&(1<<2) != 0 {
 		d0 = uint64(len(p.Statuses))
 		approxArgs += len(p.Statuses)
 	}
@@ -312,10 +345,16 @@ func computeSearchMembersKey(p SearchMembersParams) (rt.VariantKey, uint64, uint
 }
 
 // SearchMembersQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func SearchMembersQuery(p SearchMembersParams) runtime.Query {
+func SearchMembersQuery(orgID int64, opts ...SearchMembersOption) runtime.Query {
+	p, optErr := newParamsSearchMembers(paramsSearchMembers{
+		OrgID: orgID,
+	}, opts)
+	if optErr != nil {
+		return rt.NewInvalidQuery(optErr)
+	}
 	_, colMask, flagMask, _ := computeSearchMembersKey(p)
 	var sliceLensBuf [1]int
-	if p.FilterStatuses {
+	if p.blocks&(1<<2) != 0 {
 		sliceLensBuf[0] = len(p.Statuses)
 	}
 	in := rt.RenderInput{
@@ -326,9 +365,8 @@ func SearchMembersQuery(p SearchMembersParams) runtime.Query {
 	return rt.NewQuery(descSearchMembers, in, p, expandSearchMembersArgs)
 }
 
-func scanSearchMembersRow(scanner interface{ Scan(...any) error }, dst *MemberRow, colMask uint64, p SearchMembersParams) error {
+func scanSearchMembersRow(scanner interface{ Scan(...any) error }, dst *MemberRow, colMask uint64, flagMask uint64) error {
 	_ = colMask
-	_ = p
 	var item MemberRow
 	var scanBuf [9]any
 	scanCount := 0
@@ -364,11 +402,11 @@ func scanSearchMembersRow(scanner interface{ Scan(...any) error }, dst *MemberRo
 		scanBuf[scanCount] = &item.CreatedAt
 		scanCount++
 	}
-	if p.WithOrgDetails {
+	if flagMask&(1<<0) != 0 {
 		scanBuf[scanCount] = &item.OrgName
 		scanCount++
 	}
-	if p.WithOrgDetails {
+	if flagMask&(1<<0) != 0 {
 		scanBuf[scanCount] = &item.OrgPlan
 		scanCount++
 	}
@@ -380,13 +418,20 @@ func scanSearchMembersRow(scanner interface{ Scan(...any) error }, dst *MemberRo
 	return nil
 }
 
-func (q *Queries) SearchMembers(ctx context.Context, p SearchMembersParams) ([]MemberRow, error) {
-	return runtime.AppendTo(nil, q.SearchMembersSeq(ctx, p))
+func (q *Queries) SearchMembers(ctx context.Context, orgID int64, opts ...SearchMembersOption) ([]MemberRow, error) {
+	return runtime.AppendTo(nil, q.SearchMembersSeq(ctx, orgID, opts...))
 }
 
-func (q *Queries) SearchMembersSeq(ctx context.Context, p SearchMembersParams) iter.Seq2[MemberRow, error] {
+func (q *Queries) SearchMembersSeq(ctx context.Context, orgID int64, opts ...SearchMembersOption) iter.Seq2[MemberRow, error] {
 	return func(yield func(MemberRow, error) bool) {
 		var zero MemberRow
+		p, optErr := newParamsSearchMembers(paramsSearchMembers{
+			OrgID: orgID,
+		}, opts)
+		if optErr != nil {
+			yield(zero, optErr)
+			return
+		}
 		vk, colMask, flagMask, approxArgs := computeSearchMembersKey(p)
 		_ = colMask
 		argBuf := rt.AcquireArgsCap(approxArgs)
@@ -396,7 +441,7 @@ func (q *Queries) SearchMembersSeq(ctx context.Context, p SearchMembersParams) i
 			return
 		}
 		var sliceLensBuf [1]int
-		if p.FilterStatuses {
+		if p.blocks&(1<<2) != 0 {
 			sliceLensBuf[0] = len(p.Statuses)
 		}
 		in := rt.RenderInput{
@@ -412,7 +457,7 @@ func (q *Queries) SearchMembersSeq(ctx context.Context, p SearchMembersParams) i
 		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item MemberRow
 		for sqlRows.Next() {
-			if err := scanSearchMembersRow(sqlRows, &item, colMask, p); err != nil {
+			if err := scanSearchMembersRow(sqlRows, &item, colMask, flagMask); err != nil {
 				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
@@ -429,12 +474,18 @@ func (q *Queries) SearchMembersSeq(ctx context.Context, p SearchMembersParams) i
 	}
 }
 
-func (pl *Pipeline) SearchMembers(p SearchMembersParams) *runtime.SliceFuture[MemberRow] {
+func (pl *Pipeline) SearchMembers(orgID int64, opts ...SearchMembersOption) *runtime.SliceFuture[MemberRow] {
+	p, optErr := newParamsSearchMembers(paramsSearchMembers{
+		OrgID: orgID,
+	}, opts)
 	vk, colMask, flagMask, approxArgs := computeSearchMembersKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)
-	expandErr := expandSearchMembersParams(argBuf, sqlDialect, p)
+	expandErr := optErr
+	if expandErr == nil {
+		expandErr = expandSearchMembersParams(argBuf, sqlDialect, p)
+	}
 	var sliceLensBuf [1]int
-	if p.FilterStatuses {
+	if p.blocks&(1<<2) != 0 {
 		sliceLensBuf[0] = len(p.Statuses)
 	}
 	in := rt.RenderInput{
@@ -443,7 +494,7 @@ func (pl *Pipeline) SearchMembers(p SearchMembersParams) *runtime.SliceFuture[Me
 		SliceLens: sliceLensBuf[:],
 	}
 	fut := rt.QueueSlice(pl.p, descSearchMembers.StmtID, descSearchMembers, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *MemberRow) error { return scanSearchMembersRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *MemberRow) error { return scanSearchMembersRow(rs, dst, colMask, flagMask) },
 	)
 	return (*runtime.SliceFuture[MemberRow])(fut)
 }
@@ -603,9 +654,8 @@ func ListMembersPaginatedQuery(p ListMembersPaginatedParams) runtime.Query {
 	return rt.NewQuery(descListMembersPaginated, in, p, expandListMembersPaginatedArgs)
 }
 
-func scanListMembersPaginatedRow(scanner interface{ Scan(...any) error }, dst *MemberItem, colMask uint64, p ListMembersPaginatedParams) error {
+func scanListMembersPaginatedRow(scanner interface{ Scan(...any) error }, dst *MemberItem, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item MemberItem
 	var scanBuf [6]any
 	scanCount := 0
@@ -674,7 +724,7 @@ func (q *Queries) ListMembersPaginatedSeq(ctx context.Context, p ListMembersPagi
 		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item MemberItem
 		for sqlRows.Next() {
-			if err := scanListMembersPaginatedRow(sqlRows, &item, colMask, p); err != nil {
+			if err := scanListMembersPaginatedRow(sqlRows, &item, colMask); err != nil {
 				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
@@ -702,7 +752,7 @@ func (pl *Pipeline) ListMembersPaginated(p ListMembersPaginatedParams) *runtime.
 		HasSeek:   p.After.s.IsActive(),
 	}
 	fut := rt.QueueSlice(pl.p, descListMembersPaginated.StmtID, descListMembersPaginated, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *MemberItem) error { return scanListMembersPaginatedRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *MemberItem) error { return scanListMembersPaginatedRow(rs, dst, colMask) },
 	)
 	return (*runtime.SliceFuture[MemberItem])(fut)
 }
@@ -926,9 +976,8 @@ func AggregateCohortInvoicesQuery(memberQuery runtime.Query, invoiceStatus strin
 	return rt.NewQuery(descAggregateCohortInvoices, in, p, expandAggregateCohortInvoicesArgs)
 }
 
-func scanAggregateCohortInvoicesRow(scanner interface{ Scan(...any) error }, dst *CohortInvoiceSummary, colMask uint64, p paramsAggregateCohortInvoices) error {
+func scanAggregateCohortInvoicesRow(scanner interface{ Scan(...any) error }, dst *CohortInvoiceSummary, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item CohortInvoiceSummary
 	var scanBuf [4]any
 	scanCount := 0
@@ -995,7 +1044,7 @@ func (q *Queries) AggregateCohortInvoicesSeq(ctx context.Context, memberQuery ru
 		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item CohortInvoiceSummary
 		for sqlRows.Next() {
-			if err := scanAggregateCohortInvoicesRow(sqlRows, &item, colMask, p); err != nil {
+			if err := scanAggregateCohortInvoicesRow(sqlRows, &item, colMask); err != nil {
 				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
@@ -1030,8 +1079,51 @@ func (pl *Pipeline) AggregateCohortInvoices(memberQuery runtime.Query, invoiceSt
 	}
 	fut := rt.QueueSlice(pl.p, descAggregateCohortInvoices.StmtID, descAggregateCohortInvoices, in, vk, nil, argBuf, expandErr,
 		func(rs rt.RowScanner, dst *CohortInvoiceSummary) error {
-			return scanAggregateCohortInvoicesRow(rs, dst, colMask, p)
+			return scanAggregateCohortInvoicesRow(rs, dst, colMask)
 		},
 	)
 	return (*runtime.SliceFuture[CohortInvoiceSummary])(fut)
 }
+
+type block_WithOrgDetails struct {
+}
+
+// WithOrgDetails switches on the optional block {?WithOrgDetails: ...} of SearchMembers.
+func WithOrgDetails() SearchMembersOption {
+	return block_WithOrgDetails{}
+}
+
+func (block_WithOrgDetails) isSearchMembersOption() {}
+
+type block_WithRole struct {
+	role_ string
+}
+
+// WithRole switches on the optional block {?WithRole: ...} of SearchMembers.
+func WithRole(role string) SearchMembersOption {
+	return block_WithRole{role_: role}
+}
+
+func (block_WithRole) isSearchMembersOption() {}
+
+type block_WithStatuses struct {
+	statuses_ []string
+}
+
+// WithStatuses switches on the optional block {?WithStatuses: ...} of SearchMembers.
+func WithStatuses(statuses []string) SearchMembersOption {
+	return block_WithStatuses{statuses_: statuses}
+}
+
+func (block_WithStatuses) isSearchMembersOption() {}
+
+type block_WithMinScore struct {
+	minScore_ int64
+}
+
+// WithMinScore switches on the optional block {?WithMinScore: ...} of SearchMembers.
+func WithMinScore(minScore int64) SearchMembersOption {
+	return block_WithMinScore{minScore_: minScore}
+}
+
+func (block_WithMinScore) isSearchMembersOption() {}

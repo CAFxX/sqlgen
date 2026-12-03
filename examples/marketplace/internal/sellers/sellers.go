@@ -176,12 +176,13 @@ func NextStorefrontCursor(last StorefrontListing, sort StorefrontSort) Storefron
 // Storefront returns a page of live listings with their catalog card and seller name. categories, when not nil,
 // is a query of category ids to restrict to (catalog.CategorySubtree).
 func (o Ops) Storefront(categories *runtime.Query, sort StorefrontSort, after StorefrontCursor, limit int) *runtime.SliceFuture[StorefrontListing] {
-	p := sellersdb.StorefrontListingsParams{
+	var buf [1]sellersdb.StorefrontListingsOption
+	opts := buf[:0]
+	if categories != nil {
+		opts = append(opts, sellersdb.InCategories(*categories))
+	}
+	return o.pl.StorefrontListings(sellersdb.StorefrontListingsParams{
 		TenantID: int64(o.tenant), Parties: tenants.PartyDirectory(o.tenant), Cards: catalog.VariantCards(o.tenant),
 		Sort: sort, After: after, Limit: int64(limit),
-	}
-	if categories != nil {
-		p.InCategories, p.Categories = true, *categories
-	}
-	return o.pl.StorefrontListings(p)
+	}, opts...)
 }

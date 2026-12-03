@@ -68,7 +68,7 @@ func TestInvalidOrderIsAnError(t *testing.T) {
 func TestUnknownMaskBitsAreAnError(t *testing.T) {
 	ctx, q := newMisuseQueries(t)
 	search := func(cols SearchMembersCols) ([]MemberRow, error) {
-		return q.SearchMembers(ctx, SearchMembersParams{OrgID: 1, SelectCols: cols})
+		return q.SearchMembers(ctx, 1, cols)
 	}
 	for _, ok := range []SearchMembersCols{0, SearchMembersColsAll, SearchMembersColID, SearchMembersColID | SearchMembersColScore} {
 		if _, err := search(ok); err != nil {
@@ -83,12 +83,12 @@ func TestUnknownMaskBitsAreAnError(t *testing.T) {
 	}
 	// The same error reaches the composable query and the pipeline.
 	var args []any
-	smq := SearchMembersQuery(SearchMembersParams{OrgID: 1, SelectCols: 1 << 40})
+	smq := SearchMembersQuery(1, SearchMembersCols(1<<40))
 	if err := rt.AppendQueryArgs(&smq, &args, rt.EngineSQLite); !errors.Is(err, runtime.ErrInvalidArgument) {
 		t.Errorf("SearchMembersQuery: err = %v, want runtime.ErrInvalidArgument", err)
 	}
 	pl := q.Pipeline(ctx)
-	f := pl.SearchMembers(SearchMembersParams{OrgID: 1, SelectCols: 1 << 40})
+	f := pl.SearchMembers(1, SearchMembersCols(1<<40))
 	if err := pl.Flush(); !errors.Is(err, runtime.ErrInvalidArgument) {
 		t.Errorf("pipeline Flush: err = %v, want runtime.ErrInvalidArgument", err)
 	}

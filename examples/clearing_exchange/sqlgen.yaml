@@ -246,7 +246,7 @@ statements:
       WHERE firm_id IN (:FirmIDs:[]int64 ASC)
         AND status = :RequiredStatus:string
         {?RequireKYC: AND kyc_verified = 1 }
-        {?MinMarginRatio: AND margin_ratio_bps >= :MinMarginRatioBps:int64 }
+        {?WithMinMarginRatio: AND margin_ratio_bps >= :MinMarginRatioBps:int64 }
 
   - name: ActiveInstrumentsSubquery
     kind: subquery
@@ -256,7 +256,7 @@ statements:
       FROM instruments
       WHERE asset_class IN (:AssetClasses:[]string ASC)
         {?OnlyMarginable: AND is_marginable = 1 }
-        {?MaxHaircut: AND haircut_bps <= :MaxHaircutBps:int64 }
+        {?WithMaxHaircut: AND haircut_bps <= :MaxHaircutBps:int64 }
 
   - name: FilteredPositionsSubquery
     kind: subquery
@@ -266,7 +266,7 @@ statements:
       FROM positions
       WHERE account_id IN (:EligibleAccounts:sqlgen.Query)
         AND symbol IN (:ActiveInstruments:sqlgen.Query)
-        {?MinAbsQuantity: AND abs(net_quantity) >= :MinAbsQty:int64 }
+        {?WithMinAbsQuantity: AND abs(net_quantity) >= :MinAbsQty:int64 }
 
   - name: QueryRiskPositionsPage
     kind: many
@@ -281,13 +281,13 @@ statements:
         p.notional_cents:int64,
         p.unrealized_pnl_cents:int64,
         p.updated_seq:int64
-        {?IncludeGreeks: , p.delta_bps:int64, p.gamma_bps:int64 }
-        {?IncludeFirmInfo: , f.firm_name:string, f.regulator_code:string }
+        {?WithGreeks: , p.delta_bps:int64, p.gamma_bps:int64 }
+        {?WithFirmInfo: , f.firm_name:string, f.regulator_code:string }
       FROM positions p
-      {?IncludeFirmInfo: INNER JOIN firms f ON f.firm_id = p.firm_id }
+      {?WithFirmInfo: INNER JOIN firms f ON f.firm_id = p.firm_id }
       WHERE p.position_id IN (:MatchingPositions:sqlgen.Query)
-        {?FilterAccounts: AND p.account_id IN (:AccountIDs:[]int64 ASC) }
-        {?MinNotional: AND p.notional_cents >= :MinNotionalCents:int64 }
+        {?ForAccounts: AND p.account_id IN (:AccountIDs:[]int64 ASC) }
+        {?WithMinNotional: AND p.notional_cents >= :MinNotionalCents:int64 }
         AND :Seek:sqlgen.Seek
       ORDER BY :Order:sqlgen.Order(notional_cents, unrealized_pnl_cents, updated_seq, position_id)
       LIMIT :Limit:int64

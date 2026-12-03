@@ -1125,9 +1125,8 @@ func TmCountFwdQuery(u string, ts time.Time, kParam string) runtime.Query {
 	return rt.NewQuery(descTmCountFwd, in, p, expandTmCountFwdArgs)
 }
 
-func scanTmCountFwdRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64, p paramsTmCountFwd) error {
+func scanTmCountFwdRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item int64
 	scanDest := [1]any{&item}
 	scanSlice := scanDest[:1]
@@ -1159,7 +1158,7 @@ func (q *Queries) TmCountFwd(ctx context.Context, u string, ts time.Time, kParam
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.Observe(sqlEngine, scanTmCountFwdRow(sqlRow, &item, colMask, p))
+	err = q.txCache.Observe(sqlEngine, scanTmCountFwdRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1183,7 +1182,7 @@ func (pl *Pipeline) TmCountFwd(u runtime.Arg[string], ts runtime.Arg[time.Time],
 		slot = &pl.q.fastSlots[2]
 	}
 	fut := rt.QueueRow(pl.p, descTmCountFwd.StmtID, descTmCountFwd, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *int64) error { return scanTmCountFwdRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *int64) error { return scanTmCountFwdRow(rs, dst, colMask) },
 	)
 	pl.p.BindForwarded()
 	return (*runtime.RowFuture[int64])(fut)
@@ -1239,9 +1238,8 @@ func TmSrcTSQuery() runtime.Query {
 	return rt.NewQuery(descTmSrcTS, in, p, expandTmSrcTSArgs)
 }
 
-func scanTmSrcTSRow(scanner interface{ Scan(...any) error }, dst *time.Time, colMask uint64, p paramsTmSrcTS) error {
+func scanTmSrcTSRow(scanner interface{ Scan(...any) error }, dst *time.Time, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item time.Time
 	scanDest := [1]any{&item}
 	scanSlice := scanDest[:1]
@@ -1269,7 +1267,7 @@ func (q *Queries) TmSrcTS(ctx context.Context) (time.Time, error) {
 		return zero, err
 	}
 	var item time.Time
-	err = q.txCache.Observe(sqlEngine, scanTmSrcTSRow(sqlRow, &item, colMask, p))
+	err = q.txCache.Observe(sqlEngine, scanTmSrcTSRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1291,7 +1289,7 @@ func (pl *Pipeline) TmSrcTS() *runtime.RowFuture[time.Time] {
 		slot = &pl.q.fastSlots[3]
 	}
 	fut := rt.QueueRow(pl.p, descTmSrcTS.StmtID, descTmSrcTS, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *time.Time) error { return scanTmSrcTSRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *time.Time) error { return scanTmSrcTSRow(rs, dst, colMask) },
 	)
 	return (*runtime.RowFuture[time.Time])(fut)
 }
@@ -1346,9 +1344,8 @@ func TmSrcTSTZQuery() runtime.Query {
 	return rt.NewQuery(descTmSrcTSTZ, in, p, expandTmSrcTSTZArgs)
 }
 
-func scanTmSrcTSTZRow(scanner interface{ Scan(...any) error }, dst *time.Time, colMask uint64, p paramsTmSrcTSTZ) error {
+func scanTmSrcTSTZRow(scanner interface{ Scan(...any) error }, dst *time.Time, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item time.Time
 	scanDest := [1]any{&item}
 	scanSlice := scanDest[:1]
@@ -1376,7 +1373,7 @@ func (q *Queries) TmSrcTSTZ(ctx context.Context) (time.Time, error) {
 		return zero, err
 	}
 	var item time.Time
-	err = q.txCache.Observe(sqlEngine, scanTmSrcTSTZRow(sqlRow, &item, colMask, p))
+	err = q.txCache.Observe(sqlEngine, scanTmSrcTSTZRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1398,7 +1395,7 @@ func (pl *Pipeline) TmSrcTSTZ() *runtime.RowFuture[time.Time] {
 		slot = &pl.q.fastSlots[4]
 	}
 	fut := rt.QueueRow(pl.p, descTmSrcTSTZ.StmtID, descTmSrcTSTZ, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *time.Time) error { return scanTmSrcTSTZRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *time.Time) error { return scanTmSrcTSTZRow(rs, dst, colMask) },
 	)
 	return (*runtime.RowFuture[time.Time])(fut)
 }
@@ -1453,9 +1450,8 @@ func TmSrcDQuery() runtime.Query {
 	return rt.NewQuery(descTmSrcD, in, p, expandTmSrcDArgs)
 }
 
-func scanTmSrcDRow(scanner interface{ Scan(...any) error }, dst *time.Time, colMask uint64, p paramsTmSrcD) error {
+func scanTmSrcDRow(scanner interface{ Scan(...any) error }, dst *time.Time, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item time.Time
 	scanDest := [1]any{&item}
 	scanSlice := scanDest[:1]
@@ -1483,7 +1479,7 @@ func (q *Queries) TmSrcD(ctx context.Context) (time.Time, error) {
 		return zero, err
 	}
 	var item time.Time
-	err = q.txCache.Observe(sqlEngine, scanTmSrcDRow(sqlRow, &item, colMask, p))
+	err = q.txCache.Observe(sqlEngine, scanTmSrcDRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1505,7 +1501,7 @@ func (pl *Pipeline) TmSrcD() *runtime.RowFuture[time.Time] {
 		slot = &pl.q.fastSlots[5]
 	}
 	fut := rt.QueueRow(pl.p, descTmSrcD.StmtID, descTmSrcD, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *time.Time) error { return scanTmSrcDRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *time.Time) error { return scanTmSrcDRow(rs, dst, colMask) },
 	)
 	return (*runtime.RowFuture[time.Time])(fut)
 }
@@ -1560,9 +1556,8 @@ func TmSrcUQuery() runtime.Query {
 	return rt.NewQuery(descTmSrcU, in, p, expandTmSrcUArgs)
 }
 
-func scanTmSrcURow(scanner interface{ Scan(...any) error }, dst *string, colMask uint64, p paramsTmSrcU) error {
+func scanTmSrcURow(scanner interface{ Scan(...any) error }, dst *string, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item string
 	scanDest := [1]any{&item}
 	scanSlice := scanDest[:1]
@@ -1590,7 +1585,7 @@ func (q *Queries) TmSrcU(ctx context.Context) (string, error) {
 		return zero, err
 	}
 	var item string
-	err = q.txCache.Observe(sqlEngine, scanTmSrcURow(sqlRow, &item, colMask, p))
+	err = q.txCache.Observe(sqlEngine, scanTmSrcURow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1612,7 +1607,7 @@ func (pl *Pipeline) TmSrcU() *runtime.RowFuture[string] {
 		slot = &pl.q.fastSlots[6]
 	}
 	fut := rt.QueueRow(pl.p, descTmSrcU.StmtID, descTmSrcU, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *string) error { return scanTmSrcURow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *string) error { return scanTmSrcURow(rs, dst, colMask) },
 	)
 	return (*runtime.RowFuture[string])(fut)
 }
@@ -1667,9 +1662,8 @@ func TmSrcNQuery() runtime.Query {
 	return rt.NewQuery(descTmSrcN, in, p, expandTmSrcNArgs)
 }
 
-func scanTmSrcNRow(scanner interface{ Scan(...any) error }, dst *string, colMask uint64, p paramsTmSrcN) error {
+func scanTmSrcNRow(scanner interface{ Scan(...any) error }, dst *string, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item string
 	scanDest := [1]any{&item}
 	scanSlice := scanDest[:1]
@@ -1697,7 +1691,7 @@ func (q *Queries) TmSrcN(ctx context.Context) (string, error) {
 		return zero, err
 	}
 	var item string
-	err = q.txCache.Observe(sqlEngine, scanTmSrcNRow(sqlRow, &item, colMask, p))
+	err = q.txCache.Observe(sqlEngine, scanTmSrcNRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1719,7 +1713,7 @@ func (pl *Pipeline) TmSrcN() *runtime.RowFuture[string] {
 		slot = &pl.q.fastSlots[7]
 	}
 	fut := rt.QueueRow(pl.p, descTmSrcN.StmtID, descTmSrcN, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *string) error { return scanTmSrcNRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *string) error { return scanTmSrcNRow(rs, dst, colMask) },
 	)
 	return (*runtime.RowFuture[string])(fut)
 }
@@ -1774,9 +1768,8 @@ func TmSrcI2Query() runtime.Query {
 	return rt.NewQuery(descTmSrcI2, in, p, expandTmSrcI2Args)
 }
 
-func scanTmSrcI2Row(scanner interface{ Scan(...any) error }, dst *int16, colMask uint64, p paramsTmSrcI2) error {
+func scanTmSrcI2Row(scanner interface{ Scan(...any) error }, dst *int16, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item int16
 	scanDest := [1]any{&item}
 	scanSlice := scanDest[:1]
@@ -1804,7 +1797,7 @@ func (q *Queries) TmSrcI2(ctx context.Context) (int16, error) {
 		return zero, err
 	}
 	var item int16
-	err = q.txCache.Observe(sqlEngine, scanTmSrcI2Row(sqlRow, &item, colMask, p))
+	err = q.txCache.Observe(sqlEngine, scanTmSrcI2Row(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1826,7 +1819,7 @@ func (pl *Pipeline) TmSrcI2() *runtime.RowFuture[int16] {
 		slot = &pl.q.fastSlots[8]
 	}
 	fut := rt.QueueRow(pl.p, descTmSrcI2.StmtID, descTmSrcI2, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *int16) error { return scanTmSrcI2Row(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *int16) error { return scanTmSrcI2Row(rs, dst, colMask) },
 	)
 	return (*runtime.RowFuture[int16])(fut)
 }
@@ -1881,9 +1874,8 @@ func TmSrcI4Query() runtime.Query {
 	return rt.NewQuery(descTmSrcI4, in, p, expandTmSrcI4Args)
 }
 
-func scanTmSrcI4Row(scanner interface{ Scan(...any) error }, dst *int32, colMask uint64, p paramsTmSrcI4) error {
+func scanTmSrcI4Row(scanner interface{ Scan(...any) error }, dst *int32, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item int32
 	scanDest := [1]any{&item}
 	scanSlice := scanDest[:1]
@@ -1911,7 +1903,7 @@ func (q *Queries) TmSrcI4(ctx context.Context) (int32, error) {
 		return zero, err
 	}
 	var item int32
-	err = q.txCache.Observe(sqlEngine, scanTmSrcI4Row(sqlRow, &item, colMask, p))
+	err = q.txCache.Observe(sqlEngine, scanTmSrcI4Row(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1933,7 +1925,7 @@ func (pl *Pipeline) TmSrcI4() *runtime.RowFuture[int32] {
 		slot = &pl.q.fastSlots[9]
 	}
 	fut := rt.QueueRow(pl.p, descTmSrcI4.StmtID, descTmSrcI4, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *int32) error { return scanTmSrcI4Row(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *int32) error { return scanTmSrcI4Row(rs, dst, colMask) },
 	)
 	return (*runtime.RowFuture[int32])(fut)
 }
@@ -1988,9 +1980,8 @@ func TmSrcI8Query() runtime.Query {
 	return rt.NewQuery(descTmSrcI8, in, p, expandTmSrcI8Args)
 }
 
-func scanTmSrcI8Row(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64, p paramsTmSrcI8) error {
+func scanTmSrcI8Row(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item int64
 	scanDest := [1]any{&item}
 	scanSlice := scanDest[:1]
@@ -2018,7 +2009,7 @@ func (q *Queries) TmSrcI8(ctx context.Context) (int64, error) {
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.Observe(sqlEngine, scanTmSrcI8Row(sqlRow, &item, colMask, p))
+	err = q.txCache.Observe(sqlEngine, scanTmSrcI8Row(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -2040,7 +2031,7 @@ func (pl *Pipeline) TmSrcI8() *runtime.RowFuture[int64] {
 		slot = &pl.q.fastSlots[10]
 	}
 	fut := rt.QueueRow(pl.p, descTmSrcI8.StmtID, descTmSrcI8, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *int64) error { return scanTmSrcI8Row(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *int64) error { return scanTmSrcI8Row(rs, dst, colMask) },
 	)
 	return (*runtime.RowFuture[int64])(fut)
 }
@@ -2095,9 +2086,8 @@ func TmSrcF4Query() runtime.Query {
 	return rt.NewQuery(descTmSrcF4, in, p, expandTmSrcF4Args)
 }
 
-func scanTmSrcF4Row(scanner interface{ Scan(...any) error }, dst *float32, colMask uint64, p paramsTmSrcF4) error {
+func scanTmSrcF4Row(scanner interface{ Scan(...any) error }, dst *float32, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item float32
 	scanDest := [1]any{&item}
 	scanSlice := scanDest[:1]
@@ -2125,7 +2115,7 @@ func (q *Queries) TmSrcF4(ctx context.Context) (float32, error) {
 		return zero, err
 	}
 	var item float32
-	err = q.txCache.Observe(sqlEngine, scanTmSrcF4Row(sqlRow, &item, colMask, p))
+	err = q.txCache.Observe(sqlEngine, scanTmSrcF4Row(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -2147,7 +2137,7 @@ func (pl *Pipeline) TmSrcF4() *runtime.RowFuture[float32] {
 		slot = &pl.q.fastSlots[11]
 	}
 	fut := rt.QueueRow(pl.p, descTmSrcF4.StmtID, descTmSrcF4, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *float32) error { return scanTmSrcF4Row(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *float32) error { return scanTmSrcF4Row(rs, dst, colMask) },
 	)
 	return (*runtime.RowFuture[float32])(fut)
 }
@@ -2202,9 +2192,8 @@ func TmSrcF8Query() runtime.Query {
 	return rt.NewQuery(descTmSrcF8, in, p, expandTmSrcF8Args)
 }
 
-func scanTmSrcF8Row(scanner interface{ Scan(...any) error }, dst *float64, colMask uint64, p paramsTmSrcF8) error {
+func scanTmSrcF8Row(scanner interface{ Scan(...any) error }, dst *float64, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item float64
 	scanDest := [1]any{&item}
 	scanSlice := scanDest[:1]
@@ -2232,7 +2221,7 @@ func (q *Queries) TmSrcF8(ctx context.Context) (float64, error) {
 		return zero, err
 	}
 	var item float64
-	err = q.txCache.Observe(sqlEngine, scanTmSrcF8Row(sqlRow, &item, colMask, p))
+	err = q.txCache.Observe(sqlEngine, scanTmSrcF8Row(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -2254,7 +2243,7 @@ func (pl *Pipeline) TmSrcF8() *runtime.RowFuture[float64] {
 		slot = &pl.q.fastSlots[12]
 	}
 	fut := rt.QueueRow(pl.p, descTmSrcF8.StmtID, descTmSrcF8, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *float64) error { return scanTmSrcF8Row(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *float64) error { return scanTmSrcF8Row(rs, dst, colMask) },
 	)
 	return (*runtime.RowFuture[float64])(fut)
 }
@@ -2309,9 +2298,8 @@ func TmSrcTQuery() runtime.Query {
 	return rt.NewQuery(descTmSrcT, in, p, expandTmSrcTArgs)
 }
 
-func scanTmSrcTRow(scanner interface{ Scan(...any) error }, dst *string, colMask uint64, p paramsTmSrcT) error {
+func scanTmSrcTRow(scanner interface{ Scan(...any) error }, dst *string, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item string
 	scanDest := [1]any{&item}
 	scanSlice := scanDest[:1]
@@ -2339,7 +2327,7 @@ func (q *Queries) TmSrcT(ctx context.Context) (string, error) {
 		return zero, err
 	}
 	var item string
-	err = q.txCache.Observe(sqlEngine, scanTmSrcTRow(sqlRow, &item, colMask, p))
+	err = q.txCache.Observe(sqlEngine, scanTmSrcTRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -2361,7 +2349,7 @@ func (pl *Pipeline) TmSrcT() *runtime.RowFuture[string] {
 		slot = &pl.q.fastSlots[13]
 	}
 	fut := rt.QueueRow(pl.p, descTmSrcT.StmtID, descTmSrcT, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *string) error { return scanTmSrcTRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *string) error { return scanTmSrcTRow(rs, dst, colMask) },
 	)
 	return (*runtime.RowFuture[string])(fut)
 }
@@ -2416,9 +2404,8 @@ func TmSrcVCQuery() runtime.Query {
 	return rt.NewQuery(descTmSrcVC, in, p, expandTmSrcVCArgs)
 }
 
-func scanTmSrcVCRow(scanner interface{ Scan(...any) error }, dst *string, colMask uint64, p paramsTmSrcVC) error {
+func scanTmSrcVCRow(scanner interface{ Scan(...any) error }, dst *string, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item string
 	scanDest := [1]any{&item}
 	scanSlice := scanDest[:1]
@@ -2446,7 +2433,7 @@ func (q *Queries) TmSrcVC(ctx context.Context) (string, error) {
 		return zero, err
 	}
 	var item string
-	err = q.txCache.Observe(sqlEngine, scanTmSrcVCRow(sqlRow, &item, colMask, p))
+	err = q.txCache.Observe(sqlEngine, scanTmSrcVCRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -2468,7 +2455,7 @@ func (pl *Pipeline) TmSrcVC() *runtime.RowFuture[string] {
 		slot = &pl.q.fastSlots[14]
 	}
 	fut := rt.QueueRow(pl.p, descTmSrcVC.StmtID, descTmSrcVC, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *string) error { return scanTmSrcVCRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *string) error { return scanTmSrcVCRow(rs, dst, colMask) },
 	)
 	return (*runtime.RowFuture[string])(fut)
 }
@@ -2523,9 +2510,8 @@ func TmSrcCQuery() runtime.Query {
 	return rt.NewQuery(descTmSrcC, in, p, expandTmSrcCArgs)
 }
 
-func scanTmSrcCRow(scanner interface{ Scan(...any) error }, dst *string, colMask uint64, p paramsTmSrcC) error {
+func scanTmSrcCRow(scanner interface{ Scan(...any) error }, dst *string, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item string
 	scanDest := [1]any{&item}
 	scanSlice := scanDest[:1]
@@ -2553,7 +2539,7 @@ func (q *Queries) TmSrcC(ctx context.Context) (string, error) {
 		return zero, err
 	}
 	var item string
-	err = q.txCache.Observe(sqlEngine, scanTmSrcCRow(sqlRow, &item, colMask, p))
+	err = q.txCache.Observe(sqlEngine, scanTmSrcCRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -2575,7 +2561,7 @@ func (pl *Pipeline) TmSrcC() *runtime.RowFuture[string] {
 		slot = &pl.q.fastSlots[15]
 	}
 	fut := rt.QueueRow(pl.p, descTmSrcC.StmtID, descTmSrcC, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *string) error { return scanTmSrcCRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *string) error { return scanTmSrcCRow(rs, dst, colMask) },
 	)
 	return (*runtime.RowFuture[string])(fut)
 }
@@ -2630,9 +2616,8 @@ func TmSrcBQuery() runtime.Query {
 	return rt.NewQuery(descTmSrcB, in, p, expandTmSrcBArgs)
 }
 
-func scanTmSrcBRow(scanner interface{ Scan(...any) error }, dst *[]byte, colMask uint64, p paramsTmSrcB) error {
+func scanTmSrcBRow(scanner interface{ Scan(...any) error }, dst *[]byte, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item []byte
 	scanDest := [1]any{&item}
 	scanSlice := scanDest[:1]
@@ -2660,7 +2645,7 @@ func (q *Queries) TmSrcB(ctx context.Context) ([]byte, error) {
 		return zero, err
 	}
 	var item []byte
-	err = q.txCache.Observe(sqlEngine, scanTmSrcBRow(sqlRow, &item, colMask, p))
+	err = q.txCache.Observe(sqlEngine, scanTmSrcBRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -2682,7 +2667,7 @@ func (pl *Pipeline) TmSrcB() *runtime.RowFuture[[]byte] {
 		slot = &pl.q.fastSlots[16]
 	}
 	fut := rt.QueueRow(pl.p, descTmSrcB.StmtID, descTmSrcB, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *[]byte) error { return scanTmSrcBRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *[]byte) error { return scanTmSrcBRow(rs, dst, colMask) },
 	)
 	return (*runtime.RowFuture[[]byte])(fut)
 }
@@ -2737,9 +2722,8 @@ func TmSrcJQuery() runtime.Query {
 	return rt.NewQuery(descTmSrcJ, in, p, expandTmSrcJArgs)
 }
 
-func scanTmSrcJRow(scanner interface{ Scan(...any) error }, dst *string, colMask uint64, p paramsTmSrcJ) error {
+func scanTmSrcJRow(scanner interface{ Scan(...any) error }, dst *string, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item string
 	scanDest := [1]any{&item}
 	scanSlice := scanDest[:1]
@@ -2767,7 +2751,7 @@ func (q *Queries) TmSrcJ(ctx context.Context) (string, error) {
 		return zero, err
 	}
 	var item string
-	err = q.txCache.Observe(sqlEngine, scanTmSrcJRow(sqlRow, &item, colMask, p))
+	err = q.txCache.Observe(sqlEngine, scanTmSrcJRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -2789,7 +2773,7 @@ func (pl *Pipeline) TmSrcJ() *runtime.RowFuture[string] {
 		slot = &pl.q.fastSlots[17]
 	}
 	fut := rt.QueueRow(pl.p, descTmSrcJ.StmtID, descTmSrcJ, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *string) error { return scanTmSrcJRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *string) error { return scanTmSrcJRow(rs, dst, colMask) },
 	)
 	return (*runtime.RowFuture[string])(fut)
 }
@@ -2844,9 +2828,8 @@ func TmSrcJBQuery() runtime.Query {
 	return rt.NewQuery(descTmSrcJB, in, p, expandTmSrcJBArgs)
 }
 
-func scanTmSrcJBRow(scanner interface{ Scan(...any) error }, dst *string, colMask uint64, p paramsTmSrcJB) error {
+func scanTmSrcJBRow(scanner interface{ Scan(...any) error }, dst *string, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item string
 	scanDest := [1]any{&item}
 	scanSlice := scanDest[:1]
@@ -2874,7 +2857,7 @@ func (q *Queries) TmSrcJB(ctx context.Context) (string, error) {
 		return zero, err
 	}
 	var item string
-	err = q.txCache.Observe(sqlEngine, scanTmSrcJBRow(sqlRow, &item, colMask, p))
+	err = q.txCache.Observe(sqlEngine, scanTmSrcJBRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -2896,7 +2879,7 @@ func (pl *Pipeline) TmSrcJB() *runtime.RowFuture[string] {
 		slot = &pl.q.fastSlots[18]
 	}
 	fut := rt.QueueRow(pl.p, descTmSrcJB.StmtID, descTmSrcJB, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *string) error { return scanTmSrcJBRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *string) error { return scanTmSrcJBRow(rs, dst, colMask) },
 	)
 	return (*runtime.RowFuture[string])(fut)
 }
@@ -2951,9 +2934,8 @@ func TmSrcBOQuery() runtime.Query {
 	return rt.NewQuery(descTmSrcBO, in, p, expandTmSrcBOArgs)
 }
 
-func scanTmSrcBORow(scanner interface{ Scan(...any) error }, dst *bool, colMask uint64, p paramsTmSrcBO) error {
+func scanTmSrcBORow(scanner interface{ Scan(...any) error }, dst *bool, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item bool
 	scanDest := [1]any{&item}
 	scanSlice := scanDest[:1]
@@ -2981,7 +2963,7 @@ func (q *Queries) TmSrcBO(ctx context.Context) (bool, error) {
 		return zero, err
 	}
 	var item bool
-	err = q.txCache.Observe(sqlEngine, scanTmSrcBORow(sqlRow, &item, colMask, p))
+	err = q.txCache.Observe(sqlEngine, scanTmSrcBORow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -3003,7 +2985,7 @@ func (pl *Pipeline) TmSrcBO() *runtime.RowFuture[bool] {
 		slot = &pl.q.fastSlots[19]
 	}
 	fut := rt.QueueRow(pl.p, descTmSrcBO.StmtID, descTmSrcBO, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *bool) error { return scanTmSrcBORow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *bool) error { return scanTmSrcBORow(rs, dst, colMask) },
 	)
 	return (*runtime.RowFuture[bool])(fut)
 }
@@ -3058,9 +3040,8 @@ func TmSrcEQuery() runtime.Query {
 	return rt.NewQuery(descTmSrcE, in, p, expandTmSrcEArgs)
 }
 
-func scanTmSrcERow(scanner interface{ Scan(...any) error }, dst *string, colMask uint64, p paramsTmSrcE) error {
+func scanTmSrcERow(scanner interface{ Scan(...any) error }, dst *string, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item string
 	scanDest := [1]any{&item}
 	scanSlice := scanDest[:1]
@@ -3088,7 +3069,7 @@ func (q *Queries) TmSrcE(ctx context.Context) (string, error) {
 		return zero, err
 	}
 	var item string
-	err = q.txCache.Observe(sqlEngine, scanTmSrcERow(sqlRow, &item, colMask, p))
+	err = q.txCache.Observe(sqlEngine, scanTmSrcERow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -3110,7 +3091,7 @@ func (pl *Pipeline) TmSrcE() *runtime.RowFuture[string] {
 		slot = &pl.q.fastSlots[20]
 	}
 	fut := rt.QueueRow(pl.p, descTmSrcE.StmtID, descTmSrcE, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *string) error { return scanTmSrcERow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *string) error { return scanTmSrcERow(rs, dst, colMask) },
 	)
 	return (*runtime.RowFuture[string])(fut)
 }
@@ -3165,9 +3146,8 @@ func TmSrcDMQuery() runtime.Query {
 	return rt.NewQuery(descTmSrcDM, in, p, expandTmSrcDMArgs)
 }
 
-func scanTmSrcDMRow(scanner interface{ Scan(...any) error }, dst *int32, colMask uint64, p paramsTmSrcDM) error {
+func scanTmSrcDMRow(scanner interface{ Scan(...any) error }, dst *int32, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item int32
 	scanDest := [1]any{&item}
 	scanSlice := scanDest[:1]
@@ -3195,7 +3175,7 @@ func (q *Queries) TmSrcDM(ctx context.Context) (int32, error) {
 		return zero, err
 	}
 	var item int32
-	err = q.txCache.Observe(sqlEngine, scanTmSrcDMRow(sqlRow, &item, colMask, p))
+	err = q.txCache.Observe(sqlEngine, scanTmSrcDMRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -3217,7 +3197,7 @@ func (pl *Pipeline) TmSrcDM() *runtime.RowFuture[int32] {
 		slot = &pl.q.fastSlots[21]
 	}
 	fut := rt.QueueRow(pl.p, descTmSrcDM.StmtID, descTmSrcDM, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *int32) error { return scanTmSrcDMRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *int32) error { return scanTmSrcDMRow(rs, dst, colMask) },
 	)
 	return (*runtime.RowFuture[int32])(fut)
 }
@@ -3272,9 +3252,8 @@ func TmSrcIAQuery() runtime.Query {
 	return rt.NewQuery(descTmSrcIA, in, p, expandTmSrcIAArgs)
 }
 
-func scanTmSrcIARow(scanner interface{ Scan(...any) error }, dst *string, colMask uint64, p paramsTmSrcIA) error {
+func scanTmSrcIARow(scanner interface{ Scan(...any) error }, dst *string, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item string
 	scanDest := [1]any{&item}
 	scanSlice := scanDest[:1]
@@ -3302,7 +3281,7 @@ func (q *Queries) TmSrcIA(ctx context.Context) (string, error) {
 		return zero, err
 	}
 	var item string
-	err = q.txCache.Observe(sqlEngine, scanTmSrcIARow(sqlRow, &item, colMask, p))
+	err = q.txCache.Observe(sqlEngine, scanTmSrcIARow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -3324,7 +3303,7 @@ func (pl *Pipeline) TmSrcIA() *runtime.RowFuture[string] {
 		slot = &pl.q.fastSlots[22]
 	}
 	fut := rt.QueueRow(pl.p, descTmSrcIA.StmtID, descTmSrcIA, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *string) error { return scanTmSrcIARow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *string) error { return scanTmSrcIARow(rs, dst, colMask) },
 	)
 	return (*runtime.RowFuture[string])(fut)
 }
@@ -3379,9 +3358,8 @@ func TmSrcTAQuery() runtime.Query {
 	return rt.NewQuery(descTmSrcTA, in, p, expandTmSrcTAArgs)
 }
 
-func scanTmSrcTARow(scanner interface{ Scan(...any) error }, dst *string, colMask uint64, p paramsTmSrcTA) error {
+func scanTmSrcTARow(scanner interface{ Scan(...any) error }, dst *string, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item string
 	scanDest := [1]any{&item}
 	scanSlice := scanDest[:1]
@@ -3409,7 +3387,7 @@ func (q *Queries) TmSrcTA(ctx context.Context) (string, error) {
 		return zero, err
 	}
 	var item string
-	err = q.txCache.Observe(sqlEngine, scanTmSrcTARow(sqlRow, &item, colMask, p))
+	err = q.txCache.Observe(sqlEngine, scanTmSrcTARow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -3431,7 +3409,7 @@ func (pl *Pipeline) TmSrcTA() *runtime.RowFuture[string] {
 		slot = &pl.q.fastSlots[23]
 	}
 	fut := rt.QueueRow(pl.p, descTmSrcTA.StmtID, descTmSrcTA, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *string) error { return scanTmSrcTARow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *string) error { return scanTmSrcTARow(rs, dst, colMask) },
 	)
 	return (*runtime.RowFuture[string])(fut)
 }
@@ -3486,9 +3464,8 @@ func TmSrcIVQuery() runtime.Query {
 	return rt.NewQuery(descTmSrcIV, in, p, expandTmSrcIVArgs)
 }
 
-func scanTmSrcIVRow(scanner interface{ Scan(...any) error }, dst *string, colMask uint64, p paramsTmSrcIV) error {
+func scanTmSrcIVRow(scanner interface{ Scan(...any) error }, dst *string, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item string
 	scanDest := [1]any{&item}
 	scanSlice := scanDest[:1]
@@ -3516,7 +3493,7 @@ func (q *Queries) TmSrcIV(ctx context.Context) (string, error) {
 		return zero, err
 	}
 	var item string
-	err = q.txCache.Observe(sqlEngine, scanTmSrcIVRow(sqlRow, &item, colMask, p))
+	err = q.txCache.Observe(sqlEngine, scanTmSrcIVRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -3538,7 +3515,7 @@ func (pl *Pipeline) TmSrcIV() *runtime.RowFuture[string] {
 		slot = &pl.q.fastSlots[24]
 	}
 	fut := rt.QueueRow(pl.p, descTmSrcIV.StmtID, descTmSrcIV, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *string) error { return scanTmSrcIVRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *string) error { return scanTmSrcIVRow(rs, dst, colMask) },
 	)
 	return (*runtime.RowFuture[string])(fut)
 }

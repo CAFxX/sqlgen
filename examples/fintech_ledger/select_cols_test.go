@@ -10,7 +10,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// GetAccount is positional (no flag blocks) and still projects columns through the trailing variadic;
+// GetAccount is positional (no optional blocks) and still projects columns through the trailing variadic;
 // naming every column is the default projection. Queued upserts with an empty list are no-ops and an
 // unsorted list is sorted for the wire.
 func TestPositionalProjectionAndQueuedUpserts(t *testing.T) {

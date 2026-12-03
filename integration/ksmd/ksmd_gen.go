@@ -320,9 +320,8 @@ func KsAliasQuery(p KsAliasParams) runtime.Query {
 	return rt.NewQuery(descKsAlias, in, p, expandKsAliasArgs)
 }
 
-func scanKsAliasRow(scanner interface{ Scan(...any) error }, dst *KsAliasRow, colMask uint64, p KsAliasParams) error {
+func scanKsAliasRow(scanner interface{ Scan(...any) error }, dst *KsAliasRow, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item KsAliasRow
 	var scanBuf [4]any
 	scanCount := 0
@@ -383,7 +382,7 @@ func (q *Queries) KsAliasSeq(ctx context.Context, p KsAliasParams) iter.Seq2[KsA
 		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item KsAliasRow
 		for sqlRows.Next() {
-			if err := scanKsAliasRow(sqlRows, &item, colMask, p); err != nil {
+			if err := scanKsAliasRow(sqlRows, &item, colMask); err != nil {
 				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
@@ -411,7 +410,7 @@ func (pl *Pipeline) KsAlias(p KsAliasParams) *runtime.SliceFuture[KsAliasRow] {
 		HasSeek:   p.After.s.IsActive(),
 	}
 	fut := rt.QueueSlice(pl.p, descKsAlias.StmtID, descKsAlias, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *KsAliasRow) error { return scanKsAliasRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *KsAliasRow) error { return scanKsAliasRow(rs, dst, colMask) },
 	)
 	return (*runtime.SliceFuture[KsAliasRow])(fut)
 }
@@ -560,9 +559,8 @@ func KsExprQuery(p KsExprParams) runtime.Query {
 	return rt.NewQuery(descKsExpr, in, p, expandKsExprArgs)
 }
 
-func scanKsExprRow(scanner interface{ Scan(...any) error }, dst *KsExprRow, colMask uint64, p KsExprParams) error {
+func scanKsExprRow(scanner interface{ Scan(...any) error }, dst *KsExprRow, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item KsExprRow
 	var scanBuf [3]any
 	scanCount := 0
@@ -619,7 +617,7 @@ func (q *Queries) KsExprSeq(ctx context.Context, p KsExprParams) iter.Seq2[KsExp
 		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item KsExprRow
 		for sqlRows.Next() {
-			if err := scanKsExprRow(sqlRows, &item, colMask, p); err != nil {
+			if err := scanKsExprRow(sqlRows, &item, colMask); err != nil {
 				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
@@ -647,7 +645,7 @@ func (pl *Pipeline) KsExpr(p KsExprParams) *runtime.SliceFuture[KsExprRow] {
 		HasSeek:   p.After.s.IsActive(),
 	}
 	fut := rt.QueueSlice(pl.p, descKsExpr.StmtID, descKsExpr, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *KsExprRow) error { return scanKsExprRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *KsExprRow) error { return scanKsExprRow(rs, dst, colMask) },
 	)
 	return (*runtime.SliceFuture[KsExprRow])(fut)
 }
@@ -797,9 +795,8 @@ func KsSharedQuery(p KsSharedParams) runtime.Query {
 	return rt.NewQuery(descKsShared, in, p, expandKsSharedArgs)
 }
 
-func scanKsSharedRow(scanner interface{ Scan(...any) error }, dst *KsSharedRow, colMask uint64, p KsSharedParams) error {
+func scanKsSharedRow(scanner interface{ Scan(...any) error }, dst *KsSharedRow, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item KsSharedRow
 	var scanBuf [3]any
 	scanCount := 0
@@ -856,7 +853,7 @@ func (q *Queries) KsSharedSeq(ctx context.Context, p KsSharedParams) iter.Seq2[K
 		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item KsSharedRow
 		for sqlRows.Next() {
-			if err := scanKsSharedRow(sqlRows, &item, colMask, p); err != nil {
+			if err := scanKsSharedRow(sqlRows, &item, colMask); err != nil {
 				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
@@ -884,7 +881,7 @@ func (pl *Pipeline) KsShared(p KsSharedParams) *runtime.SliceFuture[KsSharedRow]
 		HasSeek:   p.After.s.IsActive(),
 	}
 	fut := rt.QueueSlice(pl.p, descKsShared.StmtID, descKsShared, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *KsSharedRow) error { return scanKsSharedRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *KsSharedRow) error { return scanKsSharedRow(rs, dst, colMask) },
 	)
 	return (*runtime.SliceFuture[KsSharedRow])(fut)
 }
@@ -1033,9 +1030,8 @@ func KsQualifiedQuery(p KsQualifiedParams) runtime.Query {
 	return rt.NewQuery(descKsQualified, in, p, expandKsQualifiedArgs)
 }
 
-func scanKsQualifiedRow(scanner interface{ Scan(...any) error }, dst *KsQualifiedRow, colMask uint64, p KsQualifiedParams) error {
+func scanKsQualifiedRow(scanner interface{ Scan(...any) error }, dst *KsQualifiedRow, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item KsQualifiedRow
 	var scanBuf [2]any
 	scanCount := 0
@@ -1088,7 +1084,7 @@ func (q *Queries) KsQualifiedSeq(ctx context.Context, p KsQualifiedParams) iter.
 		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item KsQualifiedRow
 		for sqlRows.Next() {
-			if err := scanKsQualifiedRow(sqlRows, &item, colMask, p); err != nil {
+			if err := scanKsQualifiedRow(sqlRows, &item, colMask); err != nil {
 				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
@@ -1116,7 +1112,7 @@ func (pl *Pipeline) KsQualified(p KsQualifiedParams) *runtime.SliceFuture[KsQual
 		HasSeek:   p.After.s.IsActive(),
 	}
 	fut := rt.QueueSlice(pl.p, descKsQualified.StmtID, descKsQualified, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *KsQualifiedRow) error { return scanKsQualifiedRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *KsQualifiedRow) error { return scanKsQualifiedRow(rs, dst, colMask) },
 	)
 	return (*runtime.SliceFuture[KsQualifiedRow])(fut)
 }

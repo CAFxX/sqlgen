@@ -91,14 +91,37 @@ func var<%.Title%>(
 	}
 }
 
-func searchParams<%.Title%>(s fzSearchArgs) <%.Pkg%>.FzSearchParams {
-	p := <%.Pkg%>.FzSearchParams{Lo: s.Lo, Grp: s.Grp, Grps: s.Grps, Tags: s.Tags, NoteLike: s.NoteLike, Hi: s.Hi,
-		ByGrp: s.ByGrp, ByGrps: s.ByGrps, ByTags: s.ByTags, FilterNote: s.FilterNote, NoteNull: s.NoteNull,
-		ByPairs: s.ByPairs, Narrow: s.Narrow, HiK4: s.HiK4, SelectCols: <%.Pkg%>.FzSearchCols(s.SelectCols)}
-	for _, pr := range s.Pairs {
-		p.Pairs = append(p.Pairs, <%.Pkg%>.FzPair{Grp: pr[0], K2: pr[1]})
+func searchOpts<%.Title%>(s fzSearchArgs) []<%.Pkg%>.FzSearchOption {
+	opts := []<%.Pkg%>.FzSearchOption{<%.Pkg%>.FzSearchCols(s.SelectCols)}
+	if s.ByGrp {
+		opts = append(opts, <%.Pkg%>.ByGrp(s.Grp))
 	}
-	return p
+	if s.ByGrps {
+		opts = append(opts, <%.Pkg%>.ByGrps(s.Grps))
+	}
+	if s.ByTags {
+		opts = append(opts, <%.Pkg%>.ByTags(s.Tags))
+	}
+	if s.FilterNote {
+		opts = append(opts, <%.Pkg%>.FilterNote(s.NoteLike))
+	}
+	if s.NoteNull {
+		opts = append(opts, <%.Pkg%>.NoteNull())
+	}
+	if s.ByPairs {
+		var pairs []<%.Pkg%>.FzPair
+		for _, pr := range s.Pairs {
+			pairs = append(pairs, <%.Pkg%>.FzPair{Grp: pr[0], K2: pr[1]})
+		}
+		opts = append(opts, <%.Pkg%>.ByPairs(pairs))
+	}
+	if s.Narrow {
+		opts = append(opts, <%.Pkg%>.Narrow(s.Hi))
+	}
+	if s.HiK4 {
+		opts = append(opts, <%.Pkg%>.HiK4(s.Hi))
+	}
+	return opts
 }
 
 func pageOrder<%.Title%>(terms []fzTerm) <%.Pkg%>.FzPageOrder {
@@ -113,26 +136,36 @@ func pageOrder<%.Title%>(terms []fzTerm) <%.Pkg%>.FzPageOrder {
 	return <%.Pkg%>.FzPageOrderOf(ts...)
 }
 
-func pageParams<%.Title%>(s fzPageArgs) <%.Pkg%>.FzPageParams {
+func pageArgs<%.Title%>(s fzPageArgs) (<%.Pkg%>.FzPageSeek, <%.Pkg%>.FzPageOrder, []<%.Pkg%>.FzPageOption) {
 	var after <%.Pkg%>.FzPageSeek // the zero cursor is the first page
 	if s.After != nil {
 		after = s.After.(<%.Pkg%>.FzPageSeek)
 	}
-	return <%.Pkg%>.FzPageParams{Lo: s.Lo, Grps: s.Grps, After: after, Sub: buildSub<%.Title%>(s.Sub), ExTag: s.ExTag,
-		Sort: pageOrder<%.Title%>(s.Terms), Limit: s.Limit, ByGrps: s.ByGrps, InSub: s.InSub, SkipTag: s.SkipTag,
-		SelectCols: <%.Pkg%>.FzPageCols(s.Cols)}
+	opts := []<%.Pkg%>.FzPageOption{<%.Pkg%>.FzPageCols(s.Cols)}
+	if s.ByGrps {
+		opts = append(opts, <%.Pkg%>.ByGrps(s.Grps))
+	}
+	if s.InSub {
+		opts = append(opts, <%.Pkg%>.InSub(buildSub<%.Title%>(s.Sub)))
+	}
+	if s.SkipTag {
+		opts = append(opts, <%.Pkg%>.SkipTag(s.ExTag))
+	}
+	return after, pageOrder<%.Title%>(s.Terms), opts
 }
 
 func (a *<%.Pkg%>API) SearchV(ctx context.Context, s fzSearchArgs) fzVar {
-	p := searchParams<%.Title%>(s)
-	return var<%.Title%>(func(dst []<%.Pkg%>.FzRow) ([]<%.Pkg%>.FzRow, error) { return runtime.AppendTo(dst, a.q.FzSearchSeq(ctx, p)) },
-		a.q.FzSearchSeq(ctx, p), func(fn func(<%.Pkg%>.FzRow) error) error { return eachSeq(a.q.FzSearchSeq(ctx, p), fn) })
+	opts := searchOpts<%.Title%>(s)
+	seq := func() iter.Seq2[<%.Pkg%>.FzRow, error] { return a.q.FzSearchSeq(ctx, s.Lo, opts...) }
+	return var<%.Title%>(func(dst []<%.Pkg%>.FzRow) ([]<%.Pkg%>.FzRow, error) { return runtime.AppendTo(dst, seq()) },
+		seq(), func(fn func(<%.Pkg%>.FzRow) error) error { return eachSeq(seq(), fn) })
 }
 
 func (a *<%.Pkg%>API) PageV(ctx context.Context, s fzPageArgs) fzVar {
-	p := pageParams<%.Title%>(s)
-	return var<%.Title%>(func(dst []<%.Pkg%>.FzRow) ([]<%.Pkg%>.FzRow, error) { return runtime.AppendTo(dst, a.q.FzPageSeq(ctx, p)) },
-		a.q.FzPageSeq(ctx, p), func(fn func(<%.Pkg%>.FzRow) error) error { return eachSeq(a.q.FzPageSeq(ctx, p), fn) })
+	after, sort, opts := pageArgs<%.Title%>(s)
+	seq := func() iter.Seq2[<%.Pkg%>.FzRow, error] { return a.q.FzPageSeq(ctx, s.Lo, after, sort, s.Limit, opts...) }
+	return var<%.Title%>(func(dst []<%.Pkg%>.FzRow) ([]<%.Pkg%>.FzRow, error) { return runtime.AppendTo(dst, seq()) },
+		seq(), func(fn func(<%.Pkg%>.FzRow) error) error { return eachSeq(seq(), fn) })
 }
 
 func (a *<%.Pkg%>API) ByIDsV(ctx context.Context, ids []int64) fzVar {
@@ -166,9 +199,23 @@ func (a *<%.Pkg%>API) TypedInsert(ctx context.Context, rows []fzTRow) (int64, er
 }
 
 func (a *<%.Pkg%>API) TypedSearch(ctx context.Context, s fzTSearch) ([]fzTRow, error) {
-	return fromTRows<%.Title%>(a.q.FzTypedSearch(ctx, <%.Pkg%>.FzTypedSearchParams{Lo: s.Lo, I32s: s.I32s, F64s: s.F64s,
-		Flag: s.Flag, Bin: s.Blob, NiMin: s.NiMin, ByI32s: s.ByI32s, ByF64s: s.ByF64s, ByFlag: s.ByFlag,
-		ByBin: s.ByBlob, NiAtLeast: s.NiAtLeast}))
+	var opts []<%.Pkg%>.FzTypedSearchOption
+	if s.ByI32s {
+		opts = append(opts, <%.Pkg%>.ByI32s(s.I32s))
+	}
+	if s.ByF64s {
+		opts = append(opts, <%.Pkg%>.ByF64s(s.F64s))
+	}
+	if s.ByFlag {
+		opts = append(opts, <%.Pkg%>.ByFlag(s.Flag))
+	}
+	if s.ByBlob {
+		opts = append(opts, <%.Pkg%>.ByBin(s.Blob))
+	}
+	if s.NiAtLeast {
+		opts = append(opts, <%.Pkg%>.NiAtLeast(s.NiMin))
+	}
+	return fromTRows<%.Title%>(a.q.FzTypedSearch(ctx, s.Lo, opts...))
 }
 
 func typedPageOrder<%.Title%>(terms []fzTerm) <%.Pkg%>.FzTypedPageOrder {
@@ -257,11 +304,15 @@ func (a *<%.Pkg%>API) InsertStreamErr(ctx context.Context, rows []fzRow, n int, 
 }
 
 func (a *<%.Pkg%>API) Search(ctx context.Context, s fzSearchArgs) ([]fzRow, error) {
-	return fromRows<%.Title%>(a.q.FzSearch(ctx, searchParams<%.Title%>(s)))
+	return fromRows<%.Title%>(a.q.FzSearch(ctx, s.Lo, searchOpts<%.Title%>(s)...))
 }
 
 func (a *<%.Pkg%>API) Narrow(ctx context.Context, minID int64, byGrp bool, grp int64, cols uint64) ([]fzRow, error) {
-	rows, err := a.q.FzNarrow(ctx, <%.Pkg%>.FzNarrowParams{MinID: minID, Grp: grp, ByGrp: byGrp, SelectCols: <%.Pkg%>.FzNarrowCols(cols)})
+	opts := []<%.Pkg%>.FzNarrowOption{<%.Pkg%>.FzNarrowCols(cols)}
+	if byGrp {
+		opts = append(opts, <%.Pkg%>.ByGrp(grp))
+	}
+	rows, err := a.q.FzNarrow(ctx, minID, opts...)
 	out := make([]fzRow, len(rows))
 	for i, r := range rows {
 		out[i] = fzRow{ID: r.ID, Grp: r.Grp, Tag: r.Tag, Note: r.Note}
@@ -275,13 +326,22 @@ func buildSub<%.Title%>(s *fzSub) runtime.Query {
 		return runtime.Query{}
 	}
 	if s.Note {
-		return <%.Pkg%>.FzSubNoteQuery(<%.Pkg%>.FzSubNoteParams{Inner: buildSub<%.Title%>(s.Inner), K3max: s.K3Max, MaxK3: s.MaxK3})
+		var opts []<%.Pkg%>.FzSubNoteOption
+		if s.MaxK3 {
+			opts = append(opts, <%.Pkg%>.MaxK3(s.K3Max))
+		}
+		return <%.Pkg%>.FzSubNoteQuery(buildSub<%.Title%>(s.Inner), opts...)
 	}
-	return <%.Pkg%>.FzSubGrpsQuery(<%.Pkg%>.FzSubGrpsParams{Grps: s.Grps, K2min: s.K2Min, MinK2: s.MinK2})
+	var opts []<%.Pkg%>.FzSubGrpsOption
+	if s.MinK2 {
+		opts = append(opts, <%.Pkg%>.MinK2(s.K2Min))
+	}
+	return <%.Pkg%>.FzSubGrpsQuery(s.Grps, opts...)
 }
 
 func (a *<%.Pkg%>API) Page(ctx context.Context, s fzPageArgs) ([]fzRow, error) {
-	return fromRows<%.Title%>(a.q.FzPage(ctx, pageParams<%.Title%>(s)))
+	after, sort, opts := pageArgs<%.Title%>(s)
+	return fromRows<%.Title%>(a.q.FzPage(ctx, s.Lo, after, sort, s.Limit, opts...))
 }
 
 func (a *<%.Pkg%>API) Cursor(r fzRow, terms []fzTerm) fzCursor {
@@ -289,7 +349,11 @@ func (a *<%.Pkg%>API) Cursor(r fzRow, terms []fzTerm) fzCursor {
 }
 
 func (a *<%.Pkg%>API) Agg(ctx context.Context, pick *fzSub, byTag bool, tag string) ([]fzAggRow, error) {
-	rows, err := a.q.FzAgg(ctx, <%.Pkg%>.FzAggParams{Pick: buildSub<%.Title%>(pick), Tag: tag, ByTag: byTag})
+	var opts []<%.Pkg%>.FzAggOption
+	if byTag {
+		opts = append(opts, <%.Pkg%>.ByTag(tag))
+	}
+	rows, err := a.q.FzAgg(ctx, buildSub<%.Title%>(pick), opts...)
 	out := make([]fzAggRow, len(rows))
 	for i, r := range rows {
 		out[i] = fzAggRow{r.Grp, r.N, r.Total}
@@ -298,13 +362,25 @@ func (a *<%.Pkg%>API) Agg(ctx context.Context, pick *fzSub, byTag bool, tag stri
 }
 
 func (a *<%.Pkg%>API) Subs(ctx context.Context, sa, sb *fzSub, lo int64, excludeB, againA bool) ([]fzRow, error) {
-	return fromRows<%.Title%>(a.q.FzSubs(ctx, <%.Pkg%>.FzSubsParams{A: buildSub<%.Title%>(sa), Lo: lo, B: buildSub<%.Title%>(sb),
-		ExcludeB: excludeB, AgainA: againA}))
+	var opts []<%.Pkg%>.FzSubsOption
+	if excludeB {
+		opts = append(opts, <%.Pkg%>.ExcludeB(buildSub<%.Title%>(sb)))
+	}
+	if againA {
+		opts = append(opts, <%.Pkg%>.AgainA())
+	}
+	return fromRows<%.Title%>(a.q.FzSubs(ctx, buildSub<%.Title%>(sa), lo, opts...))
 }
 
 func (a *<%.Pkg%>API) Join(ctx context.Context, peerOff, minID int64, withPeer, byGrp bool, grp int64, cols uint64) ([]fzJoinRow, error) {
-	rows, err := a.q.FzJoin(ctx, <%.Pkg%>.FzJoinParams{PeerOff: peerOff, MinID: minID, Grp: grp, WithPeer: withPeer,
-		ByGrp: byGrp, SelectCols: <%.Pkg%>.FzJoinCols(cols)})
+	opts := []<%.Pkg%>.FzJoinOption{<%.Pkg%>.FzJoinCols(cols)}
+	if withPeer {
+		opts = append(opts, <%.Pkg%>.WithPeer(peerOff))
+	}
+	if byGrp {
+		opts = append(opts, <%.Pkg%>.ByGrp(grp))
+	}
+	rows, err := a.q.FzJoin(ctx, minID, opts...)
 	out := make([]fzJoinRow, len(rows))
 	for i, r := range rows {
 		out[i] = fzJoinRow{r.ID, r.Grp, r.K1, r.PeerID, r.PeerTag}
@@ -325,19 +401,19 @@ func (a *<%.Pkg%>API) ByIDs(ctx context.Context, ids []int64) ([]fzRow, error) {
 }
 
 func (a *<%.Pkg%>API) Bump(ctx context.Context, delta int64, ids []int64, grp *int64) (int64, error) {
-	p := <%.Pkg%>.FzBumpParams{Delta: delta, IDs: ids}
+	var opts []<%.Pkg%>.FzBumpOption
 	if grp != nil {
-		p.OnlyGrp, p.Grp = true, *grp
+		opts = append(opts, <%.Pkg%>.OnlyGrp(*grp))
 	}
-	return rowsAffected<%.Title%>(a.q.FzBump(ctx, p))
+	return rowsAffected<%.Title%>(a.q.FzBump(ctx, delta, ids, opts...))
 }
 
 func (a *<%.Pkg%>API) Delete(ctx context.Context, ids []int64, tag *string) (int64, error) {
-	p := <%.Pkg%>.FzDeleteParams{IDs: ids}
+	var opts []<%.Pkg%>.FzDeleteOption
 	if tag != nil {
-		p.OnlyTag, p.Tag = true, *tag
+		opts = append(opts, <%.Pkg%>.OnlyTag(*tag))
 	}
-	return rowsAffected<%.Title%>(a.q.FzDelete(ctx, p))
+	return rowsAffected<%.Title%>(a.q.FzDelete(ctx, ids, opts...))
 }
 
 func (a *<%.Pkg%>API) InsertRet(ctx context.Context, rows []fzRow, mode int) ([]fzOut, error) {
@@ -358,9 +434,9 @@ func (a *<%.Pkg%>API) InsertRet(ctx context.Context, rows []fzRow, mode int) ([]
 }
 
 func (a *<%.Pkg%>API) DeleteRet(ctx context.Context, ids []int64, tag *string) ([]fzOut, error) {
-	p := <%.Pkg%>.FzDeleteRetParams{IDs: ids}
+	var opts []<%.Pkg%>.FzDeleteRetOption
 	if tag != nil {
-		p.OnlyTag, p.Tag = true, *tag
+		opts = append(opts, <%.Pkg%>.OnlyTag(*tag))
 	}
-	return outs<%.Title%>(a.q.FzDeleteRet(ctx, p))
+	return outs<%.Title%>(a.q.FzDeleteRet(ctx, ids, opts...))
 }

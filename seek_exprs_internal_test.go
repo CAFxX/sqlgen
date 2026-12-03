@@ -58,7 +58,7 @@ func TestSeekExprsAndOrderSQL(t *testing.T) {
 			"SELECT COALESCE(t.a, :D:int64) AS v:int64, t.id:int64 FROM t", "v, id",
 			nil, nil, `sqlgen.Order column "v"`},
 		{"an alias of an expression with an optional block",
-			"SELECT t.a {?x: + :D:int64} AS v:int64, t.id:int64 FROM t", "v, id",
+			"SELECT t.a {?X: + :D:int64} AS v:int64, t.id:int64 FROM t", "v, id",
 			nil, nil, `sqlgen.Order column "v"`},
 	}
 	for _, c := range cases {

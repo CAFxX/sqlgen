@@ -327,25 +327,44 @@ type RiskQueryFilter struct {
 // ActiveInstrumentsSubquery -> FilteredPositionsSubquery -> QueryRiskPositionsPage) and
 // walks all pages using composite keyset pagination.
 func (e *ClearingEngine) CollectAllRiskPositions(ctx context.Context, cfg RiskQueryFilter) ([]RiskPositionView, error) {
-	acctSub := EligibleAccountsSubqueryQuery(EligibleAccountsSubqueryParams{
-		FirmIDs:           cfg.FirmIDs,
-		RequiredStatus:    "active",
-		RequireKyc:        cfg.RequireKYC,
-		MinMarginRatio:    cfg.MinMarginRatio,
-		MinMarginRatioBps: cfg.MinMarginBps,
-	})
-	instSub := ActiveInstrumentsSubqueryQuery(ActiveInstrumentsSubqueryParams{
-		AssetClasses:   cfg.AssetClasses,
-		OnlyMarginable: cfg.OnlyMarginable,
-		MaxHaircut:     cfg.MaxHaircut,
-		MaxHaircutBps:  cfg.MaxHaircutBps,
-	})
-	posSub := FilteredPositionsSubqueryQuery(FilteredPositionsSubqueryParams{
-		EligibleAccounts:  acctSub,
-		ActiveInstruments: instSub,
-		MinAbsQuantity:    cfg.MinAbsQuantity,
-		MinAbsQty:         cfg.MinAbsQty,
-	})
+	var acctOpts []EligibleAccountsSubqueryOption
+	if cfg.RequireKYC {
+		acctOpts = append(acctOpts, RequireKYC())
+	}
+	if cfg.MinMarginRatio {
+		acctOpts = append(acctOpts, WithMinMarginRatio(cfg.MinMarginBps))
+	}
+	acctSub := EligibleAccountsSubqueryQuery(cfg.FirmIDs, "active", acctOpts...)
+
+	var instOpts []ActiveInstrumentsSubqueryOption
+	if cfg.OnlyMarginable {
+		instOpts = append(instOpts, OnlyMarginable())
+	}
+	if cfg.MaxHaircut {
+		instOpts = append(instOpts, WithMaxHaircut(cfg.MaxHaircutBps))
+	}
+	instSub := ActiveInstrumentsSubqueryQuery(cfg.AssetClasses, instOpts...)
+
+	var posOpts []FilteredPositionsSubqueryOption
+	if cfg.MinAbsQuantity {
+		posOpts = append(posOpts, WithMinAbsQuantity(cfg.MinAbsQty))
+	}
+	posSub := FilteredPositionsSubqueryQuery(acctSub, instSub, posOpts...)
+
+	// The column mask is an option like the blocks; 0 selects every column.
+	pageOpts := []QueryRiskPositionsPageOption{cfg.SelectCols}
+	if cfg.IncludeGreeks {
+		pageOpts = append(pageOpts, WithGreeks())
+	}
+	if cfg.IncludeFirmInfo {
+		pageOpts = append(pageOpts, WithFirmInfo())
+	}
+	if cfg.FilterAccounts {
+		pageOpts = append(pageOpts, ForAccounts(cfg.AccountIDs))
+	}
+	if cfg.MinNotional {
+		pageOpts = append(pageOpts, WithMinNotional(cfg.MinNotionalCents))
+	}
 
 	pageSize := cfg.PageSize
 	if pageSize <= 0 {
@@ -355,19 +374,7 @@ func (e *ClearingEngine) CollectAllRiskPositions(ctx context.Context, cfg RiskQu
 	var all []RiskPositionView
 	var cursor QueryRiskPositionsPageSeek
 	for {
-		page, err := e.q.QueryRiskPositionsPage(ctx, QueryRiskPositionsPageParams{
-			MatchingPositions: posSub,
-			IncludeGreeks:     cfg.IncludeGreeks,
-			IncludeFirmInfo:   cfg.IncludeFirmInfo,
-			FilterAccounts:    cfg.FilterAccounts,
-			AccountIDs:        cfg.AccountIDs,
-			MinNotional:       cfg.MinNotional,
-			MinNotionalCents:  cfg.MinNotionalCents,
-			SelectCols:        cfg.SelectCols,
-			Order:             cfg.Order,
-			Seek:              cursor,
-			Limit:             pageSize,
-		})
+		page, err := e.q.QueryRiskPositionsPage(ctx, posSub, cursor, cfg.Order, pageSize, pageOpts...)
 		if err != nil {
 			return nil, err
 		}

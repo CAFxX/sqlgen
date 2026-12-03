@@ -12,7 +12,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// Statements are positional here (no flag blocks), and still project columns: the column constants are the
+// Statements are positional here (no optional blocks), and still project columns: the column constants are the
 // trailing variadic argument, on the plain, the Seq and the tuple-slice forms.
 func TestPositionalStatementsProjectColumns(t *testing.T) {
 	ctx := context.Background()

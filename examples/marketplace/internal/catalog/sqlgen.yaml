@@ -304,9 +304,10 @@ statements:
 
   # ---- Search: the one statement with optional filters, paged by keyset ----
 
-  # The optional blocks are the filters a shopper may combine; each adds its parameters only when on. The
-  # category filter takes a query (catalog.CategorySubtree, or any module's query of category ids) instead of an
-  # id list, so a filter by a whole subtree is one more composed query, not a round trip.
+  # The optional blocks are the filters a shopper may combine; each is an option that carries its own
+  # parameters (OfBrand, InCategories, MatchingText, WithOption). The category filter takes a query
+  # (catalog.CategorySubtree, or any module's query of category ids) instead of an id list, so a filter by a
+  # whole subtree is one more composed query, not a round trip.
   - name: SearchProducts
     kind: many
     result_type: ProductHit
@@ -317,14 +318,17 @@ statements:
              p.category_id:int64
       FROM catalog.products p
       WHERE p.tenant_id = :tenant_id:int64 AND p.status = 'active' AND :after:sqlgen.Seek
-        {?FilterBrand: AND p.brand_id = (SELECT b.id FROM catalog.brands b WHERE b.tenant_id = p.tenant_id AND b.slug = :brand_slug:string) }
-        {?FilterCategories: AND p.category_id IN (SELECT cs.category_id FROM (:categories:sqlgen.Query) AS cs) }
-        {?FilterText: AND p.search @@ websearch_to_tsquery('simple', :text:string) }
-        {?FilterOption: AND EXISTS (
+        {?OfBrand: AND p.brand_id = (
+          SELECT b.id FROM catalog.brands b WHERE b.tenant_id = p.tenant_id AND b.slug = :brand_slug:string) }
+        {?InCategories: AND p.category_id IN (SELECT cs.category_id FROM (:categories:sqlgen.Query) AS cs) }
+        {?MatchingText: AND p.search @@ websearch_to_tsquery('simple', :text:string) }
+        {?WithOption: AND EXISTS (
           SELECT 1 FROM catalog.product_attribute_values av
           JOIN catalog.attribute_definitions ad ON ad.tenant_id = av.tenant_id AND ad.id = av.attribute_id
-          JOIN catalog.attribute_options ao ON ao.tenant_id = av.tenant_id AND ao.attribute_id = av.attribute_id AND ao.id = av.option_id
-          WHERE av.tenant_id = p.tenant_id AND av.product_id = p.id AND ad.key = :option_key:string AND ao.value = :option_value:string) }
+          JOIN catalog.attribute_options ao
+            ON ao.tenant_id = av.tenant_id AND ao.attribute_id = av.attribute_id AND ao.id = av.option_id
+          WHERE av.tenant_id = p.tenant_id AND av.product_id = p.id
+            AND ad.key = :option_key:string AND ao.value = :option_value:string) }
       ORDER BY :sort:sqlgen.Order(title, id)
       LIMIT :limit:int64
 

@@ -64,7 +64,7 @@ var cteBases = []cteBase{
 		return sliceOp(p.InsOrdered([]ctepg.NewA{{ID: 60, K: "b"}, {ID: 61, K: "z"}, {ID: 62, K: "a"}}), 3)
 	}},
 	{"optional block", true, func(p *ctepg.Pipeline) cteOp {
-		return sliceOp(p.InsFiltered(ctepg.InsFilteredParams{Rows: []ctepg.NewA{{ID: 70, K: "a"}, {ID: 71, K: "b"}, {ID: 72, K: "c"}}, MinID: 70, Big: true}), 2)
+		return sliceOp(p.InsFiltered([]ctepg.NewA{{ID: 70, K: "a"}, {ID: 71, K: "b"}, {ID: 72, K: "c"}}, ctepg.Big(70)), 2)
 	}},
 	{"one row (a SELECT)", true, func(p *ctepg.Pipeline) cteOp { return rowOp(p.InsOne(80, "o")) }},
 	{"duplicate key", true, func(p *ctepg.Pipeline) cteOp { return sliceOp(p.InsReturning(101, "dup"), 1) }},

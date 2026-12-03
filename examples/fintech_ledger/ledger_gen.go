@@ -277,9 +277,8 @@ func GetAccountQuery(orgID int64, accountID int64, selectCols ...GetAccountCols)
 	return rt.NewQuery(descGetAccount, in, p, expandGetAccountArgs)
 }
 
-func scanGetAccountRow(scanner interface{ Scan(...any) error }, dst *Account, colMask uint64, p paramsGetAccount) error {
+func scanGetAccountRow(scanner interface{ Scan(...any) error }, dst *Account, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item Account
 	var scanBuf [5]any
 	scanCount := 0
@@ -338,7 +337,7 @@ func (q *Queries) GetAccount(ctx context.Context, orgID int64, accountID int64, 
 		return zero, err
 	}
 	var item Account
-	err = q.txCache.Observe(sqlEngine, scanGetAccountRow(sqlRow, &item, colMask, p))
+	err = q.txCache.Observe(sqlEngine, scanGetAccountRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -364,7 +363,7 @@ func (pl *Pipeline) GetAccount(orgID int64, accountID int64, selectCols ...GetAc
 		slot = &pl.q.fastSlots[0]
 	}
 	fut := rt.QueueRow(pl.p, descGetAccount.StmtID, descGetAccount, in, vk, rt.FastSlot(colMask, slot), argBuf, expandErr,
-		func(rs rt.RowScanner, dst *Account) error { return scanGetAccountRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *Account) error { return scanGetAccountRow(rs, dst, colMask) },
 	)
 	return (*runtime.RowFuture[Account])(fut)
 }
@@ -483,9 +482,8 @@ func TotalSupplyByOrgQuery(orgID int64) runtime.Query {
 	return rt.NewQuery(descTotalSupplyByOrg, in, p, expandTotalSupplyByOrgArgs)
 }
 
-func scanTotalSupplyByOrgRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64, p paramsTotalSupplyByOrg) error {
+func scanTotalSupplyByOrgRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64) error {
 	_ = colMask
-	_ = p
 	var item int64
 	scanDest := [1]any{&item}
 	scanSlice := scanDest[:1]
@@ -515,7 +513,7 @@ func (q *Queries) TotalSupplyByOrg(ctx context.Context, orgID int64) (int64, err
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.Observe(sqlEngine, scanTotalSupplyByOrgRow(sqlRow, &item, colMask, p))
+	err = q.txCache.Observe(sqlEngine, scanTotalSupplyByOrgRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -539,7 +537,7 @@ func (pl *Pipeline) TotalSupplyByOrg(orgID int64) *runtime.RowFuture[int64] {
 		slot = &pl.q.fastSlots[1]
 	}
 	fut := rt.QueueRow(pl.p, descTotalSupplyByOrg.StmtID, descTotalSupplyByOrg, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *int64) error { return scanTotalSupplyByOrgRow(rs, dst, colMask, p) },
+		func(rs rt.RowScanner, dst *int64) error { return scanTotalSupplyByOrgRow(rs, dst, colMask) },
 	)
 	return (*runtime.RowFuture[int64])(fut)
 }

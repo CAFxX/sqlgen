@@ -114,7 +114,7 @@ func TestSaaSMultitenantPortalEndToEnd(t *testing.T) {
 		}
 	}
 
-	// 2. Test all 16 combinations of the 4 optional filter flags on SearchMembers + SelectCols projection
+	// 2. Test all 16 combinations of the 4 optional blocks of SearchMembers + SelectCols projection
 	const targetOrg int64 = 1
 	for mask := 0; mask < 16; mask++ {
 		withOrg := (mask & (1 << 0)) != 0
@@ -122,22 +122,28 @@ func TestSaaSMultitenantPortalEndToEnd(t *testing.T) {
 		filterStatuses := (mask & (1 << 2)) != 0
 		filterMinScore := (mask & (1 << 3)) != 0
 
-		params := SearchMembersParams{
-			OrgID:          targetOrg,
-			Role:           "admin",
-			Statuses:       []string{"active", "invited"},
-			MinScore:       50,
-			WithOrgDetails: withOrg,
-			FilterRole:     filterRole,
-			FilterStatuses: filterStatuses,
-			FilterMinScore: filterMinScore,
+		const role, minScore = "admin", int64(50)
+		statuses := []string{"active", "invited"}
+		var opts []SearchMembersOption
+		if withOrg {
+			opts = append(opts, WithOrgDetails())
+		}
+		if filterRole {
+			opts = append(opts, WithRole(role))
+		}
+		if filterStatuses {
+			opts = append(opts, WithStatuses(statuses))
+		}
+		if filterMinScore {
+			opts = append(opts, WithMinScore(minScore))
 		}
 
-		gotFull, err := svc.SearchDirectory(ctx, params)
+		gotFull, err := svc.SearchDirectory(ctx, targetOrg, opts...)
 		if err != nil {
 			t.Fatalf("SearchDirectory(mask=%04b): %v", mask, err)
 		}
-		gotCompact, err := svc.SearchDirectoryCompact(ctx, params)
+		// A caller's column mask does not widen the compact projection.
+		gotCompact, err := svc.SearchDirectoryCompact(ctx, targetOrg, append(slices.Clone(opts), SearchMembersColsAll)...)
 		if err != nil {
 			t.Fatalf("SearchDirectoryCompact(mask=%04b): %v", mask, err)
 		}
@@ -148,13 +154,13 @@ func TestSaaSMultitenantPortalEndToEnd(t *testing.T) {
 			if m.OrgID != targetOrg {
 				continue
 			}
-			if filterRole && m.Role != params.Role {
+			if filterRole && m.Role != role {
 				continue
 			}
-			if filterStatuses && !slices.Contains(params.Statuses, m.Status) {
+			if filterStatuses && !slices.Contains(statuses, m.Status) {
 				continue
 			}
-			if filterMinScore && m.Score < params.MinScore {
+			if filterMinScore && m.Score < minScore {
 				continue
 			}
 			row := MemberRow{
@@ -329,7 +335,7 @@ func TestSaaSMultitenantPortalEndToEnd(t *testing.T) {
 
 	// 5. Exercise Seq, Query currying, Pipeline, and error paths
 	var eachMembers int
-	for _, err := range q.SearchMembersSeq(ctx, SearchMembersParams{OrgID: 1}) {
+	for _, err := range q.SearchMembersSeq(ctx, 1) {
 		if err != nil {
 			t.Fatalf("SearchMembersSeq: %v", err)
 		}
@@ -339,10 +345,10 @@ func TestSaaSMultitenantPortalEndToEnd(t *testing.T) {
 		t.Fatalf("SearchMembersSeq: count=%d", eachMembers)
 	}
 	// Early break in Seq and error paths in Seq
-	for range q.SearchMembersSeq(ctx, SearchMembersParams{OrgID: 1}) {
+	for range q.SearchMembersSeq(ctx, 1) {
 		break
 	}
-	if _, err := runtime.AppendTo(nil, q.SearchMembersSeq(ctx, SearchMembersParams{OrgID: 1, FilterStatuses: true, Statuses: nil})); !errors.Is(err, runtime.ErrEmptySliceParam) {
+	if _, err := runtime.AppendTo(nil, q.SearchMembersSeq(ctx, 1, WithStatuses(nil))); !errors.Is(err, runtime.ErrEmptySliceParam) {
 		t.Fatalf("expected ErrEmptySliceParam from SearchMembersSeq, got %v", err)
 	}
 
@@ -391,7 +397,7 @@ func TestSaaSMultitenantPortalEndToEnd(t *testing.T) {
 
 	// Curried Query constructors & Expand helpers
 	var dummyArgs []any
-	smQ := SearchMembersQuery(SearchMembersParams{OrgID: 1, FilterStatuses: true, Statuses: []string{"active"}})
+	smQ := SearchMembersQuery(1, WithStatuses([]string{"active"}))
 	_ = rt.AppendQueryArgs(&smQ, &dummyArgs, rt.EngineSQLite)
 	lmpQ := ListMembersPaginatedQuery(ListMembersPaginatedParams{OrgID: 1, Sort: sortConfigs[0].order, Limit: 5})
 	_ = rt.AppendQueryArgs(&lmpQ, &dummyArgs, rt.EngineSQLite)
@@ -399,7 +405,7 @@ func TestSaaSMultitenantPortalEndToEnd(t *testing.T) {
 	_ = rt.AppendQueryArgs(&aciQ, &dummyArgs, rt.EngineSQLite)
 
 	// Error paths: empty slice & a cursor of another order
-	if _, err := q.SearchMembers(ctx, SearchMembersParams{OrgID: 1, FilterStatuses: true, Statuses: nil}); !errors.Is(err, runtime.ErrEmptySliceParam) {
+	if _, err := q.SearchMembers(ctx, 1, WithStatuses(nil)); !errors.Is(err, runtime.ErrEmptySliceParam) {
 		t.Fatalf("expected ErrEmptySliceParam, got %v", err)
 	}
 	if _, err := q.ListMembersPaginated(ctx, ListMembersPaginatedParams{
@@ -418,20 +424,20 @@ func TestSaaSMultitenantPortalEndToEnd(t *testing.T) {
 	// Pipeline, PipelineTx, InTx with options, WithPrepared, WithTx, CacheStats
 	_ = q.CacheStats()
 	unprep := q.WithPrepared(false)
-	if _, err := unprep.SearchMembers(ctx, SearchMembersParams{OrgID: 1}); err != nil {
+	if _, err := unprep.SearchMembers(ctx, 1); err != nil {
 		t.Fatalf("unprep.SearchMembers: %v", err)
 	}
 	if err := q.PipelineTx(ctx, nil, func(p *Pipeline) error {
-		f1 := p.SearchMembers(SearchMembersParams{OrgID: 1, FilterRole: true, Role: "admin"})
+		f1 := p.SearchMembers(1, WithRole("admin"))
 		f2 := p.ListMembersPaginated(ListMembersPaginatedParams{OrgID: 1, Sort: sortConfigs[0].order, Limit: 5})
 		f3 := p.AggregateCohortInvoices(cohortQ, invStatus)
 		p.If(f1.Found(), func(thenP *Pipeline) {
 			_ = thenP.ListMembersPaginated(ListMembersPaginatedParams{OrgID: 1, Sort: sortConfigs[0].order, Limit: 2})
 		}).Else(func(elseP *Pipeline) {
-			_ = elseP.SearchMembers(SearchMembersParams{OrgID: 1})
+			_ = elseP.SearchMembers(1)
 		})
 		p.If(f1.NotFound(), func(thenP *Pipeline) {
-			_ = thenP.SearchMembers(SearchMembersParams{OrgID: 1})
+			_ = thenP.SearchMembers(1)
 		}).Else(func(elseP *Pipeline) {
 			_ = elseP.ListMembersPaginated(ListMembersPaginatedParams{OrgID: 1, Sort: sortConfigs[0].order, Limit: 1})
 		})
@@ -448,7 +454,7 @@ func TestSaaSMultitenantPortalEndToEnd(t *testing.T) {
 		t.Fatalf("expected errStop from PipelineTx, got %v", err)
 	}
 	if err := q.InTx(ctx, nil, func(txQ *Queries) error {
-		_, err := txQ.SearchMembers(ctx, SearchMembersParams{OrgID: 1})
+		_, err := txQ.SearchMembers(ctx, 1)
 		return err
 	}); err != nil {
 		t.Fatalf("InTx: %v", err)
@@ -468,7 +474,7 @@ func TestSaaSMultitenantPortalEndToEnd(t *testing.T) {
 	}
 	_ = closedDB.Close()
 	closedSvc := NewPortalService(closedDB)
-	_, _ = closedSvc.SearchDirectory(ctx, SearchMembersParams{OrgID: 1})
+	_, _ = closedSvc.SearchDirectory(ctx, 1)
 	_, _ = closedSvc.FetchAllMembersPaginated(ctx, 1, sortConfigs[0].order, 10)
 	_, _ = closedSvc.CohortBillingReport(ctx, plans, minScore, invStatus)
 }

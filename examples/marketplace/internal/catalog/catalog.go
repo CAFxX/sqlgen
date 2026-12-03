@@ -290,16 +290,23 @@ func NextCursor(last ProductHit, sort SearchSort) SearchCursor {
 
 // Search returns one page (at most limit hits) of active products, by keyset.
 func (o Ops) Search(f SearchFilter, sort SearchSort, after SearchCursor, limit int) *runtime.SliceFuture[ProductHit] {
-	p := catalogdb.SearchProductsParams{
-		TenantID: o.tenant, Sort: sort, After: after, Limit: int64(limit),
-		FilterBrand: f.Brand != "", BrandSlug: f.Brand,
-		FilterText: f.Text != "", Text: f.Text,
-		FilterOption: f.OptionKey != "", OptionKey: f.OptionKey, OptionValue: f.OptionValue,
+	var buf [4]catalogdb.SearchProductsOption
+	opts := buf[:0]
+	if f.Brand != "" {
+		opts = append(opts, catalogdb.OfBrand(f.Brand))
 	}
 	if f.Categories != nil {
-		p.FilterCategories, p.Categories = true, *f.Categories
+		opts = append(opts, catalogdb.InCategories(*f.Categories))
 	}
-	return o.pl.SearchProducts(p)
+	if f.Text != "" {
+		opts = append(opts, catalogdb.MatchingText(f.Text))
+	}
+	if f.OptionKey != "" {
+		opts = append(opts, catalogdb.WithOption(f.OptionKey, f.OptionValue))
+	}
+	return o.pl.SearchProducts(catalogdb.SearchProductsParams{
+		TenantID: o.tenant, Sort: sort, After: after, Limit: int64(limit),
+	}, opts...)
 }
 
 // Module is the catalog's non-pipeline lane: streaming, which cannot be a pipeline future.
