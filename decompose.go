@@ -17,18 +17,18 @@ import (
 //     inside plain parenthesised AND groups). An IN list under NOT, OR, CASE, a comparison, an ON / SET /
 //     projection clause, or inside a sub-query, CTE body or derived table is not decomposable.
 //   - The top level of the statement (and every boolean group enclosing the IN list) must contain none of:
-//     an aggregate function call, GROUP BY, HAVING, DISTINCT, ORDER BY, LIMIT, OFFSET, FETCH, a window
-//     (OVER / WINDOW), a set operation (UNION, INTERSECT, EXCEPT). For an IN list, OR is also rejected
-//     at those levels. Sub-queries that do not contain the collection (a scalar sub-query in the projection,
-//     an EXISTS in another conjunct, a CTE body) are evaluated independently of the chunking and are ignored.
-//
-// User-defined aggregate functions are not recognised (only the built-in ones of the supported engines).
+//     GROUP BY, HAVING, DISTINCT, ORDER BY, LIMIT, OFFSET, FETCH, a window (OVER / WINDOW), a set
+//     operation (UNION, INTERSECT, EXCEPT). For an IN list, OR is also rejected at those levels.
+//     Sub-queries that do not contain the collection (a scalar sub-query in the projection, an EXISTS in
+//     another conjunct, a CTE body) are evaluated independently of the chunking and are ignored.
+//   - Every function call of the select list of a SELECT must be known not to be an aggregate (calls.go).
 
 type dtokKind uint8
 
 const (
 	dtWord  dtokKind = iota // keyword or identifier, lowercased
-	dtValue                 // literal, quoted identifier or bound parameter
+	dtValue                 // literal or bound parameter (a number keeps its text)
+	dtName                  // quoted identifier (in the MySQL family also "..."), as written
 	dtOpen                  // (
 	dtClose                 // )
 	dtComma                 // ,
@@ -40,16 +40,6 @@ type dtok struct {
 	kind dtokKind
 	text string
 }
-
-// aggregateFuncs are the built-in aggregate functions of the supported engines. min/max are listed even
-// though SQLite also has scalar two-argument forms: classifying those as aggregates is the safe mistake.
-var aggregateFuncs = setOf(
-	"count", "sum", "avg", "min", "max", "total", "array_agg", "string_agg", "group_concat", "json_agg", "jsonb_agg",
-	"json_object_agg", "jsonb_object_agg", "json_arrayagg", "json_objectagg", "json_group_array", "json_group_object",
-	"bool_and", "bool_or", "every", "bit_and", "bit_or", "bit_xor", "stddev", "stddev_pop", "stddev_samp", "std",
-	"variance", "var_pop", "var_samp", "listagg", "xmlagg", "percentile_cont", "percentile_disc", "mode", "corr",
-	"covar_pop", "covar_samp", "any_value", "range_agg", "range_intersect_agg", "array_concat_agg",
-)
 
 // nonDecomposableWords are the clauses that make a level's result depend on rows outside one chunk.
 var nonDecomposableWords = setOf(
@@ -110,7 +100,10 @@ func lexDecompSQL(lx sqlLexer, toks []dtok, s string) []dtok {
 	for i := 0; i < len(s); {
 		c := s[i]
 		if end, kind, _ := lx.token(s, i); kind != tokNone {
-			if kind != tokComment {
+			switch {
+			case kind == tokQuotedIdent || kind == tokString && c == '"':
+				toks = append(toks, dtok{kind: dtName, text: s[i:end]})
+			case kind == tokString:
 				toks = append(toks, dtok{kind: dtValue})
 			}
 			i = end
@@ -126,9 +119,9 @@ func lexDecompSQL(lx sqlLexer, toks []dtok, s string) []dtok {
 			}
 			toks = append(toks, dtok{kind: dtValue})
 			i = max(j, i+1)
-		case isIdentStartByte(c):
+		case isIdentStartByte(c) || c >= 0x80:
 			j := i + 1
-			for j < len(s) && (isIdentContByte(s[j]) || s[j] == '$') {
+			for j < len(s) && isPGIdentCont(s[j]) {
 				j++
 			}
 			toks = append(toks, dtok{kind: dtWord, text: strings.ToLower(s[i:j])})
@@ -138,7 +131,7 @@ func lexDecompSQL(lx sqlLexer, toks []dtok, s string) []dtok {
 			for j < len(s) && (isIdentContByte(s[j]) || s[j] == '.') {
 				j++
 			}
-			toks = append(toks, dtok{kind: dtValue})
+			toks = append(toks, dtok{kind: dtValue, text: strings.ToLower(s[i:j])})
 			i = j
 		case c == '(':
 			toks = append(toks, dtok{kind: dtOpen})
@@ -237,9 +230,6 @@ func decomposable(cs *compiledStmt) (bool, string) {
 			}
 			if orToo && t.text == "or" {
 				return false, "the collection is combined with OR"
-			}
-			if aggregateFuncs[t.text] && k+1 < len(lvl) && toks[lvl[k+1]].kind == dtOpen && (k == 0 || toks[lvl[k-1]].text != ".") {
-				return false, "it uses the aggregate function " + t.text + "()"
 			}
 		}
 		return true, ""

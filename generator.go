@@ -18,6 +18,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/CAFxX/sqlgen/internal/plan"
 	"github.com/CAFxX/sqlgen/runtime/rt"
 	"go.yaml.in/yaml/v3"
 )
@@ -68,6 +69,12 @@ type StatementSpec struct {
 	// its optional blocks (or of a composed query) are absent (see checkWrites). It is an error on a statement
 	// that does not need it.
 	AllowUnfiltered bool `yaml:"allow_unfiltered"`
+	// ScalarFunctions names the functions ([schema.]name, as the SQL calls them) that the statement's select
+	// list calls and that sqlgen cannot know about, user functions above all, declaring that none of them is
+	// an aggregate: without it such a statement is never split into chunks (a collection too large for one
+	// statement is then an error). sqlgen-verify checks the declaration against the database's catalog. An
+	// entry the statement does not need is an error.
+	ScalarFunctions []string `yaml:"scalar_functions"`
 	// Conds are the conditions of the statement's rows that pipelines can branch on (see CondSpec). They are
 	// generated as the methods of <Name>Conds, the only way application code expresses a condition over a column.
 	Conds []CondSpec `yaml:"conds"`
@@ -749,6 +756,11 @@ type compiledStmt struct {
 	// of the per-chunk results (see decomposable). A non-decomposable one never chunks: a collection that
 	// does not fit one statement is runtime.ErrCollectionTooLarge, and it has no Stream form.
 	Decomposable bool
+	// RefusedCall: NotDecomposableWhy is a call of the select list, which the generated method says.
+	RefusedCall bool
+	// ChunkCalls are the function calls of a decomposable SELECT's select list, for sqlgen-verify.
+	ChunkCalls []plan.Call
+	dialect    string // the dialect: key
 	// NotDecomposableWhy is the reason a CanBatch statement is not decomposable (for diagnostics/docs).
 	NotDecomposableWhy string
 	BatchParamIdx      int
@@ -2258,6 +2270,7 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 		Kind:           kind,
 		BatchParamIdx:  -1,
 		ValuesParamIdx: -1,
+		dialect:        sd.family,
 	}
 
 	parser := &stmtParser{
@@ -2477,9 +2490,11 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 		}
 	}
 
-	if cs.CanBatch {
-		cs.Decomposable, cs.NotDecomposableWhy = decomposable(cs)
-		if !cs.Decomposable {
+	if id != 0 { // 0: the probe statement of a condition, checked with the statement it is declared on
+		if err := checkChunking(cs, spec.ScalarFunctions); err != nil {
+			return nil, err
+		}
+		if cs.CanBatch && !cs.Decomposable {
 			cs.CanStream = false
 		}
 	}
@@ -4641,6 +4656,10 @@ func emitPipelineTooLargeGuard(b *bytes.Buffer, cs *compiledStmt) {
 func emitTooLargeGuard(b *bytes.Buffer, cs *compiledStmt, indent, ret string) {
 	if cs.Decomposable {
 		return
+	}
+	if cs.RefusedCall {
+		// One line: a quoted name may hold anything, and nothing of it may leave the comment.
+		fmt.Fprintf(b, "%s// Never split into chunks: %s.\n", indent, strings.Join(strings.Fields(cs.NotDecomposableWhy), " "))
 	}
 	limit := fmt.Sprintf("q.cache.MaxRowsPerBatch(sqlDialect, %d, %d)", cs.ScalarParamCnt, cs.BatchArity)
 	fmt.Fprintf(b, "%sif totalRows > %s {\n", indent, limit)

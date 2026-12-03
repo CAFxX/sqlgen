@@ -115,6 +115,7 @@ func planStatement(cs *compiledStmt, rawSQL string, ln stmtLines, all []*compile
 		Returning: cs.HasReturning,
 		Line:      ln.name,
 		Seek:      cs.HasSeek,
+		Calls:     cs.ChunkCalls,
 	}
 	for _, c := range cs.Cols {
 		expr := ""

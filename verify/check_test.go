@@ -19,6 +19,17 @@ type fakeEngine struct {
 	fn      func(sql string) (*description, error)
 	keys    [][]string
 	keysErr error
+	// aggregates answers aggregate by the name of the call: an aggregate's name, or "?note".
+	aggregates map[string]string
+	aggErr     error
+}
+
+func (f *fakeEngine) aggregate(_ context.Context, call plan.Call) (string, string, error) {
+	a := f.aggregates[call.Name]
+	if note, ok := strings.CutPrefix(a, "?"); ok {
+		return "", note, f.aggErr
+	}
+	return a, "", f.aggErr
 }
 
 func (f *fakeEngine) family() family { return f.fam }

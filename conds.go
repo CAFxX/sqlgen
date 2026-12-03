@@ -12,6 +12,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/CAFxX/sqlgen/internal/sqlfunc"
 	"github.com/CAFxX/sqlgen/runtime/rt"
 )
 
@@ -427,12 +428,6 @@ func isColumnNamed(expr, name string) bool {
 	return m != nil && strings.EqualFold(m[1], name)
 }
 
-var aggregateNames = setOf("count", "sum", "avg", "min", "max", "total", "string_agg", "array_agg", "group_concat",
-	"json_agg", "jsonb_agg", "json_object_agg", "jsonb_object_agg", "json_arrayagg", "json_objectagg",
-	"json_group_array", "json_group_object", "bool_and", "bool_or", "every", "bit_and", "bit_or", "bit_xor",
-	"stddev", "stddev_pop", "stddev_samp", "variance", "var_pop", "var_samp", "std", "corr", "covar_pop",
-	"covar_samp", "percentile_cont", "percentile_disc")
-
 // condClose returns the offset of the parenthesis that closes the one at s[open] (len(s) when none does) and
 // whether a comma separates items directly inside it.
 func condClose(s string, open int, family string) (end int, comma bool) {
@@ -487,7 +482,7 @@ func aggregateCall(s, family string) (string, bool) {
 			}
 		case isIdentStartByte(c):
 			w, k := nextWord(s, i, family)
-			if !aggregateNames[w] || k >= len(s) || s[k] != '(' {
+			if !sqlfunc.IsAggregate(family, w) || k >= len(s) || s[k] != '(' {
 				i += len(w)
 				continue
 			}

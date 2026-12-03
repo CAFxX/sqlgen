@@ -28,6 +28,19 @@ type Statement struct {
 	// Seek: the statement has a sqlgen.Seek directive.
 	Seek     bool
 	Variants []Variant
+	// Calls are the functions a statement that is split into chunks calls in its select list: none of them
+	// may be an aggregate in the database.
+	Calls []Call
+}
+
+// Call is a called function.
+type Call struct {
+	Schema string // "" when unqualified; unquoted, as the catalog holds it
+	Name   string // unquoted, as the catalog holds it
+	// Written is the name as the SQL writes it (unquoted words in lower case).
+	Written string
+	// Declared: the statement lists it in scalar_functions:.
+	Declared bool
 }
 
 // Column is a declared output column.
