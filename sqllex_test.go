@@ -160,6 +160,39 @@ func TestDecompositionReadsBackslashesAsTheServer(t *testing.T) {
 	}
 }
 
+// FuzzSQLLexer checks the tokenizer's invariants on any text and dialect: a token ends after it starts and
+// within the text, a text with no token at a byte is left to the caller, and an accepted statement built
+// around the text renders placeholders exactly where the server reads them (checkRenderedPlaceholders runs
+// inside compileStatement; this makes it run on adversarial text).
+func FuzzSQLLexer(f *testing.F) {
+	for _, s := range []string{
+		"# x\n:a:int64", "--x :a:int64", "-- :a:int64\n", `'a\' :a:int64 \''`, `"a\" :a:int64"`, "/* /* */ :a:int64 */",
+		"E'\\' :a:int64'", "$q$ :a:int64 $q$", "1$q$x$q$", "/*!50000 :a:int64 */", "/*+ INDEX(t `i`) */", "[a :a:int64]",
+		"@a", "#a", "$a", ":1", "-{?F:- 1} :a:int64", "'x':a:string", "U&'\\' :a:int64'", "$é$ :a:int64 $é$",
+	} {
+		f.Add(s)
+	}
+	families := []string{"postgres", "cockroachdb", "mysql", "mariadb", "sqlite"}
+	f.Fuzz(func(t *testing.T, s string) {
+		for _, fam := range families {
+			lx := lexerFor(fam)
+			for i := 0; i < len(s); {
+				end, kind, err := lx.token(s, i)
+				if end < i || end > len(s) || (kind == tokNone) != (end == i) && err == nil {
+					t.Fatalf("%s %q at %d: (%d, %v, %v)", fam, s, i, end, kind, err)
+				}
+				if lx.skip(s, i) != end {
+					t.Fatalf("%s %q at %d: skip %d, token %d", fam, s, i, lx.skip(s, i), end)
+				}
+				i = max(end, i+1)
+			}
+			if _, _, err := lexCompile(fam, KindMany, "SELECT a:int64 FROM t WHERE b = :b:int64 AND "+s); err != nil && strings.Contains(err.Error(), "internal error") {
+				t.Fatalf("%s %q: %v", fam, s, err)
+			}
+		}
+	})
+}
+
 // The lexer's own table: where each token ends, per dialect.
 func TestSQLLexerTokens(t *testing.T) {
 	for _, c := range []struct {

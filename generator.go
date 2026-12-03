@@ -905,11 +905,8 @@ func isEndOfProjectionItem(lx sqlLexer, span string, pos int) bool {
 			i++
 			continue
 		}
-		if end, kind, err := lx.token(span, i); kind == tokComment {
-			if err != nil {
-				return false
-			}
-			i = end
+		if end, kind, _ := lx.token(span, i); kind == tokComment {
+			i = end // a comment the statement parser refuses is reported when it gets there
 			continue
 		}
 		if span[i] == '{' && i+1 < len(span) && span[i+1] == '?' {
