@@ -1345,6 +1345,9 @@ func (q *Queries) IngestOrders(ctx context.Context, rows []OrderSubmission, epoc
 		EpochSeq:   epochSeq,
 		SelectCols: rt.OrCols(selectCols),
 	}
+	if err := rt.CheckCols("IngestOrders", uint64(p.SelectCols), uint64(IngestOrdersColsAll)); err != nil {
+		return nil, err
+	}
 	_, colMask, flagMask, _ := computeIngestOrdersKey(p)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 9)
 	firstChunk := q.cache.PlanBatchChunk(descIngestOrders.StmtID, colMask, flagMask, totalRows, maxRows, false)
@@ -1688,6 +1691,9 @@ func (q *Queries) CancelOrdersByIDs(ctx context.Context, cancelSeq int64, firmID
 		FirmID:     firmID,
 		OrderIDs:   orderIDs,
 		SelectCols: rt.OrCols(selectCols),
+	}
+	if err := rt.CheckCols("CancelOrdersByIDs", uint64(p.SelectCols), uint64(CancelOrdersByIDsColsAll)); err != nil {
+		return nil, err
 	}
 	_, colMask, flagMask, _ := computeCancelOrdersByIDsKey(p)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 2, 1)

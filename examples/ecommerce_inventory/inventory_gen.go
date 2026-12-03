@@ -393,6 +393,9 @@ func (q *Queries) GetInventoryBySKUs(ctx context.Context, keys []SKUKey, selectC
 		Keys:       keys,
 		SelectCols: rt.OrCols(selectCols),
 	}
+	if err := rt.CheckCols("GetInventoryBySKUs", uint64(p.SelectCols), uint64(GetInventoryBySKUsColsAll)); err != nil {
+		return nil, err
+	}
 	_, colMask, flagMask, _ := computeGetInventoryBySKUsKey(p)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
 	firstChunk := q.cache.PlanBatchChunk(descGetInventoryBySKUs.StmtID, colMask, flagMask, totalRows, maxRows, false)

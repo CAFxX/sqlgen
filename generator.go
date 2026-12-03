@@ -1253,8 +1253,14 @@ func stmtScopedParamName(stmt, rawName string) string {
 	return n
 }
 
+// paramKey is what makes two references name one parameter: its words, whatever their case and separators.
+// (The Go name may carry a suffix, which must not make :opts and :opts_param one.)
+func paramKey(rawName string) string {
+	return strings.ToLower(strings.Join(splitIdentWords(rawName), ""))
+}
+
 func (p *stmtParser) addOrGetParam(rawName string, kind paramKind, goType, elemGoType string, tuple *tupleStructDef, hasSort, desc, isArg bool) (int, error) {
-	canonKey := strings.ToLower(toGoParamName(rawName))
+	canonKey := paramKey(rawName)
 	if idx, exists := p.paramsByCanon[canonKey]; exists {
 		existing := &p.cs.Params[idx]
 		if existing.Kind != kind || existing.GoType != goType {
@@ -1283,11 +1289,15 @@ func (p *stmtParser) addOrGetParam(rawName string, kind paramKind, goType, elemG
 		}
 	}
 	fieldName := toGoFieldName(rawName)
+	paramName := stmtScopedParamName(p.spec.Name, rawName)
+	for slices.ContainsFunc(p.cs.Params, func(other paramDef) bool { return other.ParamName == paramName }) {
+		paramName += "Param"
+	}
 	idx := len(p.cs.Params)
 	p.cs.Params = append(p.cs.Params, paramDef{
 		RawName:    rawName,
 		FieldName:  fieldName,
-		ParamName:  stmtScopedParamName(p.spec.Name, rawName),
+		ParamName:  paramName,
 		Kind:       kind,
 		GoType:     goType,
 		ElemGoType: elemGoType,
@@ -1702,8 +1712,7 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 				if hasLeadingColon {
 					// Repeat reference ":name" (optionally ":name ASC|DESC" for a slice) to a parameter
 					// declared earlier in the statement.
-					canonKey := strings.ToLower(toGoParamName(ident))
-					if existingIdx, exists := p.paramsByCanon[canonKey]; exists {
+					if existingIdx, exists := p.paramsByCanon[paramKey(ident)]; exists {
 						ep := p.cs.Params[existingIdx]
 						if ep.Kind != paramScalar && ep.Kind != paramSlice {
 							return fmt.Errorf("statement %s: parameter %q cannot be referenced again as :%s; only scalar and slice parameters can", p.spec.Name, ident, ident)
@@ -4784,6 +4793,7 @@ func emitManyChunkedCollect(b *bytes.Buffer, cs *compiledStmt, paramsStructName,
 	fmt.Fprintf(b, "\ttotalRows := len(%s)\n", collAccess)
 	emitTooLargeGuard(b, cs, "\t", "return nil, ")
 	emitArgsInit(b, cs, "\t", paramsStructName)
+	emitChunkedMaskCheck(b, cs, "\t", "return nil, err") // before a transaction is begun
 	fmt.Fprintf(b, "\t_, colMask, flagMask, _ := compute%sKey(p)\n", cs.Name)
 	fmt.Fprintf(b, "\tmaxRows := q.cache.MaxRowsPerBatch(sqlDialect, %d, %d)\n", cs.ScalarParamCnt, cs.BatchArity)
 	// isFirstChunk false: this call only decides whether an implicit transaction is needed (the size does not

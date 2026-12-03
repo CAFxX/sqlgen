@@ -1166,6 +1166,9 @@ func (q *Queries) ItemsByIDs(ctx context.Context, ids []int64, selectCols ...Ite
 		IDs:        ids,
 		SelectCols: rt.OrCols(selectCols),
 	}
+	if err := rt.CheckCols("ItemsByIDs", uint64(p.SelectCols), uint64(ItemsByIDsColsAll)); err != nil {
+		return nil, err
+	}
 	_, colMask, flagMask, _ := computeItemsByIDsKey(p)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
 	firstChunk := q.cache.PlanBatchChunk(descItemsByIDs.StmtID, colMask, flagMask, totalRows, maxRows, false)
@@ -4094,6 +4097,9 @@ func (q *Queries) InsertItemsReturning(ctx context.Context, rows []NewItem, sele
 		Rows:       rows,
 		SelectCols: rt.OrCols(selectCols),
 	}
+	if err := rt.CheckCols("InsertItemsReturning", uint64(p.SelectCols), uint64(InsertItemsReturningColsAll)); err != nil {
+		return nil, err
+	}
 	_, colMask, flagMask, _ := computeInsertItemsReturningKey(p)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 5)
 	firstChunk := q.cache.PlanBatchChunk(descInsertItemsReturning.StmtID, colMask, flagMask, totalRows, maxRows, false)
@@ -4433,6 +4439,9 @@ func (q *Queries) DeleteReturning(ctx context.Context, ids []int64, selectCols .
 	p := paramsDeleteReturning{
 		IDs:        ids,
 		SelectCols: rt.OrCols(selectCols),
+	}
+	if err := rt.CheckCols("DeleteReturning", uint64(p.SelectCols), uint64(DeleteReturningColsAll)); err != nil {
+		return nil, err
 	}
 	_, colMask, flagMask, _ := computeDeleteReturningKey(p)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)

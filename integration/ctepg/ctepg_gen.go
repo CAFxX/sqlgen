@@ -1461,6 +1461,9 @@ func (q *Queries) InsOrdered(ctx context.Context, rows []NewA, selectCols ...Ins
 		Rows:       rows,
 		SelectCols: rt.OrCols(selectCols),
 	}
+	if err := rt.CheckCols("InsOrdered", uint64(p.SelectCols), uint64(InsOrderedColsAll)); err != nil {
+		return nil, err
+	}
 	_, colMask, flagMask, _ := computeInsOrderedKey(p)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
 	firstChunk := q.cache.PlanBatchChunk(descInsOrdered.StmtID, colMask, flagMask, totalRows, maxRows, false)

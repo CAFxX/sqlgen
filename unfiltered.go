@@ -471,11 +471,18 @@ func (a *writeAnalyzer) operands(nodes []condNode) (out [][]condNode) {
 	return append(out, nodes[start:])
 }
 
-// names reports whether the nodes outside optional blocks name a column of one of the tables, qualified.
+// names reports whether the nodes outside optional blocks name a column of one of the tables, qualified. In a
+// subquery that may give the name to something of its own (FROM flags AS t) it does not mean the outer table.
 func names(nodes []condNode, tables []string) bool {
 	for i, n := range nodes {
-		if n.group != 0 && n.group != '{' && names(n.kids, tables) {
-			return true
+		if n.group != 0 && n.group != '{' {
+			inner := tables
+			if isSubquery(n) {
+				inner = slices.DeleteFunc(slices.Clone(tables), func(t string) bool { return mayDeclare(n.kids, t) })
+			}
+			if names(n.kids, inner) {
+				return true
+			}
 		}
 		if isName(n) && i+1 < len(nodes) && nodes[i+1].is(".") && slices.Contains(tables, n.text) {
 			return true
@@ -484,20 +491,72 @@ func names(nodes []condNode, tables []string) bool {
 	return false
 }
 
-// tied reports whether every OR branch of the condition restricts rows by a column of the changed table, named
-// outside blocks.
-func (a *writeAnalyzer) tied(nodes []condNode, tables []string) bool {
+// mayDeclare reports whether name appears other than as the qualifier of a column: it may then be a table or an
+// alias of the subquery nodes. A qualified name counts when it follows what precedes a table (FROM s.t).
+func mayDeclare(nodes []condNode, name string) bool {
+	for i, n := range nodes {
+		if n.group != 0 && mayDeclare(n.kids, name) {
+			return true
+		}
+		if !isName(n) || n.text != name || (i+1 < len(nodes) && nodes[i+1].is(".")) {
+			continue
+		}
+		j := i
+		for j >= 2 && nodes[j-1].is(".") {
+			j -= 2
+		}
+		if j == i || (j > 0 && (nodes[j-1].is("from") || nodes[j-1].is("join") || nodes[j-1].is(","))) {
+			return true
+		}
+	}
+	return false
+}
+
+// everyBranch reports whether every OR branch of the condition has an AND operand for which has holds, looking
+// into parentheses. No block may add an alternative.
+func (a *writeAnalyzer) everyBranch(nodes []condNode, has func(op []condNode) bool) bool {
+	alternative := func(n condNode) bool { return a.isOr(n) || a.isXor(n) }
+	if slices.ContainsFunc(nodes, a.isXor) ||
+		slices.ContainsFunc(nodes, func(n condNode) bool { return n.group == '{' && slices.ContainsFunc(n.kids, alternative) }) {
+		return false
+	}
 	for _, br := range a.branches(nodes) {
 		if !slices.ContainsFunc(a.operands(br), func(op []condNode) bool {
 			if len(op) == 1 && op[0].group == '(' && !isSubquery(op[0]) {
-				return a.tied(op[0].kids, tables)
+				return a.everyBranch(op[0].kids, has)
 			}
-			return names(op, tables) && a.restrictsOperand(op, false, false)
+			return has(op)
 		}) {
 			return false
 		}
 	}
 	return true
+}
+
+// tied reports whether every OR branch of the condition restricts rows by a column of the changed table, named
+// outside blocks.
+func (a *writeAnalyzer) tied(nodes []condNode, tables []string) bool {
+	return a.everyBranch(nodes, func(op []condNode) bool { return names(op, tables) && a.restrictsOperand(op, false, false) })
+}
+
+// joinedOn reports whether the ON clause of one of the joins of head names one of the tables in every OR branch.
+func (a *writeAnalyzer) joinedOn(head []condNode, tables []string) bool {
+	ends := func(n condNode) bool {
+		return n.is("join") || n.is("straight_join") || n.is("inner") || n.is("cross") || n.is("natural") || n.is(",") || n.is("on")
+	}
+	for i, n := range head {
+		if !n.is("on") {
+			continue
+		}
+		clause := head[i+1:]
+		if end := slices.IndexFunc(clause, ends); end >= 0 {
+			clause = clause[:end]
+		}
+		if a.everyBranch(clause, func(op []condNode) bool { return len(op) > 0 && !op[0].is("not") && names(op, tables) }) {
+			return true
+		}
+	}
+	return false
 }
 
 // changedTables are the names by which the columns of the table an UPDATE or DELETE changes can be qualified:
@@ -675,8 +734,12 @@ func completeAssignment(item []condNode) bool {
 	if at <= 0 || at == len(text)-1 {
 		return false
 	}
-	last := text[len(text)-1]
-	return !(last.group == 0 && (last.kind == ctOp || last.is("and") || last.is("or") || last.is("not")))
+	return !isOperator(text[len(text)-1])
+}
+
+// isOperator reports whether n is an operator, which cannot end an expression.
+func isOperator(n condNode) bool {
+	return n.group == 0 && (n.kind == ctOp || n.is("and") || n.is("or") || n.is("not"))
 }
 
 // checkSet checks the SET list that starts rest, which one of the words ends, and that no block after a clause
@@ -744,6 +807,9 @@ func (a *writeAnalyzer) checkSetList(nodes []condNode) {
 			case i > last:
 				if comma(tail) {
 					fail("a block after an assignment must start, not end, with its comma")
+				}
+				if text := slices.DeleteFunc(slices.Clone(n.kids), isBlockNode); len(text) > 0 && isOperator(text[len(text)-1]) {
+					fail("an optional piece ends with an operator")
 				}
 				// Without a comma the block may only continue the expression before it (n = 1 {?A: + :d}); a
 				// comparison cannot be chained with another one.
@@ -820,7 +886,7 @@ func (a *writeAnalyzer) write(verb string, span []condNode) {
 		on = len(head)
 	}
 	for _, table := range tables {
-		if one := []string{table}; !names(head[on:], one) && !a.tied(cond, one) {
+		if one := []string{table}; !a.joinedOn(head[on:], one) && !a.tied(cond, one) {
 			a.unfiltered(verb, "reads other tables, and nothing outside the optional blocks ties its filter to the table it changes: restrict a column written as "+table+".<column>")
 			return
 		}

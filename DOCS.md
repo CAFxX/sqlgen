@@ -419,7 +419,7 @@ statements:
 - nor does an operand that goes through a composed `sqlgen.Query`, a cursor, or a `WITH` query or derived table that has blocks, nor, when the write joins tables, a comparison of columns with columns (a join condition);
 - a write that joins tables also ties its filter to each table it changes: a restricting condition on `<table or alias>.<column>`, or the `ON` clause of an inner join naming it, outside the blocks;
 - the text that leaving a block out, or putting it in, places side by side reads as it does apart: `1{?A:0}` would be `10`, `-{?A: 0 }-` a comment (a space between them is enough);
-- a `MERGE`, and SQL the analysis cannot read (a MySQL `/*! ... */` comment, say), are refused.
+- a `MERGE` always counts as unfiltered, and SQL the analysis cannot read (a MySQL `/*! ... */` comment, say) is refused.
 
 The analysis is lexical and errs on the side of refusing. It protects against filters that options can take away, not against a condition written to match every row (`id > 0 OR id <= 0`). `allow_unfiltered: true` on the statement accepts the risk (and is itself an error where it is not needed). Independently of it, the `SET` list of an `UPDATE` or upsert with optional blocks must be valid with every combination of options: keep at least one complete assignment outside the blocks and give each optional one its comma (`{?Name: , name = :name:string}` after it, or `{?Name: name = :name:string,}` before it). `allow_unfiltered` does not skip this check. Two options that assign the same column are left to the database.
 

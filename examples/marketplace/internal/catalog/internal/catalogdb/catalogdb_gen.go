@@ -2845,6 +2845,9 @@ func (q *Queries) ImportProducts(ctx context.Context, tenantID int64, products [
 		Products:   products,
 		SelectCols: rt.OrCols(selectCols),
 	}
+	if err := rt.CheckCols("ImportProducts", uint64(p.SelectCols), uint64(ImportProductsColsAll)); err != nil {
+		return nil, err
+	}
 	_, colMask, flagMask, _ := computeImportProductsKey(p)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 3, 5)
 	firstChunk := q.cache.PlanBatchChunk(descImportProducts.StmtID, colMask, flagMask, totalRows, maxRows, false)
@@ -5307,6 +5310,9 @@ func (q *Queries) ProductNeighbourhood(ctx context.Context, rootID int64, tenant
 		Relations:  relations,
 		MaxDepth:   maxDepth,
 		SelectCols: rt.OrCols(selectCols),
+	}
+	if err := rt.CheckCols("ProductNeighbourhood", uint64(p.SelectCols), uint64(ProductNeighbourhoodColsAll)); err != nil {
+		return nil, err
 	}
 	_, colMask, flagMask, _ := computeProductNeighbourhoodKey(p)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 5, 1)

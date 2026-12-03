@@ -840,6 +840,9 @@ func (q *Queries) ListUsersByIDs(ctx context.Context, ids []int64, selectCols ..
 		IDs:        ids,
 		SelectCols: rt.OrCols(selectCols),
 	}
+	if err := rt.CheckCols("ListUsersByIDs", uint64(p.SelectCols), uint64(ListUsersByIDsColsAll)); err != nil {
+		return nil, err
+	}
 	_, colMask, flagMask, _ := computeListUsersByIDsKey(p)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
 	firstChunk := q.cache.PlanBatchChunk(descListUsersByIDs.StmtID, colMask, flagMask, totalRows, maxRows, false)
@@ -2267,6 +2270,9 @@ func (q *Queries) InsertUsersBatchReturning(ctx context.Context, rows []BatchUse
 		Rows:       rows,
 		SelectCols: rt.OrCols(selectCols),
 	}
+	if err := rt.CheckCols("InsertUsersBatchReturning", uint64(p.SelectCols), uint64(InsertUsersBatchReturningColsAll)); err != nil {
+		return nil, err
+	}
 	_, colMask, flagMask, _ := computeInsertUsersBatchReturningKey(p)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 3)
 	firstChunk := q.cache.PlanBatchChunk(descInsertUsersBatchReturning.StmtID, colMask, flagMask, totalRows, maxRows, false)
@@ -3569,6 +3575,9 @@ func (q *Queries) UserRoleCountsIn(ctx context.Context, ids []int64, selectCols 
 	p := paramsUserRoleCountsIn{
 		IDs:        ids,
 		SelectCols: rt.OrCols(selectCols),
+	}
+	if err := rt.CheckCols("UserRoleCountsIn", uint64(p.SelectCols), uint64(UserRoleCountsInColsAll)); err != nil {
+		return nil, err
 	}
 	_, colMask, flagMask, _ := computeUserRoleCountsInKey(p)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
@@ -6765,6 +6774,9 @@ func (q *Queries) ImportFwdOrderPairs(ctx context.Context, rows []FwdOrderRow, o
 		return nil, nil
 	}
 	totalRows := len(rows)
+	if err := rt.CheckCols("ImportFwdOrderPairs", uint64(p.SelectCols), uint64(ImportFwdOrderPairsColsAll)); err != nil {
+		return nil, err
+	}
 	_, colMask, flagMask, _ := computeImportFwdOrderPairsKey(p)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
 	firstChunk := q.cache.PlanBatchChunk(descImportFwdOrderPairs.StmtID, colMask, flagMask, totalRows, maxRows, false)

@@ -295,9 +295,10 @@ func emitApplyOptions(b *bytes.Buffer, cs *compiledStmt, pipeline bool) {
 			fmt.Fprintf(&cases, "\t\tcase %s:\n", typ)
 			fmt.Fprintf(&cases, "\t\t\tif %s {\n\t\t\t\treturn %srt.InvalidArgument(%q)\n\t\t\t}\n", blockCond("p", bl.Bit), retErr, cs.Name+": option "+bl.Name+" is passed twice")
 			fmt.Fprintf(&cases, "\t\t\tp.blocks |= 1 << %d\n", bl.Bit)
-			for _, p := range params {
+			names := optionArgNames(params)
+			for i, p := range params {
 				usesValue = true
-				field := optionField(p)
+				field := optionField(names[i])
 				switch {
 				case forwarding && p.IsArg:
 					fmt.Fprintf(&cases, "\t\t\tf_.%s = o_.%s\n", p.FieldName, field)
@@ -329,9 +330,23 @@ func emitApplyOptions(b *bytes.Buffer, cs *compiledStmt, pipeline bool) {
 	fmt.Fprintf(b, "\t\t}\n\t}\n\treturn %s\n}\n\n", retOK)
 }
 
-// optionField is the field of an option's value type that holds p. The underscore keeps it apart from the
-// marker methods of the type, whatever the parameter is called.
-func optionField(p paramDef) string { return toGoParamName(p.RawName) + "_" }
+// optionArgNames are the Go names of the parameters of a block's option, in order and distinct. They depend on
+// nothing of the statement, so statements that share a constructor agree on them.
+func optionArgNames(params []paramDef) []string {
+	names := make([]string, len(params))
+	for i, p := range params {
+		name := toGoParamName(p.RawName)
+		for slices.Contains(names[:i], name) {
+			name += "Param"
+		}
+		names[i] = name
+	}
+	return names
+}
+
+// optionField is the field of an option's value type that holds the parameter of that name. The underscore
+// keeps it apart from the marker methods of the type, whatever the parameter is called.
+func optionField(name string) string { return name + "_" }
 
 // blockOption is the constructor of one block name of a package, shared by the statements that declare it.
 type blockOption struct {
@@ -346,13 +361,14 @@ func (o *blockOption) hasArgs() bool {
 
 // optionSignature spells the parameters of a block's option, for comparing and for diagnostics.
 func optionSignature(params []paramDef) string {
+	names := optionArgNames(params)
 	parts := make([]string, len(params))
 	for i, p := range params {
 		t := p.GoType
 		if p.IsArg {
 			t = "Arg[" + t + "]"
 		}
-		parts[i] = toGoParamName(p.RawName) + " " + t
+		parts[i] = names[i] + " " + t
 	}
 	return "(" + strings.Join(parts, ", ") + ")"
 }
@@ -427,9 +443,10 @@ func emitBlockOption(b *bytes.Buffer, o *blockOption) {
 		}
 		typ := "block_" + name
 		var fields, sig, lit []string
-		for _, p := range o.params {
-			n, t := toGoParamName(p.RawName), p.GoType
-			field := optionField(p)
+		names := optionArgNames(o.params)
+		for i, p := range o.params {
+			n, t := names[i], p.GoType
+			field := optionField(n)
 			if forwarding && p.IsArg {
 				t = "runtime.Arg[" + t + "]"
 			}

@@ -3027,6 +3027,9 @@ func (q *Queries) FzByKeys(ctx context.Context, keys []FzKey, selectCols ...FzBy
 		Keys:       keys,
 		SelectCols: rt.OrCols(selectCols),
 	}
+	if err := rt.CheckCols("FzByKeys", uint64(p.SelectCols), uint64(FzByKeysColsAll)); err != nil {
+		return nil, err
+	}
 	_, colMask, flagMask, _ := computeFzByKeysKey(p)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
 	firstChunk := q.cache.PlanBatchChunk(descFzByKeys.StmtID, colMask, flagMask, totalRows, maxRows, false)
@@ -3396,6 +3399,9 @@ func (q *Queries) FzByIDs(ctx context.Context, ids []int64, selectCols ...FzByID
 	p := paramsFzByIDs{
 		IDs:        ids,
 		SelectCols: rt.OrCols(selectCols),
+	}
+	if err := rt.CheckCols("FzByIDs", uint64(p.SelectCols), uint64(FzByIDsColsAll)); err != nil {
+		return nil, err
 	}
 	_, colMask, flagMask, _ := computeFzByIDsKey(p)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
@@ -5645,6 +5651,9 @@ func (q *Queries) FzInsertRet(ctx context.Context, rows []FzNew, selectCols ...F
 		Rows:       rows,
 		SelectCols: rt.OrCols(selectCols),
 	}
+	if err := rt.CheckCols("FzInsertRet", uint64(p.SelectCols), uint64(FzInsertRetColsAll)); err != nil {
+		return nil, err
+	}
 	_, colMask, flagMask, _ := computeFzInsertRetKey(p)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 13)
 	firstChunk := q.cache.PlanBatchChunk(descFzInsertRet.StmtID, colMask, flagMask, totalRows, maxRows, false)
@@ -6006,6 +6015,9 @@ func (q *Queries) FzDeleteRet(ctx context.Context, ids []int64, opts ...FzDelete
 		return nil, optErr
 	}
 	totalRows := len(ids)
+	if err := rt.CheckCols("FzDeleteRet", uint64(p.SelectCols), uint64(FzDeleteRetColsAll)); err != nil {
+		return nil, err
+	}
 	_, colMask, flagMask, _ := computeFzDeleteRetKey(p)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 1)
 	firstChunk := q.cache.PlanBatchChunk(descFzDeleteRet.StmtID, colMask, flagMask, totalRows, maxRows, false)
@@ -6378,6 +6390,9 @@ func (q *Queries) FzBumpRet(ctx context.Context, delta int64, ids []int64, opts 
 		return nil, optErr
 	}
 	totalRows := len(ids)
+	if err := rt.CheckCols("FzBumpRet", uint64(p.SelectCols), uint64(FzBumpRetColsAll)); err != nil {
+		return nil, err
+	}
 	_, colMask, flagMask, _ := computeFzBumpRetKey(p)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 3, 1)
 	firstChunk := q.cache.PlanBatchChunk(descFzBumpRet.StmtID, colMask, flagMask, totalRows, maxRows, false)

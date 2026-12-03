@@ -28,6 +28,10 @@ const optionStmts = `  - name: A
     args: struct
     sql: |
       SELECT id:int64, n:int64 FROM t WHERE n = :n:int64 {?Fwd: AND f = :f:Arg[int64] AND g = :g:string} {?Same: AND m = :n}
+  - name: D
+    kind: many
+    sql: |
+      SELECT id:int64 FROM t WHERE a = :opts:int64 AND b = :opts_param:int64 {?Pair: AND c = :args:int64 AND d = :args_param:int64}
 `
 
 func TestOptionAPIShape(t *testing.T) {
@@ -53,6 +57,9 @@ func TestOptionAPIShape(t *testing.T) {
 		// A block written twice is one option.
 		"func Twice(z int64) BOption",
 		"type CParams struct { N int64 SelectCols CCols }",
+		// Parameters whose Go names would meet in a suffix stay two.
+		"func (q *Queries) D(ctx context.Context, optsParam int64, optsParamParam int64, opts ...DOption)",
+		"func Pair(argsParam int64, argsParamParam int64) DOption",
 	} {
 		if !strings.Contains(code, want) {
 			t.Errorf("missing %q", want)
@@ -230,6 +237,12 @@ func TestChunkedFormsCheckTheColumnMask(t *testing.T) {
 			t.Errorf("rows %d first, iterator: %v", rows[0].ID, err)
 		}
 		slices.Reverse(rows)
+	}
+	// Rows for several chunks need a transaction: the mask is refused before one is begun.
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := q.InsertUsersBatchReturning(canceled, make([]BatchUserInput, 40_000), 1<<40); !errors.Is(err, runtime.ErrInvalidArgument) {
+		t.Errorf("several chunks: %v", err)
 	}
 }
 
