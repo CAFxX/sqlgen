@@ -92,7 +92,7 @@ func Check(ctx context.Context, path, dsn string) ([]Finding, Summary, error) {
 	if err != nil {
 		return nil, Summary{}, err
 	}
-	p, err := plan.FromYAML(data)
+	p, err := plan.FromYAML(path, data)
 	if err != nil {
 		return nil, Summary{}, err
 	}

@@ -245,7 +245,8 @@ func TestVersionString(t *testing.T) {
 	}
 }
 
-// Diagnostics from the library already start with "sqlgen:"; the CLI must not stack a second prefix.
+// Diagnostics from the library say what they are about; the CLI prints them as they are: "file:line:" for
+// the configuration, in every mode.
 func TestRunCLIDiagnosticsHaveASinglePrefix(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name, body string) string {
@@ -256,19 +257,25 @@ func TestRunCLIDiagnosticsHaveASinglePrefix(t *testing.T) {
 		return p
 	}
 	for _, tc := range []struct{ name, yaml, want string }{
-		{"bad yaml", "a: [\n", "sqlgen: parse YAML:"},
-		{"removed version key", "version: \"1\"\npackage: p\nstatements: []\n", "sqlgen: parse YAML:"},
-		{"missing dialect", "package: p\nstatements: []\n", "sqlgen: dialect is required; set dialect: to one of postgres, cockroachdb, mysql, mariadb, sqlite"},
-		{"bad dialect", "package: p\ndialect: oracle\nstatements: []\n", `sqlgen: unsupported dialect "oracle" (valid dialects:`},
+		{"bad yaml", "a: [\n", ":1: invalid YAML: "},
+		{"removed version key", "version: \"1\"\npackage: p\nstatements: []\n", `:1: unknown key "version" at the top level`},
+		{"missing dialect", "package: p\nstatements: []\n", ":1: dialect is required; set dialect: to one of postgres, cockroachdb, mysql, mariadb, sqlite"},
+		{"bad dialect", "package: p\ndialect: oracle\nstatements: []\n", `:2: unsupported dialect "oracle" (valid dialects:`},
+		{"statement", "package: p\ndialect: sqlite\nstatements:\n  - name: A\n    kind: nope\n    sql: SELECT 1\n", `:5: statement A: invalid kind "nope"`},
+		{"out", "package: p\ndialect: sqlite\nout: a\\b.go\nstatements:\n  - name: A\n    kind: exec\n    sql: DELETE FROM t\n", ":3: output path "},
 	} {
 		for _, mode := range [][]string{nil, {"-check"}, {"-stdout"}} {
+			if len(mode) > 0 && mode[0] == "-stdout" && tc.name == "out" {
+				continue // nothing is written, so out: is not read
+			}
 			var stdout, stderr bytes.Buffer
 			args := append([]string{"-config", write("c.yaml", tc.yaml)}, mode...)
 			if code := run(args, &stdout, &stderr); code == 0 {
 				t.Fatalf("%s %v: want failure", tc.name, mode)
 			}
-			if got := stderr.String(); strings.Contains(got, "sqlgen: sqlgen:") || !strings.HasPrefix(got, tc.want) {
-				t.Errorf("%s %v: stderr = %q, want prefix %q once", tc.name, mode, got, tc.want)
+			want := filepath.Join(dir, "c.yaml") + tc.want
+			if got := stderr.String(); strings.Contains(got, "sqlgen:") || !strings.HasPrefix(got, want) {
+				t.Errorf("%s %v: stderr = %q, want prefix %q", tc.name, mode, got, want)
 			}
 		}
 	}

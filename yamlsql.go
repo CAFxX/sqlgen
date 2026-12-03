@@ -17,11 +17,13 @@ import (
 //
 // A literal block scalar (sql: |) keeps the text as written; a plain or quoted scalar on one line has nothing
 // to fold.
-func checkSQLScalars(data []byte) error {
+// The line returned with an error is the one of the value.
+func checkSQLScalars(data []byte) (int, error) {
 	var doc yaml.Node
 	if err := yaml.Unmarshal(data, &doc); err != nil {
-		return nil // the strict decoder reports it
+		return 0, nil // the strict decoder reports it
 	}
+	line := 0
 	lines := strings.Split(string(data), "\n")
 	var walk func(n *yaml.Node) error
 	walk = func(n *yaml.Node) error {
@@ -36,6 +38,7 @@ func checkSQLScalars(data []byte) error {
 				}
 				if k.Kind == yaml.ScalarNode && k.Value == "sql" {
 					if err := checkSQLScalar(n, n.Content[i], n.Content[i+1], lines); err != nil {
+						line = resolve(n.Content[i+1]).Line
 						return err
 					}
 				}
@@ -48,7 +51,8 @@ func checkSQLScalars(data []byte) error {
 		}
 		return nil
 	}
-	return walk(&doc)
+	err := walk(&doc)
+	return line, err
 }
 
 // checkSQLScalar checks the sql: value v of the key k of the mapping m (see checkSQLScalars).
@@ -59,7 +63,7 @@ func checkSQLScalar(m, k, v *yaml.Node, lines []string) error {
 	if v.Kind != yaml.ScalarNode || v.Value == "" {
 		return nil // not text, or none: the strict decoder or the statement compiler reports it
 	}
-	where := fmt.Sprintf("the sql: value at line %d", v.Line)
+	where := "the sql: value"
 	for i := 0; i+1 < len(m.Content); i += 2 {
 		if m.Content[i].Value == "name" && m.Content[i+1].Kind == yaml.ScalarNode {
 			where = fmt.Sprintf("%s (of %q)", where, m.Content[i+1].Value)
@@ -85,25 +89,25 @@ func checkSQLScalar(m, k, v *yaml.Node, lines []string) error {
 	case v.Style&yaml.LiteralStyle != 0:
 		return nil
 	case v.Style&yaml.FoldedStyle != 0:
-		return fmt.Errorf("sqlgen: %s is a folded block scalar (>), which joins its lines with spaces: a -- comment of the SQL would swallow the lines after it; %s", where, fix)
+		return fmt.Errorf("%s is a folded block scalar (>), which joins its lines with spaces: a -- comment of the SQL would swallow the lines after it; %s", where, fix)
 	case v.Style&yaml.SingleQuotedStyle != 0:
 		if quotedEnd(rest, '\'') < 0 {
-			return fmt.Errorf("sqlgen: %s is a quoted scalar over several lines, which YAML joins with spaces: a -- comment of the SQL would swallow the lines after it; %s", where, fix)
+			return fmt.Errorf("%s is a quoted scalar over several lines, which YAML joins with spaces: a -- comment of the SQL would swallow the lines after it; %s", where, fix)
 		}
 		return nil
 	case v.Style&yaml.DoubleQuotedStyle != 0:
 		if quotedEnd(rest, '"') < 0 {
-			return fmt.Errorf("sqlgen: %s is a quoted scalar over several lines, which YAML joins with spaces: a -- comment of the SQL would swallow the lines after it; %s", where, fix)
+			return fmt.Errorf("%s is a quoted scalar over several lines, which YAML joins with spaces: a -- comment of the SQL would swallow the lines after it; %s", where, fix)
 		}
 		return nil
 	}
 	// a plain scalar: on one line, and nothing after it but the end of a flow collection
 	if !strings.HasPrefix(rest, v.Value) {
-		return fmt.Errorf("sqlgen: %s is a plain scalar over several lines, which YAML joins with spaces: a -- comment of the SQL would swallow the lines after it; %s", where, fix)
+		return fmt.Errorf("%s is a plain scalar over several lines, which YAML joins with spaces: a -- comment of the SQL would swallow the lines after it; %s", where, fix)
 	}
 	after := strings.TrimLeft(rest[len(v.Value):], " \t")
 	if after != "" && !strings.ContainsRune(",]}", rune(after[0])) {
-		return fmt.Errorf("sqlgen: %s is followed by %q: in a plain scalar, \" #\" starts a YAML comment, which silently drops the rest of the SQL; %s (or quote it)", where, excerptText(after), fix)
+		return fmt.Errorf("%s is followed by %q: in a plain scalar, \" #\" starts a YAML comment, which silently drops the rest of the SQL; %s (or quote it)", where, excerptText(after), fix)
 	}
 	if after == "" {
 		// The value ends its line in block context: a line below it indented deeper than its key would be a
@@ -123,7 +127,7 @@ func checkSQLScalar(m, k, v *yaml.Node, lines []string) error {
 				break
 			}
 			if len(l)-len(t) > indent {
-				return fmt.Errorf("sqlgen: %s is followed by the more indented line %q, which YAML reads as a comment and drops rather than as more SQL; %s, or indent the comment no deeper than the sql: key", where, excerptText(t), fix)
+				return fmt.Errorf("%s is followed by the more indented line %q, which YAML reads as a comment and drops rather than as more SQL; %s, or indent the comment no deeper than the sql: key", where, excerptText(t), fix)
 			}
 		}
 	}

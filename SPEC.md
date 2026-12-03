@@ -148,15 +148,16 @@ type Config struct {
 
 // `dialect` is REQUIRED and is exactly one of the five names below (parseDialect). There are no aliases and
 // no case folding; a missing or unknown value fails with
-//   sqlgen: dialect is required; set dialect: to one of postgres, cockroachdb, mysql, mariadb, sqlite
-//   sqlgen: unsupported dialect "<v>" (valid dialects: postgres, cockroachdb, mysql, mariadb, sqlite)
+//   <where>: dialect is required; set dialect: to one of postgres, cockroachdb, mysql, mariadb, sqlite
+//   <where>: unsupported dialect "<v>" (valid dialects: postgres, cockroachdb, mysql, mariadb, sqlite)
 // The name alone decides the placeholder style (engineStyle: `$N` for postgres and cockroachdb, `?` for mysql,
 // mariadb and sqlite) and the engine-specific diagnostics (mysql rejects RETURNING; mariadb allows it).
 // Generated code carries only the style, as `const sqlDialect = rt.DialectDollar | rt.DialectQuestion`.
 ```
 
 ### 3.2. Strict YAML Unmarshaling & Import Resolution Rules
-1. `ParseYAML(data []byte) (Config, error)` MUST use `dec := yaml.NewDecoder(bytes.NewReader(data))` with `dec.KnownFields(true)`. Empty input (`io.EOF`), trailing YAML documents after the first document, or any key not in `Config` / `StatementSpec` (in particular the removed `version`, `runtime_import`, `params` and `columns`) MUST return an error.
+1. `ParseYAML(data []byte) (Config, error)` MUST use `dec := yaml.NewDecoder(bytes.NewReader(data))` with `dec.KnownFields(true)`. Empty input (`io.EOF`), trailing YAML documents after the first document, or any key not in `Config` / `StatementSpec` (in particular the removed `version`, `runtime_import`, `params` and `columns`) MUST return an error. `ParseYAMLFile(path)` reads and parses the same way.
+1a. **Error locations (`errors.go`).** Every error about a configuration is `<file>:<line>: <message>` for a file, `sqlgen: line <line>: <message>` for bytes, `sqlgen: <message>` for a `Config` built in Go. The line is the offending key's (merge keys and aliases followed), else the statement's `name:`; messages about a statement start with `statement `. `compileStatement` and `generate` mark errors with `at(err, key...)` / `inStatement(i, err)`; `Generate` resolves them against the parsed document, finding statements by name. yaml.v3's errors are rewritten: no Go type names (`yamlNames` covers every type of `Config`), unknown keys with a suggestion, and the parser's 0-based line numbers corrected.
 2. Output columns and parameters are declared only inline in the SQL (section 4); `generator.go` has no `ColumnSpec` / `ParamSpec` types and no custom `UnmarshalYAML`.
 3. **Strict Unused-Import Prevention (`resolveImports`)**:
    - `context` and `database/sql` are imported when at least one non-`subquery` statement exists (or in `Queries` methods).

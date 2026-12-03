@@ -45,7 +45,7 @@ func (f *fakeEngine) uniqueKeys(context.Context, origin) ([][]string, error) {
 
 func mustPlan(t *testing.T, yaml string) *plan.Plan {
 	t.Helper()
-	p, err := plan.FromYAML([]byte(yaml))
+	p, err := plan.FromYAML("", []byte(yaml))
 	if err != nil {
 		t.Fatal(err)
 	}

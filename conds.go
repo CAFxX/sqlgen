@@ -64,10 +64,10 @@ func compileConds(spec StatementSpec, cs *compiledStmt, sd stmtDialect) ([]compi
 		return fmt.Errorf("statement %s: cond %q: %s", spec.Name, c.Name, fmt.Sprintf(format, args...))
 	}
 	if cs.Kind != KindOne && cs.Kind != KindMany {
-		return nil, fmt.Errorf("statement %s: conds: need kind \"one\" or \"many\": a condition is decided on the rows the statement returns, and a %q statement returns none", spec.Name, cs.Kind)
+		return nil, at(fmt.Errorf("statement %s: conds: need kind \"one\" or \"many\": a condition is decided on the rows the statement returns, and a %q statement returns none", spec.Name, cs.Kind), "conds")
 	}
 	if !slices.ContainsFunc(cs.Root.Slots, func(s slotRef) bool { return s.Kind == rt.SlotColPreds }) {
-		return nil, fmt.Errorf("statement %s: conds: the statement has no output column list a condition column can be added to (a SELECT that is neither DISTINCT nor a UNION / INTERSECT / EXCEPT, or a RETURNING clause)", spec.Name)
+		return nil, at(fmt.Errorf("statement %s: conds: the statement has no output column list a condition column can be added to (a SELECT that is neither DISTINCT nor a UNION / INTERSECT / EXCEPT, or a RETURNING clause)", spec.Name), "conds")
 	}
 	stmtParams := map[string]bool{}
 	for _, p := range cs.Params {
@@ -93,26 +93,29 @@ func compileConds(spec StatementSpec, cs *compiledStmt, sd stmtDialect) ([]compi
 	aggregates := statementAggregates(spec, cs, sd.family)
 	seenNames := map[string]bool{}
 	out := make([]compiledCond, 0, len(spec.Conds))
-	for _, c := range spec.Conds {
+	for j, c := range spec.Conds {
+		failAt := func(key string, format string, args ...any) error {
+			return at(fail(c, format, args...), "conds", j, key)
+		}
 		switch {
 		case c.Name == "" || !isValidGoIdent(c.Name):
-			return nil, fail(c, "the name must be a Go identifier")
+			return nil, failAt("name", "the name must be a Go identifier")
 		case !token.IsExported(c.Name):
 			first, _ := utf8.DecodeRuneInString(c.Name)
-			return nil, fail(c, "the name must be an exported Go identifier (start with an upper-case letter, e.g. %q)", string(unicode.ToUpper(first))+c.Name[utf8.RuneLen(first):])
+			return nil, failAt("name", "the name must be an exported Go identifier (start with an upper-case letter, e.g. %q)", string(unicode.ToUpper(first))+c.Name[utf8.RuneLen(first):])
 		case reservedCondNames[c.Name]:
-			return nil, fail(c, "the name is used by the futures and conditions of the runtime (%s); pick one that says what the condition means", c.Name)
+			return nil, failAt("name", "the name is used by the futures and conditions of the runtime (%s); pick one that says what the condition means", c.Name)
 		case seenNames[c.Name]:
-			return nil, fail(c, "the name is declared twice")
+			return nil, failAt("name", "the name is declared twice")
 		}
 		seenNames[c.Name] = true
 		if r, bad := controlRune(c.Doc); bad {
-			return nil, fail(c, "the doc contains a control character (U+%04X)", r)
+			return nil, failAt("doc", "the doc contains a control character (U+%04X)", r)
 		}
 
 		cc, err := compileCond(spec, cs, c, sd, aggregates, stmtParams, forbiddenNames)
 		if err != nil {
-			return nil, err
+			return nil, at(err, "conds", j, "sql")
 		}
 		out = append(out, cc)
 	}

@@ -82,6 +82,6 @@ type Arg struct {
 	GoType string
 }
 
-// FromYAML builds the plan of a configuration file. Package sqlgen sets it when it is initialised; a
-// configuration that does not generate is an error.
-var FromYAML func(data []byte) (*Plan, error)
+// FromYAML builds the plan of a configuration file, whose name errors carry. Package sqlgen sets it when it
+// is initialised; a configuration that does not generate is an error.
+var FromYAML func(file string, data []byte) (*Plan, error)

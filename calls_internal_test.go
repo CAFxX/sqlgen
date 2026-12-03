@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/CAFxX/sqlgen/internal/plan"
-	"github.com/CAFxX/sqlgen/internal/sqlfunc"
 )
 
 func compileCalls(t *testing.T, dialect, sql string, scalar ...string) (*compiledStmt, error) {
@@ -50,6 +49,7 @@ func TestChunkingCallsFailClosed(t *testing.T) {
 		{"postgres", `"Lower"(n) AS s:string`, `calls "Lower"()`},
 		{"postgres", "somme_é(n) AS s:int64", "calls somme_é()"},
 		{"postgres", "zone(n) AS s:int64", "calls zone()"},
+		{"postgres", "(x).fn(n) AS s:int64", "calls .fn()"},
 		{"postgres", "zz_total/* c */(n) AS s:int64", "calls zz_total()"},
 		{"postgres", "zz_total(n)::int AS s:int64", "calls zz_total()"},
 		{"postgres", "a IS DISTINCT FROM b AS d:bool, zz_total(c) AS s:int64", "calls zz_total()"},
@@ -88,6 +88,9 @@ func TestChunkingCallsFailClosed(t *testing.T) {
 		{"postgres", "(WITH w(v) AS (SELECT 1) SELECT max(w.v) FROM w) AS s:int64", ""},
 		{"mysql", "IF(a, 1, 2) AS s:int64, any_value(b) AS t:int64, a DIV (2) AS u:int64, 1 MEMBER OF (j) AS v:bool", ""},
 		{"sqlite", "ifnull(json_extract(j, '$.a'), '') AS s:string", ""},
+		{"postgres", "n SIMILAR TO (p) AS a:bool, CAST(n AS bit varying(3)) AS b:string", ""},
+		{"postgres", "(WITH w AS MATERIALIZED (SELECT 1 AS v), x AS NOT MATERIALIZED (SELECT 2) SELECT v FROM w) AS s:int64", ""},
+		{"postgres", "(SELECT v FROM (SELECT 1) w(v)) AS s:int64", ""},
 	}
 	for _, tc := range cases {
 		cs, err := compileCalls(t, tc.dialect, "SELECT "+tc.list+tail)
@@ -168,13 +171,20 @@ func TestScalarFunctionsDeclaration(t *testing.T) {
 	}
 }
 
-// TestFunctionSetsDisjoint: a name cannot be both an aggregate and a known scalar.
-func TestFunctionSetsDisjoint(t *testing.T) {
-	for _, d := range []string{"postgres", "mysql", "sqlite"} {
-		for _, f := range sqlfunc.Scalars(d) {
-			if sqlfunc.IsAggregate(d, f) {
-				t.Errorf("%s: %s is in both sets", d, f)
-			}
+// TestCondsRefuseEveryBuiltinAggregate: conditions use the same sets as chunking.
+func TestCondsRefuseEveryBuiltinAggregate(t *testing.T) {
+	for _, tc := range []struct{ family, sql, want string }{
+		{"postgres", "regr_slope(a, b) > 0", "regr_slope"},
+		{"postgres", "any_value(a) = 1", "any_value"},
+		{"mysql", "st_collect(g) IS NULL", "st_collect"},
+		{"mysql", "any_value(a) = 1", ""},
+		{"sqlite", "jsonb_group_array(a) IS NULL", "jsonb_group_array"},
+		{"sqlite", "total(a) > 0", "total"},
+		{"postgres", "total(a) > 0", ""},
+	} {
+		got, ok := aggregateCall(tc.sql, tc.family)
+		if got != tc.want || ok != (tc.want != "") {
+			t.Errorf("%s %s: %q %v, want %q", tc.family, tc.sql, got, ok, tc.want)
 		}
 	}
 }
