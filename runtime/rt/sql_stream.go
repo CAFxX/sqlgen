@@ -890,7 +890,7 @@ func (cur *streamCursor) writeColPreds(b *strings.Builder, preds []ColPred) {
 		if cur.my != nil && len(pr.Args) > 0 {
 			var err error
 			if lits, err = cur.my.st.fl.normalize(pr.Args); err != nil && cur.my.st.err == nil {
-				cur.my.st.err = fmt.Errorf("WhereCol: %w", err)
+				cur.my.st.err = fmt.Errorf("condition: %w", err)
 			}
 		}
 		b.WriteString(", CASE WHEN (")

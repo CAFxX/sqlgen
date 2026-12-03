@@ -45,11 +45,11 @@ var userSurface = []string{
 	"type RowFuture",
 	"method RowFuture.Arg", "method RowFuture.AssertFound", "method RowFuture.AssertRows", "method RowFuture.Found", "method RowFuture.Get",
 	"method RowFuture.Label", "method RowFuture.NotFound", "method RowFuture.RowsEq", "method RowFuture.RowsGe", "method RowFuture.RowsGt",
-	"method RowFuture.RowsLe", "method RowFuture.RowsLt", "method RowFuture.WhereCol",
+	"method RowFuture.RowsLe", "method RowFuture.RowsLt",
 	"type SliceFuture",
 	"method SliceFuture.AssertFound", "method SliceFuture.AssertRows", "method SliceFuture.Found", "method SliceFuture.Get",
 	"method SliceFuture.Label", "method SliceFuture.NotFound", "method SliceFuture.RowsEq", "method SliceFuture.RowsGe", "method SliceFuture.RowsGt",
-	"method SliceFuture.RowsLe", "method SliceFuture.RowsLt", "method SliceFuture.WhereCol",
+	"method SliceFuture.RowsLe", "method SliceFuture.RowsLt",
 	// iterators
 	"func AppendTo", "func FromSeq", "func FromSlice", "func MapSeq2",
 }

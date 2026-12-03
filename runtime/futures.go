@@ -44,9 +44,10 @@ func (p *Pipeline) valid(what string) *Pipeline {
 }
 
 // PipelineCond is a boolean condition over the results of operations queued on a pipeline, made by the
-// Found, NotFound, Rows* and WhereCol methods of the futures and combined with And, Or and Not. It is
-// passed to the If and ElseIf of a pipeline. The zero PipelineCond is invalid: using it fails the
-// pipeline with ErrInvalidArgument.
+// Found, NotFound and Rows* methods of the futures, or by a condition that a statement declares in the
+// conds: key of its sqlgen.yaml (generated as the methods of <Statement>Where(future)), and combined with
+// And, Or and Not. It is passed to the If and ElseIf of a pipeline. The zero PipelineCond is invalid:
+// using it fails the pipeline with ErrInvalidArgument.
 type PipelineCond rt.PipelineCond
 
 // And combines c and other with a logical AND.
@@ -199,18 +200,6 @@ func (f *RowFuture[T]) Get() (T, error) { return (*rt.RowFuture[T])(f).Get() }
 // fails with an *ArgError unless this one returned exactly one row.
 func (f *RowFuture[T]) Arg() Arg[T] { return (*rt.RowFuture[T])(f).Arg() }
 
-// WhereCol constructs a column-level PipelineCond: true when the operation returned its row and the
-// predicate is TRUE for it (NULL counts as false). sqlPred is a boolean SQL expression evaluated by the
-// server in the scope of the statement's output column list (as if it were one more output column: it can
-// use the tables, columns and aggregates the list can, but not the list's own aliases), with one '?'
-// placeholder (outside quotes) per value in args, which are bound, never written into the SQL text. The
-// condition is decided by the server in the same round trip as the statement itself. The statement needs
-// such a column list: a SELECT (neither DISTINCT nor a UNION / INTERSECT / EXCEPT) or a RETURNING clause;
-// otherwise the pipeline fails with ErrInvalidArgument.
-func (f *RowFuture[T]) WhereCol(sqlPred string, args ...any) PipelineCond {
-	return PipelineCond((*rt.RowFuture[T])(f).WhereCol(sqlPred, args...))
-}
-
 // SliceFuture[T] represents the pending result of a multi-row ("many") statement queued in a Pipeline.
 type SliceFuture[T any] rt.SliceFuture[T]
 
@@ -265,15 +254,3 @@ func (f *SliceFuture[T]) AssertFound() *SliceFuture[T] {
 
 // Get returns the scanned slice of rows after the pipeline has flushed (ErrFutureNotReady before).
 func (f *SliceFuture[T]) Get() ([]T, error) { return (*rt.SliceFuture[T])(f).Get() }
-
-// WhereCol constructs a column-level PipelineCond: true when the operation returned at least one row and the
-// predicate is TRUE for every row (NULL counts as false). sqlPred is a boolean SQL expression evaluated by the
-// server in the scope of the statement's output column list (as if it were one more output column: it can
-// use the tables, columns and aggregates the list can, but not the list's own aliases), with one '?'
-// placeholder (outside quotes) per value in args, which are bound, never written into the SQL text. The
-// condition is decided by the server in the same round trip as the statement itself. The statement needs
-// such a column list: a SELECT (neither DISTINCT nor a UNION / INTERSECT / EXCEPT) or a RETURNING clause;
-// otherwise the pipeline fails with ErrInvalidArgument.
-func (f *SliceFuture[T]) WhereCol(sqlPred string, args ...any) PipelineCond {
-	return PipelineCond((*rt.SliceFuture[T])(f).WhereCol(sqlPred, args...))
-}

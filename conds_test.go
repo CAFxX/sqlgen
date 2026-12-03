@@ -42,6 +42,8 @@ func TestCondsGenerate(t *testing.T) {
       AND balance_cents <= 9223372036854775807 - :amount_cents
 - name: Quoted
   sql: status <> '?' AND currency <> 'it''s :x' AND "status" <> :s:string
+- name: Numbers
+  sql: balance_cents * 1.5 > 10 AND id <> 2
 - name: Fresh
   sql: updated_at >= :since:time.Time AND note IS DISTINCT FROM :note:*string`
 	for _, dialect := range []string{"postgres", "cockroachdb", "mysql", "mariadb", "sqlite"} {
@@ -142,6 +144,8 @@ func TestCondsErrors(t *testing.T) {
 		{"top-level select", "sqlite", accountSQL, "- name: A\n  sql: 1=1 UNION SELECT 1", "UNION"},
 		{"top-level order by", "sqlite", accountSQL, "- name: A\n  sql: status = 'x' ORDER BY id", "ORDER"},
 		{"top-level from", "sqlite", accountSQL, "- name: A\n  sql: status = 'x' FROM accounts", "FROM"},
+		{"unclosed dollar quote", "postgres", accountSQL, "- name: A\n  sql: status = $$x", "dollar-quoted"},
+		{"question mark in a dollar quote", "postgres", accountSQL, "- name: A\n  sql: status = $q$?$q$", "runtime would read differently"},
 		{"number is not boolean", "sqlite", accountSQL, "- name: A\n  sql: '1'", "not a boolean"},
 		{"string is not boolean", "sqlite", accountSQL, "- name: A\n  sql: \"'yes'\"", "not a boolean"},
 		{"output alias", "sqlite", "SELECT id:int64, SUM(qty) AS total:int64 FROM t WHERE id = :id:int64 GROUP BY id", "- name: A\n  sql: total > 5", "output alias"},
@@ -229,4 +233,17 @@ func TestCondsErrorsNameTheFile(t *testing.T) {
 			t.Errorf("error %q lacks %q", err, want)
 		}
 	}
+}
+
+// Dollar-quoted strings are SQL like any other (PostgreSQL family).
+func TestCondsDollarQuotedString(t *testing.T) {
+	src, err := sqlgen.GenerateFromYAML([]byte(condsYAML("postgres", accountSQL, "- name: A\n  sql: status <> $tag$it's; (ok$tag$ AND currency <> $1x")))
+	if err == nil {
+		t.Fatalf("a positional parameter was accepted:\n%s", src)
+	}
+	src, err = sqlgen.GenerateFromYAML([]byte(condsYAML("postgres", accountSQL, "- name: A\n  sql: status <> $tag$a; (b$tag$")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	typeCheckGenerated(t, "conds_dollar", src)
 }

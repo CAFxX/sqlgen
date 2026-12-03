@@ -185,7 +185,7 @@ func compileCond(spec StatementSpec, cs *compiledStmt, c CondSpec, sd stmtDialec
 		case rt.SlotBranchGuardOpen, rt.SlotBranchGuardClose, rt.SlotBranchGuardWhere:
 			continue // the gates of a DELETE: they write nothing in the statement's own text
 		default:
-			return fail("the SQL needs a %s, which a condition cannot use (a condition has plain scalar parameters only)", slotKindName(sl.Kind))
+			return fail("internal error: the condition parsed into a dynamic part of kind %d", sl.Kind)
 		}
 		slotAt = append(slotAt, sb.Len())
 		sb.WriteByte('?')
@@ -384,23 +384,4 @@ func emitConds(b *bytes.Buffer, cs *compiledStmt) {
 		}
 		b.WriteString("))\n}\n\n")
 	}
-}
-
-// slotKindName names a kind of slot for a diagnostic.
-func slotKindName(k rt.SlotKind) string {
-	switch k {
-	case rt.SlotSlice:
-		return "slice parameter"
-	case rt.SlotTupleSlice:
-		return "tuple-slice parameter"
-	case rt.SlotQuery:
-		return "composed query"
-	case rt.SlotOptBlock:
-		return "optional block"
-	case rt.SlotSeek:
-		return "keyset predicate"
-	case rt.SlotOrder:
-		return "sort directive"
-	}
-	return "dynamic part"
 }

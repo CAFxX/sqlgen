@@ -640,6 +640,27 @@ func (pl *Pipeline) GetUserByID(id int64, selectCols ...GetUserByIDCols) *runtim
 	return (*runtime.RowFuture[User])(fut)
 }
 
+// GetUserByIDConds are the conditions that sqlgen.yaml declares on GetUserByID (the conds: key of the statement), as
+// methods of the pipeline conditions they return. Each is decided by the server, on the row the operation returned,
+// in the same round trip as the statement; NULL counts as false.
+type GetUserByIDConds struct{ f *rt.RowFuture[User] }
+
+// GetUserByIDWhere returns the conditions of GetUserByID for f, the future of a GetUserByID operation. A condition applied to
+// the future of another statement fails the pipeline with runtime.ErrInvalidArgument before anything is sent.
+func GetUserByIDWhere(f *runtime.RowFuture[User]) GetUserByIDConds {
+	return GetUserByIDConds{(*rt.RowFuture[User])(f)}
+}
+
+// ScoreAtLeast is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// SQL (each ? is bound to the arguments, in order):
+//
+//	score >= ?
+func (fut GetUserByIDConds) ScoreAtLeast(minParam int64) runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descGetUserByID, "score >= ?", minParam))
+}
+
 // ListUsersByIDsCols selects output columns of ListUsersByIDs: OR the ListUsersByIDsCol<X> constants together. The zero value
 // selects every column; a bit that is not one of the constants makes the call fail with
 // runtime.ErrInvalidArgument.

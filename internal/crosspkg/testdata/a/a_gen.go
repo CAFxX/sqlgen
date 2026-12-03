@@ -386,6 +386,27 @@ func (pl *Pipeline) ListItems(ids runtime.Query, selectCols ...ListItemsCols) *r
 	return (*runtime.SliceFuture[Item])(fut)
 }
 
+// ListItemsConds are the conditions that sqlgen.yaml declares on ListItems (the conds: key of the statement), as
+// methods of the pipeline conditions they return. Each is decided by the server, on every row the operation returned (and it returned at least one),
+// in the same round trip as the statement; NULL counts as false.
+type ListItemsConds struct{ f *rt.SliceFuture[Item] }
+
+// ListItemsWhere returns the conditions of ListItems for f, the future of a ListItems operation. A condition applied to
+// the future of another statement fails the pipeline with runtime.ErrInvalidArgument before anything is sent.
+func ListItemsWhere(f *runtime.SliceFuture[Item]) ListItemsConds {
+	return ListItemsConds{(*rt.SliceFuture[Item])(f)}
+}
+
+// IDAbove is true when the operation returned at least one row and the SQL below holds for every row
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// SQL (each ? is bound to the arguments, in order):
+//
+//	id > ?
+func (fut ListItemsConds) IDAbove(n int64) runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descListItems, "id > ?", n))
+}
+
 type paramsWrap struct {
 	Inner runtime.Query
 }
@@ -756,6 +777,27 @@ func (pl *Pipeline) GetItem(id int64, selectCols ...GetItemCols) *runtime.RowFut
 		func(rs rt.RowScanner, dst *Item) error { return scanGetItemRow(rs, dst, colMask, p) },
 	)
 	return (*runtime.RowFuture[Item])(fut)
+}
+
+// GetItemConds are the conditions that sqlgen.yaml declares on GetItem (the conds: key of the statement), as
+// methods of the pipeline conditions they return. Each is decided by the server, on the row the operation returned,
+// in the same round trip as the statement; NULL counts as false.
+type GetItemConds struct{ f *rt.RowFuture[Item] }
+
+// GetItemWhere returns the conditions of GetItem for f, the future of a GetItem operation. A condition applied to
+// the future of another statement fails the pipeline with runtime.ErrInvalidArgument before anything is sent.
+func GetItemWhere(f *runtime.RowFuture[Item]) GetItemConds {
+	return GetItemConds{(*rt.RowFuture[Item])(f)}
+}
+
+// IsID is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// SQL (each ? is bound to the arguments, in order):
+//
+//	id = ?
+func (fut GetItemConds) IsID(want int64) runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descGetItem, "id = ?", want))
 }
 
 type paramsGetGrp struct {

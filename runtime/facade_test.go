@@ -58,8 +58,8 @@ func TestFuturesConditionsAndChainsThroughTheFacade(t *testing.T) {
 		}{row, list, exec} {
 			conds = append(conds, f.RowsEq(1), f.RowsGt(0), f.RowsGe(1), f.RowsLt(5), f.RowsLe(5), f.Found(), f.NotFound())
 		}
-		where := row.WhereCol("id = ?", 1)
-		sliceWhere := list.WhereCol("id > ?", 0)
+		where := a.GetItemWhere(row).IsID(1)
+		sliceWhere := a.ListItemsWhere(list).IDAbove(0)
 		conds = append(conds, where.Or(sliceWhere))
 		chain = p.If(where.And(sliceWhere), func(p *a.Pipeline) { p.Touch("if", 1) }).
 			ElseIf(exec.Found().Not(), func(p *a.Pipeline) { p.Touch("elseif", 3) }).

@@ -323,11 +323,11 @@ func GenerateFromYAMLFile(cfgPath, outOverride string) error {
 	}
 	cfg, err := ParseYAML(data)
 	if err != nil {
-		return fmt.Errorf("%s: %w", cfgPath, err)
+		return fmt.Errorf("%w (in %s)", err, cfgPath)
 	}
 	src, err := Generate(cfg)
 	if err != nil {
-		return fmt.Errorf("%s: %w", cfgPath, err)
+		return fmt.Errorf("%w (in %s)", err, cfgPath)
 	}
 	outPath, err := OutputPath(cfgPath, cfg, outOverride)
 	if err != nil {
@@ -1432,7 +1432,7 @@ type stmtParser struct {
 
 	// projTop: the output column list being parsed (inProjection) is the statement's own, at the top level
 	// and outside any optional block; colPredSlot: its SlotColPreds was emitted; selDistinct / compound:
-	// the main SELECT is DISTINCT, the statement has a top-level UNION / INTERSECT / EXCEPT (no WhereCol
+	// the main SELECT is DISTINCT, the statement has a top-level UNION / INTERSECT / EXCEPT (no condition
 	// column can be added to either: the slot is removed again).
 	projTop     bool
 	colPredSlot bool
@@ -2586,7 +2586,7 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 		return nil, err
 	}
 	if parser.selDistinct || parser.compound {
-		// A WhereCol column would change which rows a DISTINCT keeps, and only the first SELECT of a
+		// A condition column would change which rows a DISTINCT keeps, and only the first SELECT of a
 		// compound statement would get it.
 		removeSlotKind(&cs.Root, rt.SlotColPreds)
 	}

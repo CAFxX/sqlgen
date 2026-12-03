@@ -462,7 +462,7 @@ func colPredCond(pl *Pipeline, op *PipelineOp, sqlPred string, args []any, trust
 		forPredMarkers(sqlPred, func(int) { n++ })
 	}
 	if n != len(args) && pl != nil {
-		pl.SetBuildError(InvalidArgument("WhereCol: the predicate " + strconv.Quote(sqlPred) + " has " +
+		pl.SetBuildError(InvalidArgument("condition: the predicate " + strconv.Quote(sqlPred) + " has " +
 			strconv.Itoa(n) + " '?' placeholders but " + strconv.Itoa(len(args)) + " arguments were given"))
 	}
 	if op == nil || op.NoOp {
@@ -471,7 +471,7 @@ func colPredCond(pl *Pipeline, op *PipelineOp, sqlPred string, args []any, trust
 	}
 	if !op.Desc.hasColPredSlot() {
 		if pl != nil {
-			pl.SetBuildError(InvalidArgument("WhereCol: statement " + strconv.Quote(op.qualName()) +
+			pl.SetBuildError(InvalidArgument("condition: statement " + strconv.Quote(op.qualName()) +
 				" has no output column list a predicate column can be added to (a SELECT that is neither DISTINCT nor a UNION / INTERSECT / EXCEPT, or a RETURNING clause)"))
 		}
 		return PipelineCond{kind: CondColPred, op: op}
