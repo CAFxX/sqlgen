@@ -258,9 +258,11 @@ func (tc *TxStmtCache) StmtFromManaged(ctx context.Context, ms *ManagedStmt) (*s
 	tc.state.mu.Unlock()
 
 	txStmt := tc.tx.StmtContext(ctx, ms.stmt)
-	if ctx.Err() == nil { // else it may carry the context's error for good: this call's own
-		tc.byBase[ms] = txStmt
+	if ctx.Err() != nil { // it may carry the context's error for good: it is this call's own
+		tc.unhold(ms) // the caller holds ms for as long as it uses the statement
+		return txStmt, nil
 	}
+	tc.byBase[ms] = txStmt
 	return txStmt, nil
 }
 

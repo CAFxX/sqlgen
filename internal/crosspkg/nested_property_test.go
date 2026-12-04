@@ -275,13 +275,9 @@ func (in *interpreter) nested(l txLevel, m *modelLevel, s step) {
 	child := &modelLevel{grps: m.grps, managed: true, nested: true}
 	ran := false
 	var err error
+	var panicked any
 	func() {
-		defer func() {
-			if r := recover(); r != nil {
-				in.check(r == errStep, "panic: %v", r)
-				err = errStep
-			}
-		}()
+		defer func() { panicked = recover() }()
 		err = l.nest(in.ctx, func(inner txLevel) error {
 			ran = true
 			in.steps(inner, child, s.sub)
@@ -296,9 +292,13 @@ func (in *interpreter) nested(l txLevel, m *modelLevel, s step) {
 	}()
 	switch {
 	case m.doomed:
-		in.check(!ran, "a nested transaction started in a doomed level")
+		in.check(!ran && panicked == nil, "a nested transaction started in a doomed level")
 		in.refused(err)
-	case s.end != endNil:
+	case s.end == endPanic:
+		in.check(panicked == errStep, "nested transaction: panicked with %v and returned %v, want the callback's panic", panicked, err)
+	case panicked != nil:
+		in.check(false, "panic: %v", panicked)
+	case s.end == endError:
 		in.check(err == errStep, "nested transaction: %v, want the callback's error", err)
 	case child.doomed:
 		in.refused(err)
@@ -376,12 +376,14 @@ func TestNestedTransactionProgramsMatchAModel(t *testing.T) {
 					var got [4]int64
 					rows, qerr := db.Query("SELECT id, grp FROM items")
 					in.check(qerr == nil, "query: %v", qerr)
+					read := 0
 					for rows.Next() {
 						var id, grp int64
 						in.check(rows.Scan(&id, &grp) == nil, "scan")
 						got[id] = grp
+						read++
 					}
-					in.check(rows.Close() == nil && got == final, "the database holds %v, want %v", got, final)
+					in.check(rows.Err() == nil && rows.Close() == nil && read == len(got)-1 && got == final, "the database holds %v in %d rows, want %v", got, read, final)
 				}
 			})
 		}

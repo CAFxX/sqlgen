@@ -270,8 +270,8 @@ pipelines, with the transaction in the orchestrator's hands:
   `InTx`). Retries are decided only there: inner functions never begin a transaction and never retry (an inner retry
   would re-run work the outer transaction has already committed to); a `PipelineTx` or `InTx` of a module that joined
   with `WithTx` runs in the scope as a nested transaction (a savepoint).
-- A nested transaction that fails is undone alone, and `fn` may handle its error and go on (DOCS 3.3, "Nested
-  transactions"). A failed `Flush` directly inside `platform.DB.InTx`, or an error after which the server aborted
+- A nested transaction that fails is undone alone, and `fn` may handle its error and go on, unless the error matches
+  `runtime.ErrTxAborted`: no savepoint undoes that one (DOCS 3.3, "Nested transactions"). A failed `Flush` directly inside `platform.DB.InTx`, or an error after which the server aborted
   the transaction, dooms it: handling the error does not make `platform.DB.InTx` commit (DOCS 3.3, "A transaction
   that can only be rolled back"). `ReadTx` calls `Commit` itself, so `fn` must return the errors it gets.
 - Each module offers its non-pipeline operations as methods on its own `Module`, taking the `*sql.Tx`

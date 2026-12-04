@@ -214,7 +214,7 @@ func TestFailedNestedTransactionIsUndone(t *testing.T) {
 			})
 		}},
 		"InTx that swallows a failed pipeline": {errAbort, func(ctx context.Context, o *a.Queries, _ *b.Queries) error {
-			return o.InTx(ctx, nil, func(c *a.Queries) error {
+			err := o.InTx(ctx, nil, func(c *a.Queries) error {
 				if _, err := c.Touch(ctx, "partial", 2); err != nil {
 					return err
 				}
@@ -223,6 +223,10 @@ func TestFailedNestedTransactionIsUndone(t *testing.T) {
 				_ = p.Flush()
 				return nil
 			})
+			if !errors.As(err, new(*runtime.TxFailedError)) {
+				return fmt.Errorf("not a *runtime.TxFailedError: %v", err) // %v: it must not pass for the cause
+			}
+			return err
 		}},
 		"PipelineTx assertion": {runtime.ErrAssertionFailed, func(ctx context.Context, o *a.Queries, _ *b.Queries) error {
 			return o.PipelineTx(ctx, nil, func(p *a.Pipeline) error {

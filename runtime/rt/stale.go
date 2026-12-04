@@ -177,6 +177,11 @@ func (tc *TxStmtCache) forget(ms *ManagedStmt) {
 		return
 	}
 	delete(tc.byBase, ms)
+	tc.unhold(ms)
+}
+
+// unhold releases one acquisition of ms that tc's transaction holds, if it still holds one.
+func (tc *TxStmtCache) unhold(ms *ManagedStmt) {
 	tc.state.mu.Lock()
 	held := false
 	for i, h := range tc.state.heldMS {

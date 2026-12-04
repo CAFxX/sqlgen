@@ -279,8 +279,9 @@ func TestTransactionEndAndWorkThatHasNotSentYet(t *testing.T) {
 	type held struct {
 		name string
 		run  func(lane scopeLane, cache *StmtCache, db *sql.DB, tc *TxStmtCache, hold func()) error
-		// the transaction waits for the work, which completes and is committed
-		waits bool
+		// the statements that reach the server when the transaction waits for the work, which then completes and
+		// is committed; 0: it is not waited for
+		sent int64
 	}
 	nestedInTx := func(swallow bool) func(scopeLane, *StmtCache, *sql.DB, *TxStmtCache, func()) error {
 		return func(_ scopeLane, cache *StmtCache, db *sql.DB, tc *TxStmtCache, hold func()) error {
@@ -297,18 +298,18 @@ func TestTransactionEndAndWorkThatHasNotSentYet(t *testing.T) {
 		}
 	}
 	cases := []held{
-		{"a nested InTx that returns the refusal", nestedInTx(false), false},
-		{"a nested InTx that swallows the refusal", nestedInTx(true), false},
+		{"a nested InTx that returns the refusal", nestedInTx(false), 0},
+		{"a nested InTx that swallows the refusal", nestedInTx(true), 0},
 		{"a nested PipelineTx", func(_ scopeLane, cache *StmtCache, db *sql.DB, tc *TxStmtCache, hold func()) error {
 			return RunPipelineTx(context.Background(), db, cache, tc, false, EnginePostgres, nil, nil, func(p *Pipeline) error {
 				hold()
 				twoOps(p)
 				return nil
 			})
-		}, true},
+		}, 3}, // its savepoint and two statements
 		{"a run", func(lane scopeLane, cache *StmtCache, db *sql.DB, tc *TxStmtCache, hold func()) error {
 			return lane.run(db, cache, tc, EnginePostgres, func(p *Pipeline) { hold(); twoOps(p) })
-		}, true},
+		}, 2},
 	}
 	for _, lane := range scopeLanes {
 		for _, c := range cases {
@@ -330,9 +331,11 @@ func TestTransactionEndAndWorkThatHasNotSentYet(t *testing.T) {
 						go func() {
 							work <- c.run(lane, cache, db, tc, func() { close(holding); <-release })
 						}()
-						<-holding
+						if err := heldOrDone(holding, work); err != nil {
+							return err
+						}
 						go func() {
-							if c.waits {
+							if c.sent > 0 {
 								awaitClosing(t, tc.scope, ended)
 							} else {
 								<-ended
@@ -344,9 +347,8 @@ func TestTransactionEndAndWorkThatHasNotSentYet(t *testing.T) {
 				}()
 				<-ended
 				workErr := <-work
-				if c.waits {
-					// two statements of the pipeline, and the savepoint of the nested PipelineTx
-					if err != nil || workErr != nil || drv.commits.Load() != 1 || drv.stmts.Load() < 2 {
+				if c.sent > 0 {
+					if err != nil || workErr != nil || drv.commits.Load() != 1 || drv.stmts.Load() != c.sent {
 						t.Fatalf("InTx %v, the work %v, %d commits, %d statements", err, workErr, drv.commits.Load(), drv.stmts.Load())
 					}
 					return
@@ -356,6 +358,18 @@ func TestTransactionEndAndWorkThatHasNotSentYet(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// heldOrDone waits until the work reporting to done is held, which closes holding. Work that ends first never
+// will be: its outcome stays in done, which is buffered, and the error says so.
+func heldOrDone(holding <-chan struct{}, done chan error) error {
+	select {
+	case <-holding:
+		return nil
+	case err := <-done:
+		done <- err
+		return fmt.Errorf("the work ended before it was held: %v", err)
 	}
 }
 
@@ -380,7 +394,9 @@ func TestNestedPipelineTxFailingBehindTheCallback(t *testing.T) {
 					return boom
 				})
 			}()
-			<-holding
+			if err := heldOrDone(holding, work); err != nil {
+				return err
+			}
 			go func() { awaitClosing(t, tc.scope, ended); close(release) }()
 			return nil
 		})

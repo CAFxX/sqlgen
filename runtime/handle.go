@@ -88,9 +88,9 @@ func (d *DB) InTx(ctx context.Context, fn func(tx *Tx) error, opts ...TxOption) 
 
 // InTx runs fn in a nested transaction of t, a savepoint: what fn does becomes part of t when it returns nil,
 // and is undone, leaving t usable, when it returns an error or panics. The error is returned as it is. A nested
-// transaction in which something failed (a statement the server refused, a Run) can only be rolled back: it is,
-// whatever fn returns, and InTx returns the *TxFailedError. It takes no options: isolation, read-only and
-// retries are the outermost transaction's.
+// transaction in which something failed (a statement the server refused, a Run) can only be rolled back, and is,
+// whatever fn returns: InTx returns fn's error, or the *TxFailedError when fn returns nil. It takes no options:
+// isolation, read-only and retries are the outermost transaction's.
 //
 // Some failures end the whole transaction: a deadlock or serialization failure, a lost connection (canceling
 // ctx while a statement runs loses it with most drivers), or a savepoint statement that fails. InTx then
@@ -137,8 +137,9 @@ func (t *Tx) Run(ctx context.Context, fn func(p *Pipeline)) error {
 // call SQL rather than reuse a *sql.Tx you obtained before. Statements you run on it are invisible
 // to the scope: their errors doom nothing, and after a doomed transaction they still reach the server (on
 // MySQL and MariaDB in autocommit), so return every error of theirs. A generated package's WithTx view of it
-// shares the scope. SQL returns the *sql.Tx even once the Tx expired: that of an InTx is then finished (its
-// methods return sql.ErrTxDone), that of Join is still yours.
+// shares the scope. SQL returns the *sql.Tx even once the Tx expired: after the outermost InTx returned it is
+// finished (its methods return sql.ErrTxDone); that of Join is still yours, and that of a nested transaction is
+// the one around it, still open.
 func (t *Tx) SQL() *sql.Tx { return rt.TxSQL(&t.txCore) }
 
 // Close releases the statements a Tx made by Join holds, and expires it. It does not end the transaction. The

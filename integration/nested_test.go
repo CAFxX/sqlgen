@@ -235,7 +235,7 @@ func (f nestedFixture) serialization(t *testing.T, admin *sql.DB, d *runtime.DB,
 			if !errors.Is(err, runtime.ErrTxAborted) {
 				t.Errorf("the conflicting nested transaction: %v", err)
 			}
-			if serr := f.run(ctx, tx, f.insert, base+8); !errors.Is(err, runtime.ErrTxAborted) {
+			if serr := f.run(ctx, tx, f.insert, base+8); !errors.Is(serr, runtime.ErrTxAborted) {
 				t.Errorf("the transaction around it: %v", serr)
 			}
 		}

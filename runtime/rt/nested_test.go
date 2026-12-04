@@ -436,20 +436,18 @@ func TestNestedTransactionStatements(t *testing.T) {
 		}, nil},
 		"the savepoint of the level around cannot be set": {func(t *testing.T, e *logEnv, tx *Tx) {
 			e.drv.failOn(sp1, errSavepoints)
-			for kind, run := range map[string]func(cache *StmtCache, db *sql.DB, tc *TxStmtCache) error{"Query": stepQuery, "QueryRow": stepQueryRow, "Exec": stepExec} {
-				_ = e.nested(tx, func(mid *Tx) error {
-					return e.nested(mid, func(in *Tx) error {
-						if err := run(in.cache, in.db, in.tc); !errors.Is(err, errSavepoints) && !errors.Is(err, ErrTxAborted) {
-							t.Errorf("%s: %v", kind, err)
-						}
-						TxSQL(in) // the transaction is lost: nothing more is sent
-						if err := in.tc.materialize(context.Background()); !errors.Is(err, ErrTxAborted) {
-							t.Errorf("a savepoint after the failure: %v", err)
-						}
-						return nil
-					})
+			_ = e.nested(tx, func(mid *Tx) error {
+				return e.nested(mid, func(in *Tx) error {
+					if err := e.stmt(in, EnginePostgres); !errors.Is(err, errSavepoints) || !errors.Is(err, ErrTxAborted) {
+						t.Errorf("a statement: %v", err)
+					}
+					TxSQL(in) // the transaction is lost: nothing more is sent
+					if err := in.tc.materialize(context.Background()); !errors.Is(err, ErrTxAborted) {
+						t.Errorf("a savepoint after the failure: %v", err)
+					}
+					return nil
 				})
-			}
+			})
 			if got := e.drv.entries(); !slices.Equal(got, []string{"BEGIN", sp1}) {
 				t.Errorf("sent %v", got)
 			}
@@ -585,10 +583,11 @@ func TestNestedTransactionFailuresThatEndTheTransaction(t *testing.T) {
 func TestNestedInTxErrorAfterAnAbort(t *testing.T) {
 	t.Parallel()
 	for name, returned := range map[string]func(statement error) error{
-		"nothing":       func(error) error { return nil },
-		"the statement": func(err error) error { return err },
-		"wrapping it":   func(err error) error { return fmt.Errorf("transfer: %w", err) },
-		"another":       func(error) error { return errApp },
+		"nothing":                          func(error) error { return nil },
+		"the statement":                    func(err error) error { return err },
+		"wrapping it":                      func(err error) error { return fmt.Errorf("transfer: %w", err) },
+		"another":                          func(error) error { return errApp },
+		"the abort of another transaction": func(error) error { return &TxFailedError{Cause: errApp, Aborted: true} },
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -605,6 +604,42 @@ func TestNestedInTxErrorAfterAnAbort(t *testing.T) {
 			if !errors.Is(err, ErrTxAborted) {
 				t.Errorf("InTx: %v", err)
 			}
+		})
+	}
+}
+
+// A statement canceled before its level sent anything fails that level only, whether or not the level around it
+// has its savepoint yet.
+func TestNestedTransactionCanceledFirstStatement(t *testing.T) {
+	t.Parallel()
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	for name, c := range map[string]struct {
+		aroundSent bool
+		want       []string
+	}{
+		"nothing sent around it":    {false, []string{"BEGIN", sp1, "stmt", "COMMIT"}},
+		"the one around it started": {true, []string{"BEGIN", sp1, "stmt", "stmt", "COMMIT"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newLogEnv(t, &logDriver{})
+			must(t, e.inTx(func(tx *Tx) error {
+				return e.nested(tx, func(mid *Tx) error {
+					if c.aroundSent {
+						must(t, e.stmt(mid, EnginePostgres))
+					}
+					err := e.nested(mid, func(in *Tx) error {
+						_, err := in.cache.Exec(canceled, in.db, in.tc, false, MakeVariantKey(7, 0, 0, 0), 7, 0, 0, nil, DialectDollar, stepDesc, &RenderInput{})
+						return err
+					})
+					if !errors.Is(err, context.Canceled) {
+						t.Errorf("the nested InTx: %v", err)
+					}
+					return e.stmt(mid, EnginePostgres)
+				})
+			}))
+			e.wantLog(c.want...)
 		})
 	}
 }
@@ -779,7 +814,17 @@ func TestNestedTransactionPipelines(t *testing.T) {
 			"ROLLBACK TO SAVEPOINT sqlgen_sp1_4",
 			"batch",
 		}},
-		"declined behind a preamble": {&logDriver{wire: 2, declines: true}, nil},
+		// the savepoints are in effect behind a declined batch: none is sent again
+		"declined behind a preamble": {&logDriver{wire: 2, declines: true}, []string{
+			"declined batch after " + sp1, "stmt", "stmt",
+			"declined batch after " + rel1 + "; SAVEPOINT sqlgen_sp1_2; SAVEPOINT sqlgen_sp2_3", "stmt", "stmt",
+			"declined batch after RELEASE SAVEPOINT sqlgen_sp1_2", "stmt", "stmt",
+			"declined batch", "stmt", "stmt",
+			"declined batch after SAVEPOINT sqlgen_sp1_4", "stmt", "stmt",
+			"declined batch", "stmt", "stmt",
+			"ROLLBACK TO SAVEPOINT sqlgen_sp1_4",
+			"declined batch after RELEASE SAVEPOINT sqlgen_sp1_4", "stmt", "stmt",
+		}},
 		"no wire": {&logDriver{}, []string{
 			sp1, "stmt", "stmt",
 			"SAVEPOINT sqlgen_sp1_2", "SAVEPOINT sqlgen_sp2_3", "stmt", "stmt",
@@ -793,14 +838,6 @@ func TestNestedTransactionPipelines(t *testing.T) {
 			t.Parallel()
 			e := newLogEnv(t, c.drv)
 			must(t, e.inTx(func(tx *Tx) error { runs(t, e, tx); return nil }))
-			if c.want == nil {
-				// the savepoints are in effect behind a declined batch: none is sent again
-				got := e.drv.entries()
-				if i := slices.Index(got, "declined batch after "+sp1); i < 0 || got[i+1] != "stmt" || slices.Contains(got, sp1) {
-					t.Errorf("sent %v", got)
-				}
-				return
-			}
 			e.wantLog(append(append([]string{"BEGIN"}, c.want...), "COMMIT")...)
 		})
 	}
@@ -1067,11 +1104,20 @@ func TestNestedTransactionForgetsFailedStatements(t *testing.T) {
 		must(t, DBInTx(context.Background(), &d, nil, func(tx Tx) error { return prepared(&tx) }))
 	}
 	for name, run := range map[string]func(cache *StmtCache, db *sql.DB, tc *TxStmtCache) error{
-		"Exec": func(_ *StmtCache, _ *sql.DB, tc *TxStmtCache) error { return prepared(&Tx{tc: tc}) },
+		"Exec": func(_ *StmtCache, _ *sql.DB, tc *TxStmtCache) error {
+			drv.failOn("none", nil)
+			if err := prepared(&Tx{tc: tc}); err != nil {
+				return err
+			}
+			if n := len(tc.stmts().byBase); n != 1 {
+				t.Errorf("%d statement handles after a prepared statement, want 1", n)
+			}
+			drv.failOn("stmt", pgUnique)
+			return prepared(&Tx{tc: tc})
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			must(t, DBInTx(context.Background(), &d, nil, func(tx Tx) error {
-				drv.failOn("stmt", pgUnique)
 				if err := TxInTx(context.Background(), &tx, func(in Tx) error { return run(d.cache, sqlDB, in.tc) }); !errors.Is(err, pgUnique) {
 					t.Errorf("nested: %v", err)
 				}
@@ -1083,4 +1129,40 @@ func TestNestedTransactionForgetsFailedStatements(t *testing.T) {
 			}))
 		})
 	}
+}
+
+// A transaction keeps nothing of a statement it bound under a context that had ended: neither the handle, which
+// may carry the context's error for good, nor its hold on the prepared statement.
+func TestStatementBoundUnderAnEndedContext(t *testing.T) {
+	t.Parallel()
+	sqlDB := sql.OpenDB(&logDriver{})
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	d := OpenDB(sqlDB, []CacheOption{WithPrepared(true)})
+	t.Cleanup(func() { _ = DBClose(&d) })
+	var ms *ManagedStmt
+	for range 8 { // until the cache prepares it
+		must(t, DBInTx(context.Background(), &d, nil, func(tx Tx) error {
+			_, err := d.cache.Exec(context.Background(), sqlDB, tx.tc, true, MakeVariantKey(7, 0, 0, 0), 7, 0, 0, nil, DialectDollar, stepDesc, &RenderInput{})
+			for held := range tx.tc.byBase {
+				ms = held
+			}
+			return err
+		}))
+	}
+	if ms == nil {
+		t.Fatal("the statement was never prepared")
+	}
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	must(t, DBInTx(context.Background(), &d, nil, func(tx Tx) error {
+		for range 3 {
+			if _, err := tx.tc.StmtFromManaged(canceled, ms); err != nil {
+				return err
+			}
+		}
+		if held, kept := len(tx.tc.state.heldMS), len(tx.tc.byBase); held != 0 || kept != 0 {
+			t.Errorf("the transaction holds %d statements and %d handles", held, kept)
+		}
+		return nil
+	}))
 }

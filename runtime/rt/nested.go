@@ -223,9 +223,10 @@ func abortedBy(f *TxFailedError, err error) error {
 	switch {
 	case err == nil:
 		return f
-	case errors.Is(err, ErrTxAborted):
-		return err
 	case errors.Is(err, f.Cause):
+		if errors.Is(err, ErrTxAborted) {
+			return err
+		}
 		return &TxFailedError{Cause: err, Aborted: true}
 	}
 	return &TxFailedError{Cause: fmt.Errorf("%w; the nested transaction returned: %w", f.Cause, err), Aborted: true}
@@ -340,7 +341,11 @@ func (tc *TxStmtCache) materialize(ctx context.Context) error {
 	tree := tc.scope.root().tree.Load()
 	tree.mu.Lock()
 	defer tree.mu.Unlock()
-	return tc.scope.establish(ctx, tc.tx)
+	err := tc.scope.establish(ctx, tc.tx)
+	if err != nil && errors.Is(err, ctx.Err()) {
+		tc.scope.fail(err, false) // like any canceled statement, it dooms the level it was issued in
+	}
+	return err
 }
 
 // establish is materialize with the lock of the transaction's savepoints held.
@@ -355,8 +360,7 @@ func (s *txScope) establish(ctx context.Context, tx *sql.Tx) error {
 	if f := root.failure.Load(); f != nil {
 		return f
 	}
-	if err := ctx.Err(); err != nil { // nothing is sent; like any canceled statement, it dooms the level
-		s.fail(err, false)
+	if err := ctx.Err(); err != nil { // nothing is sent
 		return err
 	}
 	if up.point().owedN >= maxOwed {
