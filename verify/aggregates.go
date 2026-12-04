@@ -37,13 +37,19 @@ func (c *checker) calls(ctx context.Context, st *plan.Statement) error {
 // aggregate looks call up in pg_proc: in its schema, or in the schemas of the search path.
 func (e *pgEngine) aggregate(ctx context.Context, call plan.Call) (string, string, error) {
 	var found string
-	err := e.conn.QueryRow(ctx, `SELECT n.nspname::text || '.' || p.proname::text
+	// takes_row: the types a row can be passed as: row types, some pseudo-types and the domains over them
+	err := e.conn.QueryRow(ctx, `WITH RECURSIVE takes_row (oid) AS (
+			SELECT oid FROM pg_catalog.pg_type
+			WHERE typtype = 'c' OR typname IN ('record', 'any', 'anyelement', 'anynonarray', 'anycompatible', 'anycompatiblenonarray')
+			UNION
+			SELECT d.oid FROM pg_catalog.pg_type d JOIN takes_row b ON d.typbasetype = b.oid WHERE d.typtype = 'd'
+		)
+		SELECT n.nspname::text || '.' || p.proname::text
 		FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
 		WHERE p.proname = $1 AND p.prokind = 'a'
 		AND CASE WHEN $2 IN ('', '?') THEN n.nspname = ANY(current_schemas(true)) ELSE n.nspname = $2 END
 		-- x.name can call a user's aggregate of one argument that takes a row (the built-ins are the generator's)
-		AND (NOT $3 OR n.nspname <> 'pg_catalog' AND p.pronargs = 1 AND EXISTS (SELECT 1 FROM pg_catalog.pg_type t
-			WHERE t.oid = p.proargtypes[0] AND (t.typtype = 'c' OR t.typname IN ('record', 'any', 'anyelement', 'anynonarray', 'anycompatible', 'anycompatiblenonarray'))))
+		AND (NOT $3 OR n.nspname <> 'pg_catalog' AND p.pronargs = 1 AND p.proargtypes[0] IN (SELECT oid FROM takes_row))
 		ORDER BY 1 LIMIT 1`, call.Name, call.Schema, call.Attribute).Scan(&found)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", "", nil

@@ -33,6 +33,7 @@ type sqlFunc struct {
 	key    string // as scalar_functions: lists it: unquoted words in lower case, quoted ones as written
 	schema string // unquoted; "" when unqualified (PostgreSQL's pg_catalog counts as unqualified)
 	name   string // unquoted
+	quoted bool   // the name is a quoted identifier
 }
 
 // isNameTok: a word (which in the MySQL family may start with a digit) or a quoted identifier.
@@ -43,6 +44,9 @@ func isDotTok(t dtok) bool { return t.kind == dtOp && t.text == "." }
 // unquoteName returns the identifier a name token stands for.
 func unquoteName(t dtok, dialect string) string {
 	s := t.text
+	if t.kind == dtWord && dialect == "postgres" {
+		s = lowerASCII(t.raw) // PostgreSQL folds only the ASCII letters of an unquoted name
+	}
 	if t.kind == dtName && len(s) >= 2 {
 		q := s[len(s)-1:]
 		s = strings.ReplaceAll(s[1:len(s)-1], q+q, q)
@@ -53,13 +57,24 @@ func unquoteName(t dtok, dialect string) string {
 	return s
 }
 
+// lowerASCII lowercases the ASCII letters of s only.
+func lowerASCII(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 'A' && r <= 'Z' {
+			return r + 'a' - 'A'
+		}
+		return r
+	}, s)
+}
+
 // funcName builds the sqlFunc of the name tokens parts ([schema .] name, the dots left out).
 func funcName(parts []dtok, dialect string) sqlFunc {
 	texts := make([]string, len(parts))
 	for i, p := range parts {
 		texts[i] = p.text
 	}
-	f := sqlFunc{key: strings.Join(texts, "."), name: unquoteName(parts[len(parts)-1], dialect)}
+	last := parts[len(parts)-1]
+	f := sqlFunc{key: strings.Join(texts, "."), name: unquoteName(last, dialect), quoted: last.kind == dtName}
 	if len(parts) > 1 {
 		f.schema = unquoteName(parts[len(parts)-2], dialect) // of database.schema.name, the schema
 		if f.schema == "pg_catalog" && (dialect == "postgres" || dialect == "cockroachdb" || dialect == "") {
@@ -74,7 +89,7 @@ func (f sqlFunc) isAggregate(dialect string) bool {
 }
 
 func (f sqlFunc) isScalar(dialect string) bool {
-	return f.schema == "" && sqlfunc.IsScalar(dialect, f.name)
+	return f.schema == "" && !f.quoted && sqlfunc.IsScalar(dialect, f.name)
 }
 
 // parseFuncName reads one entry of scalar_functions: ([schema.]name, quoted as in the SQL).
@@ -178,15 +193,41 @@ func (w *callCheck) startsExpression(i int) bool {
 	switch p := w.toks[i-1]; p.kind {
 	case dtOpen, dtComma:
 		return true
+	case dtClose:
+		return w.closesDistinctOn(i - 1)
 	case dtOp:
 		return p.text != "." && !strings.HasSuffix(p.text, "]")
 	case dtWord:
-		if p.text == "not" {
+		switch p.text {
+		case "select", "all", "case", "when", "then", "else", "and", "or":
+			return true
+		case "not":
 			return w.startsExpression(i - 1)
+		case "distinct", "from", "in", "where", "on", "having", "limit":
+			return w.keyword(i-1, p.text) // IS DISTINCT FROM, ...; t.from is a column
+		case "for", "placing", "offset": // on the MySQL family a column, or FOR JOIN of an index hint
+			return w.postgres() && w.keyword(i-1, p.text)
+		case "like", "ilike", "similar", "between", "escape": // an operator where an operand precedes it, else a column
+			return w.keyword(i-1, p.text) && !w.startsExpression(i-1)
+		case "to":
+			return w.word(i-2, "similar")
+		case "symmetric", "asymmetric":
+			return w.word(i-2, "between")
+		case "zone":
+			return w.word(i-2, "time") && w.word(i-3, "at")
+		case "by":
+			return w.word(i-2, "order") || w.word(i-2, "group") || w.word(i-2, "partition")
+		case "both", "leading", "trailing": // of trim(
+			return i >= 2 && w.toks[i-2].kind == dtOpen
 		}
-		return p.text == "select" || p.text == "all" || p.text == "case" || p.text == "when" || p.text == "then" || p.text == "else" || p.text == "and" || p.text == "or"
 	}
 	return false
+}
+
+// closesDistinctOn reports whether toks[i], a closing parenthesis, ends DISTINCT ON (...): an expression follows.
+func (w *callCheck) closesDistinctOn(i int) bool {
+	open := w.match[i]
+	return w.word(open-1, "on") && w.word(open-2, "distinct")
 }
 
 // isTypeName reports whether the name starting at toks[i] is a type (after "::" or AS, as in CAST).
@@ -220,7 +261,7 @@ func (w *callCheck) funcAt(open int) (sqlFunc, bool) {
 		return sqlFunc{}, false
 	case w.isTypeName(first):
 		return sqlFunc{}, false
-	case first > 0 && w.toks[first-1].kind == dtClose:
+	case first > 0 && w.toks[first-1].kind == dtClose && !w.closesDistinctOn(first-1):
 		return sqlFunc{}, false // an alias without AS and its column list, (...) v(a, b), or a clause: f(x) filter (
 	}
 	if e := w.match[open] + 1; w.word(e, "as") {

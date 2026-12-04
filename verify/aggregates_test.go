@@ -55,7 +55,7 @@ statements:
 }
 
 // userFunctionsDDL creates, per dialect, a user aggregate (where SQL can) and a user scalar function.
-var userFunctionsDDL = map[string]struct{ aggregate, scalar, shadow, row []string }{
+var userFunctionsDDL = map[string]struct{ aggregate, scalar, shadow, row, domain []string }{
 	"postgres": {
 		aggregate: []string{"DROP AGGREGATE IF EXISTS vf_total(bigint)", "CREATE AGGREGATE vf_total(bigint) (sfunc = int8pl, stype = bigint, initcond = '0')"},
 		scalar:    []string{"CREATE OR REPLACE FUNCTION vf_twice(x bigint) RETURNS bigint LANGUAGE sql AS 'SELECT 2 * x'"},
@@ -63,6 +63,10 @@ var userFunctionsDDL = map[string]struct{ aggregate, scalar, shadow, row []strin
 		// an aggregate over a row of vf_t, which vf_t.vf_rows calls
 		row: []string{"CREATE OR REPLACE FUNCTION vf_row(s bigint, r vf_t) RETURNS bigint LANGUAGE sql AS 'SELECT s + r.n'",
 			"DROP AGGREGATE IF EXISTS vf_rows(vf_t)", "CREATE AGGREGATE vf_rows(vf_t) (sfunc = vf_row, stype = bigint, initcond = '0')"},
+		// an aggregate over a domain of a domain of the row of vf_t, which vf_t.vf_domrows calls too
+		domain: []string{"CREATE DOMAIN vf_dom AS vf_t", "CREATE DOMAIN vf_dom2 AS vf_dom",
+			"CREATE FUNCTION vf_domrow(s bigint, r vf_dom2) RETURNS bigint LANGUAGE sql AS 'SELECT s + (r).n'",
+			"CREATE AGGREGATE vf_domrows(vf_dom2) (sfunc = vf_domrow, stype = bigint, initcond = '0')"},
 	},
 	"mariadb": {
 		aggregate: []string{"DROP FUNCTION IF EXISTS vf_total", `CREATE AGGREGATE FUNCTION vf_total(x BIGINT) RETURNS BIGINT
@@ -136,15 +140,15 @@ func TestCheckUserAggregates(t *testing.T) {
 			return
 		}
 		table(t, db, "vf_t", "CREATE TABLE vf_t (id BIGINT PRIMARY KEY, n BIGINT NOT NULL, b BOOLEAN NOT NULL)")
-		for _, q := range slices.Concat(ddl.aggregate, ddl.scalar, ddl.shadow, ddl.row) {
-			exec(t, db, q)
-		}
+		// registered first: what depends on vf_t would keep it, also after a setup that failed half way
 		t.Cleanup(func() {
 			drop := []string{"DROP FUNCTION IF EXISTS vf_twice"}
 			switch e.dialect {
 			case "postgres":
 				drop = append(drop, "DROP AGGREGATE IF EXISTS vf_total(bigint)", "DROP AGGREGATE IF EXISTS abs(boolean)",
-					"DROP AGGREGATE IF EXISTS vf_rows(vf_t)", "DROP FUNCTION IF EXISTS vf_row(bigint, vf_t)")
+					"DROP AGGREGATE IF EXISTS vf_rows(vf_t)", "DROP FUNCTION IF EXISTS vf_row(bigint, vf_t)",
+					// CASCADE takes the function and aggregate over the domains along
+					"DROP DOMAIN IF EXISTS vf_dom2 CASCADE", "DROP DOMAIN IF EXISTS vf_dom CASCADE")
 			case "mariadb":
 				drop = append(drop, "DROP FUNCTION IF EXISTS vf_total")
 			}
@@ -152,6 +156,9 @@ func TestCheckUserAggregates(t *testing.T) {
 				_, _ = db.Exec(q)
 			}
 		})
+		for _, q := range slices.Concat(ddl.aggregate, ddl.scalar, ddl.shadow, ddl.row, ddl.domain) {
+			exec(t, db, q)
+		}
 		stmts := `package: p
 dialect: %s
 statements:
@@ -185,6 +192,13 @@ statements:
     sql: SELECT vf_t.n AS v:int64 FROM vf_t WHERE vf_t.id IN (:ids:[]int64)
 `
 			want["Attribute"] = Warning
+		}
+		if ddl.domain != nil {
+			stmts += `  - name: Domain
+    kind: many
+    sql: SELECT vf_t.vf_domrows AS v:int64 FROM vf_t WHERE vf_t.id IN (:ids:[]int64)
+`
+			want["Domain"] = Warning
 		}
 		cfg := filepath.Join(t.TempDir(), "sqlgen.yaml")
 		if err := os.WriteFile(cfg, fmt.Appendf(nil, stmts, e.dialect), 0o644); err != nil {

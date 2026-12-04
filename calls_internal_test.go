@@ -194,11 +194,45 @@ func TestChunkingCallsFailClosed(t *testing.T) {
 		{"mysql", "(SELECT max(b.v) FROM u JOIN LATERAL (SELECT 1 AS v) b) AS s:int64", ""},
 		{"postgres", `(SELECT t.U&"\0063ount") AS s:int64`, `it has a U&"..." identifier`},
 
+		// an operand follows a multi-word operator or a clause keyword: like( there is a call
+		{"postgres", "0 IS DISTINCT FROM like(n) AS s:bool", "calls like()"},
+		{"postgres", "0 IS NOT DISTINCT FROM like(n) AS s:bool", "calls like()"},
+		{"postgres", "n LIKE like(n) AS s:bool", "calls like()"},
+		{"postgres", "n NOT ILIKE like(n) AS s:bool", "calls like()"},
+		{"postgres", "n SIMILAR TO like(n) AS s:bool", "calls like()"},
+		{"postgres", "n NOT SIMILAR TO 'a' ESCAPE like(n) AS s:bool", "calls like()"},
+		{"postgres", "n BETWEEN like(n) AND 2 AS s:bool", "calls like()"},
+		{"postgres", "n NOT BETWEEN SYMMETRIC like(n) AND 2 AS s:bool", "calls like()"},
+		{"postgres", "n BETWEEN ASYMMETRIC like(n) AND 2 AS s:bool", "calls like()"},
+		{"postgres", "at AT TIME ZONE like(n) AS s:string", "calls like()"},
+		{"postgres", "substring(a FROM like(n)) AS s:string", "calls like()"},
+		{"postgres", "substring(a FROM 1 FOR like(n)) AS s:string", "calls like()"},
+		{"postgres", "substring(a SIMILAR like(n) ESCAPE '#') AS s:string", "calls like()"},
+		{"postgres", "overlay(a PLACING like(n) FROM 1) AS s:string", "calls like()"},
+		{"postgres", "position(a IN like(n)) AS s:int64", "calls like()"},
+		{"postgres", "trim(BOTH like(n) FROM a) AS s:string", "calls like()"},
+		{"postgres", "(SELECT DISTINCT like(t.n) FROM u) AS s:int64", "calls like()"},
+		{"postgres", "(SELECT DISTINCT ON (u.a) like(t.n) FROM u) AS s:int64", "calls like()"},
+		{"postgres", "(SELECT DISTINCT ON (u.a) sum(t.n) FROM u) AS s:int64", "aggregate function sum()"},
+		{"postgres", "(SELECT 1 FROM u WHERE like(t.n) > 0) AS s:int64", "calls like()"},
+		{"postgres", "(SELECT 1 FROM u JOIN w ON like(t.n) > 0) AS s:int64", "calls like()"},
+		{"postgres", "(SELECT 1 FROM u GROUP BY u.a HAVING like(t.n) > 0) AS s:int64", "calls like()"},
+		{"postgres", "(SELECT 1 FROM u ORDER BY like(t.n)) AS s:int64", "calls like()"},
+		{"postgres", "(SELECT 1 FROM u LIMIT like(t.n)) AS s:int64", "calls like()"},
+		{"postgres", "(SELECT 1 FROM u OFFSET like(t.n)) AS s:int64", "calls like()"},
+		// and where an operand precedes it, like stays the operator
+		{"postgres", "0 IS DISTINCT FROM n AND n LIKE ('x') AS s:bool", ""},
+		{"postgres", "t.from LIKE ('x') AS a:bool, u.zone LIKE ('x') AS b:bool, escape LIKE ('x') AS c:bool, between NOT LIKE ('x') AS d:bool", ""},
+		{"postgres", "(SELECT 1 FROM u WHERE u.a LIKE ('x') AND u.b NOT ILIKE ('y') ORDER BY u.a LIKE ('z')) AS s:int64", ""},
+
 		// legitimate select lists stay chunkable
 		{"postgres", "id:int64", ""},
 		{"postgres", "lower(coalesce(name, '')) AS s:string", ""},
 		{"postgres", "pg_catalog.lower(name) AS s:string", ""},
-		{"postgres", `"lower"(name) AS s:string`, ""},
+		{"postgres", `"lower"(name) AS s:string`, `calls "lower"()`},
+		{"postgres", `pg_catalog."lower"(name) AS s:string`, `calls pg_catalog."lower"()`},
+		{"mysql", "`lower`(name) AS s:string", "calls `lower`()"},
+		{"postgres", `"pg_catalog".lower(name) AS s:string`, ""},
 		{"postgres", "CAST(n AS numeric(10, 2)) AS a:string, n::varchar(3) AS b:string, n::character varying(3) AS c:string, n::pg_catalog.varchar(3) AS d:string", ""},
 		{"postgres", "CASE WHEN n IN (1, 2) THEN (a) ELSE (b) END AS s:int64", ""},
 		{"postgres", "a AND (b OR NOT (c)) AS s:bool, n = ANY (arr) AS t:bool, at AT TIME ZONE ('UTC') AS u:string", ""},
@@ -322,6 +356,29 @@ func TestRecordedCalls(t *testing.T) {
 	}
 }
 
+// TestCallNamesFoldAsTheEngine: the names sqlgen-verify looks up are the catalog's. PostgreSQL folds only the
+// ASCII letters of an unquoted name, CockroachDB every letter.
+func TestCallNamesFoldAsTheEngine(t *testing.T) {
+	for _, tc := range []struct{ dialect, schema, fn, column string }{
+		{"postgres", "Éapp", "Étotal", "Érow"},
+		{"cockroachdb", "éapp", "étotal", "érow"},
+	} {
+		cs, err := compileCalls(t, tc.dialect, "SELECT ÉAPP.ÉTotal(n) AS a:int64, t.ÉRow AS b:int64 FROM t WHERE id IN (:ids:[]int64)", "Éapp.Étotal")
+		if err != nil || !cs.Decomposable {
+			t.Fatalf("%s: %v %+v", tc.dialect, err, cs)
+		}
+		want := []plan.Call{{Schema: tc.schema, Name: tc.fn, Written: "éapp.étotal", Declared: true}, {Name: tc.column, Written: "t.ÉRow", Attribute: true}}
+		if !slices.Equal(cs.ChunkCalls, want) {
+			t.Errorf("%s:\n got %+v\nwant %+v", tc.dialect, cs.ChunkCalls, want)
+		}
+	}
+	// U+212A (the Kelvin sign) is a letter of its own to PostgreSQL, not a k: this is not make_date
+	cs, err := compileCalls(t, "postgres", "SELECT ma\u212ae_date(n, 1, 1) AS d:string FROM t WHERE id IN (:ids:[]int64)")
+	if err != nil || cs.Decomposable {
+		t.Errorf("a name that only Unicode folding makes built-in: %v %+v", err, cs)
+	}
+}
+
 func TestScalarFunctionsDeclaration(t *testing.T) {
 	const sql = `SELECT app.slug(name) AS a:string, "MyFn"(n) AS b:int64, lower(zz(n)) AS c:string, (SELECT zz2(t.n)) AS d:int64 FROM t WHERE id IN (:ids:[]int64)`
 	cs, err := compileCalls(t, "postgres", sql, "App.Slug", `"MyFn"`, "zz", "zz2")
@@ -341,6 +398,9 @@ func TestScalarFunctionsDeclaration(t *testing.T) {
 	}
 
 	const tail = " FROM t WHERE id IN (:ids:[]int64)"
+	if cs, err := compileCalls(t, "postgres", `SELECT "lower"(n) AS s:string`+tail, `"lower"`); err != nil || !cs.Decomposable {
+		t.Errorf("a quoted name of a built-in can be declared: %v %+v", err, cs)
+	}
 	for _, tc := range []struct {
 		sql     string
 		entries []string
