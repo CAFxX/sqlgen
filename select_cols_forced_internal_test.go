@@ -89,7 +89,7 @@ statements:
       HAVING SUM(score) > :min:int64
       ORDER BY total DESC
 `
-	p, err := planFromYAML([]byte(cfg))
+	p, err := planFromYAML("", []byte(cfg))
 	if err != nil {
 		t.Fatal(err)
 	}

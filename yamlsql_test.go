@@ -10,7 +10,7 @@ import (
 func TestYAMLSQLScalarsThatLoseText(t *testing.T) {
 	const head = "package: p\ndialect: mysql\nstatements:\n"
 	for _, c := range []struct{ name, stmts, err string }{
-		{"trailing comment", "  - name: D\n    kind: exec\n    sql: DELETE FROM t WHERE a = :a:int64 #AND id = :id:int64\n", `line 6 (of "D") is followed by "#AND`},
+		{"trailing comment", "  - name: D\n    kind: exec\n    sql: DELETE FROM t WHERE a = :a:int64 #AND id = :id:int64\n", `sqlgen: line 6: statement D: the sql: value (of "D") is followed by "#AND`},
 		{"plain over two lines", "  - name: D\n    kind: exec\n    sql: DELETE FROM t -- x\n      WHERE a = :a:int64\n", "plain scalar over several lines"},
 		{"folded", "  - name: D\n    kind: exec\n    sql: >\n      DELETE FROM t -- x\n      WHERE a = :a:int64\n", "folded block scalar"},
 		{"double quoted over two lines", "  - name: D\n    kind: exec\n    sql: \"DELETE FROM t -- x\n      WHERE a = :a:int64\"\n", "quoted scalar over several lines"},

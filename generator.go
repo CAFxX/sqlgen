@@ -18,8 +18,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/CAFxX/sqlgen/internal/plan"
 	"github.com/CAFxX/sqlgen/runtime/rt"
-	"go.yaml.in/yaml/v3"
 )
 
 // QueryKind specifies the execution and return cardinality of a SQL statement.
@@ -68,6 +68,12 @@ type StatementSpec struct {
 	// its optional blocks (or of a composed query) are absent (see checkWrites). It is an error on a statement
 	// that does not need it.
 	AllowUnfiltered bool `yaml:"allow_unfiltered"`
+	// ScalarFunctions names the functions ([schema.]name, as the SQL calls them) that the statement's select
+	// list calls and that sqlgen cannot know about, user functions above all, declaring that none of them is
+	// an aggregate: without it such a statement is never split into chunks (a collection too large for one
+	// statement is then an error). sqlgen-verify checks the declaration against the database's catalog. An
+	// entry the statement does not need is an error.
+	ScalarFunctions []string `yaml:"scalar_functions"`
 	// Conds are the conditions of the statement's rows that pipelines can branch on (see CondSpec). They are
 	// generated as the methods of <Name>Conds, the only way application code expresses a condition over a column.
 	Conds []CondSpec `yaml:"conds"`
@@ -110,6 +116,8 @@ type Config struct {
 	ExtraImports []string        `yaml:"extra_imports"`
 	Dialect      string          `yaml:"dialect"`
 	Statements   []StatementSpec `yaml:"statements"`
+
+	src *configSource // where ParseYAML read it, for error messages; nil for a Config built in Go
 }
 
 // colList formats output columns as "Field GoType, ..." for diagnostics.
@@ -126,46 +134,21 @@ var removedYAMLKeys = map[string]string{
 	"params_struct": "args: struct",
 }
 
-var unknownFieldRE = regexp.MustCompile(`field (\w+) not found in type`)
-
-// removedKeyHints returns a hint for every removed key the strict decoder reported as unknown, or "".
-func removedKeyHints(msg string) string {
-	var hints []string
-	seen := map[string]bool{}
-	for _, m := range unknownFieldRE.FindAllStringSubmatch(msg, -1) {
-		if repl, ok := removedYAMLKeys[m[1]]; ok && !seen[m[1]] {
-			seen[m[1]] = true
-			hints = append(hints, fmt.Sprintf("%s was removed: use %s", m[1], repl))
-		}
-	}
-	if len(hints) == 0 {
-		return ""
-	}
-	return " (" + strings.Join(hints, "; ") + ")"
+// ParseYAML strictly decodes a sqlgen YAML configuration using KnownFields(true). Its errors, and those
+// of Generate on the returned Config, name the line of the offending key; use ParseYAMLFile to have them name
+// the file too.
+func ParseYAML(data []byte) (Config, error) {
+	return parseConfig("", data)
 }
 
-// ParseYAML strictly decodes a sqlgen YAML configuration using KnownFields(true).
-func ParseYAML(data []byte) (Config, error) {
-	if len(bytes.TrimSpace(data)) == 0 {
-		return Config{}, errors.New("sqlgen: empty YAML configuration")
+// ParseYAMLFile is ParseYAML of the file at path, which its errors and those of Generate on the returned
+// Config name: "path:line: message".
+func ParseYAMLFile(path string) (Config, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return Config{}, fmt.Errorf("sqlgen: read %s: %w", path, err)
 	}
-	dec := yaml.NewDecoder(bytes.NewReader(data))
-	dec.KnownFields(true)
-	var cfg Config
-	if err := dec.Decode(&cfg); err != nil {
-		return Config{}, fmt.Errorf("sqlgen: parse YAML: %w%s", err, removedKeyHints(err.Error()))
-	}
-	var trailing any
-	if err := dec.Decode(&trailing); err != io.EOF {
-		if err == nil {
-			return Config{}, errors.New("sqlgen: trailing YAML document is not allowed")
-		}
-		return Config{}, fmt.Errorf("sqlgen: trailing YAML content: %w", err)
-	}
-	if err := checkSQLScalars(data); err != nil {
-		return Config{}, err
-	}
-	return cfg, nil
+	return parseConfig(path, data)
 }
 
 // GenerateFromYAML parses YAML configuration bytes and generates formatted Go source code.
@@ -307,7 +290,11 @@ func OutputPath(cfgPath string, cfg Config, outOverride string) (string, error) 
 	// A configuration written on Windows says `out: gen\x.go`; where the separator is a slash that would
 	// silently create a file whose name contains a backslash instead of a file in a directory.
 	if filepath.Separator == '/' && strings.Contains(outPath, "\\") {
-		return "", fmt.Errorf("sqlgen: output path %q contains a backslash; write paths with forward slashes", outPath)
+		err := fmt.Errorf("sqlgen: output path %q contains a backslash; write paths with forward slashes", outPath)
+		if outOverride == "" {
+			return "", cfg.src.locate(cfg, at(err, "out"))
+		}
+		return "", err
 	}
 	if !filepath.IsAbs(outPath) && outOverride == "" {
 		outPath = filepath.Join(filepath.Dir(cfgPath), outPath)
@@ -317,23 +304,22 @@ func OutputPath(cfgPath string, cfg Config, outOverride string) (string, error) 
 
 // GenerateFromYAMLFile reads a YAML file from cfgPath, generates Go source code, and writes it atomically.
 func GenerateFromYAMLFile(cfgPath, outOverride string) error {
-	data, err := os.ReadFile(cfgPath)
+	cfg, err := ParseYAMLFile(cfgPath)
 	if err != nil {
-		return fmt.Errorf("sqlgen: read %s: %w", cfgPath, err)
-	}
-	cfg, err := ParseYAML(data)
-	if err != nil {
-		return fmt.Errorf("%w (in %s)", err, cfgPath)
+		return err
 	}
 	src, err := Generate(cfg)
 	if err != nil {
-		return fmt.Errorf("%w (in %s)", err, cfgPath)
+		return err
 	}
 	outPath, err := OutputPath(cfgPath, cfg, outOverride)
 	if err != nil {
 		return err
 	}
 	if err := checkOverwritable(outPath, cfgPath); err != nil {
+		if outOverride == "" {
+			return cfg.src.locate(cfg, at(err, "out"))
+		}
 		return err
 	}
 	return WriteFileAtomic(outPath, src)
@@ -749,6 +735,11 @@ type compiledStmt struct {
 	// of the per-chunk results (see decomposable). A non-decomposable one never chunks: a collection that
 	// does not fit one statement is runtime.ErrCollectionTooLarge, and it has no Stream form.
 	Decomposable bool
+	// RefusedCall: NotDecomposableWhy is a call of the select list, which the generated method says.
+	RefusedCall bool
+	// ChunkCalls are the function calls of a decomposable SELECT's select list, for sqlgen-verify.
+	ChunkCalls []plan.Call
+	dialect    string // the dialect: key
 	// NotDecomposableWhy is the reason a CanBatch statement is not decomposable (for diagnostics/docs).
 	NotDecomposableWhy string
 	BatchParamIdx      int
@@ -1941,7 +1932,7 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 						}
 					} else if p.inProjection && projectionTerminators[low] &&
 						!(low == "from" && p.prevWordLow == "distinct") && // IS [NOT] DISTINCT FROM
-						!(tokenStart > 0 && span[tokenStart-1] == '.') { // t.limit, t.offset, ...
+						!(tokenStart > 0 && strings.IndexByte(".@$", span[tokenStart-1]) >= 0) { // t.limit, @from, $where
 						endProjection()
 					}
 				}
@@ -2214,40 +2205,40 @@ func (cs *compiledStmt) docComment(lead string) string {
 
 func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledStmt, error) {
 	if !isValidGoIdent(spec.Name) {
-		return nil, fmt.Errorf("sqlgen: invalid statement name %q", spec.Name)
+		return nil, at(fmt.Errorf("sqlgen: invalid statement name %q", spec.Name), "name")
 	}
 	if first, _ := utf8.DecodeRuneInString(spec.Name); !unicode.IsUpper(first) {
-		return nil, fmt.Errorf("sqlgen: statement name %q must be an exported Go identifier (start with an upper-case letter), e.g. %q", spec.Name, strings.ToUpper(spec.Name[:1])+spec.Name[1:])
+		return nil, at(fmt.Errorf("sqlgen: statement name %q must be an exported Go identifier (start with an upper-case letter), e.g. %q", spec.Name, strings.ToUpper(spec.Name[:1])+spec.Name[1:]), "name")
 	}
 	if reservedStatementNames[spec.Name] {
-		return nil, fmt.Errorf("statement name %q collides with a method generated on *Queries / *Pipeline; rename it", spec.Name)
+		return nil, at(fmt.Errorf("statement name %q collides with a method generated on *Queries / *Pipeline; rename it", spec.Name), "name")
 	}
 	kind := spec.Kind
 	switch kind {
 	case KindExec, KindOne, KindMany, KindSubquery:
 	default:
-		return nil, fmt.Errorf("statement %s: invalid kind %q (must be exec, one, many, or subquery)", spec.Name, spec.Kind)
+		return nil, at(fmt.Errorf("statement %s: invalid kind %q (must be exec, one, many, or subquery)", spec.Name, spec.Kind), "kind")
 	}
 	if spec.ResultType != "" {
 		if kind == KindExec || kind == KindSubquery {
-			return nil, fmt.Errorf("statement %s: result_type %q is not allowed on kind %q", spec.Name, spec.ResultType, kind)
+			return nil, at(fmt.Errorf("statement %s: result_type %q is not allowed on kind %q", spec.Name, spec.ResultType, kind), "result_type")
 		}
 		if !isValidGoIdent(spec.ResultType) {
-			return nil, fmt.Errorf("statement %s: invalid result_type identifier %q", spec.Name, spec.ResultType)
+			return nil, at(fmt.Errorf("statement %s: invalid result_type identifier %q", spec.Name, spec.ResultType), "result_type")
 		}
 		if types.Universe.Lookup(spec.ResultType) != nil {
-			return nil, fmt.Errorf("statement %s: result_type %q is a predeclared Go identifier; result_type names the generated row struct, so pick another name (a statement with a single output column and no result_type returns that column's value directly)", spec.Name, spec.ResultType)
+			return nil, at(fmt.Errorf("statement %s: result_type %q is a predeclared Go identifier; result_type names the generated row struct, so pick another name (a statement with a single output column and no result_type returns that column's value directly)", spec.Name, spec.ResultType), "result_type")
 		}
 		if !token.IsExported(spec.ResultType) {
-			return nil, fmt.Errorf("statement %s: result_type %q must be an exported Go identifier (start with an upper-case letter): the generated file declares unexported names of its own", spec.Name, spec.ResultType)
+			return nil, at(fmt.Errorf("statement %s: result_type %q must be an exported Go identifier (start with an upper-case letter): the generated file declares unexported names of its own", spec.Name, spec.ResultType), "result_type")
 		}
 		if reservedTypeNames[spec.ResultType] {
-			return nil, fmt.Errorf("statement %s: result_type %q collides with a type or function declared in every generated file; rename it", spec.Name, spec.ResultType)
+			return nil, at(fmt.Errorf("statement %s: result_type %q collides with a type or function declared in every generated file; rename it", spec.Name, spec.ResultType), "result_type")
 		}
 	}
 	trimmedSQL := strings.TrimSpace(spec.SQL)
 	if trimmedSQL == "" {
-		return nil, fmt.Errorf("statement %s: SQL is empty", spec.Name)
+		return nil, at(fmt.Errorf("statement %s: SQL is empty", spec.Name), "sql")
 	}
 
 	cs := &compiledStmt{
@@ -2258,6 +2249,7 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 		Kind:           kind,
 		BatchParamIdx:  -1,
 		ValuesParamIdx: -1,
+		dialect:        sd.family,
 	}
 
 	parser := &stmtParser{
@@ -2270,7 +2262,7 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 	}
 
 	if err := parser.scanSpan(trimmedSQL, &cs.Root, true); err != nil {
-		return nil, err
+		return nil, at(err, "sql")
 	}
 	if parser.selDistinct || parser.compound {
 		// A condition column would change which rows a DISTINCT keeps, and only the first SELECT of a
@@ -2287,14 +2279,14 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 	}
 
 	if kind == KindExec && len(cs.Cols) > 0 {
-		return nil, fmt.Errorf("statement %s: kind \"exec\" cannot declare output columns (use \"one\" or \"many\" for RETURNING)", spec.Name)
+		return nil, at(fmt.Errorf("statement %s: kind \"exec\" cannot declare output columns (use \"one\" or \"many\" for RETURNING)", spec.Name), "kind")
 	}
 	if (kind == KindOne || kind == KindMany) && len(cs.Cols) == 0 {
-		return nil, fmt.Errorf("statement %s: kind %q requires at least one output column", spec.Name, kind)
+		return nil, at(fmt.Errorf("statement %s: kind %q requires at least one output column", spec.Name, kind), "sql")
 	}
 
 	if cs.HasSeek && !cs.HasOrder {
-		return nil, fmt.Errorf("statement %s: sqlgen.Seek requires a paired sqlgen.Order(...) directive in the same statement", spec.Name)
+		return nil, at(fmt.Errorf("statement %s: sqlgen.Seek requires a paired sqlgen.Order(...) directive in the same statement", spec.Name), "sql")
 	}
 	if cs.HasOrder {
 		for _, rawRef := range parser.rawOrderCols {
@@ -2318,7 +2310,7 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 						continue
 					}
 					if matchedIdx >= 0 {
-						return nil, fmt.Errorf("statement %s: sqlgen.Order column %q matches the output columns %s and %s; write the expression of the one you mean (for example %s)", spec.Name, rawRef, cs.Cols[matchedIdx].FieldName, col.FieldName, cs.Cols[matchedIdx].SQLExpr)
+						return nil, at(fmt.Errorf("statement %s: sqlgen.Order column %q matches the output columns %s and %s; write the expression of the one you mean (for example %s)", spec.Name, rawRef, cs.Cols[matchedIdx].FieldName, col.FieldName, cs.Cols[matchedIdx].SQLExpr), "sql")
 					}
 					matchedIdx = idx
 				}
@@ -2328,15 +2320,15 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 			}
 			for _, prev := range cs.OrderCols {
 				if prev.ColIdx == matchedIdx {
-					return nil, fmt.Errorf("statement %s: sqlgen.Order lists the column %q twice", spec.Name, rawRef)
+					return nil, at(fmt.Errorf("statement %s: sqlgen.Order lists the column %q twice", spec.Name, rawRef), "sql")
 				}
 			}
 			if matchedIdx < 0 {
-				return nil, fmt.Errorf("statement %s: sqlgen.Order column %q does not match any unconditional SELECT output column", spec.Name, rawRef)
+				return nil, at(fmt.Errorf("statement %s: sqlgen.Order column %q does not match any unconditional SELECT output column", spec.Name, rawRef), "sql")
 			}
 			matchedCol := cs.Cols[matchedIdx]
 			if cs.HasSeek && isNullableGoType(matchedCol.GoType) {
-				return nil, fmt.Errorf("statement %s: nullable sort column %q (%s) cannot be used with sqlgen.Seek; wrap the column in COALESCE(%s, default) AS %s:<non-null-type>", spec.Name, rawRef, matchedCol.GoType, rawRef, matchedCol.RawName)
+				return nil, at(fmt.Errorf("statement %s: nullable sort column %q (%s) cannot be used with sqlgen.Seek; wrap the column in COALESCE(%s, default) AS %s:<non-null-type>", spec.Name, rawRef, matchedCol.GoType, rawRef, matchedCol.RawName), "sql")
 			}
 			cs.OrderCols = append(cs.OrderCols, orderColRef{
 				RawRef:    rawRef,
@@ -2383,13 +2375,13 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 		cs.ForcedCols = cs.forcedColBits()
 	}
 	if err := checkNoUnresolvedParams(spec.Name, &cs.Root, sd.family); err != nil {
-		return nil, err
+		return nil, at(err, "sql")
 	}
 	cs.SortKeys, cs.SortKeyMods = parser.sortKeys()
 	if cs.HasSeek {
 		exprs, err := parser.seekExprs()
 		if err != nil {
-			return nil, err
+			return nil, at(err, "sql")
 		}
 		cs.SeekExprs = exprs
 	}
@@ -2402,7 +2394,7 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 
 	style, err := resolveArgsStyle(spec.Name, spec.Args)
 	if err != nil {
-		return nil, err
+		return nil, at(err, "args")
 	}
 	cs.StructArgs = style == ArgsStruct
 
@@ -2411,7 +2403,7 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 	}
 
 	if err := cs.assignBlockParams(); err != nil {
-		return nil, err
+		return nil, at(err, "sql")
 	}
 
 	// Fields of the generated params structs (the argument of the struct style, the internal value of every
@@ -2427,7 +2419,7 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 	}
 	for _, prm := range cs.Params {
 		if prev, dup := owners[prm.FieldName]; dup {
-			return nil, fmt.Errorf("statement %s: parameter %q maps to Go field %q, which collides with %s; rename it", spec.Name, prm.RawName, prm.FieldName, prev)
+			return nil, at(fmt.Errorf("statement %s: parameter %q maps to Go field %q, which collides with %s; rename it", spec.Name, prm.RawName, prm.FieldName, prev), "sql")
 		}
 		owners[prm.FieldName] = fmt.Sprintf("parameter %q", prm.RawName)
 	}
@@ -2477,9 +2469,11 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 		}
 	}
 
-	if cs.CanBatch {
-		cs.Decomposable, cs.NotDecomposableWhy = decomposable(cs)
-		if !cs.Decomposable {
+	if id != 0 { // 0: the probe statement of a condition, checked with the statement it is declared on
+		if err := checkChunking(cs, spec.ScalarFunctions); err != nil {
+			return nil, at(err, "scalar_functions")
+		}
+		if cs.CanBatch && !cs.Decomposable {
 			cs.CanStream = false
 		}
 	}
@@ -2494,7 +2488,7 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 
 	if id != 0 { // 0: the probe statement of a condition, checked with the statement it is declared on
 		if err := checkRenderedPlaceholders(cs, sd); err != nil {
-			return nil, err
+			return nil, at(err, "sql")
 		}
 	}
 	return cs, nil
@@ -2555,10 +2549,14 @@ func resolveImports(cfg *Config, stmts []*compiledStmt, runtimePkg, rtPkg string
 	hasStream := false
 	hasIter := false
 
-	type usedType struct{ stmt, goType string }
+	type usedType struct {
+		stmt, goType string
+		at           []any // where the type is declared
+		index        int   // the statement
+	}
 	var used []usedType
 
-	for _, s := range stmts {
+	for i, s := range stmts {
 		if s.IsStatic && s.Kind != KindSubquery {
 			hasStatic = true
 		}
@@ -2569,7 +2567,7 @@ func resolveImports(cfg *Config, stmts []*compiledStmt, runtimePkg, rtPkg string
 			hasStream = true
 		}
 		checkType := func(t string) {
-			used = append(used, usedType{s.Name, t})
+			used = append(used, usedType{s.Name, t, []any{"sql"}, i})
 			for prefix, pkg := range autoImportPrefixes {
 				search := t
 				for {
@@ -2608,12 +2606,13 @@ func resolveImports(cfg *Config, stmts []*compiledStmt, runtimePkg, rtPkg string
 		for _, c := range s.Cols {
 			checkType(c.GoType)
 		}
-		for _, cd := range s.Conds {
+		for j, cd := range s.Conds {
 			for _, p := range cd.Params {
 				n := len(used)
 				checkType(p.GoType)
-				for i := n; i < len(used); i++ {
-					used[i].stmt = fmt.Sprintf("%s: cond %q", s.Name, cd.Name)
+				for k := n; k < len(used); k++ {
+					used[k].stmt = fmt.Sprintf("%s: cond %q", s.Name, cd.Name)
+					used[k].at = []any{"conds", j, "sql"}
 				}
 			}
 		}
@@ -2649,7 +2648,7 @@ func resolveImports(cfg *Config, stmts []*compiledStmt, runtimePkg, rtPkg string
 	for _, u := range used {
 		for _, pkg := range qualifiedPackages(u.goType) {
 			if !known[pkg] {
-				return nil, fmt.Errorf("statement %s: type %q uses package %q which is not imported; add its import path to extra_imports", u.stmt, u.goType, pkg)
+				return nil, inStatement(u.index, at(fmt.Errorf("statement %s: type %q uses package %q which is not imported; add its import path to extra_imports", u.stmt, u.goType, pkg), u.at...))
 			}
 		}
 	}
@@ -2765,16 +2764,26 @@ func emitCompareExpr(b *bytes.Buffer, goType, lhs, rhs string, desc bool) {
 }
 
 // Generate validates cfg and generates formatted Go source code.
+//
+// An error names where in the configuration it is: see ParseYAML and ParseYAMLFile.
 func Generate(cfg Config) ([]byte, error) {
+	out, err := generate(cfg)
+	if err != nil {
+		return nil, cfg.src.locate(cfg, err)
+	}
+	return out, nil
+}
+
+func generate(cfg Config) ([]byte, error) {
 	if !isValidGoIdent(cfg.PackageName) {
-		return nil, fmt.Errorf("sqlgen: invalid package name %q", cfg.PackageName)
+		return nil, at(fmt.Errorf("sqlgen: invalid package name %q", cfg.PackageName), "package")
 	}
 	dialect, err := parseDialect(cfg.Dialect)
 	if err != nil {
-		return nil, err
+		return nil, at(err, "dialect")
 	}
 	if len(cfg.Statements) == 0 {
-		return nil, errors.New("sqlgen: configuration must contain at least one statement")
+		return nil, at(errors.New("sqlgen: configuration must contain at least one statement"), "statements")
 	}
 
 	const runtimeImport = "github.com/CAFxX/sqlgen/runtime"
@@ -2793,16 +2802,20 @@ func Generate(cfg Config) ([]byte, error) {
 
 	for i, spec := range cfg.Statements {
 		if seenStmts[spec.Name] {
-			return nil, fmt.Errorf("sqlgen: duplicate statement name %q", spec.Name)
+			return nil, inStatement(i, fmt.Errorf("sqlgen: duplicate statement name %q", spec.Name))
 		}
 		seenStmts[spec.Name] = true
 
 		cs, err := compileStatement(uint32(i+1), spec, stmtDialect{known: true, style: dialect, family: cfg.Dialect})
 		if err != nil {
-			return nil, err
+			return nil, inStatement(i, err)
 		}
 		if err := checkWrites(cs, cfg.Dialect, spec.AllowUnfiltered); err != nil {
-			return nil, err
+			key := "sql"
+			if spec.AllowUnfiltered {
+				key = "allow_unfiltered"
+			}
+			return nil, inStatement(i, at(err, key))
 		}
 		cs.Pkg = cfg.PackageName
 		cs.Dollar = dialect == rt.DialectDollar
@@ -2817,16 +2830,16 @@ func Generate(cfg Config) ([]byte, error) {
 			if prevCols, exists := rowStructs[cs.RowTypeName]; exists {
 				owner := rowStructOwner[cs.RowTypeName]
 				if len(prevCols) != len(cs.Cols) {
-					return nil, fmt.Errorf("sqlgen: conflicting shared result_type %q: statement %s declares %d columns (%s), statement %s declares %d (%s); a shared result_type needs the same columns in the same order",
-						cs.RowTypeName, owner, len(prevCols), colList(prevCols), cs.Name, len(cs.Cols), colList(cs.Cols))
+					return nil, inStatement(i, at(fmt.Errorf("sqlgen: conflicting shared result_type %q: statement %s declares %d columns (%s), statement %s declares %d (%s); a shared result_type needs the same columns in the same order",
+						cs.RowTypeName, owner, len(prevCols), colList(prevCols), cs.Name, len(cs.Cols), colList(cs.Cols)), "result_type"))
 				}
 				for cIdx := range prevCols {
 					if prevCols[cIdx].FieldName != cs.Cols[cIdx].FieldName || prevCols[cIdx].GoType != cs.Cols[cIdx].GoType {
-						return nil, fmt.Errorf("sqlgen: conflicting shared result_type %q: column %d is %s %s in statement %s but %s %s in statement %s; a shared result_type needs the same columns in the same order",
+						return nil, inStatement(i, at(fmt.Errorf("sqlgen: conflicting shared result_type %q: column %d is %s %s in statement %s but %s %s in statement %s; a shared result_type needs the same columns in the same order",
 							cs.RowTypeName, cIdx+1,
 							prevCols[cIdx].FieldName, prevCols[cIdx].GoType, owner,
 							cs.Cols[cIdx].FieldName, cs.Cols[cIdx].GoType, cs.Name,
-						)
+						), "result_type"))
 					}
 				}
 			} else {
@@ -2840,11 +2853,11 @@ func Generate(cfg Config) ([]byte, error) {
 			if p.Kind == paramTupleSlice && p.Tuple != nil {
 				if prevT, exists := tupleStructs[p.Tuple.Name]; exists {
 					if len(prevT.Fields) != len(p.Tuple.Fields) {
-						return nil, fmt.Errorf("sqlgen: conflicting tuple struct %q in statement %s", p.Tuple.Name, cs.Name)
+						return nil, inStatement(i, at(fmt.Errorf("sqlgen: conflicting tuple struct %q in statement %s", p.Tuple.Name, cs.Name), "sql"))
 					}
 					for fIdx := range prevT.Fields {
 						if prevT.Fields[fIdx].FieldName != p.Tuple.Fields[fIdx].FieldName || prevT.Fields[fIdx].GoType != p.Tuple.Fields[fIdx].GoType {
-							return nil, fmt.Errorf("sqlgen: conflicting tuple struct %q field %d in statement %s", p.Tuple.Name, fIdx, cs.Name)
+							return nil, inStatement(i, at(fmt.Errorf("sqlgen: conflicting tuple struct %q field %d in statement %s", p.Tuple.Name, fIdx, cs.Name), "sql"))
 						}
 					}
 					if p.Tuple.HasSort {
@@ -3107,19 +3120,23 @@ func Generate(cfg Config) ([]byte, error) {
 	for _, cs := range compiled {
 		for _, n := range cs.generatedNames() {
 			if owner, clash := generated[n]; clash && owner != cs.Name {
-				return nil, fmt.Errorf("sqlgen: statements %s and %s both generate the name %s; rename one of them", owner, cs.Name, n)
+				return nil, inStatement(int(cs.ID-1), at(fmt.Errorf("sqlgen: statements %s and %s both generate the name %s; rename one of them", owner, cs.Name, n), "name"))
 			}
 			generated[n] = cs.Name
 		}
 	}
 	for _, n := range rowStructOrder {
 		if owner, clash := generated[n]; clash {
-			return nil, fmt.Errorf("sqlgen: result_type %q collides with a name generated for statement %s; rename the result_type", n, owner)
+			i := slices.IndexFunc(compiled, func(cs *compiledStmt) bool { return cs.Name == rowStructOwner[n] })
+			return nil, inStatement(i, at(fmt.Errorf("sqlgen: result_type %q collides with a name generated for statement %s; rename the result_type", n, owner), "result_type"))
 		}
 	}
 	for _, n := range tupleStructOrder {
 		if owner, clash := generated[n]; clash {
-			return nil, fmt.Errorf("sqlgen: tuple struct %q collides with a name generated for statement %s; rename the struct", n, owner)
+			i := slices.IndexFunc(compiled, func(cs *compiledStmt) bool {
+				return slices.ContainsFunc(cs.Params, func(p paramDef) bool { return p.Tuple != nil && p.Tuple.Name == n })
+			})
+			return nil, inStatement(i, at(fmt.Errorf("sqlgen: tuple struct %q collides with a name generated for statement %s; rename the struct", n, owner), "sql"))
 		}
 	}
 
@@ -4641,6 +4658,10 @@ func emitPipelineTooLargeGuard(b *bytes.Buffer, cs *compiledStmt) {
 func emitTooLargeGuard(b *bytes.Buffer, cs *compiledStmt, indent, ret string) {
 	if cs.Decomposable {
 		return
+	}
+	if cs.RefusedCall {
+		// One line: a quoted name may hold anything, and nothing of it may leave the comment.
+		fmt.Fprintf(b, "%s// Never split into chunks: %s.\n", indent, strings.Join(strings.Fields(cs.NotDecomposableWhy), " "))
 	}
 	limit := fmt.Sprintf("q.cache.MaxRowsPerBatch(sqlDialect, %d, %d)", cs.ScalarParamCnt, cs.BatchArity)
 	fmt.Fprintf(b, "%sif totalRows > %s {\n", indent, limit)

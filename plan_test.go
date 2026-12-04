@@ -53,7 +53,7 @@ func TestPlanArgsMatchPlaceholdersInEveryRepoConfig(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		p, err := plan.FromYAML(data)
+		p, err := plan.FromYAML("", data)
 		if err != nil {
 			t.Fatalf("%s: %v", f, err)
 		}
@@ -114,11 +114,11 @@ statements:
 // same statements, lines, columns and variants with or without it.
 func TestPlanIgnoresStatementDoc(t *testing.T) {
 	const yml = "package: p\ndialect: postgres\nstatements:\n  - name: S\n%s    kind: many\n    sql: SELECT id:int64 FROM t WHERE id = :id:int64\n"
-	with, err := planFromYAML([]byte(fmt.Sprintf(yml, "    doc: |\n      S lists ids.\n\n      More text.\n")))
+	with, err := planFromYAML("", []byte(fmt.Sprintf(yml, "    doc: |\n      S lists ids.\n\n      More text.\n")))
 	if err != nil {
 		t.Fatal(err)
 	}
-	without, err := planFromYAML([]byte(fmt.Sprintf(yml, "")))
+	without, err := planFromYAML("", []byte(fmt.Sprintf(yml, "")))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +129,7 @@ func TestPlanIgnoresStatementDoc(t *testing.T) {
 }
 
 func TestPlanVariantsAndBounds(t *testing.T) {
-	p, err := planFromYAML([]byte(planTestYAML))
+	p, err := planFromYAML("", []byte(planTestYAML))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +208,7 @@ func TestPlanCandidateBoundsAndMissingCandidates(t *testing.T) {
 	for i := range planMaxCandidates + 2 {
 		y += "  - name: S" + strconv.Itoa(i) + "\n    kind: subquery\n    sql: SELECT id FROM t\n"
 	}
-	p, err := planFromYAML([]byte(y))
+	p, err := planFromYAML("", []byte(y))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,8 +216,8 @@ func TestPlanCandidateBoundsAndMissingCandidates(t *testing.T) {
 		t.Errorf("%d candidates", n)
 	}
 	// a statement whose only candidate needs a candidate of its own that does not exist has none
-	p, err = planFromYAML([]byte("package: p\ndialect: sqlite\nstatements:\n" +
-		"  - name: A\n    kind: many\n    sql: SELECT id:int64 FROM t WHERE id IN (:q:sqlgen.Query)\n" +
+	p, err = planFromYAML("", []byte("package: p\ndialect: sqlite\nstatements:\n"+
+		"  - name: A\n    kind: many\n    sql: SELECT id:int64 FROM t WHERE id IN (:q:sqlgen.Query)\n"+
 		"  - name: B\n    kind: subquery\n    sql: SELECT id FROM t WHERE id IN (:q:sqlgen.Query)\n"))
 	if err != nil {
 		t.Fatal(err)
@@ -225,10 +225,10 @@ func TestPlanCandidateBoundsAndMissingCandidates(t *testing.T) {
 	if n := len(p.Statements[0].Variants[0].Renders); n != 0 {
 		t.Errorf("A: %d renders", n)
 	}
-	if _, err := planFromYAML([]byte("package: p\n")); err == nil {
+	if _, err := planFromYAML("", []byte("package: p\n")); err == nil {
 		t.Error("an invalid configuration has a plan")
 	}
-	if _, err := planFromYAML([]byte("{")); err == nil {
+	if _, err := planFromYAML("", []byte("{")); err == nil {
 		t.Error("invalid YAML has a plan")
 	}
 }
@@ -280,7 +280,7 @@ statements:
       - name: CanDebit
         sql: status = 'active' AND currency = :currency:string AND balance_cents >= :amount:int64
 `
-		p, err := plan.FromYAML([]byte(y))
+		p, err := plan.FromYAML("", []byte(y))
 		if err != nil {
 			t.Fatal(err)
 		}

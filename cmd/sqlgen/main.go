@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"runtime/debug"
-	"strings"
 
 	"github.com/CAFxX/sqlgen"
 )
@@ -73,12 +72,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 
-	data, err := os.ReadFile(cfgPath)
-	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "sqlgen: read %s: %v\n", cfgPath, err)
-		return 1
-	}
-	cfg, err := sqlgen.ParseYAML(data)
+	cfg, err := sqlgen.ParseYAMLFile(cfgPath)
 	if err != nil {
 		reportErr(stderr, err)
 		return 1
@@ -115,11 +109,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// reportErr prints err prefixed with "sqlgen: ", unless the library already did.
+// reportErr prints a library error, which says what it is about: "file:line: message" for the
+// configuration, else prefixed with "sqlgen: ".
 func reportErr(w io.Writer, err error) {
-	msg := err.Error()
-	if !strings.HasPrefix(msg, "sqlgen:") {
-		msg = "sqlgen: " + msg
-	}
-	_, _ = fmt.Fprintln(w, msg)
+	_, _ = fmt.Fprintln(w, err)
 }

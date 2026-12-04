@@ -2055,16 +2055,26 @@ statements:
 // Section 12.6: Native Go Fuzzing Targets (FuzzParseYAML here, FuzzParseSQL in parse_internal_test.go)
 // ============================================================================
 
+var locatedError = regexp.MustCompile(`^sqlgen: line [1-9][0-9]*: `)
+
 func FuzzParseYAML(f *testing.F) {
 	f.Add([]byte(e2eYAML))
 	f.Add([]byte("package: p\ndialect: sqlite\nstatements:\n  - name: S1\n    kind: one\n    sql: SELECT id:int64 FROM t WHERE id = :ID:int64\n"))
 
 	f.Fuzz(func(t *testing.T, data []byte) {
+		// every error says which line of the configuration it is about
+		located := func(err error) {
+			if err != nil && !locatedError.MatchString(err.Error()) {
+				t.Fatalf("error without a line: %v\nYAML:\n%q", err, data)
+			}
+		}
 		cfg, err := sqlgen.ParseYAML(data)
 		if err != nil {
+			located(err)
 			return
 		}
 		src, err := sqlgen.Generate(cfg)
+		located(err)
 		if err == nil && len(src) > 0 {
 			fset := token.NewFileSet()
 			if _, parseErr := parser.ParseFile(fset, "fuzz_yaml.go", src, parser.AllErrors); parseErr != nil {
