@@ -7,7 +7,6 @@ package integration
 import (
 	"database/sql"
 	"errors"
-	"os"
 	"strings"
 	"testing"
 
@@ -49,11 +48,12 @@ func wantCounted(t *testing.T, st runtime.CacheStats, wire, seq uint64, reason r
 }
 
 func TestRealEnginePostgresWireRequired(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if !e.isPG() {
 			t.Skip("pgxwire")
 		}
-		dsn := os.Getenv(e.env)
+		dsn := e.dsn
 		setupItems(t, db)
 		queue := func(p *pgq.Pipeline) error { p.InsertItem(1, 1, "a", 1, "new"); return nil }
 
@@ -89,11 +89,12 @@ func TestRealEnginePostgresWireRequired(t *testing.T) {
 }
 
 func TestRealEngineMySQLWireRequired(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if !e.isMySQL() {
 			t.Skip("mysqlwire")
 		}
-		dsn := os.Getenv(e.env)
+		dsn := e.dsn
 		setupItems(t, db)
 		queue := func(p *myq.Pipeline) error { p.InsertItem(1, 1, "a", 1, "new"); return nil }
 

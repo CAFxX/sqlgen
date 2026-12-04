@@ -102,6 +102,7 @@ func serverParams(ctx context.Context, db *sql.DB, q string) (int, error) {
 // server's own count of the placeholders of the generated SQL (a server-side prepare) is the generator's,
 // and the value bound to :b comes back as column b. A text the server could read two ways is refused.
 func TestRealEngineLexingMatchesTheServer(t *testing.T) {
+	t.Parallel()
 	run := func(t *testing.T, dialect string, cases []lexCase, db *sql.DB) {
 		ctx := context.Background()
 		for _, c := range cases {

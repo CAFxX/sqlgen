@@ -133,6 +133,7 @@ func waitClosed(t *testing.T, s *fakeSession) {
 // a pipeline's companion has it on, the caller's config is not modified, and closing the *sql.DB closes
 // both kinds of connection.
 func TestPooledConnectionsKeepTheirMultiStatementsSetting(t *testing.T) {
+	t.Parallel()
 	srv := startFakeServer(t)
 	ctx := context.Background()
 	open := []struct {

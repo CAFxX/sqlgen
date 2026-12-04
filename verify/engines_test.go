@@ -10,17 +10,26 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/CAFxX/sqlgen/internal/plan"
+	"github.com/CAFxX/sqlgen/internal/testdb"
 	"github.com/go-sql-driver/mysql"
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
 // The engine tests run on SQLite (an in-process file database: always, so `go test` covers the checks) and on
 // every server engine whose DSN is set (SQLGEN_<NAME>_DSN, narrowed by SQLGEN_ENGINES like the integration
-// module; `make verify` sets them for the compose engines).
+// module; `make verify` sets them for the compose engines). The tests create tables and functions of the same
+// names and run side by side, each in a database of its own (internal/testdb), except on YugabyteDB.
+
+func TestMain(m *testing.M) { testdb.Main(m) }
+
+// ybTurn runs the YugabyteDB subtests one at a time, in the configured database: databases of their own would
+// make the run several times longer there, mostly dropping them (over ten seconds each).
+var ybTurn sync.Mutex
 
 type testEngine struct {
 	name, env string
@@ -69,6 +78,15 @@ func forEachTestEngine(t *testing.T, fn func(t *testing.T, e testEngine, db *sql
 			continue // every engine: those with a DSN
 		}
 		t.Run(e.name, func(t *testing.T) {
+			dsn := dsn
+			switch e.name {
+			case "sqlite":
+			case "yugabyte":
+				ybTurn.Lock()
+				t.Cleanup(ybTurn.Unlock) // the first cleanup, so it runs after fn's tables are dropped
+			default:
+				dsn = testdb.Own(t, e.name, dsn)
+			}
 			open := dsn
 			if e.driver == "mysql" {
 				cfg, err := mysql.ParseDSN(dsn)
@@ -215,6 +233,7 @@ func vtDDL(e testEngine) string {
 }
 
 func TestCheckReportsMistakes(t *testing.T) {
+	t.Parallel()
 	forEachTestEngine(t, func(t *testing.T, e testEngine, db *sql.DB, dsn string) {
 		table(t, db, "vt", vtDDL(e))
 		table(t, db, "vt2", "CREATE TABLE vt2 (id BIGINT PRIMARY KEY, grp BIGINT NOT NULL)")
@@ -326,6 +345,7 @@ func newTarget(goType string) any {
 // the table calls an error does not scan into the Go type, and one it calls fine does (warnings are values
 // that may or may not scan).
 func TestEngineTypeTablesMatchTheDrivers(t *testing.T) {
+	t.Parallel()
 	forEachTestEngine(t, func(t *testing.T, e testEngine, db *sql.DB, dsn string) {
 		table(t, db, "vtypes", typesDDL[e.fam][0])
 		exec(t, db, typesDDL[e.fam][1])
@@ -373,6 +393,7 @@ func TestEngineTypeTablesMatchTheDrivers(t *testing.T) {
 
 // An engine whose connection is gone fails with an error that aborts the check, not with a finding.
 func TestEnginesFailOnALostConnection(t *testing.T) {
+	t.Parallel()
 	forEachTestEngine(t, func(t *testing.T, e testEngine, db *sql.DB, dsn string) {
 		ctx := context.Background()
 		eng, err := open(ctx, e.dialect, dsn)
@@ -394,6 +415,7 @@ func TestEnginesFailOnALostConnection(t *testing.T) {
 // On MySQL, a statement that returns rows but is not a SELECT / INSERT / UPDATE / DELETE is not run, and one
 // that fails when it runs is not described: both are notes (warnings), not errors.
 func TestMySQLNotes(t *testing.T) {
+	t.Parallel()
 	forEachTestEngine(t, func(t *testing.T, e testEngine, db *sql.DB, dsn string) {
 		if e.fam != famMySQL {
 			t.Skip("MySQL only")
@@ -429,6 +451,7 @@ func TestMySQLNotes(t *testing.T) {
 // A PostgreSQL domain is classified by its base type and an enum as text; a view's columns say nothing about
 // NULLs.
 func TestPostgresDomainsEnumsAndViews(t *testing.T) {
+	t.Parallel()
 	forEachTestEngine(t, func(t *testing.T, e testEngine, db *sql.DB, dsn string) {
 		if e.dialect != "postgres" {
 			t.Skip("PostgreSQL only (CockroachDB has no domains)")
@@ -472,6 +495,7 @@ func TestPostgresDomainsEnumsAndViews(t *testing.T) {
 // The verdicts of paramVerdict follow pgx: a parameter type the table rejects for a Go value does not accept
 // it, and one it accepts does.
 func TestPostgresParamTableMatchesPgx(t *testing.T) {
+	t.Parallel()
 	samples := map[string]any{"int64": int64(7), "float64": 7.5, "string": "abc", "[]byte": []byte("abc"), "bool": true,
 		"time.Time": time.Now(), "json.RawMessage": json.RawMessage(`{"a":1}`)}
 	forEachTestEngine(t, func(t *testing.T, e testEngine, db *sql.DB, dsn string) {

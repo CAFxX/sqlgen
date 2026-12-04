@@ -10,7 +10,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"testing"
 
@@ -132,11 +131,12 @@ var forwardScenarios = []scenario{
 }
 
 func TestRealEngineForwardWireMatchesSequential(t *testing.T) {
-	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
+	t.Parallel()
+	forEachServer(t, func(t *testing.T, e engine) {
 		if !e.isPG() {
 			t.Skip("PostgreSQL protocol; the MySQL protocol is TestRealEngineMySQLForwardWireMatchesSequential")
 		}
-		runWireMatrix(t, e, db, forwardScenarios)
+		runWireMatrix(t, e, forwardScenarios)
 	})
 }
 
@@ -213,12 +213,13 @@ var myForwardScenarios = []myScenario{
 }
 
 func TestRealEngineMySQLForwardWireMatchesSequential(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if !e.isMySQL() {
 			t.Skip("MySQL protocol; the PostgreSQL protocol is TestRealEngineForwardWireMatchesSequential")
 		}
 		setupItems(t, db)
-		pr := openMyPair(t, db, os.Getenv(e.env))
+		pr := openMyPair(t, db, e.dsn)
 		for _, mode := range myRunModes {
 			for _, sc := range myForwardScenarios {
 				t.Run(strings.ReplaceAll(mode.name+"/"+sc.name, " ", "_"), func(t *testing.T) {
@@ -250,11 +251,12 @@ func fwdCompare(t *testing.T, open func(wire bool) *sql.DB, reset func(), fn fun
 
 // AUTO_INCREMENT ids (LastInsertIDArg): resolved when the INSERT affected one row and generated an id.
 func TestRealEngineForwardLastInsertID(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if !e.isMySQL() {
 			t.Skip("the $N dialect has no generated-id result (RETURNING + Arg instead)")
 		}
-		dsn := os.Getenv(e.env)
+		dsn := e.dsn
 		setupItems(t, db)
 		mustExec(t, db, "DROP TABLE IF EXISTS sg_fwd_auto")
 		mustExec(t, db, "CREATE TABLE sg_fwd_auto (id BIGINT AUTO_INCREMENT PRIMARY KEY, v BIGINT NOT NULL)")
@@ -323,11 +325,12 @@ func TestRealEngineForwardLastInsertID(t *testing.T) {
 
 // MariaDB INSERT ... RETURNING as a producer (the forwarded value is one more item of the RETURNING list).
 func TestRealEngineForwardMariaDBReturning(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if e.family != famMariaDB {
 			t.Skip("MariaDB only (RETURNING on INSERT)")
 		}
-		dsn := os.Getenv(e.env)
+		dsn := e.dsn
 		setupItems(t, db)
 		reset := func() {
 			mustExec(t, db, "DELETE FROM sg_items")
@@ -434,8 +437,9 @@ func fwdTable(t *testing.T, db *sql.DB, query string) []string {
 // it as text) on both paths. PostgreSQL-protocol engines run it in the default session and under a
 // non-UTC TimeZone (the forwarded text is cast back in the session's time zone).
 func TestRealEngineForwardTypeFidelity(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
-		dsn := os.Getenv(e.env)
+		dsn := e.dsn
 		srcDDL, text, rows := fwdMySrcDDL, fwdMyText, fwdMyRows
 		variants := []string{"parseTime=true"}
 		if e.isPG() {
@@ -510,8 +514,9 @@ func TestRealEngineForwardTypeFidelity(t *testing.T) {
 // In a transaction the caller began, an unresolved forwarded value leaves the transaction usable on both
 // paths: the operations before the consumer stay, the consumer did not run.
 func TestRealEngineForwardUserTxStaysUsable(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
-		dsn := os.Getenv(e.env)
+		dsn := e.dsn
 		setupItems(t, db)
 		for _, wire := range []bool{false, true} {
 			mustExec(t, db, "DELETE FROM sg_items")

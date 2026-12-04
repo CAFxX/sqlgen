@@ -8,7 +8,6 @@ package integration
 import (
 	"database/sql"
 	"fmt"
-	"os"
 	"strings"
 	"testing"
 
@@ -23,6 +22,7 @@ type userTxOutcome struct {
 }
 
 func TestRealEnginePipelineUserTransactionAfterFailure(t *testing.T) {
+	t.Parallel()
 	scenarios := []scenario{
 		{"failed assertion, nothing changed by the failing op", func(p *pgq.Pipeline) ([]ifRes, func() string) {
 			p.AddScoreOne(1, 1).AssertRows(1)
@@ -71,7 +71,7 @@ func TestRealEnginePipelineUserTransactionAfterFailure(t *testing.T) {
 		if !e.isPG() {
 			t.Skip("the single-round-trip pipeline SQL is only generated for the $N (PostgreSQL-protocol) dialect")
 		}
-		dsn := os.Getenv(e.env)
+		dsn := e.dsn
 		setupItems(t, db)
 		for _, sc := range scenarios {
 			t.Run(strings.ReplaceAll(sc.name, " ", "_"), func(t *testing.T) {

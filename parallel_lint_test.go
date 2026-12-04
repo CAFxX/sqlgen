@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -16,24 +15,13 @@ import (
 	"unicode/utf8"
 )
 
-// Tests run in parallel: every top-level test of the packages below calls t.Parallel as a statement of its
-// own body (or a helper of parallelHelpers that decides), or carries a directive that says why it cannot:
+// Tests run in parallel: every top-level test of every module calls t.Parallel as a statement of its own body,
+// or carries a directive that says why it cannot:
 //
 //	//sqlgen:serial <reason>
 //
-// parallelScope names every module of the repository and the top-level tests of it the rule covers (nil: none
-// yet, its tests share the tables or the server state of an engine). A new module has to be named here.
-var parallelScope = map[string]*regexp.Regexp{
-	".":                    regexp.MustCompile(`^Test`),
-	"integration":          regexp.MustCompile(`^TestFuzz`), // the differential suite, run against SQLite
-	"examples/marketplace": nil,
-	"mysqlwire":            nil,
-	"pgxwire":              nil,
-	"verify":               nil,
-}
-
-// parallelHelpers take the test as their first argument and call its Parallel when it is safe to.
-var parallelHelpers = []string{"fuzzParallel"}
+// testModules names every module of the repository, so that a walk that misses one fails.
+var testModules = []string{".", "examples/marketplace", "integration", "mysqlwire", "pgxwire", "verify"}
 
 const serialDirective = "//sqlgen:serial"
 
@@ -49,8 +37,8 @@ func TestTopLevelTestsAreParallelOrSayWhyNot(t *testing.T) {
 		}
 		if dir != "." && slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return e.Name() == "go.mod" }) {
 			module = filepath.ToSlash(dir)
-			if _, known := parallelScope[module]; !known {
-				t.Errorf("module %s: add it to parallelScope", module)
+			if !slices.Contains(testModules, module) {
+				t.Errorf("module %s: add it to testModules", module)
 			}
 		}
 		for _, e := range entries {
@@ -59,12 +47,12 @@ func TestTopLevelTestsAreParallelOrSayWhyNot(t *testing.T) {
 			case strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") || name == "testdata":
 			case e.IsDir():
 				walk(path, module)
-			case strings.HasSuffix(name, "_test.go") && parallelScope[module] != nil:
+			case strings.HasSuffix(name, "_test.go"):
 				file, err := parser.ParseFile(fset, path, nil, parser.ParseComments|parser.SkipObjectResolution)
 				if err != nil {
 					t.Fatal(err)
 				}
-				problems, n := lintParallelTests(fset, file, parallelScope[module])
+				problems, n := lintParallelTests(fset, file)
 				checked[module] += n
 				for _, p := range problems {
 					t.Error(p)
@@ -73,23 +61,22 @@ func TestTopLevelTestsAreParallelOrSayWhyNot(t *testing.T) {
 		}
 	}
 	walk(".", ".")
-	for module, covered := range parallelScope {
-		if covered != nil && checked[module] == 0 {
+	for _, module := range testModules {
+		if checked[module] == 0 {
 			t.Errorf("module %s: no test checked", module)
 		}
 	}
 }
 
-// lintParallelTests reports the top-level tests of file with a name covered matches that break the rule
-// above, and how many it checked.
-func lintParallelTests(fset *token.FileSet, file *ast.File, covered *regexp.Regexp) (problems []string, checked int) {
+// lintParallelTests reports the top-level tests of file that break the rule above, and how many it checked.
+func lintParallelTests(fset *token.FileSet, file *ast.File) (problems []string, checked int) {
 	for _, decl := range file.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
 		if !ok {
 			continue
 		}
 		param, ok := testParam(fn)
-		if !ok || !covered.MatchString(fn.Name.Name) {
+		if !ok {
 			continue
 		}
 		checked++
@@ -138,7 +125,7 @@ func testParam(fn *ast.FuncDecl) (string, bool) {
 	return params[0].Names[0].Name, true
 }
 
-// makesParallel reports whether s is t.Parallel() or a call of a helper with t.
+// makesParallel reports whether s is t.Parallel().
 func makesParallel(s ast.Stmt, t string) bool {
 	expr, ok := s.(*ast.ExprStmt)
 	if !ok {
@@ -148,13 +135,8 @@ func makesParallel(s ast.Stmt, t string) bool {
 	if !ok {
 		return false
 	}
-	switch f := call.Fun.(type) {
-	case *ast.SelectorExpr:
-		return f.Sel.Name == "Parallel" && isIdent(f.X, t)
-	case *ast.Ident:
-		return slices.Contains(parallelHelpers, f.Name) && len(call.Args) > 0 && isIdent(call.Args[0], t)
-	}
-	return false
+	f, ok := call.Fun.(*ast.SelectorExpr)
+	return ok && f.Sel.Name == "Parallel" && isIdent(f.X, t)
 }
 
 func isIdent(e ast.Expr, name string) bool {
@@ -170,19 +152,17 @@ func TestParallelLint(t *testing.T) {
 	}{
 		{"parallel", "func TestA(t *testing.T) { t.Parallel() }", "", 1},
 		{"parallel after other statements", "func TestA(x *testing.T) { setup(); x.Parallel() }", "", 1},
-		{"helper", "func TestA(t *testing.T) { fuzzParallel(t) }", "", 1},
 		{"exempt", "// TestA counts.\n//\n//sqlgen:serial counts allocations of the process\nfunc TestA(t *testing.T) {}", "", 1},
 		{"serial", "func TestA(t *testing.T) {}", "TestA does not call t.Parallel()", 1},
 		{"bare name", "func Test(t *testing.T) {}", "Test does not call t.Parallel()", 1},
 		{"only a subtest is parallel", `func TestA(t *testing.T) { t.Run("x", func(t *testing.T) { t.Parallel() }) }`, "does not call", 1},
 		{"conditional", "func TestA(t *testing.T) { if quick { t.Parallel() } }", "does not call", 1},
 		{"another receiver", "func TestA(t *testing.T) { other.Parallel() }", "does not call", 1},
-		{"unknown helper", "func TestA(t *testing.T) { setup(t) }", "does not call", 1},
-		{"helper without the test", "func TestA(t *testing.T) { fuzzParallel(u) }", "does not call", 1},
+		{"only a helper", "func TestA(t *testing.T) { setup(t) }", "does not call", 1},
 		{"exempt without a reason", "//sqlgen:serial\nfunc TestA(t *testing.T) {}", "without a reason", 1},
 		{"stale exemption", "//sqlgen:serial once needed\nfunc TestA(t *testing.T) { t.Parallel() }", "remove //sqlgen:serial", 1},
 		{"not tests", "func TestMain(m *testing.M) {}\nfunc Testify(t *testing.T) {}\nfunc (s S) TestA(t *testing.T) {}\nfunc helper(t *testing.T) {}\nfunc FuzzA(f *testing.F) {}\nfunc TestB(a, b *testing.T) {}", "", 0},
-		{"not covered", "func BenchmarkA(b *testing.B) {}\nfunc TestIgnored(t *testing.T) {}", "", 0},
+		{"a benchmark", "func BenchmarkA(b *testing.B) {}", "", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -191,7 +171,7 @@ func TestParallelLint(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			problems, checked := lintParallelTests(fset, file, regexp.MustCompile(`^Test($|[^I])`))
+			problems, checked := lintParallelTests(fset, file)
 			if checked != tc.checked {
 				t.Errorf("checked %d tests, want %d", checked, tc.checked)
 			}

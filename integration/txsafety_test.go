@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -99,6 +98,7 @@ var scopeRetry = runtime.WithTxRetry(runtime.TxRetryPolicy{MaxRetries: 3, BaseDe
 // TestRealEngineTxScope: what a transaction scope does with the errors of real servers. One table per engine
 // serves every case (DDL is what these cost on the distributed engines).
 func TestRealEngineTxScope(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		mustExec(t, db, "DROP TABLE IF EXISTS sg_items")
 		mustExec(t, db, itemsDDL)
@@ -209,7 +209,7 @@ func testSwallowedConflictRetriesTheScope(t *testing.T, e engine, plain *sql.DB)
 			}
 			mustExec(t, plain, "UPDATE sg_items SET score = 0")
 			late := int64(100 + i)
-			run := newScopeRunner(t, e, openScopeDB(t, e, plain, os.Getenv(e.env), v.wire))
+			run := newScopeRunner(t, e, openScopeDB(t, e, plain, e.dsn, v.wire))
 			var iso *sql.TxOptions
 			switch {
 			case e.isPG():
@@ -295,7 +295,7 @@ func testRawConflictReturnedIsRetried(t *testing.T, e engine, db *sql.DB) {
 // scope in which a pipeline failed, on the sequential path or through the wire driver.
 func testSwallowedPipelineGuardDoomsTheScope(t *testing.T, e engine, plain *sql.DB) {
 	for _, wire := range []bool{false, true} {
-		run := newScopeRunner(t, e, openScopeDB(t, e, plain, os.Getenv(e.env), wire))
+		run := newScopeRunner(t, e, openScopeDB(t, e, plain, e.dsn, wire))
 		attempts := 0
 		var first, later error
 		err := run(ctxT(t), nil, func(o scopeOps) error {

@@ -15,6 +15,7 @@ import (
 // (rt.MaxOrderCols), naming every column with scrambled directions, and checks the page sequence
 // against a reference sort computed in Go. A truncated Order would reorder ties or repeat/skip rows.
 func TestRealEngineWidestOrder(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		const n = rt.MaxOrderCols
 		ddl := "CREATE TABLE sg_wide (id BIGINT PRIMARY KEY"

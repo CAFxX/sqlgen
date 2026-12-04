@@ -9,7 +9,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"testing"
 
@@ -185,6 +184,7 @@ func runOneRowCases[P any](t *testing.T, cases []oneRowCase[P], modes []string,
 }
 
 func TestRealEnginePipelineOneRowOfMany(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		// no primary key: the three rows of id 7 let a statement with declared conditions match several
 		mustExec(t, db, "DROP TABLE IF EXISTS sg_items")
@@ -192,7 +192,7 @@ func TestRealEnginePipelineOneRowOfMany(t *testing.T) {
 		t.Cleanup(func() { _, _ = db.Exec("DROP TABLE IF EXISTS sg_items") })
 		mustExec(t, db, "INSERT INTO sg_items VALUES (1, 1, 'a', 30, 'new'), (2, 1, 'b', 10, 'new'), (3, 1, 'c', 20, 'new'), "+
 			"(7, 1, 'dup', 30, 'dup'), (7, 1, 'dup', 10, 'dup'), (7, 1, 'dup', 20, 'dup')")
-		dsn := os.Getenv(e.env)
+		dsn := e.dsn
 		modes := []string{"PipelineTx", "Flush"}
 		if e.isPG() {
 			dbs := map[bool]*sql.DB{false: db, true: openWire(t, dsn, true)}

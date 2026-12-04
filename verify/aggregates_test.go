@@ -17,6 +17,7 @@ import (
 )
 
 func TestCheckerChunkedCalls(t *testing.T) {
+	t.Parallel()
 	p := mustPlan(t, `package: p
 dialect: postgres
 statements:
@@ -85,6 +86,7 @@ var userFunctionsDDL = map[string]struct{ aggregate, scalar, shadow, row, domain
 // TestCheckUserAggregates: scalar_functions is checked against the engine's catalog, and sqlfunc's list of
 // aggregates is complete for it.
 func TestCheckUserAggregates(t *testing.T) {
+	t.Parallel()
 	forEachTestEngine(t, func(t *testing.T, e testEngine, db *sql.DB, dsn string) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()

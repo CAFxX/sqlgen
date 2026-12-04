@@ -6,7 +6,6 @@ package integration
 // batch commit although the caller is told the assertion failed, or silently drops a recorded condition.
 
 import (
-	"database/sql"
 	"fmt"
 	"math"
 	"testing"
@@ -96,11 +95,12 @@ func guardScenarios() []scenario {
 }
 
 func TestRealEnginePipelineGuardMatrix(t *testing.T) {
-	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
+	t.Parallel()
+	forEachServer(t, func(t *testing.T, e engine) {
 		if !e.isPG() {
 			t.Skip("the single-round-trip pipeline SQL is only generated for the $N (PostgreSQL-protocol) dialect")
 		}
-		runWireMatrix(t, e, db, guardScenarios())
+		runWireMatrix(t, e, guardScenarios())
 	})
 }
 
@@ -153,10 +153,11 @@ var overflowScenarios = []scenario{
 }
 
 func TestRealEnginePipelineUserOverflowIsNotAnAssertion(t *testing.T) {
-	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
+	t.Parallel()
+	forEachServer(t, func(t *testing.T, e engine) {
 		if !e.isPG() {
 			t.Skip("the single-round-trip pipeline SQL is only generated for the $N (PostgreSQL-protocol) dialect")
 		}
-		runWireMatrix(t, e, db, overflowScenarios)
+		runWireMatrix(t, e, overflowScenarios)
 	})
 }

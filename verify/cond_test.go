@@ -9,6 +9,7 @@ import (
 // A condition of a statement is verified as its own variant: the statement's columns plus the condition's
 // computed column, which no declared column accounts for.
 func TestCheckerCondVariantHasOneHiddenColumn(t *testing.T) {
+	t.Parallel()
 	p := mustPlan(t, `package: p
 dialect: postgres
 statements:

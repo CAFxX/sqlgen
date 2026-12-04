@@ -13,7 +13,6 @@ import (
 	"database/sql/driver"
 	"fmt"
 	"math"
-	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -369,12 +368,13 @@ func myTiDBSkipsVariant(t *testing.T, e engine, variant string) {
 }
 
 func TestRealEngineMySQLPipelineArgumentLiterals(t *testing.T) {
+	t.Parallel()
 	cases := myArgCases()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if !e.isMySQL() {
 			t.Skip("MySQL-protocol engines only")
 		}
-		dsn := os.Getenv(e.env)
+		dsn := e.dsn
 		for _, v := range myArgVariants {
 			t.Run(v.name, func(t *testing.T) {
 				t.Parallel() // each variant has its own pools and its own (unique) tables
@@ -384,10 +384,6 @@ func TestRealEngineMySQLPipelineArgumentLiterals(t *testing.T) {
 						v.mutate(t, cfg)
 					}
 				}
-				plain, _ := myOpenCounted(t, dsn, false, mutate)
-				wired, _ := myOpenCounted(t, dsn, true, mutate)
-				q := myq.New(wired)
-				defer q.Close()
 				vcfg, err := mysql.ParseDSN(dsn)
 				if err != nil {
 					t.Fatal(err)
@@ -395,6 +391,11 @@ func TestRealEngineMySQLPipelineArgumentLiterals(t *testing.T) {
 				mutate(vcfg)
 				for _, col := range myArgColumns {
 					t.Run(col.name, func(t *testing.T) {
+						t.Parallel() // myWireInsert tells the path from q's counters: q and its pools are the column's
+						plain, _ := myOpenCounted(t, dsn, false, mutate)
+						wired, _ := myOpenCounted(t, dsn, true, mutate)
+						q := myq.New(wired)
+						defer q.Close()
 						tbl := makeTable(t, db, "sg_arg", "CREATE TABLE %s (id INT PRIMARY KEY, v "+col.ddl+")")
 						desc := myInsertDesc(tbl)
 						// even ids: the prepared path, odd ids: the single-round-trip path
@@ -501,11 +502,12 @@ var myHostileBytes = []string{
 }
 
 func TestRealEngineMySQLPipelineArgumentsNeverTravelUnescaped(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if !e.isMySQL() {
 			t.Skip("MySQL-protocol engines only")
 		}
-		dsn := os.Getenv(e.env)
+		dsn := e.dsn
 		// the hostile strings name sg_sentinel: that is the table they would damage
 		mustExec(t, db, "DROP TABLE IF EXISTS sg_sentinel")
 		mustExec(t, db, "CREATE TABLE sg_sentinel (n INT)")

@@ -66,6 +66,7 @@ func messages(fs []Finding) string {
 }
 
 func TestCheckerFindings(t *testing.T) {
+	t.Parallel()
 	p := mustPlan(t, `package: p
 dialect: postgres
 statements:
@@ -141,6 +142,7 @@ statements:
 }
 
 func TestCheckerComposition(t *testing.T) {
+	t.Parallel()
 	p := mustPlan(t, `package: p
 dialect: sqlite
 statements:
@@ -185,6 +187,7 @@ statements:
 }
 
 func TestCheckerKeyset(t *testing.T) {
+	t.Parallel()
 	p := mustPlan(t, `package: p
 dialect: postgres
 statements:
@@ -232,6 +235,7 @@ statements:
 }
 
 func TestFindingFormat(t *testing.T) {
+	t.Parallel()
 	f := Finding{Severity: Error, File: "s.yaml", Line: 3, Statement: "S", Variant: "blocks A", Message: "m"}
 	if got := f.String(); got != "s.yaml:3: error: S [blocks A]: m" {
 		t.Errorf("%q", got)
@@ -269,6 +273,7 @@ func TestFindingFormat(t *testing.T) {
 }
 
 func TestCheckFailsToStart(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	if _, _, err := Check(ctx, "does-not-exist.yaml", "x"); err == nil {
 		t.Error("missing configuration")

@@ -15,7 +15,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -99,11 +98,12 @@ func myUserTxFlows() []myUserTxFlow {
 }
 
 func TestRealEngineMySQLWireUserTransactionAfterFailure(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if !e.isMySQL() {
 			t.Skip("MySQL-protocol engines only")
 		}
-		dsn := os.Getenv(e.env)
+		dsn := e.dsn
 		setupItems(t, db)
 		for _, fl := range myUserTxFlows() {
 			t.Run(strings.ReplaceAll(fl.name, " ", "_"), func(t *testing.T) {
@@ -163,12 +163,13 @@ func TestRealEngineMySQLWireUserTransactionAfterFailure(t *testing.T) {
 // the sequential path, exactly like on the plain driver's, and the caller's COMMIT persists exactly the
 // surviving work.
 func TestRealEngineMySQLWireTwoPipelinesInOneUserTransaction(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if !e.isMySQL() {
 			t.Skip("MySQL-protocol engines only")
 		}
 		seedItems(t, db)
-		dsn := os.Getenv(e.env)
+		dsn := e.dsn
 		var states [2]string
 		for wi, wire := range []bool{false, true} {
 			myReseed(t, db)
@@ -369,11 +370,12 @@ func myObserveIsolation(t *testing.T, admin *sql.DB, q *myq.Queries, opts *sql.T
 // batch begins (observed through the behavior of the transaction), they do not leak into the next batch on
 // the same connection, and levels MySQL does not have fall back to the sequential path.
 func TestRealEngineMySQLWireTxOptions(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if !e.isMySQL() {
 			t.Skip("MySQL-protocol engines only")
 		}
-		dsn := os.Getenv(e.env)
+		dsn := e.dsn
 		seedItems(t, db)
 		ctx := ctxT(t)
 
@@ -493,11 +495,12 @@ func myBigPipeline(p *myq.Pipeline, n int) {
 // A batch above max_allowed_packet is not sent: an oversized packet makes the server drop the connection.
 // The pipeline runs on the sequential path instead, with identical results, and the connection survives.
 func TestRealEngineMySQLWirePacketLimitFallsBackToSequential(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if !e.isMySQL() {
 			t.Skip("MySQL-protocol engines only")
 		}
-		dsn := os.Getenv(e.env)
+		dsn := e.dsn
 		seedItems(t, db)
 		ctx := ctxT(t)
 		// The session variable max_allowed_packet is read-only on current servers, so the limit is the
@@ -607,11 +610,12 @@ func TestRealEngineMySQLWirePacketLimitFallsBackToSequential(t *testing.T) {
 // An argument the batch text cannot carry (a struct) makes the pipeline run on the sequential path, whose
 // error is exactly the plain driver's.
 func TestRealEngineMySQLWireUnsupportedArgumentFallsBackToSequential(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if !e.isMySQL() {
 			t.Skip("MySQL-protocol engines only")
 		}
-		dsn := os.Getenv(e.env)
+		dsn := e.dsn
 		seedItems(t, db)
 		ctx := ctxT(t)
 		for _, mode := range []string{"PipelineTx", "standalone Flush", "user-managed tx"} {
@@ -673,13 +677,14 @@ func TestRealEngineMySQLWireUnsupportedArgumentFallsBackToSequential(t *testing.
 
 // The cancellation semantics of a context that is already done are the plain driver's too.
 func TestRealEngineMySQLWireAlreadyCancelledContext(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if !e.isMySQL() {
 			t.Skip("MySQL-protocol engines only")
 		}
 		seedItems(t, db)
 		for _, wire := range []bool{false, true} {
-			wdb := openMyWire(t, os.Getenv(e.env), wire)
+			wdb := openMyWire(t, e.dsn, wire)
 			wdb.SetMaxOpenConns(2)
 			q := myq.New(wdb)
 			ctx, cancel := context.WithCancel(context.Background())

@@ -11,7 +11,6 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
-	"os"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -112,7 +111,7 @@ func forEachCountingEngine(t *testing.T, fn func(t *testing.T, e engine, db, cou
 		return db, counted, ops
 	}
 	forEachEngine(t, func(t *testing.T, e engine, _ *sql.DB) {
-		db, counted, ops := open(t, e, os.Getenv(e.env))
+		db, counted, ops := open(t, e, e.dsn)
 		fn(t, e, db, counted, ops)
 	})
 	if sel := selectedEngines(); sel != nil && !sel["sqlite"] {
@@ -125,6 +124,7 @@ func forEachCountingEngine(t *testing.T, fn func(t *testing.T, e engine, db, cou
 }
 
 func TestRealEngineEmptyCollections(t *testing.T) {
+	t.Parallel()
 	forEachCountingEngine(t, func(t *testing.T, e engine, db, counted *sql.DB, ops *driverOps) {
 		setupFz(t, db)
 		f := newFz(t, e, db, 7)
@@ -217,6 +217,7 @@ func TestRealEngineEmptyCollections(t *testing.T) {
 // A chunked base call is atomic: when a later chunk fails (here a duplicate primary key in the last chunk) the
 // implicit transaction rolls back and nothing of the earlier chunks stays. Also through RETURNING.
 func TestRealEngineChunkedInsertRollsBackOnMidChunkFailure(t *testing.T) {
+	t.Parallel()
 	seed := fuzzSeed(t)
 	forEachFuzzEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		setupFz(t, db)
