@@ -33,7 +33,7 @@ var userSurface = []string{
 	"const NumFallbackReasons",
 	"func WrapConnector",
 	// values the generated API takes and returns
-	"type Query", "type Arg", "func Val",
+	"type Query", "type Arg", "func Val", "func Null",
 	// pipelines: handle, futures, conditions, chains
 	"type Pipeline", "method Pipeline.Abort", "method Pipeline.If",
 	"type PipelineCond", "method PipelineCond.And", "method PipelineCond.Not", "method PipelineCond.Or",

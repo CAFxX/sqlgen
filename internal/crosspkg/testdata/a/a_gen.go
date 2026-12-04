@@ -240,10 +240,10 @@ var descListItems = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandListItemsParams(dst *[]any, dialect rt.Dialect, p paramsListItems) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("ListItems", uint64(p.SelectCols), uint64(ListItemsColsAll)); err != nil {
+	if err := rt.CheckCols("a.ListItems", uint64(p.SelectCols), uint64(ListItemsColsAll)); err != nil {
 		return err
 	}
-	if err := rt.AppendQueryArgs(&p.IDs, dst, sqlEngine); err != nil {
+	if err := rt.AppendQueryArgs(&p.IDs, dst, sqlEngine, "a.ListItems", "IDs"); err != nil {
 		return err
 	}
 	return nil
@@ -426,7 +426,7 @@ var descWrap = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandWrapParams(dst *[]any, dialect rt.Dialect, p paramsWrap) error {
 	_ = dialect
 	_ = p
-	if err := rt.AppendQueryArgs(&p.Inner, dst, sqlEngine); err != nil {
+	if err := rt.AppendQueryArgs(&p.Inner, dst, sqlEngine, "a.Wrap", "Inner"); err != nil {
 		return err
 	}
 	return nil
@@ -568,10 +568,10 @@ func expandSetGrpParams(dst *[]any, dialect rt.Dialect, p paramsSetGrp) error {
 	return nil
 }
 
-func expandSetGrpPipelineParams(dst *[]any, dialect rt.Dialect, p paramsSetGrp, fwd0 runtime.Arg[int64]) error {
+func expandSetGrpPipelineParams(dst *[]any, dialect rt.Dialect, p paramsSetGrp, h *rt.Pipeline, fwd0 runtime.Arg[int64]) error {
 	_ = dialect
 	_ = p
-	*dst = append(*dst, rt.BindArg(fwd0))
+	*dst = append(*dst, rt.BindArg(h, "a.SetGrp", "G", fwd0))
 	*dst = append(*dst, p.ID)
 	return nil
 }
@@ -610,7 +610,7 @@ func (pl *Pipeline) SetGrp(g runtime.Arg[int64], id int64) *runtime.ExecFuture {
 	}
 	vk, colMask, flagMask, approxArgs := computeSetGrpKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)
-	expandErr := expandSetGrpPipelineParams(argBuf, sqlDialect, p, g)
+	expandErr := expandSetGrpPipelineParams(argBuf, sqlDialect, p, pl.p, g)
 	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -659,7 +659,7 @@ var descGetItem = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandGetItemParams(dst *[]any, dialect rt.Dialect, p paramsGetItem) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("GetItem", uint64(p.SelectCols), uint64(GetItemColsAll)); err != nil {
+	if err := rt.CheckCols("a.GetItem", uint64(p.SelectCols), uint64(GetItemColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.ID)

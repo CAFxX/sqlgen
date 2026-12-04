@@ -17,31 +17,78 @@ import (
 // runs, and the pipeline fails like a failed assertion. The rule and every error are the same on the
 // sequential and on the single-round-trip paths.
 
-// Arg is a pipeline argument: a plain value (Val) or a value forwarded from an earlier operation of the
-// same pipeline (RowFuture.Arg, ExecFuture.LastInsertIDArg). The zero Arg is the plain zero value of T.
+// Arg is the value of a parameter that can be left unset or be forwarded. It is in one of three states: unset
+// (the zero Arg, which is refused with ErrInvalidArgument before anything is sent), a value (Val; a nil
+// pointer value, as made by runtime.Null, is SQL NULL), or a value forwarded from an earlier operation of
+// the same pipeline (RowFuture.Arg, ExecFuture.LastInsertIDArg).
 type Arg[T any] struct {
-	v   T
+	v T
+	// ref is nil when the Arg is unset, ownValue when it holds v, and otherwise the forwarded value.
 	ref *argRef
 }
 
-// Val returns a plain-value Arg.
-func Val[T any](v T) Arg[T] { return Arg[T]{v: v} }
+// ownValue marks an Arg that holds its own value.
+var ownValue = new(argRef)
+
+// Val returns the Arg that holds v. Every v is a value, the zero value of T included.
+func Val[T any](v T) Arg[T] { return Arg[T]{v: v, ref: ownValue} }
 
 // forwarded reports whether a carries a value forwarded from another operation.
-func (a Arg[T]) forwarded() bool { return a.ref != nil }
+func (a Arg[T]) forwarded() bool { return a.ref != nil && a.ref != ownValue }
 
-// bind is used by generated code: it returns the plain value, or the marker of the forwarded value
-// that the pipeline replaces with the producer's value when the operation runs.
-func (a Arg[T]) bind() any {
-	if a.ref != nil {
-		return a.ref
+// BindArg returns what the operation about to be queued on p binds for a, the argument of the parameter
+// field of the statement stmt (package.Statement), which is declared Arg[T]: its value, or the marker of the
+// forwarded value that the pipeline replaces with the producer's value when the operation runs. An unset
+// Arg, and a forwarded value the operation cannot use, fail the pipeline before anything is sent
+// (ErrInvalidArgument). Used by generated code.
+func BindArg[T any](p *Pipeline, stmt, field string, a Arg[T]) any {
+	if a.ref == ownValue {
+		return a.v
 	}
-	return a.v
+	return p.bindRef(stmt, field, a.ref)
 }
 
-// BindArg returns the plain value of a, or the marker of the forwarded value that the pipeline replaces
-// with the producer's value when the operation runs (used by generated code).
-func BindArg[T any](a Arg[T]) any { return a.bind() }
+// bindRef is BindArg of an Arg that holds no value of its own: r is nil (unset) or a forwarded value, which
+// must come from the same pipeline and from an operation whose If branch encloses the consumer, so that the
+// consumer can only run after its producer ran.
+func (p *Pipeline) bindRef(stmt, field string, r *argRef) any {
+	var problem string
+	switch {
+	case r == nil:
+		problem = unsetArg
+	case r.pl.pipelineState != p.pipelineState:
+		problem = "forwards a value from another pipeline (a future of an earlier Pipeline, Flush or PipelineTx attempt); forward values within one pipeline only (operation " +
+			strconv.Itoa(len(p.opPtrs)) + ")"
+	// A handle that cannot queue (p.scope != p.cur) has no branch to compare: queuing fails with that error.
+	case p.scope == p.cur && !gatePrefix(r.op.Input.BranchGates, p.branchStack):
+		problem = "forwards the value of " + r.op.qualName() + " (operation " + strconv.Itoa(r.op.opIdx) +
+			") outside the If branch that operation was queued in; queue the consumer in the same branch as its producer or in one nested in it (operation " +
+			strconv.Itoa(len(p.opPtrs)) + ")"
+	default:
+		return r
+	}
+	p.SetBuildError(ArgumentError(stmt, field, problem))
+	return nil
+}
+
+// unsetArg is the problem of the zero Arg.
+const unsetArg = "not set (the zero runtime.Arg); write runtime.Val or runtime.Null"
+
+// Bind appends to dst the value of a, the argument of the parameter field of the statement stmt
+// (package.Statement), where only a value can be bound: outside a pipeline, or for a parameter not declared
+// Arg[T]. It refuses an unset Arg and a forwarded value with ErrInvalidArgument, and then appends nothing.
+// For generated code.
+func Bind[T any](dst *[]any, stmt, field string, a Arg[T]) error {
+	if a.ref != ownValue {
+		problem := unsetArg
+		if a.ref != nil {
+			problem = "forwarded from a pipeline operation: only a pipeline step of a parameter declared Arg[T] takes it"
+		}
+		return ArgumentError(stmt, field, problem)
+	}
+	*dst = append(*dst, a.v)
+	return nil
+}
 
 // ErrArgUnresolved is matched (errors.Is) by every *ArgError.
 var ErrArgUnresolved = errors.New("sqlgen: forwarded pipeline argument unresolved")
@@ -139,6 +186,15 @@ func (p *Pipeline) newRef(op *PipelineOp, lastID bool, value func() (any, bool))
 	return r
 }
 
+// refuseProducer fails the pipeline: method cannot forward a value of op.
+func (p *Pipeline) refuseProducer(op *PipelineOp, method, problem string) {
+	stmt := op.qualName()
+	if stmt == "" { // the no-op of an empty VALUES list carries no statement
+		stmt = "operation " + strconv.Itoa(op.opIdx)
+	}
+	p.SetBuildError(ArgumentError(stmt, method, problem))
+}
+
 // Arg returns the value of the operation's single result column, forwarded to a later operation of the
 // same pipeline (a parameter declared :name:Arg[T]). The consumer receives it when this operation's
 // statement returned exactly one row (several are ambiguous, though the future holds the first); otherwise the consumer fails with an *ArgError (ErrArgUnresolved) when it
@@ -154,8 +210,7 @@ func (f *RowFuture[T]) Arg() Arg[T] {
 			if op.Desc != nil {
 				n = len(op.Desc.ResultCols)
 			}
-			f.pl.SetBuildError(InvalidArgument("Arg: statement " + strconv.Quote(op.qualName()) + " returns " +
-				strconv.Itoa(n) + " columns; only the value of a statement with exactly one output column can be forwarded"))
+			f.pl.refuseProducer(op, "Arg", "returns "+strconv.Itoa(n)+" columns; only the value of a statement with exactly one output column can be forwarded")
 		}
 		op.countRows = true
 		f.ref = f.pl.newRef(op, false, func() (any, bool) { return f.val, f.found })
@@ -175,8 +230,7 @@ func (f *ExecFuture) LastInsertIDArg() Arg[int64] {
 	}
 	if f.ref == nil {
 		if f.pl.dialect == DialectDollar {
-			f.pl.SetBuildError(InvalidArgument("LastInsertIDArg: statement " + strconv.Quote(f.op.qualName()) +
-				": the $N dialect has no generated-id result; declare the id with INSERT ... RETURNING id:int64 (kind: one) and forward it with Arg()"))
+			f.pl.refuseProducer(f.op, "LastInsertIDArg", "the $N dialect has no generated-id result; declare the id with INSERT ... RETURNING id:int64 (kind: one) and forward it with Arg()")
 		}
 		f.ref = f.pl.newRef(f.op, true, func() (any, bool) {
 			if f.res == nil {
@@ -192,9 +246,8 @@ func (f *ExecFuture) LastInsertIDArg() Arg[int64] {
 	return Arg[int64]{ref: f.ref}
 }
 
-// BindForwarded is used by generated code right after it queued an operation with Arg parameters: it
-// checks the forwarded values the operation uses (same pipeline; the producer's If branch encloses the
-// consumer, so a consumer can only run after its producer ran) and marks the operation.
+// BindForwarded is used by generated code right after it queued an operation with Arg parameters: it marks
+// the operation as a consumer of the forwarded values BindArg bound to it.
 func (p *Pipeline) BindForwarded() {
 	if len(p.opPtrs) == 0 {
 		return
@@ -202,19 +255,8 @@ func (p *Pipeline) BindForwarded() {
 	op := p.opPtrs[len(p.opPtrs)-1]
 	n := 0
 	for _, a := range op.Args {
-		r, ok := a.(*argRef)
-		if !ok {
-			continue
-		}
-		n++
-		switch {
-		case r.pl.pipelineState != p.pipelineState:
-			p.SetBuildError(InvalidArgument("statement " + strconv.Quote(op.qualName()) + " (operation " + strconv.Itoa(op.opIdx) +
-				") uses a value forwarded from another pipeline (a future of an earlier Pipeline, Flush or PipelineTx attempt); forward values within one pipeline only"))
-		case !gatePrefix(r.op.Input.BranchGates, op.Input.BranchGates):
-			p.SetBuildError(InvalidArgument("statement " + strconv.Quote(op.qualName()) + " (operation " + strconv.Itoa(op.opIdx) +
-				") uses a value forwarded from statement " + strconv.Quote(r.op.qualName()) + " (operation " + strconv.Itoa(r.op.opIdx) +
-				") outside the If branch that operation was queued in; queue the consumer in the same branch as its producer or in one nested in it"))
+		if _, ok := a.(*argRef); ok {
+			n++
 		}
 	}
 	op.nRefs = n

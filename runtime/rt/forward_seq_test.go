@@ -51,7 +51,7 @@ func TestForwardSequentialRuntime(t *testing.T) {
 	if err := run(func(p *Pipeline) error {
 		order = qRow(p, fwdInsertOrder, "alice")
 		lid := fwdPlain(p, fwdInsertPlain, "bob")
-		fwdExec(p, fwdInsertLine, order.Arg().bind(), Val("a").bind(), lid.LastInsertIDArg().bind()).AssertRows(1)
+		fwdExec(p, fwdInsertLine, bound(p, order.Arg()), bound(p, Val("a")), bound(p, lid.LastInsertIDArg())).AssertRows(1)
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -68,7 +68,7 @@ func TestForwardSequentialRuntime(t *testing.T) {
 	err := run(func(p *Pipeline) error {
 		fwdExec(p, fwdInsertLine, int64(0), "first", int64(1))
 		o := qRow(p, fwdGetOrder, "twice")
-		fwdExec(p, fwdInsertLine, o.Arg().bind(), "x", int64(1))
+		fwdExec(p, fwdInsertLine, bound(p, o.Arg()), "x", int64(1))
 		return nil
 	})
 	var ae *ArgError
@@ -81,7 +81,7 @@ func TestForwardSequentialRuntime(t *testing.T) {
 		o := qRow(p, fwdGetOrder, "alice")
 		p.If(o.Found(), func(p *Pipeline) {
 			inner := qRow(p, fwdGetOrder, "alice")
-			p.If(inner.Found(), func(p *Pipeline) { fwdExec(p, fwdInsertLine, inner.Arg().bind(), "nested", int64(1)) })
+			p.If(inner.Found(), func(p *Pipeline) { fwdExec(p, fwdInsertLine, bound(p, inner.Arg()), "nested", int64(1)) })
 		})
 		return nil
 	}); err != nil || lines() != 2 {
@@ -92,12 +92,12 @@ func TestForwardSequentialRuntime(t *testing.T) {
 			var a Arg[int64]
 			o := qRow(p, fwdGetOrder, "alice")
 			p.If(o.Found(), func(p *Pipeline) { a = qRow(p, fwdGetOrder, "alice").Arg() })
-			fwdExec(p, fwdInsertLine, a.bind(), "x", int64(1))
+			fwdExec(p, fwdInsertLine, bound(p, a), "x", int64(1))
 		},
 		"sibling": func(p *Pipeline) {
 			var a Arg[int64]
 			o := qRow(p, fwdGetOrder, "alice")
-			p.If(o.Found(), func(p *Pipeline) { a = qRow(p, fwdGetOrder, "alice").Arg() }).Else(func(p *Pipeline) { fwdExec(p, fwdInsertLine, a.bind(), "x", int64(1)) })
+			p.If(o.Found(), func(p *Pipeline) { a = qRow(p, fwdGetOrder, "alice").Arg() }).Else(func(p *Pipeline) { fwdExec(p, fwdInsertLine, bound(p, a), "x", int64(1)) })
 		},
 	} {
 		if err := run(func(p *Pipeline) error { fn(p); return nil }); !errors.Is(err, ErrInvalidArgument) {
@@ -119,12 +119,12 @@ func TestForwardWireFallsBackWithoutDollar(t *testing.T) {
 		var err error
 		if tx {
 			err = RunPipelineTx(context.Background(), db, cache, nil, false, EngineSQLite, nil, nil, func(p *Pipeline) error {
-				fwdExec(p, fwdInsertLine, qRow(p, fwdGetOrder, "a").Arg().bind(), "s", int64(1))
+				fwdExec(p, fwdInsertLine, bound(p, qRow(p, fwdGetOrder, "a").Arg()), "s", int64(1))
 				return nil
 			})
 		} else {
 			p := NewPipeline(context.Background(), db, cache, nil, false, EngineSQLite)
-			fwdExec(p, fwdInsertLine, qRow(p, fwdGetOrder, "a").Arg().bind(), "s", int64(1))
+			fwdExec(p, fwdInsertLine, bound(p, qRow(p, fwdGetOrder, "a").Arg()), "s", int64(1))
 			err = p.Flush()
 		}
 		if err != nil {

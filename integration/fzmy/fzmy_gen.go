@@ -420,7 +420,7 @@ func expandFzInsertAscParams(dst *[]any, dialect rt.Dialect, p paramsFzInsertAsc
 	_ = dialect
 	_ = p
 	if len(p.Rows) == 0 {
-		return runtime.ErrEmptySliceParam
+		return rt.EmptySliceError("fzmy.FzInsertAsc", "Rows")
 	}
 	if isFzNewSorted(p.Rows) {
 		for i := range p.Rows {
@@ -653,7 +653,7 @@ func expandFzInsertDescParams(dst *[]any, dialect rt.Dialect, p paramsFzInsertDe
 	_ = dialect
 	_ = p
 	if len(p.Rows) == 0 {
-		return runtime.ErrEmptySliceParam
+		return rt.EmptySliceError("fzmy.FzInsertDesc", "Rows")
 	}
 	if isFzNewSorted(p.Rows) {
 		for i := range p.Rows {
@@ -886,7 +886,7 @@ func expandFzInsertRawParams(dst *[]any, dialect rt.Dialect, p paramsFzInsertRaw
 	_ = dialect
 	_ = p
 	if len(p.Rows) == 0 {
-		return runtime.ErrEmptySliceParam
+		return rt.EmptySliceError("fzmy.FzInsertRaw", "Rows")
 	}
 	for i := range p.Rows {
 		*dst = append(*dst, p.Rows[i].ID)
@@ -1072,7 +1072,7 @@ func expandFzInsertLitParams(dst *[]any, dialect rt.Dialect, p paramsFzInsertLit
 	_ = dialect
 	_ = p
 	if len(p.Rows) == 0 {
-		return runtime.ErrEmptySliceParam
+		return rt.EmptySliceError("fzmy.FzInsertLit", "Rows")
 	}
 	if isFzLitSorted(p.Rows) {
 		for i := range p.Rows {
@@ -1307,58 +1307,58 @@ func newParamsFzSearch(p paramsFzSearch, opts []FzSearchOption) (paramsFzSearch,
 		switch o_ := opt_.(type) {
 		case block_ByGrp:
 			if p.blocks&(1<<0) != 0 {
-				return p, rt.InvalidArgument("FzSearch: option ByGrp is passed twice")
+				return p, rt.ArgumentError("fzmy.FzSearch", "ByGrp", "option passed twice")
 			}
 			p.blocks |= 1 << 0
 			p.Grp = o_.grp_
 		case block_ByGrps:
 			if p.blocks&(1<<1) != 0 {
-				return p, rt.InvalidArgument("FzSearch: option ByGrps is passed twice")
+				return p, rt.ArgumentError("fzmy.FzSearch", "ByGrps", "option passed twice")
 			}
 			p.blocks |= 1 << 1
 			p.Grps = o_.grps_
 		case block_ByTags:
 			if p.blocks&(1<<2) != 0 {
-				return p, rt.InvalidArgument("FzSearch: option ByTags is passed twice")
+				return p, rt.ArgumentError("fzmy.FzSearch", "ByTags", "option passed twice")
 			}
 			p.blocks |= 1 << 2
 			p.Tags = o_.tags_
 		case block_FilterNote:
 			if p.blocks&(1<<3) != 0 {
-				return p, rt.InvalidArgument("FzSearch: option FilterNote is passed twice")
+				return p, rt.ArgumentError("fzmy.FzSearch", "FilterNote", "option passed twice")
 			}
 			p.blocks |= 1 << 3
 			p.NoteLike = o_.noteLike_
 		case block_NoteNull:
 			if p.blocks&(1<<4) != 0 {
-				return p, rt.InvalidArgument("FzSearch: option NoteNull is passed twice")
+				return p, rt.ArgumentError("fzmy.FzSearch", "NoteNull", "option passed twice")
 			}
 			p.blocks |= 1 << 4
 		case block_ByPairs:
 			if p.blocks&(1<<5) != 0 {
-				return p, rt.InvalidArgument("FzSearch: option ByPairs is passed twice")
+				return p, rt.ArgumentError("fzmy.FzSearch", "ByPairs", "option passed twice")
 			}
 			p.blocks |= 1 << 5
 			p.Pairs = o_.pairs_
 		case block_Narrow:
 			if p.blocks&(1<<6) != 0 {
-				return p, rt.InvalidArgument("FzSearch: option Narrow is passed twice")
+				return p, rt.ArgumentError("fzmy.FzSearch", "Narrow", "option passed twice")
 			}
 			p.blocks |= 1 << 6
 			p.Hi = o_.hi_
 		case block_HiK4:
 			if p.blocks&(1<<7) != 0 {
-				return p, rt.InvalidArgument("FzSearch: option HiK4 is passed twice")
+				return p, rt.ArgumentError("fzmy.FzSearch", "HiK4", "option passed twice")
 			}
 			p.blocks |= 1 << 7
 			p.Hi4 = o_.hi4_
 		case FzSearchCols:
-			if err := rt.CheckCols("FzSearch", uint64(o_), uint64(FzSearchColsAll)); err != nil {
+			if err := rt.CheckCols("fzmy.FzSearch", uint64(o_), uint64(FzSearchColsAll)); err != nil {
 				return p, err
 			}
 			p.SelectCols |= o_
 		default:
-			return p, rt.InvalidArgument("FzSearch: nil option, or a value no option constructor of this package made")
+			return p, rt.ArgumentError("fzmy.FzSearch", "opts", "nil option, or a value no option constructor of this package made")
 		}
 	}
 	return p, nil
@@ -1435,7 +1435,7 @@ var descFzSearch = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandFzSearchParams(dst *[]any, dialect rt.Dialect, p paramsFzSearch) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("FzSearch", uint64(p.SelectCols), uint64(FzSearchColsAll)); err != nil {
+	if err := rt.CheckCols("fzmy.FzSearch", uint64(p.SelectCols), uint64(FzSearchColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.Lo)
@@ -1444,7 +1444,7 @@ func expandFzSearchParams(dst *[]any, dialect rt.Dialect, p paramsFzSearch) erro
 	}
 	if p.blocks&(1<<1) != 0 {
 		if len(p.Grps) == 0 {
-			return runtime.ErrEmptySliceParam
+			return rt.EmptySliceError("fzmy.FzSearch", "Grps")
 		}
 		for _, v := range p.Grps {
 			*dst = append(*dst, v)
@@ -1452,7 +1452,7 @@ func expandFzSearchParams(dst *[]any, dialect rt.Dialect, p paramsFzSearch) erro
 	}
 	if p.blocks&(1<<2) != 0 {
 		if len(p.Tags) == 0 {
-			return runtime.ErrEmptySliceParam
+			return rt.EmptySliceError("fzmy.FzSearch", "Tags")
 		}
 		for _, v := range p.Tags {
 			*dst = append(*dst, v)
@@ -1465,7 +1465,7 @@ func expandFzSearchParams(dst *[]any, dialect rt.Dialect, p paramsFzSearch) erro
 	}
 	if p.blocks&(1<<5) != 0 {
 		if len(p.Pairs) == 0 {
-			return runtime.ErrEmptySliceParam
+			return rt.EmptySliceError("fzmy.FzSearch", "Pairs")
 		}
 		for i := range p.Pairs {
 			*dst = append(*dst, p.Pairs[i].Grp)
@@ -1749,17 +1749,17 @@ func newParamsFzNarrow(p paramsFzNarrow, opts []FzNarrowOption) (paramsFzNarrow,
 		switch o_ := opt_.(type) {
 		case block_ByGrp:
 			if p.blocks&(1<<0) != 0 {
-				return p, rt.InvalidArgument("FzNarrow: option ByGrp is passed twice")
+				return p, rt.ArgumentError("fzmy.FzNarrow", "ByGrp", "option passed twice")
 			}
 			p.blocks |= 1 << 0
 			p.Grp = o_.grp_
 		case FzNarrowCols:
-			if err := rt.CheckCols("FzNarrow", uint64(o_), uint64(FzNarrowColsAll)); err != nil {
+			if err := rt.CheckCols("fzmy.FzNarrow", uint64(o_), uint64(FzNarrowColsAll)); err != nil {
 				return p, err
 			}
 			p.SelectCols |= o_
 		default:
-			return p, rt.InvalidArgument("FzNarrow: nil option, or a value no option constructor of this package made")
+			return p, rt.ArgumentError("fzmy.FzNarrow", "opts", "nil option, or a value no option constructor of this package made")
 		}
 	}
 	return p, nil
@@ -1791,7 +1791,7 @@ var descFzNarrow = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandFzNarrowParams(dst *[]any, dialect rt.Dialect, p paramsFzNarrow) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("FzNarrow", uint64(p.SelectCols), uint64(FzNarrowColsAll)); err != nil {
+	if err := rt.CheckCols("fzmy.FzNarrow", uint64(p.SelectCols), uint64(FzNarrowColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.MinID)
@@ -2066,29 +2066,29 @@ func newParamsFzPage(p paramsFzPage, opts []FzPageOption) (paramsFzPage, error) 
 		switch o_ := opt_.(type) {
 		case block_ByGrps:
 			if p.blocks&(1<<0) != 0 {
-				return p, rt.InvalidArgument("FzPage: option ByGrps is passed twice")
+				return p, rt.ArgumentError("fzmy.FzPage", "ByGrps", "option passed twice")
 			}
 			p.blocks |= 1 << 0
 			p.Grps = o_.grps_
 		case block_InSub:
 			if p.blocks&(1<<1) != 0 {
-				return p, rt.InvalidArgument("FzPage: option InSub is passed twice")
+				return p, rt.ArgumentError("fzmy.FzPage", "InSub", "option passed twice")
 			}
 			p.blocks |= 1 << 1
 			p.Sub = o_.subParam_
 		case block_SkipTag:
 			if p.blocks&(1<<2) != 0 {
-				return p, rt.InvalidArgument("FzPage: option SkipTag is passed twice")
+				return p, rt.ArgumentError("fzmy.FzPage", "SkipTag", "option passed twice")
 			}
 			p.blocks |= 1 << 2
 			p.ExTag = o_.exTag_
 		case FzPageCols:
-			if err := rt.CheckCols("FzPage", uint64(o_), uint64(FzPageColsAll)); err != nil {
+			if err := rt.CheckCols("fzmy.FzPage", uint64(o_), uint64(FzPageColsAll)); err != nil {
 				return p, err
 			}
 			p.SelectCols |= o_
 		default:
-			return p, rt.InvalidArgument("FzPage: nil option, or a value no option constructor of this package made")
+			return p, rt.ArgumentError("fzmy.FzPage", "opts", "nil option, or a value no option constructor of this package made")
 		}
 	}
 	return p, nil
@@ -2139,32 +2139,32 @@ var descFzPage = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandFzPageParams(dst *[]any, dialect rt.Dialect, p paramsFzPage) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("FzPage", uint64(p.SelectCols), uint64(FzPageColsAll)); err != nil {
+	if err := rt.CheckCols("fzmy.FzPage", uint64(p.SelectCols), uint64(FzPageColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.Lo)
 	if p.blocks&(1<<0) != 0 {
 		if len(p.Grps) == 0 {
-			return runtime.ErrEmptySliceParam
+			return rt.EmptySliceError("fzmy.FzPage", "Grps")
 		}
 		for _, v := range p.Grps {
 			*dst = append(*dst, v)
 		}
 	}
 	if p.After.s.IsActive() {
-		if err := rt.AppendSeekArgs(dst, dialect, "FzPage", descFzPage.OrderCols, p.Sort.o, p.After.s); err != nil {
+		if err := rt.AppendSeekArgs(dst, dialect, "fzmy.FzPage", "After", "Sort", descFzPage.OrderCols, p.Sort.o, p.After.s); err != nil {
 			return err
 		}
 	}
 	if p.blocks&(1<<1) != 0 {
-		if err := rt.AppendQueryArgs(&p.Sub, dst, sqlEngine); err != nil {
+		if err := rt.AppendQueryArgs(&p.Sub, dst, sqlEngine, "fzmy.FzPage", "Sub"); err != nil {
 			return err
 		}
 	}
 	if p.blocks&(1<<2) != 0 {
 		*dst = append(*dst, p.ExTag)
 	}
-	if err := rt.CheckOrder("FzPage", descFzPage.OrderCols, p.Sort.o); err != nil {
+	if err := rt.CheckOrder("fzmy.FzPage", "Sort", descFzPage.OrderCols, p.Sort.o); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.Limit)
@@ -2425,12 +2425,12 @@ func newParamsFzSubGrps(p paramsFzSubGrps, opts []FzSubGrpsOption) (paramsFzSubG
 		switch o_ := opt_.(type) {
 		case block_MinK2:
 			if p.blocks&(1<<0) != 0 {
-				return p, rt.InvalidArgument("FzSubGrps: option MinK2 is passed twice")
+				return p, rt.ArgumentError("fzmy.FzSubGrps", "MinK2", "option passed twice")
 			}
 			p.blocks |= 1 << 0
 			p.K2min = o_.k2min_
 		default:
-			return p, rt.InvalidArgument("FzSubGrps: nil option, or a value no option constructor of this package made")
+			return p, rt.ArgumentError("fzmy.FzSubGrps", "opts", "nil option, or a value no option constructor of this package made")
 		}
 	}
 	return p, nil
@@ -2459,7 +2459,7 @@ func expandFzSubGrpsParams(dst *[]any, dialect rt.Dialect, p paramsFzSubGrps) er
 	_ = dialect
 	_ = p
 	if len(p.Grps) == 0 {
-		return runtime.ErrEmptySliceParam
+		return rt.EmptySliceError("fzmy.FzSubGrps", "Grps")
 	}
 	for _, v := range p.Grps {
 		*dst = append(*dst, v)
@@ -2527,12 +2527,12 @@ func newParamsFzSubNote(p paramsFzSubNote, opts []FzSubNoteOption) (paramsFzSubN
 		switch o_ := opt_.(type) {
 		case block_MaxK3:
 			if p.blocks&(1<<0) != 0 {
-				return p, rt.InvalidArgument("FzSubNote: option MaxK3 is passed twice")
+				return p, rt.ArgumentError("fzmy.FzSubNote", "MaxK3", "option passed twice")
 			}
 			p.blocks |= 1 << 0
 			p.K3max = o_.k3max_
 		default:
-			return p, rt.InvalidArgument("FzSubNote: nil option, or a value no option constructor of this package made")
+			return p, rt.ArgumentError("fzmy.FzSubNote", "opts", "nil option, or a value no option constructor of this package made")
 		}
 	}
 	return p, nil
@@ -2560,7 +2560,7 @@ var descFzSubNote = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandFzSubNoteParams(dst *[]any, dialect rt.Dialect, p paramsFzSubNote) error {
 	_ = dialect
 	_ = p
-	if err := rt.AppendQueryArgs(&p.Inner, dst, sqlEngine); err != nil {
+	if err := rt.AppendQueryArgs(&p.Inner, dst, sqlEngine, "fzmy.FzSubNote", "Inner"); err != nil {
 		return err
 	}
 	if p.blocks&(1<<0) != 0 {
@@ -2640,17 +2640,17 @@ func newParamsFzAgg(p paramsFzAgg, opts []FzAggOption) (paramsFzAgg, error) {
 		switch o_ := opt_.(type) {
 		case block_ByTag:
 			if p.blocks&(1<<0) != 0 {
-				return p, rt.InvalidArgument("FzAgg: option ByTag is passed twice")
+				return p, rt.ArgumentError("fzmy.FzAgg", "ByTag", "option passed twice")
 			}
 			p.blocks |= 1 << 0
 			p.Tag = o_.tag_
 		case FzAggCols:
-			if err := rt.CheckCols("FzAgg", uint64(o_), uint64(FzAggColsAll)); err != nil {
+			if err := rt.CheckCols("fzmy.FzAgg", uint64(o_), uint64(FzAggColsAll)); err != nil {
 				return p, err
 			}
 			p.SelectCols |= o_
 		default:
-			return p, rt.InvalidArgument("FzAgg: nil option, or a value no option constructor of this package made")
+			return p, rt.ArgumentError("fzmy.FzAgg", "opts", "nil option, or a value no option constructor of this package made")
 		}
 	}
 	return p, nil
@@ -2683,10 +2683,10 @@ var descFzAgg = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandFzAggParams(dst *[]any, dialect rt.Dialect, p paramsFzAgg) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("FzAgg", uint64(p.SelectCols), uint64(FzAggColsAll)); err != nil {
+	if err := rt.CheckCols("fzmy.FzAgg", uint64(p.SelectCols), uint64(FzAggColsAll)); err != nil {
 		return err
 	}
-	if err := rt.AppendQueryArgs(&p.Pick, dst, sqlEngine); err != nil {
+	if err := rt.AppendQueryArgs(&p.Pick, dst, sqlEngine, "fzmy.FzAgg", "Pick"); err != nil {
 		return err
 	}
 	if p.blocks&(1<<0) != 0 {
@@ -2887,11 +2887,11 @@ var descFzByKeys = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandFzByKeysParams(dst *[]any, dialect rt.Dialect, p paramsFzByKeys) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("FzByKeys", uint64(p.SelectCols), uint64(FzByKeysColsAll)); err != nil {
+	if err := rt.CheckCols("fzmy.FzByKeys", uint64(p.SelectCols), uint64(FzByKeysColsAll)); err != nil {
 		return err
 	}
 	if len(p.Keys) == 0 {
-		return runtime.ErrEmptySliceParam
+		return rt.EmptySliceError("fzmy.FzByKeys", "Keys")
 	}
 	if isFzKeySorted(p.Keys) {
 		for i := range p.Keys {
@@ -3026,7 +3026,7 @@ func (q *Queries) FzByKeys(ctx context.Context, keys []FzKey, selectCols ...FzBy
 		Keys:       keys,
 		SelectCols: rt.OrCols(selectCols),
 	}
-	if err := rt.CheckCols("FzByKeys", uint64(p.SelectCols), uint64(FzByKeysColsAll)); err != nil {
+	if err := rt.CheckCols("fzmy.FzByKeys", uint64(p.SelectCols), uint64(FzByKeysColsAll)); err != nil {
 		return nil, err
 	}
 	_, colMask, flagMask, _ := computeFzByKeysKey(p)
@@ -3061,14 +3061,14 @@ func (q *Queries) FzByKeysSeq(ctx context.Context, keys []FzKey, selectCols ...F
 		var zero FzRow
 		totalRows := len(keys)
 		if totalRows == 0 {
-			yield(zero, runtime.ErrEmptySliceParam)
+			yield(zero, rt.EmptySliceError("fzmy.FzByKeys", "Keys"))
 			return
 		}
 		p := paramsFzByKeys{
 			Keys:       keys,
 			SelectCols: rt.OrCols(selectCols),
 		}
-		if err := rt.CheckCols("FzByKeys", uint64(p.SelectCols), uint64(FzByKeysColsAll)); err != nil {
+		if err := rt.CheckCols("fzmy.FzByKeys", uint64(p.SelectCols), uint64(FzByKeysColsAll)); err != nil {
 			yield(zero, err)
 			return
 		}
@@ -3213,7 +3213,7 @@ func (q *Queries) FzByKeysStreamSeq(ctx context.Context, seq iter.Seq2[FzKey, er
 			}
 		}
 		if totalRows == 0 {
-			yield(zero, runtime.ErrEmptySliceParam)
+			yield(zero, rt.EmptySliceError("fzmy.FzByKeys", "Keys"))
 			return
 		}
 		_ = flushChunk()
@@ -3272,11 +3272,11 @@ var descFzByIDs = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandFzByIDsParams(dst *[]any, dialect rt.Dialect, p paramsFzByIDs) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("FzByIDs", uint64(p.SelectCols), uint64(FzByIDsColsAll)); err != nil {
+	if err := rt.CheckCols("fzmy.FzByIDs", uint64(p.SelectCols), uint64(FzByIDsColsAll)); err != nil {
 		return err
 	}
 	if len(p.IDs) == 0 {
-		return runtime.ErrEmptySliceParam
+		return rt.EmptySliceError("fzmy.FzByIDs", "IDs")
 	}
 	for _, v := range p.IDs {
 		*dst = append(*dst, v)
@@ -3399,7 +3399,7 @@ func (q *Queries) FzByIDs(ctx context.Context, ids []int64, selectCols ...FzByID
 		IDs:        ids,
 		SelectCols: rt.OrCols(selectCols),
 	}
-	if err := rt.CheckCols("FzByIDs", uint64(p.SelectCols), uint64(FzByIDsColsAll)); err != nil {
+	if err := rt.CheckCols("fzmy.FzByIDs", uint64(p.SelectCols), uint64(FzByIDsColsAll)); err != nil {
 		return nil, err
 	}
 	_, colMask, flagMask, _ := computeFzByIDsKey(p)
@@ -3434,14 +3434,14 @@ func (q *Queries) FzByIDsSeq(ctx context.Context, ids []int64, selectCols ...FzB
 		var zero FzRow
 		totalRows := len(ids)
 		if totalRows == 0 {
-			yield(zero, runtime.ErrEmptySliceParam)
+			yield(zero, rt.EmptySliceError("fzmy.FzByIDs", "IDs"))
 			return
 		}
 		p := paramsFzByIDs{
 			IDs:        ids,
 			SelectCols: rt.OrCols(selectCols),
 		}
-		if err := rt.CheckCols("FzByIDs", uint64(p.SelectCols), uint64(FzByIDsColsAll)); err != nil {
+		if err := rt.CheckCols("fzmy.FzByIDs", uint64(p.SelectCols), uint64(FzByIDsColsAll)); err != nil {
 			yield(zero, err)
 			return
 		}
@@ -3572,7 +3572,7 @@ func (q *Queries) FzByIDsStreamSeq(ctx context.Context, seq iter.Seq2[int64, err
 			}
 		}
 		if totalRows == 0 {
-			yield(zero, runtime.ErrEmptySliceParam)
+			yield(zero, rt.EmptySliceError("fzmy.FzByIDs", "IDs"))
 			return
 		}
 		_ = flushChunk()
@@ -3606,12 +3606,12 @@ func newParamsFzBump(p paramsFzBump, opts []FzBumpOption) (paramsFzBump, error) 
 		switch o_ := opt_.(type) {
 		case block_OnlyGrp:
 			if p.blocks&(1<<0) != 0 {
-				return p, rt.InvalidArgument("FzBump: option OnlyGrp is passed twice")
+				return p, rt.ArgumentError("fzmy.FzBump", "OnlyGrp", "option passed twice")
 			}
 			p.blocks |= 1 << 0
 			p.Grp = o_.grp_
 		default:
-			return p, rt.InvalidArgument("FzBump: nil option, or a value no option constructor of this package made")
+			return p, rt.ArgumentError("fzmy.FzBump", "opts", "nil option, or a value no option constructor of this package made")
 		}
 	}
 	return p, nil
@@ -3644,7 +3644,7 @@ func expandFzBumpParams(dst *[]any, dialect rt.Dialect, p paramsFzBump) error {
 	*dst = append(*dst, p.Delta)
 	*dst = append(*dst, p.Delta)
 	if len(p.IDs) == 0 {
-		return runtime.ErrEmptySliceParam
+		return rt.EmptySliceError("fzmy.FzBump", "IDs")
 	}
 	if isint64AscSorted(p.IDs) {
 		for _, v := range p.IDs {
@@ -3690,7 +3690,7 @@ func (q *Queries) FzBump(ctx context.Context, delta int64, ids []int64, opts ...
 	}
 	totalRows := len(ids)
 	if totalRows == 0 {
-		return nil, runtime.ErrEmptySliceParam
+		return nil, rt.EmptySliceError("fzmy.FzBump", "IDs")
 	}
 	var sortedIdx *[]int
 	if !isint64AscSorted(ids) {
@@ -3834,7 +3834,7 @@ func (q *Queries) FzBumpStream(ctx context.Context, delta int64, seq iter.Seq2[i
 		}
 	}
 	if totalRows == 0 {
-		return nil, runtime.ErrEmptySliceParam
+		return nil, rt.EmptySliceError("fzmy.FzBump", "IDs")
 	}
 	if err := flushChunk(); err != nil {
 		return nil, err
@@ -3861,12 +3861,12 @@ func newParamsFzDelete(p paramsFzDelete, opts []FzDeleteOption) (paramsFzDelete,
 		switch o_ := opt_.(type) {
 		case block_OnlyTag:
 			if p.blocks&(1<<0) != 0 {
-				return p, rt.InvalidArgument("FzDelete: option OnlyTag is passed twice")
+				return p, rt.ArgumentError("fzmy.FzDelete", "OnlyTag", "option passed twice")
 			}
 			p.blocks |= 1 << 0
 			p.Tag = o_.tag_
 		default:
-			return p, rt.InvalidArgument("FzDelete: nil option, or a value no option constructor of this package made")
+			return p, rt.ArgumentError("fzmy.FzDelete", "opts", "nil option, or a value no option constructor of this package made")
 		}
 	}
 	return p, nil
@@ -3895,7 +3895,7 @@ func expandFzDeleteParams(dst *[]any, dialect rt.Dialect, p paramsFzDelete) erro
 	_ = dialect
 	_ = p
 	if len(p.IDs) == 0 {
-		return runtime.ErrEmptySliceParam
+		return rt.EmptySliceError("fzmy.FzDelete", "IDs")
 	}
 	if isint64DescSorted(p.IDs) {
 		for _, v := range p.IDs {
@@ -3940,7 +3940,7 @@ func (q *Queries) FzDelete(ctx context.Context, ids []int64, opts ...FzDeleteOpt
 	}
 	totalRows := len(ids)
 	if totalRows == 0 {
-		return nil, runtime.ErrEmptySliceParam
+		return nil, rt.EmptySliceError("fzmy.FzDelete", "IDs")
 	}
 	var sortedIdx *[]int
 	if !isint64DescSorted(ids) {
@@ -4081,7 +4081,7 @@ func (q *Queries) FzDeleteStream(ctx context.Context, seq iter.Seq2[int64, error
 		}
 	}
 	if totalRows == 0 {
-		return nil, runtime.ErrEmptySliceParam
+		return nil, rt.EmptySliceError("fzmy.FzDelete", "IDs")
 	}
 	if err := flushChunk(); err != nil {
 		return nil, err
@@ -4134,22 +4134,22 @@ func newParamsFzSubs(p paramsFzSubs, opts []FzSubsOption) (paramsFzSubs, error) 
 		switch o_ := opt_.(type) {
 		case block_ExcludeB:
 			if p.blocks&(1<<0) != 0 {
-				return p, rt.InvalidArgument("FzSubs: option ExcludeB is passed twice")
+				return p, rt.ArgumentError("fzmy.FzSubs", "ExcludeB", "option passed twice")
 			}
 			p.blocks |= 1 << 0
 			p.B = o_.b_
 		case block_AgainA:
 			if p.blocks&(1<<1) != 0 {
-				return p, rt.InvalidArgument("FzSubs: option AgainA is passed twice")
+				return p, rt.ArgumentError("fzmy.FzSubs", "AgainA", "option passed twice")
 			}
 			p.blocks |= 1 << 1
 		case FzSubsCols:
-			if err := rt.CheckCols("FzSubs", uint64(o_), uint64(FzSubsColsAll)); err != nil {
+			if err := rt.CheckCols("fzmy.FzSubs", uint64(o_), uint64(FzSubsColsAll)); err != nil {
 				return p, err
 			}
 			p.SelectCols |= o_
 		default:
-			return p, rt.InvalidArgument("FzSubs: nil option, or a value no option constructor of this package made")
+			return p, rt.ArgumentError("fzmy.FzSubs", "opts", "nil option, or a value no option constructor of this package made")
 		}
 	}
 	return p, nil
@@ -4191,20 +4191,20 @@ var descFzSubs = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandFzSubsParams(dst *[]any, dialect rt.Dialect, p paramsFzSubs) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("FzSubs", uint64(p.SelectCols), uint64(FzSubsColsAll)); err != nil {
+	if err := rt.CheckCols("fzmy.FzSubs", uint64(p.SelectCols), uint64(FzSubsColsAll)); err != nil {
 		return err
 	}
-	if err := rt.AppendQueryArgs(&p.A, dst, sqlEngine); err != nil {
+	if err := rt.AppendQueryArgs(&p.A, dst, sqlEngine, "fzmy.FzSubs", "A"); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.Lo)
 	if p.blocks&(1<<0) != 0 {
-		if err := rt.AppendQueryArgs(&p.B, dst, sqlEngine); err != nil {
+		if err := rt.AppendQueryArgs(&p.B, dst, sqlEngine, "fzmy.FzSubs", "B"); err != nil {
 			return err
 		}
 	}
 	if p.blocks&(1<<1) != 0 {
-		if err := rt.AppendQueryArgs(&p.A, dst, sqlEngine); err != nil {
+		if err := rt.AppendQueryArgs(&p.A, dst, sqlEngine, "fzmy.FzSubs", "A"); err != nil {
 			return err
 		}
 	}
@@ -4462,23 +4462,23 @@ func newParamsFzJoin(p paramsFzJoin, opts []FzJoinOption) (paramsFzJoin, error) 
 		switch o_ := opt_.(type) {
 		case block_WithPeer:
 			if p.blocks&(1<<0) != 0 {
-				return p, rt.InvalidArgument("FzJoin: option WithPeer is passed twice")
+				return p, rt.ArgumentError("fzmy.FzJoin", "WithPeer", "option passed twice")
 			}
 			p.blocks |= 1 << 0
 			p.PeerOff = o_.peerOff_
 		case block_ByGrp:
 			if p.blocks&(1<<1) != 0 {
-				return p, rt.InvalidArgument("FzJoin: option ByGrp is passed twice")
+				return p, rt.ArgumentError("fzmy.FzJoin", "ByGrp", "option passed twice")
 			}
 			p.blocks |= 1 << 1
 			p.Grp = o_.grp_
 		case FzJoinCols:
-			if err := rt.CheckCols("FzJoin", uint64(o_), uint64(FzJoinColsAll)); err != nil {
+			if err := rt.CheckCols("fzmy.FzJoin", uint64(o_), uint64(FzJoinColsAll)); err != nil {
 				return p, err
 			}
 			p.SelectCols |= o_
 		default:
-			return p, rt.InvalidArgument("FzJoin: nil option, or a value no option constructor of this package made")
+			return p, rt.ArgumentError("fzmy.FzJoin", "opts", "nil option, or a value no option constructor of this package made")
 		}
 	}
 	return p, nil
@@ -4519,7 +4519,7 @@ var descFzJoin = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandFzJoinParams(dst *[]any, dialect rt.Dialect, p paramsFzJoin) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("FzJoin", uint64(p.SelectCols), uint64(FzJoinColsAll)); err != nil {
+	if err := rt.CheckCols("fzmy.FzJoin", uint64(p.SelectCols), uint64(FzJoinColsAll)); err != nil {
 		return err
 	}
 	if p.blocks&(1<<0) != 0 {
@@ -4699,7 +4699,7 @@ func expandFzTypedInsertParams(dst *[]any, dialect rt.Dialect, p paramsFzTypedIn
 	_ = dialect
 	_ = p
 	if len(p.Rows) == 0 {
-		return runtime.ErrEmptySliceParam
+		return rt.EmptySliceError("fzmy.FzTypedInsert", "Rows")
 	}
 	if isFzTypedNewSorted(p.Rows) {
 		for i := range p.Rows {
@@ -4931,41 +4931,41 @@ func newParamsFzTypedSearch(p paramsFzTypedSearch, opts []FzTypedSearchOption) (
 		switch o_ := opt_.(type) {
 		case block_ByI32s:
 			if p.blocks&(1<<0) != 0 {
-				return p, rt.InvalidArgument("FzTypedSearch: option ByI32s is passed twice")
+				return p, rt.ArgumentError("fzmy.FzTypedSearch", "ByI32s", "option passed twice")
 			}
 			p.blocks |= 1 << 0
 			p.I32s = o_.i32s_
 		case block_ByF64s:
 			if p.blocks&(1<<1) != 0 {
-				return p, rt.InvalidArgument("FzTypedSearch: option ByF64s is passed twice")
+				return p, rt.ArgumentError("fzmy.FzTypedSearch", "ByF64s", "option passed twice")
 			}
 			p.blocks |= 1 << 1
 			p.F64s = o_.f64s_
 		case block_ByFlag:
 			if p.blocks&(1<<2) != 0 {
-				return p, rt.InvalidArgument("FzTypedSearch: option ByFlag is passed twice")
+				return p, rt.ArgumentError("fzmy.FzTypedSearch", "ByFlag", "option passed twice")
 			}
 			p.blocks |= 1 << 2
 			p.Flag = o_.flag_
 		case block_ByBin:
 			if p.blocks&(1<<3) != 0 {
-				return p, rt.InvalidArgument("FzTypedSearch: option ByBin is passed twice")
+				return p, rt.ArgumentError("fzmy.FzTypedSearch", "ByBin", "option passed twice")
 			}
 			p.blocks |= 1 << 3
 			p.Bin = o_.bin_
 		case block_NiAtLeast:
 			if p.blocks&(1<<4) != 0 {
-				return p, rt.InvalidArgument("FzTypedSearch: option NiAtLeast is passed twice")
+				return p, rt.ArgumentError("fzmy.FzTypedSearch", "NiAtLeast", "option passed twice")
 			}
 			p.blocks |= 1 << 4
 			p.NiMin = o_.niMin_
 		case FzTypedSearchCols:
-			if err := rt.CheckCols("FzTypedSearch", uint64(o_), uint64(FzTypedSearchColsAll)); err != nil {
+			if err := rt.CheckCols("fzmy.FzTypedSearch", uint64(o_), uint64(FzTypedSearchColsAll)); err != nil {
 				return p, err
 			}
 			p.SelectCols |= o_
 		default:
-			return p, rt.InvalidArgument("FzTypedSearch: nil option, or a value no option constructor of this package made")
+			return p, rt.ArgumentError("fzmy.FzTypedSearch", "opts", "nil option, or a value no option constructor of this package made")
 		}
 	}
 	return p, nil
@@ -5024,13 +5024,13 @@ var descFzTypedSearch = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandFzTypedSearchParams(dst *[]any, dialect rt.Dialect, p paramsFzTypedSearch) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("FzTypedSearch", uint64(p.SelectCols), uint64(FzTypedSearchColsAll)); err != nil {
+	if err := rt.CheckCols("fzmy.FzTypedSearch", uint64(p.SelectCols), uint64(FzTypedSearchColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.Lo)
 	if p.blocks&(1<<0) != 0 {
 		if len(p.I32s) == 0 {
-			return runtime.ErrEmptySliceParam
+			return rt.EmptySliceError("fzmy.FzTypedSearch", "I32s")
 		}
 		for _, v := range p.I32s {
 			*dst = append(*dst, v)
@@ -5038,7 +5038,7 @@ func expandFzTypedSearchParams(dst *[]any, dialect rt.Dialect, p paramsFzTypedSe
 	}
 	if p.blocks&(1<<1) != 0 {
 		if len(p.F64s) == 0 {
-			return runtime.ErrEmptySliceParam
+			return rt.EmptySliceError("fzmy.FzTypedSearch", "F64s")
 		}
 		for _, v := range p.F64s {
 			*dst = append(*dst, v)
@@ -5338,15 +5338,15 @@ var descFzTypedPage = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandFzTypedPageParams(dst *[]any, dialect rt.Dialect, p paramsFzTypedPage) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("FzTypedPage", uint64(p.SelectCols), uint64(FzTypedPageColsAll)); err != nil {
+	if err := rt.CheckCols("fzmy.FzTypedPage", uint64(p.SelectCols), uint64(FzTypedPageColsAll)); err != nil {
 		return err
 	}
 	if p.After.s.IsActive() {
-		if err := rt.AppendSeekArgs(dst, dialect, "FzTypedPage", descFzTypedPage.OrderCols, p.Sort.o, p.After.s); err != nil {
+		if err := rt.AppendSeekArgs(dst, dialect, "fzmy.FzTypedPage", "After", "Sort", descFzTypedPage.OrderCols, p.Sort.o, p.After.s); err != nil {
 			return err
 		}
 	}
-	if err := rt.CheckOrder("FzTypedPage", descFzTypedPage.OrderCols, p.Sort.o); err != nil {
+	if err := rt.CheckOrder("fzmy.FzTypedPage", "Sort", descFzTypedPage.OrderCols, p.Sort.o); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.Limit)
@@ -5547,11 +5547,11 @@ var descFzInsertRet = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandFzInsertRetParams(dst *[]any, dialect rt.Dialect, p paramsFzInsertRet) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("FzInsertRet", uint64(p.SelectCols), uint64(FzInsertRetColsAll)); err != nil {
+	if err := rt.CheckCols("fzmy.FzInsertRet", uint64(p.SelectCols), uint64(FzInsertRetColsAll)); err != nil {
 		return err
 	}
 	if len(p.Rows) == 0 {
-		return runtime.ErrEmptySliceParam
+		return rt.EmptySliceError("fzmy.FzInsertRet", "Rows")
 	}
 	if isFzNewSorted(p.Rows) {
 		for i := range p.Rows {
@@ -5650,7 +5650,7 @@ func (q *Queries) FzInsertRet(ctx context.Context, rows []FzNew, selectCols ...F
 		Rows:       rows,
 		SelectCols: rt.OrCols(selectCols),
 	}
-	if err := rt.CheckCols("FzInsertRet", uint64(p.SelectCols), uint64(FzInsertRetColsAll)); err != nil {
+	if err := rt.CheckCols("fzmy.FzInsertRet", uint64(p.SelectCols), uint64(FzInsertRetColsAll)); err != nil {
 		return nil, err
 	}
 	_, colMask, flagMask, _ := computeFzInsertRetKey(p)
@@ -5691,7 +5691,7 @@ func (q *Queries) FzInsertRetSeq(ctx context.Context, rows []FzNew, selectCols .
 			Rows:       rows,
 			SelectCols: rt.OrCols(selectCols),
 		}
-		if err := rt.CheckCols("FzInsertRet", uint64(p.SelectCols), uint64(FzInsertRetColsAll)); err != nil {
+		if err := rt.CheckCols("fzmy.FzInsertRet", uint64(p.SelectCols), uint64(FzInsertRetColsAll)); err != nil {
 			yield(zero, err)
 			return
 		}
@@ -5891,17 +5891,17 @@ func newParamsFzDeleteRet(p paramsFzDeleteRet, opts []FzDeleteRetOption) (params
 		switch o_ := opt_.(type) {
 		case block_OnlyTag:
 			if p.blocks&(1<<0) != 0 {
-				return p, rt.InvalidArgument("FzDeleteRet: option OnlyTag is passed twice")
+				return p, rt.ArgumentError("fzmy.FzDeleteRet", "OnlyTag", "option passed twice")
 			}
 			p.blocks |= 1 << 0
 			p.Tag = o_.tag_
 		case FzDeleteRetCols:
-			if err := rt.CheckCols("FzDeleteRet", uint64(o_), uint64(FzDeleteRetColsAll)); err != nil {
+			if err := rt.CheckCols("fzmy.FzDeleteRet", uint64(o_), uint64(FzDeleteRetColsAll)); err != nil {
 				return p, err
 			}
 			p.SelectCols |= o_
 		default:
-			return p, rt.InvalidArgument("FzDeleteRet: nil option, or a value no option constructor of this package made")
+			return p, rt.ArgumentError("fzmy.FzDeleteRet", "opts", "nil option, or a value no option constructor of this package made")
 		}
 	}
 	return p, nil
@@ -5933,11 +5933,11 @@ var descFzDeleteRet = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandFzDeleteRetParams(dst *[]any, dialect rt.Dialect, p paramsFzDeleteRet) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("FzDeleteRet", uint64(p.SelectCols), uint64(FzDeleteRetColsAll)); err != nil {
+	if err := rt.CheckCols("fzmy.FzDeleteRet", uint64(p.SelectCols), uint64(FzDeleteRetColsAll)); err != nil {
 		return err
 	}
 	if len(p.IDs) == 0 {
-		return runtime.ErrEmptySliceParam
+		return rt.EmptySliceError("fzmy.FzDeleteRet", "IDs")
 	}
 	if isint64DescSorted(p.IDs) {
 		for _, v := range p.IDs {
@@ -6014,7 +6014,7 @@ func (q *Queries) FzDeleteRet(ctx context.Context, ids []int64, opts ...FzDelete
 		return nil, optErr
 	}
 	totalRows := len(ids)
-	if err := rt.CheckCols("FzDeleteRet", uint64(p.SelectCols), uint64(FzDeleteRetColsAll)); err != nil {
+	if err := rt.CheckCols("fzmy.FzDeleteRet", uint64(p.SelectCols), uint64(FzDeleteRetColsAll)); err != nil {
 		return nil, err
 	}
 	_, colMask, flagMask, _ := computeFzDeleteRetKey(p)
@@ -6056,10 +6056,10 @@ func (q *Queries) FzDeleteRetSeq(ctx context.Context, ids []int64, opts ...FzDel
 		}
 		totalRows := len(ids)
 		if totalRows == 0 {
-			yield(zero, runtime.ErrEmptySliceParam)
+			yield(zero, rt.EmptySliceError("fzmy.FzDeleteRet", "IDs"))
 			return
 		}
-		if err := rt.CheckCols("FzDeleteRet", uint64(p.SelectCols), uint64(FzDeleteRetColsAll)); err != nil {
+		if err := rt.CheckCols("fzmy.FzDeleteRet", uint64(p.SelectCols), uint64(FzDeleteRetColsAll)); err != nil {
 			yield(zero, err)
 			return
 		}
@@ -6213,7 +6213,7 @@ func (q *Queries) FzDeleteRetStreamSeq(ctx context.Context, seq iter.Seq2[int64,
 			}
 		}
 		if totalRows == 0 {
-			yield(zero, runtime.ErrEmptySliceParam)
+			yield(zero, rt.EmptySliceError("fzmy.FzDeleteRet", "IDs"))
 			return
 		}
 		_ = flushChunk()

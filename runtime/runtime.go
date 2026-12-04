@@ -21,9 +21,11 @@ import (
 // CollectionTooLargeError, CommitError, PipelineRanError) are matched with errors.As and unwrap to their
 // sentinel.
 var (
-	// ErrEmptySliceParam is returned when an active 1D slice or tuple-slice parameter has length 0.
+	// ErrEmptySliceParam is matched (errors.Is) by the error of an active 1D slice or tuple-slice parameter of
+	// length 0. It matches ErrInvalidArgument.
 	ErrEmptySliceParam = rt.ErrEmptySliceParam
-	// ErrUninitializedQuery is returned when an active composed Query parameter is uninitialized (the zero Query).
+	// ErrUninitializedQuery is matched (errors.Is) by the error of an active composed Query parameter that is
+	// uninitialized (the zero Query). It matches ErrInvalidArgument.
 	ErrUninitializedQuery = rt.ErrUninitializedQuery
 	// ErrAssertionFailed is matched (errors.Is) by every pipeline row-count assertion failure. The returned
 	// error is an *AssertionError naming the statement and the expected count.
@@ -42,10 +44,13 @@ var (
 	// ErrBranchNotTaken is returned when reading a future from an untaken If/Else branch.
 	ErrBranchNotTaken = rt.ErrBranchNotTaken
 	// ErrInvalidArgument is matched (errors.Is) by the errors of generated methods called with arguments that
-	// are invalid or contradict each other: a <Name>Stream whose params struct also carries the collection, a
-	// column mask with bits the statement does not have, an order that repeats a column or names one the
-	// statement does not have, a cursor used with another order than the one it was built under, a zero
-	// PipelineCond. The message names the statement and the offending value; nothing is sent to the database.
+	// are unset, invalid or contradict each other: an unset Arg, an empty collection (ErrEmptySliceParam), a
+	// zero Query (ErrUninitializedQuery), a nil or repeated option, a column mask with bits the statement does
+	// not have, an order that repeats a column or names one the statement does not have, a cursor used with
+	// another order than the one it was built under, a <Name>Stream whose params struct also carries the
+	// collection; and by pipeline misuse such as a zero PipelineCond. The message of an argument error is
+	// "sqlgen: invalid argument: <package>.<Statement>: <field or option>: <problem>"; nothing is sent to the
+	// database.
 	ErrInvalidArgument = rt.ErrInvalidArgument
 	// ErrCollectionTooLarge is matched (errors.Is) by the error a statement whose result cannot be split
 	// into chunks (an aggregate, GROUP BY, DISTINCT, ORDER BY, LIMIT, ... over its collection, see DOCS
@@ -211,12 +216,17 @@ func WithTxRetry(policy TxRetryPolicy) TxOption { return rt.WithTxRetry(policy) 
 // (ErrUninitializedQuery), which its IsValid method reports.
 type Query = rt.Query
 
-// Arg is a pipeline argument: a plain value (Val) or a value forwarded from an earlier operation of the
-// same pipeline (RowFuture.Arg, ExecFuture.LastInsertIDArg). The zero Arg is the plain zero value of T.
+// Arg is the value of a parameter declared :name:Arg[T]. It is in one of three states: unset (the zero Arg,
+// which is refused with ErrInvalidArgument before anything is sent), a value (Val, Null), or a value forwarded
+// from an earlier operation of the same pipeline (RowFuture.Arg, ExecFuture.LastInsertIDArg).
 type Arg[T any] = rt.Arg[T]
 
-// Val returns a plain-value Arg.
+// Val returns the Arg that holds v. Every v is a value, the zero value of T included.
 func Val[T any](v T) Arg[T] { return rt.Val(v) }
+
+// Null returns the Arg of a nullable parameter (:name:Arg[*T]) that is SQL NULL. It is an Arg[*T], so it does
+// not compile where the parameter is not nullable.
+func Null[T any]() Arg[*T] { return rt.Val[*T](nil) }
 
 // WrapConnector wraps a database/sql/driver.Connector so that transactions (*sql.Tx) can flush
 // PipelineTx batches in a single network round-trip when the underlying driver.Conn implements the

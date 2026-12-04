@@ -924,7 +924,7 @@ func exerciseRemainingExchangeVariants(t *testing.T, ctx context.Context, mode s
 		CountClearingFillsQuery(),
 		CountComplianceNoticesQuery("audit_ping"),
 	} {
-		_ = rt.AppendQueryArgs(&cq, &dummyArgs, rt.EngineSQLite)
+		_ = rt.AppendQueryArgs(&cq, &dummyArgs, rt.EngineSQLite, "test.S", "q")
 	}
 
 	if err := q.InTx(ctx, nil, func(txQ *Queries) error {
@@ -969,7 +969,7 @@ func exerciseRemainingExchangeVariants(t *testing.T, ctx context.Context, mode s
 	}
 	_, _ = q.CancelOrdersByIDs(ctx, 941, 1, []int64{cancelIDs[1], cancelIDs[0], cancelIDs[0]})
 	instDup := ActiveInstrumentsSubqueryQuery([]string{"equity", "crypto", "crypto"})
-	_ = rt.AppendQueryArgs(&instDup, &dummyArgs, rt.EngineSQLite)
+	_ = rt.AppendQueryArgs(&instDup, &dummyArgs, rt.EngineSQLite, "test.S", "q")
 	_, _ = q.IngestOrders(ctx, []OrderSubmission{
 		{FirmID: 1, AccountID: 1, Symbol: "SOL-PERP", Side: "buy", LimitPriceCents: 140_00, Quantity: 1, Status: "open", ClientOrderID: "dup-1-" + mode, UpdatedSeq: 942},
 		{FirmID: 1, AccountID: 1, Symbol: "SOL-PERP", Side: "buy", LimitPriceCents: 150_00, Quantity: 1, Status: "open", ClientOrderID: "dup-2-" + mode, UpdatedSeq: 942},

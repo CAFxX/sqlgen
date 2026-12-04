@@ -143,7 +143,7 @@ func TestGatedRowsAreCastToTheDescribedTypes(t *testing.T) {
 	// A forwarded value after the rows reads the canonical parameter number (3, not 7).
 	p := fwdPipeline(EnginePostgres)
 	id := fwdRow(p, fwdInsertOrder, "alice").Arg()
-	args := []any{1, "a", 2, "b", 3, "c", id.bind()}
+	args := []any{1, "a", 2, "b", 3, "c", bound(p, id)}
 	p.QueueExec(ptTupleIns.StmtID, ptTupleIns, RenderInput{TupleLens: []int{3}}, MakeVariantKey(1, 0, 0, 0, 3), nil, &args, nil)
 	p.BindForwarded()
 	ops := fwdOps(p)
@@ -192,7 +192,7 @@ func TestGatedInsertDeclinesTheWirePath(t *testing.T) {
 func TestForwardedValueIsCastToTheDescribedType(t *testing.T) {
 	p := fwdPipeline(EnginePostgres)
 	id := fwdRow(p, fwdInsertOrder, "alice").Arg()
-	fwdExec(p, fwdUpdate, "x", id.bind(), id.bind())
+	fwdExec(p, fwdUpdate, "x", bound(p, id), bound(p, id))
 	d := &fakeDescriber{}
 	cache := NewStmtCache()
 	ops := fwdOps(p)

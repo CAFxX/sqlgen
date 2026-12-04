@@ -84,7 +84,7 @@ func TestUnknownMaskBitsAreAnError(t *testing.T) {
 	// The same error reaches the composable query and the pipeline.
 	var args []any
 	smq := SearchMembersQuery(1, SearchMembersCols(1<<40))
-	if err := rt.AppendQueryArgs(&smq, &args, rt.EngineSQLite); !errors.Is(err, runtime.ErrInvalidArgument) {
+	if err := rt.AppendQueryArgs(&smq, &args, rt.EngineSQLite, "test.S", "q"); !errors.Is(err, runtime.ErrInvalidArgument) {
 		t.Errorf("SearchMembersQuery: err = %v, want runtime.ErrInvalidArgument", err)
 	}
 	pl := q.Pipeline(ctx)
@@ -140,7 +140,7 @@ func TestCursorIsBoundToItsOrder(t *testing.T) {
 	var args []any
 	params := ListMembersPaginatedParams{OrgID: 1, After: cursor, Sort: desc, Limit: 3}
 	lmq := ListMembersPaginatedQuery(params)
-	if err := rt.AppendQueryArgs(&lmq, &args, rt.EngineSQLite); !errors.Is(err, runtime.ErrInvalidArgument) {
+	if err := rt.AppendQueryArgs(&lmq, &args, rt.EngineSQLite, "test.S", "q"); !errors.Is(err, runtime.ErrInvalidArgument) {
 		t.Errorf("ListMembersPaginatedQuery: err = %v, want runtime.ErrInvalidArgument", err)
 	}
 	for _, err := range q.ListMembersPaginatedSeq(ctx, params) {

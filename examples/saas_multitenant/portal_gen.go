@@ -215,34 +215,34 @@ func newParamsSearchMembers(p paramsSearchMembers, opts []SearchMembersOption) (
 		switch o_ := opt_.(type) {
 		case block_WithOrgDetails:
 			if p.blocks&(1<<0) != 0 {
-				return p, rt.InvalidArgument("SearchMembers: option WithOrgDetails is passed twice")
+				return p, rt.ArgumentError("saas_multitenant.SearchMembers", "WithOrgDetails", "option passed twice")
 			}
 			p.blocks |= 1 << 0
 		case block_WithRole:
 			if p.blocks&(1<<1) != 0 {
-				return p, rt.InvalidArgument("SearchMembers: option WithRole is passed twice")
+				return p, rt.ArgumentError("saas_multitenant.SearchMembers", "WithRole", "option passed twice")
 			}
 			p.blocks |= 1 << 1
 			p.Role = o_.role_
 		case block_WithStatuses:
 			if p.blocks&(1<<2) != 0 {
-				return p, rt.InvalidArgument("SearchMembers: option WithStatuses is passed twice")
+				return p, rt.ArgumentError("saas_multitenant.SearchMembers", "WithStatuses", "option passed twice")
 			}
 			p.blocks |= 1 << 2
 			p.Statuses = o_.statuses_
 		case block_WithMinScore:
 			if p.blocks&(1<<3) != 0 {
-				return p, rt.InvalidArgument("SearchMembers: option WithMinScore is passed twice")
+				return p, rt.ArgumentError("saas_multitenant.SearchMembers", "WithMinScore", "option passed twice")
 			}
 			p.blocks |= 1 << 3
 			p.MinScore = o_.minScore_
 		case SearchMembersCols:
-			if err := rt.CheckCols("SearchMembers", uint64(o_), uint64(SearchMembersColsAll)); err != nil {
+			if err := rt.CheckCols("saas_multitenant.SearchMembers", uint64(o_), uint64(SearchMembersColsAll)); err != nil {
 				return p, err
 			}
 			p.SelectCols |= o_
 		default:
-			return p, rt.InvalidArgument("SearchMembers: nil option, or a value no option constructor of this package made")
+			return p, rt.ArgumentError("saas_multitenant.SearchMembers", "opts", "nil option, or a value no option constructor of this package made")
 		}
 	}
 	return p, nil
@@ -294,7 +294,7 @@ var descSearchMembers = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandSearchMembersParams(dst *[]any, dialect rt.Dialect, p paramsSearchMembers) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("SearchMembers", uint64(p.SelectCols), uint64(SearchMembersColsAll)); err != nil {
+	if err := rt.CheckCols("saas_multitenant.SearchMembers", uint64(p.SelectCols), uint64(SearchMembersColsAll)); err != nil {
 		return err
 	}
 	if p.blocks&(1<<0) != 0 {
@@ -307,7 +307,7 @@ func expandSearchMembersParams(dst *[]any, dialect rt.Dialect, p paramsSearchMem
 	}
 	if p.blocks&(1<<2) != 0 {
 		if len(p.Statuses) == 0 {
-			return runtime.ErrEmptySliceParam
+			return rt.EmptySliceError("saas_multitenant.SearchMembers", "Statuses")
 		}
 		for _, v := range p.Statuses {
 			*dst = append(*dst, v)
@@ -601,16 +601,16 @@ var descListMembersPaginated = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescrip
 func expandListMembersPaginatedParams(dst *[]any, dialect rt.Dialect, p ListMembersPaginatedParams) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("ListMembersPaginated", uint64(p.SelectCols), uint64(ListMembersPaginatedColsAll)); err != nil {
+	if err := rt.CheckCols("saas_multitenant.ListMembersPaginated", uint64(p.SelectCols), uint64(ListMembersPaginatedColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.OrgID)
 	if p.After.s.IsActive() {
-		if err := rt.AppendSeekArgs(dst, dialect, "ListMembersPaginated", descListMembersPaginated.OrderCols, p.Sort.o, p.After.s); err != nil {
+		if err := rt.AppendSeekArgs(dst, dialect, "saas_multitenant.ListMembersPaginated", "After", "Sort", descListMembersPaginated.OrderCols, p.Sort.o, p.After.s); err != nil {
 			return err
 		}
 	}
-	if err := rt.CheckOrder("ListMembersPaginated", descListMembersPaginated.OrderCols, p.Sort.o); err != nil {
+	if err := rt.CheckOrder("saas_multitenant.ListMembersPaginated", "Sort", descListMembersPaginated.OrderCols, p.Sort.o); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.Limit)
@@ -778,7 +778,7 @@ func expandActiveOrgsParams(dst *[]any, dialect rt.Dialect, p paramsActiveOrgs) 
 	_ = dialect
 	_ = p
 	if len(p.Plans) == 0 {
-		return runtime.ErrEmptySliceParam
+		return rt.EmptySliceError("saas_multitenant.ActiveOrgs", "Plans")
 	}
 	for _, v := range p.Plans {
 		*dst = append(*dst, v)
@@ -843,7 +843,7 @@ var descCohortMemberIDs = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandCohortMemberIDsParams(dst *[]any, dialect rt.Dialect, p paramsCohortMemberIDs) error {
 	_ = dialect
 	_ = p
-	if err := rt.AppendQueryArgs(&p.ActiveOrgs, dst, sqlEngine); err != nil {
+	if err := rt.AppendQueryArgs(&p.ActiveOrgs, dst, sqlEngine, "saas_multitenant.CohortMemberIDs", "ActiveOrgs"); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.MinScore)
@@ -926,10 +926,10 @@ var descAggregateCohortInvoices = rt.RegisterDescriptor(sqlEngine, &rt.QueryDesc
 func expandAggregateCohortInvoicesParams(dst *[]any, dialect rt.Dialect, p paramsAggregateCohortInvoices) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("AggregateCohortInvoices", uint64(p.SelectCols), uint64(AggregateCohortInvoicesColsAll)); err != nil {
+	if err := rt.CheckCols("saas_multitenant.AggregateCohortInvoices", uint64(p.SelectCols), uint64(AggregateCohortInvoicesColsAll)); err != nil {
 		return err
 	}
-	if err := rt.AppendQueryArgs(&p.MemberQuery, dst, sqlEngine); err != nil {
+	if err := rt.AppendQueryArgs(&p.MemberQuery, dst, sqlEngine, "saas_multitenant.AggregateCohortInvoices", "MemberQuery"); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.InvoiceStatus)

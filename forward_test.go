@@ -31,10 +31,10 @@ func TestForwardSequential(t *testing.T) {
 		err := q.PipelineTx(ctx, nil, func(p *Pipeline) error {
 			order = p.FwdInsertOrder("alice", 10)
 			id := order.Arg()
-			if _, plain := rt.BindArg(id).(int64); plain {
+			if _, plain := rt.BindArg(p.p, "S", "F", id).(int64); plain {
 				t.Fatal("a forwarded Arg binds as a plain value")
 			}
-			if _, plain := rt.BindArg(runtime.Val(int64(1))).(int64); !plain {
+			if _, plain := rt.BindArg(p.p, "S", "F", runtime.Val(int64(1))).(int64); !plain {
 				t.Fatal("Val does not bind as a plain value")
 			}
 			p.FwdInsertLine(id, "a", 2).AssertRows(1)

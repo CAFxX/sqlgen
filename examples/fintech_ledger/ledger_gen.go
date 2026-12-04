@@ -234,7 +234,7 @@ var descGetAccount = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandGetAccountParams(dst *[]any, dialect rt.Dialect, p paramsGetAccount) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("GetAccount", uint64(p.SelectCols), uint64(GetAccountColsAll)); err != nil {
+	if err := rt.CheckCols("fintech_ledger.GetAccount", uint64(p.SelectCols), uint64(GetAccountColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.OrgID)
@@ -978,7 +978,7 @@ func expandUpsertAccountBalancesParams(dst *[]any, dialect rt.Dialect, p paramsU
 	_ = dialect
 	_ = p
 	if len(p.Items) == 0 {
-		return runtime.ErrEmptySliceParam
+		return rt.EmptySliceError("fintech_ledger.UpsertAccountBalances", "Items")
 	}
 	if isAccountSettlementSorted(p.Items) {
 		for i := range p.Items {

@@ -348,7 +348,7 @@ var descGetTenantBySlug = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandGetTenantBySlugParams(dst *[]any, dialect rt.Dialect, p paramsGetTenantBySlug) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("GetTenantBySlug", uint64(p.SelectCols), uint64(GetTenantBySlugColsAll)); err != nil {
+	if err := rt.CheckCols("tenantsdb.GetTenantBySlug", uint64(p.SelectCols), uint64(GetTenantBySlugColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.Slug)
@@ -521,7 +521,7 @@ var descListTenants = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandListTenantsParams(dst *[]any, dialect rt.Dialect, p paramsListTenants) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("ListTenants", uint64(p.SelectCols), uint64(ListTenantsColsAll)); err != nil {
+	if err := rt.CheckCols("tenantsdb.ListTenants", uint64(p.SelectCols), uint64(ListTenantsColsAll)); err != nil {
 		return err
 	}
 	return nil
@@ -708,7 +708,7 @@ var descGetTenant = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandGetTenantParams(dst *[]any, dialect rt.Dialect, p paramsGetTenant) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("GetTenant", uint64(p.SelectCols), uint64(GetTenantColsAll)); err != nil {
+	if err := rt.CheckCols("tenantsdb.GetTenant", uint64(p.SelectCols), uint64(GetTenantColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.TenantID)
@@ -998,11 +998,11 @@ func expandInsertPersonParams(dst *[]any, dialect rt.Dialect, p paramsInsertPers
 	return nil
 }
 
-func expandInsertPersonPipelineParams(dst *[]any, dialect rt.Dialect, p paramsInsertPerson, fwd0 runtime.Arg[int64]) error {
+func expandInsertPersonPipelineParams(dst *[]any, dialect rt.Dialect, p paramsInsertPerson, h *rt.Pipeline, fwd0 runtime.Arg[int64]) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, rt.BindArg(fwd0))
+	*dst = append(*dst, rt.BindArg(h, "tenantsdb.InsertPerson", "PartyID", fwd0))
 	*dst = append(*dst, p.GivenName)
 	*dst = append(*dst, p.FamilyName)
 	return nil
@@ -1074,7 +1074,7 @@ func (pl *Pipeline) InsertPerson(tenantID int64, partyID runtime.Arg[int64], giv
 	}
 	vk, colMask, flagMask, approxArgs := computeInsertPersonKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)
-	expandErr := expandInsertPersonPipelineParams(argBuf, sqlDialect, p, partyID)
+	expandErr := expandInsertPersonPipelineParams(argBuf, sqlDialect, p, pl.p, partyID)
 	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -1127,11 +1127,11 @@ func expandInsertOrganizationParams(dst *[]any, dialect rt.Dialect, p paramsInse
 	return nil
 }
 
-func expandInsertOrganizationPipelineParams(dst *[]any, dialect rt.Dialect, p paramsInsertOrganization, fwd0 runtime.Arg[int64]) error {
+func expandInsertOrganizationPipelineParams(dst *[]any, dialect rt.Dialect, p paramsInsertOrganization, h *rt.Pipeline, fwd0 runtime.Arg[int64]) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, rt.BindArg(fwd0))
+	*dst = append(*dst, rt.BindArg(h, "tenantsdb.InsertOrganization", "PartyID", fwd0))
 	*dst = append(*dst, p.LegalName)
 	*dst = append(*dst, p.TaxID)
 	return nil
@@ -1203,7 +1203,7 @@ func (pl *Pipeline) InsertOrganization(tenantID int64, partyID runtime.Arg[int64
 	}
 	vk, colMask, flagMask, approxArgs := computeInsertOrganizationKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)
-	expandErr := expandInsertOrganizationPipelineParams(argBuf, sqlDialect, p, partyID)
+	expandErr := expandInsertOrganizationPipelineParams(argBuf, sqlDialect, p, pl.p, partyID)
 	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -1253,11 +1253,11 @@ func expandCreateUserParams(dst *[]any, dialect rt.Dialect, p paramsCreateUser) 
 	return nil
 }
 
-func expandCreateUserPipelineParams(dst *[]any, dialect rt.Dialect, p paramsCreateUser, fwd0 runtime.Arg[int64]) error {
+func expandCreateUserPipelineParams(dst *[]any, dialect rt.Dialect, p paramsCreateUser, h *rt.Pipeline, fwd0 runtime.Arg[int64]) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, rt.BindArg(fwd0))
+	*dst = append(*dst, rt.BindArg(h, "tenantsdb.CreateUser", "PersonID", fwd0))
 	*dst = append(*dst, p.Email)
 	return nil
 }
@@ -1326,7 +1326,7 @@ func (pl *Pipeline) CreateUser(tenantID int64, personID runtime.Arg[int64], emai
 	}
 	vk, colMask, flagMask, approxArgs := computeCreateUserKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)
-	expandErr := expandCreateUserPipelineParams(argBuf, sqlDialect, p, personID)
+	expandErr := expandCreateUserPipelineParams(argBuf, sqlDialect, p, pl.p, personID)
 	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -1382,7 +1382,7 @@ var descGetUserByEmail = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandGetUserByEmailParams(dst *[]any, dialect rt.Dialect, p paramsGetUserByEmail) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("GetUserByEmail", uint64(p.SelectCols), uint64(GetUserByEmailColsAll)); err != nil {
+	if err := rt.CheckCols("tenantsdb.GetUserByEmail", uint64(p.SelectCols), uint64(GetUserByEmailColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.TenantID)
@@ -1653,7 +1653,7 @@ func expandGrantPermissionsParams(dst *[]any, dialect rt.Dialect, p paramsGrantP
 	_ = p
 	*dst = append(*dst, p.TenantID)
 	if len(p.Grants) == 0 {
-		return runtime.ErrEmptySliceParam
+		return rt.EmptySliceError("tenantsdb.GrantPermissions", "Grants")
 	}
 	for i := range p.Grants {
 		*dst = append(*dst, p.Grants[i].RoleKey)
@@ -1681,7 +1681,7 @@ func computeGrantPermissionsKey(p paramsGrantPermissions) (rt.VariantKey, uint64
 func (q *Queries) GrantPermissions(ctx context.Context, tenantID int64, grants []RoleGrant) (sql.Result, error) {
 	totalRows := len(grants)
 	if totalRows == 0 {
-		return nil, runtime.ErrEmptySliceParam
+		return nil, rt.EmptySliceError("tenantsdb.GrantPermissions", "Grants")
 	}
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 2, 2) {
 		return nil, &runtime.CollectionTooLargeError{Statement: "GrantPermissions", Package: "tenantsdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 2, 2)}
@@ -1891,7 +1891,7 @@ var descOrganizationMembers = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescript
 func expandOrganizationMembersParams(dst *[]any, dialect rt.Dialect, p paramsOrganizationMembers) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("OrganizationMembers", uint64(p.SelectCols), uint64(OrganizationMembersColsAll)); err != nil {
+	if err := rt.CheckCols("tenantsdb.OrganizationMembers", uint64(p.SelectCols), uint64(OrganizationMembersColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.TenantID)
@@ -2078,7 +2078,7 @@ var descUserPermissions = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandUserPermissionsParams(dst *[]any, dialect rt.Dialect, p paramsUserPermissions) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("UserPermissions", uint64(p.SelectCols), uint64(UserPermissionsColsAll)); err != nil {
+	if err := rt.CheckCols("tenantsdb.UserPermissions", uint64(p.SelectCols), uint64(UserPermissionsColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.TenantID)
@@ -2457,7 +2457,7 @@ var descListSettings = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandListSettingsParams(dst *[]any, dialect rt.Dialect, p paramsListSettings) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("ListSettings", uint64(p.SelectCols), uint64(ListSettingsColsAll)); err != nil {
+	if err := rt.CheckCols("tenantsdb.ListSettings", uint64(p.SelectCols), uint64(ListSettingsColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.TenantID)

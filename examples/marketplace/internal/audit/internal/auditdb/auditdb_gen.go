@@ -194,14 +194,14 @@ func expandRecordParams(dst *[]any, dialect rt.Dialect, p paramsRecord) error {
 	return nil
 }
 
-func expandRecordPipelineParams(dst *[]any, dialect rt.Dialect, p paramsRecord, fwd0 runtime.Arg[int64]) error {
+func expandRecordPipelineParams(dst *[]any, dialect rt.Dialect, p paramsRecord, h *rt.Pipeline, fwd0 runtime.Arg[int64]) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.ActorUserID)
 	*dst = append(*dst, p.Action)
 	*dst = append(*dst, p.SubjectType)
-	*dst = append(*dst, rt.BindArg(fwd0))
+	*dst = append(*dst, rt.BindArg(h, "auditdb.Record", "SubjectID", fwd0))
 	*dst = append(*dst, p.Details)
 	return nil
 }
@@ -252,7 +252,7 @@ func (pl *Pipeline) Record(tenantID int64, actorUserID *int64, action string, su
 	}
 	vk, colMask, flagMask, approxArgs := computeRecordKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)
-	expandErr := expandRecordPipelineParams(argBuf, sqlDialect, p, subjectID)
+	expandErr := expandRecordPipelineParams(argBuf, sqlDialect, p, pl.p, subjectID)
 	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -312,7 +312,7 @@ var descSubjectHistory = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandSubjectHistoryParams(dst *[]any, dialect rt.Dialect, p paramsSubjectHistory) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("SubjectHistory", uint64(p.SelectCols), uint64(SubjectHistoryColsAll)); err != nil {
+	if err := rt.CheckCols("auditdb.SubjectHistory", uint64(p.SelectCols), uint64(SubjectHistoryColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.TenantID)

@@ -324,9 +324,9 @@ func TestEcommerceInventoryWorkerEndToEnd(t *testing.T) {
 	// Curried Query constructors & Pipeline methods
 	var dummyArgs []any
 	invQ := GetInventoryBySKUsQuery(sortedKeys[:2])
-	_ = rt.AppendQueryArgs(&invQ, &dummyArgs, rt.EngineSQLite)
+	_ = rt.AppendQueryArgs(&invQ, &dummyArgs, rt.EngineSQLite, "test.S", "q")
 	sfoQ := StreamFulfilledOrdersQuery(cutoffTS)
-	_ = rt.AppendQueryArgs(&sfoQ, &dummyArgs, rt.EngineSQLite)
+	_ = rt.AppendQueryArgs(&sfoQ, &dummyArgs, rt.EngineSQLite, "test.S", "q")
 	_ = q.CacheStats()
 	_ = q.WithPrepared(false)
 

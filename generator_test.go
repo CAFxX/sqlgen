@@ -297,6 +297,25 @@ statements:
     sql: |
       SELECT id:int64 FROM fwd_orders
       WHERE total >= :Min:int64 {?OfCustomer: AND customer = :Customer:string} AND id IN (:IDs:[]int64)
+
+  # The states of a runtime.Arg (arg_states_test.go).
+  - name: FwdInsertNullableLine
+    kind: exec
+    sql: |
+      INSERT INTO fwd_lines (order_id, sku, qty) VALUES (:OrderID:Arg[*int64], :Sku:string, :Qty:int64)
+
+  - name: FwdUpsertOrders
+    kind: exec
+    sql: |
+      INSERT INTO fwd_orders (customer, total) VALUES :Rows:[]FwdOrderRow(Customer:string, Total:int64)
+      ON CONFLICT (id) DO UPDATE SET total = :NewTotal:Arg[int64]
+
+  - name: FwdUpsertOrderIDs
+    kind: many
+    sql: |
+      INSERT INTO fwd_orders (customer, total) VALUES :Rows:[]FwdOrderRow(Customer:string, Total:int64)
+      ON CONFLICT (id) DO UPDATE SET total = :NewTotal:Arg[int64]
+      RETURNING id:int64
 `
 
 func TestParserProtectedContexts(t *testing.T) {
@@ -1446,7 +1465,7 @@ func TestPropertyPresortImmutabilityAndMonotonicity(t *testing.T) {
 		// Auto-presort via curried Query argument expansion
 		qVal := ListUsersByIDsQuery(origIDs)
 		argBuf := rt.AcquireArgsCap(n)
-		if err := rt.AppendQueryArgs(&qVal, argBuf, rt.EngineSQLite); err != nil {
+		if err := rt.AppendQueryArgs(&qVal, argBuf, rt.EngineSQLite, "test.S", "q"); err != nil {
 			t.Fatalf("iter %d AppendArgs: %v", iterIdx, err)
 		}
 		// Caller's input slice MUST NOT be mutated!

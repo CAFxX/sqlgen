@@ -82,7 +82,7 @@ func TestErrorsNameThePackageOfTheStatement(t *testing.T) {
 			p.SetGrp(stale.Arg(), 1)
 			return nil
 		})
-		if !errors.Is(err, runtime.ErrInvalidArgument) || !strings.Contains(err.Error(), `"a.SetGrp"`) {
+		if !errors.Is(err, runtime.ErrInvalidArgument) || !strings.Contains(err.Error(), "a.SetGrp: G: forwards a value from another pipeline") {
 			t.Errorf("err = %v, want ErrInvalidArgument naming a.SetGrp", err)
 		}
 	})

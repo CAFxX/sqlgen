@@ -58,7 +58,7 @@ func TestOrderHonoursEveryTermUpToMaxOrderCols(t *testing.T) {
 				vals = append(vals, i+1)
 			}
 			var args []any
-			if err := AppendSeekArgs(&args, dialect, "S", names, spec, NewSeek(spec, vals)); err != nil {
+			if err := AppendSeekArgs(&args, dialect, "S", "Seek", "Order", names, spec, NewSeek(spec, vals)); err != nil {
 				t.Fatal(err)
 			}
 			if want := seekArgCount(dialect, spec, n, true); len(args) != want {
@@ -217,12 +217,12 @@ func TestAppendSeekArgsChecksTheOrderAndTheCursor(t *testing.T) {
 	asc, desc := PackOrder(3, Asc(1)), PackOrder(3, Desc(1))
 	cursor := NewSeek(asc, []any{1, 2, 3})
 	var dst []any
-	if err := AppendSeekArgs(&dst, DialectDollar, "S", cols, PackOrder(3, Asc(1), Asc(2)), cursor); err != nil || len(dst) != 2 {
+	if err := AppendSeekArgs(&dst, DialectDollar, "S", "Seek", "Order", cols, PackOrder(3, Asc(1), Asc(2)), cursor); err != nil || len(dst) != 2 {
 		t.Fatalf("the same order spelled out: err = %v, args = %v", err, dst)
 	}
 	for name, order := range map[string]Order{"opposite direction": desc, "default order": 0, "other column": PackOrder(3, Asc(0))} {
 		dst = dst[:0]
-		err := AppendSeekArgs(&dst, DialectDollar, "S", cols, order, cursor)
+		err := AppendSeekArgs(&dst, DialectDollar, "S", "Seek", "Order", cols, order, cursor)
 		if !errors.Is(err, ErrInvalidArgument) || len(dst) != 0 {
 			t.Errorf("%s: err = %v, args = %v", name, err, dst)
 			continue
@@ -231,22 +231,22 @@ func TestAppendSeekArgsChecksTheOrderAndTheCursor(t *testing.T) {
 			t.Errorf("%s: %q must name the statement and the order of the cursor", name, msg)
 		}
 	}
-	if err := AppendSeekArgs(&dst, DialectDollar, "S", cols, desc, cursor); !strings.Contains(err.Error(), "b DESC, id DESC") {
+	if err := AppendSeekArgs(&dst, DialectDollar, "S", "Seek", "Order", cols, desc, cursor); !strings.Contains(err.Error(), "b DESC, id DESC") {
 		t.Errorf("the message must name the order of the call too: %v", err)
 	}
 	// An invalid order is reported as such, before the cursor is compared.
 	bad := PackOrder(3, Asc(1), Desc(1))
-	if err := AppendSeekArgs(&dst, DialectDollar, "S", cols, bad, NewSeek(bad, []any{1, 2, 3})); !errors.Is(err, ErrInvalidArgument) || !strings.Contains(err.Error(), "repeats a column") {
+	if err := AppendSeekArgs(&dst, DialectDollar, "S", "Seek", "Order", cols, bad, NewSeek(bad, []any{1, 2, 3})); !errors.Is(err, ErrInvalidArgument) || !strings.Contains(err.Error(), "repeats a column") {
 		t.Errorf("invalid order: err = %v", err)
 	}
-	if err := CheckOrder("S", cols, bad); !errors.Is(err, ErrInvalidArgument) {
+	if err := CheckOrder("S", "Order", cols, bad); !errors.Is(err, ErrInvalidArgument) {
 		t.Errorf("CheckOrder(invalid) = %v", err)
 	}
-	if err := CheckOrder("S", cols, asc); err != nil {
+	if err := CheckOrder("S", "Order", cols, asc); err != nil {
 		t.Errorf("CheckOrder(valid) = %v", err)
 	}
 	// A cursor built from an invalid order never matches a valid one.
-	if err := AppendSeekArgs(&dst, DialectDollar, "S", cols, asc, NewSeek(bad, []any{1, 2, 3})); !errors.Is(err, ErrInvalidArgument) {
+	if err := AppendSeekArgs(&dst, DialectDollar, "S", "Seek", "Order", cols, asc, NewSeek(bad, []any{1, 2, 3})); !errors.Is(err, ErrInvalidArgument) {
 		t.Errorf("a cursor of an invalid order: err = %v", err)
 	}
 }

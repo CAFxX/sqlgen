@@ -46,7 +46,7 @@ func TestOneOperationRowCountOfManyRows(t *testing.T) {
 	// a forwarded value needs the statement to match exactly one row
 	p := NewPipeline(ctx, db, cache, nil, false, EnginePostgres)
 	f := queue(p)
-	fwdExec(p, fwdUpdate, "x", f.Arg().bind(), f.Arg().bind())
+	fwdExec(p, fwdUpdate, "x", bound(p, f.Arg()), bound(p, f.Arg()))
 	var arg *ArgError
 	if err := p.Flush(); !errors.As(err, &arg) || arg.Got != 3 {
 		t.Fatalf("forwarding from three rows: %v", err)

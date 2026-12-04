@@ -240,10 +240,10 @@ var descProducts = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandProductsParams(dst *[]any, dialect rt.Dialect, p paramsProducts) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("Products", uint64(p.SelectCols), uint64(ProductsColsAll)); err != nil {
+	if err := rt.CheckCols("xordpg.Products", uint64(p.SelectCols), uint64(ProductsColsAll)); err != nil {
 		return err
 	}
-	if err := rt.AppendQueryArgs(&p.SKUs, dst, sqlEngine); err != nil {
+	if err := rt.AppendQueryArgs(&p.SKUs, dst, sqlEngine, "xordpg.Products", "SKUs"); err != nil {
 		return err
 	}
 	return nil

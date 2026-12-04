@@ -279,7 +279,7 @@ func expandInsertItemsParams(dst *[]any, dialect rt.Dialect, p paramsInsertItems
 	_ = dialect
 	_ = p
 	if len(p.Rows) == 0 {
-		return runtime.ErrEmptySliceParam
+		return rt.EmptySliceError("myq.InsertItems", "Rows")
 	}
 	if isNewItemSorted(p.Rows) {
 		for i := range p.Rows {
@@ -505,7 +505,7 @@ var descGetItem = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandGetItemParams(dst *[]any, dialect rt.Dialect, p paramsGetItem) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("GetItem", uint64(p.SelectCols), uint64(GetItemColsAll)); err != nil {
+	if err := rt.CheckCols("myq.GetItem", uint64(p.SelectCols), uint64(GetItemColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.ID)
@@ -862,7 +862,7 @@ var descGetItemByName = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandGetItemByNameParams(dst *[]any, dialect rt.Dialect, p paramsGetItemByName) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("GetItemByName", uint64(p.SelectCols), uint64(GetItemByNameColsAll)); err != nil {
+	if err := rt.CheckCols("myq.GetItemByName", uint64(p.SelectCols), uint64(GetItemByNameColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.Name)
@@ -1032,11 +1032,11 @@ var descItemsByIDs = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandItemsByIDsParams(dst *[]any, dialect rt.Dialect, p paramsItemsByIDs) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("ItemsByIDs", uint64(p.SelectCols), uint64(ItemsByIDsColsAll)); err != nil {
+	if err := rt.CheckCols("myq.ItemsByIDs", uint64(p.SelectCols), uint64(ItemsByIDsColsAll)); err != nil {
 		return err
 	}
 	if len(p.IDs) == 0 {
-		return runtime.ErrEmptySliceParam
+		return rt.EmptySliceError("myq.ItemsByIDs", "IDs")
 	}
 	if isint64AscSorted(p.IDs) {
 		for _, v := range p.IDs {
@@ -1140,7 +1140,7 @@ func (q *Queries) ItemsByIDs(ctx context.Context, ids []int64, selectCols ...Ite
 		IDs:        ids,
 		SelectCols: rt.OrCols(selectCols),
 	}
-	if err := rt.CheckCols("ItemsByIDs", uint64(p.SelectCols), uint64(ItemsByIDsColsAll)); err != nil {
+	if err := rt.CheckCols("myq.ItemsByIDs", uint64(p.SelectCols), uint64(ItemsByIDsColsAll)); err != nil {
 		return nil, err
 	}
 	_, colMask, flagMask, _ := computeItemsByIDsKey(p)
@@ -1175,7 +1175,7 @@ func (q *Queries) ItemsByIDsSeq(ctx context.Context, ids []int64, selectCols ...
 		var zero Item
 		totalRows := len(ids)
 		if totalRows == 0 {
-			yield(zero, runtime.ErrEmptySliceParam)
+			yield(zero, rt.EmptySliceError("myq.ItemsByIDs", "IDs"))
 			return
 		}
 		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 1) {
@@ -1186,7 +1186,7 @@ func (q *Queries) ItemsByIDsSeq(ctx context.Context, ids []int64, selectCols ...
 			IDs:        ids,
 			SelectCols: rt.OrCols(selectCols),
 		}
-		if err := rt.CheckCols("ItemsByIDs", uint64(p.SelectCols), uint64(ItemsByIDsColsAll)); err != nil {
+		if err := rt.CheckCols("myq.ItemsByIDs", uint64(p.SelectCols), uint64(ItemsByIDsColsAll)); err != nil {
 			yield(zero, err)
 			return
 		}
@@ -1508,29 +1508,29 @@ func newParamsSearchItems(p paramsSearchItems, opts []SearchItemsOption) (params
 		switch o_ := opt_.(type) {
 		case block_FilterOrg:
 			if p.blocks&(1<<0) != 0 {
-				return p, rt.InvalidArgument("SearchItems: option FilterOrg is passed twice")
+				return p, rt.ArgumentError("myq.SearchItems", "FilterOrg", "option passed twice")
 			}
 			p.blocks |= 1 << 0
 			p.OrgID = o_.orgID_
 		case block_FilterStatuses:
 			if p.blocks&(1<<1) != 0 {
-				return p, rt.InvalidArgument("SearchItems: option FilterStatuses is passed twice")
+				return p, rt.ArgumentError("myq.SearchItems", "FilterStatuses", "option passed twice")
 			}
 			p.blocks |= 1 << 1
 			p.Statuses = o_.statuses_
 		case block_FilterNamePrefix:
 			if p.blocks&(1<<2) != 0 {
-				return p, rt.InvalidArgument("SearchItems: option FilterNamePrefix is passed twice")
+				return p, rt.ArgumentError("myq.SearchItems", "FilterNamePrefix", "option passed twice")
 			}
 			p.blocks |= 1 << 2
 			p.NameLike = o_.nameLike_
 		case SearchItemsCols:
-			if err := rt.CheckCols("SearchItems", uint64(o_), uint64(SearchItemsColsAll)); err != nil {
+			if err := rt.CheckCols("myq.SearchItems", uint64(o_), uint64(SearchItemsColsAll)); err != nil {
 				return p, err
 			}
 			p.SelectCols |= o_
 		default:
-			return p, rt.InvalidArgument("SearchItems: nil option, or a value no option constructor of this package made")
+			return p, rt.ArgumentError("myq.SearchItems", "opts", "nil option, or a value no option constructor of this package made")
 		}
 	}
 	return p, nil
@@ -1576,7 +1576,7 @@ var descSearchItems = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandSearchItemsParams(dst *[]any, dialect rt.Dialect, p paramsSearchItems) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("SearchItems", uint64(p.SelectCols), uint64(SearchItemsColsAll)); err != nil {
+	if err := rt.CheckCols("myq.SearchItems", uint64(p.SelectCols), uint64(SearchItemsColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.MinScore)
@@ -1585,7 +1585,7 @@ func expandSearchItemsParams(dst *[]any, dialect rt.Dialect, p paramsSearchItems
 	}
 	if p.blocks&(1<<1) != 0 {
 		if len(p.Statuses) == 0 {
-			return runtime.ErrEmptySliceParam
+			return rt.EmptySliceError("myq.SearchItems", "Statuses")
 		}
 		for _, v := range p.Statuses {
 			*dst = append(*dst, v)
@@ -1854,16 +1854,16 @@ var descPageItems = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandPageItemsParams(dst *[]any, dialect rt.Dialect, p PageItemsParams) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("PageItems", uint64(p.SelectCols), uint64(PageItemsColsAll)); err != nil {
+	if err := rt.CheckCols("myq.PageItems", uint64(p.SelectCols), uint64(PageItemsColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.OrgID)
 	if p.After.s.IsActive() {
-		if err := rt.AppendSeekArgs(dst, dialect, "PageItems", descPageItems.OrderCols, p.Sort.o, p.After.s); err != nil {
+		if err := rt.AppendSeekArgs(dst, dialect, "myq.PageItems", "After", "Sort", descPageItems.OrderCols, p.Sort.o, p.After.s); err != nil {
 			return err
 		}
 	}
-	if err := rt.CheckOrder("PageItems", descPageItems.OrderCols, p.Sort.o); err != nil {
+	if err := rt.CheckOrder("myq.PageItems", "Sort", descPageItems.OrderCols, p.Sort.o); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.Limit)
@@ -2313,15 +2313,15 @@ var descWideRows = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandWideRowsParams(dst *[]any, dialect rt.Dialect, p WideRowsParams) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("WideRows", uint64(p.SelectCols), uint64(WideRowsColsAll)); err != nil {
+	if err := rt.CheckCols("myq.WideRows", uint64(p.SelectCols), uint64(WideRowsColsAll)); err != nil {
 		return err
 	}
 	if p.After.s.IsActive() {
-		if err := rt.AppendSeekArgs(dst, dialect, "WideRows", descWideRows.OrderCols, p.Sort.o, p.After.s); err != nil {
+		if err := rt.AppendSeekArgs(dst, dialect, "myq.WideRows", "After", "Sort", descWideRows.OrderCols, p.Sort.o, p.After.s); err != nil {
 			return err
 		}
 	}
-	if err := rt.CheckOrder("WideRows", descWideRows.OrderCols, p.Sort.o); err != nil {
+	if err := rt.CheckOrder("myq.WideRows", "Sort", descWideRows.OrderCols, p.Sort.o); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.Limit)
@@ -2518,7 +2518,7 @@ func expandAddScoreParams(dst *[]any, dialect rt.Dialect, p paramsAddScore) erro
 	_ = p
 	*dst = append(*dst, p.Delta)
 	if len(p.IDs) == 0 {
-		return runtime.ErrEmptySliceParam
+		return rt.EmptySliceError("myq.AddScore", "IDs")
 	}
 	if isint64AscSorted(p.IDs) {
 		for _, v := range p.IDs {
@@ -2555,7 +2555,7 @@ func computeAddScoreKey(p paramsAddScore) (rt.VariantKey, uint64, uint64, int) {
 func (q *Queries) AddScore(ctx context.Context, delta int64, ids []int64, orgID int64) (sql.Result, error) {
 	totalRows := len(ids)
 	if totalRows == 0 {
-		return nil, runtime.ErrEmptySliceParam
+		return nil, rt.EmptySliceError("myq.AddScore", "IDs")
 	}
 	p := paramsAddScore{
 		Delta: delta,
@@ -2695,7 +2695,7 @@ func (q *Queries) AddScoreStream(ctx context.Context, delta int64, seq iter.Seq2
 		}
 	}
 	if totalRows == 0 {
-		return nil, runtime.ErrEmptySliceParam
+		return nil, rt.EmptySliceError("myq.AddScore", "IDs")
 	}
 	if err := flushChunk(); err != nil {
 		return nil, err
@@ -2799,7 +2799,7 @@ func expandDeleteItemsParams(dst *[]any, dialect rt.Dialect, p paramsDeleteItems
 	_ = dialect
 	_ = p
 	if len(p.IDs) == 0 {
-		return runtime.ErrEmptySliceParam
+		return rt.EmptySliceError("myq.DeleteItems", "IDs")
 	}
 	if isint64AscSorted(p.IDs) {
 		for _, v := range p.IDs {
@@ -2835,7 +2835,7 @@ func computeDeleteItemsKey(p paramsDeleteItems) (rt.VariantKey, uint64, uint64, 
 func (q *Queries) DeleteItems(ctx context.Context, ids []int64) (sql.Result, error) {
 	totalRows := len(ids)
 	if totalRows == 0 {
-		return nil, runtime.ErrEmptySliceParam
+		return nil, rt.EmptySliceError("myq.DeleteItems", "IDs")
 	}
 	p := paramsDeleteItems{
 		IDs: ids,
@@ -2969,7 +2969,7 @@ func (q *Queries) DeleteItemsStream(ctx context.Context, seq iter.Seq2[int64, er
 		}
 	}
 	if totalRows == 0 {
-		return nil, runtime.ErrEmptySliceParam
+		return nil, rt.EmptySliceError("myq.DeleteItems", "IDs")
 	}
 	if err := flushChunk(); err != nil {
 		return nil, err
@@ -3441,10 +3441,10 @@ var descOrgStats = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandOrgStatsParams(dst *[]any, dialect rt.Dialect, p paramsOrgStats) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("OrgStats", uint64(p.SelectCols), uint64(OrgStatsColsAll)); err != nil {
+	if err := rt.CheckCols("myq.OrgStats", uint64(p.SelectCols), uint64(OrgStatsColsAll)); err != nil {
 		return err
 	}
-	if err := rt.AppendQueryArgs(&p.Orgs, dst, sqlEngine); err != nil {
+	if err := rt.AppendQueryArgs(&p.Orgs, dst, sqlEngine, "myq.OrgStats", "Orgs"); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.Status)
@@ -3895,7 +3895,7 @@ func expandNamesByIDsParams(dst *[]any, dialect rt.Dialect, p paramsNamesByIDs) 
 	_ = dialect
 	_ = p
 	if len(p.IDs) == 0 {
-		return runtime.ErrEmptySliceParam
+		return rt.EmptySliceError("myq.NamesByIDs", "IDs")
 	}
 	if isint64AscSorted(p.IDs) {
 		for _, v := range p.IDs {
@@ -4000,7 +4000,7 @@ func (q *Queries) NamesByIDsSeq(ctx context.Context, ids []int64) iter.Seq2[stri
 		var zero string
 		totalRows := len(ids)
 		if totalRows == 0 {
-			yield(zero, runtime.ErrEmptySliceParam)
+			yield(zero, rt.EmptySliceError("myq.NamesByIDs", "IDs"))
 			return
 		}
 		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 1) {
@@ -4360,11 +4360,11 @@ func expandFwdSetScoreParams(dst *[]any, dialect rt.Dialect, p paramsFwdSetScore
 	return nil
 }
 
-func expandFwdSetScorePipelineParams(dst *[]any, dialect rt.Dialect, p paramsFwdSetScore, fwd0 runtime.Arg[int64], fwd1 runtime.Arg[int64]) error {
+func expandFwdSetScorePipelineParams(dst *[]any, dialect rt.Dialect, p paramsFwdSetScore, h *rt.Pipeline, fwd0 runtime.Arg[int64], fwd1 runtime.Arg[int64]) error {
 	_ = dialect
 	_ = p
-	*dst = append(*dst, rt.BindArg(fwd0))
-	*dst = append(*dst, rt.BindArg(fwd1))
+	*dst = append(*dst, rt.BindArg(h, "myq.FwdSetScore", "Score", fwd0))
+	*dst = append(*dst, rt.BindArg(h, "myq.FwdSetScore", "ID", fwd1))
 	return nil
 }
 
@@ -4400,7 +4400,7 @@ func (pl *Pipeline) FwdSetScore(score runtime.Arg[int64], id runtime.Arg[int64])
 	p := paramsFwdSetScore{}
 	vk, colMask, flagMask, approxArgs := computeFwdSetScoreKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)
-	expandErr := expandFwdSetScorePipelineParams(argBuf, sqlDialect, p, score, id)
+	expandErr := expandFwdSetScorePipelineParams(argBuf, sqlDialect, p, pl.p, score, id)
 	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -4444,12 +4444,12 @@ func expandFwdInsertItemParams(dst *[]any, dialect rt.Dialect, p paramsFwdInsert
 	return nil
 }
 
-func expandFwdInsertItemPipelineParams(dst *[]any, dialect rt.Dialect, p paramsFwdInsertItem, fwd0 runtime.Arg[int64], fwd1 runtime.Arg[int64]) error {
+func expandFwdInsertItemPipelineParams(dst *[]any, dialect rt.Dialect, p paramsFwdInsertItem, h *rt.Pipeline, fwd0 runtime.Arg[int64], fwd1 runtime.Arg[int64]) error {
 	_ = dialect
 	_ = p
-	*dst = append(*dst, rt.BindArg(fwd0))
+	*dst = append(*dst, rt.BindArg(h, "myq.FwdInsertItem", "ID", fwd0))
 	*dst = append(*dst, p.Name)
-	*dst = append(*dst, rt.BindArg(fwd1))
+	*dst = append(*dst, rt.BindArg(h, "myq.FwdInsertItem", "Score", fwd1))
 	return nil
 }
 
@@ -4488,7 +4488,7 @@ func (pl *Pipeline) FwdInsertItem(id runtime.Arg[int64], name string, score runt
 	}
 	vk, colMask, flagMask, approxArgs := computeFwdInsertItemKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)
-	expandErr := expandFwdInsertItemPipelineParams(argBuf, sqlDialect, p, id, score)
+	expandErr := expandFwdInsertItemPipelineParams(argBuf, sqlDialect, p, pl.p, id, score)
 	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -4529,10 +4529,10 @@ func expandFwdItemsAboveParams(dst *[]any, dialect rt.Dialect, p paramsFwdItemsA
 	return nil
 }
 
-func expandFwdItemsAbovePipelineParams(dst *[]any, dialect rt.Dialect, p paramsFwdItemsAbove, fwd0 runtime.Arg[int64]) error {
+func expandFwdItemsAbovePipelineParams(dst *[]any, dialect rt.Dialect, p paramsFwdItemsAbove, h *rt.Pipeline, fwd0 runtime.Arg[int64]) error {
 	_ = dialect
 	_ = p
-	*dst = append(*dst, rt.BindArg(fwd0))
+	*dst = append(*dst, rt.BindArg(h, "myq.FwdItemsAbove", "Min", fwd0))
 	return nil
 }
 
@@ -4625,7 +4625,7 @@ func (pl *Pipeline) FwdItemsAbove(minParam runtime.Arg[int64]) *runtime.SliceFut
 	p := paramsFwdItemsAbove{}
 	vk, colMask, flagMask, approxArgs := computeFwdItemsAboveKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)
-	expandErr := expandFwdItemsAbovePipelineParams(argBuf, sqlDialect, p, minParam)
+	expandErr := expandFwdItemsAbovePipelineParams(argBuf, sqlDialect, p, pl.p, minParam)
 	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -4812,7 +4812,7 @@ var descScoreByParity = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandScoreByParityParams(dst *[]any, dialect rt.Dialect, p paramsScoreByParity) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("ScoreByParity", uint64(p.SelectCols), uint64(ScoreByParityColsAll)); err != nil {
+	if err := rt.CheckCols("myq.ScoreByParity", uint64(p.SelectCols), uint64(ScoreByParityColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.Min)
@@ -6037,19 +6037,19 @@ func expandFwdDstParams(dst *[]any, dialect rt.Dialect, p paramsFwdDst) error {
 	return nil
 }
 
-func expandFwdDstPipelineParams(dst *[]any, dialect rt.Dialect, p paramsFwdDst, fwd0 runtime.Arg[int64], fwd1 runtime.Arg[*int64], fwd2 runtime.Arg[string], fwd3 runtime.Arg[time.Time], fwd4 runtime.Arg[time.Time], fwd5 runtime.Arg[[]byte], fwd6 runtime.Arg[bool], fwd7 runtime.Arg[float64], fwd8 runtime.Arg[string]) error {
+func expandFwdDstPipelineParams(dst *[]any, dialect rt.Dialect, p paramsFwdDst, h *rt.Pipeline, fwd0 runtime.Arg[int64], fwd1 runtime.Arg[*int64], fwd2 runtime.Arg[string], fwd3 runtime.Arg[time.Time], fwd4 runtime.Arg[time.Time], fwd5 runtime.Arg[[]byte], fwd6 runtime.Arg[bool], fwd7 runtime.Arg[float64], fwd8 runtime.Arg[string]) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.K)
-	*dst = append(*dst, rt.BindArg(fwd0))
-	*dst = append(*dst, rt.BindArg(fwd1))
-	*dst = append(*dst, rt.BindArg(fwd2))
-	*dst = append(*dst, rt.BindArg(fwd3))
-	*dst = append(*dst, rt.BindArg(fwd4))
-	*dst = append(*dst, rt.BindArg(fwd5))
-	*dst = append(*dst, rt.BindArg(fwd6))
-	*dst = append(*dst, rt.BindArg(fwd7))
-	*dst = append(*dst, rt.BindArg(fwd8))
+	*dst = append(*dst, rt.BindArg(h, "myq.FwdDst", "I8", fwd0))
+	*dst = append(*dst, rt.BindArg(h, "myq.FwdDst", "I8n", fwd1))
+	*dst = append(*dst, rt.BindArg(h, "myq.FwdDst", "S", fwd2))
+	*dst = append(*dst, rt.BindArg(h, "myq.FwdDst", "Ts", fwd3))
+	*dst = append(*dst, rt.BindArg(h, "myq.FwdDst", "Tsl", fwd4))
+	*dst = append(*dst, rt.BindArg(h, "myq.FwdDst", "B", fwd5))
+	*dst = append(*dst, rt.BindArg(h, "myq.FwdDst", "Bo", fwd6))
+	*dst = append(*dst, rt.BindArg(h, "myq.FwdDst", "F8", fwd7))
+	*dst = append(*dst, rt.BindArg(h, "myq.FwdDst", "U", fwd8))
 	return nil
 }
 
@@ -6095,7 +6095,7 @@ func (pl *Pipeline) FwdDst(kParam string, i8 runtime.Arg[int64], i8n runtime.Arg
 	}
 	vk, colMask, flagMask, approxArgs := computeFwdDstKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)
-	expandErr := expandFwdDstPipelineParams(argBuf, sqlDialect, p, i8, i8n, s, ts, tsl, b, bo, f8, u)
+	expandErr := expandFwdDstPipelineParams(argBuf, sqlDialect, p, pl.p, i8, i8n, s, ts, tsl, b, bo, f8, u)
 	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,

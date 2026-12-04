@@ -432,7 +432,7 @@ func expandUpsertBrandsParams(dst *[]any, dialect rt.Dialect, p paramsUpsertBran
 	_ = p
 	*dst = append(*dst, p.TenantID)
 	if len(p.Brands) == 0 {
-		return runtime.ErrEmptySliceParam
+		return rt.EmptySliceError("catalogdb.UpsertBrands", "Brands")
 	}
 	for i := range p.Brands {
 		*dst = append(*dst, p.Brands[i].Slug)
@@ -459,7 +459,7 @@ func computeUpsertBrandsKey(p paramsUpsertBrands) (rt.VariantKey, uint64, uint64
 func (q *Queries) UpsertBrands(ctx context.Context, tenantID int64, brands []BrandInput) (sql.Result, error) {
 	totalRows := len(brands)
 	if totalRows == 0 {
-		return nil, runtime.ErrEmptySliceParam
+		return nil, rt.EmptySliceError("catalogdb.UpsertBrands", "Brands")
 	}
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 1, 2) {
 		return nil, &runtime.CollectionTooLargeError{Statement: "UpsertBrands", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 1, 2)}
@@ -581,7 +581,7 @@ var descListBrands = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandListBrandsParams(dst *[]any, dialect rt.Dialect, p paramsListBrands) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("ListBrands", uint64(p.SelectCols), uint64(ListBrandsColsAll)); err != nil {
+	if err := rt.CheckCols("catalogdb.ListBrands", uint64(p.SelectCols), uint64(ListBrandsColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.TenantID)
@@ -744,7 +744,7 @@ func expandUpsertCategoriesParams(dst *[]any, dialect rt.Dialect, p paramsUpsert
 	_ = p
 	*dst = append(*dst, p.TenantID)
 	if len(p.Categories) == 0 {
-		return runtime.ErrEmptySliceParam
+		return rt.EmptySliceError("catalogdb.UpsertCategories", "Categories")
 	}
 	for i := range p.Categories {
 		*dst = append(*dst, p.Categories[i].Slug)
@@ -774,7 +774,7 @@ func computeUpsertCategoriesKey(p paramsUpsertCategories) (rt.VariantKey, uint64
 func (q *Queries) UpsertCategories(ctx context.Context, tenantID int64, categories []CategoryInput) (sql.Result, error) {
 	totalRows := len(categories)
 	if totalRows == 0 {
-		return nil, runtime.ErrEmptySliceParam
+		return nil, rt.EmptySliceError("catalogdb.UpsertCategories", "Categories")
 	}
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 2, 4) {
 		return nil, &runtime.CollectionTooLargeError{Statement: "UpsertCategories", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 2, 4)}
@@ -898,7 +898,7 @@ var descGetCategoryBySlug = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor
 func expandGetCategoryBySlugParams(dst *[]any, dialect rt.Dialect, p paramsGetCategoryBySlug) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("GetCategoryBySlug", uint64(p.SelectCols), uint64(GetCategoryBySlugColsAll)); err != nil {
+	if err := rt.CheckCols("catalogdb.GetCategoryBySlug", uint64(p.SelectCols), uint64(GetCategoryBySlugColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.TenantID)
@@ -1154,7 +1154,7 @@ var descChildCategories = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandChildCategoriesParams(dst *[]any, dialect rt.Dialect, p paramsChildCategories) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("ChildCategories", uint64(p.SelectCols), uint64(ChildCategoriesColsAll)); err != nil {
+	if err := rt.CheckCols("catalogdb.ChildCategories", uint64(p.SelectCols), uint64(ChildCategoriesColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.TenantID)
@@ -1349,7 +1349,7 @@ var descCategoryTree = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandCategoryTreeParams(dst *[]any, dialect rt.Dialect, p paramsCategoryTree) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("CategoryTree", uint64(p.SelectCols), uint64(CategoryTreeColsAll)); err != nil {
+	if err := rt.CheckCols("catalogdb.CategoryTree", uint64(p.SelectCols), uint64(CategoryTreeColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.TenantID)
@@ -1543,7 +1543,7 @@ var descCategoryAncestors = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor
 func expandCategoryAncestorsParams(dst *[]any, dialect rt.Dialect, p paramsCategoryAncestors) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("CategoryAncestors", uint64(p.SelectCols), uint64(CategoryAncestorsColsAll)); err != nil {
+	if err := rt.CheckCols("catalogdb.CategoryAncestors", uint64(p.SelectCols), uint64(CategoryAncestorsColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.TenantID)
@@ -1711,7 +1711,7 @@ func expandUpsertAttributeDefinitionsParams(dst *[]any, dialect rt.Dialect, p pa
 	_ = p
 	*dst = append(*dst, p.TenantID)
 	if len(p.Definitions) == 0 {
-		return runtime.ErrEmptySliceParam
+		return rt.EmptySliceError("catalogdb.UpsertAttributeDefinitions", "Definitions")
 	}
 	for i := range p.Definitions {
 		*dst = append(*dst, p.Definitions[i].CategorySlug)
@@ -1745,7 +1745,7 @@ func computeUpsertAttributeDefinitionsKey(p paramsUpsertAttributeDefinitions) (r
 func (q *Queries) UpsertAttributeDefinitions(ctx context.Context, tenantID int64, definitions []AttributeDefinitionInput) (sql.Result, error) {
 	totalRows := len(definitions)
 	if totalRows == 0 {
-		return nil, runtime.ErrEmptySliceParam
+		return nil, rt.EmptySliceError("catalogdb.UpsertAttributeDefinitions", "Definitions")
 	}
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 2, 8) {
 		return nil, &runtime.CollectionTooLargeError{Statement: "UpsertAttributeDefinitions", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 2, 8)}
@@ -1852,7 +1852,7 @@ func expandUpsertAttributeOptionsParams(dst *[]any, dialect rt.Dialect, p params
 	_ = p
 	*dst = append(*dst, p.TenantID)
 	if len(p.Options) == 0 {
-		return runtime.ErrEmptySliceParam
+		return rt.EmptySliceError("catalogdb.UpsertAttributeOptions", "Options")
 	}
 	for i := range p.Options {
 		*dst = append(*dst, p.Options[i].AttributeKey)
@@ -1882,7 +1882,7 @@ func computeUpsertAttributeOptionsKey(p paramsUpsertAttributeOptions) (rt.Varian
 func (q *Queries) UpsertAttributeOptions(ctx context.Context, tenantID int64, options []AttributeOptionInput) (sql.Result, error) {
 	totalRows := len(options)
 	if totalRows == 0 {
-		return nil, runtime.ErrEmptySliceParam
+		return nil, rt.EmptySliceError("catalogdb.UpsertAttributeOptions", "Options")
 	}
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 2, 4) {
 		return nil, &runtime.CollectionTooLargeError{Statement: "UpsertAttributeOptions", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 2, 4)}
@@ -2011,7 +2011,7 @@ var descApplicableAttributes = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescrip
 func expandApplicableAttributesParams(dst *[]any, dialect rt.Dialect, p paramsApplicableAttributes) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("ApplicableAttributes", uint64(p.SelectCols), uint64(ApplicableAttributesColsAll)); err != nil {
+	if err := rt.CheckCols("catalogdb.ApplicableAttributes", uint64(p.SelectCols), uint64(ApplicableAttributesColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.TenantID)
@@ -2216,7 +2216,7 @@ var descApplicableAttributeOptions = rt.RegisterDescriptor(sqlEngine, &rt.QueryD
 func expandApplicableAttributeOptionsParams(dst *[]any, dialect rt.Dialect, p paramsApplicableAttributeOptions) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("ApplicableAttributeOptions", uint64(p.SelectCols), uint64(ApplicableAttributeOptionsColsAll)); err != nil {
+	if err := rt.CheckCols("catalogdb.ApplicableAttributeOptions", uint64(p.SelectCols), uint64(ApplicableAttributeOptionsColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.TenantID)
@@ -2392,7 +2392,7 @@ func expandSetProductAttributesParams(dst *[]any, dialect rt.Dialect, p paramsSe
 	_ = p
 	*dst = append(*dst, p.TenantID)
 	if len(p.Values) == 0 {
-		return runtime.ErrEmptySliceParam
+		return rt.EmptySliceError("catalogdb.SetProductAttributes", "Values")
 	}
 	for i := range p.Values {
 		*dst = append(*dst, p.Values[i].ProductSlug)
@@ -2427,7 +2427,7 @@ func computeSetProductAttributesKey(p paramsSetProductAttributes) (rt.VariantKey
 func (q *Queries) SetProductAttributes(ctx context.Context, tenantID int64, values []AttributeValueInput) (sql.Result, error) {
 	totalRows := len(values)
 	if totalRows == 0 {
-		return nil, runtime.ErrEmptySliceParam
+		return nil, rt.EmptySliceError("catalogdb.SetProductAttributes", "Values")
 	}
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 4, 7) {
 		return nil, &runtime.CollectionTooLargeError{Statement: "SetProductAttributes", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 4, 7)}
@@ -2558,7 +2558,7 @@ var descProductAttributes = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor
 func expandProductAttributesParams(dst *[]any, dialect rt.Dialect, p paramsProductAttributes) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("ProductAttributes", uint64(p.SelectCols), uint64(ProductAttributesColsAll)); err != nil {
+	if err := rt.CheckCols("catalogdb.ProductAttributes", uint64(p.SelectCols), uint64(ProductAttributesColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.TenantID)
@@ -2768,12 +2768,12 @@ var descImportProducts = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandImportProductsParams(dst *[]any, dialect rt.Dialect, p paramsImportProducts) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("ImportProducts", uint64(p.SelectCols), uint64(ImportProductsColsAll)); err != nil {
+	if err := rt.CheckCols("catalogdb.ImportProducts", uint64(p.SelectCols), uint64(ImportProductsColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.TenantID)
 	if len(p.Products) == 0 {
-		return runtime.ErrEmptySliceParam
+		return rt.EmptySliceError("catalogdb.ImportProducts", "Products")
 	}
 	for i := range p.Products {
 		*dst = append(*dst, p.Products[i].Slug)
@@ -2845,7 +2845,7 @@ func (q *Queries) ImportProducts(ctx context.Context, tenantID int64, products [
 		Products:   products,
 		SelectCols: rt.OrCols(selectCols),
 	}
-	if err := rt.CheckCols("ImportProducts", uint64(p.SelectCols), uint64(ImportProductsColsAll)); err != nil {
+	if err := rt.CheckCols("catalogdb.ImportProducts", uint64(p.SelectCols), uint64(ImportProductsColsAll)); err != nil {
 		return nil, err
 	}
 	_, colMask, flagMask, _ := computeImportProductsKey(p)
@@ -2880,7 +2880,7 @@ func (q *Queries) ImportProductsSeq(ctx context.Context, tenantID int64, product
 		var zero ProductRef
 		totalRows := len(products)
 		if totalRows == 0 {
-			yield(zero, runtime.ErrEmptySliceParam)
+			yield(zero, rt.EmptySliceError("catalogdb.ImportProducts", "Products"))
 			return
 		}
 		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 3, 5) {
@@ -2892,7 +2892,7 @@ func (q *Queries) ImportProductsSeq(ctx context.Context, tenantID int64, product
 			Products:   products,
 			SelectCols: rt.OrCols(selectCols),
 		}
-		if err := rt.CheckCols("ImportProducts", uint64(p.SelectCols), uint64(ImportProductsColsAll)); err != nil {
+		if err := rt.CheckCols("catalogdb.ImportProducts", uint64(p.SelectCols), uint64(ImportProductsColsAll)); err != nil {
 			yield(zero, err)
 			return
 		}
@@ -3018,7 +3018,7 @@ var descGetProduct = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandGetProductParams(dst *[]any, dialect rt.Dialect, p paramsGetProduct) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("GetProduct", uint64(p.SelectCols), uint64(GetProductColsAll)); err != nil {
+	if err := rt.CheckCols("catalogdb.GetProduct", uint64(p.SelectCols), uint64(GetProductColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.TenantID)
@@ -3270,7 +3270,7 @@ func expandActivateProductsParams(dst *[]any, dialect rt.Dialect, p paramsActiva
 	_ = p
 	*dst = append(*dst, p.TenantID)
 	if len(p.IDs) == 0 {
-		return runtime.ErrEmptySliceParam
+		return rt.EmptySliceError("catalogdb.ActivateProducts", "IDs")
 	}
 	if isint64AscSorted(p.IDs) {
 		for _, v := range p.IDs {
@@ -3357,7 +3357,7 @@ func (q *Queries) ActivateProductsSeq(ctx context.Context, tenantID int64, ids [
 		var zero int64
 		totalRows := len(ids)
 		if totalRows == 0 {
-			yield(zero, runtime.ErrEmptySliceParam)
+			yield(zero, rt.EmptySliceError("catalogdb.ActivateProducts", "IDs"))
 			return
 		}
 		p := paramsActivateProducts{
@@ -3505,7 +3505,7 @@ func (q *Queries) ActivateProductsStreamSeq(ctx context.Context, tenantID int64,
 			}
 		}
 		if totalRows == 0 {
-			yield(zero, runtime.ErrEmptySliceParam)
+			yield(zero, rt.EmptySliceError("catalogdb.ActivateProducts", "IDs"))
 			return
 		}
 		_ = flushChunk()
@@ -3759,7 +3759,7 @@ func expandImportVariantsParams(dst *[]any, dialect rt.Dialect, p paramsImportVa
 	_ = p
 	*dst = append(*dst, p.TenantID)
 	if len(p.Variants) == 0 {
-		return runtime.ErrEmptySliceParam
+		return rt.EmptySliceError("catalogdb.ImportVariants", "Variants")
 	}
 	for i := range p.Variants {
 		*dst = append(*dst, p.Variants[i].ProductSlug)
@@ -3791,7 +3791,7 @@ func computeImportVariantsKey(p paramsImportVariants) (rt.VariantKey, uint64, ui
 func (q *Queries) ImportVariants(ctx context.Context, tenantID int64, variants []VariantInput) (sql.Result, error) {
 	totalRows := len(variants)
 	if totalRows == 0 {
-		return nil, runtime.ErrEmptySliceParam
+		return nil, rt.EmptySliceError("catalogdb.ImportVariants", "Variants")
 	}
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 2, 6) {
 		return nil, &runtime.CollectionTooLargeError{Statement: "ImportVariants", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 2, 6)}
@@ -3918,7 +3918,7 @@ var descListVariants = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandListVariantsParams(dst *[]any, dialect rt.Dialect, p paramsListVariants) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("ListVariants", uint64(p.SelectCols), uint64(ListVariantsColsAll)); err != nil {
+	if err := rt.CheckCols("catalogdb.ListVariants", uint64(p.SelectCols), uint64(ListVariantsColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.TenantID)
@@ -4097,7 +4097,7 @@ func expandImportImagesParams(dst *[]any, dialect rt.Dialect, p paramsImportImag
 	_ = p
 	*dst = append(*dst, p.TenantID)
 	if len(p.Images) == 0 {
-		return runtime.ErrEmptySliceParam
+		return rt.EmptySliceError("catalogdb.ImportImages", "Images")
 	}
 	for i := range p.Images {
 		*dst = append(*dst, p.Images[i].ProductSlug)
@@ -4128,7 +4128,7 @@ func computeImportImagesKey(p paramsImportImages) (rt.VariantKey, uint64, uint64
 func (q *Queries) ImportImages(ctx context.Context, tenantID int64, images []ImageInput) (sql.Result, error) {
 	totalRows := len(images)
 	if totalRows == 0 {
-		return nil, runtime.ErrEmptySliceParam
+		return nil, rt.EmptySliceError("catalogdb.ImportImages", "Images")
 	}
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 2, 5) {
 		return nil, &runtime.CollectionTooLargeError{Statement: "ImportImages", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 2, 5)}
@@ -4254,7 +4254,7 @@ var descListImages = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandListImagesParams(dst *[]any, dialect rt.Dialect, p paramsListImages) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("ListImages", uint64(p.SelectCols), uint64(ListImagesColsAll)); err != nil {
+	if err := rt.CheckCols("catalogdb.ListImages", uint64(p.SelectCols), uint64(ListImagesColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.TenantID)
@@ -4504,31 +4504,31 @@ func newParamsSearchProducts(p paramsSearchProducts, opts []SearchProductsOption
 		switch o_ := opt_.(type) {
 		case block_OfBrand:
 			if p.blocks&(1<<0) != 0 {
-				return p, rt.InvalidArgument("SearchProducts: option OfBrand is passed twice")
+				return p, rt.ArgumentError("catalogdb.SearchProducts", "OfBrand", "option passed twice")
 			}
 			p.blocks |= 1 << 0
 			p.BrandSlug = o_.brandSlug_
 		case block_InCategories:
 			if p.blocks&(1<<1) != 0 {
-				return p, rt.InvalidArgument("SearchProducts: option InCategories is passed twice")
+				return p, rt.ArgumentError("catalogdb.SearchProducts", "InCategories", "option passed twice")
 			}
 			p.blocks |= 1 << 1
 			p.Categories = o_.categories_
 		case block_MatchingText:
 			if p.blocks&(1<<2) != 0 {
-				return p, rt.InvalidArgument("SearchProducts: option MatchingText is passed twice")
+				return p, rt.ArgumentError("catalogdb.SearchProducts", "MatchingText", "option passed twice")
 			}
 			p.blocks |= 1 << 2
 			p.Text = o_.text_
 		case block_WithOption:
 			if p.blocks&(1<<3) != 0 {
-				return p, rt.InvalidArgument("SearchProducts: option WithOption is passed twice")
+				return p, rt.ArgumentError("catalogdb.SearchProducts", "WithOption", "option passed twice")
 			}
 			p.blocks |= 1 << 3
 			p.OptionKey = o_.optionKey_
 			p.OptionValue = o_.optionValue_
 		default:
-			return p, rt.InvalidArgument("SearchProducts: nil option, or a value no option constructor of this package made")
+			return p, rt.ArgumentError("catalogdb.SearchProducts", "opts", "nil option, or a value no option constructor of this package made")
 		}
 	}
 	return p, nil
@@ -4586,12 +4586,12 @@ var descSearchProducts = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandSearchProductsParams(dst *[]any, dialect rt.Dialect, p paramsSearchProducts) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("SearchProducts", uint64(p.SelectCols), uint64(SearchProductsColsAll)); err != nil {
+	if err := rt.CheckCols("catalogdb.SearchProducts", uint64(p.SelectCols), uint64(SearchProductsColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.TenantID)
 	if p.After.s.IsActive() {
-		if err := rt.AppendSeekArgs(dst, dialect, "SearchProducts", descSearchProducts.OrderCols, p.Sort.o, p.After.s); err != nil {
+		if err := rt.AppendSeekArgs(dst, dialect, "catalogdb.SearchProducts", "After", "Sort", descSearchProducts.OrderCols, p.Sort.o, p.After.s); err != nil {
 			return err
 		}
 	}
@@ -4599,7 +4599,7 @@ func expandSearchProductsParams(dst *[]any, dialect rt.Dialect, p paramsSearchPr
 		*dst = append(*dst, p.BrandSlug)
 	}
 	if p.blocks&(1<<1) != 0 {
-		if err := rt.AppendQueryArgs(&p.Categories, dst, sqlEngine); err != nil {
+		if err := rt.AppendQueryArgs(&p.Categories, dst, sqlEngine, "catalogdb.SearchProducts", "Categories"); err != nil {
 			return err
 		}
 	}
@@ -4610,7 +4610,7 @@ func expandSearchProductsParams(dst *[]any, dialect rt.Dialect, p paramsSearchPr
 		*dst = append(*dst, p.OptionKey)
 		*dst = append(*dst, p.OptionValue)
 	}
-	if err := rt.CheckOrder("SearchProducts", descSearchProducts.OrderCols, p.Sort.o); err != nil {
+	if err := rt.CheckOrder("catalogdb.SearchProducts", "Sort", descSearchProducts.OrderCols, p.Sort.o); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.Limit)
@@ -4809,7 +4809,7 @@ func expandImportRelationsParams(dst *[]any, dialect rt.Dialect, p paramsImportR
 	_ = p
 	*dst = append(*dst, p.TenantID)
 	if len(p.Relations) == 0 {
-		return runtime.ErrEmptySliceParam
+		return rt.EmptySliceError("catalogdb.ImportRelations", "Relations")
 	}
 	for i := range p.Relations {
 		*dst = append(*dst, p.Relations[i].FromSlug)
@@ -4840,7 +4840,7 @@ func computeImportRelationsKey(p paramsImportRelations) (rt.VariantKey, uint64, 
 func (q *Queries) ImportRelations(ctx context.Context, tenantID int64, relations []RelationInput) (sql.Result, error) {
 	totalRows := len(relations)
 	if totalRows == 0 {
-		return nil, runtime.ErrEmptySliceParam
+		return nil, rt.EmptySliceError("catalogdb.ImportRelations", "Relations")
 	}
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 3, 4) {
 		return nil, &runtime.CollectionTooLargeError{Statement: "ImportRelations", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 3, 4)}
@@ -4960,7 +4960,7 @@ func expandRelatedProductsParams(dst *[]any, dialect rt.Dialect, p paramsRelated
 	*dst = append(*dst, p.ProductID)
 	*dst = append(*dst, p.ProductID)
 	if len(p.Relations) == 0 {
-		return runtime.ErrEmptySliceParam
+		return rt.EmptySliceError("catalogdb.RelatedProducts", "Relations")
 	}
 	for _, v := range p.Relations {
 		*dst = append(*dst, v)
@@ -5065,7 +5065,7 @@ func (q *Queries) RelatedProductsSeq(ctx context.Context, productID int64, tenan
 		var zero Related
 		totalRows := len(relations)
 		if totalRows == 0 {
-			yield(zero, runtime.ErrEmptySliceParam)
+			yield(zero, rt.EmptySliceError("catalogdb.RelatedProducts", "Relations"))
 			return
 		}
 		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 5, 1) {
@@ -5203,14 +5203,14 @@ var descProductNeighbourhood = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescrip
 func expandProductNeighbourhoodParams(dst *[]any, dialect rt.Dialect, p paramsProductNeighbourhood) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("ProductNeighbourhood", uint64(p.SelectCols), uint64(ProductNeighbourhoodColsAll)); err != nil {
+	if err := rt.CheckCols("catalogdb.ProductNeighbourhood", uint64(p.SelectCols), uint64(ProductNeighbourhoodColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.RootID)
 	*dst = append(*dst, p.RootID)
 	*dst = append(*dst, p.TenantID)
 	if len(p.Relations) == 0 {
-		return runtime.ErrEmptySliceParam
+		return rt.EmptySliceError("catalogdb.ProductNeighbourhood", "Relations")
 	}
 	for _, v := range p.Relations {
 		*dst = append(*dst, v)
@@ -5311,7 +5311,7 @@ func (q *Queries) ProductNeighbourhood(ctx context.Context, rootID int64, tenant
 		MaxDepth:   maxDepth,
 		SelectCols: rt.OrCols(selectCols),
 	}
-	if err := rt.CheckCols("ProductNeighbourhood", uint64(p.SelectCols), uint64(ProductNeighbourhoodColsAll)); err != nil {
+	if err := rt.CheckCols("catalogdb.ProductNeighbourhood", uint64(p.SelectCols), uint64(ProductNeighbourhoodColsAll)); err != nil {
 		return nil, err
 	}
 	_, colMask, flagMask, _ := computeProductNeighbourhoodKey(p)
@@ -5346,7 +5346,7 @@ func (q *Queries) ProductNeighbourhoodSeq(ctx context.Context, rootID int64, ten
 		var zero Reachable
 		totalRows := len(relations)
 		if totalRows == 0 {
-			yield(zero, runtime.ErrEmptySliceParam)
+			yield(zero, rt.EmptySliceError("catalogdb.ProductNeighbourhood", "Relations"))
 			return
 		}
 		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 5, 1) {
@@ -5360,7 +5360,7 @@ func (q *Queries) ProductNeighbourhoodSeq(ctx context.Context, rootID int64, ten
 			MaxDepth:   maxDepth,
 			SelectCols: rt.OrCols(selectCols),
 		}
-		if err := rt.CheckCols("ProductNeighbourhood", uint64(p.SelectCols), uint64(ProductNeighbourhoodColsAll)); err != nil {
+		if err := rt.CheckCols("catalogdb.ProductNeighbourhood", uint64(p.SelectCols), uint64(ProductNeighbourhoodColsAll)); err != nil {
 			yield(zero, err)
 			return
 		}
@@ -5489,7 +5489,7 @@ var descBundleComponents = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandBundleComponentsParams(dst *[]any, dialect rt.Dialect, p paramsBundleComponents) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("BundleComponents", uint64(p.SelectCols), uint64(BundleComponentsColsAll)); err != nil {
+	if err := rt.CheckCols("catalogdb.BundleComponents", uint64(p.SelectCols), uint64(BundleComponentsColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.TenantID)
@@ -5684,7 +5684,7 @@ var descExportProducts = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandExportProductsParams(dst *[]any, dialect rt.Dialect, p paramsExportProducts) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("ExportProducts", uint64(p.SelectCols), uint64(ExportProductsColsAll)); err != nil {
+	if err := rt.CheckCols("catalogdb.ExportProducts", uint64(p.SelectCols), uint64(ExportProductsColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.TenantID)

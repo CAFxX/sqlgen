@@ -478,7 +478,7 @@ func TestStaleParamTypesAreDescribedAgain(t *testing.T) {
 	retry := []TxOption{WithTxRetry(TxRetryPolicy{MaxRetries: 3, BaseDelay: 1, MaxDelay: 1})}
 	queue := func(p *Pipeline) {
 		id := fwdRow(p, fwdInsertOrder, "alice").Arg()
-		fwdExec(p, fwdUpdate, "x", id.bind(), id.bind())
+		fwdExec(p, fwdUpdate, "x", bound(p, id), bound(p, id))
 	}
 	modes := []struct {
 		name  string

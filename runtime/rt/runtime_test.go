@@ -1433,7 +1433,7 @@ func TestExpandOrderAndSeekAndHelpers(t *testing.T) {
 
 	dst := AcquireArgsCap(8)
 	defer ReleaseArgs(dst)
-	if err := AppendSeekArgs(dst, DialectQuestion, "S", cols3, spec, sGood); err != nil {
+	if err := AppendSeekArgs(dst, DialectQuestion, "S", "Seek", "Order", cols3, spec, sGood); err != nil {
 		t.Fatal(err)
 	}
 	wantArgs := []any{"cat_a", 42}
@@ -1442,7 +1442,7 @@ func TestExpandOrderAndSeekAndHelpers(t *testing.T) {
 	}
 
 	*dst = (*dst)[:0]
-	if err := AppendSeekArgs(dst, DialectQuestion, "S", cols3, mixedSpec, sMixed); err != nil {
+	if err := AppendSeekArgs(dst, DialectQuestion, "S", "Seek", "Order", cols3, mixedSpec, sMixed); err != nil {
 		t.Fatal(err)
 	}
 	if len(*dst) != 7 {
@@ -1467,14 +1467,14 @@ func TestExpandOrderAndSeekAndHelpers(t *testing.T) {
 	if zeroQ.IsValid() || zeroQ.buildSQL(DialectQuestion) != "" {
 		t.Fatalf("expected zero Query to be invalid")
 	}
-	if err := zeroQ.appendArgs(dst, EngineSQLite); !errors.Is(err, ErrUninitializedQuery) {
+	if err := zeroQ.appendArgs(dst, EngineSQLite, "p.S", "Sub"); !errors.Is(err, ErrUninitializedQuery) {
 		t.Fatalf("expected ErrUninitializedQuery, got %v", err)
 	}
 
 	// A constructor given bad options returns an invalid Query that keeps their error.
 	bad := errors.New("bad option")
 	badQ := NewInvalidQuery(bad)
-	if err := badQ.appendArgs(dst, EngineSQLite); badQ.IsValid() || !errors.Is(err, bad) {
+	if err := badQ.appendArgs(dst, EngineSQLite, "p.S", "Sub"); badQ.IsValid() || !errors.Is(err, bad) {
 		t.Fatalf("invalid query: valid = %v, err = %v", badQ.IsValid(), err)
 	}
 }
@@ -2134,7 +2134,7 @@ func TestPipelineWirePipelinerAndSequentialCoverage(t *testing.T) {
 	}
 	dstArgs := AcquireArgsCap(4)
 	defer ReleaseArgs(dstArgs)
-	if err := validSub.appendArgs(dstArgs, EngineSQLite); err != nil || len(*dstArgs) != 1 {
+	if err := validSub.appendArgs(dstArgs, EngineSQLite, "p.S", "Sub"); err != nil || len(*dstArgs) != 1 {
 		t.Fatalf("validSub.AppendArgs: %v", err)
 	}
 
@@ -2293,10 +2293,10 @@ func TestPipelineWirePipelinerAndSequentialCoverage(t *testing.T) {
 	_, _, _, _ = expandOrder(sevenOrder, 8)
 	var seekArgs []any
 	cols3 := []string{"a", "b", "c"}
-	if err := AppendSeekArgs(&seekArgs, DialectQuestion, "S", cols3, PackOrder(3, Asc(0), Desc(1)), Seek{}); !errors.Is(err, ErrInvalidArgument) {
+	if err := AppendSeekArgs(&seekArgs, DialectQuestion, "S", "Seek", "Order", cols3, PackOrder(3, Asc(0), Desc(1)), Seek{}); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("an inactive cursor has no values for 3 sort columns: %v", err)
 	}
-	if err := AppendSeekArgs(&seekArgs, DialectQuestion, "S", cols3, PackOrder(3, Asc(0), Desc(1)), NewSeek(PackOrder(3, Asc(0), Desc(1)), []any{10})); !errors.Is(err, ErrInvalidArgument) {
+	if err := AppendSeekArgs(&seekArgs, DialectQuestion, "S", "Seek", "Order", cols3, PackOrder(3, Asc(0), Desc(1)), NewSeek(PackOrder(3, Asc(0), Desc(1)), []any{10})); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("a cursor of 1 value for 3 sort columns: %v", err)
 	}
 
@@ -3185,14 +3185,14 @@ func TestQueryAppendArgsRejectsAnotherEngine(t *testing.T) {
 	d := RegisterDescriptor(EngineMySQL, &QueryDescriptor{Name: "Pick"})
 	q := NewQuery(d, RenderInput{}, nil, func(dst *[]any, _ Dialect, _ any) error { *dst = append(*dst, 1); return nil })
 	var dst []any
-	if err := q.appendArgs(&dst, EngineMySQL); err != nil || len(dst) != 1 {
+	if err := q.appendArgs(&dst, EngineMySQL, "p.S", "Sub"); err != nil || len(dst) != 1 {
 		t.Fatalf("same engine: %v %v", err, dst)
 	}
-	if err := q.appendArgs(&dst, EngineMariaDB); !errors.Is(err, ErrInvalidArgument) || len(dst) != 1 {
+	if err := q.appendArgs(&dst, EngineMariaDB, "p.S", "Sub"); !errors.Is(err, ErrInvalidArgument) || len(dst) != 1 {
 		t.Fatalf("other engine: %v %v", err, dst)
 	}
 	var zero Query
-	if err := zero.appendArgs(&dst, EngineMySQL); !errors.Is(err, ErrUninitializedQuery) {
+	if err := zero.appendArgs(&dst, EngineMySQL, "p.S", "Sub"); !errors.Is(err, ErrUninitializedQuery) {
 		t.Fatalf("zero query: %v", err)
 	}
 }

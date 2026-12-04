@@ -3392,14 +3392,14 @@ func emitSlotArgExpansion(b *bytes.Buffer, cs *compiledStmt, blk *parsedBlock, p
 		case rt.SlotOrder:
 			for _, op := range cs.Params {
 				if op.Kind == paramOrder {
-					fmt.Fprintf(b, "\tif err := rt.CheckOrder(%q, desc%s.OrderCols, %s.o); err != nil {\n\t\treturn err\n\t}\n", cs.Name, cs.Name, paramAccess(op))
+					fmt.Fprintf(b, "\tif err := rt.CheckOrder(%q, %q, desc%s.OrderCols, %s.o); err != nil {\n\t\treturn err\n\t}\n", cs.qualName(), op.FieldName, cs.Name, paramAccess(op))
 					break
 				}
 			}
 		case rt.SlotSlice:
 			p := cs.Params[sl.ParamIdx]
 			acc := paramAccess(p)
-			fmt.Fprintf(b, "\tif len(%s) == 0 {\n\t\treturn runtime.ErrEmptySliceParam\n\t}\n", acc)
+			fmt.Fprintf(b, "\tif len(%s) == 0 {\n\t\treturn %s\n\t}\n", acc, emptySliceErr(cs, p))
 			if p.HasSort {
 				dirTag := "Asc"
 				if p.Desc {
@@ -3421,7 +3421,7 @@ func emitSlotArgExpansion(b *bytes.Buffer, cs *compiledStmt, blk *parsedBlock, p
 		case rt.SlotTupleSlice:
 			p := cs.Params[sl.ParamIdx]
 			acc := paramAccess(p)
-			fmt.Fprintf(b, "\tif len(%s) == 0 {\n\t\treturn runtime.ErrEmptySliceParam\n\t}\n", acc)
+			fmt.Fprintf(b, "\tif len(%s) == 0 {\n\t\treturn %s\n\t}\n", acc, emptySliceErr(cs, p))
 			if sl.Tuple.HasSort {
 				fmt.Fprintf(b, "\tif is%sSorted(%s) {\n", sl.Tuple.Name, acc)
 				fmt.Fprintf(b, "\t\tfor i := range %s {\n", acc)
@@ -3447,19 +3447,19 @@ func emitSlotArgExpansion(b *bytes.Buffer, cs *compiledStmt, blk *parsedBlock, p
 		case rt.SlotQuery:
 			p := cs.Params[sl.ParamIdx]
 			acc := paramAccess(p)
-			fmt.Fprintf(b, "\tif err := rt.AppendQueryArgs(&%s, dst, sqlEngine); err != nil {\n\t\treturn err\n\t}\n", acc)
+			fmt.Fprintf(b, "\tif err := rt.AppendQueryArgs(&%s, dst, sqlEngine, %q, %q); err != nil {\n\t\treturn err\n\t}\n", acc, cs.qualName(), p.FieldName)
 		case rt.SlotSeek:
 			p := cs.Params[sl.ParamIdx]
 			acc := paramAccess(p)
-			orderExpr := "rt.Order(0)"
+			orderExpr, orderField := "rt.Order(0)", ""
 			for _, op := range cs.Params {
 				if op.Kind == paramOrder {
-					orderExpr = paramAccess(op) + ".o"
+					orderExpr, orderField = paramAccess(op)+".o", op.FieldName
 					break
 				}
 			}
 			fmt.Fprintf(b, "\tif %s.s.IsActive() {\n", acc)
-			fmt.Fprintf(b, "\t\tif err := rt.AppendSeekArgs(dst, dialect, %q, desc%s.OrderCols, %s, %s.s); err != nil {\n\t\t\treturn err\n\t\t}\n", cs.Name, cs.Name, orderExpr, acc)
+			fmt.Fprintf(b, "\t\tif err := rt.AppendSeekArgs(dst, dialect, %q, %q, %q, desc%s.OrderCols, %s, %s.s); err != nil {\n\t\t\treturn err\n\t\t}\n", cs.qualName(), p.FieldName, orderField, cs.Name, orderExpr, acc)
 			b.WriteString("\t}\n")
 		case rt.SlotOptBlock:
 			fmt.Fprintf(b, "\tif %s {\n", blockCond("p", sl.FlagBit))
@@ -3525,7 +3525,15 @@ func emitMaskCheck(b *bytes.Buffer, cs *compiledStmt) {
 	if !cs.SelectCols {
 		return
 	}
-	fmt.Fprintf(b, "\tif err := rt.CheckCols(%q, uint64(p.SelectCols), uint64(%sColsAll)); err != nil {\n\t\treturn err\n\t}\n", cs.Name, cs.Name)
+	fmt.Fprintf(b, "\tif err := rt.CheckCols(%q, uint64(p.SelectCols), uint64(%sColsAll)); err != nil {\n\t\treturn err\n\t}\n", cs.qualName(), cs.Name)
+}
+
+// qualName is the statement as the argument errors of its generated code name it: "pkg.Name".
+func (cs *compiledStmt) qualName() string { return cs.Pkg + "." + cs.Name }
+
+// emptySliceErr is the expression of the error of the empty collection p of the statement.
+func emptySliceErr(cs *compiledStmt, p paramDef) string {
+	return fmt.Sprintf("rt.EmptySliceError(%q, %q)", cs.qualName(), p.FieldName)
 }
 
 // emitChunkedMaskCheck is emitMaskCheck for a chunked form, whose chunks expand their arguments without
@@ -3534,7 +3542,7 @@ func emitChunkedMaskCheck(b *bytes.Buffer, cs *compiledStmt, indent, onErr strin
 	if !cs.SelectCols {
 		return
 	}
-	fmt.Fprintf(b, "%sif err := rt.CheckCols(%q, uint64(p.SelectCols), uint64(%sColsAll)); err != nil {\n%s\t%s\n%s}\n", indent, cs.Name, cs.Name, indent, onErr, indent)
+	fmt.Fprintf(b, "%sif err := rt.CheckCols(%q, uint64(p.SelectCols), uint64(%sColsAll)); err != nil {\n%s\t%s\n%s}\n", indent, cs.qualName(), cs.Name, indent, onErr, indent)
 }
 
 // emitSortHelpers emits the per-statement sort vocabulary. Every type is distinct per statement, so the tokens
@@ -3668,8 +3676,9 @@ func emitStatementCode(
 	b.WriteString("\treturn nil\n")
 	b.WriteString("}\n\n")
 
-	// Arg[T] parameters: the Pipeline method takes runtime.Arg[T] for them (a plain value or one forwarded
-	// from an earlier operation) and expands them with Bind; every other method keeps T.
+	// Arg[T] parameters: the Pipeline method takes runtime.Arg[T] for them (a value, NULL or one forwarded
+	// from an earlier operation) and expands them with rt.BindArg, which refuses an unset one; every other
+	// method keeps T.
 	var argParams []int
 	for i, prm := range cs.Params {
 		if prm.IsArg {
@@ -3679,7 +3688,7 @@ func emitStatementCode(
 	if cs.HasArgs {
 		if cs.StructArgs && cs.hasRequiredArgs() {
 			name := cs.Name + "PipelineParams"
-			fmt.Fprintf(b, "// %s is %sParams for the Pipeline method: an Arg[T] parameter takes a plain value (runtime.Val)\n// or a value forwarded from an earlier operation of the pipeline (a RowFuture's Arg, an ExecFuture's LastInsertIDArg).\n", name, cs.Name)
+			fmt.Fprintf(b, "// %s is %sParams for the Pipeline method: an Arg[T] parameter takes a value (runtime.Val, or\n// runtime.Null for SQL NULL) or one forwarded from an earlier operation of the pipeline (a RowFuture's Arg, an\n// ExecFuture's LastInsertIDArg). An Arg field left unset fails the pipeline (runtime.ErrInvalidArgument).\n", name, cs.Name)
 			fmt.Fprintf(b, "type %s struct {\n", name)
 			for _, prm := range cs.requiredParams() {
 				if prm.IsArg {
@@ -3693,7 +3702,7 @@ func emitStatementCode(
 			}
 			b.WriteString("}\n\n")
 		}
-		fmt.Fprintf(b, "func expand%sPipelineParams(dst *[]any, dialect rt.Dialect, p %s", cs.Name, paramsStructName)
+		fmt.Fprintf(b, "func expand%sPipelineParams(dst *[]any, dialect rt.Dialect, p %s, h *rt.Pipeline", cs.Name, paramsStructName)
 		for k, pi := range argParams {
 			fmt.Fprintf(b, ", fwd%d runtime.Arg[%s]", k, cs.Params[pi].GoType)
 		}
@@ -3703,7 +3712,7 @@ func emitStatementCode(
 		emitSlotArgExpansion(b, cs, &cs.Root, func(prm paramDef) string {
 			for k, pi := range argParams {
 				if cs.Params[pi].RawName == prm.RawName {
-					return fmt.Sprintf("rt.BindArg(fwd%d)", k)
+					return bindArgExpr(cs, "h", prm, fmt.Sprintf("fwd%d", k))
 				}
 			}
 			return "p." + prm.FieldName
@@ -3957,16 +3966,10 @@ func emitStatementCode(
 		if !cs.HasArgs {
 			call = fmt.Sprintf("expand%sParams(argBuf, sqlDialect, p)", cs.Name)
 		} else {
-			call = fmt.Sprintf("expand%sPipelineParams(argBuf, sqlDialect, p", cs.Name)
+			call = fmt.Sprintf("expand%sPipelineParams(argBuf, sqlDialect, p, pl.p", cs.Name)
 			for _, prm := range cs.Params {
-				switch {
-				case !prm.IsArg:
-				case prm.Block >= 0:
-					call += ", bfwd." + prm.FieldName
-				case cs.StructArgs:
-					call += ", pa." + prm.FieldName
-				default:
-					call += ", " + prm.ParamName
+				if prm.IsArg {
+					call += ", " + cs.argSource(prm)
 				}
 			}
 			call += ")"
@@ -4020,9 +4023,7 @@ func emitStatementCode(
 		b.WriteString(cs.docComment(""))
 		fmt.Fprintf(b, "func (pl *Pipeline) %s(%s) *runtime.ExecFuture {\n", cs.Name, pipeSigStr)
 		emitOptionsInit(b, cs, "\t", true, "")
-		if acc := cs.valuesAccess(); acc != "" {
-			fmt.Fprintf(b, "\tif len(%s) == 0%s {\n\t\treturn (*runtime.ExecFuture)(pl.p.QueueExecNoop())\n\t}\n", acc, cs.andNoOptErr())
-		}
+		emitPipelineNoop(b, cs, "(*runtime.ExecFuture)(pl.p.QueueExecNoop())")
 		pipeLocalInit()
 		fmt.Fprintf(b, "\tvk, colMask, flagMask, approxArgs := compute%sKey(p)\n", cs.Name)
 		b.WriteString("\targBuf := rt.AcquireArgsCap(approxArgs)\n")
@@ -4218,9 +4219,7 @@ func emitStatementCode(
 	b.WriteString(cs.docComment(""))
 	fmt.Fprintf(b, "func (pl *Pipeline) %s(%s) *runtime.SliceFuture[%s] {\n", cs.Name, pipeSigStr, cs.RowTypeName)
 	emitOptionsInit(b, cs, "\t", true, "")
-	if acc := cs.valuesAccess(); acc != "" {
-		fmt.Fprintf(b, "\tif len(%s) == 0%s {\n\t\treturn (*runtime.SliceFuture[%s])(rt.QueueSliceNoop[%s](pl.p, desc%s))\n\t}\n", acc, cs.andNoOptErr(), cs.RowTypeName, cs.RowTypeName, cs.Name)
-	}
+	emitPipelineNoop(b, cs, fmt.Sprintf("(*runtime.SliceFuture[%s])(rt.QueueSliceNoop[%s](pl.p, desc%s))", cs.RowTypeName, cs.RowTypeName, cs.Name))
 	pipeLocalInit()
 	fmt.Fprintf(b, "\tvk, colMask, flagMask, approxArgs := compute%sKey(p)\n", cs.Name)
 	b.WriteString("\targBuf := rt.AcquireArgsCap(approxArgs)\n")
@@ -4688,7 +4687,7 @@ func emitExecChunkedBody(
 
 	fmt.Fprintf(b, "\ttotalRows := len(%s)\n", collAccess)
 	if !cs.batchIsValues() {
-		b.WriteString("\tif totalRows == 0 {\n\t\treturn nil, runtime.ErrEmptySliceParam\n\t}\n")
+		fmt.Fprintf(b, "\tif totalRows == 0 {\n\t\treturn nil, %s\n\t}\n", emptySliceErr(cs, batchParam))
 	}
 	emitTooLargeGuard(b, cs, "\t", "return nil, ")
 	emitArgsInit(b, cs, "\t", paramsStructName)
@@ -4795,7 +4794,7 @@ func emitExecStream(b *bytes.Buffer, cs *compiledStmt, paramsStructName string) 
 	b.WriteString("\t\t}\n\t}\n")
 	if !cs.batchIsValues() {
 		// An empty IN list is invalid on every entry point; only an empty INSERT VALUES list is a no-op.
-		b.WriteString("\tif totalRows == 0 {\n\t\treturn nil, runtime.ErrEmptySliceParam\n\t}\n")
+		fmt.Fprintf(b, "\tif totalRows == 0 {\n\t\treturn nil, %s\n\t}\n", emptySliceErr(cs, batchParam))
 	}
 	b.WriteString("\tif err := flushChunk(); err != nil {\n\t\treturn nil, err\n\t}\n")
 	b.WriteString("\treturn batchRes, nil\n")
@@ -4857,7 +4856,7 @@ func emitManyChunkedSeq(
 	if cs.batchIsValues() {
 		b.WriteString("\t\tif totalRows == 0 {\n\t\t\treturn\n\t\t}\n")
 	} else {
-		b.WriteString("\t\tif totalRows == 0 {\n\t\t\tyield(zero, runtime.ErrEmptySliceParam)\n\t\t\treturn\n\t\t}\n")
+		fmt.Fprintf(b, "\t\tif totalRows == 0 {\n\t\t\tyield(zero, %s)\n\t\t\treturn\n\t\t}\n", emptySliceErr(cs, batchParam))
 	}
 	emitTooLargeGuard(b, cs, "\t\t", "yield(zero, ")
 	emitArgsInit(b, cs, "\t\t", paramsStructName)
@@ -4933,8 +4932,7 @@ func emitStreamDoc(b *bytes.Buffer, cs *compiledStmt, method, what string) {
 // streamFieldSetErr is the error a struct-style Stream method returns when the collection field of its
 // params struct is set: the rows come from seq, and silently ignoring the field would hide a mistake.
 func streamFieldSetErr(cs *compiledStmt) string {
-	f := cs.Params[cs.BatchParamIdx].FieldName
-	return fmt.Sprintf("rt.InvalidArgument(%q)", cs.Name+"Stream: "+cs.structVar()+"."+f+" must be empty: the rows come from seq")
+	return fmt.Sprintf("rt.ArgumentError(%q, %q, %q)", cs.qualName(), cs.Params[cs.BatchParamIdx].FieldName, "must be empty: Stream takes the rows from seq")
 }
 
 func emitManyStream(b *bytes.Buffer, cs *compiledStmt, paramsStructName string) {
@@ -4986,7 +4984,7 @@ func emitManyStream(b *bytes.Buffer, cs *compiledStmt, paramsStructName string) 
 	b.WriteString("\t\t\t\tif !flushChunk() {\n\t\t\t\t\treturn\n\t\t\t\t}\n")
 	b.WriteString("\t\t\t}\n\t\t}\n")
 	if !cs.batchIsValues() {
-		b.WriteString("\t\tif totalRows == 0 {\n\t\t\tyield(zero, runtime.ErrEmptySliceParam)\n\t\t\treturn\n\t\t}\n")
+		fmt.Fprintf(b, "\t\tif totalRows == 0 {\n\t\t\tyield(zero, %s)\n\t\t\treturn\n\t\t}\n", emptySliceErr(cs, batchParam))
 	}
 	b.WriteString("\t\t_ = flushChunk()\n")
 	b.WriteString("\t}\n")
@@ -5003,13 +5001,47 @@ func emitManyStream(b *bytes.Buffer, cs *compiledStmt, paramsStructName string) 
 	b.WriteString("}\n\n")
 }
 
-// andNoOptErr completes the condition under which a Pipeline method queues the no-op of an empty VALUES list:
-// bad options must still fail the pipeline.
-func (cs *compiledStmt) andNoOptErr() string {
-	if cs.hasBlocks() {
-		return " && optErr == nil"
+// emitPipelineNoop emits, in a Pipeline method of a statement with a multi-row VALUES list, the early return
+// of the no-op noop when the list is empty. Bad options must still fail the pipeline, and so must an unset or
+// unusable Arg, though nothing is bound.
+func emitPipelineNoop(b *bytes.Buffer, cs *compiledStmt, noop string) {
+	acc := cs.valuesAccess()
+	if acc == "" {
+		return
 	}
-	return ""
+	cond := "len(" + acc + ") == 0"
+	if cs.hasBlocks() {
+		cond += " && optErr == nil"
+	}
+	fmt.Fprintf(b, "\tif %s {\n", cond)
+	for _, prm := range cs.Params {
+		if !prm.IsArg {
+			continue
+		}
+		bind := bindArgExpr(cs, "pl.p", prm, cs.argSource(prm))
+		if prm.Block >= 0 {
+			bind = fmt.Sprintf("if %s {\n\t\t\t%s\n\t\t}", blockCond("p", uint8(prm.Block)), bind)
+		}
+		fmt.Fprintf(b, "\t\t%s\n", bind)
+	}
+	fmt.Fprintf(b, "\t\treturn %s\n\t}\n", noop)
+}
+
+// argSource is the expression of the runtime.Arg a Pipeline method was given for the Arg[T] parameter p.
+func (cs *compiledStmt) argSource(p paramDef) string {
+	switch {
+	case p.Block >= 0:
+		return "bfwd." + p.FieldName
+	case cs.StructArgs:
+		return "pa." + p.FieldName
+	}
+	return p.ParamName
+}
+
+// bindArgExpr is the call that binds src, the runtime.Arg of the Arg[T] parameter p, for an operation about to
+// be queued on pipeline (an *rt.Pipeline).
+func bindArgExpr(cs *compiledStmt, pipeline string, p paramDef, src string) string {
+	return fmt.Sprintf("rt.BindArg(%s, %q, %q, %s)", pipeline, cs.qualName(), p.FieldName, src)
 }
 
 // emitSeqOptionsInit applies the options inside an iterator's function, ending it with their error. The

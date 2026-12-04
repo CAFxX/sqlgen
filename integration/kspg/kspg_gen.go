@@ -268,15 +268,15 @@ var descKsAlias = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandKsAliasParams(dst *[]any, dialect rt.Dialect, p KsAliasParams) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("KsAlias", uint64(p.SelectCols), uint64(KsAliasColsAll)); err != nil {
+	if err := rt.CheckCols("kspg.KsAlias", uint64(p.SelectCols), uint64(KsAliasColsAll)); err != nil {
 		return err
 	}
 	if p.After.s.IsActive() {
-		if err := rt.AppendSeekArgs(dst, dialect, "KsAlias", descKsAlias.OrderCols, p.Sort.o, p.After.s); err != nil {
+		if err := rt.AppendSeekArgs(dst, dialect, "kspg.KsAlias", "After", "Sort", descKsAlias.OrderCols, p.Sort.o, p.After.s); err != nil {
 			return err
 		}
 	}
-	if err := rt.CheckOrder("KsAlias", descKsAlias.OrderCols, p.Sort.o); err != nil {
+	if err := rt.CheckOrder("kspg.KsAlias", "Sort", descKsAlias.OrderCols, p.Sort.o); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.Limit)
@@ -507,15 +507,15 @@ var descKsExpr = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandKsExprParams(dst *[]any, dialect rt.Dialect, p KsExprParams) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("KsExpr", uint64(p.SelectCols), uint64(KsExprColsAll)); err != nil {
+	if err := rt.CheckCols("kspg.KsExpr", uint64(p.SelectCols), uint64(KsExprColsAll)); err != nil {
 		return err
 	}
 	if p.After.s.IsActive() {
-		if err := rt.AppendSeekArgs(dst, dialect, "KsExpr", descKsExpr.OrderCols, p.Sort.o, p.After.s); err != nil {
+		if err := rt.AppendSeekArgs(dst, dialect, "kspg.KsExpr", "After", "Sort", descKsExpr.OrderCols, p.Sort.o, p.After.s); err != nil {
 			return err
 		}
 	}
-	if err := rt.CheckOrder("KsExpr", descKsExpr.OrderCols, p.Sort.o); err != nil {
+	if err := rt.CheckOrder("kspg.KsExpr", "Sort", descKsExpr.OrderCols, p.Sort.o); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.Limit)
@@ -743,15 +743,15 @@ var descKsShared = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandKsSharedParams(dst *[]any, dialect rt.Dialect, p KsSharedParams) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("KsShared", uint64(p.SelectCols), uint64(KsSharedColsAll)); err != nil {
+	if err := rt.CheckCols("kspg.KsShared", uint64(p.SelectCols), uint64(KsSharedColsAll)); err != nil {
 		return err
 	}
 	if p.After.s.IsActive() {
-		if err := rt.AppendSeekArgs(dst, dialect, "KsShared", descKsShared.OrderCols, p.Sort.o, p.After.s); err != nil {
+		if err := rt.AppendSeekArgs(dst, dialect, "kspg.KsShared", "After", "Sort", descKsShared.OrderCols, p.Sort.o, p.After.s); err != nil {
 			return err
 		}
 	}
-	if err := rt.CheckOrder("KsShared", descKsShared.OrderCols, p.Sort.o); err != nil {
+	if err := rt.CheckOrder("kspg.KsShared", "Sort", descKsShared.OrderCols, p.Sort.o); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.Limit)
@@ -978,15 +978,15 @@ var descKsQualified = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandKsQualifiedParams(dst *[]any, dialect rt.Dialect, p KsQualifiedParams) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("KsQualified", uint64(p.SelectCols), uint64(KsQualifiedColsAll)); err != nil {
+	if err := rt.CheckCols("kspg.KsQualified", uint64(p.SelectCols), uint64(KsQualifiedColsAll)); err != nil {
 		return err
 	}
 	if p.After.s.IsActive() {
-		if err := rt.AppendSeekArgs(dst, dialect, "KsQualified", descKsQualified.OrderCols, p.Sort.o, p.After.s); err != nil {
+		if err := rt.AppendSeekArgs(dst, dialect, "kspg.KsQualified", "After", "Sort", descKsQualified.OrderCols, p.Sort.o, p.After.s); err != nil {
 			return err
 		}
 	}
-	if err := rt.CheckOrder("KsQualified", descKsQualified.OrderCols, p.Sort.o); err != nil {
+	if err := rt.CheckOrder("kspg.KsQualified", "Sort", descKsQualified.OrderCols, p.Sort.o); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.Limit)
