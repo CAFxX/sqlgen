@@ -5,6 +5,9 @@ package, the wire drivers, errors and DOCS. A design that breaks one needs a wri
 accepts. Reviewers and implementers are briefed with this file and [API-REVIEW-CHECKLIST.md](API-REVIEW-CHECKLIST.md).
 
 ## 1. One source of truth
+- Several forms of passing arguments (positional, a params struct, functional options) may coexist only if
+  every form obeys the same rules: each concept (unset, NULL, an optional block, a column mask, a forwarded
+  value, an argument error) has one spelling per form and one meaning everywhere.
 - The user states each fact once. sqlgen must not ask the user to restate it in a second form (SQL and Go,
   YAML and SQL, a flag and a value, a cursor and its order) and then trust the two to agree.
 - When two inputs must agree, sqlgen derives one from the other or checks that they agree when the code is

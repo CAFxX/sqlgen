@@ -12,6 +12,7 @@ import (
 // A one operation reports at most one row, whatever its statement matches, however the rows are read: on
 // the sequential path, as a producer of a forwarded value, and from the rows a wire driver returns.
 func TestOneOperationRowCountOfManyRows(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	desc := &QueryDescriptor{StmtVerb: VerbSelect, StaticSQL: "SELECT id FROM t", Segments: []string{"SELECT id FROM t"}, ResultCols: []string{"id"}}
 	scan := func(r RowScanner, v *int64) error { return r.Scan(v) }
@@ -46,7 +47,7 @@ func TestOneOperationRowCountOfManyRows(t *testing.T) {
 	// a forwarded value needs the statement to match exactly one row
 	p := NewPipeline(ctx, db, cache, nil, false, EnginePostgres)
 	f := queue(p)
-	fwdExec(p, fwdUpdate, "x", f.Arg().bind(), f.Arg().bind())
+	fwdExec(p, fwdUpdate, "x", bound(p, f.Arg()), bound(p, f.Arg()))
 	var arg *ArgError
 	if err := p.Flush(); !errors.As(err, &arg) || arg.Got != 3 {
 		t.Fatalf("forwarding from three rows: %v", err)

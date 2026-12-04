@@ -287,11 +287,11 @@ var descGetInventoryBySKUs = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescripto
 func expandGetInventoryBySKUsParams(dst *[]any, dialect rt.Dialect, p paramsGetInventoryBySKUs) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("GetInventoryBySKUs", uint64(p.SelectCols), uint64(GetInventoryBySKUsColsAll)); err != nil {
+	if err := rt.CheckCols("ecommerce_inventory.GetInventoryBySKUs", uint64(p.SelectCols), uint64(GetInventoryBySKUsColsAll)); err != nil {
 		return err
 	}
 	if len(p.Keys) == 0 {
-		return runtime.ErrEmptySliceParam
+		return rt.EmptySliceError("ecommerce_inventory.GetInventoryBySKUs", "Keys")
 	}
 	if isSKUKeySorted(p.Keys) {
 		for i := range p.Keys {
@@ -393,7 +393,7 @@ func (q *Queries) GetInventoryBySKUs(ctx context.Context, keys []SKUKey, selectC
 		Keys:       keys,
 		SelectCols: rt.OrCols(selectCols),
 	}
-	if err := rt.CheckCols("GetInventoryBySKUs", uint64(p.SelectCols), uint64(GetInventoryBySKUsColsAll)); err != nil {
+	if err := rt.CheckCols("ecommerce_inventory.GetInventoryBySKUs", uint64(p.SelectCols), uint64(GetInventoryBySKUsColsAll)); err != nil {
 		return nil, err
 	}
 	_, colMask, flagMask, _ := computeGetInventoryBySKUsKey(p)
@@ -428,7 +428,7 @@ func (q *Queries) GetInventoryBySKUsSeq(ctx context.Context, keys []SKUKey, sele
 		var zero InventoryItem
 		totalRows := len(keys)
 		if totalRows == 0 {
-			yield(zero, runtime.ErrEmptySliceParam)
+			yield(zero, rt.EmptySliceError("ecommerce_inventory.GetInventoryBySKUs", "Keys"))
 			return
 		}
 		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 2) {
@@ -439,7 +439,7 @@ func (q *Queries) GetInventoryBySKUsSeq(ctx context.Context, keys []SKUKey, sele
 			Keys:       keys,
 			SelectCols: rt.OrCols(selectCols),
 		}
-		if err := rt.CheckCols("GetInventoryBySKUs", uint64(p.SelectCols), uint64(GetInventoryBySKUsColsAll)); err != nil {
+		if err := rt.CheckCols("ecommerce_inventory.GetInventoryBySKUs", uint64(p.SelectCols), uint64(GetInventoryBySKUsColsAll)); err != nil {
 			yield(zero, err)
 			return
 		}
@@ -556,7 +556,7 @@ func expandInsertOrderItemsParams(dst *[]any, dialect rt.Dialect, p paramsInsert
 	_ = dialect
 	_ = p
 	if len(p.Items) == 0 {
-		return runtime.ErrEmptySliceParam
+		return rt.EmptySliceError("ecommerce_inventory.InsertOrderItems", "Items")
 	}
 	for i := range p.Items {
 		*dst = append(*dst, p.Items[i].OrderID)
@@ -751,7 +751,7 @@ var descStreamFulfilledOrders = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescri
 func expandStreamFulfilledOrdersParams(dst *[]any, dialect rt.Dialect, p paramsStreamFulfilledOrders) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("StreamFulfilledOrders", uint64(p.SelectCols), uint64(StreamFulfilledOrdersColsAll)); err != nil {
+	if err := rt.CheckCols("ecommerce_inventory.StreamFulfilledOrders", uint64(p.SelectCols), uint64(StreamFulfilledOrdersColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.CutoffTs)
@@ -918,7 +918,7 @@ func expandInsertArchivedOrdersParams(dst *[]any, dialect rt.Dialect, p paramsIn
 	_ = dialect
 	_ = p
 	if len(p.Rows) == 0 {
-		return runtime.ErrEmptySliceParam
+		return rt.EmptySliceError("ecommerce_inventory.InsertArchivedOrders", "Rows")
 	}
 	for i := range p.Rows {
 		*dst = append(*dst, p.Rows[i].ID)
@@ -1096,7 +1096,7 @@ func expandDeleteFulfilledOrdersByIDsParams(dst *[]any, dialect rt.Dialect, p pa
 	_ = dialect
 	_ = p
 	if len(p.IDs) == 0 {
-		return runtime.ErrEmptySliceParam
+		return rt.EmptySliceError("ecommerce_inventory.DeleteFulfilledOrdersByIDs", "IDs")
 	}
 	if isint64AscSorted(p.IDs) {
 		for _, v := range p.IDs {
@@ -1132,7 +1132,7 @@ func computeDeleteFulfilledOrdersByIDsKey(p paramsDeleteFulfilledOrdersByIDs) (r
 func (q *Queries) DeleteFulfilledOrdersByIDs(ctx context.Context, ids []int64) (sql.Result, error) {
 	totalRows := len(ids)
 	if totalRows == 0 {
-		return nil, runtime.ErrEmptySliceParam
+		return nil, rt.EmptySliceError("ecommerce_inventory.DeleteFulfilledOrdersByIDs", "IDs")
 	}
 	p := paramsDeleteFulfilledOrdersByIDs{
 		IDs: ids,
@@ -1266,7 +1266,7 @@ func (q *Queries) DeleteFulfilledOrdersByIDsStream(ctx context.Context, seq iter
 		}
 	}
 	if totalRows == 0 {
-		return nil, runtime.ErrEmptySliceParam
+		return nil, rt.EmptySliceError("ecommerce_inventory.DeleteFulfilledOrdersByIDs", "IDs")
 	}
 	if err := flushChunk(); err != nil {
 		return nil, err

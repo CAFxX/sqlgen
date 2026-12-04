@@ -540,7 +540,7 @@ func expandApplyMarginSettlementsParams(dst *[]any, dialect rt.Dialect, p params
 	_ = dialect
 	_ = p
 	if len(p.Rows) == 0 {
-		return runtime.ErrEmptySliceParam
+		return rt.EmptySliceError("clearing_exchange.ApplyMarginSettlements", "Rows")
 	}
 	if isMarginSettlementSorted(p.Rows) {
 		for i := range p.Rows {
@@ -780,7 +780,7 @@ var descGetMarginAccount = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandGetMarginAccountParams(dst *[]any, dialect rt.Dialect, p paramsGetMarginAccount) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("GetMarginAccount", uint64(p.SelectCols), uint64(GetMarginAccountColsAll)); err != nil {
+	if err := rt.CheckCols("clearing_exchange.GetMarginAccount", uint64(p.SelectCols), uint64(GetMarginAccountColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.FirmID)
@@ -1232,11 +1232,11 @@ var descIngestOrders = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandIngestOrdersParams(dst *[]any, dialect rt.Dialect, p paramsIngestOrders) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("IngestOrders", uint64(p.SelectCols), uint64(IngestOrdersColsAll)); err != nil {
+	if err := rt.CheckCols("clearing_exchange.IngestOrders", uint64(p.SelectCols), uint64(IngestOrdersColsAll)); err != nil {
 		return err
 	}
 	if len(p.Rows) == 0 {
-		return runtime.ErrEmptySliceParam
+		return rt.EmptySliceError("clearing_exchange.IngestOrders", "Rows")
 	}
 	if isOrderSubmissionSorted(p.Rows) {
 		for i := range p.Rows {
@@ -1345,7 +1345,7 @@ func (q *Queries) IngestOrders(ctx context.Context, rows []OrderSubmission, epoc
 		EpochSeq:   epochSeq,
 		SelectCols: rt.OrCols(selectCols),
 	}
-	if err := rt.CheckCols("IngestOrders", uint64(p.SelectCols), uint64(IngestOrdersColsAll)); err != nil {
+	if err := rt.CheckCols("clearing_exchange.IngestOrders", uint64(p.SelectCols), uint64(IngestOrdersColsAll)); err != nil {
 		return nil, err
 	}
 	_, colMask, flagMask, _ := computeIngestOrdersKey(p)
@@ -1387,7 +1387,7 @@ func (q *Queries) IngestOrdersSeq(ctx context.Context, rows []OrderSubmission, e
 			EpochSeq:   epochSeq,
 			SelectCols: rt.OrCols(selectCols),
 		}
-		if err := rt.CheckCols("IngestOrders", uint64(p.SelectCols), uint64(IngestOrdersColsAll)); err != nil {
+		if err := rt.CheckCols("clearing_exchange.IngestOrders", uint64(p.SelectCols), uint64(IngestOrdersColsAll)); err != nil {
 			yield(zero, err)
 			return
 		}
@@ -1596,13 +1596,13 @@ var descCancelOrdersByIDs = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor
 func expandCancelOrdersByIDsParams(dst *[]any, dialect rt.Dialect, p paramsCancelOrdersByIDs) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("CancelOrdersByIDs", uint64(p.SelectCols), uint64(CancelOrdersByIDsColsAll)); err != nil {
+	if err := rt.CheckCols("clearing_exchange.CancelOrdersByIDs", uint64(p.SelectCols), uint64(CancelOrdersByIDsColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.CancelSeq)
 	*dst = append(*dst, p.FirmID)
 	if len(p.OrderIDs) == 0 {
-		return runtime.ErrEmptySliceParam
+		return rt.EmptySliceError("clearing_exchange.CancelOrdersByIDs", "OrderIDs")
 	}
 	if isint64AscSorted(p.OrderIDs) {
 		for _, v := range p.OrderIDs {
@@ -1692,7 +1692,7 @@ func (q *Queries) CancelOrdersByIDs(ctx context.Context, cancelSeq int64, firmID
 		OrderIDs:   orderIDs,
 		SelectCols: rt.OrCols(selectCols),
 	}
-	if err := rt.CheckCols("CancelOrdersByIDs", uint64(p.SelectCols), uint64(CancelOrdersByIDsColsAll)); err != nil {
+	if err := rt.CheckCols("clearing_exchange.CancelOrdersByIDs", uint64(p.SelectCols), uint64(CancelOrdersByIDsColsAll)); err != nil {
 		return nil, err
 	}
 	_, colMask, flagMask, _ := computeCancelOrdersByIDsKey(p)
@@ -1727,7 +1727,7 @@ func (q *Queries) CancelOrdersByIDsSeq(ctx context.Context, cancelSeq int64, fir
 		var zero OrderAck
 		totalRows := len(orderIDs)
 		if totalRows == 0 {
-			yield(zero, runtime.ErrEmptySliceParam)
+			yield(zero, rt.EmptySliceError("clearing_exchange.CancelOrdersByIDs", "OrderIDs"))
 			return
 		}
 		p := paramsCancelOrdersByIDs{
@@ -1736,7 +1736,7 @@ func (q *Queries) CancelOrdersByIDsSeq(ctx context.Context, cancelSeq int64, fir
 			OrderIDs:   orderIDs,
 			SelectCols: rt.OrCols(selectCols),
 		}
-		if err := rt.CheckCols("CancelOrdersByIDs", uint64(p.SelectCols), uint64(CancelOrdersByIDsColsAll)); err != nil {
+		if err := rt.CheckCols("clearing_exchange.CancelOrdersByIDs", uint64(p.SelectCols), uint64(CancelOrdersByIDsColsAll)); err != nil {
 			yield(zero, err)
 			return
 		}
@@ -1884,7 +1884,7 @@ func (q *Queries) CancelOrdersByIDsStreamSeq(ctx context.Context, cancelSeq int6
 			}
 		}
 		if totalRows == 0 {
-			yield(zero, runtime.ErrEmptySliceParam)
+			yield(zero, rt.EmptySliceError("clearing_exchange.CancelOrdersByIDs", "OrderIDs"))
 			return
 		}
 		_ = flushChunk()
@@ -1945,7 +1945,7 @@ var descListOpenOrdersForSymbol = rt.RegisterDescriptor(sqlEngine, &rt.QueryDesc
 func expandListOpenOrdersForSymbolParams(dst *[]any, dialect rt.Dialect, p paramsListOpenOrdersForSymbol) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("ListOpenOrdersForSymbol", uint64(p.SelectCols), uint64(ListOpenOrdersForSymbolColsAll)); err != nil {
+	if err := rt.CheckCols("clearing_exchange.ListOpenOrdersForSymbol", uint64(p.SelectCols), uint64(ListOpenOrdersForSymbolColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.Symbol)
@@ -2794,17 +2794,17 @@ func newParamsEligibleAccountsSubquery(p paramsEligibleAccountsSubquery, opts []
 		switch o_ := opt_.(type) {
 		case block_RequireKYC:
 			if p.blocks&(1<<0) != 0 {
-				return p, rt.InvalidArgument("EligibleAccountsSubquery: option RequireKYC is passed twice")
+				return p, rt.ArgumentError("clearing_exchange.EligibleAccountsSubquery", "RequireKYC", "option passed twice")
 			}
 			p.blocks |= 1 << 0
 		case block_WithMinMarginRatio:
 			if p.blocks&(1<<1) != 0 {
-				return p, rt.InvalidArgument("EligibleAccountsSubquery: option WithMinMarginRatio is passed twice")
+				return p, rt.ArgumentError("clearing_exchange.EligibleAccountsSubquery", "WithMinMarginRatio", "option passed twice")
 			}
 			p.blocks |= 1 << 1
 			p.MinMarginRatioBps = o_.minMarginRatioBps_
 		default:
-			return p, rt.InvalidArgument("EligibleAccountsSubquery: nil option, or a value no option constructor of this package made")
+			return p, rt.ArgumentError("clearing_exchange.EligibleAccountsSubquery", "opts", "nil option, or a value no option constructor of this package made")
 		}
 	}
 	return p, nil
@@ -2837,7 +2837,7 @@ func expandEligibleAccountsSubqueryParams(dst *[]any, dialect rt.Dialect, p para
 	_ = dialect
 	_ = p
 	if len(p.FirmIDs) == 0 {
-		return runtime.ErrEmptySliceParam
+		return rt.EmptySliceError("clearing_exchange.EligibleAccountsSubquery", "FirmIDs")
 	}
 	if isint64AscSorted(p.FirmIDs) {
 		for _, v := range p.FirmIDs {
@@ -2919,17 +2919,17 @@ func newParamsActiveInstrumentsSubquery(p paramsActiveInstrumentsSubquery, opts 
 		switch o_ := opt_.(type) {
 		case block_OnlyMarginable:
 			if p.blocks&(1<<0) != 0 {
-				return p, rt.InvalidArgument("ActiveInstrumentsSubquery: option OnlyMarginable is passed twice")
+				return p, rt.ArgumentError("clearing_exchange.ActiveInstrumentsSubquery", "OnlyMarginable", "option passed twice")
 			}
 			p.blocks |= 1 << 0
 		case block_WithMaxHaircut:
 			if p.blocks&(1<<1) != 0 {
-				return p, rt.InvalidArgument("ActiveInstrumentsSubquery: option WithMaxHaircut is passed twice")
+				return p, rt.ArgumentError("clearing_exchange.ActiveInstrumentsSubquery", "WithMaxHaircut", "option passed twice")
 			}
 			p.blocks |= 1 << 1
 			p.MaxHaircutBps = o_.maxHaircutBps_
 		default:
-			return p, rt.InvalidArgument("ActiveInstrumentsSubquery: nil option, or a value no option constructor of this package made")
+			return p, rt.ArgumentError("clearing_exchange.ActiveInstrumentsSubquery", "opts", "nil option, or a value no option constructor of this package made")
 		}
 	}
 	return p, nil
@@ -2961,7 +2961,7 @@ func expandActiveInstrumentsSubqueryParams(dst *[]any, dialect rt.Dialect, p par
 	_ = dialect
 	_ = p
 	if len(p.AssetClasses) == 0 {
-		return runtime.ErrEmptySliceParam
+		return rt.EmptySliceError("clearing_exchange.ActiveInstrumentsSubquery", "AssetClasses")
 	}
 	if isstringAscSorted(p.AssetClasses) {
 		for _, v := range p.AssetClasses {
@@ -3042,12 +3042,12 @@ func newParamsFilteredPositionsSubquery(p paramsFilteredPositionsSubquery, opts 
 		switch o_ := opt_.(type) {
 		case block_WithMinAbsQuantity:
 			if p.blocks&(1<<0) != 0 {
-				return p, rt.InvalidArgument("FilteredPositionsSubquery: option WithMinAbsQuantity is passed twice")
+				return p, rt.ArgumentError("clearing_exchange.FilteredPositionsSubquery", "WithMinAbsQuantity", "option passed twice")
 			}
 			p.blocks |= 1 << 0
 			p.MinAbsQty = o_.minAbsQty_
 		default:
-			return p, rt.InvalidArgument("FilteredPositionsSubquery: nil option, or a value no option constructor of this package made")
+			return p, rt.ArgumentError("clearing_exchange.FilteredPositionsSubquery", "opts", "nil option, or a value no option constructor of this package made")
 		}
 	}
 	return p, nil
@@ -3076,10 +3076,10 @@ var descFilteredPositionsSubquery = rt.RegisterDescriptor(sqlEngine, &rt.QueryDe
 func expandFilteredPositionsSubqueryParams(dst *[]any, dialect rt.Dialect, p paramsFilteredPositionsSubquery) error {
 	_ = dialect
 	_ = p
-	if err := rt.AppendQueryArgs(&p.EligibleAccounts, dst, sqlEngine); err != nil {
+	if err := rt.AppendQueryArgs(&p.EligibleAccounts, dst, sqlEngine, "clearing_exchange.FilteredPositionsSubquery", "EligibleAccounts"); err != nil {
 		return err
 	}
-	if err := rt.AppendQueryArgs(&p.ActiveInstruments, dst, sqlEngine); err != nil {
+	if err := rt.AppendQueryArgs(&p.ActiveInstruments, dst, sqlEngine, "clearing_exchange.FilteredPositionsSubquery", "ActiveInstruments"); err != nil {
 		return err
 	}
 	if p.blocks&(1<<0) != 0 {
@@ -3228,33 +3228,33 @@ func newParamsQueryRiskPositionsPage(p paramsQueryRiskPositionsPage, opts []Quer
 		switch o_ := opt_.(type) {
 		case block_WithGreeks:
 			if p.blocks&(1<<0) != 0 {
-				return p, rt.InvalidArgument("QueryRiskPositionsPage: option WithGreeks is passed twice")
+				return p, rt.ArgumentError("clearing_exchange.QueryRiskPositionsPage", "WithGreeks", "option passed twice")
 			}
 			p.blocks |= 1 << 0
 		case block_WithFirmInfo:
 			if p.blocks&(1<<1) != 0 {
-				return p, rt.InvalidArgument("QueryRiskPositionsPage: option WithFirmInfo is passed twice")
+				return p, rt.ArgumentError("clearing_exchange.QueryRiskPositionsPage", "WithFirmInfo", "option passed twice")
 			}
 			p.blocks |= 1 << 1
 		case block_ForAccounts:
 			if p.blocks&(1<<2) != 0 {
-				return p, rt.InvalidArgument("QueryRiskPositionsPage: option ForAccounts is passed twice")
+				return p, rt.ArgumentError("clearing_exchange.QueryRiskPositionsPage", "ForAccounts", "option passed twice")
 			}
 			p.blocks |= 1 << 2
 			p.AccountIDs = o_.accountIDs_
 		case block_WithMinNotional:
 			if p.blocks&(1<<3) != 0 {
-				return p, rt.InvalidArgument("QueryRiskPositionsPage: option WithMinNotional is passed twice")
+				return p, rt.ArgumentError("clearing_exchange.QueryRiskPositionsPage", "WithMinNotional", "option passed twice")
 			}
 			p.blocks |= 1 << 3
 			p.MinNotionalCents = o_.minNotionalCents_
 		case QueryRiskPositionsPageCols:
-			if err := rt.CheckCols("QueryRiskPositionsPage", uint64(o_), uint64(QueryRiskPositionsPageColsAll)); err != nil {
+			if err := rt.CheckCols("clearing_exchange.QueryRiskPositionsPage", uint64(o_), uint64(QueryRiskPositionsPageColsAll)); err != nil {
 				return p, err
 			}
 			p.SelectCols |= o_
 		default:
-			return p, rt.InvalidArgument("QueryRiskPositionsPage: nil option, or a value no option constructor of this package made")
+			return p, rt.ArgumentError("clearing_exchange.QueryRiskPositionsPage", "opts", "nil option, or a value no option constructor of this package made")
 		}
 	}
 	return p, nil
@@ -3309,7 +3309,7 @@ var descQueryRiskPositionsPage = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescr
 func expandQueryRiskPositionsPageParams(dst *[]any, dialect rt.Dialect, p paramsQueryRiskPositionsPage) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("QueryRiskPositionsPage", uint64(p.SelectCols), uint64(QueryRiskPositionsPageColsAll)); err != nil {
+	if err := rt.CheckCols("clearing_exchange.QueryRiskPositionsPage", uint64(p.SelectCols), uint64(QueryRiskPositionsPageColsAll)); err != nil {
 		return err
 	}
 	if p.blocks&(1<<0) != 0 {
@@ -3318,12 +3318,12 @@ func expandQueryRiskPositionsPageParams(dst *[]any, dialect rt.Dialect, p params
 	}
 	if p.blocks&(1<<1) != 0 {
 	}
-	if err := rt.AppendQueryArgs(&p.MatchingPositions, dst, sqlEngine); err != nil {
+	if err := rt.AppendQueryArgs(&p.MatchingPositions, dst, sqlEngine, "clearing_exchange.QueryRiskPositionsPage", "MatchingPositions"); err != nil {
 		return err
 	}
 	if p.blocks&(1<<2) != 0 {
 		if len(p.AccountIDs) == 0 {
-			return runtime.ErrEmptySliceParam
+			return rt.EmptySliceError("clearing_exchange.QueryRiskPositionsPage", "AccountIDs")
 		}
 		if isint64AscSorted(p.AccountIDs) {
 			for _, v := range p.AccountIDs {
@@ -3343,11 +3343,11 @@ func expandQueryRiskPositionsPageParams(dst *[]any, dialect rt.Dialect, p params
 		*dst = append(*dst, p.MinNotionalCents)
 	}
 	if p.Seek.s.IsActive() {
-		if err := rt.AppendSeekArgs(dst, dialect, "QueryRiskPositionsPage", descQueryRiskPositionsPage.OrderCols, p.Order.o, p.Seek.s); err != nil {
+		if err := rt.AppendSeekArgs(dst, dialect, "clearing_exchange.QueryRiskPositionsPage", "Seek", "Order", descQueryRiskPositionsPage.OrderCols, p.Order.o, p.Seek.s); err != nil {
 			return err
 		}
 	}
-	if err := rt.CheckOrder("QueryRiskPositionsPage", descQueryRiskPositionsPage.OrderCols, p.Order.o); err != nil {
+	if err := rt.CheckOrder("clearing_exchange.QueryRiskPositionsPage", "Order", descQueryRiskPositionsPage.OrderCols, p.Order.o); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.Limit)

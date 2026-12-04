@@ -212,7 +212,7 @@ var descWrap = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandWrapParams(dst *[]any, dialect rt.Dialect, p paramsWrap) error {
 	_ = dialect
 	_ = p
-	if err := rt.AppendQueryArgs(&p.Inner, dst, sqlEngine); err != nil {
+	if err := rt.AppendQueryArgs(&p.Inner, dst, sqlEngine, "c.Wrap", "Inner"); err != nil {
 		return err
 	}
 	return nil

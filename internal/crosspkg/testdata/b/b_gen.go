@@ -315,10 +315,10 @@ var descListItems = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandListItemsParams(dst *[]any, dialect rt.Dialect, p paramsListItems) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("ListItems", uint64(p.SelectCols), uint64(ListItemsColsAll)); err != nil {
+	if err := rt.CheckCols("b.ListItems", uint64(p.SelectCols), uint64(ListItemsColsAll)); err != nil {
 		return err
 	}
-	if err := rt.AppendQueryArgs(&p.IDs, dst, sqlEngine); err != nil {
+	if err := rt.AppendQueryArgs(&p.IDs, dst, sqlEngine, "b.ListItems", "IDs"); err != nil {
 		return err
 	}
 	return nil

@@ -474,11 +474,12 @@ func TestStaleStatementConcurrentCallers(t *testing.T) {
 // when the pipeline owns its connection, as another attempt of a managed transaction, never in a
 // transaction the caller began.
 func TestStaleParamTypesAreDescribedAgain(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	retry := []TxOption{WithTxRetry(TxRetryPolicy{MaxRetries: 3, BaseDelay: 1, MaxDelay: 1})}
 	queue := func(p *Pipeline) {
 		id := fwdRow(p, fwdInsertOrder, "alice").Arg()
-		fwdExec(p, fwdUpdate, "x", id.bind(), id.bind())
+		fwdExec(p, fwdUpdate, "x", bound(p, id), bound(p, id))
 	}
 	modes := []struct {
 		name  string

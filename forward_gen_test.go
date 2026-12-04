@@ -1,6 +1,10 @@
 package sqlgen_test
 
 import (
+	"bytes"
+	"errors"
+	"go/types"
+	"slices"
 	"strings"
 	"testing"
 
@@ -14,6 +18,7 @@ func fwdYAML(dialect, kind, sql string) string {
 // Arg[T] is validated when the code is generated: only scalar T, never in a statement without a Pipeline
 // method.
 func TestForwardGenerateErrors(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, dialect, kind, sql, want string
 	}{
@@ -36,6 +41,53 @@ func TestForwardGenerateErrors(t *testing.T) {
 				t.Fatalf("err = %v, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// NULL is written only where a parameter is nullable: runtime.Null is an Arg of a pointer, and a positional
+// value of a non-nullable type has no nil.
+func TestNullDoesNotCompileWhereNotNullable(t *testing.T) {
+	t.Parallel()
+	src, err := sqlgen.GenerateFromYAML([]byte(fwdYAML("postgres", "exec", "UPDATE t SET v = :v:Arg[int64], n = :n:Arg[*int64] WHERE w = :w:int64")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct{ name, call, want string }{
+		{"values and NULL", "p.S(runtime.Val[int64](0), runtime.Null[int64](), 0)", ""},
+		{"NULL for an Arg[int64]", "p.S(runtime.Null[int64](), runtime.Null[int64](), 0)", "runtime.Null[int64]()"},
+		{"nil for an Arg[int64]", "p.S(nil, runtime.Null[int64](), 0)", "nil"},
+		{"nil for a positional int64", "p.S(runtime.Val[int64](0), runtime.Null[int64](), nil)", "nil"},
+	}
+	// One type check of all the calls, one per line; errors are told apart by their line.
+	use := slices.Clone(src)
+	use = append(use, "\nfunc use(p *Pipeline) {\n"...)
+	first := bytes.Count(use, []byte("\n")) + 1
+	for _, tc := range cases {
+		use = append(use, "\t"+tc.call+"\n"...)
+	}
+	errs, err := typeCheckErrors("p", append(use, "}\n"...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[int][]string{}
+	for _, e := range errs {
+		var te types.Error
+		if !errors.As(e, &te) {
+			t.Fatal(e)
+		}
+		i := te.Fset.Position(te.Pos).Line - first
+		if i < 0 || i >= len(cases) {
+			t.Fatalf("type error outside the calls: %v", e)
+		}
+		got[i] = append(got[i], te.Msg)
+	}
+	for i, tc := range cases {
+		switch {
+		case tc.want == "" && len(got[i]) != 0:
+			t.Errorf("%s: %v", tc.name, got[i])
+		case tc.want != "" && (len(got[i]) != 1 || !strings.Contains(got[i][0], tc.want)):
+			t.Errorf("%s: type errors %v, want one about %s", tc.name, got[i], tc.want)
+		}
 	}
 }
 

@@ -118,10 +118,12 @@ const (
 )
 
 var (
-	// ErrEmptySliceParam is returned when an active 1D slice or tuple-slice parameter has length 0.
-	ErrEmptySliceParam = errors.New("sqlgen: slice parameter cannot be empty")
-	// ErrUninitializedQuery is returned when an active composed Query parameter is uninitialized.
-	ErrUninitializedQuery = errors.New("sqlgen: curried Query argument is uninitialized")
+	// ErrEmptySliceParam is matched by the error of an active 1D slice or tuple-slice parameter of length 0.
+	// It matches ErrInvalidArgument.
+	ErrEmptySliceParam error = &invalidArgumentError{"slice parameter cannot be empty", ErrInvalidArgument}
+	// ErrUninitializedQuery is matched by the error of an active composed Query parameter that is
+	// uninitialized (the zero Query). It matches ErrInvalidArgument.
+	ErrUninitializedQuery error = &invalidArgumentError{"curried Query argument is uninitialized", ErrInvalidArgument}
 	// ErrAssertionFailed is matched (errors.Is) by every pipeline row-count assertion failure. The returned
 	// error is an *AssertionError naming the statement and the expected count.
 	ErrAssertionFailed = errors.New("sqlgen: pipeline row-count assertion failed")
@@ -139,10 +141,10 @@ var (
 	// ErrBranchNotTaken is returned when reading a future from an untaken If/Else branch.
 	ErrBranchNotTaken = errors.New("sqlgen: pipeline if/else branch was not taken")
 	// ErrInvalidArgument is matched (errors.Is) by the errors of generated methods called with arguments that
-	// are invalid or contradict each other: a <Name>Stream whose params struct also carries the collection, a
-	// column mask with bits the statement does not have, an order that repeats a column or names one the
-	// statement does not have, a cursor used with another order than the one it was built under. The message
-	// names the statement and the offending value; nothing is sent to the database.
+	// are unset, invalid or contradict each other: an unset Arg, an empty collection (ErrEmptySliceParam), a
+	// zero Query (ErrUninitializedQuery), a bad option, mask, order or cursor, a <Name>Stream whose params
+	// struct also carries the collection. The message names the statement and the argument
+	// (see ArgumentError); nothing is sent to the database.
 	ErrInvalidArgument = errors.New("sqlgen: invalid argument")
 	// ErrCollectionTooLarge is matched (errors.Is) by the error a statement whose result cannot be split
 	// into chunks (an aggregate, GROUP BY, DISTINCT, ORDER BY, LIMIT, ... over its collection, see DOCS
@@ -577,12 +579,12 @@ func OrCols[T ~uint64](cols []T) T {
 }
 
 // CheckCols returns an error matching ErrInvalidArgument when mask has a bit outside all, the mask of every
-// column of the statement stmt. It is used by generated code.
+// column of the statement stmt (package.Statement). It is used by generated code.
 func CheckCols(stmt string, mask, all uint64) error {
 	if mask&^all == 0 {
 		return nil
 	}
-	return fmt.Errorf("%w: %s: column mask %#x has bits the statement does not have (all columns: %#x)", ErrInvalidArgument, stmt, mask, all)
+	return ArgumentError(stmt, "SelectCols", fmt.Sprintf("column mask %#x has bits the statement does not have (all columns: %#x)", mask, all))
 }
 
 // seekArgCount returns the number of positional parameters consumed by SlotSeek.
@@ -599,34 +601,35 @@ func seekArgCount(dialect Dialect, orderSpec Order, numCols int, hasSeek bool) i
 	return 1 + (count*(count+1))/2
 }
 
-// CheckOrder returns an error matching ErrInvalidArgument when orderSpec was packed from an invalid term list
-// (see PackOrder) for the statement stmt, whose sort columns are orderCols. It is used by generated code.
-func CheckOrder(stmt string, orderCols []string, orderSpec Order) error {
+// CheckOrder returns an error matching ErrInvalidArgument when orderSpec, the order parameter field of the
+// statement stmt (package.Statement), whose sort columns are orderCols, was packed from an invalid term list
+// (see PackOrder). It is used by generated code.
+func CheckOrder(stmt, field string, orderCols []string, orderSpec Order) error {
 	if OrderValid(orderSpec) {
 		return nil
 	}
-	return fmt.Errorf("%w: %s: the order repeats a column, has a zero term or names a column the statement does not have (sort columns: %s)",
-		ErrInvalidArgument, stmt, strings.Join(orderCols, ", "))
+	return ArgumentError(stmt, field, "the order repeats a column, has a zero term or names a column the statement does not have (sort columns: "+
+		strings.Join(orderCols, ", ")+")")
 }
 
 // AppendSeekArgs appends the cursor values s into dst in the exact order expected by formatSeekSQL, for the
-// statement stmt running with the order orderSpec over the sort columns orderCols. It returns an error
-// matching ErrInvalidArgument, and appends nothing, when orderSpec is invalid or the cursor was built under
-// another order (the cursor of one page is only the position of the next page in the order of that page).
-// It is used by generated code.
-func AppendSeekArgs(dst *[]any, dialect Dialect, stmt string, orderCols []string, orderSpec Order, s Seek) error {
+// statement stmt (package.Statement) running with the order orderSpec, its parameter orderField, over the
+// sort columns orderCols; s is its parameter seekField. It returns an error matching ErrInvalidArgument, and
+// appends nothing, when orderSpec is invalid or the cursor was built under another order (the cursor of one
+// page is only the position of the next page in the order of that page). It is used by generated code.
+func AppendSeekArgs(dst *[]any, dialect Dialect, stmt, seekField, orderField string, orderCols []string, orderSpec Order, s Seek) error {
 	numCols := len(orderCols)
-	if err := CheckOrder(stmt, orderCols, orderSpec); err != nil {
+	if err := CheckOrder(stmt, orderField, orderCols, orderSpec); err != nil {
 		return err
 	}
 	if len(s.vals) != numCols {
-		return fmt.Errorf("%w: %s: the cursor has %d values, the statement has %d sort columns (%s)",
-			ErrInvalidArgument, stmt, len(s.vals), numCols, strings.Join(orderCols, ", "))
+		return ArgumentError(stmt, seekField, fmt.Sprintf("the cursor has %d values, the statement has %d sort columns (%s)",
+			len(s.vals), numCols, strings.Join(orderCols, ", ")))
 	}
 	cols, desc, count, allSameDir := expandOrder(orderSpec, numCols)
 	if !OrderValid(s.order) || packExpanded(&cols, &desc, count) != canonOrder(s.order, numCols) {
-		return fmt.Errorf("%w: %s: the cursor was built under the order (%s) and cannot be used with the order (%s)",
-			ErrInvalidArgument, stmt, formatOrder(orderCols, s.order), formatOrder(orderCols, orderSpec))
+		return ArgumentError(stmt, seekField, fmt.Sprintf("the cursor was built under the order (%s) and cannot be used with the order (%s)",
+			formatOrder(orderCols, s.order), formatOrder(orderCols, orderSpec)))
 	}
 	valAt := func(i int) any { return s.vals[cols[i]] }
 	if dialect == DialectDollar || count == 1 || allSameDir {
@@ -829,13 +832,37 @@ func (e *PipelineRanError) Unwrap() error { return ErrPipelineRan }
 
 // InvalidArgument returns an error matching ErrInvalidArgument with the given explanation.
 func InvalidArgument(msg string) error {
-	return &invalidArgumentError{msg}
+	return &invalidArgumentError{msg, ErrInvalidArgument}
 }
 
-type invalidArgumentError struct{ msg string }
+// ArgumentError returns the error of one argument of the statement stmt (package.Statement): field is the
+// parameter's field (or the option) and problem what is wrong with it. It matches ErrInvalidArgument. Used by
+// generated code.
+func ArgumentError(stmt, field, problem string) error {
+	return InvalidArgument(stmt + ": " + field + ": " + problem)
+}
+
+// EmptySliceError returns the ArgumentError of an empty collection, which also matches ErrEmptySliceParam. Used
+// by generated code.
+func EmptySliceError(stmt, field string) error {
+	return argumentOfKind(stmt, field, ErrEmptySliceParam)
+}
+
+// argumentOfKind is ArgumentError for the problem a more specific sentinel of the family names, which the
+// error matches too.
+func argumentOfKind(stmt, field string, kind error) error {
+	return &invalidArgumentError{stmt + ": " + field + ": " + kind.(*invalidArgumentError).msg, kind}
+}
+
+// invalidArgumentError is an error of the ErrInvalidArgument family; kind is what it unwraps to:
+// ErrInvalidArgument or a more specific sentinel of the family.
+type invalidArgumentError struct {
+	msg  string
+	kind error
+}
 
 func (e *invalidArgumentError) Error() string { return ErrInvalidArgument.Error() + ": " + e.msg }
-func (e *invalidArgumentError) Unwrap() error { return ErrInvalidArgument }
+func (e *invalidArgumentError) Unwrap() error { return e.kind }
 
 // CollectionTooLargeError is the error a non-decomposable statement (one whose result is not the
 // concatenation of the results of its chunks), or any one-collection statement queued on a pipeline,
@@ -955,24 +982,29 @@ func (q Query) shapeTag() uint64 { return q.shape }
 // QueryShapeTag returns the shape tag of q (used by generated code).
 func QueryShapeTag(q Query) uint64 { return q.shapeTag() }
 
-// appendArgs appends the bind arguments of q to dst for a statement generated for engine. A query
-// generated for another engine fails with ErrInvalidArgument. Used by generated code.
-func (q *Query) appendArgs(dst *[]any, engine Engine) error {
+// appendArgs appends to dst the bind arguments of q, the argument of the parameter field of the statement
+// stmt (package.Statement), generated for engine. A zero Query (ErrUninitializedQuery) and a query generated
+// for another engine fail with ErrInvalidArgument naming stmt and field. A query its constructor could not
+// make, or one with a bad argument, fails with that error, which names the query's own statement.
+func (q *Query) appendArgs(dst *[]any, engine Engine, stmt, field string) error {
 	if q.err != nil {
 		return q.err
 	}
 	if !q.IsValid() {
-		return ErrUninitializedQuery
+		return argumentOfKind(stmt, field, ErrUninitializedQuery)
 	}
 	if q.desc.engine != 0 && q.desc.engine != engine {
-		return InvalidArgument("query " + strconv.Quote(q.desc.QualifiedName()) + " was generated for " + q.desc.engine.String() +
-			" and cannot be composed into a statement generated for " + engine.String())
+		return ArgumentError(stmt, field, "query "+strconv.Quote(q.desc.QualifiedName())+" was generated for "+q.desc.engine.String()+
+			" and cannot be composed into a statement generated for "+engine.String())
 	}
 	return q.expand(dst, engine.Dialect(), q.params)
 }
 
-// AppendQueryArgs appends the arguments of q, rendered for engine, to dst (used by generated code).
-func AppendQueryArgs(q *Query, dst *[]any, engine Engine) error { return q.appendArgs(dst, engine) }
+// AppendQueryArgs appends the arguments of q, the argument of the parameter field of the statement stmt
+// (package.Statement), rendered for engine, to dst (used by generated code).
+func AppendQueryArgs(q *Query, dst *[]any, engine Engine, stmt, field string) error {
+	return q.appendArgs(dst, engine, stmt, field)
+}
 
 // buildSQL renders the SQL of q in the given dialect.
 func (q Query) buildSQL(dialect Dialect) string {

@@ -357,7 +357,7 @@ func expandTmInsRowsParams(dst *[]any, dialect rt.Dialect, p paramsTmInsRows) er
 	_ = dialect
 	_ = p
 	if len(p.Rows) == 0 {
-		return runtime.ErrEmptySliceParam
+		return rt.EmptySliceError("typq.TmInsRows", "Rows")
 	}
 	for i := range p.Rows {
 		*dst = append(*dst, p.Rows[i].K)
@@ -553,7 +553,7 @@ func expandTmInsRowsAllParams(dst *[]any, dialect rt.Dialect, p paramsTmInsRowsA
 	_ = dialect
 	_ = p
 	if len(p.Rows) == 0 {
-		return runtime.ErrEmptySliceParam
+		return rt.EmptySliceError("typq.TmInsRowsAll", "Rows")
 	}
 	for i := range p.Rows {
 		*dst = append(*dst, p.Rows[i].K)
@@ -817,8 +817,9 @@ func expandTmInsFwdParams(dst *[]any, dialect rt.Dialect, p TmInsFwdParams) erro
 	return nil
 }
 
-// TmInsFwdPipelineParams is TmInsFwdParams for the Pipeline method: an Arg[T] parameter takes a plain value (runtime.Val)
-// or a value forwarded from an earlier operation of the pipeline (a RowFuture's Arg, an ExecFuture's LastInsertIDArg).
+// TmInsFwdPipelineParams is TmInsFwdParams for the Pipeline method: an Arg[T] parameter takes a value (runtime.Val, or
+// runtime.Null for SQL NULL) or one forwarded from an earlier operation of the pipeline (a RowFuture's Arg, an
+// ExecFuture's LastInsertIDArg). An Arg field left unset fails the pipeline (runtime.ErrInvalidArgument).
 type TmInsFwdPipelineParams struct {
 	K    string
 	Ts   runtime.Arg[time.Time]
@@ -845,32 +846,32 @@ type TmInsFwdPipelineParams struct {
 	Iv   runtime.Arg[string]
 }
 
-func expandTmInsFwdPipelineParams(dst *[]any, dialect rt.Dialect, p TmInsFwdParams, fwd0 runtime.Arg[time.Time], fwd1 runtime.Arg[time.Time], fwd2 runtime.Arg[time.Time], fwd3 runtime.Arg[string], fwd4 runtime.Arg[string], fwd5 runtime.Arg[int16], fwd6 runtime.Arg[int32], fwd7 runtime.Arg[int64], fwd8 runtime.Arg[float32], fwd9 runtime.Arg[float64], fwd10 runtime.Arg[string], fwd11 runtime.Arg[string], fwd12 runtime.Arg[string], fwd13 runtime.Arg[[]byte], fwd14 runtime.Arg[string], fwd15 runtime.Arg[string], fwd16 runtime.Arg[bool], fwd17 runtime.Arg[string], fwd18 runtime.Arg[int32], fwd19 runtime.Arg[string], fwd20 runtime.Arg[string], fwd21 runtime.Arg[string]) error {
+func expandTmInsFwdPipelineParams(dst *[]any, dialect rt.Dialect, p TmInsFwdParams, h *rt.Pipeline, fwd0 runtime.Arg[time.Time], fwd1 runtime.Arg[time.Time], fwd2 runtime.Arg[time.Time], fwd3 runtime.Arg[string], fwd4 runtime.Arg[string], fwd5 runtime.Arg[int16], fwd6 runtime.Arg[int32], fwd7 runtime.Arg[int64], fwd8 runtime.Arg[float32], fwd9 runtime.Arg[float64], fwd10 runtime.Arg[string], fwd11 runtime.Arg[string], fwd12 runtime.Arg[string], fwd13 runtime.Arg[[]byte], fwd14 runtime.Arg[string], fwd15 runtime.Arg[string], fwd16 runtime.Arg[bool], fwd17 runtime.Arg[string], fwd18 runtime.Arg[int32], fwd19 runtime.Arg[string], fwd20 runtime.Arg[string], fwd21 runtime.Arg[string]) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.K)
-	*dst = append(*dst, rt.BindArg(fwd0))
-	*dst = append(*dst, rt.BindArg(fwd1))
-	*dst = append(*dst, rt.BindArg(fwd2))
-	*dst = append(*dst, rt.BindArg(fwd3))
-	*dst = append(*dst, rt.BindArg(fwd4))
-	*dst = append(*dst, rt.BindArg(fwd5))
-	*dst = append(*dst, rt.BindArg(fwd6))
-	*dst = append(*dst, rt.BindArg(fwd7))
-	*dst = append(*dst, rt.BindArg(fwd8))
-	*dst = append(*dst, rt.BindArg(fwd9))
-	*dst = append(*dst, rt.BindArg(fwd10))
-	*dst = append(*dst, rt.BindArg(fwd11))
-	*dst = append(*dst, rt.BindArg(fwd12))
-	*dst = append(*dst, rt.BindArg(fwd13))
-	*dst = append(*dst, rt.BindArg(fwd14))
-	*dst = append(*dst, rt.BindArg(fwd15))
-	*dst = append(*dst, rt.BindArg(fwd16))
-	*dst = append(*dst, rt.BindArg(fwd17))
-	*dst = append(*dst, rt.BindArg(fwd18))
-	*dst = append(*dst, rt.BindArg(fwd19))
-	*dst = append(*dst, rt.BindArg(fwd20))
-	*dst = append(*dst, rt.BindArg(fwd21))
+	*dst = append(*dst, rt.BindArg(h, "typq.TmInsFwd", "Ts", fwd0))
+	*dst = append(*dst, rt.BindArg(h, "typq.TmInsFwd", "Tstz", fwd1))
+	*dst = append(*dst, rt.BindArg(h, "typq.TmInsFwd", "D", fwd2))
+	*dst = append(*dst, rt.BindArg(h, "typq.TmInsFwd", "U", fwd3))
+	*dst = append(*dst, rt.BindArg(h, "typq.TmInsFwd", "N", fwd4))
+	*dst = append(*dst, rt.BindArg(h, "typq.TmInsFwd", "I2", fwd5))
+	*dst = append(*dst, rt.BindArg(h, "typq.TmInsFwd", "I4", fwd6))
+	*dst = append(*dst, rt.BindArg(h, "typq.TmInsFwd", "I8", fwd7))
+	*dst = append(*dst, rt.BindArg(h, "typq.TmInsFwd", "F4", fwd8))
+	*dst = append(*dst, rt.BindArg(h, "typq.TmInsFwd", "F8", fwd9))
+	*dst = append(*dst, rt.BindArg(h, "typq.TmInsFwd", "T", fwd10))
+	*dst = append(*dst, rt.BindArg(h, "typq.TmInsFwd", "Vc", fwd11))
+	*dst = append(*dst, rt.BindArg(h, "typq.TmInsFwd", "C", fwd12))
+	*dst = append(*dst, rt.BindArg(h, "typq.TmInsFwd", "B", fwd13))
+	*dst = append(*dst, rt.BindArg(h, "typq.TmInsFwd", "J", fwd14))
+	*dst = append(*dst, rt.BindArg(h, "typq.TmInsFwd", "Jb", fwd15))
+	*dst = append(*dst, rt.BindArg(h, "typq.TmInsFwd", "Bo", fwd16))
+	*dst = append(*dst, rt.BindArg(h, "typq.TmInsFwd", "E", fwd17))
+	*dst = append(*dst, rt.BindArg(h, "typq.TmInsFwd", "Dm", fwd18))
+	*dst = append(*dst, rt.BindArg(h, "typq.TmInsFwd", "Ia", fwd19))
+	*dst = append(*dst, rt.BindArg(h, "typq.TmInsFwd", "Ta", fwd20))
+	*dst = append(*dst, rt.BindArg(h, "typq.TmInsFwd", "Iv", fwd21))
 	return nil
 }
 
@@ -904,7 +905,7 @@ func (pl *Pipeline) TmInsFwd(pa TmInsFwdPipelineParams) *runtime.ExecFuture {
 	}
 	vk, colMask, flagMask, approxArgs := computeTmInsFwdKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)
-	expandErr := expandTmInsFwdPipelineParams(argBuf, sqlDialect, p, pa.Ts, pa.Tstz, pa.D, pa.U, pa.N, pa.I2, pa.I4, pa.I8, pa.F4, pa.F8, pa.T, pa.Vc, pa.C, pa.B, pa.J, pa.Jb, pa.Bo, pa.E, pa.Dm, pa.Ia, pa.Ta, pa.Iv)
+	expandErr := expandTmInsFwdPipelineParams(argBuf, sqlDialect, p, pl.p, pa.Ts, pa.Tstz, pa.D, pa.U, pa.N, pa.I2, pa.I4, pa.I8, pa.F4, pa.F8, pa.T, pa.Vc, pa.C, pa.B, pa.J, pa.Jb, pa.Bo, pa.E, pa.Dm, pa.Ia, pa.Ta, pa.Iv)
 	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -1085,11 +1086,11 @@ func expandTmCountFwdParams(dst *[]any, dialect rt.Dialect, p paramsTmCountFwd) 
 	return nil
 }
 
-func expandTmCountFwdPipelineParams(dst *[]any, dialect rt.Dialect, p paramsTmCountFwd, fwd0 runtime.Arg[string], fwd1 runtime.Arg[time.Time]) error {
+func expandTmCountFwdPipelineParams(dst *[]any, dialect rt.Dialect, p paramsTmCountFwd, h *rt.Pipeline, fwd0 runtime.Arg[string], fwd1 runtime.Arg[time.Time]) error {
 	_ = dialect
 	_ = p
-	*dst = append(*dst, rt.BindArg(fwd0))
-	*dst = append(*dst, rt.BindArg(fwd1))
+	*dst = append(*dst, rt.BindArg(h, "typq.TmCountFwd", "U", fwd0))
+	*dst = append(*dst, rt.BindArg(h, "typq.TmCountFwd", "Ts", fwd1))
 	*dst = append(*dst, p.K)
 	return nil
 }
@@ -1172,7 +1173,7 @@ func (pl *Pipeline) TmCountFwd(u runtime.Arg[string], ts runtime.Arg[time.Time],
 	}
 	vk, colMask, flagMask, approxArgs := computeTmCountFwdKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)
-	expandErr := expandTmCountFwdPipelineParams(argBuf, sqlDialect, p, u, ts)
+	expandErr := expandTmCountFwdPipelineParams(argBuf, sqlDialect, p, pl.p, u, ts)
 	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,

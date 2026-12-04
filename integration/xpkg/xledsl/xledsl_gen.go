@@ -222,11 +222,11 @@ func expandPostParams(dst *[]any, dialect rt.Dialect, p paramsPost) error {
 	return nil
 }
 
-func expandPostPipelineParams(dst *[]any, dialect rt.Dialect, p paramsPost, fwd0 runtime.Arg[int64]) error {
+func expandPostPipelineParams(dst *[]any, dialect rt.Dialect, p paramsPost, h *rt.Pipeline, fwd0 runtime.Arg[int64]) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.OrderID)
-	*dst = append(*dst, rt.BindArg(fwd0))
+	*dst = append(*dst, rt.BindArg(h, "xledsl.Post", "StockAfter", fwd0))
 	return nil
 }
 
@@ -264,7 +264,7 @@ func (pl *Pipeline) Post(orderID int64, stockAfter runtime.Arg[int64]) *runtime.
 	}
 	vk, colMask, flagMask, approxArgs := computePostKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)
-	expandErr := expandPostPipelineParams(argBuf, sqlDialect, p, stockAfter)
+	expandErr := expandPostPipelineParams(argBuf, sqlDialect, p, pl.p, stockAfter)
 	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,

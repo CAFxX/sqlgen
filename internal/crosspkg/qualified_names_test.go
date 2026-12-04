@@ -15,6 +15,7 @@ import (
 // package of the statement that failed, in the message and in the error's fields, while Statement stays the
 // bare name (the machine-readable key; Package qualifies it).
 func TestErrorsNameThePackageOfTheStatement(t *testing.T) {
+	t.Parallel()
 	db := openDB(t)
 	qa := a.New(db)
 	ctx := context.Background()
@@ -82,7 +83,7 @@ func TestErrorsNameThePackageOfTheStatement(t *testing.T) {
 			p.SetGrp(stale.Arg(), 1)
 			return nil
 		})
-		if !errors.Is(err, runtime.ErrInvalidArgument) || !strings.Contains(err.Error(), `"a.SetGrp"`) {
+		if !errors.Is(err, runtime.ErrInvalidArgument) || !strings.Contains(err.Error(), "a.SetGrp: G: forwards a value from another pipeline") {
 			t.Errorf("err = %v, want ErrInvalidArgument naming a.SetGrp", err)
 		}
 	})

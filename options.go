@@ -293,7 +293,7 @@ func emitApplyOptions(b *bytes.Buffer, cs *compiledStmt, pipeline bool) {
 				typ += "Arg"
 			}
 			fmt.Fprintf(&cases, "\t\tcase %s:\n", typ)
-			fmt.Fprintf(&cases, "\t\t\tif %s {\n\t\t\t\treturn %srt.InvalidArgument(%q)\n\t\t\t}\n", blockCond("p", bl.Bit), retErr, cs.Name+": option "+bl.Name+" is passed twice")
+			fmt.Fprintf(&cases, "\t\t\tif %s {\n\t\t\t\treturn %srt.ArgumentError(%q, %q, \"option passed twice\")\n\t\t\t}\n", blockCond("p", bl.Bit), retErr, cs.qualName(), bl.Name)
 			fmt.Fprintf(&cases, "\t\t\tp.blocks |= 1 << %d\n", bl.Bit)
 			names := optionArgNames(params)
 			for i, p := range params {
@@ -312,7 +312,7 @@ func emitApplyOptions(b *bytes.Buffer, cs *compiledStmt, pipeline bool) {
 	}
 	if cs.colsAreOption() {
 		usesValue = true
-		fmt.Fprintf(&cases, "\t\tcase %sCols:\n\t\t\tif err := rt.CheckCols(%q, uint64(o_), uint64(%sColsAll)); err != nil {\n\t\t\t\treturn %serr\n\t\t\t}\n\t\t\tp.SelectCols |= o_\n", cs.Name, cs.Name, cs.Name, retErr)
+		fmt.Fprintf(&cases, "\t\tcase %sCols:\n\t\t\tif err := rt.CheckCols(%q, uint64(o_), uint64(%sColsAll)); err != nil {\n\t\t\t\treturn %serr\n\t\t\t}\n\t\t\tp.SelectCols |= o_\n", cs.Name, cs.qualName(), cs.Name, retErr)
 	}
 	fmt.Fprintf(b, "// %s returns p with the options of a call of %s applied.\n", name, cs.Name)
 	fmt.Fprintf(b, "func %s(p %s, opts []%s) %s {\n", name, cs.paramsType(), optType, results)
@@ -326,7 +326,7 @@ func emitApplyOptions(b *bytes.Buffer, cs *compiledStmt, pipeline bool) {
 		b.WriteString("\t\tswitch opt_.(type) {\n")
 	}
 	b.Write(cases.Bytes())
-	fmt.Fprintf(b, "\t\tdefault:\n\t\t\treturn %srt.InvalidArgument(%q)\n", retErr, cs.Name+": nil option, or a value no option constructor of this package made")
+	fmt.Fprintf(b, "\t\tdefault:\n\t\t\treturn %srt.ArgumentError(%q, \"opts\", \"nil option, or a value no option constructor of this package made\")\n", retErr, cs.qualName())
 	fmt.Fprintf(b, "\t\t}\n\t}\n\treturn %s\n}\n\n", retOK)
 }
 
@@ -474,7 +474,7 @@ func emitBlockOption(b *bytes.Buffer, o *blockOption) {
 			ret = "interface {\n" + strings.Join(ifaces, "\n") + "\n}"
 		}
 		if forwarding {
-			fmt.Fprintf(b, "// %s is %s for the Pipeline method: an Arg[T] parameter takes a runtime.Arg[T], a plain value\n// (runtime.Val) or one forwarded from an earlier operation of the pipeline.\n", name, o.name)
+			fmt.Fprintf(b, "// %s is %s for the Pipeline method: an Arg[T] parameter takes a runtime.Arg[T], a value\n// (runtime.Val, or runtime.Null for SQL NULL) or one forwarded from an earlier operation of the pipeline. An\n// unset Arg fails the pipeline.\n", name, o.name)
 		} else {
 			fmt.Fprintf(b, "// %s switches on the optional block {?%s: ...} of %s.\n", name, o.name, strings.Join(users, ", "))
 		}

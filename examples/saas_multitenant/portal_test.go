@@ -39,6 +39,7 @@ type seedInvoice struct {
 }
 
 func TestSaaSMultitenantPortalEndToEnd(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
@@ -398,11 +399,11 @@ func TestSaaSMultitenantPortalEndToEnd(t *testing.T) {
 	// Curried Query constructors & Expand helpers
 	var dummyArgs []any
 	smQ := SearchMembersQuery(1, WithStatuses([]string{"active"}))
-	_ = rt.AppendQueryArgs(&smQ, &dummyArgs, rt.EngineSQLite)
+	_ = rt.AppendQueryArgs(&smQ, &dummyArgs, rt.EngineSQLite, "test.S", "q")
 	lmpQ := ListMembersPaginatedQuery(ListMembersPaginatedParams{OrgID: 1, Sort: sortConfigs[0].order, Limit: 5})
-	_ = rt.AppendQueryArgs(&lmpQ, &dummyArgs, rt.EngineSQLite)
+	_ = rt.AppendQueryArgs(&lmpQ, &dummyArgs, rt.EngineSQLite, "test.S", "q")
 	aciQ := AggregateCohortInvoicesQuery(cohortQ, invStatus)
-	_ = rt.AppendQueryArgs(&aciQ, &dummyArgs, rt.EngineSQLite)
+	_ = rt.AppendQueryArgs(&aciQ, &dummyArgs, rt.EngineSQLite, "test.S", "q")
 
 	// Error paths: empty slice & a cursor of another order
 	if _, err := q.SearchMembers(ctx, 1, WithStatuses(nil)); !errors.Is(err, runtime.ErrEmptySliceParam) {

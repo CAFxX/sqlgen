@@ -287,11 +287,11 @@ func expandOpenSellerParams(dst *[]any, dialect rt.Dialect, p paramsOpenSeller) 
 	return nil
 }
 
-func expandOpenSellerPipelineParams(dst *[]any, dialect rt.Dialect, p paramsOpenSeller, fwd0 runtime.Arg[int64]) error {
+func expandOpenSellerPipelineParams(dst *[]any, dialect rt.Dialect, p paramsOpenSeller, h *rt.Pipeline, fwd0 runtime.Arg[int64]) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, rt.BindArg(fwd0))
+	*dst = append(*dst, rt.BindArg(h, "sellersdb.OpenSeller", "PartyID", fwd0))
 	*dst = append(*dst, p.Slug)
 	return nil
 }
@@ -364,7 +364,7 @@ func (pl *Pipeline) OpenSeller(tenantID int64, partyID runtime.Arg[int64], slug 
 	}
 	vk, colMask, flagMask, approxArgs := computeOpenSellerKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)
-	expandErr := expandOpenSellerPipelineParams(argBuf, sqlDialect, p, partyID)
+	expandErr := expandOpenSellerPipelineParams(argBuf, sqlDialect, p, pl.p, partyID)
 	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -422,11 +422,11 @@ func expandSetFulfillmentLocationParams(dst *[]any, dialect rt.Dialect, p params
 	return nil
 }
 
-func expandSetFulfillmentLocationPipelineParams(dst *[]any, dialect rt.Dialect, p paramsSetFulfillmentLocation, fwd0 runtime.Arg[int64]) error {
+func expandSetFulfillmentLocationPipelineParams(dst *[]any, dialect rt.Dialect, p paramsSetFulfillmentLocation, h *rt.Pipeline, fwd0 runtime.Arg[int64]) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, rt.BindArg(fwd0))
+	*dst = append(*dst, rt.BindArg(h, "sellersdb.SetFulfillmentLocation", "SellerID", fwd0))
 	*dst = append(*dst, p.Country)
 	*dst = append(*dst, p.Region)
 	*dst = append(*dst, p.City)
@@ -479,7 +479,7 @@ func (pl *Pipeline) SetFulfillmentLocation(tenantID int64, sellerID runtime.Arg[
 	}
 	vk, colMask, flagMask, approxArgs := computeSetFulfillmentLocationKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)
-	expandErr := expandSetFulfillmentLocationPipelineParams(argBuf, sqlDialect, p, sellerID)
+	expandErr := expandSetFulfillmentLocationPipelineParams(argBuf, sqlDialect, p, pl.p, sellerID)
 	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -520,11 +520,11 @@ func expandActivateSellerParams(dst *[]any, dialect rt.Dialect, p paramsActivate
 	return nil
 }
 
-func expandActivateSellerPipelineParams(dst *[]any, dialect rt.Dialect, p paramsActivateSeller, fwd0 runtime.Arg[int64]) error {
+func expandActivateSellerPipelineParams(dst *[]any, dialect rt.Dialect, p paramsActivateSeller, h *rt.Pipeline, fwd0 runtime.Arg[int64]) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, rt.BindArg(fwd0))
+	*dst = append(*dst, rt.BindArg(h, "sellersdb.ActivateSeller", "ID", fwd0))
 	return nil
 }
 
@@ -562,7 +562,7 @@ func (pl *Pipeline) ActivateSeller(tenantID int64, id runtime.Arg[int64]) *runti
 	}
 	vk, colMask, flagMask, approxArgs := computeActivateSellerKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)
-	expandErr := expandActivateSellerPipelineParams(argBuf, sqlDialect, p, id)
+	expandErr := expandActivateSellerPipelineParams(argBuf, sqlDialect, p, pl.p, id)
 	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -780,10 +780,10 @@ var descGetSeller = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandGetSellerParams(dst *[]any, dialect rt.Dialect, p paramsGetSeller) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("GetSeller", uint64(p.SelectCols), uint64(GetSellerColsAll)); err != nil {
+	if err := rt.CheckCols("sellersdb.GetSeller", uint64(p.SelectCols), uint64(GetSellerColsAll)); err != nil {
 		return err
 	}
-	if err := rt.AppendQueryArgs(&p.Parties, dst, sqlEngine); err != nil {
+	if err := rt.AppendQueryArgs(&p.Parties, dst, sqlEngine, "sellersdb.GetSeller", "Parties"); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.TenantID)
@@ -1040,19 +1040,19 @@ var descListSellers = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandListSellersParams(dst *[]any, dialect rt.Dialect, p ListSellersParams) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("ListSellers", uint64(p.SelectCols), uint64(ListSellersColsAll)); err != nil {
+	if err := rt.CheckCols("sellersdb.ListSellers", uint64(p.SelectCols), uint64(ListSellersColsAll)); err != nil {
 		return err
 	}
-	if err := rt.AppendQueryArgs(&p.Parties, dst, sqlEngine); err != nil {
+	if err := rt.AppendQueryArgs(&p.Parties, dst, sqlEngine, "sellersdb.ListSellers", "Parties"); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.TenantID)
 	if p.After.s.IsActive() {
-		if err := rt.AppendSeekArgs(dst, dialect, "ListSellers", descListSellers.OrderCols, p.Sort.o, p.After.s); err != nil {
+		if err := rt.AppendSeekArgs(dst, dialect, "sellersdb.ListSellers", "After", "Sort", descListSellers.OrderCols, p.Sort.o, p.After.s); err != nil {
 			return err
 		}
 	}
-	if err := rt.CheckOrder("ListSellers", descListSellers.OrderCols, p.Sort.o); err != nil {
+	if err := rt.CheckOrder("sellersdb.ListSellers", "Sort", descListSellers.OrderCols, p.Sort.o); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.Limit)
@@ -1241,7 +1241,7 @@ var descSellerListingCounts = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescript
 func expandSellerListingCountsParams(dst *[]any, dialect rt.Dialect, p paramsSellerListingCounts) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("SellerListingCounts", uint64(p.SelectCols), uint64(SellerListingCountsColsAll)); err != nil {
+	if err := rt.CheckCols("sellersdb.SellerListingCounts", uint64(p.SelectCols), uint64(SellerListingCountsColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.TenantID)
@@ -1422,13 +1422,13 @@ var descImportListings = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandImportListingsParams(dst *[]any, dialect rt.Dialect, p paramsImportListings) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("ImportListings", uint64(p.SelectCols), uint64(ImportListingsColsAll)); err != nil {
+	if err := rt.CheckCols("sellersdb.ImportListings", uint64(p.SelectCols), uint64(ImportListingsColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.SellerID)
 	if len(p.Listings) == 0 {
-		return runtime.ErrEmptySliceParam
+		return rt.EmptySliceError("sellersdb.ImportListings", "Listings")
 	}
 	for i := range p.Listings {
 		*dst = append(*dst, p.Listings[i].VariantSKU)
@@ -1436,7 +1436,7 @@ func expandImportListingsParams(dst *[]any, dialect rt.Dialect, p paramsImportLi
 		*dst = append(*dst, p.Listings[i].Condition)
 		*dst = append(*dst, p.Listings[i].PriceMinor)
 	}
-	if err := rt.AppendQueryArgs(&p.Cards, dst, sqlEngine); err != nil {
+	if err := rt.AppendQueryArgs(&p.Cards, dst, sqlEngine, "sellersdb.ImportListings", "Cards"); err != nil {
 		return err
 	}
 	return nil
@@ -1619,7 +1619,7 @@ var descGetListing = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandGetListingParams(dst *[]any, dialect rt.Dialect, p paramsGetListing) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("GetListing", uint64(p.SelectCols), uint64(GetListingColsAll)); err != nil {
+	if err := rt.CheckCols("sellersdb.GetListing", uint64(p.SelectCols), uint64(GetListingColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.TenantID)
@@ -1886,12 +1886,12 @@ var descPublishListings = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandPublishListingsParams(dst *[]any, dialect rt.Dialect, p paramsPublishListings) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("PublishListings", uint64(p.SelectCols), uint64(PublishListingsColsAll)); err != nil {
+	if err := rt.CheckCols("sellersdb.PublishListings", uint64(p.SelectCols), uint64(PublishListingsColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.TenantID)
 	if len(p.IDs) == 0 {
-		return runtime.ErrEmptySliceParam
+		return rt.EmptySliceError("sellersdb.PublishListings", "IDs")
 	}
 	if isint64AscSorted(p.IDs) {
 		for _, v := range p.IDs {
@@ -1906,7 +1906,7 @@ func expandPublishListingsParams(dst *[]any, dialect rt.Dialect, p paramsPublish
 		}
 		rt.ReleaseIndices(idxBuf)
 	}
-	if err := rt.AppendQueryArgs(&p.Cards, dst, sqlEngine); err != nil {
+	if err := rt.AppendQueryArgs(&p.Cards, dst, sqlEngine, "sellersdb.PublishListings", "Cards"); err != nil {
 		return err
 	}
 	return nil
@@ -2087,7 +2087,7 @@ func expandPublishBlockersParams(dst *[]any, dialect rt.Dialect, p paramsPublish
 	*dst = append(*dst, p.ID)
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.ID)
-	if err := rt.AppendQueryArgs(&p.Cards, dst, sqlEngine); err != nil {
+	if err := rt.AppendQueryArgs(&p.Cards, dst, sqlEngine, "sellersdb.PublishBlockers", "Cards"); err != nil {
 		return err
 	}
 	return nil
@@ -2410,12 +2410,12 @@ func newParamsStorefrontListings(p paramsStorefrontListings, opts []StorefrontLi
 		switch o_ := opt_.(type) {
 		case block_InCategories:
 			if p.blocks&(1<<0) != 0 {
-				return p, rt.InvalidArgument("StorefrontListings: option InCategories is passed twice")
+				return p, rt.ArgumentError("sellersdb.StorefrontListings", "InCategories", "option passed twice")
 			}
 			p.blocks |= 1 << 0
 			p.Categories = o_.categories_
 		default:
-			return p, rt.InvalidArgument("StorefrontListings: nil option, or a value no option constructor of this package made")
+			return p, rt.ArgumentError("sellersdb.StorefrontListings", "opts", "nil option, or a value no option constructor of this package made")
 		}
 	}
 	return p, nil
@@ -2454,27 +2454,27 @@ var descStorefrontListings = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescripto
 func expandStorefrontListingsParams(dst *[]any, dialect rt.Dialect, p paramsStorefrontListings) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("StorefrontListings", uint64(p.SelectCols), uint64(StorefrontListingsColsAll)); err != nil {
+	if err := rt.CheckCols("sellersdb.StorefrontListings", uint64(p.SelectCols), uint64(StorefrontListingsColsAll)); err != nil {
 		return err
 	}
-	if err := rt.AppendQueryArgs(&p.Parties, dst, sqlEngine); err != nil {
+	if err := rt.AppendQueryArgs(&p.Parties, dst, sqlEngine, "sellersdb.StorefrontListings", "Parties"); err != nil {
 		return err
 	}
-	if err := rt.AppendQueryArgs(&p.Cards, dst, sqlEngine); err != nil {
+	if err := rt.AppendQueryArgs(&p.Cards, dst, sqlEngine, "sellersdb.StorefrontListings", "Cards"); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.TenantID)
 	if p.blocks&(1<<0) != 0 {
-		if err := rt.AppendQueryArgs(&p.Categories, dst, sqlEngine); err != nil {
+		if err := rt.AppendQueryArgs(&p.Categories, dst, sqlEngine, "sellersdb.StorefrontListings", "Categories"); err != nil {
 			return err
 		}
 	}
 	if p.After.s.IsActive() {
-		if err := rt.AppendSeekArgs(dst, dialect, "StorefrontListings", descStorefrontListings.OrderCols, p.Sort.o, p.After.s); err != nil {
+		if err := rt.AppendSeekArgs(dst, dialect, "sellersdb.StorefrontListings", "After", "Sort", descStorefrontListings.OrderCols, p.Sort.o, p.After.s); err != nil {
 			return err
 		}
 	}
-	if err := rt.CheckOrder("StorefrontListings", descStorefrontListings.OrderCols, p.Sort.o); err != nil {
+	if err := rt.CheckOrder("sellersdb.StorefrontListings", "Sort", descStorefrontListings.OrderCols, p.Sort.o); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.Limit)

@@ -338,12 +338,13 @@ func TestEmptyInListStreamIsAnError(t *testing.T) {
 // A struct-style Stream takes its rows from seq: a non-empty collection field in the params struct is an
 // error naming the field instead of being silently ignored.
 func TestStructStreamRejectsCollectionField(t *testing.T) {
+	t.Parallel()
 	q, _, ops := setupCountingDB(t)
 	ctx := context.Background()
 	p := QuadIDsByKeysParams{Keys: []QuadKey{{GroupKey: "g", ID: 1}}}
 	_, err := q.QuadIDsByKeysStream(ctx, p, runtime.FromSlice([]QuadKey{{GroupKey: "g", ID: 2}}))
-	if !errors.Is(err, runtime.ErrInvalidArgument) || !strings.Contains(err.Error(), "p.Keys must be empty") {
-		t.Fatalf("err = %v, want ErrInvalidArgument naming p.Keys", err)
+	if !errors.Is(err, runtime.ErrInvalidArgument) || !strings.Contains(err.Error(), "sqlgen_test.QuadIDsByKeys: Keys: must be empty") {
+		t.Fatalf("err = %v, want ErrInvalidArgument naming QuadIDsByKeys and Keys", err)
 	}
 	if n := ops.Load(); n != 0 {
 		t.Fatalf("%d driver operations, want none", n)

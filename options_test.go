@@ -248,6 +248,7 @@ func TestChunkedFormsCheckTheColumnMask(t *testing.T) {
 
 // A nil option and an option passed twice are ErrInvalidArgument on every surface, and nothing is sent.
 func TestOptionMisuse(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	db, q := setupE2EDB(t)
 	roles := WithRoles([]string{"admin"})
@@ -266,7 +267,7 @@ func TestOptionMisuse(t *testing.T) {
 			t.Errorf("%s: err = %v, want ErrInvalidArgument mentioning %q", surface, err, want)
 		}
 	}
-	const twice, none = "option WithRoles is passed twice", "nil option"
+	const twice, none = "WithRoles: option passed twice", "nil option"
 
 	_, err := q.SearchUsersCoupled(ctx, roles, WithRoles(nil))
 	bad("many", err, twice)
@@ -275,7 +276,7 @@ func TestOptionMisuse(t *testing.T) {
 	_, err = q.CountUsersWithRoles(ctx, roles, roles)
 	bad("one", err, twice)
 	_, err = q.FwdSumQty(ctx, cond, cond)
-	bad("one, block with a forwardable value", err, "option ForOrder is passed twice")
+	bad("one, block with a forwardable value", err, "ForOrder: option passed twice")
 
 	yields := 0
 	for _, err := range q.SearchUsersCoupledSeq(ctx, nil) {
@@ -289,12 +290,12 @@ func TestOptionMisuse(t *testing.T) {
 	_, err = q.UsersFromCTEAndInSubquery(ctx, PageUsersQuery(PageUsersParams{Limit: 5}, nil), SubUserIDsByScoreQuery(0))
 	bad("composed query", err, none)
 	_, err = q.SearchUsersCoupled(ctx, WithOrg([]string{"pro"}, SubOrgsByMinIDQuery(1, OnlyActive(1), OnlyActive(1))))
-	bad("query composed inside an option", err, "option OnlyActive is passed twice")
+	bad("query composed inside an option", err, "OnlyActive: option passed twice")
 
 	rows := []FwdOrderRow{{Customer: "a", Total: 1}}
 	skip := SkipConflicts()
 	_, err = q.ImportFwdOrders(ctx, rows, skip, skip)
-	bad("exec", err, "option SkipConflicts is passed twice")
+	bad("exec", err, "SkipConflicts: option passed twice")
 	_, err = q.ImportFwdOrders(ctx, nil, nil)
 	bad("empty VALUES", err, none)
 	consumed := false
@@ -302,7 +303,7 @@ func TestOptionMisuse(t *testing.T) {
 		consumed = true
 		yield(rows[0], nil)
 	}, skip, skip)
-	bad("stream", err, "option SkipConflicts is passed twice")
+	bad("stream", err, "SkipConflicts: option passed twice")
 	_, err = q.ImportFwdOrderIDsStream(ctx, func(yield func(FwdOrderRow, error) bool) { consumed = true }, nil)
 	bad("many stream, no rows", err, none)
 	if consumed {
@@ -320,11 +321,11 @@ func TestOptionMisuse(t *testing.T) {
 	pl := q.Pipeline(ctx)
 	pl.ImportFwdOrders(rows)
 	pl.ImportFwdOrders(nil, skip, skip)
-	bad("pipeline, empty VALUES", pl.Flush(), "option SkipConflicts is passed twice")
+	bad("pipeline, empty VALUES", pl.Flush(), "SkipConflicts: option passed twice")
 	pl = q.Pipeline(ctx)
 	pl.ImportFwdOrders(rows)
 	pl.FwdSumQty(ForOrderArg(runtime.Val(int64(1))), cond)
-	bad("pipeline, plain and forwarding constructor", pl.Flush(), "option ForOrder is passed twice")
+	bad("pipeline, plain and forwarding constructor", pl.Flush(), "ForOrder: option passed twice")
 
 	pl = q.Pipeline(ctx)
 	pl.ImportFwdOrders(rows)

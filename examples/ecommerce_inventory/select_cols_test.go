@@ -94,6 +94,7 @@ func TestPositionalStatementsProjectColumns(t *testing.T) {
 // An empty VALUES list is a no-op in every call shape (no SQL, nothing queued that touches the database); an
 // empty IN list and a nil iterator are errors.
 func TestEmptyAndNilCollections(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
@@ -148,14 +149,14 @@ func TestEmptyAndNilCollections(t *testing.T) {
 	unsorted := []SKUKey{{WarehouseID: 2, SKU: "Z"}, {WarehouseID: 1, SKU: "B"}, {WarehouseID: 1, SKU: "A"}}
 	qq := GetInventoryBySKUsQuery(unsorted)
 	var args []any
-	if err := rt.AppendQueryArgs(&qq, &args, rt.EngineSQLite); err != nil {
+	if err := rt.AppendQueryArgs(&qq, &args, rt.EngineSQLite, "test.S", "q"); err != nil {
 		t.Fatal(err)
 	}
 	if want := []any{int64(1), "A", int64(1), "B", int64(2), "Z"}; !slices.Equal(args, want) {
 		t.Fatalf("expanded args = %v, want %v", args, want)
 	}
 	empty := GetInventoryBySKUsQuery(nil)
-	if err := rt.AppendQueryArgs(&empty, &args, rt.EngineSQLite); !errors.Is(err, runtime.ErrEmptySliceParam) {
+	if err := rt.AppendQueryArgs(&empty, &args, rt.EngineSQLite, "test.S", "q"); !errors.Is(err, runtime.ErrEmptySliceParam) {
 		t.Fatalf("expanding an empty tuple slice = %v", err)
 	}
 	pl = q.Pipeline(ctx)

@@ -211,7 +211,7 @@ var descInsReturning = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandInsReturningParams(dst *[]any, dialect rt.Dialect, p paramsInsReturning) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("InsReturning", uint64(p.SelectCols), uint64(InsReturningColsAll)); err != nil {
+	if err := rt.CheckCols("ctepg.InsReturning", uint64(p.SelectCols), uint64(InsReturningColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.ID)
@@ -715,7 +715,7 @@ var descMatIns = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandMatInsParams(dst *[]any, dialect rt.Dialect, p paramsMatIns) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("MatIns", uint64(p.SelectCols), uint64(MatInsColsAll)); err != nil {
+	if err := rt.CheckCols("ctepg.MatIns", uint64(p.SelectCols), uint64(MatInsColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.ID)
@@ -878,7 +878,7 @@ func expandDeleteIDsParams(dst *[]any, dialect rt.Dialect, p paramsDeleteIDs) er
 	_ = dialect
 	_ = p
 	if len(p.IDs) == 0 {
-		return runtime.ErrEmptySliceParam
+		return rt.EmptySliceError("ctepg.DeleteIDs", "IDs")
 	}
 	for _, v := range p.IDs {
 		*dst = append(*dst, v)
@@ -904,7 +904,7 @@ func computeDeleteIDsKey(p paramsDeleteIDs) (rt.VariantKey, uint64, uint64, int)
 func (q *Queries) DeleteIDs(ctx context.Context, ids []int64) (sql.Result, error) {
 	totalRows := len(ids)
 	if totalRows == 0 {
-		return nil, runtime.ErrEmptySliceParam
+		return nil, rt.EmptySliceError("ctepg.DeleteIDs", "IDs")
 	}
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 1) {
 		return nil, &runtime.CollectionTooLargeError{Statement: "DeleteIDs", Package: "ctepg", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)}
@@ -1012,7 +1012,7 @@ func expandInsRowsParams(dst *[]any, dialect rt.Dialect, p paramsInsRows) error 
 	_ = dialect
 	_ = p
 	if len(p.Rows) == 0 {
-		return runtime.ErrEmptySliceParam
+		return rt.EmptySliceError("ctepg.InsRows", "Rows")
 	}
 	for i := range p.Rows {
 		*dst = append(*dst, p.Rows[i].ID)
@@ -1109,7 +1109,7 @@ func (q *Queries) InsRowsSeq(ctx context.Context, rows []NewA) iter.Seq2[IDRow, 
 		var zero IDRow
 		totalRows := len(rows)
 		if totalRows == 0 {
-			yield(zero, runtime.ErrEmptySliceParam)
+			yield(zero, rt.EmptySliceError("ctepg.InsRows", "Rows"))
 			return
 		}
 		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 2) {
@@ -1374,11 +1374,11 @@ var descInsOrdered = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandInsOrderedParams(dst *[]any, dialect rt.Dialect, p paramsInsOrdered) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("InsOrdered", uint64(p.SelectCols), uint64(InsOrderedColsAll)); err != nil {
+	if err := rt.CheckCols("ctepg.InsOrdered", uint64(p.SelectCols), uint64(InsOrderedColsAll)); err != nil {
 		return err
 	}
 	if len(p.Rows) == 0 {
-		return runtime.ErrEmptySliceParam
+		return rt.EmptySliceError("ctepg.InsOrdered", "Rows")
 	}
 	for i := range p.Rows {
 		*dst = append(*dst, p.Rows[i].ID)
@@ -1461,7 +1461,7 @@ func (q *Queries) InsOrdered(ctx context.Context, rows []NewA, selectCols ...Ins
 		Rows:       rows,
 		SelectCols: rt.OrCols(selectCols),
 	}
-	if err := rt.CheckCols("InsOrdered", uint64(p.SelectCols), uint64(InsOrderedColsAll)); err != nil {
+	if err := rt.CheckCols("ctepg.InsOrdered", uint64(p.SelectCols), uint64(InsOrderedColsAll)); err != nil {
 		return nil, err
 	}
 	_, colMask, flagMask, _ := computeInsOrderedKey(p)
@@ -1496,7 +1496,7 @@ func (q *Queries) InsOrderedSeq(ctx context.Context, rows []NewA, selectCols ...
 		var zero KeyRow
 		totalRows := len(rows)
 		if totalRows == 0 {
-			yield(zero, runtime.ErrEmptySliceParam)
+			yield(zero, rt.EmptySliceError("ctepg.InsOrdered", "Rows"))
 			return
 		}
 		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 2) {
@@ -1507,7 +1507,7 @@ func (q *Queries) InsOrderedSeq(ctx context.Context, rows []NewA, selectCols ...
 			Rows:       rows,
 			SelectCols: rt.OrCols(selectCols),
 		}
-		if err := rt.CheckCols("InsOrdered", uint64(p.SelectCols), uint64(InsOrderedColsAll)); err != nil {
+		if err := rt.CheckCols("ctepg.InsOrdered", uint64(p.SelectCols), uint64(InsOrderedColsAll)); err != nil {
 			yield(zero, err)
 			return
 		}
@@ -1608,12 +1608,12 @@ func newParamsInsFiltered(p paramsInsFiltered, opts []InsFilteredOption) (params
 		switch o_ := opt_.(type) {
 		case block_Big:
 			if p.blocks&(1<<0) != 0 {
-				return p, rt.InvalidArgument("InsFiltered: option Big is passed twice")
+				return p, rt.ArgumentError("ctepg.InsFiltered", "Big", "option passed twice")
 			}
 			p.blocks |= 1 << 0
 			p.MinID = o_.minID_
 		default:
-			return p, rt.InvalidArgument("InsFiltered: nil option, or a value no option constructor of this package made")
+			return p, rt.ArgumentError("ctepg.InsFiltered", "opts", "nil option, or a value no option constructor of this package made")
 		}
 	}
 	return p, nil
@@ -1647,7 +1647,7 @@ func expandInsFilteredParams(dst *[]any, dialect rt.Dialect, p paramsInsFiltered
 	_ = dialect
 	_ = p
 	if len(p.Rows) == 0 {
-		return runtime.ErrEmptySliceParam
+		return rt.EmptySliceError("ctepg.InsFiltered", "Rows")
 	}
 	for i := range p.Rows {
 		*dst = append(*dst, p.Rows[i].ID)
@@ -1760,7 +1760,7 @@ func (q *Queries) InsFilteredSeq(ctx context.Context, rows []NewA, opts ...InsFi
 		}
 		totalRows := len(rows)
 		if totalRows == 0 {
-			yield(zero, runtime.ErrEmptySliceParam)
+			yield(zero, rt.EmptySliceError("ctepg.InsFiltered", "Rows"))
 			return
 		}
 		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 1, 2) {
@@ -1884,7 +1884,7 @@ var descReadOnly = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandReadOnlyParams(dst *[]any, dialect rt.Dialect, p paramsReadOnly) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("ReadOnly", uint64(p.SelectCols), uint64(ReadOnlyColsAll)); err != nil {
+	if err := rt.CheckCols("ctepg.ReadOnly", uint64(p.SelectCols), uint64(ReadOnlyColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.Min)
@@ -2295,10 +2295,10 @@ func expandUseIDParams(dst *[]any, dialect rt.Dialect, p paramsUseID) error {
 	return nil
 }
 
-func expandUseIDPipelineParams(dst *[]any, dialect rt.Dialect, p paramsUseID, fwd0 runtime.Arg[int64]) error {
+func expandUseIDPipelineParams(dst *[]any, dialect rt.Dialect, p paramsUseID, h *rt.Pipeline, fwd0 runtime.Arg[int64]) error {
 	_ = dialect
 	_ = p
-	*dst = append(*dst, rt.BindArg(fwd0))
+	*dst = append(*dst, rt.BindArg(h, "ctepg.UseID", "ID", fwd0))
 	*dst = append(*dst, p.Note)
 	return nil
 }
@@ -2337,7 +2337,7 @@ func (pl *Pipeline) UseID(id runtime.Arg[int64], note string) *runtime.ExecFutur
 	}
 	vk, colMask, flagMask, approxArgs := computeUseIDKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)
-	expandErr := expandUseIDPipelineParams(argBuf, sqlDialect, p, id)
+	expandErr := expandUseIDPipelineParams(argBuf, sqlDialect, p, pl.p, id)
 	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -2396,7 +2396,7 @@ var descArrayIDs = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandArrayIDsParams(dst *[]any, dialect rt.Dialect, p paramsArrayIDs) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("ArrayIDs", uint64(p.SelectCols), uint64(ArrayIDsColsAll)); err != nil {
+	if err := rt.CheckCols("ctepg.ArrayIDs", uint64(p.SelectCols), uint64(ArrayIDsColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.A)
@@ -2579,7 +2579,7 @@ var descListA = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandListAParams(dst *[]any, dialect rt.Dialect, p paramsListA) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("ListA", uint64(p.SelectCols), uint64(ListAColsAll)); err != nil {
+	if err := rt.CheckCols("ctepg.ListA", uint64(p.SelectCols), uint64(ListAColsAll)); err != nil {
 		return err
 	}
 	return nil
@@ -2746,7 +2746,7 @@ var descListB = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandListBParams(dst *[]any, dialect rt.Dialect, p paramsListB) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("ListB", uint64(p.SelectCols), uint64(ListBColsAll)); err != nil {
+	if err := rt.CheckCols("ctepg.ListB", uint64(p.SelectCols), uint64(ListBColsAll)); err != nil {
 		return err
 	}
 	return nil

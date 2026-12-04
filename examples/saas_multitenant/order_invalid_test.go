@@ -66,6 +66,7 @@ func TestInvalidOrderIsAnError(t *testing.T) {
 // A mask with a bit the statement has no column for is an error, not a silently ignored bit (and not a
 // different projection). The zero mask and every valid combination are fine.
 func TestUnknownMaskBitsAreAnError(t *testing.T) {
+	t.Parallel()
 	ctx, q := newMisuseQueries(t)
 	search := func(cols SearchMembersCols) ([]MemberRow, error) {
 		return q.SearchMembers(ctx, 1, cols)
@@ -84,7 +85,7 @@ func TestUnknownMaskBitsAreAnError(t *testing.T) {
 	// The same error reaches the composable query and the pipeline.
 	var args []any
 	smq := SearchMembersQuery(1, SearchMembersCols(1<<40))
-	if err := rt.AppendQueryArgs(&smq, &args, rt.EngineSQLite); !errors.Is(err, runtime.ErrInvalidArgument) {
+	if err := rt.AppendQueryArgs(&smq, &args, rt.EngineSQLite, "test.S", "q"); !errors.Is(err, runtime.ErrInvalidArgument) {
 		t.Errorf("SearchMembersQuery: err = %v, want runtime.ErrInvalidArgument", err)
 	}
 	pl := q.Pipeline(ctx)
@@ -101,6 +102,7 @@ func TestUnknownMaskBitsAreAnError(t *testing.T) {
 // order it would silently return rows again or skip them (an ascending cursor with a descending order
 // returned the first row again), so it is an error that names both orders.
 func TestCursorIsBoundToItsOrder(t *testing.T) {
+	t.Parallel()
 	ctx, q := newMisuseQueries(t)
 	asc := ListMembersPaginatedOrderOf(ListMembersPaginatedOrderByScore.Asc())
 	desc := ListMembersPaginatedOrderOf(ListMembersPaginatedOrderByScore.Desc())
@@ -140,7 +142,7 @@ func TestCursorIsBoundToItsOrder(t *testing.T) {
 	var args []any
 	params := ListMembersPaginatedParams{OrgID: 1, After: cursor, Sort: desc, Limit: 3}
 	lmq := ListMembersPaginatedQuery(params)
-	if err := rt.AppendQueryArgs(&lmq, &args, rt.EngineSQLite); !errors.Is(err, runtime.ErrInvalidArgument) {
+	if err := rt.AppendQueryArgs(&lmq, &args, rt.EngineSQLite, "test.S", "q"); !errors.Is(err, runtime.ErrInvalidArgument) {
 		t.Errorf("ListMembersPaginatedQuery: err = %v, want runtime.ErrInvalidArgument", err)
 	}
 	for _, err := range q.ListMembersPaginatedSeq(ctx, params) {

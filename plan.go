@@ -470,7 +470,7 @@ func planArgs(cs *compiledStmt, blk *parsedBlock, in rt.RenderInput, subArgs []p
 				}
 				var dst []any
 				// The cursor is built under the order it is used with, so this cannot fail.
-				if err := rt.AppendSeekArgs(&dst, dialect, cs.Name, names, in.OrderSpec, rt.NewSeek(in.OrderSpec, vals)); err != nil {
+				if err := rt.AppendSeekArgs(&dst, dialect, cs.Name, "seek", "order", names, in.OrderSpec, rt.NewSeek(in.OrderSpec, vals)); err != nil {
 					panic("sqlgen: internal error: " + err.Error())
 				}
 				for _, v := range dst {
