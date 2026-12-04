@@ -32,12 +32,14 @@ func (foreignConnector) Connect(context.Context) (driver.Conn, error) { return f
 func (foreignConnector) Driver() driver.Driver                        { return nil }
 
 func TestConnectorRejectsForeignConnections(t *testing.T) {
+	t.Parallel()
 	if _, err := (&connector{base: foreignConnector{}}).Connect(context.Background()); err == nil || !strings.Contains(err.Error(), "unexpected connection type") {
 		t.Fatalf("err = %v", err)
 	}
 }
 
 func TestBeginSQL(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		o    *sql.TxOptions
 		want string
@@ -62,6 +64,7 @@ func TestBeginSQL(t *testing.T) {
 }
 
 func TestCondValueAndOpName(t *testing.T) {
+	t.Parallel()
 	res := func(rows ...[]byte) *pgconn.Result {
 		r := &pgconn.Result{}
 		for _, v := range rows {
@@ -106,6 +109,7 @@ func rawConn(t *testing.T) (*conn, func()) {
 }
 
 func TestRowsConversionErrors(t *testing.T) {
+	t.Parallel()
 	c, done := rawConn(t)
 	defer done()
 	fds := []pgconn.FieldDescription{
@@ -141,6 +145,7 @@ func TestRowsConversionErrors(t *testing.T) {
 }
 
 func TestDeliverOpErrors(t *testing.T) {
+	t.Parallel()
 	c, done := rawConn(t)
 	defer done()
 	ctx := context.Background()
@@ -160,6 +165,7 @@ func TestDeliverOpErrors(t *testing.T) {
 }
 
 func TestFailTranslatesByStatementRole(t *testing.T) {
+	t.Parallel()
 	c, done := rawConn(t)
 	defer done()
 	pg := c.Conn.Conn().PgConn()
@@ -212,6 +218,7 @@ func TestFailTranslatesByStatementRole(t *testing.T) {
 // If even the ROLLBACK cannot be delivered the connection is closed; database/sql then discards it at the
 // next checkout because ResetSession reports ErrBadConn.
 func TestFailClosesAConnectionThatCannotBeRolledBack(t *testing.T) {
+	t.Parallel()
 	c, done := rawConn(t)
 	defer done()
 	pg := c.Conn.Conn().PgConn()
@@ -286,6 +293,7 @@ func parseInt(t *testing.T, b []byte) int64 {
 }
 
 func TestSettingsChecksPlacement(t *testing.T) {
+	t.Parallel()
 	read := func(q string) rt.PipelineOp {
 		return rt.PipelineOp{SQL: q, HasResultCols: true, Decorators: rt.OpDecorators{AssertRows: -1}}
 	}
@@ -347,6 +355,8 @@ func TestSettingsChecksPlacement(t *testing.T) {
 
 // The front of a batch is encoded once and appended to in place: that gives the bytes encoding the whole
 // batch anew would, as long as pgconn.Batch only appends to what it holds, and it costs a batch no buffer.
+//
+//sqlgen:serial counts the bytes the process allocates
 func TestBatchFront(t *testing.T) {
 	var names []string
 	for f := range reflect.TypeFor[pgconn.Batch]().Fields() {
@@ -399,6 +409,7 @@ func TestBatchFront(t *testing.T) {
 }
 
 func TestDecodeEscapeBytea(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{
 		"": "", "abc": "abc", `\\`: `\`, `a\000\377\\x`: "a\x00\xff\\x", `\012`: "\n",
 	} {

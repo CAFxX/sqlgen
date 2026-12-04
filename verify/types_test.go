@@ -8,6 +8,7 @@ import (
 )
 
 func TestParseGoType(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		in       string
 		class    class
@@ -54,6 +55,7 @@ func TestParseGoType(t *testing.T) {
 }
 
 func TestServerTypes(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		got   sqlType
 		class class
@@ -100,6 +102,7 @@ func TestServerTypes(t *testing.T) {
 
 // The verdicts the engine tests cannot reach (types none of the engines' sample tables has).
 func TestVerdicts(t *testing.T) {
+	t.Parallel()
 	i8 := sqlType{class: clInt, bits: 8}
 	u64 := sqlType{class: clInt, bits: 64, unsigned: true}
 	for _, c := range []struct {
@@ -159,6 +162,7 @@ func TestVerdicts(t *testing.T) {
 }
 
 func TestSampleValues(t *testing.T) {
+	t.Parallel()
 	for g, want := range map[string]any{"int64": 1, "float32": 1.5, "string": "x", "[]byte": []byte("{}"), "bool": true,
 		"time.Time": time.Date(2000, 1, 2, 3, 4, 5, 0, time.UTC), "uuid.UUID": nil} {
 		got := sampleValue(g)
@@ -175,6 +179,7 @@ func TestSampleValues(t *testing.T) {
 }
 
 func TestTableRefs(t *testing.T) {
+	t.Parallel()
 	aliases, tables := tableRefs("SELECT * FROM `sch`.`orders` AS o JOIN items i ON i.o = o.id LEFT JOIN \"x\" WHERE o.id IN (SELECT id FROM t2) " +
 		"JOIN (SELECT 1) d ON TRUE CROSS JOIN dual")
 	if len(tables) != 4 || aliases["o"] != "orders" || aliases["orders"] != "orders" || aliases["i"] != "items" || aliases["x"] != "x" ||
@@ -185,6 +190,7 @@ func TestTableRefs(t *testing.T) {
 
 // A database that cannot be reached, or a DSN that cannot be parsed, fails Check before any statement.
 func TestOpenFailures(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	for _, c := range []struct{ dialect, dsn string }{

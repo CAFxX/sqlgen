@@ -35,7 +35,7 @@ var myNetSeq atomic.Int64
 // (it needs db.Conn); one stays idle and warm so connection establishment is never measured. On the
 // mysqlwire pool that connection's pipeline companion is opened right away too (myWarmCompanion), so a
 // measurement never includes opening it either.
-func myOpenCounted(t testing.TB, dsn string, wire bool, mutate func(*mysql.Config)) (db *sql.DB, turns *atomic.Int64) {
+func myOpenCounted(t testing.TB, dsn string, wire bool, mutate func(*mysql.Config), snoops ...*snoop) (db *sql.DB, turns *atomic.Int64) {
 	t.Helper()
 	cfg, err := mysql.ParseDSN(dsn)
 	if err != nil {
@@ -53,7 +53,7 @@ func myOpenCounted(t testing.TB, dsn string, wire bool, mutate func(*mysql.Confi
 		if err != nil {
 			return nil, err
 		}
-		return &turnConn{Conn: c, turns: turns, writes: writes}, nil
+		return &turnConn{Conn: c, turns: turns, writes: writes, snoops: snoops}, nil
 	})
 	t.Cleanup(func() { mysql.DeregisterDialContext(name) }) // runs after db.Close below (LIFO)
 	cfg.Net = name
@@ -281,11 +281,12 @@ func myMixedN(n int) myWorkload {
 // The headline claim: a PipelineTx is ONE network round-trip on the single-round-trip path, however many
 // operations it carries, versus BEGIN + one turn per statement + COMMIT on the sequential path.
 func TestRealEngineMySQLWirePipelineTxIsOneRoundTrip(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if !e.isMySQL() {
 			t.Skip("MySQL-protocol engines only")
 		}
-		dsn := os.Getenv(e.env)
+		dsn := e.dsn
 		seedItems(t, db)
 		ctx := ctxT(t)
 
@@ -417,11 +418,12 @@ func myTurnCases() []myTurnCase {
 // (ROLLBACK; SELECT @sqlgen_p). In a transaction the caller began the pipeline runs on the sequential path
 // on the mysqlwire pool as well, and costs at least what it costs on the plain driver's.
 func TestRealEngineMySQLWireTurnCountsOfFlushAndFailurePaths(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if !e.isMySQL() {
 			t.Skip("MySQL-protocol engines only")
 		}
-		dsn := os.Getenv(e.env)
+		dsn := e.dsn
 		seedItems(t, db)
 		ctx := ctxT(t)
 
@@ -487,13 +489,14 @@ func TestRealEngineMySQLWireTurnCountsOfFlushAndFailurePaths(t *testing.T) {
 // A COMMIT of the caller's own transaction after the pipeline is a turn of its own (it is not part of the
 // pipeline), and a connection that served a failed pipeline serves the next one in one turn again.
 func TestRealEngineMySQLWireConnectionStaysOneTurnAfterFailures(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if !e.isMySQL() {
 			t.Skip("MySQL-protocol engines only")
 		}
 		seedItems(t, db)
 		ctx := ctxT(t)
-		wdb, turns := myOpenCounted(t, os.Getenv(e.env), true, nil)
+		wdb, turns := myOpenCounted(t, e.dsn, true, nil)
 		q := myq.New(wdb)
 		defer q.Close()
 		id := myConnID(t, wdb)

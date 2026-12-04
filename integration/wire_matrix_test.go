@@ -5,7 +5,6 @@ package integration
 
 import (
 	"database/sql"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -24,37 +23,47 @@ const wireFixtureReset = "DELETE FROM sg_items; INSERT INTO sg_items VALUES " +
 // matrices spend most of their time in those waits. Fixtures of their own let the waits overlap.
 const cockroachLanes = 16
 
-// runWireMatrix runs compareWireSeq for every run mode x scenario as the subtests of t: one after the other on
-// the engine's sg_items, or on CockroachDB concurrently, each lane with a schema (and so an sg_items) of its own.
-func runWireMatrix(t *testing.T, e engine, db *sql.DB, scenarios []scenario) {
+// runWireMatrix runs compareWireSeq for every run mode x scenario as subtests of t, spread over lanes that
+// each own a fixture: the testLanes databases of inLanes, or on CockroachDB schemas of one database.
+func runWireMatrix(t *testing.T, e engine, scenarios []scenario) {
 	t.Helper()
-	dsn := os.Getenv(e.env)
-	var fixtures []wireFixture
-	if e.name == "cockroach" {
-		fixtures = schemaFixtures(t, db, dsn, min(cockroachLanes, len(runModes)*len(scenarios)))
-	} else {
-		setupItems(t, db)
-		fixtures = []wireFixture{{db, openWire(t, dsn, false), openWire(t, dsn, true)}}
-	}
 	type job struct {
 		mode runMode
 		sc   scenario
 	}
+	var all []job
+	for _, mode := range runModes {
+		for _, sc := range scenarios {
+			all = append(all, job{mode, sc})
+		}
+	}
+	run := func(t *testing.T, fx wireFixture, j job) {
+		t.Run(strings.ReplaceAll(j.mode.name+"/"+j.sc.name, " ", "_"), func(t *testing.T) {
+			compareWireSeq(t, fx, j.mode, j.sc)
+		})
+	}
+	if e.family != famCockroach {
+		inLanes(t, e, func(t *testing.T, e engine, db *sql.DB, lane int) {
+			setupItems(t, db)
+			fx := wireFixture{db, openWire(t, e.dsn, false), openWire(t, e.dsn, true)}
+			for i := lane; i < len(all); i += testLanes {
+				run(t, fx, all[i])
+			}
+		})
+		return
+	}
+	e, db := fork(t, e)
 	jobs := make(chan job)
 	var wg sync.WaitGroup
-	for _, fx := range fixtures {
+	for _, fx := range schemaFixtures(t, db, e.dsn, min(cockroachLanes, len(all))) {
 		wg.Go(func() { // t.Run may be called from several goroutines; each owns its fixture
 			for j := range jobs {
-				t.Run(strings.ReplaceAll(j.mode.name+"/"+j.sc.name, " ", "_"), func(t *testing.T) {
-					compareWireSeq(t, fx, j.mode, j.sc)
-				})
+				run(t, fx, j)
 			}
 		})
 	}
-	for _, mode := range runModes {
-		for _, sc := range scenarios {
-			jobs <- job{mode, sc}
-		}
+	for _, j := range all {
+		jobs <- j
 	}
 	close(jobs)
 	wg.Wait()

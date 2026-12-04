@@ -7,7 +7,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -191,8 +190,8 @@ func crossSQLite(t *testing.T) (db, qdb *sql.DB) {
 func crossOpen(t *testing.T, e engine, wire bool) (*sql.DB, *atomic.Int64) {
 	t.Helper()
 	if e.isPG() {
-		db, turns, _ := countingDB(t, os.Getenv(e.env), wire)
+		db, turns, _ := countingDB(t, e.dsn, wire)
 		return db, turns
 	}
-	return myOpenCounted(t, os.Getenv(e.env), wire, nil)
+	return myOpenCounted(t, e.dsn, wire, nil)
 }

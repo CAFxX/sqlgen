@@ -16,6 +16,7 @@ func TestMain(m *testing.M) { os.Exit(testpg.Run(m)) }
 // The tenant context is transaction-local: after a scoped transaction the very same pooled connection carries
 // no tenant, so the next user of the pool can never inherit it.
 func TestTenantContextDoesNotLeakAcrossPooledConnections(t *testing.T) {
+	t.Parallel()
 	d := testpg.Get(t)
 	pool := d.Open(t, platform.RoleApp, true)
 	pool.SetMaxOpenConns(1) // every use below runs on the one physical connection
@@ -64,6 +65,7 @@ func (serializationFailure) SQLState() string { return "40001" }
 // new transaction (the tenant scope queued again, the first attempt's writes gone), and the tenant context is
 // the transaction's, never the pool's.
 func TestInTxRetriesTheScopeAsAWhole(t *testing.T) {
+	t.Parallel()
 	d := testpg.Get(t)
 	pool := d.Open(t, platform.RoleApp, true)
 	app := platform.New(pool)

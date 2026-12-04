@@ -8,7 +8,6 @@ package integration
 import (
 	"database/sql"
 	"errors"
-	"os"
 	"strings"
 	"testing"
 
@@ -39,8 +38,9 @@ func checkWrongStatement(t *testing.T, db *sql.DB, err error, declared, applied 
 }
 
 func TestRealEngineCondOfAnotherStatement(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
-		dsn := os.Getenv(e.env)
+		dsn := e.dsn
 		seedItems(t, db)
 		for _, wire := range []bool{false, true} {
 			switch {

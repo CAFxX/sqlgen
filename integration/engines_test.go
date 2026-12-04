@@ -13,6 +13,7 @@ import (
 	"database/sql"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -21,6 +22,8 @@ import (
 	_ "github.com/go-sql-driver/mysql"
 	_ "github.com/jackc/pgx/v5/stdlib"
 
+	"github.com/CAFxX/sqlgen/internal/testdb"
+	"github.com/CAFxX/sqlgen/pgxwire"
 	"github.com/CAFxX/sqlgen/runtime/rt"
 )
 
@@ -42,6 +45,11 @@ type engine struct {
 	driver  string
 	family  family
 	dialect rt.Dialect
+
+	// Set on the engine a test is given: the DSN of the test's own database (testdb.Own), and whether
+	// the pool it was given is pgxwire's (forEachFuzzEngine).
+	dsn  string
+	wire bool
 }
 
 var engines = []engine{
@@ -74,8 +82,28 @@ func (e engine) isMySQL() bool {
 	return e.family == famMySQL || e.family == famMariaDB || e.family == famTiDB
 }
 
-// forEachEngine runs fn as a subtest against every configured engine.
+// Every top-level test works in a database of its own on each engine, as does each parallel part of the long
+// tests (internal/testdb): they all create the same tables (sg_items, fz_rows) and run side by side.
+func TestMain(m *testing.M) { testdb.Main(m) }
+
+// forEachEngine runs fn as a subtest against every configured engine. The engine fn is given names a database
+// of the subtest's own (e.dsn), which db is a pool on.
 func forEachEngine(t *testing.T, fn func(t *testing.T, e engine, db *sql.DB)) {
+	t.Helper()
+	forEachServer(t, func(t *testing.T, e engine) {
+		e, db := fork(t, e)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		if err := db.PingContext(ctx); err != nil {
+			t.Fatalf("ping %s: %v", e.name, err)
+		}
+		fn(t, e, db)
+	})
+}
+
+// forEachServer is forEachEngine without the database: for tests whose parallel parts each take their own
+// (fork, inLanes), and which would only hold one more while those run.
+func forEachServer(t *testing.T, fn func(t *testing.T, e engine)) {
 	t.Helper()
 	selected := selectedEngines()
 	for _, e := range engines {
@@ -83,37 +111,59 @@ func forEachEngine(t *testing.T, fn func(t *testing.T, e engine, db *sql.DB)) {
 			continue
 		}
 		t.Run(e.name, func(t *testing.T) {
-			dsn := os.Getenv(e.env)
-			if dsn == "" {
+			if os.Getenv(e.env) == "" {
 				if os.Getenv("SQLGEN_REQUIRE_ENGINES") == "1" {
 					t.Fatalf("%s is not set but SQLGEN_REQUIRE_ENGINES=1", e.env)
 				}
 				t.Skipf("%s not set", e.env)
 			}
-			db, err := sql.Open(e.driver, dsn)
-			if err != nil {
-				t.Fatalf("open: %v", err)
-			}
-			t.Cleanup(func() { _ = db.Close() })
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			defer cancel()
-			if err := db.PingContext(ctx); err != nil {
-				t.Fatalf("ping %s: %v", e.name, err)
-			}
-			fn(t, e, db)
+			fn(t, e)
 		})
 	}
 }
 
-// reopen returns another pool on e, whose sessions all start from now on.
-func reopen(t *testing.T, e engine) *sql.DB {
+// open returns a pool of the test's kind on e.dsn, closed when t ends. Every call returns a new one, whose
+// sessions all start from now on.
+func (e engine) open(t testing.TB) *sql.DB {
 	t.Helper()
-	db, err := sql.Open(e.driver, os.Getenv(e.env))
+	var db *sql.DB
+	var err error
+	if e.wire {
+		db, err = pgxwire.OpenDB(e.dsn)
+	} else {
+		db, err = sql.Open(e.driver, e.dsn)
+	}
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	return db
+}
+
+// fork returns e with a new database of t's own and a pool on it. The in-process SQLite gets a file of its own.
+func fork(t *testing.T, e engine) (engine, *sql.DB) {
+	t.Helper()
+	if e.family == famSQLite {
+		return e, openFzSQLite(t)
+	}
+	e.dsn = testdb.Own(t, e.name, os.Getenv(e.env))
+	return e, e.open(t)
+}
+
+// testLanes is how many lanes inLanes spreads the cases of a long test over.
+const testLanes = 4
+
+// inLanes runs a long test of independent cases as testLanes subtests that run in parallel, each with a
+// database of its own (and a pool on it): run takes the cases lane, lane+testLanes, ...
+func inLanes(t *testing.T, e engine, run func(t *testing.T, e engine, db *sql.DB, lane int)) {
+	t.Helper()
+	for lane := range testLanes {
+		t.Run("lane"+strconv.Itoa(lane), func(t *testing.T) {
+			t.Parallel()
+			le, db := fork(t, e)
+			run(t, le, db, lane)
+		})
+	}
 }
 
 // eventually waits up to 30 s until cond holds.

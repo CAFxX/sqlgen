@@ -51,7 +51,7 @@ func envFuzzScale() int {
 // cache, then one that prepares statements after the first use), with random parameters including empty and
 // disabled slice parameters, NULL-able columns and random SelectCols projections.
 func TestFuzzConditionalFlags(t *testing.T) {
-	fuzzParallel(t)
+	t.Parallel()
 	seed := fuzzSeed(t)
 	forEachFuzzEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		setupFz(t, db)
@@ -103,7 +103,7 @@ func TestFuzzConditionalFlags(t *testing.T) {
 
 // e: FzNarrow with every one of the 63 non-empty column subsets (and the 0 mask) under both flag states.
 func TestFuzzSelectCols(t *testing.T) {
-	fuzzParallel(t)
+	t.Parallel()
 	seed := fuzzSeed(t)
 	forEachFuzzEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		setupFz(t, db)
@@ -151,7 +151,7 @@ func TestFuzzSelectCols(t *testing.T) {
 // b: multi-row inserts (presorted ASC / DESC / unsorted; auto-chunking base method and Stream) and IN / tuple-IN lookups at
 // sizes around the chunk boundary, using small WithMaxBatchParams budgets so many chunks are exercised.
 func TestFuzzBatchChunking(t *testing.T) {
-	fuzzParallel(t)
+	t.Parallel()
 	seed := fuzzSeed(t)
 	forEachFuzzEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		setupFz(t, db)
@@ -337,11 +337,11 @@ func (f *fz) limit() int64 { return int64(f.pick(1, 1, 2, 3, 4, 5, 7, 8, 13, 16,
 // implied or in the middle) on duplicate-heavy data. The spec and its direction-flipped twin are walked page
 // by page and must equal the oracle's total sort exactly.
 func TestFuzzKeysetPagination(t *testing.T) {
-	fuzzParallel(t)
+	t.Parallel()
 	seed := fuzzSeed(t)
-	forEachFuzzEngine(t, func(t *testing.T, e engine, db *sql.DB) {
+	forEachFuzzServer(t, func(t *testing.T, e engine) {
 		const shards = 4
-		fuzzShards(t, e, db, seed, shards, func(f *fz, shard int) {
+		fuzzShards(t, e, seed, shards, func(f *fz, shard int) {
 			a, _ := newFzAPI(f.e, f.db)
 			defer a.Close()
 			cases := 0
@@ -384,7 +384,7 @@ func TestFuzzKeysetPagination(t *testing.T) {
 // d: keyset pages over composed sub-queries (up to depth 3, with their own flags and slice parameters) combined
 // with FzPage's own flags and a random Order; plus CTE aggregation over the same sub-query trees.
 func TestFuzzComposedQueries(t *testing.T) {
-	fuzzParallel(t)
+	t.Parallel()
 	seed := fuzzSeed(t)
 	forEachFuzzEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		setupFz(t, db)
@@ -459,151 +459,151 @@ func TestFuzzComposedQueries(t *testing.T) {
 // and the RETURNING forms the engine supports; affected counts, returned rows and the whole table afterwards
 // must match the oracle exactly.
 func TestFuzzWritesAndReturning(t *testing.T) {
-	fuzzParallel(t)
+	t.Parallel()
 	seed := fuzzSeed(t)
-	forEachFuzzEngine(t, func(t *testing.T, e engine, db *sql.DB) {
-		setupFz(t, db)
-		f := newFz(t, e, db, seed)
-		retID, retUpd := fzRetSupport(e)
-		cases := 0
-		for i := 0; i < 240*f.scale(); i++ {
-			budget := f.pick(1, 3, 4, 7, 16, 100000)
-			a, ret := newFzAPI(e, db, runtime.WithMaxBatchParams(budget))
-			rows := f.genRows(f.rangeI(10, 60))
-			f.reset(rows)
-			// ids: existing and unknown ones. The base methods chunk (the planner may split even a short list), so
-			// a repeated id may be hit once per chunk: duplicates are only used for the idempotent DELETEs, where
-			// the row is removed once and later chunks affect nothing.
-			op := f.intn(6)
-			dup := (op == 2 || op == 3) && f.chance(0.5)
-			n := f.rangeI(1, 40)
-			var ids []int64
-			if !dup {
-				ids = f.distinctInts(n, func() int64 { return f.pickID(rows) })
-			} else {
-				for len(ids) < n {
-					ids = append(ids, f.pickID(rows))
-				}
-			}
-			var grp *int64
-			var tag *string
-			if f.chance(0.5) {
-				g := int64(f.intn(4))
-				grp = &g
-			}
-			if f.chance(0.5) {
-				s := rows[f.intn(len(rows))].Tag
-				tag = &s
-			}
-			delta := int64(f.rangeI(1, 5))
-			if f.chance(0.5) {
-				delta = -delta
-			}
-			cases++
-			label := fmt.Sprintf("case %d op %d budget %d dup=%v ids=%v grp=%v tag=%v", i, op, budget, dup, ids, ptrStr(grp), ptrStr(tag))
-			inIDs := func(id int64) bool { return slices.Contains(ids, id) }
-			var wantAff int64
-			var wantOut []fzOut
-			var wantTable []fzRow
-			switch op {
-			case 0, 1: // update (exec, RETURNING)
-				if op == 1 && !retUpd {
-					a.Close()
-					continue
-				}
-				for _, r := range rows {
-					if inIDs(r.ID) && (grp == nil || r.Grp == *grp) {
-						wantAff++
-						r.K[0] += delta
-						r.K[1] -= delta // the statement is SET k1 = k1 + :delta, k2 = k2 - :delta
-						wantOut = append(wantOut, fzOut{r.ID, r.K[0]})
-					}
-					wantTable = append(wantTable, r)
-				}
-				var got []fzOut
-				var err error
-				if op == 0 {
-					var aff int64
-					aff, err = a.Bump(f.ctx, delta, ids, grp)
-					if aff != wantAff && err == nil {
-						f.failf("%s: Bump RowsAffected = %d, want %d", label, aff, wantAff)
-					}
+	forEachFuzzServer(t, func(t *testing.T, e engine) {
+		fuzzShards(t, e, seed, testLanes, func(f *fz, shard int) {
+			retID, retUpd := fzRetSupport(f.e)
+			cases := 0
+			for i := shard; i < 240*f.scale(); i += testLanes {
+				budget := f.pick(1, 3, 4, 7, 16, 100000)
+				a, ret := newFzAPI(f.e, f.db, runtime.WithMaxBatchParams(budget))
+				rows := f.genRows(f.rangeI(10, 60))
+				f.reset(rows)
+				// ids: existing and unknown ones. The base methods chunk (the planner may split even a short list), so
+				// a repeated id may be hit once per chunk: duplicates are only used for the idempotent DELETEs, where
+				// the row is removed once and later chunks affect nothing.
+				op := f.intn(6)
+				dup := (op == 2 || op == 3) && f.chance(0.5)
+				n := f.rangeI(1, 40)
+				var ids []int64
+				if !dup {
+					ids = f.distinctInts(n, func() int64 { return f.pickID(rows) })
 				} else {
-					got, err = ret.BumpRet(f.ctx, delta, ids, grp)
+					for len(ids) < n {
+						ids = append(ids, f.pickID(rows))
+					}
 				}
-				if err != nil {
-					f.failf("%s: %v", label, err)
-				} else if op == 1 {
-					fzSameOuts(f, label+" BumpRet", got, wantOut)
+				var grp *int64
+				var tag *string
+				if f.chance(0.5) {
+					g := int64(f.intn(4))
+					grp = &g
 				}
-			case 2, 3: // delete (exec, RETURNING)
-				if op == 3 && !retID {
-					a.Close()
-					continue
+				if f.chance(0.5) {
+					s := rows[f.intn(len(rows))].Tag
+					tag = &s
 				}
-				for _, r := range rows {
-					if inIDs(r.ID) && (tag == nil || r.Tag == *tag) {
-						wantAff++
-						wantOut = append(wantOut, fzOut{r.ID, r.K[0]})
-					} else {
+				delta := int64(f.rangeI(1, 5))
+				if f.chance(0.5) {
+					delta = -delta
+				}
+				cases++
+				label := fmt.Sprintf("case %d op %d budget %d dup=%v ids=%v grp=%v tag=%v", i, op, budget, dup, ids, ptrStr(grp), ptrStr(tag))
+				inIDs := func(id int64) bool { return slices.Contains(ids, id) }
+				var wantAff int64
+				var wantOut []fzOut
+				var wantTable []fzRow
+				switch op {
+				case 0, 1: // update (exec, RETURNING)
+					if op == 1 && !retUpd {
+						a.Close()
+						continue
+					}
+					for _, r := range rows {
+						if inIDs(r.ID) && (grp == nil || r.Grp == *grp) {
+							wantAff++
+							r.K[0] += delta
+							r.K[1] -= delta // the statement is SET k1 = k1 + :delta, k2 = k2 - :delta
+							wantOut = append(wantOut, fzOut{r.ID, r.K[0]})
+						}
 						wantTable = append(wantTable, r)
 					}
-				}
-				var got []fzOut
-				var err error
-				if op == 2 {
-					var aff int64
-					aff, err = a.Delete(f.ctx, ids, tag)
-					if aff != wantAff && err == nil {
-						f.failf("%s: Delete RowsAffected = %d, want %d", label, aff, wantAff)
+					var got []fzOut
+					var err error
+					if op == 0 {
+						var aff int64
+						aff, err = a.Bump(f.ctx, delta, ids, grp)
+						if aff != wantAff && err == nil {
+							f.failf("%s: Bump RowsAffected = %d, want %d", label, aff, wantAff)
+						}
+					} else {
+						got, err = ret.BumpRet(f.ctx, delta, ids, grp)
 					}
-				} else {
-					got, err = ret.DeleteRet(f.ctx, ids, tag)
-				}
-				if err != nil {
-					f.failf("%s: %v", label, err)
-				} else if op == 3 {
-					fzSameOuts(f, label+" DeleteRet", got, wantOut)
-				}
-			default: // insert ... RETURNING, presorted ascending (also across chunks)
-				if !retID {
-					a.Close()
-					continue
-				}
-				fresh := f.genRows(f.rangeI(1, 30))
-				var add []fzRow
-				for _, r := range fresh {
-					r.ID += 1000 // disjoint from rows
-					add = append(add, r)
-				}
-				wantTable = append(slices.Clone(rows), add...)
-				mode := f.intn(3)
-				got, err := ret.InsertRet(f.ctx, add, mode)
-				if err != nil {
-					f.failf("%s: InsertRet: %v", label, err)
-					break
-				}
-				want := make([]fzOut, len(add))
-				for j, r := range add {
-					want[j] = fzOut{r.ID, r.K[0]}
-				}
-				if e.isPG() && mode == 0 {
-					// DOCS 2.4: rows come back in presorted order on PostgreSQL / CockroachDB, also across the
-					// chunks of the base method. (Stream cannot sort globally: each chunk is sorted on its own.)
-					slices.SortFunc(want, func(x, y fzOut) int { return cmp.Compare(x.ID, y.ID) })
-					if !slices.Equal(got, want) {
-						f.failf("%s: InsertRet order: got %v want %v", label, got, want)
+					if err != nil {
+						f.failf("%s: %v", label, err)
+					} else if op == 1 {
+						fzSameOuts(f, label+" BumpRet", got, wantOut)
 					}
-				} else {
-					fzSameOuts(f, label+" InsertRet", got, want)
+				case 2, 3: // delete (exec, RETURNING)
+					if op == 3 && !retID {
+						a.Close()
+						continue
+					}
+					for _, r := range rows {
+						if inIDs(r.ID) && (tag == nil || r.Tag == *tag) {
+							wantAff++
+							wantOut = append(wantOut, fzOut{r.ID, r.K[0]})
+						} else {
+							wantTable = append(wantTable, r)
+						}
+					}
+					var got []fzOut
+					var err error
+					if op == 2 {
+						var aff int64
+						aff, err = a.Delete(f.ctx, ids, tag)
+						if aff != wantAff && err == nil {
+							f.failf("%s: Delete RowsAffected = %d, want %d", label, aff, wantAff)
+						}
+					} else {
+						got, err = ret.DeleteRet(f.ctx, ids, tag)
+					}
+					if err != nil {
+						f.failf("%s: %v", label, err)
+					} else if op == 3 {
+						fzSameOuts(f, label+" DeleteRet", got, wantOut)
+					}
+				default: // insert ... RETURNING, presorted ascending (also across chunks)
+					if !retID {
+						a.Close()
+						continue
+					}
+					fresh := f.genRows(f.rangeI(1, 30))
+					var add []fzRow
+					for _, r := range fresh {
+						r.ID += 1000 // disjoint from rows
+						add = append(add, r)
+					}
+					wantTable = append(slices.Clone(rows), add...)
+					mode := f.intn(3)
+					got, err := ret.InsertRet(f.ctx, add, mode)
+					if err != nil {
+						f.failf("%s: InsertRet: %v", label, err)
+						break
+					}
+					want := make([]fzOut, len(add))
+					for j, r := range add {
+						want[j] = fzOut{r.ID, r.K[0]}
+					}
+					if f.e.isPG() && mode == 0 {
+						// DOCS 2.4: rows come back in presorted order on PostgreSQL / CockroachDB, also across the
+						// chunks of the base method. (Stream cannot sort globally: each chunk is sorted on its own.)
+						slices.SortFunc(want, func(x, y fzOut) int { return cmp.Compare(x.ID, y.ID) })
+						if !slices.Equal(got, want) {
+							f.failf("%s: InsertRet order: got %v want %v", label, got, want)
+						}
+					} else {
+						fzSameOuts(f, label+" InsertRet", got, want)
+					}
 				}
+				if d := diffRows(f.dump(), sortByID(wantTable)); d != "" {
+					f.failf("%s: table afterwards: %s", label, d)
+				}
+				a.Close()
 			}
-			if d := diffRows(f.dump(), sortByID(wantTable)); d != "" {
-				f.failf("%s: table afterwards: %s", label, d)
-			}
-			a.Close()
-		}
-		t.Logf("%d cases", cases)
+			f.t.Logf("%d cases", cases)
+		})
 	})
 }
 
@@ -636,7 +636,7 @@ func fzSameOuts(f *fz, label string, got, want []fzOut) {
 // d: two distinct sub-query slots plus the same slot referenced twice (its arguments must be bound at both
 // places), and conditional SELECT columns / JOIN driven by a flag, with SelectCols projections.
 func TestFuzzSubsAndJoin(t *testing.T) {
-	fuzzParallel(t)
+	t.Parallel()
 	seed := fuzzSeed(t)
 	forEachFuzzEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		setupFz(t, db)
@@ -729,7 +729,7 @@ func TestFuzzSubsAndJoin(t *testing.T) {
 // Parallel readers sharing one Queries (one statement cache, pooled buffers): every worker draws its own
 // random searches, pages (from random cursors) and bulk lookups and checks them against the oracle.
 func TestFuzzConcurrentReaders(t *testing.T) {
-	fuzzParallel(t)
+	t.Parallel()
 	seed := fuzzSeed(t)
 	forEachFuzzEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		setupFz(t, db)
@@ -799,7 +799,7 @@ func TestFuzzConcurrentReaders(t *testing.T) {
 // every insert path and match in IN lookups. (Values that a case-/accent-insensitive collation would equate
 // with each other are not mixed in one table: this checks transport, not collation.)
 func TestFuzzStringRoundTrip(t *testing.T) {
-	fuzzParallel(t)
+	t.Parallel()
 	seed := fuzzSeed(t)
 	forEachFuzzEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		setupFz(t, db)

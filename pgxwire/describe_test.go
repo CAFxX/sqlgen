@@ -48,6 +48,7 @@ func describe(t *testing.T, ctx context.Context, db *sql.DB, tx bool, sqls ...st
 // arrays of them) by asking the server once per connector. A statement the server rejects is an error,
 // and inside a transaction leaves it usable.
 func TestDescribeParams(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
 		ctx := ctxT(t)
 		enum := fmt.Sprintf("pgxw_mood_%d", os.Getpid())

@@ -18,6 +18,7 @@ func TestMain(m *testing.M) { os.Exit(testpg.Run(m)) }
 // module prepares in every variant its generated code can send, with the declared result types, nullability and
 // keyset requirements. A finding fails the test unless it is listed in justified, with the reason.
 func TestVerifyEveryModuleConfig(t *testing.T) {
+	t.Parallel()
 	d := testpg.Get(t)
 	configs, err := filepath.Glob("internal/*/sqlgen.yaml")
 	if err != nil || len(configs) == 0 {

@@ -11,7 +11,6 @@ import (
 	"database/sql/driver"
 	"encoding/json"
 	"fmt"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -128,74 +127,79 @@ func argCases() []argCase {
 }
 
 func TestRealEnginePipelineArgumentsMatchPreparedStatements(t *testing.T) {
-	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
+	t.Parallel()
+	forEachServer(t, func(t *testing.T, e engine) {
 		if !e.isPG() {
 			t.Skip("pgxwire is for PostgreSQL-protocol engines")
 		}
-		dsn := os.Getenv(e.env)
-		wire, plain := openWire(t, dsn, true), openWire(t, dsn, false)
-		for _, c := range argCases() {
-			t.Run(strings.ReplaceAll(c.name, " ", "_"), func(t *testing.T) {
-				if c.pgOnly && e.family == famCockroach {
-					t.Skip("json is jsonb on CockroachDB")
-				}
-				if c.crdbOnly && e.family != famCockroach {
-					t.Skip("CockroachDB only")
-				}
-				tbl := makeTable(t, db, "sg_arg", "CREATE TABLE %s (v "+c.col+")")
-				stmt := c.sql
-				if stmt == "" {
-					stmt = "INSERT INTO t VALUES ($1)"
-				}
-				stmt = strings.ReplaceAll(stmt, "INSERT INTO t ", "INSERT INTO "+tbl+" ")
-				run := func(viaWire bool) string {
-					mustExec(t, db, "DELETE FROM "+tbl)
-					var err error
-					if viaWire {
-						err = wireInsert(t, wire, stmt, c.arg)
-					} else {
-						_, err = plain.Exec(stmt, c.arg)
+		cases := argCases()
+		inLanes(t, e, func(t *testing.T, e engine, db *sql.DB, lane int) {
+			wire, plain := openWire(t, e.dsn, true), openWire(t, e.dsn, false)
+			for i := lane; i < len(cases); i += testLanes {
+				c := cases[i]
+				t.Run(strings.ReplaceAll(c.name, " ", "_"), func(t *testing.T) {
+					if c.pgOnly && e.family == famCockroach {
+						t.Skip("json is jsonb on CockroachDB")
 					}
-					if err != nil {
-						return "ERR " + err.Error()
+					if c.crdbOnly && e.family != famCockroach {
+						t.Skip("CockroachDB only")
 					}
-					var rows []string
-					rs, err := db.Query("SELECT v::text FROM " + tbl)
-					if err != nil {
-						t.Fatal(err)
+					tbl := makeTable(t, db, "sg_arg", "CREATE TABLE %s (v "+c.col+")")
+					stmt := c.sql
+					if stmt == "" {
+						stmt = "INSERT INTO t VALUES ($1)"
 					}
-					defer rs.Close()
-					for rs.Next() {
-						var s sql.NullString
-						if err := rs.Scan(&s); err != nil {
+					stmt = strings.ReplaceAll(stmt, "INSERT INTO t ", "INSERT INTO "+tbl+" ")
+					run := func(viaWire bool) string {
+						mustExec(t, db, "DELETE FROM "+tbl)
+						var err error
+						if viaWire {
+							err = wireInsert(t, wire, stmt, c.arg)
+						} else {
+							_, err = plain.Exec(stmt, c.arg)
+						}
+						if err != nil {
+							return "ERR " + err.Error()
+						}
+						var rows []string
+						rs, err := db.Query("SELECT v::text FROM " + tbl)
+						if err != nil {
 							t.Fatal(err)
 						}
-						rows = append(rows, fmt.Sprintf("%q/%v", s.String, s.Valid))
+						defer rs.Close()
+						for rs.Next() {
+							var s sql.NullString
+							if err := rs.Scan(&s); err != nil {
+								t.Fatal(err)
+							}
+							rows = append(rows, fmt.Sprintf("%q/%v", s.String, s.Valid))
+						}
+						return strings.Join(rows, ";")
 					}
-					return strings.Join(rows, ";")
-				}
-				w, p := run(true), run(false)
-				t.Logf("wire  : %s\nplain : %s", w, p)
-				if c.wireErr != "" {
-					if !strings.HasPrefix(w, "ERR ") || !strings.Contains(w, c.wireErr) || !strings.Contains(w, "::") {
-						t.Fatalf("want a clear error mentioning %q and an explicit cast, got %s", c.wireErr, w)
+					w, p := run(true), run(false)
+					t.Logf("wire  : %s\nplain : %s", w, p)
+					if c.wireErr != "" {
+						if !strings.HasPrefix(w, "ERR ") || !strings.Contains(w, c.wireErr) || !strings.Contains(w, "::") {
+							t.Fatalf("want a clear error mentioning %q and an explicit cast, got %s", c.wireErr, w)
+						}
+						return
 					}
-					return
-				}
-				if w != p {
-					t.Fatalf("single-round-trip path stored something else:\n  wire  %s\n  plain %s", w, p)
-				}
-			})
-		}
+					if w != p {
+						t.Fatalf("single-round-trip path stored something else:\n  wire  %s\n  plain %s", w, p)
+					}
+				})
+			}
+		})
 	})
 }
 
 func TestRealEnginePipelineUnencodableArgumentIsRejectedClearly(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if !e.isPG() {
 			t.Skip("pgxwire is for PostgreSQL-protocol engines")
 		}
-		wire := openWire(t, os.Getenv(e.env), true)
+		wire := openWire(t, e.dsn, true)
 		tbl := makeTable(t, db, "sg_arg", "CREATE TABLE %s (a text, v text)")
 		err := wireInsert(t, wire, "INSERT INTO "+tbl+" VALUES ($1, $2)", "ok", make(chan int))
 		if err == nil {

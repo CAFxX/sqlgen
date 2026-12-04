@@ -10,7 +10,6 @@ package integration
 import (
 	"database/sql"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -186,11 +185,12 @@ func cteSnapshot(t *testing.T, db *sql.DB) string {
 }
 
 func TestRealEnginePipelineDataModifyingCTE(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if !e.isPG() {
 			t.Skip("data-modifying CTEs and the hoisting wrapper exist for the $N (PostgreSQL-protocol) dialect")
 		}
-		dsn := os.Getenv(e.env)
+		dsn := e.dsn
 		setupCTE(t, db)
 		seqDB, wireDB := openWire(t, dsn, false), openWire(t, dsn, true)
 		for _, base := range cteBases {
@@ -267,6 +267,7 @@ func TestRealEnginePipelineDataModifyingCTE(t *testing.T) {
 
 // A placeholder inside ARRAY[...] is a placeholder: the brackets are the array constructor, not an identifier quote.
 func TestRealEnginePlaceholdersInArrayConstructors(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if !e.isPG() {
 			t.Skip("array constructors are PostgreSQL syntax")

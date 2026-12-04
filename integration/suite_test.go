@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"iter"
 	"math/rand/v2"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -140,6 +141,7 @@ func sameItems(t *testing.T, what string, got, want []item) {
 // Wire-limit-aware chunking, presorted (deadlock-free) multi-row inserts and bulk lookups must work
 // against real servers, whose parameter limits and parsers are the thing the chunk maths protects.
 func TestRealEngineBatchInsertAndLookup(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		setupItems(t, db)
 		ctx := ctxT(t)
@@ -191,6 +193,7 @@ func TestRealEngineBatchInsertAndLookup(t *testing.T) {
 }
 
 func TestRealEngineSearchFlagCombinations(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		setupItems(t, db)
 		ctx := ctxT(t)
@@ -237,6 +240,7 @@ func TestRealEngineSearchFlagCombinations(t *testing.T) {
 // Keyset pagination must reproduce the full ORDER BY exactly, on duplicate-heavy data, for every
 // sort-direction combination and page size, on every engine's own comparison semantics.
 func TestRealEngineKeysetPagination(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		setupItems(t, db)
 		ctx := ctxT(t)
@@ -280,6 +284,7 @@ func TestRealEngineKeysetPagination(t *testing.T) {
 }
 
 func TestRealEngineComposedSubqueryAndAggregates(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		setupItems(t, db)
 		ctx := ctxT(t)
@@ -324,6 +329,7 @@ func TestRealEngineComposedSubqueryAndAggregates(t *testing.T) {
 }
 
 func TestRealEngineUpdateAndDelete(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		setupItems(t, db)
 		ctx := ctxT(t)
@@ -368,12 +374,13 @@ func TestRealEngineUpdateAndDelete(t *testing.T) {
 // or serialization restarts (CockroachDB). With the retry policy money must be conserved and no
 // transfer may fail.
 func TestRealEngineContendedTransfersConserveMoney(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		setupItems(t, db)
 		ctx := ctxT(t)
 		if e.family == famPostgres {
 			fastDeadlocks(t, db)
-			db = reopen(t, e) // sessions pick the setting up when they start
+			db = e.open(t) // sessions pick the setting up when they start
 		}
 		a := newAPI(e, db)
 		defer a.Close()
@@ -432,6 +439,7 @@ func TestRealEngineContendedTransfersConserveMoney(t *testing.T) {
 // Streaming iterators abandoned early, transactions and cache promotion must never strand the only
 // connection of a pool limited to one (a leaked rows/stmt/tx handle shows up as a hang).
 func TestRealEngineSingleConnectionPoolNoLeaks(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		setupItems(t, db)
 		db.SetMaxOpenConns(1)
@@ -466,6 +474,7 @@ func TestRealEngineSingleConnectionPoolNoLeaks(t *testing.T) {
 // A hot statement must be promoted to a server-side prepared statement and keep returning correct
 // results through it; Close must release every prepared statement.
 func TestRealEnginePreparedStatementPromotion(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		setupItems(t, db)
 		ctx := ctxT(t)
@@ -495,11 +504,14 @@ func TestRealEnginePreparedStatementPromotion(t *testing.T) {
 // and closed continuously while concurrent callers (autocommit and transactions, which pin statements
 // for their whole lifetime) use them. Any premature close surfaces as "statement is closed", a wrong
 // row set, or a leaked server-side handle; every result is checked against a Go oracle.
+//
+//sqlgen:serial it compares MySQL's server-wide Prepared_stmt_count before and after
 func TestRealEnginePreparedStatementChurnUnderConcurrency(t *testing.T) {
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		setupItems(t, db)
 		db.SetMaxOpenConns(24)
 		ctx := ctxT(t)
+		awaitEndedSessions(t, e, db)
 		baseline := serverPreparedStmts(t, e, db)
 		a := newAPI(e, db, runtime.WithMaxPreparedStmts(16), runtime.WithMaxSQLVariants(32))
 		all := genItems(1, 400)
@@ -594,6 +606,29 @@ func TestRealEnginePreparedStatementChurnUnderConcurrency(t *testing.T) {
 			t.Fatalf("server-side prepared statements leaked: %d before, %d still open 30s after Close", baseline, after)
 		}
 	})
+}
+
+// awaitEndedSessions waits, where serverPreparedStmts counts, until the server holds no session on another
+// test's database: tests that ran before this serial one (go test -count) have closed their pools, but the
+// server ends those sessions, and frees their statements, in its own time.
+func awaitEndedSessions(t *testing.T, e engine, db *sql.DB) {
+	t.Helper()
+	if !e.isMySQL() {
+		return
+	}
+	pattern := fmt.Sprintf(`sgt\_%d\_%%`, os.Getpid()) // the databases of this run (internal/testdb)
+	var n int
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(10 * time.Millisecond) {
+		if err := db.QueryRow("SELECT COUNT(*) FROM information_schema.processlist WHERE db LIKE ? AND db <> DATABASE()", pattern).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d sessions of earlier tests are still connected", n)
+		}
+	}
 }
 
 // serverPreparedStmts returns the server-wide count of open prepared statements where the engine

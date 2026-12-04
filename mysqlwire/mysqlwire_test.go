@@ -347,6 +347,7 @@ func mysqlNumber(err error) uint16 {
 // ---- tests ----
 
 func TestPipelineTxAndFlushRunOnTheWire(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
 		k := newKVTable(t, db)
 		ctx := ctxT(t)
@@ -408,6 +409,7 @@ func TestPipelineTxAndFlushRunOnTheWire(t *testing.T) {
 }
 
 func TestAssertionFailureRollsBackAndKeepsTheConnectionClean(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
 		k := newKVTable(t, db)
 		ctx := ctxT(t)
@@ -466,6 +468,7 @@ func TestAssertionFailureRollsBackAndKeepsTheConnectionClean(t *testing.T) {
 }
 
 func TestAbortAndConditionsOverTheWire(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
 		k := newKVTable(t, db)
 		ctx := ctxT(t)
@@ -559,6 +562,7 @@ func TestAbortAndConditionsOverTheWire(t *testing.T) {
 }
 
 func TestServerErrorMidBatchRollsBackAndIsAttributed(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
 		k := newKVTable(t, db)
 		ctx := ctxT(t)
@@ -626,6 +630,7 @@ func TestServerErrorMidBatchRollsBackAndIsAttributed(t *testing.T) {
 // guard failures included (the failing statement's own effect stays in the open transaction, like any
 // failed statement's would), the transaction stays usable, and no companion is opened for it.
 func TestUserManagedTransaction(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
 		base := newKVTable(t, db)
 		ctx := ctxT(t)
@@ -725,6 +730,7 @@ func TestUserManagedTransaction(t *testing.T) {
 }
 
 func TestUnsupportedBatchesFallBackToTheSequentialPath(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
 		base := newKVTable(t, db)
 		ctx := ctxT(t)
@@ -820,6 +826,7 @@ func tidbTransactionOptions(t *testing.T, k *kv, db *sql.DB) {
 }
 
 func TestTransactionOptionsOverTheWire(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
 		k := newKVTable(t, db)
 		ctx := ctxT(t)
@@ -901,6 +908,7 @@ func TestTransactionOptionsOverTheWire(t *testing.T) {
 }
 
 func TestReturningOnMariaDB(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
 		k := newKVTable(t, db)
 		ctx := ctxT(t)
@@ -942,6 +950,7 @@ func TestReturningOnMariaDB(t *testing.T) {
 }
 
 func TestRawConnectionContract(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
 		k := newKVTable(t, db)
 		ctx := ctxT(t)
@@ -1043,6 +1052,7 @@ func (c cutConn) Write(p []byte) (int, error) {
 // this is tested on the connection). A batch the server did not receive whole changes nothing; one it
 // did receive it goes on to run, usually up to and including the COMMIT, but never partly.
 func TestTransportErrorInOwnTransactionIsACommitError(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
 		for _, c := range []struct {
 			name string
@@ -1119,6 +1129,7 @@ func TestTransportErrorInOwnTransactionIsACommitError(t *testing.T) {
 }
 
 func TestConnectorAndPlainBehaviour(t *testing.T) {
+	t.Parallel()
 	if _, err := mysqlwire.OpenDB("user:pass@tcp(127.0.0.1:1)/db?parseTime=maybe"); err == nil {
 		t.Fatal("OpenDB: expected a DSN error")
 	}
@@ -1251,6 +1262,7 @@ func TestConnectorAndPlainBehaviour(t *testing.T) {
 }
 
 func TestConnectorKeepsTheConfig(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
 		rome, err := time.LoadLocation("Europe/Rome")
 		if err != nil {

@@ -63,6 +63,7 @@ func fixture(t *testing.T) (dir, dsn string) {
 }
 
 func TestRun(t *testing.T) {
+	t.Parallel()
 	dir, dsn := fixture(t)
 	cfg := func(name string) string { return filepath.Join(dir, name) }
 	for _, c := range []struct {
@@ -102,6 +103,7 @@ func TestRun(t *testing.T) {
 	}
 }
 
+//sqlgen:serial replaces os.Args, os.Stdout, os.Stderr and exitFunc
 func TestMain_(t *testing.T) {
 	dir, dsn := fixture(t)
 	var code int

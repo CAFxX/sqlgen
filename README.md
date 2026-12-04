@@ -108,6 +108,7 @@ make engines-up       # start every real engine in containers (docker compose); 
 make test-engines     # integration suite + both wire drivers against all of them (same ENGINES selection)
 make test-integration ENGINES=postgres18   # only the integration module (also what each CI engine job runs)
 make test-integration ENGINES=yugabyte SMOKE=1   # a quick smoke subset (SMOKE_RUN in the Makefile; RUN=<regex> for any other)
+make test-integration ENGINES=yugabyte SHARD=1/2 # one of two shards by recorded duration, as CI runs it (internal/testshard)
 make test-pgxwire ENGINES=postgres18       # the pgxwire driver's own tests (PostgreSQL / CockroachDB / YugabyteDB)
 make test-mysqlwire ENGINES=mysql84        # the mysqlwire driver's own tests (MySQL / MariaDB / TiDB)
 make verify ENGINES=postgres18,mysql84     # sqlgen-verify's tests, and every configuration of the repo verified clean (+ SQLite)
@@ -118,6 +119,11 @@ make engines-down
 Engines are named once everywhere (compose service, `ENGINES`/`SQLGEN_ENGINES`, CI matrix, `SQLGEN_<NAME>_DSN` / `_PORT`
 variables): `postgres15 postgres18 cockroach yugabyte mysql84 mysql97 mariadb1011 mariadb123 tidb`, plus the in-process
 `sqlite`. YugabyteDB needs about 4 GB of memory (the compose file caps it there).
+Every test runs in parallel (a lint fails one that neither calls `t.Parallel` nor says why it cannot,
+`//sqlgen:serial <reason>`); the integration and verify tests each work in a database of their own
+(`internal/testdb`), so they can create what they like. On YugabyteDB, where DDL is slow and fails beside other
+DDL in one database, the pgxwire and verify tests that use the server take turns instead. `PARALLEL=<n>` sets the
+width of the engine targets (8; 4 with YugabyteDB, whose backends cost memory).
 The per-engine fixtures (`integration/{pgq,myq,mdbq,fzpg,fzmy,fzsl}/sqlgen.yaml` and their Go adapters) are rendered from
 one template each by `make gen`; never edit them by hand. `SQLGEN_FUZZ_SCALE=<n>` grows every fuzz suite. The seeded
 suites run with a fixed seed; `SQLGEN_FUZZ_SEED=<n>` chooses another, such as the one a failing nightly run

@@ -13,6 +13,7 @@ import (
 // row-wise, so it is chunked: a collection over the single-statement limit runs as several statements in
 // one implicit transaction and applies every delta exactly once; the Stream form feeds it from an iterator.
 func TestRealEngineValuesJoinUpdateIsChunked(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if !e.isPG() {
 			t.Skip("ApplyDeltas is a PostgreSQL-flavor fixture statement")

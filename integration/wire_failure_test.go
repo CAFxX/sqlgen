@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
-	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -30,13 +29,14 @@ func backendPID(t *testing.T, db *sql.DB) int64 {
 // Every way a single-round-trip transaction can fail must roll back, leave the very same connection
 // usable (no discarded connection, no transaction left open) and not leak anything from the pool.
 func TestRealEngineWireFailurePathsLeaveTheConnectionClean(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if !e.isPG() {
 			t.Skip("PostgreSQL protocol only")
 		}
 		seedItems(t, db)
 		ctx := ctxT(t)
-		wdb, turns, _ := countingDB(t, os.Getenv(e.env), true)
+		wdb, turns, _ := countingDB(t, e.dsn, true)
 		q := pgq.New(wdb)
 		defer q.Close()
 		pid := backendPID(t, wdb)
@@ -158,13 +158,14 @@ func TestRealEngineWireFailurePathsLeaveTheConnectionClean(t *testing.T) {
 // A write-write conflict that the server detects while the batch is running (PostgreSQL: concurrent
 // update at REPEATABLE READ, SQLSTATE 40001) is retried by WithTxRetry and the retry succeeds.
 func TestRealEngineWireRetriesAConflictDetectedMidBatch(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if !e.isPG() {
 			t.Skip("PostgreSQL protocol only")
 		}
 		seedItems(t, db)
 		ctx := ctxT(t)
-		wdb, _, _ := countingDB(t, os.Getenv(e.env), true)
+		wdb, _, _ := countingDB(t, e.dsn, true)
 		wdb.SetMaxOpenConns(4)
 		q := pgq.New(wdb)
 		defer q.Close()
@@ -255,6 +256,7 @@ func waitBlocked(t *testing.T, e engine, db *sql.DB, holder *sql.Tx, table strin
 // An error raised by the COMMIT itself (a deferred constraint trigger that fails with
 // serialization_failure) is retried like any other retryable failure, and costs one turn per attempt.
 func TestRealEngineWireRetriesAnErrorRaisedAtCommit(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if e.family != famPostgres {
 			t.Skip("needs deferred constraint triggers (PostgreSQL; CockroachDB and YugabyteDB have no CREATE CONSTRAINT TRIGGER)")
@@ -276,7 +278,7 @@ func TestRealEngineWireRetriesAnErrorRaisedAtCommit(t *testing.T) {
 			_, _ = db.Exec("DROP SEQUENCE IF EXISTS " + seq)
 		})
 		ctx := ctxT(t)
-		wdb, turns, _ := countingDB(t, os.Getenv(e.env), true)
+		wdb, turns, _ := countingDB(t, e.dsn, true)
 		q := pgq.New(wdb)
 		defer q.Close()
 		pid := backendPID(t, wdb)
@@ -315,6 +317,7 @@ func TestRealEngineWireRetriesAnErrorRaisedAtCommit(t *testing.T) {
 // 16 goroutines of contended transfers through the single-round-trip path: money is conserved, every
 // transaction went over the wire path, and the pool is whole afterwards.
 func TestRealEngineWireContendedTransfersConserveMoney(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if !e.isPG() {
 			t.Skip("PostgreSQL protocol only")
@@ -324,7 +327,7 @@ func TestRealEngineWireContendedTransfersConserveMoney(t *testing.T) {
 		if e.family == famPostgres {
 			fastDeadlocks(t, db) // before the pool below: sessions pick the setting up when they start
 		}
-		wdb := openWire(t, os.Getenv(e.env), true)
+		wdb := openWire(t, e.dsn, true)
 		wdb.SetMaxOpenConns(8)
 		wdb.SetMaxIdleConns(8)
 		a := newPgqAPI(wdb)
@@ -385,6 +388,7 @@ func TestRealEngineWireContendedTransfersConserveMoney(t *testing.T) {
 // CacheStats tells the two paths apart: the same pipeline counts as wire on a pgxwire handle and as
 // sequential on a plain pgx handle, whether it runs in PipelineTx, standalone or in a user transaction.
 func TestRealEngineCacheStatsReportTheExecutionPath(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if !e.isPG() {
 			t.Skip("PostgreSQL protocol only")
@@ -392,7 +396,7 @@ func TestRealEngineCacheStatsReportTheExecutionPath(t *testing.T) {
 		seedItems(t, db)
 		ctx := ctxT(t)
 		for _, wire := range []bool{true, false} {
-			q := pgq.New(openWire(t, os.Getenv(e.env), wire))
+			q := pgq.New(openWire(t, e.dsn, wire))
 			var want [2]uint64
 			bump := func() {
 				if wire {

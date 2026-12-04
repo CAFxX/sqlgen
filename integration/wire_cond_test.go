@@ -4,7 +4,6 @@ package integration
 // operation's rows on the server, so the wire path takes the same branch as the sequential fallback.
 
 import (
-	"database/sql"
 	"testing"
 
 	"github.com/CAFxX/sqlgen/integration/pgq"
@@ -178,10 +177,11 @@ func condScenarios() []scenario {
 }
 
 func TestRealEnginePipelineCompoundConditions(t *testing.T) {
-	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
+	t.Parallel()
+	forEachServer(t, func(t *testing.T, e engine) {
 		if !e.isPG() {
 			t.Skip("the single-round-trip pipeline SQL is only generated for the $N (PostgreSQL-protocol) dialect")
 		}
-		runWireMatrix(t, e, db, condScenarios())
+		runWireMatrix(t, e, condScenarios())
 	})
 }

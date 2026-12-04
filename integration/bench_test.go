@@ -30,6 +30,8 @@ func forEachBenchEngine(b *testing.B, fn func(b *testing.B, e engine, db *sql.DB
 			if dsn == "" {
 				b.Skipf("%s not set", e.env)
 			}
+			e := e
+			e.dsn = dsn
 			db, err := sql.Open(e.driver, dsn)
 			if err != nil {
 				b.Fatal(err)

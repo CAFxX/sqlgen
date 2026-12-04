@@ -16,6 +16,7 @@ func TestMain(m *testing.M) { os.Exit(testpg.Run(m)) }
 // The seeded marketplaces are what the other tests (and a demo) stand on: hundreds of products, sellers with live
 // listings, drafts that cannot go live, and the same data for the same spec.
 func TestSeededDataset(t *testing.T) {
+	t.Parallel()
 	d := testpg.Get(t)
 	ts := d.Seeded(t)
 	if len(ts) != 2 {
@@ -46,6 +47,7 @@ func TestSeededDataset(t *testing.T) {
 
 // Same spec, same shop: two runs differ only by the tenant slug and the ids.
 func TestSeedIsDeterministic(t *testing.T) {
+	t.Parallel()
 	d := testpg.Fresh(t) // the tenants it seeds have fixed slugs
 	op := d.Platform(t, "marketplace_operator")
 	spec := seed.Spec{Seed: 99, Tenants: 1, ProductsPerLeaf: 2, Sellers: 2, ListingsPerSeller: 5}

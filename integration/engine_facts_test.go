@@ -3,7 +3,6 @@ package integration
 import (
 	"database/sql"
 	"fmt"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +11,7 @@ import (
 // Pins the engine facts DOCS.md "Engine support" states: which engines accept RETURNING (and on which
 // verbs), and that go-sql-driver/mysql needs parseTime=true to scan a DATETIME into a time.Time.
 func TestRealEngineReturningSupport(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		tbl := makeTable(t, db, "sg_ret", "CREATE TABLE %s (id BIGINT PRIMARY KEY, v BIGINT NOT NULL)")
 		ph := func(n int) string {
@@ -61,6 +61,7 @@ func TestRealEngineReturningSupport(t *testing.T) {
 }
 
 func TestRealEngineMySQLTimeNeedsParseTime(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if !e.isMySQL() {
 			t.Skip("go-sql-driver/mysql only")
@@ -74,7 +75,7 @@ func TestRealEngineMySQLTimeNeedsParseTime(t *testing.T) {
 			t.Fatalf("without parseTime=true scanning into time.Time: err = %v, want a time.Time scan error", err)
 		}
 
-		dsn := os.Getenv(e.env)
+		dsn := e.dsn
 		sep := "?"
 		if strings.Contains(dsn, "?") {
 			sep = "&"

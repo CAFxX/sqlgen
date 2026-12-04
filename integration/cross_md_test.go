@@ -23,6 +23,7 @@ import (
 )
 
 func TestCrossPackagePipelineMd(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if crossFlavor(e) != "md" {
 			t.Skip("packages generated for another engine")
@@ -38,6 +39,7 @@ func TestCrossPackagePipelineMd(t *testing.T) {
 	})
 }
 func TestCrossPackageInTxMd(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if crossFlavor(e) != "md" {
 			t.Skip("packages generated for another engine")

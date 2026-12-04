@@ -23,11 +23,11 @@ import (
 // Statements bound to a user transaction (Queries.WithTx): writes are visible to reads inside it, equal to the
 // oracle after every step, and vanish on rollback (or persist on commit).
 func TestFuzzInTransaction(t *testing.T) {
-	fuzzParallel(t)
+	t.Parallel()
 	seed := fuzzSeed(t)
-	forEachFuzzEngine(t, func(t *testing.T, e engine, db *sql.DB) {
+	forEachFuzzServer(t, func(t *testing.T, e engine) {
 		const shards = 6
-		fuzzShards(t, e, db, seed, shards, func(f *fz, shard int) {
+		fuzzShards(t, e, seed, shards, func(f *fz, shard int) {
 			a, _ := newFzAPI(f.e, f.db, runtime.WithMaxBatchParams(40))
 			defer a.Close()
 			cases := 0
@@ -38,7 +38,7 @@ func TestFuzzInTransaction(t *testing.T) {
 				if err != nil {
 					f.t.Fatal(err)
 				}
-				// a shard that gives up must not leave its transaction to the next one's table
+				// a shard that gives up must not leave a transaction open
 				f.t.Cleanup(func() { _ = tx.Rollback() })
 				ta := a.Tx(tx)
 				cur := slices.Clone(rows)
@@ -229,7 +229,7 @@ func (f *fz) checkVariants(label string, v fzVar, ref []fzRow) {
 // Every flavour (slice, AppendTo, Seq, Each; the IN lookups chunk) of a call
 // returns the same rows, also across chunks and when the consumer stops early.
 func TestFuzzIterationVariants(t *testing.T) {
-	fuzzParallel(t)
+	t.Parallel()
 	seed := fuzzSeed(t)
 	forEachFuzzEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		setupFz(t, db)
@@ -463,7 +463,7 @@ func btoi(b bool) int {
 // d (types): int32 / float64 / bool / []byte / nullable *int32 columns and parameters (scalars, slices, a NULL
 // scalar argument) through flags, bulk inserts and keyset pagination over float, int32 and bool sort keys.
 func TestFuzzColumnTypes(t *testing.T) {
-	fuzzParallel(t)
+	t.Parallel()
 	seed := fuzzSeed(t)
 	forEachFuzzEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		setupTyped(t, e, db)

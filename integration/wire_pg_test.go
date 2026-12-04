@@ -431,10 +431,11 @@ func compareWireSeq(t *testing.T, fx wireFixture, mode runMode, sc scenario) {
 }
 
 func TestRealEnginePipelineWireMatchesSequential(t *testing.T) {
-	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
+	t.Parallel()
+	forEachServer(t, func(t *testing.T, e engine) {
 		if !e.isPG() {
 			t.Skip("the single-round-trip pipeline SQL is only generated for the $N (PostgreSQL-protocol) dialect")
 		}
-		runWireMatrix(t, e, db, wireScenarios)
+		runWireMatrix(t, e, wireScenarios)
 	})
 }

@@ -72,6 +72,7 @@ func equalValue(a, b any) bool {
 // Every column type must reach database/sql as the same Go value the plain pgx driver produces, so a
 // generated scan function cannot tell the wire path from the sequential one.
 func TestResultValuesMatchThePlainDriver(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
 		cols := []string{
 			"1::int2", "2::int4", "3::int8", "1.5::float4", "2.25::float8", "true", "false",
@@ -120,6 +121,7 @@ func TestResultValuesMatchThePlainDriver(t *testing.T) {
 // Go values of every kind a generated query binds must be accepted and stored correctly without
 // declaring parameter types.
 func TestArgumentEncodings(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
 		table := newTable(t, db, `CREATE TABLE %s (a INT2, b INT4, c INT8, d FLOAT4, e FLOAT8, f BOOL, g BYTEA, h TEXT,
 			i TIMESTAMPTZ, j TIMESTAMP, k DATE, l NUMERIC, m JSONB, n UUID, o TEXT, p TEXT, q INT8)`)
@@ -161,6 +163,7 @@ func TestArgumentEncodings(t *testing.T) {
 }
 
 func TestResultCountsAndConditionReadBack(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
 		k := newKVTable(t, db)
 		ops := []rt.PipelineOp{
@@ -203,6 +206,7 @@ func TestResultCountsAndConditionReadBack(t *testing.T) {
 // it never changes a session setting: it delivers what a plain call delivers, or declines before any of its
 // statements ran, and either way a transaction the caller began stays usable.
 func TestResultsUnderSessionSettings(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
 		cols := []string{
 			"0.1::float8 + 0.2::float8", "1.0::float4 / 3", "123456789.123456789::float8", "'Infinity'::float8",
@@ -356,6 +360,7 @@ func execWire(t *testing.T, ctx context.Context, conn *sql.Conn, own bool, ops [
 // their text says so, and fails, delivering and committing nothing, when only their execution does. Those
 // that must precede the transaction's first query still can.
 func TestStatementsThatChangeSessionSettings(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
 		ctx := ctxT(t)
 		conn, err := db.Conn(ctx)
@@ -519,6 +524,7 @@ func column(t *testing.T, ctx context.Context, conn *sql.Conn, q string) (values
 // A pipeline declined over the session's settings runs statement by statement, counted under its reason,
 // and WireRequired refuses to, before anything of it runs.
 func TestSessionSettingsFallback(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
 		ctx := ctxT(t)
 		cfg, err := pgx.ParseConfig(dsnFor(e))

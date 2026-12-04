@@ -52,6 +52,7 @@ func collectSeq(t *testing.T, seq iter.Seq2[pgq.Written, error]) []pgq.Written {
 // rows, in the presorted execution order, without mutating the caller's slice, across chunk boundaries
 // and with explicit ::type casts on the tuple fields.
 func TestRealEngineReturningVariantsAgree(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		pgOnly(t, e)
 		setupItems(t, db)
@@ -141,6 +142,7 @@ func TestRealEngineReturningVariantsAgree(t *testing.T) {
 }
 
 func TestRealEngineReturningUpdateDelete(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		pgOnly(t, e)
 		setupItems(t, db)
@@ -197,6 +199,7 @@ func TestRealEngineReturningUpdateDelete(t *testing.T) {
 
 // SelectCols must project exactly the requested columns; every other field stays zero.
 func TestRealEngineSelectColsProjection(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		setupItems(t, db)
 		ctx := ctxT(t)
@@ -247,6 +250,7 @@ func TestRealEngineSelectColsProjection(t *testing.T) {
 // are always selected, so <Name>SeekAfter(lastRow, order) builds the next cursor from real values (it used to build it
 // from zeroed fields: an ASC walk looped, a DESC walk stopped after the first page).
 func TestRealEngineSeekWithSelectColsOmittingSortColumns(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		setupItems(t, db)
 		ctx := ctxT(t)
@@ -328,6 +332,7 @@ func TestRealEngineSeekWithSelectColsOmittingSortColumns(t *testing.T) {
 // alias total, so a mask of k alone still selects total (it used to render "SELECT MOD(id, 2) AS k ...
 // ORDER BY total DESC", which every server engine rejects).
 func TestRealEngineSelectColsKeepsColumnNamedByOrderBy(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		setupItems(t, db)
 		ctx := ctxT(t)
