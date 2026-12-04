@@ -308,7 +308,7 @@ statements:
     kind: exec
     sql: |
       INSERT INTO fwd_orders (customer, total) VALUES :Rows:[]FwdOrderRow(Customer:string, Total:int64)
-      ON CONFLICT (id) DO UPDATE SET total = :NewTotal:Arg[int64]
+      ON CONFLICT (id) DO UPDATE SET total = :NewTotal:Arg[int64] {?KeepAbove: WHERE fwd_orders.total < :Floor:Arg[int64]}
 
   - name: FwdUpsertOrderIDs
     kind: many
@@ -1441,6 +1441,7 @@ func TestPropertyKeysetPaginationEquivalence(t *testing.T) {
 // ============================================================================
 
 func TestPropertyPresortImmutabilityAndMonotonicity(t *testing.T) {
+	t.Parallel()
 	rng := rand.New(rand.NewPCG(777, 888))
 
 	for iterIdx := 0; iterIdx < 500; iterIdx++ {

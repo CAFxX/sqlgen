@@ -11,6 +11,7 @@ import (
 // naming all of the columns in a scrambled order with scrambled directions keeps every term, in the
 // order given, in both the ORDER BY and the keyset predicate.
 func TestOrderHonoursEveryTermUpToMaxOrderCols(t *testing.T) {
+	t.Parallel()
 	for n := 1; n <= MaxOrderCols; n++ {
 		names := make([]string, n)
 		for i := range names {
@@ -213,6 +214,7 @@ func TestOrColsAndCheckCols(t *testing.T) {
 // and the same order with its tie-breaker spelled out are interchangeable); every other use is an error that
 // names the statement and both orders, and appends nothing.
 func TestAppendSeekArgsChecksTheOrderAndTheCursor(t *testing.T) {
+	t.Parallel()
 	cols := []string{"a", "b", "id"}
 	asc, desc := PackOrder(3, Asc(1)), PackOrder(3, Desc(1))
 	cursor := NewSeek(asc, []any{1, 2, 3})

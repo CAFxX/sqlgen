@@ -94,6 +94,7 @@ func TestPositionalStatementsProjectColumns(t *testing.T) {
 // An empty VALUES list is a no-op in every call shape (no SQL, nothing queued that touches the database); an
 // empty IN list and a nil iterator are errors.
 func TestEmptyAndNilCollections(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {

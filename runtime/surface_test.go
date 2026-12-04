@@ -112,6 +112,7 @@ func recvName(e ast.Expr) string {
 // TestSurfaceIsClassified fails when an exported symbol, method or struct field appears in (or disappears
 // from) package runtime without being classified in userSurface.
 func TestSurfaceIsClassified(t *testing.T) {
+	t.Parallel()
 	var got []string
 	for _, f := range parsePkg(t, ".") {
 		for _, d := range f.Decls {

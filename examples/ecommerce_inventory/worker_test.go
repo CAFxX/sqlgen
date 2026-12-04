@@ -17,6 +17,7 @@ import (
 )
 
 func TestEcommerceInventoryWorkerEndToEnd(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {

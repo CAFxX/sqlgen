@@ -59,6 +59,7 @@ func fwdOps(p *Pipeline) []PipelineOp {
 const fwdSlot1 = "(CASE WHEN current_setting('sqlgen.v1', true) LIKE 'v%' THEN substr(current_setting('sqlgen.v1', true), 2) END)"
 
 func TestForwardPostgresShapes(t *testing.T) {
+	t.Parallel()
 	p := fwdPipeline(EnginePostgres)
 	order := fwdRow(p, fwdInsertOrder, "alice")
 	id := order.Arg()
@@ -144,6 +145,7 @@ func (e *fakeSQLState) Error() string    { return e.msg }
 func (e *fakeSQLState) SQLState() string { return e.state }
 
 func TestForwardQuestionDialectIsNotPostgresWire(t *testing.T) {
+	t.Parallel()
 	p := fwdPipeline(EngineSQLite)
 	fwdExec(p, fwdInsertLine, bound(p, fwdRow(p, fwdInsertOrder, "a").Arg()), "s", int64(1))
 	if err := renderPipelineBatch(context.Background(), nil, DialectQuestion, nil, fwdOps(p)); !errors.Is(err, ErrWireNotApplicable) {
@@ -179,6 +181,7 @@ func TestForwardBuildErrors(t *testing.T) {
 }
 
 func TestForwardMySQLShapes(t *testing.T) {
+	t.Parallel()
 	fl := &MySQLFlavor{Returning: true, Forwarding: true}
 	p := fwdPipeline(EngineSQLite)
 	sel := fwdRow(p, fwdGetOrder, "alice").Label("lookup")

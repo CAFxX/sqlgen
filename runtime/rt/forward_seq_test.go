@@ -33,6 +33,7 @@ func qRow(p *Pipeline, desc *QueryDescriptor, args ...any) *RowFuture[int64] {
 }
 
 func TestForwardSequentialRuntime(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	db := fwdSQLite(t)
 	cache := NewStmtCache()
@@ -112,6 +113,7 @@ func TestForwardSequentialRuntime(t *testing.T) {
 // A wire connection of the PostgreSQL flavor cannot carry forwarded values of the question dialect: the
 // pipeline runs sequentially (nothing is sent to the pipeliner).
 func TestForwardWireFallsBackWithoutDollar(t *testing.T) {
+	t.Parallel()
 	for _, tx := range []bool{false, true} {
 		cfg := &mockDriverConfig{enableWire: !tx, enableWireTx: tx, rowsCols: []string{"id"}, rowsData: [][]driver.Value{{int64(7)}}}
 		db := newMockDB(t, cfg)

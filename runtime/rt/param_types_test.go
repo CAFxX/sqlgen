@@ -113,6 +113,7 @@ func TestGatedOneRowInsertIsTypedByTheServer(t *testing.T) {
 // its parameter, described once per statement shape whatever the row count (the canonical statement has
 // one row), cached and counted; the parameters after the rows map back to the canonical numbers.
 func TestGatedRowsAreCastToTheDescribedTypes(t *testing.T) {
+	t.Parallel()
 	d := &fakeDescriber{}
 	cache := NewStmtCache()
 	for _, n := range []int{3, 1, 2} {
@@ -190,6 +191,7 @@ func TestGatedInsertDeclinesTheWirePath(t *testing.T) {
 }
 
 func TestForwardedValueIsCastToTheDescribedType(t *testing.T) {
+	t.Parallel()
 	p := fwdPipeline(EnginePostgres)
 	id := fwdRow(p, fwdInsertOrder, "alice").Arg()
 	fwdExec(p, fwdUpdate, "x", bound(p, id), bound(p, id))

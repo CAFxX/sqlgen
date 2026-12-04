@@ -248,6 +248,7 @@ func TestChunkedFormsCheckTheColumnMask(t *testing.T) {
 
 // A nil option and an option passed twice are ErrInvalidArgument on every surface, and nothing is sent.
 func TestOptionMisuse(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	db, q := setupE2EDB(t)
 	roles := WithRoles([]string{"admin"})

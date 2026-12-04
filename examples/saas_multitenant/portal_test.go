@@ -39,6 +39,7 @@ type seedInvoice struct {
 }
 
 func TestSaaSMultitenantPortalEndToEnd(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {

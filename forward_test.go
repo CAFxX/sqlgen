@@ -13,6 +13,7 @@ import (
 // (integration/wire_*_test.go).
 
 func TestForwardSequential(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	db, q := setupE2EDB(t)
 	count := func(table string) int {

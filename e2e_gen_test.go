@@ -8300,18 +8300,87 @@ func (pl *Pipeline) FwdInsertNullableLine(orderID runtime.Arg[*int64], sku strin
 type paramsFwdUpsertOrders struct {
 	Rows     []FwdOrderRow
 	NewTotal int64
+	Floor    int64
+	blocks   uint64
+}
+
+// FwdUpsertOrdersOption is an option of FwdUpsertOrders: it switches on one optional block of its SQL, with the block's values.
+// Its values are made by KeepAbove. A block without its option is
+// off. Passing a block twice, or a nil option, fails the call with runtime.ErrInvalidArgument.
+type FwdUpsertOrdersOption interface {
+	FwdUpsertOrdersPipelineOption
+	isFwdUpsertOrdersOption()
+}
+
+// FwdUpsertOrdersPipelineOption is an option of the Pipeline method of FwdUpsertOrders: every FwdUpsertOrdersOption, and the <Block>Arg
+// constructors, which take values forwarded from earlier operations of the pipeline.
+type FwdUpsertOrdersPipelineOption interface {
+	isFwdUpsertOrdersPipelineOption()
+}
+
+// newParamsFwdUpsertOrders returns p with the options of a call of FwdUpsertOrders applied.
+func newParamsFwdUpsertOrders(p paramsFwdUpsertOrders, opts []FwdUpsertOrdersOption) (paramsFwdUpsertOrders, error) {
+	for _, opt_ := range opts {
+		switch o_ := opt_.(type) {
+		case block_KeepAbove:
+			if p.blocks&(1<<0) != 0 {
+				return p, rt.ArgumentError("sqlgen_test.FwdUpsertOrders", "KeepAbove", "option passed twice")
+			}
+			p.blocks |= 1 << 0
+			p.Floor = o_.floor_
+		default:
+			return p, rt.ArgumentError("sqlgen_test.FwdUpsertOrders", "opts", "nil option, or a value no option constructor of this package made")
+		}
+	}
+	return p, nil
+}
+
+// forwardedFwdUpsertOrders holds the Arg[T] values of the blocks of a pipeline operation of FwdUpsertOrders.
+type forwardedFwdUpsertOrders struct {
+	Floor runtime.Arg[int64]
+}
+
+// newPipelineParamsFwdUpsertOrders returns p with the options of a call of FwdUpsertOrders applied.
+func newPipelineParamsFwdUpsertOrders(p paramsFwdUpsertOrders, opts []FwdUpsertOrdersPipelineOption) (paramsFwdUpsertOrders, forwardedFwdUpsertOrders, error) {
+	var f_ forwardedFwdUpsertOrders
+	for _, opt_ := range opts {
+		switch o_ := opt_.(type) {
+		case block_KeepAbove:
+			if p.blocks&(1<<0) != 0 {
+				return p, f_, rt.ArgumentError("sqlgen_test.FwdUpsertOrders", "KeepAbove", "option passed twice")
+			}
+			p.blocks |= 1 << 0
+			p.Floor = o_.floor_
+			f_.Floor = runtime.Val(o_.floor_)
+		case block_KeepAboveArg:
+			if p.blocks&(1<<0) != 0 {
+				return p, f_, rt.ArgumentError("sqlgen_test.FwdUpsertOrders", "KeepAbove", "option passed twice")
+			}
+			p.blocks |= 1 << 0
+			f_.Floor = o_.floor_
+		default:
+			return p, f_, rt.ArgumentError("sqlgen_test.FwdUpsertOrders", "opts", "nil option, or a value no option constructor of this package made")
+		}
+	}
+	return p, f_, nil
 }
 
 var descFwdUpsertOrders = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "FwdUpsertOrders",
 	Package:  "sqlgen_test",
 	StmtVerb: rt.VerbInsert,
-	Segments: []string{"INSERT INTO fwd_orders (customer, total) ", "", "", "\nON CONFLICT (id) DO UPDATE SET total = ", ""},
+	Segments: []string{"INSERT INTO fwd_orders (customer, total) ", "", "", "\nON CONFLICT (id) DO UPDATE SET total = ", " ", ""},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotInsertTupleValuesOpen},
 		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"", ", ", ""}, NumFields: 2}},
 		{Kind: rt.SlotInsertTupleValuesClose},
 		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotOptBlock, FlagBit: 0, Inner: &rt.QueryDescriptor{
+			Segments: []string{" WHERE fwd_orders.total < ", ""},
+			Slots: []rt.Slot{
+				{Kind: rt.SlotScalar},
+			},
+		}},
 	},
 	NumTuples: 1,
 })
@@ -8327,10 +8396,13 @@ func expandFwdUpsertOrdersParams(dst *[]any, dialect rt.Dialect, p paramsFwdUpse
 		*dst = append(*dst, p.Rows[i].Total)
 	}
 	*dst = append(*dst, p.NewTotal)
+	if p.blocks&(1<<0) != 0 {
+		*dst = append(*dst, p.Floor)
+	}
 	return nil
 }
 
-func expandFwdUpsertOrdersPipelineParams(dst *[]any, dialect rt.Dialect, p paramsFwdUpsertOrders, h *rt.Pipeline, fwd0 runtime.Arg[int64]) error {
+func expandFwdUpsertOrdersPipelineParams(dst *[]any, dialect rt.Dialect, p paramsFwdUpsertOrders, h *rt.Pipeline, fwd0 runtime.Arg[int64], fwd1 runtime.Arg[int64]) error {
 	_ = dialect
 	_ = p
 	if len(p.Rows) == 0 {
@@ -8341,17 +8413,20 @@ func expandFwdUpsertOrdersPipelineParams(dst *[]any, dialect rt.Dialect, p param
 		*dst = append(*dst, p.Rows[i].Total)
 	}
 	*dst = append(*dst, rt.BindArg(h, "sqlgen_test.FwdUpsertOrders", "NewTotal", fwd0))
+	if p.blocks&(1<<0) != 0 {
+		*dst = append(*dst, rt.BindArg(h, "sqlgen_test.FwdUpsertOrders", "Floor", fwd1))
+	}
 	return nil
 }
 
 func computeFwdUpsertOrdersKey(p paramsFwdUpsertOrders) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	var flagMask uint64
+	flagMask := p.blocks
 	var orderSpec rt.Order
 	var hasSeek bool
 	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
-	approxArgs := 6
+	approxArgs := 7
 	var d0 uint64
 	d0 = uint64(len(p.Rows))
 	approxArgs += len(p.Rows) * 2
@@ -8359,18 +8434,21 @@ func computeFwdUpsertOrdersKey(p paramsFwdUpsertOrders) (rt.VariantKey, uint64, 
 	return vk, colMask, flagMask, approxArgs
 }
 
-func (q *Queries) FwdUpsertOrders(ctx context.Context, rows []FwdOrderRow, newTotal int64) (sql.Result, error) {
+func (q *Queries) FwdUpsertOrders(ctx context.Context, rows []FwdOrderRow, newTotal int64, opts ...FwdUpsertOrdersOption) (sql.Result, error) {
+	p, optErr := newParamsFwdUpsertOrders(paramsFwdUpsertOrders{
+		Rows:     rows,
+		NewTotal: newTotal,
+	}, opts)
+	if optErr != nil {
+		return nil, optErr
+	}
 	if len(rows) == 0 {
 		return rt.BatchExecResult{}, nil
 	}
 	totalRows := len(rows)
-	p := paramsFwdUpsertOrders{
-		Rows:     rows,
-		NewTotal: newTotal,
-	}
 	_, colMask, flagMask, _ := computeFwdUpsertOrdersKey(p)
 	shapeTag := rt.ComputeBatchShapeTag(colMask, flagMask)
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 2)
+	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 2, 2)
 	firstChunk := q.cache.PlanBatchChunk(descFwdUpsertOrders.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	txCache := q.txCache
 	var autoTx *sql.Tx
@@ -8421,19 +8499,25 @@ func (q *Queries) FwdUpsertOrders(ctx context.Context, rows []FwdOrderRow, newTo
 	return batchRes, nil
 }
 
-func (pl *Pipeline) FwdUpsertOrders(rows []FwdOrderRow, newTotal runtime.Arg[int64]) *runtime.ExecFuture {
-	if len(rows) == 0 {
-		rt.BindArg(pl.p, "sqlgen_test.FwdUpsertOrders", "NewTotal", newTotal)
-		return (*runtime.ExecFuture)(pl.p.QueueExecNoop())
-	}
-	p := paramsFwdUpsertOrders{
+func (pl *Pipeline) FwdUpsertOrders(rows []FwdOrderRow, newTotal runtime.Arg[int64], opts ...FwdUpsertOrdersPipelineOption) *runtime.ExecFuture {
+	p, bfwd, optErr := newPipelineParamsFwdUpsertOrders(paramsFwdUpsertOrders{
 		Rows: rows,
+	}, opts)
+	if len(rows) == 0 && optErr == nil {
+		rt.BindArg(pl.p, "sqlgen_test.FwdUpsertOrders", "NewTotal", newTotal)
+		if p.blocks&(1<<0) != 0 {
+			rt.BindArg(pl.p, "sqlgen_test.FwdUpsertOrders", "Floor", bfwd.Floor)
+		}
+		return (*runtime.ExecFuture)(pl.p.QueueExecNoop())
 	}
 	vk, colMask, flagMask, approxArgs := computeFwdUpsertOrdersKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)
-	expandErr := expandFwdUpsertOrdersPipelineParams(argBuf, sqlDialect, p, pl.p, newTotal)
-	if len(p.Rows) > rt.MaxRowsPerStatement(sqlDialect, 1, 2) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "FwdUpsertOrders", Package: "sqlgen_test", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 1, 2), Pipeline: true}
+	expandErr := optErr
+	if expandErr == nil {
+		expandErr = expandFwdUpsertOrdersPipelineParams(argBuf, sqlDialect, p, pl.p, newTotal, bfwd.Floor)
+	}
+	if len(p.Rows) > rt.MaxRowsPerStatement(sqlDialect, 2, 2) && expandErr == nil {
+		expandErr = &runtime.CollectionTooLargeError{Statement: "FwdUpsertOrders", Package: "sqlgen_test", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 2, 2), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
@@ -8450,11 +8534,15 @@ func (pl *Pipeline) FwdUpsertOrders(rows []FwdOrderRow, newTotal runtime.Arg[int
 // FwdUpsertOrdersStream runs FwdUpsertOrders over the Rows rows pulled from seq, in chunks, and sums the results.
 // seq provides the rows of the collection parameter.
 // An empty seq inserts nothing (a successful no-op).
-func (q *Queries) FwdUpsertOrdersStream(ctx context.Context, seq iter.Seq2[FwdOrderRow, error], newTotal int64) (sql.Result, error) {
+func (q *Queries) FwdUpsertOrdersStream(ctx context.Context, seq iter.Seq2[FwdOrderRow, error], newTotal int64, opts ...FwdUpsertOrdersOption) (sql.Result, error) {
 	if seq == nil {
 		return nil, runtime.ErrNilArgument
 	}
-	chunkCap := min(256, q.cache.MaxRowsPerBatch(sqlDialect, 1, 2))
+	opts = append([]FwdUpsertOrdersOption(nil), opts...)
+	if _, optErr := newParamsFwdUpsertOrders(paramsFwdUpsertOrders{}, opts); optErr != nil {
+		return nil, optErr
+	}
+	chunkCap := min(256, q.cache.MaxRowsPerBatch(sqlDialect, 2, 2))
 	bufPtr := fwdOrderRowChunkPool.Get().(*[]FwdOrderRow)
 	chunk := (*bufPtr)[:0]
 	defer func() {
@@ -8467,7 +8555,7 @@ func (q *Queries) FwdUpsertOrdersStream(ctx context.Context, seq iter.Seq2[FwdOr
 		if len(chunk) == 0 {
 			return nil
 		}
-		res, err := q.FwdUpsertOrders(ctx, chunk, newTotal)
+		res, err := q.FwdUpsertOrders(ctx, chunk, newTotal, opts...)
 		if err != nil {
 			return err
 		}
@@ -8959,3 +9047,28 @@ func OfCustomer(customer string) FwdOrdersByIDOption {
 }
 
 func (block_OfCustomer) isFwdOrdersByIDOption() {}
+
+type block_KeepAbove struct {
+	floor_ int64
+}
+
+// KeepAbove switches on the optional block {?KeepAbove: ...} of FwdUpsertOrders.
+func KeepAbove(floor int64) FwdUpsertOrdersOption {
+	return block_KeepAbove{floor_: floor}
+}
+
+func (block_KeepAbove) isFwdUpsertOrdersOption()         {}
+func (block_KeepAbove) isFwdUpsertOrdersPipelineOption() {}
+
+type block_KeepAboveArg struct {
+	floor_ runtime.Arg[int64]
+}
+
+// KeepAboveArg is KeepAbove for the Pipeline method: an Arg[T] parameter takes a runtime.Arg[T], a value
+// (runtime.Val, or runtime.Null for SQL NULL) or one forwarded from an earlier operation of the pipeline. An
+// unset Arg fails the pipeline.
+func KeepAboveArg(floor runtime.Arg[int64]) FwdUpsertOrdersPipelineOption {
+	return block_KeepAboveArg{floor_: floor}
+}
+
+func (block_KeepAboveArg) isFwdUpsertOrdersPipelineOption() {}

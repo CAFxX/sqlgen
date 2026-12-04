@@ -8,6 +8,7 @@ import (
 )
 
 func TestBind(t *testing.T) {
+	t.Parallel()
 	forwarded := fwdRow(fwdPipeline(EnginePostgres), fwdInsertOrder, "a").Arg()
 	for _, tc := range []struct {
 		name string
@@ -37,6 +38,7 @@ func TestBind(t *testing.T) {
 
 // ErrEmptySliceParam and ErrUninitializedQuery are members of the ErrInvalidArgument family, and distinct.
 func TestArgumentErrorFamily(t *testing.T) {
+	t.Parallel()
 	var zero Query
 	var dst []any
 	empty := EmptySliceError("p.S", "IDs")
@@ -74,6 +76,7 @@ func TestArgumentErrorFamily(t *testing.T) {
 // A refused Arg fails the pipeline before anything reaches the driver, whatever the path the pipeline would
 // have taken: no BEGIN, no statement, no batch.
 func TestRefusedArgSendsNothing(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	for _, tc := range []struct {
 		name         string
@@ -109,6 +112,7 @@ func TestRefusedArgSendsNothing(t *testing.T) {
 // The producer-side refusals name the producing statement and the method; a handle that cannot queue is
 // reported as such, not as a forwarding mistake.
 func TestForwardRefusalsNameTheStatement(t *testing.T) {
+	t.Parallel()
 	p := fwdPipeline(EnginePostgres)
 	fwdPlain(p, fwdInsertPlain, "a").LastInsertIDArg()
 	if want := "sqlgen: invalid argument: InsertPlain: LastInsertIDArg: the $N dialect"; !strings.HasPrefix(p.buildErr.Error(), want) {

@@ -18,6 +18,7 @@ func fwdYAML(dialect, kind, sql string) string {
 // Arg[T] is validated when the code is generated: only scalar T, never in a statement without a Pipeline
 // method.
 func TestForwardGenerateErrors(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, dialect, kind, sql, want string
 	}{
@@ -46,6 +47,7 @@ func TestForwardGenerateErrors(t *testing.T) {
 // NULL is written only where a parameter is nullable: runtime.Null is an Arg of a pointer, and a positional
 // value of a non-nullable type has no nil.
 func TestNullDoesNotCompileWhereNotNullable(t *testing.T) {
+	t.Parallel()
 	src, err := sqlgen.GenerateFromYAML([]byte(fwdYAML("postgres", "exec", "UPDATE t SET v = :v:Arg[int64], n = :n:Arg[*int64] WHERE w = :w:int64")))
 	if err != nil {
 		t.Fatal(err)

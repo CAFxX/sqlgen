@@ -1395,6 +1395,7 @@ func TestVariantKeyAndSubqueryShape(t *testing.T) {
 }
 
 func TestExpandOrderAndSeekAndHelpers(t *testing.T) {
+	t.Parallel()
 	cols, desc, count, allSame := expandOrder(0, 3)
 	if count != 3 || cols[0] != 0 || cols[1] != 1 || cols[2] != 2 || desc[0] || desc[1] || desc[2] || !allSame {
 		t.Fatalf("unexpected default expandOrder: count=%d cols=%v desc=%v", count, cols[:count], desc[:count])
@@ -1624,6 +1625,7 @@ func TestWTinyLFUScanFloodResistance(t *testing.T) {
 }
 
 func TestPipelineWirePipelinerAndSequentialCoverage(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	// 1. Test PostgreSQL CTE wire.Pipeliner rendering and execution via mockdriver
@@ -3182,6 +3184,7 @@ func TestDescriptorIDBudget(t *testing.T) {
 }
 
 func TestQueryAppendArgsRejectsAnotherEngine(t *testing.T) {
+	t.Parallel()
 	d := RegisterDescriptor(EngineMySQL, &QueryDescriptor{Name: "Pick"})
 	q := NewQuery(d, RenderInput{}, nil, func(dst *[]any, _ Dialect, _ any) error { *dst = append(*dst, 1); return nil })
 	var dst []any
