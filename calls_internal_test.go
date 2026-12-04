@@ -139,6 +139,61 @@ func TestChunkingCallsFailClosed(t *testing.T) {
 		{"mariadb", "(SELECT sum(T.n) FROM u AS T) AS s:int64", "a name the FROM of the statement uses too"},
 		{"postgres", `(SELECT sum("t".n) FROM u AS "t") AS s:int64`, "a name the FROM of the statement uses too"},
 
+		// spellings that once hid an aggregate (each returned one row for two on its engine)
+		{"postgres", "sum(n) AS materialized:int64", "aggregate function sum()"},
+		{"sqlite", "zz(n) AS materialized:int64", "calls zz()"},
+		{"postgres", "sum\f(n) AS s:int64", "aggregate function sum()"},
+		{"postgres", "sum\v(n) AS s:int64", "aggregate function sum()"},
+		{"sqlite", "sum\f(n) AS s:int64", "aggregate function sum()"},
+		{"mysql", "sum\x01(n) AS s:int64", "aggregate function sum()"},
+		{"sqlite", "\ufeffsum(n) AS s:int64", "aggregate function sum()"},
+		{"mysql", "1 AS a:int64, @from, sum(n) AS s:int64", "aggregate function sum()"},
+		{"mariadb", "1 AS a:int64, 1=@where, sum(n) AS s:int64", "aggregate function sum()"},
+		{"mariadb", "1 AS a:int64, 2 AS b:int64, $from, sum(n) AS s:int64", "aggregate function sum()"},
+		{"mariadb", "$abs(n) AS s:int64", "calls $abs()"},
+		{"mariadb", "1$abs(n) AS s:int64", "calls 1$abs()"},
+		{"sqlite", "1 AS a:int64, -[from], sum(n) AS s:int64", "aggregate function sum()"},
+		{"sqlite", "1 AS a:int64, 1||[where], sum(n) AS s:int64", "aggregate function sum()"},
+		{"mariadb", "(SELECT sum($1) FROM u) AS s:int64", "takes $1, which is not qualified"},
+		{"mariadb", "(SELECT sum($n) FROM u) AS s:int64", "takes $n, which is not qualified"},
+		{"mysql", "(SELECT sum(1e) FROM u) AS s:int64", "takes 1e, which is not qualified"},
+		{"mysql", "(SELECT sum(1_000) FROM u) AS s:int64", "takes 1_000, which is not qualified"},
+		{"mysql", "(SELECT sum(0X1) FROM u) AS s:int64", "takes 0X1, which is not qualified"},
+		{"mariadb", "(SELECT sum(0o1) FROM u) AS s:int64", "takes 0o1, which is not qualified"},
+		{"mariadb", "(SELECT sum(0b12) FROM u) AS s:int64", "takes 0b12, which is not qualified"},
+		{"sqlite", "(SELECT sum(true) FROM u) AS s:int64", "takes true, which is not qualified"},
+		{"sqlite", "(SELECT count(*) FILTER (WHERE FALSE) FROM u) AS s:int64", "takes FALSE, which is not qualified"},
+		// PostgreSQL's attribute notation: t.count is count(t) when t has no column count
+		{"postgres", "t.count AS s:int64", "calls count(t) if t has no column count"},
+		{"postgres", "(t).max AS s:string", "calls max() on what stands before .max"},
+		{"cockroachdb", `public.t."array_agg" AS s:string`, "calls array_agg(public.t) if public.t has no column array_agg"},
+		{"postgres", "coalesce(t.json_agg, '') AS s:string", "calls json_agg(t)"},
+		{"postgres", "(SELECT t.count FROM u) AS s:int64", "takes a column of t"},
+		{"postgres", "(SELECT (t).min FROM u) AS s:int64", "calls min() on what stands before .min"},
+		{"postgres", "(SELECT u.count FROM u) AS s:int64, t.counter AS c:int64, t.id.x AS x:int64, t.\"COUNT\" AS d:int64", ""},
+		{"mysql", "t.count AS s:int64, t.max AS m:int64", ""},
+		{"mariadb", "@x AS a:int64, @@global.sql_mode AS m:string, 1.5e+3 + .5 + 2. + 1E-3 + 0x1F + 0b01 AS s:float64", ""},
+		{"mysql", "(SELECT sum(u.v * 1.5e+3 + .5 - 2. + 1e5 + 7 + 0b01 + @x) FROM u) AS s:float64", ""},
+
+		// keywords that an engine lets a user aggregate be named after
+		{"mariadb", "array(n) AS s:int64", "calls array()"},
+		{"mariadb", "asymmetric(n) AS s:int64", "calls asymmetric()"},
+		{"mariadb", "ilike(n) AS s:int64", "calls ilike()"},
+		{"mariadb", "lateral(n) AS s:int64", "calls lateral()"},
+		{"mariadb", "placing(n) AS s:int64", "calls placing()"},
+		{"mariadb", "similar(n) AS s:int64", "calls similar()"},
+		{"mariadb", "symmetric(n) AS s:int64", "calls symmetric()"},
+		{"postgres", "ilike(n) AS s:int64", "calls ilike()"},
+		{"postgres", "is(n) AS s:int64", "calls is()"},
+		{"postgres", "join(n) AS s:int64", "calls join()"},
+		{"postgres", "like(n) AS s:int64", "calls like()"},
+		{"postgres", "similar(n) AS s:int64", "calls similar()"},
+		{"postgres", "1 + join(n) AS s:int64", "calls join()"},
+		{"postgres", "CASE WHEN NOT ilike(n) THEN 1 END AS s:int64", "calls ilike()"},
+		{"postgres", "a ILIKE ('x') AS a:bool, b NOT LIKE ('y') AS b:bool, c IS NOT DISTINCT FROM (d) AS c:bool, n BETWEEN SYMMETRIC (1) AND (2) AS d:bool", ""},
+		{"mysql", "(SELECT max(b.v) FROM u JOIN LATERAL (SELECT 1 AS v) b) AS s:int64", ""},
+		{"postgres", `(SELECT t.U&"\0063ount") AS s:int64`, `it has a U&"..." identifier`},
+
 		// legitimate select lists stay chunkable
 		{"postgres", "id:int64", ""},
 		{"postgres", "lower(coalesce(name, '')) AS s:string", ""},
@@ -214,6 +269,13 @@ func TestChunkingWholeStatements(t *testing.T) {
 		{"mysql", "SELECT /*+ NO_ICP(t) */ n /* sum(n) */ AS s:int64" + tail, ""},
 		{"postgres", "SELECT /*! sum(n) */ n AS s:int64" + tail, ""},
 		{"postgres", "SELECT n AS s:int64" + tail + " {?W: AND n > 0}", ""},
+		{"mysql", "SELECT (SELECT sum(t.n) FROM u t) AS s:int64, 1.from t WHERE id IN (:ids:[]int64)", "a name the FROM of the statement uses too"},
+		{"mysql", "SELECT n AS s:int64" + tail + " AND 1=1.limit 1", "it uses LIMIT"},
+		{"mariadb", "SELECT n AS s:int64" + tail + " AND 1>.5limit 1", "it uses LIMIT"},
+		{"mariadb", "SELECT n AS s:int64" + tail + " AND 1<1e1limit 1", "it uses LIMIT"},
+		{"sqlite", `SELECT (SELECT sum([a"b].n) FROM u AS [a"b]) AS s:int64 FROM t AS "a""b" WHERE id IN (:ids:[]int64)`, "a name the FROM of the statement uses too"},
+		{"mysql", "SELECT (SELECT sum(`a\"b`.n) FROM u AS `a\"b`) AS s:int64 FROM t AS \"a\"\"b\" WHERE id IN (:ids:[]int64)", "a name the FROM of the statement uses too"},
+		{"sqlite", "SELECT (SELECT sum(t.n) FROM u t) AS s:int64 FROM \ufefft WHERE id IN (:ids:[]int64)", "a name the FROM of the statement uses too"},
 	} {
 		cs, err := compileCalls(t, tc.dialect, tc.sql)
 		if err != nil {
@@ -245,11 +307,13 @@ func TestChunkingCallsOutsideSelectList(t *testing.T) {
 }
 
 // TestRecordedCalls: what sqlgen-verify looks up includes the known scalar calls of a sub-query that may be
-// the statement's (the database may overload their names with aggregates), and keeps a quoted schema whole.
+// the statement's (the database may overload their names with aggregates) and PostgreSQL's x.name, which may
+// call name(x), and keeps a quoted schema whole.
 func TestRecordedCalls(t *testing.T) {
 	cs, err := compileCalls(t, "postgres", `SELECT (SELECT lower(t.name)) AS a:string, (SELECT upper(u.name) FROM u) AS b:string, "app.v1".fn(n) AS c:int64, db.app.fn2(n) AS d:int64 FROM t WHERE id IN (:ids:[]int64)`, `"app.v1".fn`, "db.app.fn2")
 	want := []plan.Call{
 		{Name: "lower", Written: "lower"},
+		{Name: "name", Written: "t.name", Attribute: true}, // not u.name, which is the sub-query's own
 		{Schema: "app.v1", Name: "fn", Written: `"app.v1".fn`, Declared: true},
 		{Schema: "app", Name: "fn2", Written: "db.app.fn2", Declared: true},
 	}
@@ -270,6 +334,7 @@ func TestScalarFunctionsDeclaration(t *testing.T) {
 		{Name: "lower", Written: "lower"},
 		{Name: "zz", Written: "zz", Declared: true},
 		{Name: "zz2", Written: "zz2", Declared: true},
+		{Name: "n", Written: "t.n", Attribute: true},
 	}
 	if !slices.Equal(cs.ChunkCalls, want) {
 		t.Errorf("calls for sqlgen-verify:\n got %+v\nwant %+v", cs.ChunkCalls, want)

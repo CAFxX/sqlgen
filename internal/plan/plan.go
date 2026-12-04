@@ -41,6 +41,8 @@ type Call struct {
 	Written string
 	// Declared: the statement lists it in scalar_functions:.
 	Declared bool
+	// Attribute: the SQL writes x.name, which PostgreSQL calls name(x) when x has no column name.
+	Attribute bool
 }
 
 // Column is a declared output column.

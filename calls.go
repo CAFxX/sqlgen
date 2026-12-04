@@ -2,7 +2,6 @@ package sqlgen
 
 import (
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -36,11 +35,8 @@ type sqlFunc struct {
 	name   string // unquoted
 }
 
-// isNameTok: a word, a quoted identifier, or a run that starts with a digit (MySQL names may; before "(" or
-// "." it is not a number).
-func isNameTok(t dtok) bool {
-	return t.kind == dtWord || t.kind == dtName || t.kind == dtValue && t.text != ""
-}
+// isNameTok: a word (which in the MySQL family may start with a digit) or a quoted identifier.
+func isNameTok(t dtok) bool { return t.kind == dtWord || t.kind == dtName }
 
 func isDotTok(t dtok) bool { return t.kind == dtOp && t.text == "." }
 
@@ -122,9 +118,6 @@ var (
 		"asc": true, "desc": true, "end": true}
 )
 
-// numberRx matches the runs starting with a digit that are numbers; the others may be MySQL names.
-var numberRx = regexp.MustCompile(`^([0-9_]+(\.[0-9_]*)?(e[0-9_]*)?|0[xob][0-9a-f_]+)$`)
-
 // callCheck walks the select list of a statement.
 type callCheck struct {
 	toks     []dtok
@@ -142,10 +135,22 @@ func (w *callCheck) word(i int, s string) bool {
 
 func (w *callCheck) isSyntaxWord(i int) bool {
 	t := w.toks[i].text
-	if syntaxWords[t] {
-		return true
+	my := w.dialect == "mysql" || w.dialect == "mariadb"
+	switch t { // words that some engine lets a user's aggregate be named after
+	case "like", "ilike", "is", "similar", "join":
+		if w.startsExpression(i) {
+			return false // an infix word where no operand precedes it
+		}
+	case "lateral":
+		return w.word(i+2, "select") || w.word(i+2, "with") || w.word(i+2, "values") || w.toks[i+2].kind == dtOpen
 	}
-	if (w.dialect == "mysql" || w.dialect == "mariadb") && mySyntaxWords[t] {
+	if my {
+		switch t { // PostgreSQL's words, free names on MariaDB
+		case "array", "asymmetric", "ilike", "placing", "similar", "symmetric":
+			return false
+		}
+	}
+	if syntaxWords[t] || my && mySyntaxWords[t] {
 		return true
 	}
 	switch t { // words that are operators or clauses only after another one
@@ -161,6 +166,25 @@ func (w *callCheck) isSyntaxWord(i int) bool {
 		return w.word(i-1, "order") || w.word(i-1, "group") || w.word(i-1, "partition")
 	case "index", "key": // MySQL's index hints
 		return w.word(i-1, "use") || w.word(i-1, "force") || w.word(i-1, "ignore")
+	}
+	return false
+}
+
+// startsExpression reports whether an expression starts at toks[i]: no operand can precede it.
+func (w *callCheck) startsExpression(i int) bool {
+	if i == 0 {
+		return true
+	}
+	switch p := w.toks[i-1]; p.kind {
+	case dtOpen, dtComma:
+		return true
+	case dtOp:
+		return p.text != "." && !strings.HasSuffix(p.text, "]")
+	case dtWord:
+		if p.text == "not" {
+			return w.startsExpression(i - 1)
+		}
+		return p.text == "select" || p.text == "all" || p.text == "case" || p.text == "when" || p.text == "then" || p.text == "else" || p.text == "and" || p.text == "or"
 	}
 	return false
 }
@@ -199,8 +223,17 @@ func (w *callCheck) funcAt(open int) (sqlFunc, bool) {
 	case first > 0 && w.toks[first-1].kind == dtClose:
 		return sqlFunc{}, false // an alias without AS and its column list, (...) v(a, b), or a clause: f(x) filter (
 	}
-	if e := w.match[open] + 1; w.word(e, "as") && (e+1 < len(w.toks) && w.toks[e+1].kind == dtOpen || w.word(e+1, "materialized") || w.word(e+1, "not") && w.word(e+2, "materialized")) {
-		return sqlFunc{}, false // WITH name(columns) AS (...)
+	if e := w.match[open] + 1; w.word(e, "as") {
+		// WITH name(columns) AS [[NOT] MATERIALIZED] (...); f(x) AS materialized is a call and its alias
+		b := e + 1
+		if w.word(b, "not") && w.word(b+1, "materialized") {
+			b += 2
+		} else if w.word(b, "materialized") {
+			b++
+		}
+		if b < len(w.toks) && w.toks[b].kind == dtOpen {
+			return sqlFunc{}, false
+		}
 	}
 	f := funcName(parts, w.dialect)
 	if dotted {
@@ -261,6 +294,10 @@ func (w *callCheck) walk(lo, hi, sub int) string {
 				return why
 			}
 			i = w.match[i]
+		case isNameTok(t) && i > 0 && isDotTok(w.toks[i-1]) && w.postgres():
+			if why := w.attribute(i, sub); why != "" {
+				return why
+			}
 		case sub < 0 && t.kind == dtWord && i > 0 && w.toks[i-1].kind == dtClose:
 			switch {
 			case t.text == "over":
@@ -273,6 +310,62 @@ func (w *callCheck) walk(lo, hi, sub int) string {
 		}
 	}
 	return ""
+}
+
+func (w *callCheck) postgres() bool {
+	return w.dialect != "mysql" && w.dialect != "mariadb" && w.dialect != "sqlite"
+}
+
+// rowAggregates are PostgreSQL's built-in aggregates that take a whole row, and so can be written x.name.
+var rowAggregates = setOf("any_value", "array_agg", "count", "json_agg", "json_agg_strict", "jsonb_agg",
+	"jsonb_agg_strict", "max", "min")
+
+// attribute judges the name at toks[i], which follows a ".". In PostgreSQL's attribute notation x.f is the
+// call f(x) when x has no column f, and sqlgen knows no table's columns. So a built-in aggregate written so
+// is refused, unless it stands in a sub-query and x is provably that sub-query's; any other name is left to
+// sqlgen-verify, which knows the user's aggregates.
+func (w *callCheck) attribute(i, sub int) string {
+	if i+1 < len(w.toks) && (w.toks[i+1].kind == dtOpen || isDotTok(w.toks[i+1])) {
+		return "" // a function or a qualifier
+	}
+	k := i // the start of the qualified name
+	for k >= 2 && isDotTok(w.toks[k-1]) && isNameTok(w.toks[k-2]) {
+		k -= 2
+	}
+	if w.isTypeName(k) {
+		return ""
+	}
+	named := k < i && !(k > 0 && isDotTok(w.toks[k-1])) // x.f, not (x).f
+	foreign := ""
+	if named && sub >= 0 {
+		lo, hi := w.branch(i, sub)
+		if from := w.fromWord(lo, hi); from < 0 {
+			foreign = "has no FROM"
+		} else if foreign = w.foreignColumn(k, i+1, from, hi); foreign == "" {
+			return "" // a column, or an aggregate, of the sub-query's own table
+		}
+		foreign = "; the sub-query " + foreign
+	}
+	t := w.toks[i]
+	name := unquoteName(t, w.dialect)
+	var q strings.Builder
+	for j := k; j < i-1; j++ {
+		if isDotTok(w.toks[j]) {
+			q.WriteString(".")
+		} else {
+			q.WriteString(w.toks[j].raw)
+		}
+	}
+	switch {
+	case !rowAggregates[name]:
+		if c := (plan.Call{Name: name, Written: q.String() + "." + t.raw, Attribute: true}); !slices.Contains(w.calls, c) {
+			w.calls = append(w.calls, c)
+		}
+		return ""
+	case named:
+		return fmt.Sprintf("it reads %[1]s.%[2]s, which PostgreSQL calls %[3]s(%[1]s) if %[1]s has no column %[3]s (write the column unqualified)%[4]s", q.String(), t.raw, name, foreign)
+	}
+	return fmt.Sprintf("it calls %[1]s() on what stands before .%[2]s, if that has no column %[1]s (write the column unqualified)", name, t.raw)
 }
 
 // aggregateSyntax returns what the arguments of the call at toks[open] have that only an aggregate takes.
@@ -336,15 +429,7 @@ func (w *callCheck) record(f sqlFunc) {
 // between its parentheses and those of its WITHIN GROUP (...) and FILTER (...).
 func (w *callCheck) outerCall(open, sub int) string {
 	lo, hi := w.branch(open, sub)
-	from := -1
-	for i := lo; i < hi; i++ {
-		if w.toks[i].kind == dtOpen {
-			i = w.match[i]
-		} else if w.keyword(i, "from") && !w.word(i-1, "distinct") {
-			from = i
-			break
-		}
-	}
+	from := w.fromWord(lo, hi)
 	if from < 0 {
 		return "has no FROM"
 	}
@@ -363,6 +448,18 @@ func (w *callCheck) outerCall(open, sub int) string {
 		}
 	}
 	return ""
+}
+
+// fromWord returns the FROM of the SELECT toks[lo:hi], -1 without one.
+func (w *callCheck) fromWord(lo, hi int) int {
+	for i := lo; i < hi; i++ {
+		if w.toks[i].kind == dtOpen {
+			i = w.match[i]
+		} else if w.keyword(i, "from") && !w.word(i-1, "distinct") {
+			return i
+		}
+	}
+	return -1
 }
 
 // foreignColumn reads toks[lo:end], arguments of a call, and reports the first thing there that may be a column
@@ -392,6 +489,9 @@ func (w *callCheck) foreignColumn(lo, end, from, hi int) string {
 			}
 			prefix, isPrefix := argWords[t.text]
 			infix, isInfix := argInfixWords[t.text]
+			if w.dialect == "sqlite" && (t.text == "true" || t.text == "false") {
+				isPrefix = false // a column of that name, where there is one
+			}
 			switch {
 			case w.isTypeName(i) || w.word(i-1, "collate"):
 				operand = true
@@ -406,8 +506,6 @@ func (w *callCheck) foreignColumn(lo, end, from, hi int) string {
 				if w.outerNames(q[len(q)-1]) {
 					return "takes a column of " + name + ", a name the FROM of the statement uses too (give the sub-query's table another alias)"
 				}
-				operand = true
-			case t.kind == dtValue && numberRx.MatchString(t.text):
 				operand = true
 			case t.kind == dtWord && t.text == "not": // keeps the state: x NOT LIKE y
 			case t.kind == dtWord && isPrefix:
@@ -427,6 +525,10 @@ func (w *callCheck) foreignColumn(lo, end, from, hi int) string {
 	return ""
 }
 
+// quoteBytes strips every quoting byte of an identifier: two spellings of one name, whatever their quotes and
+// escapes ("a""b", [a"b]), are equal then.
+var quoteBytes = strings.NewReplacer(`"`, "", "'", "", "`", "", "[", "", "]", "")
+
 // outerNames reports whether name stands in the FROM clause of the statement's own SELECT, in any spelling.
 func (w *callCheck) outerNames(name string) bool {
 	if w.outer < 0 {
@@ -439,19 +541,11 @@ func (w *callCheck) outerNames(name string) bool {
 			depth++
 		case t.kind == dtClose:
 			depth--
-		case t.raw != "" && strings.EqualFold(unquoted(t.raw), unquoted(name)):
+		case t.raw != "" && strings.EqualFold(quoteBytes.Replace(t.raw), quoteBytes.Replace(name)):
 			return true
 		}
 	}
 	return false
-}
-
-// unquoted strips the quotes of an identifier or string, if it has them.
-func unquoted(s string) string {
-	if len(s) >= 2 && strings.IndexByte("\"'`[", s[0]) >= 0 {
-		return s[1 : len(s)-1]
-	}
-	return s
 }
 
 // branch returns the token range of the SELECT of the sub-query opened at toks[sub] that holds toks[at]: the
@@ -582,6 +676,8 @@ func checkChunking(cs *compiledStmt, declared []string) error {
 			why = "it has an executable comment (/*! */), whose SQL sqlgen does not read"
 		case slices.ContainsFunc(toks[lo:min(hi+1, len(toks))], func(t dtok) bool { return t.opt }):
 			why = "an optional block stands in its select list"
+		case w.postgres() && hasUnicodeName(toks[lo:hi]):
+			why = `it has a U&"..." identifier in its select list, which sqlgen does not decode`
 		default:
 			if w.word(hi, "from") {
 				w.outer = hi
@@ -603,6 +699,16 @@ func checkChunking(cs *compiledStmt, declared []string) error {
 		}
 	}
 	return nil
+}
+
+// hasUnicodeName reports whether toks has a PostgreSQL U&"..." identifier, which can spell any name.
+func hasUnicodeName(toks []dtok) bool {
+	for i := 2; i < len(toks); i++ {
+		if toks[i].kind == dtName && toks[i-1].text == "&" && toks[i-2].kind == dtWord && toks[i-2].text == "u" {
+			return true
+		}
+	}
+	return false
 }
 
 // hasExecutableComment reports whether the statement has a comment that some MySQL-family server runs as SQL.

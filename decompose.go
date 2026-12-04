@@ -1,6 +1,7 @@
 package sqlgen
 
 import (
+	"regexp"
 	"strings"
 
 	"github.com/CAFxX/sqlgen/runtime/rt"
@@ -27,7 +28,7 @@ type dtokKind uint8
 
 const (
 	dtWord  dtokKind = iota // keyword or identifier, lowercased
-	dtValue                 // literal or bound parameter (a number keeps its text)
+	dtValue                 // literal, bound parameter or user variable (a number keeps its text)
 	dtName                  // quoted identifier (in the MySQL family also "..."), as written
 	dtOpen                  // (
 	dtClose                 // )
@@ -100,9 +101,43 @@ func lexDecomp(cs *compiledStmt) []dtok {
 
 const opBytes = "+-*/<>=~!@#%^&|:;[]{}"
 
+// numberRx matches the runs starting with a digit that are numbers outside the MySQL family; the engines
+// there refuse the others, which are read as names.
+var numberRx = regexp.MustCompile(`^([0-9_]+(\.[0-9_]*)?(e[0-9_]*)?|0[xob][0-9a-f_]+)$`)
+
+// The numbers of the MySQL family. One with a point or an exponent ends where that does, whatever follows
+// (1.limit and 1e1limit are a number and LIMIT); any other run starting with a digit that is not an integer
+// is a name (1e, 1_000, 0X1, 1$f).
+var (
+	myRealRx    = regexp.MustCompile(`^([0-9]*\.[0-9]*([eE][+-]?[0-9]+)?|[0-9]+[eE][+-]?[0-9]+)`)
+	myIntegerRx = regexp.MustCompile(`^([0-9]+|0x[0-9a-fA-F]+|0b[01]+)$`)
+)
+
+// qualifierDot reports whether the "." at s[i] of MySQL SQL is written against a name: what follows it is a
+// name then, even if it starts with a digit, and otherwise ".5" is a number.
+func qualifierDot(s string, i int) bool {
+	return i > 0 && s[i] == '.' && (isPGIdentCont(s[i-1]) || s[i-1] == '`' || s[i-1] == '"')
+}
+
+// lexNumber returns the end of the run of the MySQL family that starts at s[i] with a digit, or with the "."
+// of a number, and whether it is a number (a name otherwise).
+func lexNumber(s string, i int) (int, bool) {
+	named := i > 0 && qualifierDot(s, i-1)
+	if m := myRealRx.FindString(s[i:]); m != "" && !named {
+		return i + len(m), true
+	}
+	j := i + 1
+	for j < len(s) && isPGIdentCont(s[j]) {
+		j++
+	}
+	return j, !named && myIntegerRx.MatchString(s[i:j])
+}
+
 // lexDecompSQL appends the tokens of a piece of SQL text (comments dropped, literals and quoted
-// identifiers as dtValue).
+// identifiers as dtValue). What it takes for one token must not hold a keyword or a call that a server reads
+// in it.
 func lexDecompSQL(lx sqlLexer, toks []dtok, s string) []dtok {
+	my := lx.fam == lexMySQL
 	for i := 0; i < len(s); {
 		c := s[i]
 		if end, kind, _ := lx.token(s, i); kind != tokNone {
@@ -115,31 +150,62 @@ func lexDecompSQL(lx sqlLexer, toks []dtok, s string) []dtok {
 			i = end
 			continue
 		}
+		word := func(j int) { toks = append(toks, dtok{kind: dtWord, text: strings.ToLower(s[i:j]), raw: s[i:j]}) }
+		number := func(j int) { toks = append(toks, dtok{kind: dtValue, text: strings.ToLower(s[i:j]), raw: s[i:j]}) }
 		switch {
-		case isSpaceByte(c):
+		case isMySQLBlankOrControl(c): // some engine skips each of these as white space: sum\f(n)
 			i++
-		case c == '$':
+		case lx.fam == lexSQLite && strings.HasPrefix(s[i:], "\ufeff"): // so does SQLite a byte order mark
+			i += len("\ufeff")
+		case c == '$' && !my:
 			j := i + 1
 			for j < len(s) && s[j] >= '0' && s[j] <= '9' {
 				j++
 			}
 			toks = append(toks, dtok{kind: dtValue})
 			i = max(j, i+1)
-		case isIdentStartByte(c) || c >= 0x80:
+		case c == '@' && my: // a user or system variable, whose name may be a keyword: @from
+			j := i + 1
+			for j < len(s) && s[j] == '@' {
+				j++
+			}
+			k := j
+			for k < len(s) && (isPGIdentCont(s[k]) || s[k] == '.') {
+				k++
+			}
+			if k > j {
+				toks = append(toks, dtok{kind: dtValue})
+			} else {
+				toks = append(toks, dtok{kind: dtOp, text: s[i:j]})
+			}
+			i = k
+		case my && (c >= '0' && c <= '9' || c == '.' && i+1 < len(s) && s[i+1] >= '0' && s[i+1] <= '9' && !qualifierDot(s, i)):
+			j, ok := lexNumber(s, i)
+			if ok {
+				number(j)
+			} else {
+				word(j)
+			}
+			i = j
+		case isIdentStartByte(c) || c >= 0x80 || c == '$':
 			j := i + 1
 			for j < len(s) && isPGIdentCont(s[j]) {
 				j++
 			}
-			toks = append(toks, dtok{kind: dtWord, text: strings.ToLower(s[i:j]), raw: s[i:j]})
+			word(j)
 			i = j
 		case c >= '0' && c <= '9':
 			j := i + 1
-			// A "." is the number's only after digits that no "." precedes: 2t.n and x.2.n are names.
+			// A "." is the number's only after digits that no "." precedes.
 			point := len(toks) == 0 || !isDotTok(toks[len(toks)-1])
 			for j < len(s) && (isIdentContByte(s[j]) || s[j] == '.' && point && strings.Trim(s[i:j], "0123456789_") == "") {
 				j++
 			}
-			toks = append(toks, dtok{kind: dtValue, text: strings.ToLower(s[i:j]), raw: s[i:j]})
+			if numberRx.MatchString(strings.ToLower(s[i:j])) {
+				number(j)
+			} else {
+				word(j)
+			}
 			i = j
 		case c == '(':
 			toks = append(toks, dtok{kind: dtOpen})
@@ -158,7 +224,10 @@ func lexDecompSQL(lx sqlLexer, toks []dtok, s string) []dtok {
 			i++
 		default:
 			j := i + 1
-			for j < len(s) && strings.IndexByte(opBytes, s[j]) >= 0 && !lx.isComment(s, j) {
+			for j < len(s) && strings.IndexByte(opBytes, s[j]) >= 0 && !(my && s[j] == '@') {
+				if _, kind, _ := lx.token(s, j); kind != tokNone { // a comment, or SQLite's [name]
+					break
+				}
 				j++
 			}
 			toks = append(toks, dtok{kind: dtOp, text: s[i:j]})

@@ -21,6 +21,8 @@ func (c *checker) calls(ctx context.Context, st *plan.Statement) error {
 		switch {
 		case err != nil:
 			return fmt.Errorf("%s: statement %s: %w", c.file, st.Name, err)
+		case agg != "" && call.Attribute:
+			c.add(Warning, st, nil, fmt.Sprintf("reads %s, and %s is an aggregate function over a row in the database: if there is no such column, PostgreSQL calls it, and a collection split into chunks returns one row per chunk", call.Written, agg))
 		case agg != "" && call.Declared:
 			c.add(Error, st, nil, fmt.Sprintf("scalar_functions lists %s, but %s is an aggregate function in the database: split into chunks, the statement would return one row per chunk (remove the entry)", call.Written, agg))
 		case agg != "":
@@ -39,7 +41,10 @@ func (e *pgEngine) aggregate(ctx context.Context, call plan.Call) (string, strin
 		FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
 		WHERE p.proname = $1 AND p.prokind = 'a'
 		AND CASE WHEN $2 IN ('', '?') THEN n.nspname = ANY(current_schemas(true)) ELSE n.nspname = $2 END
-		ORDER BY 1 LIMIT 1`, call.Name, call.Schema).Scan(&found)
+		-- x.name can call a user's aggregate of one argument that takes a row (the built-ins are the generator's)
+		AND (NOT $3 OR n.nspname <> 'pg_catalog' AND p.pronargs = 1 AND EXISTS (SELECT 1 FROM pg_catalog.pg_type t
+			WHERE t.oid = p.proargtypes[0] AND (t.typtype = 'c' OR t.typname IN ('record', 'any', 'anyelement', 'anynonarray', 'anycompatible', 'anycompatiblenonarray'))))
+		ORDER BY 1 LIMIT 1`, call.Name, call.Schema, call.Attribute).Scan(&found)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", "", nil
 	}

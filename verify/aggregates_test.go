@@ -24,12 +24,12 @@ statements:
     kind: many
     scalar_functions: [app.agg, hidden, plain]
     sql: |
-      SELECT app.agg(a) AS a:int64, hidden(a) AS b:int64, plain(a) AS c:int64, upper(a) AS d:string, lower(a) AS e:string
+      SELECT app.agg(a) AS a:int64, hidden(a) AS b:int64, plain(a) AS c:int64, upper(a) AS d:string, lower(a) AS e:string, t.rowagg AS f:int64
       FROM t WHERE id IN (:ids:[]int64)
 `)
 	eng := &fakeEngine{fam: famPostgres,
 		fn:         func(string) (*description, error) { return &description{}, nil },
-		aggregates: map[string]string{"agg": "app.agg", "hidden": "?no access", "upper": "public.upper", "lower": "?ignored"}}
+		aggregates: map[string]string{"agg": "app.agg", "hidden": "?no access", "upper": "public.upper", "lower": "?ignored", "rowagg": "public.rowagg"}}
 	fs, sum, err := run(context.Background(), eng, p, "x.yaml")
 	if err != nil {
 		t.Fatal(err)
@@ -39,12 +39,13 @@ statements:
 		"x.yaml:4: error: Chunked: scalar_functions lists app.agg, but app.agg is an aggregate",
 		"x.yaml:4: warning: Chunked: cannot check that hidden, listed in scalar_functions, is not an aggregate: no access",
 		"x.yaml:4: warning: Chunked: calls upper(), which sqlgen takes for the built-in function, but public.upper is an aggregate",
+		"x.yaml:4: warning: Chunked: reads t.rowagg, and public.rowagg is an aggregate function over a row",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q in:\n%s", want, got)
 		}
 	}
-	if sum.Errors != 1 || sum.Warnings != 2 {
+	if sum.Errors != 1 || sum.Warnings != 3 {
 		t.Errorf("summary %+v:\n%s", sum, got)
 	}
 	eng.aggErr = errors.New("connection lost")
@@ -54,11 +55,14 @@ statements:
 }
 
 // userFunctionsDDL creates, per dialect, a user aggregate (where SQL can) and a user scalar function.
-var userFunctionsDDL = map[string]struct{ aggregate, scalar, shadow []string }{
+var userFunctionsDDL = map[string]struct{ aggregate, scalar, shadow, row []string }{
 	"postgres": {
 		aggregate: []string{"DROP AGGREGATE IF EXISTS vf_total(bigint)", "CREATE AGGREGATE vf_total(bigint) (sfunc = int8pl, stype = bigint, initcond = '0')"},
 		scalar:    []string{"CREATE OR REPLACE FUNCTION vf_twice(x bigint) RETURNS bigint LANGUAGE sql AS 'SELECT 2 * x'"},
 		shadow:    []string{"DROP AGGREGATE IF EXISTS abs(boolean)", "CREATE AGGREGATE abs(boolean) (sfunc = booland_statefunc, stype = boolean)"},
+		// an aggregate over a row of vf_t, which vf_t.vf_rows calls
+		row: []string{"CREATE OR REPLACE FUNCTION vf_row(s bigint, r vf_t) RETURNS bigint LANGUAGE sql AS 'SELECT s + r.n'",
+			"DROP AGGREGATE IF EXISTS vf_rows(vf_t)", "CREATE AGGREGATE vf_rows(vf_t) (sfunc = vf_row, stype = bigint, initcond = '0')"},
 	},
 	"mariadb": {
 		aggregate: []string{"DROP FUNCTION IF EXISTS vf_total", `CREATE AGGREGATE FUNCTION vf_total(x BIGINT) RETURNS BIGINT
@@ -132,14 +136,15 @@ func TestCheckUserAggregates(t *testing.T) {
 			return
 		}
 		table(t, db, "vf_t", "CREATE TABLE vf_t (id BIGINT PRIMARY KEY, n BIGINT NOT NULL, b BOOLEAN NOT NULL)")
-		for _, q := range slices.Concat(ddl.aggregate, ddl.scalar, ddl.shadow) {
+		for _, q := range slices.Concat(ddl.aggregate, ddl.scalar, ddl.shadow, ddl.row) {
 			exec(t, db, q)
 		}
 		t.Cleanup(func() {
 			drop := []string{"DROP FUNCTION IF EXISTS vf_twice"}
 			switch e.dialect {
 			case "postgres":
-				drop = append(drop, "DROP AGGREGATE IF EXISTS vf_total(bigint)", "DROP AGGREGATE IF EXISTS abs(boolean)")
+				drop = append(drop, "DROP AGGREGATE IF EXISTS vf_total(bigint)", "DROP AGGREGATE IF EXISTS abs(boolean)",
+					"DROP AGGREGATE IF EXISTS vf_rows(vf_t)", "DROP FUNCTION IF EXISTS vf_row(bigint, vf_t)")
 			case "mariadb":
 				drop = append(drop, "DROP FUNCTION IF EXISTS vf_total")
 			}
@@ -170,6 +175,16 @@ statements:
     sql: SELECT abs(n) AS v:int64 FROM vf_t WHERE id IN (:ids:[]int64)
 `
 			want["Shadowed"] = Warning
+		}
+		if ddl.row != nil {
+			stmts += `  - name: Attribute
+    kind: many
+    sql: SELECT vf_t.vf_rows AS v:int64 FROM vf_t WHERE vf_t.id IN (:ids:[]int64)
+  - name: Column
+    kind: many
+    sql: SELECT vf_t.n AS v:int64 FROM vf_t WHERE vf_t.id IN (:ids:[]int64)
+`
+			want["Attribute"] = Warning
 		}
 		cfg := filepath.Join(t.TempDir(), "sqlgen.yaml")
 		if err := os.WriteFile(cfg, fmt.Appendf(nil, stmts, e.dialect), 0o644); err != nil {

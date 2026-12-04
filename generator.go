@@ -1932,7 +1932,7 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 						}
 					} else if p.inProjection && projectionTerminators[low] &&
 						!(low == "from" && p.prevWordLow == "distinct") && // IS [NOT] DISTINCT FROM
-						!(tokenStart > 0 && span[tokenStart-1] == '.') { // t.limit, t.offset, ...
+						!(tokenStart > 0 && strings.IndexByte(".@$", span[tokenStart-1]) >= 0) { // t.limit, @from, $where
 						endProjection()
 					}
 				}
