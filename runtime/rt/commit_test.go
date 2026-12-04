@@ -364,6 +364,18 @@ func TestCommitRefusedBySQLite(t *testing.T) {
 	}
 }
 
+// A driver that knows the outcome of a COMMIT is open whatever the code of the failure marks the failure
+// itself: the runtime keeps that mark, once, and never takes the code for proof of a rollback.
+func TestCommitUnknownMarkedByTheDriver(t *testing.T) {
+	t.Parallel()
+	for _, cause := range []error{io.ErrUnexpectedEOF, &mockError{msg: "restart transaction", sqlState: "40001"}} {
+		marked := fmt.Errorf("%w: %w", ErrCommitOutcomeUnknown, cause)
+		if got := commitFailure(marked); got != marked || IsRetryableTxError(got, true) || !errors.Is(got, cause) {
+			t.Errorf("%v: %v", cause, got)
+		}
+	}
+}
+
 func TestCommitUnknownMessage(t *testing.T) {
 	t.Parallel()
 	err := commitFailure(io.ErrUnexpectedEOF)

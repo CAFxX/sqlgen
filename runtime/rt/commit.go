@@ -28,8 +28,8 @@ func (e *commitUnknownError) Is(target error) bool { return target == ErrCommitO
 // commitFailure returns err, the failure of a COMMIT (or of a batch whose COMMIT may have reached the
 // server), marked with ErrCommitOutcomeUnknown unless it proves that nothing was committed.
 func commitFailure(err error) error {
-	if err == nil || commitRefused(err) {
-		return err
+	if err == nil || errors.Is(err, ErrCommitOutcomeUnknown) || commitRefused(err) {
+		return err // marked already: a driver that knows more than the error's code does
 	}
 	return &commitUnknownError{err}
 }

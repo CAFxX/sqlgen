@@ -743,12 +743,14 @@ func (e *CommitError) Error() string { return e.Err.Error() }
 func (e *CommitError) Unwrap() error { return e.Err }
 
 // ErrCommittedResultUnreadable is wrapped (with errors.Is) by the error of a single-round-trip pipeline
-// whose own transaction COMMITTED, as the server confirmed, while the result of one of its operations
-// could not be read into Go afterwards (a scan or decoding error: the batch's answers are read once it
-// is complete). Everything the pipeline wrote is durable; the error also wraps the read error, it does not
-// match ErrCommitOutcomeUnknown (the outcome is known) and it is never retried. The sequential path reads each result
-// before its COMMIT, so the same failure there rolls the transaction back (DOCS, Known divergences).
-var ErrCommittedResultUnreadable = errors.New("sqlgen: the pipeline's transaction committed, but the result of an operation could not be read")
+// whose own transaction COMMITTED, as the server confirmed, while reading its answers failed: the result of an
+// operation could not be read into Go (a scan or decoding error: the batch's answers are read once it is
+// complete), or the connection or the server failed behind the confirmation. Everything the pipeline wrote is
+// durable and its futures have no results; the error also wraps the failure, it does not match
+// ErrCommitOutcomeUnknown (the outcome is known) and it is never retried, whatever code the failure carries. The
+// sequential path reads each result before its COMMIT, so a result that cannot be read there rolls the
+// transaction back (DOCS, Known divergences).
+var ErrCommittedResultUnreadable = errors.New("sqlgen: the pipeline's transaction committed, but reading its results failed")
 
 // ErrFlushInPipelineTx is returned by Pipeline.Flush when called from inside a PipelineTx
 // callback: the transaction flushes the pipeline itself once the callback returns.

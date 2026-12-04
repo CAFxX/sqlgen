@@ -302,6 +302,12 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, ops []r
 		err = fmt.Errorf("pgxwire: server answered %d of %d statements", len(results), len(refs))
 	}
 	if err != nil {
+		if tx && commitAnswered(refs, results) {
+			// The server answered the COMMIT: the writes are durable, and what failed came behind that answer
+			// (a backend terminated before ReadyForQuery, the connection lost there). The outcome is known and
+			// the transaction never runs again, whatever the code of this failure says.
+			return fmt.Errorf("%w: %w", runtime.ErrCommittedResultUnreadable, err)
+		}
 		return c.fail(ctx, pg, tx, refs, results, err)
 	}
 	if err := c.deliver(ctx, refs, results); err != nil {
@@ -381,6 +387,12 @@ func collect(rr *pgconn.ResultReader) *pgconn.Result {
 	}
 	res.CommandTag, res.Err = rr.Close()
 	return res
+}
+
+// commitAnswered reports whether the server answered the COMMIT that ends a batch of its own transaction,
+// whose statements are refs: it is the last of them, and results holds nothing but success for it.
+func commitAnswered(refs []stmtRef, results []*pgconn.Result) bool {
+	return len(results) == len(refs) && results[len(results)-1] == nil
 }
 
 // fail leaves the connection clean after a failed batch and translates err for the runtime.

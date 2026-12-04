@@ -62,11 +62,12 @@ var (
 	// not yield exactly one row.
 	ErrArgUnresolved = rt.ErrArgUnresolved
 	// ErrCommittedResultUnreadable is wrapped (with errors.Is) by the error of a single-round-trip pipeline
-	// whose own transaction COMMITTED, as the server confirmed, while the result of one of its operations
-	// could not be read into Go afterwards (a scan or decoding error: the batch's answers are read once it
-	// is complete). Everything the pipeline wrote is durable; the error also wraps the read error, it is not
-	// ErrCommitOutcomeUnknown (the outcome is known) and it is never retried. The sequential path reads each result
-	// before its COMMIT, so the same failure there rolls the transaction back (DOCS, Known divergences).
+	// whose own transaction COMMITTED, as the server confirmed, while reading its answers failed: the result of
+	// an operation could not be read into Go (a scan or decoding error: the batch's answers are read once it is
+	// complete), or the connection or the server failed behind the confirmation. Everything the pipeline wrote is
+	// durable and its futures have no results; the error also wraps the failure, it is not ErrCommitOutcomeUnknown
+	// (the outcome is known) and it is never retried. The sequential path reads each result before its COMMIT, so
+	// a result that cannot be read there rolls the transaction back (DOCS, Known divergences).
 	ErrCommittedResultUnreadable = rt.ErrCommittedResultUnreadable
 	// ErrCommitOutcomeUnknown is matched (errors.Is) by the error of a COMMIT that sqlgen sent and that may or
 	// may not have happened: the connection broke, the context ended while the commit was under way, or the

@@ -297,7 +297,10 @@ func (u *userConn) ExecTxPipeline(ctx context.Context, txOpts *sql.TxOptions, op
 			return err
 		}
 		err = p.exec(ctx, txOpts, ops)
-		badConn := errors.Is(err, driver.ErrBadConn)
+		// Only a batch of which nothing was sent may go out again: not one whose COMMIT may have reached the
+		// server, whatever the error wraps.
+		var ce *rt.CommitError
+		badConn := errors.Is(err, driver.ErrBadConn) && !errors.As(err, &ce) && !errors.Is(err, runtime.ErrCommittedResultUnreadable)
 		if badConn || !valid(p.Conn) {
 			u.dropPipe() // the next attempt or pipeline opens a new companion
 		}
@@ -523,7 +526,7 @@ func (c *conn) send(ctx context.Context, b *rt.MySQLBatch, ops []rt.PipelineOp) 
 		return c.fail(ctx, b, ops, err)
 	}
 	failed, err := c.deliver(ctx, rows, b, ops)
-	var se *scanError
+	var se *answerError
 	if err != nil && !errors.As(err, &se) {
 		return c.fail(ctx, b, ops, err)
 	}
@@ -538,23 +541,25 @@ func (c *conn) send(ctx context.Context, b *rt.MySQLBatch, ops []rt.PipelineOp) 
 		return ops[failed].Err
 	}
 	if se != nil {
-		// The whole batch, its COMMIT included, succeeded (every later answer was read): the writes are
-		// durable, only reading a result into Go failed. Not a commit-time failure (the outcome is known),
-		// never retried.
+		// The batch, its COMMIT included, succeeded (the server answered what comes behind it): the writes are
+		// durable, only reading the answers failed. Not a commit-time failure (the outcome is known), never
+		// retried.
 		return fmt.Errorf("%w: %w", runtime.ErrCommittedResultUnreadable, se.err)
 	}
 	return nil
 }
 
-// scanError marks an error of the scan of an operation's rows, as opposed to one of the batch.
-type scanError struct{ err error }
+// answerError marks a failure to read the answers of a batch, as opposed to one of the batch itself: the scan
+// of an operation's rows, or anything that failed once the server had confirmed the COMMIT.
+type answerError struct{ err error }
 
-func (e *scanError) Error() string { return e.err.Error() }
-func (e *scanError) Unwrap() error { return e.err }
+func (e *answerError) Error() string { return e.err.Error() }
+func (e *answerError) Unwrap() error { return e.err }
 
 // deliver reads every result set of the batch (the rows of the operations that return rows, then the
 // summary row) and closes rows. A returned error is a driver error (the batch itself failed, or the
-// connection did); scan errors of an operation are returned too, after the rest has been drained.
+// connection did) or an *answerError: scan errors of an operation, returned after the rest has been drained,
+// and what failed behind a confirmed COMMIT. failed is the operation whose guard failed, -1 for none.
 func (c *conn) deliver(ctx context.Context, rows driver.Rows, b *rt.MySQLBatch, ops []rt.PipelineOp) (failed int, err error) {
 	failed = -1
 	next := func() error {
@@ -580,7 +585,7 @@ func (c *conn) deliver(ctx context.Context, rows driver.Rows, b *rt.MySQLBatch, 
 		view := &setRows{inner: rows, trim: b.TrimColumns(i)}
 		sqlRows, err := wire.RowsFromDriverRows(ctx, view)
 		if err != nil {
-			firstErr = &scanError{err}
+			firstErr = &answerError{err}
 			continue
 		}
 		n, serr := op.ScanWireRows(sqlRows)
@@ -594,7 +599,7 @@ func (c *conn) deliver(ctx context.Context, rows driver.Rows, b *rt.MySQLBatch, 
 			return -1, serr
 		}
 		if serr != nil {
-			firstErr = &scanError{serr}
+			firstErr = &answerError{serr}
 			continue
 		}
 		op.RowCount = n
@@ -606,23 +611,40 @@ func (c *conn) deliver(ctx context.Context, rows driver.Rows, b *rt.MySQLBatch, 
 				return -1, err
 			}
 		}
+		// The summary is selected behind the end of the batch: the server has run that end once it answers,
+		// and the end of a batch without a guard is a plain COMMIT. With a guard it may have been a ROLLBACK,
+		// which the summary row tells.
+		plainCommit := !b.UsesPrepare()
+		// committed is the error of a failure behind the confirmed COMMIT; an earlier scan error says more.
+		committed := func(err error) error { return cmp.Or(firstErr, error(&answerError{err})) }
 		dest := make([]driver.Value, b.SummaryLen())
 		if err := rows.Next(dest); err != nil {
 			_ = rows.Close()
 			if err == io.EOF {
 				err = fmt.Errorf("mysqlwire: the batch produced no summary row")
 			}
-			return -1, err
-		}
-		if cerr := rows.Close(); cerr != nil {
-			return -1, cerr
+			if plainCommit {
+				return -1, committed(err)
+			}
+			// COMMIT or ROLLBACK ran, and which is unknown whatever the code of this failure says.
+			return -1, fmt.Errorf("%w: %w", runtime.ErrCommitOutcomeUnknown, err)
 		}
 		row := make([]any, len(dest))
 		for i, v := range dest {
 			row[i] = v
 		}
-		f, aerr := b.Apply(ops, row)
-		if aerr != nil && f < 0 {
+		f, aerr := b.Apply(ops, row) // before Close, which may reuse the memory the values point into
+		cerr := rows.Close()
+		passed := f < 0 && aerr == nil // no guard failed: the end was the COMMIT
+		unread := f < 0 && aerr != nil // the summary cannot be read
+		switch {
+		case cerr != nil && (plainCommit || passed):
+			return -1, committed(cerr)
+		case cerr != nil:
+			return -1, cerr
+		case unread && plainCommit:
+			return -1, committed(aerr)
+		case unread:
 			return -1, aerr
 		}
 		return f, firstErr // the summary says whether the batch committed (no failed guard)
@@ -638,8 +660,8 @@ func (c *conn) fail(ctx context.Context, b *rt.MySQLBatch, ops []rt.PipelineOp, 
 	var me *mysql.MySQLError
 	if !errors.As(err, &me) {
 		// Transport, protocol or context error. The COMMIT may already have been processed, so the outcome
-		// is unknown: report it as a commit-time failure (never retried). A scan error of a result the batch
-		// returned never gets here (see send).
+		// is unknown: report it as a commit-time failure (never retried). A failure to read the answers of a
+		// batch whose end is known never gets here (see send).
 		return &rt.CommitError{Err: err}
 	}
 	// A statement failed (the server stopped the batch there). Roll the transaction back and ask which
