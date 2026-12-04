@@ -6,6 +6,8 @@ import (
 	"database/sql/driver"
 	"errors"
 	"os"
+	"reflect"
+	goruntime "runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -269,4 +271,133 @@ func parseInt(t *testing.T, b []byte) int64 {
 		n = n*10 + int64(c-'0')
 	}
 	return n
+}
+
+func TestSettingsChecksPlacement(t *testing.T) {
+	read := func(q string) rt.PipelineOp {
+		return rt.PipelineOp{SQL: q, HasResultCols: true, Decorators: rt.OpDecorators{AssertRows: -1}}
+	}
+	write := func(q string) rt.PipelineOp {
+		return rt.PipelineOp{SQL: q, Decorators: rt.OpDecorators{AssertRows: -1}}
+	}
+	for _, tc := range []struct {
+		name      string
+		dateStyle string
+		userTx    bool
+		ops       []rt.PipelineOp
+		check     int
+		after     bool
+		reason    string // of the decline
+	}{
+		{"writes only", "SQL, DMY", false, []rt.PipelineOp{write("UPDATE t SET datestyle = 1")}, -1, false, ""},
+		{"one read", "ISO, MDY", false, []rt.PipelineOp{read("SELECT 1")}, 0, false, ""},
+		{"read then write", "", true, []rt.PipelineOp{read("SELECT 1"), write("DELETE FROM t")}, 0, false, ""},
+		{"two reads", "ISO", false, []rt.PipelineOp{read("SELECT 1"), read("SELECT 2")}, 0, true, ""},
+		{"write then read", "ISO", false, []rt.PipelineOp{write("DELETE FROM t"), read("SELECT 1")}, 0, true, ""},
+		{"preamble", "ISO", false, []rt.PipelineOp{write(" -- a\n set transaction read only"), write("/* b */LOCK t"), read("SELECT 1")}, 2, false, ""},
+		{"preamble in a caller's", "ISO", true, []rt.PipelineOp{write("LOCK TABLE t"), write("SET LOCAL x = 1"), read("SELECT 1")}, 2, false, ""},
+		{"lock behind a read in a caller's", "ISO", true, []rt.PipelineOp{read("SELECT 1"), write("LOCK TABLE t"), read("SELECT 2")}, 0, true, ""},
+		{"set transaction in a caller's", "ISO", true, []rt.PipelineOp{write("SET\tTRANSACTION READ ONLY"), read("SELECT 1")}, 0, false, "SET TRANSACTION"},
+		{"transaction mode in a caller's", "ISO", true, []rt.PipelineOp{write("SET LOCAL transaction_read_only = on"), read("SELECT 1")}, 0, false, "SET TRANSACTION"},
+		{"date style", "German, DMY", false, []rt.PipelineOp{read("SELECT 1")}, 0, false, "DateStyle"},
+		{"named", "ISO", false, []rt.PipelineOp{read("SELECT 1"), write("select SET_CONFIG('Extra_Float_Digits', '0', true)")}, 0, false, "names"},
+		{"named bytea", "ISO", false, []rt.PipelineOp{write("RESET bytea_output"), read("SELECT 1")}, 0, false, "names"},
+		{"named date style", "ISO", false, []rt.PipelineOp{read("SELECT current_setting('DateStyle')")}, 0, false, "names"},
+	} {
+		check, after, err := settingsChecks(tc.dateStyle, tc.userTx, tc.ops)
+		if tc.reason != "" {
+			if !errors.Is(err, rt.ErrWireNotApplicable) || !strings.Contains(err.Error(), tc.reason) {
+				t.Errorf("%s: %v", tc.name, err)
+			}
+			continue
+		}
+		if err != nil || check != tc.check || after != tc.after {
+			t.Errorf("%s: check %d, after %v, %v", tc.name, check, after, err)
+		}
+	}
+	for _, q := range []string{"", "settle", "SET", "set_config('a', 'b', true)", "-- SET x", "/* SET x", "SELECT 1",
+		"/* /* */ SET */ SELECT 1", "/* a /* b */ LOCK t */ DELETE FROM t", // block comments nest
+		"-- c\rUPDATE t\nSET a = 1", // a lone CR ends a line comment on PostgreSQL, not on CockroachDB
+	} {
+		if precedesQueries(q) {
+			t.Errorf("%q precedes queries", q)
+		}
+	}
+	for _, q := range []string{"/* /* nested */ */ SET x = 1", "-- c\r\n LOCK t", "/**/set x = 1", "SET/* /* */ */x = 1"} {
+		if !precedesQueries(q) {
+			t.Errorf("%q does not precede queries", q)
+		}
+	}
+	if mentionsSetting("SELECT date, extra, bytea FROM t WHERE d = 'datestyl'") {
+		t.Error("a column is not a setting")
+	}
+}
+
+// The front of a batch is encoded once and appended to in place: that gives the bytes encoding the whole
+// batch anew would, as long as pgconn.Batch only appends to what it holds, and it costs a batch no buffer.
+func TestBatchFront(t *testing.T) {
+	var names []string
+	for f := range reflect.TypeFor[pgconn.Batch]().Fields() {
+		names = append(names, f.Name)
+	}
+	if want := []string{"buf", "statementDescriptions", "resultFormats", "err"}; !slices.Equal(names, want) {
+		t.Fatalf("pgconn.Batch holds %v, not %v: is a copy of one still independent of it?", names, want)
+	}
+	wire := func(b *pgconn.Batch) string { return string(reflect.ValueOf(b).Elem().FieldByName("buf").Bytes()) }
+	encode := func(b pgconn.Batch, sqls ...string) pgconn.Batch {
+		for _, q := range sqls {
+			b.ExecParams(q, nil, nil, nil, nil)
+		}
+		return b
+	}
+	c := &conn{}
+	for begin, front := range map[string][]string{
+		"BEGIN": {"BEGIN", checkSettings},
+		"":      {"SAVEPOINT " + settingsSavepoint, checkSettings, "RELEASE SAVEPOINT " + settingsSavepoint},
+	} {
+		for _, rest := range [][]string{{"SELECT 1"}, {"SELECT 22", "SELECT 333", checkSettings, "COMMIT"}, {"SELECT 4"}} {
+			got, want := encode(c.front(begin), rest...), encode(pgconn.Batch{}, append(slices.Clone(front), rest...)...)
+			kept := c.fronts[begin]
+			if alone := encode(pgconn.Batch{}, front...); wire(&got) != wire(&want) || wire(&kept) != wire(&alone) {
+				t.Fatalf("%q then %q: encoded %q, front now %q", begin, rest, wire(&got), wire(&kept))
+			}
+		}
+	}
+
+	// bytes allocated by encoding a one-statement batch
+	cost := func(f func()) uint64 {
+		defer goruntime.GOMAXPROCS(goruntime.GOMAXPROCS(1))
+		const runs = 200
+		var before, after goruntime.MemStats
+		f()
+		goruntime.ReadMemStats(&before)
+		for range runs {
+			f()
+		}
+		goruntime.ReadMemStats(&after)
+		return (after.TotalAlloc - before.TotalAlloc) / runs
+	}
+	var sink pgconn.Batch
+	unchecked := cost(func() { sink = encode(pgconn.Batch{}, "BEGIN", "SELECT 1", "COMMIT") })
+	checked := cost(func() { sink = encode(c.front("BEGIN"), "SELECT 1", "COMMIT") })
+	goruntime.KeepAlive(&sink)
+	if checked > unchecked+100 {
+		t.Errorf("a batch with the settings check allocates %d bytes, one without %d", checked, unchecked)
+	}
+}
+
+func TestDecodeEscapeBytea(t *testing.T) {
+	for in, want := range map[string]string{
+		"": "", "abc": "abc", `\\`: `\`, `a\000\377\\x`: "a\x00\xff\\x", `\012`: "\n",
+	} {
+		got, err := decodeEscapeBytea([]byte(in))
+		if err != nil || got == nil || string(got) != want {
+			t.Errorf("%q: %q %v", in, got, err)
+		}
+	}
+	for _, in := range []string{`\`, `\0`, `\00`, `\400`, `\08a`, `ab\x41`} {
+		if got, err := decodeEscapeBytea([]byte(in)); err == nil {
+			t.Errorf("%q: decoded as %q", in, got)
+		}
+	}
 }

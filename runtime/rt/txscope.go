@@ -160,7 +160,7 @@ func (s *txScope) observe(tx *sql.Tx, engine Engine, err error) {
 		}
 		return
 	}
-	if IsRetryableTxError(err, false) {
+	if IsRetryableTxError(err, false) || isRejectedUnexecuted(err) {
 		s.remember(err)
 	}
 	if !offTx && s.failure.Load() == nil && serverAbortedTx(tx, engine, err) {
@@ -409,12 +409,15 @@ func retryableAttempt(err error, duringCommit bool, own []error) bool {
 		return true
 	}
 	for _, o := range own {
-		if errors.Is(err, o) && IsRetryableTxError(o, duringCommit) {
+		if errors.Is(err, o) && (IsRetryableTxError(o, duringCommit) || isRejectedUnexecuted(o)) {
 			return true
 		}
 	}
 	return false
 }
+
+// managed reports whether sqlgen ends tc's transaction (InTx).
+func (tc *TxStmtCache) managed() bool { return tc != nil && tc.scope != nil && tc.scope.managed }
 
 // pipelineFailed records a pipeline of tc's transaction that ended with err, nil when its run did not return.
 // A failed pipeline has no results, so a transaction InTx manages must not commit what it did, or what came

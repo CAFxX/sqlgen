@@ -41,6 +41,7 @@ const (
 // callers and open transactions never observe a closed statement on demotion.
 type ManagedStmt struct {
 	stmt *sql.Stmt
+	text string // the SQL stmt was prepared from
 	refs atomic.Int32
 }
 
@@ -267,7 +268,8 @@ func (s *tinyLFUSketch) estimate(h uint64) uint8 {
 
 type cacheEntry struct {
 	key       VariantKey
-	sqlStr    string
+	sqlStr    string // the rendered variant
+	text      string // what is sent for it: sqlStr, or a replacement once it went stale (replaceStale)
 	hash      uint64
 	stmtID    uint32
 	shapeTag  uint64
@@ -323,6 +325,7 @@ type cacheShard struct {
 	sketch           tinyLFUSketch
 	byKey            map[VariantKey]*cacheEntry
 	bySQL            map[string]*cacheEntry
+	replaced         map[string]string // rendered statement -> its replacement text (replaceStale)
 	partialProb      entryList
 	partialProt      entryList
 	preparedProb     entryList
@@ -503,6 +506,7 @@ func (s *cacheShard) demoteToPartialLocked(victim *cacheEntry, c *StmtCache) *Ma
 func (s *cacheShard) initEntry(e *cacheEntry, exact bool, key VariantKey, sqlStr string, h uint64, stmtID uint32, shapeTag uint64, batchSize int, fastSlot *atomic.Pointer[ManagedStmt]) {
 	e.key = key
 	e.sqlStr = sqlStr
+	e.text = s.textLocked(sqlStr)
 	e.hash = h
 	e.stmtID = stmtID
 	e.shapeTag = shapeTag
@@ -621,6 +625,10 @@ type CacheStats struct {
 	// statement that composes a query which itself composes queries, a shape too large to pack, or a
 	// statement beyond the process-wide id budget. Each such lookup renders the SQL first.
 	SQLKeyed uint64
+
+	// Invalidations counts the statements the server rejected as stale (a schema change altered a result
+	// type, a prepared statement disappeared): each was evicted and given a new text.
+	Invalidations uint64
 }
 
 type batchShapeKey struct {
@@ -638,6 +646,7 @@ type StmtCache struct {
 	shards         [numCacheShards]cacheShard
 	fastHits       atomic.Uint64
 	sqlKeyed       atomic.Uint64
+	invalidations  atomic.Uint64
 	wirePipelines  atomic.Uint64
 	seqPipelines   atomic.Uint64
 	fallbacks      [NumFallbackReasons]atomic.Uint64
@@ -655,7 +664,8 @@ type StmtCache struct {
 	// paramTypes caches, by the plain SQL text of a statement shape, the parameter types the server
 	// described for it (see describeParamTypes).
 	paramTypesMu sync.Mutex
-	paramTypes   map[string][]string
+	paramTypes   map[string]*paramShape
+	paramEpoch   uint64 // advanced whenever descriptions are dropped (see storeParamTypes)
 }
 
 // NewStmtCache creates a new 16-shard two-tier adaptive statement cache.
@@ -969,7 +979,7 @@ func (c *StmtCache) tryPromoteLocked(
 ) (*ManagedStmt, string, error) {
 	if sh.preparedProb.len+sh.preparedProt.len >= sh.maxPrepared {
 		if victim := sh.preparedVictim(); victim != nil && freq <= sh.sketch.estimate(victim.hash) {
-			s := entry.sqlStr
+			s := entry.text
 			if entry.tier == tierNone {
 				// Standalone entry (Tier-1 admission was refused): it is on no list, so nothing
 				// else would ever remove it from the map and the map would grow without bound.
@@ -982,7 +992,7 @@ func (c *StmtCache) tryPromoteLocked(
 	}
 
 	entry.preparing = true
-	s := entry.sqlStr
+	s := entry.text
 	sh.mu.Unlock()
 
 	prepared, err := db.PrepareContext(ctx, s)
@@ -1001,10 +1011,15 @@ func (c *StmtCache) tryPromoteLocked(
 		_ = prepared.Close()
 		return nil, "", errors.New("sqlgen: statement cache is closed")
 	}
-	if !entry.inMap {
-		// Unreachable while partialVictim skips preparing entries; kept as a defensive guard so a
-		// future eviction path cannot attach this statement to an entry that was recycled.
+	if !entry.inMap || entry.text != s {
+		// The statement went stale while it was being prepared: it serves this call only. (An entry that
+		// left the map is unreachable while partialVictim skips preparing entries; the guard keeps a future
+		// eviction path from attaching the statement to an entry that was recycled.)
+		if entry.tier == tierNone {
+			sh.removeMapLocked(entry)
+		}
 		newMS := newManagedStmt(prepared, 1)
+		newMS.text = s
 		sh.mu.Unlock()
 		return newMS, "", nil
 	}
@@ -1023,6 +1038,7 @@ func (c *StmtCache) tryPromoteLocked(
 	}
 
 	newMS := newManagedStmt(prepared, 2)
+	newMS.text = s
 	entry.ms.Store(newMS)
 	if fastSlot != nil {
 		entry.fastSlot = fastSlot
@@ -1111,7 +1127,7 @@ func (c *StmtCache) Resolve(
 				sh.sketch.increment(entry.hash)
 				sh.touchPreparedLocked(entry)
 				sh.partialHits++
-				s := entry.sqlStr
+				s := entry.text
 				sh.mu.Unlock()
 				return nil, s, nil
 			}
@@ -1130,7 +1146,7 @@ func (c *StmtCache) Resolve(
 		if canPrepareOnDB && !entry.preparing && freq >= effThresh {
 			return c.tryPromoteLocked(ctx, db, sh, shardIdx, entry, freq, stmtID, shapeTag, batchSize, fastSlot)
 		}
-		s := entry.sqlStr
+		s := entry.text
 		sh.partialHits++
 		sh.mu.Unlock()
 		return nil, s, nil
@@ -1161,8 +1177,9 @@ func (c *StmtCache) Resolve(
 
 	// Standard Tier-1 W-TinyLFU Admission
 	sh.admitToTier1Locked(exact, key, sqlStr, h, freq, stmtID, shapeTag, batchSize, fastSlot, false)
+	text := sh.textLocked(sqlStr)
 	sh.mu.Unlock()
-	return nil, sqlStr, nil
+	return nil, text, nil
 }
 
 // Query resolves the statement variation in the two-tier cache and executes QueryContext.
@@ -1199,6 +1216,7 @@ func (c *StmtCache) Query(
 			}
 			rows, err := txStmt.QueryContext(ctx, args...)
 			if err != nil {
+				c.replaceStale(txCache, key, ms, "", err, desc, dialect, in)
 				_ = ms.Release()
 				return nil, nil, txCache.Observe(desc.dbEngine(), err)
 			}
@@ -1206,17 +1224,30 @@ func (c *StmtCache) Query(
 		}
 		rows, err := ms.stmt.QueryContext(ctx, args...)
 		if err != nil {
+			next, again := c.replaceStale(nil, key, ms, "", err, desc, dialect, in)
 			_ = ms.Release()
-			return nil, nil, err
+			if !again {
+				return nil, nil, err
+			}
+			rows, err = db.QueryContext(ctx, next, args...)
+			return rows, nil, err
 		}
 		return rows, ms, nil
 	}
 
 	if txCache != nil {
 		rows, err := txCache.tx.QueryContext(ctx, sqlStr, args...)
+		if err != nil {
+			c.replaceStale(txCache, key, nil, sqlStr, err, desc, dialect, in)
+		}
 		return rows, nil, txCache.Observe(desc.dbEngine(), err)
 	}
 	rows, err := db.QueryContext(ctx, sqlStr, args...)
+	if err != nil {
+		if next, again := c.replaceStale(nil, key, nil, sqlStr, err, desc, dialect, in); again {
+			rows, err = db.QueryContext(ctx, next, args...)
+		}
+	}
 	return rows, nil, err
 }
 
@@ -1251,15 +1282,36 @@ func (c *StmtCache) QueryRow(
 				_ = ms.Release()
 				return nil, nil, err
 			}
-			return txStmt.QueryRowContext(ctx, args...), ms, nil
+			row := txStmt.QueryRowContext(ctx, args...)
+			if err := row.Err(); err != nil {
+				c.replaceStale(txCache, key, ms, "", err, desc, dialect, in)
+			}
+			return row, ms, nil
 		}
-		return ms.stmt.QueryRowContext(ctx, args...), ms, nil
+		row := ms.stmt.QueryRowContext(ctx, args...)
+		if err := row.Err(); err != nil {
+			if next, again := c.replaceStale(nil, key, ms, "", err, desc, dialect, in); again {
+				_ = ms.Release()
+				return db.QueryRowContext(ctx, next, args...), nil, nil
+			}
+		}
+		return row, ms, nil
 	}
 
 	if txCache != nil {
-		return txCache.tx.QueryRowContext(ctx, sqlStr, args...), nil, nil
+		row := txCache.tx.QueryRowContext(ctx, sqlStr, args...)
+		if err := row.Err(); err != nil {
+			c.replaceStale(txCache, key, nil, sqlStr, err, desc, dialect, in)
+		}
+		return row, nil, nil
 	}
-	return db.QueryRowContext(ctx, sqlStr, args...), nil, nil
+	row := db.QueryRowContext(ctx, sqlStr, args...)
+	if err := row.Err(); err != nil {
+		if next, again := c.replaceStale(nil, key, nil, sqlStr, err, desc, dialect, in); again {
+			row = db.QueryRowContext(ctx, next, args...)
+		}
+	}
+	return row, nil, nil
 }
 
 // Exec resolves the statement variation in the two-tier cache and executes ExecContext.
@@ -1293,16 +1345,34 @@ func (c *StmtCache) Exec(
 				return nil, err
 			}
 			res, err := txStmt.ExecContext(ctx, args...)
+			if err != nil {
+				c.replaceStale(txCache, key, ms, "", err, desc, dialect, in)
+			}
 			return res, txCache.Observe(desc.dbEngine(), err)
 		}
-		return ms.stmt.ExecContext(ctx, args...)
+		res, err := ms.stmt.ExecContext(ctx, args...)
+		if err != nil {
+			if next, again := c.replaceStale(nil, key, ms, "", err, desc, dialect, in); again {
+				return db.ExecContext(ctx, next, args...)
+			}
+		}
+		return res, err
 	}
 
 	if txCache != nil {
 		res, err := txCache.tx.ExecContext(ctx, sqlStr, args...)
+		if err != nil {
+			c.replaceStale(txCache, key, nil, sqlStr, err, desc, dialect, in)
+		}
 		return res, txCache.Observe(desc.dbEngine(), err)
 	}
-	return db.ExecContext(ctx, sqlStr, args...)
+	res, err := db.ExecContext(ctx, sqlStr, args...)
+	if err != nil {
+		if next, again := c.replaceStale(nil, key, nil, sqlStr, err, desc, dialect, in); again {
+			return db.ExecContext(ctx, next, args...)
+		}
+	}
+	return res, err
 }
 
 // LookupState inspects the current tier of a statement variation in the cache.
@@ -1363,6 +1433,7 @@ func (c *StmtCache) Stats() CacheStats {
 		WirePipelines:       c.wirePipelines.Load(),
 		SequentialPipelines: c.seqPipelines.Load(),
 		WireDescribes:       c.wireDescribes.Load(),
+		Invalidations:       c.invalidations.Load(),
 	}
 	for i := range c.fallbacks {
 		st.FallbackReasons[i] = c.fallbacks[i].Load()

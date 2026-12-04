@@ -29,7 +29,7 @@ var userSurface = []string{
 	"func DefaultRetryPolicy", "func WithMaxBatchParams", "func WithMaxPreparedStmts", "func WithMaxSQLVariants", "func WithTxRetry",
 	"func WithWire", "type WireMode", "type WireRequiredError", "const WirePreferred", "const WireRequired",
 	"type FallbackReason", "const FallbackOther", "const FallbackNotWireConn", "const FallbackUserTx", "const FallbackSingleConn",
-	"const FallbackStatement", "const FallbackArgument", "const FallbackTxOptions", "const FallbackPacketSize", "const FallbackServer",
+	"const FallbackStatement", "const FallbackArgument", "const FallbackTxOptions", "const FallbackPacketSize", "const FallbackServer", "const FallbackSession",
 	"const NumFallbackReasons",
 	"func WrapConnector",
 	// values the generated API takes and returns

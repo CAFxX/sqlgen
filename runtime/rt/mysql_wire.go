@@ -588,6 +588,9 @@ func (m *MySQLBatch) Apply(ops []PipelineOp, row []any) (failed int, err error) 
 	for i, c := range m.sum {
 		if c.kind == sumCount && c.op == failed {
 			if n, ok := summaryInt(row[i]); ok {
+				if op.IsSingleRow {
+					n = min(n, 1)
+				}
 				aerr.Got, aerr.GotKnown = n, true
 			}
 		}

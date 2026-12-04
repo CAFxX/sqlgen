@@ -38,6 +38,10 @@ const (
 	// RETURNING, no forwarded values, parameter types that cannot be described, an unusable companion
 	// connection.
 	FallbackServer
+	// FallbackSession: the connection's session settings would keep the batch's results from being read
+	// exactly, or a statement of the batch names one of them (pgxwire: DateStyle, extra_float_digits,
+	// bytea_output).
+	FallbackSession
 
 	// NumFallbackReasons is the number of reasons (the length of CacheStats.FallbackReasons).
 	NumFallbackReasons
@@ -53,6 +57,7 @@ var fallbackNames = [NumFallbackReasons]string{
 	FallbackTxOptions:   "tx-options",
 	FallbackPacketSize:  "packet-size",
 	FallbackServer:      "server",
+	FallbackSession:     "session-settings",
 }
 
 // String returns the reason's short name ("user-transaction", "packet-size", ...).

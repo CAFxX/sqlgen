@@ -184,6 +184,9 @@ const (
 	// FallbackServer: the server cannot run what the batch is made of (no RETURNING, no forwarded values,
 	// parameter types that cannot be described, a capability probe that failed).
 	FallbackServer = rt.FallbackServer
+	// FallbackSession: the connection's session settings would keep the batch's results from being read
+	// exactly, or a statement of the batch names one of them.
+	FallbackSession = rt.FallbackSession
 	// NumFallbackReasons is the length of CacheStats.FallbackReasons.
 	NumFallbackReasons = rt.NumFallbackReasons
 )

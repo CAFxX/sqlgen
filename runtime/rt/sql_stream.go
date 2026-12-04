@@ -395,6 +395,33 @@ func (c *PipelineCond) writeSQL(b *strings.Builder, cur *streamCursor, gates []B
 	}
 }
 
+// rowCountSQL is the row count of an operation, over its rows: at most 1 for a one operation, as on the
+// sequential path (see RowFuture.AssertFound). SQLite spells the smaller of two values MIN.
+func rowCountSQL(dialect Dialect, singleRow bool) string {
+	switch {
+	case !singleRow:
+		return "COUNT(*)"
+	case dialect == DialectQuestion:
+		return "MIN(COUNT(*),1)"
+	}
+	return "LEAST(COUNT(*),1)"
+}
+
+// comparison is the SQL operator of a row count condition.
+func (k CondKind) comparison() string {
+	switch k {
+	case CondRowsGt:
+		return " > "
+	case CondRowsGe:
+		return " >= "
+	case CondRowsLt:
+		return " < "
+	case CondRowsLe:
+		return " <= "
+	}
+	return " = "
+}
+
 // writeLeafSQL streams a leaf. Its value is FALSE when its operation did not run (the operation's own
 // branch gates are closed), exactly as PipelineCond.eval treats a skipped operation, so Not(leaf)
 // is TRUE then; NULL gates (never recorded) count as closed.
@@ -415,20 +442,9 @@ func (c *PipelineCond) writeLeafSQL(b *strings.Builder, cur *streamCursor, gates
 		b.WriteString(") THEN (")
 	}
 	switch c.kind {
-	case CondRowsEq:
-		b.WriteString("COUNT(*) = ")
-		b.Write(strconv.AppendInt(cur.numBuf[:0], c.threshold, 10))
-	case CondRowsGt:
-		b.WriteString("COUNT(*) > ")
-		b.Write(strconv.AppendInt(cur.numBuf[:0], c.threshold, 10))
-	case CondRowsGe:
-		b.WriteString("COUNT(*) >= ")
-		b.Write(strconv.AppendInt(cur.numBuf[:0], c.threshold, 10))
-	case CondRowsLt:
-		b.WriteString("COUNT(*) < ")
-		b.Write(strconv.AppendInt(cur.numBuf[:0], c.threshold, 10))
-	case CondRowsLe:
-		b.WriteString("COUNT(*) <= ")
+	case CondRowsEq, CondRowsGt, CondRowsGe, CondRowsLt, CondRowsLe:
+		b.WriteString(rowCountSQL(cur.dialect, c.op.IsSingleRow))
+		b.WriteString(c.kind.comparison())
 		b.Write(strconv.AppendInt(cur.numBuf[:0], c.threshold, 10))
 	case CondColPred:
 		if c.col == 0 {
@@ -1080,7 +1096,7 @@ func (cur *streamCursor) checkSortKeys() {
 // operation sends itself; it returns the colAt of the cursor. An error (wrapping ErrWireNotApplicable)
 // means the operation cannot be rendered for the flavor with its semantics (the SQL written is then
 // unusable).
-func streamOpSQL(b *strings.Builder, dialect Dialect, desc *QueryDescriptor, in *RenderInput, dec *OpDecorators, colArgs *[]any, colBase int, refs *refSlots, types []string) (colAt int, err error) {
+func streamOpSQL(b *strings.Builder, dialect Dialect, desc *QueryDescriptor, in *RenderInput, dec *OpDecorators, singleRow bool, colArgs *[]any, colBase int, refs *refSlots, types []string) (colAt int, err error) {
 	var emptyIn RenderInput
 	if in == nil {
 		in = &emptyIn
@@ -1163,10 +1179,12 @@ func streamOpSQL(b *strings.Builder, dialect Dialect, desc *QueryDescriptor, in 
 			cur.writeBranchGates(b, in.BranchGates)
 			b.WriteString(") OR ")
 		}
-		b.WriteString("COUNT(*) = ")
+		count := rowCountSQL(dialect, singleRow)
+		b.WriteString(count)
+		b.WriteString(" = ")
 		b.Write(strconv.AppendInt(cur.numBuf[:0], dec.AssertRows, 10))
 		b.WriteString(" THEN 1 ELSE ")
-		writeGuardRaise(b, dialect, wireAssertMarker, "COUNT(*)")
+		writeGuardRaise(b, dialect, wireAssertMarker, count)
 		b.WriteString(" END AS _ok FROM _sqlgen_op)")
 	}
 
@@ -1285,7 +1303,7 @@ func BuildComposedSQL(desc *QueryDescriptor, in *RenderInput, dialect Dialect) s
 	est := estimateOpBytes(desc, in, nil)
 	var b strings.Builder
 	b.Grow(est)
-	_, _ = streamOpSQL(&b, dialect, desc, in, nil, nil, 0, nil, nil) // no guard; gates only in tests
+	_, _ = streamOpSQL(&b, dialect, desc, in, nil, false, nil, 0, nil, nil) // no guard; gates only in tests
 	return b.String()
 }
 
@@ -1424,7 +1442,7 @@ func renderPipelineBatch(ctx context.Context, d paramDescriber, dialect Dialect,
 		if types != nil {
 			opTypes = types[i]
 		}
-		at, err := streamOpSQL(&b, dialect, op.Desc, &op.Input, &op.Decorators, &extra, own, refs, opTypes)
+		at, err := streamOpSQL(&b, dialect, op.Desc, &op.Input, &op.Decorators, op.IsSingleRow, &extra, own, refs, opTypes)
 		if err != nil {
 			return fmt.Errorf("%s: %w", opLabel(op), err) // the caller restores the arguments (dropCondArgs)
 		}

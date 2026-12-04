@@ -2,7 +2,11 @@ package rt
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
+	"slices"
+	"strings"
 )
 
 // paramDescriber is the method set of wire.ParamDescriber: a PostgreSQL-flavor pipeliner that can tell the
@@ -25,26 +29,145 @@ func paramDescriberOf(driverConn any) paramDescriber {
 // describes it again).
 const maxParamTypeShapes = 4096
 
-func (c *StmtCache) lookupParamTypes(plain string) ([]string, bool) {
+// paramShape is the cached description of one statement shape: its canonical plain statement (plainSQL) and
+// the types the server gave its parameters. It is not modified once cached.
+type paramShape struct {
+	plain string
+	types []string
+}
+
+func (c *StmtCache) lookupParamTypes(plain string) *paramShape {
 	if c == nil {
-		return nil, false
+		return nil
 	}
 	c.paramTypesMu.Lock()
 	defer c.paramTypesMu.Unlock()
-	t, ok := c.paramTypes[plain]
-	return t, ok
+	return c.paramTypes[plain]
 }
 
-func (c *StmtCache) storeParamTypes(plain string, types []string) {
+// storeParamTypes caches an answer that was asked for in epoch: one that arrives after descriptions were
+// dropped may describe the schema of before.
+func (c *StmtCache) storeParamTypes(epoch uint64, plain string, types []string) {
 	if c == nil {
 		return
 	}
 	c.paramTypesMu.Lock()
 	defer c.paramTypesMu.Unlock()
-	if c.paramTypes == nil || len(c.paramTypes) >= maxParamTypeShapes {
-		c.paramTypes = make(map[string][]string)
+	if epoch != c.paramEpoch {
+		return
 	}
-	c.paramTypes[plain] = types
+	if c.paramTypes == nil || len(c.paramTypes) >= maxParamTypeShapes {
+		c.paramTypes = make(map[string]*paramShape)
+	}
+	c.paramTypes[plain] = &paramShape{plain: plain, types: types}
+}
+
+// paramTypesEpoch is to be read before asking the server for a description.
+func (c *StmtCache) paramTypesEpoch() uint64 {
+	if c == nil {
+		return 0
+	}
+	c.paramTypesMu.Lock()
+	defer c.paramTypesMu.Unlock()
+	return c.paramEpoch
+}
+
+// forgetParamTypes drops every cached parameter description (the schema they describe changed); the next
+// flush of each shape describes it again.
+func (c *StmtCache) forgetParamTypes() {
+	c.paramTypesMu.Lock()
+	defer c.paramTypesMu.Unlock()
+	c.paramTypes = nil
+	c.paramEpoch++
+}
+
+// doubtParamTypes drops the cached descriptions the single-round-trip batch ops cast with, when err, its
+// failure, can come from one that a schema change made wrong: a data or type error (or a stale statement),
+// not at COMMIT, whose outcome may be unknown, and not the caller's own Abort. Whatever comes next looks
+// them up again. It returns the one the failed operation cast with, nil when that operation cast with none
+// (or the driver names no operation): only a change of it can make running the batch again end otherwise.
+func (c *StmtCache) doubtParamTypes(ops []PipelineOp, err error) *paramShape {
+	var st interface{ SQLState() string }
+	var commit *CommitError
+	if c == nil || err == nil || errors.As(err, &commit) || errors.Is(err, ErrCommittedResultUnreadable) || !errors.As(err, &st) {
+		return nil
+	}
+	if stale, _ := staleStatement(err); !stale && !strings.HasPrefix(st.SQLState(), "22") && !strings.HasPrefix(st.SQLState(), "42") {
+		return nil
+	}
+	var doubted []*paramShape
+	var failed *paramShape
+	for i := range ops {
+		if ops[i].Decorators.IsAbort && ops[i].AbortErr != nil && errors.Is(err, ops[i].AbortErr) {
+			return nil
+		}
+		if s := ops[i].described; s != nil {
+			doubted = append(doubted, s)
+			if ops[i].Err != nil {
+				failed = s
+			}
+		}
+	}
+	if len(doubted) == 0 {
+		return nil
+	}
+	c.paramTypesMu.Lock()
+	defer c.paramTypesMu.Unlock()
+	c.paramEpoch++
+	for _, s := range doubted {
+		if c.paramTypes[s.plain] == s {
+			delete(c.paramTypes, s.plain)
+		}
+	}
+	return failed
+}
+
+// lookAgain describes the doubted statement on d, caches the answer and reports whether it differs: only
+// then can running the batch again end otherwise.
+func (c *StmtCache) lookAgain(ctx context.Context, d paramDescriber, doubted *paramShape) bool {
+	if d == nil || doubted == nil {
+		return false
+	}
+	epoch := c.paramTypesEpoch()
+	got, err := d.DescribeParams(ctx, []string{doubted.plain})
+	if err != nil || len(got) != 1 {
+		return false
+	}
+	c.wireDescribes.Add(1)
+	c.storeParamTypes(epoch, doubted.plain, got[0])
+	return !slices.Equal(doubted.types, got[0])
+}
+
+// doubtError is the failure of a batch that ran in a transaction of sqlgen's, in an operation that cast
+// with a cached parameter description that may be wrong. The aborted transaction cannot look it up again;
+// the retry loop does, once the attempt is rolled back (describedAnew).
+type doubtError struct {
+	error
+	db      *sql.DB
+	cache   *StmtCache
+	doubted *paramShape
+}
+
+func (e *doubtError) Unwrap() error { return e.error }
+
+// describedAnew reports whether err ended a transaction attempt over a parameter description that, looked up
+// again now that the attempt is rolled back, has changed.
+func describedAnew(ctx context.Context, err error) bool {
+	var e *doubtError
+	if !errors.As(err, &e) || neverRetried(err) {
+		return false
+	}
+	conn, cerr := e.db.Conn(ctx)
+	if cerr != nil {
+		return false
+	}
+	defer func() { _ = conn.Close() }()
+	changed := false
+	_ = conn.Raw(func(driverConn any) error {
+		changed = e.cache.lookAgain(ctx, paramDescriberOf(driverConn), e.doubted)
+		return nil
+	})
+	return changed
 }
 
 // hasInsertValues reports whether d is an INSERT whose value list the runtime can gate (a one-row VALUES
@@ -141,6 +264,7 @@ func describeParamTypes(ctx context.Context, d paramDescriber, cache *StmtCache,
 	)
 	for i := range ops {
 		op := &ops[i]
+		op.described = nil
 		if op.NoOp || !op.needsParamTypes() {
 			continue
 		}
@@ -149,8 +273,8 @@ func describeParamTypes(ctx context.Context, d paramDescriber, cache *StmtCache,
 		}
 		plain := op.plainSQL()
 		plains[i] = plain
-		if t, ok := cache.lookupParamTypes(plain); ok {
-			types[i] = t
+		if s := cache.lookupParamTypes(plain); s != nil {
+			types[i], op.described = s.types, s
 			continue
 		}
 		if seen == nil {
@@ -167,6 +291,7 @@ func describeParamTypes(ctx context.Context, d paramDescriber, cache *StmtCache,
 	if d == nil {
 		return nil, NotApplicable(FallbackServer, "the connection cannot describe the parameter types of a pipeline statement")
 	}
+	epoch := cache.paramTypesEpoch()
 	got, err := d.DescribeParams(ctx, miss)
 	if err == nil && len(got) != len(miss) {
 		err = fmt.Errorf("described %d statements, want %d", len(got), len(miss))
@@ -178,7 +303,7 @@ func describeParamTypes(ctx context.Context, d paramDescriber, cache *StmtCache,
 		cache.wireDescribes.Add(1)
 	}
 	for i, plain := range miss {
-		cache.storeParamTypes(plain, got[i])
+		cache.storeParamTypes(epoch, plain, got[i])
 	}
 	for i := range ops {
 		if types[i] == nil && plains[i] != "" {
