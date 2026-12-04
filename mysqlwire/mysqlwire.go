@@ -512,6 +512,9 @@ func (c *conn) exec(ctx context.Context, txOpts *sql.TxOptions, ops []rt.Pipelin
 
 // send runs the batch and delivers the answers.
 func (c *conn) send(ctx context.Context, b *rt.MySQLBatch, ops []rt.PipelineOp) error {
+	if err := ctx.Err(); err != nil {
+		return err // nothing sent: a context that ends from here on leaves the outcome unknown
+	}
 	rows, err := c.qc.QueryContext(ctx, b.SQL, nil)
 	if errors.Is(err, driver.ErrBadConn) {
 		return err // the driver sent nothing (see userConn.ExecTxPipeline)
@@ -637,7 +640,7 @@ func (c *conn) fail(ctx context.Context, b *rt.MySQLBatch, ops []rt.PipelineOp, 
 		// Transport, protocol or context error. The COMMIT may already have been processed, so the outcome
 		// is unknown: report it as a commit-time failure (never retried). A scan error of a result the batch
 		// returned never gets here (see send).
-		return &runtime.CommitError{Err: err}
+		return &rt.CommitError{Err: err}
 	}
 	// A statement failed (the server stopped the batch there). Roll the transaction back and ask which
 	// operation it was: the only extra round-trip, and only on this error path.
@@ -645,10 +648,11 @@ func (c *conn) fail(ctx context.Context, b *rt.MySQLBatch, ops []rt.PipelineOp, 
 	switch {
 	case !known:
 		// The transaction may still be open: closing the companion rolls it back (a new one replaces it).
+		// Nothing says the failed statement was not the COMMIT, so the server's code decides.
 		_ = c.Close()
-		return err
+		return &rt.CommitError{Err: err}
 	case p == b.CommitPos():
-		return &runtime.CommitError{Err: err}
+		return &rt.CommitError{Err: err}
 	case p >= 0 && p < len(ops):
 		ops[p].Err = err
 	}

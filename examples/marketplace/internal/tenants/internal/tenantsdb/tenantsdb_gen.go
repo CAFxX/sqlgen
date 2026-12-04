@@ -1705,6 +1705,7 @@ func (q *Queries) GrantPermissions(ctx context.Context, tenantID int64, grants [
 		txCache = rt.NewTxStmtCache(autoTx)
 		defer func() { _ = txCache.Close() }()
 	}
+	defer rt.BeginParts(q.txCache, firstChunk < totalRows).End()
 	var batchRes rt.BatchExecResult
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
@@ -1736,7 +1737,7 @@ func (q *Queries) GrantPermissions(ctx context.Context, tenantID int64, grants [
 		offset += chunkSize
 	}
 	if autoTx != nil {
-		if err := autoTx.Commit(); err != nil {
+		if err := rt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}

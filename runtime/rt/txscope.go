@@ -68,9 +68,121 @@ type txScope struct {
 	managed bool // InTx began the transaction and commits it: a failed pipeline dooms it (set before use)
 	expires bool // the TxStmtCache that InTx made for a runtime.Tx refuses all work once InTx ended
 
+	gate  gate         // admits statements, pipeline runs and joined scopes into this level of the transaction
+	parts atomic.Int32 // operations of several statements under way (Parts)
+
 	mu  sync.Mutex
 	own []error // transient errors sqlgen's statements returned in this transaction, oldest first
 }
+
+// gate admits work into one level of a transaction and lets the level be closed: from then on it admits
+// nothing, and whoever closed it waits for the work it had admitted before it looks at what that work did.
+// state counts the admitted work in units of gateWork, above the two flags.
+type gate struct {
+	state   atomic.Int64
+	drained atomic.Pointer[chan struct{}] // made by a close that has to wait
+}
+
+const (
+	gateClosed   int64 = 1 << iota // nothing more is admitted
+	gateOrphaned                   // the registry let go of the scope while work was in it: the last to leave collects it
+	gateWork                       // one admitted unit of work
+)
+
+// enter admits one unit of work, unless s is closed. An admitted unit ends with leave.
+func (s *txScope) enter() bool {
+	for {
+		n := s.gate.state.Load()
+		if n&gateClosed != 0 {
+			return false
+		}
+		if s.gate.state.CompareAndSwap(n, n+gateWork) {
+			return true
+		}
+	}
+}
+
+// leave ends a unit of work enter admitted to s, the scope of tx.
+func (s *txScope) leave(tx *sql.Tx) {
+	if n := s.gate.state.Add(-gateWork); n != 0 && n < gateWork {
+		s.idle(tx, n)
+	}
+}
+
+// idle is leave of the last unit of a scope that is closed or orphaned (flags).
+func (s *txScope) idle(tx *sql.Tx, flags int64) {
+	if flags&gateClosed != 0 {
+		if ch := s.gate.drained.Load(); ch != nil {
+			*ch <- struct{}{} // never blocks: a closed scope empties once, and the channel holds one
+		}
+	}
+	if flags&gateOrphaned != 0 {
+		collectScope(tx, s)
+	}
+}
+
+// close closes s and waits until the work it had admitted has left. It gives up, and reports why, when ctx
+// ends first: the transaction must then be rolled back, since that work may still fail. An operation of several
+// statements still under way (Parts) is not waited for: it dooms s.
+func (s *txScope) close(ctx context.Context) error {
+	defer s.doomPartial()
+	if s.gate.state.Or(gateClosed) < gateWork {
+		return nil
+	}
+	ch := make(chan struct{}, 1)
+	s.gate.drained.Store(&ch) // before the next look at the count, so that the last to leave sees one of the two
+	for s.gate.state.Load() >= gateWork {
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return fmt.Errorf("sqlgen: the context ended while work was still running in the transaction: %w", ctx.Err())
+		}
+	}
+	return nil
+}
+
+// doomPartial dooms s, which is closed, if an operation of several statements is under way in it. One that
+// ended meanwhile did so after s was closed or before: End dooms in the first case, and it ran as far as it
+// ever will before the callback returned in the second.
+func (s *txScope) doomPartial() {
+	if s.parts.Load() > 0 {
+		s.fail(errOutlived, false)
+	}
+}
+
+// Parts guards an operation that sqlgen runs as several statements (a chunked statement, a Stream) in a
+// transaction it does not end itself, from before the first to after the last: a transaction whose InTx callback
+// returns while one is under way may hold only some of them, and is rolled back. Unlike a statement or a run it
+// is not waited for: what it has left to do is refused anyway, and it may be an iterator nobody advances any
+// more. Used by generated code.
+type Parts struct{ s *txScope }
+
+// BeginParts guards an operation on tc that takes more than one statement (several). With no transaction (a
+// nil tc) there is nothing to guard.
+func BeginParts(tc *TxStmtCache, several bool) Parts {
+	if tc == nil || !several {
+		return Parts{}
+	}
+	tc.scope.parts.Add(1) // before the first statement is admitted: a close that misses this refuses that one
+	return Parts{tc.scope}
+}
+
+// End ends the operation, however it went.
+func (p Parts) End() {
+	if p.s == nil {
+		return
+	}
+	if p.s.closed() {
+		p.s.fail(errOutlived, false) // before the count drops: close looks at the count, then at the failure
+	}
+	p.s.parts.Add(-1)
+}
+
+// closed reports whether s admits nothing more.
+func (s *txScope) closed() bool { return s.gate.state.Load()&gateClosed != 0 }
+
+// busy reports whether s has admitted work that has not left.
+func (s *txScope) busy() bool { return s.gate.state.Load() >= gateWork }
 
 // txScopes maps a transaction to its scope, so that views made separately on one *sql.Tx share it. The scope
 // of a runtime.DB's InTx is a field of its Tx and enters only if the *sql.Tx is asked for (TxSQL).
@@ -94,6 +206,7 @@ func acquireScope(tx *sql.Tx, fresh *txScope) *txScope {
 		txScopes.live[tx] = s
 	}
 	s.refs++
+	s.gate.state.And(^gateOrphaned) // in use again
 	return s
 }
 
@@ -113,6 +226,25 @@ func releaseScope(tx *sql.Tx, s *txScope) {
 	if s.refs--; s.refs > 0 {
 		return
 	}
+	// Work still in the scope (a view closed under it) may yet find the transaction aborted: every view must
+	// keep sharing the scope until it has left.
+	if s.gate.state.Or(gateOrphaned) >= gateWork {
+		return
+	}
+	dropScope(tx, s)
+}
+
+// collectScope drops the orphaned scope s of tx once its last unit of work has left, unless it is in use again.
+func collectScope(tx *sql.Tx, s *txScope) {
+	txScopes.mu.Lock()
+	defer txScopes.mu.Unlock()
+	if s.refs == 0 && !s.busy() && txScopes.live[tx] == s {
+		dropScope(tx, s)
+	}
+}
+
+// dropScope forgets s, the scope of tx that nothing refers to, keeping its failure. txScopes.mu is held.
+func dropScope(tx *sql.Tx, s *txScope) {
 	delete(txScopes.live, tx)
 	if f := s.failure.Load(); f != nil {
 		key := weak.Make(tx)
@@ -139,6 +271,45 @@ func (tc *TxStmtCache) refusal() error {
 	}
 	if f := tc.scope.failure.Load(); f != nil {
 		return f
+	}
+	return nil
+}
+
+// enter admits one unit of work (a pipeline run) into tc's transaction, whether or not it can only be rolled
+// back: refused once the transaction's callback returned or the runtime.Tx expired. The unit ends with leave.
+func (tc *TxStmtCache) enter() error {
+	if tc.expired.Load() || tc.scope != nil && !tc.scope.enter() {
+		return errTxExpired
+	}
+	return nil
+}
+
+// admit is enter for work that a transaction which can only be rolled back refuses too: a statement, a joined
+// scope.
+func (tc *TxStmtCache) admit() error {
+	if err := tc.enter(); err != nil {
+		return err
+	}
+	if err := tc.refusal(); err != nil {
+		tc.leave()
+		return err
+	}
+	return nil
+}
+
+// leave ends a unit of work that enter or admit let in.
+func (tc *TxStmtCache) leave() {
+	if tc.scope != nil {
+		tc.scope.leave(tc.tx)
+	}
+}
+
+// doomed returns the failure that made tc's transaction rollback-only, nil while there is none.
+func (tc *TxStmtCache) doomed() error {
+	if tc.scope != nil {
+		if f := tc.scope.failure.Load(); f != nil {
+			return f
+		}
 	}
 	return nil
 }
@@ -397,16 +568,21 @@ func transientDatabaseCode(err error) bool {
 			return true
 		}
 		cd, ok := e.(interface{ Code() int })
-		if !ok {
+		if !ok || !isModernSQLite(e) {
 			return false
 		}
-		t := reflect.TypeOf(e)
-		if t.Kind() == reflect.Pointer {
-			t = t.Elem()
-		}
 		low := cd.Code() & 0xFF
-		return t.PkgPath() == "modernc.org/sqlite" && (low == 5 || low == 6)
+		return low == 5 || low == 6
 	})
+}
+
+// isModernSQLite reports whether e is an error of modernc.org/sqlite.
+func isModernSQLite(e error) bool {
+	t := reflect.TypeOf(e)
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	return t.PkgPath() == "modernc.org/sqlite"
 }
 
 // retryableAttempt reports whether a transaction attempt that ended with err may be run again. Only the
@@ -444,12 +620,20 @@ func (tc *TxStmtCache) pipelineFailed(err error) {
 	tc.scope.fail(err, false)
 }
 
+// errOutlived dooms a transaction in which a joined scope, or an operation of several statements (Parts), was
+// still under way when the transaction's callback returned: what it had left to do is refused, so its partial
+// work must not be committed.
+var errOutlived = fmt.Errorf("sqlgen: a joined transaction scope or a multi-statement operation was still running when the transaction's callback returned: %w", sql.ErrTxDone)
+
 // runJoined runs fn as a scope that joins tc's transaction. A failure (an error or a panic) makes the whole
 // transaction rollback-only: the scope has no savepoint, so its partial writes cannot be undone on their own.
-func (tc *TxStmtCache) runJoined(fn func() error) (err error) {
-	if err := tc.refusal(); err != nil {
+// The transaction waits for it before it ends. whole says that fn's work is one pipeline run, which still
+// runs in full when the transaction's callback has returned meanwhile; otherwise that dooms the transaction.
+func (tc *TxStmtCache) runJoined(whole bool, fn func() error) (err error) {
+	if err := tc.admit(); err != nil {
 		return err
 	}
+	defer tc.leave() // after the failure below is recorded
 	returned := false
 	defer func() {
 		if returned {
@@ -475,5 +659,8 @@ func (tc *TxStmtCache) runJoined(fn func() error) (err error) {
 		tc.scope.fail(err, false)
 		return err
 	}
-	return tc.refusal() // fn swallowed what doomed the transaction
+	if !whole && tc.scope.closed() {
+		tc.scope.fail(errOutlived, false)
+	}
+	return tc.doomed() // fn swallowed what doomed the transaction
 }

@@ -284,8 +284,7 @@ func TestRealEngineWireRetriesAnErrorRaisedAtCommit(t *testing.T) {
 		// without retries the caller sees the server's error, unwrapped
 		err := q.PipelineTx(ctx, nil, func(p *pgq.Pipeline) error { p.InsertItem(100, 1, "x", 0, "x"); return nil })
 		var pgErr *pgconn.PgError
-		var ce *runtime.CommitError
-		if !errors.As(err, &pgErr) || pgErr.Code != "40001" || errors.As(err, &ce) || !rt.IsRetryableTxError(err, false) {
+		if !errors.As(err, &pgErr) || pgErr.Code != "40001" || errors.Is(err, runtime.ErrCommitOutcomeUnknown) || !rt.IsRetryableTxError(err, false) {
 			t.Fatalf("err = %v", err)
 		}
 		// with retries it takes one more failing attempt, then succeeds

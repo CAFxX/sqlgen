@@ -483,6 +483,7 @@ func (q *Queries) UpsertBrands(ctx context.Context, tenantID int64, brands []Bra
 		txCache = rt.NewTxStmtCache(autoTx)
 		defer func() { _ = txCache.Close() }()
 	}
+	defer rt.BeginParts(q.txCache, firstChunk < totalRows).End()
 	var batchRes rt.BatchExecResult
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
@@ -514,7 +515,7 @@ func (q *Queries) UpsertBrands(ctx context.Context, tenantID int64, brands []Bra
 		offset += chunkSize
 	}
 	if autoTx != nil {
-		if err := autoTx.Commit(); err != nil {
+		if err := rt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}
@@ -798,6 +799,7 @@ func (q *Queries) UpsertCategories(ctx context.Context, tenantID int64, categori
 		txCache = rt.NewTxStmtCache(autoTx)
 		defer func() { _ = txCache.Close() }()
 	}
+	defer rt.BeginParts(q.txCache, firstChunk < totalRows).End()
 	var batchRes rt.BatchExecResult
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
@@ -829,7 +831,7 @@ func (q *Queries) UpsertCategories(ctx context.Context, tenantID int64, categori
 		offset += chunkSize
 	}
 	if autoTx != nil {
-		if err := autoTx.Commit(); err != nil {
+		if err := rt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}
@@ -1769,6 +1771,7 @@ func (q *Queries) UpsertAttributeDefinitions(ctx context.Context, tenantID int64
 		txCache = rt.NewTxStmtCache(autoTx)
 		defer func() { _ = txCache.Close() }()
 	}
+	defer rt.BeginParts(q.txCache, firstChunk < totalRows).End()
 	var batchRes rt.BatchExecResult
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
@@ -1800,7 +1803,7 @@ func (q *Queries) UpsertAttributeDefinitions(ctx context.Context, tenantID int64
 		offset += chunkSize
 	}
 	if autoTx != nil {
-		if err := autoTx.Commit(); err != nil {
+		if err := rt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}
@@ -1906,6 +1909,7 @@ func (q *Queries) UpsertAttributeOptions(ctx context.Context, tenantID int64, op
 		txCache = rt.NewTxStmtCache(autoTx)
 		defer func() { _ = txCache.Close() }()
 	}
+	defer rt.BeginParts(q.txCache, firstChunk < totalRows).End()
 	var batchRes rt.BatchExecResult
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
@@ -1937,7 +1941,7 @@ func (q *Queries) UpsertAttributeOptions(ctx context.Context, tenantID int64, op
 		offset += chunkSize
 	}
 	if autoTx != nil {
-		if err := autoTx.Commit(); err != nil {
+		if err := rt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}
@@ -2451,6 +2455,7 @@ func (q *Queries) SetProductAttributes(ctx context.Context, tenantID int64, valu
 		txCache = rt.NewTxStmtCache(autoTx)
 		defer func() { _ = txCache.Close() }()
 	}
+	defer rt.BeginParts(q.txCache, firstChunk < totalRows).End()
 	var batchRes rt.BatchExecResult
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
@@ -2482,7 +2487,7 @@ func (q *Queries) SetProductAttributes(ctx context.Context, tenantID int64, valu
 		offset += chunkSize
 	}
 	if autoTx != nil {
-		if err := autoTx.Commit(); err != nil {
+		if err := rt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}
@@ -2868,7 +2873,7 @@ func (q *Queries) ImportProducts(ctx context.Context, tenantID int64, products [
 			_ = autoTx.Rollback()
 			return nil, err
 		}
-		if err := autoTx.Commit(); err != nil {
+		if err := rt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}
@@ -2903,6 +2908,7 @@ func (q *Queries) ImportProductsSeq(ctx context.Context, tenantID int64, product
 		var sqlRows *sql.Rows
 		var ms *rt.ManagedStmt
 		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer rt.BeginParts(q.txCache, firstChunk < totalRows).End()
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -3345,7 +3351,7 @@ func (q *Queries) ActivateProducts(ctx context.Context, tenantID int64, ids []in
 			_ = autoTx.Rollback()
 			return nil, err
 		}
-		if err := autoTx.Commit(); err != nil {
+		if err := rt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}
@@ -3377,6 +3383,7 @@ func (q *Queries) ActivateProductsSeq(ctx context.Context, tenantID int64, ids [
 		var sqlRows *sql.Rows
 		var ms *rt.ManagedStmt
 		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer rt.BeginParts(q.txCache, firstChunk < totalRows).End()
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -3475,6 +3482,7 @@ func (q *Queries) ActivateProductsStreamSeq(ctx context.Context, tenantID int64,
 			*bufPtr = chunk[:0]
 			chunkPool_int64.Put(bufPtr)
 		}()
+		defer rt.BeginParts(q.txCache, true).End()
 		flushChunk := func() bool {
 			if len(chunk) == 0 {
 				return true
@@ -3815,6 +3823,7 @@ func (q *Queries) ImportVariants(ctx context.Context, tenantID int64, variants [
 		txCache = rt.NewTxStmtCache(autoTx)
 		defer func() { _ = txCache.Close() }()
 	}
+	defer rt.BeginParts(q.txCache, firstChunk < totalRows).End()
 	var batchRes rt.BatchExecResult
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
@@ -3846,7 +3855,7 @@ func (q *Queries) ImportVariants(ctx context.Context, tenantID int64, variants [
 		offset += chunkSize
 	}
 	if autoTx != nil {
-		if err := autoTx.Commit(); err != nil {
+		if err := rt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}
@@ -4152,6 +4161,7 @@ func (q *Queries) ImportImages(ctx context.Context, tenantID int64, images []Ima
 		txCache = rt.NewTxStmtCache(autoTx)
 		defer func() { _ = txCache.Close() }()
 	}
+	defer rt.BeginParts(q.txCache, firstChunk < totalRows).End()
 	var batchRes rt.BatchExecResult
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
@@ -4183,7 +4193,7 @@ func (q *Queries) ImportImages(ctx context.Context, tenantID int64, images []Ima
 		offset += chunkSize
 	}
 	if autoTx != nil {
-		if err := autoTx.Commit(); err != nil {
+		if err := rt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}
@@ -4864,6 +4874,7 @@ func (q *Queries) ImportRelations(ctx context.Context, tenantID int64, relations
 		txCache = rt.NewTxStmtCache(autoTx)
 		defer func() { _ = txCache.Close() }()
 	}
+	defer rt.BeginParts(q.txCache, firstChunk < totalRows).End()
 	var batchRes rt.BatchExecResult
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
@@ -4895,7 +4906,7 @@ func (q *Queries) ImportRelations(ctx context.Context, tenantID int64, relations
 		offset += chunkSize
 	}
 	if autoTx != nil {
-		if err := autoTx.Commit(); err != nil {
+		if err := rt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}
@@ -5053,7 +5064,7 @@ func (q *Queries) RelatedProducts(ctx context.Context, productID int64, tenantID
 			_ = autoTx.Rollback()
 			return nil, err
 		}
-		if err := autoTx.Commit(); err != nil {
+		if err := rt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}
@@ -5084,6 +5095,7 @@ func (q *Queries) RelatedProductsSeq(ctx context.Context, productID int64, tenan
 		var sqlRows *sql.Rows
 		var ms *rt.ManagedStmt
 		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer rt.BeginParts(q.txCache, firstChunk < totalRows).End()
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -5334,7 +5346,7 @@ func (q *Queries) ProductNeighbourhood(ctx context.Context, rootID int64, tenant
 			_ = autoTx.Rollback()
 			return nil, err
 		}
-		if err := autoTx.Commit(); err != nil {
+		if err := rt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}
@@ -5371,6 +5383,7 @@ func (q *Queries) ProductNeighbourhoodSeq(ctx context.Context, rootID int64, ten
 		var sqlRows *sql.Rows
 		var ms *rt.ManagedStmt
 		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer rt.BeginParts(q.txCache, firstChunk < totalRows).End()
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {

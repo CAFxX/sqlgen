@@ -14,6 +14,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"reflect"
 	"sync/atomic"
 )
 
@@ -147,13 +148,36 @@ type Tx struct {
 }
 
 // JoinTx is runtime.DB's Join: the scope of tx, a transaction the caller began, shared with every other view
-// of it. It panics on a nil tx.
+// of it. It panics on a nil tx, and on one begun on another *sql.DB than d's.
 func JoinTx(d *DB, tx *sql.Tx) Tx {
 	d.check()
 	if tx == nil {
 		panic("sqlgen: Join of a nil *sql.Tx")
 	}
+	if foreignTx(d.db, tx) {
+		panic("sqlgen: Join of a *sql.Tx begun on another *sql.DB than the handle's: begin it on the *sql.DB given to runtime.Open")
+	}
 	return Tx{db: d.db, cache: d.cache, tc: NewTxStmtCache(tx), joined: true}
+}
+
+// txOwner is the index in database/sql's Tx of the *sql.DB it was begun on, -1 should a Go release no longer
+// have it there (TestJoinRefusesAForeignTx fails then). database/sql has no way to ask.
+var txOwner = func() int {
+	f, ok := reflect.TypeFor[sql.Tx]().FieldByName("db")
+	if !ok || len(f.Index) != 1 || f.Type != reflect.TypeFor[*sql.DB]() {
+		return -1
+	}
+	return f.Index[0]
+}()
+
+// foreignTx reports whether tx is known to have been begun on another *sql.DB than db. Preparing db's
+// statements on such a transaction fails, but only for those promoted to prepared ones, after warm-up.
+func foreignTx(db *sql.DB, tx *sql.Tx) bool {
+	if txOwner < 0 {
+		return false
+	}
+	owner := reflect.ValueOf(tx).Elem().Field(txOwner).Pointer() // reading an unexported field is allowed
+	return owner != 0 && owner != reflect.ValueOf(db).Pointer()
 }
 
 func (t *Tx) check() {
@@ -167,17 +191,19 @@ func (t *Tx) target() Target {
 	return Target{DB: t.db, Cache: t.cache, TxCache: t.tc}
 }
 
-// errTxExpired is what a runtime.Tx refuses work with once its InTx attempt ended or it was closed.
-var errTxExpired = fmt.Errorf("sqlgen: the *runtime.Tx can no longer be used (its InTx ended, or it was closed): %w", sql.ErrTxDone)
+// errTxExpired is what a transaction's scope refuses work with once the callback of the InTx that manages it
+// returned, and a runtime.Tx once it was closed.
+var errTxExpired = fmt.Errorf("sqlgen: the transaction can no longer be used (its InTx callback returned, or the *runtime.Tx was closed): %w", sql.ErrTxDone)
 
 // TxRun is runtime.Tx's Run: build queues operations on a pipeline that then runs inside the transaction.
 // It is a flush like any other for the scope (Pipeline.Flush): in a transaction InTx manages, a run that
 // fails, or that build leaves by panicking, makes it rollback-only.
 func TxRun(ctx context.Context, t *Tx, build func(*Pipeline)) (err error) {
 	t.check()
-	if t.tc.expired.Load() {
-		return errTxExpired
+	if err := t.tc.enter(); err != nil {
+		return err
 	}
+	defer t.tc.leave() // after a failure of the run is recorded
 	p := NewPipeline(ctx, t.db, t.cache, t.tc, true, 0)
 	returned := false
 	defer func() {
@@ -187,10 +213,10 @@ func TxRun(ctx context.Context, t *Tx, build func(*Pipeline)) (err error) {
 		}
 	}()
 	build(p)
-	err = p.Flush()
+	err = p.flush()
 	returned = true
 	if err == nil {
-		err = t.tc.refusal() // nothing was queued, or build swallowed what doomed the transaction
+		err = t.tc.doomed() // nothing was queued, or build swallowed what doomed the transaction
 	}
 	return err
 }

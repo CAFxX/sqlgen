@@ -406,6 +406,7 @@ func (q *Queries) InsertItems(ctx context.Context, rows []NewItem) (sql.Result, 
 		txCache = rt.NewTxStmtCache(autoTx)
 		defer func() { _ = txCache.Close() }()
 	}
+	defer rt.BeginParts(q.txCache, firstChunk < totalRows).End()
 	var batchRes rt.BatchExecResult
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
@@ -448,7 +449,7 @@ func (q *Queries) InsertItems(ctx context.Context, rows []NewItem) (sql.Result, 
 		offset += chunkSize
 	}
 	if autoTx != nil {
-		if err := autoTx.Commit(); err != nil {
+		if err := rt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}
@@ -495,6 +496,7 @@ func (q *Queries) InsertItemsStream(ctx context.Context, seq iter.Seq2[NewItem, 
 		newItemChunkPool.Put(bufPtr)
 	}()
 	var batchRes rt.BatchExecResult
+	defer rt.BeginParts(q.txCache, true).End()
 	flushChunk := func() error {
 		if len(chunk) == 0 {
 			return nil
@@ -1220,7 +1222,7 @@ func (q *Queries) ItemsByIDs(ctx context.Context, ids []int64, selectCols ...Ite
 			_ = autoTx.Rollback()
 			return nil, err
 		}
-		if err := autoTx.Commit(); err != nil {
+		if err := rt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}
@@ -1260,6 +1262,7 @@ func (q *Queries) ItemsByIDsSeq(ctx context.Context, ids []int64, selectCols ...
 		var sqlRows *sql.Rows
 		var ms *rt.ManagedStmt
 		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer rt.BeginParts(q.txCache, firstChunk < totalRows).End()
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -2640,6 +2643,7 @@ func (q *Queries) AddScore(ctx context.Context, delta int64, ids []int64, orgID 
 		txCache = rt.NewTxStmtCache(autoTx)
 		defer func() { _ = txCache.Close() }()
 	}
+	defer rt.BeginParts(q.txCache, firstChunk < totalRows).End()
 	var batchRes rt.BatchExecResult
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
@@ -2680,7 +2684,7 @@ func (q *Queries) AddScore(ctx context.Context, delta int64, ids []int64, orgID 
 		offset += chunkSize
 	}
 	if autoTx != nil {
-		if err := autoTx.Commit(); err != nil {
+		if err := rt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}
@@ -2727,6 +2731,7 @@ func (q *Queries) AddScoreStream(ctx context.Context, delta int64, seq iter.Seq2
 		chunkPool_int64.Put(bufPtr)
 	}()
 	var batchRes rt.BatchExecResult
+	defer rt.BeginParts(q.txCache, true).End()
 	flushChunk := func() error {
 		if len(chunk) == 0 {
 			return nil
@@ -2918,6 +2923,7 @@ func (q *Queries) DeleteItems(ctx context.Context, ids []int64) (sql.Result, err
 		txCache = rt.NewTxStmtCache(autoTx)
 		defer func() { _ = txCache.Close() }()
 	}
+	defer rt.BeginParts(q.txCache, firstChunk < totalRows).End()
 	var batchRes rt.BatchExecResult
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
@@ -2956,7 +2962,7 @@ func (q *Queries) DeleteItems(ctx context.Context, ids []int64) (sql.Result, err
 		offset += chunkSize
 	}
 	if autoTx != nil {
-		if err := autoTx.Commit(); err != nil {
+		if err := rt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}
@@ -3001,6 +3007,7 @@ func (q *Queries) DeleteItemsStream(ctx context.Context, seq iter.Seq2[int64, er
 		chunkPool_int64.Put(bufPtr)
 	}()
 	var batchRes rt.BatchExecResult
+	defer rt.BeginParts(q.txCache, true).End()
 	flushChunk := func() error {
 		if len(chunk) == 0 {
 			return nil
@@ -3959,7 +3966,7 @@ func (q *Queries) UpsertItemsReturning(ctx context.Context, rows []NewItem, sele
 			_ = autoTx.Rollback()
 			return nil, err
 		}
-		if err := autoTx.Commit(); err != nil {
+		if err := rt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}
@@ -3994,6 +4001,7 @@ func (q *Queries) UpsertItemsReturningSeq(ctx context.Context, rows []NewItem, s
 		var sqlRows *sql.Rows
 		var ms *rt.ManagedStmt
 		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer rt.BeginParts(q.txCache, firstChunk < totalRows).End()
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -4097,6 +4105,7 @@ func (q *Queries) UpsertItemsReturningStreamSeq(ctx context.Context, seq iter.Se
 			*bufPtr = chunk[:0]
 			newItemChunkPool.Put(bufPtr)
 		}()
+		defer rt.BeginParts(q.txCache, true).End()
 		flushChunk := func() bool {
 			if len(chunk) == 0 {
 				return true
@@ -4275,7 +4284,7 @@ func (q *Queries) BumpScoresReturning(ctx context.Context, delta int64, ids []in
 			_ = autoTx.Rollback()
 			return nil, err
 		}
-		if err := autoTx.Commit(); err != nil {
+		if err := rt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}
@@ -4312,6 +4321,7 @@ func (q *Queries) BumpScoresReturningSeq(ctx context.Context, delta int64, ids [
 		var sqlRows *sql.Rows
 		var ms *rt.ManagedStmt
 		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer rt.BeginParts(q.txCache, firstChunk < totalRows).End()
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -4411,6 +4421,7 @@ func (q *Queries) BumpScoresReturningStreamSeq(ctx context.Context, delta int64,
 			*bufPtr = chunk[:0]
 			chunkPool_int64.Put(bufPtr)
 		}()
+		defer rt.BeginParts(q.txCache, true).End()
 		flushChunk := func() bool {
 			if len(chunk) == 0 {
 				return true
@@ -4621,7 +4632,7 @@ func (q *Queries) DeleteReturning(ctx context.Context, ids []int64, selectCols .
 			_ = autoTx.Rollback()
 			return nil, err
 		}
-		if err := autoTx.Commit(); err != nil {
+		if err := rt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}
@@ -4657,6 +4668,7 @@ func (q *Queries) DeleteReturningSeq(ctx context.Context, ids []int64, selectCol
 		var sqlRows *sql.Rows
 		var ms *rt.ManagedStmt
 		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer rt.BeginParts(q.txCache, firstChunk < totalRows).End()
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -4754,6 +4766,7 @@ func (q *Queries) DeleteReturningStreamSeq(ctx context.Context, seq iter.Seq2[in
 			*bufPtr = chunk[:0]
 			chunkPool_int64.Put(bufPtr)
 		}()
+		defer rt.BeginParts(q.txCache, true).End()
 		flushChunk := func() bool {
 			if len(chunk) == 0 {
 				return true
@@ -5061,7 +5074,7 @@ func (q *Queries) NamesByIDs(ctx context.Context, ids []int64) ([]string, error)
 			_ = autoTx.Rollback()
 			return nil, err
 		}
-		if err := autoTx.Commit(); err != nil {
+		if err := rt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}
@@ -5096,6 +5109,7 @@ func (q *Queries) NamesByIDsSeq(ctx context.Context, ids []int64) iter.Seq2[stri
 		var sqlRows *sql.Rows
 		var ms *rt.ManagedStmt
 		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer rt.BeginParts(q.txCache, firstChunk < totalRows).End()
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -7404,7 +7418,7 @@ func (q *Queries) InsertedIDs(ctx context.Context, rows []NewItem) ([]int64, err
 			_ = autoTx.Rollback()
 			return nil, err
 		}
-		if err := autoTx.Commit(); err != nil {
+		if err := rt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}
@@ -7434,6 +7448,7 @@ func (q *Queries) InsertedIDsSeq(ctx context.Context, rows []NewItem) iter.Seq2[
 		var sqlRows *sql.Rows
 		var ms *rt.ManagedStmt
 		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer rt.BeginParts(q.txCache, firstChunk < totalRows).End()
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -7536,6 +7551,7 @@ func (q *Queries) InsertedIDsStreamSeq(ctx context.Context, seq iter.Seq2[NewIte
 			*bufPtr = chunk[:0]
 			newItemChunkPool.Put(bufPtr)
 		}()
+		defer rt.BeginParts(q.txCache, true).End()
 		flushChunk := func() bool {
 			if len(chunk) == 0 {
 				return true
@@ -7660,6 +7676,7 @@ func (q *Queries) ApplyDeltas(ctx context.Context, rows []ScoreDelta) (sql.Resul
 		txCache = rt.NewTxStmtCache(autoTx)
 		defer func() { _ = txCache.Close() }()
 	}
+	defer rt.BeginParts(q.txCache, firstChunk < totalRows).End()
 	var batchRes rt.BatchExecResult
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
@@ -7699,7 +7716,7 @@ func (q *Queries) ApplyDeltas(ctx context.Context, rows []ScoreDelta) (sql.Resul
 		offset += chunkSize
 	}
 	if autoTx != nil {
-		if err := autoTx.Commit(); err != nil {
+		if err := rt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}
@@ -7744,6 +7761,7 @@ func (q *Queries) ApplyDeltasStream(ctx context.Context, seq iter.Seq2[ScoreDelt
 		scoreDeltaChunkPool.Put(bufPtr)
 	}()
 	var batchRes rt.BatchExecResult
+	defer rt.BeginParts(q.txCache, true).End()
 	flushChunk := func() error {
 		if len(chunk) == 0 {
 			return nil

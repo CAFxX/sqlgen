@@ -19,7 +19,7 @@ import (
 )
 
 // Errors matched with errors.Is. The errors that carry details (AssertionError, ArgError,
-// CollectionTooLargeError, CommitError, PipelineRanError) are matched with errors.As and unwrap to their
+// CollectionTooLargeError, PipelineRanError) are matched with errors.As and unwrap to their
 // sentinel.
 var (
 	// ErrEmptySliceParam is matched (errors.Is) by the error of an active 1D slice or tuple-slice parameter of
@@ -65,9 +65,17 @@ var (
 	// whose own transaction COMMITTED, as the server confirmed, while the result of one of its operations
 	// could not be read into Go afterwards (a scan or decoding error: the batch's answers are read once it
 	// is complete). Everything the pipeline wrote is durable; the error also wraps the read error, it is not
-	// a *CommitError (the outcome is known) and it is never retried. The sequential path reads each result
+	// ErrCommitOutcomeUnknown (the outcome is known) and it is never retried. The sequential path reads each result
 	// before its COMMIT, so the same failure there rolls the transaction back (DOCS, Known divergences).
 	ErrCommittedResultUnreadable = rt.ErrCommittedResultUnreadable
+	// ErrCommitOutcomeUnknown is matched (errors.Is) by the error of a COMMIT that sqlgen sent and that may or
+	// may not have happened: the connection broke, the context ended while the commit was under way, or the
+	// server answered with an error that does not prove a rollback. It is returned by every transaction sqlgen
+	// commits itself (InTx, PipelineTx, a pipeline outside any transaction, the transaction of a statement run
+	// in several chunks), on every path, and such a failure is never retried: find out what happened (an
+	// idempotency key, a read) before running the work again. The error unwraps to its cause, so errors.Is and
+	// errors.As reach the driver's error. A COMMIT that failed without this mark committed nothing.
+	ErrCommitOutcomeUnknown = rt.ErrCommitOutcomeUnknown
 	// ErrTxRollbackOnly is matched (errors.Is) by every *TxFailedError: the transaction can only be rolled
 	// back, because the database aborted it, a joined InTx or PipelineTx failed, or a pipeline failed in a
 	// transaction InTx manages. sqlgen sends nothing more in it and does not commit it.
@@ -104,10 +112,6 @@ type ArgError = rt.ArgError
 // see WithMaxBatchParams); errors.Is(err, ErrCollectionTooLarge) is true for it. Its fields are
 // Statement, Items, Limit and Pipeline.
 type CollectionTooLargeError = rt.CollectionTooLargeError
-
-// CommitError wraps an error returned by the COMMIT of a single-round-trip transaction. It unwraps to the
-// driver error (its field Err), so errors.As and errors.Is keep working.
-type CommitError = rt.CommitError
 
 // TxFailedError is the error of a transaction that can only be rolled back: every sqlgen statement refused
 // in it returns it, and so does the InTx that would otherwise have committed. Aborted says that the database

@@ -927,6 +927,7 @@ func (q *Queries) DeleteIDs(ctx context.Context, ids []int64) (sql.Result, error
 		txCache = rt.NewTxStmtCache(autoTx)
 		defer func() { _ = txCache.Close() }()
 	}
+	defer rt.BeginParts(q.txCache, firstChunk < totalRows).End()
 	var batchRes rt.BatchExecResult
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
@@ -958,7 +959,7 @@ func (q *Queries) DeleteIDs(ctx context.Context, ids []int64) (sql.Result, error
 		offset += chunkSize
 	}
 	if autoTx != nil {
-		if err := autoTx.Commit(); err != nil {
+		if err := rt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}
@@ -1097,7 +1098,7 @@ func (q *Queries) InsRows(ctx context.Context, rows []NewA) ([]IDRow, error) {
 			_ = autoTx.Rollback()
 			return nil, err
 		}
-		if err := autoTx.Commit(); err != nil {
+		if err := rt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}
@@ -1126,6 +1127,7 @@ func (q *Queries) InsRowsSeq(ctx context.Context, rows []NewA) iter.Seq2[IDRow, 
 		var sqlRows *sql.Rows
 		var ms *rt.ManagedStmt
 		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer rt.BeginParts(q.txCache, firstChunk < totalRows).End()
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -1484,7 +1486,7 @@ func (q *Queries) InsOrdered(ctx context.Context, rows []NewA, selectCols ...Ins
 			_ = autoTx.Rollback()
 			return nil, err
 		}
-		if err := autoTx.Commit(); err != nil {
+		if err := rt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}
@@ -1518,6 +1520,7 @@ func (q *Queries) InsOrderedSeq(ctx context.Context, rows []NewA, selectCols ...
 		var sqlRows *sql.Rows
 		var ms *rt.ManagedStmt
 		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer rt.BeginParts(q.txCache, firstChunk < totalRows).End()
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -1741,7 +1744,7 @@ func (q *Queries) InsFiltered(ctx context.Context, rows []NewA, opts ...InsFilte
 			_ = autoTx.Rollback()
 			return nil, err
 		}
-		if err := autoTx.Commit(); err != nil {
+		if err := rt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}
@@ -1774,6 +1777,7 @@ func (q *Queries) InsFilteredSeq(ctx context.Context, rows []NewA, opts ...InsFi
 		var sqlRows *sql.Rows
 		var ms *rt.ManagedStmt
 		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer rt.BeginParts(q.txCache, firstChunk < totalRows).End()
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {

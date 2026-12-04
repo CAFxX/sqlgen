@@ -579,9 +579,8 @@ func TestServerErrorMidBatchRollsBackAndIsAttributed(t *testing.T) {
 			if !errors.As(err, &me) || me.Number != 1062 {
 				t.Fatalf("withGuard=%v: err = %v, want *mysql.MySQLError 1062", withGuard, err)
 			}
-			var ce *runtime.CommitError
-			if errors.As(err, &ce) {
-				t.Fatalf("the CommitError marker leaked: %v", err)
+			if errors.Is(err, runtime.ErrCommitOutcomeUnknown) {
+				t.Fatalf("a failed statement precedes the COMMIT: err = %v", err)
 			}
 			_ = failing
 			sameRows(t, k.rows(t, plain), orig)
@@ -1040,8 +1039,8 @@ func (c cutConn) Write(p []byte) (int, error) {
 }
 
 // A transport error in a transaction of our own leaves the outcome unknown (the COMMIT may have been
-// processed): the driver reports a *runtime.CommitError (RunPipelineTx unwraps it before the caller sees
-// it, so this is tested on the connection). A batch the server did not receive whole changes nothing; one it
+// processed): the driver reports a *rt.CommitError (the runtime turns it into ErrCommitOutcomeUnknown, so
+// this is tested on the connection). A batch the server did not receive whole changes nothing; one it
 // did receive it goes on to run, usually up to and including the COMMIT, but never partly.
 func TestTransportErrorInOwnTransactionIsACommitError(t *testing.T) {
 	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
@@ -1098,9 +1097,9 @@ func TestTransportErrorInOwnTransactionIsACommitError(t *testing.T) {
 				}
 				mode.Store(c.mode)
 				err = run(add(1, 1), add(1, 2))
-				var ce *runtime.CommitError
+				var ce *rt.CommitError
 				if !errors.As(err, &ce) {
-					t.Fatalf("err = %T %v, want *runtime.CommitError", err, err)
+					t.Fatalf("err = %T %v, want *rt.CommitError", err, err)
 				}
 				if mysqlNumber(err) != 0 {
 					t.Fatalf("a transport error is not a server error: %v", err)

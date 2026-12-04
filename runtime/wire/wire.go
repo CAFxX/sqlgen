@@ -49,8 +49,12 @@ type Pipeliner interface {
 // error the transaction must no longer be open on the connection (the implementation rolls it back, which
 // may cost one extra round-trip on this error path only) and the connection must be reusable or report
 // itself invalid so the pool discards it. An error raised by the COMMIT itself (for example a
-// serialization failure) must be wrapped in a *rt.CommitError so that retry classification can tell
-// that the failure happened while committing.
+// serialization failure), and any failure after which the COMMIT may have reached the server (a transport
+// or context error once the batch was sent, a server error that cannot be placed before the COMMIT), must be
+// wrapped in a *rt.CommitError: the runtime then reports it as runtime.ErrCommitOutcomeUnknown, and never
+// retries it, unless the wrapped error proves that nothing was committed. A statement's error, and a failure
+// before anything was sent, must not be wrapped. The same holds for a Pipeliner that begins and commits a
+// transaction of its own because the connection was in none.
 type TxPipeliner interface {
 	ExecTxPipeline(ctx context.Context, txOpts *sql.TxOptions, ops []rt.PipelineOp) error
 }

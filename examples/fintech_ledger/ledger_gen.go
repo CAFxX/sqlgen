@@ -1046,6 +1046,7 @@ func (q *Queries) UpsertAccountBalances(ctx context.Context, items []AccountSett
 		txCache = rt.NewTxStmtCache(autoTx)
 		defer func() { _ = txCache.Close() }()
 	}
+	defer rt.BeginParts(q.txCache, firstChunk < totalRows).End()
 	var batchRes rt.BatchExecResult
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
@@ -1087,7 +1088,7 @@ func (q *Queries) UpsertAccountBalances(ctx context.Context, items []AccountSett
 		offset += chunkSize
 	}
 	if autoTx != nil {
-		if err := autoTx.Commit(); err != nil {
+		if err := rt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}
@@ -1134,6 +1135,7 @@ func (q *Queries) UpsertAccountBalancesStream(ctx context.Context, seq iter.Seq2
 		accountSettlementChunkPool.Put(bufPtr)
 	}()
 	var batchRes rt.BatchExecResult
+	defer rt.BeginParts(q.txCache, true).End()
 	flushChunk := func() error {
 		if len(chunk) == 0 {
 			return nil

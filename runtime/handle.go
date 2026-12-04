@@ -44,7 +44,8 @@ func (d *DB) Close() error { return rt.DBClose(&d.dbCore) }
 // WrapPipeline) on the pipeline it is given, and when it returns nil they run, outside any transaction of
 // yours but atomically (all or nothing), in a single round trip where the connection allows it. The futures
 // are readable once Pipeline returned. When fn returns an error, nothing is sent and Pipeline returns it. The
-// pipeline expires when fn returns. There is no retry: use PipelineTx for that.
+// pipeline expires when fn returns. There is no retry: use PipelineTx for that. An error matching
+// ErrCommitOutcomeUnknown says that the batch may have been committed.
 func (d *DB) Pipeline(ctx context.Context, fn func(p *Pipeline) error) error {
 	if fn == nil {
 		return ErrNilArgument
@@ -55,7 +56,8 @@ func (d *DB) Pipeline(ctx context.Context, fn func(p *Pipeline) error) error {
 // PipelineTx runs one batch in a transaction of its own, configured by opts (ReadOnly, Isolation,
 // WithTxRetry): fn queues the operations, and when it returns nil BEGIN, the operations and COMMIT run, in a
 // single round trip where the connection allows it. Under WithTxRetry a transient conflict runs the whole
-// attempt, fn included, again. The pipeline expires when fn returns.
+// attempt, fn included, again. The pipeline expires when fn returns. An error matching
+// ErrCommitOutcomeUnknown says that the transaction may have been committed; it is never retried.
 func (d *DB) PipelineTx(ctx context.Context, fn func(p *Pipeline) error, opts ...TxOption) error {
 	if fn == nil {
 		return ErrNilArgument
@@ -66,8 +68,13 @@ func (d *DB) PipelineTx(ctx context.Context, fn func(p *Pipeline) error, opts ..
 // InTx runs fn in a transaction, configured by opts (ReadOnly, Isolation, WithTxRetry), that it begins, and
 // commits when fn returns nil; it rolls back when fn returns an error or panics. Under WithTxRetry a
 // transient conflict runs fn again in a new transaction. A transaction that can only be rolled back (a
-// statement aborted it, or a Run in it failed) is never committed, whatever fn returns. The Tx expires when
-// fn returns: anything run on it afterwards fails (sql.ErrTxDone).
+// statement aborted it, or a Run in it failed) is never committed, whatever fn returns. An error matching
+// ErrCommitOutcomeUnknown says that the transaction may have been committed; it is never retried.
+//
+// The Tx expires the moment fn returns or panics: anything started on it afterwards fails (sql.ErrTxDone).
+// Statements and Runs already in progress (of a goroutine fn did not wait for) are waited for, until ctx ends,
+// before InTx decides whether to commit. A chunked statement or Stream still under way rolls the transaction
+// back instead.
 //
 // InTx does not nest: calling d.InTx inside fn begins an independent transaction. A function that needs to
 // be part of its caller's transaction takes the *Tx.
@@ -78,8 +85,8 @@ func (d *DB) InTx(ctx context.Context, fn func(tx *Tx) error, opts ...TxOption) 
 	return rt.DBInTx(ctx, &d.dbCore, opts, func(t rt.Tx) error { return fn(&Tx{t}) })
 }
 
-// Join returns the scope of tx, a transaction you began on the handle's *sql.DB and will commit or roll back
-// yourself. Every Join of one *sql.Tx, and every WithTx view of it, shares the scope. sqlgen never commits,
+// Join returns the scope of tx, a transaction you began on the handle's *sql.DB (and no other: a *sql.Tx of
+// another pool, even to the same server, panics) and will commit or roll back yourself. Every Join of one *sql.Tx, and every WithTx view of it, shares the scope. sqlgen never commits,
 // rolls back or retries it; after a statement the server aborts it with, every sqlgen call on it is refused,
 // while a Run that fails otherwise leaves the decision to you. Close the Tx to release its statements. It
 // panics on a nil tx.
@@ -100,7 +107,8 @@ func (t *Tx) Run(ctx context.Context, fn func(p *Pipeline)) error {
 // SQL returns the underlying *sql.Tx, for what sqlgen does not cover. Statements you run on it are invisible
 // to the scope: their errors doom nothing, and after a doomed transaction they still reach the server (on
 // MySQL and MariaDB in autocommit), so return every error of theirs. A generated package's WithTx view of it
-// shares the scope.
+// shares the scope. SQL returns the *sql.Tx even once the Tx expired: that of an InTx is then finished (its
+// methods return sql.ErrTxDone), that of Join is still yours.
 func (t *Tx) SQL() *sql.Tx { return rt.TxSQL(&t.txCore) }
 
 // Close releases the statements a Tx made by Join holds, and expires it. It does not end the transaction. The

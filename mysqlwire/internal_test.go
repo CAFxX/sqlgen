@@ -200,7 +200,7 @@ func isMySQL(err error, n uint16) bool {
 }
 
 func isCommitError(err error) bool {
-	var ce *runtime.CommitError
+	var ce *rt.CommitError
 	return errors.As(err, &ce)
 }
 
@@ -925,14 +925,14 @@ func TestFailRecoversAndAttributes(t *testing.T) {
 		{"error of the COMMIT", []resp{pRow(int64(2))}, true, -1, 2, false},
 		{"error of START TRANSACTION", []resp{pRow(int64(-1))}, false, -1, 2, false},
 		{"position as bytes", []resp{pRow([]byte("1"))}, false, 1, 2, false},
-		{"unreadable position", []resp{pRow("x")}, false, -1, 2, true},
-		{"recovery turn refused", []resp{{err: myErr(1105)}}, false, -1, 2, true},
-		{"recovery turn on a dead connection", []resp{{err: errTransport}}, false, -1, 2, true},
-		{"recovery row missing", []resp{{rows: rowsOf(fset{cols: []string{"p"}})}}, false, -1, 2, true},
-		{"recovery close fails", []resp{{rows: &frows{sets: []fset{one(int64(1))}, closeErr: errTransport}}}, false, -1, 2, true},
+		{"unreadable position", []resp{pRow("x")}, true, -1, 2, true},
+		{"recovery turn refused", []resp{{err: myErr(1105)}}, true, -1, 2, true},
+		{"recovery turn on a dead connection", []resp{{err: errTransport}}, true, -1, 2, true},
+		{"recovery row missing", []resp{{rows: rowsOf(fset{cols: []string{"p"}})}}, true, -1, 2, true},
+		{"recovery close fails", []resp{{rows: &frows{sets: []fset{one(int64(1))}, closeErr: errTransport}}}, true, -1, 2, true},
 		{"DEALLOCATE of an unknown statement is ignored", []resp{{rows: &frows{sets: []fset{one(int64(1))}, closeErr: myErr(1243)}}}, false, 1, 2, false},
 		{"TiDB's DEALLOCATE of an unknown statement is ignored", []resp{{rows: &frows{sets: []fset{one(int64(1))}, closeErr: myErr(8111)}}}, false, 1, 2, false},
-		{"other server error of the recovery", []resp{{rows: &frows{sets: []fset{one(int64(1))}, closeErr: myErr(1105)}}}, false, -1, 2, true},
+		{"other server error of the recovery", []resp{{rows: &frows{sets: []fset{one(int64(1))}, closeErr: myErr(1105)}}}, true, -1, 2, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dbErr := myErr(1062)

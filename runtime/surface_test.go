@@ -20,10 +20,10 @@ import (
 var userSurface = []string{
 	// errors and their types
 	"var ErrArgUnresolved", "var ErrAssertionFailed", "var ErrBranchNotTaken", "var ErrCollectionTooLarge",
-	"var ErrCommittedResultUnreadable", "var ErrEmptySliceParam", "var ErrFlushInPipelineTx", "var ErrFutureNotReady",
+	"var ErrCommitOutcomeUnknown", "var ErrCommittedResultUnreadable", "var ErrEmptySliceParam", "var ErrFlushInPipelineTx", "var ErrFutureNotReady",
 	"var ErrInvalidArgument", "var ErrLastInsertIDNotAvailable", "var ErrNilArgument", "var ErrPipelineRan",
 	"var ErrTxAborted", "var ErrTxRollbackOnly", "var ErrUninitializedQuery", "var ErrWireNotApplicable",
-	"type ArgError", "type AssertionError", "type CollectionTooLargeError", "type CommitError", "type PipelineRanError", "type TxFailedError",
+	"type ArgError", "type AssertionError", "type CollectionTooLargeError", "type PipelineRanError", "type TxFailedError",
 	// options and telemetry
 	"type CacheOption", "type CacheStats", "type TxOption", "type TxRetryPolicy",
 	"func DefaultRetryPolicy", "func WithMaxBatchParams", "func WithMaxPreparedStmts", "func WithMaxSQLVariants", "func WithTxRetry",
@@ -66,7 +66,6 @@ var aliasMethods = map[string][]string{
 	"ArgError":                {"Error", "Unwrap"},
 	"AssertionError":          {"Error", "Unwrap"},
 	"CollectionTooLargeError": {"Error", "Unwrap"},
-	"CommitError":             {"Error", "Unwrap"},
 	"PipelineRanError":        {"Error", "Unwrap"},
 	"TxFailedError":           {"Error", "Is", "Unwrap"},
 	"Query":                   {"IsValid"},
@@ -285,7 +284,6 @@ func TestTypesExposeOnlyClassifiedMethodsAndFields(t *testing.T) {
 		"ArgError":                reflect.TypeFor[*ArgError](),
 		"AssertionError":          reflect.TypeFor[*AssertionError](),
 		"CollectionTooLargeError": reflect.TypeFor[*CollectionTooLargeError](),
-		"CommitError":             reflect.TypeFor[*CommitError](),
 		"PipelineRanError":        reflect.TypeFor[*PipelineRanError](),
 		"CacheStats":              reflect.TypeFor[*CacheStats](),
 		"CacheOption":             reflect.TypeFor[*CacheOption](),
@@ -295,7 +293,7 @@ func TestTypesExposeOnlyClassifiedMethodsAndFields(t *testing.T) {
 		"Tx":                      reflect.TypeFor[*Tx](),
 	}
 	dataTypes := map[string]bool{"ArgError": true, "AssertionError": true, "CollectionTooLargeError": true,
-		"CommitError": true, "PipelineRanError": true, "CacheStats": true, "TxRetryPolicy": true}
+		"PipelineRanError": true, "CacheStats": true, "TxRetryPolicy": true}
 	for name, ty := range types {
 		var want []string
 		if m, ok := aliasMethods[name]; ok {

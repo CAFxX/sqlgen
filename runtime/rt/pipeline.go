@@ -733,9 +733,10 @@ type wireTxPipeliner interface {
 	ExecTxPipeline(ctx context.Context, txOpts *sql.TxOptions, ops []PipelineOp) error
 }
 
-// CommitError wraps an error returned by the COMMIT of an ExecTxPipeline. It unwraps to the driver error,
-// so errors.As / errors.Is keep working; the runtime uses it to apply IsRetryableTxError's duringCommit
-// rule and removes the wrapper before returning an error to the caller.
+// CommitError is how a wire driver reports that a batch carrying its own COMMIT failed at it, or in a way
+// after which the COMMIT may have reached the server (a transport or context error once the batch was sent).
+// It unwraps to the driver error. The runtime never returns it: the caller gets the driver error, marked with
+// ErrCommitOutcomeUnknown unless that error proves that nothing was committed (commitFailure).
 type CommitError struct{ Err error }
 
 func (e *CommitError) Error() string { return e.Err.Error() }
@@ -744,8 +745,8 @@ func (e *CommitError) Unwrap() error { return e.Err }
 // ErrCommittedResultUnreadable is wrapped (with errors.Is) by the error of a single-round-trip pipeline
 // whose own transaction COMMITTED, as the server confirmed, while the result of one of its operations
 // could not be read into Go afterwards (a scan or decoding error: the batch's answers are read once it
-// is complete). Everything the pipeline wrote is durable; the error also wraps the read error, it is not
-// a *CommitError (the outcome is known) and it is never retried. The sequential path reads each result
+// is complete). Everything the pipeline wrote is durable; the error also wraps the read error, it does not
+// match ErrCommitOutcomeUnknown (the outcome is known) and it is never retried. The sequential path reads each result
 // before its COMMIT, so the same failure there rolls the transaction back (DOCS, Known divergences).
 var ErrCommittedResultUnreadable = errors.New("sqlgen: the pipeline's transaction committed, but the result of an operation could not be read")
 
@@ -1206,6 +1207,8 @@ type pipelineState struct {
 	// noWire is set once a wire pipeliner answered ErrWireNotApplicable: the pipeline then runs entirely on
 	// the sequential path instead of being offered to another wire attempt inside the fallback transaction.
 	noWire bool
+	// atCommit: the run ended at its own COMMIT (or a failure after which it may have reached the server).
+	atCommit bool
 	// fbSet / fbReason / fbDetail: why this pipeline cannot run in a single round trip, once something
 	// found out (flushWireConn, the wire connection of a transaction); runSequential uses it.
 	fbSet    bool
@@ -1376,7 +1379,7 @@ func (p *Pipeline) QueueExec(
 		},
 		ExecSeq: func(ctx context.Context, pl *Pipeline, op *PipelineOp) error {
 			shapeTag := ComputeBatchShapeTag(op.Input.ColMask, op.Input.FlagMask)
-			res, err := pl.cache.Exec(ctx, pl.db, pl.txCache, pl.usePrepared, op.Key, op.StmtID, shapeTag, 0, op.FastSlot, pl.dialect, op.Desc, &op.Input, op.Args...)
+			res, err := pl.cache.exec(ctx, pl.db, pl.txCache, pl.usePrepared, op.Key, op.StmtID, shapeTag, 0, op.FastSlot, pl.dialect, op.Desc, &op.Input, op.Args...)
 			if err != nil {
 				fut.err = err
 				op.Err = err
@@ -1569,7 +1572,7 @@ func (s *colPredScanner) Scan(dest ...any) error {
 func (p *Pipeline) querySeq(ctx context.Context, op *PipelineOp) (*sql.Rows, *ManagedStmt, error) {
 	if len(op.Input.ColPreds) == 0 {
 		shapeTag := ComputeBatchShapeTag(op.Input.ColMask, op.Input.FlagMask)
-		return p.cache.Query(ctx, p.db, p.txCache, p.usePrepared, op.Key, op.StmtID, shapeTag, 0, op.FastSlot, p.dialect, op.Desc, &op.Input, op.Args...)
+		return p.cache.query(ctx, p.db, p.txCache, p.usePrepared, op.Key, op.StmtID, shapeTag, 0, op.FastSlot, p.dialect, op.Desc, &op.Input, op.Args...)
 	}
 	sqlStr, args := renderColPredSQL(p.dialect, op)
 	var rows *sql.Rows
@@ -1676,7 +1679,7 @@ func QueueRow[T any](
 				return nil
 			}
 			shapeTag := ComputeBatchShapeTag(op.Input.ColMask, op.Input.FlagMask)
-			row, ms, err := pl.cache.QueryRow(ctx, pl.db, pl.txCache, pl.usePrepared, op.Key, op.StmtID, shapeTag, 0, op.FastSlot, pl.dialect, op.Desc, &op.Input, op.Args...)
+			row, ms, err := pl.cache.queryRow(ctx, pl.db, pl.txCache, pl.usePrepared, op.Key, op.StmtID, shapeTag, 0, op.FastSlot, pl.dialect, op.Desc, &op.Input, op.Args...)
 			if err != nil {
 				fut.err = err
 				op.Err = err
@@ -2028,10 +2031,23 @@ func (p *Pipeline) executePipelineOps(ctx context.Context, wireMode bool) error 
 
 // Flush executes all queued operations in the pipeline. In a transaction InTx manages, a Flush that fails, for
 // whatever reason and whether or not anything was sent, makes the transaction rollback-only (TxFailedError).
-func (p *Pipeline) Flush() (err error) {
+func (p *Pipeline) Flush() error {
 	if p.ownsTx {
 		return ErrFlushInPipelineTx
 	}
+	if tc := p.txCache; tc != nil && !p.flushed {
+		if err := tc.enter(); err != nil { // the transaction's callback returned: nothing is sent, nothing doomed
+			p.syncOpsFromPtrs()
+			p.finish(err)
+			return err
+		}
+		defer tc.leave() // after flush recorded how it ended
+	}
+	return p.flush()
+}
+
+// flush is Flush of a pipeline whose transaction, if it has one, already admitted the run.
+func (p *Pipeline) flush() (err error) {
 	returned := false
 	defer func() {
 		if err != nil || !returned {
@@ -2207,8 +2223,9 @@ func (p *Pipeline) unwiredReason() FallbackReason {
 }
 
 // flushWireConn tries the single-round-trip paths on a pooled connection obtained through db.Conn and
-// conn.Raw. handled reports whether a wire pipeliner executed the batch (err is then its outcome, a
-// *CommitError when the COMMIT failed); when it is false nothing was sent and the caller falls back.
+// conn.Raw. handled reports whether a wire pipeliner executed the batch (err is then its outcome, as
+// commitOutcome returns it, when the driver reported a *CommitError); when it is false nothing was sent and
+// the caller falls back.
 // A wire.TxPipeliner (BEGIN + ops + COMMIT) is always preferred; a plain wire.Pipeliner is used only when
 // allowPlain is set, because it cannot begin or commit a transaction by itself.
 func (p *Pipeline) flushWireConn(txOpts *sql.TxOptions, allowPlain bool) (handled bool, err error) {
@@ -2291,25 +2308,30 @@ func (p *Pipeline) flushWireConn(txOpts *sql.TxOptions, allowPlain bool) (handle
 	}
 	p.cache.noteWire()
 	if wireErr != nil {
-		_ = p.dbFailed(unwrapCommitError(wireErr))
-		return true, wireErr
+		var ce *CommitError
+		if errors.As(wireErr, &ce) {
+			if wireErr == error(ce) {
+				wireErr = ce.Err // the marker itself never reaches the caller
+			}
+			return true, p.commitFailed(wireErr)
+		}
+		return true, p.dbFailed(wireErr)
 	}
 	return true, p.executePipelineOps(p.ctx, true)
 }
 
-// unwrapCommitError removes the *CommitError marker so callers outside the retry loop see the driver error.
-func unwrapCommitError(err error) error {
-	if ce, ok := err.(*CommitError); ok {
-		return ce.Err
-	}
-	return err
+// commitFailed notes err, the failure of p's own COMMIT or of a batch carrying it, and returns the error the
+// run ends with (commitFailure).
+func (p *Pipeline) commitFailed(err error) error {
+	p.atCommit = true
+	return commitFailure(p.dbFailed(err))
 }
 
 // flushStandalone runs a Pipeline that is not bound to any transaction: atomically (all or nothing),
 // in one round-trip when the connection supports it.
 func (p *Pipeline) flushStandalone() error {
 	if handled, err := p.flushWireConn(nil, true); handled {
-		return unwrapCommitError(err)
+		return err
 	}
 
 	// Sequential fallback inside an implicit transaction.
@@ -2327,12 +2349,12 @@ func (p *Pipeline) flushStandalone() error {
 		_ = tx.Rollback()
 		return err
 	}
-	return tx.Commit()
+	return CommitTx(p.ctx, tx)
 }
 
 // flushOwnTx runs a PipelineTx attempt: the runtime owns the transaction. With a wire.TxPipeliner
 // connection BEGIN, every operation and COMMIT travel in one round-trip; otherwise it falls back to
-// BeginTx + flushInTx + Commit. Errors raised by COMMIT are wrapped in a *CommitError.
+// BeginTx + flushInTx + Commit. A failure at the COMMIT sets atCommit (commitFailed).
 func (p *Pipeline) flushOwnTx() error {
 	if handled, err := p.flushWireConn(p.txOpts, false); handled {
 		return err
@@ -2357,8 +2379,12 @@ func (p *Pipeline) flushOwnTx() error {
 		_ = tx.Rollback()
 		return err
 	}
+	if err := p.ctx.Err(); err != nil { // no COMMIT is sent: not a failure of one
+		_ = tx.Rollback()
+		return err
+	}
 	if err := tx.Commit(); err != nil {
-		return &CommitError{Err: p.dbFailed(err)}
+		return p.commitFailed(err)
 	}
 	return nil
 }
@@ -2431,7 +2457,8 @@ func neverRetried(err error) bool {
 	return errors.Is(err, context.Canceled) ||
 		errors.Is(err, context.DeadlineExceeded) ||
 		errors.Is(err, ErrAssertionFailed) ||
-		errors.Is(err, ErrCommittedResultUnreadable)
+		errors.Is(err, ErrCommittedResultUnreadable) ||
+		errors.Is(err, ErrCommitOutcomeUnknown)
 }
 
 // IsRetryableTxError classifies err, which a database call returned: whether it is a transient deadlock, lock
@@ -2566,13 +2593,15 @@ func RunTxWithRetry(
 		if err := joinedTxOptions(txOpts); err != nil {
 			return err
 		}
-		return existingTxCache.runJoined(func() error { return attemptFn(existingTxCache) })
+		return existingTxCache.runJoined(false, func() error { return attemptFn(existingTxCache) })
 	}
 	return runManaged(ctx, db, txOpts, cfg.RetryPolicy, newRegisteredTxStmtCache, attemptFn)
 }
 
 // runManaged runs attemptFn in a transaction of db that it begins, commits and rolls back, with the scope
-// newScope makes for it, again under policy when the database asks for it.
+// newScope makes for it, again under policy when the database asks for it. Once attemptFn returned, or left
+// by panicking, the scope admits nothing more, and what it had admitted (a statement or a pipeline run of a
+// goroutine attemptFn did not wait for) is waited for before the scope is read and the transaction ends.
 func runManaged(
 	ctx context.Context,
 	db *sql.DB,
@@ -2587,24 +2616,34 @@ func runManaged(
 			return attemptFailure{err: err, own: []error{err}}
 		}
 		tc := newScope(tx)
-		ended := false
+		returned := false
 		defer func() {
+			if !returned { // attemptFn panicked (or Goexit)
+				_ = tc.scope.close(ctx)
+			}
 			tc.end()
-			if !ended { // attemptFn panicked
+			if !returned {
 				_ = tx.Rollback()
 			}
 		}()
 		err = attemptFn(tc)
+		unfinished := tc.scope.close(ctx)
+		if err == nil {
+			err = unfinished
+		}
 		if err == nil {
 			err = tc.refusal() // attemptFn swallowed what doomed the transaction
 		}
-		ended = true
+		if err == nil {
+			err = ctx.Err() // no COMMIT is sent: not a failure of one
+		}
+		returned = true
 		if err != nil {
 			_ = tx.Rollback()
 			return attemptFailure{err: err, own: tc.scope.ownErrors()}
 		}
 		if err = tx.Commit(); err != nil {
-			return attemptFailure{err: err, duringCommit: true, own: []error{err}}
+			return attemptFailure{err: commitFailure(err), duringCommit: true, own: []error{err}}
 		}
 		return attemptFailure{}
 	})
@@ -2635,12 +2674,12 @@ func RunPipelineTx(
 		if err := joinedTxOptions(txOpts); err != nil {
 			return err
 		}
-		return existingTxCache.runJoined(func() error {
+		return existingTxCache.runJoined(true, func() error {
 			p := NewPipeline(ctx, db, cache, existingTxCache, usePrepared, engine)
 			if err := p.buildWith(build); err != nil {
 				return err
 			}
-			return p.Flush()
+			return p.flush() // admitted with the joined scope: one run, which completes
 		})
 	}
 	return retryTx(ctx, cfg.RetryPolicy, func() attemptFailure {
@@ -2651,10 +2690,7 @@ func RunPipelineTx(
 			return attemptFailure{err: err}
 		}
 		failure := attemptFailure{err: p.run()}
-		var ce *CommitError
-		if errors.As(failure.err, &ce) {
-			failure.err, failure.duringCommit = unwrapCommitError(failure.err), true
-		}
+		failure.duringCommit = p.atCommit
 		if p.dbErr != nil {
 			failure.own = []error{p.dbErr}
 		}
@@ -2726,7 +2762,7 @@ func retryTx(ctx context.Context, policy TxRetryPolicy, attempt func() attemptFa
 		if err == nil {
 			return nil
 		}
-		if n >= policy.MaxRetries || !retryableAttempt(err, f.duringCommit, f.own) && (f.duringCommit || !describedAnew(ctx, err)) {
+		if n >= policy.MaxRetries || !retryableAttempt(err, f.duringCommit, f.own) && (f.duringCommit || neverRetried(err) || !describedAnew(ctx, err)) {
 			return err
 		}
 		base := policy.BaseDelay

@@ -188,7 +188,7 @@ func TestFailTranslatesByStatementRole(t *testing.T) {
 	}
 	if err := c.fail(ctx, pg, false, refs, []*pgconn.Result{ok, ok, ok}, serverErr); err == nil {
 		t.Fatal("expected the commit error")
-	} else if _, isCommit := err.(*runtime.CommitError); !isCommit {
+	} else if _, isCommit := err.(*rt.CommitError); !isCommit {
 		t.Fatalf("a failing COMMIT must be a *CommitError, got %T", err)
 	}
 	if err := c.fail(ctx, pg, false, refs, []*pgconn.Result{ok, ok}, serverErr); err != serverErr {
@@ -204,7 +204,7 @@ func TestFailTranslatesByStatementRole(t *testing.T) {
 	}
 	if err := c.fail(ctx, pg, true, refs, nil, transport); !errors.Is(err, transport) {
 		t.Fatalf("got %v", err)
-	} else if _, isCommit := err.(*runtime.CommitError); !isCommit {
+	} else if _, isCommit := err.(*rt.CommitError); !isCommit {
 		t.Fatalf("a transport error inside a transaction has an unknown outcome and must not be retried: %T", err)
 	}
 }

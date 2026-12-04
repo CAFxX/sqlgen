@@ -1263,6 +1263,31 @@ func (c *StmtCache) Query(
 	in *RenderInput,
 	args ...any,
 ) (*sql.Rows, *ManagedStmt, error) {
+	if txCache != nil {
+		if err := txCache.admit(); err != nil {
+			return nil, nil, err
+		}
+		defer txCache.leave()
+	}
+	return c.query(ctx, db, txCache, usePrepared, key, stmtID, shapeTag, batchSize, fastSlot, dialect, desc, in, args...)
+}
+
+// query is Query for a statement whose transaction, if it has one, already admitted it (a pipeline run's).
+func (c *StmtCache) query(
+	ctx context.Context,
+	db *sql.DB,
+	txCache *TxStmtCache,
+	usePrepared bool,
+	key VariantKey,
+	stmtID uint32,
+	shapeTag uint64,
+	batchSize int,
+	fastSlot *atomic.Pointer[ManagedStmt],
+	dialect Dialect,
+	desc *QueryDescriptor,
+	in *RenderInput,
+	args ...any,
+) (*sql.Rows, *ManagedStmt, error) {
 	if err := txCache.refusal(); err != nil {
 		return nil, nil, err
 	}
@@ -1331,6 +1356,31 @@ func (c *StmtCache) QueryRow(
 	in *RenderInput,
 	args ...any,
 ) (*sql.Row, *ManagedStmt, error) {
+	if txCache != nil {
+		if err := txCache.admit(); err != nil {
+			return nil, nil, err
+		}
+		defer txCache.leave()
+	}
+	return c.queryRow(ctx, db, txCache, usePrepared, key, stmtID, shapeTag, batchSize, fastSlot, dialect, desc, in, args...)
+}
+
+// queryRow is QueryRow for a statement whose transaction, if it has one, already admitted it (a pipeline run's).
+func (c *StmtCache) queryRow(
+	ctx context.Context,
+	db *sql.DB,
+	txCache *TxStmtCache,
+	usePrepared bool,
+	key VariantKey,
+	stmtID uint32,
+	shapeTag uint64,
+	batchSize int,
+	fastSlot *atomic.Pointer[ManagedStmt],
+	dialect Dialect,
+	desc *QueryDescriptor,
+	in *RenderInput,
+	args ...any,
+) (*sql.Row, *ManagedStmt, error) {
 	if err := txCache.refusal(); err != nil {
 		return nil, nil, err
 	}
@@ -1348,6 +1398,7 @@ func (c *StmtCache) QueryRow(
 			row := txStmt.QueryRowContext(ctx, args...)
 			if err := row.Err(); err != nil {
 				c.replaceStale(txCache, key, ms, "", err, desc, dialect, in)
+				_ = txCache.Observe(desc.dbEngine(), err) // while the statement is still admitted
 			}
 			return row, ms, nil
 		}
@@ -1365,6 +1416,7 @@ func (c *StmtCache) QueryRow(
 		row := txCache.tx.QueryRowContext(ctx, sqlStr, args...)
 		if err := row.Err(); err != nil {
 			c.replaceStale(txCache, key, nil, sqlStr, err, desc, dialect, in)
+			_ = txCache.Observe(desc.dbEngine(), err)
 		}
 		return row, nil, nil
 	}
@@ -1379,6 +1431,31 @@ func (c *StmtCache) QueryRow(
 
 // Exec resolves the statement variation in the two-tier cache and executes ExecContext.
 func (c *StmtCache) Exec(
+	ctx context.Context,
+	db *sql.DB,
+	txCache *TxStmtCache,
+	usePrepared bool,
+	key VariantKey,
+	stmtID uint32,
+	shapeTag uint64,
+	batchSize int,
+	fastSlot *atomic.Pointer[ManagedStmt],
+	dialect Dialect,
+	desc *QueryDescriptor,
+	in *RenderInput,
+	args ...any,
+) (sql.Result, error) {
+	if txCache != nil {
+		if err := txCache.admit(); err != nil {
+			return nil, err
+		}
+		defer txCache.leave()
+	}
+	return c.exec(ctx, db, txCache, usePrepared, key, stmtID, shapeTag, batchSize, fastSlot, dialect, desc, in, args...)
+}
+
+// exec is Exec for a statement whose transaction, if it has one, already admitted it (a pipeline run's).
+func (c *StmtCache) exec(
 	ctx context.Context,
 	db *sql.DB,
 	txCache *TxStmtCache,

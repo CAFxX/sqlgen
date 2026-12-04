@@ -407,8 +407,8 @@ func (c *conn) fail(ctx context.Context, pg *pgconn.PgConn, tx bool, refs []stmt
 	case !isServerErr:
 		// Transport, protocol or context error. In a transaction the COMMIT may already have been
 		// processed, so the outcome is unknown: report it as a commit-time failure (never retried).
-		if tx {
-			return &runtime.CommitError{Err: err}
+		if tx && !pgconn.SafeToRetry(err) { // nothing sent: nothing can have been committed
+			return &rt.CommitError{Err: err}
 		}
 		return err
 	case failed >= len(refs):
@@ -432,7 +432,7 @@ func (c *conn) fail(ctx context.Context, pg *pgconn.PgConn, tx bool, refs []stmt
 		}
 		return terr
 	case roleCommit:
-		return &runtime.CommitError{Err: err}
+		return &rt.CommitError{Err: err}
 	case roleSettings:
 		if pgErr.Code != settingsFailed {
 			return err
