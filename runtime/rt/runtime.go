@@ -613,10 +613,14 @@ func CheckOrder(stmt, field string, orderCols []string, orderSpec Order) error {
 // AppendSeekArgs appends the cursor values s into dst in the exact order expected by formatSeekSQL, for the
 // statement stmt (package.Statement) running with the order orderSpec, its parameter orderField, over the
 // sort columns orderCols; s is its parameter seekField. It returns an error matching ErrInvalidArgument, and
-// appends nothing, when orderSpec is invalid or the cursor was built under another order (the cursor of one
-// page is only the position of the next page in the order of that page). It is used by generated code.
+// appends nothing, when there are more than MaxOrderCols sort columns, orderSpec is invalid or the cursor was
+// built under another order (the cursor of one page is only the position of the next page in the order of
+// that page). It is used by generated code.
 func AppendSeekArgs(dst *[]any, dialect Dialect, stmt, seekField, orderField string, orderCols []string, orderSpec Order, s Seek) error {
 	numCols := len(orderCols)
+	if numCols > MaxOrderCols {
+		return ArgumentError(stmt, orderField, fmt.Sprintf("the statement has %d sort columns, an Order lists at most %d", numCols, MaxOrderCols))
+	}
 	if err := CheckOrder(stmt, orderField, orderCols, orderSpec); err != nil {
 		return err
 	}

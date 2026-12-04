@@ -123,6 +123,14 @@ func TestDescriptorWithTooManySortColumns(t *testing.T) {
 	if r, _ := register(MaxOrderCols + 1).(string); !strings.Contains(r, "Sorted") || !strings.Contains(r, "sort columns") {
 		t.Fatalf("%d sort columns: %q", MaxOrderCols+1, r)
 	}
+	// a caller that names the columns itself gets an error, and no argument
+	for _, n := range []int{MaxOrderCols, MaxOrderCols + 1} {
+		var args []any
+		err := AppendSeekArgs(&args, DialectDollar, "p.Sorted", "After", "Sort", make([]string, n), 0, NewSeek(0, make([]any, n)))
+		if n <= MaxOrderCols && (err != nil || len(args) != n) || n > MaxOrderCols && (!errors.Is(err, ErrInvalidArgument) || len(args) != 0) {
+			t.Fatalf("a cursor over %d sort columns: %d arguments, %v", n, len(args), err)
+		}
+	}
 }
 
 // A batch's failed assertion carries the row count its marker names, whatever its digits.
