@@ -619,14 +619,18 @@ func (c *conn) deliver(ctx context.Context, rows driver.Rows, b *rt.MySQLBatch, 
 		committed := func(err error) error { return cmp.Or(firstErr, error(&answerError{err})) }
 		dest := make([]driver.Value, b.SummaryLen())
 		if err := rows.Next(dest); err != nil {
+			// A reply that ends without any result set (no columns) never reached the summary: nothing says the
+			// end of the batch ran.
+			reached := err != io.EOF || len(rows.Columns()) > 0
 			_ = rows.Close()
 			if err == io.EOF {
 				err = fmt.Errorf("mysqlwire: the batch produced no summary row")
 			}
-			if plainCommit {
+			if plainCommit && reached {
 				return -1, committed(err)
 			}
-			// COMMIT or ROLLBACK ran, and which is unknown whatever the code of this failure says.
+			// Whether the batch committed (or, behind a failed guard, rolled back) is unknown whatever the code of
+			// this failure says.
 			return -1, fmt.Errorf("%w: %w", runtime.ErrCommitOutcomeUnknown, err)
 		}
 		row := make([]any, len(dest))

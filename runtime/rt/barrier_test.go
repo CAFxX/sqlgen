@@ -638,8 +638,9 @@ func TestUnscannableRowDoomsTheTransaction(t *testing.T) {
 					t.Cleanup(func() { _ = cache.Close() })
 					var scanErr error
 					err := lane.inTx(db, cache, nil, func(tc *TxStmtCache) error {
-						scanErr = tc.tx.QueryRowContext(context.Background(), "q").Scan(c.dest()...)
-						if got := tc.ObserveRow(engine, scanErr); got != scanErr {
+						row := tc.tx.QueryRowContext(context.Background(), "q")
+						scanErr = row.Scan(c.dest()...)
+						if got := tc.ObserveRow(engine, row, scanErr); got != scanErr {
 							t.Errorf("ObserveRow returned %v for %v", got, scanErr)
 						}
 						return nil // the callback carries on
@@ -670,17 +671,21 @@ func TestRowOutcomesThatDoomNothing(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = tx.Rollback() })
 	unread := errors.New("sql: Scan error on column index 0")
+	row := tx.QueryRowContext(context.Background(), "q")
+	if err := row.Scan(new(int64)); err != nil {
+		t.Fatal(err)
+	}
 	users := NewTxStmtCache(tx)
 	t.Cleanup(func() { _ = users.Close() })
-	if users.ObserveRow(EngineMySQL, unread) != unread || users.refusal() != nil {
+	if users.ObserveRow(EngineMySQL, row, unread) != unread || users.refusal() != nil {
 		t.Fatalf("a transaction of the caller's: %v", users.refusal())
 	}
-	if (*TxStmtCache)(nil).ObserveRow(EngineMySQL, unread) != unread {
+	if (*TxStmtCache)(nil).ObserveRow(EngineMySQL, row, unread) != unread {
 		t.Fatal("no transaction")
 	}
-	for _, e := range []error{nil, sql.ErrNoRows, sql.ErrTxDone, errors.New("decoding a block: bad input")} {
+	for _, e := range []error{nil, sql.ErrNoRows, sql.ErrTxDone, numberError(1062)} {
 		tc := newFieldTxStmtCache(tx)
-		if tc.ObserveRow(EngineMySQL, e) != e || tc.refusal() != nil {
+		if tc.ObserveRow(EngineMySQL, row, e) != e || tc.refusal() != nil {
 			t.Fatalf("%v: %v", e, tc.refusal())
 		}
 	}

@@ -229,7 +229,7 @@ func (q *Queries) ScopeToTenant(ctx context.Context, tenantID int64) (string, er
 		return zero, err
 	}
 	var item string
-	err = q.txCache.ObserveRow(sqlEngine, scanScopeToTenantRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanScopeToTenantRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -338,7 +338,7 @@ func (q *Queries) CurrentTenant(ctx context.Context) (*int64, error) {
 		return zero, err
 	}
 	var item *int64
-	err = q.txCache.ObserveRow(sqlEngine, scanCurrentTenantRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanCurrentTenantRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err

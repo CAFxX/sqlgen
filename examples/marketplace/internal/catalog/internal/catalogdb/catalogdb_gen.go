@@ -1005,7 +1005,7 @@ func (q *Queries) GetCategoryBySlug(ctx context.Context, tenantID int64, slug st
 		return zero, err
 	}
 	var item Category
-	err = q.txCache.ObserveRow(sqlEngine, scanGetCategoryBySlugRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanGetCategoryBySlugRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -3148,7 +3148,7 @@ func (q *Queries) GetProduct(ctx context.Context, tenantID int64, id int64, sele
 		return zero, err
 	}
 	var item ProductDetail
-	err = q.txCache.ObserveRow(sqlEngine, scanGetProductRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanGetProductRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err

@@ -301,6 +301,10 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, ops []r
 	if err == nil && len(results) != len(refs) {
 		err = fmt.Errorf("pgxwire: server answered %d of %d statements", len(results), len(refs))
 	}
+	if tx && len(results) == len(refs) && results[len(results)-1] != nil {
+		// The answer to the COMMIT did not confirm it, and says more than whatever failed behind it.
+		err = results[len(results)-1].Err
+	}
 	if err != nil {
 		if tx && commitAnswered(refs, results) {
 			// The server answered the COMMIT: the writes are durable, and what failed came behind that answer
@@ -354,7 +358,11 @@ func readResult(rr *pgconn.ResultReader, refs []stmtRef, i int) (*pgconn.Result,
 		switch refs[i].role {
 		case roleOp, roleCond, roleExtraCond:
 		default:
-			if _, err := rr.Close(); err != nil {
+			tag, err := rr.Close()
+			if err == nil && refs[i].role == roleCommit {
+				err = commitTagError(tag)
+			}
+			if err != nil {
 				return &pgconn.Result{Err: err}, err
 			}
 			return nil, nil
@@ -362,6 +370,19 @@ func readResult(rr *pgconn.ResultReader, refs []stmtRef, i int) (*pgconn.Result,
 	}
 	res := collect(rr)
 	return res, res.Err
+}
+
+// commitTagError is nil when tag, the server's answer to a COMMIT, says that it committed. A COMMIT of a failed
+// transaction rolls it back and reports that in the tag alone.
+func commitTagError(tag pgconn.CommandTag) error {
+	switch s := tag.String(); s {
+	case "COMMIT":
+		return nil
+	case "ROLLBACK":
+		return pgx.ErrTxCommitRollback // as pgx's own Commit reports it
+	default:
+		return fmt.Errorf("pgxwire: the server answered the COMMIT with %q", s)
+	}
 }
 
 // collect is rr.Read with one buffer for the values of a row where pgconn allocates each of them.

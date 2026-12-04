@@ -338,7 +338,7 @@ func (q *Queries) GetAccount(ctx context.Context, orgID int64, accountID int64, 
 		return zero, err
 	}
 	var item Account
-	err = q.txCache.ObserveRow(sqlEngine, scanGetAccountRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanGetAccountRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -515,7 +515,7 @@ func (q *Queries) TotalSupplyByOrg(ctx context.Context, orgID int64) (int64, err
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.ObserveRow(sqlEngine, scanTotalSupplyByOrgRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanTotalSupplyByOrgRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err

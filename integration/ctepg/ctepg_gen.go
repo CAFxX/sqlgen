@@ -436,7 +436,7 @@ func (q *Queries) InsThenLog(ctx context.Context, id int64, kParam string, note 
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.ObserveRow(sqlEngine, scanInsThenLogRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanInsThenLogRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -2250,7 +2250,7 @@ func (q *Queries) InsOne(ctx context.Context, id int64, kParam string) (int64, e
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.ObserveRow(sqlEngine, scanInsOneRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanInsOneRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err

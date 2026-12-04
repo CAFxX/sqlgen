@@ -348,7 +348,7 @@ func (q *Queries) OpenSeller(ctx context.Context, tenantID int64, partyID int64,
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.ObserveRow(sqlEngine, scanOpenSellerRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanOpenSellerRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -910,7 +910,7 @@ func (q *Queries) GetSeller(ctx context.Context, parties runtime.Query, tenantID
 		return zero, err
 	}
 	var item Seller
-	err = q.txCache.ObserveRow(sqlEngine, scanGetSellerRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanGetSellerRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1740,7 +1740,7 @@ func (q *Queries) GetListing(ctx context.Context, tenantID int64, id int64, sele
 		return zero, err
 	}
 	var item Listing
-	err = q.txCache.ObserveRow(sqlEngine, scanGetListingRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanGetListingRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err

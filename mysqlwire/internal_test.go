@@ -953,6 +953,25 @@ func TestUnreadableSummaryBehindAPlainCommit(t *testing.T) {
 	}
 }
 
+// A reply that ends without a single result set never got to the summary behind the end of the batch: unlike a
+// summary without its row, it confirms nothing.
+func TestReplyWithoutAnyResultSet(t *testing.T) {
+	t.Parallel()
+	for name, assert := range map[string]int64{"plain COMMIT": -1, "COMMIT or ROLLBACK": 1} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ops := selUpdOps(nil, nil)[1:] // an UPDATE only: the summary is the batch's one result set
+			ops[0].Decorators.AssertRows = assert
+			mc := &minConn{script: []resp{{rows: rowsOf(fset{})}}}
+			err := newConn(mc).exec(context.Background(), nil, ops)
+			if !errors.Is(err, runtime.ErrCommitOutcomeUnknown) || errors.Is(err, runtime.ErrCommittedResultUnreadable) ||
+				!strings.Contains(err.Error(), "no summary row") || rt.IsRetryableTxError(err, false) || len(mc.log()) != 1 {
+				t.Fatalf("err = %v after %q", err, mc.log())
+			}
+		})
+	}
+}
+
 // A companion found broken before anything was sent is replaced and the batch sent; once the batch was sent,
 // an error that says "bad connection" does not make it go out again.
 func TestBadConnectionBehindASentBatchIsNotResent(t *testing.T) {

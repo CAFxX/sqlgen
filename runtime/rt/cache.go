@@ -90,13 +90,13 @@ func closeRows(rows *sql.Rows, ms *ManagedStmt) {
 // ReleaseRows closes *rows and releases *ms, then clears both so that a later call is a no-op. Generated
 // iterators defer it (covering a panic in the caller's loop body) and also call it explicitly to release the
 // connection before an error is handed to the caller. In a transaction (tc, nil outside one) it observes what
-// ended the iteration, or what closing the rows early surfaced.
+// ended the iteration, or what closing the rows early surfaced (see observeRead).
 func ReleaseRows(tc *TxStmtCache, engine Engine, rows **sql.Rows, ms **ManagedStmt) {
 	r, m := *rows, *ms
 	*rows, *ms = nil, nil
 	if r != nil && tc != nil {
-		_ = tc.Observe(engine, r.Close())
-		_ = tc.Observe(engine, r.Err())
+		_ = tc.observeRead(engine, r.Close())
+		_ = tc.observeRead(engine, r.Err())
 	}
 	closeRows(r, m)
 }

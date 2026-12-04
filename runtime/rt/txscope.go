@@ -359,27 +359,52 @@ func (s *txScope) observe(tx *sql.Tx, engine Engine, err error) {
 	}
 }
 
-// ObserveRow is Observe for the outcome of scanning the single row of a statement (*sql.Row). When the first
-// row cannot be scanned, database/sql closes the rows without a look at what reading the others says, and
-// MySQL, MariaDB and TiDB can have rolled the whole transaction back while sending them: a transaction InTx
-// manages then cannot be committed on the strength of a callback that carries on. Used by generated code.
-func (tc *TxStmtCache) ObserveRow(engine Engine, err error) error {
-	if err != nil && tc.managed() && rowsUnread(engine, err) {
-		tc.scope.fail(fmt.Errorf("sqlgen: a row could not be scanned, so whether the transaction survived the rest of the result is unknown: %w", err), false)
+// ObserveRow is Observe for err, the outcome of scanning row, the single row of a statement. A statement whose
+// query itself failed (row.Err: refused before it was sent, or answered with an error) returned no rows; the
+// outcome of any other is one of reading them. Used by generated code.
+func (tc *TxStmtCache) ObserveRow(engine Engine, row *sql.Row, err error) error {
+	if row.Err() != nil {
+		return tc.Observe(engine, err)
 	}
-	return tc.Observe(engine, err)
+	return tc.observeRead(engine, err)
 }
 
-// rowsUnread reports whether err, returned by (*sql.Row).Scan for a statement of engine, leaves unknown what
-// the rest of the result said, on an engine that may have rolled the transaction back there and still accept
-// its COMMIT (the PostgreSQL family and SQLite refuse it). Such errors are database/sql's own: a database's
-// error ended the result, and Scan returns it.
+// observeRead is Observe for err, met while reading the rows a statement of engine returned. Unless the server
+// sent it, database/sql may have closed the rows without a look at what reading the rest of them says (a row
+// that cannot be scanned or that the driver cannot decode, the statement's context ending), and MySQL, MariaDB
+// and TiDB can have rolled the whole transaction back while sending them: a transaction InTx manages then
+// cannot be committed on the strength of a callback that carries on.
+func (tc *TxStmtCache) observeRead(engine Engine, err error) error {
+	_ = tc.Observe(engine, err) // first: it can tell that the database aborted the transaction
+	if err != nil && tc.managed() && rowsUnread(engine, err) {
+		tc.scope.fail(fmt.Errorf("sqlgen: reading a statement's rows failed, so whether the transaction survived the rest of the result is unknown: %w", err), false)
+	}
+	return err
+}
+
+// rowsUnread reports whether err, met while reading the rows of a statement of engine, leaves unknown what the
+// rest of the result said, on an engine that may have rolled the transaction back there and still accept its
+// COMMIT (the PostgreSQL family and SQLite refuse it). Only a server's error says how the result ended;
+// finding no row, or the transaction finished, leaves nothing to commit unseen.
 func rowsUnread(engine Engine, err error) bool {
 	switch engine {
 	case EnginePostgres, EngineCockroachDB, EngineSQLite:
 		return false
 	}
-	return !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, sql.ErrTxDone) && strings.HasPrefix(err.Error(), "sql: ")
+	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, sql.ErrTxDone) {
+		return false
+	}
+	// database/sql's own complaints can wrap anything a Scanner returned.
+	return strings.HasPrefix(err.Error(), "sql: ") || !isServerError(err)
+}
+
+// isServerError reports whether err carries the typed code of an error a database sent. Message texts are not
+// enough: a driver's complaint about a row it cannot decode quotes the data.
+func isServerError(err error) bool {
+	return walkErrors(err, func(e error) bool {
+		_, coded := serverCodeRefuses(e)
+		return coded
+	})
 }
 
 // offTxError is the failure of a database call made for a statement of a transaction on another connection of

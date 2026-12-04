@@ -407,7 +407,7 @@ func (q *Queries) Stock(ctx context.Context, sku string) (int64, error) {
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.ObserveRow(sqlEngine, scanStockRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanStockRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err

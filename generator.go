@@ -4119,7 +4119,7 @@ func emitStatementCode(
 		b.WriteString("\t\treturn zero, err\n")
 		b.WriteString("\t}\n")
 		fmt.Fprintf(b, "\tvar item %s\n", cs.RowTypeName)
-		fmt.Fprintf(b, "\terr = q.txCache.ObserveRow(sqlEngine, scan%sRow(sqlRow, &item, colMask%s))\n", cs.Name, blocksArg)
+		fmt.Fprintf(b, "\terr = q.txCache.ObserveRow(sqlEngine, sqlRow, scan%sRow(sqlRow, &item, colMask%s))\n", cs.Name, blocksArg)
 		b.WriteString("\t_ = ms.Release()\n")
 		b.WriteString("\tif err != nil {\n")
 		b.WriteString("\t\treturn zero, err\n")

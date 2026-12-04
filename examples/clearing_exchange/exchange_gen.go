@@ -898,7 +898,7 @@ func (q *Queries) GetMarginAccount(ctx context.Context, firmID int64, accountID 
 		return zero, err
 	}
 	var item MarginAccount
-	err = q.txCache.ObserveRow(sqlEngine, scanGetMarginAccountRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanGetMarginAccountRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1056,7 +1056,7 @@ func (q *Queries) GetAccountCollateralCents(ctx context.Context, firmID int64, a
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.ObserveRow(sqlEngine, scanGetAccountCollateralCentsRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanGetAccountCollateralCentsRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -3669,7 +3669,7 @@ func (q *Queries) TotalExchangeEquityCents(ctx context.Context) (int64, error) {
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.ObserveRow(sqlEngine, scanTotalExchangeEquityCentsRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanTotalExchangeEquityCentsRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -3783,7 +3783,7 @@ func (q *Queries) TotalNetPositionBySymbol(ctx context.Context, symbol string) (
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.ObserveRow(sqlEngine, scanTotalNetPositionBySymbolRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanTotalNetPositionBySymbolRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -3892,7 +3892,7 @@ func (q *Queries) CountClearingFills(ctx context.Context) (int64, error) {
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.ObserveRow(sqlEngine, scanCountClearingFillsRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanCountClearingFillsRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -4006,7 +4006,7 @@ func (q *Queries) CountComplianceNotices(ctx context.Context, noticeKind string)
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.ObserveRow(sqlEngine, scanCountComplianceNoticesRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanCountComplianceNoticesRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err

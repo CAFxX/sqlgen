@@ -637,7 +637,7 @@ func (q *Queries) GetUserByID(ctx context.Context, id int64, selectCols ...GetUs
 		return zero, err
 	}
 	var item User
-	err = q.txCache.ObserveRow(sqlEngine, scanGetUserByIDRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanGetUserByIDRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -3201,7 +3201,7 @@ func (q *Queries) UserEmailBytes(ctx context.Context, id int64) ([]byte, error) 
 		return zero, err
 	}
 	var item []byte
-	err = q.txCache.ObserveRow(sqlEngine, scanUserEmailBytesRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanUserEmailBytesRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -3443,7 +3443,7 @@ func (q *Queries) UserEmailOnly(ctx context.Context, id int64) (EmailOnly, error
 		return zero, err
 	}
 	var item EmailOnly
-	err = q.txCache.ObserveRow(sqlEngine, scanUserEmailOnlyRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanUserEmailOnlyRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -4894,7 +4894,7 @@ func (q *Queries) FwdInsertOrder(ctx context.Context, customer string, total int
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.ObserveRow(sqlEngine, scanFwdInsertOrderRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanFwdInsertOrderRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -5271,7 +5271,7 @@ func (q *Queries) FwdOrderByCustomer(ctx context.Context, customer string) (int6
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.ObserveRow(sqlEngine, scanFwdOrderByCustomerRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanFwdOrderByCustomerRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -5621,7 +5621,7 @@ func (q *Queries) FwdCountLines(ctx context.Context, args FwdCountLinesParams, o
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.ObserveRow(sqlEngine, scanFwdCountLinesRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanFwdCountLinesRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -5960,7 +5960,7 @@ func (q *Queries) FwdSumQty(ctx context.Context, opts ...FwdSumQtyOption) (int64
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.ObserveRow(sqlEngine, scanFwdSumQtyRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanFwdSumQtyRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -6131,7 +6131,7 @@ func (q *Queries) CountUsersWithRoles(ctx context.Context, opts ...CountUsersWit
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.ObserveRow(sqlEngine, scanCountUsersWithRolesRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanCountUsersWithRolesRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err

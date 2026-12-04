@@ -5,6 +5,7 @@ package pgxwire_test
 // terminated there, or the connection lost). No database is needed.
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -28,14 +29,18 @@ import (
 // commitFault is how the scripted backend fails at the end of a transaction.
 type commitFault struct {
 	answered bool   // CommandComplete for the COMMIT comes first: the transaction is committed
-	severity string // of the ErrorResponse: "ERROR" (ReadyForQuery follows), "FATAL" (the backend ends), "" (none: the connection is lost)
+	severity string // of the ErrorResponse: "ERROR" (ReadyForQuery follows), "FATAL" (the backend ends), "" (none: the connection is lost), healthy
 	code     string
 }
 
 type fakeBackend struct {
 	fault   commitFault
-	commits atomic.Int64 // COMMITs answered with CommandComplete
+	tag     string       // of the CommandComplete that answers the COMMIT; "": COMMIT
+	commits atomic.Int64 // COMMITs answered with the tag COMMIT
 }
+
+// healthy is the severity of a commitFault under which nothing fails.
+const healthy = "OK"
 
 // serve runs one session of the backend, in the simple and in the extended protocol, until it ends.
 func (f *fakeBackend) serve(c net.Conn) error {
@@ -57,16 +62,19 @@ func (f *fakeBackend) serve(c net.Conn) error {
 	commit := func() {
 		faulted = true
 		if f.fault.answered {
-			f.commits.Add(1)
-			be.Send(&pgproto3.CommandComplete{CommandTag: []byte("COMMIT")})
+			tag := cmp.Or(f.tag, "COMMIT")
+			if tag == "COMMIT" {
+				f.commits.Add(1)
+			}
+			be.Send(&pgproto3.CommandComplete{CommandTag: []byte(tag)})
 		}
 	}
 	// end fails the session as the fault says, at the point where ReadyForQuery is due.
 	end := func() (alive bool, err error) {
-		if f.fault.severity != "" {
+		if f.fault.severity != "" && f.fault.severity != healthy {
 			be.Send(&pgproto3.ErrorResponse{Severity: f.fault.severity, SeverityUnlocalized: f.fault.severity, Code: f.fault.code, Message: "scripted failure"})
 		}
-		if f.fault.severity != "ERROR" {
+		if f.fault.severity != "ERROR" && f.fault.severity != healthy {
 			return false, be.Flush()
 		}
 		be.Send(&pgproto3.ReadyForQuery{TxStatus: 'I'})
@@ -185,6 +193,21 @@ func (f *fakeBackend) start(t *testing.T) *pgx.ConnConfig {
 	return cfg
 }
 
+// pool starts the backend and returns a pool on it, through pgxwire or plain pgx, with a statement cache.
+func (f *fakeBackend) pool(t *testing.T, wire bool) (*sql.DB, *rt.StmtCache) {
+	t.Helper()
+	cfg := f.start(t)
+	connector := stdlib.GetConnector(*cfg)
+	if wire {
+		connector = pgxwire.Connector(cfg)
+	}
+	db := sql.OpenDB(connector)
+	t.Cleanup(func() { _ = db.Close() })
+	cache := rt.NewStmtCache(runtime.WithPrepared(false))
+	t.Cleanup(func() { _ = cache.Close() })
+	return db, cache
+}
+
 var insertOne = &rt.QueryDescriptor{Name: "Ins", StmtID: 1, StmtVerb: rt.VerbInsert, StaticSQL: "INSERT INTO t VALUES (1)", Segments: []string{"INSERT INTO t VALUES (1)"}}
 
 // commitLanes are the ways sqlgen commits a transaction of one insert: in a single round trip through the wire
@@ -266,16 +289,7 @@ func TestFailureAroundTheCommit(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				backend := &fakeBackend{fault: fault}
-				cfg := backend.start(t)
-				var db *sql.DB
-				if lane.wire {
-					db = sql.OpenDB(pgxwire.Connector(cfg))
-				} else {
-					db = sql.OpenDB(stdlib.GetConnector(*cfg))
-				}
-				t.Cleanup(func() { _ = db.Close() })
-				cache := rt.NewStmtCache(runtime.WithPrepared(false))
-				t.Cleanup(func() { _ = cache.Close() })
+				db, cache := backend.pool(t, lane.wire)
 				attempts := 0
 				err := lane.run(ctxT(t), db, cache, &attempts)
 
@@ -306,6 +320,38 @@ func TestFailureAroundTheCommit(t *testing.T) {
 					t.Fatalf("the cause is lost: %v", err)
 				}
 			})
+		}
+	}
+}
+
+// Only the tag COMMIT confirms a commit. PostgreSQL answers the COMMIT of a failed transaction with ROLLBACK and
+// no error, which proves that nothing was committed whatever fails behind it; any other tag proves nothing.
+func TestCommitAnsweredWithAnotherTag(t *testing.T) {
+	t.Parallel()
+	for _, lane := range commitLanes {
+		for _, tag := range []string{"ROLLBACK", "SELECT 1"} {
+			for _, behind := range []commitFault{{true, healthy, ""}, {true, "FATAL", "57P01"}, {answered: true}} {
+				// Statement by statement pgx reads the answer itself: it knows ROLLBACK only, and not when the
+				// connection fails behind it.
+				if !lane.wire && (tag != "ROLLBACK" || behind.severity != healthy) {
+					continue
+				}
+				t.Run(lane.name+", "+tag+", then "+cmp.Or(behind.severity, "nothing"), func(t *testing.T) {
+					t.Parallel()
+					backend := &fakeBackend{fault: behind, tag: tag}
+					db, cache := backend.pool(t, lane.wire)
+					attempts := 0
+					err := lane.run(ctxT(t), db, cache, &attempts)
+					rolledBack := tag == "ROLLBACK"
+					if err == nil || errors.Is(err, runtime.ErrCommittedResultUnreadable) || errors.Is(err, runtime.ErrCommitOutcomeUnknown) == rolledBack ||
+						errors.Is(err, pgx.ErrTxCommitRollback) != rolledBack {
+						t.Fatalf("err = %v", err)
+					}
+					if attempts != 1 || backend.commits.Load() != 0 {
+						t.Fatalf("%d attempts, %d commits (%v)", attempts, backend.commits.Load(), err)
+					}
+				})
+			}
 		}
 	}
 }

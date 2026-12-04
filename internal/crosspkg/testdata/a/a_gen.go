@@ -749,7 +749,7 @@ func (q *Queries) GetItem(ctx context.Context, id int64, selectCols ...GetItemCo
 		return zero, err
 	}
 	var item Item
-	err = q.txCache.ObserveRow(sqlEngine, scanGetItemRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanGetItemRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -887,7 +887,7 @@ func (q *Queries) GetGrp(ctx context.Context, id int64) (int64, error) {
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.ObserveRow(sqlEngine, scanGetGrpRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanGetGrpRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
