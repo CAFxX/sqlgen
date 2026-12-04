@@ -27,7 +27,7 @@ ENV := . scripts/engines-env.sh &&
 FUZZTIME ?= 3m
 BENCHTIME ?= 100ms
 
-.PHONY: all test test-cover test-race check gen fuzz bench-smoke test-fuzz-sqlite-full test-fuzz-sqlite-race test-marketplace engines-up engines-down test-engines test-integration test-pgxwire test-mysqlwire test-wire-hermetic test-fuzz-sqlite bench-engines test-verify verify
+.PHONY: all test test-cover test-race check gen fuzz bench-smoke test-fuzz-sqlite-full test-fuzz-sqlite-race test-fuzz-sqlite-random test-integration-random test-marketplace engines-up engines-down test-engines test-integration test-pgxwire test-mysqlwire test-wire-hermetic test-fuzz-sqlite bench-engines test-verify verify
 
 all: check test
 
@@ -119,7 +119,18 @@ verify_engines = $(if $(ENGINES),$(ENGINES)$(comma)sqlite)
 
 # The seeded differential suite against in-process SQLite (the engines run it as part of test-integration): the
 # full case counts without the race detector, then under it (fewer cases for the single-goroutine suites).
+# The seed is fixed, so a gate run is deterministic; SQLGEN_FUZZ_SEED=<n> chooses another.
 test-fuzz-sqlite: test-fuzz-sqlite-full test-fuzz-sqlite-race
+
+# The same suite, and test-integration's fuzzers, with a fresh seed (nightly.yml), printed first so that a
+# failure can be replayed: SQLGEN_FUZZ_SEED=<n> make test-fuzz-sqlite (or test-integration).
+FRESH_SEED = seed=$$(od -An -N8 -tu8 /dev/urandom | tr -d ' ') && echo "SQLGEN_FUZZ_SEED=$$seed" && SQLGEN_FUZZ_SEED=$$seed
+
+test-fuzz-sqlite-random:
+	@$(FRESH_SEED) $(MAKE) test-fuzz-sqlite
+
+test-integration-random:
+	@$(FRESH_SEED) $(MAKE) test-integration
 
 test-fuzz-sqlite-full:
 	cd integration && SQLGEN_ENGINES=sqlite go test -count=1 -run 'TestFuzz' ./
