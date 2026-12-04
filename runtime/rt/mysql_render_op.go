@@ -91,13 +91,6 @@ func (r *mysqlBatchRender) renderOp(i int, op *PipelineOp, failGate bool) error 
 	}
 	guarded := dec.guarded()
 	counter := hasRes && !isSelect && guarded
-	if counter {
-		for _, pc := range r.condsOf(op) {
-			if pc.Cond.countColPred() > 0 {
-				return NotApplicable(FallbackStatement, "a column condition over a RETURNING statement would run it twice")
-			}
-		}
-	}
 	if r.o.InTx && dec.AssertRows >= 0 {
 		r.b.WriteString("SAVEPOINT ")
 		r.b.WriteString(mysqlSavepointName(i))
@@ -420,17 +413,7 @@ func (r *mysqlBatchRender) colPredCols(op *PipelineOp) []int {
 	return cols
 }
 
-// condsOf lists every condition an operation records.
-func (r *mysqlBatchRender) condsOf(op *PipelineOp) []ProducedCond {
-	var out []ProducedCond
-	if op.Decorators.ProduceCond != nil {
-		out = append(out, ProducedCond{CondID: op.Decorators.CondID, Cond: op.Decorators.ProduceCond})
-	}
-	out = append(out, op.Decorators.ExtraConds...)
-	out = append(out, op.Decorators.LeafRecs...)
-	return out
-}
-
+// countColPred counts the column leaves of c over the rows of the statement that evaluates it.
 func (c *PipelineCond) countColPred() int {
 	if c == nil {
 		return 0

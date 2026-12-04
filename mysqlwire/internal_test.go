@@ -406,7 +406,10 @@ func TestProbeIsRunOncePerConnectorUnderConcurrency(t *testing.T) {
 		mc := &minConn{route: func(q string) (driver.Rows, error, bool) {
 			if strings.HasPrefix(q, "SET @sqlgen_probe") {
 				n.Add(1)
-				arrived.Wait() // the others are asking for the probe while it runs
+				// Every caller's goroutine has started, so most meet the probe while it runs, though nothing
+				// shows that any is waiting for it yet. What proves they do not probe again is the lock below,
+				// held for the whole probe, and the count at the end.
+				arrived.Wait()
 				if c.mu.TryLock() {
 					c.mu.Unlock()
 					t.Error("the probe runs without the lock that makes the others wait for its verdict")

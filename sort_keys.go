@@ -168,7 +168,7 @@ func (p *stmtParser) sortKeys() (keys, mods []string) {
 // returns none.
 func (p *stmtParser) sortKeyItems(clause string) (keys, mods []string) {
 	toks, ok := lexSQL(p.lx, clause)
-	if !ok || len(toks) == 0 {
+	if !ok {
 		return nil, nil
 	}
 	itemStart := 0
@@ -362,7 +362,7 @@ func isPlainName(lx sqlLexer, e string) bool {
 	}
 	for i, t := range toks {
 		if i%2 == 0 {
-			if !t.quoted && (t.low == "" || t.other) {
+			if !t.quoted && t.low == "" { // a literal, a number or punctuation
 				return false
 			}
 		} else if !t.other || e[t.start] != '.' {
