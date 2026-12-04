@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"io"
 	"net/url"
 	"path/filepath"
@@ -263,7 +264,8 @@ func TestFailedNestedTransactionIsUndone(t *testing.T) {
 }
 
 // SQLite rolls the whole transaction back on some errors (here RAISE(ROLLBACK)); what runs afterwards runs in
-// autocommit. A scope that saw such an error is dead, whether or not the callback returns it.
+// autocommit. A scope that saw such an error is dead, whether or not the callback returns it, also when the
+// statement ran in a nested transaction: no savepoint is left to roll back to.
 func TestServerAbortedTransactionIsNotUsedAgain(t *testing.T) {
 	t.Parallel()
 	boom := func(t *testing.T) *sql.DB {
@@ -285,30 +287,42 @@ func TestServerAbortedTransactionIsNotUsedAgain(t *testing.T) {
 			return p.Flush()
 		},
 	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			db := boom(t)
-			q := a.New(db)
-			ctx := context.Background()
-			var first, later error
-			err := q.InTx(ctx, nil, func(o *a.Queries) error {
-				if _, err := o.Touch(ctx, "before", 1); err != nil {
-					return err
+		for _, nested := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, nested %t", name, nested), func(t *testing.T) {
+				t.Parallel()
+				db := boom(t)
+				q := a.New(db)
+				ctx := context.Background()
+				var first, later error
+				err := q.InTx(ctx, nil, func(o *a.Queries) error {
+					if _, err := o.Touch(ctx, "before", 1); err != nil {
+						return err
+					}
+					if !nested {
+						first = fail(ctx, o) // swallowed
+					} else {
+						nestedErr := o.InTx(ctx, nil, func(n *a.Queries) error {
+							first = fail(ctx, n) // swallowed: InTx of the nested transaction says it all the same
+							return nil
+						})
+						if !errors.Is(nestedErr, runtime.ErrTxAborted) || !errors.Is(nestedErr, first) {
+							t.Errorf("nested InTx = %v, want the abort, wrapping %v", nestedErr, first)
+						}
+					}
+					_, later = o.Touch(ctx, "after", 3)
+					return nil
+				}, quickRetry)
+				if first == nil || !errors.Is(later, runtime.ErrTxAborted) || !errors.Is(later, first) {
+					t.Errorf("first = %v, later statement = %v: want it refused, wrapping the first cause", first, later)
 				}
-				first = fail(ctx, o) // swallowed
-				_, later = o.Touch(ctx, "after", 3)
-				return nil
-			}, quickRetry)
-			if first == nil || !errors.Is(later, runtime.ErrTxAborted) || !errors.Is(later, first) {
-				t.Errorf("first = %v, later statement = %v: want it refused, wrapping the first cause", first, later)
-			}
-			if !errors.Is(err, runtime.ErrTxAborted) || !errors.Is(err, first) {
-				t.Errorf("scope: err = %v, want one that wraps %v", err, first)
-			}
-			if n1, n3 := nameOf(t, db, 1), nameOf(t, db, 3); n1 != "x" || n3 != "z" {
-				t.Errorf("names = %q %q: a statement ran outside the aborted transaction", n1, n3)
-			}
-		})
+				if !errors.Is(err, runtime.ErrTxAborted) || !errors.Is(err, first) {
+					t.Errorf("scope: err = %v, want one that wraps %v", err, first)
+				}
+				if n1, n3 := nameOf(t, db, 1), nameOf(t, db, 3); n1 != "x" || n3 != "z" {
+					t.Errorf("names = %q %q: a statement ran outside the aborted transaction", n1, n3)
+				}
+			})
+		}
 	}
 }
 

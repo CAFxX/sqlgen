@@ -456,9 +456,6 @@ type preambleStep struct {
 // beforeBatch returns the preamble of a batch of level s, nil when it needs none. With one, the savepoints' lock is
 // held until its finish: no other statement of the transaction sends or releases a savepoint meanwhile.
 func (s *txScope) beforeBatch() *Preamble {
-	if s == nil {
-		return nil
-	}
 	tree := s.root().tree.Load()
 	if tree == nil {
 		return nil

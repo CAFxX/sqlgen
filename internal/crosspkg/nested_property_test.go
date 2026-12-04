@@ -310,6 +310,10 @@ func (in *interpreter) nested(l txLevel, m *modelLevel, s step) {
 
 func TestNestedTransactionProgramsMatchAModel(t *testing.T) {
 	t.Parallel()
+	programs := 40 // per shard
+	if raceReduced {
+		programs = 6 // a program runs on one goroutine: more of them show the race detector nothing new
+	}
 	for _, kind := range []string{"generated InTx", "handle InTx", "handle Join"} {
 		for shard := range 8 {
 			t.Run(fmt.Sprint(kind, " ", shard), func(t *testing.T) {
@@ -323,7 +327,7 @@ func TestNestedTransactionProgramsMatchAModel(t *testing.T) {
 				defer q.Close()
 				handle := runtime.Open(db)
 				defer handle.Close()
-				for program := range 40 {
+				for program := range programs {
 					r := rand.New(rand.NewPCG(uint64(shard), uint64(program)))
 					steps, end := randomSteps(r, 0), ending(r.IntN(4)%2) // mostly kept
 					in := &interpreter{t: t, ctx: context.Background(), program: fmt.Sprintf("%s %d/%d: %s", kind, shard, program, describe(steps))}

@@ -225,8 +225,8 @@ func (tc *TxStmtCache) end() {
 	_ = tc.Close()
 }
 
-// Tx returns the underlying *sql.Tx, handing it out: in a nested transaction its savepoint is sent first, so
-// that what the caller runs on it is part of that one.
+// Tx returns the underlying *sql.Tx, handing it out: while a nested transaction is open, its savepoint is sent
+// first, so that what the caller runs on it is part of that one.
 func (tc *TxStmtCache) Tx() *sql.Tx {
 	if tc.scope != nil {
 		tc.expose()

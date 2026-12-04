@@ -929,21 +929,59 @@ func TestNestedFailureClassification(t *testing.T) {
 }
 
 // A connection that takes no preamble, and a SAVEPOINT that fails ahead of the batch: nothing more is sent.
-func TestNestedTransactionPipelineSavepointFails(t *testing.T) {
+// A SAVEPOINT that fails ahead of the first statement of a nested transaction, however that one is run, ends
+// the transaction: the statement is not sent.
+func TestNestedTransactionSavepointFailsAheadOfAStatement(t *testing.T) {
 	t.Parallel()
-	drv := &logDriver{wire: 1}
-	e := newLogEnv(t, drv)
-	drv.failOn(sp1, errSavepoints)
-	err := e.inTx(func(tx *Tx) error {
-		if err := e.nested(tx, e.run); !errors.Is(err, errSavepoints) || !errors.Is(err, ErrTxAborted) {
-			t.Errorf("nested: %v", err)
-		}
-		return nil
-	})
-	if !errors.Is(err, ErrTxAborted) {
-		t.Errorf("InTx: %v", err)
+	for name, c := range map[string]struct {
+		wire int
+		run  func(e *logEnv, tx *Tx) error
+	}{
+		"a pipeline run":     {run: (*logEnv).run},
+		"one in a batch":     {wire: 1, run: (*logEnv).run},
+		"a statement":        {run: func(e *logEnv, tx *Tx) error { return stepExec(tx.cache, tx.db, tx.tc) }},
+		"a query":            {run: func(e *logEnv, tx *Tx) error { return stepQuery(tx.cache, tx.db, tx.tc) }},
+		"a single-row query": {run: func(e *logEnv, tx *Tx) error { return stepQueryRow(tx.cache, tx.db, tx.tc) }},
+		"a query with column conditions": {run: func(e *logEnv, tx *Tx) error {
+			p := NewPipeline(context.Background(), tx.db, tx.cache, tx.tc, false, EnginePostgres)
+			op := &PipelineOp{Desc: stepDesc, Input: RenderInput{ColPreds: []ColPred{{SQL: "id > 1"}}}}
+			_, _, err := p.querySeq(context.Background(), op)
+			return err
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			drv := &logDriver{wire: c.wire}
+			e := newLogEnv(t, drv)
+			drv.failOn(sp1, errSavepoints)
+			err := e.inTx(func(tx *Tx) error {
+				nested := e.nested(tx, func(in *Tx) error { return c.run(e, in) })
+				if !errors.Is(nested, errSavepoints) || !errors.Is(nested, ErrTxAborted) {
+					t.Errorf("nested: %v", nested)
+				}
+				return nil
+			})
+			if !errors.Is(err, ErrTxAborted) {
+				t.Errorf("InTx: %v", err)
+			}
+			e.wantLog("BEGIN", sp1, "ROLLBACK")
+		})
 	}
-	e.wantLog("BEGIN", sp1, "ROLLBACK")
+}
+
+// The level of a nested transaction that is ending takes no savepoint for a holder of the *sql.Tx.
+func TestNestedTransactionExposedWhileItEnds(t *testing.T) {
+	t.Parallel()
+	e := newLogEnv(t, &logDriver{})
+	must(t, e.inTx(func(tx *Tx) error {
+		return e.nested(tx, func(in *Tx) error {
+			in.tc.scope.gate.state.Or(gateClosed) // as its close, with work still to wait for
+			_ = TxSQL(tx)
+			in.tc.scope.gate.state.And(^gateClosed)
+			return nil
+		})
+	}))
+	e.wantLog("BEGIN", "COMMIT")
 }
 
 // A driver that reports a batch as done without having completed what was to go ahead of it is not believed.

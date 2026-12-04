@@ -132,8 +132,9 @@ func (t *Tx) Run(ctx context.Context, fn func(p *Pipeline)) error {
 	return rt.TxRun(ctx, &t.txCore, func(p *rt.Pipeline) { fn((*Pipeline)(p)) })
 }
 
-// SQL returns the underlying *sql.Tx, for what sqlgen does not cover. Inside a nested transaction call the SQL
-// of its own Tx: that sends its savepoint, so that what you run then is part of it. Statements you run on it are invisible
+// SQL returns the underlying *sql.Tx, for what sqlgen does not cover. Called while a nested transaction is open,
+// it sends that one's savepoint, so that what you run from then on is part of it: inside a nested transaction
+// call SQL rather than reuse a *sql.Tx you obtained before. Statements you run on it are invisible
 // to the scope: their errors doom nothing, and after a doomed transaction they still reach the server (on
 // MySQL and MariaDB in autocommit), so return every error of theirs. A generated package's WithTx view of it
 // shares the scope. SQL returns the *sql.Tx even once the Tx expired: that of an InTx is then finished (its
