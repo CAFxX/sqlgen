@@ -13,6 +13,7 @@ import (
 // database without the schema fails the statement after the implicit transaction began, and that
 // transaction is rolled back.
 func TestDatabaseErrorsAreReportedByEveryCallShape(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	open := func(closed bool) *Queries {
 		db, err := sql.Open("sqlite", ":memory:")

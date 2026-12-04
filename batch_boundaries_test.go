@@ -12,6 +12,7 @@ import (
 )
 
 func TestBatchAndStreamBoundarySizesAllModes(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	sizes := []int{1, 2, 3, 255, 256, 257, 511, 513, 1000, 4095, 4096, 4097, 8192, 8193, 20000}
 	if raceReduced {

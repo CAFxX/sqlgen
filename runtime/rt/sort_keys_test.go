@@ -14,6 +14,7 @@ import (
 // does not keep it). The statement keeps its own ORDER BY (and LIMIT). A shape without sort keys is not
 // rendered (the pipeline runs sequentially), never sent unordered.
 func TestWrappedOrderedSelectCarriesItsSortKeys(t *testing.T) {
+	t.Parallel()
 	static := &QueryDescriptor{StmtVerb: VerbSelect, TopOrderBy: true, SortKeys: []string{"(SUM(score))", "k"}, SortKeyMods: []string{"DESC", ""},
 		Segments: []string{"SELECT k, SUM(score) AS total ", "FROM t WHERE org = ", " GROUP BY k ORDER BY total DESC, k"},
 		Slots:    []Slot{{Kind: SlotColPreds}, {Kind: SlotScalar}}}
@@ -74,6 +75,7 @@ func TestWrappedOrderedSelectCarriesItsSortKeys(t *testing.T) {
 }
 
 func TestWrappedOrderedSelectWithoutSortKeysRunsSequentially(t *testing.T) {
+	t.Parallel()
 	noKeys := &QueryDescriptor{StmtVerb: VerbSelect, TopOrderBy: true,
 		Segments: []string{"SELECT k ", "FROM t ORDER BY 1"}, Slots: []Slot{{Kind: SlotColPreds}}}
 	noSlot := &QueryDescriptor{StmtVerb: VerbSelect, TopOrderBy: true, SortKeys: []string{"k"}, SortKeyMods: []string{""},
@@ -97,6 +99,7 @@ func TestWrappedOrderedSelectWithoutSortKeysRunsSequentially(t *testing.T) {
 }
 
 func TestWireRowScannerDropsTheSortKeys(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	ordered := &QueryDescriptor{StmtVerb: VerbSelect, TopOrderBy: true, SortKeys: []string{"k", "id"}, SortKeyMods: []string{"", ""}}
 	for _, tc := range []struct {

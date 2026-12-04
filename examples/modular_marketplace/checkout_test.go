@@ -12,6 +12,7 @@ import (
 )
 
 func TestCheckoutAcrossGeneratedPackagesIsAtomic(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
@@ -87,6 +88,7 @@ func TestCheckoutAcrossGeneratedPackagesIsAtomic(t *testing.T) {
 }
 
 func TestCheckoutRejectsInsufficientFundsAndSellerBalanceOverflow(t *testing.T) {
+	t.Parallel()
 	const maxInt64 = int64(^uint64(0) >> 1)
 	cases := []struct {
 		name   string
@@ -99,6 +101,7 @@ func TestCheckoutRejectsInsufficientFundsAndSellerBalanceOverflow(t *testing.T) 
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			db, svc := newCheckoutFixture(t, tc.buyer, tc.seller)
 			err := svc.Checkout(context.Background(), CheckoutInput{
 				MarketplaceID: 7, OrderID: 2001, BuyerAccountID: 101, SellerAccountID: 202,
@@ -158,6 +161,7 @@ func newCheckoutFixture(t *testing.T, buyerBalance, sellerBalance int64) (*sql.D
 }
 
 func TestCheckoutRejectsInvalidLineBeforeStartingPipeline(t *testing.T) {
+	t.Parallel()
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		t.Fatal(err)

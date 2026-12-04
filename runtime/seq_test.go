@@ -26,6 +26,7 @@ func seqOf(rows []int, failAt int, failure error) iter.Seq2[int, error] {
 }
 
 func TestAppendTo(t *testing.T) {
+	t.Parallel()
 	boom := errors.New("boom")
 	rows := []int{1, 2, 3, 4}
 
@@ -66,6 +67,8 @@ func TestAppendTo(t *testing.T) {
 
 // The helpers add nothing to the allocations of the append itself (the closure handed to the sequence stays
 // on the stack when the sequence is a plain function).
+//
+//sqlgen:serial testing.AllocsPerRun counts the allocations of the whole process (and panics in a parallel test)
 func TestSeqHelpersAllocations(t *testing.T) {
 	rows := make([]int, 64)
 	seq := FromSlice(rows)
@@ -79,6 +82,7 @@ func TestSeqHelpersAllocations(t *testing.T) {
 }
 
 func TestSeqAdapters(t *testing.T) {
+	t.Parallel()
 	raw := func(yield func(int) bool) {
 		for _, v := range []int{1, 2, 3} {
 			if !yield(v) {

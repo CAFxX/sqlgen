@@ -15,6 +15,7 @@ import (
 // Statements are positional here (no optional blocks), and still project columns: the column constants are the
 // trailing variadic argument, on the plain, the Seq and the tuple-slice forms.
 func TestPositionalStatementsProjectColumns(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {

@@ -12,6 +12,7 @@ import (
 // WhereCol binds its arguments: never inlined into the SQL text on the PostgreSQL-protocol path, numbered
 // after the operation's own placeholders and appended to its arguments in order.
 func TestWhereColArgumentsAreBoundOnTheDollarPath(t *testing.T) {
+	t.Parallel()
 	p, d, g, upd := compoundFixture(t)
 	g.op.Args = []any{int64(7)}
 	queueUpd := func(p *Pipeline) { p.QueueExec(3, upd, RenderInput{}, MakeVariantKey(3, 0, 0, 0), nil, nil, nil) }
@@ -44,6 +45,7 @@ func TestWhereColArgumentsAreBoundOnTheDollarPath(t *testing.T) {
 // A leaf recorded by an earlier operation binds its arguments on that operation; the question dialect
 // keeps '?'.
 func TestWhereColArgumentsOfARecordedLeaf(t *testing.T) {
+	t.Parallel()
 	p, d, g, upd := compoundFixture(t)
 	queueUpd := func(p *Pipeline) { p.QueueExec(3, upd, RenderInput{}, MakeVariantKey(3, 0, 0, 0), nil, nil, nil) }
 	p.If(g.WhereCol("id = ?", int64(9)).And(d.Found()), queueUpd)
@@ -69,6 +71,7 @@ func TestWhereColArgumentsOfARecordedLeaf(t *testing.T) {
 
 // The number of '?' markers outside quotes must match the arguments, on both futures.
 func TestWhereColPlaceholderCountMismatchFailsTheBuild(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		pred string
 		args []any
@@ -100,6 +103,7 @@ func TestWhereColPlaceholderCountMismatchFailsTheBuild(t *testing.T) {
 
 // Equal leaves share a record only when neither binds arguments.
 func TestWhereColLeavesWithArgumentsAreNotShared(t *testing.T) {
+	t.Parallel()
 	p, _, g, upd := compoundFixture(t)
 	late := p.QueueExec(3, upd, RenderInput{}, MakeVariantKey(3, 0, 0, 0), nil, nil, nil)
 	p.If(g.WhereCol("id = ?", 1).And(late.Found()), func(p *Pipeline) {})
@@ -112,6 +116,7 @@ func TestWhereColLeavesWithArgumentsAreNotShared(t *testing.T) {
 // When the pipeliner declines a prerendered batch, the sequential fallback binds only the operation's own
 // arguments.
 func TestWhereColArgumentsDroppedOnSequentialFallback(t *testing.T) {
+	t.Parallel()
 	cfg := &mockDriverConfig{enableWire: true, rowsCols: []string{"id"}}
 	var wireArgs int
 	cfg.wireHandler = func(_ context.Context, ops []PipelineOp) error {
@@ -147,6 +152,7 @@ func argsOf(vals ...any) *[]any {
 
 // MySQL inlines the arguments as literals, by the same rules as the operation's own arguments.
 func TestWhereColArgumentsInlinedOnMySQL(t *testing.T) {
+	t.Parallel()
 	fl := &MySQLFlavor{Returning: true, Forwarding: true}
 	var sel shapeDesc
 	for _, sd := range shapeDescs() {

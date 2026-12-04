@@ -9,6 +9,7 @@ import (
 // promoted through one view is a prepared-statement hit for the others, and CacheStats of the original
 // Queries counts them all.
 func TestViewsShareTheCache(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	db, q := setupE2EDB(t)
 	if _, err := q.CreateUser(ctx, 1, 1, "a@x", "member", 1, ""); err != nil {

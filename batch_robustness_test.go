@@ -14,6 +14,7 @@ import (
 // generated iterator; the open *sql.Rows (which pins a connection) and the ManagedStmt reference must be
 // released on that path too, not only on break/return.
 func TestRowIteratorsReleaseResourcesWhenUserCodePanics(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	ids := []int64{1, 2, 3, 4, 5}
 	cases := []struct {
@@ -34,6 +35,7 @@ func TestRowIteratorsReleaseResourcesWhenUserCodePanics(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			// A fresh pool per case: leaked connections would otherwise starve later cases and hang.
 			db, q := setupE2EDB(t)
 			for i := int64(1); i <= 5; i++ {
@@ -64,6 +66,7 @@ func TestRowIteratorsReleaseResourcesWhenUserCodePanics(t *testing.T) {
 // must be planned from the placeholder count, not from the number of declared parameters: with the bind
 // budget raised to the engine's limit, a chunk sized for one `Score` overflowed SQLite's variable limit.
 func TestBatchChunkBudgetCountsRepeatedParameterOccurrences(t *testing.T) {
+	t.Parallel()
 	db, _ := setupE2EDB(t)
 	q := New(db, runtime.WithMaxBatchParams(32766))
 	t.Cleanup(func() { _ = q.Close() })
@@ -91,6 +94,7 @@ func TestBatchChunkBudgetCountsRepeatedParameterOccurrences(t *testing.T) {
 // pointers) reachable after the stream ends: the flush leaves len(chunk) == 0, so clearing only the live
 // length cleared nothing.
 func TestStreamReleasesRowsHeldByPooledChunkBuffer(t *testing.T) {
+	t.Parallel()
 	db, q := setupE2EDB(t)
 	_ = db
 	ctx := context.Background()
@@ -119,6 +123,7 @@ func TestStreamReleasesRowsHeldByPooledChunkBuffer(t *testing.T) {
 // A parameter named like a package-level identifier generated for its own statement (descFoo, stmtIDFoo,
 // sqlDialect, ...) used to shadow it inside the statement's methods, so the generated file did not compile.
 func TestParametersNamedLikeGeneratedIdentifiersStillCompile(t *testing.T) {
+	t.Parallel()
 	// One statement per (name, shape), all in one file per style: "foo" in a name stands for the statement
 	// (desc_foo -> descFooA of statement FooA), and one type check replaces dozens.
 	names := []string{"desc_foo", "stmt_i_d_foo", "params_foo", "compute_foo_key", "expand_foo_params", "scan_foo_row", "sql_dialect"}

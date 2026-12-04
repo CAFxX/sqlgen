@@ -12,6 +12,7 @@ import (
 // TestConfigErrorsNameFileAndLine: every error about a configuration reads "<file>:<line>: <message>" (or
 // "sqlgen: line <line>: <message>" for bytes), the line being the offending key's, else the statement's.
 func TestConfigErrorsNameFileAndLine(t *testing.T) {
+	t.Parallel()
 	const head = "package: p\ndialect: sqlite\nstatements:\n" // lines 1-3
 	const ok = "  - name: A\n    kind: exec\n    sql: DELETE FROM t\n"
 	stmt := func(lines ...string) string { return head + strings.Join(lines, "\n") + "\n" }
@@ -122,6 +123,7 @@ func TestConfigErrorsNameFileAndLine(t *testing.T) {
 // TestConfigErrorsWithoutLines: a Config built in Go has no lines; one parsed and then edited still finds its
 // statements by name; the out: key is located too.
 func TestConfigErrorsWithoutLines(t *testing.T) {
+	t.Parallel()
 	bad := StatementSpec{Name: "B", Kind: "nope", SQL: "DELETE FROM t"}
 	good := StatementSpec{Name: "A", Kind: KindExec, SQL: "DELETE FROM t"}
 	check := func(name string, err error, want string) {
@@ -168,6 +170,7 @@ func TestConfigErrorsWithoutLines(t *testing.T) {
 // TestYAMLNamesCoverTheConfiguration: the decoder's errors name every type of the configuration; each has a
 // description, so none leaks.
 func TestYAMLNamesCoverTheConfiguration(t *testing.T) {
+	t.Parallel()
 	var walk func(reflect.Type)
 	walk = func(typ reflect.Type) {
 		if _, ok := yamlNames[typ.String()]; !ok {

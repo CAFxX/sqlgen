@@ -45,9 +45,11 @@ func argStyleYAML(args, body string) []byte {
 // same style generate identical code (auto is not a third style). Type-checking is done once per style on a
 // file holding all the shapes, type-checking is the slow part.
 func TestArgsStyleMatrix(t *testing.T) {
+	t.Parallel()
 	var structStmts, posStmts []string
 	for i, sh := range argStyleShapes {
 		t.Run(sh.name, func(t *testing.T) {
+			t.Parallel()
 			gen := func(args string) ([]byte, error) { return sqlgen.GenerateFromYAML(argStyleYAML(args, sh.body)) }
 
 			auto, err := gen("")
@@ -105,6 +107,7 @@ func TestArgsStyleMatrix(t *testing.T) {
 }
 
 func TestArgsStyleRejectsUnknownValues(t *testing.T) {
+	t.Parallel()
 	body := argStyleShapes[0].body
 	for _, bad := range []string{"Positional", "STRUCT", "params", "positional ", "true", "named"} {
 		_, err := sqlgen.GenerateFromYAML(argStyleYAML(`"`+bad+`"`, body))
@@ -127,6 +130,7 @@ func TestArgsStyleRejectsUnknownValues(t *testing.T) {
 // The SelectCols projection mask is a field of the (internal or public) params struct: a parameter that maps
 // to the same Go field is rejected in both styles, while a statement without the projection has no such field.
 func TestArgsStyleSelectColsFieldCollision(t *testing.T) {
+	t.Parallel()
 	multi := "kind: one\n    sql: |\n      SELECT id:int64, name:string FROM t WHERE id = :select_cols:int64"
 	for _, args := range []string{"", sqlgen.ArgsPositional, sqlgen.ArgsStruct} {
 		if _, err := sqlgen.GenerateFromYAML(argStyleYAML(args, multi)); err == nil || !strings.Contains(err.Error(), "SelectCols projection mask") {

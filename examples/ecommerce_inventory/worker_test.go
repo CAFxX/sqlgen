@@ -412,6 +412,7 @@ func TestEcommerceInventoryWorkerEndToEnd(t *testing.T) {
 }
 
 func TestDogfoodingCheckIdempotency(t *testing.T) {
+	t.Parallel()
 	configs := []struct {
 		cfgPath string
 		genPath string

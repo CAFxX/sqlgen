@@ -10,6 +10,7 @@ import (
 // Brackets are an identifier quote only where the dialect has it (SQLite's [name]); everywhere else they are the
 // array constructor and subscripts, and the placeholders inside them are placeholders.
 func TestBracketsAreIdentifierQuotesOnlyOnSQLite(t *testing.T) {
+	t.Parallel()
 	compile := func(t *testing.T, family, sql string) (*compiledStmt, error) {
 		t.Helper()
 		return compileStatement(1, StatementSpec{Name: "S", Kind: KindMany, SQL: sql}, stmtDialect{known: true, style: engineStyle[family], family: family})
@@ -19,6 +20,7 @@ func TestBracketsAreIdentifierQuotesOnlyOnSQLite(t *testing.T) {
 
 	for _, family := range []string{"postgres", "cockroachdb", "mysql", "mariadb"} {
 		t.Run(family, func(t *testing.T) {
+			t.Parallel()
 			for _, tc := range []struct{ name, sql, want string }{
 				{"constructor", "SELECT id:int64 FROM t WHERE tags && ARRAY[:a:string, :b:string]", "SELECT id FROM t WHERE tags && ARRAY[\x00, \x00]"},
 				{"constructor with casts", "SELECT id:int64 FROM t WHERE ids = ARRAY[:a:int64::bigint, CAST(:b:int64 AS bigint)]", "SELECT id FROM t WHERE ids = ARRAY[\x00::bigint, CAST(\x00 AS bigint)]"},
@@ -75,6 +77,7 @@ func TestBracketsAreIdentifierQuotesOnlyOnSQLite(t *testing.T) {
 	}
 
 	t.Run("sqlite", func(t *testing.T) {
+		t.Parallel()
 		cs, err := compile(t, "sqlite", "SELECT [id] AS id:int64, [my col] AS mc:string FROM [t] WHERE [a:b] = :a:int64 AND x = '[' AND y = :a")
 		if err != nil {
 			t.Fatal(err)
@@ -103,6 +106,7 @@ func TestBracketsAreIdentifierQuotesOnlyOnSQLite(t *testing.T) {
 // A :name that reads as a placeholder and is still in the SQL after generation fails the generation. Nothing else
 // does: literals, quoted identifiers, dollar quotes, comments, casts, ":=", subscripts and (SQLite) [identifiers].
 func TestLeftoverParam(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		sql      string
 		sqlite   bool

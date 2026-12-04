@@ -36,6 +36,7 @@ func renderLit(t *testing.T, fl *MySQLFlavor, arg any) string {
 }
 
 func TestMySQLLiterals(t *testing.T) {
+	t.Parallel()
 	rome, _ := time.LoadLocation("Europe/Rome")
 	fl := &MySQLFlavor{}
 	gbk := &MySQLFlavor{Charset: "gbk"}
@@ -88,6 +89,7 @@ func TestMySQLLiterals(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			if got := renderLit(t, tc.fl, tc.in); got != tc.want {
 				t.Fatalf("literal = %s, want %s", got, tc.want)
 			}
@@ -108,6 +110,7 @@ func (failingValuer) Value() (driver.Value, error) { return nil, errors.New("boo
 type selfPtr struct{ next *selfPtr }
 
 func TestMySQLArgumentsThatCannotBeInlined(t *testing.T) {
+	t.Parallel()
 	fl := &MySQLFlavor{}
 	for name, arg := range map[string]any{
 		"NaN":                 math.NaN(),
@@ -129,6 +132,7 @@ func TestMySQLArgumentsThatCannotBeInlined(t *testing.T) {
 		"pointer to a valuer": &failingValuer{},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			_, err := fl.normalize([]any{1, arg})
 			if !errors.Is(err, ErrWireNotApplicable) {
 				t.Fatalf("normalize = %v, want ErrWireNotApplicable", err)
@@ -143,6 +147,7 @@ func TestMySQLArgumentsThatCannotBeInlined(t *testing.T) {
 // On a server that reads _charset 0x... as a number (TiDB) a string that needs that form is not inlined;
 // every other string, and bytes, still are.
 func TestMySQLNormalizeHexLiteralIsNumber(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		charset string
 		arg     any
@@ -169,6 +174,7 @@ func TestMySQLNormalizeHexLiteralIsNumber(t *testing.T) {
 	}
 }
 
+//sqlgen:serial testing.AllocsPerRun counts the allocations of the whole process (and panics in a parallel test)
 func TestMySQLNormalizeAllocatesOnlyWhenNeeded(t *testing.T) {
 	fl := &MySQLFlavor{}
 	args := []any{int64(1), "x", []byte("b"), nil, true, 2.5, time.Time{}, uint64(3)}
@@ -337,6 +343,7 @@ func checkMySQLBatch(t *testing.T, name string, b *MySQLBatch, ops []PipelineOp,
 }
 
 func TestMySQLShapeMatrix(t *testing.T) {
+	t.Parallel()
 	fl := &MySQLFlavor{Returning: true, Forwarding: true}
 	rows := func(k CondKind, n int64) *PipelineCond { return &PipelineCond{kind: k, threshold: n} }
 	type condShape struct {
@@ -497,12 +504,14 @@ func hasTopLevelComma(s string) bool {
 // --- golden shapes --------------------------------------------------------------------------------
 
 func TestMySQLGoldenShapes(t *testing.T) {
+	t.Parallel()
 	fl := &MySQLFlavor{Returning: true, Forwarding: true}
 	descs := map[string]shapeDesc{}
 	for _, sd := range shapeDescs() {
 		descs[sd.name] = sd
 	}
 	t.Run("plain statements commit unconditionally", func(t *testing.T) {
+		t.Parallel()
 		ops := []PipelineOp{mkOp(descs["update"], nil, OpDecorators{AssertRows: -1}), mkOp(descs["select"], nil, OpDecorators{AssertRows: -1})}
 		b, err := RenderMySQLBatch(ops, MySQLRenderOptions{Flavor: fl})
 		if err != nil {
@@ -521,6 +530,7 @@ func TestMySQLGoldenShapes(t *testing.T) {
 	})
 
 	t.Run("read-only batch has no summary", func(t *testing.T) {
+		t.Parallel()
 		ops := []PipelineOp{mkOp(descs["select"], nil, OpDecorators{AssertRows: -1})}
 		b, err := RenderMySQLBatch(ops, MySQLRenderOptions{Flavor: fl, TxOpts: &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelSerializable}})
 		if err != nil {
@@ -533,6 +543,7 @@ func TestMySQLGoldenShapes(t *testing.T) {
 	})
 
 	t.Run("assertion, condition and a gated statement", func(t *testing.T) {
+		t.Parallel()
 		ops := []PipelineOp{mkOp(descs["update"], nil, OpDecorators{AssertRows: 1}), mkOp(descs["update-no-where"], []BranchGate{{CondID: 1, WantTrue: true}}, OpDecorators{AssertRows: -1})}
 		ops[0].Decorators.ProduceCond = &PipelineCond{kind: CondRowsGt, op: &ops[0]}
 		ops[0].Decorators.CondID = 1
@@ -555,6 +566,7 @@ func TestMySQLGoldenShapes(t *testing.T) {
 	})
 
 	t.Run("inside the caller's transaction", func(t *testing.T) {
+		t.Parallel()
 		ops := []PipelineOp{mkOp(descs["update-no-where"], nil, OpDecorators{AssertRows: 2})}
 		b, err := RenderMySQLBatch(ops, MySQLRenderOptions{Flavor: fl, InTx: true})
 		if err != nil {
@@ -577,6 +589,7 @@ func TestMySQLGoldenShapes(t *testing.T) {
 	})
 
 	t.Run("an Abort is only a gated failure record", func(t *testing.T) {
+		t.Parallel()
 		ops := []PipelineOp{{Decorators: OpDecorators{AssertRows: -1, IsAbort: true}, AbortErr: errors.New("stop"), Input: RenderInput{BranchGates: []BranchGate{{CondID: 4, WantTrue: false}}}}}
 		b, err := RenderMySQLBatch(ops, MySQLRenderOptions{Flavor: fl, InTx: true})
 		if err != nil {
@@ -589,6 +602,7 @@ func TestMySQLGoldenShapes(t *testing.T) {
 	})
 
 	t.Run("a gated INSERT of several rows is a UNION of gated SELECTs", func(t *testing.T) {
+		t.Parallel()
 		ops := []PipelineOp{mkOp(descs["insert-tuples"], []BranchGate{{CondID: 2, WantTrue: true}}, OpDecorators{AssertRows: -1})}
 		ops[0].Args = []any{int64(1), "a", int64(2), int64(3), "b", int64(4)}
 		b, err := RenderMySQLBatch(ops, MySQLRenderOptions{Flavor: fl, InTx: true})
@@ -602,6 +616,7 @@ func TestMySQLGoldenShapes(t *testing.T) {
 	})
 
 	t.Run("a gated INSERT of one row selects from DUAL", func(t *testing.T) {
+		t.Parallel()
 		ops := []PipelineOp{mkOp(descs["insert-values"], []BranchGate{{CondID: 2, WantTrue: false}}, OpDecorators{AssertRows: -1})}
 		ops[0].Args = []any{int64(1), "a", int64(2)}
 		b, err := RenderMySQLBatch(ops, MySQLRenderOptions{Flavor: fl, InTx: true})
@@ -615,6 +630,7 @@ func TestMySQLGoldenShapes(t *testing.T) {
 	})
 
 	t.Run("a column condition folds the WhereCol column over the rows the select returns", func(t *testing.T) {
+		t.Parallel()
 		ops := []PipelineOp{mkOp(descs["select"], []BranchGate{{CondID: 9, WantTrue: true}}, OpDecorators{AssertRows: -1})}
 		ops[0].Args = []any{int64(5)}
 		ops[0].Input.ColPreds = []ColPred{{SQL: markPred("score > ?"), Args: []any{int64(1)}}}
@@ -638,6 +654,7 @@ func TestMySQLGoldenShapes(t *testing.T) {
 // A WhereCol condition folds its column in an assignment inside the SELECT: a server that does not run
 // those (the capability probe of forwarded values) keeps the pipeline sequential.
 func TestMySQLWhereColNeedsInExpressionAssignment(t *testing.T) {
+	t.Parallel()
 	var sel shapeDesc
 	for _, d := range shapeDescs() {
 		if d.name == "select" {
@@ -658,17 +675,20 @@ func TestMySQLWhereColNeedsInExpressionAssignment(t *testing.T) {
 // --- MariaDB RETURNING ------------------------------------------------------------------------------
 
 func TestMySQLReturning(t *testing.T) {
+	t.Parallel()
 	ret := &QueryDescriptor{Name: "ret", StmtVerb: VerbInsert, HasReturning: true, Segments: []string{"INSERT INTO t (id) VALUES (", ") RETURNING id"}, Slots: []Slot{{Kind: SlotScalar}}}
 	mk := func(dec OpDecorators) []PipelineOp {
 		return []PipelineOp{{Desc: ret, HasResultCols: true, Decorators: dec, Args: []any{int64(3)}}}
 	}
 	t.Run("without support the batch is not applicable", func(t *testing.T) {
+		t.Parallel()
 		_, err := RenderMySQLBatch(mk(OpDecorators{AssertRows: -1}), MySQLRenderOptions{Flavor: &MySQLFlavor{}})
 		if !errors.Is(err, ErrWireNotApplicable) {
 			t.Fatalf("err = %v", err)
 		}
 	})
 	t.Run("unguarded", func(t *testing.T) {
+		t.Parallel()
 		ops := mk(OpDecorators{AssertRows: -1})
 		b, err := RenderMySQLBatch(ops, MySQLRenderOptions{Flavor: &MySQLFlavor{Returning: true}, InTx: true})
 		if err != nil {
@@ -679,6 +699,7 @@ func TestMySQLReturning(t *testing.T) {
 		}
 	})
 	t.Run("a guard counts the returned rows in a counter column", func(t *testing.T) {
+		t.Parallel()
 		ops := mk(OpDecorators{AssertRows: 1})
 		b, err := RenderMySQLBatch(ops, MySQLRenderOptions{Flavor: &MySQLFlavor{Returning: true}, InTx: true})
 		if err != nil {
@@ -690,6 +711,7 @@ func TestMySQLReturning(t *testing.T) {
 		}
 	})
 	t.Run("a column condition over it is not applicable", func(t *testing.T) {
+		t.Parallel()
 		ops := mk(OpDecorators{AssertRows: -1})
 		ops[0].Input.ColPreds = []ColPred{{SQL: markPred("id > 1")}}
 		ops[0].Decorators.ProduceCond = &PipelineCond{kind: CondColPred, op: &ops[0], col: 1}
@@ -703,9 +725,11 @@ func TestMySQLReturning(t *testing.T) {
 // --- not applicable -------------------------------------------------------------------------------
 
 func TestMySQLRenderNotApplicable(t *testing.T) {
+	t.Parallel()
 	sds := shapeDescs()
 	fl := &MySQLFlavor{}
 	t.Run("argument that cannot be inlined", func(t *testing.T) {
+		t.Parallel()
 		ops := []PipelineOp{mkOp(sds[0], nil, OpDecorators{AssertRows: -1})}
 		ops[0].Args = []any{math.NaN()}
 		_, err := RenderMySQLBatch(ops, MySQLRenderOptions{Flavor: fl})
@@ -714,6 +738,7 @@ func TestMySQLRenderNotApplicable(t *testing.T) {
 		}
 	})
 	t.Run("missing argument", func(t *testing.T) {
+		t.Parallel()
 		ops := []PipelineOp{mkOp(sds[0], nil, OpDecorators{AssertRows: -1})}
 		ops[0].Args = nil
 		_, err := RenderMySQLBatch(ops, MySQLRenderOptions{Flavor: fl})
@@ -722,6 +747,7 @@ func TestMySQLRenderNotApplicable(t *testing.T) {
 		}
 	})
 	t.Run("isolation without a MySQL equivalent", func(t *testing.T) {
+		t.Parallel()
 		ops := []PipelineOp{mkOp(sds[0], nil, OpDecorators{AssertRows: -1})}
 		_, err := RenderMySQLBatch(ops, MySQLRenderOptions{Flavor: fl, TxOpts: &sql.TxOptions{Isolation: sql.LevelSnapshot}})
 		if !errors.Is(err, ErrWireNotApplicable) {
@@ -729,6 +755,7 @@ func TestMySQLRenderNotApplicable(t *testing.T) {
 		}
 	})
 	t.Run("isolation levels", func(t *testing.T) {
+		t.Parallel()
 		for lvl, want := range map[sql.IsolationLevel]string{
 			sql.LevelReadUncommitted: "READ UNCOMMITTED", sql.LevelReadCommitted: "READ COMMITTED",
 			sql.LevelRepeatableRead: "REPEATABLE READ", sql.LevelSerializable: "SERIALIZABLE",
@@ -741,11 +768,13 @@ func TestMySQLRenderNotApplicable(t *testing.T) {
 		}
 	})
 	t.Run("no flavor", func(t *testing.T) {
+		t.Parallel()
 		if _, err := RenderMySQLBatch(nil, MySQLRenderOptions{}); err == nil {
 			t.Fatal("expected an error")
 		}
 	})
 	t.Run("operation without a descriptor", func(t *testing.T) {
+		t.Parallel()
 		if _, err := RenderMySQLBatch([]PipelineOp{{}}, MySQLRenderOptions{Flavor: fl}); err == nil {
 			t.Fatal("expected an error")
 		}
@@ -755,9 +784,11 @@ func TestMySQLRenderNotApplicable(t *testing.T) {
 // --- the summary row --------------------------------------------------------------------------------
 
 func TestMySQLApply(t *testing.T) {
+	t.Parallel()
 	sds := shapeDescs()
 	fl := &MySQLFlavor{}
-	build := func(abortFirst bool) ([]PipelineOp, *MySQLBatch) {
+	build := func(t *testing.T, abortFirst bool) ([]PipelineOp, *MySQLBatch) {
+		t.Helper()
 		ops := []PipelineOp{
 			mkOp(sds[2], nil, OpDecorators{AssertRows: -1}),
 			mkOp(sds[2], nil, OpDecorators{AssertRows: 1}),
@@ -779,12 +810,13 @@ func TestMySQLApply(t *testing.T) {
 		return ops, b
 	}
 	// columns: f, n0, c5, c6, n1, n2 (assertion on a row-returning op records its count)
-	ops, b := build(true)
+	_, b := build(t, true)
 	if b.SummaryLen() != 6 {
 		t.Fatalf("summary has %d columns: %s", b.SummaryLen(), b.SQL)
 	}
 	t.Run("success", func(t *testing.T) {
-		ops, b := build(true)
+		t.Parallel()
+		ops, b := build(t, true)
 		f, err := b.Apply(ops, []any{int64(-1), []byte("2"), uint64(1), 0.0, "1", []byte("4")})
 		if f != -1 || err != nil {
 			t.Fatalf("Apply = %d, %v", f, err)
@@ -797,6 +829,8 @@ func TestMySQLApply(t *testing.T) {
 		}
 	})
 	t.Run("assertion failure reports the statement and the counts", func(t *testing.T) {
+		t.Parallel()
+		ops, b := build(t, true)
 		f, err := b.Apply(ops, []any{int64(1), int64(0), int64(0), int64(0), int64(3), int64(4)})
 		var ae *AssertionError
 		if f != 1 || !errors.As(err, &ae) || ae.Statement != "named" || ae.Want != 1 || ae.Got != 3 || !ae.GotKnown || !errors.Is(err, ErrAssertionFailed) || ops[1].Err != err {
@@ -804,12 +838,16 @@ func TestMySQLApply(t *testing.T) {
 		}
 	})
 	t.Run("abort failure returns the caller's error", func(t *testing.T) {
+		t.Parallel()
+		ops, b := build(t, true)
 		f, err := b.Apply(ops, []any{int64(3), int64(0), int64(0), int64(0), int64(1), int64(4)})
 		if f != 3 || err != errStopTest || ops[3].Err != errStopTest {
 			t.Fatalf("Apply = %d, %v", f, err)
 		}
 	})
 	t.Run("bad summaries are errors, never silent", func(t *testing.T) {
+		t.Parallel()
+		ops, b := build(t, true)
 		for name, row := range map[string][]any{
 			"short":         {int64(-1)},
 			"NULL":          {int64(-1), nil, int64(0), int64(0), int64(0), int64(0)},
@@ -881,6 +919,8 @@ func FuzzEstimateMySQLOpBytesUpperBound(f *testing.F) {
 
 // Rendering a batch must stay allocation-lean: the text is built in one pre-sized builder, the cursor is
 // reused, and plain arguments are inlined without copying.
+//
+//sqlgen:serial testing.AllocsPerRun counts the allocations of the whole process (and panics in a parallel test)
 func TestMySQLRenderAllocations(t *testing.T) {
 	sds := shapeDescs()
 	fl := &MySQLFlavor{}

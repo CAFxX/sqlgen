@@ -223,6 +223,7 @@ func (f *staleFixture) warm(t *testing.T, call func(*staleFixture, *TxStmtCache,
 }
 
 func TestStaleStatementIsReplacedOutsideATransaction(t *testing.T) {
+	t.Parallel()
 	for _, state := range [][2]string{{"0A000", stalePlanMsg}, {"26000", `ERROR: prepared statement "x" does not exist`}} {
 		for _, prepared := range []bool{true, false} {
 			for _, c := range staleCalls {
@@ -252,6 +253,7 @@ func TestStaleStatementIsReplacedOutsideATransaction(t *testing.T) {
 // Somebody else (a concurrent call, a view of a finished transaction that was never closed) still holds the
 // stale statement, so the driver has not deallocated it: the retry must not run into it again.
 func TestStaleStatementStillHeldElsewhere(t *testing.T) {
+	t.Parallel()
 	for _, c := range staleCalls {
 		f := newStaleFixture(t, "0A000", stalePlanMsg, 1)
 		f.warm(t, c.call, true)
@@ -274,6 +276,7 @@ func TestStaleStatementStillHeldElsewhere(t *testing.T) {
 }
 
 func TestStaleStatementInTransactions(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	retry := []TxOption{WithTxRetry(TxRetryPolicy{MaxRetries: 2, BaseDelay: 1, MaxDelay: 1})}
 	for _, prepared := range []bool{true, false} {
@@ -341,6 +344,7 @@ func TestStaleStatementInTransactions(t *testing.T) {
 }
 
 func TestStalePipelineTxIsRetried(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newStaleFixture(t, "0A000", stalePlanMsg, 2)
 	run := func(opts ...TxOption) error {
@@ -373,6 +377,7 @@ func QueueExec(p *Pipeline, desc *QueryDescriptor, key VariantKey, slot *atomic.
 
 // Errors that do not prove that nothing ran, or that are not about a stale plan, are the caller's.
 func TestStaleStatementClassification(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		err  staleErr
@@ -398,6 +403,7 @@ func TestStaleStatementClassification(t *testing.T) {
 // running it (CockroachDB, a pooler, an error the statement raised itself) is never answered by running the
 // statement again: the statement is evicted and the caller gets the error.
 func TestStaleStatementWithoutProofIsNotRunAgain(t *testing.T) {
+	t.Parallel()
 	retry := []TxOption{WithTxRetry(TxRetryPolicy{MaxRetries: 2, BaseDelay: 1, MaxDelay: 1})}
 	for _, tc := range []struct {
 		name    string
@@ -445,6 +451,7 @@ func TestStaleStatementWithoutProofIsNotRunAgain(t *testing.T) {
 
 // Many callers of one hot statement meet the schema change at once: none of them fails.
 func TestStaleStatementConcurrentCallers(t *testing.T) {
+	t.Parallel()
 	f := newStaleFixture(t, "0A000", stalePlanMsg, 4)
 	call := staleCalls[2].call
 	f.warm(t, call, true)
@@ -606,6 +613,7 @@ func TestStaleParamTypesAreDescribedAgain(t *testing.T) {
 
 // The text of a statement is the caller's: whatever it contains, its replacement keeps all of it.
 func TestStaleReplacementKeepsTheStatement(t *testing.T) {
+	t.Parallel()
 	const authored = "DELETE FROM d\n/* sqlgen:replan notes */\nWHERE id = 99 /* end */"
 	for _, key := range []VariantKey{MakeVariantKey(901, 0, 0, 0, 1), MakeVariantKey(0, 0, 0, 0, 1)} {
 		for _, prepared := range []bool{true, false} {
@@ -631,6 +639,7 @@ func TestStaleReplacementKeepsTheStatement(t *testing.T) {
 
 // Caches that share a connection give a statement different replacement texts.
 func TestStaleReplacementIsUniqueAcrossCaches(t *testing.T) {
+	t.Parallel()
 	for _, c := range staleCalls {
 		a := newStaleFixture(t, "0A000", stalePlanMsg, 1)
 		b := &staleFixture{s: a.s, db: a.db, cache: NewStmtCache(), key: a.key, desc: a.desc}
@@ -647,6 +656,7 @@ func TestStaleReplacementIsUniqueAcrossCaches(t *testing.T) {
 // A replacement text outlives the entry: with Tier 1 off a demoted entry leaves the cache, and the next call
 // of the variant must not go back to the text that went stale.
 func TestStaleReplacementOutlivesItsEntry(t *testing.T) {
+	t.Parallel()
 	for _, prepared := range []bool{true, false} {
 		for _, c := range staleCalls {
 			f := newStaleFixture(t, "0A000", stalePlanMsg, 1, WithMaxSQLVariants(0))
@@ -672,6 +682,7 @@ func promoteAtOnce(c *StmtCache) {
 
 // A statement that goes stale while an entry that is on no list is being prepared leaves nothing behind.
 func TestStaleDuringPromotionLeavesNoOrphan(t *testing.T) {
+	t.Parallel()
 	f := newStaleFixture(t, "0A000", stalePlanMsg, 1, WithMaxSQLVariants(0))
 	promoteAtOnce(f.cache)
 	once := false
@@ -692,6 +703,7 @@ func TestStaleDuringPromotionLeavesNoOrphan(t *testing.T) {
 
 // A description that was asked for before the descriptions were forgotten is not cached when it arrives.
 func TestLateDescribeReplyIsNotCached(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	for _, forget := range []struct {
 		name string

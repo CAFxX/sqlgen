@@ -10,6 +10,7 @@ import (
 // later result set of the batch. A gated DELETE ... RETURNING therefore carries a gate the optimizer
 // cannot fold; other statements keep the plain gate.
 func TestMySQLGatedDeleteReturningKeepsItsResultSet(t *testing.T) {
+	t.Parallel()
 	del := &QueryDescriptor{Name: "del", StmtVerb: VerbDelete, HasReturning: true,
 		Segments: []string{"DELETE FROM t WHERE ", "id = ", "", " RETURNING id"},
 		Slots:    []Slot{{Kind: SlotBranchGuardOpen}, {Kind: SlotScalar}, {Kind: SlotBranchGuardClose}}}

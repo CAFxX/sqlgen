@@ -54,6 +54,7 @@ func pipelineTx(ctx context.Context, db *sql.DB, cache *StmtCache, txOpts *sql.T
 }
 
 func TestRunPipelineTxWireSingleCall(t *testing.T) {
+	t.Parallel()
 	cfg := &mockDriverConfig{enableWireTx: true}
 	var gotOpts *sql.TxOptions
 	var gotOps int
@@ -95,6 +96,7 @@ func TestRunPipelineTxWireSingleCall(t *testing.T) {
 }
 
 func TestRunPipelineTxWireRetries(t *testing.T) {
+	t.Parallel()
 	serialization := &mockError{msg: "could not serialize access", sqlState: "40001"}
 	cases := []struct {
 		name      string
@@ -113,6 +115,7 @@ func TestRunPipelineTxWireRetries(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			cfg := &mockDriverConfig{enableWireTx: true}
 			var n int
 			cfg.wireTxHandler = func(context.Context, *sql.TxOptions, []PipelineOp) error {
@@ -159,6 +162,7 @@ func TestRunPipelineTxWireRetries(t *testing.T) {
 }
 
 func TestRunPipelineTxRetryStopsWhenContextEnds(t *testing.T) {
+	t.Parallel()
 	cfg := &mockDriverConfig{enableWireTx: true}
 	cfg.wireTxHandler = func(context.Context, *sql.TxOptions, []PipelineOp) error {
 		return &mockError{msg: "deadlock detected", sqlState: "40P01"}
@@ -175,6 +179,7 @@ func TestRunPipelineTxRetryStopsWhenContextEnds(t *testing.T) {
 }
 
 func TestRunPipelineTxBuildErrorsNeverTouchTheDatabase(t *testing.T) {
+	t.Parallel()
 	cfg := &mockDriverConfig{enableWireTx: true}
 	db, cache := newWireTxDB(t, cfg)
 	boom := errors.New("build failed")
@@ -212,6 +217,7 @@ func TestRunPipelineTxBuildErrorsNeverTouchTheDatabase(t *testing.T) {
 }
 
 func TestFlushInsidePipelineTxIsRejected(t *testing.T) {
+	t.Parallel()
 	cfg := &mockDriverConfig{enableWireTx: true}
 	db, cache := newWireTxDB(t, cfg)
 	var flushErr error
@@ -232,6 +238,7 @@ func TestFlushInsidePipelineTxIsRejected(t *testing.T) {
 }
 
 func TestStandalonePipelineUsesWireTxPipeliner(t *testing.T) {
+	t.Parallel()
 	cfg := &mockDriverConfig{enableWireTx: true}
 	db, cache := newWireTxDB(t, cfg)
 	p := NewPipeline(context.Background(), db, cache, nil, true, EnginePostgres)
@@ -262,6 +269,7 @@ func TestStandalonePipelineUsesWireTxPipeliner(t *testing.T) {
 // A driver that only implements wire.Pipeliner cannot begin/commit by itself: PipelineTx falls back to
 // BeginTx + one wire call for the operations + Commit.
 func TestRunPipelineTxWithPlainWirePipeliner(t *testing.T) {
+	t.Parallel()
 	cfg := &mockDriverConfig{enableWire: true}
 	db, cache := newWireTxDB(t, cfg)
 	var f *ExecFuture
@@ -287,8 +295,10 @@ func TestRunPipelineTxWithPlainWirePipeliner(t *testing.T) {
 }
 
 func TestRunPipelineTxPortablePathCommitErrors(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"sequential", "plain wire"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			cfg := &mockDriverConfig{enableWire: mode == "plain wire"}
 			db, cache := newWireTxDB(t, cfg)
 
@@ -333,6 +343,7 @@ func TestRunPipelineTxPortablePathCommitErrors(t *testing.T) {
 }
 
 func TestRunPipelineTxPortablePathRollsBackOnFailureAndPanic(t *testing.T) {
+	t.Parallel()
 	cfg := &mockDriverConfig{}
 	db, cache := newWireTxDB(t, cfg)
 
@@ -361,6 +372,7 @@ func TestRunPipelineTxPortablePathRollsBackOnFailureAndPanic(t *testing.T) {
 }
 
 func TestRunPipelineTxInsideUserManagedTransaction(t *testing.T) {
+	t.Parallel()
 	cfg := &mockDriverConfig{enableWire: true}
 	db, cache := newWireTxDB(t, cfg)
 	tx, err := db.BeginTx(context.Background(), nil)
@@ -390,6 +402,7 @@ func TestRunPipelineTxInsideUserManagedTransaction(t *testing.T) {
 }
 
 func TestWireTxPipelinerNeedsAPooledConnection(t *testing.T) {
+	t.Parallel()
 	// MaxOpenConns(1): the runtime never parks the only connection in db.Conn; it runs portably.
 	cfg := &mockDriverConfig{enableWireTx: true}
 	db, cache := newWireTxDB(t, cfg)
@@ -413,6 +426,7 @@ func TestWireTxPipelinerNeedsAPooledConnection(t *testing.T) {
 }
 
 func TestWireTxPipelinerHelpers(t *testing.T) {
+	t.Parallel()
 	if wireTxPipelinerOf(struct{}{}) != nil || wireTxPipelinerOf(&pipelineConnWrapper{Conn: &mockConn{}}) != nil {
 		t.Fatal("a connection without ExecTxPipeline must not be reported as wireTxPipeliner")
 	}
@@ -434,6 +448,7 @@ func TestWireTxPipelinerHelpers(t *testing.T) {
 }
 
 func TestWireResultKinds(t *testing.T) {
+	t.Parallel()
 	cond := &PipelineCond{kind: CondRowsGt}
 	cases := []struct {
 		name string
@@ -456,6 +471,7 @@ func TestWireResultKinds(t *testing.T) {
 // A second If over the same future needs its own server-side recording: the branch gates of its
 // operations read sqlgen.c<ID> for that ID, so it must be set by the SQL of the producing operation.
 func TestExtraConditionsAreRecordedServerSide(t *testing.T) {
+	t.Parallel()
 	get := &QueryDescriptor{
 		Name: "Get", StmtID: 2, StmtVerb: VerbSelect,
 		StaticSQL:      "SELECT id FROM t WHERE id = $1",
@@ -534,6 +550,7 @@ func TestExtraConditionsAreRecordedServerSide(t *testing.T) {
 
 // Wrapping a wrapped connector again is harmless: it returns the same connector.
 func TestWrapConnectorIsIdempotent(t *testing.T) {
+	t.Parallel()
 	w := WrapConnector(&mockConnector{cfg: &mockDriverConfig{}})
 	if WrapConnector(w) != w {
 		t.Fatal("WrapConnector wrapped its own result again")

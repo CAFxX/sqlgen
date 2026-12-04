@@ -173,6 +173,7 @@ func TestSurfaceIsClassified(t *testing.T) {
 // an alias carries every exported method of its target, so an SPI method on such a target would be callable
 // by applications.
 func TestAliasTargetsExposeOnlyUserMethods(t *testing.T) {
+	t.Parallel()
 	aliasOf := map[string]string{} // runtime name -> rt name
 	for _, f := range parsePkg(t, ".") {
 		for _, d := range f.Decls {
@@ -226,6 +227,7 @@ func TestAliasTargetsExposeOnlyUserMethods(t *testing.T) {
 // Generated code refers to the contract guard in package rt only: generated code of another contract (which
 // says runtime.GeneratedCodeV1) must fail to compile, so package runtime declares no such symbol.
 func TestGeneratedCodeGuardLivesInRt(t *testing.T) {
+	t.Parallel()
 	for _, f := range parsePkg(t, ".") {
 		for _, d := range f.Decls {
 			if g, ok := d.(*ast.GenDecl); ok {
@@ -264,6 +266,7 @@ func TestGeneratedCodeGuardLivesInRt(t *testing.T) {
 // what the syntactic checks above cannot, the methods promoted from embedded fields and the exported fields
 // of alias targets. Only the classified methods are callable, and only the data types have exported fields.
 func TestTypesExposeOnlyClassifiedMethodsAndFields(t *testing.T) {
+	t.Parallel()
 	types := map[string]reflect.Type{
 		"Pipeline":                reflect.TypeFor[*Pipeline](),
 		"PipelineCond":            reflect.TypeFor[*PipelineCond](),

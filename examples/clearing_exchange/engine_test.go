@@ -18,66 +18,54 @@ import (
 	"modernc.org/sqlite"
 )
 
-type exchangeWireConnector struct {
-	dsn string
-	drv driver.Driver
-}
+type exchangeWireConnector struct{ dsn string }
 
 type exchangeWireConn struct {
 	driver.Conn
-}
-
-var (
-	exSQLiteOnce    sync.Once
-	exSQLiteConfigs sync.Map
-)
-
-func ensureExchangeSQLiteFuncs() {
-	exSQLiteOnce.Do(func() {
-		_ = sqlite.RegisterScalarFunction("set_config", 3, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
-			k, _ := args[0].(string)
-			v, _ := args[1].(string)
-			exSQLiteConfigs.Store(k, v)
-			return v, nil
-		})
-		_ = sqlite.RegisterScalarFunction("current_setting", 2, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
-			k, _ := args[0].(string)
-			if v, ok := exSQLiteConfigs.Load(k); ok {
-				return v.(string), nil
-			}
-			return "", nil
-		})
-	})
+	// configs holds what set_config set on this connection.
+	configs sync.Map
 }
 
 func openExchangeWireDB(t *testing.T, dsn string) *sql.DB {
 	t.Helper()
-	ensureExchangeSQLiteFuncs()
-	tmp, err := sql.Open("sqlite", ":memory:")
-	if err != nil {
-		t.Fatal(err)
-	}
-	drv := tmp.Driver()
-	_ = tmp.Close()
-	db := sql.OpenDB(runtime.WrapConnector(&exchangeWireConnector{dsn: dsn, drv: drv}))
+	db := sql.OpenDB(runtime.WrapConnector(&exchangeWireConnector{dsn: dsn}))
 	db.SetMaxOpenConns(1)
 	return db
 }
 
-func (c *exchangeWireConnector) Connect(_ context.Context) (driver.Conn, error) {
-	raw, err := c.drv.Open(c.dsn)
+// Connect opens a connection that has PostgreSQL's set_config and current_setting. They are registered on a
+// driver of the connection's own: the settings are the connection's, as on a server, and nothing is
+// registered on the process-wide driver while other tests open connections of it.
+func (c *exchangeWireConnector) Connect(context.Context) (driver.Conn, error) {
+	w := &exchangeWireConn{}
+	d := &sqlite.Driver{}
+	d.MustRegisterScalarFunction("set_config", 3, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		key, _ := args[0].(string)
+		val, _ := args[1].(string)
+		w.configs.Store(key, val)
+		return val, nil
+	})
+	d.MustRegisterScalarFunction("current_setting", 2, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		key, _ := args[0].(string)
+		if v, ok := w.configs.Load(key); ok {
+			return v.(string), nil
+		}
+		return "", nil
+	})
+	raw, err := d.Open(c.dsn)
 	if err != nil {
 		return nil, err
 	}
-	return &exchangeWireConn{Conn: raw}, nil
+	w.Conn = raw
+	return w, nil
 }
 
-func (c *exchangeWireConnector) Driver() driver.Driver { return c.drv }
+func (c *exchangeWireConnector) Driver() driver.Driver { return &sqlite.Driver{} }
 
 func (w *exchangeWireConn) evalGates(gates []rt.BranchGate) bool {
 	for _, g := range gates {
 		key := fmt.Sprintf("sqlgen.c%d", g.CondID)
-		v, ok := exSQLiteConfigs.Load(key)
+		v, ok := w.configs.Load(key)
 		s, _ := v.(string)
 		isTrue := ok && s == "true"
 		if g.WantTrue != isTrue {
@@ -178,18 +166,18 @@ func (w *exchangeWireConn) ExecPipeline(ctx context.Context, ops []rt.PipelineOp
 			op.CondSet = true
 			key := fmt.Sprintf("sqlgen.c%d", op.Decorators.CondID)
 			if condVal {
-				exSQLiteConfigs.Store(key, "true")
+				w.configs.Store(key, "true")
 			} else {
-				exSQLiteConfigs.Store(key, "false")
+				w.configs.Store(key, "false")
 			}
 		}
 		for _, ec := range op.ExtraConds {
 			condVal := rt.EvalCond(ec.Cond)
 			key := fmt.Sprintf("sqlgen.c%d", ec.CondID)
 			if condVal {
-				exSQLiteConfigs.Store(key, "true")
+				w.configs.Store(key, "true")
 			} else {
-				exSQLiteConfigs.Store(key, "false")
+				w.configs.Store(key, "false")
 			}
 		}
 	}
@@ -1022,7 +1010,9 @@ func exerciseRemainingExchangeVariants(t *testing.T, ctx context.Context, mode s
 }
 
 func TestClearingExchangeEndToEnd(t *testing.T) {
+	t.Parallel()
 	t.Run("SequentialTx", func(t *testing.T) {
+		t.Parallel()
 		db, err := sql.Open("sqlite", ":memory:")
 		if err != nil {
 			t.Fatal(err)
@@ -1033,6 +1023,7 @@ func TestClearingExchangeEndToEnd(t *testing.T) {
 	})
 
 	t.Run("WirePipeliner", func(t *testing.T) {
+		t.Parallel()
 		db := openExchangeWireDB(t, ":memory:")
 		defer func() { _ = db.Close() }()
 		runClearingExchangeStressSuite(t, "wire", db)

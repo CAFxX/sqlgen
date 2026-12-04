@@ -38,6 +38,7 @@ func newMisuseQueries(t *testing.T) (context.Context, *Queries) {
 }
 
 func TestInvalidOrderIsAnError(t *testing.T) {
+	t.Parallel()
 	ctx, q := newMisuseQueries(t)
 	page := func(sort ListMembersPaginatedOrder) error {
 		_, err := q.ListMembersPaginated(ctx, ListMembersPaginatedParams{OrgID: 1, Sort: sort, Limit: 5})

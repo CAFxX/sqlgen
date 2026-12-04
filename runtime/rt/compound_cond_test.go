@@ -35,6 +35,7 @@ func compoundFixture(t *testing.T) (p *Pipeline, d *ExecFuture, g *RowFuture[int
 // Each leaf of a compound condition must be evaluated over its own operation's rows: the earlier
 // operation records its leaf server-side, and the latest operation's statement reads the record.
 func TestCompoundConditionLeavesAreRecordedByTheirOwnOperation(t *testing.T) {
+	t.Parallel()
 	p, d, g, upd := compoundFixture(t)
 	cond := d.NotFound().And(g.Found())
 	r := p.If(cond, func(p *Pipeline) { p.QueueExec(3, upd, RenderInput{}, MakeVariantKey(3, 0, 0, 0), nil, nil, nil) })
@@ -73,6 +74,7 @@ func TestCompoundConditionLeavesAreRecordedByTheirOwnOperation(t *testing.T) {
 }
 
 func TestCompoundConditionBindingShapes(t *testing.T) {
+	t.Parallel()
 	p, d, g, upd := compoundFixture(t)
 	queueUpd := func(p *Pipeline) { p.QueueExec(3, upd, RenderInput{}, MakeVariantKey(3, 0, 0, 0), nil, nil, nil) }
 
@@ -109,6 +111,7 @@ func TestCompoundConditionBindingShapes(t *testing.T) {
 // An operation that did not run (its branch gates are closed) counts as FALSE in a condition, also under
 // Not, exactly like PipelineCond.eval: its statement must say so instead of evaluating over zero rows.
 func TestConditionLeavesOfGatedOperationsAreFalseWhenTheOperationDidNotRun(t *testing.T) {
+	t.Parallel()
 	sel := &QueryDescriptor{StmtVerb: VerbSelect, Segments: []string{"SELECT id FROM t WHERE id = ", ""}, Slots: []Slot{{Kind: SlotScalar}}}
 	gates := []BranchGate{{CondID: 4, WantTrue: true}, {CondID: 5, WantTrue: false}}
 	dec := OpDecorators{AssertRows: -1, ProduceCond: &PipelineCond{kind: CondRowsEq, op: &PipelineOp{}, threshold: 0}, CondID: 6,
@@ -132,6 +135,7 @@ func TestConditionLeavesOfGatedOperationsAreFalseWhenTheOperationDidNotRun(t *te
 // A condition with a leaf that has no operation (a zero PipelineCond, a nil future's) or whose operation
 // belongs to another pipeline is not silently false: it fails the pipeline with ErrInvalidArgument.
 func TestIfRejectsConditionsWithoutAnOperationOfThePipeline(t *testing.T) {
+	t.Parallel()
 	for name, mk := range map[string]func(p, other *Pipeline, g *RowFuture[int64]) PipelineCond{
 		"zero": func(_, _ *Pipeline, _ *RowFuture[int64]) PipelineCond { return PipelineCond{} },
 		"nil future": func(_, _ *Pipeline, g *RowFuture[int64]) PipelineCond {

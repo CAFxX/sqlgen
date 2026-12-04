@@ -31,6 +31,7 @@ func isLowerInitial(s string) bool {
 // TestReservedNamesCoverGeneratedLocals fails when generated function bodies declare a local identifier
 // that reservedParamNames does not know about: a SQL parameter of that name would shadow or redeclare it.
 func TestReservedNamesCoverGeneratedLocals(t *testing.T) {
+	t.Parallel()
 	configs, err := filepath.Glob("examples/*/sqlgen.yaml")
 	if err != nil || len(configs) == 0 {
 		t.Fatalf("no example configs found: %v", err)
@@ -108,6 +109,7 @@ func TestReservedNamesCoverGeneratedLocals(t *testing.T) {
 // package-level name or a method on *Queries / *Pipeline that is not in the reserved lists, so a
 // statement, result_type or tuple struct could silently collide with it.
 func TestReservedNamesCoverGeneratedDeclarations(t *testing.T) {
+	t.Parallel()
 	src, err := GenerateFromYAML([]byte(`package: zz
 dialect: postgres
 statements:

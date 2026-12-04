@@ -11,6 +11,7 @@ import (
 // it by index. The mock driver reports 1 row affected for every exec (sequential path; the wire flavors
 // are compared with it on real engines by the integration guard matrix and differential fuzz).
 func TestIfChainRunsTheFirstArmWhoseConditionHolds(t *testing.T) {
+	t.Parallel()
 	{
 		wire := false
 		cfg := &mockDriverConfig{enableWireTx: wire}
@@ -53,6 +54,7 @@ func TestIfChainRunsTheFirstArmWhoseConditionHolds(t *testing.T) {
 
 // Taken panics for an index that names no arm; before the pipeline ran it is false for every arm.
 func TestIfChainTakenIndexAndReadiness(t *testing.T) {
+	t.Parallel()
 	p := NewPipeline(context.Background(), nil, nil, nil, true, EnginePostgres)
 	c := p.If(queueTestExec(p).Found(), nil)
 	if c.Taken(0) || c.Skipped() {
@@ -69,6 +71,7 @@ func TestIfChainTakenIndexAndReadiness(t *testing.T) {
 // The handle an arm receives is the only one that can queue while the arm's closure runs, and only then:
 // every misuse fails the pipeline with ErrInvalidArgument naming the call.
 func TestIfArmHandlesAreScoped(t *testing.T) {
+	t.Parallel()
 	cases := map[string]struct {
 		build func(p *Pipeline)
 		want  string

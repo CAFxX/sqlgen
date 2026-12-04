@@ -23,6 +23,7 @@ func withDesc(verb StmtVerb, main string, returning bool) *QueryDescriptor {
 }
 
 func TestDataModifyingWithIsHoistedIntoTheWrapper(t *testing.T) {
+	t.Parallel()
 	two := int64(2)
 	cond := &PipelineCond{kind: CondRowsGt, threshold: 0}
 	for _, tc := range []struct {
@@ -41,6 +42,7 @@ func TestDataModifyingWithIsHoistedIntoTheWrapper(t *testing.T) {
 			[]string{"WITH ins AS (INSERT INTO a (id) VALUES ($1) RETURNING id), _sqlgen_op AS (SELECT id FROM ins), _sqlgen_v5 AS (SELECT set_config("}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			sql := renderPipelineOp(t, DialectDollar, tc.desc, RenderInput{}, tc.dec)
 			at := 0
 			for _, frag := range tc.want {
@@ -58,6 +60,7 @@ func TestDataModifyingWithIsHoistedIntoTheWrapper(t *testing.T) {
 }
 
 func TestDataModifyingWithThatCannotBeHoistedOrGatedRunsSequentially(t *testing.T) {
+	t.Parallel()
 	two := int64(2)
 	unhoistable := withDesc(VerbSelect, "SELECT id FROM ins", false)
 	unhoistable.HoistWith = false
@@ -74,6 +77,7 @@ func TestDataModifyingWithThatCannotBeHoistedOrGatedRunsSequentially(t *testing.
 		{"gated exec", withDesc(VerbInsert, "INSERT INTO b (id) SELECT id FROM ins", false), RenderInput{BranchGates: gates}, OpDecorators{AssertRows: -1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			ops := []PipelineOp{{Desc: tc.desc, Input: tc.in, Decorators: tc.dec}}
 			err := renderPipelineBatch(context.Background(), nil, DialectDollar, nil, ops)
 			if !errors.Is(err, ErrWireNotApplicable) {

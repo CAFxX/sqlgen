@@ -67,6 +67,7 @@ var nested = []comp{
 }
 
 func TestQueriesOfDifferentPackagesHaveDifferentTags(t *testing.T) {
+	t.Parallel()
 	tags := map[uint64]string{}
 	for _, cm := range depth1 {
 		tag := rt.QueryShapeTag(cm.q())
@@ -102,8 +103,10 @@ func runCompositions(t *testing.T, set []comp, prepared bool) runtime.CacheStats
 }
 
 func TestComposedQueriesOfDifferentPackages(t *testing.T) {
+	t.Parallel()
 	for _, prepared := range []bool{false, true} {
 		t.Run(fmt.Sprint("prepared=", prepared), func(t *testing.T) {
+			t.Parallel()
 			st := runCompositions(t, depth1, prepared)
 			if st.SQLKeyed != 0 {
 				t.Errorf("depth-1 compositions are exactly keyed, got SQLKeyed=%d", st.SQLKeyed)
@@ -117,6 +120,7 @@ func TestComposedQueriesOfDifferentPackages(t *testing.T) {
 }
 
 func TestComposedQueriesOfDifferentPackagesInOnePipeline(t *testing.T) {
+	t.Parallel()
 	q := a.New(openDB(t))
 	set := append(slices.Clone(depth1), nested...)
 	for r := range 3 {
@@ -138,6 +142,7 @@ func TestComposedQueriesOfDifferentPackagesInOnePipeline(t *testing.T) {
 }
 
 func TestComposedQueriesOfDifferentPackagesConcurrently(t *testing.T) {
+	t.Parallel()
 	q := a.New(openDB(t))
 	var wg sync.WaitGroup
 	errs := make(chan string, 8)
@@ -161,6 +166,7 @@ func TestComposedQueriesOfDifferentPackagesConcurrently(t *testing.T) {
 
 // A query of a package generated for another engine is rejected before anything runs, at any depth.
 func TestComposedQueryOfAnotherEngineFails(t *testing.T) {
+	t.Parallel()
 	q := a.New(openDB(t))
 	ctx := context.Background()
 	for name, sub := range map[string]runtime.Query{

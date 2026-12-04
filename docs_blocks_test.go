@@ -52,6 +52,7 @@ func docBlocks(t *testing.T) []docBlock {
 }
 
 func TestDocsYAMLBlocksGenerate(t *testing.T) {
+	t.Parallel()
 	n := 0
 	for _, b := range docBlocks(t) {
 		if b.lang != "yaml" || !strings.Contains(b.body, "statements:") {
@@ -66,6 +67,7 @@ func TestDocsYAMLBlocksGenerate(t *testing.T) {
 			src = "dialect: postgres\n" + src
 		}
 		t.Run(b.file+":"+strconv.Itoa(b.line), func(t *testing.T) {
+			t.Parallel()
 			if _, err := sqlgen.GenerateFromYAML([]byte(src)); err != nil {
 				t.Fatalf("%v\n%s", err, b.body)
 			}
@@ -165,6 +167,7 @@ func parseDocGo(body string) error {
 }
 
 func TestDocsGoBlocksParseAndRuntimeNamesExist(t *testing.T) {
+	t.Parallel()
 	exports := runtimeExports(t)
 	n := 0
 	for _, b := range docBlocks(t) {
@@ -195,6 +198,7 @@ func TestDocsGoBlocksParseAndRuntimeNamesExist(t *testing.T) {
 // The documentation names the plumbing package rt (generated code and wire drivers only) in the driver
 // authors' paragraph and nowhere else, and only with symbols that exist.
 func TestDocsNameRtOnlyForDriverAuthors(t *testing.T) {
+	t.Parallel()
 	rtNames := rtExports(t)
 	if !rtNames["Pipeline"] || runtimeExports(t)["QueueRow"] {
 		t.Fatal("the rt/runtime split is not what this test expects")
@@ -227,6 +231,7 @@ func TestDocsNameRtOnlyForDriverAuthors(t *testing.T) {
 var removedNames = regexp.MustCompile(`WithCache|NewQueriesCache|\bCache\(\)|WithMaxPartialBytes|WithPromoteThreshold|InTxOpts|params_struct|runtime\.Seq2|StatementKind|ErrNilQuery|RowsAffected(Eq|Gt|Ge|Lt|Le)|AssertRowsAffected|kind: *query|\.Into\(|BatchInto|BatchEach|\.Seek\(\)|\bq\.[A-Z]\w*Query\(|SQLGEN_FUZZ_SEEDS|sync-adapters|\w+RowCols?(All|[A-Z])|<Row>Col`)
 
 func TestDocsDoNotMentionRemovedNames(t *testing.T) {
+	t.Parallel()
 	for _, f := range []string{"DOCS.md", "README.md"} {
 		raw, err := os.ReadFile(f)
 		if err != nil {
@@ -374,6 +379,7 @@ func sqlInConditionCalls(body string) (bad []string, binders int) {
 }
 
 func TestDocsShowNoSQLTextInPipelineConditions(t *testing.T) {
+	t.Parallel()
 	// The detector itself: it flags each retired or SQL-taking spelling and passes the generated methods.
 	for _, c := range []struct {
 		src string
@@ -424,6 +430,7 @@ func TestDocsShowNoSQLTextInPipelineConditions(t *testing.T) {
 // The pipeline If takes a condition and ONE closure; further arms are chained (.ElseIf / .Else) and Taken
 // takes the arm index. The documentation must not show the retired If(cond, thenFn, elseFn) or Taken().
 func TestDocsShowOnlyTheChainedIf(t *testing.T) {
+	t.Parallel()
 	n := 0
 	for _, f := range []string{"DOCS.md", "README.md", "SPEC.md"} {
 		raw, err := os.ReadFile(f)
@@ -474,6 +481,7 @@ func TestDocsShowOnlyTheChainedIf(t *testing.T) {
 var compensationWording = regexp.MustCompile(`(?i)keep\b[^.\n]{0,40}\bin sync|\bremember to\b|\bdo not\b[^.\n]{0,40}\bagain\b|\bexplicit cast\b|\byou must\b`)
 
 func TestDocsCompensationWordingOnlyInTheDivergenceRegister(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile("DOCS.md")
 	if err != nil {
 		t.Fatal(err)

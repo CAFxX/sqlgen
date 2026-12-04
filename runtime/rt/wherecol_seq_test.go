@@ -55,6 +55,7 @@ func wcOneRow(p *Pipeline, desc *QueryDescriptor, args ...any) *RowFuture[int64]
 }
 
 func TestWhereColSequentialIsEvaluatedByTheServer(t *testing.T) {
+	t.Parallel()
 	db := wcSQLite(t)
 	p := NewPipeline(context.Background(), db, NewStmtCache(), nil, false, EngineSQLite)
 	type check struct {
@@ -107,6 +108,7 @@ func TestWhereColSequentialIsEvaluatedByTheServer(t *testing.T) {
 }
 
 func TestWhereColErrors(t *testing.T) {
+	t.Parallel()
 	db := wcSQLite(t)
 	// a statement that has no place for the column fails the build: nothing runs
 	p := NewPipeline(context.Background(), db, NewStmtCache(), nil, false, EngineSQLite)

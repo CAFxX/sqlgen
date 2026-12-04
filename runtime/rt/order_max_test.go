@@ -92,6 +92,7 @@ func TestOrderHonoursEveryTermUpToMaxOrderCols(t *testing.T) {
 // Documented defaults (DOCS.md 2.6): no Order is every listed column ascending, a partial
 // Order appends that column with the direction of the last term given, and a first page renders TRUE.
 func TestOrderDefaultsAndFirstPageSeek(t *testing.T) {
+	t.Parallel()
 	d := &QueryDescriptor{
 		StmtID:    1,
 		Segments:  []string{"SELECT 1 FROM t WHERE ", " ORDER BY ", ""},
@@ -121,6 +122,7 @@ func TestOrderDefaultsAndFirstPageSeek(t *testing.T) {
 }
 
 func TestMaxRowsPerBatchDefaultsAndWireLimits(t *testing.T) {
+	t.Parallel()
 	c := NewStmtCache()
 	defer func() { _ = c.Close() }()
 	// Default budget (defaultMaxBatchParams) binds on both placeholder styles.
@@ -144,6 +146,7 @@ func TestMaxRowsPerBatchDefaultsAndWireLimits(t *testing.T) {
 type testTerm uint8 // stands in for a generated per-statement <Stmt>OrderTerm
 
 func TestPackOrderMarksInvalidTermLists(t *testing.T) {
+	t.Parallel()
 	valid := [][]testTerm{
 		nil,
 		{testTerm(Asc(0))},
@@ -185,6 +188,7 @@ func TestPackOrderMarksInvalidTermLists(t *testing.T) {
 	}
 }
 
+//sqlgen:serial testing.AllocsPerRun counts the allocations of the whole process (and panics in a parallel test)
 func TestPackOrderOfTypedTermsAllocatesNothing(t *testing.T) {
 	a, b := testTerm(Asc(0)), testTerm(Desc(1))
 	if n := testing.AllocsPerRun(100, func() { _ = PackOrder(3, a, b) }); n != 0 {
@@ -195,6 +199,7 @@ func TestPackOrderOfTypedTermsAllocatesNothing(t *testing.T) {
 type testCols uint64 // stands in for a generated per-statement <Stmt>Cols
 
 func TestOrColsAndCheckCols(t *testing.T) {
+	t.Parallel()
 	if got := OrCols([]testCols{1, 4, 4}); got != 5 {
 		t.Errorf("OrCols = %d, want 5", got)
 	}
@@ -255,6 +260,7 @@ func TestAppendSeekArgsChecksTheOrderAndTheCursor(t *testing.T) {
 
 // A column index that does not fit a term must not wrap around into the term of another column.
 func TestAscDescDoNotWrapAround(t *testing.T) {
+	t.Parallel()
 	for _, idx := range []uint8{MaxOrderCols, 60, 127, 128, 129, 200, 254, 255} {
 		if Asc(idx) != 0 || Desc(idx) != 0 {
 			t.Errorf("Asc/Desc(%d) = %d/%d, want the zero term", idx, Asc(idx), Desc(idx))
@@ -271,6 +277,7 @@ func TestAscDescDoNotWrapAround(t *testing.T) {
 // A keyset predicate is a WHERE condition: it names each sort column by its SQL expression (SeekExprs), never by
 // the output alias ORDER BY reads, and ORDER BY writes OrderSQL where the name would be ambiguous.
 func TestSeekAndOrderByUseTheColumnSQL(t *testing.T) {
+	t.Parallel()
 	d := &QueryDescriptor{
 		StmtID:    1,
 		Segments:  []string{"SELECT 1 FROM t WHERE ", " ORDER BY ", ""},

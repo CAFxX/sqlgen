@@ -6,6 +6,7 @@ import "testing"
 // and a string literal or NULL among the rows of a multi-row INSERT. Separators inside parentheses and
 // quotes do not split values.
 func TestValuesNeedPlainInsert(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		segs       []string
 		one, rows  bool

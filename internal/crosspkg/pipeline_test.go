@@ -36,6 +36,7 @@ func grpOf(t *testing.T, db *sql.DB, id int64) int64 {
 // Operations of two packages in one PipelineTx: queue order, a value forwarded from b to a, an If chain
 // whose arms queue b's operations, and one transaction (an Abort in b's arm rolls back a's writes).
 func TestOperationsOfTwoPackagesInOnePipelineTx(t *testing.T) {
+	t.Parallel()
 	db := openDB(t)
 	qa := a.New(db)
 	ctx := context.Background()
@@ -80,6 +81,7 @@ func TestOperationsOfTwoPackagesInOnePipelineTx(t *testing.T) {
 }
 
 func TestForwardingFromAnotherPipelineFails(t *testing.T) {
+	t.Parallel()
 	db := openDB(t)
 	qa := a.New(db)
 	ctx := context.Background()
@@ -108,6 +110,7 @@ func TestForwardingFromAnotherPipelineFails(t *testing.T) {
 
 // A view follows the lifecycle of the pipeline it wraps, and cannot flush it.
 func TestViewLifecycle(t *testing.T) {
+	t.Parallel()
 	db := openDB(t)
 	qa := a.New(db)
 	ctx := context.Background()
@@ -169,6 +172,7 @@ func TestViewLifecycle(t *testing.T) {
 // An operation of a package generated for another engine fails the pipeline before anything is sent,
 // whether the placeholder style differs (postgres) or not (mysql).
 func TestViewOfAnotherEngineFails(t *testing.T) {
+	t.Parallel()
 	db := openDB(t)
 	qa := a.New(db)
 	for name, queue := range map[string]func(p *runtime.Pipeline){
@@ -192,6 +196,8 @@ func TestViewOfAnotherEngineFails(t *testing.T) {
 // Operations queued through a view cost what the same operations cost on the owner's own handle: the
 // same exact cache keys (no SQL is rendered to look them up) and no allocation but the view itself. The
 // budgets pin both, so a regression shows here before it shows in a benchmark.
+//
+//sqlgen:serial testing.AllocsPerRun counts the allocations of the whole process (and panics in a parallel test)
 func TestPipelineAllocationBudget(t *testing.T) {
 	qa := a.New(openDB(t))
 	ctx := context.Background()

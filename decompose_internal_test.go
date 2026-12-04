@@ -10,6 +10,7 @@ import (
 // collection may be chunked (DOCS section 3.2): only when its result is the concatenation of the per-chunk
 // results. When unsure the answer is "no".
 func TestDecomposabilityClassification(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		kind QueryKind
 		sql  string

@@ -19,74 +19,54 @@ import (
 
 // sqliteWirePipelinerConnector wraps a SQLite database connection so that PipelineTx
 // executes through the WirePipeliner code path against a live SQLite database.
-type sqliteWirePipelinerConnector struct {
-	dsn     string
-	drv     driver.Driver
-	configs sync.Map // map[string]string for connection-scoped set_config/current_setting
-}
+type sqliteWirePipelinerConnector struct{ dsn string }
 
 type sqliteWireConn struct {
 	driver.Conn
-	parent *sqliteWirePipelinerConnector
-}
-
-var (
-	sqliteFuncOnce sync.Once
-	sqliteConfigs  sync.Map
-)
-
-func ensureSQLiteFunctionsRegistered() {
-	sqliteFuncOnce.Do(func() {
-		_ = sqlite.RegisterScalarFunction("set_config", 3, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
-			key, _ := args[0].(string)
-			val, _ := args[1].(string)
-			sqliteConfigs.Store(key, val)
-			return val, nil
-		})
-		_ = sqlite.RegisterScalarFunction("current_setting", 2, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
-			key, _ := args[0].(string)
-			if v, ok := sqliteConfigs.Load(key); ok {
-				return v.(string), nil
-			}
-			return "", nil
-		})
-	})
+	// configs holds what set_config set on this connection.
+	configs sync.Map
 }
 
 func newSQLiteWireDB(t *testing.T, dsn string) *sql.DB {
 	t.Helper()
-	ensureSQLiteFunctionsRegistered()
-	tmpDB, err := sql.Open("sqlite", ":memory:")
-	if err != nil {
-		t.Fatal(err)
-	}
-	drv := tmpDB.Driver()
-	_ = tmpDB.Close()
-	connector := &sqliteWirePipelinerConnector{
-		dsn: dsn,
-		drv: drv,
-	}
-	db := sql.OpenDB(runtime.WrapConnector(connector))
+	db := sql.OpenDB(runtime.WrapConnector(&sqliteWirePipelinerConnector{dsn: dsn}))
 	db.SetMaxOpenConns(1)
 	return db
 }
 
-func (c *sqliteWirePipelinerConnector) Connect(ctx context.Context) (driver.Conn, error) {
-	rawConn, err := c.drv.Open(c.dsn)
+// Connect opens a connection that has PostgreSQL's set_config and current_setting. They are registered on a
+// driver of the connection's own: the settings are the connection's, as on a server, and nothing is
+// registered on the process-wide driver while other tests open connections of it.
+func (c *sqliteWirePipelinerConnector) Connect(context.Context) (driver.Conn, error) {
+	w := &sqliteWireConn{}
+	d := &sqlite.Driver{}
+	d.MustRegisterScalarFunction("set_config", 3, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		key, _ := args[0].(string)
+		val, _ := args[1].(string)
+		w.configs.Store(key, val)
+		return val, nil
+	})
+	d.MustRegisterScalarFunction("current_setting", 2, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		key, _ := args[0].(string)
+		if v, ok := w.configs.Load(key); ok {
+			return v.(string), nil
+		}
+		return "", nil
+	})
+	raw, err := d.Open(c.dsn)
 	if err != nil {
 		return nil, err
 	}
-	return &sqliteWireConn{Conn: rawConn, parent: c}, nil
+	w.Conn = raw
+	return w, nil
 }
 
-func (c *sqliteWirePipelinerConnector) Driver() driver.Driver {
-	return c.drv
-}
+func (c *sqliteWirePipelinerConnector) Driver() driver.Driver { return &sqlite.Driver{} }
 
 func (w *sqliteWireConn) evalGatesInSQLite(ctx context.Context, gates []rt.BranchGate) (bool, error) {
 	for _, g := range gates {
 		key := fmt.Sprintf("sqlgen.c%d", g.CondID)
-		v, ok := sqliteConfigs.Load(key)
+		v, ok := w.configs.Load(key)
 		valStr, _ := v.(string)
 		isTrue := ok && valStr == "true"
 		if g.WantTrue != isTrue {
@@ -194,18 +174,18 @@ func (w *sqliteWireConn) ExecPipeline(ctx context.Context, ops []rt.PipelineOp) 
 			op.CondSet = true
 			key := fmt.Sprintf("sqlgen.c%d", op.Decorators.CondID)
 			if condVal {
-				sqliteConfigs.Store(key, "true")
+				w.configs.Store(key, "true")
 			} else {
-				sqliteConfigs.Store(key, "false")
+				w.configs.Store(key, "false")
 			}
 		}
 		for _, ec := range op.ExtraConds {
 			condVal := rt.EvalCond(ec.Cond)
 			key := fmt.Sprintf("sqlgen.c%d", ec.CondID)
 			if condVal {
-				sqliteConfigs.Store(key, "true")
+				w.configs.Store(key, "true")
 			} else {
-				sqliteConfigs.Store(key, "false")
+				w.configs.Store(key, "false")
 			}
 		}
 	}
@@ -505,13 +485,16 @@ func runFintechLedgerSuite(t *testing.T, mode string, db *sql.DB) {
 }
 
 func TestFintechLedgerEndToEnd(t *testing.T) {
+	t.Parallel()
 	t.Run("SequentialTx", func(t *testing.T) {
+		t.Parallel()
 		db := openSeqSQLiteDB(t, ":memory:")
 		defer func() { _ = db.Close() }()
 		runFintechLedgerSuite(t, "seq", db)
 	})
 
 	t.Run("WirePipeliner", func(t *testing.T) {
+		t.Parallel()
 		db := newSQLiteWireDB(t, ":memory:")
 		defer func() { _ = db.Close() }()
 		runFintechLedgerSuite(t, "wire", db)

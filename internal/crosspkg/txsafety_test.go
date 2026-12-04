@@ -20,6 +20,7 @@ var quickRetry = runtime.WithTxRetry(runtime.TxRetryPolicy{MaxRetries: 3, BaseDe
 // A failed pipeline has no results, so in a transaction sqlgen manages it must not leave anything committable:
 // every way Flush can fail makes the transaction rollback-only, whether or not something was sent.
 func TestFailedPipelineDoomsAManagedTransaction(t *testing.T) {
+	t.Parallel()
 	errAbort := errors.New("changed my mind")
 	type scope struct {
 		ctx context.Context
@@ -100,6 +101,7 @@ func TestFailedPipelineDoomsAManagedTransaction(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			db := openDB(t)
 			if _, err := db.Exec(`CREATE TRIGGER refuse BEFORE UPDATE ON items WHEN new.name = 'refused'
 				BEGIN SELECT RAISE(ABORT, 'refused'); END`); err != nil {
@@ -135,6 +137,7 @@ func TestFailedPipelineDoomsAManagedTransaction(t *testing.T) {
 
 // A transaction the caller began is the caller's to commit: a failed pipeline in it leaves it usable.
 func TestFailedPipelineLeavesAUserTransactionUsable(t *testing.T) {
+	t.Parallel()
 	db := openDB(t)
 	ctx := context.Background()
 	tx, err := db.BeginTx(ctx, nil)
@@ -164,6 +167,7 @@ func TestFailedPipelineLeavesAUserTransactionUsable(t *testing.T) {
 // An application error is never retried, whatever it looks like: *url.Error is a net.Error, a decoder returns
 // io.EOF, and a message may quote a database's. Re-running the closure would repeat its external effects.
 func TestApplicationErrorsAreNotRetried(t *testing.T) {
+	t.Parallel()
 	db := openDB(t)
 	q := a.New(db)
 	ctx := context.Background()
@@ -193,6 +197,7 @@ func TestApplicationErrorsAreNotRetried(t *testing.T) {
 // A joined scope that fails (an error or a panic) leaves partial writes in the shared transaction: the scope
 // becomes rollback-only, so an outer callback that carries on cannot commit them.
 func TestFailedJoinedScopeCannotBeCommitted(t *testing.T) {
+	t.Parallel()
 	errInner := errors.New("inner failed")
 	for name, inner := range map[string]func(ctx context.Context, o *a.Queries, cat *b.Queries) error{
 		"InTx error": func(ctx context.Context, _ *a.Queries, cat *b.Queries) error {
@@ -228,6 +233,7 @@ func TestFailedJoinedScopeCannotBeCommitted(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			db := openDB(t)
 			qa, qb := a.New(db), b.New(db)
 			ctx := context.Background()
@@ -260,6 +266,7 @@ func TestFailedJoinedScopeCannotBeCommitted(t *testing.T) {
 // SQLite rolls the whole transaction back on some errors (here RAISE(ROLLBACK)); what runs afterwards runs in
 // autocommit. A scope that saw such an error is dead, whether or not the callback returns it.
 func TestServerAbortedTransactionIsNotUsedAgain(t *testing.T) {
+	t.Parallel()
 	boom := func(t *testing.T) *sql.DB {
 		db := openDB(t)
 		if _, err := db.Exec(`CREATE TRIGGER boom BEFORE UPDATE ON items WHEN new.name = 'boom'
@@ -280,6 +287,7 @@ func TestServerAbortedTransactionIsNotUsedAgain(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			db := boom(t)
 			q := a.New(db)
 			ctx := context.Background()
@@ -317,6 +325,7 @@ func sqliteCode(err error) int {
 // SQLITE_BUSY undoes the statement and leaves the transaction open: swallowed, the scope goes on and commits;
 // returned, it is retried.
 func TestSQLiteBusyStatementKeepsTheTransaction(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "busy.db")
 	open := func() *sql.DB {
 		db, err := sql.Open("sqlite", path)

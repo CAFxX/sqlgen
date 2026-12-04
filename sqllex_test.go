@@ -22,6 +22,7 @@ func lexCompile(family string, kind QueryKind, sqlText string, conds ...CondSpec
 // parameter-looking token inside a comment or a string is never a parameter, a parameter outside them always
 // is, and a text whose reading depends on server settings is refused at generate time.
 func TestStatementLexingMatchesTheServer(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name, family, sql string
 		params            int    // the parameters sqlgen binds
@@ -92,6 +93,7 @@ func TestStatementLexingMatchesTheServer(t *testing.T) {
 		{"seam fine with a space", "postgres", "SELECT a:int64 FROM t WHERE b = 2 - {?F:- 1} AND c = :c:int64", 1, "2 -  AND c = $1", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			kind := KindMany
 			if strings.HasPrefix(c.sql, "INSERT") || strings.HasPrefix(c.sql, "DELETE") {
 				kind = KindExec
@@ -120,6 +122,7 @@ func TestStatementLexingMatchesTheServer(t *testing.T) {
 // a batch (where the MySQL flavor inlines values: a string with a line break would end the comment and run),
 // the parenthesis around a seek expression.
 func TestTrailingLineCommentsAreEnded(t *testing.T) {
+	t.Parallel()
 	_, got, err := lexCompile("mysql", KindExec, "INSERT INTO t (id, body) VALUES (:id:int64, 'x')  # old body = :body:string")
 	if err != nil || !strings.HasSuffix(got, "# old body = :body:string\n") {
 		t.Fatalf("rendered %q, %v: want the comment ended by a line break", got, err)
@@ -143,6 +146,7 @@ func TestTrailingLineCommentsAreEnded(t *testing.T) {
 // A positional ORDER BY after a "--" glued to a parameter is seen: on MySQL that "--" is two minus signs once
 // the parameter is rendered, so the statement gets no projection that would move the column it names.
 func TestPositionalReferenceAfterDashBeforeSlot(t *testing.T) {
+	t.Parallel()
 	cs, _, err := lexCompile("mysql", KindMany, "SELECT a:int64, b:int64 FROM t WHERE x = 1 --:p:int64 ORDER BY 2")
 	if err != nil {
 		t.Fatal(err)
@@ -155,6 +159,7 @@ func TestPositionalReferenceAfterDashBeforeSlot(t *testing.T) {
 // F2b: a condition is read with the same rules as its statement, and its arguments go where the generator
 // put markers, never where the text has a '?' of its own.
 func TestCondLexingMatchesTheServer(t *testing.T) {
+	t.Parallel()
 	const stmt = "SELECT id:int64, body:string FROM notes WHERE id = :id:int64"
 	for _, c := range []struct {
 		name, family, cond, marked, err string
@@ -167,6 +172,7 @@ func TestCondLexingMatchesTheServer(t *testing.T) {
 		{"parameter after a quote", "mysql", "body = 'x':b:string", "", "right next to a quote"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			cs, _, err := lexCompile(c.family, KindMany, stmt, CondSpec{Name: "C", SQL: c.cond})
 			if c.err != "" {
 				if err == nil || !strings.Contains(err.Error(), c.err) {
@@ -187,6 +193,7 @@ func TestCondLexingMatchesTheServer(t *testing.T) {
 // F3: the decomposition of a chunked statement reads strings as the server does, so a backslash does not
 // hide a GROUP BY on SQLite.
 func TestDecompositionReadsBackslashesAsTheServer(t *testing.T) {
+	t.Parallel()
 	cs, _, err := lexCompile("sqlite", KindMany, `SELECT path:string FROM t WHERE id IN (:ids:[]int64) AND path <> 'C:\' GROUP BY path`)
 	if err != nil {
 		t.Fatal(err)
@@ -238,6 +245,7 @@ func FuzzSQLLexer(f *testing.F) {
 
 // The lexer's own table: where each token ends, per dialect.
 func TestSQLLexerTokens(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		family, s string
 		end       int // -1: an error
@@ -288,6 +296,7 @@ func TestSQLLexerTokens(t *testing.T) {
 // V7: a $ inside a word looks back at most 64 bytes for the start of the word (the walk was quadratic over
 // a word of many $), and refuses a dollar quote after a longer word.
 func TestDollarInsideAWord(t *testing.T) {
+	t.Parallel()
 	lx := lexerFor("postgres")
 	for _, c := range []struct {
 		s   string

@@ -12,6 +12,7 @@ import (
 // before the statement (or the implicit transaction of a multi-chunk call) starts; a database without the
 // schema fails the statement after that transaction began, which is rolled back.
 func TestDatabaseErrorsAreReportedByEveryCallShape(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	settlements := []AccountSettlement{{OrgID: 2, AccountID: 1}, {OrgID: 1, AccountID: 2}, {OrgID: 1, AccountID: 1}}
 	for _, closed := range []bool{true, false} {

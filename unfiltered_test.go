@@ -20,6 +20,7 @@ const (
 // An UPDATE or DELETE of a statement with optional blocks or composed queries is generated only when a
 // restricting condition stays however the options fall.
 func TestUnfilteredWriteGuard(t *testing.T) {
+	t.Parallel()
 	const pg, my, lite = "postgres", "mysql", "sqlite"
 	opt := " {?A: AND x = :x:int64}"
 	for _, tc := range []struct {
@@ -204,12 +205,14 @@ func TestUnfilteredWriteGuard(t *testing.T) {
 
 // With allow_unfiltered, a WHERE clause may be a block of its own.
 func TestAllowUnfilteredOptionalWhere(t *testing.T) {
+	t.Parallel()
 	if _, err := genYAML("postgres", guardStmt("exec", "    allow_unfiltered: true\n", "UPDATE t SET n = 1 {?A: WHERE id = :id:int64}")); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func TestAllowUnfilteredMustBeNeeded(t *testing.T) {
+	t.Parallel()
 	for _, sql := range []string{
 		"DELETE FROM t WHERE org = :org:int64 {?A: AND x = :x:int64}",
 		"DELETE FROM t",

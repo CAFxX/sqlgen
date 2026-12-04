@@ -4,7 +4,6 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"go/types"
 	"strings"
 	"testing"
 )
@@ -34,22 +33,19 @@ const typedValuesStatements = `  - name: A
       SELECT id:int64, name:string FROM d WHERE id = :id:int64
 `
 
-type importerFunc func(path string) (*types.Package, error)
-
-func (f importerFunc) Import(path string) (*types.Package, error) { return f(path) }
-
 func TestPerStatementValuesDoNotMix(t *testing.T) {
+	t.Parallel()
 	src, err := genYAML("sqlite", typedValuesStatements)
 	if err != nil {
 		t.Fatal(err)
 	}
-	typeCheckMu.Lock()
-	defer typeCheckMu.Unlock()
 	file, err := parser.ParseFile(typeCheckFset, "p_gen.go", src, parser.AllErrors)
 	if err != nil {
 		t.Fatal(err)
 	}
-	pkg, err := (&types.Config{Importer: typeCheckImp}).Check("example.com/p", typeCheckFset, []*ast.File{file}, nil)
+	c, release := borrowTypeChecker()
+	defer release()
+	_, err = c.check("example.com/p", file, nil)
 	if err != nil {
 		t.Fatalf("generated package: %v", err)
 	}
@@ -60,16 +56,7 @@ func TestPerStatementValuesDoNotMix(t *testing.T) {
 			t.Fatal(err)
 		}
 		var errs []error
-		conf := types.Config{
-			Error: func(err error) { errs = append(errs, err) },
-			Importer: importerFunc(func(path string) (*types.Package, error) {
-				if path == "example.com/p" {
-					return pkg, nil
-				}
-				return typeCheckImp.Import(path)
-			}),
-		}
-		_, _ = conf.Check("main", typeCheckFset, []*ast.File{cf}, nil)
+		_, _ = c.check("main", cf, func(err error) { errs = append(errs, err) })
 		return errs
 	}
 
@@ -133,6 +120,7 @@ func _(ctx context.Context, q *p.Queries) {
 // The helpers exist for every shape of statement: a row result, a scalar result (the cursor is built from
 // the value) and a subquery (no row type: only the key form).
 func TestPerStatementNamesStartWithTheStatementName(t *testing.T) {
+	t.Parallel()
 	src, err := genYAML("sqlite", `  - name: Rows
     kind: many
     sql: |
@@ -218,6 +206,7 @@ func TestPerStatementNamesStartWithTheStatementName(t *testing.T) {
 // alias), so the cursor reads the field of that column and no other; a name that two columns answer to, a
 // column listed twice, and a result_type spelled like a generated name are generate-time errors.
 func TestOrderColumnsAreMatchedExactly(t *testing.T) {
+	t.Parallel()
 	src, err := genYAML("sqlite", `  - name: J
     kind: many
     sql: |

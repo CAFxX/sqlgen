@@ -154,6 +154,7 @@ func TestForwardQuestionDialectIsNotPostgresWire(t *testing.T) {
 }
 
 func TestForwardBuildErrors(t *testing.T) {
+	t.Parallel()
 	p := fwdPipeline(EnginePostgres)
 	fwdPlain(p, fwdInsertPlain, "a").LastInsertIDArg()
 	if !errors.Is(p.buildErr, ErrInvalidArgument) || !strings.Contains(p.buildErr.Error(), "RETURNING") {
@@ -252,6 +253,7 @@ func TestForwardMySQLShapes(t *testing.T) {
 // Sequential resolution needs no database for the rule itself: a skipped or wrongly sized producer is an
 // *ArgError naming the first unresolved value in argument order.
 func TestForwardResolveRefs(t *testing.T) {
+	t.Parallel()
 	prod := &PipelineOp{opIdx: 0, RowCount: 1, Desc: fwdGetOrder}
 	ok := &argRef{op: prod, id: 1, value: func() (any, bool) { return int64(5), true }}
 	bad := &argRef{op: &PipelineOp{opIdx: 1, RowCount: 3}, id: 2, value: func() (any, bool) { return int64(6), true }}

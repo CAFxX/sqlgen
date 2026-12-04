@@ -9,6 +9,7 @@ import (
 
 // Reading a future before its pipeline has flushed must be distinguishable from a real "no rows" result.
 func TestFuturesReadBeforeFlushReturnErrFutureNotReady(t *testing.T) {
+	t.Parallel()
 	cfg := &mockDriverConfig{enableWireTx: true}
 	db, cache := newWireTxDB(t, cfg)
 	p := NewPipeline(context.Background(), db, cache, nil, true, EnginePostgres)
@@ -56,6 +57,7 @@ func TestFuturesReadBeforeFlushReturnErrFutureNotReady(t *testing.T) {
 
 // Futures queued inside a PipelineTx callback are not ready until the transaction ran, and are after.
 func TestPipelineTxFuturesReadyOnlyAfterTheTransaction(t *testing.T) {
+	t.Parallel()
 	cfg := &mockDriverConfig{enableWireTx: true}
 	db, cache := newWireTxDB(t, cfg)
 	var f *ExecFuture
@@ -77,6 +79,7 @@ func TestPipelineTxFuturesReadyOnlyAfterTheTransaction(t *testing.T) {
 // An operation queued on a pipeline that already ran is never silently dropped with a success report: its
 // future fails with ErrPipelineRan (an assertion on it cannot be bypassed), and so does every later Flush.
 func TestQueueOnAPipelineThatRanFails(t *testing.T) {
+	t.Parallel()
 	cfg := &mockDriverConfig{enableWireTx: true}
 	db, cache := newWireTxDB(t, cfg)
 	p := NewPipeline(context.Background(), db, cache, nil, true, EnginePostgres)
@@ -116,6 +119,7 @@ func TestQueueOnAPipelineThatRanFails(t *testing.T) {
 // The same after PipelineTx: a pipeline kept past its callback cannot queue, and the futures of a callback
 // that failed report the callback's error instead of ErrFutureNotReady forever.
 func TestQueueAfterPipelineTxCallbackFails(t *testing.T) {
+	t.Parallel()
 	cfg := &mockDriverConfig{enableWireTx: true}
 	db, cache := newWireTxDB(t, cfg)
 	var kept *Pipeline
@@ -150,6 +154,7 @@ func TestQueueAfterPipelineTxCallbackFails(t *testing.T) {
 
 // An If queued on a pipeline that ran fails the next Flush even when its branches queue nothing.
 func TestIfOnAPipelineThatRanFails(t *testing.T) {
+	t.Parallel()
 	cfg := &mockDriverConfig{enableWireTx: true}
 	db, cache := newWireTxDB(t, cfg)
 	p := NewPipeline(context.Background(), db, cache, nil, true, EnginePostgres)

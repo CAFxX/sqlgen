@@ -35,6 +35,7 @@ const optionStmts = `  - name: A
 `
 
 func TestOptionAPIShape(t *testing.T) {
+	t.Parallel()
 	src, err := genYAML("postgres", optionStmts)
 	if err != nil {
 		t.Fatal(err)
@@ -94,6 +95,7 @@ func TestOptionAPIShape(t *testing.T) {
 }
 
 func TestOptionGenerationErrors(t *testing.T) {
+	t.Parallel()
 	stmt := func(name, extra, where string) string {
 		return "  - name: " + name + "\n    kind: many\n" + extra + "    sql: |\n      SELECT id:int64 FROM t WHERE 1=1 " + where + "\n"
 	}
@@ -118,6 +120,7 @@ func TestOptionGenerationErrors(t *testing.T) {
 		{"too many blocks", stmt("A", "", manyBlocks(65)), []string{"statement A", "maximum of 64 optional blocks"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			_, err := genYAML("postgres", tc.stmts)
 			if err == nil {
 				t.Fatal("generated")
@@ -141,6 +144,7 @@ func manyBlocks(n int) string {
 
 // The shapes that combine blocks with the argument styles, a projection, forwarding, chunking and VALUES.
 func TestOptionShapes(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	_, q := setupE2EDB(t)
 	alice, err := q.FwdInsertOrder(ctx, "alice", 10)
@@ -222,6 +226,7 @@ func TestOptionShapes(t *testing.T) {
 // A column mask with a bit the statement does not have is rejected by a chunked form too, whether its rows
 // come in key order or not.
 func TestChunkedFormsCheckTheColumnMask(t *testing.T) {
+	t.Parallel()
 	_, q := setupE2EDB(t)
 	rows := []BatchUserInput{{ID: 1, Name: "a"}, {ID: 2, Name: "b"}}
 	// A projection passed as an option is checked with the options, also when nothing is inserted.
@@ -341,6 +346,7 @@ func TestOptionMisuse(t *testing.T) {
 }
 
 func TestOptionBehaviour(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	_, q := setupE2EDB(t)
 	for i, role := range []string{"admin", "member", "admin"} {
@@ -394,6 +400,7 @@ func TestOptionBehaviour(t *testing.T) {
 
 // A block's value can be forwarded from an earlier operation of a pipeline.
 func TestOptionForwardedValue(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	_, q := setupE2EDB(t)
 	var one, none, all *runtime.RowFuture[int64]

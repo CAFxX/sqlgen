@@ -39,6 +39,7 @@ func placeholderCount(sql string, dollar bool) int {
 // Every render of every repository configuration binds exactly one value per placeholder: the plan's
 // argument list mirrors the generated expand functions.
 func TestPlanArgsMatchPlaceholdersInEveryRepoConfig(t *testing.T) {
+	t.Parallel()
 	var files []string
 	for _, g := range []string{"examples/*/sqlgen.yaml", "integration/*/sqlgen.yaml", "integration/xpkg/*/sqlgen.yaml", "internal/*/testdata/*/sqlgen.yaml"} {
 		m, _ := filepath.Glob(g)
@@ -113,6 +114,7 @@ statements:
 // A statement's doc: is documentation of the generated methods only: the plan sqlgen-verify checks has the
 // same statements, lines, columns and variants with or without it.
 func TestPlanIgnoresStatementDoc(t *testing.T) {
+	t.Parallel()
 	const yml = "package: p\ndialect: postgres\nstatements:\n  - name: S\n%s    kind: many\n    sql: SELECT id:int64 FROM t WHERE id = :id:int64\n"
 	with, err := planFromYAML("", []byte(fmt.Sprintf(yml, "    doc: |\n      S lists ids.\n\n      More text.\n")))
 	if err != nil {
@@ -129,6 +131,7 @@ func TestPlanIgnoresStatementDoc(t *testing.T) {
 }
 
 func TestPlanVariantsAndBounds(t *testing.T) {
+	t.Parallel()
 	p, err := planFromYAML("", []byte(planTestYAML))
 	if err != nil {
 		t.Fatal(err)
@@ -204,6 +207,7 @@ func TestPlanVariantsAndBounds(t *testing.T) {
 }
 
 func TestPlanCandidateBoundsAndMissingCandidates(t *testing.T) {
+	t.Parallel()
 	y := "package: p\ndialect: sqlite\nstatements:\n  - name: Only\n    kind: many\n    sql: SELECT id:int64 FROM t WHERE id IN (:q:sqlgen.Query)\n"
 	for i := range planMaxCandidates + 2 {
 		y += "  - name: S" + strconv.Itoa(i) + "\n    kind: subquery\n    sql: SELECT id FROM t\n"
@@ -234,6 +238,7 @@ func TestPlanCandidateBoundsAndMissingCandidates(t *testing.T) {
 }
 
 func TestStatementLines(t *testing.T) {
+	t.Parallel()
 	got := statementLines([]byte("package: p\nstatements:\n  - name: A\n    sql: SELECT 1\n  - sql: |\n      SELECT\n      2\n    name: B\n"))
 	if got["A"] != (stmtLines{name: 3, sql: 4}) || got["B"] != (stmtLines{name: 8, sql: 6}) {
 		t.Errorf("%+v", got)
@@ -265,6 +270,7 @@ func planDump(p *plan.Plan) string {
 // it against the statement's tables, and its arguments sit where the dialect puts them (after the statement's
 // own under $N, before them under ? because the column is in the select list).
 func TestPlanRendersEveryCondOfAStatement(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ dialect, want string }{
 		{"postgres", "SELECT org_id, balance_cents , CASE WHEN (status = 'active' AND currency = $2 AND balance_cents >= $3) THEN 1 ELSE 0 END AS _sqlgen_wc1 FROM accounts WHERE org_id = $1"},
 		{"sqlite", "SELECT org_id, balance_cents , CASE WHEN (status = 'active' AND currency = ? AND balance_cents >= ?) THEN 1 ELSE 0 END AS _sqlgen_wc1 FROM accounts WHERE org_id = ?"},

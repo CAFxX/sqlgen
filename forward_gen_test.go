@@ -36,6 +36,7 @@ func TestForwardGenerateErrors(t *testing.T) {
 		{"tuple field", "mysql", "exec", "INSERT INTO t (a) VALUES :rows:[]R(a:Arg[int64])", "not a tuple field type"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			_, err := sqlgen.GenerateFromYAML([]byte(fwdYAML(tc.dialect, tc.kind, tc.sql)))
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("err = %v, want %q", err, tc.want)
@@ -92,6 +93,7 @@ func TestNullDoesNotCompileWhereNotNullable(t *testing.T) {
 }
 
 func TestForwardGenerateAccepts(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, dialect, kind, sql string
 		want                     []string
@@ -108,6 +110,7 @@ func TestForwardGenerateAccepts(t *testing.T) {
 			[]string{"type SPipelineParams struct", "A runtime.Arg[int64]", `ResultExpr: "id"`, "func (pl *Pipeline) S(pa SPipelineParams)"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			y := fwdYAML(tc.dialect, tc.kind, tc.sql)
 			if tc.name == "struct style" {
 				y += "    args: struct\n"

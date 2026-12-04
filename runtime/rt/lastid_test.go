@@ -13,6 +13,7 @@ var lastIDReads = &QueryDescriptor{Name: "ChildInsert", StmtID: 107, StmtVerb: V
 	Segments: []string{"INSERT INTO orders (parent) VALUES (last_insert_id())"}}
 
 func TestMySQLBatchReportsTheGeneratedKey(t *testing.T) {
+	t.Parallel()
 	fl := &MySQLFlavor{Returning: true, Forwarding: true}
 	p := fwdPipeline(EngineSQLite)
 	ins := fwdPlain(p, fwdInsertPlain, "a")
@@ -52,6 +53,7 @@ func TestMySQLBatchReportsTheGeneratedKey(t *testing.T) {
 // An INSERT inside an If arm resets the key only when its gates are open; one that reads LAST_INSERT_ID()
 // itself cannot share a batch with the reset (it would see 0), so the batch is not applicable.
 func TestMySQLBatchKeyResetIsGated(t *testing.T) {
+	t.Parallel()
 	fl := &MySQLFlavor{Returning: true, Forwarding: true}
 	p := fwdPipeline(EngineSQLite)
 	o := fwdRow(p, fwdGetOrder, "x")
@@ -77,6 +79,7 @@ func TestMySQLBatchKeyResetIsGated(t *testing.T) {
 // The $N dialects have no key: the sequential path reports ErrLastInsertIDNotAvailable too, whatever the
 // driver says.
 func TestDollarDialectLastInsertIDIsUnavailableOnEveryPath(t *testing.T) {
+	t.Parallel()
 	op := &PipelineOp{lastID: 5, lastIDKnown: true}
 	if _, err := op.wireLastInsertID(DialectDollar); !errors.Is(err, ErrLastInsertIDNotAvailable) {
 		t.Fatalf("wire: %v", err)

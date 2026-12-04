@@ -10,6 +10,7 @@ import (
 // Without rows attached to its context the carrier connection refuses every entry point with
 // driver.ErrSkip (database/sql then reports an error), and Close/Driver are inert.
 func TestRowsCarrierWithoutRows(t *testing.T) {
+	t.Parallel()
 	if _, err := RowsFromDriverRows(context.Background(), nil); err == nil {
 		t.Fatal("nil driver.Rows: want an error")
 	}

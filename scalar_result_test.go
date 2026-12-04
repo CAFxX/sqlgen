@@ -11,6 +11,7 @@ import (
 // A one/many statement with exactly one output column and no result_type returns the column's value itself
 // (including []byte and pointer types); result_type only names a row struct, even for one column.
 func TestSingleColumnStatementsReturnTheValue(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	_, q := setupE2EDB(t)
 	for _, u := range []struct {

@@ -30,6 +30,7 @@ func openItems(t testing.TB) *sql.DB {
 // Every method an application may call on the futures, conditions and If chains of package runtime reaches
 // the implementation in package rt and gives its answer, on a generated package over SQLite.
 func TestFuturesConditionsAndChainsThroughTheFacade(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	q := a.New(openItems(t), runtime.WithMaxPreparedStmts(8), runtime.WithMaxSQLVariants(8), runtime.WithMaxBatchParams(100))
 	defer q.Close()
@@ -97,6 +98,7 @@ func TestFuturesConditionsAndChainsThroughTheFacade(t *testing.T) {
 
 // The zero PipelineCond is invalid, and a nil iterator or callback is ErrNilArgument.
 func TestZeroConditionAndNilArguments(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	q := a.New(openItems(t))
 	defer q.Close()
@@ -120,6 +122,7 @@ func TestZeroConditionAndNilArguments(t *testing.T) {
 
 // A transaction with the retry option.
 func TestRetryOptionsThroughTheFacade(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	q := a.New(openItems(t))
 	defer q.Close()
@@ -144,6 +147,7 @@ func (fakeConnector) Driver() driver.Driver                        { return fake
 
 // Wrapping a connector twice is the same as wrapping it once.
 func TestWrapConnectorIsIdempotent(t *testing.T) {
+	t.Parallel()
 	w := runtime.WrapConnector(fakeConnector{})
 	if w == nil || runtime.WrapConnector(w) != w {
 		t.Fatal("WrapConnector wrapped its own result again")

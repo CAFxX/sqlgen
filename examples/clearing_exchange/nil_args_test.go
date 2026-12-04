@@ -11,6 +11,7 @@ import (
 
 // A nil iterator or callback is reported as runtime.ErrNilArgument before the database is touched.
 func TestNilIteratorAndCallbackArgumentsAreErrors(t *testing.T) {
+	t.Parallel()
 	q := New(nil)
 	ctx := context.Background()
 	_, stream := q.ApplyMarginSettlementsStream(ctx, nil)
@@ -34,6 +35,7 @@ func TestNilIteratorAndCallbackArgumentsAreErrors(t *testing.T) {
 
 // An Order that repeats a column makes argument expansion fail with ErrInvalidArgument.
 func TestInvalidOrderFailsArgumentExpansion(t *testing.T) {
+	t.Parallel()
 	bad := QueryRiskPositionsPageOrderOf(QueryRiskPositionsPageOrderByNotionalCents.Asc(), QueryRiskPositionsPageOrderByNotionalCents.Desc())
 	var dst []any
 	sub := TotalExchangeEquityCentsQuery()
