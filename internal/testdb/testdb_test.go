@@ -436,6 +436,7 @@ func TestWithDatabase(t *testing.T) {
 	for _, c := range []struct{ engine, dsn, want string }{
 		{"postgres15", "postgres://u:p%40w@127.0.0.1:5/old?sslmode=disable", "postgres://u:p%40w@127.0.0.1:5/own?sslmode=disable"},
 		{"cockroach", "postgres://root@h:5", "postgres://root@h:5/own"},
+		{"postgres18", "postgres://u@h/old?database=old&dbname=old&sslmode=disable", "postgres://u@h/own?sslmode=disable"},
 		{"yugabyte", "host=h dbname=old", "host=h dbname=old dbname=own"},
 		{"mysql97", "root:p/w?@tcp(127.0.0.1:5)/old", "root:p/w?@tcp(127.0.0.1:5)/own"},
 		{"tidb", "root@tcp(h:5)/?parseTime=true&loc=Europe%2FRome", "root@tcp(h:5)/own?parseTime=true&loc=Europe%2FRome"},

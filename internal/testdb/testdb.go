@@ -329,5 +329,11 @@ func withPath(dsn, name string) (string, error) {
 		return "", fmt.Errorf("testdb: %w", err)
 	}
 	u.Path, u.RawPath = "/"+name, ""
+	// a database named in the query would override the path
+	if q := u.Query(); q.Has("dbname") || q.Has("database") {
+		q.Del("dbname")
+		q.Del("database")
+		u.RawQuery = q.Encode()
+	}
 	return u.String(), nil
 }
