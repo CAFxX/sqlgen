@@ -1,0 +1,132 @@
+package sqlgen_test
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"go.yaml.in/yaml/v3"
+)
+
+const budgetsFile = "scripts/ci-budgets.txt"
+
+func readBudgets(t *testing.T) map[string]int {
+	t.Helper()
+	raw, err := os.ReadFile(budgetsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]int{}
+	for line := range strings.Lines(string(raw)) {
+		line, _, _ = strings.Cut(line, "#")
+		f := strings.Fields(line)
+		if len(f) == 0 {
+			continue
+		}
+		n, err := strconv.Atoi(f[len(f)-1])
+		if _, twice := out[f[0]]; len(f) != 2 || err != nil || n <= 0 || twice {
+			t.Fatalf("%s: bad or repeated line %q", budgetsFile, line)
+		}
+		out[f[0]] = n
+	}
+	return out
+}
+
+// Every job of ci.yml times itself against a recorded budget, and every budget belongs to a job.
+func TestEveryCIJobHasATimeBudget(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile(".github/workflows/ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var workflow struct {
+		Jobs map[string]struct {
+			Strategy struct {
+				Matrix map[string][]string
+			}
+			Steps []struct{ Run, Uses string }
+		}
+	}
+	if err := yaml.Unmarshal(raw, &workflow); err != nil {
+		t.Fatal(err)
+	}
+	var jobs []string
+	for name, job := range workflow.Jobs {
+		var runs []string
+		for _, s := range job.Steps {
+			runs = append(runs, s.Run)
+		}
+		// the clock starts right after the checkout, and the check is the last step that runs on success
+		if len(job.Steps) < 3 || !strings.HasPrefix(job.Steps[0].Uses, "actions/checkout@") || !strings.Contains(runs[1], "CI_STARTED=$(date +%s)") {
+			t.Errorf("job %s: the second step does not start the job clock", name)
+		}
+		label := name
+		names := []string{name}
+		if engines := job.Strategy.Matrix["engine"]; len(engines) > 0 {
+			label, names = name+"-${{ matrix.engine }}", nil
+			for _, e := range engines {
+				names = append(names, name+"-"+e)
+			}
+		}
+		check := fmt.Sprintf(`scripts/ci-budget.sh %s "$CI_STARTED" "${{ steps.go.outputs.restored }}"`, label)
+		i := slices.IndexFunc(runs, func(r string) bool { return strings.TrimSpace(r) == check })
+		if i < 0 {
+			t.Errorf("job %s: no step runs %s", name, check)
+		} else if rest := runs[i+1:]; slices.ContainsFunc(rest, func(r string) bool { return strings.Contains(r, "make test") }) {
+			t.Errorf("job %s: tests run after the budget check", name)
+		}
+		jobs = append(jobs, names...)
+	}
+	budgets := readBudgets(t)
+	for _, j := range jobs {
+		if _, ok := budgets[j]; !ok {
+			t.Errorf("%s: no budget for job %s", budgetsFile, j)
+		}
+	}
+	for j := range budgets {
+		if !slices.Contains(jobs, j) {
+			t.Errorf("%s: %s is not a job of ci.yml", budgetsFile, j)
+		}
+	}
+}
+
+func TestCIBudgetScript(t *testing.T) {
+	t.Parallel()
+	if info, err := os.Stat("scripts/ci-budget.sh"); err != nil || info.Mode()&0o100 == 0 {
+		t.Fatalf("ci.yml runs scripts/ci-budget.sh directly, so it must be an executable file: %v", err)
+	}
+	budgets := filepath.Join(t.TempDir(), "budgets.txt")
+	if err := os.WriteFile(budgets, []byte("# job seconds\nquick 1000 # recorded 1\nslow 5\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ago := func(s int) string { return strconv.FormatInt(time.Now().Unix()-int64(s), 10) }
+	for _, c := range []struct {
+		name string
+		args []string
+		ok   bool
+		says string
+	}{
+		{"within", []string{"quick", ago(10)}, true, "of a 1000s budget"},
+		{"over", []string{"slow", ago(60)}, false, "::error::slow took"},
+		{"over with a restored cache", []string{"slow", ago(60), "go-race-1"}, false, "::error::"},
+		{"over, building from nothing", []string{"slow", ago(60), ""}, true, "::warning::slow took"},
+		{"within, building from nothing", []string{"quick", ago(1), ""}, true, "quick:"},
+		{"unknown job", []string{"qui", ago(1)}, false, "qui has no budget"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			cmd := exec.Command("sh", append([]string{"scripts/ci-budget.sh"}, c.args...)...)
+			cmd.Env = append(os.Environ(), "BUDGETS="+budgets)
+			out, err := cmd.CombinedOutput()
+			if (err == nil) != c.ok || !strings.Contains(string(out), c.says) {
+				t.Errorf("%v: err = %v, output %q, want success %v and %q", c.args, err, out, c.ok, c.says)
+			}
+		})
+	}
+}

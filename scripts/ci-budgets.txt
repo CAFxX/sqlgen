@@ -1,0 +1,18 @@
+# Time budgets of the jobs of ci.yml in seconds, from the job's clock (after the checkout) to its last test step;
+# scripts/ci-budget.sh fails a job that exceeds its budget (and only warns when there was no build cache). A budget is
+# about twice the duration recorded below, so that a slow runner or image pull does not trip it, while a test that
+# starts running serially again does. Raise one only with the new measurement and the reason.
+#
+# job                 budget
+test                  200
+race                  240
+marketplace           120
+engines-postgres15    180
+engines-postgres18    180
+engines-cockroach     300
+engines-mysql84       200
+engines-mysql97       200
+engines-mariadb1011   200
+engines-mariadb123    200
+engines-tidb          300
+engines-yugabyte      450
