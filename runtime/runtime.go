@@ -167,10 +167,11 @@ const (
 // Detail says what is wrong.
 type WireRequiredError = rt.WireRequiredError
 
-// WithWire sets the WireMode of a Queries (New): a pipeline-heavy service passes WireRequired to fail where
-// it would otherwise silently lose the single round trip (a *sql.DB opened with a plain driver, a pipeline in
-// a transaction the driver cannot batch in, a statement the single-round-trip form cannot carry). It applies
-// to every pipeline of the Queries and of its views (WithTx, WithPrepared).
+// WithWire sets the WireMode of a DB (Open) or a Queries (New): a pipeline-heavy service passes WireRequired
+// to fail where it would otherwise silently lose the single round trip (a *sql.DB opened with a plain driver, a
+// pipeline in a transaction the driver cannot batch in, a statement the single-round-trip form cannot carry),
+// and WireOff measures what the round trip saves. It applies to every pipeline of the DB, or of the Queries and
+// its views (WithTx, WithPrepared).
 func WithWire(mode WireMode) CacheOption { return rt.WithWire(mode) }
 
 // FallbackReason says why a pipeline ran statement by statement; index CacheStats.FallbackReasons with it.

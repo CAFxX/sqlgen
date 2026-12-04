@@ -25,9 +25,10 @@ Everything below is the whole surface; each item has one spelling and the sectio
 - **Runtime user API** (import `github.com/CAFxX/sqlgen/runtime`; the generated file declares no aliases):
   - reading: `AppendTo`, `FromSlice`, `FromSeq`, `MapSeq2` (rows are consumed with range-over-func).
   - values: `Query`; `Arg`, `Val` and `Null` (what an `Arg[T]` parameter takes: a value, SQL `NULL`, or a value forwarded in a pipeline). (A statement's column mask, order and cursor are generated types of the statement, `NameCols`, `NameOrder` and `NameSeek`; none of them is a `runtime` type.)
-  - transactions: `WithTxRetry`, `DefaultRetryPolicy`, `TxRetryPolicy`.
+  - handles: `Open`, `DB` (`Pipeline`, `PipelineTx`, `InTx`, `Join`, `CacheStats`, `Close`), `Tx` (`Run`, `SQL`, `Close`), `Handle` (section 3.3, "One handle for every package").
+  - transactions: `ReadOnly`, `Isolation`, `WithTxRetry`, `DefaultRetryPolicy`, `TxRetryPolicy`.
   - pipelines: futures (`ExecFuture`, `RowFuture`, `SliceFuture`: `Rows{Eq,Gt,Ge,Lt,Le}`, `Found`, `NotFound`, `AssertRows`, `AssertFound`, `Label`, `Result`, `Get`), `PipelineCond` (`And`, `Or`, `Not`; the conditions a statement declares in `conds:` are generated, never written in Go), `p.If(cond, fn).ElseIf(cond, fn).Else(fn)` (`IfChain`: `Taken(i)`, `Skipped`), `p.Abort`, `p.Flush`, `AssertionError`; `runtime.Pipeline`, the handle shared by every generated package (`pl.Runtime()` gives it, `WrapPipeline` takes it) with its own `If` and `Abort`, for code that is not written against one package.
-  - cache: `WithMaxPreparedStmts`, `WithMaxSQLVariants`, `WithMaxBatchParams`, `CacheStats`; drivers: `WrapConnector` and the `pgxwire` / `mysqlwire` modules.
+  - cache and path: `WithMaxPreparedStmts`, `WithMaxSQLVariants`, `WithMaxBatchParams`, `WithPrepared`, `WithWire`, `CacheStats`; drivers: `WrapConnector` and the `pgxwire` / `mysqlwire` modules.
   - errors: the `Err...` sentinels and the error types `AssertionError`, `ArgError`, `CollectionTooLargeError`, `CommitError`, `PipelineRanError`, `TxFailedError`. An argument a statement cannot use (an unset `Arg`, a misplaced forwarded value, an empty collection, a zero `Query`, a bad option, column mask, order or cursor) is an error matching `runtime.ErrInvalidArgument` that reads `sqlgen: invalid argument: <package>.<Statement>: <parameter or option>: <problem>`; `runtime.ErrEmptySliceParam` and `runtime.ErrUninitializedQuery` are the more specific members of that family. Match them with `errors.Is`, not `==`.
   - Everything else the generated code needs lives in `github.com/CAFxX/sqlgen/runtime/rt`, a package for generated code and wire drivers only (no API promise: it may change in any release; applications never import it).
 
@@ -828,6 +829,55 @@ err := ordersQ.InTx(ctx, nil, func(o *orders.Queries) error { // orders: the out
 
 A serialization failure or deadlock anywhere in the callback, from any package, re-runs the callback as a whole in a new transaction: the first attempt's work of every package is rolled back and nothing is done twice. `InTx`, `PipelineTx` and `Pipeline` of a package that joined the scope (`WithTx`, or the `*Queries` of an enclosing `InTx`) run in it without a transaction of their own: the outermost `InTx` owns the retries, the commit, the rollback and the isolation level, so a retry option passed to a joined `InTx` is not used and `txOpts` must be `nil` (anything else returns `runtime.ErrInvalidArgument`, since the transaction's isolation level and read-only mode cannot change). A joined `InTx` or `PipelineTx` has no savepoint: when it fails, the whole scope can only be rolled back ("A transaction that can only be rolled back", above). A joined view holds the statements it prepared until its `Close` (or until it is garbage collected), so close each one when the callback is done with it; a view used after the transaction ended returns `sql.ErrTxDone`. A pipeline flushed in the scope runs in it, and if it fails the whole transaction can only be rolled back (above): one round trip per flush on `pgxwire` (the transaction's `BEGIN` and `COMMIT` are the scope's), the sequential path on `mysqlwire` (`FallbackUserTx`). When every step of the transaction can be queued without reading an answer in Go, `PipelineTx` on the owner is the cheaper form: one round trip for the whole transaction.
 
+#### One handle for every package (`runtime.Open`)
+
+`runtime.Open(db, opts...)` returns a `*runtime.DB`: one statement cache, one wire mode and one `CacheStats` for everything that runs on `db`, and the place where batches and transactions start. Make one per `*sql.DB`; `Close` closes its cache, not the `*sql.DB`. It takes the same options as a generated `New`. Operations of any generated package of one engine are queued on its pipelines through the package's `WrapPipeline`:
+
+```go
+d := runtime.Open(db)
+defer d.Close()
+
+// one atomic batch, one round trip on pgxwire / mysqlwire (Pipeline: no retry)
+var item *runtime.RowFuture[catalog.Item]
+err := d.PipelineTx(ctx, func(p *runtime.Pipeline) error {
+    orders.WrapPipeline(p).Insert(id, sku).AssertRows(1)
+    item = catalog.WrapPipeline(p).Get(sku)
+    return nil
+}, runtime.WithTxRetry(runtime.DefaultRetryPolicy()))
+
+// a transaction with Go logic between the batches
+err = d.InTx(ctx, func(tx *runtime.Tx) error {
+    var stock *runtime.RowFuture[int64]
+    if err := tx.Run(ctx, func(p *runtime.Pipeline) { stock = catalog.WrapPipeline(p).Stock(sku) }); err != nil {
+        return err
+    }
+    n, err := stock.Get()
+    if err != nil {
+        return err
+    }
+    return orders.New(db).WithTx(tx.SQL()).Reserve(ctx, sku, min(n, want)) // generated methods, same transaction
+}, runtime.Isolation(sql.LevelSerializable), runtime.WithTxRetry(runtime.DefaultRetryPolicy()))
+```
+
+| Call | What runs |
+| :--- | :--- |
+| `d.Pipeline(ctx, fn)` | The operations `fn` queues, atomically, when `fn` returns `nil`; nothing when it returns an error. No retry. |
+| `d.PipelineTx(ctx, fn, opts...)` | `BEGIN`, the operations, `COMMIT`; `WithTxRetry` re-runs `fn` and the batch. |
+| `d.InTx(ctx, fn, opts...)` | `fn` in a transaction sqlgen begins, commits and rolls back. |
+| `tx.Run(ctx, fn)` | One batch inside the transaction; its futures are readable when `Run` returns. |
+| `d.Join(sqlTx)` | A `*runtime.Tx` for a transaction you began and end yourself; `Close` releases its statements. |
+
+The options are `runtime.ReadOnly()`, `runtime.Isolation(level)` and `runtime.WithTxRetry(policy)`, each at most once (`runtime.ErrInvalidArgument` otherwise); there is no `*sql.TxOptions`. The generated `InTx` and `PipelineTx` accept `ReadOnly` and `Isolation` too, with a `nil` `txOpts`.
+
+Transactions behave as described above ("A transaction that can only be rolled back"): in `InTx`, a `Run` that fails or whose callback panics, and a statement the database aborts the transaction with, make it rollback-only, and it is never committed whatever the callback returns. On a `Join`ed `Tx` a failed `Run` leaves the decision to you, as a failed flush on a `WithTx` view of your transaction does. In addition:
+- A `*runtime.Tx` expires when its `InTx` attempt ends (or, joined, at its `Close`): every later use fails with an error wrapping `sql.ErrTxDone`.
+- `InTx` does not nest: `d.InTx` inside a callback begins an independent transaction. Pass the `*runtime.Tx` to the functions that must be part of it.
+- A pipeline's engine is that of the first statement queued on it; a statement of another engine fails with `runtime.ErrInvalidArgument`. A pipeline with no statement (only `Abort`s and empty multi-row inserts) does not touch the database.
+- Statements you run on `tx.SQL()` yourself are invisible to the scope: return their errors. Generated views made of it (`WithTx(tx.SQL())`) share the scope; each keeps its own statement cache, wire mode and `CacheStats`.
+- On `mysqlwire` a `tx.Run` takes the sequential path (`FallbackUserTx`); `d.Pipeline` and `d.PipelineTx` are single round trips. On `pgxwire` all three are.
+
+`runtime.WithWire(runtime.WireOff)` forces the sequential path everywhere (counted under `FallbackWireOff`), with the same results and errors: compare the two to measure what the single round trip saves.
+
 ---
 
 ### 3.4. Single-Roundtrip Speculative Pipelining (`Pipeline` & `PipelineTx`)
@@ -1005,6 +1055,7 @@ Count turns the same way as above, with a custom dialer registered through `mysq
 | `FallbackPacketSize` (`packet-size`) | `mysqlwire` only: the rendered batch is larger than the connection's `max_allowed_packet` (the server would drop the connection; the statements individually still fit, so each is sent on its own). | Raise `max_allowed_packet` (and the DSN's `maxAllowedPacket`) or queue less per flush. |
 | `FallbackServer` (`server`) | The server cannot run what the batch is made of: `mysqlwire`'s capability probe failed or its companion connection cannot be opened; a `RETURNING` on a MySQL (MariaDB has it for `INSERT` and `DELETE`) or forwarded values on a server that does not run them; `pgxwire` cannot describe the parameter types a statement shape needs. | Run a server version that has it. |
 | `FallbackSession` (`session-settings`) | `pgxwire`: the batch returns rows and the session's settings would keep them from being read exactly (`DateStyle` not ISO, `extra_float_digits` 0 or below, CockroachDB's `bytea_output = 'base64'`), or the text of a statement names one of those settings (section 3.4, "Results and session settings"). | Keep the settings' defaults on the pool's connections. |
+| `FallbackWireOff` (`wire-off`) | The `DB` or `Queries` was made with `runtime.WithWire(runtime.WireOff)`. | Remove the option. |
 | `FallbackOther` (`other`) | A third-party wire driver declined without naming a reason. | Ask the driver. |
 
 **Data-modifying CTEs.** A statement that starts with `WITH x AS (INSERT / UPDATE / DELETE ... RETURNING ...)` runs the same on every path, including with an assertion, a condition or a forwarded value. PostgreSQL, CockroachDB and YugabyteDB accept a data-modifying `WITH` only at the top level of a statement, so on `pgxwire` the wrapper does not nest such a statement in a CTE of its own: it hoists the statement's CTE list (`WITH <your CTEs>, _sqlgen_op AS (<your statement>), <the guards> ...`), still one round trip. `WITH RECURSIVE`, column lists, `MATERIALIZED` hints, comments and parameters of every kind inside the CTEs are carried over unchanged, and a `WITH` that only reads (`WITH s AS (SELECT ...) ...`) or sits inside a subquery stays where it is. The generator reads the list from the SQL text, so a CTE named like one of the wrapper's own (`_sqlgen_...`) or an optional block `{?Flag: ...}` among the CTEs cannot be hoisted. A data-modifying CTE runs whether or not anything reads it, so the statement cannot sit behind a gate either: queued inside an `If` arm it, and the pipeline with it, runs sequentially. Both are `FallbackStatement` (counted, and an error under `WireRequired`), never SQL the server refuses and never a write that an arm that did not run still performs.
@@ -1380,7 +1431,8 @@ err = ordersQ.PipelineTx(ctx, nil, func(pl *orders.Pipeline) error { PlaceOrder(
 
 | Option | Default | Description |
 | :--- | :--- | :--- |
-| `runtime.WithMaxPreparedStmts(n)` | `256` (`16`/shard) | Maximum Tier-2 `*sql.Stmt` handles across all 16 shards (`n <= 0` is ignored; to switch prepared statements off use `q.WithPrepared(false)`, the one way to do so). |
+| `runtime.WithMaxPreparedStmts(n)` | `256` (`16`/shard) | Maximum Tier-2 `*sql.Stmt` handles across all 16 shards (`n <= 0` is ignored; to switch prepared statements off use `runtime.WithPrepared(false)`). |
+| `runtime.WithPrepared(enabled)` | `true` | `false`: this `DB` or `Queries` never prepares statements, whatever a view asks for. |
 | `runtime.WithMaxSQLVariants(n)` | `4096` (`256`/shard) | Maximum Tier-1 rendered SQL strings cached across all 16 shards (`0` disables Tier 1+2). |
 | `runtime.WithMaxBatchParams(params)` | `16384` | Maximum parameters per batch chunk. It is always clamped to the wire limit of the placeholder style: `65535` for `$N` (PostgreSQL, CockroachDB) and `32766` for `?` (SQLite, MySQL, MariaDB: the SQLite-safe value, below MySQL's own 65535, because the runtime only knows the placeholder style). With the default the limit never binds. |
 

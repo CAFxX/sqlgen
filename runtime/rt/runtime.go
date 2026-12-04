@@ -25,8 +25,9 @@ const (
 const GeneratedCodeV3 = true
 
 // Engine is the database engine a generated package targets (the dialect: key of sqlgen.yaml). It fixes
-// the placeholder Dialect, and the engine of a pipeline is fixed when the pipeline is created. Operations
-// and composed queries of a package generated for another engine fail with ErrInvalidArgument.
+// the placeholder Dialect. The engine of a pipeline is fixed when the pipeline is created or, for a pipeline
+// of a runtime.DB, by the first operation queued on it. Operations and composed queries of a package generated
+// for another engine fail with ErrInvalidArgument.
 type Engine uint8
 
 // The engines of the dialect: key of sqlgen.yaml. The zero Engine is not an engine.
