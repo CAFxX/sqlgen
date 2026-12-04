@@ -305,7 +305,7 @@ func (c *expiring) Err() error {
 }
 
 // A pipeline that has been cancelled or has run out of time while the batch is in flight returns the
-// context's error (never a CommitError, even though the outcome is unknown), the connection is discarded
+// context's error, marked ErrCommitOutcomeUnknown (the batch carried the COMMIT), the connection is discarded
 // and the pool recovers; nothing of the cancelled batch is committed.
 func TestRealEngineMySQLWireCancellationAndDeadline(t *testing.T) {
 	t.Parallel()
@@ -357,8 +357,7 @@ func TestRealEngineMySQLWireCancellationAndDeadline(t *testing.T) {
 		cancel()
 		select {
 		case err := <-done:
-			var ce *runtime.CommitError
-			if !errors.Is(err, context.Canceled) || errors.As(err, &ce) {
+			if !errors.Is(err, context.Canceled) || !errors.Is(err, runtime.ErrCommitOutcomeUnknown) {
 				t.Fatalf("cancelled pipeline: err = %v", err)
 			}
 		case <-time.After(30 * time.Second):
@@ -381,8 +380,7 @@ func TestRealEngineMySQLWireCancellationAndDeadline(t *testing.T) {
 		close(dctx.expired)
 		select {
 		case err := <-done:
-			var ce *runtime.CommitError
-			if !errors.Is(err, context.DeadlineExceeded) || errors.As(err, &ce) {
+			if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, runtime.ErrCommitOutcomeUnknown) {
 				t.Fatalf("deadline: err = %v", err)
 			}
 		case <-time.After(20 * time.Second):
@@ -395,7 +393,7 @@ func TestRealEngineMySQLWireCancellationAndDeadline(t *testing.T) {
 		dead, dcancel2 := context.WithCancel(ctx)
 		dcancel2()
 		err := q.PipelineTx(dead, nil, func(p *myq.Pipeline) error { p.AddScoreOne(1, 1); return nil })
-		if !errors.Is(err, context.Canceled) {
+		if !errors.Is(err, context.Canceled) || errors.Is(err, runtime.ErrCommitOutcomeUnknown) {
 			t.Fatalf("already-cancelled context: err = %v", err)
 		}
 		if got := myConnID(t, wdb); got != id {
@@ -446,8 +444,7 @@ func TestRealEngineMySQLWireKilledStatementLeavesTheConnectionClean(t *testing.T
 		if err == nil {
 			t.Fatal("expected an error")
 		}
-		var ce *runtime.CommitError
-		if errors.As(err, &ce) {
+		if errors.Is(err, runtime.ErrCommitOutcomeUnknown) {
 			t.Fatalf("a killed statement is not a commit failure: %v", err)
 		}
 		if got := mySnap(t, db); got != myPristine {
@@ -465,8 +462,8 @@ func TestRealEngineMySQLWireKilledStatementLeavesTheConnectionClean(t *testing.T
 }
 
 // A connection that dies while the batch runs: the outcome of the transaction is unknown. The driver-level
-// error IS a *runtime.CommitError (the batch carried the COMMIT), which tells the retry loop not to run the
-// transaction again; the caller of PipelineTx sees the plain transport error, and WithTxRetry does not retry.
+// error is a *rt.CommitError (the batch carried the COMMIT); the caller of PipelineTx sees the transport error
+// marked ErrCommitOutcomeUnknown, and WithTxRetry does not retry.
 func TestRealEngineMySQLWireKilledConnection(t *testing.T) {
 	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
@@ -500,9 +497,8 @@ func TestRealEngineMySQLWireKilledConnection(t *testing.T) {
 			t.Fatal("the pipeline on the killed connection did not return")
 		}
 		t.Logf("%s: KILL CONNECTION mid-batch -> %T %v", e.name, err, err)
-		var ce *runtime.CommitError
-		if err == nil || errors.As(err, &ce) {
-			t.Fatalf("PipelineTx on a killed connection: err = %v (a *CommitError must not reach the caller)", err)
+		if !errors.Is(err, runtime.ErrCommitOutcomeUnknown) {
+			t.Fatalf("PipelineTx on a killed connection: err = %v (want ErrCommitOutcomeUnknown)", err)
 		}
 		if attempts.Load() != 1 {
 			t.Fatalf("the transaction was run %d times; a failure with unknown outcome must not be retried", attempts.Load())
@@ -544,8 +540,9 @@ func TestRealEngineMySQLWireKilledConnection(t *testing.T) {
 		}
 		_ = conn.Close()
 		t.Logf("%s: driver-level error after KILL CONNECTION: %T %v", e.name, rawErr, rawErr)
+		var ce *rt.CommitError
 		if !errors.As(rawErr, &ce) {
-			t.Fatalf("driver-level error %T %v is not a *runtime.CommitError", rawErr, rawErr)
+			t.Fatalf("driver-level error %T %v is not a *rt.CommitError", rawErr, rawErr)
 		}
 		if got := mySnap(t, db); got != "1/1/n1/11/new;2/1/n2/20/new;3/1/n3/30/new;4/1/n4/40/new;" {
 			t.Fatalf("state = %s (only the successful pipeline afterwards may have committed)", got)
@@ -617,9 +614,8 @@ func TestRealEngineMySQLWireDeadlockIsRetried(t *testing.T) {
 		if nerr != 1 {
 			t.Fatalf("expected exactly one deadlock victim, got errors %v", errs)
 		}
-		var ce *runtime.CommitError
 		t.Logf("%s: deadlock victim error: %T %v", e.name, victim, victim)
-		if myErrNum(victim) != 1213 || errors.As(victim, &ce) || !rt.IsRetryableTxError(victim, false) {
+		if myErrNum(victim) != 1213 || errors.Is(victim, runtime.ErrCommitOutcomeUnknown) || !rt.IsRetryableTxError(victim, false) {
 			t.Fatalf("victim error %v: number %d, retryable=%v", victim, myErrNum(victim), rt.IsRetryableTxError(victim, false))
 		}
 		if got := mySnap(t, db); got != "1/1/n1/11/new;2/1/n2/21/new;3/1/n3/30/new;4/1/n4/40/new;" {
@@ -686,9 +682,8 @@ func TestRealEngineMySQLWireLockWaitTimeoutIsRetried(t *testing.T) {
 			p.AddScoreOne(1, 1).AssertRows(1) // blocked by the holder
 			return nil
 		})
-		var ce *runtime.CommitError
 		t.Logf("%s: lock wait timeout error: %T %v", e.name, err, err)
-		if myErrNum(err) != 1205 || errors.As(err, &ce) || !rt.IsRetryableTxError(err, false) {
+		if myErrNum(err) != 1205 || errors.Is(err, runtime.ErrCommitOutcomeUnknown) || !rt.IsRetryableTxError(err, false) {
 			t.Fatalf("err = %v (number %d)", err, myErrNum(err))
 		}
 		if got := myConnID(t, wdb); got != id {

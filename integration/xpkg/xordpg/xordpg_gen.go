@@ -339,6 +339,7 @@ func (q *Queries) ProductsSeq(ctx context.Context, skus runtime.Query, selectCol
 			FlagMask: flagMask,
 			Subs:     subsBuf[:],
 		}
+		defer rt.BeginParts(q.txCache, true).End()
 		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descProducts.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descProducts, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)

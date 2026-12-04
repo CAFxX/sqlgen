@@ -303,6 +303,7 @@ func (q *Queries) InsReturningSeq(ctx context.Context, id int64, kParam string, 
 			ColMask:  colMask,
 			FlagMask: flagMask,
 		}
+		defer rt.BeginParts(q.txCache, true).End()
 		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descInsReturning.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[0]), sqlDialect, descInsReturning, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
@@ -429,12 +430,13 @@ func (q *Queries) InsThenLog(ctx context.Context, id int64, kParam string, note 
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
+	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
 	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descInsThenLog.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[1], sqlDialect, descInsThenLog, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.Observe(sqlEngine, scanInsThenLogRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanInsThenLogRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -630,6 +632,7 @@ func (q *Queries) RecursiveInsSeq(ctx context.Context, first int64, last int64) 
 			ColMask:  colMask,
 			FlagMask: flagMask,
 		}
+		defer rt.BeginParts(q.txCache, true).End()
 		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descRecursiveIns.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[3], sqlDialect, descRecursiveIns, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
@@ -807,6 +810,7 @@ func (q *Queries) MatInsSeq(ctx context.Context, id int64, kParam string, select
 			ColMask:  colMask,
 			FlagMask: flagMask,
 		}
+		defer rt.BeginParts(q.txCache, true).End()
 		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descMatIns.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[4]), sqlDialect, descMatIns, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
@@ -927,6 +931,7 @@ func (q *Queries) DeleteIDs(ctx context.Context, ids []int64) (sql.Result, error
 		txCache = rt.NewTxStmtCache(autoTx)
 		defer func() { _ = txCache.Close() }()
 	}
+	defer rt.BeginParts(q.txCache, firstChunk < totalRows).End()
 	var batchRes rt.BatchExecResult
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
@@ -958,7 +963,7 @@ func (q *Queries) DeleteIDs(ctx context.Context, ids []int64) (sql.Result, error
 		offset += chunkSize
 	}
 	if autoTx != nil {
-		if err := autoTx.Commit(); err != nil {
+		if err := rt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}
@@ -1097,7 +1102,7 @@ func (q *Queries) InsRows(ctx context.Context, rows []NewA) ([]IDRow, error) {
 			_ = autoTx.Rollback()
 			return nil, err
 		}
-		if err := autoTx.Commit(); err != nil {
+		if err := rt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}
@@ -1125,6 +1130,7 @@ func (q *Queries) InsRowsSeq(ctx context.Context, rows []NewA) iter.Seq2[IDRow, 
 		firstChunk := q.cache.PlanBatchChunk(descInsRows.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var ms *rt.ManagedStmt
+		defer rt.BeginParts(q.txCache, true).End()
 		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
@@ -1288,6 +1294,7 @@ func (q *Queries) LexingSeq(ctx context.Context, id int64, kParam string) iter.S
 			ColMask:  colMask,
 			FlagMask: flagMask,
 		}
+		defer rt.BeginParts(q.txCache, true).End()
 		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descLexing.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[5], sqlDialect, descLexing, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
@@ -1484,7 +1491,7 @@ func (q *Queries) InsOrdered(ctx context.Context, rows []NewA, selectCols ...Ins
 			_ = autoTx.Rollback()
 			return nil, err
 		}
-		if err := autoTx.Commit(); err != nil {
+		if err := rt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}
@@ -1517,6 +1524,7 @@ func (q *Queries) InsOrderedSeq(ctx context.Context, rows []NewA, selectCols ...
 		firstChunk := q.cache.PlanBatchChunk(descInsOrdered.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var ms *rt.ManagedStmt
+		defer rt.BeginParts(q.txCache, true).End()
 		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
@@ -1741,7 +1749,7 @@ func (q *Queries) InsFiltered(ctx context.Context, rows []NewA, opts ...InsFilte
 			_ = autoTx.Rollback()
 			return nil, err
 		}
-		if err := autoTx.Commit(); err != nil {
+		if err := rt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}
@@ -1773,6 +1781,7 @@ func (q *Queries) InsFilteredSeq(ctx context.Context, rows []NewA, opts ...InsFi
 		firstChunk := q.cache.PlanBatchChunk(descInsFiltered.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var ms *rt.ManagedStmt
+		defer rt.BeginParts(q.txCache, true).End()
 		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
@@ -1973,6 +1982,7 @@ func (q *Queries) ReadOnlySeq(ctx context.Context, minParam int64, selectCols ..
 			ColMask:  colMask,
 			FlagMask: flagMask,
 		}
+		defer rt.BeginParts(q.txCache, true).End()
 		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descReadOnly.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[6]), sqlDialect, descReadOnly, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
@@ -2101,6 +2111,7 @@ func (q *Queries) SubquerySeq(ctx context.Context) iter.Seq2[IDRow, error] {
 			ColMask:  colMask,
 			FlagMask: flagMask,
 		}
+		defer rt.BeginParts(q.txCache, true).End()
 		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descSubquery.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[7], sqlDialect, descSubquery, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
@@ -2233,12 +2244,13 @@ func (q *Queries) InsOne(ctx context.Context, id int64, kParam string) (int64, e
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
+	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
 	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descInsOne.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[8], sqlDialect, descInsOne, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.Observe(sqlEngine, scanInsOneRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanInsOneRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -2495,6 +2507,7 @@ func (q *Queries) ArrayIDsSeq(ctx context.Context, a int64, b int64, c int64, se
 			ColMask:  colMask,
 			FlagMask: flagMask,
 		}
+		defer rt.BeginParts(q.txCache, true).End()
 		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descArrayIDs.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[10]), sqlDialect, descArrayIDs, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
@@ -2665,6 +2678,7 @@ func (q *Queries) ListASeq(ctx context.Context, selectCols ...ListACols) iter.Se
 			ColMask:  colMask,
 			FlagMask: flagMask,
 		}
+		defer rt.BeginParts(q.txCache, true).End()
 		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descListA.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[11]), sqlDialect, descListA, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
@@ -2832,6 +2846,7 @@ func (q *Queries) ListBSeq(ctx context.Context, selectCols ...ListBCols) iter.Se
 			ColMask:  colMask,
 			FlagMask: flagMask,
 		}
+		defer rt.BeginParts(q.txCache, true).End()
 		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descListB.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[12]), sqlDialect, descListB, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)

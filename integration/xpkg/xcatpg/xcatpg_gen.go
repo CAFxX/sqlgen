@@ -401,12 +401,13 @@ func (q *Queries) Stock(ctx context.Context, sku string) (int64, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
+	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
 	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descStock.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[1], sqlDialect, descStock, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.Observe(sqlEngine, scanStockRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanStockRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err

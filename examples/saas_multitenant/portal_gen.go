@@ -449,6 +449,7 @@ func (q *Queries) SearchMembersSeq(ctx context.Context, orgID int64, opts ...Sea
 			FlagMask:  flagMask,
 			SliceLens: sliceLensBuf[:],
 		}
+		defer rt.BeginParts(q.txCache, true).End()
 		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descSearchMembers.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descSearchMembers, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
@@ -716,6 +717,7 @@ func (q *Queries) ListMembersPaginatedSeq(ctx context.Context, p ListMembersPagi
 			OrderSpec: p.Sort.o,
 			HasSeek:   p.After.s.IsActive(),
 		}
+		defer rt.BeginParts(q.txCache, true).End()
 		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descListMembersPaginated.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descListMembersPaginated, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
@@ -1036,6 +1038,7 @@ func (q *Queries) AggregateCohortInvoicesSeq(ctx context.Context, memberQuery ru
 			FlagMask: flagMask,
 			Subs:     subsBuf[:],
 		}
+		defer rt.BeginParts(q.txCache, true).End()
 		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descAggregateCohortInvoices.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descAggregateCohortInvoices, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)

@@ -200,7 +200,7 @@ func isMySQL(err error, n uint16) bool {
 }
 
 func isCommitError(err error) bool {
-	var ce *runtime.CommitError
+	var ce *rt.CommitError
 	return errors.As(err, &ce)
 }
 
@@ -309,9 +309,9 @@ func TestWireFlavorAndErrorTypes(t *testing.T) {
 	if (&userConn{}).WireFlavor() != rt.WireFlavorMySQL {
 		t.Error("WireFlavor")
 	}
-	se := &scanError{err: errTransport}
+	se := &answerError{err: errTransport}
 	if se.Error() != errTransport.Error() || !errors.Is(se, errTransport) {
-		t.Error("scanError")
+		t.Error("answerError")
 	}
 	if (&connector{user: fakeConnector{}}).Driver() == nil {
 		t.Error("connector.Driver forwards to the user connector")
@@ -826,11 +826,6 @@ func TestSendProtocolAnomalies(t *testing.T) {
 		{"the summary result set fails to open", func() driver.Rows {
 			return rowsOf(selSet(), fset{cols: []string{"f", "n"}, nextErr: errTransport})
 		}, errTransport.Error()},
-		{"close fails after the summary", func() driver.Rows {
-			r := rowsOf(selSet(), sumSet(int64(-1), int64(1)))
-			r.closeErr = errTransport
-			return r
-		}, errTransport.Error()},
 		{"the summary is not made of integers", func() driver.Rows { return rowsOf(selSet(), sumSet(int64(-1), []byte("many"))) }, "want an integer"},
 		{"the summary names an operation that does not exist", func() driver.Rows { return rowsOf(selSet(), sumSet(int64(9), int64(1))) }, "names operation 9"},
 		{"rows that cannot move to the next result set", func() driver.Rows { return onlyRows{rowsOf(selSet(), sumSet(int64(-1), int64(1)))} }, "fewer result sets"},
@@ -841,6 +836,158 @@ func TestSendProtocolAnomalies(t *testing.T) {
 			err := newConn(mc).exec(ctx, nil, selUpdOps(nil, nil))
 			if err == nil || !strings.Contains(err.Error(), tc.wantMessage) || !isCommitError(err) {
 				t.Fatalf("own tx: err = %v (commit error: %v), want %q", err, isCommitError(err), tc.wantMessage)
+			}
+		})
+	}
+}
+
+// Once the server answers the SELECT behind the batch's end, that end ran: a failure from there on, in a batch
+// that ends in a plain COMMIT or whose summary says no guard failed, is one of a COMMITTED transaction
+// (ErrCommittedResultUnreadable, never retried, whatever code it carries). A batch whose end could have been the
+// ROLLBACK of a failed guard stays of unknown outcome without that summary, and is not retried either.
+func TestFailureBehindTheEndOfABatch(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	guarded := func() []rt.PipelineOp { return selUpdOps(nil, nil) }
+	plain := func() []rt.PipelineOp {
+		ops := selUpdOps(nil, nil)
+		ops[1].Decorators.AssertRows = -1
+		return ops
+	}
+	type outcome uint8
+	const (
+		committed  outcome = iota // ErrCommittedResultUnreadable
+		unknown                   // a *rt.CommitError that the runtime cannot take for a rollback
+		rolledBack                // a failed guard: nothing was committed
+	)
+	for _, cause := range []error{errTransport, context.Canceled, myErr(1317), myErr(1213), myErr(1205)} {
+		for _, c := range []struct {
+			name string
+			ops  func() []rt.PipelineOp
+			rows func() *frows
+			want outcome
+		}{
+			{"plain COMMIT, the summary row fails", plain, func() *frows {
+				return rowsOf(selSet(), fset{cols: []string{"n"}, rowErr: cause})
+			}, committed},
+			{"plain COMMIT, the answer fails behind the summary row", plain, func() *frows {
+				r := rowsOf(selSet(), sumSet(int64(1)))
+				r.closeErr = cause
+				return r
+			}, committed},
+			{"guards passed, the answer fails behind the summary row", guarded, func() *frows {
+				r := rowsOf(selSet(), sumSet(int64(-1), int64(1)))
+				r.closeErr = cause
+				return r
+			}, committed},
+			{"a guard failed, the answer fails behind the summary row", guarded, func() *frows {
+				r := rowsOf(selSet(), sumSet(int64(1), int64(0)))
+				r.closeErr = cause
+				return r
+			}, rolledBack},
+			{"COMMIT or ROLLBACK, the summary row fails", guarded, func() *frows {
+				return rowsOf(selSet(), fset{cols: []string{"f", "n"}, rowErr: cause})
+			}, unknown},
+			{"the summary is not reached", plain, func() *frows {
+				return rowsOf(selSet(), fset{cols: []string{"n"}, nextErr: cause})
+			}, unknown},
+		} {
+			t.Run(c.name+", "+cause.Error(), func(t *testing.T) {
+				t.Parallel()
+				// a server error makes fail ask where the batch was: at its COMMIT
+				mc := &minConn{script: []resp{{rows: c.rows()}, {rows: rowsOf(one(int64(2)))}}}
+				err := newConn(mc).exec(ctx, nil, c.ops())
+				if got := errors.Is(err, runtime.ErrCommittedResultUnreadable); got != (c.want == committed) {
+					t.Fatalf("err = %v: reported committed %v", err, got)
+				}
+				switch c.want {
+				case committed:
+					if !errors.Is(err, cause) || isCommitError(err) || rt.IsRetryableTxError(err, false) {
+						t.Fatalf("err = %v (commit error %v)", err, isCommitError(err))
+					}
+					if len(mc.log()) != 1 {
+						t.Fatalf("a committed batch needs no recovery turn: %q", mc.log())
+					}
+				case unknown:
+					// the runtime marks a *rt.CommitError unknown unless its cause proves a rollback: a cause that
+					// would has to come marked already
+					var ce *rt.CommitError
+					if !errors.As(err, &ce) || !errors.Is(err, cause) || rt.IsRetryableTxError(ce.Err, true) {
+						t.Fatalf("err = %v (commit error %v)", err, isCommitError(err))
+					}
+				case rolledBack:
+					if !errors.Is(err, cause) {
+						t.Fatalf("err = %v", err)
+					}
+				}
+			})
+		}
+	}
+}
+
+// A plain COMMIT stays confirmed when the summary behind it makes no sense; a scan error met before says more
+// than what fails behind it.
+func TestUnreadableSummaryBehindAPlainCommit(t *testing.T) {
+	t.Parallel()
+	scanErr := errors.New("fake: scan")
+	for _, c := range []struct {
+		name    string
+		summary fset
+		scanErr error
+		want    string
+	}{
+		{"no row", fset{cols: []string{"n"}}, nil, "no summary row"},
+		{"not an integer", sumSet([]byte("many")), nil, "want an integer"},
+		{"the rows did not scan either", fset{cols: []string{"n"}}, scanErr, scanErr.Error()},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			ops := selUpdOps(c.scanErr, nil)
+			ops[1].Decorators.AssertRows = -1
+			mc := &minConn{script: []resp{{rows: rowsOf(selSet([]driver.Value{int64(1), int64(1)}), c.summary)}}}
+			err := newConn(mc).exec(context.Background(), nil, ops)
+			if !errors.Is(err, runtime.ErrCommittedResultUnreadable) || !strings.Contains(err.Error(), c.want) || isCommitError(err) {
+				t.Fatalf("err = %v", err)
+			}
+		})
+	}
+}
+
+// A reply that ends without a single result set never got to the summary behind the end of the batch: unlike a
+// summary without its row, it confirms nothing.
+func TestReplyWithoutAnyResultSet(t *testing.T) {
+	t.Parallel()
+	for name, assert := range map[string]int64{"plain COMMIT": -1, "COMMIT or ROLLBACK": 1} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ops := selUpdOps(nil, nil)[1:] // an UPDATE only: the summary is the batch's one result set
+			ops[0].Decorators.AssertRows = assert
+			mc := &minConn{script: []resp{{rows: rowsOf(fset{})}}}
+			err := newConn(mc).exec(context.Background(), nil, ops)
+			if !errors.Is(err, runtime.ErrCommitOutcomeUnknown) || errors.Is(err, runtime.ErrCommittedResultUnreadable) ||
+				!strings.Contains(err.Error(), "no summary row") || rt.IsRetryableTxError(err, false) || len(mc.log()) != 1 {
+				t.Fatalf("err = %v after %q", err, mc.log())
+			}
+		})
+	}
+}
+
+// A companion found broken before anything was sent is replaced and the batch sent; once the batch was sent,
+// an error that says "bad connection" does not make it go out again.
+func TestBadConnectionBehindASentBatchIsNotResent(t *testing.T) {
+	t.Parallel()
+	for name, rows := range map[string]*frows{
+		"unknown outcome": rowsOf(selSet(), fset{cols: []string{"f", "n"}, nextErr: driver.ErrBadConn}),
+		"committed":       {sets: []fset{selSet(), sumSet(int64(-1), int64(1))}, closeErr: driver.ErrBadConn},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			mc := &minConn{script: []resp{{rows: rows}}}
+			cn := newConn(mc)
+			u := &userConn{Conn: &minConn{}, c: cn.c, pipe: cn}
+			err := u.ExecTxPipeline(context.Background(), nil, selUpdOps(nil, nil))
+			if !errors.Is(err, driver.ErrBadConn) || errors.Is(err, rt.ErrWireNotApplicable) || len(mc.log()) != 1 {
+				t.Fatalf("err = %v after %q", err, mc.log())
 			}
 		})
 	}
@@ -945,14 +1092,14 @@ func TestFailRecoversAndAttributes(t *testing.T) {
 		{"error of the COMMIT", []resp{pRow(int64(2))}, true, -1, 2, false},
 		{"error of START TRANSACTION", []resp{pRow(int64(-1))}, false, -1, 2, false},
 		{"position as bytes", []resp{pRow([]byte("1"))}, false, 1, 2, false},
-		{"unreadable position", []resp{pRow("x")}, false, -1, 2, true},
-		{"recovery turn refused", []resp{{err: myErr(1105)}}, false, -1, 2, true},
-		{"recovery turn on a dead connection", []resp{{err: errTransport}}, false, -1, 2, true},
-		{"recovery row missing", []resp{{rows: rowsOf(fset{cols: []string{"p"}})}}, false, -1, 2, true},
-		{"recovery close fails", []resp{{rows: &frows{sets: []fset{one(int64(1))}, closeErr: errTransport}}}, false, -1, 2, true},
+		{"unreadable position", []resp{pRow("x")}, true, -1, 2, true},
+		{"recovery turn refused", []resp{{err: myErr(1105)}}, true, -1, 2, true},
+		{"recovery turn on a dead connection", []resp{{err: errTransport}}, true, -1, 2, true},
+		{"recovery row missing", []resp{{rows: rowsOf(fset{cols: []string{"p"}})}}, true, -1, 2, true},
+		{"recovery close fails", []resp{{rows: &frows{sets: []fset{one(int64(1))}, closeErr: errTransport}}}, true, -1, 2, true},
 		{"DEALLOCATE of an unknown statement is ignored", []resp{{rows: &frows{sets: []fset{one(int64(1))}, closeErr: myErr(1243)}}}, false, 1, 2, false},
 		{"TiDB's DEALLOCATE of an unknown statement is ignored", []resp{{rows: &frows{sets: []fset{one(int64(1))}, closeErr: myErr(8111)}}}, false, 1, 2, false},
-		{"other server error of the recovery", []resp{{rows: &frows{sets: []fset{one(int64(1))}, closeErr: myErr(1105)}}}, false, -1, 2, true},
+		{"other server error of the recovery", []resp{{rows: &frows{sets: []fset{one(int64(1))}, closeErr: myErr(1105)}}}, true, -1, 2, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dbErr := myErr(1062)

@@ -20,17 +20,23 @@ import (
 var userSurface = []string{
 	// errors and their types
 	"var ErrArgUnresolved", "var ErrAssertionFailed", "var ErrBranchNotTaken", "var ErrCollectionTooLarge",
-	"var ErrCommittedResultUnreadable", "var ErrEmptySliceParam", "var ErrFlushInPipelineTx", "var ErrFutureNotReady",
+	"var ErrCommitOutcomeUnknown", "var ErrCommittedResultUnreadable", "var ErrEmptySliceParam", "var ErrFlushInPipelineTx", "var ErrFutureNotReady",
 	"var ErrInvalidArgument", "var ErrLastInsertIDNotAvailable", "var ErrNilArgument", "var ErrPipelineRan",
 	"var ErrTxAborted", "var ErrTxRollbackOnly", "var ErrUninitializedQuery", "var ErrWireNotApplicable",
-	"type ArgError", "type AssertionError", "type CollectionTooLargeError", "type CommitError", "type PipelineRanError", "type TxFailedError",
+	"type ArgError", "type AssertionError", "type CollectionTooLargeError", "type PipelineRanError", "type TxFailedError",
 	// options and telemetry
 	"type CacheOption", "type CacheStats", "type TxOption", "type TxRetryPolicy",
 	"func DefaultRetryPolicy", "func WithMaxBatchParams", "func WithMaxPreparedStmts", "func WithMaxSQLVariants", "func WithTxRetry",
-	"func WithWire", "type WireMode", "type WireRequiredError", "const WirePreferred", "const WireRequired",
+	"func WithWire", "type WireMode", "type WireRequiredError", "const WirePreferred", "const WireRequired", "const WireOff",
+	"func WithPrepared", "func ReadOnly", "func Isolation",
+	// handles: the statement cache and the transactions every generated package shares
+	"func Open", "type DB", "method DB.CacheStats", "method DB.Close", "method DB.InTx", "method DB.Join",
+	"method DB.Pipeline", "method DB.PipelineTx",
+	"type Tx", "method Tx.Close", "method Tx.Run", "method Tx.SQL",
+	"type Handle",
 	"type FallbackReason", "const FallbackOther", "const FallbackNotWireConn", "const FallbackUserTx", "const FallbackSingleConn",
 	"const FallbackStatement", "const FallbackArgument", "const FallbackTxOptions", "const FallbackPacketSize", "const FallbackServer", "const FallbackSession",
-	"const NumFallbackReasons",
+	"const FallbackWireOff", "const NumFallbackReasons",
 	"func WrapConnector",
 	// values the generated API takes and returns
 	"type Query", "type Arg", "func Val", "func Null",
@@ -60,7 +66,6 @@ var aliasMethods = map[string][]string{
 	"ArgError":                {"Error", "Unwrap"},
 	"AssertionError":          {"Error", "Unwrap"},
 	"CollectionTooLargeError": {"Error", "Unwrap"},
-	"CommitError":             {"Error", "Unwrap"},
 	"PipelineRanError":        {"Error", "Unwrap"},
 	"TxFailedError":           {"Error", "Is", "Unwrap"},
 	"Query":                   {"IsValid"},
@@ -279,15 +284,16 @@ func TestTypesExposeOnlyClassifiedMethodsAndFields(t *testing.T) {
 		"ArgError":                reflect.TypeFor[*ArgError](),
 		"AssertionError":          reflect.TypeFor[*AssertionError](),
 		"CollectionTooLargeError": reflect.TypeFor[*CollectionTooLargeError](),
-		"CommitError":             reflect.TypeFor[*CommitError](),
 		"PipelineRanError":        reflect.TypeFor[*PipelineRanError](),
 		"CacheStats":              reflect.TypeFor[*CacheStats](),
 		"CacheOption":             reflect.TypeFor[*CacheOption](),
 		"TxOption":                reflect.TypeFor[*TxOption](),
 		"TxRetryPolicy":           reflect.TypeFor[*TxRetryPolicy](),
+		"DB":                      reflect.TypeFor[*DB](), // embeds an rt type: nothing may be promoted
+		"Tx":                      reflect.TypeFor[*Tx](),
 	}
 	dataTypes := map[string]bool{"ArgError": true, "AssertionError": true, "CollectionTooLargeError": true,
-		"CommitError": true, "PipelineRanError": true, "CacheStats": true, "TxRetryPolicy": true}
+		"PipelineRanError": true, "CacheStats": true, "TxRetryPolicy": true}
 	for name, ty := range types {
 		var want []string
 		if m, ok := aliasMethods[name]; ok {

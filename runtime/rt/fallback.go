@@ -42,6 +42,8 @@ const (
 	// exactly, or a statement of the batch names one of them (pgxwire: DateStyle, extra_float_digits,
 	// bytea_output).
 	FallbackSession
+	// FallbackWireOff: the single-round-trip path is switched off (WithWire(WireOff)).
+	FallbackWireOff
 
 	// NumFallbackReasons is the number of reasons (the length of CacheStats.FallbackReasons).
 	NumFallbackReasons
@@ -58,6 +60,7 @@ var fallbackNames = [NumFallbackReasons]string{
 	FallbackPacketSize:  "packet-size",
 	FallbackServer:      "server",
 	FallbackSession:     "session-settings",
+	FallbackWireOff:     "wire-off",
 }
 
 // String returns the reason's short name ("user-transaction", "packet-size", ...).
@@ -75,6 +78,8 @@ func (r FallbackReason) detail() string {
 		return "the *sql.DB is not opened through a sqlgen wire driver (pgxwire.OpenDB, mysqlwire.OpenDB, or runtime.WrapConnector over one), or its connection does not run batches"
 	case FallbackUserTx:
 		return "the pipeline runs in a transaction you began and this driver cannot run a batch inside it; use PipelineTx or a standalone Pipeline"
+	case FallbackWireOff:
+		return "the single-round-trip path is switched off by WithWire(WireOff)"
 	case FallbackSingleConn:
 		return "the pool allows one connection (db.SetMaxOpenConns(1)) and this driver's batches need a second one"
 	}

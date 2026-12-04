@@ -342,12 +342,13 @@ func (q *Queries) OpenSeller(ctx context.Context, tenantID int64, partyID int64,
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
+	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
 	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descOpenSeller.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[0], sqlDialect, descOpenSeller, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.Observe(sqlEngine, scanOpenSellerRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanOpenSellerRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -903,12 +904,13 @@ func (q *Queries) GetSeller(ctx context.Context, parties runtime.Query, tenantID
 		FlagMask: flagMask,
 		Subs:     subsBuf[:],
 	}
+	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
 	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descGetSeller.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descGetSeller, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
 	var item Seller
-	err = q.txCache.Observe(sqlEngine, scanGetSellerRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanGetSellerRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1158,6 +1160,7 @@ func (q *Queries) ListSellersSeq(ctx context.Context, p ListSellersParams) iter.
 			HasSeek:   p.After.s.IsActive(),
 			Subs:      subsBuf[:],
 		}
+		defer rt.BeginParts(q.txCache, true).End()
 		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descListSellers.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descListSellers, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
@@ -1333,6 +1336,7 @@ func (q *Queries) SellerListingCountsSeq(ctx context.Context, tenantID int64, se
 			ColMask:  colMask,
 			FlagMask: flagMask,
 		}
+		defer rt.BeginParts(q.txCache, true).End()
 		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descSellerListingCounts.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[5]), sqlDialect, descSellerListingCounts, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
@@ -1524,6 +1528,7 @@ func (q *Queries) ImportListingsSeq(ctx context.Context, tenantID int64, sellerI
 			TupleLens: tupleLensBuf[:],
 			Subs:      subsBuf[:],
 		}
+		defer rt.BeginParts(q.txCache, true).End()
 		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descImportListings.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descImportListings, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
@@ -1729,12 +1734,13 @@ func (q *Queries) GetListing(ctx context.Context, tenantID int64, id int64, sele
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
+	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
 	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descGetListing.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[6]), sqlDialect, descGetListing, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
 	var item Listing
-	err = q.txCache.Observe(sqlEngine, scanGetListingRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanGetListingRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -2001,6 +2007,7 @@ func (q *Queries) PublishListingsSeq(ctx context.Context, tenantID int64, ids []
 			SliceLens: sliceLensBuf[:],
 			Subs:      subsBuf[:],
 		}
+		defer rt.BeginParts(q.txCache, true).End()
 		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descPublishListings.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descPublishListings, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
@@ -2179,6 +2186,7 @@ func (q *Queries) PublishBlockersSeq(ctx context.Context, tenantID int64, id int
 			FlagMask: flagMask,
 			Subs:     subsBuf[:],
 		}
+		defer rt.BeginParts(q.txCache, true).End()
 		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descPublishBlockers.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descPublishBlockers, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
@@ -2651,6 +2659,7 @@ func (q *Queries) StorefrontListingsSeq(ctx context.Context, args StorefrontList
 			HasSeek:   p.After.s.IsActive(),
 			Subs:      subsBuf[:],
 		}
+		defer rt.BeginParts(q.txCache, true).End()
 		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descStorefrontListings.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descStorefrontListings, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)

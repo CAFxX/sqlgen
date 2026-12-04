@@ -4113,12 +4113,13 @@ func emitStatementCode(
 			b.WriteString("\t}\n")
 		}
 		emitStackRenderInput("\t", "p")
+		b.WriteString("\tdefer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission\n")
 		fmt.Fprintf(b, "\tsqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, desc%s.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, %s, sqlDialect, desc%s, &in, (*argBuf)...)\n", cs.Name, fastSlotExpr, cs.Name)
 		b.WriteString("\tif err != nil {\n")
 		b.WriteString("\t\treturn zero, err\n")
 		b.WriteString("\t}\n")
 		fmt.Fprintf(b, "\tvar item %s\n", cs.RowTypeName)
-		fmt.Fprintf(b, "\terr = q.txCache.Observe(sqlEngine, scan%sRow(sqlRow, &item, colMask%s))\n", cs.Name, blocksArg)
+		fmt.Fprintf(b, "\terr = q.txCache.ObserveRow(sqlEngine, sqlRow, scan%sRow(sqlRow, &item, colMask%s))\n", cs.Name, blocksArg)
 		b.WriteString("\t_ = ms.Release()\n")
 		b.WriteString("\tif err != nil {\n")
 		b.WriteString("\t\treturn zero, err\n")
@@ -4187,6 +4188,7 @@ func emitStatementCode(
 			b.WriteString("\t\t}\n")
 		}
 		emitStackRenderInput("\t\t", "p")
+		emitRowsGuard(b)
 		fmt.Fprintf(b, "\t\tsqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, desc%s.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, %s, sqlDialect, desc%s, &in, (*argBuf)...)\n", cs.Name, fastSlotExpr, cs.Name)
 		b.WriteString("\t\tif err != nil {\n")
 		b.WriteString("\t\t\tyield(zero, err)\n")
@@ -4706,6 +4708,7 @@ func emitExecChunkedBody(
 	b.WriteString("\t\ttxCache = rt.NewTxStmtCache(autoTx)\n")
 	b.WriteString("\t\tdefer func() { _ = txCache.Close() }()\n")
 	b.WriteString("\t}\n")
+	b.WriteString("\tdefer rt.BeginParts(q.txCache, firstChunk < totalRows).End()\n")
 	b.WriteString("\tvar batchRes rt.BatchExecResult\n")
 	b.WriteString("\tfor offset := 0; offset < totalRows; {\n")
 	b.WriteString("\t\tchunkSize := firstChunk\n")
@@ -4729,7 +4732,7 @@ func emitExecChunkedBody(
 	b.WriteString("\t\toffset += chunkSize\n")
 	b.WriteString("\t}\n")
 	b.WriteString("\tif autoTx != nil {\n")
-	b.WriteString("\t\tif err := autoTx.Commit(); err != nil {\n\t\t\treturn nil, err\n\t\t}\n")
+	b.WriteString("\t\tif err := rt.CommitTx(ctx, autoTx); err != nil {\n\t\t\treturn nil, err\n\t\t}\n")
 	b.WriteString("\t}\n")
 	b.WriteString("\treturn batchRes, nil\n")
 }
@@ -4773,6 +4776,7 @@ func emitExecStream(b *bytes.Buffer, cs *compiledStmt, paramsStructName string) 
 	b.WriteString("\tdefer func() {\n\t\tclear(chunk[:cap(chunk)])\n\t\t*bufPtr = chunk[:0]\n")
 	fmt.Fprintf(b, "\t\t%s.Put(bufPtr)\n\t}()\n", poolName)
 	b.WriteString("\tvar batchRes rt.BatchExecResult\n")
+	b.WriteString("\tdefer rt.BeginParts(q.txCache, true).End()\n")
 	b.WriteString("\tflushChunk := func() error {\n")
 	b.WriteString("\t\tif len(chunk) == 0 {\n\t\t\treturn nil\n\t\t}\n")
 	if cs.StructArgs {
@@ -4831,9 +4835,17 @@ func emitManyChunkedCollect(b *bytes.Buffer, cs *compiledStmt, paramsStructName,
 	fmt.Fprintf(b, "\tout, err := runtime.AppendTo(nil, targetQ.%sSeq(ctx%s))\n", cs.Name, callWithLeadingComma)
 	b.WriteString("\tif autoTx != nil {\n")
 	b.WriteString("\t\tif err != nil {\n\t\t\t_ = autoTx.Rollback()\n\t\t\treturn nil, err\n\t\t}\n")
-	b.WriteString("\t\tif err := autoTx.Commit(); err != nil {\n\t\t\treturn nil, err\n\t\t}\n")
+	b.WriteString("\t\tif err := rt.CommitTx(ctx, autoTx); err != nil {\n\t\t\treturn nil, err\n\t\t}\n")
 	b.WriteString("\t}\n")
 	b.WriteString("\treturn out, err\n")
+}
+
+// emitRowsGuard emits the guard of the rows of a Seq in the caller's transaction, which are read after the
+// admission of their statement: InTx does not commit while they are. It comes before the statement, so that no
+// moment lies between the two, and before the release of the rows, so that it ends after the release has
+// observed what ended them.
+func emitRowsGuard(b *bytes.Buffer) {
+	b.WriteString("\t\tdefer rt.BeginParts(q.txCache, true).End()\n")
 }
 
 // emitManyChunkedSeq emits <Name>Seq of a many statement whose single collection parameter is chunked:
@@ -4868,6 +4880,7 @@ func emitManyChunkedSeq(
 	fmt.Fprintf(b, "\t\tfirstChunk := q.cache.PlanBatchChunk(desc%s.StmtID, colMask, flagMask, totalRows, maxRows, true)\n", cs.Name)
 	b.WriteString("\t\tvar sqlRows *sql.Rows\n")
 	b.WriteString("\t\tvar ms *rt.ManagedStmt\n")
+	emitRowsGuard(b) // and of the chunks still to run
 	b.WriteString("\t\tdefer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)\n")
 	b.WriteString("\t\tfor offset := 0; offset < totalRows; {\n")
 	b.WriteString("\t\t\tchunkSize := firstChunk\n")
@@ -4963,6 +4976,7 @@ func emitManyStream(b *bytes.Buffer, cs *compiledStmt, paramsStructName string) 
 	b.WriteString("\t\tchunk := (*bufPtr)[:0]\n")
 	b.WriteString("\t\tdefer func() {\n\t\t\tclear(chunk[:cap(chunk)])\n\t\t\t*bufPtr = chunk[:0]\n")
 	fmt.Fprintf(b, "\t\t\t%s.Put(bufPtr)\n\t\t}()\n", poolName)
+	b.WriteString("\t\tdefer rt.BeginParts(q.txCache, true).End()\n")
 	b.WriteString("\t\tflushChunk := func() bool {\n")
 	b.WriteString("\t\t\tif len(chunk) == 0 {\n\t\t\t\treturn true\n\t\t\t}\n")
 	if cs.StructArgs {

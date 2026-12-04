@@ -417,8 +417,8 @@ func TestStandaloneFlushIsAtomic(t *testing.T) {
 }
 
 // The answers of a batch are read once it is complete: when reading one into Go fails after the batch's
-// own COMMIT answered, the writes are durable and the error says so (ErrCommittedResultUnreadable, not a
-// *CommitError, never retried). The sequential path reads it before COMMIT and rolls back (DOCS, Known
+// own COMMIT answered, the writes are durable and the error says so (ErrCommittedResultUnreadable, not
+// ErrCommitOutcomeUnknown, never retried). The sequential path reads it before COMMIT and rolls back (DOCS, Known
 // divergences); in a user-managed transaction the plain error is returned and the caller decides.
 func TestCommittedBatchWithAnUnreadableResult(t *testing.T) {
 	t.Parallel()
@@ -436,8 +436,7 @@ func TestCommittedBatchWithAnUnreadableResult(t *testing.T) {
 			bad(p)
 			return nil
 		})
-		var ce *runtime.CommitError
-		if !errors.Is(err, runtime.ErrCommittedResultUnreadable) || !errors.Is(err, decode) || errors.As(err, &ce) || scans != 1 {
+		if !errors.Is(err, runtime.ErrCommittedResultUnreadable) || !errors.Is(err, decode) || errors.Is(err, runtime.ErrCommitOutcomeUnknown) || scans != 1 {
 			t.Fatalf("PipelineTx: err = %v, %d scans", err, scans)
 		}
 		sameRows(t, k.rows(t, plain), []row{{1, 10}, {2, 21}, {3, 30}})
@@ -626,12 +625,11 @@ func TestCommitTimeErrorsAreMarkedAndReusable(t *testing.T) {
 				return nil
 			})
 		var pgErr *pgconn.PgError
-		var ce *runtime.CommitError
 		if !errors.As(err, &pgErr) || pgErr.Code != wantCode {
 			t.Fatalf("err = %v, want the deferred constraint violation (%s)", err, wantCode)
 		}
-		if errors.As(err, &ce) {
-			t.Fatalf("the CommitError marker leaked to the caller")
+		if errors.Is(err, runtime.ErrCommitOutcomeUnknown) {
+			t.Fatalf("the server refused the COMMIT: the outcome is known, err = %v", err)
 		}
 		if attempts != 1 {
 			t.Fatalf("a permanent commit error was retried %d times", attempts)
@@ -706,9 +704,8 @@ func TestCanceledContextDiscardsTheConnection(t *testing.T) {
 		if !written.Load() || !errors.Is(err, context.Canceled) {
 			t.Fatalf("expected the in-flight batch to be canceled: written = %v, err = %v", written.Load(), err)
 		}
-		var ce *runtime.CommitError
-		if errors.As(err, &ce) {
-			t.Fatalf("CommitError leaked: %v", err)
+		if !errors.Is(err, runtime.ErrCommitOutcomeUnknown) {
+			t.Fatalf("a batch carrying its COMMIT was cut off: the outcome is unknown, err = %v", err)
 		}
 		poolIdle(t, cdb)
 		poolIdle(t, db)

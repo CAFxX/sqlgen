@@ -1,5 +1,6 @@
-// Package runtime is what applications import next to a sqlgen-generated package: the errors to
-// check, the options to pass to New, InTx and PipelineTx, the pipeline futures, conditions and If
+// Package runtime is what applications import next to a sqlgen-generated package: the handles (Open, DB,
+// Tx), the errors to check, the options to pass to Open, New, InTx and PipelineTx, the pipeline futures,
+// conditions and If
 // chains that a generated Pipeline hands out, the Query values that compose statements, and a few
 // iterator helpers.
 //
@@ -18,7 +19,7 @@ import (
 )
 
 // Errors matched with errors.Is. The errors that carry details (AssertionError, ArgError,
-// CollectionTooLargeError, CommitError, PipelineRanError) are matched with errors.As and unwrap to their
+// CollectionTooLargeError, PipelineRanError) are matched with errors.As and unwrap to their
 // sentinel.
 var (
 	// ErrEmptySliceParam is matched (errors.Is) by the error of an active 1D slice or tuple-slice parameter of
@@ -61,12 +62,21 @@ var (
 	// not yield exactly one row.
 	ErrArgUnresolved = rt.ErrArgUnresolved
 	// ErrCommittedResultUnreadable is wrapped (with errors.Is) by the error of a single-round-trip pipeline
-	// whose own transaction COMMITTED, as the server confirmed, while the result of one of its operations
-	// could not be read into Go afterwards (a scan or decoding error: the batch's answers are read once it
-	// is complete). Everything the pipeline wrote is durable; the error also wraps the read error, it is not
-	// a *CommitError (the outcome is known) and it is never retried. The sequential path reads each result
-	// before its COMMIT, so the same failure there rolls the transaction back (DOCS, Known divergences).
+	// whose own transaction COMMITTED, as the server confirmed, while reading its answers failed: the result of
+	// an operation could not be read into Go (a scan or decoding error: the batch's answers are read once it is
+	// complete), or the connection or the server failed behind the confirmation. Everything the pipeline wrote is
+	// durable and its futures have no results; the error also wraps the failure, it is not ErrCommitOutcomeUnknown
+	// (the outcome is known) and it is never retried. The sequential path reads each result before its COMMIT, so
+	// a result that cannot be read there rolls the transaction back (DOCS, Known divergences).
 	ErrCommittedResultUnreadable = rt.ErrCommittedResultUnreadable
+	// ErrCommitOutcomeUnknown is matched (errors.Is) by the error of a COMMIT that sqlgen sent and that may or
+	// may not have happened: the connection broke, the context ended while the commit was under way, or the
+	// server answered with an error that does not prove a rollback. It is returned by every transaction sqlgen
+	// commits itself (InTx, PipelineTx, a pipeline outside any transaction, the transaction of a statement run
+	// in several chunks), on every path, and such a failure is never retried: find out what happened (an
+	// idempotency key, a read) before running the work again. The error unwraps to its cause, so errors.Is and
+	// errors.As reach the driver's error. A COMMIT that failed without this mark committed nothing.
+	ErrCommitOutcomeUnknown = rt.ErrCommitOutcomeUnknown
 	// ErrTxRollbackOnly is matched (errors.Is) by every *TxFailedError: the transaction can only be rolled
 	// back, because the database aborted it, a joined InTx or PipelineTx failed, or a pipeline failed in a
 	// transaction InTx manages. sqlgen sends nothing more in it and does not commit it.
@@ -104,10 +114,6 @@ type ArgError = rt.ArgError
 // Statement, Items, Limit and Pipeline.
 type CollectionTooLargeError = rt.CollectionTooLargeError
 
-// CommitError wraps an error returned by the COMMIT of a single-round-trip transaction. It unwraps to the
-// driver error (its field Err), so errors.As and errors.Is keep working.
-type CommitError = rt.CommitError
-
 // TxFailedError is the error of a transaction that can only be rolled back: every sqlgen statement refused
 // in it returns it, and so does the InTx that would otherwise have committed. Aborted says that the database
 // aborted the transaction; otherwise a pipeline or a joined InTx / PipelineTx in it failed. It unwraps to the
@@ -125,9 +131,8 @@ type PipelineRanError = rt.PipelineRanError
 // statements were looked up by rendered SQL (DOCS, "Verifying which path ran"). Each field is documented in package rt, where the type is declared.
 type CacheStats = rt.CacheStats
 
-// CacheOption configures a generated Queries (New): its statement cache (WithMaxPreparedStmts,
-// WithMaxSQLVariants, WithMaxBatchParams) and what it does with a pipeline that cannot run in a single round
-// trip (WithWire).
+// CacheOption configures a DB (Open) or a generated Queries (New): its statement cache (WithMaxPreparedStmts,
+// WithMaxSQLVariants, WithMaxBatchParams, WithPrepared) and which path its pipelines take (WithWire).
 type CacheOption = rt.CacheOption
 
 // WithMaxPreparedStmts bounds the number of prepared statements the cache keeps open.
@@ -136,11 +141,16 @@ func WithMaxPreparedStmts(n int) CacheOption { return rt.WithMaxPreparedStmts(n)
 // WithMaxSQLVariants bounds the number of distinct rendered SQL texts the cache remembers.
 func WithMaxSQLVariants(n int) CacheOption { return rt.WithMaxSQLVariants(n) }
 
+// WithPrepared(false) makes a DB or Queries that never prepares statements: each goes to the database as SQL
+// text, whatever a view asks for. true is the default: a statement seen often enough is prepared.
+func WithPrepared(enabled bool) CacheOption { return rt.WithPrepared(enabled) }
+
 // WithMaxBatchParams bounds the number of bind parameters of one statement of a chunked batch (the
 // default is the engine's limit).
 func WithMaxBatchParams(n int) CacheOption { return rt.WithMaxBatchParams(n) }
 
-// WireMode says what a Queries does with a pipeline that cannot run in a single network round trip.
+// WireMode says which path the pipelines of a DB or Queries take: the single network round trip where it is
+// possible, only the single round trip, or never.
 type WireMode = rt.WireMode
 
 const (
@@ -151,6 +161,9 @@ const (
 	// WireRequired: a pipeline that would fall back runs nothing and its flush returns an error that wraps
 	// ErrWireNotApplicable and says why.
 	WireRequired = rt.WireRequired
+	// WireOff: run every pipeline statement by statement, also where a single round trip is available, with
+	// the same results and errors, counted under FallbackWireOff: the way to measure what the round trip saves.
+	WireOff = rt.WireOff
 )
 
 // WireRequiredError is the error the flush of a pipeline returns on a Queries made with WireRequired when
@@ -159,10 +172,11 @@ const (
 // Detail says what is wrong.
 type WireRequiredError = rt.WireRequiredError
 
-// WithWire sets the WireMode of a Queries (New): a pipeline-heavy service passes WireRequired to fail where
-// it would otherwise silently lose the single round trip (a *sql.DB opened with a plain driver, a pipeline in
-// a transaction the driver cannot batch in, a statement the single-round-trip form cannot carry). It applies
-// to every pipeline of the Queries and of its views (WithTx, WithPrepared).
+// WithWire sets the WireMode of a DB (Open) or a Queries (New): a pipeline-heavy service passes WireRequired
+// to fail where it would otherwise silently lose the single round trip (a *sql.DB opened with a plain driver, a
+// pipeline in a transaction the driver cannot batch in, a statement the single-round-trip form cannot carry),
+// and WireOff measures what the round trip saves. It applies to every pipeline of the DB, or of the Queries and
+// its views (WithTx, WithPrepared).
 func WithWire(mode WireMode) CacheOption { return rt.WithWire(mode) }
 
 // FallbackReason says why a pipeline ran statement by statement; index CacheStats.FallbackReasons with it.
@@ -192,11 +206,15 @@ const (
 	// FallbackSession: the connection's session settings would keep the batch's results from being read
 	// exactly, or a statement of the batch names one of them.
 	FallbackSession = rt.FallbackSession
+	// FallbackWireOff: the single-round-trip path is switched off (WithWire(WireOff)).
+	FallbackWireOff = rt.FallbackWireOff
 	// NumFallbackReasons is the length of CacheStats.FallbackReasons.
 	NumFallbackReasons = rt.NumFallbackReasons
 )
 
-// TxOption configures InTx and PipelineTx; see WithTxRetry.
+// TxOption configures InTx and PipelineTx; see WithTxRetry, ReadOnly and Isolation. Each may be given once.
+// The InTx and PipelineTx of a generated Queries take their *sql.TxOptions argument or ReadOnly / Isolation,
+// not both.
 type TxOption = rt.TxOption
 
 // TxRetryPolicy configures the automatic retries of a transaction that fails with a transient conflict:

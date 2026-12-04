@@ -374,6 +374,7 @@ func (q *Queries) KsAliasSeq(ctx context.Context, p KsAliasParams) iter.Seq2[KsA
 			OrderSpec: p.Sort.o,
 			HasSeek:   p.After.s.IsActive(),
 		}
+		defer rt.BeginParts(q.txCache, true).End()
 		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descKsAlias.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descKsAlias, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
@@ -609,6 +610,7 @@ func (q *Queries) KsExprSeq(ctx context.Context, p KsExprParams) iter.Seq2[KsExp
 			OrderSpec: p.Sort.o,
 			HasSeek:   p.After.s.IsActive(),
 		}
+		defer rt.BeginParts(q.txCache, true).End()
 		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descKsExpr.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descKsExpr, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
@@ -845,6 +847,7 @@ func (q *Queries) KsSharedSeq(ctx context.Context, p KsSharedParams) iter.Seq2[K
 			OrderSpec: p.Sort.o,
 			HasSeek:   p.After.s.IsActive(),
 		}
+		defer rt.BeginParts(q.txCache, true).End()
 		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descKsShared.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descKsShared, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
@@ -1076,6 +1079,7 @@ func (q *Queries) KsQualifiedSeq(ctx context.Context, p KsQualifiedParams) iter.
 			OrderSpec: p.Sort.o,
 			HasSeek:   p.After.s.IsActive(),
 		}
+		defer rt.BeginParts(q.txCache, true).End()
 		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descKsQualified.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descKsQualified, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)

@@ -116,47 +116,49 @@ func TestRunPipelineTxWireRetries(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			cfg := &mockDriverConfig{enableWireTx: true}
-			var n int
-			cfg.wireTxHandler = func(context.Context, *sql.TxOptions, []PipelineOp) error {
-				n++
-				if n <= len(tc.failures) {
-					return tc.failures[n-1]
+			onEveryLane(t, func(t *testing.T, lane scopeLane) {
+				cfg := &mockDriverConfig{enableWireTx: true}
+				var n int
+				cfg.wireTxHandler = func(context.Context, *sql.TxOptions, []PipelineOp) error {
+					n++
+					if n <= len(tc.failures) {
+						return tc.failures[n-1]
+					}
+					return nil
 				}
-				return nil
-			}
-			db, cache := newWireTxDB(t, cfg)
-			builds := 0
-			err := pipelineTx(context.Background(), db, cache, nil,
-				[]TxOption{WithTxRetry(TxRetryPolicy{MaxRetries: 5, BaseDelay: time.Microsecond, MaxDelay: time.Microsecond})},
-				func(p *Pipeline) error { builds++; queueTestExec(p); return nil })
-			if got := cfg.wireTxCalls.Load(); got != tc.wantCalls {
-				t.Fatalf("ExecTxPipeline calls = %d, want %d (err=%v)", got, tc.wantCalls, err)
-			}
-			if int64(builds) != tc.wantCalls {
-				t.Fatalf("build ran %d times, want one per attempt (%d)", builds, tc.wantCalls)
-			}
-			switch {
-			case tc.wantErr != nil:
-				if !errors.Is(err, tc.wantErr) {
-					t.Fatalf("err = %v, want %v", err, tc.wantErr)
+				db, cache := newWireTxDB(t, cfg)
+				builds := 0
+				err := lane.pipelineTx(db, cache,
+					[]TxOption{WithTxRetry(TxRetryPolicy{MaxRetries: 5, BaseDelay: time.Microsecond, MaxDelay: time.Microsecond})},
+					func(p *Pipeline) error { builds++; queuePgExec(p); return nil })
+				if got := cfg.wireTxCalls.Load(); got != tc.wantCalls {
+					t.Fatalf("ExecTxPipeline calls = %d, want %d (err=%v)", got, tc.wantCalls, err)
 				}
-			case tc.name == "permanent errors are not retried":
-				if err == nil || err.Error() != "boom" {
-					t.Fatalf("err = %v", err)
+				if int64(builds) != tc.wantCalls {
+					t.Fatalf("build ran %d times, want one per attempt (%d)", builds, tc.wantCalls)
 				}
-			default:
-				if err != nil {
-					t.Fatalf("err = %v", err)
+				switch {
+				case tc.wantErr != nil:
+					if !errors.Is(err, tc.wantErr) {
+						t.Fatalf("err = %v, want %v", err, tc.wantErr)
+					}
+				case tc.name == "permanent errors are not retried":
+					if err == nil || err.Error() != "boom" {
+						t.Fatalf("err = %v", err)
+					}
+				default:
+					if err != nil {
+						t.Fatalf("err = %v", err)
+					}
 				}
-			}
-			var ce *CommitError
-			if errors.As(err, &ce) {
-				t.Fatalf("CommitError marker leaked to the caller: %v", err)
-			}
-			if st := cache.Stats(); int64(st.WirePipelines) != tc.wantCalls || st.SequentialPipelines != 0 {
-				t.Fatalf("stats = %+v, want %d wire pipelines", st, tc.wantCalls)
-			}
+				var ce *CommitError
+				if errors.As(err, &ce) {
+					t.Fatalf("CommitError marker leaked to the caller: %v", err)
+				}
+				if st := cache.Stats(); int64(st.WirePipelines) != tc.wantCalls || st.SequentialPipelines != 0 {
+					t.Fatalf("stats = %+v, want %d wire pipelines", st, tc.wantCalls)
+				}
+			})
 		})
 	}
 }
