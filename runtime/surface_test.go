@@ -291,6 +291,8 @@ func TestTypesExposeOnlyClassifiedMethodsAndFields(t *testing.T) {
 		"CacheOption":             reflect.TypeFor[*CacheOption](),
 		"TxOption":                reflect.TypeFor[*TxOption](),
 		"TxRetryPolicy":           reflect.TypeFor[*TxRetryPolicy](),
+		"DB":                      reflect.TypeFor[*DB](), // embeds an rt type: nothing may be promoted
+		"Tx":                      reflect.TypeFor[*Tx](),
 	}
 	dataTypes := map[string]bool{"ArgError": true, "AssertionError": true, "CollectionTooLargeError": true,
 		"CommitError": true, "PipelineRanError": true, "CacheStats": true, "TxRetryPolicy": true}
