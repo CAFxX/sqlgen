@@ -108,6 +108,7 @@ make engines-up       # start every real engine in containers (docker compose); 
 make test-engines     # integration suite + both wire drivers against all of them (same ENGINES selection)
 make test-integration ENGINES=postgres18   # only the integration module (also what each CI engine job runs)
 make test-integration ENGINES=yugabyte SMOKE=1   # a quick smoke subset (SMOKE_RUN in the Makefile; RUN=<regex> for any other)
+make test-integration ENGINES=yugabyte SHARD=1/2 # one of two shards by recorded duration, as CI runs it (internal/testshard)
 make test-pgxwire ENGINES=postgres18       # the pgxwire driver's own tests (PostgreSQL / CockroachDB / YugabyteDB)
 make test-mysqlwire ENGINES=mysql84        # the mysqlwire driver's own tests (MySQL / MariaDB / TiDB)
 make verify ENGINES=postgres18,mysql84     # sqlgen-verify's tests, and every configuration of the repo verified clean (+ SQLite)

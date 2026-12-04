@@ -9,7 +9,7 @@ COMPOSE ?= $(shell docker info >/dev/null 2>&1 && echo "docker compose" || echo 
 # in-process sqlite for the integration suite). ENGINES is a comma separated subset; empty means all of them.
 ENGINES ?=
 # Per-run knobs of test-integration: GOTESTFLAGS=-v (the other engine targets take it too), INTEG_TIMEOUT=15m,
-# RUN=<go test -run regex>, SMOKE=1.
+# RUN=<go test -run regex>, SMOKE=1, SHARD=k/n.
 GOTESTFLAGS ?=
 RUN ?=
 INTEG_TIMEOUT ?= 45m
@@ -20,6 +20,11 @@ INTEG_TIMEOUT ?= 45m
 SMOKE ?=
 SMOKE_RUN ?= ^(TestRealEnginePipelineGuardMatrix|TestRealEnginePipelineDifferentialFuzz|TestRealEnginePipelineWireMatchesSequential|TestRealEngineWireFailurePathsLeaveTheConnectionClean|TestRealEngineWirePipelineTxIsOneRoundTrip|TestRealEngineBatchInsertAndLookup|TestRealEngineKeysetPagination|TestRealEngineUpdateAndDelete|TestRealEngineReturningSupport|TestRealEngineDeadlockIsRetryable|TestRealEngineSerializationFailureIsRetryable|TestFuzzConditionalFlags|TestFuzzComposedQueries)$$
 run_regex = $(if $(SMOKE),$(SMOKE_RUN),$(RUN))
+# SHARD=k/n runs (instead of RUN / SMOKE) the k-th of n shards of the integration suite, split by recorded duration:
+# every test falls into exactly one (internal/testshard, whose `record` command writes DURATIONS from a -v log).
+SHARD ?=
+DURATIONS ?= scripts/test-durations.txt
+shard_regex = go run ./internal/testshard plan -dir integration -durations $(DURATIONS) -shard $(SHARD)
 
 # t.Parallel width of the engine suites. YugabyteDB gets fewer: every backend costs memory of its own, and the
 # server's get killed at the compose stack's 4 GiB limit.
@@ -109,7 +114,7 @@ test-engines: test-integration test-pgxwire test-mysqlwire
 # like those of the drivers and verify below, run in parallel (PARALLEL), integration's and verify's each in a
 # database of its own (internal/testdb; verify's take turns on YugabyteDB instead).
 test-integration:
-	$(ENV) cd integration && SQLGEN_REQUIRE_ENGINES=1 SQLGEN_ENGINES=$(ENGINES) go test -race -count=1 -parallel $(PARALLEL) -timeout $(INTEG_TIMEOUT) $(if $(run_regex),-run '$(run_regex)') $(GOTESTFLAGS) ./...
+	$(if $(SHARD),regex=$$($(shard_regex)) &&) $(ENV) cd integration && SQLGEN_REQUIRE_ENGINES=1 SQLGEN_ENGINES=$(ENGINES) go test -race -count=1 -parallel $(PARALLEL) -timeout $(INTEG_TIMEOUT) $(if $(SHARD),-run "$$regex",$(if $(run_regex),-run '$(run_regex)')) $(GOTESTFLAGS) ./...
 
 # The pgxwire driver's own tests (PostgreSQL / CockroachDB / YugabyteDB engines only; skipped when no DSN is set). With
 # ENGINES set the driver's coverage must stay >= 90%.

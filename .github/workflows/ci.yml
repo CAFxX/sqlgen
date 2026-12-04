@@ -107,7 +107,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        engine: [postgres15, postgres18, cockroach, mysql84, mysql97, mariadb1011, mariadb123, tidb, yugabyte]
+        engine: [postgres15, postgres18, cockroach, mysql84, mysql97, mariadb1011, mariadb123, tidb]
+        # YugabyteDB, the slowest by far (its DDL is slow, and more parallelism costs more memory than it has),
+        # splits the integration suite over two runners by recorded duration; one of them runs its other suites.
+        include:
+          - { engine: yugabyte, shard: 1/2 }
+          - { engine: yugabyte, shard: 2/2, integration_only: true }
     steps:
       - uses: actions/checkout@v4
       - name: job clock
@@ -121,20 +126,21 @@ jobs:
       - name: start ${{ matrix.engine }} and compile the tests meanwhile
         run: make engines-up-build ENGINES=${{ matrix.engine }}
       - name: integration tests against ${{ matrix.engine }}
-        run: make test-integration ENGINES=${{ matrix.engine }} INTEG_TIMEOUT=15m GOTESTFLAGS=-v
+        run: make test-integration ENGINES=${{ matrix.engine }} SHARD=${{ matrix.shard }} INTEG_TIMEOUT=15m GOTESTFLAGS=-v
       # sqlgen-verify's own engine tests (the integration tests above include verifying every configuration of
       # the repository against the engine).
       - name: sqlgen-verify tests against ${{ matrix.engine }}
+        if: matrix.integration_only != true
         run: make test-verify ENGINES=${{ matrix.engine }}
       # The pgxwire driver (single-round-trip pipelines) has its own tests against the PostgreSQL-protocol
       # engines; the integration module above additionally runs the wire-vs-sequential differential,
       # the network round-trip counts and the failure/concurrency tests through it.
       - name: pgxwire tests against ${{ matrix.engine }}
-        if: startsWith(matrix.engine, 'postgres') || matrix.engine == 'cockroach' || matrix.engine == 'yugabyte'
+        if: matrix.integration_only != true && (startsWith(matrix.engine, 'postgres') || matrix.engine == 'cockroach' || matrix.engine == 'yugabyte')
         run: make test-pgxwire ENGINES=${{ matrix.engine }}
       # Likewise the mysqlwire driver against the MySQL-protocol engines.
       - name: mysqlwire tests against ${{ matrix.engine }}
-        if: startsWith(matrix.engine, 'mysql') || startsWith(matrix.engine, 'mariadb') || matrix.engine == 'tidb'
+        if: matrix.integration_only != true && (startsWith(matrix.engine, 'mysql') || startsWith(matrix.engine, 'mariadb') || matrix.engine == 'tidb')
         run: make test-mysqlwire ENGINES=${{ matrix.engine }}
       - name: within the time budget
         run: scripts/ci-budget.sh engines-${{ matrix.engine }} "$CI_STARTED" "${{ steps.go.outputs.restored }}"

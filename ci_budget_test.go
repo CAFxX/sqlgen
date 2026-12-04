@@ -2,6 +2,7 @@ package sqlgen_test
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -38,26 +39,106 @@ func readBudgets(t *testing.T) map[string]int {
 	return out
 }
 
-// Every job of ci.yml times itself against a recorded budget, and every budget belongs to a job.
-func TestEveryCIJobHasATimeBudget(t *testing.T) {
-	t.Parallel()
+type ciWorkflow struct {
+	Jobs map[string]ciJob
+}
+
+type ciJob struct {
+	Strategy struct {
+		Matrix struct {
+			Engine  []string
+			Include []struct {
+				Engine, Shard   string
+				IntegrationOnly bool `yaml:"integration_only"`
+			}
+		}
+	}
+	Steps []struct{ Name, Run, Uses, If string }
+}
+
+func readCI(t *testing.T) ciWorkflow {
+	t.Helper()
 	raw, err := os.ReadFile(".github/workflows/ci.yml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var workflow struct {
-		Jobs map[string]struct {
-			Strategy struct {
-				Matrix map[string][]string
-			}
-			Steps []struct{ Run, Uses string }
-		}
-	}
-	if err := yaml.Unmarshal(raw, &workflow); err != nil {
+	var w ciWorkflow
+	if err := yaml.Unmarshal(raw, &w); err != nil {
 		t.Fatal(err)
 	}
+	return w
+}
+
+// engines returns the engines of a job's matrix, in either of its lists.
+func (j ciJob) engines() []string {
+	out := slices.Clone(j.Strategy.Matrix.Engine)
+	for _, in := range j.Strategy.Matrix.Include {
+		out = append(out, in.Engine)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// Every engine of the compose stack runs in the engines job, and one split into shards runs every shard, each
+// once, and its other suites in exactly one of them.
+func TestEveryEngineRunsEveryShard(t *testing.T) {
+	t.Parallel()
+	job := readCI(t).Jobs["engines"]
+	raw, err := os.ReadFile("docker-compose.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var compose struct{ Services map[string]any }
+	if err := yaml.Unmarshal(raw, &compose); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := job.engines(), slices.Sorted(maps.Keys(compose.Services)); !slices.Equal(got, want) {
+		t.Errorf("the engines job runs %v, docker-compose.yml has %v", got, want)
+	}
+	shards, others := map[string][]string{}, map[string]int{}
+	for _, in := range job.Strategy.Matrix.Include {
+		if slices.Contains(job.Strategy.Matrix.Engine, in.Engine) {
+			t.Errorf("%s is both in the engine list and split into shards", in.Engine)
+		}
+		shards[in.Engine] = append(shards[in.Engine], in.Shard)
+		if !in.IntegrationOnly {
+			others[in.Engine]++
+		}
+	}
+	for engine, got := range shards {
+		var want []string
+		for k := range len(got) {
+			want = append(want, fmt.Sprintf("%d/%d", k+1, len(got)))
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, want) || others[engine] != 1 {
+			t.Errorf("%s: shards %v (want %v), %d of them running its other suites (want 1)", engine, got, want, others[engine])
+		}
+	}
+	integration := 0
+	for _, s := range job.Steps {
+		switch {
+		case strings.Contains(s.Run, "make test-integration"):
+			integration++
+			if s.If != "" || !strings.Contains(s.Run, "SHARD=${{ matrix.shard }}") {
+				t.Errorf("step %q: every shard must run the integration suite, its own part: if %q, run %q", s.Name, s.If, s.Run)
+			}
+		case strings.Contains(s.Run, "make test-"):
+			if !strings.HasPrefix(s.If, "matrix.integration_only != true") || strings.Contains(s.If, "matrix.shard") {
+				t.Errorf("step %q: if %q", s.Name, s.If)
+			}
+		}
+	}
+	if integration != 1 {
+		t.Errorf("%d integration steps", integration)
+	}
+}
+
+// Every job of ci.yml times itself against a recorded budget, and every budget belongs to a job.
+func TestEveryCIJobHasATimeBudget(t *testing.T) {
+	t.Parallel()
 	var jobs []string
-	for name, job := range workflow.Jobs {
+	for name, job := range readCI(t).Jobs {
 		var runs []string
 		for _, s := range job.Steps {
 			runs = append(runs, s.Run)
@@ -68,7 +149,7 @@ func TestEveryCIJobHasATimeBudget(t *testing.T) {
 		}
 		label := name
 		names := []string{name}
-		if engines := job.Strategy.Matrix["engine"]; len(engines) > 0 {
+		if engines := job.engines(); len(engines) > 0 {
 			label, names = name+"-${{ matrix.engine }}", nil
 			for _, e := range engines {
 				names = append(names, name+"-"+e)
