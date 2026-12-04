@@ -44,7 +44,7 @@ statements:
 		return &description{colsKnown: true, cols: []column{int64Col("a", notNull, origin{})}}, nil
 	}
 	fs, _, _ = run(context.Background(), eng, p, "x.yaml")
-	if !strings.Contains(messages(fs), "cond Big") || !strings.Contains(messages(fs), "returns 1 columns") {
+	if !strings.Contains(messages(fs), "cond Big") || !strings.Contains(messages(fs), "returns 1 columns (a) but declares 2 (a, and the column of the condition)") {
 		t.Fatalf("findings:\n%s", messages(fs))
 	}
 }

@@ -1164,6 +1164,10 @@ func FuzzEstimateOpBytesUpperBound(f *testing.F) {
 func FuzzVariantKeyAndSubqueryShapeBijectivity(f *testing.F) {
 	f.Add(uint32(1), uint64(3), uint64(1), uint64(0), uint64(5), uint64(10), uint32(2), uint64(7), uint64(2), uint64(0), uint64(5), uint64(11))
 	f.Add(uint32(10), uint64(1), uint64(0), uint64(42), uint64(1), uint64(2), uint32(10), uint64(1), uint64(0), uint64(42), uint64(1), uint64(2))
+	// the limits of a collection length in a subquery shape: 0xFFFF still fits, 0x10000 does not
+	f.Add(uint32(1), uint64(0), uint64(0), uint64(0), uint64(0x10000), uint64(0), uint32(1), uint64(0), uint64(0), uint64(0), uint64(0), uint64(0))
+	f.Add(uint32(1), uint64(0), uint64(0), uint64(0), uint64(0), uint64(0x10001), uint32(1), uint64(0), uint64(0), uint64(0), uint64(0), uint64(1))
+	f.Add(uint32(1), uint64(0), uint64(0), uint64(0), uint64(0xFFFF), uint64(0xFFFF), uint32(1), uint64(0), uint64(0), uint64(0), uint64(0xFFFE), uint64(0xFFFF))
 
 	f.Fuzz(func(
 		t *testing.T,
@@ -1179,9 +1183,11 @@ func FuzzVariantKeyAndSubqueryShapeBijectivity(f *testing.F) {
 			}
 		}
 
-		s1 := computeSubqueryShape(id1, col1, flag1, ord1, false, int(d1a&0xFFFF), int(d1b&0xFFFF))
-		s2 := computeSubqueryShape(id2, col2, flag2, ord2, false, int(d2a&0xFFFF), int(d2b&0xFFFF))
-		sameSubCoords := id1 == id2 && col1 == col2 && flag1 == flag2 && ord1 == ord2 && (d1a&0xFFFF) == (d2a&0xFFFF) && (d1b&0xFFFF) == (d2b&0xFFFF)
+		// lengths up to twice the 16 bits an exact tag has for each
+		const lengthMask = 0x1FFFF
+		s1 := computeSubqueryShape(id1, col1, flag1, ord1, false, int(d1a&lengthMask), int(d1b&lengthMask))
+		s2 := computeSubqueryShape(id2, col2, flag2, ord2, false, int(d2a&lengthMask), int(d2b&lengthMask))
+		sameSubCoords := id1 == id2 && col1 == col2 && flag1 == flag2 && ord1 == ord2 && (d1a&lengthMask) == (d2a&lengthMask) && (d1b&lengthMask) == (d2b&lengthMask)
 		if (s1&inexactKeyBit) == 0 && (s2&inexactKeyBit) == 0 {
 			if (s1 == s2) != sameSubCoords {
 				t.Fatalf("ComputeSubqueryShape bijectivity violation: s1=%#x s2=%#x sameSubCoords=%v", s1, s2, sameSubCoords)

@@ -8,6 +8,7 @@ import (
 	"github.com/CAFxX/sqlgen/runtime"
 	"github.com/CAFxX/sqlgen/runtime/rt"
 	"iter"
+	"sync"
 	"sync/atomic"
 )
 
@@ -23,7 +24,7 @@ type Queries struct {
 	cache       *rt.StmtCache
 	txCache     *rt.TxStmtCache
 	usePrepared bool
-	fastSlots   *[4]atomic.Pointer[rt.ManagedStmt]
+	fastSlots   *[6]atomic.Pointer[rt.ManagedStmt]
 }
 
 // New creates a new Queries instance with a dedicated StmtCache configured by opts. The views made by
@@ -33,7 +34,7 @@ func New(db *sql.DB, opts ...runtime.CacheOption) *Queries {
 		db:          db,
 		cache:       rt.NewStmtCache(opts...),
 		usePrepared: true,
-		fastSlots:   new([4]atomic.Pointer[rt.ManagedStmt]),
+		fastSlots:   new([6]atomic.Pointer[rt.ManagedStmt]),
 	}
 }
 
@@ -143,6 +144,13 @@ func (pl *Pipeline) If(cond runtime.PipelineCond, fn func(*Pipeline)) *runtime.I
 }
 
 func (pl *Pipeline) arm(h *rt.Pipeline) *Pipeline { return &Pipeline{p: h, q: pl.q} }
+
+var chunkPool_int64 = sync.Pool{
+	New: func() any {
+		s := make([]int64, 0, 256)
+		return &s
+	},
+}
 
 // Item is a row of the statements that return it. A field the call did not fill holds its zero value:
 // a column left out of the call's SelectCols mask.
@@ -915,4 +923,334 @@ func (pl *Pipeline) GetGrp(id int64) *runtime.RowFuture[int64] {
 		func(rs rt.RowScanner, dst *int64) error { return scanGetGrpRow(rs, dst, colMask) },
 	)
 	return (*runtime.RowFuture[int64])(fut)
+}
+
+type paramsTouchGrp struct {
+	Name string
+	G    int64
+}
+
+var descTouchGrp = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:      "TouchGrp",
+	Package:   "a",
+	StmtVerb:  rt.VerbUpdate,
+	StaticSQL: "UPDATE items SET name = ? WHERE grp = ?",
+	Segments:  []string{"UPDATE items SET name = ", " WHERE ", "grp = ", "", ""},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotBranchGuardOpen},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotBranchGuardClose},
+	},
+})
+
+func expandTouchGrpParams(dst *[]any, dialect rt.Dialect, p paramsTouchGrp) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.Name)
+	*dst = append(*dst, p.G)
+	return nil
+}
+
+func computeTouchGrpKey(p paramsTouchGrp) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 6
+	vk := rt.MakeVariantKey(descTouchGrp.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+func (q *Queries) TouchGrp(ctx context.Context, name string, g int64) (sql.Result, error) {
+	p := paramsTouchGrp{
+		Name: name,
+		G:    g,
+	}
+	vk, colMask, flagMask, approxArgs := computeTouchGrpKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
+	_ = expandTouchGrpParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descTouchGrp.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[4], sqlDialect, descTouchGrp, &in, (*argBuf)...)
+}
+
+func (pl *Pipeline) TouchGrp(name string, g int64) *runtime.ExecFuture {
+	p := paramsTouchGrp{
+		Name: name,
+		G:    g,
+	}
+	vk, colMask, flagMask, approxArgs := computeTouchGrpKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	expandErr := expandTouchGrpParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[rt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[4]
+	}
+	fut := pl.p.QueueExec(descTouchGrp.StmtID, descTouchGrp, in, vk, slot, argBuf, expandErr)
+	return (*runtime.ExecFuture)(fut)
+}
+
+type paramsAddItem struct {
+	G    int64
+	Name string
+}
+
+var descAddItem = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:      "AddItem",
+	Package:   "a",
+	StmtVerb:  rt.VerbInsert,
+	StaticSQL: "INSERT INTO items (grp, name) VALUES (?, ?)",
+	Segments:  []string{"INSERT INTO items (grp, name) ", "", ", ", "", ""},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotInsertValuesOpen},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotInsertValuesClose},
+	},
+})
+
+func expandAddItemParams(dst *[]any, dialect rt.Dialect, p paramsAddItem) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.G)
+	*dst = append(*dst, p.Name)
+	return nil
+}
+
+func computeAddItemKey(p paramsAddItem) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 6
+	vk := rt.MakeVariantKey(descAddItem.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+func (q *Queries) AddItem(ctx context.Context, g int64, name string) (sql.Result, error) {
+	p := paramsAddItem{
+		G:    g,
+		Name: name,
+	}
+	vk, colMask, flagMask, approxArgs := computeAddItemKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
+	_ = expandAddItemParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descAddItem.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[5], sqlDialect, descAddItem, &in, (*argBuf)...)
+}
+
+func (pl *Pipeline) AddItem(g int64, name string) *runtime.ExecFuture {
+	p := paramsAddItem{
+		G:    g,
+		Name: name,
+	}
+	vk, colMask, flagMask, approxArgs := computeAddItemKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	expandErr := expandAddItemParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[rt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[5]
+	}
+	fut := pl.p.QueueExec(descAddItem.StmtID, descAddItem, in, vk, slot, argBuf, expandErr)
+	return (*runtime.ExecFuture)(fut)
+}
+
+type DropItemsParams struct {
+	G   int64
+	IDs []int64
+}
+
+var descDropItems = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:     "DropItems",
+	Package:  "a",
+	StmtVerb: rt.VerbDelete,
+	Segments: []string{"DELETE FROM items WHERE ", "grp = ", " AND id IN (", ")", ""},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotBranchGuardOpen},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotSlice},
+		{Kind: rt.SlotBranchGuardClose},
+	},
+	NumSlices: 1,
+})
+
+func expandDropItemsParams(dst *[]any, dialect rt.Dialect, p DropItemsParams) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.G)
+	if len(p.IDs) == 0 {
+		return rt.EmptySliceError("a.DropItems", "IDs")
+	}
+	for _, v := range p.IDs {
+		*dst = append(*dst, v)
+	}
+	return nil
+}
+
+func computeDropItemsKey(p DropItemsParams) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 6
+	var d0 uint64
+	d0 = uint64(len(p.IDs))
+	approxArgs += len(p.IDs)
+	vk := rt.MakeVariantKey(descDropItems.StmtID, colMask, flagMask, orderKey, d0)
+	return vk, colMask, flagMask, approxArgs
+}
+
+func (q *Queries) DropItems(ctx context.Context, p DropItemsParams) (sql.Result, error) {
+	totalRows := len(p.IDs)
+	if totalRows == 0 {
+		return nil, rt.EmptySliceError("a.DropItems", "IDs")
+	}
+	_, colMask, flagMask, _ := computeDropItemsKey(p)
+	shapeTag := rt.ComputeBatchShapeTag(colMask, flagMask)
+	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 1)
+	firstChunk := q.cache.PlanBatchChunk(descDropItems.StmtID, colMask, flagMask, totalRows, maxRows, true)
+	txCache := q.txCache
+	var autoTx *sql.Tx
+	if txCache == nil && firstChunk < totalRows {
+		var err error
+		autoTx, err = q.db.BeginTx(ctx, nil)
+		if err != nil {
+			return nil, err
+		}
+		txCache = rt.NewTxStmtCache(autoTx)
+		defer func() { _ = txCache.Close() }()
+	}
+	defer rt.BeginParts(q.txCache, firstChunk < totalRows).End()
+	var batchRes rt.BatchExecResult
+	for offset := 0; offset < totalRows; {
+		chunkSize := firstChunk
+		if offset > 0 {
+			chunkSize = q.cache.PlanBatchChunk(descDropItems.StmtID, colMask, flagMask, totalRows-offset, maxRows, false)
+		}
+		chunkRows := p.IDs[offset : offset+chunkSize]
+		chunkP := p
+		chunkP.IDs = chunkRows
+		vk, _, _, approxArgs := computeDropItemsKey(chunkP)
+		argBuf := rt.AcquireArgsCap(approxArgs)
+		_ = expandDropItemsParams(argBuf, sqlDialect, chunkP)
+		var sliceLensBuf [1]int
+		sliceLensBuf[0] = len(chunkP.IDs)
+		in := rt.RenderInput{
+			ColMask:   colMask,
+			FlagMask:  flagMask,
+			SliceLens: sliceLensBuf[:],
+		}
+		res, err := q.cache.Exec(ctx, q.db, txCache, q.usePrepared, vk, descDropItems.StmtID, shapeTag, chunkSize, nil, sqlDialect, descDropItems, &in, (*argBuf)...)
+		rt.ReleaseArgs(argBuf)
+		if err != nil {
+			if autoTx != nil {
+				_ = autoTx.Rollback()
+			}
+			return nil, err
+		}
+		rt.AddResult(&batchRes, res)
+		offset += chunkSize
+	}
+	if autoTx != nil {
+		if err := rt.CommitTx(ctx, autoTx); err != nil {
+			return nil, err
+		}
+	}
+	return batchRes, nil
+}
+
+func (pl *Pipeline) DropItems(p DropItemsParams) *runtime.ExecFuture {
+	vk, colMask, flagMask, approxArgs := computeDropItemsKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	expandErr := expandDropItemsParams(argBuf, sqlDialect, p)
+	if len(p.IDs) > rt.MaxRowsPerStatement(sqlDialect, 1, 1) && expandErr == nil {
+		expandErr = &runtime.CollectionTooLargeError{Statement: "DropItems", Package: "a", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 1, 1), Pipeline: true}
+	}
+	var sliceLensBuf [1]int
+	sliceLensBuf[0] = len(p.IDs)
+	in := rt.RenderInput{
+		ColMask:   colMask,
+		FlagMask:  flagMask,
+		SliceLens: sliceLensBuf[:],
+	}
+	fut := pl.p.QueueExec(descDropItems.StmtID, descDropItems, in, vk, nil, argBuf, expandErr)
+	return (*runtime.ExecFuture)(fut)
+}
+
+// DropItemsStream runs DropItems over the ids rows pulled from seq, in chunks, and sums the results.
+// seq provides the rows: p.IDs must be empty (runtime.ErrInvalidArgument otherwise).
+// An empty seq is runtime.ErrEmptySliceParam, like an empty IN list.
+func (q *Queries) DropItemsStream(ctx context.Context, p DropItemsParams, seq iter.Seq2[int64, error]) (sql.Result, error) {
+	if seq == nil {
+		return nil, runtime.ErrNilArgument
+	}
+	if len(p.IDs) != 0 {
+		return nil, rt.ArgumentError("a.DropItems", "IDs", "must be empty: Stream takes the rows from seq")
+	}
+	totalRows := 0
+	chunkCap := min(256, q.cache.MaxRowsPerBatch(sqlDialect, 1, 1))
+	bufPtr := chunkPool_int64.Get().(*[]int64)
+	chunk := (*bufPtr)[:0]
+	defer func() {
+		clear(chunk[:cap(chunk)])
+		*bufPtr = chunk[:0]
+		chunkPool_int64.Put(bufPtr)
+	}()
+	var batchRes rt.BatchExecResult
+	defer rt.BeginParts(q.txCache, true).End()
+	flushChunk := func() error {
+		if len(chunk) == 0 {
+			return nil
+		}
+		chunkP := p
+		chunkP.IDs = chunk
+		res, err := q.DropItems(ctx, chunkP)
+		if err != nil {
+			return err
+		}
+		rt.AddResult(&batchRes, res)
+		chunk = chunk[:0]
+		return nil
+	}
+	for item, err := range seq {
+		if err != nil {
+			return nil, err
+		}
+		totalRows++
+		chunk = append(chunk, item)
+		if len(chunk) >= chunkCap {
+			if err := flushChunk(); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if totalRows == 0 {
+		return nil, rt.EmptySliceError("a.DropItems", "IDs")
+	}
+	if err := flushChunk(); err != nil {
+		return nil, err
+	}
+	return batchRes, nil
 }

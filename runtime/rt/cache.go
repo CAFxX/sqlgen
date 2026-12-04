@@ -1028,7 +1028,7 @@ func (s *cacheShard) admitToTier1Locked(
 			}
 		}
 		recycled := s.evictPartialEntryLocked(victim)
-		for (s.partialProb.len+s.partialProt.len >= s.maxPartial || s.partialBytes+sqlLen > s.maxPartialBytes) && s.partialVictim() != nil {
+		for s.partialBytes+sqlLen > s.maxPartialBytes && s.partialVictim() != nil { // the victim made room in entries
 			s.evictPartialEntryLocked(s.partialVictim())
 		}
 		s.initEntry(recycled, exact, key, sqlStr, h, stmtID, shapeTag, batchSize, fastSlot)

@@ -45,3 +45,19 @@ statements:
     kind: one
     sql: |
       SELECT grp:int64 FROM items WHERE id = :id:int64
+
+  - name: TouchGrp
+    kind: exec
+    sql: |
+      UPDATE items SET name = :name:string WHERE grp = :g:int64
+
+  - name: AddItem
+    kind: exec
+    sql: |
+      INSERT INTO items (grp, name) VALUES (:g:int64, :name:string)
+
+  - name: DropItems
+    kind: exec
+    args: struct
+    sql: |
+      DELETE FROM items WHERE grp = :g:int64 AND id IN (:ids:[]int64)

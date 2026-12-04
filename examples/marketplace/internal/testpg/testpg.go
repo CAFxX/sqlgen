@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -31,6 +32,8 @@ import (
 
 // EnvDSN names the environment variable that holds the superuser DSN of the PostgreSQL server.
 const EnvDSN = "SQLGEN_POSTGRES18_DSN"
+
+const dropTimeout = time.Minute
 
 var passwords = bootstrap.Passwords{Owner: "owner-pw", App: "app-pw", Operator: "operator-pw"}
 
@@ -56,7 +59,7 @@ var (
 )
 
 // Run is the body of TestMain: it creates the database (unless no server is configured), runs the tests and
-// drops it. Tests get it with Get.
+// drops it, failing the run when a database cannot be dropped. Tests get it with Get.
 func Run(m *testing.M) int {
 	dsn := os.Getenv(EnvDSN)
 	if dsn == "" {
@@ -73,10 +76,14 @@ func Run(m *testing.M) int {
 	}
 	current = d
 	code := m.Run()
+	var left error
 	if template.db != nil {
-		template.db.drop()
+		left = template.db.drop()
 	}
-	d.drop()
+	if err := errors.Join(left, d.drop()); err != nil {
+		fmt.Fprintln(os.Stderr, "testpg:", err)
+		code = max(code, 1)
+	}
 	d.admin.Close()
 	return code
 }
@@ -104,7 +111,11 @@ func Fresh(tb testing.TB) *DB {
 	if err != nil {
 		tb.Fatal(err)
 	}
-	tb.Cleanup(c.drop) // registered first, so it runs after the pools the test opens are closed
+	tb.Cleanup(func() { // registered first, so it runs after the pools the test opens are closed
+		if err := c.drop(); err != nil {
+			tb.Error(err)
+		}
+	})
 	return c
 }
 
@@ -146,14 +157,19 @@ func migrated(ctx context.Context, admin *sql.DB, base *url.URL) (*DB, error) {
 		owner.Close()
 	}
 	if err != nil {
-		d.drop()
-		return nil, err
+		return nil, errors.Join(err, d.drop())
 	}
 	return d, nil
 }
 
-func (d *DB) drop() {
-	d.admin.Exec(fmt.Sprintf("DROP DATABASE IF EXISTS %s WITH (FORCE)", d.Name))
+// drop removes the database; the error names the one left behind on the server.
+func (d *DB) drop() error {
+	ctx, cancel := context.WithTimeout(context.Background(), dropTimeout)
+	defer cancel()
+	if _, err := d.admin.ExecContext(ctx, fmt.Sprintf("DROP DATABASE IF EXISTS %s WITH (FORCE)", d.Name)); err != nil {
+		return fmt.Errorf("database %s is left behind: %w", d.Name, err)
+	}
+	return nil
 }
 
 // DSN connects to the database as one of the platform roles.

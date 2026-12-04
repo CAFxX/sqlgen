@@ -377,8 +377,7 @@ func (m *mysqlCursor) writeArg(b *strings.Builder, idx int) {
 		if m.st.err == nil {
 			m.st.err = NotApplicable(FallbackArgument, "placeholder %d has no argument (%d given)", idx, len(m.st.args))
 		}
-		b.WriteString("NULL")
-		return
+		return // the error discards the text
 	}
 	if r, ok := m.st.args[idx-1].(*argRef); ok {
 		b.WriteString("@sqlgen_v")
