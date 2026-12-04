@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"iter"
 	"math/rand/v2"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -510,6 +511,7 @@ func TestRealEnginePreparedStatementChurnUnderConcurrency(t *testing.T) {
 		setupItems(t, db)
 		db.SetMaxOpenConns(24)
 		ctx := ctxT(t)
+		awaitEndedSessions(t, e, db)
 		baseline := serverPreparedStmts(t, e, db)
 		a := newAPI(e, db, runtime.WithMaxPreparedStmts(16), runtime.WithMaxSQLVariants(32))
 		all := genItems(1, 400)
@@ -604,6 +606,29 @@ func TestRealEnginePreparedStatementChurnUnderConcurrency(t *testing.T) {
 			t.Fatalf("server-side prepared statements leaked: %d before, %d still open 30s after Close", baseline, after)
 		}
 	})
+}
+
+// awaitEndedSessions waits, where serverPreparedStmts counts, until the server holds no session on another
+// test's database: tests that ran before this serial one (go test -count) have closed their pools, but the
+// server ends those sessions, and frees their statements, in its own time.
+func awaitEndedSessions(t *testing.T, e engine, db *sql.DB) {
+	t.Helper()
+	if !e.isMySQL() {
+		return
+	}
+	pattern := fmt.Sprintf(`sgt\_%d\_%%`, os.Getpid()) // the databases of this run (internal/testdb)
+	var n int
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(10 * time.Millisecond) {
+		if err := db.QueryRow("SELECT COUNT(*) FROM information_schema.processlist WHERE db LIKE ? AND db <> DATABASE()", pattern).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d sessions of earlier tests are still connected", n)
+		}
+	}
 }
 
 // serverPreparedStmts returns the server-wide count of open prepared statements where the engine
