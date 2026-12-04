@@ -915,7 +915,7 @@ Transactions behave as described above ("A transaction that can only be rolled b
 - Statements you run on `tx.SQL()` yourself are invisible to the scope: return their errors. Generated views made of it (`WithTx(tx.SQL())`) share the scope; each keeps its own statement cache, wire mode and `CacheStats`.
 - On `mysqlwire` a `tx.Run` takes the sequential path (`FallbackUserTx`); `d.Pipeline` and `d.PipelineTx` are single round trips. On `pgxwire` all three are.
 
-`runtime.WithWire(runtime.WireOff)` forces the sequential path everywhere (counted under `FallbackWireOff`), with the same results and errors: compare the two to measure what the single round trip saves.
+`runtime.WithWire(runtime.WireOff)` forces the sequential path everywhere (counted under `FallbackWireOff`), with the same results and errors (but for a result that cannot be read after its batch committed: "Known divergences", row 10): compare the two to measure what the single round trip saves.
 
 ---
 
