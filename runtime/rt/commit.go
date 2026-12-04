@@ -7,7 +7,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"strings"
 )
 
 // ErrCommitOutcomeUnknown is matched (errors.Is) by the error of a COMMIT that may or may not have happened:
@@ -60,33 +59,28 @@ func commitRefused(err error) bool {
 	if isConnectionError(err) || isContextError(err) {
 		return false
 	}
-	verdict, coded := false, false
+	// Every code of the chain has to refuse: with several, nothing says which one answered the COMMIT.
+	coded, refused := false, true
 	walkErrors(err, func(e error) bool {
-		verdict, coded = serverCodeRefuses(e)
-		return coded
+		if r, ok := serverCodeRefuses(e); ok {
+			coded, refused = true, refused && r
+		}
+		return !refused
 	})
 	if coded {
-		return verdict
+		return refused
 	}
-	// No code at all: the answers of the drivers to a COMMIT the server turned into a ROLLBACK, and the
-	// unambiguous texts of the transient failures (the ones that are retried).
-	if walkErrors(err, func(e error) bool {
+	// No code at all: only errors that are, to the letter, ones a driver returns for a COMMIT that did not
+	// happen. A text that merely mentions a conflict proves nothing.
+	return walkErrors(err, func(e error) bool {
 		switch e.Error() {
 		case "commit unexpectedly resulted in rollback", // pgx.ErrTxCommitRollback
-			"pq: Could not complete operation in a failed transaction": // pq.ErrInFailedTransaction
+			"pq: Could not complete operation in a failed transaction", // pq.ErrInFailedTransaction
+			"database is locked", "database table is locked": // mattn/go-sqlite3: SQLITE_BUSY, SQLITE_LOCKED
 			return true
 		}
 		return false
-	}) {
-		return true
-	}
-	msg := strings.ToLower(err.Error())
-	for _, marker := range transientErrorMarkers {
-		if strings.Contains(msg, marker) {
-			return true
-		}
-	}
-	return false
+	})
 }
 
 // serverCodeRefuses reports whether e itself carries a code of the database (coded) and, if it does, whether

@@ -64,12 +64,19 @@ func commitAnswers() []commitAnswer {
 	// unknown: server codes that prove nothing, even with a text that sounds transient
 	add(false, false, state("40003", "XXA00", "XX000", "08006", "08007", "57P01", "57P02", "57014", "58030", "53100", "ZZ999", "40")...)
 	add(false, false, &mockError{msg: "result is ambiguous: restart transaction", sqlState: "40003"})
+	// unknown: one code that proves nothing among others that would, in either order
+	conflicting := state("40001", "40003")
+	add(false, false, errors.Join(conflicting[0], conflicting[1]), errors.Join(conflicting[1], conflicting[0]),
+		fmt.Errorf("%w; then %w", numberError(1213), numberError(1180)))
+	// unknown: an error without a code is not proof for what its text happens to mention
+	add(false, false, text("COMMIT result unknown; do not restart transaction", "deadlock detected? the reply was lost",
+		"Error 1213 (40001): Deadlock found when trying to get lock", "database is locked (5) (SQLITE_BUSY)")...)
 	add(false, false, number(1105, 1180, 3100, 1053, 1317, 1927, 2013, 1030)...)
 	// refused, transient
 	add(true, true, state("40001", "40P01", "55P03")...)
 	add(true, true, number(1213, 1205, 1020, 9007, 8022)...)
 	add(true, true, &mockError{msg: "busy", errCode: 5}, &mockError{msg: "locked", errCode: 262})
-	add(true, true, text("Error 1213 (40001): Deadlock found when trying to get lock", "database is locked (5) (SQLITE_BUSY)")...)
+	add(true, true, text("database is locked", "database table is locked")...) // mattn/go-sqlite3 has no code method
 	// refused, permanent
 	add(true, false, state("23505", "23503", "23000", "22003", "40000", "40002", "25P02", "25006", "0A000", "P0001", "42501", "21000", "27000", "09000", "2F000", "38000", "39000", "44000", "54000")...)
 	add(true, false, number(1062, 1451, 1452, 3819, 4025, 1206, 1614, 1290, 1792, 3101, 8004, 8028)...)
@@ -169,7 +176,7 @@ func commitPaths() []commitPath {
 			future := queueOn(p, desc)
 			err := p.Flush()
 			if _, ferr := future.Result(); err != nil && errors.Is(ferr, ErrCommitOutcomeUnknown) != errors.Is(err, ErrCommitOutcomeUnknown) {
-				return fmt.Errorf("the future says %v, Flush %w", ferr, err)
+				return fmt.Errorf("the future says %v, Flush %v", ferr, err) // wraps nothing: the test fails
 			}
 			return err
 		})

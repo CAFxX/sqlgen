@@ -204,6 +204,10 @@ func TxRun(ctx context.Context, t *Tx, build func(*Pipeline)) (err error) {
 		return err
 	}
 	defer t.tc.leave() // after a failure of the run is recorded
+	if build == nil {
+		t.tc.pipelineFailed(ErrNilArgument)
+		return ErrNilArgument
+	}
 	p := NewPipeline(ctx, t.db, t.cache, t.tc, true, 0)
 	returned := false
 	defer func() {

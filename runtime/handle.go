@@ -99,7 +99,7 @@ func (d *DB) Join(tx *sql.Tx) *Tx { return &Tx{rt.JoinTx(&d.dbCore, tx)} }
 // transaction rollback-only: its partial work must not be committed.
 func (t *Tx) Run(ctx context.Context, fn func(p *Pipeline)) error {
 	if fn == nil {
-		return ErrNilArgument
+		return rt.TxRun(ctx, &t.txCore, nil) // a Run that fails, and counts as one
 	}
 	return rt.TxRun(ctx, &t.txCore, func(p *rt.Pipeline) { fn((*Pipeline)(p)) })
 }

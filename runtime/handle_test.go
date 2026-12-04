@@ -129,9 +129,6 @@ func TestDBInTx(t *testing.T) {
 				if _, err := q.WithTx(tx.SQL()).Touch(ctx, "view", 2); err != nil {
 					return err
 				}
-				if err := tx.Run(ctx, nil); !errors.Is(err, runtime.ErrNilArgument) {
-					return fmt.Errorf("nil callback: %v", err)
-				}
 				return outcome
 			})
 			if !errors.Is(err, outcome) {
@@ -163,6 +160,49 @@ func TestDBInTx(t *testing.T) {
 	}
 	if err := db.InTx(context.Background(), func(*runtime.Tx) error { return nil }, runtime.ReadOnly(), runtime.Isolation(sql.LevelDefault)); err != nil {
 		t.Errorf("ReadOnly, Isolation: %v", err)
+	}
+}
+
+// A Run that fails counts even when it had nothing to run: a nil callback makes the transaction of InTx
+// rollback-only, so a batch the caller meant to send is not silently left out of a commit. A joined Tx leaves
+// the decision to the caller.
+func TestNilRun(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	sqlDB := openItems(t)
+	db := runtime.Open(sqlDB)
+	defer db.Close()
+	nilRun := func(tx *runtime.Tx) {
+		if err := tx.Run(ctx, nil); !errors.Is(err, runtime.ErrNilArgument) {
+			t.Errorf("nil callback: %v", err)
+		}
+	}
+	touch := func(tx *runtime.Tx) error {
+		return tx.Run(ctx, func(p *runtime.Pipeline) { a.WrapPipeline(p).Touch("run", 1) })
+	}
+	err := db.InTx(ctx, func(tx *runtime.Tx) error {
+		if err := touch(tx); err != nil {
+			return err
+		}
+		nilRun(tx)
+		return nil
+	})
+	if !errors.Is(err, runtime.ErrTxRollbackOnly) || !errors.Is(err, runtime.ErrNilArgument) || itemName(t, sqlDB, 1) != "x" {
+		t.Errorf("InTx after a nil Run: %v, name %q", err, itemName(t, sqlDB, 1))
+	}
+	own, err := sqlDB.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = own.Rollback() }()
+	joined := db.Join(own)
+	defer joined.Close()
+	nilRun(joined)
+	if err := touch(joined); err != nil {
+		t.Fatal(err)
+	}
+	if err := own.Commit(); err != nil || itemName(t, sqlDB, 1) != "run" {
+		t.Errorf("joined: %v, name %q", err, itemName(t, sqlDB, 1))
 	}
 }
 
