@@ -1,6 +1,7 @@
 package sqlgen
 
 import (
+	"regexp"
 	"strings"
 
 	"github.com/CAFxX/sqlgen/runtime/rt"
@@ -17,18 +18,18 @@ import (
 //     inside plain parenthesised AND groups). An IN list under NOT, OR, CASE, a comparison, an ON / SET /
 //     projection clause, or inside a sub-query, CTE body or derived table is not decomposable.
 //   - The top level of the statement (and every boolean group enclosing the IN list) must contain none of:
-//     an aggregate function call, GROUP BY, HAVING, DISTINCT, ORDER BY, LIMIT, OFFSET, FETCH, a window
-//     (OVER / WINDOW), a set operation (UNION, INTERSECT, EXCEPT). For an IN list, OR is also rejected
-//     at those levels. Sub-queries that do not contain the collection (a scalar sub-query in the projection,
-//     an EXISTS in another conjunct, a CTE body) are evaluated independently of the chunking and are ignored.
-//
-// User-defined aggregate functions are not recognised (only the built-in ones of the supported engines).
+//     GROUP BY, HAVING, DISTINCT, ORDER BY, LIMIT, OFFSET, FETCH, a window (OVER / WINDOW), a set
+//     operation (UNION, INTERSECT, EXCEPT). For an IN list, OR is also rejected at those levels.
+//     Sub-queries that do not contain the collection (a scalar sub-query in the projection, an EXISTS in
+//     another conjunct, a CTE body) are evaluated independently of the chunking and are ignored.
+//   - Every function call of the select list of a SELECT must be known not to be an aggregate (calls.go).
 
 type dtokKind uint8
 
 const (
 	dtWord  dtokKind = iota // keyword or identifier, lowercased
-	dtValue                 // literal, quoted identifier or bound parameter
+	dtValue                 // literal, bound parameter or user variable (a number keeps its text)
+	dtName                  // quoted identifier (in the MySQL family also "..."), as written
 	dtOpen                  // (
 	dtClose                 // )
 	dtComma                 // ,
@@ -39,17 +40,9 @@ const (
 type dtok struct {
 	kind dtokKind
 	text string
+	raw  string // a word, name or literal as written
+	opt  bool   // it stands in an optional block
 }
-
-// aggregateFuncs are the built-in aggregate functions of the supported engines. min/max are listed even
-// though SQLite also has scalar two-argument forms: classifying those as aggregates is the safe mistake.
-var aggregateFuncs = setOf(
-	"count", "sum", "avg", "min", "max", "total", "array_agg", "string_agg", "group_concat", "json_agg", "jsonb_agg",
-	"json_object_agg", "jsonb_object_agg", "json_arrayagg", "json_objectagg", "json_group_array", "json_group_object",
-	"bool_and", "bool_or", "every", "bit_and", "bit_or", "bit_xor", "stddev", "stddev_pop", "stddev_samp", "std",
-	"variance", "var_pop", "var_samp", "listagg", "xmlagg", "percentile_cont", "percentile_disc", "mode", "corr",
-	"covar_pop", "covar_samp", "any_value", "range_agg", "range_intersect_agg", "array_concat_agg",
-)
 
 // nonDecomposableWords are the clauses that make a level's result depend on rows outside one chunk.
 var nonDecomposableWords = setOf(
@@ -83,7 +76,11 @@ func lexDecomp(cs *compiledStmt) []dtok {
 				toks = lexDecompSQL(cs.lx, toks, strings.Join(cs.SelectColExprs, ", "))
 			case rt.SlotOptBlock:
 				if sl.Inner != nil {
+					n := len(toks)
 					walk(sl.Inner, false)
+					for k := n; k < len(toks); k++ {
+						toks[k].opt = true
+					}
 				}
 			case rt.SlotSlice, rt.SlotTupleSlice:
 				if root && sl.ParamIdx == cs.BatchParamIdx {
@@ -104,41 +101,111 @@ func lexDecomp(cs *compiledStmt) []dtok {
 
 const opBytes = "+-*/<>=~!@#%^&|:;[]{}"
 
+// numberRx matches the runs starting with a digit that are numbers outside the MySQL family; the engines
+// there refuse the others, which are read as names.
+var numberRx = regexp.MustCompile(`^([0-9_]+(\.[0-9_]*)?(e[0-9_]*)?|0[xob][0-9a-f_]+)$`)
+
+// The numbers of the MySQL family. One with a point or an exponent ends where that does, whatever follows
+// (1.limit and 1e1limit are a number and LIMIT); any other run starting with a digit that is not an integer
+// is a name (1e, 1_000, 0X1, 1$f).
+var (
+	myRealRx    = regexp.MustCompile(`^([0-9]*\.[0-9]*([eE][+-]?[0-9]+)?|[0-9]+[eE][+-]?[0-9]+)`)
+	myIntegerRx = regexp.MustCompile(`^([0-9]+|0x[0-9a-fA-F]+|0b[01]+)$`)
+)
+
+// qualifierDot reports whether the "." at s[i] of MySQL SQL is written against a name: what follows it is a
+// name then, even if it starts with a digit, and otherwise ".5" is a number.
+func qualifierDot(s string, i int) bool {
+	return i > 0 && s[i] == '.' && (isPGIdentCont(s[i-1]) || s[i-1] == '`' || s[i-1] == '"')
+}
+
+// lexNumber returns the end of the run of the MySQL family that starts at s[i] with a digit, or with the "."
+// of a number, and whether it is a number (a name otherwise).
+func lexNumber(s string, i int) (int, bool) {
+	named := i > 0 && qualifierDot(s, i-1)
+	if m := myRealRx.FindString(s[i:]); m != "" && !named {
+		return i + len(m), true
+	}
+	j := i + 1
+	for j < len(s) && isPGIdentCont(s[j]) {
+		j++
+	}
+	return j, !named && myIntegerRx.MatchString(s[i:j])
+}
+
 // lexDecompSQL appends the tokens of a piece of SQL text (comments dropped, literals and quoted
-// identifiers as dtValue).
+// identifiers as dtValue). What it takes for one token must not hold a keyword or a call that a server reads
+// in it.
 func lexDecompSQL(lx sqlLexer, toks []dtok, s string) []dtok {
+	my := lx.fam == lexMySQL
 	for i := 0; i < len(s); {
 		c := s[i]
 		if end, kind, _ := lx.token(s, i); kind != tokNone {
-			if kind != tokComment {
-				toks = append(toks, dtok{kind: dtValue})
+			switch {
+			case kind == tokQuotedIdent || kind == tokString && c == '"':
+				toks = append(toks, dtok{kind: dtName, text: s[i:end], raw: s[i:end]})
+			case kind == tokString:
+				toks = append(toks, dtok{kind: dtValue, raw: s[i:end]})
 			}
 			i = end
 			continue
 		}
+		word := func(j int) { toks = append(toks, dtok{kind: dtWord, text: strings.ToLower(s[i:j]), raw: s[i:j]}) }
+		number := func(j int) { toks = append(toks, dtok{kind: dtValue, text: strings.ToLower(s[i:j]), raw: s[i:j]}) }
 		switch {
-		case isSpaceByte(c):
+		case isMySQLBlankOrControl(c): // some engine skips each of these as white space: sum\f(n)
 			i++
-		case c == '$':
+		case lx.fam == lexSQLite && strings.HasPrefix(s[i:], "\ufeff"): // so does SQLite a byte order mark
+			i += len("\ufeff")
+		case c == '$' && !my:
 			j := i + 1
 			for j < len(s) && s[j] >= '0' && s[j] <= '9' {
 				j++
 			}
 			toks = append(toks, dtok{kind: dtValue})
 			i = max(j, i+1)
-		case isIdentStartByte(c):
+		case c == '@' && my: // a user or system variable, whose name may be a keyword: @from
 			j := i + 1
-			for j < len(s) && (isIdentContByte(s[j]) || s[j] == '$') {
+			for j < len(s) && s[j] == '@' {
 				j++
 			}
-			toks = append(toks, dtok{kind: dtWord, text: strings.ToLower(s[i:j])})
+			k := j
+			for k < len(s) && (isPGIdentCont(s[k]) || s[k] == '.') {
+				k++
+			}
+			if k > j {
+				toks = append(toks, dtok{kind: dtValue})
+			} else {
+				toks = append(toks, dtok{kind: dtOp, text: s[i:j]})
+			}
+			i = k
+		case my && (c >= '0' && c <= '9' || c == '.' && i+1 < len(s) && s[i+1] >= '0' && s[i+1] <= '9' && !qualifierDot(s, i)):
+			j, ok := lexNumber(s, i)
+			if ok {
+				number(j)
+			} else {
+				word(j)
+			}
+			i = j
+		case isIdentStartByte(c) || c >= 0x80 || c == '$':
+			j := i + 1
+			for j < len(s) && isPGIdentCont(s[j]) {
+				j++
+			}
+			word(j)
 			i = j
 		case c >= '0' && c <= '9':
 			j := i + 1
-			for j < len(s) && (isIdentContByte(s[j]) || s[j] == '.') {
+			// A "." is the number's only after digits that no "." precedes.
+			point := len(toks) == 0 || !isDotTok(toks[len(toks)-1])
+			for j < len(s) && (isIdentContByte(s[j]) || s[j] == '.' && point && strings.Trim(s[i:j], "0123456789_") == "") {
 				j++
 			}
-			toks = append(toks, dtok{kind: dtValue})
+			if numberRx.MatchString(strings.ToLower(s[i:j])) {
+				number(j)
+			} else {
+				word(j)
+			}
 			i = j
 		case c == '(':
 			toks = append(toks, dtok{kind: dtOpen})
@@ -157,7 +224,10 @@ func lexDecompSQL(lx sqlLexer, toks []dtok, s string) []dtok {
 			i++
 		default:
 			j := i + 1
-			for j < len(s) && strings.IndexByte(opBytes, s[j]) >= 0 && !lx.isComment(s, j) {
+			for j < len(s) && strings.IndexByte(opBytes, s[j]) >= 0 && !(my && s[j] == '@') {
+				if _, kind, _ := lx.token(s, j); kind != tokNone { // a comment, or SQLite's [name]
+					break
+				}
 				j++
 			}
 			toks = append(toks, dtok{kind: dtOp, text: s[i:j]})
@@ -237,9 +307,6 @@ func decomposable(cs *compiledStmt) (bool, string) {
 			}
 			if orToo && t.text == "or" {
 				return false, "the collection is combined with OR"
-			}
-			if aggregateFuncs[t.text] && k+1 < len(lvl) && toks[lvl[k+1]].kind == dtOpen && (k == 0 || toks[lvl[k-1]].text != ".") {
-				return false, "it uses the aggregate function " + t.text + "()"
 			}
 		}
 		return true, ""

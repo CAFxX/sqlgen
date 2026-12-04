@@ -37,8 +37,8 @@ type planSpec struct {
 }
 
 // planFromYAML builds the verification plan of a configuration file (see internal/plan).
-func planFromYAML(data []byte) (*plan.Plan, error) {
-	cfg, err := ParseYAML(data)
+func planFromYAML(file string, data []byte) (*plan.Plan, error) {
+	cfg, err := parseConfig(file, data)
 	if err != nil {
 		return nil, err
 	}
@@ -115,6 +115,7 @@ func planStatement(cs *compiledStmt, rawSQL string, ln stmtLines, all []*compile
 		Returning: cs.HasReturning,
 		Line:      ln.name,
 		Seek:      cs.HasSeek,
+		Calls:     cs.ChunkCalls,
 	}
 	for _, c := range cs.Cols {
 		expr := ""

@@ -57,6 +57,9 @@ type engine interface {
 	// uniqueKeys lists the key columns of the primary key and of every unique index of col's table that
 	// has no predicate (an expression key part is "").
 	uniqueKeys(ctx context.Context, col origin) ([][]string, error)
+	// aggregate returns the name of an aggregate function of the database that call may resolve to ("" for
+	// none), or a note saying why that could not be told.
+	aggregate(ctx context.Context, call plan.Call) (found, note string, err error)
 	close()
 }
 
@@ -124,6 +127,9 @@ func addVariantCount(label string) string {
 
 func (c *checker) statement(ctx context.Context, st *plan.Statement) error {
 	c.sum.Statements++
+	if err := c.calls(ctx, st); err != nil {
+		return err
+	}
 	var base *description
 	var baseRender *plan.Render
 	for vi := range st.Variants {

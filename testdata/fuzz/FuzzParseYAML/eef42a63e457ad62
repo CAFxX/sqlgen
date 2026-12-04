@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("package: A\ndialect: sqlite\nstatements:\n  - name: ~")

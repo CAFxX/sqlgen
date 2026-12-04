@@ -379,7 +379,7 @@ func optionSignature(params []paramDef) string {
 func blockOptions(stmts []*compiledStmt, rowStructs, tupleStructs []string) ([]*blockOption, error) {
 	byName := map[string]*blockOption{}
 	var out []*blockOption
-	for _, cs := range stmts {
+	for i, cs := range stmts {
 		for _, bl := range cs.Blocks {
 			params := cs.blockParams(bl.Bit)
 			o := byName[bl.Name]
@@ -388,8 +388,8 @@ func blockOptions(stmts []*compiledStmt, rowStructs, tupleStructs []string) ([]*
 				byName[bl.Name] = o
 				out = append(out, o)
 			} else if have, want := optionSignature(o.params), optionSignature(params); have != want {
-				return nil, fmt.Errorf("sqlgen: optional block {?%s: ...} has different parameters in two statements: %s in statement %s, %s in statement %s; statements of one package that declare the same block name share its option constructor, so the parameter names, types and Arg[...] must match: rename one of the blocks",
-					bl.Name, have, o.stmts[0].Name, want, cs.Name)
+				return nil, inStatement(i, at(fmt.Errorf("sqlgen: optional block {?%s: ...} has different parameters in two statements: %s in statement %s, %s in statement %s; statements of one package that declare the same block name share its option constructor, so the parameter names, types and Arg[...] must match: rename one of the blocks",
+					bl.Name, have, o.stmts[0].Name, want, cs.Name), "sql"))
 			}
 			o.stmts = append(o.stmts, cs)
 		}
@@ -418,7 +418,8 @@ func blockOptions(stmts []*compiledStmt, rowStructs, tupleStructs []string) ([]*
 		for _, n := range names {
 			where := fmt.Sprintf("the option constructor %s of the optional block {?%s: ...} of statement %s", n, o.name, o.stmts[0].Name)
 			if prev, clash := taken[n]; clash {
-				return nil, fmt.Errorf("sqlgen: %s collides with %s; rename the block", where, prev)
+				err := fmt.Errorf("sqlgen: %s collides with %s; rename the block", where, prev)
+				return nil, inStatement(int(o.stmts[0].ID-1), at(err, "sql"))
 			}
 			taken[n] = where
 		}

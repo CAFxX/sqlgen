@@ -1,7 +1,8 @@
 // Package verify checks a sqlgen configuration against a database whose schema is applied: every statement
 // is prepared in every variant its generated code can send, and what the database reports is compared with
 // what the configuration declares (result columns, Go types, nullability, parameter types, and the
-// requirements of keyset pagination). The sqlgen-verify command (./cmd/sqlgen-verify) is its CLI; DOCS.md
+// requirements of keyset pagination, and that a statement split into chunks calls no aggregate of the
+// database). The sqlgen-verify command (./cmd/sqlgen-verify) is its CLI; DOCS.md
 // section 1 ("Verifying against a database") describes the checks.
 //
 // Nothing is changed in a transactional table: statements are prepared (PostgreSQL, CockroachDB, YugabyteDB, SQLite)
@@ -91,7 +92,7 @@ func Check(ctx context.Context, path, dsn string) ([]Finding, Summary, error) {
 	if err != nil {
 		return nil, Summary{}, err
 	}
-	p, err := plan.FromYAML(data)
+	p, err := plan.FromYAML(path, data)
 	if err != nil {
 		return nil, Summary{}, err
 	}

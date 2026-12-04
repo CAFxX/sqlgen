@@ -81,7 +81,7 @@ func TestRun(t *testing.T) {
 		{"positional", []string{"-dsn", dsn, "sqlgen.yaml"}, 2, "", `unexpected argument "sqlgen.yaml"`},
 		{"bad flag", []string{"-nope"}, 2, "", "flag provided but not defined"},
 		{"missing config", []string{"-config", cfg("none.yaml"), "-dsn", dsn}, 1, "", "sqlgen-verify: open"},
-		{"invalid config", []string{"-config", cfg("invalid.yaml"), "-dsn", dsn}, 1, "", "sqlgen-verify: sqlgen: dialect is required"},
+		{"invalid config", []string{"-config", cfg("invalid.yaml"), "-dsn", dsn}, 1, "", "invalid.yaml:1: dialect is required"},
 		{"unreachable", []string{"-config", cfg("clean.yaml"), "-dsn", filepath.Join(dir, "no", "db")}, 1, "", "sqlgen-verify: "},
 	} {
 		t.Run(c.name, func(t *testing.T) {
