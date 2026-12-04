@@ -25,6 +25,7 @@ func guardTail(sql string) string {
 }
 
 func TestEveryGuardCTEIsReferencedByTheFinalSelect(t *testing.T) {
+	t.Parallel()
 	descs := map[string]*QueryDescriptor{
 		"select":           {StmtVerb: VerbSelect, Segments: []string{"SELECT id FROM t WHERE id = ", ""}, Slots: []Slot{{Kind: SlotScalar}}},
 		"update":           {StmtVerb: VerbUpdate, Segments: []string{"UPDATE t SET v = ", ""}, Slots: []Slot{{Kind: SlotScalar}}},

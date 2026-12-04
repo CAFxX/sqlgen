@@ -11,6 +11,7 @@ import (
 // SlotColPreds (where condition columns go) sits at the end of the statement's own output column list,
 // after any optional column, and is absent where a column cannot be added without changing the rows.
 func TestColPredSlotPlacement(t *testing.T) {
+	t.Parallel()
 	const wc = ", CASE WHEN (x) THEN 1 ELSE 0 END AS _sqlgen_wc1 "
 	cases := []struct {
 		sql  string
@@ -68,6 +69,7 @@ func TestColPredSlotPlacement(t *testing.T) {
 // ORDER BY MariaDB and TiDB drop); where that is not possible an ordered statement is not applicable
 // (sequential path) and an unordered one is wrapped.
 func TestSelectGuardPlacement(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		sql  string
 		want string // the operation's SQL contains it; "wrap": derived table; "seq": ErrWireNotApplicable

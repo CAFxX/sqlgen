@@ -16,6 +16,7 @@ import (
 // are methods of *runtime.Pipeline, the conditions are the futures of either package, and the arms receive
 // the same type, so a package's steps queue on them through its own WrapPipeline.
 func TestSharedHandleBranchesAcrossPackages(t *testing.T) {
+	t.Parallel()
 	db := openDB(t)
 	qa := a.New(db)
 	ctx := context.Background()
@@ -83,6 +84,7 @@ func TestSharedHandleBranchesAcrossPackages(t *testing.T) {
 // The shared handle keeps every misuse protection of the typed one, with the same errors; the nil and zero
 // handles are rejected as loudly as WrapPipeline rejects them.
 func TestSharedHandleMisuse(t *testing.T) {
+	t.Parallel()
 	db := openDB(t)
 	qa := a.New(db)
 	ctx := context.Background()
@@ -166,6 +168,7 @@ func TestSharedHandleMisuse(t *testing.T) {
 
 // A nil or zero handle has nowhere to record an error: it panics, as WrapPipeline does.
 func TestSharedHandleNilAndZeroPanic(t *testing.T) {
+	t.Parallel()
 	cond := b.WrapPipeline(a.New(openDB(t)).Pipeline(context.Background()).Runtime()).CountGrp(1).Found()
 	for name, p := range map[string]*runtime.Pipeline{"nil": nil, "zero": new(runtime.Pipeline)} {
 		for what, call := range map[string]func(){
@@ -186,6 +189,8 @@ func TestSharedHandleNilAndZeroPanic(t *testing.T) {
 
 // The shared If costs what the typed one costs: the handle conversion allocates nothing (the arm handle is the
 // only allocation of an arm, in both), and the chain's own allocations are the same.
+//
+//sqlgen:serial testing.AllocsPerRun counts the allocations of the whole process (and panics in a parallel test)
 func TestSharedHandleAllocationBudget(t *testing.T) {
 	qa := a.New(openDB(t))
 	ctx := context.Background()

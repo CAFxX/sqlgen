@@ -12,7 +12,9 @@ import (
 // sequentially: same results, counted in SequentialPipelines, and the pipeliner is asked once, not again
 // inside the fallback transaction.
 func TestWireNotApplicableFallsBackSequentially(t *testing.T) {
+	t.Parallel()
 	t.Run("PipelineTx", func(t *testing.T) {
+		t.Parallel()
 		cfg := &mockDriverConfig{enableWireTx: true}
 		cfg.wireTxHandler = func(context.Context, *sql.TxOptions, []PipelineOp) error {
 			return fmt.Errorf("batch too large: %w", ErrWireNotApplicable)
@@ -41,6 +43,7 @@ func TestWireNotApplicableFallsBackSequentially(t *testing.T) {
 	})
 
 	t.Run("user transaction", func(t *testing.T) {
+		t.Parallel()
 		cfg := &mockDriverConfig{enableWire: true}
 		cfg.wireHandler = func(context.Context, []PipelineOp) error { return ErrWireNotApplicable }
 		db := newMockDB(t, cfg)
@@ -76,6 +79,7 @@ func (c *flavoredWireConn) WireFlavor() WireFlavor { return c.flavor }
 
 // Only a pipeliner of the PostgreSQL flavor gets op.SQL pre-rendered by the runtime.
 func TestPrerendersFollowsFlavor(t *testing.T) {
+	t.Parallel()
 	if !prerenders(&mockWireTxConn{}) {
 		t.Fatal("a pipeliner without wireFlavored must be pre-rendered")
 	}
@@ -90,6 +94,7 @@ func TestPrerendersFollowsFlavor(t *testing.T) {
 // An operation run by a wire pipeliner reports its affected rows, but not a generated key: asking for
 // one must be an error, never a silent 0.
 func TestWireExecResultHasNoLastInsertID(t *testing.T) {
+	t.Parallel()
 	cfg := &mockDriverConfig{enableWireTx: true}
 	cfg.wireTxHandler = func(_ context.Context, _ *sql.TxOptions, ops []PipelineOp) error {
 		ops[0].RowCount = 4
@@ -117,6 +122,7 @@ func TestWireExecResultHasNoLastInsertID(t *testing.T) {
 
 // MariaDB 12.3 (innodb_snapshot_isolation) reports a write-after-read conflict as error 1020: retry it.
 func TestMariaDBSnapshotConflictIsRetryable(t *testing.T) {
+	t.Parallel()
 	err := errors.New("Error 1020 (HY000): Record has changed since last read in table 't'")
 	if !IsRetryableTxError(err, false) {
 		t.Fatal("error 1020 must be retryable")

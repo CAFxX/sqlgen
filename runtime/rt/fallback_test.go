@@ -33,7 +33,9 @@ func runTestPipelineTx(db *sql.DB, cache *StmtCache) error {
 }
 
 func TestFallbackReasonsAreCounted(t *testing.T) {
+	t.Parallel()
 	t.Run("a plain driver", func(t *testing.T) {
+		t.Parallel()
 		db, cache := newWireTxDB(t, &mockDriverConfig{})
 		if err := runTestPipelineTx(db, cache); err != nil {
 			t.Fatal(err)
@@ -44,6 +46,7 @@ func TestFallbackReasonsAreCounted(t *testing.T) {
 		}
 	})
 	t.Run("a driver that declines the batch", func(t *testing.T) {
+		t.Parallel()
 		cfg := &mockDriverConfig{enableWireTx: true}
 		cfg.wireTxHandler = func(context.Context, *sql.TxOptions, []PipelineOp) error {
 			return NotApplicable(FallbackPacketSize, "batch of %d bytes exceeds max_allowed_packet", 99)
@@ -58,6 +61,7 @@ func TestFallbackReasonsAreCounted(t *testing.T) {
 		}
 	})
 	t.Run("a driver that declines without a reason", func(t *testing.T) {
+		t.Parallel()
 		cfg := &mockDriverConfig{enableWireTx: true}
 		cfg.wireTxHandler = func(context.Context, *sql.TxOptions, []PipelineOp) error { return ErrWireNotApplicable }
 		db, cache := newWireTxDB(t, cfg)
@@ -69,6 +73,7 @@ func TestFallbackReasonsAreCounted(t *testing.T) {
 		}
 	})
 	t.Run("a wire flush is not a fallback", func(t *testing.T) {
+		t.Parallel()
 		cfg := &mockDriverConfig{enableWireTx: true}
 		cfg.wireTxHandler = func(_ context.Context, _ *sql.TxOptions, ops []PipelineOp) error { return nil }
 		db, cache := newWireTxDB(t, cfg)
@@ -80,6 +85,7 @@ func TestFallbackReasonsAreCounted(t *testing.T) {
 		}
 	})
 	t.Run("one connection, and a transaction of the caller's, on a driver that needs its own", func(t *testing.T) {
+		t.Parallel()
 		cache := NewStmtCache()
 		t.Cleanup(func() { _ = cache.Close() })
 		db := sql.OpenDB(markedConnector{&mockConnector{cfg: &mockDriverConfig{}}})
@@ -109,6 +115,7 @@ func TestFallbackReasonsAreCounted(t *testing.T) {
 }
 
 func TestWireRequiredRefusesEveryFallback(t *testing.T) {
+	t.Parallel()
 	newRequired := func(t *testing.T, cfg *mockDriverConfig) (*sql.DB, *StmtCache) {
 		db := newMockDB(t, cfg)
 		cache := NewStmtCache(WithWire(WireRequired))
@@ -136,6 +143,7 @@ func TestWireRequiredRefusesEveryFallback(t *testing.T) {
 		}
 	}
 	t.Run("a plain driver", func(t *testing.T) {
+		t.Parallel()
 		cfg := &mockDriverConfig{}
 		db, cache := newRequired(t, cfg)
 		err := runTestPipelineTx(db, cache)
@@ -149,6 +157,7 @@ func TestWireRequiredRefusesEveryFallback(t *testing.T) {
 		}
 	})
 	t.Run("a wrapped connector over a driver that runs no batches", func(t *testing.T) {
+		t.Parallel()
 		cfg := &mockDriverConfig{}
 		db := sql.OpenDB(WrapConnector(&mockConnector{cfg: cfg}))
 		t.Cleanup(func() { _ = db.Close() })
@@ -162,6 +171,7 @@ func TestWireRequiredRefusesEveryFallback(t *testing.T) {
 		}
 	})
 	t.Run("a driver that declines the batch", func(t *testing.T) {
+		t.Parallel()
 		cfg := &mockDriverConfig{enableWireTx: true}
 		cfg.wireTxHandler = func(context.Context, *sql.TxOptions, []PipelineOp) error {
 			return NotApplicable(FallbackTxOptions, "isolation level %v has no equivalent", sql.LevelSnapshot)
@@ -170,6 +180,7 @@ func TestWireRequiredRefusesEveryFallback(t *testing.T) {
 		check(t, runTestPipelineTx(db, cache), cfg, cache, FallbackTxOptions, "isolation level")
 	})
 	t.Run("a transaction of the caller's", func(t *testing.T) {
+		t.Parallel()
 		cfg := &mockDriverConfig{}
 		cache := NewStmtCache(WithWire(WireRequired))
 		t.Cleanup(func() { _ = cache.Close() })
@@ -191,6 +202,7 @@ func TestWireRequiredRefusesEveryFallback(t *testing.T) {
 		}
 	})
 	t.Run("a wire flush is unaffected", func(t *testing.T) {
+		t.Parallel()
 		cfg := &mockDriverConfig{enableWireTx: true}
 		cfg.wireTxHandler = func(context.Context, *sql.TxOptions, []PipelineOp) error { return nil }
 		db, cache := newRequired(t, cfg)
@@ -204,6 +216,7 @@ func TestWireRequiredRefusesEveryFallback(t *testing.T) {
 }
 
 func TestWithWireRejectsAnUnknownMode(t *testing.T) {
+	t.Parallel()
 	defer func() {
 		if recover() == nil {
 			t.Fatal("WithWire(WireMode(9)) must panic")
@@ -213,6 +226,7 @@ func TestWithWireRejectsAnUnknownMode(t *testing.T) {
 }
 
 func TestFallbackReasonNames(t *testing.T) {
+	t.Parallel()
 	seen := map[string]bool{}
 	for r := FallbackReason(0); r < NumFallbackReasons; r++ {
 		if n := r.String(); n == "" || n == "unknown" || seen[n] {

@@ -9,6 +9,7 @@ import (
 // where the CTE list ends. The cases attack what could fool a text scan: comments, literals, quoted names,
 // nested parentheses, slots among the CTEs.
 func TestAnalyzeWith(t *testing.T) {
+	t.Parallel()
 	// "|" marks the cut the test expects: the CTE list ends (end) at the first "|" and the statement proper
 	// (main) starts at the second; "^" stands for a slot (the boundary between two segments).
 	for _, tc := range []struct {
@@ -63,6 +64,7 @@ func TestAnalyzeWith(t *testing.T) {
 		{"unterminated body", "WITH ins AS (INSERT INTO a VALUES (1) SELECT 1", true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			var segs []string
 			sql := tc.sql
 			var cutEnd, cutMain = -1, -1

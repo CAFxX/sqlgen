@@ -101,6 +101,7 @@ func emptyQuads() iter2[QuadInput]      { return func(func(QuadInput, error) boo
 type iter2[T any] = func(yield func(T, error) bool)
 
 func TestEmptyValuesCollectionIsANoOp(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	q, _, ops := setupCountingDB(t)
 	sent := func(what string) {
@@ -168,6 +169,7 @@ func TestEmptyValuesCollectionIsANoOp(t *testing.T) {
 }
 
 func TestEmptyInListsStayErrors(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	q, _, ops := setupCountingDB(t)
 	check := func(what string, err error) {
@@ -201,6 +203,7 @@ func TestEmptyInListsStayErrors(t *testing.T) {
 }
 
 func TestEmptyValuesCollectionInPipelines(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	q, db, ops := setupCountingDB(t)
 
@@ -282,6 +285,7 @@ func TestEmptyValuesCollectionInPipelines(t *testing.T) {
 // A many statement that matches nothing returns a nil slice and no error from every entry point (document:
 // test len(rows) == 0, not rows == nil).
 func TestNoRowsIsANilSliceEverywhere(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	_, q := setupE2EDB(t)
 	if rows, err := q.ListUsersByIDs(ctx, []int64{404}); err != nil || rows != nil {
@@ -315,6 +319,7 @@ func TestNoRowsIsANilSliceEverywhere(t *testing.T) {
 // An empty IN list is ErrEmptySliceParam on every entry point, the Stream forms included (an empty INSERT
 // VALUES list stays a no-op); nothing is sent.
 func TestEmptyInListStreamIsAnError(t *testing.T) {
+	t.Parallel()
 	q, _, ops := setupCountingDB(t)
 	ctx := context.Background()
 	if _, err := q.DeleteQuadsByKeys(ctx, nil); !errors.Is(err, runtime.ErrEmptySliceParam) {

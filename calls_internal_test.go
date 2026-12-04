@@ -21,6 +21,7 @@ func compileCalls(t *testing.T, dialect, sql string, scalar ...string) (*compile
 // TestChunkingCallsFailClosed: a SELECT is chunked only when every call of its select list is known not to
 // be an aggregate. want "" means chunkable, otherwise a part of the reason.
 func TestChunkingCallsFailClosed(t *testing.T) {
+	t.Parallel()
 	const tail = " FROM t WHERE id IN (:ids:[]int64)"
 	cases := []struct {
 		dialect, list, want string
@@ -286,6 +287,7 @@ func TestChunkingCallsFailClosed(t *testing.T) {
 // chunked (with the block off, the first two return one aggregated row); the statement's tables are found
 // however its FROM is written.
 func TestChunkingWholeStatements(t *testing.T) {
+	t.Parallel()
 	const tail = " FROM t WHERE id IN (:ids:[]int64)"
 	for _, tc := range []struct{ dialect, sql, want string }{
 		{"postgres", "SELECT {?W: (SELECT} count(*) {?W: FROM u)} AS s:int64" + tail, "an optional block stands in its select list"},
@@ -323,6 +325,7 @@ func TestChunkingWholeStatements(t *testing.T) {
 // TestChunkingCallsOutsideSelectList: no engine accepts an aggregate of the statement there, so the calls
 // need no declaration.
 func TestChunkingCallsOutsideSelectList(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ dialect, sql string }{
 		{"postgres", "SELECT id:int64 FROM zz_rows(1) r WHERE zz(name) = 'a' AND id IN (:ids:[]int64)"},
 		{"postgres", "UPDATE t SET n = zz(n) WHERE id IN (:ids:[]int64) RETURNING zz(n) AS n:int64"},
@@ -344,6 +347,7 @@ func TestChunkingCallsOutsideSelectList(t *testing.T) {
 // the statement's (the database may overload their names with aggregates) and PostgreSQL's x.name, which may
 // call name(x), and keeps a quoted schema whole.
 func TestRecordedCalls(t *testing.T) {
+	t.Parallel()
 	cs, err := compileCalls(t, "postgres", `SELECT (SELECT lower(t.name)) AS a:string, (SELECT upper(u.name) FROM u) AS b:string, "app.v1".fn(n) AS c:int64, db.app.fn2(n) AS d:int64 FROM t WHERE id IN (:ids:[]int64)`, `"app.v1".fn`, "db.app.fn2")
 	want := []plan.Call{
 		{Name: "lower", Written: "lower"},
@@ -359,6 +363,7 @@ func TestRecordedCalls(t *testing.T) {
 // TestCallNamesFoldAsTheEngine: the names sqlgen-verify looks up are the catalog's. PostgreSQL folds only the
 // ASCII letters of an unquoted name, CockroachDB every letter.
 func TestCallNamesFoldAsTheEngine(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ dialect, schema, fn, column string }{
 		{"postgres", "Éapp", "Étotal", "Érow"},
 		{"cockroachdb", "éapp", "étotal", "érow"},
@@ -380,6 +385,7 @@ func TestCallNamesFoldAsTheEngine(t *testing.T) {
 }
 
 func TestScalarFunctionsDeclaration(t *testing.T) {
+	t.Parallel()
 	const sql = `SELECT app.slug(name) AS a:string, "MyFn"(n) AS b:int64, lower(zz(n)) AS c:string, (SELECT zz2(t.n)) AS d:int64 FROM t WHERE id IN (:ids:[]int64)`
 	cs, err := compileCalls(t, "postgres", sql, "App.Slug", `"MyFn"`, "zz", "zz2")
 	if err != nil || !cs.Decomposable || !cs.CanStream {
@@ -432,6 +438,7 @@ func TestScalarFunctionsDeclaration(t *testing.T) {
 
 // TestCondsRefuseEveryBuiltinAggregate: conditions use the same sets as chunking.
 func TestCondsRefuseEveryBuiltinAggregate(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ family, sql, want string }{
 		{"postgres", "regr_slope(a, b) > 0", "regr_slope"},
 		{"postgres", "any_value(a) = 1", "any_value"},

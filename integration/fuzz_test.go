@@ -51,6 +51,7 @@ func envFuzzScale() int {
 // cache, then one that prepares statements after the first use), with random parameters including empty and
 // disabled slice parameters, NULL-able columns and random SelectCols projections.
 func TestFuzzConditionalFlags(t *testing.T) {
+	fuzzParallel(t)
 	seed := fuzzSeed(t)
 	forEachFuzzEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		setupFz(t, db)
@@ -102,6 +103,7 @@ func TestFuzzConditionalFlags(t *testing.T) {
 
 // e: FzNarrow with every one of the 63 non-empty column subsets (and the 0 mask) under both flag states.
 func TestFuzzSelectCols(t *testing.T) {
+	fuzzParallel(t)
 	seed := fuzzSeed(t)
 	forEachFuzzEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		setupFz(t, db)
@@ -149,6 +151,7 @@ func TestFuzzSelectCols(t *testing.T) {
 // b: multi-row inserts (presorted ASC / DESC / unsorted; auto-chunking base method and Stream) and IN / tuple-IN lookups at
 // sizes around the chunk boundary, using small WithMaxBatchParams budgets so many chunks are exercised.
 func TestFuzzBatchChunking(t *testing.T) {
+	fuzzParallel(t)
 	seed := fuzzSeed(t)
 	forEachFuzzEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		setupFz(t, db)
@@ -334,51 +337,54 @@ func (f *fz) limit() int64 { return int64(f.pick(1, 1, 2, 3, 4, 5, 7, 8, 13, 16,
 // implied or in the middle) on duplicate-heavy data. The spec and its direction-flipped twin are walked page
 // by page and must equal the oracle's total sort exactly.
 func TestFuzzKeysetPagination(t *testing.T) {
+	fuzzParallel(t)
 	seed := fuzzSeed(t)
 	forEachFuzzEngine(t, func(t *testing.T, e engine, db *sql.DB) {
-		setupFz(t, db)
-		f := newFz(t, e, db, seed)
-		a, _ := newFzAPI(e, db)
-		defer a.Close()
-		cases := 0
-		datasets := 10 * f.scale()
-		if e.family == famSQLite && raceReduced {
-			datasets = 4 * f.scale()
-		}
-		for ds := 0; ds < datasets; ds++ {
-			f.extreme = ds%4 == 3 // every fourth dataset sorts on int64 extremes
-			rows := f.genRows(f.rangeI(30, 90))
-			f.reset(rows)
-			if got, err := a.Page(f.ctx, fzPageArgs{Limit: 0}); err != nil || len(got) != 0 {
-				f.failf("ds %d: LIMIT 0 returned %d rows, err %v", ds, len(got), err)
+		const shards = 4
+		fuzzShards(t, e, db, seed, shards, func(f *fz, shard int) {
+			a, _ := newFzAPI(f.e, f.db)
+			defer a.Close()
+			cases := 0
+			datasets := 10 * f.scale()
+			if f.e.family == famSQLite && raceReduced {
+				datasets = 4 * f.scale()
 			}
-			// A repeated sort column is an error, not a different sort (and never reaches the database).
-			bad := f.pageTermsRand()
-			if len(bad) > 0 {
-				bad = append(bad, bad[f.intn(len(bad))])
-				if _, err := a.Page(f.ctx, fzPageArgs{Terms: bad, Limit: 5}); !errors.Is(err, runtime.ErrInvalidArgument) {
-					f.failf("ds %d: repeated term in %s: err = %v, want ErrInvalidArgument", ds, fmtTerms(bad), err)
+			for ds := shard; ds < datasets; ds += shards {
+				f.extreme = ds%4 == 3 // every fourth dataset sorts on int64 extremes
+				rows := f.genRows(f.rangeI(30, 90))
+				f.reset(rows)
+				if got, err := a.Page(f.ctx, fzPageArgs{Limit: 0}); err != nil || len(got) != 0 {
+					f.failf("ds %d: LIMIT 0 returned %d rows, err %v", ds, len(got), err)
+				}
+				// A repeated sort column is an error, not a different sort (and never reaches the database).
+				bad := f.pageTermsRand()
+				if len(bad) > 0 {
+					bad = append(bad, bad[f.intn(len(bad))])
+					if _, err := a.Page(f.ctx, fzPageArgs{Terms: bad, Limit: 5}); !errors.Is(err, runtime.ErrInvalidArgument) {
+						f.failf("ds %d: repeated term in %s: err = %v, want ErrInvalidArgument", ds, fmtTerms(bad), err)
+					}
+				}
+				if _, err := a.Page(f.ctx, fzPageArgs{Terms: []fzTerm{{Col: len(fzOrderCols) + f.intn(10)}}, Limit: 5}); !errors.Is(err, runtime.ErrInvalidArgument) {
+					f.failf("ds %d: out-of-range term: err = %v, want ErrInvalidArgument", ds, err)
+				}
+				for i := 0; i < 12; i++ {
+					terms := f.pageTermsRand()
+					for _, ts := range [][]fzTerm{terms, flipTerms(terms)} {
+						cases++
+						args := fzPageArgs{Terms: ts, Limit: f.limit()}
+						f.walk(a, args, pageWant(rows, args), fmt.Sprintf("ds %d order %s limit %d", ds, fmtTerms(ts), args.Limit))
+					}
 				}
 			}
-			if _, err := a.Page(f.ctx, fzPageArgs{Terms: []fzTerm{{Col: len(fzOrderCols) + f.intn(10)}}, Limit: 5}); !errors.Is(err, runtime.ErrInvalidArgument) {
-				f.failf("ds %d: out-of-range term: err = %v, want ErrInvalidArgument", ds, err)
-			}
-			for i := 0; i < 12; i++ {
-				terms := f.pageTermsRand()
-				for _, ts := range [][]fzTerm{terms, flipTerms(terms)} {
-					cases++
-					args := fzPageArgs{Terms: ts, Limit: f.limit()}
-					f.walk(a, args, pageWant(rows, args), fmt.Sprintf("ds %d order %s limit %d", ds, fmtTerms(ts), args.Limit))
-				}
-			}
-		}
-		t.Logf("%d walks", cases)
+			f.t.Logf("%d walks", cases)
+		})
 	})
 }
 
 // d: keyset pages over composed sub-queries (up to depth 3, with their own flags and slice parameters) combined
 // with FzPage's own flags and a random Order; plus CTE aggregation over the same sub-query trees.
 func TestFuzzComposedQueries(t *testing.T) {
+	fuzzParallel(t)
 	seed := fuzzSeed(t)
 	forEachFuzzEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		setupFz(t, db)
@@ -453,6 +459,7 @@ func TestFuzzComposedQueries(t *testing.T) {
 // and the RETURNING forms the engine supports; affected counts, returned rows and the whole table afterwards
 // must match the oracle exactly.
 func TestFuzzWritesAndReturning(t *testing.T) {
+	fuzzParallel(t)
 	seed := fuzzSeed(t)
 	forEachFuzzEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		setupFz(t, db)
@@ -629,6 +636,7 @@ func fzSameOuts(f *fz, label string, got, want []fzOut) {
 // d: two distinct sub-query slots plus the same slot referenced twice (its arguments must be bound at both
 // places), and conditional SELECT columns / JOIN driven by a flag, with SelectCols projections.
 func TestFuzzSubsAndJoin(t *testing.T) {
+	fuzzParallel(t)
 	seed := fuzzSeed(t)
 	forEachFuzzEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		setupFz(t, db)
@@ -721,6 +729,7 @@ func TestFuzzSubsAndJoin(t *testing.T) {
 // Parallel readers sharing one Queries (one statement cache, pooled buffers): every worker draws its own
 // random searches, pages (from random cursors) and bulk lookups and checks them against the oracle.
 func TestFuzzConcurrentReaders(t *testing.T) {
+	fuzzParallel(t)
 	seed := fuzzSeed(t)
 	forEachFuzzEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		setupFz(t, db)
@@ -790,6 +799,7 @@ func TestFuzzConcurrentReaders(t *testing.T) {
 // every insert path and match in IN lookups. (Values that a case-/accent-insensitive collation would equate
 // with each other are not mixed in one table: this checks transport, not collation.)
 func TestFuzzStringRoundTrip(t *testing.T) {
+	fuzzParallel(t)
 	seed := fuzzSeed(t)
 	forEachFuzzEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		setupFz(t, db)

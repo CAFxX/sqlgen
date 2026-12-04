@@ -319,6 +319,7 @@ statements:
 `
 
 func TestParserProtectedContexts(t *testing.T) {
+	t.Parallel()
 	yamlStr := `package: store
 dialect: postgres
 statements:
@@ -360,6 +361,7 @@ statements:
 }
 
 func TestParserUnclosedProtectedContexts(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		sql  string
@@ -387,6 +389,7 @@ func TestParserUnclosedProtectedContexts(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			cfg := sqlgen.Config{
 				PackageName: "store",
 				Dialect:     "postgres",
@@ -402,6 +405,7 @@ func TestParserUnclosedProtectedContexts(t *testing.T) {
 }
 
 func TestProjectionDisambiguation(t *testing.T) {
+	t.Parallel()
 	yamlStr := `package: store
 dialect: postgres
 statements:
@@ -448,6 +452,7 @@ statements:
 }
 
 func TestYAMLStrictValidationAndForms(t *testing.T) {
+	t.Parallel()
 	yamlStr := `package: store
 dialect: postgres
 extra_imports:
@@ -492,6 +497,7 @@ statements:
 }
 
 func TestCompileTimeValidationErrors(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name        string
 		cfg         sqlgen.Config
@@ -598,6 +604,7 @@ func TestCompileTimeValidationErrors(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			_, err := sqlgen.Generate(tc.cfg)
 			if err == nil {
 				t.Fatalf("expected compile-time error containing %q, got nil", tc.wantErrText)
@@ -610,6 +617,7 @@ func TestCompileTimeValidationErrors(t *testing.T) {
 }
 
 func TestPostgresSQLGeneration(t *testing.T) {
+	t.Parallel()
 	q1 := GetUserByIDQuery(42)
 	if got := rt.QuerySQL(q1, rt.DialectDollar); got != "SELECT id, org_id, email, role, score, bio\nFROM users\nWHERE id = $1" {
 		t.Fatalf("GetUserByID Postgres SQL mismatch:\ngot:  %q", got)
@@ -722,6 +730,7 @@ func setupE2EDB(t testing.TB) (*sql.DB, *Queries) {
 }
 
 func TestE2EFixedArityAndDualConsumption(t *testing.T) {
+	t.Parallel()
 	_, q := setupE2EDB(t)
 	ctx := context.Background()
 
@@ -791,6 +800,7 @@ func TestE2EFixedArityAndDualConsumption(t *testing.T) {
 }
 
 func TestE2ESelectColsBitmaskSubsetting(t *testing.T) {
+	t.Parallel()
 	_, q := setupE2EDB(t)
 	ctx := context.Background()
 
@@ -827,6 +837,7 @@ func TestE2ESelectColsBitmaskSubsetting(t *testing.T) {
 }
 
 func TestE2ECoupledConditionalBlocks(t *testing.T) {
+	t.Parallel()
 	_, q := setupE2EDB(t)
 	ctx := context.Background()
 
@@ -853,6 +864,7 @@ func TestE2ECoupledConditionalBlocks(t *testing.T) {
 }
 
 func TestE2EKeysetPaginationUniformAndMixedOrders(t *testing.T) {
+	t.Parallel()
 	_, q := setupE2EDB(t)
 	ctx := context.Background()
 
@@ -891,6 +903,7 @@ func TestE2EKeysetPaginationUniformAndMixedOrders(t *testing.T) {
 
 	for _, tc := range orders {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			expectedAll, err := q.PageUsers(ctx, PageUsersParams{
 				Order: tc.order,
 				Limit: 100,
@@ -941,6 +954,7 @@ func TestE2EKeysetPaginationUniformAndMixedOrders(t *testing.T) {
 }
 
 func TestE2ECurriedQueryComposition(t *testing.T) {
+	t.Parallel()
 	_, q := setupE2EDB(t)
 	ctx := context.Background()
 
@@ -972,6 +986,7 @@ func TestE2ECurriedQueryComposition(t *testing.T) {
 }
 
 func TestE2EAdaptiveMultiRowBatchExecution(t *testing.T) {
+	t.Parallel()
 	db, q := setupE2EDB(t)
 	db.SetMaxOpenConns(4)
 	ctx := context.Background()
@@ -1096,6 +1111,7 @@ func TestE2EAdaptiveMultiRowBatchExecution(t *testing.T) {
 }
 
 func TestE2EGeneratedCodeUpToDate(t *testing.T) {
+	t.Parallel()
 	src, err := sqlgen.GenerateFromYAML([]byte(e2eYAML))
 	if err != nil {
 		t.Fatalf("GenerateFromYAML(e2eYAML) failed: %v", err)
@@ -1125,6 +1141,7 @@ func TestE2EGeneratedCodeUpToDate(t *testing.T) {
 // ============================================================================
 
 func TestCompilationIsolationMatrix(t *testing.T) {
+	t.Parallel()
 	schemas := []struct {
 		name string
 		yaml string
@@ -1289,6 +1306,7 @@ statements:
 
 	for _, tc := range schemas {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			src, err := sqlgen.GenerateFromYAML([]byte(tc.yaml))
 			if err != nil {
 				t.Fatalf("GenerateFromYAML(%s) failed: %v", tc.name, err)
@@ -1329,7 +1347,8 @@ statements:
 // ============================================================================
 
 func TestPropertyKeysetPaginationEquivalence(t *testing.T) {
-	db, q := setupE2EDB(t)
+	t.Parallel()
+	_, q := setupE2EDB(t)
 	ctx := context.Background()
 
 	rng := rand.New(rand.NewPCG(20260404, 99))
@@ -1357,83 +1376,85 @@ func TestPropertyKeysetPaginationEquivalence(t *testing.T) {
 	}
 
 	// Test all 16 sort-direction masks over the 4 columns (group_key, priority, created_ts, id)
-	for mask := 0; mask < 16; mask++ {
-		var terms [4]PageQuadOrderTerm
-		if (mask & 1) == 0 {
-			terms[0] = PageQuadOrderByGroupKey.Asc()
-		} else {
-			terms[0] = PageQuadOrderByGroupKey.Desc()
-		}
-		if (mask & 2) == 0 {
-			terms[1] = PageQuadOrderByPriority.Asc()
-		} else {
-			terms[1] = PageQuadOrderByPriority.Desc()
-		}
-		if (mask & 4) == 0 {
-			terms[2] = PageQuadOrderByCreatedTs.Asc()
-		} else {
-			terms[2] = PageQuadOrderByCreatedTs.Desc()
-		}
-		if (mask & 8) == 0 {
-			terms[3] = PageQuadOrderByID.Asc()
-		} else {
-			terms[3] = PageQuadOrderByID.Desc()
-		}
-		orderSpec := PageQuadOrderOf(terms[0], terms[1], terms[2], terms[3])
+	for mask := range 16 {
+		t.Run(fmt.Sprintf("mask=%04b", mask), func(t *testing.T) {
+			t.Parallel()
+			var terms [4]PageQuadOrderTerm
+			if (mask & 1) == 0 {
+				terms[0] = PageQuadOrderByGroupKey.Asc()
+			} else {
+				terms[0] = PageQuadOrderByGroupKey.Desc()
+			}
+			if (mask & 2) == 0 {
+				terms[1] = PageQuadOrderByPriority.Asc()
+			} else {
+				terms[1] = PageQuadOrderByPriority.Desc()
+			}
+			if (mask & 4) == 0 {
+				terms[2] = PageQuadOrderByCreatedTs.Asc()
+			} else {
+				terms[2] = PageQuadOrderByCreatedTs.Desc()
+			}
+			if (mask & 8) == 0 {
+				terms[3] = PageQuadOrderByID.Asc()
+			} else {
+				terms[3] = PageQuadOrderByID.Desc()
+			}
+			orderSpec := PageQuadOrderOf(terms[0], terms[1], terms[2], terms[3])
 
-		// Ground truth: fetch all 250 rows in a single unpaginated query
-		expected, err := q.PageQuad(ctx, PageQuadParams{
-			Order: orderSpec,
-			Limit: 1000,
+			// Ground truth: fetch all 250 rows in a single unpaginated query
+			expected, err := q.PageQuad(ctx, PageQuadParams{
+				Order: orderSpec,
+				Limit: 1000,
+			})
+			if err != nil || len(expected) != totalRows {
+				t.Fatalf("mask=%04b ground truth failed: len=%d err=%v", mask, len(expected), err)
+			}
+
+			// Verify Postgres ($1) vs SQLite (?) SQL & parameter count consistency on active Seek
+			sampleSeek := PageQuadSeekAfter(expected[0], orderSpec)
+			curriedParams := PageQuadParams{
+				Seek:  sampleSeek,
+				Order: orderSpec,
+				Limit: 10,
+			}
+			qCurried := PageQuadQuery(curriedParams)
+			pgSQL := rt.QuerySQL(qCurried, rt.DialectDollar)
+			pgArgs := rt.AcquireArgsCap(16)
+			// A Query expands only for its own engine (SQLite here): expand the $N arguments directly.
+			if err := expandPageQuadParams(pgArgs, rt.DialectDollar, curriedParams); err != nil {
+				t.Fatalf("AppendArgs(DialectPostgres): %v", err)
+			}
+			// In Postgres, 4-column seek uses 4 args ($1..$4) + 1 Limit arg ($5) = 5 args total
+			if len(*pgArgs) != 5 || !strings.Contains(pgSQL, "$5") {
+				t.Fatalf("mask=%04b unexpected Postgres args=%d sql=%s", mask, len(*pgArgs), pgSQL)
+			}
+			rt.ReleaseArgs(pgArgs)
+
+			for _, pageSize := range pageSizes {
+				var collected []QuadItem
+				var seek PageQuadSeek
+				for page := 0; page <= totalRows+2; page++ {
+					rows, err := q.PageQuad(ctx, PageQuadParams{
+						Seek:  seek,
+						Order: orderSpec,
+						Limit: pageSize,
+					})
+					if err != nil {
+						t.Fatalf("mask=%04b pageSize=%d page=%d err=%v", mask, pageSize, page, err)
+					}
+					if len(rows) == 0 {
+						break
+					}
+					collected = append(collected, rows...)
+					seek = PageQuadSeekAfter(rows[len(rows)-1], orderSpec)
+				}
+				if !slices.Equal(collected, expected) {
+					t.Fatalf("mask=%04b pageSize=%d pagination mismatch (got %d rows, want %d)", mask, pageSize, len(collected), len(expected))
+				}
+			}
 		})
-		if err != nil || len(expected) != totalRows {
-			t.Fatalf("mask=%04b ground truth failed: len=%d err=%v", mask, len(expected), err)
-		}
-
-		// Verify Postgres ($1) vs SQLite (?) SQL & parameter count consistency on active Seek
-		sampleSeek := PageQuadSeekAfter(expected[0], orderSpec)
-		curriedParams := PageQuadParams{
-			Seek:  sampleSeek,
-			Order: orderSpec,
-			Limit: 10,
-		}
-		qCurried := PageQuadQuery(curriedParams)
-		pgSQL := rt.QuerySQL(qCurried, rt.DialectDollar)
-		pgArgs := rt.AcquireArgsCap(16)
-		// A Query expands only for its own engine (SQLite here): expand the $N arguments directly.
-		if err := expandPageQuadParams(pgArgs, rt.DialectDollar, curriedParams); err != nil {
-			t.Fatalf("AppendArgs(DialectPostgres): %v", err)
-		}
-		// In Postgres, 4-column seek uses 4 args ($1..$4) + 1 Limit arg ($5) = 5 args total
-		if len(*pgArgs) != 5 || !strings.Contains(pgSQL, "$5") {
-			t.Fatalf("mask=%04b unexpected Postgres args=%d sql=%s", mask, len(*pgArgs), pgSQL)
-		}
-		rt.ReleaseArgs(pgArgs)
-
-		for _, pageSize := range pageSizes {
-			var collected []QuadItem
-			var seek PageQuadSeek
-			for page := 0; page <= totalRows+2; page++ {
-				rows, err := q.PageQuad(ctx, PageQuadParams{
-					Seek:  seek,
-					Order: orderSpec,
-					Limit: pageSize,
-				})
-				if err != nil {
-					t.Fatalf("mask=%04b pageSize=%d page=%d err=%v", mask, pageSize, page, err)
-				}
-				if len(rows) == 0 {
-					break
-				}
-				collected = append(collected, rows...)
-				seek = PageQuadSeekAfter(rows[len(rows)-1], orderSpec)
-			}
-			if !slices.Equal(collected, expected) {
-				t.Fatalf("mask=%04b pageSize=%d pagination mismatch (got %d rows, want %d)", mask, pageSize, len(collected), len(expected))
-			}
-		}
 	}
-	_ = db
 }
 
 // ============================================================================
@@ -1622,6 +1643,7 @@ func (c *parityWireConnector) Connect(context.Context) (driver.Conn, error) {
 func (c *parityWireConnector) Driver() driver.Driver { return nil }
 
 func TestPropertyPipelineWireVsSequentialParity(t *testing.T) {
+	t.Parallel()
 	seqDB, seqQ := setupE2EDB(t)
 	wireMirrorDB, _ := setupE2EDB(t)
 	wireDB := sql.OpenDB(runtime.WrapConnector(&parityWireConnector{sqliteDB: wireMirrorDB}))
@@ -1690,6 +1712,7 @@ func TestPropertyPipelineWireVsSequentialParity(t *testing.T) {
 // ============================================================================
 
 func TestMaxOpenConns1DeadlockGate(t *testing.T) {
+	t.Parallel()
 	db, q := setupE2EDB(t)
 	db.SetMaxOpenConns(1)
 
@@ -1786,6 +1809,7 @@ func TestMaxOpenConns1DeadlockGate(t *testing.T) {
 // ============================================================================
 
 func TestGeneratorAndE2EAdditionalCoverage(t *testing.T) {
+	t.Parallel()
 	_, q := setupE2EDB(t)
 	ctx := context.Background()
 
@@ -1897,6 +1921,7 @@ func TestGeneratorAndE2EAdditionalCoverage(t *testing.T) {
 }
 
 func TestGeneratorValidatorAndParserBranches(t *testing.T) {
+	t.Parallel()
 	// Exercise remaining validation and parser branches in generator.go
 	errCases := []sqlgen.Config{
 		{PackageName: "p", Statements: []sqlgen.StatementSpec{{Name: "S", Kind: sqlgen.KindExec, SQL: "DELETE FROM t"}}},
@@ -2108,6 +2133,7 @@ func FuzzParseYAML(f *testing.F) {
 // the gated form of a statement needs the types). An INSERT whose gated form cannot keep its meaning is
 // marked UngatableValues: a DEFAULT value on every dialect, a literal among multi-row VALUES on the $N one.
 func TestGeneratedDescriptorsMarkInsertsWhoseGatedFormChangesMeaning(t *testing.T) {
+	t.Parallel()
 	const stmts = `
 statements:
   - name: InsertOne
@@ -2160,6 +2186,7 @@ func genYAML(dialect, statements string) ([]byte, error) {
 }
 
 func TestGeneratorRejectsInputsThatCannotGenerateCorrectCode(t *testing.T) {
+	t.Parallel()
 	var sixtyFive []string
 	for i := 0; i < 65; i++ {
 		sixtyFive = append(sixtyFive, fmt.Sprintf("c%d:int64", i))
@@ -2187,6 +2214,7 @@ func TestGeneratorRejectsInputsThatCannotGenerateCorrectCode(t *testing.T) {
 		{"repeated parameter inside a tuple template", "  - name: Q\n    kind: exec\n    sql: |\n      INSERT INTO t(a, b) VALUES :rows:[]R(A:int64, :rows)\n", `parameter ":rows" inside the tuple template of R`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			if _, err := genYAML("postgres", tc.stmts); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("want error containing %q, got %v", tc.want, err)
 			}
@@ -2195,6 +2223,7 @@ func TestGeneratorRejectsInputsThatCannotGenerateCorrectCode(t *testing.T) {
 }
 
 func TestGeneratorHandlesTrickyButValidInputs(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, stmts string
 		check       func(t *testing.T, src string)
@@ -2254,6 +2283,7 @@ func TestGeneratorHandlesTrickyButValidInputs(t *testing.T) {
 		}() + " FROM t\n", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			src, err := genYAML("postgres", tc.stmts)
 			if err != nil {
 				t.Fatalf("generate: %v", err)
@@ -2268,6 +2298,7 @@ func TestGeneratorHandlesTrickyButValidInputs(t *testing.T) {
 
 // Descriptors carry the statement name so runtime diagnostics (failed assertions) can name it.
 func TestGeneratedDescriptorsCarryStatementName(t *testing.T) {
+	t.Parallel()
 	src, err := genYAML("postgres", "  - name: InsertAudit\n    kind: exec\n    sql: INSERT INTO t(a) VALUES (:a:int64)\n  - name: Pick\n    kind: many\n    sql: SELECT id:int64 FROM t WHERE x = :x:int64\n")
 	if err != nil {
 		t.Fatal(err)
@@ -2281,6 +2312,7 @@ func TestGeneratedDescriptorsCarryStatementName(t *testing.T) {
 
 // Diagnostics found by a clean-room user: each used to produce a misleading error or uncompilable output.
 func TestGeneratorDiagnosticsAreActionable(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, stmts, want string }{
 		{"expression annotation without alias", "  - name: Q\n    kind: one\n    sql: SELECT COUNT(*):int64 FROM t\n",
 			`output column expression "COUNT(*)" needs an alias: write COUNT(*) AS name:int64`},
@@ -2304,6 +2336,7 @@ func TestGeneratorDiagnosticsAreActionable(t *testing.T) {
 			`uses package "decimal" which is not imported`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			if _, err := genYAML("postgres", tc.stmts); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("want error containing %q, got %v", tc.want, err)
 			}
@@ -2325,6 +2358,7 @@ func TestGeneratorDiagnosticsAreActionable(t *testing.T) {
 
 // The widest sqlgen.Order the generator accepts is exactly what the runtime can encode.
 func TestOrderDirectiveColumnLimitMatchesRuntime(t *testing.T) {
+	t.Parallel()
 	stmt := func(n int) string {
 		var sel, ord []string
 		for i := 1; i <= n; i++ {
@@ -2346,6 +2380,7 @@ func TestOrderDirectiveColumnLimitMatchesRuntime(t *testing.T) {
 // Diagnostics found by the second clean-room round: each of these generated misleading, uncompilable or
 // silently wrong output instead of an error at generate time.
 func TestGeneratorRejectsMisuseAtGenerateTime(t *testing.T) {
+	t.Parallel()
 	one := func(sql string) string {
 		return "  - name: Q\n    kind: many\n    sql: |\n      " + sql + "\n"
 	}
@@ -2376,6 +2411,7 @@ func TestGeneratorRejectsMisuseAtGenerateTime(t *testing.T) {
 			"MySQL has no RETURNING"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			if _, err := genYAML(tc.dialect, tc.stmts); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("want error containing %q, got %v", tc.want, err)
 			}
@@ -2398,6 +2434,7 @@ func TestGeneratorRejectsMisuseAtGenerateTime(t *testing.T) {
 		{"RETURNING on cockroachdb", "cockroachdb", "  - name: Q\n    kind: many\n    sql: |\n      DELETE FROM t WHERE a = :a:int64 RETURNING id:int64\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			if _, err := genYAML(tc.dialect, tc.stmts); err != nil {
 				t.Fatalf("must generate: %v", err)
 			}
@@ -2407,6 +2444,7 @@ func TestGeneratorRejectsMisuseAtGenerateTime(t *testing.T) {
 
 // An out: path whose directory does not exist yet is created instead of failing on a temp file.
 func TestGenerateFromYAMLFileCreatesOutputDirectory(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	cfg := filepath.Join(dir, "sqlgen.yaml")
 	body := "package: p\nout: gen/deep/p_gen.go\ndialect: postgres\nstatements:\n  - name: Q\n    kind: exec\n    sql: DELETE FROM t\n"
@@ -2423,6 +2461,7 @@ func TestGenerateFromYAMLFileCreatesOutputDirectory(t *testing.T) {
 
 // SQLite accepts RETURNING (DOCS.md "Engine support"): the generated shape runs on the sqlite driver.
 func TestSQLiteAcceptsReturning(t *testing.T) {
+	t.Parallel()
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		t.Fatal(err)
@@ -2446,6 +2485,7 @@ func TestSQLiteAcceptsReturning(t *testing.T) {
 // SelectCols constants exist only where SelectCols does: a single-column statement has no projection, so it
 // gets no <Stmt>Col<X> / <Stmt>ColsAll constants nobody could use.
 func TestSelectColsConstantsOnlyWithProjection(t *testing.T) {
+	t.Parallel()
 	src, err := genYAML("postgres", "  - name: One\n    kind: many\n    sql: SELECT id:int64 FROM t\n"+
 		"  - name: Two\n    kind: many\n    sql: SELECT id:int64, name:string FROM t\n")
 	if err != nil {
@@ -2465,6 +2505,7 @@ func TestSelectColsConstantsOnlyWithProjection(t *testing.T) {
 // WITH ... SELECT) or a kind: subquery. PostgreSQL rejects INSERT/UPDATE/DELETE ... RETURNING inside
 // IN (...) ("syntax error at or near INTO"), so a data-modifying statement gets none.
 func TestQueryConstructorOnlyForSelect(t *testing.T) {
+	t.Parallel()
 	src, err := genYAML("postgres", ""+
 		"  - name: Sel\n    kind: many\n    sql: SELECT id:int64 FROM t WHERE x = :x:int64\n"+
 		"  - name: WithSel\n    kind: one\n    sql: WITH c AS (SELECT 1 AS id) SELECT id:int64 FROM c\n"+
@@ -2483,6 +2524,7 @@ func TestQueryConstructorOnlyForSelect(t *testing.T) {
 }
 
 func TestGeneratedCrossPackagePipelineAPI(t *testing.T) {
+	t.Parallel()
 	const cfg = `package: crosspkg
 out: crosspkg_gen.go
 dialect: postgres

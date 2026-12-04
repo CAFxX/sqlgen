@@ -24,11 +24,12 @@ statements:
 func runCLI(t *testing.T, args ...string) (int, string) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
-	code := run(args, &stdout, &stderr)
+	code := run(args, "", &stdout, &stderr)
 	return code, stderr.String()
 }
 
 func TestGenerateNeverClobbersTheConfigOrHandWrittenFiles(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	cfg := filepath.Join(dir, "sqlgen.yaml")
 	if err := os.WriteFile(cfg, []byte(safetyYAML), 0o644); err != nil {
@@ -73,6 +74,7 @@ func TestGenerateNeverClobbersTheConfigOrHandWrittenFiles(t *testing.T) {
 }
 
 func TestGenerateWritesThroughSymlinkAndRespectsPermissions(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("symlinks and permission bits")
 	}
@@ -130,6 +132,7 @@ func TestGenerateWritesThroughSymlinkAndRespectsPermissions(t *testing.T) {
 }
 
 func TestOutPathWithBackslashIsRejectedWhereSlashIsTheSeparator(t *testing.T) {
+	t.Parallel()
 	if filepath.Separator != '/' {
 		t.Skip("backslash is the separator here")
 	}

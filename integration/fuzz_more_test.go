@@ -23,98 +23,102 @@ import (
 // Statements bound to a user transaction (Queries.WithTx): writes are visible to reads inside it, equal to the
 // oracle after every step, and vanish on rollback (or persist on commit).
 func TestFuzzInTransaction(t *testing.T) {
+	fuzzParallel(t)
 	seed := fuzzSeed(t)
 	forEachFuzzEngine(t, func(t *testing.T, e engine, db *sql.DB) {
-		setupFz(t, db)
-		f := newFz(t, e, db, seed)
-		a, _ := newFzAPI(e, db, runtime.WithMaxBatchParams(40))
-		defer a.Close()
-		cases := 0
-		for i := 0; i < 30*f.fullScale(); i++ {
-			rows := f.genRows(f.rangeI(10, 60))
-			f.reset(rows)
-			tx, err := db.BeginTx(f.ctx, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			ta := a.Tx(tx)
-			cur := slices.Clone(rows)
-			check := func(step string) {
-				f.t.Helper()
-				cases++
-				got, err := ta.Search(f.ctx, fzSearchArgs{})
+		const shards = 6
+		fuzzShards(t, e, db, seed, shards, func(f *fz, shard int) {
+			a, _ := newFzAPI(f.e, f.db, runtime.WithMaxBatchParams(40))
+			defer a.Close()
+			cases := 0
+			for i := shard; i < 30*f.fullScale(); i += shards {
+				rows := f.genRows(f.rangeI(10, 60))
+				f.reset(rows)
+				tx, err := f.db.BeginTx(f.ctx, nil)
 				if err != nil {
-					f.failf("case %d after %s: %v", i, step, err)
-				} else if d := diffRows(got, sortByID(cur)); d != "" {
-					f.failf("case %d after %s: in-tx read: %s", i, step, d)
+					f.t.Fatal(err)
 				}
-				args := fzPageArgs{Terms: f.pageTermsRand(), Limit: f.limit()}
-				f.walk(ta, args, pageWant(cur, args), fmt.Sprintf("case %d after %s", i, step))
-			}
-			for step := 0; step < 3; step++ {
-				switch f.intn(3) {
-				case 0:
-					fresh := f.genRows(f.rangeI(1, 20))
-					for j := range fresh {
-						fresh[j].ID += int64(1000 * (step + 1))
+				// a shard that gives up must not leave its transaction to the next one's table
+				f.t.Cleanup(func() { _ = tx.Rollback() })
+				ta := a.Tx(tx)
+				cur := slices.Clone(rows)
+				check := func(step string) {
+					f.t.Helper()
+					cases++
+					got, err := ta.Search(f.ctx, fzSearchArgs{})
+					if err != nil {
+						f.failf("case %d after %s: %v", i, step, err)
+					} else if d := diffRows(got, sortByID(cur)); d != "" {
+						f.failf("case %d after %s: in-tx read: %s", i, step, d)
 					}
-					v := fzIns{Order: f.intn(4), Path: f.intn(2)}
-					if v.Order == 3 {
-						fresh = litRows(fresh)
-					}
-					if _, err := ta.Insert(f.ctx, v, fresh); err != nil {
-						f.failf("case %d insert: %v", i, err)
-					}
-					cur = append(cur, fresh...)
-					check("insert")
-				case 1:
-					ids := f.distinctInts(f.rangeI(1, 20), func() int64 { return f.pickID(cur) })
-					d := int64(f.rangeI(1, 4))
-					aff, err := ta.Bump(f.ctx, d, ids, nil)
-					var want int64
-					for j := range cur {
-						if slices.Contains(ids, cur[j].ID) {
-							cur[j].K[0] += d
-							cur[j].K[1] -= d
-							want++
+					args := fzPageArgs{Terms: f.pageTermsRand(), Limit: f.limit()}
+					f.walk(ta, args, pageWant(cur, args), fmt.Sprintf("case %d after %s", i, step))
+				}
+				for step := 0; step < 3; step++ {
+					switch f.intn(3) {
+					case 0:
+						fresh := f.genRows(f.rangeI(1, 20))
+						for j := range fresh {
+							fresh[j].ID += int64(1000 * (step + 1))
 						}
-					}
-					if err != nil || aff != want {
-						f.failf("case %d bump: aff=%d want %d err=%v", i, aff, want, err)
-					}
-					check("bump")
-				default:
-					ids := f.distinctInts(f.rangeI(1, 20), func() int64 { return f.pickID(cur) })
-					aff, err := ta.Delete(f.ctx, ids, nil)
-					var keep []fzRow
-					for _, r := range cur {
-						if !slices.Contains(ids, r.ID) {
-							keep = append(keep, r)
+						v := fzIns{Order: f.intn(4), Path: f.intn(2)}
+						if v.Order == 3 {
+							fresh = litRows(fresh)
 						}
+						if _, err := ta.Insert(f.ctx, v, fresh); err != nil {
+							f.failf("case %d insert: %v", i, err)
+						}
+						cur = append(cur, fresh...)
+						check("insert")
+					case 1:
+						ids := f.distinctInts(f.rangeI(1, 20), func() int64 { return f.pickID(cur) })
+						d := int64(f.rangeI(1, 4))
+						aff, err := ta.Bump(f.ctx, d, ids, nil)
+						var want int64
+						for j := range cur {
+							if slices.Contains(ids, cur[j].ID) {
+								cur[j].K[0] += d
+								cur[j].K[1] -= d
+								want++
+							}
+						}
+						if err != nil || aff != want {
+							f.failf("case %d bump: aff=%d want %d err=%v", i, aff, want, err)
+						}
+						check("bump")
+					default:
+						ids := f.distinctInts(f.rangeI(1, 20), func() int64 { return f.pickID(cur) })
+						aff, err := ta.Delete(f.ctx, ids, nil)
+						var keep []fzRow
+						for _, r := range cur {
+							if !slices.Contains(ids, r.ID) {
+								keep = append(keep, r)
+							}
+						}
+						if err != nil || aff != int64(len(cur)-len(keep)) {
+							f.failf("case %d delete: aff=%d want %d err=%v", i, aff, len(cur)-len(keep), err)
+						}
+						cur = keep
+						check("delete")
 					}
-					if err != nil || aff != int64(len(cur)-len(keep)) {
-						f.failf("case %d delete: aff=%d want %d err=%v", i, aff, len(cur)-len(keep), err)
+				}
+				want := rows
+				if f.chance(0.5) {
+					if err := tx.Rollback(); err != nil {
+						f.t.Fatal(err)
 					}
-					cur = keep
-					check("delete")
+				} else {
+					if err := tx.Commit(); err != nil {
+						f.t.Fatal(err)
+					}
+					want = cur
+				}
+				if d := diffRows(f.dump(), sortByID(want)); d != "" {
+					f.failf("case %d after tx end: %s", i, d)
 				}
 			}
-			want := rows
-			if f.chance(0.5) {
-				if err := tx.Rollback(); err != nil {
-					t.Fatal(err)
-				}
-			} else {
-				if err := tx.Commit(); err != nil {
-					t.Fatal(err)
-				}
-				want = cur
-			}
-			if d := diffRows(f.dump(), sortByID(want)); d != "" {
-				f.failf("case %d after tx end: %s", i, d)
-			}
-		}
-		t.Logf("%d checks", cases)
+			f.t.Logf("%d checks", cases)
+		})
 	})
 }
 
@@ -225,6 +229,7 @@ func (f *fz) checkVariants(label string, v fzVar, ref []fzRow) {
 // Every flavour (slice, AppendTo, Seq, Each; the IN lookups chunk) of a call
 // returns the same rows, also across chunks and when the consumer stops early.
 func TestFuzzIterationVariants(t *testing.T) {
+	fuzzParallel(t)
 	seed := fuzzSeed(t)
 	forEachFuzzEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		setupFz(t, db)
@@ -458,6 +463,7 @@ func btoi(b bool) int {
 // d (types): int32 / float64 / bool / []byte / nullable *int32 columns and parameters (scalars, slices, a NULL
 // scalar argument) through flags, bulk inserts and keyset pagination over float, int32 and bool sort keys.
 func TestFuzzColumnTypes(t *testing.T) {
+	fuzzParallel(t)
 	seed := fuzzSeed(t)
 	forEachFuzzEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		setupTyped(t, e, db)

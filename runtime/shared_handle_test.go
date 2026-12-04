@@ -13,6 +13,7 @@ import (
 // The shared *runtime.Pipeline branches and aborts without any generated type: its arms receive the shared
 // handle again, a package queues on them through WrapPipeline, and Abort rolls everything back.
 func TestSharedPipelineHandleIfAndAbort(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	q := a.New(openItems(t))
 	defer q.Close()

@@ -12,6 +12,7 @@ import (
 // the output column it names, because a WHERE clause cannot read an output alias and cannot tell two joined
 // columns of one name apart. ORDER BY keeps the output name, except for an unaliased qualified column.
 func TestSeekExprsAndOrderSQL(t *testing.T) {
+	t.Parallel()
 	const tail = " WHERE :After:sqlgen.Seek ORDER BY :Sort:sqlgen.Order(%s) LIMIT :N:int64"
 	l := func(s ...string) []string { return s }
 	cases := []struct {
@@ -64,6 +65,7 @@ func TestSeekExprsAndOrderSQL(t *testing.T) {
 	for _, c := range cases {
 		for _, family := range []string{"postgres", "cockroachdb", "mysql", "mariadb", "sqlite"} {
 			t.Run(c.name+"/"+family, func(t *testing.T) {
+				t.Parallel()
 				sql := c.sql + strings.Replace(tail, "%s", c.order, 1)
 				cs, err := compileStatement(1, StatementSpec{Name: "S", Kind: KindMany, SQL: sql}, stmtDialect{known: true, style: engineStyle[family], family: family})
 				if c.err != "" && engineStyle[family] != rt.DialectDollar {
@@ -116,6 +118,7 @@ func TestSeekExprsAndOrderSQL(t *testing.T) {
 }
 
 func TestParenthesizeSeekExpr(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{
 		"id":                     "id",
 		"t.id":                   "t.id",

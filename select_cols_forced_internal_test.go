@@ -25,6 +25,7 @@ func forcedColNames(t *testing.T, family, sqlText string) (names []string, hasPr
 // A SelectCols mask always selects the output columns that the SQL outside the select list names: dropping
 // one would leave that reference dangling (or silently rebind it to a table column).
 func TestSelectColsForcesColumnsReferencedByName(t *testing.T) {
+	t.Parallel()
 	const grouped = "SELECT MOD(id, 2) AS k:int64, SUM(score) AS total:int64, COUNT(*) AS n:int64 FROM t GROUP BY MOD(id, 2) "
 	cases := []struct {
 		name, family, sql string
@@ -62,6 +63,7 @@ func TestSelectColsForcesColumnsReferencedByName(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			got, ok := forcedColNames(t, tc.family, tc.sql)
 			if !ok {
 				t.Fatalf("no projection")
@@ -76,6 +78,7 @@ func TestSelectColsForcesColumnsReferencedByName(t *testing.T) {
 // The repro of the sqlgen-verify finding: q.ScoreByParity(ctx, min, ScoreByParityColK) rendered
 // "SELECT MOD(id, 2) AS k FROM sg_items ... ORDER BY total DESC". Every rendered projection keeps total.
 func TestSelectColsKeepsOrderByAliasInRenderedSQL(t *testing.T) {
+	t.Parallel()
 	const cfg = `package: q
 out: q_gen.go
 dialect: postgres
@@ -113,6 +116,7 @@ statements:
 // only the first SELECT of a UNION / INTERSECT / EXCEPT would lose it (invalid SQL). Neither gets one; DISTINCT
 // ON and a compound subquery do.
 func TestSelectColsProjectionOnlyWhereItKeepsTheRows(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name, family, sql string
 		projection        bool
@@ -157,6 +161,7 @@ func TestSelectColsProjectionOnlyWhereItKeepsTheRows(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			if _, got := forcedColNames(t, tc.family, tc.sql); got != tc.projection {
 				t.Errorf("projection = %v, want %v", got, tc.projection)
 			}

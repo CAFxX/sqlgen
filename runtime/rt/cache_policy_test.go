@@ -50,7 +50,9 @@ func (f *policyCache) prepared(key VariantKey) bool {
 }
 
 func TestCachePolicy(t *testing.T) {
+	t.Parallel()
 	t.Run("a passing statement does not evict a hot one", func(t *testing.T) {
+		t.Parallel()
 		f := newPolicyCache(t)
 		f.times(12, f.a, nil)                             // counted: calls through a fast slot are not
 		f.times(int(defaultPromoteThreshold)+1, f.b, nil) // enough to be promoted into a free place
@@ -60,6 +62,7 @@ func TestCachePolicy(t *testing.T) {
 	})
 
 	t.Run("a statement that becomes hotter takes the place", func(t *testing.T) {
+		t.Parallel()
 		f := newPolicyCache(t)
 		var slot atomic.Pointer[ManagedStmt]
 		f.times(6, f.a, &slot)
@@ -80,6 +83,7 @@ func TestCachePolicy(t *testing.T) {
 	})
 
 	t.Run("old popularity fades", func(t *testing.T) {
+		t.Parallel()
 		f := newPolicyCache(t)
 		f.times(40, f.a, nil)   // as popular as the sketch can count
 		f.times(1200, f.b, nil) // the workload moves on, past the sketch's sample window
@@ -89,6 +93,7 @@ func TestCachePolicy(t *testing.T) {
 	})
 
 	t.Run("a transaction on the only connection never prepares", func(t *testing.T) {
+		t.Parallel()
 		c := NewStmtCache(withPromoteThreshold(1)) // promotion on first use
 		t.Cleanup(func() { _ = c.Close() })
 		db := newMockDB(t, &mockDriverConfig{})

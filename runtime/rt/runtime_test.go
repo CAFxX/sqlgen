@@ -33,6 +33,7 @@ import (
 // ============================================================================
 
 func TestSingleStringsBuilderASTAudit(t *testing.T) {
+	t.Parallel()
 	filesToAudit := []string{
 		"runtime.go",
 		"sql_stream.go",
@@ -455,6 +456,7 @@ func orphanTxStmtCache(t *testing.T, ctx context.Context, db *sql.DB, cache *Stm
 }
 
 func TestMockDriverFaultInjectionAndHandleAccounting(t *testing.T) {
+	t.Parallel()
 	cfg := &mockDriverConfig{
 		rowsCols: []string{"id"},
 		rowsData: [][]driver.Value{{int64(10)}, {int64(20)}, {int64(30)}},
@@ -587,6 +589,7 @@ func TestMockDriverFaultInjectionAndHandleAccounting(t *testing.T) {
 }
 
 func TestSingleflightThunderingHerdPromotion(t *testing.T) {
+	t.Parallel()
 	// the first Prepare lasts until every other caller has returned, so all of them overlap it
 	var first atomic.Bool
 	others := make(chan struct{})
@@ -664,6 +667,7 @@ func TestSingleflightThunderingHerdPromotion(t *testing.T) {
 }
 
 func TestTxRetryPolicyAndPanicRollback(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	// 1. Test IsRetryableTxError matrix directly
@@ -771,6 +775,7 @@ func TestTxRetryPolicyAndPanicRollback(t *testing.T) {
 // ============================================================================
 
 func TestPropertyEstimateOpBytesStrictUpperBound(t *testing.T) {
+	t.Parallel()
 	rng := rand.New(rand.NewPCG(0x123456789abcdef0, 0xfedcba9876543210))
 	dialects := []Dialect{DialectQuestion, DialectDollar}
 
@@ -952,8 +957,12 @@ func TestPropertyEstimateOpBytesStrictUpperBound(t *testing.T) {
 			t.Fatalf("iter %d: check %q args %v", iter, ops[0].CheckSQL, ops[0].Args)
 		}
 	}
+}
 
-	// Verify Law 1: BuildComposedSQL allocates at most 1 heap object (the returned string)
+// Law 1: BuildComposedSQL allocates at most 1 heap object (the returned string).
+//
+//sqlgen:serial testing.AllocsPerRun counts the allocations of the whole process (and panics in a parallel test)
+func TestBuildComposedSQLAllocatesOnlyItsString(t *testing.T) {
 	sampleDesc := &QueryDescriptor{
 		StmtID:    1,
 		StmtVerb:  VerbSelect,
@@ -974,6 +983,7 @@ func TestPropertyEstimateOpBytesStrictUpperBound(t *testing.T) {
 }
 
 func TestPlanBatchChunkFitsOneStatement(t *testing.T) {
+	t.Parallel()
 	for _, c := range []*StmtCache{nil, NewStmtCache(withPromoteThreshold(2))} {
 		for _, n := range []int{1, 2, 3, 5, 7, 100, 257, 1400, 5000} {
 			// Cold, then recurring (and promoted): always exactly n when it fits.
@@ -1016,6 +1026,7 @@ func TestPlanBatchChunkFitsOneStatement(t *testing.T) {
 }
 
 func TestPropertyBatchChunkDecompositionConservation(t *testing.T) {
+	t.Parallel()
 	rng := rand.New(rand.NewPCG(0xabcdef0123456789, 0x9876543210fedcba))
 
 	for trial := 0; trial < 200; trial++ {
@@ -1361,6 +1372,7 @@ func openTestDB(t testing.TB) *sql.DB {
 }
 
 func TestVariantKeyAndSubqueryShape(t *testing.T) {
+	t.Parallel()
 	kExact := MakeVariantKey(12, 0x0F, 0x03, 0x100, 5, 10)
 	if !kExact.IsExact() {
 		t.Fatalf("expected exact VariantKey, got %v", kExact)
@@ -1498,6 +1510,7 @@ func TestExpandOrderAndSeekAndHelpers(t *testing.T) {
 	}
 }
 
+//sqlgen:serial reads a buffer it returned to the process-wide pool, and testing.AllocsPerRun counts the allocations of the whole process
 func TestArgAndIndexPoolsAndZeroAllocHotPaths(t *testing.T) {
 	buf := acquireArgs()
 	*buf = append(*buf, "secret_1", "secret_2")
@@ -1552,6 +1565,7 @@ func TestArgAndIndexPoolsAndZeroAllocHotPaths(t *testing.T) {
 }
 
 func TestWTinyLFUScanFloodResistance(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	const (
 		maxPartial      = 128
@@ -2692,6 +2706,7 @@ func blockingPrepareHook(match string) (hook func(string), entered <-chan struct
 }
 
 func TestPromotionEntryRecycledDuringPrepare(t *testing.T) {
+	t.Parallel()
 	cfg := &mockDriverConfig{}
 	hook, entered, release := blockingPrepareHook("UPDATE a ")
 	cfg.prepareHook = hook
@@ -2761,6 +2776,7 @@ func TestPromotionEntryRecycledDuringPrepare(t *testing.T) {
 }
 
 func TestPromotionCacheClosedDuringPrepare(t *testing.T) {
+	t.Parallel()
 	cfg := &mockDriverConfig{}
 	hook, entered, release := blockingPrepareHook("UPDATE a ")
 	cfg.prepareHook = hook
@@ -2790,6 +2806,7 @@ func TestPromotionCacheClosedDuringPrepare(t *testing.T) {
 }
 
 func TestPromotionPrepareFailureDoesNotWedgeEntry(t *testing.T) {
+	t.Parallel()
 	cfg := &mockDriverConfig{}
 	db := newMockDB(t, cfg)
 	cache := NewStmtCache(WithMaxPreparedStmts(64), WithMaxSQLVariants(16), withPromoteThreshold(1))
@@ -2827,6 +2844,7 @@ func TestPromotionPrepareFailureDoesNotWedgeEntry(t *testing.T) {
 // a prepared statement never runs another variant's SQL, no handle leaks, and the shard lists stay
 // consistent. Run with -race.
 func TestStmtCacheConcurrentAdversarialStress(t *testing.T) {
+	t.Parallel()
 	const variants = 96
 	for _, tc := range []struct {
 		name      string
@@ -2839,6 +2857,7 @@ func TestStmtCacheConcurrentAdversarialStress(t *testing.T) {
 		{"threshold1/roomy", 1, 64, 256},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			cfg := &mockDriverConfig{prepareDelay: 200 * time.Microsecond}
 			var crossTalk atomic.Int64
 			cfg.stmtExecHook = func(query string, args []driver.NamedValue) {
@@ -2911,6 +2930,7 @@ func renderPipelineOp(t *testing.T, dialect Dialect, desc *QueryDescriptor, in R
 var runtimeGuardRe = regexp.MustCompile(`\('sqlgen:(assert|abort):' \|\| (COUNT\(\*\)|\(SELECT COUNT\(\*\)\))::text\)::int`)
 
 func TestPipelineSQLOverflowGuardIsNotConstantFoldable(t *testing.T) {
+	t.Parallel()
 	upd := &QueryDescriptor{StmtVerb: VerbUpdate, Segments: []string{"UPDATE t SET v = ", " WHERE id = ", ""}, Slots: []Slot{{Kind: SlotScalar}, {Kind: SlotScalar}}}
 	gates := []BranchGate{{CondID: 1, WantTrue: true}}
 	for name, got := range map[string]string{
@@ -2932,6 +2952,7 @@ func TestPipelineSQLOverflowGuardIsNotConstantFoldable(t *testing.T) {
 }
 
 func TestPipelineSQLSideEffectCTEsCannotBePruned(t *testing.T) {
+	t.Parallel()
 	sel := &QueryDescriptor{StmtVerb: VerbSelect, Segments: []string{"SELECT id FROM t WHERE id = ", ""}, Slots: []Slot{{Kind: SlotScalar}}}
 	cond := &PipelineCond{kind: CondRowsGt, threshold: 0}
 	got := renderPipelineOp(t, DialectDollar, sel, RenderInput{}, OpDecorators{AssertRows: 1, ProduceCond: cond, CondID: 3})
@@ -2951,6 +2972,7 @@ func TestPipelineSQLSideEffectCTEsCannotBePruned(t *testing.T) {
 // estimateOpBytes must be a strict upper bound for every decorated pipeline-op shape, or the renderer
 // would reallocate its single strings.Builder mid-render (a spec violation).
 func TestEstimateOpBytesCoversEveryPipelineOpShape(t *testing.T) {
+	t.Parallel()
 	sel := &QueryDescriptor{StmtVerb: VerbSelect, Segments: []string{"SELECT id ", "FROM t WHERE id = ", ""}, Slots: []Slot{{Kind: SlotColPreds}, {Kind: SlotScalar}}}
 	upd := &QueryDescriptor{StmtVerb: VerbUpdate, Segments: []string{"UPDATE t SET v = ", ""}, Slots: []Slot{{Kind: SlotScalar}}}
 	updRet := &QueryDescriptor{StmtVerb: VerbUpdate, HasReturning: true, Segments: []string{"UPDATE t SET v = ", " RETURNING id", ""}, Slots: []Slot{{Kind: SlotScalar}, {Kind: SlotColPreds}}}
@@ -2999,6 +3021,7 @@ func (e codedErr) Code() int        { return e.code }
 
 // Wrapped driver errors must be classified by their structured code, not only by message text.
 func TestIsRetryableTxErrorSeesThroughWrapping(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		err  error
 		want bool
@@ -3029,6 +3052,7 @@ func TestIsRetryableTxErrorSeesThroughWrapping(t *testing.T) {
 // A database opened through WrapConnector over a driver that is NOT a wire.Pipeliner must fall back to
 // the sequential path for a standalone Pipeline.Flush instead of surfacing driver.ErrSkip.
 func TestStandalonePipelineFlushOnWrappedNonWireDriverFallsBack(t *testing.T) {
+	t.Parallel()
 	cfg := &mockDriverConfig{}
 	db := sql.OpenDB(WrapConnector(&mockConnector{cfg: cfg}))
 	t.Cleanup(func() { _ = db.Close() })
@@ -3058,6 +3082,7 @@ func TestStandalonePipelineFlushOnWrappedNonWireDriverFallsBack(t *testing.T) {
 
 // The message-text fallback must not mistake data values or unrelated numbers for transient-error codes.
 func TestIsRetryableTxErrorTextFallbackIgnoresDataValues(t *testing.T) {
+	t.Parallel()
 	for _, msg := range []string{
 		"Error 1062 (23000): Duplicate entry '40001' for key 'PRIMARY'",
 		"ERROR: duplicate key value violates unique constraint \"t_pkey\" (SQLSTATE 23505): Key (id)=(140001) already exists",
@@ -3094,6 +3119,7 @@ func (e sqlStateErr) SQLState() string { return e.state }
 // every other failure of the statement, a genuine integer overflow of the caller's own operation
 // included (it must surface as the real database error, as on the sequential path), passes unchanged.
 func TestTranslateWireErrorOnlyTranslatesTheGuardMarkers(t *testing.T) {
+	t.Parallel()
 	assertOp := func() *PipelineOp { return &PipelineOp{Decorators: OpDecorators{AssertRows: 1}} }
 	abortErr := errors.New("custom abort")
 	abortOp := func() *PipelineOp {
@@ -3138,6 +3164,7 @@ func TestTranslateWireErrorOnlyTranslatesTheGuardMarkers(t *testing.T) {
 // Descriptors of independently generated packages can share a statement name, ordinal and dynamic shape:
 // their ids, and so their shape tags and cache keys, still differ.
 func TestRegisterDescriptorIdentity(t *testing.T) {
+	t.Parallel()
 	a := RegisterDescriptor(EngineSQLite, &QueryDescriptor{Name: "Pick"})
 	b := RegisterDescriptor(EngineSQLite, &QueryDescriptor{Name: "Pick"})
 	if a.StmtID == 0 || b.StmtID == 0 || a.StmtID == b.StmtID {
@@ -3178,6 +3205,7 @@ func TestRegisterDescriptorIdentity(t *testing.T) {
 // A Query is made only by NewQuery, which derives its tag from its statement and shape: no field can be
 // set or changed afterwards, so a Query cannot carry another query's cache identity.
 func TestQueryHasNoExportedFields(t *testing.T) {
+	t.Parallel()
 	typ := reflect.TypeFor[Query]()
 	for i := range typ.NumField() {
 		if f := typ.Field(i); f.IsExported() {
@@ -3187,6 +3215,7 @@ func TestQueryHasNoExportedFields(t *testing.T) {
 }
 
 func TestDescriptorIDBudget(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		id                 uint32
 		exactTag, exactKey bool
@@ -3219,6 +3248,7 @@ func TestQueryAppendArgsRejectsAnotherEngine(t *testing.T) {
 }
 
 func TestPipelineRejectsAnOperationOfAnotherEngine(t *testing.T) {
+	t.Parallel()
 	d := RegisterDescriptor(EngineSQLite, &QueryDescriptor{Name: "Touch", StmtVerb: VerbUpdate, Segments: []string{"UPDATE t SET a = 1"}})
 	ok := NewPipeline(context.Background(), nil, nil, nil, false, EngineSQLite)
 	ok.QueueExec(d.StmtID, d, RenderInput{}, MakeVariantKey(d.StmtID, 0, 0, 0), nil, nil, nil)

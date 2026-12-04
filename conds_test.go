@@ -31,6 +31,7 @@ FROM accounts
 WHERE org_id = :org_id:int64 AND id = :account_id:int64`
 
 func TestCondsGenerate(t *testing.T) {
+	t.Parallel()
 	conds := `
 - name: Frozen
   doc: The account is frozen.
@@ -49,6 +50,7 @@ func TestCondsGenerate(t *testing.T) {
   sql: updated_at >= :since:time.Time AND note IS DISTINCT FROM :note:*string`
 	for _, dialect := range []string{"postgres", "cockroachdb", "mysql", "mariadb", "sqlite"} {
 		t.Run(dialect, func(t *testing.T) {
+			t.Parallel()
 			src, err := sqlgen.GenerateFromYAML([]byte(condsYAML(dialect, accountSQL, conds)))
 			if err != nil {
 				t.Fatal(err)
@@ -81,6 +83,7 @@ func TestCondsGenerate(t *testing.T) {
 }
 
 func TestCondsManyAndScalarStatements(t *testing.T) {
+	t.Parallel()
 	const y = `package: cdb
 out: cdb_gen.go
 dialect: sqlite
@@ -116,6 +119,7 @@ statements:
 }
 
 func TestCondsErrors(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name, dialect, stmt, conds, want string
 	}{
@@ -178,6 +182,7 @@ func TestCondsErrors(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			_, err := sqlgen.GenerateFromYAML([]byte(condsYAML(c.dialect, c.stmt, c.conds)))
 			if err == nil {
 				t.Fatalf("expected an error containing %q", c.want)
@@ -193,6 +198,7 @@ func TestCondsErrors(t *testing.T) {
 }
 
 func TestCondsOnStatementsWithoutAColumnList(t *testing.T) {
+	t.Parallel()
 	cases := []struct{ name, stmt, kind, want string }{
 		{"exec", "UPDATE accounts SET status = :s:string WHERE id = :id:int64", "exec", "need kind"},
 		{"subquery", "SELECT id FROM accounts WHERE org_id = :o:int64", "subquery", "need kind"},
@@ -201,6 +207,7 @@ func TestCondsOnStatementsWithoutAColumnList(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			y := "package: cdb\nout: cdb_gen.go\ndialect: sqlite\nstatements:\n  - name: S\n    kind: " + c.kind + "\n    sql: " + c.stmt + "\n    conds:\n      - name: A\n        sql: id > 0\n"
 			_, err := sqlgen.GenerateFromYAML([]byte(y))
 			if err == nil || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), "statement S") {
@@ -211,6 +218,7 @@ func TestCondsOnStatementsWithoutAColumnList(t *testing.T) {
 }
 
 func TestCondsNameCollisions(t *testing.T) {
+	t.Parallel()
 	const y = `package: cdb
 out: cdb_gen.go
 dialect: sqlite
@@ -231,6 +239,7 @@ statements:
 
 // A parameter of a condition that is spelled like a name the generated method uses is renamed, not a compile error.
 func TestCondsParameterNamesDoNotShadow(t *testing.T) {
+	t.Parallel()
 	const conds = `
 - name: A
   sql: balance_cents >= :fut:int64 AND id <> :descGetAccount:int64 AND org_id <> :runtime:int64`
@@ -243,6 +252,7 @@ func TestCondsParameterNamesDoNotShadow(t *testing.T) {
 
 // A configuration error names the file, the statement and the cond.
 func TestCondsErrorsNameTheFile(t *testing.T) {
+	t.Parallel()
 	cfg := filepath.Join(t.TempDir(), "ledger.yaml")
 	y := condsYAML("sqlite", accountSQL, "- name: Bad\n  sql: org_id = :org_id")
 	if err := os.WriteFile(cfg, []byte(y), 0o600); err != nil {
@@ -262,6 +272,7 @@ func TestCondsErrorsNameTheFile(t *testing.T) {
 // The checks of a condition's text read SQL, not the names and types of its parameters, its string
 // literals or its qualified and quoted identifiers. One configuration per dialect holds the accepted texts.
 func TestCondsAcceptedText(t *testing.T) {
+	t.Parallel()
 	const aliased = `
 SELECT a.status AS status, MAX(a.currency) AS active, a.balance_cents AS amount, a.id:int64
 FROM accounts a

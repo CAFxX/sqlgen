@@ -13,6 +13,7 @@ import (
 // mask in the SelectCols field, a positional one takes the column constants as a trailing variadic argument
 // (no argument: every column). These tests run the positional form against SQLite.
 func TestPositionalSelectColsProjectsColumns(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	_, q := setupE2EDB(t)
 	q = q.WithPrepared(true) // exercises the fast slot of the statement, which a projected call must not reuse
@@ -86,6 +87,8 @@ func TestPositionalSelectColsProjectsColumns(t *testing.T) {
 }
 
 // The trailing variadic must not allocate: the empty call and the projected call cost the same.
+//
+//sqlgen:serial testing.AllocsPerRun counts the allocations of the whole process (and panics in a parallel test)
 func TestPositionalSelectColsAddsNoAllocation(t *testing.T) {
 	ctx := context.Background()
 	_, q := setupE2EDB(t)

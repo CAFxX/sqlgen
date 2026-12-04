@@ -24,6 +24,7 @@ func scopeExec(cache *StmtCache, db *sql.DB, tc *TxStmtCache, engine Engine) err
 // What the attempt's own database calls return may ask for a retry, whatever its form; the same value coming
 // from the application may not.
 func TestRetryNeedsTheDatabase(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		err       error
 		statement int // attempts when the scope's statement returns it
@@ -40,6 +41,7 @@ func TestRetryNeedsTheDatabase(t *testing.T) {
 		"scan error": {errors.New(`sql: Scan error on column index 0: converting "deadlock detected"`), 1, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			cfg := &mockDriverConfig{failExec: tc.err}
 			db, cache := newWireTxDB(t, cfg)
 			ctx := context.Background()
@@ -67,6 +69,7 @@ func TestRetryNeedsTheDatabase(t *testing.T) {
 		})
 	}
 	t.Run("begin", func(t *testing.T) {
+		t.Parallel()
 		cfg := &mockDriverConfig{failBegin: io.ErrUnexpectedEOF}
 		db, cache := newWireTxDB(t, cfg)
 		err := RunTxWithRetry(context.Background(), db, nil, nil, scopeTestRetry, func(*TxStmtCache) error { return nil })
@@ -82,6 +85,7 @@ func TestRetryNeedsTheDatabase(t *testing.T) {
 
 // What aborts the transaction depends on the engine; after it nothing is sent and nothing is committed.
 func TestAbortingErrorsDoomTheScope(t *testing.T) {
+	t.Parallel()
 	deadlock := &mockError{msg: "opaque", errCode: 1213}
 	for name, tc := range map[string]struct {
 		engine Engine
@@ -102,6 +106,7 @@ func TestAbortingErrorsDoomTheScope(t *testing.T) {
 		"empty result is not a fault": {EnginePostgres, sql.ErrNoRows, false},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			cfg := &mockDriverConfig{failExec: tc.err, failQuery: errors.New("no variables here")}
 			db, cache := newWireTxDB(t, cfg)
 			attempts := 0
@@ -134,6 +139,7 @@ func TestAbortingErrorsDoomTheScope(t *testing.T) {
 
 // An error that surfaces while the rows are read dooms the scope like one the statement returned.
 func TestRowsErrorsAreObserved(t *testing.T) {
+	t.Parallel()
 	deadlock := &mockError{msg: "deadlock", sqlState: "40P01"}
 	for _, atClose := range []bool{false, true} {
 		cfg := &mockDriverConfig{rowsData: [][]driver.Value{{int64(1)}, {int64(2)}}}
@@ -167,6 +173,7 @@ func TestRowsErrorsAreObserved(t *testing.T) {
 // swallowed failure is retried exactly when a returned one would be; only the database's errors count as an
 // abort. A transaction the caller began is doomed by those only.
 func TestWirePipelineInScope(t *testing.T) {
+	t.Parallel()
 	serialization := &mockError{msg: "serialize", sqlState: "40001"}
 	assertion := &AssertionError{}
 	unique := &mockError{msg: "the application's", sqlState: "23505"}
@@ -186,6 +193,7 @@ func TestWirePipelineInScope(t *testing.T) {
 	} {
 		for _, managed := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s/managed %v", name, managed), func(t *testing.T) {
+				t.Parallel()
 				cfg := &mockDriverConfig{enableWire: true, wireHandler: tc.handler}
 				db, cache := newWireTxDB(t, cfg)
 				attempts := 0
@@ -238,6 +246,7 @@ func TestWirePipelineInScope(t *testing.T) {
 // Views made separately on one transaction share its scope, a view made after the others were closed still
 // refuses, and a scope that cannot be left never runs.
 func TestViewsOfOneTransactionShareItsFailure(t *testing.T) {
+	t.Parallel()
 	cfg := &mockDriverConfig{}
 	db, cache := newWireTxDB(t, cfg)
 	tx, err := db.BeginTx(context.Background(), nil)
@@ -272,6 +281,7 @@ func TestViewsOfOneTransactionShareItsFailure(t *testing.T) {
 
 // A joined scope that leaves through runtime.Goexit has failed too.
 func TestJoinedScopeThatDoesNotReturnDoomsTheTransaction(t *testing.T) {
+	t.Parallel()
 	cfg := &mockDriverConfig{}
 	db, _ := newWireTxDB(t, cfg)
 	err := RunTxWithRetry(context.Background(), db, nil, nil, nil, func(s *TxStmtCache) error {
@@ -291,6 +301,7 @@ func TestJoinedScopeThatDoesNotReturnDoomsTheTransaction(t *testing.T) {
 // A statement promoted to a prepared one is prepared on another connection of the pool: its failure is the
 // attempt's own, so a transient one is retried, and it says nothing about the transaction.
 func TestPrepareFailureOnThePoolIsRetriedAndAbortsNothing(t *testing.T) {
+	t.Parallel()
 	desc := &QueryDescriptor{StmtID: 7, StmtVerb: VerbUpdate, StaticSQL: wireTxTestDesc.StaticSQL, Segments: wireTxTestDesc.Segments, engine: EnginePostgres}
 	key := MakeVariantKey(7, 0, 0, 0)
 	ctx := context.Background()
@@ -324,6 +335,7 @@ func TestPrepareFailureOnThePoolIsRetriedAndAbortsNothing(t *testing.T) {
 	} {
 		for cause, fault := range map[string]error{"lost connection": io.ErrUnexpectedEOF, "server error": &mockError{msg: "opaque", sqlState: "XX000"}} {
 			t.Run(name+"/"+cause, func(t *testing.T) {
+				t.Parallel()
 				cfg := &mockDriverConfig{}
 				db, cache := newWireTxDB(t, cfg)
 				failOnce := func() {
@@ -385,6 +397,7 @@ func TestPrepareFailureOnThePoolIsRetriedAndAbortsNothing(t *testing.T) {
 
 // The same error value seen twice is judged twice: what it did the first time says nothing about the second.
 func TestRepeatedErrorValueIsStillExamined(t *testing.T) {
+	t.Parallel()
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		t.Fatal(err)
@@ -407,6 +420,7 @@ func TestRepeatedErrorValueIsStillExamined(t *testing.T) {
 
 // Transactions that ended leave nothing behind in the registry of scopes.
 func TestScopeRegistryIsEmptiedWhenViewsClose(t *testing.T) {
+	t.Parallel()
 	cfg := &mockDriverConfig{}
 	db, _ := newWireTxDB(t, cfg)
 	var seen *sql.Tx
@@ -425,6 +439,7 @@ func TestScopeRegistryIsEmptiedWhenViewsClose(t *testing.T) {
 
 // SQLite is asked whether a failed statement took the transaction with it.
 func TestSQLiteIsAskedWhetherTheTransactionSurvived(t *testing.T) {
+	t.Parallel()
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		t.Fatal(err)
@@ -450,6 +465,7 @@ func TestSQLiteIsAskedWhetherTheTransactionSurvived(t *testing.T) {
 }
 
 func TestPanicInJoinedScopeIsTheCause(t *testing.T) {
+	t.Parallel()
 	for _, value := range []any{errors.New("boom"), "text"} {
 		db, _ := newWireTxDB(t, &mockDriverConfig{})
 		err := RunTxWithRetry(context.Background(), db, nil, nil, nil, func(s *TxStmtCache) error {
@@ -482,6 +498,7 @@ func (*fieldError) Error() string { return "field" }
 
 // Driver codes are found anywhere in an error tree, and read from the types of drivers the runtime does not import.
 func TestDriverCodes(t *testing.T) {
+	t.Parallel()
 	joined := errors.Join(errors.New("other"), fmt.Errorf("x: %w", numberedError(1213)))
 	if !transientDatabaseCode(joined) || mysqlErrorNumber(joined) != 1213 || transientDatabaseCode(errors.Join(errors.New("other"))) {
 		t.Error("a code inside errors.Join")

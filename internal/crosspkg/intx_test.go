@@ -22,6 +22,7 @@ func (transient) SQLState() string { return "40001" }
 // the whole callback in a new transaction (the first attempt's writes are gone, nothing is done twice), and an
 // InTx of the joining package neither starts a transaction nor retries.
 func TestPackagesShareOneRetriedInTx(t *testing.T) {
+	t.Parallel()
 	db := openDB(t)
 	qa, qb := a.New(db), b.New(db)
 	ctx := context.Background()
@@ -105,6 +106,7 @@ func TestPackagesShareOneRetriedInTx(t *testing.T) {
 
 // A view of a nil transaction has no connection to run on: it fails where the mistake is, not on first use.
 func TestWithTxOfNilTxPanics(t *testing.T) {
+	t.Parallel()
 	qa := a.New(openDB(t))
 	defer func() {
 		if r, _ := recover().(string); !strings.Contains(r, "nil *sql.Tx") {
@@ -117,6 +119,7 @@ func TestWithTxOfNilTxPanics(t *testing.T) {
 // Transaction options cannot change a transaction that is already running: InTx and PipelineTx on a joined view
 // refuse them (they would be ignored), and nothing runs.
 func TestJoinedViewsRefuseTxOptions(t *testing.T) {
+	t.Parallel()
 	db := openDB(t)
 	qa, qb := a.New(db), b.New(db)
 	ctx := context.Background()

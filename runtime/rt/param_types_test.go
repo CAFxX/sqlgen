@@ -89,6 +89,7 @@ func ptRows(n int, gated bool) PipelineOp {
 // A gated one-row INSERT is sent as INSERT ... SELECT, whose untyped values the server types by their
 // target columns, as in VALUES: no cast, no describe. Ungated, every INSERT is the plain statement.
 func TestGatedOneRowInsertIsTypedByTheServer(t *testing.T) {
+	t.Parallel()
 	d := &fakeDescriber{}
 	ops, err := ptRender(t, d, nil,
 		PipelineOp{Desc: ptSingleIns, Input: RenderInput{BranchGates: ptGates}, Args: []any{1, "a"}, Decorators: OpDecorators{AssertRows: -1}},
@@ -160,6 +161,7 @@ func TestGatedRowsAreCastToTheDescribedTypes(t *testing.T) {
 // without a describer, a failing or short description, a type the server did not name or did not describe.
 // Neither do the gated INSERTs whose gated form would not mean the plain statement.
 func TestGatedInsertDeclinesTheWirePath(t *testing.T) {
+	t.Parallel()
 	for name, d := range map[string]paramDescriber{
 		"no describer": nil,
 		"error":        &fakeDescriber{err: errors.New("boom")},
@@ -215,6 +217,7 @@ func TestForwardedValueIsCastToTheDescribedType(t *testing.T) {
 // A connection wrapped by WrapConnector forwards DescribeParams to the driver's connection, and says
 // driver.ErrSkip for one that cannot describe.
 func TestWrappedConnectionForwardsDescribeParams(t *testing.T) {
+	t.Parallel()
 	cfg := &mockDriverConfig{describe: &fakeDescriber{}}
 	w := &pipelineConnWrapper{Conn: &mockWireConn{mockConn: mockConn{cfg: cfg}}}
 	if got, err := w.DescribeParams(context.Background(), []string{"SELECT $1"}); err != nil || !slices.Equal(got[0], []string{"t1"}) {

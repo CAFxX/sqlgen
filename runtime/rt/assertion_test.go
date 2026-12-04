@@ -27,6 +27,7 @@ func assertTestDescs() (upd, sel *QueryDescriptor) {
 }
 
 func TestAssertionErrorNamesStatementAndCounts(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	db := openTestDB(t)
 	cache := NewStmtCache()
@@ -78,6 +79,7 @@ func TestAssertionErrorNamesStatementAndCounts(t *testing.T) {
 }
 
 func TestAssertionErrorFormatting(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		e    *AssertionError
 		want string
@@ -98,6 +100,7 @@ func TestAssertionErrorFormatting(t *testing.T) {
 }
 
 func TestTranslateWireErrorAssertionNamesStatementAndCarriesTheActualCount(t *testing.T) {
+	t.Parallel()
 	op := &PipelineOp{
 		opIdx:      4,
 		label:      "audit",
@@ -128,6 +131,7 @@ func TestTranslateWireErrorAssertionNamesStatementAndCarriesTheActualCount(t *te
 // A pipeline bound to a user-managed transaction reports a failed assertion but never rolls the
 // transaction back: earlier writes stay in it and the caller decides (Rollback or Commit).
 func TestUserManagedTxAssertionFailureDoesNotRollBack(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	db := openTestDB(t)
 	cache := NewStmtCache()
@@ -172,6 +176,7 @@ func TestUserManagedTxAssertionFailureDoesNotRollBack(t *testing.T) {
 // marker in an error message: its guard is a constant integer overflow, and only operations rendered for
 // that dialect recognise it. For the $N dialect the very same error is a genuine database error.
 func TestQuestionDialectGuardIsRecognisedAsOverflow(t *testing.T) {
+	t.Parallel()
 	upd := &QueryDescriptor{Name: "Upd", StmtVerb: VerbUpdate, Segments: []string{"UPDATE t SET v = ", ""}, Slots: []Slot{{Kind: SlotScalar}}}
 	abortErr := errors.New("stop")
 	mk := func() []PipelineOp {
@@ -206,6 +211,7 @@ func TestQuestionDialectGuardIsRecognisedAsOverflow(t *testing.T) {
 }
 
 func TestFutureLabelIsChainableOnEveryFuture(t *testing.T) {
+	t.Parallel()
 	op1, op2, op3 := &PipelineOp{}, &PipelineOp{}, &PipelineOp{}
 	e := &ExecFuture{op: op1}
 	r := &RowFuture[int]{op: op2}
@@ -223,6 +229,7 @@ func TestFutureLabelIsChainableOnEveryFuture(t *testing.T) {
 // single-round-trip paths do not deliver the earlier operations' results of a failed batch, and nothing
 // of it is committed).
 func TestFuturesOfAFailedPipelineReportTheError(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	db := openTestDB(t)
 	cache := NewStmtCache()

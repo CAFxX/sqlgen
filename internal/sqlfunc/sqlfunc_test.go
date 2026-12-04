@@ -8,6 +8,7 @@ import (
 // A name cannot be both an aggregate and known not to be one. (That the aggregate sets are complete is
 // checked against the engines' catalogs by verify's TestCheckUserAggregates.)
 func TestSetsAreDisjointAndLowerCase(t *testing.T) {
+	t.Parallel()
 	for _, d := range []string{"", "postgres", "cockroachdb", "mysql", "mariadb", "sqlite"} {
 		aggs, scalars := Aggregates(d), Scalars(d)
 		if !slices.IsSorted(aggs) || !slices.IsSorted(scalars) || !IsAggregate(d, "count") || !IsScalar(d, "coalesce") {

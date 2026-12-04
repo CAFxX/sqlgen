@@ -25,6 +25,7 @@ func (r *oneRow) Next(dest []driver.Value) error {
 }
 
 func TestRowsFromDriverRows(t *testing.T) {
+	t.Parallel()
 	rows, err := wire.RowsFromDriverRows(context.Background(), &oneRow{})
 	if err != nil {
 		t.Fatal(err)

@@ -8,6 +8,7 @@ import (
 // A sql: value whose YAML form loses or moves text is refused, wherever it sits (review 2026-12-03, design
 // P1-1): YAML reads it before sqlgen does.
 func TestYAMLSQLScalarsThatLoseText(t *testing.T) {
+	t.Parallel()
 	const head = "package: p\ndialect: mysql\nstatements:\n"
 	for _, c := range []struct{ name, stmts, err string }{
 		{"trailing comment", "  - name: D\n    kind: exec\n    sql: DELETE FROM t WHERE a = :a:int64 #AND id = :id:int64\n", `sqlgen: line 6: statement D: the sql: value (of "D") is followed by "#AND`},
@@ -31,6 +32,7 @@ func TestYAMLSQLScalarsThatLoseText(t *testing.T) {
 		{"non-ASCII text before a trailing comment", "  - {name: D, doc: \"caffè\", kind: exec, sql: DELETE FROM t WHERE a = :a:int64 # b\n    }\n", "is followed by"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			_, err := GenerateFromYAML([]byte(head + c.stmts))
 			if c.err == "" {
 				if err != nil {

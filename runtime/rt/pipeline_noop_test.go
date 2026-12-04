@@ -17,6 +17,7 @@ func noopTestDB(t *testing.T, cfg *mockDriverConfig) (*sql.DB, *StmtCache) {
 }
 
 func TestPipelineNoOpIsNotSentOnTheWire(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		cfg  *mockDriverConfig
@@ -25,6 +26,7 @@ func TestPipelineNoOpIsNotSentOnTheWire(t *testing.T) {
 		{"wirePipeliner", &mockDriverConfig{enableWire: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			var seen []int
 			handler := func(ops []PipelineOp) {
 				for i := range ops {
@@ -82,8 +84,10 @@ func TestPipelineNoOpIsNotSentOnTheWire(t *testing.T) {
 }
 
 func TestPipelineOnlyNoOpsSendNothing(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"standalone", "PipelineTx"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			cfg := &mockDriverConfig{enableWireTx: true}
 			cfg.wireTxHandler = func(context.Context, *sql.TxOptions, []PipelineOp) error {
 				t.Error("the wire pipeliner was called for a pipeline of no-ops")
@@ -123,6 +127,7 @@ func TestPipelineOnlyNoOpsSendNothing(t *testing.T) {
 }
 
 func TestPipelineNoOpSequentialSkipsSQL(t *testing.T) {
+	t.Parallel()
 	cfg := &mockDriverConfig{}
 	db, cache := noopTestDB(t, cfg)
 	p := NewPipeline(context.Background(), db, cache, nil, false, EnginePostgres)
@@ -145,6 +150,7 @@ func TestPipelineNoOpSequentialSkipsSQL(t *testing.T) {
 
 // A condition over a no-op reads zero rows; a no-op in an untaken branch is skipped like any operation.
 func TestPipelineNoOpConditionsAndBranches(t *testing.T) {
+	t.Parallel()
 	cfg := &mockDriverConfig{enableWireTx: true}
 	cfg.wireTxHandler = func(context.Context, *sql.TxOptions, []PipelineOp) error {
 		t.Error("a pipeline whose condition depends on a no-op must run sequentially")
@@ -177,6 +183,7 @@ func TestPipelineNoOpConditionsAndBranches(t *testing.T) {
 // round trip), a failing one fails the pipeline before anything is sent. Inside an If branch the assertion
 // applies only if the branch is taken, so the pipeline runs on the sequential path.
 func TestPipelineNoOpAssertion(t *testing.T) {
+	t.Parallel()
 	var wireOps []int
 	cfg := &mockDriverConfig{enableWireTx: true}
 	cfg.wireTxHandler = func(_ context.Context, _ *sql.TxOptions, ops []PipelineOp) error {
@@ -277,6 +284,7 @@ func TestPipelineNoOpAssertion(t *testing.T) {
 
 // Inside a user-managed transaction on a wire-capable connection the no-ops are filtered out as well.
 func TestPipelineNoOpInUserTx(t *testing.T) {
+	t.Parallel()
 	cfg := &mockDriverConfig{enableWire: true}
 	cfg.wireHandler = func(_ context.Context, ops []PipelineOp) error {
 		for i := range ops {

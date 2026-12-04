@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime/debug"
 
 	"github.com/CAFxX/sqlgen"
@@ -14,7 +15,7 @@ import (
 var exitFunc = os.Exit
 
 func main() {
-	exitFunc(run(os.Args[1:], os.Stdout, os.Stderr))
+	exitFunc(run(os.Args[1:], "", os.Stdout, os.Stderr))
 }
 
 // versionString reports the module version the binary was built from ("go install ...@v0.3.1"), or
@@ -26,7 +27,9 @@ func versionString(info *debug.BuildInfo) string {
 	return "sqlgen " + info.Main.Version
 }
 
-func run(args []string, stdout, stderr io.Writer) int {
+// run is the command: relative -config and -out paths are resolved against dir (empty: the working
+// directory of the process).
+func run(args []string, dir string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("sqlgen", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 
@@ -63,6 +66,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "sqlgen: -stdout and -check are mutually exclusive\n")
 		return 2
 	}
+
+	cfgPath, outPath = within(dir, cfgPath), within(dir, outPath)
 
 	if !toStdout && !checkMode {
 		if err := sqlgen.GenerateFromYAMLFile(cfgPath, outPath); err != nil {
@@ -107,6 +112,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	return 0
+}
+
+// within resolves a path given on the command line against dir.
+func within(dir, path string) string {
+	if dir == "" || path == "" || filepath.IsAbs(path) {
+		return path
+	}
+	return filepath.Join(dir, path)
 }
 
 // reportErr prints a library error, which says what it is about: "file:line: message" for the

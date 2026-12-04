@@ -119,8 +119,9 @@ Engines are named once everywhere (compose service, `ENGINES`/`SQLGEN_ENGINES`, 
 variables): `postgres15 postgres18 cockroach yugabyte mysql84 mysql97 mariadb1011 mariadb123 tidb`, plus the in-process
 `sqlite`. YugabyteDB needs about 4 GB of memory (the compose file caps it there).
 The per-engine fixtures (`integration/{pgq,myq,mdbq,fzpg,fzmy,fzsl}/sqlgen.yaml` and their Go adapters) are rendered from
-one template each by `make gen`; never edit them by hand. `SQLGEN_FUZZ_SCALE=<n>` grows every fuzz suite and
-`SQLGEN_FUZZ_SEED=<n>` replays one failing seed.
+one template each by `make gen`; never edit them by hand. `SQLGEN_FUZZ_SCALE=<n>` grows every fuzz suite. The seeded
+suites run with a fixed seed; `SQLGEN_FUZZ_SEED=<n>` chooses another, such as the one a failing nightly run
+(`make test-fuzz-sqlite-random`, `make test-integration-random`) printed.
 
 The real-engine suite lives in the nested module `integration/`, the pipeline drivers in `pgxwire/` (pgx) and
 `mysqlwire/` (go-sql-driver/mysql), and `sqlgen-verify` in `verify/` (all three drivers), so the main module depends only

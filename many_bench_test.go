@@ -90,6 +90,8 @@ func repeatComma(n int) []byte {
 // Pins the allocation budget of the generated read path: reading 50 rows through AppendTo over <Name>Seq into
 // a reused buffer costs about one allocation per row more than hand-written database/sql (425 vs 374 at the
 // time of writing), and the slice form only adds the result slice.
+//
+//sqlgen:serial testing.AllocsPerRun counts the allocations of the whole process (and panics in a parallel test)
 func TestManyCallAllocationBudget(t *testing.T) {
 	db, q := setupE2EDB(t)
 	ctx := context.Background()

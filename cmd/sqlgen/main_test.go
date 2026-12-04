@@ -16,6 +16,7 @@ func (errWriter) Write([]byte) (int, error) {
 	return 0, errors.New("write error")
 }
 
+//sqlgen:serial calls main, which reads the process-wide os.Args and exitFunc
 func TestMainFunc(t *testing.T) {
 	var gotCode int
 	oldExit := exitFunc
@@ -35,6 +36,7 @@ func TestMainFunc(t *testing.T) {
 }
 
 func TestRunCLI(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	validYAML := `package: demo
 out: demo_gen.go
@@ -51,7 +53,7 @@ statements:
 
 	// 1. -version
 	var stdout, stderr bytes.Buffer
-	if code := run([]string{"-version"}, &stdout, &stderr); code != 0 {
+	if code := run([]string{"-version"}, "", &stdout, &stderr); code != 0 {
 		t.Fatalf("-version code = %d, stderr = %s", code, stderr.String())
 	}
 	// Test binaries carry no module version, so the fallback is printed.
@@ -62,7 +64,7 @@ statements:
 	// 2. Invalid flag -> exit 2
 	stdout.Reset()
 	stderr.Reset()
-	if code := run([]string{"-unknown-flag"}, &stdout, &stderr); code != 2 {
+	if code := run([]string{"-unknown-flag"}, "", &stdout, &stderr); code != 2 {
 		t.Fatalf("expected code 2 for unknown flag, got %d", code)
 	}
 
@@ -70,7 +72,7 @@ statements:
 	for _, args := range [][]string{{"a.yaml"}, {"a.yaml", "b.yaml"}, {"-config", cfgFile, "b.yaml"}} {
 		stdout.Reset()
 		stderr.Reset()
-		if code := run(args, &stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), "-config") {
+		if code := run(args, "", &stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), "-config") {
 			t.Fatalf("run(%q): expected code 2 pointing at -config, got %d: %s", args, code, stderr.String())
 		}
 	}
@@ -78,21 +80,21 @@ statements:
 	// 5. -stdout and -check mutually exclusive -> exit 2
 	stdout.Reset()
 	stderr.Reset()
-	if code := run([]string{"-config", cfgFile, "-stdout", "-check"}, &stdout, &stderr); code != 2 {
+	if code := run([]string{"-config", cfgFile, "-stdout", "-check"}, "", &stdout, &stderr); code != 2 {
 		t.Fatalf("expected code 2 for -stdout and -check, got %d", code)
 	}
 
 	// 6. -check when output file doesn't exist yet -> exit 2
 	stdout.Reset()
 	stderr.Reset()
-	if code := run([]string{"-config", cfgFile, "-check"}, &stdout, &stderr); code != 2 {
+	if code := run([]string{"-config", cfgFile, "-check"}, "", &stdout, &stderr); code != 2 {
 		t.Fatalf("expected code 2 for missing output file in -check, got %d", code)
 	}
 
 	// 7. Generate -> exit 0
 	stdout.Reset()
 	stderr.Reset()
-	if code := run([]string{"-config", cfgFile}, &stdout, &stderr); code != 0 {
+	if code := run([]string{"-config", cfgFile}, "", &stdout, &stderr); code != 0 {
 		t.Fatalf("expected code 0 for generation, got %d: %s", code, stderr.String())
 	}
 	genPath := filepath.Join(tmpDir, "demo_gen.go")
@@ -103,7 +105,7 @@ statements:
 	// 8. -check when output matches -> exit 0
 	stdout.Reset()
 	stderr.Reset()
-	if code := run([]string{"-config", cfgFile, "-check"}, &stdout, &stderr); code != 0 {
+	if code := run([]string{"-config", cfgFile, "-check"}, "", &stdout, &stderr); code != 0 {
 		t.Fatalf("expected code 0 for matching -check, got %d: %s", code, stderr.String())
 	}
 
@@ -113,14 +115,14 @@ statements:
 	}
 	stdout.Reset()
 	stderr.Reset()
-	if code := run([]string{"-config", cfgFile, "-check"}, &stdout, &stderr); code != 2 {
+	if code := run([]string{"-config", cfgFile, "-check"}, "", &stdout, &stderr); code != 2 {
 		t.Fatalf("expected code 2 for drifted -check, got %d", code)
 	}
 
 	// 10. -stdout -> exit 0 and writes package demo
 	stdout.Reset()
 	stderr.Reset()
-	if code := run([]string{"-config", cfgFile, "-stdout"}, &stdout, &stderr); code != 0 {
+	if code := run([]string{"-config", cfgFile, "-stdout"}, "", &stdout, &stderr); code != 0 {
 		t.Fatalf("expected code 0 for -stdout, got %d: %s", code, stderr.String())
 	}
 	if !strings.Contains(stdout.String(), "package demo") {
@@ -129,7 +131,7 @@ statements:
 
 	// 11. -stdout write error -> exit 1
 	stderr.Reset()
-	if code := run([]string{"-config", cfgFile, "-stdout"}, errWriter{}, &stderr); code != 1 {
+	if code := run([]string{"-config", cfgFile, "-stdout"}, "", errWriter{}, &stderr); code != 1 {
 		t.Fatalf("expected code 1 for stdout write error, got %d", code)
 	}
 
@@ -137,7 +139,7 @@ statements:
 	customOut := filepath.Join(tmpDir, "custom_gen.go")
 	stdout.Reset()
 	stderr.Reset()
-	if code := run([]string{"-config", cfgFile, "-out", customOut}, &stdout, &stderr); code != 0 {
+	if code := run([]string{"-config", cfgFile, "-out", customOut}, "", &stdout, &stderr); code != 0 {
 		t.Fatalf("expected code 0 for -out override, got %d: %s", code, stderr.String())
 	}
 	if _, err := os.Stat(customOut); err != nil {
@@ -151,19 +153,19 @@ statements:
 	badOut := filepath.Join(tmpDir, "afile", "out.go")
 	stdout.Reset()
 	stderr.Reset()
-	if code := run([]string{"-config", cfgFile, "-out", badOut}, &stdout, &stderr); code != 1 {
+	if code := run([]string{"-config", cfgFile, "-out", badOut}, "", &stdout, &stderr); code != 1 {
 		t.Fatalf("expected code 1 for invalid -out path, got %d", code)
 	}
 
 	// 14. Missing config file (with default path & with -out) -> exit 1
 	stdout.Reset()
 	stderr.Reset()
-	if code := run([]string{"-config", filepath.Join(tmpDir, "missing.yaml")}, &stdout, &stderr); code != 1 {
+	if code := run([]string{"-config", filepath.Join(tmpDir, "missing.yaml")}, "", &stdout, &stderr); code != 1 {
 		t.Fatalf("expected code 1 for missing config, got %d", code)
 	}
 	stdout.Reset()
 	stderr.Reset()
-	if code := run([]string{"-config", filepath.Join(tmpDir, "missing.yaml"), "-stdout"}, &stdout, &stderr); code != 1 {
+	if code := run([]string{"-config", filepath.Join(tmpDir, "missing.yaml"), "-stdout"}, "", &stdout, &stderr); code != 1 {
 		t.Fatalf("expected code 1 for missing config with -stdout, got %d", code)
 	}
 
@@ -174,7 +176,7 @@ statements:
 	}
 	stdout.Reset()
 	stderr.Reset()
-	if code := run([]string{"-config", badYAMLFile, "-stdout"}, &stdout, &stderr); code != 1 {
+	if code := run([]string{"-config", badYAMLFile, "-stdout"}, "", &stdout, &stderr); code != 1 {
 		t.Fatalf("expected code 1 for invalid YAML, got %d", code)
 	}
 
@@ -192,7 +194,7 @@ statements:
 	}
 	stdout.Reset()
 	stderr.Reset()
-	if code := run([]string{"-config", badSQLFile, "-check"}, &stdout, &stderr); code != 1 {
+	if code := run([]string{"-config", badSQLFile, "-check"}, "", &stdout, &stderr); code != 1 {
 		t.Fatalf("expected code 1 for invalid SQL in -check, got %d", code)
 	}
 
@@ -207,27 +209,35 @@ statements:
 	if err := os.WriteFile(cfgFile, []byte(noOutYAML), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	wd, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chdir(tmpDir); err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = os.Chdir(wd) }()
 	stdout.Reset()
 	stderr.Reset()
-	if code := run(nil, &stdout, &stderr); code != 0 {
+	if code := run(nil, tmpDir, &stdout, &stderr); code != 0 {
 		t.Fatalf("expected code 0 for default sqlgen.yaml in cwd, got %d: %s", code, stderr.String())
 	}
 	stdout.Reset()
 	stderr.Reset()
-	if code := run([]string{"-check"}, &stdout, &stderr); code != 0 {
+	if code := run([]string{"-check"}, tmpDir, &stdout, &stderr); code != 0 {
 		t.Fatalf("expected code 0 for -check with default sqlgen_gen.go, got %d: %s", code, stderr.String())
+	}
+
+	// 18. A relative -out is resolved like -config; an absolute one is taken as it is.
+	for _, out := range []string{"relative.go", filepath.Join(t.TempDir(), "absolute.go")} {
+		stdout.Reset()
+		stderr.Reset()
+		if code := run([]string{"-out", out}, tmpDir, &stdout, &stderr); code != 0 {
+			t.Fatalf("-out %s: code %d: %s", out, code, stderr.String())
+		}
+		if !filepath.IsAbs(out) {
+			out = filepath.Join(tmpDir, out)
+		}
+		if _, err := os.Stat(out); err != nil {
+			t.Fatalf("-out: %v", err)
+		}
 	}
 }
 
 func TestVersionString(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		info *debug.BuildInfo
@@ -248,6 +258,7 @@ func TestVersionString(t *testing.T) {
 // Diagnostics from the library say what they are about; the CLI prints them as they are: "file:line:" for
 // the configuration, in every mode.
 func TestRunCLIDiagnosticsHaveASinglePrefix(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	write := func(name, body string) string {
 		p := filepath.Join(dir, name)
@@ -270,7 +281,7 @@ func TestRunCLIDiagnosticsHaveASinglePrefix(t *testing.T) {
 			}
 			var stdout, stderr bytes.Buffer
 			args := append([]string{"-config", write("c.yaml", tc.yaml)}, mode...)
-			if code := run(args, &stdout, &stderr); code == 0 {
+			if code := run(args, "", &stdout, &stderr); code == 0 {
 				t.Fatalf("%s %v: want failure", tc.name, mode)
 			}
 			want := filepath.Join(dir, "c.yaml") + tc.want
@@ -281,7 +292,7 @@ func TestRunCLIDiagnosticsHaveASinglePrefix(t *testing.T) {
 	}
 	// Missing config file: the CLI's own message, one prefix.
 	var stderr bytes.Buffer
-	if code := run([]string{"-config", filepath.Join(dir, "missing.yaml")}, &bytes.Buffer{}, &stderr); code == 0 || strings.Contains(stderr.String(), "sqlgen: sqlgen:") {
+	if code := run([]string{"-config", filepath.Join(dir, "missing.yaml")}, "", &bytes.Buffer{}, &stderr); code == 0 || strings.Contains(stderr.String(), "sqlgen: sqlgen:") {
 		t.Errorf("missing file: code=%d stderr=%q", code, stderr.String())
 	}
 }

@@ -13,6 +13,7 @@ func parseSQL(sqlText string) (*compiledStmt, error) {
 }
 
 func TestParseSQLValidAndInvalid(t *testing.T) {
+	t.Parallel()
 	if cs, err := parseSQL("SELECT id:int64 FROM users WHERE id = :ID:int64"); err != nil || len(cs.Root.Segments) == 0 {
 		t.Fatalf("parseSQL failed: %v", err)
 	}

@@ -14,6 +14,7 @@ import (
 // naming every column is the default projection. Queued upserts with an empty list are no-ops and an
 // unsorted list is sorted for the wire.
 func TestPositionalProjectionAndQueuedUpserts(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {

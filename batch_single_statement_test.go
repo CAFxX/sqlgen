@@ -132,6 +132,7 @@ func setupTraceDB(t *testing.T, opts ...runtime.CacheOption) (*Queries, *trace) 
 }
 
 func TestBatchUnderTheLimitIsOneStatementWithoutTransaction(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	q, tr := setupTraceDB(t) // default promote threshold: sizes get promoted from the second call on
 
@@ -191,6 +192,7 @@ func TestBatchUnderTheLimitIsOneStatementWithoutTransaction(t *testing.T) {
 }
 
 func TestBatchOverTheLimitChunksInOneTransaction(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	// 40 parameters / 4 columns = 10 rows per statement for InsertQuadBatch.
 	q, tr := setupTraceDB(t, runtime.WithMaxBatchParams(40))
@@ -238,6 +240,7 @@ func TestBatchOverTheLimitChunksInOneTransaction(t *testing.T) {
 // (once to decide on the implicit transaction, once in the iterator it collects), so a one-off size was promoted
 // and prepared by its first and only call.
 func TestBatchOneOffSizeIsNotPrepared(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	q, tr := setupTraceDB(t)
 	const n = 37
@@ -277,6 +280,7 @@ func TestBatchOneOffSizeIsNotPrepared(t *testing.T) {
 // sending anything; under it, it runs as one statement with the exact result. Chunking such a statement used
 // to return duplicate partial groups and per-chunk LIMITs.
 func TestNonDecomposableStatementIsNeverChunked(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	small, trs := setupTraceDB(t, runtime.WithMaxBatchParams(10)) // 10 single-column items per statement
 	ids := make([]int64, 30)
@@ -346,6 +350,7 @@ func TestNonDecomposableStatementIsNeverChunked(t *testing.T) {
 // anything is sent, instead of reaching the database and failing there ("too many SQL variables"). Every
 // future of the pipeline reports the error.
 func TestPipelineOperationOverTheLimitFailsBeforeSending(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	// The limit is the wire's (32766 placeholders on SQLite), not the WithMaxBatchParams chunk size.
 	small, trs := setupTraceDB(t, runtime.WithMaxBatchParams(10))
@@ -397,6 +402,7 @@ func TestPipelineOperationOverTheLimitFailsBeforeSending(t *testing.T) {
 // from an iterator in pooled chunks, each run through the chunked method, so an arbitrarily long id source
 // needs O(1) memory. Empty and nil sources fail like an empty IN list.
 func TestOneDimensionalSliceStream(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	q, trs := setupTraceDB(t, runtime.WithMaxBatchParams(4)) // 1 scalar + 3 ids per statement
 	ids := make([]int64, 10)

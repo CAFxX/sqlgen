@@ -11,6 +11,7 @@ import (
 // exactly like the statement's own ORDER BY, or are absent (the wire path then runs the statement
 // sequentially whenever it would wrap it).
 func TestSortKeys(t *testing.T) {
+	t.Parallel()
 	none := []string(nil)
 	l := func(s ...string) []string { return s }
 	cases := []struct {

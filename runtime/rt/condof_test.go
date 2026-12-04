@@ -11,6 +11,7 @@ import (
 // CondOf adds the same column as WhereCol, without a second reading of the text (the generator matched the
 // placeholders): the renderers cannot tell the two apart.
 func TestCondOfRendersLikeWhereCol(t *testing.T) {
+	t.Parallel()
 	for _, dialect := range []Dialect{DialectDollar, DialectQuestion} {
 		pa, _, ga, _ := compoundFixture(t)
 		pb, _, gb, _ := compoundFixture(t)
@@ -41,6 +42,7 @@ func TestCondOfRendersLikeWhereCol(t *testing.T) {
 // A condition declared on one statement, applied to the future of another, fails the build and names both
 // statements; the future is still usable (nothing was recorded on it).
 func TestCondOfOfAnotherStatementFailsTheBuild(t *testing.T) {
+	t.Parallel()
 	p, _, g, _ := compoundFixture(t)
 	other := &QueryDescriptor{Name: "Other", Package: "pkgb"}
 	g.op.Desc.Name, g.op.Desc.Package = "GetThing", "pkga"
@@ -70,6 +72,7 @@ func TestCondOfOfAnotherStatementFailsTheBuild(t *testing.T) {
 // A nil future yields the zero-valued leaf condition (false), and a statement without a
 // place for the column still fails the build.
 func TestCondOfNilAndNoSlot(t *testing.T) {
+	t.Parallel()
 	var rf *RowFuture[int64]
 	if c := rf.CondOf(nil, "id = 1"); c.kind != CondColPred || c.op != nil {
 		t.Fatalf("nil row future: %+v", c)
@@ -83,6 +86,7 @@ func TestCondOfNilAndNoSlot(t *testing.T) {
 // The renderer places a value at each marker of a condition and nowhere else, and a predicate whose markers
 // do not match its arguments fails the render instead of shifting them.
 func TestCondOfMarkers(t *testing.T) {
+	t.Parallel()
 	for _, dialect := range []Dialect{DialectDollar, DialectQuestion} {
 		for _, c := range []struct {
 			pred string
@@ -110,6 +114,7 @@ func TestCondOfMarkers(t *testing.T) {
 // An empty multi-row call queues nothing, but its future is still the statement's: a condition of another
 // statement is refused whatever the collection held, and one of its own is false.
 func TestCondOfOnANoOpFutureOfAnotherStatement(t *testing.T) {
+	t.Parallel()
 	own := &QueryDescriptor{Name: "InsertThings", Package: "pkga"}
 	other := &QueryDescriptor{Name: "ListThings", Package: "pkga"}
 	p := NewPipeline(context.Background(), nil, nil, nil, true, EnginePostgres)

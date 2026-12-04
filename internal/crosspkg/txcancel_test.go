@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"fmt"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -13,46 +15,56 @@ import (
 	"modernc.org/sqlite"
 )
 
-// cancelRunning is what the SQL function cancel_running calls: it cancels the context of the statement that is
-// executing it, so the interrupt arrives mid-statement without any timing.
-var cancelRunning atomic.Pointer[context.CancelFunc]
+// cancels holds, for each slow database, the cancel of the context of the statement about to run in it. The
+// SQL function cancel_running(n) calls the one of database n, so the interrupt arrives in the middle of the
+// statement that is executing it, without any timing.
+var (
+	cancels  sync.Map // int64 -> context.CancelFunc
+	slowDBID atomic.Int64
+)
 
 func init() {
-	sqlite.MustRegisterScalarFunction("cancel_running", 0, func(*sqlite.FunctionContext, []driver.Value) (driver.Value, error) {
-		(*cancelRunning.Load())()
+	sqlite.MustRegisterScalarFunction("cancel_running", 1, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		cancel, ok := cancels.Load(args[0])
+		if !ok {
+			return nil, fmt.Errorf("no statement to cancel in database %v", args[0])
+		}
+		cancel.(context.CancelFunc)()
 		return int64(0), nil
 	})
 }
 
 // slowDB returns a database in which naming an item "slow" cancels the statement and then runs until the
-// interrupt arrives (the LIMIT only bounds a broken run).
-func slowDB(t *testing.T) *sql.DB {
+// interrupt arrives (the LIMIT only bounds a broken run), and cancelledByItself, which derives the context
+// that such a statement cancels.
+func slowDB(t *testing.T) (db *sql.DB, cancelledByItself func(context.Context) context.Context) {
 	t.Helper()
-	db := openDB(t)
-	if _, err := db.Exec(`CREATE TRIGGER slow BEFORE UPDATE ON items WHEN new.name = 'slow' BEGIN
-		SELECT cancel_running();
+	db = openDB(t)
+	id := slowDBID.Add(1)
+	if _, err := db.Exec(fmt.Sprintf(`CREATE TRIGGER slow BEFORE UPDATE ON items WHEN new.name = 'slow' BEGIN
+		SELECT cancel_running(%d);
 		SELECT (WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c LIMIT 100000000) SELECT count(*) FROM c);
-	END`); err != nil {
+	END`, id)); err != nil {
 		t.Fatal(err)
 	}
-	return db
-}
-
-func cancelledByItself(ctx context.Context) context.Context {
-	cctx, cancel := context.WithCancel(ctx)
-	cancelRunning.Store(&cancel)
-	return cctx
+	return db, func(ctx context.Context) context.Context {
+		cctx, cancel := context.WithCancel(ctx)
+		t.Cleanup(cancel)
+		cancels.Store(id, cancel)
+		return cctx
+	}
 }
 
 // SQLite rolls the whole transaction back when it interrupts a write, and the driver reports the context's
 // error: nothing may run in autocommit afterwards.
 func TestCancelledSQLiteWriteDoomsTheTransaction(t *testing.T) {
-	statement := func(ctx context.Context, q *a.Queries) error {
-		_, err := q.Touch(cancelledByItself(ctx), "slow", 2)
+	t.Parallel()
+	statement := func(cctx context.Context, q *a.Queries) error {
+		_, err := q.Touch(cctx, "slow", 2)
 		return err
 	}
-	pipeline := func(ctx context.Context, q *a.Queries) error {
-		p := q.Pipeline(cancelledByItself(ctx))
+	pipeline := func(cctx context.Context, q *a.Queries) error {
+		p := q.Pipeline(cctx)
 		p.Touch("slow", 2)
 		return p.Flush()
 	}
@@ -66,7 +78,8 @@ func TestCancelledSQLiteWriteDoomsTheTransaction(t *testing.T) {
 		"user transaction, piped": {true, pipeline},
 	} {
 		t.Run(name, func(t *testing.T) {
-			db := slowDB(t)
+			t.Parallel()
+			db, cancelledByItself := slowDB(t)
 			q := a.New(db)
 			ctx := context.Background()
 			var first, later error
@@ -76,7 +89,7 @@ func TestCancelledSQLiteWriteDoomsTheTransaction(t *testing.T) {
 				if _, err := o.Touch(ctx, "before", 1); err != nil {
 					return err
 				}
-				first = tc.cancel(ctx, o) // swallowed
+				first = tc.cancel(cancelledByItself(ctx), o) // swallowed
 				_, later = o.Touch(ctx, "after", 3)
 				return nil
 			}
@@ -108,6 +121,7 @@ func TestCancelledSQLiteWriteDoomsTheTransaction(t *testing.T) {
 
 // A context that ended before the statement reached SQLite took nothing with it.
 func TestCancelledBeforeSendingKeepsTheSQLiteTransaction(t *testing.T) {
+	t.Parallel()
 	db := openDB(t)
 	ctx := context.Background()
 	gone, cancel := context.WithCancel(ctx)

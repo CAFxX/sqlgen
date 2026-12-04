@@ -2,7 +2,9 @@ package integration
 
 // Seeded differential ("fuzz") tests of the GENERATED code against every real engine and an in-memory
 // oracle written in plain Go. Every case draws its data and parameters from a PCG stream derived from one
-// seed; a failure prints it, and SQLGEN_FUZZ_SEED=<n> replays exactly the same cases:
+// seed: fuzzGateSeed, so that a gate run is deterministic, or SQLGEN_FUZZ_SEED=<n> (the nightly runs draw a
+// fresh one and print it, see `make test-fuzz-sqlite-random`). A failure prints the seed, and setting it
+// replays exactly the same cases:
 //
 //	SQLGEN_FUZZ_SEED=1234 SQLGEN_ENGINES=postgres18 go test -run TestFuzz ./integration/
 //
@@ -65,26 +67,72 @@ func forEachFuzzEngine(t *testing.T, fn func(t *testing.T, e engine, db *sql.DB)
 		return
 	}
 	t.Run("sqlite", func(t *testing.T) {
-		dsn := "file:" + filepath.Join(t.TempDir(), "fz.db") + "?_pragma=busy_timeout(20000)"
-		db, err := sql.Open("sqlite", dsn)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = db.Close() })
-		fn(t, sqliteEngine, db)
+		fn(t, sqliteEngine, openFzSQLite(t))
 	})
 }
 
+// openFzSQLite opens a database file of the test's own.
+func openFzSQLite(t *testing.T) *sql.DB {
+	t.Helper()
+	dsn := "file:" + filepath.Join(t.TempDir(), "fz.db") + "?_pragma=busy_timeout(20000)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+// fuzzParallel runs a differential test in parallel with the others when only the in-process SQLite is
+// fuzzed, where every test has a database of its own. On a server engine they all use the table fz_rows, so
+// with one configured the suite runs one test at a time.
+func fuzzParallel(t *testing.T) {
+	t.Helper()
+	selected, required := selectedEngines(), os.Getenv("SQLGEN_REQUIRE_ENGINES") == "1"
+	if !slices.ContainsFunc(engines, func(e engine) bool {
+		return (selected == nil || selected[e.name]) && (required || os.Getenv(e.env) != "")
+	}) {
+		t.Parallel()
+	}
+}
+
+// fuzzShards splits a long test of independent cases into n subtests; shard i draws a stream of its own from
+// the seed, the same on every engine. On SQLite every shard has its own database and they run in parallel; on
+// a server engine they take turns on the table of db. They share the time bound of the whole test.
+func fuzzShards(t *testing.T, e engine, db *sql.DB, seed uint64, n int, fn func(f *fz, shard int)) {
+	t.Helper()
+	if e.family != famSQLite {
+		setupFz(t, db)
+	}
+	ctx := fuzzCtx(t)
+	for i := range n {
+		name := "shard" + strconv.Itoa(i)
+		t.Run(name, func(t *testing.T) {
+			sdb := db
+			if e.family == famSQLite {
+				t.Parallel()
+				sdb = openFzSQLite(t)
+				setupFz(t, sdb)
+			}
+			fn(newFzStream(ctx, t, e, sdb, seed, name), i)
+		})
+	}
+}
+
+// fuzzGateSeed is the seed of every run that does not name one.
+const fuzzGateSeed uint64 = 1
+
 func fuzzSeed(t *testing.T) uint64 {
 	t.Helper()
-	if v := strings.TrimSpace(os.Getenv("SQLGEN_FUZZ_SEED")); v != "" {
-		s, err := strconv.ParseUint(v, 10, 64)
-		if err != nil {
-			t.Fatalf("SQLGEN_FUZZ_SEED=%q: %v", v, err)
-		}
-		return s
+	v := strings.TrimSpace(os.Getenv("SQLGEN_FUZZ_SEED"))
+	if v == "" {
+		return fuzzGateSeed
 	}
-	return uint64(time.Now().UnixNano())
+	n, err := strconv.ParseUint(v, 10, 64)
+	if err != nil {
+		t.Fatalf("SQLGEN_FUZZ_SEED=%q: %v", v, err)
+	}
+	return n
 }
 
 type fz struct {
@@ -113,15 +161,20 @@ func (f *fz) fork(i int) *fz {
 // newFz derives the per-test rng from the seed and the test name, so a test replays the same cases on
 // every engine and independently of which other tests ran.
 func newFz(t *testing.T, e engine, db *sql.DB, seed uint64) *fz {
+	return newFzStream(fuzzCtx(t), t, e, db, seed, "")
+}
+
+// newFzStream is newFz with a stream of its own for a part (a shard) of a test, bounded by the test's ctx.
+func newFzStream(ctx context.Context, t *testing.T, e engine, db *sql.DB, seed uint64, part string) *fz {
 	h := fnv.New64a()
-	_, _ = h.Write([]byte(strings.SplitN(t.Name(), "/", 2)[0]))
+	_, _ = h.Write([]byte(strings.SplitN(t.Name(), "/", 2)[0] + part))
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("reproduce with SQLGEN_FUZZ_SEED=%d SQLGEN_ENGINES=%s go test -run '%s' ./integration/",
 				seed, e.name, strings.SplitN(t.Name(), "/", 2)[0])
 		}
 	})
-	return &fz{t: t, e: e, db: db, r: rand.New(rand.NewPCG(seed, h.Sum64())), seed: seed, ctx: fuzzCtx(t)}
+	return &fz{t: t, e: e, db: db, r: rand.New(rand.NewPCG(seed, h.Sum64())), seed: seed, ctx: ctx}
 }
 
 // fuzzCtx bounds a whole test (the suite is slow under -race and with SQLGEN_FUZZ_SCALE).

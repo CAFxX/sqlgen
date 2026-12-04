@@ -14,6 +14,7 @@ import (
 // method and its Seq / Stream variants, the Pipeline method, the <Name>Query constructor), so that a module
 // that re-exports a statement does not need a hand-written forwarder to carry its documentation.
 func TestStatementDocBecomesTheDocCommentOfEveryGeneratedMethod(t *testing.T) {
+	t.Parallel()
 	src, err := sqlgen.GenerateFromYAML([]byte(`package: store
 dialect: postgres
 statements:
