@@ -4113,12 +4113,13 @@ func emitStatementCode(
 			b.WriteString("\t}\n")
 		}
 		emitStackRenderInput("\t", "p")
+		b.WriteString("\tdefer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission\n")
 		fmt.Fprintf(b, "\tsqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, desc%s.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, %s, sqlDialect, desc%s, &in, (*argBuf)...)\n", cs.Name, fastSlotExpr, cs.Name)
 		b.WriteString("\tif err != nil {\n")
 		b.WriteString("\t\treturn zero, err\n")
 		b.WriteString("\t}\n")
 		fmt.Fprintf(b, "\tvar item %s\n", cs.RowTypeName)
-		fmt.Fprintf(b, "\terr = q.txCache.Observe(sqlEngine, scan%sRow(sqlRow, &item, colMask%s))\n", cs.Name, blocksArg)
+		fmt.Fprintf(b, "\terr = q.txCache.ObserveRow(sqlEngine, scan%sRow(sqlRow, &item, colMask%s))\n", cs.Name, blocksArg)
 		b.WriteString("\t_ = ms.Release()\n")
 		b.WriteString("\tif err != nil {\n")
 		b.WriteString("\t\treturn zero, err\n")
@@ -4187,6 +4188,7 @@ func emitStatementCode(
 			b.WriteString("\t\t}\n")
 		}
 		emitStackRenderInput("\t\t", "p")
+		emitRowsGuard(b)
 		fmt.Fprintf(b, "\t\tsqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, desc%s.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, %s, sqlDialect, desc%s, &in, (*argBuf)...)\n", cs.Name, fastSlotExpr, cs.Name)
 		b.WriteString("\t\tif err != nil {\n")
 		b.WriteString("\t\t\tyield(zero, err)\n")
@@ -4838,6 +4840,14 @@ func emitManyChunkedCollect(b *bytes.Buffer, cs *compiledStmt, paramsStructName,
 	b.WriteString("\treturn out, err\n")
 }
 
+// emitRowsGuard emits the guard of the rows of a Seq in the caller's transaction, which are read after the
+// admission of their statement: InTx does not commit while they are. It comes before the statement, so that no
+// moment lies between the two, and before the release of the rows, so that it ends after the release has
+// observed what ended them.
+func emitRowsGuard(b *bytes.Buffer) {
+	b.WriteString("\t\tdefer rt.BeginParts(q.txCache, true).End()\n")
+}
+
 // emitManyChunkedSeq emits <Name>Seq of a many statement whose single collection parameter is chunked:
 // the chunks run one after the other and their rows are yielded in order.
 func emitManyChunkedSeq(
@@ -4870,8 +4880,8 @@ func emitManyChunkedSeq(
 	fmt.Fprintf(b, "\t\tfirstChunk := q.cache.PlanBatchChunk(desc%s.StmtID, colMask, flagMask, totalRows, maxRows, true)\n", cs.Name)
 	b.WriteString("\t\tvar sqlRows *sql.Rows\n")
 	b.WriteString("\t\tvar ms *rt.ManagedStmt\n")
+	emitRowsGuard(b) // and of the chunks still to run
 	b.WriteString("\t\tdefer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)\n")
-	b.WriteString("\t\tdefer rt.BeginParts(q.txCache, firstChunk < totalRows).End()\n")
 	b.WriteString("\t\tfor offset := 0; offset < totalRows; {\n")
 	b.WriteString("\t\t\tchunkSize := firstChunk\n")
 	b.WriteString("\t\t\tif offset > 0 {\n")

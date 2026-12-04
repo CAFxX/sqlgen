@@ -414,6 +414,7 @@ func (q *Queries) ListItemsSeq(ctx context.Context, ids runtime.Query, selectCol
 			FlagMask: flagMask,
 			Subs:     subsBuf[:],
 		}
+		defer rt.BeginParts(q.txCache, true).End()
 		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descListItems.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descListItems, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
@@ -541,12 +542,13 @@ func (q *Queries) CountGrp(ctx context.Context, g int64) (int64, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
+	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
 	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descCountGrp.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[1], sqlDialect, descCountGrp, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.Observe(sqlEngine, scanCountGrpRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, scanCountGrpRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -656,12 +658,13 @@ func (q *Queries) GrpOf(ctx context.Context, id int64) (int64, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
+	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
 	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descGrpOf.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[2], sqlDialect, descGrpOf, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.Observe(sqlEngine, scanGrpOfRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, scanGrpOfRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err

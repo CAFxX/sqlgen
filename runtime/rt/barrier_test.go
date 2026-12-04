@@ -17,6 +17,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // stepDriver is a database whose n-th statement can be held and made to fail.
@@ -572,6 +573,117 @@ func TestPartsUnderWayAtTheEndDoomTheTransaction(t *testing.T) {
 		}
 	}
 	BeginParts(nil, true).End() // no transaction
+}
+
+// Work begun on a transaction that already admits nothing is refused and leaves what the callback did alone,
+// even while the transaction still waits for a statement before it commits.
+func TestPartsBegunTooLateDoomNothing(t *testing.T) {
+	t.Parallel()
+	for _, lane := range scopeLanes {
+		t.Run(lane.name, func(t *testing.T) {
+			t.Parallel()
+			drv, db := newStepDB(t, 1, nil)
+			cache := NewStmtCache(WithPrepared(false))
+			t.Cleanup(func() { _ = cache.Close() })
+			views := make(chan *TxStmtCache, 1)
+			ran := make(chan error, 1)
+			go func() {
+				tc := <-views
+				for !tc.scope.closed() {
+					stdruntime.Gosched()
+				}
+				late := BeginParts(tc, true)
+				if err := stepExec(cache, db, tc); !errors.Is(err, sql.ErrTxDone) {
+					t.Errorf("late statement: %v", err)
+				}
+				late.End()
+				close(drv.release)
+			}()
+			err := lane.inTx(db, cache, nil, func(tc *TxStmtCache) error {
+				go func() { ran <- stepExec(cache, db, tc) }()
+				<-drv.entered
+				views <- tc
+				return nil
+			})
+			if rerr := <-ran; err != nil || rerr != nil || drv.commits.Load() != 1 {
+				t.Fatalf("InTx: %v, statement: %v, %d commits", err, rerr, drv.commits.Load())
+			}
+		})
+	}
+}
+
+// database/sql drops what the rest of a result says when the first row of a single-row statement cannot be
+// scanned: on an engine that may have rolled the transaction back there and still accept its COMMIT, InTx then
+// does not send one. The errors are database/sql's own, from its own Row.Scan.
+func TestUnscannableRowDoomsTheTransaction(t *testing.T) {
+	t.Parallel()
+	scans := []struct {
+		name   string
+		dest   func() []any
+		unread bool
+	}{
+		{"scanned", func() []any { return []any{new(int64)} }, false},
+		{"a value of the wrong type", func() []any { return []any{new(time.Time)} }, true},
+		{"too many destinations", func() []any { return []any{new(int64), new(int64)} }, true},
+		{"RawBytes", func() []any { return []any{new(sql.RawBytes)} }, true},
+	}
+	engines := map[Engine]bool{0: true, EngineMySQL: true, EngineMariaDB: true, EnginePostgres: false, EngineCockroachDB: false, EngineSQLite: false}
+	for _, lane := range scopeLanes {
+		for engine, canLose := range engines {
+			for _, c := range scans {
+				t.Run(lane.name+", "+engine.String()+", "+c.name, func(t *testing.T) {
+					t.Parallel()
+					drv, db := newStepDB(t, 0, nil)
+					cache := NewStmtCache(WithPrepared(false))
+					t.Cleanup(func() { _ = cache.Close() })
+					var scanErr error
+					err := lane.inTx(db, cache, nil, func(tc *TxStmtCache) error {
+						scanErr = tc.tx.QueryRowContext(context.Background(), "q").Scan(c.dest()...)
+						if got := tc.ObserveRow(engine, scanErr); got != scanErr {
+							t.Errorf("ObserveRow returned %v for %v", got, scanErr)
+						}
+						return nil // the callback carries on
+					})
+					if (scanErr != nil) != c.unread {
+						t.Fatalf("scan: %v", scanErr)
+					}
+					doomed := c.unread && canLose
+					if doomed && (!errors.Is(err, ErrTxRollbackOnly) || !errors.Is(err, scanErr)) || !doomed && err != nil {
+						t.Fatalf("InTx: %v", err)
+					}
+					if (drv.commits.Load() == 1) == doomed {
+						t.Fatalf("%d commits", drv.commits.Load())
+					}
+				})
+			}
+		}
+	}
+}
+
+// What leaves nothing unread, and a transaction InTx does not end, are left to Observe.
+func TestRowOutcomesThatDoomNothing(t *testing.T) {
+	t.Parallel()
+	_, db := newStepDB(t, 0, nil)
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback() })
+	unread := errors.New("sql: Scan error on column index 0")
+	users := NewTxStmtCache(tx)
+	t.Cleanup(func() { _ = users.Close() })
+	if users.ObserveRow(EngineMySQL, unread) != unread || users.refusal() != nil {
+		t.Fatalf("a transaction of the caller's: %v", users.refusal())
+	}
+	if (*TxStmtCache)(nil).ObserveRow(EngineMySQL, unread) != unread {
+		t.Fatal("no transaction")
+	}
+	for _, e := range []error{nil, sql.ErrNoRows, sql.ErrTxDone, errors.New("decoding a block: bad input")} {
+		tc := newFieldTxStmtCache(tx)
+		if tc.ObserveRow(EngineMySQL, e) != e || tc.refusal() != nil {
+			t.Fatalf("%v: %v", e, tc.refusal())
+		}
+	}
 }
 
 // An operation that ends after the level closed, before the end of the transaction looked, dooms it too.

@@ -69,7 +69,7 @@ type txScope struct {
 	expires bool // the TxStmtCache that InTx made for a runtime.Tx refuses all work once InTx ended
 
 	gate  gate         // admits statements, pipeline runs and joined scopes into this level of the transaction
-	parts atomic.Int32 // operations of several statements under way (Parts)
+	parts atomic.Int32 // work under way that outlives its admission (Parts)
 
 	mu  sync.Mutex
 	own []error // transient errors sqlgen's statements returned in this transaction, oldest first
@@ -122,8 +122,8 @@ func (s *txScope) idle(tx *sql.Tx, flags int64) {
 }
 
 // close closes s and waits until the work it had admitted has left. It gives up, and reports why, when ctx
-// ends first: the transaction must then be rolled back, since that work may still fail. An operation of several
-// statements still under way (Parts) is not waited for: it dooms s.
+// ends first: the transaction must then be rolled back, since that work may still fail. Work under way that
+// outlives its admission (Parts) is not waited for: it dooms s.
 func (s *txScope) close(ctx context.Context) error {
 	defer s.doomPartial()
 	if s.gate.state.Or(gateClosed) < gateWork {
@@ -141,7 +141,7 @@ func (s *txScope) close(ctx context.Context) error {
 	return nil
 }
 
-// doomPartial dooms s, which is closed, if an operation of several statements is under way in it. One that
+// doomPartial dooms s, which is closed, if work that outlives its admission is under way in it. One that
 // ended meanwhile did so after s was closed or before: End dooms in the first case, and it ran as far as it
 // ever will before the callback returned in the second.
 func (s *txScope) doomPartial() {
@@ -150,24 +150,32 @@ func (s *txScope) doomPartial() {
 	}
 }
 
-// Parts guards an operation that sqlgen runs as several statements (a chunked statement, a Stream) in a
-// transaction it does not end itself, from before the first to after the last: a transaction whose InTx callback
-// returns while one is under way may hold only some of them, and is rolled back. Unlike a statement or a run it
+// Parts guards work in a transaction that is not over when the admission of its statement ends, in a
+// transaction it does not end itself: an operation that sqlgen runs as several statements (a chunked
+// statement, a Stream), and rows still to be read (a Seq, a single-row statement until it was scanned). A
+// transaction whose InTx callback returns while such work is under way is rolled back: it may hold only some of
+// the statements, and what is left of the rows may say that the server already rolled it back (MySQL deadlock
+// met while sending them), after which a COMMIT succeeds and commits nothing. Unlike a statement or a run it
 // is not waited for: what it has left to do is refused anyway, and it may be an iterator nobody advances any
 // more. Used by generated code.
 type Parts struct{ s *txScope }
 
-// BeginParts guards an operation on tc that takes more than one statement (several). With no transaction (a
-// nil tc) there is nothing to guard.
-func BeginParts(tc *TxStmtCache, several bool) Parts {
-	if tc == nil || !several {
+// BeginParts guards work on tc, if it outlives the admission of its statement (outlives). It comes before that
+// statement, and End after the last thing that can fail has been observed. With no transaction (a nil tc), or in
+// one that already admits nothing, there is nothing to guard.
+func BeginParts(tc *TxStmtCache, outlives bool) Parts {
+	if tc == nil || !outlives {
 		return Parts{}
 	}
 	tc.scope.parts.Add(1) // before the first statement is admitted: a close that misses this refuses that one
+	if tc.scope.closed() {
+		tc.scope.parts.Add(-1) // that statement will be refused: it must not doom what the callback did
+		return Parts{}
+	}
 	return Parts{tc.scope}
 }
 
-// End ends the operation, however it went.
+// End ends the work, however it went.
 func (p Parts) End() {
 	if p.s == nil {
 		return
@@ -349,6 +357,29 @@ func (s *txScope) observe(tx *sql.Tx, engine Engine, err error) {
 	if !offTx && s.failure.Load() == nil && serverAbortedTx(tx, engine, err) {
 		s.fail(err, true)
 	}
+}
+
+// ObserveRow is Observe for the outcome of scanning the single row of a statement (*sql.Row). When the first
+// row cannot be scanned, database/sql closes the rows without a look at what reading the others says, and
+// MySQL, MariaDB and TiDB can have rolled the whole transaction back while sending them: a transaction InTx
+// manages then cannot be committed on the strength of a callback that carries on. Used by generated code.
+func (tc *TxStmtCache) ObserveRow(engine Engine, err error) error {
+	if err != nil && tc.managed() && rowsUnread(engine, err) {
+		tc.scope.fail(fmt.Errorf("sqlgen: a row could not be scanned, so whether the transaction survived the rest of the result is unknown: %w", err), false)
+	}
+	return tc.Observe(engine, err)
+}
+
+// rowsUnread reports whether err, returned by (*sql.Row).Scan for a statement of engine, leaves unknown what
+// the rest of the result said, on an engine that may have rolled the transaction back there and still accept
+// its COMMIT (the PostgreSQL family and SQLite refuse it). Such errors are database/sql's own: a database's
+// error ended the result, and Scan returns it.
+func rowsUnread(engine Engine, err error) bool {
+	switch engine {
+	case EnginePostgres, EngineCockroachDB, EngineSQLite:
+		return false
+	}
+	return !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, sql.ErrTxDone) && strings.HasPrefix(err.Error(), "sql: ")
 }
 
 // offTxError is the failure of a database call made for a statement of a transaction on another connection of
@@ -620,10 +651,10 @@ func (tc *TxStmtCache) pipelineFailed(err error) {
 	tc.scope.fail(err, false)
 }
 
-// errOutlived dooms a transaction in which a joined scope, or an operation of several statements (Parts), was
-// still under way when the transaction's callback returned: what it had left to do is refused, so its partial
-// work must not be committed.
-var errOutlived = fmt.Errorf("sqlgen: a joined transaction scope or a multi-statement operation was still running when the transaction's callback returned: %w", sql.ErrTxDone)
+// errOutlived dooms a transaction in which a joined scope, or work that outlives its admission (Parts), was
+// still under way when the transaction's callback returned: what was left to do is refused, and what was left
+// to read may say that the server already rolled the transaction back, so it must not be committed.
+var errOutlived = fmt.Errorf("sqlgen: a joined transaction scope, a multi-statement operation or the reading of a statement's rows was still under way when the transaction's callback returned: %w", sql.ErrTxDone)
 
 // runJoined runs fn as a scope that joins tc's transaction. A failure (an error or a panic) makes the whole
 // transaction rollback-only: the scope has no savepoint, so its partial writes cannot be undone on their own.

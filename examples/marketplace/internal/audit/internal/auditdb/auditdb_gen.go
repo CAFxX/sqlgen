@@ -428,6 +428,7 @@ func (q *Queries) SubjectHistorySeq(ctx context.Context, tenantID int64, subject
 			ColMask:  colMask,
 			FlagMask: flagMask,
 		}
+		defer rt.BeginParts(q.txCache, true).End()
 		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descSubjectHistory.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[1]), sqlDialect, descSubjectHistory, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)

@@ -332,12 +332,13 @@ func (q *Queries) GetAccount(ctx context.Context, orgID int64, accountID int64, 
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
+	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
 	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descGetAccount.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[0]), sqlDialect, descGetAccount, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
 	var item Account
-	err = q.txCache.Observe(sqlEngine, scanGetAccountRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, scanGetAccountRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -508,12 +509,13 @@ func (q *Queries) TotalSupplyByOrg(ctx context.Context, orgID int64) (int64, err
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
+	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
 	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTotalSupplyByOrg.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[1], sqlDialect, descTotalSupplyByOrg, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.Observe(sqlEngine, scanTotalSupplyByOrgRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, scanTotalSupplyByOrgRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err

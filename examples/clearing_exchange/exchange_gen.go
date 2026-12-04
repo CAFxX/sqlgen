@@ -892,12 +892,13 @@ func (q *Queries) GetMarginAccount(ctx context.Context, firmID int64, accountID 
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
+	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
 	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descGetMarginAccount.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[2]), sqlDialect, descGetMarginAccount, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
 	var item MarginAccount
-	err = q.txCache.Observe(sqlEngine, scanGetMarginAccountRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, scanGetMarginAccountRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1049,12 +1050,13 @@ func (q *Queries) GetAccountCollateralCents(ctx context.Context, firmID int64, a
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
+	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
 	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descGetAccountCollateralCents.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[3], sqlDialect, descGetAccountCollateralCents, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.Observe(sqlEngine, scanGetAccountCollateralCentsRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, scanGetAccountCollateralCentsRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1405,8 +1407,8 @@ func (q *Queries) IngestOrdersSeq(ctx context.Context, rows []OrderSubmission, e
 		firstChunk := q.cache.PlanBatchChunk(descIngestOrders.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var ms *rt.ManagedStmt
+		defer rt.BeginParts(q.txCache, true).End()
 		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
-		defer rt.BeginParts(q.txCache, firstChunk < totalRows).End()
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -1756,8 +1758,8 @@ func (q *Queries) CancelOrdersByIDsSeq(ctx context.Context, cancelSeq int64, fir
 		firstChunk := q.cache.PlanBatchChunk(descCancelOrdersByIDs.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var ms *rt.ManagedStmt
+		defer rt.BeginParts(q.txCache, true).End()
 		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
-		defer rt.BeginParts(q.txCache, firstChunk < totalRows).End()
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -2070,6 +2072,7 @@ func (q *Queries) ListOpenOrdersForSymbolSeq(ctx context.Context, symbol string,
 			ColMask:  colMask,
 			FlagMask: flagMask,
 		}
+		defer rt.BeginParts(q.txCache, true).End()
 		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descListOpenOrdersForSymbol.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[5]), sqlDialect, descListOpenOrdersForSymbol, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
@@ -3525,6 +3528,7 @@ func (q *Queries) QueryRiskPositionsPageSeq(ctx context.Context, matchingPositio
 			SliceLens: sliceLensBuf[:],
 			Subs:      subsBuf[:],
 		}
+		defer rt.BeginParts(q.txCache, true).End()
 		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descQueryRiskPositionsPage.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descQueryRiskPositionsPage, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
@@ -3659,12 +3663,13 @@ func (q *Queries) TotalExchangeEquityCents(ctx context.Context) (int64, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
+	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
 	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTotalExchangeEquityCents.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[13], sqlDialect, descTotalExchangeEquityCents, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.Observe(sqlEngine, scanTotalExchangeEquityCentsRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, scanTotalExchangeEquityCentsRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -3772,12 +3777,13 @@ func (q *Queries) TotalNetPositionBySymbol(ctx context.Context, symbol string) (
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
+	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
 	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descTotalNetPositionBySymbol.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[14], sqlDialect, descTotalNetPositionBySymbol, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.Observe(sqlEngine, scanTotalNetPositionBySymbolRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, scanTotalNetPositionBySymbolRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -3880,12 +3886,13 @@ func (q *Queries) CountClearingFills(ctx context.Context) (int64, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
+	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
 	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descCountClearingFills.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[15], sqlDialect, descCountClearingFills, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.Observe(sqlEngine, scanCountClearingFillsRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, scanCountClearingFillsRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -3993,12 +4000,13 @@ func (q *Queries) CountComplianceNotices(ctx context.Context, noticeKind string)
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
+	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
 	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descCountComplianceNotices.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[16], sqlDialect, descCountComplianceNotices, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.Observe(sqlEngine, scanCountComplianceNoticesRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, scanCountComplianceNoticesRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err

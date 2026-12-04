@@ -223,12 +223,13 @@ func (q *Queries) ScopeToTenant(ctx context.Context, tenantID int64) (string, er
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
+	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
 	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descScopeToTenant.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[0], sqlDialect, descScopeToTenant, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
 	var item string
-	err = q.txCache.Observe(sqlEngine, scanScopeToTenantRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, scanScopeToTenantRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -331,12 +332,13 @@ func (q *Queries) CurrentTenant(ctx context.Context) (*int64, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
+	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
 	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descCurrentTenant.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[1], sqlDialect, descCurrentTenant, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
 	var item *int64
-	err = q.txCache.Observe(sqlEngine, scanCurrentTenantRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, scanCurrentTenantRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err

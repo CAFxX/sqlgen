@@ -273,12 +273,13 @@ func (q *Queries) CreateTenant(ctx context.Context, slug string, name string, cu
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
+	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
 	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descCreateTenant.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[0], sqlDialect, descCreateTenant, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.Observe(sqlEngine, scanCreateTenantRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, scanCreateTenantRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -447,12 +448,13 @@ func (q *Queries) GetTenantBySlug(ctx context.Context, slug string, selectCols .
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
+	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
 	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descGetTenantBySlug.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[1]), sqlDialect, descGetTenantBySlug, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
 	var item Tenant
-	err = q.txCache.Observe(sqlEngine, scanGetTenantBySlugRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, scanGetTenantBySlugRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -623,6 +625,7 @@ func (q *Queries) ListTenantsSeq(ctx context.Context, selectCols ...ListTenantsC
 			ColMask:  colMask,
 			FlagMask: flagMask,
 		}
+		defer rt.BeginParts(q.txCache, true).End()
 		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descListTenants.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[2]), sqlDialect, descListTenants, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
@@ -807,12 +810,13 @@ func (q *Queries) GetTenant(ctx context.Context, tenantID int64, selectCols ...G
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
+	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
 	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descGetTenant.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[3]), sqlDialect, descGetTenant, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
 	var item Tenant
-	err = q.txCache.Observe(sqlEngine, scanGetTenantRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, scanGetTenantRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -924,12 +928,13 @@ func (q *Queries) InsertParty(ctx context.Context, tenantID int64, kind string, 
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
+	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
 	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descInsertParty.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[4], sqlDialect, descInsertParty, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.Observe(sqlEngine, scanInsertPartyRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, scanInsertPartyRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1053,12 +1058,13 @@ func (q *Queries) InsertPerson(ctx context.Context, tenantID int64, partyID int6
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
+	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
 	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descInsertPerson.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[5], sqlDialect, descInsertPerson, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.Observe(sqlEngine, scanInsertPersonRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, scanInsertPersonRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1182,12 +1188,13 @@ func (q *Queries) InsertOrganization(ctx context.Context, tenantID int64, partyI
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
+	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
 	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descInsertOrganization.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[6], sqlDialect, descInsertOrganization, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.Observe(sqlEngine, scanInsertOrganizationRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, scanInsertOrganizationRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1306,12 +1313,13 @@ func (q *Queries) CreateUser(ctx context.Context, tenantID int64, personID int64
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
+	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
 	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descCreateUser.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[7], sqlDialect, descCreateUser, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.Observe(sqlEngine, scanCreateUserRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, scanCreateUserRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1480,12 +1488,13 @@ func (q *Queries) GetUserByEmail(ctx context.Context, tenantID int64, email stri
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
+	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
 	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descGetUserByEmail.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[8]), sqlDialect, descGetUserByEmail, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
 	var item User
-	err = q.txCache.Observe(sqlEngine, scanGetUserByEmailRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, scanGetUserByEmailRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1594,12 +1603,13 @@ func (q *Queries) CreateRole(ctx context.Context, tenantID int64, key string, na
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
+	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
 	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descCreateRole.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[9], sqlDialect, descCreateRole, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.Observe(sqlEngine, scanCreateRoleRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, scanCreateRoleRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1992,6 +2002,7 @@ func (q *Queries) OrganizationMembersSeq(ctx context.Context, tenantID int64, or
 			ColMask:  colMask,
 			FlagMask: flagMask,
 		}
+		defer rt.BeginParts(q.txCache, true).End()
 		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descOrganizationMembers.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[11]), sqlDialect, descOrganizationMembers, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
@@ -2171,6 +2182,7 @@ func (q *Queries) UserPermissionsSeq(ctx context.Context, tenantID int64, userID
 			ColMask:  colMask,
 			FlagMask: flagMask,
 		}
+		defer rt.BeginParts(q.txCache, true).End()
 		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descUserPermissions.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[12]), sqlDialect, descUserPermissions, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
@@ -2385,12 +2397,13 @@ func (q *Queries) GetSetting(ctx context.Context, tenantID int64, key string) (j
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
+	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
 	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descGetSetting.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[14], sqlDialect, descGetSetting, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
 	var item json.RawMessage
-	err = q.txCache.Observe(sqlEngine, scanGetSettingRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(sqlEngine, scanGetSettingRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -2551,6 +2564,7 @@ func (q *Queries) ListSettingsSeq(ctx context.Context, tenantID int64, selectCol
 			ColMask:  colMask,
 			FlagMask: flagMask,
 		}
+		defer rt.BeginParts(q.txCache, true).End()
 		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descListSettings.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[15]), sqlDialect, descListSettings, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)

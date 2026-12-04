@@ -84,10 +84,30 @@ func TestInTxNeverCommitsPartOfAChunkedStatement(t *testing.T) {
 			}
 		}
 	}
+	// reading writes the orders, then reads one of them back with an iterator it does not stop: the rows of a
+	// single statement, which are read behind its admission into the transaction.
+	reading := func(t *testing.T, q *Queries) func() error {
+		if _, err := q.IngestOrders(ctx, orders, 1); err != nil {
+			t.Errorf("ingest: %v", err)
+		}
+		next, stop := iter.Pull2(q.ListOpenOrdersForSymbolSeq(ctx, "X", "buy", 10))
+		if _, err, ok := next(); !ok || err != nil {
+			t.Errorf("first row: %v, %v", ok, err)
+		}
+		return func() error {
+			defer stop()
+			for {
+				if _, err, ok := next(); !ok || err != nil {
+					return err
+				}
+			}
+		}
+	}
 	ops := []op{
 		{"an exec Stream", "margin_accounts", true, settlements},
 		{"a many Stream", "orders", true, ingestStream},
 		{"a chunked Seq", "orders", false, pulled},
+		{"a Seq of one statement", "orders", false, reading},
 	}
 	lanes := map[string]func(db *sql.DB, q *Queries, body func(*Queries) error) error{
 		"generated InTx": func(_ *sql.DB, q *Queries, body func(*Queries) error) error { return q.InTx(ctx, nil, body) },
