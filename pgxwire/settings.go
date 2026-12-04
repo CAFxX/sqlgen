@@ -18,12 +18,12 @@ import (
 //
 // The server does not report the last two: a statement ahead of the batch's own fails it when they do not
 // allow exact results, before any of those has run. Only the SET and LOCK statements a batch starts with run
-// ahead of it, and declining the batch rolls them back (CockroachDB keeps a SET without LOCAL all the same).
-// In a transaction the caller began a savepoint taken ahead of them does that for a SET; a LOCK or a mode of
-// the transaction there declines the batch before it is sent (settingsChecks). The same statement closes a
-// batch in which a statement that returns rows follows another one, which may have changed a setting in a
-// way its text does not show: the batch then fails. What this cannot see is a function that changes a
-// setting and puts it back, or changes it inside the very statement whose results are formatted under it.
+// ahead of it, and declining the batch rolls them back (in a transaction the caller began, to a savepoint taken
+// ahead of them; CockroachDB keeps a SET without LOCAL all the same). A mode of the transaction cannot run
+// behind a savepoint: there it declines the batch before it is sent (settingsChecks). The same statement closes
+// a batch in which a statement that returns rows follows another one, which may have changed a setting in a
+// way its text does not show: the batch then fails. What this cannot see is a function that changes a setting
+// and puts it back, or changes it inside the very statement whose results are formatted under it.
 
 // checkSettings fails with a division by zero unless the session's results can be read exactly.
 const checkSettings = "SELECT 1/(CASE WHEN pg_catalog.current_setting('extra_float_digits')::int >= " +

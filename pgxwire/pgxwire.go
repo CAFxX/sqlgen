@@ -547,7 +547,7 @@ func settingsChecks(dateStyle string, userTx bool, ops []rt.PipelineOp) (check i
 	if dateStyle != "" && !strings.HasPrefix(dateStyle, "ISO") {
 		return 0, false, rt.NotApplicable(rt.FallbackSession, "DateStyle is %q: %s", dateStyle, settingsNeeded)
 	}
-	bound := false // a statement ahead of the check that could not run again, as it ran, after the check
+	setTransaction := false
 	for i := range ops {
 		sql := ops[i].SQL
 		if mentionsSetting(sql) {
@@ -555,14 +555,13 @@ func settingsChecks(dateStyle string, userTx bool, ops []rt.PipelineOp) (check i
 		}
 		if i == check && ops[i].WireResult() == rt.WireResultCommandTag && ops[i].CheckSQL == "" && precedesQueries(sql) {
 			check++
-			bound = bound || startsWithWords(sql, "LOCK") || setsTransactionMode(sql)
+			setTransaction = setTransaction || setsTransactionMode(sql)
 		}
 	}
-	if userTx && bound {
-		// checkSettings can only go behind it. Were it to fail in the caller's transaction, a mode of the
-		// transaction could neither run behind a savepoint nor after that query, and under REPEATABLE READ the
-		// query's snapshot would stay: older than the lock the statements then take again
-		return 0, false, rt.NotApplicable(rt.FallbackStatement, "SET TRANSACTION or LOCK ahead of statements that return rows, in a transaction the caller began")
+	if userTx && setTransaction {
+		// checkSettings could only go behind it, with no savepoint before it (it cannot run in one): were the
+		// check to fail, the statement could not run again after that query
+		return 0, false, rt.NotApplicable(rt.FallbackStatement, "SET TRANSACTION ahead of statements that return rows, in a transaction the caller began")
 	}
 	return check, last > check, nil
 }
