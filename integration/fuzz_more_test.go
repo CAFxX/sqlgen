@@ -38,6 +38,8 @@ func TestFuzzInTransaction(t *testing.T) {
 				if err != nil {
 					f.t.Fatal(err)
 				}
+				// a shard that gives up must not leave its transaction to the next one's table
+				f.t.Cleanup(func() { _ = tx.Rollback() })
 				ta := a.Tx(tx)
 				cur := slices.Clone(rows)
 				check := func(step string) {

@@ -98,12 +98,13 @@ func fuzzParallel(t *testing.T) {
 
 // fuzzShards splits a long test of independent cases into n subtests; shard i draws a stream of its own from
 // the seed, the same on every engine. On SQLite every shard has its own database and they run in parallel; on
-// a server engine they take turns on the table of db.
+// a server engine they take turns on the table of db. They share the time bound of the whole test.
 func fuzzShards(t *testing.T, e engine, db *sql.DB, seed uint64, n int, fn func(f *fz, shard int)) {
 	t.Helper()
 	if e.family != famSQLite {
 		setupFz(t, db)
 	}
+	ctx := fuzzCtx(t)
 	for i := range n {
 		name := "shard" + strconv.Itoa(i)
 		t.Run(name, func(t *testing.T) {
@@ -113,7 +114,7 @@ func fuzzShards(t *testing.T, e engine, db *sql.DB, seed uint64, n int, fn func(
 				sdb = openFzSQLite(t)
 				setupFz(t, sdb)
 			}
-			fn(newFzStream(t, e, sdb, seed, name), i)
+			fn(newFzStream(ctx, t, e, sdb, seed, name), i)
 		})
 	}
 }
@@ -160,11 +161,11 @@ func (f *fz) fork(i int) *fz {
 // newFz derives the per-test rng from the seed and the test name, so a test replays the same cases on
 // every engine and independently of which other tests ran.
 func newFz(t *testing.T, e engine, db *sql.DB, seed uint64) *fz {
-	return newFzStream(t, e, db, seed, "")
+	return newFzStream(fuzzCtx(t), t, e, db, seed, "")
 }
 
-// newFzStream is newFz with a stream of its own for a part (a shard) of a test.
-func newFzStream(t *testing.T, e engine, db *sql.DB, seed uint64, part string) *fz {
+// newFzStream is newFz with a stream of its own for a part (a shard) of a test, bounded by the test's ctx.
+func newFzStream(ctx context.Context, t *testing.T, e engine, db *sql.DB, seed uint64, part string) *fz {
 	h := fnv.New64a()
 	_, _ = h.Write([]byte(strings.SplitN(t.Name(), "/", 2)[0] + part))
 	t.Cleanup(func() {
@@ -173,7 +174,7 @@ func newFzStream(t *testing.T, e engine, db *sql.DB, seed uint64, part string) *
 				seed, e.name, strings.SplitN(t.Name(), "/", 2)[0])
 		}
 	})
-	return &fz{t: t, e: e, db: db, r: rand.New(rand.NewPCG(seed, h.Sum64())), seed: seed, ctx: fuzzCtx(t)}
+	return &fz{t: t, e: e, db: db, r: rand.New(rand.NewPCG(seed, h.Sum64())), seed: seed, ctx: ctx}
 }
 
 // fuzzCtx bounds a whole test (the suite is slow under -race and with SQLGEN_FUZZ_SCALE).
