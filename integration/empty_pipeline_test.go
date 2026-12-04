@@ -54,11 +54,20 @@ func (o emptyOutcome) check(t *testing.T, label string, wantRet bool) {
 // wireStats returns the number of pipelines of either kind that ran.
 func wireStats(s runtime.CacheStats) uint64 { return s.WirePipelines + s.SequentialPipelines }
 
-func setSnoop(t *testing.T, needle string) {
-	b := []byte(needle)
-	snoopNeedle.Store(&b)
-	snoopHits.Store(0)
-	t.Cleanup(func() { snoopNeedle.Store(nil) })
+// emptyInsertSnoops watch for the INSERT that only empty operations would send, and for an UPDATE, which the
+// real operations do send: seeing none of those would mean the snoops watch nothing.
+func emptyInsertSnoops() (insert, update *snoop) {
+	return newSnoop("INSERT INTO sg_items"), newSnoop("UPDATE sg_items")
+}
+
+func checkSnoops(t *testing.T, insert, update *snoop) {
+	t.Helper()
+	if n := insert.hits.Load(); n != 0 {
+		t.Errorf("INSERT INTO sg_items went over the wire %d times: an empty VALUES operation reached the driver", n)
+	}
+	if update.hits.Load() == 0 {
+		t.Error("no UPDATE sg_items was seen on the wire: the snoops watch nothing")
+	}
 }
 
 func TestRealEnginePGWireEmptyValuesInPipelines(t *testing.T) {
@@ -70,7 +79,7 @@ func TestRealEnginePGWireEmptyValuesInPipelines(t *testing.T) {
 		dsn := e.dsn
 		seedItems(t, db)
 		ctx := ctxT(t)
-		setSnoop(t, "INSERT INTO sg_items")
+		insert, update := emptyInsertSnoops()
 
 		mixed := func(q *pgq.Queries, tx bool) (o emptyOutcome) {
 			var a1, a2, ins, thenIns, elseIns *runtime.ExecFuture
@@ -138,7 +147,7 @@ func TestRealEnginePGWireEmptyValuesInPipelines(t *testing.T) {
 
 		var results [2][2]emptyOutcome // [wire][tx]
 		for wi, wire := range []bool{true, false} {
-			wdb, turns, _ := countingDB(t, dsn, wire)
+			wdb, turns, _ := countingDB(t, dsn, wire, insert, update)
 			q := pgq.New(wdb)
 			for ti, tx := range []bool{true, false} {
 				mixed(q, tx) // warm: statement texts seen by the connection
@@ -177,9 +186,7 @@ func TestRealEnginePGWireEmptyValuesInPipelines(t *testing.T) {
 		if results[0] != results[1] {
 			t.Errorf("wire and sequential disagree:\n  wire %+v\n  seq  %+v", results[0], results[1])
 		}
-		if n := snoopHits.Load(); n != 0 {
-			t.Errorf("INSERT INTO sg_items went over the wire %d times: an empty VALUES operation reached the driver", n)
-		}
+		checkSnoops(t, insert, update)
 
 		// A VALUES list that is NOT the INSERT row source stays an error, also in a pipeline.
 		wdb, _, _ := countingDB(t, dsn, true)
@@ -209,7 +216,7 @@ func TestRealEngineMySQLWireEmptyValuesInPipelines(t *testing.T) {
 		seedItems(t, db)
 		ctx := ctxT(t)
 		maria := e.family == famMariaDB
-		setSnoop(t, "INSERT INTO sg_items")
+		insert, update := emptyInsertSnoops()
 
 		// The two generated packages have identical pipeline shapes; the bodies are written once per package.
 		mixedMy := func(q *myq.Queries, tx bool) (o emptyOutcome) {
@@ -323,7 +330,7 @@ func TestRealEngineMySQLWireEmptyValuesInPipelines(t *testing.T) {
 
 		var results [2][2]emptyOutcome
 		for wi, wire := range []bool{true, false} {
-			wdb, turns := myOpenCounted(t, dsn, wire, nil)
+			wdb, turns := myOpenCounted(t, dsn, wire, nil, insert, update)
 			var stats func() runtime.CacheStats
 			var mixed func(tx bool) emptyOutcome
 			var only func(tx bool)
@@ -387,9 +394,7 @@ func TestRealEngineMySQLWireEmptyValuesInPipelines(t *testing.T) {
 		if results[0] != results[1] {
 			t.Errorf("wire and sequential disagree:\n  wire %+v\n  seq  %+v", results[0], results[1])
 		}
-		if n := snoopHits.Load(); n != 0 {
-			t.Errorf("INSERT INTO sg_items went over the wire %d times: an empty VALUES operation reached the driver", n)
-		}
+		checkSnoops(t, insert, update)
 	})
 }
 

@@ -19,6 +19,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -54,6 +55,11 @@ func dsnFor(e testEngine) string {
 	return os.Getenv(e.env)
 }
 
+// ybTurn runs the YugabyteDB subtests one at a time: they create tables in one database, where YugabyteDB
+// fails concurrent DDL ("Restart read required"), and a database per test would gain next to nothing, as
+// its DDL takes seconds and dropping a database over ten.
+var ybTurn sync.Mutex
+
 func forEachEngine(t *testing.T, fn func(t *testing.T, e testEngine, db *sql.DB, plain *sql.DB)) {
 	t.Helper()
 	ran := false
@@ -64,6 +70,10 @@ func forEachEngine(t *testing.T, fn func(t *testing.T, e testEngine, db *sql.DB,
 		}
 		ran = true
 		t.Run(e.name, func(t *testing.T) {
+			if e.yb {
+				ybTurn.Lock()
+				t.Cleanup(ybTurn.Unlock) // the first cleanup, so it runs after fn's tables are dropped
+			}
 			db, err := pgxwire.OpenDB(dsn)
 			if err != nil {
 				t.Fatal(err)

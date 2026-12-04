@@ -28,18 +28,23 @@ type turnConn struct {
 	turns  *atomic.Int64
 	wrote  atomic.Bool
 	writes *atomic.Int64
+	snoops []*snoop
 }
 
-// snoopNeedle, when set, makes every Write that carries it bump snoopHits: tests use it to assert that a
-// statement's text never went over the wire. Only tests that set it (and do not run in parallel) see hits.
-var (
-	snoopNeedle atomic.Pointer[[]byte]
-	snoopHits   atomic.Int64
-)
+// snoop counts the Writes carrying needle on the connections of the pools it is given to: tests use it to
+// assert that a statement's text never went over the wire.
+type snoop struct {
+	needle []byte
+	hits   atomic.Int64
+}
+
+func newSnoop(needle string) *snoop { return &snoop{needle: []byte(needle)} }
 
 func (c *turnConn) Write(p []byte) (int, error) {
-	if n := snoopNeedle.Load(); n != nil && bytes.Contains(p, *n) {
-		snoopHits.Add(1)
+	for _, s := range c.snoops {
+		if bytes.Contains(p, s.needle) {
+			s.hits.Add(1)
+		}
 	}
 	c.wrote.Store(true)
 	c.writes.Add(1)
@@ -58,13 +63,13 @@ func (c *turnConn) Read(p []byte) (int, error) {
 
 // countingDB opens dsn with a dialer that counts turns. wire selects pgxwire (single round-trip
 // pipelines) or the plain pgx stdlib driver (the sequential baseline).
-func countingDB(t testing.TB, dsn string, wire bool) (db *sql.DB, turns, writes *atomic.Int64) {
+func countingDB(t testing.TB, dsn string, wire bool, snoops ...*snoop) (db *sql.DB, turns, writes *atomic.Int64) {
 	t.Helper()
-	return countingDBWithRTT(t, dsn, wire, 0)
+	return countingDBWithRTT(t, dsn, wire, 0, snoops...)
 }
 
 // countingDBWithRTT is countingDB with a simulated network round-trip time added to every turn.
-func countingDBWithRTT(t testing.TB, dsn string, wire bool, rtt time.Duration) (db *sql.DB, turns, writes *atomic.Int64) {
+func countingDBWithRTT(t testing.TB, dsn string, wire bool, rtt time.Duration, snoops ...*snoop) (db *sql.DB, turns, writes *atomic.Int64) {
 	t.Helper()
 	cfg, err := pgx.ParseConfig(dsn)
 	if err != nil {
@@ -76,7 +81,7 @@ func countingDBWithRTT(t testing.TB, dsn string, wire bool, rtt time.Duration) (
 		if err != nil {
 			return nil, err
 		}
-		return &turnConn{Conn: c, delay: rtt, turns: turns, writes: writes}, nil
+		return &turnConn{Conn: c, delay: rtt, turns: turns, writes: writes, snoops: snoops}, nil
 	}
 	// pgx's stdlib driver pings a pooled connection that was idle for more than a second before handing it
 	// out again. That health check is a turn that has nothing to do with sqlgen; keep it out of the numbers.

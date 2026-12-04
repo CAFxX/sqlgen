@@ -35,7 +35,7 @@ var myNetSeq atomic.Int64
 // (it needs db.Conn); one stays idle and warm so connection establishment is never measured. On the
 // mysqlwire pool that connection's pipeline companion is opened right away too (myWarmCompanion), so a
 // measurement never includes opening it either.
-func myOpenCounted(t testing.TB, dsn string, wire bool, mutate func(*mysql.Config)) (db *sql.DB, turns *atomic.Int64) {
+func myOpenCounted(t testing.TB, dsn string, wire bool, mutate func(*mysql.Config), snoops ...*snoop) (db *sql.DB, turns *atomic.Int64) {
 	t.Helper()
 	cfg, err := mysql.ParseDSN(dsn)
 	if err != nil {
@@ -53,7 +53,7 @@ func myOpenCounted(t testing.TB, dsn string, wire bool, mutate func(*mysql.Confi
 		if err != nil {
 			return nil, err
 		}
-		return &turnConn{Conn: c, turns: turns, writes: writes}, nil
+		return &turnConn{Conn: c, turns: turns, writes: writes, snoops: snoops}, nil
 	})
 	t.Cleanup(func() { mysql.DeregisterDialContext(name) }) // runs after db.Close below (LIFO)
 	cfg.Net = name
