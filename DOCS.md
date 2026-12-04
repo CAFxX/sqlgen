@@ -788,20 +788,20 @@ switch {
 case errors.Is(err, runtime.ErrCommitOutcomeUnknown):
     // find out before doing anything again: look up the idempotency key transfer wrote
 case errors.Is(err, runtime.ErrCommittedResultUnreadable):
-    // committed; only reading a result failed (a single-round-trip PipelineTx or Pipeline)
+    // the batch that returned it is committed (a single-round-trip PipelineTx or Pipeline): see below
 case err != nil:
     // nothing was committed
 }
 ```
 
-The error unwraps to its cause, so `errors.Is` / `errors.As` still reach the driver's error (`io.ErrUnexpectedEOF`, `context.Canceled`, a `*pgconn.PgError`). An error that carries neither mark (`ErrCommittedResultUnreadable` says the opposite: the batch is committed) is returned only with positive proof that nothing was committed:
+The error unwraps to its cause, so `errors.Is` / `errors.As` still reach the driver's error (`io.ErrUnexpectedEOF`, `context.Canceled`, a `*pgconn.PgError`). Both `ErrCommitOutcomeUnknown` and `ErrCommittedResultUnreadable` speak of the transaction whose call returned them, not of one around it: a callback of `d.InTx` that runs an independent transaction (`d.PipelineTx`, `d.Pipeline`) and returns its error rolls its own transaction back, although the error still matches. Where that difference matters, handle the inner error inside the callback and return one that does not wrap it (`%v`). Short of `ErrCommittedResultUnreadable`, an error without `ErrCommitOutcomeUnknown` is returned only with positive proof that nothing was committed:
 
 - the failure preceded the `COMMIT`: `BEGIN`, a statement, an assertion or your callback failed, nothing was sent (a context that had already ended, a connection the driver found closed before writing), or, in a single-round-trip batch, the server named an earlier statement as the failed one;
 - or the server answered the `COMMIT` with an error that means it rolled the transaction back. Everything `WithTxRetry` retries is of this kind. By SQLSTATE (PostgreSQL, CockroachDB, YugabyteDB): `40001`, `40P01`, `40002`, `40000`, `55P03`, `25P02`, `25006`, `0A000`, and the classes `21`, `22`, `23` (deferred constraints), `27`, `09`, `2F`, `38`, `39`, `42`, `44`, `54`, `P0` (what deferred triggers raise). By error number (MySQL, MariaDB, TiDB): `1213`, `1205`, `1020`, `9007`, `8022`, `8028`, `8004`, `1062`, `1451`, `1452`, `3819`, `4025`, `1206`, `1614`, `1290`, `1792`, `3101`. SQLite: `BUSY`, `LOCKED`, `FULL`, `READONLY`, `CONSTRAINT`.
 
 Everything else is unknown: a connection or context error once the `COMMIT` may have been sent (`driver.ErrBadConn` included), CockroachDB's `40003` (`statement_completion_unknown`, its "result is ambiguous") and `XXA00` (committed, but a schema change in it failed), the classes `08`, `57` (the backend terminated or the query canceled), `58` and `XX` (YugabyteDB reports timed out calls this way), MySQL's `1105`, `1180`, `3100`, `1053`, `1317`, and any code not listed above. TiDB closes the connection when it does not know the result. The codes are read from the typed errors of `pgx`, `lib/pq`, `go-sql-driver/mysql` and `modernc.org/sqlite`; An error of several codes is unknown unless each of them is on the list; an error without a code is unknown unless it is exactly `pgx.ErrTxCommitRollback`, `pq.ErrInFailedTransaction` or `mattn/go-sqlite3`'s `database is locked` / `database table is locked`.
 
-What to do with it is your application's decision: sqlgen cannot know whether the work is safe to repeat. An error that matches `runtime.ErrCommitOutcomeUnknown` and is returned out of an enclosing `InTx` of another transaction never makes that one retry either. A statement that runs outside any transaction commits by itself and its errors are the driver's own, unmarked; a `Commit` you call on your own transaction is yours to judge.
+What to do with it is your application's decision: sqlgen cannot know whether the work is safe to repeat. An inner error that matches either of the two and is returned out of an enclosing `InTx` never makes that one retry. A statement that runs outside any transaction commits by itself and its errors are the driver's own, unmarked; a `Commit` you call on your own transaction is yours to judge.
 
 #### When the callback returns
 
