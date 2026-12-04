@@ -667,6 +667,7 @@ func TestCanceledContextDiscardsTheConnection(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		cfg.TLSConfig, cfg.Fallbacks = nil, nil // the hook reads the batch off the wire
 		var written atomic.Bool
 		cfg.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
 			c, err := (&net.Dialer{}).DialContext(ctx, network, addr)
