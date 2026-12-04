@@ -190,16 +190,23 @@ func openLossy(t *testing.T, e engine, wire bool) (*sql.DB, *atomic.Bool) {
 	return db, armed
 }
 
+// handleContext bounds what t does from now on: made by a parallel subtest once it runs, since it may wait a
+// long time for its turn.
+func handleContext(t *testing.T) context.Context {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	t.Cleanup(cancel)
+	return ctx
+}
+
 func TestRealEngineHandles(t *testing.T) {
 	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, plain *sql.DB) {
 		t.Parallel() // the table and the pools are its own
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-		t.Cleanup(cancel)
 		f := newHandleFixture(t, e, plain)
 
 		t.Run("round trips", func(t *testing.T) {
 			t.Parallel()
+			ctx := handleContext(t)
 			db, turns := crossOpen(t, e, true)
 			d := runtime.Open(db)
 			t.Cleanup(func() { _ = d.Close() })
@@ -230,6 +237,7 @@ func TestRealEngineHandles(t *testing.T) {
 		for i, wire := range []bool{false, true} {
 			t.Run(fmt.Sprintf("lost COMMIT, wire %v", wire), func(t *testing.T) {
 				t.Parallel()
+				ctx := handleContext(t)
 				db, armed := openLossy(t, e, wire)
 				d := runtime.Open(db)
 				t.Cleanup(func() { _ = d.Close() })
