@@ -63,7 +63,9 @@ type TxPipeliner interface {
 // are a CTE's VALUES, which the server does not type by the target columns; both are cast. The
 // runtime asks once per statement shape and caches the answer. DescribeParams must not execute anything,
 // and must leave a transaction the connection is in usable when it fails. An error, or a connection without
-// this interface when the types are needed, makes the runtime run that pipeline sequentially.
+// this interface when the types are needed, makes the runtime run that pipeline sequentially. A batch is
+// sent once more when the operation that failed it (the one the driver passed to rt.TranslateWireError,
+// which records the error on it) cast with a cached description that, asked again, differs.
 type ParamDescriber interface {
 	DescribeParams(ctx context.Context, sqls []string) ([][]string, error)
 }

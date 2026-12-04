@@ -81,11 +81,12 @@ func (c *StmtCache) forgetParamTypes() {
 	c.paramEpoch++
 }
 
-// doubtParamTypes returns the cached descriptions the single-round-trip batch ops cast with, when err, its
+// doubtParamTypes drops the cached descriptions the single-round-trip batch ops cast with, when err, its
 // failure, can come from one that a schema change made wrong: a data or type error (or a stale statement),
-// not at COMMIT, whose outcome may be unknown, and not the caller's own Abort. They leave the cache, so that
-// whatever comes next looks them up again.
-func (c *StmtCache) doubtParamTypes(ops []PipelineOp, err error) []*paramShape {
+// not at COMMIT, whose outcome may be unknown, and not the caller's own Abort. Whatever comes next looks
+// them up again. It returns the one the failed operation cast with, nil when that operation cast with none
+// (or the driver names no operation): only a change of it can make running the batch again end otherwise.
+func (c *StmtCache) doubtParamTypes(ops []PipelineOp, err error) *paramShape {
 	var st interface{ SQLState() string }
 	var commit *CommitError
 	if c == nil || err == nil || errors.As(err, &commit) || errors.Is(err, ErrCommittedResultUnreadable) || !errors.As(err, &st) {
@@ -95,12 +96,16 @@ func (c *StmtCache) doubtParamTypes(ops []PipelineOp, err error) []*paramShape {
 		return nil
 	}
 	var doubted []*paramShape
+	var failed *paramShape
 	for i := range ops {
 		if ops[i].Decorators.IsAbort && ops[i].AbortErr != nil && errors.Is(err, ops[i].AbortErr) {
 			return nil
 		}
-		if s := ops[i].described; s != nil && !slices.Contains(doubted, s) {
+		if s := ops[i].described; s != nil {
 			doubted = append(doubted, s)
+			if ops[i].Err != nil {
+				failed = s
+			}
 		}
 	}
 	if len(doubted) == 0 {
@@ -114,47 +119,39 @@ func (c *StmtCache) doubtParamTypes(ops []PipelineOp, err error) []*paramShape {
 			delete(c.paramTypes, s.plain)
 		}
 	}
-	return doubted
+	return failed
 }
 
-// lookAgain describes the doubted statements on d, caches the answers and reports whether any of them
-// differs: only then can running the batch again end otherwise.
-func (c *StmtCache) lookAgain(ctx context.Context, d paramDescriber, doubted []*paramShape) bool {
-	if d == nil || len(doubted) == 0 {
+// lookAgain describes the doubted statement on d, caches the answer and reports whether it differs: only
+// then can running the batch again end otherwise.
+func (c *StmtCache) lookAgain(ctx context.Context, d paramDescriber, doubted *paramShape) bool {
+	if d == nil || doubted == nil {
 		return false
 	}
-	sqls := make([]string, len(doubted))
-	for i, s := range doubted {
-		sqls[i] = s.plain
-	}
 	epoch := c.paramTypesEpoch()
-	got, err := d.DescribeParams(ctx, sqls)
-	if err != nil || len(got) != len(sqls) {
+	got, err := d.DescribeParams(ctx, []string{doubted.plain})
+	if err != nil || len(got) != 1 {
 		return false
 	}
 	c.wireDescribes.Add(1)
-	changed := false
-	for i, s := range doubted {
-		c.storeParamTypes(epoch, s.plain, got[i])
-		changed = changed || !slices.Equal(s.types, got[i])
-	}
-	return changed
+	c.storeParamTypes(epoch, doubted.plain, got[0])
+	return !slices.Equal(doubted.types, got[0])
 }
 
-// doubtError is the failure of a batch that ran in a transaction of sqlgen's, after casting with cached
-// parameter descriptions that may be wrong. The aborted transaction cannot look them up again; the retry
-// loop does, once the attempt is rolled back (describedAnew).
+// doubtError is the failure of a batch that ran in a transaction of sqlgen's, in an operation that cast
+// with a cached parameter description that may be wrong. The aborted transaction cannot look it up again;
+// the retry loop does, once the attempt is rolled back (describedAnew).
 type doubtError struct {
 	error
 	db      *sql.DB
 	cache   *StmtCache
-	doubted []*paramShape
+	doubted *paramShape
 }
 
 func (e *doubtError) Unwrap() error { return e.error }
 
-// describedAnew reports whether err ended a transaction attempt over parameter descriptions that, looked up
-// again now that the attempt is rolled back, have changed.
+// describedAnew reports whether err ended a transaction attempt over a parameter description that, looked up
+// again now that the attempt is rolled back, has changed.
 func describedAnew(ctx context.Context, err error) bool {
 	var e *doubtError
 	if !errors.As(err, &e) || neverRetried(err) {

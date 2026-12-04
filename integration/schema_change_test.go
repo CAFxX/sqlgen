@@ -273,15 +273,41 @@ func TestRealEngineWireParamTypesSurviveASchemaChange(t *testing.T) {
 			t.Cleanup(func() { _ = q.Close() })
 			return q
 		}
+		warm := func(name string, run func(q *pgq.Queries) error) *pgq.Queries {
+			q := fresh()
+			for k := range 2 {
+				if err := run(q); err != nil {
+					t.Fatalf("%s: warm-up %d: %v", name, k, err)
+				}
+			}
+			return q
+		}
+		// beside the copy, a statement that casts nothing: it fails under the constraint added below
+		besides := []struct {
+			name string
+			run  func(q *pgq.Queries, queue func(*pgq.Pipeline)) error
+			q    *pgq.Queries
+		}{
+			{name: "Flush", run: func(q *pgq.Queries, queue func(*pgq.Pipeline)) error {
+				p := q.Pipeline(ctx)
+				queue(p)
+				return p.Flush()
+			}},
+			{name: "InTx with retry", run: func(q *pgq.Queries, queue func(*pgq.Pipeline)) error {
+				return q.InTx(ctx, nil, func(q *pgq.Queries) error {
+					p := q.Pipeline(ctx)
+					queue(p)
+					return p.Flush()
+				}, retry)
+			}},
+		}
 		narrow("INT4", 10)
 		caches := make([]*pgq.Queries, len(ways)) // each way meets the change with descriptions of its own
 		for i, w := range ways {
-			caches[i] = fresh()
-			for k := range 2 {
-				if err := w.run(caches[i]); err != nil {
-					t.Fatalf("%s: warm-up %d: %v", w.name, k, err)
-				}
-			}
+			caches[i] = warm(w.name, w.run)
+		}
+		for i, b := range besides {
+			besides[i].q = warm(b.name, func(q *pgq.Queries) error { return b.run(q, copyScore) })
 		}
 		narrow("BIGINT", 3_000_000_000)
 		for i, w := range ways {
@@ -298,7 +324,8 @@ func TestRealEngineWireParamTypesSurviveASchemaChange(t *testing.T) {
 		}
 
 		// A data error that no schema change explains is final: the batch ran once, whatever it did that a
-		// rollback does not undo.
+		// rollback does not undo. The same where the types did change (the descriptions in besides are of
+		// before) but the statement that failed casts with none of them.
 		if e.name == "yugabyte" {
 			return // sequence values are cached per backend: they count nothing
 		}
@@ -310,7 +337,7 @@ func TestRealEngineWireParamTypesSurviveASchemaChange(t *testing.T) {
 		mustExec(t, db, "DROP SEQUENCE IF EXISTS sg_ran")
 		mustExec(t, db, "CREATE SEQUENCE sg_ran CACHE 1")
 		t.Cleanup(func() { _, _ = db.Exec("DROP SEQUENCE IF EXISTS sg_ran CASCADE") })
-		if _, err := db.Exec("ALTER TABLE sg_items ADD CONSTRAINT sg_boom CHECK (status <> 'two' OR score <> 666 OR nextval('sg_ran') / 0 > 0)"); err != nil {
+		if _, err := db.Exec("ALTER TABLE sg_items ADD CONSTRAINT sg_boom CHECK (CASE WHEN status = 'fwd' OR status = 'two' AND score = 666 THEN nextval('sg_ran') / 0 > 0 ELSE true END)"); err != nil {
 			t.Logf("no such constraint here: %v", err)
 			return
 		}
@@ -320,9 +347,26 @@ func TestRealEngineWireParamTypesSurviveASchemaChange(t *testing.T) {
 		if !errors.As(err, &st) || st.SQLState() != "22012" {
 			t.Fatalf("PipelineTx under the constraint: %v", err)
 		}
-		var next int64
-		if err := db.QueryRow("SELECT nextval('sg_ran')").Scan(&next); err != nil || next != 2 {
-			t.Fatalf("the failing batch ran %d times, %v", next-1, err)
+		ran := int64(0) // the value sg_ran last gave out
+		ranOnce := func(what string) {
+			t.Helper()
+			var next int64
+			if err := db.QueryRow("SELECT nextval('sg_ran')").Scan(&next); err != nil || next != ran+2 {
+				t.Fatalf("%s: the failing batch ran %d times, %v", what, next-ran-1, err)
+			}
+			ran = next
+		}
+		ranOnce("PipelineTx")
+		mustExec(t, db, "UPDATE sg_items SET score = 1 WHERE id = 1")
+		for _, b := range besides {
+			err := b.run(b.q, func(p *pgq.Pipeline) {
+				copyScore(p)
+				p.FwdInsertItem(runtime.Val(int64(50)), "x", runtime.Val(int64(1)))
+			})
+			if !errors.As(err, &st) || st.SQLState() != "22012" {
+				t.Fatalf("%s: a statement beside the copy under the constraint: %v", b.name, err)
+			}
+			ranOnce(b.name)
 		}
 	})
 }
@@ -346,7 +390,8 @@ func TestRealEngineProcedureFailingAfterCommitRunsOnce(t *testing.T) {
 		mustExec(t, db, "CREATE TABLE sg_once_fail (fail BOOL)")
 		mustExec(t, db, "INSERT INTO sg_once_fail VALUES (false)")
 		want := 0
-		for _, raise := range []string{"ERRCODE = '26000', MESSAGE = 'gone'", "ERRCODE = '0A000', MESSAGE = 'cached plan must not change result type'"} {
+		for _, r := range [][2]string{{"26000", "gone"}, {"0A000", "cached plan must not change result type"}} {
+			raise := fmt.Sprintf("ERRCODE = '%s', MESSAGE = '%s'", r[0], r[1])
 			mustExec(t, db, "DROP PROCEDURE IF EXISTS sg_once_p")
 			mustExec(t, db, "CREATE PROCEDURE sg_once_p() LANGUAGE plpgsql AS $$ BEGIN "+
 				"IF (SELECT fail FROM sg_once_fail) THEN INSERT INTO sg_once VALUES (1); COMMIT; RAISE EXCEPTION USING "+raise+"; END IF; END $$")
@@ -366,15 +411,17 @@ func TestRealEngineProcedureFailingAfterCommitRunsOnce(t *testing.T) {
 				}
 				mustExec(t, db, "UPDATE sg_once_fail SET fail = true")
 				err := call()
-				if err == nil {
-					t.Fatalf("%s prepared=%v: no error", raise, prepared)
+				var st interface{ SQLState() string }
+				// the procedure's own error: it got as far as its COMMIT. CockroachDB instead loses the portal
+				// of a prepared call that commits.
+				if !errors.As(err, &st) || st.SQLState() != r[0] && (e.family != famCockroach || !prepared || st.SQLState() != "34000") {
+					t.Fatalf("%s prepared=%v: %v", raise, prepared, err)
 				}
+				want++
 				var got int
-				if qerr := db.QueryRow("SELECT COUNT(*) FROM sg_once").Scan(&got); qerr != nil || got > want+1 {
-					t.Fatalf("%s prepared=%v: one failing call (%v) left %d rows, there were %d (%v)", raise, prepared, err, got, want, qerr)
+				if qerr := db.QueryRow("SELECT COUNT(*) FROM sg_once").Scan(&got); qerr != nil || got != want {
+					t.Fatalf("%s prepared=%v: one failing call (%v) left %d rows, want %d (%v)", raise, prepared, err, got, want, qerr)
 				}
-				t.Logf("prepared=%v: %d row(s) added, %v", prepared, got-want, err)
-				want = got
 			}
 			_ = cache.Close()
 		}

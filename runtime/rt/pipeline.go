@@ -2073,7 +2073,7 @@ func (p *Pipeline) flushInTx() error {
 			}
 			_, err := p.txCache.tx.ExecContext(withPipelinePayload(p.ctx, payload), "--sqlgen:pipeline")
 			if payload.handled {
-				var doubted []*paramShape
+				var doubted *paramShape
 				if err != nil && !payload.unsent {
 					doubted = p.cache.doubtParamTypes(ops, err)
 				}
@@ -2193,8 +2193,9 @@ func (p *Pipeline) flushWireConn(txOpts *sql.TxOptions, allowPlain bool) (handle
 	}
 	var wireErr error
 	canPipeline := false
-	// send runs the pipeline's operations through exec, a method of pipeliner. A batch that cast with cached
-	// parameter descriptions the server now contradicts was rolled back as a whole: it is sent once more.
+	// send runs the pipeline's operations through exec, a method of pipeliner. A batch whose failed operation
+	// cast with a cached parameter description the server now contradicts was rolled back as a whole: it is
+	// sent once more.
 	send := func(pipeliner, driverConn any, exec func(ops []PipelineOp) error) {
 		handled = true
 		ops, restore := p.wireOps()
@@ -2207,7 +2208,7 @@ func (p *Pipeline) flushWireConn(txOpts *sql.TxOptions, allowPlain bool) (handle
 				wireErr = exec(ops)
 			}
 			doubted := p.cache.doubtParamTypes(ops, wireErr)
-			if doubted == nil || !p.cache.lookAgain(p.ctx, paramDescriberOf(driverConn), doubted) || retried {
+			if retried || doubted == nil || !p.cache.lookAgain(p.ctx, paramDescriberOf(driverConn), doubted) {
 				break
 			}
 			for i := range ops {

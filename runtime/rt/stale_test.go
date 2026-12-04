@@ -325,9 +325,9 @@ func TestStaleStatementInTransactions(t *testing.T) {
 				f.s.change()
 				before := f.s.executed()
 				var se staleErr
-				if err := run(); err != nil && !errors.As(err, &se) {
-					t.Fatalf("%s prepared=%v %s: %v", c.name, prepared, name, err)
-				} else if err != nil && f.s.executed() != before {
+				if err := run(); !errors.As(err, &se) {
+					t.Fatalf("%s prepared=%v %s: want the stale error, got %v", c.name, prepared, name, err)
+				} else if f.s.executed() != before {
 					t.Fatalf("%s prepared=%v %s: run again inside a transaction", c.name, prepared, name)
 				}
 				if err := c.call(f, nil, prepared); err != nil {
@@ -470,8 +470,9 @@ func TestStaleStatementConcurrentCallers(t *testing.T) {
 
 // The single-round-trip path casts forwarded values to parameter types it described once. After a data or
 // type error of a batch that used cached descriptions they are described again; the batch is run again only
-// when the server now says otherwise: right away when the pipeline owns its connection, as another attempt
-// of a managed transaction, never in a transaction the caller began.
+// when the operation that failed is one that cast, and the server now says otherwise about it: right away
+// when the pipeline owns its connection, as another attempt of a managed transaction, never in a
+// transaction the caller began.
 func TestStaleParamTypesAreDescribedAgain(t *testing.T) {
 	ctx := context.Background()
 	retry := []TxOption{WithTxRetry(TxRetryPolicy{MaxRetries: 3, BaseDelay: 1, MaxDelay: 1})}
@@ -528,14 +529,16 @@ func TestStaleParamTypesAreDescribedAgain(t *testing.T) {
 			err     error
 			widened bool // the column changed since it was described
 			always  bool // the batch fails every time
-			relook  bool // the types are looked up again
+			relook  bool // the types are described again
+			at      int  // the operation that fails: 1 casts with the description, 0 does not
 		}{
-			{"widened column", overflow, true, false, true},
-			{"datatype mismatch", staleErr{state: "42804", msg: "mismatch"}, true, false, true},
-			{"a real data error", overflow, false, true, true},
-			{"an error after a change too", overflow, true, true, true},
-			{"unique violation", staleErr{state: "23505", msg: "duplicate"}, true, true, false},
-			{"not a database error", errors.New("boom"), true, true, false},
+			{"widened column", overflow, true, false, true, 1},
+			{"datatype mismatch", staleErr{state: "42804", msg: "mismatch"}, true, false, true, 1},
+			{"a real data error", overflow, false, true, true, 1},
+			{"an error after a change too", overflow, true, true, true, 1},
+			{"an error of a statement that casts nothing", staleErr{state: "22012", msg: "division by zero"}, true, true, true, 0},
+			{"unique violation", staleErr{state: "23505", msg: "duplicate"}, true, true, false, 1},
+			{"not a database error", errors.New("boom"), true, true, false, 1},
 		} {
 			d := &fakeDescriber{n: 3, name: "int4"}
 			var failing bool
@@ -547,7 +550,7 @@ func TestStaleParamTypesAreDescribedAgain(t *testing.T) {
 				last = ops[1].SQL
 				if failing {
 					failing = tc.always
-					return tc.err
+					return TranslateWireError(&ops[tc.at], tc.err) // as a driver reports the operation that failed
 				}
 				return nil
 			}
@@ -571,7 +574,7 @@ func TestStaleParamTypesAreDescribedAgain(t *testing.T) {
 			}
 			failing, sent = true, 0
 			err := m.run(db, cache)
-			again := m.again && tc.widened && tc.relook
+			again := m.again && tc.widened && tc.relook && tc.at == 1
 			wantSent := 1
 			if again {
 				wantSent = 2
@@ -710,7 +713,7 @@ func TestLateDescribeReplyIsNotCached(t *testing.T) {
 		if s := cache.lookupParamTypes(plain); s != nil {
 			t.Fatalf("%s: describeParamTypes cached %v", forget.name, s.types)
 		}
-		if cache.lookAgain(ctx, d, []*paramShape{{plain: plain, types: []string{"int2"}}}); cache.lookupParamTypes(plain) != nil {
+		if cache.lookAgain(ctx, d, &paramShape{plain: plain, types: []string{"int2"}}); cache.lookupParamTypes(plain) != nil {
 			t.Fatalf("%s: lookAgain cached the late reply", forget.name)
 		}
 		d.hook = nil
