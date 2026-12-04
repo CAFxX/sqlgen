@@ -18,11 +18,12 @@ import (
 //
 // The server does not report the last two: a statement ahead of the batch's own fails it when they do not
 // allow exact results, before any of those has run. Only the SET and LOCK statements a batch starts with run
-// ahead of it, and declining the batch undoes them (in a transaction the caller began, by rolling back to a
-// savepoint taken ahead of them). The same statement closes a batch in which a statement that returns rows
-// follows another one, which may have changed a setting in a way its text does not show: the batch then
-// fails. What this cannot see is a function that changes a setting and puts it back, or changes it inside
-// the very statement whose results are formatted under it.
+// ahead of it, and declining the batch rolls them back (CockroachDB keeps a SET without LOCAL all the same).
+// In a transaction the caller began a savepoint taken ahead of them does that for a SET; a LOCK or a mode of
+// the transaction there declines the batch before it is sent (settingsChecks). The same statement closes a
+// batch in which a statement that returns rows follows another one, which may have changed a setting in a
+// way its text does not show: the batch then fails. What this cannot see is a function that changes a
+// setting and puts it back, or changes it inside the very statement whose results are formatted under it.
 
 // checkSettings fails with a division by zero unless the session's results can be read exactly.
 const checkSettings = "SELECT 1/(CASE WHEN pg_catalog.current_setting('extra_float_digits')::int >= " +
@@ -60,25 +61,43 @@ func mentionsSetting(sql string) bool {
 	return false
 }
 
-// leadingCommand returns what follows the white space and comments sql starts with.
+// leadingCommand returns what follows the white space and comments sql starts with, "" when that is nothing
+// or cannot be told.
 func leadingCommand(sql string) string {
 	for {
 		sql = strings.TrimLeft(sql, " \t\r\n")
-		var end string
 		switch {
 		case strings.HasPrefix(sql, "--"):
-			end = "\n"
+			end := strings.IndexAny(sql, "\r\n")
+			if end < 0 || sql[end] == '\r' && !strings.HasPrefix(sql[end+1:], "\n") {
+				return "" // a CR alone ends the comment on PostgreSQL, not on CockroachDB
+			}
+			sql = sql[end+1:]
 		case strings.HasPrefix(sql, "/*"):
-			end = "*/"
+			sql = afterBlockComment(sql)
 		default:
 			return sql
 		}
-		_, rest, found := strings.Cut(sql[2:], end)
-		if !found {
-			return ""
-		}
-		sql = rest
 	}
+}
+
+// afterBlockComment returns what follows the block comment sql starts with, "" when it does not end. Block
+// comments nest.
+func afterBlockComment(sql string) string {
+	for depth, i := 0, 0; i+1 < len(sql); i++ {
+		switch sql[i : i+2] {
+		case "/*":
+			depth++
+			i++
+		case "*/":
+			depth--
+			i++
+			if depth == 0 {
+				return sql[i+1:]
+			}
+		}
+	}
+	return ""
 }
 
 // startsWithWords reports whether sql starts with words (single spaces in words stand for any white space).

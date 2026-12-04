@@ -295,7 +295,9 @@ func TestSettingsChecksPlacement(t *testing.T) {
 		{"two reads", "ISO", false, []rt.PipelineOp{read("SELECT 1"), read("SELECT 2")}, 0, true, ""},
 		{"write then read", "ISO", false, []rt.PipelineOp{write("DELETE FROM t"), read("SELECT 1")}, 0, true, ""},
 		{"preamble", "ISO", false, []rt.PipelineOp{write(" -- a\n set transaction read only"), write("/* b */LOCK t"), read("SELECT 1")}, 2, false, ""},
-		{"preamble in a caller's", "ISO", true, []rt.PipelineOp{write("LOCK TABLE t"), write("SET LOCAL x = 1"), read("SELECT 1")}, 2, false, ""},
+		{"preamble in a caller's", "ISO", true, []rt.PipelineOp{write("SET search_path = a"), write("SET LOCAL x = 1"), read("SELECT 1")}, 2, false, ""},
+		{"lock in a caller's", "ISO", true, []rt.PipelineOp{write("SET LOCAL x = 1"), write("lock t"), read("SELECT 1")}, 0, false, "LOCK"},
+		{"lock behind a read in a caller's", "ISO", true, []rt.PipelineOp{read("SELECT 1"), write("LOCK TABLE t"), read("SELECT 2")}, 0, true, ""},
 		{"set transaction in a caller's", "ISO", true, []rt.PipelineOp{write("SET\tTRANSACTION READ ONLY"), read("SELECT 1")}, 0, false, "SET TRANSACTION"},
 		{"transaction mode in a caller's", "ISO", true, []rt.PipelineOp{write("SET LOCAL transaction_read_only = on"), read("SELECT 1")}, 0, false, "SET TRANSACTION"},
 		{"date style", "German, DMY", false, []rt.PipelineOp{read("SELECT 1")}, 0, false, "DateStyle"},
@@ -314,9 +316,17 @@ func TestSettingsChecksPlacement(t *testing.T) {
 			t.Errorf("%s: check %d, after %v, %v", tc.name, check, after, err)
 		}
 	}
-	for _, q := range []string{"", "settle", "SET", "set_config('a', 'b', true)", "-- SET x", "/* SET x", "SELECT 1"} {
+	for _, q := range []string{"", "settle", "SET", "set_config('a', 'b', true)", "-- SET x", "/* SET x", "SELECT 1",
+		"/* /* */ SET */ SELECT 1", "/* a /* b */ LOCK t */ DELETE FROM t", // block comments nest
+		"-- c\rUPDATE t\nSET a = 1", // a lone CR ends a line comment on PostgreSQL, not on CockroachDB
+	} {
 		if precedesQueries(q) {
 			t.Errorf("%q precedes queries", q)
+		}
+	}
+	for _, q := range []string{"/* /* nested */ */ SET x = 1", "-- c\r\n LOCK t", "/**/set x = 1", "SET/* /* */ */x = 1"} {
+		if !precedesQueries(q) {
+			t.Errorf("%q does not precede queries", q)
 		}
 	}
 	if mentionsSetting("SELECT date, extra, bytea FROM t WHERE d = 'datestyl'") {

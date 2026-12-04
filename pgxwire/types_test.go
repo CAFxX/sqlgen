@@ -254,13 +254,15 @@ func TestResultsUnderSessionSettings(t *testing.T) {
 				continue // an engine need not know every setting or value
 			}
 			name, _, _ := strings.Cut(setting.set, " ")
-			show := func() (v string) {
+			showSetting := func(name string) (v string) {
 				t.Helper()
 				if err := conns[1].QueryRowContext(ctx, "SHOW "+name).Scan(&v); err != nil {
 					t.Fatalf("%s: %v", setting.set, err)
 				}
 				return v
 			}
+			show := func() string { t.Helper(); return showSetting(name) }
+			timeout := func() string { t.Helper(); return showSetting("statement_timeout") }
 			want := make([]any, len(cols))
 			ptrs := make([]any, len(cols))
 			for i := range want {
@@ -277,8 +279,11 @@ func TestResultsUnderSessionSettings(t *testing.T) {
 				if local {
 					exec(conns[1], "RESET "+name)
 				}
+				var mark string // set in the caller's transaction: gone should that be rolled back
 				if user {
 					exec(conns[1], "BEGIN")
+					exec(conns[1], "SET LOCAL statement_timeout = '61s'")
+					mark = timeout()
 				}
 				if local {
 					exec(conns[1], "SET LOCAL "+setting.set)
@@ -311,6 +316,9 @@ func TestResultsUnderSessionSettings(t *testing.T) {
 				}
 				if now := show(); now != before { // which also needs a usable transaction
 					t.Errorf("%s, %s: the setting is %q after the pipeline, was %q", setting.set, mode, now, before)
+				}
+				if user && timeout() != mark {
+					t.Errorf("%s, %s: the caller's transaction was rolled back", setting.set, mode)
 				}
 				if user {
 					exec(conns[1], "ROLLBACK")
@@ -378,25 +386,33 @@ func TestStatementsThatChangeSessionSettings(t *testing.T) {
 			declines
 			fails
 		)
+		lock := stmt("LOCK TABLE " + table + " IN ACCESS SHARE MODE")
+		isolation := read("SELECT current_setting('transaction_isolation')")
+		changed := func(err error) bool { return strings.Contains(err.Error(), "changed a session setting") }
+		asserted := func(err error) bool { var e *runtime.AssertionError; return errors.As(err, &e) }
 		for _, tc := range []struct {
 			name    string
 			session string // set before
 			ops     []rt.PipelineOp
-			own     int // outcome on the connection by itself
-			user    int // and in a transaction the caller began
+			own     int              // outcome on the connection by itself
+			user    int              // and in a transaction the caller began
+			row     string           // the one value read when it runs, "" for none
+			failure func(error) bool // what it fails with
 		}{
-			{"a write alone", "0", []rt.PipelineOp{insert}, runs, runs},
-			{"a write behind a read", "0", []rt.PipelineOp{sum, insert}, declines, declines},
-			{"SET LOCAL ahead of a read", "1", []rt.PipelineOp{stmt("SET LOCAL extra_float_digits = 0"), sum}, declines, declines},
-			{"SET LOCAL behind a read", "1", []rt.PipelineOp{sum, stmt("SET LOCAL extra_float_digits = 2")}, declines, declines},
-			{"a function changes it", "1", []rt.PipelineOp{insert, stmt("SELECT " + hidden + "()"), sum}, fails, fails},
+			{"a write alone", "0", []rt.PipelineOp{insert}, runs, runs, "", nil},
+			{"a write behind a read", "0", []rt.PipelineOp{sum, insert}, declines, declines, "", nil},
+			{"SET LOCAL ahead of a read", "1", []rt.PipelineOp{stmt("SET LOCAL extra_float_digits = 0"), sum}, declines, declines, "", nil},
+			{"SET LOCAL behind a read", "1", []rt.PipelineOp{sum, stmt("SET LOCAL extra_float_digits = 2")}, declines, declines, "", nil},
+			{"a function changes it", "1", []rt.PipelineOp{insert, stmt("SELECT " + hidden + "()"), sum}, fails, fails, "", changed},
 			{"SET TRANSACTION ahead", "1", []rt.PipelineOp{stmt(" /* c */ SET TRANSACTION ISOLATION LEVEL SERIALIZABLE"),
-				stmt("-- c\nLOCK TABLE " + table + " IN ACCESS SHARE MODE"), read("SELECT current_setting('transaction_isolation')")}, runs, declines},
-			{"LOCK ahead, bad settings", "0", []rt.PipelineOp{stmt("LOCK TABLE " + table + " IN ACCESS SHARE MODE"), sum}, declines, declines},
-			{"SET ahead, bad settings", "0", []rt.PipelineOp{stmt("SET LOCAL application_name = 'sqlgen_ahead'"), sum}, declines, declines},
-			{"SET of the transaction's mode ahead", "1", []rt.PipelineOp{stmt("SET transaction_isolation = 'serializable'"),
-				read("SELECT current_setting('transaction_isolation')")}, runs, declines},
-			{"SET ahead, good settings", "1", []rt.PipelineOp{stmt("SET LOCAL application_name = 'x'"), sum, failingAssertion()}, fails, fails},
+				{SQL: "-- c\n" + lock.SQL, Decorators: lock.Decorators}, isolation}, runs, declines, "serializable", nil},
+			{"LOCK ahead, bad settings", "0", []rt.PipelineOp{lock, sum}, declines, declines, "", nil},
+			// declined in the caller's: a snapshot the check took there would outlive the lock it rolls back
+			{"LOCK ahead, good settings", "1", []rt.PipelineOp{lock, sum}, runs, declines, "0.30000000000000004", nil},
+			{"SET ahead, bad settings", "0", []rt.PipelineOp{stmt("SET LOCAL application_name = 'sqlgen_ahead'"), sum}, declines, declines, "", nil},
+			{"session SET ahead, bad settings", "0", []rt.PipelineOp{stmt("SET application_name = 'sqlgen_ahead'"), sum}, declines, declines, "", nil},
+			{"SET of the transaction's mode ahead", "1", []rt.PipelineOp{stmt("SET transaction_isolation = 'serializable'"), isolation}, runs, declines, "serializable", nil},
+			{"SET ahead, good settings", "1", []rt.PipelineOp{stmt("SET LOCAL application_name = 'x'"), sum, failingAssertion()}, fails, fails, "", asserted},
 		} {
 			if strings.HasPrefix(tc.name, "a function") && ferr != nil {
 				t.Logf("no function: %v", ferr)
@@ -414,21 +430,34 @@ func TestStatementsThatChangeSessionSettings(t *testing.T) {
 				if user {
 					want = tc.user
 				}
-				for _, q := range []string{"DELETE FROM " + table, "SET extra_float_digits = " + tc.session} {
+				run := func(q string) {
+					t.Helper()
 					if _, err := conn.ExecContext(ctx, q); err != nil {
-						t.Fatal(err)
+						t.Fatalf("%s: %v", q, err)
 					}
 				}
+				timeout := func() (v string) { // "" in an aborted transaction
+					_ = conn.QueryRowContext(ctx, "SHOW statement_timeout").Scan(&v)
+					return v
+				}
+				run("DELETE FROM " + table)
+				run("SET extra_float_digits = " + tc.session)
+				run("SET application_name = 'sqlgen_base'")
+				var mark string // set in the caller's transaction: gone should that be rolled back
 				if user {
-					if _, err := conn.ExecContext(ctx, "BEGIN"); err != nil {
-						t.Fatal(err)
-					}
+					run("BEGIN")
+					run("SET LOCAL statement_timeout = '61s'")
+					mark = timeout()
 				}
 				got = nil
 				err := execWire(t, ctx, conn, mode == "own transaction", slices.Clone(tc.ops))
 				declined := errors.Is(err, rt.ErrWireNotApplicable)
-				if (want == runs) != (err == nil) || (want == declines) != declined || (want != runs && len(got) != 0) {
+				if (want == runs) != (err == nil) || (want == declines) != declined || (want != runs && len(got) != 0) ||
+					(want == fails && (err == nil || !tc.failure(err))) {
 					t.Errorf("%s, %s: want %d: %v %v", tc.name, mode, want, got, err)
+				}
+				if want == runs && tc.row != "" && (len(got) != 1 || got[0][0] != tc.row) {
+					t.Errorf("%s, %s: read %v, want %s", tc.name, mode, got, tc.row)
 				}
 				usable := !user || want != fails || tc.name == "SET ahead, good settings"
 				var efd string
@@ -438,30 +467,23 @@ func TestStatementsThatChangeSessionSettings(t *testing.T) {
 					(e.name != "cockroach" || want != fails) { // there a rollback keeps what a function set
 					t.Errorf("%s, %s: extra_float_digits is %s, was %s", tc.name, mode, efd, tc.session)
 				}
-				if user && want == declines { // nothing of a declined batch has run
+				if want == declines { // nothing of a declined batch is left
+					left := "sqlgen_base"
+					if e.name == "cockroach" && strings.HasPrefix(tc.name, "session SET") {
+						left = "sqlgen_ahead" // a rollback does not undo it there
+					}
 					var name string
-					if err := conn.QueryRowContext(ctx, "SHOW application_name").Scan(&name); err != nil || name == "sqlgen_ahead" {
-						t.Errorf("%s, %s: application_name %q: %v", tc.name, mode, name, err)
+					if err := conn.QueryRowContext(ctx, "SHOW application_name").Scan(&name); err != nil || name != left {
+						t.Errorf("%s, %s: application_name %q, want %q: %v", tc.name, mode, name, left, err)
 					}
 				}
 				if user {
-					if _, err := conn.ExecContext(ctx, "ROLLBACK"); err != nil {
-						t.Fatal(err)
+					if usable && timeout() != mark {
+						t.Errorf("%s, %s: the caller's transaction was rolled back", tc.name, mode)
 					}
+					run("ROLLBACK")
 				}
-				var stored []string
-				rows, err := conn.QueryContext(ctx, "SELECT v FROM "+table)
-				if err != nil {
-					t.Fatal(err)
-				}
-				for rows.Next() {
-					var v string
-					if err := rows.Scan(&v); err != nil {
-						t.Fatal(err)
-					}
-					stored = append(stored, v)
-				}
-				_ = rows.Close()
+				stored := column(t, ctx, conn, "SELECT v FROM "+table)
 				wantStored := 0
 				if want == runs && !user && slices.ContainsFunc(tc.ops, func(op rt.PipelineOp) bool { return op.SQL == insert.SQL }) {
 					wantStored = 1
@@ -472,6 +494,27 @@ func TestStatementsThatChangeSessionSettings(t *testing.T) {
 			}
 		}
 	})
+}
+
+// column returns the values of the one column q selects.
+func column(t *testing.T, ctx context.Context, conn *sql.Conn, q string) (values []string) {
+	t.Helper()
+	rows, err := conn.QueryContext(ctx, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		values = append(values, v)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return values
 }
 
 // A pipeline declined over the session's settings runs statement by statement, counted under its reason,
