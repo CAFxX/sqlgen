@@ -53,8 +53,8 @@ func provokeDeadlock(t *testing.T, db *sql.DB, table string, ph func(int) string
 		case r := <-res:
 			if r.err != nil {
 				victim = r.err
-				// Release the survivor, which may still be waiting: only the victim, whose statement has returned
-				// (Rollback of the other would wait for the statement that waits for these locks).
+				// Releases the survivor, which may still be waiting. Only the victim, whose statement has returned:
+				// Rollback of the other would first wait for its statement.
 				_ = r.tx.Rollback()
 			}
 		case <-ctx.Done():
