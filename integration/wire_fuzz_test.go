@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -385,37 +384,41 @@ func fuzzRun(t *testing.T, db *sql.DB, seed uint64, mode string) (outcome, trace
 }
 
 func TestRealEnginePipelineDifferentialFuzz(t *testing.T) {
+	t.Parallel()
 	perMode := 100 * envFuzzScale()
-	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
+	forEachServer(t, func(t *testing.T, e engine) {
 		if !e.isPG() {
 			t.Skip("the single-round-trip pipeline SQL is only generated for the $N (PostgreSQL-protocol) dialect")
 		}
-		dsn := os.Getenv(e.env)
-		setupItems(t, db)
-		wire, plain := openWire(t, dsn, true), openWire(t, dsn, false)
-		bad, fwd, unresolved := 0, 0, 0
-		for mi, mode := range []string{"PipelineTx", "standalone Flush", "user-managed tx"} {
-			for i := 0; i < perMode; i++ {
-				seed := uint64(1000*(mi+1) + i) // fixed seeds: a failure names the seed and is reproducible
-				w, wtrace := fuzzRun(t, wire, seed, mode)
-				s, _ := fuzzRun(t, plain, seed, mode)
-				if strings.Contains(wtrace, " = ") {
-					fwd++
-				}
-				if strings.Contains(w, "ErrArgUnresolved") {
-					unresolved++
-				}
-				if w != s {
-					bad++
-					if bad <= 5 {
-						t.Errorf("[%s seed=%d] wire diverges from sequential\n wire : %s\n plain: %s\n generated:\n%s", mode, seed, w, s, wtrace)
+		inLanes(t, e, func(t *testing.T, e engine, db *sql.DB, lane int) {
+			dsn := e.dsn
+			setupItems(t, db)
+			wire, plain := openWire(t, dsn, true), openWire(t, dsn, false)
+			bad, fwd, unresolved, ran := 0, 0, 0, 0
+			for mi, mode := range []string{"PipelineTx", "standalone Flush", "user-managed tx"} {
+				for i := lane; i < perMode; i += testLanes {
+					ran++
+					seed := uint64(1000*(mi+1) + i) // fixed seeds: a failure names the seed and is reproducible
+					w, wtrace := fuzzRun(t, wire, seed, mode)
+					s, _ := fuzzRun(t, plain, seed, mode)
+					if strings.Contains(wtrace, " = ") {
+						fwd++
+					}
+					if strings.Contains(w, "ErrArgUnresolved") {
+						unresolved++
+					}
+					if w != s {
+						bad++
+						if bad <= 5 {
+							t.Errorf("[%s seed=%d] wire diverges from sequential\n wire : %s\n plain: %s\n generated:\n%s", mode, seed, w, s, wtrace)
+						}
 					}
 				}
 			}
-		}
-		t.Logf("%d of %d pipelines forwarded values, %d failed with ErrArgUnresolved", fwd, 3*perMode, unresolved)
-		if bad > 0 {
-			t.Errorf("%d of %d pipelines diverged", bad, 3*perMode)
-		}
+			t.Logf("%d of %d pipelines forwarded values, %d failed with ErrArgUnresolved", fwd, ran, unresolved)
+			if bad > 0 {
+				t.Errorf("%d of %d pipelines diverged", bad, ran)
+			}
+		})
 	})
 }

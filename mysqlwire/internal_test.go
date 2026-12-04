@@ -241,6 +241,7 @@ func sumSet(vals ...driver.Value) fset   { return one(vals...) }
 // ---- tests ----
 
 func TestHasReturning(t *testing.T) {
+	t.Parallel()
 	for v, want := range map[string]bool{
 		"10.11.19-MariaDB":           true,
 		"10.11.19-MariaDB-ubu2204":   true,
@@ -268,6 +269,7 @@ func TestHasReturning(t *testing.T) {
 }
 
 func TestIsTiDB(t *testing.T) {
+	t.Parallel()
 	for v, want := range map[string]bool{
 		"8.0.11-TiDB-v8.5.8":            true,
 		"5.7.25-TiDB-v6.5.0-serverless": true,
@@ -283,6 +285,7 @@ func TestIsTiDB(t *testing.T) {
 }
 
 func TestSummaryIntAndAsString(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		in   driver.Value
 		want int64
@@ -302,6 +305,7 @@ func TestSummaryIntAndAsString(t *testing.T) {
 }
 
 func TestWireFlavorAndErrorTypes(t *testing.T) {
+	t.Parallel()
 	if (&userConn{}).WireFlavor() != rt.WireFlavorMySQL {
 		t.Error("WireFlavor")
 	}
@@ -331,6 +335,7 @@ func probeConn(rows func() (driver.Rows, error)) (*connector, *conn, *minConn) {
 }
 
 func TestProbeVerdicts(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	closeFail := func(err error) func() (driver.Rows, error) {
 		return func() (driver.Rows, error) { r := goodProbe(); r.closeErr = err; return r, nil }
@@ -392,6 +397,7 @@ func TestProbeVerdicts(t *testing.T) {
 }
 
 func TestProbeIsRunOncePerConnectorUnderConcurrency(t *testing.T) {
+	t.Parallel()
 	var n atomic.Int64
 	c := &connector{}
 	var wg, arrived sync.WaitGroup
@@ -429,6 +435,7 @@ func TestProbeIsRunOncePerConnectorUnderConcurrency(t *testing.T) {
 }
 
 func TestInit(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	facts := func(max driver.Value) *frows {
 		return rowsOf(one(max, []byte("utf8mb4"), []byte("10.11.4-MariaDB")))
@@ -489,6 +496,7 @@ func TestInit(t *testing.T) {
 }
 
 func TestConnectorConnectSendsNothing(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	if _, err := (&connector{user: fakeConnector{err: errTransport}}).Connect(ctx); !errors.Is(err, errTransport) {
 		t.Fatalf("err = %v", err)
@@ -513,6 +521,7 @@ func capableConn() *minConn {
 }
 
 func TestConnectPipe(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	if _, err := (&connector{multi: fakeConnector{err: errTransport}}).connectPipe(ctx); !errors.Is(err, errTransport) {
 		t.Fatalf("err = %v", err)
@@ -569,6 +578,7 @@ type validConn struct {
 func (c *validConn) IsValid() bool { return c.valid && !c.closed }
 
 func TestUserConnPipelines(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	ops := func() []rt.PipelineOp { return selUpdOps(nil, nil) }
 	facts := func() resp { return resp{rows: rowsOf(one(int64(1<<20), []byte("utf8mb4"), []byte("8.4.0")))} }
@@ -658,6 +668,7 @@ func TestUserConnPipelines(t *testing.T) {
 }
 
 func TestForwardingToABasicDriverConn(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	mc := &minConn{}
 	cn := &userConn{Conn: mc, c: &connector{}}
@@ -693,6 +704,7 @@ func TestForwardingToABasicDriverConn(t *testing.T) {
 }
 
 func TestForwardingToADriverConnWithEveryInterface(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fc := &fullConn{minConn: &minConn{}, valid: true}
 	cn := &userConn{Conn: fc, c: &connector{}}
@@ -718,6 +730,7 @@ func TestForwardingToADriverConnWithEveryInterface(t *testing.T) {
 }
 
 func TestExecGuards(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	ops := func() []rt.PipelineOp { return selUpdOps(nil, nil) }
 
@@ -747,6 +760,7 @@ func okSets() *frows {
 }
 
 func TestSendDeliversRowsAndCounts(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	var scanned int64
 	mc := &minConn{script: []resp{{rows: okSets()}}}
@@ -764,6 +778,7 @@ func TestSendDeliversRowsAndCounts(t *testing.T) {
 }
 
 func TestSendAssertionFailure(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	failing := func() *frows {
 		return rowsOf(selSet([]driver.Value{int64(1), int64(10)}), sumSet(int64(1), int64(0)))
@@ -785,6 +800,7 @@ func TestSendAssertionFailure(t *testing.T) {
 }
 
 func TestSendAbort(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	stop := errors.New("stop")
 	abortOp := rt.PipelineOp{Desc: &rt.QueryDescriptor{Name: "Abort"}, Decorators: rt.OpDecorators{AssertRows: -1, IsAbort: true}, AbortErr: stop}
@@ -797,6 +813,7 @@ func TestSendAbort(t *testing.T) {
 }
 
 func TestSendProtocolAnomalies(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	for _, tc := range []struct {
 		name        string
@@ -833,6 +850,7 @@ func TestSendProtocolAnomalies(t *testing.T) {
 // (no guard failed) the error says so (ErrCommittedResultUnreadable, never a *CommitError: the outcome is
 // known); when a guard failed the batch rolled back and the scan error is returned as is.
 func TestSendScanErrorIsNotACommitError(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	scanErr := errors.New("fake: scan")
 	var scanned int64
@@ -854,6 +872,7 @@ func TestSendScanErrorIsNotACommitError(t *testing.T) {
 // Two selects: the scan of the first fails, the rest of the result sets is still drained and the summary
 // is not applied.
 func TestScanErrorDrainsTheRemainingResultSets(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	scanErr := errors.New("fake: scan")
 	var second int64
@@ -910,6 +929,7 @@ func TestScanErrorDrainsTheRemainingResultSets(t *testing.T) {
 }
 
 func TestFailRecoversAndAttributes(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pRow := func(p driver.Value) resp { return resp{rows: rowsOf(one(p))} }
 	for _, tc := range []struct {
@@ -976,6 +996,7 @@ func TestFailRecoversAndAttributes(t *testing.T) {
 }
 
 func TestTransportErrorIsACommitError(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	mc := &minConn{script: []resp{{err: errTransport}}}
 	err := newConn(mc).exec(ctx, nil, selUpdOps(nil, nil))
@@ -994,6 +1015,7 @@ func TestTransportErrorIsACommitError(t *testing.T) {
 
 // The counter column that tells how many rows a RETURNING statement produced is hidden from the scan.
 func TestSetRowsHidesTheRowCounter(t *testing.T) {
+	t.Parallel()
 	inner := rowsOf(fset{cols: []string{"id", "v", "k"}, rows: [][]driver.Value{{int64(1), int64(2), int64(1)}, {int64(3), int64(4), int64(2)}}})
 	tr := &setRows{inner: inner, trim: 1}
 	if got := tr.Columns(); len(got) != 2 {
@@ -1024,6 +1046,7 @@ func TestSetRowsHidesTheRowCounter(t *testing.T) {
 
 // RETURNING (MariaDB): a guarded INSERT ... RETURNING has its counter column trimmed on the way in.
 func TestReturningStatementTrimsTheCounter(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	ret := &rt.QueryDescriptor{
 		Name: "InsRet", StmtVerb: rt.VerbInsert,
@@ -1057,6 +1080,7 @@ func TestReturningStatementTrimsTheCounter(t *testing.T) {
 // The forwarding probe (assignment inside an expression, DO LAST_INSERT_ID) is a separate verdict: a
 // server that refuses it keeps the base capability; a transport error fails the probe and is not cached.
 func TestProbeForwardingVerdicts(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	for _, tc := range []struct {
 		name             string

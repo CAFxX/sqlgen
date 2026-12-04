@@ -17,7 +17,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -600,24 +599,41 @@ func myGuardScenarios(returning, full bool) []myScn {
 }
 
 func TestRealEngineMySQLPipelineGuardMatrix(t *testing.T) {
-	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
+	t.Parallel()
+	forEachServer(t, func(t *testing.T, e engine) {
 		if !e.isMySQL() {
 			t.Skip("MySQL-protocol engines only")
 		}
-		dsn := os.Getenv(e.env)
-		setupItems(t, db)
-		pr := openMyPair(t, db, dsn)
 		returning := e.family == famMariaDB
-		n := 0
+		var cases []myCase
 		for _, mode := range myModes {
 			for _, sc := range myGuardScenarios(returning, mode.name == "PipelineTx") {
-				n++
-				t.Run(strings.ReplaceAll(mode.name+"/"+sc.name, " ", "_"), func(t *testing.T) {
-					myCompare(t, e, pr, mode, sc)
-				})
+				cases = append(cases, myCase{mode, sc})
 			}
 		}
-		t.Logf("%s: %d guard-matrix cases", e.name, n)
+		t.Logf("%s: %d guard-matrix cases", e.name, len(cases))
+		runMyMatrix(t, e, cases)
+	})
+}
+
+// myCase is one case of a wire-vs-sequential matrix of the MySQL family.
+type myCase struct {
+	mode myMode
+	sc   myScn
+}
+
+// runMyMatrix runs myCompare for every case as subtests of t, spread over the lanes of inLanes.
+func runMyMatrix(t *testing.T, e engine, cases []myCase) {
+	t.Helper()
+	inLanes(t, e, func(t *testing.T, e engine, db *sql.DB, lane int) {
+		setupItems(t, db)
+		pr := openMyPair(t, db, e.dsn)
+		for i := lane; i < len(cases); i += testLanes {
+			c := cases[i]
+			t.Run(strings.ReplaceAll(c.mode.name+"/"+c.sc.name, " ", "_"), func(t *testing.T) {
+				myCompare(t, e, pr, c.mode, c.sc)
+			})
+		}
 	})
 }
 
@@ -672,11 +688,12 @@ var myOverflowScenarios = []myScn{
 }
 
 func TestRealEngineMySQLPipelineUserOverflowIsNotAnAssertion(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if !e.isMySQL() {
 			t.Skip("MySQL-protocol engines only")
 		}
-		dsn := os.Getenv(e.env)
+		dsn := e.dsn
 		setupItems(t, db)
 		pr := openMyPair(t, db, dsn)
 		for _, mode := range myModes {

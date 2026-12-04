@@ -9,7 +9,6 @@ import (
 	"database/sql"
 	"errors"
 	"iter"
-	"os"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -39,6 +38,7 @@ func newItemsFor(ids []int64) (pg []pgq.NewItem, my []mdbq.NewItem) {
 }
 
 func TestRealEngineScalarResults(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		seedItems(t, db) // ids 1..4, org 1, names n1..n4
 		ctx := ctxT(t)
@@ -46,9 +46,9 @@ func TestRealEngineScalarResults(t *testing.T) {
 		var wdb *sql.DB
 		var turns *atomic.Int64
 		if e.isPG() {
-			wdb, turns, _ = countingDB(t, os.Getenv(e.env), true)
+			wdb, turns, _ = countingDB(t, e.dsn, true)
 		} else {
-			wdb, turns = myOpenCounted(t, os.Getenv(e.env), true, nil)
+			wdb, turns = myOpenCounted(t, e.dsn, true, nil)
 		}
 		var api scalarAPI
 		budget := runtime.WithMaxBatchParams(3) // 3 ids per statement: 5 ids are 2 chunks, with an implicit transaction

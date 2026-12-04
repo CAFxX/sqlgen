@@ -6,7 +6,6 @@ package integration
 
 import (
 	"database/sql"
-	"os"
 	"slices"
 	"testing"
 
@@ -16,10 +15,11 @@ import (
 )
 
 func TestRealEngineManyCondNeedsEveryRow(t *testing.T) {
+	t.Parallel()
 	// rows 1..3 have the scores 10, 20, 30
 	want := []bool{false, true, false} // no rows, all rows pass, one row fails
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
-		dsn := os.Getenv(e.env)
+		dsn := e.dsn
 		seedItems(t, db)
 		for _, wire := range []bool{false, true} {
 			var ifs []ifRes

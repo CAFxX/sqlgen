@@ -7,7 +7,6 @@ package integration
 import (
 	"database/sql"
 	"fmt"
-	"os"
 	"strings"
 	"testing"
 
@@ -31,11 +30,12 @@ func lastIDString(f *runtime.ExecFuture) string {
 }
 
 func TestRealEngineMySQLLastInsertIDMatchesSequential(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if !e.isMySQL() {
 			t.Skip("MySQL family; the $N dialects are TestRealEnginePostgresLastInsertIDIsUnavailable")
 		}
-		dsn := os.Getenv(e.env)
+		dsn := e.dsn
 		setupItems(t, db)
 		mustExec(t, db, "DROP TABLE IF EXISTS sg_fwd_auto")
 		mustExec(t, db, "CREATE TABLE sg_fwd_auto (id BIGINT AUTO_INCREMENT PRIMARY KEY, v BIGINT NOT NULL)")
@@ -175,11 +175,12 @@ func TestRealEngineMySQLLastInsertIDMatchesSequential(t *testing.T) {
 // PostgreSQL, CockroachDB and YugabyteDB have no generated-key result: the error is the same on the
 // sequential and on the single-round-trip path (and not the driver's own).
 func TestRealEnginePostgresLastInsertIDIsUnavailable(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if !e.isPG() {
 			t.Skip("$N dialects only")
 		}
-		dsn := os.Getenv(e.env)
+		dsn := e.dsn
 		setupItems(t, db)
 		for _, wire := range []bool{false, true} {
 			mustExec(t, db, "DELETE FROM sg_items")

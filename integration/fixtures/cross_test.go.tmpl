@@ -22,6 +22,7 @@ import (
 
 <%- if eq .Flavor "sl"%>
 func TestCrossPackagePipelineSl(t *testing.T) {
+	t.Parallel()
 	if sel := selectedEngines(); sel != nil && !sel["sqlite"] {
 		t.Skip("sqlite is not selected")
 	}
@@ -31,6 +32,7 @@ func TestCrossPackagePipelineSl(t *testing.T) {
 }
 <%- else%>
 func TestCrossPackagePipeline<%.FlavorTitle%>(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if crossFlavor(e) != "<%.Flavor%>" {
 			t.Skip("packages generated for another engine")
@@ -49,6 +51,7 @@ func TestCrossPackagePipeline<%.FlavorTitle%>(t *testing.T) {
 
 <%- if eq .Flavor "sl"%>
 func TestCrossPackageInTxSl(t *testing.T) {
+	t.Parallel()
 	if sel := selectedEngines(); sel != nil && !sel["sqlite"] {
 		t.Skip("sqlite is not selected")
 	}
@@ -58,6 +61,7 @@ func TestCrossPackageInTxSl(t *testing.T) {
 }
 <%- else%>
 func TestCrossPackageInTx<%.FlavorTitle%>(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if crossFlavor(e) != "<%.Flavor%>" {
 			t.Skip("packages generated for another engine")

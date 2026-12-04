@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
-	"os"
 	"strings"
 	"testing"
 
@@ -336,38 +335,42 @@ func myFuzzRun(t *testing.T, e engine, pr myPair, wire bool, seed uint64, mode s
 }
 
 func TestRealEngineMySQLPipelineDifferentialFuzz(t *testing.T) {
+	t.Parallel()
 	perMode := 100 * envFuzzScale()
-	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
+	forEachServer(t, func(t *testing.T, e engine) {
 		if !e.isMySQL() {
 			t.Skip("MySQL-protocol engines only")
 		}
-		dsn := os.Getenv(e.env)
-		setupItems(t, db)
-		pr := openMyPair(t, db, dsn)
-		bad, fwd, unresolved := 0, 0, 0
-		for mi, mode := range []string{"PipelineTx", "standalone Flush", "user-managed tx"} {
-			for i := 0; i < perMode; i++ {
-				seed := uint64(1000*(mi+1) + i) // fixed seeds: a failure names the seed and is reproducible
-				w, wtrace := myFuzzRun(t, e, pr, true, seed, mode)
-				s, _ := myFuzzRun(t, e, pr, false, seed, mode)
-				if strings.Contains(wtrace, " = ") {
-					fwd++
-				}
-				if strings.Contains(w, "ErrArgUnresolved") {
-					unresolved++
-				}
-				if w != s {
-					bad++
-					if bad <= 5 {
-						t.Errorf("[%s seed=%d] wire diverges from sequential\n wire : %s\n plain: %s\n generated:\n%s", mode, seed, w, s, wtrace)
+		inLanes(t, e, func(t *testing.T, e engine, db *sql.DB, lane int) {
+			dsn := e.dsn
+			setupItems(t, db)
+			pr := openMyPair(t, db, dsn)
+			bad, fwd, unresolved, ran := 0, 0, 0, 0
+			for mi, mode := range []string{"PipelineTx", "standalone Flush", "user-managed tx"} {
+				for i := lane; i < perMode; i += testLanes {
+					ran++
+					seed := uint64(1000*(mi+1) + i) // fixed seeds: a failure names the seed and is reproducible
+					w, wtrace := myFuzzRun(t, e, pr, true, seed, mode)
+					s, _ := myFuzzRun(t, e, pr, false, seed, mode)
+					if strings.Contains(wtrace, " = ") {
+						fwd++
+					}
+					if strings.Contains(w, "ErrArgUnresolved") {
+						unresolved++
+					}
+					if w != s {
+						bad++
+						if bad <= 5 {
+							t.Errorf("[%s seed=%d] wire diverges from sequential\n wire : %s\n plain: %s\n generated:\n%s", mode, seed, w, s, wtrace)
+						}
 					}
 				}
 			}
-		}
-		t.Logf("%d of %d pipelines forwarded values, %d failed with ErrArgUnresolved", fwd, 3*perMode, unresolved)
-		if bad > 0 {
-			t.Errorf("%d of %d pipelines diverged", bad, 3*perMode)
-		}
+			t.Logf("%d of %d pipelines forwarded values, %d failed with ErrArgUnresolved", fwd, ran, unresolved)
+			if bad > 0 {
+				t.Errorf("%d of %d pipelines diverged", bad, ran)
+			}
+		})
 	})
 }
 
@@ -526,19 +529,17 @@ func myCondScenarios() []myScn {
 }
 
 func TestRealEngineMySQLPipelineCompoundConditions(t *testing.T) {
-	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
+	t.Parallel()
+	forEachServer(t, func(t *testing.T, e engine) {
 		if !e.isMySQL() {
 			t.Skip("MySQL-protocol engines only")
 		}
-		dsn := os.Getenv(e.env)
-		setupItems(t, db)
-		pr := openMyPair(t, db, dsn)
+		var cases []myCase
 		for _, mode := range myModes {
 			for _, sc := range myCondScenarios() {
-				t.Run(strings.ReplaceAll(mode.name+"/"+sc.name, " ", "_"), func(t *testing.T) {
-					myCompare(t, e, pr, mode, sc)
-				})
+				cases = append(cases, myCase{mode, sc})
 			}
 		}
+		runMyMatrix(t, e, cases)
 	})
 }

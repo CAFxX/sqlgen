@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"fmt"
 	"maps"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -93,6 +92,7 @@ func tmPipeline(ctx context.Context, q *typq.Queries) (string, error) {
 // same rows. The single-round-trip path costs 3 turns first-seen (the describe of the statements whose
 // parameter types it needs, the names of the user-defined types, the batch) and 1 warm.
 func TestRealEngineServerTypedParams(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if !e.isPG() {
 			t.Skip("the $N dialect's type matrix")
@@ -101,7 +101,7 @@ func TestRealEngineServerTypedParams(t *testing.T) {
 		tmSetup(t, e, db)
 		src := tmRows(t, db, "sg_tm_src")["src"]
 
-		dsn := os.Getenv(e.env)
+		dsn := e.dsn
 		for _, variant := range []string{"", "timezone=America/New_York"} {
 			vdsn := dsn
 			if variant != "" {
@@ -221,6 +221,7 @@ func tmRows(t *testing.T, db *sql.DB, table string) map[string]string {
 // taken one inserts, the other does not, on both paths; outside an If the statements keep the single round
 // trip.
 func TestRealEngineGatedInsertWithoutAValueListRunsSequentially(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if !e.isPG() {
 			t.Skip("the type matrix's tables are PostgreSQL-protocol ones")
@@ -229,7 +230,7 @@ func TestRealEngineGatedInsertWithoutAValueListRunsSequentially(t *testing.T) {
 		tmSetup(t, e, db)
 		for _, wire := range []bool{false, true} {
 			mustExec(t, db, "DELETE FROM sg_tm")
-			q := typq.New(openWire(t, os.Getenv(e.env), wire))
+			q := typq.New(openWire(t, e.dsn, wire))
 			err := q.PipelineTx(ctx, nil, func(p *typq.Pipeline) error {
 				src := p.TmSrcI8()
 				p.If(src.Found(), func(p *typq.Pipeline) {

@@ -73,11 +73,14 @@ jobs:
 
   # Real engines: the same docker-compose.yml used locally (`make engines-up`), one engine per job so a
   # failure names the engine/version. SQLGEN_REQUIRE_ENGINES=1 turns a missing DSN into a failure,
-  # so this job can never go green by skipping. Every engine runs the full suite per push (YugabyteDB, the slowest,
-  # takes ~5 min in parallel with the others); .github/workflows/nightly.yml adds the larger-scale fuzz soak.
+  # so this job can never go green by skipping. Every engine runs the full suite per push, its tests in parallel,
+  # each in a database of its own; .github/workflows/nightly.yml adds the larger-scale fuzz soak.
   engines:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      # the server goes with the runner: dropping YugabyteDB's pooled test databases would only cost time
+      SQLGEN_KEEP_TEST_DATABASES: '1'
     strategy:
       fail-fast: false
       matrix:

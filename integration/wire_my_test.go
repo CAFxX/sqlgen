@@ -10,7 +10,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -424,12 +423,13 @@ func compareMyWireSeq(t *testing.T, pr myPair, mode myRunMode, sc myScenario) {
 }
 
 func TestRealEngineMySQLPipelineWireMatchesSequential(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if !e.isMySQL() {
 			t.Skip("MySQL-protocol engines only")
 		}
 		setupItems(t, db)
-		pr := openMyPair(t, db, os.Getenv(e.env))
+		pr := openMyPair(t, db, e.dsn)
 		for _, mode := range myRunModes {
 			for _, sc := range myWireScenarios {
 				t.Run(strings.ReplaceAll(mode.name+"/"+sc.name, " ", "_"), func(t *testing.T) {
@@ -446,6 +446,7 @@ func TestRealEngineMySQLPipelineWireMatchesSequential(t *testing.T) {
 // disabled), while sqlgen's own pipelines on the same pool still take the single-round-trip path (their
 // batches run on a companion connection that only ever sends sqlgen's rendered text).
 func TestRealEngineMySQLWirePoolRefusesStackedStatements(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if !e.isMySQL() {
 			t.Skip("MySQL-protocol engines only")
@@ -453,7 +454,7 @@ func TestRealEngineMySQLWirePoolRefusesStackedStatements(t *testing.T) {
 		seedItems(t, db)
 		myReseed(t, db)
 		ctx := ctxT(t)
-		wdb := openMyWire(t, os.Getenv(e.env), true)
+		wdb := openMyWire(t, e.dsn, true)
 		q := myq.New(wdb)
 		defer q.Close()
 		injected := "1; DROP TABLE sg_items"

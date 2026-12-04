@@ -8,7 +8,8 @@ COMPOSE ?= $(shell docker info >/dev/null 2>&1 && echo "docker compose" || echo 
 # CI matrix): postgres15 postgres18 cockroach yugabyte mysql84 mysql97 mariadb1011 mariadb123 tidb (plus the
 # in-process sqlite for the integration suite). ENGINES is a comma separated subset; empty means all of them.
 ENGINES ?=
-# Per-run knobs of test-integration: GOTESTFLAGS=-v, INTEG_TIMEOUT=15m, RUN=<go test -run regex>, SMOKE=1.
+# Per-run knobs of test-integration: GOTESTFLAGS=-v (the other engine targets take it too), INTEG_TIMEOUT=15m,
+# RUN=<go test -run regex>, SMOKE=1.
 GOTESTFLAGS ?=
 RUN ?=
 INTEG_TIMEOUT ?= 45m
@@ -19,6 +20,10 @@ INTEG_TIMEOUT ?= 45m
 SMOKE ?=
 SMOKE_RUN ?= ^(TestRealEnginePipelineGuardMatrix|TestRealEnginePipelineDifferentialFuzz|TestRealEnginePipelineWireMatchesSequential|TestRealEngineWireFailurePathsLeaveTheConnectionClean|TestRealEngineWirePipelineTxIsOneRoundTrip|TestRealEngineBatchInsertAndLookup|TestRealEngineKeysetPagination|TestRealEngineUpdateAndDelete|TestRealEngineReturningSupport|TestRealEngineDeadlockIsRetryable|TestRealEngineSerializationFailureIsRetryable|TestFuzzConditionalFlags|TestFuzzComposedQueries)$$
 run_regex = $(if $(SMOKE),$(SMOKE_RUN),$(RUN))
+
+# t.Parallel width of the engine suites. YugabyteDB gets fewer: every backend costs memory of its own, and the
+# server's get killed at the compose stack's 4 GiB limit.
+PARALLEL ?= $(if $(filter yugabyte,$(or $(subst $(comma), ,$(ENGINES)),yugabyte)),4,8)
 
 comma := ,
 ENV := . scripts/engines-env.sh &&
@@ -84,19 +89,21 @@ engines-down:
 # make test-engines ENGINES=postgres18   -> only the named engines
 test-engines: test-integration test-pgxwire test-mysqlwire
 
-# The integration module (every engine in ENGINES, or all; a missing DSN fails instead of skipping).
+# The integration module (every engine in ENGINES, or all; a missing DSN fails instead of skipping). Its tests,
+# like those of the drivers and verify below, run in parallel (PARALLEL), integration's and verify's each in a
+# database of its own (internal/testdb).
 test-integration:
-	$(ENV) cd integration && SQLGEN_REQUIRE_ENGINES=1 SQLGEN_ENGINES=$(ENGINES) go test -race -count=1 -timeout $(INTEG_TIMEOUT) $(if $(run_regex),-run '$(run_regex)') $(GOTESTFLAGS) ./...
+	$(ENV) cd integration && SQLGEN_REQUIRE_ENGINES=1 SQLGEN_ENGINES=$(ENGINES) go test -race -count=1 -parallel $(PARALLEL) -timeout $(INTEG_TIMEOUT) $(if $(run_regex),-run '$(run_regex)') $(GOTESTFLAGS) ./...
 
 # The pgxwire driver's own tests (PostgreSQL / CockroachDB / YugabyteDB engines only; skipped when no DSN is set). With
 # ENGINES set the driver's coverage must stay >= 90%.
 test-pgxwire:
-	$(ENV) cd pgxwire && SQLGEN_ENGINES=$(ENGINES) go test -race -count=1 -coverprofile=cover.out ./...
+	$(ENV) cd pgxwire && SQLGEN_ENGINES=$(ENGINES) go test -race -count=1 -parallel $(PARALLEL) -coverprofile=cover.out $(GOTESTFLAGS) ./...
 	@if [ -n "$(ENGINES)" ]; then cd pgxwire && ../scripts/covgate.sh cover.out 90 pgxwire; fi
 
 # The mysqlwire driver's own tests (MySQL / MariaDB / TiDB engines only; skipped when no DSN is set).
 test-mysqlwire:
-	$(ENV) cd mysqlwire && SQLGEN_ENGINES=$(ENGINES) go test -race -count=1 -coverprofile=cover.out ./...
+	$(ENV) cd mysqlwire && SQLGEN_ENGINES=$(ENGINES) go test -race -count=1 -parallel $(PARALLEL) -coverprofile=cover.out $(GOTESTFLAGS) ./...
 	@if [ -n "$(ENGINES)" ]; then cd mysqlwire && ../scripts/covgate.sh cover.out 90 mysqlwire; fi
 
 # The wire drivers' hermetic tests (no engines; the engine tests are skipped without DSNs).
@@ -107,13 +114,13 @@ test-wire-hermetic:
 # sqlgen-verify (module ./verify): its own tests on SQLite and on every engine in ENGINES (all of them when
 # ENGINES is empty) whose DSN is set: mistakes are reported exactly, the type tables match the drivers.
 test-verify:
-	$(ENV) cd verify && SQLGEN_ENGINES=$(verify_engines) go test -race -count=1 ./...
+	$(ENV) cd verify && SQLGEN_ENGINES=$(verify_engines) go test -race -count=1 -parallel $(PARALLEL) $(GOTESTFLAGS) ./...
 
 # make verify ENGINES=postgres18,mysql84 -> test-verify, then every configuration of the repository (examples,
 # integration fixtures, internal testdata) must verify clean against SQLite and the named engines (all of
 # them when ENGINES is empty; a missing DSN fails). test-integration runs the same check on its engines.
 verify: test-verify
-	$(ENV) cd integration && SQLGEN_REQUIRE_ENGINES=1 SQLGEN_ENGINES=$(verify_engines) go test -race -count=1 -run '^TestVerify' ./
+	$(ENV) cd integration && SQLGEN_REQUIRE_ENGINES=1 SQLGEN_ENGINES=$(verify_engines) go test -race -count=1 -parallel $(PARALLEL) -run '^TestVerify' ./
 
 verify_engines = $(if $(ENGINES),$(ENGINES)$(comma)sqlite)
 

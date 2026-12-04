@@ -18,6 +18,7 @@ const moduleSchemas = `ARRAY['tenants', 'catalog', 'sellers', 'audit']`
 // cannot forget them: every tenant-owned table has tenant_id, first in its primary key, first in every foreign key
 // (or the foreign key points at tenants.tenants), and row-level security forced with a policy.
 func TestEveryTenantTableFollowsTheTenancyRules(t *testing.T) {
+	t.Parallel()
 	d := testpg.Get(t)
 	op := d.Open(t, platform.RoleOperator, false)
 
@@ -91,6 +92,7 @@ func TestEveryTenantTableFollowsTheTenancyRules(t *testing.T) {
 // Row-level security behaves on every tenant table, not only in shape: with no tenant context the application role
 // sees nothing, with one it sees exactly that tenant's rows (counted by the control plane).
 func TestRowLevelSecurityOnEveryTenantTable(t *testing.T) {
+	t.Parallel()
 	d := testpg.Get(t)
 	tenants := d.Seeded(t)
 	op, app := d.Open(t, platform.RoleOperator, false), d.Open(t, platform.RoleApp, false)

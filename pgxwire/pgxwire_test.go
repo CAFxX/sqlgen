@@ -233,6 +233,7 @@ func poolIdle(t *testing.T, db *sql.DB) {
 // ---- tests ----
 
 func TestPipelineTxCommitsAndDeliversResults(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
 		k := newKVTable(t, db)
 		ctx := ctxT(t)
@@ -270,6 +271,7 @@ func TestPipelineTxCommitsAndDeliversResults(t *testing.T) {
 }
 
 func TestIfElseAndAbortOverTheWire(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
 		k := newKVTable(t, db)
 		ctx := ctxT(t)
@@ -315,6 +317,7 @@ func TestIfElseAndAbortOverTheWire(t *testing.T) {
 // Several conditions over one future are each recorded by the server and read back, so the branch gates
 // of the second If are evaluated by the server like the first one's.
 func TestSeveralConditionsOverOneFuture(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
 		k := newKVTable(t, db)
 		var first, second, third *rt.IfChain[*rt.Pipeline]
@@ -337,6 +340,7 @@ func TestSeveralConditionsOverOneFuture(t *testing.T) {
 }
 
 func TestAssertionAndServerErrorsRollBackAndKeepTheConnectionClean(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
 		k := newKVTable(t, db)
 		ctx := ctxT(t)
@@ -381,6 +385,7 @@ func TestAssertionAndServerErrorsRollBackAndKeepTheConnectionClean(t *testing.T)
 }
 
 func TestStandaloneFlushIsAtomic(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
 		k := newKVTable(t, db)
 		ctx := ctxT(t)
@@ -406,6 +411,7 @@ func TestStandaloneFlushIsAtomic(t *testing.T) {
 // *CommitError, never retried). The sequential path reads it before COMMIT and rolls back (DOCS, Known
 // divergences); in a user-managed transaction the plain error is returned and the caller decides.
 func TestCommittedBatchWithAnUnreadableResult(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
 		k := newKVTable(t, db)
 		ctx := ctxT(t)
@@ -455,6 +461,7 @@ func TestCommittedBatchWithAnUnreadableResult(t *testing.T) {
 }
 
 func TestUserManagedTransactionFlushesOpsInOneBatch(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
 		k := newKVTable(t, db)
 		ctx := ctxT(t)
@@ -503,6 +510,7 @@ func TestUserManagedTransactionFlushesOpsInOneBatch(t *testing.T) {
 // A failed assertion or Abort on a transaction the caller began leaves it usable: the work before the
 // failing operation stays, the failing operation and everything after it have no effect, nothing leaks.
 func TestUserManagedTransactionSurvivesAGuardFailure(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
 		k := newKVTable(t, db)
 		ctx := ctxT(t)
@@ -572,6 +580,7 @@ func TestUserManagedTransactionSurvivesAGuardFailure(t *testing.T) {
 }
 
 func TestCommitTimeErrorsAreMarkedAndReusable(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
 		if e.crdb {
 			t.Skip("CockroachDB has no deferred constraints; commit-time restarts are covered by the contention test")
@@ -626,6 +635,7 @@ func TestCommitTimeErrorsAreMarkedAndReusable(t *testing.T) {
 }
 
 func TestTransactionOptions(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
 		k := newKVTable(t, db)
 		ctx := ctxT(t)
@@ -651,6 +661,7 @@ func TestTransactionOptions(t *testing.T) {
 }
 
 func TestCanceledContextDiscardsTheConnection(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
 		k := newKVTable(t, db)
 		ctx, cancel := context.WithCancel(context.Background())
@@ -720,6 +731,7 @@ func sleepDesc() *rt.QueryDescriptor {
 }
 
 func TestRawConnectionContract(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
 		k := newKVTable(t, db)
 		ctx := ctxT(t)
@@ -764,6 +776,7 @@ func TestRawConnectionContract(t *testing.T) {
 }
 
 func TestConnectorOptionsAndOpenDBErrors(t *testing.T) {
+	t.Parallel()
 	if _, err := pgxwire.OpenDB("postgres://%zz"); err == nil {
 		t.Fatal("expected a parse error")
 	}

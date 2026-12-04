@@ -34,7 +34,6 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"github.com/CAFxX/sqlgen/pgxwire"
 	"github.com/CAFxX/sqlgen/runtime/rt"
 )
 
@@ -43,31 +42,42 @@ import (
 var sqliteEngine = engine{name: "sqlite", driver: "sqlite", family: famSQLite, dialect: rt.DialectQuestion}
 
 // forEachFuzzEngine runs fn on every configured server engine and on SQLite (an in-process file database, so
-// it needs no DSN and also runs in the hermetic `go test`; SQLGEN_ENGINES must name it when set).
+// it needs no DSN and also runs in the hermetic `go test`; SQLGEN_ENGINES must name it when set). The
+// subtests run in parallel, each on a database of its own.
 func forEachFuzzEngine(t *testing.T, fn func(t *testing.T, e engine, db *sql.DB)) {
 	t.Helper()
-	forEachEngine(t, fn)
+	forEachFuzzServer(t, func(t *testing.T, e engine) {
+		e, db := fork(t, e)
+		fn(t, e, db)
+	})
+}
+
+// forEachFuzzServer is forEachFuzzEngine without the databases (see forEachServer).
+func forEachFuzzServer(t *testing.T, fn func(t *testing.T, e engine)) {
+	t.Helper()
+	forEachServer(t, func(t *testing.T, e engine) {
+		t.Parallel()
+		fn(t, e)
+	})
 	// The PostgreSQL-protocol engines once more through pgxwire's connector, whose connections encode arguments
 	// and scan results themselves (the single-round-trip pipeline driver).
 	for _, e := range engines {
-		dsn := os.Getenv(e.env)
-		if !e.isPG() || dsn == "" || (selectedEngines() != nil && !selectedEngines()[e.name]) {
+		if !e.isPG() || os.Getenv(e.env) == "" || (selectedEngines() != nil && !selectedEngines()[e.name]) {
 			continue
 		}
 		t.Run(e.name+"-wire", func(t *testing.T) {
-			db, err := pgxwire.OpenDB(dsn)
-			if err != nil {
-				t.Fatalf("open: %v", err)
-			}
-			t.Cleanup(func() { _ = db.Close() })
-			fn(t, e, db)
+			t.Parallel()
+			e := e
+			e.wire = true
+			fn(t, e)
 		})
 	}
 	if sel := selectedEngines(); sel != nil && !sel["sqlite"] {
 		return
 	}
 	t.Run("sqlite", func(t *testing.T) {
-		fn(t, sqliteEngine, openFzSQLite(t))
+		t.Parallel()
+		fn(t, sqliteEngine)
 	})
 }
 
@@ -83,38 +93,19 @@ func openFzSQLite(t *testing.T) *sql.DB {
 	return db
 }
 
-// fuzzParallel runs a differential test in parallel with the others when only the in-process SQLite is
-// fuzzed, where every test has a database of its own. On a server engine they all use the table fz_rows, so
-// with one configured the suite runs one test at a time.
-func fuzzParallel(t *testing.T) {
+// fuzzShards splits a long test of independent cases into n subtests that run in parallel, each with a database
+// of its own; shard i draws a stream of its own from the seed, the same on every engine. They share the time
+// bound of the whole test.
+func fuzzShards(t *testing.T, e engine, seed uint64, n int, fn func(f *fz, shard int)) {
 	t.Helper()
-	selected, required := selectedEngines(), os.Getenv("SQLGEN_REQUIRE_ENGINES") == "1"
-	if !slices.ContainsFunc(engines, func(e engine) bool {
-		return (selected == nil || selected[e.name]) && (required || os.Getenv(e.env) != "")
-	}) {
-		t.Parallel()
-	}
-}
-
-// fuzzShards splits a long test of independent cases into n subtests; shard i draws a stream of its own from
-// the seed, the same on every engine. On SQLite every shard has its own database and they run in parallel; on
-// a server engine they take turns on the table of db. They share the time bound of the whole test.
-func fuzzShards(t *testing.T, e engine, db *sql.DB, seed uint64, n int, fn func(f *fz, shard int)) {
-	t.Helper()
-	if e.family != famSQLite {
-		setupFz(t, db)
-	}
 	ctx := fuzzCtx(t)
 	for i := range n {
 		name := "shard" + strconv.Itoa(i)
 		t.Run(name, func(t *testing.T) {
-			sdb := db
-			if e.family == famSQLite {
-				t.Parallel()
-				sdb = openFzSQLite(t)
-				setupFz(t, sdb)
-			}
-			fn(newFzStream(ctx, t, e, sdb, seed, name), i)
+			t.Parallel()
+			se, db := fork(t, e)
+			setupFz(t, db)
+			fn(newFzStream(ctx, t, se, db, seed, name), i)
 		})
 	}
 }

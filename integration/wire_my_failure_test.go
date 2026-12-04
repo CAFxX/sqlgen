@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -125,13 +124,14 @@ var myRetryPolicy = runtime.TxRetryPolicy{MaxRetries: 200, BaseDelay: time.Milli
 // Every way a single-round-trip transaction can fail must roll back and leave the very same connection
 // usable and clean.
 func TestRealEngineMySQLWireFailurePathsLeaveTheConnectionClean(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if !e.isMySQL() {
 			t.Skip("MySQL-protocol engines only")
 		}
 		seedItems(t, db)
 		ctx := ctxT(t)
-		wdb, turns := myOpenCounted(t, os.Getenv(e.env), true, nil)
+		wdb, turns := myOpenCounted(t, e.dsn, true, nil)
 		q := myq.New(wdb)
 		defer q.Close()
 		id := myConnID(t, wdb)
@@ -308,13 +308,14 @@ func (c *expiring) Err() error {
 // context's error (never a CommitError, even though the outcome is unknown), the connection is discarded
 // and the pool recovers; nothing of the cancelled batch is committed.
 func TestRealEngineMySQLWireCancellationAndDeadline(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if !e.isMySQL() {
 			t.Skip("MySQL-protocol engines only")
 		}
 		seedItems(t, db)
 		ctx := ctxT(t)
-		wdb, _ := myOpenCounted(t, os.Getenv(e.env), true, nil)
+		wdb, _ := myOpenCounted(t, e.dsn, true, nil)
 		q := myq.New(wdb)
 		defer q.Close()
 
@@ -410,13 +411,14 @@ func TestRealEngineMySQLWireCancellationAndDeadline(t *testing.T) {
 // KILL QUERY interrupts one statement of the batch with a server error (1317); that is a database error
 // like any other: the batch is rolled back and the connection, which is alive, is reused.
 func TestRealEngineMySQLWireKilledStatementLeavesTheConnectionClean(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if !e.isMySQL() {
 			t.Skip("MySQL-protocol engines only")
 		}
 		seedItems(t, db)
 		ctx := ctxT(t)
-		wdb, _ := myOpenCounted(t, os.Getenv(e.env), true, nil)
+		wdb, _ := myOpenCounted(t, e.dsn, true, nil)
 		q := myq.New(wdb)
 		defer q.Close()
 		id := myConnID(t, wdb)
@@ -466,13 +468,14 @@ func TestRealEngineMySQLWireKilledStatementLeavesTheConnectionClean(t *testing.T
 // error IS a *runtime.CommitError (the batch carried the COMMIT), which tells the retry loop not to run the
 // transaction again; the caller of PipelineTx sees the plain transport error, and WithTxRetry does not retry.
 func TestRealEngineMySQLWireKilledConnection(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if !e.isMySQL() {
 			t.Skip("MySQL-protocol engines only")
 		}
 		seedItems(t, db)
 		ctx := ctxT(t)
-		wdb, _ := myOpenCounted(t, os.Getenv(e.env), true, nil)
+		wdb, _ := myOpenCounted(t, e.dsn, true, nil)
 		q := myq.New(wdb)
 		defer q.Close()
 
@@ -554,13 +557,14 @@ func TestRealEngineMySQLWireKilledConnection(t *testing.T) {
 // through the wire path unchanged and is classified as retryable, and WithTxRetry runs the victim again to
 // success.
 func TestRealEngineMySQLWireDeadlockIsRetried(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if !e.isMySQL() {
 			t.Skip("MySQL-protocol engines only")
 		}
 		seedItems(t, db)
 		ctx := ctxT(t)
-		wdb, _ := myOpenCounted(t, os.Getenv(e.env), true, nil)
+		wdb, _ := myOpenCounted(t, e.dsn, true, nil)
 		wdb.SetMaxOpenConns(4)
 		wdb.SetMaxIdleConns(4)
 		q := myq.New(wdb)
@@ -647,13 +651,14 @@ func TestRealEngineMySQLWireDeadlockIsRetried(t *testing.T) {
 
 // A lock wait timeout (error 1205, innodb_lock_wait_timeout=1 on a dedicated pool) is retryable too.
 func TestRealEngineMySQLWireLockWaitTimeoutIsRetried(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if !e.isMySQL() {
 			t.Skip("MySQL-protocol engines only")
 		}
 		seedItems(t, db)
 		ctx := ctxT(t)
-		wdb, _ := myOpenCounted(t, os.Getenv(e.env), true, func(c *mysql.Config) {
+		wdb, _ := myOpenCounted(t, e.dsn, true, func(c *mysql.Config) {
 			if c.Params == nil {
 				c.Params = map[string]string{}
 			}
@@ -745,13 +750,11 @@ func myRunScenario(t *testing.T, admin *sql.DB, wdb *sql.DB, q *myq.Queries, mod
 // @sqlgen_f >= 0 and counts and conditions of many operations). The next batch on that connection must
 // behave exactly as on a fresh connection, for every scenario and run mode.
 func TestRealEngineMySQLWireSessionVariablesDoNotLeakBetweenBatches(t *testing.T) {
-	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
+	t.Parallel()
+	forEachServer(t, func(t *testing.T, e engine) {
 		if !e.isMySQL() {
 			t.Skip("MySQL-protocol engines only")
 		}
-		seedItems(t, db)
-		dsn := os.Getenv(e.env)
-
 		// poisons: batches that leave as much state as possible on the connection
 		poisons := []func(p *myq.Pipeline){
 			func(p *myq.Pipeline) { // a failed assertion in the middle of many operations
@@ -772,43 +775,48 @@ func TestRealEngineMySQLWireSessionVariablesDoNotLeakBetweenBatches(t *testing.T
 				p.InsertItem(1, 1, "dup", 0, "x")
 			},
 		}
-		fresh := openMyWire(t, dsn, true)
-		fq := myq.New(fresh)
-		defer fq.Close()
-		dirty := openMyWire(t, dsn, true)
-		dirty.SetMaxOpenConns(2)
-		dq := myq.New(dirty)
-		defer dq.Close()
-		id := myConnID(t, dirty)
-
-		userTxRuns := 0 // a pipeline in a transaction of the caller runs on the sequential path
+		// every poison with every run mode is a part of its own, with a long-lived connection of its own
 		for pi, poison := range poisons {
 			for _, mode := range myRunModes {
-				for _, sc := range myWireScenarios {
-					if mode.name == "user-managed tx" {
-						userTxRuns++
+				t.Run(strings.ReplaceAll(fmt.Sprintf("poison%d/%s", pi, mode.name), " ", "_"), func(t *testing.T) {
+					t.Parallel()
+					e, db := fork(t, e)
+					seedItems(t, db)
+					fresh := openMyWire(t, e.dsn, true)
+					fq := myq.New(fresh)
+					defer fq.Close()
+					dirty := openMyWire(t, e.dsn, true)
+					dirty.SetMaxOpenConns(2)
+					dq := myq.New(dirty)
+					defer dq.Close()
+					id := myConnID(t, dirty)
+
+					userTxRuns := 0 // a pipeline in a transaction of the caller runs on the sequential path
+					for _, sc := range myWireScenarios {
+						if mode.name == "user-managed tx" {
+							userTxRuns++
+						}
+						// a brand new connection for the reference
+						freshO := func() myScenarioOutcome {
+							fresh.SetMaxIdleConns(0) // every run gets a new connection
+							defer fresh.SetMaxIdleConns(2)
+							return myRunScenario(t, db, fresh, fq, mode, sc)
+						}()
+						// poison the long-lived connection, then run the scenario on it
+						_ = dq.PipelineTx(ctxT(t), nil, func(p *myq.Pipeline) error { poison(p); return nil })
+						dirtyO := myRunScenario(t, db, dirty, dq, mode, sc)
+						if freshO.Err != dirtyO.Err || freshO.State != dirtyO.State || freshO.Report != dirtyO.Report || !slices.Equal(freshO.Taken, dirtyO.Taken) {
+							t.Fatalf("%s: a batch behaves differently after another batch ran on the connection:\n  fresh %+v\n  dirty %+v", sc.name, freshO, dirtyO)
+						}
 					}
-					name := fmt.Sprintf("poison%d/%s/%s", pi, mode.name, sc.name)
-					// a brand new connection for the reference
-					freshO := func() myScenarioOutcome {
-						fresh.SetMaxIdleConns(0) // every run gets a new connection
-						defer fresh.SetMaxIdleConns(2)
-						return myRunScenario(t, db, fresh, fq, mode, sc)
-					}()
-					// poison the long-lived connection, then run the scenario on it
-					_ = dq.PipelineTx(ctxT(t), nil, func(p *myq.Pipeline) error { poison(p); return nil })
-					dirtyO := myRunScenario(t, db, dirty, dq, mode, sc)
-					if freshO.Err != dirtyO.Err || freshO.State != dirtyO.State || freshO.Report != dirtyO.Report || !slices.Equal(freshO.Taken, dirtyO.Taken) {
-						t.Fatalf("%s: a batch behaves differently after another batch ran on the connection:\n  fresh %+v\n  dirty %+v", name, freshO, dirtyO)
+					if got := myConnID(t, dirty); got != id {
+						t.Fatalf("the long-lived connection was replaced (%d -> %d)", id, got)
 					}
-				}
+					if st := dq.CacheStats(); st.SequentialPipelines != uint64(userTxRuns) {
+						t.Fatalf("stats = %+v, want %d sequential pipelines (those in a transaction of the caller)", st, userTxRuns)
+					}
+				})
 			}
-		}
-		if got := myConnID(t, dirty); got != id {
-			t.Fatalf("the long-lived connection was replaced (%d -> %d)", id, got)
-		}
-		if st := dq.CacheStats(); st.SequentialPipelines != uint64(userTxRuns) {
-			t.Fatalf("stats = %+v, want %d sequential pipelines (those in a transaction of the caller)", st, userTxRuns)
 		}
 	})
 }
@@ -893,12 +901,13 @@ func myRandomScenario(r *rand.Rand) myScenario {
 // Pipelines of random shapes run back to back, on the same pooled connection, through every run mode;
 // each one is compared with the sequential path run from the same table state.
 func TestRealEngineMySQLWireRandomShapesMatchSequential(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if !e.isMySQL() {
 			t.Skip("MySQL-protocol engines only")
 		}
 		seedItems(t, db)
-		dsn := os.Getenv(e.env)
+		dsn := e.dsn
 		wire := openMyWire(t, dsn, true)
 		wire.SetMaxOpenConns(2)
 		seq := openMyWire(t, dsn, false)
@@ -1006,6 +1015,7 @@ func myRestore(t testing.TB, db *sql.DB, rows []myRow) {
 // (deadlocks are routine and retried), inserts, deletes and conditional updates. The final table equals
 // the sequential model, every pipeline went over the wire path, the pool is whole afterwards.
 func TestRealEngineMySQLWireConcurrentPipelinesMatchTheModel(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if !e.isMySQL() {
 			t.Skip("MySQL-protocol engines only")
@@ -1016,7 +1026,7 @@ func TestRealEngineMySQLWireConcurrentPipelinesMatchTheModel(t *testing.T) {
 			mustExec(t, db, fmt.Sprintf("INSERT INTO sg_items VALUES (%d, 1, 'n%d', %d, 'new')", i, i, start))
 		}
 		ctx := ctxT(t)
-		wdb := openMyWire(t, os.Getenv(e.env), true)
+		wdb := openMyWire(t, e.dsn, true)
 		wdb.SetMaxOpenConns(8)
 		wdb.SetMaxIdleConns(8)
 		q := myq.New(wdb)

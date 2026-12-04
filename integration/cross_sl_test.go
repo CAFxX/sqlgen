@@ -23,6 +23,7 @@ import (
 )
 
 func TestCrossPackagePipelineSl(t *testing.T) {
+	t.Parallel()
 	if sel := selectedEngines(); sel != nil && !sel["sqlite"] {
 		t.Skip("sqlite is not selected")
 	}
@@ -31,6 +32,7 @@ func TestCrossPackagePipelineSl(t *testing.T) {
 	crossRunSl(t, db, qdb, nil)
 }
 func TestCrossPackageInTxSl(t *testing.T) {
+	t.Parallel()
 	if sel := selectedEngines(); sel != nil && !sel["sqlite"] {
 		t.Skip("sqlite is not selected")
 	}

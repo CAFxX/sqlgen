@@ -10,7 +10,6 @@ package integration
 import (
 	"database/sql"
 	"errors"
-	"os"
 	"sync/atomic"
 	"testing"
 
@@ -63,11 +62,12 @@ func setSnoop(t *testing.T, needle string) {
 }
 
 func TestRealEnginePGWireEmptyValuesInPipelines(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if !e.isPG() {
 			t.Skip("PostgreSQL protocol only")
 		}
-		dsn := os.Getenv(e.env)
+		dsn := e.dsn
 		seedItems(t, db)
 		ctx := ctxT(t)
 		setSnoop(t, "INSERT INTO sg_items")
@@ -200,11 +200,12 @@ func TestRealEnginePGWireEmptyValuesInPipelines(t *testing.T) {
 
 // The MySQL family: myq on MySQL (exec inserts), mdbq on MariaDB (adds INSERT ... RETURNING).
 func TestRealEngineMySQLWireEmptyValuesInPipelines(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if !e.isMySQL() {
 			t.Skip("MySQL-protocol engines only")
 		}
-		dsn := os.Getenv(e.env)
+		dsn := e.dsn
 		seedItems(t, db)
 		ctx := ctxT(t)
 		maria := e.family == famMariaDB

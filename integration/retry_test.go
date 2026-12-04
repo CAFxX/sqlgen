@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -69,6 +68,7 @@ func provokeDeadlock(t *testing.T, db *sql.DB, table string, ph func(int) string
 // TestRealEngineDeadlockIsRetryable: the retry policy is only useful if the *real* errors raised by
 // real drivers are recognised as transient.
 func TestRealEngineDeadlockIsRetryable(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if e.family == famCockroach {
 			t.Skip("CockroachDB reports contention as 40001 retry errors; covered by TestRealEngineSerializationFailureIsRetryable")
@@ -95,6 +95,7 @@ func TestRealEngineDeadlockIsRetryable(t *testing.T) {
 // TestRealEngineSerializationFailureIsRetryable: a write-write conflict under REPEATABLE READ /
 // SERIALIZABLE must yield an error recognised as retryable (SQLSTATE 40001).
 func TestRealEngineSerializationFailureIsRetryable(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if e.isMySQL() {
 			t.Skip("MySQL-family engines resolve this by locking (TiDB defaults to pessimistic transactions), not by serialization failure; see the deadlock test and the TiDB optimistic-mode test")
@@ -143,6 +144,7 @@ func TestRealEngineSerializationFailureIsRetryable(t *testing.T) {
 // conflict at commit (error 9007 "Write conflict ... [try again later]", or 8022 "KV error safe to retry"),
 // which must be classified as retryable, and RunTxWithRetry must then re-run the attempt and succeed.
 func TestRealEngineTiDBOptimisticConflictIsRetryable(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if e.family != famTiDB {
 			t.Skip("TiDB optimistic transaction mode only")
@@ -151,7 +153,7 @@ func TestRealEngineTiDBOptimisticConflictIsRetryable(t *testing.T) {
 		mustExec(t, db, fmt.Sprintf("INSERT INTO %s VALUES (1, 0)", table))
 		ctx := context.Background()
 		// A pool whose every session runs in optimistic mode (tidb_txn_mode is a session variable).
-		dsn := os.Getenv(e.env)
+		dsn := e.dsn
 		sep := "?"
 		if strings.Contains(dsn, "?") {
 			sep = "&"

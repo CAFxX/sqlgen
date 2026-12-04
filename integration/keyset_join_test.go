@@ -167,6 +167,7 @@ func ksCheck(t *testing.T, cases []ksCase) {
 }
 
 func TestRealEngineKeysetOverJoins(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		ksSchema(t, db)
 		switch e.family {

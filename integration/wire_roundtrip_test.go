@@ -11,7 +11,6 @@ import (
 	"database/sql"
 	"fmt"
 	"net"
-	"os"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -153,11 +152,12 @@ func seedItems(t *testing.T, db *sql.DB) {
 // The headline claim: a PipelineTx is ONE network round-trip on the single-round-trip path, however many
 // operations it carries, versus BEGIN + one turn per statement + COMMIT on the sequential path.
 func TestRealEngineWirePipelineTxIsOneRoundTrip(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if !e.isPG() {
 			t.Skip("PostgreSQL protocol only")
 		}
-		dsn := os.Getenv(e.env)
+		dsn := e.dsn
 		seedItems(t, db)
 		ctx := ctxT(t)
 
@@ -220,13 +220,14 @@ func TestRealEngineWirePipelineTxIsOneRoundTrip(t *testing.T) {
 // A standalone Flush and a Flush inside a user-managed transaction are one turn too (the latter for the
 // operations only: BEGIN and COMMIT belong to the caller).
 func TestRealEngineWireFlushVariantsRoundTrips(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if !e.isPG() {
 			t.Skip("PostgreSQL protocol only")
 		}
 		seedItems(t, db)
 		ctx := ctxT(t)
-		wdb, turns, _ := countingDB(t, os.Getenv(e.env), true)
+		wdb, turns, _ := countingDB(t, e.dsn, true)
 		q := pgq.New(wdb)
 		defer q.Close()
 		build := func(p *pgq.Pipeline) {
@@ -274,6 +275,7 @@ func TestRealEngineWireFlushVariantsRoundTrips(t *testing.T) {
 // operations through the wire pipeliner of that very connection: BEGIN, one turn for the operations,
 // COMMIT. It completes (no deadlock) and is counted as a wire pipeline.
 func TestRealEngineWireSingleConnectionPool(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if !e.isPG() {
 			t.Skip("PostgreSQL protocol only")
@@ -281,7 +283,7 @@ func TestRealEngineWireSingleConnectionPool(t *testing.T) {
 		seedItems(t, db)
 		ctx, cancel := context.WithTimeout(ctxT(t), 20*time.Second)
 		defer cancel()
-		wdb, turns, _ := countingDB(t, os.Getenv(e.env), true)
+		wdb, turns, _ := countingDB(t, e.dsn, true)
 		wdb.SetMaxOpenConns(1)
 		q := pgq.New(wdb)
 		defer q.Close()

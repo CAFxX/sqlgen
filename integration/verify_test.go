@@ -164,11 +164,12 @@ func sqliteDB(t *testing.T, ddl ...string) (*sql.DB, string) {
 }
 
 func TestVerifyRepoConfigsAreClean(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		verifySchema(t, e, db)
 		ctx := verifyCtx(t)
 		for _, cfg := range repoConfigs(t, e.family) {
-			checkClean(t, ctx, cfg, os.Getenv(e.env))
+			checkClean(t, ctx, cfg, e.dsn)
 		}
 	})
 	if sel := selectedEngines(); sel != nil && !sel["sqlite"] {

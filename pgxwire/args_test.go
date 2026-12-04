@@ -21,6 +21,7 @@ type selfValuer struct{ self *selfValuer }
 func (s *selfValuer) Value() (driver.Value, error) { return s, nil }
 
 func TestFormatTimeKeepsTheOffsetAndHandlesBC(t *testing.T) {
+	t.Parallel()
 	west := time.FixedZone("EST", -5*3600)
 	for _, tc := range []struct {
 		t    time.Time
@@ -48,6 +49,7 @@ func TestFormatTimeKeepsTheOffsetAndHandlesBC(t *testing.T) {
 }
 
 func TestResolveArgs(t *testing.T) {
+	t.Parallel()
 	m := pgtype.NewMap()
 	west := time.FixedZone("EST", -5*3600)
 	ts := time.Date(2024, 3, 1, 22, 30, 0, 0, west)
@@ -114,6 +116,7 @@ type json2 string
 func (j json2) MarshalJSON() ([]byte, error) { return []byte(j), nil }
 
 func TestResolveArgsErrors(t *testing.T) {
+	t.Parallel()
 	m := pgtype.NewMap()
 	boom := errors.New("boom")
 	for name, tc := range map[string]struct {
@@ -140,6 +143,7 @@ func TestResolveArgsErrors(t *testing.T) {
 }
 
 func TestWithRawArgHint(t *testing.T) {
+	t.Parallel()
 	pgErr := &pgconn.PgError{Code: "XX000", Message: "unsupported jsonb version number 123"}
 	got := withRawArgHint(pgErr, []int{2, 5})
 	var back *pgconn.PgError

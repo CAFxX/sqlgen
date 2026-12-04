@@ -7,7 +7,6 @@ package integration
 import (
 	"database/sql"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -17,11 +16,12 @@ import (
 )
 
 func TestRealEngineMySQLCondManyRows(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if !e.isMySQL() {
 			t.Skip("MySQL family; the PostgreSQL flavor is TestRealEnginePipelineWireMatchesSequential")
 		}
-		dsn := os.Getenv(e.env)
+		dsn := e.dsn
 		setupItems(t, db)
 		seed := func() {
 			var sb strings.Builder

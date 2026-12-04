@@ -121,6 +121,8 @@ func BenchmarkMySQLPipelineTx(b *testing.B) {
 			if dsn == "" {
 				b.Skipf("%s not set", e.env)
 			}
+			e := e
+			e.dsn = dsn
 			admin, err := sql.Open(e.driver, dsn)
 			if err != nil {
 				b.Fatal(err)

@@ -11,6 +11,7 @@ import (
 // the batch (it must be recovered like any statement error: rollback, which operation), not a scan
 // error followed by a hunt for result sets that never come.
 func TestServerErrorWhileStreamingRowsIsABatchError(t *testing.T) {
+	t.Parallel()
 	mc := &minConn{script: []resp{
 		{rows: rowsOf(fset{cols: []string{"id", "v"}, rowErr: myErr(1062)})},
 		{rows: rowsOf(one(int64(0)))}, // the recovery turn: @sqlgen_p

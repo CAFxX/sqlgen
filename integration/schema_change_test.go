@@ -8,7 +8,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
 	"testing"
 
 	"github.com/CAFxX/sqlgen/integration/myq"
@@ -115,8 +114,9 @@ func myStaleOps(t *testing.T, db *sql.DB) staleOps {
 // that are prepared and cached, and checks what every way of running them observes afterwards. The pool is
 // small, so every step meets a connection that holds the stale state.
 func TestRealEngineSchemaChangeDoesNotBreakHotStatements(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
-		ddl, err := sql.Open(e.driver, os.Getenv(e.env))
+		ddl, err := sql.Open(e.driver, e.dsn)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -224,6 +224,7 @@ func TestRealEngineSchemaChangeDoesNotBreakHotStatements(t *testing.T) {
 // TestRealEngineWireParamTypesSurviveASchemaChange widens a column a forwarded value is written to: the
 // single-round-trip path casts the value to the parameter type it had cached, which no longer fits.
 func TestRealEngineWireParamTypesSurviveASchemaChange(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if !e.isPG() {
 			t.Skip("only the $N dialect describes parameter types")
@@ -234,7 +235,7 @@ func TestRealEngineWireParamTypesSurviveASchemaChange(t *testing.T) {
 			mustExec(t, db, fmt.Sprintf("ALTER TABLE sg_items ADD COLUMN score %s NOT NULL DEFAULT %d", typ, score))
 		}
 		mustExec(t, db, "INSERT INTO sg_items VALUES (1, 1, 'a', 10, 'new'), (2, 1, 'b', 10, 'two')")
-		wdb := openWire(t, os.Getenv(e.env), true)
+		wdb := openWire(t, e.dsn, true)
 		ctx := ctxT(t)
 		retry := runtime.WithTxRetry(runtime.DefaultRetryPolicy())
 		copyScore := func(p *pgq.Pipeline) { p.FwdSetScore(p.FwdScoreOf(1).Arg(), p.FwdIDsByStatus("two").Arg()) }
@@ -374,6 +375,7 @@ func TestRealEngineWireParamTypesSurviveASchemaChange(t *testing.T) {
 // A statement that commits and then fails with the error of a stale statement was executed: it must not be
 // run again, whether the call is prepared or not.
 func TestRealEngineProcedureFailingAfterCommitRunsOnce(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		if !e.isPG() {
 			t.Skip("PL/pgSQL transaction control")
