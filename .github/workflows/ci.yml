@@ -14,6 +14,8 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Every job notes when it started and, last, fails if it has taken longer than scripts/ci-budgets.txt allows, so
+# that a slower test or step does not go unnoticed. The build caches are .github/actions/go's.
 jobs:
   # Everything hermetic that does not need the race detector, at full size.
   test:
@@ -21,9 +23,12 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - name: job clock
+        run: echo "CI_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/go
+        id: go
         with:
-          go-version-file: go.mod
+          flavor: plain
 
       # gofmt, vet of every module, fixtures and generated code up to date (SPEC §13.1), fuzz target list.
       - name: make check
@@ -42,20 +47,27 @@ jobs:
       - name: benchmarks (smoke)
         run: make bench-smoke
 
+      - uses: actions/cache/save@v4
+        if: github.ref == 'refs/heads/main' || steps.go.outputs.restored == ''
+        with:
+          path: ${{ steps.go.outputs.paths }}
+          key: ${{ steps.go.outputs.key }}
+      - name: within the time budget
+        run: scripts/ci-budget.sh test "$CI_STARTED" "${{ steps.go.outputs.restored }}"
+
   # The same tests under the race detector, parallel to the job above.
   race:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - name: job clock
+        run: echo "CI_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+      # a cache of its own (race-instrumented SQLite is slow to compile), which the engine jobs start from too
+      - uses: ./.github/actions/go
+        id: go
         with:
-          go-version-file: go.mod
-          # a build cache of its own: race-instrumented SQLite is slow to compile
-          cache-dependency-path: |
-            go.sum
-            integration/go.sum
-            verify/go.sum
+          flavor: race
 
       - name: tests (race)
         run: make test-race
@@ -71,6 +83,17 @@ jobs:
       - name: differential fuzz against SQLite (race)
         run: make test-fuzz-sqlite-race
 
+      - name: compile what only the engine and marketplace jobs run, for the cache
+        if: github.ref == 'refs/heads/main' || steps.go.outputs.restored == ''
+        run: make engines-build marketplace-build
+      - uses: actions/cache/save@v4
+        if: github.ref == 'refs/heads/main' || steps.go.outputs.restored == ''
+        with:
+          path: ${{ steps.go.outputs.paths }}
+          key: ${{ steps.go.outputs.key }}
+      - name: within the time budget
+        run: scripts/ci-budget.sh race "$CI_STARTED" "${{ steps.go.outputs.restored }}"
+
   # Real engines: the same docker-compose.yml used locally (`make engines-up`), one engine per job so a
   # failure names the engine/version. SQLGEN_REQUIRE_ENGINES=1 turns a missing DSN into a failure,
   # so this job can never go green by skipping. Every engine runs the full suite per push, its tests in parallel,
@@ -84,38 +107,43 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        engine: [postgres15, postgres18, cockroach, mysql84, mysql97, mariadb1011, mariadb123, tidb, yugabyte]
+        engine: [postgres15, postgres18, cockroach, mysql84, mysql97, mariadb1011, mariadb123, tidb]
+        # YugabyteDB, the slowest by far (its DDL is slow, and more parallelism costs more memory than it has),
+        # splits the integration suite over two runners by recorded duration; one of them runs its other suites.
+        include:
+          - { engine: yugabyte, shard: 1/2 }
+          - { engine: yugabyte, shard: 2/2, integration_only: true }
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - name: job clock
+        run: echo "CI_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/go
+        id: go
         with:
-          go-version-file: go.mod
-          cache-dependency-path: |
-            go.sum
-            integration/go.sum
-            pgxwire/go.sum
-            mysqlwire/go.sum
-            verify/go.sum
+          flavor: race
       - name: engine ports outside the ephemeral range
         run: scripts/ci-engine-ports.sh >> "$GITHUB_ENV"
-      - name: start ${{ matrix.engine }}
-        run: make engines-up ENGINES=${{ matrix.engine }}
+      - name: start ${{ matrix.engine }} and compile the tests meanwhile
+        run: make engines-up-build ENGINES=${{ matrix.engine }}
       - name: integration tests against ${{ matrix.engine }}
-        run: make test-integration ENGINES=${{ matrix.engine }} INTEG_TIMEOUT=15m GOTESTFLAGS=-v
+        run: make test-integration ENGINES=${{ matrix.engine }} SHARD=${{ matrix.shard }} INTEG_TIMEOUT=15m GOTESTFLAGS=-v
       # sqlgen-verify's own engine tests (the integration tests above include verifying every configuration of
       # the repository against the engine).
       - name: sqlgen-verify tests against ${{ matrix.engine }}
+        if: matrix.integration_only != true
         run: make test-verify ENGINES=${{ matrix.engine }}
       # The pgxwire driver (single-round-trip pipelines) has its own tests against the PostgreSQL-protocol
       # engines; the integration module above additionally runs the wire-vs-sequential differential,
       # the network round-trip counts and the failure/concurrency tests through it.
       - name: pgxwire tests against ${{ matrix.engine }}
-        if: startsWith(matrix.engine, 'postgres') || matrix.engine == 'cockroach' || matrix.engine == 'yugabyte'
+        if: matrix.integration_only != true && (startsWith(matrix.engine, 'postgres') || matrix.engine == 'cockroach' || matrix.engine == 'yugabyte')
         run: make test-pgxwire ENGINES=${{ matrix.engine }}
       # Likewise the mysqlwire driver against the MySQL-protocol engines.
       - name: mysqlwire tests against ${{ matrix.engine }}
-        if: startsWith(matrix.engine, 'mysql') || startsWith(matrix.engine, 'mariadb') || matrix.engine == 'tidb'
+        if: matrix.integration_only != true && (startsWith(matrix.engine, 'mysql') || startsWith(matrix.engine, 'mariadb') || matrix.engine == 'tidb')
         run: make test-mysqlwire ENGINES=${{ matrix.engine }}
+      - name: within the time budget
+        run: scripts/ci-budget.sh engines-${{ matrix.engine }} "$CI_STARTED" "${{ steps.go.outputs.restored }}"
       - name: engine logs on failure
         if: failure()
         run: docker compose logs --no-color ${{ matrix.engine }} | tail -200
@@ -128,20 +156,20 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - name: job clock
+        run: echo "CI_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/go
+        id: go
         with:
-          go-version-file: go.mod
-          cache-dependency-path: |
-            go.sum
-            pgxwire/go.sum
-            verify/go.sum
-            examples/marketplace/go.sum
+          flavor: race
       - name: engine ports outside the ephemeral range
         run: scripts/ci-engine-ports.sh >> "$GITHUB_ENV"
-      - name: start postgres18
-        run: make engines-up ENGINES=postgres18
+      - name: start postgres18 and compile the tests meanwhile
+        run: make engines-up-build ENGINES=postgres18 BUILD=marketplace-build
       - name: marketplace tests (race) and sqlgen-verify against postgres18
         run: make test-marketplace
+      - name: within the time budget
+        run: scripts/ci-budget.sh marketplace "$CI_STARTED" "${{ steps.go.outputs.restored }}"
       - name: engine logs on failure
         if: failure()
         run: docker compose logs --no-color postgres18 | tail -200
