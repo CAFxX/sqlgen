@@ -516,65 +516,6 @@ func column(t *testing.T, ctx context.Context, conn *sql.Conn, q string) (values
 	return values
 }
 
-// A pipeline that locks and then reads, in a REPEATABLE READ transaction the caller began, takes the single
-// round trip. Declined over the session's settings, it runs statement by statement and reads exactly.
-func TestLockThenReadInCallerTransaction(t *testing.T) {
-	forEachEngine(t, func(t *testing.T, e testEngine, db, _ *sql.DB) {
-		if e.crdb {
-			t.Skip("no LOCK TABLE")
-		}
-		ctx := ctxT(t)
-		table := newTable(t, db, "CREATE TABLE %s (v TEXT)")
-		static := func(id uint32, name string, verb rt.StmtVerb, q string) *rt.QueryDescriptor {
-			return &rt.QueryDescriptor{Name: name, StmtID: id, StmtVerb: verb, StaticSQL: q, Segments: []string{q}}
-		}
-		lock := static(1, "Lock", rt.VerbOther, "LOCK TABLE "+table+" IN ACCESS SHARE MODE")
-		sum := static(2, "Sum", rt.VerbSelect, "SELECT 0.1::float8 + 0.2::float8")
-		wireOnly, fallback := rt.NewStmtCache(rt.WithWire(rt.WireRequired)), rt.NewStmtCache()
-		defer wireOnly.Close()
-		defer fallback.Close()
-		for _, tc := range []struct {
-			name     string
-			digits   string // extra_float_digits in the transaction
-			cache    *rt.StmtCache
-			declined bool // and the flush fails
-		}{
-			{"good settings", "1", wireOnly, false},
-			{"bad settings", "0", fallback, false},
-			{"bad settings, wire required", "0", wireOnly, true},
-		} {
-			tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = tx.Rollback() }()
-			if _, err := tx.ExecContext(ctx, "SET LOCAL extra_float_digits = "+tc.digits); err != nil {
-				t.Fatal(err)
-			}
-			stmts := rt.NewTxStmtCache(tx)
-			p := rt.NewPipeline(ctx, db, tc.cache, stmts, true, rt.EnginePostgres)
-			p.QueueExec(1, lock, rt.RenderInput{}, rt.MakeVariantKey(1, 0, 0, 0), nil, args(), nil)
-			f := rt.QueueRow[float64](p, 2, sum, rt.RenderInput{}, rt.MakeVariantKey(2, 0, 0, 0), nil, args(), nil,
-				func(s rt.RowScanner, d *float64) error { return s.Scan(d) })
-			err = p.Flush()
-			if tc.declined {
-				if !errors.Is(err, rt.ErrWireNotApplicable) || !strings.Contains(err.Error(), "session-settings") {
-					t.Errorf("%s: %v", tc.name, err)
-				}
-			} else if got, ferr := f.Get(); err != nil || ferr != nil || got != 0.30000000000000004 {
-				t.Errorf("%s: %v %v %v", tc.name, got, err, ferr)
-			}
-			stmts.Close()
-			if err := tx.Rollback(); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if n := fallback.Stats().FallbackReasons[rt.FallbackSession]; n != 1 {
-			t.Errorf("bad settings: %d fallbacks", n)
-		}
-	})
-}
-
 // A pipeline declined over the session's settings runs statement by statement, counted under its reason,
 // and WireRequired refuses to, before anything of it runs.
 func TestSessionSettingsFallback(t *testing.T) {
@@ -630,5 +571,61 @@ func TestSessionSettingsFallback(t *testing.T) {
 			t.Fatalf("WireRequired: %v", err)
 		}
 		sameRows(t, k.rows(t, db), []row{{1, 13}, {2, 20}, {3, 30}})
+		if !e.crdb { // no LOCK TABLE
+			lockThenRead(t, ctx, db, k.table)
+		}
 	})
+}
+
+// lockThenRead locks table and then reads, in a REPEATABLE READ transaction the caller began: the single
+// round trip takes it. Declined over the session's settings, it runs statement by statement and reads exactly.
+func lockThenRead(t *testing.T, ctx context.Context, db *sql.DB, table string) {
+	t.Helper()
+	static := func(id uint32, name string, verb rt.StmtVerb, q string) *rt.QueryDescriptor {
+		return &rt.QueryDescriptor{Name: name, StmtID: id, StmtVerb: verb, StaticSQL: q, Segments: []string{q}}
+	}
+	lock := static(1, "Lock", rt.VerbOther, "LOCK TABLE "+table+" IN ACCESS SHARE MODE")
+	sum := static(2, "Sum", rt.VerbSelect, "SELECT 0.1::float8 + 0.2::float8")
+	wireOnly, fallback := rt.NewStmtCache(rt.WithWire(rt.WireRequired)), rt.NewStmtCache()
+	defer wireOnly.Close()
+	defer fallback.Close()
+	for _, tc := range []struct {
+		name     string
+		digits   string // extra_float_digits in the transaction
+		cache    *rt.StmtCache
+		declined bool // and the flush fails
+	}{
+		{"good settings", "1", wireOnly, false},
+		{"bad settings", "0", fallback, false},
+		{"bad settings, wire required", "0", wireOnly, true},
+	} {
+		tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback() }()
+		if _, err := tx.ExecContext(ctx, "SET LOCAL extra_float_digits = "+tc.digits); err != nil {
+			t.Fatal(err)
+		}
+		stmts := rt.NewTxStmtCache(tx)
+		p := rt.NewPipeline(ctx, db, tc.cache, stmts, true, rt.EnginePostgres)
+		p.QueueExec(1, lock, rt.RenderInput{}, rt.MakeVariantKey(1, 0, 0, 0), nil, args(), nil)
+		f := rt.QueueRow[float64](p, 2, sum, rt.RenderInput{}, rt.MakeVariantKey(2, 0, 0, 0), nil, args(), nil,
+			func(s rt.RowScanner, d *float64) error { return s.Scan(d) })
+		err = p.Flush()
+		if tc.declined {
+			if !errors.Is(err, rt.ErrWireNotApplicable) || !strings.Contains(err.Error(), "session-settings") {
+				t.Errorf("%s: %v", tc.name, err)
+			}
+		} else if got, ferr := f.Get(); err != nil || ferr != nil || got != 0.30000000000000004 {
+			t.Errorf("%s: %v %v %v", tc.name, got, err, ferr)
+		}
+		stmts.Close()
+		if err := tx.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := fallback.Stats().FallbackReasons[rt.FallbackSession]; n != 1 {
+		t.Errorf("bad settings: %d fallbacks", n)
+	}
 }
