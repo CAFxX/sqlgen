@@ -91,7 +91,7 @@ test-engines: test-integration test-pgxwire test-mysqlwire
 
 # The integration module (every engine in ENGINES, or all; a missing DSN fails instead of skipping). Its tests,
 # like those of the drivers and verify below, run in parallel (PARALLEL), integration's and verify's each in a
-# database of its own (internal/testdb).
+# database of its own (internal/testdb; verify's take turns on YugabyteDB instead).
 test-integration:
 	$(ENV) cd integration && SQLGEN_REQUIRE_ENGINES=1 SQLGEN_ENGINES=$(ENGINES) go test -race -count=1 -parallel $(PARALLEL) -timeout $(INTEG_TIMEOUT) $(if $(run_regex),-run '$(run_regex)') $(GOTESTFLAGS) ./...
 

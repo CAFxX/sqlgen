@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,10 +22,14 @@ import (
 
 // The engine tests run on SQLite (an in-process file database: always, so `go test` covers the checks) and on
 // every server engine whose DSN is set (SQLGEN_<NAME>_DSN, narrowed by SQLGEN_ENGINES like the integration
-// module; `make verify` sets them for the compose engines). Every test gets a database of its own
-// (internal/testdb): the tests create tables and functions of the same names and run side by side.
+// module; `make verify` sets them for the compose engines). The tests create tables and functions of the same
+// names and run side by side, each in a database of its own (internal/testdb), except on YugabyteDB.
 
 func TestMain(m *testing.M) { testdb.Main(m) }
+
+// ybTurn runs the YugabyteDB subtests one at a time, in the configured database: databases of their own would
+// make the run several times longer there, mostly dropping them (over ten seconds each).
+var ybTurn sync.Mutex
 
 type testEngine struct {
 	name, env string
@@ -74,7 +79,12 @@ func forEachTestEngine(t *testing.T, fn func(t *testing.T, e testEngine, db *sql
 		}
 		t.Run(e.name, func(t *testing.T) {
 			dsn := dsn
-			if e.name != "sqlite" {
+			switch e.name {
+			case "sqlite":
+			case "yugabyte":
+				ybTurn.Lock()
+				t.Cleanup(ybTurn.Unlock) // the first cleanup, so it runs after fn's tables are dropped
+			default:
 				dsn = testdb.Own(t, e.name, dsn)
 			}
 			open := dsn
