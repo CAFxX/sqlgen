@@ -206,7 +206,7 @@ func (c *checker) columns(st *plan.Statement, v *plan.Variant, d *description) {
 			want = append(want, "and the column of the condition")
 		}
 		c.add(Error, st, v, fmt.Sprintf("returns %d columns (%s) but declares %d (%s)",
-			len(d.cols), strings.Join(got, ", "), len(v.Columns), strings.Join(want, ", ")))
+			len(d.cols), strings.Join(got, ", "), len(v.Columns)+v.Hidden, strings.Join(want, ", ")))
 		return
 	}
 	fam := c.eng.family()

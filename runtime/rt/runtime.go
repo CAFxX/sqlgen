@@ -243,7 +243,7 @@ type VariantKey [4]uint64
 
 // MakeVariantKey packs statement shape coordinates into a 256-bit VariantKey.
 func MakeVariantKey(stmtID uint32, colMask, flagMask, orderKey uint64, dims ...uint64) VariantKey {
-	inexact := stmtID == 0 || stmtID > 0x7FFF || colMask > 0xFFFFFF || flagMask > 0xFFFFFF || len(dims) > 4
+	inexact := stmtID == 0 || stmtID > 0x7FFF || len(dims) > 4
 	for _, d := range dims {
 		if (d & inexactKeyBit) != 0 {
 			inexact = true
@@ -458,13 +458,10 @@ func EncodeOrderKey(orderSpec Order, hasSeek bool) uint64 {
 // if not already present (inheriting the preceding sort column's direction so single-direction
 // DESC sorts use uniform tuple comparison). A specification without a term is the statement's declared
 // order: every sort column, in the order they are listed, ascending. numCols must not exceed MaxOrderCols (the generator
-// rejects larger Order directives); count is at most numCols.
+// rejects larger Order directives, and RegisterDescriptor such descriptors); count is at most numCols.
 func expandOrder(orderSpec Order, numCols int) (cols [MaxOrderCols]int, desc [MaxOrderCols]bool, count int, allSameDir bool) {
 	if numCols <= 0 {
 		return cols, desc, 0, true
-	}
-	if numCols > MaxOrderCols {
-		numCols = MaxOrderCols
 	}
 	var seen uint64
 	for shift := uint(0); shift < MaxOrderCols*orderTermBits; shift += orderTermBits {
@@ -759,6 +756,10 @@ func RegisterDescriptor(engine Engine, d *QueryDescriptor) *QueryDescriptor {
 	}
 	if engine == 0 {
 		panic("sqlgen: query descriptor " + strconv.Quote(d.QualifiedName()) + " registered without an engine")
+	}
+	if len(d.OrderCols) > MaxOrderCols {
+		panic("sqlgen: query descriptor " + strconv.Quote(d.QualifiedName()) + " has " + strconv.Itoa(len(d.OrderCols)) +
+			" sort columns, an Order lists at most " + strconv.Itoa(MaxOrderCols))
 	}
 	descriptorIDs.Lock()
 	if descriptorIDs.next < ^uint32(0) {

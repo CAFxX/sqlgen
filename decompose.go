@@ -1,7 +1,9 @@
 package sqlgen
 
 import (
+	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/CAFxX/sqlgen/runtime/rt"
@@ -352,15 +354,9 @@ func decomposable(cs *compiledStmt) (bool, string) {
 			return false, why
 		}
 		lvl := levelToks(o)
-		pos := -1
-		for k, i := range lvl {
-			if i == from {
-				pos = k
-				break
-			}
-		}
+		pos := slices.Index(lvl, from)
 		if pos < 0 {
-			return false, "internal: collection not found at its level"
+			panic(fmt.Sprintf("sqlgen: internal: token %d, which holds the collection, is not at the level of group %d", from, o))
 		}
 		start := pos
 		if g == len(groups) {

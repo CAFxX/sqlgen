@@ -229,7 +229,7 @@ statements:
 		return &description{colsKnown: true, cols: []column{int64Col("a", notNull, tbl("a"))}}, nil
 	}}
 	findings, _, _ := run(context.Background(), eng, p, "f.yaml")
-	if got := messages(findings); strings.Contains(got, "sort column") || !strings.Contains(got, "returns 1 columns (a) but declares 2 (a, b)") {
+	if got := messages(findings); strings.Contains(got, "sort column") || !strings.Contains(got, "returns 1 columns (a) but declares 2 (a, b)\n") {
 		t.Errorf("%s", got)
 	}
 }

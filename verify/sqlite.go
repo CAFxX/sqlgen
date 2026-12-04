@@ -99,18 +99,18 @@ func (e *liteEngine) tableCol(ctx context.Context, table, column string) (*liteC
 		if err != nil {
 			return nil, err
 		}
+		defer func() { _ = rows.Close() }()
 		for rows.Next() {
 			var c liteCol
 			var cid int
 			var dflt sql.NullString
 			if err := rows.Scan(&cid, &c.name, &c.decl, &c.notNull, &dflt, &c.pk); err != nil {
-				_ = rows.Close()
 				return nil, err
 			}
 			cols = append(cols, c)
 		}
-		if err := rows.Close(); err != nil {
-			return nil, err
+		if err := rows.Err(); err != nil {
+			return nil, err // a part of the table's columns is not cached as all of them
 		}
 		e.tables[table] = cols
 	}
