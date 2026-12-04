@@ -1348,7 +1348,7 @@ statements:
 
 func TestPropertyKeysetPaginationEquivalence(t *testing.T) {
 	t.Parallel()
-	db, q := setupE2EDB(t)
+	_, q := setupE2EDB(t)
 	ctx := context.Background()
 
 	rng := rand.New(rand.NewPCG(20260404, 99))
@@ -1376,83 +1376,85 @@ func TestPropertyKeysetPaginationEquivalence(t *testing.T) {
 	}
 
 	// Test all 16 sort-direction masks over the 4 columns (group_key, priority, created_ts, id)
-	for mask := 0; mask < 16; mask++ {
-		var terms [4]PageQuadOrderTerm
-		if (mask & 1) == 0 {
-			terms[0] = PageQuadOrderByGroupKey.Asc()
-		} else {
-			terms[0] = PageQuadOrderByGroupKey.Desc()
-		}
-		if (mask & 2) == 0 {
-			terms[1] = PageQuadOrderByPriority.Asc()
-		} else {
-			terms[1] = PageQuadOrderByPriority.Desc()
-		}
-		if (mask & 4) == 0 {
-			terms[2] = PageQuadOrderByCreatedTs.Asc()
-		} else {
-			terms[2] = PageQuadOrderByCreatedTs.Desc()
-		}
-		if (mask & 8) == 0 {
-			terms[3] = PageQuadOrderByID.Asc()
-		} else {
-			terms[3] = PageQuadOrderByID.Desc()
-		}
-		orderSpec := PageQuadOrderOf(terms[0], terms[1], terms[2], terms[3])
+	for mask := range 16 {
+		t.Run(fmt.Sprintf("mask=%04b", mask), func(t *testing.T) {
+			t.Parallel()
+			var terms [4]PageQuadOrderTerm
+			if (mask & 1) == 0 {
+				terms[0] = PageQuadOrderByGroupKey.Asc()
+			} else {
+				terms[0] = PageQuadOrderByGroupKey.Desc()
+			}
+			if (mask & 2) == 0 {
+				terms[1] = PageQuadOrderByPriority.Asc()
+			} else {
+				terms[1] = PageQuadOrderByPriority.Desc()
+			}
+			if (mask & 4) == 0 {
+				terms[2] = PageQuadOrderByCreatedTs.Asc()
+			} else {
+				terms[2] = PageQuadOrderByCreatedTs.Desc()
+			}
+			if (mask & 8) == 0 {
+				terms[3] = PageQuadOrderByID.Asc()
+			} else {
+				terms[3] = PageQuadOrderByID.Desc()
+			}
+			orderSpec := PageQuadOrderOf(terms[0], terms[1], terms[2], terms[3])
 
-		// Ground truth: fetch all 250 rows in a single unpaginated query
-		expected, err := q.PageQuad(ctx, PageQuadParams{
-			Order: orderSpec,
-			Limit: 1000,
+			// Ground truth: fetch all 250 rows in a single unpaginated query
+			expected, err := q.PageQuad(ctx, PageQuadParams{
+				Order: orderSpec,
+				Limit: 1000,
+			})
+			if err != nil || len(expected) != totalRows {
+				t.Fatalf("mask=%04b ground truth failed: len=%d err=%v", mask, len(expected), err)
+			}
+
+			// Verify Postgres ($1) vs SQLite (?) SQL & parameter count consistency on active Seek
+			sampleSeek := PageQuadSeekAfter(expected[0], orderSpec)
+			curriedParams := PageQuadParams{
+				Seek:  sampleSeek,
+				Order: orderSpec,
+				Limit: 10,
+			}
+			qCurried := PageQuadQuery(curriedParams)
+			pgSQL := rt.QuerySQL(qCurried, rt.DialectDollar)
+			pgArgs := rt.AcquireArgsCap(16)
+			// A Query expands only for its own engine (SQLite here): expand the $N arguments directly.
+			if err := expandPageQuadParams(pgArgs, rt.DialectDollar, curriedParams); err != nil {
+				t.Fatalf("AppendArgs(DialectPostgres): %v", err)
+			}
+			// In Postgres, 4-column seek uses 4 args ($1..$4) + 1 Limit arg ($5) = 5 args total
+			if len(*pgArgs) != 5 || !strings.Contains(pgSQL, "$5") {
+				t.Fatalf("mask=%04b unexpected Postgres args=%d sql=%s", mask, len(*pgArgs), pgSQL)
+			}
+			rt.ReleaseArgs(pgArgs)
+
+			for _, pageSize := range pageSizes {
+				var collected []QuadItem
+				var seek PageQuadSeek
+				for page := 0; page <= totalRows+2; page++ {
+					rows, err := q.PageQuad(ctx, PageQuadParams{
+						Seek:  seek,
+						Order: orderSpec,
+						Limit: pageSize,
+					})
+					if err != nil {
+						t.Fatalf("mask=%04b pageSize=%d page=%d err=%v", mask, pageSize, page, err)
+					}
+					if len(rows) == 0 {
+						break
+					}
+					collected = append(collected, rows...)
+					seek = PageQuadSeekAfter(rows[len(rows)-1], orderSpec)
+				}
+				if !slices.Equal(collected, expected) {
+					t.Fatalf("mask=%04b pageSize=%d pagination mismatch (got %d rows, want %d)", mask, pageSize, len(collected), len(expected))
+				}
+			}
 		})
-		if err != nil || len(expected) != totalRows {
-			t.Fatalf("mask=%04b ground truth failed: len=%d err=%v", mask, len(expected), err)
-		}
-
-		// Verify Postgres ($1) vs SQLite (?) SQL & parameter count consistency on active Seek
-		sampleSeek := PageQuadSeekAfter(expected[0], orderSpec)
-		curriedParams := PageQuadParams{
-			Seek:  sampleSeek,
-			Order: orderSpec,
-			Limit: 10,
-		}
-		qCurried := PageQuadQuery(curriedParams)
-		pgSQL := rt.QuerySQL(qCurried, rt.DialectDollar)
-		pgArgs := rt.AcquireArgsCap(16)
-		// A Query expands only for its own engine (SQLite here): expand the $N arguments directly.
-		if err := expandPageQuadParams(pgArgs, rt.DialectDollar, curriedParams); err != nil {
-			t.Fatalf("AppendArgs(DialectPostgres): %v", err)
-		}
-		// In Postgres, 4-column seek uses 4 args ($1..$4) + 1 Limit arg ($5) = 5 args total
-		if len(*pgArgs) != 5 || !strings.Contains(pgSQL, "$5") {
-			t.Fatalf("mask=%04b unexpected Postgres args=%d sql=%s", mask, len(*pgArgs), pgSQL)
-		}
-		rt.ReleaseArgs(pgArgs)
-
-		for _, pageSize := range pageSizes {
-			var collected []QuadItem
-			var seek PageQuadSeek
-			for page := 0; page <= totalRows+2; page++ {
-				rows, err := q.PageQuad(ctx, PageQuadParams{
-					Seek:  seek,
-					Order: orderSpec,
-					Limit: pageSize,
-				})
-				if err != nil {
-					t.Fatalf("mask=%04b pageSize=%d page=%d err=%v", mask, pageSize, page, err)
-				}
-				if len(rows) == 0 {
-					break
-				}
-				collected = append(collected, rows...)
-				seek = PageQuadSeekAfter(rows[len(rows)-1], orderSpec)
-			}
-			if !slices.Equal(collected, expected) {
-				t.Fatalf("mask=%04b pageSize=%d pagination mismatch (got %d rows, want %d)", mask, pageSize, len(collected), len(expected))
-			}
-		}
 	}
-	_ = db
 }
 
 // ============================================================================

@@ -48,32 +48,32 @@ func TestPlanArgsMatchPlaceholdersInEveryRepoConfig(t *testing.T) {
 	if len(files) < 20 {
 		t.Fatalf("found only %d configurations", len(files))
 	}
-	renders := 0
 	for _, f := range files {
-		data, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		p, err := plan.FromYAML("", data)
-		if err != nil {
-			t.Fatalf("%s: %v", f, err)
-		}
-		dollar := p.Dialect == "postgres" || p.Dialect == "cockroachdb"
-		for _, st := range p.Statements {
-			if st.Line == 0 || len(st.Variants) == 0 || st.Variants[0].Label != "base" {
-				t.Errorf("%s: %s: line %d, %d variants", f, st.Name, st.Line, len(st.Variants))
+		t.Run(f, func(t *testing.T) {
+			t.Parallel()
+			data, err := os.ReadFile(f)
+			if err != nil {
+				t.Fatal(err)
 			}
-			for _, v := range st.Variants {
-				for _, r := range v.Renders {
-					renders++
-					if got := placeholderCount(r.SQL, dollar); got != len(r.Args) {
-						t.Errorf("%s: %s [%s]: %d placeholders, %d args\n%s", f, st.Name, v.Label, got, len(r.Args), r.SQL)
+			p, err := plan.FromYAML("", data)
+			if err != nil {
+				t.Fatalf("%s: %v", f, err)
+			}
+			dollar := p.Dialect == "postgres" || p.Dialect == "cockroachdb"
+			for _, st := range p.Statements {
+				if st.Line == 0 || len(st.Variants) == 0 || st.Variants[0].Label != "base" {
+					t.Errorf("%s: %s: line %d, %d variants", f, st.Name, st.Line, len(st.Variants))
+				}
+				for _, v := range st.Variants {
+					for _, r := range v.Renders {
+						if got := placeholderCount(r.SQL, dollar); got != len(r.Args) {
+							t.Errorf("%s: %s [%s]: %d placeholders, %d args\n%s", f, st.Name, v.Label, got, len(r.Args), r.SQL)
+						}
 					}
 				}
 			}
-		}
+		})
 	}
-	t.Logf("%d configurations, %d renders", len(files), renders)
 }
 
 const planTestYAML = `package: p
