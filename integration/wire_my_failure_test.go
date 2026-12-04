@@ -60,6 +60,31 @@ func myWaitRunning(t testing.TB, admin *sql.DB, id int64, needle string) {
 	}
 }
 
+// myNoOpenTrx fails if session id was left with an open transaction after a batch that had written sg_items:
+// such a transaction holds row locks, which NOWAIT runs into. (information_schema.innodb_trx would name the
+// session, but it is a cache that the server refreshes only once nobody has read it for 100 ms: it can show a
+// transaction that is over and miss an open one.) TiDB lists open transactions in a table of its own, which is
+// not cached.
+func myNoOpenTrx(t *testing.T, e engine, db *sql.DB, id int64, what string) {
+	t.Helper()
+	ctx := ctxT(t)
+	if e.family == famTiDB {
+		var n int
+		if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM information_schema.tidb_trx WHERE session_id = ?", id).Scan(&n); err != nil || n != 0 {
+			t.Fatalf("%s: the connection still has an open transaction (%d, %v)", what, n, err)
+		}
+		return
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, "SELECT id FROM sg_items FOR UPDATE NOWAIT"); err != nil {
+		t.Fatalf("%s: a transaction was left open: %v", what, err)
+	}
+}
+
 // myNoPrepared asserts that the session the batches of the mysqlwire pool db run on (the pipeline companion
 // of the pooled connection database/sql hands out next, see myConnID) has no server-side prepared statement
 // named sqlgen_s: a batch of its own (and its own statement cache) runs DEALLOCATE PREPARE there, which
@@ -214,6 +239,8 @@ func TestRealEngineMySQLWireFailurePathsLeaveTheConnectionClean(t *testing.T) {
 			if st := wdb.Stats(); st.InUse != 0 || st.OpenConnections != 1 && !sequential {
 				t.Fatalf("%s: pool state after the failure: %+v", f.name, st)
 			}
+			// first, since the next batch on the session would end a transaction left open
+			myNoOpenTrx(t, e, db, id, f.name)
 			if got := myConnID(t, wdb); got != id {
 				t.Fatalf("%s: the connection was replaced (%d -> %d)", f.name, id, got)
 			}
@@ -223,14 +250,6 @@ func TestRealEngineMySQLWireFailurePathsLeaveTheConnectionClean(t *testing.T) {
 			myNoPrepared(t, wdb, f.name)
 			if err := wdb.PingContext(ctx); err != nil {
 				t.Fatalf("%s: ping: %v", f.name, err)
-			}
-			var inTx int64
-			trxQuery := "SELECT COUNT(*) FROM information_schema.innodb_trx WHERE trx_mysql_thread_id = ?"
-			if e.family == famTiDB { // no InnoDB: TiDB lists open transactions in its own table
-				trxQuery = "SELECT COUNT(*) FROM information_schema.tidb_trx WHERE session_id = ?"
-			}
-			if err := wdb.QueryRowContext(ctx, trxQuery, id).Scan(&inTx); err != nil || inTx != 0 {
-				t.Fatalf("%s: the connection still has an open transaction (%d, %v)", f.name, inTx, err)
 			}
 			// ... and the next pipeline is a normal one-turn transaction again
 			cost := measure(t, wdb, turns, func() {
@@ -266,6 +285,23 @@ func TestRealEngineMySQLWireFailurePathsLeaveTheConnectionClean(t *testing.T) {
 			t.Fatalf("stats = %+v", st)
 		}
 	})
+}
+
+// expiring is a context whose deadline passes when the test closes expired.
+type expiring struct {
+	context.Context
+	expired chan struct{}
+}
+
+func (c *expiring) Done() <-chan struct{} { return c.expired }
+
+func (c *expiring) Err() error {
+	select {
+	case <-c.expired:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
 }
 
 // A pipeline that has been cancelled or has run out of time while the batch is in flight returns the
@@ -329,22 +365,27 @@ func TestRealEngineMySQLWireCancellationAndDeadline(t *testing.T) {
 		}
 		recovered("cancel", id)
 
-		// deadline exceeded while the batch runs
+		// deadline exceeded while the batch runs: it passes once the server is seen to run the batch (a timer
+		// could expire before the batch is sent)
 		id = myConnID(t, wdb)
-		dctx, dcancel := context.WithTimeout(ctx, 300*time.Millisecond)
-		defer dcancel()
-		start := time.Now()
-		err := q.PipelineTx(dctx, nil, func(p *myq.Pipeline) error {
-			p.AddScoreOne(1, 1).AssertRows(1)
-			myQueueSleep(p, 3)
-			return nil
-		})
-		var ce *runtime.CommitError
-		if !errors.Is(err, context.DeadlineExceeded) || errors.As(err, &ce) {
-			t.Fatalf("deadline: err = %v", err)
-		}
-		if d := time.Since(start); d > 20*time.Second {
-			t.Fatalf("the pipeline took %v to notice its deadline", d)
+		dctx := &expiring{Context: ctx, expired: make(chan struct{})}
+		go func() {
+			done <- q.PipelineTx(dctx, nil, func(p *myq.Pipeline) error {
+				p.AddScoreOne(1, 1).AssertRows(1)
+				myQueueSleep(p, 3)
+				return nil
+			})
+		}()
+		myWaitRunning(t, db, id, "SLEEP")
+		close(dctx.expired)
+		select {
+		case err := <-done:
+			var ce *runtime.CommitError
+			if !errors.Is(err, context.DeadlineExceeded) || errors.As(err, &ce) {
+				t.Fatalf("deadline: err = %v", err)
+			}
+		case <-time.After(20 * time.Second):
+			t.Fatal("the pipeline did not notice its deadline")
 		}
 		recovered("deadline", id)
 
@@ -352,7 +393,7 @@ func TestRealEngineMySQLWireCancellationAndDeadline(t *testing.T) {
 		id = myConnID(t, wdb)
 		dead, dcancel2 := context.WithCancel(ctx)
 		dcancel2()
-		err = q.PipelineTx(dead, nil, func(p *myq.Pipeline) error { p.AddScoreOne(1, 1); return nil })
+		err := q.PipelineTx(dead, nil, func(p *myq.Pipeline) error { p.AddScoreOne(1, 1); return nil })
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("already-cancelled context: err = %v", err)
 		}

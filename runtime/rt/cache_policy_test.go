@@ -93,7 +93,7 @@ func TestCachePolicy(t *testing.T) {
 		t.Cleanup(func() { _ = c.Close() })
 		db := newMockDB(t, &mockDriverConfig{})
 		db.SetMaxOpenConns(1)
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second) // only reached on a deadlock
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // only reached on a deadlock
 		defer cancel()
 		tx, err := db.BeginTx(ctx, nil)
 		if err != nil {

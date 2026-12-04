@@ -46,7 +46,7 @@ func TestSeededDataset(t *testing.T) {
 
 // Same spec, same shop: two runs differ only by the tenant slug and the ids.
 func TestSeedIsDeterministic(t *testing.T) {
-	d := testpg.Get(t)
+	d := testpg.Fresh(t) // the tenants it seeds have fixed slugs
 	op := d.Platform(t, "marketplace_operator")
 	spec := seed.Spec{Seed: 99, Tenants: 1, ProductsPerLeaf: 2, Sellers: 2, ListingsPerSeller: 5}
 	var runs [2]seed.Tenant

@@ -44,6 +44,8 @@ jobs:
           cache-dependency-path: |
             go.sum
             integration/go.sum
+      - name: engine ports outside the ephemeral range
+        run: scripts/ci-engine-ports.sh >> "$GITHUB_ENV"
       - name: start ${{ matrix.engine }}
         run: make engines-up ENGINES=${{ matrix.engine }}
       # every fuzz suite (the API differentials and the wire-vs-sequential pipeline fuzzers) at 5x the per-push

@@ -19,10 +19,9 @@ func TestMain(m *testing.M) { os.Exit(testpg.Run(m)) }
 // Migrations run once, in file order, each in its own transaction; a file edited after it ran is an error; a failing
 // file leaves nothing behind; two deployers starting together apply each file once.
 func TestApply(t *testing.T) {
-	d := testpg.Get(t)
+	d := testpg.Fresh(t) // the record of what was applied stays behind
 	owner := d.Open(t, platform.RoleOwner, false)
 	ctx := context.Background()
-	t.Cleanup(func() { owner.Exec(`DROP TABLE IF EXISTS public.mig_a, public.mig_b, public.mig_c`) })
 
 	mod := func(files map[string]string) migrate.Module {
 		fsys := fstest.MapFS{}
