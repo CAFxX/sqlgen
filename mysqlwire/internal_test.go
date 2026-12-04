@@ -394,12 +394,13 @@ func TestProbeVerdicts(t *testing.T) {
 func TestProbeIsRunOncePerConnectorUnderConcurrency(t *testing.T) {
 	var n atomic.Int64
 	c := &connector{}
-	var wg sync.WaitGroup
+	var wg, arrived sync.WaitGroup
+	arrived.Add(16)
 	for i := 0; i < 16; i++ {
 		mc := &minConn{route: func(q string) (driver.Rows, error, bool) {
 			if strings.HasPrefix(q, "SET @sqlgen_probe") {
 				n.Add(1)
-				time.Sleep(time.Millisecond)
+				arrived.Wait() // the probe is still running when the others ask for it
 				return goodProbe(), nil, true
 			}
 			return nil, nil, false
@@ -408,6 +409,7 @@ func TestProbeIsRunOncePerConnectorUnderConcurrency(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			arrived.Done()
 			if err := c.probe(context.Background(), cn, "10.6.1-MariaDB"); err != nil {
 				t.Error(err)
 			}

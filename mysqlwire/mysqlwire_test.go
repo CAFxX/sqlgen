@@ -15,12 +15,12 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/rand/v2"
 	"net"
 	"os"
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -296,7 +296,9 @@ func companionID(t *testing.T, db *sql.DB) string {
 
 // companionClean checks that the session the batches of db run on (see onCompanion) is clean: no
 // sqlgen_s prepared statement is left (a DEALLOCATE of an unknown statement is error 1243; TiDB: 8111) and
-// no transaction is open.
+// no transaction is open (SET TRANSACTION is refused inside one with error 1568; unlike
+// information_schema.innodb_trx, the answer is not a cache). TiDB accepts it there, and lists open
+// transactions in a table of its own.
 func companionClean(t *testing.T, e testEngine, db *sql.DB) {
 	t.Helper()
 	_, err := onCompanion(t, db, "DEALLOCATE PREPARE sqlgen_s")
@@ -304,12 +306,33 @@ func companionClean(t *testing.T, e testEngine, db *sql.DB) {
 	if !errors.As(err, &me) || (me.Number != 1243 && me.Number != 8111) {
 		t.Fatalf("a prepared statement leaked on the session (DEALLOCATE: %v)", err)
 	}
-	trxQuery := "SELECT COUNT(*) FROM information_schema.innodb_trx WHERE trx_mysql_thread_id = CONNECTION_ID()"
-	if e.tidb { // no InnoDB: TiDB lists open transactions in its own table
-		trxQuery = "SELECT COUNT(*) FROM information_schema.tidb_trx WHERE session_id = CONNECTION_ID()"
+	if !e.tidb {
+		if _, err := onCompanion(t, db, "SET TRANSACTION READ WRITE"); err != nil {
+			t.Fatalf("a transaction was left open on the session: %v", err)
+		}
+		return
 	}
-	if row, err := onCompanion(t, db, trxQuery); err != nil || len(row) != 1 || row[0] != "0" {
+	if row, err := onCompanion(t, db, "SELECT COUNT(*) FROM information_schema.tidb_trx WHERE session_id = CONNECTION_ID()"); err != nil || len(row) != 1 || row[0] != "0" {
 		t.Fatalf("open transactions of the session = %v, %v", row, err)
+	}
+}
+
+// waitSessionGone waits until the server has ended session id: whatever it was running is over, committed or
+// rolled back.
+func waitSessionGone(t *testing.T, plain *sql.DB, id string) {
+	t.Helper()
+	ctx := ctxT(t)
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		var n int
+		if err := plain.QueryRowContext(ctx, "SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID = ?", id).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("session %s is still open", id)
+		}
 	}
 }
 
@@ -438,18 +461,7 @@ func TestAssertionFailureRollsBackAndKeepsTheConnectionClean(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _, _ = plain.Exec("DROP TABLE IF EXISTS " + k.table) }) // db can no longer drop it
-		gone := func() bool {
-			var n int
-			if err := plain.QueryRowContext(ctx, "SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID = ?", companion).Scan(&n); err != nil {
-				t.Fatal(err)
-			}
-			return n == 0
-		}
-		for deadline := time.Now().Add(5 * time.Second); !gone(); time.Sleep(5 * time.Millisecond) {
-			if time.Now().After(deadline) {
-				t.Fatalf("the companion session %s is still open after db.Close", companion)
-			}
-		}
+		waitSessionGone(t, plain, companion)
 	})
 }
 
@@ -830,34 +842,53 @@ func TestTransactionOptionsOverTheWire(t *testing.T) {
 			isoVar = "@@tx_isolation"
 		}
 		// the isolation level a transaction actually runs with (read after the transaction did an InnoDB
-		// read, which is when it shows up in innodb_trx)
-		iso := &rt.QueryDescriptor{
-			Name: "Iso", StmtID: 9, StmtVerb: rt.VerbSelect,
-			StaticSQL: "SELECT trx_isolation_level FROM information_schema.innodb_trx WHERE trx_mysql_thread_id = CONNECTION_ID()",
-			Segments:  []string{"SELECT trx_isolation_level FROM information_schema.innodb_trx WHERE trx_mysql_thread_id = CONNECTION_ID()"},
+		// read, which is when it shows up in innodb_trx). innodb_trx is a cache the server refreshes only
+		// once nobody has read it for 100 ms, so it may hold an older transaction of the session, or none:
+		// the row is the current one when its statement is the one running, which the nonce tells apart.
+		// Until then the transaction is run again, after leaving the cache alone for longer than that.
+		// (The pause is inherent: there is nothing to wait on, and reading sooner restarts the 100 ms.)
+		runs := uint64(0)
+		levelInBatch := func(lvl sql.IsolationLevel) string {
+			t.Helper()
+			for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(time.Duration(105+rand.IntN(50)) * time.Millisecond) {
+				seq := nonceSeq.Add(1)
+				nonce := fmt.Sprintf("nonce_%d_%d", os.Getpid(), seq)
+				q := "SELECT trx_isolation_level, trx_query /* " + nonce + " */ FROM information_schema.innodb_trx WHERE trx_mysql_thread_id = CONNECTION_ID()"
+				id := uint32(100 + seq) // a statement of its own for the cache
+				iso := &rt.QueryDescriptor{Name: "Iso", StmtID: id, StmtVerb: rt.VerbSelect, StaticSQL: q, Segments: []string{q}}
+				type trx struct {
+					level string
+					query sql.NullString
+				}
+				var got *rt.RowFuture[trx]
+				if err := k.tx(ctx, db, &sql.TxOptions{Isolation: lvl}, nil, func(p *rt.Pipeline) error {
+					k.Get(p, 1)
+					got = rt.QueueRow[trx](p, id, iso, rt.RenderInput{}, rt.MakeVariantKey(id, 0, 0, 0), nil, args(), nil,
+						func(s rt.RowScanner, d *trx) error { return s.Scan(&d.level, &d.query) })
+					return nil
+				}); err != nil {
+					t.Fatalf("isolation %v: %v", lvl, err)
+				}
+				runs++
+				v, err := got.Get()
+				switch {
+				case err == nil && strings.Contains(v.query.String, nonce):
+					return v.level
+				case err != nil && !errors.Is(err, sql.ErrNoRows):
+					t.Fatalf("isolation %v: %v", lvl, err)
+				case time.Now().After(deadline):
+					t.Fatalf("isolation %v: innodb_trx never showed the running transaction (is another session reading it more than every 100 ms?): %+v, %v", lvl, v, err)
+				}
+			}
 		}
-		nap := &rt.QueryDescriptor{Name: "Nap", StmtID: 10, StmtVerb: rt.VerbSelect, StaticSQL: "SELECT SLEEP(0.15)", Segments: []string{"SELECT SLEEP(0.15)"}}
 		for lvl, want := range map[sql.IsolationLevel]string{
 			sql.LevelReadUncommitted: "READ UNCOMMITTED",
 			sql.LevelReadCommitted:   "READ COMMITTED",
 			sql.LevelRepeatableRead:  "REPEATABLE READ",
 			sql.LevelSerializable:    "SERIALIZABLE",
 		} {
-			var got *rt.RowFuture[string]
-			err := k.tx(ctx, db, &sql.TxOptions{Isolation: lvl}, nil, func(p *rt.Pipeline) error {
-				k.Get(p, 1)
-				// innodb_trx is a cache that is refreshed at most every 100ms: let it expire
-				rt.QueueRow[int64](p, 10, nap, rt.RenderInput{}, rt.MakeVariantKey(10, 0, 0, 0), nil, args(), nil,
-					func(s rt.RowScanner, d *int64) error { return s.Scan(d) })
-				got = rt.QueueRow[string](p, 9, iso, rt.RenderInput{}, rt.MakeVariantKey(9, 0, 0, 0), nil, args(), nil,
-					func(s rt.RowScanner, d *string) error { return s.Scan(d) })
-				return nil
-			})
-			if err != nil {
-				t.Fatalf("isolation %v: %v", lvl, err)
-			}
-			if v, err := got.Get(); err != nil || v != want {
-				t.Fatalf("isolation %v: in the batch the level is %q, %v; want %q", lvl, v, err, want)
+			if v := levelInBatch(lvl); v != want {
+				t.Fatalf("isolation %v: in the batch the level is %q; want %q", lvl, v, want)
 			}
 		}
 		// SET TRANSACTION applies to the next transaction only: the default of the session that ran the
@@ -865,7 +896,7 @@ func TestTransactionOptionsOverTheWire(t *testing.T) {
 		if level, err := onCompanion(t, db, "SELECT "+isoVar); err != nil || len(level) != 1 || level[0] != "REPEATABLE-READ" {
 			t.Fatalf("isolation of the session that ran the batches = %q, %v", level, err)
 		}
-		stats(t, k, 6, 0)
+		stats(t, k, 2+runs, 0)
 		poolIdle(t, db)
 	})
 }
@@ -980,89 +1011,110 @@ func TestRawConnectionContract(t *testing.T) {
 	})
 }
 
-var dialSeq atomic.Int64
+var dialSeq, nonceSeq atomic.Int64
+
+// Ways cutConn cuts the connection at its next write.
+const (
+	cutNever   int32 = iota
+	cutWriting       // half of the packet reaches the server
+	cutWritten       // the whole packet reaches the server, its answer does not reach us
+)
+
+type cutConn struct {
+	net.Conn
+	mode *atomic.Int32
+}
+
+func (c cutConn) Write(p []byte) (int, error) {
+	switch c.mode.Load() {
+	case cutWriting:
+		n, _ := c.Conn.Write(p[:len(p)/2])
+		_ = c.Conn.Close()
+		return n, net.ErrClosed
+	case cutWritten:
+		n, err := c.Conn.Write(p)
+		_ = c.Conn.Close()
+		return n, err
+	}
+	return c.Conn.Write(p)
+}
 
 // A transport error in a transaction of our own leaves the outcome unknown (the COMMIT may have been
 // processed): the driver reports a *runtime.CommitError (RunPipelineTx unwraps it before the caller sees
-// it, so this is tested on the connection).
+// it, so this is tested on the connection). A batch the server did not receive whole changes nothing; one it
+// did receive it goes on to run, usually up to and including the COMMIT, but never partly.
 func TestTransportErrorInOwnTransactionIsACommitError(t *testing.T) {
 	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
-		k := newKVTable(t, db)
-		cfg, err := mysql.ParseDSN(e.dsn)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var mu sync.Mutex
-		var conns []net.Conn
-		name := fmt.Sprintf("mysqlwire_test_%d_%d", os.Getpid(), dialSeq.Add(1))
-		mysql.RegisterDialContext(name, func(ctx context.Context, addr string) (net.Conn, error) {
-			c, err := (&net.Dialer{}).DialContext(ctx, "tcp", addr)
-			if err == nil {
-				mu.Lock()
-				conns = append(conns, c)
-				mu.Unlock()
-			}
-			return c, err
-		})
-		cfg.Net = name
-		c, err := mysqlwire.Connector(cfg)
-		if err != nil {
-			t.Fatal(err)
-		}
-		cdb := sql.OpenDB(c)
-		cdb.SetMaxOpenConns(1)
-		defer cdb.Close()
-		ctx := ctxT(t)
-		conn, err := cdb.Conn(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer conn.Close()
-
-		sleep := rt.PipelineOp{
-			Desc: &rt.QueryDescriptor{Name: "Sleep", StmtVerb: rt.VerbSelect, Segments: []string{"SELECT SLEEP(3)"}},
-			ScanWireRows: func(rows *sql.Rows) (int64, error) {
-				var n int64
-				for rows.Next() {
-					n++
+		for _, c := range []struct {
+			name string
+			mode int32
+		}{
+			{"while the batch is being written", cutWriting},
+			{"after the batch was written", cutWritten},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				k := newKVTable(t, db)
+				cfg, err := mysql.ParseDSN(e.dsn)
+				if err != nil {
+					t.Fatal(err)
 				}
-				return n, rows.Err()
-			},
-			HasResultCols: true,
-			Decorators:    rt.OpDecorators{AssertRows: -1},
-		}
-		ops := []rt.PipelineOp{{Desc: k.upd, Args: []any{int64(1), int64(1)}, Decorators: rt.OpDecorators{AssertRows: -1}}, sleep}
-		// cut the network connection while the batch is (about to be) in flight: whether the write or the
-		// read notices first, the answer is a transport error
-		timer := time.AfterFunc(100*time.Millisecond, func() {
-			mu.Lock()
-			defer mu.Unlock()
-			for _, c := range conns {
-				_ = c.Close()
-			}
-		})
-		defer timer.Stop()
-		err = conn.Raw(func(dc any) error {
-			return dc.(wire.TxPipeliner).ExecTxPipeline(ctx, nil, ops)
-		})
-		var ce *runtime.CommitError
-		if !errors.As(err, &ce) {
-			t.Fatalf("err = %T %v, want *runtime.CommitError", err, err)
-		}
-		if mysqlNumber(err) != 0 {
-			t.Fatalf("a transport error is not a server error: %v", err)
-		}
-		// nothing was committed (the server rolls back an unfinished transaction when the client is gone)
-		deadline := time.Now().Add(10 * time.Second)
-		for {
-			got := k.rows(t, plain)
-			if reflect.DeepEqual(got, orig) {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("rows = %v after the connection was cut", got)
-			}
-			time.Sleep(50 * time.Millisecond)
+				var mode atomic.Int32
+				name := fmt.Sprintf("mysqlwire_test_%d_%d", os.Getpid(), dialSeq.Add(1))
+				mysql.RegisterDialContext(name, func(ctx context.Context, addr string) (net.Conn, error) {
+					nc, err := (&net.Dialer{}).DialContext(ctx, "tcp", addr)
+					if err != nil {
+						return nil, err
+					}
+					return cutConn{nc, &mode}, nil
+				})
+				cfg.Net = name
+				cn, err := mysqlwire.Connector(cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				cdb := sql.OpenDB(cn)
+				cdb.SetMaxOpenConns(1)
+				defer cdb.Close()
+				ctx := ctxT(t)
+				conn, err := cdb.Conn(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer conn.Close()
+				add := func(delta, id int64) rt.PipelineOp {
+					return rt.PipelineOp{Desc: k.upd, Args: []any{delta, id}, Decorators: rt.OpDecorators{AssertRows: -1}}
+				}
+				run := func(ops ...rt.PipelineOp) error {
+					return conn.Raw(func(dc any) error { return dc.(wire.TxPipeliner).ExecTxPipeline(ctx, nil, ops) })
+				}
+				// the companion is opened (dial, handshake, probe) before the cut is armed, which therefore
+				// hits the batch and nothing else; only the companion writes during a pipeline
+				if err := run(add(0, 1)); err != nil {
+					t.Fatal(err)
+				}
+				session, err := mysqlwire.CompanionQuery(ctx, conn, "SELECT CONNECTION_ID()")
+				if err != nil || len(session) != 1 {
+					t.Fatalf("companion CONNECTION_ID() = %v, %v", session, err)
+				}
+				mode.Store(c.mode)
+				err = run(add(1, 1), add(1, 2))
+				var ce *runtime.CommitError
+				if !errors.As(err, &ce) {
+					t.Fatalf("err = %T %v, want *runtime.CommitError", err, err)
+				}
+				if mysqlNumber(err) != 0 {
+					t.Fatalf("a transport error is not a server error: %v", err)
+				}
+				// only once the server is done with the session is an absent change one that will never appear
+				// (a plain read does not see a transaction that is still running)
+				waitSessionGone(t, plain, session[0])
+				got := k.rows(t, plain)
+				applied := []row{{1, 11}, {2, 21}, {3, 30}}
+				if !reflect.DeepEqual(got, orig) && (c.mode == cutWriting || !reflect.DeepEqual(got, applied)) {
+					t.Fatalf("rows = %v after the connection was cut %s", got, c.name)
+				}
+				t.Logf("rows = %v", got)
+			})
 		}
 	})
 }

@@ -8,6 +8,12 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels the run of the previous one. Runs of main are never cancelled (nor queued
+# behind each other: each has a group of its own).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # Everything hermetic that does not need the race detector, at full size.
   test:
@@ -87,6 +93,8 @@ jobs:
             pgxwire/go.sum
             mysqlwire/go.sum
             verify/go.sum
+      - name: engine ports outside the ephemeral range
+        run: scripts/ci-engine-ports.sh >> "$GITHUB_ENV"
       - name: start ${{ matrix.engine }}
         run: make engines-up ENGINES=${{ matrix.engine }}
       - name: integration tests against ${{ matrix.engine }}
@@ -125,6 +133,8 @@ jobs:
             pgxwire/go.sum
             verify/go.sum
             examples/marketplace/go.sum
+      - name: engine ports outside the ephemeral range
+        run: scripts/ci-engine-ports.sh >> "$GITHUB_ENV"
       - name: start postgres18
         run: make engines-up ENGINES=postgres18
       - name: marketplace tests (race) and sqlgen-verify against postgres18

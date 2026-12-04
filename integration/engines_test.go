@@ -105,6 +105,40 @@ func forEachEngine(t *testing.T, fn func(t *testing.T, e engine, db *sql.DB)) {
 	}
 }
 
+// reopen returns another pool on e, whose sessions all start from now on.
+func reopen(t *testing.T, e engine) *sql.DB {
+	t.Helper()
+	db, err := sql.Open(e.driver, os.Getenv(e.env))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+// eventually waits up to 30 s until cond holds.
+func eventually(t testing.TB, what string, cond func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(30 * time.Second); !cond(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting until %s", what)
+		}
+	}
+}
+
+// fastDeadlocks makes the sessions that start from now on in db's database detect deadlocks quickly:
+// PostgreSQL only looks after deadlock_timeout (1s by default), which turns deliberate opposing-order
+// contention into minutes of waiting.
+func fastDeadlocks(t *testing.T, db *sql.DB) {
+	t.Helper()
+	var name string
+	if err := db.QueryRow("SELECT current_database()").Scan(&name); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, db, fmt.Sprintf("ALTER DATABASE %q SET deadlock_timeout = '20ms'", name))
+	t.Cleanup(func() { _, _ = db.Exec(fmt.Sprintf("ALTER DATABASE %q RESET deadlock_timeout", name)) })
+}
+
 // selectedEngines parses SQLGEN_ENGINES (comma-separated engine names); nil means all engines.
 func selectedEngines() map[string]bool {
 	v := strings.TrimSpace(os.Getenv("SQLGEN_ENGINES"))

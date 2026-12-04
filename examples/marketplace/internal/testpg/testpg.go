@@ -1,7 +1,7 @@
 // Package testpg gives tests a throwaway PostgreSQL database: created from the server named by
 // SQLGEN_POSTGRES18_DSN (a superuser DSN of any PostgreSQL 15+), migrated with every module, dropped when the
-// test binary exits. Nothing but that database is ever touched (the three roles are cluster-wide and created
-// only when missing).
+// test binary exits (Fresh: one for a single test). Nothing but those databases is ever touched (the three
+// roles are cluster-wide and created only when missing).
 package testpg
 
 import (
@@ -39,9 +39,21 @@ type DB struct {
 	Name  string
 	admin *sql.DB
 	base  *url.URL
+
+	seedOnce sync.Once
+	seeded   []seed.Tenant
+	seedErr  error
 }
 
-var current *DB
+var (
+	current *DB
+	// template is migrated and never used otherwise, so that Fresh can clone it; created on first use.
+	template struct {
+		sync.Once
+		db  *DB
+		err error
+	}
+)
 
 // Run is the body of TestMain: it creates the database (unless no server is configured), runs the tests and
 // drops it. Tests get it with Get.
@@ -61,7 +73,11 @@ func Run(m *testing.M) int {
 	}
 	current = d
 	code := m.Run()
+	if template.db != nil {
+		template.db.drop()
+	}
 	d.drop()
+	d.admin.Close()
 	return code
 }
 
@@ -72,6 +88,24 @@ func Get(tb testing.TB) *DB {
 		tb.Skipf("%s is not set", EnvDSN)
 	}
 	return current
+}
+
+// Fresh returns a migrated database of the test's own, cloned from a template and dropped when the test ends:
+// for a test whose writes another run of it (-count), or another test, must not find.
+func Fresh(tb testing.TB) *DB {
+	tb.Helper()
+	d := Get(tb)
+	ctx := context.Background()
+	template.Do(func() { template.db, template.err = migrated(ctx, d.admin, d.base) })
+	if template.err != nil {
+		tb.Fatal(template.err)
+	}
+	c, err := newDatabase(ctx, d.admin, d.base, template.db.Name)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	tb.Cleanup(c.drop) // registered first, so it runs after the pools the test opens are closed
+	return c
 }
 
 func create(ctx context.Context, adminDSN string) (*DB, error) {
@@ -86,13 +120,26 @@ func create(ctx context.Context, adminDSN string) (*DB, error) {
 	if err := bootstrap.ProvisionRoles(ctx, admin, passwords); err != nil {
 		return nil, err
 	}
+	return migrated(ctx, admin, base)
+}
+
+// newDatabase creates a database owned by the owner role, as a copy of template.
+func newDatabase(ctx context.Context, admin *sql.DB, base *url.URL, template string) (*DB, error) {
 	var b [6]byte
 	rand.Read(b[:])
 	name := "mkt_test_" + hex.EncodeToString(b[:])
-	if _, err := admin.ExecContext(ctx, fmt.Sprintf("CREATE DATABASE %s OWNER %s", name, platform.RoleOwner)); err != nil {
+	if _, err := admin.ExecContext(ctx, fmt.Sprintf("CREATE DATABASE %s OWNER %s TEMPLATE %s", name, platform.RoleOwner, template)); err != nil {
 		return nil, err
 	}
-	d := &DB{Name: name, admin: admin, base: base}
+	return &DB{Name: name, admin: admin, base: base}, nil
+}
+
+// migrated creates a database with every module's migrations applied.
+func migrated(ctx context.Context, admin *sql.DB, base *url.URL) (*DB, error) {
+	d, err := newDatabase(ctx, admin, base, "template1")
+	if err != nil {
+		return nil, err
+	}
 	owner, err := sql.Open("pgx", d.DSN(platform.RoleOwner))
 	if err == nil {
 		err = bootstrap.Migrate(ctx, owner)
@@ -107,7 +154,6 @@ func create(ctx context.Context, adminDSN string) (*DB, error) {
 
 func (d *DB) drop() {
 	d.admin.Exec(fmt.Sprintf("DROP DATABASE IF EXISTS %s WITH (FORCE)", d.Name))
-	d.admin.Close()
 }
 
 // DSN connects to the database as one of the platform roles.
@@ -227,39 +273,34 @@ func (d *DB) NewTenant(tb testing.TB) platform.TenantID {
 	return platform.TenantID(v)
 }
 
-var (
-	seedOnce sync.Once
-	seeded   []seed.Tenant
-	seedErr  error
-	oneSeq   atomic.Int64
-)
+var oneSeq atomic.Int64
 
 // Seeded is the shared read-only dataset (seed.Small: two marketplaces), created on first use. Tests must not
 // modify it; a test that writes seeds its own marketplace with SeedOne.
 func (d *DB) Seeded(tb testing.TB) []seed.Tenant {
 	tb.Helper()
-	seedOnce.Do(func() {
+	d.seedOnce.Do(func() {
 		pool, err := pgxwire.OpenDB(d.DSN(platform.RoleOperator))
 		if err != nil {
-			seedErr = err
+			d.seedErr = err
 			return
 		}
 		defer pool.Close()
 		op := platform.New(pool) // the pool is the process's, not the first test's: it is closed with the seeding
 		defer op.Close()
-		seeded, seedErr = seed.Run(context.Background(), op, seed.Small())
-		if seedErr == nil { // a bulk load is followed by ANALYZE, so that plans are made from statistics
+		d.seeded, d.seedErr = seed.Run(context.Background(), op, seed.Small())
+		if d.seedErr == nil { // a bulk load is followed by ANALYZE, so that plans are made from statistics
 			var owner *sql.DB
-			if owner, seedErr = sql.Open("pgx", d.DSN(platform.RoleOwner)); seedErr == nil {
-				_, seedErr = owner.Exec("ANALYZE")
+			if owner, d.seedErr = sql.Open("pgx", d.DSN(platform.RoleOwner)); d.seedErr == nil {
+				_, d.seedErr = owner.Exec("ANALYZE")
 				owner.Close()
 			}
 		}
 	})
-	if seedErr != nil {
-		tb.Fatal(seedErr)
+	if d.seedErr != nil {
+		tb.Fatal(d.seedErr)
 	}
-	return seeded
+	return d.seeded
 }
 
 // SeedOne seeds one small marketplace of its own, for a test that changes data.

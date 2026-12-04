@@ -8,11 +8,13 @@ package pgxwire_test
 // generated-code path and the wire-vs-sequential differential on top of this driver).
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"reflect"
 	"slices"
@@ -657,23 +659,55 @@ func TestCanceledContextDiscardsTheConnection(t *testing.T) {
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("err = %v", err)
 		}
-		// a context that dies while the batch is in flight
-		ctx2, cancel2 := context.WithTimeout(context.Background(), 150*time.Millisecond)
+		// a context that dies while the batch is in flight: canceled as soon as the batch has been written (a
+		// timer could expire before a connection is even there)
+		ctx2, cancel2 := context.WithCancel(context.Background())
 		defer cancel2()
-		err = k.tx(ctx2, db, nil, nil, func(p *rt.Pipeline) error {
+		cfg, err := pgx.ParseConfig(dsnFor(e))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var written atomic.Bool
+		cfg.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			c, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			return onWrite{c, []byte("pg_sleep"), func() { written.Store(true); cancel2() }}, nil
+		}
+		cdb := sql.OpenDB(pgxwire.Connector(cfg))
+		defer cdb.Close()
+		err = k.tx(ctx2, cdb, nil, nil, func(p *rt.Pipeline) error {
 			p.QueueExec(5, sleepDesc(), rt.RenderInput{}, rt.MakeVariantKey(5, 0, 0, 0), nil, args(), nil)
 			return nil
 		})
-		if err == nil {
-			t.Fatal("expected the in-flight batch to be canceled")
+		if !written.Load() || !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected the in-flight batch to be canceled: written = %v, err = %v", written.Load(), err)
 		}
 		var ce *runtime.CommitError
 		if errors.As(err, &ce) {
 			t.Fatalf("CommitError leaked: %v", err)
 		}
+		poolIdle(t, cdb)
 		poolIdle(t, db)
 		sameRows(t, k.rows(t, plain), []row{{1, 10}, {2, 20}, {3, 30}})
 	})
+}
+
+// onWrite is a network connection that calls fn after each write of data containing mark.
+type onWrite struct {
+	net.Conn
+	mark []byte
+	fn   func()
+}
+
+func (c onWrite) Write(p []byte) (int, error) {
+	found := bytes.Contains(p, c.mark)
+	n, err := c.Conn.Write(p)
+	if found {
+		c.fn()
+	}
+	return n, err
 }
 
 func sleepDesc() *rt.QueryDescriptor {

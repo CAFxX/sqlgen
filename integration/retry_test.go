@@ -38,19 +38,24 @@ func provokeDeadlock(t *testing.T, db *sql.DB, table string, ph func(int) string
 	if err := upd(tx2, 2); err != nil {
 		t.Fatal(err)
 	}
-	res := make(chan error, 2)
-	go func() { res <- upd(tx1, 2) }()
-	time.Sleep(300 * time.Millisecond) // let tx1 block on row 2 first
-	go func() { res <- upd(tx2, 1) }()
+	// Each holds a row and now asks for the other's: whichever asks second closes the cycle, so the order in
+	// which the two start to wait does not matter (and the engine chooses the victim).
+	type result struct {
+		tx  *sql.Tx
+		err error
+	}
+	res := make(chan result, 2)
+	go func() { res <- result{tx1, upd(tx1, 2)} }()
+	go func() { res <- result{tx2, upd(tx2, 1)} }()
 	var victim error
 	for i := 0; i < 2; i++ {
 		select {
-		case err := <-res:
-			if err != nil {
-				victim = err
-				// release the survivor
-				_ = tx1.Rollback()
-				_ = tx2.Rollback()
+		case r := <-res:
+			if r.err != nil {
+				victim = r.err
+				// Release the survivor, which may still be waiting: only the victim, whose statement has returned
+				// (Rollback of the other would wait for the statement that waits for these locks).
+				_ = r.tx.Rollback()
 			}
 		case <-ctx.Done():
 			t.Fatal("deadlock was not detected within 30s")

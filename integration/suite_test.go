@@ -371,6 +371,10 @@ func TestRealEngineContendedTransfersConserveMoney(t *testing.T) {
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		setupItems(t, db)
 		ctx := ctxT(t)
+		if e.family == famPostgres {
+			fastDeadlocks(t, db)
+			db = reopen(t, e) // sessions pick the setting up when they start
+		}
 		a := newAPI(e, db)
 		defer a.Close()
 		const accounts, start = 6, 1000
@@ -380,19 +384,6 @@ func TestRealEngineContendedTransfersConserveMoney(t *testing.T) {
 		}
 		if err := a.Insert(ctx, rows); err != nil {
 			t.Fatal(err)
-		}
-		if e.family == famPostgres {
-			// PostgreSQL only runs deadlock detection after deadlock_timeout (1s by default), which turns
-			// deliberate opposing-order contention into minutes of waiting. Tighten it for this database.
-			var dbName string
-			if err := db.QueryRow("SELECT current_database()").Scan(&dbName); err != nil {
-				t.Fatal(err)
-			}
-			mustExec(t, db, fmt.Sprintf("ALTER DATABASE %q SET deadlock_timeout = '20ms'", dbName))
-			t.Cleanup(func() { _, _ = db.Exec(fmt.Sprintf("ALTER DATABASE %q RESET deadlock_timeout", dbName)) })
-			db.SetConnMaxLifetime(time.Nanosecond) // force fresh sessions that pick up the new setting
-			time.Sleep(50 * time.Millisecond)
-			db.SetConnMaxLifetime(0)
 		}
 		pol := runtime.TxRetryPolicy{MaxRetries: 200, BaseDelay: time.Millisecond, MaxDelay: 20 * time.Millisecond}
 		workers, perWorker := 12, 40
@@ -594,13 +585,13 @@ func TestRealEnginePreparedStatementChurnUnderConcurrency(t *testing.T) {
 		// database/sql closes driver statements lazily (when each pooled connection is next released),
 		// so allow the count to settle; a genuine leak never converges.
 		var after int64
-		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(50 * time.Millisecond) {
 			if after = serverPreparedStmts(t, e, db); after == baseline || time.Now().After(deadline) {
 				break
 			}
 		}
 		if after != baseline {
-			t.Fatalf("server-side prepared statements leaked: %d before, %d still open 5s after Close", baseline, after)
+			t.Fatalf("server-side prepared statements leaked: %d before, %d still open 30s after Close", baseline, after)
 		}
 	})
 }

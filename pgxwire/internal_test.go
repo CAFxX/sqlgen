@@ -237,7 +237,19 @@ func TestFailClosesAConnectionThatCannotBeRolledBack(t *testing.T) {
 	if _, err := killer.Exec(ctx, "SELECT pg_terminate_backend($1)", pid); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(200 * time.Millisecond)
+	// the signal is asynchronous: wait until the backend is gone, so that the ROLLBACK cannot reach it first
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		var alive bool
+		if err := killer.QueryRow(ctx, "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE pid = $1)", pid).Scan(&alive); err != nil {
+			t.Fatal(err)
+		}
+		if !alive {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("backend %d is still there", pid)
+		}
+	}
 
 	got := c.fail(ctx, pg, true, nil, nil, &pgconn.PgError{Code: "40001"})
 	if got == nil || !pg.IsClosed() || !errors.Is(c.ResetSession(ctx), driver.ErrBadConn) {
