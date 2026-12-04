@@ -373,28 +373,33 @@ func (s *txScope) establish(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
-// expose records that the *sql.Tx is handed out. If tc's level is current, its savepoint is sent, so that what
-// the caller runs on the *sql.Tx is part of it, and what it owes is released. A failure dooms the transaction:
-// there is nothing to return it to.
+// expose records that the *sql.Tx is handed out. What its holder runs on it now is, as far as the server is
+// concerned, part of the innermost nested transaction open: that one's savepoint is sent, so that this holds
+// from the first statement, and what it owes is released. A failure dooms the transaction: there is nothing to
+// return it to.
 func (tc *TxStmtCache) expose() {
 	root := tc.scope.root()
 	root.exposed.Store(true)
 	tree := root.tree.Load()
-	if tree == nil || tc.isExpired() || !tc.scope.enter() {
+	if tree == nil || tc.isExpired() {
 		return
 	}
-	defer tc.scope.leave(tc.tx)
+	level := root.innermost()
+	if !level.enter() {
+		return // it is ending, or work was just started in a level inside it: that one is exposed when it settles
+	}
+	defer level.leave(tc.tx)
 	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
 	defer cancel()
 	tree.mu.Lock()
 	defer tree.mu.Unlock()
-	// a level sqlgen cannot go on with may still be asked for its *sql.Tx; only the transaction's failure, or
-	// one around the level, can have left the server unable to take a savepoint
-	if root.failure.Load() != nil || tc.scope.up != nil && tc.scope.up.failed() != nil {
+	// a level that can only be rolled back may still be asked for its *sql.Tx; only the transaction's failure,
+	// or one around the level, can have left the server unable to take a savepoint
+	if root.failure.Load() != nil || level.up != nil && level.up.failed() != nil {
 		return
 	}
-	if tc.scope.establish(ctx, tc.tx) == nil && root.failure.Load() == nil {
-		if err := tc.scope.releaseOwed(ctx, tc.tx); err != nil {
+	if level.establish(ctx, tc.tx) == nil && root.failure.Load() == nil {
+		if err := level.releaseOwed(ctx, tc.tx); err != nil {
 			root.lose("RELEASE SAVEPOINT", err, nil)
 		}
 	}

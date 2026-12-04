@@ -335,9 +335,12 @@ func TestNestedTransactionStatements(t *testing.T) {
 			must(t, e.write(tx, nil))
 			TxSQL(tx)
 		}, []string{sp1, "stmt", rel1}},
-		"SQL() on a level with a nested one open sends nothing": {func(t *testing.T, e *logEnv, tx *Tx) {
-			must(t, e.write(tx, nil), e.nested(tx, func(*Tx) error { TxSQL(tx); return nil }))
-		}, []string{sp1, "stmt"}},
+		"SQL() of a level with a nested one open sends that one's savepoint": {func(t *testing.T, e *logEnv, tx *Tx) {
+			must(t, e.write(tx, nil))
+			if err := e.nested(tx, func(*Tx) error { _, err := TxSQL(tx).Exec("raw"); must(t, err); return errApp }); err != errApp {
+				t.Errorf("err = %v", err)
+			}
+		}, []string{sp1, "stmt", "SAVEPOINT sqlgen_sp1_2", "raw", "ROLLBACK TO SAVEPOINT sqlgen_sp1_2", rel1}},
 		"a view made inside belongs to the nested transaction": {func(t *testing.T, e *logEnv, tx *Tx) {
 			var view *TxStmtCache
 			must(t, e.nested(tx, func(in *Tx) error {
