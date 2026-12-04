@@ -107,8 +107,10 @@ type txState struct {
 	closed bool
 
 	tx    *sql.Tx
-	scope *txScope // shared with every other TxStmtCache of tx; own unless another got there first
+	scope *txScope // own, or the one every TxStmtCache of tx shares in the registry (txScopes)
 	own   txScope
+	// registered: this TxStmtCache holds a reference to scope in the registry. Guarded by mu.
+	registered bool
 }
 
 func (st *txState) releaseAll() {
@@ -118,14 +120,16 @@ func (st *txState) releaseAll() {
 		return
 	}
 	st.closed = true
-	held := st.heldMS
+	held, registered := st.heldMS, st.registered
 	st.heldMS = nil
 	st.mu.Unlock()
 
 	for _, ms := range held {
 		_ = ms.Release()
 	}
-	releaseScope(st.tx, st.scope)
+	if registered {
+		releaseScope(st.tx, st.scope)
+	}
 }
 
 // TxStmtCache caches transaction-scoped *sql.Stmt handles bound via tx.StmtContext
@@ -136,6 +140,8 @@ type TxStmtCache struct {
 	byBase map[*ManagedStmt]*sql.Stmt
 	state  *txState
 	scope  *txScope // state.scope
+	// expired: the runtime.Tx over this cache ended (its InTx attempt, or its Close): refuse all work.
+	expired atomic.Bool
 }
 
 // NewTxStmtCache creates a transaction statement cache for tx and registers a GC
@@ -144,8 +150,26 @@ func NewTxStmtCache(tx *sql.Tx) *TxStmtCache {
 	if tx == nil {
 		panic("sqlgen: WithTx of a nil *sql.Tx (Tx() is nil on a *Queries that is not in a transaction)")
 	}
-	state := &txState{tx: tx}
+	state := &txState{tx: tx, registered: true}
 	state.scope = acquireScope(tx, &state.own)
+	return newTxStmtCache(state)
+}
+
+// newRegisteredTxStmtCache is the cache of a transaction the generated InTx begins and ends. Its scope is in
+// the registry, where the views other packages make with WithTx find it.
+func newRegisteredTxStmtCache(tx *sql.Tx) *TxStmtCache {
+	tc := NewTxStmtCache(tx)
+	tc.scope.managed = true // before the callback can see it
+	return tc
+}
+
+// newFieldTxStmtCache is the cache of a transaction runtime.DB's InTx begins and ends. Its scope is its own:
+// whoever shares the transaction is handed the Tx that holds it (or gets the *sql.Tx from it, see publish).
+func newFieldTxStmtCache(tx *sql.Tx) *TxStmtCache {
+	state := &txState{tx: tx}
+	state.own.managed = true
+	state.own.expires = true
+	state.scope = &state.own
 	return newTxStmtCache(state)
 }
 
@@ -167,6 +191,25 @@ func newTxStmtCache(state *txState) *TxStmtCache {
 	}
 	stdruntime.AddCleanup(tc, (*txState).releaseAll, state)
 	return tc
+}
+
+// publish puts tc's scope in the registry, once, unless tc was closed.
+func (tc *TxStmtCache) publish() {
+	st := tc.state
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if !st.closed && !st.registered {
+		publishScope(st.tx, st.scope)
+		st.registered = true
+	}
+}
+
+// end closes the cache of a transaction the runtime is about to end. A runtime.Tx expires with it.
+func (tc *TxStmtCache) end() {
+	if tc.scope.expires {
+		tc.expired.Store(true)
+	}
+	_ = tc.Close()
 }
 
 // Tx returns the underlying *sql.Tx.
@@ -529,6 +572,7 @@ type cacheConfig struct {
 	PromoteThreshold uint8
 	MaxBatchParams   int
 	Wire             WireMode
+	Unprepared       bool
 }
 
 // WireMode says what a Queries does with a pipeline that cannot run in a single network round trip.
@@ -544,13 +588,17 @@ const (
 	// latency budget, a service that must not silently lose it) and a test or a deployment that opened
 	// the *sql.DB through the wrong driver should fail instead of running slower.
 	WireRequired
+	// WireOff runs every pipeline statement by statement, on the sequential path and with its results, also
+	// where a single round trip is available, and counts each under FallbackWireOff: the way to measure what
+	// the single round trip saves.
+	WireOff
 )
 
 // WithWire sets the WireMode of a Queries (New). It applies to every pipeline of the Queries and of the
 // views made from it (WithTx, WithPrepared); a pipeline that must be allowed to fall back belongs to a
 // Queries made with another New.
 func WithWire(mode WireMode) CacheOption {
-	if mode > WireRequired {
+	if mode > WireOff {
 		panic("sqlgen: WithWire: unknown WireMode " + strconv.Itoa(int(mode)))
 	}
 	return func(cfg *cacheConfig) {
@@ -561,6 +609,14 @@ func WithWire(mode WireMode) CacheOption {
 // CacheOption configures a StmtCache (and, through the generated New, a Queries).
 type CacheOption func(*cacheConfig)
 
+// WithPrepared(false) makes a cache that never prepares: every statement goes to the database as SQL text,
+// whatever a view asks for. true, the default, leaves it to the cache's frequency-based promotion.
+func WithPrepared(enabled bool) CacheOption {
+	return func(cfg *cacheConfig) {
+		cfg.Unprepared = !enabled
+	}
+}
+
 // WithMaxSQLVariants sets the maximum number of Tier-1 SQL strings cached across all shards.
 func WithMaxSQLVariants(n int) CacheOption {
 	return func(cfg *cacheConfig) {
@@ -569,8 +625,8 @@ func WithMaxSQLVariants(n int) CacheOption {
 }
 
 // WithMaxPreparedStmts sets the maximum number of Tier-2 prepared *sql.Stmt handles across all shards.
-// A non-positive n is ignored: prepared statements are switched off with the generated
-// (*Queries).WithPrepared(false), the one way to do so.
+// A non-positive n is ignored: prepared statements are switched off with WithPrepared(false) (or, for one
+// view, the generated (*Queries).WithPrepared(false)).
 func WithMaxPreparedStmts(n int) CacheOption {
 	return func(cfg *cacheConfig) {
 		if n > 0 {
@@ -643,14 +699,18 @@ type batchShapeTracker struct {
 
 // StmtCache is a 16-way sharded, two-tier adaptive statement cache (W-TinyLFU + SLRU).
 type StmtCache struct {
-	shards         [numCacheShards]cacheShard
-	fastHits       atomic.Uint64
-	sqlKeyed       atomic.Uint64
-	invalidations  atomic.Uint64
-	wirePipelines  atomic.Uint64
-	seqPipelines   atomic.Uint64
-	fallbacks      [NumFallbackReasons]atomic.Uint64
-	wireRequired   bool
+	shards        [numCacheShards]cacheShard
+	fastHits      atomic.Uint64
+	sqlKeyed      atomic.Uint64
+	invalidations atomic.Uint64
+	wirePipelines atomic.Uint64
+	seqPipelines  atomic.Uint64
+	fallbacks     [NumFallbackReasons]atomic.Uint64
+	wireRequired  bool
+	wireOff       bool
+	unprepared    bool
+	// slots is the fast-slot table of a runtime.DB's cache, indexed by StmtID (Slot); nil otherwise.
+	slots          []atomic.Pointer[ManagedStmt]
 	wireDescribes  atomic.Uint64
 	totalPrepared  atomic.Int64
 	globalMaxPrep  int
@@ -688,6 +748,8 @@ func NewStmtCache(opts ...CacheOption) *StmtCache {
 		maxBatchParams: cfg.MaxBatchParams,
 		batchTrackers:  make(map[batchShapeKey]*batchShapeTracker),
 		wireRequired:   cfg.Wire == WireRequired,
+		wireOff:        cfg.Wire == WireOff,
+		unprepared:     cfg.Unprepared,
 	}
 
 	perShardPartial := 0
@@ -1084,6 +1146,7 @@ func (c *StmtCache) Resolve(
 	if c.closed.Load() {
 		return nil, "", errors.New("sqlgen: statement cache is closed")
 	}
+	usePrepared = usePrepared && !c.unprepared
 
 	if usePrepared && fastSlot != nil {
 		if ms := fastSlot.Load(); ms != nil && ms.Acquire() {

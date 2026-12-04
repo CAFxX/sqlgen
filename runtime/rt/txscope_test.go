@@ -14,6 +14,66 @@ import (
 
 var scopeTestRetry = []TxOption{WithTxRetry(TxRetryPolicy{MaxRetries: 2, BaseDelay: 1, MaxDelay: time.Microsecond})}
 
+// scopeLane is a way applications get transactions: the generated Queries' InTx / PipelineTx, whose scopes live
+// in the process-wide registry, or a runtime.DB's, whose scope is a field of the Tx. Every guarantee of a
+// transaction scope is tested on both.
+type scopeLane struct {
+	name       string
+	inTx       func(db *sql.DB, cache *StmtCache, opts []TxOption, body func(s *TxStmtCache) error) error
+	pipelineTx func(db *sql.DB, cache *StmtCache, opts []TxOption, build func(p *Pipeline) error) error
+	// run queues operations (of engine) on a pipeline of s's transaction and flushes it.
+	run func(db *sql.DB, cache *StmtCache, s *TxStmtCache, engine Engine, queue func(p *Pipeline)) error
+}
+
+var scopeLanes = []scopeLane{
+	{
+		name: "generated",
+		inTx: func(db *sql.DB, cache *StmtCache, opts []TxOption, body func(*TxStmtCache) error) error {
+			return RunTxWithRetry(context.Background(), db, nil, nil, opts, body)
+		},
+		pipelineTx: func(db *sql.DB, cache *StmtCache, opts []TxOption, build func(*Pipeline) error) error {
+			return pipelineTx(context.Background(), db, cache, nil, opts, build)
+		},
+		run: func(db *sql.DB, cache *StmtCache, s *TxStmtCache, engine Engine, queue func(*Pipeline)) error {
+			p := NewPipeline(context.Background(), db, cache, s, true, engine) // as a generated Queries does by default
+			queue(p)
+			return p.Flush()
+		},
+	},
+	{
+		name: "handle",
+		inTx: func(db *sql.DB, cache *StmtCache, opts []TxOption, body func(*TxStmtCache) error) error {
+			d := &DB{db: db, cache: cache}
+			return DBInTx(context.Background(), d, opts, func(t Tx) error { return body(t.tc) })
+		},
+		pipelineTx: func(db *sql.DB, cache *StmtCache, opts []TxOption, build func(*Pipeline) error) error {
+			return DBPipelineTx(context.Background(), &DB{db: db, cache: cache}, opts, build)
+		},
+		run: func(db *sql.DB, cache *StmtCache, s *TxStmtCache, _ Engine, queue func(*Pipeline)) error {
+			return TxRun(context.Background(), &Tx{db: db, cache: cache, tc: s}, queue)
+		},
+	},
+}
+
+// onEveryLane runs test once per scopeLane, in parallel.
+func onEveryLane(t *testing.T, test func(t *testing.T, lane scopeLane)) {
+	t.Helper()
+	for _, lane := range scopeLanes {
+		t.Run(lane.name, func(t *testing.T) {
+			t.Parallel()
+			test(t, lane)
+		})
+	}
+}
+
+// pgExecDesc is wireTxTestDesc as generated code registers it for PostgreSQL: a runtime.DB's pipeline takes its
+// engine from it.
+var pgExecDesc = &QueryDescriptor{StmtID: 7, StmtVerb: VerbUpdate, StaticSQL: wireTxTestDesc.StaticSQL, Segments: wireTxTestDesc.Segments, engine: EnginePostgres}
+
+func queuePgExec(p *Pipeline) {
+	p.QueueExec(7, pgExecDesc, RenderInput{}, MakeVariantKey(7, 0, 0, 0), nil, nil, nil)
+}
+
 // scopeExec runs one statement of engine in tc's transaction, as a generated exec method does.
 func scopeExec(cache *StmtCache, db *sql.DB, tc *TxStmtCache, engine Engine) error {
 	desc := &QueryDescriptor{StmtID: 7, StmtVerb: VerbUpdate, StaticSQL: wireTxTestDesc.StaticSQL, Segments: wireTxTestDesc.Segments, engine: engine}
@@ -25,6 +85,10 @@ func scopeExec(cache *StmtCache, db *sql.DB, tc *TxStmtCache, engine Engine) err
 // from the application may not.
 func TestRetryNeedsTheDatabase(t *testing.T) {
 	t.Parallel()
+	onEveryLane(t, testRetryNeedsTheDatabase)
+}
+
+func testRetryNeedsTheDatabase(t *testing.T, lane scopeLane) {
 	for name, tc := range map[string]struct {
 		err       error
 		statement int // attempts when the scope's statement returns it
@@ -44,10 +108,9 @@ func TestRetryNeedsTheDatabase(t *testing.T) {
 			t.Parallel()
 			cfg := &mockDriverConfig{failExec: tc.err}
 			db, cache := newWireTxDB(t, cfg)
-			ctx := context.Background()
 			run := func(fn func(tc *TxStmtCache) error) int {
 				attempts := 0
-				err := RunTxWithRetry(ctx, db, nil, nil, scopeTestRetry, func(tc *TxStmtCache) error { attempts++; return fn(tc) })
+				err := lane.inTx(db, cache, scopeTestRetry, func(tc *TxStmtCache) error { attempts++; return fn(tc) })
 				if !errors.Is(err, tc.err) {
 					t.Errorf("err = %v, want %v", err, tc.err)
 				}
@@ -62,7 +125,7 @@ func TestRetryNeedsTheDatabase(t *testing.T) {
 				t.Errorf("the application's own error: %d attempts, want %d", got, tc.app)
 			}
 			builds := 0
-			err := pipelineTx(ctx, db, cache, nil, scopeTestRetry, func(p *Pipeline) error { builds++; queueTestExec(p); return nil })
+			err := lane.pipelineTx(db, cache, scopeTestRetry, func(p *Pipeline) error { builds++; queuePgExec(p); return nil })
 			if !errors.Is(err, tc.err) || builds != tc.statement {
 				t.Errorf("a statement of a PipelineTx: err = %v after %d attempts, want %d", err, builds, tc.statement)
 			}
@@ -72,11 +135,11 @@ func TestRetryNeedsTheDatabase(t *testing.T) {
 		t.Parallel()
 		cfg := &mockDriverConfig{failBegin: io.ErrUnexpectedEOF}
 		db, cache := newWireTxDB(t, cfg)
-		err := RunTxWithRetry(context.Background(), db, nil, nil, scopeTestRetry, func(*TxStmtCache) error { return nil })
+		err := lane.inTx(db, cache, scopeTestRetry, func(*TxStmtCache) error { return nil })
 		if !errors.Is(err, io.ErrUnexpectedEOF) || cfg.beginCalls.Load() != 3 {
 			t.Fatalf("InTx: err = %v after %d begins", err, cfg.beginCalls.Load())
 		}
-		err = pipelineTx(context.Background(), db, cache, nil, scopeTestRetry, func(p *Pipeline) error { queueTestExec(p); return nil })
+		err = lane.pipelineTx(db, cache, scopeTestRetry, func(p *Pipeline) error { queuePgExec(p); return nil })
 		if !errors.Is(err, io.ErrUnexpectedEOF) || cfg.beginCalls.Load() != 6 {
 			t.Fatalf("PipelineTx: err = %v after %d begins", err, cfg.beginCalls.Load())
 		}
@@ -107,32 +170,34 @@ func TestAbortingErrorsDoomTheScope(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			cfg := &mockDriverConfig{failExec: tc.err, failQuery: errors.New("no variables here")}
-			db, cache := newWireTxDB(t, cfg)
-			attempts := 0
-			var later error
-			err := RunTxWithRetry(context.Background(), db, nil, nil, nil, func(s *TxStmtCache) error {
-				attempts++
-				_ = scopeExec(cache, db, s, tc.engine) // swallowed
-				cfg.mu.Lock()
-				cfg.failExec = nil
-				cfg.mu.Unlock()
-				later = scopeExec(cache, db, s, tc.engine)
-				return nil
-			})
-			if !tc.doomed {
-				if later != nil || err != nil || cfg.commitCalls.Load() != 1 {
-					t.Fatalf("later = %v, scope = %v: the transaction must stay usable", later, err)
+			onEveryLane(t, func(t *testing.T, lane scopeLane) {
+				cfg := &mockDriverConfig{failExec: tc.err, failQuery: errors.New("no variables here")}
+				db, cache := newWireTxDB(t, cfg)
+				attempts := 0
+				var later error
+				err := lane.inTx(db, cache, nil, func(s *TxStmtCache) error {
+					attempts++
+					_ = scopeExec(cache, db, s, tc.engine) // swallowed
+					cfg.mu.Lock()
+					cfg.failExec = nil
+					cfg.mu.Unlock()
+					later = scopeExec(cache, db, s, tc.engine)
+					return nil
+				})
+				if !tc.doomed {
+					if later != nil || err != nil || cfg.commitCalls.Load() != 1 {
+						t.Fatalf("later = %v, scope = %v: the transaction must stay usable", later, err)
+					}
+					return
 				}
-				return
-			}
-			var failed *TxFailedError
-			if !errors.As(later, &failed) || !errors.Is(later, ErrTxAborted) || !errors.Is(later, ErrTxRollbackOnly) || !errors.Is(later, tc.err) {
-				t.Fatalf("later statement: %v", later)
-			}
-			if err != later || cfg.execCalls.Load() != 1 || cfg.commitCalls.Load() != 0 || cfg.rollbackCalls.Load() != 1 {
-				t.Fatalf("scope = %v, execs = %d, commits = %d, rollbacks = %d", err, cfg.execCalls.Load(), cfg.commitCalls.Load(), cfg.rollbackCalls.Load())
-			}
+				var failed *TxFailedError
+				if !errors.As(later, &failed) || !errors.Is(later, ErrTxAborted) || !errors.Is(later, ErrTxRollbackOnly) || !errors.Is(later, tc.err) {
+					t.Fatalf("later statement: %v", later)
+				}
+				if err != later || cfg.execCalls.Load() != 1 || cfg.commitCalls.Load() != 0 || cfg.rollbackCalls.Load() != 1 {
+					t.Fatalf("scope = %v, execs = %d, commits = %d, rollbacks = %d", err, cfg.execCalls.Load(), cfg.commitCalls.Load(), cfg.rollbackCalls.Load())
+				}
+			})
 		})
 	}
 }
@@ -140,6 +205,10 @@ func TestAbortingErrorsDoomTheScope(t *testing.T) {
 // An error that surfaces while the rows are read dooms the scope like one the statement returned.
 func TestRowsErrorsAreObserved(t *testing.T) {
 	t.Parallel()
+	onEveryLane(t, testRowsErrorsAreObserved)
+}
+
+func testRowsErrorsAreObserved(t *testing.T, lane scopeLane) {
 	deadlock := &mockError{msg: "deadlock", sqlState: "40P01"}
 	for _, atClose := range []bool{false, true} {
 		cfg := &mockDriverConfig{rowsData: [][]driver.Value{{int64(1)}, {int64(2)}}}
@@ -148,8 +217,8 @@ func TestRowsErrorsAreObserved(t *testing.T) {
 		} else {
 			cfg.failRowsNext, cfg.failRowsNextAt = deadlock, 2
 		}
-		db, _ := newWireTxDB(t, cfg)
-		err := RunTxWithRetry(context.Background(), db, nil, nil, nil, func(s *TxStmtCache) error {
+		db, cache := newWireTxDB(t, cfg)
+		err := lane.inTx(db, cache, nil, func(s *TxStmtCache) error {
 			rows, err := s.Tx().Query("SELECT id")
 			if err != nil {
 				return err
@@ -194,50 +263,54 @@ func TestWirePipelineInScope(t *testing.T) {
 		for _, managed := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s/managed %v", name, managed), func(t *testing.T) {
 				t.Parallel()
-				cfg := &mockDriverConfig{enableWire: true, wireHandler: tc.handler}
-				db, cache := newWireTxDB(t, cfg)
-				attempts := 0
-				var flush, later error
-				body := func(s *TxStmtCache) error {
-					attempts++
-					p := NewPipeline(context.Background(), db, cache, s, false, EnginePostgres)
-					queueTestExec(p)
-					if tc.abort != nil {
-						p.Abort(tc.abort)
+				onEveryLane(t, func(t *testing.T, lane scopeLane) {
+					cfg := &mockDriverConfig{enableWire: true, wireHandler: tc.handler}
+					db, cache := newWireTxDB(t, cfg)
+					attempts := 0
+					var flush, later error
+					body := func(s *TxStmtCache) error {
+						attempts++
+						flush = lane.run(db, cache, s, EnginePostgres, func(p *Pipeline) {
+							queuePgExec(p)
+							if tc.abort != nil {
+								p.Abort(tc.abort)
+							}
+						})
+						cfg.wireHandler = nil
+						later = lane.run(db, cache, s, EnginePostgres, queuePgExec)
+						cfg.wireHandler = tc.handler
+						return nil
 					}
-					flush = p.Flush()
-					p = NewPipeline(context.Background(), db, cache, s, false, EnginePostgres)
-					queueTestExec(p)
-					cfg.wireHandler = nil
-					later = p.Flush()
-					cfg.wireHandler = tc.handler
-					return nil
-				}
-				var err error
-				if managed {
-					err = RunTxWithRetry(context.Background(), db, nil, nil, scopeTestRetry, body)
-				} else {
-					tx, berr := db.BeginTx(context.Background(), nil)
-					if berr != nil {
-						t.Fatal(berr)
+					var err error
+					if managed {
+						err = lane.inTx(db, cache, scopeTestRetry, body)
+					} else { // a transaction the caller began: a WithTx view, or a runtime.DB's Join
+						tx, berr := db.BeginTx(context.Background(), nil)
+						if berr != nil {
+							t.Fatal(berr)
+						}
+						defer func() { _ = tx.Rollback() }()
+						s := NewTxStmtCache(tx)
+						if lane.name == "handle" {
+							joined := JoinTx(&DB{db: db, cache: cache}, tx)
+							s = joined.tc
+						}
+						defer func() { _ = s.Close() }()
+						err = body(s)
 					}
-					defer func() { _ = tx.Rollback() }()
-					s := NewTxStmtCache(tx)
-					defer func() { _ = s.Close() }()
-					err = body(s)
-				}
-				want := 1
-				if managed {
-					want = tc.attempts
-				}
-				if !errors.Is(flush, tc.cause) || attempts != want {
-					t.Fatalf("flush = %v, attempts = %d, want %d", flush, attempts, want)
-				}
-				doomed := managed || tc.server
-				if doomed != errors.Is(later, ErrTxRollbackOnly) || !doomed && later != nil || tc.server != errors.Is(later, ErrTxAborted) ||
-					managed != errors.Is(err, tc.cause) || !managed && err != nil {
-					t.Fatalf("later = %v, scope = %v", later, err)
-				}
+					want := 1
+					if managed {
+						want = tc.attempts
+					}
+					if !errors.Is(flush, tc.cause) || attempts != want {
+						t.Fatalf("flush = %v, attempts = %d, want %d", flush, attempts, want)
+					}
+					doomed := managed || tc.server
+					if doomed != errors.Is(later, ErrTxRollbackOnly) || !doomed && later != nil || tc.server != errors.Is(later, ErrTxAborted) ||
+						managed != errors.Is(err, tc.cause) || !managed && err != nil {
+						t.Fatalf("later = %v, scope = %v", later, err)
+					}
+				})
 			})
 		}
 	}
@@ -332,6 +405,9 @@ func TestPrepareFailureOnThePoolIsRetriedAndAbortsNothing(t *testing.T) {
 			p.QueueExec(7, desc, RenderInput{}, key, nil, nil, nil)
 			return p.Flush()
 		},
+		"handle run": func(db *sql.DB, cache *StmtCache, s *TxStmtCache) error {
+			return TxRun(ctx, &Tx{db: db, cache: cache, tc: s}, func(p *Pipeline) { p.QueueExec(7, desc, RenderInput{}, key, nil, nil, nil) })
+		},
 	} {
 		for cause, fault := range map[string]error{"lost connection": io.ErrUnexpectedEOF, "server error": &mockError{msg: "opaque", sqlState: "XX000"}} {
 			t.Run(name+"/"+cause, func(t *testing.T) {
@@ -373,22 +449,27 @@ func TestPrepareFailureOnThePoolIsRetriedAndAbortsNothing(t *testing.T) {
 				}
 				// returned from an InTx attempt, a transient one is retried
 				cfg2 := &mockDriverConfig{}
-				db, cache = newWireTxDB(t, cfg2)
-				if err := exec(db, cache, nil); err != nil {
-					t.Fatal(err)
-				}
-				cfg2.prepareHook = func(string) {
-					cfg2.mu.Lock()
-					defer cfg2.mu.Unlock()
-					cfg2.failPrepare = nil
-					if cfg2.prepareCalls.Load() == 1 {
-						cfg2.failPrepare = fault
+				for _, lane := range scopeLanes {
+					cfg2.prepareCalls.Store(0)
+					db, cache = newWireTxDB(t, cfg2)
+					cfg2.prepareHook = nil
+					if err := exec(db, cache, nil); err != nil {
+						t.Fatal(err)
 					}
-				}
-				attempts := 0
-				err = RunTxWithRetry(ctx, db, nil, nil, scopeTestRetry, func(s *TxStmtCache) error { attempts++; return run(db, cache, s) })
-				if err != nil || attempts != 2 {
-					t.Fatalf("InTx: err = %v after %d attempts, want a successful retry", err, attempts)
+					cfg2.prepareHook = func(string) {
+						cfg2.mu.Lock()
+						defer cfg2.mu.Unlock()
+						cfg2.failPrepare = nil
+						if cfg2.prepareCalls.Load() == 1 {
+							cfg2.failPrepare = fault
+						}
+					}
+					cfg2.prepareCalls.Store(0)
+					attempts := 0
+					err = lane.inTx(db, cache, scopeTestRetry, func(s *TxStmtCache) error { attempts++; return run(db, cache, s) })
+					if err != nil || attempts != 2 {
+						t.Fatalf("%s InTx: err = %v after %d attempts, want a successful retry", lane.name, err, attempts)
+					}
 				}
 			})
 		}
@@ -405,16 +486,18 @@ func TestRepeatedErrorValueIsStillExamined(t *testing.T) {
 	defer func() { _ = db.Close() }()
 	db.SetMaxOpenConns(1)
 	busy := errors.New("database is locked")
-	err = RunTxWithRetry(context.Background(), db, nil, nil, nil, func(s *TxStmtCache) error {
-		_ = s.Observe(EngineSQLite, busy) // the transaction survived
-		if _, err := s.Tx().Exec("ROLLBACK"); err != nil {
-			t.Fatal(err)
+	for _, lane := range scopeLanes { // one connection: one at a time
+		err = lane.inTx(db, NewStmtCache(), nil, func(s *TxStmtCache) error {
+			_ = s.Observe(EngineSQLite, busy) // the transaction survived
+			if _, err := s.Tx().Exec("ROLLBACK"); err != nil {
+				t.Fatal(err)
+			}
+			_ = s.Observe(EngineSQLite, busy) // this time it is gone
+			return nil
+		})
+		if !errors.Is(err, ErrTxAborted) {
+			t.Fatalf("%s: err = %v", lane.name, err)
 		}
-		_ = s.Observe(EngineSQLite, busy) // this time it is gone
-		return nil
-	})
-	if !errors.Is(err, ErrTxAborted) {
-		t.Fatalf("err = %v", err)
 	}
 }
 
@@ -452,14 +535,16 @@ func TestSQLiteIsAskedWhetherTheTransactionSurvived(t *testing.T) {
 		t.Fatal(err)
 	}
 	for id, gone := range map[int]bool{1: false, 2: true} { // a duplicate key, then the trigger
-		var cause error
-		err := RunTxWithRetry(context.Background(), db, nil, nil, nil, func(s *TxStmtCache) error {
-			_, cause = s.Tx().Exec("INSERT INTO t VALUES (?)", id)
-			_ = s.Observe(EngineSQLite, cause)
-			return nil
-		})
-		if cause == nil || !gone && err != nil || errors.Is(err, ErrTxAborted) != gone || errors.Is(err, cause) != gone {
-			t.Errorf("id %d: cause = %v, scope = %v", id, cause, err)
+		for _, lane := range scopeLanes {
+			var cause error
+			err := lane.inTx(db, NewStmtCache(), nil, func(s *TxStmtCache) error {
+				_, cause = s.Tx().Exec("INSERT INTO t VALUES (?)", id)
+				_ = s.Observe(EngineSQLite, cause)
+				return nil
+			})
+			if cause == nil || !gone && err != nil || errors.Is(err, ErrTxAborted) != gone || errors.Is(err, cause) != gone {
+				t.Errorf("%s, id %d: cause = %v, scope = %v", lane.name, id, cause, err)
+			}
 		}
 	}
 }

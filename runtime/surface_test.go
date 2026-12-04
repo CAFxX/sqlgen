@@ -27,10 +27,16 @@ var userSurface = []string{
 	// options and telemetry
 	"type CacheOption", "type CacheStats", "type TxOption", "type TxRetryPolicy",
 	"func DefaultRetryPolicy", "func WithMaxBatchParams", "func WithMaxPreparedStmts", "func WithMaxSQLVariants", "func WithTxRetry",
-	"func WithWire", "type WireMode", "type WireRequiredError", "const WirePreferred", "const WireRequired",
+	"func WithWire", "type WireMode", "type WireRequiredError", "const WirePreferred", "const WireRequired", "const WireOff",
+	"func WithPrepared", "func ReadOnly", "func Isolation",
+	// handles: the statement cache and the transactions every generated package shares
+	"func Open", "type DB", "method DB.CacheStats", "method DB.Close", "method DB.InTx", "method DB.Join",
+	"method DB.Pipeline", "method DB.PipelineTx",
+	"type Tx", "method Tx.Close", "method Tx.Run", "method Tx.SQL",
+	"type Handle",
 	"type FallbackReason", "const FallbackOther", "const FallbackNotWireConn", "const FallbackUserTx", "const FallbackSingleConn",
 	"const FallbackStatement", "const FallbackArgument", "const FallbackTxOptions", "const FallbackPacketSize", "const FallbackServer", "const FallbackSession",
-	"const NumFallbackReasons",
+	"const FallbackWireOff", "const NumFallbackReasons",
 	"func WrapConnector",
 	// values the generated API takes and returns
 	"type Query", "type Arg", "func Val", "func Null",

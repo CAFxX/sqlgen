@@ -1,0 +1,114 @@
+package runtime
+
+import (
+	"context"
+	"database/sql"
+
+	"github.com/CAFxX/sqlgen/runtime/rt"
+)
+
+// DB is sqlgen's handle on a *sql.DB, shared by every generated package that runs on it: one statement
+// cache, one wire mode, one CacheStats, and the place where transactions and pipelines start. Make it with
+// Open, once per *sql.DB. It is safe for concurrent use. The zero DB is invalid (using it panics).
+type DB struct{ dbCore }
+
+// Tx is the scope of one transaction: the one DB.InTx gives its callback, or DB.Join makes for a transaction
+// you began. Every package that is handed the Tx runs in the transaction and shares what sqlgen knows about
+// it: when it can only be rolled back (TxFailedError), every further statement is refused. The zero Tx is
+// invalid (using it panics).
+type Tx struct{ txCore }
+
+// The runtime's state of a DB and of a Tx, embedded (under unexported names) to seal Handle. The rt types
+// have no exported methods: DB and Tx declare their whole method set here.
+type (
+	dbCore = rt.DB
+	txCore = rt.Tx
+)
+
+// Handle is what the statements of a generated package can run on: a *DB, outside any transaction, or a *Tx,
+// inside its transaction. It is sealed: no other type implements it.
+type Handle interface{ rt.Handle }
+
+// Open returns the handle on db, configured by opts (WithWire, WithPrepared, WithMaxPreparedStmts,
+// WithMaxSQLVariants, WithMaxBatchParams). Statements of any generated package of db's engine run on it.
+// It panics on a nil db. Close it when done; that does not close db.
+func Open(db *sql.DB, opts ...CacheOption) *DB { return &DB{rt.OpenDB(db, opts)} }
+
+// CacheStats returns the telemetry of the handle's statement cache: of everything every package ran on it.
+func (d *DB) CacheStats() CacheStats { return rt.DBStats(&d.dbCore) }
+
+// Close closes the handle's statement cache. It does not close the *sql.DB.
+func (d *DB) Close() error { return rt.DBClose(&d.dbCore) }
+
+// Pipeline runs one batch: fn queues operations (of any generated package of one engine, through its
+// WrapPipeline) on the pipeline it is given, and when it returns nil they run, outside any transaction of
+// yours but atomically (all or nothing), in a single round trip where the connection allows it. The futures
+// are readable once Pipeline returned. When fn returns an error, nothing is sent and Pipeline returns it. The
+// pipeline expires when fn returns. There is no retry: use PipelineTx for that.
+func (d *DB) Pipeline(ctx context.Context, fn func(p *Pipeline) error) error {
+	if fn == nil {
+		return ErrNilArgument
+	}
+	return rt.DBPipeline(ctx, &d.dbCore, func(p *rt.Pipeline) error { return fn((*Pipeline)(p)) })
+}
+
+// PipelineTx runs one batch in a transaction of its own, configured by opts (ReadOnly, Isolation,
+// WithTxRetry): fn queues the operations, and when it returns nil BEGIN, the operations and COMMIT run, in a
+// single round trip where the connection allows it. Under WithTxRetry a transient conflict runs the whole
+// attempt, fn included, again. The pipeline expires when fn returns.
+func (d *DB) PipelineTx(ctx context.Context, fn func(p *Pipeline) error, opts ...TxOption) error {
+	if fn == nil {
+		return ErrNilArgument
+	}
+	return rt.DBPipelineTx(ctx, &d.dbCore, opts, func(p *rt.Pipeline) error { return fn((*Pipeline)(p)) })
+}
+
+// InTx runs fn in a transaction, configured by opts (ReadOnly, Isolation, WithTxRetry), that it begins, and
+// commits when fn returns nil; it rolls back when fn returns an error or panics. Under WithTxRetry a
+// transient conflict runs fn again in a new transaction. A transaction that can only be rolled back (a
+// statement aborted it, or a Run in it failed) is never committed, whatever fn returns. The Tx expires when
+// fn returns: anything run on it afterwards fails (sql.ErrTxDone).
+//
+// InTx does not nest: calling d.InTx inside fn begins an independent transaction. A function that needs to
+// be part of its caller's transaction takes the *Tx.
+func (d *DB) InTx(ctx context.Context, fn func(tx *Tx) error, opts ...TxOption) error {
+	if fn == nil {
+		return ErrNilArgument
+	}
+	return rt.DBInTx(ctx, &d.dbCore, opts, func(t rt.Tx) error { return fn(&Tx{t}) })
+}
+
+// Join returns the scope of tx, a transaction you began on the handle's *sql.DB and will commit or roll back
+// yourself. Every Join of one *sql.Tx, and every WithTx view of it, shares the scope. sqlgen never commits,
+// rolls back or retries it; after a statement the server aborts it with, every sqlgen call on it is refused,
+// while a Run that fails otherwise leaves the decision to you. Close the Tx to release its statements. It
+// panics on a nil tx.
+func (d *DB) Join(tx *sql.Tx) *Tx { return &Tx{rt.JoinTx(&d.dbCore, tx)} }
+
+// Run runs one batch inside the transaction: fn queues operations on the pipeline it is given, and they run
+// when fn returns, in a single round trip where the connection allows it inside a transaction. The futures are
+// readable once Run returned; a value cannot be forwarded from one Run to another (read it with Get). In a
+// transaction of InTx a Run that fails for whatever reason, or that fn leaves by panicking, makes the
+// transaction rollback-only: its partial work must not be committed.
+func (t *Tx) Run(ctx context.Context, fn func(p *Pipeline)) error {
+	if fn == nil {
+		return ErrNilArgument
+	}
+	return rt.TxRun(ctx, &t.txCore, func(p *rt.Pipeline) { fn((*Pipeline)(p)) })
+}
+
+// SQL returns the underlying *sql.Tx, for what sqlgen does not cover. Statements you run on it are invisible
+// to the scope: their errors doom nothing, and after a doomed transaction they still reach the server (on
+// MySQL and MariaDB in autocommit), so return every error of theirs. A generated package's WithTx view of it
+// shares the scope.
+func (t *Tx) SQL() *sql.Tx { return rt.TxSQL(&t.txCore) }
+
+// Close releases the statements a Tx made by Join holds, and expires it. It does not end the transaction. The
+// Tx of an InTx callback cannot be closed (ErrInvalidArgument): InTx ends it.
+func (t *Tx) Close() error { return rt.TxClose(&t.txCore) }
+
+// ReadOnly makes InTx and PipelineTx of a DB begin a read-only transaction.
+func ReadOnly() TxOption { return rt.TxReadOnly() }
+
+// Isolation sets the isolation level of the transaction InTx and PipelineTx of a DB begin.
+func Isolation(level sql.IsolationLevel) TxOption { return rt.TxIsolation(level) }

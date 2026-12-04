@@ -1,5 +1,6 @@
-// Package runtime is what applications import next to a sqlgen-generated package: the errors to
-// check, the options to pass to New, InTx and PipelineTx, the pipeline futures, conditions and If
+// Package runtime is what applications import next to a sqlgen-generated package: the handles (Open, DB,
+// Tx), the errors to check, the options to pass to Open, New, InTx and PipelineTx, the pipeline futures,
+// conditions and If
 // chains that a generated Pipeline hands out, the Query values that compose statements, and a few
 // iterator helpers.
 //
@@ -125,9 +126,8 @@ type PipelineRanError = rt.PipelineRanError
 // statements were looked up by rendered SQL (DOCS, "Verifying which path ran"). Each field is documented in package rt, where the type is declared.
 type CacheStats = rt.CacheStats
 
-// CacheOption configures a generated Queries (New): its statement cache (WithMaxPreparedStmts,
-// WithMaxSQLVariants, WithMaxBatchParams) and what it does with a pipeline that cannot run in a single round
-// trip (WithWire).
+// CacheOption configures a DB (Open) or a generated Queries (New): its statement cache (WithMaxPreparedStmts,
+// WithMaxSQLVariants, WithMaxBatchParams, WithPrepared) and which path its pipelines take (WithWire).
 type CacheOption = rt.CacheOption
 
 // WithMaxPreparedStmts bounds the number of prepared statements the cache keeps open.
@@ -136,11 +136,16 @@ func WithMaxPreparedStmts(n int) CacheOption { return rt.WithMaxPreparedStmts(n)
 // WithMaxSQLVariants bounds the number of distinct rendered SQL texts the cache remembers.
 func WithMaxSQLVariants(n int) CacheOption { return rt.WithMaxSQLVariants(n) }
 
+// WithPrepared(false) makes a DB or Queries that never prepares statements: each goes to the database as SQL
+// text, whatever a view asks for. true is the default: a statement seen often enough is prepared.
+func WithPrepared(enabled bool) CacheOption { return rt.WithPrepared(enabled) }
+
 // WithMaxBatchParams bounds the number of bind parameters of one statement of a chunked batch (the
 // default is the engine's limit).
 func WithMaxBatchParams(n int) CacheOption { return rt.WithMaxBatchParams(n) }
 
-// WireMode says what a Queries does with a pipeline that cannot run in a single network round trip.
+// WireMode says which path the pipelines of a DB or Queries take: the single network round trip where it is
+// possible, only the single round trip, or never.
 type WireMode = rt.WireMode
 
 const (
@@ -151,6 +156,9 @@ const (
 	// WireRequired: a pipeline that would fall back runs nothing and its flush returns an error that wraps
 	// ErrWireNotApplicable and says why.
 	WireRequired = rt.WireRequired
+	// WireOff: run every pipeline statement by statement, also where a single round trip is available, with
+	// the same results and errors, counted under FallbackWireOff: the way to measure what the round trip saves.
+	WireOff = rt.WireOff
 )
 
 // WireRequiredError is the error the flush of a pipeline returns on a Queries made with WireRequired when
@@ -192,11 +200,15 @@ const (
 	// FallbackSession: the connection's session settings would keep the batch's results from being read
 	// exactly, or a statement of the batch names one of them.
 	FallbackSession = rt.FallbackSession
+	// FallbackWireOff: the single-round-trip path is switched off (WithWire(WireOff)).
+	FallbackWireOff = rt.FallbackWireOff
 	// NumFallbackReasons is the length of CacheStats.FallbackReasons.
 	NumFallbackReasons = rt.NumFallbackReasons
 )
 
-// TxOption configures InTx and PipelineTx; see WithTxRetry.
+// TxOption configures InTx and PipelineTx; see WithTxRetry, ReadOnly and Isolation. Each may be given once.
+// The InTx and PipelineTx of a generated Queries take their *sql.TxOptions argument or ReadOnly / Isolation,
+// not both.
 type TxOption = rt.TxOption
 
 // TxRetryPolicy configures the automatic retries of a transaction that fails with a transient conflict:

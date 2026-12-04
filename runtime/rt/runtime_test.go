@@ -178,6 +178,7 @@ type mockDriverConfig struct {
 	rowsData       [][]driver.Value
 	rowsCols       []string
 	lastSQL        string
+	lastTxOptions  driver.TxOptions // of the latest BeginTx (guarded by mu)
 }
 
 type mockConnector struct {
@@ -243,6 +244,7 @@ func (c *mockConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.T
 	c.cfg.beginCalls.Add(1)
 	c.cfg.mu.Lock()
 	err := c.cfg.failBegin
+	c.cfg.lastTxOptions = opts
 	c.cfg.mu.Unlock()
 	if err != nil {
 		return nil, err

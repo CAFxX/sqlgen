@@ -299,6 +299,9 @@ func (f *ExecFuture) Result() (sql.Result, error) {
 	if f.res != nil {
 		return f.res, nil
 	}
+	if f.pl.engine == 0 && f.op.NoOp { // nothing ever said which engine: no key to report, whichever it is
+		return BatchExecResult{lastInsertIDErr: ErrLastInsertIDNotAvailable}, nil
+	}
 	id, err := f.op.wireLastInsertID(f.pl.dialect)
 	return BatchExecResult{rowsAffected: f.op.RowCount, lastInsertID: id, lastInsertIDErr: err}, nil
 }
@@ -1209,9 +1212,10 @@ type pipelineState struct {
 	dbErr    error  // the error one of this pipeline's database calls returned (dbFailed)
 }
 
-// NewPipeline creates a new Pipeline for engine. Used by generated code.
+// NewPipeline creates a new Pipeline for engine. A zero engine (the pipelines of a runtime.DB, which serves
+// every generated package) is fixed by the first operation queued with a statement. Used by generated code.
 func NewPipeline(ctx context.Context, db *sql.DB, cache *StmtCache, txCache *TxStmtCache, usePrepared bool, engine Engine) *Pipeline {
-	return &Pipeline{pipelineState: &pipelineState{
+	p := &Pipeline{pipelineState: &pipelineState{
 		ctx:         ctx,
 		db:          db,
 		cache:       cache,
@@ -1222,6 +1226,11 @@ func NewPipeline(ctx context.Context, db *sql.DB, cache *StmtCache, txCache *TxS
 		ops:         make([]PipelineOp, 0, 8),
 		opPtrs:      make([]*PipelineOp, 0, 8),
 	}}
+	if cache != nil && cache.wireOff {
+		p.noWire = true
+		p.noteNoWireWhy(FallbackWireOff)
+	}
+	return p
 }
 
 // checkHandle fails the pipeline when handle p cannot queue now (what names the call): the pipeline
@@ -1283,15 +1292,34 @@ func (p *Pipeline) appendOp(op PipelineOp) *PipelineOp {
 		}
 		p.checkHandle(what + " (operation " + strconv.Itoa(op.opIdx) + ")")
 	}
-	if op.Desc != nil && op.Desc.engine != 0 && op.Desc.engine != p.engine {
-		p.SetBuildError(InvalidArgument("statement " + strconv.Quote(op.qualName()) + " (operation " + strconv.Itoa(op.opIdx) +
-			") was generated for " + op.Desc.engine.String() + " and cannot run on a pipeline for " + p.engine.String()))
+	if op.Desc != nil && op.Desc.engine != p.engine && op.Desc.engine != 0 {
+		if p.engine == 0 {
+			p.adoptEngine(op.Desc.engine)
+		} else {
+			p.SetBuildError(InvalidArgument("statement " + strconv.Quote(op.qualName()) + " (operation " + strconv.Itoa(op.opIdx) +
+				") was generated for " + op.Desc.engine.String() + " and cannot run on a pipeline for " + p.engine.String()))
+		}
 	}
 	opPtr := new(PipelineOp)
 	*opPtr = op
 	p.opPtrs = append(p.opPtrs, opPtr)
 	p.ops = append(p.ops, *opPtr)
 	return opPtr
+}
+
+// adoptEngine fixes the engine of a pipeline made without one.
+func (p *Pipeline) adoptEngine(engine Engine) {
+	p.engine, p.dialect = engine, engine.Dialect()
+}
+
+// onlyClientSide reports whether no operation of p has a statement to send.
+func (p *Pipeline) onlyClientSide() bool {
+	for i := range p.ops {
+		if op := &p.ops[i]; !op.NoOp && !op.Decorators.IsAbort {
+			return false
+		}
+	}
+	return true
 }
 
 func (p *Pipeline) syncOpsFromPtrs() {
@@ -1380,6 +1408,9 @@ func QueueSliceNoop[T any](p *Pipeline, desc *QueryDescriptor) *SliceFuture[T] {
 	fut := &SliceFuture[T]{pl: p}
 	fut.op = p.queueNoop(func() { fut.skipped = true }, func(err error) { fut.err = err })
 	fut.op.noOpDesc = desc
+	if p.engine == 0 && desc != nil && desc.engine != 0 {
+		p.adoptEngine(desc.engine)
+	}
 	return fut
 }
 
@@ -2041,6 +2072,9 @@ func (p *Pipeline) run() (err error) {
 	if err := p.txCache.refusal(); err != nil {
 		return err
 	}
+	if p.engine == 0 && p.onlyClientSide() { // only Abort and operations with nothing to send: no database
+		return p.executePipelineOps(p.ctx, false)
+	}
 	switch {
 	case p.txCache != nil:
 		return p.flushInTx()
@@ -2342,19 +2376,51 @@ func DefaultRetryPolicy() TxRetryPolicy {
 	}
 }
 
-// txCfg holds transaction execution options.
+// txCfg holds transaction execution options. It is passed by value, so that applying options allocates
+// nothing.
 type txCfg struct {
 	RetryPolicy TxRetryPolicy
+	isolation   sql.IsolationLevel
+	set, twice  txOptionSet
 }
 
-// TxOption configures InTx and PipelineTx execution.
-type TxOption func(*txCfg)
+// txOptionSet says which options were given.
+type txOptionSet uint8
+
+const (
+	txOptionRetry txOptionSet = 1 << iota
+	txOptionIsolation
+	txOptionReadOnly
+)
+
+func (c txCfg) with(o txOptionSet) txCfg {
+	c.twice |= c.set & o
+	c.set |= o
+	return c
+}
+
+// TxOption configures InTx and PipelineTx execution. Each option may be given once.
+type TxOption func(txCfg) txCfg
 
 // WithTxRetry enables automatic retries with exponential backoff and full jitter according to policy.
 func WithTxRetry(policy TxRetryPolicy) TxOption {
-	return func(cfg *txCfg) {
+	return func(cfg txCfg) txCfg {
 		cfg.RetryPolicy = policy
+		return cfg.with(txOptionRetry)
 	}
+}
+
+// TxIsolation is runtime.Isolation: the isolation level of the transaction.
+func TxIsolation(level sql.IsolationLevel) TxOption {
+	return func(cfg txCfg) txCfg {
+		cfg.isolation = level
+		return cfg.with(txOptionIsolation)
+	}
+}
+
+// TxReadOnly is runtime.ReadOnly: a read-only transaction.
+func TxReadOnly() TxOption {
+	return func(cfg txCfg) txCfg { return cfg.with(txOptionReadOnly) }
 }
 
 // neverRetried: errors after which running the work again is wrong whatever else they carry.
@@ -2455,6 +2521,18 @@ var transientErrorMarkers = []string{
 	"sqlite_busy", "sqlite_locked", "database is locked", "database table is locked", // SQLite
 }
 
+// txOptions returns the options to begin the transaction with: given (the *sql.TxOptions of the generated
+// InTx and PipelineTx), or what Isolation and ReadOnly ask for, nil for neither. Both at once are refused.
+func (c txCfg) txOptions(given *sql.TxOptions) (*sql.TxOptions, error) {
+	if c.set&(txOptionIsolation|txOptionReadOnly) == 0 {
+		return given, nil
+	}
+	if given != nil {
+		return nil, InvalidArgument("both a *sql.TxOptions and a runtime.Isolation or runtime.ReadOnly option were passed; use the options")
+	}
+	return &sql.TxOptions{Isolation: c.isolation, ReadOnly: c.set&txOptionReadOnly != 0}, nil
+}
+
 // joinedTxOptions refuses transaction options for work that joins a transaction somebody else began: the
 // isolation level and the read-only mode of that transaction are fixed, so asking for others would be ignored.
 // (A retry policy is accepted and not used: the outermost scope owns the retries.)
@@ -2477,22 +2555,38 @@ func RunTxWithRetry(
 	opts []TxOption,
 	attemptFn func(txCache *TxStmtCache) error,
 ) error {
+	cfg, txOpts, err := txSettings(txOpts, opts)
+	if err != nil {
+		return err
+	}
 	if existingTxCache != nil {
 		if err := joinedTxOptions(txOpts); err != nil {
 			return err
 		}
 		return existingTxCache.runJoined(func() error { return attemptFn(existingTxCache) })
 	}
-	return retryTx(ctx, txConfig(opts).RetryPolicy, func() (failure attemptFailure) {
+	return runManaged(ctx, db, txOpts, cfg.RetryPolicy, newRegisteredTxStmtCache, attemptFn)
+}
+
+// runManaged runs attemptFn in a transaction of db that it begins, commits and rolls back, with the scope
+// newScope makes for it, again under policy when the database asks for it.
+func runManaged(
+	ctx context.Context,
+	db *sql.DB,
+	txOpts *sql.TxOptions,
+	policy TxRetryPolicy,
+	newScope func(*sql.Tx) *TxStmtCache,
+	attemptFn func(txCache *TxStmtCache) error,
+) error {
+	return retryTx(ctx, policy, func() (failure attemptFailure) {
 		tx, err := db.BeginTx(ctx, txOpts)
 		if err != nil {
 			return attemptFailure{err: err, own: []error{err}}
 		}
-		tc := NewTxStmtCache(tx)
-		tc.scope.managed = true
+		tc := newScope(tx)
 		ended := false
 		defer func() {
-			_ = tc.Close()
+			tc.end()
 			if !ended { // attemptFn panicked
 				_ = tx.Rollback()
 			}
@@ -2530,25 +2624,27 @@ func RunPipelineTx(
 	opts []TxOption,
 	build func(p *Pipeline) error,
 ) error {
+	cfg, txOpts, err := txSettings(txOpts, opts)
+	if err != nil {
+		return err
+	}
 	if existingTxCache != nil {
 		if err := joinedTxOptions(txOpts); err != nil {
 			return err
 		}
 		return existingTxCache.runJoined(func() error {
 			p := NewPipeline(ctx, db, cache, existingTxCache, usePrepared, engine)
-			if err := build(p); err != nil {
-				p.finish(err)
+			if err := p.buildWith(build); err != nil {
 				return err
 			}
 			return p.Flush()
 		})
 	}
-	return retryTx(ctx, txConfig(opts).RetryPolicy, func() attemptFailure {
+	return retryTx(ctx, cfg.RetryPolicy, func() attemptFailure {
 		p := NewPipeline(ctx, db, cache, nil, usePrepared, engine)
 		p.ownsTx = true
 		p.txOpts = txOpts
-		if err := build(p); err != nil {
-			p.finish(err)
+		if err := p.buildWith(build); err != nil {
 			return attemptFailure{err: err}
 		}
 		failure := attemptFailure{err: p.run()}
@@ -2563,14 +2659,51 @@ func RunPipelineTx(
 	})
 }
 
-func txConfig(opts []TxOption) txCfg {
+// buildWith runs build over p. A build that fails, or does not return, leaves p expired: nothing it queued is
+// sent, and anything queued on it afterwards fails with ErrPipelineRan.
+func (p *Pipeline) buildWith(build func(p *Pipeline) error) (err error) {
+	returned := false
+	defer func() {
+		if !returned {
+			p.finish(errDidNotReturn)
+		}
+	}()
+	err = build(p)
+	returned = true
+	if err != nil {
+		p.finish(err)
+	}
+	return err
+}
+
+// txSettings applies opts, which must each be non-nil and given once, and returns them with the options to
+// begin the transaction with (txCfg.txOptions).
+func txSettings(given *sql.TxOptions, opts []TxOption) (txCfg, *sql.TxOptions, error) {
+	cfg, err := txConfig(opts)
+	if err != nil {
+		return cfg, nil, err
+	}
+	txOpts, err := cfg.txOptions(given)
+	return cfg, txOpts, err
+}
+
+func txConfig(opts []TxOption) (txCfg, error) {
 	var cfg txCfg
 	for _, opt := range opts {
-		if opt != nil {
-			opt(&cfg)
+		if opt == nil {
+			return cfg, InvalidArgument("a nil transaction option was passed")
 		}
+		cfg = opt(cfg)
 	}
-	return cfg
+	switch {
+	case cfg.twice&txOptionRetry != 0:
+		return cfg, InvalidArgument("the transaction option WithTxRetry was passed twice")
+	case cfg.twice&txOptionIsolation != 0:
+		return cfg, InvalidArgument("the transaction option Isolation was passed twice")
+	case cfg.twice&txOptionReadOnly != 0:
+		return cfg, InvalidArgument("the transaction option ReadOnly was passed twice")
+	}
+	return cfg, nil
 }
 
 // attemptFailure is how a transaction attempt ended; err is nil when it succeeded.

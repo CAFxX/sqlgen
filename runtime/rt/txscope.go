@@ -63,15 +63,17 @@ const maxOwnErrors = 8
 
 type txScope struct {
 	failure atomic.Pointer[TxFailedError]
-	refs    int  // open TxStmtCaches; guarded by txScopes.mu
+	refs    int  // registered TxStmtCaches; guarded by txScopes.mu
 	private bool // the runtime's own transaction around one pipeline: any error rolls it back at once
 	managed bool // InTx began the transaction and commits it: a failed pipeline dooms it (set before use)
+	expires bool // the TxStmtCache that InTx made for a runtime.Tx refuses all work once InTx ended
 
 	mu  sync.Mutex
 	own []error // transient errors sqlgen's statements returned in this transaction, oldest first
 }
 
-// txScopes maps a transaction to its scope, so that views made separately on one *sql.Tx share it.
+// txScopes maps a transaction to its scope, so that views made separately on one *sql.Tx share it. The scope
+// of a runtime.DB's InTx is a field of its Tx and enters only if the *sql.Tx is asked for (TxSQL).
 var txScopes = struct {
 	mu   sync.Mutex
 	live map[*sql.Tx]*txScope // transactions with an open TxStmtCache
@@ -95,10 +97,17 @@ func acquireScope(tx *sql.Tx, fresh *txScope) *txScope {
 	return s
 }
 
+// publishScope registers s as the scope of tx, a transaction that nothing else can have a scope of yet,
+// holding one reference.
+func publishScope(tx *sql.Tx, s *txScope) {
+	txScopes.mu.Lock()
+	defer txScopes.mu.Unlock()
+	s.refs++
+	txScopes.live[tx] = s
+}
+
+// releaseScope drops one reference to the registered scope s of tx.
 func releaseScope(tx *sql.Tx, s *txScope) {
-	if s.private {
-		return
-	}
 	txScopes.mu.Lock()
 	defer txScopes.mu.Unlock()
 	if s.refs--; s.refs > 0 {
@@ -124,6 +133,9 @@ func forgetDeadTx(key weak.Pointer[sql.Tx]) {
 func (tc *TxStmtCache) refusal() error {
 	if tc == nil || tc.scope == nil {
 		return nil
+	}
+	if tc.expired.Load() {
+		return errTxExpired
 	}
 	if f := tc.scope.failure.Load(); f != nil {
 		return f
