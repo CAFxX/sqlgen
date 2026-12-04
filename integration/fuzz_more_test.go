@@ -128,11 +128,11 @@ var errFzStop = errors.New("fuzz: stop iteration")
 // rows and give the connection back).
 func (f *fz) connsIdle(label string) {
 	f.t.Helper()
-	for i := 0; i < 100; i++ {
+	// database/sql gives back the connection of a cancelled transaction on a goroutine of its own
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
 		if f.db.Stats().InUse == 0 {
 			return
 		}
-		time.Sleep(2 * time.Millisecond)
 	}
 	f.failf("%s: %d connection(s) still in use after the call returned", label, f.db.Stats().InUse)
 }

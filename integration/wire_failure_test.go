@@ -187,25 +187,8 @@ func TestRealEngineWireRetriesAConflictDetectedMidBatch(t *testing.T) {
 				return nil
 			}, runtime.WithTxRetry(runtime.TxRetryPolicy{MaxRetries: 5, BaseDelay: time.Millisecond, MaxDelay: 5 * time.Millisecond}))
 		}()
-		// wait until the pipeline's UPDATE is blocked on our row lock, then release it by committing
-		if e.family == famPostgres {
-			deadline := time.Now().Add(20 * time.Second)
-			for {
-				var waiting int
-				if err := db.QueryRow("SELECT COUNT(*) FROM pg_locks WHERE NOT granted").Scan(&waiting); err != nil {
-					t.Fatal(err)
-				}
-				if waiting > 0 {
-					break
-				}
-				if time.Now().After(deadline) {
-					t.Fatal("the pipeline never blocked on the row lock")
-				}
-				time.Sleep(10 * time.Millisecond)
-			}
-		} else {
-			time.Sleep(300 * time.Millisecond)
-		}
+		// release the row lock, by committing, once the pipeline's UPDATE waits for it
+		waitBlocked(t, e, db, holder, "sg_items")
 		if err := holder.Commit(); err != nil {
 			t.Fatal(err)
 		}
@@ -226,6 +209,46 @@ func TestRealEngineWireRetriesAConflictDetectedMidBatch(t *testing.T) {
 		if s := wdb.Stats(); s.InUse != 0 {
 			t.Fatalf("pool = %+v", s)
 		}
+	})
+}
+
+// waitBlocked waits until a session waits for a lock of holder, a transaction that has updated a row of table.
+// PostgreSQL names the blocker; on CockroachDB and YugabyteDB it is any wait for a lock on table, which only
+// the calling test writes.
+func waitBlocked(t *testing.T, e engine, db *sql.DB, holder *sql.Tx, table string) {
+	t.Helper()
+	ctx := ctxT(t)
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	var q string
+	switch e.family {
+	case famPostgres:
+		var pid int
+		if err := holder.QueryRow("SELECT pg_backend_pid()").Scan(&pid); err != nil {
+			t.Fatal(err)
+		}
+		q = fmt.Sprintf("SELECT COUNT(*) FROM pg_stat_activity WHERE %d = ANY(pg_blocking_pids(pid))", pid)
+	case famCockroach:
+		q = fmt.Sprintf("SELECT COUNT(*) FROM crdb_internal.cluster_locks WHERE database_name = current_database() AND table_name = '%s' AND NOT granted", table)
+	case famYugabyte:
+		// pg_locks leaves out transactions younger than 1s by default
+		if _, err := conn.ExecContext(ctx, "SET yb_locks_min_txn_age = '0'"); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _, _ = conn.ExecContext(ctx, "RESET yb_locks_min_txn_age") }()
+		q = fmt.Sprintf("SELECT COUNT(*) FROM pg_locks WHERE NOT granted AND relation = '%s'::regclass", table)
+	default:
+		t.Fatalf("waitBlocked: unsupported engine %s", e.name)
+	}
+	eventually(t, "a session waits for the holder's lock", func() bool {
+		var n int
+		if err := conn.QueryRowContext(ctx, q).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n > 0
 	})
 }
 
@@ -299,6 +322,9 @@ func TestRealEngineWireContendedTransfersConserveMoney(t *testing.T) {
 		}
 		setupItems(t, db)
 		ctx := ctxT(t)
+		if e.family == famPostgres {
+			fastDeadlocks(t, db) // before the pool below: sessions pick the setting up when they start
+		}
 		wdb := openWire(t, os.Getenv(e.env), true)
 		wdb.SetMaxOpenConns(8)
 		wdb.SetMaxIdleConns(8)
@@ -311,17 +337,6 @@ func TestRealEngineWireContendedTransfersConserveMoney(t *testing.T) {
 		}
 		if err := a.Insert(ctx, rows); err != nil {
 			t.Fatal(err)
-		}
-		if e.family == famPostgres {
-			var dbName string
-			if err := db.QueryRow("SELECT current_database()").Scan(&dbName); err != nil {
-				t.Fatal(err)
-			}
-			mustExec(t, db, fmt.Sprintf("ALTER DATABASE %q SET deadlock_timeout = '20ms'", dbName))
-			t.Cleanup(func() { _, _ = db.Exec(fmt.Sprintf("ALTER DATABASE %q RESET deadlock_timeout", dbName)) })
-			wdb.SetConnMaxLifetime(time.Nanosecond) // fresh sessions pick up the new setting
-			time.Sleep(50 * time.Millisecond)
-			wdb.SetConnMaxLifetime(0)
 		}
 		pol := runtime.TxRetryPolicy{MaxRetries: 200, BaseDelay: time.Millisecond, MaxDelay: 20 * time.Millisecond}
 		workers, perWorker := 16, 40

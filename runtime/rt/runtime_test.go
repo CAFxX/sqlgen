@@ -569,7 +569,7 @@ func TestMockDriverFaultInjectionAndHandleAccounting(t *testing.T) {
 		t.Fatalf("cache.Close: %v", err)
 	}
 	// Trigger GC so the orphaned TxStmtCache releases vk1's ManagedStmt
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		stdruntime.GC()
 		if cfg.openStmts.Load() == 0 {
@@ -590,10 +590,17 @@ func TestMockDriverFaultInjectionAndHandleAccounting(t *testing.T) {
 
 func TestSingleflightThunderingHerdPromotion(t *testing.T) {
 	t.Parallel()
+	// the first Prepare lasts until every other caller has returned, so all of them overlap it
+	var first atomic.Bool
+	others := make(chan struct{})
 	cfg := &mockDriverConfig{
-		prepareDelay: 25 * time.Millisecond,
-		rowsCols:     []string{"id"},
-		rowsData:     [][]driver.Value{{int64(1)}},
+		prepareHook: func(string) {
+			if first.CompareAndSwap(false, true) {
+				<-others
+			}
+		},
+		rowsCols: []string{"id"},
+		rowsData: [][]driver.Value{{int64(1)}},
 	}
 	db := newMockDB(t, cfg)
 	cache := NewStmtCache(withPromoteThreshold(2))
@@ -622,6 +629,7 @@ func TestSingleflightThunderingHerdPromotion(t *testing.T) {
 	start := make(chan struct{})
 	var wg sync.WaitGroup
 	errCh := make(chan error, goroutines)
+	returned := make(chan struct{}, goroutines)
 
 	for range goroutines {
 		wg.Add(1)
@@ -629,6 +637,7 @@ func TestSingleflightThunderingHerdPromotion(t *testing.T) {
 			defer wg.Done()
 			<-start
 			ms, _, err := cache.Resolve(ctx, db, nil, true, vk, 7, 0, 0, nil, DialectQuestion, desc, &in)
+			returned <- struct{}{}
 			if err != nil {
 				errCh <- err
 				return
@@ -637,6 +646,15 @@ func TestSingleflightThunderingHerdPromotion(t *testing.T) {
 		}()
 	}
 	close(start)
+	for i := range goroutines - 1 {
+		select {
+		case <-returned:
+		case <-time.After(30 * time.Second):
+			close(others)
+			t.Fatalf("only %d callers returned while the statement was being prepared", i)
+		}
+	}
+	close(others)
 	wg.Wait()
 	close(errCh)
 	for err := range errCh {
