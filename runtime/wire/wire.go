@@ -39,6 +39,22 @@ type Pipeliner interface {
 	ExecPipeline(ctx context.Context, ops []rt.PipelineOp) error
 }
 
+// PreamblePipeliner is implemented by a Pipeliner that can run utility statements ahead of the operations in
+// the same round trip: the SAVEPOINT and RELEASE SAVEPOINT statements of nested transactions, in a transaction
+// the connection is in. Without it the runtime sends the savepoints on their own, one round trip each, before
+// ExecPipeline.
+//
+// ExecPipelineAfter is ExecPipeline with pre.SQL run first, in order. A statement of pre that fails fails the
+// batch: nothing after it runs. The implementation sets pre.Sent before anything of the batch can reach the
+// server and clears it again when it knows that nothing did, and sets pre.Done to the number of statements of
+// pre.SQL the server completed, whatever happens afterwards (a failing operation, or a batch declined with
+// rt.ErrWireNotApplicable, which then must leave those statements in effect). A batch that was sent without all
+// of pre completing dooms the transaction.
+type PreamblePipeliner interface {
+	Pipeliner
+	ExecPipelineAfter(ctx context.Context, pre *rt.Preamble, ops []rt.PipelineOp) error
+}
+
 // TxPipeliner is implemented by driver connections that can run a complete transaction -- BEGIN
 // (with the isolation level and read-only mode of txOpts), every queued operation, COMMIT -- in a single
 // network round-trip. The runtime prefers it over Pipeliner whenever it owns the transaction

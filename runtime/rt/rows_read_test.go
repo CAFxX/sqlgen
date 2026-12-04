@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
 	"sync"
@@ -87,7 +88,7 @@ var readers = map[string]func(cache *StmtCache, db *sql.DB, tc *TxStmtCache, eng
 		if err != nil {
 			return err
 		}
-		err = tc.ObserveRow(engine, row, row.Scan(new(int64)))
+		err = tc.ObserveRow(context.Background(), engine, row, row.Scan(new(int64)))
 		_ = ms.Release()
 		return err
 	},
@@ -111,6 +112,59 @@ var readers = map[string]func(cache *StmtCache, db *sql.DB, tc *TxStmtCache, eng
 		ReleaseRows(tc, engine, &rows, &ms)
 		return err
 	},
+}
+
+// cancelOnScan ends a context while the row is scanned into it.
+type cancelOnScan struct{ cancel context.CancelFunc }
+
+func (c cancelOnScan) Scan(any) error { c.cancel(); return nil }
+
+// A single row whose statement's context ends while it is scanned: database/sql may then close the rows on its
+// own, and Row.Scan returns nil whatever draining them said (MySQL's deadlock among it). InTx commits nothing on
+// an engine that may have rolled the transaction back behind the rows, as a direct statement or in a Run.
+func TestContextEndedWhileTheRowWasScanned(t *testing.T) {
+	t.Parallel()
+	readOne := map[string]func(ctx context.Context, cache *StmtCache, db *sql.DB, tc *TxStmtCache, engine Engine, into cancelOnScan) error{
+		"statement": func(ctx context.Context, cache *StmtCache, db *sql.DB, tc *TxStmtCache, engine Engine, into cancelOnScan) error {
+			row, ms, err := cache.QueryRow(ctx, db, tc, false, MakeVariantKey(7, 0, 0, 0), 7, 0, 0, nil, DialectQuestion, rowsDesc(engine), &RenderInput{}, 1)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = ms.Release() }()
+			return tc.ObserveRow(ctx, engine, row, row.Scan(into))
+		},
+		"run": func(ctx context.Context, cache *StmtCache, db *sql.DB, tc *TxStmtCache, engine Engine, into cancelOnScan) error {
+			p := NewPipeline(ctx, db, cache, tc, false, engine)
+			QueueRow(p, 7, rowsDesc(engine), RenderInput{}, MakeVariantKey(7, 0, 0, 0), nil, nil, nil, func(r RowScanner, _ *int64) error { return r.Scan(into) })
+			return p.Flush()
+		},
+	}
+	for kind, read := range readOne {
+		for _, engine := range []Engine{0, EngineMySQL, EngineMariaDB, EnginePostgres, EngineCockroachDB, EngineSQLite} {
+			t.Run(fmt.Sprint(kind, " of engine ", engine), func(t *testing.T) {
+				t.Parallel()
+				d := &faultyDB{closed: make(chan struct{})}
+				db := sql.OpenDB(d)
+				t.Cleanup(func() { _ = db.Close() })
+				cache := NewStmtCache(WithPrepared(false))
+				t.Cleanup(func() { _ = cache.Close() })
+				var scanned error
+				err := RunTxWithRetry(context.Background(), db, nil, nil, nil, func(tc *TxStmtCache) error {
+					ctx, cancel := context.WithCancel(context.Background())
+					defer cancel()
+					scanned = read(ctx, cache, db, tc, engine, cancelOnScan{cancel})
+					return nil
+				})
+				if scanned != nil {
+					t.Fatalf("the read: %v", scanned)
+				}
+				loses := engine == 0 || engine == EngineMySQL || engine == EngineMariaDB
+				if loses != errors.Is(err, ErrTxRollbackOnly) || loses != errors.Is(err, context.Canceled) || loses == (d.commits.Load() == 1) {
+					t.Errorf("InTx: %v, %d commits", err, d.commits.Load())
+				}
+			})
+		}
+	}
 }
 
 // MySQL, MariaDB and TiDB (and an engine nobody names) may roll the transaction back while they send rows and

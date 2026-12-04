@@ -3,7 +3,7 @@
 // contract data.
 //
 // This package is for generated code and for wire drivers; there is no API promise: it may change in any
-// release, and generated code must be regenerated with the matching sqlgen (see GeneratedCodeV3).
+// release, and generated code must be regenerated with the matching sqlgen (see GeneratedCodeV4).
 // Applications import package runtime instead, which declares everything an application may use;
 // some of its types are aliases of types declared here, which is why their fields are documented here.
 package rt

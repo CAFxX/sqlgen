@@ -139,26 +139,39 @@ type TxStmtCache struct {
 	mu     sync.Mutex
 	byBase map[*ManagedStmt]*sql.Stmt
 	state  *txState
-	scope  *txScope // state.scope
+	scope  *txScope // the level its work belongs to: state.scope, or a nested one
+	// owner holds the statements of the cache of a nested transaction, which keeps none of its own: nil
+	// otherwise.
+	owner *TxStmtCache
 	// expired: the runtime.Tx over this cache ended (its InTx attempt, or its Close): refuse all work.
 	expired atomic.Bool
 }
 
 // NewTxStmtCache creates a transaction statement cache for tx and registers a GC
-// cleanup fallback in case the caller used WithTx manually without InTx.
+// cleanup fallback in case the caller used WithTx manually without InTx. Its work belongs to the level current
+// in the transaction now: the innermost nested transaction open in it.
 func NewTxStmtCache(tx *sql.Tx) *TxStmtCache {
 	if tx == nil {
 		panic("sqlgen: WithTx of a nil *sql.Tx (Tx() is nil on a *Queries that is not in a transaction)")
 	}
+	tc := registerTxStmtCache(tx)
+	tc.scope.root().exposed.Store(true) // whoever passed tx has it
+	return tc
+}
+
+// registerTxStmtCache makes a cache whose scope is the one the registry holds for tx.
+func registerTxStmtCache(tx *sql.Tx) *TxStmtCache {
 	state := &txState{tx: tx, registered: true}
 	state.scope = acquireScope(tx, &state.own)
-	return newTxStmtCache(state)
+	tc := newTxStmtCache(state)
+	tc.scope = state.scope.innermost()
+	return tc
 }
 
 // newRegisteredTxStmtCache is the cache of a transaction the generated InTx begins and ends. Its scope is in
 // the registry, where the views other packages make with WithTx find it.
 func newRegisteredTxStmtCache(tx *sql.Tx) *TxStmtCache {
-	tc := NewTxStmtCache(tx)
+	tc := registerTxStmtCache(tx)
 	tc.scope.managed = true // before the callback can see it
 	return tc
 }
@@ -212,14 +225,19 @@ func (tc *TxStmtCache) end() {
 	_ = tc.Close()
 }
 
-// Tx returns the underlying *sql.Tx.
+// Tx returns the underlying *sql.Tx, handing it out: in a nested transaction its savepoint is sent first, so
+// that what the caller runs on it is part of that one.
 func (tc *TxStmtCache) Tx() *sql.Tx {
+	if tc.scope != nil {
+		tc.expose()
+	}
 	return tc.tx
 }
 
 // StmtFromManaged returns a transaction-bound *sql.Stmt for ms, acquiring a reference
 // on ms for the lifetime of tc on first use within the transaction.
 func (tc *TxStmtCache) StmtFromManaged(ctx context.Context, ms *ManagedStmt) (*sql.Stmt, error) {
+	tc = tc.stmts()
 	tc.mu.Lock()
 	defer tc.mu.Unlock()
 
@@ -240,13 +258,16 @@ func (tc *TxStmtCache) StmtFromManaged(ctx context.Context, ms *ManagedStmt) (*s
 	tc.state.mu.Unlock()
 
 	txStmt := tc.tx.StmtContext(ctx, ms.stmt)
-	tc.byBase[ms] = txStmt
+	if ctx.Err() == nil { // else it may carry the context's error for good: this call's own
+		tc.byBase[ms] = txStmt
+	}
 	return txStmt, nil
 }
 
 // Close deterministically releases all held ManagedStmt references for this transaction.
 func (tc *TxStmtCache) Close() error {
-	if tc == nil || tc.state == nil {
+	if tc == nil || tc.state == nil || tc.owner != nil { // a nested transaction's holds nothing
+
 		return nil
 	}
 	tc.state.releaseAll()
@@ -1295,6 +1316,10 @@ func (c *StmtCache) query(
 	if err != nil {
 		return nil, nil, txCache.offTx(desc.dbEngine(), err)
 	}
+	if err := txCache.materialize(ctx); err != nil {
+		_ = ms.Release()
+		return nil, nil, err
+	}
 	if ms != nil {
 		if txCache != nil {
 			txStmt, err := txCache.StmtFromManaged(ctx, ms)
@@ -1305,6 +1330,7 @@ func (c *StmtCache) query(
 			rows, err := txStmt.QueryContext(ctx, args...)
 			if err != nil {
 				c.replaceStale(txCache, key, ms, "", err, desc, dialect, in)
+				txCache.forgetFailed(ms)
 				_ = ms.Release()
 				return nil, nil, txCache.Observe(desc.dbEngine(), err)
 			}
@@ -1388,6 +1414,10 @@ func (c *StmtCache) queryRow(
 	if err != nil {
 		return nil, nil, txCache.offTx(desc.dbEngine(), err)
 	}
+	if err := txCache.materialize(ctx); err != nil {
+		_ = ms.Release()
+		return nil, nil, err
+	}
 	if ms != nil {
 		if txCache != nil {
 			txStmt, err := txCache.StmtFromManaged(ctx, ms)
@@ -1398,6 +1428,7 @@ func (c *StmtCache) queryRow(
 			row := txStmt.QueryRowContext(ctx, args...)
 			if err := row.Err(); err != nil {
 				c.replaceStale(txCache, key, ms, "", err, desc, dialect, in)
+				txCache.forgetFailed(ms)
 				_ = txCache.Observe(desc.dbEngine(), err) // while the statement is still admitted
 			}
 			return row, ms, nil
@@ -1477,6 +1508,10 @@ func (c *StmtCache) exec(
 	if err != nil {
 		return nil, txCache.offTx(desc.dbEngine(), err)
 	}
+	if err := txCache.materialize(ctx); err != nil {
+		_ = ms.Release()
+		return nil, err
+	}
 	if ms != nil {
 		defer func() { _ = ms.Release() }()
 		if txCache != nil {
@@ -1487,6 +1522,7 @@ func (c *StmtCache) exec(
 			res, err := txStmt.ExecContext(ctx, args...)
 			if err != nil {
 				c.replaceStale(txCache, key, ms, "", err, desc, dialect, in)
+				txCache.forgetFailed(ms)
 			}
 			return res, txCache.Observe(desc.dbEngine(), err)
 		}

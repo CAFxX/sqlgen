@@ -86,19 +86,6 @@ func TestFailedPipelineDoomsAManagedTransaction(t *testing.T) {
 		"Flush on a WrapPipeline view": func(s scope) error {
 			return b.WrapPipeline(pipe(s).Runtime()).Flush() // the owner never flushes
 		},
-		"swallowed inside a joined InTx": func(s scope) error {
-			var flush error
-			err := s.o.InTx(s.ctx, nil, func(j *a.Queries) error {
-				p := j.Pipeline(s.ctx)
-				p.Abort(errAbort)
-				flush = p.Flush()
-				return nil
-			})
-			if !errors.Is(err, flush) {
-				return nil
-			}
-			return flush
-		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -194,21 +181,25 @@ func TestApplicationErrorsAreNotRetried(t *testing.T) {
 	}
 }
 
-// A joined scope that fails (an error or a panic) leaves partial writes in the shared transaction: the scope
-// becomes rollback-only, so an outer callback that carries on cannot commit them.
-func TestFailedJoinedScopeCannotBeCommitted(t *testing.T) {
+// A nested InTx or PipelineTx that fails, by an error, a failed assertion or a panic that is recovered, is
+// rolled back to its savepoint: the transaction around it goes on and commits, without anything the failed one
+// did.
+func TestFailedNestedTransactionIsUndone(t *testing.T) {
 	t.Parallel()
-	errInner := errors.New("inner failed")
-	for name, inner := range map[string]func(ctx context.Context, o *a.Queries, cat *b.Queries) error{
-		"InTx error": func(ctx context.Context, _ *a.Queries, cat *b.Queries) error {
+	errInner, errAbort := errors.New("inner failed"), errors.New("changed my mind")
+	for name, c := range map[string]struct {
+		want  error // what the error of the nested transaction matches
+		inner func(ctx context.Context, o *a.Queries, cat *b.Queries) error
+	}{
+		"InTx error": {errInner, func(ctx context.Context, _ *a.Queries, cat *b.Queries) error {
 			return cat.InTx(ctx, nil, func(c *b.Queries) error {
 				if _, err := c.Touch(ctx, "partial", 2); err != nil {
 					return err
 				}
 				return errInner
 			})
-		},
-		"InTx panic": func(ctx context.Context, o *a.Queries, _ *b.Queries) (err error) {
+		}},
+		"InTx panic": {errInner, func(ctx context.Context, o *a.Queries, _ *b.Queries) (err error) {
 			defer func() {
 				if r := recover(); r != nil {
 					err = r.(error)
@@ -220,24 +211,35 @@ func TestFailedJoinedScopeCannotBeCommitted(t *testing.T) {
 				}
 				panic(errInner)
 			})
-		},
-		"PipelineTx assertion": func(ctx context.Context, o *a.Queries, _ *b.Queries) error {
+		}},
+		"InTx that swallows a failed pipeline": {errAbort, func(ctx context.Context, o *a.Queries, _ *b.Queries) error {
+			return o.InTx(ctx, nil, func(c *a.Queries) error {
+				if _, err := c.Touch(ctx, "partial", 2); err != nil {
+					return err
+				}
+				p := c.Pipeline(ctx)
+				p.Abort(errAbort)
+				_ = p.Flush()
+				return nil
+			})
+		}},
+		"PipelineTx assertion": {runtime.ErrAssertionFailed, func(ctx context.Context, o *a.Queries, _ *b.Queries) error {
 			return o.PipelineTx(ctx, nil, func(p *a.Pipeline) error {
 				p.Touch("partial", 2)
 				p.Touch("nobody", 99).AssertRows(1)
 				return nil
 			})
-		},
-		"PipelineTx callback error": func(ctx context.Context, o *a.Queries, _ *b.Queries) error {
+		}},
+		"PipelineTx callback error": {errInner, func(ctx context.Context, o *a.Queries, _ *b.Queries) error {
 			return o.PipelineTx(ctx, nil, func(*a.Pipeline) error { return errInner })
-		},
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			db := openDB(t)
 			qa, qb := a.New(db), b.New(db)
 			ctx := context.Background()
-			var first, later error
+			var first error
 			attempts := 0
 			err := qa.InTx(ctx, nil, func(o *a.Queries) error {
 				attempts++
@@ -246,18 +248,15 @@ func TestFailedJoinedScopeCannotBeCommitted(t *testing.T) {
 				if _, err := o.Touch(ctx, "outer", 1); err != nil {
 					return err
 				}
-				first = inner(ctx, o, cat)            // swallowed
-				_, later = cat.Touch(ctx, "later", 3) // a later statement is refused
-				return nil
+				first = c.inner(ctx, o, cat) // swallowed
+				_, err := cat.Touch(ctx, "later", 3)
+				return err
 			}, quickRetry)
-			if first == nil || !errors.Is(later, runtime.ErrTxRollbackOnly) || errors.Is(later, runtime.ErrTxAborted) || !errors.Is(later, first) {
-				t.Errorf("first = %v, later statement = %v: want it refused, wrapping the first cause", first, later)
+			if !errors.Is(first, c.want) || errors.Is(first, runtime.ErrTxAborted) || err != nil || attempts != 1 {
+				t.Errorf("nested: %v, want %v; outer: %v after %d attempts", first, c.want, err, attempts)
 			}
-			if !errors.Is(err, runtime.ErrTxRollbackOnly) || !errors.Is(err, first) || attempts != 1 {
-				t.Errorf("outer scope: err = %v after %d attempts, want one that wraps %v", err, attempts, first)
-			}
-			if n1, n2, n3 := nameOf(t, db, 1), nameOf(t, db, 2), nameOf(t, db, 3); n1 != "x" || n2 != "y" || n3 != "z" {
-				t.Errorf("names = %q %q %q: a rollback-only scope committed", n1, n2, n3)
+			if n1, n2, n3 := nameOf(t, db, 1), nameOf(t, db, 2), nameOf(t, db, 3); n1 != "outer" || n2 != "y" || n3 != "z-blater" {
+				t.Errorf("names = %q %q %q, want the nested transaction's write undone and the rest committed", n1, n2, n3)
 			}
 		})
 	}

@@ -316,8 +316,9 @@ func TestWirePipelineInScope(t *testing.T) {
 	}
 }
 
-// Views made separately on one transaction share its scope, a view made after the others were closed still
-// refuses, and a scope that cannot be left never runs.
+// Views made separately on one transaction share its scope: a nested transaction of one that fails leaves the
+// others usable, the server's abort refuses all of them, a view made after they were closed included, and a
+// refused scope runs nothing.
 func TestViewsOfOneTransactionShareItsFailure(t *testing.T) {
 	t.Parallel()
 	cfg := &mockDriverConfig{}
@@ -332,28 +333,39 @@ func TestViewsOfOneTransactionShareItsFailure(t *testing.T) {
 	if err := RunTxWithRetry(context.Background(), db, one, nil, nil, func(*TxStmtCache) error { return boom }); err != boom {
 		t.Fatalf("err = %v", err)
 	}
+	if err := scopeExec(cache, db, two, EnginePostgres); err != nil {
+		t.Fatalf("after a nested transaction that sent nothing and failed: %v", err)
+	}
+	abort := &mockError{msg: "unique violation", sqlState: "23505"} // PostgreSQL aborts on any error it raises
+	cfg.mu.Lock()
+	cfg.failExec = abort
+	cfg.mu.Unlock()
+	if err := scopeExec(cache, db, one, EnginePostgres); !errors.Is(err, abort) {
+		t.Fatalf("the failing statement: %v", err)
+	}
+	ran := cfg.execCalls.Load()
 	refused := func(what string, err error) {
 		t.Helper()
-		if !errors.Is(err, ErrTxRollbackOnly) || errors.Is(err, ErrTxAborted) || !errors.Is(err, boom) {
-			t.Errorf("%s: %v, want rollback-only wrapping %v", what, err, boom)
+		if !errors.Is(err, ErrTxAborted) || !errors.Is(err, abort) {
+			t.Errorf("%s: %v, want ErrTxAborted wrapping %v", what, err, abort)
 		}
 	}
 	refused("the other view", scopeExec(cache, db, two, EnginePostgres))
-	ran := false
-	refused("a joined InTx", RunTxWithRetry(context.Background(), db, two, nil, nil, func(*TxStmtCache) error { ran = true; return nil }))
-	refused("a joined PipelineTx", RunPipelineTx(context.Background(), db, cache, two, false, EnginePostgres, nil, nil, func(*Pipeline) error { ran = true; return nil }))
+	called := false
+	refused("a nested InTx", RunTxWithRetry(context.Background(), db, two, nil, nil, func(*TxStmtCache) error { called = true; return nil }))
+	refused("a nested PipelineTx", RunPipelineTx(context.Background(), db, cache, two, false, EnginePostgres, nil, nil, func(*Pipeline) error { called = true; return nil }))
 	_ = one.Close()
 	_ = two.Close()
 	three := NewTxStmtCache(tx)
 	defer func() { _ = three.Close() }()
 	refused("a view made later", scopeExec(cache, db, three, EnginePostgres))
-	if ran || cfg.execCalls.Load() != 0 {
-		t.Fatalf("a doomed transaction ran something: callback %v, execs %d", ran, cfg.execCalls.Load())
+	if called || cfg.execCalls.Load() != ran {
+		t.Fatalf("a doomed transaction ran something: callback %v, %d more execs", called, cfg.execCalls.Load()-ran)
 	}
 }
 
-// A joined scope that leaves through runtime.Goexit has failed too.
-func TestJoinedScopeThatDoesNotReturnDoomsTheTransaction(t *testing.T) {
+// A nested transaction left through runtime.Goexit has no caller to tell: the one around it is doomed too.
+func TestNestedTransactionThatDoesNotReturnDoomsTheOneAroundIt(t *testing.T) {
 	t.Parallel()
 	cfg := &mockDriverConfig{}
 	db, _ := newWireTxDB(t, cfg)
@@ -545,26 +557,6 @@ func TestSQLiteIsAskedWhetherTheTransactionSurvived(t *testing.T) {
 			if cause == nil || !gone && err != nil || errors.Is(err, ErrTxAborted) != gone || errors.Is(err, cause) != gone {
 				t.Errorf("%s, id %d: cause = %v, scope = %v", lane.name, id, cause, err)
 			}
-		}
-	}
-}
-
-func TestPanicInJoinedScopeIsTheCause(t *testing.T) {
-	t.Parallel()
-	for _, value := range []any{errors.New("boom"), "text"} {
-		db, _ := newWireTxDB(t, &mockDriverConfig{})
-		err := RunTxWithRetry(context.Background(), db, nil, nil, nil, func(s *TxStmtCache) error {
-			defer func() {
-				if recover() != value {
-					t.Error("the panic did not pass through the joined scope")
-				}
-			}()
-			return RunTxWithRetry(context.Background(), db, s, nil, nil, func(*TxStmtCache) error { panic(value) })
-		})
-		// the outer callback recovered and returned its zero result
-		want := fmt.Sprintf("sqlgen: the transaction can only be rolled back, a pipeline or a joined scope in it failed: sqlgen: a joined transaction scope panicked: %v", value)
-		if cause, ok := value.(error); !errors.Is(err, ErrTxRollbackOnly) || ok && !errors.Is(err, cause) || err.Error() != want {
-			t.Errorf("err = %v, want %s", err, want)
 		}
 	}
 }
