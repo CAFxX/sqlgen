@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -157,7 +156,7 @@ func openLossy(t *testing.T, e engine, wire bool) (*sql.DB, *atomic.Bool) {
 	}
 	var db *sql.DB
 	if e.isPG() {
-		cfg, err := pgx.ParseConfig(os.Getenv(e.env))
+		cfg, err := pgx.ParseConfig(e.dsn)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -169,7 +168,7 @@ func openLossy(t *testing.T, e engine, wire bool) (*sql.DB, *atomic.Bool) {
 			db = sql.OpenDB(stdlib.GetConnector(*cfg))
 		}
 	} else {
-		cfg, err := mysql.ParseDSN(os.Getenv(e.env))
+		cfg, err := mysql.ParseDSN(e.dsn)
 		if err != nil {
 			t.Fatal(err)
 		}
