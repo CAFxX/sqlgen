@@ -27,7 +27,7 @@ a's rows, on the direct and the pipeline paths, prepared or not, also under conc
    `p`, and exposes `Runtime()`, `If`, `Abort` and `Flush` (a view's `Flush` returns `ErrInvalidArgument`).
    A view uses the owner's cache under the same exact keys. It never uses its own package's fast slot,
    which belongs to another cache.
-5. **Generator contract.** Generated code says `const _ = rt.GeneratedCodeV3` (package `runtime/rt`, see below).
+5. **Generator contract.** Generated code says `const _ = rt.GeneratedCodeV4` (package `runtime/rt`, see below).
 
 ## Runtime surface split (design-audit #13)
 `runtime` is what an application imports; `runtime/rt` is the plumbing generated code and the wire drivers share
@@ -40,7 +40,7 @@ a's rows, on the direct and the pipeline paths, prepared or not, also under conc
 - An alias carries every exported method of its target, so an SPI method on an aliased type would leak: those
   became functions of `rt` (`BindArg`, `AddResult`, `QueryShapeTag`, `AppendQueryArgs`, `QuerySQL`, `EvalCond`), and
   `PipelineCond` has unexported fields.
-- Guard: generated code says `rt.GeneratedCodeV3`; code generated for the earlier contract (`runtime.GeneratedCodeV1`)
+- Guard: generated code says `rt.GeneratedCodeV4`; code generated for the earlier contract (`runtime.GeneratedCodeV1`)
   fails to compile with `undefined: runtime.GeneratedCodeV1`.
 - Tests: `TestSurfaceIsClassified` (an exported symbol, method or field added to `runtime` must be classified),
   `TestAliasTargetsExposeOnlyUserMethods`, `TestGeneratedCodeGuardLivesInRt` and `TestDocsNameRtOnlyForDriverAuthors`.
