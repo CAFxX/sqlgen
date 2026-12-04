@@ -356,7 +356,7 @@ func (c lossyConn) Write(p []byte) (int, error) {
 	if err != nil {
 		return n, err
 	}
-	if err := c.Conn.(*net.TCPConn).CloseWrite(); err != nil {
+	if err := c.Conn.(interface{ CloseWrite() error }).CloseWrite(); err != nil {
 		return n, err
 	}
 	if err := c.Conn.SetReadDeadline(time.Now().Add(30 * time.Second)); err != nil {
@@ -383,6 +383,7 @@ func openLossy(t *testing.T, e engine, wire bool) (*sql.DB, *atomic.Bool) {
 			t.Fatal(err)
 		}
 		cfg.DialFunc = dial
+		cfg.TLSConfig, cfg.Fallbacks = nil, nil // the COMMIT must be readable on the wire
 		if wire {
 			db = sql.OpenDB(pgxwire.Connector(cfg))
 		} else {

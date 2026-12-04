@@ -846,6 +846,7 @@ err := d.PipelineTx(ctx, func(p *runtime.Pipeline) error {
 }, runtime.WithTxRetry(runtime.DefaultRetryPolicy()))
 
 // a transaction with Go logic between the batches
+q := orders.New(db)
 err = d.InTx(ctx, func(tx *runtime.Tx) error {
     var stock *runtime.RowFuture[int64]
     if err := tx.Run(ctx, func(p *runtime.Pipeline) { stock = catalog.WrapPipeline(p).Stock(sku) }); err != nil {
@@ -855,7 +856,9 @@ err = d.InTx(ctx, func(tx *runtime.Tx) error {
     if err != nil {
         return err
     }
-    return orders.New(db).WithTx(tx.SQL()).Reserve(ctx, sku, min(n, want)) // generated methods, same transaction
+    view := q.WithTx(tx.SQL()) // generated methods, same transaction
+    defer view.Close()
+    return view.Reserve(ctx, sku, min(n, want))
 }, runtime.Isolation(sql.LevelSerializable), runtime.WithTxRetry(runtime.DefaultRetryPolicy()))
 ```
 

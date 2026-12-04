@@ -593,13 +593,43 @@ func TestHandlePipelineEngine(t *testing.T) {
 	if err := DBPipeline(ctx, d, func(p *Pipeline) error { queueOn(p, wireTxTestDesc); return nil }); err != nil || cfg.execCalls.Load() != 1 {
 		t.Errorf("descriptor without engine: %v, executions %d", err, cfg.execCalls.Load())
 	}
-	// a multi-row statement with no rows fixes the engine too
-	if err := DBPipeline(ctx, d, func(p *Pipeline) error {
-		QueueSliceNoop[int64](p, pgExecDesc)
-		queueOn(p, engineExecDesc(EngineSQLite))
-		return nil
-	}); !errors.Is(err, ErrInvalidArgument) {
-		t.Errorf("engine of a no-op: %v", err)
+	// a multi-row statement with no rows fixes the engine too, and is held to it like any other
+	for name, build := range map[string]func(p *Pipeline){
+		"no-op first":     func(p *Pipeline) { QueueSliceNoop[int64](p, pgExecDesc); queueOn(p, engineExecDesc(EngineSQLite)) },
+		"statement first": func(p *Pipeline) { queueOn(p, engineExecDesc(EngineSQLite)); QueueSliceNoop[int64](p, pgExecDesc) },
+		"two no-ops": func(p *Pipeline) {
+			QueueSliceNoop[int64](p, engineExecDesc(EngineSQLite))
+			QueueSliceNoop[int64](p, pgExecDesc)
+		},
+	} {
+		err := DBPipeline(ctx, d, func(p *Pipeline) error { build(p); return nil })
+		if !errors.Is(err, ErrInvalidArgument) || !strings.Contains(err.Error(), "cannot run on a pipeline for") {
+			t.Errorf("engine of a no-op, %s: %v", name, err)
+		}
+	}
+	// what is queued after a pipeline ran changes nothing about what it reported
+	var ran *Pipeline
+	var noop *ExecFuture
+	if err := DBPipeline(ctx, d, func(p *Pipeline) error { ran, noop = p, p.QueueExecNoop(); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	queueOn(ran, engineExecDesc(EngineMySQL))
+	QueueSliceNoop[int64](ran, engineExecDesc(EngineMySQL))
+	if res, err := noop.Result(); err != nil {
+		t.Error(err)
+	} else if _, err := res.LastInsertId(); !errors.Is(err, ErrLastInsertIDNotAvailable) {
+		t.Errorf("LastInsertId after a late statement: %v", err)
+	}
+	// nothing but Abort and a statement with no rows: the Abort is reported, whatever the database would say
+	down := newHandleDB(t, &mockDriverConfig{failBegin: io.ErrUnexpectedEOF})
+	abortAfterNoop := func(p *Pipeline) error { QueueSliceNoop[int64](p, pgExecDesc); p.Abort(stop); return nil }
+	for name, err := range map[string]error{
+		"Pipeline":   DBPipeline(ctx, down, abortAfterNoop),
+		"PipelineTx": DBPipelineTx(ctx, down, nil, abortAfterNoop),
+	} {
+		if !errors.Is(err, stop) || errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Errorf("%s of an Abort after a no-op: %v", name, err)
+		}
 	}
 
 	before := cfg.beginCalls.Load()

@@ -1200,6 +1200,9 @@ type pipelineState struct {
 	lateErr     error // the first operation queued after the pipeline ran (noteLate)
 	ownsTx      bool  // PipelineTx: the runtime begins, commits and (on error) rolls back the transaction
 	txOpts      *sql.TxOptions
+	// lazyEngine: made without an engine (a runtime.DB's pipelines). With nothing to send, such a pipeline does
+	// not touch the database, even once an empty multi-row statement has said which engine it is for.
+	lazyEngine bool
 	// noWire is set once a wire pipeliner answered ErrWireNotApplicable: the pipeline then runs entirely on
 	// the sequential path instead of being offered to another wire attempt inside the fallback transaction.
 	noWire bool
@@ -1223,6 +1226,7 @@ func NewPipeline(ctx context.Context, db *sql.DB, cache *StmtCache, txCache *TxS
 		usePrepared: usePrepared,
 		dialect:     engine.Dialect(),
 		engine:      engine,
+		lazyEngine:  engine == 0,
 		ops:         make([]PipelineOp, 0, 8),
 		opPtrs:      make([]*PipelineOp, 0, 8),
 	}}
@@ -1292,14 +1296,7 @@ func (p *Pipeline) appendOp(op PipelineOp) *PipelineOp {
 		}
 		p.checkHandle(what + " (operation " + strconv.Itoa(op.opIdx) + ")")
 	}
-	if op.Desc != nil && op.Desc.engine != p.engine && op.Desc.engine != 0 {
-		if p.engine == 0 {
-			p.adoptEngine(op.Desc.engine)
-		} else {
-			p.SetBuildError(InvalidArgument("statement " + strconv.Quote(op.qualName()) + " (operation " + strconv.Itoa(op.opIdx) +
-				") was generated for " + op.Desc.engine.String() + " and cannot run on a pipeline for " + p.engine.String()))
-		}
-	}
+	p.holdToEngine(op.Desc, op.opIdx)
 	opPtr := new(PipelineOp)
 	*opPtr = op
 	p.opPtrs = append(p.opPtrs, opPtr)
@@ -1307,9 +1304,17 @@ func (p *Pipeline) appendOp(op PipelineOp) *PipelineOp {
 	return opPtr
 }
 
-// adoptEngine fixes the engine of a pipeline made without one.
-func (p *Pipeline) adoptEngine(engine Engine) {
-	p.engine, p.dialect = engine, engine.Dialect()
+// holdToEngine holds a statement queued on p (operation opIdx) to the engine of the pipeline, which the first
+// statement fixes when p was made without one. A pipeline that ran is left as it is: what it reported stands.
+func (p *Pipeline) holdToEngine(desc *QueryDescriptor, opIdx int) {
+	switch {
+	case p.flushed || desc == nil || desc.engine == 0 || desc.engine == p.engine:
+	case p.engine == 0:
+		p.engine, p.dialect = desc.engine, desc.engine.Dialect()
+	default:
+		p.SetBuildError(InvalidArgument("statement " + strconv.Quote(qualify(desc.Package, desc.Name)) + " (operation " + strconv.Itoa(opIdx) +
+			") was generated for " + desc.engine.String() + " and cannot run on a pipeline for " + p.engine.String()))
+	}
 }
 
 // onlyClientSide reports whether no operation of p has a statement to send.
@@ -1408,9 +1413,7 @@ func QueueSliceNoop[T any](p *Pipeline, desc *QueryDescriptor) *SliceFuture[T] {
 	fut := &SliceFuture[T]{pl: p}
 	fut.op = p.queueNoop(func() { fut.skipped = true }, func(err error) { fut.err = err })
 	fut.op.noOpDesc = desc
-	if p.engine == 0 && desc != nil && desc.engine != 0 {
-		p.adoptEngine(desc.engine)
-	}
+	p.holdToEngine(desc, fut.op.opIdx)
 	return fut
 }
 
@@ -2072,7 +2075,7 @@ func (p *Pipeline) run() (err error) {
 	if err := p.txCache.refusal(); err != nil {
 		return err
 	}
-	if p.engine == 0 && p.onlyClientSide() { // only Abort and operations with nothing to send: no database
+	if p.lazyEngine && p.onlyClientSide() { // only Abort and operations with nothing to send: no database
 		return p.executePipelineOps(p.ctx, false)
 	}
 	switch {
