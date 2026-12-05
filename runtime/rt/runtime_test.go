@@ -501,13 +501,11 @@ func TestMockDriverFaultInjectionAndHandleAccounting(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Query vk1 (2): %v", err)
 	}
-	var scanned []int64
 	for rows2.Next() {
 		var v int64
 		if err := rows2.Scan(&v); err != nil {
 			t.Fatalf("Scan: %v", err)
 		}
-		scanned = append(scanned, v)
 	}
 	if rows2.Err() == nil || !strings.Contains(rows2.Err().Error(), "disk read fault mid-stream") {
 		t.Fatalf("expected mid-stream error, got %v", rows2.Err())

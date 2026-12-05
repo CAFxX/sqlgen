@@ -115,15 +115,6 @@ func (cs *compiledStmt) structVar() string {
 	return "p"
 }
 
-// paramExpr is the expression of a required parameter inside a method that has not built p (a Stream method,
-// or the caller's arguments).
-func (cs *compiledStmt) paramExpr(p paramDef) string {
-	if cs.StructArgs {
-		return cs.structVar() + "." + p.FieldName
-	}
-	return p.ParamName
-}
-
 func blockCond(pVar string, bit uint8) string {
 	return pVar + ".blocks&(1<<" + strconv.Itoa(int(bit)) + ") != 0"
 }

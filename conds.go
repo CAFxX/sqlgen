@@ -238,8 +238,6 @@ func controlRune(s string) (rune, bool) {
 	return 0, false
 }
 
-func isPostgresFamily(family string) bool { return family == "postgres" || family == "cockroachdb" }
-
 // condQuoted returns the end of the string literal or quoted identifier that starts at s[i], or i when none
 // starts there (a comment is not one).
 func condQuoted(s string, i int, family string) (int, error) {
