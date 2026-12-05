@@ -105,9 +105,10 @@ type conn struct {
 const maxKeptStmts = 64
 
 var (
-	_ wire.Pipeliner      = (*conn)(nil)
-	_ wire.TxPipeliner    = (*conn)(nil)
-	_ wire.ParamDescriber = (*conn)(nil)
+	_ wire.Pipeliner         = (*conn)(nil)
+	_ wire.PreamblePipeliner = (*conn)(nil)
+	_ wire.TxPipeliner       = (*conn)(nil)
+	_ wire.ParamDescriber    = (*conn)(nil)
 )
 
 // ExecPipeline sends ops in one round-trip. Inside a transaction the caller began (a user-managed
@@ -118,12 +119,18 @@ var (
 // then does not depend on the engine's handling of implicit transactions (CockroachDB, for one, rejects
 // the transaction-local set_config the condition recording relies on outside an explicit transaction).
 func (c *conn) ExecPipeline(ctx context.Context, ops []rt.PipelineOp) error {
-	return c.exec(ctx, false, nil, ops)
+	return c.exec(ctx, false, nil, nil, ops)
+}
+
+// ExecPipelineAfter is ExecPipeline with the savepoint statements of pre in front of the batch
+// (wire.PreamblePipeliner). The connection must be in a transaction.
+func (c *conn) ExecPipelineAfter(ctx context.Context, pre *rt.Preamble, ops []rt.PipelineOp) error {
+	return c.exec(ctx, false, nil, pre, ops)
 }
 
 // ExecTxPipeline sends BEGIN, ops and COMMIT in one round-trip.
 func (c *conn) ExecTxPipeline(ctx context.Context, txOpts *sql.TxOptions, ops []rt.PipelineOp) error {
-	return c.exec(ctx, true, txOpts, ops)
+	return c.exec(ctx, true, txOpts, nil, ops)
 }
 
 type stmtRole uint8
@@ -138,6 +145,7 @@ const (
 	roleRelease       // RELEASE of the first savepoint (and with it every later one)
 	roleCheck         // op.CheckSQL: fails when a forwarded value of the operation is unresolved
 	rolePlain         // a statement of the driver's own with nothing to read
+	rolePreamble      // a statement of the runtime's preamble
 	roleSettings      // checkSettings ahead of the statements; savepoint is set in a transaction the caller began
 	roleSettingsAfter // checkSettings behind the statements
 )
@@ -154,7 +162,7 @@ type stmtRef struct {
 	savepoint string
 }
 
-func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, ops []rt.PipelineOp) error {
+func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, pre *rt.Preamble, ops []rt.PipelineOp) error {
 	pc := c.Conn.Conn()
 	if pc.IsClosed() {
 		return driver.ErrBadConn
@@ -168,12 +176,19 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, ops []r
 	// operation therefore runs after a SAVEPOINT (in the same batch, no extra round-trip), and a guard
 	// failure rolls back to it (one extra round-trip, on that error path only).
 	userTx := !tx
+	var ahead []string
+	if pre != nil {
+		if tx {
+			return errors.New("pgxwire: the connection is in no transaction to set a savepoint in")
+		}
+		ahead = pre.SQL
+	}
 
 	var (
 		batch pgconn.Batch
 		eqb   pgx.ExtendedQueryBuilder
 		// BEGIN and COMMIT or a savepoint around, two checkSettings
-		refs = slices.Grow(c.refs, len(ops)+4)
+		refs = slices.Grow(c.refs, len(ops)+len(ahead)+4)
 
 		firstSavepoint string
 	)
@@ -199,7 +214,14 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, ops []r
 		}
 		refs = append(refs, stmtRef{role: roleBegin})
 	}
+	for _, s := range ahead { // before any savepoint of the driver's own: rolling back to one must keep these
+		add(s, stmtRef{role: rolePreamble})
+	}
 	switch {
+	case check == 0 && len(ahead) > 0:
+		add("SAVEPOINT "+settingsSavepoint, stmtRef{role: rolePlain})
+		add(checkSettings, stmtRef{role: roleSettings, savepoint: settingsSavepoint})
+		add("RELEASE SAVEPOINT "+settingsSavepoint, stmtRef{role: rolePlain})
 	case check == 0: // the usual case: everything ahead of the first operation is the same every time
 		batch = c.front(begin)
 		if tx {
@@ -225,7 +247,9 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, ops []r
 			err = eqb.Build(pc.TypeMap(), nil, args)
 		}
 		if err != nil {
-			return fmt.Errorf("pgxwire: %s: %w (the single-round-trip path sends arguments without declared types: convert the value yourself or give its placeholder an explicit cast in the SQL, for example $N::text; see DOCS.md section 3.4)", opName(op), err)
+			// An invalid argument, whatever the cause says (a driver.Valuer's own error): nothing was sent, so the
+			// runtime must not take it for the database's and run the transaction again.
+			return fmt.Errorf("pgxwire: %s: %w: %w (the single-round-trip path sends arguments without declared types: convert the value yourself or give its placeholder an explicit cast in the SQL, for example $N::text; see DOCS.md section 3.4)", opName(op), rt.ErrInvalidArgument, err)
 		}
 		switch {
 		case i != check || i == 0:
@@ -289,6 +313,9 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, ops []r
 			c.results = results[:0]
 		}
 	}()
+	if pre != nil {
+		pre.Sent = true
+	}
 	mrr := pg.ExecBatch(ctx, &batch)
 	for mrr.NextResult() {
 		res, err := readResult(mrr.ResultReader(), refs, len(results))
@@ -298,6 +325,12 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, ops []r
 		}
 	}
 	err = mrr.Close()
+	if pre != nil {
+		for pre.Done < len(ahead) && pre.Done < len(results) && (results[pre.Done] == nil || results[pre.Done].Err == nil) {
+			pre.Done++
+		}
+		pre.Sent = pre.Done > 0 || err == nil || !pgconn.SafeToRetry(err)
+	}
 	if err == nil && len(results) != len(refs) {
 		err = fmt.Errorf("pgxwire: server answered %d of %d statements", len(results), len(refs))
 	}

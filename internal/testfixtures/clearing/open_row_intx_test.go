@@ -86,7 +86,8 @@ func TestInTxNeverCommitsWhileRowsAreOwed(t *testing.T) {
 			go func() { // releases the statement once the transaction admits nothing more
 				defer close(d.release)
 				<-closed
-				for view.InTx(ctx, nil, func(*Queries) error { return nil }) == nil {
+				// a nested InTx cannot start while the rows are read either: that refusal is not the end
+				for !errors.Is(view.InTx(ctx, nil, func(*Queries) error { return nil }), sql.ErrTxDone) {
 					stdruntime.Gosched()
 				}
 			}()

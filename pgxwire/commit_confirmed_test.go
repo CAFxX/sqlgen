@@ -8,6 +8,7 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"net"
 	"strings"
@@ -249,6 +250,50 @@ func runPipelineTx(ctx context.Context, db *sql.DB, cache *rt.StmtCache, attempt
 		queueInsert(p)
 		return nil
 	})
+}
+
+// failingValuer is an argument whose conversion fails with err.
+type failingValuer struct{ err error }
+
+func (v failingValuer) Value() (driver.Value, error) { return nil, v.err }
+
+// An argument the single round trip cannot convert fails ahead of anything being sent, and the failure is the
+// application's whatever it says: no policy runs the callback again, although drivers report a lost connection
+// in the same words.
+func TestArgumentConversionFailureIsNeverRetried(t *testing.T) {
+	t.Parallel()
+	cause := errors.New("invalid connection")
+	queueBad := func(p *rt.Pipeline) {
+		p.QueueExec(1, insertOne, rt.RenderInput{}, rt.MakeVariantKey(1, 0, 0, 0), nil, args(failingValuer{cause}), nil)
+	}
+	for name, run := range map[string]func(ctx context.Context, db *sql.DB, cache *rt.StmtCache, attempts *int) error{
+		"PipelineTx": func(ctx context.Context, db *sql.DB, cache *rt.StmtCache, attempts *int) error {
+			return rt.RunPipelineTx(ctx, db, cache, nil, false, rt.EnginePostgres, nil, []runtime.TxOption{commitRetry}, func(p *rt.Pipeline) error {
+				*attempts++
+				queueBad(p)
+				return nil
+			})
+		},
+		"a run of an InTx": func(ctx context.Context, db *sql.DB, cache *rt.StmtCache, attempts *int) error {
+			return rt.RunTxWithRetry(ctx, db, nil, nil, []runtime.TxOption{commitRetry}, func(tc *rt.TxStmtCache) error {
+				*attempts++
+				p := rt.NewPipeline(ctx, db, cache, tc, false, rt.EnginePostgres)
+				queueBad(p)
+				return p.Flush()
+			})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			backend := &fakeBackend{fault: commitFault{answered: true, severity: healthy}}
+			db, cache := backend.pool(t, true)
+			attempts := 0
+			err := run(ctxT(t), db, cache, &attempts)
+			if attempts != 1 || !errors.Is(err, cause) || !errors.Is(err, runtime.ErrInvalidArgument) || backend.commits.Load() != 0 {
+				t.Fatalf("%d attempts, %d commits, err = %v", attempts, backend.commits.Load(), err)
+			}
+		})
+	}
 }
 
 // A failure behind the server's answer to COMMIT is one of a committed transaction, and one in place of that

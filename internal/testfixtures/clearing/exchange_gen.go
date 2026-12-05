@@ -14,7 +14,7 @@ import (
 )
 
 // The runtime contract this file was generated for: it does not compile against another.
-const _ = rt.GeneratedCodeV3
+const _ = rt.GeneratedCodeV4
 
 const sqlDialect = rt.DialectQuestion
 const sqlEngine = rt.EngineSQLite
@@ -59,7 +59,8 @@ func (q *Queries) WithPrepared(enabled bool) *Queries {
 
 // Tx returns the transaction q runs in: the one of the *Queries an InTx callback receives, or of a WithTx view.
 // Other generated packages join it with their own WithTx(tx) (and Close that view when they are done), so
-// that one InTx, which owns the retries, covers all of them. It is nil when q is not in a transaction.
+// that one InTx, which owns the retries, covers all of them. It is nil when q is not in a transaction. In a
+// nested InTx call it on that one's *Queries, so that what you run on the transaction is part of it.
 func (q *Queries) Tx() *sql.Tx {
 	if q.txCache == nil {
 		return nil
@@ -898,7 +899,7 @@ func (q *Queries) GetMarginAccount(ctx context.Context, firmID int64, accountID 
 		return zero, err
 	}
 	var item MarginAccount
-	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanGetMarginAccountRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanGetMarginAccountRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1056,7 +1057,7 @@ func (q *Queries) GetAccountCollateralCents(ctx context.Context, firmID int64, a
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanGetAccountCollateralCentsRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanGetAccountCollateralCentsRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -3669,7 +3670,7 @@ func (q *Queries) TotalExchangeEquityCents(ctx context.Context) (int64, error) {
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanTotalExchangeEquityCentsRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanTotalExchangeEquityCentsRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -3783,7 +3784,7 @@ func (q *Queries) TotalNetPositionBySymbol(ctx context.Context, symbol string) (
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanTotalNetPositionBySymbolRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanTotalNetPositionBySymbolRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -3892,7 +3893,7 @@ func (q *Queries) CountClearingFills(ctx context.Context) (int64, error) {
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanCountClearingFillsRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanCountClearingFillsRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -4006,7 +4007,7 @@ func (q *Queries) CountComplianceNotices(ctx context.Context, noticeKind string)
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanCountComplianceNoticesRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanCountComplianceNoticesRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err

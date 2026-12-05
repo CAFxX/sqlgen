@@ -19,10 +19,10 @@ const (
 	DialectDollar
 )
 
-// GeneratedCodeV3 is referenced by every generated package (const _ = rt.GeneratedCodeV3), so code
+// GeneratedCodeV4 is referenced by every generated package (const _ = rt.GeneratedCodeV4), so code
 // generated for a different runtime contract fails to compile instead of misbehaving. It is renamed when
 // the contract between generated code and this package changes.
-const GeneratedCodeV3 = true
+const GeneratedCodeV4 = true
 
 // Engine is the database engine a generated package targets (the dialect: key of sqlgen.yaml). It fixes
 // the placeholder Dialect. The engine of a pipeline is fixed when the pipeline is created or, for a pipeline

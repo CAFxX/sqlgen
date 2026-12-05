@@ -268,12 +268,12 @@ pipelines, with the transaction in the orchestrator's hands:
   scoped) for reads; for writes `platform.DB.InTx` (retried, READ COMMITTED, tenant scoped: it queues the scope again
   on every attempt and hands `fn` the `*sql.Tx`, which is `Tx()` of the kernel's generated `*Queries` inside its own
   `InTx`). Retries are decided only there: inner functions never begin a transaction and never retry (an inner retry
-  would re-run work the outer transaction has already committed to); a pipeline or `InTx` of a module that joined with
-  `WithTx` runs in the scope without one.
-- A joined scope that fails (a module's `PipelineTx` or `InTx` on its view) dooms the whole transaction, as does a
-  failed `Flush` inside `platform.DB.InTx` or a statement error after which the server aborted it: handling the error does not make `platform.DB.InTx` commit
-  (DOCS 3.3, "A transaction that can only be rolled back"). `ReadTx` calls `Commit` itself, so `fn` must return the
-  errors it gets.
+  would re-run work the outer transaction has already committed to); a `PipelineTx` or `InTx` of a module that joined
+  with `WithTx` runs in the scope as a nested transaction (a savepoint).
+- A nested transaction that fails is undone alone, and `fn` may handle its error and go on, unless the error matches
+  `runtime.ErrTxAborted`: no savepoint undoes that one (DOCS 3.3, "Nested transactions"). A failed `Flush` directly inside `platform.DB.InTx`, or an error after which the server aborted
+  the transaction, dooms it: handling the error does not make `platform.DB.InTx` commit (DOCS 3.3, "A transaction
+  that can only be rolled back"). `ReadTx` calls `Commit` itself, so `fn` must return the errors it gets.
 - Each module offers its non-pipeline operations as methods on its own `Module`, taking the `*sql.Tx`
   (`catalog.Module.ExportProducts(ctx, tx, tenant)`), which uses `q.WithTx(tx)` and releases the transaction-scoped
   statements when it is done. Several modules' `*Queries` can share one `*sql.Tx` this way, in one atomic unit.

@@ -163,6 +163,42 @@ func TestDBInTx(t *testing.T) {
 	}
 }
 
+// A nested transaction of a Tx keeps its work when its callback returns nil and undoes it, and only it, when
+// the callback returns an error.
+func TestTxInTx(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	sqlDB := openItems(t)
+	db := runtime.Open(sqlDB)
+	defer db.Close()
+	touch := func(name string, id int64) func(tx *runtime.Tx) error {
+		return func(tx *runtime.Tx) error {
+			return tx.Run(ctx, func(p *runtime.Pipeline) { a.WrapPipeline(p).Touch(name, id).AssertRows(1) })
+		}
+	}
+	stop := errors.New("stop")
+	err := db.InTx(ctx, func(tx *runtime.Tx) error {
+		if err := tx.InTx(ctx, touch("kept", 1)); err != nil {
+			return err
+		}
+		if err := tx.InTx(ctx, func(inner *runtime.Tx) error {
+			if err := touch("undone", 2)(inner); err != nil {
+				return err
+			}
+			return stop
+		}); err != stop {
+			return fmt.Errorf("the nested transaction: %w", err)
+		}
+		if err := tx.InTx(ctx, nil); !errors.Is(err, runtime.ErrNilArgument) {
+			return fmt.Errorf("nil callback: %w", err)
+		}
+		return nil
+	})
+	if got := []string{itemName(t, sqlDB, 1), itemName(t, sqlDB, 2)}; err != nil || got[0] != "kept" || got[1] != "y" {
+		t.Errorf("InTx: %v, names %v", err, got)
+	}
+}
+
 // A Run that fails counts even when it had nothing to run: a nil callback makes the transaction of InTx
 // rollback-only, so a batch the caller meant to send is not silently left out of a commit. A joined Tx leaves
 // the decision to the caller.

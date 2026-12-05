@@ -237,6 +237,55 @@ var (
 	}
 )
 
+// myPark takes a user lock of the test's own on a connection of admin. A batch that queues myParkDesc on it
+// stays there until release: parked waits until one does.
+func myPark(t *testing.T, admin *sql.DB) (lockName string, parked, release func()) {
+	t.Helper()
+	ctx := ctxT(t)
+	lockName = uniqueName("sqlgen_park")
+	hold, err := admin.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got int
+	if err := hold.QueryRowContext(ctx, "SELECT GET_LOCK(?, 0)", lockName).Scan(&got); err != nil || got != 1 {
+		t.Fatalf("taking the parking lock: %v (got %d)", err, got)
+	}
+	released := false
+	giveBack := func(ctx context.Context) error {
+		released = true
+		defer hold.Close()
+		var got int
+		if err := hold.QueryRowContext(ctx, "SELECT RELEASE_LOCK(?)", lockName).Scan(&got); err != nil || got != 1 {
+			return fmt.Errorf("releasing the parking lock: %v (got %d)", err, got)
+		}
+		return nil
+	}
+	t.Cleanup(func() { // the lock outlives a connection that merely goes back to the pool
+		if !released {
+			_ = giveBack(context.Background())
+		}
+	})
+	parked = func() {
+		t.Helper()
+		eventually(t, "a batch is parked", func() bool { // the monitor's own statement mentions the text too: skip it
+			var n int
+			err := admin.QueryRow("SELECT COUNT(*) FROM information_schema.processlist WHERE id <> CONNECTION_ID() AND command = 'Query' AND info LIKE '%DO GET_LOCK(%' AND info LIKE ?", "%"+lockName+"%").Scan(&n)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return n > 0
+		})
+	}
+	release = func() {
+		t.Helper()
+		if err := giveBack(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return lockName, parked, release
+}
+
 func myRawArgs(args ...any) *[]any {
 	b := rt.AcquireArgsCap(len(args))
 	*b = append(*b, args...)

@@ -14,6 +14,7 @@ import (
 	"io"
 	"math/rand/v2"
 	stdruntime "runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -164,10 +165,10 @@ func lateWork(lane scopeLane, cache *StmtCache, db *sql.DB, tc *TxStmtCache) map
 		"Query":    stepQuery(cache, db, tc),
 		"QueryRow": stepQueryRow(cache, db, tc),
 		"run":      lane.run(db, cache, tc, EnginePostgres, twoOps),
-		"joined InTx": RunTxWithRetry(context.Background(), db, tc, nil, nil, func(*TxStmtCache) error {
+		"nested InTx": RunTxWithRetry(context.Background(), db, tc, nil, nil, func(*TxStmtCache) error {
 			return errors.New("must not be called")
 		}),
-		"joined PipelineTx": RunPipelineTx(context.Background(), db, cache, tc, false, EnginePostgres, nil, nil, func(*Pipeline) error {
+		"nested PipelineTx": RunPipelineTx(context.Background(), db, cache, tc, false, EnginePostgres, nil, nil, func(*Pipeline) error {
 			return errors.New("must not be called")
 		}),
 	}
@@ -271,16 +272,19 @@ func TestTransactionEndWaitsForWorkInFlight(t *testing.T) {
 	}
 }
 
-// A joined scope that is still running when the callback returns cannot finish: it dooms the transaction,
-// whatever it returns itself. A run (Run, a joined PipelineTx) whose build is still running completes.
+// A nested transaction still running when the callback returns is not waited for and cannot finish: it aborts
+// the transaction, and says so, whatever its own callback returns. A run (Run, a nested PipelineTx) whose build is still running is
+// waited for and completes.
 func TestTransactionEndAndWorkThatHasNotSentYet(t *testing.T) {
 	t.Parallel()
 	type held struct {
-		name    string
-		commits bool
-		run     func(lane scopeLane, cache *StmtCache, db *sql.DB, tc *TxStmtCache, hold func()) error
+		name string
+		run  func(lane scopeLane, cache *StmtCache, db *sql.DB, tc *TxStmtCache, hold func()) error
+		// the transaction waits for the work, which then completes and is committed
+		waited bool
+		sent   []string // what reaches the server between BEGIN and the end of the transaction
 	}
-	joinedInTx := func(swallow bool) func(scopeLane, *StmtCache, *sql.DB, *TxStmtCache, func()) error {
+	nestedInTx := func(swallow bool) func(scopeLane, *StmtCache, *sql.DB, *TxStmtCache, func()) error {
 		return func(_ scopeLane, cache *StmtCache, db *sql.DB, tc *TxStmtCache, hold func()) error {
 			return RunTxWithRetry(context.Background(), db, tc, nil, nil, func(tc *TxStmtCache) error {
 				if err := stepExec(cache, db, tc); err != nil {
@@ -295,18 +299,18 @@ func TestTransactionEndAndWorkThatHasNotSentYet(t *testing.T) {
 		}
 	}
 	cases := []held{
-		{"a joined InTx that returns the refusal", false, joinedInTx(false)},
-		{"a joined InTx that swallows the refusal", false, joinedInTx(true)},
-		{"a joined PipelineTx", true, func(_ scopeLane, cache *StmtCache, db *sql.DB, tc *TxStmtCache, hold func()) error {
+		{"a nested InTx that returns the refusal", nestedInTx(false), false, []string{sp1, "stmt"}},
+		{"a nested InTx that swallows the refusal", nestedInTx(true), false, []string{sp1, "stmt"}},
+		{"a nested PipelineTx", func(_ scopeLane, cache *StmtCache, db *sql.DB, tc *TxStmtCache, hold func()) error {
 			return RunPipelineTx(context.Background(), db, cache, tc, false, EnginePostgres, nil, nil, func(p *Pipeline) error {
 				hold()
 				twoOps(p)
 				return nil
 			})
-		}},
-		{"a run", true, func(lane scopeLane, cache *StmtCache, db *sql.DB, tc *TxStmtCache, hold func()) error {
+		}, true, []string{sp1, "stmt", "stmt"}},
+		{"a run", func(lane scopeLane, cache *StmtCache, db *sql.DB, tc *TxStmtCache, hold func()) error {
 			return lane.run(db, cache, tc, EnginePostgres, func(p *Pipeline) { hold(); twoOps(p) })
-		}},
+		}, true, []string{"stmt", "stmt"}},
 	}
 	for _, lane := range scopeLanes {
 		for _, c := range cases {
@@ -316,7 +320,9 @@ func TestTransactionEndAndWorkThatHasNotSentYet(t *testing.T) {
 			}
 			t.Run(lane.name+", "+c.name, func(t *testing.T) {
 				t.Parallel()
-				drv, db := newStepDB(t, 0, nil)
+				drv := &logDriver{}
+				db := sql.OpenDB(drv)
+				t.Cleanup(func() { _ = db.Close() })
 				cache := NewStmtCache(WithPrepared(false))
 				t.Cleanup(func() { _ = cache.Close() })
 				holding, release, ended := make(chan struct{}), make(chan struct{}), make(chan struct{})
@@ -328,25 +334,146 @@ func TestTransactionEndAndWorkThatHasNotSentYet(t *testing.T) {
 						go func() {
 							work <- c.run(lane, cache, db, tc, func() { close(holding); <-release })
 						}()
-						<-holding
-						go func() { awaitClosing(t, tc.scope, ended); close(release) }()
+						if err := heldOrDone(holding, work); err != nil {
+							return err
+						}
+						go func() {
+							if c.waited {
+								awaitClosing(t, tc.scope, ended)
+							} else {
+								<-ended
+							}
+							close(release)
+						}()
 						return nil
 					})
 				}()
 				<-ended
 				workErr := <-work
-				if c.commits {
-					if err != nil || workErr != nil || drv.commits.Load() != 1 || drv.stmts.Load() != 2 {
-						t.Fatalf("InTx %v, the work %v, %d commits, %d statements", err, workErr, drv.commits.Load(), drv.stmts.Load())
+				end := "COMMIT"
+				if !c.waited {
+					end = "ROLLBACK"
+					for who, e := range map[string]error{"InTx": err, "the work": workErr} {
+						if !errors.Is(e, ErrTxAborted) || !errors.Is(e, sql.ErrTxDone) {
+							t.Errorf("%s: %v, want an aborted transaction", who, e)
+						}
 					}
-					return
+				} else if err != nil || workErr != nil {
+					t.Errorf("InTx %v, the work %v", err, workErr)
 				}
-				if !errors.Is(err, ErrTxRollbackOnly) || !errors.Is(err, sql.ErrTxDone) || !errors.Is(workErr, sql.ErrTxDone) || drv.commits.Load() != 0 || drv.rollbacks.Load() != 1 {
-					t.Fatalf("InTx %v, the work %v, %d commits, %d rollbacks", err, workErr, drv.commits.Load(), drv.rollbacks.Load())
+				if got, want := drv.entries(), append(append([]string{"BEGIN"}, c.sent...), end); !slices.Equal(got, want) {
+					t.Errorf("sent %v, want %v", got, want)
 				}
 			})
 		}
 	}
+}
+
+// heldOrDone waits until the work reporting to done is held, which closes holding. Work that ends first never
+// will be: its outcome stays in done, which is buffered, and the error says so.
+func heldOrDone(holding <-chan struct{}, done chan error) error {
+	select {
+	case <-holding:
+		return nil
+	case err := <-done:
+		done <- err
+		return fmt.Errorf("the work ended before it was held: %v", err)
+	}
+}
+
+// A nested PipelineTx that is under way when the callback around it returns is waited for, and one that fails
+// then was never heard of: the transaction is not committed, whether the end of the transaction starts before
+// the failed run lets go of it or (releasing) just as it does.
+func TestNestedPipelineTxFailingBehindTheCallback(t *testing.T) {
+	t.Parallel()
+	boom := errors.New("boom")
+	exits := map[string]struct {
+		exit func() error
+		want error // of the transaction
+		got  any   // by the goroutine of the nested one: its error, or what it recovers
+	}{
+		"fails":        {func() error { return boom }, boom, boom},
+		"panics":       {func() error { panic(boom) }, errNoReturn, boom},
+		"calls Goexit": {func() error { stdruntime.Goexit(); return nil }, errNoReturn, nil},
+	}
+	for name, e := range exits {
+		for _, asItReleases := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, the end starts as it releases: %v", name, asItReleases), func(t *testing.T) {
+				t.Parallel()
+				drv, db := newStepDB(t, 0, nil)
+				cache := NewStmtCache(WithPrepared(false))
+				t.Cleanup(func() { _ = cache.Close() })
+				holding, release, ended := make(chan struct{}), make(chan struct{}), make(chan struct{})
+				work := make(chan error, 1)
+				var (
+					err error
+					got any // read once work was
+				)
+				go func() {
+					defer close(ended)
+					err = RunTxWithRetry(context.Background(), db, nil, nil, nil, func(tc *TxStmtCache) error {
+						go func() {
+							var werr error
+							defer func() {
+								if r := recover(); r != nil {
+									got = r
+								} else if werr != nil {
+									got = werr
+								}
+								work <- werr
+							}()
+							werr = RunPipelineTx(context.Background(), db, cache, tc, false, EnginePostgres, nil, nil, func(p *Pipeline) error {
+								if asItReleases {
+									tc.scope.tree.Load().releasing = sync.OnceFunc(func() {
+										// nobody receives an error of a run that left by Goexit: the level around it
+										// must be doomed before it lets go of the run
+										if name == "calls Goexit" && tc.scope.failure.Load() == nil {
+											t.Error("the run is let go of before the level around it is doomed")
+										}
+										close(holding) // the callback returns now
+										awaitClosing(t, tc.scope, ended)
+									})
+								} else {
+									close(holding)
+									<-release
+								}
+								return e.exit()
+							})
+						}()
+						if err := heldOrDone(holding, work); err != nil {
+							return err
+						}
+						if !asItReleases {
+							go func() { awaitClosing(t, tc.scope, ended); close(release) }()
+						}
+						return nil
+					})
+				}()
+				<-ended
+				<-work
+				if got != e.got || !errors.Is(err, e.want) || !errors.Is(err, ErrTxRollbackOnly) || drv.commits.Load() != 0 || drv.rollbacks.Load() != 1 {
+					t.Fatalf("InTx %v, the nested PipelineTx %v, %d commits, %d rollbacks", err, got, drv.commits.Load(), drv.rollbacks.Load())
+				}
+			})
+		}
+	}
+}
+
+// A level admits a nested transaction, which then opens, although the level was closed meanwhile: the close
+// waits for it like for anything else it admitted.
+func TestAdmittedNestedTransactionOpensInAClosingLevel(t *testing.T) {
+	t.Parallel()
+	s, ended := &txScope{managed: true}, make(chan struct{})
+	if !s.enter() {
+		t.Fatal("not admitted")
+	}
+	go func() { defer close(ended); _ = s.close(context.Background()) }()
+	awaitClosing(t, s, ended)
+	if !s.claim() {
+		t.Error("the admitted nested transaction was refused")
+	}
+	s.leave(nil)
+	<-ended
 }
 
 // The wait for work in flight ends with the transaction's context: nothing is committed.
@@ -640,7 +767,7 @@ func TestUnscannableRowDoomsTheTransaction(t *testing.T) {
 					err := lane.inTx(db, cache, nil, func(tc *TxStmtCache) error {
 						row := tc.tx.QueryRowContext(context.Background(), "q")
 						scanErr = row.Scan(c.dest()...)
-						if got := tc.ObserveRow(engine, row, scanErr); got != scanErr {
+						if got := tc.ObserveRow(context.Background(), engine, row, scanErr); got != scanErr {
 							t.Errorf("ObserveRow returned %v for %v", got, scanErr)
 						}
 						return nil // the callback carries on
@@ -677,15 +804,15 @@ func TestRowOutcomesThatDoomNothing(t *testing.T) {
 	}
 	users := NewTxStmtCache(tx)
 	t.Cleanup(func() { _ = users.Close() })
-	if users.ObserveRow(EngineMySQL, row, unread) != unread || users.refusal() != nil {
+	if users.ObserveRow(context.Background(), EngineMySQL, row, unread) != unread || users.refusal() != nil {
 		t.Fatalf("a transaction of the caller's: %v", users.refusal())
 	}
-	if (*TxStmtCache)(nil).ObserveRow(EngineMySQL, row, unread) != unread {
+	if (*TxStmtCache)(nil).ObserveRow(context.Background(), EngineMySQL, row, unread) != unread {
 		t.Fatal("no transaction")
 	}
 	for _, e := range []error{nil, sql.ErrNoRows, sql.ErrTxDone, numberError(1062)} {
 		tc := newFieldTxStmtCache(tx)
-		if tc.ObserveRow(EngineMySQL, row, e) != e || tc.refusal() != nil {
+		if tc.ObserveRow(context.Background(), EngineMySQL, row, e) != e || tc.refusal() != nil {
 			t.Fatalf("%v: %v", e, tc.refusal())
 		}
 	}
