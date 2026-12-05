@@ -58,7 +58,9 @@ statements:
       WHERE org_id = :org_id:int64 AND id = :id:int64
         AND status = 'active' AND balance_cents <= 9223372036854775807 - :amount_cents
 
-  # The idempotency key is the primary key: repeating a transfer fails here and moves nothing.
+  # The idempotency key is the primary key, so one key moves money at most once: a second movement
+  # under it fails here, and its debit and credit roll back. (A repeat that the sender can no
+  # longer cover does not get this far: it is refused for lack of funds, and that is recorded.)
   - name: InsertTransfer
     kind: exec
     args: struct

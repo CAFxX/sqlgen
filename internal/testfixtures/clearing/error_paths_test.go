@@ -68,28 +68,18 @@ func TestDatabaseErrorsAreReportedByEveryCallShape(t *testing.T) {
 			_, err = q.CancelOrdersByIDs(ctx, 1, 1, []int64{3, 1, 2}[:n])
 			check("CancelOrdersByIDs", err)
 		}
-		for _, err := range q.IngestOrdersSeq(ctx, orders, 1) {
-			check("IngestOrdersSeq", err)
-		}
-		for _, err := range q.CancelOrdersByIDsSeq(ctx, 1, 1, []int64{3, 1, 2}) {
-			check("CancelOrdersByIDsSeq", err)
-		}
+		// drain is nil for a sequence that yields no error, one that yields nothing included.
+		check("IngestOrdersSeq", drain(q.IngestOrdersSeq(ctx, orders, 1)))
+		check("CancelOrdersByIDsSeq", drain(q.CancelOrdersByIDsSeq(ctx, 1, 1, []int64{3, 1, 2})))
 		_, err := q.ListOpenOrdersForSymbol(ctx, "X", "buy", 5)
 		check("ListOpenOrdersForSymbol", err)
-		for _, err := range q.ListOpenOrdersForSymbolSeq(ctx, "X", "buy", 5) {
-			check("ListOpenOrdersForSymbolSeq", err)
-		}
-		positions := FilteredPositionsSubqueryQuery(EligibleAccountsSubqueryQuery([]int64{1}, "active"), ActiveInstrumentsSubqueryQuery([]string{"future"}))
-		_, err = q.QueryRiskPositionsPage(ctx, positions, QueryRiskPositionsPageSeek{}, QueryRiskPositionsPageOrder{}, 0)
+		check("ListOpenOrdersForSymbolSeq", drain(q.ListOpenOrdersForSymbolSeq(ctx, "X", "buy", 5)))
+		positions := FilteredPositionsSubqueryQuery(
+			EligibleAccountsSubqueryQuery([]int64{1}, "active"), ActiveInstrumentsSubqueryQuery([]string{"future"}))
+		cursor, order := QueryRiskPositionsPageSeek{}, QueryRiskPositionsPageOrder{}
+		_, err = q.QueryRiskPositionsPage(ctx, positions, cursor, order, 0)
 		check("QueryRiskPositionsPage", err)
-		yielded := false
-		for _, err := range q.QueryRiskPositionsPageSeq(ctx, positions, QueryRiskPositionsPageSeek{}, QueryRiskPositionsPageOrder{}, 10) {
-			yielded = true
-			check("QueryRiskPositionsPageSeq", err)
-		}
-		if !yielded {
-			t.Errorf("%s: QueryRiskPositionsPageSeq yielded nothing", tc.name)
-		}
+		check("QueryRiskPositionsPageSeq", drain(q.QueryRiskPositionsPageSeq(ctx, positions, cursor, order, 10)))
 		_, err = q.GetMarginAccount(ctx, 1, 1)
 		check("GetMarginAccount", err)
 		_, err = q.GetAccountCollateralCents(ctx, 1, 1)
