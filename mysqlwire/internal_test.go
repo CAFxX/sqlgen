@@ -975,24 +975,83 @@ func TestReplyWithoutAnyResultSet(t *testing.T) {
 	}
 }
 
-// A companion found broken before anything was sent is replaced and the batch sent; once the batch was sent,
-// an error that says "bad connection" does not make it go out again.
-func TestBadConnectionBehindASentBatchIsNotResent(t *testing.T) {
+// A companion found broken before anything was sent is replaced and the batch sent. Once the batch was sent, its
+// COMMIT included, a lost connection never makes it go out again, whatever error says so: neither the driver, nor
+// the sequential path, nor the retry policy of the transaction, which runs a connection lost ahead of a COMMIT
+// again.
+func TestLostConnectionBehindASentBatchIsNotResent(t *testing.T) {
 	t.Parallel()
-	for name, rows := range map[string]*frows{
-		"unknown outcome": rowsOf(selSet(), fset{cols: []string{"f", "n"}, nextErr: driver.ErrBadConn}),
-		"committed":       {sets: []fset{selSet(), sumSet(int64(-1), int64(1))}, closeErr: driver.ErrBadConn},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			mc := &minConn{script: []resp{{rows: rows}}}
-			cn := newConn(mc)
-			u := &userConn{Conn: &minConn{}, c: cn.c, pipe: cn}
-			err := u.ExecTxPipeline(context.Background(), nil, selUpdOps(nil, nil))
-			if !errors.Is(err, driver.ErrBadConn) || errors.Is(err, rt.ErrWireNotApplicable) || len(mc.log()) != 1 {
-				t.Fatalf("err = %v after %q", err, mc.log())
+	insert := &rt.QueryDescriptor{Name: "Ins", StmtID: 1, StmtVerb: rt.VerbInsert, StaticSQL: "INSERT INTO t VALUES (1)", Segments: []string{"INSERT INTO t VALUES (1)"}}
+	summary := func() fset { return sumSet(int64(-1), int64(1)) }
+	faults := map[string]struct {
+		script    func(lost error) []resp
+		committed bool // the server is known to have committed
+		answered  bool // the server's error, not the loss behind it, is the one reported
+	}{
+		"no answer": {script: func(lost error) []resp { return []resp{{err: lost}} }},
+		"lost while the summary row is read": {committed: true, script: func(lost error) []resp {
+			return []resp{{rows: rowsOf(fset{cols: []string{"f", "n"}, rowErr: lost})}}
+		}},
+		"lost behind the summary": {committed: true, script: func(lost error) []resp {
+			return []resp{{rows: &frows{sets: []fset{summary()}, closeErr: lost}}}
+		}},
+		"a statement fails, the recovery finds the connection lost": {answered: true, script: func(lost error) []resp {
+			return []resp{{err: myErr(1105)}, {err: lost}}
+		}},
+	}
+	for name, fault := range faults {
+		for _, lost := range []error{mysql.ErrInvalidConn, driver.ErrBadConn, io.ErrUnexpectedEOF} {
+			// ErrBadConn for the batch itself is the driver's word that nothing was sent
+			if lost == driver.ErrBadConn && name == "no answer" {
+				continue
 			}
-		})
+			t.Run(name+", "+lost.Error(), func(t *testing.T) {
+				t.Parallel()
+				first := &validConn{minConn: capableConn(), valid: true}
+				first.script = append(first.script, fault.script(lost)...)
+				companions := []*validConn{first}
+				multi := &seqConnector{conns: []driver.Conn{first}}
+				for range 2 { // for the attempts that must not come
+					facts := resp{rows: rowsOf(one(int64(1<<20), []byte("utf8mb4"), []byte("8.4.0")))}
+					c := &validConn{minConn: &minConn{script: append([]resp{facts}, fault.script(lost)...)}, valid: true}
+					companions, multi.conns = append(companions, c), append(multi.conns, c)
+				}
+				user := &minConn{}
+				db := sql.OpenDB(fakeConnector{conn: &userConn{Conn: user, c: &connector{loc: time.UTC, multi: multi}}})
+				t.Cleanup(func() { _ = db.Close() })
+				cache := rt.NewStmtCache()
+				t.Cleanup(func() { _ = cache.Close() })
+				attempts := 0
+				retry := runtime.WithTxRetry(runtime.TxRetryPolicy{MaxRetries: 2, BaseDelay: 1, MaxDelay: time.Microsecond})
+				err := rt.RunPipelineTx(context.Background(), db, cache, nil, false, rt.EngineMySQL, nil, []runtime.TxOption{retry}, func(p *rt.Pipeline) error {
+					attempts++
+					p.QueueExec(1, insert, rt.RenderInput{}, rt.MakeVariantKey(1, 0, 0, 0), nil, nil, nil)
+					return nil
+				})
+				if errors.Is(err, lost) == fault.answered || isMySQL(err, 1105) != fault.answered ||
+					errors.Is(err, runtime.ErrCommittedResultUnreadable) != fault.committed || errors.Is(err, runtime.ErrCommitOutcomeUnknown) == fault.committed {
+					t.Fatalf("err = %v, want committed %v, else unknown", err, fault.committed)
+				}
+				batches, recoveries := 0, 0
+				for _, c := range companions {
+					for _, q := range c.log() {
+						switch {
+						case strings.HasPrefix(q, "SET @sqlgen_p=-1;"):
+							batches++
+						case strings.HasPrefix(q, "ROLLBACK;SELECT @sqlgen_p;"):
+							recoveries++
+						}
+					}
+				}
+				want := 0
+				if fault.answered { // the server's error: the recovery must have gone out, to find the loss
+					want = 1
+				}
+				if attempts != 1 || batches != 1 || recoveries != want || len(user.log()) != 0 {
+					t.Fatalf("%d attempts, %d batches, %d recoveries, %q on the pooled connection (err %v)", attempts, batches, recoveries, user.log(), err)
+				}
+			})
+		}
 	}
 }
 

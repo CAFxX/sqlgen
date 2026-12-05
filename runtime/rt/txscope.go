@@ -1,10 +1,10 @@
 package rt
 
 // A transaction scope is the state shared by everything sqlgen runs on one *sql.Tx: the *Queries of an InTx
-// callback, the WithTx views of every generated package, their pipelines and the InTx / PipelineTx scopes
-// joined to it. It remembers that the transaction can only be rolled back, either because the server aborted
-// it or because a joined scope failed, and which errors sqlgen's own statements returned, so that a retry is
-// only ever asked for by the database.
+// callback, the WithTx views of every generated package and their pipelines. It is a stack of levels: the
+// transaction itself and, inside it, the nested transactions open at the moment (nested.go). Each level
+// remembers that its work can only be rolled back; the transaction also remembers which errors sqlgen's own
+// statements returned in it, so that a retry is only ever asked for by the database.
 
 import (
 	"context"
@@ -28,31 +28,39 @@ var (
 	// ErrTxRollbackOnly is matched (errors.Is) by every *TxFailedError: the transaction can only be rolled
 	// back. sqlgen sends nothing more in it and does not commit it.
 	ErrTxRollbackOnly = errors.New("sqlgen: the transaction can only be rolled back")
-	// ErrTxAborted is matched (errors.Is) by the *TxFailedError of a transaction the database aborted: an error
-	// after which the server has rolled it back (MySQL deadlock) or refuses to go on (any PostgreSQL error).
-	ErrTxAborted = errors.New("sqlgen: the database aborted the transaction")
+	// ErrTxAborted is matched (errors.Is) by the *TxFailedError of an aborted transaction, of which nothing but a
+	// rollback of the whole is left: the database rolled it back (MySQL deadlock) or refuses to go on (any
+	// PostgreSQL error), its connection is lost, or sqlgen can no longer tell what it holds (a savepoint
+	// statement failed, work was left under way behind a callback that returned).
+	ErrTxAborted = errors.New("sqlgen: the transaction is aborted")
 )
 
-// TxFailedError is the error of a transaction that can only be rolled back: every sqlgen statement refused in
-// it returns it, and so does the InTx that would otherwise have committed. It unwraps to the first cause, so
-// errors.Is and errors.As reach it.
+// TxFailedError is the error of a transaction, or of a nested transaction, that can only be rolled back: every
+// sqlgen statement refused in it returns it, and so does the InTx that would otherwise have kept its work. It
+// unwraps to the first cause, so errors.Is and errors.As reach it.
 type TxFailedError struct {
-	Cause   error // the first error that doomed the transaction
-	Aborted bool  // the database aborted it; false: a pipeline or a joined InTx / PipelineTx in it failed
+	Cause error // the first error that doomed it
+	// Aborted: the whole transaction is aborted (ErrTxAborted). False: something in it failed; in a nested
+	// transaction that undoes the nested one only, and the one around it goes on.
+	Aborted bool
+	nested  bool
 }
 
 func (e *TxFailedError) Error() string {
-	why := "a pipeline or a joined scope in it failed"
-	if e.Aborted {
-		why = "the database aborted it"
+	what, why := "transaction", "something in it failed"
+	if e.nested {
+		what = "nested transaction"
 	}
-	return "sqlgen: the transaction can only be rolled back, " + why + ": " + e.Cause.Error()
+	if e.Aborted {
+		why = "it is aborted"
+	}
+	return "sqlgen: the " + what + " can only be rolled back, " + why + ": " + e.Cause.Error()
 }
 
 // Unwrap returns the first cause.
 func (e *TxFailedError) Unwrap() error { return e.Cause }
 
-// Is matches ErrTxRollbackOnly, and ErrTxAborted when the database aborted the transaction.
+// Is matches ErrTxRollbackOnly, and ErrTxAborted when the whole transaction is aborted.
 func (e *TxFailedError) Is(target error) bool {
 	return target == ErrTxRollbackOnly || (e.Aborted && target == ErrTxAborted)
 }
@@ -61,23 +69,59 @@ func (e *TxFailedError) Is(target error) bool {
 // transient errors than this and then returns one of the oldest is not retried.
 const maxOwnErrors = 8
 
+// txScope is one level of a transaction's scope stack: the transaction itself (up is nil: the root level) or a
+// nested transaction open in the level up, which stands for a savepoint. A level is current while no nested
+// transaction is open in it; only then does it admit work of its own.
 type txScope struct {
 	failure atomic.Pointer[TxFailedError]
-	refs    int  // registered TxStmtCaches; guarded by txScopes.mu
+	managed bool // sqlgen ends the level (InTx, every nested one): a failed pipeline dooms it (set before use)
+
+	gate     gate         // admits statements, pipeline runs and nested transactions into this level
+	parts    atomic.Int32 // work under way that outlives its admission (Parts)
+	outlived atomic.Bool  // such work was still under way when the level was closed
+
+	// The place of a nested level; all zero in the root level.
+	up, top *txScope   // the level around this one, and the root level
+	depth   int        // how many levels are around this one
+	sp      *savepoint // its savepoint
+
+	// What follows is the transaction's, used in the root level only.
+	refs    int  // registered TxStmtCaches and open nested transactions; guarded by txScopes.mu
 	private bool // the runtime's own transaction around one pipeline: any error rolls it back at once
-	managed bool // InTx began the transaction and commits it: a failed pipeline dooms it (set before use)
 	expires bool // the TxStmtCache that InTx made for a runtime.Tx refuses all work once InTx ended
 
-	gate  gate         // admits statements, pipeline runs and joined scopes into this level of the transaction
-	parts atomic.Int32 // work under way that outlives its admission (Parts)
+	tree    atomic.Pointer[savepoints] // made when the first nested transaction is opened
+	exposed atomic.Bool                // the *sql.Tx is out of sqlgen's hands: savepoints are released as soon as they can be
 
 	mu  sync.Mutex
 	own []error // transient errors sqlgen's statements returned in this transaction, oldest first
 }
 
+// root returns the transaction's own level.
+func (s *txScope) root() *txScope {
+	if s.top == nil {
+		return s
+	}
+	return s.top
+}
+
+// failed returns the failure for which work of level s is refused, nil while there is none: the transaction's,
+// or that of s or of a level around it.
+func (s *txScope) failed() *TxFailedError {
+	if f := s.root().failure.Load(); f != nil {
+		return f
+	}
+	for ; s.up != nil; s = s.up {
+		if f := s.failure.Load(); f != nil {
+			return f
+		}
+	}
+	return nil
+}
+
 // gate admits work into one level of a transaction and lets the level be closed: from then on it admits
 // nothing, and whoever closed it waits for the work it had admitted before it looks at what that work did.
-// state counts the admitted work in units of gateWork, above the two flags.
+// state counts the admitted work, that of nested levels included, in units of gateWork, above the flags.
 type gate struct {
 	state   atomic.Int64
 	drained atomic.Pointer[chan struct{}] // made by a close that has to wait
@@ -86,14 +130,15 @@ type gate struct {
 const (
 	gateClosed   int64 = 1 << iota // nothing more is admitted
 	gateOrphaned                   // the registry let go of the scope while work was in it: the last to leave collects it
+	gateNested                     // a nested transaction is open in the level: no work of its own is admitted
 	gateWork                       // one admitted unit of work
 )
 
-// enter admits one unit of work, unless s is closed. An admitted unit ends with leave.
-func (s *txScope) enter() bool {
+// admitUnit counts one unit of work into s's own gate, unless one of the flags in refuse is set.
+func (s *txScope) admitUnit(refuse int64) bool {
 	for {
 		n := s.gate.state.Load()
-		if n&gateClosed != 0 {
+		if n&refuse != 0 {
 			return false
 		}
 		if s.gate.state.CompareAndSwap(n, n+gateWork) {
@@ -102,21 +147,57 @@ func (s *txScope) enter() bool {
 	}
 }
 
-// leave ends a unit of work enter admitted to s, the scope of tx.
+// enter admits one unit of work of level s, unless s is not current (it is closed, or a nested transaction is
+// open in it) or a level around it is closed. An admitted unit ends with leave.
+func (s *txScope) enter() bool {
+	if !s.admitUnit(gateClosed | gateNested) {
+		return false
+	}
+	if s.up != nil && !s.up.hold() {
+		s.leaveUnit(nil) // not the root level: no transaction to collect
+		return false
+	}
+	return true
+}
+
+// hold admits one unit of work into s and every level around it, whether or not they are current, unless one of
+// them is closed: none of them ends under it. It ends with leave.
+func (s *txScope) hold() bool {
+	for a := s; a != nil; a = a.up {
+		if !a.admitUnit(gateClosed) {
+			for b := s; b != a; b = b.up {
+				b.leaveUnit(nil) // below the closed a, so not the root level
+			}
+			return false
+		}
+	}
+	return true
+}
+
+// leave ends a unit of work that enter or hold admitted to s, a level of tx.
 func (s *txScope) leave(tx *sql.Tx) {
-	if n := s.gate.state.Add(-gateWork); n != 0 && n < gateWork {
+	for ; s != nil; s = s.up {
+		s.leaveUnit(tx)
+	}
+}
+
+func (s *txScope) leaveUnit(tx *sql.Tx) { s.released(tx, s.gate.state.Add(-gateWork)) }
+
+// released deals with state n, in which the release of a unit of work left the gate of s.
+func (s *txScope) released(tx *sql.Tx, n int64) {
+	if n != 0 && n < gateWork {
 		s.idle(tx, n)
 	}
 }
 
-// idle is leave of the last unit of a scope that is closed or orphaned (flags).
+// idle is released of the last unit of a level that has flags set.
 func (s *txScope) idle(tx *sql.Tx, flags int64) {
 	if flags&gateClosed != 0 {
 		if ch := s.gate.drained.Load(); ch != nil {
-			*ch <- struct{}{} // never blocks: a closed scope empties once, and the channel holds one
+			*ch <- struct{}{} // never blocks: a closed level empties once, and the channel holds one
 		}
 	}
-	if flags&gateOrphaned != 0 {
+	if flags&gateOrphaned != 0 { // only the root level is orphaned
 		collectScope(tx, s)
 	}
 }
@@ -146,18 +227,26 @@ func (s *txScope) close(ctx context.Context) error {
 // ever will before the callback returned in the second.
 func (s *txScope) doomPartial() {
 	if s.parts.Load() > 0 {
-		s.fail(errOutlived, false)
+		s.outlive()
 	}
+}
+
+// outlive dooms s for work that was still under way when s was closed. Nothing of that work can be undone on its
+// own, so it aborts the transaction: here when s is the root level, else when the nested one s is ends
+// (closeNested).
+func (s *txScope) outlive() {
+	s.outlived.Store(true)
+	s.fail(errOutlived, s.up == nil)
 }
 
 // Parts guards work in a transaction that is not over when the admission of its statement ends, in a
 // transaction it does not end itself: an operation that sqlgen runs as several statements (a chunked
 // statement, a Stream), and rows still to be read (a Seq, a single-row statement until it was scanned). A
-// transaction whose InTx callback returns while such work is under way is rolled back: it may hold only some of
-// the statements, and what is left of the rows may say that the server already rolled it back (MySQL deadlock
-// met while sending them), after which a COMMIT succeeds and commits nothing. Unlike a statement or a run it
-// is not waited for: what it has left to do is refused anyway, and it may be an iterator nobody advances any
-// more. Used by generated code.
+// transaction whose InTx callback returns while such work is under way is rolled back, all of it also when the
+// callback is a nested transaction's: it may hold only some of the statements, and what is left of the rows
+// may say that the server already rolled the transaction back (MySQL deadlock met while sending them), after
+// which a COMMIT succeeds and commits nothing. Unlike a statement or a run it is not waited for: what it has
+// left to do is refused anyway, and it may be an iterator nobody advances any more. Used by generated code.
 type Parts struct{ s *txScope }
 
 // BeginParts guards work on tc, if it outlives the admission of its statement (outlives). It comes before that
@@ -181,7 +270,7 @@ func (p Parts) End() {
 		return
 	}
 	if p.s.closed() {
-		p.s.fail(errOutlived, false) // before the count drops: close looks at the count, then at the failure
+		p.s.outlive() // before the count drops: close looks at the count, then at the failure
 	}
 	p.s.parts.Add(-1)
 }
@@ -227,6 +316,18 @@ func publishScope(tx *sql.Tx, s *txScope) {
 	txScopes.live[tx] = s
 }
 
+// retainScope takes a reference to s, the scope of tx, if it is registered, for the nested transaction about
+// to open in it: views made meanwhile must find it. It reports whether it took one (releaseScope drops it).
+func retainScope(tx *sql.Tx, s *txScope) bool {
+	txScopes.mu.Lock()
+	defer txScopes.mu.Unlock()
+	if txScopes.live[tx] != s {
+		return false
+	}
+	s.refs++
+	return true
+}
+
 // releaseScope drops one reference to the registered scope s of tx.
 func releaseScope(tx *sql.Tx, s *txScope) {
 	txScopes.mu.Lock()
@@ -269,33 +370,51 @@ func forgetDeadTx(key weak.Pointer[sql.Tx]) {
 	txScopes.mu.Unlock()
 }
 
+// isExpired reports whether the handle on tc's level ended: the runtime.Tx over it, or the one it was nested
+// from.
+func (tc *TxStmtCache) isExpired() bool {
+	return tc.expired.Load() || tc.owner != nil && tc.owner.expired.Load()
+}
+
 // refusal returns the error with which tc's transaction refuses further work, nil while it is usable.
 func (tc *TxStmtCache) refusal() error {
 	if tc == nil || tc.scope == nil {
 		return nil
 	}
-	if tc.expired.Load() {
+	if tc.isExpired() {
 		return errTxExpired
 	}
-	if f := tc.scope.failure.Load(); f != nil {
+	if f := tc.scope.failed(); f != nil {
 		return f
 	}
 	return nil
 }
 
-// enter admits one unit of work (a pipeline run) into tc's transaction, whether or not it can only be rolled
-// back: refused once the transaction's callback returned or the runtime.Tx expired. The unit ends with leave.
+// enter admits one unit of work (a pipeline run) into tc's level, whether or not it can only be rolled back:
+// refused once the transaction's callback returned or the runtime.Tx expired, and while a nested transaction is
+// open in the level. The unit ends with leave.
 func (tc *TxStmtCache) enter() error {
-	if tc.expired.Load() || tc.scope != nil && !tc.scope.enter() {
+	if tc.isExpired() {
 		return errTxExpired
 	}
-	return nil
+	if tc.scope == nil || tc.scope.enter() {
+		return nil
+	}
+	for s := tc.scope; s != nil; s = s.up {
+		if s.closed() {
+			return errTxExpired
+		}
+	}
+	return errNestedOpen
 }
 
-// admit is enter for work that a transaction which can only be rolled back refuses too: a statement, a joined
-// scope.
+// admit is enter for work that a transaction which can only be rolled back refuses too: a statement, a nested
+// transaction.
 func (tc *TxStmtCache) admit() error {
 	if err := tc.enter(); err != nil {
+		if f := tc.refusal(); f != nil {
+			return f // more telling than which handle should have been used
+		}
 		return err
 	}
 	if err := tc.refusal(); err != nil {
@@ -312,23 +431,27 @@ func (tc *TxStmtCache) leave() {
 	}
 }
 
-// doomed returns the failure that made tc's transaction rollback-only, nil while there is none.
+// doomed returns the failure that made tc's level rollback-only, nil while there is none.
 func (tc *TxStmtCache) doomed() error {
 	if tc.scope != nil {
-		if f := tc.scope.failure.Load(); f != nil {
+		if f := tc.scope.failed(); f != nil {
 			return f
 		}
 	}
 	return nil
 }
 
+// fail makes level s rollback-only, unless it is already. aborted: the whole transaction is (said of the root
+// level only).
 func (s *txScope) fail(cause error, aborted bool) {
-	s.failure.CompareAndSwap(nil, &TxFailedError{Cause: cause, Aborted: aborted})
+	s.failure.CompareAndSwap(nil, &TxFailedError{Cause: cause, Aborted: aborted, nested: s.up != nil})
 }
 
 // Observe records err, the outcome of a statement of engine run in tc's transaction, and returns it. When the
-// error means that the server aborted the transaction, tc's scope refuses all further statements. Generated
-// code calls it where an error surfaces after the statement was sent (reading rows); tc may be nil.
+// error means that the transaction takes nothing more (damageOf), tc's scope refuses all further statements:
+// the whole transaction, or the nested one alone where a rollback to its savepoint brings the transaction
+// back. Generated code calls it where an error surfaces after the statement was sent (reading rows); tc may be
+// nil.
 func (tc *TxStmtCache) Observe(engine Engine, err error) error {
 	if err != nil && tc != nil && tc.scope != nil {
 		tc.scope.observe(tc.tx, engine, err)
@@ -337,36 +460,69 @@ func (tc *TxStmtCache) Observe(engine Engine, err error) error {
 }
 
 func (s *txScope) observe(tx *sql.Tx, engine Engine, err error) {
-	if s.private {
+	r := s.root()
+	if r.private {
 		return
 	}
 	var off *offTxError
 	offTx := errors.As(err, &off)
 	if !isDatabaseError(err) {
+		if offTx || !isContextError(err) {
+			return
+		}
 		// SQLite rolls the whole transaction back when it interrupts a write, and the driver reports the
-		// context's error: only SQLite can say. (The server drivers close the connection or keep the failed
+		// context's error: only SQLite can say. (The server drivers close the connection or keep the
 		// transaction open, so a later statement cannot run outside it.)
-		if engine == EngineSQLite && !offTx && isContextError(err) && s.failure.Load() == nil && sqliteRolledBack(tx) {
-			s.fail(err, true)
+		if engine == EngineSQLite && r.failure.Load() == nil && sqliteRolledBack(tx) {
+			r.fail(err, true)
 		}
 		return
 	}
 	if IsRetryableTxError(err, false) || isRejectedUnexecuted(err) {
-		s.remember(err)
+		r.remember(err)
 	}
-	if !offTx && s.failure.Load() == nil && serverAbortedTx(tx, engine, err) {
-		s.fail(err, true)
+	if offTx || r.failure.Load() != nil {
+		return
+	}
+	switch d := damageOf(tx, engine, err); {
+	case d == transactionAborted, d == levelAborted && s == r:
+		r.fail(err, true)
+	case d == levelAborted:
+		s.fail(err, false)
 	}
 }
 
-// ObserveRow is Observe for err, the outcome of scanning row, the single row of a statement. A statement whose
-// query itself failed (row.Err: refused before it was sent, or answered with an error) returned no rows; the
-// outcome of any other is one of reading them. Used by generated code.
-func (tc *TxStmtCache) ObserveRow(engine Engine, row *sql.Row, err error) error {
-	if row.Err() != nil {
+// ObserveRow is Observe for err, the outcome of scanning row, the single row of a statement run under ctx. A
+// statement whose query itself failed (row.Err: refused before it was sent, or answered with an error)
+// returned no rows; the outcome of any other is one of reading them. Used by generated code.
+func (tc *TxStmtCache) ObserveRow(ctx context.Context, engine Engine, row *sql.Row, err error) error {
+	switch {
+	case row.Err() != nil:
 		return tc.Observe(engine, err)
+	case err == nil:
+		tc.observeScanned(ctx, engine)
+		return nil
 	}
 	return tc.observeRead(engine, err)
+}
+
+// observeScanned deals with a single row that was scanned without an error from a statement run under ctx. If
+// ctx has ended, database/sql may have closed the rows on its own between the scan and Row.Scan's own Close,
+// which then reports success: what reading the rest of the result said is lost.
+func (tc *TxStmtCache) observeScanned(ctx context.Context, engine Engine) {
+	if err := ctx.Err(); err != nil && tc.managed() && mayRollBackBehindRows(engine) {
+		tc.scope.fail(fmt.Errorf("sqlgen: the statement's context ended while its row was read, so whether the transaction survived the rest of the result is unknown: %w", err), false)
+	}
+}
+
+// mayRollBackBehindRows reports whether engine (or one that is not named) may roll a transaction back while it
+// sends rows and then accept its COMMIT; the PostgreSQL family and SQLite refuse that.
+func mayRollBackBehindRows(engine Engine) bool {
+	switch engine {
+	case EnginePostgres, EngineCockroachDB, EngineSQLite:
+		return false
+	}
+	return true
 }
 
 // observeRead is Observe for err, met while reading the rows a statement of engine returned. Unless the server
@@ -383,15 +539,10 @@ func (tc *TxStmtCache) observeRead(engine Engine, err error) error {
 }
 
 // rowsUnread reports whether err, met while reading the rows of a statement of engine, leaves unknown what the
-// rest of the result said, on an engine that may have rolled the transaction back there and still accept its
-// COMMIT (the PostgreSQL family and SQLite refuse it). Only a server's error says how the result ended;
-// finding no row, or the transaction finished, leaves nothing to commit unseen.
+// rest of the result said, on an engine where that matters (mayRollBackBehindRows). Only a server's error says
+// how the result ended; finding no row, or the transaction finished, leaves nothing to commit unseen.
 func rowsUnread(engine Engine, err error) bool {
-	switch engine {
-	case EnginePostgres, EngineCockroachDB, EngineSQLite:
-		return false
-	}
-	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, sql.ErrTxDone) {
+	if !mayRollBackBehindRows(engine) || errors.Is(err, sql.ErrNoRows) || errors.Is(err, sql.ErrTxDone) {
 		return false
 	}
 	// database/sql's own complaints can wrap anything a Scanner returned.
@@ -447,11 +598,12 @@ func sameError(a, b error) bool {
 }
 
 // isDatabaseError reports whether err, returned by one of sqlgen's database calls, can be the database's: not
-// an empty result, a use of a finished transaction, a canceled context (see observe), database/sql's own complaint about arguments and scan destinations (whose text quotes
-// data) or one of the runtime's verdicts (a refusal, a failed assertion, an unresolved argument).
+// an empty result, a use of a finished transaction, a canceled context (see observe), database/sql's own
+// complaint about arguments and scan destinations (whose text quotes data) or one of the runtime's verdicts (a
+// refusal, a failed assertion, an unresolved argument).
 func isDatabaseError(err error) bool {
 	if err == nil || errors.Is(err, sql.ErrNoRows) || errors.Is(err, sql.ErrTxDone) ||
-		isContextError(err) ||
+		isContextError(err) || errors.Is(err, ErrInvalidArgument) ||
 		errors.Is(err, ErrTxRollbackOnly) || errors.Is(err, ErrAssertionFailed) || errors.Is(err, ErrArgUnresolved) {
 		return false
 	}
@@ -462,35 +614,87 @@ func isContextError(err error) bool {
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
+// isConnectionError reports whether err means that the connection it was returned by is gone.
 func isConnectionError(err error) bool {
 	if errors.Is(err, driver.ErrBadConn) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return true
 	}
 	var netErr net.Error
-	return errors.As(err, &netErr)
+	if errors.As(err, &netErr) {
+		return true
+	}
+	// Drivers the runtime does not import, whose errors for this carry nothing but their exact text:
+	// go-sql-driver/mysql's ErrInvalidConn and pgx's pgconn.ErrConnClosed.
+	return walkErrors(err, func(e error) bool {
+		return e.Error() == "invalid connection" || e.Error() == "conn closed"
+	})
 }
 
-// serverAbortedTx reports whether err means that the transaction tx is gone: rolled back by the server (so
-// that later statements would run on their own), refusing further statements, or lost with its connection.
-// Errors that only undo their statement report false.
-func serverAbortedTx(tx *sql.Tx, engine Engine, err error) bool {
+// damage is what a failed statement leaves of the transaction it ran in, whatever the level.
+type damage uint8
+
+const (
+	statementUndone    damage = iota // the statement alone is gone: the level it ran in goes on
+	levelAborted                     // the server takes nothing more until the transaction, or a savepoint, is rolled back
+	transactionAborted               // nothing but a rollback of the whole transaction is left
+)
+
+// damageOf classifies err, a database's error of a statement of engine run on tx. The whole transaction is gone
+// when the server rolled all of it back (so that later statements would run on their own), lost it or ends the
+// session, or when
+// rolling back to a savepoint would not do: PostgreSQL and YugabyteDB would let the transaction commit behind a
+// serialization failure, and the same statement would fail again; CockroachDB cannot always return to a
+// savepoint behind a canceled statement (query_canceled: a statement or transaction timeout, CANCEL QUERY).
+func damageOf(tx *sql.Tx, engine Engine, err error) damage {
 	if isConnectionError(err) {
-		return true
+		return transactionAborted
 	}
 	switch engine {
 	case EngineSQLite:
-		return sqliteRolledBack(tx)
+		return abortedIf(sqliteRolledBack(tx))
 	case EngineMySQL, EngineMariaDB:
-		return mysqlAborted(tx, mysqlErrorNumber(err))
+		return abortedIf(mysqlAborted(tx, mysqlErrorNumber(err)))
+	case EnginePostgres, EngineCockroachDB:
+	default: // only a descriptor built by hand names no engine: nothing says what the transaction still holds
+		return transactionAborted
 	}
-	// PostgreSQL and CockroachDB: every error the server raises aborts the transaction block.
-	if sqlState(err) != "" {
-		return true
+	state := sqlState(err)
+	switch {
+	case isTransactionRollback(err), endsSession(state), engine == EngineCockroachDB && state == "57014":
+		return transactionAborted
+	case state != "", // every error the server raises aborts the transaction block
+		IsRetryableTxError(err, false): // a driver that only has the message
+		return levelAborted
 	}
-	if engine == EnginePostgres || engine == EngineCockroachDB {
-		return IsRetryableTxError(err, false) // a driver that only has the message
+	return statementUndone
+}
+
+// endsSession reports whether state is that of an error behind which PostgreSQL closes the connection: the
+// backend was terminated or the server is shutting down (class 57P), or a transaction timeout.
+func endsSession(state string) bool {
+	return strings.HasPrefix(state, "57P") || state == "25P03" || state == "25P04"
+}
+
+func abortedIf(gone bool) damage {
+	if gone {
+		return transactionAborted
 	}
-	return mysqlAborted(tx, mysqlErrorNumber(err)) // a descriptor without an engine
+	return statementUndone
+}
+
+// isTransactionRollback reports whether err is of PostgreSQL's class 40, "transaction rollback": serialization
+// failures (CockroachDB's retry errors among them), deadlocks and statements of unknown completion.
+func isTransactionRollback(err error) bool {
+	if state := sqlState(err); state != "" {
+		return strings.HasPrefix(state, "40")
+	}
+	msg := strings.ToLower(err.Error()) // a driver that only has the message
+	for _, marker := range []string{"sqlstate 40", "deadlock detected", "could not serialize access", "restart transaction"} {
+		if strings.Contains(msg, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 // mysqlAborted: the MySQL-family errors after which InnoDB (or TiDB) has rolled back the whole transaction.
@@ -660,14 +864,14 @@ func retryableAttempt(err error, duringCommit bool, own []error) bool {
 	return false
 }
 
-// managed reports whether sqlgen ends tc's transaction (InTx).
+// managed reports whether sqlgen ends tc's level (InTx, a nested transaction).
 func (tc *TxStmtCache) managed() bool { return tc != nil && tc.scope != nil && tc.scope.managed }
 
-// pipelineFailed records a pipeline of tc's transaction that ended with err, nil when its run did not return.
-// A failed pipeline has no results, so a transaction InTx manages must not commit what it did, or what came
-// before it, on the strength of a caller that carries on. A transaction the caller began is theirs to commit.
+// pipelineFailed records a pipeline of tc's level that ended with err, nil when its run did not return. A
+// failed pipeline has no results, so a level sqlgen ends must not keep what it did, or what came before it, on
+// the strength of a caller that carries on. A transaction the caller began is theirs to commit.
 func (tc *TxStmtCache) pipelineFailed(err error) {
-	if tc == nil || tc.scope == nil || !tc.scope.managed {
+	if !tc.managed() {
 		return
 	}
 	if err == nil {
@@ -676,47 +880,7 @@ func (tc *TxStmtCache) pipelineFailed(err error) {
 	tc.scope.fail(err, false)
 }
 
-// errOutlived dooms a transaction in which a joined scope, or work that outlives its admission (Parts), was
-// still under way when the transaction's callback returned: what was left to do is refused, and what was left
+// errOutlived dooms a transaction in which a nested transaction, or work that outlives its admission (Parts),
+// was still under way when the callback around it returned: what was left to do is refused, and what was left
 // to read may say that the server already rolled the transaction back, so it must not be committed.
-var errOutlived = fmt.Errorf("sqlgen: a joined transaction scope, a multi-statement operation or the reading of a statement's rows was still under way when the transaction's callback returned: %w", sql.ErrTxDone)
-
-// runJoined runs fn as a scope that joins tc's transaction. A failure (an error or a panic) makes the whole
-// transaction rollback-only: the scope has no savepoint, so its partial writes cannot be undone on their own.
-// The transaction waits for it before it ends. whole says that fn's work is one pipeline run, which still
-// runs in full when the transaction's callback has returned meanwhile; otherwise that dooms the transaction.
-func (tc *TxStmtCache) runJoined(whole bool, fn func() error) (err error) {
-	if err := tc.admit(); err != nil {
-		return err
-	}
-	defer tc.leave() // after the failure below is recorded
-	returned := false
-	defer func() {
-		if returned {
-			return
-		}
-		r := recover()
-		if r == nil { // runtime.Goexit
-			tc.scope.fail(errors.New("sqlgen: a joined transaction scope did not return"), false)
-			return
-		}
-		cause, ok := r.(error)
-		if ok {
-			cause = fmt.Errorf("sqlgen: a joined transaction scope panicked: %w", cause)
-		} else {
-			cause = fmt.Errorf("sqlgen: a joined transaction scope panicked: %v", r)
-		}
-		tc.scope.fail(cause, false)
-		panic(r)
-	}()
-	err = fn()
-	returned = true
-	if err != nil {
-		tc.scope.fail(err, false)
-		return err
-	}
-	if !whole && tc.scope.closed() {
-		tc.scope.fail(errOutlived, false)
-	}
-	return tc.doomed() // fn swallowed what doomed the transaction
-}
+var errOutlived = fmt.Errorf("sqlgen: a nested transaction, a multi-statement operation or the reading of a statement's rows was still under way when the transaction's callback returned: %w", sql.ErrTxDone)

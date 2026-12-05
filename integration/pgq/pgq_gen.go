@@ -15,7 +15,7 @@ import (
 )
 
 // The runtime contract this file was generated for: it does not compile against another.
-const _ = rt.GeneratedCodeV3
+const _ = rt.GeneratedCodeV4
 
 const sqlDialect = rt.DialectDollar
 const sqlEngine = rt.EnginePostgres
@@ -60,7 +60,8 @@ func (q *Queries) WithPrepared(enabled bool) *Queries {
 
 // Tx returns the transaction q runs in: the one of the *Queries an InTx callback receives, or of a WithTx view.
 // Other generated packages join it with their own WithTx(tx) (and Close that view when they are done), so
-// that one InTx, which owns the retries, covers all of them. It is nil when q is not in a transaction.
+// that one InTx, which owns the retries, covers all of them. It is nil when q is not in a transaction. In a
+// nested InTx call it on that one's *Queries, so that what you run on the transaction is part of it.
 func (q *Queries) Tx() *sql.Tx {
 	if q.txCache == nil {
 		return nil
@@ -665,7 +666,7 @@ func (q *Queries) GetItem(ctx context.Context, id int64, selectCols ...GetItemCo
 		return zero, err
 	}
 	var item Item
-	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanGetItemRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanGetItemRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1023,7 +1024,7 @@ func (q *Queries) GetItemByName(ctx context.Context, name string, selectCols ...
 		return zero, err
 	}
 	var item Item
-	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanGetItemByNameRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanGetItemByNameRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -3390,7 +3391,7 @@ func (q *Queries) TrailingCount(ctx context.Context) (int64, error) {
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanTrailingCountRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanTrailingCountRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -4936,7 +4937,7 @@ func (q *Queries) CountOrgItems(ctx context.Context, orgID int64) (int64, error)
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanCountOrgItemsRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanCountOrgItemsRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -5282,7 +5283,7 @@ func (q *Queries) FwdScoreOf(ctx context.Context, id int64) (int64, error) {
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanFwdScoreOfRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanFwdScoreOfRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -5401,7 +5402,7 @@ func (q *Queries) FwdIDsByStatus(ctx context.Context, status string) (int64, err
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanFwdIDsByStatusRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanFwdIDsByStatusRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -6138,7 +6139,7 @@ func (q *Queries) FwdSrcI8(ctx context.Context, kParam string) (int64, error) {
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanFwdSrcI8Row(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanFwdSrcI8Row(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -6254,7 +6255,7 @@ func (q *Queries) FwdSrcI8N(ctx context.Context, kParam string) (*int64, error) 
 		return zero, err
 	}
 	var item *int64
-	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanFwdSrcI8NRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanFwdSrcI8NRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -6370,7 +6371,7 @@ func (q *Queries) FwdSrcS(ctx context.Context, kParam string) (string, error) {
 		return zero, err
 	}
 	var item string
-	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanFwdSrcSRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanFwdSrcSRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -6486,7 +6487,7 @@ func (q *Queries) FwdSrcTS(ctx context.Context, kParam string) (time.Time, error
 		return zero, err
 	}
 	var item time.Time
-	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanFwdSrcTSRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanFwdSrcTSRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -6602,7 +6603,7 @@ func (q *Queries) FwdSrcTSL(ctx context.Context, kParam string) (time.Time, erro
 		return zero, err
 	}
 	var item time.Time
-	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanFwdSrcTSLRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanFwdSrcTSLRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -6718,7 +6719,7 @@ func (q *Queries) FwdSrcB(ctx context.Context, kParam string) ([]byte, error) {
 		return zero, err
 	}
 	var item []byte
-	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanFwdSrcBRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanFwdSrcBRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -6834,7 +6835,7 @@ func (q *Queries) FwdSrcBo(ctx context.Context, kParam string) (bool, error) {
 		return zero, err
 	}
 	var item bool
-	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanFwdSrcBoRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanFwdSrcBoRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -6950,7 +6951,7 @@ func (q *Queries) FwdSrcF8(ctx context.Context, kParam string) (float64, error) 
 		return zero, err
 	}
 	var item float64
-	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanFwdSrcF8Row(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanFwdSrcF8Row(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -7066,7 +7067,7 @@ func (q *Queries) FwdSrcU(ctx context.Context, kParam string) (string, error) {
 		return zero, err
 	}
 	var item string
-	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanFwdSrcURow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanFwdSrcURow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -7302,7 +7303,7 @@ func (q *Queries) FwdInsertReturningID(ctx context.Context, id int64, orgID int6
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanFwdInsertReturningIDRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanFwdInsertReturningIDRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err

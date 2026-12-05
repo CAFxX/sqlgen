@@ -73,17 +73,48 @@ func (d *DB) PipelineTx(ctx context.Context, fn func(p *Pipeline) error, opts ..
 //
 // The Tx expires the moment fn returns or panics: anything started on it afterwards fails (sql.ErrTxDone).
 // Statements and Runs already in progress (of a goroutine fn did not wait for) are waited for, until ctx ends,
-// before InTx decides whether to commit. A chunked statement or Stream still under way, and a statement whose
-// rows are not all read yet (a Seq not run to its end or stopped, a single-row method that has not returned),
-// roll the transaction back instead: the server may already have ended it while sending them.
+// before InTx decides whether to commit. A nested InTx still running, a chunked statement or Stream still under
+// way, and a statement whose rows are not all read yet (a Seq not run to its end or stopped, a single-row method
+// that has not returned), abort the transaction instead (ErrTxAborted): it must not be half committed, and the
+// server may already have ended it while sending rows.
 //
-// InTx does not nest: calling d.InTx inside fn begins an independent transaction. A function that needs to
-// be part of its caller's transaction takes the *Tx.
+// Calling d.InTx inside fn begins an independent transaction. A function that needs to be part of its
+// caller's transaction takes the *Tx, and nests with tx.InTx.
 func (d *DB) InTx(ctx context.Context, fn func(tx *Tx) error, opts ...TxOption) error {
 	if fn == nil {
 		return ErrNilArgument
 	}
 	return rt.DBInTx(ctx, &d.dbCore, opts, func(t rt.Tx) error { return fn(&Tx{t}) })
+}
+
+// InTx runs fn in a nested transaction of t, a savepoint: what fn does becomes part of t when it returns nil,
+// and is undone, leaving t usable, when it returns an error or panics. The error is returned as it is. A failed
+// statement or Run leaves of a nested transaction what it leaves of the outermost one: after a failed Run, and
+// after a statement behind which the server takes nothing more (any error of PostgreSQL and CockroachDB), it can
+// only be rolled back, and is, whatever fn returns: InTx returns fn's error, or the *TxFailedError when fn
+// returns nil. Where an error only undoes its statement (a duplicate key on MySQL, MariaDB, TiDB and SQLite), fn
+// may go on. It takes no options: isolation, read-only and retries are the outermost transaction's.
+//
+// Some failures end the whole transaction: a deadlock or serialization failure, a lost connection (canceling
+// ctx while a statement runs loses it with most drivers), a savepoint statement that fails, or a statement,
+// the reading of rows or a nested transaction of fn's still under way when fn returns. InTx then returns an
+// error matching ErrTxAborted, and nothing more is sent in the transaction: return the error, and a WithTxRetry
+// of the outermost InTx runs all of it again. A transaction you began (DB.Join) must be rolled back.
+//
+// While fn runs, only the *Tx it is given (and views made inside it, from its SQL) may be used: a statement on
+// t is refused, and a Run on t makes t rollback-only. InTx cannot start while a statement, a Run or the reading
+// of rows is under way on t. The *Tx given to fn expires when fn returns, as DB.InTx's does. fn runs in the
+// caller's goroutine; ctx bounds it as it bounds the statements it is passed to.
+//
+// The SAVEPOINT is sent with fn's first statement (in the same round trip as its first Run where the driver
+// can), and a nested transaction that sends nothing costs nothing. On a transaction you began (DB.Join) and
+// after SQL (or a view's WithTx) handed out the *sql.Tx, every savepoint is released as soon as its level ends,
+// in a round trip of its own; otherwise the release travels with a later Run, or the COMMIT covers it.
+func (t *Tx) InTx(ctx context.Context, fn func(tx *Tx) error) error {
+	if fn == nil {
+		return ErrNilArgument
+	}
+	return rt.TxInTx(ctx, &t.txCore, func(inner rt.Tx) error { return fn(&Tx{inner}) })
 }
 
 // Join returns the scope of tx, a transaction you began on the handle's *sql.DB (and no other: a *sql.Tx of
@@ -105,11 +136,16 @@ func (t *Tx) Run(ctx context.Context, fn func(p *Pipeline)) error {
 	return rt.TxRun(ctx, &t.txCore, func(p *rt.Pipeline) { fn((*Pipeline)(p)) })
 }
 
-// SQL returns the underlying *sql.Tx, for what sqlgen does not cover. Statements you run on it are invisible
+// SQL returns the underlying *sql.Tx, for what sqlgen does not cover. Called while a nested transaction is open,
+// it sends that one's savepoint, so that what you run from then on is part of it: inside a nested transaction
+// call SQL rather than reuse a *sql.Tx you obtained before. A savepoint of your own ends with the nested
+// transaction it was set in; sqlgen releases no savepoint of its own that is older than one you may have set.
+// Statements you run on it are invisible
 // to the scope: their errors doom nothing, and after a doomed transaction they still reach the server (on
 // MySQL and MariaDB in autocommit), so return every error of theirs. A generated package's WithTx view of it
-// shares the scope. SQL returns the *sql.Tx even once the Tx expired: that of an InTx is then finished (its
-// methods return sql.ErrTxDone), that of Join is still yours.
+// shares the scope. SQL returns the *sql.Tx even once the Tx expired: after the outermost InTx returned it is
+// finished (its methods return sql.ErrTxDone); that of Join is still yours, and that of a nested transaction is
+// the one around it, still open.
 func (t *Tx) SQL() *sql.Tx { return rt.TxSQL(&t.txCore) }
 
 // Close releases the statements a Tx made by Join holds, and expires it. It does not end the transaction. The

@@ -2899,7 +2899,7 @@ func generate(cfg Config) ([]byte, error) {
 		dialectConst = "rt.DialectQuestion"
 	}
 	b.WriteString("// The runtime contract this file was generated for: it does not compile against another.\n")
-	b.WriteString("const _ = rt.GeneratedCodeV3\n\n")
+	b.WriteString("const _ = rt.GeneratedCodeV4\n\n")
 	fmt.Fprintf(&b, "const sqlDialect = %s\n", dialectConst)
 	fmt.Fprintf(&b, "const sqlEngine = %s\n\n", engineConst[cfg.Dialect])
 
@@ -2956,7 +2956,8 @@ func generate(cfg Config) ([]byte, error) {
 
 	b.WriteString("// Tx returns the transaction q runs in: the one of the *Queries an InTx callback receives, or of a WithTx view.\n")
 	b.WriteString("// Other generated packages join it with their own WithTx(tx) (and Close that view when they are done), so\n")
-	b.WriteString("// that one InTx, which owns the retries, covers all of them. It is nil when q is not in a transaction.\n")
+	b.WriteString("// that one InTx, which owns the retries, covers all of them. It is nil when q is not in a transaction. In a\n")
+	b.WriteString("// nested InTx call it on that one's *Queries, so that what you run on the transaction is part of it.\n")
 	b.WriteString("func (q *Queries) Tx() *sql.Tx {\n")
 	b.WriteString("\tif q.txCache == nil {\n\t\treturn nil\n\t}\n")
 	b.WriteString("\treturn q.txCache.Tx()\n")
@@ -4119,7 +4120,7 @@ func emitStatementCode(
 		b.WriteString("\t\treturn zero, err\n")
 		b.WriteString("\t}\n")
 		fmt.Fprintf(b, "\tvar item %s\n", cs.RowTypeName)
-		fmt.Fprintf(b, "\terr = q.txCache.ObserveRow(sqlEngine, sqlRow, scan%sRow(sqlRow, &item, colMask%s))\n", cs.Name, blocksArg)
+		fmt.Fprintf(b, "\terr = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scan%sRow(sqlRow, &item, colMask%s))\n", cs.Name, blocksArg)
 		b.WriteString("\t_ = ms.Release()\n")
 		b.WriteString("\tif err != nil {\n")
 		b.WriteString("\t\treturn zero, err\n")
