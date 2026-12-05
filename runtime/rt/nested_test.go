@@ -170,7 +170,7 @@ func (c *logWireConn) batch(entry string, ops []PipelineOp) error {
 		c.d.record("declined " + entry)
 		return ErrWireNotApplicable
 	}
-	err := c.d.record(entry)
+	err := c.send(entry)
 	for i := range ops {
 		if op := &ops[i]; err == nil {
 			op.RowCount = 1
@@ -192,7 +192,9 @@ func (c *logPreambleConn) ExecPipelineAfter(_ context.Context, pre *Preamble, op
 			return err
 		}
 	}
-	pre.Sent, pre.Done = true, len(pre.SQL)
+	if c.reading.Load() == 0 { // else the batch below is refused, and nothing of it was sent
+		pre.Sent, pre.Done = true, len(pre.SQL)
+	}
 	return c.batch(entry, ops)
 }
 
