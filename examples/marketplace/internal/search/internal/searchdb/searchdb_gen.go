@@ -254,8 +254,8 @@ var descHits = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Package:    "searchdb",
 	StmtVerb:   rt.VerbSelect,
 	TopOrderBy: true,
-	SortKeys:   []string{"rank", "from_price_minor", "title", "created_at", "product_public_id"},
-	Segments:   []string{"SELECT ", "\n", "FROM (\n  SELECT m.product_id, m.product_public_id, m.slug, m.title, m.category_name, m.brand_name,\n         m.image_url, m.rank, m.created_at, best.price_minor AS from_price_minor,\n         best.condition, best.offers, best.seller_public_id, pd.display_name AS seller_name\n  FROM (", ") AS m\n  CROSS JOIN LATERAL (\n    SELECT o.price_minor, o.condition, o.seller_public_id, o.seller_party_id,\n           count(*) OVER () AS offers\n    FROM (", ") AS v\n    JOIN (", ") AS o ON o.variant_id = v.variant_id\n    WHERE v.product_id = m.product_id\n    ORDER BY o.price_minor, o.listing_id\n    LIMIT 1\n  ) AS best\n  JOIN (", ") AS pd ON pd.party_id = best.seller_party_id\n) AS hits\nWHERE ", "\n", "ORDER BY ", "\nLIMIT ", ""},
+	SortKeys:   []string{"(m.rank)", "(best.price_minor)", "(m.title)", "(m.created_at)", "(m.product_public_id)"},
+	Segments:   []string{"SELECT ", "\n", "FROM (", ") AS m\nCROSS JOIN LATERAL (\n  SELECT o.price_minor, o.condition, o.seller_public_id, o.seller_party_id,\n         count(*) OVER () AS offers\n  FROM (", ") AS v\n  JOIN (", ") AS o ON o.variant_id = v.variant_id\n  WHERE v.product_id = m.product_id\n  ORDER BY o.price_minor, o.listing_id\n  LIMIT 1\n) AS best\nJOIN (", ") AS pd ON pd.party_id = best.seller_party_id\nWHERE ", "\n", "ORDER BY ", "\nLIMIT ", ""},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotSelectCols},
 		{Kind: rt.SlotColPreds},
@@ -268,8 +268,10 @@ var descHits = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 		{Kind: rt.SlotOrder},
 		{Kind: rt.SlotScalar},
 	},
-	SelectColExprs: []string{"product_id", "product_public_id", "slug", "title", "category_name", "brand_name", "image_url", "rank", "created_at", "from_price_minor", "condition", "offers", "seller_public_id", "seller_name"},
+	SelectColExprs: []string{"m.product_id", "m.product_public_id", "m.slug", "m.title", "m.category_name", "m.brand_name", "m.image_url", "m.rank", "m.created_at", "best.price_minor AS from_price_minor", "best.condition", "best.offers", "best.seller_public_id", "pd.display_name AS seller_name"},
 	OrderCols:      []string{"rank", "from_price_minor", "title", "created_at", "product_public_id"},
+	OrderSQL:       []string{"m.rank", "from_price_minor", "m.title", "m.created_at", "m.product_public_id"},
+	SeekExprs:      []string{"m.rank", "best.price_minor", "m.title", "m.created_at", "m.product_public_id"},
 	NumSubs:        4,
 })
 
@@ -312,7 +314,7 @@ func computeHitsKey(p HitsParams) (rt.VariantKey, uint64, uint64, int) {
 	var colMask uint64
 	colMask = uint64(p.SelectCols & HitsColsAll)
 	if colMask != 0 {
-		colMask |= 0x38a
+		colMask |= 0xb8a
 	}
 	if colMask == uint64(HitsColsAll) {
 		colMask = 0

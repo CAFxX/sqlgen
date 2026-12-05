@@ -17,6 +17,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/app"
@@ -27,14 +28,14 @@ import (
 // TenantResolver decides which marketplace serves a request.
 type TenantResolver func(*http.Request) (platform.TenantID, bool)
 
-// Hosts resolves the marketplace by the host name of the request.
+// Hosts resolves the marketplace by the host name of the request; the keys are in lower case.
 func Hosts(tenants map[string]platform.TenantID) TenantResolver {
 	return func(r *http.Request) (platform.TenantID, bool) {
 		host, _, err := net.SplitHostPort(r.Host)
 		if err != nil {
 			host = r.Host // no port
 		}
-		id, ok := tenants[host]
+		id, ok := tenants[strings.ToLower(host)]
 		return id, ok
 	}
 }

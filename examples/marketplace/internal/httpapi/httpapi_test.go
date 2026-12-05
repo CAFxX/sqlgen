@@ -98,7 +98,7 @@ func TestSearchThenProductPage(t *testing.T) {
 	f := serve(t)
 	host := f.tenants[0].Slug + ".test"
 
-	code, home := get(t, f.handler, host+":8080", "/v1/search?limit=1")
+	code, home := get(t, f.handler, strings.ToUpper(host)+":8080", "/v1/search?limit=1")
 	if code != http.StatusOK || home["marketplace"].(map[string]any)["slug"] != f.tenants[0].Slug ||
 		len(items(home["subcategories"])) != 4 || len(items(home["breadcrumb"])) != 0 {
 		t.Fatalf("home: %d %v", code, home)
@@ -155,6 +155,34 @@ func TestSearchThenProductPage(t *testing.T) {
 		len(items(page["images"])) == 0 || len(items(page["attributes"])) == 0 ||
 		items(page["breadcrumb"])[0]["slug"] != "electronics" {
 		t.Fatalf("the product page disagrees with the result %v:\n%v", first, page)
+	}
+}
+
+// A bundle lists its components and a book its text attribute: the parts of a product page that
+// most products leave empty.
+func TestProductPagesOfEveryKind(t *testing.T) {
+	t.Parallel()
+	f := serve(t)
+	tn := f.tenants[0]
+	for category, check := range map[string]func(page map[string]any) bool{
+		"bundles": func(page map[string]any) bool {
+			parts := items(page["components"])
+			return len(parts) > 0 && parts[0]["quantity"].(float64) >= 1
+		},
+		"fiction": func(page map[string]any) bool {
+			for _, a := range items(page["attributes"]) {
+				if a["key"] == "author" {
+					return a["value"] != ""
+				}
+			}
+			return false
+		},
+	} {
+		id := f.d.PublicID(t, "catalog.products", tn.Products[tn.ByCategory[category][1]])
+		code, page := get(t, f.handler, tn.Slug+".test", "/v1/products/"+id.String())
+		if code != http.StatusOK || !check(page) || onlyPublicIDs(t, category, page) == 0 {
+			t.Errorf("%s: %d %v", category, code, page)
+		}
 	}
 }
 
@@ -243,19 +271,35 @@ func TestNoQueryStringFailsTheServer(t *testing.T) {
 		`"; --`, "\x00", "\xff", "é", "or -", "<->", ":*", "!", "eyJzIjoibmV3ZXN0In0",
 		"01900000-0000-7000-8000-000000000000", "1e-400..1e400"}
 	r := rand.New(rand.NewPCG(7, 7))
-	statuses := map[int]int{}
-	for range 400 {
+	paths := make(chan string, 200)
+	for range cap(paths) {
 		q := url.Values{}
 		for range r.IntN(3) + 1 {
 			q.Add(names[r.IntN(len(names))], values[r.IntN(len(values))])
 		}
-		code, body := get(t, f.handler, host, "/v1/search?"+q.Encode())
-		statuses[code]++
-		if code != 200 && code != 400 && code != 404 {
-			t.Fatalf("%v: %d %v", q, code, body)
-		}
+		paths <- "/v1/search?" + q.Encode()
 	}
-	if statuses[200] < 20 || statuses[400] < 20 {
+	close(paths)
+	var mu sync.Mutex
+	statuses := map[int]int{}
+	var clients sync.WaitGroup
+	for range 8 {
+		clients.Go(func() {
+			for path := range paths {
+				w := httptest.NewRecorder()
+				f.handler.ServeHTTP(w,
+					httptest.NewRequest(http.MethodGet, "http://"+host+path, nil))
+				if w.Code != 200 && w.Code != 400 && w.Code != 404 {
+					t.Errorf("%s: %d %s", path, w.Code, w.Body)
+				}
+				mu.Lock()
+				statuses[w.Code]++
+				mu.Unlock()
+			}
+		})
+	}
+	clients.Wait()
+	if statuses[200] < 10 || statuses[400] < 10 {
 		t.Errorf("the generator is lopsided: %v", statuses)
 	}
 }

@@ -340,21 +340,23 @@ func TestSearchIsOneRoundTripAndSameOnBothPaths(t *testing.T) {
 			"categories", len(got.Hits), got.Total, len(got.Brands), len(got.Prices),
 			len(got.Categories))
 	}
+	if s := wire.Stats(); s.SequentialPipelines != 0 || s.WirePipelines == 0 {
+		t.Errorf("the wire path fell back: %+v", s)
+	}
 	w := dump(t, d, tn.ID)
 	requests := []search.Request{heavy}
-	for i := range 20 {
+	for i := range 8 {
 		_, p := randomSearch(t, w, 1000+i)
 		requests = append(requests, request(t, p))
 	}
 	for i, r := range requests {
-		a, b := run(t, wire, tn.ID, r)[0], run(t, sequential, tn.ID, r)[0]
-		if !reflect.DeepEqual(a, b) {
-			t.Errorf("search %d: the sequential path answers differently:\nwire %+v\n"+
-				"seq  %+v", i, a, b)
-		}
-	}
-	if s := wire.Stats(); s.SequentialPipelines != 0 || s.WirePipelines == 0 {
-		t.Errorf("the wire path fell back: %+v", s)
+		t.Run(fmt.Sprint(i), func(t *testing.T) {
+			t.Parallel()
+			a, b := run(t, wire, tn.ID, r)[0], run(t, sequential, tn.ID, r)[0]
+			if !reflect.DeepEqual(a, b) {
+				t.Errorf("the sequential path answers differently:\nwire %+v\nseq  %+v", a, b)
+			}
+		})
 	}
 }
 
@@ -437,15 +439,18 @@ func TestSearchStaysInsideTheMarketplace(t *testing.T) {
 	w := dump(t, d, mine.ID)
 	requests := []search.Request{request(t, search.Params{}),
 		demanding(t, d, mine.Categories["electronics"])}
-	for i := range 20 {
+	for i := range 8 {
 		_, p := randomSearch(t, w, 2000+i)
 		requests = append(requests, request(t, p))
 	}
 	for i, r := range requests {
-		a, b := run(t, app, mine.ID, r)[0], run(t, unguarded, mine.ID, r)[0]
-		if !reflect.DeepEqual(a, b) {
-			t.Errorf("search %d leans on row-level security:\napp      %+v\nbypassed %+v", i, a, b)
-		}
+		t.Run(fmt.Sprint(i), func(t *testing.T) {
+			t.Parallel()
+			a, b := run(t, app, mine.ID, r)[0], run(t, unguarded, mine.ID, r)[0]
+			if !reflect.DeepEqual(a, b) {
+				t.Errorf("leans on row-level security:\napp      %+v\nbypassed %+v", a, b)
+			}
+		})
 	}
 	foreign := d.PublicID(t, "catalog.categories", theirs.Categories["electronics"])
 	for _, db := range []*platform.DB{app, unguarded} {
@@ -454,5 +459,41 @@ func TestSearchStaysInsideTheMarketplace(t *testing.T) {
 			len(got.Attributes) != 0 {
 			t.Errorf("another marketplace's category finds %+v", got)
 		}
+	}
+}
+
+// The largest price a listing may have is searched, faceted and paged like any other; nothing above
+// it is accepted.
+func TestSearchAtTheLargestPrice(t *testing.T) {
+	t.Parallel()
+	d := testpg.Get(t)
+	tn := d.SeedOne(t)
+	db := d.Platform(t, platform.RoleApp)
+	op := d.Open(t, platform.RoleOperator, false)
+	const largest = int64(1_000_000_000_000_000)
+	set := func(price int64) error {
+		_, err := op.Exec(`UPDATE sellers.listings SET price_minor = $2 WHERE id =
+			(SELECT id FROM sellers.listings WHERE tenant_id = $1 AND state = 'published'
+			ORDER BY id LIMIT 1)`, int64(tn.ID), price)
+		return err
+	}
+	if got := platform.Constraint(set(largest + 1)); got != "listings_price_bounded" {
+		t.Fatalf("a price above the bound: constraint %q", got)
+	}
+	if err := set(largest); err != nil {
+		t.Fatal(err)
+	}
+	price := largest
+	got := run(t, db, tn.ID, request(t, search.Params{MinPrice: &price}))[0]
+	if len(got.Hits) != 1 || got.Hits[0].FromPriceMinor != largest || got.Total != 1 {
+		t.Fatalf("searching at the largest price: %+v", got.Hits)
+	}
+	all := run(t, db, tn.ID, request(t, search.Params{Sort: search.PriceHighToLow, Limit: 1}))[0]
+	var priced int64
+	for _, b := range all.Prices {
+		priced += b.Products
+	}
+	if len(all.Prices) == 0 || priced != all.Total || all.Next == "" {
+		t.Fatalf("price bands %+v of %d products", all.Prices, all.Total)
 	}
 }

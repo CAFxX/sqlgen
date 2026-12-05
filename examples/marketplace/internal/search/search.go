@@ -126,9 +126,7 @@ func (s *Pending) Results() (Results, error) {
 	if err != nil {
 		return Results{}, err
 	}
-	if res.More = res.Total > MaxCount; res.More {
-		res.Total = MaxCount
-	}
+	res.Total, res.More = capped(res.Total)
 	if len(hits) > s.request.limit {
 		hits = hits[:s.request.limit]
 		res.Next = cursorAfter(hits[len(hits)-1], s.request.sort)
@@ -142,6 +140,11 @@ func (s *Pending) Results() (Results, error) {
 		res.Hits[i] = Hit{h, colors[h.ProductID]}
 	}
 	return res, nil
+}
+
+// capped turns a count taken up to MaxCount+1 into what a page says about it.
+func capped(count int64) (total int64, more bool) {
+	return min(count, MaxCount), count > MaxCount
 }
 
 // get reads a future, unless an earlier read already failed; the first error is kept in err.

@@ -45,27 +45,30 @@ func TestVerifyEveryModuleConfig(t *testing.T) {
 	}
 }
 
+// composed lists the statements whose sqlgen.Query slots sqlgen-verify cannot fill, with why; the
+// named tests run them against the database instead (DOGFOOD.md, finding 5).
+var composed = map[string]string{
+	"GetSeller":       "composes tenants.PartyDirectory (sellers tests)",
+	"ListSellers":     "composes tenants.PartyDirectory (sellers tests)",
+	"ImportListings":  "composes catalog.SellableVariants (sellers, app tests)",
+	"PublishListings": "composes catalog.SellableVariants (sellers, app tests)",
+	"PublishBlockers": "composes catalog.SellableVariants (app tests)",
+	"ProductOffers":   "composes catalog and tenants queries into three slots (app tests)",
+	"PriceFacet":      "composes catalog queries into two of its slots (search tests)",
+	"ProductMatches":  "InCategories and WithAttributes together are two slots (search tests)",
+	"Hits":            "search owns no table, four slots (search tests)",
+	"SoldProducts":    "search owns no table, three slots (search tests)",
+	"CountProducts":   "search owns no table (search tests)",
+}
+
 // justification returns why a finding is not a defect of the example, or "" when it is one.
 func justification(f verify.Finding) string {
-	switch {
-	case strings.Contains(f.Message, "is not unique: no primary key or unique index") &&
-		strings.Contains(f.Message, "(products.id)"):
-		return "sqlgen-verify wants a unique index on the last sort column alone, but every " +
-			"tenant-owned key is (tenant_id, id) and the " +
-			"statement filters tenant_id = $1, which makes id unique within the result; " +
-			"DOGFOOD.md, finding 4"
-	case strings.Contains(f.Message, "does not prepare with any query of this configuration in "+
-		"its sqlgen.Query slots"):
-		return "the statement composes other modules' public queries (tenants.PartyDirectory, " +
-			"catalog.SellableVariants, ...), which are not in this configuration; the sellers, " +
-			"search and app tests run it against the database; DOGFOOD.md, finding 5"
-	case f.Statement == "Hits" || f.Statement == "SoldProducts" || f.Statement == "CountProducts":
-		if strings.HasPrefix(f.Message, "not verified: no other statement of this configuration") {
-			return "search owns no table: every relation of its statements is another module's " +
-				"query, so none can be prepared from this configuration alone; the oracle tests " +
-				"of the search package run every variant against the database; DOGFOOD.md, " +
-				"finding 5"
-		}
+	unfilled := strings.HasPrefix(f.Message, "does not prepare with any query of this "+
+		"configuration in its sqlgen.Query slots") ||
+		strings.HasPrefix(f.Message, "not verified: no other statement of this configuration "+
+			"has a query")
+	if unfilled && f.Severity == verify.Warning {
+		return composed[f.Statement]
 	}
 	return ""
 }

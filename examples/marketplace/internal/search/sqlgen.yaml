@@ -9,33 +9,28 @@ extra_imports:
 
 statements:
   # One page of matching products that somebody sells: each with its cheapest offer among those
-  # composed in (:offers, which carries the price filter). The page is cut from a derived table, so
-  # the seek compares output names.
+  # composed in (:offers, which carries the price filter).
   - name: Hits
     kind: many
     result_type: Hit
     args: struct
     sql: |
-      SELECT product_id:int64, product_public_id:platform.PublicID, slug:string, title:string,
-             category_name:string, brand_name:*string, image_url:*string, rank:float64,
-             created_at:time.Time, from_price_minor:int64, condition:string, offers:int64,
-             seller_public_id:platform.PublicID, seller_name:string
-      FROM (
-        SELECT m.product_id, m.product_public_id, m.slug, m.title, m.category_name, m.brand_name,
-               m.image_url, m.rank, m.created_at, best.price_minor AS from_price_minor,
-               best.condition, best.offers, best.seller_public_id, pd.display_name AS seller_name
-        FROM (:products:sqlgen.Query) AS m
-        CROSS JOIN LATERAL (
-          SELECT o.price_minor, o.condition, o.seller_public_id, o.seller_party_id,
-                 count(*) OVER () AS offers
-          FROM (:variants:sqlgen.Query) AS v
-          JOIN (:offers:sqlgen.Query) AS o ON o.variant_id = v.variant_id
-          WHERE v.product_id = m.product_id
-          ORDER BY o.price_minor, o.listing_id
-          LIMIT 1
-        ) AS best
-        JOIN (:parties:sqlgen.Query) AS pd ON pd.party_id = best.seller_party_id
-      ) AS hits
+      SELECT m.product_id:int64, m.product_public_id:platform.PublicID, m.slug:string,
+             m.title:string, m.category_name:string, m.brand_name:*string, m.image_url:*string,
+             m.rank:float64, m.created_at:time.Time, best.price_minor AS from_price_minor:int64,
+             best.condition:string, best.offers:int64,
+             best.seller_public_id:platform.PublicID, pd.display_name AS seller_name:string
+      FROM (:products:sqlgen.Query) AS m
+      CROSS JOIN LATERAL (
+        SELECT o.price_minor, o.condition, o.seller_public_id, o.seller_party_id,
+               count(*) OVER () AS offers
+        FROM (:variants:sqlgen.Query) AS v
+        JOIN (:offers:sqlgen.Query) AS o ON o.variant_id = v.variant_id
+        WHERE v.product_id = m.product_id
+        ORDER BY o.price_minor, o.listing_id
+        LIMIT 1
+      ) AS best
+      JOIN (:parties:sqlgen.Query) AS pd ON pd.party_id = best.seller_party_id
       WHERE :after:sqlgen.Seek
       ORDER BY :sort:sqlgen.Order(rank, from_price_minor, title, created_at, product_public_id)
       LIMIT :limit:int64

@@ -35,9 +35,6 @@ type AttributeFilter struct {
 	lo, hi  *float64
 }
 
-// Key is the key of the attribute the filter is about.
-func (f AttributeFilter) Key() string { return f.key }
-
 func filterError(key, format string, args ...any) error {
 	return fmt.Errorf("%w on %q: %s", ErrBadFilter, key, fmt.Sprintf(format, args...))
 }
