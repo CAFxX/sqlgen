@@ -156,8 +156,7 @@ func (c *StmtCache) replaceStale(tc *TxStmtCache, key VariantKey, ms *ManagedStm
 }
 
 // forgetFailed forgets the transaction's handle of ms after a statement of a nested transaction failed on it:
-// the handle may have failed to be prepared, which database/sql remembers, and the transaction goes on behind
-// the rollback to the savepoint.
+// the handle may have failed to be prepared, which database/sql remembers, and the transaction may go on.
 func (tc *TxStmtCache) forgetFailed(ms *ManagedStmt) {
 	if tc.scope.up != nil {
 		tc.forget(ms)

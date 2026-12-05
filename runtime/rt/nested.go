@@ -6,13 +6,16 @@ package rt
 //   - SAVEPOINT is sent lazily, ahead of the first statement of the level (in the same round trip as a pipeline
 //     run, where the driver can: Preamble), so a level that sends nothing costs nothing;
 //   - a level whose work stands is not released at once: the RELEASE it owes travels with a later pipeline run,
-//     is sent when too many are owed, or is covered by the COMMIT. It is sent at once when the *sql.Tx is out of
-//     sqlgen's hands, so that savepoints of the caller's own never find sqlgen's among them;
-//   - a level whose work is undone is rolled back to its savepoint at once, and the one around it goes on.
+//     is sent when too many are owed, or is covered by the COMMIT;
+//   - a level whose work is undone is rolled back to its savepoint at once, and the one around it goes on;
+//   - once the *sql.Tx is out of sqlgen's hands (handOut), whose holder may set savepoints of its own, what is
+//     owed by then is never released, and a savepoint that ends later is released as it ends: releasing one
+//     destroys every later one.
 //
-// Some failures leave nothing to roll back to (endsTransaction): then nothing more is sent, since on MySQL,
-// MariaDB, TiDB and SQLite a later statement would run outside the transaction. The same holds when a savepoint
-// statement itself fails.
+// A failed statement does to a nested level what it does to the transaction itself (damageOf). Some failures
+// leave nothing to roll back to: then nothing more is sent, since on MySQL, MariaDB, TiDB and SQLite a later
+// statement would run outside the transaction. The same holds when a savepoint statement fails, or its driver
+// panics, and when work of a nested level is left running behind it.
 
 import (
 	"context"
@@ -20,7 +23,6 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 )
@@ -34,9 +36,11 @@ const (
 )
 
 var (
-	errNestedOpen = InvalidArgument("a nested transaction is open in this one: until it ends, use the *runtime.Tx (or the *Queries) its InTx gave, and a view made inside it")
-	errLevelBusy  = InvalidArgument("a nested transaction cannot start while a statement, a pipeline run or the reading of rows is under way in the transaction around it: it would become part of the nested one")
-	errNoReturn   = errors.New("sqlgen: a nested transaction did not return: it panicked, or its goroutine exited")
+	errNestedOpen     = InvalidArgument("a nested transaction is open in this one: until it ends, use the *runtime.Tx (or the *Queries) its InTx gave, and a view made inside it")
+	errLevelBusy      = InvalidArgument("a nested transaction cannot start while a statement, a pipeline run or the reading of rows is under way in the transaction around it: it would become part of the nested one")
+	errNoReturn       = errors.New("sqlgen: a nested transaction did not return: it panicked, or its goroutine exited")
+	errDriverPanicked = errors.New("the driver panicked")
+	errAroundEnded    = fmt.Errorf("sqlgen: the transaction around a nested one ended while that one was running, so its work could not be settled: %w", errTxExpired)
 )
 
 // nest runs fn in a nested transaction of tc's level, whose work stands, as part of that level, when fn returns
@@ -161,14 +165,15 @@ func (tc *TxStmtCache) closeNested(ctx context.Context, child *nestedLevel, whol
 	unfinished := level.close(ctx)
 	child.tc.expired.Store(true)
 	// With work still under way nothing can be undone on its own: what is left of it might run behind the
-	// ROLLBACK TO SAVEPOINT, and rows that are not read yet may say the whole transaction is gone.
+	// ROLLBACK TO SAVEPOINT, and rows that are not read yet may say the whole transaction is gone. Whoever ends
+	// the transaction, which may be the caller's own, must roll all of it back.
 	sound := true
 	if unfinished != nil {
-		root.fail(unfinished, false)
+		root.fail(unfinished, true)
 		sound = false
 	}
 	if level.outlived.Load() {
-		root.fail(errOutlived, false)
+		root.fail(errOutlived, true)
 		sound = false
 	}
 	cause := err
@@ -183,31 +188,26 @@ func (tc *TxStmtCache) closeNested(ctx context.Context, child *nestedLevel, whol
 		}
 	}
 	// A whole level is admitted into the one around it until here; any other asks to be.
-	if whole || up.hold() {
-		if sound {
+	held := whole || up.hold()
+	func() {
+		defer tc.detach(child, whole, held) // also when the driver panics: nothing of the level stays held
+		switch {
+		case !held: // the level around it ended meanwhile
+			if cause == nil {
+				cause = errTxExpired
+			}
+			if level.sp.set.Load() {
+				root.fail(errAroundEnded, true)
+			}
+		case sound:
 			if serr := level.settle(ctx, tc.tx, cause == nil); cause == nil {
 				cause = serr
 			}
 		}
-		if !whole {
-			up.leave(tc.tx)
-		}
-	} else if cause == nil {
-		cause = errTxExpired // the level around it ended meanwhile
-	}
-	up.point().inner.Store(nil)
-	up.gate.state.And(^gateNested)
-	if whole {
-		if cause != nil && up.closed() {
+		if whole && cause != nil && up.closed() {
 			up.fail(cause, false) // the callback of up returned before it could know
 		}
-		up.leave(tc.tx)
-	} else {
-		Parts{up}.End()
-	}
-	if child.retained {
-		releaseScope(tc.tx, root)
-	}
+	}()
 	if f := root.failure.Load(); f != nil && f.Aborted {
 		return abortedBy(f, err)
 	}
@@ -215,6 +215,25 @@ func (tc *TxStmtCache) closeNested(ctx context.Context, child *nestedLevel, whol
 		return err
 	}
 	return cause
+}
+
+// detach lets go of child, the ended nested transaction of tc's level: the level around it, which held says is
+// admitted to, is current again.
+func (tc *TxStmtCache) detach(child *nestedLevel, whole, held bool) {
+	up, root := tc.scope, tc.scope.root()
+	if held && !whole {
+		up.leave(tc.tx)
+	}
+	up.point().inner.Store(nil)
+	up.gate.state.And(^gateNested)
+	if whole {
+		up.leave(tc.tx)
+	} else {
+		Parts{up}.End()
+	}
+	if child.retained {
+		releaseScope(tc.tx, root)
+	}
 }
 
 // abortedBy is what the InTx of a nested transaction returns once the whole transaction is aborted: an error
@@ -245,35 +264,35 @@ func (s *txScope) settle(ctx context.Context, tx *sql.Tx, keep bool) error {
 	if f := root.failure.Load(); f != nil && f.Aborted {
 		return nil // nothing more may be sent
 	}
+	var refused, had error // why a level to be kept is undone; what a failing statement of the undoing follows
 	if keep && s.failed() == nil {
 		up.owe(own.name, 1+own.owedN)
 		if !root.exposed.Load() {
 			return nil
 		}
-		err := up.releaseOwed(ctx, tx)
-		if err == nil {
+		if refused = up.releaseOwed(ctx, tx); refused == nil {
 			return nil
 		}
 		// a statement of the caller's own failed in the level, which sqlgen cannot see: undo it instead
-		if rerr := control(ctx, tx, "ROLLBACK TO SAVEPOINT "+own.name); rerr != nil {
-			root.lose("ROLLBACK TO SAVEPOINT", rerr, err)
-			return nil
-		}
-		return fmt.Errorf("sqlgen: the savepoint of a nested transaction could not be released, so its work was rolled back: %w", err)
-	}
-	var had error
-	if f := s.failure.Load(); f != nil {
+		had = refused
+	} else if f := s.failure.Load(); f != nil {
 		had = f.Cause
 	}
-	if err := control(ctx, tx, "ROLLBACK TO SAVEPOINT "+own.name); err != nil {
+	if err := root.control(ctx, tx, "ROLLBACK TO SAVEPOINT "+own.name); err != nil {
 		root.lose("ROLLBACK TO SAVEPOINT", err, had)
 		return nil
 	}
-	up.owe(own.name, 1) // it still exists; those it owed went with the rollback
+	if refused == nil { // else it is owed already
+		up.owe(own.name, 1) // it still exists; those it owed went with the rollback
+	}
 	if root.exposed.Load() {
 		if err := up.releaseOwed(ctx, tx); err != nil {
 			root.lose("RELEASE SAVEPOINT", err, had)
+			return nil
 		}
+	}
+	if refused != nil {
+		return fmt.Errorf("sqlgen: the savepoint of a nested transaction could not be released, so its work was rolled back: %w", refused)
 	}
 	return nil
 }
@@ -291,11 +310,25 @@ func (r *txScope) lose(what string, err, prior error) {
 	r.fail(cause, true)
 }
 
-// control runs a savepoint statement that must reach the server although ctx may have ended.
-func control(ctx context.Context, tx *sql.Tx, stmt string) error {
+// control runs a savepoint statement of the transaction of the root level r that must reach the server although
+// ctx may have ended.
+func (r *txScope) control(ctx context.Context, tx *sql.Tx, stmt string) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), probeTimeout)
 	defer cancel()
-	_, err := tx.ExecContext(ctx, stmt)
+	return r.send(ctx, tx, stmt)
+}
+
+// send runs stmt, a savepoint statement of the transaction of the root level r. A driver that panics leaves
+// unknown what reached the server: the transaction is lost.
+func (r *txScope) send(ctx context.Context, tx *sql.Tx, stmt string) (err error) {
+	returned := false
+	defer func() {
+		if !returned {
+			r.lose(stmt, errDriverPanicked, nil)
+		}
+	}()
+	_, err = tx.ExecContext(ctx, stmt)
+	returned = true
 	return err
 }
 
@@ -308,13 +341,11 @@ func (s *txScope) owe(name string, n int) {
 	sp.owedN += n
 }
 
-// releaseOwed releases what s owes. s is the innermost level with a savepoint: releasing destroys every later one.
+// releaseOwed releases what s owes, which must be something. s is the innermost level with a savepoint:
+// releasing destroys every later one.
 func (s *txScope) releaseOwed(ctx context.Context, tx *sql.Tx) error {
 	sp := s.point()
-	if sp.owed == "" {
-		return nil
-	}
-	if err := control(ctx, tx, "RELEASE SAVEPOINT "+sp.owed); err != nil {
+	if err := s.root().control(ctx, tx, "RELEASE SAVEPOINT "+sp.owed); err != nil {
 		return err
 	}
 	sp.owed, sp.owedN = "", 0
@@ -341,11 +372,7 @@ func (tc *TxStmtCache) materialize(ctx context.Context) error {
 	tree := tc.scope.root().tree.Load()
 	tree.mu.Lock()
 	defer tree.mu.Unlock()
-	err := tc.scope.establish(ctx, tc.tx)
-	if err != nil && errors.Is(err, ctx.Err()) {
-		tc.scope.fail(err, false) // like any canceled statement, it dooms the level it was issued in
-	}
-	return err
+	return tc.scope.establish(ctx, tc.tx)
 }
 
 // establish is materialize with the lock of the transaction's savepoints held.
@@ -369,7 +396,7 @@ func (s *txScope) establish(ctx context.Context, tx *sql.Tx) error {
 			return root.failure.Load()
 		}
 	}
-	if _, err := tx.ExecContext(ctx, "SAVEPOINT "+s.nameSavepoint()); err != nil {
+	if err := root.send(ctx, tx, "SAVEPOINT "+s.nameSavepoint()); err != nil {
 		root.lose("SAVEPOINT", err, nil)
 		return root.failure.Load()
 	}
@@ -377,13 +404,35 @@ func (s *txScope) establish(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
-// expose records that the *sql.Tx is handed out. What its holder runs on it now is, as far as the server is
-// concerned, part of the innermost nested transaction open: that one's savepoint is sent, so that this holds
-// from the first statement, and what it owes is released. A failure dooms the transaction: there is nothing to
-// return it to.
+// handOut records that the *sql.Tx of the transaction of the root level r is out of sqlgen's hands. Its holder
+// may set savepoints of its own, which releasing an older one of sqlgen's would destroy: what is owed by now is
+// never released (the COMMIT covers it), and a savepoint that ends later is released as it ends. Nothing is
+// sent: the connection may be busy with rows.
+func (r *txScope) handOut() {
+	r.exposed.Store(true) // before the look at the tree: a level that ends from now on releases its savepoint
+	tree := r.tree.Load()
+	if tree == nil {
+		return
+	}
+	tree.mu.Lock()
+	defer tree.mu.Unlock()
+	for sp := &tree.root; ; {
+		sp.owed, sp.owedN = "", 0
+		inner := sp.inner.Load()
+		if inner == nil {
+			return
+		}
+		sp = inner.sp
+	}
+}
+
+// expose is handOut for the *sql.Tx that tc's holder asks for. What it runs on it now is, as far as the server
+// is concerned, part of the innermost nested transaction open: that one's savepoint is sent, so that this holds
+// from the first statement. (A level whose rows are being read has sent it.) A failure dooms the transaction:
+// there is nothing to return it to.
 func (tc *TxStmtCache) expose() {
 	root := tc.scope.root()
-	root.exposed.Store(true)
+	root.handOut()
 	tree := root.tree.Load()
 	if tree == nil || tc.isExpired() {
 		return
@@ -402,11 +451,7 @@ func (tc *TxStmtCache) expose() {
 	if root.failure.Load() != nil || level.up != nil && level.up.failed() != nil {
 		return
 	}
-	if level.establish(ctx, tc.tx) == nil && root.failure.Load() == nil {
-		if err := level.releaseOwed(ctx, tc.tx); err != nil {
-			root.lose("RELEASE SAVEPOINT", err, nil)
-		}
-	}
+	_ = level.establish(ctx, tc.tx) // a failure is recorded, and ctx is not the caller's
 }
 
 // innermost returns the level current in the transaction of the root level s: the one a view of its *sql.Tx,
@@ -518,38 +563,4 @@ func (p *Preamble) finish(s *txScope, err error) {
 		}
 		root.lose("a savepoint statement sent with a pipeline", err, nil)
 	}
-}
-
-// endsTransaction reports whether err, of a statement of a nested transaction on tx, leaves nothing but a
-// rollback of the whole transaction: the server rolled all of it back or lost it, or rolling back to the
-// savepoint would not undo the conflict (PostgreSQL and YugabyteDB would let the transaction commit behind a
-// serialization failure, and the same statement would fail again).
-func endsTransaction(tx *sql.Tx, engine Engine, err error) bool {
-	if isConnectionError(err) {
-		return true
-	}
-	switch engine {
-	case EngineSQLite:
-		return sqliteRolledBack(tx)
-	case EngineMySQL, EngineMariaDB:
-		return mysqlAborted(tx, mysqlErrorNumber(err))
-	case EnginePostgres, EngineCockroachDB:
-		return isTransactionRollback(err)
-	}
-	return isTransactionRollback(err) || mysqlAborted(tx, mysqlErrorNumber(err)) // a descriptor without an engine
-}
-
-// isTransactionRollback reports whether err is of PostgreSQL's class 40, "transaction rollback": serialization
-// failures (CockroachDB's retry errors among them), deadlocks and statements of unknown completion.
-func isTransactionRollback(err error) bool {
-	if state := sqlState(err); state != "" {
-		return strings.HasPrefix(state, "40")
-	}
-	msg := strings.ToLower(err.Error()) // a driver that only has the message
-	for _, marker := range []string{"sqlstate 40", "deadlock detected", "could not serialize access", "restart transaction"} {
-		if strings.Contains(msg, marker) {
-			return true
-		}
-	}
-	return false
 }

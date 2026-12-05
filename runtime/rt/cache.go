@@ -155,7 +155,7 @@ func NewTxStmtCache(tx *sql.Tx) *TxStmtCache {
 		panic("sqlgen: WithTx of a nil *sql.Tx (Tx() is nil on a *Queries that is not in a transaction)")
 	}
 	tc := registerTxStmtCache(tx)
-	tc.scope.root().exposed.Store(true) // whoever passed tx has it
+	tc.scope.root().handOut() // whoever passed tx has it
 	return tc
 }
 

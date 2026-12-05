@@ -87,15 +87,18 @@ func (d *DB) InTx(ctx context.Context, fn func(tx *Tx) error, opts ...TxOption) 
 }
 
 // InTx runs fn in a nested transaction of t, a savepoint: what fn does becomes part of t when it returns nil,
-// and is undone, leaving t usable, when it returns an error or panics. The error is returned as it is. A nested
-// transaction in which something failed (a statement the server refused, a Run) can only be rolled back, and is,
-// whatever fn returns: InTx returns fn's error, or the *TxFailedError when fn returns nil. It takes no options:
-// isolation, read-only and retries are the outermost transaction's.
+// and is undone, leaving t usable, when it returns an error or panics. The error is returned as it is. A failed
+// statement or Run leaves of a nested transaction what it leaves of the outermost one: after a failed Run, and
+// after a statement behind which the server takes nothing more (any error of PostgreSQL and CockroachDB), it can
+// only be rolled back, and is, whatever fn returns: InTx returns fn's error, or the *TxFailedError when fn
+// returns nil. Where an error only undoes its statement (a duplicate key on MySQL, MariaDB, TiDB and SQLite), fn
+// may go on. It takes no options: isolation, read-only and retries are the outermost transaction's.
 //
 // Some failures end the whole transaction: a deadlock or serialization failure, a lost connection (canceling
-// ctx while a statement runs loses it with most drivers), or a savepoint statement that fails. InTx then
-// returns an error matching ErrTxAborted, and nothing more is sent in the transaction: return the error, and a
-// WithTxRetry of the outermost InTx runs all of it again.
+// ctx while a statement runs loses it with most drivers), a savepoint statement that fails, or a statement,
+// the reading of rows or a nested transaction of fn's still under way when fn returns. InTx then returns an
+// error matching ErrTxAborted, and nothing more is sent in the transaction: return the error, and a WithTxRetry
+// of the outermost InTx runs all of it again. A transaction you began (DB.Join) must be rolled back.
 //
 // While fn runs, only the *Tx it is given (and views made inside it, from its SQL) may be used: a statement on
 // t is refused, and a Run on t makes t rollback-only. InTx cannot start while a statement, a Run or the reading
@@ -104,8 +107,8 @@ func (d *DB) InTx(ctx context.Context, fn func(tx *Tx) error, opts ...TxOption) 
 //
 // The SAVEPOINT is sent with fn's first statement (in the same round trip as its first Run where the driver
 // can), and a nested transaction that sends nothing costs nothing. On a transaction you began (DB.Join) and
-// after SQL was called, the savepoint is released as soon as it ends, in a round trip of its own; otherwise the
-// release travels with a later Run, or the COMMIT covers it.
+// after SQL (or a view's WithTx) handed out the *sql.Tx, every savepoint is released as soon as its level ends,
+// in a round trip of its own; otherwise the release travels with a later Run, or the COMMIT covers it.
 func (t *Tx) InTx(ctx context.Context, fn func(tx *Tx) error) error {
 	if fn == nil {
 		return ErrNilArgument
@@ -134,7 +137,9 @@ func (t *Tx) Run(ctx context.Context, fn func(p *Pipeline)) error {
 
 // SQL returns the underlying *sql.Tx, for what sqlgen does not cover. Called while a nested transaction is open,
 // it sends that one's savepoint, so that what you run from then on is part of it: inside a nested transaction
-// call SQL rather than reuse a *sql.Tx you obtained before. Statements you run on it are invisible
+// call SQL rather than reuse a *sql.Tx you obtained before. A savepoint of your own ends with the nested
+// transaction it was set in; sqlgen releases no savepoint of its own that is older than one you may have set.
+// Statements you run on it are invisible
 // to the scope: their errors doom nothing, and after a doomed transaction they still reach the server (on
 // MySQL and MariaDB in autocommit), so return every error of theirs. A generated package's WithTx view of it
 // shares the scope. SQL returns the *sql.Tx even once the Tx expired: after the outermost InTx returned it is

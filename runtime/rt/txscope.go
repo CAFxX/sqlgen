@@ -28,9 +28,11 @@ var (
 	// ErrTxRollbackOnly is matched (errors.Is) by every *TxFailedError: the transaction can only be rolled
 	// back. sqlgen sends nothing more in it and does not commit it.
 	ErrTxRollbackOnly = errors.New("sqlgen: the transaction can only be rolled back")
-	// ErrTxAborted is matched (errors.Is) by the *TxFailedError of a transaction the database aborted: an error
-	// after which the server has rolled it back (MySQL deadlock) or refuses to go on (any PostgreSQL error).
-	ErrTxAborted = errors.New("sqlgen: the database aborted the transaction")
+	// ErrTxAborted is matched (errors.Is) by the *TxFailedError of an aborted transaction, of which nothing but a
+	// rollback of the whole is left: the database rolled it back (MySQL deadlock) or refuses to go on (any
+	// PostgreSQL error), its connection is lost, or sqlgen can no longer tell what it holds (a savepoint
+	// statement failed, work of a nested transaction was left running).
+	ErrTxAborted = errors.New("sqlgen: the transaction is aborted")
 )
 
 // TxFailedError is the error of a transaction, or of a nested transaction, that can only be rolled back: every
@@ -38,8 +40,8 @@ var (
 // unwraps to the first cause, so errors.Is and errors.As reach it.
 type TxFailedError struct {
 	Cause error // the first error that doomed it
-	// Aborted: the database aborted the whole transaction (or its connection is lost). False: something in it
-	// failed; in a nested transaction that undoes the nested one only, and the one around it goes on.
+	// Aborted: the whole transaction is aborted (ErrTxAborted). False: something in it failed; in a nested
+	// transaction that undoes the nested one only, and the one around it goes on.
 	Aborted bool
 	nested  bool
 }
@@ -50,7 +52,7 @@ func (e *TxFailedError) Error() string {
 		what = "nested transaction"
 	}
 	if e.Aborted {
-		why = "the database aborted it"
+		why = "it is aborted"
 	}
 	return "sqlgen: the " + what + " can only be rolled back, " + why + ": " + e.Cause.Error()
 }
@@ -58,7 +60,7 @@ func (e *TxFailedError) Error() string {
 // Unwrap returns the first cause.
 func (e *TxFailedError) Unwrap() error { return e.Cause }
 
-// Is matches ErrTxRollbackOnly, and ErrTxAborted when the database aborted the transaction.
+// Is matches ErrTxRollbackOnly, and ErrTxAborted when the whole transaction is aborted.
 func (e *TxFailedError) Is(target error) bool {
 	return target == ErrTxRollbackOnly || (e.Aborted && target == ErrTxAborted)
 }
@@ -434,16 +436,17 @@ func (tc *TxStmtCache) doomed() error {
 	return nil
 }
 
-// fail makes level s rollback-only, unless it is already. aborted: the database aborted the transaction (said
-// of the root level only).
+// fail makes level s rollback-only, unless it is already. aborted: the whole transaction is (said of the root
+// level only).
 func (s *txScope) fail(cause error, aborted bool) {
 	s.failure.CompareAndSwap(nil, &TxFailedError{Cause: cause, Aborted: aborted, nested: s.up != nil})
 }
 
 // Observe records err, the outcome of a statement of engine run in tc's transaction, and returns it. When the
-// error means that the server aborted the transaction, tc's scope refuses all further statements; in a nested
-// transaction every other failure of a statement dooms that one. Generated code calls it where an error
-// surfaces after the statement was sent (reading rows); tc may be nil.
+// error means that the transaction takes nothing more (damageOf), tc's scope refuses all further statements:
+// the whole transaction, or the nested one alone where a rollback to its savepoint brings the transaction
+// back. Generated code calls it where an error surfaces after the statement was sent (reading rows); tc may be
+// nil.
 func (tc *TxStmtCache) Observe(engine Engine, err error) error {
 	if err != nil && tc != nil && tc.scope != nil {
 		tc.scope.observe(tc.tx, engine, err)
@@ -463,12 +466,10 @@ func (s *txScope) observe(tx *sql.Tx, engine Engine, err error) {
 			return
 		}
 		// SQLite rolls the whole transaction back when it interrupts a write, and the driver reports the
-		// context's error: only SQLite can say. (The server drivers close the connection or keep the failed
+		// context's error: only SQLite can say. (The server drivers close the connection or keep the
 		// transaction open, so a later statement cannot run outside it.)
 		if engine == EngineSQLite && r.failure.Load() == nil && sqliteRolledBack(tx) {
 			r.fail(err, true)
-		} else if s != r {
-			s.fail(err, false) // how far the statement got is unknown
 		}
 		return
 	}
@@ -478,14 +479,10 @@ func (s *txScope) observe(tx *sql.Tx, engine Engine, err error) {
 	if offTx || r.failure.Load() != nil {
 		return
 	}
-	switch {
-	case s == r:
-		if serverAbortedTx(tx, engine, err) {
-			r.fail(err, true)
-		}
-	case endsTransaction(tx, engine, err):
+	switch d := damageOf(tx, engine, err); {
+	case d == transactionAborted, d == levelAborted && s == r:
 		r.fail(err, true)
-	default:
+	case d == levelAborted:
 		s.fail(err, false)
 	}
 }
@@ -612,35 +609,81 @@ func isContextError(err error) bool {
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
+// isConnectionError reports whether err means that the connection it was returned by is gone.
 func isConnectionError(err error) bool {
 	if errors.Is(err, driver.ErrBadConn) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return true
 	}
 	var netErr net.Error
-	return errors.As(err, &netErr)
+	if errors.As(err, &netErr) {
+		return true
+	}
+	// Drivers the runtime does not import, whose errors for this carry nothing but their exact text:
+	// go-sql-driver/mysql's ErrInvalidConn and pgx's pgconn.ErrConnClosed.
+	return walkErrors(err, func(e error) bool {
+		return e.Error() == "invalid connection" || e.Error() == "conn closed"
+	})
 }
 
-// serverAbortedTx reports whether err means that the transaction tx is gone: rolled back by the server (so
-// that later statements would run on their own), refusing further statements, or lost with its connection.
-// Errors that only undo their statement report false.
-func serverAbortedTx(tx *sql.Tx, engine Engine, err error) bool {
+// damage is what a failed statement leaves of the transaction it ran in, whatever the level.
+type damage uint8
+
+const (
+	statementUndone    damage = iota // the statement alone is gone: the level it ran in goes on
+	levelAborted                     // the server takes nothing more until the transaction, or a savepoint, is rolled back
+	transactionAborted               // nothing but a rollback of the whole transaction is left
+)
+
+// damageOf classifies err, a database's error of a statement of engine run on tx. The whole transaction is gone
+// when the server rolled all of it back (so that later statements would run on their own) or lost it, or when
+// rolling back to a savepoint would not do: PostgreSQL and YugabyteDB would let the transaction commit behind a
+// serialization failure, and the same statement would fail again; CockroachDB cannot always return to a
+// savepoint behind a canceled statement (query_canceled: a statement or transaction timeout, CANCEL QUERY).
+func damageOf(tx *sql.Tx, engine Engine, err error) damage {
 	if isConnectionError(err) {
-		return true
+		return transactionAborted
 	}
 	switch engine {
 	case EngineSQLite:
-		return sqliteRolledBack(tx)
+		return abortedIf(sqliteRolledBack(tx))
 	case EngineMySQL, EngineMariaDB:
-		return mysqlAborted(tx, mysqlErrorNumber(err))
+		return abortedIf(mysqlAborted(tx, mysqlErrorNumber(err)))
 	}
-	// PostgreSQL and CockroachDB: every error the server raises aborts the transaction block.
-	if sqlState(err) != "" {
-		return true
+	state := sqlState(err)
+	switch {
+	case isTransactionRollback(err), engine == EngineCockroachDB && state == "57014":
+		return transactionAborted
+	case state != "": // PostgreSQL and CockroachDB: every error the server raises aborts the transaction block
+		return levelAborted
+	case engine == EnginePostgres || engine == EngineCockroachDB:
+		if IsRetryableTxError(err, false) { // a driver that only has the message
+			return levelAborted
+		}
+		return statementUndone
 	}
-	if engine == EnginePostgres || engine == EngineCockroachDB {
-		return IsRetryableTxError(err, false) // a driver that only has the message
+	return abortedIf(mysqlAborted(tx, mysqlErrorNumber(err))) // a descriptor without an engine
+}
+
+func abortedIf(gone bool) damage {
+	if gone {
+		return transactionAborted
 	}
-	return mysqlAborted(tx, mysqlErrorNumber(err)) // a descriptor without an engine
+	return statementUndone
+}
+
+// isTransactionRollback reports whether err is of PostgreSQL's class 40, "transaction rollback": serialization
+// failures (CockroachDB's retry errors among them), deadlocks and statements of unknown completion.
+func isTransactionRollback(err error) bool {
+	if state := sqlState(err); state != "" {
+		return strings.HasPrefix(state, "40")
+	}
+	msg := strings.ToLower(err.Error()) // a driver that only has the message
+	for _, marker := range []string{"sqlstate 40", "deadlock detected", "could not serialize access", "restart transaction"} {
+		if strings.Contains(msg, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 // mysqlAborted: the MySQL-family errors after which InnoDB (or TiDB) has rolled back the whole transaction.

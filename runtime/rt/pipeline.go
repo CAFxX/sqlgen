@@ -2190,8 +2190,14 @@ func (p *Pipeline) sendInTx(payload *pipelineCtxPayload) error {
 	}
 	payload.pre = pre
 	err := func() (err error) {
-		defer func() { pre.finish(level, err) }() // also when the driver panics: the transaction stays usable
-		return send()
+		returned := false
+		defer func() { // also when the driver panics, which leaves unknown what of the batch reached the server
+			pre.Sent = pre.Sent || !returned
+			pre.finish(level, err)
+		}()
+		err = send()
+		returned = true
+		return err
 	}()
 	if !pre.refused {
 		return err

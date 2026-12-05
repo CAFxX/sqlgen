@@ -14,8 +14,9 @@ import (
 )
 
 // A random program of writes, reads, runs, raw statements, savepoints of the caller's own and nested
-// transactions that succeed, fail, panic or swallow a failure, in each kind of transaction: what the database
-// holds afterwards, and what every read inside saw, is what a model with a copy of the data per level says.
+// transactions that succeed, fail, panic or swallow a failure, going on behind statements that fail or are
+// canceled, in each kind of transaction: what the database holds afterwards, and what every read inside saw, is
+// what a model with a copy of the data per level says.
 
 type stepKind int
 
@@ -27,6 +28,7 @@ const (
 	stepNested                    // a nested transaction
 	stepBatch                     // a nested transaction of one pipeline
 	stepSavepoint                 // a savepoint of the caller's own around some steps
+	stepCanceled                  // one statement under a context that has ended
 	stepKinds
 )
 
@@ -162,7 +164,6 @@ func (l handleLevel) batch(ctx context.Context, items, grps []int64) error {
 type modelLevel struct {
 	grps    [4]int64 // by item
 	managed bool     // sqlgen ends it
-	nested  bool
 	doomed  bool
 }
 
@@ -200,13 +201,21 @@ func (in *interpreter) steps(l txLevel, m *modelLevel, steps []step) {
 			switch {
 			case m.doomed:
 				in.refused(err)
-			case bad:
-				in.check(err != nil, "a refused write succeeded")
-				m.doomed = m.nested
+			case bad: // the statement is undone, and the level goes on, whatever its depth
+				in.check(err != nil && !errors.Is(err, runtime.ErrTxRollbackOnly), "a refused write: %v", err)
 			default:
 				in.check(err == nil, "write: %v", err)
 				m.grps[item] = grp
 			}
+		case stepCanceled:
+			canceled, cancel := context.WithCancel(in.ctx)
+			cancel()
+			err := l.write(canceled, item, grp)
+			if m.doomed {
+				in.refused(err)
+				continue
+			}
+			in.check(errors.Is(err, context.Canceled) && !errors.Is(err, runtime.ErrTxRollbackOnly), "a canceled write: %v", err)
 		case stepRead:
 			got, err := l.read(in.ctx, item)
 			if m.doomed {
@@ -272,7 +281,7 @@ func (in *interpreter) steps(l txLevel, m *modelLevel, steps []step) {
 }
 
 func (in *interpreter) nested(l txLevel, m *modelLevel, s step) {
-	child := &modelLevel{grps: m.grps, managed: true, nested: true}
+	child := &modelLevel{grps: m.grps, managed: true}
 	ran := false
 	var err error
 	var panicked any

@@ -13,11 +13,13 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // logDriver is a database that records what reaches it: BEGIN, COMMIT and ROLLBACK, savepoint statements as
 // they are, any other statement as "stmt", and a batch of a wire connection as "batch" with the savepoint
-// statements sent in front of it.
+// statements sent in front of it. Like a PostgreSQL or MySQL connection, one whose rows are still being read
+// takes no statement: one that reaches it is recorded as "busy: ..." and fails.
 type logDriver struct {
 	mu  sync.Mutex
 	log []string
@@ -62,17 +64,32 @@ func (d *logDriver) failOn(prefix string, err error) {
 }
 
 func (d *logDriver) Connect(context.Context) (driver.Conn, error) {
+	conn := logConn{d, new(atomic.Int64)}
 	switch d.wire {
 	case 1:
-		return &logWireConn{logConn{d}}, nil
+		return &logWireConn{conn}, nil
 	case 2:
-		return &logPreambleConn{logWireConn{logConn{d}}}, nil
+		return &logPreambleConn{logWireConn{conn}}, nil
 	}
-	return &logConn{d}, nil
+	return &conn, nil
 }
 func (d *logDriver) Driver() driver.Driver { return nil }
 
-type logConn struct{ d *logDriver }
+type logConn struct {
+	d       *logDriver
+	reading *atomic.Int64 // the results of the connection that are not closed
+}
+
+var errBusyConn = errors.New("the connection is busy with the rows of another statement")
+
+// send records a statement that reaches the connection.
+func (c *logConn) send(entry string) error {
+	if c.reading.Load() > 0 {
+		_ = c.d.record("busy: " + entry)
+		return errBusyConn
+	}
+	return c.d.record(entry)
+}
 
 func (c *logConn) Prepare(query string) (driver.Stmt, error) {
 	c.d.prepared.Add(1)
@@ -94,14 +111,15 @@ func statementName(query string) string {
 }
 
 func (c *logConn) ExecContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Result, error) {
-	return driver.RowsAffected(1), c.d.record(statementName(query))
+	return driver.RowsAffected(1), c.send(statementName(query))
 }
 
 func (c *logConn) QueryContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
-	if err := c.d.record(statementName(query)); err != nil {
+	if err := c.send(statementName(query)); err != nil {
 		return nil, err
 	}
-	return &logRows{value: c.d.rows}, nil
+	c.reading.Add(1)
+	return &logRows{value: c.d.rows, reading: c.reading}, nil
 }
 
 type logStmt struct {
@@ -123,10 +141,16 @@ type logTx logConn
 func (t logTx) Commit() error   { return t.d.record("COMMIT") }
 func (t logTx) Rollback() error { return t.d.record("ROLLBACK") }
 
-type logRows struct{ value driver.Value }
+type logRows struct {
+	value   driver.Value
+	reading *atomic.Int64
+}
 
 func (r *logRows) Columns() []string { return []string{"v"} }
-func (r *logRows) Close() error      { return nil }
+func (r *logRows) Close() error {
+	r.reading.Add(-1)
+	return nil
+}
 func (r *logRows) Next(dest []driver.Value) error {
 	if r.value == nil {
 		return io.EOF
@@ -228,6 +252,8 @@ const (
 	sp1  = "SAVEPOINT sqlgen_sp1_1"
 	rel1 = "RELEASE SAVEPOINT sqlgen_sp1_1"
 	rb1  = "ROLLBACK TO SAVEPOINT sqlgen_sp1_1"
+	mine = "SAVEPOINT mine" // a savepoint of the caller's own, on the *sql.Tx
+	back = "ROLLBACK TO SAVEPOINT mine"
 )
 
 var (
@@ -236,6 +262,26 @@ var (
 	pgSerialize   = &mockError{msg: "could not serialize access", sqlState: "40001"}
 	errSavepoints = &mockError{msg: "no such savepoint", sqlState: "3B001"}
 )
+
+// readRows runs a query of tx and leaves its result open, guarded as generated code guards a Seq in the middle
+// of its loop. end ends the loop.
+func (e *logEnv) readRows(tx *Tx) (end func()) {
+	e.t.Helper()
+	parts := BeginParts(tx.tc, true)
+	rows, ms, err := tx.cache.Query(context.Background(), tx.db, tx.tc, false, MakeVariantKey(7, 0, 0, 0), 7, 0, 0, nil, DialectDollar, stepDesc, &RenderInput{})
+	must(e.t, err)
+	return func() {
+		must(e.t, rows.Close(), ms.Release())
+		parts.End()
+	}
+}
+
+// raw runs statement on the *sql.Tx of tx, as its holder would.
+func (e *logEnv) raw(tx *Tx, statement string) {
+	e.t.Helper()
+	_, err := TxSQL(tx).Exec(statement)
+	must(e.t, err)
+}
 
 func must(t testing.TB, errs ...error) {
 	t.Helper()
@@ -331,16 +377,74 @@ func TestNestedTransactionStatements(t *testing.T) {
 				return err
 			}))
 		}, []string{sp1, "raw", rel1}},
-		"SQL() releases what was owed": {func(t *testing.T, e *logEnv, tx *Tx) {
+		// Handing out the *sql.Tx sends no RELEASE: the connection may be busy with rows, and the holder may set
+		// savepoints of its own, which releasing an older one of sqlgen's would destroy. What was owed then is never
+		// released; what ends later is released as it ends.
+		"SQL() while rows are read, behind a kept nested transaction": {func(t *testing.T, e *logEnv, tx *Tx) {
 			must(t, e.write(tx, nil))
+			end := e.readRows(tx)
 			TxSQL(tx)
-		}, []string{sp1, "stmt", rel1}},
+			end()
+			e.raw(tx, mine)
+			must(t, e.write(tx, nil))
+			e.raw(tx, back)
+		}, []string{sp1, "stmt", "stmt", mine, "SAVEPOINT sqlgen_sp1_2", "stmt", "RELEASE SAVEPOINT sqlgen_sp1_2", back}},
+		"SQL() while rows are read inside a nested transaction": {func(t *testing.T, e *logEnv, tx *Tx) {
+			must(t, e.nested(tx, func(in *Tx) error {
+				must(t, e.write(in, nil))
+				end := e.readRows(in)
+				TxSQL(in)
+				end()
+				return nil
+			}))
+		}, []string{sp1, "SAVEPOINT sqlgen_sp2_2", "stmt", "stmt", rel1}},
+		"SQL() inside a nested transaction, the level around it owing": {func(t *testing.T, e *logEnv, tx *Tx) {
+			must(t, e.write(tx, nil), e.nested(tx, func(in *Tx) error { e.raw(in, mine); return nil }))
+		}, []string{sp1, "stmt", "SAVEPOINT sqlgen_sp1_2", mine, "RELEASE SAVEPOINT sqlgen_sp1_2"}},
+		"a savepoint of the caller's own behind SQL() survives": {func(t *testing.T, e *logEnv, tx *Tx) {
+			must(t, e.write(tx, nil))
+			e.raw(tx, mine)
+			must(t, e.write(tx, nil))
+			e.raw(tx, back)
+		}, []string{sp1, "stmt", mine, "SAVEPOINT sqlgen_sp1_2", "stmt", "RELEASE SAVEPOINT sqlgen_sp1_2", back}},
+		"a view of a registered transaction hands it out too": {func(t *testing.T, e *logEnv, tx *Tx) {
+			must(t, e.write(tx, nil))
+			tx.tc.publish() // as the generated InTx does
+			view := NewTxStmtCache(tx.tc.tx)
+			must(t, e.write(tx, nil), view.Close())
+		}, []string{sp1, "stmt", "SAVEPOINT sqlgen_sp1_2", "stmt", "RELEASE SAVEPOINT sqlgen_sp1_2"}},
+		"a release refused behind the caller's own failure rolls the work back": {func(t *testing.T, e *logEnv, tx *Tx) {
+			TxSQL(tx)
+			refused := false
+			e.drv.mu.Lock()
+			e.drv.fail = func(entry string) error {
+				if entry == rel1 && !refused {
+					refused = true
+					return pgUnique
+				}
+				return nil
+			}
+			e.drv.mu.Unlock()
+			if err := e.write(tx, nil); !errors.Is(err, pgUnique) || errors.Is(err, ErrTxRollbackOnly) {
+				t.Errorf("InTx: %v", err)
+			}
+			e.raw(tx, mine)
+			must(t, e.write(tx, nil))
+			e.raw(tx, back)
+		}, []string{sp1, "stmt", rel1, rb1, rel1, mine, "SAVEPOINT sqlgen_sp1_2", "stmt", "RELEASE SAVEPOINT sqlgen_sp1_2", back}},
+		"a release refused again behind the rollback ends the transaction": {func(t *testing.T, e *logEnv, tx *Tx) {
+			TxSQL(tx)
+			e.drv.failOn(rel1, pgUnique)
+			if err := e.write(tx, nil); !errors.Is(err, ErrTxAborted) || !errors.Is(err, pgUnique) {
+				t.Errorf("InTx: %v", err)
+			}
+		}, nil},
 		"SQL() of a level with a nested one open sends that one's savepoint": {func(t *testing.T, e *logEnv, tx *Tx) {
 			must(t, e.write(tx, nil))
 			if err := e.nested(tx, func(*Tx) error { _, err := TxSQL(tx).Exec("raw"); must(t, err); return errApp }); err != errApp {
 				t.Errorf("err = %v", err)
 			}
-		}, []string{sp1, "stmt", "SAVEPOINT sqlgen_sp1_2", "raw", "ROLLBACK TO SAVEPOINT sqlgen_sp1_2", rel1}},
+		}, []string{sp1, "stmt", "SAVEPOINT sqlgen_sp1_2", "raw", "ROLLBACK TO SAVEPOINT sqlgen_sp1_2", "RELEASE SAVEPOINT sqlgen_sp1_2"}},
 		"a view made inside belongs to the nested transaction": {func(t *testing.T, e *logEnv, tx *Tx) {
 			var view *TxStmtCache
 			must(t, e.nested(tx, func(in *Tx) error {
@@ -352,24 +456,20 @@ func TestNestedTransactionStatements(t *testing.T) {
 			}
 			must(t, view.Close())
 		}, []string{sp1, "stmt", rel1}},
-		"a canceled statement fails its level, which sent nothing": {func(t *testing.T, e *logEnv, tx *Tx) {
+		"a statement refused for its ended context, which sent nothing, leaves its level usable": {func(t *testing.T, e *logEnv, tx *Tx) {
 			ctx, cancel := context.WithCancel(context.Background())
-			err := TxInTx(ctx, tx, func(in Tx) error {
-				cancel()
-				_, serr := in.cache.Exec(ctx, in.db, in.tc, false, MakeVariantKey(7, 0, 0, 0), 7, 0, 0, nil, DialectDollar, stepDesc, &RenderInput{})
-				if !errors.Is(serr, context.Canceled) {
-					t.Errorf("statement: %v", serr)
+			cancel()
+			must(t, e.nested(tx, func(in *Tx) error {
+				_, err := in.cache.Exec(ctx, in.db, in.tc, false, MakeVariantKey(7, 0, 0, 0), 7, 0, 0, nil, DialectDollar, stepDesc, &RenderInput{})
+				if !errors.Is(err, context.Canceled) {
+					t.Errorf("statement: %v", err)
 				}
-				return nil
-			})
-			if !errors.Is(err, context.Canceled) || !errors.Is(err, ErrTxRollbackOnly) || errors.Is(err, ErrTxAborted) {
-				t.Errorf("InTx: %v", err)
-			}
+				return e.stmt(in, EnginePostgres)
+			}))
 			if err := TxInTx(ctx, tx, func(Tx) error { t.Error("ran"); return nil }); err != context.Canceled {
 				t.Errorf("InTx under an ended context: %v", err)
 			}
-			must(t, e.stmt(tx, EnginePostgres))
-		}, []string{"stmt"}},
+		}, []string{sp1, "stmt"}},
 		"a context that ended while the callback ran undoes it": {func(t *testing.T, e *logEnv, tx *Tx) {
 			ctx, cancel := context.WithCancel(context.Background())
 			err := TxInTx(ctx, tx, func(in Tx) error { must(t, e.stmt(&in, EnginePostgres)); cancel(); return nil })
@@ -377,14 +477,6 @@ func TestNestedTransactionStatements(t *testing.T) {
 				t.Errorf("InTx: %v", err)
 			}
 		}, []string{sp1, "stmt", rb1}},
-		"a release refused behind the caller's own failure rolls the work back": {func(t *testing.T, e *logEnv, tx *Tx) {
-			TxSQL(tx)
-			e.drv.failOn("RELEASE SAVEPOINT sqlgen_sp1_1", pgUnique)
-			if err := e.write(tx, nil); !errors.Is(err, pgUnique) || errors.Is(err, ErrTxRollbackOnly) {
-				t.Errorf("InTx: %v", err)
-			}
-			must(t, e.stmt(tx, EnginePostgres))
-		}, []string{sp1, "stmt", rel1, rb1, "stmt"}},
 		"releasing what is owed can fail the nested transaction only": {func(t *testing.T, e *logEnv, tx *Tx) {
 			e.drv.failOn("RELEASE", errSavepoints)
 			for range maxOwed {
@@ -407,14 +499,6 @@ func TestNestedTransactionStatements(t *testing.T) {
 			e.drv.failOn("RELEASE", errSavepoints)
 			if err := e.write(tx, errApp); !errors.Is(err, ErrTxAborted) || !errors.Is(err, errSavepoints) || !errors.Is(err, errApp) {
 				t.Errorf("InTx: %v", err)
-			}
-		}, nil},
-		"SQL() cannot release what is owed": {func(t *testing.T, e *logEnv, tx *Tx) {
-			must(t, e.write(tx, nil))
-			e.drv.failOn("RELEASE", errSavepoints)
-			TxSQL(tx)
-			if err := e.stmt(tx, EnginePostgres); !errors.Is(err, ErrTxAborted) || !errors.Is(err, errSavepoints) {
-				t.Errorf("a statement: %v", err)
 			}
 		}, nil},
 		"a rollback refused after the level's own failure": {func(t *testing.T, e *logEnv, tx *Tx) {
@@ -452,32 +536,10 @@ func TestNestedTransactionStatements(t *testing.T) {
 				t.Errorf("sent %v", got)
 			}
 		}, nil},
-		"a statement canceled while it ran fails its level": {func(t *testing.T, e *logEnv, tx *Tx) {
-			e.drv.failOn("stmt", context.Canceled)
-			err := e.nested(tx, func(in *Tx) error { _ = e.stmt(in, EnginePostgres); return nil })
-			if !errors.Is(err, context.Canceled) || !errors.Is(err, ErrTxRollbackOnly) || errors.Is(err, ErrTxAborted) {
-				t.Errorf("InTx: %v", err)
-			}
-			e.drv.failOn("none", nil)
-		}, []string{sp1, "stmt", rb1}},
-		"work still under way when its context ends": {func(t *testing.T, e *logEnv, tx *Tx) {
-			ctx, cancel := context.WithCancel(context.Background())
-			var level *TxStmtCache
-			err := TxInTx(ctx, tx, func(in Tx) error {
-				level = in.tc
-				must(t, e.stmt(&in, EnginePostgres), level.enter()) // a statement that never comes back
-				cancel()
-				return nil
-			})
-			level.leave()
-			if !errors.Is(err, context.Canceled) {
-				t.Errorf("InTx: %v", err)
-			}
-		}, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			e := newLogEnv(t, &logDriver{})
+			e := newLogEnv(t, &logDriver{rows: int64(1)})
 			err := e.inTx(func(tx *Tx) error { c.script(t, e, tx); return nil })
 			if c.want == nil { // the transaction is lost, or can only be rolled back: nothing is committed
 				if !errors.Is(err, ErrTxRollbackOnly) || slices.Contains(e.drv.entries(), "COMMIT") {
@@ -878,90 +940,234 @@ func TestNestedTransactionPreambleFailures(t *testing.T) {
 	}
 }
 
-// Which failures of a nested transaction's statement end the whole transaction, per engine.
-func TestNestedFailureClassification(t *testing.T) {
-	t.Parallel()
+// failureRule is a statement failure, and whether the transaction can go on behind it.
+type failureRule struct {
+	engine Engine
+	err    error
+	// timeout is what the server answers about innodb_rollback_on_timeout, begin what SQLite's BEGIN probe gets.
+	timeout driver.Value
+	begin   error
+	// level: the level the statement ran in takes nothing more; whole: nor does the transaction around it
+	level, whole bool
+}
+
+func failureRules() map[string]failureRule {
 	state := func(s string) error { return &mockError{msg: "server error", sqlState: s} }
 	text := func(s string) error { return errors.New(s) }
-	lost := []error{driver.ErrBadConn, io.ErrUnexpectedEOF, &mockNetError{msg: "reset"}}
-	postgres := map[string]struct {
-		err  error
-		ends bool
-	}{
-		"unique violation":              {state("23505"), false},
-		"lock not available":            {state("55P03"), false},
-		"query canceled":                {state("57014"), false},
-		"serialization failure":         {state("40001"), true},
-		"deadlock":                      {state("40P01"), true},
-		"statement completion unknown":  {state("40003"), true},
-		"message of a restart":          {text("restart transaction: TransactionRetryWithProtoRefreshError"), true},
-		"message of a deadlock":         {text("ERROR: deadlock detected"), true},
-		"message of a serialization":    {text("could not serialize access due to concurrent update"), true},
-		"message with the state":        {text("failed (SQLSTATE 40001)"), true},
-		"message of some other failure": {text("duplicate key value"), false},
+	inTx := text("cannot start a transaction within a transaction")
+	rules := map[string]failureRule{}
+	add := func(engine Engine, name string, r failureRule) {
+		r.engine = engine
+		rules[fmt.Sprintf("%d/%s", engine, name)] = r
 	}
-	type probe struct {
-		engine Engine
-		err    error
-		ends   bool
-		// timeout is what the server answers about innodb_rollback_on_timeout, nil: the query fails.
-		timeout driver.Value
-		// begin answers SQLite's BEGIN probe.
-		begin error
-	}
-	cases := map[string]probe{}
 	for _, engine := range []Engine{EnginePostgres, EngineCockroachDB, 0} {
-		for name, c := range postgres {
-			cases[fmt.Sprintf("%d/%s", engine, name)] = probe{engine: engine, err: c.err, ends: c.ends}
+		for name, r := range map[string]failureRule{
+			"unique violation":              {err: state("23505"), level: true},
+			"lock not available":            {err: state("55P03"), level: true},
+			"serialization failure":         {err: state("40001"), level: true, whole: true},
+			"deadlock":                      {err: state("40P01"), level: true, whole: true},
+			"statement completion unknown":  {err: state("40003"), level: true, whole: true},
+			"message of a restart":          {err: text("restart transaction: TransactionRetryWithProtoRefreshError"), level: true, whole: true},
+			"message of a deadlock":         {err: text("ERROR: deadlock detected"), level: true, whole: true},
+			"message of a serialization":    {err: text("could not serialize access due to concurrent update"), level: true, whole: true},
+			"message with the state":        {err: text("failed (SQLSTATE 40001)"), level: true, whole: true},
+			"message of some other failure": {err: text("duplicate key value")},
+			// CockroachDB cannot always roll back to a savepoint behind a canceled statement
+			"query canceled": {err: state("57014"), level: true, whole: engine == EngineCockroachDB},
+		} {
+			add(engine, name, r)
 		}
 	}
 	for _, engine := range []Engine{EngineMySQL, EngineMariaDB, 0} {
-		for number, ends := range map[uint16]bool{1062: false, 1317: false, 3024: false, 1213: true, 1206: true, 1614: true, 1020: true, 9007: true, 8022: true, 8028: true} {
-			cases[fmt.Sprintf("%d/error %d", engine, number)] = probe{engine: engine, err: numberedError(number), ends: ends}
+		for number, gone := range map[uint16]bool{1062: false, 1317: false, 3024: false, 1213: true, 1206: true, 1614: true, 1020: true, 9007: true, 8022: true, 8028: true} {
+			add(engine, fmt.Sprint("error ", number), failureRule{err: numberedError(number), level: gone, whole: gone})
 		}
-		cases[fmt.Sprint(engine, "/lock wait timeout")] = probe{engine: engine, err: numberedError(1205), timeout: "0"}
-		cases[fmt.Sprint(engine, "/lock wait timeout that rolls back")] = probe{engine: engine, err: numberedError(1205), timeout: "1", ends: true}
-		cases[fmt.Sprint(engine, "/lock wait timeout, setting unknown")] = probe{engine: engine, err: numberedError(1205), ends: true}
+		add(engine, "lock wait timeout", failureRule{err: numberedError(1205), timeout: "0"})
+		add(engine, "lock wait timeout that rolls back", failureRule{err: numberedError(1205), timeout: "1", level: true, whole: true})
+		add(engine, "lock wait timeout, setting unknown", failureRule{err: numberedError(1205), level: true, whole: true})
 	}
 	for _, engine := range []Engine{EnginePostgres, EngineCockroachDB, EngineMySQL, EngineMariaDB, EngineSQLite, 0} {
-		for i, err := range lost {
-			cases[fmt.Sprintf("%d/lost connection %d", engine, i)] = probe{engine: engine, err: err, ends: true}
+		// go-sql-driver's and pgx's errors for a connection that is gone carry nothing but their text
+		for i, err := range []error{driver.ErrBadConn, io.ErrUnexpectedEOF, &mockNetError{msg: "reset"}, text("invalid connection"), fmt.Errorf("commit: %w", text("conn closed"))} {
+			add(engine, fmt.Sprint("lost connection ", i), failureRule{err: err, level: true, whole: true})
+		}
+		if engine != EngineSQLite {
+			add(engine, "a message that only quotes a lost connection", failureRule{err: text("duplicate key value 'conn closed'")})
+		}
+		// a context error says nothing a server engine would act on; SQLite is asked
+		if engine != EngineSQLite {
+			add(engine, "canceled", failureRule{err: context.Canceled})
 		}
 	}
-	cases["sqlite/constraint"] = probe{engine: EngineSQLite, err: text("constraint failed"), begin: text("cannot start a transaction within a transaction")}
-	cases["sqlite/constraint that rolls back"] = probe{engine: EngineSQLite, err: text("constraint failed"), ends: true}
-	cases["sqlite/busy"] = probe{engine: EngineSQLite, err: text("database is locked"), begin: text("cannot start a transaction within a transaction")}
-	for name, c := range cases {
+	add(EngineSQLite, "constraint", failureRule{err: text("constraint failed"), begin: inTx})
+	add(EngineSQLite, "constraint that rolls back", failureRule{err: text("constraint failed"), level: true, whole: true})
+	add(EngineSQLite, "busy", failureRule{err: text("database is locked"), begin: inTx})
+	add(EngineSQLite, "canceled", failureRule{err: context.Canceled, begin: inTx})
+	add(EngineSQLite, "canceled, rolling back", failureRule{err: context.Canceled, level: true, whole: true})
+	return rules
+}
+
+// One rule for every level: what a failed statement leaves of the transaction it ran in, per engine, is what it
+// leaves of a nested one; only where a savepoint can undo it does the level around a nested one go on.
+func TestStatementFailureIsOneRuleForEveryLevel(t *testing.T) {
+	t.Parallel()
+	for name, r := range failureRules() {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			drv := &logDriver{rows: c.timeout}
-			e := newLogEnv(t, drv)
-			sqlTx, err := e.db.db.Begin()
-			must(t, err)
-			defer func() { _ = sqlTx.Rollback() }()
-			if c.begin != nil {
-				drv.failOn("BEGIN", c.begin)
-			}
-			if c.err == numberedError(1205) && c.timeout == nil {
-				drv.failOn("SELECT", errApp)
-			}
-			tx := JoinTx(&e.db, sqlTx)
-			defer func() { _ = TxClose(&tx) }()
-			var nested, around error
-			err = e.nested(&tx, func(in *Tx) error {
-				in.tc.Observe(c.engine, c.err)
-				nested = in.tc.doomed()
-				return nil
-			})
-			around = tx.tc.doomed()
-			var failed *TxFailedError
-			if !errors.As(nested, &failed) || failed.Aborted != c.ends || !errors.Is(nested, c.err) {
-				t.Errorf("the nested transaction: %v, want one that is aborted: %v", nested, c.ends)
-			}
-			if c.ends != (around != nil) || c.ends != errors.Is(err, ErrTxAborted) {
-				t.Errorf("the transaction around it: %v, InTx %v", around, err)
+			for _, nested := range []bool{false, true} {
+				drv := &logDriver{rows: r.timeout}
+				e := newLogEnv(t, drv)
+				sqlTx, err := e.db.db.Begin()
+				must(t, err)
+				defer func() { _ = sqlTx.Rollback() }()
+				tx := JoinTx(&e.db, sqlTx)
+				defer func() { _ = TxClose(&tx) }()
+				drv.mu.Lock()
+				drv.fail = func(entry string) error {
+					switch {
+					case entry == "stmt" && !slices.Contains(drv.log[:len(drv.log)-1], "stmt"):
+						return r.err
+					case entry == "BEGIN":
+						return r.begin
+					case strings.HasPrefix(entry, "SELECT") && r.timeout == nil:
+						return errApp
+					}
+					return nil
+				}
+				drv.mu.Unlock()
+				var own error
+				script := func(level *Tx) error {
+					if err := e.stmt(level, r.engine); !errors.Is(err, r.err) {
+						t.Errorf("nested %v: the statement: %v", nested, err)
+					}
+					own = e.stmt(level, r.engine) // the callback goes on
+					return nil
+				}
+				if !nested {
+					must(t, script(&tx))
+				} else {
+					err = e.nested(&tx, script)
+				}
+				doomed := r.level
+				if (own != nil) != doomed || doomed && errors.Is(own, ErrTxAborted) != (r.whole || !nested) {
+					t.Errorf("nested %v: the statement behind the failure: %v", nested, own)
+				}
+				if !nested {
+					continue
+				}
+				var failed *TxFailedError
+				switch {
+				case !r.level && err != nil:
+					t.Errorf("the nested InTx that went on: %v", err)
+				case r.level && (!errors.As(err, &failed) || failed.Aborted != r.whole || !errors.Is(err, r.err)):
+					t.Errorf("the nested InTx: %v, want one that is aborted: %v", err, r.whole)
+				}
+				if around := e.stmt(&tx, r.engine); (around != nil) != r.whole {
+					t.Errorf("the level around it: %v", around)
+				}
+				sent := drv.entries()
+				kept := slices.Contains(sent, rel1) && !slices.Contains(sent, rb1)
+				undone := slices.Contains(sent, rb1)
+				if kept != !r.level || undone != (r.level && !r.whole) {
+					t.Errorf("sent %v", sent)
+				}
 			}
 		})
+	}
+}
+
+// A panic out of the driver while a savepoint statement runs leaves the transaction's state unknown: it is
+// doomed, nothing more is sent in it but the ROLLBACK, and nothing of the nested transaction stays held, so
+// that the transaction ends at once.
+func TestDriverPanicOnASavepointStatement(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		wire   int
+		on     string // the statement that panics
+		script func(e *logEnv, tx *Tx)
+	}{
+		"ROLLBACK TO": {on: "ROLLBACK TO", script: func(e *logEnv, tx *Tx) { _ = e.write(tx, errApp) }},
+		"ROLLBACK TO two deep": {on: "ROLLBACK TO", script: func(e *logEnv, tx *Tx) {
+			_ = e.nested(tx, func(mid *Tx) error { return e.write(mid, errApp) })
+		}},
+		"ROLLBACK TO behind a panic of the callback": {on: "ROLLBACK TO", script: func(e *logEnv, tx *Tx) {
+			_ = e.nested(tx, func(in *Tx) error { must(e.t, e.stmt(in, EnginePostgres)); panic(errApp) })
+		}},
+		"ROLLBACK TO of a nested PipelineTx": {wire: 1, on: "ROLLBACK TO", script: func(e *logEnv, tx *Tx) {
+			e.drv.mu.Lock()
+			fail := e.drv.fail
+			e.drv.fail = func(entry string) error {
+				if entry == "batch" {
+					return errApp
+				}
+				return fail(entry)
+			}
+			e.drv.mu.Unlock()
+			_ = RunPipelineTx(context.Background(), tx.db, tx.cache, tx.tc, false, EnginePostgres, nil, nil, func(p *Pipeline) error { twoOps(p); return nil })
+		}},
+		"RELEASE":                        {on: "RELEASE", script: func(e *logEnv, tx *Tx) { TxSQL(tx); _ = e.write(tx, nil) }},
+		"SAVEPOINT ahead of a statement": {on: "SAVEPOINT", script: func(e *logEnv, tx *Tx) { _ = e.write(tx, nil) }},
+		"SAVEPOINT for the holder of the *sql.Tx": {on: "SAVEPOINT", script: func(e *logEnv, tx *Tx) {
+			_ = e.nested(tx, func(in *Tx) error { TxSQL(in); return nil })
+		}},
+		"a pipeline batch with savepoint statements ahead, before the driver reported them": {wire: 2, on: "none", script: func(e *logEnv, tx *Tx) {
+			e.drv.preamble = func(*Preamble) error { panic("the driver panics") }
+			_ = e.nested(tx, func(in *Tx) error { return e.run(in) })
+		}},
+		"the RELEASE of the savepoints owed": {on: "RELEASE", script: func(e *logEnv, tx *Tx) {
+			for range maxOwed + 1 {
+				must(e.t, e.write(tx, nil))
+			}
+		}},
+	} {
+		for _, join := range []bool{false, true} {
+			t.Run(fmt.Sprint(name, " join ", join), func(t *testing.T) {
+				t.Parallel()
+				drv := &logDriver{wire: c.wire}
+				e := newLogEnv(t, drv)
+				drv.fail = func(entry string) error {
+					if strings.HasPrefix(entry, c.on) {
+						panic("the driver panics")
+					}
+					return nil
+				}
+				// bounds the test should something stay held: the transaction would wait for it
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				script := func(tx *Tx) {
+					func() {
+						defer func() {
+							if r := recover(); r != "the driver panics" {
+								t.Errorf("recovered %v", r)
+							}
+						}()
+						c.script(e, tx)
+					}()
+					sent := len(drv.entries())
+					if err := e.stmt(tx, EnginePostgres); !errors.Is(err, ErrTxAborted) {
+						t.Errorf("a statement behind the panic: %v", err)
+					}
+					if err := e.nested(tx, func(*Tx) error { t.Error("ran"); return nil }); !errors.Is(err, ErrTxAborted) {
+						t.Errorf("a nested transaction behind the panic: %v", err)
+					}
+					if got := drv.entries()[sent:]; len(got) != 0 {
+						t.Errorf("sent behind the panic: %v", got)
+					}
+				}
+				if join {
+					sqlTx, err := e.db.db.Begin()
+					must(t, err)
+					tx := JoinTx(&e.db, sqlTx)
+					script(&tx)
+					must(t, TxClose(&tx), sqlTx.Rollback())
+				} else if err := DBInTx(ctx, &e.db, nil, func(tx Tx) error { script(&tx); return nil }); !errors.Is(err, ErrTxAborted) || errors.Is(err, context.DeadlineExceeded) {
+					t.Errorf("InTx: %v", err)
+				}
+				if sent := drv.entries(); sent[len(sent)-1] != "ROLLBACK" {
+					t.Errorf("sent %v", sent)
+				}
+			})
+		}
 	}
 }
 
@@ -1035,6 +1241,95 @@ func TestNestedTransactionPreambleLeftOut(t *testing.T) {
 	}
 }
 
+// Work of a nested transaction that is still under way when its callback returns cannot be rolled back to the
+// savepoint: the error says that the whole transaction is aborted, so that whoever began it rolls it back, and
+// nothing more is sent in it.
+func TestNestedWorkLeftRunningAbortsTheTransaction(t *testing.T) {
+	t.Parallel()
+	for name, left := range map[string]func(t *testing.T, e *logEnv, tx *Tx) (err error, cleanup func()){
+		"rows still to be read": func(t *testing.T, e *logEnv, tx *Tx) (error, func()) {
+			var end func()
+			err := e.nested(tx, func(in *Tx) error { end = e.readRows(in); return nil })
+			return err, end
+		},
+		"rows still to be read, the callback failing": func(t *testing.T, e *logEnv, tx *Tx) (error, func()) {
+			var end func()
+			err := e.nested(tx, func(in *Tx) error { end = e.readRows(in); return errApp })
+			if !errors.Is(err, errApp) {
+				t.Errorf("the callback's error: %v", err)
+			}
+			return err, end
+		},
+		"a statement running when the context ends": func(t *testing.T, e *logEnv, tx *Tx) (error, func()) {
+			ctx, cancel := context.WithCancel(context.Background())
+			var level *TxStmtCache
+			err := TxInTx(ctx, tx, func(in Tx) error {
+				level = in.tc
+				must(t, e.stmt(&in, EnginePostgres), level.enter()) // a statement that does not come back
+				cancel()
+				return nil
+			})
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("the cause: %v", err)
+			}
+			return err, level.leave
+		},
+		"a nested transaction running in a goroutine": func(t *testing.T, e *logEnv, tx *Tx) (error, func()) {
+			opened, release, ended := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+			err := e.nested(tx, func(mid *Tx) error {
+				go func() {
+					ended <- e.nested(mid, func(in *Tx) error {
+						serr := e.stmt(in, EnginePostgres)
+						close(opened)
+						<-release
+						return serr
+					})
+				}()
+				<-opened
+				return nil
+			})
+			return err, func() {
+				close(release)
+				if inner := <-ended; !errors.Is(inner, ErrTxAborted) {
+					t.Errorf("the nested transaction in the goroutine: %v", inner)
+				}
+			}
+		},
+	} {
+		for _, join := range []bool{false, true} {
+			t.Run(fmt.Sprint(name, " join ", join), func(t *testing.T) {
+				t.Parallel()
+				e := newLogEnv(t, &logDriver{rows: int64(1)})
+				script := func(tx *Tx) {
+					err, cleanup := left(t, e, tx)
+					sent := len(e.drv.entries())
+					if !errors.Is(err, ErrTxAborted) || !errors.Is(err, ErrTxRollbackOnly) {
+						t.Errorf("the nested InTx: %v", err)
+					}
+					if serr := e.stmt(tx, EnginePostgres); !errors.Is(serr, ErrTxAborted) {
+						t.Errorf("a statement behind it: %v", serr)
+					}
+					cleanup()
+					if got := e.drv.entries()[sent:]; len(got) != 0 {
+						t.Errorf("sent behind it: %v", got)
+					}
+				}
+				if join {
+					sqlTx, err := e.db.db.Begin()
+					must(t, err)
+					tx := JoinTx(&e.db, sqlTx)
+					script(&tx)
+					must(t, TxClose(&tx), sqlTx.Rollback())
+					return
+				}
+				if err := e.inTx(func(tx *Tx) error { script(tx); return nil }); !errors.Is(err, ErrTxAborted) {
+					t.Errorf("InTx: %v", err)
+				}
+			})
+		}
+	}
+}
+
 // The level around a nested transaction ended while that one was ending: nothing is sent for it any more.
 func TestNestedTransactionOutlivesTheOneAroundIt(t *testing.T) {
 	t.Parallel()
@@ -1049,8 +1344,11 @@ func TestNestedTransactionOutlivesTheOneAroundIt(t *testing.T) {
 		tx.tc.scope.gate.state.Or(gateClosed) // as a close that has not yet found the level open
 		return nil
 	})
-	if !errors.Is(err, sql.ErrTxDone) {
+	if !errors.Is(err, sql.ErrTxDone) || !errors.Is(err, ErrTxAborted) {
 		t.Errorf("InTx: %v", err)
+	}
+	if err := e.stmt(&tx, EnginePostgres); !errors.Is(err, ErrTxAborted) {
+		t.Errorf("a statement behind it: %v", err)
 	}
 	e.wantLog("BEGIN", sp1, "stmt")
 }
