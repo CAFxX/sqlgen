@@ -185,11 +185,10 @@ func (f *fz) failf(format string, args ...any) {
 	}
 }
 
-func (f *fz) intn(n int) int                     { return f.r.IntN(n) }
-func (f *fz) chance(p float64) bool              { return f.r.Float64() < p }
-func (f *fz) rangeI(lo, hi int) int              { return lo + f.r.IntN(hi-lo+1) }
-func (f *fz) pick(xs ...int) int                 { return xs[f.r.IntN(len(xs))] }
-func (f *fz) shuffle(n int, swap func(i, j int)) { f.r.Shuffle(n, swap) }
+func (f *fz) intn(n int) int        { return f.r.IntN(n) }
+func (f *fz) chance(p float64) bool { return f.r.Float64() < p }
+func (f *fz) rangeI(lo, hi int) int { return lo + f.r.IntN(hi-lo+1) }
+func (f *fz) pick(xs ...int) int    { return xs[f.r.IntN(len(xs))] }
 
 // ---- schema and data ----
 

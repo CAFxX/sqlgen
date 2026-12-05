@@ -53,12 +53,13 @@ Target Go version: **Go 1.27+** (matches `go.mod`)
 ├── go.mod
 ├── DOCS.md                             # Complete, freestanding user documentation & cookbook
 ├── runtime/
-│   ├── runtime.go                      # Core types, pools, VariantKey, Order/Seek, iterator helpers
-│   ├── sql_stream.go                   # Single-strings.Builder SQL renderer (BuildComposedSQL, renderPipelineBatch)
-│   ├── cache.go                        # 16-shard Two-Tier W-TinyLFU + SLRU StmtCache, ManagedStmt, TxStmtCache
-│   ├── pipeline.go                     # Pipeline, PipelineTx, Futures, If/Then/Else, WrapConnector, TxRetryPolicy
 │   ├── wire/wire.go                    # Driver SPI interfaces (Pipeliner, TxPipeliner, Flavored) and RowsFromDriverRows; imported only by wire drivers
-│   └── runtime_test.go                 # AST audit, mockdriver faults, PBT, fuzzing, concurrency & benchmark tests
+│   └── rt/
+│       ├── runtime.go                  # Core types, pools, VariantKey, Order/Seek, iterator helpers
+│       ├── sql_stream.go               # Single-strings.Builder SQL renderer (BuildComposedSQL, renderPipelineBatch)
+│       ├── cache.go                    # 16-shard Two-Tier W-TinyLFU + SLRU StmtCache, ManagedStmt, TxStmtCache
+│       ├── pipeline.go                 # Pipeline, PipelineTx, Futures, If/Then/Else, WrapConnector, TxRetryPolicy
+│       └── runtime_test.go             # AST audit, mockdriver faults, PBT, fuzzing, concurrency & benchmark tests
 ├── generator.go                        # YAML parser, lexical SQL scanner, validator, single-buffer Go emitter
 ├── options.go                          # Functional options of the optional blocks
 ├── unfiltered.go                       # Generate-time guard against unfiltered UPDATE / DELETE
@@ -305,7 +306,7 @@ To allow any statement inside a pipelined `p.If(...)` branch to be gated on the 
 
 ---
 
-## 5. Core Runtime Primitives, `VariantKey`, `Order`/`Seek` & Pools (`runtime/runtime.go`)
+## 5. Core Runtime Primitives, `VariantKey`, `Order`/`Seek` & Pools (`runtime/rt/runtime.go`)
 
 ```go
 package runtime
@@ -751,7 +752,7 @@ func formatSeekSQL(b *strings.Builder, dialect Dialect, paramIndex *int, numBuf 
 
 ---
 
-## 6. Single-`strings.Builder` Streaming SQL Renderer (`runtime/sql_stream.go`)
+## 6. Single-`strings.Builder` Streaming SQL Renderer (`runtime/rt/sql_stream.go`)
 
 ### 6.1. Dialect-Agnostic Condition & Assertion SQL Generation
 1. **`CondColPred` (declared conditions)**:
@@ -788,7 +789,7 @@ func formatSeekSQL(b *strings.Builder, dialect Dialect, paramIndex *int, numBuf 
 
 ---
 
-## 7. 16-Shard Two-Tier W-TinyLFU + SLRU Statement Cache (`runtime/cache.go`)
+## 7. 16-Shard Two-Tier W-TinyLFU + SLRU Statement Cache (`runtime/rt/cache.go`)
 
 ### 7.1. 4-Bit `tinyLFUSketch` Implementation
 ```go
@@ -863,7 +864,7 @@ func (s *tinyLFUSketch) estimate(h uint64) uint8 {
 
 ---
 
-## 8. Single-Roundtrip `Pipeline`, `PipelineTx`, `If/Then/Else` & `TxRetryPolicy` (`runtime/pipeline.go`)
+## 8. Single-Roundtrip `Pipeline`, `PipelineTx`, `If/Then/Else` & `TxRetryPolicy` (`runtime/rt/pipeline.go`)
 
 1. **Wire-Pipelined Mode (`wire.TxPipeliner` / `wire.Pipeliner`)**:
    - `wire.TxPipeliner.ExecTxPipeline(ctx, txOpts, ops)` runs `BEGIN [isolation / read-only from txOpts]`, every operation and `COMMIT` in one round-trip. It is detected via `db.Conn` + `conn.Raw` (unwrapping `WrapConnector`'s wrapper) when the runtime owns the transaction: `PipelineTx` (via `RunPipelineTx`, which only *queues* in the user callback and begins the transaction when it flushes, retrying the whole attempt under `WithTxRetry`) and a standalone `Pipeline.Flush`. It is skipped when `MaxOpenConnections == 1`. On any error the implementation leaves no transaction open on the connection (an extra `ROLLBACK` round-trip is allowed on the error path only) and reports a broken connection to the pool; an error raised by the `COMMIT`, and a transport or context error once the batch was sent, is wrapped in `*rt.CommitError`; the runtime removes the wrapper and applies the commit-outcome rule (below). An error reading a result into Go (`ScanWireRows`, a decoding error) after every answer of the batch, its `COMMIT` included, was read is not a commit-time failure: the transaction committed, and the driver returns it wrapping `ErrCommittedResultUnreadable` (own transaction, no failed guard) or as is (user-managed transaction, or a failed guard rolled the batch back). So is a failure of the server or the connection behind the confirmed `COMMIT`, whatever its code: pgxwire takes the answer to the `COMMIT`, the batch's last statement, as the confirmation; mysqlwire with a summary result set behind the `COMMIT` takes the arrival of that result as it, and without one cannot see such a failure apart from one of the `COMMIT`. A batch of which anything was sent is never reported as `driver.ErrBadConn`, so `database/sql` cannot send it again.
@@ -934,7 +935,7 @@ Because the Clean-Room Dogfooding Protocol (Section 11) requires users/sub-agent
    - Chunking & Streaming: automatic chunking of the plain `<Name>`, `<Name>Stream`, `<Name>StreamSeq`, and `runtime.FromSeq` / `runtime.MapSeq2`; empty-collection rules (2.3).
    - Transactions & Retries: `q.WithTx(tx)`, `q.InTx(ctx, txOpts, fn, runtime.WithTxRetry(runtime.DefaultRetryPolicy()))`.
    - Pipelining & Conditional Control Flow: `q.Pipeline(ctx)`, `q.PipelineTx(...)`, futures (`ExecFuture`, `RowFuture[T]`, `SliceFuture[T]`), `.AssertRows(n)`, `.AssertFound()`, `p.If(cond, fn).ElseIf(cond, fn).Else(fn)`, the conditions a statement declares in `conds:` (`<Stmt>Where(fut).<Name>(...)`), `p.Abort(err)`, and `IfChain.Taken(i)`.
-   - Cache Tuning & Observability: `WithMaxPreparedStmts`, `WithMaxSQLVariants`, `WithMaxBatchParams`, `q.WithPrepared(false)` (the one way to disable Tier-2 prepared statements; a non-positive `WithMaxPreparedStmts` is ignored), and `q.CacheStats()`. The Tier-1 byte budget (`defaultMaxPartialBytes`, 16 MiB) and the promotion threshold (`defaultPromoteThreshold`, 2) are fixed constants; the runtime tests reach them through test-only options (`runtime/options_test.go`).
+   - Cache Tuning & Observability: `WithMaxPreparedStmts`, `WithMaxSQLVariants`, `WithMaxBatchParams`, `q.WithPrepared(false)` (the one way to disable Tier-2 prepared statements; a non-positive `WithMaxPreparedStmts` is ignored), and `q.CacheStats()`. The Tier-1 byte budget (`defaultMaxPartialBytes`, 16 MiB) and the promotion threshold (`defaultPromoteThreshold`, 2) are fixed constants; the runtime tests reach them through test-only options (`runtime/rt/options_test.go`).
 
 ---
 
@@ -968,10 +969,10 @@ Applications whose tests pin sqlgen's behaviour; they are not documentation.
 
 ### 12.1. Six Engineering Verification Oracles
 1. **AST & Static Invariant Gate (`TestSingleStringsBuilderASTAudit`)**:
-   - Parse `runtime/*.go`, `generator.go`, and all generated `*_gen.go` files using `go/parser` and `go/ast`.
+   - Parse `runtime/rt`'s `runtime.go`, `sql_stream.go`, `cache.go` and `pipeline.go`, `generator.go`, and all generated `*_gen.go` files using `go/parser` and `go/ast`.
    - Assert `reflect` is never imported.
    - Assert `strings.Builder` is instantiated ONLY inside `BuildComposedSQL` (1) and `renderPipelineBatch` (1).
-   - Assert `fmt.Sprintf`, `strings.Join`, and `bytes.Buffer` are never called in `runtime/sql_stream.go`.
+   - Assert `fmt.Sprintf`, `strings.Join`, and `bytes.Buffer` are never called in `runtime/rt/sql_stream.go`.
 2. **12-Schema Compilation Isolation Gate (`TestCompilationIsolationMatrix`)**:
    - Generate and type-check (`go/types`) 12 minimal orthogonal schemas (1 statement each: static `exec` 0 params, static `exec` 2 params, static `one` 1 col, static `one` 3 cols, `many` with `SelectCols` only, `many` with `WHERE` flag only, `many` with `SELECT`+`WHERE` flags, `exec` with 1D `ASC` slice, `exec` with tuple `ASC` slice, `many` with `Order` only, `many` with `Seek`+`Order`, `subquery` only) to guarantee zero unused imports or variables in any feature subset.
 3. **Property-Based Testing (PBT) Suite (`runtime_test.go` & `generator_test.go`)**:

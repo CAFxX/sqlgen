@@ -248,12 +248,11 @@ func mkOp(sd shapeDesc, gates []BranchGate, dec OpDecorators) PipelineOp {
 }
 
 var (
-	sqlgenVarRe  = regexp.MustCompile(`@sqlgen_[a-z]+[0-9]*`)
-	setVarRe     = regexp.MustCompile(`^SET (@sqlgen_[a-z]+[0-9]*)=(.*)$`)
-	prepareRe    = regexp.MustCompile(`^PREPARE|^EXECUTE|^DEALLOCATE`)
-	savepointRe  = regexp.MustCompile(`^SAVEPOINT sqlgen_sp(\d+)$`)
-	summaryRe    = regexp.MustCompile(`^SELECT (@sqlgen_.*)$`)
-	setCounterRe = regexp.MustCompile(`^SET @sqlgen_k=0$`)
+	sqlgenVarRe = regexp.MustCompile(`@sqlgen_[a-z]+[0-9]*`)
+	setVarRe    = regexp.MustCompile(`^SET (@sqlgen_[a-z]+[0-9]*)=(.*)$`)
+	prepareRe   = regexp.MustCompile(`^PREPARE|^EXECUTE|^DEALLOCATE`)
+	savepointRe = regexp.MustCompile(`^SAVEPOINT sqlgen_sp(\d+)$`)
+	summaryRe   = regexp.MustCompile(`^SELECT (@sqlgen_.*)$`)
 )
 
 // checkMySQLBatch pins the structural invariants every rendered batch must have, whatever the statement

@@ -854,7 +854,7 @@ err := d.InTx(ctx, func(tx *runtime.Tx) error {
 
 Rules:
 
-- **Only the outermost `InTx` retries.** A nested one takes no options: a retry inside a savepoint is useless or impossible, and isolation and read-only mode are the transaction's. Return the `ErrTxAborted` error and the outermost `WithTxRetry` runs everything again. (The generated `InTx` on a view in a transaction refuses `txOpts` with `runtime.ErrInvalidArgument` and ignores retry options.)
+- **Only the outermost `InTx` retries.** A nested one takes no options: a retry inside a savepoint is useless or impossible, and isolation and read-only mode are the transaction's. Return the `ErrTxAborted` error and the outermost `WithTxRetry` runs everything again. (The generated `InTx` and `PipelineTx` on a view in a transaction refuse `txOpts` with `runtime.ErrInvalidArgument` and ignore retry options.)
 - **While a nested transaction runs, work through it**: the `*Tx` or `*Queries` its callback is given, and views made inside. A statement or nested transaction on the level around it is refused (`runtime.ErrInvalidArgument`), and a `Run` / `Flush` on that level makes it rollback-only. A view belongs to the level current when it was made, and expires with it.
 - A nested transaction **cannot start** while a statement, a run or the reading of rows is under way on the level around it. A statement still running, rows still unread, a chunked statement or `Stream` still under way, or a nested transaction left running in a goroutine, when it ends, **abort the whole** transaction (`ErrTxAborted`): nothing of it can be undone on its own, and a transaction you began must be rolled back too. Nesting is bounded at 64 levels.
 - **Raw statements**: inside a nested transaction call `SQL()` / `Tx()` on *its* `*Tx` / `*Queries`; that sends its savepoint, so that what you run is part of it. A `*sql.Tx` variable you obtained before it began (your own, with `Join`) is not enough: statements on it before the nested transaction sent anything are part of the level around it. Savepoints of your own do not collide with sqlgen's (`sqlgen_sp…`). One ends with the nested transaction it was set in (release or roll it back within that level); sqlgen releases no savepoint of its own that is older than one you may have set. Handing out the `*sql.Tx` sends at most the missing `SAVEPOINT`, so it can be done while rows are being read.
@@ -920,7 +920,7 @@ err := ordersQ.InTx(ctx, nil, func(o *orders.Queries) error { // orders: the out
 }, runtime.WithTxRetry(runtime.DefaultRetryPolicy()))
 ```
 
-A serialization failure or deadlock anywhere in the callback, from any package, re-runs the callback as a whole in a new transaction: the first attempt's work of every package is rolled back and nothing is done twice. `InTx` and `PipelineTx` of a package that joined the scope (`WithTx`, or the `*Queries` of an enclosing `InTx`) run as nested transactions of it ("Nested transactions", above): the outermost `InTx` owns the retries, the commit, the rollback and the isolation level, so a retry option passed to a nested one is not used and `txOpts` must be `nil` (anything else returns `runtime.ErrInvalidArgument`, since the transaction's isolation level and read-only mode cannot change). One that fails is undone alone, unless the failure is one no savepoint can undo (`ErrTxAborted`). A joined view holds the statements it prepared until its `Close` (or until it is garbage collected), so close each one when the callback is done with it; a view used after the transaction ended returns `sql.ErrTxDone`. A pipeline flushed in the scope runs in it, and if it fails the whole transaction can only be rolled back (above): one round trip per flush on `pgxwire` (the transaction's `BEGIN` and `COMMIT` are the scope's), the sequential path on `mysqlwire` (`FallbackUserTx`). When every step of the transaction can be queued without reading an answer in Go, `PipelineTx` on the owner is the cheaper form: one round trip for the whole transaction.
+A serialization failure or deadlock anywhere in the callback, from any package, re-runs the callback as a whole in a new transaction: the first attempt's work of every package is rolled back and nothing is done twice. `InTx` and `PipelineTx` of a package that joined the scope (`WithTx`, or the `*Queries` of an enclosing `InTx`) run as nested transactions of it ("Nested transactions", above). A joined view holds the statements it prepared until its `Close` (or until it is garbage collected), so close each one when the callback is done with it; a view used after the transaction ended returns `sql.ErrTxDone`. A pipeline flushed in the scope runs in it, and if it fails the whole transaction can only be rolled back (above): one round trip per flush on `pgxwire` (the transaction's `BEGIN` and `COMMIT` are the scope's), the sequential path on `mysqlwire` (`FallbackUserTx`). When every step of the transaction can be queued without reading an answer in Go, `PipelineTx` on the owner is the cheaper form: one round trip for the whole transaction.
 
 #### One handle for every package (`runtime.Open`)
 
@@ -1216,26 +1216,35 @@ An `INSERT` queued inside a `p.If` arm whose gated form could not mean the same 
 
 ```go
 err := q.PipelineTx(ctx, nil, func(p *Pipeline) error {
-    // 1. Queue a read or update and attach assertions:
+    // 1. Claim the idempotency key first: an INSERT ... ON CONFLICT DO NOTHING on a unique key,
+    //    which changes no row when an earlier submission took it. A replay ends right here, whatever
+    //    has happened to the accounts since.
+    claim := p.ClaimTransfer(idempotencyKey, orgID, senderID, receiverID, transferAmount)
+    p.If(claim.NotFound(), func(p *Pipeline) {
+        p.Abort(ErrKeyUsed)
+    })
+
+    // 2. Queue a read or update and attach assertions:
     senderFut := p.GetAccount(orgID, senderID).AssertFound()
 
-    // 2. Branch on the future's result and columns: the conditions GetAccount declares in sqlgen.yaml
+    // 3. Branch on the future's result and columns: the conditions GetAccount declares in sqlgen.yaml
     //    (see "Conditions on a statement's rows"). Each arm's closure queues on the handle it
     //    receives (p here shadows the outer one); at most one arm runs.
     sender := GetAccountWhere(senderFut)
     p.If(sender.Frozen(), func(p *Pipeline) {
-        p.Abort(ErrAccountFrozen) // aborts the pipeline: everything rolls back
+        p.Abort(ErrAccountFrozen) // aborts the pipeline: everything rolls back, the claim included
     }).ElseIf(sender.CanDebit(currency, transferAmount), func(p *Pipeline) {
         p.DebitAccount(orgID, senderID, transferAmount).AssertRows(1)
         p.CreditAccount(orgID, receiverID, transferAmount).AssertRows(1)
-        p.InsertTransferReceipt(idempotencyKey, orgID, senderID, receiverID, transferAmount).AssertRows(1)
     }).Else(func(p *Pipeline) {
-        // Insufficient funds: record rejection audit log and commit cleanly!
-        p.InsertAuditEvent(orgID, senderID, "rejected_insufficient_funds", transferAmount).AssertRows(1)
+        // Not debitable (funds, currency or status): record the refusal with the claim and commit.
+        p.RefuseTransfer(orgID, idempotencyKey).AssertRows(1)
     })
     return nil
 }, runtime.WithTxRetry(runtime.DefaultRetryPolicy()))
 ```
+
+[examples/ledger](examples/ledger) is a transfer of this shape as a program that runs.
 
 #### Pipeline Futures, Assertions & Branch Combinators
 
@@ -1274,7 +1283,7 @@ err := q.PipelineTx(ctx, nil, func(p *Pipeline) error {
 4. **Who rolls back**:
    - `PipelineTx(ctx, opts, fn)` and a standalone `q.Pipeline(ctx)` (which runs in its own implicit transaction): a failed assertion, `Abort`, or any other error rolls the transaction back automatically; nothing the pipeline wrote is committed. The exceptions: a `COMMIT` whose outcome is unknown (`runtime.ErrCommitOutcomeUnknown`: it may or may not have happened, section 3.3), and, on the single-round-trip path, an error reading a result into Go, or a failure of the server or the connection, after the batch's `COMMIT` succeeded (it wraps `runtime.ErrCommittedResultUnreadable`; the writes are committed, see "Failure semantics" above and "Known divergences", row 10).
    - A pipeline in a transaction **`InTx` manages** (`o.Pipeline(ctx).Flush()` in the callback, or on a view of it): `Flush` returns the error and the transaction becomes rollback-only, so `InTx` rolls it back even if the callback handles the error (section 3.3, "A transaction that can only be rolled back"). In a nested transaction only that one is rolled back, to its savepoint.
-   - A pipeline on a **user-managed transaction** (`q.WithTx(tx).Pipeline(ctx).Flush()`): the pipeline never rolls the transaction back, and a failed assertion or `Abort` leaves it **usable on both paths**. `Flush` returns the error; the writes of the operations *before* the failing one (and everything else done on `tx`) stay in the open transaction; the operations after it never run; the caller then calls `tx.Rollback()` or deliberately `tx.Commit()`. One difference remains, by construction ("Known divergences", row 1): sequentially the failing operation has already run when its assertion is checked in Go, so its own effect (say an update that touched 2 rows where 1 was asserted) also stays; on the single-round-trip path the guard fails that statement on the server, whose effect is therefore discarded. To keep the transaction alive pgxwire (mysqlwire runs these pipelines sequentially: row 11) takes a `SAVEPOINT` before each guarded operation (inside the same batch, so no extra round-trip on success), releases it at the end of the batch, and on a guard failure rolls back to it, which costs one extra round-trip on that error path only. A *database* error raised by one of your own statements (a unique violation, a deadlock, ...) is not a guard failure: when it aborted the transaction (section 3.3, "A transaction that can only be rolled back": any error on PostgreSQL and CockroachDB; a deadlock, but not a duplicate key, on MySQL and MariaDB, which have then already rolled it back), sqlgen refuses everything further on it with a `*runtime.TxFailedError` until you roll back; otherwise the transaction stays open. `q.WithTx(tx).PipelineTx(...)` is not this case: it is a nested transaction, and a failure of it undoes it alone, unless no savepoint can undo it (section 3.3, "Nested transactions").
+   - A pipeline on a **user-managed transaction** (`q.WithTx(tx).Pipeline(ctx).Flush()`): the pipeline never rolls the transaction back, and a failed assertion or `Abort` leaves it **usable on both paths**. `Flush` returns the error; the writes of the operations *before* the failing one (and everything else done on `tx`) stay in the open transaction; the operations after it never run; the caller then calls `tx.Rollback()` or deliberately `tx.Commit()`. One difference remains, by construction ("Known divergences", row 1): sequentially the failing operation has already run when its assertion is checked in Go, so its own effect (say an update that touched 2 rows where 1 was asserted) also stays; on the single-round-trip path the guard fails that statement on the server, whose effect is therefore discarded. To keep the transaction alive pgxwire (mysqlwire runs these pipelines sequentially: row 11) takes a `SAVEPOINT` before each guarded operation (inside the same batch, so no extra round-trip on success), releases it at the end of the batch, and on a guard failure rolls back to it, which costs one extra round-trip on that error path only. A *database* error raised by one of your own statements (a unique violation, a deadlock, ...) is not a guard failure: when it aborted the transaction (section 3.3, "A transaction that can only be rolled back"), sqlgen refuses everything further on it with a `*runtime.TxFailedError` until you roll back; otherwise the transaction stays open. `q.WithTx(tx).PipelineTx(...)` is not this case: it is a nested transaction, and a failure of it undoes it alone, unless no savepoint can undo it (section 3.3, "Nested transactions").
 
 #### Try blocks (`Try` / `Else`)
 
