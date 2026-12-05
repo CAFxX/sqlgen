@@ -201,6 +201,7 @@ var errTxExpired = fmt.Errorf("sqlgen: the transaction can no longer be used (it
 func TxRun(ctx context.Context, t *Tx, build func(*Pipeline)) (err error) {
 	t.check()
 	if err := t.tc.enter(); err != nil {
+		t.tc.runRefused(err)
 		return err
 	}
 	defer t.tc.leave() // after a failure of the run is recorded
@@ -233,7 +234,15 @@ func TxSQL(t *Tx) *sql.Tx {
 	if !t.joined {
 		t.tc.publish()
 	}
-	return t.tc.tx
+	return t.tc.Tx()
+}
+
+// TxInTx is runtime.Tx's InTx: attempt runs in a nested transaction of t, whose Tx it is given.
+func TxInTx(ctx context.Context, t *Tx, attempt func(Tx) error) error {
+	t.check()
+	return t.tc.nest(ctx, false, func(tc *TxStmtCache) error {
+		return attempt(Tx{db: t.db, cache: t.cache, tc: tc})
+	})
 }
 
 // TxClose is runtime.Tx's Close: it releases the statements a joined Tx holds. The Tx of an InTx attempt is

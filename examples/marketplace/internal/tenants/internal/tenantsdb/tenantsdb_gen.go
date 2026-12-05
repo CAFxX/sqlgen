@@ -14,7 +14,7 @@ import (
 )
 
 // The runtime contract this file was generated for: it does not compile against another.
-const _ = rt.GeneratedCodeV3
+const _ = rt.GeneratedCodeV4
 
 const sqlDialect = rt.DialectDollar
 const sqlEngine = rt.EnginePostgres
@@ -59,7 +59,8 @@ func (q *Queries) WithPrepared(enabled bool) *Queries {
 
 // Tx returns the transaction q runs in: the one of the *Queries an InTx callback receives, or of a WithTx view.
 // Other generated packages join it with their own WithTx(tx) (and Close that view when they are done), so
-// that one InTx, which owns the retries, covers all of them. It is nil when q is not in a transaction.
+// that one InTx, which owns the retries, covers all of them. It is nil when q is not in a transaction. In a
+// nested InTx call it on that one's *Queries, so that what you run on the transaction is part of it.
 func (q *Queries) Tx() *sql.Tx {
 	if q.txCache == nil {
 		return nil
@@ -279,7 +280,7 @@ func (q *Queries) CreateTenant(ctx context.Context, slug string, name string, cu
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanCreateTenantRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanCreateTenantRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -454,7 +455,7 @@ func (q *Queries) GetTenantBySlug(ctx context.Context, slug string, selectCols .
 		return zero, err
 	}
 	var item Tenant
-	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanGetTenantBySlugRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanGetTenantBySlugRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -816,7 +817,7 @@ func (q *Queries) GetTenant(ctx context.Context, tenantID int64, selectCols ...G
 		return zero, err
 	}
 	var item Tenant
-	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanGetTenantRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanGetTenantRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -934,7 +935,7 @@ func (q *Queries) InsertParty(ctx context.Context, tenantID int64, kind string, 
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanInsertPartyRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanInsertPartyRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1064,7 +1065,7 @@ func (q *Queries) InsertPerson(ctx context.Context, tenantID int64, partyID int6
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanInsertPersonRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanInsertPersonRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1194,7 +1195,7 @@ func (q *Queries) InsertOrganization(ctx context.Context, tenantID int64, partyI
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanInsertOrganizationRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanInsertOrganizationRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1319,7 +1320,7 @@ func (q *Queries) CreateUser(ctx context.Context, tenantID int64, personID int64
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanCreateUserRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanCreateUserRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1494,7 +1495,7 @@ func (q *Queries) GetUserByEmail(ctx context.Context, tenantID int64, email stri
 		return zero, err
 	}
 	var item User
-	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanGetUserByEmailRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanGetUserByEmailRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1609,7 +1610,7 @@ func (q *Queries) CreateRole(ctx context.Context, tenantID int64, key string, na
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanCreateRoleRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanCreateRoleRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -2403,7 +2404,7 @@ func (q *Queries) GetSetting(ctx context.Context, tenantID int64, key string) (j
 		return zero, err
 	}
 	var item json.RawMessage
-	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanGetSettingRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanGetSettingRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err

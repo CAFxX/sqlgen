@@ -35,7 +35,7 @@ type hFixture struct {
 }
 
 // hRows is the number of rows of the fixture: every case that writes has its own.
-const hRows = 8
+const hRows = 16
 
 func newHandleFixture(t *testing.T, e engine, db *sql.DB) hFixture {
 	t.Helper()
@@ -113,6 +113,19 @@ var hUses = []hUse{
 				for _, id := range ids {
 					f.queue(p, id)
 				}
+			})
+		}, scopeRetry)
+	}},
+	// the SAVEPOINT travels with the batch on pgxwire; the COMMIT covers its release
+	{name: "InTx nested", pgTrips: 3, myTrips: 5, run: func(ctx context.Context, d *runtime.DB, f hFixture, attempt func(), ids ...int) error {
+		return d.InTx(ctx, func(tx *runtime.Tx) error {
+			attempt()
+			return tx.InTx(ctx, func(in *runtime.Tx) error {
+				return in.Run(ctx, func(p *runtime.Pipeline) {
+					for _, id := range ids {
+						f.queue(p, id)
+					}
+				})
 			})
 		}, scopeRetry)
 	}},

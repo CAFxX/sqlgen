@@ -32,7 +32,7 @@ var userSurface = []string{
 	// handles: the statement cache and the transactions every generated package shares
 	"func Open", "type DB", "method DB.CacheStats", "method DB.Close", "method DB.InTx", "method DB.Join",
 	"method DB.Pipeline", "method DB.PipelineTx",
-	"type Tx", "method Tx.Close", "method Tx.Run", "method Tx.SQL",
+	"type Tx", "method Tx.Close", "method Tx.InTx", "method Tx.Run", "method Tx.SQL",
 	"type Handle",
 	"type FallbackReason", "const FallbackOther", "const FallbackNotWireConn", "const FallbackUserTx", "const FallbackSingleConn",
 	"const FallbackStatement", "const FallbackArgument", "const FallbackTxOptions", "const FallbackPacketSize", "const FallbackServer", "const FallbackSession",
@@ -255,7 +255,7 @@ func TestGeneratedCodeGuardLivesInRt(t *testing.T) {
 				for _, sp := range g.Specs {
 					if vs, ok := sp.(*ast.ValueSpec); ok {
 						for _, n := range vs.Names {
-							found = found || n.Name == "GeneratedCodeV3"
+							found = found || n.Name == "GeneratedCodeV4"
 						}
 					}
 				}
@@ -263,7 +263,7 @@ func TestGeneratedCodeGuardLivesInRt(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Error(fmt.Sprint("package rt does not declare GeneratedCodeV3"))
+		t.Error(fmt.Sprint("package rt does not declare GeneratedCodeV4"))
 	}
 }
 

@@ -14,7 +14,7 @@ import (
 )
 
 // The runtime contract this file was generated for: it does not compile against another.
-const _ = rt.GeneratedCodeV3
+const _ = rt.GeneratedCodeV4
 
 const sqlDialect = rt.DialectQuestion
 const sqlEngine = rt.EngineSQLite
@@ -59,7 +59,8 @@ func (q *Queries) WithPrepared(enabled bool) *Queries {
 
 // Tx returns the transaction q runs in: the one of the *Queries an InTx callback receives, or of a WithTx view.
 // Other generated packages join it with their own WithTx(tx) (and Close that view when they are done), so
-// that one InTx, which owns the retries, covers all of them. It is nil when q is not in a transaction.
+// that one InTx, which owns the retries, covers all of them. It is nil when q is not in a transaction. In a
+// nested InTx call it on that one's *Queries, so that what you run on the transaction is part of it.
 func (q *Queries) Tx() *sql.Tx {
 	if q.txCache == nil {
 		return nil
@@ -637,7 +638,7 @@ func (q *Queries) GetUserByID(ctx context.Context, id int64, selectCols ...GetUs
 		return zero, err
 	}
 	var item User
-	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanGetUserByIDRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanGetUserByIDRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -3201,7 +3202,7 @@ func (q *Queries) UserEmailBytes(ctx context.Context, id int64) ([]byte, error) 
 		return zero, err
 	}
 	var item []byte
-	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanUserEmailBytesRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanUserEmailBytesRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -3443,7 +3444,7 @@ func (q *Queries) UserEmailOnly(ctx context.Context, id int64) (EmailOnly, error
 		return zero, err
 	}
 	var item EmailOnly
-	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanUserEmailOnlyRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanUserEmailOnlyRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -4894,7 +4895,7 @@ func (q *Queries) FwdInsertOrder(ctx context.Context, customer string, total int
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanFwdInsertOrderRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanFwdInsertOrderRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -5271,7 +5272,7 @@ func (q *Queries) FwdOrderByCustomer(ctx context.Context, customer string) (int6
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanFwdOrderByCustomerRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanFwdOrderByCustomerRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -5621,7 +5622,7 @@ func (q *Queries) FwdCountLines(ctx context.Context, args FwdCountLinesParams, o
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanFwdCountLinesRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanFwdCountLinesRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -5960,7 +5961,7 @@ func (q *Queries) FwdSumQty(ctx context.Context, opts ...FwdSumQtyOption) (int64
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanFwdSumQtyRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanFwdSumQtyRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -6131,7 +6132,7 @@ func (q *Queries) CountUsersWithRoles(ctx context.Context, opts ...CountUsersWit
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanCountUsersWithRolesRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanCountUsersWithRolesRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err

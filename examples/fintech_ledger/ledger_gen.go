@@ -14,7 +14,7 @@ import (
 )
 
 // The runtime contract this file was generated for: it does not compile against another.
-const _ = rt.GeneratedCodeV3
+const _ = rt.GeneratedCodeV4
 
 const sqlDialect = rt.DialectQuestion
 const sqlEngine = rt.EngineSQLite
@@ -59,7 +59,8 @@ func (q *Queries) WithPrepared(enabled bool) *Queries {
 
 // Tx returns the transaction q runs in: the one of the *Queries an InTx callback receives, or of a WithTx view.
 // Other generated packages join it with their own WithTx(tx) (and Close that view when they are done), so
-// that one InTx, which owns the retries, covers all of them. It is nil when q is not in a transaction.
+// that one InTx, which owns the retries, covers all of them. It is nil when q is not in a transaction. In a
+// nested InTx call it on that one's *Queries, so that what you run on the transaction is part of it.
 func (q *Queries) Tx() *sql.Tx {
 	if q.txCache == nil {
 		return nil
@@ -338,7 +339,7 @@ func (q *Queries) GetAccount(ctx context.Context, orgID int64, accountID int64, 
 		return zero, err
 	}
 	var item Account
-	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanGetAccountRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanGetAccountRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -515,7 +516,7 @@ func (q *Queries) TotalSupplyByOrg(ctx context.Context, orgID int64) (int64, err
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.ObserveRow(sqlEngine, sqlRow, scanTotalSupplyByOrgRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanTotalSupplyByOrgRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err

@@ -77,11 +77,13 @@ var (
 	// idempotency key, a read) before running the work again. The error unwraps to its cause, so errors.Is and
 	// errors.As reach the driver's error. A COMMIT that failed without this mark committed nothing.
 	ErrCommitOutcomeUnknown = rt.ErrCommitOutcomeUnknown
-	// ErrTxRollbackOnly is matched (errors.Is) by every *TxFailedError: the transaction can only be rolled
-	// back, because the database aborted it, a joined InTx or PipelineTx failed, or a pipeline failed in a
-	// transaction InTx manages. sqlgen sends nothing more in it and does not commit it.
+	// ErrTxRollbackOnly is matched (errors.Is) by every *TxFailedError: the transaction, or the nested one it
+	// speaks of, can only be rolled back, because the transaction is aborted or something sqlgen ran in it failed
+	// (a pipeline in a transaction InTx manages). sqlgen sends nothing more in it and does not commit it.
 	ErrTxRollbackOnly = rt.ErrTxRollbackOnly
-	// ErrTxAborted is matched (errors.Is) by the *TxFailedError of a transaction the database aborted.
+	// ErrTxAborted is matched (errors.Is) by the *TxFailedError of an aborted transaction, of which nothing but a
+	// rollback of the whole is left: the database rolled it back or refuses to go on, its connection is lost, or
+	// sqlgen can no longer tell what it holds.
 	ErrTxAborted = rt.ErrTxAborted
 	// ErrFlushInPipelineTx is returned by the Flush of a Pipeline when called from inside a PipelineTx
 	// callback: the transaction flushes the pipeline itself once the callback returns.
@@ -115,8 +117,9 @@ type ArgError = rt.ArgError
 type CollectionTooLargeError = rt.CollectionTooLargeError
 
 // TxFailedError is the error of a transaction that can only be rolled back: every sqlgen statement refused
-// in it returns it, and so does the InTx that would otherwise have committed. Aborted says that the database
-// aborted the transaction; otherwise a pipeline or a joined InTx / PipelineTx in it failed. It unwraps to the
+// in it returns it, and so does the InTx that would otherwise have committed. Aborted says that the whole
+// transaction is aborted (ErrTxAborted); otherwise something sqlgen ran failed, and of a nested transaction the error
+// speaks of that one only: it was rolled back to its savepoint and the one around it goes on. It unwraps to the
 // first cause.
 type TxFailedError = rt.TxFailedError
 

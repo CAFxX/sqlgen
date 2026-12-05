@@ -2544,7 +2544,7 @@ statements:
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"const _ = rt.GeneratedCodeV3\n",
+		"const _ = rt.GeneratedCodeV4\n",
 		"const sqlEngine = rt.EnginePostgres\n",
 		"var descGetThing = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{",
 		"func WrapPipeline(p *runtime.Pipeline) *Pipeline",

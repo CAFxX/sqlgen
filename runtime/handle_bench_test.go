@@ -54,6 +54,27 @@ func BenchmarkHandles(b *testing.B) {
 	run("InTx one batch/handle", func() error {
 		return db.InTx(ctx, func(tx *runtime.Tx) error { return tx.Run(ctx, touch) })
 	})
+	// a nested transaction next to the flat one of the same statements
+	run("InTx nested empty/generated", func() error {
+		return q.InTx(ctx, nil, func(tq *a.Queries) error {
+			return tq.InTx(ctx, nil, func(*a.Queries) error { return nil })
+		})
+	})
+	run("InTx nested empty/handle", func() error {
+		return db.InTx(ctx, func(tx *runtime.Tx) error {
+			return tx.InTx(ctx, func(*runtime.Tx) error { return nil })
+		})
+	})
+	run("InTx nested one batch/generated", func() error {
+		return q.InTx(ctx, nil, func(tq *a.Queries) error {
+			return tq.PipelineTx(ctx, nil, func(p *a.Pipeline) error { touch(p.Runtime()); return nil })
+		})
+	})
+	run("InTx nested one batch/handle", func() error {
+		return db.InTx(ctx, func(tx *runtime.Tx) error {
+			return tx.InTx(ctx, func(inner *runtime.Tx) error { return inner.Run(ctx, touch) })
+		})
+	})
 	sqlDB.SetMaxOpenConns(1)
 	tx, err := sqlDB.BeginTx(ctx, nil)
 	if err != nil {
