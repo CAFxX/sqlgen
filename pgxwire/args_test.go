@@ -16,7 +16,7 @@ type valuerFunc func() (driver.Value, error)
 
 func (f valuerFunc) Value() (driver.Value, error) { return f() }
 
-type selfValuer struct{ self *selfValuer }
+type selfValuer struct{}
 
 func (s *selfValuer) Value() (driver.Value, error) { return s, nil }
 
