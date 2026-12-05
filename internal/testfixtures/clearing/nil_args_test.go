@@ -19,7 +19,12 @@ func TestNilIteratorAndCallbackArgumentsAreErrors(t *testing.T) {
 		seqErr = err
 	}
 	_, manyStream := q.IngestOrdersStream(ctx, nil, 0)
+	var sliceSeqErr error
+	for _, err := range q.CancelOrdersByIDsStreamSeq(ctx, 1, 1, nil) {
+		sliceSeqErr = err
+	}
 	for name, err := range map[string]error{
+		"1D StreamSeq":   sliceSeqErr,
 		"many StreamSeq": seqErr,
 		"many Stream":    manyStream,
 		"Stream":         stream,

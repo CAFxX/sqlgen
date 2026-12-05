@@ -3,7 +3,6 @@ package clearing
 import (
 	"cmp"
 	"context"
-	"database/sql"
 	"errors"
 	"slices"
 	"strings"
@@ -19,19 +18,13 @@ import (
 // QueryRiskPositionsPage would return for them with every block on.
 func openRiskDB(t testing.TB, n int64) (*Queries, []RiskPositionView) {
 	t.Helper()
-	db, err := sql.Open("sqlite", ":memory:")
-	if err != nil {
-		t.Fatal(err)
-	}
-	db.SetMaxOpenConns(1)
-	t.Cleanup(func() { _ = db.Close() })
+	db := openSQLite(t, ":memory:", SchemaDDL)
 	exec := func(query string, args ...any) {
 		t.Helper()
 		if _, err := db.Exec(query, args...); err != nil {
 			t.Fatal(err)
 		}
 	}
-	exec(SchemaDDL)
 	exec(`INSERT INTO firms VALUES (1, 'Apex', 'US', 100), (2, 'Boreal', 'UK', 100)`)
 	exec(`INSERT INTO instruments VALUES ('BTC', 'crypto', 1, 500, 1), ('NVDA', 'equity', 1, 900, 1),
 		('UST', 'rates', 1, 100, 1)`)
@@ -158,6 +151,14 @@ func TestRiskPagesMatchTheModel(t *testing.T) {
 				if len(want) == 0 || !slices.Equal(got, want) {
 					t.Fatalf("blocks %04b, masked %v, size %d:\ngot  %+v\nwant %+v", blocks, masked, size, got, want)
 				}
+				// Queued on a pipeline, the first page is the same.
+				p := q.Pipeline(ctx)
+				first := p.QueryRiskPositionsPage(sub, QueryRiskPositionsPageSeek{}, o.order, size, callOpts...)
+				flushErr := p.Flush()
+				page, err := first.Get()
+				if err := errors.Join(flushErr, err); err != nil || !slices.Equal(page, want[:min(len(want), int(size))]) {
+					t.Fatalf("blocks %04b, masked %v, size %d, queued: %+v, %v", blocks, masked, size, page, err)
+				}
 			}
 		}
 	}
@@ -252,6 +253,18 @@ func TestUnknownMaskBitsAreAnError(t *testing.T) {
 		err := search(bad)
 		if !errors.Is(err, runtime.ErrInvalidArgument) || !strings.Contains(err.Error(), "QueryRiskPositionsPage") {
 			t.Errorf("mask %#x: err = %v, want runtime.ErrInvalidArgument naming the statement", uint64(bad), err)
+		}
+	}
+	// So it is for the other statements with a mask, whichever the call shape.
+	_, getErr := q.GetMarginAccount(ctx, 1, 1, 1<<63)
+	for name, err := range map[string]error{
+		"GetMarginAccount":           getErr,
+		"IngestOrdersSeq":            drain(q.IngestOrdersSeq(ctx, []OrderSubmission{{}}, 1, 1<<63)),
+		"CancelOrdersByIDsSeq":       drain(q.CancelOrdersByIDsSeq(ctx, 1, 1, []int64{1}, 1<<63)),
+		"ListOpenOrdersForSymbolSeq": drain(q.ListOpenOrdersForSymbolSeq(ctx, "X", "buy", 1, 1<<63)),
+	} {
+		if !errors.Is(err, runtime.ErrInvalidArgument) {
+			t.Errorf("%s: err = %v, want runtime.ErrInvalidArgument", name, err)
 		}
 	}
 	// The same error reaches the composable query and the pipeline.
