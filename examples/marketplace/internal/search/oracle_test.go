@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode"
@@ -227,7 +228,7 @@ func (q query) params(t testing.TB) search.Params {
 		case f.options != nil:
 			filter, err = catalog.HasOption(key, f.options...)
 		default:
-			filter, err = catalog.InRange(key, f.lo, f.hi)
+			filter, err = catalog.InRange(key, decimal(t, f.lo), decimal(t, f.hi))
 		}
 		if err != nil {
 			t.Fatal(err)
@@ -235,6 +236,30 @@ func (q query) params(t testing.TB) search.Params {
 		p.Attributes = append(p.Attributes, filter)
 	}
 	return p
+}
+
+// decimal is a bound of the oracle as a filter takes it. The oracle reckons in float64, which the
+// small numbers of the generated data survive; nil stays nil.
+func decimal(t testing.TB, bound *float64) *platform.Decimal {
+	t.Helper()
+	if bound == nil {
+		return nil
+	}
+	d, err := platform.ParseDecimal(strconv.FormatFloat(*bound, 'f', -1, 64))
+	if err != nil {
+		t.Fatalf("bound %v: %v", *bound, err)
+	}
+	return &d
+}
+
+// number is a bound of a facet as the oracle reckons.
+func number(t testing.TB, d platform.Decimal) float64 {
+	t.Helper()
+	f, err := strconv.ParseFloat(d.String(), 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f
 }
 
 // relax says which filter a facet leaves out.

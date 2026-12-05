@@ -105,12 +105,12 @@ func parseFilter(kind, key string, values []string) (catalog.AttributeFilter, er
 	if !found {
 		return none, fmt.Errorf("want lo..hi")
 	}
-	var bounds [2]*float64
+	var bounds [2]*platform.Decimal
 	for i, s := range []string{lo, hi} {
 		if s == "" {
 			continue
 		}
-		v, err := strconv.ParseFloat(s, 64)
+		v, err := platform.ParseDecimal(s)
 		if err != nil {
 			return none, err
 		}

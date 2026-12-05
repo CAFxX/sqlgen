@@ -212,6 +212,53 @@ func TestBundleGraphWithManyPaths(t *testing.T) {
 	}
 }
 
+// The bounds a numeric facet shows are exact, so that asking for them again finds the product
+// they came from: no digit of a numeric(18,4) or of a bigint is lost on the way.
+func TestFacetBoundsFindWhatTheyCameFrom(t *testing.T) {
+	t.Parallel()
+	d := testpg.Get(t)
+	s := d.NewShop(t)
+	product := s.Product(t, "Exact", 1)
+	want := map[string]string{
+		"d_wide": "10000000000000.0001", "d_max": "99999999999999.9999",
+		"d_min": "-99999999999999.9999", "d_small": "0.0001", "d_plain": "13.3",
+		"i_past": "9007199254740993", "i_max": "9223372036854775807",
+		"i_min": "-9223372036854775808", "i_zero": "0",
+	}
+	for key, v := range want {
+		kind, column := "decimal", "dec_value"
+		if key[0] == 'i' {
+			kind, column = "integer", "int_value"
+		}
+		s.Exec(t, `WITH d AS (INSERT INTO catalog.attribute_definitions (tenant_id, category_id,
+				key, label, value_type) VALUES ($1, $2, $3, 'L', $4) RETURNING id)
+			INSERT INTO catalog.product_attribute_values (tenant_id, product_id, attribute_id,
+				value_type, `+column+`) SELECT $1, $5, id, $4, $6::text::numeric FROM d`,
+			s.Tenant, s.Category, key, kind, product, v)
+	}
+	h := httpapi.New(shopAPI(t, d, s))
+	code, body := get(t, h, "shop.test", "/v1/search")
+	if code != http.StatusOK {
+		t.Fatalf("%d %v", code, body)
+	}
+	facets := items(body["facets"].(map[string]any)["attributes"])
+	if len(facets) != len(want) {
+		t.Fatalf("facets %v", facets)
+	}
+	for _, f := range facets {
+		key := f["key"].(string)
+		lo, hi := fmt.Sprint(f["min"]), fmt.Sprint(f["max"])
+		if lo != want[key] || hi != want[key] {
+			t.Errorf("%s spans %s to %s, want %s", key, lo, hi, want[key])
+		}
+		query := url.Values{"range." + key: {lo + ".." + hi}}
+		code, found := get(t, h, "shop.test", "/v1/search?"+query.Encode())
+		if code != http.StatusOK || found["total"] != 1.0 {
+			t.Errorf("%s: asking for %v finds %d %v", key, query, code, found["total"])
+		}
+	}
+}
+
 // A product page lists the cheapest offers, fifty at most.
 func TestProductPageListsTheCheapestOffers(t *testing.T) {
 	t.Parallel()

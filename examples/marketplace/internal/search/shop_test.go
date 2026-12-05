@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/catalog"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
@@ -57,8 +58,8 @@ func TestPriceBandsCountWhatApplyingThemFinds(t *testing.T) {
 	checkBands(t, db, s.Tenant, search.Params{}, got.Prices)
 }
 
-// The brand facet lists the twenty largest brands, and always the selected ones: also one too small
-// for the list, and one that nothing else of the search matches.
+// The brand facet lists twenty brands at most, the selected ones first and always: also one too
+// small for the list, and one that nothing else of the search matches. The largest follow.
 func TestBrandFacetKeepsTheSelectedBrands(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)
@@ -81,8 +82,8 @@ func TestBrandFacetKeepsTheSelectedBrands(t *testing.T) {
 		counts = map[string]int64{}
 		for i, b := range got.Brands {
 			slugs, counts[b.Slug] = append(slugs, b.Slug), b.Products
-			if i > 0 && b.Products > got.Brands[i-1].Products {
-				t.Errorf("brands are not ordered by count: %+v", got.Brands)
+			if i > 0 && !brandsInOrder(brands, got.Brands[i-1], b) {
+				t.Errorf("brands out of order, %v selected: %+v", brands, got.Brands)
 			}
 		}
 		return slugs, counts
@@ -93,7 +94,7 @@ func TestBrandFacetKeepsTheSelectedBrands(t *testing.T) {
 	}
 	slugs, counts := listed("small", "absent", "no-such-brand")
 	if len(slugs) != 20 || counts["small"] != 1 || counts["absent"] != 0 ||
-		!slices.Equal(slugs[18:], []string{"small", "absent"}) {
+		!slices.Equal(slugs[:3], []string{"small", "absent", "big00"}) {
 		t.Errorf("the facet of a selection: %v", slugs)
 	}
 }
@@ -254,6 +255,36 @@ func TestDatabaseAdmitsWhatSearchCanFilterOn(t *testing.T) {
 	}
 }
 
+// Creation times are sort keys that travel in cursors: the newest sort pages past the earliest
+// and the latest, and a time beyond either is not stored.
+func TestNewestPagesAtTheBoundsOfCreationTimes(t *testing.T) {
+	t.Parallel()
+	d := testpg.Get(t)
+	s := d.NewShop(t)
+	const create = `UPDATE catalog.products SET created_at = $2 WHERE id = $1`
+	earliest := time.Unix(0, 0)
+	var product int64
+	// two of each, so that a page ends, and its cursor is made, at either bound
+	for _, at := range []time.Time{earliest, earliest, catalog.LatestCreated,
+		catalog.LatestCreated} {
+		product = s.Product(t, "At a bound", 1)
+		s.Exec(t, create, product, at)
+	}
+	_, hits := walk(t, d.Platform(t, platform.RoleApp), s.Tenant,
+		search.Params{Sort: search.Newest, Limit: 1})
+	if len(hits) != 4 {
+		t.Errorf("paged %d hits", len(hits))
+	}
+	op := d.Open(t, platform.RoleOperator, false)
+	for _, beyond := range []any{earliest.Add(-time.Microsecond),
+		catalog.LatestCreated.Add(time.Microsecond), "-infinity", "infinity"} {
+		_, err := op.Exec(create, product, beyond)
+		if got := platform.Constraint(err); got != "products_created_at_bounded" {
+			t.Errorf("created at %v: constraint %q (%v)", beyond, got, err)
+		}
+	}
+}
+
 // The results of a read that failed are its error, not an empty page.
 func TestSearchOfAFailedRead(t *testing.T) {
 	t.Parallel()
@@ -267,7 +298,8 @@ func TestSearchOfAFailedRead(t *testing.T) {
 			return failed
 		})
 	got, readErr := pending.Get()
-	if !errors.Is(err, failed) || readErr == nil || len(got.Hits) != 0 || got.Total != 0 {
+	if !errors.Is(err, failed) || !errors.Is(readErr, failed) || len(got.Hits) != 0 ||
+		got.Total != 0 {
 		t.Errorf("read %v: results %+v, %v", err, got, readErr)
 	}
 }

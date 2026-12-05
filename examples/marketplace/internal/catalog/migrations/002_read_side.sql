@@ -12,9 +12,22 @@ ALTER TABLE catalog.variants ADD UNIQUE (tenant_id, public_id);
 -- When the product went on sale; NULL for one that never did. A retired product that was on sale
 -- is still named where it is part of something (a bundle); one that never was stays unannounced.
 ALTER TABLE catalog.products ADD COLUMN activated_at timestamptz;
--- Titles are sort keys that travel inside page cursors, so they are bounded.
+-- The first version recorded no such time: every active product went on sale, and a retired one
+-- with a variant (which going on sale requires) is taken to have; updated_at is the latest that can
+-- have been. Row-level security, forced on the owner too, is lifted for the one statement: the
+-- migration runs under no tenant.
+ALTER TABLE catalog.products NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE catalog.variants NO FORCE ROW LEVEL SECURITY;
+UPDATE catalog.products p SET activated_at = p.updated_at
+WHERE p.status = 'active' OR p.status = 'retired' AND EXISTS (
+    SELECT 1 FROM catalog.variants v WHERE v.tenant_id = p.tenant_id AND v.product_id = p.id);
+ALTER TABLE catalog.products FORCE ROW LEVEL SECURITY;
+ALTER TABLE catalog.variants FORCE ROW LEVEL SECURITY;
+-- Titles and creation times are sort keys that travel inside page cursors, so they are bounded.
 ALTER TABLE catalog.products ADD CONSTRAINT products_title_length
     CHECK (char_length(title) <= 200);
+ALTER TABLE catalog.products ADD CONSTRAINT products_created_at_bounded
+    CHECK (created_at BETWEEN '1970-01-01 00:00:00+00' AND '9999-01-01 00:00:00+00');
 
 -- What pages and facets show travels back as search filters, which are bounded (catalog.HasOption,
 -- catalog.IsBrandSlug): brand slugs, attribute keys, and the values of options and of free text.

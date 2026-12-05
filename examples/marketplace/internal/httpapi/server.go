@@ -5,8 +5,9 @@
 // server (TenantResolver), never by a parameter of the request.
 //
 //	GET /v1/search          q, category (id), brand (repeatable), opt.<key> (repeatable),
-//	                        flag.<key>=true|false, range.<key>=lo..hi, min_price, max_price
-//	                        (minor units), sort, limit, cursor
+//	                        flag.<key>=true|false, range.<key>=lo..hi (plain decimals, exact, as
+//	                        the min and max of a numeric facet), min_price, max_price (minor
+//	                        units), sort, limit, cursor
 //	GET /v1/products/{id}
 package httpapi
 

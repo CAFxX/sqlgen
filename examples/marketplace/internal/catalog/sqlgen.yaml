@@ -179,7 +179,8 @@ statements:
 
   # Typed values, written by natural key. The column that matches the attribute's type must be set;
   # the database checks the type, the applicability to the product's category and the option. A
-  # decimal is a specification (a screen size), carried as float64: never an amount of money.
+  # decimal is a specification (a screen size), written and read back as float64: never an amount
+  # of money. Range filters and facets compare and report the stored number exactly.
   - name: SetProductAttributes
     kind: exec
     sql: |
@@ -509,8 +510,8 @@ statements:
     sql: |
       SELECT d.key:string, d.label:string, d.value_type:string, d.unit:*string,
              o.value AS option_value:*string, o.label AS option_label:*string, v.bool_value:*bool,
-             MIN(COALESCE(v.int_value, v.dec_value))::float8 AS min_value:*float64,
-             MAX(COALESCE(v.int_value, v.dec_value))::float8 AS max_value:*float64,
+             MIN(COALESCE(v.int_value, v.dec_value))::text AS min_value:*platform.Decimal,
+             MAX(COALESCE(v.int_value, v.dec_value))::text AS max_value:*platform.Decimal,
              count(*) AS products:int64
       FROM catalog.product_attribute_values v
       JOIN catalog.attribute_definitions d ON d.tenant_id = v.tenant_id AND d.id = v.attribute_id
@@ -526,14 +527,14 @@ statements:
       ORDER BY d.position, d.key, o.position, o.value, v.bool_value
 
   # The brands with most products of the scope, :limit at most; with Selected, the named brands come
-  # before any other and are listed whatever they count, so that a selection stays in sight.
+  # first and are listed whatever they count, so that a selection stays in sight.
   - name: BrandFacet
     kind: many
     result_type: BrandCount
     sql: |
       SELECT top.slug:string, top.name:string, top.products:int64
       FROM (
-        SELECT counted.id, counted.slug, counted.name, counted.products
+        SELECT counted.id, counted.slug, counted.name, counted.products, counted.selected
         FROM (
           SELECT b.id, b.slug, b.name, COALESCE(n.products, 0) AS products,
                  (false {?Selected: OR b.slug IN (:selected_slugs:[]string) }) AS selected
@@ -551,7 +552,7 @@ statements:
         ORDER BY counted.selected DESC, counted.products DESC, counted.name, counted.id
         LIMIT :limit:int64
       ) AS top
-      ORDER BY top.products DESC, top.name, top.id
+      ORDER BY top.selected DESC, top.products DESC, top.name, top.id
 
   # The products of the scope under each child of a category (each root without one), its whole
   # subtree counted; children with none are left out.
@@ -684,7 +685,7 @@ statements:
     sql: |
       WITH wanted(key, value, lo, hi, flag) AS (
         VALUES :filters:[]AttributeFilterRow(Key:string::text, Value:*string::text,
-          Min:*float64::numeric, Max:*float64::numeric, Flag:*bool::boolean))
+          Min:*platform.Decimal::numeric, Max:*platform.Decimal::numeric, Flag:*bool::boolean))
       SELECT v.product_id
       FROM wanted w
       JOIN catalog.attribute_definitions d ON d.tenant_id = :tenant_id:int64 AND d.key = w.key

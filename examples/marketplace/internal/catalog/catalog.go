@@ -361,7 +361,7 @@ func (o Ops) AttributeFacetOf(scope runtime.Query,
 }
 
 // BrandFacet counts the scope's products per brand, the largest first, at most limit brands. The
-// selected brands (slugs) take their places first and are listed even when they count nothing.
+// selected brands (slugs) come before the others and are listed even when they count nothing.
 func (o Ops) BrandFacet(scope runtime.Query, limit int,
 	selected ...string) *runtime.SliceFuture[BrandCount] {
 	if len(selected) == 0 {

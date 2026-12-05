@@ -223,8 +223,8 @@ type RelationInput struct {
 type AttributeFilterRow struct {
 	Key   string
 	Value *string
-	Min   *float64
-	Max   *float64
+	Min   *platform.Decimal
+	Max   *platform.Decimal
 	Flag  *bool
 }
 
@@ -416,8 +416,8 @@ type AttributeFacetRow struct {
 	OptionValue *string
 	OptionLabel *string
 	BoolValue   *bool
-	MinValue    *float64
-	MaxValue    *float64
+	MinValue    *platform.Decimal
+	MaxValue    *platform.Decimal
 	Products    int64
 }
 
@@ -6013,7 +6013,7 @@ var descAttributeFacet = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 		}},
 		{Kind: rt.SlotSelectGuardHaving},
 	},
-	SelectColExprs: []string{"d.key", "d.label", "d.value_type", "d.unit", "o.value AS option_value", "o.label AS option_label", "v.bool_value", "MIN(COALESCE(v.int_value, v.dec_value))::float8 AS min_value", "MAX(COALESCE(v.int_value, v.dec_value))::float8 AS max_value", "count(*) AS products"},
+	SelectColExprs: []string{"d.key", "d.label", "d.value_type", "d.unit", "o.value AS option_value", "o.label AS option_label", "v.bool_value", "MIN(COALESCE(v.int_value, v.dec_value))::text AS min_value", "MAX(COALESCE(v.int_value, v.dec_value))::text AS max_value", "count(*) AS products"},
 	NumSlices:      1,
 	NumSubs:        1,
 })
@@ -6298,9 +6298,9 @@ var descBrandFacet = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Package:     "catalogdb",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
-	SortKeys:    []string{"top.products", "top.name", "top.id"},
-	SortKeyMods: []string{"DESC", "", ""},
-	Segments:    []string{"SELECT ", "\n", "FROM (\n  SELECT counted.id, counted.slug, counted.name, counted.products\n  FROM (\n    SELECT b.id, b.slug, b.name, COALESCE(n.products, 0) AS products,\n           (false ", ") AS selected\n    FROM catalog.brands b\n    LEFT JOIN (\n      SELECT p.brand_id, count(*) AS products\n      FROM catalog.products p\n      WHERE p.tenant_id = ", " AND p.brand_id IS NOT NULL\n        AND p.id IN (SELECT s.product_id FROM (", ") AS s)\n      GROUP BY p.brand_id\n    ) AS n ON n.brand_id = b.id\n    WHERE b.tenant_id = ", "\n  ) AS counted\n  WHERE counted.selected OR counted.products > 0\n  ORDER BY counted.selected DESC, counted.products DESC, counted.name, counted.id\n  LIMIT ", "\n) AS top\n", "ORDER BY top.products DESC, top.name, top.id"},
+	SortKeys:    []string{"top.selected", "top.products", "top.name", "top.id"},
+	SortKeyMods: []string{"DESC", "DESC", "", ""},
+	Segments:    []string{"SELECT ", "\n", "FROM (\n  SELECT counted.id, counted.slug, counted.name, counted.products, counted.selected\n  FROM (\n    SELECT b.id, b.slug, b.name, COALESCE(n.products, 0) AS products,\n           (false ", ") AS selected\n    FROM catalog.brands b\n    LEFT JOIN (\n      SELECT p.brand_id, count(*) AS products\n      FROM catalog.products p\n      WHERE p.tenant_id = ", " AND p.brand_id IS NOT NULL\n        AND p.id IN (SELECT s.product_id FROM (", ") AS s)\n      GROUP BY p.brand_id\n    ) AS n ON n.brand_id = b.id\n    WHERE b.tenant_id = ", "\n  ) AS counted\n  WHERE counted.selected OR counted.products > 0\n  ORDER BY counted.selected DESC, counted.products DESC, counted.name, counted.id\n  LIMIT ", "\n) AS top\n", "ORDER BY top.selected DESC, top.products DESC, top.name, top.id"},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotSelectCols},
 		{Kind: rt.SlotColPreds},

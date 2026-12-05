@@ -30,7 +30,8 @@ func TestCursorRoundTrips(t *testing.T) {
 		}
 		hit := searchdb.Hit{
 			Rank: math.Float64frombits(r.Uint64() >> 2), FromPriceMinor: r.Int64(),
-			Title: string(title), CreatedAt: time.UnixMicro(r.Int64N(latestCreated)),
+			Title:           string(title),
+			CreatedAt:       time.UnixMicro(r.Int64N(catalog.LatestCreated.UnixMicro() + 1)),
 			ProductPublicID: platform.PublicID{byte(r.Uint32()), 1},
 		}
 		sort := everySort[r.IntN(len(everySort))]

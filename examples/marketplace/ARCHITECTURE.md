@@ -162,10 +162,13 @@ it (an order line cannot point at a listing of another marketplace).
   the same attribute by FK, applicability to the product's category by triggers (on a value write, a product's
   category change, a category move, and a definition changing category, which is refused; value writers take the
   tenant's category lock shared, category moves exclusive, so a move and a value written below it cannot both pass).
-  Decimal attributes are specifications carried as `float64`, never money. Tests: `TestAttributeValuesAreTypedAndScoped`.
-- **What travels back is bounded.** Whatever a client sends back as a filter or inside a cursor (titles, brand slugs,
-  attribute keys, option values, free-text values) has the same bound as a constraint and in the Go that accepts it,
-  so no page or facet shows a value a search refuses (`TestDatabaseAdmitsWhatSearchCanFilterOn` pins the two).
+  Decimal attributes are specifications, written and read back as `float64`, never money; range filters and numeric
+  facets carry the stored number exactly (`platform.Decimal`, a string in JSON). Tests:
+  `TestAttributeValuesAreTypedAndScoped`, `TestFacetBoundsFindWhatTheyCameFrom`.
+- **What travels back is bounded.** Whatever a client sends back as a filter or inside a cursor (titles, creation
+  times, brand slugs, attribute keys, option values, free-text values) has the same bound as a constraint and in the Go
+  that accepts it, so no page or facet shows a value a search refuses (`TestDatabaseAdmitsWhatSearchCanFilterOn` and
+  `TestNewestPagesAtTheBoundsOfCreationTimes` pin the two).
 - **Graph** (catalog): the category tree is an adjacency list with recursive CTEs and a concurrency-safe acyclicity
   trigger (a per-tenant advisory lock taken by every re-parenting, so the second of two opposite moves waits and
   then sees the first; `TestCategoryTreeCannotBecomeCyclic` includes a deterministic race that fails without the
@@ -187,7 +190,9 @@ it (an order line cannot point at a listing of another marketplace).
 - **What shoppers may know of a product**: one on sale has a page and appears in searches and related products. Where
   it is part of a bundle, a retired one that was on sale (`products.activated_at`) keeps its title and quantity but no
   id; one that never was, a draft or a draft that was retired, shows its quantity only. The catalog's query withholds
-  the rest, so it never leaves the module (`TestProductPageShowsNothingNeverOnSale`).
+  the rest, so it never leaves the module (`TestProductPageShowsNothingNeverOnSale`). The upgrade that added the
+  column records active products as on sale, and retired ones that have a variant, as nothing tells whether those
+  were (`TestUpgradeKeepsWhatWasOnSaleNamed`).
 
 ## 6. Migrations
 
@@ -196,7 +201,9 @@ Plain ordered SQL files per module, embedded in the module (`//go:embed migratio
 `platform.schema_migrations (module, version)`, an advisory lock so concurrent deployers serialise, and an error
 when an applied file was edited. No new dependency. Files are forward-only; a module that needs to change a table
 adds `002_...sql`. The migration role is `marketplace_owner`; `GRANT`s to the other roles are
-`ALTER DEFAULT PRIVILEGES` in the module's first file, so later tables inherit them.
+`ALTER DEFAULT PRIVILEGES` in the module's first file, so later tables inherit them. A file that must rewrite
+tenants' rows lifts the forcing of RLS on the owner (`NO FORCE`) around the statement and restores it, in the same
+transaction: otherwise, with no tenant context, it silently changes nothing.
 
 ## 7. Composition across modules
 
@@ -356,7 +363,7 @@ filter lives with the module that owns the data:
 - **Facets count everything but themselves.** The brand, price and per-attribute counts are taken over the search
   without the filter of their own dimension, so the alternatives to a choice stay visible: the brand and attribute
   counts compose `SoldProducts` over a `MatchFilter` changed in Go (`Without(key)`), the price bands compose the
-  matches without the price range. The brand facet lists the largest brands and always the selected ones. The price
+  matches without the price range. The brand facet lists the selected brands, always, then the largest. The price
   bands are cut over each product's cheapest offer, and a band counts the products with any offer in it: exactly what
   the search finds with the band as its price range, so a product may count in several.
 - **Contracts are cut by purpose.** `SellableVariants` (variants of active products, with SKU) serves writes and

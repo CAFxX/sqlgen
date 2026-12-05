@@ -80,16 +80,16 @@ type priceBandBody struct {
 }
 
 // attributeBody is the facet of one attribute: its values with their counts, or, for a numeric one,
-// the range they span.
+// the range they span, exactly, as decimals in strings.
 type attributeBody struct {
-	Key      string      `json:"key"`
-	Label    string      `json:"label"`
-	Type     string      `json:"type"`
-	Unit     *string     `json:"unit,omitempty"`
-	Values   []valueBody `json:"values,omitempty"`
-	Min      *float64    `json:"min,omitempty"`
-	Max      *float64    `json:"max,omitempty"`
-	Products int64       `json:"products"`
+	Key      string            `json:"key"`
+	Label    string            `json:"label"`
+	Type     string            `json:"type"`
+	Unit     *string           `json:"unit,omitempty"`
+	Values   []valueBody       `json:"values,omitempty"`
+	Min      *platform.Decimal `json:"min,omitempty"`
+	Max      *platform.Decimal `json:"max,omitempty"`
+	Products int64             `json:"products"`
 }
 
 type valueBody struct {

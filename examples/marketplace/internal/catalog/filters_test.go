@@ -2,12 +2,12 @@ package catalog_test
 
 import (
 	"errors"
-	"math"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/catalog"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 )
 
 // The constructors admit exactly the filters a statement can answer.
@@ -16,8 +16,15 @@ func TestAttributeFilterConstructors(t *testing.T) {
 	option := func(key string, values ...string) func() (catalog.AttributeFilter, error) {
 		return func() (catalog.AttributeFilter, error) { return catalog.HasOption(key, values...) }
 	}
-	rng := func(lo, hi *float64) func() (catalog.AttributeFilter, error) {
+	rng := func(lo, hi *platform.Decimal) func() (catalog.AttributeFilter, error) {
 		return func() (catalog.AttributeFilter, error) { return catalog.InRange("size", lo, hi) }
+	}
+	num := func(s string) *platform.Decimal {
+		d, err := platform.ParseDecimal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &d
 	}
 	ten := strings.Fields("a b c d e f g h i j")
 	for name, tc := range map[string]struct {
@@ -35,16 +42,16 @@ func TestAttributeFilterConstructors(t *testing.T) {
 		"upper-case key":   {option("Os", "a"), false},
 		"empty key":        {option("", "a"), false},
 		"long key":         {option(strings.Repeat("k", 65), "a"), false},
-		"a lower bound":    {rng(ptr(1.0), nil), true},
-		"an upper bound":   {rng(nil, ptr(1.0)), true},
-		"one point":        {rng(ptr(1.0), ptr(1.0)), true},
+		"a lower bound":    {rng(num("1"), nil), true},
+		"an upper bound":   {rng(nil, num("1")), true},
+		"one point":        {rng(num("1"), num("1.0")), true},
 		"no bound":         {rng(nil, nil), false},
 		"a range of a bad key": {func() (catalog.AttributeFilter, error) {
-			return catalog.InRange("Size", ptr(1.0), nil)
+			return catalog.InRange("Size", num("1"), nil)
 		}, false},
-		"empty range": {rng(ptr(2.0), ptr(1.0)), false},
-		"NaN":         {rng(ptr(math.NaN()), nil), false},
-		"infinity":    {rng(nil, ptr(math.Inf(1))), false},
+		"empty range": {rng(num("2"), num("1")), false},
+		"empty by less than a float64 tells": {
+			rng(num("10000000000000.0001"), num("10000000000000")), false},
 		"a flag": {func() (catalog.AttributeFilter, error) {
 			return catalog.HasFlag("five_g", false)
 		}, true},

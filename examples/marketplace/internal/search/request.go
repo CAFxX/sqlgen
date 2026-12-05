@@ -195,9 +195,6 @@ func cursorAfter(h searchdb.Hit, sort Sort) string {
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
-// latestCreated bounds the time a cursor may carry to what the database can compare (year 9999).
-var latestCreated = time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC).UnixMicro()
-
 // parseCursor reads a token made under sort.
 func parseCursor(token string, sort Sort) (searchdb.HitsSeek, bool) {
 	if len(token) > maxCursorLength {
@@ -212,7 +209,7 @@ func parseCursor(token string, sort Sort) (searchdb.HitsSeek, bool) {
 	d.DisallowUnknownFields()
 	if d.Decode(&c) != nil || d.InputOffset() != int64(len(b)) || c.Sort != sort ||
 		c.Product == (platform.PublicID{}) || !text(c.Title, catalog.MaxTitleLength) ||
-		c.Created < 0 || c.Created > latestCreated {
+		c.Created < 0 || c.Created > catalog.LatestCreated.UnixMicro() {
 		return searchdb.HitsSeek{}, false
 	}
 	return searchdb.HitsSeekAt(sort.order(), searchdb.HitsSeekKey{

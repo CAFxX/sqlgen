@@ -3,10 +3,10 @@ package catalog
 import (
 	"errors"
 	"fmt"
-	"math"
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/catalog/internal/catalogdb"
@@ -28,6 +28,9 @@ const (
 	maxOptionValue = 64  // bytes, of an option's value and of free text
 )
 
+// LatestCreated is the latest time a product may have been created at; the earliest is 1970.
+var LatestCreated = time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
+
 // ErrBadFilter is the error of every attribute filter the constructors refuse.
 var ErrBadFilter = errors.New("bad attribute filter")
 
@@ -45,7 +48,7 @@ type AttributeFilter struct {
 	key     string
 	options []string
 	flag    *bool
-	lo, hi  *float64
+	lo, hi  *platform.Decimal
 }
 
 func filterError(key, format string, args ...any) error {
@@ -86,7 +89,7 @@ func HasFlag(key string, want bool) (AttributeFilter, error) {
 }
 
 // InRange requires the numeric attribute to be within [lo, hi]; either bound may be nil, not both.
-func InRange(key string, lo, hi *float64) (AttributeFilter, error) {
+func InRange(key string, lo, hi *platform.Decimal) (AttributeFilter, error) {
 	f, err := newFilter(key)
 	if err != nil {
 		return f, err
@@ -94,15 +97,10 @@ func InRange(key string, lo, hi *float64) (AttributeFilter, error) {
 	if lo == nil && hi == nil {
 		return f, filterError(key, "a range needs a bound")
 	}
-	for _, b := range []*float64{lo, hi} {
-		if b != nil && (math.IsNaN(*b) || math.IsInf(*b, 0)) {
-			return f, filterError(key, "bounds are finite numbers")
-		}
-	}
-	if lo != nil && hi != nil && *lo > *hi {
+	if lo != nil && hi != nil && lo.Cmp(*hi) > 0 {
 		return f, filterError(key, "the range is empty")
 	}
-	copyOf := func(p *float64) *float64 {
+	copyOf := func(p *platform.Decimal) *platform.Decimal {
 		if p == nil {
 			return nil
 		}

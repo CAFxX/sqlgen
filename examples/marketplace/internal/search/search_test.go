@@ -112,6 +112,15 @@ func checkHits(t *testing.T, w world, q query, sort search.Sort, got []search.Hi
 	}
 }
 
+// brandsInOrder reports whether the brand facet may list b right after a: the selected brands
+// come first, and among those alike in that the larger count before the smaller.
+func brandsInOrder(selected []string, a, b catalog.BrandCount) bool {
+	if first := slices.Contains(selected, a.Slug); first != slices.Contains(selected, b.Slug) {
+		return first
+	}
+	return a.Products >= b.Products
+}
+
 func checkFacets(t *testing.T, db *platform.DB, tenant platform.TenantID, w world, q query,
 	res search.Results) {
 	t.Helper()
@@ -132,8 +141,8 @@ func checkFacets(t *testing.T, db *platform.DB, tenant platform.TenantID, w worl
 	gotBrands := map[string]int64{}
 	for i, b := range res.Brands {
 		gotBrands[b.Slug] = b.Products
-		if i > 0 && b.Products > res.Brands[i-1].Products {
-			t.Errorf("brands are not ordered by count: %+v", res.Brands)
+		if i > 0 && !brandsInOrder(q.brands, res.Brands[i-1], b) {
+			t.Errorf("brands out of order, %v selected: %+v", q.brands, res.Brands)
 		}
 	}
 	if !reflect.DeepEqual(gotBrands, brands) {
@@ -233,7 +242,7 @@ func checkAttributeFacet(t *testing.T, w world, q query, res search.Results) {
 		case r.BoolValue != nil:
 			name += fmt.Sprint(*r.BoolValue)
 		default:
-			b.min, b.max = *r.MinValue, *r.MaxValue
+			b.min, b.max = number(t, *r.MinValue), number(t, *r.MaxValue)
 		}
 		got[name] = b
 		if !slices.Contains(order, r.Key) {
@@ -313,7 +322,7 @@ func demanding(t testing.TB, d *testpg.DB, electronics int64) search.Request {
 	t.Helper()
 	category := d.PublicID(t, "catalog.categories", electronics)
 	lo, price := 1.0, int64(1_000)
-	storage, err := catalog.InRange("storage_gb", &lo, nil)
+	storage, err := catalog.InRange("storage_gb", decimal(t, &lo), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -495,11 +504,9 @@ func TestSearchAtTheLargestPrice(t *testing.T) {
 		t.Fatalf("searching at the largest price: %+v", got.Hits)
 	}
 	all := run(t, db, tn.ID, request(t, search.Params{Sort: search.PriceHighToLow, Limit: 1}))[0]
-	var priced int64
-	for _, b := range all.Prices {
-		priced += b.Products
-	}
-	if len(all.Prices) == 0 || priced != all.Total || all.Next == "" {
+	if len(all.Prices) == 0 || all.Next == "" {
 		t.Fatalf("price bands %+v of %d products", all.Prices, all.Total)
 	}
+	// a product may count in several bands, so each is checked by applying it
+	checkBands(t, db, tn.ID, search.Params{}, all.Prices)
 }

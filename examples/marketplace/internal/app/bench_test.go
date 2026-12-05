@@ -45,7 +45,11 @@ func BenchmarkReadPages(b *testing.B) {
 	a := app.New(d.Platform(b, platform.RoleApp))
 	electronics := d.PublicID(b, "catalog.categories", tn.Categories["electronics"])
 	product := d.PublicID(b, "catalog.products", tn.Products[tn.ByCategory["bundles"][1]])
-	lo, price := 1.0, int64(1000)
+	lo, err := platform.ParseDecimal("1")
+	if err != nil {
+		b.Fatal(err)
+	}
+	price := int64(1000)
 	storage, err := catalog.InRange("storage_gb", &lo, nil)
 	if err != nil {
 		b.Fatal(err)

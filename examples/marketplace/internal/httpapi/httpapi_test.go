@@ -208,6 +208,7 @@ func TestRefusals(t *testing.T) {
 		"/v1/search?range.screen_in=..":                              400,
 		"/v1/search?range.screen_in=x..":                             400,
 		"/v1/search?range.screen_in=NaN..":                           400,
+		"/v1/search?range.screen_in=1e3..":                           400,
 		"/v1/search?range.screen_in=2..1":                            400,
 		"/v1/search?flag.a=true&opt.a=x":                             400,
 		"/v1/search?category=" + nobody:                              404,
