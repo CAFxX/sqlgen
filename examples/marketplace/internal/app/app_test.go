@@ -275,3 +275,140 @@ func TestPublishListing(t *testing.T) {
 		t.Errorf("sequential pipelines: %+v", st.FallbackReasons)
 	}
 }
+
+// Suspending a seller is one transaction over sellers and audit: the seller, its listings and the
+// audit entry change together; the storefront shows nothing of the seller; it comes back when
+// reinstated and republished.
+func TestSuspendSeller(t *testing.T) {
+	t.Parallel()
+	d := testpg.Get(t)
+	a, db, turns := application(t)
+	tn := d.SeedOne(t)
+	seller := tn.Sellers[0]
+
+	// The storefront is read as a shopper reads it: the offers on the page of a product the seller
+	// lists.
+	var product, sellerPublic platform.PublicID
+	op := d.Open(t, platform.RoleOperator, false)
+	if err := op.QueryRow(`SELECT p.public_id, s.public_id
+		FROM sellers.listings l
+		JOIN sellers.sellers s ON s.tenant_id = l.tenant_id AND s.id = l.seller_id
+		JOIN catalog.variants v ON v.tenant_id = l.tenant_id AND v.id = l.variant_id
+		JOIN catalog.products p ON p.tenant_id = v.tenant_id AND p.id = v.product_id
+		WHERE l.tenant_id = $1 AND l.seller_id = $2 AND l.state = 'published'
+		AND p.status = 'active'
+		ORDER BY l.id LIMIT 1`, int64(tn.ID), seller).Scan(&product, &sellerPublic); err != nil {
+		t.Fatal(err)
+	}
+	onStorefront := func() (n int) {
+		page, err := a.ProductPage(ctx, tn.ID, product)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, o := range page.Offers {
+			if o.SellerPublicID == sellerPublic {
+				n++
+			}
+		}
+		return n
+	}
+	var published int64
+	if err := op.QueryRow(`SELECT count(*) FROM sellers.listings WHERE tenant_id = $1
+		AND seller_id = $2 AND state = 'published'`, int64(tn.ID), seller).Scan(
+		&published); err != nil {
+		t.Fatal(err)
+	}
+	before := onStorefront()
+	if before == 0 {
+		t.Fatal("seller 1 has no live listings: the test tests nothing")
+	}
+	var paused int64
+	if got := turnsOf(t, turns, func(i int) {
+		var err error
+		if i == 0 {
+			// The warm-up suspends another seller so that the measured run is the first one of this
+			// seller.
+			_, err = a.SuspendSeller(ctx, tn.ID, tn.Sellers[1], "warm-up", nil)
+		} else {
+			paused, err = a.SuspendSeller(ctx, tn.ID, seller, "chargebacks", nil)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}); got != 1 {
+		t.Errorf("suspension took %d round trips, want 1", got)
+	}
+	if paused != published || onStorefront() != 0 {
+		t.Fatalf("paused %d of %d listings, %d still on the storefront", paused, published,
+			onStorefront())
+	}
+
+	// A second suspension finds the seller already suspended and writes nothing.
+	_, err := a.SuspendSeller(ctx, tn.ID, seller, "again", nil)
+	var ae *runtime.AssertionError
+	if !errors.As(err, &ae) || ae.Label != "suspend seller" {
+		t.Fatalf("suspending twice: %v", err)
+	}
+
+	// Reinstated, its listings come back once published again.
+	var ids []int64
+	r, _ := op.Query(
+		`SELECT id FROM sellers.listings WHERE tenant_id = $1 AND seller_id = $2
+			AND state = 'paused'`, int64(tn.ID), seller)
+	for r.Next() {
+		var id int64
+		r.Scan(&id)
+		ids = append(ids, id)
+	}
+	r.Close()
+	if err := db.Write(ctx, tn.ID, func(p *runtime.Pipeline) error {
+		s := sellers.In(p, tn.ID)
+		s.Activate(runtime.Val(seller)).AssertRows(1)
+		s.Publish(ids).AssertRows(int64(len(ids)))
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if after := onStorefront(); after != before {
+		t.Fatalf("after reinstating: %d listings, want %d", after, before)
+	}
+}
+
+// PublishListings is all or nothing: one listing that cannot go live aborts the whole batch.
+func TestPublishListingsIsAllOrNothing(t *testing.T) {
+	t.Parallel()
+	d := testpg.Get(t)
+	a, db, _ := application(t)
+	tn := d.SeedOne(t)
+	s := newSeller(t, a, tn.ID, "batch")
+
+	var ids []int64
+	for i := 0; i < 3; i++ {
+		id, _ := listing(t, d, db, tn.ID, s.SellerID, tn.SKUs[20+i], 1000)
+		ids = append(ids, id)
+	}
+	// one is already live: the batch below cannot publish it again
+	if err := a.PublishListings(ctx, tn.ID, ids[:1], nil); err != nil {
+		t.Fatal(err)
+	}
+	err := a.PublishListings(ctx, tn.ID, ids, nil)
+	var ae *runtime.AssertionError
+	if !errors.As(err, &ae) || ae.Label != "publish batch" || ae.Want != 3 || ae.Got != 2 {
+		t.Fatalf("err = %v", err)
+	}
+	var live, entries int
+	op := d.Open(t, platform.RoleOperator, false)
+	op.QueryRow(
+		`SELECT count(*) FROM sellers.listings WHERE tenant_id = $1 AND seller_id = $2
+			AND state = 'published'`, int64(tn.ID), s.SellerID).Scan(&live)
+	op.QueryRow(
+		`SELECT count(*) FROM audit.entries WHERE tenant_id = $1 AND action = 'listing.published'
+			AND subject_id = ANY($2)`, int64(tn.ID), ids).Scan(&entries)
+	if live != 1 || entries != 1 {
+		t.Fatalf("the aborted batch left %d live listings and %d audit entries, want only the "+
+			"first one's", live, entries)
+	}
+	if err := a.PublishListings(ctx, tn.ID, ids[1:], nil); err != nil {
+		t.Fatalf("the remaining two: %v", err)
+	}
+}

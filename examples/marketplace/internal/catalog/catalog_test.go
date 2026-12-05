@@ -42,15 +42,15 @@ func ok[T any](t *testing.T, get func() (T, error)) T {
 	return v
 }
 
-// The category tree: a read of the subtree, the breadcrumb and the children is ONE round trip, the
-// subtree comes back depth first, and the public CategorySubtree query agrees with it.
+// The category tree: a read of the subtree, the breadcrumb and the children is ONE round trip and
+// the subtree comes back depth first.
 func TestCategoryTreeQueries(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)
 	tn := d.Seeded(t)[0]
 	app, turns := d.PlatformCounting(t, platform.RoleApp)
-	electronics, computers, laptops := tn.Categories["electronics"], tn.Categories["computers"],
-		tn.Categories["laptops"]
+	electronics, laptops := tn.Categories["electronics"], tn.Categories["laptops"]
+	computers := d.PublicID(t, "catalog.categories", tn.Categories["computers"])
 
 	run := func() (tree []catalog.CategoryNode, crumbs []catalog.CategoryCrumb,
 		kids []catalog.Category) {
@@ -58,7 +58,8 @@ func TestCategoryTreeQueries(t *testing.T) {
 		var cf *runtime.SliceFuture[catalog.CategoryCrumb]
 		var kf *runtime.SliceFuture[catalog.Category]
 		read(t, app, tn.ID, func(c catalog.Ops) {
-			tf, cf, kf = c.Tree(electronics), c.Breadcrumb(laptops), c.Children(&computers)
+			tf, cf, kf = c.Tree(electronics), c.Breadcrumb(runtime.Val(laptops)),
+				c.Children(&computers)
 		})
 		return ok(t, tf.Get), ok(t, cf.Get), ok(t, kf.Get)
 	}
@@ -355,7 +356,7 @@ func TestSetAndReadAttributes(t *testing.T) {
 			{ProductSlug: slug, Key: "processor", Option: ptr("x86-i7")},
 			{ProductSlug: slug, Key: "touchscreen", Bool: ptr(true)},
 		}).AssertRows(4)
-		attrs = c.Attributes(tn.Products[slug])
+		attrs = c.Attributes(runtime.Val(tn.Products[slug]))
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -468,13 +469,13 @@ func TestRelationGraph(t *testing.T) {
 	var near, far *runtime.SliceFuture[catalog.Reachable]
 	var bom *runtime.SliceFuture[catalog.BundleComponent]
 	read(t, app, tn.ID, func(c catalog.Ops) {
-		related = c.Related(id(laptops[1]), catalog.AccessoryTo, catalog.CompatibleWith,
-			catalog.ReplacementFor, catalog.SubstituteFor)
+		related = c.Related(runtime.Val(id(laptops[1])), catalog.AccessoryTo,
+			catalog.CompatibleWith, catalog.ReplacementFor, catalog.SubstituteFor)
 		near = c.Neighbourhood(id(laptops[0]), 1, catalog.ReplacementFor, catalog.SubstituteFor,
 			catalog.CompatibleWith, catalog.AccessoryTo)
 		far = c.Neighbourhood(id(laptops[0]), 6, catalog.ReplacementFor, catalog.SubstituteFor,
 			catalog.CompatibleWith, catalog.AccessoryTo)
-		bom = c.BundleComponents(id(bundles[1]))
+		bom = c.BundleComponents(runtime.Val(id(bundles[1])))
 	})
 
 	got := map[string]string{} // slug -> relation/direction
@@ -539,93 +540,6 @@ func TestRelationGraph(t *testing.T) {
 	try("product_relations_quantity", ins, int64(tn.ID), a, b, "part_of_bundle", nil)
 	try("product_relations_quantity", ins, int64(tn.ID), a, b, "accessory_to", 2)
 	try("product_relations_relation_check", ins, int64(tn.ID), a, b, "likes", nil)
-}
-
-// Keyset pagination returns exactly the oracle's rows, in order, across pages, for every filter and
-// both orders.
-func TestSearchPagesMatchTheOracle(t *testing.T) {
-	t.Parallel()
-	d := testpg.Get(t)
-	tn := d.Seeded(t)[0]
-	app := d.Platform(t, platform.RoleApp)
-	op := d.Open(t, platform.RoleOperator, false)
-	laptopTree := catalog.CategorySubtree(tn.ID, tn.Categories["computers"])
-
-	cases := []struct {
-		name   string
-		filter catalog.SearchFilter
-		oracle string // SELECT slug ... WHERE the same condition, written without sqlgen
-		args   []any
-	}{
-		{"everything", catalog.SearchFilter{}, `TRUE`, nil},
-		{"brand", catalog.SearchFilter{Brand: "nordlux"}, `b.slug = $2`, []any{"nordlux"}},
-		{"text", catalog.SearchFilter{Text: "ultra"},
-			`p.search @@ websearch_to_tsquery('simple', $2)`, []any{"ultra"}},
-		{"category subtree", catalog.SearchFilter{Categories: &laptopTree},
-			`p.category_id IN (SELECT id FROM catalog.categories WHERE slug IN ('computers',
-				'laptops', 'monitors'))`, nil},
-		{"enum option", catalog.SearchFilter{OptionKey: "processor", OptionValue: "x86-i7"},
-			`EXISTS (SELECT 1 FROM catalog.product_attribute_values v JOIN catalog.attribute_options
-				o ON o.tenant_id = v.tenant_id AND o.id = v.option_id
-				WHERE v.tenant_id = p.tenant_id AND v.product_id = p.id AND o.value = $2)`,
-			[]any{"x86-i7"}},
-		{"brand and category", catalog.SearchFilter{Brand: "helix", Categories: &laptopTree},
-			`b.slug = $2 AND p.category_id IN (SELECT id FROM catalog.categories
-				WHERE slug IN ('computers', 'laptops', 'monitors'))`, []any{"helix"}},
-	}
-	for _, tc := range cases {
-		for _, order := range []struct {
-			name string
-			sort catalog.SearchSort
-			sql  string
-		}{{"asc", catalog.TitleAsc, "p.title, p.id"}, {"desc", catalog.TitleDesc,
-			"p.title DESC, p.id DESC"}} {
-			t.Run(tc.name+"/"+order.name, func(t *testing.T) {
-				var want []string
-				rows, err := op.Query(
-					`SELECT p.slug FROM catalog.products p LEFT JOIN catalog.brands b
-						ON b.tenant_id = p.tenant_id AND b.id = p.brand_id
-					WHERE p.tenant_id = $1 AND p.status = 'active' AND (`+tc.oracle+`) ORDER BY `+
-						order.sql, append([]any{int64(tn.ID)}, tc.args...)...)
-				if err != nil {
-					t.Fatal(err)
-				}
-				for rows.Next() {
-					var s string
-					rows.Scan(&s)
-					want = append(want, s)
-				}
-				rows.Close()
-				if len(want) == 0 {
-					t.Fatal("the oracle found nothing: the case tests nothing")
-				}
-
-				var got []string
-				var cursor catalog.SearchCursor
-				for pages := 0; ; pages++ {
-					var f *runtime.SliceFuture[catalog.ProductHit]
-					read(t, app, tn.ID, func(c catalog.Ops) {
-						f = c.Search(tc.filter, order.sort, cursor, 7)
-					})
-					hits := ok(t, f.Get)
-					for _, h := range hits {
-						got = append(got, h.Slug)
-					}
-					if len(hits) < 7 {
-						break
-					}
-					if pages > 100 {
-						t.Fatal("pagination does not end")
-					}
-					cursor = catalog.NextCursor(hits[len(hits)-1], order.sort)
-				}
-				if !slices.Equal(got, want) {
-					t.Fatalf("paged %d rows, oracle %d:\n got %v\nwant %v", len(got), len(want),
-						got, want)
-				}
-			})
-		}
-	}
 }
 
 // Export streams every product in constant memory, and a consumer that stops early releases the
@@ -734,9 +648,10 @@ func TestCatalogIsolation(t *testing.T) {
 	// Tenant a asks for tenant b's category by id: nothing, because the statement carries a's
 	// tenant id and the policy would hide it anyway.
 	var node *runtime.SliceFuture[catalog.CategoryNode]
+	theirElectronics := d.PublicID(t, "catalog.categories", b.Categories["electronics"])
 	read(t, app, a.ID, func(c catalog.Ops) {
 		node = c.Tree(b.Categories["electronics"])
-		theirs = c.Children(ptr(b.Categories["electronics"]))
+		theirs = c.Children(&theirElectronics)
 	})
 	if n, k := ok(t, node.Get), ok(t, theirs.Get); len(n) != 0 || len(k) != 0 {
 		t.Fatalf("tenant a reads tenant b's categories: %d nodes, %d children", len(n), len(k))

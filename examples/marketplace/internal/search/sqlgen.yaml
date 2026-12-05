@@ -1,0 +1,60 @@
+package: searchdb
+out: internal/searchdb/searchdb_gen.go
+dialect: postgres
+extra_imports:
+  - "github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
+
+# Search owns no table: every relation here is another module's public query, composed into these
+# statements. The tenant predicates travel inside those queries.
+
+statements:
+  # One page of matching products that somebody sells: each with its cheapest offer among those
+  # composed in (:offers, which carries the price filter). The page is cut from a derived table, so
+  # the seek compares output names.
+  - name: Hits
+    kind: many
+    result_type: Hit
+    args: struct
+    sql: |
+      SELECT product_id:int64, product_public_id:platform.PublicID, slug:string, title:string,
+             category_name:string, brand_name:*string, image_url:*string, rank:float64,
+             created_at:time.Time, from_price_minor:int64, condition:string, offers:int64,
+             seller_public_id:platform.PublicID, seller_name:string
+      FROM (
+        SELECT m.product_id, m.product_public_id, m.slug, m.title, m.category_name, m.brand_name,
+               m.image_url, m.rank, m.created_at, best.price_minor AS from_price_minor,
+               best.condition, best.offers, best.seller_public_id, pd.display_name AS seller_name
+        FROM (:products:sqlgen.Query) AS m
+        CROSS JOIN LATERAL (
+          SELECT o.price_minor, o.condition, o.seller_public_id, o.seller_party_id,
+                 count(*) OVER () AS offers
+          FROM (:variants:sqlgen.Query) AS v
+          JOIN (:offers:sqlgen.Query) AS o ON o.variant_id = v.variant_id
+          WHERE v.product_id = m.product_id
+          ORDER BY o.price_minor, o.listing_id
+          LIMIT 1
+        ) AS best
+        JOIN (:parties:sqlgen.Query) AS pd ON pd.party_id = best.seller_party_id
+      ) AS hits
+      WHERE :after:sqlgen.Seek
+      ORDER BY :sort:sqlgen.Order(rank, from_price_minor, title, created_at, product_public_id)
+      LIMIT :limit:int64
+
+  # The scope of the counts and facets: the matching products that have an offer among :offers.
+  - name: SoldProducts
+    kind: subquery
+    sql: |
+      SELECT m.product_id
+      FROM (:products:sqlgen.Query) AS m
+      WHERE EXISTS (
+        SELECT 1
+        FROM (:variants:sqlgen.Query) AS v
+        JOIN (:offers:sqlgen.Query) AS o ON o.variant_id = v.variant_id
+        WHERE v.product_id = m.product_id)
+
+  # How many products the scope holds, counting no further than :cap.
+  - name: CountProducts
+    kind: one
+    sql: |
+      SELECT count(*) AS products:int64
+      FROM (SELECT 1 FROM (:scope:sqlgen.Query) AS s LIMIT :cap:int64) AS capped

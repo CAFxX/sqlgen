@@ -1,0 +1,156 @@
+package catalog
+
+import (
+	"errors"
+	"fmt"
+	"math"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/catalog/internal/catalogdb"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
+	"github.com/CAFxX/sqlgen/runtime"
+)
+
+// Bounds of the attribute filters of one search; they bound its statement and its facets.
+const (
+	MaxAttributeFilters = 6
+	MaxFilterOptions    = 10
+	maxOptionValue      = 64 // bytes
+)
+
+// ErrBadFilter is the error of every attribute filter the constructors refuse.
+var ErrBadFilter = errors.New("bad attribute filter")
+
+var attributeKey = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+
+// AttributeFilter requires something of one attribute of a product. HasOption, HasFlag and InRange
+// make the only valid ones.
+type AttributeFilter struct {
+	key     string
+	options []string
+	flag    *bool
+	lo, hi  *float64
+}
+
+// Key is the key of the attribute the filter is about.
+func (f AttributeFilter) Key() string { return f.key }
+
+func filterError(key, format string, args ...any) error {
+	return fmt.Errorf("%w on %q: %s", ErrBadFilter, key, fmt.Sprintf(format, args...))
+}
+
+func newFilter(key string) (AttributeFilter, error) {
+	if !attributeKey.MatchString(key) {
+		return AttributeFilter{}, filterError(key, "not an attribute key")
+	}
+	return AttributeFilter{key: key}, nil
+}
+
+// HasOption requires the enum (or text) attribute to be one of the values.
+func HasOption(key string, oneOf ...string) (AttributeFilter, error) {
+	f, err := newFilter(key)
+	if err != nil {
+		return f, err
+	}
+	if len(oneOf) == 0 || len(oneOf) > MaxFilterOptions {
+		return f, filterError(key, "want 1 to %d values, got %d", MaxFilterOptions, len(oneOf))
+	}
+	for _, v := range oneOf {
+		if v == "" || len(v) > maxOptionValue || !utf8.ValidString(v) ||
+			strings.ContainsRune(v, 0) {
+			return f, filterError(key, "a value is 1 to %d bytes of text", maxOptionValue)
+		}
+	}
+	f.options = slices.Clone(oneOf)
+	return f, nil
+}
+
+// HasFlag requires the boolean attribute to be want.
+func HasFlag(key string, want bool) (AttributeFilter, error) {
+	f, err := newFilter(key)
+	f.flag = &want
+	return f, err
+}
+
+// InRange requires the numeric attribute to be within [lo, hi]; either bound may be nil, not both.
+func InRange(key string, lo, hi *float64) (AttributeFilter, error) {
+	f, err := newFilter(key)
+	if err != nil {
+		return f, err
+	}
+	if lo == nil && hi == nil {
+		return f, filterError(key, "a range needs a bound")
+	}
+	for _, b := range []*float64{lo, hi} {
+		if b != nil && (math.IsNaN(*b) || math.IsInf(*b, 0)) {
+			return f, filterError(key, "bounds are finite numbers")
+		}
+	}
+	if lo != nil && hi != nil && *lo > *hi {
+		return f, filterError(key, "the range is empty")
+	}
+	copyOf := func(p *float64) *float64 {
+		if p == nil {
+			return nil
+		}
+		v := *p
+		return &v
+	}
+	f.lo, f.hi = copyOf(lo), copyOf(hi)
+	return f, nil
+}
+
+// AttributeFilters is a set of filters, at most one per attribute; a product must satisfy all of
+// them. The zero value requires nothing.
+type AttributeFilters struct{ list []AttributeFilter }
+
+// AllOf collects filters; AllOf() requires nothing.
+func AllOf(filters ...AttributeFilter) (AttributeFilters, error) {
+	if len(filters) > MaxAttributeFilters {
+		return AttributeFilters{}, fmt.Errorf("%w: at most %d attributes, got %d", ErrBadFilter,
+			MaxAttributeFilters, len(filters))
+	}
+	for i, f := range filters {
+		if f.key == "" {
+			return AttributeFilters{}, fmt.Errorf("%w: not made by a constructor", ErrBadFilter)
+		}
+		sameKey := func(g AttributeFilter) bool { return g.key == f.key }
+		if slices.ContainsFunc(filters[:i], sameKey) {
+			return AttributeFilters{}, filterError(f.key, "given twice")
+		}
+	}
+	return AttributeFilters{slices.Clone(filters)}, nil
+}
+
+// Keys lists the filtered attributes, in the order they were given.
+func (s AttributeFilters) Keys() []string {
+	keys := make([]string, len(s.list))
+	for i, f := range s.list {
+		keys[i] = f.key
+	}
+	return keys
+}
+
+// Without is the set less the filter on key: the scope of that attribute's own facet.
+func (s AttributeFilters) Without(key string) AttributeFilters {
+	return AttributeFilters{slices.DeleteFunc(slices.Clone(s.list),
+		func(f AttributeFilter) bool { return f.key == key })}
+}
+
+// query is the query of the products that satisfy the filters; the set must not be empty.
+func (s AttributeFilters) query(tenant platform.TenantID) runtime.Query {
+	var rows []catalogdb.AttributeFilterRow
+	for _, f := range s.list {
+		if len(f.options) == 0 {
+			rows = append(rows, catalogdb.AttributeFilterRow{
+				Key: f.key, Min: f.lo, Max: f.hi, Flag: f.flag})
+		}
+		for _, v := range f.options {
+			rows = append(rows, catalogdb.AttributeFilterRow{Key: f.key, Value: &v})
+		}
+	}
+	return catalogdb.ProductsWithAttributesQuery(rows, int64(tenant))
+}

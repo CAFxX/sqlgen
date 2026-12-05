@@ -56,10 +56,16 @@ func justification(f verify.Finding) string {
 			"DOGFOOD.md, finding 4"
 	case strings.Contains(f.Message, "does not prepare with any query of this configuration in "+
 		"its sqlgen.Query slots"):
-		return "the slot takes another module's public query (tenants.PartyDirectory, " +
-			"catalog.VariantCards), which is not in this " +
-			"configuration; the statement is exercised against the database by the sellers and " +
-			"app tests; DOGFOOD.md, finding 5"
+		return "the statement composes other modules' public queries (tenants.PartyDirectory, " +
+			"catalog.SellableVariants, ...), which are not in this configuration; the sellers, " +
+			"search and app tests run it against the database; DOGFOOD.md, finding 5"
+	case f.Statement == "Hits" || f.Statement == "SoldProducts" || f.Statement == "CountProducts":
+		if strings.HasPrefix(f.Message, "not verified: no other statement of this configuration") {
+			return "search owns no table: every relation of its statements is another module's " +
+				"query, so none can be prepared from this configuration alone; the oracle tests " +
+				"of the search package run every variant against the database; DOGFOOD.md, " +
+				"finding 5"
+		}
 	}
 	return ""
 }

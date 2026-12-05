@@ -1,10 +1,12 @@
 package: sellersdb
 out: internal/sellersdb/sellersdb_gen.go
 dialect: postgres
+extra_imports:
+  - "github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 
 # Statements that need another module's data compose that module's public query (a
-# :name:sqlgen.Query slot): the party directory of tenants, the variant cards and category subtrees
-# of catalog. This module never reads their tables. A composed query is written as a derived table
+# :name:sqlgen.Query slot): the party directory of tenants and the sellable variants of catalog.
+# This module never reads their tables. A composed query is written as a derived table
 # (FROM (:q:sqlgen.Query) AS alias), never as a WITH clause of a data-modifying statement: see
 # DOGFOOD.md.
 
@@ -94,8 +96,8 @@ statements:
 
   # ---- Listings ----
 
-  # Variants are named by catalog SKU and resolved through catalog's public card query. Listings of
-  # one seller are drafts until published. A SKU the catalog does not know (or whose product is not
+  # Variants are named by catalog SKU and resolved through catalog's public query. Listings of one
+  # seller are drafts until published. A SKU the catalog does not know (or whose product is not
   # active) is skipped.
   - name: ImportListings
     kind: many
@@ -103,12 +105,12 @@ statements:
     sql: |
       INSERT INTO sellers.listings (tenant_id, seller_id, variant_id, seller_sku, condition,
         price_minor)
-      SELECT :tenant_id:int64, :seller_id:int64, cards.variant_id, l.seller_sku, l.condition,
+      SELECT :tenant_id:int64, :seller_id:int64, sv.variant_id, l.seller_sku, l.condition,
              l.price_minor
       FROM (VALUES :listings:[]ListingInput(VariantSKU:string, SellerSKU:string, Condition:string,
         PriceMinor:int64::bigint))
         AS l(variant_sku, seller_sku, condition, price_minor)
-      JOIN (:cards:sqlgen.Query) AS cards ON cards.sku = l.variant_sku
+      JOIN (:variants:sqlgen.Query) AS sv ON sv.sku = l.variant_sku
       ON CONFLICT (tenant_id, seller_id, seller_sku) DO UPDATE
         SET price_minor = EXCLUDED.price_minor, condition = EXCLUDED.condition, updated_at = now()
       RETURNING id:int64, seller_sku:string
@@ -135,8 +137,8 @@ statements:
     doc: |
       PublishListings puts the draft and paused listings among ids live and returns the ones that
       went live. A listing goes live when its seller is active and the catalog has the variant on an
-      active product (the card query is catalog's public contract: this module does not know how
-      "active" is stored there).
+      active product (catalog.SellableVariants: this module does not know how "active" is stored
+      there).
     sql: |
       UPDATE sellers.listings l
         SET state = 'published', published_at = COALESCE(l.published_at, now()), updated_at = now()
@@ -144,7 +146,7 @@ statements:
         AND l.state IN ('draft', 'paused')
         AND EXISTS (SELECT 1 FROM sellers.sellers s WHERE s.tenant_id = l.tenant_id
           AND s.id = l.seller_id AND s.status = 'active')
-        AND l.variant_id IN (SELECT cards.variant_id FROM (:cards:sqlgen.Query) AS cards)
+        AND l.variant_id IN (SELECT sv.variant_id FROM (:variants:sqlgen.Query) AS sv)
       RETURNING l.id:int64, l.seller_id:int64
 
   # (An arm of an If, so no ORDER BY: see DOGFOOD.md.)
@@ -168,7 +170,7 @@ statements:
       SELECT 'product', 'the catalog does not offer this variant'
       FROM sellers.listings l
       WHERE l.tenant_id = :tenant_id AND l.id = :id
-        AND l.variant_id NOT IN (SELECT cards.variant_id FROM (:cards:sqlgen.Query) AS cards)
+        AND l.variant_id NOT IN (SELECT sv.variant_id FROM (:variants:sqlgen.Query) AS sv)
 
   - name: EndListing
     kind: exec
@@ -176,48 +178,57 @@ statements:
       UPDATE sellers.listings SET state = 'ended', updated_at = now()
       WHERE tenant_id = :tenant_id:int64 AND id = :id:int64 AND state <> 'ended'
 
-  # ---- The storefront: published listings of active sellers, with catalog's card and tenants'
-  # party name ----
+  # ---- What shoppers see ----
 
-  - name: StorefrontListings
+  # The live offers of one product, cheapest first, with the variant on offer and who sells it.
+  - name: ProductOffers
     kind: many
-    result_type: StorefrontListing
-    args: struct
-    # The page is cut from a derived table: the seek compares output names (listing_id is an alias,
-    # and an unqualified name would be ambiguous across the joins), see DOGFOOD.md.
+    result_type: ProductOffer
     sql: |
-      SELECT listing_id:int64, price_minor:int64, condition:string, seller_sku:string,
-             seller_name:string,
-             variant_id:int64, sku:string, color:*string, size:*string,
-             product_id:int64, product_slug:string, title:string, brand_name:*string,
-             category_id:int64, category_name:string, image_url:*string
-      FROM (
-        SELECT l.id AS listing_id, l.price_minor, l.condition, l.seller_sku,
-               pd.display_name AS seller_name,
-               cards.variant_id, cards.sku, cards.color, cards.size,
-               cards.product_id, cards.product_slug, cards.title, cards.brand_name,
-               cards.category_id, cards.category_name, cards.image_url
-        FROM sellers.listings l
-        JOIN sellers.sellers s ON s.tenant_id = l.tenant_id AND s.id = l.seller_id
-          AND s.status = 'active'
-        JOIN (:parties:sqlgen.Query) AS pd ON pd.party_id = s.party_id
-        JOIN (:cards:sqlgen.Query) AS cards ON cards.variant_id = l.variant_id
-        WHERE l.tenant_id = :tenant_id:int64 AND l.state = 'published'
-          {?InCategories: AND cards.category_id IN (SELECT cs.category_id
-            FROM (:categories:sqlgen.Query) AS cs) }
-      ) AS offers
-      WHERE :after:sqlgen.Seek
-      ORDER BY :sort:sqlgen.Order(price_minor, listing_id)
+      SELECT o.listing_public_id:platform.PublicID, sv.variant_public_id:platform.PublicID,
+             sv.sku:string, o.condition:string, o.price_minor:int64,
+             o.seller_public_id:platform.PublicID, pd.display_name AS seller_name:string
+      FROM (:offers:sqlgen.Query) AS o
+      JOIN (:variants:sqlgen.Query) AS sv ON sv.variant_id = o.variant_id
+      JOIN (:parties:sqlgen.Query) AS pd ON pd.party_id = o.seller_party_id
+      WHERE sv.product_id = :product_id:Arg[int64]
+      ORDER BY o.price_minor, o.listing_id
       LIMIT :limit:int64
+
+  # The price facet: the cheapest live offer of each product of the scope (a query of product ids
+  # that are on sale),
+  # in at most :bands bands of equal width between the lowest and the highest of those prices.
+  - name: PriceFacet
+    kind: many
+    result_type: PriceBand
+    sql: |
+      WITH cheapest AS (
+        SELECT v.product_id, MIN(o.price_minor) AS price_minor
+        FROM (:offers:sqlgen.Query) AS o
+        JOIN (:variants:sqlgen.Query) AS v ON v.variant_id = o.variant_id
+        WHERE v.product_id IN (SELECT s.product_id FROM (:scope:sqlgen.Query) AS s)
+        GROUP BY v.product_id
+      ), bounds AS (
+        SELECT MIN(price_minor) AS lo, MAX(price_minor) AS hi FROM cheapest
+      )
+      SELECT MIN(c.price_minor)::bigint AS min_minor:int64,
+             MAX(c.price_minor)::bigint AS max_minor:int64, count(*) AS products:int64
+      FROM cheapest c
+      CROSS JOIN bounds b
+      GROUP BY width_bucket(c.price_minor, b.lo, b.hi + 1, :bands:int32)
+      ORDER BY 1
 
   # ---- Public query contract (see contract.go) ----
 
   - name: PublishedOffers
     kind: subquery
     sql: |
-      SELECT l.id AS listing_id, l.seller_id, l.variant_id, l.seller_sku, l.condition,
-             l.price_minor, l.published_at
+      SELECT l.id AS listing_id, l.public_id AS listing_public_id, l.seller_id,
+             s.public_id AS seller_public_id, s.party_id AS seller_party_id, l.variant_id,
+             l.seller_sku, l.condition, l.price_minor, l.published_at
       FROM sellers.listings l
       JOIN sellers.sellers s ON s.tenant_id = l.tenant_id AND s.id = l.seller_id
         AND s.status = 'active'
       WHERE l.tenant_id = :tenant_id:int64 AND l.state = 'published'
+        {?PricedFrom: AND l.price_minor >= :min_price_minor:int64 }
+        {?PricedTo: AND l.price_minor <= :max_price_minor:int64 }

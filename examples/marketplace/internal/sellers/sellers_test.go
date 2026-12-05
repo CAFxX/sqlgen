@@ -2,12 +2,12 @@ package sellers_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"math/rand/v2"
 	"os"
-	"reflect"
-	"slices"
 	"testing"
 
-	"github.com/CAFxX/sqlgen/examples/marketplace/internal/catalog"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/sellers"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/testpg"
@@ -25,118 +25,33 @@ func ok[T any](t *testing.T, get func() (T, error)) T {
 	return v
 }
 
-// storefrontPage reads one page of the storefront on db.
-func storefrontPage(t *testing.T, db *platform.DB, tenant platform.TenantID,
-	categories *runtime.Query, sort sellers.StorefrontSort, after sellers.StorefrontCursor,
-	limit int) []sellers.StorefrontListing {
-	t.Helper()
-	var f *runtime.SliceFuture[sellers.StorefrontListing]
-	if err := db.Read(context.Background(), tenant, func(p *runtime.Pipeline) error {
-		f = sellers.In(p, tenant).Storefront(categories, sort, after, limit)
-		return nil
-	}); err != nil {
-		t.Fatal(err)
+// A price range admits no negative bound and is never empty.
+func TestPriceRange(t *testing.T) {
+	t.Parallel()
+	r := rand.New(rand.NewPCG(1, 1))
+	for range 2000 {
+		var lo, hi *int64
+		draw := func() *int64 {
+			if r.IntN(3) == 0 {
+				return nil
+			}
+			v := r.Int64N(20) - 5
+			return &v
+		}
+		lo, hi = draw(), draw()
+		_, err := sellers.NewPriceRange(lo, hi)
+		bad := lo != nil && *lo < 0 || hi != nil && *hi < 0 || lo != nil && hi != nil && *lo > *hi
+		if bad != errors.Is(err, sellers.ErrBadPriceRange) || !bad && err != nil {
+			t.Fatalf("NewPriceRange(%v, %v) = %v, want refusal %v", show(lo), show(hi), err, bad)
+		}
 	}
-	return ok(t, f.Get)
 }
 
-// The storefront statement composes three modules' contracts: catalog's variant cards and category
-// subtree and tenants' party directory. It returns the oracle's rows in the oracle's order, page
-// after page, for both sorts and with a category restriction, and the sequential path returns the
-// identical rows.
-func TestStorefrontComposesOtherModulesQueries(t *testing.T) {
-	t.Parallel()
-	d := testpg.Get(t)
-	tn := d.Seeded(t)[0]
-	wire, sequential := d.Platform(t, platform.RoleApp), d.PlatformSequential(t, platform.RoleApp)
-	op := d.Open(t, platform.RoleOperator, false)
-	computers := catalog.CategorySubtree(tn.ID, tn.Categories["computers"])
-
-	const live = `
-		FROM sellers.listings l
-		JOIN sellers.sellers s ON s.tenant_id = l.tenant_id AND s.id = l.seller_id
-		AND s.status = 'active'
-		JOIN catalog.variants v ON v.tenant_id = l.tenant_id AND v.id = l.variant_id
-		JOIN catalog.products p ON p.tenant_id = v.tenant_id AND p.id = v.product_id
-		AND p.status = 'active'
-		WHERE l.tenant_id = $1 AND l.state = 'published'`
-	oracle := func(sort, restrict string) []int64 {
-		rows, err := op.Query(`SELECT l.id `+live+restrict+` ORDER BY `+sort, int64(tn.ID))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer rows.Close()
-		var ids []int64
-		for rows.Next() {
-			var id int64
-			rows.Scan(&id)
-			ids = append(ids, id)
-		}
-		return ids
+func show(p *int64) string {
+	if p == nil {
+		return "nil"
 	}
-	inComputers := ` AND p.category_id IN (SELECT id FROM catalog.categories WHERE tenant_id = $1
-		AND slug IN ('computers', 'laptops', 'monitors'))`
-
-	for _, tc := range []struct {
-		name       string
-		categories *runtime.Query
-		sort       sellers.StorefrontSort
-		limit      int
-		want       []int64
-	}{
-		{"price ascending", nil, sellers.PriceAsc, 37, oracle("l.price_minor, l.id", "")},
-		{"price descending", nil, sellers.PriceDesc, 37, oracle("l.price_minor DESC, l.id DESC",
-			"")},
-		{"computers by price", &computers, sellers.PriceAsc, 3, oracle("l.price_minor, l.id",
-			inComputers)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if len(tc.want) < 5 {
-				t.Fatalf("the oracle found %d listings: the case tests nothing", len(tc.want))
-			}
-			var onWire, onSequential []sellers.StorefrontListing
-			var got []int64
-			var cursor sellers.StorefrontCursor
-			for {
-				page := storefrontPage(t, wire, tn.ID, tc.categories, tc.sort, cursor, tc.limit)
-				seq := storefrontPage(t, sequential, tn.ID, tc.categories, tc.sort, cursor,
-					tc.limit)
-				if !reflect.DeepEqual(page, seq) {
-					t.Fatalf("the sequential path returns other rows than the wire path:\nwire "+
-						"%+v\nseq  %+v", page[:min(2, len(page))], seq[:min(2, len(seq))])
-				}
-				onWire, onSequential = append(onWire, page...), append(onSequential, seq...)
-				for _, l := range page {
-					got = append(got, l.ListingID)
-				}
-				if len(page) < tc.limit {
-					break
-				}
-				cursor = sellers.NextStorefrontCursor(page[len(page)-1], tc.sort)
-			}
-			if !slices.Equal(got, tc.want) {
-				t.Fatalf("paged %d listings, oracle %d", len(got), len(tc.want))
-			}
-			// The documented columns of catalog's card and tenants' directory arrive filled.
-			for _, l := range onWire {
-				if l.Title == "" || l.ProductSlug == "" || l.SKU == "" || l.CategoryName == "" ||
-					l.SellerName == "" || l.VariantID == 0 || l.ProductID == 0 ||
-					l.CategoryID == 0 {
-					t.Fatalf("a card column is empty: %+v", l)
-				}
-			}
-			if tc.categories != nil {
-				for _, l := range onWire {
-					if l.CategoryName != "Laptops" && l.CategoryName != "Monitors" {
-						t.Fatalf("a listing outside the category subtree: %+v", l)
-					}
-				}
-			}
-		})
-	}
-	if s := wire.Stats(); s.SequentialPipelines != 0 || s.WirePipelines == 0 {
-		t.Errorf("the wire path fell back: %+v", s)
-	}
+	return fmt.Sprint(*p)
 }
 
 // Sellers: suspension must be explained, a published listing needs an active seller at commit, and

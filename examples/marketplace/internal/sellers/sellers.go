@@ -3,17 +3,13 @@
 // catalog variant).
 //
 // Composition idioms (the same in every module; see ARCHITECTURE.md, "Composition"):
-//   - Operations are methods of Ops, a tenant-bound view of a shared pipeline: In(p,
-//     tenant).Method(...) queues
-//
-// one typed step and returns its future. The orchestrator owns the transaction; steps never begin
-// one.
+//   - Operations are methods of Ops, a tenant-bound view of a shared pipeline:
+//     In(p, tenant).Method(...) queues one typed step and returns its future. The orchestrator owns
+//     the transaction; steps never begin one.
 //   - A step takes values from earlier steps as runtime.Arg (future.Arg()), so ids flow between
-//     modules on the
-//     server, in the same round trip. Plain values are runtime.Val(v).
-//   - Data of other modules arrives as their public queries (catalog.VariantCards,
-//     tenants.PartyDirectory),
-//     composed into this module's SQL here, never through their tables.
+//     modules on the server, in the same round trip. Plain values are runtime.Val(v).
+//   - Data of other modules arrives as their public queries (catalog.SellableVariants,
+//     tenants.PartyDirectory), composed into this module's SQL here, never through their tables.
 package sellers
 
 import (
@@ -36,15 +32,16 @@ func Migrations() migrate.Module {
 }
 
 type (
-	Seller            = sellersdb.Seller
-	SellerSummary     = sellersdb.SellerSummary
-	StateCount        = sellersdb.StateCount
-	ListingInput      = sellersdb.ListingInput
-	ListingRef        = sellersdb.ListingRef
-	Listing           = sellersdb.Listing
-	PublishedListing  = sellersdb.PublishedListing
-	PublishBlocker    = sellersdb.PublishBlocker
-	StorefrontListing = sellersdb.StorefrontListing
+	Seller           = sellersdb.Seller
+	SellerSummary    = sellersdb.SellerSummary
+	StateCount       = sellersdb.StateCount
+	ListingInput     = sellersdb.ListingInput
+	ListingRef       = sellersdb.ListingRef
+	Listing          = sellersdb.Listing
+	PublishedListing = sellersdb.PublishedListing
+	PublishBlocker   = sellersdb.PublishBlocker
+	ProductOffer     = sellersdb.ProductOffer
+	PriceBand        = sellersdb.PriceBand
 )
 
 // Seller and listing states.
@@ -145,7 +142,8 @@ func (o Ops) ListingCounts(seller int64) *runtime.SliceFuture[StateCount] {
 // count to refuse that.
 func (o Ops) ImportListings(seller int64,
 	listings []ListingInput) *runtime.SliceFuture[ListingRef] {
-	return o.pl.ImportListings(int64(o.tenant), seller, listings, catalog.VariantCards(o.tenant))
+	return o.pl.ImportListings(int64(o.tenant), seller, listings,
+		catalog.SellableVariants(o.tenant))
 }
 
 func (o Ops) Listing(id int64) *runtime.RowFuture[Listing] {
@@ -159,51 +157,29 @@ func (o Ops) ChangePrice(listing, priceMinor int64) *runtime.ExecFuture {
 // Publish puts drafts and paused listings live when their seller is active and the catalog offers
 // their variant; it returns the listings that went live.
 func (o Ops) Publish(ids []int64) *runtime.SliceFuture[PublishedListing] {
-	return o.pl.PublishListings(int64(o.tenant), ids, catalog.VariantCards(o.tenant))
+	return o.pl.PublishListings(int64(o.tenant), ids, catalog.SellableVariants(o.tenant))
 }
 
 // PublishBlockers explains why a listing cannot be published.
 func (o Ops) PublishBlockers(listing int64) *runtime.SliceFuture[PublishBlocker] {
-	return o.pl.PublishBlockers(int64(o.tenant), listing, catalog.VariantCards(o.tenant))
+	return o.pl.PublishBlockers(int64(o.tenant), listing, catalog.SellableVariants(o.tenant))
 }
 
 func (o Ops) End(listing int64) *runtime.ExecFuture {
 	return o.pl.EndListing(int64(o.tenant), listing)
 }
 
-// StorefrontSort is the order of a storefront page: PriceAsc, PriceDesc, or the zero value (listing
-// id).
-type StorefrontSort = sellersdb.StorefrontListingsOrder
-
-// PriceAsc sorts a storefront page by price, lowest first; PriceDesc highest first. The listing id
-// breaks ties.
-var (
-	PriceAsc = sellersdb.StorefrontListingsOrderOf(
-		sellersdb.StorefrontListingsOrderByPriceMinor.Asc())
-	PriceDesc = sellersdb.StorefrontListingsOrderOf(
-		sellersdb.StorefrontListingsOrderByPriceMinor.Desc())
-)
-
-// StorefrontCursor continues a storefront page; the zero value is the first page.
-type StorefrontCursor = sellersdb.StorefrontListingsSeek
-
-// NextStorefrontCursor is the cursor after the last listing of a page sorted by sort.
-func NextStorefrontCursor(last StorefrontListing, sort StorefrontSort) StorefrontCursor {
-	return sellersdb.StorefrontListingsSeekAfter(last, sort)
+// ProductOffers lists the live offers of one product, cheapest first, at most limit of them. The
+// product id may be forwarded from an earlier step of the same pipeline.
+func (o Ops) ProductOffers(product runtime.Arg[int64],
+	limit int) *runtime.SliceFuture[ProductOffer] {
+	return o.pl.ProductOffers(PublishedOffers(o.tenant, PriceRange{}),
+		catalog.SellableVariants(o.tenant), tenants.PartyDirectory(o.tenant), product, int64(limit))
 }
 
-// Storefront returns a page of live listings with their catalog card and seller name. categories,
-// when not nil, is a query of category ids to restrict to (catalog.CategorySubtree).
-func (o Ops) Storefront(categories *runtime.Query, sort StorefrontSort, after StorefrontCursor,
-	limit int) *runtime.SliceFuture[StorefrontListing] {
-	var buf [1]sellersdb.StorefrontListingsOption
-	opts := buf[:0]
-	if categories != nil {
-		opts = append(opts, sellersdb.InCategories(*categories))
-	}
-	return o.pl.StorefrontListings(sellersdb.StorefrontListingsParams{
-		TenantID: int64(o.tenant), Parties: tenants.PartyDirectory(o.tenant),
-		Cards: catalog.VariantCards(o.tenant),
-		Sort:  sort, After: after, Limit: int64(limit),
-	}, opts...)
+// PriceFacet spreads the cheapest live offer of each product of the scope (a query of product ids,
+// column product_id) over at most bands price bands.
+func (o Ops) PriceFacet(scope runtime.Query, bands int) *runtime.SliceFuture[PriceBand] {
+	return o.pl.PriceFacet(PublishedOffers(o.tenant, PriceRange{}),
+		catalog.VariantProducts(o.tenant), scope, int32(bands))
 }

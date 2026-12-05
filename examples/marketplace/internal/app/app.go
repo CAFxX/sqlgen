@@ -23,7 +23,6 @@ import (
 	"encoding/json"
 
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/audit"
-	"github.com/CAFxX/sqlgen/examples/marketplace/internal/catalog"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/sellers"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/tenants"
@@ -156,60 +155,6 @@ func (a *App) SuspendSeller(ctx context.Context, tenant platform.TenantID, selle
 		return 0, err
 	}
 	return pause.RowsAffected()
-}
-
-// StorefrontPage is everything a category page shows.
-type StorefrontPage struct {
-	Marketplace tenants.Tenant
-	Breadcrumb  []catalog.CategoryCrumb
-	Children    []catalog.Category
-	Listings    []sellers.StorefrontListing
-	Next        sellers.StorefrontCursor // zero when this is the last page
-	More        bool
-}
-
-// Storefront reads a category page: the marketplace, the breadcrumb, the subcategories and one page
-// of live listings of the whole subtree (sellers composing catalog's cards and category subtree and
-// tenants' party directory): four modules' reads, one snapshot, one round trip.
-func (a *App) Storefront(ctx context.Context, tenant platform.TenantID, category int64,
-	sort sellers.StorefrontSort, after sellers.StorefrontCursor, limit int) (StorefrontPage,
-	error) {
-	var (
-		market   *runtime.RowFuture[tenants.Tenant]
-		crumbs   *runtime.SliceFuture[catalog.CategoryCrumb]
-		children *runtime.SliceFuture[catalog.Category]
-		listings *runtime.SliceFuture[sellers.StorefrontListing]
-	)
-	err := a.db.Read(ctx, tenant, func(p *runtime.Pipeline) error {
-		subtree := catalog.CategorySubtree(tenant, category)
-		market = tenants.In(p, tenant).Tenant().AssertFound()
-		crumbs = catalog.In(p, tenant).Breadcrumb(category)
-		children = catalog.In(p, tenant).Children(&category)
-		// one more: is there a next page?
-		listings = sellers.In(p, tenant).Storefront(&subtree, sort, after, limit+1)
-		return nil
-	})
-	if err != nil {
-		return StorefrontPage{}, err
-	}
-	var page StorefrontPage
-	if page.Marketplace, err = market.Get(); err != nil {
-		return page, err
-	}
-	if page.Breadcrumb, err = crumbs.Get(); err != nil {
-		return page, err
-	}
-	if page.Children, err = children.Get(); err != nil {
-		return page, err
-	}
-	if page.Listings, err = listings.Get(); err != nil {
-		return page, err
-	}
-	if page.More = len(page.Listings) > limit; page.More {
-		page.Listings = page.Listings[:limit]
-		page.Next = sellers.NextStorefrontCursor(page.Listings[limit-1], sort)
-	}
-	return page, nil
 }
 
 func optional(s string) *string {

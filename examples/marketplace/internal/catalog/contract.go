@@ -11,31 +11,77 @@ import (
 // query carries the tenant predicate itself; it is not an access boundary (row-level security is),
 // and its columns are a documented contract that the catalog's tests pin.
 
-// VariantCards is the listing card: one row per variant of an ACTIVE product.
+// SellableVariants is what may be offered for sale: one row per variant of an ACTIVE product.
 //
 // Columns:
 //
-//	variant_id    bigint  the variant's id (the key a listing references)
-//	sku           text    the catalog SKU of the variant
-//	color         text    NULL when the variant has none
-//	size          text    NULL when the variant has none
-//	product_id    bigint
-//	product_slug  text
-//	title         text    the product's title
-//	brand_name    text    NULL for an unbranded product
-//	category_id   bigint  the product's category
-//	category_name text
-//	image_url     text    the primary image; NULL when the product has none
-func VariantCards(tenant platform.TenantID) runtime.Query {
-	return catalogdb.VariantCardsQuery(int64(tenant))
+//	variant_id        bigint  the variant's id (the key a listing references)
+//	variant_public_id uuid    the variant's name outside the application
+//	sku               text    the catalog SKU of the variant
+//	product_id        bigint
+func SellableVariants(tenant platform.TenantID) runtime.Query {
+	return catalogdb.SellableVariantsQuery(int64(tenant))
 }
 
-// CategorySubtree is a category and every category below it.
+// VariantProducts maps every variant to its product, whatever the product's state: for a query that
+// has chosen its products already (see Matches) and needs what refers to their variants. It has no
+// join, which the planner of a statement composing it several times notices.
+//
+// Columns:
+//
+//	variant_id bigint
+//	product_id bigint
+func VariantProducts(tenant platform.TenantID) runtime.Query {
+	return catalogdb.VariantProductsQuery(int64(tenant))
+}
+
+// CategorySubtree is a category and every category below it; empty when the marketplace has no such
+// category.
 //
 // Columns:
 //
 //	category_id bigint
 //	depth       int     0 for the root of the subtree
-func CategorySubtree(tenant platform.TenantID, root int64) runtime.Query {
+func CategorySubtree(tenant platform.TenantID, root platform.PublicID) runtime.Query {
 	return catalogdb.CategorySubtreeQuery(int64(tenant), root)
+}
+
+// MatchFilter is what a shopper may require of a product; the zero value matches every active
+// product. The caller bounds Text and Brands.
+type MatchFilter struct {
+	Text       string             // web-search syntax over title and description; also ranks
+	Category   *platform.PublicID // the category and everything below it
+	Brands     []string           // brand slugs; any of them
+	Attributes AttributeFilters   // all of them
+}
+
+// Matches is the active products that satisfy the filter, one row each.
+//
+// Columns:
+//
+//	product_id        bigint
+//	product_public_id uuid
+//	slug              text
+//	title             text
+//	category_name     text
+//	brand_name        text         NULL for an unbranded product
+//	image_url         text         the primary image; NULL when the product has none
+//	rank              float8       relevance to Text; 0 without Text
+//	created_at        timestamptz
+func Matches(tenant platform.TenantID, f MatchFilter) runtime.Query {
+	var buf [4]catalogdb.ProductMatchesOption
+	opts := buf[:0]
+	if f.Text != "" {
+		opts = append(opts, catalogdb.MatchingText())
+	}
+	if f.Category != nil {
+		opts = append(opts, catalogdb.InCategories(CategorySubtree(tenant, *f.Category)))
+	}
+	if len(f.Brands) > 0 {
+		opts = append(opts, catalogdb.OfBrands(f.Brands))
+	}
+	if len(f.Attributes.list) > 0 {
+		opts = append(opts, catalogdb.WithAttributes(f.Attributes.query(tenant)))
+	}
+	return catalogdb.ProductMatchesQuery(f.Text, int64(tenant), opts...)
 }

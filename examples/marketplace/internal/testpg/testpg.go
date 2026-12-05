@@ -344,3 +344,15 @@ func (d *DB) SeedOne(tb testing.TB) seed.Tenant {
 	}
 	return ts[0]
 }
+
+// PublicID is the public id of the row of table whose internal id is id, read on the control plane:
+// what a test needs to name a seeded entity the way a client does.
+func (d *DB) PublicID(tb testing.TB, table string, id int64) platform.PublicID {
+	tb.Helper()
+	var public platform.PublicID
+	if err := d.Open(tb, platform.RoleOperator, false).QueryRow(
+		`SELECT public_id FROM `+table+` WHERE id = $1`, id).Scan(&public); err != nil {
+		tb.Fatalf("testpg: public id of %s %d: %v", table, id, err)
+	}
+	return public
+}
