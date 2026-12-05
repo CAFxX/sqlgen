@@ -21,10 +21,8 @@ func openLedger() (*sql.DB, *ledger.Service) {
 	_, err = db.Exec(ledger.SchemaDDL)
 	check(err)
 	s := ledger.NewService(db)
-	check(s.OpenAccounts(context.Background(), []ledger.NewAccount{
-		{OrgID: 1, ID: 10, BalanceCents: 1000},
-		{OrgID: 1, ID: 20, BalanceCents: 500},
-	}))
+	check(s.OpenAccount(context.Background(), 1, 10, 1000))
+	check(s.OpenAccount(context.Background(), 1, 20, 500))
 	return db, s
 }
 
@@ -101,8 +99,7 @@ func ExampleService_Sweep() {
 
 	// Sweep checks neither the receiver's room nor its status: the guard of Credit does. The
 	// debit that ran before it in the same transaction is rolled back.
-	full := ledger.NewAccount{OrgID: 1, ID: 30, BalanceCents: math.MaxInt64 - 100}
-	check(s.OpenAccounts(ctx, []ledger.NewAccount{full}))
+	check(s.OpenAccount(ctx, 1, 30, math.MaxInt64-100))
 	_, err = s.Sweep(ctx, 1, 20, 30, "overflow")
 	fmt.Println("receiver would overflow:", errors.Is(err, runtime.ErrAssertionFailed))
 	check(s.Freeze(ctx, 1, 10))

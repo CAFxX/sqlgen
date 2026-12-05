@@ -32,9 +32,9 @@ func NewService(db *sql.DB) *Service { return &Service{q: New(db)} }
 // Close releases the cached statements. The *sql.DB stays open.
 func (s *Service) Close() error { return s.q.Close() }
 
-// OpenAccounts creates the accounts, all of them or none.
-func (s *Service) OpenAccounts(ctx context.Context, accounts []NewAccount) error {
-	_, err := s.q.InsertAccounts(ctx, accounts)
+// OpenAccount creates an active account with an opening balance, which cannot be negative.
+func (s *Service) OpenAccount(ctx context.Context, orgID, id, balanceCents int64) error {
+	_, err := s.q.InsertAccount(ctx, orgID, id, balanceCents)
 	return err
 }
 

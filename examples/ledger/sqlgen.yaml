@@ -5,13 +5,12 @@ out: ledger_gen.go
 dialect: sqlite
 
 statements:
-  # A multi-row insert takes any number of rows. ASC sorts them by primary key before they are sent,
-  # so that concurrent writers take row locks in one order.
-  - name: InsertAccounts
+  # kind: exec returns the sql.Result. A parameter is written :name:type where it is first used.
+  - name: InsertAccount
     kind: exec
     sql: |
       INSERT INTO accounts (org_id, id, balance_cents)
-      VALUES :accounts:[]NewAccount(OrgID:int64 ASC, ID:int64 ASC, BalanceCents:int64)
+      VALUES (:org_id:int64, :id:int64, :balance_cents:int64)
 
   # kind: one returns a single row, or sql.ErrNoRows.
   - name: GetAccount

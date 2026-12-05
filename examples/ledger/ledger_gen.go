@@ -7,9 +7,6 @@ import (
 	"database/sql"
 	"github.com/CAFxX/sqlgen/runtime"
 	"github.com/CAFxX/sqlgen/runtime/rt"
-	"iter"
-	"slices"
-	"sync"
 	"sync/atomic"
 )
 
@@ -25,7 +22,7 @@ type Queries struct {
 	cache       *rt.StmtCache
 	txCache     *rt.TxStmtCache
 	usePrepared bool
-	fastSlots   *[2]atomic.Pointer[rt.ManagedStmt]
+	fastSlots   *[3]atomic.Pointer[rt.ManagedStmt]
 }
 
 // New creates a new Queries instance with a dedicated StmtCache configured by opts. The views made by
@@ -35,7 +32,7 @@ func New(db *sql.DB, opts ...runtime.CacheOption) *Queries {
 		db:          db,
 		cache:       rt.NewStmtCache(opts...),
 		usePrepared: true,
-		fastSlots:   new([2]atomic.Pointer[rt.ManagedStmt]),
+		fastSlots:   new([3]atomic.Pointer[rt.ManagedStmt]),
 	}
 }
 
@@ -145,44 +142,6 @@ func (pl *Pipeline) If(cond runtime.PipelineCond, fn func(*Pipeline)) *runtime.I
 
 func (pl *Pipeline) arm(h *rt.Pipeline) *Pipeline { return &Pipeline{p: h, q: pl.q} }
 
-type NewAccount struct {
-	OrgID        int64
-	ID           int64
-	BalanceCents int64
-}
-
-var newAccountChunkPool = sync.Pool{
-	New: func() any {
-		s := make([]NewAccount, 0, 256)
-		return &s
-	},
-}
-
-func compareNewAccount(a, b NewAccount) int {
-	if a.OrgID < b.OrgID {
-		return -1
-	}
-	if a.OrgID > b.OrgID {
-		return 1
-	}
-	if a.ID < b.ID {
-		return -1
-	}
-	if a.ID > b.ID {
-		return 1
-	}
-	return 0
-}
-
-func isNewAccountSorted(rows []NewAccount) bool {
-	for i := 1; i < len(rows); i++ {
-		if compareNewAccount(rows[i-1], rows[i]) > 0 {
-			return false
-		}
-	}
-	return true
-}
-
 // Account is a row of the statements that return it. A field the call did not fill holds its zero value:
 // a column left out of the call's SelectCols mask.
 type Account struct {
@@ -191,209 +150,84 @@ type Account struct {
 	Status       string
 }
 
-type paramsInsertAccounts struct {
-	Accounts []NewAccount
+type paramsInsertAccount struct {
+	OrgID        int64
+	ID           int64
+	BalanceCents int64
 }
 
-var descInsertAccounts = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
-	Name:     "InsertAccounts",
-	Package:  "ledger",
-	StmtVerb: rt.VerbInsert,
-	Segments: []string{"INSERT INTO accounts (org_id, id, balance_cents)\n", "", "", ""},
+var descInsertAccount = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:      "InsertAccount",
+	Package:   "ledger",
+	StmtVerb:  rt.VerbInsert,
+	StaticSQL: "INSERT INTO accounts (org_id, id, balance_cents)\nVALUES (?, ?, ?)",
+	Segments:  []string{"INSERT INTO accounts (org_id, id, balance_cents)\n", "", ", ", ", ", "", ""},
 	Slots: []rt.Slot{
-		{Kind: rt.SlotInsertTupleValuesOpen},
-		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"", ", ", ", ", ""}, NumFields: 3}},
-		{Kind: rt.SlotInsertTupleValuesClose},
+		{Kind: rt.SlotInsertValuesOpen},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotInsertValuesClose},
 	},
-	NumTuples: 1,
 })
 
-func expandInsertAccountsParams(dst *[]any, dialect rt.Dialect, p paramsInsertAccounts) error {
+func expandInsertAccountParams(dst *[]any, dialect rt.Dialect, p paramsInsertAccount) error {
 	_ = dialect
 	_ = p
-	if len(p.Accounts) == 0 {
-		return rt.EmptySliceError("ledger.InsertAccounts", "Accounts")
-	}
-	if isNewAccountSorted(p.Accounts) {
-		for i := range p.Accounts {
-			*dst = append(*dst, p.Accounts[i].OrgID)
-			*dst = append(*dst, p.Accounts[i].ID)
-			*dst = append(*dst, p.Accounts[i].BalanceCents)
-		}
-	} else {
-		idxBuf := rt.AcquireIndices(len(p.Accounts))
-		idx := *idxBuf
-		slices.SortFunc(idx, func(i, j int) int { return compareNewAccount(p.Accounts[i], p.Accounts[j]) })
-		for _, k := range idx {
-			*dst = append(*dst, p.Accounts[k].OrgID)
-			*dst = append(*dst, p.Accounts[k].ID)
-			*dst = append(*dst, p.Accounts[k].BalanceCents)
-		}
-		rt.ReleaseIndices(idxBuf)
-	}
+	*dst = append(*dst, p.OrgID)
+	*dst = append(*dst, p.ID)
+	*dst = append(*dst, p.BalanceCents)
 	return nil
 }
 
-func computeInsertAccountsKey(p paramsInsertAccounts) (rt.VariantKey, uint64, uint64, int) {
+func computeInsertAccountKey(p paramsInsertAccount) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
 	var orderSpec rt.Order
 	var hasSeek bool
 	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
-	approxArgs := 5
-	var d0 uint64
-	d0 = uint64(len(p.Accounts))
-	approxArgs += len(p.Accounts) * 3
-	vk := rt.MakeVariantKey(descInsertAccounts.StmtID, colMask, flagMask, orderKey, d0)
+	approxArgs := 7
+	vk := rt.MakeVariantKey(descInsertAccount.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
-func (q *Queries) InsertAccounts(ctx context.Context, accounts []NewAccount) (sql.Result, error) {
-	if len(accounts) == 0 {
-		return rt.BatchExecResult{}, nil
+func (q *Queries) InsertAccount(ctx context.Context, orgID int64, id int64, balanceCents int64) (sql.Result, error) {
+	p := paramsInsertAccount{
+		OrgID:        orgID,
+		ID:           id,
+		BalanceCents: balanceCents,
 	}
-	totalRows := len(accounts)
-	p := paramsInsertAccounts{
-		Accounts: accounts,
-	}
-	var sortedIdx *[]int
-	if !isNewAccountSorted(accounts) {
-		sortedIdx = rt.AcquireIndices(totalRows)
-		defer rt.ReleaseIndices(sortedIdx)
-		slices.SortFunc(*sortedIdx, func(i, j int) int { return compareNewAccount(accounts[i], accounts[j]) })
-	}
-	_, colMask, flagMask, _ := computeInsertAccountsKey(p)
-	shapeTag := rt.ComputeBatchShapeTag(colMask, flagMask)
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 3)
-	firstChunk := q.cache.PlanBatchChunk(descInsertAccounts.StmtID, colMask, flagMask, totalRows, maxRows, true)
-	txCache := q.txCache
-	var autoTx *sql.Tx
-	if txCache == nil && firstChunk < totalRows {
-		var err error
-		autoTx, err = q.db.BeginTx(ctx, nil)
-		if err != nil {
-			return nil, err
-		}
-		txCache = rt.NewTxStmtCache(autoTx)
-		defer func() { _ = txCache.Close() }()
-	}
-	defer rt.BeginParts(q.txCache, firstChunk < totalRows).End()
-	var batchRes rt.BatchExecResult
-	for offset := 0; offset < totalRows; {
-		chunkSize := firstChunk
-		if offset > 0 {
-			chunkSize = q.cache.PlanBatchChunk(descInsertAccounts.StmtID, colMask, flagMask, totalRows-offset, maxRows, false)
-		}
-		chunkRows := accounts[offset : offset+chunkSize]
-		chunkP := p
-		chunkP.Accounts = chunkRows
-		vk, _, _, approxArgs := computeInsertAccountsKey(chunkP)
-		argBuf := rt.AcquireArgsCap(approxArgs)
-		if sortedIdx == nil {
-			_ = expandInsertAccountsParams(argBuf, sqlDialect, chunkP)
-		} else {
-			idx := (*sortedIdx)[offset : offset+chunkSize]
-			for _, k := range idx {
-				*argBuf = append(*argBuf, accounts[k].OrgID)
-				*argBuf = append(*argBuf, accounts[k].ID)
-				*argBuf = append(*argBuf, accounts[k].BalanceCents)
-			}
-		}
-		var tupleLensBuf [1]int
-		tupleLensBuf[0] = len(chunkP.Accounts)
-		in := rt.RenderInput{
-			ColMask:   colMask,
-			FlagMask:  flagMask,
-			TupleLens: tupleLensBuf[:],
-		}
-		res, err := q.cache.Exec(ctx, q.db, txCache, q.usePrepared, vk, descInsertAccounts.StmtID, shapeTag, chunkSize, nil, sqlDialect, descInsertAccounts, &in, (*argBuf)...)
-		rt.ReleaseArgs(argBuf)
-		if err != nil {
-			if autoTx != nil {
-				_ = autoTx.Rollback()
-			}
-			return nil, err
-		}
-		rt.AddResult(&batchRes, res)
-		offset += chunkSize
-	}
-	if autoTx != nil {
-		if err := rt.CommitTx(ctx, autoTx); err != nil {
-			return nil, err
-		}
-	}
-	return batchRes, nil
-}
-
-func (pl *Pipeline) InsertAccounts(accounts []NewAccount) *runtime.ExecFuture {
-	if len(accounts) == 0 {
-		return (*runtime.ExecFuture)(pl.p.QueueExecNoop())
-	}
-	p := paramsInsertAccounts{
-		Accounts: accounts,
-	}
-	vk, colMask, flagMask, approxArgs := computeInsertAccountsKey(p)
+	vk, colMask, flagMask, approxArgs := computeInsertAccountKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)
-	expandErr := expandInsertAccountsParams(argBuf, sqlDialect, p)
-	if len(p.Accounts) > rt.MaxRowsPerStatement(sqlDialect, 0, 3) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "InsertAccounts", Package: "ledger", Items: len(p.Accounts), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 3), Pipeline: true}
-	}
-	var tupleLensBuf [1]int
-	tupleLensBuf[0] = len(p.Accounts)
+	defer rt.ReleaseArgs(argBuf)
+	_ = expandInsertAccountParams(argBuf, sqlDialect, p)
 	in := rt.RenderInput{
-		ColMask:   colMask,
-		FlagMask:  flagMask,
-		TupleLens: tupleLensBuf[:],
+		ColMask:  colMask,
+		FlagMask: flagMask,
 	}
-	fut := pl.p.QueueExec(descInsertAccounts.StmtID, descInsertAccounts, in, vk, nil, argBuf, expandErr)
-	return (*runtime.ExecFuture)(fut)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descInsertAccount.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[0], sqlDialect, descInsertAccount, &in, (*argBuf)...)
 }
 
-// InsertAccountsStream runs InsertAccounts over the accounts rows pulled from seq, in chunks, and sums the results.
-// seq provides the rows of the collection parameter.
-// An empty seq inserts nothing (a successful no-op).
-func (q *Queries) InsertAccountsStream(ctx context.Context, seq iter.Seq2[NewAccount, error]) (sql.Result, error) {
-	if seq == nil {
-		return nil, runtime.ErrNilArgument
+func (pl *Pipeline) InsertAccount(orgID int64, id int64, balanceCents int64) *runtime.ExecFuture {
+	p := paramsInsertAccount{
+		OrgID:        orgID,
+		ID:           id,
+		BalanceCents: balanceCents,
 	}
-	chunkCap := min(256, q.cache.MaxRowsPerBatch(sqlDialect, 0, 3))
-	bufPtr := newAccountChunkPool.Get().(*[]NewAccount)
-	chunk := (*bufPtr)[:0]
-	defer func() {
-		clear(chunk[:cap(chunk)])
-		*bufPtr = chunk[:0]
-		newAccountChunkPool.Put(bufPtr)
-	}()
-	var batchRes rt.BatchExecResult
-	defer rt.BeginParts(q.txCache, true).End()
-	flushChunk := func() error {
-		if len(chunk) == 0 {
-			return nil
-		}
-		res, err := q.InsertAccounts(ctx, chunk)
-		if err != nil {
-			return err
-		}
-		rt.AddResult(&batchRes, res)
-		chunk = chunk[:0]
-		return nil
+	vk, colMask, flagMask, approxArgs := computeInsertAccountKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	expandErr := expandInsertAccountParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
 	}
-	for item, err := range seq {
-		if err != nil {
-			return nil, err
-		}
-		chunk = append(chunk, item)
-		if len(chunk) >= chunkCap {
-			if err := flushChunk(); err != nil {
-				return nil, err
-			}
-		}
+	var slot *atomic.Pointer[rt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[0]
 	}
-	if err := flushChunk(); err != nil {
-		return nil, err
-	}
-	return batchRes, nil
+	fut := pl.p.QueueExec(descInsertAccount.StmtID, descInsertAccount, in, vk, slot, argBuf, expandErr)
+	return (*runtime.ExecFuture)(fut)
 }
 
 // GetAccountCols selects output columns of GetAccount: OR the GetAccountCol<X> constants together. The zero value
@@ -525,7 +359,7 @@ func (q *Queries) GetAccount(ctx context.Context, orgID int64, id int64, selectC
 		FlagMask: flagMask,
 	}
 	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descGetAccount.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[0]), sqlDialect, descGetAccount, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descGetAccount.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[1]), sqlDialect, descGetAccount, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -553,7 +387,7 @@ func (pl *Pipeline) GetAccount(orgID int64, id int64, selectCols ...GetAccountCo
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[0]
+		slot = &pl.q.fastSlots[1]
 	}
 	fut := rt.QueueRow(pl.p, descGetAccount.StmtID, descGetAccount, in, vk, rt.FastSlot(colMask, slot), argBuf, expandErr,
 		func(rs rt.RowScanner, dst *Account) error { return scanGetAccountRow(rs, dst, colMask) },
@@ -648,7 +482,7 @@ func (q *Queries) SetFrozen(ctx context.Context, orgID int64, id int64) (sql.Res
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descSetFrozen.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[1], sqlDialect, descSetFrozen, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descSetFrozen.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[2], sqlDialect, descSetFrozen, &in, (*argBuf)...)
 }
 
 func (pl *Pipeline) SetFrozen(orgID int64, id int64) *runtime.ExecFuture {
@@ -665,7 +499,7 @@ func (pl *Pipeline) SetFrozen(orgID int64, id int64) *runtime.ExecFuture {
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[1]
+		slot = &pl.q.fastSlots[2]
 	}
 	fut := pl.p.QueueExec(descSetFrozen.StmtID, descSetFrozen, in, vk, slot, argBuf, expandErr)
 	return (*runtime.ExecFuture)(fut)

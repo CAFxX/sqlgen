@@ -949,7 +949,7 @@ To validate ergonomics and documentation, the applications in `examples/` MUST b
 
 ### 11.2. The Examples
 The examples show the recommended way and nothing else; each has a README with its reading order. [examples/README.md](examples/README.md) indexes them.
-- `examples/ledger`: transactions. `PipelineTx` with conditions (`conds:`), `If` / `ElseIf` / `Else`, `Abort`, guarded writes with `AssertRows(1)`, a multi-row insert, `InTx` and retries.
+- `examples/ledger`: transactions. `PipelineTx` with conditions (`conds:`), `If` / `ElseIf` / `Else`, `Abort`, guarded writes with `AssertRows(1)`, `InTx` and retries.
 - `examples/directory`: one search statement with optional blocks, `sqlgen.Order`, `sqlgen.Seek` keyset pagination and a `SelectCols` mask.
 - `examples/marketplace`: independently owned modules composing queries and sharing transactions and round trips on PostgreSQL 18.
 
