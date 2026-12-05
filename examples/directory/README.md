@@ -6,7 +6,8 @@ The member list of a multi-tenant application, from one SQL statement. It teache
 - **Caller-chosen order** (`sqlgen.Order`): any of the listed columns, ascending or descending.
 - **Keyset pagination** (`sqlgen.Seek`): the next page starts after the last row of this one, so
   rows added ahead of it do not shift it. A cursor used with another order is an error.
-- **Column masks**: read only the columns you need; the others are left zero.
+- **Column masks**: read only the columns you need, besides the sort columns, which are always
+  read; the others are left zero. No mask reads every column.
 - **Refusing instead of guessing**: an empty list of statuses is an error, not "any status".
 
 ## Read it in this order

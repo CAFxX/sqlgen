@@ -24,7 +24,8 @@ Every submission carries a key, and the ledger decides each key once per organiz
   the balances and the accounts' status are by now. The error does not say how the first one
   went; its row in `transfers` does.
 - A transfer refused for lack of funds spends its key like one that moved money, and so does a
-  sweep that found nothing. To try again, submit under a new key.
+  sweep that found nothing (it writes to neither account, so it checks neither the receiver nor
+  whether one is frozen). To try again, submit under a new key.
 - A submission that fails (frozen or unknown account, a guard that refuses, a database error)
   rolls its claim back: the key is still free.
 - When nobody knows whether the `COMMIT` went through (`runtime.ErrCommitOutcomeUnknown`),
