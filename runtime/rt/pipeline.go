@@ -2520,8 +2520,9 @@ func neverRetried(err error) bool {
 
 // IsRetryableTxError classifies err, which a database call returned: whether it is a transient deadlock, lock
 // timeout, serialization failure or (before the commit) lost connection (go-sql-driver's ErrInvalidConn and pgx's
-// ErrConnClosed included). Transport drops during Commit are never retried. It reads message texts and treats every net.Error as the database connection's, so it must
-// not be given an application's error; InTx and PipelineTx apply it only to what their own calls returned.
+// ErrConnClosed included). Transport drops during Commit are never retried. It reads message texts and treats
+// every net.Error as the database connection's, so it must not be given an application's error; InTx and
+// PipelineTx apply it only to what their own calls returned.
 func IsRetryableTxError(err error, duringCommit bool) bool {
 	if err == nil || neverRetried(err) {
 		return false

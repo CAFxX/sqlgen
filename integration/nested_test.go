@@ -287,13 +287,69 @@ func (f nestedFixture) lost(ctx context.Context, t *testing.T, admin *sql.DB, d 
 	}
 }
 
-// statementTimeout runs a nested transaction of a PostgreSQL-family engine into statement_timeout while it waits
-// for a row lock. Its savepoint undoes that on PostgreSQL and YugabyteDB, and the transaction goes on (the lock
-// is given up before the COMMIT: YugabyteDB refuses one while the lock wait it timed out is still under way);
-// CockroachDB cannot return to the savepoint, so there the whole transaction is aborted at once.
-func (f nestedFixture) statementTimeout(ctx context.Context, t *testing.T, admin *sql.DB, d *runtime.DB, base int) {
+// retried has the server kill the connection under a transaction of the MySQL family between two of its
+// writes, at either level: the transaction is lost ahead of its COMMIT, so a retry policy runs it again, and the
+// transaction is applied exactly once. Every attempt writes rows of its own: what is found tells which attempts
+// were applied, and TiDB gives up the locks of a killed session only when their TTL (20s) runs out.
+func (f nestedFixture) retried(ctx context.Context, t *testing.T, admin *sql.DB, d *runtime.DB, base int) {
 	t.Helper()
-	locked := base + 9
+	for i, nested := range []bool{false, true} {
+		at := base + 10*i
+		attempts := 0
+		var lost error
+		script := func(tx *runtime.Tx) error {
+			row := at + 2*attempts
+			var session int64
+			if err := tx.SQL().QueryRowContext(ctx, "SELECT CONNECTION_ID()").Scan(&session); err != nil {
+				return err
+			}
+			if err := f.direct(ctx, tx, f.insert, row); err != nil {
+				return err
+			}
+			if attempts == 1 {
+				myKill(t, admin, session, false)
+				eventually(t, "the killed session is gone", func() bool {
+					var n int
+					err := admin.QueryRow("SELECT COUNT(*) FROM information_schema.processlist WHERE id = ?", session).Scan(&n)
+					return err == nil && n == 0
+				})
+			}
+			err := f.direct(ctx, tx, f.insert, row+1)
+			if attempts == 1 {
+				lost = err
+			}
+			return err
+		}
+		err := d.InTx(ctx, func(tx *runtime.Tx) error {
+			attempts++
+			if nested {
+				return tx.InTx(ctx, script)
+			}
+			return script(tx)
+		}, scopeRetry)
+		if got := f.ids(t, admin, at, at+9); err != nil || attempts != 2 || !slices.Equal(got, []int{at + 4, at + 5}) {
+			t.Errorf("nested %v, the statement behind the kill: %v; InTx: %v after %d attempts, rows %v", nested, lost, err, attempts, got)
+		}
+	}
+}
+
+// statementTimeout runs a nested transaction of a PostgreSQL-family engine into statement_timeout, once while its
+// statement runs and once while it waits for a row lock whose holder keeps it until the outermost InTx has
+// returned. The savepoint undoes either on PostgreSQL and YugabyteDB, and the transaction goes on; CockroachDB
+// cannot return to the savepoint, so there the whole transaction is aborted at once. YugabyteDB, which sqlgen
+// cannot tell from PostgreSQL, refuses nearly every COMMIT behind the timed out lock wait, that wait still being
+// under way: the outcome is then reported as unknown, and nothing is kept. Now and then the wait is over in time
+// and the COMMIT goes through. The table and the pool are its own: the lock wait is not one that canceled should
+// find, and YugabyteDB leaves the connection with it.
+func statementTimeout(t *testing.T, e engine, admin *sql.DB) {
+	t.Helper()
+	f := newNestedFixture(t, e, admin)
+	db, _ := crossOpen(t, e, false)
+	db.SetMaxOpenConns(1)
+	d := runtime.Open(db)
+	t.Cleanup(func() { _ = d.Close() })
+	ctx := ctxT(t)
+	const locked = 9
 	mustExec(t, admin, fmt.Sprintf("INSERT INTO %s (id, n) VALUES (%d, 0)", f.table, locked))
 	holder, err := admin.BeginTx(ctx, nil)
 	if err != nil {
@@ -303,39 +359,63 @@ func (f nestedFixture) statementTimeout(ctx context.Context, t *testing.T, admin
 	if _, err := holder.ExecContext(ctx, fmt.Sprintf("UPDATE %s SET n = n + 1 WHERE id = %d", f.table, locked)); err != nil {
 		t.Fatal(err)
 	}
-	gone := f.e.family == famCockroach
-	err = d.InTx(ctx, func(tx *runtime.Tx) error {
-		if err := f.run(ctx, tx, f.insert, base+1); err != nil {
-			return err
-		}
-		err := tx.InTx(ctx, func(in *runtime.Tx) error {
-			if _, err := in.SQL().ExecContext(ctx, "SET LOCAL statement_timeout = '300ms'"); err != nil {
+	gone := e.family == famCockroach
+	for i, c := range []struct {
+		what      string
+		desc      *rt.QueryDescriptor
+		arg       int
+		mayRefuse bool // the engine, the COMMIT behind it
+	}{
+		{"a statement that runs", f.sleep, 30, false},
+		{"a wait for a row lock", f.touch, locked, e.family == famYugabyte},
+	} {
+		at := 10*i + 10
+		err := d.InTx(ctx, func(tx *runtime.Tx) error {
+			// the timeout must find the statement under way, not still being looked up
+			if err := f.direct(ctx, tx, f.touch, at); err != nil {
 				return err
 			}
-			err := f.direct(ctx, in, f.touch, locked)
-			if next := f.direct(ctx, in, f.insert, base+2); !errors.Is(next, runtime.ErrTxRollbackOnly) || errors.Is(next, runtime.ErrTxAborted) != gone {
-				t.Errorf("a statement behind %v: %v", err, next)
+			if err := f.run(ctx, tx, f.insert, at+1); err != nil {
+				return err
 			}
-			return err
+			err := tx.InTx(ctx, func(in *runtime.Tx) error {
+				if _, err := in.SQL().ExecContext(ctx, "SET LOCAL statement_timeout = '500ms'"); err != nil {
+					return err
+				}
+				err := f.direct(ctx, in, c.desc, c.arg)
+				if next := f.direct(ctx, in, f.insert, at+2); !errors.Is(next, runtime.ErrTxRollbackOnly) || errors.Is(next, runtime.ErrTxAborted) != gone {
+					t.Errorf("%s: a statement behind %v: %v", c.what, err, next)
+				}
+				return err
+			})
+			var state interface{ SQLState() string }
+			if !errors.As(err, &state) || state.SQLState() != "57014" || errors.Is(err, runtime.ErrTxAborted) != gone || strings.Contains(err.Error(), "ROLLBACK TO") {
+				t.Errorf("%s: the timed out nested transaction: %v", c.what, err)
+			}
+			if err := f.run(ctx, tx, f.insert, at+3); errors.Is(err, runtime.ErrTxAborted) != gone || !gone && err != nil {
+				t.Errorf("%s: the transaction around it: %v", c.what, err)
+			}
+			return nil
 		})
+		want := []int{at + 1, at + 3}
 		var state interface{ SQLState() string }
-		if !errors.As(err, &state) || state.SQLState() != "57014" || errors.Is(err, runtime.ErrTxAborted) != gone || strings.Contains(err.Error(), "ROLLBACK TO") {
-			t.Errorf("the timed out nested transaction: %v", err)
+		switch {
+		case gone:
+			want = nil
+			if !errors.Is(err, runtime.ErrTxAborted) || errors.Is(err, runtime.ErrCommitOutcomeUnknown) {
+				t.Errorf("%s: InTx: %v", c.what, err)
+			}
+		case c.mayRefuse && err != nil:
+			want = nil
+			if !errors.Is(err, runtime.ErrCommitOutcomeUnknown) || !errors.As(err, &state) || state.SQLState() != "XX000" {
+				t.Errorf("%s: InTx: %v", c.what, err)
+			}
+		case err != nil:
+			t.Errorf("%s: InTx: %v", c.what, err)
 		}
-		if err := f.run(ctx, tx, f.insert, base+3); errors.Is(err, runtime.ErrTxAborted) != gone || !gone && err != nil {
-			t.Errorf("the transaction around it: %v", err)
+		if got := f.ids(t, admin, at, at+8); !slices.Equal(got, want) {
+			t.Errorf("%s: rows %v, want %v", c.what, got, want)
 		}
-		return holder.Rollback()
-	})
-	want := []int{base + 1, base + 3}
-	if gone {
-		want = nil
-	}
-	if errors.Is(err, runtime.ErrTxAborted) != gone || !gone && err != nil {
-		t.Errorf("InTx: %v", err)
-	}
-	if got := f.ids(t, admin, base, base+8); !slices.Equal(got, want) {
-		t.Errorf("rows %v, want %v", got, want)
 	}
 }
 
@@ -569,6 +649,12 @@ func TestRealEngineNestedTransactions(t *testing.T) {
 			defer waiting.Unlock()
 			f.canceled(t, admin, d, row, base)
 		}
+		if e.isPG() {
+			t.Run("statement timeout", func(t *testing.T) {
+				t.Parallel()
+				statementTimeout(t, e, admin)
+			})
+		}
 		for i, wire := range []bool{false, true} {
 			t.Run(fmt.Sprint("wire ", wire), func(t *testing.T) {
 				t.Parallel()
@@ -591,10 +677,12 @@ func TestRealEngineNestedTransactions(t *testing.T) {
 				f.handOut(ctx, t, admin, d, base+700)
 				f.goesOn(ctx, t, admin, d, base+800)
 				f.lost(ctx, t, admin, d, base+900)
+				if e.isMySQL() {
+					f.retried(ctx, t, admin, d, base+940)
+				}
 				if !wire {
 					if e.isPG() {
 						f.serialization(t, admin, d, base+600)
-						f.statementTimeout(ctx, t, admin, d, base+960)
 					}
 					canceled(t, d, 3, base+500)
 					return
