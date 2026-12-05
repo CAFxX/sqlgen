@@ -44,7 +44,7 @@ func run(t testing.TB, db *platform.DB, tenant platform.TenantID,
 	results := make([]search.Results, len(requests))
 	for i, s := range pending {
 		var err error
-		if results[i], err = s.Results(); err != nil {
+		if results[i], err = s.Get(); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -112,7 +112,8 @@ func checkHits(t *testing.T, w world, q query, sort search.Sort, got []search.Hi
 	}
 }
 
-func checkFacets(t *testing.T, w world, q query, res search.Results) {
+func checkFacets(t *testing.T, db *platform.DB, tenant platform.TenantID, w world, q query,
+	res search.Results) {
 	t.Helper()
 	all := w.matches(q, relax{})
 	if res.Total != int64(len(all)) || res.More {
@@ -124,6 +125,9 @@ func checkFacets(t *testing.T, w world, q query, res search.Results) {
 		if p.brand != "" {
 			brands[p.brand]++
 		}
+	}
+	for _, selected := range q.brands {
+		brands[selected] += 0 // a selected brand is listed, whatever it counts
 	}
 	gotBrands := map[string]int64{}
 	for i, b := range res.Brands {
@@ -155,11 +159,13 @@ func checkFacets(t *testing.T, w world, q query, res search.Results) {
 		t.Errorf("category facet %v, want %v", gotCategories, categories)
 	}
 
+	// The price bands are made of the cheapest offers: they lie apart, each starts and ends at one,
+	// and every product's falls in one. What a band counts is checked by applying it.
 	var cheapest []int64
 	for p := range w.matches(q, relax{price: true}) {
 		cheapest = append(cheapest, p.offers[0].price)
 	}
-	counted, last := 0, int64(-1)
+	covered, last := 0, int64(-1)
 	for _, b := range res.Prices {
 		var in []int64
 		for _, c := range cheapest {
@@ -167,16 +173,16 @@ func checkFacets(t *testing.T, w world, q query, res search.Results) {
 				in = append(in, c)
 			}
 		}
-		if b.MinMinor <= last || len(in) == 0 || b.Products != int64(len(in)) ||
-			slices.Min(in) != b.MinMinor || slices.Max(in) != b.MaxMinor {
-			t.Errorf("price band %+v holds %d of the cheapest offers (bands %+v)", b, len(in),
-				res.Prices)
+		if b.MinMinor <= last || len(in) == 0 || slices.Min(in) != b.MinMinor ||
+			slices.Max(in) != b.MaxMinor {
+			t.Errorf("price band %+v of the cheapest offers %v (bands %+v)", b, in, res.Prices)
 		}
-		counted, last = counted+len(in), b.MaxMinor
+		covered, last = covered+len(in), b.MaxMinor
 	}
-	if counted != len(cheapest) || len(res.Prices) > 5 {
-		t.Errorf("%d price bands hold %d of %d products", len(res.Prices), counted, len(cheapest))
+	if covered != len(cheapest) || len(res.Prices) > 5 {
+		t.Errorf("%d price bands cover %d of %d products", len(res.Prices), covered, len(cheapest))
 	}
+	checkBands(t, db, tenant, q.params(t), res.Prices)
 	checkAttributeFacet(t, w, q, res)
 }
 
@@ -274,7 +280,7 @@ func TestSearchAgreesWithTheOracle(t *testing.T) {
 	check := func(t *testing.T, q query, p search.Params) {
 		first, hits := walk(t, db, tn.ID, p)
 		checkHits(t, w, q, cmp.Or(p.Sort, search.Newest), hits)
-		checkFacets(t, w, q, first)
+		checkFacets(t, db, tn.ID, w, q, first)
 	}
 	t.Run("everything", func(t *testing.T) {
 		t.Parallel()
@@ -400,7 +406,7 @@ func TestSearchesOfCollidingShapesDoNotShareStatements(t *testing.T) {
 				got := run(t, db, tn.ID, requests[i], requests[j])
 				for k, q := range []query{pair[i], pair[j]} {
 					m := w.matches(q, relax{})
-					checkFacets(t, w, q, got[k])
+					checkFacets(t, db, tn.ID, w, q, got[k])
 					first := ordered(m, search.PriceLowToHigh)
 					checkHits(t, w, q, search.PriceLowToHigh,
 						pageOr(t, db, tn.ID, q, got[k], len(first)))

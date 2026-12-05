@@ -103,6 +103,11 @@ func (s *server) endpoint(
 		case errors.Is(err, app.ErrNotFound):
 			reply(w, http.StatusNotFound, failure{err.Error()})
 		case ctx.Err() != nil:
+			// A request out of time is the server's to look into; one its client gave up is not.
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				s.Log.WarnContext(ctx, "request timed out", "path", r.URL.Path,
+					"timeout", s.Timeout, "error", err)
+			}
 			reply(w, http.StatusServiceUnavailable, failure{"the request took too long"})
 		default:
 			s.Log.ErrorContext(ctx, "request failed", "path", r.URL.Path, "error", err)

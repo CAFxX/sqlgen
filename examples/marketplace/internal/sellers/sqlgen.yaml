@@ -195,28 +195,38 @@ statements:
       ORDER BY o.price_minor, o.listing_id
       LIMIT :limit:int64
 
-  # The price facet: the cheapest live offer of each product of the scope (a query of product ids
-  # that are on sale),
-  # in at most :bands bands of equal width between the lowest and the highest of those prices.
+  # The price facet over the products of the scope (a query of product ids that are on sale), with
+  # their live offers among :offers: at most :bands bands, of equal width between the lowest and the
+  # highest of the products' cheapest prices, each narrowed to the cheapest prices in it. A band
+  # counts the products with any offer in it, as filtering by its prices finds them, so a product
+  # may count in several.
   - name: PriceFacet
     kind: many
     result_type: PriceBand
     sql: |
-      WITH cheapest AS (
-        SELECT v.product_id, MIN(o.price_minor) AS price_minor
+      WITH offered AS (
+        SELECT v.product_id, o.price_minor
         FROM (:offers:sqlgen.Query) AS o
         JOIN (:variants:sqlgen.Query) AS v ON v.variant_id = o.variant_id
         WHERE v.product_id IN (SELECT s.product_id FROM (:scope:sqlgen.Query) AS s)
-        GROUP BY v.product_id
-      ), bounds AS (
-        SELECT MIN(price_minor) AS lo, MAX(price_minor) AS hi FROM cheapest
+      ), cheapest AS (
+        SELECT MIN(price_minor) AS price_minor FROM offered GROUP BY product_id
+      ), ranged AS (
+        -- the bounds as windows: joined as an aggregate of their own, they are computed once per
+        -- product when the planner believes there is one
+        SELECT price_minor, MIN(price_minor) OVER () AS lo, MAX(price_minor) OVER () AS hi
+        FROM cheapest
+      ), band AS MATERIALIZED (
+        SELECT MIN(price_minor) AS lo, MAX(price_minor) AS hi
+        FROM ranged
+        GROUP BY width_bucket(price_minor, lo, hi + 1, :bands:int32)
       )
-      SELECT MIN(c.price_minor)::bigint AS min_minor:int64,
-             MAX(c.price_minor)::bigint AS max_minor:int64, count(*) AS products:int64
-      FROM cheapest c
-      CROSS JOIN bounds b
-      GROUP BY width_bucket(c.price_minor, b.lo, b.hi + 1, :bands:int32)
-      ORDER BY 1
+      SELECT band.lo::bigint AS min_minor:int64, band.hi::bigint AS max_minor:int64,
+             count(DISTINCT o.product_id) AS products:int64
+      FROM band
+      JOIN offered o ON o.price_minor BETWEEN band.lo AND band.hi
+      GROUP BY band.lo, band.hi
+      ORDER BY band.lo
 
   # ---- Public query contract (see contract.go) ----
 

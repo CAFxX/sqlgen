@@ -44,8 +44,10 @@ type Results struct {
 	// The facets. Each counts the products that satisfy every filter but its own, so that the
 	// alternatives to a filter stay visible.
 	Categories []catalog.CategoryCount // the subcategories of the searched category
-	Brands     []catalog.BrandCount
-	Prices     []sellers.PriceBand // over each product's cheapest offer
+	Brands     []catalog.BrandCount    // the largest, and the selected ones
+	// Prices are bands of the products' cheapest offers; each counts the products with any offer
+	// in it, which is what the search finds with the band as its price range.
+	Prices []sellers.PriceBand
 	// the filtered attributes first, in the order they were given
 	Attributes []catalog.AttributeFacetRow
 }
@@ -59,7 +61,7 @@ type Ops struct {
 // In returns the search operations on p for the tenant.
 func In(p *runtime.Pipeline, tenant platform.TenantID) Ops { return Ops{p, tenant} }
 
-// Pending is a search queued on a pipeline; Results reads it once the pipeline ran.
+// Pending is a search queued on a pipeline; Get reads it once the pipeline ran.
 type Pending struct {
 	request    Request
 	hits       *runtime.SliceFuture[searchdb.Hit]
@@ -73,6 +75,7 @@ type Pending struct {
 
 // Search queues one results page: the hits, their colors, the count and the facets.
 func (o Ops) Search(r Request) *Pending {
+	r = r.withDefaults()
 	cat, sel := catalog.In(o.p, o.tenant), sellers.In(o.p, o.tenant)
 	q := searchdb.WrapPipeline(o.p)
 	variants := catalog.VariantProducts(o.tenant)
@@ -95,9 +98,9 @@ func (o Ops) Search(r Request) *Pending {
 		request:    r,
 		hits:       q.Hits(page),
 		swatches:   cat.Swatches(searchdb.HitsQuery(page)),
-		total:      q.CountProducts(all, MaxCount+1),
+		total:      q.CountProducts(all, r.countTo+1),
 		categories: cat.CategoryFacet(r.match.Category, all),
-		brands:     cat.BrandFacet(sold(anyBrand), maxBrandCounts),
+		brands:     cat.BrandFacet(sold(anyBrand), maxBrandCounts, r.match.Brands...),
 		prices:     sel.PriceFacet(catalog.Matches(o.tenant, r.match), priceBands),
 	}
 	filtered := r.match.Attributes.Keys()
@@ -110,23 +113,23 @@ func (o Ops) Search(r Request) *Pending {
 	return s
 }
 
-// Results returns the page, once the pipeline it was queued on has run.
-func (s *Pending) Results() (Results, error) {
+// Get returns the page, once the pipeline it was queued on has run.
+func (s *Pending) Get() (Results, error) {
 	var res Results
 	var err error
-	hits := get(&err, s.hits)
-	swatches := get(&err, s.swatches)
-	res.Total = get(&err, s.total)
-	res.Categories = get(&err, s.categories)
-	res.Brands = get(&err, s.brands)
-	res.Prices = get(&err, s.prices)
+	hits := platform.Get(&err, s.hits)
+	swatches := platform.Get(&err, s.swatches)
+	res.Total = platform.Get(&err, s.total)
+	res.Categories = platform.Get(&err, s.categories)
+	res.Brands = platform.Get(&err, s.brands)
+	res.Prices = platform.Get(&err, s.prices)
 	for _, f := range s.attributes {
-		res.Attributes = append(res.Attributes, get(&err, f)...)
+		res.Attributes = append(res.Attributes, platform.Get(&err, f)...)
 	}
 	if err != nil {
 		return Results{}, err
 	}
-	res.Total, res.More = capped(res.Total)
+	res.Total, res.More = capped(res.Total, s.request.countTo)
 	if len(hits) > s.request.limit {
 		hits = hits[:s.request.limit]
 		res.Next = cursorAfter(hits[len(hits)-1], s.request.sort)
@@ -142,15 +145,7 @@ func (s *Pending) Results() (Results, error) {
 	return res, nil
 }
 
-// capped turns a count taken up to MaxCount+1 into what a page says about it.
-func capped(count int64) (total int64, more bool) {
-	return min(count, MaxCount), count > MaxCount
-}
-
-// get reads a future, unless an earlier read already failed; the first error is kept in err.
-func get[T any](err *error, f interface{ Get() (T, error) }) (v T) {
-	if *err == nil {
-		v, *err = f.Get()
-	}
-	return v
+// capped turns a count taken up to bound+1 into what a page says about it.
+func capped(count, bound int64) (total int64, more bool) {
+	return min(count, bound), count > bound
 }

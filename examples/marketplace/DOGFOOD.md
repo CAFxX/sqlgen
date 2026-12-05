@@ -168,6 +168,16 @@ another when it is present. `{?Name: ...}` only adds. Workaround (`ChildCategori
 index on `parent_id` serves (harmless on a tree of 33 categories) and which has to be read twice to be believed.
 Proposed: `{?Name: ... | otherwise ...}`.
 
+### 13. On a pool of one connection a one-round-trip read takes three turns (low, documented)
+
+With `db.SetMaxOpenConns(1)` a warm product, category or front page takes 3 turns instead of 1 (a cold product page 4
+instead of 2), counted with `testpg.Turns` on `pgxwire`. Cause: `flushWireConn` (`runtime/rt/pipeline.go`) never
+borrows the only connection of a pool for a batch (`MaxOpenConnections == 1`), so `PipelineTx` begins an ordinary
+transaction and sends the operations inside it: `BEGIN`, the batch, `COMMIT`. DOCS 3.4 lists it. Nothing tells the
+application: the flush still counts as a wire pipeline, so `runtime.WireRequired` accepts it and `CacheStats` looks
+healthy. Workaround: a pool of two connections or more. Proposed: send `BEGIN`, the batch and `COMMIT` in one turn on
+that connection too, or else count such flushes apart, so that a service can notice.
+
 ## Composition ergonomics
 
 The owner's requirement: cross-module pipeline and transaction composition should be clean, functional and efficient.

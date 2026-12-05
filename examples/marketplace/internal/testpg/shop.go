@@ -1,0 +1,89 @@
+package testpg
+
+import (
+	"database/sql"
+	"fmt"
+	"sync/atomic"
+	"testing"
+
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
+)
+
+// Shop is a marketplace of a test's own, built row by row with plain SQL on the control plane: for
+// the cases the generated data does not have, and for states no use case can produce.
+type Shop struct {
+	Tenant   platform.TenantID
+	Category int64 // its one root category
+	Seller   int64 // its one active seller
+
+	op   *sql.DB
+	rows atomic.Int64 // names what is inserted
+}
+
+// NewShop provisions an empty marketplace with a category and a seller.
+func (d *DB) NewShop(tb testing.TB) *Shop {
+	tb.Helper()
+	s := &Shop{Tenant: d.NewTenant(tb), op: d.Open(tb, platform.RoleOperator, false)}
+	s.Category = s.ID(tb, `INSERT INTO catalog.categories (tenant_id, slug, name)
+		VALUES ($1, 'all', 'All') RETURNING id`, s.Tenant)
+	party := s.ID(tb, `INSERT INTO tenants.parties (tenant_id, kind, display_name)
+		VALUES ($1, 'organization', 'Seller') RETURNING id`, s.Tenant)
+	s.Seller = s.ID(tb, `INSERT INTO sellers.sellers (tenant_id, party_id, slug, status)
+		VALUES ($1, $2, 'seller', 'active') RETURNING id`, s.Tenant, party)
+	return s
+}
+
+// ID runs a statement that returns one id.
+func (s *Shop) ID(tb testing.TB, query string, args ...any) (id int64) {
+	tb.Helper()
+	if err := s.op.QueryRow(query, args...).Scan(&id); err != nil {
+		tb.Fatalf("testpg: %s: %v", query, err)
+	}
+	return id
+}
+
+// Exec runs a statement.
+func (s *Shop) Exec(tb testing.TB, query string, args ...any) {
+	tb.Helper()
+	if _, err := s.op.Exec(query, args...); err != nil {
+		tb.Fatalf("testpg: %s: %v", query, err)
+	}
+}
+
+// Brand returns the id of the brand with the slug, which is also its name.
+func (s *Shop) Brand(tb testing.TB, slug string) int64 {
+	tb.Helper()
+	return s.ID(tb, `INSERT INTO catalog.brands (tenant_id, slug, name) VALUES ($1, $2, $2)
+		ON CONFLICT (tenant_id, slug) DO UPDATE SET name = EXCLUDED.name RETURNING id`,
+		s.Tenant, slug)
+}
+
+// Product adds an active product, offered at each of the prices (a variant each).
+func (s *Shop) Product(tb testing.TB, title string, prices ...int64) int64 {
+	tb.Helper()
+	id := s.ID(tb, `INSERT INTO catalog.products (tenant_id, slug, title, category_id, status)
+		VALUES ($1, $2, $3, $4, 'active') RETURNING id`,
+		s.Tenant, fmt.Sprint("p", s.rows.Add(1)), title, s.Category)
+	for _, price := range prices {
+		n := fmt.Sprint(s.rows.Add(1))
+		variant := s.ID(tb, `INSERT INTO catalog.variants (tenant_id, product_id, sku, size)
+			VALUES ($1, $2, 'SKU' || $3, $3) RETURNING id`, s.Tenant, id, n)
+		s.Exec(tb, `INSERT INTO sellers.listings (tenant_id, seller_id, variant_id, seller_sku,
+				condition, price_minor, state, published_at)
+			VALUES ($1, $2, $3, 'SKU' || $4, 'new', $5, 'published', now())`,
+			s.Tenant, s.Seller, variant, n, price)
+	}
+	return id
+}
+
+// Relate adds a relation from one product to another; a part of a bundle needs a quantity.
+func (s *Shop) Relate(tb testing.TB, from int64, relation string, to int64, quantity ...int64) {
+	tb.Helper()
+	var q *int64
+	if len(quantity) > 0 {
+		q = &quantity[0]
+	}
+	s.Exec(tb, `INSERT INTO catalog.product_relations (tenant_id, from_product_id,
+			to_product_id, relation, quantity) VALUES ($1, $2, $3, $4, $5)`,
+		s.Tenant, from, to, relation, q)
+}

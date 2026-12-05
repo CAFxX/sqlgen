@@ -475,7 +475,7 @@ func TestRelationGraph(t *testing.T) {
 
 	var related *runtime.SliceFuture[catalog.Related]
 	var near, far *runtime.SliceFuture[catalog.Reachable]
-	var bom *runtime.SliceFuture[catalog.BundleComponent]
+	var bom catalog.Contents
 	read(t, app, tn.ID, func(c catalog.Ops) {
 		related = c.Related(runtime.Val(id(laptops[1])), catalog.AccessoryTo,
 			catalog.CompatibleWith, catalog.ReplacementFor, catalog.SubstituteFor)
@@ -523,8 +523,8 @@ func TestRelationGraph(t *testing.T) {
 	want[monitors[0]]++
 	want[monitors[1%len(monitors)]] += 2
 	got2 := map[string]int64{}
-	for _, c := range ok(t, bom.Get) {
-		got2[c.Slug] = c.Quantity
+	for _, c := range ok(t, bom.Get).Components {
+		got2[*c.Slug] = c.Quantity
 	}
 	if fmt.Sprint(got2) != fmt.Sprint(want) {
 		t.Errorf("bundle components = %v, want %v", got2, want)

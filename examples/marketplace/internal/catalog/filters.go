@@ -18,13 +18,26 @@ import (
 const (
 	MaxAttributeFilters = 6
 	MaxFilterOptions    = 10
-	maxOptionValue      = 64 // bytes
+)
+
+// Bounds of what the catalog stores and a client sends back, as a filter or inside a page cursor.
+// The database's constraints hold the same ones (migrations/002_read_side.sql), so that nothing a
+// page or a facet shows is refused when asked about; a test pins the two together.
+const (
+	MaxTitleLength = 200 // characters
+	maxOptionValue = 64  // bytes, of an option's value and of free text
 )
 
 // ErrBadFilter is the error of every attribute filter the constructors refuse.
 var ErrBadFilter = errors.New("bad attribute filter")
 
-var attributeKey = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+var (
+	attributeKey = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+	brandSlug    = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+)
+
+// IsBrandSlug reports whether s can name a brand.
+func IsBrandSlug(s string) bool { return brandSlug.MatchString(s) }
 
 // AttributeFilter requires something of one attribute of a product. HasOption, HasFlag and InRange
 // make the only valid ones.

@@ -24,7 +24,7 @@ func TestCursorRoundTrips(t *testing.T) {
 	r := rand.New(rand.NewPCG(3, 4))
 	alphabet := []rune("aZ0 \"\\<>&\t\n\x01é€𝄞")
 	for range 500 {
-		title := make([]rune, r.IntN(maxTitleLength+1))
+		title := make([]rune, r.IntN(catalog.MaxTitleLength+1))
 		for i := range title {
 			title[i] = alphabet[r.IntN(len(alphabet))]
 		}
@@ -67,7 +67,17 @@ func TestForgedCursorsAreRefused(t *testing.T) {
 	if _, ok := parseCursor(encode(`{"s":"newest",`+id+`}`), Newest); !ok {
 		t.Fatal("the baseline of the forgeries is refused")
 	}
-	long := strings.Repeat("x", maxTitleLength+1)
+	long := strings.Repeat("x", catalog.MaxTitleLength+1)
+	// spaced is a well-formed cursor of n bytes before encoding
+	spaced := func(n int) string {
+		body := `{"s":"newest",` + id
+		return encode(body + strings.Repeat(" ", n-len(body)-1) + "}")
+	}
+	if token := spaced(maxCursorLength / 4 * 3); len(token) != maxCursorLength {
+		t.Fatalf("a token of %d bytes", len(token))
+	} else if _, ok := parseCursor(token, Newest); !ok {
+		t.Fatal("a cursor of the largest length is refused")
+	}
 	for name, token := range map[string]string{
 		"not base64":      "!!!",
 		"padded":          base64.URLEncoding.EncodeToString([]byte(`{"s":"newest",` + id + `} `)),
@@ -84,7 +94,7 @@ func TestForgedCursorsAreRefused(t *testing.T) {
 		"after the era":   encode(`{"s":"newest","c":9223372036854775807,` + id + `}`),
 		"a huge rank":     encode(`{"s":"newest","r":1e999,` + id + `}`),
 		"a price as text": encode(`{"s":"newest","p":"1",` + id + `}`),
-		"too long":        strings.Repeat("A", maxCursorLength+1),
+		"too long":        spaced(maxCursorLength/4*3 + 1),
 	} {
 		if _, ok := parseCursor(token, Newest); ok {
 			t.Errorf("%s: accepted", name)
@@ -132,7 +142,8 @@ func TestNewRequest(t *testing.T) {
 			MaxPageSize, strings.Repeat("é", MaxTextLength)},
 	} {
 		r, err := NewRequest(tc.p)
-		if err != nil || r.sort != tc.sort || r.limit != tc.limit || r.match.Text != tc.text {
+		if err != nil || r.sort != tc.sort || r.limit != tc.limit || r.match.Text != tc.text ||
+			r.countTo != MaxCount {
 			t.Errorf("%+v: %+v, %v", tc.p, r, err)
 		}
 	}
@@ -155,7 +166,7 @@ func TestCountIsCapped(t *testing.T) {
 		total int64
 		more  bool
 	}{0: {0, false}, MaxCount: {MaxCount, false}, MaxCount + 1: {MaxCount, true}} {
-		if total, more := capped(count); total != want.total || more != want.more {
+		if total, more := capped(count, MaxCount); total != want.total || more != want.more {
 			t.Errorf("capped(%d) = %d, %v", count, total, more)
 		}
 	}

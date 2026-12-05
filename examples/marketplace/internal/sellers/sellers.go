@@ -177,8 +177,9 @@ func (o Ops) ProductOffers(product runtime.Arg[int64],
 		catalog.SellableVariants(o.tenant), tenants.PartyDirectory(o.tenant), product, int64(limit))
 }
 
-// PriceFacet spreads the cheapest live offer of each product of the scope (a query of product ids,
-// column product_id) over at most bands price bands.
+// PriceFacet spreads the products of the scope (a query of product ids, column product_id) over at
+// most bands price bands by their cheapest live offer; a band counts the products with any live
+// offer in it.
 func (o Ops) PriceFacet(scope runtime.Query, bands int) *runtime.SliceFuture[PriceBand] {
 	return o.pl.PriceFacet(PublishedOffers(o.tenant, PriceRange{}),
 		catalog.VariantProducts(o.tenant), scope, int32(bands))

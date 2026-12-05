@@ -10,19 +10,16 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"reflect"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/app"
-	"github.com/CAFxX/sqlgen/examples/marketplace/internal/catalog"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/httpapi"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/seed"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/testpg"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 func TestMain(m *testing.M) { os.Exit(testpg.Run(m)) }
@@ -60,6 +57,9 @@ func get(t *testing.T, h http.Handler, host, path string) (int, map[string]any) 
 	}
 	if got := w.Header().Get("Content-Type"); got != "application/json" {
 		t.Errorf("%s: content type %q", path, got)
+	}
+	if got := w.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Errorf("%s: content type options %q", path, got)
 	}
 	return w.Code, body
 }
@@ -162,76 +162,6 @@ func TestSearchThenProductPage(t *testing.T) {
 	}
 }
 
-// A bundle lists its components and a book its text attribute: the parts of a product page that
-// most products leave empty.
-func TestProductPagesOfEveryKind(t *testing.T) {
-	t.Parallel()
-	f := serve(t)
-	tn := f.tenants[0]
-	for category, check := range map[string]func(page map[string]any) bool{
-		"bundles": func(page map[string]any) bool {
-			parts := items(page["components"])
-			return len(parts) > 0 && parts[0]["quantity"].(float64) >= 1
-		},
-		"fiction": func(page map[string]any) bool {
-			for _, a := range items(page["attributes"]) {
-				if a["key"] == "author" {
-					return a["value"] != ""
-				}
-			}
-			return false
-		},
-	} {
-		id := f.d.PublicID(t, "catalog.products", tn.Products[tn.ByCategory[category][1]])
-		code, page := get(t, f.handler, tn.Slug+".test", "/v1/products/"+id.String())
-		if code != http.StatusOK || !check(page) || onlyPublicIDs(t, category, page) == 0 {
-			t.Errorf("%s: %d %v", category, code, page)
-		}
-	}
-}
-
-// A bundle goes on listing what is in it after a content stops being sold on its own, but names
-// and links only the contents that have a page.
-func TestBundleContentsNoLongerSold(t *testing.T) {
-	t.Parallel()
-	d := testpg.Get(t)
-	tn := d.SeedOne(t)
-	db := d.Platform(t, platform.RoleApp)
-	h := httpapi.New(httpapi.Config{App: app.New(db), Timeout: 30 * time.Second,
-		Tenant: httpapi.Hosts(map[string]platform.TenantID{"shop.test": tn.ID})})
-	bundle := d.PublicID(t, "catalog.products", tn.Products[tn.ByCategory["bundles"][0]])
-	retired := tn.ByCategory["laptops"][0] // in the first bundle
-	contents := func() (all []map[string]any) {
-		code, page := get(t, h, "shop.test", "/v1/products/"+bundle.String())
-		if code != http.StatusOK {
-			t.Fatalf("%d %v", code, page)
-		}
-		return items(page["components"])
-	}
-	before := contents()
-	if err := db.Write(context.Background(), tn.ID, func(p *runtime.Pipeline) error {
-		catalog.In(p, tn.ID).Retire(tn.Products[retired]).AssertRows(1)
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	after, unnamed := contents(), 0
-	for i, c := range after {
-		if c["id"] == nil && c["slug"] == nil {
-			unnamed++
-			if before[i]["slug"] != retired || c["title"] != before[i]["title"] ||
-				c["quantity"] != before[i]["quantity"] {
-				t.Errorf("%v became %v", before[i], c)
-			}
-		} else if !reflect.DeepEqual(c, before[i]) {
-			t.Errorf("%v became %v", before[i], c)
-		}
-	}
-	if len(after) != len(before) || unnamed != 1 {
-		t.Errorf("contents %v became %v", before, after)
-	}
-}
-
 // What a client gets wrong is refused with 400, what the marketplace does not have with 404, and
 // another marketplace's ids are not had.
 func TestRefusals(t *testing.T) {
@@ -245,16 +175,19 @@ func TestRefusals(t *testing.T) {
 	nobody := "01900000-0000-7000-8000-000000000000"
 	long := strings.Repeat("a", 101)
 	for path, want := range map[string]int{
-		"/v1/search":                                                 200,
-		"/v1/search?q=ultra&sort=relevance":                          200,
-		"/v1/search?flag.wireless=true&brand=a&brand=b":              200,
-		"/v1/search?range.screen_in=13..15.6":                        200,
-		"/v1/search?color=red":                                       400,
-		"/v1/search?q=a&q=b":                                         400,
-		"/v1/search?q=%zz":                                           400,
-		"/v1/search?q=%00":                                           400,
-		"/v1/search?q=" + long:                                       400,
-		"/v1/search?q=" + strings.Repeat("a", 9000):                  400,
+		"/v1/search":                                    200,
+		"/v1/search?q=ultra&sort=relevance":             200,
+		"/v1/search?flag.wireless=true&brand=a&brand=b": 200,
+		"/v1/search?range.screen_in=13..15.6":           200,
+		"/v1/search?color=red":                          400,
+		"/v1/search?q=a&q=b":                            400,
+		"/v1/search?q=%zz":                              400,
+		"/v1/search?q=%00":                              400,
+		"/v1/search?q=" + long:                          400,
+		"/v1/search?q=" + strings.Repeat("a", 9000):     400,
+		// empty parameters mean nothing, so that only the length of these queries differs
+		"/v1/search?" + strings.Repeat("&", 8<<10):                   200,
+		"/v1/search?" + strings.Repeat("&", 8<<10+1):                 400,
 		"/v1/search?category=7":                                      400,
 		"/v1/search?brand=Not%20A%20Slug":                            400,
 		"/v1/search?brand=a&brand=b&brand=c&brand=d&brand=e&brand=f": 400,
@@ -361,16 +294,30 @@ func (s *syncBuffer) Write(p []byte) (int, error) {
 	return s.b.Write(p)
 }
 
-// A request that runs out of time is 503; a failure of the server is 500, logged, and tells the
-// client nothing.
+// A request that runs out of time is 503 and logged, one the client abandons is not logged; a
+// failure of the server is 500, logged, and tells the client nothing.
 func TestFailures(t *testing.T) {
 	t.Parallel()
 	f := serve(t)
 	host := f.tenants[0].Slug + ".test"
-	slow := f.config
-	slow.Timeout = time.Nanosecond
+	slow, late := f.config, new(syncBuffer)
+	slow.Timeout, slow.Log = time.Nanosecond, slog.New(slog.NewTextHandler(late, nil))
 	if code, body := get(t, httpapi.New(slow), host, "/v1/search"); code != 503 {
 		t.Errorf("out of time: %d %v", code, body)
+	}
+	if got := late.b.String(); !strings.Contains(got, "level=WARN") ||
+		!strings.Contains(got, "timed out") || !strings.Contains(got, "path=/v1/search") {
+		t.Errorf("the timeout is not logged: %q", got)
+	}
+	patient, quiet := f.config, new(syncBuffer)
+	patient.Log = slog.New(slog.NewTextHandler(quiet, nil))
+	gone, leave := context.WithCancel(context.Background())
+	leave()
+	w := httptest.NewRecorder()
+	httpapi.New(patient).ServeHTTP(w, httptest.NewRequestWithContext(gone, http.MethodGet,
+		"http://"+host+"/v1/search", nil))
+	if w.Code != 503 || quiet.b.Len() != 0 {
+		t.Errorf("abandoned: %d, logged %q", w.Code, quiet.b.String())
 	}
 
 	closed := f.d.Open(t, platform.RoleApp, true)

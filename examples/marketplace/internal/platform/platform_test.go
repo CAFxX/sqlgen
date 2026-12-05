@@ -3,6 +3,7 @@ package platform_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"os"
 	"testing"
 
@@ -104,5 +105,28 @@ func TestInTxRetriesTheScopeAsAWhole(t *testing.T) {
 	if err := pool.QueryRowContext(ctx, "SELECT current_setting('app.tenant_id', true)").Scan(
 		&raw); err != nil || raw.String != "" {
 		t.Fatalf("tenant context leaked to the pool: %q, %v", raw.String, err)
+	}
+}
+
+// result is a future that has its outcome already and counts its readers.
+type result struct {
+	value int
+	err   error
+	read  int
+}
+
+func (r *result) Get() (int, error) { r.read++; return r.value, r.err }
+
+// A use case reads its results one after another and checks once: the first failure is the one
+// kept, and nothing is read after it.
+func TestGetKeepsTheFirstError(t *testing.T) {
+	t.Parallel()
+	first := errors.New("first")
+	good, bad, after := &result{value: 1}, &result{err: first},
+		&result{value: 2, err: errors.New("second")}
+	var err error
+	got := []int{platform.Get(&err, good), platform.Get(&err, bad), platform.Get(&err, after)}
+	if err != first || got[0] != 1 || got[1] != 0 || got[2] != 0 || after.read != 0 {
+		t.Errorf("read %v with %v, the last %d times", got, err, after.read)
 	}
 }

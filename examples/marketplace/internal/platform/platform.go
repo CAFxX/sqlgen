@@ -129,6 +129,16 @@ func (d *DB) ReadTx(ctx context.Context, tenant TenantID, fn func(tx *sql.Tx) er
 	return tx.Commit()
 }
 
+// Get reads a result of a pipeline that ran, a future or anything that reads several, unless an
+// earlier read through err failed; the first error is kept in *err. A use case reads all it queued
+// and checks once.
+func Get[T any](err *error, f interface{ Get() (T, error) }) (v T) {
+	if *err == nil {
+		v, *err = f.Get()
+	}
+	return v
+}
+
 // CurrentTenant reports the tenant context of the calling transaction, for tests and diagnostics.
 func CurrentTenant(p *runtime.Pipeline) *runtime.RowFuture[*int64] {
 	return platformdb.WrapPipeline(p).CurrentTenant()

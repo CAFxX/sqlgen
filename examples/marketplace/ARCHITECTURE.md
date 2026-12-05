@@ -163,12 +163,19 @@ it (an order line cannot point at a listing of another marketplace).
   category change, a category move, and a definition changing category, which is refused; value writers take the
   tenant's category lock shared, category moves exclusive, so a move and a value written below it cannot both pass).
   Decimal attributes are specifications carried as `float64`, never money. Tests: `TestAttributeValuesAreTypedAndScoped`.
+- **What travels back is bounded.** Whatever a client sends back as a filter or inside a cursor (titles, brand slugs,
+  attribute keys, option values, free-text values) has the same bound as a constraint and in the Go that accepts it,
+  so no page or facet shows a value a search refuses (`TestDatabaseAdmitsWhatSearchCanFilterOn` pins the two).
 - **Graph** (catalog): the category tree is an adjacency list with recursive CTEs and a concurrency-safe acyclicity
   trigger (a per-tenant advisory lock taken by every re-parenting, so the second of two opposite moves waits and
   then sees the first; `TestCategoryTreeCannotBecomeCyclic` includes a deterministic race that fails without the
   lock; the guard needs READ COMMITTED and raises a serialization failure under any other isolation level, because a
   snapshot taken before the wait cannot see the move it waited for); `product_relations` is a typed edge table with real FKs (symmetric kinds stored once, smaller id first),
-  traversed with cycle-safe recursive CTEs and a bill-of-materials explosion.
+  traversed with a cycle-safe recursive CTE. A bundle explodes into its leaf components level by level, the
+  quantities of a component added up at each level, so the cost grows with the links read and not with the paths
+  through them (exponential in the depth). It is bounded: 32 levels, 1000 links (one counting once per level it is
+  reached at) and 10^12 of a component; a cycle exceeds the depth. Past a bound nothing is listed, the page says
+  `components_omitted` and the server logs it (`TestBundlesExplodeLikeTheirPaths`, `TestBundleExpansionIsBounded`).
 - **Idempotency convention**: an operation that a client or a job may repeat carries a natural key that is unique per
   tenant, and a bulk statement is an upsert by it; a single-entity registration (a party, a seller) is duplicate-guarded
   instead: the repeat fails on the unique key and the caller reads the row. The keys: `external_ref` of a party, slug
@@ -177,6 +184,10 @@ it (an order line cannot point at a listing of another marketplace).
   returns the same ids (`TestImportsAreIdempotent`).
 - **Soft retire, not delete**: referenced rows are retired by status. The audit log cannot be updated, deleted or
   truncated at all (`marketplace_app` has no privilege; triggers refuse it for everyone, the owner included).
+- **What shoppers may know of a product**: one on sale has a page and appears in searches and related products. Where
+  it is part of a bundle, a retired one that was on sale (`products.activated_at`) keeps its title and quantity but no
+  id; one that never was, a draft or a draft that was retired, shows its quantity only. The catalog's query withholds
+  the rest, so it never leaves the module (`TestProductPageShowsNothingNeverOnSale`).
 
 ## 6. Migrations
 
@@ -291,8 +302,10 @@ Use it only when a pipeline cannot express the work; prefer set-based SQL (`INSE
 ### 7.3 Reads
 
 Independent reads that belong to one application operation are **one read pipeline** (`platform.DB.Read`): one
-snapshot (REPEATABLE READ, READ ONLY), one round trip, any number of modules. A tenant-scoped read cannot do without
-it: the tenant context needs the transaction. Two things let a page that looks sequential stay one pipeline:
+snapshot (REPEATABLE READ, READ ONLY; `TestPageIsOneSnapshot`), one round trip, any number of modules. A
+tenant-scoped read cannot do without it: the tenant context needs the transaction. The pool needs two connections or
+more: on a pool of one, every read costs three turns (DOGFOOD 13). Two things let a page that looks sequential stay
+one pipeline:
 
 - **Forwarding.** `app.ProductPage` takes a public id: the first step resolves it (and aborts the page when nothing on
   sale has it), the next eight receive the `bigint` as `runtime.Arg`, and the breadcrumb receives a second forwarded
@@ -343,15 +356,17 @@ filter lives with the module that owns the data:
 - **Facets count everything but themselves.** The brand, price and per-attribute counts are taken over the search
   without the filter of their own dimension, so the alternatives to a choice stay visible: the brand and attribute
   counts compose `SoldProducts` over a `MatchFilter` changed in Go (`Without(key)`), the price bands compose the
-  matches without the price range.
+  matches without the price range. The brand facet lists the largest brands and always the selected ones. The price
+  bands are cut over each product's cheapest offer, and a band counts the products with any offer in it: exactly what
+  the search finds with the band as its price range, so a product may count in several.
 - **Contracts are cut by purpose.** `SellableVariants` (variants of active products, with SKU) serves writes and
   product pages; `VariantProducts` is only variant to product, because every join in a contract is planned again by
   every statement composing it (DOGFOOD 6).
 - **Keyset pages.** Five orders, each with the product's public id as the unique tie-breaker; the cursor is the sort
   key of the last hit, base64url JSON, refused when malformed or made under another order. It is not signed: any
   well-formed cursor is just a position inside the same search.
-- **Bounds.** Page size 24 by default, 50 at most; matches counted up to 10000; 20 brands; 50 offers per product
-  page; 100 related products.
+- **Bounds.** Page size 24 by default, 50 at most; matches counted up to 10000; 20 brands; 5 price bands; 50 offers
+  per product page; 100 related products; bundle contents as in section 5.
 - **Proof.** `TestSearchAgreesWithTheOracle` evaluates random searches in Go over a dump of the tables and requires
   the same hits in the same order across all pages, and the same facets. `TestSearchesOfCollidingShapesDoNotShareStatements`
   runs shapes that differ only in composed queries and optional blocks against one statement cache.
@@ -359,7 +374,7 @@ filter lives with the module that owns the data:
 `httpapi` is the outside: `GET /v1/search` and `GET /v1/products/{id}` (parameters in the package documentation).
 The marketplace comes from the host name, never from a parameter; every parameter is parsed into the types above or
 the request is refused with 400 (unknown and doubled ones too); responses are explicit structs with public ids only;
-each request has a deadline and the server bounds headers, reads and writes.
+each request has a deadline (one that runs out is 503 and logged) and the server bounds headers, reads and writes.
 
 ### 7.5 What the reads cost
 
@@ -372,7 +387,7 @@ exact; times are indicative and moved by tens of percent between runs.
 | search, front page | 9 | 1 | 12 | 17 | 29 | 55 | 3202 | 296 |
 | search in a category, by price | 11 | 1 | 12 | 8 | 23 | 44 | 2975 | 309 |
 | search, category, two attributes, price | 13 | 1 | 33 | 14 | 54 | 59 | 2125 | 357 |
-| product page | 11 | 1 | 5 | 1 | 11 | 58 | 662 | 117 |
+| product page | 11 | 1 | 5 | 1 | 11 | 58 | 689 | 118 |
 
 Planning and execution are the sums over the page's statements of `EXPLAIN (ANALYZE, SUMMARY)` (median of 9; parsing
 and rewriting are not included). The two elapsed times are medians of 61 runs: one pipeline on the wire path, and the
@@ -492,9 +507,9 @@ modules, not a shortcut around them.
   need a per-tenant language setting. Facets are counted per request; a large marketplace needs projections (stage 6).
 - **Serving**: there is no server binary yet; configuration (DSN, host names), authentication, rate limits and metrics
   come with the first write endpoint.
-- **Size of a product**: its variants, images, attributes and bundle contents are listed whole; nothing bounds how
-  many there are, nor the quantities that nested bundles multiply (an absurd chain overflows `bigint`). The write side
-  that lets sellers or operators add them has to (stage 3).
+- **Size of a product**: its variants, images and attributes are listed whole and nothing bounds how many there are.
+  Bundle contents are bounded when read (section 5), but nothing refuses to store a bundle past the bounds or a cycle.
+  The write side that lets sellers or operators add them has to do both (stage 3).
 - **Plan caching on the wire path**: the single-round-trip path plans every statement every time (7.5). Either sqlgen
   adds prepared-statement reuse to `pgxwire`, or the heaviest reads become plain prepared queries inside a
   tenant-scoped transaction.

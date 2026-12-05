@@ -23,7 +23,9 @@ type productBody struct {
 	Attributes  []specBody        `json:"attributes"`
 	Related     []relatedBody     `json:"related"`
 	Components  []componentBody   `json:"components"`
-	Offers      []offerBody       `json:"offers"` // cheapest first
+	// the bundle is too deeply or widely nested for its components to be listed
+	ComponentsOmitted bool        `json:"components_omitted"`
+	Offers            []offerBody `json:"offers"` // cheapest first
 }
 
 type imageBody struct {
@@ -57,20 +59,17 @@ type relatedBody struct {
 	Title     string            `json:"title"`
 }
 
-// componentBody is one content of a bundle; only one that is on sale itself is named and linked.
+// componentBody is one content of a bundle. One on sale is named and linked, one that was keeps
+// its title only, and of one that never was only the quantity shows (see catalog.BundleContents).
 type componentBody struct {
 	ID       *platform.PublicID `json:"id,omitempty"`
-	Slug     string             `json:"slug,omitempty"`
-	Title    string             `json:"title"`
+	Slug     *string            `json:"slug,omitempty"`
+	Title    *string            `json:"title,omitempty"`
 	Quantity int64              `json:"quantity"`
 }
 
 func component(c catalog.BundleComponent) componentBody {
-	body := componentBody{Title: c.Title, Quantity: c.Quantity}
-	if c.OnSale {
-		body.ID, body.Slug = &c.ProductPublicID, c.Slug
-	}
-	return body
+	return componentBody{c.ProductPublicID, c.Slug, c.Title, c.Quantity}
 }
 
 type offerBody struct {
@@ -122,7 +121,8 @@ func productResponse(p app.ProductPage) productBody {
 		Related: list(p.Related, func(r catalog.Related) relatedBody {
 			return relatedBody{r.Relation, r.Direction, r.RelatedPublicID, r.Slug, r.Title}
 		}),
-		Components: list(p.Components, component),
+		Components:        list(p.Contents.Components, component),
+		ComponentsOmitted: p.Contents.OverBounds,
 		Offers: list(p.Offers, func(o sellers.ProductOffer) offerBody {
 			return offerBody{o.ListingPublicID, o.VariantPublicID, o.SKU, o.Condition,
 				o.PriceMinor, sellerBody{o.SellerPublicID, o.SellerName}}
@@ -142,6 +142,10 @@ func (s *server) product(ctx context.Context, tenant platform.TenantID,
 	page, err := s.App.ProductPage(ctx, tenant, id)
 	if err != nil {
 		return nil, err
+	}
+	if page.Contents.OverBounds { // the page is served; the data wants an operator
+		s.Log.WarnContext(ctx, "bundle contents omitted: past the bounds of their expansion",
+			"path", r.URL.Path)
 	}
 	return productResponse(page), nil
 }

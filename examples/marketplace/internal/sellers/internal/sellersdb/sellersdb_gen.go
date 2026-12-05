@@ -246,6 +246,8 @@ type ProductOffer struct {
 	SellerName      string
 }
 
+// PriceBand is a row of the statements that return it. A field the call did not fill holds its zero value:
+// a column left out of the call's SelectCols mask.
 type PriceBand struct {
 	MinMinor int64
 	MaxMinor int64
@@ -2581,33 +2583,53 @@ func (pl *Pipeline) ProductOffers(offers runtime.Query, variants runtime.Query, 
 	return (*runtime.SliceFuture[ProductOffer])(fut)
 }
 
+// PriceFacetCols selects output columns of PriceFacet: OR the PriceFacetCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// runtime.ErrInvalidArgument.
+type PriceFacetCols uint64
+
+const (
+	PriceFacetColMinMinor PriceFacetCols = 1 << 0
+	PriceFacetColMaxMinor PriceFacetCols = 1 << 1
+	PriceFacetColProducts PriceFacetCols = 1 << 2
+	PriceFacetColsAll     PriceFacetCols = (1 << 3) - 1
+)
+
 type paramsPriceFacet struct {
-	Offers   runtime.Query
-	Variants runtime.Query
-	Scope    runtime.Query
-	Bands    int32
+	Offers     runtime.Query
+	Variants   runtime.Query
+	Scope      runtime.Query
+	Bands      int32
+	SelectCols PriceFacetCols
 }
 
 var descPriceFacet = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
-	Name:       "PriceFacet",
-	Package:    "sellersdb",
-	StmtVerb:   rt.VerbSelect,
-	TopOrderBy: true,
-	Segments:   []string{"WITH cheapest AS (\n  SELECT v.product_id, MIN(o.price_minor) AS price_minor\n  FROM (", ") AS o\n  JOIN (", ") AS v ON v.variant_id = o.variant_id\n  WHERE v.product_id IN (SELECT s.product_id FROM (", ") AS s)\n  GROUP BY v.product_id\n), bounds AS (\n  SELECT MIN(price_minor) AS lo, MAX(price_minor) AS hi FROM cheapest\n)\nSELECT MIN(c.price_minor)::bigint AS min_minor,\n       MAX(c.price_minor)::bigint AS max_minor, count(*) AS products\n", "FROM cheapest c\nCROSS JOIN bounds b\nGROUP BY width_bucket(c.price_minor, b.lo, b.hi + 1, ", ")\n", "ORDER BY 1"},
+	Name:        "PriceFacet",
+	Package:     "sellersdb",
+	StmtVerb:    rt.VerbSelect,
+	TopOrderBy:  true,
+	SortKeys:    []string{"band.lo"},
+	SortKeyMods: []string{""},
+	Segments:    []string{"WITH offered AS (\n  SELECT v.product_id, o.price_minor\n  FROM (", ") AS o\n  JOIN (", ") AS v ON v.variant_id = o.variant_id\n  WHERE v.product_id IN (SELECT s.product_id FROM (", ") AS s)\n), cheapest AS (\n  SELECT MIN(price_minor) AS price_minor FROM offered GROUP BY product_id\n), ranged AS (\n  -- the bounds as windows: joined as an aggregate of their own, they are computed once per\n  -- product when the planner believes there is one\n  SELECT price_minor, MIN(price_minor) OVER () AS lo, MAX(price_minor) OVER () AS hi\n  FROM cheapest\n), band AS MATERIALIZED (\n  SELECT MIN(price_minor) AS lo, MAX(price_minor) AS hi\n  FROM ranged\n  GROUP BY width_bucket(price_minor, lo, hi + 1, ", ")\n)\nSELECT ", "\n", "FROM band\nJOIN offered o ON o.price_minor BETWEEN band.lo AND band.hi\nGROUP BY band.lo, band.hi\n", "ORDER BY band.lo"},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotQuery},
 		{Kind: rt.SlotQuery},
 		{Kind: rt.SlotQuery},
-		{Kind: rt.SlotColPreds},
 		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotSelectCols},
+		{Kind: rt.SlotColPreds},
 		{Kind: rt.SlotSelectGuardHaving},
 	},
-	NumSubs: 3,
+	SelectColExprs: []string{"band.lo::bigint AS min_minor", "band.hi::bigint AS max_minor", "count(DISTINCT o.product_id) AS products"},
+	NumSubs:        3,
 })
 
 func expandPriceFacetParams(dst *[]any, dialect rt.Dialect, p paramsPriceFacet) error {
 	_ = dialect
 	_ = p
+	if err := rt.CheckCols("sellersdb.PriceFacet", uint64(p.SelectCols), uint64(PriceFacetColsAll)); err != nil {
+		return err
+	}
 	if err := rt.AppendQueryArgs(&p.Offers, dst, sqlEngine, "sellersdb.PriceFacet", "Offers"); err != nil {
 		return err
 	}
@@ -2628,6 +2650,10 @@ func expandPriceFacetArgs(dst *[]any, dialect rt.Dialect, params any) error {
 func computePriceFacetKey(p paramsPriceFacet) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
+	colMask = uint64(p.SelectCols & PriceFacetColsAll)
+	if colMask == uint64(PriceFacetColsAll) {
+		colMask = 0
+	}
 	var flagMask uint64
 	var orderSpec rt.Order
 	var hasSeek bool
@@ -2644,12 +2670,13 @@ func computePriceFacetKey(p paramsPriceFacet) (rt.VariantKey, uint64, uint64, in
 }
 
 // PriceFacetQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func PriceFacetQuery(offers runtime.Query, variants runtime.Query, scope runtime.Query, bands int32) runtime.Query {
+func PriceFacetQuery(offers runtime.Query, variants runtime.Query, scope runtime.Query, bands int32, selectCols ...PriceFacetCols) runtime.Query {
 	p := paramsPriceFacet{
-		Offers:   offers,
-		Variants: variants,
-		Scope:    scope,
-		Bands:    bands,
+		Offers:     offers,
+		Variants:   variants,
+		Scope:      scope,
+		Bands:      bands,
+		SelectCols: rt.OrCols(selectCols),
 	}
 	_, colMask, flagMask, _ := computePriceFacetKey(p)
 	var subsBuf [3]runtime.Query
@@ -2668,10 +2695,24 @@ func scanPriceFacetRow(scanner interface{ Scan(...any) error }, dst *PriceBand, 
 	_ = colMask
 	var item PriceBand
 	var scanBuf [3]any
-	scanBuf[0] = &item.MinMinor
-	scanBuf[1] = &item.MaxMinor
-	scanBuf[2] = &item.Products
-	scanSlice := scanBuf[:3]
+	scanCount := 0
+	effMask := colMask
+	if effMask == 0 {
+		effMask = uint64(PriceFacetColsAll)
+	}
+	if (effMask & (1 << 0)) != 0 {
+		scanBuf[scanCount] = &item.MinMinor
+		scanCount++
+	}
+	if (effMask & (1 << 1)) != 0 {
+		scanBuf[scanCount] = &item.MaxMinor
+		scanCount++
+	}
+	if (effMask & (1 << 2)) != 0 {
+		scanBuf[scanCount] = &item.Products
+		scanCount++
+	}
+	scanSlice := scanBuf[:scanCount]
 	if err := scanner.Scan(scanSlice...); err != nil {
 		return err
 	}
@@ -2679,18 +2720,19 @@ func scanPriceFacetRow(scanner interface{ Scan(...any) error }, dst *PriceBand, 
 	return nil
 }
 
-func (q *Queries) PriceFacet(ctx context.Context, offers runtime.Query, variants runtime.Query, scope runtime.Query, bands int32) ([]PriceBand, error) {
-	return runtime.AppendTo(nil, q.PriceFacetSeq(ctx, offers, variants, scope, bands))
+func (q *Queries) PriceFacet(ctx context.Context, offers runtime.Query, variants runtime.Query, scope runtime.Query, bands int32, selectCols ...PriceFacetCols) ([]PriceBand, error) {
+	return runtime.AppendTo(nil, q.PriceFacetSeq(ctx, offers, variants, scope, bands, selectCols...))
 }
 
-func (q *Queries) PriceFacetSeq(ctx context.Context, offers runtime.Query, variants runtime.Query, scope runtime.Query, bands int32) iter.Seq2[PriceBand, error] {
+func (q *Queries) PriceFacetSeq(ctx context.Context, offers runtime.Query, variants runtime.Query, scope runtime.Query, bands int32, selectCols ...PriceFacetCols) iter.Seq2[PriceBand, error] {
 	return func(yield func(PriceBand, error) bool) {
 		var zero PriceBand
 		p := paramsPriceFacet{
-			Offers:   offers,
-			Variants: variants,
-			Scope:    scope,
-			Bands:    bands,
+			Offers:     offers,
+			Variants:   variants,
+			Scope:      scope,
+			Bands:      bands,
+			SelectCols: rt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computePriceFacetKey(p)
 		_ = colMask
@@ -2735,12 +2777,13 @@ func (q *Queries) PriceFacetSeq(ctx context.Context, offers runtime.Query, varia
 	}
 }
 
-func (pl *Pipeline) PriceFacet(offers runtime.Query, variants runtime.Query, scope runtime.Query, bands int32) *runtime.SliceFuture[PriceBand] {
+func (pl *Pipeline) PriceFacet(offers runtime.Query, variants runtime.Query, scope runtime.Query, bands int32, selectCols ...PriceFacetCols) *runtime.SliceFuture[PriceBand] {
 	p := paramsPriceFacet{
-		Offers:   offers,
-		Variants: variants,
-		Scope:    scope,
-		Bands:    bands,
+		Offers:     offers,
+		Variants:   variants,
+		Scope:      scope,
+		Bands:      bands,
+		SelectCols: rt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computePriceFacetKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)

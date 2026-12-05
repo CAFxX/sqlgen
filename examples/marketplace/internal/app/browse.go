@@ -37,13 +37,6 @@ func notFound(err error) error {
 	return err
 }
 
-// into stores the result of a future in dst, unless an earlier one already failed.
-func into[T any](err *error, dst *T, f interface{ Get() (T, error) }) {
-	if *err == nil {
-		*dst, *err = f.Get()
-	}
-}
-
 // SearchPage is everything a search or category page shows.
 type SearchPage struct {
 	Marketplace   tenants.Tenant
@@ -76,19 +69,14 @@ func (a *App) Search(ctx context.Context, tenant platform.TenantID,
 	if err != nil {
 		return SearchPage{}, notFound(err)
 	}
-	into(&err, &page.Marketplace, market)
+	page.Marketplace = platform.Get(&err, market)
 	if breadcrumb != nil {
-		into(&err, &page.Breadcrumb, breadcrumb)
+		page.Breadcrumb = platform.Get(&err, breadcrumb)
 	}
-	into(&err, &page.Subcategories, subcategories)
-	into(&err, &page.Results, resultsOf{results})
+	page.Subcategories = platform.Get(&err, subcategories)
+	page.Results = platform.Get(&err, results)
 	return page, err
 }
-
-// resultsOf adapts a pending search to into.
-type resultsOf struct{ *search.Pending }
-
-func (r resultsOf) Get() (search.Results, error) { return r.Results() }
 
 // MaxOffers bounds the offers a product page lists, the cheapest ones.
 const MaxOffers = 50
@@ -101,8 +89,8 @@ type ProductPage struct {
 	Variants    []catalog.Variant
 	Images      []catalog.Image
 	Attributes  []catalog.ProductAttribute
-	Related     []catalog.Related         // only products that are on sale
-	Components  []catalog.BundleComponent // empty unless the product is a bundle
+	Related     []catalog.Related      // only products that are on sale
+	Contents    catalog.BundleContents // empty unless the product is a bundle
 	Offers      []sellers.ProductOffer
 }
 
@@ -124,7 +112,7 @@ func (a *App) ProductPage(ctx context.Context, tenant platform.TenantID,
 		images     *runtime.SliceFuture[catalog.Image]
 		attributes *runtime.SliceFuture[catalog.ProductAttribute]
 		related    *runtime.SliceFuture[catalog.Related]
-		components *runtime.SliceFuture[catalog.BundleComponent]
+		contents   catalog.Contents
 		offers     *runtime.SliceFuture[sellers.ProductOffer]
 	)
 	err = a.db.Read(ctx, tenant, func(p *runtime.Pipeline) error {
@@ -137,21 +125,21 @@ func (a *App) ProductPage(ctx context.Context, tenant platform.TenantID,
 		images = cat.Images(id.Arg())
 		attributes = cat.Attributes(id.Arg())
 		related = cat.RelatedForSale(id.Arg(), shownRelations...)
-		components = cat.BundleComponents(id.Arg())
+		contents = cat.BundleComponents(id.Arg())
 		offers = sellers.In(p, tenant).ProductOffers(id.Arg(), MaxOffers)
 		return nil
 	})
 	if err != nil {
 		return ProductPage{}, notFound(err)
 	}
-	into(&err, &page.Marketplace, market)
-	into(&err, &page.Product, detail)
-	into(&err, &page.Breadcrumb, breadcrumb)
-	into(&err, &page.Variants, variants)
-	into(&err, &page.Images, images)
-	into(&err, &page.Attributes, attributes)
-	into(&err, &page.Related, related)
-	into(&err, &page.Components, components)
-	into(&err, &page.Offers, offers)
+	page.Marketplace = platform.Get(&err, market)
+	page.Product = platform.Get(&err, detail)
+	page.Breadcrumb = platform.Get(&err, breadcrumb)
+	page.Variants = platform.Get(&err, variants)
+	page.Images = platform.Get(&err, images)
+	page.Attributes = platform.Get(&err, attributes)
+	page.Related = platform.Get(&err, related)
+	page.Contents = platform.Get(&err, contents)
+	page.Offers = platform.Get(&err, offers)
 	return page, err
 }

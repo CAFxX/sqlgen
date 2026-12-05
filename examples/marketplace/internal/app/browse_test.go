@@ -1,10 +1,12 @@
 package app_test
 
 import (
+	"context"
 	"errors"
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/app"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
@@ -87,7 +89,7 @@ func TestPagesAreOneRoundTripOnOneSnapshot(t *testing.T) {
 			}) {
 			t.Fatalf("product page %d: %+v", i, w)
 		}
-		bundles += len(w.Components)
+		bundles += len(w.Contents.Components)
 		related += len(w.Related)
 	}
 	if bundles == 0 || related == 0 {
@@ -147,5 +149,69 @@ func TestPagesStayInsideTheMarketplace(t *testing.T) {
 			foreignProduct); !errors.Is(err, app.ErrNotFound) {
 			t.Errorf("a marketplace that does not exist: %v", err)
 		}
+	}
+}
+
+// Every part of a page comes from one snapshot: what commits while the page is being read does not
+// show in the parts read after it. The page is held up half way, at the product's images, by a lock
+// on their table; the writer holding it changes the offers, which are read last, and commits.
+func TestPageIsOneSnapshot(t *testing.T) {
+	t.Parallel()
+	d := testpg.Fresh(t) // the lock holds up every reader of the database
+	s := d.NewShop(t)
+	product := s.Product(t, "Changing", 100)
+	public := d.PublicID(t, "catalog.products", product)
+	a := app.New(d.Platform(t, platform.RoleApp))
+	op := d.Open(t, platform.RoleOperator, false)
+	deadline, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	// the first read of a shape has the server describe its statements, which would wait for the
+	// lock before the page's transaction began
+	if _, err := a.ProductPage(deadline, s.Tenant, public); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := op.BeginTx(deadline, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Rollback()
+	if _, err := writer.Exec(`LOCK TABLE catalog.product_images IN ACCESS EXCLUSIVE MODE`); err !=
+		nil {
+		t.Fatal(err)
+	}
+	var page app.ProductPage
+	read := make(chan error, 1)
+	go func() {
+		var err error
+		page, err = a.ProductPage(deadline, s.Tenant, public)
+		read <- err
+	}()
+	for waiting := false; !waiting; {
+		select {
+		case err := <-read:
+			t.Fatalf("the page did not wait for the lock: %v", err)
+		default:
+		}
+		if err := op.QueryRowContext(deadline, `SELECT EXISTS (SELECT 1 FROM pg_locks l
+			JOIN pg_database d ON d.oid = l.database AND d.datname = current_database()
+			WHERE l.relation = 'catalog.product_images'::regclass AND NOT l.granted)`).Scan(
+			&waiting); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := writer.Exec(`UPDATE sellers.listings SET price_minor = 200
+		WHERE tenant_id = $1`, int64(s.Tenant)); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-read; err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Offers) != 1 || page.Offers[0].PriceMinor != 100 {
+		t.Errorf("offers read after the commit: %+v, want the price of the page's snapshot",
+			page.Offers)
 	}
 }

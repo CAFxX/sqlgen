@@ -279,7 +279,7 @@ statements:
   - name: ActivateProducts
     kind: many
     sql: |
-      UPDATE catalog.products p SET status = 'active', updated_at = now()
+      UPDATE catalog.products p SET status = 'active', activated_at = now(), updated_at = now()
       WHERE p.tenant_id = :tenant_id:int64 AND p.id IN (:ids:[]int64 ASC) AND p.status = 'draft'
         AND EXISTS (SELECT 1 FROM catalog.variants v WHERE v.tenant_id = p.tenant_id
           AND v.product_id = p.id)
@@ -433,34 +433,68 @@ statements:
       JOIN catalog.products p ON p.tenant_id = :tenant_id AND p.id = w.product_id
       ORDER BY w.depth, p.title, p.id
 
-  # Bill of materials: the components of a bundle, bundles inside bundles expanded, quantities
-  # multiplied.
+  # The leaf components of a bundle with their total quantities (see Ops.BundleComponents). The
+  # graph is walked level by level, the quantities of a component added up at each, so that its cost
+  # grows with the links read, not with the paths through them, which grow exponentially. The walk
+  # stops past :max_depth levels or :max_links links (a cycle reaches either); it then, as for a
+  # quantity past :max_quantity, lists nothing and returns one row that says so (over_bounds). A
+  # content is named as far as shoppers may know it: with its page when on sale, by title when it
+  # was, not at all when it never was.
   - name: BundleComponents
     kind: many
     result_type: BundleComponent
     sql: |
-      WITH RECURSIVE bom(component_id, quantity, path) AS (
-        SELECT r.from_product_id, r.quantity::bigint, ARRAY[r.to_product_id, r.from_product_id]
-        FROM catalog.product_relations r
-        WHERE r.tenant_id = :tenant_id:int64 AND r.relation = 'part_of_bundle'
-          AND r.to_product_id = :bundle_id:Arg[int64]
+      WITH RECURSIVE level(depth, ids, quantities, links) AS (
+        SELECT 0, ARRAY[p.id], ARRAY[1::numeric], 0::bigint
+        FROM catalog.products p
+        WHERE p.tenant_id = :tenant_id:int64 AND p.id = :bundle_id:Arg[int64]
         UNION ALL
-        SELECT r.from_product_id, b.quantity * r.quantity, b.path || r.from_product_id
-        FROM bom b
-        JOIN catalog.product_relations r ON r.tenant_id = :tenant_id
-          AND r.relation = 'part_of_bundle' AND r.to_product_id = b.component_id
-        WHERE r.from_product_id <> ALL (b.path)
+        SELECT l.depth + 1, n.ids, n.quantities, l.links + n.links
+        FROM level l
+        CROSS JOIN LATERAL (
+          SELECT array_agg(g.id) AS ids, array_agg(g.quantity) AS quantities,
+                 SUM(g.links)::bigint AS links
+          FROM (
+            SELECT e.id, SUM(e.quantity) AS quantity, count(*) AS links
+            FROM (
+              SELECT r.from_product_id AS id, f.quantity * r.quantity AS quantity
+              FROM unnest(l.ids, l.quantities) AS f(id, quantity)
+              JOIN catalog.product_relations r ON r.tenant_id = :tenant_id
+                AND r.relation = 'part_of_bundle' AND r.to_product_id = f.id
+              LIMIT :max_links:int64 + 1
+            ) AS e
+            GROUP BY e.id
+          ) AS g
+        ) AS n
+        WHERE n.ids IS NOT NULL AND l.depth <= :max_depth:int32 AND l.links <= :max_links
+      ), leaf AS (
+        SELECT u.id, SUM(u.quantity) AS quantity
+        FROM level l
+        CROSS JOIN LATERAL unnest(l.ids, l.quantities) AS u(id, quantity)
+        WHERE l.depth > 0 AND NOT EXISTS (SELECT 1 FROM catalog.product_relations x
+          WHERE x.tenant_id = :tenant_id AND x.relation = 'part_of_bundle'
+            AND x.to_product_id = u.id)
+        GROUP BY u.id
+      ), bound AS (
+        SELECT EXISTS (SELECT 1 FROM level l
+                       WHERE l.depth > :max_depth OR l.links > :max_links)
+            OR EXISTS (SELECT 1 FROM leaf c
+                       WHERE c.quantity > :max_quantity:int64) AS over_bounds
       )
-      SELECT p.id AS product_id:int64, p.public_id AS product_public_id:platform.PublicID,
-             p.slug:string, p.title:string, p.status = 'active' AS on_sale:bool,
-             SUM(b.quantity)::bigint AS quantity:int64
-      FROM bom b
-      JOIN catalog.products p ON p.tenant_id = :tenant_id AND p.id = b.component_id
-      WHERE NOT EXISTS (SELECT 1 FROM catalog.product_relations x
-                        WHERE x.tenant_id = :tenant_id AND x.relation = 'part_of_bundle'
-                          AND x.to_product_id = b.component_id)
-      GROUP BY p.id, p.public_id, p.slug, p.title, p.status
-      ORDER BY p.title, p.id
+      SELECT COALESCE(p.id, 0) AS product_id:int64,
+             CASE WHEN p.status = 'active' THEN p.public_id END
+               AS product_public_id:*platform.PublicID,
+             CASE WHEN p.status = 'active' THEN p.slug END AS slug:*string,
+             CASE WHEN p.status = 'active' OR p.status = 'retired' AND p.activated_at IS NOT NULL
+               THEN p.title END AS title:*string,
+             CASE WHEN b.over_bounds THEN 0 ELSE COALESCE(c.quantity, 0) END::bigint
+               AS quantity:int64,
+             b.over_bounds:bool
+      FROM bound b
+      LEFT JOIN (leaf c JOIN catalog.products p ON p.tenant_id = :tenant_id AND p.id = c.id)
+        ON NOT b.over_bounds
+      WHERE b.over_bounds OR p.id IS NOT NULL
+      ORDER BY title, quantity, product_id
 
   # ---- Facets ----
 
@@ -491,18 +525,33 @@ statements:
                o.id, o.value, o.label, o.position, v.bool_value
       ORDER BY d.position, d.key, o.position, o.value, v.bool_value
 
+  # The brands with most products of the scope, :limit at most; with Selected, the named brands come
+  # before any other and are listed whatever they count, so that a selection stays in sight.
   - name: BrandFacet
     kind: many
     result_type: BrandCount
     sql: |
-      SELECT b.slug:string, b.name:string, count(*) AS products:int64
-      FROM catalog.products p
-      JOIN catalog.brands b ON b.tenant_id = p.tenant_id AND b.id = p.brand_id
-      WHERE p.tenant_id = :tenant_id:int64
-        AND p.id IN (SELECT s.product_id FROM (:scope:sqlgen.Query) AS s)
-      GROUP BY b.id, b.slug, b.name
-      ORDER BY count(*) DESC, b.name, b.id
-      LIMIT :limit:int64
+      SELECT top.slug:string, top.name:string, top.products:int64
+      FROM (
+        SELECT counted.id, counted.slug, counted.name, counted.products
+        FROM (
+          SELECT b.id, b.slug, b.name, COALESCE(n.products, 0) AS products,
+                 (false {?Selected: OR b.slug IN (:selected_slugs:[]string) }) AS selected
+          FROM catalog.brands b
+          LEFT JOIN (
+            SELECT p.brand_id, count(*) AS products
+            FROM catalog.products p
+            WHERE p.tenant_id = :tenant_id:int64 AND p.brand_id IS NOT NULL
+              AND p.id IN (SELECT s.product_id FROM (:scope:sqlgen.Query) AS s)
+            GROUP BY p.brand_id
+          ) AS n ON n.brand_id = b.id
+          WHERE b.tenant_id = :tenant_id
+        ) AS counted
+        WHERE counted.selected OR counted.products > 0
+        ORDER BY counted.selected DESC, counted.products DESC, counted.name, counted.id
+        LIMIT :limit:int64
+      ) AS top
+      ORDER BY top.products DESC, top.name, top.id
 
   # The products of the scope under each child of a category (each root without one), its whole
   # subtree counted; children with none are left out.

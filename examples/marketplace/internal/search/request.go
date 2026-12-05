@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -25,8 +24,7 @@ const (
 	MaxTextLength   = 100 // characters
 	MaxBrands       = 5
 
-	maxTitleLength  = 200  // characters, as the catalog's constraint has it
-	maxCursorLength = 2048 // bytes; the longest title fits
+	maxCursorLength = 2048 // bytes; the longest title (catalog.MaxTitleLength) fits
 )
 
 // ErrBadRequest is the error of every request NewRequest refuses.
@@ -78,19 +76,36 @@ type Params struct {
 	Cursor     string // Results.Next of the previous page of the same search
 }
 
-// Request is a validated search; NewRequest makes the only useful ones.
+// Request is a validated search. NewRequest makes them; the zero Request is the one it makes of
+// the zero Params.
 type Request struct {
-	match catalog.MatchFilter
-	price sellers.PriceRange
-	sort  Sort
-	limit int
-	after searchdb.HitsSeek
+	match   catalog.MatchFilter
+	price   sellers.PriceRange
+	sort    Sort
+	limit   int
+	countTo int64 // how far matches are counted: MaxCount (tests lower it)
+	after   searchdb.HitsSeek
+}
+
+// withDefaults fills in what a request leaves open.
+func (r Request) withDefaults() Request {
+	if r.sort == "" {
+		r.sort = Newest
+		if r.match.Text != "" {
+			r.sort = Relevance
+		}
+	}
+	if r.limit == 0 {
+		r.limit = DefaultPageSize
+	}
+	if r.countTo == 0 {
+		r.countTo = MaxCount
+	}
+	return r
 }
 
 // Category is the category searched, nil for the whole marketplace.
 func (r Request) Category() *platform.PublicID { return r.match.Category }
-
-var brandSlug = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
 
 // text reports whether s is text the database accepts, of at most maxLength characters.
 func text(s string, maxLength int) bool {
@@ -116,7 +131,7 @@ func NewRequest(p Params) (Request, error) {
 		return refuse("at most %d brands", MaxBrands)
 	}
 	for _, b := range p.Brands {
-		if !brandSlug.MatchString(b) {
+		if !catalog.IsBrandSlug(b) {
 			return refuse("%q is not a brand", b)
 		}
 	}
@@ -129,21 +144,15 @@ func NewRequest(p Params) (Request, error) {
 		return refuse("%w", err)
 	}
 	switch {
-	case r.sort == "" && r.match.Text != "":
-		r.sort = Relevance
-	case r.sort == "":
-		r.sort = Newest
-	case !slices.Contains([]Sort{Relevance, Newest, PriceLowToHigh, PriceHighToLow, Title}, r.sort):
+	case r.sort != "" &&
+		!slices.Contains([]Sort{Relevance, Newest, PriceLowToHigh, PriceHighToLow, Title}, r.sort):
 		return refuse("unknown sort %q", r.sort)
 	case r.sort == Relevance && r.match.Text == "":
 		return refuse("sorting by relevance needs a text")
-	}
-	if r.limit == 0 {
-		r.limit = DefaultPageSize
-	}
-	if r.limit < 1 || r.limit > MaxPageSize {
+	case r.limit < 0 || r.limit > MaxPageSize:
 		return refuse("a page has 1 to %d results", MaxPageSize)
 	}
+	r = r.withDefaults()
 	if p.Cursor != "" {
 		after, ok := parseCursor(p.Cursor, r.sort)
 		if !ok {
@@ -202,7 +211,7 @@ func parseCursor(token string, sort Sort) (searchdb.HitsSeek, bool) {
 	d := json.NewDecoder(bytes.NewReader(b))
 	d.DisallowUnknownFields()
 	if d.Decode(&c) != nil || d.InputOffset() != int64(len(b)) || c.Sort != sort ||
-		c.Product == (platform.PublicID{}) || !text(c.Title, maxTitleLength) ||
+		c.Product == (platform.PublicID{}) || !text(c.Title, catalog.MaxTitleLength) ||
 		c.Created < 0 || c.Created > latestCreated {
 		return searchdb.HitsSeek{}, false
 	}

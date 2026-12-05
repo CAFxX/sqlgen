@@ -298,10 +298,47 @@ func (o Ops) Neighbourhood(root int64, maxDepth int32,
 		min(maxDepth, MaxNeighbourhoodDepth))
 }
 
-// BundleComponents explodes a bundle into its leaf components with their total quantities. Every
-// component is listed, being part of what the bundle is; OnSale tells which have a page.
-func (o Ops) BundleComponents(bundle runtime.Arg[int64]) *runtime.SliceFuture[BundleComponent] {
-	return o.pl.BundleComponents(o.tenant, bundle)
+// Bounds of the expansion of a bundle into its components. The contents of a bundle past any of
+// them are not listed.
+const (
+	MaxBundleDepth = 32 // levels of bundles within bundles; a cycle passes every depth
+	// MaxBundleLinks bounds the component links read, a link counting once per level it is
+	// reached at.
+	MaxBundleLinks    = 1000
+	MaxBundleQuantity = 1_000_000_000_000 // of one component
+)
+
+// BundleContents is what a bundle is made of.
+type BundleContents struct {
+	// Components are the leaf components with their total quantities. Every one is listed, being
+	// part of what the bundle is, but named only as far as shoppers may know it: ProductPublicID
+	// and Slug are set for one on sale, Title for one that is or was.
+	Components []BundleComponent
+	// OverBounds says that the bundle passes a bound of the expansion, so that nothing is listed.
+	OverBounds bool
+}
+
+// Contents is the pending outcome of BundleComponents, readable after the pipeline ran.
+type Contents struct {
+	rows *runtime.SliceFuture[BundleComponent]
+}
+
+// Get returns the contents; those of a product that is no bundle are empty.
+func (c Contents) Get() (BundleContents, error) {
+	rows, err := c.rows.Get()
+	if err != nil {
+		return BundleContents{}, err
+	}
+	if len(rows) == 1 && rows[0].OverBounds {
+		return BundleContents{OverBounds: true}, nil
+	}
+	return BundleContents{Components: rows}, nil
+}
+
+// BundleComponents explodes a bundle into its leaf components.
+func (o Ops) BundleComponents(bundle runtime.Arg[int64]) Contents {
+	return Contents{o.pl.BundleComponents(o.tenant, bundle, MaxBundleLinks, MaxBundleDepth,
+		MaxBundleQuantity)}
 }
 
 // The facets count over a scope: a query of product ids (column product_id), typically the matches
@@ -323,9 +360,14 @@ func (o Ops) AttributeFacetOf(scope runtime.Query,
 	return o.pl.AttributeFacet(o.tenant, scope, catalogdb.OnlyKey(key))
 }
 
-// BrandFacet counts the scope's products per brand, the limit largest first.
-func (o Ops) BrandFacet(scope runtime.Query, limit int) *runtime.SliceFuture[BrandCount] {
-	return o.pl.BrandFacet(o.tenant, scope, int64(limit))
+// BrandFacet counts the scope's products per brand, the largest first, at most limit brands. The
+// selected brands (slugs) take their places first and are listed even when they count nothing.
+func (o Ops) BrandFacet(scope runtime.Query, limit int,
+	selected ...string) *runtime.SliceFuture[BrandCount] {
+	if len(selected) == 0 {
+		return o.pl.BrandFacet(o.tenant, scope, int64(limit))
+	}
+	return o.pl.BrandFacet(o.tenant, scope, int64(limit), catalogdb.Selected(selected))
 }
 
 // CategoryFacet counts the scope's products under each child of parent (each root when nil).
