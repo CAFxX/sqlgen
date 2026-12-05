@@ -442,9 +442,16 @@ func (tc *TxStmtCache) doomed() error {
 }
 
 // fail makes level s rollback-only, unless it is already. aborted: the whole transaction is (said of the root
-// level only).
+// level only), which is also recorded over a failure that had only made it rollback-only.
 func (s *txScope) fail(cause error, aborted bool) {
-	s.failure.CompareAndSwap(nil, &TxFailedError{Cause: cause, Aborted: aborted, nested: s.up != nil})
+	f := &TxFailedError{Cause: cause, Aborted: aborted, nested: s.up != nil}
+	if s.failure.CompareAndSwap(nil, f) || !aborted {
+		return
+	}
+	if old := s.failure.Load(); !old.Aborted {
+		f.Cause = fmt.Errorf("%w (the transaction could already only be rolled back: %w)", cause, old.Cause)
+		s.failure.CompareAndSwap(old, f) // else another abort was recorded meanwhile
+	}
 }
 
 // Observe records err, the outcome of a statement of engine run in tc's transaction, and returns it. When the

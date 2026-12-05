@@ -605,7 +605,7 @@ var reservedParamNames = func() map[string]bool {
 var (
 	reservedTypeNames      = setOf("New", "Pipeline", "Queries", "WrapPipeline")
 	reservedStatementNames = setOf("CacheStats", "Close", "If", "InTx", "Pipeline", "PipelineTx",
-		"WithPrepared", "WithTx", "Tx", "Abort", "Flush", "Runtime")
+		"WithPrepared", "WithTx", "Tx", "Abort", "Flush", "Runtime", "Try")
 )
 
 func setOf(names ...string) map[string]bool {
@@ -3017,7 +3017,7 @@ func generate(cfg Config) ([]byte, error) {
 	b.WriteString("func (pl *Pipeline) Runtime() *runtime.Pipeline { return (*runtime.Pipeline)(pl.p) }\n\n")
 
 	b.WriteString("// Abort fails the pipeline with err when the operation runs (inside an If arm: when the arm is taken);\n")
-	b.WriteString("// the transaction rolls back.\n")
+	b.WriteString("// the transaction rolls back, or, inside a Try block, that block does.\n")
 	b.WriteString("func (pl *Pipeline) Abort(err error) { pl.p.Abort(err) }\n\n")
 
 	b.WriteString("// Flush runs the queued operations (outside PipelineTx). A view made by\n")
@@ -3034,6 +3034,13 @@ func generate(cfg Config) ([]byte, error) {
 	b.WriteString("// Add arms with ElseIf and Else (at most one arm runs); Taken(i) reports which one ran.\n")
 	b.WriteString("func (pl *Pipeline) If(cond runtime.PipelineCond, fn func(*Pipeline)) *runtime.IfChain[*Pipeline] {\n")
 	b.WriteString("\treturn (*runtime.IfChain[*Pipeline])(rt.If(pl.p, rt.PipelineCond(cond), fn, pl.arm))\n")
+	b.WriteString("}\n\n")
+	b.WriteString("// Try queues a Try block on pl: fn queues the operations of its body on the handle it receives, and their\n")
+	b.WriteString("// writes stand only if all of them succeed. A failed assertion, an Abort or an unresolved forwarded argument\n")
+	b.WriteString("// rolls the block back, runs the alternative added with Else, and lets the pipeline go on; any other error\n")
+	b.WriteString("// fails the pipeline. Err says what became of the block once the pipeline ran.\n")
+	b.WriteString("func (pl *Pipeline) Try(fn func(*Pipeline)) *runtime.Try[*Pipeline] {\n")
+	b.WriteString("\treturn (*runtime.Try[*Pipeline])(rt.QueueTry(pl.p, fn, pl.arm))\n")
 	b.WriteString("}\n\n")
 	b.WriteString("func (pl *Pipeline) arm(h *rt.Pipeline) *Pipeline { return &Pipeline{p: h, q: pl.q} }\n\n")
 

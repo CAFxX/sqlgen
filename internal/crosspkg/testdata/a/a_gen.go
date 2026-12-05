@@ -124,7 +124,7 @@ func WrapPipeline(p *runtime.Pipeline) *Pipeline {
 func (pl *Pipeline) Runtime() *runtime.Pipeline { return (*runtime.Pipeline)(pl.p) }
 
 // Abort fails the pipeline with err when the operation runs (inside an If arm: when the arm is taken);
-// the transaction rolls back.
+// the transaction rolls back, or, inside a Try block, that block does.
 func (pl *Pipeline) Abort(err error) { pl.p.Abort(err) }
 
 // Flush runs the queued operations (outside PipelineTx). A view made by
@@ -141,6 +141,14 @@ func (pl *Pipeline) Flush() error {
 // Add arms with ElseIf and Else (at most one arm runs); Taken(i) reports which one ran.
 func (pl *Pipeline) If(cond runtime.PipelineCond, fn func(*Pipeline)) *runtime.IfChain[*Pipeline] {
 	return (*runtime.IfChain[*Pipeline])(rt.If(pl.p, rt.PipelineCond(cond), fn, pl.arm))
+}
+
+// Try queues a Try block on pl: fn queues the operations of its body on the handle it receives, and their
+// writes stand only if all of them succeed. A failed assertion, an Abort or an unresolved forwarded argument
+// rolls the block back, runs the alternative added with Else, and lets the pipeline go on; any other error
+// fails the pipeline. Err says what became of the block once the pipeline ran.
+func (pl *Pipeline) Try(fn func(*Pipeline)) *runtime.Try[*Pipeline] {
+	return (*runtime.Try[*Pipeline])(rt.QueueTry(pl.p, fn, pl.arm))
 }
 
 func (pl *Pipeline) arm(h *rt.Pipeline) *Pipeline { return &Pipeline{p: h, q: pl.q} }

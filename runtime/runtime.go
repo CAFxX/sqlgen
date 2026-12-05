@@ -1,14 +1,14 @@
 // Package runtime is what applications import next to a sqlgen-generated package: the handles (Open, DB,
 // Tx), the errors to check, the options to pass to Open, New, InTx and PipelineTx, the pipeline futures,
-// conditions and If
-// chains that a generated Pipeline hands out, the Query values that compose statements, and a few
+// conditions, If
+// chains and Try blocks that a generated Pipeline hands out, the Query values that compose statements, and a few
 // iterator helpers.
 //
 // The plumbing that generated code and the wire drivers share (statement cache, descriptors, pipeline
 // engine) is in the package runtime/rt, which has no API promise and is not for applications.
 //
 // Most data types here are aliases of types of package rt, where their fields are documented. The
-// types with behaviour (the futures, IfChain, PipelineCond and Pipeline) are defined here and declare
+// types with behaviour (the futures, IfChain, Try, PipelineCond and Pipeline) are defined here and declare
 // exactly the methods an application may call, and nothing else.
 package runtime
 
@@ -42,8 +42,12 @@ var (
 	// ran: after its Flush, or after the PipelineTx callback that received it returned. The operation is
 	// not executed; its future and every later Flush of the pipeline report a *PipelineRanError.
 	ErrPipelineRan = rt.ErrPipelineRan
-	// ErrBranchNotTaken is returned when reading a future from an untaken If/Else branch.
+	// ErrBranchNotTaken is returned when reading a future from an untaken If/Else branch, or from the Else of a
+	// Try block that did not run.
 	ErrBranchNotTaken = rt.ErrBranchNotTaken
+	// ErrRolledBack is matched (errors.Is) by every *RolledBackError: what was asked for belongs to a Try block
+	// of a pipeline that was rolled back.
+	ErrRolledBack = rt.ErrRolledBack
 	// ErrInvalidArgument is matched (errors.Is) by the errors of generated methods called with arguments that
 	// are unset, invalid or contradict each other: an unset Arg, an empty collection (ErrEmptySliceParam), a
 	// zero Query (ErrUninitializedQuery), a nil or repeated option, a column mask with bits the statement does
@@ -126,6 +130,12 @@ type TxFailedError = rt.TxFailedError
 // PipelineRanError is the error of an operation queued on a pipeline that already ran;
 // errors.Is(err, ErrPipelineRan) is true for it. Its fields are Statement and Op.
 type PipelineRanError = rt.PipelineRanError
+
+// RolledBackError says why a Try block of a pipeline was rolled back: Try.Err returns it, and so does every
+// future of an operation of the block, also of one that had succeeded or never ran; errors.Is(err,
+// ErrRolledBack) is true for it. Its fields are Label (the block's) and Cause, the failure, which it unwraps
+// to: errors.As finds the *AssertionError or *ArgError of the failing step.
+type RolledBackError = rt.RolledBackError
 
 // CacheStats is the telemetry of a generated Queries' statement cache (Queries.CacheStats): PreparedHits,
 // PartialHits, Misses, Promotions, Demotions, Evictions and RejectedAdmits count the cache's decisions;
@@ -211,6 +221,8 @@ const (
 	FallbackSession = rt.FallbackSession
 	// FallbackWireOff: the single-round-trip path is switched off (WithWire(WireOff)).
 	FallbackWireOff = rt.FallbackWireOff
+	// FallbackTry: the pipeline has a Try block, which no wire driver runs in its batch yet.
+	FallbackTry = rt.FallbackTry
 	// NumFallbackReasons is the length of CacheStats.FallbackReasons.
 	NumFallbackReasons = rt.NumFallbackReasons
 )

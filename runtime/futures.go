@@ -9,13 +9,14 @@ import (
 // Pipeline is the handle of a pipeline that is shared by every generated package queuing on it: the
 // Runtime method of a generated Pipeline returns it, and each package's WrapPipeline turns it back into
 // that package's typed view. Code that owns no generated package (an application layer composing the steps
-// of several packages) holds this type, and branches on it with If and Abort.
+// of several packages) holds this type, branches on it with If and Abort, and makes parts of it undoable with
+// Try.
 //
-// The handle an If arm's closure receives is scoped to that arm: it can queue only while the closure runs,
-// and while it runs no other handle can queue (doing so fails the pipeline with ErrInvalidArgument), so
-// every operation lands in the branch its code is written in. A Pipeline cannot flush: the pipeline's
-// owner (the generated Pipeline it came from, or the PipelineTx that made it) does. Like every pipeline
-// handle it is not safe for concurrent use.
+// The handle the closure of an If arm, a Try block or its Else receives is scoped to it: it can queue only
+// while the closure runs, and while it runs no other handle can queue (doing so fails the pipeline with
+// ErrInvalidArgument), so every operation lands in the branch its code is written in. A Pipeline cannot
+// flush: the pipeline's owner (the generated Pipeline it came from, or the PipelineTx that made it) does.
+// Like every pipeline handle it is not safe for concurrent use.
 type Pipeline rt.Pipeline
 
 // If starts an If chain on p: fn queues the arm's operations (of any generated package, through its
@@ -28,8 +29,20 @@ func (p *Pipeline) If(cond PipelineCond, fn func(*Pipeline)) *IfChain[*Pipeline]
 	return (*IfChain[*Pipeline])(rt.If((*rt.Pipeline)(p.valid("If")), rt.PipelineCond(cond), fn, armHandle))
 }
 
+// Try queues a Try block on p: fn queues the operations of its body (of any generated package, through its
+// WrapPipeline) on the handle it receives, and their writes stand only if all of them succeed. A failed
+// assertion, an Abort or an unresolved forwarded argument in the body rolls the block back, and the pipeline
+// goes on, with the alternative (Else) if there is one; any other error (a database error, a canceled context)
+// fails the pipeline as it would anywhere, and leaves the transaction rollback-only. The values and conditions
+// of the body's operations are usable inside it, and after it only in an If arm on Committed(). It is the same
+// block as a generated Pipeline's Try. It panics on a nil or zero *Pipeline.
+func (p *Pipeline) Try(fn func(*Pipeline)) *Try[*Pipeline] {
+	return (*Try[*Pipeline])(rt.QueueTry((*rt.Pipeline)(p.valid("Try")), fn, armHandle))
+}
+
 // Abort fails the pipeline with err when the operation runs (inside an If arm: when the arm is taken); the
-// transaction rolls back. A nil err fails it with ErrAssertionFailed. It panics on a nil or zero *Pipeline.
+// transaction rolls back, or, inside a Try block, that block does. A nil err fails it with ErrAssertionFailed.
+// It panics on a nil or zero *Pipeline.
 func (p *Pipeline) Abort(err error) { (*rt.Pipeline)(p.valid("Abort")).Abort(err) }
 
 // armHandle makes the handle an If arm's closure receives. It captures nothing, so queuing an arm
@@ -90,6 +103,33 @@ func (c *IfChain[P]) Taken(i int) bool { return (*rt.IfChain[P])(c).Taken(i) }
 // Skipped reports whether the chain sat inside an enclosing If arm that did not run, so that none of its
 // conditions was considered (false before the pipeline ran successfully).
 func (c *IfChain[P]) Skipped() bool { return (*rt.IfChain[P])(c).Skipped() }
+
+// Try is a Try block of a pipeline: Pipeline.Try starts it with its body, Else adds the alternative. Each
+// closure receives a handle scoped to it. Once the pipeline ran, Err says what became of the block.
+type Try[P any] rt.Try[P]
+
+// Else adds the alternative of the block, which runs only after the block was rolled back, and outside it: a
+// failure of the alternative fails what is around the Try, the pipeline or an enclosing block. It must directly
+// follow its Try, on the same pipeline handle. What the alternative produces is usable inside it, and after it
+// only in an If arm on RolledBack().
+func (t *Try[P]) Else(fn func(P)) *Try[P] { return (*Try[P])((*rt.Try[P])(t).Else(fn)) }
+
+// Label names the block in its *RolledBackError and in the errors of queuing.
+func (t *Try[P]) Label(label string) *Try[P] { return (*Try[P])((*rt.Try[P])(t).Label(label)) }
+
+// Committed is the condition "the block ran and its writes stand", for an If queued after the block (and its
+// Else). It is false when the block was rolled back, and when an If arm around the Try was not taken.
+func (t *Try[P]) Committed() PipelineCond { return PipelineCond((*rt.Try[P])(t).Committed()) }
+
+// RolledBack is the condition "the block ran and was rolled back", for an If queued after the block (and its
+// Else). It is false when the block committed, and when an If arm around the Try was not taken.
+func (t *Try[P]) RolledBack() PipelineCond { return PipelineCond((*rt.Try[P])(t).RolledBack()) }
+
+// Err says what became of the block once the pipeline ran: nil when its writes stand (as far as the pipeline
+// goes), the *RolledBackError (errors.Is ErrRolledBack) of the block, or of one around it, that undid them,
+// ErrBranchNotTaken when the block did not run. Before the pipeline ran it is ErrFutureNotReady, and after a
+// failed run the pipeline's error.
+func (t *Try[P]) Err() error { return (*rt.Try[P])(t).Err() }
 
 // ExecFuture represents the pending result of an exec statement queued in a Pipeline.
 type ExecFuture rt.ExecFuture
