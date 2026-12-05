@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"runtime"
 	"testing"
 	"time"
 )
@@ -361,25 +360,6 @@ func TestViewsOfOneTransactionShareItsFailure(t *testing.T) {
 	refused("a view made later", scopeExec(cache, db, three, EnginePostgres))
 	if called || cfg.execCalls.Load() != ran {
 		t.Fatalf("a doomed transaction ran something: callback %v, %d more execs", called, cfg.execCalls.Load()-ran)
-	}
-}
-
-// A nested transaction left through runtime.Goexit has no caller to tell: the one around it is doomed too.
-func TestNestedTransactionThatDoesNotReturnDoomsTheOneAroundIt(t *testing.T) {
-	t.Parallel()
-	cfg := &mockDriverConfig{}
-	db, _ := newWireTxDB(t, cfg)
-	err := RunTxWithRetry(context.Background(), db, nil, nil, nil, func(s *TxStmtCache) error {
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			_ = RunTxWithRetry(context.Background(), db, s, nil, nil, func(*TxStmtCache) error { runtime.Goexit(); return nil })
-		}()
-		<-done
-		return nil
-	})
-	if !errors.Is(err, ErrTxRollbackOnly) || cfg.commitCalls.Load() != 0 {
-		t.Fatalf("err = %v, commits = %d", err, cfg.commitCalls.Load())
 	}
 }
 

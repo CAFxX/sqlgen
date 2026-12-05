@@ -165,12 +165,11 @@ func TestFuzzBatchChunking(t *testing.T) {
 				3*rowsPerChunk-1, f.rangeI(1, 40))
 			n = max(1, min(n, 150))
 			rows := f.genRows(n)
-			in := slices.Clone(rows)
 			v := fzIns{Order: f.intn(4), Path: f.intn(2)}
 			if v.Order == 3 {
 				rows = litRows(rows)
 			}
-			in = slices.Clone(rows)
+			in := slices.Clone(rows)
 			f.reset(nil)
 			cases++
 			aff, err := a.Insert(f.ctx, v, in)
