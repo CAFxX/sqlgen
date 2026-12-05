@@ -57,11 +57,20 @@ type relatedBody struct {
 	Title     string            `json:"title"`
 }
 
+// componentBody is one content of a bundle; only one that is on sale itself is named and linked.
 type componentBody struct {
-	ID       platform.PublicID `json:"id"`
-	Slug     string            `json:"slug"`
-	Title    string            `json:"title"`
-	Quantity int64             `json:"quantity"`
+	ID       *platform.PublicID `json:"id,omitempty"`
+	Slug     string             `json:"slug,omitempty"`
+	Title    string             `json:"title"`
+	Quantity int64              `json:"quantity"`
+}
+
+func component(c catalog.BundleComponent) componentBody {
+	body := componentBody{Title: c.Title, Quantity: c.Quantity}
+	if c.OnSale {
+		body.ID, body.Slug = &c.ProductPublicID, c.Slug
+	}
+	return body
 }
 
 type offerBody struct {
@@ -113,9 +122,7 @@ func productResponse(p app.ProductPage) productBody {
 		Related: list(p.Related, func(r catalog.Related) relatedBody {
 			return relatedBody{r.Relation, r.Direction, r.RelatedPublicID, r.Slug, r.Title}
 		}),
-		Components: list(p.Components, func(c catalog.BundleComponent) componentBody {
-			return componentBody{c.ProductPublicID, c.Slug, c.Title, c.Quantity}
-		}),
+		Components: list(p.Components, component),
 		Offers: list(p.Offers, func(o sellers.ProductOffer) offerBody {
 			return offerBody{o.ListingPublicID, o.VariantPublicID, o.SKU, o.Condition,
 				o.PriceMinor, sellerBody{o.SellerPublicID, o.SellerName}}

@@ -42,20 +42,38 @@ func TestCodeFitsAGitHubCodeBlock(t *testing.T) {
 }
 
 // tooWide lists the lines (1-based) wider than maxColumns, a tab counting as four; in markdown only
-// the lines of fenced code blocks count (prose is wrapped by the reader).
+// the lines of fenced code blocks count (prose is wrapped by the reader). A fence of backticks or
+// tildes closes at a line of at least as many of the same, and nothing else.
 func tooWide(src string, markdown bool) []int {
 	var wide []int
-	code := !markdown
+	fence := "" // the run that opened the block the line is in
 	for i, line := range strings.Split(src, "\n") {
-		if markdown && strings.HasPrefix(strings.TrimSpace(line), "```") {
-			code = !code
-			continue
+		if markdown {
+			text := strings.TrimSpace(line)
+			switch {
+			case fence == "":
+				fence = openingFence(text)
+				continue
+			case strings.HasPrefix(text, fence) && strings.Trim(text, fence[:1]) == "":
+				fence = ""
+				continue
+			}
 		}
-		if code && utf8.RuneCountInString(line)+3*strings.Count(line, "\t") > maxColumns {
+		if utf8.RuneCountInString(line)+3*strings.Count(line, "\t") > maxColumns {
 			wide = append(wide, i+1)
 		}
 	}
 	return wide
+}
+
+// openingFence returns the run of backticks or tildes that makes text open a code block, or "".
+func openingFence(text string) string {
+	for _, mark := range []string{"`", "~"} {
+		if n := len(text) - len(strings.TrimLeft(text, mark)); n >= 3 {
+			return text[:n]
+		}
+	}
+	return ""
 }
 
 func TestTooWide(t *testing.T) {
@@ -72,6 +90,10 @@ func TestTooWide(t *testing.T) {
 		"runes, not bytes":  {src: strings.Repeat("é", maxColumns)},
 		"markdown prose":    {src: long, markdown: true},
 		"markdown code block": {src: long + "\n```go\n" + long + "\n```\n" + long, markdown: true,
+			want: []int{3}},
+		"a shorter fence inside": {src: "````\n```\n" + long + "\n````\n" + long, markdown: true,
+			want: []int{3}},
+		"tildes": {src: "~~~ sql\n```\n" + long + "\n~~~\n" + long, markdown: true,
 			want: []int{3}},
 	} {
 		if got := tooWide(tc.src, tc.markdown); !slices.Equal(got, tc.want) {

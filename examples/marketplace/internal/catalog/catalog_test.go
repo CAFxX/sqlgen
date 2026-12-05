@@ -296,6 +296,10 @@ func TestAttributeValuesAreTypedAndScoped(t *testing.T) {
 			ON d.tenant_id = o.tenant_id AND d.id = o.attribute_id WHERE o.tenant_id = $1
 			AND d.key = 'layout' LIMIT 1`)
 
+	var screen int64
+	scan(&screen,
+		`SELECT id FROM catalog.attribute_definitions WHERE tenant_id = $1 AND key = 'screen_in'`)
+
 	// Every statement runs in a transaction that is rolled back, so the shared dataset is
 	// untouched.
 	try := func(name, want, stmt string, args ...any) {
@@ -318,6 +322,10 @@ func TestAttributeValuesAreTypedAndScoped(t *testing.T) {
 	try("an integer attribute with its text column set",
 		"product_attribute_values_one_typed_column",
 		fmt.Sprintf(ins, "text_value", "$5"), laptop, memory, "integer", "lots")
+	try("a decimal that is no number", "product_attribute_values_decimal_number",
+		fmt.Sprintf(ins, "dec_value", "$5"), laptop, screen, "decimal", "NaN")
+	try("a brand slug no search filter could name", "brands_slug_length",
+		`INSERT INTO catalog.brands (tenant_id, slug, name) VALUES ($1, repeat('a', 65), 'A')`)
 	try("two typed columns set", "product_attribute_values_one_typed_column",
 		fmt.Sprintf(ins, "int_value, bool_value", "$5, true"), laptop, memory, "integer", 16)
 	try("no typed column set", "product_attribute_values_one_typed_column",

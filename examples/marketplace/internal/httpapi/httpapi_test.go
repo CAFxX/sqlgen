@@ -2,6 +2,7 @@ package httpapi_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"log/slog"
 	"math/rand/v2"
@@ -9,16 +10,19 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/app"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/catalog"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/httpapi"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/seed"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/testpg"
+	"github.com/CAFxX/sqlgen/runtime"
 )
 
 func TestMain(m *testing.M) { os.Exit(testpg.Run(m)) }
@@ -183,6 +187,48 @@ func TestProductPagesOfEveryKind(t *testing.T) {
 		if code != http.StatusOK || !check(page) || onlyPublicIDs(t, category, page) == 0 {
 			t.Errorf("%s: %d %v", category, code, page)
 		}
+	}
+}
+
+// A bundle goes on listing what is in it after a content stops being sold on its own, but names
+// and links only the contents that have a page.
+func TestBundleContentsNoLongerSold(t *testing.T) {
+	t.Parallel()
+	d := testpg.Get(t)
+	tn := d.SeedOne(t)
+	db := d.Platform(t, platform.RoleApp)
+	h := httpapi.New(httpapi.Config{App: app.New(db), Timeout: 30 * time.Second,
+		Tenant: httpapi.Hosts(map[string]platform.TenantID{"shop.test": tn.ID})})
+	bundle := d.PublicID(t, "catalog.products", tn.Products[tn.ByCategory["bundles"][0]])
+	retired := tn.ByCategory["laptops"][0] // in the first bundle
+	contents := func() (all []map[string]any) {
+		code, page := get(t, h, "shop.test", "/v1/products/"+bundle.String())
+		if code != http.StatusOK {
+			t.Fatalf("%d %v", code, page)
+		}
+		return items(page["components"])
+	}
+	before := contents()
+	if err := db.Write(context.Background(), tn.ID, func(p *runtime.Pipeline) error {
+		catalog.In(p, tn.ID).Retire(tn.Products[retired]).AssertRows(1)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	after, unnamed := contents(), 0
+	for i, c := range after {
+		if c["id"] == nil && c["slug"] == nil {
+			unnamed++
+			if before[i]["slug"] != retired || c["title"] != before[i]["title"] ||
+				c["quantity"] != before[i]["quantity"] {
+				t.Errorf("%v became %v", before[i], c)
+			}
+		} else if !reflect.DeepEqual(c, before[i]) {
+			t.Errorf("%v became %v", before[i], c)
+		}
+	}
+	if len(after) != len(before) || unnamed != 1 {
+		t.Errorf("contents %v became %v", before, after)
 	}
 }
 

@@ -492,8 +492,9 @@ modules, not a shortcut around them.
   need a per-tenant language setting. Facets are counted per request; a large marketplace needs projections (stage 6).
 - **Serving**: there is no server binary yet; configuration (DSN, host names), authentication, rate limits and metrics
   come with the first write endpoint.
-- **Size of a product**: its variants, images and attributes are listed whole; nothing bounds how many there are. The
-  write side that lets sellers or operators add them has to (stage 3).
+- **Size of a product**: its variants, images, attributes and bundle contents are listed whole; nothing bounds how
+  many there are, nor the quantities that nested bundles multiply (an absurd chain overflows `bigint`). The write side
+  that lets sellers or operators add them has to (stage 3).
 - **Plan caching on the wire path**: the single-round-trip path plans every statement every time (7.5). Either sqlgen
   adds prepared-statement reuse to `pgxwire`, or the heaviest reads become plain prepared queries inside a
   tenant-scoped transaction.

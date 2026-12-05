@@ -298,7 +298,8 @@ func (o Ops) Neighbourhood(root int64, maxDepth int32,
 		min(maxDepth, MaxNeighbourhoodDepth))
 }
 
-// BundleComponents explodes a bundle into its leaf components with their total quantities.
+// BundleComponents explodes a bundle into its leaf components with their total quantities. Every
+// component is listed, being part of what the bundle is; OnSale tells which have a page.
 func (o Ops) BundleComponents(bundle runtime.Arg[int64]) *runtime.SliceFuture[BundleComponent] {
 	return o.pl.BundleComponents(o.tenant, bundle)
 }

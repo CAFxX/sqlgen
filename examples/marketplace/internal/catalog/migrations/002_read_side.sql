@@ -13,6 +13,13 @@ ALTER TABLE catalog.variants ADD UNIQUE (tenant_id, public_id);
 ALTER TABLE catalog.products ADD CONSTRAINT products_title_length
     CHECK (char_length(title) <= 200);
 
+-- Brand slugs travel back as search filters, which are bounded.
+ALTER TABLE catalog.brands ADD CONSTRAINT brands_slug_length CHECK (char_length(slug) <= 64);
+
+-- numeric holds NaN, which no range filter or facet of a decimal attribute can answer.
+ALTER TABLE catalog.product_attribute_values ADD CONSTRAINT product_attribute_values_decimal_number
+    CHECK (dec_value <> 'NaN');
+
 -- Pages of search results are sorted after the join with the offers, so the title index of the
 -- first version served nothing any more.
 DROP INDEX catalog.products_by_title;

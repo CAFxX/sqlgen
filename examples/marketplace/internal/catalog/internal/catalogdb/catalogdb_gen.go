@@ -401,6 +401,7 @@ type BundleComponent struct {
 	ProductPublicID platform.PublicID
 	Slug            string
 	Title           string
+	OnSale          bool
 	Quantity        int64
 }
 
@@ -5675,8 +5676,9 @@ const (
 	BundleComponentsColProductPublicID BundleComponentsCols = 1 << 1
 	BundleComponentsColSlug            BundleComponentsCols = 1 << 2
 	BundleComponentsColTitle           BundleComponentsCols = 1 << 3
-	BundleComponentsColQuantity        BundleComponentsCols = 1 << 4
-	BundleComponentsColsAll            BundleComponentsCols = (1 << 5) - 1
+	BundleComponentsColOnSale          BundleComponentsCols = 1 << 4
+	BundleComponentsColQuantity        BundleComponentsCols = 1 << 5
+	BundleComponentsColsAll            BundleComponentsCols = (1 << 6) - 1
 )
 
 type paramsBundleComponents struct {
@@ -5692,8 +5694,8 @@ var descBundleComponents = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	TopOrderBy:  true,
 	SortKeys:    []string{"p.title", "p.id"},
 	SortKeyMods: []string{"", ""},
-	StaticSQL:   "WITH RECURSIVE bom(component_id, quantity, path) AS (\n  SELECT r.from_product_id, r.quantity::bigint, ARRAY[r.to_product_id, r.from_product_id]\n  FROM catalog.product_relations r\n  WHERE r.tenant_id = $1 AND r.relation = 'part_of_bundle'\n    AND r.to_product_id = $2\n  UNION ALL\n  SELECT r.from_product_id, b.quantity * r.quantity, b.path || r.from_product_id\n  FROM bom b\n  JOIN catalog.product_relations r ON r.tenant_id = $3\n    AND r.relation = 'part_of_bundle' AND r.to_product_id = b.component_id\n  WHERE r.from_product_id <> ALL (b.path)\n)\nSELECT p.id AS product_id, p.public_id AS product_public_id, p.slug, p.title, SUM(b.quantity)::bigint AS quantity\nFROM bom b\nJOIN catalog.products p ON p.tenant_id = $4 AND p.id = b.component_id\nWHERE NOT EXISTS (SELECT 1 FROM catalog.product_relations x\n                  WHERE x.tenant_id = $5 AND x.relation = 'part_of_bundle'\n                    AND x.to_product_id = b.component_id)\nGROUP BY p.id, p.public_id, p.slug, p.title\nORDER BY p.title, p.id",
-	Segments:    []string{"WITH RECURSIVE bom(component_id, quantity, path) AS (\n  SELECT r.from_product_id, r.quantity::bigint, ARRAY[r.to_product_id, r.from_product_id]\n  FROM catalog.product_relations r\n  WHERE r.tenant_id = ", " AND r.relation = 'part_of_bundle'\n    AND r.to_product_id = ", "\n  UNION ALL\n  SELECT r.from_product_id, b.quantity * r.quantity, b.path || r.from_product_id\n  FROM bom b\n  JOIN catalog.product_relations r ON r.tenant_id = ", "\n    AND r.relation = 'part_of_bundle' AND r.to_product_id = b.component_id\n  WHERE r.from_product_id <> ALL (b.path)\n)\nSELECT ", "\n", "FROM bom b\nJOIN catalog.products p ON p.tenant_id = ", " AND p.id = b.component_id\nWHERE NOT EXISTS (SELECT 1 FROM catalog.product_relations x\n                  WHERE x.tenant_id = ", " AND x.relation = 'part_of_bundle'\n                    AND x.to_product_id = b.component_id)\nGROUP BY p.id, p.public_id, p.slug, p.title\n", "ORDER BY p.title, p.id"},
+	StaticSQL:   "WITH RECURSIVE bom(component_id, quantity, path) AS (\n  SELECT r.from_product_id, r.quantity::bigint, ARRAY[r.to_product_id, r.from_product_id]\n  FROM catalog.product_relations r\n  WHERE r.tenant_id = $1 AND r.relation = 'part_of_bundle'\n    AND r.to_product_id = $2\n  UNION ALL\n  SELECT r.from_product_id, b.quantity * r.quantity, b.path || r.from_product_id\n  FROM bom b\n  JOIN catalog.product_relations r ON r.tenant_id = $3\n    AND r.relation = 'part_of_bundle' AND r.to_product_id = b.component_id\n  WHERE r.from_product_id <> ALL (b.path)\n)\nSELECT p.id AS product_id, p.public_id AS product_public_id, p.slug, p.title, p.status = 'active' AS on_sale, SUM(b.quantity)::bigint AS quantity\nFROM bom b\nJOIN catalog.products p ON p.tenant_id = $4 AND p.id = b.component_id\nWHERE NOT EXISTS (SELECT 1 FROM catalog.product_relations x\n                  WHERE x.tenant_id = $5 AND x.relation = 'part_of_bundle'\n                    AND x.to_product_id = b.component_id)\nGROUP BY p.id, p.public_id, p.slug, p.title, p.status\nORDER BY p.title, p.id",
+	Segments:    []string{"WITH RECURSIVE bom(component_id, quantity, path) AS (\n  SELECT r.from_product_id, r.quantity::bigint, ARRAY[r.to_product_id, r.from_product_id]\n  FROM catalog.product_relations r\n  WHERE r.tenant_id = ", " AND r.relation = 'part_of_bundle'\n    AND r.to_product_id = ", "\n  UNION ALL\n  SELECT r.from_product_id, b.quantity * r.quantity, b.path || r.from_product_id\n  FROM bom b\n  JOIN catalog.product_relations r ON r.tenant_id = ", "\n    AND r.relation = 'part_of_bundle' AND r.to_product_id = b.component_id\n  WHERE r.from_product_id <> ALL (b.path)\n)\nSELECT ", "\n", "FROM bom b\nJOIN catalog.products p ON p.tenant_id = ", " AND p.id = b.component_id\nWHERE NOT EXISTS (SELECT 1 FROM catalog.product_relations x\n                  WHERE x.tenant_id = ", " AND x.relation = 'part_of_bundle'\n                    AND x.to_product_id = b.component_id)\nGROUP BY p.id, p.public_id, p.slug, p.title, p.status\n", "ORDER BY p.title, p.id"},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotScalar},
@@ -5704,7 +5706,7 @@ var descBundleComponents = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotSelectGuardHaving},
 	},
-	SelectColExprs: []string{"p.id AS product_id", "p.public_id AS product_public_id", "p.slug", "p.title", "SUM(b.quantity)::bigint AS quantity"},
+	SelectColExprs: []string{"p.id AS product_id", "p.public_id AS product_public_id", "p.slug", "p.title", "p.status = 'active' AS on_sale", "SUM(b.quantity)::bigint AS quantity"},
 })
 
 func expandBundleComponentsParams(dst *[]any, dialect rt.Dialect, p paramsBundleComponents) error {
@@ -5744,7 +5746,7 @@ func computeBundleComponentsKey(p paramsBundleComponents) (rt.VariantKey, uint64
 	var colMask uint64
 	colMask = uint64(p.SelectCols & BundleComponentsColsAll)
 	if colMask != 0 {
-		colMask |= 0x10
+		colMask |= 0x20
 	}
 	if colMask == uint64(BundleComponentsColsAll) {
 		colMask = 0
@@ -5776,7 +5778,7 @@ func BundleComponentsQuery(tenantID int64, bundleID int64, selectCols ...BundleC
 func scanBundleComponentsRow(scanner interface{ Scan(...any) error }, dst *BundleComponent, colMask uint64) error {
 	_ = colMask
 	var item BundleComponent
-	var scanBuf [5]any
+	var scanBuf [6]any
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
@@ -5799,6 +5801,10 @@ func scanBundleComponentsRow(scanner interface{ Scan(...any) error }, dst *Bundl
 		scanCount++
 	}
 	if (effMask & (1 << 4)) != 0 {
+		scanBuf[scanCount] = &item.OnSale
+		scanCount++
+	}
+	if (effMask & (1 << 5)) != 0 {
 		scanBuf[scanCount] = &item.Quantity
 		scanCount++
 	}

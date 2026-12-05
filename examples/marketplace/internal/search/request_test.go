@@ -105,6 +105,7 @@ func TestNewRequest(t *testing.T) {
 		"not UTF-8":       {Text: "\xff"},
 		"too many brands": {Brands: strings.Fields("a b c d e f")},
 		"a bad brand":     {Brands: []string{"A"}},
+		"a long brand":    {Brands: []string{strings.Repeat("a", 65)}},
 		"a filter twice":  {Attributes: []catalog.AttributeFilter{flag, flag}},
 		"a bad price":     {MinPrice: &negative},
 		"unknown sort":    {Sort: "random"},
@@ -125,6 +126,7 @@ func TestNewRequest(t *testing.T) {
 		text  string
 	}{
 		{Params{}, Newest, DefaultPageSize, ""},
+		{Params{Brands: []string{strings.Repeat("a", 64)}}, Newest, DefaultPageSize, ""},
 		{Params{Text: " ultra "}, Relevance, DefaultPageSize, "ultra"},
 		{Params{Text: strings.Repeat("é", MaxTextLength), Sort: Title, Limit: MaxPageSize}, Title,
 			MaxPageSize, strings.Repeat("é", MaxTextLength)},

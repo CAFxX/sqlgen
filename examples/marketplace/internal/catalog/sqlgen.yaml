@@ -452,13 +452,14 @@ statements:
         WHERE r.from_product_id <> ALL (b.path)
       )
       SELECT p.id AS product_id:int64, p.public_id AS product_public_id:platform.PublicID,
-             p.slug:string, p.title:string, SUM(b.quantity)::bigint AS quantity:int64
+             p.slug:string, p.title:string, p.status = 'active' AS on_sale:bool,
+             SUM(b.quantity)::bigint AS quantity:int64
       FROM bom b
       JOIN catalog.products p ON p.tenant_id = :tenant_id AND p.id = b.component_id
       WHERE NOT EXISTS (SELECT 1 FROM catalog.product_relations x
                         WHERE x.tenant_id = :tenant_id AND x.relation = 'part_of_bundle'
                           AND x.to_product_id = b.component_id)
-      GROUP BY p.id, p.public_id, p.slug, p.title
+      GROUP BY p.id, p.public_id, p.slug, p.title, p.status
       ORDER BY p.title, p.id
 
   # ---- Facets ----
