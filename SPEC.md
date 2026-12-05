@@ -77,27 +77,13 @@ Target Go version: **Go 1.27+** (matches `go.mod`)
 │   ├── mysqlwire.go                    # OpenDB / Connector (the pool keeps the caller's config; each pooled conn lazily opens a multiStatements companion that runs only sqlgen batches, closed with it), userConn.ExecTxPipeline (one QueryContext of the multi-statement text on the companion), capability probe, max_allowed_packet check, failure recovery turn; user-tx pipelines run sequentially
 │   └── *_test.go                       # engine tests (skipped without SQLGEN_*_DSN) and hermetic fake-connection tests
 ├── integration/                        # NESTED MODULE: real-engine suite incl. wire-vs-sequential differential, network-turn counts, failure/concurrency tests
-└── examples/                           # Clean-room dogfooding applications built strictly from DOCS.md
-    ├── fintech_ledger/
-    │   ├── sqlgen.yaml
-    │   ├── ledger_gen.go
-    │   ├── service.go
-    │   └── service_test.go
-    ├── saas_multitenant/
-    │   ├── sqlgen.yaml
-    │   ├── portal_gen.go
-    │   ├── portal.go
-    │   └── portal_test.go
-    ├── ecommerce_inventory/
-    │   ├── sqlgen.yaml
-    │   ├── inventory_gen.go
-    │   ├── worker.go
-    │   └── worker_test.go
-    └── clearing_exchange/
-        ├── sqlgen.yaml
-        ├── exchange_gen.go
-        ├── engine.go
-        └── engine_test.go
+├── internal/testfixtures/              # Regression fixtures with their hand-written code, tests and benchmarks
+│   ├── clearing/                       # sqlgen.yaml, exchange_gen.go, engine.go
+│   └── inventory/                      # sqlgen.yaml, inventory_gen.go, worker.go
+└── examples/                           # Clean-room dogfooding applications built strictly from DOCS.md (README.md indexes them)
+    ├── ledger/                         # sqlgen.yaml, ledger_gen.go, schema.sql, ledger.go, *_test.go
+    ├── directory/                      # sqlgen.yaml, directory_gen.go, schema.sql, directory.go, example_test.go
+    └── marketplace/                    # NESTED MODULE (PostgreSQL 18): several modules composing queries and transactions
 ```
 
 External dependencies in `go.mod`:
@@ -934,7 +920,7 @@ For each statement `<Name>` in `sqlgen.yaml`, `Generate` emits into a single `by
 
 ## 10. User Documentation Specification (`DOCS.md`)
 
-Because the Clean-Room Dogfooding Protocol (Section 11) requires users/sub-agents to build complex applications relying **exclusively on `DOCS.md` and the `sqlgen` CLI**, `DOCS.md` MUST be authored as a comprehensive, accurate, self-contained user manual containing:
+Because the Clean-Room Dogfooding Protocol (Section 11) requires users/sub-agents to build applications relying **exclusively on `DOCS.md` and the `sqlgen` CLI**, `DOCS.md` MUST be authored as a comprehensive, accurate, self-contained user manual containing:
 1. **Quickstart & CLI Reference**: Exact `go run ./cmd/sqlgen -config sqlgen.yaml` and `//go:generate` usage, `-check` mode for CI, and full `sqlgen.yaml` schema reference.
 2. **Complete SQL DSL Cookbook**: Copy-pasteable examples and exact rules for:
    - Inline output columns (`SELECT id:int64, expr AS alias:string`) and single-column vs. struct return types.
@@ -954,62 +940,27 @@ Because the Clean-Room Dogfooding Protocol (Section 11) requires users/sub-agent
 
 ## 11. Multi-Persona Clean-Room Dogfooding Protocol (`examples/`)
 
-To validate ergonomics, documentation completeness, and end-to-end reliability under realistic production workloads, four complete applications MUST be built in `examples/` and tested end-to-end.
+To validate ergonomics and documentation, the applications in `examples/` MUST be built from the user documentation and tested end-to-end.
 
 ### 11.1. The Clean-Room Information Barrier & Ergonomics Feedback Loop
 1. **Information Barrier**:
    - When building each dogfooding package under `examples/`, the developer/sub-agent acting as the "sqlgen user" MUST rely **exclusively on `DOCS.md` and the compiled `cmd/sqlgen` binary** (generating `*_gen.go` by invoking `cmd/sqlgen` on the example's `sqlgen.yaml`).
    - The dogfooding packages MUST NOT import internal generator symbols or rely on undocumented runtime internals.
 2. **Zero-Friction Ergonomics Loop**:
-   - Any ambiguity in `DOCS.md`, unintuitive generated method signature, confusing compile-time error message, or awkward call-site boilerplate discovered while writing the 4 dogfooding applications MUST be treated as a defect: fix `generator.go`, `runtime/`, and `DOCS.md`, regenerate `*_gen.go`, and re-verify.
+   - Any ambiguity in `DOCS.md`, unintuitive generated method signature, confusing compile-time error message, or awkward call-site boilerplate discovered while writing the dogfooding applications MUST be treated as a defect: fix `generator.go`, `runtime/`, and `DOCS.md`, regenerate `*_gen.go`, and re-verify.
 
-### 11.2. Dogfooding Persona 1: High-Concurrency Double-Entry Fintech Ledger (`examples/fintech_ledger`)
-- **Domain**: Multi-currency account ledger supporting atomic transfers, overdraft protection, idempotency keys, audit logging, and bulk settlement.
-- **Features Road-Tested**:
-  - `PipelineTx` with `.AssertRows(1)`, `.AssertFound()`, and `p.If(cond, fn).Else(fn)` (on sufficient balance: debit sender, credit receiver, insert transfer receipt; on insufficient balance: the `Else` arm records a `rejected_insufficient_funds` audit event and commits without moving funds; on frozen account via the declared condition `Frozen`: `thenP.Abort(ErrAccountFrozen)` rolls back the entire transaction).
-  - Deadlock-free bulk settlement via `UpsertAccountBalances` using composite presorting (`OrgID:int64 ASC, AccountID:int64 ASC`).
-  - Contending concurrent transfers under `runtime.WithTxRetry(runtime.DefaultRetryPolicy())`.
-- **Mandatory End-to-End Test (`examples/fintech_ledger/service_test.go`)**:
-  - Initialize 20 accounts with `$200,000` total supply (`$10,000` each).
-  - Spawn 16 goroutines concurrently executing random bidirectional transfers (`A -> B` and `B -> A`), bulk settlements, and frozen-account attempts.
-  - Assert **strict conservation of money** ($\sum \text{balances} == \$200,000$), zero unhandled deadlock errors, and identical state transitions on both `wire.Pipeliner` and sequential `*sql.Tx`.
+### 11.2. The Examples
+The examples show the recommended way and nothing else; each has a README with its reading order. [examples/README.md](examples/README.md) indexes them.
+- `examples/ledger`: transactions. `PipelineTx` with conditions (`conds:`), `If` / `ElseIf` / `Else`, `Abort`, guarded writes with `AssertRows(1)`, `InTx`, retries and idempotency keys (a replay is `ErrKeyUsed`).
+- `examples/directory`: one search statement with optional blocks, `sqlgen.Order`, `sqlgen.Seek` keyset pagination and a `SelectCols` mask.
+- `examples/marketplace`: independently owned modules composing queries and sharing transactions and round trips on PostgreSQL 18.
 
-### 11.3. Dogfooding Persona 2: Multi-Tenant B2B SaaS Analytics & Admin Portal (`examples/saas_multitenant`)
-- **Domain**: Multi-tenant user/organization management and invoice cohort reporting portal.
-- **Features Road-Tested**:
-  - Dynamic search query (`SearchMembers`) combining 4 `{?Name: ...}` optional blocks (`WithOrgDetails`, `WithRole`, `WithStatuses`, `WithMinScore`) and `SelectCols` bitmask projection (compact list view vs. full profile view).
-  - Multi-column keyset pagination (`ListMembersPaginated`) with `After:sqlgen.Seek` and `Sort:sqlgen.Order(role, score, created_at, id)`.
-  - 3-level curried `sqlgen.Query` composition: composing `ActiveOrgsQuery` + `SearchMembersQuery` into `AggregateCohortInvoices`.
-- **Mandatory End-to-End Test (`examples/saas_multitenant/portal_test.go`)**:
-  - Seed 5 organizations, 300 members, and 1,000 invoices.
-  - Road-test dynamic filter combinations, partial column projections (`SelectCols`), full keyset pagination across all pages with mixed `ASC`/`DESC` sort orders, and curried CTE cohort reporting.
+The two small ones run offline on SQLite; their tests are `Example` functions with checked output.
 
-### 11.4. Dogfooding Persona 3: E-Commerce Fulfillment & Streaming Archival Engine (`examples/ecommerce_inventory`)
-- **Domain**: High-volume order ingestion, bulk SKU lookup, and $O(1)$-memory historical order archival pipeline.
-- **Features Road-Tested**:
-  - Bulk composite-key `SELECT` lookup (`GetInventoryBySKUs`).
-  - Heavy-hitter batch promotion on `InsertOrderItems` (repeated `500`-row and `400`-row batches) followed by a `1400`-row spike that runs as one exact statement and is not promoted.
-  - Streaming ETL pipeline: `StreamFulfilledOrdersSeq` $\rightarrow$ `runtime.MapSeq2` $\rightarrow$ `InsertArchivedOrdersStream` $\rightarrow$ `DeleteFulfilledOrdersByIDs` (with `:IDs:[]int64 ASC`).
-- **Mandatory End-to-End Test (`examples/ecommerce_inventory/worker_test.go`)**:
-  - Ingest 3,000 order items across recurring batch sizes, verify `q.CacheStats().Promotions` and `PreparedHits`, stream-archive 2,000 fulfilled orders in $O(1)$ memory, and verify `cmd/sqlgen -check` passes on all 4 example directories.
-
-### 11.5. Dogfooding Persona 4: Multi-Asset Derivatives & Spot Clearing Exchange (`examples/clearing_exchange`)
-- **Domain**: Institutional multi-asset clearing house, real-time margin & risk surveillance engine, atomic bilateral trade settlement with maker/taker fee rebates and liquidation protection, and regulatory trade settlement archival.
-- **Features Road-Tested (Full Combinatorial Stress Test)**:
-  - **3-Level Nested Curried `sqlgen.Query` Composition + Coupled Conditional Projections/JOINs/WHEREs + Bitmask `SelectCols` + 4-Column Keyset Pagination**:
-    - Level 1 (`EligibleAccountsSubquery` with `{?FilterTiers: tier IN (:Tiers:[]string ASC)}`, `{?FilterJurisdictions: jurisdiction IN (:Jurisdictions:[]string DESC)}`, `{?ExcludeFrozen: status != 'FROZEN'}`, `{?RequireKYC: kyc_verified = 1}`) and Level 1 (`ActiveInstrumentsSubquery` with `{?FilterAssetClasses: asset_class IN (:AssetClasses:[]string ASC)}` and `{?MaxInitialMarginBps: initial_margin_bps <= :MaxMarginBps:int64}`).
-    - Level 2 (`FilteredPositionsSubquery` composing both Level 1 subqueries via `WITH eligible_accts AS (...), active_insts AS (...)` plus `{?OnlyNonZero: p.net_quantity != 0}` and `{?MinNotionalExposure: ABS(p.net_quantity * i.mark_price_cents) >= :MinNotionalCents:int64}`).
-    - Level 3 (`QueryRiskPositionsPage` composing Level 2 with coupled `{?IncludeAccountMeta: ...}` and `{?IncludeMarginMetrics: ...}` across `SELECT`, `JOIN`, and `WHERE`, bitmask `SelectCols`, `:After:sqlgen.Seek`, and 4-column `:Sort:sqlgen.Order(maintenance_margin_cents, unrealized_pnl_cents, account_id, position_id)`).
-  - **3-Level Nested `PipelineTx` Control Flow (`If`/`Then`/`Else`, `RowFuture`, the `SliceFuture` conditions of `conds:`, `ExecFuture`, `Abort`, `UPDATE`/`DELETE`/`INSERT` Branch Guards)**:
-    - Validates active instrument (`RowFuture`), checks pre-trade risk flags on both counterparties (a declared condition on the `SliceFuture` $\rightarrow$ `Abort(ErrKillSwitchActive)`), verifies both counterparties' margin sufficiency (`ExecFuture` $\rightarrow$ `If/Else` recording `REJECTED_SELLER_MARGIN` or `REJECTED_BUYER_MARGIN`), and in the 3rd-level `Then` branch atomically debits/credits collateral, upserts buyer/seller derivative positions, deletes consumed resting orders, and inserts the immutable trade fill and audit log.
-  - **Multi-Dimensional Presorted Batching & Streaming with Extra Scalar Parameters and `RETURNING`**:
-    - `UpsertInstrumentMarks` (`:Marks:[]InstrumentMarkInput(Symbol:string ASC, ...)` + scalar `:UpdatedAt:int64` + `RETURNING` via the chunked plain method, `Seq`, `Stream`, `StreamSeq`).
-    - `BatchAdjustCollateral` (`:Adjustments:[]CollateralAdjustment(DeskID:int64 ASC, AccountID:int64 DESC, DeltaCollateralCents:int64, DeltaLockedCents:int64)` + scalar `:UpdatedAt:int64` + `RETURNING`).
-    - `LookupPositionsByKeys` (`:Keys:[]PositionKey(AccountID:int64 ASC, Symbol:string DESC)` + `{?ExcludeFlat: p.net_quantity != 0}`).
-    - `BulkCancelOrdersByIDs` (`:OrderIDs:[]int64 ASC` + scalar `:CancelReason:string` + `RETURNING`).
-    - Streaming settlement archival (`StreamUnarchivedFills` / `Seq` $\rightarrow$ `runtime.MapSeq2` $\rightarrow$ `ArchiveSettlementStream` $\rightarrow$ `MarkFillsArchivedByIDs`).
-- **Mandatory End-to-End Test (`examples/clearing_exchange/engine_test.go`)**:
-  - Runs identically against both `SequentialTx` and `wire.Pipeliner`, verifying 12goroutine concurrent bilateral clearing + mark-to-market shocks + collateral sweeps, strict **zero-sum net position conservation** ($\sum \text{net\_quantity} \equiv 0$ per symbol), **exact collateral & fee conservation** ($\sum \text{available\_collateral\_cents} == \text{Initial} + \sum \text{Adjustments} - \sum \text{NetFees}$), and 16-direction 4-column keyset pagination equivalence over the 3-level nested subquery hierarchy.
+### 11.3. The Regression Fixtures (`internal/testfixtures`)
+Applications whose tests pin sqlgen's behaviour; they are not documentation.
+- `clearing`: three levels of composed subqueries, optional blocks, four-column keyset pagination checked against a model, conditions, and a concurrent clearing run on both the sequential and the `wire.Pipeliner` path with conservation invariants; column mask, order and cursor misuse; benchmarks.
+- `inventory`: bulk lookup by composite key, batch promotion, a streaming archive (`Seq` to `MapSeq2` to `Stream`), projections, empty and nil collections.
 
 ---
 
@@ -1054,17 +1005,14 @@ To validate ergonomics, documentation completeness, and end-to-end reliability u
 The implementation is NOT complete until all of the following commands execute cleanly with zero errors:
 
 ```bash
-# 1. Verify CLI codegen & -check idempotency across all 4 dogfooding projects
-go run ./cmd/sqlgen -config examples/fintech_ledger/sqlgen.yaml -check
-go run ./cmd/sqlgen -config examples/saas_multitenant/sqlgen.yaml -check
-go run ./cmd/sqlgen -config examples/ecommerce_inventory/sqlgen.yaml -check
-go run ./cmd/sqlgen -config examples/clearing_exchange/sqlgen.yaml -check
+# 1. Formatting, vet of every module, committed generated code up to date (sqlgen -check on every configuration)
+make check
 
 # 2. Static analysis gate
 go vet ./...
 
 # 3. Full test & dogfooding suite with race detector and coverage profile
-#    Requirement: >= 95% statement coverage on root package, runtime/, cmd/sqlgen/, and examples/
+#    Requirement: >= 95% total statement coverage (make test, scripts/covgate.sh)
 go test -race -v -count=1 -coverprofile=coverage.out ./...
 go tool cover -func=coverage.out
 
@@ -1078,6 +1026,7 @@ make bench-smoke
 (cd pgxwire && go vet ./... && go test -race -count=1 -cover ./...)        # >= 90% with the PG/CRDB/YugabyteDB engines up
 (cd mysqlwire && go vet ./... && go test -race -count=1 -cover ./...)      # >= 90% with the MySQL/MariaDB/TiDB engines up
 (cd integration && SQLGEN_REQUIRE_ENGINES=1 go test -race -count=1 -timeout 15m ./...)
+make test-marketplace                                                      # examples/marketplace, PostgreSQL 18
 # Real engines (docker-compose.yml, scripts/engines-env.sh, CI matrix): postgres15 postgres18 cockroach yugabyte
 # mysql84 mysql97 mariadb1011 mariadb123 tidb. YugabyteDB (PostgreSQL family, dialect postgres) runs the full suite
 # per push, over two CI jobs (SMOKE=1 is only a quick local subset); .github/workflows/nightly.yml adds a larger-scale fuzz soak;
