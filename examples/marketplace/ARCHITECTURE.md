@@ -1,8 +1,8 @@
 # Marketplace: architecture
 
 A multi-tenant, B2C-first marketplace on PostgreSQL 18, built end to end with sqlgen. This document is the design
-of the WHOLE application; the code in this directory is the part built so far (stage 1, see section 14). When code and
-document disagree, that is a bug in one of them: the tests that pin the rules are named in each section.
+of the WHOLE application; the code in this directory is the part built so far (stages 1 and 2, see section 14). When
+code and document disagree, that is a bug in one of them: the tests that pin the rules are named in each section.
 
 The point of the example is to show what sqlgen buys in a real, data-intensive application: independently owned
 SQL modules that compose through typed contracts, and business operations that span modules as ONE transaction and,
@@ -30,6 +30,7 @@ same name), its migrations, its `sqlgen.yaml` and generated package, its public 
 | catalog | `catalog` | brands, category tree, products, variants, typed EAV, relation graph, images | 1 | tenants |
 | sellers | `sellers` | seller accounts, fulfillment location, listings | 1 | tenants, catalog |
 | audit | `audit` | append-only audit log | 1 | tenants |
+| search | none | the composed product search and its facets | 2 | tenants, catalog, sellers |
 | pricing | `pricing` | effective-dated prices, promotions, coupons, redemptions | 3 | sellers |
 | inventory | `inventory` | stock balances, movement ledger, reservations | 3 | catalog, sellers |
 | orders | `orders` | carts, checkout idempotency, orders, suborders, snapshots, order history | 3 | everything above |
@@ -42,7 +43,8 @@ same name), its migrations, its `sqlgen.yaml` and generated package, its public 
 "Depends on" is the migration order and the import order: a module may import and reference only modules above it
 (`internal/bootstrap` lists them in that order and applies the migrations in it). There are no import cycles because
 dependencies only point up; a feedback ("when X happens in orders, update Y in analytics") is a step the orchestrator
-queues, or an event, never a back-edge.
+queues, or an event, never a back-edge. `internal/app` (the use cases) and `internal/httpapi` (the read API) sit above
+every module and, like `search`, own no tables.
 
 ### Layout of a module
 
@@ -62,7 +64,7 @@ expose. This is sqlgen's documented "module boundary" pattern (DOCS "Module boun
 ### What a module may expose
 
 1. **Named query constructors** (`contract.go`): functions returning `runtime.Query` for other modules to compose into
-   their SQL (`catalog.VariantCards`, `catalog.CategorySubtree`, `tenants.PartyDirectory`, `sellers.PublishedOffers`).
+   their SQL (`catalog.Matches`, `catalog.SellableVariants`, `tenants.PartyDirectory`, `sellers.PublishedOffers`).
    Each documents its **output columns and types** and carries the tenant predicate itself. A `runtime.Query` is not
    a typed view and not an access boundary: its columns are a contract the module's tests pin, and row-level security
    is the wall. A query is added to the contract only when another module needs it; the contract grows by decision,
@@ -143,9 +145,12 @@ it (an order line cannot point at a listing of another marketplace).
 - **Money**: integer minor units (`bigint`, `CHECK (>= 0)` where it is an amount), never floats; one currency per
   marketplace, stored once in `tenants.tenants.currency` and never repeated per row. A listing's `price_minor` is the
   seller's asking price; effective-dated prices, promotions and the order snapshot belong to pricing and orders.
-- **Ids**: `bigint generated always as identity` per table, exposed to clients as opaque tokens (a later HTTP layer
-  concern). They sort by creation, which keyset pagination uses as the unique tie-breaker. Natural keys (slugs, SKUs,
-  `external_ref`) exist wherever an import or integration needs idempotency.
+- **Ids**: `bigint generated always as identity` per table, internal only: keys, foreign keys, values forwarded
+  between steps. What a client may name (categories, products, variants, sellers, listings) also has a
+  `public_id uuid DEFAULT uuidv7()` (PostgreSQL 18), unique per tenant; `platform.PublicID` is its Go type and the read
+  API accepts and returns nothing else (`TestSearchThenProductPage`). An outside id is resolved by the first step of
+  the pipeline that needs it and the `bigint` is forwarded to the later ones, so it costs no round trip. Natural keys
+  (slugs, SKUs, `external_ref`) exist wherever an import or integration needs idempotency.
 - **Time**: `timestamptz`, UTC in Go, `DEFAULT now()` (transaction time) for `created_at`; only business-meaningful
   instants are stored (published_at, suspended_at). Nothing depends on the server's time zone.
 - **Enumerations**: `text` with a `CHECK (col IN (...))`, mirrored by Go constants in the facade. No PostgreSQL enum
@@ -232,7 +237,7 @@ err := db.Write(ctx, tenant, func(p *runtime.Pipeline) error {
 5. **A module that needs its own branch** (catalog's `Activate`) uses the `If` of its own generated pipeline (typed
    arms) or `p.If` of the shared handle on the same shared pipeline: composition and branching nest.
 6. **Data of other modules enters through their contracts** (query composition), inside the step: `sellers.Publish`
-   composes `catalog.VariantCards` into its `UPDATE`, so "active product" is the catalog's definition.
+   composes `catalog.SellableVariants` into its `UPDATE`, so "active product" is the catalog's definition.
    Query composition and pipeline composition are two halves of one style: queries share *data*, steps share *work*.
 7. **The owner of the pipeline is `platform`.** Its generated `Pipeline` is the handle the callback receives (and
    the one `If` arms receive); the owner's statement cache serves every module's steps (an operation on a view is
@@ -242,14 +247,13 @@ err := db.Write(ctx, tenant, func(p *runtime.Pipeline) error {
 **What it costs.** One transaction, one network round trip on the wire path including the first sighting where no
 step needs the server's parameter types, and one extra "describe" turn the first time a shape with a forwarded
 value is seen (counted in `CacheStats.WireDescribes`; the tests warm it). Measured in tests (counting dialer, wire
-path required): onboarding 1 turn, publish 1 turn on both branches, suspend 1 turn, a four-module category page
-1 turn. Allocations: the views add none; the cost of a pipeline is its statements and decoded rows
-(`BenchmarkCatalogReads`: 4 reads, 680 allocs/op; `BenchmarkStorefrontPage`: 4 reads of 3 modules incl. a 20-row,
-16-column page, 1571 allocs/op).
+path required): onboarding 1 turn, publish 1 turn on both branches, suspend 1 turn, every read page 1 turn.
+Allocations: the views add none; the cost of a pipeline is its statements and decoded rows (`BenchmarkCatalogReads`:
+4 reads, 601 allocs/op; the read pages: section 7.5).
 
 **Equivalence.** The tests run the same use case on the wire path and on a plain `*sql.DB` (sequential) and require
 identical results (`TestOnboardSellerIsOneAtomicRoundTrip`, `TestPublishListing`,
-`TestStorefrontPageIsOneRoundTripOnOneSnapshot`, `TestStorefrontComposesOtherModulesQueries`); `runtime.WireRequired`
+`TestPagesAreOneRoundTripOnOneSnapshot`, `TestSearchIsOneRoundTripAndSameOnBothPaths`); `runtime.WireRequired`
 makes a fallback an error, and `CacheStats` assertions (`SequentialPipelines == 0`, `FallbackReasons`) prove the
 fast path ran.
 
@@ -287,12 +291,94 @@ Use it only when a pipeline cannot express the work; prefer set-based SQL (`INSE
 ### 7.3 Reads
 
 Independent reads that belong to one application operation are **one read pipeline** (`platform.DB.Read`): one
-snapshot (REPEATABLE READ, READ ONLY), one round trip, any number of modules. `app.Storefront` reads the marketplace
-(tenants), the breadcrumb and the subcategories (catalog) and one keyset page of live listings (sellers composing
-catalog's variant cards and category subtree and tenants' party directory). `TestStorefrontPageIsOneRoundTripOnOneSnapshot`
-asserts the single turn and the identical result on the sequential path. A query that stands alone and is heavy is a
-candidate for a plain prepared query instead (see DOGFOOD, "the wire path plans every statement"), but then it has no
-tenant context unless it runs in a transaction of its own: that is why tenant-scoped reads go through `Read`.
+snapshot (REPEATABLE READ, READ ONLY), one round trip, any number of modules. A tenant-scoped read cannot do without
+it: the tenant context needs the transaction. Two things let a page that looks sequential stay one pipeline:
+
+- **Forwarding.** `app.ProductPage` takes a public id: the first step resolves it (and aborts the page when nothing on
+  sale has it), the next eight receive the `bigint` as `runtime.Arg`, and the breadcrumb receives a second forwarded
+  value, the product's category.
+- **Composing instead of reading back.** Whatever a later statement needs of an earlier one's rows is the earlier
+  query composed into it, with its seek and limit when it is a page: `search` asks for the colors of the products of
+  `searchdb.HitsQuery(page)`. The same snapshot makes both evaluations agree (the cost: DOGFOOD 10).
+
+`TestPagesAreOneRoundTripOnOneSnapshot` and `TestSearchIsOneRoundTripAndSameOnBothPaths` count the turns and compare
+with the sequential path; `TestPagesStayInsideTheMarketplace` and `TestSearchStaysInsideTheMarketplace` check tenant
+isolation, the latter also with row-level security bypassed.
+
+### 7.4 The search: one page out of three modules
+
+`search` owns no table. Each statement of its `sqlgen.yaml` is a frame of slots that producers fill, and every
+filter lives with the module that owns the data:
+
+```yaml
+# internal/search/sqlgen.yaml, shortened
+- name: Hits
+  kind: many
+  args: struct
+  sql: |
+    SELECT m.product_id:int64, m.title:string, best.price_minor AS from_price_minor:int64,
+           pd.display_name AS seller_name:string
+    FROM (:products:sqlgen.Query) AS m                 -- catalog.Matches: text, subtree, EAV
+    CROSS JOIN LATERAL (                               -- the cheapest live offer
+      SELECT o.price_minor, o.seller_party_id
+      FROM (:variants:sqlgen.Query) AS v               -- catalog.VariantProducts
+      JOIN (:offers:sqlgen.Query) AS o                 -- sellers.PublishedOffers: price range
+        ON o.variant_id = v.variant_id
+      WHERE v.product_id = m.product_id
+      ORDER BY o.price_minor, o.listing_id
+      LIMIT 1
+    ) AS best
+    JOIN (:parties:sqlgen.Query) AS pd ON pd.party_id = best.seller_party_id
+    WHERE :after:sqlgen.Seek
+    ORDER BY :sort:sqlgen.Order(rank, from_price_minor, title, created_at, product_public_id)
+    LIMIT :limit:int64
+```
+
+- **Typed filters, no SQL from callers.** `search.NewRequest` turns `Params` into a `Request` that holds only what a
+  statement can answer: bounded text, brands, page size and cursor, `catalog.AttributeFilter` values built by
+  `HasOption`, `HasFlag` and `InRange` (at most `catalog.MaxAttributeFilters`, one per attribute) and a
+  `sellers.PriceRange`. `catalog.Matches` turns them into optional blocks and composed queries: full text
+  (`websearch_to_tsquery`), the category subtree (recursive CTE) and the EAV filters (one `VALUES` list; values of one
+  attribute are alternatives, different attributes must all hold).
+- **Facets count everything but themselves.** The brand, price and per-attribute counts are taken over the search
+  without the filter of their own dimension, so the alternatives to a choice stay visible: the brand and attribute
+  counts compose `SoldProducts` over a `MatchFilter` changed in Go (`Without(key)`), the price bands compose the
+  matches without the price range.
+- **Contracts are cut by purpose.** `SellableVariants` (variants of active products, with SKU) serves writes and
+  product pages; `VariantProducts` is only variant to product, because every join in a contract is planned again by
+  every statement composing it (DOGFOOD 6).
+- **Keyset pages.** Five orders, each with the product's public id as the unique tie-breaker; the cursor is the sort
+  key of the last hit, base64url JSON, refused when malformed or made under another order. It is not signed: any
+  well-formed cursor is just a position inside the same search.
+- **Bounds.** Page size 24 by default, 50 at most; matches counted up to 10000; 20 brands; 50 offers per product
+  page; 100 related products.
+- **Proof.** `TestSearchAgreesWithTheOracle` evaluates random searches in Go over a dump of the tables and requires
+  the same hits in the same order across all pages, and the same facets. `TestSearchesOfCollidingShapesDoNotShareStatements`
+  runs shapes that differ only in composed queries and optional blocks against one statement cache.
+
+`httpapi` is the outside: `GET /v1/search` and `GET /v1/products/{id}` (parameters in the package documentation).
+The marketplace comes from the host name, never from a parameter; every parameter is parsed into the types above or
+the request is refused with 400 (unknown and doubled ones too); responses are explicit structs with public ids only;
+each request has a deadline and the server bounds headers, reads and writes.
+
+### 7.5 What the reads cost
+
+Measured on a shared workstation (WSL2, PostgreSQL 18 in a Lima VM, load average about 20 on 16 cores, a network turn
+of 4 to 5 ms) on one `seed.Small()` marketplace (145 products, 347 variants, 180 listings). Turns and allocations are
+exact; times are indicative and moved by tens of percent between runs.
+
+| Page | Statements | Turns | Planning ms | Execution ms | One pipeline ms | Sequential ms | allocs/op | KB/op |
+|---|---|---|---|---|---|---|---|---|
+| search, front page | 9 | 1 | 12 | 17 | 29 | 55 | 3202 | 296 |
+| search in a category, by price | 11 | 1 | 12 | 8 | 23 | 44 | 2975 | 309 |
+| search, category, two attributes, price | 13 | 1 | 33 | 14 | 54 | 59 | 2125 | 357 |
+| product page | 11 | 1 | 5 | 1 | 11 | 58 | 662 | 117 |
+
+Planning and execution are the sums over the page's statements of `EXPLAIN (ANALYZE, SUMMARY)` (median of 9; parsing
+and rewriting are not included). The two elapsed times are medians of 61 runs: one pipeline on the wire path, and the
+same code on plain `database/sql` with pgx's statement cache. Allocations are `BenchmarkReadPages`. The front page's
+execution is mostly the facets over the whole catalog: they grow with the marketplace, and a large one would need the
+projections of stage 6. Planning on every flush is what keeps the filtered search from gaining much (DOGFOOD 6).
 
 ## 8. The pipeline-first rule of thumb
 
@@ -303,6 +389,7 @@ tenant context unless it runs in a transaction of its own: that is why tenant-sc
 | decisions that depend on data | `If` on a future's condition inside the same pipeline, not a round trip to Go |
 | a set of rows to create or change | one set-based statement (`INSERT ... SELECT`, `VALUES :rows`, conditional `UPDATE`), never a Go loop of one-row statements |
 | a value one step produces for the next | `runtime.Arg` forwarding, never read-back-and-pass |
+| rows one step produces for the next | compose the producing query into the consumer (7.3) |
 | one query, nothing else | still `Read`: the tenant context needs the transaction, and the transaction costs no extra turn |
 | rows to consume one by one, or too many to hold | `Module.Stream...` inside `ReadTx` |
 | a statement that must lock rows in a stable order | `ASC` presort on its list/tuple parameter (`ActivateProducts`) |
@@ -323,7 +410,7 @@ Every test run creates one throwaway database (`CREATE DATABASE ... OWNER market
 module's migrations as the owner, and drops it at exit; roles are created only when missing. Tests run in parallel
 inside a package, each on its own tenant, and share one seeded read-only dataset where the data is only read
 (`Seeded`); a test that changes data seeds its own marketplace (`SeedOne`). Real PostgreSQL 18 only; the example is
-deliberately PostgreSQL-specific (RLS, advisory locks, range and partial indexes, recursive CTEs).
+deliberately PostgreSQL-specific (RLS, advisory locks, partial indexes, recursive CTEs, full text, `uuidv7()`).
 `sqlgen-verify` runs over every module's configuration against the migrated database as the application role
 (`TestVerifyEveryModuleConfig`; the findings that remain are justified in the test and in DOGFOOD).
 `make test-marketplace` runs everything; `make check` also vets the module and checks the generated code.
@@ -345,6 +432,8 @@ modules, not a shortcut around them.
 | Class-table inheritance with discriminator | tenants parties/people/organizations | 1 |
 | Append-only log | audit entries | 1 |
 | Multi-tenancy with RLS and composite keys | everywhere | 1 |
+| Public ids (UUIDv7) over internal keys | everything a client names | 2 |
+| Faceted search: full text, subtree, typed EAV filters, price | search over catalog, sellers, tenants | 2 |
 | Inventory movement ledger + reservations | inventory | 3 |
 | Idempotency keys and request fingerprints | checkout | 3 |
 | Event sourcing | payments (events authoritative, projection) | 4 |
@@ -367,8 +456,8 @@ modules, not a shortcut around them.
    the cross-module step idiom visible, and the pipeline-composition requirement needed a third participant.
 6. **Listing price lives on the listing** (the seller's asking price). Pricing (stage 3) adds effective-dated
    prices and promotions on top and the order snapshots whichever applies.
-7. **Variants, not products, are what listings offer**; `catalog.VariantCards` is therefore the "listing card"
-   contract (one row per variant of an active product, with the product, brand, category and primary image).
+7. **Variants, not products, are what listings offer**; the catalog publishes narrow queries over them
+   (`SellableVariants`, `VariantProducts`) and a separate one with what a result card shows (`Matches`).
 8. **Cross-module FKs only onto declared key tables**, composite, `RESTRICT` (section 3); m14 only said "composite
    tenant keys".
 9. **Attribute keys are unique per tenant**, so an attribute shared by several categories is defined once at their
@@ -378,13 +467,17 @@ modules, not a shortcut around them.
     listing), so a use case may do both steps in any order but cannot commit a violation.
 11. **Dependencies**: no third-party dependency beyond pgx (through pgxwire) and the repository's own `verify`; DBOS
     arrives in stage 4 as the only addition.
+12. **Public ids are a `uuidv7()` column**, not encrypted keys or hashids: no key to manage, nothing to decode, ordered
+    index inserts; the price is one unique index per exposed table and a resolving step.
+13. **Search is a module without tables.** The composed page belongs to none of catalog, sellers or tenants; putting
+    it in sellers would make sellers follow the shape of a results page, and `app` stays free of SQL.
 
 ## 14. Stages
 
-1. **Foundation (this stage)**: platform, tenants, catalog, sellers, audit, the application layer with onboarding,
-   publish, suspend and the storefront page, the seed, the isolation and composition tests, `sqlgen-verify`.
-2. **Read side**: search and facets (full-text, category subtree, EAV filters, price ranges in one composable query),
-   more public contracts, projections, multi-read pipelines, an HTTP read API.
+1. **Foundation** (built): platform, tenants, catalog, sellers, audit, the application layer with onboarding, publish
+   and suspend, the seed, the isolation and composition tests, `sqlgen-verify`.
+2. **Read side** (built): search and facets composed across modules, the search and product pages as single
+   pipelines, public ids, the HTTP read API.
 3. **Commerce core**: pricing, inventory, carts, idempotent pipeline-first checkout (parent order, suborders,
    reservations, snapshots; `INSERT ... SELECT` from the cart; conditional updates with row-count assertions; bounded
    retry on serialization failures).
@@ -395,13 +488,15 @@ modules, not a shortcut around them.
 
 ## 15. Open decisions
 
-- **Opaque ids on the outside**: bigint identity internally; the HTTP layer needs a token scheme (encrypted id,
-  UUIDv7 column, or hashids). Decide in stage 2.
-- **Search**: PostgreSQL full-text with a `simple` configuration for now; per-language configurations and trigram
-  matching need a per-tenant language setting.
-- **Plan caching on the wire path**: the unprepared single-round-trip path plans every statement every time; for the
-  heaviest composed reads that costs more than the saved round trip (DOGFOOD). Either sqlgen adds prepared-statement
-  reuse to `pgxwire`, or the heaviest reads become plain prepared queries inside a tenant-scoped transaction.
+- **Search**: PostgreSQL full text with the `simple` configuration; per-language configurations and trigram matching
+  need a per-tenant language setting. Facets are counted per request; a large marketplace needs projections (stage 6).
+- **Serving**: there is no server binary yet; configuration (DSN, host names), authentication, rate limits and metrics
+  come with the first write endpoint.
+- **Size of a product**: its variants, images and attributes are listed whole; nothing bounds how many there are. The
+  write side that lets sellers or operators add them has to (stage 3).
+- **Plan caching on the wire path**: the single-round-trip path plans every statement every time (7.5). Either sqlgen
+  adds prepared-statement reuse to `pgxwire`, or the heaviest reads become plain prepared queries inside a
+  tenant-scoped transaction.
 - **Per-tenant settings schema**: `tenants.settings` stores JSON by key; a typed registry of known keys (with defaults and
   validation) is worth adding with the first module that reads one.
 - **RLS for views**: if a module ever exposes a database view instead of a `runtime.Query`, it must be

@@ -5,12 +5,14 @@ application is bigger than one package. It shows
 
 - **independently owned SQL modules** (tenants, catalog, sellers, audit; more to come) that expose only typed query
   contracts and pipeline steps, never tables;
-- **cross-module composition**: one module's query composed into another's SQL (the catalog's variant card inside the
-  sellers' storefront query), and one transaction, one network round trip across modules (a seller is onboarded, a
-  listing published, a category page read, with ids flowing between modules on the server);
+- **cross-module composition**: modules' queries composed into one another's SQL (a search page is made of the
+  catalog's matches, the sellers' offers and the tenants' party names), and one transaction, one network round trip
+  across modules (a seller is onboarded, a listing published, a search page with all its facets read, with ids flowing
+  between modules on the server);
 - **real-world schema patterns**: multi-tenancy with composite keys and forced row-level security, typed EAV, a
   recursive category tree with a concurrency-safe cycle guard, a product relation graph, class-table inheritance,
-  keyset pagination, bulk upserts by natural key, streaming export, an append-only audit log;
+  faceted full-text search with keyset pagination, public ids over internal keys, bulk upserts by natural key,
+  streaming export, an append-only audit log;
 - the **tests** that pin all of it against a real PostgreSQL, including that the single-round-trip path ran.
 
 The design is in [ARCHITECTURE.md](ARCHITECTURE.md) (start with section 7, "Composition across modules"); what sqlgen
@@ -24,7 +26,9 @@ internal/tenants    marketplaces, parties (people, organizations), users, roles,
 internal/catalog    brands, category tree, products, variants, attributes, relations, images
 internal/sellers    seller accounts, fulfillment location, listings
 internal/audit      append-only audit log
-internal/app        use cases that span modules (onboard, publish, suspend, storefront page)
+internal/search     product search and facets, composed from other modules' queries; no tables
+internal/app        cross-module use cases (onboard, publish, suspend, search page, product page)
+internal/httpapi    the HTTP read API
 internal/seed       deterministic generator: tenants, ~145 products each, sellers, listings
 internal/migrate    the migration runner      internal/bootstrap  module order, roles, migrate
 internal/testpg     a throwaway PostgreSQL database per test run, counting dialer, shared datasets
@@ -42,11 +46,11 @@ make test-marketplace RUN=TestPublish  # a subset
 make gen                               # regenerate the sqlgen code of every module
 ```
 
-The tests need `SQLGEN_POSTGRES18_DSN` (the make target sets it): a superuser of any PostgreSQL 15+ server. Each test
+The tests need `SQLGEN_POSTGRES18_DSN` (the make target sets it): a superuser of a PostgreSQL 18 server. Each test
 binary creates `mkt_test_<random>`, migrates it, and drops it at exit; the three database roles
 (`marketplace_owner`, `marketplace_app`, `marketplace_operator`) are created when missing and left in place.
 
-A benchmark of a composed pipeline against single-module reads and of the cost of the module views:
+Benchmarks of the read pages, of composed pipelines and of the cost of the module views:
 
 ```sh
 make test-marketplace RUN='^$' GOTESTFLAGS='-bench=. -benchmem -benchtime=300x'
@@ -61,8 +65,16 @@ a := app.New(db)
 seller, err := a.OnboardSeller(ctx, tenant,
     app.SellerApplication{Slug: "acme", LegalName: "Acme Ltd", ...})
 res, err := a.PublishListing(ctx, tenant, listingID, &actorUserID) // res.Blockers says why not
-page, err := a.Storefront(ctx, tenant, categoryID, sellers.PriceAsc,
-    sellers.StorefrontCursor{}, 24)
+
+query, err := search.NewRequest(search.Params{Text: "phone", Sort: search.PriceLowToHigh})
+page, err := a.Search(ctx, tenant, query) // hits, count and facets in one round trip
+detail, err := a.ProductPage(ctx, tenant, page.Results.Hits[0].ProductPublicID)
+
+// the same over HTTP; the marketplace is chosen by the host name
+api := httpapi.New(httpapi.Config{App: a, Tenant: httpapi.Hosts(shops), Timeout: 5 * time.Second})
+err = httpapi.NewServer(":8080", api).ListenAndServe()
+// GET /v1/search?q=phone&opt.os=ios&range.storage_gb=128..&sort=price_asc
+// GET /v1/products/{id}
 ```
 
 Seed a demo shop: `seed.Run(ctx, operatorDB, seed.Demo())` (four marketplaces).

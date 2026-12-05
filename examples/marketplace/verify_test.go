@@ -16,8 +16,8 @@ func TestMain(m *testing.M) { os.Exit(testpg.Run(m)) }
 
 // sqlgen-verify against the migrated database, connecting as the application role: every statement
 // of every module prepares in every variant its generated code can send, with the declared result
-// types, nullability and keyset requirements. A finding fails the test unless it is listed in
-// justified, with the reason.
+// types, nullability and keyset requirements. A finding fails the test unless composed explains it,
+// and every explanation has to be needed.
 func TestVerifyEveryModuleConfig(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)
@@ -26,49 +26,56 @@ func TestVerifyEveryModuleConfig(t *testing.T) {
 		t.Fatalf("no configurations: %v", err)
 	}
 	for _, path := range configs {
-		t.Run(filepath.Base(filepath.Dir(path)), func(t *testing.T) {
+		module := filepath.Base(filepath.Dir(path))
+		t.Run(module, func(t *testing.T) {
 			findings, summary, err := verify.Check(context.Background(), path,
 				d.DSN(platform.RoleApp))
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Logf("%+v", summary)
+			accepted := map[string]bool{}
 			for _, f := range findings {
-				if why := justification(f); why != "" {
+				if why := composed[module][f.Statement]; why != "" && unfilledSlot(f) {
 					t.Logf("accepted: %s: %s\n\t(%s)", f.Statement, f.Message, why)
+					accepted[f.Statement] = true
 					continue
 				}
 				t.Errorf("%s:%d: %v: %s [%s]: %s", f.File, f.Line, f.Severity, f.Statement,
 					f.Variant, f.Message)
 			}
+			for statement := range composed[module] {
+				if !accepted[statement] {
+					t.Errorf("composed lists %s, of which verify does not complain", statement)
+				}
+			}
 		})
 	}
 }
 
-// composed lists the statements whose sqlgen.Query slots sqlgen-verify cannot fill, with why; the
-// named tests run them against the database instead (DOGFOOD.md, finding 5).
-var composed = map[string]string{
-	"GetSeller":       "composes tenants.PartyDirectory (sellers tests)",
-	"ListSellers":     "composes tenants.PartyDirectory (sellers tests)",
-	"ImportListings":  "composes catalog.SellableVariants (sellers, app tests)",
-	"PublishListings": "composes catalog.SellableVariants (sellers, app tests)",
-	"PublishBlockers": "composes catalog.SellableVariants (app tests)",
-	"ProductOffers":   "composes catalog and tenants queries into three slots (app tests)",
-	"PriceFacet":      "composes catalog queries into two of its slots (search tests)",
-	"ProductMatches":  "InCategories and WithAttributes together are two slots (search tests)",
-	"Hits":            "search owns no table, four slots (search tests)",
-	"SoldProducts":    "search owns no table, three slots (search tests)",
-	"CountProducts":   "search owns no table (search tests)",
+// composed lists, by module, the statements whose sqlgen.Query slots sqlgen-verify cannot fill,
+// with why; the named tests run them against the database instead (DOGFOOD.md, finding 5).
+var composed = map[string]map[string]string{
+	"catalog": {
+		"ProductMatches": "InCategories and WithAttributes together are two slots (search tests)",
+	},
+	"search": {
+		"Hits":          "search owns no table, four slots (search tests)",
+		"SoldProducts":  "search owns no table, three slots (search tests)",
+		"CountProducts": "search owns no table (search tests)",
+	},
+	"sellers": {
+		"GetSeller":      "composes tenants.PartyDirectory (sellers tests)",
+		"ListSellers":    "composes tenants.PartyDirectory (sellers tests)",
+		"ImportListings": "composes catalog.SellableVariants (sellers, app tests)",
+		"ProductOffers":  "composes catalog and tenants queries into three slots (app tests)",
+		"PriceFacet":     "composes catalog queries into two of its slots (search tests)",
+	},
 }
 
-// justification returns why a finding is not a defect of the example, or "" when it is one.
-func justification(f verify.Finding) string {
-	unfilled := strings.HasPrefix(f.Message, "does not prepare with any query of this "+
-		"configuration in its sqlgen.Query slots") ||
+func unfilledSlot(f verify.Finding) bool {
+	return f.Severity == verify.Warning && (strings.HasPrefix(f.Message, "does not prepare with "+
+		"any query of this configuration in its sqlgen.Query slots") ||
 		strings.HasPrefix(f.Message, "not verified: no other statement of this configuration "+
-			"has a query")
-	if unfilled && f.Severity == verify.Warning {
-		return composed[f.Statement]
-	}
-	return ""
+			"has a query"))
 }

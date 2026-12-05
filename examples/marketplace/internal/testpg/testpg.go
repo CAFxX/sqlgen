@@ -1,5 +1,5 @@
 // Package testpg gives tests a throwaway PostgreSQL database: created from the server named by
-// SQLGEN_POSTGRES18_DSN (a superuser DSN of any PostgreSQL 15+), migrated with every module,
+// SQLGEN_POSTGRES18_DSN (a superuser DSN of any PostgreSQL 18), migrated with every module,
 // dropped when the test binary exits (Fresh: one for a single test). Nothing but those databases is
 // ever touched (the three roles are cluster-wide and created only when missing).
 package testpg

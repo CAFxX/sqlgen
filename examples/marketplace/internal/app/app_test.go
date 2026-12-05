@@ -277,7 +277,7 @@ func TestPublishListing(t *testing.T) {
 }
 
 // Suspending a seller is one transaction over sellers and audit: the seller, its listings and the
-// audit entry change together; the storefront shows nothing of the seller; it comes back when
+// audit entry change together; nothing of the seller is on sale; it comes back when
 // reinstated and republished.
 func TestSuspendSeller(t *testing.T) {
 	t.Parallel()
@@ -286,7 +286,7 @@ func TestSuspendSeller(t *testing.T) {
 	tn := d.SeedOne(t)
 	seller := tn.Sellers[0]
 
-	// The storefront is read as a shopper reads it: the offers on the page of a product the seller
+	// What is on sale is read as a shopper reads it: the offers on the page of a product the seller
 	// lists.
 	var product, sellerPublic platform.PublicID
 	op := d.Open(t, platform.RoleOperator, false)
@@ -300,7 +300,7 @@ func TestSuspendSeller(t *testing.T) {
 		ORDER BY l.id LIMIT 1`, int64(tn.ID), seller).Scan(&product, &sellerPublic); err != nil {
 		t.Fatal(err)
 	}
-	onStorefront := func() (n int) {
+	onSale := func() (n int) {
 		page, err := a.ProductPage(ctx, tn.ID, product)
 		if err != nil {
 			t.Fatal(err)
@@ -318,7 +318,7 @@ func TestSuspendSeller(t *testing.T) {
 		&published); err != nil {
 		t.Fatal(err)
 	}
-	before := onStorefront()
+	before := onSale()
 	if before == 0 {
 		t.Fatal("seller 1 has no live listings: the test tests nothing")
 	}
@@ -338,9 +338,9 @@ func TestSuspendSeller(t *testing.T) {
 	}); got != 1 {
 		t.Errorf("suspension took %d round trips, want 1", got)
 	}
-	if paused != published || onStorefront() != 0 {
-		t.Fatalf("paused %d of %d listings, %d still on the storefront", paused, published,
-			onStorefront())
+	if paused != published || onSale() != 0 {
+		t.Fatalf("paused %d of %d listings, %d still on sale", paused, published,
+			onSale())
 	}
 
 	// A second suspension finds the seller already suspended and writes nothing.
@@ -369,7 +369,7 @@ func TestSuspendSeller(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if after := onStorefront(); after != before {
+	if after := onSale(); after != before {
 		t.Fatalf("after reinstating: %d listings, want %d", after, before)
 	}
 }

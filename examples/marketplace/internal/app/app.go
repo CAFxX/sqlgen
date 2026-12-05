@@ -138,7 +138,7 @@ func (a *App) PublishListings(ctx context.Context, tenant platform.TenantID, lis
 }
 
 // SuspendSeller suspends a seller, pauses its live listings and records why, atomically; it returns
-// how many listings went off the storefront. The database would refuse the commit if the listings
+// how many listings went off sale. The database would refuse the commit if the listings
 // were left published.
 func (a *App) SuspendSeller(ctx context.Context, tenant platform.TenantID, seller int64,
 	reason string, actor *int64) (paused int64, err error) {
