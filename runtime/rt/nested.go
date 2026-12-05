@@ -38,20 +38,33 @@ const (
 var (
 	errNestedOpen     = InvalidArgument("a nested transaction is open in this one: until it ends, use the *runtime.Tx (or the *Queries) its InTx gave, and a view made inside it")
 	errLevelBusy      = InvalidArgument("a nested transaction cannot start while a statement, a pipeline run or the reading of rows is under way in the transaction around it: it would become part of the nested one")
+	errBlockBusy      = InvalidArgument("a Try block cannot start while another statement, pipeline run or the reading of rows is under way in its transaction: its savepoint would take them in")
 	errNoReturn       = errors.New("sqlgen: a nested transaction did not return: it panicked, or its goroutine exited")
 	errDriverPanicked = errors.New("the driver panicked")
 	errAroundEnded    = fmt.Errorf("sqlgen: the transaction around a nested one ended while that one was running, so its work could not be settled: %w", errTxExpired)
 )
 
+// nestKind says how a nested transaction relates to the work admitted into the level around it.
+type nestKind uint8
+
+const (
+	// nestScope (tx.InTx): it is admitted to open, and from then on is work that outlives that admission
+	// (Parts): one still running when the level around it ends dooms it.
+	nestScope nestKind = iota
+	// nestRun (PipelineTx): it is one pipeline run, whose admission it keeps: the level around it waits for it.
+	nestRun
+	// nestBlock (the body of a Try block): it is part of a pipeline run of the level around it, which already
+	// holds that level, or has it to itself.
+	nestBlock
+)
+
 // nest runs fn in a nested transaction of tc's level, whose work stands, as part of that level, when fn returns
-// nil and nothing in it failed, and is undone when fn fails or panics. whole says that fn's work is one
-// pipeline run: the level around it waits for it, where any other nested transaction still running when that
-// level ends dooms it.
-func (tc *TxStmtCache) nest(ctx context.Context, whole bool, fn func(*TxStmtCache) error) (err error) {
+// nil and nothing in it failed, and is undone when fn fails or panics.
+func (tc *TxStmtCache) nest(ctx context.Context, kind nestKind, fn func(*TxStmtCache) error) (err error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	child, err := tc.openNested(whole)
+	child, err := tc.openNested(kind)
 	if err != nil {
 		return err
 	}
@@ -61,14 +74,14 @@ func (tc *TxStmtCache) nest(ctx context.Context, whole bool, fn func(*TxStmtCach
 			return
 		}
 		r := recover()
-		_ = tc.closeNested(ctx, child, whole, errNoReturn, r == nil)
+		_ = tc.closeNested(ctx, child, kind, errNoReturn, r == nil)
 		if r != nil { // else it was runtime.Goexit, which goes on by itself
 			panic(r)
 		}
 	}()
 	err = fn(&child.tc)
 	returned = true
-	return tc.closeNested(ctx, child, whole, err, false)
+	return tc.closeNested(ctx, child, kind, err, false)
 }
 
 // savepoint is what a level knows of savepoints: its own, if it is a nested one, and those of the nested
@@ -110,23 +123,33 @@ type nestedLevel struct {
 }
 
 // openNested opens a nested transaction in tc's level and returns the cache of the new level. Nothing is sent.
-func (tc *TxStmtCache) openNested(whole bool) (*nestedLevel, error) {
-	if err := tc.admit(); err != nil {
-		return nil, err
+func (tc *TxStmtCache) openNested(kind nestKind) (_ *nestedLevel, err error) {
+	busy := errLevelBusy
+	if kind == nestBlock { // the pipeline run it is part of was admitted
+		busy = errBlockBusy
+		if err := tc.refusal(); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := tc.admit(); err != nil {
+			return nil, err
+		}
+		defer func() {
+			if err != nil || kind == nestScope {
+				tc.leave() // a nestScope's admission ends once the level is open, which up.parts says by then
+			}
+		}()
 	}
 	up := tc.scope
 	if up.depth == maxNesting {
-		tc.leave()
 		return nil, InvalidArgument("nested transactions are " + strconv.Itoa(maxNesting) + " levels deep: the recursion does not end")
 	}
-	if !up.claim() {
-		tc.leave()
-		return nil, errLevelBusy
+	if !up.claim(kind == nestBlock) {
+		return nil, busy
 	}
 	if up.parts.Load() > 0 { // looked at after the claim: from then on no statement is admitted into up
 		up.gate.state.And(^gateNested)
-		tc.leave()
-		return nil, errLevelBusy
+		return nil, busy
 	}
 	root := up.root()
 	if root.tree.Load() == nil {
@@ -137,19 +160,20 @@ func (tc *TxStmtCache) openNested(whole bool) (*nestedLevel, error) {
 	n.tc.scope = &n.scope
 	n.retained = retainScope(tc.tx, root)
 	up.point().inner.Store(&n.scope)
-	if !whole {
+	if kind == nestScope {
 		up.parts.Add(1) // before the admission ends: a close of up that waited for it finds the level open
-		tc.leave()
 	}
 	return n, nil
 }
 
 // claim marks s as holding a nested transaction, if the one unit of work in it is the caller's. That the caller
-// was admitted is what counts: s may have been closed since, and then waits for it like for any other work.
-func (s *txScope) claim() bool {
+// was admitted is what counts: s may have been closed since, and then waits for it like for any other work. A
+// caller that may have s to itself without an admission (alone: a pipeline run in a level no one else can reach)
+// also claims it with no work in it.
+func (s *txScope) claim(alone bool) bool {
 	for {
 		n := s.gate.state.Load()
-		if n&gateNested != 0 || n&^(gateOrphaned|gateClosed) != gateWork {
+		if work := n &^ (gateOrphaned | gateClosed); n&gateNested != 0 || work != gateWork && !(alone && work == 0) {
 			return false
 		}
 		if s.gate.state.CompareAndSwap(n, n|gateNested) {
@@ -162,7 +186,7 @@ func (s *txScope) claim() bool {
 // return, err saying so), and returns what its InTx returns. silent: nobody receives that error (the callback
 // left through runtime.Goexit). The new level admits nothing more, what it had admitted is waited for, and then
 // its savepoint is settled, while the level around it cannot end.
-func (tc *TxStmtCache) closeNested(ctx context.Context, child *nestedLevel, whole bool, err error, silent bool) error {
+func (tc *TxStmtCache) closeNested(ctx context.Context, child *nestedLevel, kind nestKind, err error, silent bool) error {
 	level, up, root := &child.scope, tc.scope, tc.scope.root()
 	unfinished := level.close(ctx)
 	child.tc.expired.Store(true)
@@ -189,10 +213,10 @@ func (tc *TxStmtCache) closeNested(ctx context.Context, child *nestedLevel, whol
 			cause = ctx.Err()
 		}
 	}
-	// A whole level is admitted into the one around it until here; any other asks to be.
-	held := whole || up.hold()
+	// A run, and the run a block is part of, hold the level around them until here; any other asks to.
+	held := kind != nestScope || up.hold()
 	func() {
-		defer func() { tc.detach(child, whole, held, cause) }() // also when the driver panics: nothing stays held
+		defer func() { tc.detach(child, kind, held, cause) }() // also when the driver panics: nothing stays held
 		switch {
 		case !held: // the level around it ended meanwhile, with this one under way: the transaction is lost
 			if cause == nil {
@@ -219,16 +243,17 @@ func (tc *TxStmtCache) closeNested(ctx context.Context, child *nestedLevel, whol
 
 // detach lets go of child, the ended nested transaction of tc's level: the level around it, which held says is
 // admitted to, is current again. lost is why the work of child was not kept, nil when it was.
-func (tc *TxStmtCache) detach(child *nestedLevel, whole, held bool, lost error) {
+func (tc *TxStmtCache) detach(child *nestedLevel, kind nestKind, held bool, lost error) {
 	up, root := tc.scope, tc.scope.root()
-	if held && !whole {
+	if held && kind == nestScope {
 		up.leave(tc.tx)
 	}
 	up.point().inner.Store(nil)
 	up.gate.state.And(^gateNested)
-	if whole {
+	switch kind {
+	case nestRun:
 		up.leaveRun(tc.tx, lost)
-	} else {
+	case nestScope:
 		Parts{up}.End()
 	}
 	if child.retained {

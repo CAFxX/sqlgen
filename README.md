@@ -55,12 +55,12 @@ Typed output columns and parameters, slices (`IN (:ids:[]int64)`), multi-row tup
 wire-limit-aware batching and streaming, optional `{?Name: ...}` blocks switched on by typed
 options (an `UPDATE` or `DELETE` whose filter could vanish with them is refused), keyset pagination (`Seek`/`Order`),
 composable sub-queries, deadlock-avoiding presorting, automatic transaction retries, and single-roundtrip
-`Pipeline`/`PipelineTx` with server-side assertions, conditions on a returned row that the YAML declares (`conds:`, called as typed methods: `GetAccountWhere(fut).CanDebit(cur, amount)`) and `If`/`ElseIf`/`Else` chains: with the `pgxwire` driver on PostgreSQL,
+`Pipeline`/`PipelineTx` with server-side assertions, conditions on a returned row that the YAML declares (`conds:`, called as typed methods: `GetAccountWhere(fut).CanDebit(cur, amount)`), `If`/`ElseIf`/`Else` chains and `Try`/`Else` blocks that undo a part of the pipeline: with the `pgxwire` driver on PostgreSQL,
 CockroachDB or YugabyteDB, or the `mysqlwire` driver on MySQL, MariaDB or TiDB, a whole transaction (`BEGIN`, every statement,
 `COMMIT`) is one network round-trip, measured, with `CacheStats` counters to verify it, also when a later statement uses a
 value an earlier one produced (`:order_id:Arg[int64]` fed by `order.Arg()`, the id an `INSERT ... RETURNING` generated; on
 `pgxwire` such a statement shape costs one describe round trip the first time it is seen). Independently generated packages share one pipeline
-(`pkg.WrapPipeline(p)`; `*runtime.Pipeline` is the shared handle, with its own `If` and `Abort`, for code that belongs to none of them). A two-tier adaptive statement cache
+(`pkg.WrapPipeline(p)`; `*runtime.Pipeline` is the shared handle, with its own `If`, `Try` and `Abort`, for code that belongs to none of them). A two-tier adaptive statement cache
 (rendered SQL, then prepared statements) keeps hot statements prepared without any caller bookkeeping.
 
 The types, nullability and keys the SQL declares are checked against a real database by `sqlgen-verify`, which

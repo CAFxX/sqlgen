@@ -206,10 +206,10 @@ type logEnv struct {
 	ctx context.Context // of the transactions, nested ones included, and their pipeline runs
 }
 
-func newLogEnv(t testing.TB, drv *logDriver) *logEnv {
+func newLogEnv(t testing.TB, drv *logDriver, opts ...CacheOption) *logEnv {
 	t.Helper()
 	sqlDB := sql.OpenDB(WrapConnector(drv))
-	e := &logEnv{t: t, drv: drv, db: OpenDB(sqlDB, []CacheOption{WithPrepared(false)}), ctx: context.Background()}
+	e := &logEnv{t: t, drv: drv, db: OpenDB(sqlDB, append(opts, WithPrepared(false))), ctx: context.Background()}
 	t.Cleanup(func() {
 		_ = DBClose(&e.db)
 		_ = sqlDB.Close()

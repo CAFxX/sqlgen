@@ -25,6 +25,8 @@ const (
 	CondAnd
 	CondOr
 	CondNot
+	CondTryCommitted
+	CondTryRolledBack
 )
 
 // PipelineCond represents a composable boolean condition over a pipelined operation's result.
@@ -38,6 +40,10 @@ type PipelineCond struct {
 	col   int
 	left  *PipelineCond
 	right *PipelineCond
+	// block is the Try block of a CondTryCommitted or CondTryRolledBack leaf. No operation produces a
+	// condition with such a leaf (OpDecorators.ProduceCond): its gates carry it, and its other leaves are
+	// recorded by their operations.
+	block *tryBlock
 	// recorded is set only on the leaves of a condition bound by Pipeline.If whose operation is NOT the
 	// operation that evaluates the condition (the latest one of a compound): it is the ID under which
 	// that leaf's own operation recorded the leaf's value server-side (OpDecorators.LeafRecs). The
@@ -113,6 +119,10 @@ func (c *PipelineCond) eval() bool {
 		return c.left.eval() || c.right.eval()
 	case CondNot:
 		return !c.left.eval()
+	case CondTryCommitted:
+		return c.block.outcome == blockCommitted
+	case CondTryRolledBack:
+		return c.block.outcome == blockRolledBack
 	default:
 		return false
 	}
@@ -264,7 +274,8 @@ func (f *ExecFuture) NotFound() PipelineCond {
 }
 
 // futureErr is what a future reports instead of a result: ErrFutureNotReady before its pipeline has
-// flushed and, when the flush failed, the operation's own error or else the pipeline's. A failed pipeline
+// flushed, the *RolledBackError of a Try block that was rolled back (ErrBranchNotTaken in an Else that did not
+// run) and, when the flush failed, the operation's own error or else the pipeline's. A failed pipeline
 // committed nothing, and the single-round-trip paths do not deliver the results of a failed batch, so no
 // future of it reports a result (the same on every path).
 //
@@ -279,8 +290,12 @@ func futureErr(pl *Pipeline, op *PipelineOp, own error) error {
 		return ErrFutureNotReady
 	case pl.failErr != nil && own != nil:
 		return own
+	case pl.failErr != nil:
+		return pl.failErr
+	case pl.tries == nil || op == nil:
+		return nil
 	}
-	return pl.failErr
+	return pl.placeOf(op.opIdx).fate()
 }
 
 // Result returns the sql.Result of the operation after the pipeline has flushed (ErrFutureNotReady before).
@@ -629,7 +644,7 @@ type IfChain[P any] struct {
 	p      *Pipeline // the handle If was called on
 	handle func(*Pipeline) P
 	negs   []BranchGate // the earlier arms' conditions, false
-	end    int          // the queue length when the last arm's closure returned
+	end    int          // the pipeline's mark when the last arm's closure returned
 	done   bool         // Else was added
 }
 
@@ -688,7 +703,7 @@ func (c *IfChain[P]) follows(what string) bool {
 	case c.done:
 		p.SetBuildError(InvalidArgument(what + " after the chain's Else"))
 		return false
-	case p.cur != p.scope || len(p.opPtrs) != c.end:
+	case p.cur != p.scope || p.mark() != c.end:
 		p.SetBuildError(InvalidArgument(what + " must directly follow the previous arm of its If chain: nothing may be queued in between"))
 		return false
 	}
@@ -709,16 +724,24 @@ func (c *IfChain[P]) arm(what string, cond *PipelineCond, fn func(P)) {
 	}
 	c.res.arms = append(c.res.arms, p.cloneGates())
 	if fn != nil {
-		s := &branchScope{}
-		prev := p.cur
-		p.cur = s
-		fn(c.handle(&Pipeline{pipelineState: p.pipelineState, scope: s}))
-		s.closed = true
-		p.cur = prev
+		queueScoped(p, scopeArm, fn, c.handle)
 	}
 	p.branchStack = p.branchStack[:n]
-	c.end = len(p.opPtrs)
+	c.end = p.mark()
 }
+
+// queueScoped runs fn with a handle of a new scope of kind, the only one that can queue while fn runs.
+func queueScoped[P any](p *Pipeline, kind scopeKind, fn func(P), handle func(*Pipeline) P) {
+	s := &branchScope{kind: kind}
+	prev := p.cur
+	p.cur = s
+	fn(handle(&Pipeline{pipelineState: p.pipelineState, scope: s}))
+	s.closed = true
+	p.cur = prev
+}
+
+// mark grows with everything that is queued on the pipeline: an operation, an If chain, a Try block.
+func (p *Pipeline) mark() int { return len(p.opPtrs) + len(p.ifResults) + len(p.blocks()) }
 
 // wirePipeliner and wireTxPipeliner are the method sets of the wire.Pipeliner and wire.TxPipeliner
 // contracts (package runtime/wire documents them); the runtime finds a driver connection's
@@ -811,6 +834,7 @@ type pipelineCtxPayload struct {
 	declined error
 	unsent   bool      // the error is from before the batch (rendering it): nothing of it was sent
 	pre      *Preamble // what a batch inside a transaction needs sent ahead of it, nil when nothing
+	try      bool      // the batch has Try blocks
 }
 
 // withPipelineOps attaches ops to ctx for driver-level wire.Pipeliner interception.
@@ -925,6 +949,10 @@ func (w *pipelineConnWrapper) ExecContext(ctx context.Context, query string, arg
 	if query == "--sqlgen:pipeline" {
 		if payload, ok := ctx.Value(pipelineCtxKey{}).(*pipelineCtxPayload); ok && payload != nil {
 			if wp, ok := w.Conn.(wirePipeliner); ok {
+				if payload.try { // no wire driver lowers a Try block yet
+					payload.declined = errTryNotWired
+					return driver.RowsAffected(0), nil
+				}
 				ahead, canGoAhead := wp.(preamblePipeliner)
 				if payload.pre != nil && !canGoAhead {
 					payload.pre.refused = true
@@ -1182,20 +1210,41 @@ func translateOverflowGuard(op *PipelineOp, err error) error {
 
 // Pipeline queues SQL operations for single-roundtrip wire execution or sequential fallback.
 //
-// A *Pipeline is a handle on the queue. The handle an If arm's closure receives is scoped to that arm:
-// it can queue only while the closure runs, and while it runs no other handle can queue (doing so fails
-// the pipeline with ErrInvalidArgument), so every operation lands in the branch its code is written in.
+// A *Pipeline is a handle on the queue. The handle the closure of an If arm, a Try block or its Else receives
+// is scoped to it: it can queue only while the closure runs, and while it runs no other handle can queue (doing
+// so fails the pipeline with ErrInvalidArgument), so every operation lands in the branch its code is written in.
 type Pipeline struct {
 	*pipelineState
-	scope *branchScope // the If arm this handle belongs to; nil for the pipeline itself
+	scope *branchScope // the arm or block this handle belongs to; nil for the pipeline itself
 }
 
-// branchScope is one If arm; closed once its closure returned.
-type branchScope struct{ closed bool }
+// branchScope is one If arm, Try block or Else of one; closed once its closure returned.
+type branchScope struct {
+	closed bool
+	kind   scopeKind
+}
+
+type scopeKind uint8
+
+const (
+	scopeArm scopeKind = iota
+	scopeTry
+	scopeTryElse
+)
+
+func (k scopeKind) String() string {
+	switch k {
+	case scopeTry:
+		return "a Try block"
+	case scopeTryElse:
+		return "the Else of a Try block"
+	}
+	return "an If arm"
+}
 
 // pipelineState is the queue the handles of one pipeline share.
 type pipelineState struct {
-	cur         *branchScope // the arm whose closure is running (nil: none)
+	cur         *branchScope // the arm or block whose closure is running (nil: none)
 	ctx         context.Context
 	db          *sql.DB
 	cache       *StmtCache
@@ -1207,6 +1256,7 @@ type pipelineState struct {
 	opPtrs      []*PipelineOp
 	branchStack []BranchGate
 	ifResults   []*ifResult // every If chain, resolved after the run
+	tries       *tries      // the Try blocks; nil while there is none
 	condSeq     int
 	valSeq      int // ValRec IDs
 	buildErr    error
@@ -1256,17 +1306,17 @@ func NewPipeline(ctx context.Context, db *sql.DB, cache *StmtCache, txCache *TxS
 }
 
 // checkHandle fails the pipeline when handle p cannot queue now (what names the call): the pipeline
-// already ran, p belongs to an If arm whose closure returned, or another arm's closure is running.
+// already ran, p belongs to an If arm or a Try block whose closure returned, or another one's closure is running.
 func (p *Pipeline) checkHandle(what string) {
 	switch {
 	case p.flushed:
 		p.noteLate(&PipelineRanError{Statement: what, Op: len(p.opPtrs)})
 	case p.scope != nil && p.scope.closed:
-		p.SetBuildError(InvalidArgument(what + " was queued on the handle of an If arm whose closure has returned; " +
-			"queue it on the handle in scope (the enclosing arm's parameter, or the pipeline)"))
+		p.SetBuildError(InvalidArgument(what + " was queued on the handle of " + p.scope.kind.String() + " whose closure has returned; " +
+			"queue it on the handle in scope (the parameter of the enclosing closure, or the pipeline)"))
 	case p.scope != p.cur:
-		p.SetBuildError(InvalidArgument(what + " was queued on an outer pipeline handle while an If arm's closure is running; " +
-			"queue it on the handle the closure received"))
+		p.SetBuildError(InvalidArgument(what + " was queued on an outer pipeline handle while the closure of " + p.cur.kind.String() +
+			" is running; queue it on the handle the closure received"))
 	}
 }
 
@@ -1489,8 +1539,8 @@ func (p *Pipeline) wireOps() (ops []PipelineOp, restore func()) {
 // prepareNoOps decides how a pipeline with NoOp operations runs. done is true when nothing is left to
 // send, so the operations are resolved without touching the database (no connection, no transaction).
 //
-// A NoOp's row count is known client-side (0), so an assertion on a NoOp outside any If branch is decided
-// here: a passing one is dropped (the NoOp becomes plain and the pipeline keeps its single round trip), a
+// A NoOp's row count is known client-side (0), so an assertion on a NoOp outside any If branch and Try block is
+// decided here: a passing one is dropped (the NoOp becomes plain and the pipeline keeps its single round trip), a
 // failing one fails the pipeline before anything is sent (err, the same *AssertionError the sequential path
 // returns; nothing is committed either way). A NoOp that something else depends on (an assertion inside an
 // If branch, which applies only if the branch is taken, or a condition) makes the pipeline run on the
@@ -1502,7 +1552,7 @@ func (p *Pipeline) prepareNoOps() (done bool, err error) {
 	allPlain := true
 	for i := range p.ops {
 		op := &p.ops[i]
-		if op.NoOp && op.Decorators.AssertRows >= 0 && len(op.Input.BranchGates) == 0 {
+		if op.NoOp && op.Decorators.AssertRows >= 0 && len(op.Input.BranchGates) == 0 && p.placeOf(i).b == nil {
 			if op.Decorators.AssertRows != 0 {
 				aerr := &AssertionError{Statement: op.stmtName(), Package: op.pkgName(), Op: op.opIdx, Label: op.label, Want: op.Decorators.AssertRows, Got: 0, GotKnown: true}
 				op.Err = aerr
@@ -1844,7 +1894,8 @@ func (p *Pipeline) Abort(err error) {
 }
 
 // produceCond makes cond's latest operation produce its value under a new condition ID, which it
-// returns. Every leaf of a compound condition is evaluated over ITS OWN operation's rows: only the root
+// returns. A condition over the outcome of a Try block is produced by no operation (PipelineCond.block): it is
+// bound in place, for the gates that carry it. Every leaf of a compound condition is evaluated over ITS OWN operation's rows: only the root
 // (latest) operation's statement can see its own rows, so the earlier operations record their leaves
 // server-side and the bound condition reads those records. A zero PipelineCond, or one over an operation
 // of another pipeline, fails the pipeline with ErrInvalidArgument.
@@ -1853,6 +1904,10 @@ func (p *Pipeline) produceCond(what string, cond *PipelineCond) int {
 	condID := p.condSeq
 	if err := p.checkCond(cond); err != "" {
 		p.SetBuildError(InvalidArgument(what + ": " + err))
+		return condID
+	}
+	if cond.overBlocks() {
+		*cond = *p.bindCond(cond, nil)
 		return condID
 	}
 	rootOp := cond.op
@@ -1868,8 +1923,14 @@ func (p *Pipeline) produceCond(what string, cond *PipelineCond) int {
 	return condID
 }
 
+// overBlocks reports whether a leaf of c is over the outcome of a Try block.
+func (c *PipelineCond) overBlocks() bool {
+	return c != nil && (c.block != nil || c.left.overBlocks() || c.right.overBlocks())
+}
+
 // checkCond returns why c cannot be a condition of p ("" when it can): every leaf must be over an
-// operation queued on p (a zero PipelineCond has none).
+// operation or a Try block queued on p (a zero PipelineCond has none), and over one whose work the code
+// being queued can count on (try.go).
 func (p *Pipeline) checkCond(c *PipelineCond) string {
 	switch {
 	case c == nil:
@@ -1881,12 +1942,14 @@ func (p *Pipeline) checkCond(c *PipelineCond) string {
 		return p.checkCond(c.right)
 	case c.kind == CondNot:
 		return p.checkCond(c.left)
+	case c.block != nil:
+		return p.checkBlockCond(c.block)
 	case c.op == nil:
 		return "the condition is a zero PipelineCond; build conditions from a future (f.Found(), f.RowsEq(n), a condition of the statement)"
 	case c.op.opIdx >= len(p.opPtrs) || p.opPtrs[c.op.opIdx] != c.op:
 		return "the condition is over an operation of another pipeline; use the futures of this pipeline"
 	}
-	return ""
+	return p.checkBlockUse("the condition is over", c.op)
 }
 
 // bindCond returns a copy of c in which every leaf over an operation other than root refers to the
@@ -1970,84 +2033,150 @@ func (p *Pipeline) isAbortError(err error) bool {
 	return false
 }
 
+// executePipelineOps resolves the queued operations in order: it decides which run (If arms, Try blocks), runs
+// each on the sequential path, or reads what a wire driver brought back (wireMode), checks its assertion and
+// evaluates its conditions.
 func (p *Pipeline) executePipelineOps(ctx context.Context, wireMode bool) error {
-	condVals := make(map[int]bool, len(p.ifResults))
-	for i := range p.ops {
-		op := &p.ops[i]
-		if !evalGatesGo(op.Input.BranchGates, condVals) {
-			op.Skipped = true
-			*p.opPtrs[i] = *op
-			if op.OnSkipped != nil {
-				op.OnSkipped()
-			}
-			continue
-		}
-		if op.Decorators.IsAbort {
-			return op.AbortErr
-		}
-		if !wireMode && op.nRefs > 0 {
-			if err := resolveRefs(op); err != nil {
-				op.Err = err
-				*p.opPtrs[i] = *op
-				if op.OnDone != nil {
-					op.OnDone(0, err)
-				}
-				return err
+	x := opRun{wireMode: wireMode, conds: make(map[int]bool, len(p.ifResults))}
+	if f := p.runSpan(ctx, x, 0, len(p.ops), 0, len(p.blocks())); f.err != nil {
+		if f.verdict { // no Try block caught it: it is the operation's own error
+			if op := &p.ops[f.op]; !op.Decorators.IsAbort && op.OnDone != nil {
+				op.OnDone(op.RowCount, f.err)
 			}
 		}
-		if !wireMode && op.ExecSeq != nil {
-			op.Input.BranchGates = nil
-			if err := op.ExecSeq(ctx, p, op); err != nil {
-				*p.opPtrs[i] = *op
-				return p.dbFailed(err)
-			}
-		}
-		*p.opPtrs[i] = *op
-		if op.Decorators.AssertRows >= 0 && op.RowCount != op.Decorators.AssertRows {
-			aerr := &AssertionError{Statement: op.stmtName(), Package: op.pkgName(), Op: op.opIdx, Label: op.label, Want: op.Decorators.AssertRows, Got: op.RowCount, GotKnown: true}
-			op.Err = aerr
-			*p.opPtrs[i] = *op
-			if op.OnDone != nil {
-				op.OnDone(op.RowCount, aerr)
-			}
-			return aerr
-		}
-		if op.Decorators.ProduceCond != nil {
-			if wireMode && op.CondSet {
-				condVals[op.Decorators.CondID] = op.CondVal
-			} else {
-				val := op.Decorators.ProduceCond.eval()
-				op.CondVal = val
-				op.CondSet = true
-				condVals[op.Decorators.CondID] = val
-			}
-		}
-		for _, ec := range op.ExtraConds {
-			if wireMode && ec.Set {
-				condVals[ec.CondID] = ec.Val
-			} else {
-				condVals[ec.CondID] = ec.Cond.eval()
-			}
-		}
-		*p.opPtrs[i] = *op
-		if op.OnDone != nil {
-			op.OnDone(op.RowCount, op.Err)
-		}
+		return f.err
 	}
 	for _, r := range p.ifResults {
 		r.resolved = true
-		if !evalGatesGo(r.base, condVals) {
+		if r.skipped || !evalGatesGo(r.base, x.conds) {
 			r.skipped = true
 			continue
 		}
 		for i, g := range r.arms {
-			if evalGatesGo(g, condVals) {
+			if evalGatesGo(g, x.conds) {
 				r.taken = i
 				break
 			}
 		}
 	}
 	return nil
+}
+
+// opRun is what one execution of a pipeline's operations carries along. It is passed beside the pipeline, not
+// holding it, which keeps the map of a pipeline off the heap.
+type opRun struct {
+	wireMode bool
+	conds    map[int]bool // the values of the conditions produced so far, by ID
+}
+
+// opFailure is how running operations ended; the zero value is success.
+type opFailure struct {
+	err error
+	// verdict says that sqlgen itself found the failure (a failed assertion, an Abort, an unresolved forwarded
+	// argument), the only kind a Try block catches. The future of the operation, op, has not been told yet.
+	verdict bool
+	op      int
+}
+
+// runSpan runs the operations [i, end) and the Try blocks queued among them: p's blocks [k, kEnd), each with
+// the blocks nested in it.
+func (p *Pipeline) runSpan(ctx context.Context, x opRun, i, end, k, kEnd int) opFailure {
+	for {
+		if k < kEnd {
+			if b := p.tries.blocks[k]; b.ops.begin == i {
+				if f := p.runBlock(ctx, x, b); f.err != nil {
+					return f
+				}
+				i, k = b.ops.end, b.blocks.end
+				continue
+			}
+		}
+		if i >= end {
+			return opFailure{}
+		}
+		if f := p.runOp(ctx, x, i); f.err != nil {
+			return f
+		}
+		i++
+	}
+}
+
+// skip resolves the operations [i, end) as not run.
+func (p *Pipeline) skip(i, end int) {
+	for ; i < end; i++ {
+		p.skipOp(i)
+	}
+}
+
+func (p *Pipeline) skipOp(i int) {
+	op := &p.ops[i]
+	op.Skipped = true
+	*p.opPtrs[i] = *op
+	if op.OnSkipped != nil {
+		op.OnSkipped()
+	}
+}
+
+// skipIfs resolves the If chains [i, end) as not considered.
+func (p *Pipeline) skipIfs(i, end int) {
+	for _, r := range p.ifResults[i:end] {
+		r.skipped = true
+	}
+}
+
+// runOp runs operation i, unless the If arms around it are not taken.
+func (p *Pipeline) runOp(ctx context.Context, x opRun, i int) opFailure {
+	op, wireMode := &p.ops[i], x.wireMode
+	if !evalGatesGo(op.Input.BranchGates, x.conds) {
+		p.skipOp(i)
+		return opFailure{}
+	}
+	verdict := func(err error) opFailure {
+		op.Err = err
+		*p.opPtrs[i] = *op
+		return opFailure{err: err, verdict: true, op: i}
+	}
+	if op.Decorators.IsAbort {
+		return opFailure{err: op.AbortErr, verdict: true, op: i}
+	}
+	if !wireMode && op.nRefs > 0 {
+		if err := resolveRefs(op); err != nil {
+			return verdict(err)
+		}
+	}
+	if !wireMode && op.ExecSeq != nil {
+		op.Input.BranchGates = nil
+		if err := op.ExecSeq(ctx, p, op); err != nil {
+			*p.opPtrs[i] = *op
+			return opFailure{err: p.dbFailed(err)}
+		}
+	}
+	*p.opPtrs[i] = *op
+	if op.Decorators.AssertRows >= 0 && op.RowCount != op.Decorators.AssertRows {
+		return verdict(&AssertionError{Statement: op.stmtName(), Package: op.pkgName(), Op: op.opIdx, Label: op.label, Want: op.Decorators.AssertRows, Got: op.RowCount, GotKnown: true})
+	}
+	if op.Decorators.ProduceCond != nil {
+		if wireMode && op.CondSet {
+			x.conds[op.Decorators.CondID] = op.CondVal
+		} else {
+			val := op.Decorators.ProduceCond.eval()
+			op.CondVal = val
+			op.CondSet = true
+			x.conds[op.Decorators.CondID] = val
+		}
+	}
+	for _, ec := range op.ExtraConds {
+		if wireMode && ec.Set {
+			x.conds[ec.CondID] = ec.Val
+		} else {
+			x.conds[ec.CondID] = ec.Cond.eval()
+		}
+	}
+	*p.opPtrs[i] = *op
+	if op.OnDone != nil {
+		op.OnDone(op.RowCount, op.Err)
+	}
+	return opFailure{}
 }
 
 // Flush executes all queued operations in the pipeline. In a transaction InTx manages, a Flush that fails, for
@@ -2077,7 +2206,15 @@ func (p *Pipeline) flush() (err error) {
 		}
 	}()
 	if p.scope != nil || p.cur != nil {
-		err = InvalidArgument("Flush was called on an If arm's handle or while an If arm's closure is running; flush the pipeline itself, after its If chains")
+		s := p.scope
+		if s == nil {
+			s = p.cur
+		}
+		what := "an If arm's handle or while an If arm's closure is running; flush the pipeline itself, after its If chains"
+		if s.kind != scopeArm {
+			what = "the handle of " + s.kind.String() + " or while its closure is running; flush the pipeline itself, after its Try blocks"
+		}
+		err = InvalidArgument("Flush was called on " + what)
 		p.SetBuildError(err)
 	} else {
 		err = p.run()
@@ -2103,7 +2240,13 @@ func (p *Pipeline) run() (err error) {
 		return p.buildErr
 	}
 	if len(p.ops) == 0 {
-		return nil
+		if p.tries == nil {
+			return nil
+		}
+		return p.executePipelineOps(p.ctx, true) // blocks with nothing in them: they commit, and nothing is sent
+	}
+	if p.tries != nil && p.txCache != nil && p.txCache.scope.depth+p.tries.depth > maxNesting {
+		return tooDeep()
 	}
 	if done, err := p.prepareNoOps(); err != nil {
 		return err
@@ -2145,6 +2288,7 @@ func (p *Pipeline) flushInTx() error {
 				dialect: p.dialect,
 				cache:   p.cache,
 				ops:     ops,
+				try:     p.tries != nil,
 			}
 			err := p.sendInTx(payload)
 			if payload.handled {
@@ -2334,6 +2478,9 @@ func (p *Pipeline) flushWireConn(txOpts *sql.TxOptions, allowPlain bool) (handle
 	}
 	rawErr := conn.Raw(func(driverConn any) error {
 		canPipeline = wireTxPipelinerOf(driverConn) != nil || wirePipelinerOf(driverConn) != nil
+		if p.tries != nil { // no wire driver lowers a Try block yet
+			return nil
+		}
 		if tp := wireTxPipelinerOf(driverConn); tp != nil {
 			send(tp, driverConn, func(ops []PipelineOp) error { return tp.ExecTxPipeline(p.ctx, txOpts, ops) })
 			return nil
@@ -2351,10 +2498,14 @@ func (p *Pipeline) flushWireConn(txOpts *sql.TxOptions, allowPlain bool) (handle
 		return false, nil
 	}
 	if !handled {
-		if !canPipeline {
+		switch {
+		case !canPipeline:
 			// the connection runs no batches at all (a wrapped plain driver): nothing else will either
 			p.noWire = true
 			p.noteNoWireWhy(FallbackNotWireConn)
+		case p.tries != nil:
+			p.noWire = true
+			p.noteNoWire(errTryNotWired)
 		}
 		return false, nil
 	}
@@ -2635,7 +2786,7 @@ func RunTxWithRetry(
 		if err := joinedTxOptions(txOpts); err != nil {
 			return err
 		}
-		return existingTxCache.nest(ctx, false, attemptFn)
+		return existingTxCache.nest(ctx, nestScope, attemptFn)
 	}
 	return runManaged(ctx, db, txOpts, cfg.RetryPolicy, newRegisteredTxStmtCache, attemptFn)
 }
@@ -2716,7 +2867,7 @@ func RunPipelineTx(
 		if err := joinedTxOptions(txOpts); err != nil {
 			return err
 		}
-		return existingTxCache.nest(ctx, true, func(tc *TxStmtCache) error {
+		return existingTxCache.nest(ctx, nestRun, func(tc *TxStmtCache) error {
 			p := NewPipeline(ctx, db, cache, tc, usePrepared, engine)
 			if err := p.buildWith(build); err != nil {
 				return err

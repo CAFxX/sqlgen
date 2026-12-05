@@ -469,7 +469,7 @@ func TestAdmittedNestedTransactionOpensInAClosingLevel(t *testing.T) {
 	}
 	go func() { defer close(ended); _ = s.close(context.Background()) }()
 	awaitClosing(t, s, ended)
-	if !s.claim() {
+	if !s.claim(false) {
 		t.Error("the admitted nested transaction was refused")
 	}
 	s.leave(nil)
