@@ -478,18 +478,31 @@ func TestRealEngineMySQLWireKilledConnection(t *testing.T) {
 
 		// through PipelineTx, with retries enabled
 		id := myConnID(t, wdb)
+		// park returns a lock for a batch to park on, and what kills the batch's connection id once it has. TiDB
+		// does not interrupt a wait for a user lock: it acts on the kill when the lock is given up.
+		park := func() (lockName string, kill func(id int64)) {
+			lockName, parked, release := myPark(t, db)
+			return lockName, func(id int64) {
+				t.Helper()
+				parked()
+				myKill(t, db, id, false)
+				if e.family == famTiDB {
+					release()
+				}
+			}
+		}
+		lockName, kill := park()
 		var attempts atomic.Int64
 		done := make(chan error, 1)
 		go func() {
 			done <- q.PipelineTx(ctx, nil, func(p *myq.Pipeline) error {
 				attempts.Add(1)
 				p.AddScoreOne(1, 1).AssertRows(1)
-				myQueueSleep(p, 3)
+				myQueue(p, myParkDesc, lockName)
 				return nil
 			}, runtime.WithTxRetry(runtime.TxRetryPolicy{MaxRetries: 5, BaseDelay: time.Millisecond, MaxDelay: 5 * time.Millisecond}))
 		}()
-		myWaitRunning(t, db, id, "SLEEP")
-		myKill(t, db, id, false)
+		kill(id)
 		var err error
 		select {
 		case err = <-done:
@@ -515,28 +528,41 @@ func TestRealEngineMySQLWireKilledConnection(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		onWire := func(fn func(wire.TxPipeliner) error) error {
+			return conn.Raw(func(dc any) error {
+				wtp, ok := dc.(wire.TxPipeliner)
+				if !ok {
+					return fmt.Errorf("%T is not a WireTxPipeliner", dc)
+				}
+				return fn(wtp)
+			})
+		}
+		var cid int64
+		if err := onWire(func(wtp wire.TxPipeliner) error {
+			return wtp.ExecTxPipeline(ctx, nil, []rt.PipelineOp{myConnIDOp(&cid)})
+		}); err != nil || cid == 0 {
+			t.Fatalf("reading the companion's CONNECTION_ID(): %d, %v", cid, err)
+		}
+		lockName, kill = park()
 		var rawErr error
-		if err := conn.Raw(func(dc any) error {
-			wtp, ok := dc.(wire.TxPipeliner)
-			if !ok {
-				return fmt.Errorf("%T is not a WireTxPipeliner", dc)
+		ran := make(chan error, 1)
+		go func() {
+			ran <- onWire(func(wtp wire.TxPipeliner) error {
+				rawErr = wtp.ExecTxPipeline(ctx, nil, []rt.PipelineOp{
+					{Desc: myTouchStructArg, Args: []any{int64(1), int64(1)}, Decorators: rt.OpDecorators{AssertRows: -1}},
+					{Desc: myParkDesc, Args: []any{lockName}, Decorators: rt.OpDecorators{AssertRows: -1}},
+				})
+				return nil
+			})
+		}()
+		kill(cid)
+		select {
+		case err := <-ran:
+			if err != nil {
+				t.Fatal(err)
 			}
-			var cid int64
-			if err := wtp.ExecTxPipeline(ctx, nil, []rt.PipelineOp{myConnIDOp(&cid)}); err != nil || cid == 0 {
-				return fmt.Errorf("reading the companion's CONNECTION_ID(): %d, %v", cid, err)
-			}
-			go func() {
-				myWaitRunning(t, db, cid, "SLEEP")
-				myKill(t, db, cid, false)
-			}()
-			ops := []rt.PipelineOp{
-				{Desc: myTouchStructArg, Args: []any{int64(1), int64(1)}, Decorators: rt.OpDecorators{AssertRows: -1}},
-				{Desc: mySleepDesc, Args: []any{int64(3)}, Decorators: rt.OpDecorators{AssertRows: -1}},
-			}
-			rawErr = wtp.ExecTxPipeline(ctx, nil, ops)
-			return nil
-		}); err != nil {
-			t.Fatal(err)
+		case <-time.After(30 * time.Second):
+			t.Fatal("the batch on the killed connection did not return")
 		}
 		_ = conn.Close()
 		t.Logf("%s: driver-level error after KILL CONNECTION: %T %v", e.name, rawErr, rawErr)

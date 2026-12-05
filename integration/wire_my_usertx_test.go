@@ -17,7 +17,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/go-sql-driver/mysql"
 
@@ -277,16 +276,7 @@ func myObserveIsolation(t *testing.T, admin *sql.DB, q *myq.Queries, opts *sql.T
 	t.Helper()
 	ctx := ctxT(t)
 	myReseed(t, admin)
-	lockName := fmt.Sprintf("sqlgen_iso_%d", time.Now().UnixNano())
-	hold, err := admin.Conn(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer hold.Close()
-	var got int
-	if err := hold.QueryRowContext(ctx, "SELECT GET_LOCK(?, 0)", lockName).Scan(&got); err != nil || got != 1 {
-		t.Fatalf("taking the parking lock: %v (got %d)", err, got)
-	}
+	lockName, parked, release := myPark(t, admin)
 	var first, second *runtime.SliceFuture[myq.Item]
 	done := make(chan error, 1)
 	go func() {
@@ -298,21 +288,7 @@ func myObserveIsolation(t *testing.T, admin *sql.DB, q *myq.Queries, opts *sql.T
 			return nil
 		})
 	}()
-	// wait until the pipeline is parked (the monitor's own statement mentions the text too: skip it)
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		var n int
-		if err := admin.QueryRow("SELECT COUNT(*) FROM information_schema.processlist WHERE id <> CONNECTION_ID() AND command = 'Query' AND info LIKE '%DO GET_LOCK(%' AND info LIKE ?", "%"+lockName+"%").Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		if n > 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the pipeline never parked")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	parked()
 	writer := func(commit bool, id, delta int) (blocked bool, finish func()) {
 		c, err := admin.Conn(ctx)
 		if err != nil {
@@ -346,9 +322,7 @@ func myObserveIsolation(t *testing.T, admin *sql.DB, q *myq.Queries, opts *sql.T
 	defer f1()
 	b2, f2 := writer(false, 2, 1000)
 	defer f2()
-	if err := hold.QueryRowContext(ctx, "SELECT RELEASE_LOCK(?)", lockName).Scan(&got); err != nil || got != 1 {
-		t.Fatalf("releasing the parking lock: %v (got %d)", err, got)
-	}
+	release()
 	if err := <-done; err != nil {
 		t.Fatalf("pipeline: %v", err)
 	}
