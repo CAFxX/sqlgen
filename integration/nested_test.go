@@ -389,7 +389,8 @@ func statementTimeout(t *testing.T, e engine, admin *sql.DB) {
 				return err
 			})
 			var state interface{ SQLState() string }
-			if !errors.As(err, &state) || state.SQLState() != "57014" || errors.Is(err, runtime.ErrTxAborted) != gone || strings.Contains(err.Error(), "ROLLBACK TO") {
+			if !errors.As(err, &state) || state.SQLState() != "57014" || errors.Is(err, runtime.ErrTxAborted) != gone || strings.Contains(err.Error(), "ROLLBACK TO") ||
+				errors.Is(err, runtime.ErrCommitOutcomeUnknown) { // it sends no COMMIT
 				t.Errorf("%s: the timed out nested transaction: %v", c.what, err)
 			}
 			if err := f.run(ctx, tx, f.insert, at+3); errors.Is(err, runtime.ErrTxAborted) != gone || !gone && err != nil {

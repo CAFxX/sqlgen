@@ -989,7 +989,7 @@ func failureRules() map[string]failureRule {
 		r.engine = engine
 		rules[fmt.Sprintf("%d/%s", engine, name)] = r
 	}
-	for _, engine := range []Engine{EnginePostgres, EngineCockroachDB, 0} {
+	for _, engine := range []Engine{EnginePostgres, EngineCockroachDB} {
 		for name, r := range map[string]failureRule{
 			"unique violation":              {err: state("23505"), level: true},
 			"lock not available":            {err: state("55P03"), level: true},
@@ -1009,7 +1009,7 @@ func failureRules() map[string]failureRule {
 			add(engine, name, r)
 		}
 	}
-	for _, engine := range []Engine{EngineMySQL, EngineMariaDB, 0} {
+	for _, engine := range []Engine{EngineMySQL, EngineMariaDB} {
 		for number, gone := range map[uint16]bool{1062: false, 1317: false, 3024: false, 1213: true, 1206: true, 1614: true, 1020: true, 9007: true, 8022: true, 8028: true} {
 			add(engine, fmt.Sprint("error ", number), failureRule{err: numberedError(number), level: gone, whole: gone})
 		}
@@ -1028,7 +1028,7 @@ func failureRules() map[string]failureRule {
 		for i, err := range []error{driver.ErrBadConn, io.ErrUnexpectedEOF, &mockNetError{msg: "reset"}, text("invalid connection"), fmt.Errorf("commit: %w", text("conn closed"))} {
 			add(engine, fmt.Sprint("lost connection ", i), failureRule{err: err, level: true, whole: true})
 		}
-		if engine != EngineSQLite {
+		if engine != EngineSQLite && engine != 0 {
 			add(engine, "a message that only quotes a lost connection", failureRule{err: text("duplicate key value 'conn closed'")})
 		}
 		// a context error says nothing a server engine would act on; SQLite is asked
@@ -1036,7 +1036,15 @@ func failureRules() map[string]failureRule {
 			add(engine, "canceled", failureRule{err: context.Canceled})
 		}
 	}
-	add(0, "deadlock of a MySQL driver that has a state", failureRule{err: &mockError{msg: "server error", errCode: 1213, sqlState: "HY000"}, level: true, whole: true})
+	// a descriptor that names no engine: whatever the database says, nothing is known of what is left
+	for name, err := range map[string]error{
+		"unique violation":                            state("23505"),
+		"duplicate key":                               numberedError(1062),
+		"message of no meaning":                       text("duplicate key value"),
+		"message of a serialization quoting a number": text("could not serialize access while updating Error 1062 records"),
+	} {
+		add(0, name, failureRule{err: err, level: true, whole: true})
+	}
 	add(EngineSQLite, "constraint", failureRule{err: text("constraint failed"), begin: inTx})
 	add(EngineSQLite, "constraint that rolls back", failureRule{err: text("constraint failed"), level: true, whole: true})
 	add(EngineSQLite, "busy", failureRule{err: text("database is locked"), begin: inTx})
@@ -1436,27 +1444,54 @@ func TestNestedWorkLeftRunningAbortsTheTransaction(t *testing.T) {
 	}
 }
 
-// The level around a nested transaction ended while that one was ending: nothing is sent for it any more.
+// The level around a nested transaction ended while that one was ending: nothing is sent for it any more, and
+// the transaction is aborted, which the nested one reports at any depth, whether or not it sent anything.
 func TestNestedTransactionOutlivesTheOneAroundIt(t *testing.T) {
 	t.Parallel()
-	e := newLogEnv(t, &logDriver{})
-	sqlTx, err := e.db.db.Begin()
-	must(t, err)
-	defer func() { _ = sqlTx.Rollback() }()
-	tx := JoinTx(&e.db, sqlTx)
-	defer func() { _ = TxClose(&tx) }()
-	err = e.nested(&tx, func(in *Tx) error {
-		must(t, e.stmt(in, EnginePostgres))
-		tx.tc.scope.gate.state.Or(gateClosed) // as a close that has not yet found the level open
-		return nil
-	})
-	if !errors.Is(err, sql.ErrTxDone) || !errors.Is(err, ErrTxAborted) {
-		t.Errorf("InTx: %v", err)
+	for _, deep := range []bool{false, true} {
+		for _, sends := range []bool{false, true} {
+			t.Run(fmt.Sprintf("in a nested one %v, sends %v", deep, sends), func(t *testing.T) {
+				t.Parallel()
+				e := newLogEnv(t, &logDriver{})
+				sqlTx, err := e.db.db.Begin()
+				must(t, err)
+				defer func() { _ = sqlTx.Rollback() }()
+				tx := JoinTx(&e.db, sqlTx)
+				defer func() { _ = TxClose(&tx) }()
+				endsAround := func(around *Tx) error {
+					err := e.nested(around, func(in *Tx) error {
+						if sends {
+							must(t, e.stmt(in, EnginePostgres))
+						}
+						around.tc.scope.gate.state.Or(gateClosed) // as a close that has not yet found the level open
+						return nil
+					})
+					if !errors.Is(err, sql.ErrTxDone) || !errors.Is(err, ErrTxAborted) {
+						t.Errorf("the nested InTx: %v", err)
+					}
+					return err
+				}
+				want := []string{"BEGIN"}
+				if deep {
+					if err := e.nested(&tx, endsAround); !errors.Is(err, ErrTxAborted) {
+						t.Errorf("the one around it: %v", err)
+					}
+					if sends {
+						want = append(want, sp1, "SAVEPOINT sqlgen_sp2_2", "stmt")
+					}
+				} else {
+					_ = endsAround(&tx)
+					if sends {
+						want = append(want, sp1, "stmt")
+					}
+				}
+				if err := e.stmt(&tx, EnginePostgres); !errors.Is(err, ErrTxAborted) {
+					t.Errorf("a statement behind it: %v", err)
+				}
+				e.wantLog(want...)
+			})
+		}
 	}
-	if err := e.stmt(&tx, EnginePostgres); !errors.Is(err, ErrTxAborted) {
-		t.Errorf("a statement behind it: %v", err)
-	}
-	e.wantLog("BEGIN", sp1, "stmt")
 }
 
 // A statement of a level two deep, after the transaction's callback returned, is refused and leaves no trace of

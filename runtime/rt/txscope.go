@@ -31,7 +31,7 @@ var (
 	// ErrTxAborted is matched (errors.Is) by the *TxFailedError of an aborted transaction, of which nothing but a
 	// rollback of the whole is left: the database rolled it back (MySQL deadlock) or refuses to go on (any
 	// PostgreSQL error), its connection is lost, or sqlgen can no longer tell what it holds (a savepoint
-	// statement failed, work of a nested transaction was left running).
+	// statement failed, work was left under way behind a callback that returned).
 	ErrTxAborted = errors.New("sqlgen: the transaction is aborted")
 )
 
@@ -181,13 +181,16 @@ func (s *txScope) leave(tx *sql.Tx) {
 	}
 }
 
-func (s *txScope) leaveUnit(tx *sql.Tx) {
-	if n := s.gate.state.Add(-gateWork); n != 0 && n < gateWork {
+func (s *txScope) leaveUnit(tx *sql.Tx) { s.released(tx, s.gate.state.Add(-gateWork)) }
+
+// released deals with state n, in which the release of a unit of work left the gate of s.
+func (s *txScope) released(tx *sql.Tx, n int64) {
+	if n != 0 && n < gateWork {
 		s.idle(tx, n)
 	}
 }
 
-// idle is leaveUnit of the last unit of a level that has flags set.
+// idle is released of the last unit of a level that has flags set.
 func (s *txScope) idle(tx *sql.Tx, flags int64) {
 	if flags&gateClosed != 0 {
 		if ch := s.gate.drained.Load(); ch != nil {
@@ -228,10 +231,12 @@ func (s *txScope) doomPartial() {
 	}
 }
 
-// outlive dooms s for work that was still under way when s was closed.
+// outlive dooms s for work that was still under way when s was closed. Nothing of that work can be undone on its
+// own, so it aborts the transaction: here when s is the root level, else when the nested one s is ends
+// (closeNested).
 func (s *txScope) outlive() {
 	s.outlived.Store(true)
-	s.fail(errOutlived, false)
+	s.fail(errOutlived, s.up == nil)
 }
 
 // Parts guards work in a transaction that is not over when the admission of its statement ends, in a
@@ -649,21 +654,16 @@ func damageOf(tx *sql.Tx, engine Engine, err error) damage {
 		return abortedIf(sqliteRolledBack(tx))
 	case EngineMySQL, EngineMariaDB:
 		return abortedIf(mysqlAborted(tx, mysqlErrorNumber(err)))
-	}
-	named := engine == EnginePostgres || engine == EngineCockroachDB // else a descriptor without an engine
-	state, number := sqlState(err), 0
-	if !named {
-		number = mysqlErrorNumber(err)
-	}
-	switch {
-	case number != 0 && state == "": // a MySQL driver's error: the number says it all, the message quotes data
-		return abortedIf(mysqlAborted(tx, number))
-	case isTransactionRollback(err), endsSession(state), engine == EngineCockroachDB && state == "57014",
-		mysqlAborted(tx, number):
+	case EnginePostgres, EngineCockroachDB:
+	default: // only a descriptor built by hand names no engine: nothing says what the transaction still holds
 		return transactionAborted
-	case state != "": // PostgreSQL and CockroachDB: every error the server raises aborts the transaction block
-		return levelAborted
-	case named && IsRetryableTxError(err, false): // a driver that only has the message
+	}
+	state := sqlState(err)
+	switch {
+	case isTransactionRollback(err), endsSession(state), engine == EngineCockroachDB && state == "57014":
+		return transactionAborted
+	case state != "", // every error the server raises aborts the transaction block
+		IsRetryableTxError(err, false): // a driver that only has the message
 		return levelAborted
 	}
 	return statementUndone

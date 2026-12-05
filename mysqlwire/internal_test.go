@@ -1032,16 +1032,23 @@ func TestLostConnectionBehindASentBatchIsNotResent(t *testing.T) {
 					errors.Is(err, runtime.ErrCommittedResultUnreadable) != fault.committed || errors.Is(err, runtime.ErrCommitOutcomeUnknown) == fault.committed {
 					t.Fatalf("err = %v, want committed %v, else unknown", err, fault.committed)
 				}
-				batches := 0
+				batches, recoveries := 0, 0
 				for _, c := range companions {
 					for _, q := range c.log() {
-						if strings.HasPrefix(q, "SET @sqlgen_p=-1;") {
+						switch {
+						case strings.HasPrefix(q, "SET @sqlgen_p=-1;"):
 							batches++
+						case strings.HasPrefix(q, "ROLLBACK;SELECT @sqlgen_p;"):
+							recoveries++
 						}
 					}
 				}
-				if attempts != 1 || batches != 1 || len(user.log()) != 0 {
-					t.Fatalf("%d attempts, %d batches, %q on the pooled connection (err %v)", attempts, batches, user.log(), err)
+				want := 0
+				if fault.answered { // the server's error: the recovery must have gone out, to find the loss
+					want = 1
+				}
+				if attempts != 1 || batches != 1 || recoveries != want || len(user.log()) != 0 {
+					t.Fatalf("%d attempts, %d batches, %d recoveries, %q on the pooled connection (err %v)", attempts, batches, recoveries, user.log(), err)
 				}
 			})
 		}

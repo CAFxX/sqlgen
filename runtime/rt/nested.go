@@ -61,16 +61,14 @@ func (tc *TxStmtCache) nest(ctx context.Context, whole bool, fn func(*TxStmtCach
 			return
 		}
 		r := recover()
-		_ = tc.closeNested(ctx, child, whole, errNoReturn)
-		if r == nil { // runtime.Goexit: nobody receives an error, so the level around it must not go on as if
-			tc.scope.fail(errNoReturn, false)
-			return
+		_ = tc.closeNested(ctx, child, whole, errNoReturn, r == nil)
+		if r != nil { // else it was runtime.Goexit, which goes on by itself
+			panic(r)
 		}
-		panic(r)
 	}()
 	err = fn(&child.tc)
 	returned = true
-	return tc.closeNested(ctx, child, whole, err)
+	return tc.closeNested(ctx, child, whole, err, false)
 }
 
 // savepoint is what a level knows of savepoints: its own, if it is a nested one, and those of the nested
@@ -90,6 +88,8 @@ type savepoints struct {
 	mu   sync.Mutex // serialises the bookkeeping of every level, held while a batch carries savepoint statements
 	seq  uint64     // numbers the savepoints
 	root savepoint  // the root level's
+
+	releasing func() // tests only: runs between the look and the release of leaveRun
 }
 
 // point returns what level s knows of savepoints. Of the root level it is there once a nested transaction was
@@ -144,11 +144,12 @@ func (tc *TxStmtCache) openNested(whole bool) (*nestedLevel, error) {
 	return n, nil
 }
 
-// claim marks s as holding a nested transaction, if the one unit of work in it is the caller's.
+// claim marks s as holding a nested transaction, if the one unit of work in it is the caller's. That the caller
+// was admitted is what counts: s may have been closed since, and then waits for it like for any other work.
 func (s *txScope) claim() bool {
 	for {
 		n := s.gate.state.Load()
-		if n&(gateClosed|gateNested) != 0 || n&^gateOrphaned != gateWork {
+		if n&gateNested != 0 || n&^(gateOrphaned|gateClosed) != gateWork {
 			return false
 		}
 		if s.gate.state.CompareAndSwap(n, n|gateNested) {
@@ -158,9 +159,10 @@ func (s *txScope) claim() bool {
 }
 
 // closeNested ends child, the nested transaction opened in tc's level, whose callback returned err (or did not
-// return, err saying so), and returns what its InTx returns. The new level admits nothing more, what it had
-// admitted is waited for, and then its savepoint is settled, while the level around it cannot end.
-func (tc *TxStmtCache) closeNested(ctx context.Context, child *nestedLevel, whole bool, err error) error {
+// return, err saying so), and returns what its InTx returns. silent: nobody receives that error (the callback
+// left through runtime.Goexit). The new level admits nothing more, what it had admitted is waited for, and then
+// its savepoint is settled, while the level around it cannot end.
+func (tc *TxStmtCache) closeNested(ctx context.Context, child *nestedLevel, whole bool, err error, silent bool) error {
 	level, up, root := &child.scope, tc.scope, tc.scope.root()
 	unfinished := level.close(ctx)
 	child.tc.expired.Store(true)
@@ -190,22 +192,20 @@ func (tc *TxStmtCache) closeNested(ctx context.Context, child *nestedLevel, whol
 	// A whole level is admitted into the one around it until here; any other asks to be.
 	held := whole || up.hold()
 	func() {
-		defer tc.detach(child, whole, held) // also when the driver panics: nothing of the level stays held
+		defer func() { tc.detach(child, whole, held, cause) }() // also when the driver panics: nothing stays held
 		switch {
-		case !held: // the level around it ended meanwhile
+		case !held: // the level around it ended meanwhile, with this one under way: the transaction is lost
 			if cause == nil {
 				cause = errTxExpired
 			}
-			if level.sp.set.Load() {
-				root.fail(errAroundEnded, true)
-			}
+			root.fail(errAroundEnded, true)
 		case sound:
 			if serr := level.settle(ctx, tc.tx, cause == nil); cause == nil {
 				cause = serr
 			}
 		}
-		if whole && cause != nil && up.closed() {
-			up.fail(cause, false) // the callback of up returned before it could know
+		if silent { // the level around must not go on as if nothing was lost: doomed before it is let go of
+			up.fail(errNoReturn, false)
 		}
 	}()
 	if f := root.failure.Load(); f != nil && f.Aborted {
@@ -218,8 +218,8 @@ func (tc *TxStmtCache) closeNested(ctx context.Context, child *nestedLevel, whol
 }
 
 // detach lets go of child, the ended nested transaction of tc's level: the level around it, which held says is
-// admitted to, is current again.
-func (tc *TxStmtCache) detach(child *nestedLevel, whole, held bool) {
+// admitted to, is current again. lost is why the work of child was not kept, nil when it was.
+func (tc *TxStmtCache) detach(child *nestedLevel, whole, held bool, lost error) {
 	up, root := tc.scope, tc.scope.root()
 	if held && !whole {
 		up.leave(tc.tx)
@@ -227,13 +227,36 @@ func (tc *TxStmtCache) detach(child *nestedLevel, whole, held bool) {
 	up.point().inner.Store(nil)
 	up.gate.state.And(^gateNested)
 	if whole {
-		up.leave(tc.tx)
+		up.leaveRun(tc.tx, lost)
 	} else {
 		Parts{up}.End()
 	}
 	if child.retained {
 		releaseScope(tc.tx, root)
 	}
+}
+
+// leaveRun is leave for the unit that a nested level which is one pipeline run held in s, a level of tx; lost is
+// why the run's work was not kept, nil when it was. A close of s that has to wait for the unit came while the
+// run was under way: the callback of s returned before it could hear of the failure, so s is doomed. The look at
+// whether s is closed and the release are one step: a close that comes between them makes them start over.
+func (s *txScope) leaveRun(tx *sql.Tx, lost error) {
+	for lost != nil {
+		n := s.gate.state.Load()
+		if n&gateClosed != 0 {
+			s.fail(lost, false)
+			break
+		}
+		if releasing := s.root().tree.Load().releasing; releasing != nil {
+			releasing()
+		}
+		if s.gate.state.CompareAndSwap(n, n-gateWork) {
+			s.released(tx, n-gateWork)
+			s.up.leave(tx)
+			return
+		}
+	}
+	s.leave(tx)
 }
 
 // abortedBy is what the InTx of a nested transaction returns once the whole transaction is aborted: an error

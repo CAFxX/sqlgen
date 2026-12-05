@@ -247,7 +247,9 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, pre *rt
 			err = eqb.Build(pc.TypeMap(), nil, args)
 		}
 		if err != nil {
-			return fmt.Errorf("pgxwire: %s: %w (the single-round-trip path sends arguments without declared types: convert the value yourself or give its placeholder an explicit cast in the SQL, for example $N::text; see DOCS.md section 3.4)", opName(op), err)
+			// An invalid argument, whatever the cause says (a driver.Valuer's own error): nothing was sent, so the
+			// runtime must not take it for the database's and run the transaction again.
+			return fmt.Errorf("pgxwire: %s: %w: %w (the single-round-trip path sends arguments without declared types: convert the value yourself or give its placeholder an explicit cast in the SQL, for example $N::text; see DOCS.md section 3.4)", opName(op), rt.ErrInvalidArgument, err)
 		}
 		switch {
 		case i != check || i == 0:

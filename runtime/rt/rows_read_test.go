@@ -167,12 +167,11 @@ func TestContextEndedWhileTheRowWasScanned(t *testing.T) {
 	}
 }
 
-// MySQL, MariaDB and TiDB (and an engine nobody names) may roll the transaction back while they send rows and
-// still accept its COMMIT: InTx sends none unless the database itself said how the result ended.
+// MySQL, MariaDB and TiDB may roll the transaction back while they send rows and still accept its COMMIT: InTx sends none unless the database itself said how the result ended.
 func TestHowRowsEndDecidesTheCommit(t *testing.T) {
 	t.Parallel()
 	deadlock, duplicate := numberError(1213), numberError(1062)
-	losing := []Engine{0, EngineMySQL, EngineMariaDB}
+	losing := []Engine{EngineMySQL, EngineMariaDB}
 	all := append([]Engine{EnginePostgres, EngineCockroachDB, EngineSQLite}, losing...)
 	type verdict uint8
 	const (

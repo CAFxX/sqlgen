@@ -272,8 +272,8 @@ func TestTransactionEndWaitsForWorkInFlight(t *testing.T) {
 	}
 }
 
-// A nested transaction still running when the callback returns is not waited for and cannot finish: it dooms
-// the transaction, whatever it returns itself. A run (Run, a nested PipelineTx) whose build is still running is
+// A nested transaction still running when the callback returns is not waited for and cannot finish: it aborts
+// the transaction, and says so, whatever its own callback returns. A run (Run, a nested PipelineTx) whose build is still running is
 // waited for and completes.
 func TestTransactionEndAndWorkThatHasNotSentYet(t *testing.T) {
 	t.Parallel()
@@ -353,8 +353,10 @@ func TestTransactionEndAndWorkThatHasNotSentYet(t *testing.T) {
 				end := "COMMIT"
 				if !c.waited {
 					end = "ROLLBACK"
-					if !errors.Is(err, ErrTxRollbackOnly) || !errors.Is(err, sql.ErrTxDone) || !errors.Is(workErr, sql.ErrTxDone) {
-						t.Errorf("InTx %v, the work %v", err, workErr)
+					for who, e := range map[string]error{"InTx": err, "the work": workErr} {
+						if !errors.Is(e, ErrTxAborted) || !errors.Is(e, sql.ErrTxDone) {
+							t.Errorf("%s: %v, want an aborted transaction", who, e)
+						}
 					}
 				} else if err != nil || workErr != nil {
 					t.Errorf("InTx %v, the work %v", err, workErr)
@@ -379,38 +381,99 @@ func heldOrDone(holding <-chan struct{}, done chan error) error {
 	}
 }
 
-// A nested PipelineTx that is waited for and fails: the callback around it returned before it could know, so
-// the transaction is not committed.
+// A nested PipelineTx that is under way when the callback around it returns is waited for, and one that fails
+// then was never heard of: the transaction is not committed, whether the end of the transaction starts before
+// the failed run lets go of it or (releasing) just as it does.
 func TestNestedPipelineTxFailingBehindTheCallback(t *testing.T) {
 	t.Parallel()
-	drv, db := newStepDB(t, 0, nil)
-	cache := NewStmtCache(WithPrepared(false))
-	t.Cleanup(func() { _ = cache.Close() })
 	boom := errors.New("boom")
-	holding, release, ended := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	work := make(chan error, 1)
-	var err error
-	go func() {
-		defer close(ended)
-		err = RunTxWithRetry(context.Background(), db, nil, nil, nil, func(tc *TxStmtCache) error {
-			go func() {
-				work <- RunPipelineTx(context.Background(), db, cache, tc, false, EnginePostgres, nil, nil, func(*Pipeline) error {
-					close(holding)
-					<-release
-					return boom
-				})
-			}()
-			if err := heldOrDone(holding, work); err != nil {
-				return err
-			}
-			go func() { awaitClosing(t, tc.scope, ended); close(release) }()
-			return nil
-		})
-	}()
-	<-ended
-	if werr := <-work; werr != boom || !errors.Is(err, boom) || !errors.Is(err, ErrTxRollbackOnly) || drv.commits.Load() != 0 {
-		t.Fatalf("InTx %v, the nested PipelineTx %v, %d commits", err, werr, drv.commits.Load())
+	exits := map[string]struct {
+		exit func() error
+		want error // of the transaction
+		got  any   // by the goroutine of the nested one: its error, or what it recovers
+	}{
+		"fails":        {func() error { return boom }, boom, boom},
+		"panics":       {func() error { panic(boom) }, errNoReturn, boom},
+		"calls Goexit": {func() error { stdruntime.Goexit(); return nil }, errNoReturn, nil},
 	}
+	for name, e := range exits {
+		for _, asItReleases := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, the end starts as it releases: %v", name, asItReleases), func(t *testing.T) {
+				t.Parallel()
+				drv, db := newStepDB(t, 0, nil)
+				cache := NewStmtCache(WithPrepared(false))
+				t.Cleanup(func() { _ = cache.Close() })
+				holding, release, ended := make(chan struct{}), make(chan struct{}), make(chan struct{})
+				work := make(chan error, 1)
+				var (
+					err error
+					got any // read once work was
+				)
+				go func() {
+					defer close(ended)
+					err = RunTxWithRetry(context.Background(), db, nil, nil, nil, func(tc *TxStmtCache) error {
+						go func() {
+							var werr error
+							defer func() {
+								if r := recover(); r != nil {
+									got = r
+								} else if werr != nil {
+									got = werr
+								}
+								work <- werr
+							}()
+							werr = RunPipelineTx(context.Background(), db, cache, tc, false, EnginePostgres, nil, nil, func(p *Pipeline) error {
+								if asItReleases {
+									tc.scope.tree.Load().releasing = sync.OnceFunc(func() {
+										// nobody receives an error of a run that left by Goexit: the level around it
+										// must be doomed before it lets go of the run
+										if name == "calls Goexit" && tc.scope.failure.Load() == nil {
+											t.Error("the run is let go of before the level around it is doomed")
+										}
+										close(holding) // the callback returns now
+										awaitClosing(t, tc.scope, ended)
+									})
+								} else {
+									close(holding)
+									<-release
+								}
+								return e.exit()
+							})
+						}()
+						if err := heldOrDone(holding, work); err != nil {
+							return err
+						}
+						if !asItReleases {
+							go func() { awaitClosing(t, tc.scope, ended); close(release) }()
+						}
+						return nil
+					})
+				}()
+				<-ended
+				<-work
+				if got != e.got || !errors.Is(err, e.want) || !errors.Is(err, ErrTxRollbackOnly) || drv.commits.Load() != 0 || drv.rollbacks.Load() != 1 {
+					t.Fatalf("InTx %v, the nested PipelineTx %v, %d commits, %d rollbacks", err, got, drv.commits.Load(), drv.rollbacks.Load())
+				}
+			})
+		}
+	}
+}
+
+// A level admits a nested transaction, which then opens, although the level was closed meanwhile: the close
+// waits for it like for anything else it admitted.
+func TestAdmittedNestedTransactionOpensInAClosingLevel(t *testing.T) {
+	t.Parallel()
+	s, ended := &txScope{managed: true}, make(chan struct{})
+	if !s.enter() {
+		t.Fatal("not admitted")
+	}
+	go func() { defer close(ended); _ = s.close(context.Background()) }()
+	awaitClosing(t, s, ended)
+	if !s.claim() {
+		t.Error("the admitted nested transaction was refused")
+	}
+	s.leave(nil)
+	<-ended
 }
 
 // The wait for work in flight ends with the transaction's context: nothing is committed.

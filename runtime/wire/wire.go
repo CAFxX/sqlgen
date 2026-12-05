@@ -76,7 +76,8 @@ type PreamblePipeliner interface {
 // of a batch of which nothing was sent may match driver.ErrBadConn without being wrapped in either. Any other
 // lost connection left unwrapped says that no COMMIT can have reached the server, and WithTxRetry runs the
 // transaction again. The same holds for a Pipeliner that begins and commits a transaction of its own because the
-// connection was in none.
+// connection was in none. A failure to convert an argument ahead of sending also matches rt.ErrInvalidArgument,
+// so that what a driver.Valuer says is never taken for the database's.
 type TxPipeliner interface {
 	ExecTxPipeline(ctx context.Context, txOpts *sql.TxOptions, ops []rt.PipelineOp) error
 }

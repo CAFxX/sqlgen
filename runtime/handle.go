@@ -73,9 +73,10 @@ func (d *DB) PipelineTx(ctx context.Context, fn func(p *Pipeline) error, opts ..
 //
 // The Tx expires the moment fn returns or panics: anything started on it afterwards fails (sql.ErrTxDone).
 // Statements and Runs already in progress (of a goroutine fn did not wait for) are waited for, until ctx ends,
-// before InTx decides whether to commit. A chunked statement or Stream still under way, and a statement whose
-// rows are not all read yet (a Seq not run to its end or stopped, a single-row method that has not returned),
-// roll the transaction back instead: the server may already have ended it while sending them.
+// before InTx decides whether to commit. A nested InTx still running, a chunked statement or Stream still under
+// way, and a statement whose rows are not all read yet (a Seq not run to its end or stopped, a single-row method
+// that has not returned), abort the transaction instead (ErrTxAborted): it must not be half committed, and the
+// server may already have ended it while sending rows.
 //
 // Calling d.InTx inside fn begins an independent transaction. A function that needs to be part of its
 // caller's transaction takes the *Tx, and nests with tx.InTx.
