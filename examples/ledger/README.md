@@ -29,7 +29,8 @@ Every submission carries a key, and the ledger decides each key once per organiz
 - A submission that fails (frozen or unknown account, a guard that refuses, a database error)
   rolls its claim back: the key is still free.
 - When nobody knows whether the `COMMIT` went through (`runtime.ErrCommitOutcomeUnknown`),
-  submit again under the same key: it is decided now, or it was already (`ErrKeyUsed`).
+  submit again under the same key: it is decided now, or it was already (`ErrKeyUsed`). The
+  ledger does not compare the two requests, so a key must belong to one request only.
 
 ## Read it in this order
 

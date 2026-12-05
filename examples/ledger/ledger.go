@@ -78,7 +78,8 @@ func (t Transfer) claim() ClaimTransferParams {
 // the sender's balance does not cover the amount. Either way the key is spent: submitting it
 // again is ErrKeyUsed, whatever has changed since. A frozen account on either side is ErrFrozen.
 // A submission that fails is rolled back and leaves the key as it was. After
-// runtime.ErrCommitOutcomeUnknown, submit again: ErrKeyUsed says the first had committed.
+// runtime.ErrCommitOutcomeUnknown, submit again: ErrKeyUsed says the key has been decided, by
+// the first attempt if the key is this request's alone.
 func (s *Service) Transfer(ctx context.Context, t Transfer) (moved bool, err error) {
 	if err := t.validate(); err != nil {
 		return false, err
