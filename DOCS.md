@@ -1215,27 +1215,29 @@ An `INSERT` queued inside a `p.If` arm whose gated form could not mean the same 
 
 ```go
 err := q.PipelineTx(ctx, nil, func(p *Pipeline) error {
-    // 1. Claim the idempotency key before anything is decided: an INSERT ... ON CONFLICT DO NOTHING
-    //    on a unique key, which changes no row when an earlier submission took it.
+    // 1. Claim the idempotency key first: an INSERT ... ON CONFLICT DO NOTHING on a unique key,
+    //    which changes no row when an earlier submission took it. A replay ends right here, whatever
+    //    has happened to the accounts since.
     claim := p.ClaimTransfer(idempotencyKey, orgID, senderID, receiverID, transferAmount)
+    p.If(claim.NotFound(), func(p *Pipeline) {
+        p.Abort(ErrKeyUsed)
+    })
 
     // 2. Queue a read or update and attach assertions:
     senderFut := p.GetAccount(orgID, senderID).AssertFound()
 
-    // 3. Branch on a future's row count, and on its row's columns: the conditions GetAccount declares
-    //    in sqlgen.yaml (see "Conditions on a statement's rows"). Each arm's closure queues on the
-    //    handle it receives (p here shadows the outer one); at most one arm runs.
+    // 3. Branch on the future's result and columns: the conditions GetAccount declares in sqlgen.yaml
+    //    (see "Conditions on a statement's rows"). Each arm's closure queues on the handle it
+    //    receives (p here shadows the outer one); at most one arm runs.
     sender := GetAccountWhere(senderFut)
-    p.If(claim.NotFound(), func(p *Pipeline) {
-        p.Abort(ErrKeyUsed) // a replay, whatever the account holds by now
-    }).ElseIf(sender.Frozen(), func(p *Pipeline) {
+    p.If(sender.Frozen(), func(p *Pipeline) {
         p.Abort(ErrAccountFrozen) // aborts the pipeline: everything rolls back, the claim included
     }).ElseIf(sender.CanDebit(currency, transferAmount), func(p *Pipeline) {
         p.DebitAccount(orgID, senderID, transferAmount).AssertRows(1)
         p.CreditAccount(orgID, receiverID, transferAmount).AssertRows(1)
     }).Else(func(p *Pipeline) {
-        // Insufficient funds: record the rejection and commit, which spends the key.
-        p.InsertAuditEvent(orgID, senderID, "rejected_insufficient_funds", transferAmount).AssertRows(1)
+        // Insufficient funds: record the refusal with the claim and commit, which spends the key.
+        p.RefuseTransfer(orgID, idempotencyKey).AssertRows(1)
     })
     return nil
 }, runtime.WithTxRetry(runtime.DefaultRetryPolicy()))
