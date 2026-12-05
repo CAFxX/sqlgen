@@ -72,7 +72,8 @@ keyset tie-breaker into a CI failure:
 go run github.com/CAFxX/sqlgen/verify/cmd/sqlgen-verify -config sqlgen.yaml -dsn "$DEV_DATABASE_URL"
 ```
 
-**Examples:** [examples/](examples/README.md) has a ledger and a member directory that run offline on SQLite, and a larger multi-tenant marketplace on PostgreSQL 18.
+**Examples:** [examples/](examples/README.md) has a ledger and a member directory that run offline
+on SQLite, and a larger multi-tenant marketplace on PostgreSQL 18.
 
 **Documentation:** [DOCS.md](DOCS.md) is the user manual and DSL cookbook; [SPEC.md](SPEC.md) is the
 engineering specification.
