@@ -136,7 +136,7 @@ func (f nestedFixture) undone(ctx context.Context, t *testing.T, tx *runtime.Tx,
 	}()
 	var failed *runtime.TxFailedError
 	err := tx.InTx(ctx, func(in *runtime.Tx) error {
-		_ = f.run(ctx, in, f.insert, base+4, base+1) // swallowed
+		_ = f.run(ctx, in, f.insert, base+4, base+1, base+8) // swallowed, part-way through the pipeline
 		return nil
 	})
 	if !errors.As(err, &failed) || failed.Aborted {

@@ -650,19 +650,18 @@ func damageOf(tx *sql.Tx, engine Engine, err error) damage {
 	case EngineMySQL, EngineMariaDB:
 		return abortedIf(mysqlAborted(tx, mysqlErrorNumber(err)))
 	}
+	named := engine == EnginePostgres || engine == EngineCockroachDB // else a descriptor without an engine
 	state := sqlState(err)
 	switch {
-	case isTransactionRollback(err), endsSession(state), engine == EngineCockroachDB && state == "57014":
+	case isTransactionRollback(err), endsSession(state), engine == EngineCockroachDB && state == "57014",
+		!named && mysqlAborted(tx, mysqlErrorNumber(err)):
 		return transactionAborted
 	case state != "": // PostgreSQL and CockroachDB: every error the server raises aborts the transaction block
 		return levelAborted
-	case engine == EnginePostgres || engine == EngineCockroachDB:
-		if IsRetryableTxError(err, false) { // a driver that only has the message
-			return levelAborted
-		}
-		return statementUndone
+	case named && IsRetryableTxError(err, false): // a driver that only has the message
+		return levelAborted
 	}
-	return abortedIf(mysqlAborted(tx, mysqlErrorNumber(err))) // a descriptor without an engine
+	return statementUndone
 }
 
 // endsSession reports whether state is that of an error behind which PostgreSQL closes the connection: the

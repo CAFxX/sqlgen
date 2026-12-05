@@ -1001,6 +1001,7 @@ func failureRules() map[string]failureRule {
 			add(engine, "canceled", failureRule{err: context.Canceled})
 		}
 	}
+	add(0, "deadlock of a MySQL driver that has a state", failureRule{err: &mockError{msg: "server error", errCode: 1213, sqlState: "HY000"}, level: true, whole: true})
 	add(EngineSQLite, "constraint", failureRule{err: text("constraint failed"), begin: inTx})
 	add(EngineSQLite, "constraint that rolls back", failureRule{err: text("constraint failed"), level: true, whole: true})
 	add(EngineSQLite, "busy", failureRule{err: text("database is locked"), begin: inTx})
