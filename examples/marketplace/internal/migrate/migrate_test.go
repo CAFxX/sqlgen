@@ -16,8 +16,9 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(testpg.Run(m)) }
 
-// Migrations run once, in file order, each in its own transaction; a file edited after it ran is an error; a failing
-// file leaves nothing behind; two deployers starting together apply each file once.
+// Migrations run once, in file order, each in its own transaction; a file edited after it ran is an
+// error; a failing file leaves nothing behind; two deployers starting together apply each file
+// once.
 func TestApply(t *testing.T) {
 	t.Parallel()
 	d := testpg.Fresh(t) // the record of what was applied stays behind
@@ -32,7 +33,8 @@ func TestApply(t *testing.T) {
 		return migrate.Module{Name: "scratch", FS: fsys, Dir: "m"}
 	}
 	good := map[string]string{
-		"002_b.sql": `CREATE TABLE public.mig_b (n int); INSERT INTO public.mig_b SELECT count(*) FROM public.mig_a;`,
+		"002_b.sql": `CREATE TABLE public.mig_b (n int); INSERT INTO public.mig_b SELECT count(*)
+			FROM public.mig_a;`,
 		"001_a.sql": `CREATE TABLE public.mig_a (n int); INSERT INTO public.mig_a VALUES (1);`,
 	}
 
@@ -54,12 +56,15 @@ func TestApply(t *testing.T) {
 		t.Fatalf("mig_b = %d, %v: 002 must have run after 001, once", n, err)
 	}
 
-	edited := map[string]string{"001_a.sql": `CREATE TABLE public.mig_a (n int, extra int);`, "002_b.sql": good["002_b.sql"]}
-	if err := migrate.Apply(ctx, owner, mod(edited)); err == nil || !strings.Contains(err.Error(), "edited") {
+	edited := map[string]string{"001_a.sql": `CREATE TABLE public.mig_a (n int, extra int);`,
+		"002_b.sql": good["002_b.sql"]}
+	if err := migrate.Apply(ctx, owner, mod(edited)); err == nil || !strings.Contains(err.Error(),
+		"edited") {
 		t.Fatalf("an edited migration: %v", err)
 	}
 
-	broken := map[string]string{"001_a.sql": good["001_a.sql"], "002_b.sql": good["002_b.sql"], "003_c.sql": `CREATE TABLE public.mig_c (n int); SELECT 1/0;`}
+	broken := map[string]string{"001_a.sql": good["001_a.sql"], "002_b.sql": good["002_b.sql"],
+		"003_c.sql": `CREATE TABLE public.mig_c (n int); SELECT 1/0;`}
 	if err := migrate.Apply(ctx, owner, mod(broken)); err == nil {
 		t.Fatal("a failing migration was accepted")
 	}

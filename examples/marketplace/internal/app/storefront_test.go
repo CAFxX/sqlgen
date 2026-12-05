@@ -12,8 +12,9 @@ import (
 	"github.com/CAFxX/sqlgen/runtime"
 )
 
-// A category page reads four modules' data (tenants, catalog twice, sellers composing catalog and tenants) on one
-// snapshot in ONE network round trip; paging it gives the same pages on the sequential path.
+// A category page reads four modules' data (tenants, catalog twice, sellers composing catalog and
+// tenants) on one snapshot in ONE network round trip; paging it gives the same pages on the
+// sequential path.
 func TestStorefrontPageIsOneRoundTripOnOneSnapshot(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)
@@ -24,15 +25,19 @@ func TestStorefrontPageIsOneRoundTripOnOneSnapshot(t *testing.T) {
 	var page app.StorefrontPage
 	got := turnsOf(t, turns, func(int) {
 		var err error
-		if page, err = a.Storefront(ctx, tn.ID, electronics, sellers.PriceAsc, sellers.StorefrontCursor{}, 25); err != nil {
+		if page, err = a.Storefront(ctx, tn.ID, electronics, sellers.PriceAsc,
+			sellers.StorefrontCursor{}, 25); err != nil {
 			t.Fatal(err)
 		}
 	})
 	if got != 1 {
 		t.Errorf("the category page took %d round trips, want 1", got)
 	}
-	if page.Marketplace.Slug != tn.Slug || len(page.Breadcrumb) != 1 || len(page.Children) != 5 || len(page.Listings) != 25 || !page.More {
-		t.Fatalf("page: marketplace %q, %d crumbs, %d children, %d listings, more %v", page.Marketplace.Slug, len(page.Breadcrumb), len(page.Children), len(page.Listings), page.More)
+	if page.Marketplace.Slug != tn.Slug || len(page.Breadcrumb) != 1 || len(page.Children) != 5 ||
+		len(page.Listings) != 25 || !page.More {
+		t.Fatalf("page: marketplace %q, %d crumbs, %d children, %d listings, more %v",
+			page.Marketplace.Slug, len(page.Breadcrumb), len(page.Children), len(page.Listings),
+			page.More)
 	}
 
 	seq := app.New(d.PlatformSequential(t, platform.RoleApp))
@@ -59,12 +64,17 @@ func TestStorefrontPageIsOneRoundTripOnOneSnapshot(t *testing.T) {
 	var inElectronics int
 	d.Open(t, platform.RoleOperator, false).QueryRow(`
 		SELECT count(*) FROM sellers.listings l
-		JOIN sellers.sellers s ON s.tenant_id = l.tenant_id AND s.id = l.seller_id AND s.status = 'active'
+		JOIN sellers.sellers s ON s.tenant_id = l.tenant_id AND s.id = l.seller_id
+		AND s.status = 'active'
 		JOIN catalog.variants v ON v.tenant_id = l.tenant_id AND v.id = l.variant_id
-		JOIN catalog.products p ON p.tenant_id = v.tenant_id AND p.id = v.product_id AND p.status = 'active'
+		JOIN catalog.products p ON p.tenant_id = v.tenant_id AND p.id = v.product_id
+		AND p.status = 'active'
 		JOIN catalog.categories c ON c.tenant_id = p.tenant_id AND c.id = p.category_id
-		WHERE l.tenant_id = $1 AND l.state = 'published' AND c.slug IN (SELECT slug FROM catalog.categories WHERE tenant_id = $1 AND id IN
-			(WITH RECURSIVE t(id) AS (SELECT id FROM catalog.categories WHERE tenant_id = $1 AND id = $2 UNION ALL SELECT c.id FROM catalog.categories c JOIN t ON c.tenant_id = $1 AND c.parent_id = t.id) SELECT id FROM t))`,
+		WHERE l.tenant_id = $1 AND l.state = 'published' AND c.slug IN (SELECT slug
+		FROM catalog.categories WHERE tenant_id = $1 AND id IN
+			(WITH RECURSIVE t(id) AS (SELECT id FROM catalog.categories WHERE tenant_id = $1
+			AND id = $2 UNION ALL SELECT c.id FROM catalog.categories c JOIN t ON c.tenant_id = $1
+			AND c.parent_id = t.id) SELECT id FROM t))`,
 		int64(tn.ID), electronics).Scan(&inElectronics)
 	if paged != inElectronics {
 		t.Errorf("paged %d listings, the database has %d", paged, inElectronics)
@@ -74,8 +84,9 @@ func TestStorefrontPageIsOneRoundTripOnOneSnapshot(t *testing.T) {
 	}
 }
 
-// Suspending a seller is one transaction over sellers and audit: the seller, its listings and the audit entry
-// change together; the storefront shows nothing of the seller; it comes back when reinstated and republished.
+// Suspending a seller is one transaction over sellers and audit: the seller, its listings and the
+// audit entry change together; the storefront shows nothing of the seller; it comes back when
+// reinstated and republished.
 func TestSuspendSeller(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)
@@ -86,7 +97,8 @@ func TestSuspendSeller(t *testing.T) {
 	onStorefront := func() (n int) {
 		var f *runtime.SliceFuture[sellers.StorefrontListing]
 		if err := db.Read(ctx, tn.ID, func(p *runtime.Pipeline) error {
-			f = sellers.In(p, tn.ID).Storefront(nil, sellers.PriceAsc, sellers.StorefrontCursor{}, 500)
+			f = sellers.In(p, tn.ID).Storefront(nil, sellers.PriceAsc, sellers.StorefrontCursor{},
+				500)
 			return nil
 		}); err != nil {
 			t.Fatal(err)
@@ -107,7 +119,8 @@ func TestSuspendSeller(t *testing.T) {
 	if got := turnsOf(t, turns, func(i int) {
 		var err error
 		if i == 0 {
-			// The warm-up suspends another seller so that the measured run is the first one of this seller.
+			// The warm-up suspends another seller so that the measured run is the first one of this
+			// seller.
 			_, err = a.SuspendSeller(ctx, tn.ID, tn.Sellers[1], "warm-up", nil)
 		} else {
 			paused, err = a.SuspendSeller(ctx, tn.ID, seller, "chargebacks", nil)
@@ -119,7 +132,8 @@ func TestSuspendSeller(t *testing.T) {
 		t.Errorf("suspension took %d round trips, want 1", got)
 	}
 	if int(paused) != before || onStorefront() != 0 {
-		t.Fatalf("paused %d of %d listings, %d still on the storefront", paused, before, onStorefront())
+		t.Fatalf("paused %d of %d listings, %d still on the storefront", paused, before,
+			onStorefront())
 	}
 
 	// A second suspension finds the seller already suspended and writes nothing.
@@ -132,7 +146,9 @@ func TestSuspendSeller(t *testing.T) {
 	// Reinstated, its listings come back once published again.
 	var ids []int64
 	rows := d.Open(t, platform.RoleOperator, false)
-	r, _ := rows.Query(`SELECT id FROM sellers.listings WHERE tenant_id = $1 AND seller_id = $2 AND state = 'paused'`, int64(tn.ID), seller)
+	r, _ := rows.Query(
+		`SELECT id FROM sellers.listings WHERE tenant_id = $1 AND seller_id = $2
+			AND state = 'paused'`, int64(tn.ID), seller)
 	for r.Next() {
 		var id int64
 		r.Scan(&id)
@@ -165,7 +181,8 @@ func TestPublishListingsIsAllOrNothing(t *testing.T) {
 		id, _ := listing(t, d, db, tn.ID, s.SellerID, tn.SKUs[20+i], 1000)
 		ids = append(ids, id)
 	}
-	if err := a.PublishListings(ctx, tn.ID, ids[:1], nil); err != nil { // one is already live: the batch below cannot publish it again
+	// one is already live: the batch below cannot publish it again
+	if err := a.PublishListings(ctx, tn.ID, ids[:1], nil); err != nil {
 		t.Fatal(err)
 	}
 	err := a.PublishListings(ctx, tn.ID, ids, nil)
@@ -175,10 +192,15 @@ func TestPublishListingsIsAllOrNothing(t *testing.T) {
 	}
 	var live, entries int
 	op := d.Open(t, platform.RoleOperator, false)
-	op.QueryRow(`SELECT count(*) FROM sellers.listings WHERE tenant_id = $1 AND seller_id = $2 AND state = 'published'`, int64(tn.ID), s.SellerID).Scan(&live)
-	op.QueryRow(`SELECT count(*) FROM audit.entries WHERE tenant_id = $1 AND action = 'listing.published' AND subject_id = ANY($2)`, int64(tn.ID), ids).Scan(&entries)
+	op.QueryRow(
+		`SELECT count(*) FROM sellers.listings WHERE tenant_id = $1 AND seller_id = $2
+			AND state = 'published'`, int64(tn.ID), s.SellerID).Scan(&live)
+	op.QueryRow(
+		`SELECT count(*) FROM audit.entries WHERE tenant_id = $1 AND action = 'listing.published'
+			AND subject_id = ANY($2)`, int64(tn.ID), ids).Scan(&entries)
 	if live != 1 || entries != 1 {
-		t.Fatalf("the aborted batch left %d live listings and %d audit entries, want only the first one's", live, entries)
+		t.Fatalf("the aborted batch left %d live listings and %d audit entries, want only the "+
+			"first one's", live, entries)
 	}
 	if err := a.PublishListings(ctx, tn.ID, ids[1:], nil); err != nil {
 		t.Fatalf("the remaining two: %v", err)

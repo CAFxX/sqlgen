@@ -15,8 +15,8 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(testpg.Run(m)) }
 
-// An entry takes its subject from an earlier step of the same pipeline (a forwarded value), names the acting user
-// of its own tenant, and is read back newest first.
+// An entry takes its subject from an earlier step of the same pipeline (a forwarded value), names
+// the acting user of its own tenant, and is read back newest first.
 func TestRecordWithForwardedSubjectAndHistory(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)
@@ -40,27 +40,31 @@ func TestRecordWithForwardedSubjectAndHistory(t *testing.T) {
 	var history *runtime.SliceFuture[audit.Entry]
 	if err := app.Write(ctx, tenant, func(p *runtime.Pipeline) error {
 		log := audit.In(p, tenant)
-		log.Record(&actor, "party.renamed", "party", runtime.Val(subject), json.RawMessage(`{"to":"Ada King"}`)).AssertRows(1)
+		log.Record(&actor, "party.renamed", "party", runtime.Val(subject), json.RawMessage(
+			`{"to":"Ada King"}`)).AssertRows(1)
 		history = log.History("party", subject, 10)
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
 	es, err := history.Get()
-	if err != nil || len(es) != 2 || es[0].Action != "party.renamed" || es[0].ActorUserID == nil || *es[0].ActorUserID != actor || es[1].Action != "party.registered" {
+	if err != nil || len(es) != 2 || es[0].Action != "party.renamed" || es[0].ActorUserID == nil ||
+		*es[0].ActorUserID != actor || es[1].Action != "party.registered" {
 		t.Fatalf("history = %+v, %v", es, err)
 	}
 }
 
-// Entries cannot be changed or removed by anyone: not by the application role (no privilege), not by the table
-// owner (triggers, also for TRUNCATE), and an actor must be a user of the same tenant.
+// Entries cannot be changed or removed by anyone: not by the application role (no privilege), not
+// by the table owner (triggers, also for TRUNCATE), and an actor must be a user of the same tenant.
 func TestAuditLogIsAppendOnly(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)
 	tenant, other := d.NewTenant(t), d.NewTenant(t)
 	op, owner := d.Open(t, platform.RoleOperator, false), d.Open(t, platform.RoleOwner, false)
 
-	if _, err := op.Exec(`INSERT INTO audit.entries (tenant_id, action, subject_type, subject_id) VALUES ($1, 'test.created', 'thing', 1)`, int64(tenant)); err != nil {
+	if _, err := op.Exec(
+		`INSERT INTO audit.entries (tenant_id, action, subject_type, subject_id) VALUES ($1,
+			'test.created', 'thing', 1)`, int64(tenant)); err != nil {
 		t.Fatal(err)
 	}
 	for name, stmt := range map[string]string{
@@ -91,12 +95,18 @@ func TestAuditLogIsAppendOnly(t *testing.T) {
 	}
 
 	var foreignUser int64
-	if err := op.QueryRow(`WITH p AS (INSERT INTO tenants.parties (tenant_id, kind, display_name) VALUES ($1, 'person', 'X') RETURNING id),
-		pp AS (INSERT INTO tenants.people (tenant_id, party_id, given_name, family_name) SELECT $1, id, 'X', 'Y' FROM p)
-		INSERT INTO tenants.users (tenant_id, person_id, email) SELECT $1, id, 'x@example.com' FROM p RETURNING id`, int64(other)).Scan(&foreignUser); err != nil {
+	if err := op.QueryRow(
+		`WITH p AS (INSERT INTO tenants.parties (tenant_id, kind, display_name) VALUES ($1,
+			'person', 'X') RETURNING id),
+		pp AS (INSERT INTO tenants.people (tenant_id, party_id, given_name, family_name) SELECT $1,
+		id, 'X', 'Y' FROM p)
+		INSERT INTO tenants.users (tenant_id, person_id, email) SELECT $1, id, 'x@example.com'
+		FROM p RETURNING id`, int64(other)).Scan(&foreignUser); err != nil {
 		t.Fatal(err)
 	}
-	_, err := op.Exec(`INSERT INTO audit.entries (tenant_id, actor_user_id, action, subject_type, subject_id) VALUES ($1, $2, 'test.created', 'thing', 2)`, int64(tenant), foreignUser)
+	_, err := op.Exec(
+		`INSERT INTO audit.entries (tenant_id, actor_user_id, action, subject_type, subject_id)
+			VALUES ($1, $2, 'test.created', 'thing', 2)`, int64(tenant), foreignUser)
 	if got := platform.Constraint(err); got != "entries_tenant_id_actor_user_id_fkey" {
 		t.Errorf("an actor of another tenant: constraint %q (%v)", got, err)
 	}

@@ -19,7 +19,8 @@ Tried: create a party and its person row in one atomic statement.
   kind: one
   sql: |
     WITH party AS (INSERT INTO tenants.parties (...) VALUES (...) RETURNING id)
-    INSERT INTO tenants.people (...) SELECT :tenant_id, party.id, ... FROM party RETURNING party_id:int64
+    INSERT INTO tenants.people (...)
+    SELECT :tenant_id, party.id, ... FROM party RETURNING party_id:int64
 ```
 
 Expected: the same result on every path (DESIGN-PRINCIPLES 2). Happened: with `p.RegisterPerson(...).Arg()` or

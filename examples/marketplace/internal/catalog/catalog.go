@@ -1,16 +1,18 @@
-// Package catalog owns brands, the category tree, products, variants, typed attributes (EAV), the product
-// relation graph and product images.
+// Package catalog owns brands, the category tree, products, variants, typed attributes (EAV), the
+// product relation graph and product images.
 //
-// What other modules may use is in this file and contract.go: typed operations that queue on a shared pipeline
-// (In), the streaming lane (Module) and named queries (VariantCards, CategorySubtree). The tables and the
-// generated package stay private; the one thing another module's migration may reference is a key table
-// (products, variants, categories: see ARCHITECTURE.md).
+// What other modules may use is in this file and contract.go: typed operations that queue on a
+// shared pipeline (In), the streaming lane (Module) and named queries (VariantCards,
+// CategorySubtree). The tables and the generated package stay private; the one thing another
+// module's migration may reference is a key table (products, variants, categories: see
+// ARCHITECTURE.md).
 //
-// Composition idioms (the same in every module; ARCHITECTURE.md, "Composition across modules"): operations are
-// methods of Ops, a tenant-bound view of a shared pipeline, In(p, tenant).Step(...), which queue one typed step and
-// return its future; the orchestrator owns the transaction and steps never begin one; a step takes a value from an
-// earlier step as runtime.Arg (future.Arg()) and a known value as runtime.Val(v); data of other modules arrives as
-// their public queries, composed into this module's SQL, never through their tables.
+// Composition idioms (the same in every module; ARCHITECTURE.md, "Composition across modules"):
+// operations are methods of Ops, a tenant-bound view of a shared pipeline, In(p, tenant).Step(...),
+// which queue one typed step and return its future; the orchestrator owns the transaction and steps
+// never begin one; a step takes a value from an earlier step as runtime.Arg (future.Arg()) and a
+// known value as runtime.Val(v); data of other modules arrives as their public queries, composed
+// into this module's SQL, never through their tables.
 package catalog
 
 import (
@@ -92,7 +94,8 @@ const (
 	ConstraintValueApplies  = "product_attribute_values_applies"
 )
 
-// IsCategoryCycle reports whether err is the database rejecting a move that would make the category tree cyclic.
+// IsCategoryCycle reports whether err is the database rejecting a move that would make the category
+// tree cyclic.
 func IsCategoryCycle(err error) bool { return platform.Constraint(err) == ConstraintCategoryCycle }
 
 // Ops is the view of a pipeline for one tenant: every statement it queues carries that tenant's id.
@@ -111,8 +114,9 @@ func (o Ops) UpsertBrands(brands []BrandInput) *runtime.ExecFuture {
 }
 func (o Ops) Brands() *runtime.SliceFuture[Brand] { return o.pl.ListBrands(o.tenant) }
 
-// UpsertCategories writes categories. A parent is named by slug and must already exist: write one level per call,
-// parents first, and assert the row count (a child whose parent is missing is skipped).
+// UpsertCategories writes categories. A parent is named by slug and must already exist: write one
+// level per call, parents first, and assert the row count (a child whose parent is missing is
+// skipped).
 func (o Ops) UpsertCategories(categories []CategoryInput) *runtime.ExecFuture {
 	return o.pl.UpsertCategories(o.tenant, categories)
 }
@@ -121,8 +125,8 @@ func (o Ops) CategoryBySlug(slug string) *runtime.RowFuture[Category] {
 	return o.pl.GetCategoryBySlug(o.tenant, slug)
 }
 
-// MoveCategory re-parents a category (nil makes it a root). The database refuses a move under its own subtree:
-// IsCategoryCycle recognises that error.
+// MoveCategory re-parents a category (nil makes it a root). The database refuses a move under its
+// own subtree: IsCategoryCycle recognises that error.
 func (o Ops) MoveCategory(id int64, newParent *int64) *runtime.ExecFuture {
 	return o.pl.MoveCategory(newParent, o.tenant, id)
 }
@@ -150,7 +154,8 @@ func (o Ops) UpsertAttributeOptions(options []AttributeOptionInput) *runtime.Exe
 	return o.pl.UpsertAttributeOptions(o.tenant, options)
 }
 
-// ApplicableAttributes lists the attributes a product of the category has (its own and its ancestors').
+// ApplicableAttributes lists the attributes a product of the category has (its own and its
+// ancestors').
 func (o Ops) ApplicableAttributes(category int64) *runtime.SliceFuture[AttributeDefinition] {
 	return o.pl.ApplicableAttributes(o.tenant, category)
 }
@@ -160,9 +165,9 @@ func (o Ops) ApplicableOptions(category int64) *runtime.SliceFuture[AttributeOpt
 	return o.pl.ApplicableAttributeOptions(o.tenant, category)
 }
 
-// SetAttributes writes typed attribute values by natural key. A value whose product or attribute does not exist
-// is skipped (assert the row count when that matters); one of the wrong type, for the wrong category or with an
-// unknown enum option is rejected by the database.
+// SetAttributes writes typed attribute values by natural key. A value whose product or attribute
+// does not exist is skipped (assert the row count when that matters); one of the wrong type, for
+// the wrong category or with an unknown enum option is rejected by the database.
 func (o Ops) SetAttributes(values []AttributeValueInput) *runtime.ExecFuture {
 	return o.pl.SetProductAttributes(o.tenant, values)
 }
@@ -202,8 +207,8 @@ func (o Ops) Images(product int64) *runtime.SliceFuture[Image] {
 	return o.pl.ListImages(o.tenant, product)
 }
 
-// ActivateProducts publishes the drafts among ids that have a variant and every required attribute, and returns
-// the ids that went live.
+// ActivateProducts publishes the drafts among ids that have a variant and every required attribute,
+// and returns the ids that went live.
 func (o Ops) ActivateProducts(ids []int64) *runtime.SliceFuture[int64] {
 	return o.pl.ActivateProducts(o.tenant, ids)
 }
@@ -227,8 +232,8 @@ func (a *Activation) Result() (activated bool, blockers []ActivationBlocker, err
 	return false, blockers, err
 }
 
-// Activate publishes one draft product. When it cannot go live the reasons are read in the same pipeline, and
-// only then (a data-dependent If: still one round trip).
+// Activate publishes one draft product. When it cannot go live the reasons are read in the same
+// pipeline, and only then (a data-dependent If: still one round trip).
 func (o Ops) Activate(id int64) *Activation {
 	a := &Activation{live: o.pl.ActivateProducts(o.tenant, []int64{id})}
 	o.pl.If(a.live.NotFound(), func(pl *catalogdb.Pipeline) {
@@ -237,7 +242,8 @@ func (o Ops) Activate(id int64) *Activation {
 	return a
 }
 
-// ImportRelations writes product relations by slug; symmetric kinds are stored once, whichever way they are given.
+// ImportRelations writes product relations by slug; symmetric kinds are stored once, whichever way
+// they are given.
 func (o Ops) ImportRelations(relations []RelationInput) *runtime.ExecFuture {
 	return o.pl.ImportRelations(o.tenant, relations)
 }
@@ -247,13 +253,16 @@ func (o Ops) Related(product int64, relations ...string) *runtime.SliceFuture[Re
 	return o.pl.RelatedProducts(product, o.tenant, relations)
 }
 
-// MaxNeighbourhoodDepth bounds Neighbourhood: the walk enumerates paths, which grows quickly on a dense graph.
+// MaxNeighbourhoodDepth bounds Neighbourhood: the walk enumerates paths, which grows quickly on a
+// dense graph.
 const MaxNeighbourhoodDepth = 6
 
-// Neighbourhood lists every product reachable from root over the given relation kinds within maxDepth hops
-// (at most MaxNeighbourhoodDepth).
-func (o Ops) Neighbourhood(root int64, maxDepth int32, relations ...string) *runtime.SliceFuture[Reachable] {
-	return o.pl.ProductNeighbourhood(root, o.tenant, relations, min(maxDepth, MaxNeighbourhoodDepth))
+// Neighbourhood lists every product reachable from root over the given relation kinds within
+// maxDepth hops (at most MaxNeighbourhoodDepth).
+func (o Ops) Neighbourhood(root int64, maxDepth int32,
+	relations ...string) *runtime.SliceFuture[Reachable] {
+	return o.pl.ProductNeighbourhood(root, o.tenant, relations,
+		min(maxDepth, MaxNeighbourhoodDepth))
 }
 
 // BundleComponents explodes a bundle into its leaf components with their total quantities.
@@ -263,15 +272,16 @@ func (o Ops) BundleComponents(bundle int64) *runtime.SliceFuture[BundleComponent
 
 // SearchFilter selects active products. Every field is optional; the zero value matches everything.
 type SearchFilter struct {
-	Brand       string         // brand slug
-	Categories  *runtime.Query // a query of category ids (see CategorySubtree)
-	Text        string         // web-search syntax over title and description
-	OptionKey   string         // together with OptionValue: products whose enum attribute has that option
+	Brand      string         // brand slug
+	Categories *runtime.Query // a query of category ids (see CategorySubtree)
+	Text       string         // web-search syntax over title and description
+	// together with OptionValue: products whose enum attribute has that option
+	OptionKey   string
 	OptionValue string
 }
 
-// SearchSort is the order of search results: TitleAsc, TitleDesc, or the zero value (the statement's own order:
-// title ascending, then id).
+// SearchSort is the order of search results: TitleAsc, TitleDesc, or the zero value (the
+// statement's own order: title ascending, then id).
 type SearchSort = catalogdb.SearchProductsOrder
 
 // SearchCursor continues a search after a hit: the zero value is the first page.
@@ -289,7 +299,8 @@ func NextCursor(last ProductHit, sort SearchSort) SearchCursor {
 }
 
 // Search returns one page (at most limit hits) of active products, by keyset.
-func (o Ops) Search(f SearchFilter, sort SearchSort, after SearchCursor, limit int) *runtime.SliceFuture[ProductHit] {
+func (o Ops) Search(f SearchFilter, sort SearchSort, after SearchCursor,
+	limit int) *runtime.SliceFuture[ProductHit] {
 	var buf [4]catalogdb.SearchProductsOption
 	opts := buf[:0]
 	if f.Brand != "" {
@@ -319,9 +330,10 @@ func New(db *sql.DB, opts ...runtime.CacheOption) *Module {
 
 func (m *Module) Close() error { return m.q.Close() }
 
-// ExportProducts streams every product of the tenant, one row at a time, in constant memory. tx must come from
-// platform.DB.ReadTx (it carries the tenant context).
-func (m *Module) ExportProducts(ctx context.Context, tx *sql.Tx, tenant platform.TenantID) iter.Seq2[ProductExport, error] {
+// ExportProducts streams every product of the tenant, one row at a time, in constant memory. tx
+// must come from platform.DB.ReadTx (it carries the tenant context).
+func (m *Module) ExportProducts(ctx context.Context, tx *sql.Tx,
+	tenant platform.TenantID) iter.Seq2[ProductExport, error] {
 	return func(yield func(ProductExport, error) bool) {
 		txq := m.q.WithTx(tx)
 		defer txq.Close()

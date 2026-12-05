@@ -1,10 +1,11 @@
-// Package seed generates a deterministic, realistic marketplace: several tenants, each with the category tree, typed
-// attributes, a few hundred products with variants, images and relations, sellers and live listings. The same
-// Spec always produces the same data, so tests can assert on it and a demo shows the same shop every time.
+// Package seed generates a deterministic, realistic marketplace: several tenants, each with the
+// category tree, typed attributes, a few hundred products with variants, images and relations,
+// sellers and live listings. The same Spec always produces the same data, so tests can assert on it
+// and a demo shows the same shop every time.
 //
-// The seeder is a client of the modules like any other: it queues their typed steps (bulk operations by natural
-// key) and runs them with platform.DB, one pipeline per phase. It needs a database handle that may provision
-// tenants: connect as platform.RoleOperator.
+// The seeder is a client of the modules like any other: it queues their typed steps (bulk
+// operations by natural key) and runs them with platform.DB, one pipeline per phase. It needs a
+// database handle that may provision tenants: connect as platform.RoleOperator.
 package seed
 
 import (
@@ -24,7 +25,8 @@ import (
 
 // Spec sizes the data. The zero value is not valid: use Small or Demo.
 type Spec struct {
-	Namespace         string // prefix of the tenant slugs: lets a test seed one more marketplace beside the others
+	// prefix of the tenant slugs: lets a test seed one more marketplace beside the others
+	Namespace         string
 	Seed              uint64
 	Tenants           int // at most len(tenantNames)
 	ProductsPerLeaf   int
@@ -55,7 +57,8 @@ type Tenant struct {
 	// Sellers are the ids of the active sellers; Listings the ids of every published listing.
 	Sellers  []int64
 	Listings []int64
-	// Drafts are two products that cannot go live: one lacks a required attribute, one has no variant.
+	// Drafts are two products that cannot go live: one lacks a required attribute, one has no
+	// variant.
 	DraftMissingAttribute, DraftNoVariant int64
 	// SKUs lists the variants of the active products.
 	SKUs []string
@@ -80,7 +83,8 @@ func seedTenant(ctx context.Context, db *platform.DB, spec Spec, index int) (Ten
 
 	var id *runtime.RowFuture[int64]
 	if err := db.Control(ctx, func(p *runtime.Pipeline) error {
-		id = tenants.Provision(p).CreateTenant(spec.Namespace+def.slug, def.name, def.currency).AssertFound()
+		id = tenants.Provision(p).CreateTenant(spec.Namespace+def.slug, def.name,
+			def.currency).AssertFound()
 		return nil
 	}); err != nil {
 		return Tenant{}, err
@@ -89,7 +93,8 @@ func seedTenant(ctx context.Context, db *platform.DB, spec Spec, index int) (Ten
 	if err != nil {
 		return Tenant{}, err
 	}
-	t := Tenant{ID: platform.TenantID(tid), Slug: spec.Namespace + def.slug, Currency: def.currency, Products: map[string]int64{}}
+	t := Tenant{ID: platform.TenantID(tid), Slug: spec.Namespace + def.slug, Currency: def.currency,
+		Products: map[string]int64{}}
 	cat := buildCatalog(r, def.slug, spec.ProductsPerLeaf)
 
 	// Phase 1: reference data, the whole catalog and its relations: one pipeline, one transaction.
@@ -100,10 +105,13 @@ func seedTenant(ctx context.Context, db *platform.DB, spec Spec, index int) (Ten
 		people.CreateRole("seller_admin", "Seller administrator").AssertFound()
 		people.CreateRole("seller_staff", "Seller staff").AssertFound()
 		people.GrantPermissions([]tenants.RoleGrant{
-			{RoleKey: "seller_admin", Permission: "listings.manage"}, {RoleKey: "seller_admin", Permission: "orders.view"},
-			{RoleKey: "seller_admin", Permission: "members.manage"}, {RoleKey: "seller_staff", Permission: "orders.view"},
+			{RoleKey: "seller_admin", Permission: "listings.manage"}, {RoleKey: "seller_admin",
+				Permission: "orders.view"},
+			{RoleKey: "seller_admin", Permission: "members.manage"}, {RoleKey: "seller_staff",
+				Permission: "orders.view"},
 		}).AssertRows(4)
-		people.PutSetting("listing.moderation", json.RawMessage(`{"mode":"post","max_images":8}`)).AssertRows(1)
+		people.PutSetting("listing.moderation", json.RawMessage(
+			`{"mode":"post","max_images":8}`)).AssertRows(1)
 		people.PutSetting("checkout.max_items", json.RawMessage(`50`)).AssertRows(1)
 
 		cats.UpsertBrands(cat.brands).AssertRows(int64(len(cat.brands)))
@@ -133,7 +141,8 @@ func seedTenant(ctx context.Context, db *platform.DB, spec Spec, index int) (Ten
 		}
 	}
 	t.ByCategory = cat.bySlug
-	t.DraftMissingAttribute, t.DraftNoVariant = t.Products[draftMissingAttribute], t.Products[draftNoVariant]
+	t.DraftMissingAttribute, t.DraftNoVariant = t.Products[draftMissingAttribute],
+		t.Products[draftNoVariant]
 
 	// Phase 2: go live, and read back the category ids, in one more pipeline.
 	slugs := make([]string, 0, len(categories))
@@ -173,7 +182,9 @@ func seedTenant(ctx context.Context, db *platform.DB, spec Spec, index int) (Ten
 		onboarded, err := application.OnboardSeller(ctx, t.ID, app.SellerApplication{
 			Slug: slug, LegalName: n.legal, GivenName: n.given, FamilyName: n.family,
 			TaxID: taxID(n.legal, s), ExternalRef: slug,
-			Location: app.Location{Country: "DE", Region: "BE", City: "Berlin", PostalCode: fmt.Sprintf("10%03d", 100+s), AddressLine: fmt.Sprintf("%d Hauptstrasse", 10+s)},
+			Location: app.Location{Country: "DE", Region: "BE", City: "Berlin",
+				PostalCode: fmt.Sprintf("10%03d", 100+s), AddressLine: fmt.Sprintf(
+					"%d Hauptstrasse", 10+s)},
 		})
 		if err != nil {
 			return Tenant{}, err
@@ -183,7 +194,8 @@ func seedTenant(ctx context.Context, db *platform.DB, spec Spec, index int) (Ten
 		var listed *runtime.SliceFuture[sellers.ListingRef]
 		inputs := listingsFor(r, cat, spec.ListingsPerSeller, s)
 		if err := db.Write(ctx, t.ID, func(p *runtime.Pipeline) error {
-			listed = sellers.In(p, t.ID).ImportListings(onboarded.SellerID, inputs).AssertRows(int64(len(inputs)))
+			listed = sellers.In(p, t.ID).ImportListings(onboarded.SellerID, inputs).AssertRows(
+				int64(len(inputs)))
 			return nil
 		}); err != nil {
 			return Tenant{}, err

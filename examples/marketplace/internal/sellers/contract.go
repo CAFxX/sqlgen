@@ -6,8 +6,8 @@ import (
 	"github.com/CAFxX/sqlgen/runtime"
 )
 
-// PublishedOffers is the module's public query contract: the live offers of the marketplace (published listings of
-// active sellers), for pricing, inventory and cart to compose.
+// PublishedOffers is the module's public query contract: the live offers of the marketplace
+// (published listings of active sellers), for pricing, inventory and cart to compose.
 //
 // Columns:
 //

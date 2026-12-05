@@ -1,14 +1,16 @@
-// Package tenants owns marketplaces (tenants), the party model (people, organizations), users, roles,
-// memberships and per-tenant settings.
+// Package tenants owns marketplaces (tenants), the party model (people, organizations), users,
+// roles, memberships and per-tenant settings.
 //
-// What other modules may use is in this file and contract.go: typed operations that queue on a shared pipeline
-// (In, Provision) and named queries (PartyDirectory). The tables and the generated package stay private.
+// What other modules may use is in this file and contract.go: typed operations that queue on a
+// shared pipeline (In, Provision) and named queries (PartyDirectory). The tables and the generated
+// package stay private.
 //
-// Composition idioms (the same in every module; ARCHITECTURE.md, "Composition across modules"): operations are
-// methods of Ops, a tenant-bound view of a shared pipeline, In(p, tenant).Step(...), which queue one typed step and
-// return its future; the orchestrator owns the transaction and steps never begin one; a step takes a value from an
-// earlier step as runtime.Arg (future.Arg()) and a known value as runtime.Val(v); data of other modules arrives as
-// their public queries, composed into this module's SQL, never through their tables.
+// Composition idioms (the same in every module; ARCHITECTURE.md, "Composition across modules"):
+// operations are methods of Ops, a tenant-bound view of a shared pipeline, In(p, tenant).Step(...),
+// which queue one typed step and return its future; the orchestrator owns the transaction and steps
+// never begin one; a step takes a value from an earlier step as runtime.Arg (future.Arg()) and a
+// known value as runtime.Val(v); data of other modules arrives as their public queries, composed
+// into this module's SQL, never through their tables.
 package tenants
 
 import (
@@ -45,8 +47,8 @@ const (
 	KindOrganization = "organization"
 )
 
-// Control is the control-plane view of a pipeline: operations that span tenants. Run it on a pipeline from
-// platform.DB.Control with the operator role.
+// Control is the control-plane view of a pipeline: operations that span tenants. Run it on a
+// pipeline from platform.DB.Control with the operator role.
 type Control struct{ pl *tenantsdb.Pipeline }
 
 // Provision returns the control-plane view of p.
@@ -65,8 +67,8 @@ func (c Control) TenantBySlug(slug string) *runtime.RowFuture[Tenant] {
 // Tenants lists every marketplace.
 func (c Control) Tenants() *runtime.SliceFuture[Tenant] { return c.pl.ListTenants() }
 
-// Ops is the view of a pipeline for one tenant: every statement it queues carries that tenant's id (the
-// database enforces it again through row-level security).
+// Ops is the view of a pipeline for one tenant: every statement it queues carries that tenant's id
+// (the database enforces it again through row-level security).
 type Ops struct {
 	pl     *tenantsdb.Pipeline
 	tenant int64
@@ -80,16 +82,19 @@ func In(p *runtime.Pipeline, tenant platform.TenantID) Ops {
 // Tenant reads the marketplace itself.
 func (o Ops) Tenant() *runtime.RowFuture[Tenant] { return o.pl.GetTenant(o.tenant) }
 
-// RegisterPerson creates a person party and returns its id. externalRef, when not nil, is the caller's
-// duplicate guard: it is unique per tenant, so registering the same party twice fails with a constraint error
-// (the caller then looks the party up) instead of creating it twice.
-func (o Ops) RegisterPerson(givenName, familyName string, externalRef *string) *runtime.RowFuture[int64] {
-	party := o.pl.InsertParty(o.tenant, KindPerson, givenName+" "+familyName, externalRef).AssertFound()
+// RegisterPerson creates a person party and returns its id. externalRef, when not nil, is the
+// caller's duplicate guard: it is unique per tenant, so registering the same party twice fails with
+// a constraint error (the caller then looks the party up) instead of creating it twice.
+func (o Ops) RegisterPerson(givenName, familyName string,
+	externalRef *string) *runtime.RowFuture[int64] {
+	party := o.pl.InsertParty(o.tenant, KindPerson, givenName+" "+familyName,
+		externalRef).AssertFound()
 	return o.pl.InsertPerson(o.tenant, party.Arg(), givenName, familyName).AssertFound()
 }
 
 // RegisterOrganization creates an organization party and returns its id.
-func (o Ops) RegisterOrganization(legalName string, taxID, externalRef *string) *runtime.RowFuture[int64] {
+func (o Ops) RegisterOrganization(legalName string, taxID,
+	externalRef *string) *runtime.RowFuture[int64] {
 	party := o.pl.InsertParty(o.tenant, KindOrganization, legalName, externalRef).AssertFound()
 	return o.pl.InsertOrganization(o.tenant, party.Arg(), legalName, taxID).AssertFound()
 }
@@ -110,14 +115,14 @@ func (o Ops) CreateRole(key, name string) *runtime.RowFuture[int64] {
 	return o.pl.CreateRole(o.tenant, key, name)
 }
 
-// GrantPermissions grants permissions to roles named by key. Roles that do not exist are skipped, so
-// callers assert the affected-row count when that matters.
+// GrantPermissions grants permissions to roles named by key. Roles that do not exist are skipped,
+// so callers assert the affected-row count when that matters.
 func (o Ops) GrantPermissions(grants []RoleGrant) *runtime.ExecFuture {
 	return o.pl.GrantPermissions(o.tenant, grants)
 }
 
-// AddMember makes the user a member of the organization with the role (an existing membership changes role).
-// Zero rows are affected when the role key does not exist.
+// AddMember makes the user a member of the organization with the role (an existing membership
+// changes role). Zero rows are affected when the role key does not exist.
 func (o Ops) AddMember(organizationID, userID int64, roleKey string) *runtime.ExecFuture {
 	return o.pl.AddMember(o.tenant, organizationID, userID, roleKey)
 }

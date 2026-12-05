@@ -6,10 +6,10 @@ import (
 	"github.com/CAFxX/sqlgen/runtime"
 )
 
-// The catalog's public query contracts. Each returns a runtime.Query that another module composes into its own
-// SQL (a CTE or a derived table) without knowing how the catalog stores anything. A query carries the tenant
-// predicate itself; it is not an access boundary (row-level security is), and its columns are a documented
-// contract that the catalog's tests pin.
+// The catalog's public query contracts. Each returns a runtime.Query that another module composes
+// into its own SQL (a CTE or a derived table) without knowing how the catalog stores anything. A
+// query carries the tenant predicate itself; it is not an access boundary (row-level security is),
+// and its columns are a documented contract that the catalog's tests pin.
 
 // VariantCards is the listing card: one row per variant of an ACTIVE product.
 //

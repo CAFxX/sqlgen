@@ -1,10 +1,12 @@
--- audit: an append-only log of who did what to which entity. It is an event LOG for people (support, moderation,
--- compliance), not event sourcing: no module rebuilds its state from it. Rows are never updated or deleted:
--- the application role has no privilege to, and a trigger refuses it for everybody else.
+-- audit: an append-only log of who did what to which entity. It is an event LOG for people
+-- (support, moderation, compliance), not event sourcing: no module rebuilds its state from it. Rows
+-- are never updated or deleted: the application role has no privilege to, and a trigger refuses it
+-- for everybody else.
 
 CREATE SCHEMA audit;
 GRANT USAGE ON SCHEMA audit TO marketplace_app, marketplace_operator;
-ALTER DEFAULT PRIVILEGES IN SCHEMA audit GRANT SELECT, INSERT ON TABLES TO marketplace_app, marketplace_operator;
+ALTER DEFAULT PRIVILEGES IN SCHEMA audit GRANT SELECT, INSERT ON TABLES TO marketplace_app,
+    marketplace_operator;
 
 CREATE TABLE audit.entries (
     tenant_id     bigint      NOT NULL,
@@ -19,7 +21,8 @@ CREATE TABLE audit.entries (
     FOREIGN KEY (tenant_id) REFERENCES tenants.tenants (id),
     FOREIGN KEY (tenant_id, actor_user_id) REFERENCES tenants.users (tenant_id, id)
 );
-CREATE INDEX entries_by_actor ON audit.entries (tenant_id, actor_user_id) WHERE actor_user_id IS NOT NULL;
+CREATE INDEX entries_by_actor ON audit.entries (tenant_id, actor_user_id)
+    WHERE actor_user_id IS NOT NULL;
 CREATE INDEX entries_by_subject ON audit.entries (tenant_id, subject_type, subject_id, id DESC);
 
 CREATE FUNCTION audit.refuse_change() RETURNS trigger

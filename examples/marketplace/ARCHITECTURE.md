@@ -48,7 +48,7 @@ queues, or an event, never a back-edge.
 
 ```
 internal/<module>/
-  <module>.go            the facade: Migrations(), row type aliases, In(p, tenant) Ops with one method per step
+  <module>.go            the facade: Migrations(), row type aliases, In(p, tenant) Ops, one per step
   contract.go            the public query contracts (named queries with documented columns)
   sqlgen.yaml            the module's statements (package <module>db, out: internal/<module>db/...)
   migrations/001_*.sql   plain SQL, embedded, applied in file order
@@ -201,11 +201,12 @@ database or global state.
 err := db.Write(ctx, tenant, func(p *runtime.Pipeline) error {
     people, sel, log := tenants.In(p, tenant), sellers.In(p, tenant), audit.In(p, tenant)
 
-    party  := people.RegisterOrganization(in.LegalName, taxID, ref)          // tenants
-    seller := sel.OpenSeller(party.Arg(), in.Slug).AssertFound()             // sellers, takes tenants' id
-    sel.SetFulfillmentLocation(seller.Arg(), loc...).AssertRows(1)           // sellers
-    sel.Activate(seller.Arg()).AssertRows(1).Label("activate seller")        // sellers, aborts all if no location
-    log.Record(in.Actor, "seller.onboarded", "seller", seller.Arg(), audit.NoDetails) // audit, takes sellers' id
+    party  := people.RegisterOrganization(in.LegalName, taxID, ref)  // tenants
+    seller := sel.OpenSeller(party.Arg(), in.Slug).AssertFound()     // sellers, takes tenants' id
+    sel.SetFulfillmentLocation(seller.Arg(), loc...).AssertRows(1)   // sellers
+    sel.Activate(seller.Arg()).AssertRows(1).Label("activate seller") // aborts all if no location
+    log.Record(in.Actor, "seller.onboarded", "seller", seller.Arg(), // audit, takes sellers' id
+        audit.NoDetails)
     return nil
 })
 ```

@@ -25,8 +25,9 @@ var ctx = context.Background()
 
 func ptr[T any](v T) *T { return &v }
 
-// turnsOf is the number of network round trips fn costs on warm connections and statement shapes: it runs fn
-// once to warm up (shapes that forward values are described by the server the first time) and measures the second.
+// turnsOf is the number of network round trips fn costs on warm connections and statement shapes:
+// it runs fn once to warm up (shapes that forward values are described by the server the first
+// time) and measures the second.
 func turnsOf(t *testing.T, turns *testpg.Turns, fn func(attempt int)) int64 {
 	t.Helper()
 	fn(0)
@@ -45,7 +46,8 @@ func newSeller(t *testing.T, a *app.App, tenant platform.TenantID, n string) app
 	t.Helper()
 	s, err := a.OnboardSeller(ctx, tenant, app.SellerApplication{
 		Slug: "shop-" + n, LegalName: "Shop " + n + " Ltd", ExternalRef: "ref-" + n,
-		Location: app.Location{Country: "NL", City: "Utrecht", PostalCode: "3511", AddressLine: "1 Oudegracht"},
+		Location: app.Location{Country: "NL", City: "Utrecht", PostalCode: "3511",
+			AddressLine: "1 Oudegracht"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -53,13 +55,15 @@ func newSeller(t *testing.T, a *app.App, tenant platform.TenantID, n string) app
 	return s
 }
 
-// sellerState summarises what onboarding left behind, so that two runs on different paths can be compared.
+// sellerState summarises what onboarding left behind, so that two runs on different paths can be
+// compared.
 func sellerState(t *testing.T, db *platform.DB, tenant platform.TenantID, seller int64) string {
 	t.Helper()
 	var s *runtime.RowFuture[sellers.Seller]
 	var h *runtime.SliceFuture[audit.Entry]
 	if err := db.Read(ctx, tenant, func(p *runtime.Pipeline) error {
-		s, h = sellers.In(p, tenant).Seller(seller), audit.In(p, tenant).History("seller", seller, 10)
+		s, h = sellers.In(p, tenant).Seller(seller), audit.In(p, tenant).History("seller", seller,
+			10)
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -76,12 +80,13 @@ func sellerState(t *testing.T, db *platform.DB, tenant platform.TenantID, seller
 	for _, e := range entries {
 		actions = append(actions, e.Action)
 	}
-	return fmt.Sprintf("%s %s %s %s %v", row.Status, row.PartyKind, row.DisplayName, *row.City, actions)
+	return fmt.Sprintf("%s %s %s %s %v", row.Status, row.PartyKind, row.DisplayName, *row.City,
+		actions)
 }
 
-// Onboarding a seller touches three modules (tenants, sellers, audit) and forwards the party id and the seller id
-// between them. It is one transaction and one network round trip, gives the same result on the sequential path,
-// and rolls back as a whole when a step fails.
+// Onboarding a seller touches three modules (tenants, sellers, audit) and forwards the party id and
+// the seller id between them. It is one transaction and one network round trip, gives the same
+// result on the sequential path, and rolls back as a whole when a step fails.
 func TestOnboardSellerIsOneAtomicRoundTrip(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)
@@ -107,20 +112,24 @@ func TestOnboardSellerIsOneAtomicRoundTrip(t *testing.T) {
 
 	t.Run("a failing step rolls everything back", func(t *testing.T) {
 		_, err := a.OnboardSeller(ctx, tenant, app.SellerApplication{
-			Slug: "bad", LegalName: "Bad Ltd", ExternalRef: "ref-bad", Location: app.Location{Country: "Netherlands", City: "x", PostalCode: "1", AddressLine: "y"},
+			Slug: "bad", LegalName: "Bad Ltd", ExternalRef: "ref-bad", Location: app.Location{
+				Country: "Netherlands", City: "x", PostalCode: "1", AddressLine: "y"},
 		})
 		if platform.Constraint(err) != "fulfillment_locations_country_check" {
 			t.Fatalf("err = %v", err)
 		}
 		var n int
-		d.Open(t, platform.RoleOperator, false).QueryRow(`SELECT count(*) FROM tenants.parties WHERE tenant_id = $1 AND external_ref = 'ref-bad'`, int64(tenant)).Scan(&n)
+		d.Open(t, platform.RoleOperator, false).QueryRow(
+			`SELECT count(*) FROM tenants.parties WHERE tenant_id = $1
+				AND external_ref = 'ref-bad'`, int64(tenant)).Scan(&n)
 		if n != 0 {
 			t.Fatalf("%d parties of the rolled back onboarding remain", n)
 		}
 	})
 	t.Run("a seller without a location cannot be activated", func(t *testing.T) {
-		// The guard of ActivateSeller, not a constraint of an earlier step: the party and the seller are created, the
-		// location is not, and the activation's row-count assertion aborts all of it.
+		// The guard of ActivateSeller, not a constraint of an earlier step: the party and the
+		// seller are created, the location is not, and the activation's row-count assertion aborts
+		// all of it.
 		err := db.Write(ctx, tenant, func(p *runtime.Pipeline) error {
 			people, sel := tenants.In(p, tenant), sellers.In(p, tenant)
 			party := people.RegisterPerson("No", "Where", ptr("ref-nowhere"))
@@ -133,7 +142,9 @@ func TestOnboardSellerIsOneAtomicRoundTrip(t *testing.T) {
 			t.Fatalf("err = %v, want the activation assertion", err)
 		}
 		var n int
-		d.Open(t, platform.RoleOperator, false).QueryRow(`SELECT count(*) FROM sellers.sellers WHERE tenant_id = $1 AND slug = 'nowhere'`, int64(tenant)).Scan(&n)
+		d.Open(t, platform.RoleOperator, false).QueryRow(
+			`SELECT count(*) FROM sellers.sellers WHERE tenant_id = $1 AND slug = 'nowhere'`,
+			int64(tenant)).Scan(&n)
 		if n != 0 {
 			t.Fatalf("the rolled back seller exists")
 		}
@@ -143,13 +154,16 @@ func TestOnboardSellerIsOneAtomicRoundTrip(t *testing.T) {
 	}
 }
 
-// listing imports a draft listing of the seller for the n-th SKU of the dataset; it returns its id and the id of
-// the catalog product it offers.
-func listing(t *testing.T, d *testpg.DB, db *platform.DB, tenant platform.TenantID, seller int64, sku string, price int64) (id, product int64) {
+// listing imports a draft listing of the seller for the n-th SKU of the dataset; it returns its id
+// and the id of the catalog product it offers.
+func listing(t *testing.T, d *testpg.DB, db *platform.DB, tenant platform.TenantID, seller int64,
+	sku string, price int64) (id, product int64) {
 	t.Helper()
 	var f *runtime.SliceFuture[sellers.ListingRef]
 	if err := db.Write(ctx, tenant, func(p *runtime.Pipeline) error {
-		f = sellers.In(p, tenant).ImportListings(seller, []sellers.ListingInput{{VariantSKU: sku, SellerSKU: "L-" + sku, Condition: sellers.ConditionNew, PriceMinor: price}}).AssertRows(1)
+		f = sellers.In(p, tenant).ImportListings(seller, []sellers.ListingInput{
+			{VariantSKU: sku, SellerSKU: "L-" + sku, Condition: sellers.ConditionNew,
+				PriceMinor: price}}).AssertRows(1)
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -158,15 +172,17 @@ func listing(t *testing.T, d *testpg.DB, db *platform.DB, tenant platform.Tenant
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := d.Open(t, platform.RoleOperator, false).QueryRow(`SELECT product_id FROM catalog.variants WHERE tenant_id = $1 AND sku = $2`, int64(tenant), sku).Scan(&product); err != nil {
+	if err := d.Open(t, platform.RoleOperator, false).QueryRow(
+		`SELECT product_id FROM catalog.variants WHERE tenant_id = $1 AND sku = $2`, int64(tenant),
+		sku).Scan(&product); err != nil {
 		t.Fatal(err)
 	}
 	return rows[0].ID, product
 }
 
-// Publishing is a data-dependent transaction over sellers, catalog (through the variant card the update is guarded
-// by) and audit: the audit entry is written only when the listing went live; otherwise the reasons are read, in
-// the same round trip, and nothing is written.
+// Publishing is a data-dependent transaction over sellers, catalog (through the variant card the
+// update is guarded by) and audit: the audit entry is written only when the listing went live;
+// otherwise the reasons are read, in the same round trip, and nothing is written.
 func TestPublishListing(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)
@@ -177,7 +193,8 @@ func TestPublishListing(t *testing.T) {
 		t.Helper()
 		live, dark := newSeller(t, a, tn.ID, "live"), newSeller(t, a, tn.ID, "dark")
 		okListing, _ := listing(t, d, db, tn.ID, live.SellerID, tn.SKUs[0], 1999)
-		retiredListing, retiredProduct := listing(t, d, db, tn.ID, live.SellerID, tn.SKUs[len(tn.SKUs)-1], 2999)
+		retiredListing, retiredProduct := listing(t, d, db, tn.ID, live.SellerID,
+			tn.SKUs[len(tn.SKUs)-1], 2999)
 		darkListing, _ := listing(t, d, db, tn.ID, dark.SellerID, tn.SKUs[1], 3999)
 		if _, err := a.SuspendSeller(ctx, tn.ID, dark.SellerID, "under review", nil); err != nil {
 			t.Fatal(err)
@@ -193,7 +210,8 @@ func TestPublishListing(t *testing.T) {
 		for _, c := range []struct {
 			name string
 			id   int64
-		}{{"ok", okListing}, {"again", okListing}, {"retired product", retiredListing}, {"suspended seller", darkListing}} {
+		}{{"ok", okListing}, {"again", okListing}, {"retired product", retiredListing}, {
+			"suspended seller", darkListing}} {
 			name := c.name
 			r, err := a.PublishListing(ctx, tn.ID, c.id, nil)
 			if err != nil {
@@ -242,7 +260,8 @@ func TestPublishListing(t *testing.T) {
 		pick func(i int) int64
 	}{
 		{"published", func(i int) int64 { return ids[i] }}, // each run publishes a draft
-		{"blocked", func(int) int64 { return ids[0] }},     // already live: the reasons are read instead
+		// already live: the reasons are read instead
+		{"blocked", func(int) int64 { return ids[0] }},
 	} {
 		if got := turnsOf(t, turns, func(i int) {
 			if _, err := a.PublishListing(ctx, tn.ID, c.pick(i), nil); err != nil {

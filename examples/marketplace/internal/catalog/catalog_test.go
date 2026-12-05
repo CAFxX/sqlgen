@@ -25,7 +25,10 @@ func ptr[T any](v T) *T { return &v }
 // read runs fn as one scoped read pipeline and fails the test on error.
 func read(t *testing.T, db *platform.DB, tenant platform.TenantID, fn func(c catalog.Ops)) {
 	t.Helper()
-	if err := db.Read(context.Background(), tenant, func(p *runtime.Pipeline) error { fn(catalog.In(p, tenant)); return nil }); err != nil {
+	if err := db.Read(context.Background(), tenant, func(p *runtime.Pipeline) error {
+		fn(catalog.In(p, tenant))
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -39,16 +42,18 @@ func ok[T any](t *testing.T, get func() (T, error)) T {
 	return v
 }
 
-// The category tree: a read of the subtree, the breadcrumb and the children is ONE round trip, the subtree comes
-// back depth first, and the public CategorySubtree query agrees with it.
+// The category tree: a read of the subtree, the breadcrumb and the children is ONE round trip, the
+// subtree comes back depth first, and the public CategorySubtree query agrees with it.
 func TestCategoryTreeQueries(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)
 	tn := d.Seeded(t)[0]
 	app, turns := d.PlatformCounting(t, platform.RoleApp)
-	electronics, computers, laptops := tn.Categories["electronics"], tn.Categories["computers"], tn.Categories["laptops"]
+	electronics, computers, laptops := tn.Categories["electronics"], tn.Categories["computers"],
+		tn.Categories["laptops"]
 
-	run := func() (tree []catalog.CategoryNode, crumbs []catalog.CategoryCrumb, kids []catalog.Category) {
+	run := func() (tree []catalog.CategoryNode, crumbs []catalog.CategoryCrumb,
+		kids []catalog.Category) {
 		var tf *runtime.SliceFuture[catalog.CategoryNode]
 		var cf *runtime.SliceFuture[catalog.CategoryCrumb]
 		var kf *runtime.SliceFuture[catalog.Category]
@@ -96,8 +101,9 @@ func childSlugs(cs []catalog.Category) (out []string) {
 	return out
 }
 
-// The category tree stays a tree: a move under one's own subtree is refused, also when many transactions race to
-// build a cycle (each move is legal against the tree the others have not yet changed).
+// The category tree stays a tree: a move under one's own subtree is refused, also when many
+// transactions race to build a cycle (each move is legal against the tree the others have not yet
+// changed).
 func TestCategoryTreeCannotBecomeCyclic(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)
@@ -110,8 +116,10 @@ func TestCategoryTreeCannotBecomeCyclic(t *testing.T) {
 	if err := app.Write(ctx, tenant, func(p *runtime.Pipeline) error {
 		c := catalog.In(p, tenant)
 		c.UpsertCategories([]catalog.CategoryInput{{Slug: "c0", Name: "C0"}}).AssertRows(1)
-		for i := 1; i < n; i++ { // a chain c0 <- c1 <- c2 ...: one level per statement, parents resolve by slug
-			c.UpsertCategories([]catalog.CategoryInput{{Slug: fmt.Sprintf("c%d", i), Name: "C", ParentSlug: ptr(fmt.Sprintf("c%d", i-1))}}).AssertRows(1)
+		// a chain c0 <- c1 <- c2 ...: one level per statement, parents resolve by slug
+		for i := 1; i < n; i++ {
+			c.UpsertCategories([]catalog.CategoryInput{{Slug: fmt.Sprintf("c%d", i), Name: "C",
+				ParentSlug: ptr(fmt.Sprintf("c%d", i-1))}}).AssertRows(1)
 		}
 		return nil
 	}); err != nil {
@@ -147,21 +155,24 @@ func TestCategoryTreeCannotBecomeCyclic(t *testing.T) {
 	})
 
 	t.Run("two opposite moves cannot both commit", func(t *testing.T) {
-		// A under B and B under A are each legal against the committed tree. The second transaction must wait for
-		// the first to finish and then see its result; without the per-tenant lock both would commit.
+		// A under B and B under A are each legal against the committed tree. The second transaction
+		// must wait for the first to finish and then see its result; without the per-tenant lock
+		// both would commit.
 		pool := d.Open(t, platform.RoleApp, false)
 		begin := func() *sql.Tx {
 			tx, err := pool.BeginTx(ctx, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := tx.ExecContext(ctx, "SELECT set_config('app.tenant_id', $1, true)", fmt.Sprint(int64(tenant))); err != nil {
+			if _, err := tx.ExecContext(ctx, "SELECT set_config('app.tenant_id', $1, true)",
+				fmt.Sprint(int64(tenant))); err != nil {
 				t.Fatal(err)
 			}
 			return tx
 		}
 		a, b := ids[1], ids[2]
-		const mv = `UPDATE catalog.categories SET parent_id = $2 WHERE tenant_id = (SELECT platform.current_tenant_id()) AND id = $1`
+		const mv = `UPDATE catalog.categories SET parent_id = $2 WHERE tenant_id = (SELECT
+			platform.current_tenant_id()) AND id = $1`
 		if err := move(a, &ids[0]); err != nil { // start from two siblings
 			t.Fatal(err)
 		}
@@ -170,7 +181,8 @@ func TestCategoryTreeCannotBecomeCyclic(t *testing.T) {
 		}
 		first, second := begin(), begin()
 		var secondPID int
-		if err := second.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&secondPID); err != nil {
+		if err := second.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(
+			&secondPID); err != nil {
 			t.Fatal(err)
 		}
 		defer first.Rollback()
@@ -189,10 +201,14 @@ func TestCategoryTreeCannotBecomeCyclic(t *testing.T) {
 		for waiting := false; !waiting; {
 			select {
 			case err := <-done:
-				t.Fatalf("the second move did not wait for the first (%v): both would commit and form a cycle", err)
+				t.Fatalf("the second move did not wait for the first (%v): both would commit and "+
+					"form a cycle", err)
 			default:
 			}
-			if err := pool.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid = $1 AND wait_event = 'advisory')`, secondPID).Scan(&waiting); err != nil {
+			if err := pool.QueryRowContext(
+				ctx,
+				`SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid = $1
+					AND wait_event = 'advisory')`, secondPID).Scan(&waiting); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -227,7 +243,8 @@ func TestCategoryTreeCannotBecomeCyclic(t *testing.T) {
 		}
 		wg.Wait()
 		if accepted.Load() == 0 || refused.Load() == 0 {
-			t.Fatalf("accepted %d, refused %d: the race did not exercise both outcomes", accepted.Load(), refused.Load())
+			t.Fatalf("accepted %d, refused %d: the race did not exercise both outcomes",
+				accepted.Load(), refused.Load())
 		}
 		// Every category must reach a root within n steps.
 		op := d.Open(t, platform.RoleOperator, false)
@@ -236,15 +253,19 @@ func TestCategoryTreeCannotBecomeCyclic(t *testing.T) {
 			WITH RECURSIVE walk(id, parent_id, steps) AS (
 				SELECT id, parent_id, 0 FROM catalog.categories WHERE tenant_id = $1
 				UNION ALL
-				SELECT c.id, c.parent_id, w.steps + 1 FROM catalog.categories c JOIN walk w ON c.tenant_id = $1 AND c.id = w.parent_id WHERE w.steps <= $2)
-			SELECT count(*) FROM walk WHERE steps > $2`, int64(tenant), n).Scan(&stuck); err != nil || stuck != 0 {
-			t.Fatalf("%d walks never reached a root: the category tree has a cycle (%v)", stuck, err)
+				SELECT c.id, c.parent_id, w.steps + 1 FROM catalog.categories c JOIN walk w
+				ON c.tenant_id = $1 AND c.id = w.parent_id WHERE w.steps <= $2)
+			SELECT count(*) FROM walk WHERE steps > $2`, int64(tenant), n).Scan(
+			&stuck); err != nil || stuck != 0 {
+			t.Fatalf("%d walks never reached a root: the category tree has a cycle (%v)", stuck,
+				err)
 		}
 		t.Logf("accepted %d moves, refused %d", accepted.Load(), refused.Load())
 	})
 }
 
-// Typed EAV: the database refuses a value whose type, option, category or number of typed columns is wrong.
+// Typed EAV: the database refuses a value whose type, option, category or number of typed columns
+// is wrong.
 func TestAttributeValuesAreTypedAndScoped(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)
@@ -255,17 +276,27 @@ func TestAttributeValuesAreTypedAndScoped(t *testing.T) {
 	var laptop, memory, processor, refresh, layoutOpt int64
 	scan := func(dst *int64, q string, args ...any) {
 		t.Helper()
-		if err := op.QueryRowContext(ctx, q, append([]any{int64(tn.ID)}, args...)...).Scan(dst); err != nil {
+		if err := op.QueryRowContext(ctx, q, append([]any{int64(tn.ID)}, args...)...).Scan(
+			dst); err != nil {
 			t.Fatal(err)
 		}
 	}
-	scan(&laptop, `SELECT id FROM catalog.products WHERE tenant_id = $1 AND id = $2`, tn.DraftMissingAttribute) // a laptop with no memory or processor yet
-	scan(&memory, `SELECT id FROM catalog.attribute_definitions WHERE tenant_id = $1 AND key = 'memory_gb'`)
-	scan(&processor, `SELECT id FROM catalog.attribute_definitions WHERE tenant_id = $1 AND key = 'processor'`)
-	scan(&refresh, `SELECT id FROM catalog.attribute_definitions WHERE tenant_id = $1 AND key = 'refresh_hz'`)
-	scan(&layoutOpt, `SELECT o.id FROM catalog.attribute_options o JOIN catalog.attribute_definitions d ON d.tenant_id = o.tenant_id AND d.id = o.attribute_id WHERE o.tenant_id = $1 AND d.key = 'layout' LIMIT 1`)
+	// a laptop with no memory or processor yet
+	scan(&laptop, `SELECT id FROM catalog.products WHERE tenant_id = $1 AND id = $2`,
+		tn.DraftMissingAttribute)
+	scan(&memory,
+		`SELECT id FROM catalog.attribute_definitions WHERE tenant_id = $1 AND key = 'memory_gb'`)
+	scan(&processor,
+		`SELECT id FROM catalog.attribute_definitions WHERE tenant_id = $1 AND key = 'processor'`)
+	scan(&refresh,
+		`SELECT id FROM catalog.attribute_definitions WHERE tenant_id = $1 AND key = 'refresh_hz'`)
+	scan(&layoutOpt,
+		`SELECT o.id FROM catalog.attribute_options o JOIN catalog.attribute_definitions d
+			ON d.tenant_id = o.tenant_id AND d.id = o.attribute_id WHERE o.tenant_id = $1
+			AND d.key = 'layout' LIMIT 1`)
 
-	// Every statement runs in a transaction that is rolled back, so the shared dataset is untouched.
+	// Every statement runs in a transaction that is rolled back, so the shared dataset is
+	// untouched.
 	try := func(name, want, stmt string, args ...any) {
 		t.Helper()
 		tx, err := op.BeginTx(ctx, nil)
@@ -278,27 +309,35 @@ func TestAttributeValuesAreTypedAndScoped(t *testing.T) {
 			t.Errorf("%s: constraint %q (%v), want %q", name, got, err, want)
 		}
 	}
-	const ins = `INSERT INTO catalog.product_attribute_values (tenant_id, product_id, attribute_id, value_type, %s) VALUES ($1, $2, $3, $4, %s)`
-	try("text in an integer attribute: the discriminator must match the definition", "product_attribute_values_tenant_id_attribute_id_value_type_fkey",
+	const ins = `INSERT INTO catalog.product_attribute_values (tenant_id, product_id, attribute_id,
+		value_type, %s) VALUES ($1, $2, $3, $4, %s)`
+	try("text in an integer attribute: the discriminator must match the definition",
+		"product_attribute_values_tenant_id_attribute_id_value_type_fkey",
 		fmt.Sprintf(ins, "text_value", "$5"), laptop, memory, "text", "lots")
-	try("an integer attribute with its text column set", "product_attribute_values_one_typed_column",
+	try("an integer attribute with its text column set",
+		"product_attribute_values_one_typed_column",
 		fmt.Sprintf(ins, "text_value", "$5"), laptop, memory, "integer", "lots")
 	try("two typed columns set", "product_attribute_values_one_typed_column",
 		fmt.Sprintf(ins, "int_value, bool_value", "$5, true"), laptop, memory, "integer", 16)
 	try("no typed column set", "product_attribute_values_one_typed_column",
 		fmt.Sprintf(ins, "int_value", "NULL"), laptop, memory, "integer")
-	try("an enum option of another attribute", "product_attribute_values_tenant_id_attribute_id_option_id_fkey",
+	try("an enum option of another attribute",
+		"product_attribute_values_tenant_id_attribute_id_option_id_fkey",
 		fmt.Sprintf(ins, "option_id", "$5"), laptop, processor, "enum", layoutOpt)
 	try("an attribute of monitors on a laptop", "product_attribute_values_applies",
 		fmt.Sprintf(ins, "int_value", "$5"), laptop, refresh, "integer", 144)
-	try("moving a product away from the category its values belong to", "products_category_keeps_values",
-		`UPDATE catalog.products SET category_id = (SELECT id FROM catalog.categories WHERE tenant_id = $1 AND slug = 'fiction') WHERE tenant_id = $1 AND id = $2`, laptop)
-	try("options exist only for enum attributes", "attribute_options_tenant_id_attribute_id_value_type_fkey",
-		`INSERT INTO catalog.attribute_options (tenant_id, attribute_id, value, label) VALUES ($1, $2, 'x', 'X')`, memory)
+	try("moving a product away from the category its values belong to",
+		"products_category_keeps_values",
+		`UPDATE catalog.products SET category_id = (SELECT id FROM catalog.categories
+			WHERE tenant_id = $1 AND slug = 'fiction') WHERE tenant_id = $1 AND id = $2`, laptop)
+	try("options exist only for enum attributes",
+		"attribute_options_tenant_id_attribute_id_value_type_fkey",
+		`INSERT INTO catalog.attribute_options (tenant_id, attribute_id, value, label) VALUES ($1,
+			$2, 'x', 'X')`, memory)
 }
 
-// SetAttributes writes typed values by natural key and reads them back typed; an enum option the attribute does
-// not have is an error, not a silently dropped value.
+// SetAttributes writes typed values by natural key and reads them back typed; an enum option the
+// attribute does not have is an error, not a silently dropped value.
 func TestSetAndReadAttributes(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)
@@ -325,13 +364,15 @@ func TestSetAndReadAttributes(t *testing.T) {
 	for _, a := range ok(t, attrs.Get) {
 		got[a.Key] = a
 	}
-	if a := got["screen_in"]; a.DecValue == nil || *a.DecValue != 15.6 || a.Unit == nil || *a.Unit != "in" {
+	if a := got["screen_in"]; a.DecValue == nil || *a.DecValue != 15.6 || a.Unit == nil ||
+		*a.Unit != "in" {
 		t.Errorf("screen_in = %+v", a)
 	}
 	if a := got["memory_gb"]; a.IntValue == nil || *a.IntValue != 64 {
 		t.Errorf("memory_gb = %+v", a)
 	}
-	if a := got["processor"]; a.OptionValue == nil || *a.OptionValue != "x86-i7" || a.OptionLabel == nil || *a.OptionLabel != "X86-i7" {
+	if a := got["processor"]; a.OptionValue == nil || *a.OptionValue != "x86-i7" ||
+		a.OptionLabel == nil || *a.OptionLabel != "X86-i7" {
 		t.Errorf("processor = %+v", a)
 	}
 	if a := got["touchscreen"]; a.BoolValue == nil || !*a.BoolValue {
@@ -339,7 +380,8 @@ func TestSetAndReadAttributes(t *testing.T) {
 	}
 
 	err := app.Write(ctx, tn.ID, func(p *runtime.Pipeline) error {
-		catalog.In(p, tn.ID).SetAttributes([]catalog.AttributeValueInput{{ProductSlug: slug, Key: "processor", Option: ptr("quantum")}})
+		catalog.In(p, tn.ID).SetAttributes([]catalog.AttributeValueInput{
+			{ProductSlug: slug, Key: "processor", Option: ptr("quantum")}})
 		return nil
 	})
 	if platform.Constraint(err) != "product_attribute_values_one_typed_column" {
@@ -347,8 +389,9 @@ func TestSetAndReadAttributes(t *testing.T) {
 	}
 }
 
-// A draft goes live only with a variant and every required attribute; when it cannot, the reasons come back in the
-// same round trip (an If that reads them only then), and fixing it in a transaction makes it live.
+// A draft goes live only with a variant and every required attribute; when it cannot, the reasons
+// come back in the same round trip (an If that reads them only then), and fixing it in a
+// transaction makes it live.
 func TestActivationNeedsVariantsAndRequiredAttributes(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)
@@ -358,7 +401,10 @@ func TestActivationNeedsVariantsAndRequiredAttributes(t *testing.T) {
 
 	activate := func(id int64) (bool, []catalog.ActivationBlocker) {
 		var a *catalog.Activation
-		if err := app.Write(ctx, tn.ID, func(p *runtime.Pipeline) error { a = catalog.In(p, tn.ID).Activate(id); return nil }); err != nil {
+		if err := app.Write(ctx, tn.ID, func(p *runtime.Pipeline) error {
+			a = catalog.In(p, tn.ID).Activate(id)
+			return nil
+		}); err != nil {
 			t.Fatal(err)
 		}
 		ok, blockers, err := a.Result()
@@ -380,15 +426,18 @@ func TestActivationNeedsVariantsAndRequiredAttributes(t *testing.T) {
 	if ok || !slices.Equal(kinds, []string{"attribute:memory_gb", "attribute:processor"}) {
 		t.Fatalf("missing-attribute draft: activated=%v blockers=%v", ok, kinds)
 	}
-	if ok, blockers := activate(tn.DraftNoVariant); ok || len(blockers) != 1 || blockers[0].Kind != "variant" {
+	if ok, blockers := activate(tn.DraftNoVariant); ok || len(blockers) != 1 ||
+		blockers[0].Kind != "variant" {
 		t.Fatalf("variantless draft: activated=%v blockers=%v", ok, blockers)
 	}
 
-	slug := tn.ByCategory["laptops"][len(tn.ByCategory["laptops"])-1] // the draft is the last one of the category
+	// the draft is the last one of the category
+	slug := tn.ByCategory["laptops"][len(tn.ByCategory["laptops"])-1]
 	if err := app.Write(ctx, tn.ID, func(p *runtime.Pipeline) error {
 		c := catalog.In(p, tn.ID)
 		c.SetAttributes([]catalog.AttributeValueInput{
-			{ProductSlug: slug, Key: "memory_gb", Int: ptr(int64(16))}, {ProductSlug: slug, Key: "processor", Option: ptr("m-class-8")},
+			{ProductSlug: slug, Key: "memory_gb", Int: ptr(int64(16))}, {
+				ProductSlug: slug, Key: "processor", Option: ptr("m-class-8")},
 		}).AssertRows(2)
 		return nil
 	}); err != nil {
@@ -402,15 +451,16 @@ func TestActivationNeedsVariantsAndRequiredAttributes(t *testing.T) {
 	}
 }
 
-// Product relations form a graph: symmetric kinds are stored once, traversal terminates on cycles, bundles
-// explode into their leaf components with multiplied quantities.
+// Product relations form a graph: symmetric kinds are stored once, traversal terminates on cycles,
+// bundles explode into their leaf components with multiplied quantities.
 func TestRelationGraph(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)
 	tn := d.Seeded(t)[0]
 	app := d.Platform(t, platform.RoleApp)
 	op := d.Open(t, platform.RoleOperator, false)
-	laptops, monitors, keyboards := tn.ByCategory["laptops"], tn.ByCategory["monitors"], tn.ByCategory["keyboards"]
+	laptops, monitors, keyboards := tn.ByCategory["laptops"], tn.ByCategory["monitors"],
+		tn.ByCategory["keyboards"]
 	bundles := tn.ByCategory["bundles"] // starter, pro, duo
 	id := func(slug string) int64 { return tn.Products[slug] }
 
@@ -418,9 +468,12 @@ func TestRelationGraph(t *testing.T) {
 	var near, far *runtime.SliceFuture[catalog.Reachable]
 	var bom *runtime.SliceFuture[catalog.BundleComponent]
 	read(t, app, tn.ID, func(c catalog.Ops) {
-		related = c.Related(id(laptops[1]), catalog.AccessoryTo, catalog.CompatibleWith, catalog.ReplacementFor, catalog.SubstituteFor)
-		near = c.Neighbourhood(id(laptops[0]), 1, catalog.ReplacementFor, catalog.SubstituteFor, catalog.CompatibleWith, catalog.AccessoryTo)
-		far = c.Neighbourhood(id(laptops[0]), 6, catalog.ReplacementFor, catalog.SubstituteFor, catalog.CompatibleWith, catalog.AccessoryTo)
+		related = c.Related(id(laptops[1]), catalog.AccessoryTo, catalog.CompatibleWith,
+			catalog.ReplacementFor, catalog.SubstituteFor)
+		near = c.Neighbourhood(id(laptops[0]), 1, catalog.ReplacementFor, catalog.SubstituteFor,
+			catalog.CompatibleWith, catalog.AccessoryTo)
+		far = c.Neighbourhood(id(laptops[0]), 6, catalog.ReplacementFor, catalog.SubstituteFor,
+			catalog.CompatibleWith, catalog.AccessoryTo)
 		bom = c.BundleComponents(id(bundles[1]))
 	})
 
@@ -429,11 +482,14 @@ func TestRelationGraph(t *testing.T) {
 		got[r.Slug] = r.Relation + "/" + r.Direction
 	}
 	for slug, want := range map[string]string{
-		keyboards[1%len(keyboards)]: "accessory_to/in",     // the keyboard is an accessory to this laptop
-		monitors[1%len(monitors)]:   "compatible_with/in",  // symmetric: stored with the smaller id first
-		laptops[0]:                  "replacement_for/out", // this laptop replaces laptops[0]
+		// the keyboard is an accessory to this laptop
+		keyboards[1%len(keyboards)]: "accessory_to/in",
+		// symmetric: stored with the smaller id first
+		monitors[1%len(monitors)]: "compatible_with/in",
+		laptops[0]:                "replacement_for/out", // this laptop replaces laptops[0]
 	} {
-		if got[slug] != want && !(want == "compatible_with/in" && got[slug] == "compatible_with/out") {
+		if got[slug] != want && !(want == "compatible_with/in" &&
+			got[slug] == "compatible_with/out") {
 			t.Errorf("relation to %s = %q, want %q (all: %v)", slug, got[slug], want, got)
 		}
 	}
@@ -465,7 +521,8 @@ func TestRelationGraph(t *testing.T) {
 		t.Errorf("bundle components = %v, want %v", got2, want)
 	}
 
-	// The constraints behind it (the control plane bypasses row-level security: only constraints can refuse).
+	// The constraints behind it (the control plane bypasses row-level security: only constraints
+	// can refuse).
 	try := func(want, stmt string, args ...any) {
 		t.Helper()
 		_, err := op.Exec(stmt, args...)
@@ -474,15 +531,18 @@ func TestRelationGraph(t *testing.T) {
 		}
 	}
 	a, b := id(laptops[0]), id(laptops[1])
-	const ins = `INSERT INTO catalog.product_relations (tenant_id, from_product_id, to_product_id, relation, quantity) VALUES ($1, $2, $3, $4, $5)`
+	const ins = `INSERT INTO catalog.product_relations (tenant_id, from_product_id, to_product_id,
+		relation, quantity) VALUES ($1, $2, $3, $4, $5)`
 	try("product_relations_no_self_loop", ins, int64(tn.ID), a, a, "accessory_to", nil)
-	try("product_relations_symmetric_once", ins, int64(tn.ID), max(a, b), min(a, b), "substitute_for", nil)
+	try("product_relations_symmetric_once", ins, int64(tn.ID), max(a, b), min(a, b),
+		"substitute_for", nil)
 	try("product_relations_quantity", ins, int64(tn.ID), a, b, "part_of_bundle", nil)
 	try("product_relations_quantity", ins, int64(tn.ID), a, b, "accessory_to", 2)
 	try("product_relations_relation_check", ins, int64(tn.ID), a, b, "likes", nil)
 }
 
-// Keyset pagination returns exactly the oracle's rows, in order, across pages, for every filter and both orders.
+// Keyset pagination returns exactly the oracle's rows, in order, across pages, for every filter and
+// both orders.
 func TestSearchPagesMatchTheOracle(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)
@@ -499,21 +559,34 @@ func TestSearchPagesMatchTheOracle(t *testing.T) {
 	}{
 		{"everything", catalog.SearchFilter{}, `TRUE`, nil},
 		{"brand", catalog.SearchFilter{Brand: "nordlux"}, `b.slug = $2`, []any{"nordlux"}},
-		{"text", catalog.SearchFilter{Text: "ultra"}, `p.search @@ websearch_to_tsquery('simple', $2)`, []any{"ultra"}},
-		{"category subtree", catalog.SearchFilter{Categories: &laptopTree}, `p.category_id IN (SELECT id FROM catalog.categories WHERE slug IN ('computers', 'laptops', 'monitors'))`, nil},
-		{"enum option", catalog.SearchFilter{OptionKey: "processor", OptionValue: "x86-i7"}, `EXISTS (SELECT 1 FROM catalog.product_attribute_values v JOIN catalog.attribute_options o ON o.tenant_id = v.tenant_id AND o.id = v.option_id WHERE v.tenant_id = p.tenant_id AND v.product_id = p.id AND o.value = $2)`, []any{"x86-i7"}},
-		{"brand and category", catalog.SearchFilter{Brand: "helix", Categories: &laptopTree}, `b.slug = $2 AND p.category_id IN (SELECT id FROM catalog.categories WHERE slug IN ('computers', 'laptops', 'monitors'))`, []any{"helix"}},
+		{"text", catalog.SearchFilter{Text: "ultra"},
+			`p.search @@ websearch_to_tsquery('simple', $2)`, []any{"ultra"}},
+		{"category subtree", catalog.SearchFilter{Categories: &laptopTree},
+			`p.category_id IN (SELECT id FROM catalog.categories WHERE slug IN ('computers',
+				'laptops', 'monitors'))`, nil},
+		{"enum option", catalog.SearchFilter{OptionKey: "processor", OptionValue: "x86-i7"},
+			`EXISTS (SELECT 1 FROM catalog.product_attribute_values v JOIN catalog.attribute_options
+				o ON o.tenant_id = v.tenant_id AND o.id = v.option_id
+				WHERE v.tenant_id = p.tenant_id AND v.product_id = p.id AND o.value = $2)`,
+			[]any{"x86-i7"}},
+		{"brand and category", catalog.SearchFilter{Brand: "helix", Categories: &laptopTree},
+			`b.slug = $2 AND p.category_id IN (SELECT id FROM catalog.categories
+				WHERE slug IN ('computers', 'laptops', 'monitors'))`, []any{"helix"}},
 	}
 	for _, tc := range cases {
 		for _, order := range []struct {
 			name string
 			sort catalog.SearchSort
 			sql  string
-		}{{"asc", catalog.TitleAsc, "p.title, p.id"}, {"desc", catalog.TitleDesc, "p.title DESC, p.id DESC"}} {
+		}{{"asc", catalog.TitleAsc, "p.title, p.id"}, {"desc", catalog.TitleDesc,
+			"p.title DESC, p.id DESC"}} {
 			t.Run(tc.name+"/"+order.name, func(t *testing.T) {
 				var want []string
-				rows, err := op.Query(`SELECT p.slug FROM catalog.products p LEFT JOIN catalog.brands b ON b.tenant_id = p.tenant_id AND b.id = p.brand_id
-					WHERE p.tenant_id = $1 AND p.status = 'active' AND (`+tc.oracle+`) ORDER BY `+order.sql, append([]any{int64(tn.ID)}, tc.args...)...)
+				rows, err := op.Query(
+					`SELECT p.slug FROM catalog.products p LEFT JOIN catalog.brands b
+						ON b.tenant_id = p.tenant_id AND b.id = p.brand_id
+					WHERE p.tenant_id = $1 AND p.status = 'active' AND (`+tc.oracle+`) ORDER BY `+
+						order.sql, append([]any{int64(tn.ID)}, tc.args...)...)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -531,7 +604,9 @@ func TestSearchPagesMatchTheOracle(t *testing.T) {
 				var cursor catalog.SearchCursor
 				for pages := 0; ; pages++ {
 					var f *runtime.SliceFuture[catalog.ProductHit]
-					read(t, app, tn.ID, func(c catalog.Ops) { f = c.Search(tc.filter, order.sort, cursor, 7) })
+					read(t, app, tn.ID, func(c catalog.Ops) {
+						f = c.Search(tc.filter, order.sort, cursor, 7)
+					})
 					hits := ok(t, f.Get)
 					for _, h := range hits {
 						got = append(got, h.Slug)
@@ -545,14 +620,16 @@ func TestSearchPagesMatchTheOracle(t *testing.T) {
 					cursor = catalog.NextCursor(hits[len(hits)-1], order.sort)
 				}
 				if !slices.Equal(got, want) {
-					t.Fatalf("paged %d rows, oracle %d:\n got %v\nwant %v", len(got), len(want), got, want)
+					t.Fatalf("paged %d rows, oracle %d:\n got %v\nwant %v", len(got), len(want),
+						got, want)
 				}
 			})
 		}
 	}
 }
 
-// Export streams every product in constant memory, and a consumer that stops early releases the transaction.
+// Export streams every product in constant memory, and a consumer that stops early releases the
+// transaction.
 func TestExportStreamsProducts(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)
@@ -582,7 +659,8 @@ func TestExportStreamsProducts(t *testing.T) {
 		t.Fatal(err)
 	}
 	if count != len(tn.Products) || withAttrs < count-10 {
-		t.Fatalf("exported %d products (%d with attributes), want %d", count, withAttrs, len(tn.Products))
+		t.Fatalf("exported %d products (%d with attributes), want %d", count, withAttrs,
+			len(tn.Products))
 	}
 
 	seen := 0
@@ -614,13 +692,16 @@ func TestImportsAreIdempotent(t *testing.T) {
 		if err := app.Write(ctx, tenant, func(p *runtime.Pipeline) error {
 			c := catalog.In(p, tenant)
 			c.UpsertBrands([]catalog.BrandInput{{Slug: "acme", Name: "Acme"}}).AssertRows(1)
-			c.UpsertCategories([]catalog.CategoryInput{{Slug: "tools", Name: "Tools"}}).AssertRows(1)
+			c.UpsertCategories([]catalog.CategoryInput{{Slug: "tools", Name: "Tools"}}).AssertRows(
+				1)
 			f = c.ImportProducts([]catalog.ProductInput{
 				{Slug: "hammer", Title: "Hammer", BrandSlug: ptr("acme"), CategorySlug: "tools"},
 				{Slug: "saw", Title: "Saw", CategorySlug: "tools"},
 			}).AssertRows(2)
-			// A product in a category that does not exist is skipped by the join, and the assertion says so.
-			c.ImportProducts([]catalog.ProductInput{{Slug: "ghost", Title: "Ghost", CategorySlug: "nowhere"}}).AssertRows(0)
+			// A product in a category that does not exist is skipped by the join, and the assertion
+			// says so.
+			c.ImportProducts([]catalog.ProductInput{
+				{Slug: "ghost", Title: "Ghost", CategorySlug: "nowhere"}}).AssertRows(0)
 			return nil
 		}); err != nil {
 			t.Fatal(err)
@@ -635,8 +716,8 @@ func TestImportsAreIdempotent(t *testing.T) {
 	}
 }
 
-// Rows keep to their marketplace: one tenant's catalog is invisible to another, and a product cannot be filed in
-// another tenant's category, with or without row-level security.
+// Rows keep to their marketplace: one tenant's catalog is invisible to another, and a product
+// cannot be filed in another tenant's category, with or without row-level security.
 func TestCatalogIsolation(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)
@@ -650,8 +731,8 @@ func TestCatalogIsolation(t *testing.T) {
 	if got := ok(t, mine.Get); len(got) != 4 {
 		t.Fatalf("tenant a sees %d root categories, want its own 4", len(got))
 	}
-	// Tenant a asks for tenant b's category by id: nothing, because the statement carries a's tenant id and the
-	// policy would hide it anyway.
+	// Tenant a asks for tenant b's category by id: nothing, because the statement carries a's
+	// tenant id and the policy would hide it anyway.
 	var node *runtime.SliceFuture[catalog.CategoryNode]
 	read(t, app, a.ID, func(c catalog.Ops) {
 		node = c.Tree(b.Categories["electronics"])
@@ -661,11 +742,15 @@ func TestCatalogIsolation(t *testing.T) {
 		t.Fatalf("tenant a reads tenant b's categories: %d nodes, %d children", len(n), len(k))
 	}
 
-	_, err := op.Exec(`INSERT INTO catalog.products (tenant_id, slug, title, category_id) VALUES ($1, 'sneaky', 'Sneaky', $2)`, int64(a.ID), b.Categories["laptops"])
+	_, err := op.Exec(
+		`INSERT INTO catalog.products (tenant_id, slug, title, category_id) VALUES ($1, 'sneaky',
+			'Sneaky', $2)`, int64(a.ID), b.Categories["laptops"])
 	if got := platform.Constraint(err); got != "products_tenant_id_category_id_fkey" {
 		t.Fatalf("a product in another tenant's category: constraint %q (%v)", got, err)
 	}
-	_, err = op.Exec(`INSERT INTO catalog.variants (tenant_id, product_id, sku) VALUES ($1, $2, 'SNEAKY-1')`, int64(a.ID), b.Products[b.ByCategory["laptops"][0]])
+	_, err = op.Exec(
+		`INSERT INTO catalog.variants (tenant_id, product_id, sku) VALUES ($1, $2, 'SNEAKY-1')`,
+		int64(a.ID), b.Products[b.ByCategory["laptops"][0]])
 	if got := platform.Constraint(err); got != "variants_tenant_id_product_id_fkey" {
 		t.Fatalf("a variant of another tenant's product: constraint %q (%v)", got, err)
 	}
@@ -677,7 +762,8 @@ func TestVariantAndImageConstraints(t *testing.T) {
 	d := testpg.Get(t)
 	tn := d.Seeded(t)[0]
 	op := d.Open(t, platform.RoleOperator, false)
-	pid := tn.Products[tn.ByCategory["tables"][0]] // a product with one variant without colour or size
+	// a product with one variant without colour or size
+	pid := tn.Products[tn.ByCategory["tables"][0]]
 
 	try := func(want, stmt string, args ...any) {
 		t.Helper()
@@ -686,10 +772,21 @@ func TestVariantAndImageConstraints(t *testing.T) {
 			t.Errorf("constraint %q (%v), want %q", got, err, want)
 		}
 	}
-	try("variants_tenant_id_product_id_color_size_key", `INSERT INTO catalog.variants (tenant_id, product_id, sku) VALUES ($1, $2, 'SECOND-PLAIN')`)
-	try("variants_sku_check", `INSERT INTO catalog.variants (tenant_id, product_id, sku, color) VALUES ($1, $2, 'lower case', 'red')`)
-	try("variants_gtin_check", `INSERT INTO catalog.variants (tenant_id, product_id, sku, color, gtin) VALUES ($1, $2, 'BADGTIN', 'red', '12ab')`)
-	try("product_images_one_primary", `INSERT INTO catalog.product_images (tenant_id, product_id, url, position, is_primary) VALUES ($1, $2, 'https://x.test/a.jpg', 90, true), ($1, $2, 'https://x.test/b.jpg', 91, true)`)
-	try("product_images_url_check", `INSERT INTO catalog.product_images (tenant_id, product_id, url, position) VALUES ($1, $2, 'ftp://x/a.jpg', 92)`)
-	try("products_metadata_check", `UPDATE catalog.products SET metadata = '[1]' WHERE tenant_id = $1 AND id = $2`)
+	try("variants_tenant_id_product_id_color_size_key",
+		`INSERT INTO catalog.variants (tenant_id, product_id, sku) VALUES ($1, $2, 'SECOND-PLAIN')`)
+	try("variants_sku_check",
+		`INSERT INTO catalog.variants (tenant_id, product_id, sku, color) VALUES ($1, $2,
+			'lower case', 'red')`)
+	try("variants_gtin_check",
+		`INSERT INTO catalog.variants (tenant_id, product_id, sku, color, gtin) VALUES ($1, $2,
+			'BADGTIN', 'red', '12ab')`)
+	try("product_images_one_primary",
+		`INSERT INTO catalog.product_images (tenant_id, product_id, url, position, is_primary)
+			VALUES ($1, $2, 'https://x.test/a.jpg', 90, true), ($1, $2, 'https://x.test/b.jpg', 91,
+			true)`)
+	try("product_images_url_check",
+		`INSERT INTO catalog.product_images (tenant_id, product_id, url, position) VALUES ($1, $2,
+			'ftp://x/a.jpg', 92)`)
+	try("products_metadata_check",
+		`UPDATE catalog.products SET metadata = '[1]' WHERE tenant_id = $1 AND id = $2`)
 }

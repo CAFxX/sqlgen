@@ -19,13 +19,13 @@ could do better, found by building this, is in [DOGFOOD.md](DOGFOOD.md).
 ## Layout
 
 ```
-internal/platform   the kernel: database handle, transactions with the tenant context, RLS helpers, migration ledger
-internal/tenants    marketplaces, parties (people, organizations), users, roles, memberships, settings
-internal/catalog    brands, category tree, products, variants, typed attributes, relation graph, images
+internal/platform   the kernel: database handle, tenant-scoped transactions, RLS, migration ledger
+internal/tenants    marketplaces, parties (people, organizations), users, roles, settings
+internal/catalog    brands, category tree, products, variants, attributes, relations, images
 internal/sellers    seller accounts, fulfillment location, listings
 internal/audit      append-only audit log
-internal/app        the use cases that span modules (onboard a seller, publish, suspend, the storefront page)
-internal/seed       a deterministic generator: tenants, ~145 products each (Small), sellers, live listings
+internal/app        use cases that span modules (onboard, publish, suspend, storefront page)
+internal/seed       deterministic generator: tenants, ~145 products each, sellers, listings
 internal/migrate    the migration runner      internal/bootstrap  module order, roles, migrate
 internal/testpg     a throwaway PostgreSQL database per test run, counting dialer, shared datasets
 ```
@@ -58,9 +58,11 @@ make test-marketplace RUN='^$' GOTESTFLAGS='-bench=. -benchmem -benchtime=300x'
 db := platform.New(pgxwireDB, runtime.WithWire(runtime.WireRequired)) // connect as marketplace_app
 a := app.New(db)
 
-seller, err := a.OnboardSeller(ctx, tenant, app.SellerApplication{Slug: "acme", LegalName: "Acme Ltd", ...})
-res, err := a.PublishListing(ctx, tenant, listingID, &actorUserID)      // res.Blockers explains a refusal
-page, err := a.Storefront(ctx, tenant, categoryID, sellers.PriceAsc, sellers.StorefrontCursor{}, 24)
+seller, err := a.OnboardSeller(ctx, tenant,
+    app.SellerApplication{Slug: "acme", LegalName: "Acme Ltd", ...})
+res, err := a.PublishListing(ctx, tenant, listingID, &actorUserID) // res.Blockers says why not
+page, err := a.Storefront(ctx, tenant, categoryID, sellers.PriceAsc,
+    sellers.StorefrontCursor{}, 24)
 ```
 
 Seed a demo shop: `seed.Run(ctx, operatorDB, seed.Demo())` (four marketplaces).

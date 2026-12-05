@@ -732,10 +732,10 @@ var descUpsertCategories = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "UpsertCategories",
 	Package:  "catalogdb",
 	StmtVerb: rt.VerbInsert,
-	Segments: []string{"INSERT INTO catalog.categories (tenant_id, parent_id, slug, name, position)\nSELECT ", ", parent.id, c.slug, c.name, c.position\nFROM (VALUES ", ")\n  AS c(slug, name, parent_slug, position)\nLEFT JOIN catalog.categories parent ON parent.tenant_id = ", " AND parent.slug = c.parent_slug\nWHERE c.parent_slug IS NULL OR parent.id IS NOT NULL\nON CONFLICT (tenant_id, slug) DO UPDATE SET name = EXCLUDED.name, position = EXCLUDED.position"},
+	Segments: []string{"INSERT INTO catalog.categories (tenant_id, parent_id, slug, name, position)\nSELECT ", ", parent.id, c.slug, c.name, c.position\nFROM (VALUES ", ")\n  AS c(slug, name, parent_slug, position)\nLEFT JOIN catalog.categories parent ON parent.tenant_id = ", "\n  AND parent.slug = c.parent_slug\nWHERE c.parent_slug IS NULL OR parent.id IS NOT NULL\nON CONFLICT (tenant_id, slug) DO UPDATE SET name = EXCLUDED.name, position = EXCLUDED.position"},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"", ", ", ", ", "::text, ", "::integer"}, NumFields: 4}},
+		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"", ", ", ", ", "::text,\n  ", "::integer"}, NumFields: 4}},
 		{Kind: rt.SlotScalar},
 	},
 	NumTuples: 1,
@@ -1338,8 +1338,8 @@ var descCategoryTree = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	TopOrderBy:  true,
 	SortKeys:    []string{"sort_path"},
 	SortKeyMods: []string{""},
-	StaticSQL:   "WITH RECURSIVE tree AS (\n  SELECT c.id, c.parent_id, c.slug, c.name, c.position, 0 AS depth, ARRAY[c.position::bigint, c.id] AS sort_path\n  FROM catalog.categories c\n  WHERE c.tenant_id = $1 AND c.id = $2\n  UNION ALL\n  SELECT c.id, c.parent_id, c.slug, c.name, c.position, t.depth + 1, t.sort_path || c.position::bigint || c.id\n  FROM catalog.categories c\n  JOIN tree t ON c.tenant_id = $3 AND c.parent_id = t.id\n)\nSELECT id, parent_id, slug, name, depth\nFROM tree\nORDER BY sort_path",
-	Segments:    []string{"WITH RECURSIVE tree AS (\n  SELECT c.id, c.parent_id, c.slug, c.name, c.position, 0 AS depth, ARRAY[c.position::bigint, c.id] AS sort_path\n  FROM catalog.categories c\n  WHERE c.tenant_id = ", " AND c.id = ", "\n  UNION ALL\n  SELECT c.id, c.parent_id, c.slug, c.name, c.position, t.depth + 1, t.sort_path || c.position::bigint || c.id\n  FROM catalog.categories c\n  JOIN tree t ON c.tenant_id = ", " AND c.parent_id = t.id\n)\nSELECT ", "\n", "FROM tree\n", "ORDER BY sort_path"},
+	StaticSQL:   "WITH RECURSIVE tree AS (\n  SELECT c.id, c.parent_id, c.slug, c.name, c.position, 0 AS depth, ARRAY[c.position::bigint,\n         c.id] AS sort_path\n  FROM catalog.categories c\n  WHERE c.tenant_id = $1 AND c.id = $2\n  UNION ALL\n  SELECT c.id, c.parent_id, c.slug, c.name, c.position, t.depth + 1,\n         t.sort_path || c.position::bigint || c.id\n  FROM catalog.categories c\n  JOIN tree t ON c.tenant_id = $3 AND c.parent_id = t.id\n)\nSELECT id, parent_id, slug, name, depth\nFROM tree\nORDER BY sort_path",
+	Segments:    []string{"WITH RECURSIVE tree AS (\n  SELECT c.id, c.parent_id, c.slug, c.name, c.position, 0 AS depth, ARRAY[c.position::bigint,\n         c.id] AS sort_path\n  FROM catalog.categories c\n  WHERE c.tenant_id = ", " AND c.id = ", "\n  UNION ALL\n  SELECT c.id, c.parent_id, c.slug, c.name, c.position, t.depth + 1,\n         t.sort_path || c.position::bigint || c.id\n  FROM catalog.categories c\n  JOIN tree t ON c.tenant_id = ", " AND c.parent_id = t.id\n)\nSELECT ", "\n", "FROM tree\n", "ORDER BY sort_path"},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotScalar},
@@ -1704,7 +1704,7 @@ var descUpsertAttributeDefinitions = rt.RegisterDescriptor(sqlEngine, &rt.QueryD
 	Name:     "UpsertAttributeDefinitions",
 	Package:  "catalogdb",
 	StmtVerb: rt.VerbInsert,
-	Segments: []string{"INSERT INTO catalog.attribute_definitions (tenant_id, category_id, key, label, value_type, unit, is_required, is_filterable, position)\nSELECT ", ", c.id, d.key, d.label, d.value_type, d.unit, d.is_required, d.is_filterable, d.position\nFROM (VALUES ", ")\n  AS d(category_slug, key, label, value_type, unit, is_required, is_filterable, position)\nJOIN catalog.categories c ON c.tenant_id = ", " AND c.slug = d.category_slug\nON CONFLICT (tenant_id, key) DO UPDATE SET\n  label = EXCLUDED.label, unit = EXCLUDED.unit, is_required = EXCLUDED.is_required,\n  is_filterable = EXCLUDED.is_filterable, position = EXCLUDED.position"},
+	Segments: []string{"INSERT INTO catalog.attribute_definitions (tenant_id, category_id, key, label, value_type,\n  unit, is_required, is_filterable, position)\nSELECT ", ", c.id, d.key, d.label, d.value_type, d.unit, d.is_required,\n       d.is_filterable, d.position\nFROM (VALUES ", ")\n  AS d(category_slug, key, label, value_type, unit, is_required, is_filterable, position)\nJOIN catalog.categories c ON c.tenant_id = ", " AND c.slug = d.category_slug\nON CONFLICT (tenant_id, key) DO UPDATE SET\n  label = EXCLUDED.label, unit = EXCLUDED.unit, is_required = EXCLUDED.is_required,\n  is_filterable = EXCLUDED.is_filterable, position = EXCLUDED.position"},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"\n    ", ", ", ", ", ", ", ", ", "::text,\n    ", "::boolean, ", "::boolean, ", "::integer"}, NumFields: 8}},
@@ -1846,10 +1846,10 @@ var descUpsertAttributeOptions = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescr
 	Name:     "UpsertAttributeOptions",
 	Package:  "catalogdb",
 	StmtVerb: rt.VerbInsert,
-	Segments: []string{"INSERT INTO catalog.attribute_options (tenant_id, attribute_id, value, label, position)\nSELECT ", ", d.id, o.value, o.label, o.position\nFROM (VALUES ", ")\n  AS o(attribute_key, value, label, position)\nJOIN catalog.attribute_definitions d ON d.tenant_id = ", " AND d.key = o.attribute_key\nON CONFLICT (tenant_id, attribute_id, value) DO UPDATE SET label = EXCLUDED.label, position = EXCLUDED.position"},
+	Segments: []string{"INSERT INTO catalog.attribute_options (tenant_id, attribute_id, value, label, position)\nSELECT ", ", d.id, o.value, o.label, o.position\nFROM (VALUES ", ")\n  AS o(attribute_key, value, label, position)\nJOIN catalog.attribute_definitions d ON d.tenant_id = ", " AND d.key = o.attribute_key\nON CONFLICT (tenant_id, attribute_id, value) DO UPDATE SET label = EXCLUDED.label,\n  position = EXCLUDED.position"},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"", ", ", ", ", ", ", "::integer"}, NumFields: 4}},
+		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"", ", ", ", ", ",\n  ", "::integer"}, NumFields: 4}},
 		{Kind: rt.SlotScalar},
 	},
 	NumTuples: 1,
@@ -2387,10 +2387,10 @@ var descSetProductAttributes = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescrip
 	Name:     "SetProductAttributes",
 	Package:  "catalogdb",
 	StmtVerb: rt.VerbInsert,
-	Segments: []string{"INSERT INTO catalog.product_attribute_values (tenant_id, product_id, attribute_id, value_type, text_value, int_value, dec_value, bool_value, option_id)\nSELECT ", ", p.id, d.id, d.value_type, v.text_value, v.int_value, v.dec_value, v.bool_value, o.id\nFROM (VALUES ", ")\n  AS v(product_slug, key, text_value, int_value, dec_value, bool_value, option_value)\nJOIN catalog.products p ON p.tenant_id = ", " AND p.slug = v.product_slug\nJOIN catalog.attribute_definitions d ON d.tenant_id = ", " AND d.key = v.key\nLEFT JOIN catalog.attribute_options o ON o.tenant_id = ", " AND o.attribute_id = d.id AND o.value = v.option_value\nON CONFLICT (tenant_id, product_id, attribute_id) DO UPDATE SET\n  value_type = EXCLUDED.value_type, text_value = EXCLUDED.text_value, int_value = EXCLUDED.int_value,\n  dec_value = EXCLUDED.dec_value, bool_value = EXCLUDED.bool_value, option_id = EXCLUDED.option_id"},
+	Segments: []string{"INSERT INTO catalog.product_attribute_values (tenant_id, product_id, attribute_id, value_type,\n  text_value, int_value, dec_value, bool_value, option_id)\nSELECT ", ", p.id, d.id, d.value_type, v.text_value, v.int_value, v.dec_value,\n       v.bool_value, o.id\nFROM (VALUES ", ")\n  AS v(product_slug, key, text_value, int_value, dec_value, bool_value, option_value)\nJOIN catalog.products p ON p.tenant_id = ", " AND p.slug = v.product_slug\nJOIN catalog.attribute_definitions d ON d.tenant_id = ", " AND d.key = v.key\nLEFT JOIN catalog.attribute_options o ON o.tenant_id = ", " AND o.attribute_id = d.id\n  AND o.value = v.option_value\nON CONFLICT (tenant_id, product_id, attribute_id) DO UPDATE SET\n  value_type = EXCLUDED.value_type, text_value = EXCLUDED.text_value,\n  int_value = EXCLUDED.int_value,\n  dec_value = EXCLUDED.dec_value, bool_value = EXCLUDED.bool_value,\n  option_id = EXCLUDED.option_id"},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"\n    ", ", ", ", ", "::text, ", "::bigint, ", "::numeric,\n    ", "::boolean, ", "::text"}, NumFields: 7}},
+		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"\n    ", ", ", ", ", "::text, ", "::bigint,\n    ", "::numeric,\n    ", "::boolean, ", "::text"}, NumFields: 7}},
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotScalar},
@@ -2555,8 +2555,8 @@ var descProductAttributes = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor
 	TopOrderBy:  true,
 	SortKeys:    []string{"d.position", "d.key"},
 	SortKeyMods: []string{"", ""},
-	StaticSQL:   "SELECT d.key, d.label, d.value_type, d.unit, v.text_value, v.int_value, v.dec_value::float8 AS dec_value, v.bool_value, o.value AS option_value, o.label AS option_label\nFROM catalog.product_attribute_values v\nJOIN catalog.attribute_definitions d ON d.tenant_id = v.tenant_id AND d.id = v.attribute_id\nLEFT JOIN catalog.attribute_options o ON o.tenant_id = v.tenant_id AND o.attribute_id = v.attribute_id AND o.id = v.option_id\nWHERE v.tenant_id = $1 AND v.product_id = $2\nORDER BY d.position, d.key",
-	Segments:    []string{"SELECT ", "\n", "FROM catalog.product_attribute_values v\nJOIN catalog.attribute_definitions d ON d.tenant_id = v.tenant_id AND d.id = v.attribute_id\nLEFT JOIN catalog.attribute_options o ON o.tenant_id = v.tenant_id AND o.attribute_id = v.attribute_id AND o.id = v.option_id\nWHERE v.tenant_id = ", " AND v.product_id = ", "\n", "ORDER BY d.position, d.key"},
+	StaticSQL:   "SELECT d.key, d.label, d.value_type, d.unit, v.text_value, v.int_value, v.dec_value::float8 AS dec_value, v.bool_value, o.value AS option_value, o.label AS option_label\nFROM catalog.product_attribute_values v\nJOIN catalog.attribute_definitions d ON d.tenant_id = v.tenant_id AND d.id = v.attribute_id\nLEFT JOIN catalog.attribute_options o ON o.tenant_id = v.tenant_id\n  AND o.attribute_id = v.attribute_id AND o.id = v.option_id\nWHERE v.tenant_id = $1 AND v.product_id = $2\nORDER BY d.position, d.key",
+	Segments:    []string{"SELECT ", "\n", "FROM catalog.product_attribute_values v\nJOIN catalog.attribute_definitions d ON d.tenant_id = v.tenant_id AND d.id = v.attribute_id\nLEFT JOIN catalog.attribute_options o ON o.tenant_id = v.tenant_id\n  AND o.attribute_id = v.attribute_id AND o.id = v.option_id\nWHERE v.tenant_id = ", " AND v.product_id = ", "\n", "ORDER BY d.position, d.key"},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotSelectCols},
 		{Kind: rt.SlotColPreds},
@@ -2768,7 +2768,7 @@ var descImportProducts = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Segments:     []string{"INSERT INTO catalog.products (tenant_id, slug, title, description, brand_id, category_id)\nSELECT ", ", p.slug, p.title, p.description, b.id, c.id\nFROM (VALUES ", ")\n  AS p(slug, title, description, brand_slug, category_slug)\nJOIN catalog.categories c ON c.tenant_id = ", " AND c.slug = p.category_slug\nLEFT JOIN catalog.brands b ON b.tenant_id = ", " AND b.slug = p.brand_slug\nWHERE p.brand_slug IS NULL OR b.id IS NOT NULL\nON CONFLICT (tenant_id, slug) DO UPDATE SET\n  title = EXCLUDED.title, description = EXCLUDED.description, brand_id = EXCLUDED.brand_id,\n  category_id = EXCLUDED.category_id, updated_at = now()\nRETURNING ", "", ""},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"\n    ", ", ", ", ", ", ", "::text, ", ""}, NumFields: 5}},
+		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"\n    ", ", ", ", ", ", ", "::text,\n    ", ""}, NumFields: 5}},
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotSelectCols},
@@ -3016,7 +3016,7 @@ var descGetProduct = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "GetProduct",
 	Package:   "catalogdb",
 	StmtVerb:  rt.VerbSelect,
-	StaticSQL: "SELECT p.id, p.slug, p.title, p.description, (SELECT b.name FROM catalog.brands b WHERE b.tenant_id = p.tenant_id AND b.id = p.brand_id) AS brand_name, p.category_id, p.status, p.metadata\nFROM catalog.products p\nWHERE p.tenant_id = $1 AND p.id = $2",
+	StaticSQL: "SELECT p.id, p.slug, p.title, p.description, (SELECT b.name FROM catalog.brands b\n         WHERE b.tenant_id = p.tenant_id AND b.id = p.brand_id) AS brand_name, p.category_id, p.status, p.metadata\nFROM catalog.products p\nWHERE p.tenant_id = $1 AND p.id = $2",
 	Segments:  []string{"SELECT ", "\n", "FROM catalog.products p\nWHERE p.tenant_id = ", " AND p.id = ", "", ""},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotSelectCols},
@@ -3025,7 +3025,7 @@ var descGetProduct = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotSelectGuardHaving},
 	},
-	SelectColExprs: []string{"p.id", "p.slug", "p.title", "p.description", "(SELECT b.name FROM catalog.brands b WHERE b.tenant_id = p.tenant_id AND b.id = p.brand_id) AS brand_name", "p.category_id", "p.status", "p.metadata"},
+	SelectColExprs: []string{"p.id", "p.slug", "p.title", "p.description", "(SELECT b.name FROM catalog.brands b\n         WHERE b.tenant_id = p.tenant_id AND b.id = p.brand_id) AS brand_name", "p.category_id", "p.status", "p.metadata"},
 	ResultCols:     []string{"id", "slug", "title", "description", "brand_name", "category_id", "status", "metadata"},
 })
 
@@ -3269,7 +3269,7 @@ var descActivateProducts = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Package:      "catalogdb",
 	StmtVerb:     rt.VerbUpdate,
 	HasReturning: true,
-	Segments:     []string{"UPDATE catalog.products p SET status = 'active', updated_at = now()\nWHERE ", "p.tenant_id = ", " AND p.id IN (", ") AND p.status = 'draft'\n  AND EXISTS (SELECT 1 FROM catalog.variants v WHERE v.tenant_id = p.tenant_id AND v.product_id = p.id)\n  AND NOT EXISTS (\n    SELECT 1 FROM catalog.attribute_definitions d\n    WHERE d.tenant_id = p.tenant_id AND d.is_required\n      AND d.category_id IN (SELECT catalog.category_lineage(p.tenant_id, p.category_id))\n      AND NOT EXISTS (\n        SELECT 1 FROM catalog.product_attribute_values v\n        WHERE v.tenant_id = p.tenant_id AND v.product_id = p.id AND v.attribute_id = d.id))\n", "RETURNING p.id", ""},
+	Segments:     []string{"UPDATE catalog.products p SET status = 'active', updated_at = now()\nWHERE ", "p.tenant_id = ", " AND p.id IN (", ") AND p.status = 'draft'\n  AND EXISTS (SELECT 1 FROM catalog.variants v WHERE v.tenant_id = p.tenant_id\n    AND v.product_id = p.id)\n  AND NOT EXISTS (\n    SELECT 1 FROM catalog.attribute_definitions d\n    WHERE d.tenant_id = p.tenant_id AND d.is_required\n      AND d.category_id IN (SELECT catalog.category_lineage(p.tenant_id, p.category_id))\n      AND NOT EXISTS (\n        SELECT 1 FROM catalog.product_attribute_values v\n        WHERE v.tenant_id = p.tenant_id AND v.product_id = p.id AND v.attribute_id = d.id))\n", "RETURNING p.id", ""},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotBranchGuardOpen},
 		{Kind: rt.SlotScalar},
@@ -3545,8 +3545,8 @@ var descActivationBlockers = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescripto
 	Name:      "ActivationBlockers",
 	Package:   "catalogdb",
 	StmtVerb:  rt.VerbSelect,
-	StaticSQL: "SELECT 'attribute' AS kind, d.key AS detail\nFROM catalog.products p\nJOIN catalog.attribute_definitions d ON d.tenant_id = p.tenant_id AND d.is_required\n  AND d.category_id IN (SELECT catalog.category_lineage(p.tenant_id, p.category_id))\nWHERE p.tenant_id = $1 AND p.id = $2\n  AND NOT EXISTS (\n    SELECT 1 FROM catalog.product_attribute_values v\n    WHERE v.tenant_id = p.tenant_id AND v.product_id = p.id AND v.attribute_id = d.id)\nUNION ALL\nSELECT 'variant', 'at least one variant'\nFROM catalog.products p\nWHERE p.tenant_id = $3 AND p.id = $4\n  AND NOT EXISTS (SELECT 1 FROM catalog.variants v WHERE v.tenant_id = p.tenant_id AND v.product_id = p.id)",
-	Segments:  []string{"SELECT 'attribute' AS kind, d.key AS detail\nFROM catalog.products p\nJOIN catalog.attribute_definitions d ON d.tenant_id = p.tenant_id AND d.is_required\n  AND d.category_id IN (SELECT catalog.category_lineage(p.tenant_id, p.category_id))\nWHERE p.tenant_id = ", " AND p.id = ", "\n  AND NOT EXISTS (\n    SELECT 1 FROM catalog.product_attribute_values v\n    WHERE v.tenant_id = p.tenant_id AND v.product_id = p.id AND v.attribute_id = d.id)\nUNION ALL\nSELECT 'variant', 'at least one variant'\nFROM catalog.products p\nWHERE p.tenant_id = ", " AND p.id = ", "\n  AND NOT EXISTS (SELECT 1 FROM catalog.variants v WHERE v.tenant_id = p.tenant_id AND v.product_id = p.id)"},
+	StaticSQL: "SELECT 'attribute' AS kind, d.key AS detail\nFROM catalog.products p\nJOIN catalog.attribute_definitions d ON d.tenant_id = p.tenant_id AND d.is_required\n  AND d.category_id IN (SELECT catalog.category_lineage(p.tenant_id, p.category_id))\nWHERE p.tenant_id = $1 AND p.id = $2\n  AND NOT EXISTS (\n    SELECT 1 FROM catalog.product_attribute_values v\n    WHERE v.tenant_id = p.tenant_id AND v.product_id = p.id AND v.attribute_id = d.id)\nUNION ALL\nSELECT 'variant', 'at least one variant'\nFROM catalog.products p\nWHERE p.tenant_id = $3 AND p.id = $4\n  AND NOT EXISTS (SELECT 1 FROM catalog.variants v WHERE v.tenant_id = p.tenant_id\n    AND v.product_id = p.id)",
+	Segments:  []string{"SELECT 'attribute' AS kind, d.key AS detail\nFROM catalog.products p\nJOIN catalog.attribute_definitions d ON d.tenant_id = p.tenant_id AND d.is_required\n  AND d.category_id IN (SELECT catalog.category_lineage(p.tenant_id, p.category_id))\nWHERE p.tenant_id = ", " AND p.id = ", "\n  AND NOT EXISTS (\n    SELECT 1 FROM catalog.product_attribute_values v\n    WHERE v.tenant_id = p.tenant_id AND v.product_id = p.id AND v.attribute_id = d.id)\nUNION ALL\nSELECT 'variant', 'at least one variant'\nFROM catalog.products p\nWHERE p.tenant_id = ", " AND p.id = ", "\n  AND NOT EXISTS (SELECT 1 FROM catalog.variants v WHERE v.tenant_id = p.tenant_id\n    AND v.product_id = p.id)"},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotScalar},
@@ -3763,10 +3763,10 @@ var descImportVariants = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "ImportVariants",
 	Package:  "catalogdb",
 	StmtVerb: rt.VerbInsert,
-	Segments: []string{"INSERT INTO catalog.variants (tenant_id, product_id, sku, color, size, gtin, weight_g)\nSELECT ", ", p.id, v.sku, v.color, v.size, v.gtin, v.weight_g\nFROM (VALUES ", ")\n  AS v(product_slug, sku, color, size, gtin, weight_g)\nJOIN catalog.products p ON p.tenant_id = ", " AND p.slug = v.product_slug\nON CONFLICT (tenant_id, sku) DO UPDATE SET\n  color = EXCLUDED.color, size = EXCLUDED.size, gtin = EXCLUDED.gtin, weight_g = EXCLUDED.weight_g"},
+	Segments: []string{"INSERT INTO catalog.variants (tenant_id, product_id, sku, color, size, gtin, weight_g)\nSELECT ", ", p.id, v.sku, v.color, v.size, v.gtin, v.weight_g\nFROM (VALUES ", ")\n  AS v(product_slug, sku, color, size, gtin, weight_g)\nJOIN catalog.products p ON p.tenant_id = ", " AND p.slug = v.product_slug\nON CONFLICT (tenant_id, sku) DO UPDATE SET\n  color = EXCLUDED.color, size = EXCLUDED.size, gtin = EXCLUDED.gtin,\n  weight_g = EXCLUDED.weight_g"},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"\n    ", ", ", ", ", "::text, ", "::text, ", "::text, ", "::integer"}, NumFields: 6}},
+		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"\n    ", ", ", ", ", "::text, ", "::text,\n    ", "::text, ", "::integer"}, NumFields: 6}},
 		{Kind: rt.SlotScalar},
 	},
 	NumTuples: 1,
@@ -4103,10 +4103,10 @@ var descImportImages = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "ImportImages",
 	Package:  "catalogdb",
 	StmtVerb: rt.VerbInsert,
-	Segments: []string{"INSERT INTO catalog.product_images (tenant_id, product_id, url, alt, position, is_primary)\nSELECT ", ", p.id, i.url, i.alt, i.position, i.is_primary\nFROM (VALUES ", ")\n  AS i(product_slug, url, alt, position, is_primary)\nJOIN catalog.products p ON p.tenant_id = ", " AND p.slug = i.product_slug\nON CONFLICT (tenant_id, product_id, position) DO UPDATE SET url = EXCLUDED.url, alt = EXCLUDED.alt, is_primary = EXCLUDED.is_primary"},
+	Segments: []string{"INSERT INTO catalog.product_images (tenant_id, product_id, url, alt, position, is_primary)\nSELECT ", ", p.id, i.url, i.alt, i.position, i.is_primary\nFROM (VALUES ", ")\n  AS i(product_slug, url, alt, position, is_primary)\nJOIN catalog.products p ON p.tenant_id = ", " AND p.slug = i.product_slug\nON CONFLICT (tenant_id, product_id, position) DO UPDATE SET url = EXCLUDED.url,\n  alt = EXCLUDED.alt, is_primary = EXCLUDED.is_primary"},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"\n    ", ", ", ", ", ", ", "::integer, ", "::boolean"}, NumFields: 5}},
+		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"\n    ", ", ", ", ", ", ", "::integer,\n    ", "::boolean"}, NumFields: 5}},
 		{Kind: rt.SlotScalar},
 	},
 	NumTuples: 1,
@@ -4569,13 +4569,13 @@ var descSearchProducts = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotSeek},
 		{Kind: rt.SlotOptBlock, FlagBit: 0, Inner: &rt.QueryDescriptor{
-			Segments: []string{" AND p.brand_id = (\n    SELECT b.id FROM catalog.brands b WHERE b.tenant_id = p.tenant_id AND b.slug = ", ") "},
+			Segments: []string{" AND p.brand_id = (\n    SELECT b.id FROM catalog.brands b WHERE b.tenant_id = p.tenant_id\n           AND b.slug = ", ") "},
 			Slots: []rt.Slot{
 				{Kind: rt.SlotScalar},
 			},
 		}},
 		{Kind: rt.SlotOptBlock, FlagBit: 1, Inner: &rt.QueryDescriptor{
-			Segments: []string{" AND p.category_id IN (SELECT cs.category_id FROM (", ") AS cs) "},
+			Segments: []string{" AND p.category_id IN (SELECT cs.category_id FROM (", ")\n    AS cs) "},
 			Slots: []rt.Slot{
 				{Kind: rt.SlotQuery},
 			},
@@ -4588,7 +4588,7 @@ var descSearchProducts = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 			},
 		}},
 		{Kind: rt.SlotOptBlock, FlagBit: 3, Inner: &rt.QueryDescriptor{
-			Segments: []string{" AND EXISTS (\n    SELECT 1 FROM catalog.product_attribute_values av\n    JOIN catalog.attribute_definitions ad ON ad.tenant_id = av.tenant_id AND ad.id = av.attribute_id\n    JOIN catalog.attribute_options ao\n      ON ao.tenant_id = av.tenant_id AND ao.attribute_id = av.attribute_id AND ao.id = av.option_id\n    WHERE av.tenant_id = p.tenant_id AND av.product_id = p.id\n      AND ad.key = ", " AND ao.value = ", ") "},
+			Segments: []string{" AND EXISTS (\n    SELECT 1 FROM catalog.product_attribute_values av\n    JOIN catalog.attribute_definitions ad ON ad.tenant_id = av.tenant_id\n      AND ad.id = av.attribute_id\n    JOIN catalog.attribute_options ao\n      ON ao.tenant_id = av.tenant_id AND ao.attribute_id = av.attribute_id\n        AND ao.id = av.option_id\n    WHERE av.tenant_id = p.tenant_id AND av.product_id = p.id\n      AND ad.key = ", " AND ao.value = ", ") "},
 			Slots: []rt.Slot{
 				{Kind: rt.SlotScalar},
 				{Kind: rt.SlotScalar},
@@ -4598,7 +4598,7 @@ var descSearchProducts = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 		{Kind: rt.SlotOrder},
 		{Kind: rt.SlotScalar},
 	},
-	SelectColExprs: []string{"p.id", "p.slug", "p.title", "(SELECT b.name FROM catalog.brands b WHERE b.tenant_id = p.tenant_id AND b.id = p.brand_id) AS brand_name", "p.category_id"},
+	SelectColExprs: []string{"p.id", "p.slug", "p.title", "(SELECT b.name FROM catalog.brands b\n         WHERE b.tenant_id = p.tenant_id AND b.id = p.brand_id) AS brand_name", "p.category_id"},
 	OrderCols:      []string{"title", "id"},
 	OrderSQL:       []string{"p.title", "p.id"},
 	SeekExprs:      []string{"p.title", "p.id"},
@@ -4817,10 +4817,10 @@ var descImportRelations = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "ImportRelations",
 	Package:  "catalogdb",
 	StmtVerb: rt.VerbInsert,
-	Segments: []string{"INSERT INTO catalog.product_relations (tenant_id, from_product_id, to_product_id, relation, quantity)\nSELECT ", ",\n       CASE WHEN r.relation IN ('compatible_with', 'substitute_for') THEN LEAST(f.id, t.id) ELSE f.id END,\n       CASE WHEN r.relation IN ('compatible_with', 'substitute_for') THEN GREATEST(f.id, t.id) ELSE t.id END,\n       r.relation, r.quantity\nFROM (VALUES ", ")\n  AS r(from_slug, to_slug, relation, quantity)\nJOIN catalog.products f ON f.tenant_id = ", " AND f.slug = r.from_slug\nJOIN catalog.products t ON t.tenant_id = ", " AND t.slug = r.to_slug\nON CONFLICT DO NOTHING"},
+	Segments: []string{"INSERT INTO catalog.product_relations (tenant_id, from_product_id, to_product_id, relation,\n  quantity)\nSELECT ", ",\n       CASE WHEN r.relation IN ('compatible_with', 'substitute_for')\n         THEN LEAST(f.id, t.id) ELSE f.id END,\n       CASE WHEN r.relation IN ('compatible_with', 'substitute_for')\n         THEN GREATEST(f.id, t.id) ELSE t.id END,\n       r.relation, r.quantity\nFROM (VALUES ", ")\n  AS r(from_slug, to_slug, relation, quantity)\nJOIN catalog.products f ON f.tenant_id = ", " AND f.slug = r.from_slug\nJOIN catalog.products t ON t.tenant_id = ", " AND t.slug = r.to_slug\nON CONFLICT DO NOTHING"},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"", ", ", ", ", ", ", "::integer"}, NumFields: 4}},
+		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"", ", ", ", ", ",\n  ", "::integer"}, NumFields: 4}},
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotScalar},
 	},
@@ -4961,7 +4961,7 @@ var descRelatedProducts = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	TopOrderBy:  true,
 	SortKeys:    []string{"r.relation", "p.title", "p.id"},
 	SortKeyMods: []string{"", "", ""},
-	Segments:    []string{"SELECT r.relation,\n       CASE WHEN r.from_product_id = ", " THEN 'out' ELSE 'in' END AS direction,\n       p.id AS related_id, p.slug, p.title, r.quantity\n", "FROM catalog.product_relations r\nJOIN catalog.products p ON p.tenant_id = r.tenant_id\n  AND p.id = CASE WHEN r.from_product_id = ", " THEN r.to_product_id ELSE r.from_product_id END\nWHERE r.tenant_id = ", "\n  AND (r.from_product_id = ", " OR r.to_product_id = ", ")\n  AND r.relation IN (", ")\n", "ORDER BY r.relation, p.title, p.id"},
+	Segments:    []string{"SELECT r.relation,\n       CASE WHEN r.from_product_id = ", " THEN 'out' ELSE 'in' END\n         AS direction,\n       p.id AS related_id, p.slug, p.title, r.quantity\n", "FROM catalog.product_relations r\nJOIN catalog.products p ON p.tenant_id = r.tenant_id\n  AND p.id = CASE WHEN r.from_product_id = ", "\n    THEN r.to_product_id ELSE r.from_product_id END\nWHERE r.tenant_id = ", "\n  AND (r.from_product_id = ", " OR r.to_product_id = ", ")\n  AND r.relation IN (", ")\n", "ORDER BY r.relation, p.title, p.id"},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotColPreds},
@@ -5209,7 +5209,7 @@ var descProductNeighbourhood = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescrip
 	TopOrderBy:  true,
 	SortKeys:    []string{"w.depth", "p.title", "p.id"},
 	SortKeyMods: []string{"", "", ""},
-	Segments:    []string{"WITH RECURSIVE walk(product_id, depth, path) AS (\n  SELECT CAST(", " AS bigint), 0, array_append(ARRAY[]::bigint[], CAST(", " AS bigint))\n  UNION ALL\n  SELECT n.next_id, w.depth + 1, w.path || n.next_id\n  FROM walk w\n  JOIN catalog.product_relations r ON r.tenant_id = ", "\n    AND (r.from_product_id = w.product_id OR r.to_product_id = w.product_id)\n    AND r.relation IN (", ")\n  CROSS JOIN LATERAL (SELECT CASE WHEN r.from_product_id = w.product_id THEN r.to_product_id ELSE r.from_product_id END AS next_id) n\n  WHERE w.depth < ", " AND n.next_id <> ALL (w.path)\n)\nSELECT ", "\n", "FROM (SELECT product_id, min(depth) AS depth FROM walk GROUP BY product_id) w\nJOIN catalog.products p ON p.tenant_id = ", " AND p.id = w.product_id\n", "ORDER BY w.depth, p.title, p.id"},
+	Segments:    []string{"WITH RECURSIVE walk(product_id, depth, path) AS (\n  SELECT CAST(", " AS bigint), 0,\n         array_append(ARRAY[]::bigint[], CAST(", " AS bigint))\n  UNION ALL\n  SELECT n.next_id, w.depth + 1, w.path || n.next_id\n  FROM walk w\n  JOIN catalog.product_relations r ON r.tenant_id = ", "\n    AND (r.from_product_id = w.product_id OR r.to_product_id = w.product_id)\n    AND r.relation IN (", ")\n  CROSS JOIN LATERAL (SELECT CASE WHEN r.from_product_id = w.product_id\n    THEN r.to_product_id ELSE r.from_product_id END AS next_id) n\n  WHERE w.depth < ", " AND n.next_id <> ALL (w.path)\n)\nSELECT ", "\n", "FROM (SELECT product_id, min(depth) AS depth FROM walk GROUP BY product_id) w\nJOIN catalog.products p ON p.tenant_id = ", " AND p.id = w.product_id\n", "ORDER BY w.depth, p.title, p.id"},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotScalar},
@@ -5497,8 +5497,8 @@ var descBundleComponents = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	TopOrderBy:  true,
 	SortKeys:    []string{"p.title", "p.id"},
 	SortKeyMods: []string{"", ""},
-	StaticSQL:   "WITH RECURSIVE bom(component_id, quantity, path) AS (\n  SELECT r.from_product_id, r.quantity::bigint, ARRAY[r.to_product_id, r.from_product_id]\n  FROM catalog.product_relations r\n  WHERE r.tenant_id = $1 AND r.relation = 'part_of_bundle' AND r.to_product_id = $2\n  UNION ALL\n  SELECT r.from_product_id, b.quantity * r.quantity, b.path || r.from_product_id\n  FROM bom b\n  JOIN catalog.product_relations r ON r.tenant_id = $3 AND r.relation = 'part_of_bundle' AND r.to_product_id = b.component_id\n  WHERE r.from_product_id <> ALL (b.path)\n)\nSELECT p.id AS product_id, p.slug, p.title, SUM(b.quantity)::bigint AS quantity\nFROM bom b\nJOIN catalog.products p ON p.tenant_id = $4 AND p.id = b.component_id\nWHERE NOT EXISTS (SELECT 1 FROM catalog.product_relations x\n                  WHERE x.tenant_id = $5 AND x.relation = 'part_of_bundle' AND x.to_product_id = b.component_id)\nGROUP BY p.id, p.slug, p.title\nORDER BY p.title, p.id",
-	Segments:    []string{"WITH RECURSIVE bom(component_id, quantity, path) AS (\n  SELECT r.from_product_id, r.quantity::bigint, ARRAY[r.to_product_id, r.from_product_id]\n  FROM catalog.product_relations r\n  WHERE r.tenant_id = ", " AND r.relation = 'part_of_bundle' AND r.to_product_id = ", "\n  UNION ALL\n  SELECT r.from_product_id, b.quantity * r.quantity, b.path || r.from_product_id\n  FROM bom b\n  JOIN catalog.product_relations r ON r.tenant_id = ", " AND r.relation = 'part_of_bundle' AND r.to_product_id = b.component_id\n  WHERE r.from_product_id <> ALL (b.path)\n)\nSELECT ", "\n", "FROM bom b\nJOIN catalog.products p ON p.tenant_id = ", " AND p.id = b.component_id\nWHERE NOT EXISTS (SELECT 1 FROM catalog.product_relations x\n                  WHERE x.tenant_id = ", " AND x.relation = 'part_of_bundle' AND x.to_product_id = b.component_id)\nGROUP BY p.id, p.slug, p.title\n", "ORDER BY p.title, p.id"},
+	StaticSQL:   "WITH RECURSIVE bom(component_id, quantity, path) AS (\n  SELECT r.from_product_id, r.quantity::bigint, ARRAY[r.to_product_id, r.from_product_id]\n  FROM catalog.product_relations r\n  WHERE r.tenant_id = $1 AND r.relation = 'part_of_bundle'\n    AND r.to_product_id = $2\n  UNION ALL\n  SELECT r.from_product_id, b.quantity * r.quantity, b.path || r.from_product_id\n  FROM bom b\n  JOIN catalog.product_relations r ON r.tenant_id = $3\n    AND r.relation = 'part_of_bundle' AND r.to_product_id = b.component_id\n  WHERE r.from_product_id <> ALL (b.path)\n)\nSELECT p.id AS product_id, p.slug, p.title, SUM(b.quantity)::bigint AS quantity\nFROM bom b\nJOIN catalog.products p ON p.tenant_id = $4 AND p.id = b.component_id\nWHERE NOT EXISTS (SELECT 1 FROM catalog.product_relations x\n                  WHERE x.tenant_id = $5 AND x.relation = 'part_of_bundle'\n                    AND x.to_product_id = b.component_id)\nGROUP BY p.id, p.slug, p.title\nORDER BY p.title, p.id",
+	Segments:    []string{"WITH RECURSIVE bom(component_id, quantity, path) AS (\n  SELECT r.from_product_id, r.quantity::bigint, ARRAY[r.to_product_id, r.from_product_id]\n  FROM catalog.product_relations r\n  WHERE r.tenant_id = ", " AND r.relation = 'part_of_bundle'\n    AND r.to_product_id = ", "\n  UNION ALL\n  SELECT r.from_product_id, b.quantity * r.quantity, b.path || r.from_product_id\n  FROM bom b\n  JOIN catalog.product_relations r ON r.tenant_id = ", "\n    AND r.relation = 'part_of_bundle' AND r.to_product_id = b.component_id\n  WHERE r.from_product_id <> ALL (b.path)\n)\nSELECT ", "\n", "FROM bom b\nJOIN catalog.products p ON p.tenant_id = ", " AND p.id = b.component_id\nWHERE NOT EXISTS (SELECT 1 FROM catalog.product_relations x\n                  WHERE x.tenant_id = ", " AND x.relation = 'part_of_bundle'\n                    AND x.to_product_id = b.component_id)\nGROUP BY p.id, p.slug, p.title\n", "ORDER BY p.title, p.id"},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotScalar},
@@ -5697,7 +5697,7 @@ var descExportProducts = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	TopOrderBy:  true,
 	SortKeys:    []string{"p.id"},
 	SortKeyMods: []string{""},
-	StaticSQL:   "SELECT p.slug, p.title, c.slug AS category_slug, b.slug AS brand_slug, p.status, COALESCE((\n         SELECT jsonb_object_agg(d.key, COALESCE(v.text_value, v.int_value::text, v.dec_value::text, v.bool_value::text, o.value))\n         FROM catalog.product_attribute_values v\n         JOIN catalog.attribute_definitions d ON d.tenant_id = v.tenant_id AND d.id = v.attribute_id\n         LEFT JOIN catalog.attribute_options o ON o.tenant_id = v.tenant_id AND o.attribute_id = v.attribute_id AND o.id = v.option_id\n         WHERE v.tenant_id = p.tenant_id AND v.product_id = p.id\n       ), '{}'::jsonb) AS attributes\nFROM catalog.products p\nJOIN catalog.categories c ON c.tenant_id = p.tenant_id AND c.id = p.category_id\nLEFT JOIN catalog.brands b ON b.tenant_id = p.tenant_id AND b.id = p.brand_id\nWHERE p.tenant_id = $1\nORDER BY p.id",
+	StaticSQL:   "SELECT p.slug, p.title, c.slug AS category_slug, b.slug AS brand_slug, p.status, COALESCE((\n         SELECT jsonb_object_agg(d.key, COALESCE(v.text_value, v.int_value::text,\n                v.dec_value::text, v.bool_value::text, o.value))\n         FROM catalog.product_attribute_values v\n         JOIN catalog.attribute_definitions d ON d.tenant_id = v.tenant_id\n           AND d.id = v.attribute_id\n         LEFT JOIN catalog.attribute_options o ON o.tenant_id = v.tenant_id\n           AND o.attribute_id = v.attribute_id AND o.id = v.option_id\n         WHERE v.tenant_id = p.tenant_id AND v.product_id = p.id\n       ), '{}'::jsonb) AS attributes\nFROM catalog.products p\nJOIN catalog.categories c ON c.tenant_id = p.tenant_id AND c.id = p.category_id\nLEFT JOIN catalog.brands b ON b.tenant_id = p.tenant_id AND b.id = p.brand_id\nWHERE p.tenant_id = $1\nORDER BY p.id",
 	Segments:    []string{"SELECT ", "\n", "FROM catalog.products p\nJOIN catalog.categories c ON c.tenant_id = p.tenant_id AND c.id = p.category_id\nLEFT JOIN catalog.brands b ON b.tenant_id = p.tenant_id AND b.id = p.brand_id\nWHERE p.tenant_id = ", "\n", "ORDER BY p.id"},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotSelectCols},
@@ -5705,7 +5705,7 @@ var descExportProducts = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotSelectGuardHaving},
 	},
-	SelectColExprs: []string{"p.slug", "p.title", "c.slug AS category_slug", "b.slug AS brand_slug", "p.status", "COALESCE((\n         SELECT jsonb_object_agg(d.key, COALESCE(v.text_value, v.int_value::text, v.dec_value::text, v.bool_value::text, o.value))\n         FROM catalog.product_attribute_values v\n         JOIN catalog.attribute_definitions d ON d.tenant_id = v.tenant_id AND d.id = v.attribute_id\n         LEFT JOIN catalog.attribute_options o ON o.tenant_id = v.tenant_id AND o.attribute_id = v.attribute_id AND o.id = v.option_id\n         WHERE v.tenant_id = p.tenant_id AND v.product_id = p.id\n       ), '{}'::jsonb) AS attributes"},
+	SelectColExprs: []string{"p.slug", "p.title", "c.slug AS category_slug", "b.slug AS brand_slug", "p.status", "COALESCE((\n         SELECT jsonb_object_agg(d.key, COALESCE(v.text_value, v.int_value::text,\n                v.dec_value::text, v.bool_value::text, o.value))\n         FROM catalog.product_attribute_values v\n         JOIN catalog.attribute_definitions d ON d.tenant_id = v.tenant_id\n           AND d.id = v.attribute_id\n         LEFT JOIN catalog.attribute_options o ON o.tenant_id = v.tenant_id\n           AND o.attribute_id = v.attribute_id AND o.id = v.option_id\n         WHERE v.tenant_id = p.tenant_id AND v.product_id = p.id\n       ), '{}'::jsonb) AS attributes"},
 })
 
 func expandExportProductsParams(dst *[]any, dialect rt.Dialect, p paramsExportProducts) error {
@@ -5872,8 +5872,8 @@ var descVariantCards = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "VariantCards",
 	Package:   "catalogdb",
 	StmtVerb:  rt.VerbSelect,
-	StaticSQL: "SELECT v.id AS variant_id, v.sku, v.color, v.size,\n       p.id AS product_id, p.slug AS product_slug, p.title,\n       b.name AS brand_name,\n       c.id AS category_id, c.name AS category_name,\n       (SELECT i.url FROM catalog.product_images i\n         WHERE i.tenant_id = p.tenant_id AND i.product_id = p.id AND i.is_primary) AS image_url\nFROM catalog.variants v\nJOIN catalog.products p ON p.tenant_id = v.tenant_id AND p.id = v.product_id AND p.status = 'active'\nJOIN catalog.categories c ON c.tenant_id = p.tenant_id AND c.id = p.category_id\nLEFT JOIN catalog.brands b ON b.tenant_id = p.tenant_id AND b.id = p.brand_id\nWHERE v.tenant_id = $1",
-	Segments:  []string{"SELECT v.id AS variant_id, v.sku, v.color, v.size,\n       p.id AS product_id, p.slug AS product_slug, p.title,\n       b.name AS brand_name,\n       c.id AS category_id, c.name AS category_name,\n       (SELECT i.url FROM catalog.product_images i\n         WHERE i.tenant_id = p.tenant_id AND i.product_id = p.id AND i.is_primary) AS image_url\n", "FROM catalog.variants v\nJOIN catalog.products p ON p.tenant_id = v.tenant_id AND p.id = v.product_id AND p.status = 'active'\nJOIN catalog.categories c ON c.tenant_id = p.tenant_id AND c.id = p.category_id\nLEFT JOIN catalog.brands b ON b.tenant_id = p.tenant_id AND b.id = p.brand_id\nWHERE v.tenant_id = ", "", ""},
+	StaticSQL: "SELECT v.id AS variant_id, v.sku, v.color, v.size,\n       p.id AS product_id, p.slug AS product_slug, p.title,\n       b.name AS brand_name,\n       c.id AS category_id, c.name AS category_name,\n       (SELECT i.url FROM catalog.product_images i\n         WHERE i.tenant_id = p.tenant_id AND i.product_id = p.id\n           AND i.is_primary) AS image_url\nFROM catalog.variants v\nJOIN catalog.products p ON p.tenant_id = v.tenant_id AND p.id = v.product_id\n  AND p.status = 'active'\nJOIN catalog.categories c ON c.tenant_id = p.tenant_id AND c.id = p.category_id\nLEFT JOIN catalog.brands b ON b.tenant_id = p.tenant_id AND b.id = p.brand_id\nWHERE v.tenant_id = $1",
+	Segments:  []string{"SELECT v.id AS variant_id, v.sku, v.color, v.size,\n       p.id AS product_id, p.slug AS product_slug, p.title,\n       b.name AS brand_name,\n       c.id AS category_id, c.name AS category_name,\n       (SELECT i.url FROM catalog.product_images i\n         WHERE i.tenant_id = p.tenant_id AND i.product_id = p.id\n           AND i.is_primary) AS image_url\n", "FROM catalog.variants v\nJOIN catalog.products p ON p.tenant_id = v.tenant_id AND p.id = v.product_id\n  AND p.status = 'active'\nJOIN catalog.categories c ON c.tenant_id = p.tenant_id AND c.id = p.category_id\nLEFT JOIN catalog.brands b ON b.tenant_id = p.tenant_id AND b.id = p.brand_id\nWHERE v.tenant_id = ", "", ""},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotColPreds},
 		{Kind: rt.SlotScalar},

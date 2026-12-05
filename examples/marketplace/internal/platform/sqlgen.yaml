@@ -3,12 +3,14 @@ out: internal/platformdb/platformdb_gen.go
 dialect: postgres
 
 statements:
-  # The tenant context every RLS policy reads (platform.current_tenant_id()). is_local = true: it lasts until the
-  # end of the transaction, so it can never leak to the next user of a pooled connection.
+  # The tenant context every RLS policy reads (platform.current_tenant_id()). is_local = true: it
+  # lasts until the end of the transaction, so it can never leak to the next user of a pooled
+  # connection.
   - name: ScopeToTenant
     kind: one
     sql: |
-      SELECT set_config('app.tenant_id', CAST(CAST(:tenant_id:int64 AS bigint) AS text), true) AS tenant:string
+      SELECT set_config('app.tenant_id', CAST(CAST(:tenant_id:int64 AS bigint) AS text), true) AS
+             tenant:string
 
   - name: CurrentTenant
     kind: one

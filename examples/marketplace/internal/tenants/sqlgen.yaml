@@ -3,7 +3,8 @@ out: internal/tenantsdb/tenantsdb_gen.go
 dialect: postgres
 
 statements:
-  # ---- Control plane (run by marketplace_operator: tenant provisioning is not a tenant's business) ----
+  # ---- Control plane (run by marketplace_operator: tenant provisioning is not a tenant's business)
+  # ----
 
   - name: CreateTenant
     kind: one
@@ -16,7 +17,8 @@ statements:
     kind: one
     result_type: Tenant
     sql: |
-      SELECT id:int64, slug:string, name:string, currency:string, status:string, created_at:time.Time
+      SELECT id:int64, slug:string, name:string, currency:string, status:string,
+             created_at:time.Time
       FROM tenants.tenants
       WHERE slug = :slug:string
 
@@ -24,7 +26,8 @@ statements:
     kind: many
     result_type: Tenant
     sql: |
-      SELECT id:int64, slug:string, name:string, currency:string, status:string, created_at:time.Time
+      SELECT id:int64, slug:string, name:string, currency:string, status:string,
+             created_at:time.Time
       FROM tenants.tenants
       ORDER BY id
 
@@ -34,12 +37,13 @@ statements:
     kind: one
     result_type: Tenant
     sql: |
-      SELECT id:int64, slug:string, name:string, currency:string, status:string, created_at:time.Time
+      SELECT id:int64, slug:string, name:string, currency:string, status:string,
+             created_at:time.Time
       FROM tenants.tenants
       WHERE id = :tenant_id:int64
 
-  # A party is created in two steps of one pipeline: InsertParty returns the id, the subtype row takes it as a
-  # forwarded value (runtime.Arg) on the server, in the same round trip.
+  # A party is created in two steps of one pipeline: InsertParty returns the id, the subtype row
+  # takes it as a forwarded value (runtime.Arg) on the server, in the same round trip.
   - name: InsertParty
     kind: one
     sql: |
@@ -61,7 +65,8 @@ statements:
       VALUES (:tenant_id:int64, :party_id:Arg[int64], :legal_name:string, :tax_id:*string)
       RETURNING party_id:int64
 
-  # The person id typically comes from InsertPerson in the same pipeline (forwarded, one round trip).
+  # The person id typically comes from InsertPerson in the same pipeline (forwarded, one round
+  # trip).
   - name: CreateUser
     kind: one
     sql: |
@@ -86,13 +91,15 @@ statements:
       ON CONFLICT (tenant_id, key) DO UPDATE SET name = EXCLUDED.name
       RETURNING id:int64
 
-  # Permissions are named by role key: the caller never needs a role id. Idempotent (re-granting is a no-op).
+  # Permissions are named by role key: the caller never needs a role id. Idempotent (re-granting is
+  # a no-op).
   - name: GrantPermissions
     kind: exec
     sql: |
       INSERT INTO tenants.role_permissions (tenant_id, role_id, permission)
       SELECT :tenant_id:int64, r.id, g.permission
-      FROM (VALUES :grants:[]RoleGrant(RoleKey:string, Permission:string)) AS g(role_key, permission)
+      FROM (VALUES :grants:[]RoleGrant(RoleKey:string, Permission:string)) AS g(role_key,
+        permission)
       JOIN tenants.roles r ON r.tenant_id = :tenant_id AND r.key = g.role_key
       ON CONFLICT DO NOTHING
 
