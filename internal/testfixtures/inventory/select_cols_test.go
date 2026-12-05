@@ -87,9 +87,6 @@ func TestPositionalStatementsProjectColumns(t *testing.T) {
 	if got, err := fTx.Get(); err != nil || len(got) != 2 || got[1] != (FulfilledOrder{CustomerID: 11}) {
 		t.Fatalf("PipelineTx projected orders = %+v, %v", got, err)
 	}
-	if err := q.PipelineTx(ctx, nil, nil); err == nil {
-		t.Fatal("PipelineTx(nil fn) = nil error")
-	}
 }
 
 // An empty VALUES list is a no-op in every call shape (no SQL, nothing queued that touches the database); an
@@ -141,8 +138,17 @@ func TestEmptyAndNilCollections(t *testing.T) {
 	if _, err := q.GetInventoryBySKUs(ctx, nil); !errors.Is(err, runtime.ErrEmptySliceParam) {
 		t.Fatalf("GetInventoryBySKUs(nil) = %v", err)
 	}
-	if _, err := q.InsertArchivedOrdersStream(ctx, nil); !errors.Is(err, runtime.ErrNilArgument) {
-		t.Fatalf("InsertArchivedOrdersStream(nil) = %v", err)
+	_, itemsStream := q.InsertOrderItemsStream(ctx, nil)
+	_, archivedStream := q.InsertArchivedOrdersStream(ctx, nil)
+	for name, err := range map[string]error{
+		"InsertOrderItemsStream":     itemsStream,
+		"InsertArchivedOrdersStream": archivedStream,
+		"InTx":                       q.InTx(ctx, nil, nil),
+		"PipelineTx":                 q.PipelineTx(ctx, nil, nil),
+	} {
+		if !errors.Is(err, runtime.ErrNilArgument) {
+			t.Errorf("%s(nil): err = %v, want runtime.ErrNilArgument", name, err)
+		}
 	}
 
 	// Unsorted tuple and plain slices are sorted on expansion (the composable query, the queued exec); an
