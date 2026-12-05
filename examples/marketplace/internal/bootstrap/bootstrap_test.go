@@ -14,9 +14,10 @@ func TestMain(m *testing.M) { os.Exit(testpg.Run(m)) }
 
 const moduleSchemas = `ARRAY['tenants', 'catalog', 'sellers', 'audit']`
 
-// The tenancy rules of ARCHITECTURE.md as a check over the whole schema, so that a table a later module adds
-// cannot forget them: every tenant-owned table has tenant_id, first in its primary key, first in every foreign key
-// (or the foreign key points at tenants.tenants), and row-level security forced with a policy.
+// The tenancy rules of ARCHITECTURE.md as a check over the whole schema, so that a table a later
+// module adds cannot forget them: every tenant-owned table has tenant_id, first in its primary key,
+// first in every foreign key (or the foreign key points at tenants.tenants), and row-level security
+// forced with a policy.
 func TestEveryTenantTableFollowsTheTenancyRules(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)
@@ -38,67 +39,94 @@ func TestEveryTenantTableFollowsTheTenancyRules(t *testing.T) {
 
 	query("a table without tenant_id", `
 		SELECT c.oid::regclass::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-		WHERE c.relkind = 'r' AND n.nspname = ANY(`+moduleSchemas+`) AND c.oid <> 'tenants.tenants'::regclass
-		  AND NOT EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attname = 'tenant_id' AND NOT a.attisdropped AND a.attnotnull)`)
+		WHERE c.relkind = 'r' AND n.nspname = ANY(`+moduleSchemas+
+		`) AND c.oid <> 'tenants.tenants'::regclass
+		  AND NOT EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = c.oid
+		  AND a.attname = 'tenant_id' AND NOT a.attisdropped AND a.attnotnull)`)
 
 	query("a primary key that does not start with tenant_id", `
-		SELECT c.conrelid::regclass::text FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace
-		WHERE c.contype = 'p' AND n.nspname = ANY(`+moduleSchemas+`) AND c.conrelid <> 'tenants.tenants'::regclass
-		  AND (SELECT attname FROM pg_attribute WHERE attrelid = c.conrelid AND attnum = c.conkey[1]) <> 'tenant_id'`)
+		SELECT c.conrelid::regclass::text FROM pg_constraint c JOIN pg_namespace n
+		ON n.oid = c.connamespace
+		WHERE c.contype = 'p' AND n.nspname = ANY(`+moduleSchemas+
+		`) AND c.conrelid <> 'tenants.tenants'::regclass
+		  AND (SELECT attname FROM pg_attribute WHERE attrelid = c.conrelid
+		  AND attnum = c.conkey[1]) <> 'tenant_id'`)
 
 	query("a foreign key that does not start with tenant_id", `
 		SELECT c.conname FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace
 		WHERE c.contype = 'f' AND n.nspname = ANY(`+moduleSchemas+`)
-		  AND (SELECT attname FROM pg_attribute WHERE attrelid = c.conrelid AND attnum = c.conkey[1]) <> 'tenant_id'`)
+		  AND (SELECT attname FROM pg_attribute WHERE attrelid = c.conrelid
+		  AND attnum = c.conkey[1]) <> 'tenant_id'`)
 
 	query("a foreign key onto another table that does not start with tenant_id", `
 		SELECT c.conname FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace
-		WHERE c.contype = 'f' AND n.nspname = ANY(`+moduleSchemas+`) AND c.confrelid <> 'tenants.tenants'::regclass
-		  AND (SELECT attname FROM pg_attribute WHERE attrelid = c.confrelid AND attnum = c.confkey[1]) <> 'tenant_id'`)
+		WHERE c.contype = 'f' AND n.nspname = ANY(`+moduleSchemas+
+		`) AND c.confrelid <> 'tenants.tenants'::regclass
+		  AND (SELECT attname FROM pg_attribute WHERE attrelid = c.confrelid
+		  AND attnum = c.confkey[1]) <> 'tenant_id'`)
 
 	query("a table without forced row-level security", `
 		SELECT c.oid::regclass::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-		WHERE c.relkind = 'r' AND n.nspname = ANY(`+moduleSchemas+`) AND NOT (c.relrowsecurity AND c.relforcerowsecurity)`)
+		WHERE c.relkind = 'r' AND n.nspname = ANY(`+moduleSchemas+
+		`) AND NOT (c.relrowsecurity AND c.relforcerowsecurity)`)
 
 	query("a tenant table whose policy is not the tenant check for every command", `
 		SELECT c.oid::regclass::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-		WHERE c.relkind = 'r' AND n.nspname = ANY(`+moduleSchemas+`) AND c.oid <> 'tenants.tenants'::regclass
-		  AND NOT EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = c.oid AND p.polcmd = '*' AND p.polpermissive
+		WHERE c.relkind = 'r' AND n.nspname = ANY(`+moduleSchemas+
+		`) AND c.oid <> 'tenants.tenants'::regclass
+		  AND NOT EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = c.oid AND p.polcmd = '*'
+		  AND p.polpermissive
 		      AND pg_get_expr(p.polqual, p.polrelid) = '(tenant_id = platform.current_tenant_id())'
-		      AND pg_get_expr(p.polwithcheck, p.polrelid) = '(tenant_id = platform.current_tenant_id())')`)
+		      AND pg_get_expr(p.polwithcheck,
+		      p.polrelid) = '(tenant_id = platform.current_tenant_id())')`)
 
-	query("a tenants.tenants policy that is not read-only on the own row, or a write privilege of the application role", `
-		SELECT 'policy' FROM pg_policy p WHERE p.polrelid = 'tenants.tenants'::regclass AND (p.polcmd <> 'r' OR pg_get_expr(p.polqual, p.polrelid) <> '(id = platform.current_tenant_id())')
-		UNION ALL SELECT 'privilege' WHERE has_table_privilege('`+platform.RoleApp+`', 'tenants.tenants', 'INSERT') OR has_table_privilege('`+platform.RoleApp+`', 'tenants.tenants', 'UPDATE') OR has_table_privilege('`+platform.RoleApp+`', 'tenants.tenants', 'DELETE')`)
+	query("a tenants.tenants policy that is not read-only on the own row, or a write privilege "+
+		"of the application role", `
+		SELECT 'policy' FROM pg_policy p WHERE p.polrelid = 'tenants.tenants'::regclass
+		AND (p.polcmd <> 'r' OR pg_get_expr(p.polqual,
+		p.polrelid) <> '(id = platform.current_tenant_id())')
+		UNION ALL SELECT 'privilege' WHERE has_table_privilege('`+platform.RoleApp+
+		`', 'tenants.tenants', 'INSERT') OR has_table_privilege('`+platform.RoleApp+
+		`', 'tenants.tenants', 'UPDATE') OR has_table_privilege('`+platform.RoleApp+
+		`', 'tenants.tenants', 'DELETE')`)
 
 	query("a module table the application role owns or may alter", `
 		SELECT c.oid::regclass::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 		WHERE c.relkind = 'r' AND n.nspname = ANY(`+moduleSchemas+`)
-		  AND (pg_get_userbyid(c.relowner) = '`+platform.RoleApp+`' OR has_table_privilege('`+platform.RoleApp+`', c.oid, 'TRUNCATE') OR has_table_privilege('`+platform.RoleApp+`', c.oid, 'REFERENCES'))`)
+		  AND (pg_get_userbyid(c.relowner) = '`+platform.RoleApp+`' OR has_table_privilege('`+
+		platform.RoleApp+`', c.oid, 'TRUNCATE') OR has_table_privilege('`+platform.RoleApp+
+		`', c.oid, 'REFERENCES'))`)
 
 	query("a role with more power than the application needs", `
-		SELECT rolname FROM pg_roles WHERE rolname IN ('`+platform.RoleApp+`', '`+platform.RoleOwner+`') AND (rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb)`)
+		SELECT rolname FROM pg_roles WHERE rolname IN ('`+platform.RoleApp+`', '`+
+		platform.RoleOwner+`') AND (rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb)`)
 
 	// The audit log is append-only for everyone the application connects as.
 	var update, del bool
-	if err := op.QueryRow(`SELECT has_table_privilege('`+platform.RoleApp+`', 'audit.entries', 'UPDATE'), has_table_privilege('`+platform.RoleApp+`', 'audit.entries', 'DELETE')`).Scan(&update, &del); err != nil {
+	if err := op.QueryRow(`SELECT has_table_privilege('`+platform.RoleApp+
+		`', 'audit.entries', 'UPDATE'), has_table_privilege('`+platform.RoleApp+
+		`', 'audit.entries', 'DELETE')`).Scan(&update, &del); err != nil {
 		t.Fatal(err)
 	}
 	if update || del {
-		t.Errorf("the application role may change audit entries (update %v, delete %v)", update, del)
+		t.Errorf("the application role may change audit entries (update %v, delete %v)", update,
+			del)
 	}
 }
 
-// Row-level security behaves on every tenant table, not only in shape: with no tenant context the application role
-// sees nothing, with one it sees exactly that tenant's rows (counted by the control plane).
+// Row-level security behaves on every tenant table, not only in shape: with no tenant context the
+// application role sees nothing, with one it sees exactly that tenant's rows (counted by the
+// control plane).
 func TestRowLevelSecurityOnEveryTenantTable(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)
 	tenants := d.Seeded(t)
 	op, app := d.Open(t, platform.RoleOperator, false), d.Open(t, platform.RoleApp, false)
 
-	rows, err := op.Query(`SELECT c.oid::regclass::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-		WHERE c.relkind = 'r' AND n.nspname = ANY(` + moduleSchemas + `) AND c.oid <> 'tenants.tenants'::regclass ORDER BY 1`)
+	rows, err := op.Query(
+		`SELECT c.oid::regclass::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE c.relkind = 'r' AND n.nspname = ANY(` + moduleSchemas +
+			`) AND c.oid <> 'tenants.tenants'::regclass ORDER BY 1`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +150,8 @@ func TestRowLevelSecurityOnEveryTenantTable(t *testing.T) {
 		}
 		defer tx.Rollback()
 		if tenant != 0 {
-			if _, err := tx.Exec("SELECT set_config('app.tenant_id', $1, true)", fmt.Sprint(int64(tenant))); err != nil {
+			if _, err := tx.Exec("SELECT set_config('app.tenant_id', $1, true)",
+				fmt.Sprint(int64(tenant))); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -151,6 +180,7 @@ func TestRowLevelSecurityOnEveryTenantTable(t *testing.T) {
 		}
 	}
 	if bitten < len(tables) { // a few tables are empty in the seed; most must not be
-		t.Errorf("only %d of %d (table, tenant) pairs have rows: the seed does not exercise the check", bitten, len(tables)*len(tenants))
+		t.Errorf("only %d of %d (table, tenant) pairs have rows: the seed does not exercise the "+
+			"check", bitten, len(tables)*len(tenants))
 	}
 }

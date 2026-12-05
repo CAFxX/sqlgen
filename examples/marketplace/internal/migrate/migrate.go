@@ -1,9 +1,10 @@
 // Package migrate applies the modules' plain SQL migrations in order.
 //
-// A module ships numbered files (001_init.sql, 002_...) in an embedded directory. Files run in a transaction of
-// their own, once, and their checksum is recorded: an edited migration that was already applied is an error, not
-// a silent drift. Modules are applied in the order they are given, which is the dependency order of the
-// application; the platform module comes first and its schema holds the ledger of applied files.
+// A module ships numbered files (001_init.sql, 002_...) in an embedded directory. Files run in a
+// transaction of their own, once, and their checksum is recorded: an edited migration that was
+// already applied is an error, not a silent drift. Modules are applied in the order they are given,
+// which is the dependency order of the application; the platform module comes first and its schema
+// holds the ledger of applied files.
 package migrate
 
 import (
@@ -38,7 +39,8 @@ CREATE TABLE IF NOT EXISTS platform.schema_migrations (
     PRIMARY KEY (module, version)
 )`
 
-// Apply runs every pending migration of mods. db must connect as the role that owns the schema objects.
+// Apply runs every pending migration of mods. db must connect as the role that owns the schema
+// objects.
 func Apply(ctx context.Context, db *sql.DB, mods ...Module) error {
 	conn, err := db.Conn(ctx)
 	if err != nil {
@@ -83,7 +85,8 @@ func list(m Module) ([]file, error) {
 			return nil, err
 		}
 		sum := sha256.Sum256(body)
-		out = append(out, file{strings.TrimSuffix(e.Name(), ".sql"), string(body), hex.EncodeToString(sum[:])})
+		out = append(out, file{strings.TrimSuffix(e.Name(), ".sql"), string(body),
+			hex.EncodeToString(sum[:])})
 	}
 	slices.SortFunc(out, func(a, b file) int { return strings.Compare(a.version, b.version) })
 	return out, nil
@@ -91,7 +94,8 @@ func list(m Module) ([]file, error) {
 
 func applyFile(ctx context.Context, conn *sql.Conn, m Module, f file) error {
 	var applied string
-	err := conn.QueryRowContext(ctx, "SELECT checksum FROM platform.schema_migrations WHERE module = $1 AND version = $2", m.Name, f.version).Scan(&applied)
+	err := conn.QueryRowContext(ctx, "SELECT checksum FROM platform.schema_migrations WHERE "+
+		"module = $1 AND version = $2", m.Name, f.version).Scan(&applied)
 	switch {
 	case err == nil:
 		if applied != f.checksum {
@@ -109,7 +113,8 @@ func applyFile(ctx context.Context, conn *sql.Conn, m Module, f file) error {
 	if _, err := tx.ExecContext(ctx, f.body); err != nil {
 		return fmt.Errorf("migrate: %s/%s: %w", m.Name, f.version, err)
 	}
-	if _, err := tx.ExecContext(ctx, "INSERT INTO platform.schema_migrations (module, version, checksum) VALUES ($1, $2, $3)", m.Name, f.version, f.checksum); err != nil {
+	if _, err := tx.ExecContext(ctx, "INSERT INTO platform.schema_migrations (module, version, "+
+		"checksum) VALUES ($1, $2, $3)", m.Name, f.version, f.checksum); err != nil {
 		return err
 	}
 	return tx.Commit()

@@ -1650,7 +1650,7 @@ var descGrantPermissions = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "GrantPermissions",
 	Package:  "tenantsdb",
 	StmtVerb: rt.VerbInsert,
-	Segments: []string{"INSERT INTO tenants.role_permissions (tenant_id, role_id, permission)\nSELECT ", ", r.id, g.permission\nFROM (VALUES ", ") AS g(role_key, permission)\nJOIN tenants.roles r ON r.tenant_id = ", " AND r.key = g.role_key\nON CONFLICT DO NOTHING"},
+	Segments: []string{"INSERT INTO tenants.role_permissions (tenant_id, role_id, permission)\nSELECT ", ", r.id, g.permission\nFROM (VALUES ", ") AS g(role_key,\n  permission)\nJOIN tenants.roles r ON r.tenant_id = ", " AND r.key = g.role_key\nON CONFLICT DO NOTHING"},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"", ", ", ""}, NumFields: 2}},
