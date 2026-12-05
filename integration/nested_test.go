@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/CAFxX/sqlgen/runtime"
 	"github.com/CAFxX/sqlgen/runtime/rt"
@@ -24,6 +25,10 @@ type nestedFixture struct {
 	e             engine
 	table         string
 	insert, touch *rt.QueryDescriptor
+	pair          *rt.QueryDescriptor // inserts the id and, in the same statement, row 1 again
+	nowait        *rt.QueryDescriptor // locks a row, or fails at once
+	rows          *rt.QueryDescriptor // the rows up to the id
+	sleep         *rt.QueryDescriptor // runs for the seconds given
 }
 
 func newNestedFixture(t *testing.T, e engine, db *sql.DB) nestedFixture {
@@ -45,6 +50,14 @@ func newNestedFixture(t *testing.T, e engine, db *sql.DB) nestedFixture {
 	}
 	f.insert = register("Insert", rt.VerbInsert, "INSERT INTO "+f.table+" (id, n) VALUES (", ", 0)")
 	f.touch = register("Touch", rt.VerbUpdate, "UPDATE "+f.table+" SET n = n + 1 WHERE id = ", "")
+	f.pair = register("Pair", rt.VerbInsert, "INSERT INTO "+f.table+" (id, n) VALUES (", ", 0), (1, 0)")
+	f.nowait = register("Nowait", rt.VerbSelect, "SELECT n FROM "+f.table+" WHERE id = ", " FOR UPDATE NOWAIT")
+	f.rows = register("Rows", rt.VerbSelect, "SELECT id FROM "+f.table+" WHERE id <= ", " ORDER BY id")
+	sleep := "SELECT pg_sleep("
+	if e.isMySQL() {
+		sleep = "SELECT SLEEP("
+	}
+	f.sleep = register("Sleep", rt.VerbSelect, sleep, ")")
 	mustExec(t, db, "INSERT INTO "+f.table+" (id, n) VALUES (1, 0), (2, 0), (3, 0), (4, 0)")
 	return f
 }
@@ -142,6 +155,240 @@ func (f nestedFixture) undone(ctx context.Context, t *testing.T, tx *runtime.Tx,
 		t.Errorf("a failed assertion: %v", err)
 	}
 	return f.run(ctx, tx, f.insert, base+7)
+}
+
+// goesOn runs statements that fail while the callback carries on, at the root of a transaction and in a nested
+// one. What is left is the engine's rule, the same at both: PostgreSQL takes nothing more at that level, which
+// is undone; the MySQL family undoes the statement alone (all rows of it), and the level, intact, is kept.
+func (f nestedFixture) goesOn(ctx context.Context, t *testing.T, admin *sql.DB, d *runtime.DB, base int) {
+	t.Helper()
+	locked := base + 9
+	mustExec(t, admin, fmt.Sprintf("INSERT INTO %s (id, n) VALUES (%d, 0)", f.table, locked))
+	holder, err := admin.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback() }()
+	if _, err := holder.ExecContext(ctx, fmt.Sprintf("UPDATE %s SET n = n + 1 WHERE id = %d", f.table, locked)); err != nil {
+		t.Fatal(err)
+	}
+	for i, nested := range []bool{false, true} {
+		at := base + 20*i + 10
+		script := func(tx *runtime.Tx) error {
+			if err := f.direct(ctx, tx, f.insert, at+1); err != nil {
+				return err
+			}
+			failures := map[string]func() error{"a unique violation": func() error { return f.direct(ctx, tx, f.insert, at+1) }}
+			if !f.e.isPG() {
+				failures["a statement that fails at its second row"] = func() error { return f.direct(ctx, tx, f.pair, at+2) }
+				// MariaDB reports it as a lock wait timeout: the runtime asks the server what that rolled back
+				failures["a row that is locked"] = func() error { return f.direct(ctx, tx, f.nowait, locked) }
+			}
+			for what, fail := range failures {
+				if err := fail(); err == nil || errors.Is(err, runtime.ErrTxRollbackOnly) {
+					t.Errorf("nested %v, %s: %v", nested, what, err)
+				}
+			}
+			if err := f.run(ctx, tx, f.insert, at+3); errors.Is(err, runtime.ErrTxRollbackOnly) != f.e.isPG() || errors.Is(err, runtime.ErrTxAborted) != (f.e.isPG() && !nested) {
+				t.Errorf("nested %v, a run behind them: %v", nested, err)
+			}
+			return nil
+		}
+		err := d.InTx(ctx, func(tx *runtime.Tx) error {
+			if !nested {
+				return script(tx)
+			}
+			if err := f.run(ctx, tx, f.insert, at+4); err != nil {
+				return err
+			}
+			if err := tx.InTx(ctx, script); errors.Is(err, runtime.ErrTxRollbackOnly) != f.e.isPG() || errors.Is(err, runtime.ErrTxAborted) {
+				t.Errorf("the nested transaction that went on: %v", err)
+			}
+			return f.run(ctx, tx, f.insert, at+5)
+		})
+		var want []int
+		if !f.e.isPG() {
+			want = []int{at + 1, at + 3}
+		}
+		if nested {
+			want = append(want, at+4, at+5)
+		}
+		if failed := f.e.isPG() && !nested; errors.Is(err, runtime.ErrTxAborted) != failed || !failed && err != nil {
+			t.Errorf("nested %v: InTx: %v", nested, err)
+		}
+		if got := f.ids(t, admin, at, at+9); !slices.Equal(got, want) {
+			t.Errorf("nested %v: rows %v, want %v", nested, got, want)
+		}
+	}
+}
+
+// lost takes the connection away under a transaction, by having the server end it and by canceling a context
+// while a statement runs, and has the callback carry on: at either level the statement that finds the
+// connection gone, with whatever error the driver has for that, aborts the whole transaction.
+func (f nestedFixture) lost(ctx context.Context, t *testing.T, admin *sql.DB, d *runtime.DB, base int) {
+	t.Helper()
+	ask, end := "SELECT CONNECTION_ID()", "KILL %s"
+	switch {
+	case f.e.family == famCockroach:
+		ask, end = "SHOW session_id", "CANCEL SESSION '%s'"
+	case f.e.isPG():
+		ask, end = "SELECT pg_backend_pid()::text", "SELECT pg_terminate_backend(%s)"
+	}
+	for i, nested := range []bool{false, true} {
+		for j, canceled := range []bool{false, true} {
+			at := base + 20*i + 10*j
+			what := fmt.Sprintf("nested %v, canceled %v", nested, canceled)
+			script := func(tx *runtime.Tx) error {
+				var session string
+				if err := tx.SQL().QueryRowContext(ctx, ask).Scan(&session); err != nil {
+					return err
+				}
+				if err := f.direct(ctx, tx, f.insert, at+1); err != nil {
+					return err
+				}
+				var err error
+				if canceled {
+					cctx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+					defer cancel()
+					if err = f.direct(cctx, tx, f.sleep, 30); !errors.Is(err, context.DeadlineExceeded) {
+						t.Errorf("%s: the canceled statement: %v", what, err)
+					}
+					if err = f.direct(ctx, tx, f.touch, at+1); err == nil {
+						t.Errorf("%s: a statement on the closed connection succeeded", what)
+					}
+				} else {
+					mustExec(t, admin, fmt.Sprintf(end, session))
+					eventually(t, "a statement finds the session gone", func() bool { err = f.direct(ctx, tx, f.touch, at+1); return err != nil })
+				}
+				if next := f.direct(ctx, tx, f.insert, at+2); !errors.Is(next, runtime.ErrTxAborted) {
+					t.Errorf("%s: a statement behind %v: %v", what, err, next)
+				}
+				return nil
+			}
+			err := d.InTx(ctx, func(tx *runtime.Tx) error {
+				if !nested {
+					return script(tx)
+				}
+				if err := tx.InTx(ctx, script); !errors.Is(err, runtime.ErrTxAborted) {
+					t.Errorf("%s: the nested transaction: %v", what, err)
+				}
+				if err := f.direct(ctx, tx, f.insert, at+3); !errors.Is(err, runtime.ErrTxAborted) {
+					t.Errorf("%s: the transaction around it: %v", what, err)
+				}
+				return nil
+			})
+			if !errors.Is(err, runtime.ErrTxAborted) || errors.Is(err, runtime.ErrCommitOutcomeUnknown) {
+				t.Errorf("%s: InTx: %v", what, err)
+			}
+			if got := f.ids(t, admin, at, at+9); got != nil {
+				t.Errorf("%s: rows %v of a lost transaction", what, got)
+			}
+		}
+	}
+}
+
+// statementTimeout runs a nested transaction of a PostgreSQL-family engine into statement_timeout while it waits
+// for a row lock. Its savepoint undoes that on PostgreSQL and YugabyteDB, and the transaction goes on (the lock
+// is given up before the COMMIT: YugabyteDB refuses one while the lock wait it timed out is still under way);
+// CockroachDB cannot return to the savepoint, so there the whole transaction is aborted at once.
+func (f nestedFixture) statementTimeout(ctx context.Context, t *testing.T, admin *sql.DB, d *runtime.DB, base int) {
+	t.Helper()
+	locked := base + 9
+	mustExec(t, admin, fmt.Sprintf("INSERT INTO %s (id, n) VALUES (%d, 0)", f.table, locked))
+	holder, err := admin.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback() }()
+	if _, err := holder.ExecContext(ctx, fmt.Sprintf("UPDATE %s SET n = n + 1 WHERE id = %d", f.table, locked)); err != nil {
+		t.Fatal(err)
+	}
+	gone := f.e.family == famCockroach
+	err = d.InTx(ctx, func(tx *runtime.Tx) error {
+		if err := f.run(ctx, tx, f.insert, base+1); err != nil {
+			return err
+		}
+		err := tx.InTx(ctx, func(in *runtime.Tx) error {
+			if _, err := in.SQL().ExecContext(ctx, "SET LOCAL statement_timeout = '300ms'"); err != nil {
+				return err
+			}
+			err := f.direct(ctx, in, f.touch, locked)
+			if next := f.direct(ctx, in, f.insert, base+2); !errors.Is(next, runtime.ErrTxRollbackOnly) || errors.Is(next, runtime.ErrTxAborted) != gone {
+				t.Errorf("a statement behind %v: %v", err, next)
+			}
+			return err
+		})
+		var state interface{ SQLState() string }
+		if !errors.As(err, &state) || state.SQLState() != "57014" || errors.Is(err, runtime.ErrTxAborted) != gone || strings.Contains(err.Error(), "ROLLBACK TO") {
+			t.Errorf("the timed out nested transaction: %v", err)
+		}
+		if err := f.run(ctx, tx, f.insert, base+3); errors.Is(err, runtime.ErrTxAborted) != gone || !gone && err != nil {
+			t.Errorf("the transaction around it: %v", err)
+		}
+		return holder.Rollback()
+	})
+	want := []int{base + 1, base + 3}
+	if gone {
+		want = nil
+	}
+	if errors.Is(err, runtime.ErrTxAborted) != gone || !gone && err != nil {
+		t.Errorf("InTx: %v", err)
+	}
+	if got := f.ids(t, admin, base, base+8); !slices.Equal(got, want) {
+		t.Errorf("rows %v, want %v", got, want)
+	}
+}
+
+// handOut asks for the *sql.Tx while the rows of a statement are read, behind a nested transaction that was
+// kept, and sets a savepoint of the caller's own: nothing may be sent into the rows, and the savepoint survives
+// whatever sqlgen releases afterwards.
+func (f nestedFixture) handOut(ctx context.Context, t *testing.T, admin *sql.DB, d *runtime.DB, base int) {
+	t.Helper()
+	mustExec(t, admin, fmt.Sprintf("INSERT INTO %s (id, n) VALUES (%d, 0), (%d, 0)", f.table, base+1, base+2))
+	for i, depth := range []int{0, 1} {
+		at := base + 10*i + 10
+		script := func(tx *runtime.Tx) error {
+			if err := tx.InTx(ctx, func(in *runtime.Tx) error { return f.run(ctx, in, f.insert, at+1) }); err != nil {
+				return err
+			}
+			in := rt.TargetOf(tx)
+			parts := rt.BeginParts(in.TxCache, true)
+			defer parts.End()
+			rows, ms, err := in.Cache.Query(ctx, in.DB, in.TxCache, true, rt.MakeVariantKey(f.rows.StmtID, 0, 0, 0), f.rows.StmtID, 0, 0, nil, f.e.dialect, f.rows, &rt.RenderInput{}, base+2)
+			if err != nil {
+				return err
+			}
+			read := 0
+			for rows.Next() {
+				tx.SQL()
+				read++
+			}
+			if err := errors.Join(rows.Err(), rows.Close(), ms.Release()); err != nil || read < 2 {
+				return fmt.Errorf("read %d rows: %w", read, err)
+			}
+			parts.End()
+			parts = rt.Parts{}
+			if _, err := tx.SQL().ExecContext(ctx, "SAVEPOINT mine"); err != nil {
+				return err
+			}
+			if err := tx.InTx(ctx, func(in *runtime.Tx) error { return f.run(ctx, in, f.insert, at+2) }); err != nil {
+				return err
+			}
+			if _, err := tx.SQL().ExecContext(ctx, "ROLLBACK TO SAVEPOINT mine"); err != nil {
+				return err
+			}
+			return f.run(ctx, tx, f.insert, at+3)
+		}
+		err := d.InTx(ctx, func(tx *runtime.Tx) error {
+			if depth == 0 {
+				return script(tx)
+			}
+			return tx.InTx(ctx, script)
+		})
+		if got := f.ids(t, admin, at, at+9); err != nil || !slices.Equal(got, []int{at + 1, at + 3}) {
+			t.Errorf("depth %d: InTx: %v, rows %v", depth, err, got)
+		}
+	}
 }
 
 // canceled cancels a statement of a nested transaction while it waits for a row lock: the drivers close the
@@ -341,9 +588,13 @@ func TestRealEngineNestedTransactions(t *testing.T) {
 						t.Errorf("join %v: rows %v, want %v", join, got, want)
 					}
 				}
+				f.handOut(ctx, t, admin, d, base+700)
+				f.goesOn(ctx, t, admin, d, base+800)
+				f.lost(ctx, t, admin, d, base+900)
 				if !wire {
 					if e.isPG() {
 						f.serialization(t, admin, d, base+600)
+						f.statementTimeout(ctx, t, admin, d, base+960)
 					}
 					canceled(t, d, 3, base+500)
 					return

@@ -635,7 +635,8 @@ const (
 )
 
 // damageOf classifies err, a database's error of a statement of engine run on tx. The whole transaction is gone
-// when the server rolled all of it back (so that later statements would run on their own) or lost it, or when
+// when the server rolled all of it back (so that later statements would run on their own), lost it or ends the
+// session, or when
 // rolling back to a savepoint would not do: PostgreSQL and YugabyteDB would let the transaction commit behind a
 // serialization failure, and the same statement would fail again; CockroachDB cannot always return to a
 // savepoint behind a canceled statement (query_canceled: a statement or transaction timeout, CANCEL QUERY).
@@ -651,7 +652,7 @@ func damageOf(tx *sql.Tx, engine Engine, err error) damage {
 	}
 	state := sqlState(err)
 	switch {
-	case isTransactionRollback(err), engine == EngineCockroachDB && state == "57014":
+	case isTransactionRollback(err), endsSession(state), engine == EngineCockroachDB && state == "57014":
 		return transactionAborted
 	case state != "": // PostgreSQL and CockroachDB: every error the server raises aborts the transaction block
 		return levelAborted
@@ -662,6 +663,12 @@ func damageOf(tx *sql.Tx, engine Engine, err error) damage {
 		return statementUndone
 	}
 	return abortedIf(mysqlAborted(tx, mysqlErrorNumber(err))) // a descriptor without an engine
+}
+
+// endsSession reports whether state is that of an error behind which PostgreSQL closes the connection: the
+// backend was terminated or the server is shutting down (class 57P), or a transaction timeout.
+func endsSession(state string) bool {
+	return strings.HasPrefix(state, "57P") || state == "25P03" || state == "25P04"
 }
 
 func abortedIf(gone bool) damage {

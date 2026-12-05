@@ -967,6 +967,8 @@ func failureRules() map[string]failureRule {
 			"serialization failure":         {err: state("40001"), level: true, whole: true},
 			"deadlock":                      {err: state("40P01"), level: true, whole: true},
 			"statement completion unknown":  {err: state("40003"), level: true, whole: true},
+			"backend terminated":            {err: state("57P01"), level: true, whole: true},
+			"idle in transaction timeout":   {err: state("25P03"), level: true, whole: true},
 			"message of a restart":          {err: text("restart transaction: TransactionRetryWithProtoRefreshError"), level: true, whole: true},
 			"message of a deadlock":         {err: text("ERROR: deadlock detected"), level: true, whole: true},
 			"message of a serialization":    {err: text("could not serialize access due to concurrent update"), level: true, whole: true},

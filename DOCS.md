@@ -847,10 +847,10 @@ err := d.InTx(ctx, func(tx *runtime.Tx) error {
 | Engine | Failures that end the whole transaction from inside a nested one |
 | :--- | :--- |
 | PostgreSQL, CockroachDB, YugabyteDB | the SQLSTATE class `40` (serialization failures `40001`, CockroachDB's retry errors among them; deadlocks `40P01`): PostgreSQL and YugabyteDB would let the transaction commit behind a rolled back savepoint, and the same conflict would come up again |
-| CockroachDB | `57014`, a canceled query (`statement_timeout`, `transaction_timeout`, `CANCEL QUERY`): a rollback to the savepoint is refused, or leaves the transaction aborted. PostgreSQL's `57014` is undone by the savepoint |
+| CockroachDB | `57014`, a canceled query (`statement_timeout`, `transaction_timeout`, `CANCEL QUERY`): a rollback to the savepoint is refused, or leaves the transaction aborted. PostgreSQL's and YugabyteDB's `57014` is undone by the savepoint (YugabyteDB may refuse a `COMMIT` sent while the lock wait it timed out is still under way, within a few seconds: `ErrCommitOutcomeUnknown`) |
 | MySQL, MariaDB, TiDB | the errors of the table below, after which the server has rolled everything back, savepoints included: nothing more is sent, since it would run in autocommit |
 | SQLite | whatever left the connection outside a transaction (`RAISE(ROLLBACK)`, `INSERT OR ROLLBACK`) |
-| all | a lost connection, a `SAVEPOINT`, `RELEASE` or `ROLLBACK TO SAVEPOINT` that fails or whose driver panics, and a statement, the reading of rows or a nested transaction of the callback's still under way when it returns |
+| all | a lost connection (an error that ends the session included: `57P01` and its class, `25P03`, `25P04`), a `SAVEPOINT`, `RELEASE` or `ROLLBACK TO SAVEPOINT` that fails or whose driver panics, and a statement, the reading of rows or a nested transaction of the callback's still under way when it returns |
 
 Rules:
 
