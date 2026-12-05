@@ -73,8 +73,10 @@ type PreamblePipeliner interface {
 // that already matches rt.ErrCommitOutcomeUnknown. A statement's error, and a failure before anything was sent,
 // must not be wrapped; neither must a failure after the server confirmed the COMMIT (a result that cannot be
 // read, a connection lost behind the confirmation), which wraps rt.ErrCommittedResultUnreadable. Only an error
-// of a batch of which nothing was sent may match driver.ErrBadConn without being wrapped in either. The same
-// holds for a Pipeliner that begins and commits a transaction of its own because the connection was in none.
+// of a batch of which nothing was sent may match driver.ErrBadConn without being wrapped in either. Any other
+// lost connection left unwrapped says that no COMMIT can have reached the server, and WithTxRetry runs the
+// transaction again. The same holds for a Pipeliner that begins and commits a transaction of its own because the
+// connection was in none.
 type TxPipeliner interface {
 	ExecTxPipeline(ctx context.Context, txOpts *sql.TxOptions, ops []rt.PipelineOp) error
 }

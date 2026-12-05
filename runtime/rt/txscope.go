@@ -651,10 +651,15 @@ func damageOf(tx *sql.Tx, engine Engine, err error) damage {
 		return abortedIf(mysqlAborted(tx, mysqlErrorNumber(err)))
 	}
 	named := engine == EnginePostgres || engine == EngineCockroachDB // else a descriptor without an engine
-	state := sqlState(err)
+	state, number := sqlState(err), 0
+	if !named {
+		number = mysqlErrorNumber(err)
+	}
 	switch {
+	case number != 0 && state == "": // a MySQL driver's error: the number says it all, the message quotes data
+		return abortedIf(mysqlAborted(tx, number))
 	case isTransactionRollback(err), endsSession(state), engine == EngineCockroachDB && state == "57014",
-		!named && mysqlAborted(tx, mysqlErrorNumber(err)):
+		mysqlAborted(tx, number):
 		return transactionAborted
 	case state != "": // PostgreSQL and CockroachDB: every error the server raises aborts the transaction block
 		return levelAborted

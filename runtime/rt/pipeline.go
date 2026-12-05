@@ -5,9 +5,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
-	"io"
 	"math/rand/v2"
-	"net"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -2521,33 +2519,17 @@ func neverRetried(err error) bool {
 }
 
 // IsRetryableTxError classifies err, which a database call returned: whether it is a transient deadlock, lock
-// timeout, serialization failure or (before the commit) lost connection. Transport drops during Commit are
-// never retried. It reads message texts and treats every net.Error as the database connection's, so it must
+// timeout, serialization failure or (before the commit) lost connection (go-sql-driver's ErrInvalidConn and pgx's
+// ErrConnClosed included). Transport drops during Commit are never retried. It reads message texts and treats every net.Error as the database connection's, so it must
 // not be given an application's error; InTx and PipelineTx apply it only to what their own calls returned.
 func IsRetryableTxError(err error, duringCommit bool) bool {
 	if err == nil || neverRetried(err) {
 		return false
 	}
-	if duringCommit {
-		if errors.Is(err, driver.ErrBadConn) ||
-			errors.Is(err, io.EOF) ||
-			errors.Is(err, io.ErrUnexpectedEOF) {
-			return false
-		}
-		var netErr net.Error
-		if errors.As(err, &netErr) {
-			return false
-		}
-	} else {
-		if errors.Is(err, driver.ErrBadConn) ||
-			errors.Is(err, io.EOF) ||
-			errors.Is(err, io.ErrUnexpectedEOF) {
-			return true
-		}
-		var netErr net.Error
-		if errors.As(err, &netErr) {
-			return true
-		}
+	// Ahead of the COMMIT a lost connection takes the transaction with it and nothing of it is kept; a COMMIT may
+	// have been processed before the connection broke.
+	if isConnectionError(err) {
+		return !duringCommit
 	}
 
 	// Structured codes first (errors.As walks wrapped errors, e.g. fmt.Errorf("...: %w", err)).

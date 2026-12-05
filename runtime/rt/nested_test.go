@@ -203,12 +203,13 @@ type logEnv struct {
 	t   testing.TB
 	drv *logDriver
 	db  DB
+	ctx context.Context // of the transactions, nested ones included, and their pipeline runs
 }
 
 func newLogEnv(t testing.TB, drv *logDriver) *logEnv {
 	t.Helper()
 	sqlDB := sql.OpenDB(WrapConnector(drv))
-	e := &logEnv{t: t, drv: drv, db: OpenDB(sqlDB, []CacheOption{WithPrepared(false)})}
+	e := &logEnv{t: t, drv: drv, db: OpenDB(sqlDB, []CacheOption{WithPrepared(false)}), ctx: context.Background()}
 	t.Cleanup(func() {
 		_ = DBClose(&e.db)
 		_ = sqlDB.Close()
@@ -217,11 +218,11 @@ func newLogEnv(t testing.TB, drv *logDriver) *logEnv {
 }
 
 func (e *logEnv) inTx(fn func(tx *Tx) error, opts ...TxOption) error {
-	return DBInTx(context.Background(), &e.db, opts, func(tx Tx) error { return fn(&tx) })
+	return DBInTx(e.ctx, &e.db, opts, func(tx Tx) error { return fn(&tx) })
 }
 
 func (e *logEnv) nested(tx *Tx, fn func(tx *Tx) error) error {
-	return TxInTx(context.Background(), tx, func(inner Tx) error { return fn(&inner) })
+	return TxInTx(e.ctx, tx, func(inner Tx) error { return fn(&inner) })
 }
 
 // stmt runs a statement of engine in tx.
@@ -240,7 +241,7 @@ func (e *logEnv) write(tx *Tx, err error) error {
 }
 
 func (e *logEnv) run(tx *Tx) error {
-	return TxRun(context.Background(), tx, func(p *Pipeline) { twoOps(p) })
+	return TxRun(e.ctx, tx, func(p *Pipeline) { twoOps(p) })
 }
 
 func (e *logEnv) wantLog(want ...string) {
@@ -409,6 +410,32 @@ func TestNestedTransactionStatements(t *testing.T) {
 			must(t, e.write(tx, nil))
 			e.raw(tx, back)
 		}, []string{sp1, "stmt", mine, "SAVEPOINT sqlgen_sp1_2", "stmt", "RELEASE SAVEPOINT sqlgen_sp1_2", back}},
+		// A *sql.Tx taken once and kept: what runs on it in a nested transaction that has sent nothing yet is part of
+		// the level around it, what runs behind its savepoint is part of it, and every savepoint that ends from the
+		// hand-out on is released as it ends, so that one of the holder's own survives.
+		"a *sql.Tx kept across nested transactions": {func(t *testing.T, e *logEnv, tx *Tx) {
+			kept := TxSQL(tx)
+			raw := func(statement string) {
+				_, err := kept.Exec(statement)
+				must(t, err)
+			}
+			if err := e.nested(tx, func(in *Tx) error {
+				raw("ahead")
+				must(t, e.stmt(in, EnginePostgres))
+				raw("inside")
+				return errApp
+			}); err != errApp {
+				t.Errorf("err = %v", err)
+			}
+			must(t, e.write(tx, nil))
+			raw(mine)
+			must(t, e.nested(tx, func(mid *Tx) error { return e.write(mid, nil) }))
+			raw(back)
+			if err := e.nested(tx, func(*Tx) error { raw("alone"); return errApp }); err != errApp {
+				t.Errorf("err = %v", err)
+			}
+		}, []string{"ahead", sp1, "stmt", "inside", rb1, rel1, "SAVEPOINT sqlgen_sp1_2", "stmt", "RELEASE SAVEPOINT sqlgen_sp1_2", mine,
+			"SAVEPOINT sqlgen_sp1_3", "SAVEPOINT sqlgen_sp2_4", "stmt", "RELEASE SAVEPOINT sqlgen_sp2_4", "RELEASE SAVEPOINT sqlgen_sp1_3", back, "alone"}},
 		"a view of a registered transaction hands it out too": {func(t *testing.T, e *logEnv, tx *Tx) {
 			must(t, e.write(tx, nil))
 			tx.tc.publish() // as the generated InTx does
@@ -989,6 +1016,12 @@ func failureRules() map[string]failureRule {
 		add(engine, "lock wait timeout", failureRule{err: numberedError(1205), timeout: "0"})
 		add(engine, "lock wait timeout that rolls back", failureRule{err: numberedError(1205), timeout: "1", level: true, whole: true})
 		add(engine, "lock wait timeout, setting unknown", failureRule{err: numberedError(1205), level: true, whole: true})
+		// the data a server error quotes says nothing about the transaction: the number does
+		for _, data := range []string{"please restart transaction", "deadlock detected", "SQLSTATE 40001", "could not serialize access"} {
+			msg := "Error 1062 (23000): Duplicate entry '" + data + "' for key 't.PRIMARY'"
+			add(engine, "duplicate key quoting "+data, failureRule{err: text(msg)})
+			add(engine, "numbered duplicate key quoting "+data, failureRule{err: quotingError{1062, msg}})
+		}
 	}
 	for _, engine := range []Engine{EnginePostgres, EngineCockroachDB, EngineMySQL, EngineMariaDB, EngineSQLite, 0} {
 		// go-sql-driver's and pgx's errors for a connection that is gone carry nothing but their text
@@ -1010,6 +1043,56 @@ func failureRules() map[string]failureRule {
 	add(EngineSQLite, "canceled", failureRule{err: context.Canceled, begin: inTx})
 	add(EngineSQLite, "canceled, rolling back", failureRule{err: context.Canceled, level: true, whole: true})
 	return rules
+}
+
+// quotingError is a MySQL driver's error: a number, and a text that quotes the row.
+type quotingError struct {
+	number uint16
+	text   string
+}
+
+func (e quotingError) Error() string  { return e.text }
+func (e quotingError) Number() uint16 { return e.number }
+
+// A connection lost ahead of the COMMIT loses the transaction, and nothing of it is kept: a retry policy runs it
+// again, whether a statement of the transaction itself or of a nested one found out.
+func TestConnectionLostAheadOfTheCommitIsRetried(t *testing.T) {
+	t.Parallel()
+	for name, lost := range map[string]error{
+		"driver.ErrBadConn":            driver.ErrBadConn,
+		"io.ErrUnexpectedEOF":          io.ErrUnexpectedEOF,
+		"a net.Error":                  &mockNetError{msg: "reset"},
+		"go-sql-driver's invalid conn": errors.New("invalid connection"),
+		"pgx's conn closed":            fmt.Errorf("receive message failed: %w", errors.New("conn closed")),
+	} {
+		for _, nested := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, nested %v", name, nested), func(t *testing.T) {
+				t.Parallel()
+				drv := &logDriver{}
+				e := newLogEnv(t, drv)
+				drv.failOn("stmt", lost)
+				attempts := 0
+				err := e.inTx(func(tx *Tx) error {
+					if attempts++; attempts > 1 {
+						drv.failOn("none", nil)
+					}
+					if nested {
+						return e.nested(tx, func(in *Tx) error { return e.stmt(in, EngineMySQL) })
+					}
+					return e.stmt(tx, EngineMySQL)
+				}, scopeTestRetry...)
+				commits := 0
+				for _, sent := range drv.entries() {
+					if sent == "COMMIT" {
+						commits++
+					}
+				}
+				if err != nil || attempts != 2 || commits != 1 {
+					t.Errorf("InTx %v after %d attempts, %d COMMITs: want a second attempt that commits", err, attempts, commits)
+				}
+			})
+		}
+	}
 }
 
 // One rule for every level: what a failed statement leaves of the transaction it ran in, per engine, is what it
@@ -1108,7 +1191,7 @@ func TestDriverPanicOnASavepointStatement(t *testing.T) {
 				return fail(entry)
 			}
 			e.drv.mu.Unlock()
-			_ = RunPipelineTx(context.Background(), tx.db, tx.cache, tx.tc, false, EnginePostgres, nil, nil, func(p *Pipeline) error { twoOps(p); return nil })
+			_ = RunPipelineTx(e.ctx, tx.db, tx.cache, tx.tc, false, EnginePostgres, nil, nil, func(p *Pipeline) error { twoOps(p); return nil })
 		}},
 		"RELEASE":                        {on: "RELEASE", script: func(e *logEnv, tx *Tx) { TxSQL(tx); _ = e.write(tx, nil) }},
 		"SAVEPOINT ahead of a statement": {on: "SAVEPOINT", script: func(e *logEnv, tx *Tx) { _ = e.write(tx, nil) }},
@@ -1136,9 +1219,11 @@ func TestDriverPanicOnASavepointStatement(t *testing.T) {
 					}
 					return nil
 				}
-				// bounds the test should something stay held: the transaction would wait for it
+				// should something stay held, whatever ends the level around it waits: the context of every
+				// transaction, nested ones included, bounds that, and its end fails the test
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 				defer cancel()
+				e.ctx = ctx
 				script := func(tx *Tx) {
 					func() {
 						defer func() {
@@ -1148,6 +1233,9 @@ func TestDriverPanicOnASavepointStatement(t *testing.T) {
 						}()
 						c.script(e, tx)
 					}()
+					if tx.tc.scope.busy() || tx.tc.scope.innermost() != tx.tc.scope {
+						t.Errorf("held behind the panic: work %v, a nested level %v", tx.tc.scope.busy(), tx.tc.scope.innermost() != tx.tc.scope)
+					}
 					sent := len(drv.entries())
 					if err := e.stmt(tx, EnginePostgres); !errors.Is(err, ErrTxAborted) {
 						t.Errorf("a statement behind the panic: %v", err)
@@ -1160,13 +1248,16 @@ func TestDriverPanicOnASavepointStatement(t *testing.T) {
 					}
 				}
 				if join {
-					sqlTx, err := e.db.db.Begin()
+					sqlTx, err := e.db.db.BeginTx(ctx, nil)
 					must(t, err)
 					tx := JoinTx(&e.db, sqlTx)
 					script(&tx)
+					if err := ctx.Err(); err != nil { // which has rolled sqlTx back
+						t.Fatalf("a nested transaction waited for what the panic left held: %v", err)
+					}
 					must(t, TxClose(&tx), sqlTx.Rollback())
-				} else if err := DBInTx(ctx, &e.db, nil, func(tx Tx) error { script(&tx); return nil }); !errors.Is(err, ErrTxAborted) || errors.Is(err, context.DeadlineExceeded) {
-					t.Errorf("InTx: %v", err)
+				} else if err := e.inTx(func(tx *Tx) error { script(tx); return nil }); !errors.Is(err, ErrTxAborted) || ctx.Err() != nil {
+					t.Errorf("InTx: %v, its context: %v", err, ctx.Err())
 				}
 				if sent := drv.entries(); sent[len(sent)-1] != "ROLLBACK" {
 					t.Errorf("sent %v", sent)
@@ -1290,7 +1381,9 @@ func TestNestedWorkLeftRunningAbortsTheTransaction(t *testing.T) {
 						return serr
 					})
 				}()
-				<-opened
+				if err := heldOrDone(opened, ended); err != nil {
+					t.Error(err)
+				}
 				return nil
 			})
 			return err, func() {
@@ -1306,6 +1399,7 @@ func TestNestedWorkLeftRunningAbortsTheTransaction(t *testing.T) {
 				t.Parallel()
 				e := newLogEnv(t, &logDriver{rows: int64(1)})
 				script := func(tx *Tx) {
+					before := len(e.drv.entries())
 					err, cleanup := left(t, e, tx)
 					sent := len(e.drv.entries())
 					if !errors.Is(err, ErrTxAborted) || !errors.Is(err, ErrTxRollbackOnly) {
@@ -1317,6 +1411,13 @@ func TestNestedWorkLeftRunningAbortsTheTransaction(t *testing.T) {
 					cleanup()
 					if got := e.drv.entries()[sent:]; len(got) != 0 {
 						t.Errorf("sent behind it: %v", got)
+					}
+					// nor while it ended: the nested transaction cannot be settled, and the connection may be busy
+					for _, entry := range e.drv.entries()[before:] {
+						if strings.HasPrefix(entry, "ROLLBACK") || strings.HasPrefix(entry, "RELEASE") || strings.HasPrefix(entry, "busy") {
+							t.Errorf("sent into the work left running: %v", e.drv.entries()[before:])
+							break
+						}
 					}
 				}
 				if join {

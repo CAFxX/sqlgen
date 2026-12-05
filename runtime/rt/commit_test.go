@@ -24,18 +24,19 @@ type numberError uint16
 func (e numberError) Error() string  { return fmt.Sprintf("server error %d", uint16(e)) }
 func (e numberError) Number() uint16 { return uint16(e) }
 
-// commitAnswer is one way a COMMIT can fail: whether it proves that nothing was committed, and whether the
-// proof is of a transient failure, which a retry policy runs again.
+// commitAnswer is one way a COMMIT can fail: whether it proves that nothing was committed, whether the proof is
+// of a transient failure, which a retry policy runs again, and whether it is a lost connection, which one runs
+// again when it comes ahead of the COMMIT.
 type commitAnswer struct {
-	err              error
-	refused, retried bool
+	err                    error
+	refused, retried, lost bool
 }
 
 func commitAnswers() []commitAnswer {
 	var out []commitAnswer
 	add := func(refused, retried bool, errs ...error) {
 		for _, e := range errs {
-			out = append(out, commitAnswer{e, refused, retried})
+			out = append(out, commitAnswer{err: e, refused: refused, retried: retried})
 		}
 	}
 	state := func(codes ...string) (errs []error) {
@@ -56,11 +57,17 @@ func commitAnswers() []commitAnswer {
 		}
 		return errs
 	}
+	lost := func(refused bool, errs ...error) {
+		for _, e := range errs {
+			out = append(out, commitAnswer{err: e, refused: refused, lost: true})
+		}
+	}
 	// unknown: the connection and the context, which also hide whatever code comes with them
-	add(false, false, io.EOF, io.ErrUnexpectedEOF, driver.ErrBadConn, &mockNetError{msg: "i/o timeout"},
-		&net.OpError{Op: "read", Err: errors.New("connection reset by peer")}, context.Canceled, context.DeadlineExceeded,
+	lost(false, io.EOF, io.ErrUnexpectedEOF, driver.ErrBadConn, &mockNetError{msg: "i/o timeout"},
+		&net.OpError{Op: "read", Err: errors.New("connection reset by peer")},
 		errors.Join(&mockError{msg: "serialize", sqlState: "40001"}, io.ErrUnexpectedEOF), unsentError{false},
-		errors.New("something the driver made up"))
+		errors.New("invalid connection")) // go-sql-driver's ErrInvalidConn
+	add(false, false, context.Canceled, context.DeadlineExceeded, errors.New("something the driver made up"))
 	// unknown: server codes that prove nothing, even with a text that sounds transient
 	add(false, false, state("40003", "XXA00", "XX000", "08006", "08007", "57P01", "57P02", "57014", "58030", "53100", "ZZ999", "40")...)
 	add(false, false, &mockError{msg: "result is ambiguous: restart transaction", sqlState: "40003"})
@@ -81,7 +88,8 @@ func commitAnswers() []commitAnswer {
 	add(true, false, state("23505", "23503", "23000", "22003", "40000", "40002", "25P02", "25006", "0A000", "P0001", "42501", "21000", "27000", "09000", "2F000", "38000", "39000", "44000", "54000")...)
 	add(true, false, number(1062, 1451, 1452, 3819, 4025, 1206, 1614, 1290, 1792, 3101, 8004, 8028)...)
 	add(true, false, text("commit unexpectedly resulted in rollback", "pq: Could not complete operation in a failed transaction")...)
-	add(true, false, sql.ErrTxDone, unsentError{true})
+	add(true, false, sql.ErrTxDone)
+	lost(true, unsentError{true}) // pgx: the connection was found closed, nothing sent
 	return out
 }
 
@@ -114,6 +122,21 @@ type commitDB struct {
 func newSequentialCommitDB(t *testing.T) commitDB {
 	cfg := &mockDriverConfig{}
 	db, cache := newWireTxDB(t, cfg)
+	return sequentialCommitDB(cfg, db, cache)
+}
+
+// With WithWire(WireOff) a connection that runs whole transactions is not asked to: database/sql commits.
+func newWireOffCommitDB(t *testing.T) commitDB {
+	cfg := &mockDriverConfig{enableWireTx: true, wireTxHandler: func(context.Context, *sql.TxOptions, []PipelineOp) error {
+		return errors.New("a batch was sent with WithWire(WireOff)")
+	}}
+	cache := NewStmtCache(WithWire(WireOff))
+	t.Cleanup(func() { _ = cache.Close() })
+	return sequentialCommitDB(cfg, newMockDB(t, cfg), cache)
+}
+
+// sequentialCommitDB fails the statements or the COMMIT that database/sql sends on db, as cfg tells its driver.
+func sequentialCommitDB(cfg *mockDriverConfig, db *sql.DB, cache *StmtCache) commitDB {
 	return commitDB{db, cache, func(fault error, before bool) {
 		cfg.mu.Lock()
 		defer cfg.mu.Unlock()
@@ -165,6 +188,7 @@ func commitPaths() []commitPath {
 		}
 		add(lane.name+" PipelineTx, sequential", true, newSequentialCommitDB, pipelineTx)
 		add(lane.name+" PipelineTx, one round trip", true, newWireCommitDB, pipelineTx)
+		add(lane.name+" PipelineTx, WireOff", true, newWireOffCommitDB, pipelineTx)
 	}
 	for name, open := range map[string]func(*testing.T) commitDB{"sequential": newSequentialCommitDB, "one round trip": newWireCommitDB} {
 		add("DB.Pipeline, "+name, false, open, func(d commitDB, _ []TxOption, attempt func()) error {
@@ -202,7 +226,7 @@ func commitPaths() []commitPath {
 
 // For every answer and every way to commit: the caller is told that the outcome is unknown exactly when the
 // COMMIT was sent and nothing proves it did not happen; such a transaction runs once, whatever the retry
-// policy; the driver's error stays reachable.
+// policy; the driver's error stays reachable. A connection lost ahead of the COMMIT runs it again.
 func TestCommitOutcome(t *testing.T) {
 	t.Parallel()
 	const retries = 2
@@ -233,9 +257,10 @@ func TestCommitOutcome(t *testing.T) {
 							t.Errorf("%s: unknown, yet %d attempts or retryable", what, attempts)
 						}
 					}
-					if !before {
+					// ahead of the COMMIT only the lost connections are pinned: nothing of the COMMIT was sent
+					if !before || a.lost {
 						want := 1
-						if path.retries && a.retried {
+						if path.retries && (!before && a.retried || before && a.lost) {
 							want = 1 + retries
 						}
 						if attempts != want {

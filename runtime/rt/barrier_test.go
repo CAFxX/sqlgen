@@ -14,6 +14,7 @@ import (
 	"io"
 	"math/rand/v2"
 	stdruntime "runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -279,9 +280,9 @@ func TestTransactionEndAndWorkThatHasNotSentYet(t *testing.T) {
 	type held struct {
 		name string
 		run  func(lane scopeLane, cache *StmtCache, db *sql.DB, tc *TxStmtCache, hold func()) error
-		// the statements that reach the server when the transaction waits for the work, which then completes and
-		// is committed; 0: it is not waited for
-		sent int64
+		// the transaction waits for the work, which then completes and is committed
+		waited bool
+		sent   []string // what reaches the server between BEGIN and the end of the transaction
 	}
 	nestedInTx := func(swallow bool) func(scopeLane, *StmtCache, *sql.DB, *TxStmtCache, func()) error {
 		return func(_ scopeLane, cache *StmtCache, db *sql.DB, tc *TxStmtCache, hold func()) error {
@@ -298,18 +299,18 @@ func TestTransactionEndAndWorkThatHasNotSentYet(t *testing.T) {
 		}
 	}
 	cases := []held{
-		{"a nested InTx that returns the refusal", nestedInTx(false), 0},
-		{"a nested InTx that swallows the refusal", nestedInTx(true), 0},
+		{"a nested InTx that returns the refusal", nestedInTx(false), false, []string{sp1, "stmt"}},
+		{"a nested InTx that swallows the refusal", nestedInTx(true), false, []string{sp1, "stmt"}},
 		{"a nested PipelineTx", func(_ scopeLane, cache *StmtCache, db *sql.DB, tc *TxStmtCache, hold func()) error {
 			return RunPipelineTx(context.Background(), db, cache, tc, false, EnginePostgres, nil, nil, func(p *Pipeline) error {
 				hold()
 				twoOps(p)
 				return nil
 			})
-		}, 3}, // its savepoint and two statements
+		}, true, []string{sp1, "stmt", "stmt"}},
 		{"a run", func(lane scopeLane, cache *StmtCache, db *sql.DB, tc *TxStmtCache, hold func()) error {
 			return lane.run(db, cache, tc, EnginePostgres, func(p *Pipeline) { hold(); twoOps(p) })
-		}, 2},
+		}, true, []string{"stmt", "stmt"}},
 	}
 	for _, lane := range scopeLanes {
 		for _, c := range cases {
@@ -319,7 +320,9 @@ func TestTransactionEndAndWorkThatHasNotSentYet(t *testing.T) {
 			}
 			t.Run(lane.name+", "+c.name, func(t *testing.T) {
 				t.Parallel()
-				drv, db := newStepDB(t, 0, nil)
+				drv := &logDriver{}
+				db := sql.OpenDB(drv)
+				t.Cleanup(func() { _ = db.Close() })
 				cache := NewStmtCache(WithPrepared(false))
 				t.Cleanup(func() { _ = cache.Close() })
 				holding, release, ended := make(chan struct{}), make(chan struct{}), make(chan struct{})
@@ -335,7 +338,7 @@ func TestTransactionEndAndWorkThatHasNotSentYet(t *testing.T) {
 							return err
 						}
 						go func() {
-							if c.sent > 0 {
+							if c.waited {
 								awaitClosing(t, tc.scope, ended)
 							} else {
 								<-ended
@@ -347,14 +350,17 @@ func TestTransactionEndAndWorkThatHasNotSentYet(t *testing.T) {
 				}()
 				<-ended
 				workErr := <-work
-				if c.sent > 0 {
-					if err != nil || workErr != nil || drv.commits.Load() != 1 || drv.stmts.Load() != c.sent {
-						t.Fatalf("InTx %v, the work %v, %d commits, %d statements", err, workErr, drv.commits.Load(), drv.stmts.Load())
+				end := "COMMIT"
+				if !c.waited {
+					end = "ROLLBACK"
+					if !errors.Is(err, ErrTxRollbackOnly) || !errors.Is(err, sql.ErrTxDone) || !errors.Is(workErr, sql.ErrTxDone) {
+						t.Errorf("InTx %v, the work %v", err, workErr)
 					}
-					return
+				} else if err != nil || workErr != nil {
+					t.Errorf("InTx %v, the work %v", err, workErr)
 				}
-				if !errors.Is(err, ErrTxRollbackOnly) || !errors.Is(err, sql.ErrTxDone) || !errors.Is(workErr, sql.ErrTxDone) || drv.commits.Load() != 0 || drv.rollbacks.Load() != 1 {
-					t.Fatalf("InTx %v, the work %v, %d commits, %d rollbacks", err, workErr, drv.commits.Load(), drv.rollbacks.Load())
+				if got, want := drv.entries(), append(append([]string{"BEGIN"}, c.sent...), end); !slices.Equal(got, want) {
+					t.Errorf("sent %v, want %v", got, want)
 				}
 			})
 		}
