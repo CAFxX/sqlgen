@@ -34,7 +34,8 @@ func grpOf(t *testing.T, db *sql.DB, id int64) int64 {
 }
 
 // Operations of two packages in one PipelineTx: queue order, a value forwarded from b to a, an If chain
-// whose arms queue b's operations, and one transaction (an Abort in b's arm rolls back a's writes).
+// whose arms queue b's operations, and one transaction (an Abort in b's arm, or a statement of one package
+// that the database refuses, rolls back the other's writes). SQLite takes the sequential path.
 func TestOperationsOfTwoPackagesInOnePipelineTx(t *testing.T) {
 	t.Parallel()
 	db := openDB(t)
@@ -77,6 +78,25 @@ func TestOperationsOfTwoPackagesInOnePipelineTx(t *testing.T) {
 	}
 	if n1, n2 := nameOf(t, db, 1), nameOf(t, db, 2); n1 != "x" || n2 != "y-belif" {
 		t.Fatalf("an aborted transaction committed: %q %q", n1, n2)
+	}
+
+	if _, err := db.Exec("CREATE UNIQUE INDEX items_name ON items(name)"); err != nil {
+		t.Fatal(err)
+	}
+	err = qa.PipelineTx(ctx, nil, func(p *a.Pipeline) error {
+		p.Touch("rolled-back", 1).AssertRows(1)
+		b.WrapPipeline(p.Runtime()).Touch("rolled-back", 2).AssertRows(1)
+		p.AddItem(1, "first") // item 3 has the name: a duplicate key
+		return nil
+	})
+	if err == nil || errors.Is(err, runtime.ErrAssertionFailed) {
+		t.Fatalf("err = %v, want the database's duplicate key error", err)
+	}
+	if n1, n2 := nameOf(t, db, 1), nameOf(t, db, 2); n1 != "x" || n2 != "y-belif" {
+		t.Fatalf("a transaction with a refused statement committed: %q %q", n1, n2)
+	}
+	if st := qa.CacheStats(); st.SequentialPipelines != 3 || st.WirePipelines != 0 {
+		t.Errorf("pipelines: %d sequential and %d wire, want 3 and 0", st.SequentialPipelines, st.WirePipelines)
 	}
 }
 
