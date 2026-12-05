@@ -1236,7 +1236,7 @@ err := q.PipelineTx(ctx, nil, func(p *Pipeline) error {
         p.DebitAccount(orgID, senderID, transferAmount).AssertRows(1)
         p.CreditAccount(orgID, receiverID, transferAmount).AssertRows(1)
     }).Else(func(p *Pipeline) {
-        // Insufficient funds: record the refusal with the claim and commit, which spends the key.
+        // Not debitable (funds, currency or status): record the refusal with the claim and commit.
         p.RefuseTransfer(orgID, idempotencyKey).AssertRows(1)
     })
     return nil
