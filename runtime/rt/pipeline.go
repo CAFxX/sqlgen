@@ -1564,7 +1564,7 @@ func (p *Pipeline) prepareNoOps() (done bool, err error) {
 			}
 			op.Decorators.AssertRows = -1
 		}
-		if op.NoOp && !op.plainNoOp() {
+		if op.NoOp && !op.plainNoOp() && p.tries == nil { // no driver is handed a pipeline with a Try block anyway
 			p.noWire = true
 			p.noteNoWireDetail(FallbackStatement, "an operation with nothing to send that a later assertion or condition depends on")
 		}
@@ -2551,7 +2551,7 @@ func (p *Pipeline) flushStandalone() error {
 		return err
 	}
 	tc := newPrivateTxStmtCache(tx)
-	defer func() { _ = tc.Close() }()
+	defer endPrivateTx(tx, tc)
 	p.txCache = tc
 	if err := p.flushInTx(); err != nil {
 		_ = tx.Rollback()
@@ -2575,13 +2575,7 @@ func (p *Pipeline) flushOwnTx() error {
 		return p.dbFailed(err)
 	}
 	tc := newPrivateTxStmtCache(tx)
-	defer func() {
-		_ = tc.Close()
-		if r := recover(); r != nil {
-			_ = tx.Rollback()
-			panic(r)
-		}
-	}()
+	defer endPrivateTx(tx, tc)
 	p.txCache = tc
 	if err := p.flushInTx(); err != nil {
 		_ = tx.Rollback()
@@ -2595,6 +2589,16 @@ func (p *Pipeline) flushOwnTx() error {
 		return p.commitFailed(err)
 	}
 	return nil
+}
+
+// endPrivateTx, deferred by the run that began tx for itself, closes the cache of tx and, when the run panicked,
+// rolls tx back before the panic goes on.
+func endPrivateTx(tx *sql.Tx, tc *TxStmtCache) {
+	_ = tc.Close()
+	if r := recover(); r != nil {
+		_ = tx.Rollback()
+		panic(r)
+	}
 }
 
 // TxRetryPolicy configures automatic exponential-backoff retries on transient transaction conflicts.

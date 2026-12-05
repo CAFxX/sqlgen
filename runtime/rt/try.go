@@ -417,7 +417,19 @@ func (p *Pipeline) runBody(ctx context.Context, x opRun, b *tryBlock) opFailure 
 	around := p.txCache
 	var f opFailure
 	var caught *caughtVerdict
+	entered := false
+	// lose dooms for err, a failure no block catches met with the body under way, the transaction around it, one the
+	// caller began included. The runtime's own transaction around one pipeline is rolled back at once, so nothing
+	// more is sent in it.
+	lose := func(err error) {
+		if root := around.scope.root(); root.private {
+			root.fail(err, true)
+		} else {
+			around.scope.fail(err, false)
+		}
+	}
 	err := around.nest(ctx, nestBlock, func(tc *TxStmtCache) error {
+		entered = true
 		p.txCache = tc
 		defer func() { p.txCache = around }()
 		f = run()
@@ -428,19 +440,16 @@ func (p *Pipeline) runBody(ctx context.Context, x opRun, b *tryBlock) opFailure 
 			caught = &caughtVerdict{f.err}
 			return caught
 		}
-		// Not a failure a block catches: the transaction is lost, one the caller began included. The runtime's
-		// own transaction around one pipeline is rolled back at once, so nothing more is sent in it.
-		if root := around.scope.root(); root.private {
-			root.fail(f.err, true)
-		} else {
-			around.scope.fail(f.err, false)
-		}
+		lose(f.err)
 		return f.err
 	})
 	switch {
 	case f.err == nil && err == nil:
 		return f
-	case f.err == nil: // the savepoint could not be set, or the block's work not be kept
+	case f.err == nil: // the block could not start, or the work of its body was not kept
+		if entered {
+			lose(err)
+		}
 		return opFailure{err: p.dbFailed(err)}
 	case !f.verdict:
 		return f

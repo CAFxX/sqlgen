@@ -254,9 +254,19 @@ type model struct {
 
 type failure struct {
 	at      *node // the step that failed
-	verdict bool  // what a block catches
+	verdict error // what a block catches, as matches looks for it; nil: the database refused the step
 	inBlock bool  // it went through the body of a block
 }
+
+// unresolved and unmet are the verdicts sqlgen reaches on the step they label: a forwarded value its producer did
+// not yield, and a failed assertion.
+type (
+	unresolved string
+	unmet      string
+)
+
+func (l unresolved) Error() string { return "the argument of step " + string(l) + " is unresolved" }
+func (l unmet) Error() string      { return "the assertion of step " + string(l) + " failed" }
 
 func (m *model) holds(c *cond) bool {
 	switch c.kind {
@@ -283,7 +293,7 @@ func (m *model) run(steps []*node) *failure {
 			if n.kind == nodeForward {
 				src := m.ops[n.source.id]
 				if !src.found {
-					return &failure{at: n, verdict: true}
+					return &failure{at: n, verdict: unresolved(strconv.Itoa(n.id))}
 				}
 				val = src.val
 			}
@@ -301,7 +311,7 @@ func (m *model) run(steps []*node) *failure {
 			}
 			m.ops[n.id] = r
 		case nodeAbort:
-			return &failure{at: n, verdict: true}
+			return &failure{at: n, verdict: n.abort}
 		case nodeIf:
 			arm, steps := -1, []*node(nil)
 			if m.holds(n.cond) {
@@ -319,42 +329,35 @@ func (m *model) run(steps []*node) *failure {
 			switch {
 			case f == nil:
 				m.outcome[n.id] = nil
-			case !f.verdict:
+			case f.verdict == nil:
 				f.inBlock = true
 				return f
 			default:
 				m.data = before
-				m.outcome[n.id] = causeOf(f.at)
+				m.outcome[n.id] = f.verdict
 				if f := m.run(n.alt); f != nil {
 					return f
 				}
 			}
 		}
 		if (n.kind == nodeWrite || n.kind == nodeForward || n.kind == nodeRead) && n.assert && !exists {
-			return &failure{at: n, verdict: true}
+			return &failure{at: n, verdict: unmet(strconv.Itoa(n.id))}
 		}
 	}
 	return nil
 }
 
-// causeOf names the failure of a step: matched against the error by matches.
-func causeOf(n *node) error {
-	if n.kind == nodeAbort {
-		return n.abort
+// matches reports whether err is the verdict a model reached, an Abort's error or one of sqlgen's.
+func matches(err, verdict error) bool {
+	switch v := verdict.(type) {
+	case unresolved:
+		var ge *runtime.ArgError
+		return errors.As(err, &ge) && ge.Label == string(v)
+	case unmet:
+		var ae *runtime.AssertionError
+		return errors.As(err, &ae) && ae.Label == string(v)
 	}
-	return errors.New(strconv.Itoa(n.id))
-}
-
-func matches(err, cause error) bool {
-	var ae *runtime.AssertionError
-	var ge *runtime.ArgError
-	switch {
-	case errors.As(err, &ae):
-		return ae.Label == cause.Error()
-	case errors.As(err, &ge):
-		return ge.Label == cause.Error()
-	}
-	return errors.Is(err, cause)
+	return errors.Is(err, verdict)
 }
 
 // queued is what queuing a program leaves to look at.
@@ -562,9 +565,9 @@ func TestTryProgramsMatchAModel(t *testing.T) {
 						switch {
 						case outcome.err == nil:
 							t.Fatalf("%s: succeeded, want step %d to fail it", name, f.at.id)
-						case f.verdict && !matches(outcome.err, causeOf(f.at)):
+						case f.verdict != nil && !matches(outcome.err, f.verdict):
 							t.Fatalf("%s: %v, want the failure of step %d", name, outcome.err, f.at.id)
-						case !f.verdict:
+						case f.verdict == nil:
 							refused.Add(1)
 							if !strings.Contains(outcome.err.Error(), "refused") || errors.Is(outcome.err, runtime.ErrRolledBack) {
 								t.Fatalf("%s: %v, want the database's refusal", name, outcome.err)
@@ -573,7 +576,7 @@ func TestTryProgramsMatchAModel(t *testing.T) {
 						if kind == "Flush joined" {
 							// The transaction is the caller's: it stays usable and keeps what ran, except after a failure
 							// that no block catches, in a block: sqlgen refuses it then.
-							usable := f.verdict || !f.inBlock
+							usable := f.verdict != nil || !f.inBlock
 							if usable {
 								want = m.data
 							}
@@ -586,11 +589,18 @@ func TestTryProgramsMatchAModel(t *testing.T) {
 								t.Fatalf("%s: a block of a failed pipeline reports %v, want %v", name, err, outcome.err)
 							}
 						}
+						reports := map[int]error{} // what the futures of the failed pipeline report
 						for id, fut := range got.exec {
-							if _, err := fut.RowsAffected(); err == nil {
-								t.Fatalf("%s: write %d of a failed pipeline has a result", name, id)
+							_, reports[id] = fut.RowsAffected()
+						}
+						for id, fut := range got.read {
+							_, reports[id] = fut.Get()
+						}
+						for id, err := range reports {
+							if err == nil {
+								t.Fatalf("%s: step %d of a failed pipeline has a result", name, id)
 							} else if errors.Is(err, runtime.ErrRolledBack) {
-								t.Fatalf("%s: write %d of a failed pipeline: %v", name, id, err)
+								t.Fatalf("%s: step %d of a failed pipeline: %v", name, id, err)
 							}
 						}
 					} else {

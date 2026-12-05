@@ -2,6 +2,7 @@ package rt
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
@@ -511,6 +512,69 @@ func TestTryUnderAContextThatEnds(t *testing.T) {
 	}
 }
 
+// A context that ends behind the last statement of a body leaves the body's work undone and, like any failure no
+// block catches, a transaction the caller began rollback-only.
+func TestTryUnderAContextThatEndsWithTheBody(t *testing.T) {
+	t.Parallel()
+	e := newLogEnv(t, &logDriver{})
+	tx, err := e.db.db.Begin()
+	must(t, err)
+	joined := JoinTx(&e.db, tx)
+	ctx, cancel := context.WithCancel(e.ctx)
+	defer cancel()
+	e.drv.fail = func(entry string) error {
+		if entry == sp1 {
+			e.drv.fail = func(string) error { cancel(); return nil } // the body's statement
+		}
+		return nil
+	}
+	err = TxRun(ctx, &joined, func(p *Pipeline) {
+		queueOn(p, stepDesc)
+		try(p, func(p *Pipeline) { queueOn(p, stepDesc) })
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, sent %q", err, e.drv.entries())
+	}
+	e.drv.failOn("nothing", nil)
+	if serr := e.stmt(&joined, EngineMySQL); !errors.Is(serr, ErrTxRollbackOnly) {
+		t.Errorf("a statement afterwards: %v", serr)
+	}
+	must(t, TxClose(&joined), tx.Rollback())
+	e.wantLog("BEGIN", "stmt", sp1, "stmt", rb1, rel1, "ROLLBACK")
+}
+
+// A block whose rollback fails did not roll back, whatever had made the transaction rollback-only before.
+func TestTryWhoseRollbackFailsInADoomedTransaction(t *testing.T) {
+	t.Parallel()
+	e := newLogEnv(t, &logDriver{rows: int64(1)})
+	var runErr, txErr error
+	var block *Try[*Pipeline]
+	ranElse := false
+	txErr = e.inTx(func(tx *Tx) error {
+		e.drv.failOn("ROLLBACK TO", errSavepoints)
+		runErr = TxRun(e.ctx, tx, func(p *Pipeline) {
+			block = try(p, func(p *Pipeline) {
+				QueueRow(p, stepDesc.StmtID, stepDesc, RenderInput{}, MakeVariantKey(stepDesc.StmtID, 0, 0, 0), nil, nil, nil, func(r RowScanner, d *int64) error {
+					// a run of the level around the block is refused, which dooms the transaction
+					if err := TxRun(e.ctx, tx, func(*Pipeline) {}); err == nil {
+						t.Error("a run beside the block was admitted")
+					}
+					return r.Scan(d)
+				})
+				p.Abort(errApp)
+			}).Else(func(p *Pipeline) { p.Abort(errors.New("the Else ran")) })
+		})
+		ranElse = runErr != nil && strings.Contains(runErr.Error(), "the Else ran")
+		return nil
+	})
+	if !errors.Is(runErr, errSavepoints) || !errors.Is(runErr, ErrTxAborted) || errors.Is(runErr, ErrRolledBack) || ranElse {
+		t.Errorf("Run: %v", runErr)
+	}
+	if block.Err() != runErr || !errors.Is(txErr, ErrTxRollbackOnly) {
+		t.Errorf("block: %v, InTx: %v", block.Err(), txErr)
+	}
+}
+
 // A panic out of a body (a result's scan function) leaves nothing committed, and the transaction InTx manages
 // rollback-only, however the callback goes on.
 func TestTryPanicInABody(t *testing.T) {
@@ -531,6 +595,9 @@ func TestTryPanicInABody(t *testing.T) {
 		"private": func(e *logEnv) any {
 			return recovered(func() { _ = DBPipelineTx(e.ctx, &e.db, nil, func(p *Pipeline) error { build(p); return nil }) })
 		},
+		"a standalone Pipeline's own": func(e *logEnv) any {
+			return recovered(func() { _ = DBPipeline(e.ctx, &e.db, func(p *Pipeline) error { build(p); return nil }) })
+		},
 		"managed": func(e *logEnv) (r any) {
 			err := e.inTx(func(tx *Tx) error {
 				r = recovered(func() { _ = TxRun(e.ctx, tx, build) })
@@ -550,6 +617,57 @@ func TestTryPanicInABody(t *testing.T) {
 			}
 			if got := e.drv.entries(); slices.Contains(got, "COMMIT") || got[len(got)-1] != "ROLLBACK" {
 				t.Errorf("sent %q", got)
+			}
+		})
+	}
+}
+
+// A block needs its level of the transaction to itself, the levels that Try bodies and nested PipelineTx open
+// included: a view made meanwhile belongs to the innermost one.
+func TestTryBesideOtherWorkOfItsLevel(t *testing.T) {
+	t.Parallel()
+	// peerThenBlock queues a read during whose scan work of another view of sqlTx is admitted, which ends when
+	// its level is waited for, and a block.
+	peerThenBlock := func(t *testing.T, p *Pipeline, sqlTx *sql.Tx, ran, done chan struct{}) {
+		QueueRow(p, stepDesc.StmtID, stepDesc, RenderInput{}, MakeVariantKey(stepDesc.StmtID, 0, 0, 0), nil, nil, nil, func(r RowScanner, d *int64) error {
+			view := registerTxStmtCache(sqlTx)
+			must(t, view.admit())
+			go func() {
+				defer close(done)
+				awaitClosing(t, view.scope, ran)
+				view.leave()
+				must(t, view.Close())
+			}()
+			return r.Scan(d)
+		})
+		try(p, func(p *Pipeline) { queueOn(p, stepDesc) })
+	}
+	for name, run := range map[string]func(t *testing.T, e *logEnv, tx *Tx, ran, done chan struct{}) error{
+		"in a body": func(t *testing.T, e *logEnv, tx *Tx, ran, done chan struct{}) error {
+			return TxRun(e.ctx, tx, func(p *Pipeline) {
+				try(p, func(p *Pipeline) { peerThenBlock(t, p, tx.tc.tx, ran, done) })
+			})
+		},
+		"in a nested PipelineTx": func(t *testing.T, e *logEnv, tx *Tx, ran, done chan struct{}) error {
+			return RunPipelineTx(e.ctx, tx.db, tx.cache, tx.tc, false, 0, nil, nil, func(p *Pipeline) error {
+				peerThenBlock(t, p, tx.tc.tx, ran, done)
+				return nil
+			})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newLogEnv(t, &logDriver{rows: int64(1)})
+			sqlTx, err := e.db.db.Begin()
+			must(t, err)
+			joined := JoinTx(&e.db, sqlTx) // its views find each other; those of a runtime.DB's own InTx do not
+			ran, done := make(chan struct{}), make(chan struct{})
+			runErr := run(t, e, &joined, ran, done)
+			close(ran)
+			<-done
+			must(t, TxClose(&joined), sqlTx.Rollback())
+			if !errors.Is(runErr, ErrInvalidArgument) || !strings.Contains(runErr.Error(), "a Try block cannot start") {
+				t.Fatalf("err = %v, sent %q", runErr, e.drv.entries())
 			}
 		})
 	}
@@ -644,24 +762,39 @@ func TestTryIsRetriedByTheRootOnly(t *testing.T) {
 }
 
 // No wire driver runs a pipeline with a block yet: it takes the sequential path, counted as such, and is refused
-// where the single round trip is required.
+// where the single round trip is required. A pipeline with nothing to send is neither.
 func TestTryIsNotHandedToWireDrivers(t *testing.T) {
 	t.Parallel()
-	build := func(p *Pipeline) { queueOn(p, stepDesc); try(p, func(p *Pipeline) { queueOn(p, stepDesc) }) }
-	run := map[string]func(e *logEnv) error{
-		"Pipeline": func(e *logEnv) error {
+	builds := map[string]func(*Pipeline){
+		"statements": func(p *Pipeline) { queueOn(p, stepDesc); try(p, func(p *Pipeline) { queueOn(p, stepDesc) }) },
+		// an operation with nothing to send, asserted in a block, is not what the batch is declined for
+		"with an asserted no-op": func(p *Pipeline) {
+			queueOn(p, stepDesc)
+			try(p, func(p *Pipeline) { p.QueueExecNoop().AssertRows(1) })
+		},
+	}
+	nothing := func(p *Pipeline) { try(p, nil); try(p, func(p *Pipeline) { p.QueueExecNoop() }) }
+	e := newLogEnv(t, &logDriver{wire: 1}, WithWire(WireRequired))
+	must(t, DBPipeline(e.ctx, &e.db, func(p *Pipeline) error { nothing(p); return nil }))
+	if got := e.drv.entries(); len(got) != 0 || DBStats(&e.db).SequentialPipelines != 0 {
+		t.Errorf("nothing to send: sent %q", got)
+	}
+	run := map[string]func(e *logEnv, build func(*Pipeline)) error{
+		"Pipeline": func(e *logEnv, build func(*Pipeline)) error {
 			return DBPipeline(e.ctx, &e.db, func(p *Pipeline) error { build(p); return nil })
 		},
-		"PipelineTx": func(e *logEnv) error {
+		"PipelineTx": func(e *logEnv, build func(*Pipeline)) error {
 			return DBPipelineTx(e.ctx, &e.db, nil, func(p *Pipeline) error { build(p); return nil })
 		},
-		"InTx": func(e *logEnv) error { return e.inTx(func(tx *Tx) error { return TxRun(e.ctx, tx, build) }) },
-		"nested": func(e *logEnv) error {
+		"InTx": func(e *logEnv, build func(*Pipeline)) error {
+			return e.inTx(func(tx *Tx) error { return TxRun(e.ctx, tx, build) })
+		},
+		"nested": func(e *logEnv, build func(*Pipeline)) error {
 			return e.inTx(func(tx *Tx) error {
 				return e.nested(tx, func(in *Tx) error { return TxRun(e.ctx, in, build) })
 			})
 		},
-		"joined": func(e *logEnv) error {
+		"joined": func(e *logEnv, build func(*Pipeline)) error {
 			tx, err := e.db.db.Begin()
 			if err != nil {
 				return err
@@ -672,33 +805,35 @@ func TestTryIsNotHandedToWireDrivers(t *testing.T) {
 		},
 	}
 	for name, fn := range run {
-		for _, wire := range []int{1, 2} {
-			for _, mode := range []WireMode{WirePreferred, WireRequired, WireOff} {
-				t.Run(fmt.Sprint(name, " wire ", wire, " mode ", mode), func(t *testing.T) {
-					t.Parallel()
-					e := newLogEnv(t, &logDriver{wire: wire}, WithWire(mode))
-					err := fn(e)
-					st := DBStats(&e.db)
-					sent := e.drv.entries()
-					if i := slices.IndexFunc(sent, func(s string) bool { return strings.Contains(s, "batch") }); i >= 0 {
-						t.Errorf("sent %q", sent)
-					}
-					if mode == WireRequired {
-						var wr *WireRequiredError
-						if !errors.As(err, &wr) || !errors.Is(err, ErrWireNotApplicable) || slices.Contains(sent, "stmt") {
-							t.Fatalf("err = %v, sent %q", err, sent)
+		for kind, build := range builds {
+			for _, wire := range []int{1, 2} {
+				for _, mode := range []WireMode{WirePreferred, WireRequired, WireOff} {
+					t.Run(fmt.Sprint(name, " ", kind, " wire ", wire, " mode ", mode), func(t *testing.T) {
+						t.Parallel()
+						e := newLogEnv(t, &logDriver{wire: wire}, WithWire(mode))
+						err := fn(e, build)
+						st := DBStats(&e.db)
+						sent := e.drv.entries()
+						if i := slices.IndexFunc(sent, func(s string) bool { return strings.Contains(s, "batch") }); i >= 0 {
+							t.Errorf("sent %q", sent)
 						}
-						return
-					}
-					must(t, err)
-					want := FallbackTry
-					if mode == WireOff {
-						want = FallbackWireOff
-					}
-					if st.SequentialPipelines != 1 || st.WirePipelines != 0 || st.FallbackReasons[want] != 1 {
-						t.Errorf("sequential %d, wire %d, reasons %v", st.SequentialPipelines, st.WirePipelines, st.FallbackReasons)
-					}
-				})
+						if mode == WireRequired {
+							var wr *WireRequiredError
+							if !errors.As(err, &wr) || !errors.Is(err, ErrWireNotApplicable) || slices.Contains(sent, "stmt") {
+								t.Fatalf("err = %v, sent %q", err, sent)
+							}
+							return
+						}
+						must(t, err)
+						want := FallbackTry
+						if mode == WireOff {
+							want = FallbackWireOff
+						}
+						if st.SequentialPipelines != 1 || st.WirePipelines != 0 || st.FallbackReasons[want] != 1 {
+							t.Errorf("sequential %d, wire %d, reasons %v", st.SequentialPipelines, st.WirePipelines, st.FallbackReasons)
+						}
+					})
+				}
 			}
 		}
 	}

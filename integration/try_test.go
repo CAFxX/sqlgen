@@ -96,6 +96,12 @@ func (f nestedFixture) refusedInABlock(base int) func(*runtime.Pipeline) {
 	}
 }
 
+// duplicateKey reports whether err is an engine's refusal of a duplicate key.
+func duplicateKey(err error) bool {
+	var st interface{ SQLState() string }
+	return errors.As(err, &st) && st.SQLState() == "23505" || myErrNum(err) == 1062
+}
+
 // tryUses are the ways to run a pipeline with blocks.
 var tryUses = []struct {
 	name string
@@ -113,7 +119,17 @@ var tryUses = []struct {
 		})
 	}},
 	{"joined", func(ctx context.Context, db *sql.DB, d *runtime.DB, build func(*runtime.Pipeline)) error {
-		return inTx(ctx, db, d, true, func(tx *runtime.Tx) error { return tx.Run(ctx, build) })
+		return inTx(ctx, db, d, true, func(tx *runtime.Tx) error {
+			err := tx.Run(ctx, build)
+			if err == nil {
+				return nil
+			}
+			// what failed a run with blocks leaves the caller's transaction refusing more, before it is rolled back
+			if after := tx.Run(ctx, func(*runtime.Pipeline) {}); !errors.Is(after, runtime.ErrTxRollbackOnly) {
+				return fmt.Errorf("the joined transaction stayed usable (%v) after: %v", after, err)
+			}
+			return err
+		})
 	}},
 }
 
@@ -151,7 +167,7 @@ func TestRealEngineTryBlocks(t *testing.T) {
 					t.Errorf("%s: rows %v, want %v; row 1 touched %d times, want %d", name, got, want, touched()-before, touches)
 				}
 				err := u.run(ctx, db, d, f.refusedInABlock(at+50))
-				if err == nil || errors.Is(err, runtime.ErrRolledBack) {
+				if !duplicateKey(err) || errors.Is(err, runtime.ErrRolledBack) {
 					t.Errorf("%s, a statement refused in a block: %v", name, err)
 				}
 			}

@@ -54,7 +54,7 @@ const (
 	// nestRun (PipelineTx): it is one pipeline run, whose admission it keeps: the level around it waits for it.
 	nestRun
 	// nestBlock (the body of a Try block): it is part of a pipeline run of the level around it, which already
-	// holds that level, or has it to itself.
+	// holds that level, or has it to itself: the runtime's own transaction around one pipeline.
 	nestBlock
 )
 
@@ -79,9 +79,19 @@ func (tc *TxStmtCache) nest(ctx context.Context, kind nestKind, fn func(*TxStmtC
 			panic(r)
 		}
 	}()
-	err = fn(&child.tc)
+	err = child.run(kind, fn)
 	returned = true
 	return tc.closeNested(ctx, child, kind, err, false)
+}
+
+// run calls fn with the new level n. A pipeline run (nestRun, nestBlock) holds that level meanwhile, as it holds
+// the one around: by that a Try block in it tells other work apart.
+func (n *nestedLevel) run(kind nestKind, fn func(*TxStmtCache) error) error {
+	if kind != nestScope {
+		n.scope.admitUnit(0) // refuses nothing
+		defer n.scope.leaveUnit(nil)
+	}
+	return fn(&n.tc)
 }
 
 // savepoint is what a level knows of savepoints: its own, if it is a nested one, and those of the nested
@@ -144,7 +154,7 @@ func (tc *TxStmtCache) openNested(kind nestKind) (_ *nestedLevel, err error) {
 	if up.depth == maxNesting {
 		return nil, InvalidArgument("nested transactions are " + strconv.Itoa(maxNesting) + " levels deep: the recursion does not end")
 	}
-	if !up.claim(kind == nestBlock) {
+	if !up.claim(kind == nestBlock && up.private) {
 		return nil, busy
 	}
 	if up.parts.Load() > 0 { // looked at after the claim: from then on no statement is admitted into up
@@ -168,8 +178,8 @@ func (tc *TxStmtCache) openNested(kind nestKind) (_ *nestedLevel, err error) {
 
 // claim marks s as holding a nested transaction, if the one unit of work in it is the caller's. That the caller
 // was admitted is what counts: s may have been closed since, and then waits for it like for any other work. A
-// caller that may have s to itself without an admission (alone: a pipeline run in a level no one else can reach)
-// also claims it with no work in it.
+// caller that has s to itself without an admission (alone: a pipeline run in a level no one else can reach)
+// claims it with no work in it.
 func (s *txScope) claim(alone bool) bool {
 	for {
 		n := s.gate.state.Load()
