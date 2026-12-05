@@ -108,19 +108,7 @@ func Fresh(tb testing.TB) *DB {
 	if template.err != nil {
 		tb.Fatal(template.err)
 	}
-	return d.own(tb, template.db.Name)
-}
-
-// Empty is Fresh without a single migration applied: for a test of an upgrade.
-func Empty(tb testing.TB) *DB {
-	tb.Helper()
-	return Get(tb).own(tb, "template1")
-}
-
-// own creates a database of the test's own as a copy of template, dropped when the test ends.
-func (d *DB) own(tb testing.TB, template string) *DB {
-	tb.Helper()
-	c, err := newDatabase(context.Background(), d.admin, d.base, template)
+	c, err := newDatabase(ctx, d.admin, d.base, template.db.Name)
 	if err != nil {
 		tb.Fatal(err)
 	}

@@ -190,9 +190,7 @@ it (an order line cannot point at a listing of another marketplace).
 - **What shoppers may know of a product**: one on sale has a page and appears in searches and related products. Where
   it is part of a bundle, a retired one that was on sale (`products.activated_at`) keeps its title and quantity but no
   id; one that never was, a draft or a draft that was retired, shows its quantity only. The catalog's query withholds
-  the rest, so it never leaves the module (`TestProductPageShowsNothingNeverOnSale`). The upgrade that added the
-  column records only the products then active as on sale: nothing tells whether a retired one ever was
-  (`TestUpgradeKeepsWhatWasOnSaleNamed`).
+  the rest, so it never leaves the module (`TestProductPageShowsNothingNeverOnSale`).
 
 ## 6. Migrations
 
@@ -201,9 +199,9 @@ Plain ordered SQL files per module, embedded in the module (`//go:embed migratio
 `platform.schema_migrations (module, version)`, an advisory lock so concurrent deployers serialise, and an error
 when an applied file was edited. No new dependency. Files are forward-only; a module that needs to change a table
 adds `002_...sql`. The migration role is `marketplace_owner`; `GRANT`s to the other roles are
-`ALTER DEFAULT PRIVILEGES` in the module's first file, so later tables inherit them. A file that must rewrite
-tenants' rows lifts the forcing of RLS on the owner (`NO FORCE`) around the statement and restores it, in the same
-transaction: otherwise, with no tenant context, it silently changes nothing.
+`ALTER DEFAULT PRIVILEGES` in the module's first file, so later tables inherit them. The
+example is unreleased: files may still change, and a database made by an earlier version of it is recreated, not
+upgraded.
 
 ## 7. Composition across modules
 
