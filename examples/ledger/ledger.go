@@ -20,8 +20,11 @@ import (
 var SchemaDDL string
 
 var (
-	ErrInvalidTransfer = errors.New("ledger: a transfer needs a positive amount and two accounts")
+	ErrInvalidTransfer = errors.New("ledger: a transfer needs a key, two accounts, an amount > 0")
 	ErrFrozen          = errors.New("ledger: account is frozen")
+	// ErrKeyUsed reports a replay: the ledger has already decided a submission under this key of
+	// the organization, by moving the money or by refusing it.
+	ErrKeyUsed = errors.New("ledger: this idempotency key has already been used")
 )
 
 // Service is the ledger of one database. Make one per *sql.DB: it caches prepared statements.
@@ -52,22 +55,30 @@ func (s *Service) Freeze(ctx context.Context, orgID, id int64) error {
 
 // Transfer is a movement of money between two accounts of one organization.
 type Transfer struct {
-	Key         string // idempotency key: one key moves money at most once
+	Key         string // idempotency key: the ledger decides it once per organization
 	OrgID       int64
 	From, To    int64
 	AmountCents int64
 }
 
 func (t Transfer) validate() error {
-	if t.AmountCents <= 0 || t.From == t.To {
+	if t.Key == "" || t.AmountCents <= 0 || t.From == t.To {
 		return ErrInvalidTransfer
 	}
 	return nil
 }
 
+func (t Transfer) claim() ClaimTransferParams {
+	return ClaimTransferParams{
+		OrgID: t.OrgID, Key: t.Key, SenderID: t.From, ReceiverID: t.To, AmountCents: t.AmountCents,
+	}
+}
+
 // Transfer moves the money in one transaction. It reports false, and records the refusal, when
-// the sender's balance does not cover the amount. A frozen account on either side is ErrFrozen,
-// and nothing is written.
+// the sender's balance does not cover the amount. Either way the key is spent: submitting it
+// again is ErrKeyUsed, whatever has changed since. A frozen account on either side is ErrFrozen.
+// A submission that fails is rolled back and leaves the key as it was. After
+// runtime.ErrCommitOutcomeUnknown, submit again: ErrKeyUsed says the first had committed.
 func (s *Service) Transfer(ctx context.Context, t Transfer) (moved bool, err error) {
 	if err := t.validate(); err != nil {
 		return false, err
@@ -76,34 +87,37 @@ func (s *Service) Transfer(ctx context.Context, t Transfer) (moved bool, err err
 	// PipelineTx runs a whole transaction that is described up front: the function only queues,
 	// and the choices between statements are conditions the transaction evaluates as it runs.
 	err = s.q.PipelineTx(ctx, nil, func(p *Pipeline) error {
+		claim := p.ClaimTransfer(t.claim()) // first: of concurrent submissions, one gets the key
 		// A missing account fails the transaction.
 		from := p.GetAccount(t.OrgID, t.From).AssertFound()
 		to := p.GetAccount(t.OrgID, t.To).AssertFound()
 		sender, receiver := GetAccountWhere(from), GetAccountWhere(to)
 
-		chain = p.If(sender.Frozen().Or(receiver.Frozen()), func(p *Pipeline) {
-			p.Abort(ErrFrozen) // rolls everything back; PipelineTx returns ErrFrozen
+		chain = p.If(claim.NotFound(), func(p *Pipeline) {
+			p.Abort(ErrKeyUsed) // rolls everything back; PipelineTx returns ErrKeyUsed
+		}).ElseIf(sender.Frozen().Or(receiver.Frozen()), func(p *Pipeline) {
+			p.Abort(ErrFrozen)
 		}).ElseIf(sender.Covers(t.AmountCents), func(p *Pipeline) {
 			queueMove(p, t)
 		}).Else(func(p *Pipeline) {
-			p.InsertRejection(InsertRejectionParams{
-				Key: t.Key, OrgID: t.OrgID, AccountID: t.From, AmountCents: t.AmountCents,
-			})
+			p.RefuseTransfer(t.OrgID, t.Key).AssertRows(1)
 		})
 		return nil
 	}, runtime.WithTxRetry(runtime.DefaultRetryPolicy())) // serialization failures and deadlocks
 	if err != nil {
 		return false, err
 	}
-	return chain.Taken(1), nil // the ElseIf arm
+	return chain.Taken(2), nil // the arm that moves the money
 }
 
-// Sweep moves the whole balance of one account into another and returns the amount moved.
+// Sweep moves the whole balance of one account into another and returns the amount moved. A
+// key that was used before is ErrKeyUsed. A sweep that finds nothing to move spends its key too:
+// submitting it again must not take what has arrived since.
 func (s *Service) Sweep(ctx context.Context, orgID, from, to int64, key string) (int64, error) {
-	if from == to {
+	if key == "" || from == to {
 		return 0, ErrInvalidTransfer
 	}
-	var cents int64
+	t := Transfer{Key: key, OrgID: orgID, From: from, To: to}
 	// InTx is for a transaction with Go code between its statements: read, decide, write. The
 	// callback's q is bound to the transaction, which commits when the callback returns nil.
 	err := s.q.InTx(ctx, nil, func(q *Queries) error {
@@ -111,26 +125,23 @@ func (s *Service) Sweep(ctx context.Context, orgID, from, to int64, key string) 
 		if err != nil {
 			return err
 		}
-		cents = account.BalanceCents
-		if cents == 0 {
-			return nil
-		}
-		// No frozen or overflow check here: the guards of the writes refuse those.
+		t.AmountCents = account.BalanceCents
 		p := q.Pipeline(ctx)
-		queueMove(p, Transfer{Key: key, OrgID: orgID, From: from, To: to, AmountCents: cents})
+		p.If(p.ClaimTransfer(t.claim()).NotFound(), func(p *Pipeline) { p.Abort(ErrKeyUsed) })
+		if t.AmountCents > 0 {
+			// No frozen or overflow check here: the guards of the writes refuse those.
+			queueMove(p, t)
+		}
 		return p.Flush()
 	}, runtime.WithTxRetry(runtime.DefaultRetryPolicy()))
 	if err != nil {
 		return 0, err
 	}
-	return cents, nil
+	return t.AmountCents, nil
 }
 
-// queueMove queues the three writes of a movement. Each must change exactly one row.
+// queueMove queues the two writes of a movement. Each must change exactly one row.
 func queueMove(p *Pipeline, t Transfer) {
 	p.Debit(DebitParams{OrgID: t.OrgID, ID: t.From, AmountCents: t.AmountCents}).AssertRows(1)
 	p.Credit(CreditParams{OrgID: t.OrgID, ID: t.To, AmountCents: t.AmountCents}).AssertRows(1)
-	p.InsertTransfer(InsertTransferParams{
-		Key: t.Key, OrgID: t.OrgID, SenderID: t.From, ReceiverID: t.To, AmountCents: t.AmountCents,
-	}).AssertRows(1)
 }

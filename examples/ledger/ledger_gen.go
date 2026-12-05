@@ -22,7 +22,7 @@ type Queries struct {
 	cache       *rt.StmtCache
 	txCache     *rt.TxStmtCache
 	usePrepared bool
-	fastSlots   *[3]atomic.Pointer[rt.ManagedStmt]
+	fastSlots   *[4]atomic.Pointer[rt.ManagedStmt]
 }
 
 // New creates a new Queries instance with a dedicated StmtCache configured by opts. The views made by
@@ -32,7 +32,7 @@ func New(db *sql.DB, opts ...runtime.CacheOption) *Queries {
 		db:          db,
 		cache:       rt.NewStmtCache(opts...),
 		usePrepared: true,
-		fastSlots:   new([3]atomic.Pointer[rt.ManagedStmt]),
+		fastSlots:   new([4]atomic.Pointer[rt.ManagedStmt]),
 	}
 }
 
@@ -640,19 +640,19 @@ func (pl *Pipeline) Credit(p CreditParams) *runtime.ExecFuture {
 	return (*runtime.ExecFuture)(fut)
 }
 
-type InsertTransferParams struct {
-	Key         string
+type ClaimTransferParams struct {
 	OrgID       int64
+	Key         string
 	SenderID    int64
 	ReceiverID  int64
 	AmountCents int64
 }
 
-var descInsertTransfer = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
-	Name:     "InsertTransfer",
+var descClaimTransfer = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:     "ClaimTransfer",
 	Package:  "ledger",
 	StmtVerb: rt.VerbInsert,
-	Segments: []string{"INSERT INTO transfers (idempotency_key, org_id, sender_id, receiver_id, amount_cents)\n", "", ", ", ", ", ", ", ", ", "", ""},
+	Segments: []string{"INSERT INTO transfers (org_id, idempotency_key, sender_id, receiver_id, amount_cents)\n", "", ", ", ", ", ", ", ", ", "", "\nON CONFLICT (org_id, idempotency_key) DO NOTHING"},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotInsertValuesOpen},
 		{Kind: rt.SlotScalar},
@@ -664,18 +664,18 @@ var descInsertTransfer = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	},
 })
 
-func expandInsertTransferParams(dst *[]any, dialect rt.Dialect, p InsertTransferParams) error {
+func expandClaimTransferParams(dst *[]any, dialect rt.Dialect, p ClaimTransferParams) error {
 	_ = dialect
 	_ = p
-	*dst = append(*dst, p.Key)
 	*dst = append(*dst, p.OrgID)
+	*dst = append(*dst, p.Key)
 	*dst = append(*dst, p.SenderID)
 	*dst = append(*dst, p.ReceiverID)
 	*dst = append(*dst, p.AmountCents)
 	return nil
 }
 
-func computeInsertTransferKey(p InsertTransferParams) (rt.VariantKey, uint64, uint64, int) {
+func computeClaimTransferKey(p ClaimTransferParams) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
@@ -683,98 +683,105 @@ func computeInsertTransferKey(p InsertTransferParams) (rt.VariantKey, uint64, ui
 	var hasSeek bool
 	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 9
-	vk := rt.MakeVariantKey(descInsertTransfer.StmtID, colMask, flagMask, orderKey)
+	vk := rt.MakeVariantKey(descClaimTransfer.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
-func (q *Queries) InsertTransfer(ctx context.Context, p InsertTransferParams) (sql.Result, error) {
-	vk, colMask, flagMask, approxArgs := computeInsertTransferKey(p)
+func (q *Queries) ClaimTransfer(ctx context.Context, p ClaimTransferParams) (sql.Result, error) {
+	vk, colMask, flagMask, approxArgs := computeClaimTransferKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	defer rt.ReleaseArgs(argBuf)
-	_ = expandInsertTransferParams(argBuf, sqlDialect, p)
+	_ = expandClaimTransferParams(argBuf, sqlDialect, p)
 	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descInsertTransfer.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descInsertTransfer, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descClaimTransfer.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descClaimTransfer, &in, (*argBuf)...)
 }
 
-func (pl *Pipeline) InsertTransfer(p InsertTransferParams) *runtime.ExecFuture {
-	vk, colMask, flagMask, approxArgs := computeInsertTransferKey(p)
+func (pl *Pipeline) ClaimTransfer(p ClaimTransferParams) *runtime.ExecFuture {
+	vk, colMask, flagMask, approxArgs := computeClaimTransferKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)
-	expandErr := expandInsertTransferParams(argBuf, sqlDialect, p)
+	expandErr := expandClaimTransferParams(argBuf, sqlDialect, p)
 	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	fut := pl.p.QueueExec(descInsertTransfer.StmtID, descInsertTransfer, in, vk, nil, argBuf, expandErr)
+	fut := pl.p.QueueExec(descClaimTransfer.StmtID, descClaimTransfer, in, vk, nil, argBuf, expandErr)
 	return (*runtime.ExecFuture)(fut)
 }
 
-type InsertRejectionParams struct {
-	Key         string
-	OrgID       int64
-	AccountID   int64
-	AmountCents int64
+type paramsRefuseTransfer struct {
+	OrgID int64
+	Key   string
 }
 
-var descInsertRejection = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
-	Name:     "InsertRejection",
-	Package:  "ledger",
-	StmtVerb: rt.VerbInsert,
-	Segments: []string{"INSERT INTO rejections (idempotency_key, org_id, account_id, amount_cents)\n", "", ", ", ", ", ", ", "", ""},
+var descRefuseTransfer = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:      "RefuseTransfer",
+	Package:   "ledger",
+	StmtVerb:  rt.VerbUpdate,
+	StaticSQL: "UPDATE transfers SET refused = 1\nWHERE org_id = ? AND idempotency_key = ?",
+	Segments:  []string{"UPDATE transfers SET refused = 1\nWHERE ", "org_id = ", " AND idempotency_key = ", "", ""},
 	Slots: []rt.Slot{
-		{Kind: rt.SlotInsertValuesOpen},
+		{Kind: rt.SlotBranchGuardOpen},
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotInsertValuesClose},
+		{Kind: rt.SlotBranchGuardClose},
 	},
 })
 
-func expandInsertRejectionParams(dst *[]any, dialect rt.Dialect, p InsertRejectionParams) error {
+func expandRefuseTransferParams(dst *[]any, dialect rt.Dialect, p paramsRefuseTransfer) error {
 	_ = dialect
 	_ = p
-	*dst = append(*dst, p.Key)
 	*dst = append(*dst, p.OrgID)
-	*dst = append(*dst, p.AccountID)
-	*dst = append(*dst, p.AmountCents)
+	*dst = append(*dst, p.Key)
 	return nil
 }
 
-func computeInsertRejectionKey(p InsertRejectionParams) (rt.VariantKey, uint64, uint64, int) {
+func computeRefuseTransferKey(p paramsRefuseTransfer) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
 	var orderSpec rt.Order
 	var hasSeek bool
 	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
-	approxArgs := 8
-	vk := rt.MakeVariantKey(descInsertRejection.StmtID, colMask, flagMask, orderKey)
+	approxArgs := 6
+	vk := rt.MakeVariantKey(descRefuseTransfer.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
-func (q *Queries) InsertRejection(ctx context.Context, p InsertRejectionParams) (sql.Result, error) {
-	vk, colMask, flagMask, approxArgs := computeInsertRejectionKey(p)
+func (q *Queries) RefuseTransfer(ctx context.Context, orgID int64, key string) (sql.Result, error) {
+	p := paramsRefuseTransfer{
+		OrgID: orgID,
+		Key:   key,
+	}
+	vk, colMask, flagMask, approxArgs := computeRefuseTransferKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	defer rt.ReleaseArgs(argBuf)
-	_ = expandInsertRejectionParams(argBuf, sqlDialect, p)
+	_ = expandRefuseTransferParams(argBuf, sqlDialect, p)
 	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descInsertRejection.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descInsertRejection, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descRefuseTransfer.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[3], sqlDialect, descRefuseTransfer, &in, (*argBuf)...)
 }
 
-func (pl *Pipeline) InsertRejection(p InsertRejectionParams) *runtime.ExecFuture {
-	vk, colMask, flagMask, approxArgs := computeInsertRejectionKey(p)
+func (pl *Pipeline) RefuseTransfer(orgID int64, key string) *runtime.ExecFuture {
+	p := paramsRefuseTransfer{
+		OrgID: orgID,
+		Key:   key,
+	}
+	vk, colMask, flagMask, approxArgs := computeRefuseTransferKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)
-	expandErr := expandInsertRejectionParams(argBuf, sqlDialect, p)
+	expandErr := expandRefuseTransferParams(argBuf, sqlDialect, p)
 	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	fut := pl.p.QueueExec(descInsertRejection.StmtID, descInsertRejection, in, vk, nil, argBuf, expandErr)
+	var slot *atomic.Pointer[rt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[3]
+	}
+	fut := pl.p.QueueExec(descRefuseTransfer.StmtID, descRefuseTransfer, in, vk, slot, argBuf, expandErr)
 	return (*runtime.ExecFuture)(fut)
 }

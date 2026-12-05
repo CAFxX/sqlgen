@@ -6,19 +6,13 @@ CREATE TABLE IF NOT EXISTS accounts (
     PRIMARY KEY (org_id, id)
 );
 
--- One row per movement of money.
+-- One row per submission the ledger decided. It spends the idempotency key, for good.
 CREATE TABLE IF NOT EXISTS transfers (
-    idempotency_key TEXT    PRIMARY KEY,
     org_id          INTEGER NOT NULL,
+    idempotency_key TEXT    NOT NULL,
     sender_id       INTEGER NOT NULL,
     receiver_id     INTEGER NOT NULL,
-    amount_cents    INTEGER NOT NULL
-);
-
--- Transfers refused for lack of funds.
-CREATE TABLE IF NOT EXISTS rejections (
-    idempotency_key TEXT    NOT NULL,
-    org_id          INTEGER NOT NULL,
-    account_id      INTEGER NOT NULL,
-    amount_cents    INTEGER NOT NULL
+    amount_cents    INTEGER NOT NULL,           -- 0: a sweep that found nothing
+    refused         INTEGER NOT NULL DEFAULT 0, -- 1: not covered by the balance, nothing moved
+    PRIMARY KEY (org_id, idempotency_key)
 );

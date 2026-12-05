@@ -58,19 +58,19 @@ statements:
       WHERE org_id = :org_id:int64 AND id = :id:int64
         AND status = 'active' AND balance_cents <= 9223372036854775807 - :amount_cents
 
-  # The idempotency key is the primary key, so one key moves money at most once: a second movement
-  # under it fails here, and its debit and credit roll back. (A repeat that the sender can no
-  # longer cover does not get this far: it is refused for lack of funds, and that is recorded.)
-  - name: InsertTransfer
+  # Idempotency: a submission claims its key in the transaction that decides it. The primary key
+  # lets one claim in, however many arrive at once; any other changes no row, which the pipeline
+  # tests (NotFound) to stop a replay. A transaction that fails takes its claim with it.
+  - name: ClaimTransfer
     kind: exec
     args: struct
     sql: |
-      INSERT INTO transfers (idempotency_key, org_id, sender_id, receiver_id, amount_cents)
-      VALUES (:key:string, :org_id:int64, :sender_id:int64, :receiver_id:int64, :amount_cents:int64)
+      INSERT INTO transfers (org_id, idempotency_key, sender_id, receiver_id, amount_cents)
+      VALUES (:org_id:int64, :key:string, :sender_id:int64, :receiver_id:int64, :amount_cents:int64)
+      ON CONFLICT (org_id, idempotency_key) DO NOTHING
 
-  - name: InsertRejection
+  - name: RefuseTransfer
     kind: exec
-    args: struct
     sql: |
-      INSERT INTO rejections (idempotency_key, org_id, account_id, amount_cents)
-      VALUES (:key:string, :org_id:int64, :account_id:int64, :amount_cents:int64)
+      UPDATE transfers SET refused = 1
+      WHERE org_id = :org_id:int64 AND idempotency_key = :key:string

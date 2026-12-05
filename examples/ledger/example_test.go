@@ -53,16 +53,20 @@ func ExampleService_Transfer() {
 	fmt.Println("rent: moved", moved, err)
 	printBalances(s, 10, 20)
 
-	// The same key again: the receipt's primary key refuses it, and the debit and credit roll back.
+	// The same key again is recognised as a replay, and nothing moves.
 	_, err = s.Transfer(ctx, rent)
-	fmt.Println("rent again: refused", strings.Contains(err.Error(), "transfers.idempotency_key"))
+	fmt.Println("rent again:", errors.Is(err, ledger.ErrKeyUsed))
 
 	// More than the sender has: no error and no movement, but the refusal is recorded.
 	car := ledger.Transfer{Key: "car", OrgID: 1, From: 10, To: 20, AmountCents: 5000}
 	moved, err = s.Transfer(ctx, car)
-	var rejections int
-	check(db.QueryRow("SELECT COUNT(*) FROM rejections").Scan(&rejections))
-	fmt.Println("car: moved", moved, err, "- rejections recorded:", rejections)
+	var refusals int
+	check(db.QueryRow("SELECT COUNT(*) FROM transfers WHERE refused = 1").Scan(&refusals))
+	fmt.Println("car: moved", moved, err, "- refusals recorded:", refusals)
+
+	// A refusal spends its key as well: to try again, submit under a new one.
+	_, err = s.Transfer(ctx, car)
+	fmt.Println("car again:", err)
 
 	// An account that does not exist fails the assertion on the read.
 	typo := ledger.Transfer{Key: "typo", OrgID: 1, From: 10, To: 99, AmountCents: 1}
@@ -73,15 +77,20 @@ func ExampleService_Transfer() {
 	gift := ledger.Transfer{Key: "gift", OrgID: 1, From: 10, To: 20, AmountCents: 1}
 	_, err = s.Transfer(ctx, gift)
 	fmt.Println("to a frozen account:", err)
+	// A replay is told apart before the accounts' status and balances are looked at.
+	_, err = s.Transfer(ctx, rent)
+	fmt.Println("rent, once more:", errors.Is(err, ledger.ErrKeyUsed))
 	printBalances(s, 10, 20)
 
 	// Output:
 	// rent: moved true <nil>
 	//    #10 700 active, #20 800 active
-	// rent again: refused true
-	// car: moved false <nil> - rejections recorded: 1
+	// rent again: true
+	// car: moved false <nil> - refusals recorded: 1
+	// car again: ledger: this idempotency key has already been used
 	// unknown account: true
 	// to a frozen account: ledger: account is frozen
+	// rent, once more: true
 	//    #10 700 active, #20 800 frozen
 }
 
@@ -95,6 +104,12 @@ func ExampleService_Sweep() {
 	fmt.Println("swept", cents, err)
 	cents, err = s.Sweep(ctx, 1, 10, 20, "close-10-again")
 	fmt.Println("nothing left to sweep:", cents, err)
+	// Money arrives, and the first sweep is submitted again: a replay, which takes none of it.
+	back := ledger.Transfer{Key: "back", OrgID: 1, From: 20, To: 10, AmountCents: 5}
+	_, err = s.Transfer(ctx, back)
+	check(err)
+	_, err = s.Sweep(ctx, 1, 10, 20, "close-10")
+	fmt.Println("replayed:", errors.Is(err, ledger.ErrKeyUsed))
 	printBalances(s, 10, 20)
 
 	// Sweep checks neither the receiver's room nor its status: the guard of Credit does. The
@@ -113,9 +128,10 @@ func ExampleService_Sweep() {
 	// Output:
 	// swept 1000 <nil>
 	// nothing left to sweep: 0 <nil>
-	//    #10 0 active, #20 1500 active
+	// replayed: true
+	//    #10 5 active, #20 1495 active
 	// receiver would overflow: true
 	// receiver is frozen: true
-	//    #20 1500 active
-	// ledger: a transfer needs a positive amount and two accounts
+	//    #20 1495 active
+	// ledger: a transfer needs a key, two accounts, an amount > 0
 }

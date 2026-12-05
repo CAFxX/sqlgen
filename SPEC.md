@@ -81,7 +81,7 @@ Target Go version: **Go 1.27+** (matches `go.mod`)
 │   ├── clearing/                       # sqlgen.yaml, exchange_gen.go, engine.go
 │   └── inventory/                      # sqlgen.yaml, inventory_gen.go, worker.go
 └── examples/                           # Clean-room dogfooding applications built strictly from DOCS.md (README.md indexes them)
-    ├── ledger/                         # sqlgen.yaml, ledger_gen.go, schema.sql, ledger.go, example_test.go
+    ├── ledger/                         # sqlgen.yaml, ledger_gen.go, schema.sql, ledger.go, *_test.go
     ├── directory/                      # sqlgen.yaml, directory_gen.go, schema.sql, directory.go, example_test.go
     └── marketplace/                    # NESTED MODULE (PostgreSQL 18): several modules composing queries and transactions
 ```
@@ -949,7 +949,7 @@ To validate ergonomics and documentation, the applications in `examples/` MUST b
 
 ### 11.2. The Examples
 The examples show the recommended way and nothing else; each has a README with its reading order. [examples/README.md](examples/README.md) indexes them.
-- `examples/ledger`: transactions. `PipelineTx` with conditions (`conds:`), `If` / `ElseIf` / `Else`, `Abort`, guarded writes with `AssertRows(1)`, `InTx` and retries.
+- `examples/ledger`: transactions. `PipelineTx` with conditions (`conds:`), `If` / `ElseIf` / `Else`, `Abort`, guarded writes with `AssertRows(1)`, `InTx`, retries and idempotency keys (a replay is `ErrKeyUsed`).
 - `examples/directory`: one search statement with optional blocks, `sqlgen.Order`, `sqlgen.Seek` keyset pagination and a `SelectCols` mask.
 - `examples/marketplace`: independently owned modules composing queries and sharing transactions and round trips on PostgreSQL 18.
 
