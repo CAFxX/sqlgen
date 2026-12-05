@@ -72,7 +72,8 @@ keyset tie-breaker into a CI failure:
 go run github.com/CAFxX/sqlgen/verify/cmd/sqlgen-verify -config sqlgen.yaml -dsn "$DEV_DATABASE_URL"
 ```
 
-**Examples:** [marketplace](examples/marketplace) is a large multi-tenant marketplace under construction (separate module, PostgreSQL 18): independently owned SQL modules composing queries and sharing one transaction and one round trip. [modular marketplace](examples/modular_marketplace) is the 110-line version of the idea: typed operations from two generated packages sharing one transaction.
+**Examples:** [examples/](examples/README.md) has a ledger and a member directory that run offline
+on SQLite, and a larger multi-tenant marketplace on PostgreSQL 18.
 
 **Documentation:** [DOCS.md](DOCS.md) is the user manual and DSL cookbook; [SPEC.md](SPEC.md) is the
 engineering specification.
@@ -102,17 +103,28 @@ listed in DOCS "Known divergences".
 
 ```sh
 make check            # gofmt, go vet (every module), fixtures and generated code up to date
-make gen              # regenerate the engine fixtures (integration/fixtures templates), then every generated package
-make test             # hermetic tests (SQLite + mock driver): at full size with the coverage gate, and under -race
-make engines-up       # start every real engine in containers (docker compose); ENGINES=postgres18,mysql84 to select
-make test-engines     # integration suite + both wire drivers against all of them (same ENGINES selection)
-make test-integration ENGINES=postgres18   # only the integration module (also what each CI engine job runs)
-make test-integration ENGINES=yugabyte SMOKE=1   # a quick smoke subset (SMOKE_RUN in the Makefile; RUN=<regex> for any other)
-make test-integration ENGINES=yugabyte SHARD=1/2 # one of two shards by recorded duration, as CI runs it (internal/testshard)
-make test-pgxwire ENGINES=postgres18       # the pgxwire driver's own tests (PostgreSQL / CockroachDB / YugabyteDB)
-make test-mysqlwire ENGINES=mysql84        # the mysqlwire driver's own tests (MySQL / MariaDB / TiDB)
-make verify ENGINES=postgres18,mysql84     # sqlgen-verify's tests, and every configuration of the repo verified clean (+ SQLite)
-make bench-engines ENGINES=postgres18      # generated call vs hand-written database/sql, PipelineTx wire vs sequential
+make gen              # regenerate the engine fixtures (integration/fixtures templates), then
+                      # every generated package
+make test             # hermetic tests (SQLite + mock driver): at full size with the coverage
+                      # gate, and under -race
+make engines-up       # start every real engine in containers (docker compose);
+                      # ENGINES=postgres18,mysql84 to select
+make test-engines     # integration suite + both wire drivers against all of them
+                      # (same ENGINES selection)
+# only the integration module (also what each CI engine job runs)
+make test-integration ENGINES=postgres18
+# a quick smoke subset (SMOKE_RUN in the Makefile; RUN=<regex> for any other)
+make test-integration ENGINES=yugabyte SMOKE=1
+# one of two shards by recorded duration, as CI runs it (internal/testshard)
+make test-integration ENGINES=yugabyte SHARD=1/2
+# the pgxwire driver's own tests (PostgreSQL / CockroachDB / YugabyteDB)
+make test-pgxwire ENGINES=postgres18
+# the mysqlwire driver's own tests (MySQL / MariaDB / TiDB)
+make test-mysqlwire ENGINES=mysql84
+# sqlgen-verify's tests, and every configuration of the repo verified clean (+ SQLite)
+make verify ENGINES=postgres18,mysql84
+# generated call vs hand-written database/sql, PipelineTx wire vs sequential
+make bench-engines ENGINES=postgres18
 make engines-down
 ```
 

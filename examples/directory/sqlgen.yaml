@@ -1,0 +1,33 @@
+# The directory's one statement. `go generate ./examples/directory` turns it into methods of the
+# generated *Queries, with a type for each thing a caller may choose: options, sort order, cursor
+# and column mask.
+package: directory
+out: directory_gen.go
+dialect: sqlite
+
+statements:
+  # One page of an organization's members.
+  #
+  # Optional blocks, {?Name: ...}: each becomes an option (WithRole(r), WithStatuses(s), ...)
+  # that adds its text and its parameters. Without the option neither is part of the statement.
+  #
+  # Keyset pagination: sqlgen.Seek selects the rows after a cursor, sqlgen.Order sorts by the
+  # columns the caller picks among those listed. There is no OFFSET: a page starts after the last
+  # row of the one before, whatever was added or removed ahead of it. The sort columns must be NOT
+  # NULL and the last one listed unique.
+  #
+  # Column mask: any statement with an output list like this one can be asked for a subset of it
+  # (SearchMembersColName | SearchMembersColEmail). The sort columns are always read.
+  - name: SearchMembers
+    kind: many
+    result_type: Member
+    sql: |
+      SELECT id:int64, name:string, email:string, role:string, status:string, joined_at:int64
+      FROM members
+      WHERE org_id = :org_id:int64
+        {?WithRole: AND role = :role:string}
+        {?WithStatuses: AND status IN (:statuses:[]string)}
+        {?WithJoinedSince: AND joined_at >= :joined_since:int64}
+        AND :after:sqlgen.Seek
+      ORDER BY :sort:sqlgen.Order(name, joined_at, id)
+      LIMIT :limit:int64

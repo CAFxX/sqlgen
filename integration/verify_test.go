@@ -12,10 +12,10 @@ import (
 	"time"
 
 	"github.com/CAFxX/sqlgen"
-	clearing "github.com/CAFxX/sqlgen/examples/clearing_exchange"
-	inventory "github.com/CAFxX/sqlgen/examples/ecommerce_inventory"
-	ledger "github.com/CAFxX/sqlgen/examples/fintech_ledger"
-	saas "github.com/CAFxX/sqlgen/examples/saas_multitenant"
+	"github.com/CAFxX/sqlgen/examples/directory"
+	"github.com/CAFxX/sqlgen/examples/ledger"
+	"github.com/CAFxX/sqlgen/internal/testfixtures/clearing"
+	"github.com/CAFxX/sqlgen/internal/testfixtures/inventory"
 	"github.com/CAFxX/sqlgen/verify"
 )
 
@@ -25,8 +25,8 @@ import (
 
 // repoConfigs lists the repository's configuration files whose dialect an engine of family f runs: the
 // PostgreSQL-protocol engines run the postgres and cockroachdb dialects, MySQL and TiDB the mysql one,
-// MariaDB both mysql and mariadb, SQLite its own (the examples are verified separately, each against its
-// own schema).
+// MariaDB both mysql and mariadb, SQLite its own (the examples and internal/testfixtures are verified
+// separately, each against its own schema).
 func repoConfigs(t *testing.T, f family) []string {
 	t.Helper()
 	var out []string
@@ -182,10 +182,14 @@ func TestVerifyRepoConfigsAreClean(t *testing.T) {
 		for _, cfg := range repoConfigs(t, famSQLite) {
 			checkClean(t, ctx, cfg, dsn)
 		}
-		for name, ddl := range map[string]string{"clearing_exchange": clearing.SchemaDDL, "ecommerce_inventory": inventory.SchemaDDL,
-			"fintech_ledger": ledger.SchemaDDL, "saas_multitenant": saas.SchemaDDL} {
+		for dir, ddl := range map[string]string{
+			"../examples/ledger":                 ledger.SchemaDDL,
+			"../examples/directory":              directory.SchemaDDL,
+			"../internal/testfixtures/clearing":  clearing.SchemaDDL,
+			"../internal/testfixtures/inventory": inventory.SchemaDDL,
+		} {
 			_, dsn := sqliteDB(t, ddl)
-			checkClean(t, ctx, filepath.Join("..", "examples", name, "sqlgen.yaml"), dsn)
+			checkClean(t, ctx, filepath.Join(dir, "sqlgen.yaml"), dsn)
 		}
 	})
 }
