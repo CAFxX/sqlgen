@@ -40,8 +40,8 @@ func TestSingleStringsBuilderASTAudit(t *testing.T) {
 		"cache.go",
 		"pipeline.go",
 		"../../generator.go",
-		"../../examples/fintech_ledger/ledger_gen.go",
-		"../../examples/saas_multitenant/portal_gen.go",
+		"../../examples/ledger/ledger_gen.go",
+		"../../examples/directory/directory_gen.go",
 		"../../internal/testfixtures/inventory/inventory_gen.go",
 	}
 

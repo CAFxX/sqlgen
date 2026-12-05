@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/CAFxX/sqlgen"
-	ledger "github.com/CAFxX/sqlgen/examples/fintech_ledger"
-	saas "github.com/CAFxX/sqlgen/examples/saas_multitenant"
+	"github.com/CAFxX/sqlgen/examples/directory"
+	"github.com/CAFxX/sqlgen/examples/ledger"
 	"github.com/CAFxX/sqlgen/internal/testfixtures/clearing"
 	"github.com/CAFxX/sqlgen/internal/testfixtures/inventory"
 	"github.com/CAFxX/sqlgen/verify"
@@ -183,8 +183,8 @@ func TestVerifyRepoConfigsAreClean(t *testing.T) {
 			checkClean(t, ctx, cfg, dsn)
 		}
 		for dir, ddl := range map[string]string{
-			"../examples/fintech_ledger":         ledger.SchemaDDL,
-			"../examples/saas_multitenant":       saas.SchemaDDL,
+			"../examples/ledger":                 ledger.SchemaDDL,
+			"../examples/directory":              directory.SchemaDDL,
 			"../internal/testfixtures/clearing":  clearing.SchemaDDL,
 			"../internal/testfixtures/inventory": inventory.SchemaDDL,
 		} {

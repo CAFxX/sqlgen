@@ -1,0 +1,75 @@
+# Every statement of the ledger. `go generate ./examples/ledger` turns each into a method of the
+# generated *Queries (runs now) and *Pipeline (queues); the hand-written Go holds no SQL.
+package: ledger
+out: ledger_gen.go
+dialect: sqlite
+
+statements:
+  # A multi-row insert takes any number of rows. ASC sorts them by primary key before they are sent,
+  # so that concurrent writers take row locks in one order.
+  - name: InsertAccounts
+    kind: exec
+    sql: |
+      INSERT INTO accounts (org_id, id, balance_cents)
+      VALUES :accounts:[]NewAccount(OrgID:int64 ASC, ID:int64 ASC, BalanceCents:int64)
+
+  # kind: one returns a single row, or sql.ErrNoRows.
+  - name: GetAccount
+    kind: one
+    result_type: Account
+    sql: |
+      SELECT id:int64, balance_cents:int64, status:string
+      FROM accounts
+      WHERE org_id = :org_id:int64 AND id = :id:int64
+    # Conditions: questions a pipeline may ask about the row this statement returned, to choose
+    # what to do next. The database answers them on that row, inside the transaction. Each becomes
+    # a typed method, e.g. GetAccountWhere(future).Covers(amount).
+    conds:
+      - name: Frozen
+        doc: The account is frozen, so nothing may move in or out of it.
+        sql: status = 'frozen'
+      - name: Covers
+        doc: The balance covers the amount.
+        sql: balance_cents >= :amount_cents:int64
+
+  - name: SetFrozen
+    kind: exec
+    sql: |
+      UPDATE accounts SET status = 'frozen'
+      WHERE org_id = :org_id:int64 AND id = :id:int64
+
+  # args: struct passes the parameters by name: several of one type are easy to swap by position.
+  #
+  # Guarded writes: the rule is part of the WHERE clause, so it holds at the moment of the write,
+  # whatever was read before. The caller asserts that one row changed (AssertRows(1)); when the
+  # guard refuses, the pipeline fails and nothing of the transaction commits.
+  - name: Debit
+    kind: exec
+    args: struct
+    sql: |
+      UPDATE accounts SET balance_cents = balance_cents - :amount_cents:int64
+      WHERE org_id = :org_id:int64 AND id = :id:int64
+        AND status = 'active' AND balance_cents >= :amount_cents
+
+  - name: Credit
+    kind: exec
+    args: struct
+    sql: |
+      UPDATE accounts SET balance_cents = balance_cents + :amount_cents:int64
+      WHERE org_id = :org_id:int64 AND id = :id:int64
+        AND status = 'active' AND balance_cents <= 9223372036854775807 - :amount_cents
+
+  # The idempotency key is the primary key: repeating a transfer fails here and moves nothing.
+  - name: InsertTransfer
+    kind: exec
+    args: struct
+    sql: |
+      INSERT INTO transfers (idempotency_key, org_id, sender_id, receiver_id, amount_cents)
+      VALUES (:key:string, :org_id:int64, :sender_id:int64, :receiver_id:int64, :amount_cents:int64)
+
+  - name: InsertRejection
+    kind: exec
+    args: struct
+    sql: |
+      INSERT INTO rejections (idempotency_key, org_id, account_id, amount_cents)
+      VALUES (:key:string, :org_id:int64, :account_id:int64, :amount_cents:int64)
