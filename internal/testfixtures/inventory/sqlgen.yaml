@@ -1,4 +1,4 @@
-package: ecommerce_inventory
+package: inventory
 out: inventory_gen.go
 dialect: sqlite
 

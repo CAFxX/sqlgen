@@ -1,6 +1,6 @@
-//go:generate go run ../../cmd/sqlgen -config sqlgen.yaml
+//go:generate go run ../../../cmd/sqlgen -config sqlgen.yaml
 
-package clearing_exchange
+package clearing
 
 import (
 	"context"
@@ -12,8 +12,8 @@ import (
 )
 
 var (
-	ErrAccountNotActive = errors.New("clearing_exchange: margin account is not active")
-	ErrInvalidTrade     = errors.New("clearing_exchange: trade quantity and price must be positive and accounts distinct")
+	ErrAccountNotActive = errors.New("clearing: margin account is not active")
+	ErrInvalidTrade     = errors.New("clearing: trade quantity and price must be positive and accounts distinct")
 )
 
 const SchemaDDL = `

@@ -1,4 +1,4 @@
-package ecommerce_inventory
+package inventory
 
 import (
 	"context"

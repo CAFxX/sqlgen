@@ -1,6 +1,6 @@
-//go:generate go run ../../cmd/sqlgen -config sqlgen.yaml
+//go:generate go run ../../../cmd/sqlgen -config sqlgen.yaml
 
-package ecommerce_inventory
+package inventory
 
 import (
 	"context"

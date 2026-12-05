@@ -1,4 +1,4 @@
-package clearing_exchange
+package clearing
 
 import (
 	"context"

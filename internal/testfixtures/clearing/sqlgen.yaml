@@ -1,4 +1,4 @@
-package: clearing_exchange
+package: clearing
 out: exchange_gen.go
 dialect: sqlite
 statements:

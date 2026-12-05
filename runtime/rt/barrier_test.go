@@ -531,7 +531,7 @@ func TestGateClosesAfterTheLastUnit(t *testing.T) {
 }
 
 // An operation of several statements under way when the callback returns dooms the transaction at once; one
-// that ended before commits with the rest. (Generated code does this: examples/clearing_exchange.)
+// that ended before commits with the rest. (Generated code does this: internal/testfixtures/clearing.)
 func TestPartsUnderWayAtTheEndDoomTheTransaction(t *testing.T) {
 	t.Parallel()
 	for _, lane := range scopeLanes {

@@ -138,7 +138,7 @@ test-verify:
 	$(ENV) cd verify && SQLGEN_ENGINES=$(verify_engines) go test -race -count=1 -parallel $(PARALLEL) $(GOTESTFLAGS) ./...
 
 # make verify ENGINES=postgres18,mysql84 -> test-verify, then every configuration of the repository (examples,
-# integration fixtures, internal testdata) must verify clean against SQLite and the named engines (all of
+# integration and internal test fixtures) must verify clean against SQLite and the named engines (all of
 # them when ENGINES is empty; a missing DSN fails). test-integration runs the same check on its engines.
 verify: test-verify
 	$(ENV) cd integration && SQLGEN_REQUIRE_ENGINES=1 SQLGEN_ENGINES=$(verify_engines) go test -race -count=1 -parallel $(PARALLEL) -run '^TestVerify' ./

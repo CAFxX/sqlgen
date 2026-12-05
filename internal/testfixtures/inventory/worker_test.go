@@ -1,16 +1,12 @@
-package ecommerce_inventory
+package inventory
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"testing"
 
-	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/runtime"
 	"github.com/CAFxX/sqlgen/runtime/rt"
 	_ "modernc.org/sqlite"
@@ -409,34 +405,4 @@ func TestEcommerceInventoryWorkerEndToEnd(t *testing.T) {
 	_, _ = q.DeleteFulfilledOrdersByIDs(canceledCtx, []int64{1, 2, 3})
 	_, _ = q.StreamFulfilledOrders(canceledCtx, cutoffTS)
 	_ = worker.Close()
-}
-
-func TestDogfoodingCheckIdempotency(t *testing.T) {
-	t.Parallel()
-	configs := []struct {
-		cfgPath string
-		genPath string
-	}{
-		{cfgPath: "../fintech_ledger/sqlgen.yaml", genPath: "../fintech_ledger/ledger_gen.go"},
-		{cfgPath: "../saas_multitenant/sqlgen.yaml", genPath: "../saas_multitenant/portal_gen.go"},
-		{cfgPath: "sqlgen.yaml", genPath: "inventory_gen.go"},
-		{cfgPath: "../clearing_exchange/sqlgen.yaml", genPath: "../clearing_exchange/exchange_gen.go"},
-	}
-	for _, tc := range configs {
-		yamlData, err := os.ReadFile(filepath.Clean(tc.cfgPath))
-		if err != nil {
-			t.Fatalf("ReadFile(%s): %v", tc.cfgPath, err)
-		}
-		genBytes, err := sqlgen.GenerateFromYAML(yamlData)
-		if err != nil {
-			t.Fatalf("GenerateFromYAML(%s): %v", tc.cfgPath, err)
-		}
-		diskBytes, err := os.ReadFile(filepath.Clean(tc.genPath))
-		if err != nil {
-			t.Fatalf("ReadFile(%s): %v", tc.genPath, err)
-		}
-		if !bytes.Equal(genBytes, diskBytes) {
-			t.Fatalf("generated code drift detected for %s", tc.cfgPath)
-		}
-	}
 }

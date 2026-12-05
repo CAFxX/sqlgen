@@ -42,7 +42,7 @@ func TestSingleStringsBuilderASTAudit(t *testing.T) {
 		"../../generator.go",
 		"../../examples/fintech_ledger/ledger_gen.go",
 		"../../examples/saas_multitenant/portal_gen.go",
-		"../../examples/ecommerce_inventory/inventory_gen.go",
+		"../../internal/testfixtures/inventory/inventory_gen.go",
 	}
 
 	fset := token.NewFileSet()
