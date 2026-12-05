@@ -191,8 +191,8 @@ it (an order line cannot point at a listing of another marketplace).
   it is part of a bundle, a retired one that was on sale (`products.activated_at`) keeps its title and quantity but no
   id; one that never was, a draft or a draft that was retired, shows its quantity only. The catalog's query withholds
   the rest, so it never leaves the module (`TestProductPageShowsNothingNeverOnSale`). The upgrade that added the
-  column records active products as on sale, and retired ones that have a variant, as nothing tells whether those
-  were (`TestUpgradeKeepsWhatWasOnSaleNamed`).
+  column records only the products then active as on sale: nothing tells whether a retired one ever was
+  (`TestUpgradeKeepsWhatWasOnSaleNamed`).
 
 ## 6. Migrations
 

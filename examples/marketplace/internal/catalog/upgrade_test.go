@@ -34,9 +34,9 @@ func firstVersion(t *testing.T) []migrate.Module {
 	return mods
 }
 
-// What was on sale before the upgrade stays named in the bundles it is part of: the products that
-// were active, whenever they are retired, and the retired ones that had a variant to sell. Drafts
-// and what never had a variant stay unannounced.
+// The products on sale at the upgrade stay named in the bundles they are part of, also once
+// retired. Drafts stay unannounced, and so do products already retired: nothing tells whether those
+// were on sale.
 func TestUpgradeKeepsWhatWasOnSaleNamed(t *testing.T) {
 	t.Parallel()
 	d := testpg.Empty(t)
@@ -53,8 +53,7 @@ func TestUpgradeKeepsWhatWasOnSaleNamed(t *testing.T) {
 	}
 	bundle := product("Bundle", "active", 1)
 	live := product("Live", "active", 1)
-	parts := []int64{live, product("Retired before", "retired", 1),
-		product("NEVER SOLD", "retired"), product("DRAFT", "draft", 1)}
+	parts := []int64{live, product("RETIRED BEFORE", "retired", 1), product("DRAFT", "draft", 1)}
 	for i, part := range parts {
 		s.Relate(t, part, catalog.PartOfBundle, bundle, int64(i+1))
 	}
@@ -75,7 +74,7 @@ func TestUpgradeKeepsWhatWasOnSaleNamed(t *testing.T) {
 			named[c.Quantity] = *c.Title
 		}
 	}
-	if want := map[int64]string{1: "Live", 2: "Retired before"}; !reflect.DeepEqual(named, want) {
+	if want := map[int64]string{1: "Live"}; !reflect.DeepEqual(named, want) {
 		t.Errorf("the upgraded bundle names %v, want %v", named, want)
 	}
 }

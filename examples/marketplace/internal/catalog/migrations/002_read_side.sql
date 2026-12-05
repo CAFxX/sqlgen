@@ -12,17 +12,13 @@ ALTER TABLE catalog.variants ADD UNIQUE (tenant_id, public_id);
 -- When the product went on sale; NULL for one that never did. A retired product that was on sale
 -- is still named where it is part of something (a bundle); one that never was stays unannounced.
 ALTER TABLE catalog.products ADD COLUMN activated_at timestamptz;
--- The first version recorded no such time: every active product went on sale, and a retired one
--- with a variant (which going on sale requires) is taken to have; updated_at is the latest that can
--- have been. Row-level security, forced on the owner too, is lifted for the one statement: the
--- migration runs under no tenant.
+-- The first version recorded no such time: every active product is on sale (updated_at is the
+-- latest it can have gone on sale), and nothing tells whether a retired one ever was, so none is
+-- taken to have been: a title that was never public must not become so. Row-level security, forced
+-- on the owner too, is lifted for the one statement: the migration runs under no tenant.
 ALTER TABLE catalog.products NO FORCE ROW LEVEL SECURITY;
-ALTER TABLE catalog.variants NO FORCE ROW LEVEL SECURITY;
-UPDATE catalog.products p SET activated_at = p.updated_at
-WHERE p.status = 'active' OR p.status = 'retired' AND EXISTS (
-    SELECT 1 FROM catalog.variants v WHERE v.tenant_id = p.tenant_id AND v.product_id = p.id);
+UPDATE catalog.products SET activated_at = updated_at WHERE status = 'active';
 ALTER TABLE catalog.products FORCE ROW LEVEL SECURITY;
-ALTER TABLE catalog.variants FORCE ROW LEVEL SECURITY;
 -- Titles and creation times are sort keys that travel inside page cursors, so they are bounded.
 ALTER TABLE catalog.products ADD CONSTRAINT products_title_length
     CHECK (char_length(title) <= 200);
