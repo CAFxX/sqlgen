@@ -22,6 +22,16 @@ func TestMain(m *testing.M) { os.Exit(testpg.Run(m)) }
 
 func ptr[T any](v T) *T { return &v }
 
+// decimal parses a number written in plain notation.
+func decimal(t testing.TB, s string) *platform.Decimal {
+	t.Helper()
+	d, err := platform.ParseDecimal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &d
+}
+
 // read runs fn as one scoped read pipeline and fails the test on error.
 func read(t *testing.T, db *platform.DB, tenant platform.TenantID, fn func(c catalog.Ops)) {
 	t.Helper()
@@ -359,7 +369,7 @@ func TestSetAndReadAttributes(t *testing.T) {
 	if err := app.Write(ctx, tn.ID, func(p *runtime.Pipeline) error {
 		c := catalog.In(p, tn.ID)
 		c.SetAttributes([]catalog.AttributeValueInput{
-			{ProductSlug: slug, Key: "screen_in", Decimal: ptr(15.6)},
+			{ProductSlug: slug, Key: "screen_in", Decimal: decimal(t, "15.6")},
 			{ProductSlug: slug, Key: "memory_gb", Int: ptr(int64(64))},
 			{ProductSlug: slug, Key: "processor", Option: ptr("x86-i7")},
 			{ProductSlug: slug, Key: "touchscreen", Bool: ptr(true)},
@@ -373,7 +383,7 @@ func TestSetAndReadAttributes(t *testing.T) {
 	for _, a := range ok(t, attrs.Get) {
 		got[a.Key] = a
 	}
-	if a := got["screen_in"]; a.DecValue == nil || *a.DecValue != 15.6 || a.Unit == nil ||
+	if a := got["screen_in"]; a.DecValue == nil || a.DecValue.String() != "15.6" || a.Unit == nil ||
 		*a.Unit != "in" {
 		t.Errorf("screen_in = %+v", a)
 	}

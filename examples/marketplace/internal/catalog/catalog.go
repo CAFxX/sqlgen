@@ -101,6 +101,15 @@ const (
 // tree cyclic.
 func IsCategoryCycle(err error) bool { return platform.Constraint(err) == ConstraintCategoryCycle }
 
+// The size of a product. The pages list every variant, image and attribute value of a product, so
+// the database refuses a product with more than these (the migration's triggers hold the same
+// numbers; TestProductSizeIsBounded pins both).
+const (
+	MaxVariantsPerProduct   = 100
+	MaxImagesPerProduct     = 20
+	MaxAttributesPerProduct = 50
+)
+
 // Ops is the view of a pipeline for one tenant: every statement it queues carries that tenant's id.
 type Ops struct {
 	pl     *catalogdb.Pipeline
@@ -299,7 +308,9 @@ func (o Ops) Neighbourhood(root int64, maxDepth int32,
 }
 
 // Bounds of the expansion of a bundle into its components. The contents of a bundle past any of
-// them are not listed.
+// them are not listed, and the database refuses to store one (a relation that would pass them, or
+// close a cycle, is a BoundError; the migration holds the same numbers as catalog.bundle_leaves'
+// defaults, which the read passes explicitly).
 const (
 	MaxBundleDepth = 32 // levels of bundles within bundles; a cycle passes every depth
 	// MaxBundleLinks bounds the component links read, a link counting once per level it is
@@ -337,7 +348,7 @@ func (c Contents) Get() (BundleContents, error) {
 
 // BundleComponents explodes a bundle into its leaf components.
 func (o Ops) BundleComponents(bundle runtime.Arg[int64]) Contents {
-	return Contents{o.pl.BundleComponents(o.tenant, bundle, MaxBundleLinks, MaxBundleDepth,
+	return Contents{o.pl.BundleComponents(o.tenant, bundle, MaxBundleDepth, MaxBundleLinks,
 		MaxBundleQuantity)}
 }
 

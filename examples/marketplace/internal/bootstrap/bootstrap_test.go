@@ -12,7 +12,7 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(testpg.Run(m)) }
 
-const moduleSchemas = `ARRAY['tenants', 'catalog', 'sellers', 'audit']`
+const moduleSchemas = `ARRAY['tenants', 'catalog', 'sellers', 'audit', 'pricing', 'inventory']`
 
 // The tenancy rules of ARCHITECTURE.md as a check over the whole schema, so that a table a later
 // module adds cannot forget them: every tenant-owned table has tenant_id, first in its primary key,

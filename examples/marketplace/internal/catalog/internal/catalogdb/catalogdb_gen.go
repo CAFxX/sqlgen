@@ -191,7 +191,7 @@ type AttributeValueInput struct {
 	Key         string
 	Text        *string
 	Int         *int64
-	Decimal     *float64
+	Decimal     *platform.Decimal
 	Bool        *bool
 	Option      *string
 }
@@ -330,7 +330,7 @@ type ProductAttribute struct {
 	Unit        *string
 	TextValue   *string
 	IntValue    *int64
-	DecValue    *float64
+	DecValue    *platform.Decimal
 	BoolValue   *bool
 	OptionValue *string
 	OptionLabel *string
@@ -2763,7 +2763,7 @@ var descProductAttributes = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor
 	TopOrderBy:  true,
 	SortKeys:    []string{"d.position", "d.key"},
 	SortKeyMods: []string{"", ""},
-	StaticSQL:   "SELECT d.key, d.label, d.value_type, d.unit, v.text_value, v.int_value, v.dec_value::float8 AS dec_value, v.bool_value, o.value AS option_value, o.label AS option_label\nFROM catalog.product_attribute_values v\nJOIN catalog.attribute_definitions d ON d.tenant_id = v.tenant_id AND d.id = v.attribute_id\nLEFT JOIN catalog.attribute_options o ON o.tenant_id = v.tenant_id\n  AND o.attribute_id = v.attribute_id AND o.id = v.option_id\nWHERE v.tenant_id = $1 AND v.product_id = $2\nORDER BY d.position, d.key",
+	StaticSQL:   "SELECT d.key, d.label, d.value_type, d.unit, v.text_value, v.int_value, v.dec_value::text AS dec_value, v.bool_value, o.value AS option_value, o.label AS option_label\nFROM catalog.product_attribute_values v\nJOIN catalog.attribute_definitions d ON d.tenant_id = v.tenant_id AND d.id = v.attribute_id\nLEFT JOIN catalog.attribute_options o ON o.tenant_id = v.tenant_id\n  AND o.attribute_id = v.attribute_id AND o.id = v.option_id\nWHERE v.tenant_id = $1 AND v.product_id = $2\nORDER BY d.position, d.key",
 	Segments:    []string{"SELECT ", "\n", "FROM catalog.product_attribute_values v\nJOIN catalog.attribute_definitions d ON d.tenant_id = v.tenant_id AND d.id = v.attribute_id\nLEFT JOIN catalog.attribute_options o ON o.tenant_id = v.tenant_id\n  AND o.attribute_id = v.attribute_id AND o.id = v.option_id\nWHERE v.tenant_id = ", " AND v.product_id = ", "\n", "ORDER BY d.position, d.key"},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotSelectCols},
@@ -2772,7 +2772,7 @@ var descProductAttributes = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotSelectGuardHaving},
 	},
-	SelectColExprs: []string{"d.key", "d.label", "d.value_type", "d.unit", "v.text_value", "v.int_value", "v.dec_value::float8 AS dec_value", "v.bool_value", "o.value AS option_value", "o.label AS option_label"},
+	SelectColExprs: []string{"d.key", "d.label", "d.value_type", "d.unit", "v.text_value", "v.int_value", "v.dec_value::text AS dec_value", "v.bool_value", "o.value AS option_value", "o.label AS option_label"},
 })
 
 func expandProductAttributesParams(dst *[]any, dialect rt.Dialect, p paramsProductAttributes) error {
@@ -5693,8 +5693,8 @@ const (
 type paramsBundleComponents struct {
 	TenantID    int64
 	BundleID    int64
-	MaxLinks    int64
 	MaxDepth    int32
+	MaxLinks    int64
 	MaxQuantity int64
 	SelectCols  BundleComponentsCols
 }
@@ -5704,27 +5704,22 @@ var descBundleComponents = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Package:     "catalogdb",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
-	SortKeys:    []string{"(CASE WHEN p.status = 'active' OR p.status = 'retired' AND p.activated_at IS NOT NULL\n         THEN p.title END)", "(CASE WHEN b.over_bounds THEN 0 ELSE COALESCE(c.quantity, 0) END::bigint)", "(COALESCE(p.id, 0))"},
+	SortKeys:    []string{"(CASE WHEN p.status = 'active' OR p.status = 'retired' AND p.activated_at IS NOT NULL\n         THEN p.title END)", "(COALESCE(c.quantity, 0)::bigint)", "(COALESCE(p.id, 0))"},
 	SortKeyMods: []string{"", "", ""},
-	StaticSQL:   "WITH RECURSIVE level(depth, ids, quantities, links) AS (\n  SELECT 0, ARRAY[p.id], ARRAY[1::numeric], 0::bigint\n  FROM catalog.products p\n  WHERE p.tenant_id = $1 AND p.id = $2\n  UNION ALL\n  SELECT l.depth + 1, n.ids, n.quantities, l.links + n.links\n  FROM level l\n  CROSS JOIN LATERAL (\n    SELECT array_agg(g.id) AS ids, array_agg(g.quantity) AS quantities,\n           SUM(g.links)::bigint AS links\n    FROM (\n      SELECT e.id, SUM(e.quantity) AS quantity, count(*) AS links\n      FROM (\n        SELECT r.from_product_id AS id, f.quantity * r.quantity AS quantity\n        FROM unnest(l.ids, l.quantities) AS f(id, quantity)\n        JOIN catalog.product_relations r ON r.tenant_id = $3\n          AND r.relation = 'part_of_bundle' AND r.to_product_id = f.id\n        LIMIT $4 + 1\n      ) AS e\n      GROUP BY e.id\n    ) AS g\n  ) AS n\n  WHERE n.ids IS NOT NULL AND l.depth <= $5 AND l.links <= $6\n), leaf AS (\n  SELECT u.id, SUM(u.quantity) AS quantity\n  FROM level l\n  CROSS JOIN LATERAL unnest(l.ids, l.quantities) AS u(id, quantity)\n  WHERE l.depth > 0 AND NOT EXISTS (SELECT 1 FROM catalog.product_relations x\n    WHERE x.tenant_id = $7 AND x.relation = 'part_of_bundle'\n      AND x.to_product_id = u.id)\n  GROUP BY u.id\n), bound AS (\n  SELECT EXISTS (SELECT 1 FROM level l\n                 WHERE l.depth > $8 OR l.links > $9)\n      OR EXISTS (SELECT 1 FROM leaf c\n                 WHERE c.quantity > $10) AS over_bounds\n)\nSELECT COALESCE(p.id, 0) AS product_id, CASE WHEN p.status = 'active' THEN p.public_id END\n         AS product_public_id, CASE WHEN p.status = 'active' THEN p.slug END AS slug, CASE WHEN p.status = 'active' OR p.status = 'retired' AND p.activated_at IS NOT NULL\n         THEN p.title END AS title, CASE WHEN b.over_bounds THEN 0 ELSE COALESCE(c.quantity, 0) END::bigint\n         AS quantity, b.over_bounds\nFROM bound b\nLEFT JOIN (leaf c JOIN catalog.products p ON p.tenant_id = $11 AND p.id = c.id)\n  ON NOT b.over_bounds\nWHERE b.over_bounds OR p.id IS NOT NULL\nORDER BY title, quantity, product_id",
-	Segments:    []string{"WITH RECURSIVE level(depth, ids, quantities, links) AS (\n  SELECT 0, ARRAY[p.id], ARRAY[1::numeric], 0::bigint\n  FROM catalog.products p\n  WHERE p.tenant_id = ", " AND p.id = ", "\n  UNION ALL\n  SELECT l.depth + 1, n.ids, n.quantities, l.links + n.links\n  FROM level l\n  CROSS JOIN LATERAL (\n    SELECT array_agg(g.id) AS ids, array_agg(g.quantity) AS quantities,\n           SUM(g.links)::bigint AS links\n    FROM (\n      SELECT e.id, SUM(e.quantity) AS quantity, count(*) AS links\n      FROM (\n        SELECT r.from_product_id AS id, f.quantity * r.quantity AS quantity\n        FROM unnest(l.ids, l.quantities) AS f(id, quantity)\n        JOIN catalog.product_relations r ON r.tenant_id = ", "\n          AND r.relation = 'part_of_bundle' AND r.to_product_id = f.id\n        LIMIT ", " + 1\n      ) AS e\n      GROUP BY e.id\n    ) AS g\n  ) AS n\n  WHERE n.ids IS NOT NULL AND l.depth <= ", " AND l.links <= ", "\n), leaf AS (\n  SELECT u.id, SUM(u.quantity) AS quantity\n  FROM level l\n  CROSS JOIN LATERAL unnest(l.ids, l.quantities) AS u(id, quantity)\n  WHERE l.depth > 0 AND NOT EXISTS (SELECT 1 FROM catalog.product_relations x\n    WHERE x.tenant_id = ", " AND x.relation = 'part_of_bundle'\n      AND x.to_product_id = u.id)\n  GROUP BY u.id\n), bound AS (\n  SELECT EXISTS (SELECT 1 FROM level l\n                 WHERE l.depth > ", " OR l.links > ", ")\n      OR EXISTS (SELECT 1 FROM leaf c\n                 WHERE c.quantity > ", ") AS over_bounds\n)\nSELECT ", "\n", "FROM bound b\nLEFT JOIN (leaf c JOIN catalog.products p ON p.tenant_id = ", " AND p.id = c.id)\n  ON NOT b.over_bounds\nWHERE b.over_bounds OR p.id IS NOT NULL\n", "ORDER BY title, quantity, product_id"},
+	StaticSQL:   "SELECT COALESCE(p.id, 0) AS product_id, CASE WHEN p.status = 'active' THEN p.public_id END\n         AS product_public_id, CASE WHEN p.status = 'active' THEN p.slug END AS slug, CASE WHEN p.status = 'active' OR p.status = 'retired' AND p.activated_at IS NOT NULL\n         THEN p.title END AS title, COALESCE(c.quantity, 0)::bigint AS quantity, (c.exceeds IS NOT NULL) AS over_bounds\nFROM catalog.bundle_leaves($1, $2, $3,\n  $4, $5) AS c\nLEFT JOIN catalog.products p ON p.tenant_id = $6 AND p.id = c.product_id\nORDER BY title, quantity, product_id",
+	Segments:    []string{"SELECT ", "\n", "FROM catalog.bundle_leaves(", ", ", ", ", ",\n  ", ", ", ") AS c\nLEFT JOIN catalog.products p ON p.tenant_id = ", " AND p.id = c.product_id\n", "ORDER BY title, quantity, product_id"},
 	Slots: []rt.Slot{
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotSelectCols},
 		{Kind: rt.SlotColPreds},
 		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotSelectGuardHaving},
 	},
-	SelectColExprs: []string{"COALESCE(p.id, 0) AS product_id", "CASE WHEN p.status = 'active' THEN p.public_id END\n         AS product_public_id", "CASE WHEN p.status = 'active' THEN p.slug END AS slug", "CASE WHEN p.status = 'active' OR p.status = 'retired' AND p.activated_at IS NOT NULL\n         THEN p.title END AS title", "CASE WHEN b.over_bounds THEN 0 ELSE COALESCE(c.quantity, 0) END::bigint\n         AS quantity", "b.over_bounds"},
+	SelectColExprs: []string{"COALESCE(p.id, 0) AS product_id", "CASE WHEN p.status = 'active' THEN p.public_id END\n         AS product_public_id", "CASE WHEN p.status = 'active' THEN p.slug END AS slug", "CASE WHEN p.status = 'active' OR p.status = 'retired' AND p.activated_at IS NOT NULL\n         THEN p.title END AS title", "COALESCE(c.quantity, 0)::bigint AS quantity", "(c.exceeds IS NOT NULL) AS over_bounds"},
 })
 
 func expandBundleComponentsParams(dst *[]any, dialect rt.Dialect, p paramsBundleComponents) error {
@@ -5735,11 +5730,6 @@ func expandBundleComponentsParams(dst *[]any, dialect rt.Dialect, p paramsBundle
 	}
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.BundleID)
-	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, p.MaxLinks)
-	*dst = append(*dst, p.MaxDepth)
-	*dst = append(*dst, p.MaxLinks)
-	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.MaxDepth)
 	*dst = append(*dst, p.MaxLinks)
 	*dst = append(*dst, p.MaxQuantity)
@@ -5755,11 +5745,6 @@ func expandBundleComponentsPipelineParams(dst *[]any, dialect rt.Dialect, p para
 	}
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, rt.BindArg(h, "catalogdb.BundleComponents", "BundleID", fwd0))
-	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, p.MaxLinks)
-	*dst = append(*dst, p.MaxDepth)
-	*dst = append(*dst, p.MaxLinks)
-	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.MaxDepth)
 	*dst = append(*dst, p.MaxLinks)
 	*dst = append(*dst, p.MaxQuantity)
@@ -5776,7 +5761,7 @@ func computeBundleComponentsKey(p paramsBundleComponents) (rt.VariantKey, uint64
 	var colMask uint64
 	colMask = uint64(p.SelectCols & BundleComponentsColsAll)
 	if colMask != 0 {
-		colMask |= 0x39
+		colMask |= 0x19
 	}
 	if colMask == uint64(BundleComponentsColsAll) {
 		colMask = 0
@@ -5791,12 +5776,12 @@ func computeBundleComponentsKey(p paramsBundleComponents) (rt.VariantKey, uint64
 }
 
 // BundleComponentsQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func BundleComponentsQuery(tenantID int64, bundleID int64, maxLinks int64, maxDepth int32, maxQuantity int64, selectCols ...BundleComponentsCols) runtime.Query {
+func BundleComponentsQuery(tenantID int64, bundleID int64, maxDepth int32, maxLinks int64, maxQuantity int64, selectCols ...BundleComponentsCols) runtime.Query {
 	p := paramsBundleComponents{
 		TenantID:    tenantID,
 		BundleID:    bundleID,
-		MaxLinks:    maxLinks,
 		MaxDepth:    maxDepth,
+		MaxLinks:    maxLinks,
 		MaxQuantity: maxQuantity,
 		SelectCols:  rt.OrCols(selectCols),
 	}
@@ -5849,18 +5834,18 @@ func scanBundleComponentsRow(scanner interface{ Scan(...any) error }, dst *Bundl
 	return nil
 }
 
-func (q *Queries) BundleComponents(ctx context.Context, tenantID int64, bundleID int64, maxLinks int64, maxDepth int32, maxQuantity int64, selectCols ...BundleComponentsCols) ([]BundleComponent, error) {
-	return runtime.AppendTo(nil, q.BundleComponentsSeq(ctx, tenantID, bundleID, maxLinks, maxDepth, maxQuantity, selectCols...))
+func (q *Queries) BundleComponents(ctx context.Context, tenantID int64, bundleID int64, maxDepth int32, maxLinks int64, maxQuantity int64, selectCols ...BundleComponentsCols) ([]BundleComponent, error) {
+	return runtime.AppendTo(nil, q.BundleComponentsSeq(ctx, tenantID, bundleID, maxDepth, maxLinks, maxQuantity, selectCols...))
 }
 
-func (q *Queries) BundleComponentsSeq(ctx context.Context, tenantID int64, bundleID int64, maxLinks int64, maxDepth int32, maxQuantity int64, selectCols ...BundleComponentsCols) iter.Seq2[BundleComponent, error] {
+func (q *Queries) BundleComponentsSeq(ctx context.Context, tenantID int64, bundleID int64, maxDepth int32, maxLinks int64, maxQuantity int64, selectCols ...BundleComponentsCols) iter.Seq2[BundleComponent, error] {
 	return func(yield func(BundleComponent, error) bool) {
 		var zero BundleComponent
 		p := paramsBundleComponents{
 			TenantID:    tenantID,
 			BundleID:    bundleID,
-			MaxLinks:    maxLinks,
 			MaxDepth:    maxDepth,
+			MaxLinks:    maxLinks,
 			MaxQuantity: maxQuantity,
 			SelectCols:  rt.OrCols(selectCols),
 		}
@@ -5902,11 +5887,11 @@ func (q *Queries) BundleComponentsSeq(ctx context.Context, tenantID int64, bundl
 	}
 }
 
-func (pl *Pipeline) BundleComponents(tenantID int64, bundleID runtime.Arg[int64], maxLinks int64, maxDepth int32, maxQuantity int64, selectCols ...BundleComponentsCols) *runtime.SliceFuture[BundleComponent] {
+func (pl *Pipeline) BundleComponents(tenantID int64, bundleID runtime.Arg[int64], maxDepth int32, maxLinks int64, maxQuantity int64, selectCols ...BundleComponentsCols) *runtime.SliceFuture[BundleComponent] {
 	p := paramsBundleComponents{
 		TenantID:    tenantID,
-		MaxLinks:    maxLinks,
 		MaxDepth:    maxDepth,
+		MaxLinks:    maxLinks,
 		MaxQuantity: maxQuantity,
 		SelectCols:  rt.OrCols(selectCols),
 	}

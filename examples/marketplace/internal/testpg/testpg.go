@@ -246,6 +246,7 @@ func (d *DB) open(tb testing.TB, role string, wire bool, with ...func(*pgx.ConnC
 		db = sql.OpenDB(stdlib.GetConnector(*cfg, noPing))
 	}
 	db.SetMaxOpenConns(8)
+	db.SetMaxIdleConns(1) // a test holds its pools until it ends: keep the server's slots free
 	tb.Cleanup(func() { db.Close() })
 	return db
 }

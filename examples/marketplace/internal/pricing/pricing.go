@@ -1,0 +1,203 @@
+// Package pricing owns what a buyer pays: the history of a listing's price (the price at any
+// time), promotions (a share or an amount off the price of one seller's listings or of all),
+// coupons (codes for the promotions that need one, with limits in all and per buyer) and the record
+// of their redemptions.
+//
+// A listing carries its seller's asking price (the sellers module's; search shows it). Pricing
+// records how that price changed, one non-overlapping period at a time, so that "the price at time
+// t" has an answer, and what is taken off it. EffectivePrices and PricedOffers (contract.go) are
+// the queries other modules compose; the steps below are what writes.
+//
+// Composition idioms (the same in every module; see ARCHITECTURE.md, "Composition"): operations are
+// methods of Ops, a tenant-bound view of a shared pipeline, and queue typed steps whose futures
+// and forwarded values (runtime.Arg) cross modules; the orchestrator owns the transaction.
+package pricing
+
+import (
+	"embed"
+	"errors"
+	"time"
+
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/migrate"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/pricing/internal/pricingdb"
+	"github.com/CAFxX/sqlgen/runtime"
+)
+
+//go:embed migrations/*.sql
+var migrations embed.FS
+
+// Migrations is the module's migration set.
+func Migrations() migrate.Module {
+	return migrate.Module{Name: "pricing", FS: migrations, Dir: "migrations"}
+}
+
+type (
+	PricePeriod = pricingdb.PricePeriod
+	Promotion   = pricingdb.Promotion
+	Coupon      = pricingdb.Coupon
+	Terms       = pricingdb.Terms
+	Quoted      = pricingdb.Quoted
+)
+
+// Ops is the view of a pipeline for one tenant: every statement it queues carries that tenant's id.
+type Ops struct {
+	pl     *pricingdb.Pipeline
+	tenant int64
+}
+
+// In returns the pricing operations on p for the tenant.
+func In(p *runtime.Pipeline, tenant platform.TenantID) Ops {
+	return Ops{pricingdb.WrapPipeline(p), int64(tenant)}
+}
+
+// What a failed step is, for the use case to tell a buyer; see AsRefusal.
+const (
+	labelStartPrice = "pricing: start price"
+	labelClaim      = "pricing: claim coupon"
+	labelRecord     = "pricing: record redemption"
+)
+
+// Refusal is a reason pricing refused a step, as the use case that queued it reads it from the
+// error of the pipeline (the whole pipeline is rolled back).
+type Refusal int
+
+const (
+	// CouponUnavailable: no such coupon, or it, or its promotion, has ended or is outside its
+	// window, or its redemptions are used up.
+	CouponUnavailable Refusal = iota + 1
+	// PartyLimitReached: the party has redeemed the coupon as often as it may.
+	PartyLimitReached
+	// PriceInTheFuture: a price change takes effect no later than the transaction.
+	PriceInTheFuture
+	// PriceOverlaps: the listing has a price period at or after the new one's start.
+	PriceOverlaps
+	// TooManyPromotions: the marketplace has MaxAutomaticPromotions already.
+	TooManyPromotions
+)
+
+// AsRefusal reports which refusal err is, when it is one.
+func AsRefusal(err error) (Refusal, bool) {
+	var a *runtime.AssertionError
+	if errors.As(err, &a) {
+		switch a.Label {
+		case labelClaim:
+			return CouponUnavailable, true
+		case labelRecord:
+			return PartyLimitReached, true
+		case labelStartPrice:
+			return PriceInTheFuture, true
+		}
+	}
+	switch platform.Constraint(err) {
+	case "redemptions_within_party_limit":
+		return PartyLimitReached, true
+	case "listing_prices_do_not_overlap":
+		return PriceOverlaps, true
+	case "too_many_automatic_promotions":
+		return TooManyPromotions, true
+	}
+	return 0, false
+}
+
+// SetPrice makes price (minor units) the listing's price from effectiveFrom on: it ends the
+// listing's open period there and opens a new one. effectiveFrom is no later than the
+// transaction's time and later than the start of the open period (PriceInTheFuture, PriceOverlaps).
+// The asking price on the listing is the sellers module's (what search shows): change both in one
+// transaction (app.ChangePrice does).
+func (o Ops) SetPrice(listing runtime.Arg[int64], price int64,
+	effectiveFrom time.Time) *runtime.ExecFuture {
+	o.pl.EndOpenPrice(effectiveFrom.UTC(), o.tenant, listing)
+	return o.pl.StartPrice(o.tenant, listing, effectiveFrom.UTC(), price).AssertRows(1).Label(
+		labelStartPrice)
+}
+
+// MaxPage bounds a page of a list: a limit is clamped to 1..MaxPage.
+const MaxPage = 200
+
+func page(limit int) int64 { return int64(min(max(limit, 1), MaxPage)) }
+
+// PriceHistory lists the periods a listing had a price, the latest first, at most limit of them.
+func (o Ops) PriceHistory(listing int64, limit int) *runtime.SliceFuture[PricePeriod] {
+	return o.pl.PriceHistory(o.tenant, listing, page(limit))
+}
+
+// MaxQuoteListings bounds the listings of one Quote.
+const MaxQuoteListings = 200
+
+// Quote is the price of each listing, at time at, as PricedOffers defines it (a listing that is not
+// on sale has no row). It takes between 1 and MaxQuoteListings listings, with positive ids.
+func (o Ops) Quote(at time.Time, listings []int64) (*runtime.SliceFuture[Quoted], error) {
+	if len(listings) < 1 || len(listings) > MaxQuoteListings {
+		return nil, bad("%d listings (1 to %d allowed)", len(listings), MaxQuoteListings)
+	}
+	for _, l := range listings {
+		if l < 1 {
+			return nil, bad("listing %d", l)
+		}
+	}
+	return o.pl.Quote(PricedOffers(platform.TenantID(o.tenant), at), listings), nil
+}
+
+// CreatePromotion creates a promotion and returns its id.
+func (o Ops) CreatePromotion(s PromotionSpec) *runtime.RowFuture[int64] {
+	var bps *int32
+	var amount *int64
+	switch s.discount.kind {
+	case KindPercent:
+		bps = &s.discount.percentBps
+	case KindFixed:
+		amount = &s.discount.amountMinor
+	}
+	return o.pl.CreatePromotion(o.tenant, s.name, s.discount.kind, bps, amount, s.seller,
+		s.needsCoupon, s.window.start, s.window.end)
+}
+
+// EndPromotion ends a promotion (and with it its coupons). It affects no row when it has ended.
+func (o Ops) EndPromotion(id int64) *runtime.ExecFuture {
+	return o.pl.EndPromotion(o.tenant, id)
+}
+
+// Promotions lists a page of promotions, oldest first, those after the id afterID.
+func (o Ops) Promotions(afterID int64, limit int) *runtime.SliceFuture[Promotion] {
+	return o.pl.ListPromotions(o.tenant, afterID, page(limit))
+}
+
+// CreateCoupon creates a coupon of a promotion that needs one (the database refuses another).
+func (o Ops) CreateCoupon(promotion runtime.Arg[int64], s CouponSpec) *runtime.RowFuture[int64] {
+	return o.pl.CreateCoupon(o.tenant, promotion, string(s.code), s.maxRedemptions, s.maxPerParty)
+}
+
+// Coupon reads a coupon by its code.
+func (o Ops) Coupon(code CouponCode) *runtime.RowFuture[Coupon] {
+	return o.pl.GetCoupon(o.tenant, string(code))
+}
+
+// Redemption is the pending outcome of Redeem.
+type Redemption struct {
+	id    *runtime.RowFuture[int64]
+	terms *runtime.RowFuture[Terms]
+}
+
+// Get returns the id of the redemption and the terms of the promotion it redeemed (DiscountFrom
+// makes a Discount of them), once the pipeline has run.
+func (r Redemption) Get() (id int64, terms Terms, err error) {
+	if id, err = r.id.Get(); err != nil {
+		return 0, Terms{}, err
+	}
+	terms, err = r.terms.Get()
+	return id, terms, err
+}
+
+// Redeem redeems the coupon for a party (a person or organization of the tenants module; a
+// forwarded value is fine) for the reference (the checkout's idempotency key: a checkout redeems a
+// coupon once). It is one conditional claim of the coupon and one of the party's share, both
+// asserted: when the coupon is unavailable (CouponUnavailable) or the party has used its share
+// (PartyLimitReached) the pipeline fails and rolls back, nothing is counted, and of any number of
+// concurrent redemptions exactly as many succeed as the limits allow.
+func (o Ops) Redeem(code CouponCode, party runtime.Arg[int64], reference string) Redemption {
+	claim := o.pl.ClaimCoupon(o.tenant, string(code)).AssertFound().Label(labelClaim)
+	recorded := o.pl.RecordRedemption(o.tenant, party, reference, claim.Arg()).AssertFound().Label(
+		labelRecord)
+	return Redemption{recorded, o.pl.CouponTerms(o.tenant, claim.Arg())}
+}

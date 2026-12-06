@@ -59,6 +59,11 @@ var composed = map[string]map[string]string{
 	"catalog": {
 		"ProductMatches": "InCategories and WithAttributes together are two slots (search tests)",
 	},
+	"pricing": {
+		"EffectivePrices": "composes sellers.PublishedOffers (pricing tests)",
+		"PricedOffers":    "composes EffectivePrices (pricing tests)",
+		"Quote":           "composes PricedOffers (pricing tests)",
+	},
 	"search": {
 		"Hits":          "search owns no table, four slots (search tests)",
 		"SoldProducts":  "search owns no table, three slots (search tests)",

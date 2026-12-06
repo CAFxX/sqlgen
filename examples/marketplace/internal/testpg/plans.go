@@ -86,6 +86,63 @@ func (d *DB) owner(tb testing.TB, statement string) {
 	}
 }
 
+const (
+	// WorkPerRow bounds the work of a statement by the rows of the marketplace it may read. The
+	// statements do at most 80 units of work per row, whatever the planner knows; before they were
+	// made independent of it, some did thousands per row, or ran out of time, in the states of
+	// less knowledge.
+	WorkPerRow = 150
+	// PlanLimit cancels a statement that should have taken milliseconds.
+	PlanLimit = 5 * time.Second
+)
+
+// ReadCase queues the reads of one use of a module.
+type ReadCase func(p *runtime.Pipeline) error
+
+// WorkGrowsWithTheData holds every read of the cases to WorkPerRow units of work per row of the
+// marketplace, in each state of the planner's knowledge (one parallel subtest each). rowsQuery
+// counts the rows the reads may touch for the tenant given as $1. The reads run as the application
+// on a pool that records them; the server then runs each recorded query under EXPLAIN ANALYZE.
+func WorkGrowsWithTheData(t *testing.T, rowsQuery string,
+	cases func(tb testing.TB, d *DB, tn seed.Tenant) map[string]ReadCase) {
+	t.Helper()
+	for _, k := range []Knowledge{Nothing, Emptiness, Predecessors, Everything} {
+		t.Run(k.String(), func(t *testing.T) {
+			t.Parallel()
+			d := Fresh(t)
+			tn := d.Marketplace(t, k)
+			var rows int
+			err := d.Open(t, platform.RoleOperator, false).QueryRow(rowsQuery,
+				int64(tn.ID)).Scan(&rows)
+			if err != nil || rows == 0 {
+				t.Fatalf("%d rows: %v", rows, err)
+			}
+			db, recorded := d.PlatformRecording(t, platform.RoleApp)
+			explain := d.Explainer(t, tn.ID, PlanLimit)
+			var worst float64
+			for name, read := range cases(t, d, tn) {
+				if err := db.Read(context.Background(), tn.ID, read); err != nil {
+					t.Fatalf("%s: %v", name, err)
+				}
+				queries := recorded.Take()
+				if len(queries) == 0 {
+					t.Fatalf("%s sent no query", name)
+				}
+				for _, q := range queries {
+					plan := explain(q)
+					worst = max(worst, plan.Work)
+					if plan.Work > WorkPerRow*float64(rows) {
+						start := strings.Join(strings.Fields(q.SQL)[:6], " ")
+						t.Errorf("%s with the planner knowing %v: %s...\n\tdid %.0f units of "+
+							"work for %d rows (%v)", name, k, start, plan.Work, rows, plan.Took)
+					}
+				}
+			}
+			t.Logf("worst statement: %.0f units of work for %d rows", worst, rows)
+		})
+	}
+}
+
 // Statement is a query as a pool sent it.
 type Statement struct {
 	SQL  string

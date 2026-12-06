@@ -1,7 +1,7 @@
 # Marketplace: architecture
 
 A multi-tenant, B2C-first marketplace on PostgreSQL 18, built end to end with sqlgen. This document is the design
-of the WHOLE application; the code in this directory is the part built so far (stages 1 and 2, see section 14). When
+of the WHOLE application; the code in this directory is the part built so far (stages 1, 2 and 3a, see section 14). When
 code and document disagree, that is a bug in one of them: the tests that pin the rules are named in each section.
 
 The point of the example is to show what sqlgen buys in a real, data-intensive application: independently owned
@@ -31,9 +31,9 @@ same name), its migrations, its `sqlgen.yaml` and generated package, its public 
 | sellers | `sellers` | seller accounts, fulfillment location, listings | 1 | tenants, catalog |
 | audit | `audit` | append-only audit log | 1 | tenants |
 | search | none | the composed product search and its facets | 2 | tenants, catalog, sellers |
-| pricing | `pricing` | effective-dated prices, promotions, coupons, redemptions | 3 | sellers |
-| inventory | `inventory` | stock balances, movement ledger, reservations | 3 | catalog, sellers |
-| orders | `orders` | carts, checkout idempotency, orders, suborders, snapshots, order history | 3 | everything above |
+| pricing | `pricing` | effective-dated prices, promotions, coupons, redemptions | 3a | sellers |
+| inventory | `inventory` | stock balances, movement ledger, reservations | 3a | catalog, sellers |
+| orders | `orders` | carts, checkout idempotency, orders, suborders, snapshots, order history | 3b | everything above |
 | payments | `payments` | intents, append-only events (event sourced), projection, refunds, provider inbox | 4 | orders |
 | ledger | `ledger` | double-entry accounts, journals, postings, payouts | 5 | orders, payments |
 | fulfillment | `fulfillment` | shipments, returns, inspections, restocking | 5 | orders, inventory |
@@ -162,8 +162,8 @@ it (an order line cannot point at a listing of another marketplace).
   the same attribute by FK, applicability to the product's category by triggers (on a value write, a product's
   category change, a category move, and a definition changing category, which is refused; value writers take the
   tenant's category lock shared, category moves exclusive, so a move and a value written below it cannot both pass).
-  Decimal attributes are specifications, written and read back as `float64`, never money; range filters and numeric
-  facets carry the stored number exactly (`platform.Decimal`, a string in JSON). Tests:
+  Decimal attributes are specifications, never money, and they are exact end to end: written, read back (the product
+  page too) and used as range bounds and facet bounds as `platform.Decimal` (a string in JSON), never as `float64`. Tests:
   `TestAttributeValuesAreTypedAndScoped`, `TestFacetBoundsFindWhatTheyCameFrom`.
 - **What travels back is bounded.** Whatever a client sends back as a filter or inside a cursor (titles, creation
   times, brand slugs, attribute keys, option values, free-text values) has the same bound as a constraint and in the Go
@@ -179,6 +179,40 @@ it (an order line cannot point at a listing of another marketplace).
   through them (exponential in the depth). It is bounded: 32 levels, 1000 links (one counting once per level it is
   reached at) and 10^12 of a component; a cycle exceeds the depth. Past a bound nothing is listed, the page says
   `components_omitted` and the server logs it (`TestBundlesExplodeLikeTheirPaths`, `TestBundleExpansionIsBounded`).
+  The write side refuses what the read side would have to cut off (see "Size of a product" below).
+- **Size of a product** (catalog): the pages list every variant, image and attribute value of a product and explode
+  every bundle, so the database refuses to store more: at most 100 variants, 20 images and 50 attribute values per
+  product, and no bundle relation that closes a cycle or passes the bundle bounds above (the same numbers, from the
+  one definition in `catalog.bundle_leaves`). Each refusal is a named constraint (`bundles_acyclic`,
+  `bundles_too_deep`, `variants_per_product`, ...) that the facade turns into a typed `catalog.BoundError`
+  (`catalog.AsBoundError`). The checks are triggers that serialize per tenant with `platform.lock_for_check`, a
+  transaction-scoped advisory lock that, like the category tree's, raises a serialization failure under any isolation
+  level but READ COMMITTED (`TestWriteBoundsHoldForAnyWriter`, `TestProductSizeIsBounded`, `TestBundleBoundsAreRefused`).
+- **Prices** (pricing): `pricing.listing_prices` keeps every period a listing had a price, as a `tstzrange`; an
+  exclusion constraint (`btree_gist`) refuses two periods of one listing that overlap, a trigger lets an update only
+  end the open period and refuses delete and truncate for everyone. `SetPrice` is two statements (end the open
+  period, start the next): PostgreSQL does not allow `ON CONFLICT` with an exclusion constraint, and a change in the
+  future or before the open period's start is refused (`PriceInTheFuture`, `PriceOverlaps`). The asking price on
+  `sellers.listings` is what search and the pages show; `pricing.EffectivePrices` (price at an instant, falling back
+  to the asking price before the first period) and `pricing.PricedOffers` (adding the best automatic promotion) give
+  the payable price and compose into any statement like the other contracts.
+- **Promotions and coupons** (pricing): a promotion is a percent (basis points) or a fixed amount, marketplace-wide or
+  of one seller, with a validity window; it applies by itself or only with a coupon (at most 20 automatic ones are
+  active, enforced by a trigger). A coupon has a redemption limit overall and per party. A redemption is two
+  statements of one pipeline, each asserted: claim (`UPDATE ... SET redeemed_count = redeemed_count + 1 WHERE the
+  coupon is live and below its limit`, one row or the label `pricing: claim coupon`) and record (the per-party count
+  is checked in the statement and again by a trigger that locks the coupon, for writers that skip the facade).
+  Redemptions are append-only. The discount is computed once, in `pricing.discount` (exact, rounding down), and
+  `Discount.Of` in Go gives the same cents (`TestDiscountAgreesWithTheDatabase`).
+- **Stock** (inventory): `inventory.stock_items` holds one balance per (variant, seller location) and
+  `inventory.stock_movements` is the append-only ledger, the source of truth: replaying it gives `on_hand` and
+  `reserved` exactly (`Reconcile`; `TestTheLedgerReplaysToTheBalances` replays random histories against an independent
+  model). `reserved` counts the units promised by active reservations, `backorder_limit` how many may be promised
+  past `on_hand` (`CHECK reserved <= on_hand + backorder_limit`), so overselling is impossible by construction, not
+  by care. A reservation has a holder, an expiry (at most 30 days) and a status; a holder holds an item at most once
+  while active (partial unique index). Reserve, release, commit (ship) and expire are conditional statements
+  asserting their row counts (`inventory: reserve` ... as labels, `NothingToCommit`, `OutOfStock`), each one
+  statement, so a pipeline's rollback makes a failed multi-line reservation vanish whole.
 - **Idempotency convention**: an operation that a client or a job may repeat carries a natural key that is unique per
   tenant, and a bulk statement is an upsert by it; a single-entity registration (a party, a seller) is duplicate-guarded
   instead: the repeat fails on the unique key and the caller reads the row. The keys: `external_ref` of a party, slug
@@ -407,11 +441,40 @@ happening. `platform.enable_tenant_rls` sets `STATISTICS 0` on `tenant_id`, so e
 share of the table whether or not it was analyzed. The statements that combine a scope (the matches of a search) with
 the rows of another table read the scope once (`DISTINCT`) and probe the other table by key, with
 `CROSS JOIN LATERAL (...) OFFSET 0`, which no plan can fold back into a join; the facets keep their per-scope
-aggregates in `MATERIALIZED` CTEs. And `search/plans_test.go` holds every statement of a search to a bound on the work
-of its plan per row of the marketplace (`testpg.Explainer`: the sum over plan nodes of loops times rows read, a
+aggregates in `MATERIALIZED` CTEs. And `testpg.WorkGrowsWithTheData` holds every statement of a module's reads (search,
+`pricing/plans_test.go`, `inventory/plans_test.go`) to a bound on the work of its plan per row of the marketplace
+(`testpg.Explainer`: the sum over plan nodes of loops times rows read, a
 statement that runs past five seconds counting as infinite) under four states of planner knowledge: nothing analyzed,
 analyzed while empty, analyzed with other marketplaces only, analyzed after the fill. At about a thousand products
-every search statement runs in 1 to 4 ms (median) in all four.
+every search statement runs in 1 to 4 ms (median) in all four. The quote of 180 listings is the dearest of the new
+reads (about 130 units of work per row of a marketplace that has no more rows than listings): an index probe per
+listing for its price and one for its promotion, as many as there are listings quoted and no more
+(`pricing.MaxQuoteListings` bounds them). The writes are not measured this way (EXPLAIN ANALYZE would run them); their
+shape is a few probes by key under the locks of the rows they change.
+
+### 7.6 Pricing and inventory as steps of other pipelines
+
+Stage 3b's checkout queues these steps; their contracts are made for it. Every operation returns a future or a
+`runtime.Query`, takes the pipeline of its caller and ids as `runtime.Arg`, and never a caller's SQL fragment: a
+reservation (`Reserve`), a redemption (`Redeem`) and a price change (`SetPrice`) are each ONE conditional statement
+whose row count is asserted with a label, so the failure of any step rolls the whole pipeline back and
+`AsRefusal` turns the label (or the constraint name of a database check) into a typed `Refusal`. Input is parsed at
+the boundary into types that cannot hold an invalid value (`Lines`: merged, at most 200, canonically ordered;
+`Holder`; `Discount`; `Window`; `CouponCode`).
+
+Two things about concurrency are worth keeping, both pinned by tests against real concurrent connections
+(`inventory/race_test.go`, `TestConcurrentRedemptionsRespectEveryLimit`):
+
+- **Locks are taken in one global order**: the reservations of a holder by (stock item, id), then the stock items by
+  id, so buyers who reserve the same items in any order take turns instead of deadlocking
+  (`TestReservationsOfSeveralItemsNeverDeadlock`); nothing uses `SKIP LOCKED`, which would make a buyer lose a unit that
+  was about to be released.
+- **A statement must read the row it updates, not the CTE that locked it.** After a lock wait, `UPDATE ... FROM
+  locked k` sees the row version the locking CTE returned only if the row was not changed meanwhile; under READ COMMITTED
+  the UPDATE re-evaluates its own table's columns (`s.`) against the newest version but keeps `k`'s values from the
+  snapshot. A comparison written with `k.on_hand` could promise a unit a concurrent count had removed (36 failures in
+  25 rounds of `TestReservingWhileTheShelfIsCounted` before the fix; the test fails again when the row locks are
+  removed).
 
 ## 8. The pipeline-first rule of thumb
 
@@ -453,8 +516,10 @@ deliberately PostgreSQL-specific (RLS, advisory locks, partial indexes, recursiv
 `internal/seed` produces a deterministic marketplace per `Spec`: tenants with a 33-category tree, 25 typed
 attributes (enum, integer, decimal, boolean, text) with required ones, about 145 products per tenant with `seed.Small()` (`seed.Demo()` is about three times that; typed
 values, up to four variants each, images, a relation graph with nested bundles), two drafts that cannot go live, and
-sellers onboarded through the application use case with 180 published listings per tenant (`Small`). It is a client of the
-modules, not a shortcut around them.
+sellers onboarded through the application use case with 180 published listings per tenant (`Small`), each stocked (every
+tenth with a backorder limit), every seventh with a price history, two promotions that apply by themselves and two
+coupons (`WELCOME10`, unlimited; `FLASH20`, five redemptions). It is a client of the modules, not a shortcut around
+them.
 
 ## 12. Where the classic patterns live
 
@@ -467,8 +532,8 @@ modules, not a shortcut around them.
 | Multi-tenancy with RLS and composite keys | everywhere | 1 |
 | Public ids (UUIDv7) over internal keys | everything a client names | 2 |
 | Faceted search: full text, subtree, typed EAV filters, price | search over catalog, sellers, tenants | 2 |
-| Inventory movement ledger + reservations | inventory | 3 |
-| Idempotency keys and request fingerprints | checkout | 3 |
+| Inventory movement ledger + reservations | inventory | 3a |
+| Idempotency keys and request fingerprints | checkout | 3b |
 | Event sourcing | payments (events authoritative, projection) | 4 |
 | Inbox / transactional outbox with `SKIP LOCKED` | payments webhooks / integration | 4, 6 |
 | Double-entry ledger | ledger | 5 |

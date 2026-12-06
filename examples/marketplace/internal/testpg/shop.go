@@ -20,7 +20,8 @@ type Shop struct {
 	rows atomic.Int64 // names what is inserted
 }
 
-// NewShop provisions an empty marketplace with a category and a seller.
+// NewShop provisions an empty marketplace with a category and a seller (with its fulfillment
+// location).
 func (d *DB) NewShop(tb testing.TB) *Shop {
 	tb.Helper()
 	s := &Shop{Tenant: d.NewTenant(tb), op: d.Open(tb, platform.RoleOperator, false)}
@@ -30,8 +31,49 @@ func (d *DB) NewShop(tb testing.TB) *Shop {
 		VALUES ($1, 'organization', 'Seller') RETURNING id`, s.Tenant)
 	s.Seller = s.ID(tb, `INSERT INTO sellers.sellers (tenant_id, party_id, slug, status)
 		VALUES ($1, $2, 'seller', 'active') RETURNING id`, s.Tenant, party)
+	s.Exec(tb, `INSERT INTO sellers.fulfillment_locations (tenant_id, seller_id, country, city,
+			postal_code, address_line)
+		VALUES ($1, $2, 'NL', 'Amsterdam', '1011', '1 Canal Street')`, s.Tenant, s.Seller)
 	return s
 }
+
+// Party adds a person (a buyer) and returns its id.
+func (s *Shop) Party(tb testing.TB, name string) int64 {
+	tb.Helper()
+	return s.ID(tb, `INSERT INTO tenants.parties (tenant_id, kind, display_name)
+		VALUES ($1, 'person', $2) RETURNING id`, s.Tenant, name)
+}
+
+// Offer is a published listing of the shop's seller for a variant.
+type Offer struct{ Variant, Listing int64 }
+
+// Offers returns the offers Product made for the product, in the order of its prices.
+func (s *Shop) Offers(tb testing.TB, product int64) []Offer {
+	tb.Helper()
+	rows, err := s.op.Query(`SELECT v.id, l.id FROM catalog.variants v
+		JOIN sellers.listings l ON l.tenant_id = v.tenant_id AND l.variant_id = v.id
+		WHERE v.tenant_id = $1 AND v.product_id = $2 ORDER BY v.id`, s.Tenant, product)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	defer rows.Close()
+	var offers []Offer
+	for rows.Next() {
+		var o Offer
+		if err := rows.Scan(&o.Variant, &o.Listing); err != nil {
+			tb.Fatal(err)
+		}
+		offers = append(offers, o)
+	}
+	if err := rows.Err(); err != nil {
+		tb.Fatal(err)
+	}
+	return offers
+}
+
+// DB is the shop's control-plane handle (it bypasses row-level security), for tests that read what
+// the modules wrote.
+func (s *Shop) DB() *sql.DB { return s.op }
 
 // ID runs a statement that returns one id.
 func (s *Shop) ID(tb testing.TB, query string, args ...any) (id int64) {

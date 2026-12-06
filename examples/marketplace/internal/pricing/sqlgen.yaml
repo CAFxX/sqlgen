@@ -1,0 +1,186 @@
+package: pricingdb
+out: internal/pricingdb/pricingdb_gen.go
+dialect: postgres
+
+# Statements that need another module's data compose its public query (a :name:sqlgen.Query slot):
+# the offers of sellers. This module never reads sellers' tables. Every statement carries the
+# tenant predicate itself.
+
+statements:
+  # ---- Price history ----
+
+  # A price change is two statements of one pipeline: the first ends the open period at the new
+  # price's start, the second opens the new one. (One statement with the update in a data-modifying
+  # CTE would check the exclusion constraint against the row it is ending: the sub-statements of a
+  # WITH see the same snapshot.) The first affects no row for the first price of a listing.
+  - name: EndOpenPrice
+    kind: exec
+    sql: |
+      UPDATE pricing.listing_prices
+      SET period = tstzrange(lower(period), CAST(:effective_from:time.Time AS timestamptz), '[)')
+      WHERE tenant_id = :tenant_id:int64 AND listing_id = :listing_id:Arg[int64]
+        AND upper_inf(period) AND lower(period) < CAST(:effective_from AS timestamptz)
+
+  # A price takes effect no later than the transaction's time: what is in force is known.
+  - name: StartPrice
+    kind: exec
+    sql: |
+      INSERT INTO pricing.listing_prices (tenant_id, listing_id, period, price_minor)
+      SELECT :tenant_id:int64, :listing_id:Arg[int64],
+             tstzrange(CAST(:effective_from:time.Time AS timestamptz), NULL, '[)'),
+             :price_minor:int64
+      WHERE CAST(:effective_from AS timestamptz) <= now()
+
+  - name: PriceHistory
+    kind: many
+    result_type: PricePeriod
+    sql: |
+      SELECT lower(period) AS valid_from:time.Time, upper(period) AS valid_to:*time.Time,
+             price_minor:int64
+      FROM pricing.listing_prices
+      WHERE tenant_id = :tenant_id:int64 AND listing_id = :listing_id:int64
+      ORDER BY lower(period) DESC
+      LIMIT :limit:int64
+
+  # ---- Promotions and coupons ----
+
+  - name: CreatePromotion
+    kind: one
+    sql: |
+      INSERT INTO pricing.promotions (tenant_id, name, kind, percent_bps, amount_minor, seller_id,
+        needs_coupon, period)
+      VALUES (:tenant_id:int64, :name:string, :kind:string, :percent_bps:*int32,
+        :amount_minor:*int64, :seller_id:*int64, :needs_coupon:bool,
+        tstzrange(CAST(:starts_at:time.Time AS timestamptz),
+          CAST(:ends_at:*time.Time AS timestamptz), '[)'))
+      RETURNING id:int64
+
+  - name: EndPromotion
+    kind: exec
+    sql: |
+      UPDATE pricing.promotions SET status = 'ended'
+      WHERE tenant_id = :tenant_id:int64 AND id = :id:int64 AND status = 'active'
+
+  # A page of promotions, oldest first, after the id of the last one seen.
+  - name: ListPromotions
+    kind: many
+    result_type: Promotion
+    sql: |
+      SELECT p.id:int64, p.name:string, p.kind:string, p.percent_bps:*int32,
+             p.amount_minor:*int64, p.seller_id:*int64, p.needs_coupon:bool,
+             lower(p.period) AS starts_at:time.Time, upper(p.period) AS ends_at:*time.Time,
+             p.status:string
+      FROM pricing.promotions p
+      WHERE p.tenant_id = :tenant_id:int64 AND p.id > :after_id:int64
+      ORDER BY p.id
+      LIMIT :limit:int64
+
+  - name: CreateCoupon
+    kind: one
+    sql: |
+      INSERT INTO pricing.coupons (tenant_id, promotion_id, code, max_redemptions, max_per_party)
+      VALUES (:tenant_id:int64, :promotion_id:Arg[int64], :code:string, :max_redemptions:*int64,
+        :max_per_party:int32)
+      RETURNING id:int64
+
+  - name: GetCoupon
+    kind: one
+    result_type: Coupon
+    sql: |
+      SELECT c.id:int64, c.promotion_id:int64, c.code:string, c.max_redemptions:*int64,
+             c.max_per_party:int32, c.redeemed_count:int64, c.status:string
+      FROM pricing.coupons c
+      WHERE c.tenant_id = :tenant_id:int64 AND c.code = :code:string
+
+  # ---- Redemption ----
+
+  # A redemption is three statements of one pipeline, each conditional (zero rows when it does not
+  # apply) and asserted by the facade: the whole pipeline then commits or rolls back, and no
+  # redemption is ever counted that was not recorded.
+  #
+  # ClaimCoupon takes one of the coupon's redemptions: it counts only while the coupon and its
+  # promotion are active, inside the window and under the limit, and the UPDATE locks the coupon's
+  # row, so concurrent redemptions of one coupon take turns, and every one re-checks the limit
+  # against what the one before committed. The row lock is also what makes the next statement
+  # sound: it starts after the lock was granted, so its snapshot holds every redemption committed
+  # until then.
+  - name: ClaimCoupon
+    kind: one
+    sql: |
+      UPDATE pricing.coupons c SET redeemed_count = c.redeemed_count + 1
+      FROM pricing.promotions p
+      WHERE c.tenant_id = :tenant_id:int64 AND c.code = :code:string AND c.status = 'active'
+        AND p.tenant_id = c.tenant_id AND p.id = c.promotion_id AND p.status = 'active'
+        AND p.period @> now()
+        AND (c.max_redemptions IS NULL OR c.redeemed_count < c.max_redemptions)
+      RETURNING c.id:int64
+
+  # The party's own limit: the redemption is recorded only while the party has fewer than the
+  # coupon allows. (A database constraint says the same, for any other writer.)
+  - name: RecordRedemption
+    kind: one
+    sql: |
+      INSERT INTO pricing.redemptions (tenant_id, coupon_id, party_id, reference)
+      SELECT :tenant_id:int64, c.id, :party_id:Arg[int64], :reference:string
+      FROM pricing.coupons c
+      WHERE c.tenant_id = :tenant_id AND c.id = :coupon_id:Arg[int64]
+        AND (SELECT count(*) FROM pricing.redemptions r WHERE r.tenant_id = c.tenant_id
+          AND r.coupon_id = c.id AND r.party_id = :party_id) < c.max_per_party
+      RETURNING id:int64
+
+  - name: CouponTerms
+    kind: one
+    result_type: Terms
+    sql: |
+      SELECT p.id AS promotion_id:int64, p.kind:string, p.percent_bps:*int32,
+             p.amount_minor:*int64, p.seller_id:*int64
+      FROM pricing.coupons c
+      JOIN pricing.promotions p ON p.tenant_id = c.tenant_id AND p.id = c.promotion_id
+      WHERE c.tenant_id = :tenant_id:int64 AND c.id = :coupon_id:Arg[int64]
+
+  # ---- What a buyer pays ----
+
+  # The price of each listing named, as the contracts define it at :at, for listings on sale. The
+  # listings are a list, which the contract's subquery is probed with: the work grows with the
+  # list and not with the marketplace.
+  - name: Quote
+    kind: many
+    result_type: Quoted
+    sql: |
+      SELECT q.listing_id:int64, q.price_minor:int64, q.discount_minor:int64,
+             q.promotion_id:*int64, q.payable_minor:int64
+      FROM (:priced:sqlgen.Query) AS q
+      WHERE q.listing_id IN (:listing_ids:[]int64)
+      ORDER BY q.listing_id
+
+  # ---- Public query contracts (see contract.go) ----
+
+  - name: EffectivePrices
+    kind: subquery
+    sql: |
+      SELECT o.listing_id, o.seller_id, o.variant_id,
+             COALESCE(h.price_minor, o.price_minor) AS price_minor
+      FROM (:offers:sqlgen.Query) AS o
+      LEFT JOIN LATERAL (
+        SELECT lp.price_minor FROM pricing.listing_prices lp
+        WHERE lp.tenant_id = :tenant_id:int64 AND lp.listing_id = o.listing_id
+          AND lp.period @> CAST(:at:time.Time AS timestamptz)
+        LIMIT 1) AS h ON true
+
+  - name: PricedOffers
+    kind: subquery
+    sql: |
+      SELECT e.listing_id, e.seller_id, e.variant_id, e.price_minor,
+             COALESCE(d.discount_minor, 0)::bigint AS discount_minor, d.promotion_id,
+             e.price_minor - COALESCE(d.discount_minor, 0) AS payable_minor
+      FROM (:prices:sqlgen.Query) AS e
+      LEFT JOIN LATERAL (
+        SELECT p.id AS promotion_id,
+               pricing.discount(p.kind, p.percent_bps, p.amount_minor, e.price_minor)
+                 AS discount_minor
+        FROM pricing.promotions p
+        WHERE p.tenant_id = :tenant_id:int64 AND NOT p.needs_coupon AND p.status = 'active'
+          AND p.period @> CAST(:at:time.Time AS timestamptz)
+          AND (p.seller_id IS NULL OR p.seller_id = e.seller_id)
+        ORDER BY discount_minor DESC, p.id
+        LIMIT 1) AS d ON true

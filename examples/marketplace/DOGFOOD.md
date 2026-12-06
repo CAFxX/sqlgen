@@ -137,6 +137,10 @@ suggests; the facade's first doc comment said so wrongly and the oracle test fou
 
 ### 9. Positional parameters follow their first textual position (low)
 
+Seen again in stage 3a: the generated `BundleComponents` takes its two bounds (depth, links) in the order they first
+appear in the SQL, and both are integers, so a reordered statement would swap them without a compile error; the
+facade passes them by name from constants and the bounds tests (`TestBundlesStayWithinTheBounds`) would notice.
+
 `MoveCategory(newParentID, tenantID, id)` because `SET parent_id = :new_parent_id` comes before `WHERE tenant_id`;
 `RelatedProducts(productID, tenantID, relations)`. Reordering SQL silently reorders the Go signature, and the facades
 exist partly to hide it. `args: struct` avoids it at the price of a struct. Proposed: allow
@@ -177,6 +181,47 @@ transaction and sends the operations inside it: `BEGIN`, the batch, `COMMIT`. DO
 application: the flush still counts as a wire pipeline, so `runtime.WireRequired` accepts it and `CacheStats` looks
 healthy. Workaround: a pool of two connections or more. Proposed: send `BEGIN`, the batch and `COMMIT` in one turn on
 that connection too, or else count such flushes apart, so that a service can notice.
+
+### 14. `AssertFound` means exactly one row, and there is no "at least one" (low)
+
+Committing a holder's reservations returns one row per line settled; the caller wants "at least one, else refuse"
+(nothing to commit). `AssertFound()` on a slice future asserts exactly one row, and `AssertRows(0)` passes trivially,
+so the facade makes the caller state how many lines it expects (`Commit(holder, n)`, n from 1 to 200, anything else is
+refused before the statement is queued). Expected: an assertion for a lower bound (`AssertAtLeast(1)`), the usual
+shape of "this write must have affected something".
+
+### 15. A `VALUES` list in a CTE types its placeholders as text (low)
+
+`WITH lines AS (VALUES :lines:[]Line(Variant:int64, Quantity:int64))` leaves the placeholders of the `VALUES` without
+a type, which PostgreSQL resolves as `text` there, so a comparison with a bigint column does not work; the field list
+wants `Variant:int64::bigint` (as the catalog's imports already do). Expected: the declared Go type is enough for the
+generator to cast it.
+
+### 16. A conditional write behind an `If` arm is sequential, and every stock operation is one (medium)
+
+Reserve, release, commit, expire and receive are each ONE statement with data-modifying CTEs (a statement that locks,
+updates the balances, records the movements and settles the reservation must be atomic to be correct), and
+a statement with a data-modifying `WITH` queued inside an `If` arm makes the pipeline run sequentially
+(`FallbackStatement`: DOCS section "Data-modifying CTEs"; an error under `WireRequired`). Stage 3b's checkout wants
+"reserve, but only if the cart has stock-managed lines". No workaround was needed in 3a (an empty `Lines` is refused
+when it is built, so a step is queued or it is not); stage 3b will decide in Go which steps to queue. Proposed:
+gate a data-modifying statement by hoisting the condition into its CTEs (`WHERE <cond>` on the first modifying
+CTE) instead of refusing the wire path.
+
+### 17. `ON CONFLICT` does not work with an exclusion constraint, so "end the price, start the next" is two statements (low, PostgreSQL)
+
+`listing_prices` refuses overlapping periods with `EXCLUDE USING gist`. PostgreSQL does not support `ON CONFLICT`
+for exclusion constraints, and the data-modifying CTEs of one statement run in no defined order, so a single statement
+that ends the open period and starts the next could write the new period first. `SetPrice` therefore queues two
+statements (still one round trip); the second asserts one row and the constraint turns a racing writer into
+a typed refusal (`PriceOverlaps`). Not a sqlgen defect; recorded because it decides the shape of the facade.
+
+### 18. The work a plan does inside a function is invisible to `EXPLAIN` (low)
+
+`testpg.Explainer` sums loops times rows over plan nodes; a statement that calls `catalog.bundle_leaves` or
+a trigger's check does its work in a function body that is not part of the plan `EXPLAIN ANALYZE` shows. The bounded work
+of those is pinned by their own tests (`TestBundlesStayWithinTheBounds`), not by the plan test. Proposed for
+the generator: nothing; for the example, `auto_explain` with `log_nested_statements` in the test database.
 
 ## Composition ergonomics
 

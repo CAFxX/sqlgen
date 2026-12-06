@@ -2,6 +2,7 @@ package catalog_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"maps"
 	"math/rand/v2"
@@ -23,12 +24,12 @@ func (g parts) add(whole, part int, quantity int64) {
 	g[whole][part] = quantity
 }
 
-// build stores the graph over n products, in two statements, and returns their ids.
-func (g parts) build(t *testing.T, d *testpg.DB, s *testpg.Shop, n int) []int64 {
+// newProducts adds n active products to the shop and returns their ids.
+func newProducts(t *testing.T, d *testpg.DB, s *testpg.Shop, n int) []int64 {
 	t.Helper()
-	op := d.Open(t, platform.RoleOperator, false)
-	rows, err := op.Query(`INSERT INTO catalog.products (tenant_id, slug, title, category_id,
-			status) SELECT $1, 'g' || gen_random_uuid(), 'Part', $2, 'active'
+	rows, err := d.Open(t, platform.RoleOperator, false).Query(`INSERT INTO catalog.products
+			(tenant_id, slug, title, category_id, status)
+		SELECT $1, 'g' || gen_random_uuid(), 'Part', $2, 'active'
 		FROM generate_series(1, $3) RETURNING id`, int64(s.Tenant), s.Category, n)
 	if err != nil {
 		t.Fatal(err)
@@ -45,6 +46,11 @@ func (g parts) build(t *testing.T, d *testpg.DB, s *testpg.Shop, n int) []int64 
 	if err := rows.Err(); err != nil || len(ids) != n {
 		t.Fatalf("%d products of %d: %v", len(ids), n, err)
 	}
+	return ids
+}
+
+// store stores the graph over the products ids, in one statement.
+func (g parts) store(op *sql.DB, tenant platform.TenantID, ids []int64) error {
 	var from, to, quantities []int64
 	for whole, of := range g {
 		for part, quantity := range of {
@@ -52,10 +58,20 @@ func (g parts) build(t *testing.T, d *testpg.DB, s *testpg.Shop, n int) []int64 
 			quantities = append(quantities, quantity)
 		}
 	}
-	s.Exec(t, `INSERT INTO catalog.product_relations (tenant_id, from_product_id, to_product_id,
-			relation, quantity) SELECT $1, f, t, 'part_of_bundle', q
+	_, err := op.Exec(`INSERT INTO catalog.product_relations (tenant_id, from_product_id,
+			to_product_id, relation, quantity) SELECT $1, f, t, 'part_of_bundle', q
 		FROM unnest($2::bigint[], $3::bigint[], $4::bigint[]) AS u(f, t, q)`,
-		s.Tenant, from, to, quantities)
+		int64(tenant), from, to, quantities)
+	return err
+}
+
+// build stores the graph over n new products, and returns their ids.
+func (g parts) build(t *testing.T, d *testpg.DB, s *testpg.Shop, n int) []int64 {
+	t.Helper()
+	ids := newProducts(t, d, s, n)
+	if err := g.store(d.Open(t, platform.RoleOperator, false), s.Tenant, ids); err != nil {
+		t.Fatal(err)
+	}
 	return ids
 }
 
@@ -146,10 +162,17 @@ func TestBundleContentsOfAFailedRead(t *testing.T) {
 	}
 }
 
-// Each bound of the expansion admits a bundle at it and lists nothing of one past it.
+// Each bound of the expansion admits a bundle at it and lists nothing of one past it. The write
+// side refuses to store a bundle past a bound (TestBundlesStayWithinTheBounds); with its trigger
+// off, as in a database that was restored from a dump or edited by hand, the read side is still
+// safe: that is the defence in depth this test pins, in a database of its own.
 func TestBundleExpansionIsBounded(t *testing.T) {
 	t.Parallel()
-	d := testpg.Get(t)
+	d := testpg.Fresh(t)
+	if _, err := d.Open(t, platform.RoleOwner, false).Exec(
+		`ALTER TABLE catalog.product_relations DISABLE TRIGGER USER`); err != nil {
+		t.Fatal(err)
+	}
 	s := d.NewShop(t)
 	// a chain of bundles within bundles, depth levels of them down to one component
 	chain := func(depth int) (parts, int) {
