@@ -259,17 +259,19 @@ func TestChangesSchema(t *testing.T) {
 		"LOCK TABLE t", "TRUNCATE t", "NOTIFY c", "ANALYZE t", "COMMENT ON TABLE t IS 'x'",
 		"REFRESH MATERIALIZED VIEW v", "GRANT SELECT ON t TO r", "CREATE INDEX i ON t (a)",
 		"CREATE UNIQUE INDEX i ON t (a)", "create /* c */ index i on t (a)", "CREATE UNIQUE -- c\n INDEX i ON t (a)",
-		"CREATED", "ALTERNATIVE", "DO_IT", "SETTING", "USE2",
+		"CREATED", "ALTERNATIVE", "DO_IT", "SETTING", "USE2", "DO$x", "CREATEü", // no keyword: identifiers
 	}
 	// none of these is read as a keyword
 	prefixes := []string{"", " \t\r\n", "(", "( (", "-- CREATE\n", "/* DROP */", "/* a /* ALTER */ b */ (", "-- x\r\n"}
 	for _, prefix := range prefixes {
 		for _, verb := range []StmtVerb{VerbOther, VerbSelect, VerbInsert, VerbUpdate, VerbDelete} {
 			for _, cockroach := range []bool{false, true} {
-				for sqls, want := range map[*[]string]bool{&changes: true, &keeps: false, &keepsButOnCockroach: cockroach} {
+				wants := map[*[]string]bool{&changes: true, &keeps: false, &keepsButOnCockroach: cockroach}
+				for sqls, want := range wants {
 					for _, sql := range *sqls {
 						if got := changesSchema(prefix+sql, verb, cockroach); got != want {
-							t.Errorf("%q (verb %d, CockroachDB %v): %v, want %v", prefix+sql, verb, cockroach, got, want)
+							t.Errorf("%q (verb %d, CockroachDB %v): %v, want %v",
+								prefix+sql, verb, cockroach, got, want)
 						}
 					}
 				}

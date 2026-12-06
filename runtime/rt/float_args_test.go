@@ -71,11 +71,13 @@ func (faRounderConn) RoundsFloat4OnlyInBinary() bool { return true }
 // The describer says, and a connection wrapped by WrapConnector forwards what its driver's connection says.
 func TestFloat4OnlyBinary(t *testing.T) {
 	t.Parallel()
-	if float4OnlyBinary(nil) || float4OnlyBinary(&fakeDescriber{}) || float4OnlyBinary(&typesDescriber{}) || !float4OnlyBinary(&typesDescriber{float4Binary: true}) {
+	if float4OnlyBinary(nil) || float4OnlyBinary(&fakeDescriber{}) ||
+		float4OnlyBinary(&typesDescriber{}) || !float4OnlyBinary(&typesDescriber{float4Binary: true}) {
 		t.Error("float4OnlyBinary does not follow the describer")
 	}
 	cfg := &mockDriverConfig{describe: &fakeDescriber{}}
-	if !(&pipelineConnWrapper{Conn: faRounderConn{&mockWireConn{mockConn: mockConn{cfg: cfg}}}}).RoundsFloat4OnlyInBinary() ||
+	if !(&pipelineConnWrapper{
+		Conn: faRounderConn{&mockWireConn{mockConn: mockConn{cfg: cfg}}}}).RoundsFloat4OnlyInBinary() ||
 		(&pipelineConnWrapper{Conn: &mockWireConn{mockConn: mockConn{cfg: cfg}}}).RoundsFloat4OnlyInBinary() ||
 		(&pipelineConnWrapper{Conn: &mockConn{cfg: cfg}}).RoundsFloat4OnlyInBinary() {
 		t.Error("the wrapper does not forward RoundsFloat4OnlyInBinary")
@@ -104,7 +106,8 @@ func TestSequentialArg(t *testing.T) {
 		{"int64 beyond float32", int64(16777217), "float4", true, float64(16777216)},
 		{"int32 beyond float32", int32(16777217), "float4", true, float64(16777216)},
 		{"uint64 beyond float32", uint64(16777217), "float4", true, float64(16777216)},
-		{"int64 rounded directly, not through float64", int64(1<<62 + 1<<38 + 1), "float4", true, float64(float32(int64(1<<62 + 1<<38 + 1)))},
+		{"int64 rounded directly, not through float64", int64(1<<62 + 1<<38 + 1), "float4", true,
+			float64(float32(int64(1<<62 + 1<<38 + 1)))},
 		{"NullInt64", sql.NullInt64{Int64: 16777217, Valid: true}, "float4", true, float64(16777216)},
 		{"a small integer becomes its float", int64(7), "float4", true, float64(7)},
 		{"float32", float32(0.1), "float4", true, r},
@@ -171,7 +174,8 @@ func TestSequentialArg(t *testing.T) {
 			[]*float64{&r, nil}},
 		{"[]Null[float32] for numeric[]", []sql.Null[float32]{{V: 0.1, Valid: true}}, "numeric[]", false, []float64{r}},
 		{"[]Null[float64] all NULL", []sql.Null[float64]{{V: 0.1}}, "float4[]", true, nil},
-		{"[]NullInt64 for real[] on PostgreSQL", []sql.NullInt64{{Int64: 16777217, Valid: true}}, "float4[]", false, nil},
+		{"[]NullInt64 for real[] on PostgreSQL", []sql.NullInt64{{Int64: 16777217, Valid: true}}, "float4[]", false,
+			nil},
 		{"[]**float64", []**float64{nil}, "float4[]", true, nil},
 		{"a list of Valuers of its own", []faValuer{0.1}, "float4[]", true, nil},
 		{"a list of pointers to Valuers of its own", []*faPtrValuer{faPtr(faPtrValuer(0.1))}, "float4[]", true, nil},
@@ -181,7 +185,8 @@ func TestSequentialArg(t *testing.T) {
 		{"a list of structs like a Null", []faNullish{{V: 0.1, Valid: true}}, "float4[]", true, nil},
 		{"pointers as deep as followed", faDeep(0.1, maxValuerDepth-1), "float4", true, r},
 		{"pointers too deep", faDeep(0.1, maxValuerDepth), "float4", true, nil},
-		{"pointers to a slice as deep as followed", faDeep([]float64{0.1}, maxValuerDepth-1), "float4[]", true, []float64{r}},
+		{"pointers to a slice as deep as followed", faDeep([]float64{0.1}, maxValuerDepth-1), "float4[]", true,
+			[]float64{r}},
 		{"pointers to a slice too deep", faDeep([]float64{0.1}, maxValuerDepth), "float4[]", true, nil},
 		{"a scalar for an array", 0.1, "float4[]", true, nil},
 		{"an array for a scalar", []float64{0.1}, "float4", true, nil},
@@ -373,11 +378,13 @@ func TestHasTypedArg(t *testing.T) {
 var (
 	// a list slot, then a scalar after it
 	faIn = &QueryDescriptor{Name: "FaIn", StmtID: 9401, StmtVerb: VerbSelect,
-		Segments: []string{"SELECT 1 FROM t WHERE v IN (", ") AND id = ", ""}, Slots: []Slot{{Kind: SlotSlice}, {Kind: SlotScalar}}}
+		Segments: []string{"SELECT 1 FROM t WHERE v IN (", ") AND id = ", ""}, Slots: []Slot{{Kind: SlotSlice},
+			{Kind: SlotScalar}}}
 	faInPlain = "SELECT 1 FROM t WHERE v IN ($1) AND id = $2"
 	// a composed query with a list slot, then a scalar after it
 	faSub = &QueryDescriptor{Name: "FaSub", StmtID: 9402, StmtVerb: VerbSelect,
-		Segments: []string{"SELECT 1 FROM t WHERE v IN (", ") AND id = ", ""}, Slots: []Slot{{Kind: SlotQuery}, {Kind: SlotScalar}}}
+		Segments: []string{"SELECT 1 FROM t WHERE v IN (", ") AND id = ", ""}, Slots: []Slot{{Kind: SlotQuery},
+			{Kind: SlotScalar}}}
 	faSubInner = &QueryDescriptor{Name: "FaSubInner", StmtVerb: VerbSelect,
 		Segments: []string{"SELECT v FROM u WHERE v IN (", ")"}, Slots: []Slot{{Kind: SlotSlice}}}
 	faSubPlain   = "SELECT 1 FROM t WHERE v IN (SELECT v FROM u WHERE v IN ($1)) AND id = $2"
@@ -418,12 +425,14 @@ func TestBindAsSequentialDescribesEachShapeOnce(t *testing.T) {
 	}}
 	cache := NewStmtCache()
 	for n := 1; n <= 4; n++ {
-		ops, err := ptRender(t, d, cache, faList(faIn, n, int64(1<<40+1)), faList(faSub, n, int64(1<<40+1)), faTuple(n, false), faTuple(n, true))
+		ops, err := ptRender(t, d, cache, faList(faIn, n, int64(1<<40+1)), faList(faSub, n, int64(1<<40+1)), faTuple(n,
+			false), faTuple(n, true))
 		if err != nil {
 			t.Fatal(err)
 		}
 		for i := range 2 {
-			if got := ops[i].Args; len(got) != n+1 || slices.ContainsFunc(got[:n], func(a any) bool { return a != r }) || got[n] != int64(1<<40+1) {
+			if got := ops[i].Args; len(got) != n+1 || slices.ContainsFunc(got[:n],
+				func(a any) bool { return a != r }) || got[n] != int64(1<<40+1) {
 				t.Errorf("%d elements, op %d: args %v", n, i, got)
 			}
 		}
@@ -439,8 +448,10 @@ func TestBindAsSequentialDescribesEachShapeOnce(t *testing.T) {
 			}
 		}
 	}
-	if len(d.calls) != 1 || !slices.Equal(d.calls[0], []string{faInPlain, faSubPlain, faTuplePlain}) || cache.Stats().WireDescribes != 1 {
-		t.Errorf("describes %q (%d counted), want the three plain statements once", d.calls, cache.Stats().WireDescribes)
+	if len(d.calls) != 1 || !slices.Equal(d.calls[0], []string{faInPlain, faSubPlain,
+		faTuplePlain}) || cache.Stats().WireDescribes != 1 {
+		t.Errorf("describes %q (%d counted), want the three plain statements once", d.calls,
+			cache.Stats().WireDescribes)
 	}
 }
 
@@ -547,7 +558,8 @@ func TestBindAsSequentialForwardedToReal(t *testing.T) {
 		}}
 		err := renderPipelineBatch(context.Background(), d, DialectDollar, NewStmtCache(), nil, fwdOps(p))
 		var na *notApplicableError
-		if declined := errors.As(err, &na) && na.reason == FallbackServer; declined != tc.decline || (!tc.decline && err != nil) {
+		if declined := errors.As(err,
+			&na) && na.reason == FallbackServer; declined != tc.decline || (!tc.decline && err != nil) {
 			t.Errorf("%s, binary %v: %v", tc.typ, tc.binary, err)
 		}
 	}
@@ -557,16 +569,19 @@ func TestBindAsSequentialForwardedToReal(t *testing.T) {
 // widened for a numeric parameter only).
 func TestBindAsSequentialOnPostgreSQL(t *testing.T) {
 	t.Parallel()
-	d := &typesDescriber{types: map[string][]string{"UPDATE orders SET a = $1, b = $2 WHERE id = $3": {"float8", "jsonb", "int8"}}}
+	d := &typesDescriber{types: map[string][]string{"UPDATE orders SET a = $1, b = $2 WHERE id = $3": {"float8",
+		"jsonb", "int8"}}}
 	p := fwdPipeline(EnginePostgres)
 	fwdPlain(p, fwdUpdate, 0.1, 0.1, int64(1<<40+1))
-	if err := renderPipelineBatch(context.Background(), d, DialectDollar, NewStmtCache(), nil, fwdOps(p)); err != nil || len(d.calls) != 0 {
+	if err := renderPipelineBatch(context.Background(), d, DialectDollar, NewStmtCache(), nil,
+		fwdOps(p)); err != nil || len(d.calls) != 0 {
 		t.Fatalf("float64: %v after %d describes", err, len(d.calls))
 	}
 	p = fwdPipeline(EnginePostgres)
 	fwdPlain(p, fwdUpdate, float32(0.1), float32(0.1), int64(7))
 	ops := fwdOps(p)
-	if err := renderPipelineBatch(context.Background(), d, DialectDollar, NewStmtCache(), nil, ops); err != nil || len(d.calls) != 1 {
+	if err := renderPipelineBatch(context.Background(), d, DialectDollar, NewStmtCache(), nil,
+		ops); err != nil || len(d.calls) != 1 {
 		t.Fatalf("float32: %v after %d describes", err, len(d.calls))
 	}
 	if got := ops[0].Args; got[0] != float64(float32(0.1)) || got[1] != float32(0.1) || got[2] != int64(7) {

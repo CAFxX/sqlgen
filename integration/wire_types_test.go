@@ -126,7 +126,9 @@ func TestRealEngineServerTypedParams(t *testing.T) {
 					mustExec(t, db, "DELETE FROM sg_tm")
 					var counts string
 					var err error
-					got[run] = measure(t, qdb, turns, func() { counts, err = tmPipeline(ctx, q, e.family != famCockroach) })
+					got[run] = measure(t, qdb, turns, func() {
+						counts, err = tmPipeline(ctx, q, e.family != famCockroach)
+					})
 					if err != nil {
 						t.Fatalf("%q wire=%v: %v", variant, wire, err)
 					}

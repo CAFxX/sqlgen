@@ -51,32 +51,56 @@ var (
 	atWall = time.Date(2024, 3, 1, 22, 30, 0, 123456000, time.UTC)
 	// floats exactly halfway between two float32s: pgx rounds them to even, PostgreSQL their text to the
 	// nearer one (1 + 2^-24 to 1 and 1.0000001)
-	atTies  = []float64{1 + 0x1p-24, 1 + 3*0x1p-24, 0.5 + 0x1p-25}
-	atReal  = []any{0.1, float32(0.1), 1.0 / 3, 16777217.0, int64(16777217), int32(16777217), uint64(16777217), atPrice(0.1), 1e300, -1e300, math.MaxFloat32 * 1.0000000001, 1e-45, 1e-50, math.Copysign(0, -1), math.NaN(), math.Inf(1), 3.4028235677973366e38, float32(math.NaN()), float32(math.Inf(-1)), atTies[0], atTies[1], atTies[2]}
+	atTies = []float64{1 + 0x1p-24, 1 + 3*0x1p-24, 0.5 + 0x1p-25}
+	atReal = []any{0.1, float32(0.1), 1.0 / 3, 16777217.0, int64(16777217), int32(16777217), uint64(16777217),
+		atPrice(0.1), 1e300, -1e300, math.MaxFloat32 * 1.0000000001, 1e-45, 1e-50, math.Copysign(0, -1), math.NaN(),
+		math.Inf(1), 3.4028235677973366e38, float32(math.NaN()), float32(math.Inf(-1)), atTies[0], atTies[1],
+		atTies[2]}
 	atCases = []atCase{
 		{"real", "real", atReal, append([]any{float32(1.0 / 3), int64(1), 2.5}, atReal...), false},
-		{"realAny", "real", []any{0.1, 1.0 / 3}, []any{[]float64{0.1}, []float64{1.0 / 3, 2}, []float32{0.1}, []int64{16777217}}, true},
+		{"realAny", "real", []any{0.1, 1.0 / 3}, []any{[]float64{0.1}, []float64{1.0 / 3, 2}, []float32{0.1},
+			[]int64{16777217}}, true},
 		// lists of pointers and of Null types, with NULL elements
-		{"realNullAny", "real", []any{0.1, atTies[0]}, []any{[]*float64{atPtr(0.1), nil}, []sql.NullFloat64{{}, {Float64: 0.1, Valid: true}}, []sql.Null[float64]{{V: atTies[0], Valid: true}}, []*float64{atPtr(atTies[1])}}, true},
-		{"doubleNullAny", "double precision", []any{float64(float32(0.1))}, []any{[]*float32{atPtr(float32(0.1)), nil}, []sql.Null[float32]{{V: 0.1, Valid: true}}, []sql.NullFloat64{{Float64: 0.1, Valid: true}, {}}}, true},
-		{"realArray", "real[]", []any{[]float64{0.1, 1.0 / 3}, []float32{0.1}, atTies, []*float64{atPtr(0.1), nil}, []sql.NullFloat64{{Float64: atTies[1], Valid: true}, {}}}, []any{[]float64{0.1, 1.0 / 3}, []float32{0.1}, atTies}, false},
-		{"double", "double precision", []any{0.1, float32(0.1), 1.0 / 3, float32(math.Inf(1)), float32(math.NaN()), float32(1e-45)}, []any{0.1, float32(0.1), 1.0 / 3, float32(1.0 / 3), int64(1), float32(1e-45)}, false},
-		{"doubleArray", "double precision[]", []any{[]float32{0.1, 1.5}, []*float32{atPtr(float32(0.1)), nil}, []sql.NullFloat64{{Float64: 0.1, Valid: true}, {}}, []sql.Null[float32]{{V: 0.1, Valid: true}}}, []any{[]float32{0.1, 1.5}, []float64{float64(float32(0.1)), 1.5}}, false},
-		{"numeric", "numeric(30,20)", []any{0.1, float32(0.1), "12.345", int64(7)}, []any{0.1, float32(0.1), "12.345", int64(7), 7.0}, false},
+		{"realNullAny", "real", []any{0.1, atTies[0]}, []any{[]*float64{atPtr(0.1), nil}, []sql.NullFloat64{{},
+			{Float64: 0.1, Valid: true}}, []sql.Null[float64]{{V: atTies[0], Valid: true}},
+			[]*float64{atPtr(atTies[1])}}, true},
+		{"doubleNullAny", "double precision", []any{float64(float32(0.1))}, []any{[]*float32{atPtr(float32(0.1)), nil},
+			[]sql.Null[float32]{{V: 0.1, Valid: true}}, []sql.NullFloat64{{Float64: 0.1, Valid: true}, {}}}, true},
+		{"realArray", "real[]", []any{[]float64{0.1, 1.0 / 3}, []float32{0.1}, atTies, []*float64{atPtr(0.1), nil},
+			[]sql.NullFloat64{{Float64: atTies[1], Valid: true}, {}}}, []any{[]float64{0.1, 1.0 / 3}, []float32{0.1},
+			atTies}, false},
+		{"double", "double precision", []any{0.1, float32(0.1), 1.0 / 3, float32(math.Inf(1)), float32(math.NaN()),
+			float32(1e-45)}, []any{0.1, float32(0.1), 1.0 / 3, float32(1.0 / 3), int64(1), float32(1e-45)}, false},
+		{"doubleArray", "double precision[]", []any{[]float32{0.1, 1.5}, []*float32{atPtr(float32(0.1)), nil},
+			[]sql.NullFloat64{{Float64: 0.1, Valid: true}, {}}, []sql.Null[float32]{{V: 0.1, Valid: true}}},
+			[]any{[]float32{0.1, 1.5}, []float64{float64(float32(0.1)), 1.5}}, false},
+		{"numeric", "numeric(30,20)", []any{0.1, float32(0.1), "12.345", int64(7)}, []any{0.1, float32(0.1), "12.345",
+			int64(7), 7.0}, false},
 		// (stored, a float beyond 1e20 reads back alike but is written otherwise on CockroachDB: DOCS divergence 6)
-		{"numericAny", "numeric", []any{float32(0.1), float32(1e-45), 0.1, 1.0 / 3, 5e-324}, []any{float32(0.1), float32(3.4e38), float32(1e-45), 0.1, 1e300, 1.0 / 3, 5e-324}, false},
+		{"numericAny", "numeric", []any{float32(0.1), float32(1e-45), 0.1, 1.0 / 3, 5e-324}, []any{float32(0.1),
+			float32(3.4e38), float32(1e-45), 0.1, 1e300, 1.0 / 3, 5e-324}, false},
 		// (a float that is not an integer: pgx truncates it, the server refuses its text; DOCS divergence 6)
 		{"int8Float", "int8", []any{float32(2), float32(16777216)}, []any{float32(2), float32(16777216)}, false},
 		{"jsonbNumber", "jsonb", []any{0.1, float32(0.1)}, []any{0.1, float32(0.1)}, false},
-		{"int2", "int2", []any{int64(-7), int16(300)}, []any{int64(-7), int32(-7), int16(-7), int16(300), 300.0}, false},
-		{"int4", "int4", []any{int64(-7), int32(70000)}, []any{int64(-7), int32(70000), int16(-7), int64(70000), 70000.0}, false},
-		{"int8", "int8", []any{int64(-7), int64(1 << 40)}, []any{int64(-7), int32(-7), int64(1 << 40), 1099511627776.0}, false},
-		{"date", "date", []any{atWall, time.Date(2024, 3, 1, 23, 30, 0, 0, atNY)}, []any{atWall, time.Date(2024, 3, 1, 23, 30, 0, 0, atNY), "2024-03-01"}, false},
-		{"timestamp", "timestamp", []any{atWall, time.Date(2024, 3, 1, 22, 30, 0, 0, atNY)}, []any{atWall, time.Date(2024, 3, 1, 22, 30, 0, 0, atNY), "2024-03-01 22:30:00.123456"}, false},
-		{"timestamptz", "timestamptz", []any{atWall, time.Date(2024, 3, 1, 22, 30, 0, 0, atNY)}, []any{atWall, time.Date(2024, 3, 1, 22, 30, 0, 0, atNY), time.Date(2024, 3, 2, 3, 30, 0, 0, time.UTC)}, false},
-		{"uuid", "uuid", []any{"a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"}, []any{"a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11", "A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11", [16]byte{0xa0, 0xee, 0xbc, 0x99, 0x9c, 0x0b, 0x4e, 0xf8, 0xbb, 0x6d, 0x6b, 0xb9, 0xbd, 0x38, 0x0a, 0x11}}, false},
-		{"bytea", "bytea", []any{[]byte{0, 1, 0xff}, []byte("a'b\\c")}, []any{[]byte{0, 1, 0xff}, []byte("a'b\\c"), "a'b\\c"}, false},
-		{"jsonb", "jsonb", []any{`{"b": 2, "a": 1}`, map[string]any{"a": 1}}, []any{`{"a": 1, "b": 2}`, `{"a":1}`, map[string]any{"a": 1}}, false},
+		{"int2", "int2", []any{int64(-7), int16(300)}, []any{int64(-7), int32(-7), int16(-7), int16(300), 300.0},
+			false},
+		{"int4", "int4", []any{int64(-7), int32(70000)}, []any{int64(-7), int32(70000), int16(-7), int64(70000),
+			70000.0}, false},
+		{"int8", "int8", []any{int64(-7), int64(1 << 40)}, []any{int64(-7), int32(-7), int64(1 << 40), 1099511627776.0},
+			false},
+		{"date", "date", []any{atWall, time.Date(2024, 3, 1, 23, 30, 0, 0, atNY)}, []any{atWall, time.Date(2024, 3, 1,
+			23, 30, 0, 0, atNY), "2024-03-01"}, false},
+		{"timestamp", "timestamp", []any{atWall, time.Date(2024, 3, 1, 22, 30, 0, 0, atNY)}, []any{atWall,
+			time.Date(2024, 3, 1, 22, 30, 0, 0, atNY), "2024-03-01 22:30:00.123456"}, false},
+		{"timestamptz", "timestamptz", []any{atWall, time.Date(2024, 3, 1, 22, 30, 0, 0, atNY)}, []any{atWall,
+			time.Date(2024, 3, 1, 22, 30, 0, 0, atNY), time.Date(2024, 3, 2, 3, 30, 0, 0, time.UTC)}, false},
+		{"uuid", "uuid", []any{"a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"}, []any{"a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+			"A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11", [16]byte{0xa0, 0xee, 0xbc, 0x99, 0x9c, 0x0b, 0x4e, 0xf8, 0xbb, 0x6d,
+				0x6b, 0xb9, 0xbd, 0x38, 0x0a, 0x11}}, false},
+		{"bytea", "bytea", []any{[]byte{0, 1, 0xff}, []byte("a'b\\c")}, []any{[]byte{0, 1, 0xff}, []byte("a'b\\c"),
+			"a'b\\c"}, false},
+		{"jsonb", "jsonb", []any{`{"b": 2, "a": 1}`, map[string]any{"a": 1}}, []any{`{"a": 1, "b": 2}`, `{"a":1}`,
+			map[string]any{"a": 1}}, false},
 		{"text", "text", []any{`it's \ ü`, ""}, []any{`it's \ ü`, "", []byte("")}, false},
 		{"bool", "bool", []any{true}, []any{true, false}, false},
 		// non-empty lists of database/sql Null values (also behind pointers) are array literals (not probed
@@ -96,7 +120,8 @@ var (
 			[]sql.NullInt32{{Int32: -3, Valid: true}}, []sql.NullInt64{{}, {}}, atNullInt64s(20000),
 		}, nil, false},
 		{"float8NullArray", "float8[]", []any{[]sql.NullFloat64{
-			{Float64: math.NaN(), Valid: true}, {Float64: math.Inf(1), Valid: true}, {Float64: math.Inf(-1), Valid: true},
+			{Float64: math.NaN(), Valid: true}, {Float64: math.Inf(1), Valid: true}, {Float64: math.Inf(-1),
+				Valid: true},
 			{Float64: math.Copysign(0, -1), Valid: true}, {Float64: 1e21, Valid: true}, {Float64: 1e300, Valid: true},
 			{Float64: 5e-324, Valid: true}, {},
 		}}, nil, false},
@@ -186,7 +211,8 @@ func TestRealEnginePGWireArgumentsMeanTheSameAsSequential(t *testing.T) {
 			}
 			count := atDescriptor(eng, c.name+"Count", head, tail)
 			insert := rt.RegisterDescriptor(eng, &rt.QueryDescriptor{
-				Name: "AtInsert" + c.name, StmtVerb: rt.VerbInsert, Segments: []string{"INSERT INTO " + twin + " (id, " + col + ") VALUES (", ", ", ")"},
+				Name: "AtInsert" + c.name, StmtVerb: rt.VerbInsert, Segments: []string{"INSERT INTO " + twin +
+					" (id, " + col + ") VALUES (", ", ", ")"},
 				Slots: []rt.Slot{{Kind: rt.SlotScalar}, {Kind: rt.SlotScalar}},
 			})
 
@@ -196,7 +222,8 @@ func TestRealEnginePGWireArgumentsMeanTheSameAsSequential(t *testing.T) {
 				p := rt.NewPipeline(ctx, wire, rt.NewStmtCache(rt.WithWire(rt.WireRequired)), nil, false, eng)
 				args := rt.AcquireArgsCap(2)
 				*args = append(*args, ci*100+i, v)
-				p.QueueExec(insert.StmtID, insert, rt.RenderInput{}, rt.MakeVariantKey(insert.StmtID, 0, 0, 0), nil, args, nil)
+				p.QueueExec(insert.StmtID, insert, rt.RenderInput{}, rt.MakeVariantKey(insert.StmtID, 0, 0, 0), nil,
+					args, nil)
 				if errP := p.Flush(); (errS == nil) != (errP == nil) {
 					t.Errorf("%s: storing %T %v: the sequential path %v, a pipeline %v", c.name, v, v, errS, errP)
 				}
@@ -214,7 +241,8 @@ func TestRealEnginePGWireArgumentsMeanTheSameAsSequential(t *testing.T) {
 				p := rt.NewPipeline(ctx, wire, rt.NewStmtCache(rt.WithWire(rt.WireRequired)), nil, false, eng)
 				args := rt.AcquireArgsCap(1)
 				*args = append(*args, v)
-				fut := rt.QueueSlice(p, count.StmtID, count, rt.RenderInput{}, rt.MakeVariantKey(count.StmtID, 0, 0, 0), nil, args, nil, func(r rt.RowScanner, n *int64) error { return r.Scan(n) })
+				fut := rt.QueueSlice(p, count.StmtID, count, rt.RenderInput{}, rt.MakeVariantKey(count.StmtID, 0, 0, 0),
+					nil, args, nil, func(r rt.RowScanner, n *int64) error { return r.Scan(n) })
 				flushErr := p.Flush()
 				got, ferr := fut.Get()
 				var pipe int64
@@ -225,7 +253,8 @@ func TestRealEnginePGWireArgumentsMeanTheSameAsSequential(t *testing.T) {
 				}
 				seq, viaWire, viaPipe := atOutcome(sp, errP), atOutcome(sw, errW), atOutcome(pipe, flushErr)
 				if seq != viaWire || seq != viaPipe {
-					t.Errorf("%s: probing with %T %v: pgx %s (%v), pgxwire %s (%v), pipeline %s (%v)", c.name, v, v, seq, errP, viaWire, errW, viaPipe, flushErr)
+					t.Errorf("%s: probing with %T %v: pgx %s (%v), pgxwire %s (%v), pipeline %s (%v)", c.name, v, v,
+						seq, errP, viaWire, errW, viaPipe, flushErr)
 				}
 			}
 		}
@@ -255,30 +284,38 @@ func TestRealEnginePGWireTypesAfterASchemaChangeInTheSameFlush(t *testing.T) {
 		for _, mode := range []rt.WireMode{rt.WirePreferred, rt.WireRequired} {
 			name := uniqueName("sg_atddl")
 			t.Cleanup(func() { _, _ = db.Exec("DROP TABLE IF EXISTS " + name) })
-			create := rt.RegisterDescriptor(eng, &rt.QueryDescriptor{Name: "AtCreate", Segments: []string{"CREATE TABLE " + name + " (id int8, v real)"}})
+			create := rt.RegisterDescriptor(eng, &rt.QueryDescriptor{Name: "AtCreate",
+				Segments: []string{"CREATE TABLE " + name + " (id int8, v real)"}})
 			insert := rt.RegisterDescriptor(eng, &rt.QueryDescriptor{
-				Name: "AtInsertAfterCreate", StmtVerb: rt.VerbInsert, Segments: []string{"INSERT INTO " + name + " (id, v) VALUES (", ", ", ")"},
+				Name: "AtInsertAfterCreate", StmtVerb: rt.VerbInsert, Segments: []string{"INSERT INTO " + name +
+					" (id, v) VALUES (", ", ", ")"},
 				Slots: []rt.Slot{{Kind: rt.SlotScalar}, {Kind: rt.SlotScalar}},
 			})
 			cache := rt.NewStmtCache(rt.WithWire(mode))
 			p := rt.NewPipeline(ctx, wire, cache, nil, false, eng)
-			p.QueueExec(create.StmtID, create, rt.RenderInput{}, rt.MakeVariantKey(create.StmtID, 0, 0, 0), nil, rt.AcquireArgsCap(0), nil)
+			p.QueueExec(create.StmtID, create, rt.RenderInput{}, rt.MakeVariantKey(create.StmtID, 0, 0, 0), nil,
+				rt.AcquireArgsCap(0), nil)
 			args := rt.AcquireArgsCap(2)
 			*args = append(*args, int64(1), atTies[0])
-			p.QueueExec(insert.StmtID, insert, rt.RenderInput{}, rt.MakeVariantKey(insert.StmtID, 0, 0, 0), nil, args, nil)
+			p.QueueExec(insert.StmtID, insert, rt.RenderInput{}, rt.MakeVariantKey(insert.StmtID, 0, 0, 0), nil, args,
+				nil)
 			err := p.Flush()
 			st := cache.Stats()
 			if mode == rt.WireRequired {
-				if err == nil || !strings.Contains(err.Error(), "AtCreate") || !strings.Contains(err.Error(), "flush the schema change first") {
+				if err == nil || !strings.Contains(err.Error(), "AtCreate") || !strings.Contains(err.Error(),
+					"flush the schema change first") {
 					t.Errorf("wire required: %v, want an error naming the CREATE", err)
 				}
 				continue
 			}
 			var stored float64
 			if err != nil || st.FallbackReasons[rt.FallbackStatement] != 1 || st.WireDescribes != 0 {
-				t.Errorf("wire preferred: %v, %d statement fallbacks, %d describes", err, st.FallbackReasons[rt.FallbackStatement], st.WireDescribes)
-			} else if err := db.QueryRowContext(ctx, "SELECT v::float8 FROM "+name).Scan(&stored); err != nil || stored != 1 {
-				t.Errorf("wire preferred: stored %v (%v), want %v as the sequential path rounds %v", stored, err, 1, atTies[0])
+				t.Errorf("wire preferred: %v, %d statement fallbacks, %d describes", err,
+					st.FallbackReasons[rt.FallbackStatement], st.WireDescribes)
+			} else if err := db.QueryRowContext(ctx,
+				"SELECT v::float8 FROM "+name).Scan(&stored); err != nil || stored != 1 {
+				t.Errorf("wire preferred: stored %v (%v), want %v as the sequential path rounds %v", stored, err, 1,
+					atTies[0])
 			}
 		}
 	})
@@ -388,14 +425,16 @@ func TestRealEnginePGWireTypesAfterOtherStatementsInTheSameFlush(t *testing.T) {
 // atDescriptor registers a statement whose segments are head and tail around one scalar argument.
 func atDescriptor(eng rt.Engine, name, head, tail string) *rt.QueryDescriptor {
 	return rt.RegisterDescriptor(eng, &rt.QueryDescriptor{
-		Name: "At" + name, StmtVerb: rt.VerbSelect, Segments: []string{head, tail}, Slots: []rt.Slot{{Kind: rt.SlotScalar}},
+		Name: "At" + name, StmtVerb: rt.VerbSelect, Segments: []string{head, tail},
+		Slots: []rt.Slot{{Kind: rt.SlotScalar}},
 	})
 }
 
 // atDump is the rows of table that have a value in col, the value in its text form.
 func atDump(t *testing.T, db *sql.DB, table, col string) string {
 	t.Helper()
-	rows, err := db.QueryContext(context.Background(), "SELECT id, "+col+"::text FROM "+table+" WHERE "+col+" IS NOT NULL ORDER BY id")
+	rows, err := db.QueryContext(context.Background(),
+		"SELECT id, "+col+"::text FROM "+table+" WHERE "+col+" IS NOT NULL ORDER BY id")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -429,7 +468,8 @@ func TestRealEngineRealColumnFromGeneratedCode(t *testing.T) {
 		}
 		ctx := ctxT(t)
 		drop := []string{"DROP TABLE IF EXISTS sg_fr", "DROP TABLE IF EXISTS sg_fr_src"}
-		for _, s := range append(drop, "CREATE TABLE sg_fr (id int8 PRIMARY KEY, v real)", "CREATE TABLE sg_fr_src (k int8 PRIMARY KEY, d float8)", "INSERT INTO sg_fr_src VALUES (1, 0.1)") {
+		for _, s := range append(drop, "CREATE TABLE sg_fr (id int8 PRIMARY KEY, v real)",
+			"CREATE TABLE sg_fr_src (k int8 PRIMARY KEY, d float8)", "INSERT INTO sg_fr_src VALUES (1, 0.1)") {
 			mustExec(t, db, s)
 		}
 		t.Cleanup(func() {
@@ -560,13 +600,18 @@ func TestRealEngineRealColumnFromGeneratedCode(t *testing.T) {
 				t.Errorf("multi-row INSERT of 1..6 rows: %d describes cold, %d warm", cold, warm)
 			}
 			var differ int64
-			if err := db.QueryRowContext(ctx, "SELECT count(*) FROM sg_fr WHERE id >= 1000 AND v <> (SELECT v FROM sg_fr WHERE id = 1)").Scan(&differ); err != nil || differ != 0 {
+			if err := db.QueryRowContext(ctx,
+				"SELECT count(*) FROM sg_fr WHERE id >= 1000 AND v <> (SELECT v FROM sg_fr WHERE id = 1)").Scan(
+				&differ); err != nil || differ != 0 {
 				t.Errorf("multi-row INSERT: %d rows differ from the sequential one (%v)", differ, err)
 			}
 		}
 		// a gated multi-row INSERT, cold: one describe in all
 		{
-			rows := func(base int64) []typq.FrRow { return []typq.FrRow{{ID: base, V: 0.1}, {ID: base + 1, V: 1.0 / 3}} }
+			rows := func(base int64) []typq.FrRow {
+				return []typq.FrRow{{ID: base, V: 0.1}, {ID: base + 1,
+					V: 1.0 / 3}}
+			}
 			if _, err := seq.FrIns(ctx, rows(3000)); err != nil {
 				t.Fatal(err)
 			}
@@ -581,7 +626,9 @@ func TestRealEngineRealColumnFromGeneratedCode(t *testing.T) {
 				t.Errorf("gated multi-row INSERT: %d describes, want 1", n)
 			}
 			var alike int64
-			if err := db.QueryRowContext(ctx, "SELECT count(*) FROM sg_fr s JOIN sg_fr p ON p.id = s.id + 1000 WHERE s.id IN (3000, 3001) AND s.v = p.v").Scan(&alike); err != nil || alike != 2 {
+			const alikeRows = "SELECT count(*) FROM sg_fr s JOIN sg_fr p ON p.id = s.id + 1000 " +
+				"WHERE s.id IN (3000, 3001) AND s.v = p.v"
+			if err := db.QueryRowContext(ctx, alikeRows).Scan(&alike); err != nil || alike != 2 {
 				t.Errorf("gated multi-row INSERT: %d of 2 rows as the sequential path stores them (%v)", alike, err)
 			}
 		}
@@ -619,7 +666,8 @@ func TestRealEngineRealColumnFromGeneratedCode(t *testing.T) {
 				t.Fatal(err)
 			}
 			var alike bool
-			if err := db.QueryRowContext(ctx, "SELECT s.v = p.v FROM sg_fr s, sg_fr p WHERE s.id = $1 AND p.id = $2", id, id+1).Scan(&alike); err != nil || !alike {
+			if err := db.QueryRowContext(ctx, "SELECT s.v = p.v FROM sg_fr s, sg_fr p WHERE s.id = $1 AND p.id = $2",
+				id, id+1).Scan(&alike); err != nil || !alike {
 				t.Errorf("tie %v: the pipeline stored another value than the sequential path (%v)", tie, err)
 			}
 			want, wantErr := seq.FrCount(ctx, tie)
