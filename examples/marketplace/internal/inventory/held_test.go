@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -247,7 +248,8 @@ func TestASweepSettlesOnlyWhatItLocked(t *testing.T) {
 
 // A hold is made, and runs out, by the database's clock when the statement runs, not when its
 // transaction began: a transaction that began before a hold ran out cannot ship it after, and a
-// sweep in it finds it due; nor can it make a hold that runs out before it is made (BadExpiry).
+// sweep in it finds it due (and records the end when it is made), as does a reservation of its
+// units; nor can it make a hold that runs out before it is made (BadExpiry).
 func TestHoldsAreTimedWhenTheStatementRuns(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t, 1)
@@ -276,7 +278,7 @@ func TestHoldsAreTimedWhenTheStatementRuns(t *testing.T) {
 		err) != inventory.NothingToCommit {
 		t.Errorf("the shipment of a hold that ran out: %v", err)
 	}
-	run, _ = begin()
+	run, began := begin()
 	var swept *runtime.SliceFuture[inventory.Settled]
 	if err := run(func(o inventory.Ops) { swept = o.ExpireDue(1) }, true); err != nil {
 		t.Fatal(err)
@@ -284,12 +286,106 @@ func TestHoldsAreTimedWhenTheStatementRuns(t *testing.T) {
 	if got := get(swept.Get())(t); len(got) != 1 {
 		t.Errorf("the sweep expired %d holds that ran out, want 1", len(got))
 	}
-	run, began := begin()
+	if settled := w.settledAt(t, "cart"); !settled.After(began) {
+		t.Errorf("a hold settled at %v by a transaction that began at %v", settled, began)
+	}
+	run, began = begin()
 	one := lines(t, w.line(0, 0, 1))
 	if err := run(func(o inventory.Ops) {
 		o.Reserve(holder(t, "late"), began.Add(time.Microsecond), one)
 	}, false); refusal(err) != inventory.BadExpiry {
 		t.Errorf("a hold that ran out before it was made: %v", err)
+	}
+	// a reservation ends the holds that ran out on its items first: all five units are free
+	if err := w.reserve("cart", w.soon(), w.line(0, 0, 1)); err != nil {
+		t.Fatal(err)
+	}
+	run, _ = begin()
+	if err := run(func(o inventory.Ops) {
+		o.Reserve(holder(t, "all"), w.soon(), lines(t, w.line(0, 0, 5)))
+	}, false); err != nil {
+		t.Errorf("a reservation of the units of a hold that ran out: %v", err)
+	}
+}
+
+// settledAt is when the holder's expired hold was settled (the holder has one).
+func (w *world) settledAt(t *testing.T, holder string) (at time.Time) {
+	t.Helper()
+	tx, err := w.owner(t).Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`SELECT set_config('app.tenant_id', $1, true)`,
+		fmt.Sprint(int64(w.tenant))); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.QueryRow(`SELECT settled_at FROM inventory.reservations WHERE tenant_id = $1
+		AND holder = $2 AND status = 'expired'`, int64(w.tenant), holder).Scan(&at); err != nil {
+		t.Fatal(err)
+	}
+	return at
+}
+
+// A receipt locks its items in the order of their ids (LockItems) before it writes them: its
+// UPDATE alone would lock them in the order its plan reads them, which for a hash join over a
+// sequential scan is the heap's. In a database of its own, where the two items share the first
+// page, item a (the lower id) is adjusted, so that its live version follows b's in the page; a
+// transaction holds a's lock, a receipt of a and b waits for it, and the holder then locks b.
+// Taking the locks in id order, the receipt waits at a holding nothing and the holder goes on;
+// otherwise the receipt holds b and waits for a, and the two wait for each other.
+func TestAReceiptLocksItsItemsInIdOrder(t *testing.T) {
+	t.Parallel()
+	w := worldIn(t, testpg.Fresh(t), 2)
+	w.receive(t, w.line(0, 0, 5), w.line(1, 0, 5))
+	if err := w.adjust(t, w.variants[0], w.sellers[0], 1); err != nil {
+		t.Fatal(err)
+	}
+	var aAfterB bool
+	if err := w.shop.DB().QueryRow(`SELECT (SELECT ctid FROM inventory.stock_items
+			WHERE tenant_id = $1 AND variant_id = $2) > (SELECT ctid FROM inventory.stock_items
+			WHERE tenant_id = $1 AND variant_id = $3)`, int64(w.tenant), w.variants[0],
+		w.variants[1]).Scan(&aAfterB); err != nil || !aAfterB {
+		t.Fatalf("a does not follow b in the heap: %v", err)
+	}
+	// lock is what LockItems does to one item, and only that: an UPDATE would leave a version of
+	// the item in flight, which the receipt's EnsureItems would wait for before taking any lock
+	lock := func(tx *sql.Tx, variant int64) error {
+		_, err := tx.Exec(`SELECT id FROM inventory.stock_items WHERE tenant_id = $1
+			AND variant_id = $2 FOR UPDATE`, int64(w.tenant), variant)
+		return err
+	}
+	holder, pid := testpg.BeginScoped(t, w.app.SQL(), w.tenant, nil)
+	if err := lock(holder, w.variants[0]); err != nil {
+		t.Fatal(err)
+	}
+	receipt, _ := testpg.BeginScoped(t, w.app.SQL(), w.tenant, nil)
+	for _, set := range []string{"enable_nestloop", "enable_mergejoin", "enable_indexscan",
+		"enable_bitmapscan"} {
+		if _, err := receipt.Exec(`SELECT set_config($1, 'off', true)`, set); err != nil {
+			t.Fatal(err)
+		}
+	}
+	both := lines(t, w.line(0, 0, 1), w.line(1, 0, 1))
+	ref := w.ref("delivery")
+	done := make(chan error, 1)
+	go func() {
+		p, flush := w.open(receipt)
+		_, err := inventory.In(p, w.tenant).Receive(both, ref)
+		if err == nil {
+			err = flush()
+		}
+		done <- err
+	}()
+	testpg.WaitBlockedBy(t, w.app.SQL(), pid, 1, done)
+	if err := lock(holder, w.variants[1]); err != nil {
+		t.Fatalf("the holder, locking b: %v", err)
+	}
+	if err := holder.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("the receipt: %v", err)
 	}
 }
 
