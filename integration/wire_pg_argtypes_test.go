@@ -325,9 +325,10 @@ func TestRealEnginePGWireTypesAfterASchemaChangeInTheSameFlush(t *testing.T) {
 // A forwarded value needs its parameter types: queued after a statement that cannot change what a name
 // resolves to or a column's type (SET, SET LOCAL, LOCK, TRUNCATE, NOTIFY, CREATE INDEX, ...), the pipeline
 // keeps its single round trip; after one that can (a CREATE TEMP TABLE shadowing the table, a comment before it
-// included; on CockroachDB any schema statement, before which it commits the transaction), it runs on the
-// sequential path, or fails saying why where the wire is required. Either way the value stored is the
-// sequential path's. A statement the engine refuses on the sequential path is skipped.
+// included; a SET LOCAL search_path however it is written; on CockroachDB any schema statement, before which it
+// commits the transaction), it runs on the sequential path, or fails saying why where the wire is required.
+// Either way the value stored is the sequential path's. A statement the engine refuses on the sequential path
+// is skipped.
 func TestRealEnginePGWireTypesAfterOtherStatementsInTheSameFlush(t *testing.T) {
 	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
@@ -348,6 +349,8 @@ func TestRealEnginePGWireTypesAfterOtherStatementsInTheSameFlush(t *testing.T) {
 		} {
 			mustExec(t, db, s)
 		}
+		// the database is emptied by one DROP SCHEMA of every schema, which YugabyteDB does not support
+		t.Cleanup(func() { _, _ = db.Exec("DROP SCHEMA sg_other CASCADE") })
 		cfg, err := pgx.ParseConfig(e.dsn)
 		if err != nil {
 			t.Fatal(err)
