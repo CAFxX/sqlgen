@@ -1,0 +1,24 @@
+# sqlgen share proof, written by sqlgen-verify -write-share-proof: do not edit (DOCS.md, section 2.2).
+# <statement> <SQL fingerprint> <parameter>...: the repeated parameters the statement sends once, which the
+# verified database types alike at every mention.
+UpsertCategories f9bb837685a16c9b tenant_id
+CategoryLineage 3134217281720111 tenant_id
+ProductsUnder f8755a18462693d9 tenant_id
+StrandedValues 1e3be8eba57cda27 tenant_id
+ChildCategories 7ad468e3e2405e96 tenant_id parent
+CategoryTree ea3c6e0b4dc02b9f tenant_id
+CategoryAncestors 30dd654552cab1fb tenant_id
+UpsertAttributeDefinitions 506e8a00dbccccaa tenant_id
+UpsertAttributeOptions b0cee83ced12d678 tenant_id
+SetProductAttributes 86f8960ab65fe5c7 tenant_id
+ImportProducts 23435aa63f01b7ab tenant_id
+ActivationBlockers 8494abf306ebd3be tenant_id id
+ImportVariants 29c41f565761668a tenant_id
+ImportImages f9974726e2d7b1fe tenant_id
+ImportRelations 635907dbda43c32b tenant_id
+ProductNeighbourhood 53c9dad7738310d4 root_id tenant_id
+BundleComponents 4fe449ac8dd9ac6f tenant_id max_depth
+AttributeFacet 66c1baa2d1195241 tenant_id
+BrandFacet 9c0ce8455e0c712b tenant_id
+CategoryFacet 3948fadb8c5814d2 tenant_id parent
+CategorySubtree 20241e0f9b1b063c tenant_id

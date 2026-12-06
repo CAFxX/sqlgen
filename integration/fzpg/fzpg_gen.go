@@ -15,6 +15,10 @@ import (
 // The runtime contract this file was generated for: it does not compile against another.
 const _ = rt.GeneratedCodeV4
 
+// A parameter whose slots carry a Param is sent once, all its mentions reading one $N: sqlgen-verify proved
+// that the database it verified types every mention alike (share proof sqlgen.shares). A database whose column
+// types differ from the verified one is outside that proof, as it is outside the Go types of this file.
+
 const sqlDialect = rt.DialectDollar
 const sqlEngine = rt.EnginePostgres
 
@@ -1448,7 +1452,6 @@ var descFzSearch = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	SelectColExprs: []string{"id", "grp", "k1", "k2", "k3", "k4", "k5", "k6", "k7", "k8", "tag", "tag2", "note"},
 	NumSlices:      2,
 	NumTuples:      1,
-	SharedParams:   1,
 })
 
 func expandFzSearchParams(dst *[]any, dialect rt.Dialect, p paramsFzSearch) error {
@@ -1480,8 +1483,6 @@ func expandFzSearchParams(dst *[]any, dialect rt.Dialect, p paramsFzSearch) erro
 	if p.blocks&(1<<3) != 0 {
 		*dst = append(*dst, p.NoteLike)
 	}
-	if p.blocks&(1<<4) != 0 {
-	}
 	if p.blocks&(1<<5) != 0 {
 		if len(p.Pairs) == 0 {
 			return rt.EmptySliceError("fzpg.FzSearch", "Pairs")
@@ -1492,7 +1493,6 @@ func expandFzSearchParams(dst *[]any, dialect rt.Dialect, p paramsFzSearch) erro
 		}
 	}
 	if p.blocks&(1<<6) != 0 {
-		*dst = append(*dst, p.Lo)
 		*dst = append(*dst, p.Hi)
 	}
 	if p.blocks&(1<<7) != 0 {
@@ -3662,14 +3662,12 @@ var descFzBump = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 		}},
 		{Kind: rt.SlotBranchGuardClose},
 	},
-	NumSlices:    1,
-	SharedParams: 1,
+	NumSlices: 1,
 })
 
 func expandFzBumpParams(dst *[]any, dialect rt.Dialect, p paramsFzBump) error {
 	_ = dialect
 	_ = p
-	*dst = append(*dst, p.Delta)
 	*dst = append(*dst, p.Delta)
 	if len(p.IDs) == 0 {
 		return rt.EmptySliceError("fzpg.FzBump", "IDs")
@@ -3756,7 +3754,6 @@ func (q *Queries) FzBump(ctx context.Context, delta int64, ids []int64, opts ...
 		if sortedIdx == nil {
 			_ = expandFzBumpParams(argBuf, sqlDialect, chunkP)
 		} else {
-			*argBuf = append(*argBuf, chunkP.Delta)
 			*argBuf = append(*argBuf, chunkP.Delta)
 			idx := (*sortedIdx)[offset : offset+chunkSize]
 			for _, k := range idx {
@@ -4554,8 +4551,6 @@ func expandFzJoinParams(dst *[]any, dialect rt.Dialect, p paramsFzJoin) error {
 	_ = p
 	if err := rt.CheckCols("fzpg.FzJoin", uint64(p.SelectCols), uint64(FzJoinColsAll)); err != nil {
 		return err
-	}
-	if p.blocks&(1<<0) != 0 {
 	}
 	if p.blocks&(1<<0) != 0 {
 		*dst = append(*dst, p.PeerOff)
@@ -6342,7 +6337,6 @@ var descFzBumpRet = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	},
 	SelectColExprs: []string{"id", "k1"},
 	NumSlices:      1,
-	SharedParams:   1,
 })
 
 func expandFzBumpRetParams(dst *[]any, dialect rt.Dialect, p paramsFzBumpRet) error {
@@ -6351,7 +6345,6 @@ func expandFzBumpRetParams(dst *[]any, dialect rt.Dialect, p paramsFzBumpRet) er
 	if err := rt.CheckCols("fzpg.FzBumpRet", uint64(p.SelectCols), uint64(FzBumpRetColsAll)); err != nil {
 		return err
 	}
-	*dst = append(*dst, p.Delta)
 	*dst = append(*dst, p.Delta)
 	if len(p.IDs) == 0 {
 		return rt.EmptySliceError("fzpg.FzBumpRet", "IDs")
@@ -6509,7 +6502,6 @@ func (q *Queries) FzBumpRetSeq(ctx context.Context, delta int64, ids []int64, op
 			if sortedIdx == nil {
 				_ = expandFzBumpRetParams(argBuf, sqlDialect, chunkP)
 			} else {
-				*argBuf = append(*argBuf, chunkP.Delta)
 				*argBuf = append(*argBuf, chunkP.Delta)
 				idx := (*sortedIdx)[offset : offset+chunkSize]
 				for _, k := range idx {

@@ -42,9 +42,7 @@ const (
 type ManagedStmt struct {
 	stmt *sql.Stmt
 	text string // the SQL stmt was prepared from
-	// share is the RenderInput.Share text was rendered with: a fast slot serves only calls of the same one.
-	share uint64
-	refs  atomic.Int32
+	refs atomic.Int32
 }
 
 func newManagedStmt(stmt *sql.Stmt, initialRefs int32) *ManagedStmt {
@@ -696,16 +694,11 @@ type CacheStats struct {
 	FallbackReasons [NumFallbackReasons]uint64
 
 	// WireDescribes counts the single-round-trip flushes that first described the parameter types of
-	// statement shapes they had not seen before (an operation that uses a forwarded value, the rows of a
-	// gated multi-row INSERT, or a repeated parameter that may share one $N): each cost one extra round trip before the batch (two when the connection
+	// statement shapes they had not seen before (an operation that uses a forwarded value, or the rows of a
+	// gated multi-row INSERT): each cost one extra round trip before the batch (two when the connection
 	// also named a user-defined type for the first time). The types are cached per statement shape, so a
 	// warm pipeline never describes. A failed describe is not counted (the flush runs sequentially).
 	WireDescribes uint64
-
-	// ShareDescribes counts the statement shapes the sequential path described (a PREPARE under a scratch
-	// name, three round trips) to decide whether the mentions of a repeated parameter can share one $N:
-	// once per shape that mentions a parameter more than once (see DOCS.md, parameters).
-	ShareDescribes uint64
 
 	// SQLKeyed counts the statements looked up by their rendered SQL instead of their structural key: a
 	// statement that composes a query which itself composes queries, a shape too large to pack, or a
@@ -756,11 +749,6 @@ type StmtCache struct {
 	paramTypesMu sync.Mutex
 	paramTypes   map[string]*paramShape
 	paramEpoch   uint64 // advanced whenever descriptions are dropped (see storeParamTypes)
-	// shares caches, per statement shape, whether its repeated parameters share their $N on the sequential
-	// path (share.go). Guarded by paramTypesMu, dropped with the descriptions.
-	shares         map[shareKey]*shareDecision
-	shareDescribes atomic.Uint64
-	shareServer    atomic.Uint32 // whether the server can be described (describesOn)
 }
 
 // NewStmtCache creates a new 16-shard two-tier adaptive statement cache.
@@ -1116,7 +1104,7 @@ func (c *StmtCache) tryPromoteLocked(
 			sh.removeMapLocked(entry)
 		}
 		newMS := newManagedStmt(prepared, 1)
-		newMS.text, newMS.share = s, entry.key[4]
+		newMS.text = s
 		sh.mu.Unlock()
 		return newMS, "", nil
 	}
@@ -1135,7 +1123,7 @@ func (c *StmtCache) tryPromoteLocked(
 	}
 
 	newMS := newManagedStmt(prepared, 2)
-	newMS.text, newMS.share = s, entry.key[4]
+	newMS.text = s
 	entry.ms.Store(newMS)
 	if fastSlot != nil {
 		entry.fastSlot = fastSlot
@@ -1184,7 +1172,7 @@ func (c *StmtCache) Resolve(
 	usePrepared = usePrepared && !c.unprepared
 
 	if usePrepared && fastSlot != nil {
-		if ms := fastSlot.Load(); ms != nil && ms.share == key[4] && ms.Acquire() {
+		if ms := fastSlot.Load(); ms != nil && ms.Acquire() {
 			c.fastHits.Add(1)
 			return ms, "", nil
 		}
@@ -1326,14 +1314,6 @@ func (c *StmtCache) query(
 	if err := txCache.refusal(); err != nil {
 		return nil, nil, err
 	}
-	sc, err := c.shareCall(ctx, db, txCache, key, dialect, desc, in, args)
-	if err != nil {
-		return nil, nil, observeShareErr(txCache, desc, err)
-	}
-	if sc != nil {
-		defer sc.release()
-		key, in, args = sc.key, &sc.in, sc.args
-	}
 	ms, sqlStr, err := c.Resolve(ctx, db, txCache, usePrepared, key, stmtID, shapeTag, batchSize, fastSlot, dialect, desc, in)
 	if err != nil {
 		return nil, nil, txCache.offTx(desc.dbEngine(), err)
@@ -1432,14 +1412,6 @@ func (c *StmtCache) queryRow(
 	if err := txCache.refusal(); err != nil {
 		return nil, nil, err
 	}
-	sc, err := c.shareCall(ctx, db, txCache, key, dialect, desc, in, args)
-	if err != nil {
-		return nil, nil, observeShareErr(txCache, desc, err)
-	}
-	if sc != nil {
-		defer sc.release()
-		key, in, args = sc.key, &sc.in, sc.args
-	}
 	ms, sqlStr, err := c.Resolve(ctx, db, txCache, usePrepared, key, stmtID, shapeTag, batchSize, fastSlot, dialect, desc, in)
 	if err != nil {
 		return nil, nil, txCache.offTx(desc.dbEngine(), err)
@@ -1533,14 +1505,6 @@ func (c *StmtCache) exec(
 ) (sql.Result, error) {
 	if err := txCache.refusal(); err != nil {
 		return nil, err
-	}
-	sc, err := c.shareCall(ctx, db, txCache, key, dialect, desc, in, args)
-	if err != nil {
-		return nil, observeShareErr(txCache, desc, err)
-	}
-	if sc != nil {
-		defer sc.release()
-		key, in, args = sc.key, &sc.in, sc.args
 	}
 	ms, sqlStr, err := c.Resolve(ctx, db, txCache, usePrepared, key, stmtID, shapeTag, batchSize, fastSlot, dialect, desc, in)
 	if err != nil {
@@ -1647,7 +1611,6 @@ func (c *StmtCache) Stats() CacheStats {
 		WirePipelines:       c.wirePipelines.Load(),
 		SequentialPipelines: c.seqPipelines.Load(),
 		WireDescribes:       c.wireDescribes.Load(),
-		ShareDescribes:      c.shareDescribes.Load(),
 		Invalidations:       c.invalidations.Load(),
 	}
 	for i := range c.fallbacks {

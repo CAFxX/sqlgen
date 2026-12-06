@@ -42,6 +42,8 @@ type description struct {
 	// colsKnown: cols describes the result (false when the engine could not tell, see note).
 	colsKnown bool
 	params    []sqlType
+	// paramIDs identify the parameters' types exactly (PostgreSQL type OIDs: a domain is not its base type).
+	paramIDs []uint32
 	// paramsKnown: the engine typed the parameters (PostgreSQL only).
 	paramsKnown bool
 	// note explains why the result was not described; it becomes a warning.
@@ -70,15 +72,27 @@ type checker struct {
 	findings []Finding
 	sum      Summary
 	seen     map[string]int // statement + message -> index in findings, to report a problem once
+	shares   map[shareKey]*shareCheck
 }
 
 func run(ctx context.Context, eng engine, p *plan.Plan, file string) ([]Finding, Summary, error) {
-	c := &checker{eng: eng, file: file, seen: map[string]int{}}
+	return check(ctx, eng, p, file, false)
+}
+
+// check checks p; with prove, it also writes p's share proof (share.go).
+func check(ctx context.Context, eng engine, p *plan.Plan, file string, prove bool) ([]Finding, Summary, error) {
+	c := &checker{eng: eng, file: file, seen: map[string]int{}, shares: map[shareKey]*shareCheck{}}
 	for i := range p.Statements {
 		if err := c.statement(ctx, &p.Statements[i]); err != nil {
 			return nil, Summary{}, err
 		}
 	}
+	if prove {
+		if err := c.writeShareProof(p); err != nil {
+			return nil, Summary{}, err
+		}
+	}
+	c.shareFindings(p, prove)
 	for _, f := range c.findings {
 		if f.Severity == Error {
 			c.sum.Errors++
@@ -137,6 +151,7 @@ func (c *checker) statement(ctx context.Context, st *plan.Statement) error {
 		c.sum.Variants++
 		if len(v.Renders) == 0 {
 			c.add(Warning, st, nil, "not verified: no other statement of this configuration has a query that can fill its sqlgen.Query slots")
+			c.unverified(st, "it is not verified")
 			return nil
 		}
 		var d *description
@@ -169,6 +184,7 @@ func (c *checker) statement(ctx context.Context, st *plan.Statement) error {
 				c.add(Warning, st, v, fmt.Sprintf("does not prepare with any query of this configuration in its sqlgen.Query slots (tried %s): %s",
 					strings.Join(tried, ", "), oneLine(firstErr.Error())))
 			}
+			c.unverified(st, "its variant "+v.Label+" does not prepare")
 			continue
 		}
 		if vi == 0 {
@@ -176,6 +192,9 @@ func (c *checker) statement(ctx context.Context, st *plan.Statement) error {
 		}
 		c.columns(st, v, d)
 		c.params(st, v, used, d)
+		if err := c.mentions(ctx, st, v, used, d); err != nil {
+			return err
+		}
 	}
 	if len(st.Order) > 0 && base != nil && base.colsKnown && len(base.cols) == len(st.Variants[0].Columns) {
 		return c.keyset(ctx, st, &st.Variants[0], baseRender, base)

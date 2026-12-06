@@ -16,6 +16,10 @@ import (
 // The runtime contract this file was generated for: it does not compile against another.
 const _ = rt.GeneratedCodeV4
 
+// A parameter whose slots carry a Param is sent once, all its mentions reading one $N: sqlgen-verify proved
+// that the database it verified types every mention alike (share proof sqlgen.shares). A database whose column
+// types differ from the verified one is outside that proof, as it is outside the Go types of this file.
+
 const sqlDialect = rt.DialectDollar
 const sqlEngine = rt.EnginePostgres
 
@@ -1664,8 +1668,7 @@ var descGrantPermissions = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"", ", ", ""}, NumFields: 2}},
 		{Kind: rt.SlotScalar, Param: 1},
 	},
-	NumTuples:    1,
-	SharedParams: 1,
+	NumTuples: 1,
 })
 
 func expandGrantPermissionsParams(dst *[]any, dialect rt.Dialect, p paramsGrantPermissions) error {
@@ -1679,7 +1682,6 @@ func expandGrantPermissionsParams(dst *[]any, dialect rt.Dialect, p paramsGrantP
 		*dst = append(*dst, p.Grants[i].RoleKey)
 		*dst = append(*dst, p.Grants[i].Permission)
 	}
-	*dst = append(*dst, p.TenantID)
 	return nil
 }
 
@@ -1797,7 +1799,7 @@ var descAddMember = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "AddMember",
 	Package:   "tenantsdb",
 	StmtVerb:  rt.VerbInsert,
-	StaticSQL: "INSERT INTO tenants.memberships (tenant_id, organization_id, user_id, role_id)\nSELECT $1, $2, $3, r.id\nFROM tenants.roles r\nWHERE r.tenant_id = $4 AND r.key = $5\nON CONFLICT (tenant_id, organization_id, user_id) DO UPDATE SET role_id = EXCLUDED.role_id",
+	StaticSQL: "INSERT INTO tenants.memberships (tenant_id, organization_id, user_id, role_id)\nSELECT $1, $2, $3, r.id\nFROM tenants.roles r\nWHERE r.tenant_id = $1 AND r.key = $4\nON CONFLICT (tenant_id, organization_id, user_id) DO UPDATE SET role_id = EXCLUDED.role_id",
 	Segments:  []string{"INSERT INTO tenants.memberships (tenant_id, organization_id, user_id, role_id)\nSELECT ", ", ", ", ", ", r.id\nFROM tenants.roles r\nWHERE r.tenant_id = ", " AND r.key = ", "\nON CONFLICT (tenant_id, organization_id, user_id) DO UPDATE SET role_id = EXCLUDED.role_id"},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotScalar, Param: 1},
@@ -1806,7 +1808,6 @@ var descAddMember = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 		{Kind: rt.SlotScalar, Param: 1},
 		{Kind: rt.SlotScalar},
 	},
-	SharedParams: 1,
 })
 
 func expandAddMemberParams(dst *[]any, dialect rt.Dialect, p paramsAddMember) error {
@@ -1815,7 +1816,6 @@ func expandAddMemberParams(dst *[]any, dialect rt.Dialect, p paramsAddMember) er
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.OrganizationID)
 	*dst = append(*dst, p.UserID)
-	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.RoleKey)
 	return nil
 }

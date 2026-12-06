@@ -1,0 +1,5 @@
+# sqlgen share proof, written by sqlgen-verify -write-share-proof: do not edit (DOCS.md, section 2.2).
+# <statement> <SQL fingerprint> <parameter>...: the repeated parameters the statement sends once, which the
+# verified database types alike at every mention.
+GrantPermissions 6ae6432ce4b76082 tenant_id
+AddMember b7078678dcf1a695 tenant_id

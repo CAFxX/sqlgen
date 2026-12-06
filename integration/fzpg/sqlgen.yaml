@@ -4,6 +4,7 @@
 package: fzpg
 out: fzpg_gen.go
 dialect: postgres
+share_proof: sqlgen.shares
 
 statements:
   - name: FzInsertAsc

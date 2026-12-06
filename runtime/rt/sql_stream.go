@@ -38,11 +38,10 @@ type streamCursor struct {
 	// slot reads the producer's record instead of a placeholder, and the later placeholders are numbered
 	// without it (the driver receives the arguments without the forwarded values).
 	refs *refSlots
-	// share is the state of the repeated parameters of the operation (nil: one placeholder per mention, and
-	// nothing recorded), shared with the cursors of its composed queries; groupBase is the share group of
-	// Slot.Param 1 in the scope being rendered (the statement or a composed query).
-	share     *shareState
-	groupBase int
+	// shared holds, per parameter of the scope being rendered (the statement or a composed query, which gets
+	// a cursor of its own) whose mentions share one $N (Slot.Param p at index p-1), the $N its first mention
+	// wrote; 0 until then.
+	shared []int32
 	// sortKeys (PostgreSQL flavor): write the sort-key columns (see QueryDescriptor.SortKeys) at the
 	// statement's SlotColPreds; sortKeysDone once written. err: the operation cannot be rendered for the
 	// flavor (wraps ErrWireNotApplicable). inGuard: the statement is the body of the guard CTE, whose final
@@ -109,19 +108,13 @@ func (rs *refSlots) num(idx int) int {
 	return idx - int(rs.before[k])
 }
 
-// num returns the $N of the idx-th (1-based) argument: its position once the forwarded values and the
-// repeated mentions that reuse an earlier $N (all of them before idx) are removed.
-func (cur *streamCursor) num(idx int) int {
-	return cur.refs.num(idx) - cur.share.dropped()
-}
-
 func (cur *streamCursor) writeDollar(b *strings.Builder, idx int) {
-	writeDollarNum(b, cur.numBuf[:0], cur.num(idx))
+	cur.writeDollarNum(b, cur.refs.num(idx))
 }
 
-func writeDollarNum(b *strings.Builder, numBuf []byte, n int) {
+func (cur *streamCursor) writeDollarNum(b *strings.Builder, n int) {
 	b.WriteByte('$')
-	b.Write(strconv.AppendInt(numBuf, int64(n), 10))
+	b.Write(strconv.AppendInt(cur.numBuf[:0], int64(n), 10))
 }
 
 func (cur *streamCursor) writePlaceholder(b *strings.Builder) {
@@ -135,19 +128,23 @@ func (cur *streamCursor) writePlaceholder(b *strings.Builder) {
 	cur.paramIdx++
 }
 
-// writeScalar writes the placeholder of a scalar slot, the mention of the parameter numbered param (see
-// Slot.Param): the $N of its first mention when its share group shares (see shareState.mention). On the
-// PostgreSQL flavor a forwarded value reads the producer's record, cast to the type the server gives the
-// parameter in the plain statement (an explicit cast in the SQL follows it).
+// writeScalar writes the placeholder of a scalar slot, a mention of the parameter param (Slot.Param; 0: one
+// whose mentions do not share): a later mention of a shared parameter writes the $N of the first one and
+// takes no argument. On the PostgreSQL flavor a forwarded value reads the producer's record, cast to the type
+// the server gives the parameter in the plain statement (an explicit cast in the SQL follows it); the
+// generator never shares a parameter that can be forwarded (Arg[T]).
 func (cur *streamCursor) writeScalar(b *strings.Builder, param uint8) {
-	r := cur.refs.ref(cur.paramIdx)
-	if r == nil && param != 0 && cur.share != nil {
-		if n := cur.share.mention(cur, param); n != 0 {
-			writeDollarNum(b, cur.numBuf[:0], n)
-			cur.paramIdx++
+	if param != 0 && cur.dialect == DialectDollar {
+		if int(param) > len(cur.shared) {
+			cur.shared = append(cur.shared, make([]int32, int(param)-len(cur.shared))...)
+		}
+		if n := cur.shared[param-1]; n != 0 {
+			cur.writeDollarNum(b, int(n))
 			return
 		}
+		cur.shared[param-1] = int32(cur.refs.num(cur.paramIdx))
 	}
+	r := cur.refs.ref(cur.paramIdx)
 	if r == nil || cur.my != nil {
 		cur.writePlaceholder(b)
 		return
@@ -801,9 +798,7 @@ func streamDescriptorSQL(b *strings.Builder, rootDesc, desc *QueryDescriptor, in
 					refs:      cur.refs,
 					types:     cur.types,
 					typeShift: cur.typeShift,
-					share:     cur.share,
 				}
-				subCur.groupBase = cur.share.enterScope(sub.desc)
 				streamDescriptorSQL(b, sub.desc, sub.desc, &sub.in, &subCur)
 				cur.paramIdx, cur.typeShift = subCur.paramIdx, subCur.typeShift
 			}
@@ -1147,11 +1142,10 @@ func (cur *streamCursor) checkSortKeys() {
 
 // streamOpSQL writes the SQL of one operation. The arguments of its condition columns are appended to
 // *colArgs (see streamCursor.colArgs; nil when in has none), numbered after the colBase arguments the
-// operation sends itself; it returns the colAt of the cursor. share (nil: none) is the state of its
-// repeated parameters (shareState): which mentions reuse an earlier $N, and what they record. An error
-// (wrapping ErrWireNotApplicable) means the operation cannot be rendered for the flavor with its semantics
-// (the SQL written is then unusable).
-func streamOpSQL(b *strings.Builder, dialect Dialect, desc *QueryDescriptor, in *RenderInput, dec *OpDecorators, singleRow bool, colArgs *[]any, colBase int, refs *refSlots, types []string, share *shareState) (colAt int, err error) {
+// operation sends itself; it returns the colAt of the cursor. An error (wrapping ErrWireNotApplicable)
+// means the operation cannot be rendered for the flavor with its semantics (the SQL written is then
+// unusable).
+func streamOpSQL(b *strings.Builder, dialect Dialect, desc *QueryDescriptor, in *RenderInput, dec *OpDecorators, singleRow bool, colArgs *[]any, colBase int, refs *refSlots, types []string) (colAt int, err error) {
 	var emptyIn RenderInput
 	if in == nil {
 		in = &emptyIn
@@ -1163,9 +1157,7 @@ func streamOpSQL(b *strings.Builder, dialect Dialect, desc *QueryDescriptor, in 
 		colBase:  colBase,
 		refs:     refs,
 		types:    types,
-		share:    share,
 	}
-	cur.groupBase = share.enterScope(desc)
 	defer func() { colAt, err = cur.colAt, cur.err }()
 	hasGates := len(in.BranchGates) > 0
 	if dec != nil && dec.IsAbort {
@@ -1356,7 +1348,7 @@ func BuildComposedSQL(desc *QueryDescriptor, in *RenderInput, dialect Dialect) s
 	if in == nil {
 		in = &emptyIn
 	}
-	if desc.StaticSQL != "" && len(in.BranchGates) == 0 && in.ColMask == 0 && in.FlagMask == 0 && len(in.ColPreds) == 0 && in.Share == 0 {
+	if desc.StaticSQL != "" && len(in.BranchGates) == 0 && in.ColMask == 0 && in.FlagMask == 0 && len(in.ColPreds) == 0 {
 		if len(desc.Slots) == 0 || (dialect == DialectDollar) == strings.Contains(desc.StaticSQL, "$1") {
 			return desc.StaticSQL
 		}
@@ -1364,7 +1356,7 @@ func BuildComposedSQL(desc *QueryDescriptor, in *RenderInput, dialect Dialect) s
 	est := estimateOpBytes(desc, in, nil)
 	var b strings.Builder
 	b.Grow(est)
-	_, _ = streamOpSQL(&b, dialect, desc, in, nil, false, nil, 0, nil, nil, newShareState(dialect, in.Share)) // no guard; gates only in tests
+	_, _ = streamOpSQL(&b, dialect, desc, in, nil, false, nil, 0, nil, nil) // no guard; gates only in tests
 	return b.String()
 }
 
@@ -1459,14 +1451,11 @@ func renderPipelineBatch(ctx context.Context, d paramDescriber, dialect Dialect,
 		if why := op.gatedNeedsSequential(); why != "" {
 			return NotApplicable(FallbackStatement, "%s: %s", opLabel(op), why)
 		}
-		// An operation whose parameters may share a $N is rendered for the share groups the server's types
-		// allow (describeParamTypes), never sent as the text cached for one placeholder per mention.
 		plain := !op.Decorators.IsAbort &&
 			!op.Decorators.guarded() &&
 			len(op.Input.BranchGates) == 0 &&
 			len(op.Input.ColPreds) == 0 &&
-			op.nRefs == 0 &&
-			(dialect != DialectDollar || !op.sharesParams())
+			op.nRefs == 0
 		if plain && op.Desc != nil && op.Desc.StaticSQL != "" && op.Input.ColMask == 0 && op.Input.FlagMask == 0 {
 			op.SQL = op.Desc.StaticSQL
 			continue
@@ -1529,30 +1518,14 @@ func renderPipelineBatch(ctx context.Context, d paramDescriber, dialect Dialect,
 		if types != nil {
 			opTypes = types[i]
 		}
-		in := &op.Input
-		share := newShareState(dialect, op.wireShare)
-		if share != nil {
-			shared := op.Input
-			shared.Share = op.wireShare
-			in = &shared
-		}
-		at, err := streamOpSQL(&b, dialect, op.Desc, in, &op.Decorators, op.IsSingleRow, &extra, own, refs, opTypes, share)
+		at, err := streamOpSQL(&b, dialect, op.Desc, &op.Input, &op.Decorators, op.IsSingleRow, &extra, own, refs, opTypes)
 		if err != nil {
 			return fmt.Errorf("%s: %w", opLabel(op), err) // the caller restores the arguments (dropCondArgs)
 		}
-		if len(extra) > 0 || refs != nil || share.dropped() > 0 {
-			// never into the pooled argument buffer; without the forwarded values and the mentions that
-			// reuse an earlier $N
-			var drops []int32
-			if share != nil {
-				drops = share.drops
-			}
-			args := make([]any, 0, own-len(drops))
-			for k, a := range op.Args {
-				if len(drops) > 0 && int(drops[0]) == k {
-					drops = drops[1:]
-					continue
-				}
+		if len(extra) > 0 || refs != nil {
+			// never into the pooled argument buffer
+			args := make([]any, 0, own)
+			for _, a := range op.Args {
 				if _, isRef := a.(*argRef); !isRef {
 					args = append(args, a)
 				}

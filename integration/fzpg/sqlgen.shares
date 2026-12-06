@@ -1,0 +1,6 @@
+# sqlgen share proof, written by sqlgen-verify -write-share-proof: do not edit (DOCS.md, section 2.2).
+# <statement> <SQL fingerprint> <parameter>...: the repeated parameters the statement sends once, which the
+# verified database types alike at every mention.
+FzSearch d6c1fda84c52565a lo
+FzBump 5b1544d94c4e5a33 delta
+FzBumpRet 1dff12293cacaea1 delta

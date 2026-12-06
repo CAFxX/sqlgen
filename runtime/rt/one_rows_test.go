@@ -67,7 +67,7 @@ func TestOneOperationRowCountOfManyRows(t *testing.T) {
 
 	for dialect, want := range map[Dialect]string{DialectDollar: "LEAST(COUNT(*),1) = 0", DialectQuestion: "MIN(COUNT(*),1) = 0"} {
 		var b strings.Builder
-		if _, err := streamOpSQL(&b, dialect, desc, &RenderInput{}, &OpDecorators{AssertRows: 0}, true, nil, 0, nil, nil, nil); err != nil || !strings.Contains(b.String(), want) {
+		if _, err := streamOpSQL(&b, dialect, desc, &RenderInput{}, &OpDecorators{AssertRows: 0}, true, nil, 0, nil, nil); err != nil || !strings.Contains(b.String(), want) {
 			t.Fatalf("%v: %s", err, b.String())
 		}
 	}

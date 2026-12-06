@@ -1,6 +1,7 @@
 package: platformdb
 out: internal/platformdb/platformdb_gen.go
 dialect: postgres
+share_proof: sqlgen.shares
 
 statements:
   # The tenant context every RLS policy reads (the setting app.tenant_id). is_local = true: it

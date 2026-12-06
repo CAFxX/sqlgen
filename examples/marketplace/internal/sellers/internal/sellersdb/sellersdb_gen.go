@@ -17,6 +17,10 @@ import (
 // The runtime contract this file was generated for: it does not compile against another.
 const _ = rt.GeneratedCodeV4
 
+// A parameter whose slots carry a Param is sent once, all its mentions reading one $N: sqlgen-verify proved
+// that the database it verified types every mention alike (share proof sqlgen.shares). A database whose column
+// types differ from the verified one is outside that proof, as it is outside the Go types of this file.
+
 const sqlDialect = rt.DialectDollar
 const sqlEngine = rt.EnginePostgres
 
@@ -2124,17 +2128,12 @@ var descPublishBlockers = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 		{Kind: rt.SlotScalar, Param: 2},
 		{Kind: rt.SlotQuery},
 	},
-	NumSubs:      1,
-	SharedParams: 2,
+	NumSubs: 1,
 })
 
 func expandPublishBlockersParams(dst *[]any, dialect rt.Dialect, p paramsPublishBlockers) error {
 	_ = dialect
 	_ = p
-	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, p.ID)
-	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, p.ID)
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.ID)
 	if err := rt.AppendQueryArgs(&p.Variants, dst, sqlEngine, "sellersdb.PublishBlockers", "Variants"); err != nil {

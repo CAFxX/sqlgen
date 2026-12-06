@@ -1,6 +1,7 @@
 package: tenantsdb
 out: internal/tenantsdb/tenantsdb_gen.go
 dialect: postgres
+share_proof: sqlgen.shares
 
 statements:
   # ---- Control plane (run by marketplace_operator: tenant provisioning is not a tenant's business)

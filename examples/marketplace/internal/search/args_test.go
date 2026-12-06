@@ -12,17 +12,20 @@ import (
 
 var placeholder = regexp.MustCompile(`\$[0-9]+`)
 
-// A facet mentions the marketplace (and the category it opens) several times; on PostgreSQL each
-// is sent once, every mention reading the same $N: CategoryFacet's own seven arguments are two
-// (the tenant five times, the parent twice), AttributeFacet's three tenants one, BrandFacet's two
-// one. The scope each counts (ProductMatches, composed) shares one $N of its own besides.
+// A facet mentions the marketplace (and the category it opens) several times; the catalog's share
+// proof (internal/catalog/sqlgen.shares, written by sqlgen-verify) proves every mention typed
+// alike, so each is sent once, every mention reading the same $N: CategoryFacet's own seven
+// arguments are two (the tenant five times, the parent twice), AttributeFacet's three tenants one,
+// BrandFacet's two one. The scope each counts shares one $N of its own besides: the matches
+// compose CategorySubtree, whose tenant is proven too (ProductMatches itself shares nothing:
+// verify cannot fill its two sqlgen.Query slots, so it proves none of its parameters).
 func TestFacetsSendEachParameterOnce(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)
 	tn := d.Seeded(t)[0]
 	db, recorded := d.PlatformRecording(t, platform.RoleApp)
 	heavy := demanding(t, d, tn.Categories["electronics"])
-	run(t, db, tn.ID, heavy) // describes the shapes once
+	run(t, db, tn.ID, heavy) // warms the statement cache
 	recorded.Take()
 	run(t, db, tn.ID, heavy)
 	facets := map[string]string{ // the start of each facet's statement

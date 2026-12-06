@@ -111,11 +111,16 @@ func resolveArgsStyle(name, args string) (string, error) {
 
 // Config represents the top-level YAML configuration schema (sqlgen.yaml).
 type Config struct {
-	PackageName  string          `yaml:"package"`
-	Out          string          `yaml:"out"`
-	ExtraImports []string        `yaml:"extra_imports"`
-	Dialect      string          `yaml:"dialect"`
-	Statements   []StatementSpec `yaml:"statements"`
+	PackageName  string   `yaml:"package"`
+	Out          string   `yaml:"out"`
+	ExtraImports []string `yaml:"extra_imports"`
+	Dialect      string   `yaml:"dialect"`
+	// ShareProof names the share proof file (relative to the configuration file's directory): the repeated
+	// parameters that sqlgen-verify proved the database types alike at every mention, which the generated
+	// code then sends once (postgres and cockroachdb dialects; DOCS.md section 2.2). A missing file proves
+	// nothing.
+	ShareProof string          `yaml:"share_proof"`
+	Statements []StatementSpec `yaml:"statements"`
 
 	src *configSource // where ParseYAML read it, for error messages; nil for a Config built in Go
 }
@@ -758,6 +763,11 @@ type compiledStmt struct {
 	HasArgs bool
 	// Dollar: the statement is generated for the $N dialect.
 	Dollar bool
+	// shares numbers (rt.Slot.Param) the parameters, by index in Params, whose mentions share one $N: those
+	// the share proof proved (share.go); nil when none do. staleProof: the share proof's entry for the
+	// statement was made from other SQL.
+	shares     map[int]uint8
+	staleProof bool
 	// With: the top-level WITH clause of a statement generated for PostgreSQL or CockroachDB (see analyzeWith).
 	With withSplit
 
@@ -2714,7 +2724,11 @@ func buildRuntimeDescriptor(cs *compiledStmt, blk *parsedBlock) *rt.QueryDescrip
 		Segments:       blk.Segments,
 	}
 	for _, sl := range blk.Slots {
-		d.Slots = append(d.Slots, rt.Slot{Kind: sl.Kind})
+		rs := rt.Slot{Kind: sl.Kind}
+		if sl.Kind == rt.SlotScalar {
+			rs.Param = cs.shares[sl.ParamIdx]
+		}
+		d.Slots = append(d.Slots, rs)
 	}
 	return d
 }
@@ -2789,8 +2803,14 @@ func generate(cfg Config) ([]byte, error) {
 	const runtimeImport = "github.com/CAFxX/sqlgen/runtime"
 	const rtImport = "github.com/CAFxX/sqlgen/runtime/rt"
 
+	proof, err := loadShareProof(cfg, dialect)
+	if err != nil {
+		return nil, err
+	}
+
 	seenStmts := make(map[string]bool, len(cfg.Statements))
 	compiled := make([]*compiledStmt, 0, len(cfg.Statements))
+	shared := false
 
 	rowStructs := make(map[string][]colDef)
 	rowStructOwner := make(map[string]string) // the statement that first declared a shared result_type
@@ -2819,6 +2839,11 @@ func generate(cfg Config) ([]byte, error) {
 		}
 		cs.Pkg = cfg.PackageName
 		cs.Dollar = dialect == rt.DialectDollar
+		entry, proven := proof[spec.Name]
+		if err := applyShareProof(cs, spec.SQL, entry, proven); err != nil {
+			return nil, err
+		}
+		shared = shared || len(cs.shares) > 0
 		if cs.IsStatic {
 			rtDesc := buildRuntimeDescriptor(cs, &cs.Root)
 			cs.StaticSQL = rt.BuildComposedSQL(rtDesc, &rt.RenderInput{}, dialect)
@@ -2900,6 +2925,11 @@ func generate(cfg Config) ([]byte, error) {
 	}
 	b.WriteString("// The runtime contract this file was generated for: it does not compile against another.\n")
 	b.WriteString("const _ = rt.GeneratedCodeV4\n\n")
+	if shared {
+		fmt.Fprintf(&b, "// A parameter whose slots carry a Param is sent once, all its mentions reading one $N: sqlgen-verify proved\n"+
+			"// that the database it verified types every mention alike (share proof %s). A database whose column\n"+
+			"// types differ from the verified one is outside that proof, as it is outside the Go types of this file.\n\n", cfg.ShareProof)
+	}
 	fmt.Fprintf(&b, "const sqlDialect = %s\n", dialectConst)
 	fmt.Fprintf(&b, "const sqlEngine = %s\n\n", engineConst[cfg.Dialect])
 
@@ -3183,15 +3213,14 @@ func generate(cfg Config) ([]byte, error) {
 // the generated file. Building the value first gives the generated code and the verification plan (plan.go)
 // one source: a plan renders exactly the SQL the generated code renders.
 func blockDescriptor(cs *compiledStmt) *rt.QueryDescriptor {
-	return buildDescriptor(cs, &cs.Root, true, shareGroups(cs, &cs.Root))
+	return buildDescriptor(cs, &cs.Root, true, cs.shares)
 }
 
 // buildDescriptor builds the descriptor of a block of the statement cs (its root block with isRoot), whose
-// repeated parameters are numbered by groups (shareGroups).
-func buildDescriptor(cs *compiledStmt, blk *parsedBlock, isRoot bool, groups map[int]uint8) *rt.QueryDescriptor {
+// parameters shares numbers (rt.Slot.Param; nil: none shares a $N).
+func buildDescriptor(cs *compiledStmt, blk *parsedBlock, isRoot bool, shares map[int]uint8) *rt.QueryDescriptor {
 	d := &rt.QueryDescriptor{Segments: blk.Segments, NumSlices: blk.NumSlices, NumTuples: blk.NumTuples, NumSubs: blk.NumSubs}
 	if isRoot {
-		d.SharedParams = uint8(len(groups))
 		d.Name = cs.Name
 		d.Package = cs.Pkg
 		d.StmtVerb = cs.StmtVerb
@@ -3244,56 +3273,15 @@ func buildDescriptor(cs *compiledStmt, blk *parsedBlock, isRoot bool, groups map
 				d.UngatableValues = d.UngatableValues || valuesNeedPlainInsert(cs.lx, sl.Tuple.Segments, cs.Dollar)
 			}
 		case rt.SlotScalar:
-			rs.Param = groups[sl.ParamIdx]
+			rs.Param = shares[sl.ParamIdx]
 		case rt.SlotOptBlock:
 			rs.FlagBit = sl.FlagBit
-			rs.Inner = buildDescriptor(cs, sl.Inner, false, groups)
+			rs.Inner = buildDescriptor(cs, sl.Inner, false, shares)
 		}
 		d.Slots = append(d.Slots, rs)
 	}
 	return d
 }
-
-// shareGroups numbers, from 1 in the order of their first mention, the parameters the statement of the $N
-// dialect mentions more than once as scalars (its optional blocks included): the runtime can send each of
-// them once (rt.Slot.Param). At most rt's 64; nil for the ? dialects, which take one argument per
-// placeholder.
-func shareGroups(cs *compiledStmt, root *parsedBlock) map[int]uint8 {
-	if !cs.Dollar {
-		return nil
-	}
-	var order []int
-	mentions := map[int]int{}
-	var walk func(blk *parsedBlock)
-	walk = func(blk *parsedBlock) {
-		for _, sl := range blk.Slots {
-			switch {
-			case sl.Kind == rt.SlotScalar:
-				if mentions[sl.ParamIdx] == 0 {
-					order = append(order, sl.ParamIdx)
-				}
-				mentions[sl.ParamIdx]++
-			case sl.Kind == rt.SlotOptBlock && sl.Inner != nil:
-				walk(sl.Inner)
-			}
-		}
-	}
-	walk(root)
-	var groups map[int]uint8
-	for _, p := range order {
-		if mentions[p] < 2 || len(groups) == maxShareGroups {
-			continue
-		}
-		if groups == nil {
-			groups = map[int]uint8{}
-		}
-		groups[p] = uint8(len(groups) + 1)
-	}
-	return groups
-}
-
-// maxShareGroups is the runtime's bound on the share groups of an operation (rt.RenderInput.Share).
-const maxShareGroups = 64
 
 // slotKindNames spells each slot kind as the generated code writes it.
 var slotKindNames = map[rt.SlotKind]string{
@@ -3420,9 +3408,6 @@ func emitBlockLiteral(b *bytes.Buffer, d *rt.QueryDescriptor, isRoot bool) {
 	if d.NumSubs > 0 {
 		fmt.Fprintf(b, "\tNumSubs: %d,\n", d.NumSubs)
 	}
-	if d.SharedParams > 0 {
-		fmt.Fprintf(b, "\tSharedParams: %d,\n", d.SharedParams)
-	}
 	b.WriteString("}")
 }
 
@@ -3448,12 +3433,49 @@ func emitRowDoc(b *bytes.Buffer, name string, cols []colDef, projected bool) {
 	}
 }
 
-func emitSlotArgExpansion(b *bytes.Buffer, cs *compiledStmt, blk *parsedBlock, paramAccess func(p paramDef) string) {
-	for _, sl := range blk.Slots {
+// emitArgExpansion writes the statements that append the arguments of cs to *dst, in binding order: those of
+// a parameter whose mentions share one $N once, where the renderer numbers it (shareActions).
+func emitArgExpansion(b *bytes.Buffer, cs *compiledStmt, paramAccess func(p paramDef) string) {
+	steps := emitShareSteps(b, cs, "\t")
+	emitSlotArgExpansion(b, cs, &cs.Root, paramAccess, steps)
+}
+
+// emitShareSteps declares, at indent, the variables of cs's tracked shared parameters, and returns the step of
+// each mention of a shared parameter, for emitScalarArg.
+func emitShareSteps(b *bytes.Buffer, cs *compiledStmt, indent string) map[*slotRef]shareStep {
+	steps, tracked := shareActions(cs)
+	for i, p := range cs.Params {
+		if tracked[i] {
+			fmt.Fprintf(b, "%svar %s bool\n", indent, sentVar(p))
+		}
+	}
+	return steps
+}
+
+// emitScalarArg writes, at indent, the statements that append the argument of a mention of p (value) to dst,
+// as its share step says (the zero step, shareAppend, for a parameter that does not share).
+func emitScalarArg(b *bytes.Buffer, indent, dst, value string, p paramDef, step shareStep) {
+	switch step.action {
+	case shareSkip:
+		return
+	case shareFirstRun:
+		fmt.Fprintf(b, "%sif !%s {\n", indent, sentVar(p))
+		defer fmt.Fprintf(b, "%s}\n", indent)
+		indent += "\t"
+	}
+	fmt.Fprintf(b, "%s*%s = append(*%s, %s)\n", indent, dst, dst, value)
+	if step.record {
+		fmt.Fprintf(b, "%s%s = true\n", indent, sentVar(p))
+	}
+}
+
+func emitSlotArgExpansion(b *bytes.Buffer, cs *compiledStmt, blk *parsedBlock, paramAccess func(p paramDef) string, steps map[*slotRef]shareStep) {
+	for i := range blk.Slots {
+		sl := &blk.Slots[i]
 		switch sl.Kind {
 		case rt.SlotScalar:
 			p := cs.Params[sl.ParamIdx]
-			fmt.Fprintf(b, "\t*dst = append(*dst, %s)\n", paramAccess(p))
+			emitScalarArg(b, "\t", "dst", paramAccess(p), p, steps[sl])
 		case rt.SlotOrder:
 			for _, op := range cs.Params {
 				if op.Kind == paramOrder {
@@ -3527,9 +3549,13 @@ func emitSlotArgExpansion(b *bytes.Buffer, cs *compiledStmt, blk *parsedBlock, p
 			fmt.Fprintf(b, "\t\tif err := rt.AppendSeekArgs(dst, dialect, %q, %q, %q, desc%s.OrderCols, %s, %s.s); err != nil {\n\t\t\treturn err\n\t\t}\n", cs.qualName(), p.FieldName, orderField, cs.Name, orderExpr, acc)
 			b.WriteString("\t}\n")
 		case rt.SlotOptBlock:
-			fmt.Fprintf(b, "\tif %s {\n", blockCond("p", sl.FlagBit))
-			emitSlotArgExpansion(b, cs, sl.Inner, paramAccess)
-			b.WriteString("\t}\n")
+			var inner bytes.Buffer
+			emitSlotArgExpansion(&inner, cs, sl.Inner, paramAccess, steps)
+			if inner.Len() > 0 { // a block whose every mention reads an earlier $N binds nothing
+				fmt.Fprintf(b, "\tif %s {\n", blockCond("p", sl.FlagBit))
+				b.Write(inner.Bytes())
+				b.WriteString("\t}\n")
+			}
 		}
 	}
 }
@@ -3735,7 +3761,7 @@ func emitStatementCode(
 	fmt.Fprintf(b, "func expand%sParams(dst *[]any, dialect rt.Dialect, p %s) error {\n", cs.Name, paramsStructName)
 	b.WriteString("\t_ = dialect\n\t_ = p\n")
 	emitMaskCheck(b, cs)
-	emitSlotArgExpansion(b, cs, &cs.Root, func(p paramDef) string {
+	emitArgExpansion(b, cs, func(p paramDef) string {
 		return "p." + p.FieldName
 	})
 	b.WriteString("\treturn nil\n")
@@ -3774,7 +3800,7 @@ func emitStatementCode(
 		b.WriteString(") error {\n")
 		b.WriteString("\t_ = dialect\n\t_ = p\n")
 		emitMaskCheck(b, cs)
-		emitSlotArgExpansion(b, cs, &cs.Root, func(prm paramDef) string {
+		emitArgExpansion(b, cs, func(prm paramDef) string {
 			for k, pi := range argParams {
 				if cs.Params[pi].RawName == prm.RawName {
 					return bindArgExpr(cs, "h", prm, fmt.Sprintf("fwd%d", k))
@@ -4344,11 +4370,12 @@ func emitBatchChunkExpansion(b *bytes.Buffer, cs *compiledStmt, indent, collAcce
 	fmt.Fprintf(b, "%sif sortedIdx == nil {\n", indent)
 	fmt.Fprintf(b, "%s\t_ = expand%sParams(argBuf, sqlDialect, chunkP)\n", indent, cs.Name)
 	fmt.Fprintf(b, "%s} else {\n", indent)
-	for _, sl := range cs.Root.Slots {
-		switch sl.Kind {
+	steps := emitShareSteps(b, cs, indent+"\t")
+	for i := range cs.Root.Slots {
+		switch sl := &cs.Root.Slots[i]; sl.Kind {
 		case rt.SlotScalar:
 			p := cs.Params[sl.ParamIdx]
-			fmt.Fprintf(b, "%s\t*argBuf = append(*argBuf, chunkP.%s)\n", indent, p.FieldName)
+			emitScalarArg(b, indent+"\t", "argBuf", "chunkP."+p.FieldName, p, steps[sl])
 		case rt.SlotSlice:
 			fmt.Fprintf(b, "%s\tidx := (*sortedIdx)[offset : offset+chunkSize]\n", indent)
 			fmt.Fprintf(b, "%s\tfor _, k := range idx {\n%s\t\t*argBuf = append(*argBuf, %s[k])\n%s\t}\n", indent, indent, collAccess, indent)
@@ -4361,10 +4388,10 @@ func emitBatchChunkExpansion(b *bytes.Buffer, cs *compiledStmt, indent, collAcce
 			fmt.Fprintf(b, "%s\t}\n", indent)
 		case rt.SlotOptBlock:
 			fmt.Fprintf(b, "%s\tif %s {\n", indent, blockCond("chunkP", sl.FlagBit))
-			for _, innerSl := range sl.Inner.Slots {
-				if innerSl.Kind == rt.SlotScalar {
+			for j := range sl.Inner.Slots {
+				if innerSl := &sl.Inner.Slots[j]; innerSl.Kind == rt.SlotScalar {
 					ip := cs.Params[innerSl.ParamIdx]
-					fmt.Fprintf(b, "%s\t\t*argBuf = append(*argBuf, chunkP.%s)\n", indent, ip.FieldName)
+					emitScalarArg(b, indent+"\t\t", "argBuf", "chunkP."+ip.FieldName, ip, steps[innerSl])
 				}
 			}
 			fmt.Fprintf(b, "%s\t}\n", indent)

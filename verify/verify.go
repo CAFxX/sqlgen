@@ -88,6 +88,18 @@ type Summary struct {
 // configuration order; err is set only when the check could not run (an invalid configuration, an
 // unreachable database).
 func Check(ctx context.Context, path, dsn string) ([]Finding, Summary, error) {
+	return checkFile(ctx, path, dsn, false)
+}
+
+// Prove is Check, and then writes the share proof the configuration names (share_proof:): the repeated
+// parameters of every statement that the database types alike at every mention, which the generated code
+// then sends once when it is regenerated (DOCS.md, section 2.2). A configuration that names no share proof is
+// an error.
+func Prove(ctx context.Context, path, dsn string) ([]Finding, Summary, error) {
+	return checkFile(ctx, path, dsn, true)
+}
+
+func checkFile(ctx context.Context, path, dsn string, prove bool) ([]Finding, Summary, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, Summary{}, err
@@ -96,12 +108,15 @@ func Check(ctx context.Context, path, dsn string) ([]Finding, Summary, error) {
 	if err != nil {
 		return nil, Summary{}, err
 	}
+	if prove && p.ShareProof == "" {
+		return nil, Summary{}, fmt.Errorf("%s names no share proof file (share_proof:) to write", path)
+	}
 	eng, err := open(ctx, p.Dialect, dsn)
 	if err != nil {
 		return nil, Summary{}, err
 	}
 	defer eng.close()
-	return run(ctx, eng, p, path)
+	return check(ctx, eng, p, path, prove)
 }
 
 // open connects the engine of a dialect.

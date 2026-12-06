@@ -1,6 +1,7 @@
 package: searchdb
 out: internal/searchdb/searchdb_gen.go
 dialect: postgres
+share_proof: sqlgen.shares
 extra_imports:
   - "github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 

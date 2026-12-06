@@ -161,10 +161,7 @@ type PipelineOp struct {
 	countRows bool
 	// described is the cached description of the parameter types the operation was last rendered with, nil
 	// when it needed none or they were described for that very batch.
-	described *paramShape
-	// wireShare is the RenderInput.Share renderPipelineBatch renders the operation with: the share groups
-	// whose mentions the server typed alike (describeParamTypes).
-	wireShare  uint64
+	described  *paramShape
 	StmtID     uint32
 	Desc       *QueryDescriptor
 	Input      RenderInput

@@ -4,6 +4,7 @@
 package: ctepg
 out: ctepg_gen.go
 dialect: postgres
+share_proof: sqlgen.shares
 
 statements:
   # The minimal shape: the CTE inserts, the statement proper reads it.

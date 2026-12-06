@@ -1478,8 +1478,6 @@ func expandFzSearchParams(dst *[]any, dialect rt.Dialect, p paramsFzSearch) erro
 	if p.blocks&(1<<3) != 0 {
 		*dst = append(*dst, p.NoteLike)
 	}
-	if p.blocks&(1<<4) != 0 {
-	}
 	if p.blocks&(1<<5) != 0 {
 		if len(p.Pairs) == 0 {
 			return rt.EmptySliceError("fzsl.FzSearch", "Pairs")
@@ -4551,8 +4549,6 @@ func expandFzJoinParams(dst *[]any, dialect rt.Dialect, p paramsFzJoin) error {
 	_ = p
 	if err := rt.CheckCols("fzsl.FzJoin", uint64(p.SelectCols), uint64(FzJoinColsAll)); err != nil {
 		return err
-	}
-	if p.blocks&(1<<0) != 0 {
 	}
 	if p.blocks&(1<<0) != 0 {
 		*dst = append(*dst, p.PeerOff)

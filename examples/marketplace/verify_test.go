@@ -2,6 +2,7 @@ package marketplace_test
 
 import (
 	"context"
+	"flag"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,11 @@ import (
 )
 
 func TestMain(m *testing.M) { os.Exit(testpg.Run(m)) }
+
+// writeShareProof makes TestVerifyEveryModuleConfig rewrite each module's share proof (sqlgen-verify
+// -write-share-proof) before scripts/sqlgen-all.sh regenerates the code: go test -run
+// TestVerifyEveryModuleConfig . -args -write-share-proof.
+var writeShareProof = flag.Bool("write-share-proof", false, "rewrite every module's share proof")
 
 // sqlgen-verify against the migrated database, connecting as the application role: every statement
 // of every module prepares in every variant its generated code can send, with the declared result
@@ -28,8 +34,11 @@ func TestVerifyEveryModuleConfig(t *testing.T) {
 	for _, path := range configs {
 		module := filepath.Base(filepath.Dir(path))
 		t.Run(module, func(t *testing.T) {
-			findings, summary, err := verify.Check(context.Background(), path,
-				d.DSN(platform.RoleApp))
+			check := verify.Check
+			if *writeShareProof {
+				check = verify.Prove
+			}
+			findings, summary, err := check(context.Background(), path, d.DSN(platform.RoleApp))
 			if err != nil {
 				t.Fatal(err)
 			}

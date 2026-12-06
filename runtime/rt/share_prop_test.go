@@ -3,6 +3,7 @@ package rt
 import (
 	"fmt"
 	"math/rand/v2"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -10,16 +11,17 @@ import (
 )
 
 // A random statement for the share property: scalar mentions of a few parameters (some forwarded), slices,
-// optional blocks (nested), composed queries with parameters of their own, and a keyset predicate. The model
-// expands the arguments as the generated code does: one per mention, in slot order, the active blocks only.
+// optional blocks (nested), composed queries with parameters of their own, and a keyset predicate. Every
+// parameter mentioned twice or more that is not forwarded shares its $N (Slot.Param) in desc and in the
+// queries composed into in; plain and plainIn are the same statement with one placeholder per mention.
 type propStmt struct {
-	id     string
-	desc   *QueryDescriptor
-	in     RenderInput
-	root   []propItem
-	refs   map[int]*argRef // forwarded parameters
-	subs   []*propStmt
-	params int
+	id          string
+	desc, plain *QueryDescriptor
+	in, plainIn RenderInput
+	root        []propItem
+	refs        map[int]*argRef // forwarded parameters
+	subs        []*propStmt
+	params      int
 }
 
 type propItem struct {
@@ -72,8 +74,8 @@ func (g *propGen) stmt(id string, depth int) *propStmt {
 		return items
 	}
 	s.root = block(0, true)
-	groups := propGroups(s.root)
-	s.desc = s.build(s.root, groups, true)
+	s.desc = s.build(s.root, s.groups(), true)
+	s.plain = s.build(s.root, nil, true)
 	s.in.FlagMask = g.rng.Uint64() & (1<<flags - 1)
 	for range slices {
 		s.in.SliceLens = append(s.in.SliceLens, 1+g.rng.IntN(3))
@@ -82,11 +84,13 @@ func (g *propGen) stmt(id string, depth int) *propStmt {
 		sub := g.stmt(id+"q"+strconv.Itoa(k), depth+1)
 		s.subs = append(s.subs, sub)
 		s.in.Subs = append(s.in.Subs, Query{desc: sub.desc, in: sub.in})
+		s.plainIn.Subs = append(s.plainIn.Subs, Query{desc: sub.plain, in: sub.plainIn})
 	}
 	if numCols := 1 + g.rng.IntN(3); true {
 		for c := range numCols {
 			s.desc.OrderCols = append(s.desc.OrderCols, "c"+strconv.Itoa(c))
 		}
+		s.plain.OrderCols = s.desc.OrderCols
 		terms := make([]uint8, 0, numCols)
 		for _, c := range g.rng.Perm(numCols) {
 			if g.rng.IntN(2) == 0 {
@@ -98,12 +102,15 @@ func (g *propGen) stmt(id string, depth int) *propStmt {
 		s.in.OrderSpec = PackOrder(numCols, terms...)
 		s.in.HasSeek = g.rng.IntN(2) == 0
 	}
+	subs2 := s.plainIn.Subs
+	s.plainIn = s.in
+	s.plainIn.Subs = subs2
 	return s
 }
 
-// propGroups numbers the parameters mentioned more than once, in the order of their first mention (the
-// generator's shareGroups).
-func propGroups(root []propItem) map[int]uint8 {
+// groups numbers the parameters mentioned more than once that are not forwarded, in the order of their
+// first mention (the generator's applyShareProof, every repeated parameter proven).
+func (s *propStmt) groups() map[int]uint8 {
 	var order []int
 	count := map[int]int{}
 	var walk func([]propItem)
@@ -120,10 +127,10 @@ func propGroups(root []propItem) map[int]uint8 {
 			}
 		}
 	}
-	walk(root)
+	walk(s.root)
 	groups := map[int]uint8{}
 	for _, p := range order {
-		if count[p] > 1 {
+		if count[p] > 1 && s.refs[p] == nil {
 			groups[p] = uint8(len(groups) + 1)
 		}
 	}
@@ -133,7 +140,7 @@ func propGroups(root []propItem) map[int]uint8 {
 func (s *propStmt) build(items []propItem, groups map[int]uint8, root bool) *QueryDescriptor {
 	d := &QueryDescriptor{Segments: []string{propSegments[len(items)%len(propSegments)]}}
 	if root {
-		d.Name, d.SharedParams = s.id, uint8(len(groups))
+		d.Name = s.id
 	}
 	for i, it := range items {
 		sl := Slot{Kind: it.kind}
@@ -156,14 +163,24 @@ func (s *propStmt) build(items []propItem, groups map[int]uint8, root bool) *Que
 	return d
 }
 
-// expand appends the statement's arguments as the generated code does. A value is the string token of its
-// parameter (the same for every mention), slice element or cursor value; a forwarded one is its *argRef.
-func (s *propStmt) expand(dst *[]any) {
+// expand appends the statement's arguments as the generated code does, in slot order and the active blocks
+// only: with shared, the argument of a parameter that shares its $N once, at its first rendered mention (each
+// composed query its own); without, one per mention. A value is the string token of its parameter (the same
+// for every mention), slice element or cursor value; a forwarded one is its *argRef.
+func (s *propStmt) expand(dst *[]any, shared bool) {
+	groups := s.groups()
+	sent := map[int]bool{}
 	var walk func([]propItem)
 	walk = func(items []propItem) {
 		for _, it := range items {
 			switch it.kind {
 			case SlotScalar:
+				if shared && groups[it.param] != 0 {
+					if sent[it.param] {
+						continue
+					}
+					sent[it.param] = true
+				}
 				if r := s.refs[it.param]; r != nil {
 					*dst = append(*dst, r)
 				} else {
@@ -178,7 +195,7 @@ func (s *propStmt) expand(dst *[]any) {
 					*dst = append(*dst, s.id+"k"+strconv.Itoa(k))
 				}
 			case SlotQuery:
-				s.subs[it.sub].expand(dst)
+				s.subs[it.sub].expand(dst, shared)
 			case SlotOptBlock:
 				if s.in.FlagMask&(1<<it.flag) != 0 {
 					walk(it.inner)
@@ -203,116 +220,91 @@ func placeholders(t *testing.T, sql string) []int {
 	return ns
 }
 
-// renderProp renders s as the wire path does (forwarded values read their records) with the share groups
-// mask, and returns the SQL with the arguments it takes.
-func renderProp(t *testing.T, s *propStmt, args []any, mask uint64) (string, []any, *shareState) {
+// renderProp renders desc with in as the wire path does (forwarded values read their records) and returns
+// the SQL with the arguments the driver is sent (args without the forwarded values).
+func renderProp(t *testing.T, desc *QueryDescriptor, in *RenderInput, args []any) (string, []any) {
 	t.Helper()
-	in := s.in
-	in.Share = mask
-	refs := newRefSlots(args)
 	types := make([]string, len(args))
 	for k := range types {
 		types[k] = "int8"
 	}
-	st := newShareState(DialectDollar, mask)
 	var b strings.Builder
-	if _, err := streamOpSQL(&b, DialectDollar, s.desc, &in, nil, false, nil, 0, refs, types, st); err != nil {
+	if _, err := streamOpSQL(&b, DialectDollar, desc, in, nil, false, nil, 0, newRefSlots(args), types); err != nil {
 		t.Fatal(err)
 	}
-	var drops []int32
-	if st != nil {
-		drops = st.drops
-	}
 	var sent []any
-	for _, a := range appendKept(nil, args, drops) {
+	for _, a := range args {
 		if _, ok := a.(*argRef); !ok {
 			sent = append(sent, a)
 		}
 	}
-	return b.String(), sent, st
+	return b.String(), sent
 }
 
-// TestSharePropertyRenderAgreesWithExpansion: for random statements and share masks, the shared rendering
-// binds, placeholder by placeholder, the same values as the rendering with one placeholder per mention
-// does with the expanded arguments; it takes every argument it is sent; a sharing group's value is sent once;
-// and the arguments the sequential path drops for the shape (decide) are the ones the rendering dropped.
+// TestSharePropertyRenderAgreesWithExpansion: for random statements, the rendering with shared parameters
+// binds, placeholder by placeholder, the same values as the rendering with one placeholder per mention binds
+// with its arguments; it takes exactly the arguments it is sent; and a shared parameter's value is sent once
+// per statement that declares it.
 func TestSharePropertyRenderAgreesWithExpansion(t *testing.T) {
 	t.Parallel()
 	const n = 2000
 	g := &propGen{rng: rand.New(rand.NewPCG(5, 8))}
-	shared := 0
+	saved := 0
 	for i := range n {
 		s := g.stmt("s"+strconv.Itoa(i)+"_", 0)
-		var args []any
-		s.expand(&args)
+		var plainArgs, args []any
+		s.expand(&plainArgs, false)
+		s.expand(&args, true)
 
-		plainSQL, plainArgs, _ := renderProp(t, s, args, 0)
+		plainSQL, plainSent := renderProp(t, s.plain, &s.plainIn, plainArgs)
 		want := placeholders(t, plainSQL)
-		bound := make([]any, len(want))
-		for k, num := range want {
-			bound[k] = plainArgs[num-1]
+		if !slices.Equal(uniq(want), seq(len(plainSent))) {
+			t.Fatalf("case %d: unshared %q does not take exactly its %d arguments", i, plainSQL, len(plainSent))
 		}
-		if !slices.Equal(uniq(want), seq(len(plainArgs))) {
-			t.Fatalf("case %d: unshared %q does not take exactly its %d arguments", i, plainSQL, len(plainArgs))
+		sql, sent := renderProp(t, s.desc, &s.in, args)
+		got := placeholders(t, sql)
+		if len(got) != len(want) {
+			t.Fatalf("case %d: %d placeholders, unshared has %d\nshared:   %s\nunshared: %s", i, len(got), len(want), sql, plainSQL)
 		}
-
-		_, m := renderMentions(s.desc, &s.in)
-		types := make([]string, len(args))
-		for k := range types {
-			types[k] = []string{"int8", "text"}[g.rng.IntN(2)]
-		}
-		for _, mask := range []uint64{g.rng.Uint64(), ^uint64(0), shareMask(m, types)} {
-			sql, sent, st := renderProp(t, s, args, mask)
-			got := placeholders(t, sql)
-			if len(got) != len(want) {
-				t.Fatalf("case %d mask %x: %d placeholders, unshared has %d\nshared:   %s\nunshared: %s", i, mask, len(got), len(want), sql, plainSQL)
-			}
-			for k, num := range got {
-				if num < 1 || num > len(sent) || sent[num-1] != bound[k] {
-					t.Fatalf("case %d mask %x: placeholder %d is $%d, want the value %v\nshared: %s\nsent: %v", i, mask, k, num, bound[k], sql, sent)
-				}
-			}
-			if !slices.Equal(uniq(got), seq(len(sent))) {
-				t.Fatalf("case %d mask %x: placeholders %v do not take exactly the %d arguments sent", i, mask, uniq(got), len(sent))
-			}
-			for gr, ns := range m {
-				if mask&(1<<gr) == 0 || len(ns) < 2 {
-					continue
-				}
-				if tok, ok := args[ns[0]-1].(string); ok {
-					if c := count(sent, tok); c != 1 {
-						t.Fatalf("case %d mask %x: group %d (%s) is sent %d times", i, mask, gr, tok, c)
-					}
-					shared++
-				}
-			}
-			if s.hasRefs() {
-				continue // the sequential path never sees a forwarded value
-			}
-			var drops []int32
-			if st != nil {
-				drops = st.drops
-			}
-			if d := decide(mask, m); mask == shareMask(m, types) && !slices.Equal(d.drops, drops) {
-				t.Fatalf("case %d: decide drops %v, the rendering dropped %v", i, d.drops, drops)
+		for k, num := range got {
+			if num < 1 || num > len(sent) || sent[num-1] != plainSent[want[k]-1] {
+				t.Fatalf("case %d: placeholder %d is $%d, want the value %v\nshared: %s\nsent: %v", i, k, num, plainSent[want[k]-1], sql, sent)
 			}
 		}
+		if !slices.Equal(uniq(got), seq(len(sent))) {
+			t.Fatalf("case %d: placeholders %v do not take exactly the %d arguments sent", i, uniq(got), len(sent))
+		}
+		for _, a := range sent {
+			// every parameter mentioned twice or more that is not forwarded shares: each scalar value is
+			// sent once
+			if tok, ok := a.(string); ok && scalarToken.MatchString(tok) && count(sent, tok) != 1 {
+				t.Fatalf("case %d: %s is sent %d times", i, tok, count(sent, tok))
+			}
+		}
+		saved += len(plainSent) - len(sent)
 	}
-	if shared == 0 {
+	if saved == 0 {
 		t.Fatal("no case shared a parameter")
 	}
 }
 
-func (s *propStmt) hasRefs() bool {
-	if len(s.refs) > 0 {
-		return true
-	}
-	for _, sub := range s.subs {
-		if sub.hasRefs() {
-			return true
+var scalarToken = regexp.MustCompile(`_p[0-9]+$`)
+
+// Slot.Param shares on the $N dialect only: a ? dialect (whose generated code the generator never gives a
+// Param) writes one placeholder per mention.
+func TestShareParamDialects(t *testing.T) {
+	t.Parallel()
+	desc := &QueryDescriptor{Segments: []string{"a = ", " AND b = ", " AND c = ", ""}, Slots: []Slot{
+		{Kind: SlotScalar, Param: 2}, {Kind: SlotScalar}, {Kind: SlotScalar, Param: 2},
+	}}
+	for dialect, want := range map[Dialect]string{
+		DialectDollar:   "a = $1 AND b = $2 AND c = $1",
+		DialectQuestion: "a = ? AND b = ? AND c = ?",
+	} {
+		if got := BuildComposedSQL(desc, nil, dialect); got != want {
+			t.Errorf("dialect %v: %q, want %q", dialect, got, want)
 		}
 	}
-	return false
 }
 
 func uniq(ns []int) []int {
