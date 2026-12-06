@@ -25,7 +25,8 @@ const (
 	TooManyContainers
 	// BundleOverBounds: a bundle that the write changes (the written one or one that contains it)
 	// would pass a bound of its expansion (depth, links, or the quantity of a component) that its
-	// read applies.
+	// read applies, or the expansions of all of them together read more than MaxBundleWalkLinks
+	// links.
 	BundleOverBounds
 )
 

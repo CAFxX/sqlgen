@@ -517,7 +517,8 @@ func TestBundleGuardsCostTheSameWhateverTheContainers(t *testing.T) {
 			pl.BundleContainers(tenant, slugs, catalog.MaxBundleContainers)
 			pl.BundleCycle(tenant, slugs, catalog.MaxBundleContainers+1)
 			pl.BundleOverBounds(tenant, slugs, catalog.MaxBundleContainers+1,
-				catalog.MaxBundleLinks, catalog.MaxBundleDepth, catalog.MaxBundleQuantity)
+				catalog.MaxBundleLinks, catalog.MaxBundleDepth, catalog.MaxBundleWalkLinks,
+				catalog.MaxBundleQuantity)
 			return nil
 		}); err != nil {
 			t.Fatal(err)
@@ -545,6 +546,60 @@ func TestBundleGuardsCostTheSameWhateverTheContainers(t *testing.T) {
 		if w > 1.2*few[guard] {
 			t.Errorf("%s: %.0f units of work for 1500 containers, %.0f for %d", guard, w,
 				few[guard], catalog.MaxBundleContainers+100)
+		}
+	}
+}
+
+// The checks of a write walk the expansion of every bundle it changes, each within its bounds but
+// up to MaxBundleContainers of them: x has nearly MaxBundleLinks components and is part of 49
+// bundles, each part of 3 more, so a component more for x is 197 walks of x's expansion. The
+// budget of the walk refuses it, and stops the walk where it passes.
+func TestTheChecksOfABundleWriteWalkWithinABudget(t *testing.T) {
+	t.Parallel()
+	const components, bundles, outer = catalog.MaxBundleLinks - 10, 49, 3
+	g := newGraph(t, 1+components+bundles*(1+outer)+1)
+	const x = 0
+	var parts, wholes []int64
+	add := func(part, whole int) {
+		parts, wholes = append(parts, g.ids[part]), append(wholes, g.ids[whole])
+	}
+	for i := 1; i <= components; i++ {
+		add(i, x)
+	}
+	next := components + 1
+	for range bundles {
+		b := next
+		add(x, b)
+		for i := range outer {
+			add(b, b+1+i)
+		}
+		next = b + 1 + outer
+	}
+	g.s.Exec(t, `INSERT INTO catalog.product_relations (tenant_id, from_product_id,
+			to_product_id, relation, quantity)
+		SELECT $1, f, t, 'part_of_bundle', 1 FROM unnest($2::bigint[], $3::bigint[]) AS u(f, t)`,
+		g.s.Tenant, parts, wholes)
+	g.s.Exec(t, `ANALYZE catalog.products`)
+	g.s.Exec(t, `ANALYZE catalog.product_relations`)
+	refusedAs(t, "a component more", g.put(edge{whole: x, part: next, qty: 1}),
+		catalog.BundleOverBounds)
+
+	db, recorded := g.d.PlatformRecording(t, platform.RoleApp)
+	if err := db.Read(context.Background(), g.s.Tenant, func(p *runtime.Pipeline) error {
+		catalogdb.WrapPipeline(p).BundleOverBounds(int64(g.s.Tenant), []string{g.slugs[x]},
+			catalog.MaxBundleContainers+1, catalog.MaxBundleLinks, catalog.MaxBundleDepth,
+			catalog.MaxBundleWalkLinks, catalog.MaxBundleQuantity)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	explain := g.d.Explainer(t, g.s.Tenant, testpg.PlanLimit)
+	for _, q := range recorded.Take() {
+		// without the budget, 197 walks of x's expansion: 3.5M units; with it, 0.14M
+		w := explain(q).Work
+		t.Logf("%.0f units of work", w)
+		if w > 300_000 {
+			t.Errorf("%.0f units of work for the checks of the write", w)
 		}
 	}
 }

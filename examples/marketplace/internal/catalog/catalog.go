@@ -377,7 +377,8 @@ func (o Ops) Activate(id int64) *Activation {
 // they are given. Edges that make a product part of a bundle are written behind the guards of the
 // bundle graph: the pipeline fails, and rolls back, when they close a cycle (BundleCycle), when a
 // bundle that contains them would no longer read within the bounds of its expansion
-// (BundleOverBounds), when the bundles written to and those that contain them are more than
+// (BundleOverBounds, also when their expansions together read more than MaxBundleWalkLinks
+// links), when the bundles written to and those that contain them are more than
 // MaxBundleContainers (TooManyContainers) or a product is part of more than MaxBundlesPerProduct
 // bundles (TooManyBundles); AsBoundError tells them apart. At most MaxBundleEdgesPerImport such
 // edges go in one call. It returns the subject (from) of each relation it wrote: one that was
@@ -406,7 +407,7 @@ func (o Ops) ImportRelations(relations []RelationInput) (*runtime.SliceFuture[in
 	o.pl.BundleCycle(o.tenant, bundles, int64(MaxBundleContainers+1)*int64(len(bundles))).
 		AssertRows(0).Label(string(RuleBundlesAcyclic))
 	o.pl.BundleOverBounds(o.tenant, bundles, MaxBundleContainers+1, MaxBundleLinks, MaxBundleDepth,
-		MaxBundleQuantity).AssertRows(0).Label(string(RuleBundlesWithinBounds))
+		MaxBundleWalkLinks, MaxBundleQuantity).AssertRows(0).Label(string(RuleBundlesWithinBounds))
 	return written, nil
 }
 
@@ -449,6 +450,10 @@ const (
 	// MaxBundleContainers bounds the bundles that a write of components changes: the bundles it
 	// adds to and all that contain them, directly or not. The checks of a write walk them all.
 	MaxBundleContainers = 200
+	// MaxBundleWalkLinks bounds the component links that the checks of a write read over all the
+	// bundles it changes together (each one's are MaxBundleLinks at most): a write that changes
+	// more than that is refused as BundleOverBounds, whatever each bundle's own expansion.
+	MaxBundleWalkLinks = 20 * MaxBundleLinks
 	// MaxBundleEdgesPerImport bounds the edges of bundles one ImportRelations call writes.
 	MaxBundleEdgesPerImport = 200
 )

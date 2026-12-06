@@ -622,7 +622,10 @@ statements:
 
   # A row when the expansion of any bundle that the write changed (the written ones and every
   # bundle that contains one) passes a bound that the read of it applies (BundleComponents: the
-  # same walk, level by level, once per such bundle).
+  # same walk, level by level, once per such bundle), or when the expansions of all of them
+  # together read more than :max_walk links: each is bounded, but they are up to :max_tops of them,
+  # and a running total cut where it passes the budget (the walk is read lazily: the budget is
+  # checked first, and the walk stops at the first level row that passes it) bounds the write.
   - name: BundleOverBounds
     kind: many
     sql: |
@@ -636,10 +639,10 @@ statements:
             AND x.from_product_id = up.id OFFSET 0) r
       ), tops AS (
         SELECT id FROM up LIMIT :max_tops:int64
-      ), level(top, depth, ids, quantities, links) AS (
-        SELECT t.id, 0, ARRAY[t.id], ARRAY[1::numeric], 0::bigint FROM tops t
+      ), level(top, depth, ids, quantities, links, step) AS (
+        SELECT t.id, 0, ARRAY[t.id], ARRAY[1::numeric], 0::bigint, 0::bigint FROM tops t
         UNION ALL
-        SELECT l.top, l.depth + 1, n.ids, n.quantities, l.links + n.links
+        SELECT l.top, l.depth + 1, n.ids, n.quantities, l.links + n.links, n.links
         FROM level l
         CROSS JOIN LATERAL (
           SELECT array_agg(g.id) AS ids, array_agg(g.quantity) AS quantities,
@@ -669,7 +672,9 @@ statements:
         GROUP BY l.top, u.id
       )
       SELECT 1 AS over_bounds:int32
-      WHERE EXISTS (SELECT 1 FROM level l WHERE l.depth > :max_depth OR l.links > :max_links)
+      WHERE EXISTS (SELECT 1 FROM (SELECT sum(l.step) OVER (ROWS UNBOUNDED PRECEDING) AS walked
+          FROM level l) w WHERE w.walked > :max_walk:int64)
+         OR EXISTS (SELECT 1 FROM level l WHERE l.depth > :max_depth OR l.links > :max_links)
          OR EXISTS (SELECT 1 FROM leaf c WHERE c.quantity > :max_quantity:int64)
 
   # Direct neighbours of a product, whichever way the edge is stored: direction is 'out' when the

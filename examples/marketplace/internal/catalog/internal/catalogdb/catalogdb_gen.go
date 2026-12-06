@@ -6622,6 +6622,7 @@ type paramsBundleOverBounds struct {
 	MaxTops     int64
 	MaxLinks    int64
 	MaxDepth    int32
+	MaxWalk     int64
 	MaxQuantity int64
 }
 
@@ -6629,7 +6630,7 @@ var descBundleOverBounds = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "BundleOverBounds",
 	Package:  "catalogdb",
 	StmtVerb: rt.VerbSelect,
-	Segments: []string{"WITH RECURSIVE up(id) AS (\n  SELECT p.id FROM catalog.products p\n  WHERE p.tenant_id = ", " AND p.slug IN (", ")\n  UNION\n  SELECT r.to_product_id FROM up\n  CROSS JOIN LATERAL (SELECT x.to_product_id FROM catalog.product_relations x\n    WHERE x.tenant_id = ", " AND x.relation = 'part_of_bundle'\n      AND x.from_product_id = up.id OFFSET 0) r\n), tops AS (\n  SELECT id FROM up LIMIT ", "\n), level(top, depth, ids, quantities, links) AS (\n  SELECT t.id, 0, ARRAY[t.id], ARRAY[1::numeric], 0::bigint FROM tops t\n  UNION ALL\n  SELECT l.top, l.depth + 1, n.ids, n.quantities, l.links + n.links\n  FROM level l\n  CROSS JOIN LATERAL (\n    SELECT array_agg(g.id) AS ids, array_agg(g.quantity) AS quantities,\n           SUM(g.links)::bigint AS links\n    FROM (\n      SELECT e.id, SUM(e.quantity) AS quantity, count(*) AS links\n      FROM (\n        SELECT r.from_product_id AS id, f.quantity * r.quantity AS quantity\n        FROM unnest(l.ids, l.quantities) AS f(id, quantity)\n        CROSS JOIN LATERAL (SELECT x.from_product_id, x.quantity\n          FROM catalog.product_relations x\n          WHERE x.tenant_id = ", " AND x.relation = 'part_of_bundle'\n            AND x.to_product_id = f.id OFFSET 0) r\n        LIMIT ", " + 1\n      ) AS e\n      GROUP BY e.id\n    ) AS g\n  ) AS n\n  WHERE n.ids IS NOT NULL AND l.depth <= ", " AND l.links <= ", "\n), leaf AS (\n  SELECT l.top, u.id, SUM(u.quantity) AS quantity\n  FROM level l\n  CROSS JOIN LATERAL unnest(l.ids, l.quantities) AS u(id, quantity)\n  WHERE l.depth > 0 AND 0 = (SELECT count(*) FROM (SELECT 1\n    FROM catalog.product_relations x WHERE x.tenant_id = ", "\n      AND x.relation = 'part_of_bundle' AND x.to_product_id = u.id LIMIT 1) z)\n  GROUP BY l.top, u.id\n)\nSELECT 1 AS over_bounds\n", "WHERE EXISTS (SELECT 1 FROM level l WHERE l.depth > ", " OR l.links > ", ")\n   OR EXISTS (SELECT 1 FROM leaf c WHERE c.quantity > ", ")", ""},
+	Segments: []string{"WITH RECURSIVE up(id) AS (\n  SELECT p.id FROM catalog.products p\n  WHERE p.tenant_id = ", " AND p.slug IN (", ")\n  UNION\n  SELECT r.to_product_id FROM up\n  CROSS JOIN LATERAL (SELECT x.to_product_id FROM catalog.product_relations x\n    WHERE x.tenant_id = ", " AND x.relation = 'part_of_bundle'\n      AND x.from_product_id = up.id OFFSET 0) r\n), tops AS (\n  SELECT id FROM up LIMIT ", "\n), level(top, depth, ids, quantities, links, step) AS (\n  SELECT t.id, 0, ARRAY[t.id], ARRAY[1::numeric], 0::bigint, 0::bigint FROM tops t\n  UNION ALL\n  SELECT l.top, l.depth + 1, n.ids, n.quantities, l.links + n.links, n.links\n  FROM level l\n  CROSS JOIN LATERAL (\n    SELECT array_agg(g.id) AS ids, array_agg(g.quantity) AS quantities,\n           SUM(g.links)::bigint AS links\n    FROM (\n      SELECT e.id, SUM(e.quantity) AS quantity, count(*) AS links\n      FROM (\n        SELECT r.from_product_id AS id, f.quantity * r.quantity AS quantity\n        FROM unnest(l.ids, l.quantities) AS f(id, quantity)\n        CROSS JOIN LATERAL (SELECT x.from_product_id, x.quantity\n          FROM catalog.product_relations x\n          WHERE x.tenant_id = ", " AND x.relation = 'part_of_bundle'\n            AND x.to_product_id = f.id OFFSET 0) r\n        LIMIT ", " + 1\n      ) AS e\n      GROUP BY e.id\n    ) AS g\n  ) AS n\n  WHERE n.ids IS NOT NULL AND l.depth <= ", " AND l.links <= ", "\n), leaf AS (\n  SELECT l.top, u.id, SUM(u.quantity) AS quantity\n  FROM level l\n  CROSS JOIN LATERAL unnest(l.ids, l.quantities) AS u(id, quantity)\n  WHERE l.depth > 0 AND 0 = (SELECT count(*) FROM (SELECT 1\n    FROM catalog.product_relations x WHERE x.tenant_id = ", "\n      AND x.relation = 'part_of_bundle' AND x.to_product_id = u.id LIMIT 1) z)\n  GROUP BY l.top, u.id\n)\nSELECT 1 AS over_bounds\n", "WHERE EXISTS (SELECT 1 FROM (SELECT sum(l.step) OVER (ROWS UNBOUNDED PRECEDING) AS walked\n    FROM level l) w WHERE w.walked > ", ")\n   OR EXISTS (SELECT 1 FROM level l WHERE l.depth > ", " OR l.links > ", ")\n   OR EXISTS (SELECT 1 FROM leaf c WHERE c.quantity > ", ")", ""},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotSlice},
@@ -6641,6 +6642,7 @@ var descBundleOverBounds = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotScalar},
@@ -6666,6 +6668,7 @@ func expandBundleOverBoundsParams(dst *[]any, dialect rt.Dialect, p paramsBundle
 	*dst = append(*dst, p.MaxDepth)
 	*dst = append(*dst, p.MaxLinks)
 	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.MaxWalk)
 	*dst = append(*dst, p.MaxDepth)
 	*dst = append(*dst, p.MaxLinks)
 	*dst = append(*dst, p.MaxQuantity)
@@ -6683,7 +6686,7 @@ func computeBundleOverBoundsKey(p paramsBundleOverBounds) (rt.VariantKey, uint64
 	var orderSpec rt.Order
 	var hasSeek bool
 	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
-	approxArgs := 10
+	approxArgs := 11
 	var d0 uint64
 	d0 = uint64(len(p.Slugs))
 	approxArgs += len(p.Slugs)
@@ -6692,13 +6695,14 @@ func computeBundleOverBoundsKey(p paramsBundleOverBounds) (rt.VariantKey, uint64
 }
 
 // BundleOverBoundsQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func BundleOverBoundsQuery(tenantID int64, slugs []string, maxTops int64, maxLinks int64, maxDepth int32, maxQuantity int64) runtime.Query {
+func BundleOverBoundsQuery(tenantID int64, slugs []string, maxTops int64, maxLinks int64, maxDepth int32, maxWalk int64, maxQuantity int64) runtime.Query {
 	p := paramsBundleOverBounds{
 		TenantID:    tenantID,
 		Slugs:       slugs,
 		MaxTops:     maxTops,
 		MaxLinks:    maxLinks,
 		MaxDepth:    maxDepth,
+		MaxWalk:     maxWalk,
 		MaxQuantity: maxQuantity,
 	}
 	_, colMask, flagMask, _ := computeBundleOverBoundsKey(p)
@@ -6724,10 +6728,10 @@ func scanBundleOverBoundsRow(scanner interface{ Scan(...any) error }, dst *int32
 	return nil
 }
 
-func (q *Queries) BundleOverBounds(ctx context.Context, tenantID int64, slugs []string, maxTops int64, maxLinks int64, maxDepth int32, maxQuantity int64) ([]int32, error) {
+func (q *Queries) BundleOverBounds(ctx context.Context, tenantID int64, slugs []string, maxTops int64, maxLinks int64, maxDepth int32, maxWalk int64, maxQuantity int64) ([]int32, error) {
 	totalRows := len(slugs)
-	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 11, 1) {
-		return nil, &runtime.CollectionTooLargeError{Statement: "BundleOverBounds", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 11, 1)}
+	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 12, 1) {
+		return nil, &runtime.CollectionTooLargeError{Statement: "BundleOverBounds", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 12, 1)}
 	}
 	p := paramsBundleOverBounds{
 		TenantID:    tenantID,
@@ -6735,10 +6739,11 @@ func (q *Queries) BundleOverBounds(ctx context.Context, tenantID int64, slugs []
 		MaxTops:     maxTops,
 		MaxLinks:    maxLinks,
 		MaxDepth:    maxDepth,
+		MaxWalk:     maxWalk,
 		MaxQuantity: maxQuantity,
 	}
 	_, colMask, flagMask, _ := computeBundleOverBoundsKey(p)
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 11, 1)
+	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 12, 1)
 	firstChunk := q.cache.PlanBatchChunk(descBundleOverBounds.StmtID, colMask, flagMask, totalRows, maxRows, false)
 	targetQ := q
 	var autoTx *sql.Tx
@@ -6751,7 +6756,7 @@ func (q *Queries) BundleOverBounds(ctx context.Context, tenantID int64, slugs []
 		targetQ = q.WithTx(autoTx)
 		defer func() { _ = targetQ.Close() }()
 	}
-	out, err := runtime.AppendTo(nil, targetQ.BundleOverBoundsSeq(ctx, tenantID, slugs, maxTops, maxLinks, maxDepth, maxQuantity))
+	out, err := runtime.AppendTo(nil, targetQ.BundleOverBoundsSeq(ctx, tenantID, slugs, maxTops, maxLinks, maxDepth, maxWalk, maxQuantity))
 	if autoTx != nil {
 		if err != nil {
 			_ = autoTx.Rollback()
@@ -6764,7 +6769,7 @@ func (q *Queries) BundleOverBounds(ctx context.Context, tenantID int64, slugs []
 	return out, err
 }
 
-func (q *Queries) BundleOverBoundsSeq(ctx context.Context, tenantID int64, slugs []string, maxTops int64, maxLinks int64, maxDepth int32, maxQuantity int64) iter.Seq2[int32, error] {
+func (q *Queries) BundleOverBoundsSeq(ctx context.Context, tenantID int64, slugs []string, maxTops int64, maxLinks int64, maxDepth int32, maxWalk int64, maxQuantity int64) iter.Seq2[int32, error] {
 	return func(yield func(int32, error) bool) {
 		var zero int32
 		totalRows := len(slugs)
@@ -6772,8 +6777,8 @@ func (q *Queries) BundleOverBoundsSeq(ctx context.Context, tenantID int64, slugs
 			yield(zero, rt.EmptySliceError("catalogdb.BundleOverBounds", "Slugs"))
 			return
 		}
-		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 11, 1) {
-			yield(zero, &runtime.CollectionTooLargeError{Statement: "BundleOverBounds", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 11, 1)})
+		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 12, 1) {
+			yield(zero, &runtime.CollectionTooLargeError{Statement: "BundleOverBounds", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 12, 1)})
 			return
 		}
 		p := paramsBundleOverBounds{
@@ -6782,11 +6787,12 @@ func (q *Queries) BundleOverBoundsSeq(ctx context.Context, tenantID int64, slugs
 			MaxTops:     maxTops,
 			MaxLinks:    maxLinks,
 			MaxDepth:    maxDepth,
+			MaxWalk:     maxWalk,
 			MaxQuantity: maxQuantity,
 		}
 		_, colMask, flagMask, _ := computeBundleOverBoundsKey(p)
 		shapeTag := rt.ComputeBatchShapeTag(colMask, flagMask)
-		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 11, 1)
+		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 12, 1)
 		firstChunk := q.cache.PlanBatchChunk(descBundleOverBounds.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var ms *rt.ManagedStmt
@@ -6839,20 +6845,21 @@ func (q *Queries) BundleOverBoundsSeq(ctx context.Context, tenantID int64, slugs
 	}
 }
 
-func (pl *Pipeline) BundleOverBounds(tenantID int64, slugs []string, maxTops int64, maxLinks int64, maxDepth int32, maxQuantity int64) *runtime.SliceFuture[int32] {
+func (pl *Pipeline) BundleOverBounds(tenantID int64, slugs []string, maxTops int64, maxLinks int64, maxDepth int32, maxWalk int64, maxQuantity int64) *runtime.SliceFuture[int32] {
 	p := paramsBundleOverBounds{
 		TenantID:    tenantID,
 		Slugs:       slugs,
 		MaxTops:     maxTops,
 		MaxLinks:    maxLinks,
 		MaxDepth:    maxDepth,
+		MaxWalk:     maxWalk,
 		MaxQuantity: maxQuantity,
 	}
 	vk, colMask, flagMask, approxArgs := computeBundleOverBoundsKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandBundleOverBoundsParams(argBuf, sqlDialect, p)
-	if len(p.Slugs) > rt.MaxRowsPerStatement(sqlDialect, 11, 1) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "BundleOverBounds", Package: "catalogdb", Items: len(p.Slugs), Limit: rt.MaxRowsPerStatement(sqlDialect, 11, 1), Pipeline: true}
+	if len(p.Slugs) > rt.MaxRowsPerStatement(sqlDialect, 12, 1) && expandErr == nil {
+		expandErr = &runtime.CollectionTooLargeError{Statement: "BundleOverBounds", Package: "catalogdb", Items: len(p.Slugs), Limit: rt.MaxRowsPerStatement(sqlDialect, 12, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = len(p.Slugs)
