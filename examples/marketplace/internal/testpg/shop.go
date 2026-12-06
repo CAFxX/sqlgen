@@ -118,6 +118,47 @@ func (s *Shop) Product(tb testing.TB, title string, prices ...int64) int64 {
 	return id
 }
 
+// Products adds n products, each with one variant on sale at price, in one statement (a test that
+// needs hundreds of them), and returns their offers in the order of the variants.
+func (s *Shop) Products(tb testing.TB, n int, price int64) []Offer {
+	tb.Helper()
+	first := s.rows.Add(int64(n)) - int64(n) + 1
+	rows, err := s.op.Query(`
+		WITH p AS (
+			INSERT INTO catalog.products (tenant_id, slug, title, category_id, status)
+			SELECT $1, 'p' || g, 'product ' || g, $2, 'active'
+			FROM generate_series($3::bigint, $3::bigint + $4::bigint - 1) AS g
+			RETURNING id, slug
+		), v AS (
+			INSERT INTO catalog.variants (tenant_id, product_id, sku, size)
+			SELECT $1, p.id, 'SKU' || substr(p.slug, 2), substr(p.slug, 2) FROM p
+			RETURNING id, sku
+		), l AS (
+			INSERT INTO sellers.listings (tenant_id, seller_id, variant_id, seller_sku, condition,
+				price_minor, state, published_at)
+			SELECT $1, $5, v.id, v.sku, 'new', $6, 'published', now() FROM v
+			RETURNING variant_id, id
+		)
+		SELECT variant_id, id FROM l ORDER BY variant_id`,
+		s.Tenant, s.Category, first, n, s.Seller, price)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	defer rows.Close()
+	var offers []Offer
+	for rows.Next() {
+		var o Offer
+		if err := rows.Scan(&o.Variant, &o.Listing); err != nil {
+			tb.Fatal(err)
+		}
+		offers = append(offers, o)
+	}
+	if err := rows.Err(); err != nil {
+		tb.Fatal(err)
+	}
+	return offers
+}
+
 // Relate adds a relation from one product to another; a part of a bundle needs a quantity.
 func (s *Shop) Relate(tb testing.TB, from int64, relation string, to int64, quantity ...int64) {
 	tb.Helper()

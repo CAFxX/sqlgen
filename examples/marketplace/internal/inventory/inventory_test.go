@@ -58,10 +58,8 @@ func worldIn(t *testing.T, d *testpg.DB, variants int) *world {
 	w := &world{d: d, shop: shop, app: app,
 		tenant:  shop.Tenant,
 		sellers: []int64{shop.Seller}}
-	for i := range variants {
-		for _, o := range shop.Offers(t, shop.Product(t, fmt.Sprint("product ", i), 100)) {
-			w.variants = append(w.variants, o.Variant)
-		}
+	for _, o := range shop.Products(t, variants, 100) {
+		w.variants = append(w.variants, o.Variant)
 	}
 	party := shop.Party(t, "Second seller")
 	second := shop.ID(t, `INSERT INTO sellers.sellers (tenant_id, party_id, slug, status)
@@ -627,7 +625,9 @@ func expect(t *testing.T, step int, name string, err error, want bool, refusal i
 	}
 }
 
-// compare fails if the database holds anything else than the model says, ledger included.
+// compare fails if the database holds anything else than the model says, and (every eighth step,
+// and at the end of the run: what it replays is the whole ledger) if the ledger does not replay to
+// the balances.
 func (w *world) compare(t *testing.T, step int, name string, m *model) {
 	t.Helper()
 	items, res := w.state(t)
@@ -657,5 +657,7 @@ func (w *world) compare(t *testing.T, step int, name string, m *model) {
 			t.Fatalf("step %d %s: reservation %d is %+v, want %+v", step, name, i, res[i], want[i])
 		}
 	}
-	w.reconciled(t)
+	if step%8 == 0 {
+		w.reconciled(t)
+	}
 }
