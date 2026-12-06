@@ -14,7 +14,8 @@ start)
     sh "${2:?usage: ci-engines.sh start ENGINES}" "$dir" </dev/null >/dev/null 2>&1 &
   ;;
 wait)
-  # engines-up is bounded by the healthchecks of docker-compose.yml (YugabyteDB's, the longest, gives up after 400 s); 10 minutes is the ceiling.
+  # engines-up is bounded by the healthchecks of docker-compose.yml (YugabyteDB's, the longest, gives up after 400 s);
+  # 10 minutes is the ceiling.
   i=0
   while [ ! -f "$dir/status" ]; do
     [ "$i" -lt 1200 ] || { echo "engines: not up after 10 minutes" >&2; cat "$dir/log" >&2; exit 1; }

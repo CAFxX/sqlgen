@@ -1,6 +1,11 @@
 # Real-engine matrix for the integration suite (integration/). Used locally and mirrored in CI.
 # Ports are overridable and deliberately away from the defaults so they never collide with other stacks.
 #   make engines-up | engines-down | test-engines
+#
+# Health checks: start_period + start_interval (Docker Engine >= 25, Compose >= 2.20) probe every second while an
+# engine starts, so that `up --wait` returns as soon as it is ready, and every `interval` after that period, so that
+# the probes (CockroachDB's is a SQL client) stay out of the way of the tests. start_period + interval * retries is
+# the patience of the engine: 90 s PostgreSQL, 120 s CockroachDB, 180 s MySQL, MariaDB and TiDB, 400 s YugabyteDB.
 name: sqlgen-engines
 
 x-mysql-opts: &mysql-opts
@@ -16,14 +21,14 @@ services:
     environment: { POSTGRES_USER: postgres, POSTGRES_PASSWORD: password, POSTGRES_DB: sqlgen_test }
     command: ["postgres", "-c", "fsync=off", "-c", "max_connections=200"]
     ports: ["${SQLGEN_POSTGRES15_PORT:-54315}:5432"]
-    healthcheck: { test: ["CMD-SHELL", "pg_isready -U postgres -d sqlgen_test"], interval: 1s, timeout: 5s, retries: 90 }
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U postgres -d sqlgen_test"], start_period: 30s, start_interval: 1s, interval: 3s, timeout: 5s, retries: 20 }
 
   postgres18:
     image: postgres:18
     environment: { POSTGRES_USER: postgres, POSTGRES_PASSWORD: password, POSTGRES_DB: sqlgen_test }
     command: ["postgres", "-c", "fsync=off", "-c", "max_connections=200"]
     ports: ["${SQLGEN_POSTGRES18_PORT:-54318}:5432"]
-    healthcheck: { test: ["CMD-SHELL", "pg_isready -U postgres -d sqlgen_test"], interval: 1s, timeout: 5s, retries: 90 }
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U postgres -d sqlgen_test"], start_period: 30s, start_interval: 1s, interval: 3s, timeout: 5s, retries: 20 }
 
   cockroach:
     image: cockroachdb/cockroach:v25.2.0
@@ -36,37 +41,39 @@ services:
     ports: ["${SQLGEN_COCKROACH_PORT:-54326}:26257"]
     healthcheck:
       test: ["CMD-SHELL", "[ -f /tmp/.sqlgen-gc ] || { cockroach sql --insecure -e 'ALTER RANGE default CONFIGURE ZONE USING gc.ttlseconds = 600' && touch /tmp/.sqlgen-gc; }; cockroach sql --insecure -e 'select 1'"]
-      interval: 1s
+      start_period: 30s
+      start_interval: 1s
+      interval: 3s
       timeout: 5s
-      retries: 120
+      retries: 30
 
   mysql84:
     image: mysql:8.4
     environment: { MYSQL_ROOT_PASSWORD: password, MYSQL_DATABASE: sqlgen_test }
     command: *mysql-opts
     ports: ["${SQLGEN_MYSQL84_PORT:-33184}:3306"]
-    healthcheck: { test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -ppassword --silent"], interval: 1s, timeout: 5s, retries: 180 }
+    healthcheck: { test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -ppassword --silent"], start_period: 60s, start_interval: 1s, interval: 3s, timeout: 5s, retries: 40 }
 
   mysql97:
     image: mysql:9.7
     environment: { MYSQL_ROOT_PASSWORD: password, MYSQL_DATABASE: sqlgen_test }
     command: *mysql-opts
     ports: ["${SQLGEN_MYSQL97_PORT:-33197}:3306"]
-    healthcheck: { test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -ppassword --silent"], interval: 1s, timeout: 5s, retries: 180 }
+    healthcheck: { test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -ppassword --silent"], start_period: 60s, start_interval: 1s, interval: 3s, timeout: 5s, retries: 40 }
 
   mariadb1011:
     image: mariadb:10.11
     environment: { MARIADB_ROOT_PASSWORD: password, MARIADB_DATABASE: sqlgen_test }
     command: *mysql-opts
     ports: ["${SQLGEN_MARIADB1011_PORT:-33111}:3306"]
-    healthcheck: { test: ["CMD-SHELL", "healthcheck.sh --connect --innodb_initialized"], interval: 1s, timeout: 5s, retries: 180 }
+    healthcheck: { test: ["CMD-SHELL", "healthcheck.sh --connect --innodb_initialized"], start_period: 60s, start_interval: 1s, interval: 3s, timeout: 5s, retries: 40 }
 
   mariadb123:
     image: mariadb:12.3
     environment: { MARIADB_ROOT_PASSWORD: password, MARIADB_DATABASE: sqlgen_test }
     command: *mysql-opts
     ports: ["${SQLGEN_MARIADB123_PORT:-33123}:3306"]
-    healthcheck: { test: ["CMD-SHELL", "healthcheck.sh --connect --innodb_initialized"], interval: 1s, timeout: 5s, retries: 180 }
+    healthcheck: { test: ["CMD-SHELL", "healthcheck.sh --connect --innodb_initialized"], start_period: 60s, start_interval: 1s, interval: 3s, timeout: 5s, retries: 40 }
 
   # TiDB (MySQL protocol, MySQL family): the all-in-one in-memory unistore, no PD/TiKV. The image has no database
   # creation env: the suite uses the pre-created `test` database with unique table names.
@@ -75,7 +82,7 @@ services:
     command: ["tidb-server", "--store=unistore", "--path=", "--host=0.0.0.0"]
     mem_limit: 2g
     ports: ["${SQLGEN_TIDB_PORT:-34000}:4000"]
-    healthcheck: { test: ["CMD-SHELL", "curl -sf http://127.0.0.1:10080/status"], interval: 1s, timeout: 5s, retries: 180 }
+    healthcheck: { test: ["CMD-SHELL", "curl -sf http://127.0.0.1:10080/status"], start_period: 60s, start_interval: 1s, interval: 3s, timeout: 5s, retries: 40 }
 
   # YugabyteDB (PostgreSQL protocol, PostgreSQL family; not the CockroachDB family). The memory limit is required:
   # without it the tserver sizes itself from the host RAM. It answers pg_isready only on the container hostname,
@@ -85,4 +92,4 @@ services:
     command: ["bin/yugabyted", "start", "--background=false"]
     mem_limit: 4g
     ports: ["${SQLGEN_YUGABYTE_PORT:-54335}:5433"]
-    healthcheck: { test: ["CMD-SHELL", "postgres/bin/pg_isready -h $$(hostname) -p 5433"], interval: 2s, timeout: 5s, retries: 200 }
+    healthcheck: { test: ["CMD-SHELL", "postgres/bin/pg_isready -h $$(hostname) -p 5433"], start_period: 120s, start_interval: 1s, interval: 5s, timeout: 5s, retries: 56 }

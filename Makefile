@@ -20,8 +20,8 @@ INTEG_TIMEOUT ?= 45m
 SMOKE ?=
 SMOKE_RUN ?= ^(TestRealEnginePipelineGuardMatrix|TestRealEnginePipelineDifferentialFuzz|TestRealEnginePipelineWireMatchesSequential|TestRealEngineWireFailurePathsLeaveTheConnectionClean|TestRealEngineWirePipelineTxIsOneRoundTrip|TestRealEngineBatchInsertAndLookup|TestRealEngineKeysetPagination|TestRealEngineUpdateAndDelete|TestRealEngineReturningSupport|TestRealEngineDeadlockIsRetryable|TestRealEngineSerializationFailureIsRetryable|TestFuzzConditionalFlags|TestFuzzComposedQueries)$$
 run_regex = $(if $(SMOKE),$(SMOKE_RUN),$(RUN))
-# SHARD=k/n runs (instead of RUN / SMOKE) the k-th of n shards of the integration suite, split by recorded duration:
-# every test falls into exactly one (internal/testshard, whose `record` command writes DURATIONS from a -v log).
+# SHARD=k/n runs (instead of RUN / SMOKE) the k-th of n shards of the integration suite, split by recorded cost:
+# every test falls into exactly one (internal/testshard, whose `record` command writes DURATIONS from CI logs).
 SHARD ?=
 DURATIONS ?= scripts/test-durations-$(ENGINES).txt
 shard_regex = go run ./internal/testshard plan -dir integration -durations $(DURATIONS) -shard $(SHARD)
@@ -37,7 +37,7 @@ ENV := . scripts/engines-env.sh &&
 FUZZTIME ?= 3m
 BENCHTIME ?= 100ms
 
-.PHONY: all test test-cover test-race check gen fuzz bench-smoke test-fuzz-sqlite-full test-fuzz-sqlite-race test-fuzz-sqlite-random test-integration-random test-marketplace marketplace-build engines-up engines-build engines-down test-engines test-integration test-pgxwire test-mysqlwire test-wire-hermetic test-fuzz-sqlite bench-engines test-verify verify
+.PHONY: all test test-cover test-race check gen fuzz bench-smoke test-fuzz-sqlite-full test-fuzz-sqlite-race test-fuzz-sqlite-random test-integration-random test-marketplace marketplace-build engines-up engines-build engines-down test-engines test-integration test-pgxwire test-pgxwire-engine test-mysqlwire test-mysqlwire-engine test-wire-hermetic test-fuzz-sqlite bench-engines test-verify verify
 
 all: check test
 
@@ -111,14 +111,21 @@ test-engines: test-integration test-pgxwire test-mysqlwire
 test-integration:
 	$(if $(SHARD),regex=$$($(shard_regex)) &&) $(ENV) cd integration && SQLGEN_REQUIRE_ENGINES=1 SQLGEN_ENGINES=$(ENGINES) go test -race -count=1 -parallel $(PARALLEL) -timeout $(INTEG_TIMEOUT) $(if $(SHARD),-run "$$regex",$(if $(run_regex),-run '$(run_regex)')) $(GOTESTFLAGS) ./...
 
-# The pgxwire driver's own tests (PostgreSQL / CockroachDB / YugabyteDB engines only; skipped when no DSN is set). With
-# ENGINES set the driver's coverage must stay >= 90%.
+# The wire drivers' own tests (pgxwire: PostgreSQL / CockroachDB / YugabyteDB; mysqlwire: MySQL / MariaDB / TiDB;
+# skipped when no DSN is set). With ENGINES set, the driver's coverage must stay >= 90% against each engine on its own:
+# every engine of the list runs (and is gated) separately, the failing ones are named at the end, and none is skipped
+# because another failed (the + runs it under make -n too, which then shows the recipe of every engine).
+each_engine = +@failed=; for e in $(or $(subst $(comma), ,$(ENGINES)),'') ; do $(MAKE) --no-print-directory $(1) ENGINES=$$e || failed="$$failed $${e:-all}"; done; [ -z "$$failed" ] || { echo "$(1) failed for:$$failed" >&2; exit 1; }
+
 test-pgxwire:
+	$(call each_engine,test-pgxwire-engine)
+test-pgxwire-engine:
 	$(ENV) cd pgxwire && SQLGEN_ENGINES=$(ENGINES) go test -race -count=1 -parallel $(PARALLEL) -coverprofile=cover.out $(GOTESTFLAGS) ./...
 	@if [ -n "$(ENGINES)" ]; then cd pgxwire && ../scripts/covgate.sh cover.out 90 pgxwire; fi
 
-# The mysqlwire driver's own tests (MySQL / MariaDB / TiDB engines only; skipped when no DSN is set).
 test-mysqlwire:
+	$(call each_engine,test-mysqlwire-engine)
+test-mysqlwire-engine:
 	$(ENV) cd mysqlwire && SQLGEN_ENGINES=$(ENGINES) go test -race -count=1 -parallel $(PARALLEL) -coverprofile=cover.out $(GOTESTFLAGS) ./...
 	@if [ -n "$(ENGINES)" ]; then cd mysqlwire && ../scripts/covgate.sh cover.out 90 mysqlwire; fi
 

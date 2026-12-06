@@ -1,11 +1,16 @@
-// Command testshard splits the tests of a module over CI jobs by their recorded duration.
+// Command testshard splits the tests of a module over CI jobs by their recorded cost.
 //
 //	testshard plan -dir integration -durations scripts/durations.txt -shard 1/2   # a go test -run regex
-//	testshard record < log-of-go-test-v > scripts/durations.txt
+//	testshard record -dir integration -parallel 4 job1.log job2.log ... > scripts/durations.txt
 //
 // Every test of the module (Test, Fuzz and Example functions, found in its sources) falls into exactly one
-// shard: the recorded ones longest first, each into the shard with the least time so far, the others by a
+// shard: the recorded ones longest first, each into the shard with the least cost so far, the others by a
 // hash of their name.
+//
+// The cost of a test is in slot-seconds: what it takes from the shard's go test -parallel slots. A parallel test
+// costs the time its (sub)tests ran, not the time it waited for a slot; a test that is not parallel runs alone,
+// so it costs every slot for its whole duration. The shard that also runs the engine's other suites (sqlgen-verify,
+// the wire drivers: `other-suites` in the durations) starts with their cost, so the shards finish together.
 package main
 
 import (
@@ -47,7 +52,29 @@ func command(args []string, in io.Reader, out, errOut io.Writer) error {
 	}
 	switch args[0] {
 	case "record":
-		return record(in, out)
+		flags := flag.NewFlagSet("record", flag.ContinueOnError)
+		flags.SetOutput(errOut)
+		dir := flags.String("dir", "integration", "module whose tests are split (its packages are not the other suites)")
+		parallel := flags.Int("parallel", 0, "the go test -parallel the logs were recorded with")
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if *parallel < 1 {
+			return errors.New("record needs -parallel N, the go test -parallel of the recorded runs")
+		}
+		var logs []io.Reader // each one the go test -v output of one shard of one run; standard input without files
+		for _, name := range flags.Args() {
+			f, err := os.Open(name)
+			if err != nil {
+				return err
+			}
+			defer f.Close()
+			logs = append(logs, f)
+		}
+		if len(logs) == 0 {
+			logs = append(logs, in)
+		}
+		return record(logs, *dir, *parallel, out)
 	case "plan":
 		flags := flag.NewFlagSet("plan", flag.ContinueOnError)
 		flags.SetOutput(errOut)
@@ -130,9 +157,14 @@ func isTest(name string) bool {
 	return false
 }
 
+// otherSuites is the entry of the durations that is not a test: the cost of what the first shard runs besides the
+// integration suite.
+const otherSuites = "other-suites"
+
 // plan splits tests into n shards.
 func plan(tests []string, durations map[string]float64, n int) [][]string {
 	shards, load := make([][]string, n), make([]float64, n)
+	load[0] = durations[otherSuites]
 	var known []string
 	for _, t := range tests {
 		if _, ok := durations[t]; ok {
@@ -187,40 +219,158 @@ func readDurations(r io.Reader) (map[string]float64, error) {
 	return out, lines.Err()
 }
 
-var resultLine = regexp.MustCompile(`--- (?:PASS|FAIL|SKIP): (\S+) \(([0-9.]+)s\)`)
+var (
+	resultLine = regexp.MustCompile(`--- (?:PASS|FAIL|SKIP): (\S+) \(([0-9.]+)s\)`)
+	pauseLine  = regexp.MustCompile(`=== PAUSE\s+(\S+)`)
+	packageOK  = regexp.MustCompile(`^(?:\S+Z\s+)?ok\s+(\S+)\s+([0-9.]+)s`)
+)
 
-// record turns the output of go test -v (a CI log will do) into durations: what each top-level test reported
-// (go test restarts the clock of a parallel test when it is released, so the time spent waiting for a turn is not
-// in it). Summing the subtests instead would count parallel subtests, which overlap, several times over and
-// misjudge a test that fans out (measured on CockroachDB: by up to 10x).
-func record(in io.Reader, out io.Writer) error {
-	total := map[string]float64{}
+// A shard's log has the other suites when they took at least this long; the build of the test binaries
+// (`go test -exec true`, which prints an `ok` line per package in a millisecond) does not count.
+const minOtherSuites = 1.0
+
+// inModule reports whether a package of a go test log is one of the module under dir (whose tests are split).
+func inModule(pkg, dir string) bool {
+	return pkg == dir || strings.HasSuffix(pkg, "/"+dir) || strings.Contains(pkg, "/"+dir+"/")
+}
+
+// shardLog is what one go test -v log, of one shard of one run, says: the cost of each of its tests, and the seconds
+// that its packages other than the module's took.
+type shardLog struct {
+	cost  map[string]float64
+	other float64
+}
+
+// readRun reads a log. A test is parallel if it paused (t.Parallel). The clock of a parallel (sub)test restarts when it
+// is released, so the time it waited for a slot is not in its duration; the duration of a test with subtests is the
+// time it waited for them, which, with the subtests running in parallel, says nothing about its cost: only the
+// subtests that have none themselves are summed (measured on CockroachDB and YugabyteDB, the duration of a
+// top-level test is off by up to 10x from the time its subtests ran). The shard cannot have used more slot-seconds than
+// its slots times the time go test took: if the sum is more (on an overloaded runner a test's clock runs while it is
+// not scheduled), every cost is scaled down to that.
+func readRun(in io.Reader, dir string, parallel int) (shardLog, error) {
+	var paused = map[string]bool{}
+	var seconds = map[string]float64{}
+	var names []string
+	var other, wall float64
 	lines := bufio.NewScanner(in)
 	lines.Buffer(nil, 1<<24)
 	for lines.Scan() {
-		m := resultLine.FindStringSubmatch(lines.Text())
-		if m == nil || strings.Contains(m[1], "/") {
+		line := lines.Text()
+		if m := pauseLine.FindStringSubmatch(line); m != nil {
+			paused[m[1]] = true
+		}
+		if m := packageOK.FindStringSubmatch(line); m != nil {
+			s, err := strconv.ParseFloat(m[2], 64)
+			if err != nil {
+				return shardLog{}, fmt.Errorf("bad duration in %q", line)
+			}
+			if inModule(m[1], dir) {
+				wall += s
+			} else {
+				other += s
+			}
+		}
+		m := resultLine.FindStringSubmatch(line)
+		if m == nil {
 			continue
 		}
 		s, err := strconv.ParseFloat(m[2], 64)
 		if err != nil {
-			return fmt.Errorf("bad duration in %q", lines.Text())
+			return shardLog{}, fmt.Errorf("bad duration in %q", line)
 		}
-		total[m[1]] += s
+		if _, seen := seconds[m[1]]; !seen {
+			names = append(names, m[1])
+		}
+		seconds[m[1]] += s
 	}
 	if err := lines.Err(); err != nil {
-		return err
+		return shardLog{}, err
 	}
-	if len(total) == 0 {
-		return errors.New("no test results in the input (go test -v prints them)")
+	hasSubtests := map[string]bool{}
+	for _, name := range names {
+		if parent, _, ok := cutLast(name, "/"); ok {
+			hasSubtests[parent] = true
+		}
 	}
-	names := slices.SortedFunc(maps.Keys(total), func(a, b string) int {
-		return cmp.Or(cmp.Compare(total[b], total[a]), cmp.Compare(a, b))
+	cost := map[string]float64{}
+	for _, name := range names {
+		top, _, _ := strings.Cut(name, "/")
+		switch {
+		case name == top && !paused[top]:
+			cost[top] += seconds[top] * float64(parallel)
+		case !hasSubtests[name] && paused[top]:
+			cost[top] += seconds[name]
+		}
+	}
+	if len(cost) == 0 {
+		return shardLog{}, errors.New("no test results in the input (go test -v prints them)")
+	}
+	var total float64
+	for _, c := range cost {
+		total += c
+	}
+	if limit := wall * float64(parallel); wall > 0 && total > limit {
+		for name := range cost {
+			cost[name] *= limit / total
+		}
+	}
+	if other < minOtherSuites {
+		other = 0
+	}
+	return shardLog{cost, other}, nil
+}
+
+func cutLast(s, sep string) (before, after string, found bool) {
+	i := strings.LastIndex(s, sep)
+	if i < 0 {
+		return s, "", false
+	}
+	return s[:i], s[i+len(sep):], true
+}
+
+// record turns the output of go test -v of several runs of the shards (CI logs will do; -parallel is the one they
+// ran with) into durations: the median over the runs of what each test cost, so that a slow or fast run, or a test
+// that happened to run beside others, does not decide where the test goes.
+func record(logs []io.Reader, dir string, parallel int, out io.Writer) error {
+	costs := map[string][]float64{}
+	var others []float64
+	for _, in := range logs {
+		r, err := readRun(in, dir, parallel)
+		if err != nil {
+			return err
+		}
+		for name, c := range r.cost {
+			costs[name] = append(costs[name], c)
+		}
+		if r.other > 0 {
+			others = append(others, r.other*float64(parallel))
+		}
+	}
+	median := map[string]float64{}
+	for name, c := range costs {
+		median[name] = medianOf(c)
+	}
+	if len(others) > 0 {
+		if _, err := fmt.Fprintf(out, "%s %.2f\n", otherSuites, medianOf(others)); err != nil {
+			return err
+		}
+	}
+	names := slices.SortedFunc(maps.Keys(median), func(a, b string) int {
+		return cmp.Or(cmp.Compare(median[b], median[a]), cmp.Compare(a, b))
 	})
 	for _, name := range names {
-		if _, err := fmt.Fprintf(out, "%s %.2f\n", name, total[name]); err != nil {
+		if _, err := fmt.Fprintf(out, "%s %.2f\n", name, median[name]); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func medianOf(xs []float64) float64 {
+	xs = slices.Sorted(slices.Values(xs))
+	if n := len(xs); n%2 == 0 {
+		return (xs[n/2-1] + xs[n/2]) / 2
+	}
+	return xs[len(xs)/2]
 }

@@ -5,12 +5,12 @@
 # reason. Recorded: the longer of runs 47352387934 and 47354931667 (2026-12-04), with a build cache.
 #
 # job                 budget
-test                  120  # recorded 30
-race                  180  # recorded 66
-engines-postgres15    150  # recorded 58
-engines-postgres18    180  # recorded 84 (the marketplace tests included)
-engines-cockroach     240  # recorded 111 (the longer of its two shards)
-engines-mysql84,mysql97        180  # recorded 86 (two engines on one runner)
-engines-mariadb1011,mariadb123 160  # recorded 77 (two engines on one runner)
-engines-tidb          180  # recorded 73
-engines-yugabyte    300  # recorded 151 (the longest of its three shards)
+test                            120  # recorded 30
+race                            180  # recorded 66
+engines-postgres15              150  # recorded 58
+engines-postgres18              180  # recorded 84 (the marketplace tests included)
+engines-cockroach               240  # recorded 111 (the longer of its two shards)
+engines-mysql84,mysql97         180  # recorded 86 (two engines on one runner)
+engines-mariadb1011,mariadb123  160  # recorded 77 (two engines on one runner)
+engines-tidb                    180  # recorded 73
+engines-yugabyte                300  # recorded 151 (the longest of its three shards)
