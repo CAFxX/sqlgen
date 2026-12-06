@@ -326,10 +326,11 @@ func (o Ops) requireReadCommitted() {
 	platform.RequireReadCommitted(o.pl.Runtime(), RuleReadCommitted)
 }
 
-// settle ends the picked reservations as outcome, after locking their stock items.
+// settle ends the picked reservations as outcome, after locking their stock items: those
+// LockPicked picked and locked the items of, and no other.
 func (o Ops) settle(picked runtime.Query, outcome string) *runtime.SliceFuture[Settled] {
-	o.pl.LockPicked(o.tenant, picked)
-	return o.pl.Settle(outcome, o.tenant, picked)
+	locked := o.pl.LockPicked(picked, o.tenant).Arg()
+	return o.pl.Settle(outcome, o.tenant, locked)
 }
 
 func itemsOf(lines Lines) []inventorydb.ItemRef {

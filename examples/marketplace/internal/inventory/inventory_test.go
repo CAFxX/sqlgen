@@ -178,25 +178,34 @@ func (w *world) age(t *testing.T, holders ...string) {
 
 func (w *world) ageBy(t *testing.T, ago map[string]time.Duration) {
 	t.Helper()
+	w.asOwner(t, func(exec func(string, ...any)) {
+		for h, d := range ago {
+			exec(`UPDATE inventory.reservations SET
+				expires_at = now() - make_interval(secs => $3),
+				created_at = now() - make_interval(secs => $3) - interval '1 hour'
+				WHERE tenant_id = $1 AND holder = $2 AND status = 'active'`, int64(w.tenant), h,
+				d.Seconds())
+		}
+	})
+}
+
+// asOwner runs the statements as the owner of the tables, scoped to the tenant, in a transaction
+// that it commits: what no statement of the module does.
+func (w *world) asOwner(t *testing.T, statements func(exec func(query string, args ...any))) {
+	t.Helper()
 	tx, err := w.owner(t).Begin()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	exec := func(sql string, args ...any) {
+	exec := func(query string, args ...any) {
 		t.Helper()
-		if _, err := tx.Exec(sql, args...); err != nil {
-			t.Fatalf("%s: %v", sql, err)
+		if _, err := tx.Exec(query, args...); err != nil {
+			t.Fatalf("%s: %v", query, err)
 		}
 	}
 	exec(`SELECT set_config('app.tenant_id', $1, true)`, fmt.Sprint(int64(w.tenant)))
-	for h, d := range ago {
-		exec(`UPDATE inventory.reservations SET
-			expires_at = now() - make_interval(secs => $3),
-			created_at = now() - make_interval(secs => $3) - interval '1 hour'
-			WHERE tenant_id = $1 AND holder = $2 AND status = 'active'`, int64(w.tenant), h,
-			d.Seconds())
-	}
+	statements(exec)
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}

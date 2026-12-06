@@ -58,7 +58,8 @@ CREATE TABLE inventory.reservations (
     holder        text        NOT NULL CHECK (holder <> '' AND char_length(holder) <= 100),
     status        text        NOT NULL DEFAULT 'active'
         CHECK (status IN ('active', 'committed', 'released', 'expired')),
-    created_at    timestamptz NOT NULL DEFAULT now(),
+    -- the instant the hold was made (not the start of its transaction), which it expires after
+    created_at    timestamptz NOT NULL DEFAULT statement_timestamp(),
     expires_at    timestamptz NOT NULL,
     settled_at    timestamptz,
     PRIMARY KEY (tenant_id, id),

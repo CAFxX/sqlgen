@@ -3,7 +3,10 @@ package inventory_test
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/inventory"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/inventory/internal/inventorydb"
@@ -79,6 +82,22 @@ func TestWritesTakeTurnsWithTheWriteInFlight(t *testing.T) {
 			t.Fatalf("%d committed", n)
 		}
 	})
+	t.Run("a shipment waits for the delivery in flight", func(t *testing.T) {
+		w := newWorld(t, 1) // a backorder: 1 on the shelf, 2 promised
+		w.receive(t, w.line(0, 0, 1))
+		if err := w.backorder(t, w.variants[0], w.sellers[0], 1); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.reserve("backordered", soon, w.line(0, 0, 2)); err != nil {
+			t.Fatal(err)
+		}
+		delivery := lines(t, w.line(0, 0, 1))
+		err := w.race(t, func(o inventory.Ops) { get(o.Receive(delivery, w.ref("delivery")))(t) },
+			func(o inventory.Ops) { get(o.Commit(holder(t, "backordered"), 1))(t) })
+		if err != nil {
+			t.Fatalf("the shipment: %v", err)
+		}
+	})
 	t.Run("a hold is not shipped after it was given back", func(t *testing.T) {
 		if err := w.reserve("cart-2", soon, w.line(0, 0, 1)); err != nil {
 			t.Fatal(err)
@@ -108,6 +127,169 @@ func TestWritesTakeTurnsWithTheWriteInFlight(t *testing.T) {
 		}
 	})
 	w.reconciled(t)
+}
+
+// hold begins a transaction of the tenant on the application's pool (with no retry, unlike the
+// application's) and returns it with its backend's pid and a function that runs operations in it
+// and commits it, when asked to, or rolls it back when they fail (releasing what it locked).
+func (w *world) hold(t *testing.T) (tx *sql.Tx, pid int,
+	run func(queue func(inventory.Ops), commit bool) error) {
+	t.Helper()
+	tx, pid = testpg.BeginScoped(t, w.app.SQL(), w.tenant, nil)
+	return tx, pid, func(queue func(inventory.Ops), commit bool) error {
+		p, flush := w.open(tx)
+		queue(inventory.In(p, w.tenant))
+		if err := flush(); err != nil {
+			return errors.Join(err, tx.Rollback())
+		}
+		if !commit {
+			return nil
+		}
+		return tx.Commit()
+	}
+}
+
+// The ledger of an item lists its movements in the order they changed it: a write that waited for
+// the item comes after all that the writer it waited for did, even what that writer did while it
+// waited (each write locks its items before it records a movement).
+func TestTheLedgerOfAnItemIsInTheOrderOfItsChanges(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, 1)
+	w.receive(t, w.line(0, 0, 5))
+	_, pid, run := w.hold(t)
+	if err := run(func(o inventory.Ops) {
+		o.Reserve(holder(t, "first"), w.soon(), lines(t, w.line(0, 0, 1)))
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	delivery, ref := lines(t, w.line(0, 0, 2)), w.ref("delivery")
+	done := make(chan error, 1)
+	go func() {
+		var queued error
+		err := w.write(func(o inventory.Ops) { _, queued = o.Receive(delivery, ref) })
+		done <- errors.Join(queued, err)
+	}()
+	testpg.WaitBlockedBy(t, w.app.SQL(), pid, 1, done)
+	if err := run(func(o inventory.Ops) {
+		get(o.Adjust(w.variants[0], w.sellers[0], 1, w.ref("count")))(t)
+	}, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("the receipt: %v", err)
+	}
+	var kinds []string
+	rows, err := w.shop.DB().Query(`SELECT kind FROM inventory.stock_movements
+		WHERE tenant_id = $1 ORDER BY id`, int64(w.tenant))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var k string
+		if err := rows.Scan(&k); err != nil {
+			t.Fatal(err)
+		}
+		kinds = append(kinds, k)
+	}
+	if want := []string{"receipt", "reserve", "adjustment", "receipt"}; !slices.Equal(kinds,
+		want) {
+		t.Fatalf("the ledger is %v, want %v", kinds, want)
+	}
+}
+
+// A sweep settles only reservations on items it locked: one that waited for another sweep, which
+// ended what it had picked, does not go on to the next due reservations (whose items it never
+// locked, and would lock out of order): a reservation waiting for those items while holding a
+// lower one would wait for it in a circle.
+func TestASweepSettlesOnlyWhatItLocked(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, 2)
+	w.receive(t, w.line(0, 0, 10), w.line(1, 0, 10)) // item A, the lower id, then B
+	for h, l := range map[string]inventory.Line{"on-b": w.line(1, 0, 1), "on-a": w.line(0, 0, 1)} {
+		if err := w.reserve(h, w.soon(), l); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.ageBy(t, map[string]time.Duration{"on-b": 2 * time.Hour, "on-a": time.Hour}) // B's is due first
+	first, pid, run := w.hold(t)
+	if err := run(func(o inventory.Ops) { o.ExpireDue(1) }, false); err != nil { // locks B
+		t.Fatal(err)
+	}
+	_, _, sweep := w.hold(t)
+	_, _, reserve := w.hold(t)
+	both, h := lines(t, w.line(0, 0, 1), w.line(1, 0, 1)), holder(t, "both")
+	soon := w.soon()
+	done := make(chan error, 2)
+	var swept *runtime.SliceFuture[inventory.Settled]
+	go func() { // waits for B
+		done <- sweep(func(o inventory.Ops) { swept = o.ExpireDue(1) }, true)
+	}()
+	testpg.WaitBlockedBy(t, w.app.SQL(), pid, 1, done)
+	go func() { // locks A, waits for B
+		done <- reserve(func(o inventory.Ops) { o.Reserve(h, soon, both) }, true)
+	}()
+	testpg.WaitBlockedBy(t, w.app.SQL(), pid, 2, done)
+	if err := first.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Fatalf("a sweep and a reservation: %v", err)
+		}
+	}
+	if got := get(swept.Get())(t); len(got) != 0 {
+		t.Fatalf("the second sweep settled %d reservations", len(got))
+	}
+	w.reconciled(t)
+}
+
+// A hold is made, and runs out, by the database's clock when the statement runs, not when its
+// transaction began: a transaction that began before a hold ran out cannot ship it after, and a
+// sweep in it finds it due; nor can it make a hold that runs out before it is made (BadExpiry).
+func TestHoldsAreTimedWhenTheStatementRuns(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, 1)
+	w.receive(t, w.line(0, 0, 5))
+	cart := holder(t, "cart")
+	// begin opens a transaction, and makes the cart's hold run out just after it began (before
+	// what it runs)
+	begin := func() (run func(func(inventory.Ops), bool) error, began time.Time) {
+		t.Helper()
+		tx, _, run := w.hold(t)
+		if err := tx.QueryRow(`SELECT now()`).Scan(&began); err != nil {
+			t.Fatal(err)
+		}
+		w.asOwner(t, func(exec func(string, ...any)) {
+			exec(`UPDATE inventory.reservations SET expires_at = $2 WHERE tenant_id = $1
+				AND holder = 'cart' AND status = 'active'`, int64(w.tenant),
+				began.Add(time.Microsecond))
+		})
+		return run, began
+	}
+	if err := w.reserve("cart", w.soon(), w.line(0, 0, 1)); err != nil {
+		t.Fatal(err)
+	}
+	run, _ := begin()
+	if err := run(func(o inventory.Ops) { get(o.Commit(cart, 1))(t) }, false); refusal(
+		err) != inventory.NothingToCommit {
+		t.Errorf("the shipment of a hold that ran out: %v", err)
+	}
+	run, _ = begin()
+	var swept *runtime.SliceFuture[inventory.Settled]
+	if err := run(func(o inventory.Ops) { swept = o.ExpireDue(1) }, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := get(swept.Get())(t); len(got) != 1 {
+		t.Errorf("the sweep expired %d holds that ran out, want 1", len(got))
+	}
+	run, began := begin()
+	one := lines(t, w.line(0, 0, 1))
+	if err := run(func(o inventory.Ops) {
+		o.Reserve(holder(t, "late"), began.Add(time.Microsecond), one)
+	}, false); refusal(err) != inventory.BadExpiry {
+		t.Errorf("a hold that ran out before it was made: %v", err)
+	}
 }
 
 // What follows a lock sees what the writer it waited for committed only when every statement takes

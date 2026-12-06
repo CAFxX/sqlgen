@@ -55,7 +55,7 @@ func TestPublishAndSuspendRaceCannotLeaveAPublishedListingBehind(t *testing.T) {
 		first := hold(t, fn1)
 		done := make(chan error, 1)
 		go func() { done <- app.Write(ctx, tn.ID, fn2) }()
-		testpg.WaitBlockedBy(t, pool, first.pid, done)
+		testpg.WaitBlockedBy(t, pool, first.pid, 1, done)
 		first.commit()
 		return <-done
 	}

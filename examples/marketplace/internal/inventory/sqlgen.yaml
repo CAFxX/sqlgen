@@ -163,7 +163,8 @@ statements:
     kind: subquery
     sql: |
       SELECT r.id FROM inventory.reservations r
-      WHERE r.tenant_id = :tenant_id:int64 AND r.status = 'active' AND r.expires_at <= now()
+      WHERE r.tenant_id = :tenant_id:int64 AND r.status = 'active'
+        AND r.expires_at <= statement_timestamp()
       ORDER BY r.expires_at, r.id
       LIMIT :limit:int64
 
@@ -178,36 +179,48 @@ statements:
       JOIN LATERAL (
         SELECT d.id, d.expires_at FROM inventory.reservations d
         WHERE d.tenant_id = s.tenant_id AND d.stock_item_id = s.id AND d.status = 'active'
-          AND d.expires_at <= now()) AS r ON true
+          AND d.expires_at <= statement_timestamp()) AS r ON true
       ORDER BY r.expires_at, r.id
       LIMIT :limit:int64
 
-  # Locks the stock items of the picked reservations, in the order of their ids.
+  # Picks the reservations of a settlement, locks their stock items in the order of their ids and
+  # returns the ids it picked, for Settle: the pick is made once, so that what is settled is on
+  # items this transaction holds. (Picked again after the wait for the locks, a pick of what is
+  # due would find the next due reservations, once another sweep had ended these, on items it never
+  # locked.) The ids are one value, the text of a bigint[] (a forwarded value is a scalar; see
+  # DOGFOOD.md, finding 10), of at most MaxLazyExpiry ids (the largest pick).
   - name: LockPicked
-    kind: many
+    kind: one
     sql: |
-      SELECT s.id:int64 FROM inventory.stock_items s
-      WHERE s.tenant_id = :tenant_id:int64 AND s.id IN (
-        SELECT r.stock_item_id FROM inventory.reservations r
-        WHERE r.tenant_id = :tenant_id AND r.id IN (SELECT p.id FROM (:picked:sqlgen.Query) AS p))
-      ORDER BY s.id
-      FOR UPDATE OF s
+      WITH picked AS MATERIALIZED (
+        SELECT p.id FROM (:picked:sqlgen.Query) AS p
+      ), locked AS (
+        SELECT s.id FROM inventory.stock_items s
+        WHERE s.tenant_id = :tenant_id:int64 AND s.id IN (
+          SELECT r.stock_item_id FROM inventory.reservations r
+          WHERE r.tenant_id = :tenant_id AND r.id IN (SELECT id FROM picked))
+        ORDER BY s.id
+        FOR UPDATE OF s
+      )
+      SELECT CAST(ARRAY(SELECT id FROM picked ORDER BY id) AS text) AS ids:string
+      FROM (SELECT count(*) FROM locked) AS l
 
-  # Ends the active reservations among the picked ones, as :outcome (released, expired or
+  # Ends the active reservations among those LockPicked picked, as :outcome (released, expired or
   # committed), writes the movement of each and changes the balance of its item, in one statement,
   # and returns the ids of those it ended. A release or an expiry gives the promise back; a commit
   # ships the units (they leave the shelf and the promise together), only while the hold holds
-  # (the database's clock) and only if the shelf has them. A
+  # (by the database's clock when the statement runs) and only if the shelf has them. A
   # reservation the guards refuse is not ended: the facade asserts how many it expects.
   - name: Settle
     kind: many
     result_type: Settled
     sql: |
       WITH ended AS (
-        UPDATE inventory.reservations r SET status = :outcome:string, settled_at = now()
+        UPDATE inventory.reservations r SET status = :outcome:string,
+          settled_at = statement_timestamp()
         WHERE r.tenant_id = :tenant_id:int64 AND r.status = 'active'
-          AND r.id IN (SELECT p.id FROM (:picked:sqlgen.Query) AS p)
-          AND (:outcome <> 'committed' OR r.expires_at > now() AND EXISTS (
+          AND r.id = ANY(CAST(:picked:Arg[string] AS bigint[]))
+          AND (:outcome <> 'committed' OR r.expires_at > statement_timestamp() AND EXISTS (
             SELECT 1 FROM inventory.stock_items s WHERE s.tenant_id = r.tenant_id
               AND s.id = r.stock_item_id AND s.on_hand >= r.quantity))
         RETURNING r.id, r.stock_item_id, r.quantity

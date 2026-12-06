@@ -33,7 +33,7 @@ func Race(tb testing.TB, pool *sql.DB, app *platform.DB, tenant platform.TenantI
 			return nil
 		})
 	}()
-	WaitBlockedBy(tb, pool, pid, done)
+	WaitBlockedBy(tb, pool, pid, 1, done)
 	if err := tx.Commit(); err != nil {
 		tb.Fatal(err)
 	}
@@ -62,27 +62,30 @@ func BeginScoped(tb testing.TB, db *sql.DB, tenant platform.TenantID,
 // lockWait bounds WaitBlockedBy.
 const lockWait = 30 * time.Second
 
-// WaitBlockedBy returns when some backend waits for a lock the transaction of pid holds: it fails
-// the test if done delivers first (the other side did not wait: it would have committed beside the
-// holder) or lockWait passes. Waiting is polling the server's own record of who blocks whom, there
-// being nothing to wait on from the client.
-func WaitBlockedBy[T any](tb testing.TB, db *sql.DB, pid int, done <-chan T) {
+// WaitBlockedBy returns when n backends wait for a lock the transaction of pid holds, directly or
+// queued behind another such waiter: it fails the test if done delivers first (a waiter did not
+// wait: it would have committed beside the holder) or lockWait passes. Waiting is polling the
+// server's own record of who blocks whom, there being nothing to wait on from the client.
+func WaitBlockedBy[T any](tb testing.TB, db *sql.DB, pid, n int, done <-chan T) {
 	tb.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), lockWait)
 	defer cancel()
 	for {
 		select {
 		case v := <-done:
-			tb.Fatalf("the second transaction did not wait for the first (it returned %v)", v)
+			tb.Fatalf("a transaction did not wait for the first (it returned %v)", v)
 		default:
 		}
-		var blocked bool
-		if err := db.QueryRowContext(ctx,
-			`SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))`,
-			pid).Scan(&blocked); err != nil {
+		var blocked int
+		if err := db.QueryRowContext(ctx, `WITH RECURSIVE waiting(pid) AS (
+				SELECT a.pid FROM pg_stat_activity a WHERE $1 = ANY(pg_blocking_pids(a.pid))
+				UNION
+				SELECT a.pid FROM pg_stat_activity a JOIN waiting w
+					ON w.pid = ANY(pg_blocking_pids(a.pid)))
+			SELECT count(*) FROM waiting`, pid).Scan(&blocked); err != nil {
 			tb.Fatalf("waiting for a blocked transaction: %v", err)
 		}
-		if blocked {
+		if blocked >= n {
 			return
 		}
 	}
