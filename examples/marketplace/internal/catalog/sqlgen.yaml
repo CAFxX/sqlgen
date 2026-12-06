@@ -12,6 +12,10 @@ extra_imports:
 # The writers of a product's variants, images, attribute values and bundle memberships count what
 # they add to it in catalog.product_sizes, in the same statement: the counter's CHECK constraints
 # are the limits (catalog.AsBoundError), and two writers of one product take turns on its row.
+# What is counted is what the upsert inserted (RETURNING xmax = 0: a row it updated, or one it
+# found inserted by a writer it waited for, has a transaction in xmax), never what a snapshot taken
+# before that wait said was new. Such a statement returns the product of each row it wrote, so
+# that its row count is the upsert's.
 
 statements:
   # ---- Brands ----
@@ -287,7 +291,7 @@ statements:
   # written and read back as the exact number (platform.Decimal): never an amount of money. A
   # number with more digits than the column keeps is refused, not rounded.
   - name: SetProductAttributes
-    kind: exec
+    kind: many
     sql: |
       WITH incoming AS (
         SELECT p.id AS product_id, d.id AS attribute_id, d.value_type, v.text_value, v.int_value,
@@ -302,26 +306,26 @@ statements:
         LEFT JOIN catalog.attribute_options o ON o.tenant_id = :tenant_id
           AND o.attribute_id = d.id AND o.value = v.option_value
         FOR SHARE OF p
+      ), written AS (
+        INSERT INTO catalog.product_attribute_values (tenant_id, product_id, attribute_id,
+          value_type, text_value, int_value, dec_value, bool_value, option_id)
+        SELECT :tenant_id, i.product_id, i.attribute_id, i.value_type, i.text_value, i.int_value,
+               i.dec_value, i.bool_value, i.option_id
+        FROM incoming i
+        ON CONFLICT (tenant_id, product_id, attribute_id) DO UPDATE SET
+          value_type = EXCLUDED.value_type, text_value = EXCLUDED.text_value,
+          int_value = EXCLUDED.int_value,
+          dec_value = EXCLUDED.dec_value, bool_value = EXCLUDED.bool_value,
+          option_id = EXCLUDED.option_id
+        RETURNING product_id, xmax = 0 AS inserted
       ), counted AS (
         INSERT INTO catalog.product_sizes (tenant_id, product_id, attribute_values)
-        SELECT :tenant_id, i.product_id, count(*) FROM incoming i
-        WHERE NOT EXISTS (SELECT 1 FROM catalog.product_attribute_values x
-          WHERE x.tenant_id = :tenant_id AND x.product_id = i.product_id
-            AND x.attribute_id = i.attribute_id)
-        GROUP BY i.product_id ORDER BY i.product_id
+        SELECT :tenant_id, w.product_id, count(*) FILTER (WHERE w.inserted) FROM written w
+        GROUP BY w.product_id ORDER BY w.product_id
         ON CONFLICT (tenant_id, product_id) DO UPDATE
           SET attribute_values = catalog.product_sizes.attribute_values + EXCLUDED.attribute_values
       )
-      INSERT INTO catalog.product_attribute_values (tenant_id, product_id, attribute_id, value_type,
-        text_value, int_value, dec_value, bool_value, option_id)
-      SELECT :tenant_id, i.product_id, i.attribute_id, i.value_type, i.text_value, i.int_value,
-             i.dec_value, i.bool_value, i.option_id
-      FROM incoming i
-      ON CONFLICT (tenant_id, product_id, attribute_id) DO UPDATE SET
-        value_type = EXCLUDED.value_type, text_value = EXCLUDED.text_value,
-        int_value = EXCLUDED.int_value,
-        dec_value = EXCLUDED.dec_value, bool_value = EXCLUDED.bool_value,
-        option_id = EXCLUDED.option_id
+      SELECT w.product_id:int64 FROM written w
 
   - name: ProductAttributes
     kind: many
@@ -455,7 +459,7 @@ statements:
       WHERE tenant_id = :tenant_id:int64 AND id = :id:int64 AND status <> 'retired'
 
   - name: ImportVariants
-    kind: exec
+    kind: many
     sql: |
       WITH incoming AS (
         SELECT p.id AS product_id, v.sku, v.color, v.size, v.gtin, v.weight_g
@@ -464,20 +468,22 @@ statements:
             GTIN:*string::text, WeightG:*int32::integer))
           AS v(product_slug, sku, color, size, gtin, weight_g)
         JOIN catalog.products p ON p.tenant_id = :tenant_id:int64 AND p.slug = v.product_slug
+      ), written AS (
+        INSERT INTO catalog.variants (tenant_id, product_id, sku, color, size, gtin, weight_g)
+        SELECT :tenant_id, i.product_id, i.sku, i.color, i.size, i.gtin, i.weight_g
+        FROM incoming i
+        ON CONFLICT (tenant_id, sku) DO UPDATE SET
+          color = EXCLUDED.color, size = EXCLUDED.size, gtin = EXCLUDED.gtin,
+          weight_g = EXCLUDED.weight_g
+        RETURNING product_id, xmax = 0 AS inserted
       ), counted AS (
         INSERT INTO catalog.product_sizes (tenant_id, product_id, variants)
-        SELECT :tenant_id, i.product_id, count(*) FROM incoming i
-        WHERE NOT EXISTS (SELECT 1 FROM catalog.variants x
-          WHERE x.tenant_id = :tenant_id AND x.sku = i.sku)
-        GROUP BY i.product_id ORDER BY i.product_id
+        SELECT :tenant_id, w.product_id, count(*) FILTER (WHERE w.inserted) FROM written w
+        GROUP BY w.product_id ORDER BY w.product_id
         ON CONFLICT (tenant_id, product_id) DO UPDATE
           SET variants = catalog.product_sizes.variants + EXCLUDED.variants
       )
-      INSERT INTO catalog.variants (tenant_id, product_id, sku, color, size, gtin, weight_g)
-      SELECT :tenant_id, i.product_id, i.sku, i.color, i.size, i.gtin, i.weight_g FROM incoming i
-      ON CONFLICT (tenant_id, sku) DO UPDATE SET
-        color = EXCLUDED.color, size = EXCLUDED.size, gtin = EXCLUDED.gtin,
-        weight_g = EXCLUDED.weight_g
+      SELECT w.product_id:int64 FROM written w
 
   - name: ListVariants
     kind: many
@@ -490,7 +496,7 @@ statements:
       ORDER BY sku
 
   - name: ImportImages
-    kind: exec
+    kind: many
     sql: |
       WITH incoming AS (
         SELECT p.id AS product_id, i.url, i.alt, i.position, i.is_primary
@@ -499,19 +505,20 @@ statements:
             Primary:bool::boolean))
           AS i(product_slug, url, alt, position, is_primary)
         JOIN catalog.products p ON p.tenant_id = :tenant_id:int64 AND p.slug = i.product_slug
+      ), written AS (
+        INSERT INTO catalog.product_images (tenant_id, product_id, url, alt, position, is_primary)
+        SELECT :tenant_id, i.product_id, i.url, i.alt, i.position, i.is_primary FROM incoming i
+        ON CONFLICT (tenant_id, product_id, position) DO UPDATE SET url = EXCLUDED.url,
+          alt = EXCLUDED.alt, is_primary = EXCLUDED.is_primary
+        RETURNING product_id, xmax = 0 AS inserted
       ), counted AS (
         INSERT INTO catalog.product_sizes (tenant_id, product_id, images)
-        SELECT :tenant_id, i.product_id, count(*) FROM incoming i
-        WHERE NOT EXISTS (SELECT 1 FROM catalog.product_images x WHERE x.tenant_id = :tenant_id
-          AND x.product_id = i.product_id AND x.position = i.position)
-        GROUP BY i.product_id ORDER BY i.product_id
+        SELECT :tenant_id, w.product_id, count(*) FILTER (WHERE w.inserted) FROM written w
+        GROUP BY w.product_id ORDER BY w.product_id
         ON CONFLICT (tenant_id, product_id) DO UPDATE
           SET images = catalog.product_sizes.images + EXCLUDED.images
       )
-      INSERT INTO catalog.product_images (tenant_id, product_id, url, alt, position, is_primary)
-      SELECT :tenant_id, i.product_id, i.url, i.alt, i.position, i.is_primary FROM incoming i
-      ON CONFLICT (tenant_id, product_id, position) DO UPDATE SET url = EXCLUDED.url,
-        alt = EXCLUDED.alt, is_primary = EXCLUDED.is_primary
+      SELECT w.product_id:int64 FROM written w
 
   - name: ListImages
     kind: many
@@ -527,7 +534,7 @@ statements:
   # Symmetric relations (compatible_with, substitute_for) are stored once, smaller id first: the
   # statement canonicalises, the table constraint insists.
   - name: ImportRelations
-    kind: exec
+    kind: many
     sql: |
       WITH incoming AS (
         SELECT CASE WHEN r.relation IN ('compatible_with', 'substitute_for')
@@ -540,21 +547,22 @@ statements:
           AS r(from_slug, to_slug, relation, quantity)
         JOIN catalog.products f ON f.tenant_id = :tenant_id:int64 AND f.slug = r.from_slug
         JOIN catalog.products t ON t.tenant_id = :tenant_id AND t.slug = r.to_slug
+      ), written AS (
+        INSERT INTO catalog.product_relations (tenant_id, from_product_id, to_product_id,
+          relation, quantity)
+        SELECT :tenant_id, i.from_product_id, i.to_product_id, i.relation, i.quantity
+        FROM incoming i
+        ON CONFLICT DO NOTHING
+        RETURNING from_product_id, relation
       ), counted AS (
         INSERT INTO catalog.product_sizes (tenant_id, product_id, bundles)
-        SELECT :tenant_id, i.from_product_id, count(DISTINCT i.to_product_id) FROM incoming i
-        WHERE i.relation = 'part_of_bundle' AND NOT EXISTS (
-          SELECT 1 FROM catalog.product_relations x
-          WHERE x.tenant_id = :tenant_id AND x.from_product_id = i.from_product_id
-            AND x.to_product_id = i.to_product_id AND x.relation = 'part_of_bundle')
-        GROUP BY i.from_product_id ORDER BY i.from_product_id
+        SELECT :tenant_id, w.from_product_id, count(*) FROM written w
+        WHERE w.relation = 'part_of_bundle'
+        GROUP BY w.from_product_id ORDER BY w.from_product_id
         ON CONFLICT (tenant_id, product_id) DO UPDATE
           SET bundles = catalog.product_sizes.bundles + EXCLUDED.bundles
       )
-      INSERT INTO catalog.product_relations (tenant_id, from_product_id, to_product_id, relation,
-        quantity)
-      SELECT :tenant_id, i.from_product_id, i.to_product_id, i.relation, i.quantity FROM incoming i
-      ON CONFLICT DO NOTHING
+      SELECT w.from_product_id AS product_id:int64 FROM written w
 
   # ---- Guards of the bundle graph ----
   #

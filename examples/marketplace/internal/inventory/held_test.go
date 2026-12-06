@@ -211,7 +211,8 @@ func TestASweepSettlesOnlyWhatItLocked(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	w.ageBy(t, map[string]time.Duration{"on-b": 2 * time.Hour, "on-a": time.Hour}) // B's is due first
+	// B's hold is due first
+	w.ageBy(t, map[string]time.Duration{"on-b": 2 * time.Hour, "on-a": time.Hour})
 	first, pid, run := w.hold(t)
 	if err := run(func(o inventory.Ops) { o.ExpireDue(1) }, false); err != nil { // locks B
 		t.Fatal(err)

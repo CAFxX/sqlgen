@@ -244,11 +244,11 @@ func (o Ops) ApplicableOptions(category int64) *runtime.SliceFuture[AttributeOpt
 		int64(o.tenant), category))
 }
 
-// SetAttributes writes typed attribute values by natural key. A value whose product or attribute
-// does not exist is skipped (assert the row count when that matters); one of the wrong type or with
-// an unknown enum option is rejected by the database, and one for the wrong category fails the
-// pipeline with RuleValuesApply.
-func (o Ops) SetAttributes(values []AttributeValueInput) *runtime.ExecFuture {
+// SetAttributes writes typed attribute values by natural key and returns the product of each value
+// written. A value whose product or attribute does not exist is skipped (assert the row count when
+// that matters); one of the wrong type or with an unknown enum option is rejected by the database,
+// and one for the wrong category fails the pipeline with RuleValuesApply.
+func (o Ops) SetAttributes(values []AttributeValueInput) *runtime.SliceFuture[int64] {
 	if len(values) == 0 {
 		return o.pl.SetProductAttributes(values, o.tenant)
 	}
@@ -314,7 +314,9 @@ func (o Ops) MergeMetadata(id int64, patch []byte) *runtime.ExecFuture {
 
 func (o Ops) Retire(id int64) *runtime.ExecFuture { return o.pl.RetireProduct(o.tenant, id) }
 
-func (o Ops) ImportVariants(variants []VariantInput) *runtime.ExecFuture {
+// ImportVariants upserts variants by SKU and returns the product of each one written (a SKU whose
+// product does not exist is skipped).
+func (o Ops) ImportVariants(variants []VariantInput) *runtime.SliceFuture[int64] {
 	return o.pl.ImportVariants(variants, o.tenant)
 }
 
@@ -322,7 +324,8 @@ func (o Ops) Variants(product runtime.Arg[int64]) *runtime.SliceFuture[Variant] 
 	return o.pl.ListVariants(o.tenant, product)
 }
 
-func (o Ops) ImportImages(images []ImageInput) *runtime.ExecFuture {
+// ImportImages upserts images by product and position and returns the product of each one written.
+func (o Ops) ImportImages(images []ImageInput) *runtime.SliceFuture[int64] {
 	return o.pl.ImportImages(images, o.tenant)
 }
 
@@ -377,8 +380,9 @@ func (o Ops) Activate(id int64) *Activation {
 // (BundleOverBounds), when the bundles written to and those that contain them are more than
 // MaxBundleContainers (TooManyContainers) or a product is part of more than MaxBundlesPerProduct
 // bundles (TooManyBundles); AsBoundError tells them apart. At most MaxBundleEdgesPerImport such
-// edges go in one call.
-func (o Ops) ImportRelations(relations []RelationInput) (*runtime.ExecFuture, error) {
+// edges go in one call. It returns the subject (from) of each relation it wrote: one that was
+// there already is not written again.
+func (o Ops) ImportRelations(relations []RelationInput) (*runtime.SliceFuture[int64], error) {
 	var bundles []string
 	for _, r := range relations {
 		if r.Relation == PartOfBundle {

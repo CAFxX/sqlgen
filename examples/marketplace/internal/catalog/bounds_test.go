@@ -18,7 +18,7 @@ import (
 )
 
 // queued stands for the queuing of a write that the test's input cannot make invalid.
-func queued(_ *runtime.ExecFuture, err error) {
+func queued(_ *runtime.SliceFuture[int64], err error) {
 	if err != nil {
 		panic(err)
 	}
@@ -246,27 +246,56 @@ func TestProductSizeIsBounded(t *testing.T) {
 	}
 }
 
-// Whatever mix of imports arrives, repeated and overlapping as they are, the counters of a product
-// are the numbers of its rows: the property the limits rest on.
+// Whatever mix of imports arrives, repeated, overlapping and concurrent as they are, the counters
+// of a product are the numbers of its rows: the property the limits rest on.
 func TestCountersAreTheNumberOfRows(t *testing.T) {
 	t.Parallel()
 	w := newSized(t)
 	products := []string{w.product(t), w.product(t), w.product(t)}
 	r := rand.New(rand.NewPCG(11, 13))
 	names := []string{"variants", "images", "attribute values", "bundles"}
-	for step := range 40 {
-		name := names[r.IntN(len(names))]
-		slug := products[r.IntN(len(products))]
-		from, n := r.IntN(12), 1+r.IntN(6)
-		err := w.write(func(c catalog.Ops) { kinds[name].add(w, c, slug, from, n) })
-		if err != nil {
-			t.Fatalf("step %d, %d %s from %d: %v", step, n, name, from, err)
+	type write struct {
+		name, slug string
+		from, n    int
+	}
+	for step := range 20 {
+		writes := make([]write, 3) // at once, often of the same rows
+		for i := range writes {
+			writes[i] = write{names[r.IntN(len(names))], products[r.IntN(len(products))],
+				r.IntN(12), 1 + r.IntN(6)}
+		}
+		for i, err := range testpg.Together(len(writes), func(i int) error {
+			x := writes[i]
+			return w.write(func(c catalog.Ops) { kinds[x.name].add(w, c, x.slug, x.from, x.n) })
+		}) {
+			if err != nil {
+				t.Fatalf("step %d, %+v: %v", step, writes[i], err)
+			}
 		}
 		for _, slug := range products {
 			if counted, rows := w.sizes(t, slug); counted != rows {
-				t.Fatalf("step %d: counters %v, rows %v", step, counted, rows)
+				t.Fatalf("step %d, %+v: counters %v, rows %v", step, writes, counted, rows)
 			}
 		}
+	}
+}
+
+// Two imports of the same new rows (a retry, two workers of one feed) race: the second waits for
+// the first on the unique index and then finds the rows there, and counts none of them.
+func TestConcurrentImportsOfTheSameRowsCountThemOnce(t *testing.T) {
+	t.Parallel()
+	w := newSized(t)
+	for _, name := range []string{"variants", "images", "attribute values", "bundles"} {
+		t.Run(name, func(t *testing.T) {
+			slug := w.product(t)
+			write := func(c catalog.Ops) { kinds[name].add(w, c, slug, 0, 2) }
+			if err := race(t, w.d, w.s.Tenant, write, write); err != nil {
+				t.Fatalf("the second import: %v", err)
+			}
+			if counted, rows := w.sizes(t, slug); counted != rows {
+				t.Fatalf("counters %v, rows %v", counted, rows)
+			}
+		})
 	}
 }
 
