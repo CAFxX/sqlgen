@@ -123,3 +123,27 @@ statements:
   - name: TmSrcIV
     kind: one
     sql: SELECT iv::text AS iv:string FROM sg_tm_src
+
+  # float64 values for a REAL column (sg_fr), which CockroachDB rounds to float32 only where they arrive as a
+  # binary float4 (TestRealEngineRealColumnFromGeneratedCode): this package is dialect postgres, so the
+  # runtime must find out that the server is CockroachDB by itself.
+  - name: FrIns
+    kind: exec
+    sql: INSERT INTO sg_fr (id, v) VALUES :rows:[]FrRow(ID:int64, V:float64)
+  - name: FrCount
+    kind: one
+    sql: |
+      SELECT count(*) AS n:int64 FROM sg_fr WHERE v = :v:float64
+        {?FrAbove: AND v > :lo:float64}
+  - name: FrCountIn
+    kind: one
+    sql: SELECT count(*) AS n:int64 FROM sg_fr WHERE v IN (:vs:[]float64)
+  - name: FrCountFwd
+    kind: one
+    sql: SELECT count(*) AS n:int64 FROM sg_fr WHERE v = :v:Arg[float64]
+  - name: FrCountID
+    kind: one
+    sql: SELECT count(*) AS n:int64 FROM sg_fr WHERE id = :id:int64
+  - name: FrSrc
+    kind: one
+    sql: SELECT d:float64 FROM sg_fr_src WHERE k = :k:int64

@@ -5,51 +5,70 @@ package integration
 // argument for the type the server reports (pgx, binary); the pipeline sends the arguments in text, without
 // declared types, and the server parses them as the type it infers. Where the two disagree a row that is
 // there is not found (or a different one is stored), so each column type is checked with values whose
-// meaning depends on the type: a float64 that is not a float32 against a real column, a float32 against
-// double precision and numeric, an int64 against int2, a time with an offset against timestamp, ... (What the
-// sequential path refuses before sending anything, an int64 beyond an int2, and a []byte for a jsonb column,
-// which the pipeline refuses with an explanation, are not meanings to compare.)
+// meaning depends on the type: a number that is not a float32 against a real column (CockroachDB keeps a
+// REAL as a float64), a float32 against double precision, numeric, text and jsonb, an int64 against int2, a
+// time with an offset against timestamp, ... A value one path refuses the other must refuse too. (An int64
+// beyond an int2 and a []byte for a jsonb column, which the paths refuse with different errors, are not
+// meanings to compare.)
 
 import (
 	"context"
 	"database/sql"
 	"fmt"
+	"math"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 
+	"github.com/CAFxX/sqlgen/integration/typq"
 	"github.com/CAFxX/sqlgen/pgxwire"
+	"github.com/CAFxX/sqlgen/runtime"
 	"github.com/CAFxX/sqlgen/runtime/rt"
 )
 
-// atCase is a column type with the Go values stored in it (one row each) and the Go values it is probed with.
+// atCase is a column type with the Go values stored in it (one row each) and the Go values it is probed with
+// (compared with the column, or with ANY of its probe when anyOf).
 type atCase struct {
 	name, col string
 	rows      []any
 	probes    []any
+	anyOf     bool
 }
+
+// atPrice is a named float type, which pgx binds as the float it is.
+type atPrice float64
 
 var (
 	atNY    = time.FixedZone("EST", -5*3600)
 	atWall  = time.Date(2024, 3, 1, 22, 30, 0, 123456000, time.UTC)
+	atReal  = []any{0.1, float32(0.1), 1.0 / 3, 16777217.0, int64(16777217), int32(16777217), uint64(16777217), atPrice(0.1), 1e300, -1e300, math.MaxFloat32 * 1.0000000001, 1e-45, 1e-50, math.Copysign(0, -1), math.NaN(), math.Inf(1), 3.4028235677973366e38, float32(math.NaN()), float32(math.Inf(-1))}
 	atCases = []atCase{
-		{"real", "real", []any{0.1, float32(0.1), 1.0 / 3, 16777217.0}, []any{0.1, float32(0.1), 1.0 / 3, float32(1.0 / 3), 16777217.0, int64(1), 2.5}},
-		{"double", "double precision", []any{0.1, float32(0.1), 1.0 / 3}, []any{0.1, float32(0.1), 1.0 / 3, float32(1.0 / 3), int64(1)}},
-		{"numeric", "numeric(30,20)", []any{0.1, float32(0.1), "12.345", int64(7)}, []any{0.1, float32(0.1), "12.345", int64(7), 7.0}},
-		{"int2", "int2", []any{int64(-7), int16(300)}, []any{int64(-7), int32(-7), int16(-7), int16(300), 300.0}},
-		{"int4", "int4", []any{int64(-7), int32(70000)}, []any{int64(-7), int32(70000), int16(-7), int64(70000), 70000.0}},
-		{"int8", "int8", []any{int64(-7), int64(1 << 40)}, []any{int64(-7), int32(-7), int64(1 << 40), 1099511627776.0}},
-		{"date", "date", []any{atWall, time.Date(2024, 3, 1, 23, 30, 0, 0, atNY)}, []any{atWall, time.Date(2024, 3, 1, 23, 30, 0, 0, atNY), "2024-03-01"}},
-		{"timestamp", "timestamp", []any{atWall, time.Date(2024, 3, 1, 22, 30, 0, 0, atNY)}, []any{atWall, time.Date(2024, 3, 1, 22, 30, 0, 0, atNY), "2024-03-01 22:30:00.123456"}},
-		{"timestamptz", "timestamptz", []any{atWall, time.Date(2024, 3, 1, 22, 30, 0, 0, atNY)}, []any{atWall, time.Date(2024, 3, 1, 22, 30, 0, 0, atNY), time.Date(2024, 3, 2, 3, 30, 0, 0, time.UTC)}},
-		{"uuid", "uuid", []any{"a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"}, []any{"a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11", "A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11", [16]byte{0xa0, 0xee, 0xbc, 0x99, 0x9c, 0x0b, 0x4e, 0xf8, 0xbb, 0x6d, 0x6b, 0xb9, 0xbd, 0x38, 0x0a, 0x11}}},
-		{"bytea", "bytea", []any{[]byte{0, 1, 0xff}, []byte("a'b\\c")}, []any{[]byte{0, 1, 0xff}, []byte("a'b\\c"), "a'b\\c"}},
-		{"jsonb", "jsonb", []any{`{"b": 2, "a": 1}`, map[string]any{"a": 1}}, []any{`{"a": 1, "b": 2}`, `{"a":1}`, map[string]any{"a": 1}}},
-		{"text", "text", []any{`it's \ ü`, ""}, []any{`it's \ ü`, "", []byte("")}},
-		{"bool", "bool", []any{true}, []any{true, false}},
+		{"real", "real", atReal, append([]any{float32(1.0 / 3), int64(1), 2.5}, atReal...), false},
+		{"realAny", "real", []any{0.1, 1.0 / 3}, []any{[]float64{0.1}, []float64{1.0 / 3, 2}, []float32{0.1}, []int64{16777217}}, true},
+		{"realArray", "real[]", []any{[]float64{0.1, 1.0 / 3}, []float32{0.1}}, []any{[]float64{0.1, 1.0 / 3}, []float32{0.1}}, false},
+		{"double", "double precision", []any{0.1, float32(0.1), 1.0 / 3, float32(math.Inf(1)), float32(math.NaN()), float32(1e-45)}, []any{0.1, float32(0.1), 1.0 / 3, float32(1.0 / 3), int64(1), float32(1e-45)}, false},
+		{"doubleArray", "double precision[]", []any{[]float32{0.1, 1.5}}, []any{[]float32{0.1, 1.5}, []float64{float64(float32(0.1)), 1.5}}, false},
+		{"numeric", "numeric(30,20)", []any{0.1, float32(0.1), "12.345", int64(7)}, []any{0.1, float32(0.1), "12.345", int64(7), 7.0}, false},
+		// (stored, a float beyond 1e20 reads back alike but is written otherwise on CockroachDB: DOCS divergence 6)
+		{"numericAny", "numeric", []any{float32(0.1), float32(1e-45), 0.1, 1.0 / 3, 5e-324}, []any{float32(0.1), float32(3.4e38), float32(1e-45), 0.1, 1e300, 1.0 / 3, 5e-324}, false},
+		// (a float that is not an integer: pgx truncates it, the server refuses its text; DOCS divergence 6)
+		{"int8Float", "int8", []any{float32(2), float32(16777216)}, []any{float32(2), float32(16777216)}, false},
+		{"jsonbNumber", "jsonb", []any{0.1, float32(0.1)}, []any{0.1, float32(0.1)}, false},
+		{"int2", "int2", []any{int64(-7), int16(300)}, []any{int64(-7), int32(-7), int16(-7), int16(300), 300.0}, false},
+		{"int4", "int4", []any{int64(-7), int32(70000)}, []any{int64(-7), int32(70000), int16(-7), int64(70000), 70000.0}, false},
+		{"int8", "int8", []any{int64(-7), int64(1 << 40)}, []any{int64(-7), int32(-7), int64(1 << 40), 1099511627776.0}, false},
+		{"date", "date", []any{atWall, time.Date(2024, 3, 1, 23, 30, 0, 0, atNY)}, []any{atWall, time.Date(2024, 3, 1, 23, 30, 0, 0, atNY), "2024-03-01"}, false},
+		{"timestamp", "timestamp", []any{atWall, time.Date(2024, 3, 1, 22, 30, 0, 0, atNY)}, []any{atWall, time.Date(2024, 3, 1, 22, 30, 0, 0, atNY), "2024-03-01 22:30:00.123456"}, false},
+		{"timestamptz", "timestamptz", []any{atWall, time.Date(2024, 3, 1, 22, 30, 0, 0, atNY)}, []any{atWall, time.Date(2024, 3, 1, 22, 30, 0, 0, atNY), time.Date(2024, 3, 2, 3, 30, 0, 0, time.UTC)}, false},
+		{"uuid", "uuid", []any{"a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"}, []any{"a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11", "A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11", [16]byte{0xa0, 0xee, 0xbc, 0x99, 0x9c, 0x0b, 0x4e, 0xf8, 0xbb, 0x6d, 0x6b, 0xb9, 0xbd, 0x38, 0x0a, 0x11}}, false},
+		{"bytea", "bytea", []any{[]byte{0, 1, 0xff}, []byte("a'b\\c")}, []any{[]byte{0, 1, 0xff}, []byte("a'b\\c"), "a'b\\c"}, false},
+		{"jsonb", "jsonb", []any{`{"b": 2, "a": 1}`, map[string]any{"a": 1}}, []any{`{"a": 1, "b": 2}`, `{"a":1}`, map[string]any{"a": 1}}, false},
+		{"text", "text", []any{`it's \ ü`, ""}, []any{`it's \ ü`, "", []byte("")}, false},
+		{"bool", "bool", []any{true}, []any{true, false}, false},
 	}
 )
 
@@ -90,25 +109,25 @@ func TestRealEnginePGWireArgumentsMeanTheSameAsSequential(t *testing.T) {
 
 		for ci, c := range atCases {
 			col := "v_" + c.name
-			count := atDescriptor(eng, c.name+"Count", "SELECT count(*) FROM "+table+" WHERE "+col+" = ", "")
+			head, tail := "SELECT count(*) FROM "+table+" WHERE "+col+" = ", ""
+			if c.anyOf {
+				head, tail = head+"ANY(", ")"
+			}
+			count := atDescriptor(eng, c.name+"Count", head, tail)
 			insert := rt.RegisterDescriptor(eng, &rt.QueryDescriptor{
 				Name: "AtInsert" + c.name, StmtVerb: rt.VerbInsert, Segments: []string{"INSERT INTO " + twin + " (id, " + col + ") VALUES (", ", ", ")"},
 				Slots: []rt.Slot{{Kind: rt.SlotScalar}, {Kind: rt.SlotScalar}},
 			})
-			for i, v := range c.rows {
-				if _, err := plain.ExecContext(ctx, "INSERT INTO "+table+" (id, "+col+") VALUES ($1, $2)", ci*100+i, v); err != nil {
-					t.Fatalf("%s: storing %#v: %v", c.name, v, err)
-				}
-			}
 
-			// what is stored: the same rows, whichever way they were written
+			// what is stored: the same rows (or the same refusal), whichever way they were written
 			for i, v := range c.rows {
+				_, errS := plain.ExecContext(ctx, "INSERT INTO "+table+" (id, "+col+") VALUES ($1, $2)", ci*100+i, v)
 				p := rt.NewPipeline(ctx, wire, rt.NewStmtCache(rt.WithWire(rt.WireRequired)), nil, false, eng)
 				args := rt.AcquireArgsCap(2)
 				*args = append(*args, ci*100+i, v)
 				p.QueueExec(insert.StmtID, insert, rt.RenderInput{}, rt.MakeVariantKey(insert.StmtID, 0, 0, 0), nil, args, nil)
-				if err := p.Flush(); err != nil {
-					t.Fatalf("%s: storing %#v in a pipeline: %v", c.name, v, err)
+				if errP := p.Flush(); (errS == nil) != (errP == nil) {
+					t.Errorf("%s: storing %T %v: the sequential path %v, a pipeline %v", c.name, v, v, errS, errP)
 				}
 			}
 			if got, want := atDump(t, plain, twin, col), atDump(t, plain, table, col); got != want {
@@ -117,7 +136,7 @@ func TestRealEnginePGWireArgumentsMeanTheSameAsSequential(t *testing.T) {
 
 			// what is found
 			for _, v := range c.probes {
-				q := "SELECT count(*) FROM " + table + " WHERE " + col + " = $1"
+				q := head + "$1" + tail
 				var sp, sw int64
 				errP := plain.QueryRowContext(ctx, q, v).Scan(&sp)
 				errW := wire.QueryRowContext(ctx, q, v).Scan(&sw)
@@ -170,4 +189,199 @@ func atDump(t *testing.T, db *sql.DB, table, col string) string {
 		t.Fatal(err)
 	}
 	return b.String()
+}
+
+// TestRealEngineRealColumnFromGeneratedCode stores and finds float64 values in a REAL column through generated
+// code of dialect postgres, on the sequential path and in pipelines of every shape (a multi-row INSERT of
+// several row counts, gated or not, an IN list, an optional block, an If arm, a Try block, a forwarded value,
+// concurrent pipelines). CockroachDB keeps a REAL as a float64 and rounds a value only where it arrives as a
+// binary float4, as on the sequential path: the runtime must find out the server by itself and bind each
+// value as the sequential path does, describing each statement shape once, and only where a value needs it.
+func TestRealEngineRealColumnFromGeneratedCode(t *testing.T) {
+	t.Parallel()
+	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
+		if !e.isPG() {
+			t.Skip("PostgreSQL-protocol engines only")
+		}
+		ctx := ctxT(t)
+		drop := []string{"DROP TABLE IF EXISTS sg_fr", "DROP TABLE IF EXISTS sg_fr_src"}
+		for _, s := range append(drop, "CREATE TABLE sg_fr (id int8 PRIMARY KEY, v real)", "CREATE TABLE sg_fr_src (k int8 PRIMARY KEY, d float8)", "INSERT INTO sg_fr_src VALUES (1, 0.1)") {
+			mustExec(t, db, s)
+		}
+		t.Cleanup(func() {
+			for _, s := range drop {
+				_, _ = db.Exec(s)
+			}
+		})
+		cfg, err := pgx.ParseConfig(e.dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wdb := sql.OpenDB(pgxwire.Connector(cfg))
+		t.Cleanup(func() { _ = wdb.Close() })
+		crdb := e.family == famCockroach
+		onCockroach := map[bool]uint64{true: 1, false: 0}[crdb]
+		seq := typq.New(wdb, runtime.WithWire(runtime.WireOff))
+		q := typq.New(wdb, runtime.WithWire(runtime.WireRequired))
+		if _, err := seq.FrIns(ctx, []typq.FrRow{{ID: 1, V: 0.1}}); err != nil {
+			t.Fatal(err)
+		}
+		same := func(what string, want int64, wantErr error, got *runtime.RowFuture[int64], flushErr error) {
+			t.Helper()
+			n, err := got.Get()
+			if flushErr != nil {
+				n, err = 0, flushErr
+			}
+			if want != n || (wantErr == nil) != (err == nil) {
+				t.Errorf("%s: sequential %d (%v), pipeline %d (%v)", what, want, wantErr, n, err)
+			}
+		}
+		describes := func(q *typq.Queries) uint64 { return q.CacheStats().WireDescribes }
+
+		// a forwarded value cannot be rounded on CockroachDB: that pipeline runs sequentially
+		{
+			auto := typq.New(wdb)
+			want, wantErr := seq.FrCountFwd(ctx, 0.1)
+			pl := auto.Pipeline(ctx)
+			g := pl.FrCountFwd(pl.FrSrc(1).Arg())
+			same("forwarded", want, wantErr, g, pl.Flush())
+			pl = auto.Pipeline(ctx)
+			g = pl.FrCountFwd(runtime.Val(0.1))
+			same("Val", want, wantErr, g, pl.Flush())
+			st := auto.CacheStats()
+			if fell := st.FallbackReasons[runtime.FallbackServer]; fell != onCockroach || st.WirePipelines != 2-fell {
+				t.Errorf("forwarded: %d sequential (server), %d in one round trip", fell, st.WirePipelines)
+			}
+		}
+		// an IN list, an optional block, an If arm and a Try block
+		{
+			want, wantErr := seq.FrCountIn(ctx, []float64{0.1, 0.2})
+			pl := q.Pipeline(ctx)
+			g := pl.FrCountIn([]float64{0.1, 0.2})
+			same("IN list", want, wantErr, g, pl.Flush())
+
+			want, wantErr = seq.FrCount(ctx, 0.1, typq.FrAbove(0.05))
+			pl = q.Pipeline(ctx)
+			g = pl.FrCount(0.1, typq.FrAbove(0.05))
+			same("optional block", want, wantErr, g, pl.Flush())
+
+			want, wantErr = seq.FrCount(ctx, 0.1)
+			pl = q.Pipeline(ctx)
+			c := pl.FrCountID(1)
+			var gated, tried *runtime.RowFuture[int64]
+			pl.If(c.Found(), func(pl *typq.Pipeline) { gated = pl.FrCount(0.1) })
+			pl.Try(func(pl *typq.Pipeline) { tried = pl.FrCount(0.1) })
+			flushErr := pl.Flush()
+			same("If arm", want, wantErr, gated, flushErr)
+			same("Try block", want, wantErr, tried, flushErr)
+		}
+		// concurrent pipelines, cold, of shared and distinct shapes
+		{
+			want, _ := seq.FrCount(ctx, 0.1)
+			qc := typq.New(wdb, runtime.WithWire(runtime.WireRequired))
+			var wg sync.WaitGroup
+			errs := make(chan error, 16)
+			for g := range 16 {
+				wg.Go(func() {
+					for n := range 4 {
+						pl := qc.Pipeline(ctx)
+						f := pl.FrCount(0.1)
+						vs := make([]float64, 1+(g+n)%5)
+						for i := range vs {
+							vs[i] = 0.1
+						}
+						in := pl.FrCountIn(vs)
+						if err := pl.Flush(); err != nil {
+							errs <- err
+							return
+						}
+						got, err := f.Get()
+						gotIn, errIn := in.Get()
+						if err != nil || errIn != nil || got != want || gotIn != want {
+							errs <- fmt.Errorf("counts %d, %d (%v, %v), want %d", got, gotIn, err, errIn, want)
+							return
+						}
+					}
+				})
+			}
+			wg.Wait()
+			close(errs)
+			for err := range errs {
+				t.Error("concurrent:", err)
+			}
+		}
+		// a multi-row INSERT: one describe for every row count (CockroachDB only), none warm
+		{
+			insert := func(base int64, n int) {
+				t.Helper()
+				rows := make([]typq.FrRow, n)
+				for i := range rows {
+					rows[i] = typq.FrRow{ID: base + int64(i), V: 0.1}
+				}
+				pl := q.Pipeline(ctx)
+				pl.FrIns(rows)
+				if err := pl.Flush(); err != nil {
+					t.Fatalf("%d rows: %v", n, err)
+				}
+			}
+			before := describes(q)
+			for n := 1; n <= 6; n++ {
+				insert(int64(1000+10*n), n)
+			}
+			cold := describes(q) - before
+			for n := 1; n <= 6; n++ {
+				insert(int64(2000+10*n), n)
+			}
+			if warm := describes(q) - before - cold; cold != onCockroach || warm != 0 {
+				t.Errorf("multi-row INSERT of 1..6 rows: %d describes cold, %d warm", cold, warm)
+			}
+			var differ int64
+			if err := db.QueryRowContext(ctx, "SELECT count(*) FROM sg_fr WHERE id >= 1000 AND v <> (SELECT v FROM sg_fr WHERE id = 1)").Scan(&differ); err != nil || differ != 0 {
+				t.Errorf("multi-row INSERT: %d rows differ from the sequential one (%v)", differ, err)
+			}
+		}
+		// a gated multi-row INSERT, cold: one describe in all
+		{
+			rows := func(base int64) []typq.FrRow { return []typq.FrRow{{ID: base, V: 0.1}, {ID: base + 1, V: 1.0 / 3}} }
+			if _, err := seq.FrIns(ctx, rows(3000)); err != nil {
+				t.Fatal(err)
+			}
+			fresh := typq.New(wdb, runtime.WithWire(runtime.WireRequired))
+			pl := fresh.Pipeline(ctx)
+			c := pl.FrCountID(1)
+			pl.If(c.Found(), func(pl *typq.Pipeline) { pl.FrIns(rows(4000)) })
+			if err := pl.Flush(); err != nil {
+				t.Fatal(err)
+			}
+			if n := describes(fresh); n != 1 {
+				t.Errorf("gated multi-row INSERT: %d describes, want 1", n)
+			}
+			var alike int64
+			if err := db.QueryRowContext(ctx, "SELECT count(*) FROM sg_fr s JOIN sg_fr p ON p.id = s.id + 1000 WHERE s.id IN (3000, 3001) AND s.v = p.v").Scan(&alike); err != nil || alike != 2 {
+				t.Errorf("gated multi-row INSERT: %d of 2 rows as the sequential path stores them (%v)", alike, err)
+			}
+		}
+		// only what needs a description asks for one
+		{
+			before := describes(q)
+			for range 3 {
+				pl := q.Pipeline(ctx)
+				pl.FrCountID(1)
+				pl.FrCount(0.1)
+				if err := pl.Flush(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			fresh := typq.New(wdb, runtime.WithWire(runtime.WireRequired))
+			pl := fresh.Pipeline(ctx)
+			pl.FrCountID(1)
+			pl.FrCount(0.5)
+			if err := pl.Flush(); err != nil {
+				t.Fatal(err)
+			}
+			if warm, cold := describes(q)-before, describes(fresh); warm != 0 || cold != 0 {
+				t.Errorf("%d describes warm, %d for values a text sends exactly", warm, cold)
+			}
+		}
+	})
 }

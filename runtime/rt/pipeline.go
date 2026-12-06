@@ -829,7 +829,6 @@ type preamblePipeliner interface {
 type pipelineCtxKey struct{}
 
 type pipelineCtxPayload struct {
-	engine  Engine
 	dialect Dialect
 	cache   *StmtCache
 	ops     []PipelineOp
@@ -943,6 +942,11 @@ func (w *pipelineConnWrapper) DescribeParams(ctx context.Context, sqls []string)
 	return nil, driver.ErrSkip
 }
 
+// RoundsFloat4OnlyInBinary forwards wire.Float4Rounder to the wrapped connection (false without it).
+func (w *pipelineConnWrapper) RoundsFloat4OnlyInBinary() bool {
+	return float4OnlyBinary(paramDescriberOf(w))
+}
+
 // RunsTryBlocks forwards wire.TryPipeliner to the wrapped connection.
 func (w *pipelineConnWrapper) RunsTryBlocks() bool { return runsTryBlocks(w.Conn) }
 
@@ -973,7 +977,7 @@ func (w *pipelineConnWrapper) ExecContext(ctx context.Context, query string, arg
 				payload.handled = true
 				var err error
 				if prerenders(wp) {
-					err = renderWireBatch(ctx, paramDescriberOf(w.Conn), payload.engine, payload.dialect, payload.cache, payload.tries, payload.ops)
+					err = renderPipelineBatch(ctx, paramDescriberOf(w.Conn), payload.dialect, payload.cache, payload.tries, payload.ops)
 					payload.unsent = err != nil
 				}
 				switch {
@@ -2301,7 +2305,6 @@ func (p *Pipeline) flushInTx() error {
 		if _, isWrapped := p.db.Driver().(*wrappedDriver); isWrapped && !p.noWire {
 			ops, restore := p.wireOps()
 			payload := &pipelineCtxPayload{
-				engine:  p.engine,
 				dialect: p.dialect,
 				cache:   p.cache,
 				ops:     ops,
@@ -2475,7 +2478,7 @@ func (p *Pipeline) flushWireConn(txOpts *sql.TxOptions, allowPlain bool) (handle
 		for retried := false; ; retried = true {
 			wireErr = nil
 			if prerenders(pipeliner) {
-				wireErr = renderWireBatch(p.ctx, paramDescriberOf(driverConn), p.engine, p.dialect, p.cache, p.tries, ops)
+				wireErr = renderPipelineBatch(p.ctx, paramDescriberOf(driverConn), p.dialect, p.cache, p.tries, ops)
 			}
 			if wireErr == nil {
 				wireErr = exec(ops)

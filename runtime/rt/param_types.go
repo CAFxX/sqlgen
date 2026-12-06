@@ -202,35 +202,75 @@ func (op *PipelineOp) gatedNeedsSequential() string {
 
 // needsParamTypes reports whether rendering op for the PostgreSQL flavor needs the types the server gives
 // the parameters of its plain statement: a forwarded value reaches the statement as text and is cast to its
-// parameter's type, and the rows of a gated INSERT ... VALUES (a CTE's VALUES, which the server types by
-// themselves) cast their placeholders. Everything else is typed by the server from the statement itself, as
-// in the plain statement: a gated one-row INSERT ... SELECT list is typed by its target columns.
-func (op *PipelineOp) needsParamTypes() bool {
+// parameter's type, the rows of a gated INSERT ... VALUES (a CTE's VALUES, which the server types by
+// themselves) cast their placeholders, and an argument whose meaning depends on its parameter's type is
+// bound as the sequential path binds it for that type (hasTypedArg). Everything else is typed by the server
+// from the statement itself, as in the plain statement: a gated one-row INSERT ... SELECT list is typed by
+// its target columns.
+func (op *PipelineOp) needsParamTypes(float4OnlyBinary bool) bool {
 	if op.nRefs > 0 {
 		return true
 	}
-	if len(op.Input.BranchGates) == 0 || op.Desc == nil {
-		return false
-	}
-	for i := range op.Desc.Slots {
-		if op.Desc.Slots[i].Kind == SlotInsertTupleValuesOpen {
-			return true
+	if len(op.Input.BranchGates) > 0 && op.Desc != nil {
+		for i := range op.Desc.Slots {
+			if op.Desc.Slots[i].Kind == SlotInsertTupleValuesOpen {
+				return true
+			}
 		}
 	}
-	return false
+	return op.hasTypedArg(float4OnlyBinary)
 }
 
 // plainSQL is the canonical plain statement of op: the statement the sequential path sends (no branch
 // gates, no condition columns, a placeholder for every argument, forwarded values included), with at most one
-// row in each tuple slot, so that one description serves every row count (the rows of a slot have the same
-// types; see streamCursor.typeShift).
+// row in each tuple slot and at most one element in each list slot, so that one description serves every
+// row count and list length (the rows of a slot have the same types, as have the elements of a list; see
+// streamCursor.typeShift).
 func (op *PipelineOp) plainSQL() string {
 	in := oneRowEach(op.Input)
 	in.BranchGates, in.ColPreds = nil, nil
 	return BuildComposedSQL(op.Desc, &in, DialectDollar)
 }
 
-// oneRowEach returns in with every tuple slot, its composed queries' included, cut to at most one row.
+// argParamTypes returns the server's type of each argument of op (forwarded values included, in order),
+// given types, those of the parameters of its plain statement: the same list unless a tuple slot has
+// several rows or a list slot several elements, whose arguments have the type of the plain statement's
+// single row or element. The arguments are found by rendering the statement again (nothing of it is sent;
+// the branch gates and condition columns number no argument of op's own), only in that case.
+func (op *PipelineOp) argParamTypes(types []string) []string {
+	if !repeats(&op.Input) {
+		return types
+	}
+	at := make([]string, len(op.Args))
+	cur := streamCursor{dialect: DialectDollar, paramIdx: 1, types: types, argTypes: at}
+	var b strings.Builder
+	streamCoreStatement(&b, &cur, op.Desc, &op.Input)
+	return at
+}
+
+// repeats reports whether in has a tuple slot with several rows or a list slot with several elements, its
+// composed queries' included.
+func repeats(in *RenderInput) bool {
+	for _, n := range in.TupleLens {
+		if n > 1 {
+			return true
+		}
+	}
+	for _, n := range in.SliceLens {
+		if n > 1 {
+			return true
+		}
+	}
+	for i := range in.Subs {
+		if repeats(&in.Subs[i].in) {
+			return true
+		}
+	}
+	return false
+}
+
+// oneRowEach returns in with every tuple slot cut to at most one row and every list slot to at most one
+// element, its composed queries' included.
 func oneRowEach(in RenderInput) RenderInput {
 	if len(in.TupleLens) > 0 {
 		lens := make([]int, len(in.TupleLens))
@@ -238,6 +278,13 @@ func oneRowEach(in RenderInput) RenderInput {
 			lens[i] = min(n, 1)
 		}
 		in.TupleLens = lens
+	}
+	if len(in.SliceLens) > 0 {
+		lens := make([]int, len(in.SliceLens))
+		for i, n := range in.SliceLens {
+			lens[i] = min(n, 1)
+		}
+		in.SliceLens = lens
 	}
 	if len(in.Subs) > 0 {
 		subs := make([]Query, len(in.Subs))
@@ -255,7 +302,7 @@ func oneRowEach(in RenderInput) RenderInput {
 // The types come from cache, or from one DescribeParams call for every shape not seen before (one extra
 // round trip, counted in CacheStats.WireDescribes). An error wraps ErrWireNotApplicable: nothing of the
 // batch was sent, and the pipeline runs on the sequential path.
-func describeParamTypes(ctx context.Context, d paramDescriber, cache *StmtCache, ops []PipelineOp) ([][]string, error) {
+func describeParamTypes(ctx context.Context, d paramDescriber, cache *StmtCache, ops []PipelineOp, float4OnlyBinary bool) ([][]string, error) {
 	var (
 		types  [][]string
 		plains []string
@@ -265,7 +312,7 @@ func describeParamTypes(ctx context.Context, d paramDescriber, cache *StmtCache,
 	for i := range ops {
 		op := &ops[i]
 		op.described = nil
-		if op.NoOp || !op.needsParamTypes() {
+		if op.NoOp || !op.needsParamTypes(float4OnlyBinary) {
 			continue
 		}
 		if types == nil {

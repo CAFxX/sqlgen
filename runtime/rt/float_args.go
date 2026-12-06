@@ -1,161 +1,294 @@
 package rt
 
 import (
-	"context"
-	"database/sql"
-	"fmt"
+	"database/sql/driver"
 	"math"
+	"reflect"
+	"slices"
+	"strings"
+	"time"
 )
 
-// CockroachDB keeps a REAL (float4) as a float64 and rounds a value to float32 precision only where it arrives
-// in the binary format as a float4: a value that arrives as text, or as a float8, is stored, and compared,
-// exactly as written (PostgreSQL rounds on every path). The sequential path describes the statement and pgx
-// encodes a float64 for a placeholder the server types float4 as a float4 (rounded); the single-round-trip
-// path sends the argument as text, so on CockroachDB a REAL column compared with, or set to, the float64 0.1
-// holds / matches 0.1 on one path and 0.10000000149011612 on the other: the row is not found from the other
-// path, and the two paths store different values.
+// Numbers whose meaning depends on the type of their placeholder. The sequential path describes a statement
+// and pgx encodes each argument, in binary, for the type the server gives its placeholder; the PostgreSQL
+// flavor's single-round-trip path sends the arguments as text without declared types, and the server reads
+// the text as that type. Some numbers mean something else that way:
 //
-// roundFloat4Args gives a float64 argument the value the sequential path sends: rounded to float32 where the
-// server types its placeholder float4. The types come from describing the statement as rendered (one extra
-// round trip the first time a statement is seen with a float64 argument, cached by its text like the
-// descriptions of forwarded values), so only batches with such arguments pay for it.
+//   - A float32: its text is its shortest decimal (0.1), which a double precision or numeric placeholder
+//     reads as another number than the float32's exact value (0.10000000149011612) that the sequential path
+//     binds; a json, jsonb or text placeholder stores the shortest decimal on both paths.
+//   - A float bound to a real (float4) placeholder that float32 cannot hold: pgx binds an infinity (1e300)
+//     or zero (1e-50), where PostgreSQL refuses the text as out of range.
+//   - On CockroachDB, any number bound to a real placeholder: CockroachDB keeps a REAL as a float64 and
+//     rounds a value to float32 precision only where it arrives as a binary float4, as the sequential path
+//     sends it; text, and any cast, keep the value as written.
 //
-// A float32 argument needs no types: pgxwire sends it widened (exactly), which every placeholder reads as
-// the sequential path does.
+// An operation with such an argument (hasTypedArg) gets the types of its plain statement's parameters
+// (describeParamTypes: one description per statement shape, cached), and the argument is bound as the
+// sequential path binds it for its type (bindAsSequential). A forwarded value bound to a real placeholder on
+// CockroachDB reaches the statement as text, which no cast rounds: that pipeline runs on the sequential path.
 
-// roundedToFloat32 returns arg with the float64 it holds rounded to float32 precision, and whether that is a
-// different argument. Only values the sequential path would encode as a float64 qualify; a NaN, an infinity
-// and a value float32 cannot hold are left alone.
-func roundedToFloat32(arg any) (any, bool) {
-	round := func(f float64) (float64, bool) {
-		r := float64(float32(f))
-		return r, r != f && !math.IsInf(r, 0) && !math.IsNaN(f)
-	}
-	switch a := arg.(type) {
-	case float64:
-		r, ok := round(a)
-		return r, ok
-	case *float64:
-		if a == nil {
-			return nil, false
-		}
-		r, ok := round(*a)
-		return &r, ok
-	case sql.NullFloat64:
-		r, ok := round(a.Float64)
-		return sql.NullFloat64{Float64: r, Valid: a.Valid}, ok && a.Valid
-	case sql.Null[float64]:
-		r, ok := round(a.V)
-		return sql.Null[float64]{V: r, Valid: a.Valid}, ok && a.Valid
-	}
-	return nil, false
+// float4OnlyBinary reports whether d's server rounds a float4 parameter to float32 precision only when it
+// arrives in the binary format (wire.Float4Rounder: CockroachDB).
+func float4OnlyBinary(d paramDescriber) bool {
+	r, ok := d.(interface{ RoundsFloat4OnlyInBinary() bool })
+	return ok && r.RoundsFloat4OnlyInBinary()
 }
 
-// hasFloat64Arg reports whether any argument of op is one roundedToFloat32 handles.
-func (op *PipelineOp) hasFloat64Arg() bool {
+// maxExactFloat32Int is the largest magnitude below which every integer is a float32.
+const maxExactFloat32Int = 1 << 24
+
+// numberOf returns the number arg holds (a value of an int, uint or float kind), following pointers and the
+// database/sql Null types as pgx does; ok is false for anything else, NULL included, and for a value whose
+// own driver.Valuer pgx would encode instead.
+func numberOf(arg any) (v reflect.Value, ok bool) {
+	v = reflect.ValueOf(arg)
+	for range maxValuerDepth {
+		if !v.IsValid() || opaqueValuer(v.Type()) {
+			return reflect.Value{}, false
+		}
+		switch v.Kind() {
+		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+			reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
+			reflect.Float32, reflect.Float64:
+			return v, true
+		case reflect.Pointer:
+			if v.IsNil() {
+				return reflect.Value{}, false
+			}
+			v = v.Elem()
+		case reflect.Struct:
+			if !isSQLNull(v.Type()) || !v.Field(1).Bool() {
+				return reflect.Value{}, false
+			}
+			v = v.Field(0) // what its Value returns
+		default:
+			return reflect.Value{}, false
+		}
+	}
+	return reflect.Value{}, false
+}
+
+// isSQLNull reports whether t is one of the database/sql Null types (NullFloat64, NullInt64, Null[T], ...):
+// a value and its Valid flag.
+func isSQLNull(t reflect.Type) bool {
+	return t.Kind() == reflect.Struct && t.PkgPath() == "database/sql" && t.NumField() == 2 && t.Field(1).Name == "Valid"
+}
+
+// opaqueValuer reports whether t is a driver.Valuer other than a database/sql Null type (or a pointer to
+// one): pgx encodes what its Value returns, which only calling it tells.
+func opaqueValuer(t reflect.Type) bool {
+	if !t.Implements(reflect.TypeFor[driver.Valuer]()) {
+		return false
+	}
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	return !isSQLNull(t)
+}
+
+// asFloat32 returns the float32 pgx binds for the number v in a float4 parameter (an integer converts
+// directly, as pgx does, not through a float64); ok is false for an unsigned integer pgx refuses (beyond
+// int64).
+func asFloat32(v reflect.Value) (f float32, ok bool) {
+	switch {
+	case v.CanInt():
+		return float32(v.Int()), true
+	case v.CanUint():
+		if v.Uint() > math.MaxInt64 {
+			return 0, false
+		}
+		return float32(int64(v.Uint())), true
+	}
+	return float32(v.Float()), true
+}
+
+// meansMoreThanItsText reports whether the number v, sent as text, could mean another value than the
+// sequential path binds (see above): a float32 always (for a double precision or numeric parameter), for a
+// real parameter a float that float32 cannot hold, and, where float4Binary, any number that float32 cannot
+// hold exactly.
+func meansMoreThanItsText(v reflect.Value, float4Binary bool) bool {
+	switch {
+	case v.Kind() == reflect.Float32:
+		return true
+	case v.CanInt():
+		return float4Binary && beyondFloat32Int(v.Int())
+	case v.CanUint():
+		return float4Binary && v.Uint() > maxExactFloat32Int
+	}
+	return floatMeansMoreThanItsText(v.Float(), float4Binary)
+}
+
+func beyondFloat32Int(n int64) bool { return n > maxExactFloat32Int || n < -maxExactFloat32Int }
+
+// floatMeansMoreThanItsText is meansMoreThanItsText for a float64: where float4Binary, one that is not a
+// float32; elsewhere one that float32 cannot hold at all (a real's text is rounded as pgx rounds the float,
+// but refused beyond float32's range, where pgx binds an infinity or zero).
+func floatMeansMoreThanItsText(f float64, float4Binary bool) bool {
+	r := float64(float32(f))
+	if float4Binary {
+		return r != f && !math.IsNaN(f)
+	}
+	return f != 0 && !math.IsInf(f, 0) && (r == 0 || math.IsInf(r, 0))
+}
+
+// numbersOf returns the slice or array arg holds (behind pointers) when its elements are numbers (not
+// bytes); ok is false otherwise.
+func numbersOf(arg any) (v reflect.Value, ok bool) {
+	v = reflect.ValueOf(arg)
+	for range maxValuerDepth {
+		if !v.IsValid() || opaqueValuer(v.Type()) {
+			return reflect.Value{}, false
+		}
+		switch v.Kind() {
+		case reflect.Pointer:
+			if v.IsNil() {
+				return reflect.Value{}, false
+			}
+			v = v.Elem()
+			continue
+		case reflect.Slice, reflect.Array: // a nil slice has no elements to change: it stays NULL
+		default:
+			return reflect.Value{}, false
+		}
+		switch v.Type().Elem().Kind() {
+		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+			reflect.Uint, reflect.Uint16, reflect.Uint32, reflect.Uint64,
+			reflect.Float32, reflect.Float64:
+			return v, true
+		}
+		return reflect.Value{}, false
+	}
+	return reflect.Value{}, false
+}
+
+// hasTypedArg reports whether an argument of op means something else as text than what the sequential path
+// binds, for some type of its placeholder (see above): a number or a list of numbers that
+// meansMoreThanItsText.
+func (op *PipelineOp) hasTypedArg(float4Binary bool) bool {
 	for _, a := range op.Args {
-		switch a.(type) {
-		case float64, *float64, sql.NullFloat64, sql.Null[float64]:
-			return true
+		switch x := a.(type) { // the common types, without reflection
+		case nil, string, bool, []byte, time.Time, *argRef:
+			continue
+		case int64:
+			if float4Binary && beyondFloat32Int(x) {
+				return true
+			}
+			continue
+		case float64:
+			if floatMeansMoreThanItsText(x, float4Binary) {
+				return true
+			}
+			continue
+		case []float64:
+			if slices.ContainsFunc(x, func(f float64) bool { return floatMeansMoreThanItsText(f, float4Binary) }) {
+				return true
+			}
+			continue
+		}
+		if v, ok := numberOf(a); ok {
+			if meansMoreThanItsText(v, float4Binary) {
+				return true
+			}
+			continue
+		}
+		if v, ok := numbersOf(a); ok {
+			if v.Type().Elem().Kind() == reflect.Float32 {
+				if v.Len() > 0 {
+					return true
+				}
+				continue
+			}
+			for i := range v.Len() {
+				if meansMoreThanItsText(v.Index(i), float4Binary) {
+					return true
+				}
+			}
 		}
 	}
 	return false
 }
 
-// roundFloat4Args rewrites, in the operations of ops (rendered: SQL and Args are what is sent), the float64
-// arguments of placeholders the server types float4 (see above). An error wraps ErrWireNotApplicable: the
-// types could not be had, nothing was sent, and the pipeline runs on the sequential path.
-func roundFloat4Args(ctx context.Context, d paramDescriber, cache *StmtCache, ops []PipelineOp) error {
-	var (
-		shapes []*paramShape // per op, nil: no float64 argument
-		miss   []string
-		seen   map[string]int // statement text -> index in miss
-	)
-	for i := range ops {
+// sequentialArg returns arg as the sequential path binds it for a parameter of type typ (a server type name,
+// see wire.ParamDescriber), and whether that is another argument: a float for a real parameter (where
+// float4Binary, any number) becomes the float64 of the float32 pgx binds (an infinity where it overflows,
+// as there), its elements for a real[] one; a float32 for a double precision or numeric parameter, its
+// elements for an array of them, becomes the float64 it widens to (exactly). Anything else is sent as it is.
+func sequentialArg(arg any, typ string, float4Binary bool) (any, bool) {
+	elem, isArray := strings.CutSuffix(typ, "[]")
+	if elem != "float4" && elem != "float8" && elem != "numeric" {
+		return nil, false
+	}
+	bind := func(v reflect.Value) (float64, bool) {
+		if elem == "float4" && (float4Binary || v.CanFloat()) {
+			f, ok := asFloat32(v)
+			return float64(f), ok
+		}
+		if v.Kind() != reflect.Float32 {
+			return 0, false
+		}
+		return v.Float(), true
+	}
+	if !isArray {
+		v, ok := numberOf(arg)
+		if !ok {
+			return nil, false
+		}
+		f, ok := bind(v)
+		if !ok || (v.Kind() == reflect.Float64 && (v.Float() == f || math.IsNaN(f))) {
+			return nil, false
+		}
+		return f, true
+	}
+	v, ok := numbersOf(arg)
+	if !ok {
+		return nil, false
+	}
+	out, changed := make([]float64, v.Len()), false
+	for i := range out {
+		e := v.Index(i)
+		f, ok := bind(e)
+		if !ok {
+			return nil, false
+		}
+		out[i] = f
+		changed = changed || e.Kind() != reflect.Float64 || (e.Float() != f && !math.IsNaN(f))
+	}
+	if !changed {
+		return nil, false
+	}
+	return out, true
+}
+
+// bindAsSequential makes the arguments of ops (with types, per operation, those of the parameters of its
+// plain statement, nil where it needs none; see describeParamTypes) mean what they mean on the sequential
+// path (sequentialArg): it rewrites them in a copy, which dropCondArgs undoes. A forwarded value bound to a
+// real parameter where float4Binary cannot be made to (no cast rounds): the error wraps
+// ErrWireNotApplicable, and the pipeline runs on the sequential path.
+func bindAsSequential(ops []PipelineOp, types [][]string, float4Binary bool) error {
+	for i, t := range types {
+		if t == nil {
+			continue
+		}
 		op := &ops[i]
-		if op.NoOp || op.SQL == "" || !op.hasFloat64Arg() {
-			continue
-		}
-		if shapes == nil {
-			shapes = make([]*paramShape, len(ops))
-		}
-		if s := cache.lookupParamTypes(op.SQL); s != nil {
-			shapes[i] = s
-			continue
-		}
-		if _, dup := seen[op.SQL]; !dup {
-			if seen == nil {
-				seen = make(map[string]int)
-			}
-			seen[op.SQL] = len(miss)
-			miss = append(miss, op.SQL)
-		}
-	}
-	if shapes == nil {
-		return nil
-	}
-	if len(miss) > 0 {
-		if d == nil {
-			return NotApplicable(FallbackServer, "the connection cannot describe the parameter types of a pipeline statement")
-		}
-		epoch := cache.paramTypesEpoch()
-		got, err := d.DescribeParams(ctx, miss)
-		if err == nil && len(got) != len(miss) {
-			err = fmt.Errorf("described %d statements, want %d", len(got), len(miss))
-		}
-		if err != nil {
-			return NotApplicableCause(FallbackServer, err, "describing the parameter types of a pipeline statement")
-		}
-		if cache != nil {
-			cache.wireDescribes.Add(1)
-		}
-		for i, sqlText := range miss {
-			cache.storeParamTypes(epoch, sqlText, got[i])
-		}
-		for i := range ops {
-			if shapes[i] == nil && !ops[i].NoOp && ops[i].SQL != "" && ops[i].hasFloat64Arg() {
-				shapes[i] = &paramShape{plain: ops[i].SQL, types: got[seen[ops[i].SQL]]}
-			}
-		}
-	}
-	for i, s := range shapes {
-		if s == nil {
-			continue
-		}
-		op := &ops[i]
-		own := false // op.Args is private to this batch (a copy of the queued ones)
-		for k, a := range op.Args {
-			if k >= len(s.types) || s.types[k] != "float4" {
+		at := op.argParamTypes(t)
+		for k := range min(len(op.Args), len(at)) {
+			if _, isRef := op.Args[k].(*argRef); isRef {
+				if float4Binary && at[k] == "float4" {
+					return NotApplicable(FallbackServer, "%s: a forwarded value bound to a real (float4) parameter: CockroachDB rounds it to float32 only when it arrives as a binary float4, which a forwarded value cannot", opLabel(op))
+				}
 				continue
 			}
-			r, ok := roundedToFloat32(a)
+			r, ok := sequentialArg(op.Args[k], at[k], float4Binary)
 			if !ok {
 				continue
 			}
-			if !own {
-				if !op.argsRewritten {
-					op.origArgs, op.argsRewritten = op.Args, true
-					op.Args = append([]any(nil), op.Args...)
-				}
-				own = true
+			if !op.argsRewritten {
+				op.origArgs, op.argsRewritten = op.Args, true
+				op.Args = slices.Clone(op.Args)
 			}
 			op.Args[k] = r
 		}
-		if own && op.described == nil {
-			op.described = s
-		}
 	}
 	return nil
-}
-
-// renderWireBatch renders the batch for a PostgreSQL-flavor pipeliner (renderPipelineBatch) and makes its
-// arguments mean what they mean on the sequential path where the engine needs that (roundFloat4Args).
-func renderWireBatch(ctx context.Context, d paramDescriber, engine Engine, dialect Dialect, cache *StmtCache, tr *tries, ops []PipelineOp) error {
-	if err := renderPipelineBatch(ctx, d, dialect, cache, tr, ops); err != nil {
-		return err
-	}
-	if engine != EngineCockroachDB {
-		return nil
-	}
-	return roundFloat4Args(ctx, d, cache, ops)
 }

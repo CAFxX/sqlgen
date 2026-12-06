@@ -25,7 +25,7 @@ type Queries struct {
 	cache       *rt.StmtCache
 	txCache     *rt.TxStmtCache
 	usePrepared bool
-	fastSlots   *[25]atomic.Pointer[rt.ManagedStmt]
+	fastSlots   *[28]atomic.Pointer[rt.ManagedStmt]
 }
 
 // New creates a new Queries instance with a dedicated StmtCache configured by opts. The views made by
@@ -35,7 +35,7 @@ func New(db *sql.DB, opts ...runtime.CacheOption) *Queries {
 		db:          db,
 		cache:       rt.NewStmtCache(opts...),
 		usePrepared: true,
-		fastSlots:   new([25]atomic.Pointer[rt.ManagedStmt]),
+		fastSlots:   new([28]atomic.Pointer[rt.ManagedStmt]),
 	}
 }
 
@@ -216,6 +216,18 @@ type TmRowAll struct {
 var tmRowAllChunkPool = sync.Pool{
 	New: func() any {
 		s := make([]TmRowAll, 0, 256)
+		return &s
+	},
+}
+
+type FrRow struct {
+	ID int64
+	V  float64
+}
+
+var frRowChunkPool = sync.Pool{
+	New: func() any {
+		s := make([]FrRow, 0, 256)
 		return &s
 	},
 }
@@ -3556,3 +3568,831 @@ func (pl *Pipeline) TmSrcIV() *runtime.RowFuture[string] {
 	)
 	return (*runtime.RowFuture[string])(fut)
 }
+
+type paramsFrIns struct {
+	Rows []FrRow
+}
+
+var descFrIns = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:     "FrIns",
+	Package:  "typq",
+	StmtVerb: rt.VerbInsert,
+	Segments: []string{"INSERT INTO sg_fr (id, v) ", "", "", ""},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotInsertTupleValuesOpen},
+		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"", ", ", ""}, NumFields: 2}},
+		{Kind: rt.SlotInsertTupleValuesClose},
+	},
+	NumTuples: 1,
+})
+
+func expandFrInsParams(dst *[]any, dialect rt.Dialect, p paramsFrIns) error {
+	_ = dialect
+	_ = p
+	if len(p.Rows) == 0 {
+		return rt.EmptySliceError("typq.FrIns", "Rows")
+	}
+	for i := range p.Rows {
+		*dst = append(*dst, p.Rows[i].ID)
+		*dst = append(*dst, p.Rows[i].V)
+	}
+	return nil
+}
+
+func computeFrInsKey(p paramsFrIns) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 5
+	var d0 uint64
+	d0 = uint64(len(p.Rows))
+	approxArgs += len(p.Rows) * 2
+	vk := rt.MakeVariantKey(descFrIns.StmtID, colMask, flagMask, orderKey, d0)
+	return vk, colMask, flagMask, approxArgs
+}
+
+func (q *Queries) FrIns(ctx context.Context, rows []FrRow) (sql.Result, error) {
+	if len(rows) == 0 {
+		return rt.BatchExecResult{}, nil
+	}
+	totalRows := len(rows)
+	p := paramsFrIns{
+		Rows: rows,
+	}
+	_, colMask, flagMask, _ := computeFrInsKey(p)
+	shapeTag := rt.ComputeBatchShapeTag(colMask, flagMask)
+	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
+	firstChunk := q.cache.PlanBatchChunk(descFrIns.StmtID, colMask, flagMask, totalRows, maxRows, true)
+	txCache := q.txCache
+	var autoTx *sql.Tx
+	if txCache == nil && firstChunk < totalRows {
+		var err error
+		autoTx, err = q.db.BeginTx(ctx, nil)
+		if err != nil {
+			return nil, err
+		}
+		txCache = rt.NewTxStmtCache(autoTx)
+		defer func() { _ = txCache.Close() }()
+	}
+	defer rt.BeginParts(q.txCache, firstChunk < totalRows).End()
+	var batchRes rt.BatchExecResult
+	for offset := 0; offset < totalRows; {
+		chunkSize := firstChunk
+		if offset > 0 {
+			chunkSize = q.cache.PlanBatchChunk(descFrIns.StmtID, colMask, flagMask, totalRows-offset, maxRows, false)
+		}
+		chunkRows := rows[offset : offset+chunkSize]
+		chunkP := p
+		chunkP.Rows = chunkRows
+		vk, _, _, approxArgs := computeFrInsKey(chunkP)
+		argBuf := rt.AcquireArgsCap(approxArgs)
+		_ = expandFrInsParams(argBuf, sqlDialect, chunkP)
+		var tupleLensBuf [1]int
+		tupleLensBuf[0] = len(chunkP.Rows)
+		in := rt.RenderInput{
+			ColMask:   colMask,
+			FlagMask:  flagMask,
+			TupleLens: tupleLensBuf[:],
+		}
+		res, err := q.cache.Exec(ctx, q.db, txCache, q.usePrepared, vk, descFrIns.StmtID, shapeTag, chunkSize, nil, sqlDialect, descFrIns, &in, (*argBuf)...)
+		rt.ReleaseArgs(argBuf)
+		if err != nil {
+			if autoTx != nil {
+				_ = autoTx.Rollback()
+			}
+			return nil, err
+		}
+		rt.AddResult(&batchRes, res)
+		offset += chunkSize
+	}
+	if autoTx != nil {
+		if err := rt.CommitTx(ctx, autoTx); err != nil {
+			return nil, err
+		}
+	}
+	return batchRes, nil
+}
+
+func (pl *Pipeline) FrIns(rows []FrRow) *runtime.ExecFuture {
+	if len(rows) == 0 {
+		return (*runtime.ExecFuture)(pl.p.QueueExecNoop())
+	}
+	p := paramsFrIns{
+		Rows: rows,
+	}
+	vk, colMask, flagMask, approxArgs := computeFrInsKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	expandErr := expandFrInsParams(argBuf, sqlDialect, p)
+	if len(p.Rows) > rt.MaxRowsPerStatement(sqlDialect, 0, 2) && expandErr == nil {
+		expandErr = &runtime.CollectionTooLargeError{Statement: "FrIns", Package: "typq", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 2), Pipeline: true}
+	}
+	var tupleLensBuf [1]int
+	tupleLensBuf[0] = len(p.Rows)
+	in := rt.RenderInput{
+		ColMask:   colMask,
+		FlagMask:  flagMask,
+		TupleLens: tupleLensBuf[:],
+	}
+	fut := pl.p.QueueExec(descFrIns.StmtID, descFrIns, in, vk, nil, argBuf, expandErr)
+	return (*runtime.ExecFuture)(fut)
+}
+
+// FrInsStream runs FrIns over the rows rows pulled from seq, in chunks, and sums the results.
+// seq provides the rows of the collection parameter.
+// An empty seq inserts nothing (a successful no-op).
+func (q *Queries) FrInsStream(ctx context.Context, seq iter.Seq2[FrRow, error]) (sql.Result, error) {
+	if seq == nil {
+		return nil, runtime.ErrNilArgument
+	}
+	chunkCap := min(256, q.cache.MaxRowsPerBatch(sqlDialect, 0, 2))
+	bufPtr := frRowChunkPool.Get().(*[]FrRow)
+	chunk := (*bufPtr)[:0]
+	defer func() {
+		clear(chunk[:cap(chunk)])
+		*bufPtr = chunk[:0]
+		frRowChunkPool.Put(bufPtr)
+	}()
+	var batchRes rt.BatchExecResult
+	defer rt.BeginParts(q.txCache, true).End()
+	flushChunk := func() error {
+		if len(chunk) == 0 {
+			return nil
+		}
+		res, err := q.FrIns(ctx, chunk)
+		if err != nil {
+			return err
+		}
+		rt.AddResult(&batchRes, res)
+		chunk = chunk[:0]
+		return nil
+	}
+	for item, err := range seq {
+		if err != nil {
+			return nil, err
+		}
+		chunk = append(chunk, item)
+		if len(chunk) >= chunkCap {
+			if err := flushChunk(); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if err := flushChunk(); err != nil {
+		return nil, err
+	}
+	return batchRes, nil
+}
+
+type paramsFrCount struct {
+	V      float64
+	Lo     float64
+	blocks uint64
+}
+
+// FrCountOption is an option of FrCount: it switches on one optional block of its SQL, with the block's values.
+// Its values are made by FrAbove. A block without its option is
+// off. Passing a block twice, or a nil option, fails the call with runtime.ErrInvalidArgument.
+type FrCountOption interface {
+	isFrCountOption()
+}
+
+// newParamsFrCount returns p with the options of a call of FrCount applied.
+func newParamsFrCount(p paramsFrCount, opts []FrCountOption) (paramsFrCount, error) {
+	for _, opt_ := range opts {
+		switch o_ := opt_.(type) {
+		case block_FrAbove:
+			if p.blocks&(1<<0) != 0 {
+				return p, rt.ArgumentError("typq.FrCount", "FrAbove", "option passed twice")
+			}
+			p.blocks |= 1 << 0
+			p.Lo = o_.lo_
+		default:
+			return p, rt.ArgumentError("typq.FrCount", "opts", "nil option, or a value no option constructor of this package made")
+		}
+	}
+	return p, nil
+}
+
+var descFrCount = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:     "FrCount",
+	Package:  "typq",
+	StmtVerb: rt.VerbSelect,
+	Segments: []string{"SELECT count(*) AS n ", "FROM sg_fr WHERE v = ", "\n  ", "", ""},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotOptBlock, FlagBit: 0, Inner: &rt.QueryDescriptor{
+			Segments: []string{" AND v > ", ""},
+			Slots: []rt.Slot{
+				{Kind: rt.SlotScalar},
+			},
+		}},
+		{Kind: rt.SlotSelectGuardHaving},
+	},
+	ResultCols: []string{"n"},
+	ResultExpr: "count(*)",
+})
+
+func expandFrCountParams(dst *[]any, dialect rt.Dialect, p paramsFrCount) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.V)
+	if p.blocks&(1<<0) != 0 {
+		*dst = append(*dst, p.Lo)
+	}
+	return nil
+}
+
+func expandFrCountArgs(dst *[]any, dialect rt.Dialect, params any) error {
+	return expandFrCountParams(dst, dialect, params.(paramsFrCount))
+}
+
+func computeFrCountKey(p paramsFrCount) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	flagMask := p.blocks
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 6
+	vk := rt.MakeVariantKey(descFrCount.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// FrCountQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
+func FrCountQuery(vParam float64, opts ...FrCountOption) runtime.Query {
+	p, optErr := newParamsFrCount(paramsFrCount{
+		V: vParam,
+	}, opts)
+	if optErr != nil {
+		return rt.NewInvalidQuery(optErr)
+	}
+	_, colMask, flagMask, _ := computeFrCountKey(p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return rt.NewQuery(descFrCount, in, p, expandFrCountArgs)
+}
+
+func scanFrCountRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64) error {
+	_ = colMask
+	var item int64
+	scanDest := [1]any{&item}
+	scanSlice := scanDest[:1]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) FrCount(ctx context.Context, vParam float64, opts ...FrCountOption) (int64, error) {
+	var zero int64
+	p, optErr := newParamsFrCount(paramsFrCount{
+		V: vParam,
+	}, opts)
+	if optErr != nil {
+		return zero, optErr
+	}
+	vk, colMask, flagMask, approxArgs := computeFrCountKey(p)
+	_ = colMask
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
+	_ = expandFrCountParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descFrCount.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descFrCount, &in, (*argBuf)...)
+	if err != nil {
+		return zero, err
+	}
+	var item int64
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanFrCountRow(sqlRow, &item, colMask))
+	_ = ms.Release()
+	if err != nil {
+		return zero, err
+	}
+	return item, nil
+}
+
+func (pl *Pipeline) FrCount(vParam float64, opts ...FrCountOption) *runtime.RowFuture[int64] {
+	p, optErr := newParamsFrCount(paramsFrCount{
+		V: vParam,
+	}, opts)
+	vk, colMask, flagMask, approxArgs := computeFrCountKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	expandErr := optErr
+	if expandErr == nil {
+		expandErr = expandFrCountParams(argBuf, sqlDialect, p)
+	}
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	fut := rt.QueueRow(pl.p, descFrCount.StmtID, descFrCount, in, vk, nil, argBuf, expandErr,
+		func(rs rt.RowScanner, dst *int64) error { return scanFrCountRow(rs, dst, colMask) },
+	)
+	return (*runtime.RowFuture[int64])(fut)
+}
+
+type paramsFrCountIn struct {
+	Vs []float64
+}
+
+var descFrCountIn = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:     "FrCountIn",
+	Package:  "typq",
+	StmtVerb: rt.VerbSelect,
+	Segments: []string{"SELECT count(*) AS n ", "FROM sg_fr WHERE v IN (", ")", ""},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotSlice},
+		{Kind: rt.SlotSelectGuardHaving},
+	},
+	ResultCols: []string{"n"},
+	ResultExpr: "count(*)",
+	NumSlices:  1,
+})
+
+func expandFrCountInParams(dst *[]any, dialect rt.Dialect, p paramsFrCountIn) error {
+	_ = dialect
+	_ = p
+	if len(p.Vs) == 0 {
+		return rt.EmptySliceError("typq.FrCountIn", "Vs")
+	}
+	for _, v := range p.Vs {
+		*dst = append(*dst, v)
+	}
+	return nil
+}
+
+func expandFrCountInArgs(dst *[]any, dialect rt.Dialect, params any) error {
+	return expandFrCountInParams(dst, dialect, params.(paramsFrCountIn))
+}
+
+func computeFrCountInKey(p paramsFrCountIn) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 5
+	var d0 uint64
+	d0 = uint64(len(p.Vs))
+	approxArgs += len(p.Vs)
+	vk := rt.MakeVariantKey(descFrCountIn.StmtID, colMask, flagMask, orderKey, d0)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// FrCountInQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
+func FrCountInQuery(vs []float64) runtime.Query {
+	p := paramsFrCountIn{
+		Vs: vs,
+	}
+	_, colMask, flagMask, _ := computeFrCountInKey(p)
+	var sliceLensBuf [1]int
+	sliceLensBuf[0] = len(p.Vs)
+	in := rt.RenderInput{
+		ColMask:   colMask,
+		FlagMask:  flagMask,
+		SliceLens: sliceLensBuf[:],
+	}
+	return rt.NewQuery(descFrCountIn, in, p, expandFrCountInArgs)
+}
+
+func scanFrCountInRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64) error {
+	_ = colMask
+	var item int64
+	scanDest := [1]any{&item}
+	scanSlice := scanDest[:1]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) FrCountIn(ctx context.Context, vs []float64) (int64, error) {
+	var zero int64
+	p := paramsFrCountIn{
+		Vs: vs,
+	}
+	vk, colMask, flagMask, approxArgs := computeFrCountInKey(p)
+	_ = colMask
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
+	if err := expandFrCountInParams(argBuf, sqlDialect, p); err != nil {
+		return zero, err
+	}
+	var sliceLensBuf [1]int
+	sliceLensBuf[0] = len(p.Vs)
+	in := rt.RenderInput{
+		ColMask:   colMask,
+		FlagMask:  flagMask,
+		SliceLens: sliceLensBuf[:],
+	}
+	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descFrCountIn.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descFrCountIn, &in, (*argBuf)...)
+	if err != nil {
+		return zero, err
+	}
+	var item int64
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanFrCountInRow(sqlRow, &item, colMask))
+	_ = ms.Release()
+	if err != nil {
+		return zero, err
+	}
+	return item, nil
+}
+
+func (pl *Pipeline) FrCountIn(vs []float64) *runtime.RowFuture[int64] {
+	p := paramsFrCountIn{
+		Vs: vs,
+	}
+	vk, colMask, flagMask, approxArgs := computeFrCountInKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	expandErr := expandFrCountInParams(argBuf, sqlDialect, p)
+	var sliceLensBuf [1]int
+	sliceLensBuf[0] = len(p.Vs)
+	in := rt.RenderInput{
+		ColMask:   colMask,
+		FlagMask:  flagMask,
+		SliceLens: sliceLensBuf[:],
+	}
+	fut := rt.QueueRow(pl.p, descFrCountIn.StmtID, descFrCountIn, in, vk, nil, argBuf, expandErr,
+		func(rs rt.RowScanner, dst *int64) error { return scanFrCountInRow(rs, dst, colMask) },
+	)
+	return (*runtime.RowFuture[int64])(fut)
+}
+
+type paramsFrCountFwd struct {
+	V float64
+}
+
+var descFrCountFwd = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:      "FrCountFwd",
+	Package:   "typq",
+	StmtVerb:  rt.VerbSelect,
+	StaticSQL: "SELECT count(*) AS n FROM sg_fr WHERE v = $1",
+	Segments:  []string{"SELECT count(*) AS n ", "FROM sg_fr WHERE v = ", "", ""},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotSelectGuardHaving},
+	},
+	ResultCols: []string{"n"},
+	ResultExpr: "count(*)",
+})
+
+func expandFrCountFwdParams(dst *[]any, dialect rt.Dialect, p paramsFrCountFwd) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.V)
+	return nil
+}
+
+func expandFrCountFwdPipelineParams(dst *[]any, dialect rt.Dialect, p paramsFrCountFwd, h *rt.Pipeline, fwd0 runtime.Arg[float64]) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, rt.BindArg(h, "typq.FrCountFwd", "V", fwd0))
+	return nil
+}
+
+func expandFrCountFwdArgs(dst *[]any, dialect rt.Dialect, params any) error {
+	return expandFrCountFwdParams(dst, dialect, params.(paramsFrCountFwd))
+}
+
+func computeFrCountFwdKey(p paramsFrCountFwd) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 5
+	vk := rt.MakeVariantKey(descFrCountFwd.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// FrCountFwdQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
+func FrCountFwdQuery(vParam float64) runtime.Query {
+	p := paramsFrCountFwd{
+		V: vParam,
+	}
+	_, colMask, flagMask, _ := computeFrCountFwdKey(p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return rt.NewQuery(descFrCountFwd, in, p, expandFrCountFwdArgs)
+}
+
+func scanFrCountFwdRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64) error {
+	_ = colMask
+	var item int64
+	scanDest := [1]any{&item}
+	scanSlice := scanDest[:1]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) FrCountFwd(ctx context.Context, vParam float64) (int64, error) {
+	var zero int64
+	p := paramsFrCountFwd{
+		V: vParam,
+	}
+	vk, colMask, flagMask, approxArgs := computeFrCountFwdKey(p)
+	_ = colMask
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
+	_ = expandFrCountFwdParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descFrCountFwd.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[25], sqlDialect, descFrCountFwd, &in, (*argBuf)...)
+	if err != nil {
+		return zero, err
+	}
+	var item int64
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanFrCountFwdRow(sqlRow, &item, colMask))
+	_ = ms.Release()
+	if err != nil {
+		return zero, err
+	}
+	return item, nil
+}
+
+func (pl *Pipeline) FrCountFwd(vParam runtime.Arg[float64]) *runtime.RowFuture[int64] {
+	p := paramsFrCountFwd{}
+	vk, colMask, flagMask, approxArgs := computeFrCountFwdKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	expandErr := expandFrCountFwdPipelineParams(argBuf, sqlDialect, p, pl.p, vParam)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[rt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[25]
+	}
+	fut := rt.QueueRow(pl.p, descFrCountFwd.StmtID, descFrCountFwd, in, vk, slot, argBuf, expandErr,
+		func(rs rt.RowScanner, dst *int64) error { return scanFrCountFwdRow(rs, dst, colMask) },
+	)
+	pl.p.BindForwarded()
+	return (*runtime.RowFuture[int64])(fut)
+}
+
+type paramsFrCountID struct {
+	ID int64
+}
+
+var descFrCountID = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:      "FrCountID",
+	Package:   "typq",
+	StmtVerb:  rt.VerbSelect,
+	StaticSQL: "SELECT count(*) AS n FROM sg_fr WHERE id = $1",
+	Segments:  []string{"SELECT count(*) AS n ", "FROM sg_fr WHERE id = ", "", ""},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotSelectGuardHaving},
+	},
+	ResultCols: []string{"n"},
+	ResultExpr: "count(*)",
+})
+
+func expandFrCountIDParams(dst *[]any, dialect rt.Dialect, p paramsFrCountID) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.ID)
+	return nil
+}
+
+func expandFrCountIDArgs(dst *[]any, dialect rt.Dialect, params any) error {
+	return expandFrCountIDParams(dst, dialect, params.(paramsFrCountID))
+}
+
+func computeFrCountIDKey(p paramsFrCountID) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 5
+	vk := rt.MakeVariantKey(descFrCountID.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// FrCountIDQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
+func FrCountIDQuery(id int64) runtime.Query {
+	p := paramsFrCountID{
+		ID: id,
+	}
+	_, colMask, flagMask, _ := computeFrCountIDKey(p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return rt.NewQuery(descFrCountID, in, p, expandFrCountIDArgs)
+}
+
+func scanFrCountIDRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64) error {
+	_ = colMask
+	var item int64
+	scanDest := [1]any{&item}
+	scanSlice := scanDest[:1]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) FrCountID(ctx context.Context, id int64) (int64, error) {
+	var zero int64
+	p := paramsFrCountID{
+		ID: id,
+	}
+	vk, colMask, flagMask, approxArgs := computeFrCountIDKey(p)
+	_ = colMask
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
+	_ = expandFrCountIDParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descFrCountID.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[26], sqlDialect, descFrCountID, &in, (*argBuf)...)
+	if err != nil {
+		return zero, err
+	}
+	var item int64
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanFrCountIDRow(sqlRow, &item, colMask))
+	_ = ms.Release()
+	if err != nil {
+		return zero, err
+	}
+	return item, nil
+}
+
+func (pl *Pipeline) FrCountID(id int64) *runtime.RowFuture[int64] {
+	p := paramsFrCountID{
+		ID: id,
+	}
+	vk, colMask, flagMask, approxArgs := computeFrCountIDKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	expandErr := expandFrCountIDParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[rt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[26]
+	}
+	fut := rt.QueueRow(pl.p, descFrCountID.StmtID, descFrCountID, in, vk, slot, argBuf, expandErr,
+		func(rs rt.RowScanner, dst *int64) error { return scanFrCountIDRow(rs, dst, colMask) },
+	)
+	return (*runtime.RowFuture[int64])(fut)
+}
+
+type paramsFrSrc struct {
+	K int64
+}
+
+var descFrSrc = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:      "FrSrc",
+	Package:   "typq",
+	StmtVerb:  rt.VerbSelect,
+	StaticSQL: "SELECT d FROM sg_fr_src WHERE k = $1",
+	Segments:  []string{"SELECT d ", "FROM sg_fr_src WHERE k = ", "", ""},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotSelectGuardHaving},
+	},
+	ResultCols: []string{"d"},
+	ResultExpr: "d",
+})
+
+func expandFrSrcParams(dst *[]any, dialect rt.Dialect, p paramsFrSrc) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.K)
+	return nil
+}
+
+func expandFrSrcArgs(dst *[]any, dialect rt.Dialect, params any) error {
+	return expandFrSrcParams(dst, dialect, params.(paramsFrSrc))
+}
+
+func computeFrSrcKey(p paramsFrSrc) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 5
+	vk := rt.MakeVariantKey(descFrSrc.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// FrSrcQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
+func FrSrcQuery(kParam int64) runtime.Query {
+	p := paramsFrSrc{
+		K: kParam,
+	}
+	_, colMask, flagMask, _ := computeFrSrcKey(p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return rt.NewQuery(descFrSrc, in, p, expandFrSrcArgs)
+}
+
+func scanFrSrcRow(scanner interface{ Scan(...any) error }, dst *float64, colMask uint64) error {
+	_ = colMask
+	var item float64
+	scanDest := [1]any{&item}
+	scanSlice := scanDest[:1]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) FrSrc(ctx context.Context, kParam int64) (float64, error) {
+	var zero float64
+	p := paramsFrSrc{
+		K: kParam,
+	}
+	vk, colMask, flagMask, approxArgs := computeFrSrcKey(p)
+	_ = colMask
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
+	_ = expandFrSrcParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descFrSrc.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[27], sqlDialect, descFrSrc, &in, (*argBuf)...)
+	if err != nil {
+		return zero, err
+	}
+	var item float64
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanFrSrcRow(sqlRow, &item, colMask))
+	_ = ms.Release()
+	if err != nil {
+		return zero, err
+	}
+	return item, nil
+}
+
+func (pl *Pipeline) FrSrc(kParam int64) *runtime.RowFuture[float64] {
+	p := paramsFrSrc{
+		K: kParam,
+	}
+	vk, colMask, flagMask, approxArgs := computeFrSrcKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	expandErr := expandFrSrcParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[rt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[27]
+	}
+	fut := rt.QueueRow(pl.p, descFrSrc.StmtID, descFrSrc, in, vk, slot, argBuf, expandErr,
+		func(rs rt.RowScanner, dst *float64) error { return scanFrSrcRow(rs, dst, colMask) },
+	)
+	return (*runtime.RowFuture[float64])(fut)
+}
+
+type block_FrAbove struct {
+	lo_ float64
+}
+
+// FrAbove switches on the optional block {?FrAbove: ...} of FrCount.
+func FrAbove(lo float64) FrCountOption {
+	return block_FrAbove{lo_: lo}
+}
+
+func (block_FrAbove) isFrCountOption() {}

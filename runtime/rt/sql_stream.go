@@ -13,16 +13,20 @@ type streamCursor struct {
 	// placeholders are cast to types.
 	gatedRows bool
 	// types (PostgreSQL flavor) are the server's type names of the parameters of the canonical plain
-	// statement (see PipelineOp.plainSQL: every multi-row slot with at most one row); nil when the
-	// operation needs none (needsParamTypes). Parameter paramIdx is canonical parameter
-	// paramIdx-typeShift, outside the rows of a tuple slot.
+	// statement (see PipelineOp.plainSQL: every tuple slot with at most one row, every list slot with at
+	// most one element); nil when the operation needs none (needsParamTypes). Parameter paramIdx is
+	// canonical parameter paramIdx-typeShift, outside the rows of a tuple slot and the elements of a list
+	// slot, which are its single row's or element's.
 	types     []string
 	typeShift int
 	paramIdx  int
-	numBuf    [20]byte
-	sliceIdx  int
-	tupleIdx  int
-	subIdx    int
+	// argTypes, when set (one per argument of the operation), collects the type (from types) of each
+	// argument written, by its number (PipelineOp.argParamTypes).
+	argTypes []string
+	numBuf   [20]byte
+	sliceIdx int
+	tupleIdx int
+	subIdx   int
 	// colArgs collects the arguments of the condition columns written at SlotColPreds (nil: they are written
 	// as literals on the MySQL flavor, or not at all). Under DialectDollar they are numbered after the
 	// operation's own colBase arguments (the driver appends them); under DialectQuestion they must be
@@ -109,7 +113,16 @@ func (cur *streamCursor) writeDollar(b *strings.Builder, idx int) {
 	b.Write(strconv.AppendInt(cur.numBuf[:0], int64(cur.refs.num(idx)), 10))
 }
 
-func (cur *streamCursor) writePlaceholder(b *strings.Builder) {
+// noteArgType records (argTypes) that argument idx binds canonical parameter canon.
+func (cur *streamCursor) noteArgType(idx, canon int) {
+	if idx >= 1 && idx <= len(cur.argTypes) && canon >= 1 && canon <= len(cur.types) {
+		cur.argTypes[idx-1] = cur.types[canon-1]
+	}
+}
+
+// writePlaceholder writes the placeholder of the next argument, which binds canonical parameter canon.
+func (cur *streamCursor) writePlaceholder(b *strings.Builder, canon int) {
+	cur.noteArgType(cur.paramIdx, canon)
 	if cur.my != nil {
 		cur.my.writeArg(b, cur.paramIdx)
 	} else if cur.dialect == DialectQuestion {
@@ -125,11 +138,11 @@ func (cur *streamCursor) writePlaceholder(b *strings.Builder) {
 // cast in the SQL follows it).
 func (cur *streamCursor) writeScalar(b *strings.Builder) {
 	r := cur.refs.ref(cur.paramIdx)
+	idx := cur.paramIdx - cur.typeShift
 	if r == nil || cur.my != nil {
-		cur.writePlaceholder(b)
+		cur.writePlaceholder(b, idx)
 		return
 	}
-	idx := cur.paramIdx - cur.typeShift
 	cur.paramIdx++
 	b.WriteString("(CASE WHEN ")
 	writeValSetting(b, cur.numBuf[:0], r.id)
@@ -187,6 +200,7 @@ func (cur *streamCursor) formatSeekSQL(b *strings.Builder, orderCols []string, o
 	}
 	cols, desc, count, allSameDir := expandOrder(orderSpec, len(orderCols))
 	writeParam := func(idx int) {
+		cur.noteArgType(idx, idx-cur.typeShift)
 		if cur.my != nil {
 			cur.my.writeArg(b, idx)
 		} else if cur.dialect == DialectQuestion {
@@ -708,11 +722,15 @@ func streamDescriptorSQL(b *strings.Builder, rootDesc, desc *QueryDescriptor, in
 				n = in.SliceLens[cur.sliceIdx]
 			}
 			cur.sliceIdx++
+			base := cur.paramIdx - cur.typeShift // every element is the canonical statement's only one
 			for j := 0; j < n; j++ {
 				if j > 0 {
 					b.WriteString(", ")
 				}
-				cur.writePlaceholder(b)
+				cur.writePlaceholder(b, base)
+			}
+			if n > 1 {
+				cur.typeShift += n - 1
 			}
 
 		case SlotTupleSlice:
@@ -733,7 +751,7 @@ func streamDescriptorSQL(b *strings.Builder, rootDesc, desc *QueryDescriptor, in
 					b.WriteString("SELECT ")
 					for f := 0; f < td.NumFields; f++ {
 						b.WriteString(td.Segments[f])
-						cur.writePlaceholder(b)
+						cur.writePlaceholder(b, 0) // MySQL flavor: no parameter types
 					}
 					b.WriteString(td.Segments[td.NumFields])
 					b.WriteString(" FROM DUAL WHERE ")
@@ -751,7 +769,7 @@ func streamDescriptorSQL(b *strings.Builder, rootDesc, desc *QueryDescriptor, in
 					b.WriteByte('(')
 					for f := 0; f < td.NumFields; f++ {
 						b.WriteString(td.Segments[f])
-						cur.writePlaceholder(b)
+						cur.writePlaceholder(b, base+f)
 						if cur.gatedRows {
 							cur.writeParamType(b, base+f)
 						}
@@ -778,6 +796,7 @@ func streamDescriptorSQL(b *strings.Builder, rootDesc, desc *QueryDescriptor, in
 					refs:      cur.refs,
 					types:     cur.types,
 					typeShift: cur.typeShift,
+					argTypes:  cur.argTypes,
 				}
 				streamDescriptorSQL(b, sub.desc, sub.desc, &sub.in, &subCur)
 				cur.paramIdx, cur.typeShift = subCur.paramIdx, subCur.typeShift
@@ -1454,7 +1473,11 @@ func renderPipelineBatch(ctx context.Context, d paramDescriber, dialect Dialect,
 	var types [][]string
 	if dialect == DialectDollar {
 		var err error
-		if types, err = describeParamTypes(ctx, d, cache, ops); err != nil {
+		binary := float4OnlyBinary(d)
+		if types, err = describeParamTypes(ctx, d, cache, ops, binary); err != nil {
+			return err
+		}
+		if err = bindAsSequential(ops, types, binary); err != nil {
 			return err
 		}
 	}
@@ -1510,7 +1533,9 @@ func renderPipelineBatch(ctx context.Context, d paramDescriber, dialect Dialect,
 					args = append(args, a)
 				}
 			}
-			op.origArgs, op.argsRewritten = op.Args, true
+			if !op.argsRewritten {
+				op.origArgs, op.argsRewritten = op.Args, true
+			}
 			op.Args = spliceColArgs(dialect, args, extra, at)
 		}
 		op.overflowGuard = dialect != DialectDollar && (op.Decorators.IsAbort || op.Decorators.AssertRows >= 0)
