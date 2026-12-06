@@ -102,12 +102,14 @@ const (
 func IsCategoryCycle(err error) bool { return platform.Constraint(err) == ConstraintCategoryCycle }
 
 // The size of a product. The pages list every variant, image and attribute value of a product, so
-// the database refuses a product with more than these (the migration's triggers hold the same
-// numbers; TestProductSizeIsBounded pins both).
+// the database refuses a product with more than these (the CHECK constraints of product_sizes hold
+// the same numbers; TestProductSizeIsBounded pins both).
 const (
 	MaxVariantsPerProduct   = 100
 	MaxImagesPerProduct     = 20
 	MaxAttributesPerProduct = 50
+	// MaxBundlesPerProduct: the bundles a product may be part of.
+	MaxBundlesPerProduct = 50
 )
 
 // Ops is the view of a pipeline for one tenant: every statement it queues carries that tenant's id.
@@ -186,7 +188,7 @@ func (o Ops) ApplicableOptions(category int64) *runtime.SliceFuture[AttributeOpt
 // does not exist is skipped (assert the row count when that matters); one of the wrong type, for
 // the wrong category or with an unknown enum option is rejected by the database.
 func (o Ops) SetAttributes(values []AttributeValueInput) *runtime.ExecFuture {
-	return o.pl.SetProductAttributes(o.tenant, values)
+	return o.pl.SetProductAttributes(values, o.tenant)
 }
 
 // The reads of one product take its id as runtime.Arg: from ActiveProductID of the same pipeline
@@ -224,7 +226,7 @@ func (o Ops) MergeMetadata(id int64, patch []byte) *runtime.ExecFuture {
 func (o Ops) Retire(id int64) *runtime.ExecFuture { return o.pl.RetireProduct(o.tenant, id) }
 
 func (o Ops) ImportVariants(variants []VariantInput) *runtime.ExecFuture {
-	return o.pl.ImportVariants(o.tenant, variants)
+	return o.pl.ImportVariants(variants, o.tenant)
 }
 
 func (o Ops) Variants(product runtime.Arg[int64]) *runtime.SliceFuture[Variant] {
@@ -232,7 +234,7 @@ func (o Ops) Variants(product runtime.Arg[int64]) *runtime.SliceFuture[Variant] 
 }
 
 func (o Ops) ImportImages(images []ImageInput) *runtime.ExecFuture {
-	return o.pl.ImportImages(o.tenant, images)
+	return o.pl.ImportImages(images, o.tenant)
 }
 
 func (o Ops) Images(product runtime.Arg[int64]) *runtime.SliceFuture[Image] {
@@ -277,7 +279,7 @@ func (o Ops) Activate(id int64) *Activation {
 // ImportRelations writes product relations by slug; symmetric kinds are stored once, whichever way
 // they are given.
 func (o Ops) ImportRelations(relations []RelationInput) *runtime.ExecFuture {
-	return o.pl.ImportRelations(o.tenant, relations)
+	return o.pl.ImportRelations(relations, o.tenant)
 }
 
 // MaxRelated bounds what Related and RelatedForSale list.
@@ -308,9 +310,9 @@ func (o Ops) Neighbourhood(root int64, maxDepth int32,
 }
 
 // Bounds of the expansion of a bundle into its components. The contents of a bundle past any of
-// them are not listed, and the database refuses to store one (a relation that would pass them, or
-// close a cycle, is a BoundError; the migration holds the same numbers as catalog.bundle_leaves'
-// defaults, which the read passes explicitly).
+// them are not listed: the read says so (BundleContents.OverBounds) instead. Nothing stops the
+// write of a relation that closes a cycle or passes a bound; only the number of bundles a product
+// is part of is bounded (MaxBundlesPerProduct).
 const (
 	MaxBundleDepth = 32 // levels of bundles within bundles; a cycle passes every depth
 	// MaxBundleLinks bounds the component links read, a link counting once per level it is
@@ -348,7 +350,7 @@ func (c Contents) Get() (BundleContents, error) {
 
 // BundleComponents explodes a bundle into its leaf components.
 func (o Ops) BundleComponents(bundle runtime.Arg[int64]) Contents {
-	return Contents{o.pl.BundleComponents(o.tenant, bundle, MaxBundleDepth, MaxBundleLinks,
+	return Contents{o.pl.BundleComponents(o.tenant, bundle, MaxBundleLinks, MaxBundleDepth,
 		MaxBundleQuantity)}
 }
 

@@ -3,7 +3,6 @@ package pricing
 import (
 	"errors"
 	"fmt"
-	"math/bits"
 	"regexp"
 	"strings"
 	"time"
@@ -59,25 +58,6 @@ func DiscountFrom(kind string, percentBps *int32, amountMinor *int64) (Discount,
 		amountMinor)
 }
 
-// Of is the discount on a price in minor units, rounded down: pricing.discount in the database
-// computes the same (TestDiscountAgreesWithTheDatabase). A negative price has none.
-func (d Discount) Of(price int64) int64 {
-	if price <= 0 {
-		return 0
-	}
-	switch d.kind {
-	case KindPercent:
-		// price * bps / 10000, exactly: the product does not fit 64 bits, the quotient does
-		// (bps <= 10000), and the high word is below 10000 so that the division cannot overflow.
-		hi, lo := bits.Mul64(uint64(price), uint64(d.percentBps))
-		q, _ := bits.Div64(hi, lo, 10000)
-		return int64(q)
-	case KindFixed:
-		return min(d.amountMinor, price)
-	}
-	return 0
-}
-
 // Window is when a promotion can be used: from an instant, up to but excluding another, or for
 // ever.
 type Window struct {
@@ -99,11 +79,6 @@ func NewWindow(start time.Time, end *time.Time) (Window, error) {
 		w.end = &e
 	}
 	return w, nil
-}
-
-// Contains reports whether the instant is inside the window.
-func (w Window) Contains(t time.Time) bool {
-	return !t.Before(w.start) && (w.end == nil || t.Before(*w.end))
 }
 
 // CouponCode is a code a buyer types: letters and digits (and _ -), 3 to 32 characters, upper

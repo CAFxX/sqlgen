@@ -5,7 +5,6 @@ import (
 	"math/rand/v2"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/inventory"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
@@ -105,7 +104,7 @@ func TestConcurrentOperationsConserveTheStock(t *testing.T) {
 			_, err = w.settle(t, h, true, 1+r.IntN(2))
 		case 4:
 			op = "expire"
-			_, err = w.expire(t, w.soon().Add(time.Minute), 10)
+			_, err = w.expire(t, 10)
 		default:
 			delta := r.Int64N(4) - 2 // -2, -1, 0 or 1 ...
 			if delta >= 0 {
@@ -161,6 +160,49 @@ func TestReservingWhileTheShelfIsCounted(t *testing.T) {
 			return w.adjust(t, w.variants[round], w.sellers[0], delta)
 		})
 		tally(t, errs, inventory.OutOfStock, inventory.AdjustRefused)
+	}
+	w.reconciled(t)
+}
+
+// A hold that ran out of time is given back by whoever gets to it first (its holder, the sweep, or
+// the next buyer of the item) and by exactly one of them, and it ships for nobody: of any number of
+// transactions racing for one, one movement ends it and the ledger replays to the balance.
+func TestSettlingRacesTheHold(t *testing.T) {
+	t.Parallel()
+	const rounds = 4
+	w := newWorld(t, rounds)
+	for round := range rounds {
+		w.receive(t, w.line(round, 0, 3))
+		h := fmt.Sprint("racer-", round)
+		if err := w.reserve(h, w.soon(), w.line(round, 0, 3)); err != nil {
+			t.Fatal(err)
+		}
+		w.age(t, h)
+		errs := testpg.Together(12, func(i int) error {
+			switch i % 4 {
+			case 0:
+				_, err := w.settle(t, h, true, 1)
+				return err
+			case 1:
+				_, err := w.settle(t, h, false, 0)
+				return err
+			case 2:
+				_, err := w.expire(t, 10)
+				return err
+			}
+			return w.reserve(fmt.Sprint("buyer-", round, "-", i), w.soon(), w.line(round, 0, 1))
+		})
+		tally(t, errs, inventory.NothingToCommit, inventory.OutOfStock, inventory.AlreadyHeld)
+		var ended int
+		if err := w.shop.DB().QueryRow(`SELECT count(*) FROM inventory.stock_movements m
+			JOIN inventory.reservations r ON r.tenant_id = m.tenant_id AND r.id = m.reservation_id
+			WHERE m.tenant_id = $1 AND r.holder = $2 AND m.kind IN ('ship', 'release', 'expire')`,
+			int64(w.tenant), h).Scan(&ended); err != nil {
+			t.Fatal(err)
+		}
+		if ended != 1 {
+			t.Fatalf("round %d: %d movements ended the hold, want 1", round, ended)
+		}
 	}
 	w.reconciled(t)
 }

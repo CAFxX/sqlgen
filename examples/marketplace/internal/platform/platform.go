@@ -63,6 +63,11 @@ func (d *DB) SQL() *sql.DB { return d.db }
 // Stats are the statement-cache and pipeline-path counters of the application.
 func (d *DB) Stats() runtime.CacheStats { return d.q.CacheStats() }
 
+// writeTx is the isolation of every write: READ COMMITTED, whatever the server, the role or the
+// driver default to. A guard that takes a lock in one statement and reads in the next relies on
+// each statement taking a fresh snapshot once the lock is granted, which only READ COMMITTED does.
+var writeTx = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
+
 // Read runs fn's queued operations as one read-only transaction on a single snapshot (REPEATABLE
 // READ), scoped to the tenant, in one network round trip on the wire path. fn only queues: it may
 // be called again on retry.
@@ -75,7 +80,7 @@ func (d *DB) Read(ctx context.Context, tenant TenantID, fn func(p *runtime.Pipel
 // Write runs fn's queued operations as one atomic read-committed transaction scoped to the tenant.
 // Deadlocks and serialization failures are retried; fn only queues, so it is safe to run again.
 func (d *DB) Write(ctx context.Context, tenant TenantID, fn func(p *runtime.Pipeline) error) error {
-	return d.q.PipelineTx(ctx, nil, d.scoped(tenant, fn), runtime.WithTxRetry(
+	return d.q.PipelineTx(ctx, writeTx, d.scoped(tenant, fn), runtime.WithTxRetry(
 		runtime.DefaultRetryPolicy()))
 }
 
@@ -91,7 +96,8 @@ func (d *DB) scoped(tenant TenantID, fn func(p *runtime.Pipeline) error) func(
 // work that spans tenants. Only RoleOperator sees any row there; for RoleApp every tenant-owned
 // table is empty.
 func (d *DB) Control(ctx context.Context, fn func(p *runtime.Pipeline) error) error {
-	return d.q.PipelineTx(ctx, nil, func(p *platformdb.Pipeline) error { return fn(p.Runtime()) },
+	return d.q.PipelineTx(ctx, writeTx,
+		func(p *platformdb.Pipeline) error { return fn(p.Runtime()) },
 		runtime.WithTxRetry(runtime.DefaultRetryPolicy()))
 }
 
@@ -102,7 +108,7 @@ func (d *DB) Control(ctx context.Context, fn func(p *runtime.Pipeline) error) er
 // modules' views and pipelines flushed inside it never retry on their own. fn may therefore run
 // more than once: it must not have effects outside the transaction.
 func (d *DB) InTx(ctx context.Context, tenant TenantID, fn func(tx *sql.Tx) error) error {
-	return d.q.InTx(ctx, nil, func(txq *platformdb.Queries) error {
+	return d.q.InTx(ctx, writeTx, func(txq *platformdb.Queries) error {
 		if _, err := txq.ScopeToTenant(ctx, int64(tenant)); err != nil {
 			return err
 		}

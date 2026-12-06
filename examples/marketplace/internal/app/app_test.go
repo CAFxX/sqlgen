@@ -412,3 +412,54 @@ func TestPublishListingsIsAllOrNothing(t *testing.T) {
 		t.Fatalf("the remaining two: %v", err)
 	}
 }
+
+// A price change is one transaction over sellers (the asking price search shows), pricing (the
+// history a quote reads) and audit: all three change or none does, and a retry is harmless.
+func TestChangePriceKeepsTheAskingPriceAndTheHistoryInStep(t *testing.T) {
+	t.Parallel()
+	d := testpg.Get(t)
+	a, _, _ := application(t)
+	tn := d.SeedOne(t)
+	op := d.Open(t, platform.RoleOperator, false)
+	id := tn.Listings[1]
+	state := func() (asking int64, periods, open int, audited int) {
+		t.Helper()
+		if err := op.QueryRow(`SELECT
+			(SELECT price_minor FROM sellers.listings WHERE tenant_id = $1 AND id = $2),
+			(SELECT count(*) FROM pricing.listing_prices WHERE tenant_id = $1 AND listing_id = $2),
+			(SELECT count(*) FROM pricing.listing_prices WHERE tenant_id = $1 AND listing_id = $2
+				AND upper_inf(period)),
+			(SELECT count(*) FROM audit.entries WHERE tenant_id = $1
+				AND action = 'listing.price_changed' AND subject_id = $2)`,
+			int64(tn.ID), id).Scan(&asking, &periods, &open, &audited); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	_, before, _, _ := state()
+	for _, price := range []int64{4242, 4242, 1717} { // the second is a retry
+		if err := a.ChangePrice(ctx, tn.ID, id, price, nil); err != nil {
+			t.Fatal(err)
+		}
+		if asking, _, open, _ := state(); asking != price || open != 1 {
+			t.Fatalf("after a change to %d: asking price %d, %d open periods", price, asking, open)
+		}
+	}
+	if asking, periods, _, audited := state(); asking != 1717 || periods != before+2 ||
+		audited != 3 {
+		t.Fatalf("asking price %d, %d periods (had %d), %d audit entries", asking, periods, before,
+			audited)
+	}
+	for name, c := range map[string]struct {
+		listing, price int64
+	}{"an unknown listing": {987654321, 5}, "a negative price": {id, -1}} {
+		if err := a.ChangePrice(ctx, tn.ID, c.listing, c.price, nil); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+	if asking, periods, _, audited := state(); asking != 1717 || periods != before+2 ||
+		audited != 3 {
+		t.Fatalf("refused changes left asking price %d, %d periods, %d audit entries", asking,
+			periods, audited)
+	}
+}

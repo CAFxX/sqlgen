@@ -251,6 +251,16 @@ func (d *DB) open(tb testing.TB, role string, wire bool, with ...func(*pgx.ConnC
 	return db
 }
 
+// PlatformWithParam is Platform on connections whose session has the server parameter name set to
+// value (for example default_transaction_isolation: a deployment's hardening).
+func (d *DB) PlatformWithParam(tb testing.TB, role, name, value string) *platform.DB {
+	tb.Helper()
+	db := d.open(tb, role, true, func(cfg *pgx.ConnConfig) { cfg.RuntimeParams[name] = value })
+	p := platform.New(db, runtime.WithWire(runtime.WireRequired))
+	tb.Cleanup(func() { p.Close() })
+	return p
+}
+
 // Platform opens the application's *platform.DB for role. Pipelines must take the single-round-trip
 // path (runtime.WireRequired): a test that would fall back fails instead of passing slowly.
 func (d *DB) Platform(tb testing.TB, role string) *platform.DB {

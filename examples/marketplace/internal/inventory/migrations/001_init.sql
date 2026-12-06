@@ -6,11 +6,20 @@
 --
 --   stock_movements  the ledger: append-only, every change of a quantity is one row with its
 --                    signed deltas of on_hand and reserved. The source of truth.
---   stock_items      the balance: on_hand and reserved, kept equal to the sums of the ledger by
---                    statements that write both at once (Ops.Reconcile and the ledger replay
---                    test check it), for the availability checks that must not scan a ledger.
+--   stock_items      the balance: on_hand and reserved, equal to the sums of the ledger because
+--                    the statements that write a movement change it by the same amount, for the
+--                    availability checks that must not scan a ledger.
 --   reservations     units promised to a holder (a cart or an order) until a time, then shipped,
 --                    released or expired.
+--
+-- What keeps them in step is the module's statements (sqlgen.yaml), each of which writes a movement
+-- and the change it explains to the balance (and to the reservation it belongs to), in one
+-- statement.
+-- What the database itself guarantees is what the constraints below state: no quantity negative,
+-- nothing promised beyond the shelf and the backorder limit, one hold of an item per holder, a
+-- movement of the shape of its kind, a ledger that cannot be changed or removed by the roles of the
+-- application. That the balance is the sum of the ledger holds as long as the module's statements
+-- are the only writers (Reconcile checks it); a writer that updates a balance by hand can break it.
 --
 -- on_hand is what is on the shelf; reserved is what is promised, shipped or not yet. Units may be
 -- promised beyond what is on the shelf up to backorder_limit (a backorder: promised, not yet
@@ -98,20 +107,18 @@ CREATE TABLE inventory.stock_movements (
         (kind IN ('reserve', 'release', 'expire', 'ship')) = (reservation_id IS NOT NULL))
 );
 CREATE INDEX stock_movements_by_item ON inventory.stock_movements (tenant_id, stock_item_id, id);
+-- A delivery or a count is told once per item: a retry of it is refused, not applied twice.
+CREATE UNIQUE INDEX stock_movements_reference_once
+    ON inventory.stock_movements (tenant_id, stock_item_id, reference)
+    WHERE kind IN ('receipt', 'adjustment') AND reference IS NOT NULL;
 
--- The ledger is a record: never changed, never removed, by anybody.
-CREATE FUNCTION inventory.refuse_change() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-BEGIN
-    RAISE EXCEPTION 'the stock ledger is append-only' USING ERRCODE = 'insufficient_privilege';
-END
-$$;
-CREATE TRIGGER stock_movements_append_only BEFORE UPDATE OR DELETE ON inventory.stock_movements
-    FOR EACH ROW EXECUTE FUNCTION inventory.refuse_change();
-CREATE TRIGGER stock_movements_no_truncate BEFORE TRUNCATE ON inventory.stock_movements
-    FOR EACH STATEMENT EXECUTE FUNCTION inventory.refuse_change();
+-- The ledger is a record: the roles of the application add to it, and never change or remove a
+-- row. A reservation changes only its status and when it ended: what it holds, for whom and until
+-- when are fixed when it is made.
 REVOKE UPDATE ON inventory.stock_movements FROM marketplace_app, marketplace_operator;
+REVOKE UPDATE ON inventory.reservations FROM marketplace_app, marketplace_operator;
+GRANT UPDATE (status, settled_at) ON inventory.reservations
+    TO marketplace_app, marketplace_operator;
 
 SELECT platform.enable_tenant_rls(t) FROM unnest(ARRAY['inventory.stock_items',
     'inventory.reservations', 'inventory.stock_movements']::regclass[]) AS t;

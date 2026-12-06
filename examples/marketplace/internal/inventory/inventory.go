@@ -4,14 +4,19 @@
 // expire.
 //
 // The ledger (stock_movements) is the source of truth and is append-only; the balance on each stock
-// item (on_hand, reserved) is what the availability checks read, and it is only ever written by a
-// statement that writes the movement explaining the change in the same breath (Reconcile and the
-// ledger replay test prove the two agree). Units may be promised beyond the shelf up to the
-// item's backorder limit (a backorder); they cannot ship before they are received.
+// item (on_hand, reserved) is what the availability checks read. Every operation that changes the
+// stock is one statement that writes the movement, the change to the balance and, for a
+// reservation, its row, so that they cannot part (Reconcile and the ledger replay test prove the
+// two agree); the constraints of the tables are what the database guarantees whoever writes, and
+// a writer that bypasses the module's statements is not guaranteed to keep the balance equal to
+// the ledger. Units may be promised beyond the shelf up to the item's backorder limit (a
+// backorder); they cannot ship before they are received. A hold that has run out of time
+// promises nothing: Reserve ends the ones on its items first, ExpireDue sweeps the rest, and
+// Commit ships only a hold that has not expired (by the database's clock).
 //
-// Every operation is a conditional statement that changes nothing when its condition fails; the
-// ones that must succeed assert their row count, which fails the pipeline of the use case and rolls
-// everything back (see AsRefusal for what a failure means).
+// The operations that must succeed assert what they expect (their statements are guarded writes),
+// which fails the pipeline of the use case and rolls everything back; AsRefusal says which rule
+// refused.
 package inventory
 
 import (
@@ -50,6 +55,11 @@ const (
 	MaxLines = 200
 	// MaxQuantity bounds the quantity of one line.
 	MaxQuantity = 1_000_000_000
+	// MaxHeldItems bounds the items a holder holds at a time (what Release and Commit read):
+	// Reserve enforces it.
+	MaxHeldItems = MaxLines
+	// MaxLazyExpiry bounds the due holds that a Reserve ends on its items before it promises.
+	MaxLazyExpiry = 1000
 	// MaxHolderLength bounds a holder's name, in characters.
 	MaxHolderLength = 100
 	// MaxReservationLife is the longest a reservation can be held.
@@ -109,9 +119,6 @@ func NewLines(lines ...Line) (Lines, error) {
 	return Lines{merged}, nil
 }
 
-// Len is the number of distinct lines.
-func (l Lines) Len() int { return len(l.lines) }
-
 // All returns the lines, in a canonical order.
 func (l Lines) All() []Line { return slices.Clone(l.lines) }
 
@@ -143,6 +150,7 @@ const (
 	labelCommit  = "inventory: commit"
 	labelAdjust  = "inventory: adjust"
 	labelBackord = "inventory: set backorder limit"
+	labelHolder  = "inventory: holder room"
 )
 
 // Refusal is a reason inventory refused a step, as the use case reads it from the error of its
@@ -164,6 +172,11 @@ const (
 	AdjustRefused
 	// BackorderRefused: no such stock item, or more is promised than the new limit allows.
 	BackorderRefused
+	// DuplicateReference: a receipt or an adjustment of the item with this reference was made
+	// already (a retry, or a reference used twice).
+	DuplicateReference
+	// HolderAtItsLimit: the holder would hold more than MaxHeldItems items.
+	HolderAtItsLimit
 )
 
 // AsRefusal reports which refusal err is, when it is one.
@@ -179,6 +192,8 @@ func AsRefusal(err error) (Refusal, bool) {
 			return AdjustRefused, true
 		case labelBackord:
 			return BackorderRefused, true
+		case labelHolder:
+			return HolderAtItsLimit, true
 		}
 	}
 	switch platform.Constraint(err) {
@@ -186,6 +201,8 @@ func AsRefusal(err error) (Refusal, bool) {
 		return AlreadyHeld, true
 	case "reservations_expire_within_a_month":
 		return BadExpiry, true
+	case "stock_movements_reference_once":
+		return DuplicateReference, true
 	}
 	return 0, false
 }
@@ -201,7 +218,8 @@ func checkReference(reference string) error {
 }
 
 // Receive puts units on the shelf (creating the stock item the first time): one receipt movement
-// per line, with the reference (a delivery note, a purchase order).
+// per line, with the reference (a delivery note, a purchase order), which the database accepts once
+// per item (DuplicateReference): a retried delivery is refused, not counted twice.
 func (o Ops) Receive(lines Lines, reference string) (*runtime.ExecFuture, error) {
 	if err := checkReference(reference); err != nil {
 		return nil, err
@@ -211,12 +229,15 @@ func (o Ops) Receive(lines Lines, reference string) (*runtime.ExecFuture, error)
 		in[i] = inventorydb.ReceiptLine{VariantID: l.Variant, SellerID: l.Seller,
 			Quantity: l.Quantity}
 	}
-	return o.pl.Receive(in, o.tenant, reference).AssertRows(int64(len(in))), nil
+	o.pl.EnsureItems(o.tenant, in)
+	o.pl.LockItems(itemsOf(lines), o.tenant)
+	return o.pl.Receive(o.tenant, reference, in).AssertRows(int64(len(in))), nil
 }
 
 // Adjust corrects the shelf by delta (not zero, at most MaxQuantity either way: a count found more
 // or fewer): AdjustRefused if that would take it below zero or below what is promised (plus the
-// backorder limit), or there is no such stock item. It returns the id of the movement.
+// backorder limit), or there is no such stock item; DuplicateReference if the item had a receipt or
+// an adjustment with the same reference. It returns the id of the movement.
 func (o Ops) Adjust(variant, seller, delta int64,
 	reference string) (*runtime.RowFuture[int64], error) {
 	if delta == 0 || delta < -MaxQuantity || delta > MaxQuantity {
@@ -225,7 +246,8 @@ func (o Ops) Adjust(variant, seller, delta int64,
 	if err := checkReference(reference); err != nil {
 		return nil, err
 	}
-	return o.pl.Adjust(delta, o.tenant, variant, seller, reference).AssertFound().Label(
+	o.pl.LockItems([]inventorydb.ItemRef{{VariantID: variant, SellerID: seller}}, o.tenant)
+	return o.pl.Adjust(o.tenant, variant, seller, delta, reference).AssertFound().Label(
 		labelAdjust), nil
 }
 
@@ -243,14 +265,23 @@ func (o Ops) SetBackorderLimit(variant, seller, limit int64) (*runtime.RowFuture
 // Reserve promises the lines to the holder until expiresAt, all of them or none: OutOfStock if any
 // line has no room (the shelf plus the backorder limit, minus what is promised), AlreadyHeld if the
 // holder holds the item already, BadExpiry if expiresAt is not in the future or beyond
-// MaxReservationLife. Of any number of concurrent reservations of the last unit exactly one wins.
+// MaxReservationLife, HolderAtItsLimit if the holder would hold more than MaxHeldItems items. The
+// holds on these items that have run out of time (by the database's clock; at most MaxLazyExpiry
+// of the earliest) end first, in the same transaction: they promise nothing. Of any number of
+// concurrent reservations of the last unit exactly one wins.
 func (o Ops) Reserve(holder Holder, expiresAt time.Time, lines Lines) *runtime.ExecFuture {
 	in := make([]inventorydb.ReservationLine, len(lines.lines))
 	for i, l := range lines.lines {
 		in[i] = inventorydb.ReservationLine{VariantID: l.Variant, SellerID: l.Seller,
 			Quantity: l.Quantity}
 	}
-	return o.pl.Reserve(in, o.tenant, string(holder), expiresAt.UTC()).AssertRows(
+	items := itemsOf(lines)
+	o.pl.LockHolder(string(holder), o.tenant)
+	o.pl.LockItems(items, o.tenant)
+	o.settle(inventorydb.PickDueOnItemsQuery(items, o.tenant, MaxLazyExpiry), "expired")
+	o.pl.HolderRoom(o.tenant, string(holder), int64(len(in)), MaxHeldItems).AssertFound().Label(
+		labelHolder)
+	return o.pl.Reserve(o.tenant, string(holder), expiresAt.UTC(), in).AssertRows(
 		int64(len(in))).Label(labelReserve)
 }
 
@@ -262,8 +293,9 @@ func (o Ops) Release(holder Holder) *runtime.SliceFuture[Settled] {
 
 // Commit ships the holder's n active reservations (the lines of its order): the units leave the
 // shelf and the promise. It is all or nothing (the pipeline is rolled back otherwise):
-// NothingToCommit if the holder does not have exactly n active reservations or the shelf lacks
-// units for any (a backorder not yet received). It returns the ids it shipped.
+// NothingToCommit if the holder does not have exactly n active reservations that have not expired
+// (by the database's clock), or the shelf lacks units for any (a backorder not yet received). It
+// returns the ids it shipped.
 func (o Ops) Commit(holder Holder, n int) (*runtime.SliceFuture[Settled], error) {
 	if n < 1 || n > MaxLines {
 		return nil, bad("%d reservations to ship (1 to %d allowed)", n, MaxLines)
@@ -272,15 +304,25 @@ func (o Ops) Commit(holder Holder, n int) (*runtime.SliceFuture[Settled], error)
 		"committed").AssertRows(int64(n)).Label(labelCommit), nil
 }
 
-// ExpireDue gives back the active reservations that expire at or before dueBefore, the earliest
-// first, at most limit of them, clamped to 1..MaxPage (a sweep runs it until it returns fewer), and
-// returns the ids.
-func (o Ops) ExpireDue(dueBefore time.Time, limit int) *runtime.SliceFuture[Settled] {
-	return o.settle(inventorydb.PickDueQuery(o.tenant, dueBefore.UTC(), page(limit)), "expired")
+// ExpireDue gives back the active reservations that have expired (by the database's clock: a
+// sweep cannot expire a hold early), the earliest first, at most limit of them, clamped to
+// 1..MaxPage (a sweep runs it until it returns fewer), and returns the ids.
+func (o Ops) ExpireDue(limit int) *runtime.SliceFuture[Settled] {
+	return o.settle(inventorydb.PickDueQuery(o.tenant, page(limit)), "expired")
 }
 
+// settle ends the picked reservations as outcome, after locking their stock items.
 func (o Ops) settle(picked runtime.Query, outcome string) *runtime.SliceFuture[Settled] {
-	return o.pl.Settle(o.tenant, picked, outcome)
+	o.pl.LockPicked(o.tenant, picked)
+	return o.pl.Settle(outcome, o.tenant, picked)
+}
+
+func itemsOf(lines Lines) []inventorydb.ItemRef {
+	items := make([]inventorydb.ItemRef, len(lines.lines))
+	for i, l := range lines.lines {
+		items[i] = inventorydb.ItemRef{VariantID: l.Variant, SellerID: l.Seller}
+	}
+	return items
 }
 
 // ReservationsOf lists the holder's reservations, in any status, by stock item.

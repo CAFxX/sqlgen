@@ -24,6 +24,7 @@ import (
 
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/audit"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/pricing"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/sellers"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/tenants"
 	"github.com/CAFxX/sqlgen/runtime"
@@ -155,6 +156,22 @@ func (a *App) SuspendSeller(ctx context.Context, tenant platform.TenantID, selle
 		return 0, err
 	}
 	return pause.RowsAffected()
+}
+
+// ChangePrice changes a listing's price as of now: the asking price (what search shows) and the
+// price history (what a quote answers for any time) change together or not at all, and the change
+// is recorded. A price change that the history refuses (pricing.PriceOverlaps: another change at
+// this instant) undoes the asking price's too.
+func (a *App) ChangePrice(ctx context.Context, tenant platform.TenantID, listing, priceMinor int64,
+	actor *int64) error {
+	return a.db.Write(ctx, tenant, func(p *runtime.Pipeline) error {
+		sellers.In(p, tenant).ChangePrice(listing, priceMinor).AssertRows(1).Label("change price")
+		pricing.In(p, tenant).SetPrice(runtime.Val(listing), priceMinor)
+		details, _ := json.Marshal(map[string]int64{"price_minor": priceMinor})
+		audit.In(p, tenant).Record(actor, "listing.price_changed", "listing", runtime.Val(listing),
+			details)
+		return nil
+	})
 }
 
 func optional(s string) *string {

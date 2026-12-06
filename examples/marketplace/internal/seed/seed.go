@@ -1,6 +1,6 @@
 // Package seed generates a deterministic, realistic marketplace: several tenants, each with the
 // category tree, typed attributes, a few hundred products with variants, images and relations,
-// sellers and live listings with stock, a little price history, promotions and coupons. The same
+// sellers and live listings with stock, priced periods, promotions and coupons. The same
 // Spec always produces the same data (but for the clock), so tests can assert on it and a demo
 // shows the same shop every time.
 //
@@ -221,16 +221,16 @@ func seedTenant(ctx context.Context, db *platform.DB, spec Spec, index int) (Ten
 		t.Listings = append(t.Listings, ids...)
 	}
 
-	// Phase 4: stock for every listing, a little price history, promotions and coupons.
+	// Phase 4: stock for every listing, priced periods, promotions and coupons.
 	if err := seedCommerce(ctx, db, r, &t); err != nil {
 		return Tenant{}, err
 	}
 	return t, nil
 }
 
-// seedCommerce stocks every listing (a few with a backorder limit), gives every seventh listing
-// a price history that ends at its asking price, and creates two promotions that apply by
-// themselves and two with a coupon each.
+// seedCommerce stocks every listing (a few with a backorder limit), opens a priced period at the
+// asking price of every seventh (history cannot be written into the past), and creates two
+// promotions that apply by themselves and two with a coupon each.
 func seedCommerce(ctx context.Context, db *platform.DB, r *rand.Rand, t *Tenant) error {
 	listings := make([]*runtime.RowFuture[sellers.Listing], len(t.Listings))
 	if err := db.Read(ctx, t.ID, func(p *runtime.Pipeline) error {
@@ -255,7 +255,6 @@ func seedCommerce(ctx context.Context, db *platform.DB, r *rand.Rand, t *Tenant)
 		prices = append(prices, l.PriceMinor)
 	}
 	now := time.Now()
-	day := 24 * time.Hour
 	return db.Write(ctx, t.ID, func(p *runtime.Pipeline) error {
 		stock, price := inventory.In(p, t.ID), pricing.In(p, t.ID)
 		for len(lines) > 0 {
@@ -278,13 +277,8 @@ func seedCommerce(ctx context.Context, db *platform.DB, r *rand.Rand, t *Tenant)
 			if i%7 != 0 {
 				continue
 			}
-			// two earlier prices, then the asking price
-			for _, step := range []struct {
-				percent int64
-				ago     time.Duration
-			}{{120, 90 * day}, {110, 45 * day}, {100, 10 * day}} {
-				price.SetPrice(runtime.Val(l.ID), prices[i]*step.percent/100, now.Add(-step.ago))
-			}
+			// the asking price becomes the price in force (history cannot be written into the past)
+			price.SetPrice(runtime.Val(l.ID), prices[i])
 		}
 		return seedPromotions(p, t, now)
 	})

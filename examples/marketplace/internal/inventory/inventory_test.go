@@ -3,11 +3,14 @@ package inventory_test
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"math/rand/v2"
 	"os"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,11 +30,28 @@ type world struct {
 	tenant   platform.TenantID
 	variants []int64
 	sellers  []int64
+	refs     atomic.Int64
+
+	ownerOnce sync.Once
+	ownerPool *sql.DB
+}
+
+// owner is a connection pool of the owner of the tables, opened once.
+func (w *world) owner(t *testing.T) *sql.DB {
+	w.ownerOnce.Do(func() { w.ownerPool = w.d.Open(t, platform.RoleOwner, false) })
+	return w.ownerPool
 }
 
 func newWorld(t *testing.T, variants int) *world {
 	t.Helper()
-	d := testpg.Get(t)
+	return worldIn(t, testpg.Get(t), variants)
+}
+
+// ref is a reference nobody used before, for a receipt or an adjustment.
+func (w *world) ref(what string) string { return fmt.Sprint(what, "-", w.refs.Add(1)) }
+
+func worldIn(t *testing.T, d *testpg.DB, variants int) *world {
+	t.Helper()
 	shop := d.NewShop(t)
 	app := d.Platform(t, platform.RoleApp)
 	app.SQL().SetMaxOpenConns(4) // enough to race, few enough to leave the server's slots to others
@@ -106,12 +126,14 @@ func (w *world) receive(t *testing.T, ls ...inventory.Line) {
 
 func (w *world) receiveErr(t *testing.T, ls inventory.Lines) error {
 	t.Helper()
-	return w.write(func(o inventory.Ops) { get(o.Receive(ls, "delivery"))(t) })
+	return w.write(func(o inventory.Ops) { get(o.Receive(ls, w.ref("delivery")))(t) })
 }
 
 func (w *world) adjust(t *testing.T, variant, seller, delta int64) error {
 	t.Helper()
-	return w.write(func(o inventory.Ops) { get(o.Adjust(variant, seller, delta, "count"))(t) })
+	return w.write(func(o inventory.Ops) {
+		get(o.Adjust(variant, seller, delta, w.ref("count")))(t)
+	})
 }
 
 func (w *world) backorder(t *testing.T, variant, seller, limit int64) error {
@@ -136,13 +158,50 @@ func (w *world) settle(t *testing.T, h string, commit bool, n int) ([]inventory.
 	return f.Get()
 }
 
-func (w *world) expire(t *testing.T, due time.Time, limit int) ([]inventory.Settled, error) {
+func (w *world) expire(t *testing.T, limit int) ([]inventory.Settled, error) {
 	t.Helper()
 	var f *runtime.SliceFuture[inventory.Settled]
-	if err := w.write(func(o inventory.Ops) { f = o.ExpireDue(due, limit) }); err != nil {
+	if err := w.write(func(o inventory.Ops) { f = o.ExpireDue(limit) }); err != nil {
 		return nil, err
 	}
 	return f.Get()
+}
+
+// age makes the active reservations of the holders expire an hour ago (or as long ago as ago says,
+// for a holder named in it): the owner of the tables does what no statement of the module does.
+func (w *world) age(t *testing.T, holders ...string) {
+	t.Helper()
+	ago := map[string]time.Duration{}
+	for _, h := range holders {
+		ago[h] = time.Hour
+	}
+	w.ageBy(t, ago)
+}
+
+func (w *world) ageBy(t *testing.T, ago map[string]time.Duration) {
+	t.Helper()
+	tx, err := w.owner(t).Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := tx.Exec(sql, args...); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	exec(`SELECT set_config('app.tenant_id', $1, true)`, fmt.Sprint(int64(w.tenant)))
+	for h, d := range ago {
+		exec(`UPDATE inventory.reservations SET
+			expires_at = now() - make_interval(secs => $3),
+			created_at = now() - make_interval(secs => $3) - interval '1 hour'
+			WHERE tenant_id = $1 AND holder = $2 AND status = 'active'`, int64(w.tenant), h,
+			d.Seconds())
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (w *world) reserve(h string, expires time.Time, ls ...inventory.Line) error {
@@ -164,11 +223,11 @@ type itemKey struct{ variant, seller int64 }
 type item struct{ onHand, reserved, limit int64 }
 
 type reservation struct {
-	item    itemKey
-	holder  string
-	status  string
-	qty     int64
-	expires time.Time
+	item   itemKey
+	holder string
+	status string
+	qty    int64
+	due    bool // in the model only: expired, and not yet ended
 }
 
 // state reads every stock item and reservation, as the control plane sees them.
@@ -201,8 +260,9 @@ func (w *world) state(t *testing.T) (map[itemKey]item, []reservation) {
 	}
 	for rows.Next() {
 		var r reservation
+		var expires time.Time
 		if err := rows.Scan(&r.item.variant, &r.item.seller, &r.holder, &r.status, &r.qty,
-			&r.expires); err != nil {
+			&expires); err != nil {
 			t.Fatal(err)
 		}
 		res = append(res, r)
@@ -262,8 +322,8 @@ func TestLinesAreValidatedAndMerged(t *testing.T) {
 			t.Fatal(err)
 		}
 		all := got.All()
-		if got.Len() != len(sums) || len(all) != len(sums) {
-			t.Fatalf("%d lines for %d distinct (variant, seller)", got.Len(), len(sums))
+		if len(all) != len(sums) {
+			t.Fatalf("%d lines for %d distinct (variant, seller)", len(all), len(sums))
 		}
 		for _, l := range all {
 			if sums[[2]int64{l.Variant, l.Seller}] != l.Quantity {
@@ -346,13 +406,24 @@ type model struct {
 	res   []*reservation
 }
 
-func (m *model) active(h string, k itemKey) *reservation {
+// holds is the reservation of the holder on the item that still promises it (neither ended nor
+// expired).
+func (m *model) holds(h string, k itemKey) *reservation {
 	for _, r := range m.res {
-		if r.holder == h && r.item == k && r.status == "active" {
+		if r.holder == h && r.item == k && r.status == "active" && !r.due {
 			return r
 		}
 	}
 	return nil
+}
+
+// end ends the reservation as the status says, giving its promise back.
+func (m *model) end(r *reservation, status string) {
+	r.status = status
+	m.items[r.item].reserved -= r.qty
+	if status == "committed" {
+		m.items[r.item].onHand -= r.qty
+	}
 }
 
 // Whatever happens to the stock (receipts, counts, backorder limits, reservations, releases,
@@ -375,7 +446,7 @@ func TestTheLedgerReplaysToTheBalances(t *testing.T) {
 			holders := []string{"cart-1", "cart-2", "cart-3", "order-9"}
 			for step := range 220 {
 				name := ""
-				switch op := r.IntN(8); op {
+				switch op := r.IntN(10); op {
 				case 0, 1: // receive
 					var ls []inventory.Line
 					for range 1 + r.IntN(3) {
@@ -430,12 +501,22 @@ func TestTheLedgerReplaysToTheBalances(t *testing.T) {
 					merged := lines(t, ls...)
 					expires := base.Add(time.Duration(1+r.IntN(48)) * time.Hour)
 					name = fmt.Sprint("reserve ", h, merged.All(), expires.Sub(base))
+					// the holds that ran out on these items end first, and count for nothing
 					want := true
 					for _, l := range merged.All() {
 						k := itemKey{l.Variant, l.Seller}
 						it := m.items[k]
-						if it == nil || m.active(h, k) != nil ||
-							it.reserved+l.Quantity > it.onHand+it.limit {
+						if it == nil {
+							want = false
+							continue
+						}
+						room := it.onHand + it.limit - it.reserved
+						for _, x := range m.res {
+							if x.item == k && x.status == "active" && x.due {
+								room += x.qty
+							}
+						}
+						if m.holds(h, k) != nil || l.Quantity > room {
 							want = false
 						}
 					}
@@ -443,8 +524,14 @@ func TestTheLedgerReplaysToTheBalances(t *testing.T) {
 					if want {
 						for _, l := range merged.All() {
 							k := itemKey{l.Variant, l.Seller}
+							for _, x := range m.res {
+								if x.item == k && x.status == "active" && x.due {
+									m.end(x, "expired")
+								}
+							}
 							m.items[k].reserved += l.Quantity
-							m.res = append(m.res, &reservation{k, h, "active", l.Quantity, expires})
+							m.res = append(m.res, &reservation{item: k, holder: h, status: "active",
+								qty: l.Quantity})
 						}
 					}
 					if !want && err != nil && refusal(err) != inventory.OutOfStock &&
@@ -458,36 +545,35 @@ func TestTheLedgerReplaysToTheBalances(t *testing.T) {
 				case 6: // release or commit
 					h := holders[r.IntN(len(holders))]
 					commit := r.IntN(2) == 0
-					var mine []*reservation
+					var mine, holding []*reservation // all the active ones, those not expired
 					for _, x := range m.res {
 						if x.holder == h && x.status == "active" {
 							mine = append(mine, x)
+							if !x.due {
+								holding = append(holding, x)
+							}
 						}
 					}
-					n := max(1, len(mine)+r.IntN(2)) // sometimes one more than the holder has
+					n := max(1, len(holding)+r.IntN(2)) // sometimes one more than the holder has
 					name = fmt.Sprint("settle ", h, " commit=", commit, " n=", n)
 					settled, err := w.settle(t, h, commit, n)
-					want := n == len(mine) && len(mine) > 0 || !commit
-					if commit && want {
-						for _, x := range mine {
+					want, ended, status := true, mine, "released"
+					if commit {
+						want, ended, status = n == len(holding) && len(holding) > 0, holding,
+							"committed"
+						for _, x := range holding {
 							if m.items[x.item].onHand < x.qty {
 								want = false
 							}
 						}
 					}
 					if want {
-						for _, x := range mine {
-							m.items[x.item].reserved -= x.qty
-							if commit {
-								m.items[x.item].onHand -= x.qty
-								x.status = "committed"
-							} else {
-								x.status = "released"
-							}
+						for _, x := range ended {
+							m.end(x, status)
 						}
-						if err == nil && len(settled) != len(mine) {
+						if err == nil && len(settled) != len(ended) {
 							t.Fatalf("step %d %s: %d settled, want %d", step, name, len(settled),
-								len(mine))
+								len(ended))
 						}
 					}
 					if commit {
@@ -495,18 +581,25 @@ func TestTheLedgerReplaysToTheBalances(t *testing.T) {
 					} else if err != nil {
 						t.Fatalf("step %d %s: %v", step, name, err)
 					}
-				case 7: // expire
-					due := base.Add(time.Duration(r.IntN(50)) * time.Hour)
-					name = fmt.Sprint("expire due ", due.Sub(base))
-					settled, err := w.expire(t, due, 1000)
+				case 7, 9: // a holder's holds run out of time
+					h := holders[r.IntN(len(holders))]
+					name = fmt.Sprint("age ", h)
+					w.age(t, h)
+					for _, x := range m.res {
+						if x.holder == h && x.status == "active" {
+							x.due = true
+						}
+					}
+				case 8: // the sweep
+					name = "expire"
+					settled, err := w.expire(t, 1000)
 					if err != nil {
 						t.Fatalf("step %d %s: %v", step, name, err)
 					}
 					n := 0
 					for _, x := range m.res {
-						if x.status == "active" && !x.expires.After(due) {
-							x.status = "expired"
-							m.items[x.item].reserved -= x.qty
+						if x.status == "active" && x.due {
+							m.end(x, "expired")
 							n++
 						}
 					}

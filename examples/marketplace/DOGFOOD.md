@@ -139,7 +139,7 @@ suggests; the facade's first doc comment said so wrongly and the oracle test fou
 
 Seen again in stage 3a: the generated `BundleComponents` takes its two bounds (depth, links) in the order they first
 appear in the SQL, and both are integers, so a reordered statement would swap them without a compile error; the
-facade passes them by name from constants and the bounds tests (`TestBundlesStayWithinTheBounds`) would notice.
+facade passes them by name from constants and the bounds tests (`TestBundleExpansionIsBounded`) would notice.
 
 `MoveCategory(newParentID, tenantID, id)` because `SET parent_id = :new_parent_id` comes before `WHERE tenant_id`;
 `RelatedProducts(productID, tenantID, relations)`. Reordering SQL silently reorders the Go signature, and the facades
@@ -218,9 +218,10 @@ a typed refusal (`PriceOverlaps`). Not a sqlgen defect; recorded because it deci
 
 ### 18. The work a plan does inside a function is invisible to `EXPLAIN` (low)
 
-`testpg.Explainer` sums loops times rows over plan nodes; a statement that calls `catalog.bundle_leaves` or
-a trigger's check does its work in a function body that is not part of the plan `EXPLAIN ANALYZE` shows. The bounded work
-of those is pinned by their own tests (`TestBundlesStayWithinTheBounds`), not by the plan test. Proposed for
+`testpg.Explainer` sums loops times rows over plan nodes; a statement that calls a function or
+fires a trigger does its work in a function body that is not part of the plan `EXPLAIN ANALYZE` shows. The bounded work
+of those has to be pinned by their own tests (`TestBundleExpansionIsBounded`), not by the plan test; the stage 3a
+modules have no stored code, so their plans show all of their work. Proposed for
 the generator: nothing; for the example, `auto_explain` with `log_nested_statements` in the test database.
 
 ## Composition ergonomics

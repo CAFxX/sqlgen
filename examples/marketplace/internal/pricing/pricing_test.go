@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/big"
 	"math/rand/v2"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -29,7 +31,12 @@ type world struct {
 
 func newWorld(t *testing.T) *world {
 	t.Helper()
-	d := testpg.Get(t)
+	return worldOf(t, testpg.Get(t))
+}
+
+// worldOf is a marketplace of a test's own in the database d.
+func worldOf(t *testing.T, d *testpg.DB) *world {
+	t.Helper()
 	shop := d.NewShop(t)
 	app := d.Platform(t, platform.RoleApp)
 	app.SQL().SetMaxOpenConns(4) // enough to race, few enough to leave the server's slots to others
@@ -69,10 +76,16 @@ func (w *world) quote(t *testing.T, at time.Time, listings ...int64) []pricing.Q
 	return rows
 }
 
-func (w *world) setPrice(listing, price int64, from time.Time) error {
+// setPrice sets the price as of the database's now.
+func (w *world) setPrice(listing, price int64) error {
 	return w.write(func(o pricing.Ops, _ *runtime.Pipeline) {
-		o.SetPrice(runtime.Val(listing), price, from)
+		o.SetPrice(runtime.Val(listing), price)
 	})
+}
+
+// endPromotion ends the promotion.
+func (w *world) endPromotion(id int64) error {
+	return w.write(func(o pricing.Ops, _ *runtime.Pipeline) { o.EndPromotion(id) })
 }
 
 // count runs a query that returns one number as the control plane.
@@ -103,80 +116,78 @@ func refusal(err error) pricing.Refusal {
 
 // ---- Discounts ----
 
-// What a promotion takes off is never more than the price, never negative, grows with the price,
-// and Go and the database say the same of every case (one definition of the arithmetic).
-func TestDiscountAgreesWithTheDatabase(t *testing.T) {
+// What a promotion takes off is what an exact oracle says (a share of the price in basis points,
+// rounded down, or an amount, never more than the price), at the edges of every range and at
+// random, as a quote has it: prices, discounts and what is payable.
+func TestTheQuoteTakesOffExactlyWhatTheOracleSays(t *testing.T) {
 	t.Parallel()
-	d := testpg.Get(t)
-	db := d.Open(t, platform.RoleOperator, false)
+	w := newWorld(t)
+	type discount struct {
+		d      pricing.Discount
+		bps    int32 // of a share, else 0
+		amount int64
+	}
+	oracle := func(d discount, price int64) int64 {
+		if d.bps == 0 {
+			return min(d.amount, price)
+		}
+		off := new(big.Int).Mul(big.NewInt(price), big.NewInt(int64(d.bps)))
+		return off.Div(off, big.NewInt(10000)).Int64()
+	}
 	r := rand.New(rand.NewPCG(7, 7))
-	var kinds []string
-	var bps []int32
-	var amounts, prices, want []int64
-	price := func() int64 {
-		switch r.IntN(4) {
-		case 0:
-			return r.Int64N(100)
-		case 1:
-			return r.Int64N(1_000_000)
-		case 2:
-			return r.Int64N(math.MaxInt64)
-		}
-		return math.MaxInt64 - r.Int64N(3)
+	prices := []int64{0, 1, 2, 3, 9, 99, 9999, 10000, 10001, 19999, 20001, 1 << 32, 1<<53 + 1,
+		1<<62 - 1, 1 << 62, 1<<63 - 3, 1<<63 - 2, 1<<63 - 1}
+	for range 60 {
+		prices = append(prices, []int64{r.Int64N(100), r.Int64N(1_000_000), r.Int64N(math.MaxInt64),
+			math.MaxInt64 - r.Int64N(3)}[r.IntN(4)])
 	}
-	for range 3000 {
-		var disc pricing.Discount
-		var kind string
-		b, a := int32(1), int64(1)
-		if r.IntN(2) == 0 {
-			b = int32(1 + r.IntN(10000))
-			if r.IntN(10) == 0 {
-				b = 10000
-			}
-			disc, kind = get(pricing.Percent(b))(t), pricing.KindPercent
-		} else {
-			a = 1 + r.Int64N(1<<(1+r.IntN(62)))
-			disc, kind = get(pricing.Fixed(a))(t), pricing.KindFixed
-		}
-		p := price()
-		got := disc.Of(p)
-		if got < 0 || got > p {
-			t.Fatalf("%s %d/%d on %d takes off %d", kind, b, a, p, got)
-		}
-		if kind == pricing.KindPercent && b == 10000 && got != p {
-			t.Fatalf("all of %d is %d", p, got)
-		}
-		if more := disc.Of(p / 2); more > got {
-			t.Fatalf("%s %d/%d: %d takes off %d, half of it %d", kind, b, a, p, got, more)
-		}
-		kinds, bps, amounts, prices, want = append(kinds, kind), append(bps, b),
-			append(amounts, a), append(prices, p), append(want, got)
+	var discounts []discount
+	for _, bps := range []int32{1, 2, 3, 5000, 9999, 10000, int32(1 + r.IntN(10000))} {
+		discounts = append(discounts, discount{d: get(pricing.Percent(bps))(t), bps: bps})
 	}
-	rows, err := db.Query(`SELECT pricing.discount(k, b, a, p) FROM unnest($1::text[], $2::int[],
-		$3::bigint[], $4::bigint[]) WITH ORDINALITY AS t(k, b, a, p, n) ORDER BY n`,
-		kinds, bps, amounts, prices)
-	if err != nil {
-		t.Fatal(err)
+	for _, amount := range []int64{1, 2, 10000, 1 << 40, 1<<63 - 1,
+		1 + r.Int64N(1<<(1+r.IntN(62)))} {
+		discounts = append(discounts, discount{d: get(pricing.Fixed(amount))(t), amount: amount})
 	}
-	defer rows.Close()
-	for i := 0; rows.Next(); i++ {
-		var got int64
-		if err := rows.Scan(&got); err != nil {
+	// the price in force is the history's, which is not bounded as a listing's asking price is
+	asking := make([]int64, len(prices))
+	for i := range asking {
+		asking[i] = 1000
+	}
+	offers := w.shop.Offers(t, w.shop.Product(t, "Priced", asking...))
+	listings := make([]int64, len(offers))
+	for i, o := range offers {
+		listings[i] = o.Listing
+	}
+	w.shop.Exec(t, `INSERT INTO pricing.listing_prices (tenant_id, listing_id, period, price_minor)
+		SELECT $1, u.l, tstzrange(now() - interval '1 hour', NULL), u.p
+		FROM unnest($2::bigint[], $3::bigint[]) AS u(l, p)`, w.tenant, listings, prices)
+
+	now := time.Now().UTC()
+	win := get(pricing.NewWindow(now.Add(-time.Hour), nil))(t)
+	for _, d := range discounts { // one promotion at a time: the best of one is itself
+		spec := get(pricing.NewPromotion("p", d.d, win, nil, false))(t)
+		var id *runtime.RowFuture[int64]
+		create := func(o pricing.Ops, _ *runtime.Pipeline) { id = o.CreatePromotion(spec) }
+		if err := w.write(create); err != nil {
 			t.Fatal(err)
 		}
-		if got != want[i] {
-			t.Fatalf("%s %d/%d on %d: Go takes off %d, the database %d", kinds[i], bps[i],
-				amounts[i], prices[i], want[i], got)
+		rows := w.quote(t, now, listings...)
+		if len(rows) != len(prices) {
+			t.Fatalf("%d of %d listings quoted", len(rows), len(prices))
 		}
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	if neg := get(pricing.Fixed(5))(t).Of(-3); neg != 0 {
-		t.Fatalf("a negative price has a discount of %d", neg)
-	}
-	if zero := (pricing.Discount{}).Of(100); zero != 0 {
-		t.Fatalf("the zero discount takes off %d", zero)
+		for i, row := range rows { // by listing id: the order of the prices
+			want := oracle(d, prices[i])
+			if row.ListingID != listings[i] || row.PriceMinor != prices[i] ||
+				row.DiscountMinor != want || row.PayableMinor != prices[i]-want {
+				t.Fatalf("%+v of price %d: the quote takes off %d, want %d", d.d, prices[i],
+					row.DiscountMinor, want)
+			}
+		}
+		end := get(id.Get())(t)
+		if err := w.endPromotion(end); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -220,233 +231,18 @@ func TestConstructorsRefuseWhatCannotBeStored(t *testing.T) {
 		t.Errorf("a typed code is %q", code)
 	}
 	if d, err := pricing.DiscountFrom("percent", ptr1(int32(2500)), nil); err != nil ||
-		d.Of(1000) != 250 {
+		d != get(pricing.Percent(2500))(t) {
 		t.Errorf("DiscountFrom percent: %v, %v", d, err)
 	}
-	if d, err := pricing.DiscountFrom("fixed", nil, &one); err != nil || d.Of(5) != 1 {
+	if d, err := pricing.DiscountFrom("fixed", nil, &one); err != nil ||
+		d != get(pricing.Fixed(1))(t) {
 		t.Errorf("DiscountFrom fixed: %v, %v", d, err)
-	}
-	if !w.Contains(now) || w.Contains(now.Add(-time.Nanosecond)) {
-		t.Error("a window contains its start and nothing before it")
-	}
-	end := now.Add(time.Hour)
-	closed := get(pricing.NewWindow(now, &end))(t)
-	if closed.Contains(end) || !closed.Contains(end.Add(-time.Nanosecond)) {
-		t.Error("a window excludes its end")
 	}
 }
 
 func second[A, B any](_ A, b B) B { return b }
 
 func ptr1[T any](v T) *T { return &v }
-
-// ---- Price history ----
-
-// Whatever sequence of changes a listing's price goes through, the history is one contiguous chain
-// of periods, and the price at any time is the one of the latest change at or before it (the
-// asking price before the first).
-func TestPriceAtAnyTime(t *testing.T) {
-	t.Parallel()
-	w := newWorld(t)
-	product := w.shop.Product(t, "Lamp", 1000)
-	listing := w.shop.Offers(t, product)[0].Listing
-	r := rand.New(rand.NewPCG(3, 4))
-	base := time.Now().UTC().Truncate(time.Second).Add(-300 * time.Hour)
-
-	var changes []time.Time
-	var prices []int64
-	at := base
-	for range 12 {
-		at = at.Add(time.Duration(1+r.IntN(20)) * time.Hour)
-		price := r.Int64N(5000)
-		if err := w.setPrice(listing, price, at); err != nil {
-			t.Fatalf("change at %v to %d: %v", at, price, err)
-		}
-		changes, prices = append(changes, at), append(prices, price)
-	}
-
-	var f *runtime.SliceFuture[pricing.PricePeriod]
-	if err := w.read(func(o pricing.Ops) { f = o.PriceHistory(listing, 1000) }); err != nil {
-		t.Fatal(err)
-	}
-	history := get(f.Get())(t)
-	if len(history) != len(changes) {
-		t.Fatalf("%d periods for %d changes", len(history), len(changes))
-	}
-	for i, p := range history { // latest first
-		k := len(changes) - 1 - i
-		if !p.ValidFrom.Equal(changes[k]) || p.PriceMinor != prices[k] {
-			t.Fatalf("period %d is %v at %d, want %v at %d", k, p.ValidFrom, p.PriceMinor,
-				changes[k], prices[k])
-		}
-		if (i == 0) != (p.ValidTo == nil) {
-			t.Fatalf("period %d ends at %v: only the latest is open", k, p.ValidTo)
-		}
-		if i > 0 && !history[i-1].ValidFrom.Equal(*p.ValidTo) {
-			t.Fatalf("period %d ends at %v, the next starts at %v", k, p.ValidTo,
-				history[i-1].ValidFrom)
-		}
-	}
-
-	oracle := func(at time.Time) int64 {
-		price := int64(1000) // the asking price, which pricing does not change
-		for i, c := range changes {
-			if !c.After(at) {
-				price = prices[i]
-			}
-		}
-		return price
-	}
-	probes := []time.Time{base.Add(-time.Hour), changes[0], changes[0].Add(-time.Microsecond),
-		time.Now(), changes[len(changes)-1]}
-	for range 40 {
-		probes = append(probes,
-			base.Add(time.Duration(r.Int64N(int64(310*time.Hour)))).Truncate(time.Microsecond))
-	}
-	for _, at := range probes {
-		rows := w.quote(t, at, listing)
-		if len(rows) != 1 || rows[0].PriceMinor != oracle(at) ||
-			rows[0].PayableMinor != oracle(at) {
-			t.Fatalf("at %v: %+v, want a price of %d", at, rows, oracle(at))
-		}
-	}
-}
-
-// A price change that the history cannot hold is refused as a whole, and leaves it as it was.
-func TestPriceChangesAreRefusedWholesale(t *testing.T) {
-	t.Parallel()
-	w := newWorld(t)
-	product := w.shop.Product(t, "Lamp", 1000)
-	listing := w.shop.Offers(t, product)[0].Listing
-	start := time.Now().UTC().Truncate(time.Second).Add(-10 * time.Hour)
-	if err := w.setPrice(listing, 900, start); err != nil {
-		t.Fatal(err)
-	}
-	history := func() (rows []pricing.PricePeriod) {
-		var f *runtime.SliceFuture[pricing.PricePeriod]
-		if err := w.read(func(o pricing.Ops) { f = o.PriceHistory(listing, 10) }); err != nil {
-			t.Fatal(err)
-		}
-		return get(f.Get())(t)
-	}
-	before := history()
-
-	for name, c := range map[string]struct {
-		from  time.Time
-		price int64
-		want  pricing.Refusal
-	}{
-		"at the start of the open period": {start, 800, pricing.PriceOverlaps},
-		"before the start of the open period": {start.Add(-time.Hour), 800,
-			pricing.PriceOverlaps},
-		"in the future": {time.Now().Add(time.Hour), 800, pricing.PriceInTheFuture},
-	} {
-		err := w.setPrice(listing, c.price, c.from)
-		if got, ok := pricing.AsRefusal(err); !ok || got != c.want {
-			t.Errorf("%s: refusal %v (%v), want %v", name, got, err, c.want)
-		}
-	}
-	if err := w.setPrice(listing, -1, start.Add(time.Hour)); platform.Constraint(err) !=
-		"listing_prices_price_minor_check" {
-		t.Errorf("a negative price: %v", err)
-	}
-	if err := w.setPrice(listing+1_000_000, 5, start.Add(time.Hour)); platform.SQLState(err) !=
-		"23503" {
-		t.Errorf("an unknown listing: %v", err)
-	}
-	if after := history(); !slices.EqualFunc(before, after, func(a, b pricing.PricePeriod) bool {
-		return a.ValidFrom.Equal(b.ValidFrom) && a.PriceMinor == b.PriceMinor &&
-			(a.ValidTo == nil) == (b.ValidTo == nil)
-	}) {
-		t.Fatalf("refused changes altered the history: %+v then %+v", before, after)
-	}
-	if _, ok := pricing.AsRefusal(errors.New("something else")); ok {
-		t.Error("an unrelated error is not a refusal")
-	}
-}
-
-// The database itself keeps periods apart and the history append-only, for any writer.
-func TestHistoryIsProtectedInTheDatabase(t *testing.T) {
-	t.Parallel()
-	w := newWorld(t)
-	product := w.shop.Product(t, "Lamp", 1000)
-	listing := w.shop.Offers(t, product)[0].Listing
-	start := time.Now().UTC().Truncate(time.Second).Add(-10 * time.Hour)
-	if err := w.setPrice(listing, 900, start); err != nil {
-		t.Fatal(err)
-	}
-	if err := w.setPrice(listing, 800, start.Add(time.Hour)); err != nil {
-		t.Fatal(err)
-	}
-	tenant := int64(w.tenant)
-	for name, c := range map[string]struct{ sql, constraint, state string }{
-		"an overlapping period": {`INSERT INTO pricing.listing_prices (tenant_id, listing_id,
-			period, price_minor)
-			VALUES ($1, $2, tstzrange(now() - interval '1 hour', now()), 1)`,
-			"listing_prices_do_not_overlap", ""},
-		"an empty period": {`INSERT INTO pricing.listing_prices (tenant_id, listing_id, period,
-			price_minor) VALUES ($1, $2, 'empty', 1)`, "listing_prices_period_is_proper", ""},
-		"a period from the beginning of time": {`INSERT INTO pricing.listing_prices (tenant_id,
-			listing_id, period, price_minor) VALUES ($1, $2, '(,)', 1)`,
-			"listing_prices_period_is_proper", ""},
-		"a changed price": {`UPDATE pricing.listing_prices SET price_minor = 1
-			WHERE tenant_id = $1 AND listing_id = $2`, "", "42501"},
-		"a reopened period": {`UPDATE pricing.listing_prices SET period = tstzrange(lower(period),
-			NULL) WHERE tenant_id = $1 AND listing_id = $2 AND NOT upper_inf(period)`, "", "42501"},
-		"a moved start": {`UPDATE pricing.listing_prices SET period = tstzrange(lower(period) -
-			interval '1 minute', upper(period)) WHERE tenant_id = $1 AND listing_id = $2
-			AND upper_inf(period)`, "", "42501"},
-		"a deletion": {`DELETE FROM pricing.listing_prices WHERE tenant_id = $1
-			AND listing_id = $2`, "", "42501"},
-		"a truncation": {`TRUNCATE pricing.listing_prices`, "", "42501"},
-	} {
-		args := []any{tenant, listing}
-		if c.sql == `TRUNCATE pricing.listing_prices` {
-			args = nil
-		}
-		err := w.d.AsOwner(t, w.tenant, c.sql, args...)
-		if c.constraint != "" && platform.Constraint(err) != c.constraint ||
-			c.state != "" && platform.SQLState(err) != c.state {
-			t.Errorf("%s: %v", name, err)
-		}
-	}
-	if n := w.count(t, `SELECT count(*) FROM pricing.listing_prices WHERE tenant_id = $1`,
-		tenant); n != 2 {
-		t.Fatalf("%d periods left after the refused changes, want 2", n)
-	}
-}
-
-// Of any number of changes of one listing at one time, exactly one is made.
-func TestConcurrentPriceChangesTakeTurns(t *testing.T) {
-	t.Parallel()
-	w := newWorld(t)
-	product := w.shop.Product(t, "Lamp", 1000)
-	listing := w.shop.Offers(t, product)[0].Listing
-	start := time.Now().UTC().Truncate(time.Second).Add(-10 * time.Hour)
-	if err := w.setPrice(listing, 900, start); err != nil {
-		t.Fatal(err)
-	}
-	change := start.Add(time.Hour)
-	errs := testpg.Together(6, func(i int) error {
-		return w.setPrice(listing, int64(100+i), change)
-	})
-	won := 0
-	for _, err := range errs {
-		switch {
-		case err == nil:
-			won++
-		case refusal(err) != pricing.PriceOverlaps:
-			t.Errorf("a loser failed with %v", err)
-		}
-	}
-	if won != 1 {
-		t.Fatalf("%d changes won, want 1", won)
-	}
-	if n := w.count(t, `SELECT count(*) FROM pricing.listing_prices WHERE tenant_id = $1
-		AND listing_id = $2 AND upper_inf(period)`, int64(w.tenant), listing); n != 1 {
-		t.Fatalf("%d open periods", n)
-	}
-}
 
 // ---- Promotions ----
 
@@ -457,6 +253,16 @@ type promo struct {
 	from, to    time.Time // to zero: no end
 	ended       bool
 	id          int64
+	bps         int32 // of a percent promotion, else amount
+	amount      int64
+}
+
+// off is what the promotion takes off a price (of a few thousand: no overflow here).
+func (p *promo) off(price int64) int64 {
+	if p.bps > 0 {
+		return price * int64(p.bps) / 10000
+	}
+	return min(p.amount, price)
 }
 
 func (w *world) promote(t *testing.T, name string, p *promo) {
@@ -527,9 +333,11 @@ func TestPricedOffersApplyTheBestAutomaticPromotion(t *testing.T) {
 					p.seller = ptr1(other)
 				}
 				if r.IntN(2) == 0 {
-					p.d = get(pricing.Percent(int32(1 + r.IntN(10000))))(t)
+					p.bps = int32(1 + r.IntN(10000))
+					p.d = get(pricing.Percent(p.bps))(t)
 				} else {
-					p.d = get(pricing.Fixed(1 + r.Int64N(2500)))(t)
+					p.amount = 1 + r.Int64N(2500)
+					p.d = get(pricing.Fixed(p.amount))(t)
 				}
 				w.promote(t, fmt.Sprint("promotion ", i), p)
 				promos = append(promos, p)
@@ -558,7 +366,7 @@ func TestPricedOffersApplyTheBestAutomaticPromotion(t *testing.T) {
 						if p.needsCoupon || p.ended || !sellerOK || !open {
 							continue
 						}
-						if d := p.d.Of(l.price); best == nil || d > most {
+						if d := p.off(l.price); best == nil || d > most {
 							best, most = p, d
 						}
 					}
@@ -593,13 +401,26 @@ func TestQuoteOnlyPricesListingsOnSale(t *testing.T) {
 		t.Fatalf("quote of a live, a paused and an unknown listing: %+v", rows)
 	}
 	w.write(func(o pricing.Ops, _ *runtime.Pipeline) {
+		ids := func(n int) []int64 {
+			ids := make([]int64, n)
+			for i := range ids {
+				ids[i] = int64(i + 1)
+			}
+			return ids
+		}
 		for name, listings := range map[string][]int64{
-			"none": nil, "too many": make([]int64, pricing.MaxQuoteListings+1), "zero": {0},
+			"none": nil, "too many": ids(pricing.MaxQuoteListings + 1), "zero": {0},
 			"negative": {5, -1},
 		} {
 			if _, err := o.Quote(time.Now(), listings); !errors.Is(err, pricing.ErrBad) {
 				t.Errorf("%s: %v", name, err)
 			}
+		}
+		if _, err := o.Quote(time.Now(), ids(pricing.MaxQuoteListings)); err != nil {
+			t.Errorf("as many as are allowed: %v", err)
+		}
+		if _, err := o.Quote(time.Now(), ids(1)); err != nil {
+			t.Errorf("one: %v", err)
 		}
 	})
 }
@@ -663,17 +484,32 @@ func TestPromotionsAreBounded(t *testing.T) {
 		t.Fatal("promotions are not listed oldest first")
 	}
 	first := all[0].ID
-	var ended [2]*runtime.ExecFuture
+	var ended [2]*runtime.SliceFuture[int64]
 	if err := w.write(func(o pricing.Ops, _ *runtime.Pipeline) {
 		ended[0], ended[1] = o.EndPromotion(first), o.EndPromotion(first)
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if a, b := get(ended[0].RowsAffected())(t), get(ended[1].RowsAffected())(t); a != 1 || b != 0 {
-		t.Fatalf("ending a promotion twice affected %d then %d rows", a, b)
+	if a, b := get(ended[0].Get())(t), get(ended[1].Get())(t); !slices.Equal(a, []int64{first}) ||
+		len(b) != 0 {
+		t.Fatalf("ending a promotion twice ended %v then %v", a, b)
 	}
 	if err := make1(false); err != nil {
 		t.Fatalf("ending a promotion makes room for another: %v", err)
+	}
+	// ending one that needs a coupon makes none
+	var withCoupon int64
+	for _, p := range all {
+		if p.NeedsCoupon {
+			withCoupon = p.ID
+			break
+		}
+	}
+	if err := w.endPromotion(withCoupon); err != nil {
+		t.Fatal(err)
+	}
+	if err := make1(false); refusal(err) != pricing.TooManyPromotions {
+		t.Fatalf("ending a promotion that needs a coupon made room: %v", err)
 	}
 }
 
@@ -749,7 +585,7 @@ func TestRedemptionRules(t *testing.T) {
 		t.Fatalf("redeem: %+v, %v", terms, err)
 	}
 	d, err := pricing.DiscountFrom(terms.Kind, terms.PercentBps, terms.AmountMinor)
-	if err != nil || d.Of(1000) != 250 {
+	if err != nil || d != get(pricing.Fixed(250))(t) {
 		t.Fatalf("the terms of the redeemed promotion: %v, %v", d, err)
 	}
 	consistent(save, 1)
@@ -759,8 +595,23 @@ func TestRedemptionRules(t *testing.T) {
 	}
 	consistent(save, 1) // the failed claim did not count
 
-	if _, err := w.redeem(save.code, bob, "order-1"); platform.SQLState(err) != "23505" {
-		t.Fatalf("a reference used twice: %v", err)
+	// a retry (the same party and reference) finds the redemption it made and counts nothing
+	var first, again pricing.Redemption
+	if err := w.write(func(o pricing.Ops, _ *runtime.Pipeline) {
+		first = o.Redeem(save.code, runtime.Val(alice), "order-1")
+		again = o.Redeem(save.code, runtime.Val(alice), "order-1")
+	}); err != nil {
+		t.Fatalf("a retry: %v", err)
+	}
+	if a, _, err := first.Get(); err != nil {
+		t.Fatal(err)
+	} else if b, _, err := again.Get(); err != nil || a != b {
+		t.Fatalf("a retry found redemption %d, then %d (%v)", a, b, err)
+	}
+	consistent(save, 1)
+	// another party cannot take the reference of a redemption
+	if _, err := w.redeem(save.code, bob, "order-1"); refusal(err) != pricing.CouponUnavailable {
+		t.Fatalf("a reference used by another party: %v", err)
 	}
 	consistent(save, 1)
 
@@ -831,25 +682,12 @@ func TestRedemptionRules(t *testing.T) {
 	})
 
 	t.Run("redemptions are a record", func(t *testing.T) {
-		app := w.d.Open(t, platform.RoleApp, false)
-		for _, q := range []string{
-			`UPDATE pricing.redemptions SET reference = 'x'`, `DELETE FROM pricing.redemptions`,
-			`TRUNCATE pricing.redemptions`,
-		} {
-			if err := w.d.AsOwner(t, w.tenant, q); platform.SQLState(err) != "42501" {
-				t.Errorf("%s as owner: %v", q, err)
-			}
-		}
-		_, err := app.Exec(`UPDATE pricing.redemptions SET reference = 'x'`)
+		_, err := w.d.Open(t, platform.RoleApp, false).Exec(`UPDATE pricing.redemptions
+			SET reference = 'x'`)
 		if platform.SQLState(err) != "42501" {
 			t.Errorf("an update as the application: %v", err)
 		}
 		consistent(save, 3)
-		if err := w.d.AsOwner(t, w.tenant, `UPDATE pricing.coupons SET redeemed_count = 4
-			WHERE tenant_id = $1 AND id = $2`, tenant, save.id); platform.Constraint(err) !=
-			"coupons_redemptions_within_limit" {
-			t.Errorf("a counter past the limit: %v", err)
-		}
 	})
 }
 
@@ -942,62 +780,299 @@ func TestConcurrentRedemptionsRespectEveryLimit(t *testing.T) {
 	})
 }
 
-// The per-party limit is a constraint of the table, not only of the statements that respect it: two
-// transactions that insert a party's redemptions by hand still take turns on the coupon and the
-// second is refused.
-func TestPartyLimitHoldsForAnyWriter(t *testing.T) {
+// A retry of a redemption that races itself redeems once: every attempt finds the one redemption.
+func TestARetriedRedemptionRacingItselfRedeemsOnce(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	party := w.shop.Party(t, "Alice")
-	c := w.coupon(t, "BYHAND", nil, 1, promo{})
-	pool := w.d.Open(t, platform.RoleOperator, false)
-	ctx := context.Background()
-	insert := `INSERT INTO pricing.redemptions (tenant_id, coupon_id, party_id, reference)
-		VALUES ($1, $2, $3, $4)`
-	first, err := pool.BeginTx(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer first.Rollback()
-	second, err := pool.BeginTx(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer second.Rollback()
-	var pid int
-	if err := second.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := first.ExecContext(ctx, insert, int64(w.tenant), c.id, party, "a"); err != nil {
-		t.Fatal(err)
-	}
-	failed := make(chan error, 1)
-	go func() {
-		_, err := second.ExecContext(ctx, insert, int64(w.tenant), c.id, party, "b")
-		failed <- err
-	}()
-	// the second insert waits for the coupon's lock, which the first holds until it commits
-	deadline := time.Now().Add(10 * time.Second)
-	for waiting := false; !waiting; {
-		if time.Now().After(deadline) {
-			t.Fatal("the second insert never waited for the coupon's lock")
+	c := w.coupon(t, "RETRIED", nil, 1, promo{})
+	errs := testpg.Together(8, func(int) error {
+		_, err := w.redeem(c.code, party, "checkout-1")
+		return err
+	})
+	for _, err := range errs {
+		if err != nil {
+			t.Errorf("an attempt: %v", err)
 		}
-		select {
-		case err := <-failed:
-			t.Fatalf("the second insert did not wait for the first: %v", err)
+	}
+	if n := w.count(t, `SELECT redeemed_count FROM pricing.coupons WHERE tenant_id = $1
+		AND id = $2`, int64(w.tenant), c.id); n != 1 {
+		t.Fatalf("redeemed %d times", n)
+	}
+}
+
+// Whatever mix of redemptions arrives (new ones, retries, other parties, other coupons), each is
+// accepted or refused as the limits say, and the counters of the coupons and of their parties are
+// the redemptions that were recorded: the numbers the limits rest on.
+func TestRedemptionCountersAreTheRedemptions(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	r := rand.New(rand.NewPCG(21, 22))
+	parties := []int64{w.shop.Party(t, "Alice"), w.shop.Party(t, "Bob"), w.shop.Party(t, "Carol")}
+	three := int64(3)
+	type limits struct {
+		coupon   shopCoupon
+		max      int64 // 0: unlimited
+		perParty int
+	}
+	coupons := []limits{{w.coupon(t, "CNTA", &three, 2, promo{}), 3, 2},
+		{w.coupon(t, "CNTB", nil, 1, promo{}), 0, 1}, {w.coupon(t, "CNTC", nil, 3, promo{}), 0, 3}}
+	byParty := map[[2]int]int{} // redemptions of (coupon, party)
+	total := map[int]int{}      // redemptions of a coupon
+	owner := map[string]int{}   // the party that redeemed with a reference, per coupon
+	for step := range 150 {
+		ci, pi := r.IntN(len(coupons)), r.IntN(len(parties))
+		c, ref := coupons[ci], fmt.Sprint("ref-", r.IntN(30))
+		_, err := w.redeem(c.coupon.code, parties[pi], ref)
+		prior, seen := owner[fmt.Sprint(ci, ref)]
+		partyFull := byParty[[2]int{ci, pi}] >= c.perParty
+		couponFull := c.max > 0 && int64(total[ci]) >= c.max
+		switch {
+		case seen && prior == pi: // a retry finds its redemption again
+			if err != nil {
+				t.Fatalf("step %d: a retry: %v", step, err)
+			}
+		case seen: // the reference is another party's: this one has no redemption to find
+			if refusal(err) != pricing.CouponUnavailable {
+				t.Fatalf("step %d: another party's reference: %v", step, err)
+			}
+		case partyFull:
+			if refusal(err) != pricing.PartyLimitReached {
+				t.Fatalf("step %d: a party at its share: %v", step, err)
+			}
+		case couponFull:
+			if refusal(err) != pricing.CouponUnavailable {
+				t.Fatalf("step %d: a coupon used up: %v", step, err)
+			}
 		default:
-		}
-		if err := pool.QueryRow(`SELECT EXISTS (SELECT 1 FROM pg_stat_activity
-			WHERE pid = $1 AND wait_event_type = 'Lock')`, pid).Scan(&waiting); err != nil {
-			t.Fatal(err)
+			if err != nil {
+				t.Fatalf("step %d: %v", step, err)
+			}
+			owner[fmt.Sprint(ci, ref)] = pi
+			byParty[[2]int{ci, pi}]++
+			total[ci]++
 		}
 	}
-	if err := first.Commit(); err != nil {
+	for ci, c := range coupons {
+		if n := w.count(t, `SELECT redeemed_count FROM pricing.coupons WHERE tenant_id = $1
+			AND id = $2`, int64(w.tenant), c.coupon.id); n != int64(total[ci]) {
+			t.Errorf("coupon %d counts %d, %d were recorded", ci, n, total[ci])
+		}
+		if n := w.count(t, `SELECT count(*) FROM pricing.redemptions WHERE tenant_id = $1
+			AND coupon_id = $2`, int64(w.tenant), c.coupon.id); n != int64(total[ci]) {
+			t.Errorf("coupon %d has %d redemptions, %d were recorded", ci, n, total[ci])
+		}
+		for pi, party := range parties {
+			n := w.count(t, `SELECT coalesce(sum(redeemed_count), 0) FROM pricing.coupon_parties
+				WHERE tenant_id = $1 AND coupon_id = $2 AND party_id = $3`, int64(w.tenant),
+				c.coupon.id, party)
+			if n != int64(byParty[[2]int{ci, pi}]) {
+				t.Errorf("coupon %d counts %d for party %d, %d were recorded", ci, n, pi,
+					byParty[[2]int{ci, pi}])
+			}
+		}
+	}
+}
+
+// The limits are constraints of the counters, whoever writes them: a count past a limit is refused
+// as the redemption past it is, and a party's copy of the limit is the coupon's. The redemptions
+// are a record the roles of the application add to and never change.
+func TestRedemptionLimitsAreConstraints(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	tenant := int64(w.tenant)
+	const partyLimitFK = "coupon_parties_tenant_id_coupon_id_max_per_party_fkey"
+	alice := w.shop.Party(t, "Alice")
+	two := int64(2)
+	c := w.coupon(t, "LIMITED", &two, 1, promo{})
+	if _, err := w.redeem(c.code, alice, "r1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-failed; platform.Constraint(err) != "redemptions_within_party_limit" ||
-		refusal(err) != pricing.PartyLimitReached {
-		t.Fatalf("the second insert: %v", err)
+	for name, q := range map[string]struct{ sql, constraint string }{
+		"a coupon counted past its limit": {`UPDATE pricing.coupons SET redeemed_count = 3
+			WHERE tenant_id = $1 AND id = $2`, "coupons_redemptions_within_limit"},
+		"a party counted past its share": {`UPDATE pricing.coupon_parties SET redeemed_count = 2
+			WHERE tenant_id = $1 AND coupon_id = $2`, "redemptions_within_party_limit"},
+		"a party with another limit than its coupon's": {`UPDATE pricing.coupon_parties
+			SET max_per_party = 5 WHERE tenant_id = $1 AND coupon_id = $2`,
+			partyLimitFK},
+		"a limit changed under its parties": {`UPDATE pricing.coupons SET max_per_party = 5
+			WHERE tenant_id = $1 AND id = $2`, partyLimitFK},
+		"a negative count": {`UPDATE pricing.coupons SET redeemed_count = -1
+			WHERE tenant_id = $1 AND id = $2`, "coupons_redeemed_count_check"},
+	} {
+		err := w.d.AsOwner(t, w.tenant, q.sql, tenant, c.id)
+		if platform.Constraint(err) != q.constraint {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for _, q := range []string{`UPDATE pricing.redemptions SET reference = 'x'`,
+		`DELETE FROM pricing.redemptions`, `TRUNCATE pricing.redemptions`} {
+		for _, role := range []string{platform.RoleApp, platform.RoleOperator} {
+			if _, err := w.d.Open(t, role, false).Exec(q); platform.SQLState(err) != "42501" {
+				t.Errorf("%s as %s: %v", q, role, err)
+			}
+		}
+	}
+}
+
+// A promotion or a coupon is refused where it breaks a rule of the table, at the edge of each
+// range and not before: what the constructors refuse the tables refuse too.
+func TestTheTablesRefuseWhatTheConstructorsRefuse(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	tenant := int64(w.tenant)
+	c := w.coupon(t, "EDGES", nil, 1, promo{})
+	long := func(n int, prefix string) string { return prefix + strings.Repeat("A", n-len(prefix)) }
+	promotion := func(name, kind, bps, amount, period string) (string, []any) {
+		return `INSERT INTO pricing.promotions (tenant_id, name, kind, percent_bps, amount_minor,
+			needs_coupon, period) VALUES ($1, $2, $3, ` + bps + `, ` + amount + `, true, ` +
+			period + `)`, []any{tenant, name, kind}
+	}
+	type edge struct {
+		name       string
+		q          string
+		args       []any
+		constraint string // "" when the row is fine
+	}
+	var edges []edge
+	add := func(name, constraint string, q string, args []any) {
+		edges = append(edges, edge{name, q, args, constraint})
+	}
+	for _, e := range []struct {
+		name, constraint, promotionName, kind, bps, amount, period string
+	}{
+		{"a name of 100", "", long(100, ""), "percent", "100", "NULL", "'[2020-01-01,)'"},
+		{"a name of 101", "promotions_name_check", long(101, ""), "percent", "100", "NULL",
+			"'[2020-01-01,)'"},
+		{"no name", "promotions_name_check", "", "percent", "100", "NULL", "'[2020-01-01,)'"},
+		{"10000 bps", "", "p", "percent", "10000", "NULL", "'[2020-01-01,)'"},
+		{"10001 bps", "promotions_percent_bps_check", "p", "percent", "10001", "NULL",
+			"'[2020-01-01,)'"},
+		{"1 bps", "", "p", "percent", "1", "NULL", "'[2020-01-01,)'"},
+		{"0 bps", "promotions_percent_bps_check", "p", "percent", "0", "NULL", "'[2020-01-01,)'"},
+		{"1 off", "", "p", "fixed", "NULL", "1", "'[2020-01-01,)'"},
+		{"0 off", "promotions_amount_minor_check", "p", "fixed", "NULL", "0", "'[2020-01-01,)'"},
+		{"both", "promotions_value_matches_kind", "p", "fixed", "100", "1", "'[2020-01-01,)'"},
+		{"a window with its end included", "promotions_period_is_proper", "p", "percent", "100",
+			"NULL", "'[2020-01-01,2021-01-01]'"},
+		{"a window without its start", "promotions_period_is_proper", "p", "percent", "100",
+			"NULL", "'(2020-01-01,2021-01-01)'"},
+		{"an empty window", "promotions_period_is_proper", "p", "percent", "100", "NULL",
+			"'empty'"},
+	} {
+		q, args := promotion(e.promotionName, e.kind, e.bps, e.amount, e.period)
+		add(e.name, e.constraint, q, args)
+	}
+	coupon := `INSERT INTO pricing.coupons (tenant_id, promotion_id, code, max_redemptions,
+		max_per_party) SELECT $1, promotion_id, $2, $3, $4 FROM pricing.coupons
+		WHERE tenant_id = $1 AND id = $5`
+	for _, e := range []struct {
+		name, constraint, code string
+		max                    any
+		perParty               int
+	}{
+		{"a code of 3", "", "ABC", nil, 1},
+		{"a code of 2", "coupons_code_check", "AB", nil, 1},
+		{"a code of 32", "", long(32, ""), nil, 1},
+		{"a code of 33", "coupons_code_check", long(33, ""), nil, 1},
+		{"a lowercase code", "coupons_code_check", "abc", nil, 1},
+		{"a code that starts with a dash", "coupons_code_check", "-AB", nil, 1},
+		{"a code with a dash and an underscore", "", "A-B_C", nil, 1},
+		{"1 redemption", "", "OKC", 1, 1},
+		{"0 redemptions", "coupons_max_redemptions_check", "OKD", 0, 1},
+		{"1 per party", "", "OKE", nil, 1},
+		{"0 per party", "coupons_max_per_party_check", "OKF", nil, 0},
+	} {
+		add(e.name, e.constraint, coupon, []any{tenant, e.code, e.max, e.perParty, c.id})
+	}
+	for _, e := range edges {
+		err := w.d.AsOwner(t, w.tenant, e.q, e.args...)
+		if got := platform.Constraint(err); got != e.constraint || got == "" && err != nil {
+			t.Errorf("%s: %v", e.name, err)
+		}
+	}
+}
+
+// What a promotion or a redemption refers to is of the same tenant: another tenant's seller or
+// party is refused by the database, whatever the statement.
+func TestPricingReferencesStayInTheTenant(t *testing.T) {
+	t.Parallel()
+	a, b := newWorld(t), newWorld(t)
+	foreignSeller := b.shop.Seller
+	foreignParty := b.shop.Party(t, "Stranger")
+	c := a.coupon(t, "XTENANT", nil, 1, promo{})
+	err := a.d.AsOwner(t, a.tenant, `INSERT INTO pricing.promotions (tenant_id, name, kind,
+		percent_bps, seller_id, needs_coupon, period)
+		VALUES ($1, 'x', 'percent', 100, $2, false, tstzrange(now(), NULL))`,
+		int64(a.tenant), foreignSeller)
+	if platform.SQLState(err) != "23503" {
+		t.Errorf("a promotion of another tenant's seller: %v", err)
+	}
+	err = a.d.AsOwner(t, a.tenant, `INSERT INTO pricing.redemptions (tenant_id, coupon_id, party_id,
+		reference) VALUES ($1, $2, $3, 'x')`, int64(a.tenant), c.id, foreignParty)
+	if platform.SQLState(err) != "23503" {
+		t.Errorf("a redemption by another tenant's party: %v", err)
+	}
+	err = a.d.AsOwner(t, a.tenant, `INSERT INTO pricing.coupon_parties (tenant_id, coupon_id,
+		party_id, max_per_party, redeemed_count) VALUES ($1, $2, $3, 1, 0)`, int64(a.tenant), c.id,
+		foreignParty)
+	if platform.SQLState(err) != "23503" {
+		t.Errorf("a count for another tenant's party: %v", err)
+	}
+}
+
+// The count of the promotions that apply by themselves is a constraint of its counter, and the
+// counter is the number of them: creating and ending, in any order, keeps it so.
+func TestAutomaticPromotionsAreCounted(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	tenant := int64(w.tenant)
+	err := w.d.AsOwner(t, w.tenant, `INSERT INTO pricing.promotion_counts (tenant_id, automatic)
+		VALUES ($1, $2) ON CONFLICT (tenant_id) DO UPDATE SET automatic = EXCLUDED.automatic`,
+		tenant, pricing.MaxAutomaticPromotions+1)
+	if refusal(err) != pricing.TooManyPromotions {
+		t.Errorf("a counter past the limit: %v", err)
+	}
+	err = w.d.AsOwner(t, w.tenant, `INSERT INTO pricing.promotion_counts (tenant_id, automatic)
+		VALUES ($1, -1)`, tenant)
+	if platform.Constraint(err) != "promotion_counts_automatic_check" {
+		t.Errorf("a negative counter: %v", err)
+	}
+
+	r := rand.New(rand.NewPCG(31, 32))
+	now := time.Now().UTC().Truncate(time.Second)
+	fixed := get(pricing.Fixed(10))(t)
+	var live []int64 // the promotions that are active, automatic or not
+	for step := range 80 {
+		needsCoupon := r.IntN(3) == 0
+		if len(live) > 0 && r.IntN(3) == 0 {
+			i := r.IntN(len(live))
+			end := live[i]
+			live = slices.Delete(live, i, i+1)
+			if err := w.endPromotion(end); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		win := get(pricing.NewWindow(now, nil))(t)
+		spec := get(pricing.NewPromotion("p", fixed, win, nil, needsCoupon))(t)
+		var f *runtime.RowFuture[int64]
+		err := w.write(func(o pricing.Ops, _ *runtime.Pipeline) { f = o.CreatePromotion(spec) })
+		automatic := w.count(t, `SELECT count(*) FROM pricing.promotions WHERE tenant_id = $1
+			AND NOT needs_coupon AND status = 'active'`, tenant)
+		switch {
+		case err == nil:
+			live = append(live, get(f.Get())(t))
+		case refusal(err) != pricing.TooManyPromotions ||
+			automatic != pricing.MaxAutomaticPromotions:
+			t.Fatalf("step %d: %v with %d automatic promotions", step, err, automatic)
+		}
+		counted := w.count(t, `SELECT coalesce(max(automatic), 0) FROM pricing.promotion_counts
+			WHERE tenant_id = $1`, tenant)
+		if counted != automatic {
+			t.Fatalf("step %d: the counter says %d, there are %d", step, counted, automatic)
+		}
 	}
 }
 
@@ -1010,7 +1085,7 @@ func TestTenantsAreStrangers(t *testing.T) {
 	product := a.shop.Product(t, "Lamp", 1000)
 	listing := a.shop.Offers(t, product)[0].Listing
 	c := a.coupon(t, "SECRET", nil, 1, promo{})
-	if err := a.setPrice(listing, 500, time.Now().Add(-time.Hour)); err != nil {
+	if err := a.setPrice(listing, 500); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1039,7 +1114,7 @@ func TestTenantsAreStrangers(t *testing.T) {
 	}
 	// scoped to b, writing a's rows
 	err := b.app.Write(context.Background(), b.tenant, func(p *runtime.Pipeline) error {
-		pricing.In(p, a.tenant).SetPrice(runtime.Val(listing), 1, time.Now().Add(-time.Minute))
+		pricing.In(p, a.tenant).SetPrice(runtime.Val(listing), 1)
 		return nil
 	})
 	if platform.SQLState(err) != "42501" && platform.SQLState(err) != "23503" {

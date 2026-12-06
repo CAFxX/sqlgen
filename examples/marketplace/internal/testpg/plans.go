@@ -41,10 +41,16 @@ func (k Knowledge) String() string {
 	return [...]string{"nothing", "emptiness", "predecessors", "everything"}[k]
 }
 
-// Marketplace seeds one marketplace of seed.Small's size in a database of the test's own (Fresh),
-// so that the planner knows of it what k says, and keeps it so: no table of the database is
-// analyzed or vacuumed behind the test's back.
+// Marketplace seeds one marketplace of seed.Small's size (see MarketplaceOf).
 func (d *DB) Marketplace(tb testing.TB, k Knowledge) seed.Tenant {
+	tb.Helper()
+	return d.MarketplaceOf(tb, k, seed.Small().ListingsPerSeller)
+}
+
+// MarketplaceOf seeds one marketplace of seed.Small's shape with listingsPerSeller listings for
+// each seller, in a database of the test's own (Fresh), so that the planner knows of it what k
+// says, and keeps it so: no table of the database is analyzed or vacuumed behind the test's back.
+func (d *DB) MarketplaceOf(tb testing.TB, k Knowledge, listingsPerSeller int) seed.Tenant {
 	tb.Helper()
 	d.owner(tb, `DO $$
 		DECLARE t regclass;
@@ -56,7 +62,7 @@ func (d *DB) Marketplace(tb testing.TB, k Knowledge) seed.Tenant {
 			END LOOP;
 		END $$`)
 	spec := seed.Small()
-	spec.Tenants = 1
+	spec.Tenants, spec.ListingsPerSeller = 1, listingsPerSeller
 	seedOne := func(namespace string) seed.Tenant {
 		spec.Namespace = namespace
 		ts, err := seed.Run(context.Background(), d.Platform(tb, platform.RoleOperator), spec)

@@ -7,6 +7,10 @@
 --
 -- Pricing references the key tables sellers.listings and sellers.sellers (never deleted, only
 -- ended or closed) and tenants.parties (the buyer who redeems a coupon).
+--
+-- What the database guarantees is what its constraints state: periods that do not overlap, limits
+-- on counters, privileges. The rules that need more are the module's statements (sqlgen.yaml):
+-- the only writers, each keeping a counter and the rows it counts in step in one statement.
 
 CREATE SCHEMA pricing;
 GRANT USAGE ON SCHEMA pricing TO marketplace_app, marketplace_operator;
@@ -35,42 +39,17 @@ CREATE TABLE pricing.listing_prices (
         tenant_id WITH =, listing_id WITH =, period WITH &&)
 );
 
--- History is append-only: a period that began is never changed except to end it, and an ended
--- one is never changed (the change that ends it opens the next period).
-CREATE FUNCTION pricing.keep_price_history() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-BEGIN
-    IF TG_OP = 'UPDATE'
-        AND NEW.tenant_id = OLD.tenant_id AND NEW.listing_id = OLD.listing_id
-        AND NEW.price_minor = OLD.price_minor AND lower(NEW.period) = lower(OLD.period)
-        AND upper_inf(OLD.period) AND NOT upper_inf(NEW.period) THEN
-        RETURN NEW;
-    END IF;
-    RAISE EXCEPTION 'price history is append-only: a period may only be ended'
-        USING ERRCODE = 'insufficient_privilege';
-END
-$$;
-CREATE TRIGGER listing_prices_append_only BEFORE UPDATE OR DELETE ON pricing.listing_prices
-    FOR EACH ROW EXECUTE FUNCTION pricing.keep_price_history();
-CREATE TRIGGER listing_prices_no_truncate BEFORE TRUNCATE ON pricing.listing_prices
-    FOR EACH STATEMENT EXECUTE FUNCTION pricing.keep_price_history();
+-- History is append-only: the roles of the application can add a period and change only the end of
+-- one (the statements end the open period at the database's now() and nothing else), and cannot
+-- remove one. An ended period is never written again by a statement of the module.
+REVOKE UPDATE ON pricing.listing_prices FROM marketplace_app, marketplace_operator;
+GRANT UPDATE (period) ON pricing.listing_prices TO marketplace_app, marketplace_operator;
 
 -- ---- Promotions and coupons ----
 
--- What a promotion takes off a price: a share of it (basis points) or a fixed amount, never more
--- than the price. Rounded down, in the seller's favour. The one definition of the arithmetic:
--- Discount.Of in Go computes the same (TestDiscountAgreesWithTheDatabase). div() is the exact
--- integer quotient: numeric division rounds its result (past 16 digits, to the next integer).
-CREATE FUNCTION pricing.discount(kind text, percent_bps int, amount_minor bigint,
-    price_minor bigint) RETURNS bigint
-    LANGUAGE sql IMMUTABLE PARALLEL SAFE
-    AS $$
-    SELECT CASE kind
-        WHEN 'percent' THEN div(price_minor::numeric * percent_bps, 10000)::bigint
-        ELSE least(amount_minor, price_minor)
-    END
-$$;
+-- What a promotion takes off a price is a share of it (basis points) or a fixed amount, never more
+-- than the price, rounded down in the seller's favour (PricedOffers; an exact big-integer oracle in
+-- the tests computes the same).
 
 -- A promotion applies to the listings of one seller or of the whole marketplace, inside a window.
 -- Without a coupon it applies by itself (needs_coupon = false); with coupons only to a buyer who
@@ -101,28 +80,16 @@ CREATE INDEX promotions_automatic ON pricing.promotions (tenant_id, id)
     WHERE NOT needs_coupon AND status = 'active';
 
 -- Promotions that apply by themselves are tried for every price on a page: there are few of them.
--- The writers of one marketplace's promotions take turns (platform.lock_for_check).
-CREATE FUNCTION pricing.limit_automatic_promotions() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-BEGIN
-    PERFORM platform.lock_for_check('pricing.promotions', NEW.tenant_id);
-    IF (SELECT count(*) FROM pricing.promotions p WHERE p.tenant_id = NEW.tenant_id
-            AND NOT p.needs_coupon AND p.status = 'active') > 20 THEN
-        RAISE EXCEPTION 'a marketplace has at most 20 automatic promotions at a time'
-            USING ERRCODE = 'check_violation', CONSTRAINT = 'too_many_automatic_promotions';
-    END IF;
-    RETURN NULL;
-END
-$$;
-CREATE TRIGGER promotions_automatic_are_few AFTER INSERT OR UPDATE OF status, needs_coupon
-    ON pricing.promotions
-    FOR EACH ROW WHEN (NOT NEW.needs_coupon AND NEW.status = 'active')
-    EXECUTE FUNCTION pricing.limit_automatic_promotions();
+-- The statements that create or end one count them here, in the same statement.
+CREATE TABLE pricing.promotion_counts (
+    tenant_id bigint NOT NULL PRIMARY KEY,
+    automatic int    NOT NULL DEFAULT 0 CHECK (automatic >= 0),
+    CONSTRAINT too_many_automatic_promotions CHECK (automatic <= 20)
+);
 
 -- A coupon is a code for a promotion that needs one, with limits: how many redemptions in all
--- (NULL: unlimited) and how many by one party. redeemed_count is the number of redemptions,
--- kept by the statement that redeems; the database refuses it past its limit.
+-- (NULL: unlimited) and how many by one party. redeemed_count is the number of redemptions, kept
+-- by the statement that records each one; the database refuses it past its limit.
 CREATE TABLE pricing.coupons (
     tenant_id       bigint  NOT NULL,
     id              bigint  GENERATED ALWAYS AS IDENTITY,
@@ -135,6 +102,8 @@ CREATE TABLE pricing.coupons (
     status          text    NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'ended')),
     PRIMARY KEY (tenant_id, id),
     UNIQUE (tenant_id, code),
+    -- referenced by the counters of the parties, which carry the limit
+    UNIQUE (tenant_id, id, max_per_party),
     FOREIGN KEY (tenant_id, promotion_id, needs_coupon) REFERENCES pricing.promotions
         (tenant_id, id, needs_coupon),
     CONSTRAINT coupons_redemptions_within_limit CHECK (
@@ -158,43 +127,26 @@ CREATE TABLE pricing.redemptions (
 );
 CREATE INDEX redemptions_by_party ON pricing.redemptions (tenant_id, coupon_id, party_id);
 
--- The per-party limit as a constraint: no statement can leave a party with more redemptions of a
--- coupon than the coupon allows, whichever statement writes them. The coupon row is locked first,
--- so the count sees the redemptions that other transactions committed while this one waited
--- (READ COMMITTED: every statement of the trigger takes a fresh snapshot after the lock).
-CREATE FUNCTION pricing.limit_redemptions_per_party() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-DECLARE
-    v_limit int;
-BEGIN
-    SELECT c.max_per_party INTO v_limit FROM pricing.coupons c
-        WHERE c.tenant_id = NEW.tenant_id AND c.id = NEW.coupon_id FOR NO KEY UPDATE;
-    IF (SELECT count(*) FROM pricing.redemptions r WHERE r.tenant_id = NEW.tenant_id
-            AND r.coupon_id = NEW.coupon_id AND r.party_id = NEW.party_id) > v_limit THEN
-        RAISE EXCEPTION 'party % has redeemed coupon % at its limit of %', NEW.party_id,
-            NEW.coupon_id, v_limit
-            USING ERRCODE = 'check_violation', CONSTRAINT = 'redemptions_within_party_limit';
-    END IF;
-    RETURN NULL;
-END
-$$;
-CREATE TRIGGER redemptions_within_party_limit AFTER INSERT ON pricing.redemptions
-    FOR EACH ROW EXECUTE FUNCTION pricing.limit_redemptions_per_party();
+-- How often each party has redeemed a coupon, with the coupon's limit per party (the foreign key
+-- keeps the copy the coupon's). The statement that records a redemption adds one here, and the
+-- constraint refuses a party past its share.
+CREATE TABLE pricing.coupon_parties (
+    tenant_id       bigint NOT NULL,
+    coupon_id       bigint NOT NULL,
+    party_id        bigint NOT NULL,
+    max_per_party   int    NOT NULL,
+    redeemed_count  int    NOT NULL CHECK (redeemed_count >= 0),
+    PRIMARY KEY (tenant_id, coupon_id, party_id),
+    FOREIGN KEY (tenant_id, coupon_id, max_per_party) REFERENCES pricing.coupons
+        (tenant_id, id, max_per_party),
+    FOREIGN KEY (tenant_id, party_id) REFERENCES tenants.parties (tenant_id, id),
+    CONSTRAINT redemptions_within_party_limit CHECK (redeemed_count <= max_per_party)
+);
 
--- Redemptions are a record: never changed, never removed.
-CREATE FUNCTION pricing.refuse_change() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-BEGIN
-    RAISE EXCEPTION 'redemptions are append-only' USING ERRCODE = 'insufficient_privilege';
-END
-$$;
-CREATE TRIGGER redemptions_append_only BEFORE UPDATE OR DELETE ON pricing.redemptions
-    FOR EACH ROW EXECUTE FUNCTION pricing.refuse_change();
-CREATE TRIGGER redemptions_no_truncate BEFORE TRUNCATE ON pricing.redemptions
-    FOR EACH STATEMENT EXECUTE FUNCTION pricing.refuse_change();
+-- Redemptions are a record: the roles of the application can add one and never change or remove
+-- one.
 REVOKE UPDATE ON pricing.redemptions FROM marketplace_app, marketplace_operator;
 
 SELECT platform.enable_tenant_rls(t) FROM unnest(ARRAY['pricing.listing_prices',
-    'pricing.promotions', 'pricing.coupons', 'pricing.redemptions']::regclass[]) AS t;
+    'pricing.promotions', 'pricing.promotion_counts', 'pricing.coupons',
+    'pricing.coupon_parties', 'pricing.redemptions']::regclass[]) AS t;

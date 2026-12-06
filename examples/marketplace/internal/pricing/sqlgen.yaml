@@ -9,27 +9,41 @@ dialect: postgres
 statements:
   # ---- Price history ----
 
-  # A price change is two statements of one pipeline: the first ends the open period at the new
-  # price's start, the second opens the new one. (One statement with the update in a data-modifying
-  # CTE would check the exclusion constraint against the row it is ending: the sub-statements of a
-  # WITH see the same snapshot.) The first affects no row for the first price of a listing.
+  # A price change is two statements of one pipeline: the first ends the open period at the
+  # database's now() (when the price is not the one in force), the second opens the new one at the
+  # same instant (when the price in force is not the new one). One statement with the update in a
+  # data-modifying CTE would check the exclusion constraint against the row it is ending: the
+  # sub-statements of a WITH see the same snapshot. The first affects no row for the first price of
+  # a listing, and neither does a change to the price already in force: the whole is then a no-op,
+  # which makes a retry harmless. A change in the transaction that opened the open period, or one
+  # that races another, cannot end it (a period has a length) and the exclusion constraint
+  # refuses the new one instead: see PriceOverlaps. Nothing here writes into the past or the
+  # future, and nothing but the end of a period is ever updated.
+  # The changes of one listing's price take turns (an advisory lock until the transaction ends):
+  # two writers of a listing that has no open period would both insert one and wait for each other
+  # in the exclusion constraint, a deadlock. The key is the listing's, mixed with the tenant's.
+  - name: LockPrice
+    kind: exec
+    sql: |
+      SELECT pg_advisory_xact_lock(hashtextextended('pricing.price', :tenant_id:int64)
+        # :listing_id:Arg[int64])
+
   - name: EndOpenPrice
     kind: exec
     sql: |
       UPDATE pricing.listing_prices
-      SET period = tstzrange(lower(period), CAST(:effective_from:time.Time AS timestamptz), '[)')
+      SET period = tstzrange(lower(period), now(), '[)')
       WHERE tenant_id = :tenant_id:int64 AND listing_id = :listing_id:Arg[int64]
-        AND upper_inf(period) AND lower(period) < CAST(:effective_from AS timestamptz)
+        AND upper_inf(period) AND price_minor <> :price_minor:int64 AND lower(period) < now()
 
-  # A price takes effect no later than the transaction's time: what is in force is known.
   - name: StartPrice
     kind: exec
     sql: |
       INSERT INTO pricing.listing_prices (tenant_id, listing_id, period, price_minor)
-      SELECT :tenant_id:int64, :listing_id:Arg[int64],
-             tstzrange(CAST(:effective_from:time.Time AS timestamptz), NULL, '[)'),
+      SELECT :tenant_id:int64, :listing_id:Arg[int64], tstzrange(now(), NULL, '[)'),
              :price_minor:int64
-      WHERE CAST(:effective_from AS timestamptz) <= now()
+      WHERE NOT EXISTS (SELECT 1 FROM pricing.listing_prices lp WHERE lp.tenant_id = :tenant_id
+        AND lp.listing_id = :listing_id AND upper_inf(lp.period) AND lp.price_minor = :price_minor)
 
   - name: PriceHistory
     kind: many
@@ -44,22 +58,39 @@ statements:
 
   # ---- Promotions and coupons ----
 
+  # An automatic promotion (one that needs no coupon) is counted in the same statement; the
+  # counter's constraint says how many a marketplace may have.
   - name: CreatePromotion
     kind: one
     sql: |
+      WITH counted AS (
+        INSERT INTO pricing.promotion_counts (tenant_id, automatic)
+        SELECT :tenant_id:int64, 1 WHERE NOT :needs_coupon:bool
+        ON CONFLICT (tenant_id) DO UPDATE
+          SET automatic = pricing.promotion_counts.automatic + 1
+      )
       INSERT INTO pricing.promotions (tenant_id, name, kind, percent_bps, amount_minor, seller_id,
         needs_coupon, period)
-      VALUES (:tenant_id:int64, :name:string, :kind:string, :percent_bps:*int32,
-        :amount_minor:*int64, :seller_id:*int64, :needs_coupon:bool,
+      VALUES (:tenant_id, :name:string, :kind:string, :percent_bps:*int32,
+        :amount_minor:*int64, :seller_id:*int64, :needs_coupon,
         tstzrange(CAST(:starts_at:time.Time AS timestamptz),
           CAST(:ends_at:*time.Time AS timestamptz), '[)'))
       RETURNING id:int64
 
+  # Ending an automatic promotion gives its place back. It returns the id of the promotion it
+  # ended: none when it had ended.
   - name: EndPromotion
-    kind: exec
+    kind: many
     sql: |
-      UPDATE pricing.promotions SET status = 'ended'
-      WHERE tenant_id = :tenant_id:int64 AND id = :id:int64 AND status = 'active'
+      WITH ended AS (
+        UPDATE pricing.promotions SET status = 'ended'
+        WHERE tenant_id = :tenant_id:int64 AND id = :id:int64 AND status = 'active'
+        RETURNING id, needs_coupon
+      ), freed AS (
+        UPDATE pricing.promotion_counts SET automatic = automatic - 1
+        WHERE tenant_id = :tenant_id AND EXISTS (SELECT 1 FROM ended WHERE NOT needs_coupon)
+      )
+      SELECT e.id:int64 FROM ended e
 
   # A page of promotions, oldest first, after the id of the last one seen.
   - name: ListPromotions
@@ -94,39 +125,47 @@ statements:
 
   # ---- Redemption ----
 
-  # A redemption is three statements of one pipeline, each conditional (zero rows when it does not
-  # apply) and asserted by the facade: the whole pipeline then commits or rolls back, and no
-  # redemption is ever counted that was not recorded.
-  #
-  # ClaimCoupon takes one of the coupon's redemptions: it counts only while the coupon and its
-  # promotion are active, inside the window and under the limit, and the UPDATE locks the coupon's
-  # row, so concurrent redemptions of one coupon take turns, and every one re-checks the limit
-  # against what the one before committed. The row lock is also what makes the next statement
-  # sound: it starts after the lock was granted, so its snapshot holds every redemption committed
-  # until then.
-  - name: ClaimCoupon
-    kind: one
-    sql: |
-      UPDATE pricing.coupons c SET redeemed_count = c.redeemed_count + 1
-      FROM pricing.promotions p
-      WHERE c.tenant_id = :tenant_id:int64 AND c.code = :code:string AND c.status = 'active'
-        AND p.tenant_id = c.tenant_id AND p.id = c.promotion_id AND p.status = 'active'
-        AND p.period @> now()
-        AND (c.max_redemptions IS NULL OR c.redeemed_count < c.max_redemptions)
-      RETURNING c.id:int64
-
-  # The party's own limit: the redemption is recorded only while the party has fewer than the
-  # coupon allows. (A database constraint says the same, for any other writer.)
+  # A redemption is three statements of one pipeline. The first records it, when the coupon and its
+  # promotion are active and inside the window and the reference is new (a repeat of a reference,
+  # a retry, records nothing): the party's count and the coupon's go up by one and the redemption
+  # is written, in one statement, and the constraints of the counters (see the migration) refuse a
+  # party past its share and a coupon past its limit. The second reads the redemption back, which
+  # is what the third, the promotion's terms, goes with: it finds none when the first recorded
+  # nothing and there was nothing to repeat, and the facade asserts that.
   - name: RecordRedemption
+    kind: exec
+    sql: |
+      WITH due AS (
+        SELECT c.id, c.max_per_party
+        FROM pricing.coupons c
+        JOIN pricing.promotions p ON p.tenant_id = c.tenant_id AND p.id = c.promotion_id
+        WHERE c.tenant_id = :tenant_id:int64 AND c.code = :code:string AND c.status = 'active'
+          AND p.status = 'active' AND p.period @> now()
+          AND NOT EXISTS (SELECT 1 FROM pricing.redemptions r WHERE r.tenant_id = c.tenant_id
+            AND r.coupon_id = c.id AND r.reference = :reference:string)
+      ), party AS (
+        INSERT INTO pricing.coupon_parties (tenant_id, coupon_id, party_id, max_per_party,
+          redeemed_count)
+        SELECT :tenant_id, d.id, :party_id:Arg[int64], d.max_per_party, 1 FROM due d
+        ON CONFLICT (tenant_id, coupon_id, party_id) DO UPDATE
+          SET redeemed_count = pricing.coupon_parties.redeemed_count + 1
+        RETURNING coupon_id
+      ), counted AS (
+        UPDATE pricing.coupons c SET redeemed_count = c.redeemed_count + 1
+        FROM party WHERE c.tenant_id = :tenant_id AND c.id = party.coupon_id
+        RETURNING c.id
+      )
+      INSERT INTO pricing.redemptions (tenant_id, coupon_id, party_id, reference)
+      SELECT :tenant_id, c.id, :party_id, :reference FROM counted c
+
+  - name: RedemptionOf
     kind: one
     sql: |
-      INSERT INTO pricing.redemptions (tenant_id, coupon_id, party_id, reference)
-      SELECT :tenant_id:int64, c.id, :party_id:Arg[int64], :reference:string
-      FROM pricing.coupons c
-      WHERE c.tenant_id = :tenant_id AND c.id = :coupon_id:Arg[int64]
-        AND (SELECT count(*) FROM pricing.redemptions r WHERE r.tenant_id = c.tenant_id
-          AND r.coupon_id = c.id AND r.party_id = :party_id) < c.max_per_party
-      RETURNING id:int64
+      SELECT r.id:int64
+      FROM pricing.redemptions r
+      JOIN pricing.coupons c ON c.tenant_id = r.tenant_id AND c.id = r.coupon_id
+      WHERE r.tenant_id = :tenant_id:int64 AND c.code = :code:string
+        AND r.reference = :reference:string AND r.party_id = :party_id:Arg[int64]
 
   - name: CouponTerms
     kind: one
@@ -136,7 +175,7 @@ statements:
              p.amount_minor:*int64, p.seller_id:*int64
       FROM pricing.coupons c
       JOIN pricing.promotions p ON p.tenant_id = c.tenant_id AND p.id = c.promotion_id
-      WHERE c.tenant_id = :tenant_id:int64 AND c.id = :coupon_id:Arg[int64]
+      WHERE c.tenant_id = :tenant_id:int64 AND c.code = :code:string
 
   # ---- What a buyer pays ----
 
@@ -176,8 +215,10 @@ statements:
       FROM (:prices:sqlgen.Query) AS e
       LEFT JOIN LATERAL (
         SELECT p.id AS promotion_id,
-               pricing.discount(p.kind, p.percent_bps, p.amount_minor, e.price_minor)
-                 AS discount_minor
+               CASE p.kind
+                 WHEN 'percent' THEN div(e.price_minor::numeric * p.percent_bps, 10000)::bigint
+                 ELSE least(p.amount_minor, e.price_minor)
+               END AS discount_minor
         FROM pricing.promotions p
         WHERE p.tenant_id = :tenant_id:int64 AND NOT p.needs_coupon AND p.status = 'active'
           AND p.period @> CAST(:at:time.Time AS timestamptz)

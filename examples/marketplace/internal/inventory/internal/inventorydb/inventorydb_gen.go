@@ -25,7 +25,7 @@ type Queries struct {
 	cache       *rt.StmtCache
 	txCache     *rt.TxStmtCache
 	usePrepared bool
-	fastSlots   *[5]atomic.Pointer[rt.ManagedStmt]
+	fastSlots   *[7]atomic.Pointer[rt.ManagedStmt]
 }
 
 // New creates a new Queries instance with a dedicated StmtCache configured by opts. The views made by
@@ -35,7 +35,7 @@ func New(db *sql.DB, opts ...runtime.CacheOption) *Queries {
 		db:          db,
 		cache:       rt.NewStmtCache(opts...),
 		usePrepared: true,
-		fastSlots:   new([5]atomic.Pointer[rt.ManagedStmt]),
+		fastSlots:   new([7]atomic.Pointer[rt.ManagedStmt]),
 	}
 }
 
@@ -179,6 +179,30 @@ func isReceiptLineSorted(rows []ReceiptLine) bool {
 	return true
 }
 
+type ItemRef struct {
+	VariantID int64
+	SellerID  int64
+}
+
+func compareItemRef(a, b ItemRef) int {
+	if a.VariantID < b.VariantID {
+		return -1
+	}
+	if a.VariantID > b.VariantID {
+		return 1
+	}
+	return 0
+}
+
+func isItemRefSorted(rows []ItemRef) bool {
+	for i := 1; i < len(rows); i++ {
+		if compareItemRef(rows[i-1], rows[i]) > 0 {
+			return false
+		}
+	}
+	return true
+}
+
 type ReservationLine struct {
 	VariantID int64
 	SellerID  int64
@@ -259,24 +283,431 @@ type Stock struct {
 	Promisable     int64
 }
 
+type paramsEnsureItems struct {
+	TenantID int64
+	Lines    []ReceiptLine
+}
+
+var descEnsureItems = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:     "EnsureItems",
+	Package:  "inventorydb",
+	StmtVerb: rt.VerbInsert,
+	Segments: []string{"INSERT INTO inventory.stock_items (tenant_id, variant_id, seller_id)\nSELECT ", ", l.variant_id, l.seller_id\nFROM (VALUES ", ")\n  AS l(variant_id, seller_id, quantity)\nORDER BY l.variant_id, l.seller_id\nON CONFLICT (tenant_id, variant_id, seller_id) DO NOTHING"},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"", "::bigint, ", "::bigint,\n    ", "::bigint"}, NumFields: 3}},
+	},
+	NumTuples: 1,
+})
+
+func expandEnsureItemsParams(dst *[]any, dialect rt.Dialect, p paramsEnsureItems) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.TenantID)
+	if len(p.Lines) == 0 {
+		return rt.EmptySliceError("inventorydb.EnsureItems", "Lines")
+	}
+	if isReceiptLineSorted(p.Lines) {
+		for i := range p.Lines {
+			*dst = append(*dst, p.Lines[i].VariantID)
+			*dst = append(*dst, p.Lines[i].SellerID)
+			*dst = append(*dst, p.Lines[i].Quantity)
+		}
+	} else {
+		idxBuf := rt.AcquireIndices(len(p.Lines))
+		idx := *idxBuf
+		slices.SortFunc(idx, func(i, j int) int { return compareReceiptLine(p.Lines[i], p.Lines[j]) })
+		for _, k := range idx {
+			*dst = append(*dst, p.Lines[k].VariantID)
+			*dst = append(*dst, p.Lines[k].SellerID)
+			*dst = append(*dst, p.Lines[k].Quantity)
+		}
+		rt.ReleaseIndices(idxBuf)
+	}
+	return nil
+}
+
+func computeEnsureItemsKey(p paramsEnsureItems) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 6
+	var d0 uint64
+	d0 = uint64(len(p.Lines))
+	approxArgs += len(p.Lines) * 3
+	vk := rt.MakeVariantKey(descEnsureItems.StmtID, colMask, flagMask, orderKey, d0)
+	return vk, colMask, flagMask, approxArgs
+}
+
+func (q *Queries) EnsureItems(ctx context.Context, tenantID int64, lines []ReceiptLine) (sql.Result, error) {
+	totalRows := len(lines)
+	if totalRows == 0 {
+		return nil, rt.EmptySliceError("inventorydb.EnsureItems", "Lines")
+	}
+	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 1, 3) {
+		return nil, &runtime.CollectionTooLargeError{Statement: "EnsureItems", Package: "inventorydb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 1, 3)}
+	}
+	p := paramsEnsureItems{
+		TenantID: tenantID,
+		Lines:    lines,
+	}
+	var sortedIdx *[]int
+	if !isReceiptLineSorted(lines) {
+		sortedIdx = rt.AcquireIndices(totalRows)
+		defer rt.ReleaseIndices(sortedIdx)
+		slices.SortFunc(*sortedIdx, func(i, j int) int { return compareReceiptLine(lines[i], lines[j]) })
+	}
+	_, colMask, flagMask, _ := computeEnsureItemsKey(p)
+	shapeTag := rt.ComputeBatchShapeTag(colMask, flagMask)
+	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 3)
+	firstChunk := q.cache.PlanBatchChunk(descEnsureItems.StmtID, colMask, flagMask, totalRows, maxRows, true)
+	txCache := q.txCache
+	var autoTx *sql.Tx
+	if txCache == nil && firstChunk < totalRows {
+		var err error
+		autoTx, err = q.db.BeginTx(ctx, nil)
+		if err != nil {
+			return nil, err
+		}
+		txCache = rt.NewTxStmtCache(autoTx)
+		defer func() { _ = txCache.Close() }()
+	}
+	defer rt.BeginParts(q.txCache, firstChunk < totalRows).End()
+	var batchRes rt.BatchExecResult
+	for offset := 0; offset < totalRows; {
+		chunkSize := firstChunk
+		if offset > 0 {
+			chunkSize = q.cache.PlanBatchChunk(descEnsureItems.StmtID, colMask, flagMask, totalRows-offset, maxRows, false)
+		}
+		chunkRows := lines[offset : offset+chunkSize]
+		chunkP := p
+		chunkP.Lines = chunkRows
+		vk, _, _, approxArgs := computeEnsureItemsKey(chunkP)
+		argBuf := rt.AcquireArgsCap(approxArgs)
+		if sortedIdx == nil {
+			_ = expandEnsureItemsParams(argBuf, sqlDialect, chunkP)
+		} else {
+			*argBuf = append(*argBuf, chunkP.TenantID)
+			idx := (*sortedIdx)[offset : offset+chunkSize]
+			for _, k := range idx {
+				*argBuf = append(*argBuf, lines[k].VariantID)
+				*argBuf = append(*argBuf, lines[k].SellerID)
+				*argBuf = append(*argBuf, lines[k].Quantity)
+			}
+		}
+		var tupleLensBuf [1]int
+		tupleLensBuf[0] = len(chunkP.Lines)
+		in := rt.RenderInput{
+			ColMask:   colMask,
+			FlagMask:  flagMask,
+			TupleLens: tupleLensBuf[:],
+		}
+		res, err := q.cache.Exec(ctx, q.db, txCache, q.usePrepared, vk, descEnsureItems.StmtID, shapeTag, chunkSize, nil, sqlDialect, descEnsureItems, &in, (*argBuf)...)
+		rt.ReleaseArgs(argBuf)
+		if err != nil {
+			if autoTx != nil {
+				_ = autoTx.Rollback()
+			}
+			return nil, err
+		}
+		rt.AddResult(&batchRes, res)
+		offset += chunkSize
+	}
+	if autoTx != nil {
+		if err := rt.CommitTx(ctx, autoTx); err != nil {
+			return nil, err
+		}
+	}
+	return batchRes, nil
+}
+
+func (pl *Pipeline) EnsureItems(tenantID int64, lines []ReceiptLine) *runtime.ExecFuture {
+	p := paramsEnsureItems{
+		TenantID: tenantID,
+		Lines:    lines,
+	}
+	vk, colMask, flagMask, approxArgs := computeEnsureItemsKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	expandErr := expandEnsureItemsParams(argBuf, sqlDialect, p)
+	if len(p.Lines) > rt.MaxRowsPerStatement(sqlDialect, 1, 3) && expandErr == nil {
+		expandErr = &runtime.CollectionTooLargeError{Statement: "EnsureItems", Package: "inventorydb", Items: len(p.Lines), Limit: rt.MaxRowsPerStatement(sqlDialect, 1, 3), Pipeline: true}
+	}
+	var tupleLensBuf [1]int
+	tupleLensBuf[0] = len(p.Lines)
+	in := rt.RenderInput{
+		ColMask:   colMask,
+		FlagMask:  flagMask,
+		TupleLens: tupleLensBuf[:],
+	}
+	fut := pl.p.QueueExec(descEnsureItems.StmtID, descEnsureItems, in, vk, nil, argBuf, expandErr)
+	return (*runtime.ExecFuture)(fut)
+}
+
+type paramsLockItems struct {
+	Lines    []ItemRef
+	TenantID int64
+}
+
+var descLockItems = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:        "LockItems",
+	Package:     "inventorydb",
+	StmtVerb:    rt.VerbSelect,
+	TopOrderBy:  true,
+	SortKeys:    []string{"s.id"},
+	SortKeyMods: []string{""},
+	Segments:    []string{"SELECT s.id\n", "FROM (VALUES ", ")\n  AS l(variant_id, seller_id)\nJOIN inventory.stock_items s ON s.tenant_id = ", "\n  AND s.variant_id = l.variant_id AND s.seller_id = l.seller_id\n", "ORDER BY s.id\nFOR UPDATE OF s"},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"", "::bigint, ", "::bigint"}, NumFields: 2}},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotSelectGuardHaving},
+	},
+	NumTuples: 1,
+})
+
+func expandLockItemsParams(dst *[]any, dialect rt.Dialect, p paramsLockItems) error {
+	_ = dialect
+	_ = p
+	if len(p.Lines) == 0 {
+		return rt.EmptySliceError("inventorydb.LockItems", "Lines")
+	}
+	if isItemRefSorted(p.Lines) {
+		for i := range p.Lines {
+			*dst = append(*dst, p.Lines[i].VariantID)
+			*dst = append(*dst, p.Lines[i].SellerID)
+		}
+	} else {
+		idxBuf := rt.AcquireIndices(len(p.Lines))
+		idx := *idxBuf
+		slices.SortFunc(idx, func(i, j int) int { return compareItemRef(p.Lines[i], p.Lines[j]) })
+		for _, k := range idx {
+			*dst = append(*dst, p.Lines[k].VariantID)
+			*dst = append(*dst, p.Lines[k].SellerID)
+		}
+		rt.ReleaseIndices(idxBuf)
+	}
+	*dst = append(*dst, p.TenantID)
+	return nil
+}
+
+func expandLockItemsArgs(dst *[]any, dialect rt.Dialect, params any) error {
+	return expandLockItemsParams(dst, dialect, params.(paramsLockItems))
+}
+
+func computeLockItemsKey(p paramsLockItems) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 6
+	var d0 uint64
+	d0 = uint64(len(p.Lines))
+	approxArgs += len(p.Lines) * 2
+	vk := rt.MakeVariantKey(descLockItems.StmtID, colMask, flagMask, orderKey, d0)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// LockItemsQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
+func LockItemsQuery(lines []ItemRef, tenantID int64) runtime.Query {
+	p := paramsLockItems{
+		Lines:    lines,
+		TenantID: tenantID,
+	}
+	_, colMask, flagMask, _ := computeLockItemsKey(p)
+	var tupleLensBuf [1]int
+	tupleLensBuf[0] = len(p.Lines)
+	in := rt.RenderInput{
+		ColMask:   colMask,
+		FlagMask:  flagMask,
+		TupleLens: tupleLensBuf[:],
+	}
+	return rt.NewQuery(descLockItems, in, p, expandLockItemsArgs)
+}
+
+func scanLockItemsRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64) error {
+	_ = colMask
+	var item int64
+	scanDest := [1]any{&item}
+	scanSlice := scanDest[:1]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) LockItems(ctx context.Context, lines []ItemRef, tenantID int64) ([]int64, error) {
+	totalRows := len(lines)
+	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 1, 2) {
+		return nil, &runtime.CollectionTooLargeError{Statement: "LockItems", Package: "inventorydb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 1, 2)}
+	}
+	p := paramsLockItems{
+		Lines:    lines,
+		TenantID: tenantID,
+	}
+	_, colMask, flagMask, _ := computeLockItemsKey(p)
+	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 2)
+	firstChunk := q.cache.PlanBatchChunk(descLockItems.StmtID, colMask, flagMask, totalRows, maxRows, false)
+	targetQ := q
+	var autoTx *sql.Tx
+	if q.txCache == nil && firstChunk < totalRows {
+		var err error
+		autoTx, err = q.db.BeginTx(ctx, nil)
+		if err != nil {
+			return nil, err
+		}
+		targetQ = q.WithTx(autoTx)
+		defer func() { _ = targetQ.Close() }()
+	}
+	out, err := runtime.AppendTo(nil, targetQ.LockItemsSeq(ctx, lines, tenantID))
+	if autoTx != nil {
+		if err != nil {
+			_ = autoTx.Rollback()
+			return nil, err
+		}
+		if err := rt.CommitTx(ctx, autoTx); err != nil {
+			return nil, err
+		}
+	}
+	return out, err
+}
+
+func (q *Queries) LockItemsSeq(ctx context.Context, lines []ItemRef, tenantID int64) iter.Seq2[int64, error] {
+	return func(yield func(int64, error) bool) {
+		var zero int64
+		totalRows := len(lines)
+		if totalRows == 0 {
+			yield(zero, rt.EmptySliceError("inventorydb.LockItems", "Lines"))
+			return
+		}
+		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 1, 2) {
+			yield(zero, &runtime.CollectionTooLargeError{Statement: "LockItems", Package: "inventorydb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 1, 2)})
+			return
+		}
+		p := paramsLockItems{
+			Lines:    lines,
+			TenantID: tenantID,
+		}
+		var sortedIdx *[]int
+		if !isItemRefSorted(lines) {
+			sortedIdx = rt.AcquireIndices(totalRows)
+			defer rt.ReleaseIndices(sortedIdx)
+			slices.SortFunc(*sortedIdx, func(i, j int) int { return compareItemRef(lines[i], lines[j]) })
+		}
+		_, colMask, flagMask, _ := computeLockItemsKey(p)
+		shapeTag := rt.ComputeBatchShapeTag(colMask, flagMask)
+		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 2)
+		firstChunk := q.cache.PlanBatchChunk(descLockItems.StmtID, colMask, flagMask, totalRows, maxRows, true)
+		var sqlRows *sql.Rows
+		var ms *rt.ManagedStmt
+		defer rt.BeginParts(q.txCache, true).End()
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		for offset := 0; offset < totalRows; {
+			chunkSize := firstChunk
+			if offset > 0 {
+				chunkSize = q.cache.PlanBatchChunk(descLockItems.StmtID, colMask, flagMask, totalRows-offset, maxRows, false)
+			}
+			chunkRows := lines[offset : offset+chunkSize]
+			chunkP := p
+			chunkP.Lines = chunkRows
+			vk, _, _, approxArgs := computeLockItemsKey(chunkP)
+			argBuf := rt.AcquireArgsCap(approxArgs)
+			if sortedIdx == nil {
+				_ = expandLockItemsParams(argBuf, sqlDialect, chunkP)
+			} else {
+				idx := (*sortedIdx)[offset : offset+chunkSize]
+				for _, k := range idx {
+					*argBuf = append(*argBuf, lines[k].VariantID)
+					*argBuf = append(*argBuf, lines[k].SellerID)
+				}
+				*argBuf = append(*argBuf, chunkP.TenantID)
+			}
+			var tupleLensBuf [1]int
+			tupleLensBuf[0] = len(chunkP.Lines)
+			in := rt.RenderInput{
+				ColMask:   colMask,
+				FlagMask:  flagMask,
+				TupleLens: tupleLensBuf[:],
+			}
+			var err error
+			sqlRows, ms, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descLockItems.StmtID, shapeTag, chunkSize, nil, sqlDialect, descLockItems, &in, (*argBuf)...)
+			rt.ReleaseArgs(argBuf)
+			if err != nil {
+				yield(zero, err)
+				return
+			}
+			var item int64
+			for sqlRows.Next() {
+				if err := scanLockItemsRow(sqlRows, &item, colMask); err != nil {
+					rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+					yield(zero, err)
+					return
+				}
+				if !yield(item, nil) {
+					return
+				}
+			}
+			err = sqlRows.Err()
+			rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+			if err != nil {
+				yield(zero, err)
+				return
+			}
+			offset += chunkSize
+		}
+	}
+}
+
+func (pl *Pipeline) LockItems(lines []ItemRef, tenantID int64) *runtime.SliceFuture[int64] {
+	p := paramsLockItems{
+		Lines:    lines,
+		TenantID: tenantID,
+	}
+	vk, colMask, flagMask, approxArgs := computeLockItemsKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	expandErr := expandLockItemsParams(argBuf, sqlDialect, p)
+	if len(p.Lines) > rt.MaxRowsPerStatement(sqlDialect, 1, 2) && expandErr == nil {
+		expandErr = &runtime.CollectionTooLargeError{Statement: "LockItems", Package: "inventorydb", Items: len(p.Lines), Limit: rt.MaxRowsPerStatement(sqlDialect, 1, 2), Pipeline: true}
+	}
+	var tupleLensBuf [1]int
+	tupleLensBuf[0] = len(p.Lines)
+	in := rt.RenderInput{
+		ColMask:   colMask,
+		FlagMask:  flagMask,
+		TupleLens: tupleLensBuf[:],
+	}
+	fut := rt.QueueSlice(pl.p, descLockItems.StmtID, descLockItems, in, vk, nil, argBuf, expandErr,
+		func(rs rt.RowScanner, dst *int64) error { return scanLockItemsRow(rs, dst, colMask) },
+	)
+	return (*runtime.SliceFuture[int64])(fut)
+}
+
 type paramsReceive struct {
-	Lines     []ReceiptLine
 	TenantID  int64
 	Reference string
+	Lines     []ReceiptLine
 }
 
 var descReceive = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:       "Receive",
 	Package:    "inventorydb",
-	StmtVerb:   rt.VerbInsert,
+	StmtVerb:   rt.VerbUpdate,
 	DataModCTE: true,
-	HoistWith:  true, WithSeg: 2, WithEnd: 274, WithMain: 275,
-	Segments: []string{"WITH lines AS MATERIALIZED (\n  SELECT l.variant_id, l.seller_id, l.quantity\n  FROM (VALUES ", ")\n    AS l(variant_id, seller_id, quantity)),\nitem AS (\n  INSERT INTO inventory.stock_items (tenant_id, variant_id, seller_id, on_hand)\n  SELECT ", ", l.variant_id, l.seller_id, l.quantity FROM lines l\n  ORDER BY l.variant_id, l.seller_id\n  ON CONFLICT (tenant_id, variant_id, seller_id) DO UPDATE\n    SET on_hand = inventory.stock_items.on_hand + EXCLUDED.on_hand, updated_at = now()\n  RETURNING id, variant_id, seller_id)\nINSERT INTO inventory.stock_movements (tenant_id, stock_item_id, kind, on_hand_delta,\n  reserved_delta, reference)\nSELECT ", ", i.id, 'receipt', l.quantity, 0, ", "\nFROM item i JOIN lines l ON l.variant_id = i.variant_id AND l.seller_id = i.seller_id"},
+	HoistWith:  true, WithSeg: 4, WithEnd: 125, WithMain: 126,
+	Segments: []string{"WITH moved AS (\n  INSERT INTO inventory.stock_movements (tenant_id, stock_item_id, kind, on_hand_delta,\n    reserved_delta, reference)\n  SELECT ", ", s.id, 'receipt', l.quantity, 0, NULLIF(", ", '')\n  FROM (VALUES ", ")\n    AS l(variant_id, seller_id, quantity)\n  JOIN inventory.stock_items s ON s.tenant_id = ", " AND s.variant_id = l.variant_id\n    AND s.seller_id = l.seller_id\n  ORDER BY s.id\n  RETURNING stock_item_id, on_hand_delta\n)\nUPDATE inventory.stock_items s SET on_hand = s.on_hand + m.on_hand_delta, updated_at = now()\nFROM moved m\nWHERE ", "s.tenant_id = ", " AND s.id = m.stock_item_id", ""},
 	Slots: []rt.Slot{
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"", "::bigint, ", "::bigint,\n      ", "::bigint"}, NumFields: 3}},
 		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotBranchGuardOpen},
 		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotBranchGuardClose},
 	},
 	NumTuples: 1,
 })
@@ -284,6 +715,8 @@ var descReceive = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandReceiveParams(dst *[]any, dialect rt.Dialect, p paramsReceive) error {
 	_ = dialect
 	_ = p
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.Reference)
 	if len(p.Lines) == 0 {
 		return rt.EmptySliceError("inventorydb.Receive", "Lines")
 	}
@@ -306,7 +739,6 @@ func expandReceiveParams(dst *[]any, dialect rt.Dialect, p paramsReceive) error 
 	}
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, p.Reference)
 	return nil
 }
 
@@ -325,18 +757,18 @@ func computeReceiveKey(p paramsReceive) (rt.VariantKey, uint64, uint64, int) {
 	return vk, colMask, flagMask, approxArgs
 }
 
-func (q *Queries) Receive(ctx context.Context, lines []ReceiptLine, tenantID int64, reference string) (sql.Result, error) {
+func (q *Queries) Receive(ctx context.Context, tenantID int64, reference string, lines []ReceiptLine) (sql.Result, error) {
 	totalRows := len(lines)
 	if totalRows == 0 {
 		return nil, rt.EmptySliceError("inventorydb.Receive", "Lines")
 	}
-	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 3, 3) {
-		return nil, &runtime.CollectionTooLargeError{Statement: "Receive", Package: "inventorydb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 3, 3)}
+	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 4, 3) {
+		return nil, &runtime.CollectionTooLargeError{Statement: "Receive", Package: "inventorydb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 4, 3)}
 	}
 	p := paramsReceive{
-		Lines:     lines,
 		TenantID:  tenantID,
 		Reference: reference,
+		Lines:     lines,
 	}
 	var sortedIdx *[]int
 	if !isReceiptLineSorted(lines) {
@@ -346,7 +778,7 @@ func (q *Queries) Receive(ctx context.Context, lines []ReceiptLine, tenantID int
 	}
 	_, colMask, flagMask, _ := computeReceiveKey(p)
 	shapeTag := rt.ComputeBatchShapeTag(colMask, flagMask)
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 3, 3)
+	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 4, 3)
 	firstChunk := q.cache.PlanBatchChunk(descReceive.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	txCache := q.txCache
 	var autoTx *sql.Tx
@@ -374,6 +806,8 @@ func (q *Queries) Receive(ctx context.Context, lines []ReceiptLine, tenantID int
 		if sortedIdx == nil {
 			_ = expandReceiveParams(argBuf, sqlDialect, chunkP)
 		} else {
+			*argBuf = append(*argBuf, chunkP.TenantID)
+			*argBuf = append(*argBuf, chunkP.Reference)
 			idx := (*sortedIdx)[offset : offset+chunkSize]
 			for _, k := range idx {
 				*argBuf = append(*argBuf, lines[k].VariantID)
@@ -382,7 +816,6 @@ func (q *Queries) Receive(ctx context.Context, lines []ReceiptLine, tenantID int
 			}
 			*argBuf = append(*argBuf, chunkP.TenantID)
 			*argBuf = append(*argBuf, chunkP.TenantID)
-			*argBuf = append(*argBuf, chunkP.Reference)
 		}
 		var tupleLensBuf [1]int
 		tupleLensBuf[0] = len(chunkP.Lines)
@@ -410,17 +843,17 @@ func (q *Queries) Receive(ctx context.Context, lines []ReceiptLine, tenantID int
 	return batchRes, nil
 }
 
-func (pl *Pipeline) Receive(lines []ReceiptLine, tenantID int64, reference string) *runtime.ExecFuture {
+func (pl *Pipeline) Receive(tenantID int64, reference string, lines []ReceiptLine) *runtime.ExecFuture {
 	p := paramsReceive{
-		Lines:     lines,
 		TenantID:  tenantID,
 		Reference: reference,
+		Lines:     lines,
 	}
 	vk, colMask, flagMask, approxArgs := computeReceiveKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandReceiveParams(argBuf, sqlDialect, p)
-	if len(p.Lines) > rt.MaxRowsPerStatement(sqlDialect, 3, 3) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "Receive", Package: "inventorydb", Items: len(p.Lines), Limit: rt.MaxRowsPerStatement(sqlDialect, 3, 3), Pipeline: true}
+	if len(p.Lines) > rt.MaxRowsPerStatement(sqlDialect, 4, 3) && expandErr == nil {
+		expandErr = &runtime.CollectionTooLargeError{Statement: "Receive", Package: "inventorydb", Items: len(p.Lines), Limit: rt.MaxRowsPerStatement(sqlDialect, 4, 3), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Lines)
@@ -434,22 +867,22 @@ func (pl *Pipeline) Receive(lines []ReceiptLine, tenantID int64, reference strin
 }
 
 type paramsAdjust struct {
-	Delta     int64
 	TenantID  int64
 	VariantID int64
 	SellerID  int64
+	Delta     int64
 	Reference string
 }
 
 var descAdjust = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:         "Adjust",
 	Package:      "inventorydb",
-	StmtVerb:     rt.VerbInsert,
+	StmtVerb:     rt.VerbUpdate,
 	HasReturning: true,
 	DataModCTE:   true,
-	HoistWith:    true, WithSeg: 6, WithEnd: 38, WithMain: 39,
-	StaticSQL: "WITH item AS (\n  UPDATE inventory.stock_items s SET on_hand = s.on_hand + $1, updated_at = now()\n  WHERE s.tenant_id = $2 AND s.variant_id = $3\n    AND s.seller_id = $4\n    AND s.on_hand + $5 >= 0 AND s.reserved <= s.on_hand + $6 + s.backorder_limit\n  RETURNING s.id)\nINSERT INTO inventory.stock_movements (tenant_id, stock_item_id, kind, on_hand_delta,\n  reserved_delta, reference)\nSELECT $7, i.id, 'adjustment', $8, 0, $9 FROM item i\nRETURNING id",
-	Segments:  []string{"WITH item AS (\n  UPDATE inventory.stock_items s SET on_hand = s.on_hand + ", ", updated_at = now()\n  WHERE s.tenant_id = ", " AND s.variant_id = ", "\n    AND s.seller_id = ", "\n    AND s.on_hand + ", " >= 0 AND s.reserved <= s.on_hand + ", " + s.backorder_limit\n  RETURNING s.id)\nINSERT INTO inventory.stock_movements (tenant_id, stock_item_id, kind, on_hand_delta,\n  reserved_delta, reference)\nSELECT ", ", i.id, 'adjustment', ", ", 0, ", " FROM item i\nRETURNING id", ""},
+	HoistWith:    true, WithSeg: 8, WithEnd: 23, WithMain: 24,
+	StaticSQL: "WITH target AS (\n  SELECT s.id FROM inventory.stock_items s\n  WHERE s.tenant_id = $1 AND s.variant_id = $2\n    AND s.seller_id = $3 AND s.on_hand + $4 >= 0\n    AND s.reserved <= s.on_hand + $5 + s.backorder_limit\n), moved AS (\n  INSERT INTO inventory.stock_movements (tenant_id, stock_item_id, kind, on_hand_delta,\n    reserved_delta, reference)\n  SELECT $6, t.id, 'adjustment', $7, 0, NULLIF($8, '')\n  FROM target t\n)\nUPDATE inventory.stock_items s SET on_hand = s.on_hand + $9, updated_at = now()\nFROM target t\nWHERE s.tenant_id = $10 AND s.id = t.id\nRETURNING s.id",
+	Segments:  []string{"WITH target AS (\n  SELECT s.id FROM inventory.stock_items s\n  WHERE s.tenant_id = ", " AND s.variant_id = ", "\n    AND s.seller_id = ", " AND s.on_hand + ", " >= 0\n    AND s.reserved <= s.on_hand + ", " + s.backorder_limit\n), moved AS (\n  INSERT INTO inventory.stock_movements (tenant_id, stock_item_id, kind, on_hand_delta,\n    reserved_delta, reference)\n  SELECT ", ", t.id, 'adjustment', ", ", 0, NULLIF(", ", '')\n  FROM target t\n)\nUPDATE inventory.stock_items s SET on_hand = s.on_hand + ", ", updated_at = now()\nFROM target t\nWHERE ", "s.tenant_id = ", " AND s.id = t.id\n", "RETURNING s.id", ""},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotScalar},
@@ -460,16 +893,18 @@ var descAdjust = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotBranchGuardOpen},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotBranchGuardClose},
 		{Kind: rt.SlotColPreds},
 	},
 	ResultCols: []string{"id"},
-	ResultExpr: "id",
+	ResultExpr: "s.id",
 })
 
 func expandAdjustParams(dst *[]any, dialect rt.Dialect, p paramsAdjust) error {
 	_ = dialect
 	_ = p
-	*dst = append(*dst, p.Delta)
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.VariantID)
 	*dst = append(*dst, p.SellerID)
@@ -478,6 +913,8 @@ func expandAdjustParams(dst *[]any, dialect rt.Dialect, p paramsAdjust) error {
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.Delta)
 	*dst = append(*dst, p.Reference)
+	*dst = append(*dst, p.Delta)
+	*dst = append(*dst, p.TenantID)
 	return nil
 }
 
@@ -509,13 +946,13 @@ func scanAdjustRow(scanner interface{ Scan(...any) error }, dst *int64, colMask 
 	return nil
 }
 
-func (q *Queries) Adjust(ctx context.Context, delta int64, tenantID int64, variantID int64, sellerID int64, reference string) (int64, error) {
+func (q *Queries) Adjust(ctx context.Context, tenantID int64, variantID int64, sellerID int64, delta int64, reference string) (int64, error) {
 	var zero int64
 	p := paramsAdjust{
-		Delta:     delta,
 		TenantID:  tenantID,
 		VariantID: variantID,
 		SellerID:  sellerID,
+		Delta:     delta,
 		Reference: reference,
 	}
 	vk, colMask, flagMask, approxArgs := computeAdjustKey(p)
@@ -541,12 +978,12 @@ func (q *Queries) Adjust(ctx context.Context, delta int64, tenantID int64, varia
 	return item, nil
 }
 
-func (pl *Pipeline) Adjust(delta int64, tenantID int64, variantID int64, sellerID int64, reference string) *runtime.RowFuture[int64] {
+func (pl *Pipeline) Adjust(tenantID int64, variantID int64, sellerID int64, delta int64, reference string) *runtime.RowFuture[int64] {
 	p := paramsAdjust{
-		Delta:     delta,
 		TenantID:  tenantID,
 		VariantID: variantID,
 		SellerID:  sellerID,
+		Delta:     delta,
 		Reference: reference,
 	}
 	vk, colMask, flagMask, approxArgs := computeAdjustKey(p)
@@ -688,28 +1125,239 @@ func (pl *Pipeline) SetBackorderLimit(backorderLimit int64, tenantID int64, vari
 	return (*runtime.RowFuture[int64])(fut)
 }
 
+type paramsLockHolder struct {
+	Holder   string
+	TenantID int64
+}
+
+var descLockHolder = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:      "LockHolder",
+	Package:   "inventorydb",
+	StmtVerb:  rt.VerbSelect,
+	StaticSQL: "SELECT pg_advisory_xact_lock(hashtextextended('inventory.holder:' || $1,\n  $2))",
+	Segments:  []string{"SELECT pg_advisory_xact_lock(hashtextextended('inventory.holder:' || ", ",\n  ", "))", "", ""},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotSelectGuardHaving},
+	},
+})
+
+func expandLockHolderParams(dst *[]any, dialect rt.Dialect, p paramsLockHolder) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.Holder)
+	*dst = append(*dst, p.TenantID)
+	return nil
+}
+
+func computeLockHolderKey(p paramsLockHolder) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 6
+	vk := rt.MakeVariantKey(descLockHolder.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+func (q *Queries) LockHolder(ctx context.Context, holder string, tenantID int64) (sql.Result, error) {
+	p := paramsLockHolder{
+		Holder:   holder,
+		TenantID: tenantID,
+	}
+	vk, colMask, flagMask, approxArgs := computeLockHolderKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
+	_ = expandLockHolderParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descLockHolder.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[2], sqlDialect, descLockHolder, &in, (*argBuf)...)
+}
+
+func (pl *Pipeline) LockHolder(holder string, tenantID int64) *runtime.ExecFuture {
+	p := paramsLockHolder{
+		Holder:   holder,
+		TenantID: tenantID,
+	}
+	vk, colMask, flagMask, approxArgs := computeLockHolderKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	expandErr := expandLockHolderParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[rt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[2]
+	}
+	fut := pl.p.QueueExec(descLockHolder.StmtID, descLockHolder, in, vk, slot, argBuf, expandErr)
+	return (*runtime.ExecFuture)(fut)
+}
+
+type paramsHolderRoom struct {
+	TenantID int64
+	Holder   string
+	N        int64
+	MaxHeld  int64
+}
+
+var descHolderRoom = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:      "HolderRoom",
+	Package:   "inventorydb",
+	StmtVerb:  rt.VerbSelect,
+	StaticSQL: "SELECT 1 AS room\nWHERE (SELECT count(*) FROM inventory.reservations r WHERE r.tenant_id = $1\n    AND r.holder = $2 AND r.status = 'active') + $3 <= $4",
+	Segments:  []string{"SELECT 1 AS room\n", "WHERE (SELECT count(*) FROM inventory.reservations r WHERE r.tenant_id = ", "\n    AND r.holder = ", " AND r.status = 'active') + ", " <= ", "", ""},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotSelectGuardHaving},
+	},
+	ResultCols: []string{"room"},
+	ResultExpr: "1",
+})
+
+func expandHolderRoomParams(dst *[]any, dialect rt.Dialect, p paramsHolderRoom) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.Holder)
+	*dst = append(*dst, p.N)
+	*dst = append(*dst, p.MaxHeld)
+	return nil
+}
+
+func expandHolderRoomArgs(dst *[]any, dialect rt.Dialect, params any) error {
+	return expandHolderRoomParams(dst, dialect, params.(paramsHolderRoom))
+}
+
+func computeHolderRoomKey(p paramsHolderRoom) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 8
+	vk := rt.MakeVariantKey(descHolderRoom.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// HolderRoomQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
+func HolderRoomQuery(tenantID int64, holder string, n int64, maxHeld int64) runtime.Query {
+	p := paramsHolderRoom{
+		TenantID: tenantID,
+		Holder:   holder,
+		N:        n,
+		MaxHeld:  maxHeld,
+	}
+	_, colMask, flagMask, _ := computeHolderRoomKey(p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return rt.NewQuery(descHolderRoom, in, p, expandHolderRoomArgs)
+}
+
+func scanHolderRoomRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64) error {
+	_ = colMask
+	var item int64
+	scanDest := [1]any{&item}
+	scanSlice := scanDest[:1]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) HolderRoom(ctx context.Context, tenantID int64, holder string, n int64, maxHeld int64) (int64, error) {
+	var zero int64
+	p := paramsHolderRoom{
+		TenantID: tenantID,
+		Holder:   holder,
+		N:        n,
+		MaxHeld:  maxHeld,
+	}
+	vk, colMask, flagMask, approxArgs := computeHolderRoomKey(p)
+	_ = colMask
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
+	_ = expandHolderRoomParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descHolderRoom.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[3], sqlDialect, descHolderRoom, &in, (*argBuf)...)
+	if err != nil {
+		return zero, err
+	}
+	var item int64
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanHolderRoomRow(sqlRow, &item, colMask))
+	_ = ms.Release()
+	if err != nil {
+		return zero, err
+	}
+	return item, nil
+}
+
+func (pl *Pipeline) HolderRoom(tenantID int64, holder string, n int64, maxHeld int64) *runtime.RowFuture[int64] {
+	p := paramsHolderRoom{
+		TenantID: tenantID,
+		Holder:   holder,
+		N:        n,
+		MaxHeld:  maxHeld,
+	}
+	vk, colMask, flagMask, approxArgs := computeHolderRoomKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	expandErr := expandHolderRoomParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[rt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[3]
+	}
+	fut := rt.QueueRow(pl.p, descHolderRoom.StmtID, descHolderRoom, in, vk, slot, argBuf, expandErr,
+		func(rs rt.RowScanner, dst *int64) error { return scanHolderRoomRow(rs, dst, colMask) },
+	)
+	return (*runtime.RowFuture[int64])(fut)
+}
+
 type paramsReserve struct {
-	Lines     []ReservationLine
 	TenantID  int64
 	Holder    string
 	ExpiresAt time.Time
+	Lines     []ReservationLine
 }
 
 var descReserve = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:       "Reserve",
 	Package:    "inventorydb",
-	StmtVerb:   rt.VerbInsert,
+	StmtVerb:   rt.VerbUpdate,
 	DataModCTE: true,
-	HoistWith:  true, WithSeg: 6, WithEnd: 53, WithMain: 54,
-	Segments: []string{"WITH lines AS MATERIALIZED (\n  SELECT l.variant_id, l.seller_id, l.quantity\n  FROM (VALUES ", ")\n    AS l(variant_id, seller_id, quantity)),\nlocked AS MATERIALIZED (\n  SELECT s.id, l.quantity\n  FROM lines l\n  JOIN inventory.stock_items s ON s.tenant_id = ", "\n    AND s.variant_id = l.variant_id AND s.seller_id = l.seller_id\n  ORDER BY s.id\n  FOR UPDATE OF s),\nitem AS (\n  UPDATE inventory.stock_items s SET reserved = s.reserved + k.quantity, updated_at = now()\n  FROM locked k\n  WHERE s.tenant_id = ", " AND s.id = k.id\n    AND s.reserved + k.quantity <= s.on_hand + s.backorder_limit\n  RETURNING s.id, k.quantity),\nheld AS (\n  INSERT INTO inventory.reservations (tenant_id, stock_item_id, quantity, holder, expires_at)\n  SELECT ", ", i.id, i.quantity, ", ", ", " FROM item i\n  RETURNING id, stock_item_id, quantity)\nINSERT INTO inventory.stock_movements (tenant_id, stock_item_id, kind, on_hand_delta,\n  reserved_delta, reservation_id)\nSELECT ", ", h.stock_item_id, 'reserve', 0, h.quantity, h.id FROM held h"},
+	HoistWith:  true, WithSeg: 6, WithEnd: 90, WithMain: 91,
+	Segments: []string{"WITH held AS (\n  INSERT INTO inventory.reservations (tenant_id, stock_item_id, quantity, holder, expires_at)\n  SELECT ", ", s.id, l.quantity, ", ", ", "\n  FROM (VALUES ", ")\n    AS l(variant_id, seller_id, quantity)\n  JOIN inventory.stock_items s ON s.tenant_id = ", " AND s.variant_id = l.variant_id\n    AND s.seller_id = l.seller_id\n  WHERE s.reserved + l.quantity <= s.on_hand + s.backorder_limit\n  ORDER BY s.id\n  RETURNING id, stock_item_id, quantity\n), moved AS (\n  INSERT INTO inventory.stock_movements (tenant_id, stock_item_id, kind, on_hand_delta,\n    reserved_delta, reservation_id)\n  SELECT ", ", h.stock_item_id, 'reserve', 0, h.quantity, h.id FROM held h\n  ORDER BY h.stock_item_id\n)\nUPDATE inventory.stock_items s SET reserved = s.reserved + h.quantity, updated_at = now()\nFROM held h\nWHERE ", "s.tenant_id = ", " AND s.id = h.stock_item_id", ""},
 	Slots: []rt.Slot{
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"", "::bigint, ", "::bigint,\n      ", "::bigint"}, NumFields: 3}},
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotBranchGuardOpen},
 		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotBranchGuardClose},
 	},
 	NumTuples: 1,
 })
@@ -717,6 +1365,9 @@ var descReserve = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandReserveParams(dst *[]any, dialect rt.Dialect, p paramsReserve) error {
 	_ = dialect
 	_ = p
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.Holder)
+	*dst = append(*dst, p.ExpiresAt)
 	if len(p.Lines) == 0 {
 		return rt.EmptySliceError("inventorydb.Reserve", "Lines")
 	}
@@ -740,9 +1391,6 @@ func expandReserveParams(dst *[]any, dialect rt.Dialect, p paramsReserve) error 
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, p.Holder)
-	*dst = append(*dst, p.ExpiresAt)
-	*dst = append(*dst, p.TenantID)
 	return nil
 }
 
@@ -761,7 +1409,7 @@ func computeReserveKey(p paramsReserve) (rt.VariantKey, uint64, uint64, int) {
 	return vk, colMask, flagMask, approxArgs
 }
 
-func (q *Queries) Reserve(ctx context.Context, lines []ReservationLine, tenantID int64, holder string, expiresAt time.Time) (sql.Result, error) {
+func (q *Queries) Reserve(ctx context.Context, tenantID int64, holder string, expiresAt time.Time, lines []ReservationLine) (sql.Result, error) {
 	totalRows := len(lines)
 	if totalRows == 0 {
 		return nil, rt.EmptySliceError("inventorydb.Reserve", "Lines")
@@ -770,10 +1418,10 @@ func (q *Queries) Reserve(ctx context.Context, lines []ReservationLine, tenantID
 		return nil, &runtime.CollectionTooLargeError{Statement: "Reserve", Package: "inventorydb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 6, 3)}
 	}
 	p := paramsReserve{
-		Lines:     lines,
 		TenantID:  tenantID,
 		Holder:    holder,
 		ExpiresAt: expiresAt,
+		Lines:     lines,
 	}
 	var sortedIdx *[]int
 	if !isReservationLineSorted(lines) {
@@ -811,6 +1459,9 @@ func (q *Queries) Reserve(ctx context.Context, lines []ReservationLine, tenantID
 		if sortedIdx == nil {
 			_ = expandReserveParams(argBuf, sqlDialect, chunkP)
 		} else {
+			*argBuf = append(*argBuf, chunkP.TenantID)
+			*argBuf = append(*argBuf, chunkP.Holder)
+			*argBuf = append(*argBuf, chunkP.ExpiresAt)
 			idx := (*sortedIdx)[offset : offset+chunkSize]
 			for _, k := range idx {
 				*argBuf = append(*argBuf, lines[k].VariantID)
@@ -819,9 +1470,6 @@ func (q *Queries) Reserve(ctx context.Context, lines []ReservationLine, tenantID
 			}
 			*argBuf = append(*argBuf, chunkP.TenantID)
 			*argBuf = append(*argBuf, chunkP.TenantID)
-			*argBuf = append(*argBuf, chunkP.TenantID)
-			*argBuf = append(*argBuf, chunkP.Holder)
-			*argBuf = append(*argBuf, chunkP.ExpiresAt)
 			*argBuf = append(*argBuf, chunkP.TenantID)
 		}
 		var tupleLensBuf [1]int
@@ -850,12 +1498,12 @@ func (q *Queries) Reserve(ctx context.Context, lines []ReservationLine, tenantID
 	return batchRes, nil
 }
 
-func (pl *Pipeline) Reserve(lines []ReservationLine, tenantID int64, holder string, expiresAt time.Time) *runtime.ExecFuture {
+func (pl *Pipeline) Reserve(tenantID int64, holder string, expiresAt time.Time, lines []ReservationLine) *runtime.ExecFuture {
 	p := paramsReserve{
-		Lines:     lines,
 		TenantID:  tenantID,
 		Holder:    holder,
 		ExpiresAt: expiresAt,
+		Lines:     lines,
 	}
 	vk, colMask, flagMask, approxArgs := computeReserveKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)
@@ -881,14 +1529,11 @@ type paramsPickHolder struct {
 }
 
 var descPickHolder = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
-	Name:        "PickHolder",
-	Package:     "inventorydb",
-	StmtVerb:    rt.VerbSelect,
-	TopOrderBy:  true,
-	SortKeys:    []string{"r.stock_item_id"},
-	SortKeyMods: []string{""},
-	StaticSQL:   "SELECT r.id FROM inventory.reservations r\nWHERE r.tenant_id = $1 AND r.holder = $2 AND r.status = 'active'\nORDER BY r.stock_item_id\nLIMIT $3",
-	Segments:    []string{"SELECT r.id ", "FROM inventory.reservations r\nWHERE r.tenant_id = ", " AND r.holder = ", " AND r.status = 'active'\n", "ORDER BY r.stock_item_id\nLIMIT ", ""},
+	Name:      "PickHolder",
+	Package:   "inventorydb",
+	StmtVerb:  rt.VerbSelect,
+	StaticSQL: "SELECT r.id FROM inventory.reservations r\nWHERE r.tenant_id = $1 AND r.holder = $2 AND r.status = 'active'\nLIMIT $3",
+	Segments:  []string{"SELECT r.id ", "FROM inventory.reservations r\nWHERE r.tenant_id = ", " AND r.holder = ", " AND r.status = 'active'\n", "LIMIT ", ""},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotColPreds},
 		{Kind: rt.SlotScalar},
@@ -939,9 +1584,8 @@ func PickHolderQuery(tenantID int64, holder string, limit int64) runtime.Query {
 }
 
 type paramsPickDue struct {
-	TenantID  int64
-	DueBefore time.Time
-	Limit     int64
+	TenantID int64
+	Limit    int64
 }
 
 var descPickDue = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
@@ -951,11 +1595,10 @@ var descPickDue = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	TopOrderBy:  true,
 	SortKeys:    []string{"r.expires_at", "r.id"},
 	SortKeyMods: []string{"", ""},
-	StaticSQL:   "SELECT r.id FROM inventory.reservations r\nWHERE r.tenant_id = $1 AND r.status = 'active'\n  AND r.expires_at <= $2\nORDER BY r.expires_at, r.id\nLIMIT $3",
-	Segments:    []string{"SELECT r.id ", "FROM inventory.reservations r\nWHERE r.tenant_id = ", " AND r.status = 'active'\n  AND r.expires_at <= ", "\n", "ORDER BY r.expires_at, r.id\nLIMIT ", ""},
+	StaticSQL:   "SELECT r.id FROM inventory.reservations r\nWHERE r.tenant_id = $1 AND r.status = 'active' AND r.expires_at <= now()\nORDER BY r.expires_at, r.id\nLIMIT $2",
+	Segments:    []string{"SELECT r.id ", "FROM inventory.reservations r\nWHERE r.tenant_id = ", " AND r.status = 'active' AND r.expires_at <= now()\n", "ORDER BY r.expires_at, r.id\nLIMIT ", ""},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotSelectGuardHaving},
 		{Kind: rt.SlotScalar},
@@ -966,7 +1609,6 @@ func expandPickDueParams(dst *[]any, dialect rt.Dialect, p paramsPickDue) error 
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, p.DueBefore)
 	*dst = append(*dst, p.Limit)
 	return nil
 }
@@ -982,17 +1624,16 @@ func computePickDueKey(p paramsPickDue) (rt.VariantKey, uint64, uint64, int) {
 	var orderSpec rt.Order
 	var hasSeek bool
 	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
-	approxArgs := 7
+	approxArgs := 6
 	vk := rt.MakeVariantKey(descPickDue.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
 // PickDueQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func PickDueQuery(tenantID int64, dueBefore time.Time, limit int64) runtime.Query {
+func PickDueQuery(tenantID int64, limit int64) runtime.Query {
 	p := paramsPickDue{
-		TenantID:  tenantID,
-		DueBefore: dueBefore,
-		Limit:     limit,
+		TenantID: tenantID,
+		Limit:    limit,
 	}
 	_, colMask, flagMask, _ := computePickDueKey(p)
 	in := rt.RenderInput{
@@ -1002,10 +1643,251 @@ func PickDueQuery(tenantID int64, dueBefore time.Time, limit int64) runtime.Quer
 	return rt.NewQuery(descPickDue, in, p, expandPickDueArgs)
 }
 
-type paramsSettle struct {
+type paramsPickDueOnItems struct {
+	Lines    []ItemRef
+	TenantID int64
+	Limit    int64
+}
+
+var descPickDueOnItems = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:        "PickDueOnItems",
+	Package:     "inventorydb",
+	StmtVerb:    rt.VerbSelect,
+	TopOrderBy:  true,
+	SortKeys:    []string{"r.expires_at", "r.id"},
+	SortKeyMods: []string{"", ""},
+	Segments:    []string{"SELECT r.id\n", "FROM (VALUES ", ")\n  AS l(variant_id, seller_id)\nJOIN inventory.stock_items s ON s.tenant_id = ", "\n  AND s.variant_id = l.variant_id AND s.seller_id = l.seller_id\nJOIN LATERAL (\n  SELECT d.id, d.expires_at FROM inventory.reservations d\n  WHERE d.tenant_id = s.tenant_id AND d.stock_item_id = s.id AND d.status = 'active'\n    AND d.expires_at <= now()) AS r ON true\n", "ORDER BY r.expires_at, r.id\nLIMIT ", ""},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"", "::bigint, ", "::bigint"}, NumFields: 2}},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotSelectGuardHaving},
+		{Kind: rt.SlotScalar},
+	},
+	NumTuples: 1,
+})
+
+func expandPickDueOnItemsParams(dst *[]any, dialect rt.Dialect, p paramsPickDueOnItems) error {
+	_ = dialect
+	_ = p
+	if len(p.Lines) == 0 {
+		return rt.EmptySliceError("inventorydb.PickDueOnItems", "Lines")
+	}
+	if isItemRefSorted(p.Lines) {
+		for i := range p.Lines {
+			*dst = append(*dst, p.Lines[i].VariantID)
+			*dst = append(*dst, p.Lines[i].SellerID)
+		}
+	} else {
+		idxBuf := rt.AcquireIndices(len(p.Lines))
+		idx := *idxBuf
+		slices.SortFunc(idx, func(i, j int) int { return compareItemRef(p.Lines[i], p.Lines[j]) })
+		for _, k := range idx {
+			*dst = append(*dst, p.Lines[k].VariantID)
+			*dst = append(*dst, p.Lines[k].SellerID)
+		}
+		rt.ReleaseIndices(idxBuf)
+	}
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.Limit)
+	return nil
+}
+
+func expandPickDueOnItemsArgs(dst *[]any, dialect rt.Dialect, params any) error {
+	return expandPickDueOnItemsParams(dst, dialect, params.(paramsPickDueOnItems))
+}
+
+func computePickDueOnItemsKey(p paramsPickDueOnItems) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 7
+	var d0 uint64
+	d0 = uint64(len(p.Lines))
+	approxArgs += len(p.Lines) * 2
+	vk := rt.MakeVariantKey(descPickDueOnItems.StmtID, colMask, flagMask, orderKey, d0)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// PickDueOnItemsQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
+func PickDueOnItemsQuery(lines []ItemRef, tenantID int64, limit int64) runtime.Query {
+	p := paramsPickDueOnItems{
+		Lines:    lines,
+		TenantID: tenantID,
+		Limit:    limit,
+	}
+	_, colMask, flagMask, _ := computePickDueOnItemsKey(p)
+	var tupleLensBuf [1]int
+	tupleLensBuf[0] = len(p.Lines)
+	in := rt.RenderInput{
+		ColMask:   colMask,
+		FlagMask:  flagMask,
+		TupleLens: tupleLensBuf[:],
+	}
+	return rt.NewQuery(descPickDueOnItems, in, p, expandPickDueOnItemsArgs)
+}
+
+type paramsLockPicked struct {
 	TenantID int64
 	Picked   runtime.Query
+}
+
+var descLockPicked = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:        "LockPicked",
+	Package:     "inventorydb",
+	StmtVerb:    rt.VerbSelect,
+	TopOrderBy:  true,
+	SortKeys:    []string{"s.id"},
+	SortKeyMods: []string{""},
+	Segments:    []string{"SELECT s.id ", "FROM inventory.stock_items s\nWHERE s.tenant_id = ", " AND s.id IN (\n  SELECT r.stock_item_id FROM inventory.reservations r\n  WHERE r.tenant_id = ", " AND r.id IN (SELECT p.id FROM (", ") AS p))\n", "ORDER BY s.id\nFOR UPDATE OF s"},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotQuery},
+		{Kind: rt.SlotSelectGuardHaving},
+	},
+	NumSubs: 1,
+})
+
+func expandLockPickedParams(dst *[]any, dialect rt.Dialect, p paramsLockPicked) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.TenantID)
+	if err := rt.AppendQueryArgs(&p.Picked, dst, sqlEngine, "inventorydb.LockPicked", "Picked"); err != nil {
+		return err
+	}
+	return nil
+}
+
+func expandLockPickedArgs(dst *[]any, dialect rt.Dialect, params any) error {
+	return expandLockPickedParams(dst, dialect, params.(paramsLockPicked))
+}
+
+func computeLockPickedKey(p paramsLockPicked) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 6
+	var d0 uint64
+	d0 = rt.QueryShapeTag(p.Picked)
+	vk := rt.MakeVariantKey(descLockPicked.StmtID, colMask, flagMask, orderKey, d0)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// LockPickedQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
+func LockPickedQuery(tenantID int64, picked runtime.Query) runtime.Query {
+	p := paramsLockPicked{
+		TenantID: tenantID,
+		Picked:   picked,
+	}
+	_, colMask, flagMask, _ := computeLockPickedKey(p)
+	var subsBuf [1]runtime.Query
+	subsBuf[0] = p.Picked
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	return rt.NewQuery(descLockPicked, in, p, expandLockPickedArgs)
+}
+
+func scanLockPickedRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64) error {
+	_ = colMask
+	var item int64
+	scanDest := [1]any{&item}
+	scanSlice := scanDest[:1]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) LockPicked(ctx context.Context, tenantID int64, picked runtime.Query) ([]int64, error) {
+	return runtime.AppendTo(nil, q.LockPickedSeq(ctx, tenantID, picked))
+}
+
+func (q *Queries) LockPickedSeq(ctx context.Context, tenantID int64, picked runtime.Query) iter.Seq2[int64, error] {
+	return func(yield func(int64, error) bool) {
+		var zero int64
+		p := paramsLockPicked{
+			TenantID: tenantID,
+			Picked:   picked,
+		}
+		vk, colMask, flagMask, approxArgs := computeLockPickedKey(p)
+		_ = colMask
+		argBuf := rt.AcquireArgsCap(approxArgs)
+		defer rt.ReleaseArgs(argBuf)
+		if err := expandLockPickedParams(argBuf, sqlDialect, p); err != nil {
+			yield(zero, err)
+			return
+		}
+		var subsBuf [1]runtime.Query
+		subsBuf[0] = p.Picked
+		in := rt.RenderInput{
+			ColMask:  colMask,
+			FlagMask: flagMask,
+			Subs:     subsBuf[:],
+		}
+		defer rt.BeginParts(q.txCache, true).End()
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descLockPicked.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descLockPicked, &in, (*argBuf)...)
+		if err != nil {
+			yield(zero, err)
+			return
+		}
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		var item int64
+		for sqlRows.Next() {
+			if err := scanLockPickedRow(sqlRows, &item, colMask); err != nil {
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				yield(zero, err)
+				return
+			}
+			if !yield(item, nil) {
+				return
+			}
+		}
+		err = sqlRows.Err()
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		if err != nil {
+			yield(zero, err)
+		}
+	}
+}
+
+func (pl *Pipeline) LockPicked(tenantID int64, picked runtime.Query) *runtime.SliceFuture[int64] {
+	p := paramsLockPicked{
+		TenantID: tenantID,
+		Picked:   picked,
+	}
+	vk, colMask, flagMask, approxArgs := computeLockPickedKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	expandErr := expandLockPickedParams(argBuf, sqlDialect, p)
+	var subsBuf [1]runtime.Query
+	subsBuf[0] = p.Picked
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	fut := rt.QueueSlice(pl.p, descLockPicked.StmtID, descLockPicked, in, vk, nil, argBuf, expandErr,
+		func(rs rt.RowScanner, dst *int64) error { return scanLockPickedRow(rs, dst, colMask) },
+	)
+	return (*runtime.SliceFuture[int64])(fut)
+}
+
+type paramsSettle struct {
 	Outcome  string
+	TenantID int64
+	Picked   runtime.Query
 }
 
 var descSettle = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
@@ -1013,14 +1895,12 @@ var descSettle = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Package:    "inventorydb",
 	StmtVerb:   rt.VerbSelect,
 	DataModCTE: true,
-	HoistWith:  true, WithSeg: 11, WithEnd: 76, WithMain: 77,
-	Segments: []string{"WITH mine AS MATERIALIZED (\n  SELECT r.id, r.stock_item_id, r.quantity FROM inventory.reservations r\n  WHERE r.tenant_id = ", " AND r.status = 'active'\n    AND r.id IN (SELECT p.id FROM (", ") AS p)\n  ORDER BY r.stock_item_id, r.id\n  FOR UPDATE OF r),\nsums AS (\n  SELECT m.stock_item_id, sum(m.quantity) AS quantity FROM mine m GROUP BY m.stock_item_id),\nlocked AS MATERIALIZED (\n  SELECT s.id, u.quantity\n  FROM sums u JOIN inventory.stock_items s ON s.tenant_id = ", "\n    AND s.id = u.stock_item_id\n  ORDER BY s.id\n  FOR UPDATE OF s),\nitem AS (\n  UPDATE inventory.stock_items s SET reserved = s.reserved - k.quantity,\n    on_hand = s.on_hand - CASE WHEN ", " = 'committed' THEN k.quantity ELSE 0 END,\n    updated_at = now()\n  FROM locked k\n  WHERE s.tenant_id = ", " AND s.id = k.id\n    AND (", " <> 'committed' OR s.on_hand >= k.quantity)\n  RETURNING s.id),\ndone AS (\n  UPDATE inventory.reservations r SET status = ", ", settled_at = now()\n  FROM mine m\n  WHERE r.tenant_id = ", " AND r.id = m.id\n    AND m.stock_item_id IN (SELECT i.id FROM item i)\n  RETURNING r.id, r.stock_item_id, r.quantity),\nmoved AS (\n  INSERT INTO inventory.stock_movements (tenant_id, stock_item_id, kind, on_hand_delta,\n    reserved_delta, reservation_id)\n  SELECT ", ", d.stock_item_id,\n         CASE ", " WHEN 'committed' THEN 'ship' WHEN 'released' THEN 'release'\n              ELSE 'expire' END,\n         CASE WHEN ", " = 'committed' THEN -d.quantity ELSE 0 END, -d.quantity, d.id\n  FROM done d)\nSELECT d.id ", "FROM done d", ""},
+	HoistWith:  true, WithSeg: 9, WithEnd: 29, WithMain: 30,
+	Segments: []string{"WITH ended AS (\n  UPDATE inventory.reservations r SET status = ", ", settled_at = now()\n  WHERE r.tenant_id = ", " AND r.status = 'active'\n    AND r.id IN (SELECT p.id FROM (", ") AS p)\n    AND (", " <> 'committed' OR r.expires_at > now() AND EXISTS (\n      SELECT 1 FROM inventory.stock_items s WHERE s.tenant_id = r.tenant_id\n        AND s.id = r.stock_item_id AND s.on_hand >= r.quantity))\n  RETURNING r.id, r.stock_item_id, r.quantity\n), moved AS (\n  INSERT INTO inventory.stock_movements (tenant_id, stock_item_id, kind, on_hand_delta,\n    reserved_delta, reservation_id)\n  SELECT ", ", e.stock_item_id,\n         CASE ", " WHEN 'committed' THEN 'ship' WHEN 'released' THEN 'release'\n           ELSE 'expire' END,\n         CASE WHEN ", " = 'committed' THEN -e.quantity ELSE 0 END, -e.quantity, e.id\n  FROM ended e\n  ORDER BY e.stock_item_id, e.id\n), balance AS (\n  UPDATE inventory.stock_items s\n  SET on_hand = s.on_hand - CASE WHEN ", " = 'committed' THEN t.quantity ELSE 0 END,\n      reserved = s.reserved - t.quantity, updated_at = now()\n  FROM (SELECT e.stock_item_id, sum(e.quantity)::bigint AS quantity FROM ended e\n        GROUP BY e.stock_item_id) AS t\n  WHERE s.tenant_id = ", " AND s.id = t.stock_item_id\n)\nSELECT e.id ", "FROM ended e", ""},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotQuery},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotScalar},
@@ -1036,19 +1916,17 @@ var descSettle = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 func expandSettleParams(dst *[]any, dialect rt.Dialect, p paramsSettle) error {
 	_ = dialect
 	_ = p
+	*dst = append(*dst, p.Outcome)
 	*dst = append(*dst, p.TenantID)
 	if err := rt.AppendQueryArgs(&p.Picked, dst, sqlEngine, "inventorydb.Settle", "Picked"); err != nil {
 		return err
 	}
-	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.Outcome)
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.Outcome)
 	*dst = append(*dst, p.Outcome)
-	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.Outcome)
-	*dst = append(*dst, p.Outcome)
+	*dst = append(*dst, p.TenantID)
 	return nil
 }
 
@@ -1071,11 +1949,11 @@ func computeSettleKey(p paramsSettle) (rt.VariantKey, uint64, uint64, int) {
 }
 
 // SettleQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func SettleQuery(tenantID int64, picked runtime.Query, outcome string) runtime.Query {
+func SettleQuery(outcome string, tenantID int64, picked runtime.Query) runtime.Query {
 	p := paramsSettle{
+		Outcome:  outcome,
 		TenantID: tenantID,
 		Picked:   picked,
-		Outcome:  outcome,
 	}
 	_, colMask, flagMask, _ := computeSettleKey(p)
 	var subsBuf [1]runtime.Query
@@ -1101,17 +1979,17 @@ func scanSettleRow(scanner interface{ Scan(...any) error }, dst *Settled, colMas
 	return nil
 }
 
-func (q *Queries) Settle(ctx context.Context, tenantID int64, picked runtime.Query, outcome string) ([]Settled, error) {
-	return runtime.AppendTo(nil, q.SettleSeq(ctx, tenantID, picked, outcome))
+func (q *Queries) Settle(ctx context.Context, outcome string, tenantID int64, picked runtime.Query) ([]Settled, error) {
+	return runtime.AppendTo(nil, q.SettleSeq(ctx, outcome, tenantID, picked))
 }
 
-func (q *Queries) SettleSeq(ctx context.Context, tenantID int64, picked runtime.Query, outcome string) iter.Seq2[Settled, error] {
+func (q *Queries) SettleSeq(ctx context.Context, outcome string, tenantID int64, picked runtime.Query) iter.Seq2[Settled, error] {
 	return func(yield func(Settled, error) bool) {
 		var zero Settled
 		p := paramsSettle{
+			Outcome:  outcome,
 			TenantID: tenantID,
 			Picked:   picked,
-			Outcome:  outcome,
 		}
 		vk, colMask, flagMask, approxArgs := computeSettleKey(p)
 		_ = colMask
@@ -1154,11 +2032,11 @@ func (q *Queries) SettleSeq(ctx context.Context, tenantID int64, picked runtime.
 	}
 }
 
-func (pl *Pipeline) Settle(tenantID int64, picked runtime.Query, outcome string) *runtime.SliceFuture[Settled] {
+func (pl *Pipeline) Settle(outcome string, tenantID int64, picked runtime.Query) *runtime.SliceFuture[Settled] {
 	p := paramsSettle{
+		Outcome:  outcome,
 		TenantID: tenantID,
 		Picked:   picked,
-		Outcome:  outcome,
 	}
 	vk, colMask, flagMask, approxArgs := computeSettleKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)
@@ -1207,10 +2085,10 @@ var descReservationsOf = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Package:     "inventorydb",
 	StmtVerb:    rt.VerbSelect,
 	TopOrderBy:  true,
-	SortKeys:    []string{"r.stock_item_id"},
-	SortKeyMods: []string{""},
-	StaticSQL:   "SELECT r.id, r.stock_item_id, s.variant_id, s.seller_id, r.quantity, r.holder, r.status, r.created_at, r.expires_at, r.settled_at\nFROM inventory.reservations r\nJOIN inventory.stock_items s ON s.tenant_id = r.tenant_id AND s.id = r.stock_item_id\nWHERE r.tenant_id = $1 AND r.holder = $2\nORDER BY r.stock_item_id\nLIMIT $3",
-	Segments:    []string{"SELECT ", "\n", "FROM inventory.reservations r\nJOIN inventory.stock_items s ON s.tenant_id = r.tenant_id AND s.id = r.stock_item_id\nWHERE r.tenant_id = ", " AND r.holder = ", "\n", "ORDER BY r.stock_item_id\nLIMIT ", ""},
+	SortKeys:    []string{"r.stock_item_id", "r.id"},
+	SortKeyMods: []string{"", ""},
+	StaticSQL:   "SELECT r.id, r.stock_item_id, s.variant_id, s.seller_id, r.quantity, r.holder, r.status, r.created_at, r.expires_at, r.settled_at\nFROM inventory.reservations r\nJOIN inventory.stock_items s ON s.tenant_id = r.tenant_id AND s.id = r.stock_item_id\nWHERE r.tenant_id = $1 AND r.holder = $2\nORDER BY r.stock_item_id, r.id\nLIMIT $3",
+	Segments:    []string{"SELECT ", "\n", "FROM inventory.reservations r\nJOIN inventory.stock_items s ON s.tenant_id = r.tenant_id AND s.id = r.stock_item_id\nWHERE r.tenant_id = ", " AND r.holder = ", "\n", "ORDER BY r.stock_item_id, r.id\nLIMIT ", ""},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotSelectCols},
 		{Kind: rt.SlotColPreds},
@@ -1353,7 +2231,7 @@ func (q *Queries) ReservationsOfSeq(ctx context.Context, tenantID int64, holder 
 			FlagMask: flagMask,
 		}
 		defer rt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descReservationsOf.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[2]), sqlDialect, descReservationsOf, &in, (*argBuf)...)
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descReservationsOf.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[4]), sqlDialect, descReservationsOf, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
@@ -1394,7 +2272,7 @@ func (pl *Pipeline) ReservationsOf(tenantID int64, holder string, limit int64, s
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[2]
+		slot = &pl.q.fastSlots[4]
 	}
 	fut := rt.QueueSlice(pl.p, descReservationsOf.StmtID, descReservationsOf, in, vk, rt.FastSlot(colMask, slot), argBuf, expandErr,
 		func(rs rt.RowScanner, dst *Reservation) error { return scanReservationsOfRow(rs, dst, colMask) },
@@ -1569,7 +2447,7 @@ func (q *Queries) LedgerSeq(ctx context.Context, tenantID int64, stockItemID int
 			FlagMask: flagMask,
 		}
 		defer rt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descLedger.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[3]), sqlDialect, descLedger, &in, (*argBuf)...)
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descLedger.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[5]), sqlDialect, descLedger, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
@@ -1611,7 +2489,7 @@ func (pl *Pipeline) Ledger(tenantID int64, stockItemID int64, afterID int64, lim
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[3]
+		slot = &pl.q.fastSlots[5]
 	}
 	fut := rt.QueueSlice(pl.p, descLedger.StmtID, descLedger, in, vk, rt.FastSlot(colMask, slot), argBuf, expandErr,
 		func(rs rt.RowScanner, dst *Movement) error { return scanLedgerRow(rs, dst, colMask) },
@@ -1779,7 +2657,7 @@ func (q *Queries) ReconcileSeq(ctx context.Context, tenantID int64, afterID int6
 			FlagMask: flagMask,
 		}
 		defer rt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descReconcile.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[4]), sqlDialect, descReconcile, &in, (*argBuf)...)
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descReconcile.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[6]), sqlDialect, descReconcile, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
@@ -1820,7 +2698,7 @@ func (pl *Pipeline) Reconcile(tenantID int64, afterID int64, limit int64, select
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[4]
+		slot = &pl.q.fastSlots[6]
 	}
 	fut := rt.QueueSlice(pl.p, descReconcile.StmtID, descReconcile, in, vk, rt.FastSlot(colMask, slot), argBuf, expandErr,
 		func(rs rt.RowScanner, dst *Reconciliation) error { return scanReconcileRow(rs, dst, colMask) },

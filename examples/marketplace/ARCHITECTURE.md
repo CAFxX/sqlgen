@@ -179,40 +179,57 @@ it (an order line cannot point at a listing of another marketplace).
   through them (exponential in the depth). It is bounded: 32 levels, 1000 links (one counting once per level it is
   reached at) and 10^12 of a component; a cycle exceeds the depth. Past a bound nothing is listed, the page says
   `components_omitted` and the server logs it (`TestBundlesExplodeLikeTheirPaths`, `TestBundleExpansionIsBounded`).
-  The write side refuses what the read side would have to cut off (see "Size of a product" below).
-- **Size of a product** (catalog): the pages list every variant, image and attribute value of a product and explode
-  every bundle, so the database refuses to store more: at most 100 variants, 20 images and 50 attribute values per
-  product, and no bundle relation that closes a cycle or passes the bundle bounds above (the same numbers, from the
-  one definition in `catalog.bundle_leaves`). Each refusal is a named constraint (`bundles_acyclic`,
-  `bundles_too_deep`, `variants_per_product`, ...) that the facade turns into a typed `catalog.BoundError`
-  (`catalog.AsBoundError`). The checks are triggers that serialize per tenant with `platform.lock_for_check`, a
-  transaction-scoped advisory lock that, like the category tree's, raises a serialization failure under any isolation
-  level but READ COMMITTED (`TestWriteBoundsHoldForAnyWriter`, `TestProductSizeIsBounded`, `TestBundleBoundsAreRefused`).
+  The write side does not check the graph: a cycle, a bundle that is too deep or too wide, or a component quantity past
+  the bound can be stored, and the read side reports it (`OverBounds`, see "What the database guarantees" below).
+- **Size of a product** (catalog): the pages list every variant, image and attribute value of a product, so the module
+  keeps a counter per product (`catalog.product_sizes`) with the limits as named `CHECK`s: at most 100 variants, 20
+  images, 50 attribute values and 50 bundles the product is part of. Every statement that writes those rows is one
+  statement with a data-modifying CTE that adds the new rows it inserts (`NOT EXISTS` the stored ones, so a
+  re-import counts nothing) to the counter by `ON CONFLICT DO UPDATE`, so two writers of one product take turns on
+  the counter's row and the violation is the named constraint (`product_has_too_many_variants`, ...), which the
+  facade turns into a typed `catalog.BoundError` (`catalog.AsBoundError`). Tests: `TestProductSizeIsBounded` (the
+  limit, the limit plus one, an over-limit batch that stores nothing, a race for the last place),
+  `TestCountersAreTheNumberOfRows` (random sequences), `TestOnlyBundlesAreCounted`.
 - **Prices** (pricing): `pricing.listing_prices` keeps every period a listing had a price, as a `tstzrange`; an
-  exclusion constraint (`btree_gist`) refuses two periods of one listing that overlap, a trigger lets an update only
-  end the open period and refuses delete and truncate for everyone. `SetPrice` is two statements (end the open
-  period, start the next): PostgreSQL does not allow `ON CONFLICT` with an exclusion constraint, and a change in the
-  future or before the open period's start is refused (`PriceInTheFuture`, `PriceOverlaps`). The asking price on
-  `sellers.listings` is what search and the pages show; `pricing.EffectivePrices` (price at an instant, falling back
-  to the asking price before the first period) and `pricing.PricedOffers` (adding the best automatic promotion) give
-  the payable price and compose into any statement like the other contracts.
+  exclusion constraint (`btree_gist`) refuses two periods of one listing that overlap, and the roles of the
+  application may update the period column only (`GRANT UPDATE (period)`), never the price, and may not delete or
+  truncate. `SetPrice` is three statements of one pipeline (take the listing's advisory lock, end the open period
+  at the database's `now()`, start the next from it): PostgreSQL does not allow `ON CONFLICT` with an exclusion
+  constraint, and two writers of a listing with no open period would insert one each and deadlock in the
+  constraint, so the lock makes them take turns (`TestConcurrentPriceChangesTakeTurns`); a change that finds a period
+  opened at or after its own start is refused by the constraint (`PriceOverlaps`). A price takes effect when it is set: there is no
+  effective-from argument, so history is never rewritten, and a retry that sets the price already in force changes
+  nothing. The asking price on `sellers.listings` is what search and the pages show (`app.ChangePrice` changes
+  both in one transaction); `pricing.EffectivePrices` (price at an instant, falling back to the asking price before
+  the first period) and `pricing.PricedOffers` (adding the best automatic promotion) give the payable price and
+  compose into any statement like the other contracts.
 - **Promotions and coupons** (pricing): a promotion is a percent (basis points) or a fixed amount, marketplace-wide or
-  of one seller, with a validity window; it applies by itself or only with a coupon (at most 20 automatic ones are
-  active, enforced by a trigger). A coupon has a redemption limit overall and per party. A redemption is two
-  statements of one pipeline, each asserted: claim (`UPDATE ... SET redeemed_count = redeemed_count + 1 WHERE the
-  coupon is live and below its limit`, one row or the label `pricing: claim coupon`) and record (the per-party count
-  is checked in the statement and again by a trigger that locks the coupon, for writers that skip the facade).
-  Redemptions are append-only. The discount is computed once, in `pricing.discount` (exact, rounding down), and
-  `Discount.Of` in Go gives the same cents (`TestDiscountAgreesWithTheDatabase`).
+  of one seller, with a validity window; it applies by itself or only with a coupon. At most 20 automatic ones are
+  active: `pricing.promotion_counts` holds the count with the limit as a `CHECK`, and creating and ending a
+  promotion move it in the same statement. A coupon has a redemption limit overall and per party, each a counter with
+  its `CHECK` (`coupons.redeemed_count`, `coupon_parties.redeemed_count` against the limit copied from the coupon by
+  a composite FK). A redemption is one statement: a CTE checks that the coupon and its promotion are live and the
+  reference unused, the party counter and the coupon counter are incremented, and the redemption is inserted. The
+  violation of either limit is a named constraint, so of any number of concurrent redemptions exactly as many succeed
+  as the limits allow. The roles of the application cannot update redemptions. The discount is computed in the one
+  statement of `PricedOffers`, exact and rounded down, and `Discount.Of` in Go gives the same cents
+  (`TestTheQuoteTakesOffExactlyWhatTheOracleSays`).
 - **Stock** (inventory): `inventory.stock_items` holds one balance per (variant, seller location) and
-  `inventory.stock_movements` is the append-only ledger, the source of truth: replaying it gives `on_hand` and
-  `reserved` exactly (`Reconcile`; `TestTheLedgerReplaysToTheBalances` replays random histories against an independent
-  model). `reserved` counts the units promised by active reservations, `backorder_limit` how many may be promised
-  past `on_hand` (`CHECK reserved <= on_hand + backorder_limit`), so overselling is impossible by construction, not
-  by care. A reservation has a holder, an expiry (at most 30 days) and a status; a holder holds an item at most once
-  while active (partial unique index). Reserve, release, commit (ship) and expire are conditional statements
-  asserting their row counts (`inventory: reserve` ... as labels, `NothingToCommit`, `OutOfStock`), each one
-  statement, so a pipeline's rollback makes a failed multi-line reservation vanish whole.
+  `inventory.stock_movements` is the append-only ledger: replaying it gives `on_hand` and `reserved` exactly
+  (`Reconcile`; `TestTheLedgerReplaysToTheBalances` replays random histories against an independent model).
+  `reserved` counts the units promised by active reservations, `backorder_limit` how many may be promised past
+  `on_hand` (`CHECK reserved <= on_hand + backorder_limit`). Every operation is one statement that writes the ledger
+  rows and moves the balance by what they say (a CTE inserts the movements, the main statement updates the balance
+  from them), after a lock statement that takes the stock items `FOR UPDATE` in id order (a pipeline's next
+  statement sees what the lock waited for, because the transaction is pinned to READ COMMITTED); a statement's
+  `WHERE` is the rule (room to promise, units on the shelf, an unexpired hold) and the facade asserts the row count,
+  with a label for each refusal (`OutOfStock`, `NothingToCommit`, `AdjustRefused`, `HolderAtItsLimit`). A holder
+  holds an item at most once while active (partial unique index), and at most `MaxHeldItems` items: the holder's
+  reservations take turns on an advisory lock named by tenant and holder, then a guard statement counts them.
+  A hold that ran out of time promises nothing: the Reserve pipeline ends the due holds of the items it asks for
+  first. A failed multi-line reservation vanishes whole with the pipeline's rollback. Movements and reservations
+  cannot be updated or deleted by the roles of the application (a reservation changes only `status` and
+  `settled_at`).
 - **Idempotency convention**: an operation that a client or a job may repeat carries a natural key that is unique per
   tenant, and a bulk statement is an upsert by it; a single-entity registration (a party, a seller) is duplicate-guarded
   instead: the repeat fails on the unique key and the caller reads the row. The keys: `external_ref` of a party, slug
@@ -225,6 +242,38 @@ it (an order line cannot point at a listing of another marketplace).
   it is part of a bundle, a retired one that was on sale (`products.activated_at`) keeps its title and quantity but no
   id; one that never was, a draft or a draft that was retired, shows its quantity only. The catalog's query withholds
   the rest, so it never leaves the module (`TestProductPageShowsNothingNeverOnSale`).
+
+### What the database guarantees (pricing, inventory, the sizes of the catalog)
+
+The migrations of these modules hold declarative DDL only: tables, columns, `CHECK`, `UNIQUE`, foreign keys (composite,
+with the tenant), exclusion constraints, partial and unique indexes, RLS and `GRANT`/`REVOKE`; no function, trigger or
+procedure. A rule is enforced by one of three things, and it is said which:
+
+- **By constraints and privileges, against any writer that is bound by them** (the roles of the application and the
+  operator): every range and shape of a column (quantities, lengths, the movement kinds and their deltas), a counter
+  within its limit (`stock_promised_within_backorder`, the `product_has_too_many_*` and `redemptions_*` checks,
+  `too_many_automatic_promotions`), at most one active hold of an item per holder, one movement per reference, price
+  periods that never overlap (`EXCLUDE`), and what privileges say: nobody but the owner of the tables updates or
+  deletes a movement, a redemption or a price (only the period of a price and the status and settlement time of a
+  reservation can be updated), and no role of the application may delete or truncate. The tenant's rows are
+  isolated by RLS as everywhere else.
+- **By the module's statements, which are the only writers** (the generated statements are private to the module by
+  Go's `internal` rule): that a counter is the number of rows it counts, that a balance is the sum of its movements,
+  that a hold is promised only with room, shipped only unexpired and with the units on the shelf, ended once, that a
+  redemption is counted against both limits exactly once, that a price changes only by ending the open period and
+  starting the next. Each is a conditional `INSERT`/`UPDATE ... WHERE`, a CTE that writes the rows and moves their
+  counter or balance in the same statement, or a guard statement under a lock, with the row count asserted; the
+  tests prove them against random histories and real concurrent transactions (`TestCountersAreTheNumberOfRows`,
+  `TestRedemptionCountersAreTheRedemptions`, `TestTheLedgerReplaysToTheBalances`, `TestConcurrentOperationsConserveTheStock`).
+- **Not guaranteed against a writer that bypasses the module** (the owner of the tables, a superuser, a migration, a
+  hand-written statement with the application's role where privileges allow): a balance or counter that no longer
+  matches its rows (`stock_items`, `redeemed_count`, `product_sizes`, `promotion_counts` are updatable by the
+  application role, because the statements update them), a hold promised without room or shipped expired, an ended
+  hold that was not settled by its statement, a bundle graph with a cycle or past the read bounds, and a changed
+  `period` of a price (the application role may update that column, because ending a period is an update). Reads
+  detect the drift that matters (`Reconcile` and `inventory.Consistent` compare the shelf, the promise, the ledger and
+  the active holds); the repair is a decision of the operator, not of a trigger. Moving a rule from the second list
+  to the first needs a trigger or a constraint trigger, which this example does not use.
 
 ## 6. Migrations
 
@@ -457,24 +506,27 @@ shape is a few probes by key under the locks of the rows they change.
 Stage 3b's checkout queues these steps; their contracts are made for it. Every operation returns a future or a
 `runtime.Query`, takes the pipeline of its caller and ids as `runtime.Arg`, and never a caller's SQL fragment: a
 reservation (`Reserve`), a redemption (`Redeem`) and a price change (`SetPrice`) are each ONE conditional statement
-whose row count is asserted with a label, so the failure of any step rolls the whole pipeline back and
-`AsRefusal` turns the label (or the constraint name of a database check) into a typed `Refusal`. Input is parsed at
-the boundary into types that cannot hold an invalid value (`Lines`: merged, at most 200, canonically ordered;
-`Holder`; `Discount`; `Window`; `CouponCode`).
+whose row count is asserted with a label (a lock statement may come first, see below), so the failure of any step
+rolls the whole pipeline back and `AsRefusal` turns the label (or the constraint name of a database check) into a typed
+`Refusal`. Input is parsed at the boundary into types that cannot hold an invalid value (`Lines`: merged, at most
+200, canonically ordered; `Holder`; `Discount`; `Window`; `CouponCode`).
 
 Two things about concurrency are worth keeping, both pinned by tests against real concurrent connections
 (`inventory/race_test.go`, `TestConcurrentRedemptionsRespectEveryLimit`):
 
-- **Locks are taken in one global order**: the reservations of a holder by (stock item, id), then the stock items by
-  id, so buyers who reserve the same items in any order take turns instead of deadlocking
-  (`TestReservationsOfSeveralItemsNeverDeadlock`); nothing uses `SKIP LOCKED`, which would make a buyer lose a unit that
-  was about to be released.
-- **A statement must read the row it updates, not the CTE that locked it.** After a lock wait, `UPDATE ... FROM
-  locked k` sees the row version the locking CTE returned only if the row was not changed meanwhile; under READ COMMITTED
-  the UPDATE re-evaluates its own table's columns (`s.`) against the newest version but keeps `k`'s values from the
-  snapshot. A comparison written with `k.on_hand` could promise a unit a concurrent count had removed (36 failures in
-  25 rounds of `TestReservingWhileTheShelfIsCounted` before the fix; the test fails again when the row locks are
-  removed).
+- **Locks are taken in one global order, by statements that only lock**: the holder's advisory lock first (tenant
+  and holder name it), then the stock items by id (`SELECT id ... ORDER BY id FOR UPDATE`), so buyers who reserve the
+  same items in any order take turns instead of deadlocking (`TestReservationsOfSeveralItemsNeverDeadlock`,
+  `TestReceiptsAndReservationsNeverDeadlock`); nothing uses `SKIP LOCKED`, which would make a buyer lose a unit that
+  was about to be released. A statement that first reads a row and only later locks it for update deadlocks with
+  another doing the same (a lock upgrade), which is why the locks come first and in id order.
+- **Lock, then guard.** Every statement of a pipeline takes a fresh snapshot, and under READ COMMITTED (which
+  `platform.writeTx` pins whatever the role's default, `TestWritesAreReadCommittedWhateverTheRoleDefaultsTo`) the
+  statement that follows a lock sees what the lock waited for. The guarded statement therefore reads the committed
+  rows, and its `WHERE` is the rule; the pin matters because a snapshot taken before the lock could not see what
+  it waited for. A guard that cannot lock a row (the holder's room: a count) takes
+  an advisory lock of its own first; its key is `hashtextextended(<what> || ':' || <key>, tenant)`, so it never
+  collides with another tenant's or another rule's.
 
 ## 8. The pipeline-first rule of thumb
 
@@ -517,7 +569,7 @@ deliberately PostgreSQL-specific (RLS, advisory locks, partial indexes, recursiv
 attributes (enum, integer, decimal, boolean, text) with required ones, about 145 products per tenant with `seed.Small()` (`seed.Demo()` is about three times that; typed
 values, up to four variants each, images, a relation graph with nested bundles), two drafts that cannot go live, and
 sellers onboarded through the application use case with 180 published listings per tenant (`Small`), each stocked (every
-tenth with a backorder limit), every seventh with a price history, two promotions that apply by themselves and two
+tenth with a backorder limit), every seventh with a priced period, two promotions that apply by themselves and two
 coupons (`WELCOME10`, unlimited; `FLASH20`, five redemptions). It is a client of the modules, not a shortcut around
 them.
 
@@ -576,9 +628,21 @@ them.
    and suspend, the seed, the isolation and composition tests, `sqlgen-verify`.
 2. **Read side** (built): search and facets composed across modules, the search and product pages as single
    pipelines, public ids, the HTTP read API.
-3. **Commerce core**: pricing, inventory, carts, idempotent pipeline-first checkout (parent order, suborders,
-   reservations, snapshots; `INSERT ... SELECT` from the cart; conditional updates with row-count assertions; bounded
-   retry on serialization failures).
+3. **Commerce core**: pricing, inventory (3a, built), carts, idempotent pipeline-first checkout (3b: parent order,
+   suborders, reservations, snapshots; `INSERT ... SELECT` from the cart; conditional updates with row-count
+   assertions; bounded retry on serialization failures). Design notes for 3b, from the review of 3a:
+   - *Redeem's terms inside one pipeline.* `Redemption.Get` returns the terms of the promotion after the pipeline
+     ran, but a checkout prices the order in the same pipeline: the statement that records the redemption should
+     return the terms (kind, basis points, amount) as forwarded values (`runtime.Arg`) for the order's price
+     snapshot, not make the caller read them back.
+   - *Reserve idempotency per holder.* A retry of a checkout reserves again: today it fails with `AlreadyHeld`.
+     Make `(tenant, holder)` plus the checkout's idempotency key the identity, so the retry finds the holds it made
+     and succeeds without promising twice.
+   - *Write-off while promised.* An adjustment that would leave more promised than the shelf and the backorder
+     limit cover is refused (`AdjustRefused`); a write-off of damaged units while promised needs a decision (end
+     the cheapest holds, or backorder) that belongs to the order stage, not to this module.
+   - *A typed holder.* `Holder` is a string with a length; checkout wants `Holder` made from a cart or an order id
+     (a constructor per kind), so that two kinds of holder cannot collide.
 4. **Payments and DBOS**: event-sourced payments, webhook inbox, `dbos.enqueue_workflow` from the checkout
    transaction, durable messages, idempotent effects.
 5. **Ledger and fulfillment**: double-entry journals with a database-enforced balance, shipments, returns, refunds, payouts.
@@ -590,9 +654,9 @@ them.
   need a per-tenant language setting. Facets are counted per request; a large marketplace needs projections (stage 6).
 - **Serving**: there is no server binary yet; configuration (DSN, host names), authentication, rate limits and metrics
   come with the first write endpoint.
-- **Size of a product**: its variants, images and attributes are listed whole and nothing bounds how many there are.
-  Bundle contents are bounded when read (section 5), but nothing refuses to store a bundle past the bounds or a cycle.
-  The write side that lets sellers or operators add them has to do both (stage 3).
+- **Size of a product**: variants, images, attribute values and bundle memberships are bounded on write (section 5).
+  A bundle graph is not: a cycle, a depth, width or quantity past the bounds of the read side can be stored (a rule
+  over a graph needs a trigger to hold against every writer), and the page reports `OverBounds` instead of listing.
 - **Plan caching on the wire path**: the single-round-trip path plans every statement every time (7.5). Either sqlgen
   adds prepared-statement reuse to `pgxwire`, or the heaviest reads become plain prepared queries inside a
   tenant-scoped transaction.
