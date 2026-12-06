@@ -32,6 +32,7 @@
 package pgxwire
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"database/sql/driver"
@@ -109,6 +110,7 @@ var (
 	_ wire.PreamblePipeliner = (*conn)(nil)
 	_ wire.TxPipeliner       = (*conn)(nil)
 	_ wire.ParamDescriber    = (*conn)(nil)
+	_ wire.TryPipeliner      = (*conn)(nil)
 )
 
 // ExecPipeline sends ops in one round-trip. Inside a transaction the caller began (a user-managed
@@ -148,6 +150,8 @@ const (
 	rolePreamble      // a statement of the runtime's preamble
 	roleSettings      // checkSettings ahead of the statements; savepoint is set in a transaction the caller began
 	roleSettingsAfter // checkSettings behind the statements
+	roleRaise         // rt.TryStepVerdict, rt.TryStepSkip (step): raises an error on purpose
+	roleSync          // the end of a segment of a batch with Try blocks (rt.TryStepSync)
 )
 
 type stmtRef struct {
@@ -157,9 +161,14 @@ type stmtRef struct {
 	// rawArgs are the 1-based numbers of the []byte arguments of a roleOp statement, which travel as raw
 	// binary parameters (see args.go).
 	rawArgs []int
-	// savepoint is, for a roleOp, the savepoint taken right before it (a guarded operation inside a
-	// user-managed transaction), and for roleSavepoint / roleRelease the savepoint's name.
-	savepoint string
+	// savepoint is, for a roleOp or roleCheck, the savepoint taken right before it (a guarded operation inside a
+	// user-managed transaction), and for roleSettings the savepoint around it; release is what the recovery
+	// from its guard error releases (savepoints.guard).
+	savepoint, release string
+	step               *rt.TryStep // of a roleRaise
+	// undo is, in a batch with Try blocks, the savepoint whose rollback undoes a failure of the statement in a
+	// transaction the caller began (rt.WireTry.Undo); release is then the earliest savepoint of the batch.
+	undo string
 }
 
 func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, pre *rt.Preamble, ops []rt.PipelineOp) error {
@@ -185,12 +194,12 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, pre *rt
 	}
 
 	var (
-		batch pgconn.Batch
-		eqb   pgx.ExtendedQueryBuilder
+		b   = batchBuilder{segmented: hasTry(ops)}
+		eqb pgx.ExtendedQueryBuilder
 		// BEGIN and COMMIT or a savepoint around, two checkSettings
-		refs = slices.Grow(c.refs, len(ops)+len(ahead)+4)
-
-		firstSavepoint string
+		refs     = slices.Grow(c.refs, len(ops)+len(ahead)+4)
+		sp       savepoints
+		commitAt = -1
 	)
 	c.refs = nil
 	defer func() {
@@ -204,7 +213,7 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, pre *rt
 		return err
 	}
 	add := func(sql string, ref stmtRef) {
-		batch.ExecParams(sql, nil, nil, nil, nil)
+		b.exec(sql, nil, nil)
 		refs = append(refs, ref)
 	}
 	var begin string
@@ -220,24 +229,36 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, pre *rt
 	switch {
 	case check == 0 && len(ahead) > 0:
 		add("SAVEPOINT "+settingsSavepoint, stmtRef{role: rolePlain})
-		add(checkSettings, stmtRef{role: roleSettings, savepoint: settingsSavepoint})
+		add(checkSettings, stmtRef{role: roleSettings, savepoint: settingsSavepoint, release: settingsSavepoint})
 		add("RELEASE SAVEPOINT "+settingsSavepoint, stmtRef{role: rolePlain})
 	case check == 0: // the usual case: everything ahead of the first operation is the same every time
-		batch = c.front(begin)
+		b.front(c, begin)
 		if tx {
 			refs = append(refs, stmtRef{role: roleSettings})
 		} else {
-			refs = append(refs, stmtRef{role: rolePlain}, stmtRef{role: roleSettings, savepoint: settingsSavepoint}, stmtRef{role: rolePlain})
+			refs = append(refs, stmtRef{role: rolePlain}, stmtRef{role: roleSettings, savepoint: settingsSavepoint, release: settingsSavepoint}, stmtRef{role: rolePlain})
 		}
 	case tx:
-		batch.ExecParams(begin, nil, nil, nil, nil)
+		b.exec(begin, nil, nil)
 	case check > 0:
 		// In a transaction the caller began, declining must undo the statements that run ahead of the check
-		// too: the savepoint is taken before them.
+		// too: the savepoint is taken before them. With Try blocks it stays until the batch ends: releasing it
+		// at the check would release the savepoints of a block open there.
 		add("SAVEPOINT "+settingsSavepoint, stmtRef{role: rolePlain})
+		if b.segmented {
+			sp.first = settingsSavepoint
+		}
 	}
 	for i := range ops {
 		op := &ops[i]
+		if op.Try != nil {
+			for j := range op.Try.Before {
+				b.step(&op.Try.Before[j], &refs, &sp)
+			}
+		}
+		if b.segmented {
+			eqb = pgx.ExtendedQueryBuilder{} // the values of a segmented batch are sent once it is built
+		}
 		// Declared parameter types stay empty: the server infers them, so the batch needs no describe
 		// round-trip, even for a statement text pgx has never seen (the runtime asked DescribeParams
 		// beforehand for the few statements it casts). The arguments are first resolved to
@@ -254,58 +275,61 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, pre *rt
 		switch {
 		case i != check || i == 0:
 		case userTx: // its failure must leave the caller's transaction usable
-			add(checkSettings, stmtRef{role: roleSettings, savepoint: settingsSavepoint})
-			add("RELEASE SAVEPOINT "+settingsSavepoint, stmtRef{role: rolePlain})
+			add(checkSettings, stmtRef{role: roleSettings, savepoint: settingsSavepoint, release: settingsSavepoint})
+			if !b.segmented {
+				add("RELEASE SAVEPOINT "+settingsSavepoint, stmtRef{role: rolePlain})
+			}
 		default:
 			add(checkSettings, stmtRef{role: roleSettings})
 		}
 		ref := stmtRef{role: roleOp, op: op}
-		if userTx && (op.Decorators.AssertRows >= 0 || op.Decorators.IsAbort || op.CheckSQL != "") {
+		if op.Try != nil && op.Try.Undo != "" {
+			ref.undo, ref.release = op.Try.Undo, cmp.Or(sp.first, op.Try.Undo)
+		}
+		if userTx && raisesGuard(op) {
 			ref.savepoint = savepointName(i)
-			batch.ExecParams("SAVEPOINT "+ref.savepoint, nil, nil, nil, nil)
-			refs = append(refs, stmtRef{role: roleSavepoint, savepoint: ref.savepoint})
-			if firstSavepoint == "" {
-				firstSavepoint = ref.savepoint
-			}
+			ref.release = sp.guard(ref.savepoint)
+			add("SAVEPOINT "+ref.savepoint, stmtRef{role: roleSavepoint})
 		}
 		if op.CheckSQL != "" {
 			// Fails before the operation runs when one of its forwarded values is unresolved.
-			batch.ExecParams(op.CheckSQL, nil, nil, nil, nil)
-			refs = append(refs, stmtRef{role: roleCheck, op: op, savepoint: ref.savepoint})
+			add(op.CheckSQL, stmtRef{role: roleCheck, op: op, savepoint: ref.savepoint, release: ref.release, undo: ref.undo})
 		}
 		for _, r := range raws {
 			eqb.ParamFormats[r.idx] = pgx.BinaryFormatCode
 			eqb.ParamValues[r.idx] = r.val
 			ref.rawArgs = append(ref.rawArgs, r.idx+1)
 		}
-		batch.ExecParams(op.SQL, eqb.ParamValues, nil, eqb.ParamFormats, nil)
+		b.exec(op.SQL, eqb.ParamValues, eqb.ParamFormats)
 		refs = append(refs, ref)
 		if op.Decorators.ProduceCond != nil {
 			// The condition was recorded server-side by set_config('sqlgen.c<ID>', ..., true). Read it back
 			// inside the same batch: later operations are gated on it by the server, and the Go side needs
 			// the value to resolve IfResult.Taken(0) and the skipped futures.
-			batch.ExecParams(condSQL(op.Decorators.CondID), nil, nil, nil, nil)
-			refs = append(refs, stmtRef{role: roleCond, op: op})
+			add(condSQL(op.Decorators.CondID), stmtRef{role: roleCond, op: op})
 			for j := range op.ExtraConds {
-				batch.ExecParams(condSQL(op.ExtraConds[j].CondID), nil, nil, nil, nil)
-				refs = append(refs, stmtRef{role: roleExtraCond, op: op, extra: j})
+				add(condSQL(op.ExtraConds[j].CondID), stmtRef{role: roleExtraCond, op: op, extra: j})
 			}
+		}
+	}
+	if last := &ops[len(ops)-1]; last.Try != nil {
+		for j := range last.Try.After {
+			b.step(&last.Try.After[j], &refs, &sp)
 		}
 	}
 	if checkAfter {
 		add(checkSettings, stmtRef{role: roleSettingsAfter})
 	}
-	if firstSavepoint != "" {
+	if sp.first != "" {
 		// releasing the first savepoint releases every later one: no subtransaction outlives the batch
-		batch.ExecParams("RELEASE SAVEPOINT "+firstSavepoint, nil, nil, nil, nil)
-		refs = append(refs, stmtRef{role: roleRelease, savepoint: firstSavepoint})
+		add("RELEASE SAVEPOINT "+sp.first, stmtRef{role: roleRelease})
 	}
 	if tx {
-		batch.ExecParams("COMMIT", nil, nil, nil, nil)
-		refs = append(refs, stmtRef{role: roleCommit})
+		commitAt = len(refs)
+		add("COMMIT", stmtRef{role: roleCommit})
 	}
 
-	results := slices.Grow(c.results, len(refs))
+	results := slices.Grow(c.results, len(refs)+1)
 	c.results = nil
 	defer func() {
 		if cap(results) <= maxKeptStmts {
@@ -316,15 +340,22 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, pre *rt
 	if pre != nil {
 		pre.Sent = true
 	}
-	mrr := pg.ExecBatch(ctx, &batch)
-	for mrr.NextResult() {
-		res, err := readResult(mrr.ResultReader(), refs, len(results))
-		results = append(results, res)
-		if err != nil {
-			break
+	var failed int
+	if b.segmented {
+		b.step(&rt.TryStep{Kind: rt.TryStepSync}, &refs, &sp) // the end of the last segment
+		results, failed, err = b.sendSegments(ctx, pg, refs, results)
+	} else {
+		mrr := pg.ExecBatch(ctx, &b.batch)
+		for mrr.NextResult() {
+			res, err := readResult(mrr.ResultReader(), refs, len(results))
+			results = append(results, res)
+			if err != nil {
+				break
+			}
 		}
+		err = mrr.Close()
+		failed = firstFailed(results)
 	}
-	err = mrr.Close()
 	if pre != nil {
 		for pre.Done < len(ahead) && pre.Done < len(results) && (results[pre.Done] == nil || results[pre.Done].Err == nil) {
 			pre.Done++
@@ -334,18 +365,20 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, pre *rt
 	if err == nil && len(results) != len(refs) {
 		err = fmt.Errorf("pgxwire: server answered %d of %d statements", len(results), len(refs))
 	}
-	if tx && len(results) == len(refs) && results[len(results)-1] != nil {
+	if commitAt >= 0 && len(results) == len(refs) && results[commitAt] != nil && results[commitAt].Err != nil {
 		// The answer to the COMMIT did not confirm it, and says more than whatever failed behind it.
-		err = results[len(results)-1].Err
+		err, failed = results[commitAt].Err, commitAt
 	}
 	if err != nil {
-		if tx && commitAnswered(refs, results) {
+		if commitAt >= 0 && commitAt < len(results) && results[commitAt] == nil {
 			// The server answered the COMMIT: the writes are durable, and what failed came behind that answer
-			// (a backend terminated before ReadyForQuery, the connection lost there). The outcome is known and
-			// the transaction never runs again, whatever the code of this failure says.
+			// (a backend terminated before ReadyForQuery, the connection lost there), or, in a batch with Try
+			// blocks, a statement that raises a caught verdict failed in another way once the server had its
+			// savepoint, which it then recovered from. The outcome is known and the transaction never runs
+			// again, whatever the code of this failure says.
 			return fmt.Errorf("%w: %w", runtime.ErrCommittedResultUnreadable, err)
 		}
-		return c.fail(ctx, pg, tx, refs, results, err)
+		return c.fail(ctx, pg, tx, refs, failed, err)
 	}
 	if err := c.deliver(ctx, refs, results); err != nil {
 		if tx {
@@ -356,6 +389,33 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, pre *rt
 		return err // a user-managed transaction: still open, the caller decides
 	}
 	return nil
+}
+
+// raisesGuard reports whether a statement of op fails with a guard error when its assertion, Abort or forwarded
+// value fails: unless a Try block catches that (rt.WireTry).
+func raisesGuard(op *rt.PipelineOp) bool {
+	if op.Try != nil && op.Try.Caught {
+		return false
+	}
+	return op.Decorators.AssertRows >= 0 || op.Decorators.IsAbort || op.CheckSQL != ""
+}
+
+// front puts begin and checkSettings in front of a batch whose settings check comes before its first operation,
+// or, when begin is empty (a transaction the caller began), checkSettings between a SAVEPOINT and its RELEASE:
+// for a batch with one Sync, a copy of their encoding (conn.front).
+func (b *batchBuilder) front(c *conn, begin string) {
+	if !b.segmented {
+		b.batch = c.front(begin)
+		return
+	}
+	if begin == "" {
+		b.exec("SAVEPOINT "+settingsSavepoint, nil, nil)
+		b.exec(checkSettings, nil, nil)
+		b.exec("RELEASE SAVEPOINT "+settingsSavepoint, nil, nil)
+		return
+	}
+	b.exec(begin, nil, nil)
+	b.exec(checkSettings, nil, nil)
 }
 
 // front returns the front of a batch whose settings check comes before its first operation: begin and
@@ -443,14 +503,19 @@ func collect(rr *pgconn.ResultReader) *pgconn.Result {
 	return res
 }
 
-// commitAnswered reports whether the server answered the COMMIT that ends a batch of its own transaction,
-// whose statements are refs: it is the last of them, and results holds nothing but success for it.
-func commitAnswered(refs []stmtRef, results []*pgconn.Result) bool {
-	return len(results) == len(refs) && results[len(results)-1] == nil
+// firstFailed returns the index of the statement that failed a batch with one Sync, answered by results:
+// statements are answered in order, so it is the first without a clean result.
+func firstFailed(results []*pgconn.Result) int {
+	failed := len(results)
+	if failed > 0 && results[failed-1] != nil && results[failed-1].Err != nil {
+		failed--
+	}
+	return failed
 }
 
-// fail leaves the connection clean after a failed batch and translates err for the runtime.
-func (c *conn) fail(ctx context.Context, pg *pgconn.PgConn, tx bool, refs []stmtRef, results []*pgconn.Result, err error) error {
+// fail leaves the connection clean after a batch failed with err at refs[failed] (len(refs) or more: past its
+// statements) and translates err for the runtime.
+func (c *conn) fail(ctx context.Context, pg *pgconn.PgConn, tx bool, refs []stmtRef, failed int, err error) error {
 	var pgErr *pgconn.PgError
 	isServerErr := errors.As(err, &pgErr)
 
@@ -464,11 +529,6 @@ func (c *conn) fail(ctx context.Context, pg *pgconn.PgConn, tx bool, refs []stmt
 		cancel()
 	}
 
-	// Statements are answered in order, so the failed one is the first without a clean result.
-	failed := len(results)
-	if failed > 0 && results[failed-1] != nil && results[failed-1].Err != nil {
-		failed--
-	}
 	switch {
 	case !isServerErr:
 		// Transport, protocol or context error. In a transaction the COMMIT may already have been
@@ -479,18 +539,22 @@ func (c *conn) fail(ctx context.Context, pg *pgconn.PgConn, tx bool, refs []stmt
 		return err
 	case failed >= len(refs):
 		return err
+	case !tx && refs[failed].undo != "":
+		// In a body: the blocks around it are rolled back, as on the sequential path, which leaves the
+		// transaction usable.
+		c.rollbackToSavepoint(ctx, pg, refs[failed].undo, refs[failed].release)
 	}
 	switch ref := refs[failed]; ref.role {
 	case roleCheck:
 		terr := rt.TranslateWireError(ref.op, err)
 		if ref.savepoint != "" && isGuardError(ref.op, terr) {
-			c.rollbackToSavepoint(ctx, pg, ref.savepoint, refs)
+			c.rollbackToSavepoint(ctx, pg, ref.savepoint, ref.release)
 		}
 		return terr
 	case roleOp:
 		terr := rt.TranslateWireError(ref.op, err)
 		if ref.savepoint != "" && isGuardError(ref.op, terr) {
-			c.rollbackToSavepoint(ctx, pg, ref.savepoint, refs)
+			c.rollbackToSavepoint(ctx, pg, ref.savepoint, ref.release)
 		}
 		if herr := withRawArgHint(terr, ref.rawArgs); herr != terr {
 			ref.op.Err = herr
@@ -504,7 +568,7 @@ func (c *conn) fail(ctx context.Context, pg *pgconn.PgConn, tx bool, refs []stmt
 			return err
 		}
 		if ref.savepoint != "" {
-			c.rollbackToSavepoint(ctx, pg, ref.savepoint, nil)
+			c.rollbackToSavepoint(ctx, pg, ref.savepoint, ref.savepoint)
 		}
 		return rt.NotApplicable(rt.FallbackSession, "%s", settingsNeeded)
 	case roleSettingsAfter:
@@ -521,6 +585,9 @@ func (c *conn) fail(ctx context.Context, pg *pgconn.PgConn, tx bool, refs []stmt
 func (c *conn) deliver(ctx context.Context, refs []stmtRef, results []*pgconn.Result) error {
 	for i, ref := range refs {
 		res := results[i]
+		if res == skipped { // the operation did not run, which the runtime knows from the others
+			continue
+		}
 		switch ref.role {
 		case roleCond:
 			ref.op.CondVal, ref.op.CondSet = condValue(res)
@@ -577,24 +644,17 @@ func isGuardError(op *rt.PipelineOp, err error) bool {
 }
 
 // rollbackToSavepoint revives the user-managed transaction a guard failure aborted: it returns to the
-// state right before the failing operation (the work of the operations before it stays) and drops the
-// batch's savepoints. When this fails (a connection error, or an engine that needs a full restart) the
-// transaction stays aborted and the caller's own rollback handles it; the original error is returned
-// either way.
-func (c *conn) rollbackToSavepoint(ctx context.Context, pg *pgconn.PgConn, savepoint string, refs []stmtRef) {
+// state right before the failing operation (the work of the operations before it stays) and releases release,
+// the earliest savepoint the batch set that is still there, and with it every later one. When this fails (a
+// connection error, or an engine that needs a full restart) the transaction stays aborted and the caller's own
+// rollback handles it; the original error is returned either way.
+func (c *conn) rollbackToSavepoint(ctx context.Context, pg *pgconn.PgConn, savepoint, release string) {
 	if pg.IsClosed() || pg.TxStatus() == 'I' {
 		return
 	}
-	first := savepoint
-	for _, r := range refs {
-		if r.role == roleSavepoint {
-			first = r.savepoint
-			break
-		}
-	}
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	_, _ = pg.Exec(rctx, "ROLLBACK TO SAVEPOINT "+savepoint+"; RELEASE SAVEPOINT "+first).ReadAll()
+	_, _ = pg.Exec(rctx, "ROLLBACK TO SAVEPOINT "+savepoint+"; RELEASE SAVEPOINT "+release).ReadAll()
 }
 
 // settingsChecks places checkSettings in a batch (settings.go): ahead of ops[check] (-1: nowhere, nothing

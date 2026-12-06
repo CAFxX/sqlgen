@@ -79,7 +79,7 @@ func TestDataModifyingWithThatCannotBeHoistedOrGatedRunsSequentially(t *testing.
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ops := []PipelineOp{{Desc: tc.desc, Input: tc.in, Decorators: tc.dec}}
-			err := renderPipelineBatch(context.Background(), nil, DialectDollar, nil, ops)
+			err := renderPipelineBatch(context.Background(), nil, DialectDollar, nil, nil, ops)
 			if !errors.Is(err, ErrWireNotApplicable) {
 				t.Fatalf("err = %v, want ErrWireNotApplicable", err)
 			}

@@ -14,7 +14,8 @@ package rt
 //
 // The sequential executor runs a body as a nested transaction of the pipeline's level (nested.go): SAVEPOINT
 // goes with its first statement, so a body that sends nothing costs nothing, and RELEASE travels as it does for
-// every nested transaction.
+// every nested transaction. A wire driver of the PostgreSQL flavor runs the blocks in its one batch instead
+// (try_wire.go); either way the outcome is decided here, by the same walk (runBlock), from what ran.
 
 import (
 	"context"
@@ -50,9 +51,6 @@ func (e *RolledBackError) Unwrap() error { return e.Cause }
 
 // Is matches ErrRolledBack.
 func (e *RolledBackError) Is(target error) bool { return target == ErrRolledBack }
-
-// errTryNotWired is why a pipeline with a Try block is not handed to a single-round-trip driver.
-var errTryNotWired = NotApplicable(FallbackTry, "the pipeline has a Try block, which the single-round-trip path does not run yet")
 
 // tries is what a pipeline knows of its Try blocks.
 type tries struct {
@@ -153,11 +151,14 @@ func (r blockRef) describe() (where, needs string) {
 }
 
 // placeOf returns where operation i of p was queued.
-func (p *Pipeline) placeOf(i int) blockRef {
-	if p.tries == nil {
+func (p *Pipeline) placeOf(i int) blockRef { return p.tries.placeOf(i) }
+
+// placeOf returns where operation i of the pipeline of s was queued.
+func (s *tries) placeOf(i int) blockRef {
+	if s == nil {
 		return blockRef{}
 	}
-	blocks := p.tries.blocks
+	blocks := s.blocks
 	// The block of i, if any, is the last one that starts at or before i, or one around that.
 	n := sort.Search(len(blocks), func(k int) bool { return blocks[k].ops.begin > i })
 	if n == 0 {

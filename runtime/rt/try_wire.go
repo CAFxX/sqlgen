@@ -1,0 +1,382 @@
+package rt
+
+// Try blocks in one batch of the PostgreSQL flavor (pgxwire): PostgreSQL, CockroachDB and YugabyteDB.
+//
+// The client sends everything up front, so the server must undo a block, decide whether its Else runs, and tell
+// a verdict the block catches from any other failure by itself. The one conditional primitive the protocol has is
+// that after an error the server skips every message up to the next Sync, and that a failed transaction accepts
+// ROLLBACK TO; whether a savepoint exists (the newest of a name wins) turns that into a branch. The batch is cut
+// into segments, each ended by a Sync, and block n is sent as (names: trySavepoint):
+//
+//	SAVEPOINT o; set t<n> = 'r' (and 'n' for the blocks nested in it); SAVEPOINT b
+//	  <body>: an operation whose verdict n catches records it instead of raising it, and right behind it
+//	  "SAVEPOINT m; raise the verdict if there is one; RELEASE m" raises it on purpose
+//	set t<n> = 'ok' ('n' when the If arms around the block are not taken); SAVEPOINT b; SAVEPOINT m
+//	-- Sync
+//	ROLLBACK TO m; ROLLBACK TO b
+//	SAVEPOINT e; raise "skip" unless t<n> = 'r'; RELEASE e     (only with an Else)
+//	  <Else>
+//	SAVEPOINT e
+//	-- Sync
+//	ROLLBACK TO e
+//	RELEASE o
+//
+// The body ran: the newer b and m make both ROLLBACK TO no-ops, and t<n> stays 'ok', so the Else is skipped on
+// purpose, to the ROLLBACK TO e the raise left a savepoint for. A verdict: the deliberate error leaves m behind
+// and the server skips to the Sync (the rest of the body is never even bound); ROLLBACK TO m leaves the failed
+// state, ROLLBACK TO b undoes the body and puts t<n> back to 'r', and the Else runs, its end making ROLLBACK TO
+// e a no-op. Any other error happens where no m (or e) exists: each lives only between its SAVEPOINT and its
+// RELEASE, or from the end of the body (Else) to the next Sync. So the ROLLBACK TO that starts every later
+// segment fails too and nothing after it runs, the COMMIT included, as without blocks. Nesting composes: a segment
+// a verdict of an outer block (or the skip of an outer Else) skips into starts with a ROLLBACK TO of an inner
+// block's savepoint that does not exist, and fails, up to the outer block's own.
+//
+// The runtime then decides every outcome from the results by the walk the sequential executor takes (runBlock):
+// it reads the verdicts and conditions off the operations that ran, so both paths report alike.
+
+import (
+	"errors"
+	"strconv"
+	"strings"
+)
+
+// TryStepKind says what a TryStep is to the wire driver that sends it.
+type TryStepKind uint8
+
+const (
+	// TryStepPlain is a statement with nothing to read. Its error fails the batch like any other.
+	TryStepPlain TryStepKind = iota
+	// TryStepOpen is the SAVEPOINT that begins a block, and TryStepClose the RELEASE that ends it: releasing it
+	// releases every savepoint set since. In a transaction the caller began, a driver that undoes a failed
+	// assertion or Abort no block catches by rolling back to a savepoint of its own, and then releases the
+	// earliest of its own, releases instead the outermost block savepoint still open at that operation when it
+	// has none of its own before that.
+	TryStepOpen
+	TryStepClose
+	// TryStepVerdict raises, on purpose, the verdict of Op that a block catches: its failed assertion, its Abort,
+	// or (sent ahead of Op) an unresolved forwarded value of it. TryStepSkip raises, on purpose, the error that
+	// skips an Else that is not to run. Their errors that Caught accepts are expected: the rest of the segment is
+	// skipped, and a later one recovers.
+	TryStepVerdict
+	TryStepSkip
+	// TryStepSync has no SQL: the driver ends the segment with a Sync there.
+	TryStepSync
+)
+
+// TryStep is a statement that a wire driver of the PostgreSQL flavor sends for the Try blocks of a pipeline.
+type TryStep struct {
+	SQL       string
+	Kind      TryStepKind
+	Savepoint string      // of a TryStepOpen or TryStepClose: the savepoint it sets or releases
+	Op        *PipelineOp // of a TryStepVerdict: the operation of the batch whose verdict it raises
+}
+
+// Caught reports whether err, the error of step s, is the one it raises on purpose (TryStepVerdict,
+// TryStepSkip). For a verdict it also records the verdict in the operation (TranslateWireError).
+func (s *TryStep) Caught(err error) bool {
+	switch s.Kind {
+	case TryStepVerdict:
+		switch terr := TranslateWireError(s.Op, err); terr.(type) {
+		case *AssertionError, *ArgError:
+			return true
+		default:
+			return s.Op.Decorators.IsAbort && s.Op.AbortErr != nil && terr == s.Op.AbortErr
+		}
+	case TryStepSkip:
+		var st interface{ SQLState() string }
+		return errors.As(err, &st) && st.SQLState() == "22P02" && strings.Contains(err.Error(), trySkipMarker)
+	}
+	return false
+}
+
+// WireTry is what an operation of a pipeline with Try blocks carries for its wire driver (PipelineOp.Try), when
+// it implements wire.TryPipeliner. The driver sends the statements of Before ahead of the operation (and of
+// anything of its own it sends ahead of it), and those of After behind the batch's last operation, ahead of
+// anything of its own that ends the batch (a COMMIT), and ends the batch with a Sync. It reads the results of
+// the segments in order: an error ends a segment (the server skips the rest of it), not the batch. The batch
+// failed when an error other than one a step raises on purpose (TryStep.Caught) happened, or one at the start of
+// a segment while the batch recovers from one of those; the first such error is its failure. The results of the
+// operations of a skipped part are not delivered: the runtime knows from the others that they did not run.
+type WireTry struct {
+	Before, After []TryStep
+	// Caught: a Try block catches the verdicts of the operation, so neither its own statement nor CheckSQL
+	// raises a guard error (TryStepVerdict steps do): a driver takes no savepoint of its own for it.
+	Caught bool
+	// Undo is the savepoint that begins the outermost block whose body the operation is in. In a transaction the
+	// caller began, an error of the operation that fails the batch is undone by rolling back to it, and the
+	// savepoint released, as the sequential path rolls those blocks back: the transaction stays usable. Empty
+	// when the operation is in no body.
+	Undo string
+}
+
+// tryPipeliner is the method set of wire.TryPipeliner.
+type tryPipeliner interface{ RunsTryBlocks() bool }
+
+// errTryUnsupported is why a pipeline with a Try block is not run by a wire driver that cannot run blocks.
+var errTryUnsupported = NotApplicable(FallbackTry, "the pipeline has a Try block, which this wire driver does not run in its batch")
+
+// errTryBusy is why a pipeline with a Try block is not run in one batch while its transaction is busy: on the
+// sequential path the block refuses to start (errBlockBusy), and the batch must not have run anything ahead of it
+// that the sequential run would not.
+var errTryBusy = NotApplicable(FallbackTry, "a Try block cannot start while another statement, pipeline run or the reading of rows is under way in its transaction")
+
+// runsTryBlocks reports whether the wire connection c runs a pipeline's Try blocks in its batch.
+func runsTryBlocks(c any) bool {
+	t, ok := c.(tryPipeliner)
+	return ok && t.RunsTryBlocks()
+}
+
+// blockFree reports whether a Try block could start in the level of tc now, as nestBlock would (openNested):
+// nothing but the run is under way in it. Nothing is held: the batch then takes the connection, which keeps
+// every other statement of the transaction behind it.
+func (tc *TxStmtCache) blockFree() bool {
+	up := tc.scope
+	if !up.claim(up.private) {
+		return false
+	}
+	free := up.parts.Load() == 0
+	up.gate.state.And(^gateNested)
+	return free
+}
+
+// The values of t<n> (writeTryOutcome): the outcome of block n as far as the batch has come.
+const (
+	tryNotRun     = "n"  // not reached, or the If arms around it were not taken
+	tryRunning    = "r"  // its body is running; after ROLLBACK TO b: rolled back
+	tryCommitted  = "ok" // its body ran, and its work stands
+	tryRolledBack = tryRunning
+	// A failed assertion that block n catches records 'f<rows>' (writeTryRecord), read only by the verdict step
+	// right behind it.
+	tryFailed = "f"
+)
+
+// trySkipMarker marks the error that skips an Else.
+const trySkipMarker = "sqlgen:skip:"
+
+// tryOutcomeBytes bounds what writeTryOutcome writes.
+const tryOutcomeBytes = 80
+
+// writeTryOutcome writes the condition "block n ended with outcome" (tryCommitted, tryRolledBack), which is never
+// NULL.
+func writeTryOutcome(b *strings.Builder, n int, outcome string) {
+	b.WriteString("COALESCE(")
+	writeTrySetting(b, n)
+	b.WriteString(" = '")
+	b.WriteString(outcome)
+	b.WriteString("', false)")
+}
+
+func writeTrySetting(b *strings.Builder, n int) {
+	b.WriteString("current_setting('sqlgen.t")
+	b.WriteString(strconv.Itoa(n))
+	b.WriteString("', true)")
+}
+
+// writeTryRecord writes the expression an assertion that block n catches evaluates when it fails: it records the
+// failure, with the row count rows, for the verdict step behind the statement, and is a non-NULL integer.
+func writeTryRecord(b *strings.Builder, n int, rows string) {
+	b.WriteString("length(set_config('sqlgen.t")
+	b.WriteString(strconv.Itoa(n))
+	b.WriteString("', '" + tryFailed + "' || (")
+	b.WriteString(rows)
+	b.WriteString(")::text, true))")
+}
+
+// trySavepoint names savepoint kind ('o', 'b', 'm', 'e') of block n. The names start like every savepoint of
+// sqlgen's (DOCS, nested transactions) and differ from the others; a batch releases those of a block before it
+// goes on past the block.
+func trySavepoint(kind byte, n int) string {
+	return "sqlgen_sp_t" + strconv.Itoa(n) + string(kind)
+}
+
+// tryLowering attaches the statements of the Try blocks to the operations of a batch.
+type tryLowering struct {
+	tr      *tries
+	ops     []PipelineOp
+	next    int       // the next operation of the batch
+	pending []TryStep // the statements ahead of it
+	b       strings.Builder
+}
+
+// prepareTries readies the operations of a batch (ops: the pipeline's, NoOps left out, in queue order) for
+// rendering with the Try blocks of tr: a failed assertion that a block catches is recorded rather than raised.
+func prepareTries(tr *tries, ops []PipelineOp) {
+	for i := range ops {
+		op := &ops[i]
+		r := tr.placeOf(op.opIdx)
+		c := r.catcher()
+		if c == nil {
+			continue
+		}
+		op.Try = &WireTry{Caught: true, Undo: r.undo()}
+		if op.Decorators.AssertRows >= 0 && !op.Decorators.IsAbort {
+			op.Decorators.tryRecord = c.num + 1
+		}
+	}
+}
+
+// catcher returns the block that catches a verdict of what was queued at r: the innermost one whose body r is in
+// (an Else is outside its own block). nil: none, the verdict fails the pipeline.
+func (r blockRef) catcher() *tryBlock {
+	for ; r.b != nil; r = r.b.at {
+		if !r.alt {
+			return r.b
+		}
+	}
+	return nil
+}
+
+// undo returns the savepoint that begins the outermost block whose body r is in ("" when none).
+func (r blockRef) undo() string {
+	sp := ""
+	for ; r.b != nil; r = r.b.at {
+		if !r.alt {
+			sp = trySavepoint('o', r.b.num)
+		}
+	}
+	return sp
+}
+
+// lowerTries attaches to ops (prepared by prepareTries, then rendered) the statements that run the Try blocks of
+// tr in the batch (WireTry).
+func lowerTries(tr *tries, ops []PipelineOp) {
+	l := tryLowering{tr: tr, ops: ops}
+	end := ops[len(ops)-1].opIdx + 1 // the pipeline's operations, or those of its blocks if more
+	for _, b := range tr.blocks {
+		end = max(end, b.ops.end)
+	}
+	l.span(0, end, 0, len(tr.blocks))
+	if len(l.pending) > 0 {
+		last := &ops[len(ops)-1]
+		l.wireTry(last).After = l.pending
+	}
+}
+
+// span lowers the operations [i, end) of the pipeline and the blocks [k, kEnd) among them, as runSpan runs them.
+func (l *tryLowering) span(i, end, k, kEnd int) {
+	for {
+		if k < kEnd {
+			if b := l.tr.blocks[k]; b.ops.begin == i {
+				l.block(b)
+				i, k = b.ops.end, b.blocks.end
+				continue
+			}
+		}
+		if i >= end {
+			return
+		}
+		if l.next < len(l.ops) && l.ops[l.next].opIdx == i { // otherwise operation i is a NoOp: nothing is sent for it
+			l.op(&l.ops[l.next])
+			l.next++
+		}
+		i++
+	}
+}
+
+func (l *tryLowering) block(b *tryBlock) {
+	n := b.num
+	o := trySavepoint('o', n)
+	l.pending = append(l.pending, TryStep{SQL: "SAVEPOINT " + o, Kind: TryStepOpen, Savepoint: o})
+	l.b.Reset()
+	l.b.WriteString("SELECT set_config('sqlgen.t" + strconv.Itoa(n) + "', '" + tryRunning + "', true)")
+	for k := b.num + 1; k < b.blocks.end; k++ { // what undoing the block puts back for those nested in it
+		l.b.WriteString(", set_config('sqlgen.t" + strconv.Itoa(k) + "', '" + tryNotRun + "', true)")
+	}
+	l.plain(l.b.String())
+	l.plain("SAVEPOINT " + trySavepoint('b', n))
+	l.span(b.ops.begin, b.ops.alt, b.num+1, b.blocks.alt)
+
+	// Reached only when nothing failed in the body.
+	l.b.Reset()
+	l.b.WriteString("SELECT set_config('sqlgen.t" + strconv.Itoa(n) + "', ")
+	if len(b.gates) == 0 {
+		l.b.WriteString("'" + tryCommitted + "'")
+	} else {
+		l.b.WriteString("CASE WHEN ")
+		cur := streamCursor{dialect: DialectDollar}
+		cur.writeBranchGates(&l.b, b.gates)
+		l.b.WriteString(" THEN '" + tryCommitted + "' ELSE '" + tryNotRun + "' END")
+	}
+	l.b.WriteString(", true)")
+	l.plain(l.b.String())
+	l.plain("SAVEPOINT " + trySavepoint('b', n))
+	l.recoverAt(trySavepoint('m', n))
+	l.plain("ROLLBACK TO SAVEPOINT " + trySavepoint('b', n))
+
+	if b.hasElse {
+		e := trySavepoint('e', n)
+		l.b.Reset()
+		l.b.WriteString("SELECT CASE WHEN ")
+		writeTryOutcome(&l.b, n, tryRolledBack)
+		l.b.WriteString(" THEN 1 ELSE ('" + trySkipMarker + "' || COALESCE(")
+		writeTrySetting(&l.b, n)
+		l.b.WriteString(", ''))::int END")
+		l.raise(e, TryStep{SQL: l.b.String(), Kind: TryStepSkip})
+		l.span(b.ops.alt, b.ops.end, b.blocks.alt, b.blocks.end)
+		l.recoverAt(e)
+	}
+	l.pending = append(l.pending, TryStep{SQL: "RELEASE SAVEPOINT " + o, Kind: TryStepClose, Savepoint: o})
+}
+
+// recoverAt ends a segment where the error raised on purpose behind savepoint sp is recovered from: the
+// SAVEPOINT makes the ROLLBACK TO a no-op when nothing failed.
+func (l *tryLowering) recoverAt(sp string) {
+	l.plain("SAVEPOINT " + sp)
+	l.pending = append(l.pending, TryStep{Kind: TryStepSync})
+	l.plain("ROLLBACK TO SAVEPOINT " + sp)
+}
+
+// op lowers operation op of the batch: what is pending goes ahead of it, and so do the verdicts that a block
+// catches and that are raised ahead of the statement; a failed assertion is raised behind it.
+func (l *tryLowering) op(op *PipelineOp) {
+	if op.Try == nil || !op.Try.Caught {
+		l.attach(op)
+		return
+	}
+	m := trySavepoint('m', l.tr.placeOf(op.opIdx).catcher().num)
+	switch {
+	case op.CheckSQL != "": // an unresolved forwarded value: the operation does not run
+		l.raise(m, TryStep{SQL: op.CheckSQL, Kind: TryStepVerdict, Op: op})
+		op.CheckSQL = ""
+	case op.Decorators.IsAbort:
+		l.raise(m, TryStep{SQL: op.SQL, Kind: TryStepVerdict, Op: op})
+		op.SQL = "SELECT 1"
+	}
+	l.attach(op)
+	if op.Decorators.tryRecord > 0 {
+		n := op.Decorators.tryRecord - 1
+		l.b.Reset()
+		l.b.WriteString("SELECT CASE WHEN ")
+		writeTrySetting(&l.b, n)
+		l.b.WriteString(" LIKE '" + tryFailed + "%' THEN ('" + wireAssertMarker + "' || substr(")
+		writeTrySetting(&l.b, n)
+		l.b.WriteString(", 2))::int ELSE 1 END")
+		l.raise(m, TryStep{SQL: l.b.String(), Kind: TryStepVerdict, Op: op})
+	}
+}
+
+// raise queues step, which raises an error on purpose, behind the savepoint sp it leaves behind when it does.
+func (l *tryLowering) raise(sp string, step TryStep) {
+	l.plain("SAVEPOINT " + sp)
+	l.pending = append(l.pending, step)
+	l.plain("RELEASE SAVEPOINT " + sp)
+}
+
+func (l *tryLowering) plain(sql string) {
+	l.pending = append(l.pending, TryStep{SQL: sql})
+}
+
+// attach makes what is pending the statements ahead of op.
+func (l *tryLowering) attach(op *PipelineOp) {
+	if len(l.pending) > 0 {
+		l.wireTry(op).Before = l.pending
+		l.pending = nil
+	}
+}
+
+func (l *tryLowering) wireTry(op *PipelineOp) *WireTry {
+	if op.Try == nil {
+		op.Try = &WireTry{}
+	}
+	return op.Try
+}

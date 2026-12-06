@@ -943,7 +943,7 @@ func TestPropertyEstimateOpBytesStrictUpperBound(t *testing.T) {
 			types = slices.Repeat([]string{typeName}, len(args))
 		}
 		estDec := estimateWireOpBytes(&ops[0], types)
-		if err := renderPipelineBatch(context.Background(), &fakeDescriber{n: len(args), name: typeName}, dialect, nil, ops); err != nil {
+		if err := renderPipelineBatch(context.Background(), &fakeDescriber{n: len(args), name: typeName}, dialect, nil, nil, ops); err != nil {
 			t.Fatal(err)
 		}
 		if got := len(ops[0].SQL) + len(ops[0].CheckSQL); got > estDec {
@@ -1152,7 +1152,7 @@ func FuzzEstimateOpBytesUpperBound(f *testing.F) {
 			Input:      in,
 			Decorators: dec,
 		}}
-		renderPipelineBatch(context.Background(), nil, dialect, nil, ops)
+		renderPipelineBatch(context.Background(), nil, dialect, nil, nil, ops)
 		if len(ops[0].SQL) > est {
 			t.Fatalf("estimateOpBytes (%d) < len(op.SQL) (%d): %q", est, len(ops[0].SQL), ops[0].SQL)
 		}
@@ -2138,7 +2138,7 @@ func TestPipelineWirePipelinerAndSequentialCoverage(t *testing.T) {
 	_ = msB.Release()
 
 	// Test renderPipelineBatch with >32 ops and cached SQL lookup
-	renderPipelineBatch(context.Background(), nil, DialectDollar, sqliteCache, nil)
+	renderPipelineBatch(context.Background(), nil, DialectDollar, sqliteCache, nil, nil)
 	manyOps := make([]PipelineOp, 36)
 	for i := range manyOps {
 		if i%2 == 0 {
@@ -2157,7 +2157,7 @@ func TestPipelineWirePipelinerAndSequentialCoverage(t *testing.T) {
 			}
 		}
 	}
-	renderPipelineBatch(context.Background(), nil, DialectDollar, sqliteCache, manyOps)
+	renderPipelineBatch(context.Background(), nil, DialectDollar, sqliteCache, nil, manyOps)
 	for i, op := range manyOps {
 		if op.SQL == "" {
 			t.Fatalf("op %d SQL empty", i)
@@ -2925,7 +2925,7 @@ func TestStmtCacheConcurrentAdversarialStress(t *testing.T) {
 func renderPipelineOp(t *testing.T, dialect Dialect, desc *QueryDescriptor, in RenderInput, dec OpDecorators) string {
 	t.Helper()
 	ops := []PipelineOp{{Desc: desc, Input: in, Decorators: dec}}
-	renderPipelineBatch(context.Background(), nil, dialect, nil, ops)
+	renderPipelineBatch(context.Background(), nil, dialect, nil, nil, ops)
 	if est := estimateOpBytes(desc, &in, &dec); len(ops[0].SQL) > est {
 		t.Fatalf("estimateOpBytes %d < rendered length %d:\n%s", est, len(ops[0].SQL), ops[0].SQL)
 	}

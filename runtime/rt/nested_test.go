@@ -33,7 +33,11 @@ type logDriver struct {
 	preamble func(pre *Preamble) error
 	// declines makes the wire connection decline every batch, the preamble done.
 	declines bool
-	prepared atomic.Int64
+	// tries makes the wire connection run Try blocks (wire.TryPipeliner), recording what it is handed for them
+	// (recordTries) behind the batch; with wire 1, it also describes parameters. unresolved makes the checks of
+	// forwarded values that a block catches fail.
+	tries, unresolved bool
+	prepared          atomic.Int64
 }
 
 func (d *logDriver) record(entry string) error {
@@ -67,6 +71,9 @@ func (d *logDriver) Connect(context.Context) (driver.Conn, error) {
 	conn := logConn{d, new(atomic.Int64)}
 	switch d.wire {
 	case 1:
+		if d.tries {
+			return &logTryConn{logWireConn{conn}}, nil
+		}
 		return &logWireConn{conn}, nil
 	case 2:
 		return &logPreambleConn{logWireConn{conn}}, nil
@@ -164,6 +171,14 @@ func (r *logRows) Next(dest []driver.Value) error {
 
 type logWireConn struct{ logConn }
 
+func (c *logWireConn) RunsTryBlocks() bool { return c.d.tries }
+
+type logTryConn struct{ logWireConn }
+
+func (c *logTryConn) DescribeParams(ctx context.Context, sqls []string) ([][]string, error) {
+	return (&fakeDescriber{}).DescribeParams(ctx, sqls)
+}
+
 func (c *logWireConn) ExecPipeline(_ context.Context, ops []PipelineOp) error {
 	return c.batch("batch", ops)
 }
@@ -174,6 +189,9 @@ func (c *logWireConn) batch(entry string, ops []PipelineOp) error {
 		return ErrWireNotApplicable
 	}
 	err := c.send(entry)
+	if c.d.tries && err == nil {
+		c.d.recordTries(ops)
+	}
 	for i := range ops {
 		if op := &ops[i]; err == nil {
 			op.RowCount = 1
