@@ -874,9 +874,10 @@ func TestTryIsRetriedByTheRootOnly(t *testing.T) {
 	}
 }
 
-// No wire driver runs a pipeline with a block yet: it takes the sequential path, counted as such, and is refused
-// where the single round trip is required. A pipeline with nothing to send is neither.
-func TestTryIsNotHandedToWireDrivers(t *testing.T) {
+// A wire driver that does not implement wire.TryPipeliner is not handed a pipeline with a block: it takes the
+// sequential path, counted as such, and is refused where the single round trip is required. An asserted no-op is
+// declined as it is without blocks. A pipeline with nothing to send is neither.
+func TestTryNeedsATryPipeliner(t *testing.T) {
 	t.Parallel()
 	builds := map[string]func(*Pipeline){
 		"statements": func(p *Pipeline) { queueOn(p, stepDesc); try(p, func(p *Pipeline) { queueOn(p, stepDesc) }) },
@@ -939,8 +940,11 @@ func TestTryIsNotHandedToWireDrivers(t *testing.T) {
 						}
 						must(t, err)
 						want := FallbackTry
-						if mode == WireOff {
+						switch {
+						case mode == WireOff:
 							want = FallbackWireOff
+						case kind != "statements":
+							want = FallbackStatement
 						}
 						if st.SequentialPipelines != 1 || st.WirePipelines != 0 || st.FallbackReasons[want] != 1 {
 							t.Errorf("sequential %d, wire %d, reasons %v", st.SequentialPipelines, st.WirePipelines, st.FallbackReasons)

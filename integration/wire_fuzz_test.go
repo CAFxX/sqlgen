@@ -1,9 +1,10 @@
 package integration
 
 // A seeded, bounded differential fuzz: random pipelines (reads, writes, assertions, nested If/Else on
-// simple and compound conditions over any earlier operation, Abort) must behave identically on the
-// single-round-trip path and on the sequential fallback -- same error kind, same final table state, same
-// IfResult / future values -- in a PipelineTx, in a standalone Flush and in a user-managed transaction.
+// simple and compound conditions over any earlier operation or the outcome of a Try block, Abort, nested
+// Try/Else blocks) must behave identically on the single-round-trip path and on the sequential fallback -- same
+// error kind, same final table state, same IfResult / future values / block outcomes -- in a PipelineTx, in a
+// standalone Flush and in a user-managed transaction.
 
 import (
 	"cmp"
@@ -67,13 +68,29 @@ type fuzzIf struct {
 }
 
 type fuzzGen struct {
-	rnd   *rand.Rand
-	futs  []fuzzFut
+	rnd  *rand.Rand
+	futs []fuzzFut // every future, in queue order (describe)
+	// conds are the futures and blocks whose conditions code queued here may use: not those queued in a Try
+	// block or its Else that the code is outside of (a build error by design, not fuzzed).
+	conds []fuzzCondOf
 	ifs   []fuzzIf
+	tries []*runtime.Try[*pgq.Pipeline]
 	trace []string
 	// avail are the forwarded values a consumer queued here may use: those produced in this If branch or
 	// in an enclosing one (a value from a sibling branch is a build error by design, not fuzzed).
 	avail []runtime.Arg[int64]
+}
+
+// fuzzCondOf is what a condition leaf can be over: a future, or (try set) the outcome of a Try block.
+type fuzzCondOf struct {
+	f   fuzzFut
+	try *runtime.Try[*pgq.Pipeline]
+}
+
+// fut records f as queued here.
+func (g *fuzzGen) fut(f fuzzFut) {
+	g.futs = append(g.futs, f)
+	g.conds = append(g.conds, fuzzCondOf{f: f})
 }
 
 // fwdArg returns a forwarded value in scope, or (sometimes, or when there is none) a plain one.
@@ -90,8 +107,15 @@ func (g *fuzzGen) tr(depth int, f string, a ...any) {
 	g.trace = append(g.trace, strings.Repeat("  ", depth)+fmt.Sprintf(f, a...))
 }
 
-// leaf returns a random condition over f.
-func (g *fuzzGen) leaf(f fuzzFut) runtime.PipelineCond {
+// leaf returns a random condition over o.
+func (g *fuzzGen) leaf(o fuzzCondOf) runtime.PipelineCond {
+	if o.try != nil {
+		if g.rnd.IntN(2) == 0 {
+			return o.try.Committed()
+		}
+		return o.try.RolledBack()
+	}
+	f := o.f
 	n := int64(g.rnd.IntN(3))
 	if f.r != nil && g.rnd.IntN(5) == 0 {
 		return pgq.GetItemWhere(f.r).ScoreAtLeast(50)
@@ -121,9 +145,9 @@ func (g *fuzzGen) leaf(f fuzzFut) runtime.PipelineCond {
 // cond returns a random condition: one leaf, or two or three leaves over any earlier operations
 // combined with And / Or and optionally negated.
 func (g *fuzzGen) cond() runtime.PipelineCond {
-	c := g.leaf(g.futs[g.rnd.IntN(len(g.futs))])
+	c := g.leaf(g.conds[g.rnd.IntN(len(g.conds))])
 	for extra := g.rnd.IntN(3); extra > 0; extra-- {
-		o := g.leaf(g.futs[g.rnd.IntN(len(g.futs))])
+		o := g.leaf(g.conds[g.rnd.IntN(len(g.conds))])
 		switch g.rnd.IntN(3) {
 		case 0:
 			c = c.And(o)
@@ -145,7 +169,7 @@ func (g *fuzzGen) cond() runtime.PipelineCond {
 func (g *fuzzGen) gen(p *pgq.Pipeline, depth, n int) {
 	for i := 0; i < n; i++ {
 		id := int64(g.rnd.IntN(5) + 1)
-		switch k := g.rnd.IntN(16); {
+		switch k := g.rnd.IntN(18); {
 		case k == 0:
 			f := p.InsertItem(id, 1, "n", int64(g.rnd.IntN(100)), "new")
 			g.tr(depth, "insert %d", id)
@@ -153,7 +177,7 @@ func (g *fuzzGen) gen(p *pgq.Pipeline, depth, n int) {
 				f.AssertRows(1)
 				g.tr(depth, " assert 1")
 			}
-			g.futs = append(g.futs, fuzzFut{kind: "ins", e: f})
+			g.fut(fuzzFut{kind: "ins", e: f})
 		case k == 1 || k == 2:
 			f := p.AddScoreOne(int64(g.rnd.IntN(10)), id)
 			g.tr(depth, "update %d", id)
@@ -165,7 +189,7 @@ func (g *fuzzGen) gen(p *pgq.Pipeline, depth, n int) {
 				f.AssertRows(0)
 				g.tr(depth, " assert 0")
 			}
-			g.futs = append(g.futs, fuzzFut{kind: "upd", e: f})
+			g.fut(fuzzFut{kind: "upd", e: f})
 		case k == 3:
 			f := p.DeleteItems([]int64{id, id + 1})
 			g.tr(depth, "delete %d,%d", id, id+1)
@@ -174,7 +198,7 @@ func (g *fuzzGen) gen(p *pgq.Pipeline, depth, n int) {
 				f.AssertRows(x)
 				g.tr(depth, " assert %d", x)
 			}
-			g.futs = append(g.futs, fuzzFut{kind: "del", e: f})
+			g.fut(fuzzFut{kind: "del", e: f})
 		case k == 4 || k == 5:
 			f := p.GetItem(id)
 			g.tr(depth, "get#%d %d", len(g.futs), id)
@@ -182,7 +206,7 @@ func (g *fuzzGen) gen(p *pgq.Pipeline, depth, n int) {
 				f.AssertFound()
 				g.tr(depth, " assertFound")
 			}
-			g.futs = append(g.futs, fuzzFut{kind: "get", r: f})
+			g.fut(fuzzFut{kind: "get", r: f})
 		case k == 6:
 			f := p.ItemsByIDs([]int64{id, id + 1, id + 2})
 			g.tr(depth, "many#%d %d..", len(g.futs), id)
@@ -191,9 +215,9 @@ func (g *fuzzGen) gen(p *pgq.Pipeline, depth, n int) {
 				f.AssertRows(x)
 				g.tr(depth, " assertRows %d", x)
 			}
-			g.futs = append(g.futs, fuzzFut{kind: "many", s: f})
+			g.fut(fuzzFut{kind: "many", s: f})
 		case k == 7 || k == 8:
-			if depth >= 3 || len(g.futs) == 0 {
+			if depth >= 3 || len(g.conds) == 0 {
 				continue
 			}
 			cond := g.cond()
@@ -226,7 +250,7 @@ func (g *fuzzGen) gen(p *pgq.Pipeline, depth, n int) {
 			p.Abort(errFuzzAbort)
 		case k == 10:
 			g.tr(depth, "setall")
-			g.futs = append(g.futs, fuzzFut{kind: "set", e: p.SetAllStatus([]string{"new", "active"}[g.rnd.IntN(2)])})
+			g.fut(fuzzFut{kind: "set", e: p.SetAllStatus([]string{"new", "active"}[g.rnd.IntN(2)])})
 		case k == 11:
 			g.tr(depth, "bump returning %d", id)
 			f := p.BumpScoresReturning(int64(g.rnd.IntN(5)), []int64{id, id + 1})
@@ -235,7 +259,7 @@ func (g *fuzzGen) gen(p *pgq.Pipeline, depth, n int) {
 				f.AssertRows(x)
 				g.tr(depth, " assertRows %d", x)
 			}
-			g.futs = append(g.futs, fuzzFut{kind: "bump", w: f})
+			g.fut(fuzzFut{kind: "bump", w: f})
 		case k == 12 || k == 13:
 			// a producer of a forwarded value: 0 or 1 rows, several rows, exactly one row, a RETURNING id
 			var f *runtime.RowFuture[int64]
@@ -259,7 +283,7 @@ func (g *fuzzGen) gen(p *pgq.Pipeline, depth, n int) {
 				g.tr(depth, " assertFound")
 			}
 			g.avail = append(g.avail, f.Arg())
-			g.futs = append(g.futs, fuzzFut{kind: "fwd", n: f})
+			g.fut(fuzzFut{kind: "fwd", n: f})
 		case k == 14 || k == 15:
 			// a consumer
 			a, as := g.fwdArg()
@@ -272,13 +296,47 @@ func (g *fuzzGen) gen(p *pgq.Pipeline, depth, n int) {
 					f.AssertRows(1)
 					g.tr(depth, " assert 1")
 				}
-				g.futs = append(g.futs, fuzzFut{kind: "fwdset", e: f})
+				g.fut(fuzzFut{kind: "fwdset", e: f})
 			case 1:
 				g.tr(depth, "items above %s", as)
-				g.futs = append(g.futs, fuzzFut{kind: "fwdabove", ns: p.FwdItemsAbove(a)})
+				g.fut(fuzzFut{kind: "fwdabove", ns: p.FwdItemsAbove(a)})
 			default:
 				g.tr(depth, "insert %d score %s", id+40, as)
-				g.futs = append(g.futs, fuzzFut{kind: "fwdins", e: p.FwdInsertItem(runtime.Val(id+40), "f", a)})
+				g.fut(fuzzFut{kind: "fwdins", e: p.FwdInsertItem(runtime.Val(id+40), "f", a)})
+			}
+		case k >= 16:
+			if depth >= 3 {
+				continue
+			}
+			// a Try block, with an Else half of the time: what is queued in either is out of scope after it, but
+			// for the forwarded values, which an If arm on the block's outcome may use
+			marks, mark, num := len(g.conds), len(g.avail), len(g.tries)
+			var made [2][]runtime.Arg[int64] // by the body, by the Else
+			part := func(label string, n int, made *[]runtime.Arg[int64]) func(*pgq.Pipeline) {
+				return func(p *pgq.Pipeline) {
+					g.tr(depth, "%s#%d", label, num)
+					g.gen(p, depth+1, n)
+					*made = slices.Clone(g.avail[mark:])
+					g.conds, g.avail = g.conds[:marks], g.avail[:mark]
+				}
+			}
+			b := p.Try(part("try", 1+g.rnd.IntN(4), &made[0]))
+			if g.rnd.IntN(2) == 0 {
+				b.Else(part("else", 1+g.rnd.IntN(2), &made[1]))
+			}
+			g.tries = append(g.tries, b)
+			g.conds = append(g.conds, fuzzCondOf{try: b})
+			for i, outcome := range []runtime.PipelineCond{b.Committed(), b.RolledBack()} {
+				if len(made[i]) == 0 || g.rnd.IntN(2) == 0 {
+					continue
+				}
+				g.tr(depth, "if try#%d %s, with its values", num, []string{"committed", "rolled back"}[i])
+				c := p.If(outcome, func(p *pgq.Pipeline) {
+					g.avail = append(g.avail, made[i]...)
+					g.gen(p, depth+1, 1+g.rnd.IntN(2))
+					g.avail = g.avail[:mark]
+				})
+				g.ifs = append(g.ifs, fuzzIf{c, 1})
 			}
 		}
 	}
@@ -313,6 +371,10 @@ func (g *fuzzGen) describe(err error) string {
 		}
 		fmt.Fprintf(&sb, "%v)", r.c.Skipped())
 	}
+	for _, b := range g.tries {
+		e := b.Err()
+		fmt.Fprintf(&sb, " try[%s,rb=%v,sk=%v]", fuzzClassify(e), errors.Is(e, runtime.ErrRolledBack), errors.Is(e, runtime.ErrBranchNotTaken))
+	}
 	for _, f := range g.futs {
 		switch {
 		case f.e != nil:
@@ -344,16 +406,15 @@ func (g *fuzzGen) describe(err error) string {
 
 // fuzzRun executes the pipeline generated from seed in the given mode and returns everything an
 // observer can see plus the generator trace.
-func fuzzRun(t *testing.T, db *sql.DB, seed uint64, mode string) (outcome, trace string) {
+func fuzzRun(t *testing.T, db *sql.DB, seed uint64, mode string) (outcome, trace string, wired bool) {
 	t.Helper()
-	mustExec(t, db, "DELETE FROM sg_items")
-	mustExec(t, db, "INSERT INTO sg_items VALUES (1,1,'a',10,'new'),(2,1,'b',60,'new'),(3,1,'c',20,'new')")
+	resetItems(t, db)
 	q := pgq.New(db)
 	defer q.Close()
+	defer func() { wired = q.CacheStats().WirePipelines > 0 }()
 	var g *fuzzGen
 	build := func(p *pgq.Pipeline) error {
-		g = &fuzzGen{rnd: rand.New(rand.NewPCG(seed, 99))}
-		g.gen(p, 0, 2+g.rnd.IntN(7))
+		g = fuzzProgram(p, seed)
 		return nil
 	}
 	ctx := ctxT(t)
@@ -370,17 +431,44 @@ func fuzzRun(t *testing.T, db *sql.DB, seed uint64, mode string) (outcome, trace
 		if berr != nil {
 			t.Fatal(berr)
 		}
+		defer func() { _ = tx.Rollback() }()
 		p := q.WithTx(tx).Pipeline(ctx)
 		build(p)
 		err = p.Flush()
-		// A failed assertion or Abort leaves the transaction usable, a database error aborts it: both
-		// paths must agree. (The final state is not compared: the sequential path keeps the effect of
-		// the failing operation itself, the wire path discards it.)
+		// A failed assertion or Abort leaves the transaction usable, a database error aborts it: both paths
+		// must agree, and so must a second pipeline in the transaction then (its blocks are numbered as the
+		// first's), and what the transaction holds after both. (Neither after a failed assertion or Abort no
+		// block caught: the sequential path keeps the effect of the failing operation itself, the wire path
+		// discards it.)
 		_, lerr := tx.ExecContext(ctx, "SELECT 1")
-		_ = tx.Rollback()
-		return fuzzClassify(err) + "|later=" + fuzzClassify(lerr) + "|" + g.describe(err), strings.Join(g.trace, "\n")
+		out := fuzzClassify(err) + "|later=" + fuzzClassify(lerr) + "|" + g.describe(err)
+		if uncaughtGuard(err) {
+			return out, strings.Join(g.trace, "\n"), false
+		}
+		p = q.WithTx(tx).Pipeline(ctx)
+		later := fuzzProgram(p, seed+1_000_000)
+		lerr2 := p.Flush()
+		state := "not compared"
+		if !uncaughtGuard(lerr2) {
+			s, serr := snapshotOf(tx)
+			state = s + fuzzClassify(serr)
+		}
+		return out + "|second=" + fuzzClassify(lerr2) + "|" + later.describe(lerr2) + "|" + state,
+			strings.Join(g.trace, "\n") + "\nsecond pipeline:\n" + strings.Join(later.trace, "\n"), false
 	}
-	return fuzzClassify(err) + "|" + snapshot(t, db) + "|" + g.describe(err), strings.Join(g.trace, "\n")
+	return fuzzClassify(err) + "|" + snapshot(t, db) + "|" + g.describe(err), strings.Join(g.trace, "\n"), false
+}
+
+// fuzzProgram queues on p the program generated from seed.
+func fuzzProgram(p *pgq.Pipeline, seed uint64) *fuzzGen {
+	g := &fuzzGen{rnd: rand.New(rand.NewPCG(seed, 99))}
+	g.gen(p, 0, 2+g.rnd.IntN(7))
+	return g
+}
+
+// uncaughtGuard reports whether err is a failed assertion or an Abort that no Try block caught.
+func uncaughtGuard(err error) bool {
+	return errors.Is(err, errFuzzAbort) || errors.Is(err, runtime.ErrAssertionFailed)
 }
 
 func TestRealEnginePipelineDifferentialFuzz(t *testing.T) {
@@ -394,15 +482,22 @@ func TestRealEnginePipelineDifferentialFuzz(t *testing.T) {
 			dsn := e.dsn
 			setupItems(t, db)
 			wire, plain := openWire(t, dsn, true), openWire(t, dsn, false)
-			bad, fwd, unresolved, ran := 0, 0, 0, 0
+			bad, fwd, unresolved, ran, tried, triedWire, rolledBack := 0, 0, 0, 0, 0, 0, 0
 			for mi, mode := range []string{"PipelineTx", "standalone Flush", "user-managed tx"} {
 				for i := lane; i < perMode; i += testLanes {
 					ran++
 					seed := uint64(1000*(mi+1) + i) // fixed seeds: a failure names the seed and is reproducible
-					w, wtrace := fuzzRun(t, wire, seed, mode)
-					s, _ := fuzzRun(t, plain, seed, mode)
+					w, wtrace, wired := fuzzRun(t, wire, seed, mode)
+					s, _, _ := fuzzRun(t, plain, seed, mode)
 					if strings.Contains(wtrace, " = ") {
 						fwd++
+					}
+					if strings.Contains(wtrace, "try#") {
+						tried++
+						rolledBack += strings.Count(w, "rb=true")
+						if wired {
+							triedWire++
+						}
 					}
 					if strings.Contains(w, "ErrArgUnresolved") {
 						unresolved++
@@ -415,7 +510,12 @@ func TestRealEnginePipelineDifferentialFuzz(t *testing.T) {
 					}
 				}
 			}
-			t.Logf("%d of %d pipelines forwarded values, %d failed with ErrArgUnresolved", fwd, ran, unresolved)
+			t.Logf("%d of %d pipelines forwarded values, %d failed with ErrArgUnresolved; %d had Try blocks, %d of them ran in one batch, %d blocks were rolled back", fwd, ran, unresolved, tried, triedWire, rolledBack)
+			// the blocks must not keep the fuzzed pipelines off the single-round-trip path (some are, for their
+			// statements, as without blocks)
+			if tried > 0 && triedWire*2 < tried {
+				t.Errorf("only %d of %d pipelines with Try blocks ran in one batch", triedWire, tried)
+			}
 			if bad > 0 {
 				t.Errorf("%d of %d pipelines diverged", bad, ran)
 			}

@@ -176,6 +176,9 @@ type PipelineOp struct {
 	// error (TranslateWireError makes an *ArgError of it) when the operation would run and a forwarded value
 	// is unresolved. Inside a transaction the caller began, take the operation's savepoint before it.
 	CheckSQL string
+	// Try is set by renderPipelineBatch (PostgreSQL flavor) in a pipeline with Try blocks, on an operation the
+	// statements of the blocks travel with or whose verdicts a block catches (see WireTry); nil otherwise.
+	Try *WireTry
 	// colFail[k] is set when a row the statement returned had a value other than 1 in its condition column
 	// _sqlgen_wc<k+1> (Input.ColPreds[k]); reset whenever the statement's rows are scanned again.
 	colFail       []bool
@@ -834,7 +837,8 @@ type pipelineCtxPayload struct {
 	declined error
 	unsent   bool      // the error is from before the batch (rendering it): nothing of it was sent
 	pre      *Preamble // what a batch inside a transaction needs sent ahead of it, nil when nothing
-	try      bool      // the batch has Try blocks
+	tries    *tries    // the batch's Try blocks, nil when it has none
+	tryBusy  bool      // one of them could not start now: its transaction is busy with other work
 }
 
 // withPipelineOps attaches ops to ctx for driver-level wire.Pipeliner interception.
@@ -938,6 +942,9 @@ func (w *pipelineConnWrapper) DescribeParams(ctx context.Context, sqls []string)
 	return nil, driver.ErrSkip
 }
 
+// RunsTryBlocks forwards wire.TryPipeliner to the wrapped connection.
+func (w *pipelineConnWrapper) RunsTryBlocks() bool { return runsTryBlocks(w.Conn) }
+
 func (w *pipelineConnWrapper) ExecPipeline(ctx context.Context, ops []PipelineOp) error {
 	if wp, ok := w.Conn.(wirePipeliner); ok {
 		return wp.ExecPipeline(ctx, ops)
@@ -949,8 +956,12 @@ func (w *pipelineConnWrapper) ExecContext(ctx context.Context, query string, arg
 	if query == "--sqlgen:pipeline" {
 		if payload, ok := ctx.Value(pipelineCtxKey{}).(*pipelineCtxPayload); ok && payload != nil {
 			if wp, ok := w.Conn.(wirePipeliner); ok {
-				if payload.try { // no wire driver lowers a Try block yet
-					payload.declined = errTryNotWired
+				switch {
+				case payload.tries != nil && !runsTryBlocks(wp):
+					payload.declined = errTryUnsupported
+					return driver.RowsAffected(0), nil
+				case payload.tryBusy:
+					payload.declined = errTryBusy
 					return driver.RowsAffected(0), nil
 				}
 				ahead, canGoAhead := wp.(preamblePipeliner)
@@ -961,7 +972,7 @@ func (w *pipelineConnWrapper) ExecContext(ctx context.Context, query string, arg
 				payload.handled = true
 				var err error
 				if prerenders(wp) {
-					err = renderPipelineBatch(ctx, paramDescriberOf(w.Conn), payload.dialect, payload.cache, payload.ops)
+					err = renderPipelineBatch(ctx, paramDescriberOf(w.Conn), payload.dialect, payload.cache, payload.tries, payload.ops)
 					payload.unsent = err != nil
 				}
 				switch {
@@ -1564,7 +1575,7 @@ func (p *Pipeline) prepareNoOps() (done bool, err error) {
 			}
 			op.Decorators.AssertRows = -1
 		}
-		if op.NoOp && !op.plainNoOp() && p.tries == nil { // no driver is handed a pipeline with a Try block anyway
+		if op.NoOp && !op.plainNoOp() {
 			p.noWire = true
 			p.noteNoWireDetail(FallbackStatement, "an operation with nothing to send that a later assertion or condition depends on")
 		}
@@ -2139,9 +2150,13 @@ func (p *Pipeline) runOp(ctx context.Context, x opRun, i int) opFailure {
 	if op.Decorators.IsAbort {
 		return opFailure{err: op.AbortErr, verdict: true, op: i}
 	}
-	if !wireMode && op.nRefs > 0 {
-		if err := resolveRefs(op); err != nil {
-			return verdict(err)
+	if op.nRefs > 0 {
+		if !wireMode {
+			if err := resolveRefs(op); err != nil {
+				return verdict(err)
+			}
+		} else if aerr, ok := op.Err.(*ArgError); ok { // a Try block caught it in the batch (TryStepVerdict)
+			return verdict(aerr)
 		}
 	}
 	if !wireMode && op.ExecSeq != nil {
@@ -2288,7 +2303,8 @@ func (p *Pipeline) flushInTx() error {
 				dialect: p.dialect,
 				cache:   p.cache,
 				ops:     ops,
-				try:     p.tries != nil,
+				tries:   p.tries,
+				tryBusy: p.tries != nil && !p.txCache.blockFree(),
 			}
 			err := p.sendInTx(payload)
 			if payload.handled {
@@ -2447,7 +2463,7 @@ func (p *Pipeline) flushWireConn(txOpts *sql.TxOptions, allowPlain bool) (handle
 		return false, nil
 	}
 	var wireErr error
-	canPipeline := false
+	canPipeline, tryRefused := false, false
 	// send runs the pipeline's operations through exec, a method of pipeliner. A batch whose failed operation
 	// cast with a cached parameter description the server now contradicts was rolled back as a whole: it is
 	// sent once more.
@@ -2457,7 +2473,7 @@ func (p *Pipeline) flushWireConn(txOpts *sql.TxOptions, allowPlain bool) (handle
 		for retried := false; ; retried = true {
 			wireErr = nil
 			if prerenders(pipeliner) {
-				wireErr = renderPipelineBatch(p.ctx, paramDescriberOf(driverConn), p.dialect, p.cache, ops)
+				wireErr = renderPipelineBatch(p.ctx, paramDescriberOf(driverConn), p.dialect, p.cache, p.tries, ops)
 			}
 			if wireErr == nil {
 				wireErr = exec(ops)
@@ -2477,15 +2493,17 @@ func (p *Pipeline) flushWireConn(txOpts *sql.TxOptions, allowPlain bool) (handle
 		}
 	}
 	rawErr := conn.Raw(func(driverConn any) error {
-		canPipeline = wireTxPipelinerOf(driverConn) != nil || wirePipelinerOf(driverConn) != nil
-		if p.tries != nil { // no wire driver lowers a Try block yet
+		tp, wp := wireTxPipelinerOf(driverConn), wirePipelinerOf(driverConn)
+		canPipeline = tp != nil || wp != nil
+		if p.tries != nil && !runsTryBlocks(driverConn) {
+			tryRefused = canPipeline
 			return nil
 		}
-		if tp := wireTxPipelinerOf(driverConn); tp != nil {
+		if tp != nil {
 			send(tp, driverConn, func(ops []PipelineOp) error { return tp.ExecTxPipeline(p.ctx, txOpts, ops) })
 			return nil
 		}
-		if wp := wirePipelinerOf(driverConn); allowPlain && wp != nil {
+		if allowPlain && wp != nil {
 			send(wp, driverConn, func(ops []PipelineOp) error { return wp.ExecPipeline(p.ctx, ops) })
 		}
 		return nil
@@ -2503,9 +2521,9 @@ func (p *Pipeline) flushWireConn(txOpts *sql.TxOptions, allowPlain bool) (handle
 			// the connection runs no batches at all (a wrapped plain driver): nothing else will either
 			p.noWire = true
 			p.noteNoWireWhy(FallbackNotWireConn)
-		case p.tries != nil:
+		case tryRefused:
 			p.noWire = true
-			p.noteNoWire(errTryNotWired)
+			p.noteNoWire(errTryUnsupported)
 		}
 		return false, nil
 	}

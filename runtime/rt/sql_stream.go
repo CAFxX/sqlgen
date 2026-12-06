@@ -290,6 +290,17 @@ func (cur *streamCursor) writeBranchGates(b *strings.Builder, gates []BranchGate
 		if i > 0 {
 			b.WriteString(" AND ")
 		}
+		if g.Cond.overBlocks() {
+			// No operation records a condition over the outcome of a Try block (produceCond): it is written
+			// out, over the records of the blocks and of its other leaves, which are never NULL.
+			if !g.WantTrue {
+				b.WriteString("NOT ")
+			}
+			b.WriteByte('(')
+			g.Cond.writeSQL(b, cur, nil)
+			b.WriteByte(')')
+			continue
+		}
 		b.WriteString("current_setting('sqlgen.c")
 		b.Write(strconv.AppendInt(cur.numBuf[:0], int64(g.CondID), 10))
 		if g.WantTrue {
@@ -334,6 +345,18 @@ func writeGuardRaise(b *strings.Builder, dialect Dialect, marker, rows string) {
 	}
 }
 
+// gateUnits is what the estimates count gates in: one unit (56 bytes) per gate over a recorded condition, more
+// for one over the outcome of a Try block, whose condition is written out (writeBranchGates).
+func gateUnits(gates []BranchGate) int {
+	n := len(gates)
+	for _, g := range gates {
+		if g.Cond.overBlocks() {
+			n += (g.Cond.estimateBytes(0) + 8) / 56
+		}
+	}
+	return n
+}
+
 // gateExtraBytes bounds what wrapping a leaf in "CASE WHEN (<gates>) THEN (...) ELSE FALSE END" adds.
 func gateExtraBytes(numGates int) int {
 	if numGates == 0 {
@@ -358,6 +381,8 @@ func (c *PipelineCond) estimateBytes(numGates int) int {
 		return 8 + c.left.estimateBytes(numGates) + c.right.estimateBytes(numGates)
 	case CondNot:
 		return 6 + c.left.estimateBytes(numGates)
+	case CondTryCommitted, CondTryRolledBack:
+		return tryOutcomeBytes
 	default:
 		return 16
 	}
@@ -390,6 +415,10 @@ func (c *PipelineCond) writeSQL(b *strings.Builder, cur *streamCursor, gates []B
 		b.WriteString("NOT (")
 		c.left.writeSQL(b, cur, gates)
 		b.WriteByte(')')
+	case CondTryCommitted:
+		writeTryOutcome(b, c.block.num, true)
+	case CondTryRolledBack:
+		writeTryOutcome(b, c.block.num, false)
 	default:
 		b.WriteString("TRUE")
 	}
@@ -474,7 +503,7 @@ func estimateDescriptorBytes(rootDesc, desc *QueryDescriptor, in *RenderInput, c
 	for _, seg := range desc.Segments {
 		total += len(seg)
 	}
-	numGates := len(in.BranchGates)
+	numGates := gateUnits(in.BranchGates)
 	for _, slot := range desc.Slots {
 		switch slot.Kind {
 		case SlotScalar:
@@ -586,7 +615,7 @@ const (
 func estimateWireOpBytes(op *PipelineOp, types []string) int {
 	n := estimateOpBytes(op.Desc, &op.Input, &op.Decorators)
 	if op.nRefs > 0 {
-		n += op.nRefs*(refSlotBytes+checkRefBytes) + checkBaseBytes + 56*len(op.Input.BranchGates)
+		n += op.nRefs*(refSlotBytes+checkRefBytes) + checkBaseBytes + 56*gateUnits(op.Input.BranchGates)
 	}
 	for _, t := range types {
 		n += len(t) + 2
@@ -601,7 +630,7 @@ func estimateOpBytes(desc *QueryDescriptor, in *RenderInput, dec *OpDecorators) 
 	if in == nil {
 		in = &emptyIn
 	}
-	numGates := len(in.BranchGates)
+	numGates := gateUnits(in.BranchGates)
 	if dec != nil && dec.IsAbort {
 		return 144 + 56*numGates
 	}
@@ -1184,7 +1213,11 @@ func streamOpSQL(b *strings.Builder, dialect Dialect, desc *QueryDescriptor, in 
 		b.WriteString(" = ")
 		b.Write(strconv.AppendInt(cur.numBuf[:0], dec.AssertRows, 10))
 		b.WriteString(" THEN 1 ELSE ")
-		writeGuardRaise(b, dialect, wireAssertMarker, count)
+		if dec.tryRecord > 0 {
+			writeTryRecord(b, dec.tryRecord-1, count)
+		} else {
+			writeGuardRaise(b, dialect, wireAssertMarker, count)
+		}
 		b.WriteString(" END AS _ok FROM _sqlgen_op)")
 	}
 
@@ -1307,24 +1340,28 @@ func BuildComposedSQL(desc *QueryDescriptor, in *RenderInput, dialect Dialect) s
 	return b.String()
 }
 
-// dropCondArgs restores the operations' own Args where renderPipelineBatch rewrote them (condition
-// arguments appended, forwarded values removed), so that a batch a pipeliner declined
-// (ErrWireNotApplicable) runs sequentially with the statements' own arguments.
+// dropCondArgs undoes what renderPipelineBatch changed in the operations besides their SQL: it restores their
+// own Args where it rewrote them (condition arguments appended, forwarded values removed) and drops what it set
+// for the Try blocks, so that a batch a pipeliner declined (ErrWireNotApplicable) runs
+// sequentially as queued, and a batch rendered again starts from the operations as queued.
 func dropCondArgs(ops []PipelineOp) {
 	for i := range ops {
-		if ops[i].argsRewritten {
-			ops[i].Args = ops[i].origArgs
-			ops[i].origArgs = nil
-			ops[i].argsRewritten = false
+		op := &ops[i]
+		if op.argsRewritten {
+			op.Args = op.origArgs
+			op.origArgs = nil
+			op.argsRewritten = false
 		}
-		ops[i].CheckSQL = ""
+		op.CheckSQL = ""
+		op.Try, op.Decorators.tryRecord = nil, 0
 	}
 }
 
 // writeCheckSQL writes the statement that fails (22P02 with the marker sqlgen:ref:<ID>:<record>) when op's
 // branch gates are open and one of its forwarded values is unresolved: the first in argument order, so
-// that the error names the same producer as on the sequential path.
-func writeCheckSQL(b *strings.Builder, op *PipelineOp) {
+// that the error names the same producer as on the sequential path. With tryRecord > 0 (1 + the number of the
+// Try block that catches the failure) it records u<ID>:<record> as the block's outcome instead (try_wire.go).
+func writeCheckSQL(b *strings.Builder, op *PipelineOp, tryRecord int) {
 	var numBuf [20]byte
 	b.WriteString("SELECT CASE")
 	if gates := op.Input.BranchGates; len(gates) > 0 {
@@ -1336,12 +1373,22 @@ func writeCheckSQL(b *strings.Builder, op *PipelineOp) {
 	op.forEachRef(func(r *argRef) {
 		b.WriteString(" WHEN COALESCE(left(")
 		writeValSetting(b, numBuf[:0], r.id)
-		b.WriteString(", 1), '') NOT IN ('v', 'n') THEN ('")
-		b.WriteString(wireRefMarker)
+		b.WriteString(", 1), '') NOT IN ('v', 'n') THEN ")
+		if tryRecord > 0 {
+			b.WriteString("length(set_config('sqlgen.t")
+			b.Write(strconv.AppendInt(numBuf[:0], int64(tryRecord-1), 10))
+			b.WriteString("', '" + string(tryUnresolved))
+		} else {
+			b.WriteString("('" + wireRefMarker)
+		}
 		b.Write(strconv.AppendInt(numBuf[:0], int64(r.id), 10))
 		b.WriteString(":' || COALESCE(")
 		writeValSetting(b, numBuf[:0], r.id)
-		b.WriteString(", '?'))::int")
+		if tryRecord > 0 {
+			b.WriteString(", '?'), true))")
+		} else {
+			b.WriteString(", '?'))::int")
+		}
 	})
 	b.WriteString(" ELSE 1 END")
 }
@@ -1351,9 +1398,16 @@ func writeCheckSQL(b *strings.Builder, op *PipelineOp) {
 // (describeParamTypes). An error (wrapping ErrWireNotApplicable) means the batch cannot be rendered for the
 // PostgreSQL flavor: forwarded values need the $N dialect (set_config / current_setting), and the
 // parameter types must be known.
-func renderPipelineBatch(ctx context.Context, d paramDescriber, dialect Dialect, cache *StmtCache, ops []PipelineOp) error {
+func renderPipelineBatch(ctx context.Context, d paramDescriber, dialect Dialect, cache *StmtCache, tr *tries, ops []PipelineOp) error {
 	if len(ops) == 0 {
 		return nil
+	}
+	dropCondArgs(ops) // a batch rendered again (retried) binds them once
+	if tr != nil {
+		if dialect != DialectDollar {
+			return NotApplicable(FallbackTry, "Try blocks need the $N dialect on this flavor")
+		}
+		prepareTries(tr, ops)
 	}
 	type opSpan struct {
 		start  int
@@ -1371,7 +1425,6 @@ func renderPipelineBatch(ctx context.Context, d paramDescriber, dialect Dialect,
 	totalEst := 0
 	for i := range ops {
 		op := &ops[i]
-		dropCondArgs(ops[i : i+1]) // a batch rendered again (retried) binds them once
 		if (op.nRefs > 0 || len(op.Decorators.ValRecs) > 0) && dialect != DialectDollar {
 			return NotApplicable(FallbackServer, "%s: forwarded values need the $N dialect on this flavor", opLabel(op))
 		}
@@ -1415,6 +1468,9 @@ func renderPipelineBatch(ctx context.Context, d paramDescriber, dialect Dialect,
 		}
 	}
 	if totalEst == 0 {
+		if tr != nil {
+			lowerTries(tr, ops)
+		}
 		return nil
 	}
 
@@ -1432,7 +1488,7 @@ func renderPipelineBatch(ctx context.Context, d paramDescriber, dialect Dialect,
 		if op.nRefs > 0 {
 			refs = newRefSlots(op.Args)
 			checks = append(checks, i, b.Len())
-			writeCheckSQL(&b, op)
+			writeCheckSQL(&b, op, 0)
 			checks = append(checks, b.Len())
 		}
 		spans[i].start = b.Len()
@@ -1469,6 +1525,9 @@ func renderPipelineBatch(ctx context.Context, d paramDescriber, dialect Dialect,
 	}
 	for k := 0; k < len(checks); k += 3 {
 		ops[checks[k]].CheckSQL = master[checks[k+1]:checks[k+2]]
+	}
+	if tr != nil {
+		lowerTries(tr, ops)
 	}
 	return nil
 }

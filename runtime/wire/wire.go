@@ -97,6 +97,22 @@ type ParamDescriber interface {
 	DescribeParams(ctx context.Context, sqls []string) ([][]string, error)
 }
 
+// TryPipeliner is implemented by a rt.WireFlavorPostgres Pipeliner / TxPipeliner that runs the Try blocks of a
+// pipeline in its batch; RunsTryBlocks reports whether this connection does. Without it a pipeline with a Try
+// block runs sequentially (rt.FallbackTry). The runtime renders the blocks into statements that travel with the
+// operations (rt.PipelineOp.Try, rt.WireTry, rt.TryStep): the driver sends them in place, ends each segment of
+// the batch with a Sync where a rt.TryStepSync says so (one write, one round trip; the server skips the rest of
+// a segment after an error), and reads the results in order. An error that rt.TryStep.Caught accepts, and the
+// failure of the statement that starts a segment while the batch recovers from one because its savepoint does
+// not exist (SQLSTATE 3B001), are expected; the first other error fails the batch as a statement's error does,
+// and the operations the server skipped are not delivered.
+// In a transaction the caller began, a failure of an operation or a step in a block's body that leaves the
+// transaction aborted is undone as far as rt.WireTry.Undo (rt.TryStep.Undo), and a failed assertion or Abort no block catches releases the outermost block savepoint
+// still open when the driver has no savepoint of its own before it (rt.TryStepOpen).
+type TryPipeliner interface {
+	RunsTryBlocks() bool
+}
+
 // Flavored is optionally implemented by a Pipeliner / TxPipeliner to tell the runtime which rendering
 // it needs. A connection without it is rt.WireFlavorPostgres.
 type Flavored interface {

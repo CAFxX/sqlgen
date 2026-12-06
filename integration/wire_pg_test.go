@@ -52,9 +52,20 @@ type outcome struct {
 
 func snapshot(t *testing.T, db *sql.DB) string {
 	t.Helper()
-	rows, err := db.Query("SELECT id, org_id, name, score, status FROM sg_items ORDER BY id")
+	s, err := snapshotOf(db)
 	if err != nil {
 		t.Fatal(err)
+	}
+	return s
+}
+
+// snapshotOf returns every row of sg_items as db (a pool or a transaction) sees them.
+func snapshotOf(db interface {
+	Query(string, ...any) (*sql.Rows, error)
+}) (string, error) {
+	rows, err := db.Query("SELECT id, org_id, name, score, status FROM sg_items ORDER BY id")
+	if err != nil {
+		return "", err
 	}
 	defer rows.Close()
 	var sb strings.Builder
@@ -62,11 +73,11 @@ func snapshot(t *testing.T, db *sql.DB) string {
 		var id, org, sc int64
 		var name, status string
 		if err := rows.Scan(&id, &org, &name, &sc, &status); err != nil {
-			t.Fatal(err)
+			return "", err
 		}
 		fmt.Fprintf(&sb, "%d/%d/%s/%d/%s;", id, org, name, sc, status)
 	}
-	return sb.String()
+	return sb.String(), rows.Err()
 }
 
 // A scenario queues work and returns every IfResult plus a function that renders the futures' values

@@ -177,38 +177,38 @@ func TestFailTranslatesByStatementRole(t *testing.T) {
 	serverErr := &pgconn.PgError{Code: "22P02", Message: `invalid input syntax for type integer: "sqlgen:assert:0"`}
 
 	// the failed statement is the first one without a clean result
-	if err := c.fail(ctx, pg, false, refs, nil, serverErr); err == nil || errors.Is(err, runtime.ErrAssertionFailed) {
+	if err := c.fail(ctx, pg, false, refs, firstFailed(nil), serverErr); err == nil || errors.Is(err, runtime.ErrAssertionFailed) {
 		t.Fatalf("BEGIN failing must pass the server error through, got %v", err)
 	}
-	if err := c.fail(ctx, pg, false, refs, []*pgconn.Result{ok}, serverErr); !errors.Is(err, runtime.ErrAssertionFailed) {
+	if err := c.fail(ctx, pg, false, refs, firstFailed([]*pgconn.Result{ok}), serverErr); !errors.Is(err, runtime.ErrAssertionFailed) {
 		t.Fatalf("the guard's error on an asserting op is an assertion failure, got %v", err)
 	}
 	failedRes := &pgconn.Result{Err: serverErr}
-	if err := c.fail(ctx, pg, false, refs, []*pgconn.Result{ok, failedRes}, serverErr); !errors.Is(err, runtime.ErrAssertionFailed) {
+	if err := c.fail(ctx, pg, false, refs, firstFailed([]*pgconn.Result{ok, failedRes}), serverErr); !errors.Is(err, runtime.ErrAssertionFailed) {
 		t.Fatalf("a failed result is the statement that failed, got %v", err)
 	}
 	// a genuine overflow of the user's own statement is NOT the guard: it passes through unchanged
 	overflow := &pgconn.PgError{Code: "22003", Message: "bigint out of range"}
-	if err := c.fail(ctx, pg, false, refs, []*pgconn.Result{ok}, overflow); err != overflow {
+	if err := c.fail(ctx, pg, false, refs, firstFailed([]*pgconn.Result{ok}), overflow); err != overflow {
 		t.Fatalf("a genuine overflow must surface as the database error, got %v", err)
 	}
-	if err := c.fail(ctx, pg, false, refs, []*pgconn.Result{ok, ok, ok}, serverErr); err == nil {
+	if err := c.fail(ctx, pg, false, refs, firstFailed([]*pgconn.Result{ok, ok, ok}), serverErr); err == nil {
 		t.Fatal("expected the commit error")
 	} else if _, isCommit := err.(*rt.CommitError); !isCommit {
 		t.Fatalf("a failing COMMIT must be a *CommitError, got %T", err)
 	}
-	if err := c.fail(ctx, pg, false, refs, []*pgconn.Result{ok, ok}, serverErr); err != serverErr {
+	if err := c.fail(ctx, pg, false, refs, firstFailed([]*pgconn.Result{ok, ok}), serverErr); err != serverErr {
 		t.Fatalf("a failing condition read-back is passed through, got %v", err)
 	}
-	if err := c.fail(ctx, pg, false, refs[:1], []*pgconn.Result{ok}, serverErr); err != serverErr {
+	if err := c.fail(ctx, pg, false, refs[:1], firstFailed([]*pgconn.Result{ok}), serverErr); err != serverErr {
 		t.Fatalf("an error past the last statement is passed through, got %v", err)
 	}
 	// transport errors: a commit-time failure inside a transaction, plain otherwise
 	transport := errors.New("connection reset")
-	if err := c.fail(ctx, pg, false, refs, nil, transport); err != transport {
+	if err := c.fail(ctx, pg, false, refs, firstFailed(nil), transport); err != transport {
 		t.Fatalf("got %v", err)
 	}
-	if err := c.fail(ctx, pg, true, refs, nil, transport); !errors.Is(err, transport) {
+	if err := c.fail(ctx, pg, true, refs, firstFailed(nil), transport); !errors.Is(err, transport) {
 		t.Fatalf("got %v", err)
 	} else if _, isCommit := err.(*rt.CommitError); !isCommit {
 		t.Fatalf("a transport error inside a transaction has an unknown outcome and must not be retried: %T", err)
@@ -258,7 +258,7 @@ func TestFailClosesAConnectionThatCannotBeRolledBack(t *testing.T) {
 		}
 	}
 
-	got := c.fail(ctx, pg, true, nil, nil, &pgconn.PgError{Code: "40001"})
+	got := c.fail(ctx, pg, true, nil, firstFailed(nil), &pgconn.PgError{Code: "40001"})
 	if got == nil || !pg.IsClosed() || !errors.Is(c.ResetSession(ctx), driver.ErrBadConn) {
 		t.Fatalf("err = %v, closed = %v", got, pg.IsClosed())
 	}

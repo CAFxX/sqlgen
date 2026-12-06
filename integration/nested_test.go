@@ -49,7 +49,12 @@ func newNestedFixture(t *testing.T, e engine, db *sql.DB) nestedFixture {
 		})
 	}
 	f.insert = register("Insert", rt.VerbInsert, "INSERT INTO "+f.table+" (id, n) VALUES (", ", 0)")
-	f.touch = register("Touch", rt.VerbUpdate, "UPDATE "+f.table+" SET n = n + 1 WHERE id = ", "")
+	// gated on the single-round-trip path as a generated UPDATE is: WHERE (<gates>) AND (<its condition>)
+	touch := "UPDATE " + f.table + " SET n = n + 1 WHERE "
+	f.touch = rt.RegisterDescriptor(kind, &rt.QueryDescriptor{
+		Name: "Touch", StmtVerb: rt.VerbUpdate, StaticSQL: touch + "id = " + ph, Segments: []string{touch, "id = ", "", ""},
+		Slots: []rt.Slot{{Kind: rt.SlotBranchGuardOpen}, {Kind: rt.SlotScalar}, {Kind: rt.SlotBranchGuardClose}},
+	})
 	f.pair = register("Pair", rt.VerbInsert, "INSERT INTO "+f.table+" (id, n) VALUES (", ", 0), (1, 0)")
 	f.nowait = register("Nowait", rt.VerbSelect, "SELECT n FROM "+f.table+" WHERE id = ", " FOR UPDATE NOWAIT")
 	f.rows = register("Rows", rt.VerbSelect, "SELECT id FROM "+f.table+" WHERE id <= ", " ORDER BY id")
