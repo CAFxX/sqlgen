@@ -59,23 +59,29 @@ func BeginScoped(tb testing.TB, db *sql.DB, tenant platform.TenantID,
 	return tx, pid
 }
 
-// lockWait bounds WaitBlockedBy.
+// lockWait bounds WaitBlockedBy, and every wait for a lock of a test's connections (their
+// lock_timeout): a statement that waits for a transaction the test holds open fails instead of
+// hanging the test.
 const lockWait = 30 * time.Second
+
+// The pauses between WaitBlockedBy's polls: the first is short, as a waiter usually blocks within
+// a millisecond or two, and they double up to the last, which bounds the polls of a slow waiter
+// (at most lockWait / lastPoll + 6 of them) instead of spinning on the server.
+const (
+	firstPoll = time.Millisecond
+	lastPoll  = 50 * time.Millisecond
+)
 
 // WaitBlockedBy returns when n backends wait for a lock the transaction of pid holds, directly or
 // queued behind another such waiter: it fails the test if done delivers first (a waiter did not
 // wait: it would have committed beside the holder) or lockWait passes. Waiting is polling the
-// server's own record of who blocks whom, there being nothing to wait on from the client.
+// server's own record of who blocks whom, there being nothing to wait on from the client; between
+// polls it waits on done.
 func WaitBlockedBy[T any](tb testing.TB, db *sql.DB, pid, n int, done <-chan T) {
 	tb.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), lockWait)
 	defer cancel()
-	for {
-		select {
-		case v := <-done:
-			tb.Fatalf("a transaction did not wait for the first (it returned %v)", v)
-		default:
-		}
+	for pause := firstPoll; ; pause = min(2*pause, lastPoll) {
 		var blocked int
 		if err := db.QueryRowContext(ctx, `WITH RECURSIVE waiting(pid) AS (
 				SELECT a.pid FROM pg_stat_activity a WHERE $1 = ANY(pg_blocking_pids(a.pid))
@@ -87,6 +93,11 @@ func WaitBlockedBy[T any](tb testing.TB, db *sql.DB, pid, n int, done <-chan T) 
 		}
 		if blocked >= n {
 			return
+		}
+		select {
+		case v := <-done:
+			tb.Fatalf("a transaction did not wait for the first (it returned %v)", v)
+		case <-time.After(pause):
 		}
 	}
 }
