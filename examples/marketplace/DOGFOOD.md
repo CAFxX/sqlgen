@@ -224,9 +224,10 @@ CTE) instead of refusing the wire path.
 
 An exclusion constraint would state that the periods of a listing never overlap, but it needs the `btree_gist`
 extension, which ships code, and the migrations store none (`TestMigrationsStoreNoCode`). `listing_prices` has a
-unique index of open periods instead, and `SetPrice` keeps the rest: the data-modifying CTEs of one statement see
-one snapshot (a statement that ends the open period and starts the next would find the old one still open), so it
-queues the two statements (still one round trip), and the index turns a racing writer into a typed refusal
+unique index of open periods instead, and `FollowAskingPrices` keeps the rest: the data-modifying CTEs of one statement
+see one snapshot (a statement that ends the open period and starts the next would find the old one still open), so it
+queues the two statements (still one round trip; the first returns its `statement_timestamp()` as the forwarded
+start of the second, so the two meet exactly), and the index turns a racing writer into a typed refusal
 (`PriceOverlaps`). Not a sqlgen defect; recorded because it decides the shape of the facade.
 
 ### 18. The work a plan does inside a function is invisible to `EXPLAIN` (low)
@@ -279,6 +280,12 @@ application-level answer; the use cases need different subsets, so it has not be
 which makes the same statement unusable with a plain value through its `*Queries` method without `runtime.Val`.
 Acceptable, but "the same step with a known value or a forwarded value" is common (audit's `Record`).
 Proposed: nothing now; if a later stage needs a column of a multi-column row, DOCS already names `ColArg`.
+
+A forwarded value is also one scalar: `Arg[[]int64]` is refused. The sweep of due holds forwards the ids it locked to
+the statement that settles them (inventory's `LockPicked`, then `Settle`), so it forwards the text of a `bigint[]`
+(`CAST(ARRAY(...) AS text)`, an `Arg[string]`) and the consumer casts it back (`= ANY(CAST(:picked AS bigint[]))`).
+It works and is bounded (by the limit of the sweep), but the types say nothing. Proposed: forwarding of a
+one-column array result as `Arg[[]T]`.
 
 ### C5. Futures of a failed pipeline all return the pipeline's error
 
