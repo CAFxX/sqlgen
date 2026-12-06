@@ -308,21 +308,36 @@ func (g *fuzzGen) gen(p *pgq.Pipeline, depth, n int) {
 			if depth >= 3 {
 				continue
 			}
-			// a Try block, with an Else half of the time: what is queued in either is out of scope after it
-			marks, mark := len(g.conds), len(g.avail)
-			part := func(label string, n int) func(*pgq.Pipeline) {
+			// a Try block, with an Else half of the time: what is queued in either is out of scope after it, but
+			// for the forwarded values, which an If arm on the block's outcome may use
+			marks, mark, num := len(g.conds), len(g.avail), len(g.tries)
+			var made [2][]runtime.Arg[int64] // by the body, by the Else
+			part := func(label string, n int, made *[]runtime.Arg[int64]) func(*pgq.Pipeline) {
 				return func(p *pgq.Pipeline) {
-					g.tr(depth, "%s#%d", label, len(g.tries))
+					g.tr(depth, "%s#%d", label, num)
 					g.gen(p, depth+1, n)
+					*made = slices.Clone(g.avail[mark:])
 					g.conds, g.avail = g.conds[:marks], g.avail[:mark]
 				}
 			}
-			b := p.Try(part("try", 1+g.rnd.IntN(4)))
+			b := p.Try(part("try", 1+g.rnd.IntN(4), &made[0]))
 			if g.rnd.IntN(2) == 0 {
-				b.Else(part("else", 1+g.rnd.IntN(2)))
+				b.Else(part("else", 1+g.rnd.IntN(2), &made[1]))
 			}
 			g.tries = append(g.tries, b)
 			g.conds = append(g.conds, fuzzCondOf{try: b})
+			for i, outcome := range []runtime.PipelineCond{b.Committed(), b.RolledBack()} {
+				if len(made[i]) == 0 || g.rnd.IntN(2) == 0 {
+					continue
+				}
+				g.tr(depth, "if try#%d %s, with its values", num, []string{"committed", "rolled back"}[i])
+				c := p.If(outcome, func(p *pgq.Pipeline) {
+					g.avail = append(g.avail, made[i]...)
+					g.gen(p, depth+1, 1+g.rnd.IntN(2))
+					g.avail = g.avail[:mark]
+				})
+				g.ifs = append(g.ifs, fuzzIf{c, 1})
+			}
 		}
 	}
 }
@@ -393,15 +408,13 @@ func (g *fuzzGen) describe(err error) string {
 // observer can see plus the generator trace.
 func fuzzRun(t *testing.T, db *sql.DB, seed uint64, mode string) (outcome, trace string, wired bool) {
 	t.Helper()
-	mustExec(t, db, "DELETE FROM sg_items")
-	mustExec(t, db, "INSERT INTO sg_items VALUES (1,1,'a',10,'new'),(2,1,'b',60,'new'),(3,1,'c',20,'new')")
+	resetItems(t, db)
 	q := pgq.New(db)
 	defer q.Close()
 	defer func() { wired = q.CacheStats().WirePipelines > 0 }()
 	var g *fuzzGen
 	build := func(p *pgq.Pipeline) error {
-		g = &fuzzGen{rnd: rand.New(rand.NewPCG(seed, 99))}
-		g.gen(p, 0, 2+g.rnd.IntN(7))
+		g = fuzzProgram(p, seed)
 		return nil
 	}
 	ctx := ctxT(t)
@@ -418,17 +431,40 @@ func fuzzRun(t *testing.T, db *sql.DB, seed uint64, mode string) (outcome, trace
 		if berr != nil {
 			t.Fatal(berr)
 		}
+		defer func() { _ = tx.Rollback() }()
 		p := q.WithTx(tx).Pipeline(ctx)
 		build(p)
 		err = p.Flush()
-		// A failed assertion or Abort leaves the transaction usable, a database error aborts it: both
-		// paths must agree. (The final state is not compared: the sequential path keeps the effect of
-		// the failing operation itself, the wire path discards it.)
+		// A failed assertion or Abort leaves the transaction usable, a database error aborts it: both paths
+		// must agree, and so must a second pipeline in the transaction then (its blocks are numbered as the
+		// first's), and what the transaction holds after both. (Not after a failed assertion or Abort no
+		// block caught: the sequential path keeps the effect of the failing operation itself, the wire path
+		// discards it.)
 		_, lerr := tx.ExecContext(ctx, "SELECT 1")
-		_ = tx.Rollback()
-		return fuzzClassify(err) + "|later=" + fuzzClassify(lerr) + "|" + g.describe(err), strings.Join(g.trace, "\n"), false
+		p = q.WithTx(tx).Pipeline(ctx)
+		later := fuzzProgram(p, seed+1_000_000)
+		lerr2 := p.Flush()
+		state := "not compared"
+		if !uncaughtGuard(err) && !uncaughtGuard(lerr2) {
+			s, serr := snapshotOf(tx)
+			state = s + fuzzClassify(serr)
+		}
+		return fuzzClassify(err) + "|later=" + fuzzClassify(lerr) + "|" + g.describe(err) + "|second=" + fuzzClassify(lerr2) + "|" + later.describe(lerr2) + "|" + state,
+			strings.Join(g.trace, "\n") + "\nsecond pipeline:\n" + strings.Join(later.trace, "\n"), false
 	}
 	return fuzzClassify(err) + "|" + snapshot(t, db) + "|" + g.describe(err), strings.Join(g.trace, "\n"), false
+}
+
+// fuzzProgram queues on p the program generated from seed.
+func fuzzProgram(p *pgq.Pipeline, seed uint64) *fuzzGen {
+	g := &fuzzGen{rnd: rand.New(rand.NewPCG(seed, 99))}
+	g.gen(p, 0, 2+g.rnd.IntN(7))
+	return g
+}
+
+// uncaughtGuard reports whether err is a failed assertion or an Abort that no Try block caught.
+func uncaughtGuard(err error) bool {
+	return errors.Is(err, errFuzzAbort) || errors.Is(err, runtime.ErrAssertionFailed)
 }
 
 func TestRealEnginePipelineDifferentialFuzz(t *testing.T) {

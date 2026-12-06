@@ -416,9 +416,9 @@ func (c *PipelineCond) writeSQL(b *strings.Builder, cur *streamCursor, gates []B
 		c.left.writeSQL(b, cur, gates)
 		b.WriteByte(')')
 	case CondTryCommitted:
-		writeTryOutcome(b, c.block.num, tryCommitted)
+		writeTryOutcome(b, c.block.num, true)
 	case CondTryRolledBack:
-		writeTryOutcome(b, c.block.num, tryRolledBack)
+		writeTryOutcome(b, c.block.num, false)
 	default:
 		b.WriteString("TRUE")
 	}
@@ -1359,8 +1359,9 @@ func dropCondArgs(ops []PipelineOp) {
 
 // writeCheckSQL writes the statement that fails (22P02 with the marker sqlgen:ref:<ID>:<record>) when op's
 // branch gates are open and one of its forwarded values is unresolved: the first in argument order, so
-// that the error names the same producer as on the sequential path.
-func writeCheckSQL(b *strings.Builder, op *PipelineOp) {
+// that the error names the same producer as on the sequential path. With tryRecord > 0 (1 + the number of the
+// Try block that catches the failure) it records u<ID>:<record> as the block's outcome instead (try_wire.go).
+func writeCheckSQL(b *strings.Builder, op *PipelineOp, tryRecord int) {
 	var numBuf [20]byte
 	b.WriteString("SELECT CASE")
 	if gates := op.Input.BranchGates; len(gates) > 0 {
@@ -1372,12 +1373,22 @@ func writeCheckSQL(b *strings.Builder, op *PipelineOp) {
 	op.forEachRef(func(r *argRef) {
 		b.WriteString(" WHEN COALESCE(left(")
 		writeValSetting(b, numBuf[:0], r.id)
-		b.WriteString(", 1), '') NOT IN ('v', 'n') THEN ('")
-		b.WriteString(wireRefMarker)
+		b.WriteString(", 1), '') NOT IN ('v', 'n') THEN ")
+		if tryRecord > 0 {
+			b.WriteString("length(set_config('sqlgen.t")
+			b.Write(strconv.AppendInt(numBuf[:0], int64(tryRecord-1), 10))
+			b.WriteString("', '" + string(tryUnresolved))
+		} else {
+			b.WriteString("('" + wireRefMarker)
+		}
 		b.Write(strconv.AppendInt(numBuf[:0], int64(r.id), 10))
 		b.WriteString(":' || COALESCE(")
 		writeValSetting(b, numBuf[:0], r.id)
-		b.WriteString(", '?'))::int")
+		if tryRecord > 0 {
+			b.WriteString(", '?'), true))")
+		} else {
+			b.WriteString(", '?'))::int")
+		}
 	})
 	b.WriteString(" ELSE 1 END")
 }
@@ -1477,7 +1488,7 @@ func renderPipelineBatch(ctx context.Context, d paramDescriber, dialect Dialect,
 		if op.nRefs > 0 {
 			refs = newRefSlots(op.Args)
 			checks = append(checks, i, b.Len())
-			writeCheckSQL(&b, op)
+			writeCheckSQL(&b, op, 0)
 			checks = append(checks, b.Len())
 		}
 		spans[i].start = b.Len()

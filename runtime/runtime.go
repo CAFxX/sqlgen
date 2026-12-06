@@ -222,7 +222,9 @@ const (
 	// FallbackWireOff: the single-round-trip path is switched off (WithWire(WireOff)).
 	FallbackWireOff = rt.FallbackWireOff
 	// FallbackTry: the pipeline has a Try block that the wire driver does not run in its batch (mysqlwire, a driver
-	// without wire.TryPipeliner), or that could not start then (its transaction is busy with other work).
+	// without wire.TryPipeliner), that could not start then (its transaction is busy with other work), or that the
+	// batch cannot hold: rendered with ? placeholders, or (pgxwire) followed by a statement that sets a mode of
+	// the transaction.
 	FallbackTry = rt.FallbackTry
 	// NumFallbackReasons is the length of CacheStats.FallbackReasons.
 	NumFallbackReasons = rt.NumFallbackReasons

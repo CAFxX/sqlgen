@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"slices"
 	"strings"
@@ -74,8 +75,9 @@ func TestTryBatchInCallersTransaction(t *testing.T) {
 		{tryBody, tryPass, "body", ""},
 		{tryBody, tryAssert, "", ""},
 		{tryRefuse, tryPass, "", "22012"},
-		// The server cannot tell this error from the verdict the step raises on purpose: it recovers as from
-		// that, and the batch fails with it (DOCS.md: Try blocks, single round trip).
+		// A verdict step that fails in another way where it was to raise the verdict (this batch, unlike the
+		// runtime's, does not check what was recorded): the server recovers as from the verdict, and the batch
+		// fails with the error (DOCS.md, Known divergences, row 14).
 		{tryBody, tryRefuse, "", "22012"},
 	} {
 		if _, err := pg.Exec(ctx, "BEGIN").ReadAll(); err != nil {
@@ -104,7 +106,7 @@ func TestTryBatchInCallersTransaction(t *testing.T) {
 }
 
 // In the driver's own transaction: a caught verdict commits the rest; any other error rolls the whole back, but
-// one of a verdict step, which the server recovers from as from the verdict, is reported with the commit.
+// one of a verdict step, which the server recovers from as from the verdict (row 14), is reported with the commit.
 func TestTryBatchInOwnTransaction(t *testing.T) {
 	t.Parallel()
 	c, done := rawConn(t)
@@ -212,6 +214,86 @@ func TestTryBatchSettingsCheckInABlock(t *testing.T) {
 	}
 	if _, err := pg.Exec(ctx, "SAVEPOINT probe; ROLLBACK TO SAVEPOINT "+settingsSavepoint).ReadAll(); err == nil {
 		t.Error("the settings savepoint is still there")
+	}
+}
+
+// reuseValuer returns the same buffer on every call, with new contents (as an encoder with a scratch buffer does).
+type reuseValuer struct {
+	buf []byte
+	n   int
+}
+
+func (v *reuseValuer) Value() (driver.Value, error) {
+	v.buf = append(v.buf[:0], byte('A'+v.n))
+	v.n++
+	return v.buf, nil
+}
+
+// A batch with Try blocks is sent once it is built: it keeps copies of the values of its statements, which a
+// driver.Valuer (or the encoder) may write over for the next statement, as a batch without blocks, encoded at
+// once, needs none.
+func TestTryBatchKeepsItsValues(t *testing.T) {
+	t.Parallel()
+	c, done := rawConn(t)
+	defer done()
+	pg := c.Conn.Conn().PgConn()
+	ctx := context.Background()
+	for _, segmented := range []bool{false, true} {
+		if _, err := pg.Exec(ctx, "BEGIN").ReadAll(); err != nil {
+			t.Fatal(err)
+		}
+		v := &reuseValuer{}
+		record := func(name string) rt.PipelineOp {
+			return rt.PipelineOp{SQL: "SELECT length(set_config('sqlgen_test." + name + "', encode($1::bytea, 'escape') || '|' || ($2::bytea IS NULL)::text || '|' || length($3::bytea), true))",
+				Args: []any{v, []byte(nil), []byte{}}, Decorators: rt.OpDecorators{AssertRows: -1}}
+		}
+		ops := []rt.PipelineOp{record("a"), record("b")}
+		if segmented {
+			ops[1].Try = &rt.WireTry{
+				Before: []rt.TryStep{{SQL: "SAVEPOINT x_o", Kind: rt.TryStepOpen, Savepoint: "x_o"}},
+				After:  []rt.TryStep{{SQL: "RELEASE SAVEPOINT x_o", Kind: rt.TryStepClose, Savepoint: "x_o"}},
+			}
+		}
+		if err := c.ExecPipeline(ctx, ops); err != nil {
+			t.Fatal(err)
+		}
+		res, err := pg.Exec(ctx, "SELECT current_setting('sqlgen_test.a') || ' ' || current_setting('sqlgen_test.b')").ReadAll()
+		if err != nil {
+			t.Fatal(err)
+		}
+		// nil is sent as NULL, an empty value as one
+		if got, want := string(res[0].Rows[0][0]), "A|true|0 B|true|0"; got != want {
+			t.Errorf("segmented %v: the statements got %q, want %q", segmented, got, want)
+		}
+		if _, err := pg.Exec(ctx, "ROLLBACK").ReadAll(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A statement that sets a mode of the transaction behind a block is declined (rt.FallbackTry): the block's
+// statements would run ahead of it, where the sequential path may run none (an empty block, one in an If arm not
+// taken), and the server refuses it after them.
+func TestTryBatchDeclinesTransactionModeAfterABlock(t *testing.T) {
+	t.Parallel()
+	c, done := rawConn(t)
+	defer done()
+	ctx := context.Background()
+	for _, set := range []string{"SET TRANSACTION ISOLATION LEVEL SERIALIZABLE", "SET LOCAL transaction_read_only = on"} {
+		ops := []rt.PipelineOp{
+			{SQL: "SELECT 1", Decorators: rt.OpDecorators{AssertRows: -1}, Try: &rt.WireTry{
+				Before: []rt.TryStep{{SQL: "SAVEPOINT x_o", Kind: rt.TryStepOpen, Savepoint: "x_o"}, {SQL: "RELEASE SAVEPOINT x_o", Kind: rt.TryStepClose, Savepoint: "x_o"}}}},
+			{SQL: set, Decorators: rt.OpDecorators{AssertRows: -1}},
+		}
+		err := c.ExecTxPipeline(ctx, nil, ops)
+		if !errors.Is(err, rt.ErrWireNotApplicable) || !strings.Contains(err.Error(), "behind a Try block") {
+			t.Errorf("%s: err = %v", set, err)
+		}
+		// ahead of every block it runs as without blocks
+		ops[0], ops[1] = ops[1], ops[0]
+		if err := c.ExecTxPipeline(ctx, nil, ops); err != nil {
+			t.Errorf("%s ahead of the block: %v", set, err)
+		}
 	}
 }
 

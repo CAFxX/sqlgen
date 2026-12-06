@@ -256,8 +256,10 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, pre *rt
 				b.step(&op.Try.Before[j], &refs, &sp)
 			}
 		}
-		if b.segmented {
-			eqb = pgx.ExtendedQueryBuilder{} // the values of a segmented batch are sent once it is built
+		if sp.blocks && setsTransactionMode(op.SQL) {
+			// The blocks' statements run ahead of it where the sequential path may run none (a block that queued
+			// nothing, one in an If arm not taken), and the server refuses it behind a statement.
+			return rt.NotApplicable(rt.FallbackTry, "a statement that sets a mode of the transaction behind a Try block")
 		}
 		// Declared parameter types stay empty: the server infers them, so the batch needs no describe
 		// round-trip, even for a statement text pgx has never seen (the runtime asked DescribeParams
@@ -373,9 +375,9 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, pre *rt
 		if commitAt >= 0 && commitAt < len(results) && results[commitAt] == nil {
 			// The server answered the COMMIT: the writes are durable, and what failed came behind that answer
 			// (a backend terminated before ReadyForQuery, the connection lost there), or, in a batch with Try
-			// blocks, a statement that raises a caught verdict failed in another way once the server had its
-			// savepoint, which it then recovered from. The outcome is known and the transaction never runs
-			// again, whatever the code of this failure says.
+			// blocks, a statement that was to raise a verdict or skip an Else on purpose failed in another way,
+			// which the server recovered from as from that error. The outcome is known and the transaction never
+			// runs again, whatever the code of this failure says.
 			return fmt.Errorf("%w: %w", runtime.ErrCommittedResultUnreadable, err)
 		}
 		return c.fail(ctx, pg, tx, refs, failed, err)

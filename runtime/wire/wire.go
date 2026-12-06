@@ -103,8 +103,9 @@ type ParamDescriber interface {
 // operations (rt.PipelineOp.Try, rt.WireTry, rt.TryStep): the driver sends them in place, ends each segment of
 // the batch with a Sync where a rt.TryStepSync says so (one write, one round trip; the server skips the rest of
 // a segment after an error), and reads the results in order. An error that rt.TryStep.Caught accepts, and the
-// failure of the statement that starts a segment while the batch recovers from one, are expected; the first other
-// error fails the batch as a statement's error does, and the operations the server skipped are not delivered.
+// failure of the statement that starts a segment while the batch recovers from one because its savepoint does
+// not exist (SQLSTATE 3B001), are expected; the first other error fails the batch as a statement's error does,
+// and the operations the server skipped are not delivered.
 // In a transaction the caller began, a failure of an operation in a block's body is undone as far as
 // rt.WireTry.Undo, and a failed assertion or Abort no block catches releases the outermost block savepoint
 // still open when the driver has no savepoint of its own before it (rt.TryStepOpen).

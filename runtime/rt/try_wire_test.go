@@ -32,9 +32,6 @@ func (d *logDriver) recordTries(ops []PipelineOp) {
 		if strings.Contains(op.SQL, "set_config('sqlgen.t") {
 			e += ", records"
 		}
-		if op.SQL == "SELECT 1" {
-			e += ", sends SELECT 1"
-		}
 		_ = d.record(e)
 	}
 	if last := &ops[len(ops)-1]; last.Try != nil {
@@ -73,28 +70,35 @@ func TestTryWireStatements(t *testing.T) {
 		ifThen(p, b.Committed(), func(p *Pipeline) { queueOn(p, stepDesc) })
 		return nil
 	}))
-	t0 := "COALESCE(current_setting('sqlgen.t0', true) = 'r', false)"
+	setting := func(n string) string { return "current_setting('sqlgen.t" + n + "', true)" }
+	verdict := func(n, kind, marker string) string {
+		return "SELECT CASE WHEN left(" + setting(n) + ", 1) = '" + kind + "' THEN ('" + marker + "' || substr(" + setting(n) + ", 2))::int ELSE 1 END"
+	}
+	check := func(n, firsts string) string {
+		return "SELECT CASE WHEN left(" + setting(n) + ", 1) IN (" + firsts + ") THEN 1 ELSE ('sqlgen:try:" + n + ":' || COALESCE(" + setting(n) + ", ''))::int END"
+	}
 	e.wantLog("BEGIN", "batch",
 		"op 0",
 		"open sqlgen_sp_t0o: SAVEPOINT sqlgen_sp_t0o",
-		"SELECT set_config('sqlgen.t0', 'r', true), set_config('sqlgen.t1', 'n', true)",
+		"SELECT set_config('sqlgen.t0', 'r', true)",
 		"SAVEPOINT sqlgen_sp_t0b",
 		"op 1 caught, undo sqlgen_sp_t0o, records",
 		"SAVEPOINT sqlgen_sp_t0m",
-		"verdict of op 1: SELECT CASE WHEN current_setting('sqlgen.t0', true) LIKE 'f%' THEN ('sqlgen:assert:' || substr(current_setting('sqlgen.t0', true), 2))::int ELSE 1 END",
+		"verdict of op 1: "+verdict("0", "f", "sqlgen:assert:"),
 		"RELEASE SAVEPOINT sqlgen_sp_t0m",
 		"open sqlgen_sp_t1o: SAVEPOINT sqlgen_sp_t1o",
 		"SELECT set_config('sqlgen.t1', 'r', true)",
 		"SAVEPOINT sqlgen_sp_t1b",
+		"op 2 caught, undo sqlgen_sp_t0o, records",
 		"SAVEPOINT sqlgen_sp_t1m",
-		"verdict of op 2: SELECT ('sqlgen:abort:' || (SELECT COUNT(*))::text)::int",
+		"verdict of op 2: "+verdict("1", "a", "sqlgen:abort:"),
 		"RELEASE SAVEPOINT sqlgen_sp_t1m",
-		"op 2 caught, undo sqlgen_sp_t0o, sends SELECT 1",
 		"SELECT set_config('sqlgen.t1', 'ok', true)",
 		"SAVEPOINT sqlgen_sp_t1b",
 		"SAVEPOINT sqlgen_sp_t1m",
 		"sync",
 		"ROLLBACK TO SAVEPOINT sqlgen_sp_t1m",
+		check("1", "'o', 'n', 'f', 'a', 'u'"),
 		"ROLLBACK TO SAVEPOINT sqlgen_sp_t1b",
 		"close sqlgen_sp_t1o: RELEASE SAVEPOINT sqlgen_sp_t1o",
 		"SELECT set_config('sqlgen.t0', 'ok', true)",
@@ -102,14 +106,17 @@ func TestTryWireStatements(t *testing.T) {
 		"SAVEPOINT sqlgen_sp_t0m",
 		"sync",
 		"ROLLBACK TO SAVEPOINT sqlgen_sp_t0m",
+		check("0", "'o', 'n', 'f', 'a', 'u'"),
 		"ROLLBACK TO SAVEPOINT sqlgen_sp_t0b",
 		"SAVEPOINT sqlgen_sp_t0e",
-		"skip: SELECT CASE WHEN "+t0+" THEN 1 ELSE ('sqlgen:skip:' || COALESCE(current_setting('sqlgen.t0', true), ''))::int END",
+		"skip: SELECT CASE WHEN "+setting("0")+" = 'r' THEN 1 ELSE ('sqlgen:skip:' || COALESCE("+setting("0")+", ''))::int END",
 		"RELEASE SAVEPOINT sqlgen_sp_t0e",
 		"op 3",
+		"SELECT set_config('sqlgen.t0', 'e', true)",
 		"SAVEPOINT sqlgen_sp_t0e",
 		"sync",
 		"ROLLBACK TO SAVEPOINT sqlgen_sp_t0e",
+		check("0", "'o', 'n', 'e'"),
 		"close sqlgen_sp_t0o: RELEASE SAVEPOINT sqlgen_sp_t0o",
 		"op 4",
 		"COMMIT")
@@ -134,8 +141,9 @@ func TestTryWireStatementsAtTheEdges(t *testing.T) {
 }
 
 // Random programs of blocks: whatever the nesting, the statements a driver is handed open and close the blocks in
-// order, end every segment with the recovery of a savepoint set before it, and put each verdict and skip behind a
-// savepoint released right after it.
+// order, end every segment with the recovery of a savepoint set before it followed by the check of its block's
+// outcome, and put each verdict and skip behind a savepoint released right after it, each verdict right behind the
+// statement that records it.
 func TestTryWireStatementsProperty(t *testing.T) {
 	t.Parallel()
 	for seed := range uint64(200) {
@@ -149,6 +157,8 @@ func TestTryWireStatementsProperty(t *testing.T) {
 					p.Abort(errApp)
 				case k == 1:
 					queueOn(p, stepDesc).AssertRows(int64(rnd.IntN(2)))
+				case k == 2 && depth > 0:
+					ifThen(p, queueOn(p, stepDesc).Found(), func(p *Pipeline) { p.Abort(errApp) })
 				case k >= 4 && depth < 3:
 					b := try(p, func(p *Pipeline) { gen(p, depth+1) })
 					if rnd.IntN(2) == 0 {
@@ -191,9 +201,17 @@ func checkTrySteps(log []string) string {
 			if !strings.HasPrefix(next, "ROLLBACK TO SAVEPOINT ") || !set[next[len("ROLLBACK TO SAVEPOINT "):]] {
 				return fmt.Sprintf("entry %d: the segment after it starts with %q", i, next)
 			}
+			block := strings.TrimSuffix(strings.TrimPrefix(next, "ROLLBACK TO SAVEPOINT sqlgen_sp_t"), next[len(next)-1:])
+			if !strings.HasPrefix(log[i+2], "SELECT CASE WHEN left(current_setting('sqlgen.t"+block+"', true), 1) IN (") ||
+				!strings.Contains(log[i+2], tryStateMarker+block+":") {
+				return fmt.Sprintf("entry %d: the recovery is not followed by the check of block %s: %q", i, block, log[i+2])
+			}
 		case strings.HasPrefix(s, "verdict "), strings.HasPrefix(s, "skip: "):
 			if !strings.HasPrefix(log[i-1], "SAVEPOINT ") || log[i+1] != "RELEASE "+log[i-1] {
 				return fmt.Sprintf("entry %d is not between a SAVEPOINT and its RELEASE", i)
+			}
+			if strings.HasPrefix(s, "verdict ") && !strings.Contains(log[i-2], "records") {
+				return fmt.Sprintf("entry %d does not follow the record of its verdict: %q", i, log[i-2])
 			}
 		}
 	}
@@ -217,7 +235,7 @@ func TestTryWireGates(t *testing.T) {
 	cur.writeBranchGates(&sb, gates)
 	want := "current_setting('sqlgen.c1', true) = 'true'" +
 		" AND NOT (COALESCE(current_setting('sqlgen.t3', true) = 'ok', false))" +
-		" AND ((COALESCE(current_setting('sqlgen.t3', true) = 'r', false) OR COALESCE(current_setting('sqlgen.t3', true) = 'ok', false)))"
+		" AND ((COALESCE(current_setting('sqlgen.t3', true) IN ('r', 'e'), false) OR COALESCE(current_setting('sqlgen.t3', true) = 'ok', false)))"
 	if sb.String() != want {
 		t.Fatalf("got  %s\nwant %s", sb.String(), want)
 	}
@@ -226,8 +244,8 @@ func TestTryWireGates(t *testing.T) {
 	}
 }
 
-// An unresolved forwarded value in a body: its check goes ahead of the operation, behind a savepoint, and the
-// block catches the verdict the driver reports.
+// An unresolved forwarded value in a body: its check, which records it, and its verdict, behind a savepoint, go
+// ahead of the operation, and the block catches the verdict the driver reports.
 func TestTryWireUnresolvedValue(t *testing.T) {
 	t.Parallel()
 	e := newLogEnv(t, &logDriver{wire: 1, tries: true, unresolved: true}, WithWire(WireRequired))
@@ -250,7 +268,8 @@ func TestTryWireUnresolvedValue(t *testing.T) {
 	at := slices.IndexFunc(got, func(s string) bool {
 		return strings.HasPrefix(s, "verdict of op 1: ") && strings.Contains(s, wireRefMarker)
 	})
-	if at < 1 || got[at-1] != "SAVEPOINT sqlgen_sp_t0m" || got[at+2] != "op 1 caught, undo sqlgen_sp_t0o" {
+	if at < 2 || got[at-1] != "SAVEPOINT sqlgen_sp_t0m" || got[at+2] != "op 1 caught, undo sqlgen_sp_t0o" ||
+		!strings.Contains(got[at-2], "THEN length(set_config('sqlgen.t0', 'u") {
 		t.Errorf("sent:\n  %s", strings.Join(got, "\n  "))
 	}
 }
@@ -260,6 +279,7 @@ func TestTryStepCaught(t *testing.T) {
 	t.Parallel()
 	asserted := &PipelineOp{Decorators: OpDecorators{AssertRows: 1}}
 	aborted := &PipelineOp{Decorators: OpDecorators{AssertRows: -1, IsAbort: true}, AbortErr: errApp}
+	uncomparable := &PipelineOp{Decorators: OpDecorators{AssertRows: -1, IsAbort: true}, AbortErr: sliceErr{"x"}}
 	plain := &PipelineOp{Decorators: OpDecorators{AssertRows: -1}}
 	marked := func(m string) error {
 		return sqlStateErr{state: "22P02", msg: `invalid input syntax for type integer: "` + m + `"`}
@@ -271,6 +291,9 @@ func TestTryStepCaught(t *testing.T) {
 	}{
 		{TryStep{Kind: TryStepVerdict, Op: asserted}, marked(wireAssertMarker + "0"), true},
 		{TryStep{Kind: TryStepVerdict, Op: aborted}, marked(wireAbortMarker + "0"), true},
+		{TryStep{Kind: TryStepVerdict, Op: uncomparable}, marked(wireAbortMarker), true}, // not compared: == panics
+		{TryStep{Kind: TryStepVerdict, Op: aborted}, sqlStateErr{state: "22P02", msg: wireAbortMarker}, true},
+		{TryStep{Kind: TryStepVerdict, Op: aborted}, errors.New(wireAbortMarker), false},
 		{TryStep{Kind: TryStepVerdict, Op: plain}, marked(wireAssertMarker + "0"), false},
 		{TryStep{Kind: TryStepVerdict, Op: asserted}, sqlStateErr{state: "22012"}, false},
 		{TryStep{Kind: TryStepSkip}, marked(trySkipMarker + "ok"), true},
@@ -283,6 +306,11 @@ func TestTryStepCaught(t *testing.T) {
 		}
 	}
 }
+
+// sliceErr is an error of a type == cannot compare.
+type sliceErr []string
+
+func (e sliceErr) Error() string { return strings.Join(e, ",") }
 
 // Pipelines with blocks that one batch does not run go sequentially, for a reason of their own.
 func TestTryWireDeclines(t *testing.T) {

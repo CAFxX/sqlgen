@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -27,8 +28,7 @@ type batchBuilder struct {
 	stmts     []queuedStmt
 }
 
-// queuedStmt is a statement of a segmented batch, or (sync) the end of a segment. Its values are its own: they
-// are sent once the whole batch is built.
+// queuedStmt is a statement of a segmented batch, or (sync) the end of a segment.
 type queuedStmt struct {
 	sql     string
 	values  [][]byte
@@ -36,12 +36,36 @@ type queuedStmt struct {
 	sync    bool
 }
 
+// exec adds a statement. A batch with one Sync encodes it at once; a segmented one is sent once it is built, so it
+// keeps copies of values and formats, which the caller may write over for the next statement (the query builder,
+// a driver.Valuer that reuses its buffer).
 func (b *batchBuilder) exec(sql string, values [][]byte, formats []int16) {
-	if b.segmented {
-		b.stmts = append(b.stmts, queuedStmt{sql: sql, values: values, formats: formats})
+	if !b.segmented {
+		b.batch.ExecParams(sql, values, nil, formats, nil)
 		return
 	}
-	b.batch.ExecParams(sql, values, nil, formats, nil)
+	b.stmts = append(b.stmts, queuedStmt{sql: sql, values: cloneValues(values), formats: slices.Clone(formats)})
+}
+
+// cloneValues copies values into one allocation; a nil value (NULL) stays nil, an empty one empty.
+func cloneValues(values [][]byte) [][]byte {
+	if values == nil {
+		return nil
+	}
+	n := 0
+	for _, v := range values {
+		n += len(v)
+	}
+	buf := make([]byte, 0, n)
+	out := make([][]byte, len(values))
+	for i, v := range values {
+		if v != nil {
+			at := len(buf)
+			buf = append(buf, v...)
+			out[i] = buf[at:len(buf):len(buf)]
+		}
+	}
+	return out
 }
 
 // hasTry reports whether the runtime lowered Try blocks into ops.
@@ -57,8 +81,9 @@ func hasTry(ops []rt.PipelineOp) bool {
 // savepoints tracks, while a batch is built, the savepoints of the driver's own that undo a failed assertion or
 // Abort in a transaction the caller began, and the Try blocks open around the statement being added.
 type savepoints struct {
-	first string   // the earliest of the driver's own outside every block: the batch ends by releasing it
-	open  []string // the savepoints that begin the Try blocks open, outermost first
+	first  string   // the earliest of the driver's own outside every block: the batch ends by releasing it
+	open   []string // the savepoints that begin the Try blocks open, outermost first
+	blocks bool     // a block began
 }
 
 // guard returns what the recovery of a failure behind the driver's savepoint name releases: the earliest
@@ -82,7 +107,7 @@ func (b *batchBuilder) step(s *rt.TryStep, refs *[]stmtRef, sp *savepoints) {
 		*refs = append(*refs, stmtRef{role: roleSync})
 		return
 	case rt.TryStepOpen:
-		sp.open = append(sp.open, s.Savepoint)
+		sp.open, sp.blocks = append(sp.open, s.Savepoint), true
 	case rt.TryStepClose:
 		sp.open = sp.open[:len(sp.open)-1]
 	}
@@ -102,8 +127,8 @@ var skipped = &pgconn.Result{}
 // the error that failed the batch, and err that error; err is nil when nothing failed but caught verdicts.
 //
 // A segment that starts right after one an error raised on purpose ended (a caught verdict, the skip of an Else)
-// starts with a recovery (ROLLBACK TO a savepoint): when that fails, the error belongs to a block further out,
-// whose recovery starts a later segment. Any other error fails the batch.
+// starts with a recovery (ROLLBACK TO a savepoint): when that fails because the savepoint does not exist, the
+// error belongs to a block further out, whose recovery starts a later segment. Any other error fails the batch.
 func (b *batchBuilder) sendSegments(ctx context.Context, pg *pgconn.PgConn, refs []stmtRef, results []*pgconn.Result) (_ []*pgconn.Result, failed int, err error) {
 	pl := pg.StartPipeline(ctx)
 	defer func() {
@@ -124,7 +149,6 @@ func (b *batchBuilder) sendSegments(ctx context.Context, pg *pgconn.PgConn, refs
 	var (
 		skipping   bool // the server skips the rest of the segment
 		recovering bool // an error raised on purpose is not recovered from yet
-		start      = true
 	)
 	for i := range refs {
 		ref := &refs[i]
@@ -132,11 +156,9 @@ func (b *batchBuilder) sendSegments(ctx context.Context, pg *pgconn.PgConn, refs
 			if serr := readSync(pl); serr != nil {
 				return results, i, serr
 			}
-			results, skipping, start = append(results, nil), false, true
+			results, skipping = append(results, nil), false
 			continue
 		}
-		segmentStart := start
-		start = false
 		if skipping {
 			results = append(results, skipped)
 			continue
@@ -144,9 +166,8 @@ func (b *batchBuilder) sendSegments(ctx context.Context, pg *pgconn.PgConn, refs
 		res, rerr := readPipelined(pl, refs, i)
 		results = append(results, res)
 		if rerr == nil {
-			if segmentStart {
-				recovering = false
-			}
+			// the first statement the server runs after an error starts a segment: the recovery, if any
+			recovering = false
 			continue
 		}
 		if !errors.As(rerr, new(*pgconn.PgError)) { // the connection or the context: nothing more can be read
@@ -157,7 +178,7 @@ func (b *batchBuilder) sendSegments(ctx context.Context, pg *pgconn.PgConn, refs
 		case err != nil: // what follows a failure only fails in turn
 		case ref.role == roleRaise && ref.step.Caught(rerr):
 			recovering = true
-		case recovering && segmentStart:
+		case recovering && noSavepoint(rerr): // the first statement after an error: a recovery
 		default:
 			failed, err = i, rerr
 		}
@@ -168,6 +189,12 @@ func (b *batchBuilder) sendSegments(ctx context.Context, pg *pgconn.PgConn, refs
 		return results, len(refs) - 1, errors.New("pgxwire: the batch did not recover from an error its Try blocks raised")
 	}
 	return results, failed, err
+}
+
+// noSavepoint reports whether err says that the savepoint a statement names does not exist.
+func noSavepoint(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "3B001"
 }
 
 // readPipelined reads the answer to refs[i] off pl (readResult).
