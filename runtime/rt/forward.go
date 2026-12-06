@@ -50,7 +50,7 @@ func BindArg[T any](p *Pipeline, stmt, field string, a Arg[T]) any {
 
 // bindRef is BindArg of an Arg that holds no value of its own: r is nil (unset) or a forwarded value, which
 // must come from the same pipeline and from an operation whose If branch encloses the consumer, so that the
-// consumer can only run after its producer ran.
+// consumer can only run after its producer ran, and whose work the consumer can count on (Try blocks).
 func (p *Pipeline) bindRef(stmt, field string, r *argRef) any {
 	var problem string
 	switch {
@@ -64,6 +64,11 @@ func (p *Pipeline) bindRef(stmt, field string, r *argRef) any {
 		problem = "forwards the value of " + r.op.qualName() + " (operation " + strconv.Itoa(r.op.opIdx) +
 			") outside the If branch that operation was queued in; queue the consumer in the same branch as its producer or in one nested in it (operation " +
 			strconv.Itoa(len(p.opPtrs)) + ")"
+	case p.scope == p.cur:
+		if problem = p.checkBlockUse("forwards the value of", r.op); problem == "" {
+			return r
+		}
+		problem += " (operation " + strconv.Itoa(len(p.opPtrs)) + ")"
 	default:
 		return r
 	}

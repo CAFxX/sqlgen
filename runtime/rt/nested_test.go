@@ -104,7 +104,10 @@ func (c *logConn) BeginTx(context.Context, driver.TxOptions) (driver.Tx, error) 
 }
 
 func statementName(query string) string {
-	if strings.HasPrefix(query, "UPDATE") {
+	switch {
+	case query == elseDesc.StaticSQL:
+		return "stmt else"
+	case strings.HasPrefix(query, "UPDATE"):
 		return "stmt"
 	}
 	return query
@@ -206,10 +209,10 @@ type logEnv struct {
 	ctx context.Context // of the transactions, nested ones included, and their pipeline runs
 }
 
-func newLogEnv(t testing.TB, drv *logDriver) *logEnv {
+func newLogEnv(t testing.TB, drv *logDriver, opts ...CacheOption) *logEnv {
 	t.Helper()
 	sqlDB := sql.OpenDB(WrapConnector(drv))
-	e := &logEnv{t: t, drv: drv, db: OpenDB(sqlDB, []CacheOption{WithPrepared(false)}), ctx: context.Background()}
+	e := &logEnv{t: t, drv: drv, db: OpenDB(sqlDB, append(opts, WithPrepared(false))), ctx: context.Background()}
 	t.Cleanup(func() {
 		_ = DBClose(&e.db)
 		_ = sqlDB.Close()

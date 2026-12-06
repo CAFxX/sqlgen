@@ -42,6 +42,20 @@ func BenchmarkHandles(b *testing.B) {
 	run("PipelineTx/handle", func() error {
 		return db.PipelineTx(ctx, func(p *runtime.Pipeline) error { touch(p); return nil })
 	})
+	// the same statement in a Try block that is kept, and in one that is rolled back
+	for name, abort := range map[string]bool{"kept": false, "rolled back": true} {
+		run("PipelineTx try "+name+"/generated", func() error {
+			return q.PipelineTx(ctx, nil, func(p *a.Pipeline) error {
+				p.Try(func(p *a.Pipeline) {
+					touch(p.Runtime())
+					if abort {
+						p.Abort(nil)
+					}
+				})
+				return nil
+			})
+		})
+	}
 	run("InTx empty/generated", func() error { return q.InTx(ctx, nil, func(*a.Queries) error { return nil }) })
 	run("InTx empty/handle", func() error { return db.InTx(ctx, func(*runtime.Tx) error { return nil }) })
 	run("InTx one batch/generated", func() error {
