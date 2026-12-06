@@ -96,6 +96,21 @@ func ParseCouponCode(s string) (CouponCode, error) {
 	return CouponCode(code), nil
 }
 
+// CheckoutReference is the checkout's idempotency key for a redemption: 1 to
+// MaxReferenceLength characters, as the checkout made it.
+type CheckoutReference string
+
+// MaxReferenceLength bounds a CheckoutReference, in characters (the database refuses a longer one).
+const MaxReferenceLength = 100
+
+// ParseCheckoutReference checks a checkout's reference.
+func ParseCheckoutReference(s string) (CheckoutReference, error) {
+	if n := utf8.RuneCountInString(s); n < 1 || n > MaxReferenceLength {
+		return "", bad("a reference of %d characters (1 to %d)", n, MaxReferenceLength)
+	}
+	return CheckoutReference(s), nil
+}
+
 // MaxNameLength bounds the name of a promotion, in characters.
 const MaxNameLength = 100
 

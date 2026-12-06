@@ -38,7 +38,8 @@ func TestWritesTakeTurnsWithTheWriteInFlight(t *testing.T) {
 		return w.count(t, `SELECT redeemed_count FROM pricing.coupons WHERE tenant_id = $1
 			AND id = $2`, int64(w.tenant), c.id)
 	}
-	redeem := func(c shopCoupon, party int64, reference string) func(*runtime.Pipeline) {
+	redeem := func(c shopCoupon, party int64,
+		reference pricing.CheckoutReference) func(*runtime.Pipeline) {
 		return func(p *runtime.Pipeline) {
 			pricing.In(p, w.tenant).Redeem(c.code, runtime.Val(party), reference)
 		}

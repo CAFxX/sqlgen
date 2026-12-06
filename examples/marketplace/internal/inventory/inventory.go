@@ -214,7 +214,12 @@ func AsRefusal(err error) (Refusal, bool) {
 // MaxReferenceLength bounds the reference of a receipt or an adjustment, in characters.
 const MaxReferenceLength = 100
 
+// checkReference refuses a reference that is missing (a receipt or an adjustment without one could
+// be applied twice by a retry) or too long.
 func checkReference(reference string) error {
+	if reference == "" {
+		return bad("a receipt or an adjustment without a reference")
+	}
 	if n := utf8.RuneCountInString(reference); n > MaxReferenceLength {
 		return bad("a reference of %d characters (at most %d)", n, MaxReferenceLength)
 	}
@@ -222,8 +227,8 @@ func checkReference(reference string) error {
 }
 
 // Receive puts units on the shelf (creating the stock item the first time): one receipt movement
-// per line, with the reference (a delivery note, a purchase order), which the database accepts once
-// per item (DuplicateReference): a retried delivery is refused, not counted twice.
+// per line, with the reference (a delivery note, a purchase order: required), which the database
+// accepts once per item (DuplicateReference): a retried delivery is refused, not counted twice.
 func (o Ops) Receive(lines Lines, reference string) (*runtime.ExecFuture, error) {
 	if err := checkReference(reference); err != nil {
 		return nil, err
@@ -242,7 +247,8 @@ func (o Ops) Receive(lines Lines, reference string) (*runtime.ExecFuture, error)
 // Adjust corrects the shelf by delta (not zero, at most MaxQuantity either way: a count found more
 // or fewer): AdjustRefused if that would take it below zero or below what is promised (plus the
 // backorder limit), or there is no such stock item; DuplicateReference if the item had a receipt or
-// an adjustment with the same reference. It returns the id of the movement.
+// an adjustment with the same reference (required: a count is told once). It returns the id of
+// the movement.
 func (o Ops) Adjust(variant, seller, delta int64,
 	reference string) (*runtime.RowFuture[int64], error) {
 	if delta == 0 || delta < -MaxQuantity || delta > MaxQuantity {

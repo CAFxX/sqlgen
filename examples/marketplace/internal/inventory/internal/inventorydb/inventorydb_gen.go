@@ -699,7 +699,7 @@ var descReceive = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	StmtVerb:   rt.VerbUpdate,
 	DataModCTE: true,
 	HoistWith:  true, WithSeg: 4, WithEnd: 125, WithMain: 126,
-	Segments: []string{"WITH moved AS (\n  INSERT INTO inventory.stock_movements (tenant_id, stock_item_id, kind, on_hand_delta,\n    reserved_delta, reference)\n  SELECT ", ", s.id, 'receipt', l.quantity, 0, NULLIF(", ", '')\n  FROM (VALUES ", ")\n    AS l(variant_id, seller_id, quantity)\n  JOIN inventory.stock_items s ON s.tenant_id = ", " AND s.variant_id = l.variant_id\n    AND s.seller_id = l.seller_id\n  ORDER BY s.id\n  RETURNING stock_item_id, on_hand_delta\n)\nUPDATE inventory.stock_items s SET on_hand = s.on_hand + m.on_hand_delta, updated_at = now()\nFROM moved m\nWHERE ", "s.tenant_id = ", " AND s.id = m.stock_item_id", ""},
+	Segments: []string{"WITH moved AS (\n  INSERT INTO inventory.stock_movements (tenant_id, stock_item_id, kind, on_hand_delta,\n    reserved_delta, reference)\n  SELECT ", ", s.id, 'receipt', l.quantity, 0, ", "\n  FROM (VALUES ", ")\n    AS l(variant_id, seller_id, quantity)\n  JOIN inventory.stock_items s ON s.tenant_id = ", " AND s.variant_id = l.variant_id\n    AND s.seller_id = l.seller_id\n  ORDER BY s.id\n  RETURNING stock_item_id, on_hand_delta\n)\nUPDATE inventory.stock_items s SET on_hand = s.on_hand + m.on_hand_delta, updated_at = now()\nFROM moved m\nWHERE ", "s.tenant_id = ", " AND s.id = m.stock_item_id", ""},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotScalar},
@@ -880,9 +880,9 @@ var descAdjust = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	StmtVerb:     rt.VerbUpdate,
 	HasReturning: true,
 	DataModCTE:   true,
-	HoistWith:    true, WithSeg: 8, WithEnd: 23, WithMain: 24,
-	StaticSQL: "WITH target AS (\n  SELECT s.id FROM inventory.stock_items s\n  WHERE s.tenant_id = $1 AND s.variant_id = $2\n    AND s.seller_id = $3 AND s.on_hand + $4 >= 0\n    AND s.reserved <= s.on_hand + $5 + s.backorder_limit\n), moved AS (\n  INSERT INTO inventory.stock_movements (tenant_id, stock_item_id, kind, on_hand_delta,\n    reserved_delta, reference)\n  SELECT $6, t.id, 'adjustment', $7, 0, NULLIF($8, '')\n  FROM target t\n)\nUPDATE inventory.stock_items s SET on_hand = s.on_hand + $9, updated_at = now()\nFROM target t\nWHERE s.tenant_id = $10 AND s.id = t.id\nRETURNING s.id",
-	Segments:  []string{"WITH target AS (\n  SELECT s.id FROM inventory.stock_items s\n  WHERE s.tenant_id = ", " AND s.variant_id = ", "\n    AND s.seller_id = ", " AND s.on_hand + ", " >= 0\n    AND s.reserved <= s.on_hand + ", " + s.backorder_limit\n), moved AS (\n  INSERT INTO inventory.stock_movements (tenant_id, stock_item_id, kind, on_hand_delta,\n    reserved_delta, reference)\n  SELECT ", ", t.id, 'adjustment', ", ", 0, NULLIF(", ", '')\n  FROM target t\n)\nUPDATE inventory.stock_items s SET on_hand = s.on_hand + ", ", updated_at = now()\nFROM target t\nWHERE ", "s.tenant_id = ", " AND s.id = t.id\n", "RETURNING s.id", ""},
+	HoistWith:    true, WithSeg: 8, WithEnd: 18, WithMain: 19,
+	StaticSQL: "WITH target AS (\n  SELECT s.id FROM inventory.stock_items s\n  WHERE s.tenant_id = $1 AND s.variant_id = $2\n    AND s.seller_id = $3 AND s.on_hand + $4 >= 0\n    AND s.reserved <= s.on_hand + $5 + s.backorder_limit\n), moved AS (\n  INSERT INTO inventory.stock_movements (tenant_id, stock_item_id, kind, on_hand_delta,\n    reserved_delta, reference)\n  SELECT $6, t.id, 'adjustment', $7, 0, $8\n  FROM target t\n)\nUPDATE inventory.stock_items s SET on_hand = s.on_hand + $9, updated_at = now()\nFROM target t\nWHERE s.tenant_id = $10 AND s.id = t.id\nRETURNING s.id",
+	Segments:  []string{"WITH target AS (\n  SELECT s.id FROM inventory.stock_items s\n  WHERE s.tenant_id = ", " AND s.variant_id = ", "\n    AND s.seller_id = ", " AND s.on_hand + ", " >= 0\n    AND s.reserved <= s.on_hand + ", " + s.backorder_limit\n), moved AS (\n  INSERT INTO inventory.stock_movements (tenant_id, stock_item_id, kind, on_hand_delta,\n    reserved_delta, reference)\n  SELECT ", ", t.id, 'adjustment', ", ", 0, ", "\n  FROM target t\n)\nUPDATE inventory.stock_items s SET on_hand = s.on_hand + ", ", updated_at = now()\nFROM target t\nWHERE ", "s.tenant_id = ", " AND s.id = t.id\n", "RETURNING s.id", ""},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotScalar},

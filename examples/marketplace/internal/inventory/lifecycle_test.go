@@ -248,19 +248,15 @@ func TestAReferenceIsUsedOncePerItem(t *testing.T) {
 		t.Fatalf("a retried delivery was counted: %+v", st)
 	}
 	for name, err := range map[string]error{
-		"the delivery of another item":      receive("PO-4711", w.line(1, 0, 2)),
-		"another delivery":                  receive("PO-4712", w.line(0, 0, 1)),
-		"a count":                           adjust(0, "count-1", -1),
-		"deliveries without a reference":    receive("", w.line(0, 0, 1)),
-		"another one without a reference":   receive("", w.line(0, 0, 1)),
-		"counts without a reference":        adjust(0, "", 1),
-		"another count without a reference": adjust(0, "", 1),
+		"the delivery of another item": receive("PO-4711", w.line(1, 0, 2)),
+		"another delivery":             receive("PO-4712", w.line(0, 0, 1)),
+		"a count":                      adjust(0, "count-1", -1),
 	} {
 		if err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	if st := w.stock(t, w.variants[0], w.variants[1]); st[0].OnHand != 10+1-1+1+1+1+1 ||
+	if st := w.stock(t, w.variants[0], w.variants[1]); st[0].OnHand != 10+1-1 ||
 		st[1].OnHand != 2 {
 		t.Fatalf("%+v", st)
 	}

@@ -203,11 +203,13 @@ func (r Redemption) Get() (id int64, terms Terms, err error) {
 // nothing is counted, and of any number of concurrent redemptions exactly as many succeed as the
 // limits allow: the statement counts the redemption against both limits, and the constraints of
 // the counters refuse it past either.
-func (o Ops) Redeem(code CouponCode, party runtime.Arg[int64], reference string) Redemption {
+func (o Ops) Redeem(code CouponCode, party runtime.Arg[int64],
+	reference CheckoutReference) Redemption {
 	platform.RequireReadCommitted(o.pl.Runtime(), RuleReadCommitted)
-	o.pl.LockRedemption(string(code), reference, o.tenant)
-	o.pl.RecordRedemption(o.tenant, string(code), reference, party)
-	found := o.pl.RedemptionOf(o.tenant, string(code), reference, party).AssertFound().Label(
+	ref := string(reference)
+	o.pl.LockRedemption(string(code), ref, o.tenant)
+	o.pl.RecordRedemption(o.tenant, string(code), ref, party)
+	found := o.pl.RedemptionOf(o.tenant, string(code), ref, party).AssertFound().Label(
 		labelRedeem)
 	return Redemption{found, o.pl.CouponTerms(o.tenant, string(code))}
 }

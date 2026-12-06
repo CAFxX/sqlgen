@@ -175,10 +175,6 @@ func TestTheTablesRefuseWhatNoStatementWouldWrite(t *testing.T) {
 			SELECT tenant_id, id, k, 1, 0, 'dup' FROM inventory.stock_items
 			CROSS JOIN (VALUES ('receipt'), ('adjustment')) AS v(k) WHERE tenant_id = $1`,
 			constraint: "stock_movements_reference_once"},
-		"movements without a reference, twice": {sql: `INSERT INTO inventory.stock_movements
-			(tenant_id, stock_item_id, kind, on_hand_delta, reserved_delta)
-			SELECT tenant_id, id, 'receipt', 1, 0 FROM inventory.stock_items
-			CROSS JOIN generate_series(1, 2) WHERE tenant_id = $1`},
 		// the shapes of the kinds of movement
 		"a receipt of nothing":                            movement("receipt", 0, 0, false),
 		"a receipt that takes":                            movement("receipt", -1, 0, false),
@@ -210,11 +206,24 @@ func TestTheTablesRefuseWhatNoStatementWouldWrite(t *testing.T) {
 			'steal', 1, 0 FROM inventory.stock_items WHERE tenant_id = $1`,
 			constraint: "stock_movements_kind_check"},
 		"a delta of a billion": {sql: `INSERT INTO inventory.stock_movements (tenant_id,
-			stock_item_id, kind, on_hand_delta, reserved_delta) SELECT tenant_id, id, 'receipt',
-			1000000000, 0 FROM inventory.stock_items WHERE tenant_id = $1`},
+			stock_item_id, kind, on_hand_delta, reserved_delta, reference) SELECT tenant_id, id,
+			'receipt', 1000000000, 0, 'PO' FROM inventory.stock_items WHERE tenant_id = $1`},
+		"a receipt without a reference": {sql: `INSERT INTO inventory.stock_movements (tenant_id,
+			stock_item_id, kind, on_hand_delta, reserved_delta, reference) SELECT tenant_id, id,
+			'receipt', 1, 0, '' FROM inventory.stock_items WHERE tenant_id = $1`,
+			constraint: "movements_referenced"},
+		"a count without a reference": {sql: `INSERT INTO inventory.stock_movements (tenant_id,
+			stock_item_id, kind, on_hand_delta, reserved_delta) SELECT tenant_id, id,
+			'adjustment', 1, 0 FROM inventory.stock_items WHERE tenant_id = $1`,
+			constraint: "movements_referenced"},
+		"a reserve with a reference": {sql: `INSERT INTO inventory.stock_movements (tenant_id,
+			stock_item_id, kind, on_hand_delta, reserved_delta, reservation_id, reference)
+			SELECT tenant_id, id, 'reserve', 0, 1, (SELECT min(id) FROM inventory.reservations),
+			'PO' FROM inventory.stock_items WHERE tenant_id = $1`,
+			constraint: "movements_referenced"},
 		"a delta of a billion and one": {sql: `INSERT INTO inventory.stock_movements (tenant_id,
-			stock_item_id, kind, on_hand_delta, reserved_delta) SELECT tenant_id, id, 'receipt',
-			1000000001, 0 FROM inventory.stock_items WHERE tenant_id = $1`,
+			stock_item_id, kind, on_hand_delta, reserved_delta, reference) SELECT tenant_id, id,
+			'receipt', 1000000001, 0, 'PO' FROM inventory.stock_items WHERE tenant_id = $1`,
 			constraint: "stock_movements_on_hand_delta_check"},
 		"a promise delta of a billion and one": {sql: `INSERT INTO inventory.stock_movements
 			(tenant_id, stock_item_id, kind, on_hand_delta, reserved_delta, reservation_id)

@@ -229,13 +229,20 @@ func TestConstructorsRefuseWhatCannotBeStored(t *testing.T) {
 		"coupon 0 per":      second(pricing.NewCoupon(code, nil, 0)),
 		"code with a space": second(pricing.ParseCouponCode("SAVE 10")),
 		"code too long":     second(pricing.ParseCouponCode("A23456789012345678901234567890123")),
-		"discount kind":     second(pricing.DiscountFrom("percent", nil, &one)),
-		"discount both":     second(pricing.DiscountFrom("fixed", ptr1(int32(5)), &one)),
-		"discount unknown":  second(pricing.DiscountFrom("free", nil, nil)),
+		"no reference":      second(pricing.ParseCheckoutReference("")),
+		"reference too long": second(pricing.ParseCheckoutReference(
+			strings.Repeat("é", pricing.MaxReferenceLength+1))),
+		"discount kind":    second(pricing.DiscountFrom("percent", nil, &one)),
+		"discount both":    second(pricing.DiscountFrom("fixed", ptr1(int32(5)), &one)),
+		"discount unknown": second(pricing.DiscountFrom("free", nil, nil)),
 	} {
 		if !errors.Is(err, pricing.ErrBad) {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+	if ref := strings.Repeat("é", pricing.MaxReferenceLength); get(
+		pricing.ParseCheckoutReference(ref))(t) != pricing.CheckoutReference(ref) {
+		t.Error("the longest reference")
 	}
 	if code != "SAVE10" {
 		t.Errorf("a typed code is %q", code)
@@ -563,7 +570,7 @@ func (w *world) redeem(code pricing.CouponCode, party int64,
 	reference string) (pricing.Terms, error) {
 	var r pricing.Redemption
 	if err := w.write(func(o pricing.Ops, _ *runtime.Pipeline) {
-		r = o.Redeem(code, runtime.Val(party), reference)
+		r = o.Redeem(code, runtime.Val(party), pricing.CheckoutReference(reference))
 	}); err != nil {
 		return pricing.Terms{}, err
 	}

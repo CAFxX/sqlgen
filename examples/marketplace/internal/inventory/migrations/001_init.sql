@@ -105,13 +105,16 @@ CREATE TABLE inventory.stock_movements (
         WHEN 'ship'       THEN on_hand_delta < 0 AND reserved_delta = on_hand_delta
     END),
     CONSTRAINT movements_of_reservations CHECK (
-        (kind IN ('reserve', 'release', 'expire', 'ship')) = (reservation_id IS NOT NULL))
+        (kind IN ('reserve', 'release', 'expire', 'ship')) = (reservation_id IS NOT NULL)),
+    -- a delivery or a count has the reference it is told by, once (below); nothing else has one
+    CONSTRAINT movements_referenced CHECK (
+        (kind IN ('receipt', 'adjustment')) = (reference IS NOT NULL AND reference <> ''))
 );
 CREATE INDEX stock_movements_by_item ON inventory.stock_movements (tenant_id, stock_item_id, id);
 -- A delivery or a count is told once per item: a retry of it is refused, not applied twice.
 CREATE UNIQUE INDEX stock_movements_reference_once
     ON inventory.stock_movements (tenant_id, stock_item_id, reference)
-    WHERE kind IN ('receipt', 'adjustment') AND reference IS NOT NULL;
+    WHERE kind IN ('receipt', 'adjustment');
 
 -- The ledger is a record: the roles of the application add to it, and never change or remove a
 -- row. A reservation changes only its status and when it ended: what it holds, for whom and until

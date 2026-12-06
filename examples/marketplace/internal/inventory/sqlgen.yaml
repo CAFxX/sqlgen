@@ -53,7 +53,7 @@ statements:
       WITH moved AS (
         INSERT INTO inventory.stock_movements (tenant_id, stock_item_id, kind, on_hand_delta,
           reserved_delta, reference)
-        SELECT :tenant_id:int64, s.id, 'receipt', l.quantity, 0, NULLIF(:reference:string, '')
+        SELECT :tenant_id:int64, s.id, 'receipt', l.quantity, 0, :reference:string
         FROM (VALUES :lines:[]ReceiptLine(VariantID:int64::bigint ASC, SellerID:int64::bigint,
             Quantity:int64::bigint))
           AS l(variant_id, seller_id, quantity)
@@ -79,7 +79,7 @@ statements:
       ), moved AS (
         INSERT INTO inventory.stock_movements (tenant_id, stock_item_id, kind, on_hand_delta,
           reserved_delta, reference)
-        SELECT :tenant_id, t.id, 'adjustment', :delta, 0, NULLIF(:reference:string, '')
+        SELECT :tenant_id, t.id, 'adjustment', :delta, 0, :reference:string
         FROM target t
       )
       UPDATE inventory.stock_items s SET on_hand = s.on_hand + :delta, updated_at = now()
