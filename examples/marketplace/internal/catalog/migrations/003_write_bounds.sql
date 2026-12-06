@@ -8,6 +8,8 @@
 --
 -- What the database guarantees is that a counter is within its limit; that a counter is the number
 -- of rows it counts holds as long as the module's statements are the only writers of those rows.
+-- Nothing removes a product's counters (a product is retired, never deleted): the roles of the
+-- application may not either, so that a removed row cannot restart a count from zero.
 
 CREATE TABLE catalog.product_sizes (
     tenant_id        bigint NOT NULL,
@@ -29,6 +31,7 @@ ALTER TABLE catalog.product_sizes ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SEC
     ALTER COLUMN tenant_id SET STATISTICS 0;
 CREATE POLICY tenant_isolation ON catalog.product_sizes
     USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::bigint);
+REVOKE DELETE ON catalog.product_sizes FROM marketplace_app, marketplace_operator;
 
 -- What is stored already.
 INSERT INTO catalog.product_sizes (tenant_id, product_id, variants, images, attribute_values,

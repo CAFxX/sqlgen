@@ -128,6 +128,59 @@ func TestEveryTenantTableFollowsTheTenancyRules(t *testing.T) {
 		  ELSE has_column_privilege(r, 'catalog.attribute_definitions', 'category_id', 'UPDATE')
 		END`)
 
+	// Every privilege of the roles of the application on every module table, pinned: a table's
+	// write privileges are part of what it guarantees (a record that is never rewritten, a counter
+	// that is never removed), and a migration that changes them changes this list. UPDATE(…) is an
+	// UPDATE of some columns only.
+	restricted := map[string]string{
+		"audit.entries":                 "SELECT,INSERT",
+		"catalog.attribute_definitions": "SELECT,INSERT,UPDATE(…),DELETE",
+		"catalog.product_sizes":         "SELECT,INSERT,UPDATE",
+		"inventory.stock_items":         "SELECT,INSERT,UPDATE",
+		"inventory.stock_movements":     "SELECT,INSERT",
+		"inventory.reservations":        "SELECT,INSERT,UPDATE(…)",
+		"pricing.listing_prices":        "SELECT,INSERT,UPDATE(…)",
+		"pricing.coupon_parties":        "SELECT,INSERT,UPDATE",
+		"pricing.coupons":               "SELECT,INSERT,UPDATE",
+		"pricing.promotion_counts":      "SELECT,INSERT,UPDATE",
+		"pricing.promotions":            "SELECT,INSERT,UPDATE",
+		"pricing.redemptions":           "SELECT,INSERT",
+	}
+	rows, err := op.Query(`SELECT c.oid::regclass::text, r, concat_ws(',',
+		  CASE WHEN has_table_privilege(r, c.oid, 'SELECT') THEN 'SELECT' END,
+		  CASE WHEN has_table_privilege(r, c.oid, 'INSERT') THEN 'INSERT' END,
+		  CASE WHEN has_table_privilege(r, c.oid, 'UPDATE') THEN 'UPDATE'
+		       WHEN has_any_column_privilege(r, c.oid, 'UPDATE') THEN 'UPDATE(…)' END,
+		  CASE WHEN has_table_privilege(r, c.oid, 'DELETE') THEN 'DELETE' END,
+		  CASE WHEN has_table_privilege(r, c.oid, 'TRUNCATE') THEN 'TRUNCATE' END,
+		  CASE WHEN has_any_column_privilege(r, c.oid, 'REFERENCES') THEN 'REFERENCES' END,
+		  CASE WHEN has_table_privilege(r, c.oid, 'TRIGGER') THEN 'TRIGGER' END,
+		  CASE WHEN has_table_privilege(r, c.oid, 'MAINTAIN') THEN 'MAINTAIN' END)
+		FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace,
+		unnest(ARRAY['` + platform.RoleApp + `', '` + platform.RoleOperator + `']) AS r
+		WHERE c.relkind = 'r' AND n.nspname = ANY(` + moduleSchemas + `)
+		  AND c.oid <> 'tenants.tenants'::regclass`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var table, role, privileges string
+		if err := rows.Scan(&table, &role, &privileges); err != nil {
+			t.Fatal(err)
+		}
+		want, ok := restricted[table]
+		if !ok {
+			want = "SELECT,INSERT,UPDATE,DELETE"
+		}
+		if privileges != want {
+			t.Errorf("%s on %s: %s, want %s", role, table, privileges, want)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+
 	// The same privilege is a list of columns, so the other way round it is a trap: a column added
 	// to the table later is updatable by nobody until its migration grants it.
 	query("a column of the attribute definitions that an application role cannot update", `
