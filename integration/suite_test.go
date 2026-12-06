@@ -619,7 +619,7 @@ func awaitEndedSessions(t *testing.T, e engine, db *sql.DB) {
 	pattern := fmt.Sprintf(`sgt\_%d\_%%`, os.Getpid()) // the databases of this run (internal/testdb)
 	var n int
 	for deadline := time.Now().Add(time.Minute); ; time.Sleep(10 * time.Millisecond) {
-		if err := db.QueryRow("SELECT COUNT(*) FROM information_schema.processlist WHERE db LIKE ? AND db <> DATABASE()", pattern).Scan(&n); err != nil {
+		if err := db.QueryRow("SELECT COUNT(*) FROM "+e.processlist()+" WHERE db LIKE ? AND db <> DATABASE()", pattern).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		if n == 0 {

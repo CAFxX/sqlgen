@@ -272,11 +272,11 @@ func myTiDBUnsupportedTxOptions(t *testing.T, db *sql.DB, dsn string) {
 // behind). Nothing here depends on timing: the pipeline stays parked until the test releases the lock, and a
 // writer is "blocked" when a NOWAIT locking read of its row fails (an UPDATE needs the same exclusive record
 // lock), so no lock wait is ever waited out.
-func myObserveIsolation(t *testing.T, admin *sql.DB, q *myq.Queries, opts *sql.TxOptions) string {
+func myObserveIsolation(t *testing.T, e engine, admin *sql.DB, q *myq.Queries, opts *sql.TxOptions) string {
 	t.Helper()
 	ctx := ctxT(t)
 	myReseed(t, admin)
-	lockName, parked, release := myPark(t, admin)
+	lockName, parked, release := myPark(t, e, admin)
 	var first, second *runtime.SliceFuture[myq.Item]
 	done := make(chan error, 1)
 	go func() {
@@ -374,7 +374,7 @@ func TestRealEngineMySQLWireTxOptions(t *testing.T) {
 			cases = cases[2:]
 		}
 		for _, c := range cases {
-			got := myObserveIsolation(t, db, q, c.opts)
+			got := myObserveIsolation(t, e, db, q, c.opts)
 			t.Logf("%s: %-42s -> %s", e.name, c.name, got)
 			if got != c.want {
 				t.Errorf("%s: observed %q, want %q", c.name, got, c.want)
@@ -524,7 +524,7 @@ func TestRealEngineMySQLWirePacketLimitFallsBackToSequential(t *testing.T) {
 		alive := func(what string) {
 			t.Helper()
 			var n int
-			if err := db.QueryRow("SELECT COUNT(*) FROM information_schema.processlist WHERE id = ?", id).Scan(&n); err != nil || n != 1 {
+			if err := db.QueryRow("SELECT COUNT(*) FROM "+e.processlist()+" WHERE id = ?", id).Scan(&n); err != nil || n != 1 {
 				t.Fatalf("%s: the connection %d did not survive (%d, %v)", what, id, n, err)
 			}
 		}

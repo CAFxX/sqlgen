@@ -82,6 +82,18 @@ func (e engine) isMySQL() bool {
 	return e.family == famMySQL || e.family == famMariaDB || e.family == famTiDB
 }
 
+// processlist is the table listing the sessions of a MySQL-protocol server and the statement each is running
+// (columns id, db, command, info, ...). MySQL's information_schema.processlist converts the text of every
+// session's statement to utf8mb3, so as long as any session on the server runs text that is not valid UTF-8 (the
+// escaping tests send such text on purpose) every query of it fails with error 3854, whatever its filter;
+// performance_schema.processlist has the same columns and no such conversion.
+func (e engine) processlist() string {
+	if e.family == famMySQL {
+		return "performance_schema.processlist"
+	}
+	return "information_schema.processlist"
+}
+
 // Every top-level test works in a database of its own on each engine, as does each parallel part of the long
 // tests (internal/testdb): they all create the same tables (sg_items, fz_rows) and run side by side.
 func TestMain(m *testing.M) { testdb.Main(m) }
