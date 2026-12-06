@@ -315,7 +315,7 @@ func (f nestedFixture) retried(ctx context.Context, t *testing.T, admin *sql.DB,
 				myKill(t, admin, session, false)
 				eventually(t, "the killed session is gone", func() bool {
 					var n int
-					err := admin.QueryRow("SELECT COUNT(*) FROM information_schema.processlist WHERE id = ?", session).Scan(&n)
+					err := admin.QueryRow("SELECT COUNT(*) FROM "+f.e.processlist()+" WHERE id = ?", session).Scan(&n)
 					return err == nil && n == 0
 				})
 			}
@@ -506,7 +506,7 @@ func (f nestedFixture) canceled(t *testing.T, admin *sql.DB, d *runtime.DB, row,
 				// a statement with arguments shows as an execution, not as a query
 				eventually(t, "the blocked update runs", func() bool {
 					var n int
-					err := admin.QueryRow("SELECT COUNT(*) FROM information_schema.processlist WHERE id = ? AND command <> 'Sleep' AND info LIKE ?", id, "%"+f.table+"%").Scan(&n)
+					err := admin.QueryRow("SELECT COUNT(*) FROM "+f.e.processlist()+" WHERE id = ? AND command <> 'Sleep' AND info LIKE ?", id, "%"+f.table+"%").Scan(&n)
 					return err != nil || n > 0
 				})
 			}
@@ -788,7 +788,7 @@ func TestRealEngineNestedDeadlock(t *testing.T) {
 							return err != nil || n > 0
 						})
 					} else {
-						myWaitRunning(t, admin, otherID, "WHERE id = 1")
+						myWaitRunning(t, e, admin, otherID, "WHERE id = 1")
 					}
 				}
 				return f.direct(ctx, in, f.touch, 2)
