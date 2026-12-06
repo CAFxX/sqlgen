@@ -123,6 +123,11 @@ func TestEveryEngineRunsEveryShard(t *testing.T) {
 			if s.If != "" || !strings.Contains(s.Run, "SHARD=${{ matrix.shard }}") {
 				t.Errorf("step %q: every shard must run the integration suite, its own part: if %q, run %q", s.Name, s.If, s.Run)
 			}
+		case strings.Contains(s.Run, "make test-marketplace"):
+			// not an engine suite of its own: it runs on the one PostgreSQL 18 server that is up anyway
+			if s.If != "matrix.engine == 'postgres18'" || !slices.Contains(job.Strategy.Matrix.Engine, "postgres18") {
+				t.Errorf("step %q: the marketplace tests run in the postgres18 leg only: if %q", s.Name, s.If)
+			}
 		case strings.Contains(s.Run, "make test-"):
 			if !strings.HasPrefix(s.If, "matrix.integration_only != true") || strings.Contains(s.If, "matrix.shard") {
 				t.Errorf("step %q: if %q", s.Name, s.If)
@@ -209,5 +214,58 @@ func TestCIBudgetScript(t *testing.T) {
 				t.Errorf("%v: err = %v, output %q, want success %v and %q", c.args, err, out, c.ok, c.says)
 			}
 		})
+	}
+}
+
+// scripts/ci-engines.sh starts `make engines-up` detached and `wait` replays its output with its exit status.
+func TestCIEnginesScript(t *testing.T) {
+	t.Parallel()
+	if info, err := os.Stat("scripts/ci-engines.sh"); err != nil || info.Mode()&0o100 == 0 {
+		t.Fatalf("ci.yml runs scripts/ci-engines.sh directly, so it must be an executable file: %v", err)
+	}
+	if _, err := exec.LookPath("setsid"); err != nil {
+		t.Skip("the script is for the Linux runners: ", err)
+	}
+	root, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name   string
+		status int
+	}{{"up", 0}, {"failed", 3}} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			bin := t.TempDir()
+			fake := fmt.Sprintf("#!/bin/sh\necho \"make $*\"\nexit %d\n", c.status)
+			if err := os.WriteFile(filepath.Join(bin, "make"), []byte(fake), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			run := func(args ...string) (string, int) {
+				cmd := exec.Command(filepath.Join(root, "scripts/ci-engines.sh"), args...)
+				cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+bin)
+				out, err := cmd.CombinedOutput()
+				if exitErr, ok := err.(*exec.ExitError); ok {
+					return string(out), exitErr.ExitCode()
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				return string(out), 0
+			}
+			if out, code := run("start", "cockroach"); out != "" || code != 0 {
+				t.Fatalf("start: exit %d, output %q: it must return at once and silently", code, out)
+			}
+			out, code := run("wait")
+			if code != c.status || !strings.Contains(out, "make engines-up ENGINES=cockroach") {
+				t.Errorf("wait: exit %d (want %d), output %q", code, c.status, out)
+			}
+		})
+	}
+	if _, code := func() (string, int) {
+		out, err := exec.Command(filepath.Join(root, "scripts/ci-engines.sh"), "bogus").CombinedOutput()
+		return string(out), err.(*exec.ExitError).ExitCode()
+	}(); code != 2 {
+		t.Errorf("unknown command: exit %d, want 2", code)
 	}
 }

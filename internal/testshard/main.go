@@ -189,40 +189,30 @@ func readDurations(r io.Reader) (map[string]float64, error) {
 
 var resultLine = regexp.MustCompile(`--- (?:PASS|FAIL|SKIP): (\S+) \(([0-9.]+)s\)`)
 
-// record turns the output of go test -v (a CI log will do) into durations. A top-level test weighs what its
-// innermost subtests took: go test does not count the time a parallel subtest waits for its turn, while the
-// time of a parent includes its children's waits.
+// record turns the output of go test -v (a CI log will do) into durations: what each top-level test reported
+// (go test restarts the clock of a parallel test when it is released, so the time spent waiting for a turn is not
+// in it). Summing the subtests instead would count parallel subtests, which overlap, several times over and
+// misjudge a test that fans out (measured on CockroachDB: by up to 10x).
 func record(in io.Reader, out io.Writer) error {
-	took := map[string]float64{}
+	total := map[string]float64{}
 	lines := bufio.NewScanner(in)
 	lines.Buffer(nil, 1<<24)
 	for lines.Scan() {
-		if m := resultLine.FindStringSubmatch(lines.Text()); m != nil {
-			s, err := strconv.ParseFloat(m[2], 64)
-			if err != nil {
-				return fmt.Errorf("bad duration in %q", lines.Text())
-			}
-			took[m[1]] += s
+		m := resultLine.FindStringSubmatch(lines.Text())
+		if m == nil || strings.Contains(m[1], "/") {
+			continue
 		}
+		s, err := strconv.ParseFloat(m[2], 64)
+		if err != nil {
+			return fmt.Errorf("bad duration in %q", lines.Text())
+		}
+		total[m[1]] += s
 	}
 	if err := lines.Err(); err != nil {
 		return err
 	}
-	if len(took) == 0 {
+	if len(total) == 0 {
 		return errors.New("no test results in the input (go test -v prints them)")
-	}
-	parents := map[string]bool{}
-	for name := range took {
-		for i := strings.LastIndexByte(name, '/'); i >= 0; i = strings.LastIndexByte(name[:i], '/') {
-			parents[name[:i]] = true
-		}
-	}
-	total := map[string]float64{}
-	for name, s := range took {
-		if !parents[name] {
-			top, _, _ := strings.Cut(name, "/")
-			total[top] += s
-		}
 	}
 	names := slices.SortedFunc(maps.Keys(total), func(a, b string) int {
 		return cmp.Or(cmp.Compare(total[b], total[a]), cmp.Compare(a, b))

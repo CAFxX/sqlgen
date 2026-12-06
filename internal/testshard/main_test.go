@@ -122,7 +122,7 @@ func (s suite) TestMethod() {}
     --- SKIP: TestA/sqlite (0.00s)
 === RUN TestB
 --- PASS: TestB (7.25s)
-`, out: "TestB 7.25\nTestA 5.50\n"},
+`, out: "TestA 9.00\nTestB 7.25\n"},
 		{name: "record nothing", args: []string{"record"}, in: "ok\n", errs: "no test results"},
 		{name: "record a bad number", args: []string{"record"}, in: "--- PASS: TestA (1.2.3s)\n", errs: "bad duration"},
 		{name: "no command", errs: "usage"},

@@ -7,13 +7,12 @@
 # job                 budget
 test                  120  # recorded 30
 race                  180  # recorded 66
-marketplace           120  # recorded 32
 engines-postgres15    150  # recorded 58
-engines-postgres18    150  # recorded 62
-engines-cockroach     240  # recorded 119 (84 in the other run)
+engines-postgres18    180  # recorded 84 (the marketplace tests included)
+engines-cockroach     240  # recorded 111 (the longer of its two shards)
 engines-mysql84       150  # recorded 61
 engines-mysql97       150  # recorded 59
 engines-mariadb1011   150  # recorded 60
 engines-mariadb123    150  # recorded 41
 engines-tidb          180  # recorded 73
-engines-yugabyte      300  # recorded 150 (the longer of its two shards)
+engines-yugabyte    300  # recorded 151 (the longest of its three shards)

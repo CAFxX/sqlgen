@@ -23,7 +23,7 @@ run_regex = $(if $(SMOKE),$(SMOKE_RUN),$(RUN))
 # SHARD=k/n runs (instead of RUN / SMOKE) the k-th of n shards of the integration suite, split by recorded duration:
 # every test falls into exactly one (internal/testshard, whose `record` command writes DURATIONS from a -v log).
 SHARD ?=
-DURATIONS ?= scripts/test-durations.txt
+DURATIONS ?= scripts/test-durations-$(ENGINES).txt
 shard_regex = go run ./internal/testshard plan -dir integration -durations $(DURATIONS) -shard $(SHARD)
 
 # t.Parallel width of the engine suites. YugabyteDB gets fewer: every backend costs memory of its own, and the
@@ -37,7 +37,7 @@ ENV := . scripts/engines-env.sh &&
 FUZZTIME ?= 3m
 BENCHTIME ?= 100ms
 
-.PHONY: all test test-cover test-race check gen fuzz bench-smoke test-fuzz-sqlite-full test-fuzz-sqlite-race test-fuzz-sqlite-random test-integration-random test-marketplace marketplace-build engines-up engines-build engines-up-build engines-down test-engines test-integration test-pgxwire test-mysqlwire test-wire-hermetic test-fuzz-sqlite bench-engines test-verify verify
+.PHONY: all test test-cover test-race check gen fuzz bench-smoke test-fuzz-sqlite-full test-fuzz-sqlite-race test-fuzz-sqlite-random test-integration-random test-marketplace marketplace-build engines-up engines-build engines-down test-engines test-integration test-pgxwire test-mysqlwire test-wire-hermetic test-fuzz-sqlite bench-engines test-verify verify
 
 all: check test
 
@@ -100,11 +100,6 @@ engines-build:
 
 marketplace-build:
 	cd examples/marketplace && go test -race -exec true ./...
-
-# engines-up and BUILD side by side, so that in CI neither the engine nor the compiler waits for the other.
-BUILD ?= engines-build
-engines-up-build:
-	@$(MAKE) --no-print-directory -j2 --output-sync=target engines-up $(BUILD)
 
 # make test-engines                      -> every engine
 # make test-engines ENGINES=postgres18   -> only the named engines
