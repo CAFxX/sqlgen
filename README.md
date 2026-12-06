@@ -116,12 +116,12 @@ make test-engines     # integration suite + both wire drivers against all of the
 make test-integration ENGINES=postgres18
 # a quick smoke subset (SMOKE_RUN in the Makefile; RUN=<regex> for any other)
 make test-integration ENGINES=yugabyte SMOKE=1
-# one of two shards by recorded duration, as CI runs it (internal/testshard)
-make test-integration ENGINES=yugabyte SHARD=1/2
+# one of three shards by recorded duration, as CI runs it (internal/testshard)
+make test-integration ENGINES=yugabyte SHARD=1/3
 # the pgxwire driver's own tests (PostgreSQL / CockroachDB / YugabyteDB)
 make test-pgxwire ENGINES=postgres18
-# the mysqlwire driver's own tests (MySQL / MariaDB / TiDB)
-make test-mysqlwire ENGINES=mysql84
+# the mysqlwire driver's own tests (MySQL / MariaDB / TiDB); a list is gated engine by engine
+make test-mysqlwire ENGINES=mysql84,mysql97
 # sqlgen-verify's tests, and every configuration of the repo verified clean (+ SQLite)
 make verify ENGINES=postgres18,mysql84
 # generated call vs hand-written database/sql, PipelineTx wire vs sequential
