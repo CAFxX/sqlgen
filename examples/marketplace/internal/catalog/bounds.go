@@ -25,9 +25,11 @@ const (
 	TooManyContainers
 	// BundleOverBounds: a bundle that the write changes (the written one or one that contains it)
 	// would pass a bound of its expansion (depth, links, or the quantity of a component) that its
-	// read applies, or the expansions of all of them together read more than MaxBundleWalkLinks
-	// links.
+	// read applies.
 	BundleOverBounds
+	// TooManyLinksToCheck: the checks of the write would read more than MaxBundleWalkLinks
+	// component links of the bundles it changes.
+	TooManyLinksToCheck
 	// VariantOptionsTaken: another variant of the product has the same colour and size.
 	VariantOptionsTaken
 	// SecondPrimaryImage: another image of the product is its primary one.
@@ -43,6 +45,8 @@ var guards = map[Rule]struct {
 	RuleBundleContainers:    {TooManyContainers, MaxBundleContainers, "containing bundles"},
 	RuleBundlesAcyclic:      {BundleCycle, 0, "a bundle would be part of itself"},
 	RuleBundlesWithinBounds: {BundleOverBounds, 0, "a bundle would pass a bound of its expansion"},
+	RuleBundleWalkBudget: {TooManyLinksToCheck, MaxBundleWalkLinks,
+		"component links to check under the bundles the write changes"},
 }
 
 // bounds says, for every constraint that enforces a Bound, which one it is and its limit.

@@ -516,9 +516,8 @@ func TestBundleGuardsCostTheSameWhateverTheContainers(t *testing.T) {
 			tenant := int64(g.s.Tenant)
 			pl.BundleContainers(tenant, slugs, catalog.MaxBundleContainers)
 			pl.BundleCycle(tenant, slugs, catalog.MaxBundleContainers+1)
-			pl.BundleOverBounds(tenant, slugs, catalog.MaxBundleContainers+1,
-				catalog.MaxBundleLinks, catalog.MaxBundleDepth, catalog.MaxBundleWalkLinks,
-				catalog.MaxBundleQuantity)
+			pl.BundleChecks(tenant, slugs, catalog.MaxBundleContainers+1, catalog.MaxBundleDepth,
+				catalog.MaxBundleLinks, catalog.MaxBundleWalkLinks, catalog.MaxBundleQuantity)
 			return nil
 		}); err != nil {
 			t.Fatal(err)
@@ -527,7 +526,7 @@ func TestBundleGuardsCostTheSameWhateverTheContainers(t *testing.T) {
 		work[containers] = map[string]float64{}
 		for _, q := range recorded.Take() {
 			for name, text := range map[string]string{"containers": "AS too_many",
-				"cycle": "up(start_id, id)", "bounds": "level(top"} {
+				"cycle": "up(start_id, id)", "checks": "AS verdict"} {
 				if strings.Contains(q.SQL, text) {
 					work[containers][name] = explain(q).Work
 				}
@@ -550,44 +549,118 @@ func TestBundleGuardsCostTheSameWhateverTheContainers(t *testing.T) {
 	}
 }
 
-// The checks of a write walk the expansion of every bundle it changes, each within its bounds but
-// up to MaxBundleContainers of them: x has nearly MaxBundleLinks components and is part of 49
-// bundles, each part of 3 more, so a component more for x is 197 walks of x's expansion. The
-// budget of the walk refuses it, and stops the walk where it passes.
-func TestTheChecksOfABundleWriteWalkWithinABudget(t *testing.T) {
+// rawEdges stores the edges as the owner would (no counters, no guards): the shapes that legal
+// writes reach, built in one statement.
+func (g *graph) rawEdges(t *testing.T, es []edge) {
+	t.Helper()
+	var parts, wholes, qtys []int64
+	for _, e := range es {
+		parts, wholes = append(parts, g.ids[e.part]), append(wholes, g.ids[e.whole])
+		qtys = append(qtys, int64(e.qty))
+	}
+	g.s.Exec(t, `INSERT INTO catalog.product_relations (tenant_id, from_product_id,
+			to_product_id, relation, quantity)
+		SELECT $1, f, w, 'part_of_bundle', q
+		FROM unnest($2::bigint[], $3::bigint[], $4::bigint[]) AS u(f, w, q)`,
+		g.s.Tenant, parts, wholes, qtys)
+}
+
+// Legal writes, each within every bound, make x (990 components) part of 20 bundles; then a
+// component more for x, or for a component of x, is within every bound too, and accepted: the
+// checks read x's components once, not once for each bundle that contains x (21 times 991 links
+// would pass MaxBundleWalkLinks, and x could never be added to again: edges are not deleted).
+func TestBundlesInManyBundlesCanStillBeAddedTo(t *testing.T) {
+	t.Parallel()
+	const components, containers = catalog.MaxBundleLinks - 10, 20
+	g := newGraph(t, 1+components+containers+2)
+	const x = 0
+	if err := g.putAll(wide(components)); err != nil {
+		t.Fatalf("x's components: %v", err)
+	}
+	for b := components + 1; b <= components+containers; b++ {
+		if err := g.put(edge{whole: b, part: x, qty: 1}); err != nil {
+			t.Fatalf("x into bundle %d: %v", b, err)
+		}
+	}
+	fresh := components + containers + 1
+	if err := g.put(edge{whole: x, part: fresh, qty: 1}); err != nil {
+		t.Errorf("a component more for x (991 links, each container 992 <= %d): %v",
+			catalog.MaxBundleLinks, err)
+	}
+	if err := g.put(edge{whole: 1, part: fresh + 1, qty: 1}); err != nil {
+		t.Errorf("a component of x's component g1: %v", err)
+	}
+}
+
+// The checks of a write walk the bundles it changes level by level, a level that several reach at
+// the same depth once: b is part of 21 bundles, each with 951 components of its own (the same 951
+// products, through links of each bundle's own, so that their second levels are one: b and the
+// 951), so b with 4 components makes 21 * 952 links at the first level of the 21, 4 at b's and 4
+// at the level they share: MaxBundleWalkLinks, accepted. A fifth component makes two more, and
+// is refused as TooManyLinksToCheck, with the budget as its limit, storing nothing.
+func TestTheChecksOfABundleWriteHaveABudget(t *testing.T) {
+	t.Parallel()
+	const containers, own, before = 21, 951, 3 // 21 * 952 + 2 * 4 = 20,000
+	// g0 is b, g1..g21 the containers, then their components, b's, and two to add
+	const b, firstOwn = 0, containers + 1
+	const firstB = firstOwn + own
+	const add = firstB + before
+	g := newGraph(t, add+2)
+	var es []edge
+	for c := 1; c <= containers; c++ {
+		es = append(es, edge{whole: c, part: b, qty: 1})
+		for i := range own {
+			es = append(es, edge{whole: c, part: firstOwn + i, qty: 1})
+		}
+	}
+	for i := range before {
+		es = append(es, edge{whole: b, part: firstB + i, qty: 1})
+	}
+	g.rawEdges(t, es)
+	if err := g.put(edge{whole: b, part: add, qty: 1}); err != nil {
+		t.Fatalf("at the budget: %v", err)
+	}
+	err := g.put(edge{whole: b, part: add + 1, qty: 1})
+	if got, ok := catalog.AsBoundError(err); !ok || got.Bound != catalog.TooManyLinksToCheck ||
+		got.Limit != catalog.MaxBundleWalkLinks || !strings.Contains(got.Error(), "20000") {
+		t.Fatalf("two links past the budget: %v", err)
+	}
+	if _, stored := g.stored(t)[[2]int{b, add + 1}]; stored {
+		t.Errorf("the refused edge was stored")
+	}
+}
+
+// What the checks of a write cost grows with the levels they read, not with the bundles that share
+// them: x has nearly MaxBundleLinks components and is part of 49 bundles, each part of 3 more, so
+// a component more for x changes 197 bundles that all contain x's expansion. Read one bundle at a
+// time, that was 197 walks of it (3.5M units of work, 0.8 s); x's components are read once for
+// each depth they are at, three times (79K units, 0.1 s). The write is accepted.
+func TestTheChecksOfABundleWriteReadSharedComponentsOnce(t *testing.T) {
 	t.Parallel()
 	const components, bundles, outer = catalog.MaxBundleLinks - 10, 49, 3
 	g := newGraph(t, 1+components+bundles*(1+outer)+1)
 	const x = 0
-	var parts, wholes []int64
-	add := func(part, whole int) {
-		parts, wholes = append(parts, g.ids[part]), append(wholes, g.ids[whole])
-	}
-	for i := 1; i <= components; i++ {
-		add(i, x)
-	}
+	es := wide(components)
 	next := components + 1
 	for range bundles {
 		b := next
-		add(x, b)
+		es = append(es, edge{whole: b, part: x, qty: 1})
 		for i := range outer {
-			add(b, b+1+i)
+			es = append(es, edge{whole: b + 1 + i, part: b, qty: 1})
 		}
 		next = b + 1 + outer
 	}
-	g.s.Exec(t, `INSERT INTO catalog.product_relations (tenant_id, from_product_id,
-			to_product_id, relation, quantity)
-		SELECT $1, f, t, 'part_of_bundle', 1 FROM unnest($2::bigint[], $3::bigint[]) AS u(f, t)`,
-		g.s.Tenant, parts, wholes)
+	g.rawEdges(t, es)
 	g.s.Exec(t, `ANALYZE catalog.products`)
 	g.s.Exec(t, `ANALYZE catalog.product_relations`)
-	refusedAs(t, "a component more", g.put(edge{whole: x, part: next, qty: 1}),
-		catalog.BundleOverBounds)
+	if err := g.put(edge{whole: x, part: next, qty: 1}); err != nil {
+		t.Fatalf("a component more: %v", err)
+	}
 
 	db, recorded := g.d.PlatformRecording(t, platform.RoleApp)
 	if err := db.Read(context.Background(), g.s.Tenant, func(p *runtime.Pipeline) error {
-		catalogdb.WrapPipeline(p).BundleOverBounds(int64(g.s.Tenant), []string{g.slugs[x]},
-			catalog.MaxBundleContainers+1, catalog.MaxBundleLinks, catalog.MaxBundleDepth,
+		catalogdb.WrapPipeline(p).BundleChecks(int64(g.s.Tenant), []string{g.slugs[x]},
+			catalog.MaxBundleContainers+1, catalog.MaxBundleDepth, catalog.MaxBundleLinks,
 			catalog.MaxBundleWalkLinks, catalog.MaxBundleQuantity)
 		return nil
 	}); err != nil {
@@ -595,11 +668,29 @@ func TestTheChecksOfABundleWriteWalkWithinABudget(t *testing.T) {
 	}
 	explain := g.d.Explainer(t, g.s.Tenant, testpg.PlanLimit)
 	for _, q := range recorded.Take() {
-		// without the budget, 197 walks of x's expansion: 3.5M units; with it, 0.14M
-		w := explain(q).Work
-		t.Logf("%.0f units of work", w)
-		if w > 300_000 {
+		if !strings.Contains(q.SQL, "AS verdict") {
+			continue
+		}
+		if w := explain(q).Work; w > 300_000 {
 			t.Errorf("%.0f units of work for the checks of the write", w)
 		}
 	}
+}
+
+// The bound of a component's quantity is on each component: g0 has 999,999,999,000 of g2 (through
+// a thousand g1) and 2000 of g3, the largest of its two levels, which together pass
+// MaxBundleQuantity although neither component does; and one more g2 passes it.
+func TestTheQuantityBoundIsOnEachComponent(t *testing.T) {
+	t.Parallel()
+	const k = (catalog.MaxBundleQuantity - 1) / 1000
+	g := newGraph(t, 5)
+	if err := g.put(edge{whole: 0, part: 1, qty: 1000}, edge{whole: 1, part: 2, qty: k},
+		edge{whole: 0, part: 3, qty: 2000}); err != nil {
+		t.Fatalf("each component within the bound: %v", err)
+	}
+	if c := contents(t, g.app, g.s.Tenant, g.ids[0])[0]; c.OverBounds {
+		t.Errorf("the bundle reads as over the bounds")
+	}
+	refusedAs(t, "g2 past the bound", g.put(edge{whole: 0, part: 2,
+		qty: int32(catalog.MaxBundleQuantity - 1000*k + 1)}), catalog.BundleOverBounds)
 }

@@ -219,17 +219,27 @@ it (an order line cannot point at a listing of another marketplace).
   other isolation level: the guards see what the writer they waited for committed only under READ COMMITTED), the
   tenant's bundle-graph advisory lock (`LockBundleGraph`, exclusive, until the transaction ends; written as a bare
   `SELECT pg_advisory_xact_lock(...)` because `SELECT 1 FROM pg_advisory_xact_lock(k) WHERE <check>` never takes the
-  lock when the check is false), the write with its counter, then three guard statements that must return no row:
+  lock when the check is false), the write with its counter, then the guards (each a statement that must return no row):
   `BundleContainers` (the bundles written to and every bundle that contains them, however deep, are at most
   `MaxBundleContainers` = 200: it is what the other two walk, so what they cost), `BundleCycle` (a written bundle is its
   own container after a step or more, found with a recursive CTE under `UNION`, so an existing cycle cannot loop it) and
-  `BundleOverBounds` (the expansion of each of those bundles, level by level as the read does, passes the depth 32, the
-  1000 links or 10^12 of a component, or the expansions of all of them together read more than `MaxBundleWalkLinks` =
-  20,000 links: a running total, checked first, so the walk stops where it passes; without it 197 walks of a full
-  expansion took 0.8 s under the lock, `TestTheChecksOfABundleWriteWalkWithinABudget`). A refusal fails the pipeline,
-  so the whole write rolls back;
-  `catalog.AsBoundError` gives `BundleCycle`, `TooManyContainers`, `BundleOverBounds` (a product that is part of itself
-  is the CHECK `product_relations_no_self_loop`, mapped to `BundleCycle` too). Every statement of a pipeline runs even
+  `BundleChecks` (the expansion of each of those bundles, level by level as the read does, passes the depth 32, the
+  1000 links or 10^12 of a component: `BundleOverBounds`; or finding that would read more than `MaxBundleWalkLinks` =
+  20,000 links: `TooManyLinksToCheck`, its own refusal with the budget as its limit). It returns a verdict, and two
+  statements that take it as a forwarded value (`RefusedBundleWrite`) are the two refusals. The walk of a bundle is a
+  chain of levels, and a level at a depth decides the rest, so the checks walk each level once for each depth it is
+  reached at and every bundle follows its chain through them: a product in many bundles is read once a depth, not once
+  a bundle. Read one bundle at a time, a component more for a product in 197 bundles was 197 walks of its expansion
+  (0.8 s under the lock), and legal writes elsewhere could bring a bundle past the budget for good, edges never being
+  deleted (`TestBundlesInManyBundlesCanStillBeAddedTo`); now it is three (0.1 s,
+  `TestTheChecksOfABundleWriteReadSharedComponentsOnce`). The budget is a running total, decided first, so the walk
+  stops where it passes (`TestTheChecksOfABundleWriteHaveABudget`: at it, and two links past it). Like
+  `MaxBundleContainers` it is a bound of the write, not of a bundle: legal writes elsewhere in the graph (more
+  containers, or more components of theirs) can still bring a bundle past it, and then nothing can be added to it or
+  below it. A component's quantity is bounded on each component (`TestTheQuantityBoundIsOnEachComponent`). A refusal
+  fails the pipeline, so the whole write rolls back; `catalog.AsBoundError` gives `BundleCycle`, `TooManyContainers`,
+  `BundleOverBounds`, `TooManyLinksToCheck` (a product that is part of itself is the CHECK
+  `product_relations_no_self_loop`, mapped to `BundleCycle` too). Every statement of a pipeline runs even
   after an earlier guard failed, so each walk is capped (`LIMIT` on what it reaches) and probes by key through `LATERAL
   (...) OFFSET 0`, because the planner, told nothing, joins a recursive step by scanning
   (`TestBundleGuardsCostTheSameWhateverTheContainers`: the work of a guard is the same for 300 and 1500 containers).

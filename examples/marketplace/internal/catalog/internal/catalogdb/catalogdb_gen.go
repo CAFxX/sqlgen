@@ -27,7 +27,7 @@ type Queries struct {
 	cache       *rt.StmtCache
 	txCache     *rt.TxStmtCache
 	usePrepared bool
-	fastSlots   *[21]atomic.Pointer[rt.ManagedStmt]
+	fastSlots   *[22]atomic.Pointer[rt.ManagedStmt]
 }
 
 // New creates a new Queries instance with a dedicated StmtCache configured by opts. The views made by
@@ -37,7 +37,7 @@ func New(db *sql.DB, opts ...runtime.CacheOption) *Queries {
 		db:          db,
 		cache:       rt.NewStmtCache(opts...),
 		usePrepared: true,
-		fastSlots:   new([21]atomic.Pointer[rt.ManagedStmt]),
+		fastSlots:   new([22]atomic.Pointer[rt.ManagedStmt]),
 	}
 }
 
@@ -6616,21 +6616,21 @@ func (pl *Pipeline) BundleCycle(tenantID int64, slugs []string, maxPairs int64) 
 	return (*runtime.SliceFuture[int32])(fut)
 }
 
-type paramsBundleOverBounds struct {
+type paramsBundleChecks struct {
 	TenantID    int64
 	Slugs       []string
 	MaxTops     int64
-	MaxLinks    int64
 	MaxDepth    int32
+	MaxLinks    int64
 	MaxWalk     int64
 	MaxQuantity int64
 }
 
-var descBundleOverBounds = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
-	Name:     "BundleOverBounds",
+var descBundleChecks = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:     "BundleChecks",
 	Package:  "catalogdb",
 	StmtVerb: rt.VerbSelect,
-	Segments: []string{"WITH RECURSIVE up(id) AS (\n  SELECT p.id FROM catalog.products p\n  WHERE p.tenant_id = ", " AND p.slug IN (", ")\n  UNION\n  SELECT r.to_product_id FROM up\n  CROSS JOIN LATERAL (SELECT x.to_product_id FROM catalog.product_relations x\n    WHERE x.tenant_id = ", " AND x.relation = 'part_of_bundle'\n      AND x.from_product_id = up.id OFFSET 0) r\n), tops AS (\n  SELECT id FROM up LIMIT ", "\n), level(top, depth, ids, quantities, links, step) AS (\n  SELECT t.id, 0, ARRAY[t.id], ARRAY[1::numeric], 0::bigint, 0::bigint FROM tops t\n  UNION ALL\n  SELECT l.top, l.depth + 1, n.ids, n.quantities, l.links + n.links, n.links\n  FROM level l\n  CROSS JOIN LATERAL (\n    SELECT array_agg(g.id) AS ids, array_agg(g.quantity) AS quantities,\n           SUM(g.links)::bigint AS links\n    FROM (\n      SELECT e.id, SUM(e.quantity) AS quantity, count(*) AS links\n      FROM (\n        SELECT r.from_product_id AS id, f.quantity * r.quantity AS quantity\n        FROM unnest(l.ids, l.quantities) AS f(id, quantity)\n        CROSS JOIN LATERAL (SELECT x.from_product_id, x.quantity\n          FROM catalog.product_relations x\n          WHERE x.tenant_id = ", " AND x.relation = 'part_of_bundle'\n            AND x.to_product_id = f.id OFFSET 0) r\n        LIMIT ", " + 1\n      ) AS e\n      GROUP BY e.id\n    ) AS g\n  ) AS n\n  WHERE n.ids IS NOT NULL AND l.depth <= ", " AND l.links <= ", "\n), leaf AS (\n  SELECT l.top, u.id, SUM(u.quantity) AS quantity\n  FROM level l\n  CROSS JOIN LATERAL unnest(l.ids, l.quantities) AS u(id, quantity)\n  WHERE l.depth > 0 AND 0 = (SELECT count(*) FROM (SELECT 1\n    FROM catalog.product_relations x WHERE x.tenant_id = ", "\n      AND x.relation = 'part_of_bundle' AND x.to_product_id = u.id LIMIT 1) z)\n  GROUP BY l.top, u.id\n)\nSELECT 1 AS over_bounds\n", "WHERE EXISTS (SELECT 1 FROM (SELECT sum(l.step) OVER (ROWS UNBOUNDED PRECEDING) AS walked\n    FROM level l) w WHERE w.walked > ", ")\n   OR EXISTS (SELECT 1 FROM level l WHERE l.depth > ", " OR l.links > ", ")\n   OR EXISTS (SELECT 1 FROM leaf c WHERE c.quantity > ", ")", ""},
+	Segments: []string{"WITH RECURSIVE up(id) AS (\n  SELECT p.id FROM catalog.products p\n  WHERE p.tenant_id = ", " AND p.slug IN (", ")\n  UNION\n  SELECT r.to_product_id FROM up\n  CROSS JOIN LATERAL (SELECT x.to_product_id FROM catalog.product_relations x\n    WHERE x.tenant_id = ", " AND x.relation = 'part_of_bundle'\n      AND x.from_product_id = up.id OFFSET 0) r\n), tops AS (\n  SELECT id FROM up LIMIT ", "\n), state(depth, ids, quantities, links, next_ids, next_quantities, leaf_ids,\n    leaf_quantities, leaf_max) AS (\n  -- what leads to the first level of each bundle: the bundle alone\n  SELECT -1, NULL::bigint[], NULL::numeric[], 0::bigint, ARRAY[t.id], ARRAY[1::numeric],\n         NULL::bigint[], NULL::numeric[], NULL::numeric\n  FROM tops t\n  UNION ALL\n  SELECT k.depth + 1, k.ids, k.quantities, coalesce(n.links, 0), n.next_ids,\n         n.next_quantities, n.leaf_ids, n.leaf_quantities, n.leaf_max\n  FROM (SELECT DISTINCT p.depth, p.next_ids AS ids, p.next_quantities AS quantities\n    FROM state p WHERE p.next_ids IS NOT NULL AND p.depth <= ", ") k\n  CROSS JOIN LATERAL (\n    SELECT SUM(g.links) FILTER (WHERE NOT g.leaf)::bigint AS links,\n           array_agg(g.id ORDER BY g.id) FILTER (WHERE NOT g.leaf) AS next_ids,\n           array_agg(g.quantity ORDER BY g.id) FILTER (WHERE NOT g.leaf)\n             AS next_quantities,\n           array_agg(g.id ORDER BY g.id) FILTER (WHERE g.leaf) AS leaf_ids,\n           array_agg(g.quantity ORDER BY g.id) FILTER (WHERE g.leaf) AS leaf_quantities,\n           max(g.quantity) FILTER (WHERE g.leaf) AS leaf_max\n    FROM (\n      SELECT e.part IS NULL AS leaf, coalesce(e.part, e.whole) AS id,\n             SUM(e.quantity * coalesce(e.per, 1)) AS quantity, count(e.part) AS links\n      FROM (\n        SELECT f.id AS whole, f.quantity, r.from_product_id AS part, r.quantity AS per\n        FROM unnest(k.ids, k.quantities) AS f(id, quantity)\n        LEFT JOIN LATERAL (SELECT x.from_product_id, x.quantity\n          FROM catalog.product_relations x\n          WHERE x.tenant_id = ", " AND x.relation = 'part_of_bundle'\n            AND x.to_product_id = f.id OFFSET 0) r ON true\n        LIMIT ", " + 1\n      ) AS e\n      GROUP BY 1, 2\n    ) AS g\n  ) AS n\n), numbered AS (\n  SELECT row_number() OVER () AS n, s.* FROM state s\n), pointer AS (\n  SELECT a.n, b.n AS next\n  FROM numbered a\n  JOIN numbered b ON b.depth = a.depth + 1 AND b.ids = a.next_ids\n    AND b.quantities = a.next_quantities\n), chain(top, n) AS (\n  SELECT t.id, s.n\n  FROM tops t\n  JOIN numbered s ON s.depth = 0 AND s.ids = ARRAY[t.id]\n    AND s.quantities = ARRAY[1::numeric]\n  UNION ALL\n  SELECT c.top, p.next FROM chain c JOIN pointer p ON p.n = c.n\n), bundle AS (\n  SELECT c.top, max(s.depth) AS depth, SUM(s.links) AS links,\n         coalesce(SUM(s.leaf_max), 0) AS quantity_bound\n  FROM chain c\n  JOIN numbered s ON s.n = c.n\n  GROUP BY c.top\n)\nSELECT CASE\n  WHEN EXISTS (SELECT 1 FROM (SELECT sum(s.links) OVER (ROWS UNBOUNDED PRECEDING) AS walked\n      FROM state s) w WHERE w.walked > ", ") THEN 1\n  WHEN EXISTS (SELECT 1 FROM bundle b WHERE b.depth > ", " OR b.links > ", "\n      OR (b.quantity_bound > ", " AND EXISTS (\n        SELECT 1 FROM chain c\n        JOIN numbered s ON s.n = c.n\n        CROSS JOIN LATERAL unnest(s.leaf_ids, s.leaf_quantities) AS u(id, quantity)\n        WHERE c.top = b.top AND s.depth > 0\n        GROUP BY u.id HAVING SUM(u.quantity) > ", "))) THEN 2\n  ELSE 0 END AS verdict", "", ""},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotSlice},
@@ -6641,45 +6641,45 @@ var descBundleOverBounds = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotSelectGuardHaving},
 	},
-	NumSlices: 1,
+	ResultCols: []string{"verdict"},
+	ResultExpr: "CASE\n  WHEN EXISTS (SELECT 1 FROM (SELECT sum(s.links) OVER (ROWS UNBOUNDED PRECEDING) AS walked\n      FROM state s) w WHERE w.walked > ) THEN 1\n  WHEN EXISTS (SELECT 1 FROM bundle b WHERE b.depth >  OR b.links > \n      OR (b.quantity_bound >  AND EXISTS (\n        SELECT 1 FROM chain c\n        JOIN numbered s ON s.n = c.n\n        CROSS JOIN LATERAL unnest(s.leaf_ids, s.leaf_quantities) AS u(id, quantity)\n        WHERE c.top = b.top AND s.depth > 0\n        GROUP BY u.id HAVING SUM(u.quantity) > ))) THEN 2\n  ELSE 0 END",
+	NumSlices:  1,
 })
 
-func expandBundleOverBoundsParams(dst *[]any, dialect rt.Dialect, p paramsBundleOverBounds) error {
+func expandBundleChecksParams(dst *[]any, dialect rt.Dialect, p paramsBundleChecks) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.TenantID)
 	if len(p.Slugs) == 0 {
-		return rt.EmptySliceError("catalogdb.BundleOverBounds", "Slugs")
+		return rt.EmptySliceError("catalogdb.BundleChecks", "Slugs")
 	}
 	for _, v := range p.Slugs {
 		*dst = append(*dst, v)
 	}
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.MaxTops)
-	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, p.MaxLinks)
 	*dst = append(*dst, p.MaxDepth)
-	*dst = append(*dst, p.MaxLinks)
 	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.MaxLinks)
 	*dst = append(*dst, p.MaxWalk)
 	*dst = append(*dst, p.MaxDepth)
 	*dst = append(*dst, p.MaxLinks)
 	*dst = append(*dst, p.MaxQuantity)
+	*dst = append(*dst, p.MaxQuantity)
 	return nil
 }
 
-func expandBundleOverBoundsArgs(dst *[]any, dialect rt.Dialect, params any) error {
-	return expandBundleOverBoundsParams(dst, dialect, params.(paramsBundleOverBounds))
+func expandBundleChecksArgs(dst *[]any, dialect rt.Dialect, params any) error {
+	return expandBundleChecksParams(dst, dialect, params.(paramsBundleChecks))
 }
 
-func computeBundleOverBoundsKey(p paramsBundleOverBounds) (rt.VariantKey, uint64, uint64, int) {
+func computeBundleChecksKey(p paramsBundleChecks) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
@@ -6690,22 +6690,22 @@ func computeBundleOverBoundsKey(p paramsBundleOverBounds) (rt.VariantKey, uint64
 	var d0 uint64
 	d0 = uint64(len(p.Slugs))
 	approxArgs += len(p.Slugs)
-	vk := rt.MakeVariantKey(descBundleOverBounds.StmtID, colMask, flagMask, orderKey, d0)
+	vk := rt.MakeVariantKey(descBundleChecks.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
-// BundleOverBoundsQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func BundleOverBoundsQuery(tenantID int64, slugs []string, maxTops int64, maxLinks int64, maxDepth int32, maxWalk int64, maxQuantity int64) runtime.Query {
-	p := paramsBundleOverBounds{
+// BundleChecksQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
+func BundleChecksQuery(tenantID int64, slugs []string, maxTops int64, maxDepth int32, maxLinks int64, maxWalk int64, maxQuantity int64) runtime.Query {
+	p := paramsBundleChecks{
 		TenantID:    tenantID,
 		Slugs:       slugs,
 		MaxTops:     maxTops,
-		MaxLinks:    maxLinks,
 		MaxDepth:    maxDepth,
+		MaxLinks:    maxLinks,
 		MaxWalk:     maxWalk,
 		MaxQuantity: maxQuantity,
 	}
-	_, colMask, flagMask, _ := computeBundleOverBoundsKey(p)
+	_, colMask, flagMask, _ := computeBundleChecksKey(p)
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = len(p.Slugs)
 	in := rt.RenderInput{
@@ -6713,10 +6713,10 @@ func BundleOverBoundsQuery(tenantID int64, slugs []string, maxTops int64, maxLin
 		FlagMask:  flagMask,
 		SliceLens: sliceLensBuf[:],
 	}
-	return rt.NewQuery(descBundleOverBounds, in, p, expandBundleOverBoundsArgs)
+	return rt.NewQuery(descBundleChecks, in, p, expandBundleChecksArgs)
 }
 
-func scanBundleOverBoundsRow(scanner interface{ Scan(...any) error }, dst *int32, colMask uint64) error {
+func scanBundleChecksRow(scanner interface{ Scan(...any) error }, dst *int32, colMask uint64) error {
 	_ = colMask
 	var item int32
 	scanDest := [1]any{&item}
@@ -6728,138 +6728,23 @@ func scanBundleOverBoundsRow(scanner interface{ Scan(...any) error }, dst *int32
 	return nil
 }
 
-func (q *Queries) BundleOverBounds(ctx context.Context, tenantID int64, slugs []string, maxTops int64, maxLinks int64, maxDepth int32, maxWalk int64, maxQuantity int64) ([]int32, error) {
-	totalRows := len(slugs)
-	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 12, 1) {
-		return nil, &runtime.CollectionTooLargeError{Statement: "BundleOverBounds", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 12, 1)}
-	}
-	p := paramsBundleOverBounds{
+func (q *Queries) BundleChecks(ctx context.Context, tenantID int64, slugs []string, maxTops int64, maxDepth int32, maxLinks int64, maxWalk int64, maxQuantity int64) (int32, error) {
+	var zero int32
+	p := paramsBundleChecks{
 		TenantID:    tenantID,
 		Slugs:       slugs,
 		MaxTops:     maxTops,
-		MaxLinks:    maxLinks,
 		MaxDepth:    maxDepth,
+		MaxLinks:    maxLinks,
 		MaxWalk:     maxWalk,
 		MaxQuantity: maxQuantity,
 	}
-	_, colMask, flagMask, _ := computeBundleOverBoundsKey(p)
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 12, 1)
-	firstChunk := q.cache.PlanBatchChunk(descBundleOverBounds.StmtID, colMask, flagMask, totalRows, maxRows, false)
-	targetQ := q
-	var autoTx *sql.Tx
-	if q.txCache == nil && firstChunk < totalRows {
-		var err error
-		autoTx, err = q.db.BeginTx(ctx, nil)
-		if err != nil {
-			return nil, err
-		}
-		targetQ = q.WithTx(autoTx)
-		defer func() { _ = targetQ.Close() }()
-	}
-	out, err := runtime.AppendTo(nil, targetQ.BundleOverBoundsSeq(ctx, tenantID, slugs, maxTops, maxLinks, maxDepth, maxWalk, maxQuantity))
-	if autoTx != nil {
-		if err != nil {
-			_ = autoTx.Rollback()
-			return nil, err
-		}
-		if err := rt.CommitTx(ctx, autoTx); err != nil {
-			return nil, err
-		}
-	}
-	return out, err
-}
-
-func (q *Queries) BundleOverBoundsSeq(ctx context.Context, tenantID int64, slugs []string, maxTops int64, maxLinks int64, maxDepth int32, maxWalk int64, maxQuantity int64) iter.Seq2[int32, error] {
-	return func(yield func(int32, error) bool) {
-		var zero int32
-		totalRows := len(slugs)
-		if totalRows == 0 {
-			yield(zero, rt.EmptySliceError("catalogdb.BundleOverBounds", "Slugs"))
-			return
-		}
-		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 12, 1) {
-			yield(zero, &runtime.CollectionTooLargeError{Statement: "BundleOverBounds", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 12, 1)})
-			return
-		}
-		p := paramsBundleOverBounds{
-			TenantID:    tenantID,
-			Slugs:       slugs,
-			MaxTops:     maxTops,
-			MaxLinks:    maxLinks,
-			MaxDepth:    maxDepth,
-			MaxWalk:     maxWalk,
-			MaxQuantity: maxQuantity,
-		}
-		_, colMask, flagMask, _ := computeBundleOverBoundsKey(p)
-		shapeTag := rt.ComputeBatchShapeTag(colMask, flagMask)
-		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 12, 1)
-		firstChunk := q.cache.PlanBatchChunk(descBundleOverBounds.StmtID, colMask, flagMask, totalRows, maxRows, true)
-		var sqlRows *sql.Rows
-		var ms *rt.ManagedStmt
-		defer rt.BeginParts(q.txCache, true).End()
-		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
-		for offset := 0; offset < totalRows; {
-			chunkSize := firstChunk
-			if offset > 0 {
-				chunkSize = q.cache.PlanBatchChunk(descBundleOverBounds.StmtID, colMask, flagMask, totalRows-offset, maxRows, false)
-			}
-			chunkRows := slugs[offset : offset+chunkSize]
-			chunkP := p
-			chunkP.Slugs = chunkRows
-			vk, _, _, approxArgs := computeBundleOverBoundsKey(chunkP)
-			argBuf := rt.AcquireArgsCap(approxArgs)
-			_ = expandBundleOverBoundsParams(argBuf, sqlDialect, chunkP)
-			var sliceLensBuf [1]int
-			sliceLensBuf[0] = len(chunkP.Slugs)
-			in := rt.RenderInput{
-				ColMask:   colMask,
-				FlagMask:  flagMask,
-				SliceLens: sliceLensBuf[:],
-			}
-			var err error
-			sqlRows, ms, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descBundleOverBounds.StmtID, shapeTag, chunkSize, nil, sqlDialect, descBundleOverBounds, &in, (*argBuf)...)
-			rt.ReleaseArgs(argBuf)
-			if err != nil {
-				yield(zero, err)
-				return
-			}
-			var item int32
-			for sqlRows.Next() {
-				if err := scanBundleOverBoundsRow(sqlRows, &item, colMask); err != nil {
-					rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
-					yield(zero, err)
-					return
-				}
-				if !yield(item, nil) {
-					return
-				}
-			}
-			err = sqlRows.Err()
-			rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
-			if err != nil {
-				yield(zero, err)
-				return
-			}
-			offset += chunkSize
-		}
-	}
-}
-
-func (pl *Pipeline) BundleOverBounds(tenantID int64, slugs []string, maxTops int64, maxLinks int64, maxDepth int32, maxWalk int64, maxQuantity int64) *runtime.SliceFuture[int32] {
-	p := paramsBundleOverBounds{
-		TenantID:    tenantID,
-		Slugs:       slugs,
-		MaxTops:     maxTops,
-		MaxLinks:    maxLinks,
-		MaxDepth:    maxDepth,
-		MaxWalk:     maxWalk,
-		MaxQuantity: maxQuantity,
-	}
-	vk, colMask, flagMask, approxArgs := computeBundleOverBoundsKey(p)
+	vk, colMask, flagMask, approxArgs := computeBundleChecksKey(p)
+	_ = colMask
 	argBuf := rt.AcquireArgsCap(approxArgs)
-	expandErr := expandBundleOverBoundsParams(argBuf, sqlDialect, p)
-	if len(p.Slugs) > rt.MaxRowsPerStatement(sqlDialect, 12, 1) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "BundleOverBounds", Package: "catalogdb", Items: len(p.Slugs), Limit: rt.MaxRowsPerStatement(sqlDialect, 12, 1), Pipeline: true}
+	defer rt.ReleaseArgs(argBuf)
+	if err := expandBundleChecksParams(argBuf, sqlDialect, p); err != nil {
+		return zero, err
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = len(p.Slugs)
@@ -6868,9 +6753,188 @@ func (pl *Pipeline) BundleOverBounds(tenantID int64, slugs []string, maxTops int
 		FlagMask:  flagMask,
 		SliceLens: sliceLensBuf[:],
 	}
-	fut := rt.QueueSlice(pl.p, descBundleOverBounds.StmtID, descBundleOverBounds, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *int32) error { return scanBundleOverBoundsRow(rs, dst, colMask) },
+	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descBundleChecks.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descBundleChecks, &in, (*argBuf)...)
+	if err != nil {
+		return zero, err
+	}
+	var item int32
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanBundleChecksRow(sqlRow, &item, colMask))
+	_ = ms.Release()
+	if err != nil {
+		return zero, err
+	}
+	return item, nil
+}
+
+func (pl *Pipeline) BundleChecks(tenantID int64, slugs []string, maxTops int64, maxDepth int32, maxLinks int64, maxWalk int64, maxQuantity int64) *runtime.RowFuture[int32] {
+	p := paramsBundleChecks{
+		TenantID:    tenantID,
+		Slugs:       slugs,
+		MaxTops:     maxTops,
+		MaxDepth:    maxDepth,
+		MaxLinks:    maxLinks,
+		MaxWalk:     maxWalk,
+		MaxQuantity: maxQuantity,
+	}
+	vk, colMask, flagMask, approxArgs := computeBundleChecksKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	expandErr := expandBundleChecksParams(argBuf, sqlDialect, p)
+	var sliceLensBuf [1]int
+	sliceLensBuf[0] = len(p.Slugs)
+	in := rt.RenderInput{
+		ColMask:   colMask,
+		FlagMask:  flagMask,
+		SliceLens: sliceLensBuf[:],
+	}
+	fut := rt.QueueRow(pl.p, descBundleChecks.StmtID, descBundleChecks, in, vk, nil, argBuf, expandErr,
+		func(rs rt.RowScanner, dst *int32) error { return scanBundleChecksRow(rs, dst, colMask) },
 	)
+	return (*runtime.RowFuture[int32])(fut)
+}
+
+type paramsRefusedBundleWrite struct {
+	Verdict int32
+	Refused int32
+}
+
+var descRefusedBundleWrite = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:      "RefusedBundleWrite",
+	Package:   "catalogdb",
+	StmtVerb:  rt.VerbSelect,
+	StaticSQL: "SELECT 1 AS refused\nWHERE CAST($1 AS integer) = CAST($2 AS integer)",
+	Segments:  []string{"SELECT 1 AS refused\n", "WHERE CAST(", " AS integer) = CAST(", " AS integer)", ""},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotSelectGuardHaving},
+	},
+})
+
+func expandRefusedBundleWriteParams(dst *[]any, dialect rt.Dialect, p paramsRefusedBundleWrite) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.Verdict)
+	*dst = append(*dst, p.Refused)
+	return nil
+}
+
+func expandRefusedBundleWritePipelineParams(dst *[]any, dialect rt.Dialect, p paramsRefusedBundleWrite, h *rt.Pipeline, fwd0 runtime.Arg[int32]) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, rt.BindArg(h, "catalogdb.RefusedBundleWrite", "Verdict", fwd0))
+	*dst = append(*dst, p.Refused)
+	return nil
+}
+
+func expandRefusedBundleWriteArgs(dst *[]any, dialect rt.Dialect, params any) error {
+	return expandRefusedBundleWriteParams(dst, dialect, params.(paramsRefusedBundleWrite))
+}
+
+func computeRefusedBundleWriteKey(p paramsRefusedBundleWrite) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 6
+	vk := rt.MakeVariantKey(descRefusedBundleWrite.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// RefusedBundleWriteQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
+func RefusedBundleWriteQuery(verdict int32, refused int32) runtime.Query {
+	p := paramsRefusedBundleWrite{
+		Verdict: verdict,
+		Refused: refused,
+	}
+	_, colMask, flagMask, _ := computeRefusedBundleWriteKey(p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return rt.NewQuery(descRefusedBundleWrite, in, p, expandRefusedBundleWriteArgs)
+}
+
+func scanRefusedBundleWriteRow(scanner interface{ Scan(...any) error }, dst *int32, colMask uint64) error {
+	_ = colMask
+	var item int32
+	scanDest := [1]any{&item}
+	scanSlice := scanDest[:1]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) RefusedBundleWrite(ctx context.Context, verdict int32, refused int32) ([]int32, error) {
+	return runtime.AppendTo(nil, q.RefusedBundleWriteSeq(ctx, verdict, refused))
+}
+
+func (q *Queries) RefusedBundleWriteSeq(ctx context.Context, verdict int32, refused int32) iter.Seq2[int32, error] {
+	return func(yield func(int32, error) bool) {
+		var zero int32
+		p := paramsRefusedBundleWrite{
+			Verdict: verdict,
+			Refused: refused,
+		}
+		vk, colMask, flagMask, approxArgs := computeRefusedBundleWriteKey(p)
+		_ = colMask
+		argBuf := rt.AcquireArgsCap(approxArgs)
+		defer rt.ReleaseArgs(argBuf)
+		_ = expandRefusedBundleWriteParams(argBuf, sqlDialect, p)
+		in := rt.RenderInput{
+			ColMask:  colMask,
+			FlagMask: flagMask,
+		}
+		defer rt.BeginParts(q.txCache, true).End()
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descRefusedBundleWrite.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[19], sqlDialect, descRefusedBundleWrite, &in, (*argBuf)...)
+		if err != nil {
+			yield(zero, err)
+			return
+		}
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		var item int32
+		for sqlRows.Next() {
+			if err := scanRefusedBundleWriteRow(sqlRows, &item, colMask); err != nil {
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				yield(zero, err)
+				return
+			}
+			if !yield(item, nil) {
+				return
+			}
+		}
+		err = sqlRows.Err()
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		if err != nil {
+			yield(zero, err)
+		}
+	}
+}
+
+func (pl *Pipeline) RefusedBundleWrite(verdict runtime.Arg[int32], refused int32) *runtime.SliceFuture[int32] {
+	p := paramsRefusedBundleWrite{
+		Refused: refused,
+	}
+	vk, colMask, flagMask, approxArgs := computeRefusedBundleWriteKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	expandErr := expandRefusedBundleWritePipelineParams(argBuf, sqlDialect, p, pl.p, verdict)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[rt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[19]
+	}
+	fut := rt.QueueSlice(pl.p, descRefusedBundleWrite.StmtID, descRefusedBundleWrite, in, vk, slot, argBuf, expandErr,
+		func(rs rt.RowScanner, dst *int32) error { return scanRefusedBundleWriteRow(rs, dst, colMask) },
+	)
+	pl.p.BindForwarded()
 	return (*runtime.SliceFuture[int32])(fut)
 }
 
@@ -7669,7 +7733,7 @@ func (q *Queries) BundleComponentsSeq(ctx context.Context, tenantID int64, bundl
 			FlagMask: flagMask,
 		}
 		defer rt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descBundleComponents.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[19]), sqlDialect, descBundleComponents, &in, (*argBuf)...)
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descBundleComponents.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[20]), sqlDialect, descBundleComponents, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
@@ -7711,7 +7775,7 @@ func (pl *Pipeline) BundleComponents(tenantID int64, bundleID runtime.Arg[int64]
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[19]
+		slot = &pl.q.fastSlots[20]
 	}
 	fut := rt.QueueSlice(pl.p, descBundleComponents.StmtID, descBundleComponents, in, vk, rt.FastSlot(colMask, slot), argBuf, expandErr,
 		func(rs rt.RowScanner, dst *BundleComponent) error { return scanBundleComponentsRow(rs, dst, colMask) },
@@ -8888,7 +8952,7 @@ func (q *Queries) ExportProductsSeq(ctx context.Context, tenantID int64, selectC
 			FlagMask: flagMask,
 		}
 		defer rt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descExportProducts.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[20]), sqlDialect, descExportProducts, &in, (*argBuf)...)
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descExportProducts.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[21]), sqlDialect, descExportProducts, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
@@ -8927,7 +8991,7 @@ func (pl *Pipeline) ExportProducts(tenantID int64, selectCols ...ExportProductsC
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[20]
+		slot = &pl.q.fastSlots[21]
 	}
 	fut := rt.QueueSlice(pl.p, descExportProducts.StmtID, descExportProducts, in, vk, rt.FastSlot(colMask, slot), argBuf, expandErr,
 		func(rs rt.RowScanner, dst *ProductExport) error { return scanExportProductsRow(rs, dst, colMask) },

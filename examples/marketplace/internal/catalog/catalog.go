@@ -117,10 +117,13 @@ const (
 	// RuleBundleContainers: the bundles a write adds to, and those that contain them, are at most
 	// MaxBundleContainers.
 	RuleBundleContainers Rule = "bundles have a bounded number of containers"
+	// RuleBundleWalkBudget: the bundles a write changes, and every product they are made of, have
+	// at most MaxBundleWalkLinks component links.
+	RuleBundleWalkBudget Rule = "bundle writes check a bounded number of links"
 )
 
 var rules = []Rule{RuleAcyclic, RuleValuesApply, RuleReadCommitted, RuleBundlesAcyclic,
-	RuleBundlesWithinBounds, RuleBundleContainers}
+	RuleBundlesWithinBounds, RuleBundleContainers, RuleBundleWalkBudget}
 
 // Violated returns the rule whose guard failed the pipeline with err ("" when none did). The
 // transaction was rolled back.
@@ -381,8 +384,9 @@ func (o Ops) Activate(id int64) *Activation {
 // they are given. Edges that make a product part of a bundle are written behind the guards of the
 // bundle graph: the pipeline fails, and rolls back, when they close a cycle (BundleCycle), when a
 // bundle that contains them would no longer read within the bounds of its expansion
-// (BundleOverBounds, also when their expansions together read more than MaxBundleWalkLinks
-// links), when the bundles written to and those that contain them are more than
+// (BundleOverBounds), when they and every product they are made of have more than
+// MaxBundleWalkLinks component links to check (TooManyLinksToCheck), when the bundles written to
+// and those that contain them are more than
 // MaxBundleContainers (TooManyContainers) or a product is part of more than MaxBundlesPerProduct
 // bundles (TooManyBundles); AsBoundError tells them apart. At most MaxBundleEdgesPerImport such
 // edges go in one call. It returns the subject (from) of each relation it wrote: one that was
@@ -410,10 +414,20 @@ func (o Ops) ImportRelations(relations []RelationInput) (*runtime.SliceFuture[in
 		string(RuleBundleContainers))
 	o.pl.BundleCycle(o.tenant, bundles, int64(MaxBundleContainers+1)*int64(len(bundles))).
 		AssertRows(0).Label(string(RuleBundlesAcyclic))
-	o.pl.BundleOverBounds(o.tenant, bundles, MaxBundleContainers+1, MaxBundleLinks, MaxBundleDepth,
-		MaxBundleWalkLinks, MaxBundleQuantity).AssertRows(0).Label(string(RuleBundlesWithinBounds))
+	verdict := o.pl.BundleChecks(o.tenant, bundles, MaxBundleContainers+1, MaxBundleDepth,
+		MaxBundleLinks, MaxBundleWalkLinks, MaxBundleQuantity).Arg()
+	o.pl.RefusedBundleWrite(verdict, verdictOverBudget).AssertRows(0).Label(
+		string(RuleBundleWalkBudget))
+	o.pl.RefusedBundleWrite(verdict, verdictOverBounds).AssertRows(0).Label(
+		string(RuleBundlesWithinBounds))
 	return written, nil
 }
+
+// The verdicts of BundleChecks besides 0 (every bundle the write changed is within its bounds).
+const (
+	verdictOverBudget int32 = 1 // the checks would read more than MaxBundleWalkLinks links
+	verdictOverBounds int32 = 2 // a bundle passes a bound of its expansion
+)
 
 // MaxRelated bounds what Related and RelatedForSale list.
 const MaxRelated = 100
@@ -454,9 +468,13 @@ const (
 	// MaxBundleContainers bounds the bundles that a write of components changes: the bundles it
 	// adds to and all that contain them, directly or not. The checks of a write walk them all.
 	MaxBundleContainers = 200
-	// MaxBundleWalkLinks bounds the component links that the checks of a write read over all the
-	// bundles it changes together (each one's are MaxBundleLinks at most): a write that changes
-	// more than that is refused as BundleOverBounds, whatever each bundle's own expansion.
+	// MaxBundleWalkLinks bounds the component links that the checks of a write read: they walk
+	// the bundles it changes level by level, a level that several of them reach at the same depth
+	// once (so a product in many bundles is read once for each depth it is at, not once for each
+	// bundle). A write past it is refused (TooManyLinksToCheck), whatever each bundle's own
+	// expansion; as with MaxBundleContainers, writes elsewhere in the graph (a bundle put into
+	// more bundles, or given more components) can bring a bundle past it, and edges are not
+	// deleted, so from then on nothing can be added to it or below it.
 	MaxBundleWalkLinks = 20 * MaxBundleLinks
 	// MaxBundleEdgesPerImport bounds the edges of bundles one ImportRelations call writes.
 	MaxBundleEdgesPerImport = 200
