@@ -276,7 +276,7 @@ func (r *mysqlBatchRender) renderOp(i int, op *PipelineOp, failGate bool) error 
 	}
 	for j := range dec.LeafRecs {
 		lr := &dec.LeafRecs[j]
-		if err := r.writeRecord('l', lr.CondID, lr.Cond, i, op); err != nil {
+		if err := r.writeRecord(mysqlLeafKind, lr.CondID, lr.Cond, i, op); err != nil {
 			return err
 		}
 	}
@@ -458,6 +458,11 @@ func (c *PipelineCond) countColPred() int {
 	return 0
 }
 
+// mysqlLeafKind names the session variable @sqlgen_e<ID> that records the leaf of a compound condition whose
+// condition ID is ID (OpDecorators.LeafRecs). Each kind of variable has a letter of its own: @sqlgen_l<i> is the
+// key the INSERT at operation i generated, and condition IDs and operation indexes overlap.
+const mysqlLeafKind = 'e'
+
 // writeRecord writes `SET @sqlgen_<kind><id>=COALESCE(<cond>,0);`.
 func (r *mysqlBatchRender) writeRecord(kind byte, id int, c *PipelineCond, i int, op *PipelineOp) error {
 	r.b.WriteString("SET @sqlgen_")
@@ -508,7 +513,8 @@ func (r *mysqlBatchRender) writeCond(c *PipelineCond, i int, op *PipelineOp) err
 
 func (r *mysqlBatchRender) writeLeaf(c *PipelineCond, i int, op *PipelineOp) error {
 	if c.recorded != 0 {
-		r.b.WriteString("COALESCE(@sqlgen_l")
+		r.b.WriteString("COALESCE(@sqlgen_")
+		r.b.WriteByte(mysqlLeafKind)
 		r.num(c.recorded)
 		r.b.WriteString(",0)")
 		return nil

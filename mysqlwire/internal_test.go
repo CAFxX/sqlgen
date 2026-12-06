@@ -37,15 +37,16 @@ type frows struct {
 	cur, pos int
 	closeErr error
 	closed   bool
+	conn     *minConn // the connection that answered them, which a transport error kills
 }
 
 func (r *frows) Columns() []string { return r.sets[r.cur].cols }
-func (r *frows) Close() error      { r.closed = true; return r.closeErr }
+func (r *frows) Close() error      { r.closed = true; return r.conn.failed(r.closeErr) }
 func (r *frows) Next(dest []driver.Value) error {
 	s := &r.sets[r.cur]
 	if r.pos >= len(s.rows) {
 		if s.rowErr != nil {
-			return s.rowErr
+			return r.conn.failed(s.rowErr)
 		}
 		return io.EOF
 	}
@@ -60,7 +61,7 @@ func (r *frows) NextResultSet() error {
 	}
 	r.cur++
 	r.pos = 0
-	return r.sets[r.cur].nextErr
+	return r.conn.failed(r.sets[r.cur].nextErr)
 }
 
 // onlyRows hides the multi-result-set capability of frows.
@@ -89,6 +90,7 @@ type minConn struct {
 	script  []resp                                    // consumed in order
 	route   func(q string) (driver.Rows, error, bool) // consulted first
 	closed  bool
+	dead    bool // a transport error ended it, as the driver closes its connection then
 	beginE  error
 	fwd     func() (driver.Rows, error) // answers the forwarding probe (default: a capable server)
 	sp      func() (driver.Rows, error) // answers the savepoint probe (default: a server that prepares them)
@@ -98,10 +100,44 @@ func (c *minConn) Prepare(string) (driver.Stmt, error) { return nil, errors.New(
 func (c *minConn) Close() error                        { c.closed = true; return nil }
 func (c *minConn) Begin() (driver.Tx, error)           { return &fakeTx{}, c.beginE }
 
+// IsValid is false once the connection was closed or a transport error ended it.
+func (c *minConn) IsValid() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return !c.closed && !c.dead
+}
+
+// failed returns err, and marks c (which may be nil) dead when err kills the connection.
+func (c *minConn) failed(err error) error {
+	if c != nil && killsConn(err) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.dead = true
+	}
+	return err
+}
+
+// killsConn reports whether err is a transport error: neither the server's error nor a context that ended before
+// anything was sent, which leave go-sql-driver's connection usable.
+func killsConn(err error) bool {
+	var me *mysql.MySQLError
+	return err != nil && !errors.As(err, &me) && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
+}
+
 func (c *minConn) QueryContext(_ context.Context, q string, _ []driver.NamedValue) (driver.Rows, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.queries = append(c.queries, q)
+	rows, err := c.answer(q)
+	if fr, ok := rows.(*frows); ok {
+		fr.conn = c
+	}
+	c.dead = c.dead || killsConn(err)
+	return rows, err
+}
+
+// answer answers q: by route, the probes, or the script.
+func (c *minConn) answer(q string) (driver.Rows, error) {
 	if c.route != nil {
 		if r, err, ok := c.route(q); ok {
 			return r, err
@@ -360,6 +396,8 @@ func TestProbeVerdicts(t *testing.T) {
 		{"success on an old mariadb", func() (driver.Rows, error) { return goodProbe(), nil }, "10.4.0-MariaDB", false, capYes, false},
 		{"server error is a verdict", func() (driver.Rows, error) { return nil, myErr(1064) }, "", false, capNo, false},
 		{"transport error is not", func() (driver.Rows, error) { return nil, errTransport }, "", true, capUnknown, false},
+		{"a server short of prepared statements is not", func() (driver.Rows, error) { return nil, myErr(1461) }, "", true, capUnknown, false},
+		{"a server short of memory is not", func() (driver.Rows, error) { return nil, myErr(1037) }, "", true, capUnknown, false},
 		{"first row fails", func() (driver.Rows, error) {
 			return probeRows(fset{cols: []string{"1"}, rowErr: errTransport}, one(int64(0), int64(0), int64(1))), nil
 		}, "", false, capNo, false},
@@ -464,6 +502,7 @@ func TestInit(t *testing.T) {
 		{"the driver's limit is smaller", func() (driver.Rows, error) { return facts(int64(4096)), nil }, func() (driver.Rows, error) { return goodProbe(), nil }, 1000, false, true, 1000, capYes},
 		{"the driver's limit is larger", func() (driver.Rows, error) { return facts([]byte("4096")), nil }, func() (driver.Rows, error) { return goodProbe(), nil }, 1 << 20, false, true, 4096, capYes},
 		{"query refused by the server", func() (driver.Rows, error) { return nil, myErr(1193) }, nil, 0, false, false, 0, capNo},
+		{"a server short of memory", func() (driver.Rows, error) { return nil, myErr(1037) }, nil, 0, true, false, 0, capUnknown},
 		{"transport error", func() (driver.Rows, error) { return nil, errTransport }, nil, 0, true, false, 0, capUnknown},
 		{"row refused by the server", func() (driver.Rows, error) {
 			return rowsOf(fset{cols: []string{"a", "b", "c"}, rowErr: myErr(1105)}), nil
@@ -585,7 +624,7 @@ type validConn struct {
 	valid bool
 }
 
-func (c *validConn) IsValid() bool { return c.valid && !c.closed }
+func (c *validConn) IsValid() bool { return c.valid && c.minConn.IsValid() }
 
 func TestUserConnPipelines(t *testing.T) {
 	t.Parallel()
@@ -964,7 +1003,8 @@ func TestUnreadableSummaryBehindAPlainCommit(t *testing.T) {
 }
 
 // A reply that ends without a single result set never got to the summary behind the end of the batch: unlike a
-// summary without its row, it confirms nothing.
+// summary without its row, it confirms nothing. The connection the driver keeps may still hold the transaction:
+// it is rolled back.
 func TestReplyWithoutAnyResultSet(t *testing.T) {
 	t.Parallel()
 	for name, assert := range map[string]int64{"plain COMMIT": -1, "COMMIT or ROLLBACK": 1} {
@@ -972,11 +1012,13 @@ func TestReplyWithoutAnyResultSet(t *testing.T) {
 			t.Parallel()
 			ops := selUpdOps(nil, nil)[1:] // an UPDATE only: the summary is the batch's one result set
 			ops[0].Decorators.AssertRows = assert
-			mc := &minConn{script: []resp{{rows: rowsOf(fset{})}}}
+			mc := &minConn{script: []resp{{rows: rowsOf(fset{})}, {rows: rowsOf(one(int64(0)))}}}
 			err := newConn(mc).exec(context.Background(), nil, ops)
+			log := mc.log()
 			if !errors.Is(err, runtime.ErrCommitOutcomeUnknown) || errors.Is(err, runtime.ErrCommittedResultUnreadable) ||
-				!strings.Contains(err.Error(), "no summary row") || rt.IsRetryableTxError(err, false) || len(mc.log()) != 1 {
-				t.Fatalf("err = %v after %q", err, mc.log())
+				!strings.Contains(err.Error(), "no summary row") || rt.IsRetryableTxError(err, false) ||
+				len(log) != 2 || !strings.HasPrefix(log[1], "ROLLBACK;") || mc.closed {
+				t.Fatalf("err = %v after %q (closed %v)", err, log, mc.closed)
 			}
 		})
 	}
@@ -1222,10 +1264,14 @@ func TestTransportErrorIsACommitError(t *testing.T) {
 	if len(mc.log()) != 1 {
 		t.Fatal("no recovery turn is attempted on a dead connection")
 	}
-	// a canceled context is a non-server error as well
-	mc = &minConn{script: []resp{{err: context.Canceled}}}
+	// a canceled context is a non-server error as well; the driver keeps the connection, on which the transaction is
+	// rolled back
+	mc = &minConn{script: []resp{{err: context.Canceled}, {rows: rowsOf(one(int64(0)))}}}
 	if err := newConn(mc).exec(ctx, nil, selUpdOps(nil, nil)); !isCommitError(err) || !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled: %v", err)
+	}
+	if log := mc.log(); len(log) != 2 || !strings.HasPrefix(log[1], "ROLLBACK;") || mc.closed {
+		t.Fatalf("canceled: %q, closed %v", log, mc.closed)
 	}
 }
 
@@ -1315,6 +1361,7 @@ func TestProbeForwardingVerdicts(t *testing.T) {
 			return r, nil
 		}, false, false, capYes},
 		{"transport error", func() (driver.Rows, error) { return nil, errTransport }, true, false, capUnknown},
+		{"short of prepared statements", func() (driver.Rows, error) { return nil, myErr(1461) }, true, false, capUnknown},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, cn, mc := probeConn(func() (driver.Rows, error) { return goodProbe(), nil })

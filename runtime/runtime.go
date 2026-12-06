@@ -223,8 +223,10 @@ const (
 	FallbackWireOff = rt.FallbackWireOff
 	// FallbackTry: the pipeline has a Try block that the wire driver does not run in its batch (a driver without
 	// wire.TryPipeliner), that could not start then (its transaction is busy with other work), or that the
-	// batch cannot hold: rendered with ? placeholders, or (pgxwire) followed by a statement that sets a mode of
-	// the transaction.
+	// batch cannot hold: on the PostgreSQL flavor rendered with ? placeholders, or (pgxwire) followed by a
+	// statement that sets a mode of the transaction; on the MySQL flavor in a transaction the caller began
+	// (RenderMySQLBatch with InTx, which only a third-party driver asks for: mysqlwire runs every pipeline there
+	// sequentially).
 	FallbackTry = rt.FallbackTry
 	// NumFallbackReasons is the length of CacheStats.FallbackReasons.
 	NumFallbackReasons = rt.NumFallbackReasons

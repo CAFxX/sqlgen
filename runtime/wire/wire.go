@@ -104,7 +104,9 @@ type ParamDescriber interface {
 // On the rt.WireFlavorMySQL flavor the blocks are part of the text rt.RenderMySQLBatch renders. On a server that
 // cannot prepare ROLLBACK TO SAVEPOINT (rt.MySQLFlavor.PreparesSavepoints false), the end of a block that is
 // rolled back stops the batch with an error, and the driver goes on with the text rt.MySQLBatch.TryResume
-// returns.
+// returns. Between those round trips the transaction is open on the connection: a driver that does not go on (its
+// context ended, the next round trip failed) rolls it back, or closes the connection, before it reports the error,
+// so that the next batch's START TRANSACTION does not commit it.
 //
 // On the rt.WireFlavorPostgres flavor the runtime renders the blocks into statements that travel with the
 // operations (rt.PipelineOp.Try, rt.WireTry, rt.TryStep): the driver sends them in place, ends each segment of

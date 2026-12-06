@@ -283,7 +283,14 @@ func TestMySQLTryResumeDeclines(t *testing.T) {
 		{"another error", 1062, msg("0"), e.sets, 0},
 		{"no marker", mysqlErrSyntax, "near 'sqlgen:tr' at line 1", e.sets, 0},
 		{"no digits", mysqlErrSyntax, msg(""), e.sets, 0},
-		{"too many digits", mysqlErrSyntax, msg("0000000000"), e.sets, 0},
+		{"a leading zero", mysqlErrSyntax, msg("00"), e.sets, 0},
+		{"a sign", mysqlErrSyntax, msg("+0"), e.sets, 0},
+		{"beyond any int", mysqlErrSyntax, msg("99999999999999999999"), e.sets, 0},
+		{"a fragment that begins with the end", mysqlErrSyntax, msg("0 x"), e.sets, 0},
+		{"a fragment that quotes the end", mysqlErrSyntax, "near 'SELECT 'sqlgen:try:0' FROM t' at line 1", e.sets, 0},
+		{"quotes that do not match", mysqlErrSyntax, `near 'sqlgen:try:0" at line 1`, e.sets, 0},
+		{"one quote", mysqlErrSyntax, "near 'sqlgen:try:0", e.sets, 0},
+		{"no quotes", mysqlErrSyntax, "near sqlgen:try:0", e.sets, 0},
 		{"no such block", mysqlErrSyntax, msg(strconv.Itoa(len(b.tryEnds))), e.sets, 0},
 		{"not at its end: fewer result sets", mysqlErrSyntax, msg("0"), e.sets - 1, 0},
 		{"not at its end: more result sets", mysqlErrSyntax, msg("0"), e.sets + 1, 0},
@@ -382,7 +389,7 @@ func TestMySQLBlockCond(t *testing.T) {
 		Or(PipelineCond{kind: CondRowsGt, recorded: 4})
 	var sb strings.Builder
 	writeMySQLBlockCond(&sb, &c, nil)
-	if want := "((@sqlgen_t0=-1 AND NOT (@sqlgen_t1>=0)) OR COALESCE(@sqlgen_l4,0))"; sb.String() != want {
+	if want := "((@sqlgen_t0=-1 AND NOT (@sqlgen_t1>=0)) OR COALESCE(@sqlgen_e4,0))"; sb.String() != want {
 		t.Fatalf("got  %s\nwant %s", sb.String(), want)
 	}
 }

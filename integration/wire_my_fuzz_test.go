@@ -31,6 +31,19 @@ type myFuzzGen struct {
 	conds []myCondOf
 	// avail are the forwarded values a consumer queued here may use (see fuzzGen.avail)
 	avail []runtime.Arg[int64]
+	// inserted counts the rows inserts added: each has an id of its own, so that the INSERT succeeds
+	inserted int64
+}
+
+// inserts queues one to four INSERTs of new rows, which succeed: each records the key it generated in the batch,
+// between the operations whose condition leaves a later If records and reads.
+func (g *myFuzzGen) inserts(p myPipe, depth int) {
+	for n := 1 + g.rnd.IntN(4); n > 0; n-- {
+		g.inserted++
+		id := 200 + g.inserted // disjoint from the ids the other operations touch
+		g.tr(depth, "insert new %d", id)
+		g.add("ins", p.InsertItem(id, 1, "n", int64(g.rnd.IntN(100)), "new"))
+	}
 }
 
 // myCondOf is what a condition leaf can be over: a future, or (try set) the outcome of a Try block.
@@ -126,7 +139,7 @@ func (g *myFuzzGen) maybeAssertRows(depth int, f myFut, mod int) {
 func (g *myFuzzGen) gen(p myPipe, depth, n int) {
 	for i := 0; i < n; i++ {
 		id := int64(g.rnd.IntN(5) + 1)
-		k := g.rnd.IntN(19)
+		k := g.rnd.IntN(20)
 		if !g.returning && (k == 11 || k == 12) {
 			k -= 11 // no RETURNING on MySQL: more plain writes instead
 		}
@@ -174,6 +187,21 @@ func (g *myFuzzGen) gen(p myPipe, depth, n int) {
 				continue
 			}
 			cond := g.cond()
+			if g.rnd.IntN(2) == 0 {
+				// INSERTs between the leaves the condition records and where it is read: the If (a condition over
+				// blocks only), or a leaf over a read queued behind them (which then binds it)
+				g.inserts(p, depth)
+				if g.rnd.IntN(2) == 0 {
+					f := p.GetItem(id)
+					g.tr(depth, "get#%d %d", len(g.futs), id)
+					g.add("get", f)
+					if l := g.leaf(myCondOf{f: f}); g.rnd.IntN(2) == 0 {
+						cond = cond.And(l)
+					} else {
+						cond = cond.Or(l)
+					}
+				}
+			}
 			g.tr(depth, "if (%d futures so far)", len(g.futs))
 			mark := len(g.avail)
 			arm := func(label string, n int) func(myPipe) {
@@ -273,6 +301,8 @@ func (g *myFuzzGen) gen(p myPipe, depth, n int) {
 				g.tr(depth, "insert %d score %s", id+40, as)
 				g.add("fwdins", p.FwdInsertItem(id+40, a))
 			}
+		case k == 19:
+			g.inserts(p, depth)
 		case k >= 17:
 			if depth >= 3 {
 				continue

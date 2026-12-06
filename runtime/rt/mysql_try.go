@@ -23,8 +23,9 @@ package rt
 // savepoint and no end: only its state.
 //
 // MySQL cannot prepare a savepoint statement (1295), so there the end prepares, when the block is to be undone,
-// a text that is not SQL ('sqlgen:try:<n>'): the server answers 1064, naming it, and stops the batch, leaving
-// the transaction as it is. The driver recognises the error (MySQLBatch.TryResume) and sends, in one more round
+// a text that is not SQL ('sqlgen:try:<n>'): the server answers 1064, quoting it, and stops the batch, leaving
+// the transaction as it is. The driver recognises the error (MySQLBatch.TryResume: the quoted fragment is exactly
+// that text, and the batch stopped at the end of block n) and sends, in one more round
 // trip, ROLLBACK TO SAVEPOINT and the rest of the batch from the RELEASE on. A batch therefore takes one round
 // trip on MariaDB and TiDB, and on MySQL one more for each block that is rolled back. Any other error stops the
 // batch as without blocks: the driver rolls the transaction back, and the pipeline fails with the error.
@@ -46,10 +47,6 @@ const (
 // mysqlTryMarker begins the text that the end of block n prepares, on a server that cannot prepare ROLLBACK TO
 // SAVEPOINT, to stop the batch when the block is to be undone: sqlgen:try:<n>, which is not SQL.
 const mysqlTryMarker = "sqlgen:try:"
-
-// mysqlTryDigits bounds the digits of a block number after mysqlTryMarker: more blocks than that do not fit in
-// the memory of a pipeline.
-const mysqlTryDigits = 9
 
 // mysqlErrSyntax is the error number of a statement that is not SQL (ER_PARSE_ERROR).
 const mysqlErrSyntax = 1064
@@ -112,7 +109,8 @@ func writeMySQLBlockCond(b *strings.Builder, c *PipelineCond, numBuf []byte) {
 		b.WriteString(mysqlTryVar('t', c.block.num) + ">=0")
 	default:
 		// Every other leaf of a condition bound by no operation is recorded by its own (bindCond).
-		b.WriteString("COALESCE(@sqlgen_l")
+		b.WriteString("COALESCE(@sqlgen_")
+		b.WriteByte(mysqlLeafKind)
 		b.Write(strconv.AppendInt(numBuf, int64(c.recorded), 10))
 		b.WriteString(",0)")
 	}
@@ -237,17 +235,8 @@ func (m *MySQLBatch) TryResume(number uint16, message string, sets, at int) (sql
 	if number != mysqlErrSyntax || m.tryEnds == nil {
 		return "", 0, false
 	}
-	k := strings.Index(message, mysqlTryMarker)
-	if k < 0 {
-		return "", 0, false
-	}
-	digits := message[k+len(mysqlTryMarker):]
-	d := 0
-	for d < len(digits) && d <= mysqlTryDigits && digits[d] >= '0' && digits[d] <= '9' {
-		d++
-	}
-	n, err := strconv.Atoi(digits[:d])
-	if err != nil || d > mysqlTryDigits || n >= len(m.tryEnds) {
+	n, ok := mysqlTryEndOf(message)
+	if !ok || n >= len(m.tryEnds) {
 		return "", 0, false
 	}
 	e := m.tryEnds[n]
@@ -255,4 +244,28 @@ func (m *MySQLBatch) TryResume(number uint16, message string, sets, at int) (sql
 		return "", 0, false // not where the batch stopped: not raised by the end of block n
 	}
 	return "ROLLBACK TO SAVEPOINT " + trySavepoint('b', n) + ";" + m.SQL[e.resume:], e.resume, true
+}
+
+// mysqlTryEndOf returns the block n whose end raised the syntax error message: the server quotes the text it
+// could not parse (MySQL: near '<text>'; TiDB: near "<text>"), and the end's text is the whole quoted fragment,
+// from the first quote to the last, exactly mysqlTryMarker and n as the end renders it. A statement of the
+// caller's that is not SQL and only contains that text is no end.
+func mysqlTryEndOf(message string) (n int, ok bool) {
+	i := strings.IndexAny(message, `'"`)
+	if i < 0 {
+		return 0, false
+	}
+	j := strings.LastIndexByte(message, message[i])
+	if j <= i {
+		return 0, false
+	}
+	digits, ok := strings.CutPrefix(message[i+1:j], mysqlTryMarker)
+	if !ok {
+		return 0, false
+	}
+	n, err := strconv.Atoi(digits)
+	if err != nil || strconv.Itoa(n) != digits {
+		return 0, false // not as rendered: a sign, a leading zero, or out of range
+	}
+	return n, true
 }

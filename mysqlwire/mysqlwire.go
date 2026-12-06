@@ -173,7 +173,8 @@ func (c *connector) refused() bool {
 // probe checks, once per connector, that the server runs the statement sequences pipelines consist of
 // (user variables, ROW_COUNT, FOUND_ROWS, a server-side prepared statement, several statements in one
 // text) and learns whether it has RETURNING. A server that rejects it (a proxy in front of MySQL, an old
-// version) is remembered as not capable; a transport error is not remembered and fails the Connect.
+// version) is remembered as not capable; an error that is no verdict (noVerdict) is not remembered and fails the
+// Connect.
 func (c *connector) probe(ctx context.Context, cn *conn, version string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -204,9 +205,8 @@ func (c *connector) probe(ctx context.Context, cn *conn, version string) error {
 		}
 	}
 	if !ok {
-		var me *mysql.MySQLError
-		if err != nil && !errors.As(err, &me) {
-			return err // transport problem: not a verdict about the server
+		if noVerdict(err) {
+			return err
 		}
 		c.state = capNo
 		return nil
@@ -231,12 +231,9 @@ func (c *connector) probe(ctx context.Context, cn *conn, version string) error {
 			fok = false
 		}
 		c.forward = fok
-	} else {
-		var me *mysql.MySQLError
-		if !errors.As(ferr, &me) {
-			c.state = capUnknown
-			return ferr // transport problem: not a verdict about the server
-		}
+	} else if noVerdict(ferr) {
+		c.state = capUnknown
+		return ferr
 	}
 	// A server that prepares ROLLBACK TO SAVEPOINT (MariaDB, TiDB) undoes a Try block inside the batch; MySQL
 	// refuses it (1295), and a batch takes one more round trip per block it rolls back.
@@ -245,13 +242,24 @@ func (c *connector) probe(ctx context.Context, cn *conn, version string) error {
 	if serr == nil {
 		serr = srows.Close()
 	}
-	var me *mysql.MySQLError
-	if serr != nil && !errors.As(serr, &me) {
+	if noVerdict(serr) {
 		c.state = capUnknown
-		return serr // transport problem: not a verdict about the server
+		return serr
 	}
 	c.savepoints = serr == nil
 	return nil
+}
+
+// noVerdict reports whether err, the failure of a probe, says nothing lasting about what the server runs: a
+// transport error, or a server error that it is short of a resource for now (1461: max_prepared_stmt_count
+// reached; 1037: out of memory). The connector then probes again with its next companion. Any other server error
+// is a verdict, kept for the connector's lifetime.
+func noVerdict(err error) bool {
+	var me *mysql.MySQLError
+	if !errors.As(err, &me) {
+		return err != nil
+	}
+	return me.Number == 1461 || me.Number == 1037
 }
 
 func (c *connector) capable() (ok, returning, tidb, forward, savepoints bool) {
@@ -429,14 +437,13 @@ func (c *conn) init(ctx context.Context) error {
 }
 
 // initError decides whether a failed init is a failure to connect (a transport error) or a server that
-// cannot run pipelines (it refused the query).
+// cannot run pipelines (it refused the query; noVerdict).
 func (c *conn) initError(err error) error {
-	var me *mysql.MySQLError
-	if errors.As(err, &me) {
-		c.c.refuse()
-		return nil
+	if noVerdict(err) {
+		return err
 	}
-	return err
+	c.c.refuse()
+	return nil
 }
 
 func asString(v driver.Value) string {
@@ -540,9 +547,6 @@ func (c *conn) exec(ctx context.Context, txOpts *sql.TxOptions, ops []rt.Pipelin
 // undone, and goes on in one more round trip (rt.MySQLBatch.TryResume); each goes on past one more block, so
 // there are at most as many as the batch has blocks, plus one.
 func (c *conn) send(ctx context.Context, b *rt.MySQLBatch, ops []rt.PipelineOp) error {
-	if err := ctx.Err(); err != nil {
-		return err // nothing sent: a context that ends from here on leaves the outcome unknown
-	}
 	var (
 		d      delivery
 		failed int
@@ -552,6 +556,15 @@ func (c *conn) send(ctx context.Context, b *rt.MySQLBatch, ops []rt.PipelineOp) 
 	for {
 		if c.c.rewrite != nil {
 			text = c.c.rewrite(text)
+		}
+		if err := ctx.Err(); err != nil {
+			// Nothing of this round trip is sent, the COMMIT included: nothing is committed. A batch stopped behind
+			// the end of a block left its transaction open, which the next batch's START TRANSACTION would commit.
+			// A context that ends from here on leaves the outcome unknown.
+			if at > 0 {
+				c.rollback(ctx, b)
+			}
+			return err
 		}
 		var rows driver.Rows
 		rows, err = c.qc.QueryContext(ctx, text, nil)
@@ -721,17 +734,18 @@ func (c *conn) fail(ctx context.Context, b *rt.MySQLBatch, ops []rt.PipelineOp, 
 	if !errors.As(err, &me) {
 		// Transport, protocol or context error. The COMMIT may already have been processed, so the outcome
 		// is unknown: report it as a commit-time failure (never retried). A failure to read the answers of a
-		// batch whose end is known never gets here (see send).
+		// batch whose end is known never gets here (see send). The transaction may still be open on a companion
+		// the driver kept (a context that ended as the driver was about to send a round trip behind the end of a
+		// block, an answer that did not parse): it is rolled back as below.
+		c.rollback(ctx, b)
 		return &rt.CommitError{Err: err}
 	}
 	// A statement failed (the server stopped the batch there). Roll the transaction back and ask which
 	// operation it was: the only extra round-trip, and only on this error path.
-	p, known := c.recover(ctx, b)
+	p, known := c.rollback(ctx, b)
 	switch {
 	case !known:
-		// The transaction may still be open: closing the companion rolls it back (a new one replaces it).
 		// Nothing says the failed statement was not the COMMIT, so the server's code decides.
-		_ = c.Close()
 		return &rt.CommitError{Err: err}
 	case p == b.CommitPos():
 		return &rt.CommitError{Err: err}
@@ -739,6 +753,20 @@ func (c *conn) fail(ctx context.Context, b *rt.MySQLBatch, ops []rt.PipelineOp, 
 		ops[p].Err = err
 	}
 	return err
+}
+
+// rollback leaves no transaction of the failed batch b open on the companion: it rolls it back (recover), or
+// closes the companion when that fails (the server rolls back the transaction of a closed session; a new companion
+// replaces it). p and known are recover's; known is false when the companion was closed, or the driver had
+// closed it already.
+func (c *conn) rollback(ctx context.Context, b *rt.MySQLBatch) (p int, known bool) {
+	if !valid(c.Conn) {
+		return 0, false
+	}
+	if p, known = c.recover(ctx, b); !known {
+		_ = c.Close()
+	}
+	return p, known
 }
 
 // recover rolls back the batch's transaction and reads which operation was running (@sqlgen_p). known is
