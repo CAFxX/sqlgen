@@ -139,7 +139,8 @@ func resolveArg(m *pgtype.Map, arg any, depth int) (v any, changed bool, err err
 }
 
 // resolveValuerList resolves a non-empty slice or array (behind pointers) of database/sql Null values
-// (sql.NullFloat64, sql.Null[T], also behind pointers or in a []driver.Valuer, nil for NULL), which pgx
+// (sql.NullFloat64, sql.Null[T], also behind pointers or in a []driver.Valuer, nil for NULL; judged by the
+// type of each element, so nil pointers to a Valuer of the user's own make no such list), which pgx
 // encodes only for a declared array type, as a prepared statement's float8[] or text[] parameter: into a
 // []*T of what its elements resolve to, nil for NULL, which pgx writes as an array literal. ok is false, for
 // the caller's JSON, when arg is no such list (a list of driver.Valuers of the user's own, which may mean
@@ -158,14 +159,7 @@ func resolveValuerList(m *pgtype.Map, arg any, depth int) (list any, ok bool, er
 	var elem reflect.Type
 	vals := make([]any, rv.Len())
 	for i := range vals {
-		e := rv.Index(i)
-		if e.Kind() == reflect.Interface {
-			e = e.Elem()
-		}
-		if e.Kind() == reflect.Pointer && !e.IsNil() {
-			e = e.Elem()
-		}
-		if e.IsValid() && e.Kind() != reflect.Pointer && !rt.IsSQLNull(e.Type()) {
+		if !isSQLNullElem(rv.Index(i)) {
 			return nil, false, nil
 		}
 		v, _, err := resolveArg(m, rv.Index(i).Interface(), depth+1)
@@ -196,6 +190,23 @@ func resolveValuerList(m *pgtype.Map, arg any, depth int) (list any, ok bool, er
 		}
 	}
 	return out.Interface(), true, nil
+}
+
+// isSQLNullElem reports whether e, an element of a list of driver.Valuers, is a database/sql Null value, or
+// a pointer to one, or nothing (a nil interface, which is NULL): by its type, not its value, so that a nil
+// pointer to a Valuer of the user's own is not one.
+func isSQLNullElem(e reflect.Value) bool {
+	t := e.Type()
+	if e.Kind() == reflect.Interface {
+		if e.IsNil() {
+			return true
+		}
+		t = e.Elem().Type()
+	}
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	return rt.IsSQLNull(t)
 }
 
 func isJSONKind(arg any) bool {

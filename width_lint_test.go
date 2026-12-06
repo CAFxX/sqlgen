@@ -22,18 +22,19 @@ const (
 
 func TestTestFilesFitTheLineWidth(t *testing.T) {
 	t.Parallel()
-	baseline := readWideLinesBaseline(t)
+	text, err := os.ReadFile(wideLinesBaseline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline, err := parseWideLinesBaseline(string(text))
+	if err != nil {
+		t.Fatalf("%s: %v", wideLinesBaseline, err)
+	}
 	seen := map[string]bool{}
 	forEachTestFile(t, func(path, _ string, src []byte) {
 		seen[path] = true
-		wide := wideLines(src)
-		switch allowed := baseline[path]; {
-		case len(wide) > allowed:
-			t.Errorf("%s: %d lines wider than %d columns (lines %v), %d allowed by %s: wrap them",
-				path, len(wide), maxLineWidth, wide, allowed, wideLinesBaseline)
-		case len(wide) < allowed:
-			t.Errorf("%s: %d lines wider than %d columns: lower its count in %s from %d (to drop it at 0)",
-				path, len(wide), maxLineWidth, wideLinesBaseline, allowed)
+		if why := ratchetViolation(wideLines(src), baseline[path]); why != "" {
+			t.Errorf("%s: %s", path, why)
 		}
 	})
 	for path := range baseline {
@@ -69,29 +70,75 @@ func lineWidth(line []byte) int {
 	return w
 }
 
-// readWideLinesBaseline reads the "<count> <path>" lines of wideLinesBaseline.
-func readWideLinesBaseline(t *testing.T) map[string]int {
-	t.Helper()
-	f, err := os.Open(wideLinesBaseline)
-	if err != nil {
-		t.Fatal(err)
+// ratchetViolation says what is wrong with a test file whose lines wide (numbers) are wider than maxLineWidth
+// when the baseline allows it allowed such lines (0 for a file not listed): more than allowed, or fewer (the
+// baseline is lowered with the file, so that it may only go down). "" when the count is exactly allowed.
+func ratchetViolation(wide []int, allowed int) string {
+	switch {
+	case len(wide) > allowed:
+		return fmt.Sprintf("%d lines wider than %d columns (lines %v), %d allowed by %s: wrap them",
+			len(wide), maxLineWidth, wide, allowed, wideLinesBaseline)
+	case len(wide) < allowed:
+		return fmt.Sprintf("%d lines wider than %d columns: lower its count in %s from %d (to drop it at 0)",
+			len(wide), maxLineWidth, wideLinesBaseline, allowed)
 	}
-	defer f.Close()
+	return ""
+}
+
+// parseWideLinesBaseline parses the "<count> <path>" lines of wideLinesBaseline: counts above 0, each path once.
+func parseWideLinesBaseline(text string) (map[string]int, error) {
 	baseline := map[string]int{}
-	s := bufio.NewScanner(f)
+	s := bufio.NewScanner(strings.NewReader(text))
 	for s.Scan() {
 		count, path, ok := strings.Cut(s.Text(), " ")
 		n, err := strconv.Atoi(count)
 		if !ok || err != nil || n <= 0 || baseline[path] != 0 {
-			t.Fatalf("%s: %q is not a line \"<count > 0> <path>\" of a path not listed before",
-				wideLinesBaseline, s.Text())
+			return nil, fmt.Errorf("%q is not a line \"<count > 0> <path>\" of a path not listed before", s.Text())
 		}
 		baseline[path] = n
 	}
-	if err := s.Err(); err != nil {
-		t.Fatal(err)
+	return baseline, s.Err()
+}
+
+func TestRatchet(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		wide    []int
+		allowed int
+		want    string // what the verdict contains; "" for none
+	}{
+		{nil, 0, ""},
+		{[]int{4, 9}, 2, ""},
+		{[]int{4}, 0, "wrap them"},
+		{[]int{4}, 1, ""},
+		{[]int{4, 9}, 1, "wrap them"},
+		{[]int{4, 9, 12}, 1, "wrap them"},
+		{[]int{4}, 2, "lower its count"},
+		{nil, 1, "lower its count"},
+		{nil, 5, "lower its count"},
+	} {
+		got := ratchetViolation(tc.wide, tc.allowed)
+		if tc.want == "" && got != "" || !strings.Contains(got, tc.want) {
+			t.Errorf("ratchetViolation(%v, %d) = %q, want one containing %q", tc.wide, tc.allowed, got, tc.want)
+		}
 	}
-	return baseline
+}
+
+func TestParseWideLinesBaseline(t *testing.T) {
+	t.Parallel()
+	got, err := parseWideLinesBaseline("3 a_test.go\n12 dir/b_test.go\n")
+	if err != nil || len(got) != 2 || got["a_test.go"] != 3 || got["dir/b_test.go"] != 12 {
+		t.Errorf("parsed %v, %v", got, err)
+	}
+	if got, err := parseWideLinesBaseline(""); err != nil || len(got) != 0 {
+		t.Errorf("an empty baseline: %v, %v", got, err)
+	}
+	for _, bad := range []string{"0 a_test.go", "-1 a_test.go", "x a_test.go", "3", "3 a_test.go\n\n",
+		"3 a_test.go\n4 a_test.go", "3 a_test.go\n3 a_test.go"} {
+		if got, err := parseWideLinesBaseline(bad); err == nil {
+			t.Errorf("%q parsed as %v, want an error", bad, got)
+		}
+	}
 }
 
 func TestLineWidth(t *testing.T) {

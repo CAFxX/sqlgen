@@ -202,3 +202,34 @@ statements:
   - name: ScSrc
     kind: one
     sql: SELECT d:float64 FROM sg_sc_src WHERE k = :k:int64
+
+  # Statements the classifier of a pipeline's schema changes must read as such
+  # (TestRealEnginePGWireTypesAfterOtherStatementsInTheSameFlush, ...AfterTransactionControl): a search_path
+  # written another way, a transaction end, a rollback that undoes an earlier flush's CREATE.
+  - name: ScSetLocalSearchPath
+    kind: exec
+    sql: SET LOCAL search_path TO sg_other, public
+  - name: ScSetLocalEscaped
+    kind: exec
+    sql: SET LOCAL U&"search\005fpath" TO sg_other, public
+  - name: ScSetLocalFormFeed
+    kind: exec
+    sql: "SET LOCAL\fsearch_path TO sg_other, public"
+  - name: ScCommit
+    kind: exec
+    sql: COMMIT
+  - name: ScSavepoint
+    kind: exec
+    sql: SAVEPOINT sg_sp
+  - name: ScRollbackTo
+    kind: exec
+    sql: ROLLBACK TO SAVEPOINT sg_sp
+  - name: ScAlterReal
+    kind: exec
+    sql: ALTER TABLE sg_sc ALTER v TYPE real
+  - name: ScAlterDouble
+    kind: exec
+    sql: ALTER TABLE sg_sc ALTER v TYPE float8
+  - name: ScCreateTemp
+    kind: exec
+    sql: CREATE TEMP TABLE sg_sc (id int8, v real) ON COMMIT DROP

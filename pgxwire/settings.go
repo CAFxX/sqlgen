@@ -67,7 +67,7 @@ func mentionsSetting(sql string) bool {
 func startsWithWords(sql, words string) bool {
 	for word := range strings.SplitSeq(words, " ") {
 		sql = rt.LeadingCommand(sql)
-		if len(sql) <= len(word) || !strings.EqualFold(sql[:len(word)], word) || !strings.ContainsRune(" \t\r\n/-", rune(sql[len(word)])) {
+		if len(sql) <= len(word) || !strings.EqualFold(sql[:len(word)], word) || !strings.ContainsRune(" \t\r\n\f\v/-", rune(sql[len(word)])) {
 			return false
 		}
 		sql = sql[len(word):]

@@ -139,6 +139,10 @@ func TestResolveArgsValuerLists(t *testing.T) {
 		// for any value pgx has no encoding for
 		{"Valuers of the user's own: JSON", []userValuer{{0.1}}, `[{"F":0.1}]`},
 		{"pointers to Valuers of the user's own: JSON", []*userValuer{{0.1}, nil}, `[{"F":0.1},null]`},
+		// the type of an element decides, not its value: a list of typed nils of the user's own type is JSON too
+		{"nil pointers to Valuers of the user's own: JSON", []*userValuer{nil, nil}, `[null,null]`},
+		{"typed nil Valuers of the user's own: JSON", []driver.Valuer{(*userValuer)(nil), nil}, `[null,null]`},
+		{"nil Valuers: NULLs", []driver.Valuer{nil, (*sql.NullString)(nil)}, "{NULL,NULL}"},
 		{"one Valuer of the user's own among Null values: JSON",
 			[]driver.Valuer{sql.NullFloat64{Float64: 0.5, Valid: true}, userValuer{0.1}},
 			`[{"Float64":0.5,"Valid":true},{"F":0.1}]`},

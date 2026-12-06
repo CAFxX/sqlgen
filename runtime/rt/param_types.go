@@ -81,6 +81,21 @@ func (c *StmtCache) forgetParamTypes() {
 	c.paramEpoch++
 }
 
+// forgetParamTypesAfter is forgetParamTypes for the flush of ops that ran a statement that may have changed
+// the schema (mayChangeSchema; cockroach as there): the descriptions cached before it, by an earlier flush,
+// may be stale.
+func (c *StmtCache) forgetParamTypesAfter(ops []PipelineOp, cockroach bool) {
+	if c == nil {
+		return
+	}
+	for i := range ops {
+		if ops[i].mayChangeSchema(cockroach) {
+			c.forgetParamTypes()
+			return
+		}
+	}
+}
+
 // doubtParamTypes drops the cached descriptions the single-round-trip batch ops cast with, when err, its
 // failure, can come from one that a schema change made wrong: a data or type error (or a stale statement),
 // not at COMMIT, whose outcome may be unknown, and not the caller's own Abort. Whatever comes next looks
@@ -234,46 +249,80 @@ func (op *PipelineOp) mayChangeSchema(cockroach bool) bool {
 	return changesSchema(head, op.Desc.StmtVerb, cockroach)
 }
 
+// Statements, by their first keyword, that leave every name and column type as they are (changesSchema).
+var (
+	// queries and writes: what a function they call does is not told (set_config('search_path', ...), a
+	// SELECT ... INTO TEMP creating a table)
+	readsAndWrites = []string{"select", "insert", "update", "delete", "merge", "upsert", "with", "values", "table", "show"}
+	// other statements that neither create, drop nor alter anything, nor end or undo any part of the
+	// transaction; granting or revoking USAGE on a schema may still show or hide it on the search_path (not told)
+	inertStatements = []string{"lock", "truncate", "notify", "analyze", "comment", "refresh", "grant", "revoke",
+		"savepoint", "release"}
+	// settings whose change changes what a name resolves to or who runs the statement
+	schemaSettings = []string{"search_path", "schema", "role", "session", "authorization", "database", "all"}
+)
+
 // changesSchema reports whether a statement that begins with head, of verb verb, may change the type of a
-// column or what a name resolves to, judged by its first keyword (comments skipped, as the server does):
+// column or what a name resolves to for a later statement of the same transaction, or end the transaction (or
+// the part of it a later statement's forwarded values travel in), judged by its first keyword (comments
+// skipped, as the server does). Only statements that provably cannot do so (readsAndWrites, inertStatements,
+// CREATE [UNIQUE] INDEX, SET and RESET of any setting but schemaSettings) keep it from running ahead of the
+// batch; everything else does, so that a statement the list does not know is safe by default:
 //
-//   - CREATE, except CREATE [UNIQUE] INDEX: a table, view, type, domain, function, schema or sequence may
-//     shadow what a name resolved to (a temporary table shadows a table, whatever comes before CREATE);
-//   - ALTER and DROP; IMPORT, which creates tables; DISCARD, which drops temporary tables;
-//   - DO, CALL and EXECUTE, which may run any of these;
-//   - SET and RESET (also SESSION and LOCAL) of search_path, SCHEMA, ROLE, SESSION AUTHORIZATION and, on
-//     CockroachDB, database, and RESET ALL; USE, CockroachDB's SET database;
-//   - on CockroachDB (cockroach), also any other statement that is not a query, a write, SET, RESET or SHOW
-//     (TRUNCATE, COMMENT, ANALYZE, CREATE INDEX, GRANT, ...): CockroachDB commits the transaction before
-//     such a schema statement (autocommit_before_ddl), which ends the transaction-local settings forwarded
-//     values travel in.
+//   - CREATE, ALTER, DROP, IMPORT, DISCARD, DO, CALL, EXECUTE, USE: a table, view, type, domain, function,
+//     schema or sequence may shadow what a name resolved to (a temporary table shadows a table, whatever
+//     comes before CREATE);
+//   - COMMIT, END, ROLLBACK, ABORT, PREPARE TRANSACTION and ROLLBACK TO SAVEPOINT, which undoes the DDL of an
+//     earlier flush (and its transaction-local settings), BEGIN, EXPLAIN, COPY, ...;
+//   - SET and RESET of search_path, SCHEMA, ROLE, SESSION AUTHORIZATION and RESET ALL, and of a setting
+//     whose name cannot be told (not followed by white space, `=`, `;`, `.`, a comment or the end of the statement: U&"search\005fpath");
+//   - on CockroachDB (cockroach), also every statement but a query, a write, SET, RESET and SHOW (TRUNCATE,
+//     COMMENT, ANALYZE, CREATE INDEX, GRANT, ...): it commits the transaction before such a schema
+//     statement (autocommit_before_ddl), which ends the transaction-local settings forwarded values travel in.
 //
-// Nothing else does elsewhere: SELECT, INSERT, UPDATE, DELETE, WITH, VALUES, SET of any other setting, SET
-// CONSTRAINTS, LOCK, TRUNCATE, NOTIFY, ANALYZE, COMMENT, REFRESH, GRANT, ... A function a SELECT calls may
-// (set_config('search_path', ...)): that is not told. A statement whose head starts with no keyword (an
-// argument, a block) is judged by its verb: anything but SELECT, INSERT, UPDATE and DELETE may.
+// A statement whose head starts with no keyword (an argument, a block) is judged by its verb: anything but
+// SELECT, INSERT, UPDATE and DELETE may; one whose head cannot be read (an unterminated comment) does.
 func changesSchema(head string, verb StmtVerb, cockroach bool) bool {
-	w, rest := leadingWord(head)
+	w, rest, ok := leadingWord(head)
 	switch {
+	case !ok:
+		return true
 	case w == "":
 		return verb == VerbOther
-	case cockroach && !anyFold(w, "select", "insert", "update", "delete", "upsert", "with", "values", "table",
-		"set", "reset", "show"):
+	case anyFold(w, readsAndWrites...):
+		return false
+	case anyFold(w, "set", "reset"):
+		return setsSchemaSetting(rest)
+	case cockroach:
 		return true
+	case anyFold(w, inertStatements...):
+		return false
 	case strings.EqualFold(w, "create"):
-		w, rest = leadingWord(rest)
+		w, rest, _ = leadingWord(rest)
 		if strings.EqualFold(w, "unique") {
-			w, _ = leadingWord(rest)
+			w, _, _ = leadingWord(rest)
 		}
 		return !strings.EqualFold(w, "index")
-	case strings.EqualFold(w, "set") || strings.EqualFold(w, "reset"):
-		w, rest = leadingWord(rest)
-		if strings.EqualFold(w, "session") || strings.EqualFold(w, "local") {
-			w, _ = leadingWord(rest) // SET SESSION AUTHORIZATION: AUTHORIZATION
-		}
-		return anyFold(w, "search_path", "schema", "role", "session", "authorization", "database", "all")
 	}
-	return anyFold(w, "alter", "drop", "import", "discard", "do", "call", "execute", "use")
+	return true
+}
+
+// setsSchemaSetting reports whether the SET or RESET statement that continues with rest (what follows its
+// keyword) may set one of schemaSettings, or one whose name cannot be told.
+func setsSchemaSetting(rest string) bool {
+	w, rest, _ := leadingWord(rest)
+	if anyFold(w, "session", "local") {
+		w, rest, _ = leadingWord(rest) // SET SESSION AUTHORIZATION: AUTHORIZATION
+	}
+	if w == "" || anyFold(w, schemaSettings...) {
+		return true
+	}
+	// What follows a name: the end of the statement, white space, `=`, `;`, a comment, or the `.` of a custom
+	// setting's qualified name. Anything else is another token (U&"search\005fpath" reads as the word U): the
+	// name is not what it seems.
+	nameEnds := rest == "" || strings.IndexByte(sqlSpace+"=;.", rest[0]) >= 0 || strings.HasPrefix(rest, "--") ||
+		strings.HasPrefix(rest, "/*")
+	return !nameEnds
 }
 
 // anyFold reports whether w is one of words, ignoring case.
@@ -366,7 +415,7 @@ func oneRowEach(in RenderInput) RenderInput {
 // is taken (or was cached) before the batch runs, so it may describe a table that the batch has yet to
 // create or alter.
 func describeParamTypes(
-	ctx context.Context, d paramDescriber, cache *StmtCache, ops []PipelineOp, float4OnlyBinary bool,
+	ctx context.Context, d paramDescriber, cache *StmtCache, ops []PipelineOp, float4OnlyBinary, cockroach bool,
 ) ([][]string, error) {
 	var (
 		types  [][]string
@@ -382,7 +431,7 @@ func describeParamTypes(
 			continue
 		}
 		for ; judged < i; judged++ { // only a flush with an operation that needs the types judges any
-			if schema := &ops[judged]; schema.mayChangeSchema(float4OnlyBinary) { // the server is CockroachDB
+			if schema := &ops[judged]; schema.mayChangeSchema(cockroach) {
 				return nil, NotApplicable(FallbackStatement, "%s needs the server's types of its parameters, which "+
 					"are described before the batch runs, and %s, queued before it in the same flush, may create or "+
 					"alter what it refers to: flush the schema change first", opLabel(op), opLabel(schema))

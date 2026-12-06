@@ -231,38 +231,53 @@ func TestWrappedConnectionForwardsDescribeParams(t *testing.T) {
 	}
 }
 
-// A statement may change the schema for a later one by its first keyword, whatever comments, white space and
-// parentheses come before it and whatever its verb, which is that of its query (CREATE TABLE ... AS SELECT
-// has VerbSelect, an ALTER TABLE ... ON DELETE CASCADE VerbDelete).
+// A statement may change the schema for a later one, or end the transaction its forwarded values travel in,
+// unless its first keyword (comments and white space skipped, as the server does; parentheses too) says it
+// provably cannot: whatever its verb, which is that of its query (CREATE TABLE ... AS SELECT has VerbSelect,
+// an ALTER TABLE ... ON DELETE CASCADE VerbDelete).
 func TestChangesSchema(t *testing.T) {
 	t.Parallel()
 	changes := []string{
 		"CREATE TABLE t (v real)", "create temp table t as select 1", "CREATE VIEW v AS SELECT 1",
 		"CREATE OR REPLACE FUNCTION f() ...", "CREATE TYPE e AS ENUM ('a')", "CREATE SCHEMA s",
-		"CREATE SEQUENCE s", "CREATE /* c */ TEMP TABLE t", "CREATE", "ALTER TABLE t ALTER v TYPE float8",
+		"CREATE SEQUENCE s", "CREATE /* c */ TEMP TABLE t", "CREATE", "CREATE UNIQUE",
+		"ALTER TABLE t ALTER v TYPE float8",
 		"ALTER TABLE t ADD FOREIGN KEY (a) REFERENCES u ON DELETE CASCADE", "DROP TABLE t", "DO $$ BEGIN END $$",
 		"CALL p()", "EXECUTE s", "IMPORT FOREIGN SCHEMA s FROM SERVER x INTO y", "DISCARD TEMP", "USE db",
+		// transaction control ends the transaction or undoes an earlier flush's statements
+		"COMMIT", "END", "ROLLBACK", "ABORT", "ROLLBACK TO SAVEPOINT s", "ROLLBACK TO s", "rollback work",
+		"PREPARE TRANSACTION 'x'", "BEGIN", "START TRANSACTION", "EXPLAIN SELECT 1", "COPY t FROM STDIN", "VACUUM t",
+		// not known to be harmless: identifiers that merely start like a keyword
+		"CREATED", "ALTERNATIVE", "DO_IT", "SETTING", "USE2", "DO$x", "CREATEü", "SELECTED", "LOCKS", "RESETS",
 		"SET search_path = s", "SET SESSION search_path TO s", "SET LOCAL search_path TO s",
+		"SET\fLOCAL\vsearch_path TO s",
 		`SET "search_path" TO s`, "SET SCHEMA 's'", "SET ROLE r", "SET LOCAL ROLE r",
 		"SET SESSION AUTHORIZATION r", "SET LOCAL SESSION AUTHORIZATION r", "SET database = d",
-		"RESET search_path", "RESET ALL", "RESET ROLE", "reset session authorization",
+		"RESET search_path", "RESET ALL", "RESET ROLE", "reset session authorization", "RESET LOCAL search_path;",
+		// a setting name that is not followed by white space, `=`, `;`, `.` or a comment is not read as a name
+		`SET LOCAL U&"search\005fpath" TO s`, `SET U&"x" TO 1`, "SET x&y TO 1", "SET", "SET LOCAL", "SET SESSION",
+		"SET LOCAL x, y", `SET "x"y = 1`, `SET "x"TO 1`, `SET "unterminated`, "SET /* unterminated", "SET LOCAL x-1",
 	}
 	keeps := []string{ // also on CockroachDB
 		"SELECT 1", "INSERT INTO t VALUES (1)", "UPDATE t SET a = 1", "DELETE FROM t", "UPSERT INTO t VALUES (1)",
-		"WITH a AS (SELECT 1) SELECT 1", "VALUES (1)", "TABLE t", "SHOW search_path", "SET statement_timeout = 0",
-		"SET LOCAL app.tenant = 'x'", "SET SESSION timezone TO 'UTC'",
-		"SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY", "SET TIME ZONE 'UTC'",
-		"SET CONSTRAINTS ALL DEFERRED", "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",
-		"RESET statement_timeout", "SELECT set_config('search_path', 's', true)",
+		"MERGE INTO t USING u ON true WHEN MATCHED THEN DELETE", "WITH a AS (SELECT 1) SELECT 1", "VALUES (1)",
+		"TABLE t", "SHOW search_path", "SET statement_timeout = 0", "SET LOCAL app.tenant = 'x'",
+		"SET SESSION timezone TO 'UTC'", "SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY", "SET TIME ZONE 'UTC'",
+		"SET CONSTRAINTS ALL DEFERRED", "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE", "RESET statement_timeout",
+		"SELECT set_config('search_path', 's', true)", "SET LOCAL x = 1", "SET LOCAL x=1", "SET x;",
+		"SET\fLOCAL\vx\f=\v1",
+		"SET x/* c */= 1", "SET x-- c\n= 1", `SET "x" = 1`, "SET search_pathx TO 1", "RESET x.y",
 	}
 	keepsButOnCockroach := []string{ // CockroachDB commits the transaction before them
 		"LOCK TABLE t", "TRUNCATE t", "NOTIFY c", "ANALYZE t", "COMMENT ON TABLE t IS 'x'",
-		"REFRESH MATERIALIZED VIEW v", "GRANT SELECT ON t TO r", "CREATE INDEX i ON t (a)",
+		"REFRESH MATERIALIZED VIEW v", "GRANT SELECT ON t TO r", "REVOKE SELECT ON t FROM r", "CREATE INDEX i ON t (a)",
 		"CREATE UNIQUE INDEX i ON t (a)", "create /* c */ index i on t (a)", "CREATE UNIQUE -- c\n INDEX i ON t (a)",
-		"CREATED", "ALTERNATIVE", "DO_IT", "SETTING", "USE2", "DO$x", "CREATEü", // no keyword: identifiers
+		"SAVEPOINT s", "RELEASE s", "RELEASE SAVEPOINT s",
 	}
 	// none of these is read as a keyword
-	prefixes := []string{"", " \t\r\n", "(", "( (", "-- CREATE\n", "/* DROP */", "/* a /* ALTER */ b */ (", "-- x\r\n"}
+	prefixes := []string{
+		"", " \t\r\n\f\v", "(", "( (", "-- CREATE\n", "/* DROP */", "/* a /* ALTER */ b */ (", "-- x\r\n",
+	}
 	for _, prefix := range prefixes {
 		for _, verb := range []StmtVerb{VerbOther, VerbSelect, VerbInsert, VerbUpdate, VerbDelete} {
 			for _, cockroach := range []bool{false, true} {
@@ -279,13 +294,123 @@ func TestChangesSchema(t *testing.T) {
 		}
 	}
 	// no keyword to tell: judged by the verb
-	for _, head := range []string{"", "  ", "/* unterminated", "-- c\rCREATE TABLE t", `"unterminated`, ":"} {
+	for _, head := range []string{"", "  ", ":", "'x'", "/* c */", "-- c\n"} {
 		for verb, want := range map[StmtVerb]bool{VerbOther: true, VerbSelect: false, VerbInsert: false} {
 			for _, cockroach := range []bool{false, true} {
 				if got := changesSchema(head, verb, cockroach); got != want {
 					t.Errorf("%q (verb %d, CockroachDB %v): %v, want %v", head, verb, cockroach, got, want)
 				}
 			}
+		}
+	}
+	// what cannot be read is a change, whatever the verb
+	for _, head := range []string{
+		"/* unterminated", "-- c\rCREATE TABLE t", `"unterminated`, "( /* unterminated", "-- c",
+	} {
+		for _, verb := range []StmtVerb{VerbOther, VerbSelect, VerbInsert} {
+			for _, cockroach := range []bool{false, true} {
+				if !changesSchema(head, verb, cockroach) {
+					t.Errorf("%q (verb %d, CockroachDB %v): no change, want one", head, verb, cockroach)
+				}
+			}
+		}
+	}
+}
+
+// The descriptions cached by an earlier flush may describe what a later flush changes: a flush that ran a
+// statement that may change the schema (a CREATE, a ROLLBACK, ...) makes the next flush of a shape describe
+// it again; one that ran none (a SET of another setting, a SELECT) does not. CockroachDB, where more
+// statements count, as in changesSchema.
+func TestFlushForgetsParamTypesAfterASchemaChange(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	stmt := func(id uint32, verb StmtVerb, sql string) *QueryDescriptor {
+		return &QueryDescriptor{Name: sql, StmtID: id, StmtVerb: verb, Segments: []string{sql}}
+	}
+	for _, tc := range []struct {
+		sql              string
+		verb             StmtVerb
+		forgets, crdbToo bool
+	}{
+		{"CREATE TEMP TABLE orders (customer text)", VerbOther, true, true},
+		{"ROLLBACK TO SAVEPOINT s", VerbOther, true, true},
+		{"SELECT 1", VerbSelect, false, false},
+		{"SET LOCAL x = 1", VerbOther, false, false},
+		{"TRUNCATE orders", VerbOther, false, true}, // CockroachDB commits the transaction before it
+	} {
+		for _, eng := range []Engine{EnginePostgres, EngineCockroachDB} {
+			cfg := &mockDriverConfig{enableWire: true, describe: &fakeDescriber{}}
+			db := newMockDB(t, cfg)
+			cache := NewStmtCache()
+			flush := func(other *QueryDescriptor) {
+				t.Helper()
+				p := NewPipeline(ctx, db, cache, nil, false, eng)
+				producer := fwdRow(p, fwdGetOrder, "x")
+				fwdExec(p, fwdUpdate, 0.1, bound(p, producer.Arg()), int64(7))
+				if other != nil { // after the statement that needs the types: no fallback, it only runs
+					key := MakeVariantKey(other.StmtID, 0, 0, 0)
+					p.QueueExec(other.StmtID, other, RenderInput{}, key, nil, &[]any{}, nil)
+				}
+				if err := p.Flush(); err != nil {
+					t.Fatalf("%s: %v", tc.sql, err)
+				}
+			}
+			flush(nil)
+			flush(nil)
+			if n := cache.Stats().WireDescribes; n != 1 {
+				t.Fatalf("%s: %d describes of the same shape, want one", tc.sql, n)
+			}
+			flush(stmt(9701, tc.verb, tc.sql))
+			flush(nil)
+			want := uint64(1)
+			if tc.forgets && eng == EnginePostgres || tc.crdbToo && eng == EngineCockroachDB {
+				want = 2
+			}
+			if n := cache.Stats().WireDescribes; n != want {
+				t.Errorf("%s on %s: %d describes, want %d", tc.sql, eng, n, want)
+			}
+		}
+	}
+}
+
+// Only the engines that describe parameter types have descriptions to forget; none is forgotten without a
+// cache.
+func TestFlushForgetsParamTypesOnlyWhereTheyAreCached(t *testing.T) {
+	t.Parallel()
+	create := &QueryDescriptor{Name: "Create", StmtID: 9702, StmtVerb: VerbOther,
+		Segments: []string{"CREATE TABLE t (v int)"}}
+	key := MakeVariantKey(create.StmtID, 0, 0, 0)
+	for _, eng := range []Engine{EnginePostgres, EngineCockroachDB, EngineMySQL, EngineMariaDB, EngineSQLite} {
+		cache := NewStmtCache()
+		epoch := cache.paramTypesEpoch()
+		p := NewPipeline(context.Background(), newMockDB(t, &mockDriverConfig{}), cache, nil, false, eng)
+		p.QueueExec(create.StmtID, create, RenderInput{}, key, nil, &[]any{}, nil)
+		if err := p.Flush(); err != nil {
+			t.Fatalf("%s: %v", eng, err)
+		}
+		if forgot := cache.paramTypesEpoch() != epoch; forgot != (eng.Dialect() == DialectDollar) {
+			t.Errorf("%s: forgot the descriptions: %v", eng, forgot)
+		}
+	}
+	// no cache: nothing to forget, nothing to fail
+	(*StmtCache)(nil).forgetParamTypesAfter([]PipelineOp{{Desc: create}}, false)
+}
+
+// An operation that needs the types, queued after a statement that CockroachDB commits before (TRUNCATE),
+// goes on the sequential path there, and is described as usual elsewhere.
+func TestDescribeParamTypesAfterAStatementCockroachCommitsBefore(t *testing.T) {
+	t.Parallel()
+	truncate := &QueryDescriptor{Name: "Truncate", StmtID: 9703, StmtVerb: VerbOther,
+		Segments: []string{"TRUNCATE orders"}}
+	for _, cockroach := range []bool{false, true} {
+		p := fwdPipeline(EnginePostgres)
+		fwdExec(p, truncate)
+		producer := fwdRow(p, fwdGetOrder, "x")
+		fwdExec(p, fwdUpdate, 0.1, bound(p, producer.Arg()), int64(7))
+		ops, d := fwdOps(p), &fakeDescriber{}
+		_, err := describeParamTypes(context.Background(), d, NewStmtCache(), ops, false, cockroach)
+		if got := errors.Is(err, ErrWireNotApplicable); got != cockroach || !got && err != nil {
+			t.Errorf("CockroachDB %v: %v", cockroach, err)
 		}
 	}
 }

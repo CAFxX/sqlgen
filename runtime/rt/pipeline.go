@@ -2255,6 +2255,9 @@ func (p *Pipeline) run() (err error) {
 	p.flushed = true
 	p.syncOpsFromPtrs()
 	defer p.releaseArgBufs()
+	if p.dialect == DialectDollar {
+		defer func() { p.cache.forgetParamTypesAfter(p.ops, p.engine == EngineCockroachDB) }()
+	}
 
 	if p.buildErr != nil {
 		return p.buildErr

@@ -343,7 +343,8 @@ func TestSettingsChecksPlacement(t *testing.T) {
 			t.Errorf("%q precedes queries", q)
 		}
 	}
-	for _, q := range []string{"/* /* nested */ */ SET x = 1", "-- c\r\n LOCK t", "/**/set x = 1", "SET/* /* */ */x = 1"} {
+	for _, q := range []string{"/* /* nested */ */ SET x = 1", "-- c\r\n LOCK t", "/**/set x = 1", "SET/* /* */ */x = 1",
+		"\f\vSET\fLOCAL\vx = 1", "SET\fx = 1", "LOCK\vt"} {
 		if !precedesQueries(q) {
 			t.Errorf("%q does not precede queries", q)
 		}

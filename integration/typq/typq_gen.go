@@ -25,7 +25,7 @@ type Queries struct {
 	cache       *rt.StmtCache
 	txCache     *rt.TxStmtCache
 	usePrepared bool
-	fastSlots   *[45]atomic.Pointer[rt.ManagedStmt]
+	fastSlots   *[54]atomic.Pointer[rt.ManagedStmt]
 }
 
 // New creates a new Queries instance with a dedicated StmtCache configured by opts. The views made by
@@ -35,7 +35,7 @@ func New(db *sql.DB, opts ...runtime.CacheOption) *Queries {
 		db:          db,
 		cache:       rt.NewStmtCache(opts...),
 		usePrepared: true,
-		fastSlots:   new([45]atomic.Pointer[rt.ManagedStmt]),
+		fastSlots:   new([54]atomic.Pointer[rt.ManagedStmt]),
 	}
 }
 
@@ -5611,6 +5611,528 @@ func (pl *Pipeline) ScSrc(kParam int64) *runtime.RowFuture[float64] {
 		func(rs rt.RowScanner, dst *float64) error { return scanScSrcRow(rs, dst, colMask) },
 	)
 	return (*runtime.RowFuture[float64])(fut)
+}
+
+type paramsScSetLocalSearchPath struct {
+}
+
+var descScSetLocalSearchPath = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:      "ScSetLocalSearchPath",
+	Package:   "typq",
+	StaticSQL: "SET LOCAL search_path TO sg_other, public",
+	Segments:  []string{"SET LOCAL search_path TO sg_other, public"},
+})
+
+func expandScSetLocalSearchPathParams(dst *[]any, dialect rt.Dialect, p paramsScSetLocalSearchPath) error {
+	_ = dialect
+	_ = p
+	return nil
+}
+
+func computeScSetLocalSearchPathKey(p paramsScSetLocalSearchPath) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 4
+	vk := rt.MakeVariantKey(descScSetLocalSearchPath.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+func (q *Queries) ScSetLocalSearchPath(ctx context.Context) (sql.Result, error) {
+	p := paramsScSetLocalSearchPath{}
+	vk, colMask, flagMask, approxArgs := computeScSetLocalSearchPathKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
+	_ = expandScSetLocalSearchPathParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descScSetLocalSearchPath.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[45], sqlDialect, descScSetLocalSearchPath, &in, (*argBuf)...)
+}
+
+func (pl *Pipeline) ScSetLocalSearchPath() *runtime.ExecFuture {
+	p := paramsScSetLocalSearchPath{}
+	vk, colMask, flagMask, approxArgs := computeScSetLocalSearchPathKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	expandErr := expandScSetLocalSearchPathParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[rt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[45]
+	}
+	fut := pl.p.QueueExec(descScSetLocalSearchPath.StmtID, descScSetLocalSearchPath, in, vk, slot, argBuf, expandErr)
+	return (*runtime.ExecFuture)(fut)
+}
+
+type paramsScSetLocalEscaped struct {
+}
+
+var descScSetLocalEscaped = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:      "ScSetLocalEscaped",
+	Package:   "typq",
+	StaticSQL: "SET LOCAL U&\"search\\005fpath\" TO sg_other, public",
+	Segments:  []string{"SET LOCAL U&\"search\\005fpath\" TO sg_other, public"},
+})
+
+func expandScSetLocalEscapedParams(dst *[]any, dialect rt.Dialect, p paramsScSetLocalEscaped) error {
+	_ = dialect
+	_ = p
+	return nil
+}
+
+func computeScSetLocalEscapedKey(p paramsScSetLocalEscaped) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 4
+	vk := rt.MakeVariantKey(descScSetLocalEscaped.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+func (q *Queries) ScSetLocalEscaped(ctx context.Context) (sql.Result, error) {
+	p := paramsScSetLocalEscaped{}
+	vk, colMask, flagMask, approxArgs := computeScSetLocalEscapedKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
+	_ = expandScSetLocalEscapedParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descScSetLocalEscaped.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[46], sqlDialect, descScSetLocalEscaped, &in, (*argBuf)...)
+}
+
+func (pl *Pipeline) ScSetLocalEscaped() *runtime.ExecFuture {
+	p := paramsScSetLocalEscaped{}
+	vk, colMask, flagMask, approxArgs := computeScSetLocalEscapedKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	expandErr := expandScSetLocalEscapedParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[rt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[46]
+	}
+	fut := pl.p.QueueExec(descScSetLocalEscaped.StmtID, descScSetLocalEscaped, in, vk, slot, argBuf, expandErr)
+	return (*runtime.ExecFuture)(fut)
+}
+
+type paramsScSetLocalFormFeed struct {
+}
+
+var descScSetLocalFormFeed = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:      "ScSetLocalFormFeed",
+	Package:   "typq",
+	StaticSQL: "SET LOCAL\fsearch_path TO sg_other, public",
+	Segments:  []string{"SET LOCAL\fsearch_path TO sg_other, public"},
+})
+
+func expandScSetLocalFormFeedParams(dst *[]any, dialect rt.Dialect, p paramsScSetLocalFormFeed) error {
+	_ = dialect
+	_ = p
+	return nil
+}
+
+func computeScSetLocalFormFeedKey(p paramsScSetLocalFormFeed) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 4
+	vk := rt.MakeVariantKey(descScSetLocalFormFeed.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+func (q *Queries) ScSetLocalFormFeed(ctx context.Context) (sql.Result, error) {
+	p := paramsScSetLocalFormFeed{}
+	vk, colMask, flagMask, approxArgs := computeScSetLocalFormFeedKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
+	_ = expandScSetLocalFormFeedParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descScSetLocalFormFeed.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[47], sqlDialect, descScSetLocalFormFeed, &in, (*argBuf)...)
+}
+
+func (pl *Pipeline) ScSetLocalFormFeed() *runtime.ExecFuture {
+	p := paramsScSetLocalFormFeed{}
+	vk, colMask, flagMask, approxArgs := computeScSetLocalFormFeedKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	expandErr := expandScSetLocalFormFeedParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[rt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[47]
+	}
+	fut := pl.p.QueueExec(descScSetLocalFormFeed.StmtID, descScSetLocalFormFeed, in, vk, slot, argBuf, expandErr)
+	return (*runtime.ExecFuture)(fut)
+}
+
+type paramsScCommit struct {
+}
+
+var descScCommit = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:      "ScCommit",
+	Package:   "typq",
+	StaticSQL: "COMMIT",
+	Segments:  []string{"COMMIT"},
+})
+
+func expandScCommitParams(dst *[]any, dialect rt.Dialect, p paramsScCommit) error {
+	_ = dialect
+	_ = p
+	return nil
+}
+
+func computeScCommitKey(p paramsScCommit) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 4
+	vk := rt.MakeVariantKey(descScCommit.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+func (q *Queries) ScCommit(ctx context.Context) (sql.Result, error) {
+	p := paramsScCommit{}
+	vk, colMask, flagMask, approxArgs := computeScCommitKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
+	_ = expandScCommitParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descScCommit.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[48], sqlDialect, descScCommit, &in, (*argBuf)...)
+}
+
+func (pl *Pipeline) ScCommit() *runtime.ExecFuture {
+	p := paramsScCommit{}
+	vk, colMask, flagMask, approxArgs := computeScCommitKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	expandErr := expandScCommitParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[rt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[48]
+	}
+	fut := pl.p.QueueExec(descScCommit.StmtID, descScCommit, in, vk, slot, argBuf, expandErr)
+	return (*runtime.ExecFuture)(fut)
+}
+
+type paramsScSavepoint struct {
+}
+
+var descScSavepoint = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:      "ScSavepoint",
+	Package:   "typq",
+	StaticSQL: "SAVEPOINT sg_sp",
+	Segments:  []string{"SAVEPOINT sg_sp"},
+})
+
+func expandScSavepointParams(dst *[]any, dialect rt.Dialect, p paramsScSavepoint) error {
+	_ = dialect
+	_ = p
+	return nil
+}
+
+func computeScSavepointKey(p paramsScSavepoint) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 4
+	vk := rt.MakeVariantKey(descScSavepoint.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+func (q *Queries) ScSavepoint(ctx context.Context) (sql.Result, error) {
+	p := paramsScSavepoint{}
+	vk, colMask, flagMask, approxArgs := computeScSavepointKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
+	_ = expandScSavepointParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descScSavepoint.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[49], sqlDialect, descScSavepoint, &in, (*argBuf)...)
+}
+
+func (pl *Pipeline) ScSavepoint() *runtime.ExecFuture {
+	p := paramsScSavepoint{}
+	vk, colMask, flagMask, approxArgs := computeScSavepointKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	expandErr := expandScSavepointParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[rt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[49]
+	}
+	fut := pl.p.QueueExec(descScSavepoint.StmtID, descScSavepoint, in, vk, slot, argBuf, expandErr)
+	return (*runtime.ExecFuture)(fut)
+}
+
+type paramsScRollbackTo struct {
+}
+
+var descScRollbackTo = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:      "ScRollbackTo",
+	Package:   "typq",
+	StaticSQL: "ROLLBACK TO SAVEPOINT sg_sp",
+	Segments:  []string{"ROLLBACK TO SAVEPOINT sg_sp"},
+})
+
+func expandScRollbackToParams(dst *[]any, dialect rt.Dialect, p paramsScRollbackTo) error {
+	_ = dialect
+	_ = p
+	return nil
+}
+
+func computeScRollbackToKey(p paramsScRollbackTo) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 4
+	vk := rt.MakeVariantKey(descScRollbackTo.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+func (q *Queries) ScRollbackTo(ctx context.Context) (sql.Result, error) {
+	p := paramsScRollbackTo{}
+	vk, colMask, flagMask, approxArgs := computeScRollbackToKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
+	_ = expandScRollbackToParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descScRollbackTo.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[50], sqlDialect, descScRollbackTo, &in, (*argBuf)...)
+}
+
+func (pl *Pipeline) ScRollbackTo() *runtime.ExecFuture {
+	p := paramsScRollbackTo{}
+	vk, colMask, flagMask, approxArgs := computeScRollbackToKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	expandErr := expandScRollbackToParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[rt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[50]
+	}
+	fut := pl.p.QueueExec(descScRollbackTo.StmtID, descScRollbackTo, in, vk, slot, argBuf, expandErr)
+	return (*runtime.ExecFuture)(fut)
+}
+
+type paramsScAlterReal struct {
+}
+
+var descScAlterReal = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:      "ScAlterReal",
+	Package:   "typq",
+	StaticSQL: "ALTER TABLE sg_sc ALTER v TYPE real",
+	Segments:  []string{"ALTER TABLE sg_sc ALTER v TYPE real"},
+})
+
+func expandScAlterRealParams(dst *[]any, dialect rt.Dialect, p paramsScAlterReal) error {
+	_ = dialect
+	_ = p
+	return nil
+}
+
+func computeScAlterRealKey(p paramsScAlterReal) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 4
+	vk := rt.MakeVariantKey(descScAlterReal.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+func (q *Queries) ScAlterReal(ctx context.Context) (sql.Result, error) {
+	p := paramsScAlterReal{}
+	vk, colMask, flagMask, approxArgs := computeScAlterRealKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
+	_ = expandScAlterRealParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descScAlterReal.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[51], sqlDialect, descScAlterReal, &in, (*argBuf)...)
+}
+
+func (pl *Pipeline) ScAlterReal() *runtime.ExecFuture {
+	p := paramsScAlterReal{}
+	vk, colMask, flagMask, approxArgs := computeScAlterRealKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	expandErr := expandScAlterRealParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[rt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[51]
+	}
+	fut := pl.p.QueueExec(descScAlterReal.StmtID, descScAlterReal, in, vk, slot, argBuf, expandErr)
+	return (*runtime.ExecFuture)(fut)
+}
+
+type paramsScAlterDouble struct {
+}
+
+var descScAlterDouble = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:      "ScAlterDouble",
+	Package:   "typq",
+	StaticSQL: "ALTER TABLE sg_sc ALTER v TYPE float8",
+	Segments:  []string{"ALTER TABLE sg_sc ALTER v TYPE float8"},
+})
+
+func expandScAlterDoubleParams(dst *[]any, dialect rt.Dialect, p paramsScAlterDouble) error {
+	_ = dialect
+	_ = p
+	return nil
+}
+
+func computeScAlterDoubleKey(p paramsScAlterDouble) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 4
+	vk := rt.MakeVariantKey(descScAlterDouble.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+func (q *Queries) ScAlterDouble(ctx context.Context) (sql.Result, error) {
+	p := paramsScAlterDouble{}
+	vk, colMask, flagMask, approxArgs := computeScAlterDoubleKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
+	_ = expandScAlterDoubleParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descScAlterDouble.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[52], sqlDialect, descScAlterDouble, &in, (*argBuf)...)
+}
+
+func (pl *Pipeline) ScAlterDouble() *runtime.ExecFuture {
+	p := paramsScAlterDouble{}
+	vk, colMask, flagMask, approxArgs := computeScAlterDoubleKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	expandErr := expandScAlterDoubleParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[rt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[52]
+	}
+	fut := pl.p.QueueExec(descScAlterDouble.StmtID, descScAlterDouble, in, vk, slot, argBuf, expandErr)
+	return (*runtime.ExecFuture)(fut)
+}
+
+type paramsScCreateTemp struct {
+}
+
+var descScCreateTemp = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:      "ScCreateTemp",
+	Package:   "typq",
+	StaticSQL: "CREATE TEMP TABLE sg_sc (id int8, v real) ON COMMIT DROP",
+	Segments:  []string{"CREATE TEMP TABLE sg_sc (id int8, v real) ON COMMIT DROP"},
+})
+
+func expandScCreateTempParams(dst *[]any, dialect rt.Dialect, p paramsScCreateTemp) error {
+	_ = dialect
+	_ = p
+	return nil
+}
+
+func computeScCreateTempKey(p paramsScCreateTemp) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 4
+	vk := rt.MakeVariantKey(descScCreateTemp.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+func (q *Queries) ScCreateTemp(ctx context.Context) (sql.Result, error) {
+	p := paramsScCreateTemp{}
+	vk, colMask, flagMask, approxArgs := computeScCreateTempKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
+	_ = expandScCreateTempParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descScCreateTemp.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[53], sqlDialect, descScCreateTemp, &in, (*argBuf)...)
+}
+
+func (pl *Pipeline) ScCreateTemp() *runtime.ExecFuture {
+	p := paramsScCreateTemp{}
+	vk, colMask, flagMask, approxArgs := computeScCreateTempKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	expandErr := expandScCreateTempParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[rt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[53]
+	}
+	fut := pl.p.QueueExec(descScCreateTemp.StmtID, descScCreateTemp, in, vk, slot, argBuf, expandErr)
+	return (*runtime.ExecFuture)(fut)
 }
 
 type block_FrAbove struct {

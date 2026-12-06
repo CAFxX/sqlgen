@@ -17,6 +17,7 @@ import (
 	"database/sql/driver"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -340,6 +341,8 @@ func TestRealEnginePGWireTypesAfterOtherStatementsInTheSameFlush(t *testing.T) {
 		}
 		for _, s := range []string{
 			"CREATE TABLE sg_sc (id int8, v " + col + ")",
+			"CREATE SCHEMA sg_other", // what a SET LOCAL search_path makes sg_sc resolve to
+			"CREATE TABLE sg_other.sg_sc (id int8, v float8)",
 			"CREATE TABLE sg_sc_src (k int8 PRIMARY KEY, d float8)",
 			"INSERT INTO sg_sc_src VALUES (1, 0.1)",
 		} {
@@ -373,6 +376,9 @@ func TestRealEnginePGWireTypesAfterOtherStatementsInTheSameFlush(t *testing.T) {
 			{"CREATE INDEX", func(pl *pipe) { pl.ScCreateIndex() }, onCockroach},
 			{"WITH ... INSERT", func(pl *pipe) { pl.ScInsCte(8, 0.5) }, never},
 			{"Try", func(pl *pipe) { pl.Try(func(pl *pipe) { pl.ScIns(7, 0.5) }) }, never},
+			{"SET LOCAL search_path", func(pl *pipe) { pl.ScSetLocalSearchPath() }, always},
+			{`SET LOCAL U&"search\005fpath"`, func(pl *pipe) { pl.ScSetLocalEscaped() }, always},
+			{`SET LOCAL <form feed> search_path`, func(pl *pipe) { pl.ScSetLocalFormFeed() }, always},
 			{"CREATE TEMP TABLE", func(pl *pipe) { pl.ScCreate() }, always},
 			{"a comment, CREATE TEMP TABLE", func(pl *pipe) { pl.ScCommentedCreate() }, always},
 		} {
@@ -417,6 +423,107 @@ func TestRealEnginePGWireTypesAfterOtherStatementsInTheSameFlush(t *testing.T) {
 					t.Errorf("%s, mode %d: %d statement fallbacks, %d single-round-trip pipelines, want 0 and 1",
 						lead.name, mode, fellBack, st.WirePipelines)
 				}
+			}
+		}
+	})
+}
+
+// A statement that ends the transaction (COMMIT), or undoes what an earlier flush of it did (ROLLBACK TO
+// SAVEPOINT of a CREATE TEMP TABLE that shadowed a table), changes what a later forwarded value's statement
+// resolves to or the settings it travels in: the pipeline runs on the sequential path, and stores what the
+// sequential path stores. A column altered by an earlier flush than the one a forwarded value is queued in
+// (whose types are cached by then) is described again.
+func TestRealEnginePGWireTypesAfterTransactionControl(t *testing.T) {
+	t.Parallel()
+	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
+		if !e.isPG() || e.family == famCockroach {
+			t.Skip("PostgreSQL and YugabyteDB: CockroachDB commits before its schema statements anyway")
+		}
+		ctx := ctxT(t)
+		for _, s := range []string{
+			"CREATE TABLE sg_sc (id int8, v float8)", // a temporary sg_sc (v real) shadows it
+			"CREATE TABLE sg_sc_src (k int8 PRIMARY KEY, d float8)",
+			"INSERT INTO sg_sc_src VALUES (1, 0.1)",
+		} {
+			mustExec(t, db, s)
+		}
+		cfg, err := pgx.ParseConfig(e.dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wdb := sql.OpenDB(pgxwire.Connector(cfg))
+		wdb.SetMaxOpenConns(1) // a temporary table lives on one connection
+		t.Cleanup(func() { _ = wdb.Close() })
+		for _, tc := range []struct {
+			name       string
+			sequential uint64 // the pipelines that run on the sequential path (a statement fallback), wire preferred
+			body       func(q *typq.Queries, id int64) (*runtime.RowFuture[float64], error)
+		}{
+			{"ROLLBACK TO SAVEPOINT", 1, func(q *typq.Queries, id int64) (fut *runtime.RowFuture[float64], err error) {
+				err = q.InTx(ctx, nil, func(qt *typq.Queries) error {
+					pl := qt.Pipeline(ctx)
+					pl.ScSavepoint()
+					pl.ScCreateTemp()
+					if err := pl.Flush(); err != nil {
+						return err
+					}
+					pl = qt.Pipeline(ctx)
+					pl.ScRollbackTo()
+					pl.ScInsFwd(id, pl.ScSrc(1).Arg())
+					fut = pl.ScGet(id)
+					return pl.Flush()
+				})
+				return fut, err
+			}},
+			{"COMMIT", 1, func(q *typq.Queries, id int64) (*runtime.RowFuture[float64], error) {
+				pl := q.Pipeline(ctx)
+				pl.ScCommit()
+				pl.ScInsFwd(id, pl.ScSrc(1).Arg())
+				fut := pl.ScGet(id)
+				return fut, pl.Flush()
+			}},
+			{"ALTER TABLE in an earlier flush", 0, func(q *typq.Queries, id int64) (*runtime.RowFuture[float64],
+				error) {
+				for _, flush := range []func(pl *typq.Pipeline){
+					func(pl *typq.Pipeline) { pl.ScAlterReal() },
+					func(pl *typq.Pipeline) { pl.ScInsFwd(id+1000, pl.ScSrc(1).Arg()) }, // describes: real
+					func(pl *typq.Pipeline) { pl.ScAlterDouble() },
+				} {
+					pl := q.Pipeline(ctx)
+					flush(pl)
+					if err := pl.Flush(); err != nil {
+						return nil, err
+					}
+				}
+				pl := q.Pipeline(ctx)
+				pl.ScInsFwd(id, pl.ScSrc(1).Arg()) // must describe again: float8
+				fut := pl.ScGet(id)
+				return fut, pl.Flush()
+			}},
+		} {
+			stored := map[runtime.WireMode]string{}
+			for i, mode := range []runtime.WireMode{runtime.WireOff, runtime.WirePreferred} {
+				q := typq.New(wdb, runtime.WithWire(mode))
+				fut, err := tc.body(q, int64(100+i))
+				v := 0.0
+				if err == nil {
+					v, err = fut.Get()
+				}
+				if err != nil {
+					stored[mode] = "error: " + err.Error()
+				} else {
+					stored[mode] = strconv.FormatFloat(v, 'g', -1, 64)
+				}
+				if st := q.CacheStats(); mode == runtime.WirePreferred && (st.SequentialPipelines != tc.sequential ||
+					st.FallbackReasons[runtime.FallbackStatement] != tc.sequential) {
+					t.Errorf("%s: %d sequential pipelines, %d statement fallbacks, want %d", tc.name,
+						st.SequentialPipelines,
+						st.FallbackReasons[runtime.FallbackStatement], tc.sequential)
+				}
+			}
+			if stored[runtime.WireOff] != stored[runtime.WirePreferred] {
+				t.Errorf("%s: sequential %s, single round trip %s", tc.name, stored[runtime.WireOff],
+					stored[runtime.WirePreferred])
 			}
 		}
 	})
