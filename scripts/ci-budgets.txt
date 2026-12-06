@@ -1,19 +1,17 @@
 # Time budgets of the jobs of ci.yml in seconds, from the job's clock (after the checkout) to its last test step;
 # scripts/ci-budget.sh fails a job that exceeds its budget (and only warns when there was no build cache). A budget is
-# at least twice the longest recorded duration, and no less than two minutes, so that a slow runner or image pull does
-# not trip it, while a suite that starts running serially again does. Raise one only with the new measurement and the
-# reason. Recorded: the longer of runs 47352387934 and 47354931667 (2026-12-04), with a build cache.
+# 1.6 times the longest recorded duration (rounded up to 10 s), and no less than two minutes, so that a slow runner or
+# image pull does not trip it, while a suite that starts running serially again does. Raise one only with the new
+# measurement and the reason. Recorded: the longest of runs 47686235367, 47687979622, 47691100195 and 47692913782
+# (2026-12-06), with a build cache.
 #
-# job                 budget
-test                  120  # recorded 30
-race                  180  # recorded 66
-marketplace           120  # recorded 32
-engines-postgres15    150  # recorded 58
-engines-postgres18    150  # recorded 62
-engines-cockroach     240  # recorded 119 (84 in the other run)
-engines-mysql84       150  # recorded 61
-engines-mysql97       150  # recorded 59
-engines-mariadb1011   150  # recorded 60
-engines-mariadb123    150  # recorded 41
-engines-tidb          180  # recorded 73
-engines-yugabyte      300  # recorded 150 (the longer of its two shards)
+# job                             budget
+test                               120  # recorded 34
+race                               150  # recorded 89
+engines-postgres15                 120  # recorded 44
+engines-postgres18                 140  # recorded 83 (the marketplace tests included)
+engines-cockroach                  180  # recorded 108 (the longer of its two shards)
+engines-mysql84,mysql97            130  # recorded 81 (two engines on one runner)
+engines-mariadb1011,mariadb123     130  # recorded 77 (two engines on one runner)
+engines-tidb                       120  # recorded 69
+engines-yugabyte                   200  # recorded 119 (the longest of its three shards)

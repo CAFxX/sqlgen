@@ -1,6 +1,7 @@
 package sqlgen_test
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"os"
@@ -53,7 +54,7 @@ type ciJob struct {
 			}
 		}
 	}
-	Steps []struct{ Name, Run, Uses, If string }
+	Steps []struct{ Name, ID, Run, Uses, If string }
 }
 
 func readCI(t *testing.T) ciWorkflow {
@@ -92,7 +93,12 @@ func TestEveryEngineRunsEveryShard(t *testing.T) {
 	if err := yaml.Unmarshal(raw, &compose); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := job.engines(), slices.Sorted(maps.Keys(compose.Services)); !slices.Equal(got, want) {
+	var served []string // the engines of the job, a comma separated pair sharing a runner counted as two
+	for _, e := range job.engines() {
+		served = append(served, strings.Split(e, ",")...)
+	}
+	slices.Sort(served)
+	if got, want := served, slices.Sorted(maps.Keys(compose.Services)); !slices.Equal(got, want) {
 		t.Errorf("the engines job runs %v, docker-compose.yml has %v", got, want)
 	}
 	shards, others := map[string][]string{}, map[string]int{}
@@ -115,22 +121,72 @@ func TestEveryEngineRunsEveryShard(t *testing.T) {
 			t.Errorf("%s: shards %v (want %v), %d of them running its other suites (want 1)", engine, got, want, others[engine])
 		}
 	}
-	integration := 0
-	for _, s := range job.Steps {
+	checkEngineSteps(t, job)
+}
+
+// The steps of the engines job that bring an engine up and use it, in the order that keeps the job fast and honest:
+// the engines start in the background right after the checkout (before the Go setup, whose time they overlap), are
+// waited for exactly once before the first suite, and every suite then runs whether or not another failed, as long as
+// the engines are up (the job fails at the end, with every failing suite named by its own step). Each suite runs
+// exactly once, the marketplace tests in the postgres18 leg only, and each part of a sharded engine runs its own.
+func checkEngineSteps(t *testing.T, job ciJob) {
+	t.Helper()
+	const whenUp = "${{ !cancelled() && steps.up.outcome == 'success'"
+	count := map[string]int{}
+	var start, setup, wait, firstSuite = -1, -1, -1, -1
+	for i, s := range job.Steps {
 		switch {
-		case strings.Contains(s.Run, "make test-integration"):
-			integration++
-			if s.If != "" || !strings.Contains(s.Run, "SHARD=${{ matrix.shard }}") {
-				t.Errorf("step %q: every shard must run the integration suite, its own part: if %q, run %q", s.Name, s.If, s.Run)
+		case strings.Contains(s.Run, "scripts/ci-engines.sh start"):
+			count["start"]++
+			start = i
+			if strings.TrimSpace(s.Run) != "scripts/ci-engines.sh start ${{ matrix.engine }}" {
+				t.Errorf("step %q: run %q", s.Name, s.Run)
+			}
+		case s.Uses == "./.github/actions/go":
+			count["setup"]++
+			setup = i
+		case strings.Contains(s.Run, "scripts/ci-engines.sh wait"):
+			count["wait"]++
+			wait = i
+			if s.ID != "up" || s.If != "" || strings.TrimSpace(s.Run) != "scripts/ci-engines.sh wait" {
+				t.Errorf("step %q: id %q, if %q, run %q: the wait must be step `up`, unconditional", s.Name, s.ID, s.If, s.Run)
 			}
 		case strings.Contains(s.Run, "make test-"):
-			if !strings.HasPrefix(s.If, "matrix.integration_only != true") || strings.Contains(s.If, "matrix.shard") {
-				t.Errorf("step %q: if %q", s.Name, s.If)
+			if firstSuite < 0 {
+				firstSuite = i
+			}
+			name := strings.Fields(s.Run)[1]
+			count[name]++
+			var want string
+			switch name {
+			case "test-integration":
+				want = whenUp + " }}"
+				if !strings.Contains(s.Run, "SHARD=${{ matrix.shard }}") {
+					t.Errorf("step %q: every shard must run the integration suite, its own part: run %q", s.Name, s.Run)
+				}
+			case "test-marketplace":
+				// not an engine suite of its own: it runs on the one PostgreSQL 18 server that is up anyway
+				want = whenUp + " && matrix.engine == 'postgres18' }}"
+				if !slices.Contains(job.Strategy.Matrix.Engine, "postgres18") {
+					t.Errorf("step %q: there is no postgres18 leg", s.Name)
+				}
+			default:
+				if !strings.HasPrefix(s.If, whenUp+" && matrix.integration_only != true") || strings.Contains(s.If, "matrix.shard") {
+					t.Errorf("step %q: if %q", s.Name, s.If)
+				}
+			}
+			if want != "" && s.If != want {
+				t.Errorf("step %q: if %q, want %q", s.Name, s.If, want)
 			}
 		}
 	}
-	if integration != 1 {
-		t.Errorf("%d integration steps", integration)
+	for _, step := range []string{"start", "setup", "wait", "test-integration", "test-marketplace", "test-verify", "test-pgxwire", "test-mysqlwire"} {
+		if count[step] != 1 {
+			t.Errorf("%d %s steps, want exactly 1", count[step], step)
+		}
+	}
+	if !(0 <= start && start < setup && setup < wait && wait < firstSuite) {
+		t.Errorf("step order: engines start %d, Go setup %d, engines up %d, first suite %d: want it in this order", start, setup, wait, firstSuite)
 	}
 }
 
@@ -207,6 +263,100 @@ func TestCIBudgetScript(t *testing.T) {
 			out, err := cmd.CombinedOutput()
 			if (err == nil) != c.ok || !strings.Contains(string(out), c.says) {
 				t.Errorf("%v: err = %v, output %q, want success %v and %q", c.args, err, out, c.ok, c.says)
+			}
+		})
+	}
+}
+
+// scripts/ci-engines.sh starts `make engines-up` detached (so it returns while the engines are still coming up) and
+// `wait` replays its output with its exit status.
+func TestCIEnginesScript(t *testing.T) {
+	t.Parallel()
+	if info, err := os.Stat("scripts/ci-engines.sh"); err != nil || info.Mode()&0o100 == 0 {
+		t.Fatalf("ci.yml runs scripts/ci-engines.sh directly, so it must be an executable file: %v", err)
+	}
+	for _, tool := range []string{"setsid", "mkfifo"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skip("the script is for the Linux runners: ", err)
+		}
+	}
+	root, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name   string
+		status int
+	}{{"up", 0}, {"failed", 3}} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			bin := t.TempDir()
+			release := filepath.Join(bin, "release")
+			if out, err := exec.Command("mkfifo", release).CombinedOutput(); err != nil {
+				t.Fatalf("mkfifo: %v: %s", err, out)
+			}
+			// the engines come up when the test says so: until then `make engines-up` is still running
+			fake := fmt.Sprintf("#!/bin/sh\nread _ < %q\necho \"make $*\"\nexit %d\n", release, c.status)
+			if err := os.WriteFile(filepath.Join(bin, "make"), []byte(fake), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			run := func(ctx context.Context, args ...string) (string, int) {
+				cmd := exec.CommandContext(ctx, filepath.Join(root, "scripts/ci-engines.sh"), args...)
+				cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+bin)
+				out, err := cmd.CombinedOutput()
+				if exitErr, ok := err.(*exec.ExitError); ok {
+					return string(out), exitErr.ExitCode()
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				return string(out), 0
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			if out, code := run(ctx, "start", "cockroach"); out != "" || code != 0 {
+				t.Fatalf("start: exit %d, output %q: it must return at once, while the engines are not up, and silently", code, out)
+			}
+			released := make(chan error, 1)
+			go func() { released <- os.WriteFile(release, []byte("up\n"), 0o600) }()
+			out, code := run(ctx, "wait")
+			if code != c.status || !strings.Contains(out, "make engines-up ENGINES=cockroach") {
+				t.Errorf("wait: exit %d (want %d), output %q", code, c.status, out)
+			}
+			if err := <-released; err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	out, err := exec.Command(filepath.Join(root, "scripts/ci-engines.sh"), "bogus").CombinedOutput()
+	if exitErr, ok := err.(*exec.ExitError); !ok || exitErr.ExitCode() != 2 {
+		t.Errorf("unknown command: %v, %q, want exit 2", err, out)
+	}
+}
+
+// The coverage gate of a wire driver applies to each engine of a comma separated list on its own: a pair of engines
+// sharing a CI runner must not pass because the other engine covers what this one does not.
+func TestWireDriversAreGatedPerEngine(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("make"); err != nil {
+		t.Skip(err)
+	}
+	for _, c := range []struct{ target, module, engines string }{
+		{"test-mysqlwire", "mysqlwire", "mysql84,mysql97"},
+		{"test-pgxwire", "pgxwire", "postgres15,postgres18"},
+	} {
+		t.Run(c.target, func(t *testing.T) {
+			t.Parallel()
+			out, err := exec.Command("make", "-n", c.target, "ENGINES="+c.engines).CombinedOutput() // -n: print, do not run
+			if err != nil {
+				t.Fatalf("%v: %s", err, out)
+			}
+			for _, engine := range strings.Split(c.engines, ",") {
+				run := fmt.Sprintf("cd %s && SQLGEN_ENGINES=%s go test", c.module, engine)
+				gate := fmt.Sprintf(`if [ -n "%s" ]; then cd %s && ../scripts/covgate.sh cover.out 90 %s;`, engine, c.module, c.module)
+				if strings.Count(string(out), run) != 1 || strings.Count(string(out), gate) != 1 || strings.Index(string(out), run) > strings.Index(string(out), gate) {
+					t.Errorf("%s: want one test run of %s followed by its own coverage gate in:\n%s", c.engines, engine, out)
+				}
 			}
 		})
 	}
