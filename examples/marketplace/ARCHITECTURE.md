@@ -161,16 +161,16 @@ it (an order line cannot point at a listing of another marketplace).
 - **JSONB** only for genuinely free-form data (tenant settings, product metadata, audit details, export attributes);
   never for something a query filters on. Variants and attributes that drive a purchase are relational or typed EAV.
 - **EAV** (catalog): definitions tied to a category and inherited by its subtree; values typed by a discriminator
-  checked against the definition by a composite FK, exactly one typed column set (a `CHECK`), enum options tied to
-  the same attribute by FK, applicability to the product's category by the catalog's statements (the writes that
-  could strand a value, that is a value write, a product's category change and a category move, each check afterwards
-  and fail the pipeline; value writers take the tenant's category lock shared, category moves exclusive, so a move and
-  a value written below it cannot both pass, and hold the products they write for `FOR SHARE`, so that a product's
-  change of category, which updates the row, and a value written for it cannot both pass either), and a definition's
-  category fixed by privilege (the column is left out of the UPDATE grant).
-  Decimal attributes are specifications, never money, and they are exact end to end: written, read back (the product
-  page too) and used as range bounds and facet bounds as `platform.Decimal` (a string in JSON), never as `float64`. Tests:
-  `TestAttributeValuesAreTypedAndScoped`, `TestFacetBoundsFindWhatTheyCameFrom`.
+  checked against the definition by a composite FK, exactly one typed column set (a `CHECK`), enum options tied to the
+  same attribute by FK, applicability to the product's category by the catalog's statements (the writes that could
+  strand a value, that is a value write, a product's category change and a category move, each check afterwards and fail
+  the pipeline; value writers take the tenant's category lock shared, category moves exclusive, so a move and a value
+  written below it cannot both pass, and hold the products they write for `FOR SHARE`, so that a product's change of
+  category, which updates the row, and a value written for it cannot both pass either), and a definition's category
+  fixed by privilege (the column is left out of the UPDATE grant). Decimal attributes are specifications, never money,
+  and they are exact end to end: written, read back (the product page too) and used as range bounds and facet bounds as
+  `platform.Decimal` (a string in JSON), never as `float64`. Tests: `TestAttributeValuesAreTypedAndScoped`,
+  `TestFacetBoundsFindWhatTheyCameFrom`.
 - **What travels back is bounded.** Whatever a client sends back as a filter or inside a cursor (titles, creation
   times, brand slugs, attribute keys, option values, free-text values) has the same bound as a constraint and in the Go
   that accepts it, so no page or facet shows a value a search refuses (`TestDatabaseAdmitsWhatSearchCanFilterOn` and
@@ -178,15 +178,15 @@ it (an order line cannot point at a listing of another marketplace).
 - **Graph** (catalog): the category tree is an adjacency list with recursive CTEs and a concurrency-safe acyclicity
   guard (`MoveCategory` queues a per-tenant advisory lock, a guard statement that returns a row for a move under the
   category's own subtree, and the update; the second of two opposite moves waits for the lock and then sees the first;
-  `TestCategoryTreeCannotBecomeCyclic` includes a deterministic race that fails without the lock; the writes that
-  take the lock are refused under any isolation level but READ COMMITTED, because a snapshot taken before the wait
-  cannot see the move it waited for); `product_relations` is a typed edge table with real FKs (symmetric kinds stored once, smaller id first),
-  traversed with a cycle-safe recursive CTE. A bundle explodes into its leaf components level by level, the
-  quantities of a component added up at each level, so the cost grows with the links read and not with the paths
-  through them (exponential in the depth). It is bounded: 32 levels, 1000 links (one counting once per level it is
-  reached at) and 10^12 of a component; a cycle exceeds the depth. Past a bound nothing is listed, the page says
-  `components_omitted` and the server logs it (`TestBundlesExplodeLikeTheirPaths`, `TestBundleExpansionIsBounded`).
-  The write side refuses what the read side would have to cut off (see "Bundle graph" below).
+  `TestCategoryTreeCannotBecomeCyclic` includes a deterministic race that fails without the lock; the writes that take
+  the lock are refused under any isolation level but READ COMMITTED, because a snapshot taken before the wait cannot see
+  the move it waited for); `product_relations` is a typed edge table with real FKs (symmetric kinds stored once, smaller
+  id first), traversed with a cycle-safe recursive CTE. A bundle explodes into its leaf components level by level, the
+  quantities of a component added up at each level, so the cost grows with the links read and not with the paths through
+  them (exponential in the depth). It is bounded: 32 levels, 1000 links (one counting once per level it is reached at)
+  and 10^12 of a component; a cycle exceeds the depth. Past a bound nothing is listed, the page says
+  `components_omitted` and the server logs it (`TestBundlesExplodeLikeTheirPaths`, `TestBundleExpansionIsBounded`). The
+  write side refuses what the read side would have to cut off (see "Bundle graph" below).
 - **Size of a product** (catalog): the pages list every variant, image and attribute value of a product, so the module
   keeps a counter per product (`catalog.product_sizes`) with the limits as named `CHECK`s: at most 100 variants, 20
   images, 50 attribute values and 50 bundles the product is part of. Every statement that writes those rows is one
@@ -197,27 +197,27 @@ it (an order line cannot point at a listing of another marketplace).
   limit, the limit plus one, an over-limit batch that stores nothing, a race for the last place),
   `TestCountersAreTheNumberOfRows` (random sequences), `TestOnlyBundlesAreCounted`.
 - **Bundle graph** (catalog): a write of `part_of_bundle` edges (`ImportRelations`, at most 200 edges a call) is the
-  guards' pipeline, all on the caller's transaction: `platform.RequireReadCommitted` (which
-  fails the pipeline under any other isolation level: the guards see what the writer they waited for committed only under READ COMMITTED), the tenant's
-  bundle-graph advisory lock (`LockBundleGraph`, exclusive, until the transaction ends; written as a bare `SELECT
-  pg_advisory_xact_lock(...)` because `SELECT 1 FROM pg_advisory_xact_lock(k) WHERE <check>` never takes the lock when
-  the check is false), the write with its counter, then three guard statements that must return no row:
+  guards' pipeline, all on the caller's transaction: `platform.RequireReadCommitted` (which fails the pipeline under any
+  other isolation level: the guards see what the writer they waited for committed only under READ COMMITTED), the
+  tenant's bundle-graph advisory lock (`LockBundleGraph`, exclusive, until the transaction ends; written as a bare
+  `SELECT pg_advisory_xact_lock(...)` because `SELECT 1 FROM pg_advisory_xact_lock(k) WHERE <check>` never takes the
+  lock when the check is false), the write with its counter, then three guard statements that must return no row:
   `BundleContainers` (the bundles written to and every bundle that contains them, however deep, are at most
-  `MaxBundleContainers` = 200: it is what the other two walk, so what they cost), `BundleCycle` (a written bundle is
-  its own container after a step or more, found with a recursive CTE under `UNION`, so an existing cycle cannot loop
-  it) and `BundleOverBounds` (the expansion of each of those bundles, level by level as the read does, passes the
-  depth 32, the 1000 links or 10^12 of a component). A refusal fails the pipeline, so the whole write rolls back;
-  `catalog.AsBoundError` gives `BundleCycle`, `TooManyContainers`, `BundleOverBounds` (a product that is part of itself is
-  the CHECK `product_relations_no_self_loop`, mapped to `BundleCycle` too). Every statement of a pipeline runs even
-  after an earlier guard failed, so each walk is capped (`LIMIT` on what it reaches) and probes by key through
-  `LATERAL (...) OFFSET 0`, because the planner, told nothing, joins a recursive step by scanning
+  `MaxBundleContainers` = 200: it is what the other two walk, so what they cost), `BundleCycle` (a written bundle is its
+  own container after a step or more, found with a recursive CTE under `UNION`, so an existing cycle cannot loop it) and
+  `BundleOverBounds` (the expansion of each of those bundles, level by level as the read does, passes the depth 32, the
+  1000 links or 10^12 of a component). A refusal fails the pipeline, so the whole write rolls back;
+  `catalog.AsBoundError` gives `BundleCycle`, `TooManyContainers`, `BundleOverBounds` (a product that is part of itself
+  is the CHECK `product_relations_no_self_loop`, mapped to `BundleCycle` too). Every statement of a pipeline runs even
+  after an earlier guard failed, so each walk is capped (`LIMIT` on what it reaches) and probes by key through `LATERAL
+  (...) OFFSET 0`, because the planner, told nothing, joins a recursive step by scanning
   (`TestBundleGuardsCostTheSameWhateverTheContainers`: the work of a guard is the same for 300 and 1500 containers).
   Tests: `TestBundleCyclesAreRefused` (lengths 1, 2, 3, 10, 31, alone, in a batch, a whole cycle in one batch),
-  `TestBundleWritesFollowTheModel` (random batches against a model), `TestBundlesAreStoredWithinTheBoundsOfTheirExpansion`
-  (depth, width and quantity, at the bound and one past it, in the bundle written and in one above it),
-  `TestBundleEdgesThatCloseACycleTogetherTakeTurns` and `...PassTheBoundsTogetherTakeTurns` (a held transaction
-  between the statements of the first writer; the second must wait), `TestBundleWritesRefuseSnapshotIsolation`.
-  Removing any one guard fails at least one of them.
+  `TestBundleWritesFollowTheModel` (random batches against a model),
+  `TestBundlesAreStoredWithinTheBoundsOfTheirExpansion` (depth, width and quantity, at the bound and one past it, in the
+  bundle written and in one above it), `TestBundleEdgesThatCloseACycleTogetherTakeTurns` and
+  `...PassTheBoundsTogetherTakeTurns` (a held transaction between the statements of the first writer; the second must
+  wait), `TestBundleWritesRefuseSnapshotIsolation`. Removing any one guard fails at least one of them.
 - **Prices** (pricing): `pricing.listing_prices` keeps every period a listing had a price, as a `tstzrange`; a
   unique index allows one open period per listing, and the roles of the
   application may update the period column only (`GRANT UPDATE (period)`), never the price, and may not delete or
@@ -235,16 +235,16 @@ it (an order line cannot point at a listing of another marketplace).
   compose into any statement like the other contracts.
 - **Promotions and coupons** (pricing): a promotion is a percent (basis points) or a fixed amount, marketplace-wide or
   of one seller, with a validity window; it applies by itself or only with a coupon. At most 20 automatic ones are
-  active: `pricing.promotion_counts` holds the count with the limit as a `CHECK`, and creating and ending a
-  promotion move it in the same statement. A coupon has a redemption limit overall and per party, each a counter with
-  its `CHECK` (`coupons.redeemed_count`, `coupon_parties.redeemed_count` against the limit copied from the coupon by
-  a composite FK). A redemption is a lock statement (the attempts at one coupon and reference take turns, so that a
-  retry waits for the attempt it retries and finds it: `TestWritesTakeTurnsWithTheWriteInFlight`) and then one
-  statement: a CTE checks that the coupon and its promotion are live and the reference unused, the party counter and the coupon counter are incremented, and the redemption is inserted. The
-  violation of either limit is a named constraint, so of any number of concurrent redemptions exactly as many succeed
-  as the limits allow. The roles of the application cannot update redemptions. The discount is computed in the one
-  statement of `PricedOffers`, exact and rounded down, and `Discount.Of` in Go gives the same cents
-  (`TestTheQuoteTakesOffExactlyWhatTheOracleSays`).
+  active: `pricing.promotion_counts` holds the count with the limit as a `CHECK`, and creating and ending a promotion
+  move it in the same statement. A coupon has a redemption limit overall and per party, each a counter with its `CHECK`
+  (`coupons.redeemed_count`, `coupon_parties.redeemed_count` against the limit copied from the coupon by a composite
+  FK). A redemption is a lock statement (the attempts at one coupon and reference take turns, so that a retry waits for
+  the attempt it retries and finds it: `TestWritesTakeTurnsWithTheWriteInFlight`) and then one statement: a CTE checks
+  that the coupon and its promotion are live and the reference unused, the party counter and the coupon counter are
+  incremented, and the redemption is inserted. The violation of either limit is a named constraint, so of any number of
+  concurrent redemptions exactly as many succeed as the limits allow. The roles of the application cannot update
+  redemptions. The discount is computed in the one statement of `PricedOffers`, exact and rounded down, and
+  `Discount.Of` in Go gives the same cents (`TestTheQuoteTakesOffExactlyWhatTheOracleSays`).
 - **Stock** (inventory): `inventory.stock_items` holds one balance per (variant, seller location) and
   `inventory.stock_movements` is the append-only ledger: replaying it gives `on_hand` and `reserved` exactly
   (`Reconcile`; `TestTheLedgerReplaysToTheBalances` replays random histories against an independent model).
@@ -278,7 +278,8 @@ it (an order line cannot point at a listing of another marketplace).
 
 The migrations of these modules hold declarative DDL only: tables, columns, `CHECK`, `UNIQUE`, foreign keys (composite,
 with the tenant), partial and unique indexes, RLS and `GRANT`/`REVOKE`; no function, trigger, procedure or extension
-(`btree_gist`, for an exclusion constraint, ships code). A rule is enforced by one of three things, and it is said which:
+(`btree_gist`, for an exclusion constraint, ships code). A rule is enforced by one of three things, and it is said
+which:
 
 - **By constraints and privileges, against any writer that is bound by them** (the roles of the application and the
   operator): every range and shape of a column (quantities, lengths, the movement kinds and their deltas), a counter
@@ -288,25 +289,25 @@ with the tenant), partial and unique indexes, RLS and `GRANT`/`REVOKE`; no funct
   deletes a movement, a redemption or a price (only the period of a price and the status and settlement time of a
   reservation can be updated), and no role of the application may delete or truncate. The tenant's rows are
   isolated by RLS as everywhere else.
-- **By the module's statements, which are the only writers** (the generated statements are private to the module by
-  Go's `internal` rule): that a counter is the number of rows it counts, that a balance is the sum of its movements,
-  that a hold is promised only with room, shipped only unexpired and with the units on the shelf, ended once, that the
-  bundle graph has no cycle and every bundle expands within the read bounds, that a
-  redemption is counted against both limits exactly once, that a price changes only by ending the open period and
-  starting the next (so that the periods of a listing never overlap). Each is a conditional `INSERT`/`UPDATE ... WHERE`, a CTE that writes the rows and moves their
-  counter or balance in the same statement, or a guard statement under a lock, with the row count asserted; the
-  tests prove them against random histories and real concurrent transactions (`TestCountersAreTheNumberOfRows`,
-  `TestRedemptionCountersAreTheRedemptions`, `TestTheLedgerReplaysToTheBalances`, `TestConcurrentOperationsConserveTheStock`).
+- **By the module's statements, which are the only writers** (the generated statements are private to the module by Go's
+  `internal` rule): that a counter is the number of rows it counts, that a balance is the sum of its movements, that a
+  hold is promised only with room, shipped only unexpired and with the units on the shelf, ended once, that the bundle
+  graph has no cycle and every bundle expands within the read bounds, that a redemption is counted against both limits
+  exactly once, that a price changes only by ending the open period and starting the next (so that the periods of a
+  listing never overlap). Each is a conditional `INSERT`/`UPDATE ... WHERE`, a CTE that writes the rows and moves their
+  counter or balance in the same statement, or a guard statement under a lock, with the row count asserted; the tests
+  prove them against random histories and real concurrent transactions (`TestCountersAreTheNumberOfRows`,
+  `TestRedemptionCountersAreTheRedemptions`, `TestTheLedgerReplaysToTheBalances`,
+  `TestConcurrentOperationsConserveTheStock`).
 - **Not guaranteed against a writer that bypasses the module** (the owner of the tables, a superuser, a migration, a
   hand-written statement with the application's role where privileges allow): a balance or counter that no longer
   matches its rows (`stock_items`, `redeemed_count`, `product_sizes`, `promotion_counts` are updatable by the
-  application role, because the statements update them), a hold promised without room or shipped expired, an ended
-  hold that was not settled by its statement, a bundle graph with a cycle or past the bounds of its expansion, overlapping
-  price periods, and a changed `period` of a price (the application role may update that column, because ending a
-  period is an update). Reads
-  detect the drift that matters (`Reconcile` and `inventory.Consistent` compare the shelf, the promise, the ledger and
-  the active holds); the repair is a decision of the operator, not of a trigger. Moving a rule from the second list
-  to the first needs a trigger or a constraint trigger, which this example does not use.
+  application role, because the statements update them), a hold promised without room or shipped expired, an ended hold
+  that was not settled by its statement, a bundle graph with a cycle or past the bounds of its expansion, overlapping
+  price periods, and a changed `period` of a price (the application role may update that column, because ending a period
+  is an update). Reads detect the drift that matters (`Reconcile` and `inventory.Consistent` compare the shelf, the
+  promise, the ledger and the active holds); the repair is a decision of the operator, not of a trigger. Moving a rule
+  from the second list to the first needs a trigger or a constraint trigger, which this example does not use.
 
 ## 6. Migrations
 
@@ -323,10 +324,10 @@ upgraded.
 
 Migrations are declarative: tables, columns, `CHECK`, `UNIQUE`, composite foreign keys, indexes, generated columns,
 row-level-security policies, `GRANT` and `REVOKE`, and nothing that stores code (no function, trigger or procedure:
-`TestMigrationsStoreNoCode`, which asks the migrated database for functions, triggers, rules, operators,
-casts, languages and extensions rather than reading the migrations). A rule that a constraint cannot state is a statement of the module's sqlgen
-configuration, queued on the caller's pipeline with an assertion; the generated package is private to the module
-(Go's `internal` rule), so those statements are the only writers the application has.
+`TestMigrationsStoreNoCode`, which asks the migrated database for functions, triggers, rules, operators, casts,
+languages and extensions rather than reading the migrations). A rule that a constraint cannot state is a statement of
+the module's sqlgen configuration, queued on the caller's pipeline with an assertion; the generated package is private
+to the module (Go's `internal` rule), so those statements are the only writers the application has.
 
 | Rule | Kept by | Against a writer that goes around the module |
 |---|---|---|
@@ -359,10 +360,10 @@ This is the chapter the rest of the application is built on. There are three idi
 **Roles.** The *orchestrator* (an `internal/app` use case, later a workflow step) owns the transaction: it calls
 `platform.DB.Write` or `Read`, which begins the pipeline's transaction, queues the tenant scope, and runs the callback
 that **only queues**. The callback receives sqlgen's shared handle, `*runtime.Pipeline`: no module owns it, so every
-module and the orchestrator hold the same type. A *module* contributes **typed steps**: `catalog.In(p, tenant).Activate(id)` queues
-statements of the catalog's generated package on the orchestrator's pipeline (sqlgen's `WrapPipeline`) and returns
-futures. The callback is pure queuing, so the retry policy of `Write` may run it again; nothing in it touches the
-database or global state.
+module and the orchestrator hold the same type. A *module* contributes **typed steps**: `catalog.In(p,
+tenant).Activate(id)` queues statements of the catalog's generated package on the orchestrator's pipeline (sqlgen's
+`WrapPipeline`) and returns futures. The callback is pure queuing, so the retry policy of `Write` may run it again;
+nothing in it touches the database or global state.
 
 ```go
 // internal/app: the onboarding of a seller reads like a script. One transaction, one round trip.
@@ -390,13 +391,13 @@ err := db.Write(ctx, tenant, func(p *runtime.Pipeline) error {
 3. **Assertions are part of the step call** (`.AssertRows(n)`, `.AssertFound()`, `.Label("...")`): a failed one
    aborts and rolls back everything queued, in any module, and the error names the statement, the queue position and
    the label. They are also how a bulk step that skips unresolved natural keys is made strict.
-4. **Branches are `p.If(cond, arm).ElseIf(...).Else(...)`** on a future's condition (`Found`, `NotFound`,
-   `RowsGt`, or a condition the owning module declares in its `sqlgen.yaml` (`conds:`) and generates as a typed
-   method, `<module>db.<Statement>Where(f).<Cond>(args)`, combined with `And/Or/Not`: the SQL of a
-   condition lives in the module's YAML and application code never writes any); an arm queues on its own handle
-   (`func(p *runtime.Pipeline)`, the same shared handle type) and may call any module's steps. `app.PublishListing` shows the shape: a sellers
-   update guarded by a catalog query, then an `If` that records the audit entry when it applied and reads the
-   reasons when it did not: three modules, two outcomes, one round trip either way.
+4. **Branches are `p.If(cond, arm).ElseIf(...).Else(...)`** on a future's condition (`Found`, `NotFound`, `RowsGt`, or a
+   condition the owning module declares in its `sqlgen.yaml` (`conds:`) and generates as a typed method,
+   `<module>db.<Statement>Where(f).<Cond>(args)`, combined with `And/Or/Not`: the SQL of a condition lives in the
+   module's YAML and application code never writes any); an arm queues on its own handle (`func(p *runtime.Pipeline)`,
+   the same shared handle type) and may call any module's steps. `app.PublishListing` shows the shape: a sellers update
+   guarded by a catalog query, then an `If` that records the audit entry when it applied and reads the reasons when it
+   did not: three modules, two outcomes, one round trip either way.
 5. **A module that needs its own branch** (catalog's `Activate`) uses the `If` of its own generated pipeline (typed
    arms) or `p.If` of the shared handle on the same shared pipeline: composition and branching nest.
 6. **Data of other modules enters through their contracts** (query composition), inside the step: `sellers.Publish`
@@ -439,9 +440,10 @@ pipelines, with the transaction in the orchestrator's hands:
   would re-run work the outer transaction has already committed to); a `PipelineTx` or `InTx` of a module that joined
   with `WithTx` runs in the scope as a nested transaction (a savepoint).
 - A nested transaction that fails is undone alone, and `fn` may handle its error and go on, unless the error matches
-  `runtime.ErrTxAborted`: no savepoint undoes that one (DOCS 3.3, "Nested transactions"). A failed `Flush` directly inside `platform.DB.InTx`, or an error after which the server aborted
-  the transaction, dooms it: handling the error does not make `platform.DB.InTx` commit (DOCS 3.3, "A transaction
-  that can only be rolled back"). `ReadTx` calls `Commit` itself, so `fn` must return the errors it gets.
+  `runtime.ErrTxAborted`: no savepoint undoes that one (DOCS 3.3, "Nested transactions"). A failed `Flush` directly
+  inside `platform.DB.InTx`, or an error after which the server aborted the transaction, dooms it: handling the error
+  does not make `platform.DB.InTx` commit (DOCS 3.3, "A transaction that can only be rolled back"). `ReadTx` calls
+  `Commit` itself, so `fn` must return the errors it gets.
 - Each module offers its non-pipeline operations as methods on its own `Module`, taking the `*sql.Tx`
   (`catalog.Module.ExportProducts(ctx, tx, tenant)`), which uses `q.WithTx(tx)` and releases the transaction-scoped
   statements when it is done. Several modules' `*Queries` can share one `*sql.Tx` this way, in one atomic unit.
@@ -519,8 +521,8 @@ filter lives with the module that owns the data:
   well-formed cursor is just a position inside the same search.
 - **Bounds.** Page size 24 by default, 50 at most; matches counted up to 10000; 20 brands; 5 price bands; 50 offers
   per product page; 100 related products; bundle contents as in section 5.
-- **Proof.** `TestSearchAgreesWithTheOracle` evaluates random searches in Go over a dump of the tables and requires
-  the same hits in the same order across all pages, and the same facets. `TestSearchesOfCollidingShapesDoNotShareStatements`
+- **Proof.** `TestSearchAgreesWithTheOracle` evaluates random searches in Go over a dump of the tables and requires the
+  same hits in the same order across all pages, and the same facets. `TestSearchesOfCollidingShapesDoNotShareStatements`
   runs shapes that differ only in composed queries and optional blocks against one statement cache.
 
 `httpapi` is the outside: `GET /v1/search` and `GET /v1/products/{id}` (parameters in the package documentation).
@@ -549,21 +551,20 @@ projections of stage 6. Planning on every flush is what keeps the filtered searc
 
 What a read costs must not depend on what the planner has been told. A marketplace that went on sale after the last
 `ANALYZE` (or in a database never analyzed) is, to the planner, one row per table, and with one row it re-runs a whole
-scope subquery for every row it joins: a search page took 82 s in CI instead of milliseconds. Three things keep that from
-happening. Every tenant table's migration sets `STATISTICS 0` on `tenant_id`, so every tenant is guessed at the same
-share of the table whether or not it was analyzed. The statements that combine a scope (the matches of a search) with
-the rows of another table read the scope once (`DISTINCT`) and probe the other table by key, with
-`CROSS JOIN LATERAL (...) OFFSET 0`, which no plan can fold back into a join; the facets keep their per-scope
-aggregates in `MATERIALIZED` CTEs. And `testpg.WorkGrowsWithTheData` holds every statement of a module's reads (search,
+scope subquery for every row it joins: a search page took 82 s in CI instead of milliseconds. Three things keep that
+from happening. Every tenant table's migration sets `STATISTICS 0` on `tenant_id`, so every tenant is guessed at the
+same share of the table whether or not it was analyzed. The statements that combine a scope (the matches of a search)
+with the rows of another table read the scope once (`DISTINCT`) and probe the other table by key, with `CROSS JOIN
+LATERAL (...) OFFSET 0`, which no plan can fold back into a join; the facets keep their per-scope aggregates in
+`MATERIALIZED` CTEs. And `testpg.WorkGrowsWithTheData` holds every statement of a module's reads (search,
 `pricing/plans_test.go`, `inventory/plans_test.go`) to a bound on the work of its plan per row of the marketplace
-(`testpg.Explainer`: the sum over plan nodes of loops times rows read, a
-statement that runs past five seconds counting as infinite) under four states of planner knowledge: nothing analyzed,
-analyzed while empty, analyzed with other marketplaces only, analyzed after the fill. At about a thousand products
-every search statement runs in 1 to 4 ms (median) in all four. The quote of 180 listings is the dearest of the new
-reads (about 130 units of work per row of a marketplace that has no more rows than listings): an index probe per
-listing for its price and one for its promotion, as many as there are listings quoted and no more
-(`pricing.MaxQuoteListings` bounds them). The writes are not measured this way (EXPLAIN ANALYZE would run them); their
-shape is a few probes by key under the locks of the rows they change.
+(`testpg.Explainer`: the sum over plan nodes of loops times rows read, a statement that runs past five seconds counting
+as infinite) under four states of planner knowledge: nothing analyzed, analyzed while empty, analyzed with other
+marketplaces only, analyzed after the fill. At about a thousand products every search statement runs in 1 to 4 ms
+(median) in all four. The quote of 180 listings is the dearest of the new reads (about 130 units of work per row of a
+marketplace that has no more rows than listings): an index probe per listing for its price and one for its promotion, as
+many as there are listings quoted and no more (`pricing.MaxQuoteListings` bounds them). The writes are not measured this
+way (EXPLAIN ANALYZE would run them); their shape is a few probes by key under the locks of the rows they change.
 
 ### 7.6 Pricing and inventory as steps of other pipelines
 
@@ -578,13 +579,14 @@ rolls the whole pipeline back and `AsRefusal` turns the label (or the constraint
 Two things about concurrency are worth keeping, both pinned by tests against real concurrent connections
 (`inventory/race_test.go`, `TestConcurrentRedemptionsRespectEveryLimit`):
 
-- **Locks are taken in one global order, by statements that only lock**: the holder's advisory lock first (tenant
-  and holder name it), then the stock items by id (`SELECT id ... ORDER BY id FOR UPDATE`), so buyers who reserve the
-  same items in any order take turns instead of deadlocking (`TestReservationsOfSeveralItemsNeverDeadlock`,
-  `TestReceiptsAndReservationsNeverDeadlock`); nothing uses `SKIP LOCKED`, which would make a buyer lose a unit that
-  was about to be released. Writes of bundle edges take one tenant-wide lock (the bundle graph's) first, for the same
-  reason: a check of the graph passes against what is committed. A statement that first reads a row and only later locks it for update deadlocks with
-  another doing the same (a lock upgrade), which is why the locks come first and in id order.
+- **Locks are taken in one global order, by statements that only lock**: the holder's advisory lock first (tenant and
+  holder name it), then the stock items by id (`SELECT id ... ORDER BY id FOR UPDATE`), so buyers who reserve the same
+  items in any order take turns instead of deadlocking (`TestReservationsOfSeveralItemsNeverDeadlock`,
+  `TestReceiptsAndReservationsNeverDeadlock`); nothing uses `SKIP LOCKED`, which would make a buyer lose a unit that was
+  about to be released. Writes of bundle edges take one tenant-wide lock (the bundle graph's) first, for the same
+  reason: a check of the graph passes against what is committed. A statement that first reads a row and only later locks
+  it for update deadlocks with another doing the same (a lock upgrade), which is why the locks come first and in id
+  order.
 - **Lock, then guard.** Every statement of a pipeline takes a fresh snapshot, and under READ COMMITTED (which
   `platform.writeTx` pins whatever the role's default, `TestWritesAreReadCommittedWhateverTheRoleDefaultsTo`) the
   statement that follows a lock sees what the lock waited for. The guarded statement therefore reads the committed
@@ -630,13 +632,13 @@ deliberately PostgreSQL-specific (RLS, advisory locks, partial indexes, recursiv
 
 ## 11. The seed
 
-`internal/seed` produces a deterministic marketplace per `Spec`: tenants with a 33-category tree, 25 typed
-attributes (enum, integer, decimal, boolean, text) with required ones, about 145 products per tenant with `seed.Small()` (`seed.Demo()` is about three times that; typed
-values, up to four variants each, images, a relation graph with nested bundles), two drafts that cannot go live, and
-sellers onboarded through the application use case with 180 published listings per tenant (`Small`), each stocked (every
-tenth with a backorder limit), every seventh with a priced period, two promotions that apply by themselves and two
-coupons (`WELCOME10`, unlimited; `FLASH20`, five redemptions). It is a client of the modules, not a shortcut around
-them.
+`internal/seed` produces a deterministic marketplace per `Spec`: tenants with a 33-category tree, 25 typed attributes
+(enum, integer, decimal, boolean, text) with required ones, about 145 products per tenant with `seed.Small()`
+(`seed.Demo()` is about three times that; typed values, up to four variants each, images, a relation graph with nested
+bundles), two drafts that cannot go live, and sellers onboarded through the application use case with 180 published
+listings per tenant (`Small`), each stocked (every tenth with a backorder limit), every seventh with a priced period,
+two promotions that apply by themselves and two coupons (`WELCOME10`, unlimited; `FLASH20`, five redemptions). It is a
+client of the modules, not a shortcut around them.
 
 ## 12. Where the classic patterns live
 
@@ -676,8 +678,8 @@ them.
 8. **Cross-module FKs only onto declared key tables**, composite, `RESTRICT` (section 3); m14 only said "composite
    tenant keys".
 9. **Attribute keys are unique per tenant**, so an attribute shared by several categories is defined once at their
-   common ancestor (and applies to the whole subtree); applicability is a check of the module's statements because a foreign
-   key cannot say it.
+   common ancestor (and applies to the whole subtree); applicability is a check of the module's statements because a
+   foreign key cannot say it.
 10. **A sellers' invariant in the module**: a published listing needs an active seller. `Publish` is a conditional
     `UPDATE` that holds the seller row `FOR SHARE`; `Suspend` updates the row (which waits for any publication in
     flight) and, as a statement of its own so that it takes a fresh snapshot, pauses the listings. A trigger would have
@@ -712,7 +714,8 @@ them.
      (a constructor per kind), so that two kinds of holder cannot collide.
 4. **Payments and DBOS**: event-sourced payments, webhook inbox, `dbos.enqueue_workflow` from the checkout
    transaction, durable messages, idempotent effects.
-5. **Ledger and fulfillment**: double-entry journals with a database-enforced balance, shipments, returns, refunds, payouts.
+5. **Ledger and fulfillment**: double-entry journals with a database-enforced balance, shipments, returns, refunds,
+   payouts.
 6. **Background and analytics**: imports, outbox dispatch, reconciliation, projections, streaming exports.
 
 ## 15. Open decisions
@@ -724,8 +727,8 @@ them.
 - **Plan caching on the wire path**: the single-round-trip path plans every statement every time (7.5). Either sqlgen
   adds prepared-statement reuse to `pgxwire`, or the heaviest reads become plain prepared queries inside a
   tenant-scoped transaction.
-- **Per-tenant settings schema**: `tenants.settings` stores JSON by key; a typed registry of known keys (with defaults and
-  validation) is worth adding with the first module that reads one.
+- **Per-tenant settings schema**: `tenants.settings` stores JSON by key; a typed registry of known keys (with defaults
+  and validation) is worth adding with the first module that reads one.
 - **RLS for views**: if a module ever exposes a database view instead of a `runtime.Query`, it must be
   `security_invoker` so policies apply; not needed yet.
 - **Partitioning and archiving**: deliberately none until a measured need.

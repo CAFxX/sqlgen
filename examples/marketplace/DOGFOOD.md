@@ -10,7 +10,7 @@ the commit that introduced the entry, unless it says otherwise.
 
 ## Bugs and gaps
 
-### 1. A statement with a data-modifying CTE fails on the wire path when it carries an assertion, a condition or a forwarded value (high)
+### 1. A data-modifying CTE fails on the wire path under an assertion, a condition or a forwarded value (high)
 
 Tried: create a party and its person row in one atomic statement.
 
@@ -24,12 +24,12 @@ Tried: create a party and its person row in one atomic statement.
 ```
 
 Expected: the same result on every path (DESIGN-PRINCIPLES 2). Happened: with `p.RegisterPerson(...).Arg()` or
-`.AssertFound()` the wire path fails with `ERROR: WITH clause containing a data-modifying statement must be at the
-top level (SQLSTATE 0A000)` and the sequential path succeeds. A minimal reproduction is a `kind: many` statement
-`WITH ins AS (INSERT ... RETURNING key) SELECT key:string FROM ins` queued with `.AssertRows(1)`: wire fails, sequential
-passes, wire without the assertion passes. The wire flavor wraps an asserted statement in `WITH _sqlgen_op AS
-(<statement>)`; PostgreSQL does not allow a data-modifying `WITH` below the top level. (A `WITH` whose CTEs only read, such
-as `WITH src AS (SELECT ...) INSERT ...`, is wrapped fine.)
+`.AssertFound()` the wire path fails with `ERROR: WITH clause containing a data-modifying statement must be at the top
+level (SQLSTATE 0A000)` and the sequential path succeeds. A minimal reproduction is a `kind: many` statement `WITH ins
+AS (INSERT ... RETURNING key) SELECT key:string FROM ins` queued with `.AssertRows(1)`: wire fails, sequential passes,
+wire without the assertion passes. The wire flavor wraps an asserted statement in `WITH _sqlgen_op AS (<statement>)`;
+PostgreSQL does not allow a data-modifying `WITH` below the top level. (A `WITH` whose CTEs only read, such as `WITH src
+AS (SELECT ...) INSERT ...`, is wrapped fine.)
 
 Workaround in the example (and a legitimate design): two statements, the second taking the first's id as a forwarded
 value (`InsertParty` then `InsertPerson(party.Arg())`): the same single round trip. Proposed sqlgen change: when the
@@ -37,7 +37,12 @@ user's statement starts with `WITH`, hoist its CTEs into the wrapper (`WITH <use
 fall back to the sequential path observably (a new `FallbackReason`), never send SQL that the server refuses; and a
 differential test with a data-modifying CTE.
 
-**Fixed** (branch `fix/dogfood-correctness`): the wrapper hoists the statement's CTE list into its own `WITH` (`WITH <your CTEs>, _sqlgen_op AS (...)`), still one round trip, on PostgreSQL, CockroachDB and YugabyteDB (`TestRealEnginePipelineDataModifyingCTE`, a differential matrix of 14 statement shapes by 8 modes). Found on the way: the same statement inside an `If` arm that did not run still wrote on the wire path (a data-modifying CTE runs whether or not anything reads it); such a statement now runs the pipeline sequentially, counted as `FallbackStatement`. The two-statement shape above stays a legitimate design.
+**Fixed** (branch `fix/dogfood-correctness`): the wrapper hoists the statement's CTE list into its own `WITH` (`WITH
+<your CTEs>, _sqlgen_op AS (...)`), still one round trip, on PostgreSQL, CockroachDB and YugabyteDB
+(`TestRealEnginePipelineDataModifyingCTE`, a differential matrix of 14 statement shapes by 8 modes). Found on the way:
+the same statement inside an `If` arm that did not run still wrote on the wire path (a data-modifying CTE runs whether
+or not anything reads it); such a statement now runs the pipeline sequentially, counted as `FallbackStatement`. The
+two-statement shape above stays a legitimate design.
 
 ### 2. An alias in `sqlgen.Order` makes the seek predicate invalid SQL (high)
 
@@ -54,7 +59,11 @@ the sort names (`SELECT ... FROM (SELECT l.id AS listing_id, ... JOIN ...) AS of
 Proposed: render the seek (and `ORDER BY`) with the resolved expressions the generator already derives, or reject an
 alias at generate time with this hint. The paged-oracle test of stage 1 caught it.
 
-**Fixed**: the seek predicate is written with the sort columns' own select-list expressions (`WHERE (l.price_minor, l.id) > ($4, $5)`), so an alias, an alias that is also a real column of another joined table, and a bare name that two tables share all page correctly; `ORDER BY` keeps the output name. An alias of an expression that holds a parameter cannot be repeated in `WHERE` and is a generate-time error. The derived-table workaround is no longer needed (`TestRealEngineKeysetOverJoins`).
+**Fixed**: the seek predicate is written with the sort columns' own select-list expressions (`WHERE (l.price_minor,
+l.id) > ($4, $5)`), so an alias, an alias that is also a real column of another joined table, and a bare name that two
+tables share all page correctly; `ORDER BY` keeps the output name. An alias of an expression that holds a parameter
+cannot be repeated in `WHERE` and is a generate-time error. The derived-table workaround is no longer needed
+(`TestRealEngineKeysetOverJoins`).
 
 ### 3. A placeholder inside `ARRAY[...]` is silently left in the SQL (medium)
 
@@ -68,7 +77,9 @@ subscript, never an identifier quote). Workaround: `array_append(ARRAY[]::bigint
 Proposed: brackets are identifier quotes only for dialects that have them; and a leftover `:name` that looks like a
 parameter after rendering is a generate-time error ("unresolved parameter reference").
 
-**Fixed**: square brackets are an identifier quote on SQLite only; on the other dialects they nest and their contents are scanned, so `ARRAY[:root_id::bigint]` is a placeholder. A `:name` that is still in the SQL after generation is now a generate-time error (`unresolved parameter reference`).
+**Fixed**: square brackets are an identifier quote on SQLite only; on the other dialects they nest and their contents
+are scanned, so `ARRAY[:root_id::bigint]` is a placeholder. A `:name` that is still in the SQL after generation is now a
+generate-time error (`unresolved parameter reference`).
 
 ### 4. `sqlgen-verify` rejects keyset pages over tenant-scoped keys (medium)
 
@@ -120,12 +131,12 @@ then `Bind/Execute` in the batch: still one turn), behind an option and a counte
 
 ### 7. A `UNION` read with `ORDER BY` inside an `If` arm forces the sequential path (low, documented, not reproduced)
 
-`PublishBlockers` and `ActivationBlockers` are `UNION ALL` of reasons. With an `ORDER BY` they cannot be wrapped in
-an arm (DOCS 3.4, "Ordered SELECTs keep their order": a `UNION`, or an ordinal `ORDER BY 1`, makes a pipeline that would wrap the
-statement run sequentially), which `WireRequired` turns into an error. I did not reproduce this one: the statements
-were written with `ORDER BY 1, 2` (an ordinal, doubly excluded) and the `ORDER BY` was removed before the first run
-(the arms come in a fixed order anyway).
-Proposed: wrap a set operation as `SELECT * FROM (<union>) ORDER BY <output names>`.
+`PublishBlockers` and `ActivationBlockers` are `UNION ALL` of reasons. With an `ORDER BY` they cannot be wrapped in an
+arm (DOCS 3.4, "Ordered SELECTs keep their order": a `UNION`, or an ordinal `ORDER BY 1`, makes a pipeline that would
+wrap the statement run sequentially), which `WireRequired` turns into an error. I did not reproduce this one: the
+statements were written with `ORDER BY 1, 2` (an ordinal, doubly excluded) and the `ORDER BY` was removed before the
+first run (the arms come in a fixed order anyway). Proposed: wrap a set operation as `SELECT * FROM (<union>) ORDER BY
+<output names>`.
 
 ### 8. The zero `sqlgen.Order` sorts by the tie-breaker only (low, footgun)
 
@@ -133,7 +144,8 @@ A zero `SearchProductsOrder` is `ORDER BY id`, not `ORDER BY title, id`, which i
 suggests; the facade's first doc comment said so wrongly and the oracle test found it. The example defines
 `TitleAsc`/`PriceAsc` explicitly. Proposed: the default order is the declared list, ascending.
 
-**Fixed**: a zero `<Stmt>Order` is the order the statement lists (every `sqlgen.Order` column, in the listed order, ascending): `Order(title, id)` sorts by `title, id`. `OrderOf(ID.Asc())` is the tie-breaker alone.
+**Fixed**: a zero `<Stmt>Order` is the order the statement lists (every `sqlgen.Order` column, in the listed order,
+ascending): `Order(title, id)` sorts by `title, id`. `OrderOf(ID.Asc())` is the tie-breaker alone.
 
 ### 9. Positional parameters follow their first textual position (low)
 
@@ -208,7 +220,7 @@ when it is built, so a step is queued or it is not); stage 3b will decide in Go 
 gate a data-modifying statement by hoisting the condition into its CTEs (`WHERE <cond>` on the first modifying
 CTE) instead of refusing the wire path.
 
-### 17. "End the price, start the next" is two statements, and "no overlap" is theirs, not a constraint's (low, PostgreSQL)
+### 17. "End the price, start the next" is two statements; "no overlap" is theirs, not a constraint's (low, PostgreSQL)
 
 An exclusion constraint would state that the periods of a listing never overlap, but it needs the `btree_gist`
 extension, which ships code, and the migrations store none (`TestMigrationsStoreNoCode`). `listing_prices` has a
@@ -243,8 +255,8 @@ re-typed to pass `catalog.SellableVariants(tenant)` every time.
 
 ### C2. The orchestrator must pick one package's generated `Pipeline` as the handle (fixed)
 
-Fixed: `runtime.Pipeline` has `If` and `Abort`, and `platform.DB` hands the shared handle out (`func(p *runtime.Pipeline)
-error`); the text below is the report as it was written.
+Fixed: `runtime.Pipeline` has `If` and `Abort`, and `platform.DB` hands the shared handle out (`func(p
+*runtime.Pipeline) error`); the text below is the report as it was written.
 
 `runtime.Pipeline` has no methods, so `If`, `Abort` and `Flush` exist only on a generated package's `Pipeline`. The
 orchestrator's callback therefore receives `platform.Pipeline` (an alias of `platformdb.Pipeline`), `If` arms receive
@@ -278,10 +290,10 @@ a pipeline of several modules says which module.)
 
 ## Rules without stored code
 
-The migrated database holds no function, trigger or procedure (`TestMigrationsStoreNoCode`): what a constraint cannot state
-(an acyclic category tree, attribute values that apply to their product's category, a published listing behind an
-active seller) is a guard in the module's own statements (ARCHITECTURE.md, "What the database guarantees"). It works,
-in one round trip, and every race is pinned deterministically. What was clumsy:
+The migrated database holds no function, trigger or procedure (`TestMigrationsStoreNoCode`): what a constraint cannot
+state (an acyclic category tree, attribute values that apply to their product's category, a published listing behind an
+active seller) is a guard in the module's own statements (ARCHITECTURE.md, "What the database guarantees"). It works, in
+one round trip, and every race is pinned deterministically. What was clumsy:
 
 ### R1. A correlated fragment cannot be named (medium)
 
@@ -315,20 +327,21 @@ data-modifying CTE hides. Proposed: say it in DOCS next to data-modifying CTEs (
 
 ### R4. A lock statement is easy to write so that it never runs (low, footgun)
 
-`SELECT 1 FROM pg_advisory_xact_lock(k) AS l WHERE <a check on the isolation level>` is a natural way to lock and
-check in one statement. The planner turns the check into a one-time filter in front of the function scan, so with the
-check false (the normal case) the lock is never taken. The statements are two (`NeedsReadCommitted` of platform,
-`LockCategoryTree` with a bare `SELECT pg_advisory_xact_lock(...)` in the select list). Not sqlgen's, but the YAML gives no place to
-state what the statement is for: a lock whose effect is the side effect looks like a query that returns nothing.
-Proposed: nothing for the generator; `kind: exec` accepting a `SELECT` already helped.
+`SELECT 1 FROM pg_advisory_xact_lock(k) AS l WHERE <a check on the isolation level>` is a natural way to lock and check
+in one statement. The planner turns the check into a one-time filter in front of the function scan, so with the check
+false (the normal case) the lock is never taken. The statements are two (`NeedsReadCommitted` of platform,
+`LockCategoryTree` with a bare `SELECT pg_advisory_xact_lock(...)` in the select list). Not sqlgen's, but the YAML gives
+no place to state what the statement is for: a lock whose effect is the side effect looks like a query that returns
+nothing. Proposed: nothing for the generator; `kind: exec` accepting a `SELECT` already helped.
 
 ### R5. A requirement on the transaction is a guard statement the modules share by hand (low)
 
 The tree-dependent writes and the seller suspension are only sound at READ COMMITTED, so every such operation queues
-`platform.RequireReadCommitted` first (one statement, `NeedsReadCommitted`, asserted to return nothing; before it
-lived in the catalog and `Suspend` had none, which the review found). `platform.DB.Write` is READ COMMITTED and `Read` is not, which is the real guard; the
-statement defends against a pipeline someone runs on another transaction. Proposed: a pipeline-level
-`runtime.RequireIsolation(level)` that the runtime checks from the transaction's own options, with no round trip.
+`platform.RequireReadCommitted` first (one statement, `NeedsReadCommitted`, asserted to return nothing; before it lived
+in the catalog and `Suspend` had none, which the review found). `platform.DB.Write` is READ COMMITTED and `Read` is not,
+which is the real guard; the statement defends against a pipeline someone runs on another transaction. Proposed: a
+pipeline-level `runtime.RequireIsolation(level)` that the runtime checks from the transaction's own options, with no
+round trip.
 
 ### R6. A check over a collection is one statement, bounded by what a statement binds (low)
 
