@@ -28,6 +28,10 @@ const (
 	// read applies, or the expansions of all of them together read more than MaxBundleWalkLinks
 	// links.
 	BundleOverBounds
+	// VariantOptionsTaken: another variant of the product has the same colour and size.
+	VariantOptionsTaken
+	// SecondPrimaryImage: another image of the product is its primary one.
+	SecondPrimaryImage
 )
 
 // guards says, for every guard of the bundle graph, which Bound it is and its limit.
@@ -54,6 +58,10 @@ var bounds = map[string]struct {
 	"product_relations_no_self_loop": {BundleCycle, 0, "a bundle would be part of itself"},
 	"product_has_too_many_attribute_values": {TooManyAttributes, MaxAttributesPerProduct,
 		"attribute values"},
+	"variants_one_per_options": {VariantOptionsTaken, 0,
+		"another variant of the product has the same colour and size"},
+	"product_images_one_primary": {SecondPrimaryImage, 0,
+		"another image of the product is its primary one"},
 }
 
 // BoundError is the error of a write the database refused because it passes a Bound. The error the

@@ -171,8 +171,9 @@ it (an order line cannot point at a listing of another marketplace).
   same attribute by FK, applicability to the product's category by the catalog's statements (the writes that could
   strand a value, that is a value write, a product's category change and a category move, each check afterwards and fail
   the pipeline; value writers take the tenant's category lock shared, category moves exclusive, so a move and a value
-  written below it cannot both pass, and hold the products they write for `FOR SHARE`, so that a product's change of
-  category, which updates the row, and a value written for it cannot both pass either), and a definition's category
+  written below it cannot both pass, and hold the products they write `FOR NO KEY UPDATE` as every write of a
+  product's children does (see "Size of a product"), so that a product's change of category, which updates the row,
+  and a value written for it cannot both pass either), and a definition's category
   fixed by privilege (the column is left out of the UPDATE grant). Decimal attributes are specifications, never money,
   and they are exact end to end: written, read back (the product page too) and used as range bounds and facet bounds as
   `platform.Decimal` (a string in JSON), never as `float64`. Tests: `TestAttributeValuesAreTypedAndScoped`,
@@ -198,13 +199,21 @@ it (an order line cannot point at a listing of another marketplace).
   images, 50 attribute values and 50 bundles the product is part of. Every statement that writes those rows is one
   statement: a data-modifying CTE upserts the rows and returns, for each, whether it inserted it (`xmax = 0`: a row it
   updated, or found inserted by a writer it waited for, is not new), and the counter adds the inserted ones by
-  `ON CONFLICT DO UPDATE`, so a re-import counts nothing, two imports of the same new rows count them once, two writers
-  of one product take turns on the counter's row and the violation is the named constraint
-  (`product_has_too_many_variants`, ...), which the facade turns into a typed `catalog.BoundError`
-  (`catalog.AsBoundError`). The roles of the application may not delete a counter. Tests: `TestProductSizeIsBounded`
-  (the limit, the limit plus one, an over-limit batch that stores nothing, a race for the last place),
-  `TestCountersAreTheNumberOfRows` (random sequences, three writers at a time),
-  `TestConcurrentImportsOfTheSameRowsCountThemOnce`, `TestOnlyBundlesAreCounted`.
+  `ON CONFLICT DO UPDATE`, so a re-import counts nothing, two imports of the same new rows count them once, and the
+  violation is the named constraint (`product_has_too_many_variants`, ...), which the facade turns into a typed
+  `catalog.BoundError` (`catalog.AsBoundError`). Two writers of one product's variants, images or attribute values take
+  turns before either writes a row: each statement holds its products `FOR NO KEY UPDATE`, in id order, until the
+  transaction ends (a foreign key's check takes `FOR KEY SHARE` and does not wait). Turns taken only at the counter's
+  row would come too late: two writers of the same new variant could both pass `ON CONFLICT`'s check of the SKU and
+  collide on the unique index of colour and size, which `ON CONFLICT` does not absorb (an untyped 23505, one run in
+  twenty of `TestCountersAreTheNumberOfRows`). With the turns a collision on the other unique index is a real one, and
+  typed too: `VariantOptionsTaken` (`variants_one_per_options`), `SecondPrimaryImage` (`product_images_one_primary`).
+  Bundle memberships take turns on the bundle-graph lock instead. The roles of the application may not delete a counter.
+  Tests: `TestProductSizeIsBounded` (the limit, the limit plus one, an over-limit batch that stores nothing, a race for
+  the last place), `TestCountersAreTheNumberOfRows` (random sequences, three writers at a time),
+  `TestConcurrentImportsOfTheSameRowsCountThemOnce`, `TestOnlyBundlesAreCounted`,
+  `TestWritesOfAProductsChildrenHoldTheProduct`, `TestValueAndVariantWritesOfAProductDoNotDeadlock`,
+  `TestAnotherVariantOfTheSameOptionsOrPrimaryImageIsABound`.
 - **Bundle graph** (catalog): a write of `part_of_bundle` edges (`ImportRelations`, at most 200 edges a call) is the
   guards' pipeline, all on the caller's transaction: `platform.RequireReadCommitted` (which fails the pipeline under any
   other isolation level: the guards see what the writer they waited for committed only under READ COMMITTED), the
@@ -372,7 +381,7 @@ to the module (Go's `internal` rule), so those statements are the only writers t
 | the audit log is append-only | privilege: INSERT and SELECT only | holds for the application and operator roles; the owner can rewrite it |
 | an attribute definition keeps its category | column privilege | same |
 | the category tree is acyclic | `MoveCategory`: tree lock, guard statement | does not hold; every recursive read of the tree still ends on a cycle (`UNION`, or `CYCLE` where a row carries its depth: `TestReadsOfACycleEnd`) |
-| an attribute value applies to its product's category | `SetAttributes` (tree lock shared, product rows `FOR SHARE`), `ImportProducts` (tree lock shared), `MoveCategory` (tree lock): lock, write, check | does not hold |
+| an attribute value applies to its product's category | `SetAttributes` (tree lock shared, product rows `FOR NO KEY UPDATE`), `ImportProducts` (tree lock shared), `MoveCategory` (tree lock): lock, write, check | does not hold |
 | a published listing has an active seller | `Publish` (seller row `FOR SHARE`), `Suspend` (row updated, then listings paused), both READ COMMITTED only | does not hold |
 
 A writer that is not the module is the application role with raw SQL (a bug, an injection), the control plane, or the

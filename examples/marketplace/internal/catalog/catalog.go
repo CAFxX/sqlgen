@@ -315,7 +315,9 @@ func (o Ops) MergeMetadata(id int64, patch []byte) *runtime.ExecFuture {
 func (o Ops) Retire(id int64) *runtime.ExecFuture { return o.pl.RetireProduct(o.tenant, id) }
 
 // ImportVariants upserts variants by SKU and returns the product of each one written (a SKU whose
-// product does not exist is skipped).
+// product does not exist is skipped). It holds the products until the transaction ends, so that
+// the writes of one product's children take turns. A variant with the colour and size of another
+// of its product fails the pipeline with VariantOptionsTaken (AsBoundError).
 func (o Ops) ImportVariants(variants []VariantInput) *runtime.SliceFuture[int64] {
 	return o.pl.ImportVariants(variants, o.tenant)
 }
@@ -325,6 +327,8 @@ func (o Ops) Variants(product runtime.Arg[int64]) *runtime.SliceFuture[Variant] 
 }
 
 // ImportImages upserts images by product and position and returns the product of each one written.
+// It holds the products as ImportVariants does; a second primary image of a product fails the
+// pipeline with SecondPrimaryImage (AsBoundError).
 func (o Ops) ImportImages(images []ImageInput) *runtime.SliceFuture[int64] {
 	return o.pl.ImportImages(images, o.tenant)
 }

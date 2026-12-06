@@ -654,7 +654,7 @@ func TestVariantAndImageConstraints(t *testing.T) {
 			t.Errorf("constraint %q (%v), want %q", got, err, want)
 		}
 	}
-	try("variants_tenant_id_product_id_color_size_key",
+	try("variants_one_per_options",
 		`INSERT INTO catalog.variants (tenant_id, product_id, sku) VALUES ($1, $2, 'SECOND-PLAIN')`)
 	try("variants_sku_check",
 		`INSERT INTO catalog.variants (tenant_id, product_id, sku, color) VALUES ($1, $2,

@@ -284,10 +284,10 @@ statements:
   # Typed values, written by natural key. The column that matches the attribute's type must be set;
   # the database checks the type and the option; that the attribute applies to the product's
   # category is the facade's check (StrandedValues after this write, under the shared tree lock).
-  # The products are held FOR SHARE until the transaction ends: a write that changes a product's
-  # category updates the row, so it waits for this transaction (and checks against its values), and
-  # this one waits for it (its check then sees the new category). Neither would see the other's
-  # uncommitted write, and both would commit. A decimal is a specification (a screen size),
+  # The products are held as every write of a product's children holds them (ImportVariants): a
+  # write that changes a product's category updates the row, so it waits for this transaction (and
+  # checks against its values), and this one waits for it (its check then sees the new category).
+  # Neither would see the other's uncommitted write, and both would commit. A decimal is a specification (a screen size),
   # written and read back as the exact number (platform.Decimal): never an amount of money. A
   # number with more digits than the column keeps is refused, not rounded.
   - name: SetProductAttributes
@@ -305,7 +305,8 @@ statements:
         JOIN catalog.attribute_definitions d ON d.tenant_id = :tenant_id AND d.key = v.key
         LEFT JOIN catalog.attribute_options o ON o.tenant_id = :tenant_id
           AND o.attribute_id = d.id AND o.value = v.option_value
-        FOR SHARE OF p
+        ORDER BY p.id
+        FOR NO KEY UPDATE OF p
       ), written AS (
         INSERT INTO catalog.product_attribute_values (tenant_id, product_id, attribute_id,
           value_type, text_value, int_value, dec_value, bool_value, option_id)
@@ -458,6 +459,13 @@ statements:
       UPDATE catalog.products SET status = 'retired', updated_at = now()
       WHERE tenant_id = :tenant_id:int64 AND id = :id:int64 AND status <> 'retired'
 
+  # The writes of a product's children (variants, images, attribute values) take turns: each holds
+  # its products FOR NO KEY UPDATE, taken in id order, until the transaction ends (a foreign key's
+  # check, FOR KEY SHARE, does not wait for it). Without the turns two writers of the same new row
+  # could both pass ON CONFLICT's check of its index and then collide on another unique index
+  # (variants_one_per_options, product_images_one_primary), an error ON CONFLICT does not absorb;
+  # with them the second writer finds the first's rows committed, and a collision on another index
+  # is a real one, which AsBoundError names (VariantOptionsTaken, SecondPrimaryImage).
   - name: ImportVariants
     kind: many
     sql: |
@@ -468,6 +476,8 @@ statements:
             GTIN:*string::text, WeightG:*int32::integer))
           AS v(product_slug, sku, color, size, gtin, weight_g)
         JOIN catalog.products p ON p.tenant_id = :tenant_id:int64 AND p.slug = v.product_slug
+        ORDER BY p.id
+        FOR NO KEY UPDATE OF p
       ), written AS (
         INSERT INTO catalog.variants (tenant_id, product_id, sku, color, size, gtin, weight_g)
         SELECT :tenant_id, i.product_id, i.sku, i.color, i.size, i.gtin, i.weight_g
@@ -505,6 +515,8 @@ statements:
             Primary:bool::boolean))
           AS i(product_slug, url, alt, position, is_primary)
         JOIN catalog.products p ON p.tenant_id = :tenant_id:int64 AND p.slug = i.product_slug
+        ORDER BY p.id
+        FOR NO KEY UPDATE OF p
       ), written AS (
         INSERT INTO catalog.product_images (tenant_id, product_id, url, alt, position, is_primary)
         SELECT :tenant_id, i.product_id, i.url, i.alt, i.position, i.is_primary FROM incoming i

@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/catalog"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/catalog/internal/catalogdb"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/testpg"
 	"github.com/CAFxX/sqlgen/runtime"
@@ -296,6 +297,126 @@ func TestConcurrentImportsOfTheSameRowsCountThemOnce(t *testing.T) {
 				t.Fatalf("counters %v, rows %v", counted, rows)
 			}
 		})
+	}
+}
+
+// A write of a product's variants, images or attribute values holds the product row before it
+// writes: it waits for a write of the product in flight. That is how two writes of one product's
+// children take turns before either writes a row (without the turns two writers of the same new
+// variant could both pass ON CONFLICT's check of the SKU and collide on the index of colour and
+// size, which ON CONFLICT does not absorb; their counters would make them take turns only after).
+func TestWritesOfAProductsChildrenHoldTheProduct(t *testing.T) {
+	t.Parallel()
+	w := newSized(t)
+	for _, name := range []string{"variants", "images", "attribute values"} {
+		t.Run(name, func(t *testing.T) {
+			slug := w.product(t)
+			var id int64
+			if err := w.op.QueryRow(`SELECT id FROM catalog.products WHERE tenant_id = $1
+					AND slug = $2`, int64(w.s.Tenant), slug).Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			if err := race(t, w.d, w.s.Tenant, func(c catalog.Ops) {
+				c.MergeMetadata(id, []byte(`{"k": 1}`)).AssertRows(1)
+			}, func(c catalog.Ops) { kinds[name].add(w, c, slug, 0, 1) }); err != nil {
+				t.Fatalf("the write of a child: %v", err)
+			}
+			if counted, rows := w.sizes(t, slug); counted != rows {
+				t.Fatalf("counters %v, rows %v", counted, rows)
+			}
+		})
+	}
+}
+
+// A transaction that writes a product's attribute values and then its variants, beside another that
+// does the same, does not deadlock: the second waits for the first at its first write, holding
+// nothing of the product (a value write that held the product shared would let both hold it and
+// then wait for each other to write it).
+func TestValueAndVariantWritesOfAProductDoNotDeadlock(t *testing.T) {
+	t.Parallel()
+	w := newSized(t)
+	slug := w.product(t)
+	pool := w.d.Open(t, platform.RoleApp, false)
+	// run queues the writes of one row of each kind on a pipeline of its own over tx, and flushes it
+	run := func(tx *sql.Tx, from int, names ...string) error {
+		pl := catalogdb.New(pool).WithTx(tx).Pipeline(context.Background())
+		for _, name := range names {
+			kinds[name].add(w, catalog.In(pl.Runtime(), w.s.Tenant), slug, from, 1)
+		}
+		return pl.Flush()
+	}
+	// the holder's rollback, when the test ends early, runs first: the other then stops waiting
+	other, _ := testpg.BeginScoped(t, pool, w.s.Tenant, nil)
+	holder, pid := testpg.BeginScoped(t, pool, w.s.Tenant, nil)
+	if err := run(holder, 0, "attribute values"); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		err := run(other, 1, "attribute values", "variants")
+		if err == nil {
+			err = other.Commit()
+		}
+		done <- err
+	}()
+	testpg.WaitBlockedBy(t, w.app.SQL(), pid, 1, done)
+	if err := run(holder, 0, "variants"); err != nil {
+		t.Fatalf("the first transaction: %v", err)
+	}
+	if err := holder.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("the second transaction: %v", err)
+	}
+	if counted, rows := w.sizes(t, slug); counted != rows || rows[0] != 2 || rows[2] != 2 {
+		t.Fatalf("counters %v, rows %v", counted, rows)
+	}
+}
+
+// A variant with the colour and size of another of its product, or a second primary image, is
+// refused with its bound, also when the other one was written by a transaction in flight.
+func TestAnotherVariantOfTheSameOptionsOrPrimaryImageIsABound(t *testing.T) {
+	t.Parallel()
+	w := newSized(t)
+	for _, c := range []struct {
+		bound       catalog.Bound
+		first, then func(c catalog.Ops, slug string)
+	}{
+		{catalog.VariantOptionsTaken,
+			func(c catalog.Ops, slug string) {
+				c.ImportVariants([]catalog.VariantInput{{ProductSlug: slug, SKU: "A-" +
+					strings.ToUpper(slug), Color: ptr("red"), Size: ptr("M")}})
+			},
+			func(c catalog.Ops, slug string) {
+				c.ImportVariants([]catalog.VariantInput{{ProductSlug: slug, SKU: "B-" +
+					strings.ToUpper(slug), Color: ptr("red"), Size: ptr("M")}})
+			}},
+		{catalog.SecondPrimaryImage,
+			func(c catalog.Ops, slug string) {
+				c.ImportImages([]catalog.ImageInput{{ProductSlug: slug, Position: 0, Primary: true,
+					URL: "https://img.example/a"}})
+			},
+			func(c catalog.Ops, slug string) {
+				c.ImportImages([]catalog.ImageInput{{ProductSlug: slug, Position: 1, Primary: true,
+					URL: "https://img.example/b"}})
+			}},
+	} {
+		committed := w.product(t)
+		if err := w.write(func(o catalog.Ops) { c.first(o, committed) }); err != nil {
+			t.Fatal(err)
+		}
+		err := w.write(func(o catalog.Ops) { c.then(o, committed) })
+		if b, ok := catalog.AsBoundError(err); !ok || b.Bound != c.bound || b.Limit != 0 ||
+			b.Error() == "" {
+			t.Errorf("bound %d against a committed write: %v", c.bound, err)
+		}
+		inFlight := w.product(t)
+		err = race(t, w.d, w.s.Tenant, func(o catalog.Ops) { c.first(o, inFlight) },
+			func(o catalog.Ops) { c.then(o, inFlight) })
+		if boundOf(err) != c.bound {
+			t.Errorf("bound %d against a write in flight: %v", c.bound, err)
+		}
 	}
 }
 
