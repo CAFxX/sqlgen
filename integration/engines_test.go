@@ -85,8 +85,9 @@ func (e engine) isMySQL() bool {
 // processlist is the table listing the sessions of a MySQL-protocol server and the statement each is running
 // (columns id, db, command, info, ...). MySQL's information_schema.processlist converts the text of every
 // session's statement to utf8mb3, so as long as any session on the server runs text that is not valid UTF-8 (the
-// escaping tests send such text on purpose) every query of it fails with error 3854, whatever its filter;
-// performance_schema.processlist has the same columns and no such conversion.
+// escaping tests send such text on purpose) its queries fail with error 3854 (MySQL 9.7; 8.4 never does);
+// performance_schema.processlist has the same columns and no such conversion, but cuts INFO to 1024 bytes, so
+// a poll searches the start of a statement only. MariaDB has no performance_schema.processlist.
 func (e engine) processlist() string {
 	if e.family == famMySQL {
 		return "performance_schema.processlist"
