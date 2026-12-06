@@ -44,6 +44,8 @@ const (
 	FallbackSession
 	// FallbackWireOff: the single-round-trip path is switched off (WithWire(WireOff)).
 	FallbackWireOff
+	// FallbackTry: the pipeline has a Try block, which no wire driver runs in its batch yet.
+	FallbackTry
 
 	// NumFallbackReasons is the number of reasons (the length of CacheStats.FallbackReasons).
 	NumFallbackReasons
@@ -61,6 +63,7 @@ var fallbackNames = [NumFallbackReasons]string{
 	FallbackServer:      "server",
 	FallbackSession:     "session-settings",
 	FallbackWireOff:     "wire-off",
+	FallbackTry:         "try-block",
 }
 
 // String returns the reason's short name ("user-transaction", "packet-size", ...).

@@ -240,7 +240,7 @@ func TxSQL(t *Tx) *sql.Tx {
 // TxInTx is runtime.Tx's InTx: attempt runs in a nested transaction of t, whose Tx it is given.
 func TxInTx(ctx context.Context, t *Tx, attempt func(Tx) error) error {
 	t.check()
-	return t.tc.nest(ctx, false, func(tc *TxStmtCache) error {
+	return t.tc.nest(ctx, nestScope, func(tc *TxStmtCache) error {
 		return attempt(Tx{db: t.db, cache: t.cache, tc: tc})
 	})
 }
