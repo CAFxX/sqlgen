@@ -239,7 +239,7 @@ var (
 
 // myPark takes a user lock of the test's own on a connection of admin. A batch that queues myParkDesc on it
 // stays there until release: parked waits until one does.
-func myPark(t *testing.T, admin *sql.DB) (lockName string, parked, release func()) {
+func myPark(t *testing.T, e engine, admin *sql.DB) (lockName string, parked, release func()) {
 	t.Helper()
 	ctx := ctxT(t)
 	lockName = uniqueName("sqlgen_park")
@@ -270,7 +270,7 @@ func myPark(t *testing.T, admin *sql.DB) (lockName string, parked, release func(
 		t.Helper()
 		eventually(t, "a batch is parked", func() bool { // the monitor's own statement mentions the text too: skip it
 			var n int
-			err := admin.QueryRow("SELECT COUNT(*) FROM information_schema.processlist WHERE id <> CONNECTION_ID() AND command = 'Query' AND info LIKE '%DO GET_LOCK(%' AND info LIKE ?", "%"+lockName+"%").Scan(&n)
+			err := admin.QueryRow("SELECT COUNT(*) FROM "+e.processlist()+" WHERE id <> CONNECTION_ID() AND command = 'Query' AND info LIKE '%DO GET_LOCK(%' AND info LIKE ?", "%"+lockName+"%").Scan(&n)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -284,6 +284,43 @@ func myPark(t *testing.T, admin *sql.DB) (lockName string, parked, release func(
 		}
 	}
 	return lockName, parked, release
+}
+
+// The sessions lists that parked and myWaitRunning read work while a session runs a statement whose text is not
+// valid UTF-8 (the argument-escaping tests send such text on purpose, in parallel with the tests that park): here
+// the parked statement itself is such a text.
+func TestRealEngineMySQLParkingSurvivesStatementsThatAreNotUTF8(t *testing.T) {
+	t.Parallel()
+	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
+		if !e.isMySQL() {
+			t.Skip("MySQL-protocol engines only")
+		}
+		ctx, cancel := context.WithCancel(ctxT(t))
+		lockName, parked, release := myPark(t, e, db)
+		c, err := db.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			cancel() // a test that fails before release must not wait for the parked statement
+			_ = c.Close()
+		}()
+		var id int64
+		if err := c.QueryRowContext(ctx, "SELECT CONNECTION_ID()").Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, err := c.ExecContext(ctx, "DO GET_LOCK('"+lockName+"', 60) /* \xbf\\' */")
+			done <- err
+		}()
+		parked()
+		myWaitRunning(t, e, db, id, "GET_LOCK")
+		release()
+		if err := <-done; err != nil {
+			t.Fatalf("the parked statement: %v", err)
+		}
+	})
 }
 
 func myRawArgs(args ...any) *[]any {

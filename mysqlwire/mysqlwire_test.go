@@ -322,9 +322,20 @@ func companionClean(t *testing.T, e testEngine, db *sql.DB) {
 func waitSessionGone(t *testing.T, plain *sql.DB, id string) {
 	t.Helper()
 	ctx := ctxT(t)
+	// MySQL 9's information_schema.processlist fails (error 3854) while any session of the server runs text that
+	// is not valid UTF-8, which another test process may be doing on a shared server; MariaDB and TiDB have no
+	// performance_schema.processlist.
+	table := "information_schema.PROCESSLIST"
+	var version string
+	if err := plain.QueryRowContext(ctx, "SELECT VERSION()").Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if v := strings.ToLower(version); !strings.Contains(v, "mariadb") && !strings.Contains(v, "tidb") {
+		table = "performance_schema.processlist"
+	}
 	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(5 * time.Millisecond) {
 		var n int
-		if err := plain.QueryRowContext(ctx, "SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID = ?", id).Scan(&n); err != nil {
+		if err := plain.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+table+" WHERE ID = ?", id).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		if n == 0 {
