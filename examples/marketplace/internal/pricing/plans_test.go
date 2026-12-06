@@ -16,21 +16,22 @@ import (
 // work is bounded per quoted listing, not per row of the marketplace as the bound of
 // TestCommerceWorkGrowsWithTheDataWhateverThePlannerKnows is (which would let a quote read every
 // row of a marketplace of any size, 150 units each). It is measured in marketplaces of 180, 720
-// and 1440 listings, in every state of the planner's knowledge, and the largest is held to the
-// work of the smallest (twice it, and a listing's worth): work that grows with the marketplace
-// fails at 8 times its size.
+// and 1440 listings, in every state of the planner's knowledge: each is held to perListing for
+// each quoted listing, and to the work of each smaller one (twice it, and a listing's worth), so
+// work that grows with the marketplace fails between any two sizes.
 //
 // Quoted with what it knows, a listing costs about 30 units. A planner that believes the listings
 // fit in a few pages (it has no statistics, or knows them only as empty) may find a quoted listing
-// by scanning the published ones in a skip scan of another index, whose cost it rates as low as the
-// key's: once per quote, at most a whole table that it still believes tiny (measured: 747 units in
-// 720 listings, 31 in 1440, where it takes the key). tinyTable is that allowance. Promotions that
-// ended or need a coupon grow with the marketplace too (20 per listing of a seller), and a quote
-// does not read them: it tries only the active promotions that apply by themselves, which are at
-// most MaxAutomaticPromotions.
+// by scanning the tenant's listings in an index that does not lead with the key, which costs the
+// marketplace: listings_by_seller had the state as a key column, and a skip scan over the sellers
+// of the published listings cost 747 units in 720 listings. With the state only included, that
+// index offers no search the key does not do better (measured: at most 213 units, in 180
+// listings, and about 30 in 720 and 1440). Promotions that ended or need a coupon grow with the
+// marketplace too (20 per listing of a seller), and a quote does not read them: it tries only the
+// active promotions that apply by themselves, which are at most MaxAutomaticPromotions.
 func TestQuoteWorkIsPerQuotedListing(t *testing.T) {
 	t.Parallel()
-	const perListing, tinyTable = 400, 1000
+	const perListing = 400
 	for _, k := range []testpg.Knowledge{testpg.Nothing, testpg.Emptiness, testpg.Predecessors,
 		testpg.Everything} {
 		t.Run(k.String(), func(t *testing.T) {
@@ -63,14 +64,16 @@ func TestQuoteWorkIsPerQuotedListing(t *testing.T) {
 			t.Logf("1 and 150 quoted: %v units of work in %v listings", w, listings)
 			for i, quoted := range []int{1, 150} {
 				for size := range w {
-					if bound := float64(perListing*quoted + tinyTable); w[size][i] > bound {
+					if bound := float64(perListing * quoted); w[size][i] > bound {
 						t.Errorf("%d quoted listings in %d: %.0f units of work, want at most %.0f",
 							quoted, listings[size], w[size][i], bound)
 					}
-				}
-				if few, many := w[0][i], w[2][i]; many > 2*few+perListing {
-					t.Errorf("%d quoted listings: %.0f units of work in %d listings, %.0f in %d",
-						quoted, few, listings[0], many, listings[2])
+					for smaller := range size {
+						if few, many := w[smaller][i], w[size][i]; many > 2*few+perListing {
+							t.Errorf("%d quoted listings: %.0f units of work in %d listings, %.0f in %d",
+								quoted, few, listings[smaller], many, listings[size])
+						}
+					}
 				}
 			}
 		})
