@@ -12,10 +12,11 @@ import (
 	"github.com/CAFxX/sqlgen/runtime"
 )
 
-// The cycle guard relies on seeing the moves that committed while it waited for the lock, which only READ COMMITTED
-// gives: under any other isolation level a move is refused with a serialization failure (a retry policy re-runs it on
-// a fresh snapshot) instead of being checked against a stale tree. A stale check could commit a cycle, and a cycle
-// makes every recursive query of the tree loop.
+// The cycle guard relies on seeing the moves that committed while it waited for the lock, which
+// only READ COMMITTED gives: under any other isolation level a move is refused with a serialization
+// failure (a retry policy re-runs it on a fresh snapshot) instead of being checked against a stale
+// tree. A stale check could commit a cycle, and a cycle makes every recursive query of the tree
+// loop.
 func TestCategoryMoveRefusesSnapshotIsolation(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)
@@ -26,20 +27,25 @@ func TestCategoryMoveRefusesSnapshotIsolation(t *testing.T) {
 
 	if err := app.Write(ctx, tenant, func(p *runtime.Pipeline) error {
 		c := catalog.In(p, tenant)
-		c.UpsertCategories([]catalog.CategoryInput{{Slug: "a", Name: "A"}, {Slug: "b", Name: "B"}}).AssertRows(2)
+		c.UpsertCategories([]catalog.CategoryInput{{Slug: "a", Name: "A"}, {
+			Slug: "b", Name: "B"}}).AssertRows(2)
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	for _, level := range []sql.IsolationLevel{sql.LevelReadCommitted, sql.LevelRepeatableRead, sql.LevelSerializable} {
+	for _, level := range []sql.IsolationLevel{sql.LevelReadCommitted, sql.LevelRepeatableRead,
+		sql.LevelSerializable} {
 		tx, err := pool.BeginTx(ctx, &sql.TxOptions{Isolation: level})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := tx.Exec(`SELECT set_config('app.tenant_id', $1, true)`, fmt.Sprint(int64(tenant))); err != nil {
+		if _, err := tx.Exec(`SELECT set_config('app.tenant_id', $1, true)`,
+			fmt.Sprint(int64(tenant))); err != nil {
 			t.Fatal(err)
 		}
-		_, err = tx.Exec(`UPDATE catalog.categories SET parent_id = (SELECT id FROM catalog.categories WHERE slug = 'b') WHERE slug = 'a'`)
+		_, err = tx.Exec(
+			`UPDATE catalog.categories SET parent_id = (SELECT id FROM catalog.categories
+				WHERE slug = 'b') WHERE slug = 'a'`)
 		tx.Rollback()
 		switch level {
 		case sql.LevelReadCommitted:
@@ -54,8 +60,9 @@ func TestCategoryMoveRefusesSnapshotIsolation(t *testing.T) {
 	}
 }
 
-// Attribute values stay applicable when the category tree changes: a move that would strand a product's values is
-// refused, a move that keeps them is allowed, and an attribute definition cannot change category.
+// Attribute values stay applicable when the category tree changes: a move that would strand a
+// product's values is refused, a move that keeps them is allowed, and an attribute definition
+// cannot change category.
 func TestCategoryChangesKeepAttributeValuesApplicable(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)
@@ -77,9 +84,15 @@ func TestCategoryChangesKeepAttributeValuesApplicable(t *testing.T) {
 	id := func(slug string) int64 { return tn.Categories[slug] }
 	const move = `UPDATE catalog.categories SET parent_id = $2 WHERE tenant_id = $1 AND id = $3`
 
-	try("categories_move_keeps_values", move, id("fashion"), id("laptops"))   // the laptops' attributes belong to computers
-	try("categories_move_keeps_values", move, id("fashion"), id("computers")) // and everything below it
-	try("", move, id("audio"), id("keyboards"))                               // still under electronics: its attributes still apply
-	try("categories_acyclic", move, id("laptops"), id("computers"))           // and the cycle guard is still in front
-	try("attribute_definitions_category_is_fixed", `UPDATE catalog.attribute_definitions SET category_id = $2 WHERE tenant_id = $1 AND key = 'memory_gb'`, id("fashion"))
+	// the laptops' attributes belong to computers
+	try("categories_move_keeps_values", move, id("fashion"), id("laptops"))
+	// and everything below it
+	try("categories_move_keeps_values", move, id("fashion"), id("computers"))
+	// still under electronics: its attributes still apply
+	try("", move, id("audio"), id("keyboards"))
+	// and the cycle guard is still in front
+	try("categories_acyclic", move, id("laptops"), id("computers"))
+	try("attribute_definitions_category_is_fixed",
+		`UPDATE catalog.attribute_definitions SET category_id = $2 WHERE tenant_id = $1
+			AND key = 'memory_gb'`, id("fashion"))
 }

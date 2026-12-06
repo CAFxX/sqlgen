@@ -6,7 +6,7 @@ what a better design would be. Severity: **high** = a path-dependent or silent w
 with a workaround, **low** = friction. Each entry says whether the example works around it and how.
 
 Everything below was reproduced against PostgreSQL 18 with `pgxwire` and with plain `pgx` (the sequential path) at
-the commit that introduced this file.
+the commit that introduced the entry, unless it says otherwise.
 
 ## Bugs and gaps
 
@@ -19,7 +19,8 @@ Tried: create a party and its person row in one atomic statement.
   kind: one
   sql: |
     WITH party AS (INSERT INTO tenants.parties (...) VALUES (...) RETURNING id)
-    INSERT INTO tenants.people (...) SELECT :tenant_id, party.id, ... FROM party RETURNING party_id:int64
+    INSERT INTO tenants.people (...)
+    SELECT :tenant_id, party.id, ... FROM party RETURNING party_id:int64
 ```
 
 Expected: the same result on every path (DESIGN-PRINCIPLES 2). Happened: with `p.RegisterPerson(...).Arg()` or
@@ -51,7 +52,7 @@ Unqualified names that are real columns are also ambiguous as soon as a join has
 Workaround (a legitimate shape, but it should not be needed): cut the page from a derived table whose output names are
 the sort names (`SELECT ... FROM (SELECT l.id AS listing_id, ... JOIN ...) AS offers WHERE :after:sqlgen.Seek`).
 Proposed: render the seek (and `ORDER BY`) with the resolved expressions the generator already derives, or reject an
-alias at generate time with this hint. The paged-oracle tests (`TestStorefrontComposesOtherModulesQueries`) caught it.
+alias at generate time with this hint. The paged-oracle test of stage 1 caught it.
 
 **Fixed**: the seek predicate is written with the sort columns' own select-list expressions (`WHERE (l.price_minor, l.id) > ($4, $5)`), so an alias, an alias that is also a real column of another joined table, and a bare name that two tables share all page correctly; `ORDER BY` keeps the output name. An alias of an expression that holds a parameter cannot be repeated in `WHERE` and is a generate-time error. The derived-table workaround is no longer needed (`TestRealEngineKeysetOverJoins`).
 
@@ -71,37 +72,51 @@ parameter after rendering is a generate-time error ("unresolved parameter refere
 
 ### 4. `sqlgen-verify` rejects keyset pages over tenant-scoped keys (medium)
 
-Every tenant-owned table has the key `(tenant_id, id)` and every statement filters `tenant_id = :tenant_id`.
-`SearchProducts` orders by `(title, id)` and verify reports an error: "the last sort column id (products.id) is not
-unique: no primary key or unique index of products is on it". Within the filter `id` is unique, so the pages are
-correct (`TestSearchPagesMatchTheOracle` pages against an oracle). Adding `UNIQUE (id)` only to please the check
-would be a redundant index per table, so the example accepts the finding (justified in `verify_test.go`).
+Every tenant-owned table has the key `(tenant_id, id)` and every statement filters `tenant_id = :tenant_id`. A page
+ordered by `(title, id)` (the product search of stage 1) was an error for verify: "the last sort column id
+(products.id) is not unique: no primary key or unique index of products is on it". Within the filter `id` is unique,
+so the pages were correct (checked against an oracle). Adding `UNIQUE (id)` only to please the check would be a
+redundant index per table. The statement is gone (the search of stage 2 is composed, and verify does not check it at
+all, finding 5), so nothing in the example shows the finding any more; the gap stands.
 Proposed: when the top-level `WHERE` binds a column of a unique key by equality to a parameter or constant, count that
 key's remaining columns as unique.
 
-### 5. `sqlgen-verify` cannot check a statement that composes another package's query (medium)
+### 5. `sqlgen-verify` leaves composed statements unchecked, or checks them with the wrong query (medium)
 
-`GetSeller`, `ListSellers`, `ImportListings`, `StorefrontListings` take `tenants.PartyDirectory` or
-`catalog.VariantCards`. Verify fills the slot with queries of the same configuration, finds none that fits, and
-reports a warning per statement ("does not prepare with any query of this configuration"), so nothing about those
-statements is verified statically. The runtime tests cover them. Proposed (the larger idea): let a slot declare the
-columns it expects, `:cards:sqlgen.Query(variant_id:int64, sku:string, category_id:int64)`. The generator can then
-check the composition site (the consumer's SQL uses only declared columns), verify can synthesize a stand-in query
-with those columns, and a producer's contract test can compare its query's real columns against the declaration:
-today the "documented columns" of a contract are prose plus tests.
+Verify fills every `sqlgen.Query` slot of a statement with the same candidate, a query of the same configuration
+(plus one level of nesting). So:
+
+- A statement whose producer is in another configuration is not verified: one warning, nothing about its columns,
+  types or nullability. Nine statements of the example are in that state, among them the whole search page and the
+  offers of a product page (`composed` in `verify_test.go`, which fails when an entry stops being needed).
+- Two slots that need different columns cannot be filled even when both producers are in the same configuration.
+  Reproduced with `Ids` (`SELECT id AS a`), `Names` (`SELECT name AS b`) and a statement selecting `x.a` from
+  `(:left:sqlgen.Query) AS x CROSS JOIN (:right:sqlgen.Query) AS y WHERE y.b <> ''`: "does not prepare with any
+  query of this configuration in its sqlgen.Query slots (tried Ids, Names, ...): column y.b does not exist".
+- A candidate that happens to fit is accepted silently: `sellers.PublishListings` and `PublishBlockers` compose the
+  catalog's `SellableVariants`, and verify passes them with the sellers' own `PublishedOffers`, which also has a
+  `variant_id`. Nothing in the output says which query stood in.
+
+Cost: the columns a composition relies on are checked only by running it; a producer that makes a column nullable
+breaks a consumer at scan time. The tests run every composed statement against the database.
+Proposed (the larger idea): let a slot declare the columns it expects,
+`:cards:sqlgen.Query(variant_id:int64, sku:string)`. The generator can then check the composition site (the
+consumer's SQL uses only declared columns), verify can synthesize a stand-in with exactly those columns for each
+slot, and a producer's contract test can compare its query's real columns against the declaration: today the
+"documented columns" of a contract are prose plus tests. Until then, verify should name the candidate it used.
 
 ### 6. The single-round-trip path plans every statement of every flush (medium, performance)
 
-The wire path sends unnamed statements, so the server plans each one each time (DOCS 3.4 says so). For the heaviest
-composed read of the example (the storefront page: a join of listings, sellers, the party directory, the variant
-cards and a recursive category subtree, 8 relations) planning takes 4 to 14 ms against 0.25 ms of execution
-(`EXPLAIN ANALYZE`, statistics present). Timing 20 runs of that one read in a tenant-scoped transaction on this
-workstation (WSL2, Lima, about 2 to 4 ms per network turn): wire 44 ms, sequential with pgx's prepared statements 24 ms;
-the lighter reads are wire-faster (an empty scoped transaction: 4.6 ms against 9.3 ms). So the saved round trips
-are irrelevant when planning dominates. Proposed: let `pgxwire` keep a named prepared statement per connection for
-shapes it has seen N times (`Parse` once, then `Bind/Execute` in the batch: still one turn), behind an option and a
-counter; until then the heaviest reads would be plain prepared queries inside a scoped transaction.
-(Single measurement on one machine; the direction is what matters.)
+The wire path sends unnamed statements, so the server plans each one each time (DOCS 3.4 says so). The read pages of
+the example are 9 to 13 statements composed of up to three modules each, and planning is a large share of what the
+server does for them: of 47 ms of planning plus execution for the filtered search, 33 ms are planning (the table in
+ARCHITECTURE 7.5). With a network turn of 4 to 5 ms that page is barely faster in one round trip (54 ms) than on the
+sequential path with pgx's prepared statements (59 ms), while the lighter pages are 2 to 5 times faster; with
+sub-millisecond turns the filtered search would likely go the other way (an extrapolation, not measured). The
+application's only lever is contract granularity: giving the search a lean variant-to-product query without the joins
+of `SellableVariants` roughly halved the planning time of the filtered search.
+Proposed: let `pgxwire` keep a named prepared statement per connection for shapes it has seen N times (`Parse` once,
+then `Bind/Execute` in the batch: still one turn), behind an option and a counter.
 
 ### 7. A `UNION` read with `ORDER BY` inside an `If` arm forces the sequential path (low, documented, not reproduced)
 
@@ -128,6 +143,41 @@ exist partly to hide it. `args: struct` avoids it at the price of a struct. Prop
 declaring the order (`args: [tenant_id, id, new_parent_id]`) or default to the order of first declaration in a leading
 comment.
 
+### 10. The rows of one step cannot be the input of the next (medium, performance)
+
+A page of search results shows the colors of each product on it. Tried: queue the page, then a statement over the
+product ids of its rows. A pipeline forwards one column of one row (`Arg`), not a column of many rows into
+`IN (...)` or `= ANY(...)`. Workaround: `search` composes the whole page query, with its seek and limit, into the
+swatch query (`cat.Swatches(searchdb.HitsQuery(page))`): still one round trip and one snapshot, but the page is
+planned and executed twice. Medians of 9 `EXPLAIN ANALYZE` runs, planning plus execution: front page, page 3.8 ms
+and swatches 3.0 ms; filtered search, 6.8 and 5.1 ms. The count and the facets likewise evaluate the matching
+products once each. Proposed: forward a result column as a list (`fut.ColumnArg(column)` into `Arg[[]int64]`),
+resolved on the server like `Arg` is, with the producer's statement as a CTE.
+
+### 11. `sqlgen-verify` ignores `IS NOT NULL` when it derives nullability (low)
+
+`SELECT color:string FROM catalog.variants WHERE color IS NOT NULL` is an error: "column color can be NULL
+(variants.color) but declared string". Workaround: `COALESCE(color, '')` beside the `WHERE` that already excludes
+NULL. Proposed: a top-level conjunct that is false for NULL (`IS NOT NULL`, a comparison) removes nullability.
+
+### 12. An optional block has no alternative (low)
+
+"The children of a category, or the roots when none is named" needs one text when the parameter is absent and
+another when it is present. `{?Name: ...}` only adds. Workaround (`ChildCategories`, `CategoryFacet`):
+`COALESCE(parent_id, 0) = CASE WHEN CAST(:parent AS uuid) IS NULL THEN 0 ELSE (<id of :parent>) END`, which no
+index on `parent_id` serves (harmless on a tree of 33 categories) and which has to be read twice to be believed.
+Proposed: `{?Name: ... | otherwise ...}`.
+
+### 13. On a pool of one connection a one-round-trip read takes three turns (low, documented)
+
+With `db.SetMaxOpenConns(1)` a warm product, category or front page takes 3 turns instead of 1 (a cold product page 4
+instead of 2), counted with `testpg.Turns` on `pgxwire`. Cause: `flushWireConn` (`runtime/rt/pipeline.go`) never
+borrows the only connection of a pool for a batch (`MaxOpenConnections == 1`), so `PipelineTx` begins an ordinary
+transaction and sends the operations inside it: `BEGIN`, the batch, `COMMIT`. DOCS 3.4 lists it. Nothing tells the
+application: the flush still counts as a wire pipeline, so `runtime.WireRequired` accepts it and `CacheStats` looks
+healthy. Workaround: a pool of two connections or more. Proposed: send `BEGIN`, the batch and `COMMIT` in one turn on
+that connection too, or else count such flushes apart, so that a service can notice.
+
 ## Composition ergonomics
 
 The owner's requirement: cross-module pipeline and transaction composition should be clean, functional and efficient.
@@ -142,7 +192,7 @@ stable name and typed result alias, (c) compose the other modules' contracts int
 facade is that boilerplate (catalog: ~30 one-line methods). Proposed: a package-level binding in the YAML,
 `bind: {tenant_id: int64}`, generating `func (pl *Pipeline) Bound(tenantID int64) *BoundPipeline` whose methods omit
 the bound parameters; and optionally `bind` of a query slot to a constructor, so `ImportListings(...)` need not be
-re-typed to pass `catalog.VariantCards(tenant)` every time.
+re-typed to pass `catalog.SellableVariants(tenant)` every time.
 
 ### C2. The orchestrator must pick one package's generated `Pipeline` as the handle (fixed)
 
@@ -162,7 +212,7 @@ depends on `runtime` only and the kernel's generated package is an implementatio
 Repeated in every use case with the same arguments. With C1's bound view this becomes `s := p.For(tenant)` and
 `s.Catalog()`, but that needs a registry of modules the runtime does not (and should not) have. A small helper in
 `app` (`type Steps struct{ Tenants tenants.Ops; Catalog catalog.Ops; ... }` built by one `steps(p, tenant)`) is the
-application-level answer and will be added when the fourth module appears.
+application-level answer; the use cases need different subsets, so it has not been worth adding.
 
 ### C4. `Arg` is only for single-column rows and wants a declaration in the consumer's YAML
 
@@ -181,6 +231,10 @@ a pipeline of several modules says which module.)
 
 ## What worked well
 
+- Four slots filled by three modules in one statement, composed queries that hold optional blocks and further
+  composed queries, and no two shapes confused in the statement cache
+  (`TestSearchesOfCollidingShapesDoNotShareStatements`); `sqlgen.Order` and `Seek` over that composed page, in five
+  orders, agreed with an oracle written in Go.
 - `runtime.Arg` across packages: party id into sellers, seller id into audit, in one round trip, no Go glue.
 - Query composition across generated packages with a derived table (`JOIN (:cards:sqlgen.Query) AS cards`), nested
   with other composed queries and a recursive CTE, with the correct cache identity.

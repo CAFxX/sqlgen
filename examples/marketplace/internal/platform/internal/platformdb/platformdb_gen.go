@@ -159,8 +159,8 @@ var descScopeToTenant = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "ScopeToTenant",
 	Package:   "platformdb",
 	StmtVerb:  rt.VerbSelect,
-	StaticSQL: "SELECT set_config('app.tenant_id', CAST(CAST($1 AS bigint) AS text), true) AS tenant",
-	Segments:  []string{"SELECT set_config('app.tenant_id', CAST(CAST(", " AS bigint) AS text), true) AS tenant", "", ""},
+	StaticSQL: "SELECT set_config('app.tenant_id', CAST(CAST($1 AS bigint) AS text), true) AS\n       tenant",
+	Segments:  []string{"SELECT set_config('app.tenant_id', CAST(CAST(", " AS bigint) AS text), true) AS\n       tenant", "", ""},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotColPreds},

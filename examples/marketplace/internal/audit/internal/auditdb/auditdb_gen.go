@@ -177,8 +177,8 @@ var descRecord = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "Record",
 	Package:   "auditdb",
 	StmtVerb:  rt.VerbInsert,
-	StaticSQL: "INSERT INTO audit.entries (tenant_id, actor_user_id, action, subject_type, subject_id, details)\nVALUES ($1, $2, $3, $4, $5, $6)",
-	Segments:  []string{"INSERT INTO audit.entries (tenant_id, actor_user_id, action, subject_type, subject_id, details)\n", "", ", ", ", ", ", ", ", ", ", ", "", ""},
+	StaticSQL: "INSERT INTO audit.entries (tenant_id, actor_user_id, action, subject_type, subject_id,\n  details)\nVALUES ($1, $2, $3, $4,\n  $5, $6)",
+	Segments:  []string{"INSERT INTO audit.entries (tenant_id, actor_user_id, action, subject_type, subject_id,\n  details)\n", "", ", ", ", ", ", ", ",\n  ", ", ", "", ""},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotInsertValuesOpen},
 		{Kind: rt.SlotScalar},
@@ -227,8 +227,9 @@ func computeRecordKey(p paramsRecord) (rt.VariantKey, uint64, uint64, int) {
 	return vk, colMask, flagMask, approxArgs
 }
 
-// Record appends an audit entry. The subject is usually the id another operation of the same pipeline just
-// produced: pass it as a forwarded value and the entry is written on the server in the same round trip.
+// Record appends an audit entry. The subject is usually the id another operation of the same
+// pipeline just produced: pass it as a forwarded value and the entry is written on the server in
+// the same round trip.
 func (q *Queries) Record(ctx context.Context, tenantID int64, actorUserID *int64, action string, subjectType string, subjectID int64, details json.RawMessage) (sql.Result, error) {
 	p := paramsRecord{
 		TenantID:    tenantID,
@@ -249,8 +250,9 @@ func (q *Queries) Record(ctx context.Context, tenantID int64, actorUserID *int64
 	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descRecord.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[0], sqlDialect, descRecord, &in, (*argBuf)...)
 }
 
-// Record appends an audit entry. The subject is usually the id another operation of the same pipeline just
-// produced: pass it as a forwarded value and the entry is written on the server in the same round trip.
+// Record appends an audit entry. The subject is usually the id another operation of the same
+// pipeline just produced: pass it as a forwarded value and the entry is written on the server in
+// the same round trip.
 func (pl *Pipeline) Record(tenantID int64, actorUserID *int64, action string, subjectType string, subjectID runtime.Arg[int64], details json.RawMessage) *runtime.ExecFuture {
 	p := paramsRecord{
 		TenantID:    tenantID,
@@ -304,8 +306,8 @@ var descSubjectHistory = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	TopOrderBy:  true,
 	SortKeys:    []string{"id"},
 	SortKeyMods: []string{"DESC"},
-	StaticSQL:   "SELECT id, at, actor_user_id, action, details\nFROM audit.entries\nWHERE tenant_id = $1 AND subject_type = $2 AND subject_id = $3\nORDER BY id DESC\nLIMIT $4",
-	Segments:    []string{"SELECT ", "\n", "FROM audit.entries\nWHERE tenant_id = ", " AND subject_type = ", " AND subject_id = ", "\n", "ORDER BY id DESC\nLIMIT ", ""},
+	StaticSQL:   "SELECT id, at, actor_user_id, action, details\nFROM audit.entries\nWHERE tenant_id = $1 AND subject_type = $2\n  AND subject_id = $3\nORDER BY id DESC\nLIMIT $4",
+	Segments:    []string{"SELECT ", "\n", "FROM audit.entries\nWHERE tenant_id = ", " AND subject_type = ", "\n  AND subject_id = ", "\n", "ORDER BY id DESC\nLIMIT ", ""},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotSelectCols},
 		{Kind: rt.SlotColPreds},

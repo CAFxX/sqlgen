@@ -6,10 +6,12 @@ import (
 	"testing"
 )
 
-// A database that cannot be dropped is reported by name, so that what a run leaves on the server is known.
+// A database that cannot be dropped is reported by name, so that what a run leaves on the server is
+// known.
 func TestDropReportsTheDatabaseLeftBehind(t *testing.T) {
 	t.Parallel()
-	admin, err := sql.Open("pgx", "postgres://127.0.0.1:1/none?connect_timeout=5") // nothing listens on port 1
+	// nothing listens on port 1
+	admin, err := sql.Open("pgx", "postgres://127.0.0.1:1/none?connect_timeout=5")
 	if err != nil {
 		t.Fatal(err)
 	}

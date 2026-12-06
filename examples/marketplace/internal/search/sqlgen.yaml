@@ -1,0 +1,73 @@
+package: searchdb
+out: internal/searchdb/searchdb_gen.go
+dialect: postgres
+extra_imports:
+  - "github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
+
+# Search owns no table: every relation here is another module's public query, composed into these
+# statements. The tenant predicates travel inside those queries.
+
+statements:
+  # Both statements below go from a product to its variants to the offers of each, by lookups that
+  # depend on the product (CROSS JOIN LATERAL ... OFFSET 0: no planner may fold them into a join).
+  # A join of the three would be left to the planner's row counts, and those say one row for what
+  # it has not analyzed (a marketplace that went on sale after the last ANALYZE): it would then
+  # read the variants and the offers again for every product.
+
+  # One page of matching products that somebody sells: each with its cheapest offer among those
+  # composed in (:offers, which carries the price filter).
+  - name: Hits
+    kind: many
+    result_type: Hit
+    args: struct
+    sql: |
+      SELECT m.product_id:int64, m.product_public_id:platform.PublicID, m.slug:string,
+             m.title:string, m.category_name:string, m.brand_name:*string, m.image_url:*string,
+             m.rank:float64, m.created_at:time.Time, best.price_minor AS from_price_minor:int64,
+             best.condition:string, best.offers:int64,
+             best.seller_public_id:platform.PublicID, pd.display_name AS seller_name:string
+      FROM (:products:sqlgen.Query) AS m
+      CROSS JOIN LATERAL (
+        SELECT o.price_minor, o.condition, o.seller_public_id, o.seller_party_id,
+               count(*) OVER () AS offers
+        FROM (SELECT v.variant_id FROM (:variants:sqlgen.Query) AS v
+              WHERE v.product_id = m.product_id OFFSET 0) AS v
+        CROSS JOIN LATERAL (
+          SELECT x.price_minor, x.condition, x.seller_public_id, x.seller_party_id, x.listing_id
+          FROM (:offers:sqlgen.Query) AS x
+          WHERE x.variant_id = v.variant_id
+          OFFSET 0) AS o
+        ORDER BY o.price_minor, o.listing_id
+        LIMIT 1
+      ) AS best
+      CROSS JOIN LATERAL (
+        SELECT d.display_name FROM (:parties:sqlgen.Query) AS d
+        WHERE d.party_id = best.seller_party_id
+        OFFSET 0) AS pd
+      WHERE :after:sqlgen.Seek
+      ORDER BY :sort:sqlgen.Order(rank, from_price_minor, title, created_at, product_public_id)
+      LIMIT :limit:int64
+
+  # The scope of the counts and facets: the matching products that have an offer among :offers.
+  - name: SoldProducts
+    kind: subquery
+    sql: |
+      SELECT m.product_id
+      FROM (:products:sqlgen.Query) AS m
+      CROSS JOIN LATERAL (
+        SELECT 1
+        FROM (SELECT v.variant_id FROM (:variants:sqlgen.Query) AS v
+              WHERE v.product_id = m.product_id OFFSET 0) AS v
+        CROSS JOIN LATERAL (
+          SELECT 1 FROM (:offers:sqlgen.Query) AS x
+          WHERE x.variant_id = v.variant_id
+          OFFSET 0) AS o
+        LIMIT 1
+      ) AS sold
+
+  # How many products the scope holds, counting no further than :cap.
+  - name: CountProducts
+    kind: one
+    sql: |
+      SELECT count(*) AS products:int64
+      FROM (SELECT 1 FROM (:scope:sqlgen.Query) AS s LIMIT :cap:int64) AS capped

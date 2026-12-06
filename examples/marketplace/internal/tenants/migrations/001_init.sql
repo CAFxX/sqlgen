@@ -1,12 +1,15 @@
--- tenants: marketplaces (tenants), the party model (people and organizations), users, roles, memberships and
--- per-tenant settings. Every table except tenants.tenants carries tenant_id as the first column of its primary
--- key and of every foreign key, so a row can never point at another marketplace's row.
+-- tenants: marketplaces (tenants), the party model (people and organizations), users, roles,
+-- memberships and per-tenant settings. Every table except tenants.tenants carries tenant_id as the
+-- first column of its primary key and of every foreign key, so a row can never point at another
+-- marketplace's row.
 
 CREATE SCHEMA tenants;
 GRANT USAGE ON SCHEMA tenants TO marketplace_app, marketplace_operator;
-ALTER DEFAULT PRIVILEGES IN SCHEMA tenants GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO marketplace_app, marketplace_operator;
+ALTER DEFAULT PRIVILEGES IN SCHEMA tenants GRANT SELECT, INSERT, UPDATE, DELETE
+    ON TABLES TO marketplace_app, marketplace_operator;
 
--- A tenant is a marketplace operator. One currency per marketplace: every amount in it is integer minor units.
+-- A tenant is a marketplace operator. One currency per marketplace: every amount in it is integer
+-- minor units.
 CREATE TABLE tenants.tenants (
     id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     slug       text        NOT NULL UNIQUE CHECK (slug ~ '^[a-z0-9][a-z0-9-]{1,62}$'),
@@ -15,22 +18,25 @@ CREATE TABLE tenants.tenants (
     status     text        NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended')),
     created_at timestamptz NOT NULL DEFAULT now()
 );
--- A tenant sees its own row and nothing else. It has no write privilege and no write policy: only the control plane
--- (marketplace_operator, which bypasses row-level security) provisions tenants.
+-- A tenant sees its own row and nothing else. It has no write privilege and no write policy: only
+-- the control plane (marketplace_operator, which bypasses row-level security) provisions tenants.
 ALTER TABLE tenants.tenants ENABLE ROW LEVEL SECURITY;
 ALTER TABLE tenants.tenants FORCE ROW LEVEL SECURITY;
 CREATE POLICY own_row ON tenants.tenants FOR SELECT USING (id = platform.current_tenant_id());
--- Reads only: the application role cannot create, change or delete a tenant even under its own context.
+-- Reads only: the application role cannot create, change or delete a tenant even under its own
+-- context.
 REVOKE INSERT, UPDATE, DELETE ON tenants.tenants FROM marketplace_app;
 
--- Party model: a party is a person or an organization. Buyers and sellers are parties; B2C is the primary
--- journey (a person buys from a person or an organization), C2C and B2B are the same tables with other kinds.
+-- Party model: a party is a person or an organization. Buyers and sellers are parties; B2C is the
+-- primary journey (a person buys from a person or an organization), C2C and B2B are the same tables
+-- with other kinds.
 CREATE TABLE tenants.parties (
     tenant_id    bigint      NOT NULL REFERENCES tenants.tenants (id),
     id           bigint      GENERATED ALWAYS AS IDENTITY,
     kind         text        NOT NULL CHECK (kind IN ('person', 'organization')),
     display_name text        NOT NULL CHECK (display_name <> ''),
-    -- The caller's own identifier of the party (an import key): unique per tenant, so registering the same party twice is refused by the database.
+    -- The caller's own identifier of the party (an import key): unique per tenant, so registering
+    -- the same party twice is refused by the database.
     external_ref text,
     created_at   timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (tenant_id, id),
@@ -38,8 +44,9 @@ CREATE TABLE tenants.parties (
     UNIQUE (tenant_id, external_ref)
 );
 
--- Class-table inheritance with a discriminator: the subtype row repeats the kind as a constant and the
--- composite foreign key proves it matches the party, so a person row can never hang off an organization.
+-- Class-table inheritance with a discriminator: the subtype row repeats the kind as a constant and
+-- the composite foreign key proves it matches the party, so a person row can never hang off an
+-- organization.
 CREATE TABLE tenants.people (
     tenant_id   bigint NOT NULL,
     party_id    bigint NOT NULL,

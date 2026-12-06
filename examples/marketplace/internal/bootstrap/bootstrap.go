@@ -1,5 +1,5 @@
-// Package bootstrap assembles the application's modules in dependency order: the one place that knows the
-// whole list. Production uses it from a deploy job, tests from internal/testpg.
+// Package bootstrap assembles the application's modules in dependency order: the one place that
+// knows the whole list. Production uses it from a deploy job, tests from internal/testpg.
 package bootstrap
 
 import (
@@ -15,7 +15,8 @@ import (
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/tenants"
 )
 
-// Migrations are every module's migrations, dependencies first: a module may reference only modules above it.
+// Migrations are every module's migrations, dependencies first: a module may reference only modules
+// above it.
 func Migrations() []migrate.Module {
 	return []migrate.Module{
 		platform.Migrations(),
@@ -34,9 +35,9 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 // Passwords of the three database roles.
 type Passwords struct{ Owner, App, Operator string }
 
-// ProvisionRoles creates the three database roles when they do not exist. admin is a superuser (or a role that
-// can create roles): roles are cluster-wide, so this is provisioning, not a migration. It is safe to run
-// concurrently and repeatedly; existing roles keep their password.
+// ProvisionRoles creates the three database roles when they do not exist. admin is a superuser (or
+// a role that can create roles): roles are cluster-wide, so this is provisioning, not a migration.
+// It is safe to run concurrently and repeatedly; existing roles keep their password.
 func ProvisionRoles(ctx context.Context, admin *sql.DB, pw Passwords) error {
 	conn, err := admin.Conn(ctx)
 	if err != nil {
@@ -54,14 +55,17 @@ func ProvisionRoles(ctx context.Context, admin *sql.DB, pw Passwords) error {
 		{platform.RoleOperator, pw.Operator, "NOSUPERUSER BYPASSRLS"},
 	} {
 		var exists bool
-		if err := conn.QueryRowContext(ctx, "SELECT EXISTS (SELECT FROM pg_roles WHERE rolname = $1)", r.name).Scan(&exists); err != nil {
+		if err := conn.QueryRowContext(ctx, "SELECT EXISTS (SELECT FROM pg_roles WHERE rolname = "+
+			"$1)", r.name).Scan(&exists); err != nil {
 			return err
 		}
 		if exists {
 			continue
 		}
-		// Role DDL takes no placeholders: the names are constants of this package, the password is quoted.
-		if _, err := conn.ExecContext(ctx, fmt.Sprintf("CREATE ROLE %s LOGIN %s PASSWORD %s", r.name, r.attrs, quoteLiteral(r.pw))); err != nil {
+		// Role DDL takes no placeholders: the names are constants of this package, the password is
+		// quoted.
+		if _, err := conn.ExecContext(ctx, fmt.Sprintf("CREATE ROLE %s LOGIN %s PASSWORD %s",
+			r.name, r.attrs, quoteLiteral(r.pw))); err != nil {
 			return fmt.Errorf("bootstrap: create role %s: %w", r.name, err)
 		}
 	}
