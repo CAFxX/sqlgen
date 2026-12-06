@@ -2871,8 +2871,6 @@ func expandEligibleAccountsSubqueryParams(dst *[]any, dialect rt.Dialect, p para
 		rt.ReleaseIndices(idxBuf)
 	}
 	*dst = append(*dst, p.RequiredStatus)
-	if p.blocks&(1<<0) != 0 {
-	}
 	if p.blocks&(1<<1) != 0 {
 		*dst = append(*dst, p.MinMarginRatioBps)
 	}
@@ -2993,8 +2991,6 @@ func expandActiveInstrumentsSubqueryParams(dst *[]any, dialect rt.Dialect, p par
 			*dst = append(*dst, p.AssetClasses[k])
 		}
 		rt.ReleaseIndices(idxBuf)
-	}
-	if p.blocks&(1<<0) != 0 {
 	}
 	if p.blocks&(1<<1) != 0 {
 		*dst = append(*dst, p.MaxHaircutBps)
@@ -3329,12 +3325,6 @@ func expandQueryRiskPositionsPageParams(dst *[]any, dialect rt.Dialect, p params
 	_ = p
 	if err := rt.CheckCols("clearing.QueryRiskPositionsPage", uint64(p.SelectCols), uint64(QueryRiskPositionsPageColsAll)); err != nil {
 		return err
-	}
-	if p.blocks&(1<<0) != 0 {
-	}
-	if p.blocks&(1<<1) != 0 {
-	}
-	if p.blocks&(1<<1) != 0 {
 	}
 	if err := rt.AppendQueryArgs(&p.MatchingPositions, dst, sqlEngine, "clearing.QueryRiskPositionsPage", "MatchingPositions"); err != nil {
 		return err

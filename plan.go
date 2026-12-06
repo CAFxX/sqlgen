@@ -1,6 +1,7 @@
 package sqlgen
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/CAFxX/sqlgen/internal/plan"
@@ -45,15 +46,23 @@ func planFromYAML(file string, data []byte) (*plan.Plan, error) {
 	if _, err := Generate(cfg); err != nil {
 		return nil, err
 	}
-	dialect, _ := parseDialect(cfg.Dialect) // Generate validated it
+	dialect, _ := parseDialect(cfg.Dialect)  // Generate validated it
+	proof, _ := loadShareProof(cfg, dialect) // and read it
 	lines := statementLines(data)
 	compiled := make([]*compiledStmt, len(cfg.Statements))
+	p := &plan.Plan{Dialect: cfg.Dialect, ShareProof: shareProofPath(cfg)}
 	for i, spec := range cfg.Statements {
 		cs, _ := compileStatement(uint32(i+1), spec, stmtDialect{known: true, style: dialect, family: cfg.Dialect}) // Generate compiled it
 		cs.Dollar = dialect == rt.DialectDollar
+		entry, proven := proof[spec.Name]
+		_ = applyShareProof(cs, spec.SQL, entry, proven) // as Generate did
+		delete(proof, spec.Name)
 		compiled[i] = cs
 	}
-	p := &plan.Plan{Dialect: cfg.Dialect}
+	for name := range proof {
+		p.Unproven = append(p.Unproven, name)
+	}
+	slices.Sort(p.Unproven)
 	for i, cs := range compiled {
 		p.Statements = append(p.Statements, planStatement(cs, cfg.Statements[i].SQL, lines[cs.Name], compiled, dialect))
 	}
@@ -116,6 +125,15 @@ func planStatement(cs *compiledStmt, rawSQL string, ln stmtLines, all []*compile
 		Line:      ln.name,
 		Seek:      cs.HasSeek,
 		Calls:     cs.ChunkCalls,
+
+		Fingerprint: plan.Fingerprint(rawSQL),
+		StaleProof:  cs.staleProof,
+	}
+	for _, i := range repeatedParams(cs) {
+		st.Repeated = append(st.Repeated, ":"+cs.Params[i].RawName)
+		if cs.shares[i] != 0 {
+			st.Shared = append(st.Shared, ":"+cs.Params[i].RawName)
+		}
 	}
 	for _, c := range cs.Cols {
 		expr := ""
@@ -127,7 +145,6 @@ func planStatement(cs *compiledStmt, rawSQL string, ln stmtLines, all []*compile
 	for _, oc := range cs.OrderCols {
 		st.Order = append(st.Order, oc.ColIdx)
 	}
-	desc := blockDescriptor(cs, &cs.Root, true)
 	var subs []composedQuery
 	for _, c := range candidates(cs, all) {
 		if q, ok := composeBase(c, all, dialect, true); ok {
@@ -141,10 +158,10 @@ func planStatement(cs *compiledStmt, rawSQL string, ln stmtLines, all []*compile
 		in.SliceLens = repeatInt(planSliceLen, cs.TotalSlices)
 		in.TupleLens = repeatInt(planSliceLen, cs.TotalTuples)
 		if cs.TotalSubs == 0 {
-			v.Renders = []plan.Render{renderPlan(cs, desc, in, nil, dialect, nil)}
+			v.Renders = []plan.Render{renderPlan(cs, in, nil, dialect, nil)}
 		} else {
 			for _, q := range subs {
-				v.Renders = append(v.Renders, renderPlan(cs, desc, in, &q, dialect, nil))
+				v.Renders = append(v.Renders, renderPlan(cs, in, &q, dialect, nil))
 			}
 		}
 		key := v.Label
@@ -168,10 +185,10 @@ func planStatement(cs *compiledStmt, rawSQL string, ln stmtLines, all []*compile
 		in.SliceLens = repeatInt(planSliceLen, cs.TotalSlices)
 		in.TupleLens = repeatInt(planSliceLen, cs.TotalTuples)
 		if cs.TotalSubs == 0 {
-			v.Renders = []plan.Render{renderPlan(cs, desc, in, nil, dialect, cc)}
+			v.Renders = []plan.Render{renderPlan(cs, in, nil, dialect, cc)}
 		} else {
 			for _, q := range subs {
-				v.Renders = append(v.Renders, renderPlan(cs, desc, in, &q, dialect, cc))
+				v.Renders = append(v.Renders, renderPlan(cs, in, &q, dialect, cc))
 			}
 		}
 		st.Variants = append(st.Variants, v)
@@ -362,11 +379,12 @@ func candidates(cs *compiledStmt, all []*compiledStmt) []*compiledStmt {
 	return out
 }
 
-// composedQuery is the base query of a statement, ready to fill a sqlgen.Query slot.
+// composedQuery is the base query of a statement, ready to fill a sqlgen.Query slot: as the generated code
+// sends it, and with one placeholder per mention.
 type composedQuery struct {
-	q    runtime.Query
-	args []plan.Arg
-	name string // the statement, with what fills its own slots: "Outer(Inner)"
+	q, unshared        runtime.Query
+	args, unsharedArgs []plan.Arg
+	name               string // the statement, with what fills its own slots: "Outer(Inner)"
 }
 
 // composeBase makes the base query of c (every block off, collections of planSliceLen items). When nest is
@@ -374,19 +392,21 @@ type composedQuery struct {
 // cannot be composed (ok false), and neither can a statement with slots when nest is not set.
 func composeBase(c *compiledStmt, all []*compiledStmt, dialect rt.Dialect, nest bool) (composedQuery, bool) {
 	in := rt.RenderInput{SliceLens: repeatInt(planSliceLen, c.TotalSlices), TupleLens: repeatInt(planSliceLen, c.TotalTuples)}
+	uin := in
 	cq := composedQuery{name: c.Name}
-	var innerArgs []plan.Arg
+	var inner composedQuery
 	if c.TotalSubs > 0 {
 		if !nest {
 			return cq, false
 		}
 		found := false
-		for _, inner := range candidates(c, all) {
-			if iq, ok := composeBase(inner, all, dialect, false); ok {
+		for _, cand := range candidates(c, all) {
+			if iq, ok := composeBase(cand, all, dialect, false); ok {
 				for range c.TotalSubs {
 					in.Subs = append(in.Subs, iq.q)
+					uin.Subs = append(uin.Subs, iq.unshared)
 				}
-				innerArgs, cq.name, found = iq.args, c.Name+"("+iq.name+")", true
+				inner, cq.name, found = iq, c.Name+"("+iq.name+")", true
 				break
 			}
 		}
@@ -394,94 +414,151 @@ func composeBase(c *compiledStmt, all []*compiledStmt, dialect rt.Dialect, nest 
 			return cq, false
 		}
 	}
-	cq.q = rt.NewQuery(blockDescriptor(c, &c.Root, true), in, nil, nil)
-	cq.args = planArgs(c, &c.Root, in, innerArgs, dialect)
+	cq.q = rt.NewQuery(blockDescriptor(c), in, nil, nil)
+	cq.args = planArgs(c, in, inner.args, dialect, true)
+	cq.unshared = rt.NewQuery(buildDescriptor(c, &c.Root, true, nil), uin, nil, nil)
+	cq.unsharedArgs = planArgs(c, uin, inner.unsharedArgs, dialect, false)
 	return cq, true
 }
 
-// renderPlan renders cs (descriptor desc) with in, composing sub (if not nil) into every sqlgen.Query slot,
-// and lists the Go type bound to each placeholder in the order the generated code binds them.
-func renderPlan(cs *compiledStmt, desc *rt.QueryDescriptor, in rt.RenderInput, sub *composedQuery, dialect rt.Dialect, cond *compiledCond) plan.Render {
+// renderPlan renders cs with in, composing sub (if not nil) into every sqlgen.Query slot, and lists the Go
+// type bound to each placeholder in the order the generated code binds them. A render in which a repeated
+// parameter is mentioned twice or more is also rendered with one placeholder per mention, which locates the
+// mentions (plan.Render.Mentions).
+func renderPlan(cs *compiledStmt, in rt.RenderInput, sub *composedQuery, dialect rt.Dialect, cond *compiledCond) plan.Render {
 	var r plan.Render
-	var subArgs []plan.Arg
+	uin := in
+	var subArgs, uSubArgs []plan.Arg
 	if sub != nil {
-		subArgs = sub.args
+		subArgs, uSubArgs = sub.args, sub.unsharedArgs
 		for range cs.TotalSubs {
 			in.Subs = append(in.Subs, sub.q)
+			uin.Subs = append(uin.Subs, sub.unshared)
 			r.Composed = append(r.Composed, sub.name)
 		}
 	}
-	r.Args = planArgs(cs, &cs.Root, in, subArgs, dialect)
-	if cond == nil {
-		r.SQL = rt.BuildComposedSQL(desc, &in, dialect)
-		return r
+	r.SQL, r.Args = renderWithArgs(blockDescriptor(cs), in, planArgs(cs, in, subArgs, dialect, true), dialect, cond)
+	sql, args := renderWithArgs(buildDescriptor(cs, &cs.Root, true, nil), uin, planArgs(cs, uin, uSubArgs, dialect, false), dialect, cond)
+	if r.Mentions = mentionsOf(args); len(r.Mentions) > 0 {
+		r.Unshared = sql
 	}
-	// The condition's column and its arguments, where the sequential path puts them.
+	return r
+}
+
+// renderWithArgs renders desc with in, whose own arguments are own, adding the column of cond (when not nil)
+// with its arguments where the sequential path puts them; it returns the SQL and the arguments in binding
+// order.
+func renderWithArgs(desc *rt.QueryDescriptor, in rt.RenderInput, own []plan.Arg, dialect rt.Dialect, cond *compiledCond) (string, []plan.Arg) {
+	if cond == nil {
+		return rt.BuildComposedSQL(desc, &in, dialect), own
+	}
 	pred := rt.ColPred{SQL: cond.Marked}
 	for _, a := range cond.Args {
 		p := cond.Params[a]
 		pred.Args = append(pred.Args, plan.Arg{Name: ":" + p.RawName, GoType: p.GoType})
 	}
 	in.ColPreds = []rt.ColPred{pred}
-	own := make([]any, len(r.Args))
-	for i, a := range r.Args {
-		own[i] = a
+	vals := make([]any, len(own))
+	for i, a := range own {
+		vals[i] = a
 	}
-	var args []any
-	r.SQL, args = rt.RenderWithCondColumns(desc, &in, dialect, own)
-	r.Args = make([]plan.Arg, len(args))
-	for i, a := range args {
-		r.Args[i] = a.(plan.Arg)
+	sql, bound := rt.RenderWithCondColumns(desc, &in, dialect, vals)
+	args := make([]plan.Arg, len(bound))
+	for i, a := range bound {
+		args[i] = a.(plan.Arg)
 	}
-	return r
+	return sql, args
 }
 
-// planArgs mirrors emitSlotArgExpansion: the Go type of every bound value of blk, in binding order.
-func planArgs(cs *compiledStmt, blk *parsedBlock, in rt.RenderInput, subArgs []plan.Arg, dialect rt.Dialect) []plan.Arg {
+// mentionsOf groups args, the values bound by a render with one placeholder per mention (on the $N dialect
+// value k is bound to $k), by the repeated parameter they are bound for, and keeps the parameters mentioned
+// twice or more, in the order of their first mention.
+func mentionsOf(args []plan.Arg) []plan.Mentions {
+	var out []plan.Mentions
+	at := map[[2]string]int{}
+	for k, a := range args {
+		if a.Of == "" {
+			continue
+		}
+		key := [2]string{a.Of, a.Name}
+		i, ok := at[key]
+		if !ok {
+			i = len(out)
+			at[key] = i
+			out = append(out, plan.Mentions{Statement: a.Of, Param: a.Name})
+		}
+		out[i].At = append(out[i].At, k+1)
+	}
+	return slices.DeleteFunc(out, func(m plan.Mentions) bool { return len(m.At) < 2 })
+}
+
+// planArgs mirrors emitArgExpansion: the Go type of every value cs binds with in, in binding order (subArgs
+// are those of its composed queries). With shared, a parameter whose mentions share one $N (cs.shares) is
+// bound once, at its first rendered mention; without, once per mention.
+func planArgs(cs *compiledStmt, in rt.RenderInput, subArgs []plan.Arg, dialect rt.Dialect, shared bool) []plan.Arg {
+	repeated := map[int]bool{}
+	for _, i := range repeatedParams(cs) {
+		repeated[i] = true
+	}
+	sent := map[int]bool{}
 	var out []plan.Arg
-	for _, sl := range blk.Slots {
-		switch sl.Kind {
-		case rt.SlotScalar:
-			p := cs.Params[sl.ParamIdx]
-			out = append(out, plan.Arg{Name: ":" + p.RawName, GoType: p.GoType})
-		case rt.SlotSlice:
-			p := cs.Params[sl.ParamIdx]
-			for range planSliceLen {
-				out = append(out, plan.Arg{Name: ":" + p.RawName, GoType: p.ElemGoType})
-			}
-		case rt.SlotTupleSlice:
-			p := cs.Params[sl.ParamIdx]
-			for range planSliceLen {
-				for _, f := range sl.Tuple.Fields {
-					out = append(out, plan.Arg{Name: ":" + p.RawName + "." + f.FieldName, GoType: f.GoType})
+	var walk func(blk *parsedBlock)
+	walk = func(blk *parsedBlock) {
+		for _, sl := range blk.Slots {
+			switch sl.Kind {
+			case rt.SlotScalar:
+				if shared && cs.shares[sl.ParamIdx] != 0 {
+					if sent[sl.ParamIdx] {
+						continue
+					}
+					sent[sl.ParamIdx] = true
 				}
-			}
-		case rt.SlotQuery:
-			out = append(out, subArgs...)
-		case rt.SlotSeek:
-			if in.HasSeek {
-				vals := make([]any, len(cs.OrderCols))
-				for i, oc := range cs.OrderCols {
-					vals[i] = plan.Arg{Name: "seek " + oc.RawRef, GoType: oc.GoType}
+				p := cs.Params[sl.ParamIdx]
+				a := plan.Arg{Name: ":" + p.RawName, GoType: p.GoType}
+				if repeated[sl.ParamIdx] {
+					a.Of = cs.Name
 				}
-				names := make([]string, len(cs.OrderCols))
-				for i, oc := range cs.OrderCols {
-					names[i] = oc.RawRef
+				out = append(out, a)
+			case rt.SlotSlice:
+				p := cs.Params[sl.ParamIdx]
+				for range planSliceLen {
+					out = append(out, plan.Arg{Name: ":" + p.RawName, GoType: p.ElemGoType})
 				}
-				var dst []any
-				// The cursor is built under the order it is used with, so this cannot fail.
-				if err := rt.AppendSeekArgs(&dst, dialect, cs.Name, "seek", "order", names, in.OrderSpec, rt.NewSeek(in.OrderSpec, vals)); err != nil {
-					panic("sqlgen: internal error: " + err.Error())
+			case rt.SlotTupleSlice:
+				p := cs.Params[sl.ParamIdx]
+				for range planSliceLen {
+					for _, f := range sl.Tuple.Fields {
+						out = append(out, plan.Arg{Name: ":" + p.RawName + "." + f.FieldName, GoType: f.GoType})
+					}
 				}
-				for _, v := range dst {
-					out = append(out, v.(plan.Arg))
+			case rt.SlotQuery:
+				out = append(out, subArgs...)
+			case rt.SlotSeek:
+				if in.HasSeek {
+					vals := make([]any, len(cs.OrderCols))
+					for i, oc := range cs.OrderCols {
+						vals[i] = plan.Arg{Name: "seek " + oc.RawRef, GoType: oc.GoType}
+					}
+					names := make([]string, len(cs.OrderCols))
+					for i, oc := range cs.OrderCols {
+						names[i] = oc.RawRef
+					}
+					var dst []any
+					// The cursor is built under the order it is used with, so this cannot fail.
+					if err := rt.AppendSeekArgs(&dst, dialect, cs.Name, "seek", "order", names, in.OrderSpec, rt.NewSeek(in.OrderSpec, vals)); err != nil {
+						panic("sqlgen: internal error: " + err.Error())
+					}
+					for _, v := range dst {
+						out = append(out, v.(plan.Arg))
+					}
 				}
-			}
-		case rt.SlotOptBlock:
-			if in.FlagMask&(1<<sl.FlagBit) != 0 {
-				out = append(out, planArgs(cs, sl.Inner, in, subArgs, dialect)...)
+			case rt.SlotOptBlock:
+				if in.FlagMask&(1<<sl.FlagBit) != 0 {
+					walk(sl.Inner)
+				}
 			}
 		}
 	}
+	walk(&cs.Root)
 	return out
 }

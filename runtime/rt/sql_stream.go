@@ -38,6 +38,10 @@ type streamCursor struct {
 	// slot reads the producer's record instead of a placeholder, and the later placeholders are numbered
 	// without it (the driver receives the arguments without the forwarded values).
 	refs *refSlots
+	// shared holds, per parameter of the scope being rendered (the statement or a composed query, which gets
+	// a cursor of its own) whose mentions share one $N (Slot.Param p at index p-1), the $N its first mention
+	// wrote; 0 until then.
+	shared []int32
 	// sortKeys (PostgreSQL flavor): write the sort-key columns (see QueryDescriptor.SortKeys) at the
 	// statement's SlotColPreds; sortKeysDone once written. err: the operation cannot be rendered for the
 	// flavor (wraps ErrWireNotApplicable). inGuard: the statement is the body of the guard CTE, whose final
@@ -105,8 +109,12 @@ func (rs *refSlots) num(idx int) int {
 }
 
 func (cur *streamCursor) writeDollar(b *strings.Builder, idx int) {
+	cur.writeDollarNum(b, cur.refs.num(idx))
+}
+
+func (cur *streamCursor) writeDollarNum(b *strings.Builder, n int) {
 	b.WriteByte('$')
-	b.Write(strconv.AppendInt(cur.numBuf[:0], int64(cur.refs.num(idx)), 10))
+	b.Write(strconv.AppendInt(cur.numBuf[:0], int64(n), 10))
 }
 
 func (cur *streamCursor) writePlaceholder(b *strings.Builder) {
@@ -120,10 +128,22 @@ func (cur *streamCursor) writePlaceholder(b *strings.Builder) {
 	cur.paramIdx++
 }
 
-// writeScalar writes the placeholder of a scalar slot: on the PostgreSQL flavor a forwarded value reads the
-// producer's record, cast to the type the server gives the parameter in the plain statement (an explicit
-// cast in the SQL follows it).
-func (cur *streamCursor) writeScalar(b *strings.Builder) {
+// writeScalar writes the placeholder of a scalar slot, a mention of the parameter param (Slot.Param; 0: one
+// whose mentions do not share): a later mention of a shared parameter writes the $N of the first one and
+// takes no argument. On the PostgreSQL flavor a forwarded value reads the producer's record, cast to the type
+// the server gives the parameter in the plain statement (an explicit cast in the SQL follows it); the
+// generator never shares a parameter that can be forwarded (Arg[T]).
+func (cur *streamCursor) writeScalar(b *strings.Builder, param uint8) {
+	if param != 0 && cur.dialect == DialectDollar {
+		if int(param) > len(cur.shared) {
+			cur.shared = append(cur.shared, make([]int32, int(param)-len(cur.shared))...)
+		}
+		if n := cur.shared[param-1]; n != 0 {
+			cur.writeDollarNum(b, int(n))
+			return
+		}
+		cur.shared[param-1] = int32(cur.refs.num(cur.paramIdx))
+	}
 	r := cur.refs.ref(cur.paramIdx)
 	if r == nil || cur.my != nil {
 		cur.writePlaceholder(b)
@@ -700,7 +720,7 @@ func streamDescriptorSQL(b *strings.Builder, rootDesc, desc *QueryDescriptor, in
 			}
 
 		case SlotScalar:
-			cur.writeScalar(b)
+			cur.writeScalar(b, slot.Param)
 
 		case SlotSlice:
 			n := 0

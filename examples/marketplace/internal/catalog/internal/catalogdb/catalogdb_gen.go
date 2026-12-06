@@ -18,6 +18,10 @@ import (
 // The runtime contract this file was generated for: it does not compile against another.
 const _ = rt.GeneratedCodeV4
 
+// A parameter whose slots carry a Param is sent once, all its mentions reading one $N: sqlgen-verify proved
+// that the database it verified types every mention alike (share proof sqlgen.shares). A database whose column
+// types differ from the verified one is outside that proof, as it is outside the Go types of this file.
+
 const sqlDialect = rt.DialectDollar
 const sqlEngine = rt.EnginePostgres
 
@@ -796,9 +800,9 @@ var descUpsertCategories = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	StmtVerb: rt.VerbInsert,
 	Segments: []string{"INSERT INTO catalog.categories (tenant_id, parent_id, slug, name, position)\nSELECT ", ", parent.id, c.slug, c.name, c.position\nFROM (VALUES ", ")\n  AS c(slug, name, parent_slug, position)\nLEFT JOIN catalog.categories parent ON parent.tenant_id = ", "\n  AND parent.slug = c.parent_slug\nWHERE c.parent_slug IS NULL OR parent.id IS NOT NULL\nON CONFLICT (tenant_id, slug) DO UPDATE SET name = EXCLUDED.name, position = EXCLUDED.position"},
 	Slots: []rt.Slot{
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar, Param: 1},
 		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"", ", ", ", ", "::text,\n  ", "::integer"}, NumFields: 4}},
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar, Param: 1},
 	},
 	NumTuples: 1,
 })
@@ -816,7 +820,6 @@ func expandUpsertCategoriesParams(dst *[]any, dialect rt.Dialect, p paramsUpsert
 		*dst = append(*dst, p.Categories[i].ParentSlug)
 		*dst = append(*dst, p.Categories[i].Position)
 	}
-	*dst = append(*dst, p.TenantID)
 	return nil
 }
 
@@ -1192,12 +1195,12 @@ var descCategoryLineage = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "CategoryLineage",
 	Package:   "catalogdb",
 	StmtVerb:  rt.VerbSelect,
-	StaticSQL: "WITH RECURSIVE up AS (\n  SELECT c.id, c.parent_id FROM catalog.categories c\n  WHERE c.tenant_id = $1 AND c.id = $2\n  UNION\n  SELECT c.id, c.parent_id FROM catalog.categories c\n  JOIN up ON c.tenant_id = $3 AND c.id = up.parent_id)\nSELECT id FROM up",
+	StaticSQL: "WITH RECURSIVE up AS (\n  SELECT c.id, c.parent_id FROM catalog.categories c\n  WHERE c.tenant_id = $1 AND c.id = $2\n  UNION\n  SELECT c.id, c.parent_id FROM catalog.categories c\n  JOIN up ON c.tenant_id = $1 AND c.id = up.parent_id)\nSELECT id FROM up",
 	Segments:  []string{"WITH RECURSIVE up AS (\n  SELECT c.id, c.parent_id FROM catalog.categories c\n  WHERE c.tenant_id = ", " AND c.id = ", "\n  UNION\n  SELECT c.id, c.parent_id FROM catalog.categories c\n  JOIN up ON c.tenant_id = ", " AND c.id = up.parent_id)\nSELECT id ", "FROM up", ""},
 	Slots: []rt.Slot{
+		{Kind: rt.SlotScalar, Param: 1},
 		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar, Param: 1},
 		{Kind: rt.SlotColPreds},
 		{Kind: rt.SlotSelectGuardHaving},
 	},
@@ -1208,7 +1211,6 @@ func expandCategoryLineageParams(dst *[]any, dialect rt.Dialect, p paramsCategor
 	_ = p
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.CategoryID)
-	*dst = append(*dst, p.TenantID)
 	return nil
 }
 
@@ -1540,14 +1542,14 @@ var descProductsUnder = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "ProductsUnder",
 	Package:   "catalogdb",
 	StmtVerb:  rt.VerbSelect,
-	StaticSQL: "WITH RECURSIVE below AS (\n  SELECT c.id FROM catalog.categories c\n  WHERE c.tenant_id = $1 AND c.id = $2\n  UNION\n  SELECT c.id FROM catalog.categories c\n  JOIN below b ON c.tenant_id = $3 AND c.parent_id = b.id)\nSELECT p.id AS product_id FROM catalog.products p\nWHERE p.tenant_id = $4 AND p.category_id IN (SELECT id FROM below)",
+	StaticSQL: "WITH RECURSIVE below AS (\n  SELECT c.id FROM catalog.categories c\n  WHERE c.tenant_id = $1 AND c.id = $2\n  UNION\n  SELECT c.id FROM catalog.categories c\n  JOIN below b ON c.tenant_id = $1 AND c.parent_id = b.id)\nSELECT p.id AS product_id FROM catalog.products p\nWHERE p.tenant_id = $1 AND p.category_id IN (SELECT id FROM below)",
 	Segments:  []string{"WITH RECURSIVE below AS (\n  SELECT c.id FROM catalog.categories c\n  WHERE c.tenant_id = ", " AND c.id = ", "\n  UNION\n  SELECT c.id FROM catalog.categories c\n  JOIN below b ON c.tenant_id = ", " AND c.parent_id = b.id)\nSELECT p.id AS product_id ", "FROM catalog.products p\nWHERE p.tenant_id = ", " AND p.category_id IN (SELECT id FROM below)", ""},
 	Slots: []rt.Slot{
+		{Kind: rt.SlotScalar, Param: 1},
 		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar, Param: 1},
 		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar, Param: 1},
 		{Kind: rt.SlotSelectGuardHaving},
 	},
 })
@@ -1557,8 +1559,6 @@ func expandProductsUnderParams(dst *[]any, dialect rt.Dialect, p paramsProductsU
 	_ = p
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.CategoryID)
-	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, p.TenantID)
 	return nil
 }
 
@@ -1686,11 +1686,11 @@ var descStrandedValues = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 		{Kind: rt.SlotSelectCols},
 		{Kind: rt.SlotColPreds},
 		{Kind: rt.SlotQuery},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar, Param: 1},
+		{Kind: rt.SlotScalar, Param: 1},
+		{Kind: rt.SlotScalar, Param: 1},
+		{Kind: rt.SlotScalar, Param: 1},
+		{Kind: rt.SlotScalar, Param: 1},
 		{Kind: rt.SlotSelectGuardHaving},
 	},
 	SelectColExprs: []string{"scoped.product_id", "v.attribute_id"},
@@ -1706,10 +1706,6 @@ func expandStrandedValuesParams(dst *[]any, dialect rt.Dialect, p paramsStranded
 	if err := rt.AppendQueryArgs(&p.Scope, dst, sqlEngine, "catalogdb.StrandedValues", "Scope"); err != nil {
 		return err
 	}
-	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.TenantID)
 	return nil
 }
@@ -1882,15 +1878,15 @@ var descChildCategories = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	TopOrderBy:  true,
 	SortKeys:    []string{"position", "id"},
 	SortKeyMods: []string{"", ""},
-	StaticSQL:   "SELECT id, public_id, parent_id, slug, name, position\nFROM catalog.categories\nWHERE tenant_id = $1\n  AND COALESCE(parent_id, 0) = CASE WHEN CAST($2 AS uuid) IS NULL\n    THEN 0 ELSE (SELECT c.id FROM catalog.categories c\n      WHERE c.tenant_id = $3 AND c.public_id = $4) END\nORDER BY position, id",
+	StaticSQL:   "SELECT id, public_id, parent_id, slug, name, position\nFROM catalog.categories\nWHERE tenant_id = $1\n  AND COALESCE(parent_id, 0) = CASE WHEN CAST($2 AS uuid) IS NULL\n    THEN 0 ELSE (SELECT c.id FROM catalog.categories c\n      WHERE c.tenant_id = $1 AND c.public_id = $2) END\nORDER BY position, id",
 	Segments:    []string{"SELECT ", "\n", "FROM catalog.categories\nWHERE tenant_id = ", "\n  AND COALESCE(parent_id, 0) = CASE WHEN CAST(", " AS uuid) IS NULL\n    THEN 0 ELSE (SELECT c.id FROM catalog.categories c\n      WHERE c.tenant_id = ", " AND c.public_id = ", ") END\n", "ORDER BY position, id"},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotSelectCols},
 		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar, Param: 1},
+		{Kind: rt.SlotScalar, Param: 2},
+		{Kind: rt.SlotScalar, Param: 1},
+		{Kind: rt.SlotScalar, Param: 2},
 		{Kind: rt.SlotSelectGuardHaving},
 	},
 	SelectColExprs: []string{"id", "public_id", "parent_id", "slug", "name", "position"},
@@ -1902,8 +1898,6 @@ func expandChildCategoriesParams(dst *[]any, dialect rt.Dialect, p paramsChildCa
 	if err := rt.CheckCols("catalogdb.ChildCategories", uint64(p.SelectCols), uint64(ChildCategoriesColsAll)); err != nil {
 		return err
 	}
-	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, p.Parent)
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.Parent)
 	return nil
@@ -2207,12 +2201,12 @@ var descCategoryTree = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	TopOrderBy:  true,
 	SortKeys:    []string{"sort_path"},
 	SortKeyMods: []string{""},
-	StaticSQL:   "WITH RECURSIVE tree AS (\n  SELECT c.id, c.parent_id, c.slug, c.name, c.position, 0 AS depth, ARRAY[c.position::bigint,\n         c.id] AS sort_path\n  FROM catalog.categories c\n  WHERE c.tenant_id = $1 AND c.id = $2\n  UNION ALL\n  SELECT c.id, c.parent_id, c.slug, c.name, c.position, t.depth + 1,\n         t.sort_path || c.position::bigint || c.id\n  FROM catalog.categories c\n  JOIN tree t ON c.tenant_id = $3 AND c.parent_id = t.id\n) CYCLE id SET is_cycle USING walked\nSELECT id, parent_id, slug, name, depth\nFROM tree\nWHERE NOT is_cycle\nORDER BY sort_path",
+	StaticSQL:   "WITH RECURSIVE tree AS (\n  SELECT c.id, c.parent_id, c.slug, c.name, c.position, 0 AS depth, ARRAY[c.position::bigint,\n         c.id] AS sort_path\n  FROM catalog.categories c\n  WHERE c.tenant_id = $1 AND c.id = $2\n  UNION ALL\n  SELECT c.id, c.parent_id, c.slug, c.name, c.position, t.depth + 1,\n         t.sort_path || c.position::bigint || c.id\n  FROM catalog.categories c\n  JOIN tree t ON c.tenant_id = $1 AND c.parent_id = t.id\n) CYCLE id SET is_cycle USING walked\nSELECT id, parent_id, slug, name, depth\nFROM tree\nWHERE NOT is_cycle\nORDER BY sort_path",
 	Segments:    []string{"WITH RECURSIVE tree AS (\n  SELECT c.id, c.parent_id, c.slug, c.name, c.position, 0 AS depth, ARRAY[c.position::bigint,\n         c.id] AS sort_path\n  FROM catalog.categories c\n  WHERE c.tenant_id = ", " AND c.id = ", "\n  UNION ALL\n  SELECT c.id, c.parent_id, c.slug, c.name, c.position, t.depth + 1,\n         t.sort_path || c.position::bigint || c.id\n  FROM catalog.categories c\n  JOIN tree t ON c.tenant_id = ", " AND c.parent_id = t.id\n) CYCLE id SET is_cycle USING walked\nSELECT ", "\n", "FROM tree\nWHERE NOT is_cycle\n", "ORDER BY sort_path"},
 	Slots: []rt.Slot{
+		{Kind: rt.SlotScalar, Param: 1},
 		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar, Param: 1},
 		{Kind: rt.SlotSelectCols},
 		{Kind: rt.SlotColPreds},
 		{Kind: rt.SlotSelectGuardHaving},
@@ -2228,7 +2222,6 @@ func expandCategoryTreeParams(dst *[]any, dialect rt.Dialect, p paramsCategoryTr
 	}
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.RootID)
-	*dst = append(*dst, p.TenantID)
 	return nil
 }
 
@@ -2403,12 +2396,12 @@ var descCategoryAncestors = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor
 	TopOrderBy:  true,
 	SortKeys:    []string{"up_by"},
 	SortKeyMods: []string{"DESC"},
-	StaticSQL:   "WITH RECURSIVE up AS (\n  SELECT c.id, c.public_id, c.parent_id, c.slug, c.name, 0 AS up_by\n  FROM catalog.categories c\n  WHERE c.tenant_id = $1 AND c.id = $2\n  UNION ALL\n  SELECT c.id, c.public_id, c.parent_id, c.slug, c.name, u.up_by + 1\n  FROM catalog.categories c\n  JOIN up u ON c.tenant_id = $3 AND c.id = u.parent_id\n) CYCLE id SET is_cycle USING walked\nSELECT id, public_id, slug, name\nFROM up\nWHERE NOT is_cycle\nORDER BY up_by DESC",
+	StaticSQL:   "WITH RECURSIVE up AS (\n  SELECT c.id, c.public_id, c.parent_id, c.slug, c.name, 0 AS up_by\n  FROM catalog.categories c\n  WHERE c.tenant_id = $1 AND c.id = $2\n  UNION ALL\n  SELECT c.id, c.public_id, c.parent_id, c.slug, c.name, u.up_by + 1\n  FROM catalog.categories c\n  JOIN up u ON c.tenant_id = $1 AND c.id = u.parent_id\n) CYCLE id SET is_cycle USING walked\nSELECT id, public_id, slug, name\nFROM up\nWHERE NOT is_cycle\nORDER BY up_by DESC",
 	Segments:    []string{"WITH RECURSIVE up AS (\n  SELECT c.id, c.public_id, c.parent_id, c.slug, c.name, 0 AS up_by\n  FROM catalog.categories c\n  WHERE c.tenant_id = ", " AND c.id = ", "\n  UNION ALL\n  SELECT c.id, c.public_id, c.parent_id, c.slug, c.name, u.up_by + 1\n  FROM catalog.categories c\n  JOIN up u ON c.tenant_id = ", " AND c.id = u.parent_id\n) CYCLE id SET is_cycle USING walked\nSELECT ", "\n", "FROM up\nWHERE NOT is_cycle\n", "ORDER BY up_by DESC"},
 	Slots: []rt.Slot{
+		{Kind: rt.SlotScalar, Param: 1},
 		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar, Param: 1},
 		{Kind: rt.SlotSelectCols},
 		{Kind: rt.SlotColPreds},
 		{Kind: rt.SlotSelectGuardHaving},
@@ -2424,7 +2417,6 @@ func expandCategoryAncestorsParams(dst *[]any, dialect rt.Dialect, p paramsCateg
 	}
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.CategoryID)
-	*dst = append(*dst, p.TenantID)
 	return nil
 }
 
@@ -2436,7 +2428,6 @@ func expandCategoryAncestorsPipelineParams(dst *[]any, dialect rt.Dialect, p par
 	}
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, rt.BindArg(h, "catalogdb.CategoryAncestors", "CategoryID", fwd0))
-	*dst = append(*dst, p.TenantID)
 	return nil
 }
 
@@ -2592,9 +2583,9 @@ var descUpsertAttributeDefinitions = rt.RegisterDescriptor(sqlEngine, &rt.QueryD
 	StmtVerb: rt.VerbInsert,
 	Segments: []string{"INSERT INTO catalog.attribute_definitions (tenant_id, category_id, key, label, value_type,\n  unit, is_required, is_filterable, position)\nSELECT ", ", c.id, d.key, d.label, d.value_type, d.unit, d.is_required,\n       d.is_filterable, d.position\nFROM (VALUES ", ")\n  AS d(category_slug, key, label, value_type, unit, is_required, is_filterable, position)\nJOIN catalog.categories c ON c.tenant_id = ", " AND c.slug = d.category_slug\nON CONFLICT (tenant_id, key) DO UPDATE SET\n  label = EXCLUDED.label, unit = EXCLUDED.unit, is_required = EXCLUDED.is_required,\n  is_filterable = EXCLUDED.is_filterable, position = EXCLUDED.position"},
 	Slots: []rt.Slot{
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar, Param: 1},
 		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"\n    ", ", ", ", ", ", ", ", ", "::text,\n    ", "::boolean, ", "::boolean, ", "::integer"}, NumFields: 8}},
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar, Param: 1},
 	},
 	NumTuples: 1,
 })
@@ -2616,7 +2607,6 @@ func expandUpsertAttributeDefinitionsParams(dst *[]any, dialect rt.Dialect, p pa
 		*dst = append(*dst, p.Definitions[i].Filterable)
 		*dst = append(*dst, p.Definitions[i].Position)
 	}
-	*dst = append(*dst, p.TenantID)
 	return nil
 }
 
@@ -2734,9 +2724,9 @@ var descUpsertAttributeOptions = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescr
 	StmtVerb: rt.VerbInsert,
 	Segments: []string{"INSERT INTO catalog.attribute_options (tenant_id, attribute_id, value, label, position)\nSELECT ", ", d.id, o.value, o.label, o.position\nFROM (VALUES ", ")\n  AS o(attribute_key, value, label, position)\nJOIN catalog.attribute_definitions d ON d.tenant_id = ", " AND d.key = o.attribute_key\nON CONFLICT (tenant_id, attribute_id, value) DO UPDATE SET label = EXCLUDED.label,\n  position = EXCLUDED.position"},
 	Slots: []rt.Slot{
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar, Param: 1},
 		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"", ", ", ", ", ",\n  ", "::integer"}, NumFields: 4}},
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar, Param: 1},
 	},
 	NumTuples: 1,
 })
@@ -2754,7 +2744,6 @@ func expandUpsertAttributeOptionsParams(dst *[]any, dialect rt.Dialect, p params
 		*dst = append(*dst, p.Options[i].Label)
 		*dst = append(*dst, p.Options[i].Position)
 	}
-	*dst = append(*dst, p.TenantID)
 	return nil
 }
 
@@ -3289,11 +3278,11 @@ var descSetProductAttributes = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescrip
 	StmtVerb: rt.VerbInsert,
 	Segments: []string{"INSERT INTO catalog.product_attribute_values (tenant_id, product_id, attribute_id, value_type,\n  text_value, int_value, dec_value, bool_value, option_id)\nSELECT ", ", p.id, d.id, d.value_type, v.text_value, v.int_value, v.dec_value,\n       v.bool_value, o.id\nFROM (VALUES ", ")\n  AS v(product_slug, key, text_value, int_value, dec_value, bool_value, option_value)\nJOIN catalog.products p ON p.tenant_id = ", " AND p.slug = v.product_slug\nJOIN catalog.attribute_definitions d ON d.tenant_id = ", " AND d.key = v.key\nLEFT JOIN catalog.attribute_options o ON o.tenant_id = ", " AND o.attribute_id = d.id\n  AND o.value = v.option_value\nFOR SHARE OF p\nON CONFLICT (tenant_id, product_id, attribute_id) DO UPDATE SET\n  value_type = EXCLUDED.value_type, text_value = EXCLUDED.text_value,\n  int_value = EXCLUDED.int_value,\n  dec_value = EXCLUDED.dec_value, bool_value = EXCLUDED.bool_value,\n  option_id = EXCLUDED.option_id"},
 	Slots: []rt.Slot{
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar, Param: 1},
 		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"\n    ", ", ", ", ", "::text, ", "::bigint,\n    ", "::numeric,\n    ", "::boolean, ", "::text"}, NumFields: 7}},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar, Param: 1},
+		{Kind: rt.SlotScalar, Param: 1},
+		{Kind: rt.SlotScalar, Param: 1},
 	},
 	NumTuples: 1,
 })
@@ -3314,9 +3303,6 @@ func expandSetProductAttributesParams(dst *[]any, dialect rt.Dialect, p paramsSe
 		*dst = append(*dst, p.Values[i].Bool)
 		*dst = append(*dst, p.Values[i].Option)
 	}
-	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, p.TenantID)
 	return nil
 }
 
@@ -3930,10 +3916,10 @@ var descImportProducts = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	HasReturning: true,
 	Segments:     []string{"INSERT INTO catalog.products (tenant_id, slug, title, description, brand_id, category_id)\nSELECT ", ", p.slug, p.title, p.description, b.id, c.id\nFROM (VALUES ", ")\n  AS p(slug, title, description, brand_slug, category_slug)\nJOIN catalog.categories c ON c.tenant_id = ", " AND c.slug = p.category_slug\nLEFT JOIN catalog.brands b ON b.tenant_id = ", " AND b.slug = p.brand_slug\nWHERE p.brand_slug IS NULL OR b.id IS NOT NULL\nON CONFLICT (tenant_id, slug) DO UPDATE SET\n  title = EXCLUDED.title, description = EXCLUDED.description, brand_id = EXCLUDED.brand_id,\n  category_id = EXCLUDED.category_id, updated_at = now()\nRETURNING ", "", ""},
 	Slots: []rt.Slot{
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar, Param: 1},
 		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"\n    ", ", ", ", ", ", ", "::text,\n    ", ""}, NumFields: 5}},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar, Param: 1},
+		{Kind: rt.SlotScalar, Param: 1},
 		{Kind: rt.SlotSelectCols},
 		{Kind: rt.SlotColPreds},
 	},
@@ -3958,8 +3944,6 @@ func expandImportProductsParams(dst *[]any, dialect rt.Dialect, p paramsImportPr
 		*dst = append(*dst, p.Products[i].BrandSlug)
 		*dst = append(*dst, p.Products[i].CategorySlug)
 	}
-	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, p.TenantID)
 	return nil
 }
 
@@ -4724,21 +4708,19 @@ var descActivationBlockers = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescripto
 	Name:      "ActivationBlockers",
 	Package:   "catalogdb",
 	StmtVerb:  rt.VerbSelect,
-	StaticSQL: "SELECT 'attribute' AS kind, d.key AS detail\nFROM catalog.products p\nJOIN catalog.attribute_definitions d ON d.tenant_id = p.tenant_id AND d.is_required\n  AND d.category_id IN (\n      WITH RECURSIVE up AS (\n        SELECT c.id, c.parent_id FROM catalog.categories c\n        WHERE c.tenant_id = p.tenant_id AND c.id = p.category_id\n        UNION\n        SELECT c.id, c.parent_id FROM catalog.categories c\n        JOIN up ON c.tenant_id = p.tenant_id AND c.id = up.parent_id)\n      SELECT id FROM up)\nWHERE p.tenant_id = $1 AND p.id = $2\n  AND NOT EXISTS (\n    SELECT 1 FROM catalog.product_attribute_values v\n    WHERE v.tenant_id = p.tenant_id AND v.product_id = p.id AND v.attribute_id = d.id)\nUNION ALL\nSELECT 'variant', 'at least one variant'\nFROM catalog.products p\nWHERE p.tenant_id = $3 AND p.id = $4\n  AND NOT EXISTS (SELECT 1 FROM catalog.variants v WHERE v.tenant_id = p.tenant_id\n    AND v.product_id = p.id)",
+	StaticSQL: "SELECT 'attribute' AS kind, d.key AS detail\nFROM catalog.products p\nJOIN catalog.attribute_definitions d ON d.tenant_id = p.tenant_id AND d.is_required\n  AND d.category_id IN (\n      WITH RECURSIVE up AS (\n        SELECT c.id, c.parent_id FROM catalog.categories c\n        WHERE c.tenant_id = p.tenant_id AND c.id = p.category_id\n        UNION\n        SELECT c.id, c.parent_id FROM catalog.categories c\n        JOIN up ON c.tenant_id = p.tenant_id AND c.id = up.parent_id)\n      SELECT id FROM up)\nWHERE p.tenant_id = $1 AND p.id = $2\n  AND NOT EXISTS (\n    SELECT 1 FROM catalog.product_attribute_values v\n    WHERE v.tenant_id = p.tenant_id AND v.product_id = p.id AND v.attribute_id = d.id)\nUNION ALL\nSELECT 'variant', 'at least one variant'\nFROM catalog.products p\nWHERE p.tenant_id = $1 AND p.id = $2\n  AND NOT EXISTS (SELECT 1 FROM catalog.variants v WHERE v.tenant_id = p.tenant_id\n    AND v.product_id = p.id)",
 	Segments:  []string{"SELECT 'attribute' AS kind, d.key AS detail\nFROM catalog.products p\nJOIN catalog.attribute_definitions d ON d.tenant_id = p.tenant_id AND d.is_required\n  AND d.category_id IN (\n      WITH RECURSIVE up AS (\n        SELECT c.id, c.parent_id FROM catalog.categories c\n        WHERE c.tenant_id = p.tenant_id AND c.id = p.category_id\n        UNION\n        SELECT c.id, c.parent_id FROM catalog.categories c\n        JOIN up ON c.tenant_id = p.tenant_id AND c.id = up.parent_id)\n      SELECT id FROM up)\nWHERE p.tenant_id = ", " AND p.id = ", "\n  AND NOT EXISTS (\n    SELECT 1 FROM catalog.product_attribute_values v\n    WHERE v.tenant_id = p.tenant_id AND v.product_id = p.id AND v.attribute_id = d.id)\nUNION ALL\nSELECT 'variant', 'at least one variant'\nFROM catalog.products p\nWHERE p.tenant_id = ", " AND p.id = ", "\n  AND NOT EXISTS (SELECT 1 FROM catalog.variants v WHERE v.tenant_id = p.tenant_id\n    AND v.product_id = p.id)"},
 	Slots: []rt.Slot{
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar, Param: 1},
+		{Kind: rt.SlotScalar, Param: 2},
+		{Kind: rt.SlotScalar, Param: 1},
+		{Kind: rt.SlotScalar, Param: 2},
 	},
 })
 
 func expandActivationBlockersParams(dst *[]any, dialect rt.Dialect, p paramsActivationBlockers) error {
 	_ = dialect
 	_ = p
-	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, p.ID)
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.ID)
 	return nil
@@ -4944,9 +4926,9 @@ var descImportVariants = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	StmtVerb: rt.VerbInsert,
 	Segments: []string{"INSERT INTO catalog.variants (tenant_id, product_id, sku, color, size, gtin, weight_g)\nSELECT ", ", p.id, v.sku, v.color, v.size, v.gtin, v.weight_g\nFROM (VALUES ", ")\n  AS v(product_slug, sku, color, size, gtin, weight_g)\nJOIN catalog.products p ON p.tenant_id = ", " AND p.slug = v.product_slug\nON CONFLICT (tenant_id, sku) DO UPDATE SET\n  color = EXCLUDED.color, size = EXCLUDED.size, gtin = EXCLUDED.gtin,\n  weight_g = EXCLUDED.weight_g"},
 	Slots: []rt.Slot{
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar, Param: 1},
 		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"\n    ", ", ", ", ", "::text, ", "::text,\n    ", "::text, ", "::integer"}, NumFields: 6}},
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar, Param: 1},
 	},
 	NumTuples: 1,
 })
@@ -4966,7 +4948,6 @@ func expandImportVariantsParams(dst *[]any, dialect rt.Dialect, p paramsImportVa
 		*dst = append(*dst, p.Variants[i].Gtin)
 		*dst = append(*dst, p.Variants[i].WeightG)
 	}
-	*dst = append(*dst, p.TenantID)
 	return nil
 }
 
@@ -5300,9 +5281,9 @@ var descImportImages = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	StmtVerb: rt.VerbInsert,
 	Segments: []string{"INSERT INTO catalog.product_images (tenant_id, product_id, url, alt, position, is_primary)\nSELECT ", ", p.id, i.url, i.alt, i.position, i.is_primary\nFROM (VALUES ", ")\n  AS i(product_slug, url, alt, position, is_primary)\nJOIN catalog.products p ON p.tenant_id = ", " AND p.slug = i.product_slug\nON CONFLICT (tenant_id, product_id, position) DO UPDATE SET url = EXCLUDED.url,\n  alt = EXCLUDED.alt, is_primary = EXCLUDED.is_primary"},
 	Slots: []rt.Slot{
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar, Param: 1},
 		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"\n    ", ", ", ", ", ", ", "::integer,\n    ", "::boolean"}, NumFields: 5}},
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar, Param: 1},
 	},
 	NumTuples: 1,
 })
@@ -5321,7 +5302,6 @@ func expandImportImagesParams(dst *[]any, dialect rt.Dialect, p paramsImportImag
 		*dst = append(*dst, p.Images[i].Position)
 		*dst = append(*dst, p.Images[i].Primary)
 	}
-	*dst = append(*dst, p.TenantID)
 	return nil
 }
 
@@ -5645,10 +5625,10 @@ var descImportRelations = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	StmtVerb: rt.VerbInsert,
 	Segments: []string{"INSERT INTO catalog.product_relations (tenant_id, from_product_id, to_product_id, relation,\n  quantity)\nSELECT ", ",\n       CASE WHEN r.relation IN ('compatible_with', 'substitute_for')\n         THEN LEAST(f.id, t.id) ELSE f.id END,\n       CASE WHEN r.relation IN ('compatible_with', 'substitute_for')\n         THEN GREATEST(f.id, t.id) ELSE t.id END,\n       r.relation, r.quantity\nFROM (VALUES ", ")\n  AS r(from_slug, to_slug, relation, quantity)\nJOIN catalog.products f ON f.tenant_id = ", " AND f.slug = r.from_slug\nJOIN catalog.products t ON t.tenant_id = ", " AND t.slug = r.to_slug\nON CONFLICT DO NOTHING"},
 	Slots: []rt.Slot{
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar, Param: 1},
 		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"", ", ", ", ", ",\n  ", "::integer"}, NumFields: 4}},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar, Param: 1},
+		{Kind: rt.SlotScalar, Param: 1},
 	},
 	NumTuples: 1,
 })
@@ -5666,8 +5646,6 @@ func expandImportRelationsParams(dst *[]any, dialect rt.Dialect, p paramsImportR
 		*dst = append(*dst, p.Relations[i].Relation)
 		*dst = append(*dst, p.Relations[i].Quantity)
 	}
-	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, p.TenantID)
 	return nil
 }
 
@@ -5844,8 +5822,6 @@ func expandRelatedProductsParams(dst *[]any, dialect rt.Dialect, p paramsRelated
 	for _, v := range p.Relations {
 		*dst = append(*dst, v)
 	}
-	if p.blocks&(1<<0) != 0 {
-	}
 	*dst = append(*dst, p.Limit)
 	return nil
 }
@@ -5863,8 +5839,6 @@ func expandRelatedProductsPipelineParams(dst *[]any, dialect rt.Dialect, p param
 	}
 	for _, v := range p.Relations {
 		*dst = append(*dst, v)
-	}
-	if p.blocks&(1<<0) != 0 {
 	}
 	*dst = append(*dst, p.Limit)
 	return nil
@@ -6107,14 +6081,14 @@ var descProductNeighbourhood = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescrip
 	SortKeyMods: []string{"", "", ""},
 	Segments:    []string{"WITH RECURSIVE walk(product_id, depth, path) AS (\n  SELECT CAST(", " AS bigint), 0,\n         array_append(ARRAY[]::bigint[], CAST(", " AS bigint))\n  UNION ALL\n  SELECT n.next_id, w.depth + 1, w.path || n.next_id\n  FROM walk w\n  JOIN catalog.product_relations r ON r.tenant_id = ", "\n    AND (r.from_product_id = w.product_id OR r.to_product_id = w.product_id)\n    AND r.relation IN (", ")\n  CROSS JOIN LATERAL (SELECT CASE WHEN r.from_product_id = w.product_id\n    THEN r.to_product_id ELSE r.from_product_id END AS next_id) n\n  WHERE w.depth < ", " AND n.next_id <> ALL (w.path)\n)\nSELECT ", "\n", "FROM (SELECT product_id, min(depth) AS depth FROM walk GROUP BY product_id) w\nJOIN catalog.products p ON p.tenant_id = ", " AND p.id = w.product_id\n", "ORDER BY w.depth, p.title, p.id"},
 	Slots: []rt.Slot{
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar, Param: 1},
+		{Kind: rt.SlotScalar, Param: 1},
+		{Kind: rt.SlotScalar, Param: 2},
 		{Kind: rt.SlotSlice},
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotSelectCols},
 		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar, Param: 2},
 		{Kind: rt.SlotSelectGuardHaving},
 	},
 	SelectColExprs: []string{"p.id AS product_id", "p.slug", "p.title", "w.depth"},
@@ -6128,7 +6102,6 @@ func expandProductNeighbourhoodParams(dst *[]any, dialect rt.Dialect, p paramsPr
 		return err
 	}
 	*dst = append(*dst, p.RootID)
-	*dst = append(*dst, p.RootID)
 	*dst = append(*dst, p.TenantID)
 	if len(p.Relations) == 0 {
 		return rt.EmptySliceError("catalogdb.ProductNeighbourhood", "Relations")
@@ -6137,7 +6110,6 @@ func expandProductNeighbourhoodParams(dst *[]any, dialect rt.Dialect, p paramsPr
 		*dst = append(*dst, v)
 	}
 	*dst = append(*dst, p.MaxDepth)
-	*dst = append(*dst, p.TenantID)
 	return nil
 }
 
@@ -6398,22 +6370,22 @@ var descBundleComponents = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	TopOrderBy:  true,
 	SortKeys:    []string{"(CASE WHEN p.status = 'active' OR p.status = 'retired' AND p.activated_at IS NOT NULL\n         THEN p.title END)", "(CASE WHEN b.over_bounds THEN 0 ELSE COALESCE(c.quantity, 0) END::bigint)", "(COALESCE(p.id, 0))"},
 	SortKeyMods: []string{"", "", ""},
-	StaticSQL:   "WITH RECURSIVE level(depth, ids, quantities, links) AS (\n  SELECT 0, ARRAY[p.id], ARRAY[1::numeric], 0::bigint\n  FROM catalog.products p\n  WHERE p.tenant_id = $1 AND p.id = $2\n  UNION ALL\n  SELECT l.depth + 1, n.ids, n.quantities, l.links + n.links\n  FROM level l\n  CROSS JOIN LATERAL (\n    SELECT array_agg(g.id) AS ids, array_agg(g.quantity) AS quantities,\n           SUM(g.links)::bigint AS links\n    FROM (\n      SELECT e.id, SUM(e.quantity) AS quantity, count(*) AS links\n      FROM (\n        SELECT r.from_product_id AS id, f.quantity * r.quantity AS quantity\n        FROM unnest(l.ids, l.quantities) AS f(id, quantity)\n        JOIN catalog.product_relations r ON r.tenant_id = $3\n          AND r.relation = 'part_of_bundle' AND r.to_product_id = f.id\n        LIMIT $4 + 1\n      ) AS e\n      GROUP BY e.id\n    ) AS g\n  ) AS n\n  WHERE n.ids IS NOT NULL AND l.depth <= $5 AND l.links <= $6\n), leaf AS (\n  SELECT u.id, SUM(u.quantity) AS quantity\n  FROM level l\n  CROSS JOIN LATERAL unnest(l.ids, l.quantities) AS u(id, quantity)\n  WHERE l.depth > 0 AND NOT EXISTS (SELECT 1 FROM catalog.product_relations x\n    WHERE x.tenant_id = $7 AND x.relation = 'part_of_bundle'\n      AND x.to_product_id = u.id)\n  GROUP BY u.id\n), bound AS (\n  SELECT EXISTS (SELECT 1 FROM level l\n                 WHERE l.depth > $8 OR l.links > $9)\n      OR EXISTS (SELECT 1 FROM leaf c\n                 WHERE c.quantity > $10) AS over_bounds\n)\nSELECT COALESCE(p.id, 0) AS product_id, CASE WHEN p.status = 'active' THEN p.public_id END\n         AS product_public_id, CASE WHEN p.status = 'active' THEN p.slug END AS slug, CASE WHEN p.status = 'active' OR p.status = 'retired' AND p.activated_at IS NOT NULL\n         THEN p.title END AS title, CASE WHEN b.over_bounds THEN 0 ELSE COALESCE(c.quantity, 0) END::bigint\n         AS quantity, b.over_bounds\nFROM bound b\nLEFT JOIN (leaf c JOIN catalog.products p ON p.tenant_id = $11 AND p.id = c.id)\n  ON NOT b.over_bounds\nWHERE b.over_bounds OR p.id IS NOT NULL\nORDER BY title, quantity, product_id",
+	StaticSQL:   "WITH RECURSIVE level(depth, ids, quantities, links) AS (\n  SELECT 0, ARRAY[p.id], ARRAY[1::numeric], 0::bigint\n  FROM catalog.products p\n  WHERE p.tenant_id = $1 AND p.id = $2\n  UNION ALL\n  SELECT l.depth + 1, n.ids, n.quantities, l.links + n.links\n  FROM level l\n  CROSS JOIN LATERAL (\n    SELECT array_agg(g.id) AS ids, array_agg(g.quantity) AS quantities,\n           SUM(g.links)::bigint AS links\n    FROM (\n      SELECT e.id, SUM(e.quantity) AS quantity, count(*) AS links\n      FROM (\n        SELECT r.from_product_id AS id, f.quantity * r.quantity AS quantity\n        FROM unnest(l.ids, l.quantities) AS f(id, quantity)\n        JOIN catalog.product_relations r ON r.tenant_id = $1\n          AND r.relation = 'part_of_bundle' AND r.to_product_id = f.id\n        LIMIT $3 + 1\n      ) AS e\n      GROUP BY e.id\n    ) AS g\n  ) AS n\n  WHERE n.ids IS NOT NULL AND l.depth <= $4 AND l.links <= $5\n), leaf AS (\n  SELECT u.id, SUM(u.quantity) AS quantity\n  FROM level l\n  CROSS JOIN LATERAL unnest(l.ids, l.quantities) AS u(id, quantity)\n  WHERE l.depth > 0 AND NOT EXISTS (SELECT 1 FROM catalog.product_relations x\n    WHERE x.tenant_id = $1 AND x.relation = 'part_of_bundle'\n      AND x.to_product_id = u.id)\n  GROUP BY u.id\n), bound AS (\n  SELECT EXISTS (SELECT 1 FROM level l\n                 WHERE l.depth > $4 OR l.links > $6)\n      OR EXISTS (SELECT 1 FROM leaf c\n                 WHERE c.quantity > $7) AS over_bounds\n)\nSELECT COALESCE(p.id, 0) AS product_id, CASE WHEN p.status = 'active' THEN p.public_id END\n         AS product_public_id, CASE WHEN p.status = 'active' THEN p.slug END AS slug, CASE WHEN p.status = 'active' OR p.status = 'retired' AND p.activated_at IS NOT NULL\n         THEN p.title END AS title, CASE WHEN b.over_bounds THEN 0 ELSE COALESCE(c.quantity, 0) END::bigint\n         AS quantity, b.over_bounds\nFROM bound b\nLEFT JOIN (leaf c JOIN catalog.products p ON p.tenant_id = $1 AND p.id = c.id)\n  ON NOT b.over_bounds\nWHERE b.over_bounds OR p.id IS NOT NULL\nORDER BY title, quantity, product_id",
 	Segments:    []string{"WITH RECURSIVE level(depth, ids, quantities, links) AS (\n  SELECT 0, ARRAY[p.id], ARRAY[1::numeric], 0::bigint\n  FROM catalog.products p\n  WHERE p.tenant_id = ", " AND p.id = ", "\n  UNION ALL\n  SELECT l.depth + 1, n.ids, n.quantities, l.links + n.links\n  FROM level l\n  CROSS JOIN LATERAL (\n    SELECT array_agg(g.id) AS ids, array_agg(g.quantity) AS quantities,\n           SUM(g.links)::bigint AS links\n    FROM (\n      SELECT e.id, SUM(e.quantity) AS quantity, count(*) AS links\n      FROM (\n        SELECT r.from_product_id AS id, f.quantity * r.quantity AS quantity\n        FROM unnest(l.ids, l.quantities) AS f(id, quantity)\n        JOIN catalog.product_relations r ON r.tenant_id = ", "\n          AND r.relation = 'part_of_bundle' AND r.to_product_id = f.id\n        LIMIT ", " + 1\n      ) AS e\n      GROUP BY e.id\n    ) AS g\n  ) AS n\n  WHERE n.ids IS NOT NULL AND l.depth <= ", " AND l.links <= ", "\n), leaf AS (\n  SELECT u.id, SUM(u.quantity) AS quantity\n  FROM level l\n  CROSS JOIN LATERAL unnest(l.ids, l.quantities) AS u(id, quantity)\n  WHERE l.depth > 0 AND NOT EXISTS (SELECT 1 FROM catalog.product_relations x\n    WHERE x.tenant_id = ", " AND x.relation = 'part_of_bundle'\n      AND x.to_product_id = u.id)\n  GROUP BY u.id\n), bound AS (\n  SELECT EXISTS (SELECT 1 FROM level l\n                 WHERE l.depth > ", " OR l.links > ", ")\n      OR EXISTS (SELECT 1 FROM leaf c\n                 WHERE c.quantity > ", ") AS over_bounds\n)\nSELECT ", "\n", "FROM bound b\nLEFT JOIN (leaf c JOIN catalog.products p ON p.tenant_id = ", " AND p.id = c.id)\n  ON NOT b.over_bounds\nWHERE b.over_bounds OR p.id IS NOT NULL\n", "ORDER BY title, quantity, product_id"},
 	Slots: []rt.Slot{
+		{Kind: rt.SlotScalar, Param: 1},
 		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar, Param: 1},
 		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar, Param: 2},
 		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar, Param: 1},
+		{Kind: rt.SlotScalar, Param: 2},
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotSelectCols},
 		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar, Param: 1},
 		{Kind: rt.SlotSelectGuardHaving},
 	},
 	SelectColExprs: []string{"COALESCE(p.id, 0) AS product_id", "CASE WHEN p.status = 'active' THEN p.public_id END\n         AS product_public_id", "CASE WHEN p.status = 'active' THEN p.slug END AS slug", "CASE WHEN p.status = 'active' OR p.status = 'retired' AND p.activated_at IS NOT NULL\n         THEN p.title END AS title", "CASE WHEN b.over_bounds THEN 0 ELSE COALESCE(c.quantity, 0) END::bigint\n         AS quantity", "b.over_bounds"},
@@ -6427,15 +6399,11 @@ func expandBundleComponentsParams(dst *[]any, dialect rt.Dialect, p paramsBundle
 	}
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.BundleID)
-	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.MaxLinks)
 	*dst = append(*dst, p.MaxDepth)
 	*dst = append(*dst, p.MaxLinks)
-	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, p.MaxDepth)
 	*dst = append(*dst, p.MaxLinks)
 	*dst = append(*dst, p.MaxQuantity)
-	*dst = append(*dst, p.TenantID)
 	return nil
 }
 
@@ -6447,15 +6415,11 @@ func expandBundleComponentsPipelineParams(dst *[]any, dialect rt.Dialect, p para
 	}
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, rt.BindArg(h, "catalogdb.BundleComponents", "BundleID", fwd0))
-	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.MaxLinks)
 	*dst = append(*dst, p.MaxDepth)
 	*dst = append(*dst, p.MaxLinks)
-	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, p.MaxDepth)
 	*dst = append(*dst, p.MaxLinks)
 	*dst = append(*dst, p.MaxQuantity)
-	*dst = append(*dst, p.TenantID)
 	return nil
 }
 
@@ -6695,11 +6659,11 @@ var descAttributeFacet = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Segments:    []string{"WITH counted AS MATERIALIZED (\n  SELECT v.attribute_id, v.option_id, v.bool_value,\n         MIN(COALESCE(v.int_value, v.dec_value))::text AS min_value,\n         MAX(COALESCE(v.int_value, v.dec_value))::text AS max_value,\n         count(*) AS products\n  FROM (SELECT DISTINCT s.product_id FROM (", ") AS s) AS scoped\n  CROSS JOIN LATERAL (\n    SELECT x.attribute_id, x.option_id, x.bool_value, x.int_value, x.dec_value\n    FROM catalog.product_attribute_values x\n    WHERE x.tenant_id = ", " AND x.product_id = scoped.product_id\n    OFFSET 0) AS v\n  GROUP BY v.attribute_id, v.option_id, v.bool_value\n)\nSELECT ", "\n", "FROM counted c\nJOIN catalog.attribute_definitions d ON d.tenant_id = ", " AND d.id = c.attribute_id\nLEFT JOIN catalog.attribute_options o ON o.tenant_id = ", "\n  AND o.attribute_id = c.attribute_id AND o.id = c.option_id\nWHERE d.is_filterable AND d.value_type <> 'text'\n  ", "\n  ", "\n", "ORDER BY d.position, d.key, o.position, o.value, c.bool_value"},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotQuery},
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar, Param: 1},
 		{Kind: rt.SlotSelectCols},
 		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar, Param: 1},
+		{Kind: rt.SlotScalar, Param: 1},
 		{Kind: rt.SlotOptBlock, FlagBit: 0, Inner: &rt.QueryDescriptor{
 			Segments: []string{" AND d.key = ", " "},
 			Slots: []rt.Slot{
@@ -6729,8 +6693,6 @@ func expandAttributeFacetParams(dst *[]any, dialect rt.Dialect, p paramsAttribut
 	if err := rt.AppendQueryArgs(&p.Scope, dst, sqlEngine, "catalogdb.AttributeFacet", "Scope"); err != nil {
 		return err
 	}
-	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.TenantID)
 	if p.blocks&(1<<0) != 0 {
 		*dst = append(*dst, p.OnlyKey)
@@ -7010,7 +6972,7 @@ var descBrandFacet = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Segments:    []string{"WITH n AS MATERIALIZED (\n  SELECT p.brand_id, count(*) AS products\n  FROM (SELECT DISTINCT s.product_id FROM (", ") AS s) AS scoped\n  CROSS JOIN LATERAL (\n    SELECT x.brand_id FROM catalog.products x\n    WHERE x.tenant_id = ", " AND x.id = scoped.product_id\n      AND x.brand_id IS NOT NULL\n    OFFSET 0) AS p\n  GROUP BY p.brand_id\n)\nSELECT ", "\n", "FROM (\n  SELECT counted.id, counted.slug, counted.name, counted.products, counted.selected\n  FROM (\n    SELECT b.id, b.slug, b.name, COALESCE(n.products, 0) AS products,\n           (false ", ") AS selected\n    FROM catalog.brands b\n    LEFT JOIN n ON n.brand_id = b.id\n    WHERE b.tenant_id = ", "\n  ) AS counted\n  WHERE counted.selected OR counted.products > 0\n  ORDER BY counted.selected DESC, counted.products DESC, counted.name, counted.id\n  LIMIT ", "\n) AS top\n", "ORDER BY top.selected DESC, top.products DESC, top.name, top.id"},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotQuery},
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar, Param: 1},
 		{Kind: rt.SlotSelectCols},
 		{Kind: rt.SlotColPreds},
 		{Kind: rt.SlotOptBlock, FlagBit: 0, Inner: &rt.QueryDescriptor{
@@ -7020,7 +6982,7 @@ var descBrandFacet = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 			},
 			NumSlices: 1,
 		}},
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar, Param: 1},
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotSelectGuardHaving},
 	},
@@ -7047,7 +7009,6 @@ func expandBrandFacetParams(dst *[]any, dialect rt.Dialect, p paramsBrandFacet) 
 			*dst = append(*dst, v)
 		}
 	}
-	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.Limit)
 	return nil
 }
@@ -7258,16 +7219,16 @@ var descCategoryFacet = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	SortKeyMods: []string{"", ""},
 	Segments:    []string{"WITH RECURSIVE below AS (\n  SELECT c.id AS child_id, c.id AS category_id\n  FROM catalog.categories c\n  WHERE c.tenant_id = ", "\n    AND COALESCE(c.parent_id, 0) = CASE WHEN CAST(", " AS uuid) IS NULL\n      THEN 0 ELSE (SELECT x.id FROM catalog.categories x\n        WHERE x.tenant_id = ", " AND x.public_id = ", ") END\n  UNION\n  SELECT b.child_id, c.id\n  FROM below b\n  JOIN catalog.categories c ON c.tenant_id = ", " AND c.parent_id = b.category_id\n), placed AS MATERIALIZED (\n  SELECT p.category_id, count(*) AS products\n  FROM (SELECT DISTINCT s.product_id FROM (", ") AS s) AS scoped\n  CROSS JOIN LATERAL (\n    SELECT x.category_id FROM catalog.products x\n    WHERE x.tenant_id = ", " AND x.id = scoped.product_id\n    OFFSET 0) AS p\n  GROUP BY p.category_id\n)\nSELECT ", "\n", "FROM placed\nJOIN below b ON b.category_id = placed.category_id\nJOIN catalog.categories c ON c.tenant_id = ", " AND c.id = b.child_id\nGROUP BY c.id, c.public_id, c.slug, c.name, c.position\n", "ORDER BY c.position, c.id"},
 	Slots: []rt.Slot{
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar, Param: 1},
+		{Kind: rt.SlotScalar, Param: 2},
+		{Kind: rt.SlotScalar, Param: 1},
+		{Kind: rt.SlotScalar, Param: 2},
+		{Kind: rt.SlotScalar, Param: 1},
 		{Kind: rt.SlotQuery},
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar, Param: 1},
 		{Kind: rt.SlotSelectCols},
 		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar, Param: 1},
 		{Kind: rt.SlotSelectGuardHaving},
 	},
 	SelectColExprs: []string{"c.public_id", "c.slug", "c.name", "sum(placed.products)::bigint AS products"},
@@ -7282,14 +7243,9 @@ func expandCategoryFacetParams(dst *[]any, dialect rt.Dialect, p paramsCategoryF
 	}
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.Parent)
-	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, p.Parent)
-	*dst = append(*dst, p.TenantID)
 	if err := rt.AppendQueryArgs(&p.Scope, dst, sqlEngine, "catalogdb.CategoryFacet", "Scope"); err != nil {
 		return err
 	}
-	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, p.TenantID)
 	return nil
 }
 
@@ -7950,12 +7906,12 @@ var descCategorySubtree = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "CategorySubtree",
 	Package:   "catalogdb",
 	StmtVerb:  rt.VerbSelect,
-	StaticSQL: "WITH RECURSIVE tree AS (\n  SELECT c.id AS category_id\n  FROM catalog.categories c\n  WHERE c.tenant_id = $1 AND c.public_id = $2\n  UNION\n  SELECT c.id\n  FROM catalog.categories c\n  JOIN tree t ON c.tenant_id = $3 AND c.parent_id = t.category_id\n)\nSELECT category_id FROM tree",
+	StaticSQL: "WITH RECURSIVE tree AS (\n  SELECT c.id AS category_id\n  FROM catalog.categories c\n  WHERE c.tenant_id = $1 AND c.public_id = $2\n  UNION\n  SELECT c.id\n  FROM catalog.categories c\n  JOIN tree t ON c.tenant_id = $1 AND c.parent_id = t.category_id\n)\nSELECT category_id FROM tree",
 	Segments:  []string{"WITH RECURSIVE tree AS (\n  SELECT c.id AS category_id\n  FROM catalog.categories c\n  WHERE c.tenant_id = ", " AND c.public_id = ", "\n  UNION\n  SELECT c.id\n  FROM catalog.categories c\n  JOIN tree t ON c.tenant_id = ", " AND c.parent_id = t.category_id\n)\nSELECT category_id ", "FROM tree", ""},
 	Slots: []rt.Slot{
+		{Kind: rt.SlotScalar, Param: 1},
 		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar, Param: 1},
 		{Kind: rt.SlotColPreds},
 		{Kind: rt.SlotSelectGuardHaving},
 	},
@@ -7966,7 +7922,6 @@ func expandCategorySubtreeParams(dst *[]any, dialect rt.Dialect, p paramsCategor
 	_ = p
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.Root)
-	*dst = append(*dst, p.TenantID)
 	return nil
 }
 

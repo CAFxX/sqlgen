@@ -64,6 +64,7 @@ func (e *pgEngine) describe(ctx context.Context, _ *plan.Statement, _ *plan.Vari
 			return nil, err
 		}
 		d.params = append(d.params, t)
+		d.paramIDs = append(d.paramIDs, oid)
 	}
 	for _, f := range sd.Fields {
 		t, err := e.typeOf(ctx, f.DataTypeOID, f.TypeModifier)

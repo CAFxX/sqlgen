@@ -3,6 +3,7 @@ package integration
 import (
 	"context"
 	"database/sql"
+	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -96,9 +97,19 @@ var knownFindings = []struct{ stmt, variant, contains string }{}
 
 // checkClean fails the test on every finding of the configuration but the known ones, and on a known one
 // that is not reported.
-func checkClean(t *testing.T, ctx context.Context, cfg, dsn string) {
+// writeShareProof makes TestVerifyRepoConfigsAreClean rewrite the share proof of every configuration that
+// names one from PostgreSQL 18 (sqlgen-verify -write-share-proof), before scripts/sqlgen-all.sh regenerates
+// the code: SQLGEN_ENGINES=postgres18 go test -run TestVerifyRepoConfigsAreClean . -args -write-share-proof.
+// The other engines then check the proof.
+var writeShareProof = flag.Bool("write-share-proof", false, "rewrite the share proofs from postgres18")
+
+func checkClean(t *testing.T, ctx context.Context, cfg, dsn string, prove bool) {
 	t.Helper()
-	findings, sum, err := verify.Check(ctx, cfg, dsn)
+	check := verify.Check
+	if prove {
+		check = verify.Prove
+	}
+	findings, sum, err := check(ctx, cfg, dsn)
 	if err != nil {
 		t.Fatalf("%s: %v", cfg, err)
 	}
@@ -169,7 +180,8 @@ func TestVerifyRepoConfigsAreClean(t *testing.T) {
 		verifySchema(t, e, db)
 		ctx := verifyCtx(t)
 		for _, cfg := range repoConfigs(t, e.family) {
-			checkClean(t, ctx, cfg, e.dsn)
+			prove := *writeShareProof && e.name == "postgres18" && parseConfig(t, cfg).ShareProof != ""
+			checkClean(t, ctx, cfg, e.dsn, prove)
 		}
 	})
 	if sel := selectedEngines(); sel != nil && !sel["sqlite"] {
@@ -180,7 +192,7 @@ func TestVerifyRepoConfigsAreClean(t *testing.T) {
 		db, dsn := sqliteDB(t)
 		verifySchema(t, sqliteEngine, db)
 		for _, cfg := range repoConfigs(t, famSQLite) {
-			checkClean(t, ctx, cfg, dsn)
+			checkClean(t, ctx, cfg, dsn, false)
 		}
 		for dir, ddl := range map[string]string{
 			"../examples/ledger":                 ledger.SchemaDDL,
@@ -189,7 +201,7 @@ func TestVerifyRepoConfigsAreClean(t *testing.T) {
 			"../internal/testfixtures/inventory": inventory.SchemaDDL,
 		} {
 			_, dsn := sqliteDB(t, ddl)
-			checkClean(t, ctx, filepath.Join(dir, "sqlgen.yaml"), dsn)
+			checkClean(t, ctx, filepath.Join(dir, "sqlgen.yaml"), dsn, false)
 		}
 	})
 }

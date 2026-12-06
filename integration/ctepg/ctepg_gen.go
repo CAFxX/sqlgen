@@ -14,6 +14,10 @@ import (
 // The runtime contract this file was generated for: it does not compile against another.
 const _ = rt.GeneratedCodeV4
 
+// A parameter whose slots carry a Param is sent once, all its mentions reading one $N: sqlgen-verify proved
+// that the database it verified types every mention alike (share proof sqlgen.shares). A database whose column
+// types differ from the verified one is outside that proof, as it is outside the Go types of this file.
+
 const sqlDialect = rt.DialectDollar
 const sqlEngine = rt.EnginePostgres
 
@@ -2397,17 +2401,17 @@ var descArrayIDs = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	TopOrderBy:  true,
 	SortKeys:    []string{"id"},
 	SortKeyMods: []string{""},
-	StaticSQL:   "SELECT id, k FROM sg_cte_a\nWHERE id = ANY(ARRAY[$1, $2, CAST($3 AS bigint)])\n  AND (ARRAY[CAST($4 AS bigint), $5::bigint])[1] = $6\n  AND (ARRAY[10, 20, 30])[2] = 20 + $7 - 20\nORDER BY id",
+	StaticSQL:   "SELECT id, k FROM sg_cte_a\nWHERE id = ANY(ARRAY[$1, $2, CAST($1 AS bigint)])\n  AND (ARRAY[CAST($2 AS bigint), $1::bigint])[1] = $2\n  AND (ARRAY[10, 20, 30])[2] = 20 + $3 - 20\nORDER BY id",
 	Segments:    []string{"SELECT ", " ", "FROM sg_cte_a\nWHERE id = ANY(ARRAY[", ", ", ", CAST(", " AS bigint)])\n  AND (ARRAY[CAST(", " AS bigint), ", "::bigint])[1] = ", "\n  AND (ARRAY[10, 20, 30])[2] = 20 + ", " - 20\n", "ORDER BY id"},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotSelectCols},
 		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar, Param: 1},
+		{Kind: rt.SlotScalar, Param: 2},
+		{Kind: rt.SlotScalar, Param: 1},
+		{Kind: rt.SlotScalar, Param: 2},
+		{Kind: rt.SlotScalar, Param: 1},
+		{Kind: rt.SlotScalar, Param: 2},
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotSelectGuardHaving},
 	},
@@ -2420,10 +2424,6 @@ func expandArrayIDsParams(dst *[]any, dialect rt.Dialect, p paramsArrayIDs) erro
 	if err := rt.CheckCols("ctepg.ArrayIDs", uint64(p.SelectCols), uint64(ArrayIDsColsAll)); err != nil {
 		return err
 	}
-	*dst = append(*dst, p.A)
-	*dst = append(*dst, p.B)
-	*dst = append(*dst, p.A)
-	*dst = append(*dst, p.B)
 	*dst = append(*dst, p.A)
 	*dst = append(*dst, p.B)
 	*dst = append(*dst, p.C)

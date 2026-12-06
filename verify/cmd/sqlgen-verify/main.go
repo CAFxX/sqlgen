@@ -7,7 +7,8 @@
 //
 // It prints one line per finding ("file:line: severity: statement [variant]: message") and exits with 0 when
 // there is no error (and, with -strict, no warning), 2 when there is (or on a usage error), and 1 when the
-// check cannot run (an invalid configuration, an unreachable database).
+// check cannot run (an invalid configuration, an unreachable database). With -write-share-proof it also
+// writes the share proof the configuration names (DOCS.md section 2.2), whatever the findings.
 package main
 
 import (
@@ -39,11 +40,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		dsn      string
 		strict   bool
 		jsonMode bool
+		prove    bool
 	)
 	fs.StringVar(&cfgPath, "config", "sqlgen.yaml", "path to sqlgen YAML configuration file")
 	fs.StringVar(&dsn, "dsn", "", "database to verify against (required): a pgx connection string for postgres and cockroachdb, a go-sql-driver/mysql DSN for mysql and mariadb, a file name for sqlite")
 	fs.BoolVar(&strict, "strict", false, "fail on warnings too")
 	fs.BoolVar(&jsonMode, "json", false, "print the findings as JSON, one object per line")
+	fs.BoolVar(&prove, "write-share-proof", false, "write the share proof the configuration names (share_proof:): the repeated parameters the database types alike at every mention, which the regenerated code sends once")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -55,7 +58,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "sqlgen-verify: -dsn is required")
 		return 2
 	}
-	findings, sum, err := verify.Check(ctx, cfgPath, dsn)
+	check := verify.Check
+	if prove {
+		check = verify.Prove
+	}
+	findings, sum, err := check(ctx, cfgPath, dsn)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "sqlgen-verify: %v\n", err)
 		return 1

@@ -7,7 +7,12 @@ package plan
 
 // Plan is the verification plan of one configuration file.
 type Plan struct {
-	Dialect    string // the dialect: key
+	Dialect string // the dialect: key
+	// ShareProof is the share proof file the configuration names (share_proof:, resolved against the
+	// configuration's directory; see share.go), "" when it names none. Unproven lists the statements of the
+	// file that no statement of the configuration has.
+	ShareProof string
+	Unproven   []string
 	Statements []Statement
 }
 
@@ -31,6 +36,15 @@ type Statement struct {
 	// Calls are the functions a statement that is split into chunks calls in its select list: none of them
 	// may be an aggregate in the database.
 	Calls []Call
+	// Fingerprint identifies the statement's SQL in a share proof (Fingerprint).
+	Fingerprint string
+	// Repeated are the parameters (":name") that the statement mentions more than once as a value, in the
+	// order of their first mention: those whose mentions can share one $N once proven (empty on the ?
+	// dialects). Shared are those the generated code sends once (the share proof proved them); StaleProof:
+	// the share proof has an entry for the statement made from other SQL, so it shares none.
+	Repeated   []string
+	Shared     []string
+	StaleProof bool
 }
 
 // Call is a called function.
@@ -76,12 +90,27 @@ type Render struct {
 	SQL      string
 	Args     []Arg
 	Composed []string // the statements whose queries fill the sqlgen.Query slots, in slot order
+	// Mentions locates, when a repeated parameter (Statement.Repeated, of the statement or of a composed
+	// one) is mentioned twice or more in the render, every mention in Unshared: the render with one
+	// placeholder per mention (SQL itself when it shares nothing).
+	Unshared string
+	Mentions []Mentions
+}
+
+// Mentions are the mentions of a repeated parameter in a render.
+type Mentions struct {
+	Statement string // the statement whose parameter it is: the render's own or a composed one
+	Param     string // ":name"
+	At        []int  // the 1-based placeholder numbers of its mentions in Render.Unshared
 }
 
 // Arg is a value bound to a placeholder.
 type Arg struct {
 	Name   string // the parameter (":name"), the tuple field ("rows.Field") or the cursor column ("seek column")
 	GoType string
+	// Of names the statement of a repeated parameter (Statement.Repeated) the value is bound for; "" for any
+	// other value.
+	Of string
 }
 
 // FromYAML builds the plan of a configuration file, whose name errors carry. Package sqlgen sets it when it

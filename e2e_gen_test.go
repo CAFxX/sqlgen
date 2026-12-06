@@ -1065,8 +1065,6 @@ func expandSelectUserProfileSubsetParams(dst *[]any, dialect rt.Dialect, p param
 	if err := rt.CheckCols("sqlgen_test.SelectUserProfileSubset", uint64(p.SelectCols), uint64(SelectUserProfileSubsetColsAll)); err != nil {
 		return err
 	}
-	if p.blocks&(1<<0) != 0 {
-	}
 	*dst = append(*dst, p.OrgID)
 	return nil
 }
@@ -1314,10 +1312,6 @@ func expandSearchUsersCoupledParams(dst *[]any, dialect rt.Dialect, p paramsSear
 	_ = p
 	if err := rt.CheckCols("sqlgen_test.SearchUsersCoupled", uint64(p.SelectCols), uint64(SearchUsersCoupledColsAll)); err != nil {
 		return err
-	}
-	if p.blocks&(1<<0) != 0 {
-	}
-	if p.blocks&(1<<0) != 0 {
 	}
 	if p.blocks&(1<<0) != 0 {
 		if len(p.OrgTiers) == 0 {
@@ -6225,8 +6219,6 @@ func expandImportFwdOrdersParams(dst *[]any, dialect rt.Dialect, p paramsImportF
 		*dst = append(*dst, p.Rows[i].Customer)
 		*dst = append(*dst, p.Rows[i].Total)
 	}
-	if p.blocks&(1<<0) != 0 {
-	}
 	return nil
 }
 
@@ -6442,8 +6434,6 @@ func expandImportFwdOrderIDsParams(dst *[]any, dialect rt.Dialect, p paramsImpor
 	for i := range p.Rows {
 		*dst = append(*dst, p.Rows[i].Customer)
 		*dst = append(*dst, p.Rows[i].Total)
-	}
-	if p.blocks&(1<<0) != 0 {
 	}
 	return nil
 }
@@ -6757,8 +6747,6 @@ func expandImportFwdOrderPairsParams(dst *[]any, dialect rt.Dialect, p paramsImp
 	for i := range p.Rows {
 		*dst = append(*dst, p.Rows[i].Customer)
 		*dst = append(*dst, p.Rows[i].Total)
-	}
-	if p.blocks&(1<<0) != 0 {
 	}
 	return nil
 }

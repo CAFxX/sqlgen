@@ -659,8 +659,15 @@ type TupleDescriptor struct {
 type Slot struct {
 	Kind    SlotKind
 	FlagBit uint8
-	Tuple   *TupleDescriptor
-	Inner   *QueryDescriptor
+	// Param (a SlotScalar of the $N dialect) numbers, from 1, a parameter whose mentions share one $N: the
+	// first mention the statement renders (its optional blocks included, its composed queries not, which
+	// have their own) writes a placeholder and takes the parameter's argument, every later one writes the
+	// same $N and takes none. 0 for a slot with a placeholder and an argument of its own. The generator sets
+	// it only for the parameters sqlgen-verify proved the server types alike at every mention (DOCS.md,
+	// section 2.2), and the generated code then expands the argument once, at that first mention.
+	Param uint8
+	Tuple *TupleDescriptor
+	Inner *QueryDescriptor
 }
 
 // QueryDescriptor holds the pre-parsed static SQL segments and dynamic slots for a statement. Generated

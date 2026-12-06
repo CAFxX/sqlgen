@@ -8,7 +8,7 @@
 
 Everything below is the whole surface; each item has one spelling and the sections that follow detail it.
 
-- **YAML file keys**: `package`, `out`, `dialect` (`postgres` | `cockroachdb` | `mysql` | `mariadb` | `sqlite`, required), `extra_imports`, `statements`.
+- **YAML file keys**: `package`, `out`, `dialect` (`postgres` | `cockroachdb` | `mysql` | `mariadb` | `sqlite`, required), `extra_imports`, `share_proof`, `statements`.
 - **Statement keys**: `name`, `kind` (`exec` | `one` | `many` | `subquery`), `sql`, `result_type` (names the row struct: an exported identifier, never a predeclared type), `args` (`auto` | `positional` | `struct`), `allow_unfiltered` (section 2.5), `scalar_functions` (section 3.2), `doc` (free text: the Go doc comment of the statement's methods), `conds` (`one` / `many` only: named conditions on the row(s) the statement returns, for pipeline `If`).
 - **Token grammar inside `sql`** (placeholders are never written by hand):
   - output column `col:Type`, `expr AS alias:Type`, nullable `*Type`; one unconditional column and no `result_type` returns the value itself.
@@ -77,7 +77,7 @@ The types in `sqlgen.yaml` are declared inline, and sqlgen generates code withou
 go run github.com/CAFxX/sqlgen/verify/cmd/sqlgen-verify -config sqlgen.yaml -dsn "$DEV_DATABASE_URL"
 ```
 
-It is a separate command in its own module (`github.com/CAFxX/sqlgen/verify`) because it links the database drivers (`pgx`, `go-sql-driver/mysql`, `modernc.org/sqlite`); `sqlgen` itself, and every `go:generate` that runs it, depends on none of them. The package `github.com/CAFxX/sqlgen/verify` offers the same check as a function, `verify.Check(ctx, path, dsn)`, for a test that starts its own database.
+It is a separate command in its own module (`github.com/CAFxX/sqlgen/verify`) because it links the database drivers (`pgx`, `go-sql-driver/mysql`, `modernc.org/sqlite`); `sqlgen` itself, and every `go:generate` that runs it, depends on none of them. The package `github.com/CAFxX/sqlgen/verify` offers the same check as a function, `verify.Check(ctx, path, dsn)`, for a test that starts its own database, and `verify.Prove(ctx, path, dsn)` for `-write-share-proof`.
 
 | Flag | Description |
 | :--- | :--- |
@@ -85,6 +85,7 @@ It is a separate command in its own module (`github.com/CAFxX/sqlgen/verify`) be
 | `-dsn <dsn>` | Required. The database, of the configuration's dialect: a `pgx` connection string (`postgres://...` or `key=value`) for `postgres` and `cockroachdb`, a `go-sql-driver/mysql` DSN (`user:pass@tcp(host)/db`) for `mysql` and `mariadb`, a file name for `sqlite`. |
 | `-strict` | Warnings fail too. |
 | `-json` | One JSON object per finding and line (`severity`, `file`, `line`, `statement`, `variant`, `message`) instead of text. |
+| `-write-share-proof` | Also write the share proof the configuration names (`share_proof:`, section 2.2): the repeated parameters that the database types alike at every mention, which the regenerated code sends once. Written whatever the findings. |
 
 It prints one line per finding to `stdout`, `file:line: severity: statement [variant]: message`, and a summary to `stderr`:
 
@@ -107,6 +108,7 @@ The line is the one of the first enabled `{?Name: ...}` block of the variant, el
 | Declared Go type vs column type | yes | yes | columns of a table (an expression has no declared type) |
 | Non-pointer Go type for a nullable column | columns of a table (`pg_attribute.attnotnull`) | columns declared as a plain column reference (`information_schema`) | columns of a table (`PRAGMA table_info`; a `PRIMARY KEY` column counts as `NOT NULL`) |
 | Parameter types vs bound Go types | yes (the server infers them) | no: parameters are untyped | no: parameters are untyped |
+| Every mention of a repeated parameter typed alike (section 2.2): an error for one the share proof shares, a warning for one it could share but does not, and for a stale share proof | yes (`share_proof:` configurations) | not applicable: one argument per placeholder | not applicable |
 | Keyset: `sqlgen.Order` columns `NOT NULL`, the last one unique | yes | yes | yes |
 | Chunked statements call no aggregate (section 3.2) | `pg_proc` (the function's schema, else the search path) | user aggregates: `mysql.func`, `performance_schema.user_defined_functions`, MariaDB's `mysql.proc` | the connection's functions |
 
@@ -131,6 +133,8 @@ dialect: postgres                               # Required, exactly one of: post
                                                 # (no aliases; a missing or unknown value is an error listing the five; SQL Server and Oracle are not supported)
 extra_imports:                                  # Optional extra Go import paths for types outside the standard library prefixes
   - "github.com/google/uuid"                    # (time, encoding/json, math/big, net/netip, net/url and database/sql/driver are imported automatically)
+share_proof: ledger.shares                      # Optional (postgres, cockroachdb): the share proof sqlgen-verify -write-share-proof writes, relative
+                                                # to this file; the repeated parameters it proves are sent once (section 2.2)
 
 statements:
   - name: GetAccount                            # Exported Go identifier (required)
@@ -283,6 +287,14 @@ statements:
 ```
 
 - **Parameter Deduplication**: If `:actor_id:int64` appears twice in the SQL query, the generated Go function accepts `actorID int64` **once** and binds its value to both SQL placeholders automatically.
+- **One placeholder per parameter, proven against your schema (PostgreSQL, CockroachDB, YugabyteDB)**: every mention of a parameter is its own placeholder and argument (`:t` three times is `$1`, `$2`, `$3` with the value three times), unless the configuration names a share proof (`share_proof: <file>`) that proves the parameter for the statement: then it is sent once and every mention reads the same `$N`. `sqlgen-verify -write-share-proof` writes the proof: it prepares the statement with one placeholder per mention against the verified database and lists, with a fingerprint of the statement's SQL, the repeated parameters whose every mention the server types alike (the same type OID; `integer` and `bigint` are not alike). The check is needed because one `$N` has one type: shared, `real_col = :x AND double_col = :x` or `timestamp_col = :t AND timestamptz_col = :t` (in a session time zone other than UTC) silently match nothing, and `text_col = :s AND jsonb_col = :s` or a `text` against a `bigint` fail; explicit casts in the SQL do not change that. `sqlgen` shares exactly what the proof lists; a statement whose SQL changed since it was proven shares nothing until it is proven again. Nothing is decided at run time: the generated code binds the value at the first mention the statement renders (its optional blocks included), and the other mentions write that mention's `$N`; no describe, no extra round trip, no cache. Run `sqlgen-verify` in CI: it fails on a shared parameter whose mentions the database now types apart, and warns about a stale proof and about a parameter it could share that the proof does not list.
+
+  ```bash
+  go run github.com/CAFxX/sqlgen/verify/cmd/sqlgen-verify -config sqlgen.yaml -dsn "$DEV_DATABASE_URL" -write-share-proof
+  sqlgen -config sqlgen.yaml   # regenerate: the proven parameters are sent once
+  ```
+
+  **The contract**: sharing is proven against the database `sqlgen-verify` checked, like the Go types the configuration declares. A database whose column types differ from it (a per-tenant schema with other types, a later `ALTER TABLE`, another engine the package runs on) is outside the proof; verify against each schema and engine you run, and the check fails where the proof does not hold. Never shared: slices and tuple slices, a forwarded `Arg[T]` parameter, a parameter of a composed `sqlgen.Query` with the statement's own (each statement shares its own parameters, as proven for it), and the repeated parameters beyond the first 255 of a statement. MySQL, MariaDB, TiDB and SQLite (`?` placeholders) take one argument per placeholder: there the value is sent once per mention, and `share_proof` is an error.
 - **Where a 1D slice may appear**: only as the whole list of an `IN (...)` / `NOT IN (...)` (`id IN (:ids:[]int64)`, also when repeated as `:ids`). It expands to comma-separated placeholders, so anywhere else (`x = :x:[]int64`, a function argument, next to other items in the list) is a generate-time error; use a scalar type for a single value.
 - **Byte Slices**: `[]byte` (and `json.RawMessage`) is always treated as a **scalar** binary/JSON parameter, never expanded into comma-separated placeholders.
 - **Empty collections** (the rule is structural: it depends on what the collection is used for, not on the statement kind):
@@ -1034,7 +1046,7 @@ An empty pipeline, or one whose `fn` returned an error, sends nothing. Calling `
 **How a first-seen pipeline stays at one round-trip.** pgx's usual query modes (`QueryExecModeCacheStatement`, the default, and `CacheDescribe`) first *describe* every statement text they have not seen, which is a separate round-trip, before running the batch. pgxwire therefore sends each pipeline statement the way `pgx.QueryExecModeExec` does: unnamed Parse/Bind/Describe/Execute messages, parameters in text format with no declared types (the server infers them from context), results in text format decoded locally into the same Go values pgx's stdlib driver produces. Consequences, all measured below:
 - A first-seen pipeline costs exactly as many round-trips as a warmed one: one. The exception is a pipeline with a statement whose single-round-trip form needs the server's parameter types (a forwarded value, the rows of a gated multi-row `INSERT`; see "Server-typed placeholders" below): the first time a statement shape is seen, it is described in one extra round trip (one more the first time the connector meets a user-defined type, such as an enum or a domain), counted in `CacheStats.WireDescribes`; a warm shape never (the cache keeps up to 4096 shapes).
 - pgx's statement cache is not used for pipelines, so the server parses each statement of each flush (server CPU, never a round-trip). A code path that gains nothing from batching can stay on plain query methods, which still use prepared statements.
-- Parameter types are inferred by the server from the SQL, as a describe would have inferred them. A placeholder the server cannot type from context (a bare `SELECT $1`) fails with "could not determine data type of parameter" on either path. Where sqlgen's rewrite of a statement takes a placeholder out of the context that typed it, the placeholder gets the type the server gives it in the plain statement (see "Server-typed placeholders" below). Because the server, not pgx, decides the type, the Go arguments are encoded so that they mean the same as on a prepared statement; see "Argument types on the single-round-trip path" below.
+- Parameter types are inferred by the server from the SQL, as a describe would have inferred them. A placeholder the server cannot type from context (a bare `SELECT $1`) fails with "could not determine data type of parameter" on either path. Where sqlgen's rewrite of a statement takes a placeholder out of the context that typed it, the placeholder gets the type the server gives it in the plain statement (see "Server-typed placeholders" below). Because the server, not pgx, decides the type, the Go arguments are encoded so that they mean the same as on a prepared statement; see "Argument types on the single-round-trip path" below. A repeated parameter that a share proof shares (section 2.2) is one `$N` and one argument on both paths, the same text the sequential path prepares: the proof was made from that inference, so the pipeline needs no describe for it.
 - pgx query tracers do not see pipeline batches (they run below `pgx.Conn`); use the counters below.
 - If your connection goes through a transaction-pooling proxy (PgBouncer in transaction mode), this is the safe mode: nothing is prepared server-side.
 

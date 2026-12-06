@@ -3,6 +3,7 @@
 package: pgq
 out: pgq_gen.go
 dialect: postgres
+share_proof: sqlgen.shares
 
 statements:
   - name: InsertItems

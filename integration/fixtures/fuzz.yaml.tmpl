@@ -4,6 +4,9 @@
 package: <%.Pkg%>
 out: <%.Pkg%>_gen.go
 dialect: <%.Dialect%>
+<%- if eq .Dialect "postgres"%>
+share_proof: sqlgen.shares
+<%- end%>
 
 statements:
   - name: FzInsertAsc

@@ -1,6 +1,7 @@
 package: auditdb
 out: internal/auditdb/auditdb_gen.go
 dialect: postgres
+share_proof: sqlgen.shares
 
 statements:
   - name: Record
