@@ -2116,15 +2116,16 @@ var descPublishBlockers = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	StmtVerb: rt.VerbSelect,
 	Segments: []string{"SELECT 'state' AS reason, l.state AS detail\nFROM sellers.listings l\nWHERE l.tenant_id = ", " AND l.id = ", "\n  AND l.state NOT IN ('draft', 'paused')\nUNION ALL\nSELECT 'seller', s.status\nFROM sellers.listings l\nJOIN sellers.sellers s ON s.tenant_id = l.tenant_id AND s.id = l.seller_id\nWHERE l.tenant_id = ", " AND l.id = ", " AND s.status <> 'active'\nUNION ALL\nSELECT 'product', 'the catalog does not offer this variant'\nFROM sellers.listings l\nWHERE l.tenant_id = ", " AND l.id = ", "\n  AND l.variant_id NOT IN (SELECT sv.variant_id FROM (", ") AS sv)"},
 	Slots: []rt.Slot{
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar, Param: 1},
+		{Kind: rt.SlotScalar, Param: 2},
+		{Kind: rt.SlotScalar, Param: 1},
+		{Kind: rt.SlotScalar, Param: 2},
+		{Kind: rt.SlotScalar, Param: 1},
+		{Kind: rt.SlotScalar, Param: 2},
 		{Kind: rt.SlotQuery},
 	},
-	NumSubs: 1,
+	NumSubs:      1,
+	SharedParams: 2,
 })
 
 func expandPublishBlockersParams(dst *[]any, dialect rt.Dialect, p paramsPublishBlockers) error {

@@ -2402,16 +2402,17 @@ var descArrayIDs = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Slots: []rt.Slot{
 		{Kind: rt.SlotSelectCols},
 		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar, Param: 1},
+		{Kind: rt.SlotScalar, Param: 2},
+		{Kind: rt.SlotScalar, Param: 1},
+		{Kind: rt.SlotScalar, Param: 2},
+		{Kind: rt.SlotScalar, Param: 1},
+		{Kind: rt.SlotScalar, Param: 2},
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotSelectGuardHaving},
 	},
 	SelectColExprs: []string{"id", "k"},
+	SharedParams:   2,
 })
 
 func expandArrayIDsParams(dst *[]any, dialect rt.Dialect, p paramsArrayIDs) error {

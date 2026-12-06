@@ -90,7 +90,7 @@ func TestSeekExprsAndOrderSQL(t *testing.T) {
 				if !slices.Equal(cs.SeekExprs, c.seek) || !slices.Equal(cs.OrderSQL, c.orderSQL) {
 					t.Errorf("got seek %q order %q\nwant seek %q order %q", cs.SeekExprs, cs.OrderSQL, c.seek, c.orderSQL)
 				}
-				d := blockDescriptor(cs, &cs.Root, true)
+				d := blockDescriptor(cs)
 				var names []string
 				for _, oc := range cs.OrderCols {
 					names = append(names, oc.RawRef)

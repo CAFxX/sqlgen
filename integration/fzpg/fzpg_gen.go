@@ -1393,7 +1393,7 @@ var descFzSearch = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Slots: []rt.Slot{
 		{Kind: rt.SlotSelectCols},
 		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar, Param: 1},
 		{Kind: rt.SlotOptBlock, FlagBit: 0, Inner: &rt.QueryDescriptor{
 			Segments: []string{" AND grp = ", ""},
 			Slots: []rt.Slot{
@@ -1433,7 +1433,7 @@ var descFzSearch = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 		{Kind: rt.SlotOptBlock, FlagBit: 6, Inner: &rt.QueryDescriptor{
 			Segments: []string{" AND k3 >= ", " AND k3 <= ", ""},
 			Slots: []rt.Slot{
-				{Kind: rt.SlotScalar},
+				{Kind: rt.SlotScalar, Param: 1},
 				{Kind: rt.SlotScalar},
 			},
 		}},
@@ -1448,6 +1448,7 @@ var descFzSearch = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	SelectColExprs: []string{"id", "grp", "k1", "k2", "k3", "k4", "k5", "k6", "k7", "k8", "tag", "tag2", "note"},
 	NumSlices:      2,
 	NumTuples:      1,
+	SharedParams:   1,
 })
 
 func expandFzSearchParams(dst *[]any, dialect rt.Dialect, p paramsFzSearch) error {
@@ -3649,8 +3650,8 @@ var descFzBump = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	StmtVerb: rt.VerbUpdate,
 	Segments: []string{"UPDATE fz_rows SET k1 = k1 + ", ", k2 = k2 - ", "\nWHERE ", "id IN (", ")\n  ", "", ""},
 	Slots: []rt.Slot{
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar, Param: 1},
+		{Kind: rt.SlotScalar, Param: 1},
 		{Kind: rt.SlotBranchGuardOpen},
 		{Kind: rt.SlotSlice},
 		{Kind: rt.SlotOptBlock, FlagBit: 0, Inner: &rt.QueryDescriptor{
@@ -3661,7 +3662,8 @@ var descFzBump = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 		}},
 		{Kind: rt.SlotBranchGuardClose},
 	},
-	NumSlices: 1,
+	NumSlices:    1,
+	SharedParams: 1,
 })
 
 func expandFzBumpParams(dst *[]any, dialect rt.Dialect, p paramsFzBump) error {
@@ -6324,8 +6326,8 @@ var descFzBumpRet = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	HasReturning: true,
 	Segments:     []string{"UPDATE fz_rows SET k1 = k1 + ", ", k2 = k2 - ", "\nWHERE ", "id IN (", ")\n  ", "\n", "RETURNING ", "", ""},
 	Slots: []rt.Slot{
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar, Param: 1},
+		{Kind: rt.SlotScalar, Param: 1},
 		{Kind: rt.SlotBranchGuardOpen},
 		{Kind: rt.SlotSlice},
 		{Kind: rt.SlotOptBlock, FlagBit: 0, Inner: &rt.QueryDescriptor{
@@ -6340,6 +6342,7 @@ var descFzBumpRet = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	},
 	SelectColExprs: []string{"id", "k1"},
 	NumSlices:      1,
+	SharedParams:   1,
 })
 
 func expandFzBumpRetParams(dst *[]any, dialect rt.Dialect, p paramsFzBumpRet) error {
