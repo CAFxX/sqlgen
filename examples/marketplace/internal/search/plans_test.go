@@ -9,6 +9,7 @@ import (
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/catalog"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/search"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/seed"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/testpg"
 	"github.com/CAFxX/sqlgen/runtime"
 )
@@ -28,8 +29,12 @@ const (
 	planLimit = 5 * time.Second
 )
 
-func TestSearchWorkGrowsWithTheDataWhateverThePlannerKnows(t *testing.T) {
-	t.Parallel()
+// eachKnowledge runs fn, in parallel, for a marketplace that the planner knows each Knowledge of.
+// run queues operations on a pipeline of the application's role (read: a read-only transaction;
+// otherwise a write one, which changes the marketplace), and holds the SELECT statements the
+// pipeline sent to the work bound: those are the ones that read what the marketplace has grown to.
+func eachKnowledge(t *testing.T, fn func(t *testing.T, d *testpg.DB, tn seed.Tenant,
+	run func(name string, read bool, queue func(p *runtime.Pipeline)))) {
 	for _, k := range []testpg.Knowledge{testpg.Nothing, testpg.Emptiness, testpg.Predecessors,
 		testpg.Everything} {
 		t.Run(k.String(), func(t *testing.T) {
@@ -40,9 +45,14 @@ func TestSearchWorkGrowsWithTheDataWhateverThePlannerKnows(t *testing.T) {
 			db, recorded := d.PlatformRecording(t, platform.RoleApp)
 			explain := d.Explainer(t, tn.ID, planLimit)
 			var worst float64
-			for name, r := range searches(t, d, tn.Categories["electronics"]) {
-				if err := db.Read(context.Background(), tn.ID, func(p *runtime.Pipeline) error {
-					search.In(p, tn.ID).Search(r)
+			fn(t, d, tn, func(name string, read bool, queue func(p *runtime.Pipeline)) {
+				t.Helper()
+				run := db.Write
+				if read {
+					run = db.Read
+				}
+				if err := run(context.Background(), tn.ID, func(p *runtime.Pipeline) error {
+					queue(p)
 					return nil
 				}); err != nil {
 					t.Fatalf("%s: %v", name, err)
@@ -56,10 +66,46 @@ func TestSearchWorkGrowsWithTheDataWhateverThePlannerKnows(t *testing.T) {
 							"for %d rows (%v)", name, k, start, plan.Work, rows, plan.Took)
 					}
 				}
-			}
+			})
 			t.Logf("worst statement: %.0f units of work for %d rows", worst, rows)
 		})
 	}
+}
+
+func TestSearchWorkGrowsWithTheDataWhateverThePlannerKnows(t *testing.T) {
+	t.Parallel()
+	eachKnowledge(t, func(t *testing.T, d *testpg.DB, tn seed.Tenant,
+		run func(string, bool, func(*runtime.Pipeline))) {
+		for name, r := range searches(t, d, tn.Categories["electronics"]) {
+			run(name, true, func(p *runtime.Pipeline) { search.In(p, tn.ID).Search(r) })
+		}
+	})
+}
+
+// The check that follows a write of attribute values, of products or of a category's place
+// (catalog.StrandedValues, over the products the write names or that lie below the category) reads
+// the values of every product of its scope: its work is held to the same bound, for a write of
+// every product of the marketplace at once and for the move of a subtree.
+func TestWriteGuardWorkGrowsWithTheDataWhateverThePlannerKnows(t *testing.T) {
+	t.Parallel()
+	eachKnowledge(t, func(t *testing.T, d *testpg.DB, tn seed.Tenant,
+		run func(string, bool, func(*runtime.Pipeline))) {
+		var products []catalog.ProductInput
+		for category, slugs := range tn.ByCategory {
+			for _, slug := range slugs {
+				products = append(products, catalog.ProductInput{Slug: slug, Title: slug,
+					CategorySlug: category})
+			}
+		}
+		run("a re-import of every product", false, func(p *runtime.Pipeline) {
+			catalog.In(p, tn.ID).ImportProducts(products)
+		})
+		run("a move of a subtree", false, func(p *runtime.Pipeline) {
+			// still under electronics: the attributes of what it holds still apply
+			keyboards := tn.Categories["keyboards"]
+			catalog.In(p, tn.ID).MoveCategory(tn.Categories["audio"], &keyboards)
+		})
+	})
 }
 
 // rowsOf counts the rows of the marketplace that a search reads.

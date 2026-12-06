@@ -13,6 +13,9 @@ application is bigger than one package. It shows
   recursive category tree with a concurrency-safe cycle guard, a product relation graph, class-table inheritance,
   faceted full-text search with keyset pagination, public ids over internal keys, bulk upserts by natural key,
   streaming export, an append-only audit log;
+- **rules as statements, not stored code**: the migrations are declarative (no function, trigger or procedure); what a
+  constraint cannot state is a guard in the module's own statements, composed in the caller's pipeline, and
+  ARCHITECTURE.md says which rule is kept by what;
 - the **tests** that pin all of it against a real PostgreSQL, including that the single-round-trip path ran.
 
 The design is in [ARCHITECTURE.md](ARCHITECTURE.md) (start with section 7, "Composition across modules"); what sqlgen

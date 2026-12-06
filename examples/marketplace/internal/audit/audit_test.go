@@ -2,7 +2,9 @@ package audit_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"fmt"
 	"os"
 	"testing"
 
@@ -54,13 +56,17 @@ func TestRecordWithForwardedSubjectAndHistory(t *testing.T) {
 	}
 }
 
-// Entries cannot be changed or removed by anyone: not by the application role (no privilege), not
-// by the table owner (triggers, also for TRUNCATE), and an actor must be a user of the same tenant.
+// The roles the application and the control plane connect as hold no privilege to change or remove
+// an entry, TRUNCATE included, and an actor must be a user of the same tenant. The table owner is
+// the one role that can: no constraint or trigger stops it (the migrations run as that role), so
+// the log is append-only against everyone but whoever runs DDL (ARCHITECTURE.md, "What the
+// database guarantees").
 func TestAuditLogIsAppendOnly(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)
 	tenant, other := d.NewTenant(t), d.NewTenant(t)
-	op, owner := d.Open(t, platform.RoleOperator, false), d.Open(t, platform.RoleOwner, false)
+	op, app := d.Open(t, platform.RoleOperator, false), d.Open(t, platform.RoleApp, false)
+	owner := d.Open(t, platform.RoleOwner, false)
 
 	if _, err := op.Exec(
 		`INSERT INTO audit.entries (tenant_id, action, subject_type, subject_id) VALUES ($1,
@@ -72,26 +78,31 @@ func TestAuditLogIsAppendOnly(t *testing.T) {
 		"delete":   `DELETE FROM audit.entries`,
 		"truncate": `TRUNCATE audit.entries`,
 	} {
-		tx, err := owner.Begin()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := tx.Exec(`SELECT set_config('app.tenant_id', $1, true)`, "1"); err != nil {
-			t.Fatal(err)
-		}
-		_, err = tx.Exec(stmt)
-		tx.Rollback()
-		if platform.SQLState(err) != "42501" {
-			t.Errorf("%s by the table owner: %v, want the append-only refusal (42501)", name, err)
-		}
-		if _, err := op.Exec(stmt); platform.SQLState(err) != "42501" {
-			t.Errorf("%s by the control plane: %v", name, err)
+		for role, db := range map[string]*sql.DB{"application": app, "control plane": op} {
+			if _, err := db.Exec(stmt); platform.SQLState(err) != "42501" {
+				t.Errorf("%s by the %s role: %v, want 42501", name, role, err)
+			}
 		}
 	}
 	var n int
 	op.QueryRow(`SELECT count(*) FROM audit.entries WHERE tenant_id = $1`, int64(tenant)).Scan(&n)
 	if n != 1 {
 		t.Fatalf("%d entries left, want 1", n)
+	}
+
+	// The documented limit: the owner may rewrite the log (here inside a transaction that is rolled
+	// back).
+	tx, err := owner.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`SELECT set_config('app.tenant_id', $1, true)`,
+		fmt.Sprint(int64(tenant))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(`UPDATE audit.entries SET action = 'test.edited'`); err != nil {
+		t.Errorf("update by the table owner: %v (ARCHITECTURE.md says it can)", err)
 	}
 
 	var foreignUser int64
@@ -104,7 +115,7 @@ func TestAuditLogIsAppendOnly(t *testing.T) {
 		FROM p RETURNING id`, int64(other)).Scan(&foreignUser); err != nil {
 		t.Fatal(err)
 	}
-	_, err := op.Exec(
+	_, err = op.Exec(
 		`INSERT INTO audit.entries (tenant_id, actor_user_id, action, subject_type, subject_id)
 			VALUES ($1, $2, 'test.created', 'thing', 2)`, int64(tenant), foreignUser)
 	if got := platform.Constraint(err); got != "entries_tenant_id_actor_user_id_fkey" {

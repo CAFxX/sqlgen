@@ -1,9 +1,12 @@
 package bootstrap_test
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"os"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
@@ -13,6 +16,10 @@ import (
 func TestMain(m *testing.M) { os.Exit(testpg.Run(m)) }
 
 const moduleSchemas = `ARRAY['tenants', 'catalog', 'sellers', 'audit']`
+
+// tenantSetting is the tenant the transaction runs for, as PostgreSQL prints the expression of the
+// policies (platform/migrations/001_tenant_context.sql).
+const tenantSetting = `(NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::bigint`
 
 // The tenancy rules of ARCHITECTURE.md as a check over the whole schema, so that a table a later
 // module adds cannot forget them: every tenant-owned table has tenant_id, first in its primary key,
@@ -70,23 +77,26 @@ func TestEveryTenantTableFollowsTheTenancyRules(t *testing.T) {
 		WHERE c.relkind = 'r' AND n.nspname = ANY(`+moduleSchemas+
 		`) AND NOT (c.relrowsecurity AND c.relforcerowsecurity)`)
 
-	query("a tenant table whose policy is not the tenant check for every command", `
+	// Exactly one policy per table, for every command and every role (PUBLIC: polroles = {0}); a
+	// second one, even a restrictive one, is a rule this check does not know. Without a WITH CHECK
+	// of its own the USING expression checks the rows written too.
+	quoted := strings.ReplaceAll(tenantSetting, "'", "''") // inside the string literals below
+	query("a tenant table whose only policy is not the tenant check for every command and role", `
 		SELECT c.oid::regclass::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 		WHERE c.relkind = 'r' AND n.nspname = ANY(`+moduleSchemas+
 		`) AND c.oid <> 'tenants.tenants'::regclass
-		  AND NOT EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = c.oid AND p.polcmd = '*'
-		  AND p.polpermissive
-		      AND pg_get_expr(p.polqual, p.polrelid) = '(tenant_id = platform.current_tenant_id())'
-		      AND pg_get_expr(p.polwithcheck,
-		      p.polrelid) = '(tenant_id = platform.current_tenant_id())')`)
+		  AND ((SELECT count(*) FROM pg_policy p WHERE p.polrelid = c.oid) <> 1
+		  OR NOT EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = c.oid AND p.polcmd = '*'
+		  AND p.polroles = '{0}' AND p.polpermissive AND p.polwithcheck IS NULL
+		      AND pg_get_expr(p.polqual, p.polrelid) = '(tenant_id = `+quoted+`)'))`)
 
 	query("a tenants.tenants policy that is not read-only on the own row, or a write privilege "+
 		"of the application role", `
 		SELECT 'policy' FROM pg_policy p WHERE p.polrelid = 'tenants.tenants'::regclass
 		AND (p.polcmd <> 'r' OR pg_get_expr(p.polqual,
-		p.polrelid) <> '(id = platform.current_tenant_id())')
-		UNION ALL SELECT 'privilege' WHERE has_table_privilege('`+platform.RoleApp+
-		`', 'tenants.tenants', 'INSERT') OR has_table_privilege('`+platform.RoleApp+
+		p.polrelid) <> '(id = `+quoted+`)')
+		UNION ALL SELECT 'privilege' WHERE has_any_column_privilege('`+platform.RoleApp+
+		`', 'tenants.tenants', 'INSERT') OR has_any_column_privilege('`+platform.RoleApp+
 		`', 'tenants.tenants', 'UPDATE') OR has_table_privilege('`+platform.RoleApp+
 		`', 'tenants.tenants', 'DELETE')`)
 
@@ -94,24 +104,39 @@ func TestEveryTenantTableFollowsTheTenancyRules(t *testing.T) {
 		SELECT c.oid::regclass::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 		WHERE c.relkind = 'r' AND n.nspname = ANY(`+moduleSchemas+`)
 		  AND (pg_get_userbyid(c.relowner) = '`+platform.RoleApp+`' OR has_table_privilege('`+
-		platform.RoleApp+`', c.oid, 'TRUNCATE') OR has_table_privilege('`+platform.RoleApp+
+		platform.RoleApp+`', c.oid, 'TRUNCATE') OR has_any_column_privilege('`+platform.RoleApp+
 		`', c.oid, 'REFERENCES'))`)
 
 	query("a role with more power than the application needs", `
 		SELECT rolname FROM pg_roles WHERE rolname IN ('`+platform.RoleApp+`', '`+
 		platform.RoleOwner+`') AND (rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb)`)
 
-	// The audit log is append-only for everyone the application connects as.
-	var update, del bool
-	if err := op.QueryRow(`SELECT has_table_privilege('`+platform.RoleApp+
-		`', 'audit.entries', 'UPDATE'), has_table_privilege('`+platform.RoleApp+
-		`', 'audit.entries', 'DELETE')`).Scan(&update, &del); err != nil {
-		t.Fatal(err)
-	}
-	if update || del {
-		t.Errorf("the application role may change audit entries (update %v, delete %v)", update,
-			del)
-	}
+	// What no constraint can state, privileges do. The audit log is append-only for the roles the
+	// application and the control plane connect as (no UPDATE of any column, whole-table or one
+	// column's), and no application role may move an attribute definition to another category. (The
+	// owner, which runs the migrations, can do both: see ARCHITECTURE.md, "What the database
+	// guarantees".)
+	query("a privilege that would let an application role rewrite the audit log or move a "+
+		"definition", `
+		SELECT r || ' ' || what FROM unnest(ARRAY['`+platform.RoleApp+`', '`+platform.RoleOperator+
+		`']) AS r, unnest(ARRAY['audit UPDATE', 'audit DELETE', 'audit TRUNCATE',
+		'definition category UPDATE']) AS what
+		WHERE CASE what
+		  WHEN 'audit UPDATE' THEN has_any_column_privilege(r, 'audit.entries', 'UPDATE')
+		  WHEN 'audit DELETE' THEN has_table_privilege(r, 'audit.entries', 'DELETE')
+		  WHEN 'audit TRUNCATE' THEN has_table_privilege(r, 'audit.entries', 'TRUNCATE')
+		  ELSE has_column_privilege(r, 'catalog.attribute_definitions', 'category_id', 'UPDATE')
+		END`)
+
+	// The same privilege is a list of columns, so the other way round it is a trap: a column added
+	// to the table later is updatable by nobody until its migration grants it.
+	query("a column of the attribute definitions that an application role cannot update", `
+		SELECT r || ' ' || a.attname
+		FROM unnest(ARRAY['`+platform.RoleApp+`', '`+platform.RoleOperator+`']) AS r,
+		pg_attribute a WHERE a.attrelid = 'catalog.attribute_definitions'::regclass
+		AND a.attnum > 0 AND NOT a.attisdropped
+		AND a.attname NOT IN ('tenant_id', 'id', 'category_id')
+		AND NOT has_column_privilege(r, a.attrelid, a.attnum, 'UPDATE')`)
 }
 
 // Row-level security behaves on every tenant table, not only in shape: with no tenant context the
@@ -182,5 +207,127 @@ func TestRowLevelSecurityOnEveryTenantTable(t *testing.T) {
 	if bitten < len(tables) { // a few tables are empty in the seed; most must not be
 		t.Errorf("only %d of %d (table, tenant) pairs have rows: the seed does not exercise the "+
 			"check", bitten, len(tables)*len(tenants))
+	}
+}
+
+// storedCode lists what the database holds as code, however a migration spelled it (a CREATE, an
+// anonymous block that executes one, an extension that ships them): user functions, procedures and
+// aggregates, triggers, event triggers, rules (other than a view's own), operators, casts,
+// languages and extensions. Objects of the server itself have an oid below 16384. A view is not
+// code: it is a stored query, declarative like a policy.
+const storedCode = `
+	SELECT 'function ' || p.oid::regprocedure::text FROM pg_proc p WHERE p.oid >= 16384
+	UNION ALL SELECT 'trigger ' || tgname FROM pg_trigger WHERE NOT tgisinternal
+	UNION ALL SELECT 'event trigger ' || evtname FROM pg_event_trigger
+	UNION ALL SELECT 'rule ' || r.rulename FROM pg_rewrite r JOIN pg_class c ON c.oid = r.ev_class
+		WHERE c.relnamespace NOT IN ('pg_catalog'::regnamespace, 'information_schema'::regnamespace)
+		AND (c.relkind NOT IN ('v', 'm') OR r.rulename <> '_RETURN')
+	UNION ALL SELECT 'operator ' || oprname FROM pg_operator WHERE oid >= 16384
+	UNION ALL SELECT 'cast ' || castsource::regtype::text || ' as ' || casttarget::regtype::text
+		FROM pg_cast WHERE oid >= 16384
+	UNION ALL SELECT 'language ' || lanname FROM pg_language WHERE oid >= 16384
+	UNION ALL SELECT 'extension ' || extname FROM pg_extension WHERE extname <> 'plpgsql'`
+
+// found runs storedCode and returns what it listed.
+func found(t *testing.T, q interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}) (what []string) {
+	t.Helper()
+	rows, err := q.QueryContext(context.Background(), storedCode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		what = append(what, s)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return what
+}
+
+// Migrations are declarative: tables, constraints, indexes, generated columns, policies, privileges
+// and nothing that stores code in the database. Business rules are statements of the modules' own
+// sqlgen configurations (ARCHITECTURE.md, "What the database guarantees"). Asked of the database
+// the migrations produced, not of their text, which any spelling can hide from.
+func TestMigrationsStoreNoCode(t *testing.T) {
+	t.Parallel()
+	for _, what := range found(t, testpg.Get(t).Open(t, platform.RoleOperator, false)) {
+		t.Errorf("the migrations store code: %s", what)
+	}
+}
+
+// The check finds each kind of code, and only those: every case runs in a transaction that is
+// rolled back, as the superuser, against the migrated database.
+func TestStoredCodeFindsEachKind(t *testing.T) {
+	t.Parallel()
+	d := testpg.Get(t)
+	super := d.OpenSuperuser(t)
+	const fn = `CREATE FUNCTION f() RETURNS int LANGUAGE sql AS 'SELECT 1'; `
+	const trg = `CREATE TABLE t (i int); CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS
+		'BEGIN RETURN NEW; END'; `
+	for _, tc := range []struct {
+		name, ddl string
+		want      string // a kind that must be listed ("" when nothing may be)
+	}{
+		{"a function", fn, "function"},
+		{"a procedure", `CREATE PROCEDURE p() LANGUAGE sql AS 'SELECT 1'`, "function"},
+		{"an aggregate", `CREATE AGGREGATE a(int) (sfunc = int4pl, stype = int)`, "function"},
+		{"a trigger", trg + `CREATE TRIGGER x BEFORE INSERT ON t FOR EACH ROW
+			EXECUTE FUNCTION tf()`, "trigger"},
+		{"a constraint trigger", trg + `CREATE CONSTRAINT TRIGGER x AFTER INSERT ON t
+			FOR EACH ROW EXECUTE FUNCTION tf()`, "trigger"},
+		{"an event trigger", `CREATE FUNCTION ef() RETURNS event_trigger LANGUAGE plpgsql AS
+			'BEGIN END'; CREATE EVENT TRIGGER x ON ddl_command_end EXECUTE FUNCTION ef()`,
+			"event trigger"},
+		{"a rule on a table", `CREATE TABLE t (i int); CREATE RULE r AS ON UPDATE TO t DO INSTEAD
+			NOTHING`, "rule"},
+		{"a rule on a view", `CREATE VIEW v AS SELECT 1 AS i; CREATE RULE r AS ON INSERT TO v DO
+			INSTEAD NOTHING`, "rule"},
+		{"an operator", `CREATE OPERATOR === (LEFTARG = int, RIGHTARG = int, FUNCTION = int4eq)`,
+			"operator"},
+		{"a cast", `CREATE DOMAIN dom AS int; CREATE CAST (dom AS text) WITH INOUT`, "cast"},
+		{"a language", `CREATE LANGUAGE plx HANDLER plpgsql_call_handler`, "language"},
+		{"an extension", `CREATE EXTENSION pgcrypto`, "extension"},
+		// a block runs once and stores nothing, unless what it runs stores something
+		{"a block that creates a function", `DO 'BEGIN EXECUTE ''CREATE FUNCTION f() RETURNS int
+			LANGUAGE sql AS $f$SELECT 1$f$''; END'`, "function"},
+		{"a block that creates nothing", `DO $$ BEGIN PERFORM 1; END $$`, ""},
+		// declarative objects are not code
+		{"a view of a function", `CREATE VIEW v AS SELECT length('x') AS n`, ""},
+		{"columns named like code", `CREATE TABLE t ("language" text, rule text, "trigger" text);
+			COMMENT ON TABLE t IS $$CREATE FUNCTION is not stored$$`, ""},
+		{"a policy, a domain, an index", `CREATE TABLE t (i int); ALTER TABLE t ENABLE ROW LEVEL
+			SECURITY; CREATE POLICY p ON t USING (i > 0);
+			CREATE DOMAIN pos AS int CHECK (VALUE > 0); CREATE INDEX ON t ((i + 1))`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			tx, err := super.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			if _, err := tx.ExecContext(ctx, tc.ddl); err != nil {
+				t.Fatal(err)
+			}
+			got := found(t, tx)
+			if tc.want == "" {
+				if len(got) != 0 {
+					t.Errorf("listed %v, want nothing", got)
+				}
+				return
+			}
+			if !slices.ContainsFunc(got, func(w string) bool {
+				return strings.HasPrefix(w, tc.want)
+			}) {
+				t.Errorf("listed %v, want a %s", got, tc.want)
+			}
+		})
 	}
 }

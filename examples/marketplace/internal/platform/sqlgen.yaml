@@ -3,7 +3,7 @@ out: internal/platformdb/platformdb_gen.go
 dialect: postgres
 
 statements:
-  # The tenant context every RLS policy reads (platform.current_tenant_id()). is_local = true: it
+  # The tenant context every RLS policy reads (the setting app.tenant_id). is_local = true: it
   # lasts until the end of the transaction, so it can never leak to the next user of a pooled
   # connection.
   - name: ScopeToTenant
@@ -15,4 +15,13 @@ statements:
   - name: CurrentTenant
     kind: one
     sql: |
-      SELECT platform.current_tenant_id() AS tenant_id:*int64
+      SELECT nullif(current_setting('app.tenant_id', true), '')::bigint AS tenant_id:*int64
+
+  # A row when the transaction is not READ COMMITTED. The modules' guards that wait for a concurrent
+  # writer (a lock, a row held FOR SHARE) and then check what it committed need a new snapshot per
+  # statement, which only that level gives (see RequireReadCommitted).
+  - name: NeedsReadCommitted
+    kind: many
+    sql: |
+      SELECT 1 AS isolation:int32
+      WHERE current_setting('transaction_isolation') <> 'read committed'

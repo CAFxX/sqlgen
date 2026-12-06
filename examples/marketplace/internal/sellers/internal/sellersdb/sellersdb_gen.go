@@ -628,6 +628,11 @@ func computeSuspendSellerKey(p paramsSuspendSeller) (rt.VariantKey, uint64, uint
 	return vk, colMask, flagMask, approxArgs
 }
 
+// SuspendSeller suspends an active seller. The UPDATE locks the row until the transaction
+// ends, so a publication that holds it FOR SHARE (PublishListings) finishes first. It must be
+// followed, in the same transaction and as a statement of its own, by PauseSellerListings: that
+// statement takes a new snapshot, which sees what the publication committed. A CTE doing both
+// in one statement would not: all of its parts share the snapshot taken before the wait.
 func (q *Queries) SuspendSeller(ctx context.Context, reason string, tenantID int64, id int64) (sql.Result, error) {
 	p := paramsSuspendSeller{
 		Reason:   reason,
@@ -645,6 +650,11 @@ func (q *Queries) SuspendSeller(ctx context.Context, reason string, tenantID int
 	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descSuspendSeller.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[3], sqlDialect, descSuspendSeller, &in, (*argBuf)...)
 }
 
+// SuspendSeller suspends an active seller. The UPDATE locks the row until the transaction
+// ends, so a publication that holds it FOR SHARE (PublishListings) finishes first. It must be
+// followed, in the same transaction and as a statement of its own, by PauseSellerListings: that
+// statement takes a new snapshot, which sees what the publication committed. A CTE doing both
+// in one statement would not: all of its parts share the snapshot taken before the wait.
 func (pl *Pipeline) SuspendSeller(reason string, tenantID int64, id int64) *runtime.ExecFuture {
 	p := paramsSuspendSeller{
 		Reason:   reason,
@@ -706,8 +716,8 @@ func computePauseSellerListingsKey(p paramsPauseSellerListings) (rt.VariantKey, 
 }
 
 // PauseSellerListings pauses the seller's published listings. It is what makes a suspension
-// legal: the deferred constraint refuses a commit that leaves a published listing behind a
-// seller that is not active.
+// sound: after it, no listing is published behind the suspended seller (nothing can publish one
+// meanwhile, see SuspendSeller). No constraint says so; the module's Suspend queues both.
 func (q *Queries) PauseSellerListings(ctx context.Context, tenantID int64, sellerID int64) (sql.Result, error) {
 	p := paramsPauseSellerListings{
 		TenantID: tenantID,
@@ -725,8 +735,8 @@ func (q *Queries) PauseSellerListings(ctx context.Context, tenantID int64, selle
 }
 
 // PauseSellerListings pauses the seller's published listings. It is what makes a suspension
-// legal: the deferred constraint refuses a commit that leaves a published listing behind a
-// seller that is not active.
+// sound: after it, no listing is published behind the suspended seller (nothing can publish one
+// meanwhile, see SuspendSeller). No constraint says so; the module's Suspend queues both.
 func (pl *Pipeline) PauseSellerListings(tenantID int64, sellerID int64) *runtime.ExecFuture {
 	p := paramsPauseSellerListings{
 		TenantID: tenantID,
@@ -1885,7 +1895,7 @@ var descPublishListings = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Package:      "sellersdb",
 	StmtVerb:     rt.VerbUpdate,
 	HasReturning: true,
-	Segments:     []string{"UPDATE sellers.listings l\n  SET state = 'published', published_at = COALESCE(l.published_at, now()), updated_at = now()\nWHERE ", "l.tenant_id = ", " AND l.id IN (", ")\n  AND l.state IN ('draft', 'paused')\n  AND EXISTS (SELECT 1 FROM sellers.sellers s WHERE s.tenant_id = l.tenant_id\n    AND s.id = l.seller_id AND s.status = 'active')\n  AND EXISTS (SELECT 1 FROM (", ") AS sv WHERE sv.variant_id = l.variant_id\n    OFFSET 0)\n", "RETURNING ", "", ""},
+	Segments:     []string{"UPDATE sellers.listings l\n  SET state = 'published', published_at = COALESCE(l.published_at, now()), updated_at = now()\nWHERE ", "l.tenant_id = ", " AND l.id IN (", ")\n  AND l.state IN ('draft', 'paused')\n  AND EXISTS (SELECT 1 FROM sellers.sellers s WHERE s.tenant_id = l.tenant_id\n    AND s.id = l.seller_id AND s.status = 'active' FOR SHARE OF s)\n  AND EXISTS (SELECT 1 FROM (", ") AS sv WHERE sv.variant_id = l.variant_id\n    OFFSET 0)\n", "RETURNING ", "", ""},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotBranchGuardOpen},
 		{Kind: rt.SlotScalar},
@@ -1983,6 +1993,12 @@ func scanPublishListingsRow(scanner interface{ Scan(...any) error }, dst *Publis
 // went live. A listing goes live when its seller is active and the catalog has the variant on an
 // active product (catalog.SellableVariants: this module does not know how "active" is stored
 // there).
+//
+// The seller row is held FOR SHARE until the transaction ends, which keeps a listing from going
+// live behind a seller that is being suspended: SuspendSeller updates the row, so it waits for
+// this transaction, and the listing is paused after (see PauseSellerListings). Were the row
+// only read, both would commit (write skew). A suspension that committed first leaves the row
+// suspended, which this statement then sees: the listing stays as it is.
 func (q *Queries) PublishListings(ctx context.Context, tenantID int64, ids []int64, variants runtime.Query, selectCols ...PublishListingsCols) ([]PublishedListing, error) {
 	return runtime.AppendTo(nil, q.PublishListingsSeq(ctx, tenantID, ids, variants, selectCols...))
 }
@@ -1993,6 +2009,12 @@ func (q *Queries) PublishListings(ctx context.Context, tenantID int64, ids []int
 // went live. A listing goes live when its seller is active and the catalog has the variant on an
 // active product (catalog.SellableVariants: this module does not know how "active" is stored
 // there).
+//
+// The seller row is held FOR SHARE until the transaction ends, which keeps a listing from going
+// live behind a seller that is being suspended: SuspendSeller updates the row, so it waits for
+// this transaction, and the listing is paused after (see PauseSellerListings). Were the row
+// only read, both would commit (write skew). A suspension that committed first leaves the row
+// suspended, which this statement then sees: the listing stays as it is.
 func (q *Queries) PublishListingsSeq(ctx context.Context, tenantID int64, ids []int64, variants runtime.Query, selectCols ...PublishListingsCols) iter.Seq2[PublishedListing, error] {
 	return func(yield func(PublishedListing, error) bool) {
 		var zero PublishedListing
@@ -2050,6 +2072,12 @@ func (q *Queries) PublishListingsSeq(ctx context.Context, tenantID int64, ids []
 // went live. A listing goes live when its seller is active and the catalog has the variant on an
 // active product (catalog.SellableVariants: this module does not know how "active" is stored
 // there).
+//
+// The seller row is held FOR SHARE until the transaction ends, which keeps a listing from going
+// live behind a seller that is being suspended: SuspendSeller updates the row, so it waits for
+// this transaction, and the listing is paused after (see PauseSellerListings). Were the row
+// only read, both would commit (write skew). A suspension that committed first leaves the row
+// suspended, which this statement then sees: the listing stays as it is.
 func (pl *Pipeline) PublishListings(tenantID int64, ids []int64, variants runtime.Query, selectCols ...PublishListingsCols) *runtime.SliceFuture[PublishedListing] {
 	p := paramsPublishListings{
 		TenantID:   tenantID,
