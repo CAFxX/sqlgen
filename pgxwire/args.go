@@ -30,6 +30,11 @@ import (
 //     or uuid reads the bytes as they are. It is NOT valid for jsonb (the server expects a version
 //     prefix); cast explicitly there ($1::text::jsonb), or pass a string / json.RawMessage / map.
 //   - [16]byte (a UUID) is sent in the canonical text form.
+//   - float32 is sent as the float64 it widens to. pgx's text encoding writes the shortest text that reads
+//     back as the float32 (0.1), which a double precision or numeric placeholder reads as another number
+//     than the exact value the prepared statement sends (0.10000000149011612); a real placeholder reads
+//     both alike. (A float64 meeting a real column is a different matter on CockroachDB: see
+//     rt.roundFloat4Args.)
 //   - maps, structs and slices pgx has no encoding for are sent as JSON text, which json and jsonb
 //     columns (and text) accept.
 //   - driver.Valuer values are resolved first, as database/sql does for a prepared statement.
@@ -80,8 +85,10 @@ func resolveArg(m *pgtype.Map, arg any, depth int) (v any, changed bool, err err
 	switch x := arg.(type) {
 	case nil:
 		return nil, false, nil
-	case string, bool, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
+	case string, bool, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float64:
 		return arg, false, nil
+	case float32:
+		return float64(x), true, nil
 	case time.Time:
 		return formatTime(x), true, nil
 	case *time.Time:

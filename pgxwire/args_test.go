@@ -69,6 +69,7 @@ func TestResolveArgs(t *testing.T) {
 		{"NullTime", sql.NullTime{Time: ts, Valid: true}, "2024-03-01 22:30:00-05:00:00"},
 		{"invalid NullTime", sql.NullTime{}, nil},
 		{"nil", nil, nil},
+		{"float32 widens exactly", float32(0.1), float64(float32(0.1))},
 		{"nil bytes", []byte(nil), nil},
 		{"uuid array", [16]byte{1}, "01000000-0000-0000-0000-000000000000"},
 		{"valuer to time", valuerFunc(func() (driver.Value, error) { return ts, nil }), "2024-03-01 22:30:00-05:00:00"},
