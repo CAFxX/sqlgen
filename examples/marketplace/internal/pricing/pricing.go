@@ -4,9 +4,10 @@
 // of their redemptions.
 //
 // A listing carries its seller's asking price (the sellers module's; search shows it). Pricing
-// records how that price changed, one non-overlapping period at a time, so that "the price at time
-// t" has an answer, and what is taken off it. EffectivePrices and PricedOffers (contract.go) are
-// the queries other modules compose; the steps below are what writes.
+// records how that price changed, one non-overlapping period at a time from the write that set
+// the first one (every write of asking prices queues FollowAskingPrices), so that "the price at
+// time t" has an answer, and what is taken off it. EffectivePrices and PricedOffers (contract.go)
+// are the queries other modules compose; the steps below are what writes.
 //
 // Composition idioms (the same in every module; see ARCHITECTURE.md, "Composition"): operations are
 // methods of Ops, a tenant-bound view of a shared pipeline, and queue typed steps whose futures
@@ -53,10 +54,10 @@ func In(p *runtime.Pipeline, tenant platform.TenantID) Ops {
 // What a failed step is, for the use case to tell a buyer; see AsRefusal.
 const labelRedeem = "pricing: redeem"
 
-// RuleReadCommitted is the label of the assertion that fails SetPrice and Redeem in a transaction
-// that is not READ COMMITTED (platform.AssertionLabel recognises it). Both take a lock first and
-// then read what the writer they waited for committed (the period it opened, the redemption it
-// recorded), which only a per-statement snapshot lets them see.
+// RuleReadCommitted is the label of the assertion that fails FollowAskingPrices and Redeem in a
+// transaction that is not READ COMMITTED (platform.AssertionLabel recognises it). Both take a
+// lock first and then read what the writer they waited for committed (the period it opened, the
+// redemption it recorded), which only a per-statement snapshot lets them see.
 const RuleReadCommitted = "pricing rules run read committed"
 
 // Refusal is a reason pricing refused a step, as the use case that queued it reads it from the
@@ -94,19 +95,26 @@ func AsRefusal(err error) (Refusal, bool) {
 	return 0, false
 }
 
-// SetPrice makes price (minor units) the listing's price from the database's now on: it ends the
-// listing's open period there and opens a new one, so that what the price was at any instant that
-// has passed never changes. A price that is the one in force already changes nothing, so a retry
-// is harmless; changes of one listing take turns (an advisory lock, after the check that the
-// transaction is READ COMMITTED: RuleReadCommitted), and one that finds a period open at or after
-// its own start (in this transaction, or by a change that began later) is PriceOverlaps. The
-// asking price on the listing is the sellers module's (what search shows): change both in one
-// transaction (app.ChangePrice does).
-func (o Ops) SetPrice(listing runtime.Arg[int64], price int64) *runtime.ExecFuture {
-	platform.RequireReadCommitted(o.pl.Runtime(), RuleReadCommitted)
-	o.pl.LockPrice(o.tenant, listing)
-	o.pl.EndOpenPrice(o.tenant, listing, price)
-	return o.pl.StartPrice(o.tenant, listing, price)
+// FollowAskingPrices is the price history's half of every write of asking prices: it is a
+// sellers.PriceHistory, which the sellers module's writes of asking prices require and queue in
+// their own pipeline, after the write. asking is their query of the listings they wrote (columns
+// listing_id, price_minor). For each listing whose price in force is not its asking price it ends
+// the open period and opens one at that price, at the instant the change is made (the database's
+// statement_timestamp(): not the start of the transaction, which may be long before), so that
+// what the price was at any instant that has passed never changes; a new listing gets its first
+// period. A listing whose price in force is its asking price is left alone, so a retry is
+// harmless. Changes of one listing take turns on the listing's row, which the write locked (see
+// sellers.PriceHistory), and see what the change they waited for committed (the transaction must
+// be READ COMMITTED: RuleReadCommitted); a change that finds a period of another price opened
+// after its transaction began (by the same transaction, or by a change that began later) is
+// PriceOverlaps. It returns the future of the periods it opened: one per listing whose price
+// changed.
+func FollowAskingPrices(p *runtime.Pipeline, tenant platform.TenantID,
+	asking runtime.Query) *runtime.ExecFuture {
+	platform.RequireReadCommitted(p, RuleReadCommitted)
+	pl := pricingdb.WrapPipeline(p)
+	at := pl.EndOpenPrices(asking, int64(tenant)).Arg()
+	return pl.StartPrices(int64(tenant), at, asking)
 }
 
 // MaxPage bounds a page of a list: a limit is clamped to 1..MaxPage.

@@ -205,8 +205,8 @@ func seedTenant(ctx context.Context, db *platform.DB, spec Spec, index int) (Ten
 		var listed *runtime.SliceFuture[sellers.ListingRef]
 		inputs := listingsFor(r, cat, spec.ListingsPerSeller, s)
 		if err := db.Write(ctx, t.ID, func(p *runtime.Pipeline) error {
-			listed = sellers.In(p, t.ID).ImportListings(onboarded.SellerID, inputs).AssertRows(
-				int64(len(inputs)))
+			listed = sellers.In(p, t.ID).ImportListings(onboarded.SellerID, inputs,
+				pricing.FollowAskingPrices).AssertRows(int64(len(inputs)))
 			return nil
 		}); err != nil {
 			return Tenant{}, err
@@ -232,9 +232,9 @@ func seedTenant(ctx context.Context, db *platform.DB, spec Spec, index int) (Ten
 	return t, nil
 }
 
-// seedCommerce stocks every listing (a few with a backorder limit), opens a priced period at the
-// asking price of every seventh (history cannot be written into the past), and creates two
-// promotions that apply by themselves and two with a coupon each.
+// seedCommerce stocks every listing (a few with a backorder limit) and creates two promotions that
+// apply by themselves and two with a coupon each. (The import of each listing opened its first
+// price period.)
 func seedCommerce(ctx context.Context, db *platform.DB, r *rand.Rand, t *Tenant) error {
 	listings := make([]*runtime.RowFuture[sellers.Listing], len(t.Listings))
 	if err := db.Read(ctx, t.ID, func(p *runtime.Pipeline) error {
@@ -246,7 +246,6 @@ func seedCommerce(ctx context.Context, db *platform.DB, r *rand.Rand, t *Tenant)
 		return err
 	}
 	var lines []inventory.Line
-	var prices []int64
 	var asking []sellers.Listing
 	for _, f := range listings {
 		l, err := f.Get()
@@ -256,11 +255,10 @@ func seedCommerce(ctx context.Context, db *platform.DB, r *rand.Rand, t *Tenant)
 		lines = append(lines, inventory.Line{Variant: l.VariantID, Seller: l.SellerID,
 			Quantity: int64(3 + r.IntN(40))})
 		asking = append(asking, l)
-		prices = append(prices, l.PriceMinor)
 	}
 	now := time.Now()
 	return db.Write(ctx, t.ID, func(p *runtime.Pipeline) error {
-		stock, price := inventory.In(p, t.ID), pricing.In(p, t.ID)
+		stock := inventory.In(p, t.ID)
 		for len(lines) > 0 {
 			chunk := lines[:min(len(lines), inventory.MaxLines)]
 			lines = lines[len(chunk):]
@@ -273,16 +271,12 @@ func seedCommerce(ctx context.Context, db *platform.DB, r *rand.Rand, t *Tenant)
 			}
 		}
 		for i, l := range asking {
-			if i%10 == 0 {
-				if _, err := stock.SetBackorderLimit(l.VariantID, l.SellerID, 5); err != nil {
-					return err
-				}
-			}
-			if i%7 != 0 {
+			if i%10 != 0 {
 				continue
 			}
-			// the asking price becomes the price in force (history cannot be written into the past)
-			price.SetPrice(runtime.Val(l.ID), prices[i])
+			if _, err := stock.SetBackorderLimit(l.VariantID, l.SellerID, 5); err != nil {
+				return err
+			}
 		}
 		return seedPromotions(p, t, now)
 	})

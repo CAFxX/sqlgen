@@ -24,7 +24,7 @@ type Queries struct {
 	cache       *rt.StmtCache
 	txCache     *rt.TxStmtCache
 	usePrepared bool
-	fastSlots   *[13]atomic.Pointer[rt.ManagedStmt]
+	fastSlots   *[10]atomic.Pointer[rt.ManagedStmt]
 }
 
 // New creates a new Queries instance with a dedicated StmtCache configured by opts. The views made by
@@ -34,7 +34,7 @@ func New(db *sql.DB, opts ...runtime.CacheOption) *Queries {
 		db:          db,
 		cache:       rt.NewStmtCache(opts...),
 		usePrepared: true,
-		fastSlots:   new([13]atomic.Pointer[rt.ManagedStmt]),
+		fastSlots:   new([10]atomic.Pointer[rt.ManagedStmt]),
 	}
 }
 
@@ -208,42 +208,44 @@ type Quoted struct {
 	PayableMinor  int64
 }
 
-type paramsLockPrice struct {
-	TenantID  int64
-	ListingID int64
+type paramsEndOpenPrices struct {
+	Asking   runtime.Query
+	TenantID int64
 }
 
-var descLockPrice = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
-	Name:      "LockPrice",
-	Package:   "pricingdb",
-	StmtVerb:  rt.VerbSelect,
-	StaticSQL: "SELECT pg_advisory_xact_lock(hashtextextended('pricing.price', $1)\n  # $2)",
-	Segments:  []string{"SELECT pg_advisory_xact_lock(hashtextextended('pricing.price', ", ")\n  # ", ")", "", ""},
+var descEndOpenPrices = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:       "EndOpenPrices",
+	Package:    "pricingdb",
+	StmtVerb:   rt.VerbSelect,
+	DataModCTE: true,
+	HoistWith:  true, WithSeg: 2, WithEnd: 151, WithMain: 152,
+	Segments: []string{"WITH ended AS (\n  UPDATE pricing.listing_prices lp\n  SET period = tstzrange(lower(lp.period), statement_timestamp(), '[)')\n  FROM (", ") AS a\n  WHERE lp.tenant_id = ", " AND lp.listing_id = a.listing_id\n    AND upper_inf(lp.period) AND lp.price_minor <> a.price_minor\n    AND lower(lp.period) < transaction_timestamp()\n)\nSELECT statement_timestamp() AS at", "", ""},
 	Slots: []rt.Slot{
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotQuery},
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotColPreds},
 		{Kind: rt.SlotSelectGuardHaving},
 	},
+	ResultCols: []string{"at"},
+	ResultExpr: "statement_timestamp()",
+	NumSubs:    1,
 })
 
-func expandLockPriceParams(dst *[]any, dialect rt.Dialect, p paramsLockPrice) error {
+func expandEndOpenPricesParams(dst *[]any, dialect rt.Dialect, p paramsEndOpenPrices) error {
 	_ = dialect
 	_ = p
+	if err := rt.AppendQueryArgs(&p.Asking, dst, sqlEngine, "pricingdb.EndOpenPrices", "Asking"); err != nil {
+		return err
+	}
 	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, p.ListingID)
 	return nil
 }
 
-func expandLockPricePipelineParams(dst *[]any, dialect rt.Dialect, p paramsLockPrice, h *rt.Pipeline, fwd0 runtime.Arg[int64]) error {
-	_ = dialect
-	_ = p
-	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, rt.BindArg(h, "pricingdb.LockPrice", "ListingID", fwd0))
-	return nil
+func expandEndOpenPricesArgs(dst *[]any, dialect rt.Dialect, params any) error {
+	return expandEndOpenPricesParams(dst, dialect, params.(paramsEndOpenPrices))
 }
 
-func computeLockPriceKey(p paramsLockPrice) (rt.VariantKey, uint64, uint64, int) {
+func computeEndOpenPricesKey(p paramsEndOpenPrices) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
@@ -251,86 +253,141 @@ func computeLockPriceKey(p paramsLockPrice) (rt.VariantKey, uint64, uint64, int)
 	var hasSeek bool
 	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 6
-	vk := rt.MakeVariantKey(descLockPrice.StmtID, colMask, flagMask, orderKey)
+	var d0 uint64
+	d0 = rt.QueryShapeTag(p.Asking)
+	vk := rt.MakeVariantKey(descEndOpenPrices.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
-func (q *Queries) LockPrice(ctx context.Context, tenantID int64, listingID int64) (sql.Result, error) {
-	p := paramsLockPrice{
-		TenantID:  tenantID,
-		ListingID: listingID,
-	}
-	vk, colMask, flagMask, approxArgs := computeLockPriceKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
-	defer rt.ReleaseArgs(argBuf)
-	_ = expandLockPriceParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
-		ColMask:  colMask,
-		FlagMask: flagMask,
-	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descLockPrice.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[0], sqlDialect, descLockPrice, &in, (*argBuf)...)
-}
-
-func (pl *Pipeline) LockPrice(tenantID int64, listingID runtime.Arg[int64]) *runtime.ExecFuture {
-	p := paramsLockPrice{
+// EndOpenPricesQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
+func EndOpenPricesQuery(asking runtime.Query, tenantID int64) runtime.Query {
+	p := paramsEndOpenPrices{
+		Asking:   asking,
 		TenantID: tenantID,
 	}
-	vk, colMask, flagMask, approxArgs := computeLockPriceKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
-	expandErr := expandLockPricePipelineParams(argBuf, sqlDialect, p, pl.p, listingID)
+	_, colMask, flagMask, _ := computeEndOpenPricesKey(p)
+	var subsBuf [1]runtime.Query
+	subsBuf[0] = p.Asking
 	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
+		Subs:     subsBuf[:],
 	}
-	var slot *atomic.Pointer[rt.ManagedStmt]
-	if pl.q != nil {
-		slot = &pl.q.fastSlots[0]
-	}
-	fut := pl.p.QueueExec(descLockPrice.StmtID, descLockPrice, in, vk, slot, argBuf, expandErr)
-	pl.p.BindForwarded()
-	return (*runtime.ExecFuture)(fut)
+	return rt.NewQuery(descEndOpenPrices, in, p, expandEndOpenPricesArgs)
 }
 
-type paramsEndOpenPrice struct {
-	TenantID   int64
-	ListingID  int64
-	PriceMinor int64
+func scanEndOpenPricesRow(scanner interface{ Scan(...any) error }, dst *time.Time, colMask uint64) error {
+	_ = colMask
+	var item time.Time
+	scanDest := [1]any{&item}
+	scanSlice := scanDest[:1]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
 }
 
-var descEndOpenPrice = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
-	Name:      "EndOpenPrice",
-	Package:   "pricingdb",
-	StmtVerb:  rt.VerbUpdate,
-	StaticSQL: "UPDATE pricing.listing_prices\nSET period = tstzrange(lower(period), now(), '[)')\nWHERE tenant_id = $1 AND listing_id = $2\n  AND upper_inf(period) AND price_minor <> $3 AND lower(period) < now()",
-	Segments:  []string{"UPDATE pricing.listing_prices\nSET period = tstzrange(lower(period), now(), '[)')\nWHERE ", "tenant_id = ", " AND listing_id = ", "\n  AND upper_inf(period) AND price_minor <> ", " AND lower(period) < now()", ""},
+func (q *Queries) EndOpenPrices(ctx context.Context, asking runtime.Query, tenantID int64) (time.Time, error) {
+	var zero time.Time
+	p := paramsEndOpenPrices{
+		Asking:   asking,
+		TenantID: tenantID,
+	}
+	vk, colMask, flagMask, approxArgs := computeEndOpenPricesKey(p)
+	_ = colMask
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
+	if err := expandEndOpenPricesParams(argBuf, sqlDialect, p); err != nil {
+		return zero, err
+	}
+	var subsBuf [1]runtime.Query
+	subsBuf[0] = p.Asking
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descEndOpenPrices.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descEndOpenPrices, &in, (*argBuf)...)
+	if err != nil {
+		return zero, err
+	}
+	var item time.Time
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanEndOpenPricesRow(sqlRow, &item, colMask))
+	_ = ms.Release()
+	if err != nil {
+		return zero, err
+	}
+	return item, nil
+}
+
+func (pl *Pipeline) EndOpenPrices(asking runtime.Query, tenantID int64) *runtime.RowFuture[time.Time] {
+	p := paramsEndOpenPrices{
+		Asking:   asking,
+		TenantID: tenantID,
+	}
+	vk, colMask, flagMask, approxArgs := computeEndOpenPricesKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	expandErr := expandEndOpenPricesParams(argBuf, sqlDialect, p)
+	var subsBuf [1]runtime.Query
+	subsBuf[0] = p.Asking
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	fut := rt.QueueRow(pl.p, descEndOpenPrices.StmtID, descEndOpenPrices, in, vk, nil, argBuf, expandErr,
+		func(rs rt.RowScanner, dst *time.Time) error { return scanEndOpenPricesRow(rs, dst, colMask) },
+	)
+	return (*runtime.RowFuture[time.Time])(fut)
+}
+
+type paramsStartPrices struct {
+	TenantID int64
+	At       time.Time
+	Asking   runtime.Query
+}
+
+var descStartPrices = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:     "StartPrices",
+	Package:  "pricingdb",
+	StmtVerb: rt.VerbInsert,
+	Segments: []string{"INSERT INTO pricing.listing_prices (tenant_id, listing_id, period, price_minor)\nSELECT ", ", a.listing_id,\n       tstzrange(CAST(", " AS timestamptz), NULL, '[)'), a.price_minor\nFROM (", ") AS a\nWHERE NOT EXISTS (SELECT 1 FROM pricing.listing_prices lp WHERE lp.tenant_id = ", "\n  AND lp.listing_id = a.listing_id AND upper_inf(lp.period)\n  AND lp.price_minor = a.price_minor)\nORDER BY a.listing_id"},
 	Slots: []rt.Slot{
-		{Kind: rt.SlotBranchGuardOpen},
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotQuery},
 		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotBranchGuardClose},
 	},
+	NumSubs: 1,
 })
 
-func expandEndOpenPriceParams(dst *[]any, dialect rt.Dialect, p paramsEndOpenPrice) error {
+func expandStartPricesParams(dst *[]any, dialect rt.Dialect, p paramsStartPrices) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, p.ListingID)
-	*dst = append(*dst, p.PriceMinor)
+	*dst = append(*dst, p.At)
+	if err := rt.AppendQueryArgs(&p.Asking, dst, sqlEngine, "pricingdb.StartPrices", "Asking"); err != nil {
+		return err
+	}
+	*dst = append(*dst, p.TenantID)
 	return nil
 }
 
-func expandEndOpenPricePipelineParams(dst *[]any, dialect rt.Dialect, p paramsEndOpenPrice, h *rt.Pipeline, fwd0 runtime.Arg[int64]) error {
+func expandStartPricesPipelineParams(dst *[]any, dialect rt.Dialect, p paramsStartPrices, h *rt.Pipeline, fwd0 runtime.Arg[time.Time]) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, rt.BindArg(h, "pricingdb.EndOpenPrice", "ListingID", fwd0))
-	*dst = append(*dst, p.PriceMinor)
+	*dst = append(*dst, rt.BindArg(h, "pricingdb.StartPrices", "At", fwd0))
+	if err := rt.AppendQueryArgs(&p.Asking, dst, sqlEngine, "pricingdb.StartPrices", "Asking"); err != nil {
+		return err
+	}
+	*dst = append(*dst, p.TenantID)
 	return nil
 }
 
-func computeEndOpenPriceKey(p paramsEndOpenPrice) (rt.VariantKey, uint64, uint64, int) {
+func computeStartPricesKey(p paramsStartPrices) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
@@ -338,140 +395,50 @@ func computeEndOpenPriceKey(p paramsEndOpenPrice) (rt.VariantKey, uint64, uint64
 	var hasSeek bool
 	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 7
-	vk := rt.MakeVariantKey(descEndOpenPrice.StmtID, colMask, flagMask, orderKey)
+	var d0 uint64
+	d0 = rt.QueryShapeTag(p.Asking)
+	vk := rt.MakeVariantKey(descStartPrices.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
-func (q *Queries) EndOpenPrice(ctx context.Context, tenantID int64, listingID int64, priceMinor int64) (sql.Result, error) {
-	p := paramsEndOpenPrice{
-		TenantID:   tenantID,
-		ListingID:  listingID,
-		PriceMinor: priceMinor,
+func (q *Queries) StartPrices(ctx context.Context, tenantID int64, at time.Time, asking runtime.Query) (sql.Result, error) {
+	p := paramsStartPrices{
+		TenantID: tenantID,
+		At:       at,
+		Asking:   asking,
 	}
-	vk, colMask, flagMask, approxArgs := computeEndOpenPriceKey(p)
+	vk, colMask, flagMask, approxArgs := computeStartPricesKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	defer rt.ReleaseArgs(argBuf)
-	_ = expandEndOpenPriceParams(argBuf, sqlDialect, p)
+	if err := expandStartPricesParams(argBuf, sqlDialect, p); err != nil {
+		return nil, err
+	}
+	var subsBuf [1]runtime.Query
+	subsBuf[0] = p.Asking
 	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
+		Subs:     subsBuf[:],
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descEndOpenPrice.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[1], sqlDialect, descEndOpenPrice, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descStartPrices.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descStartPrices, &in, (*argBuf)...)
 }
 
-func (pl *Pipeline) EndOpenPrice(tenantID int64, listingID runtime.Arg[int64], priceMinor int64) *runtime.ExecFuture {
-	p := paramsEndOpenPrice{
-		TenantID:   tenantID,
-		PriceMinor: priceMinor,
+func (pl *Pipeline) StartPrices(tenantID int64, at runtime.Arg[time.Time], asking runtime.Query) *runtime.ExecFuture {
+	p := paramsStartPrices{
+		TenantID: tenantID,
+		Asking:   asking,
 	}
-	vk, colMask, flagMask, approxArgs := computeEndOpenPriceKey(p)
+	vk, colMask, flagMask, approxArgs := computeStartPricesKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)
-	expandErr := expandEndOpenPricePipelineParams(argBuf, sqlDialect, p, pl.p, listingID)
+	expandErr := expandStartPricesPipelineParams(argBuf, sqlDialect, p, pl.p, at)
+	var subsBuf [1]runtime.Query
+	subsBuf[0] = p.Asking
 	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
+		Subs:     subsBuf[:],
 	}
-	var slot *atomic.Pointer[rt.ManagedStmt]
-	if pl.q != nil {
-		slot = &pl.q.fastSlots[1]
-	}
-	fut := pl.p.QueueExec(descEndOpenPrice.StmtID, descEndOpenPrice, in, vk, slot, argBuf, expandErr)
-	pl.p.BindForwarded()
-	return (*runtime.ExecFuture)(fut)
-}
-
-type paramsStartPrice struct {
-	TenantID   int64
-	ListingID  int64
-	PriceMinor int64
-}
-
-var descStartPrice = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
-	Name:      "StartPrice",
-	Package:   "pricingdb",
-	StmtVerb:  rt.VerbInsert,
-	StaticSQL: "INSERT INTO pricing.listing_prices (tenant_id, listing_id, period, price_minor)\nSELECT $1, $2, tstzrange(now(), NULL, '[)'),\n       $3\nWHERE NOT EXISTS (SELECT 1 FROM pricing.listing_prices lp WHERE lp.tenant_id = $4\n  AND lp.listing_id = $5 AND upper_inf(lp.period) AND lp.price_minor = $6)",
-	Segments:  []string{"INSERT INTO pricing.listing_prices (tenant_id, listing_id, period, price_minor)\nSELECT ", ", ", ", tstzrange(now(), NULL, '[)'),\n       ", "\nWHERE NOT EXISTS (SELECT 1 FROM pricing.listing_prices lp WHERE lp.tenant_id = ", "\n  AND lp.listing_id = ", " AND upper_inf(lp.period) AND lp.price_minor = ", ")"},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-	},
-})
-
-func expandStartPriceParams(dst *[]any, dialect rt.Dialect, p paramsStartPrice) error {
-	_ = dialect
-	_ = p
-	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, p.ListingID)
-	*dst = append(*dst, p.PriceMinor)
-	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, p.ListingID)
-	*dst = append(*dst, p.PriceMinor)
-	return nil
-}
-
-func expandStartPricePipelineParams(dst *[]any, dialect rt.Dialect, p paramsStartPrice, h *rt.Pipeline, fwd0 runtime.Arg[int64]) error {
-	_ = dialect
-	_ = p
-	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, rt.BindArg(h, "pricingdb.StartPrice", "ListingID", fwd0))
-	*dst = append(*dst, p.PriceMinor)
-	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, rt.BindArg(h, "pricingdb.StartPrice", "ListingID", fwd0))
-	*dst = append(*dst, p.PriceMinor)
-	return nil
-}
-
-func computeStartPriceKey(p paramsStartPrice) (rt.VariantKey, uint64, uint64, int) {
-	_ = p
-	var colMask uint64
-	var flagMask uint64
-	var orderSpec rt.Order
-	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
-	approxArgs := 7
-	vk := rt.MakeVariantKey(descStartPrice.StmtID, colMask, flagMask, orderKey)
-	return vk, colMask, flagMask, approxArgs
-}
-
-func (q *Queries) StartPrice(ctx context.Context, tenantID int64, listingID int64, priceMinor int64) (sql.Result, error) {
-	p := paramsStartPrice{
-		TenantID:   tenantID,
-		ListingID:  listingID,
-		PriceMinor: priceMinor,
-	}
-	vk, colMask, flagMask, approxArgs := computeStartPriceKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
-	defer rt.ReleaseArgs(argBuf)
-	_ = expandStartPriceParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
-		ColMask:  colMask,
-		FlagMask: flagMask,
-	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descStartPrice.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[2], sqlDialect, descStartPrice, &in, (*argBuf)...)
-}
-
-func (pl *Pipeline) StartPrice(tenantID int64, listingID runtime.Arg[int64], priceMinor int64) *runtime.ExecFuture {
-	p := paramsStartPrice{
-		TenantID:   tenantID,
-		PriceMinor: priceMinor,
-	}
-	vk, colMask, flagMask, approxArgs := computeStartPriceKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
-	expandErr := expandStartPricePipelineParams(argBuf, sqlDialect, p, pl.p, listingID)
-	in := rt.RenderInput{
-		ColMask:  colMask,
-		FlagMask: flagMask,
-	}
-	var slot *atomic.Pointer[rt.ManagedStmt]
-	if pl.q != nil {
-		slot = &pl.q.fastSlots[2]
-	}
-	fut := pl.p.QueueExec(descStartPrice.StmtID, descStartPrice, in, vk, slot, argBuf, expandErr)
+	fut := pl.p.QueueExec(descStartPrices.StmtID, descStartPrices, in, vk, nil, argBuf, expandErr)
 	pl.p.BindForwarded()
 	return (*runtime.ExecFuture)(fut)
 }
@@ -618,7 +585,7 @@ func (q *Queries) PriceHistorySeq(ctx context.Context, tenantID int64, listingID
 			FlagMask: flagMask,
 		}
 		defer rt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descPriceHistory.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[3]), sqlDialect, descPriceHistory, &in, (*argBuf)...)
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descPriceHistory.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[0]), sqlDialect, descPriceHistory, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
@@ -659,7 +626,7 @@ func (pl *Pipeline) PriceHistory(tenantID int64, listingID int64, limit int64, s
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[3]
+		slot = &pl.q.fastSlots[0]
 	}
 	fut := rt.QueueSlice(pl.p, descPriceHistory.StmtID, descPriceHistory, in, vk, rt.FastSlot(colMask, slot), argBuf, expandErr,
 		func(rs rt.RowScanner, dst *PricePeriod) error { return scanPriceHistoryRow(rs, dst, colMask) },
@@ -776,7 +743,7 @@ func (q *Queries) CreatePromotion(ctx context.Context, tenantID int64, needsCoup
 		FlagMask: flagMask,
 	}
 	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descCreatePromotion.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[4], sqlDialect, descCreatePromotion, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descCreatePromotion.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[1], sqlDialect, descCreatePromotion, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -810,7 +777,7 @@ func (pl *Pipeline) CreatePromotion(tenantID int64, needsCoupon bool, name strin
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[4]
+		slot = &pl.q.fastSlots[1]
 	}
 	fut := rt.QueueRow(pl.p, descCreatePromotion.StmtID, descCreatePromotion, in, vk, slot, argBuf, expandErr,
 		func(rs rt.RowScanner, dst *int64) error { return scanCreatePromotionRow(rs, dst, colMask) },
@@ -912,7 +879,7 @@ func (q *Queries) EndPromotionSeq(ctx context.Context, tenantID int64, id int64)
 			FlagMask: flagMask,
 		}
 		defer rt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descEndPromotion.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[5], sqlDialect, descEndPromotion, &in, (*argBuf)...)
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descEndPromotion.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[2], sqlDialect, descEndPromotion, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
@@ -951,7 +918,7 @@ func (pl *Pipeline) EndPromotion(tenantID int64, id int64) *runtime.SliceFuture[
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[5]
+		slot = &pl.q.fastSlots[2]
 	}
 	fut := rt.QueueSlice(pl.p, descEndPromotion.StmtID, descEndPromotion, in, vk, slot, argBuf, expandErr,
 		func(rs rt.RowScanner, dst *int64) error { return scanEndPromotionRow(rs, dst, colMask) },
@@ -1136,7 +1103,7 @@ func (q *Queries) ListPromotionsSeq(ctx context.Context, tenantID int64, afterID
 			FlagMask: flagMask,
 		}
 		defer rt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descListPromotions.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[6]), sqlDialect, descListPromotions, &in, (*argBuf)...)
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descListPromotions.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[3]), sqlDialect, descListPromotions, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
@@ -1177,7 +1144,7 @@ func (pl *Pipeline) ListPromotions(tenantID int64, afterID int64, limit int64, s
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[6]
+		slot = &pl.q.fastSlots[3]
 	}
 	fut := rt.QueueSlice(pl.p, descListPromotions.StmtID, descListPromotions, in, vk, rt.FastSlot(colMask, slot), argBuf, expandErr,
 		func(rs rt.RowScanner, dst *Promotion) error { return scanListPromotionsRow(rs, dst, colMask) },
@@ -1283,7 +1250,7 @@ func (q *Queries) CreateCoupon(ctx context.Context, tenantID int64, promotionID 
 		FlagMask: flagMask,
 	}
 	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descCreateCoupon.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[7], sqlDialect, descCreateCoupon, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descCreateCoupon.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[4], sqlDialect, descCreateCoupon, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -1312,7 +1279,7 @@ func (pl *Pipeline) CreateCoupon(tenantID int64, promotionID runtime.Arg[int64],
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[7]
+		slot = &pl.q.fastSlots[4]
 	}
 	fut := rt.QueueRow(pl.p, descCreateCoupon.StmtID, descCreateCoupon, in, vk, slot, argBuf, expandErr,
 		func(rs rt.RowScanner, dst *int64) error { return scanCreateCouponRow(rs, dst, colMask) },
@@ -1470,7 +1437,7 @@ func (q *Queries) GetCoupon(ctx context.Context, tenantID int64, code string, se
 		FlagMask: flagMask,
 	}
 	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descGetCoupon.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[8]), sqlDialect, descGetCoupon, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descGetCoupon.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[5]), sqlDialect, descGetCoupon, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -1498,7 +1465,7 @@ func (pl *Pipeline) GetCoupon(tenantID int64, code string, selectCols ...GetCoup
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[8]
+		slot = &pl.q.fastSlots[5]
 	}
 	fut := rt.QueueRow(pl.p, descGetCoupon.StmtID, descGetCoupon, in, vk, rt.FastSlot(colMask, slot), argBuf, expandErr,
 		func(rs rt.RowScanner, dst *Coupon) error { return scanGetCouponRow(rs, dst, colMask) },
@@ -1562,7 +1529,7 @@ func (q *Queries) LockRedemption(ctx context.Context, code string, reference str
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descLockRedemption.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[9], sqlDialect, descLockRedemption, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descLockRedemption.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[6], sqlDialect, descLockRedemption, &in, (*argBuf)...)
 }
 
 func (pl *Pipeline) LockRedemption(code string, reference string, tenantID int64) *runtime.ExecFuture {
@@ -1580,7 +1547,7 @@ func (pl *Pipeline) LockRedemption(code string, reference string, tenantID int64
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[9]
+		slot = &pl.q.fastSlots[6]
 	}
 	fut := pl.p.QueueExec(descLockRedemption.StmtID, descLockRedemption, in, vk, slot, argBuf, expandErr)
 	return (*runtime.ExecFuture)(fut)
@@ -1599,8 +1566,8 @@ var descRecordRedemption = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	StmtVerb:   rt.VerbInsert,
 	DataModCTE: true,
 	HoistWith:  true, WithSeg: 6, WithEnd: 46, WithMain: 47,
-	StaticSQL: "WITH due AS (\n  SELECT c.id, c.max_per_party\n  FROM pricing.coupons c\n  JOIN pricing.promotions p ON p.tenant_id = c.tenant_id AND p.id = c.promotion_id\n  WHERE c.tenant_id = $1 AND c.code = $2 AND c.status = 'active'\n    AND p.status = 'active' AND p.period @> now()\n    AND NOT EXISTS (SELECT 1 FROM pricing.redemptions r WHERE r.tenant_id = c.tenant_id\n      AND r.coupon_id = c.id AND r.reference = $3)\n), party AS (\n  INSERT INTO pricing.coupon_parties (tenant_id, coupon_id, party_id, max_per_party,\n    redeemed_count)\n  SELECT $4, d.id, $5, d.max_per_party, 1 FROM due d\n  ON CONFLICT (tenant_id, coupon_id, party_id) DO UPDATE\n    SET redeemed_count = pricing.coupon_parties.redeemed_count + 1\n  RETURNING coupon_id\n), counted AS (\n  UPDATE pricing.coupons c SET redeemed_count = c.redeemed_count + 1\n  FROM party WHERE c.tenant_id = $6 AND c.id = party.coupon_id\n  RETURNING c.id\n)\nINSERT INTO pricing.redemptions (tenant_id, coupon_id, party_id, reference)\nSELECT $7, c.id, $8, $9 FROM counted c",
-	Segments:  []string{"WITH due AS (\n  SELECT c.id, c.max_per_party\n  FROM pricing.coupons c\n  JOIN pricing.promotions p ON p.tenant_id = c.tenant_id AND p.id = c.promotion_id\n  WHERE c.tenant_id = ", " AND c.code = ", " AND c.status = 'active'\n    AND p.status = 'active' AND p.period @> now()\n    AND NOT EXISTS (SELECT 1 FROM pricing.redemptions r WHERE r.tenant_id = c.tenant_id\n      AND r.coupon_id = c.id AND r.reference = ", ")\n), party AS (\n  INSERT INTO pricing.coupon_parties (tenant_id, coupon_id, party_id, max_per_party,\n    redeemed_count)\n  SELECT ", ", d.id, ", ", d.max_per_party, 1 FROM due d\n  ON CONFLICT (tenant_id, coupon_id, party_id) DO UPDATE\n    SET redeemed_count = pricing.coupon_parties.redeemed_count + 1\n  RETURNING coupon_id\n), counted AS (\n  UPDATE pricing.coupons c SET redeemed_count = c.redeemed_count + 1\n  FROM party WHERE c.tenant_id = ", " AND c.id = party.coupon_id\n  RETURNING c.id\n)\nINSERT INTO pricing.redemptions (tenant_id, coupon_id, party_id, reference)\nSELECT ", ", c.id, ", ", ", " FROM counted c"},
+	StaticSQL: "WITH due AS (\n  SELECT c.id, c.max_per_party\n  FROM pricing.coupons c\n  JOIN pricing.promotions p ON p.tenant_id = c.tenant_id AND p.id = c.promotion_id\n  WHERE c.tenant_id = $1 AND c.code = $2 AND c.status = 'active'\n    AND p.status = 'active' AND p.period @> statement_timestamp()\n    AND NOT EXISTS (SELECT 1 FROM pricing.redemptions r WHERE r.tenant_id = c.tenant_id\n      AND r.coupon_id = c.id AND r.reference = $3)\n), party AS (\n  INSERT INTO pricing.coupon_parties (tenant_id, coupon_id, party_id, max_per_party,\n    redeemed_count)\n  SELECT $4, d.id, $5, d.max_per_party, 1 FROM due d\n  ON CONFLICT (tenant_id, coupon_id, party_id) DO UPDATE\n    SET redeemed_count = pricing.coupon_parties.redeemed_count + 1\n  RETURNING coupon_id\n), counted AS (\n  UPDATE pricing.coupons c SET redeemed_count = c.redeemed_count + 1\n  FROM party WHERE c.tenant_id = $6 AND c.id = party.coupon_id\n  RETURNING c.id\n)\nINSERT INTO pricing.redemptions (tenant_id, coupon_id, party_id, reference)\nSELECT $7, c.id, $8, $9 FROM counted c",
+	Segments:  []string{"WITH due AS (\n  SELECT c.id, c.max_per_party\n  FROM pricing.coupons c\n  JOIN pricing.promotions p ON p.tenant_id = c.tenant_id AND p.id = c.promotion_id\n  WHERE c.tenant_id = ", " AND c.code = ", " AND c.status = 'active'\n    AND p.status = 'active' AND p.period @> statement_timestamp()\n    AND NOT EXISTS (SELECT 1 FROM pricing.redemptions r WHERE r.tenant_id = c.tenant_id\n      AND r.coupon_id = c.id AND r.reference = ", ")\n), party AS (\n  INSERT INTO pricing.coupon_parties (tenant_id, coupon_id, party_id, max_per_party,\n    redeemed_count)\n  SELECT ", ", d.id, ", ", d.max_per_party, 1 FROM due d\n  ON CONFLICT (tenant_id, coupon_id, party_id) DO UPDATE\n    SET redeemed_count = pricing.coupon_parties.redeemed_count + 1\n  RETURNING coupon_id\n), counted AS (\n  UPDATE pricing.coupons c SET redeemed_count = c.redeemed_count + 1\n  FROM party WHERE c.tenant_id = ", " AND c.id = party.coupon_id\n  RETURNING c.id\n)\nINSERT INTO pricing.redemptions (tenant_id, coupon_id, party_id, reference)\nSELECT ", ", c.id, ", ", ", " FROM counted c"},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotScalar},
@@ -1671,7 +1638,7 @@ func (q *Queries) RecordRedemption(ctx context.Context, tenantID int64, code str
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descRecordRedemption.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[10], sqlDialect, descRecordRedemption, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descRecordRedemption.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[7], sqlDialect, descRecordRedemption, &in, (*argBuf)...)
 }
 
 func (pl *Pipeline) RecordRedemption(tenantID int64, code string, reference string, partyID runtime.Arg[int64]) *runtime.ExecFuture {
@@ -1689,7 +1656,7 @@ func (pl *Pipeline) RecordRedemption(tenantID int64, code string, reference stri
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[10]
+		slot = &pl.q.fastSlots[7]
 	}
 	fut := pl.p.QueueExec(descRecordRedemption.StmtID, descRecordRedemption, in, vk, slot, argBuf, expandErr)
 	pl.p.BindForwarded()
@@ -1803,7 +1770,7 @@ func (q *Queries) RedemptionOf(ctx context.Context, tenantID int64, code string,
 		FlagMask: flagMask,
 	}
 	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descRedemptionOf.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[11], sqlDialect, descRedemptionOf, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descRedemptionOf.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[8], sqlDialect, descRedemptionOf, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -1831,7 +1798,7 @@ func (pl *Pipeline) RedemptionOf(tenantID int64, code string, reference string, 
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[11]
+		slot = &pl.q.fastSlots[8]
 	}
 	fut := rt.QueueRow(pl.p, descRedemptionOf.StmtID, descRedemptionOf, in, vk, slot, argBuf, expandErr,
 		func(rs rt.RowScanner, dst *int64) error { return scanRedemptionOfRow(rs, dst, colMask) },
@@ -1979,7 +1946,7 @@ func (q *Queries) CouponTerms(ctx context.Context, tenantID int64, code string, 
 		FlagMask: flagMask,
 	}
 	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descCouponTerms.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[12]), sqlDialect, descCouponTerms, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descCouponTerms.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[9]), sqlDialect, descCouponTerms, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -2007,7 +1974,7 @@ func (pl *Pipeline) CouponTerms(tenantID int64, code string, selectCols ...Coupo
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[12]
+		slot = &pl.q.fastSlots[9]
 	}
 	fut := rt.QueueRow(pl.p, descCouponTerms.StmtID, descCouponTerms, in, vk, rt.FastSlot(colMask, slot), argBuf, expandErr,
 		func(rs rt.RowScanner, dst *Terms) error { return scanCouponTermsRow(rs, dst, colMask) },
@@ -2247,7 +2214,7 @@ var descEffectivePrices = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "EffectivePrices",
 	Package:  "pricingdb",
 	StmtVerb: rt.VerbSelect,
-	Segments: []string{"SELECT o.listing_id, o.seller_id, o.variant_id,\n       COALESCE(h.price_minor, o.price_minor) AS price_minor\n", "FROM (", ") AS o\nLEFT JOIN LATERAL (\n  SELECT lp.price_minor FROM pricing.listing_prices lp\n  WHERE lp.tenant_id = ", " AND lp.listing_id = o.listing_id\n    AND lp.period @> CAST(", " AS timestamptz)\n  LIMIT 1) AS h ON true", ""},
+	Segments: []string{"SELECT o.listing_id, o.seller_id, o.variant_id, h.price_minor\n", "FROM (", ") AS o\nCROSS JOIN LATERAL (\n  SELECT lp.price_minor FROM pricing.listing_prices lp\n  WHERE lp.tenant_id = ", " AND lp.listing_id = o.listing_id\n    AND lp.period @> CAST(", " AS timestamptz)\n  LIMIT 1) AS h", ""},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotColPreds},
 		{Kind: rt.SlotQuery},

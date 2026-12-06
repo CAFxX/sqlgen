@@ -19,11 +19,19 @@ import (
 
 var listings atomic.Int64
 
-// listing is a new listing at an asking price of 1000.
+// listing is a new listing at an asking price of 1000, its price since testpg.PricedSince.
 func (w *world) listing(t *testing.T) int64 {
 	t.Helper()
 	product := w.shop.Product(t, fmt.Sprint("Lamp ", listings.Add(1)), 1000)
 	return w.shop.Offers(t, product)[0].Listing
+}
+
+// endHistory ends the listing's open period at the instant at: from then on the listing has no
+// price, a state no statement of the module leaves behind (a fixture's, or a bypassing writer's).
+func (w *world) endHistory(t *testing.T, listing int64, at time.Time) {
+	t.Helper()
+	w.shop.Exec(t, `UPDATE pricing.listing_prices SET period = tstzrange(lower(period), $3, '[)')
+		WHERE tenant_id = $1 AND listing_id = $2 AND upper_inf(period)`, w.tenant, listing, at)
 }
 
 func (w *world) history(t *testing.T, listing int64) []pricing.PricePeriod {
@@ -49,20 +57,22 @@ func chain(t *testing.T, history []pricing.PricePeriod) {
 	}
 }
 
-// The price at any time is the one of the period that contains it, the asking price when none does:
-// for histories of any shape (gaps, open or closed at the end), as a plain oracle says.
+// The price at any time is the one of the period that contains it, and there is none when no
+// period does (a quote has no row): for histories of any shape (gaps, open or closed at the end),
+// as a plain oracle says.
 func TestPriceAtAnyTime(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	listing := w.listing(t)
 	r := rand.New(rand.NewPCG(3, 4))
 	base := time.Now().UTC().Truncate(time.Second).Add(-300 * time.Hour)
+	w.endHistory(t, listing, base)
 
 	type period struct {
 		from, to time.Time // to is the zero time for an open period
 		price    int64
 	}
-	var periods []period
+	periods := []period{{from: testpg.PricedSince, to: base, price: 1000}}
 	at := base
 	for i := range 12 {
 		p := period{from: at.Add(time.Duration(1+r.IntN(20)) * time.Hour), price: r.Int64N(5000)}
@@ -84,15 +94,16 @@ func TestPriceAtAnyTime(t *testing.T) {
 		t.Fatalf("%d periods stored, %d read", len(periods), len(stored))
 	}
 
-	oracle := func(at time.Time) int64 {
+	oracle := func(at time.Time) (int64, bool) {
 		for _, p := range periods {
 			if !at.Before(p.from) && (p.to.IsZero() || at.Before(p.to)) {
-				return p.price
+				return p.price, true
 			}
 		}
-		return 1000 // the asking price, which pricing does not change
+		return 0, false
 	}
-	probes := []time.Time{base.Add(-time.Hour), time.Now()}
+	probes := []time.Time{testpg.PricedSince.Add(-time.Microsecond), base.Add(-time.Hour),
+		time.Now()}
 	for _, p := range periods {
 		probes = append(probes, p.from, p.from.Add(-time.Microsecond))
 		if !p.to.IsZero() {
@@ -105,9 +116,10 @@ func TestPriceAtAnyTime(t *testing.T) {
 	}
 	for _, at := range probes {
 		rows := w.quote(t, at, listing)
-		if len(rows) != 1 || rows[0].PriceMinor != oracle(at) ||
-			rows[0].PayableMinor != oracle(at) {
-			t.Fatalf("at %v: %+v, want a price of %d", at, rows, oracle(at))
+		price, priced := oracle(at)
+		quoted := len(rows) == 1 && rows[0].PriceMinor == price && rows[0].PayableMinor == price
+		if priced != quoted || !priced && len(rows) != 0 {
+			t.Fatalf("at %v: %+v, want a price of %d (%v)", at, rows, price, priced)
 		}
 	}
 }
@@ -120,7 +132,7 @@ func TestChangesFormAChain(t *testing.T) {
 	w := newWorld(t)
 	listing := w.listing(t)
 	r := rand.New(rand.NewPCG(5, 6))
-	var prices []int64 // of the periods, oldest first
+	prices := []int64{1000} // of the periods, oldest first
 	for range 15 {
 		price := int64(700 + 100*r.IntN(3)) // few values: repeats are no-ops
 		if err := w.setPrice(listing, price); err != nil {
@@ -151,9 +163,8 @@ func TestChangesFormAChain(t *testing.T) {
 	}
 }
 
-// A price takes effect when it is set. Setting the price in force again changes nothing (a retry
-// is harmless), and a change in a pipeline that has already opened a period at this instant is
-// refused rather than dropped.
+// A price takes effect when it is set, and setting the price in force again changes nothing (a
+// retry is harmless).
 func TestAPriceTakesEffectWhenItIsSet(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -167,14 +178,14 @@ func TestAPriceTakesEffectWhenItIsSet(t *testing.T) {
 		return w.quote(t, now, listing)[0].PriceMinor
 	}
 	if priceNow() != 1000 {
-		t.Fatal("a listing without history is at its asking price")
+		t.Fatal("a new listing is not at its asking price")
 	}
 	for range 2 { // the second is a retry
 		if err := w.setPrice(listing, 900); err != nil {
 			t.Fatal(err)
 		}
 		h := w.history(t, listing)
-		if len(h) != 1 || h[0].ValidTo != nil || h[0].PriceMinor != 900 {
+		if len(h) != 2 || h[0].ValidTo != nil || h[0].PriceMinor != 900 || h[1].PriceMinor != 1000 {
 			t.Fatalf("history %+v", h)
 		}
 	}
@@ -185,27 +196,49 @@ func TestAPriceTakesEffectWhenItIsSet(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := w.history(t, listing)
-	if len(h) != 2 || h[1].ValidTo == nil || !h[1].ValidTo.Equal(h[0].ValidFrom) ||
+	if len(h) != 3 || h[1].ValidTo == nil || !h[1].ValidTo.Equal(h[0].ValidFrom) ||
 		h[0].PriceMinor != 800 || h[1].PriceMinor != 900 || priceNow() != 800 {
 		t.Fatalf("history %+v", h)
 	}
-	if err := w.setPrice(listing, 800); err != nil || len(w.history(t, listing)) != 2 {
+	if err := w.setPrice(listing, 800); err != nil || len(w.history(t, listing)) != 3 {
 		t.Fatalf("the price in force again: %v", err)
-	}
-	// two different prices at one instant: the second cannot be dropped silently
-	err := w.write(func(o pricing.Ops, _ *runtime.Pipeline) {
-		o.SetPrice(runtime.Val(listing), 700)
-		o.SetPrice(runtime.Val(listing), 600)
-	})
-	if refusal(err) != pricing.PriceOverlaps {
-		t.Fatalf("two changes at one instant: %v", err)
-	}
-	if priceNow() != 800 || len(w.history(t, listing)) != 2 {
-		t.Fatal("the refused pipeline changed the history")
 	}
 }
 
-// A price change that the history cannot hold is refused as a whole, and leaves it as it was.
+// A change takes effect when it is made, not when its transaction began: a quote taken in between,
+// at an instant before the change, reads the old price, and so does the history once the change
+// has committed (the price at an instant that has passed is not rewritten). Of the time between
+// the change and its commit nothing can be said: a quote then reads the old price, the history
+// after the commit the new one.
+func TestAPriceTakesEffectWhenTheChangeIsMade(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	listing := w.listing(t)
+	tx, _ := testpg.BeginScoped(t, w.app.SQL(), w.tenant, nil) // its now() is fixed here
+	var between time.Time
+	if err := w.shop.DB().QueryRow(`SELECT clock_timestamp()`).Scan(&between); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.quote(t, between, listing)[0].PriceMinor; got != 1000 {
+		t.Fatalf("before the change: %d", got)
+	}
+	p, flush := w.open(tx)
+	w.changePrice(p, listing, 2000)
+	if err := flush(); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.quote(t, between, listing)[0].PriceMinor; got != 1000 {
+		t.Fatalf("the price at %v was quoted 1000 then, and is %d now", between, got)
+	}
+}
+
+// A price change that cannot be made is refused as a whole, and leaves the asking price and the
+// history as they were: one the listing refuses, and one the history refuses after the asking
+// price was written (a second change of the listing in the transaction that changed it, which is
+// not dropped silently).
 func TestPriceChangesAreRefusedWholesale(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -215,11 +248,23 @@ func TestPriceChangesAreRefusedWholesale(t *testing.T) {
 	}
 	before := w.history(t, listing)
 	err := w.setPrice(listing, -1)
-	if platform.Constraint(err) != "listing_prices_price_minor_check" {
+	if platform.Constraint(err) != "listings_price_minor_check" {
 		t.Errorf("a negative price: %v", err)
 	}
-	if err := w.setPrice(listing+1_000_000, 5); platform.SQLState(err) != "23503" {
+	if err := w.setPrice(listing+1_000_000, 5); platform.AssertionLabel(err) != "change price" {
 		t.Errorf("an unknown listing: %v", err)
+	}
+	// a change the history refuses after the asking price was written
+	err = w.write(func(_ pricing.Ops, p *runtime.Pipeline) {
+		w.changePrice(p, listing, 700)
+		w.changePrice(p, listing, 600)
+	})
+	if refusal(err) != pricing.PriceOverlaps {
+		t.Errorf("two changes in one transaction: %v", err)
+	}
+	if asking := w.count(t, `SELECT price_minor FROM sellers.listings WHERE tenant_id = $1
+		AND id = $2`, int64(w.tenant), listing); asking != 900 {
+		t.Errorf("the asking price is %d after the refused changes", asking)
 	}
 	same := func(a, b pricing.PricePeriod) bool {
 		return a.ValidFrom.Equal(b.ValidFrom) && a.PriceMinor == b.PriceMinor &&
@@ -268,8 +313,8 @@ func TestHistoryIsProtectedByPrivileges(t *testing.T) {
 		}
 	}
 	if n := w.count(t, `SELECT count(*) FROM pricing.listing_prices WHERE tenant_id = $1
-		AND listing_id = $2`, int64(w.tenant), listing); n != 2 {
-		t.Fatalf("%d periods left after the refused changes, want 2", n)
+		AND listing_id = $2`, int64(w.tenant), listing); n != 3 {
+		t.Fatalf("%d periods left after the refused changes, want 3", n)
 	}
 }
 
@@ -278,6 +323,7 @@ func TestPeriodsAreProperInTheDatabase(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	listing := w.listing(t)
+	w.endHistory(t, listing, testpg.PricedSince.Add(time.Hour))
 	w.shop.Exec(t, `INSERT INTO pricing.listing_prices (tenant_id, listing_id, period, price_minor)
 		VALUES ($1, $2, '[2020-01-01,2021-01-01)', 1)`, w.tenant, listing)
 	const improper = "listing_prices_period_is_proper"
@@ -290,7 +336,7 @@ func TestPeriodsAreProperInTheDatabase(t *testing.T) {
 		"a period including its end":   {`'[2021-01-01,2022-01-01]'`, improper},
 		"a proper closed period":       {`'[2019-01-01,2020-01-01)'`, ""},
 		"a proper open period":         {`'[2021-01-01,)'`, ""},
-		// not refused: that periods do not overlap is the statements' rule (see SetPrice)
+		// not refused: that periods do not overlap is the statements' rule (FollowAskingPrices)
 		"a bypassing writer's overlap": {`'[2020-06-01,2020-07-01)'`, ""},
 	} {
 		err := w.d.AsOwner(t, w.tenant, `INSERT INTO pricing.listing_prices (tenant_id, listing_id,
@@ -315,6 +361,7 @@ func TestConcurrentPriceChangesTakeTurns(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	listing := w.listing(t)
+	w.endHistory(t, listing, time.Now().Add(-time.Hour))
 	for round := range 2 { // the first finds no period open, the second one
 		won := 0
 		for i, err := range testpg.Together(6, func(i int) error {
@@ -330,6 +377,7 @@ func TestConcurrentPriceChangesTakeTurns(t *testing.T) {
 		if won == 0 {
 			t.Fatalf("round %d: no change was made", round)
 		}
-		chain(t, w.history(t, listing))
+		h := w.history(t, listing)
+		chain(t, h[:len(h)-1]) // the oldest, ended above, is not followed by the next
 	}
 }

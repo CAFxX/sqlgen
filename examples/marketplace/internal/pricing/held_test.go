@@ -21,11 +21,9 @@ func (w *world) open(tx *sql.Tx) (*runtime.Pipeline, func() error) {
 // race runs first's operations in a transaction that stays open, then second's in another one,
 // which must wait for the first: the first is committed then, and race returns what became of the
 // second (see testpg.Race).
-func (w *world) race(t *testing.T, first, second func(pricing.Ops)) error {
+func (w *world) race(t *testing.T, first, second func(*runtime.Pipeline)) error {
 	t.Helper()
-	return testpg.Race(t, w.app.SQL(), w.app, w.tenant, w.open,
-		func(p *runtime.Pipeline) { first(pricing.In(p, w.tenant)) },
-		func(p *runtime.Pipeline) { second(pricing.In(p, w.tenant)) })
+	return testpg.Race(t, w.app.SQL(), w.app, w.tenant, w.open, first, second)
 }
 
 // Rules that only the module's statements keep, against a writer held between its statements and
@@ -40,11 +38,13 @@ func TestWritesTakeTurnsWithTheWriteInFlight(t *testing.T) {
 		return w.count(t, `SELECT redeemed_count FROM pricing.coupons WHERE tenant_id = $1
 			AND id = $2`, int64(w.tenant), c.id)
 	}
-	redeem := func(c shopCoupon, party int64, reference string) func(pricing.Ops) {
-		return func(o pricing.Ops) { o.Redeem(c.code, runtime.Val(party), reference) }
+	redeem := func(c shopCoupon, party int64, reference string) func(*runtime.Pipeline) {
+		return func(p *runtime.Pipeline) {
+			pricing.In(p, w.tenant).Redeem(c.code, runtime.Val(party), reference)
+		}
 	}
-	setPrice := func(listing, price int64) func(pricing.Ops) {
-		return func(o pricing.Ops) { o.SetPrice(runtime.Val(listing), price) }
+	setPrice := func(listing, price int64) func(*runtime.Pipeline) {
+		return func(p *runtime.Pipeline) { w.changePrice(p, listing, price) }
 	}
 
 	t.Run("a retry waits for the attempt it retries, and records nothing", func(t *testing.T) {
@@ -87,7 +87,7 @@ func TestWritesTakeTurnsWithTheWriteInFlight(t *testing.T) {
 		}
 		h := w.history(t, listing)
 		chain(t, h)
-		if len(h) != 2 || h[0].PriceMinor != 800 || h[1].PriceMinor != 900 {
+		if len(h) != 3 || h[0].PriceMinor != 800 || h[1].PriceMinor != 900 {
 			t.Fatalf("history %+v", h)
 		}
 	})
@@ -96,7 +96,7 @@ func TestWritesTakeTurnsWithTheWriteInFlight(t *testing.T) {
 		if err := w.race(t, setPrice(listing, 900), setPrice(listing, 900)); err != nil {
 			t.Fatalf("the second change: %v", err)
 		}
-		if h := w.history(t, listing); len(h) != 1 || h[0].PriceMinor != 900 {
+		if h := w.history(t, listing); len(h) != 2 || h[0].PriceMinor != 900 {
 			t.Fatalf("history %+v", h)
 		}
 	})
@@ -110,9 +110,11 @@ func TestWritesRefuseSnapshotIsolation(t *testing.T) {
 	listing := w.listing(t)
 	party := w.shop.Party(t, "Alice")
 	c := w.coupon(t, "ISOLATED", nil, 1, promo{})
-	ops := map[string]func(pricing.Ops){
-		"SetPrice": func(o pricing.Ops) { o.SetPrice(runtime.Val(listing), 500) },
-		"Redeem":   func(o pricing.Ops) { o.Redeem(c.code, runtime.Val(party), "checkout-1") },
+	ops := map[string]func(*runtime.Pipeline){
+		"FollowAskingPrices": func(p *runtime.Pipeline) { w.changePrice(p, listing, 500) },
+		"Redeem": func(p *runtime.Pipeline) {
+			pricing.In(p, w.tenant).Redeem(c.code, runtime.Val(party), "checkout-1")
+		},
 	}
 	for name, op := range ops {
 		for level, isolation := range map[string]sql.IsolationLevel{
@@ -124,7 +126,7 @@ func TestWritesRefuseSnapshotIsolation(t *testing.T) {
 				tx, _ := testpg.BeginScoped(t, w.app.SQL(), w.tenant,
 					&sql.TxOptions{Isolation: isolation})
 				p, flush := w.open(tx)
-				op(pricing.In(p, w.tenant))
+				op(p)
 				err := flush()
 				refused := platform.AssertionLabel(err) == pricing.RuleReadCommitted
 				if want := isolation != sql.LevelReadCommitted; refused != want ||

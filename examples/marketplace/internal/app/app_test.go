@@ -7,11 +7,13 @@ import (
 	"os"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/app"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/audit"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/catalog"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/pricing"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/seed"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/sellers"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/tenants"
@@ -163,7 +165,7 @@ func listing(t *testing.T, d *testpg.DB, db *platform.DB, tenant platform.Tenant
 	if err := db.Write(ctx, tenant, func(p *runtime.Pipeline) error {
 		f = sellers.In(p, tenant).ImportListings(seller, []sellers.ListingInput{
 			{VariantSKU: sku, SellerSKU: "L-" + sku, Condition: sellers.ConditionNew,
-				PriceMinor: price}}).AssertRows(1)
+				PriceMinor: price}}, pricing.FollowAskingPrices).AssertRows(1)
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -413,8 +415,74 @@ func TestPublishListingsIsAllOrNothing(t *testing.T) {
 	}
 }
 
+// Whatever writes a listing's asking price (its import, a re-import, a change), what a quote says
+// of an instant that has passed stays so: the history begins with the import (before it the
+// listing had no price, and a quote has no row), and each later write begins a period where it was
+// made. Every listing of a seeded marketplace has its asking price in force.
+func TestAskingPriceWritesLeaveThePastAlone(t *testing.T) {
+	t.Parallel()
+	d := testpg.Get(t)
+	a, db, _ := application(t)
+	tn := d.SeedOne(t)
+	op := d.Open(t, platform.RoleOperator, false)
+	var unpriced int
+	if err := op.QueryRow(`SELECT count(*) FROM sellers.listings l WHERE l.tenant_id = $1
+		AND NOT EXISTS (SELECT 1 FROM pricing.listing_prices p WHERE p.tenant_id = l.tenant_id
+			AND p.listing_id = l.id AND upper_inf(p.period) AND p.price_minor = l.price_minor)`,
+		int64(tn.ID)).Scan(&unpriced); err != nil || unpriced != 0 {
+		t.Fatalf("%d seeded listings without their asking price in force: %v", unpriced, err)
+	}
+	clock := func() (now time.Time) {
+		t.Helper()
+		if err := op.QueryRow(`SELECT clock_timestamp()`).Scan(&now); err != nil {
+			t.Fatal(err)
+		}
+		return now
+	}
+	s := newSeller(t, a, tn.ID, "history")
+	var instants []time.Time // after each write, the first before any
+	var prices []int64       // in force at each of them, 0 for none
+	write := func(price int64, fn func()) {
+		instants, prices = append(instants, clock()), append(prices, price)
+		fn()
+	}
+	var id int64
+	write(0, func() {
+		id, _ = listing(t, d, db, tn.ID, s.SellerID, tn.SKUs[2], 1000)
+		if err := a.PublishListings(ctx, tn.ID, []int64{id}, nil); err != nil {
+			t.Fatal(err)
+		}
+	})
+	write(1000, func() { listing(t, d, db, tn.ID, s.SellerID, tn.SKUs[2], 1500) }) // a re-import
+	write(1500, func() {
+		if err := a.ChangePrice(ctx, tn.ID, id, 2000, nil); err != nil {
+			t.Fatal(err)
+		}
+	})
+	instants, prices = append(instants, clock()), append(prices, 2000)
+	for i, at := range instants {
+		var f *runtime.SliceFuture[pricing.Quoted]
+		if err := db.Read(ctx, tn.ID, func(p *runtime.Pipeline) error {
+			var err error
+			f, err = pricing.In(p, tn.ID).Quote(at, []int64{id})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := f.Get()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if prices[i] == 0 && len(rows) != 0 ||
+			prices[i] != 0 && (len(rows) != 1 || rows[0].PriceMinor != prices[i]) {
+			t.Errorf("at %v, after %d writes: %+v, want a price of %d", at, i, rows, prices[i])
+		}
+	}
+}
+
 // A price change is one transaction over sellers (the asking price search shows), pricing (the
-// history a quote reads) and audit: all three change or none does, and a retry is harmless.
+// history a quote reads) and audit: all three change or none does, and a retry is harmless (it
+// changes nothing and records nothing).
 func TestChangePriceKeepsTheAskingPriceAndTheHistoryInStep(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)
@@ -446,7 +514,7 @@ func TestChangePriceKeepsTheAskingPriceAndTheHistoryInStep(t *testing.T) {
 		}
 	}
 	if asking, periods, _, audited := state(); asking != 1717 || periods != before+2 ||
-		audited != 3 {
+		audited != 2 {
 		t.Fatalf("asking price %d, %d periods (had %d), %d audit entries", asking, periods, before,
 			audited)
 	}
@@ -458,7 +526,7 @@ func TestChangePriceKeepsTheAskingPriceAndTheHistoryInStep(t *testing.T) {
 		}
 	}
 	if asking, periods, _, audited := state(); asking != 1717 || periods != before+2 ||
-		audited != 3 {
+		audited != 2 {
 		t.Fatalf("refused changes left asking price %d, %d periods, %d audit entries", asking,
 			periods, audited)
 	}

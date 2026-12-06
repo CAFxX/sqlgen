@@ -16,6 +16,7 @@ import (
 
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/pricing"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/sellers"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/testpg"
 	"github.com/CAFxX/sqlgen/runtime"
 )
@@ -77,11 +78,15 @@ func (w *world) quote(t *testing.T, at time.Time, listings ...int64) []pricing.Q
 	return rows
 }
 
-// setPrice sets the price as of the database's now.
+// changePrice queues a change of the listing's asking price, which the history follows, the way
+// every writer of asking prices does (sellers.ChangePrice with pricing.FollowAskingPrices).
+func (w *world) changePrice(p *runtime.Pipeline, listing, price int64) *runtime.ExecFuture {
+	return sellers.In(p, w.tenant).ChangePrice(listing, price, pricing.FollowAskingPrices)
+}
+
+// setPrice changes the price as of the instant of the change, in a transaction of its own.
 func (w *world) setPrice(listing, price int64) error {
-	return w.write(func(o pricing.Ops, _ *runtime.Pipeline) {
-		o.SetPrice(runtime.Val(listing), price)
-	})
+	return w.write(func(_ pricing.Ops, p *runtime.Pipeline) { w.changePrice(p, listing, price) })
 }
 
 // endPromotion ends the promotion.
@@ -160,9 +165,13 @@ func TestTheQuoteTakesOffExactlyWhatTheOracleSays(t *testing.T) {
 	for i, o := range offers {
 		listings[i] = o.Listing
 	}
+	from := time.Now().Add(-time.Hour)
+	for _, l := range listings {
+		w.endHistory(t, l, from)
+	}
 	w.shop.Exec(t, `INSERT INTO pricing.listing_prices (tenant_id, listing_id, period, price_minor)
-		SELECT $1, u.l, tstzrange(now() - interval '1 hour', NULL), u.p
-		FROM unnest($2::bigint[], $3::bigint[]) AS u(l, p)`, w.tenant, listings, prices)
+		SELECT $1, u.l, tstzrange($4, NULL), u.p
+		FROM unnest($2::bigint[], $3::bigint[]) AS u(l, p)`, w.tenant, listings, prices, from)
 
 	now := time.Now().UTC()
 	win := get(pricing.NewWindow(now.Add(-time.Hour), nil))(t)
@@ -303,10 +312,16 @@ func TestPricedOffersApplyTheBestAutomaticPromotion(t *testing.T) {
 				w.shop.Party(t, "Other seller"))
 			product := w.shop.Product(t, "Lamp", 1000)
 			variant := w.shop.Offers(t, product)[0].Variant
-			second := w.shop.ID(t, `INSERT INTO sellers.listings (tenant_id, seller_id, variant_id,
-					seller_sku, condition, price_minor, state, published_at)
-				VALUES ($1, $2, $3, 'OTHER', 'new', 2000, 'published', now()) RETURNING id`,
-				int64(w.tenant), other, variant)
+			second := w.shop.ID(t, `WITH l AS (
+					INSERT INTO sellers.listings (tenant_id, seller_id, variant_id, seller_sku,
+						condition, price_minor, state, published_at)
+					VALUES ($1, $2, $3, 'OTHER', 'new', 2000, 'published', now())
+					RETURNING id, price_minor
+				), priced AS (
+					INSERT INTO pricing.listing_prices (tenant_id, listing_id, period, price_minor)
+					SELECT $1, l.id, tstzrange($4, NULL), l.price_minor FROM l
+				)
+				SELECT id FROM l`, int64(w.tenant), other, variant, testpg.PricedSince)
 			listings := map[int64]struct{ seller, price int64 }{
 				w.shop.Offers(t, product)[0].Listing: {w.shop.Seller, 1000},
 				second:                               {other, 2000},
@@ -554,6 +569,29 @@ func (w *world) redeem(code pricing.CouponCode, party int64,
 	}
 	_, terms, err := r.Get()
 	return terms, err
+}
+
+// A redemption is inside its promotion's window by the clock of the redemption, not of the start of
+// its transaction: a window that opened in between admits it.
+func TestARedemptionIsTimedWhenItIsMade(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	party := w.shop.Party(t, "Alice")
+	tx, _ := testpg.BeginScoped(t, w.app.SQL(), w.tenant, nil)
+	var began time.Time
+	if err := tx.QueryRow(`SELECT now()`).Scan(&began); err != nil {
+		t.Fatal(err)
+	}
+	// opens after the transaction began and (being made after it) before the redemption
+	c := w.coupon(t, "OPENED", nil, 1, promo{from: began.Add(time.Microsecond)})
+	p, flush := w.open(tx)
+	r := pricing.In(p, w.tenant).Redeem(c.code, runtime.Val(party), "checkout-1")
+	if err := flush(); err != nil {
+		t.Fatalf("a redemption inside the window: %v", err)
+	}
+	if _, _, err := r.Get(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // Redemptions are all or nothing: what makes a redemption fail leaves no trace, and the coupon's
@@ -1115,16 +1153,16 @@ func TestTenantsAreStrangers(t *testing.T) {
 	if rows := b.quote(t, time.Now(), listing); len(rows) != 0 {
 		t.Errorf("another tenant quotes %d listings", len(rows))
 	}
-	// scoped to b, writing a's rows
+	// scoped to b, writing a's rows: b sees no listing of a's to change
 	err := b.app.Write(context.Background(), b.tenant, func(p *runtime.Pipeline) error {
-		pricing.In(p, a.tenant).SetPrice(runtime.Val(listing), 1)
+		a.changePrice(p, listing, 1)
 		return nil
 	})
-	if platform.SQLState(err) != "42501" && platform.SQLState(err) != "23503" {
+	if platform.AssertionLabel(err) != "change price" {
 		t.Errorf("writing another tenant's prices: %v", err)
 	}
 	if n := a.count(t, `SELECT count(*) FROM pricing.listing_prices WHERE tenant_id = $1`,
-		int64(a.tenant)); n != 1 {
-		t.Errorf("%d periods after the refused write, want 1", n)
+		int64(a.tenant)); n != 2 {
+		t.Errorf("%d periods after the refused write, want 2", n)
 	}
 }

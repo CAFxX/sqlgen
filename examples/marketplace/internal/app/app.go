@@ -157,17 +157,20 @@ func (a *App) SuspendSeller(ctx context.Context, tenant platform.TenantID, selle
 }
 
 // ChangePrice changes a listing's price as of now: the asking price (what search shows) and the
-// price history (what a quote answers for any time) change together or not at all, and the change
-// is recorded. A price change that the history refuses (pricing.PriceOverlaps: another change at
-// this instant) undoes the asking price's too.
+// price history (what a quote answers for any time) change together or not at all, and a change
+// is recorded in the audit log. A price change that the history refuses (pricing.PriceOverlaps: a
+// change of the listing made after this transaction began) undoes the asking price's too. A
+// change to the price in force (a retry) changes nothing and records nothing.
 func (a *App) ChangePrice(ctx context.Context, tenant platform.TenantID, listing, priceMinor int64,
 	actor *int64) error {
 	return a.db.Write(ctx, tenant, func(p *runtime.Pipeline) error {
-		sellers.In(p, tenant).ChangePrice(listing, priceMinor).AssertRows(1).Label("change price")
-		pricing.In(p, tenant).SetPrice(runtime.Val(listing), priceMinor)
-		details, _ := json.Marshal(map[string]int64{"price_minor": priceMinor})
-		audit.In(p, tenant).Record(actor, "listing.price_changed", "listing", runtime.Val(listing),
-			details)
+		changed := sellers.In(p, tenant).ChangePrice(listing, priceMinor,
+			pricing.FollowAskingPrices)
+		p.If(changed.Found(), func(p *runtime.Pipeline) {
+			details, _ := json.Marshal(map[string]int64{"price_minor": priceMinor})
+			audit.In(p, tenant).Record(actor, "listing.price_changed", "listing",
+				runtime.Val(listing), details)
+		})
 		return nil
 	})
 }

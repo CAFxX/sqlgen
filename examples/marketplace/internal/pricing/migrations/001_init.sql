@@ -11,7 +11,8 @@
 -- What the database guarantees is what its constraints state: proper periods, at most one open
 -- period per listing, limits on counters, privileges. The rules that need more are the module's
 -- statements (sqlgen.yaml): the only writers, each keeping a counter and the rows it counts in
--- step in one statement, and the periods of a listing one chain (see SetPrice).
+-- step in one statement, and the periods of a listing one chain that follows its asking price
+-- from the write that set the first one (see FollowAskingPrices).
 
 CREATE SCHEMA pricing;
 GRANT USAGE ON SCHEMA pricing TO marketplace_app, marketplace_operator;
@@ -23,14 +24,16 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA pricing GRANT SELECT, INSERT, UPDATE
 -- One row per period in which a listing had a price: [from, to), `to` open for the current one.
 -- The statements of the module end the open period at the instant they start the next one, so the
 -- periods of a listing do not overlap and "the price at t" is at most one row. (An exclusion
--- constraint would say so, but it needs the btree_gist extension, which ships code.)
+-- constraint would say so, but it needs the btree_gist extension, which ships code.) The first
+-- period begins when the listing's first asking price was written: before it the listing had no
+-- price. The key leads with the listing, which is what a quote and a history probe it by.
 CREATE TABLE pricing.listing_prices (
     tenant_id   bigint      NOT NULL,
     id          bigint      GENERATED ALWAYS AS IDENTITY,
     listing_id  bigint      NOT NULL,
     period      tstzrange   NOT NULL,
     price_minor bigint      NOT NULL CHECK (price_minor >= 0),
-    PRIMARY KEY (tenant_id, id),
+    PRIMARY KEY (tenant_id, listing_id, id),
     FOREIGN KEY (tenant_id, listing_id) REFERENCES sellers.listings (tenant_id, id),
     CONSTRAINT listing_prices_period_is_proper CHECK (
         NOT isempty(period) AND NOT lower_inf(period) AND lower_inc(period)
@@ -40,12 +43,10 @@ CREATE TABLE pricing.listing_prices (
 -- by a transaction that started before the one in force began, finds it and is refused.
 CREATE UNIQUE INDEX listing_prices_one_open ON pricing.listing_prices (tenant_id, listing_id)
     WHERE upper_inf(period);
--- The periods of a listing, which a quote and a history read.
-CREATE INDEX listing_prices_by_listing ON pricing.listing_prices (tenant_id, listing_id);
 
 -- History is append-only: the roles of the application can add a period and change only the end of
--- one (the statements end the open period at the database's now() and nothing else), and cannot
--- remove one. An ended period is never written again by a statement of the module.
+-- one (the statements end the open period at the instant of the change and nothing else), and
+-- cannot remove one. An ended period is never written again by a statement of the module.
 REVOKE UPDATE ON pricing.listing_prices FROM marketplace_app, marketplace_operator;
 GRANT UPDATE (period) ON pricing.listing_prices TO marketplace_app, marketplace_operator;
 
@@ -123,7 +124,7 @@ CREATE TABLE pricing.redemptions (
     coupon_id   bigint      NOT NULL,
     party_id    bigint      NOT NULL,
     reference   text        NOT NULL CHECK (reference <> '' AND char_length(reference) <= 100),
-    redeemed_at timestamptz NOT NULL DEFAULT now(),
+    redeemed_at timestamptz NOT NULL DEFAULT statement_timestamp(),
     PRIMARY KEY (tenant_id, id),
     UNIQUE (tenant_id, coupon_id, reference),
     FOREIGN KEY (tenant_id, coupon_id) REFERENCES pricing.coupons (tenant_id, id),

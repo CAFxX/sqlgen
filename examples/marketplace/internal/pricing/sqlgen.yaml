@@ -9,46 +9,53 @@ dialect: postgres
 statements:
   # ---- Price history ----
 
-  # A price change is a pipeline of statements: the check that the transaction is READ COMMITTED
-  # (platform.RequireReadCommitted: what follows the lock must see what the writer it waited for
-  # committed), the listing's lock, then two statements. The first ends the open period at the
-  # database's now() (when the price is not the one in force), the second opens the new one at the
-  # same instant (when the price in force is not the new one). One statement with the update in a
-  # data-modifying CTE would find the open period it is ending still open: the sub-statements of a
-  # WITH see the same snapshot. The first affects no row for the first price of a listing, and
-  # neither does a change to the price already in force: the whole is then a no-op, which makes a
-  # retry harmless. A change in the transaction that opened the open period, or one that began
-  # before it, cannot end it (a period has a length) and the unique index of open periods refuses
-  # the new one instead: see PriceOverlaps. Periods that never overlap are this discipline (a
-  # period is ended where the next begins, nothing is written into the past or the future, and
-  # nothing but the end of a period is ever updated), not a constraint: see ARCHITECTURE.md, "What
-  # the database guarantees".
-  # The changes of one listing's price take turns (an advisory lock until the transaction ends):
-  # two writers of a listing that has no open period would both insert one, and the second would
-  # be refused by the unique index for having raced the first instead of following it. The key is
-  # the listing's, mixed with the tenant's.
-  - name: LockPrice
-    kind: exec
+  # The history follows the asking prices (FollowAskingPrices): :asking is the sellers module's
+  # query of the listings a write of asking prices changed (listing_id, price_minor), composed by
+  # the statements below in the pipeline of that write, after it. Two statements, after the check
+  # that the transaction is READ COMMITTED (platform.RequireReadCommitted: what follows the wait
+  # for a listing's row must see what the writer it waited for committed): the end of each open
+  # period whose price is not the asking price, at the instant of that statement
+  # (statement_timestamp(): when the change is made, not when its transaction began, which may be
+  # long before), which it returns, then a period from that instant for each listing whose open
+  # period is not at its asking price (or that has none: a new listing). One statement with the
+  # update in a data-modifying CTE would find the open period it is ending still open: the
+  # sub-statements of a WITH see the same snapshot. A listing whose price in force is its asking
+  # price is left alone, which makes a retry harmless. An open period that began after this
+  # transaction did (opened by this transaction, or by one that began later and committed first)
+  # is not ended, and the unique index of open periods refuses the new one instead: see
+  # PriceOverlaps. Periods that never overlap are this discipline (a period is ended where the
+  # next begins, nothing is written into the past or the future, and nothing but the end of a
+  # period is ever updated), not a constraint: see ARCHITECTURE.md, "What the database
+  # guarantees".
+  # The changes of one listing's price take turns on the listing's row, which the write of its
+  # asking price locks until its transaction ends (an UPDATE, or an upsert, does): see
+  # sellers.PriceHistory. Without the turns, two writers of a listing that has no open period
+  # would both insert one, and the second would be refused by the unique index for having raced
+  # the first instead of following it.
+  - name: EndOpenPrices
+    kind: one
     sql: |
-      SELECT pg_advisory_xact_lock(hashtextextended('pricing.price', :tenant_id:int64)
-        # :listing_id:Arg[int64])
+      WITH ended AS (
+        UPDATE pricing.listing_prices lp
+        SET period = tstzrange(lower(lp.period), statement_timestamp(), '[)')
+        FROM (:asking:sqlgen.Query) AS a
+        WHERE lp.tenant_id = :tenant_id:int64 AND lp.listing_id = a.listing_id
+          AND upper_inf(lp.period) AND lp.price_minor <> a.price_minor
+          AND lower(lp.period) < transaction_timestamp()
+      )
+      SELECT statement_timestamp() AS at:time.Time
 
-  - name: EndOpenPrice
-    kind: exec
-    sql: |
-      UPDATE pricing.listing_prices
-      SET period = tstzrange(lower(period), now(), '[)')
-      WHERE tenant_id = :tenant_id:int64 AND listing_id = :listing_id:Arg[int64]
-        AND upper_inf(period) AND price_minor <> :price_minor:int64 AND lower(period) < now()
-
-  - name: StartPrice
+  - name: StartPrices
     kind: exec
     sql: |
       INSERT INTO pricing.listing_prices (tenant_id, listing_id, period, price_minor)
-      SELECT :tenant_id:int64, :listing_id:Arg[int64], tstzrange(now(), NULL, '[)'),
-             :price_minor:int64
+      SELECT :tenant_id:int64, a.listing_id,
+             tstzrange(CAST(:at:Arg[time.Time] AS timestamptz), NULL, '[)'), a.price_minor
+      FROM (:asking:sqlgen.Query) AS a
       WHERE NOT EXISTS (SELECT 1 FROM pricing.listing_prices lp WHERE lp.tenant_id = :tenant_id
-        AND lp.listing_id = :listing_id AND upper_inf(lp.period) AND lp.price_minor = :price_minor)
+        AND lp.listing_id = a.listing_id AND upper_inf(lp.period)
+        AND lp.price_minor = a.price_minor)
+      ORDER BY a.listing_id
 
   - name: PriceHistory
     kind: many
@@ -153,7 +160,7 @@ statements:
         FROM pricing.coupons c
         JOIN pricing.promotions p ON p.tenant_id = c.tenant_id AND p.id = c.promotion_id
         WHERE c.tenant_id = :tenant_id:int64 AND c.code = :code:string AND c.status = 'active'
-          AND p.status = 'active' AND p.period @> now()
+          AND p.status = 'active' AND p.period @> statement_timestamp()
           AND NOT EXISTS (SELECT 1 FROM pricing.redemptions r WHERE r.tenant_id = c.tenant_id
             AND r.coupon_id = c.id AND r.reference = :reference:string)
       ), party AS (
@@ -210,14 +217,13 @@ statements:
   - name: EffectivePrices
     kind: subquery
     sql: |
-      SELECT o.listing_id, o.seller_id, o.variant_id,
-             COALESCE(h.price_minor, o.price_minor) AS price_minor
+      SELECT o.listing_id, o.seller_id, o.variant_id, h.price_minor
       FROM (:offers:sqlgen.Query) AS o
-      LEFT JOIN LATERAL (
+      CROSS JOIN LATERAL (
         SELECT lp.price_minor FROM pricing.listing_prices lp
         WHERE lp.tenant_id = :tenant_id:int64 AND lp.listing_id = o.listing_id
           AND lp.period @> CAST(:at:time.Time AS timestamptz)
-        LIMIT 1) AS h ON true
+        LIMIT 1) AS h
 
   - name: PricedOffers
     kind: subquery

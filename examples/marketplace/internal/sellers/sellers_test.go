@@ -219,6 +219,41 @@ func TestSellerAndListingInvariants(t *testing.T) {
 		})
 }
 
+// An asking price is not written without its price history: a write queued without one fails its
+// pipeline with ErrNoPriceHistory, and the asking price stays as it was.
+func TestAskingPricesAreNotWrittenWithoutTheirHistory(t *testing.T) {
+	t.Parallel()
+	d := testpg.Get(t)
+	shop := d.NewShop(t)
+	listing := shop.Offers(t, shop.Product(t, "Lamp", 1000))[0].Listing
+	var sku string
+	if err := shop.DB().QueryRow(`SELECT seller_sku FROM sellers.listings WHERE id = $1`,
+		listing).Scan(&sku); err != nil {
+		t.Fatal(err)
+	}
+	db := d.Platform(t, platform.RoleApp)
+	for name, write := range map[string]func(o sellers.Ops){
+		"a change": func(o sellers.Ops) { o.ChangePrice(listing, 2000, nil) },
+		"an import": func(o sellers.Ops) {
+			o.ImportListings(shop.Seller, []sellers.ListingInput{{VariantSKU: sku, SellerSKU: sku,
+				Condition: sellers.ConditionNew, PriceMinor: 2000}}, nil)
+		},
+	} {
+		err := db.Write(context.Background(), shop.Tenant, func(p *runtime.Pipeline) error {
+			write(sellers.In(p, shop.Tenant))
+			return nil
+		})
+		if !errors.Is(err, sellers.ErrNoPriceHistory) {
+			t.Errorf("%s without a history: %v", name, err)
+		}
+	}
+	var asking int64
+	if err := shop.DB().QueryRow(`SELECT price_minor FROM sellers.listings WHERE id = $1`,
+		listing).Scan(&asking); err != nil || asking != 1000 {
+		t.Fatalf("the asking price is %d after the refused writes: %v", asking, err)
+	}
+}
+
 // A listing references a variant and a seller of its own marketplace only.
 func TestSellerForeignKeysStayInsideTheTenant(t *testing.T) {
 	t.Parallel()

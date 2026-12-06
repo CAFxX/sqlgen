@@ -60,6 +60,8 @@ var composed = map[string]map[string]string{
 		"ProductMatches": "InCategories and WithAttributes together are two slots (search tests)",
 	},
 	"pricing": {
+		"EndOpenPrices":   "composes the asking prices of sellers.PriceHistory (pricing tests)",
+		"StartPrices":     "composes the asking prices of sellers.PriceHistory (pricing tests)",
 		"EffectivePrices": "composes sellers.PublishedOffers (pricing tests)",
 		"PricedOffers":    "composes EffectivePrices (pricing tests)",
 		"Quote":           "composes PricedOffers (pricing tests)",

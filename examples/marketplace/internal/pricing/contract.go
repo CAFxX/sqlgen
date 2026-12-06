@@ -16,9 +16,9 @@ import (
 // listings it wants (WHERE listing_id IN (...), or one per row of a driving table, as Quote does),
 // so that its work grows with those and not with the marketplace.
 
-// EffectivePrices is the price of every live offer at time at: the price period of the listing's
-// history that contains it, or the seller's asking price (sellers.PublishedOffers) when the history
-// has none.
+// EffectivePrices is the price of every live offer (sellers.PublishedOffers) at time at: that of
+// the period of the listing's history that contains it. An offer whose history has no such period
+// (at is before the write of its first asking price) had no price then, and has no row.
 //
 // Columns:
 //
@@ -34,7 +34,7 @@ func EffectivePrices(tenant platform.TenantID, at time.Time) runtime.Query {
 // PricedOffers is EffectivePrices with the best of the promotions that apply by themselves at time
 // at (inside their window, of the listing's seller or of the whole marketplace): the one that takes
 // the most off the price, the oldest on a tie. A promotion that needs a coupon is not in it: it is
-// redeemed (Ops.Redeem) and applied by the checkout, with Discount.Of.
+// redeemed (Ops.Redeem, which returns its terms) and applied by the checkout.
 //
 // Columns:
 //

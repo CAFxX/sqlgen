@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 )
@@ -100,6 +101,11 @@ func (s *Shop) Brand(tb testing.TB, slug string) int64 {
 		s.Tenant, slug)
 }
 
+// PricedSince is when the listings of a Shop got their asking price: each has one period of price
+// history, open, from that instant on (what the import of a listing writes, from long enough ago
+// for a test to quote the past).
+var PricedSince = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+
 // Product adds an active product, offered at each of the prices (a variant each).
 func (s *Shop) Product(tb testing.TB, title string, prices ...int64) int64 {
 	tb.Helper()
@@ -110,10 +116,14 @@ func (s *Shop) Product(tb testing.TB, title string, prices ...int64) int64 {
 		n := fmt.Sprint(s.rows.Add(1))
 		variant := s.ID(tb, `INSERT INTO catalog.variants (tenant_id, product_id, sku, size)
 			VALUES ($1, $2, 'SKU' || $3, $3) RETURNING id`, s.Tenant, id, n)
-		s.Exec(tb, `INSERT INTO sellers.listings (tenant_id, seller_id, variant_id, seller_sku,
-				condition, price_minor, state, published_at)
-			VALUES ($1, $2, $3, 'SKU' || $4, 'new', $5, 'published', now())`,
-			s.Tenant, s.Seller, variant, n, price)
+		s.Exec(tb, `WITH l AS (
+				INSERT INTO sellers.listings (tenant_id, seller_id, variant_id, seller_sku,
+					condition, price_minor, state, published_at)
+				VALUES ($1, $2, $3, 'SKU' || $4, 'new', $5, 'published', now())
+				RETURNING id, price_minor)
+			INSERT INTO pricing.listing_prices (tenant_id, listing_id, period, price_minor)
+			SELECT $1, l.id, tstzrange($6, NULL, '[)'), l.price_minor FROM l`,
+			s.Tenant, s.Seller, variant, n, price, PricedSince)
 	}
 	return id
 }
@@ -137,10 +147,13 @@ func (s *Shop) Products(tb testing.TB, n int, price int64) []Offer {
 			INSERT INTO sellers.listings (tenant_id, seller_id, variant_id, seller_sku, condition,
 				price_minor, state, published_at)
 			SELECT $1, $5, v.id, v.sku, 'new', $6, 'published', now() FROM v
-			RETURNING variant_id, id
+			RETURNING variant_id, id, price_minor
+		), priced AS (
+			INSERT INTO pricing.listing_prices (tenant_id, listing_id, period, price_minor)
+			SELECT $1, l.id, tstzrange($7, NULL, '[)'), l.price_minor FROM l
 		)
 		SELECT variant_id, id FROM l ORDER BY variant_id`,
-		s.Tenant, s.Category, first, n, s.Seller, price)
+		s.Tenant, s.Category, first, n, s.Seller, price, PricedSince)
 	if err != nil {
 		tb.Fatal(err)
 	}
