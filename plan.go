@@ -127,7 +127,7 @@ func planStatement(cs *compiledStmt, rawSQL string, ln stmtLines, all []*compile
 	for _, oc := range cs.OrderCols {
 		st.Order = append(st.Order, oc.ColIdx)
 	}
-	desc := blockDescriptor(cs, &cs.Root, true)
+	desc := blockDescriptor(cs)
 	var subs []composedQuery
 	for _, c := range candidates(cs, all) {
 		if q, ok := composeBase(c, all, dialect, true); ok {
@@ -394,7 +394,7 @@ func composeBase(c *compiledStmt, all []*compiledStmt, dialect rt.Dialect, nest 
 			return cq, false
 		}
 	}
-	cq.q = rt.NewQuery(blockDescriptor(c, &c.Root, true), in, nil, nil)
+	cq.q = rt.NewQuery(blockDescriptor(c), in, nil, nil)
 	cq.args = planArgs(c, &c.Root, in, innerArgs, dialect)
 	return cq, true
 }

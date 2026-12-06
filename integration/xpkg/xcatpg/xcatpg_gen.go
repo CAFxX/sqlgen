@@ -264,12 +264,13 @@ var descReserve = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	StaticSQL: "UPDATE xp_products SET stock = stock - $1 WHERE sku = $2 AND stock >= $3",
 	Segments:  []string{"UPDATE xp_products SET stock = stock - ", " WHERE ", "sku = ", " AND stock >= ", "", ""},
 	Slots: []rt.Slot{
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar, Param: 1},
 		{Kind: rt.SlotBranchGuardOpen},
 		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar, Param: 1},
 		{Kind: rt.SlotBranchGuardClose},
 	},
+	SharedParams: 1,
 })
 
 func expandReserveParams(dst *[]any, dialect rt.Dialect, p paramsReserve) error {

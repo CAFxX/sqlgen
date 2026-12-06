@@ -3179,12 +3179,19 @@ func generate(cfg Config) ([]byte, error) {
 	return formatted, nil
 }
 
-// blockDescriptor builds the runtime descriptor of a statement block (the root block with isRoot), the value
-// that emitBlockLiteral writes into the generated file. Building the value first gives the generated code
-// and the verification plan (plan.go) one source: a plan renders exactly the SQL the generated code renders.
-func blockDescriptor(cs *compiledStmt, blk *parsedBlock, isRoot bool) *rt.QueryDescriptor {
+// blockDescriptor builds the runtime descriptor of a statement, the value that emitBlockLiteral writes into
+// the generated file. Building the value first gives the generated code and the verification plan (plan.go)
+// one source: a plan renders exactly the SQL the generated code renders.
+func blockDescriptor(cs *compiledStmt) *rt.QueryDescriptor {
+	return buildDescriptor(cs, &cs.Root, true, shareGroups(cs, &cs.Root))
+}
+
+// buildDescriptor builds the descriptor of a block of the statement cs (its root block with isRoot), whose
+// repeated parameters are numbered by groups (shareGroups).
+func buildDescriptor(cs *compiledStmt, blk *parsedBlock, isRoot bool, groups map[int]uint8) *rt.QueryDescriptor {
 	d := &rt.QueryDescriptor{Segments: blk.Segments, NumSlices: blk.NumSlices, NumTuples: blk.NumTuples, NumSubs: blk.NumSubs}
 	if isRoot {
+		d.SharedParams = uint8(len(groups))
 		d.Name = cs.Name
 		d.Package = cs.Pkg
 		d.StmtVerb = cs.StmtVerb
@@ -3236,14 +3243,57 @@ func blockDescriptor(cs *compiledStmt, blk *parsedBlock, isRoot bool) *rt.QueryD
 			if i > 0 && blk.Slots[i-1].Kind == rt.SlotInsertTupleValuesOpen {
 				d.UngatableValues = d.UngatableValues || valuesNeedPlainInsert(cs.lx, sl.Tuple.Segments, cs.Dollar)
 			}
+		case rt.SlotScalar:
+			rs.Param = groups[sl.ParamIdx]
 		case rt.SlotOptBlock:
 			rs.FlagBit = sl.FlagBit
-			rs.Inner = blockDescriptor(cs, sl.Inner, false)
+			rs.Inner = buildDescriptor(cs, sl.Inner, false, groups)
 		}
 		d.Slots = append(d.Slots, rs)
 	}
 	return d
 }
+
+// shareGroups numbers, from 1 in the order of their first mention, the parameters the statement of the $N
+// dialect mentions more than once as scalars (its optional blocks included): the runtime can send each of
+// them once (rt.Slot.Param). At most rt's 64; nil for the ? dialects, which take one argument per
+// placeholder.
+func shareGroups(cs *compiledStmt, root *parsedBlock) map[int]uint8 {
+	if !cs.Dollar {
+		return nil
+	}
+	var order []int
+	mentions := map[int]int{}
+	var walk func(blk *parsedBlock)
+	walk = func(blk *parsedBlock) {
+		for _, sl := range blk.Slots {
+			switch {
+			case sl.Kind == rt.SlotScalar:
+				if mentions[sl.ParamIdx] == 0 {
+					order = append(order, sl.ParamIdx)
+				}
+				mentions[sl.ParamIdx]++
+			case sl.Kind == rt.SlotOptBlock && sl.Inner != nil:
+				walk(sl.Inner)
+			}
+		}
+	}
+	walk(root)
+	var groups map[int]uint8
+	for _, p := range order {
+		if mentions[p] < 2 || len(groups) == maxShareGroups {
+			continue
+		}
+		if groups == nil {
+			groups = map[int]uint8{}
+		}
+		groups[p] = uint8(len(groups) + 1)
+	}
+	return groups
+}
+
+// maxShareGroups is the runtime's bound on the share groups of an operation (rt.RenderInput.Share).
+const maxShareGroups = 64
 
 // slotKindNames spells each slot kind as the generated code writes it.
 var slotKindNames = map[rt.SlotKind]string{
@@ -3333,6 +3383,10 @@ func emitBlockLiteral(b *bytes.Buffer, d *rt.QueryDescriptor, isRoot bool) {
 			case rt.SlotOptBlock:
 				fmt.Fprintf(b, ", FlagBit: %d, Inner: ", sl.FlagBit)
 				emitBlockLiteral(b, sl.Inner, false)
+			case rt.SlotScalar:
+				if sl.Param != 0 {
+					fmt.Fprintf(b, ", Param: %d", sl.Param)
+				}
 			}
 			b.WriteString("},\n")
 		}
@@ -3365,6 +3419,9 @@ func emitBlockLiteral(b *bytes.Buffer, d *rt.QueryDescriptor, isRoot bool) {
 	}
 	if d.NumSubs > 0 {
 		fmt.Fprintf(b, "\tNumSubs: %d,\n", d.NumSubs)
+	}
+	if d.SharedParams > 0 {
+		fmt.Fprintf(b, "\tSharedParams: %d,\n", d.SharedParams)
 	}
 	b.WriteString("}")
 }
@@ -3672,7 +3729,7 @@ func emitStatementCode(
 	emitOptionTypes(b, cs)
 
 	fmt.Fprintf(b, "var desc%s = rt.RegisterDescriptor(sqlEngine, ", cs.Name)
-	emitBlockLiteral(b, blockDescriptor(cs, &cs.Root, true), true)
+	emitBlockLiteral(b, blockDescriptor(cs), true)
 	b.WriteString(")\n\n")
 
 	fmt.Fprintf(b, "func expand%sParams(dst *[]any, dialect rt.Dialect, p %s) error {\n", cs.Name, paramsStructName)

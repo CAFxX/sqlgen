@@ -14,7 +14,7 @@ func lexCompile(family string, kind QueryKind, sqlText string, conds ...CondSpec
 	if err != nil {
 		return nil, "", err
 	}
-	desc := blockDescriptor(cs, &cs.Root, true)
+	desc := blockDescriptor(cs)
 	return cs, rt.BuildComposedSQL(desc, &rt.RenderInput{}, engineStyle[family]), nil
 }
 
@@ -135,7 +135,7 @@ func TestTrailingLineCommentsAreEnded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := blockDescriptor(cs, &cs.Root, true).ResultExpr; got != "a # x\n" {
+	if got := blockDescriptor(cs).ResultExpr; got != "a # x\n" {
 		t.Fatalf("result expression %q", got)
 	}
 	if got := parenthesizeSeekExpr(lexerFor("mysql"), "a # x"); got != "(a # x\n)" {

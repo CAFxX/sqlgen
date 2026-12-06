@@ -72,12 +72,13 @@ func (c *StmtCache) paramTypesEpoch() uint64 {
 	return c.paramEpoch
 }
 
-// forgetParamTypes drops every cached parameter description (the schema they describe changed); the next
-// flush of each shape describes it again.
+// forgetParamTypes drops every cached parameter description and share decision (the schema they describe
+// changed); the next flush, or sequential call, of each shape describes it again.
 func (c *StmtCache) forgetParamTypes() {
 	c.paramTypesMu.Lock()
 	defer c.paramTypesMu.Unlock()
 	c.paramTypes = nil
+	c.shares = nil
 	c.paramEpoch++
 }
 
@@ -250,33 +251,56 @@ func oneRowEach(in RenderInput) RenderInput {
 	return in
 }
 
+// sharesParams reports whether the single-round-trip rendering of op can share the $N of a repeated
+// parameter (share.go): it has one, and no condition columns, whose arguments are numbered after all of the
+// operation's own before its statement is rendered.
+func (op *PipelineOp) sharesParams() bool {
+	return !op.NoOp && !op.Decorators.IsAbort && len(op.Input.ColPreds) == 0 && mayShare(op.Desc, &op.Input)
+}
+
 // describeParamTypes returns, per operation of ops, the server's type names of the parameters of its
-// canonical plain statement (plainSQL), or nil for the operations that do not need them (needsParamTypes).
-// The types come from cache, or from one DescribeParams call for every shape not seen before (one extra
-// round trip, counted in CacheStats.WireDescribes). An error wraps ErrWireNotApplicable: nothing of the
-// batch was sent, and the pipeline runs on the sequential path.
+// canonical plain statement (plainSQL), or nil for the operations that do not need them (needsParamTypes)
+// and cannot share a parameter's $N (sharesParams); it sets the wireShare of the latter (shareMask). The
+// types come from cache, or from one DescribeParams call for every shape not seen before (one extra round
+// trip, counted in CacheStats.WireDescribes). Without a describer, the operations that only share run with
+// one placeholder per mention. An error wraps ErrWireNotApplicable: nothing of the batch was sent, and the
+// pipeline runs on the sequential path.
 func describeParamTypes(ctx context.Context, d paramDescriber, cache *StmtCache, ops []PipelineOp) ([][]string, error) {
 	var (
-		types  [][]string
-		plains []string
-		miss   []string
-		seen   map[string]int
+		types    [][]string
+		plains   []string
+		mentions []*shareMentions
+		miss     []string
+		seen     map[string]int
+		needed   bool // an operation that cannot be rendered without its types misses them
 	)
 	for i := range ops {
 		op := &ops[i]
-		op.described = nil
-		if op.NoOp || !op.needsParamTypes() {
+		op.described, op.wireShare = nil, 0
+		needs, shares := op.needsParamTypes(), op.sharesParams()
+		if op.NoOp || (!needs && !shares) {
 			continue
 		}
 		if types == nil {
-			types, plains = make([][]string, len(ops)), make([]string, len(ops))
+			types, plains, mentions = make([][]string, len(ops)), make([]string, len(ops)), make([]*shareMentions, len(ops))
 		}
-		plain := op.plainSQL()
+		var plain string
+		if shares {
+			in := oneRowEach(op.Input)
+			in.BranchGates = nil
+			plain, mentions[i] = renderMentions(op.Desc, &in)
+			if !needs && !mentions[i].repeats() {
+				continue
+			}
+		} else {
+			plain = op.plainSQL()
+		}
 		plains[i] = plain
 		if s := cache.lookupParamTypes(plain); s != nil {
 			types[i], op.described = s.types, s
 			continue
 		}
+		needed = needed || needs
 		if seen == nil {
 			seen = make(map[string]int)
 		}
@@ -285,10 +309,25 @@ func describeParamTypes(ctx context.Context, d paramDescriber, cache *StmtCache,
 			miss = append(miss, plain)
 		}
 	}
+	defer func() {
+		for i := range mentions {
+			if mentions[i] != nil && types[i] != nil {
+				ops[i].wireShare = shareMask(mentions[i], types[i])
+			}
+		}
+	}()
 	if len(miss) == 0 {
 		return types, nil
 	}
 	if d == nil {
+		if !needed {
+			for i := range types {
+				if plains[i] != "" && ops[i].described == nil {
+					types[i], plains[i] = nil, ""
+				}
+			}
+			return types, nil
+		}
 		return nil, NotApplicable(FallbackServer, "the connection cannot describe the parameter types of a pipeline statement")
 	}
 	epoch := cache.paramTypesEpoch()

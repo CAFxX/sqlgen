@@ -237,9 +237,16 @@ func ReleaseIndices(buf *[]int) {
 	indexPool.Put(buf)
 }
 
-// VariantKey is a 256-bit comparable value type that uniquely identifies a query variation
-// across StmtID, ColMask, FlagMask, OrderKey, and up to 4 slice/tuple/subquery dimensions.
-type VariantKey [4]uint64
+// VariantKey is a comparable value type that uniquely identifies a query variation across StmtID, ColMask,
+// FlagMask, OrderKey, up to 4 slice/tuple/subquery dimensions (the first four words, MakeVariantKey) and the
+// share groups it is rendered with (the last word, RenderInput.Share; set by the runtime).
+type VariantKey [5]uint64
+
+// withShare returns k for the rendering of its shape with the share groups share.
+func (k VariantKey) withShare(share uint64) VariantKey {
+	k[4] = share
+	return k
+}
 
 // MakeVariantKey packs statement shape coordinates into a 256-bit VariantKey.
 func MakeVariantKey(stmtID uint32, colMask, flagMask, orderKey uint64, dims ...uint64) VariantKey {
@@ -291,7 +298,7 @@ func MakeVariantKey(stmtID uint32, colMask, flagMask, orderKey uint64, dims ...u
 func (k VariantKey) IsExact() bool { return (k[0] & inexactKeyBit) == 0 }
 
 func (k VariantKey) hash() uint64 {
-	h := k[0]*0x9e3779b97f4a7c15 + k[1]*0xbf58476d1ce4e5b9 + k[2]*0x94d049bb133111eb + k[3]
+	h := k[0]*0x9e3779b97f4a7c15 + k[1]*0xbf58476d1ce4e5b9 + k[2]*0x94d049bb133111eb + k[3] + mix64(k[4])
 	h ^= h >> 30
 	h *= 0xbf58476d1ce4e5b9
 	h ^= h >> 27
@@ -659,8 +666,13 @@ type TupleDescriptor struct {
 type Slot struct {
 	Kind    SlotKind
 	FlagBit uint8
-	Tuple   *TupleDescriptor
-	Inner   *QueryDescriptor
+	// Param (a SlotScalar of the $N dialect) numbers, from 1, a parameter the statement mentions more than
+	// once as a scalar, its optional blocks included and its composed queries (which have their own) not:
+	// every mention of it carries the same number. 0 for a parameter mentioned once and every other slot.
+	// The mentions of a numbered parameter can share one $N (RenderInput.Share).
+	Param uint8
+	Tuple *TupleDescriptor
+	Inner *QueryDescriptor
 }
 
 // QueryDescriptor holds the pre-parsed static SQL segments and dynamic slots for a statement. Generated
@@ -733,6 +745,9 @@ type QueryDescriptor struct {
 	NumSlices   int
 	NumTuples   int
 	NumSubs     int
+	// SharedParams is the number of parameters Slot.Param numbers in the statement (at most
+	// maxShareGroups); set on the root descriptor of a statement only.
+	SharedParams uint8
 	// readsLastID caches readsLastInsertID (0: not computed, 1: no, 2: yes).
 	readsLastID uint32
 }
@@ -916,6 +931,13 @@ type RenderInput struct {
 	// output columns "CASE WHEN (<SQL>) THEN 1 ELSE 0 END AS _sqlgen_wc<k>" (k from 1), after the
 	// statement's own columns.
 	ColPreds []ColPred
+	// Share (the $N dialect) is the set of repeated parameters (see Slot.Param) whose mentions all write the
+	// $N of the first one, so that the statement takes each of them once: bit g for share group g. The groups
+	// number the repeated parameters of the statement, then those of each composed query in the order they
+	// are rendered (each keeps its own parameters; only the statement's is read). The runtime sets it for
+	// the shape once the server typed every mention of a group alike (share.go); 0, the generated code's
+	// value, writes one placeholder per mention.
+	Share uint64
 }
 
 // ColPred is a condition predicate: a boolean SQL expression evaluated in the scope of the statement's

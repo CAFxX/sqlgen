@@ -22,7 +22,7 @@ func checkRenderedPlaceholders(cs *compiledStmt, sd stmtDialect) error {
 	if !sd.known {
 		return nil
 	}
-	desc := blockDescriptor(cs, &cs.Root, true)
+	desc := blockDescriptor(cs)
 	desc.StaticSQL = ""
 	in := rt.RenderInput{}
 	for range cs.TotalSlices {

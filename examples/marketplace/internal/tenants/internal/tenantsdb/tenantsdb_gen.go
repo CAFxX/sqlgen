@@ -1660,11 +1660,12 @@ var descGrantPermissions = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	StmtVerb: rt.VerbInsert,
 	Segments: []string{"INSERT INTO tenants.role_permissions (tenant_id, role_id, permission)\nSELECT ", ", r.id, g.permission\nFROM (VALUES ", ") AS g(role_key,\n  permission)\nJOIN tenants.roles r ON r.tenant_id = ", " AND r.key = g.role_key\nON CONFLICT DO NOTHING"},
 	Slots: []rt.Slot{
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar, Param: 1},
 		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"", ", ", ""}, NumFields: 2}},
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar, Param: 1},
 	},
-	NumTuples: 1,
+	NumTuples:    1,
+	SharedParams: 1,
 })
 
 func expandGrantPermissionsParams(dst *[]any, dialect rt.Dialect, p paramsGrantPermissions) error {
@@ -1799,12 +1800,13 @@ var descAddMember = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	StaticSQL: "INSERT INTO tenants.memberships (tenant_id, organization_id, user_id, role_id)\nSELECT $1, $2, $3, r.id\nFROM tenants.roles r\nWHERE r.tenant_id = $4 AND r.key = $5\nON CONFLICT (tenant_id, organization_id, user_id) DO UPDATE SET role_id = EXCLUDED.role_id",
 	Segments:  []string{"INSERT INTO tenants.memberships (tenant_id, organization_id, user_id, role_id)\nSELECT ", ", ", ", ", ", r.id\nFROM tenants.roles r\nWHERE r.tenant_id = ", " AND r.key = ", "\nON CONFLICT (tenant_id, organization_id, user_id) DO UPDATE SET role_id = EXCLUDED.role_id"},
 	Slots: []rt.Slot{
+		{Kind: rt.SlotScalar, Param: 1},
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar, Param: 1},
 		{Kind: rt.SlotScalar},
 	},
+	SharedParams: 1,
 })
 
 func expandAddMemberParams(dst *[]any, dialect rt.Dialect, p paramsAddMember) error {
