@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	stdruntime "runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -15,6 +17,13 @@ import (
 // test of package crosspkg; the engines' behaviour is in the integration module.
 
 func same(h *Pipeline) *Pipeline { return h }
+
+// elseDesc is a statement the log of a logDriver tells apart from stepDesc, for what an Else queues.
+var elseDesc = &QueryDescriptor{StmtID: 8, StmtVerb: VerbUpdate, StaticSQL: "UPDATE items SET score = 2", Segments: []string{"UPDATE items SET score = 2"}, engine: EnginePostgres}
+
+func queueElse(p *Pipeline) *ExecFuture {
+	return p.QueueExec(8, elseDesc, RenderInput{}, MakeVariantKey(8, 0, 0, 0), nil, nil, nil)
+}
 
 func try(p *Pipeline, fn func(*Pipeline)) *Try[*Pipeline] { return QueueTry(p, fn, same) }
 
@@ -169,6 +178,12 @@ func TestTryQueueTimeRules(t *testing.T) {
 			try(p, nil)
 			c.Else(plain)
 		}, "must directly follow"},
+		{"Else behind another If chain that queued nothing", func(p *Pipeline) { // the chain itself is what came in between
+			f := order(p)
+			c := ifThen(p, f.Found(), nil)
+			ifThen(p, f.Found(), nil)
+			c.Else(plain)
+		}, "must directly follow"},
 		{"the pipeline's own handle inside the body", func(p *Pipeline) { try(p, func(*Pipeline) { plain(p) }) },
 			"while the closure of a Try block is running"},
 		{"the pipeline's own handle inside the Else", func(p *Pipeline) { try(p, nil).Else(func(*Pipeline) { try(p, nil) }) },
@@ -242,9 +257,9 @@ func TestTryStatements(t *testing.T) {
 		"kept: the release is covered by the COMMIT": {func(p *Pipeline) { try(p, ok).Else(ok) }, []string{sp1, "stmt"}},
 		"kept, with a statement behind it":           {func(p *Pipeline) { try(p, ok); ok(p) }, []string{sp1, "stmt", "stmt"}},
 		"rolled back, the rest of the body not run": {func(p *Pipeline) {
-			try(p, func(p *Pipeline) { failing(p); ok(p) }).Else(ok)
+			try(p, func(p *Pipeline) { failing(p); ok(p) }).Else(func(p *Pipeline) { queueElse(p) })
 			ok(p)
-		}, []string{sp1, "stmt", rb1, "stmt", "stmt"}},
+		}, []string{sp1, "stmt", rb1, "stmt else", "stmt"}},
 		"nested, the inner one rolled back": {func(p *Pipeline) {
 			try(p, func(p *Pipeline) {
 				ok(p)
@@ -549,9 +564,18 @@ func TestTryWhoseRollbackFailsInADoomedTransaction(t *testing.T) {
 	e := newLogEnv(t, &logDriver{rows: int64(1)})
 	var runErr, txErr error
 	var block *Try[*Pipeline]
-	ranElse := false
 	txErr = e.inTx(func(tx *Tx) error {
-		e.drv.failOn("ROLLBACK TO", errSavepoints)
+		e.drv.fail = func(entry string) error {
+			if !strings.HasPrefix(entry, "ROLLBACK TO") {
+				return nil
+			}
+			// the run beside the block already made the transaction rollback-only: the failure of the rollback is
+			// what aborts it
+			if f := tx.tc.scope.failure.Load(); f == nil || f.Aborted {
+				t.Errorf("before the rollback of the block fails, the transaction's failure is %v", f)
+			}
+			return errSavepoints
+		}
 		runErr = TxRun(e.ctx, tx, func(p *Pipeline) {
 			block = try(p, func(p *Pipeline) {
 				QueueRow(p, stepDesc.StmtID, stepDesc, RenderInput{}, MakeVariantKey(stepDesc.StmtID, 0, 0, 0), nil, nil, nil, func(r RowScanner, d *int64) error {
@@ -562,12 +586,11 @@ func TestTryWhoseRollbackFailsInADoomedTransaction(t *testing.T) {
 					return r.Scan(d)
 				})
 				p.Abort(errApp)
-			}).Else(func(p *Pipeline) { p.Abort(errors.New("the Else ran")) })
+			}).Else(func(p *Pipeline) { queueElse(p) })
 		})
-		ranElse = runErr != nil && strings.Contains(runErr.Error(), "the Else ran")
 		return nil
 	})
-	if !errors.Is(runErr, errSavepoints) || !errors.Is(runErr, ErrTxAborted) || errors.Is(runErr, ErrRolledBack) || ranElse {
+	if !errors.Is(runErr, errSavepoints) || !errors.Is(runErr, ErrTxAborted) || errors.Is(runErr, ErrRolledBack) || slices.Contains(e.drv.entries(), "stmt else") {
 		t.Errorf("Run: %v", runErr)
 	}
 	if block.Err() != runErr || !errors.Is(txErr, ErrTxRollbackOnly) {
@@ -622,18 +645,87 @@ func TestTryPanicInABody(t *testing.T) {
 	}
 }
 
+// A panic in the driver, met in a body, leaves the transaction the caller began rollback-only too: the caller may
+// recover it and commit what stood before the block. The savepoint of the block is undone first.
+func TestTryPanicInABodyOfAJoinedTransaction(t *testing.T) {
+	t.Parallel()
+	e := newLogEnv(t, &logDriver{rows: int64(1)})
+	sqlTx, err := e.db.db.Begin()
+	must(t, err)
+	joined := JoinTx(&e.db, sqlTx)
+	stmts := 0
+	e.drv.fail = func(entry string) error {
+		if entry == "stmt" {
+			if stmts++; stmts == 2 {
+				panic("in the driver")
+			}
+		}
+		return nil
+	}
+	func() {
+		defer func() { _ = recover() }()
+		_ = TxRun(e.ctx, &joined, func(p *Pipeline) {
+			queueOn(p, stepDesc) // stands if the caller commits
+			try(p, func(p *Pipeline) { queueOn(p, stepDesc) })
+		})
+	}()
+	e.drv.fail = nil
+	if serr := e.stmt(&joined, EngineMySQL); !errors.Is(serr, ErrTxRollbackOnly) {
+		t.Errorf("a statement afterwards: %v", serr)
+	}
+	must(t, TxClose(&joined), sqlTx.Rollback())
+}
+
+// A run that leaves through runtime.Goexit (t.FailNow in a result's scan function) rolls the transaction it began
+// for itself back and gives its connection back, as a panic does.
+func TestPipelineRunLeavingThroughGoexit(t *testing.T) {
+	t.Parallel()
+	exits := func(p *Pipeline) {
+		QueueRow(p, stepDesc.StmtID, stepDesc, RenderInput{}, MakeVariantKey(stepDesc.StmtID, 0, 0, 0), nil, nil, nil, func(RowScanner, *int64) error {
+			stdruntime.Goexit()
+			return nil
+		})
+	}
+	for name, run := range map[string]func(e *logEnv){
+		"PipelineTx": func(e *logEnv) {
+			_ = DBPipelineTx(e.ctx, &e.db, nil, func(p *Pipeline) error { exits(p); return nil })
+		},
+		"PipelineTx, in a block": func(e *logEnv) {
+			_ = DBPipelineTx(e.ctx, &e.db, nil, func(p *Pipeline) error { try(p, exits); return nil })
+		},
+		"standalone": func(e *logEnv) {
+			_ = DBPipeline(e.ctx, &e.db, func(p *Pipeline) error { exits(p); return nil })
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newLogEnv(t, &logDriver{rows: int64(1)})
+			done := make(chan struct{})
+			go func() { defer close(done); run(e) }()
+			<-done
+			if got := e.drv.entries(); slices.Contains(got, "COMMIT") || got[len(got)-1] != "ROLLBACK" {
+				t.Errorf("sent %q", got)
+			}
+			if n := e.db.db.Stats().InUse; n != 0 {
+				t.Errorf("%d connections still in use", n)
+			}
+		})
+	}
+}
+
 // A block needs its level of the transaction to itself, the levels that Try bodies and nested PipelineTx open
 // included: a view made meanwhile belongs to the innermost one.
 func TestTryBesideOtherWorkOfItsLevel(t *testing.T) {
 	t.Parallel()
 	// peerThenBlock queues a read during whose scan work of another view of sqlTx is admitted, which ends when
 	// its level is waited for, and a block.
-	peerThenBlock := func(t *testing.T, p *Pipeline, sqlTx *sql.Tx, ran, done chan struct{}) {
+	peerThenBlock := func(t *testing.T, p *Pipeline, sqlTx *sql.Tx, ran chan struct{}, peers *sync.WaitGroup) {
 		QueueRow(p, stepDesc.StmtID, stepDesc, RenderInput{}, MakeVariantKey(stepDesc.StmtID, 0, 0, 0), nil, nil, nil, func(r RowScanner, d *int64) error {
 			view := registerTxStmtCache(sqlTx)
 			must(t, view.admit())
+			peers.Add(1) // only a scan that ran has a peer to wait for
 			go func() {
-				defer close(done)
+				defer peers.Done()
 				awaitClosing(t, view.scope, ran)
 				view.leave()
 				must(t, view.Close())
@@ -642,15 +734,15 @@ func TestTryBesideOtherWorkOfItsLevel(t *testing.T) {
 		})
 		try(p, func(p *Pipeline) { queueOn(p, stepDesc) })
 	}
-	for name, run := range map[string]func(t *testing.T, e *logEnv, tx *Tx, ran, done chan struct{}) error{
-		"in a body": func(t *testing.T, e *logEnv, tx *Tx, ran, done chan struct{}) error {
+	for name, run := range map[string]func(t *testing.T, e *logEnv, tx *Tx, ran chan struct{}, peers *sync.WaitGroup) error{
+		"in a body": func(t *testing.T, e *logEnv, tx *Tx, ran chan struct{}, peers *sync.WaitGroup) error {
 			return TxRun(e.ctx, tx, func(p *Pipeline) {
-				try(p, func(p *Pipeline) { peerThenBlock(t, p, tx.tc.tx, ran, done) })
+				try(p, func(p *Pipeline) { peerThenBlock(t, p, tx.tc.tx, ran, peers) })
 			})
 		},
-		"in a nested PipelineTx": func(t *testing.T, e *logEnv, tx *Tx, ran, done chan struct{}) error {
+		"in a nested PipelineTx": func(t *testing.T, e *logEnv, tx *Tx, ran chan struct{}, peers *sync.WaitGroup) error {
 			return RunPipelineTx(e.ctx, tx.db, tx.cache, tx.tc, false, 0, nil, nil, func(p *Pipeline) error {
-				peerThenBlock(t, p, tx.tc.tx, ran, done)
+				peerThenBlock(t, p, tx.tc.tx, ran, peers)
 				return nil
 			})
 		},
@@ -661,11 +753,18 @@ func TestTryBesideOtherWorkOfItsLevel(t *testing.T) {
 			sqlTx, err := e.db.db.Begin()
 			must(t, err)
 			joined := JoinTx(&e.db, sqlTx) // its views find each other; those of a runtime.DB's own InTx do not
-			ran, done := make(chan struct{}), make(chan struct{})
-			runErr := run(t, e, &joined, ran, done)
-			close(ran)
-			<-done
-			must(t, TxClose(&joined), sqlTx.Rollback())
+			ran, peers := make(chan struct{}), new(sync.WaitGroup)
+			var once sync.Once
+			endRun := func() { once.Do(func() { close(ran) }) }
+			t.Cleanup(func() { // also when the run returned before a scan started the peer, or the test failed
+				endRun()
+				peers.Wait()
+				if err := errors.Join(TxClose(&joined), sqlTx.Rollback()); err != nil {
+					t.Error(err)
+				}
+			})
+			runErr := run(t, e, &joined, ran, peers)
+			endRun()
 			if !errors.Is(runErr, ErrInvalidArgument) || !strings.Contains(runErr.Error(), "a Try block cannot start") {
 				t.Fatalf("err = %v, sent %q", runErr, e.drv.entries())
 			}
@@ -725,7 +824,10 @@ func TestTryDepthInNestedTransactions(t *testing.T) {
 		if levels > 0 {
 			return e.nested(tx, func(in *Tx) error { return within(in, levels-1, blocks) })
 		}
-		return TxRun(e.ctx, tx, func(p *Pipeline) { nestTries(p, blocks, func(p *Pipeline) { queueOn(p, stepDesc) }) })
+		return TxRun(e.ctx, tx, func(p *Pipeline) {
+			queueOn(p, stepDesc) // sent before the blocks, were the run not refused as a whole
+			nestTries(p, blocks, func(p *Pipeline) { queueOn(p, stepDesc) })
+		})
 	}
 	must(t, e.inTx(func(tx *Tx) error { return within(tx, maxNesting-4, 4) }))
 	sent := len(e.drv.entries())
@@ -758,6 +860,17 @@ func TestTryIsRetriedByTheRootOnly(t *testing.T) {
 	}))
 	if attempts != 2 || block.Err() != nil {
 		t.Fatalf("attempts %d, block %v", attempts, block.Err())
+	}
+	// the failed transaction ended before the second one began, which is the only one committed
+	got := e.drv.entries()
+	begins := []int{}
+	for i, entry := range got {
+		if entry == "BEGIN" {
+			begins = append(begins, i)
+		}
+	}
+	if len(begins) != 2 || got[begins[1]-1] != "ROLLBACK" || slices.Contains(got[:begins[1]], "COMMIT") || got[len(got)-1] != "COMMIT" || slices.Contains(got[begins[1]:], "ROLLBACK") {
+		t.Errorf("sent %q", got)
 	}
 }
 
@@ -839,5 +952,33 @@ func TestTryIsNotHandedToWireDrivers(t *testing.T) {
 	}
 	if FallbackTry.String() != "try-block" {
 		t.Error(FallbackTry.String())
+	}
+}
+
+// What is sent for a pipeline whose operations send no SQL (empty VALUES): nothing, unless an assertion on one of
+// them sits in a block, which is decided only when the block runs. Then a pipeline of a generated package (one
+// that knows its engine) begins its transaction, takes the sequential path and, where the single round trip is
+// required, is refused.
+func TestTryAssertedOperationWithNothingToSend(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		build   func(*Pipeline)
+		refused bool
+	}{
+		"unasserted": {func(p *Pipeline) { try(p, func(p *Pipeline) { p.QueueExecNoop() }) }, false},
+		"asserted":   {func(p *Pipeline) { try(p, func(p *Pipeline) { p.QueueExecNoop().AssertRows(0) }) }, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newLogEnv(t, &logDriver{wire: 1}, WithWire(WireRequired))
+			err := RunPipelineTx(e.ctx, e.db.db, e.db.cache, nil, true, EnginePostgres, nil, nil, func(p *Pipeline) error { c.build(p); return nil })
+			var wr *WireRequiredError
+			if refused := errors.As(err, &wr); refused != c.refused || (!c.refused && err != nil) {
+				t.Errorf("err = %v, sent %q", err, e.drv.entries())
+			}
+			if sent := e.drv.entries(); slices.Contains(sent, "stmt") {
+				t.Errorf("sent %q", sent)
+			}
+		})
 	}
 }

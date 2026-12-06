@@ -2550,14 +2550,7 @@ func (p *Pipeline) flushStandalone() error {
 	if err != nil {
 		return err
 	}
-	tc := newPrivateTxStmtCache(tx)
-	defer endPrivateTx(tx, tc)
-	p.txCache = tc
-	if err := p.flushInTx(); err != nil {
-		_ = tx.Rollback()
-		return err
-	}
-	return CommitTx(p.ctx, tx)
+	return p.runInPrivateTx(tx, func() error { return CommitTx(p.ctx, tx) })
 }
 
 // flushOwnTx runs a PipelineTx attempt: the runtime owns the transaction. With a wire.TxPipeliner
@@ -2574,31 +2567,39 @@ func (p *Pipeline) flushOwnTx() error {
 	if err != nil {
 		return p.dbFailed(err)
 	}
-	tc := newPrivateTxStmtCache(tx)
-	defer endPrivateTx(tx, tc)
-	p.txCache = tc
-	if err := p.flushInTx(); err != nil {
-		_ = tx.Rollback()
-		return err
-	}
-	if err := p.ctx.Err(); err != nil { // no COMMIT is sent: not a failure of one
-		_ = tx.Rollback()
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return p.commitFailed(err)
-	}
-	return nil
+	return p.runInPrivateTx(tx, func() error {
+		if err := p.ctx.Err(); err != nil { // no COMMIT is sent: not a failure of one
+			_ = tx.Rollback()
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return p.commitFailed(err)
+		}
+		return nil
+	})
 }
 
-// endPrivateTx, deferred by the run that began tx for itself, closes the cache of tx and, when the run panicked,
-// rolls tx back before the panic goes on.
-func endPrivateTx(tx *sql.Tx, tc *TxStmtCache) {
-	_ = tc.Close()
-	if r := recover(); r != nil {
+// runInPrivateTx runs p's operations in tx, which the run began for itself, then ends it with finish, which
+// commits or rolls it back. A run that leaves any other way, by a panic or runtime.Goexit (t.FailNow in a result's
+// scan function), rolls tx back, so that its connection is given back, before the exit goes on.
+func (p *Pipeline) runInPrivateTx(tx *sql.Tx, finish func() error) error {
+	tc := newPrivateTxStmtCache(tx)
+	ended := false
+	defer func() {
+		_ = tc.Close()
+		if !ended {
+			_ = tx.Rollback()
+		}
+	}()
+	p.txCache = tc
+	err := p.flushInTx()
+	if err != nil {
 		_ = tx.Rollback()
-		panic(r)
+	} else {
+		err = finish()
 	}
+	ended = true
+	return err
 }
 
 // TxRetryPolicy configures automatic exponential-backoff retries on transient transaction conflicts.

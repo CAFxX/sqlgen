@@ -104,7 +104,10 @@ func (c *logConn) BeginTx(context.Context, driver.TxOptions) (driver.Tx, error) 
 }
 
 func statementName(query string) string {
-	if strings.HasPrefix(query, "UPDATE") {
+	switch {
+	case query == elseDesc.StaticSQL:
+		return "stmt else"
+	case strings.HasPrefix(query, "UPDATE"):
 		return "stmt"
 	}
 	return query

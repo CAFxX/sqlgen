@@ -597,15 +597,17 @@ func TestTryProgramsMatchAModel(t *testing.T) {
 							_, reports[id] = fut.Get()
 						}
 						for id, err := range reports {
-							if err == nil {
-								t.Fatalf("%s: step %d of a failed pipeline has a result", name, id)
-							} else if errors.Is(err, runtime.ErrRolledBack) {
-								t.Fatalf("%s: step %d of a failed pipeline: %v", name, id, err)
+							// the pipeline's error, which is also that of the step that failed it
+							if err != outcome.err {
+								t.Fatalf("%s: step %d of a failed pipeline reports %v, want %v", name, id, err, outcome.err)
 							}
 						}
 					} else {
 						if outcome.err != nil {
 							t.Fatalf("%s: %v", name, outcome.err)
+						}
+						if kind == "Flush joined" && !outcome.usable {
+							t.Fatalf("%s: the joined transaction is not usable after a successful pipeline", name)
 						}
 						for _, cause := range m.outcome {
 							if cause != nil {

@@ -128,19 +128,16 @@ func (r blockRef) within(outer blockRef) bool {
 	return false
 }
 
-// fate says how what was queued at r ended, in a pipeline that ran successfully: nil when it ran and stands,
-// the *RolledBackError of the innermost block that undid it, ErrBranchNotTaken when it never ran.
+// fate says how what was queued at r ended, in a pipeline that ran successfully: the *RolledBackError of the
+// innermost block that undid it, or nil. That it never ran is not said here: what was queued reports that itself
+// (skipped), as a block does (its outcome).
 func (r blockRef) fate() error {
-	var err error
 	for ; r.b != nil; r = r.b.at {
-		switch {
-		case !r.alt && r.b.outcome == blockRolledBack:
+		if !r.alt && r.b.outcome == blockRolledBack {
 			return r.b.err
-		case r.b.outcome == blockNotRun || r.alt && r.b.outcome == blockCommitted:
-			err = ErrBranchNotTaken
 		}
 	}
-	return err
+	return nil
 }
 
 // describe names the block of r and says which of its outcomes lets what was queued at r be used outside it.
@@ -428,6 +425,12 @@ func (p *Pipeline) runBody(ctx context.Context, x opRun, b *tryBlock) opFailure 
 			around.scope.fail(err, false)
 		}
 	}
+	returned := false
+	defer func() {
+		if !returned { // a panic or runtime.Goexit: the savepoint is undone, and the level around is doomed
+			lose(errNoReturn)
+		}
+	}()
 	err := around.nest(ctx, nestBlock, func(tc *TxStmtCache) error {
 		entered = true
 		p.txCache = tc
@@ -443,6 +446,7 @@ func (p *Pipeline) runBody(ctx context.Context, x opRun, b *tryBlock) opFailure 
 		lose(f.err)
 		return f.err
 	})
+	returned = true
 	switch {
 	case f.err == nil && err == nil:
 		return f
