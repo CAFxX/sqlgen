@@ -41,6 +41,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -112,8 +113,49 @@ type connector struct {
 	// savepoints: the server prepares ROLLBACK TO SAVEPOINT (rt.MySQLFlavor.PreparesSavepoints).
 	savepoints bool
 
+	// retryAt is the earliest time a companion is opened again after an attempt whose probe or init ended with no
+	// verdict (noVerdict): a server that keeps failing that way is not asked by every pipeline. now is the clock
+	// (nil: time.Now); tests set it.
+	retryAt time.Time
+	now     func() time.Time
+
 	// rewrite, set by tests only, changes the text of every round trip of a batch before it is sent.
 	rewrite func(string) string
+}
+
+// retryInterval is how long, after a companion's probe or init ended with no verdict, the pipelines of the connector
+// run sequentially without opening one: a server that is short of a resource, shutting down or killing sessions is
+// not dialled, initialised and probed by every pipeline. One attempt per interval at most, and the first success
+// or verdict ends it.
+const retryInterval = 5 * time.Second
+
+// errCoolingDown is why no companion is opened while the connector waits to probe again (the pipeline runs
+// sequentially: see userConn.pipeline).
+var errCoolingDown = errors.New("mysqlwire: the last attempt to open a pipeline connection was inconclusive, " +
+	"not trying again yet")
+
+func (c *connector) clock() time.Time {
+	if c.now != nil {
+		return c.now()
+	}
+	return time.Now()
+}
+
+// coolingDown reports whether a companion must not be opened yet (see retryInterval).
+func (c *connector) coolingDown() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.clock().Before(c.retryAt)
+}
+
+// inconclusive starts the wait before the next attempt, when what the server runs is still unknown: once it is
+// known, a companion that failed to initialise says something about that connection only.
+func (c *connector) inconclusive() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.state == capUnknown {
+		c.retryAt = c.clock().Add(retryInterval)
+	}
 }
 
 // Driver is the pooled connections' driver, marked so that the runtime can tell a pipeline that runs in a
@@ -133,6 +175,9 @@ func (c *connector) Connect(ctx context.Context) (driver.Conn, error) {
 // connectPipe opens a companion: a multi-statement connection that runs batches only. It returns nil,
 // with nothing left open, when the server cannot run pipelines; err is a failure to connect.
 func (c *connector) connectPipe(ctx context.Context) (*conn, error) {
+	if c.coolingDown() {
+		return nil, errCoolingDown
+	}
 	dc, err := c.multi.Connect(ctx)
 	if err != nil {
 		return nil, err
@@ -145,6 +190,7 @@ func (c *connector) connectPipe(ctx context.Context) (*conn, error) {
 	cn := &conn{Conn: dc, qc: qc, c: c}
 	if err := cn.init(ctx); err != nil {
 		_ = dc.Close()
+		c.inconclusive()
 		return nil, err
 	}
 	if !cn.pipelining {
@@ -250,17 +296,26 @@ func (c *connector) probe(ctx context.Context, cn *conn, version string) error {
 	return nil
 }
 
-// noVerdict reports whether err, the failure of a probe, says nothing lasting about what the server runs: a
-// transport error, or a server error that it is short of a resource for now (1461: max_prepared_stmt_count
-// reached; 1037: out of memory). The connector then probes again with its next companion. Any other server error
-// is a verdict, kept for the connector's lifetime.
+// noVerdict reports whether err, the failure of a probe or of init, says nothing lasting about what the server runs.
+// Only the server errors that say it cannot or may not run what the probes ask for are verdicts, kept for the
+// connector's lifetime (see verdictErrors); everything else is no verdict: a transport error, and any error a healthy
+// server answers for a moment (shutting down, a killed query or session, a time or quota limit, out of memory or of
+// prepared statements, ...). The connector then probes again with a later companion.
 func noVerdict(err error) bool {
 	var me *mysql.MySQLError
 	if !errors.As(err, &me) {
 		return err != nil
 	}
-	return me.Number == 1461 || me.Number == 1037
+	return !slices.Contains(verdictErrors, me.Number)
 }
+
+// verdictErrors are the server errors of the probes (and of init) that a server that cannot run pipelines gives
+// for good: it does not parse what they send (1064), does not run it in the prepared statement protocol (1295: MySQL
+// for ROLLBACK TO SAVEPOINT), does not know the command (1047), the statement (1235) or the variable (1193), a proxy
+// answers for it (1105) or has lost the session's prepared statement (1243), or the account may not run it (1044,
+// 1045, 1142, 1227). Of the engines of the integration suite only MySQL's 1295 comes up; a user without privileges
+// gets none of the privilege errors from the probes on any of them.
+var verdictErrors = []uint16{1044, 1045, 1047, 1064, 1105, 1142, 1193, 1227, 1235, 1243, 1295}
 
 func (c *connector) capable() (ok, returning, tidb, forward, savepoints bool) {
 	c.mu.Lock()

@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -133,7 +132,8 @@ func (f *tryFault) rewrite(text string) string {
 
 // tryFaultRun runs program, with the context pctx, on the rows at+1..at+3 and returns their values after it, and
 // the pipeline's error.
-func tryFaultRun(t *testing.T, pctx context.Context, k *kv, plain, db *sql.DB, program func(*kv, *rt.Pipeline, int64), at int64, flush bool) (string, error) {
+func tryFaultRun(t *testing.T, pctx context.Context, k *kv, plain, db *sql.DB, program func(*kv, *rt.Pipeline, int64),
+	at int64, flush bool) (string, error) {
 	t.Helper()
 	ctx := ctxT(t)
 	if _, err := plain.ExecContext(ctx, fmt.Sprintf("INSERT INTO %s (id, v) VALUES (%d, 10), (%d, 60), (%d, 20)", k.table, at+1, at+2, at+3)); err != nil {
@@ -152,7 +152,8 @@ func tryFaultRun(t *testing.T, pctx context.Context, k *kv, plain, db *sql.DB, p
 func tryRows(t *testing.T, k *kv, plain *sql.DB, at int64) string {
 	t.Helper()
 	var v string
-	if err := plain.QueryRowContext(ctxT(t), fmt.Sprintf("SELECT GROUP_CONCAT(v ORDER BY id) FROM %s WHERE id > %d AND id < %d", k.table, at, at+10)).Scan(&v); err != nil {
+	q := fmt.Sprintf("SELECT GROUP_CONCAT(v ORDER BY id) FROM %s WHERE id > %d AND id < %d", k.table, at, at+10)
+	if err := plain.QueryRowContext(ctxT(t), q).Scan(&v); err != nil {
 		t.Fatal(err)
 	}
 	return v
@@ -211,7 +212,8 @@ func tryFaultLane(t *testing.T, e testEngine, k *kv, plain *sql.DB, lane int, at
 				t.Fatalf("%s: sequentially: %v", name, err)
 			}
 			set(-1)
-			if got, err := tryFaultRun(t, ctxT(t), k, plain, db, program, at.Add(10), flush); err != nil || got != want {
+			got, err := tryFaultRun(t, ctxT(t), k, plain, db, program, at.Add(10), flush)
+			if err != nil || got != want {
 				t.Fatalf("%s, no fault: %v, %s, want %s", name, err, got, want)
 			}
 			sites := set(-1)
@@ -374,16 +376,20 @@ func TestTryBlockContextEnds(t *testing.T) {
 						switch {
 						case !errors.Is(err, cause):
 							t.Fatalf("%s, %v before round trip %d of %d: err = %v", name, cause, end+1, turns, err)
-						case errors.Is(err, runtime.ErrCommitOutcomeUnknown) || errors.Is(err, runtime.ErrCommittedResultUnreadable):
-							t.Fatalf("%s, %v before round trip %d of %d: %v does not say that nothing was committed", name, cause, end+1, turns, err)
+						case errors.Is(err, runtime.ErrCommitOutcomeUnknown) ||
+							errors.Is(err, runtime.ErrCommittedResultUnreadable):
+							t.Fatalf("%s, %v before round trip %d of %d: %v does not say that nothing was committed",
+								name, cause, end+1, turns, err)
 						case sent != end+1:
 							t.Fatalf("%s, %v before round trip %d of %d: %d sent", name, cause, end+1, turns, sent-1)
 						case got != "10,60,20":
-							t.Fatalf("%s, %v before round trip %d of %d: the database holds %s", name, cause, end+1, turns, got)
+							t.Fatalf("%s, %v before round trip %d of %d: the database holds %s",
+								name, cause, end+1, turns, got)
 						}
 						companionClean(t, e, db)
 						if got := tryRows(t, k, plain, at); got != "10,60,20" {
-							t.Fatalf("%s, %v before round trip %d of %d: then the database holds %s", name, cause, end+1, turns, got)
+							t.Fatalf("%s, %v before round trip %d of %d: then the database holds %s",
+								name, cause, end+1, turns, got)
 						}
 						ended++
 					}
@@ -421,7 +427,9 @@ func TestTryBlockTurns(t *testing.T) {
 				t.Errorf("%s: %d round trips, want %d", name, got, want)
 			}
 		}
-		for _, undo := range [][]bool{{false, false, false, false}, {true, false, true, false}, {true, true, true, true}} {
+		for _, undo := range [][]bool{
+			{false, false, false, false}, {true, false, true, false}, {true, true, true, true},
+		} {
 			undone := int32(0)
 			for _, u := range undo {
 				if u {
@@ -474,7 +482,8 @@ func TestTryBlockConditionLeavesAcrossInserts(t *testing.T) {
 				for j := range int64(3) {
 					k.Ins(p, 8+j, 7)
 				}
-				chain = ifp(p, a.Found().And(c.NotFound()).And(b.Committed().Or(a.RowsEq(1))), func(p *rt.Pipeline) { k.Upd(p, 1000, 3) })
+				chain = ifp(p, a.Found().And(c.NotFound()).And(b.Committed().Or(a.RowsEq(1))),
+					func(p *rt.Pipeline) { k.Upd(p, 1000, 3) })
 				return nil
 			})
 			return fmt.Sprintf("err=%v taken=%v rows=%v", err, chain.Taken(0), k.rows(t, plain))
@@ -487,10 +496,10 @@ func TestTryBlockConditionLeavesAcrossInserts(t *testing.T) {
 	})
 }
 
-// The context ends between the two round trips of a batch on MySQL (behind the end of a block to be undone): the
-// pipeline fails with the context's error, and the transaction the batch began is rolled back, not left open on
-// the connection for the next pipeline's START TRANSACTION to commit.
-func TestTryBlockContextEndsBetweenTurns(t *testing.T) {
+// The end of a block that MySQL undoes in a second round trip is recognised whatever language the session's messages
+// are in (lc_messages, here set in the DSN): the messages of some quote more text than the fragment that the server
+// could not parse, and put it elsewhere (mysqlwire.SyntaxLanguages).
+func TestTryBlocksInEveryMessageLanguage(t *testing.T) {
 	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e testEngine, _, plain *sql.DB) {
 		t.Parallel()
@@ -498,36 +507,27 @@ func TestTryBlockContextEndsBetweenTurns(t *testing.T) {
 			t.Skip("one round trip: the server prepares ROLLBACK TO SAVEPOINT")
 		}
 		k := newKVTable(t, plain)
-		ctx, cancel := context.WithCancel(ctxT(t))
-		defer cancel()
-		var turns atomic.Int32
-		db, err := mysqlwire.OpenDBRewriting(e.dsn, func(s string) string {
-			if turns.Add(1) == 2 {
-				cancel()
+		sep := "?"
+		if strings.Contains(e.dsn, "?") {
+			sep = "&"
+		}
+		for _, lang := range mysqlwire.SyntaxLanguages() {
+			var turns atomic.Int32
+			dsn := e.dsn + sep + "lc_messages=%27" + lang + "%27"
+			db, err := mysqlwire.OpenDBRewriting(dsn, func(s string) string { turns.Add(1); return s })
+			if err != nil {
+				t.Fatal(err)
 			}
-			return s
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = db.Close() })
-		db.SetMaxIdleConns(1) // the next pipeline runs on the same companion
-		err = k.tx(ctx, db, nil, nil, func(p *rt.Pipeline) error {
-			k.Upd(p, 1, 1)
-			tryq(p, func(p *rt.Pipeline) {
-				k.Upd(p, 100, 2)
-				k.Upd(p, 1, 9).AssertRows(1) // fails: the block is to be undone
+			t.Cleanup(func() { _ = db.Close() })
+			var b *rt.Try[*rt.Pipeline]
+			err = k.tx(ctxT(t), db, nil, nil, func(p *rt.Pipeline) error {
+				b = tryq(p, func(p *rt.Pipeline) { k.Upd(p, 1, 9).AssertRows(1) }) // not found: undone
+				return nil
 			})
-			return nil
-		})
-		if !errors.Is(err, context.Canceled) || errors.Is(err, runtime.ErrCommitOutcomeUnknown) || turns.Load() != 2 {
-			t.Fatalf("err = %v after %d round trips, want the context's error, known not committed, after 2", err, turns.Load())
-		}
-		if err := k.tx(ctxT(t), db, nil, nil, func(p *rt.Pipeline) error { k.Upd(p, 0, 3); return nil }); err != nil {
-			t.Fatal(err)
-		}
-		if got := k.rows(t, plain); !slices.Equal(got, orig) {
-			t.Errorf("rows %v, want %v: the failed pipeline was committed later", got, orig)
+			if err != nil || !errors.Is(b.Err(), runtime.ErrRolledBack) || turns.Load() != 2 {
+				t.Errorf("lc_messages=%s: err = %v, block %v, %d round trips; want the block undone in 2",
+					lang, err, b.Err(), turns.Load())
+			}
 		}
 	})
 }

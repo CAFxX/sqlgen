@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -26,8 +27,24 @@ var tryDesc = &rt.QueryDescriptor{Name: "Upd", StmtID: 1, StmtVerb: rt.VerbUpdat
 func endOfBlock(n string) error { return syntaxErrorNear("sqlgen:try:" + n) }
 
 // syntaxErrorNear is MySQL's error for a statement that is not SQL from fragment on.
-func syntaxErrorNear(fragment string) error {
-	return &mysql.MySQLError{Number: 1064, Message: "You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near '" + fragment + "' at line 1"}
+func syntaxErrorNear(fragment string) error { return syntaxErrorIn(syntaxMessages[0].format, fragment) }
+
+// syntaxErrorIn is the error 1064 of a server that words it as format does, quoting fragment as the text it could not
+// parse.
+func syntaxErrorIn(format, fragment string) error {
+	return &mysql.MySQLError{Number: 1064, Message: fmt.Sprintf(format, fragment)}
+}
+
+// syntaxMessages are the messages of error 1064 in the languages a session can ask for (lc_messages), as the engines
+// render them (the real-engine TestTryBlocksInEveryMessageLanguage runs them): the quoted fragment is not the first
+// text
+// they quote, and anything may follow it.
+var syntaxMessages = []struct{ name, format string }{
+	{"en_US", "You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version " +
+		"for the right syntax to use near '%s' at line 1"},
+	{"hu_HU", "A Szintaktikai hiba a '%s'-hez kozeli a 1 sorban"},
+	{"ko_KR", "'SQL 구문에 오류가 있습니다.' 에러 같읍니다. ('%s' 명령어 라인 1)"},
+	{"sr_RS", "'Imate grešku u vašoj SQL sintaksi' u iskazu '%s' na liniji 1"},
 }
 
 // summaryOf answers the summary SELECT at the end of q: each variable gets its value in vals, 0 if it has none.
@@ -44,7 +61,9 @@ func summaryOf(q string, vals map[string]int64) driver.Rows {
 // tryRun runs, on a companion of a MySQL server that route answers, a PipelineTx of two blocks, each with an
 // assertion, and a statement behind them; it returns the pipeline's error, the blocks', the companion's queries
 // behind the probes, and the companion.
-func tryRun(t *testing.T, ctx context.Context, route func(q string) (driver.Rows, error, bool)) (err error, blocks [2]error, batches []string, comp *validConn) {
+func tryRun(t *testing.T, ctx context.Context, route func(q string) (driver.Rows, error, bool)) (
+	err error, blocks [2]error, batches []string, comp *validConn,
+) {
 	t.Helper()
 	comp = &validConn{minConn: capableConn(), valid: true}
 	comp.sp = func() (driver.Rows, error) { return nil, myErr(1295) } // MySQL
@@ -92,7 +111,7 @@ func TestProbeOfSavepoints(t *testing.T) {
 		{"refused when closed", func() (driver.Rows, error) { r := rowsOf(fset{}); r.closeErr = myErr(1295); return r, nil }, false, capYes},
 		{"another refusal (a proxy)", func() (driver.Rows, error) { return nil, myErr(1064) }, false, capYes},
 		{"transport error", func() (driver.Rows, error) { return nil, errTransport }, false, capUnknown},
-		{"short of prepared statements (MariaDB's max_prepared_stmt_count)", func() (driver.Rows, error) { return nil, myErr(1461) }, false, capUnknown},
+		{"short of prepared statements (MariaDB's limit)", probeFails(myErr(1461)), false, capUnknown},
 		{"short of memory", func() (driver.Rows, error) { return nil, myErr(1037) }, false, capUnknown},
 		{"transport error when closed", func() (driver.Rows, error) { r := rowsOf(fset{}); r.closeErr = errTransport; return r, nil }, false, capUnknown},
 	} {
@@ -107,33 +126,41 @@ func TestProbeOfSavepoints(t *testing.T) {
 }
 
 // Each block rolled back costs one more round trip, which sends the ROLLBACK TO SAVEPOINT and the rest of the
-// batch; the outcomes are those of the sequential path.
+// batch; the outcomes are those of the sequential path, whatever the language of the server's messages.
 func TestTryBlocksResumeBehindTheEndOfEachBlockUndone(t *testing.T) {
 	t.Parallel()
-	counts := map[string]int64{"@sqlgen_f": -1, "@sqlgen_n0": 0, "@sqlgen_n1": 0, "@sqlgen_n2": 1, "@sqlgen_t0": 0, "@sqlgen_t1": 1}
-	turn := 0
-	err, blocks, batches, _ := tryRun(t, context.Background(), func(q string) (driver.Rows, error, bool) {
-		if !strings.HasPrefix(q, "SET @sqlgen_p=-1;") && !strings.HasPrefix(q, "ROLLBACK TO SAVEPOINT") {
-			return nil, nil, false
-		}
-		turn++
-		if turn <= 2 {
-			return nil, endOfBlock(string(rune('0' + turn - 1))), true
-		}
-		return summaryOf(q, counts), nil, true
-	})
-	if err != nil || !errors.Is(blocks[0], runtime.ErrRolledBack) || !errors.Is(blocks[1], runtime.ErrRolledBack) {
-		t.Fatalf("err = %v, blocks %v", err, blocks)
-	}
-	if len(batches) != 3 {
-		t.Fatalf("%d turns, want 3: %q", len(batches), batches)
-	}
-	for n, q := range batches[1:] {
-		sp := "sqlgen_sp_t" + string(rune('0'+n)) + "b"
-		at := strings.Index(batches[0], "RELEASE SAVEPOINT "+sp+";")
-		if at < 0 || q != "ROLLBACK TO SAVEPOINT "+sp+";"+batches[0][at:] {
-			t.Fatalf("turn %d = %q, want the rest of the batch from block %d's end", n+2, q, n)
-		}
+	for _, lang := range syntaxMessages {
+		t.Run(lang.name, func(t *testing.T) {
+			t.Parallel()
+			counts := map[string]int64{
+				"@sqlgen_f": -1, "@sqlgen_n0": 0, "@sqlgen_n1": 0, "@sqlgen_n2": 1, "@sqlgen_t0": 0, "@sqlgen_t1": 1,
+			}
+			turn := 0
+			err, blocks, batches, _ := tryRun(t, context.Background(), func(q string) (driver.Rows, error, bool) {
+				if !strings.HasPrefix(q, "SET @sqlgen_p=-1;") && !strings.HasPrefix(q, "ROLLBACK TO SAVEPOINT") {
+					return nil, nil, false
+				}
+				turn++
+				if turn <= 2 {
+					return nil, syntaxErrorIn(lang.format, "sqlgen:try:"+string(rune('0'+turn-1))), true
+				}
+				return summaryOf(q, counts), nil, true
+			})
+			if err != nil || !errors.Is(blocks[0], runtime.ErrRolledBack) ||
+				!errors.Is(blocks[1], runtime.ErrRolledBack) {
+				t.Fatalf("err = %v, blocks %v", err, blocks)
+			}
+			if len(batches) != 3 {
+				t.Fatalf("%d turns, want 3: %q", len(batches), batches)
+			}
+			for n, q := range batches[1:] {
+				sp := "sqlgen_sp_t" + string(rune('0'+n)) + "b"
+				at := strings.Index(batches[0], "RELEASE SAVEPOINT "+sp+";")
+				if at < 0 || q != "ROLLBACK TO SAVEPOINT "+sp+";"+batches[0][at:] {
+					t.Fatalf("turn %d = %q, want the rest of the batch from block %d's end", n+2, q, n)
+				}
+			}
+		})
 	}
 }
 
@@ -154,13 +181,21 @@ func TestTryBlocksFailOnAnyOtherError(t *testing.T) {
 		// a statement that is not SQL whose text quotes the marker: only the whole fragment is an end
 		{"a fragment that begins with an end", []error{syntaxErrorNear("sqlgen:try:0 x")}},
 		{"a fragment that ends with an end", []error{syntaxErrorNear("x sqlgen:try:0")}},
-		{"a fragment that quotes an end", []error{syntaxErrorNear("SELECT 'sqlgen:try:0' FROM t")}},
 		{"an end not quoted", []error{&mysql.MySQLError{Number: 1064, Message: "near sqlgen:try:0 at line 1"}}},
 		{"an end with a leading zero", []error{syntaxErrorNear("sqlgen:try:00")}},
 		{"an end without a number", []error{syntaxErrorNear("sqlgen:try:")}},
 		{"an end with a sign", []error{syntaxErrorNear("sqlgen:try:+0")}},
 		{"an end beyond any int", []error{syntaxErrorNear("sqlgen:try:99999999999999999999")}},
-		{"another error naming an end", []error{&mysql.MySQLError{Number: 1146, Message: "Table 'sqlgen:try:0' doesn't exist"}}},
+		{"another error naming an end", []error{
+			&mysql.MySQLError{Number: 1146, Message: "Table 'sqlgen:try:0' doesn't exist"},
+		}},
+		{"the same end twice, in another language", []error{
+			endOfBlock("0"), syntaxErrorIn(syntaxMessages[2].format, "sqlgen:try:0"),
+		}},
+		{"a syntax error that is not an end, in another language", []error{
+			syntaxErrorIn(syntaxMessages[3].format, "x"),
+		}},
+		{"another, behind the end of a block", []error{endOfBlock("0"), syntaxErrorIn(syntaxMessages[1].format, "x")}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -205,7 +240,7 @@ func TestTryBlocksEndedBetweenTurns(t *testing.T) {
 		closed   bool                        // the companion is closed
 	}{
 		{"the context ends", nil, recovered, false, 2, false},
-		{"the context ends, the rollback fails", nil, func() (driver.Rows, error) { return nil, errTransport }, false, 2, true},
+		{"the context ends, the rollback fails", nil, probeFails(errTransport), false, 2, true},
 		{"the driver sees the context end before it sends", context.Canceled, recovered, true, 3, false},
 		{"the connection is lost", errTransport, recovered, true, 2, true},
 		{"the driver finds the connection gone", driver.ErrBadConn, recovered, true, 2, true},
@@ -242,9 +277,29 @@ func TestTryBlocksEndedBetweenTurns(t *testing.T) {
 			if len(batches) != c.turns || comp.closed != c.closed {
 				t.Fatalf("queries %q, companion closed: %v", batches, comp.closed)
 			}
-			if c.turns > 2 && !strings.HasPrefix(batches[2], "ROLLBACK;SELECT @sqlgen_p;") || c.second == nil && !strings.HasPrefix(batches[1], "ROLLBACK;SELECT @sqlgen_p;") {
+			const recovery = "ROLLBACK;SELECT @sqlgen_p;"
+			if c.turns > 2 && !strings.HasPrefix(batches[2], recovery) ||
+				c.second == nil && !strings.HasPrefix(batches[1], recovery) {
 				t.Fatalf("no rollback: %q", batches)
 			}
 		})
+	}
+}
+
+// A context that has ended before the first round trip leaves nothing to undo: the batch sends nothing, the
+// companion is not asked to roll back, and the failure says that nothing was committed.
+func TestTryBlocksContextEndedBeforeTheFirstTurn(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	err, _, batches, comp := tryRun(t, ctx, func(q string) (driver.Rows, error, bool) {
+		if strings.HasPrefix(q, "SELECT @@max_allowed_packet") {
+			cancel() // the companion has just been opened: the batch is about to be sent
+		}
+		return nil, nil, false
+	})
+	if !errors.Is(err, context.Canceled) || errors.Is(err, runtime.ErrCommitOutcomeUnknown) || len(batches) != 0 ||
+		comp.closed {
+		t.Fatalf("err = %v, queries %q, companion closed: %v", err, batches, comp.closed)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -121,7 +122,8 @@ func (c *minConn) failed(err error) error {
 // anything was sent, which leave go-sql-driver's connection usable.
 func killsConn(err error) bool {
 	var me *mysql.MySQLError
-	return err != nil && !errors.As(err, &me) && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
+	return err != nil && !errors.As(err, &me) && !errors.Is(err, context.Canceled) &&
+		!errors.Is(err, context.DeadlineExceeded)
 }
 
 func (c *minConn) QueryContext(_ context.Context, q string, _ []driver.NamedValue) (driver.Rows, error) {
@@ -361,6 +363,11 @@ func TestWireFlavorAndErrorTypes(t *testing.T) {
 	}
 }
 
+// probeFails answers a query with err.
+func probeFails(err error) func() (driver.Rows, error) {
+	return func() (driver.Rows, error) { return nil, err }
+}
+
 func probeRows(sets ...fset) *frows { return rowsOf(sets...) }
 
 func goodProbe() *frows { return probeRows(one(int64(1)), one(int64(0), int64(0), []byte("1"))) }
@@ -396,8 +403,8 @@ func TestProbeVerdicts(t *testing.T) {
 		{"success on an old mariadb", func() (driver.Rows, error) { return goodProbe(), nil }, "10.4.0-MariaDB", false, capYes, false},
 		{"server error is a verdict", func() (driver.Rows, error) { return nil, myErr(1064) }, "", false, capNo, false},
 		{"transport error is not", func() (driver.Rows, error) { return nil, errTransport }, "", true, capUnknown, false},
-		{"a server short of prepared statements is not", func() (driver.Rows, error) { return nil, myErr(1461) }, "", true, capUnknown, false},
-		{"a server short of memory is not", func() (driver.Rows, error) { return nil, myErr(1037) }, "", true, capUnknown, false},
+		{"a server short of prepared statements is not", probeFails(myErr(1461)), "", true, capUnknown, false},
+		{"a server short of memory is not", probeFails(myErr(1037)), "", true, capUnknown, false},
 		{"first row fails", func() (driver.Rows, error) {
 			return probeRows(fset{cols: []string{"1"}, rowErr: errTransport}, one(int64(0), int64(0), int64(1))), nil
 		}, "", false, capNo, false},
@@ -438,6 +445,131 @@ func TestProbeVerdicts(t *testing.T) {
 				t.Fatalf("second probe: %d -> %d queries", before, after)
 			}
 		})
+	}
+}
+
+// Only the errors a server that cannot run pipelines gives for good are verdicts; every other error is no verdict,
+// whichever way it is wrapped: a healthy server answers some of them for a moment, and the connector would refuse
+// pipelines (or, on MariaDB and TiDB, pay one more round trip per block rolled back) for the rest of its life.
+func TestNoVerdict(t *testing.T) {
+	t.Parallel()
+	verdicts := []uint16{1044, 1045, 1047, 1064, 1105, 1142, 1193, 1227, 1235, 1243, 1295}
+	for n := range 1 << 16 {
+		want := !slices.Contains(verdicts, uint16(n))
+		e := myErr(uint16(n))
+		for _, err := range []error{e, fmt.Errorf("probe: %w", e), errors.Join(nil, e)} {
+			if got := noVerdict(err); got != want {
+				t.Fatalf("noVerdict(%v) = %v, want %v", err, got, want)
+			}
+		}
+	}
+	for _, err := range []error{errTransport, io.EOF, driver.ErrBadConn, context.DeadlineExceeded} {
+		if !noVerdict(err) {
+			t.Errorf("noVerdict(%v) = false", err)
+		}
+	}
+	if noVerdict(nil) {
+		t.Error("no error is a verdict")
+	}
+}
+
+// A server error that a healthy server answers for a moment (1053 shutting down, 1317 KILL QUERY, 1927 and 4031 a
+// killed session, 1969 and 3024 a time limit, 1226 a quota, ...) is no verdict wherever it comes: from init, from the
+// probe's first query, or from the savepoint probe of MariaDB and TiDB. Nothing is remembered; the connect fails.
+func TestTransientServerErrorsAreNoVerdict(t *testing.T) {
+	t.Parallel()
+	for _, n := range []uint16{1053, 1317, 1927, 4031, 1969, 3024, 1226} {
+		// the first probe query
+		conn, cn, _ := probeConn(func() (driver.Rows, error) { return nil, myErr(n) })
+		if err := conn.probe(context.Background(), cn, "8.4.0"); err == nil || conn.state != capUnknown {
+			t.Errorf("error %d on the probe: err = %v, state %v", n, err, conn.state)
+		}
+		// the savepoint probe
+		conn, cn, mc := probeConn(func() (driver.Rows, error) { return goodProbe(), nil })
+		mc.sp = func() (driver.Rows, error) { return nil, myErr(n) }
+		if err := conn.probe(context.Background(), cn, "11.4.2-MariaDB"); err == nil || conn.state != capUnknown {
+			t.Errorf("error %d on the savepoint probe of MariaDB: err = %v, state %v", n, err, conn.state)
+		}
+		// init
+		ic := newConn(&minConn{script: []resp{{nil, myErr(n)}}})
+		ic.c = &connector{}
+		if err := ic.init(context.Background()); err == nil || ic.c.refused() {
+			t.Errorf("error %d on init: err = %v, refused %v", n, err, ic.c.refused())
+		}
+	}
+}
+
+// A connector whose companion's init or probe ended with no verdict opens no companion for retryInterval, so a server
+// that keeps failing that way is dialled once per interval and not by every pipeline.
+func TestConnectPipeWaitsAfterNoVerdict(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	now := time.Unix(1000, 0)
+	dials := &seqConnector{}
+	c := &connector{multi: dials, now: func() time.Time { return now }}
+	attempt := func(conns ...*minConn) (cn *conn, err error) {
+		for _, mc := range conns {
+			dials.conns = append(dials.conns, mc)
+		}
+		return c.connectPipe(ctx)
+	}
+	failing := func() *minConn { return &minConn{script: []resp{{err: errTransport}}} }
+
+	mc := failing()
+	if _, err := attempt(mc); !errors.Is(err, errTransport) || !mc.closed || dials.n != 1 {
+		t.Fatalf("the first attempt: err = %v, closed %v, %d dials", err, mc.closed, dials.n)
+	}
+	for _, wait := range []time.Duration{0, retryInterval / 2, retryInterval - 1} {
+		now = time.Unix(1000, 0).Add(wait)
+		if cn, err := attempt(failing()); cn != nil || !errors.Is(err, errCoolingDown) || dials.n != 1 {
+			t.Fatalf("%v after the failure: cn = %v, err = %v, %d dials", wait, cn, err, dials.n)
+		}
+	}
+	dials.conns = nil // the companions queued above were never asked for
+	now = time.Unix(1000, 0).Add(retryInterval)
+	mc = failing()
+	if _, err := attempt(mc); !errors.Is(err, errTransport) || dials.n != 2 {
+		t.Fatalf("after the interval: err = %v, %d dials", err, dials.n)
+	}
+	now = now.Add(retryInterval - 1) // the interval restarts with each failed attempt
+	if _, err := attempt(); !errors.Is(err, errCoolingDown) || dials.n != 2 {
+		t.Fatalf("after another failure: err = %v, %d dials", err, dials.n)
+	}
+	now = now.Add(1)
+	if cn, err := attempt(capableConn()); err != nil || cn == nil || dials.n != 3 {
+		t.Fatalf("success: cn = %v, err = %v, %d dials", cn, err, dials.n)
+	}
+	if cn, err := attempt(capableConn()); err != nil || cn == nil || dials.n != 4 { // nothing waits any more
+		t.Fatalf("after the success: cn = %v, err = %v, %d dials", cn, err, dials.n)
+	}
+}
+
+// Once the connector knows what the server runs, a companion that fails to initialise (one dial that met a restart)
+// does not make the others wait: nothing is being probed.
+func TestConnectPipeDoesNotWaitOnceProbed(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1000, 0)
+	dials := &seqConnector{conns: []driver.Conn{&minConn{script: []resp{{err: errTransport}}}, capableConn()}}
+	c := &connector{multi: dials, now: func() time.Time { return now }, state: capYes}
+	if _, err := c.connectPipe(context.Background()); !errors.Is(err, errTransport) {
+		t.Fatalf("err = %v", err)
+	}
+	if cn, err := c.connectPipe(context.Background()); err != nil || cn == nil {
+		t.Fatalf("the next companion: cn = %v, err = %v", cn, err)
+	}
+}
+
+// The connector's own clock is the wall clock.
+func TestConnectorClock(t *testing.T) {
+	t.Parallel()
+	c := &connector{}
+	before := time.Now()
+	if got := c.clock(); got.Before(before) || c.coolingDown() {
+		t.Fatalf("clock %v, cooling down: %v", got, c.coolingDown())
+	}
+	c.inconclusive()
+	if !c.coolingDown() {
+		t.Fatal("not cooling down after an inconclusive attempt")
 	}
 }
 
@@ -502,7 +634,7 @@ func TestInit(t *testing.T) {
 		{"the driver's limit is smaller", func() (driver.Rows, error) { return facts(int64(4096)), nil }, func() (driver.Rows, error) { return goodProbe(), nil }, 1000, false, true, 1000, capYes},
 		{"the driver's limit is larger", func() (driver.Rows, error) { return facts([]byte("4096")), nil }, func() (driver.Rows, error) { return goodProbe(), nil }, 1 << 20, false, true, 4096, capYes},
 		{"query refused by the server", func() (driver.Rows, error) { return nil, myErr(1193) }, nil, 0, false, false, 0, capNo},
-		{"a server short of memory", func() (driver.Rows, error) { return nil, myErr(1037) }, nil, 0, true, false, 0, capUnknown},
+		{"a server short of memory", probeFails(myErr(1037)), nil, 0, true, false, 0, capUnknown},
 		{"transport error", func() (driver.Rows, error) { return nil, errTransport }, nil, 0, true, false, 0, capUnknown},
 		{"row refused by the server", func() (driver.Rows, error) {
 			return rowsOf(fset{cols: []string{"a", "b", "c"}, rowErr: myErr(1105)}), nil
@@ -1361,7 +1493,7 @@ func TestProbeForwardingVerdicts(t *testing.T) {
 			return r, nil
 		}, false, false, capYes},
 		{"transport error", func() (driver.Rows, error) { return nil, errTransport }, true, false, capUnknown},
-		{"short of prepared statements", func() (driver.Rows, error) { return nil, myErr(1461) }, true, false, capUnknown},
+		{"short of prepared statements", probeFails(myErr(1461)), true, false, capUnknown},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, cn, mc := probeConn(func() (driver.Rows, error) { return goodProbe(), nil })

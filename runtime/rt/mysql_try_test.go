@@ -287,7 +287,6 @@ func TestMySQLTryResumeDeclines(t *testing.T) {
 		{"a sign", mysqlErrSyntax, msg("+0"), e.sets, 0},
 		{"beyond any int", mysqlErrSyntax, msg("99999999999999999999"), e.sets, 0},
 		{"a fragment that begins with the end", mysqlErrSyntax, msg("0 x"), e.sets, 0},
-		{"a fragment that quotes the end", mysqlErrSyntax, "near 'SELECT 'sqlgen:try:0' FROM t' at line 1", e.sets, 0},
 		{"quotes that do not match", mysqlErrSyntax, `near 'sqlgen:try:0" at line 1`, e.sets, 0},
 		{"one quote", mysqlErrSyntax, "near 'sqlgen:try:0", e.sets, 0},
 		{"no quotes", mysqlErrSyntax, "near sqlgen:try:0", e.sets, 0},
@@ -298,6 +297,12 @@ func TestMySQLTryResumeDeclines(t *testing.T) {
 	} {
 		if text, _, ok := b.TryResume(c.number, c.message, c.sets, c.at); ok {
 			t.Errorf("%s: resumed with %q", c.name, text)
+		}
+	}
+	// The server says it in its own language, with the fragment where its translation puts it.
+	for _, c := range localizedSyntaxErrors {
+		if _, _, ok := b.TryResume(mysqlErrSyntax, c.message(mysqlTryMarker+"0"), e.sets, 0); !ok {
+			t.Errorf("%s: the end of block 0 is not recognised", c.name)
 		}
 	}
 	b.tryEnds = nil // a server that prepares ROLLBACK TO SAVEPOINT never stops at the end of a block
@@ -391,5 +396,67 @@ func TestMySQLBlockCond(t *testing.T) {
 	writeMySQLBlockCond(&sb, &c, nil)
 	if want := "((@sqlgen_t0=-1 AND NOT (@sqlgen_t1>=0)) OR COALESCE(@sqlgen_e4,0))"; sb.String() != want {
 		t.Fatalf("got  %s\nwant %s", sb.String(), want)
+	}
+}
+
+// localizedSyntaxErrors are the messages of error 1064 as the servers render them, the fragment they could not parse
+// (%s) quoted where the language puts it (lc_messages, settable per session): MySQL and MariaDB with their
+// en_US, hu_HU, ko_KR and sr_RS messages, TiDB.
+var localizedSyntaxErrors = []localizedSyntaxError{
+	{"MySQL en_US", "You have an error in your SQL syntax; check the manual that corresponds to your MySQL " +
+		"server version for the right syntax to use near '%s' at line 1"},
+	{"MariaDB en_US", "You have an error in your SQL syntax; check the manual that corresponds to your MariaDB " +
+		"server version for the right syntax to use near '%s' at line 1"},
+	{"TiDB", `[parser:1064]You have an error in your SQL syntax; check the manual that corresponds to your TiDB ` +
+		`version for the right syntax to use near "%s" at line 1`},
+	{"hu_HU", "A Szintaktikai hiba a '%s'-hez kozeli a 1 sorban"},
+	{"ko_KR", "'SQL 구문에 오류가 있습니다.' 에러 같읍니다. ('%s' 명령어 라인 1)"},
+	{"sr_RS", "'Imate grešku u vašoj SQL sintaksi' u iskazu '%s' na liniji 1"},
+}
+
+type localizedSyntaxError struct{ name, format string }
+
+func (c localizedSyntaxError) message(fragment string) string { return fmt.Sprintf(c.format, fragment) }
+
+// The end of a block is the marker quoted anywhere in the message, however the language words the rest; a quoted
+// text that is not exactly the marker and a number as the end renders it is none, and the first one that is wins.
+func TestMySQLTryEndOf(t *testing.T) {
+	t.Parallel()
+	for _, c := range localizedSyntaxErrors {
+		for _, n := range []int{0, 7, 1234567} {
+			if got, ok := mysqlTryEndOf(c.message(mysqlTryMarker + strconv.Itoa(n))); !ok || got != n {
+				t.Errorf("%s, block %d: got %d, %v", c.name, n, got, ok)
+			}
+		}
+	}
+	for _, c := range []struct {
+		name, message string
+		n             int
+		ok            bool
+	}{
+		{"a quote of something else before it", `'x' near 'sqlgen:try:3' 'y'`, 3, true},
+		{"double quotes", `[parser:1064] near "sqlgen:try:3"`, 3, true},
+		{"the quote is the opening one", `it's near 'sqlgen:try:3'`, 3, true},
+		{"a malformed one, then an end", `near 'sqlgen:try:03' and 'sqlgen:try:4'`, 4, true},
+		{"one beyond any int, then an end", `near 'sqlgen:try:99999999999999999999' and 'sqlgen:try:5'`, 5, true},
+		{"the marker twice, an end the second time", `near 'sqlgen:try:x' 'sqlgen:try:6'`, 6, true},
+		// the position tells (TryResume)
+		{"the end of a text that is quoted", `near 'SELECT 'sqlgen:try:2' FROM t'`, 2, true},
+		{"no message", "", 0, false},
+		{"the marker is not quoted", `near sqlgen:try:3 at line 1`, 0, false},
+		{"the message begins with the marker", `sqlgen:try:3' near`, 0, false},
+		{"the message is the marker", `sqlgen:try:3`, 0, false},
+		{"only an opening quote", `near 'sqlgen:try:3`, 0, false},
+		{"another quote closes it", `near 'sqlgen:try:3"`, 0, false},
+		{"more text in the quotes", `near 'sqlgen:try:3 x'`, 0, false},
+		{"text before the marker in the quotes", `near 'x sqlgen:try:3'`, 0, false},
+		{"no digits", `near 'sqlgen:try:'`, 0, false},
+		{"a sign", `near 'sqlgen:try:-3' 'sqlgen:try:+3'`, 0, false},
+		{"a leading zero", `near 'sqlgen:try:00'`, 0, false},
+		{"beyond any int", `near 'sqlgen:try:99999999999999999999'`, 0, false},
+	} {
+		if n, ok := mysqlTryEndOf(c.message); ok != c.ok || n != c.n {
+			t.Errorf("%s: %q gives %d, %v; want %d, %v", c.name, c.message, n, ok, c.n, c.ok)
+		}
 	}
 }

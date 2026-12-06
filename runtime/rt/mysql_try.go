@@ -247,25 +247,26 @@ func (m *MySQLBatch) TryResume(number uint16, message string, sets, at int) (sql
 }
 
 // mysqlTryEndOf returns the block n whose end raised the syntax error message: the server quotes the text it
-// could not parse (MySQL: near '<text>'; TiDB: near "<text>"), and the end's text is the whole quoted fragment,
-// from the first quote to the last, exactly mysqlTryMarker and n as the end renders it. A statement of the
-// caller's that is not SQL and only contains that text is no end.
+// could not parse (MySQL: near 'text'; TiDB: near "text"), in the language of the session (lc_messages: a
+// translation may quote more, and put the fragment anywhere), so the end is the first quoted text that is exactly
+// mysqlTryMarker and n as the end renders it, wherever in the message. A statement of the caller's that is not SQL
+// and quotes that text is taken for it only where the batch is at the end of a block (see TryResume).
 func mysqlTryEndOf(message string) (n int, ok bool) {
-	i := strings.IndexAny(message, `'"`)
-	if i < 0 {
-		return 0, false
+	for rest := message; ; {
+		i := strings.Index(rest, mysqlTryMarker)
+		if i < 0 {
+			return 0, false
+		}
+		start := i + len(mysqlTryMarker)
+		digits := rest[start:]
+		digits = digits[:len(digits)-len(strings.TrimLeft(digits, "0123456789"))]
+		end := start + len(digits)
+		if i > 0 && end < len(rest) && (rest[i-1] == '\'' || rest[i-1] == '"') && rest[end] == rest[i-1] {
+			n, err := strconv.Atoi(digits)
+			if err == nil && strconv.Itoa(n) == digits {
+				return n, true // as rendered: no leading zero, in range
+			}
+		}
+		rest = rest[start:]
 	}
-	j := strings.LastIndexByte(message, message[i])
-	if j <= i {
-		return 0, false
-	}
-	digits, ok := strings.CutPrefix(message[i+1:j], mysqlTryMarker)
-	if !ok {
-		return 0, false
-	}
-	n, err := strconv.Atoi(digits)
-	if err != nil || strconv.Itoa(n) != digits {
-		return 0, false // not as rendered: a sign, a leading zero, or out of range
-	}
-	return n, true
 }

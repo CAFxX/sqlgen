@@ -56,3 +56,11 @@ func OpenDBRewriting(dsn string, rewrite func(string) string) (*sql.DB, error) {
 	c.(*connector).rewrite = rewrite
 	return sql.OpenDB(c), nil
 }
+
+// SyntaxLanguages are the languages (lc_messages) of the messages of error 1064 that the hermetic tests know.
+func SyntaxLanguages() (names []string) {
+	for _, m := range syntaxMessages {
+		names = append(names, m.name)
+	}
+	return names
+}
