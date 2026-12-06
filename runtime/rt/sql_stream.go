@@ -276,9 +276,10 @@ func (cur *streamCursor) formatSeekSQL(b *strings.Builder, orderCols []string, o
 }
 
 // hasGates reports whether the statements rendered for in must be gated: it has enclosing If branches
-// or (MySQL flavor) an earlier operation of the batch may have failed an assertion or aborted.
+// or (MySQL flavor) an earlier operation of the batch may have failed an assertion or aborted, or it is in a
+// Try block.
 func (cur *streamCursor) hasGates(in *RenderInput) bool {
-	return len(in.BranchGates) > 0 || (cur.my != nil && cur.my.failGate)
+	return len(in.BranchGates) > 0 || (cur.my != nil && (cur.my.failGate || cur.my.scope != ""))
 }
 
 func (cur *streamCursor) writeBranchGates(b *strings.Builder, gates []BranchGate) {
@@ -1428,7 +1429,7 @@ func renderPipelineBatch(ctx context.Context, d paramDescriber, dialect Dialect,
 		if (op.nRefs > 0 || len(op.Decorators.ValRecs) > 0) && dialect != DialectDollar {
 			return NotApplicable(FallbackServer, "%s: forwarded values need the $N dialect on this flavor", opLabel(op))
 		}
-		if why := op.gatedNeedsSequential(); why != "" {
+		if why := op.gatedNeedsSequential(len(op.Input.BranchGates) > 0); why != "" {
 			return NotApplicable(FallbackStatement, "%s: %s", opLabel(op), why)
 		}
 		plain := !op.Decorators.IsAbort &&

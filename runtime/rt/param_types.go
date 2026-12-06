@@ -181,21 +181,21 @@ func (d *QueryDescriptor) hasInsertValues() bool {
 	return false
 }
 
-// gatedNeedsSequential returns why op, queued inside an If arm, cannot be sent gated on a single-round-trip
-// path with the plain statement's meaning ("" when it can): an INSERT without a value list the runtime can
-// gate (INSERT ... SELECT, several literal VALUES rows) would run whatever the branch, and an INSERT with a
-// DEFAULT value, or an untyped literal among its rows, fails or stores another value in its gated form
-// (QueryDescriptor.UngatableValues).
-func (op *PipelineOp) gatedNeedsSequential() string {
+// gatedNeedsSequential returns why op, queued inside an If arm (or, gated set, otherwise gated: in a Try block
+// of the MySQL flavor), cannot be sent gated on a single-round-trip path with the plain statement's meaning (""
+// when it can): an INSERT without a value list the runtime can gate (INSERT ... SELECT, several literal VALUES
+// rows) would run whatever the branch, and an INSERT with a DEFAULT value, or an untyped literal among its
+// rows, fails or stores another value in its gated form (QueryDescriptor.UngatableValues).
+func (op *PipelineOp) gatedNeedsSequential(gated bool) string {
 	d := op.Desc
-	if len(op.Input.BranchGates) == 0 || d == nil || d.StmtVerb != VerbInsert {
+	if !gated || d == nil || d.StmtVerb != VerbInsert {
 		return ""
 	}
 	switch {
 	case !d.hasInsertValues():
-		return "an INSERT inside an If arm whose rows are not a VALUES list the runtime can gate"
+		return "a gated INSERT (in an If arm, or a Try block of the MySQL flavor) whose rows are not a VALUES list the runtime can gate"
 	case d.UngatableValues:
-		return "an INSERT inside an If arm with a DEFAULT value or a literal among its rows"
+		return "a gated INSERT (in an If arm, or a Try block of the MySQL flavor) with a DEFAULT value or a literal among its rows"
 	}
 	return ""
 }

@@ -91,6 +91,7 @@ type minConn struct {
 	closed  bool
 	beginE  error
 	fwd     func() (driver.Rows, error) // answers the forwarding probe (default: a capable server)
+	sp      func() (driver.Rows, error) // answers the savepoint probe (default: a server that prepares them)
 }
 
 func (c *minConn) Prepare(string) (driver.Stmt, error) { return nil, errors.New("fake: prepare") }
@@ -111,6 +112,12 @@ func (c *minConn) QueryContext(_ context.Context, q string, _ []driver.NamedValu
 			return c.fwd()
 		}
 		return rowsOf(one(int64(2), int64(0))), nil
+	}
+	if strings.HasPrefix(q, "PREPARE sqlgen_s FROM 'ROLLBACK TO SAVEPOINT sqlgen_probe'") {
+		if c.sp != nil {
+			return c.sp()
+		}
+		return rowsOf(fset{}), nil
 	}
 	if len(c.script) == 0 {
 		return nil, fmt.Errorf("fake: unscripted query %.60q", q)
@@ -381,7 +388,7 @@ func TestProbeVerdicts(t *testing.T) {
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("probe err = %v, want error: %v", err, tc.wantErr)
 			}
-			ok, ret, _, _ := c.capable()
+			ok, ret, _, _, _ := c.capable()
 			if c.state != tc.wantState || ok != (tc.wantState == capYes) || ret != tc.returning {
 				t.Fatalf("state = %v capable = %v returning = %v", c.state, ok, ret)
 			}
@@ -432,7 +439,7 @@ func TestProbeIsRunOncePerConnectorUnderConcurrency(t *testing.T) {
 	if n.Load() != 1 {
 		t.Fatalf("the probe ran %d times", n.Load())
 	}
-	if ok, ret, _, _ := c.capable(); !ok || !ret {
+	if ok, ret, _, _, _ := c.capable(); !ok || !ret {
 		t.Fatalf("capable = %v, %v", ok, ret)
 	}
 }
@@ -602,7 +609,7 @@ func TestUserConnPipelines(t *testing.T) {
 			t.Fatalf("pipeline %d: %v", i, err)
 		}
 	}
-	if multi.n != 1 || len(user.log()) != 0 || len(first.log()) != 5 { // init, the two probes, two batches
+	if multi.n != 1 || len(user.log()) != 0 || len(first.log()) != 6 { // init, the three probes, two batches
 		t.Fatalf("companions opened %d, user queries %q, companion queries %d", multi.n, user.log(), len(first.log()))
 	}
 	// a companion the driver reports closed is replaced before anything is sent
@@ -1316,7 +1323,7 @@ func TestProbeForwardingVerdicts(t *testing.T) {
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("probe err = %v, want error: %v", err, tc.wantErr)
 			}
-			ok, _, _, fwd := c.capable()
+			ok, _, _, fwd, _ := c.capable()
 			if c.state != tc.wantState || ok != (tc.wantState == capYes) || fwd != tc.wantFwd {
 				t.Fatalf("state = %v capable = %v forward = %v", c.state, ok, fwd)
 			}

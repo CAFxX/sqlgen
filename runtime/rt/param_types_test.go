@@ -183,7 +183,7 @@ func TestGatedInsertDeclinesTheWirePath(t *testing.T) {
 		}
 		op.Input.BranchGates = ptGates
 		_, err := ptRender(t, nil, nil, op)
-		if !errors.Is(err, ErrWireNotApplicable) || !strings.Contains(err.Error(), "INSERT inside an If arm") {
+		if !errors.Is(err, ErrWireNotApplicable) || !strings.Contains(err.Error(), "a gated INSERT (in an If arm") {
 			t.Errorf("%s, gated: %v", name, err)
 		}
 		if _, err := RenderMySQLBatch([]PipelineOp{op}, MySQLRenderOptions{Flavor: &MySQLFlavor{}}); !errors.Is(err, ErrWireNotApplicable) {

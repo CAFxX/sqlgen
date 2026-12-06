@@ -400,6 +400,17 @@ type myTurnCase struct {
 	seqMin  int64 // fewest turns on the sequential path (0: only reported)
 	run     func(ctx context.Context, q *myq.Queries) error
 	wantErr func(error) bool // nil: must succeed
+	// undone is the number of Try blocks the pipeline rolls back: each costs MySQL, which cannot prepare
+	// ROLLBACK TO SAVEPOINT, one more turn.
+	undone int64
+}
+
+// wireTurns is the exact number of turns c costs on the single-round-trip path of e.
+func (c myTurnCase) wireTurns(e engine) int64 {
+	if e.family == famMySQL {
+		return c.wire + c.undone
+	}
+	return c.wire
 }
 
 func myIsAssertion(err error) bool {
@@ -444,20 +455,36 @@ func myTurnCases() []myTurnCase {
 		}
 	}
 	isStop := func(err error) bool { return errors.Is(err, myErrAbortStop) }
+	// Try blocks: one that commits, one rolled back by a failed assertion and one by an Abort, nested in one that
+	// commits, then one that commits after them
+	tries := func(p *myq.Pipeline) {
+		p.Try(func(p *myq.Pipeline) { p.AddScoreOne(1, 1).AssertRows(1) }).Else(func(p *myq.Pipeline) { p.AddScoreOne(10, 1) })
+		p.Try(func(p *myq.Pipeline) {
+			p.Try(func(p *myq.Pipeline) {
+				p.AddScoreOne(1, 2)
+				p.AddScoreOne(1, 999).AssertRows(1) // no such row
+			}).Else(func(p *myq.Pipeline) { p.AddScoreOne(100, 2) })
+			b := p.Try(func(p *myq.Pipeline) { p.Abort(myErrAbortStop) })
+			p.If(b.RolledBack(), func(p *myq.Pipeline) { p.AddScoreOne(1000, 3) })
+		})
+		p.Try(func(p *myq.Pipeline) { p.AddScoreOne(1, 3).AssertRows(1) })
+	}
 	return []myTurnCase{
-		{"PipelineTx", false, 1, 4, ptx(ok), nil},
-		{"standalone Flush", false, 1, 4, flush(ok), nil},
-		{"PipelineTx, failed assertion", false, 1, 0, ptx(failAssert), myIsAssertion},
-		{"PipelineTx, Abort in a taken branch", false, 1, 0, ptx(abort), isStop},
-		{"PipelineTx, duplicate key mid-batch", false, 2, 0, ptx(dupKey), myIsDup},
-		{"standalone Flush, failed assertion", false, 1, 0, flush(failAssert), myIsAssertion},
-		{"standalone Flush, duplicate key mid-batch", false, 2, 0, flush(dupKey), myIsDup},
+		{name: "PipelineTx, Try blocks, two of them rolled back", wire: 1, seqMin: 4, run: ptx(tries), undone: 2},
+		{name: "standalone Flush, Try blocks, two of them rolled back", wire: 1, seqMin: 4, run: flush(tries), undone: 2},
+		{"PipelineTx", false, 1, 4, ptx(ok), nil, 0},
+		{"standalone Flush", false, 1, 4, flush(ok), nil, 0},
+		{"PipelineTx, failed assertion", false, 1, 0, ptx(failAssert), myIsAssertion, 0},
+		{"PipelineTx, Abort in a taken branch", false, 1, 0, ptx(abort), isStop, 0},
+		{"PipelineTx, duplicate key mid-batch", false, 2, 0, ptx(dupKey), myIsDup, 0},
+		{"standalone Flush, failed assertion", false, 1, 0, flush(failAssert), myIsAssertion, 0},
+		{"standalone Flush, duplicate key mid-batch", false, 2, 0, flush(dupKey), myIsDup, 0},
 		// a transaction the caller began: the sequential path on both pools (a statement each: the read, then
 		// the update of the taken branch)
-		{"user-managed tx Flush", true, 0, 2, flush(ok), nil},
-		{"user-managed tx Flush, failed assertion", true, 0, 2, flush(failAssert), myIsAssertion},
-		{"user-managed tx Flush, Abort in a taken branch", true, 0, 2, flush(abort), isStop},
-		{"user-managed tx Flush, duplicate key mid-batch", true, 0, 2, flush(dupKey), myIsDup},
+		{"user-managed tx Flush", true, 0, 2, flush(ok), nil, 0},
+		{"user-managed tx Flush, failed assertion", true, 0, 2, flush(failAssert), myIsAssertion, 0},
+		{"user-managed tx Flush, Abort in a taken branch", true, 0, 2, flush(abort), isStop, 0},
+		{"user-managed tx Flush, duplicate key mid-batch", true, 0, 2, flush(dupKey), myIsDup, 0},
 	}
 }
 
@@ -502,8 +529,8 @@ func TestRealEngineMySQLWireTurnCountsOfFlushAndFailurePaths(t *testing.T) {
 						t.Fatalf("%s (wire=%v): err = %v", c.name, wire, runErr)
 					}
 					if wire && !c.userTx {
-						if n != c.wire {
-							t.Errorf("%s: wire path cost %d turn(s) (round %d), want exactly %d", c.name, n, round, c.wire)
+						if want := c.wireTurns(e); n != want {
+							t.Errorf("%s: wire path cost %d turn(s) (round %d), want exactly %d", c.name, n, round, want)
 						}
 					} else if c.seqMin > 0 && n < c.seqMin {
 						t.Errorf("%s (wire=%v): sequential path cost %d turn(s), want at least %d", c.name, wire, n, c.seqMin)

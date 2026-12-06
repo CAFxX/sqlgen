@@ -93,6 +93,24 @@ func (c chainOf[P]) Else(fn func(myPipe)) myChain { c.c.Else(c.arm(fn)); return 
 func (c chainOf[P]) Taken(i int) bool             { return c.c.Taken(i) }
 func (c chainOf[P]) Skipped() bool                { return c.c.Skipped() }
 
+// myTry is a Try block of either generated package, behind myPipe.
+type myTry interface {
+	Else(fn func(myPipe)) myTry
+	Committed() runtime.PipelineCond
+	RolledBack() runtime.PipelineCond
+	Err() error
+}
+
+type tryOf[P any] struct {
+	t   *runtime.Try[P]
+	arm func(func(myPipe)) func(P)
+}
+
+func (t tryOf[P]) Else(fn func(myPipe)) myTry       { t.t.Else(t.arm(fn)); return t }
+func (t tryOf[P]) Committed() runtime.PipelineCond  { return t.t.Committed() }
+func (t tryOf[P]) RolledBack() runtime.PipelineCond { return t.t.RolledBack() }
+func (t tryOf[P]) Err() error                       { return t.t.Err() }
+
 type myPipe interface {
 	AddScoreOne(delta, id int64) myFut
 	AddScore(delta int64, ids []int64, org int64) myFut
@@ -109,6 +127,7 @@ type myPipe interface {
 	DeleteOneReturning(id int64) myFut
 	Returning() bool
 	If(cond runtime.PipelineCond, fn func(myPipe)) myChain
+	Try(fn func(myPipe)) myTry
 	Abort(err error)
 	// value forwarding: producers return the forwarded value too
 	FwdScoreOf(id int64) (myFut, runtime.Arg[int64])
@@ -256,6 +275,10 @@ func (a myqPipe) If(cond runtime.PipelineCond, fn func(myPipe)) myChain {
 	}
 	return chainOf[*myq.Pipeline]{a.p.If(cond, arm(fn)), arm}
 }
+func (a myqPipe) Try(fn func(myPipe)) myTry {
+	arm := func(fn func(myPipe)) func(*myq.Pipeline) { return func(p *myq.Pipeline) { fn(myqPipe{p}) } }
+	return tryOf[*myq.Pipeline]{a.p.Try(arm(fn)), arm}
+}
 
 type myqQueries struct{ q *myq.Queries }
 
@@ -350,6 +373,10 @@ func (a mdbqPipe) If(cond runtime.PipelineCond, fn func(myPipe)) myChain {
 		return func(p *mdbq.Pipeline) { fn(mdbqPipe{p}) }
 	}
 	return chainOf[*mdbq.Pipeline]{a.p.If(cond, arm(fn)), arm}
+}
+func (a mdbqPipe) Try(fn func(myPipe)) myTry {
+	arm := func(fn func(myPipe)) func(*mdbq.Pipeline) { return func(p *mdbq.Pipeline) { fn(mdbqPipe{p}) } }
+	return tryOf[*mdbq.Pipeline]{a.p.Try(arm(fn)), arm}
 }
 
 type mdbqQueries struct{ q *mdbq.Queries }

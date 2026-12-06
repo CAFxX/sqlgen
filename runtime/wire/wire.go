@@ -97,9 +97,16 @@ type ParamDescriber interface {
 	DescribeParams(ctx context.Context, sqls []string) ([][]string, error)
 }
 
-// TryPipeliner is implemented by a rt.WireFlavorPostgres Pipeliner / TxPipeliner that runs the Try blocks of a
-// pipeline in its batch; RunsTryBlocks reports whether this connection does. Without it a pipeline with a Try
-// block runs sequentially (rt.FallbackTry). The runtime renders the blocks into statements that travel with the
+// TryPipeliner is implemented by a Pipeliner / TxPipeliner that runs the Try blocks of a pipeline in its batch;
+// RunsTryBlocks reports whether this connection does. Without it a pipeline with a Try block runs sequentially
+// (rt.FallbackTry).
+//
+// On the rt.WireFlavorMySQL flavor the blocks are part of the text rt.RenderMySQLBatch renders. On a server that
+// cannot prepare ROLLBACK TO SAVEPOINT (rt.MySQLFlavor.PreparesSavepoints false), the end of a block that is
+// rolled back stops the batch with an error, and the driver goes on with the text rt.MySQLBatch.TryResume
+// returns.
+//
+// On the rt.WireFlavorPostgres flavor the runtime renders the blocks into statements that travel with the
 // operations (rt.PipelineOp.Try, rt.WireTry, rt.TryStep): the driver sends them in place, ends each segment of
 // the batch with a Sync where a rt.TryStepSync says so (one write, one round trip; the server skips the rest of
 // a segment after an error), and reads the results in order. An error that rt.TryStep.Caught accepts, and the

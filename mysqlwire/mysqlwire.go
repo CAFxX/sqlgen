@@ -109,6 +109,11 @@ type connector struct {
 	returning bool // the server has INSERT/DELETE ... RETURNING (MariaDB 10.5+)
 	tidb      bool // the server is TiDB (rt.MySQLFlavor.HexLiteralIsNumber)
 	forward   bool // the server runs forwarded values (rt.MySQLFlavor.Forwarding)
+	// savepoints: the server prepares ROLLBACK TO SAVEPOINT (rt.MySQLFlavor.PreparesSavepoints).
+	savepoints bool
+
+	// rewrite, set by tests only, changes the text of every round trip of a batch before it is sent.
+	rewrite func(string) string
 }
 
 // Driver is the pooled connections' driver, marked so that the runtime can tell a pipeline that runs in a
@@ -233,13 +238,26 @@ func (c *connector) probe(ctx context.Context, cn *conn, version string) error {
 			return ferr // transport problem: not a verdict about the server
 		}
 	}
+	// A server that prepares ROLLBACK TO SAVEPOINT (MariaDB, TiDB) undoes a Try block inside the batch; MySQL
+	// refuses it (1295), and a batch takes one more round trip per block it rolls back.
+	const sq = "PREPARE sqlgen_s FROM 'ROLLBACK TO SAVEPOINT sqlgen_probe';DEALLOCATE PREPARE sqlgen_s;"
+	srows, serr := cn.qc.QueryContext(pctx, sq, nil)
+	if serr == nil {
+		serr = srows.Close()
+	}
+	var me *mysql.MySQLError
+	if serr != nil && !errors.As(serr, &me) {
+		c.state = capUnknown
+		return serr // transport problem: not a verdict about the server
+	}
+	c.savepoints = serr == nil
 	return nil
 }
 
-func (c *connector) capable() (ok, returning, tidb, forward bool) {
+func (c *connector) capable() (ok, returning, tidb, forward, savepoints bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.state == capYes, c.returning, c.tidb, c.forward
+	return c.state == capYes, c.returning, c.tidb, c.forward, c.savepoints
 }
 
 // isTiDB reports whether the server version string names TiDB (e.g. "8.0.11-TiDB-v8.5.8").
@@ -274,12 +292,17 @@ type userConn struct {
 }
 
 var (
-	_ wire.TxPipeliner = (*userConn)(nil)
-	_ wire.Flavored    = (*userConn)(nil)
+	_ wire.TxPipeliner  = (*userConn)(nil)
+	_ wire.Flavored     = (*userConn)(nil)
+	_ wire.TryPipeliner = (*userConn)(nil)
 )
 
 // WireFlavor tells the runtime that this connection renders its own statement sequences.
 func (u *userConn) WireFlavor() rt.WireFlavor { return rt.WireFlavorMySQL }
+
+// RunsTryBlocks implements wire.TryPipeliner: the Try blocks of a pipeline run in its batch, in one round trip
+// on MariaDB and TiDB, and in one more per block rolled back on MySQL (rt.MySQLBatch.TryResume).
+func (u *userConn) RunsTryBlocks() bool { return true }
 
 // errNotCapable declines a pipeline on a server that cannot run the batches.
 var errNotCapable = rt.NotApplicable(rt.FallbackServer, "mysqlwire: the server does not run the pipeline statement sequences")
@@ -401,7 +424,7 @@ func (c *conn) init(ctx context.Context) error {
 	if err := c.c.probe(ctx, c, c.version); err != nil {
 		return err
 	}
-	c.pipelining, _, _, _ = c.c.capable()
+	c.pipelining, _, _, _, _ = c.c.capable()
 	return nil
 }
 
@@ -501,8 +524,8 @@ func (u *userConn) CheckNamedValue(nv *driver.NamedValue) error {
 
 // exec renders ops as one batch that begins and commits its own transaction and runs it.
 func (c *conn) exec(ctx context.Context, txOpts *sql.TxOptions, ops []rt.PipelineOp) error {
-	_, returning, tidb, forward := c.c.capable()
-	flavor := rt.MySQLFlavor{Loc: c.c.loc, Charset: c.charset, Returning: returning, HexLiteralIsNumber: tidb, Forwarding: forward}
+	_, returning, tidb, forward, savepoints := c.c.capable()
+	flavor := rt.MySQLFlavor{Loc: c.c.loc, Charset: c.charset, Returning: returning, HexLiteralIsNumber: tidb, Forwarding: forward, PreparesSavepoints: savepoints}
 	batch, err := rt.RenderMySQLBatch(ops, rt.MySQLRenderOptions{Flavor: &flavor, TxOpts: txOpts})
 	if err != nil {
 		return err
@@ -513,19 +536,43 @@ func (c *conn) exec(ctx context.Context, txOpts *sql.TxOptions, ops []rt.Pipelin
 	return c.send(ctx, batch, ops)
 }
 
-// send runs the batch and delivers the answers.
+// send runs the batch and delivers the answers. On MySQL a batch stops at the end of each Try block that is to be
+// undone, and goes on in one more round trip (rt.MySQLBatch.TryResume); each goes on past one more block, so
+// there are at most as many as the batch has blocks, plus one.
 func (c *conn) send(ctx context.Context, b *rt.MySQLBatch, ops []rt.PipelineOp) error {
 	if err := ctx.Err(); err != nil {
 		return err // nothing sent: a context that ends from here on leaves the outcome unknown
 	}
-	rows, err := c.qc.QueryContext(ctx, b.SQL, nil)
-	if errors.Is(err, driver.ErrBadConn) {
-		return err // the driver sent nothing (see userConn.ExecTxPipeline)
+	var (
+		d      delivery
+		failed int
+		err    error
+	)
+	text, at := b.SQL, 0
+	for {
+		if c.c.rewrite != nil {
+			text = c.c.rewrite(text)
+		}
+		var rows driver.Rows
+		rows, err = c.qc.QueryContext(ctx, text, nil)
+		if at == 0 && errors.Is(err, driver.ErrBadConn) {
+			return err // the driver sent nothing (see userConn.ExecTxPipeline)
+		}
+		failed = -1
+		if err == nil {
+			failed, err = c.deliver(ctx, rows, b, ops, &d)
+		}
+		var me *mysql.MySQLError
+		var se *answerError
+		if errors.As(err, &se) || !errors.As(err, &me) {
+			break // what the batch answered, or how it ended, not the end of a block that stopped it
+		}
+		next, resume, ok := b.TryResume(me.Number, me.Message, d.sets, at)
+		if !ok {
+			break
+		}
+		text, at = next, resume
 	}
-	if err != nil {
-		return c.fail(ctx, b, ops, err)
-	}
-	failed, err := c.deliver(ctx, rows, b, ops)
 	var se *answerError
 	if err != nil && !errors.As(err, &se) {
 		return c.fail(ctx, b, ops, err)
@@ -556,11 +603,18 @@ type answerError struct{ err error }
 func (e *answerError) Error() string { return e.err.Error() }
 func (e *answerError) Unwrap() error { return e.err }
 
-// deliver reads every result set of the batch (the rows of the operations that return rows, then the
-// summary row) and closes rows. A returned error is a driver error (the batch itself failed, or the
-// connection did) or an *answerError: scan errors of an operation, returned after the rest has been drained,
-// and what failed behind a confirmed COMMIT. failed is the operation whose guard failed, -1 for none.
-func (c *conn) deliver(ctx context.Context, rows driver.Rows, b *rt.MySQLBatch, ops []rt.PipelineOp) (failed int, err error) {
+// delivery is how far the answers of a batch have been read, over its round trips.
+type delivery struct {
+	sets     int   // the result sets of operations read (rt.MySQLBatch.ResultSetOps)
+	firstErr error // the first *answerError: the rest is drained, not scanned
+}
+
+// deliver reads the result sets of one round trip of the batch (the rows of the operations that return rows
+// from d.sets on, then the summary row) and closes rows. A returned error is a driver error (the batch itself
+// failed, or the connection did; d.sets result sets were read before it) or an *answerError: scan errors of an
+// operation, returned after the rest has been drained, and what failed behind a confirmed COMMIT. failed is
+// the operation whose guard failed, -1 for none.
+func (c *conn) deliver(ctx context.Context, rows driver.Rows, b *rt.MySQLBatch, ops []rt.PipelineOp, d *delivery) (failed int, err error) {
 	failed = -1
 	next := func() error {
 		rs, ok := rows.(driver.RowsNextResultSet)
@@ -570,22 +624,23 @@ func (c *conn) deliver(ctx context.Context, rows driver.Rows, b *rt.MySQLBatch, 
 		return rs.NextResultSet()
 	}
 	sets := b.ResultSetOps()
-	var firstErr error
-	for k, i := range sets {
-		if k > 0 {
+	first := d.sets // the round trip's first result set: rows are at it
+	for ; d.sets < len(sets); d.sets++ {
+		if d.sets > first {
 			if err := next(); err != nil {
 				_ = rows.Close()
 				return -1, err
 			}
 		}
-		if firstErr != nil {
+		if d.firstErr != nil {
 			continue // keep draining
 		}
+		i := sets[d.sets]
 		op := &ops[i]
 		view := &setRows{inner: rows, trim: b.TrimColumns(i)}
 		sqlRows, err := wire.RowsFromDriverRows(ctx, view)
 		if err != nil {
-			firstErr = &answerError{err}
+			d.firstErr = &answerError{err}
 			continue
 		}
 		n, serr := op.ScanWireRows(sqlRows)
@@ -599,13 +654,14 @@ func (c *conn) deliver(ctx context.Context, rows driver.Rows, b *rt.MySQLBatch, 
 			return -1, serr
 		}
 		if serr != nil {
-			firstErr = &answerError{serr}
+			d.firstErr = &answerError{serr}
 			continue
 		}
 		op.RowCount = n
 	}
+	firstErr := d.firstErr
 	if b.HasSummary() {
-		if len(sets) > 0 {
+		if len(sets) > first {
 			if err := next(); err != nil {
 				_ = rows.Close()
 				return -1, err
@@ -691,9 +747,9 @@ func (c *conn) recover(ctx context.Context, b *rt.MySQLBatch) (p int, known bool
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	q := "ROLLBACK;SELECT @sqlgen_p;"
-	if b.UsesPrepare() {
-		// A failed COMMIT leaves the prepared statement behind; any other failure does not have one, and
-		// the DEALLOCATE then fails with error 1243 (TiDB: 8111), which is ignored below.
+	if b.UsesPrepare() || b.HasTryBlocks() {
+		// A failed COMMIT, or a failed end of a Try block, leaves the prepared statement behind; any other failure
+		// does not have one, and the DEALLOCATE then fails with error 1243 (TiDB: 8111), which is ignored below.
 		q += "DEALLOCATE PREPARE sqlgen_s;"
 	}
 	rows, err := c.qc.QueryContext(rctx, q, nil)

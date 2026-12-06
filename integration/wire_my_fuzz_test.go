@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
 
@@ -24,9 +25,18 @@ type myFuzzGen struct {
 	futs      []myFut
 	kinds     []string
 	ifs       []fuzzIf
+	tries     []myTry
 	trace     []string
+	// conds are the futures and blocks whose conditions code queued here may use (see fuzzGen.conds)
+	conds []myCondOf
 	// avail are the forwarded values a consumer queued here may use (see fuzzGen.avail)
 	avail []runtime.Arg[int64]
+}
+
+// myCondOf is what a condition leaf can be over: a future, or (try set) the outcome of a Try block.
+type myCondOf struct {
+	f   myFut
+	try myTry
 }
 
 // fwdArg returns a forwarded value in scope, or (sometimes, or when there is none) a plain one.
@@ -46,10 +56,18 @@ func (g *myFuzzGen) tr(depth int, f string, a ...any) {
 func (g *myFuzzGen) add(kind string, f myFut) {
 	g.kinds = append(g.kinds, kind)
 	g.futs = append(g.futs, f)
+	g.conds = append(g.conds, myCondOf{f: f})
 }
 
-// leaf returns a random condition over f.
-func (g *myFuzzGen) leaf(f myFut) runtime.PipelineCond {
+// leaf returns a random condition over o.
+func (g *myFuzzGen) leaf(o myCondOf) runtime.PipelineCond {
+	if o.try != nil {
+		if g.rnd.IntN(2) == 0 {
+			return o.try.Committed()
+		}
+		return o.try.RolledBack()
+	}
+	f := o.f
 	n := int64(g.rnd.IntN(3))
 	if f.colPred != nil && g.rnd.IntN(5) == 0 {
 		return f.colPred([]int64{20, 50}[g.rnd.IntN(2)])
@@ -76,9 +94,9 @@ func (g *myFuzzGen) leaf(f myFut) runtime.PipelineCond {
 // cond returns a random condition: one leaf, or two to four leaves over any earlier operations combined
 // with And / Or and optionally negated.
 func (g *myFuzzGen) cond() runtime.PipelineCond {
-	c := g.leaf(g.futs[g.rnd.IntN(len(g.futs))])
+	c := g.leaf(g.conds[g.rnd.IntN(len(g.conds))])
 	for extra := g.rnd.IntN(3); extra > 0; extra-- {
-		o := g.leaf(g.futs[g.rnd.IntN(len(g.futs))])
+		o := g.leaf(g.conds[g.rnd.IntN(len(g.conds))])
 		switch g.rnd.IntN(3) {
 		case 0:
 			c = c.And(o)
@@ -108,7 +126,7 @@ func (g *myFuzzGen) maybeAssertRows(depth int, f myFut, mod int) {
 func (g *myFuzzGen) gen(p myPipe, depth, n int) {
 	for i := 0; i < n; i++ {
 		id := int64(g.rnd.IntN(5) + 1)
-		k := g.rnd.IntN(17)
+		k := g.rnd.IntN(19)
 		if !g.returning && (k == 11 || k == 12) {
 			k -= 11 // no RETURNING on MySQL: more plain writes instead
 		}
@@ -152,7 +170,7 @@ func (g *myFuzzGen) gen(p myPipe, depth, n int) {
 			g.maybeAssertRows(depth, f, 4)
 			g.add("many", f)
 		case k == 7 || k == 8:
-			if depth >= 3 || len(g.futs) == 0 {
+			if depth >= 3 || len(g.conds) == 0 {
 				continue
 			}
 			cond := g.cond()
@@ -255,6 +273,40 @@ func (g *myFuzzGen) gen(p myPipe, depth, n int) {
 				g.tr(depth, "insert %d score %s", id+40, as)
 				g.add("fwdins", p.FwdInsertItem(id+40, a))
 			}
+		case k >= 17:
+			if depth >= 3 {
+				continue
+			}
+			// a Try block, with an Else half of the time: what is queued in either is out of scope after it, but
+			// for the forwarded values, which an If arm on the block's outcome may use
+			marks, mark, num := len(g.conds), len(g.avail), len(g.tries)
+			var made [2][]runtime.Arg[int64] // by the body, by the Else
+			part := func(label string, n int, made *[]runtime.Arg[int64]) func(myPipe) {
+				return func(p myPipe) {
+					g.tr(depth, "%s#%d", label, num)
+					g.gen(p, depth+1, n)
+					*made = slices.Clone(g.avail[mark:])
+					g.conds, g.avail = g.conds[:marks], g.avail[:mark]
+				}
+			}
+			b := p.Try(part("try", 1+g.rnd.IntN(4), &made[0]))
+			if g.rnd.IntN(2) == 0 {
+				b.Else(part("else", 1+g.rnd.IntN(2), &made[1]))
+			}
+			g.tries = append(g.tries, b)
+			g.conds = append(g.conds, myCondOf{try: b})
+			for i, outcome := range []runtime.PipelineCond{b.Committed(), b.RolledBack()} {
+				if len(made[i]) == 0 || g.rnd.IntN(2) == 0 {
+					continue
+				}
+				g.tr(depth, "if try#%d %s, with its values", num, []string{"committed", "rolled back"}[i])
+				c := p.If(outcome, func(p myPipe) {
+					g.avail = append(g.avail, made[i]...)
+					g.gen(p, depth+1, 1+g.rnd.IntN(2))
+					g.avail = g.avail[:mark]
+				})
+				g.ifs = append(g.ifs, fuzzIf{c, 1})
+			}
 		}
 	}
 }
@@ -283,6 +335,10 @@ func (g *myFuzzGen) describe(err error) string {
 		}
 		fmt.Fprintf(&sb, "%v)", r.c.Skipped())
 	}
+	for _, b := range g.tries {
+		e := b.Err()
+		fmt.Fprintf(&sb, " try[%s,rb=%v,sk=%v]", myFuzzClassify(e), errors.Is(e, runtime.ErrRolledBack), errors.Is(e, runtime.ErrBranchNotTaken))
+	}
 	for i, f := range g.futs {
 		fmt.Fprintf(&sb, " %s[%s]", g.kinds[i], f.desc())
 	}
@@ -291,7 +347,7 @@ func (g *myFuzzGen) describe(err error) string {
 
 // myFuzzRun executes the pipeline generated from seed in the given mode and returns everything an
 // observer can see plus the generator trace.
-func myFuzzRun(t *testing.T, e engine, pr myPair, wire bool, seed uint64, mode string) (outcome, trace string) {
+func myFuzzRun(t *testing.T, e engine, pr myPair, wire bool, seed uint64, mode string) (outcome, trace string, wired bool) {
 	t.Helper()
 	mustExec(t, pr.admin, "DELETE FROM sg_items")
 	mustExec(t, pr.admin, "INSERT INTO sg_items VALUES (1,1,'a',10,'new'),(2,1,'b',60,'new'),(3,1,'c',20,'new')")
@@ -301,6 +357,7 @@ func myFuzzRun(t *testing.T, e engine, pr myPair, wire bool, seed uint64, mode s
 	}
 	q := myNewQueries(e, db)
 	defer q.Close()
+	defer func() { wired = q.CacheStats().WirePipelines > 0 }()
 	var g *myFuzzGen
 	build := func(p myPipe) error {
 		g = &myFuzzGen{rnd: rand.New(rand.NewPCG(seed, 99)), returning: p.Returning()}
@@ -329,9 +386,9 @@ func myFuzzRun(t *testing.T, e engine, pr myPair, wire bool, seed uint64, mode s
 		// sequential path too: both pools must agree, on what the caller's COMMIT keeps as well.
 		_, lerr := tx.ExecContext(ctx, "SELECT 1")
 		cerr := tx.Commit()
-		return myFuzzClassify(err) + "|later=" + myFuzzClassify(lerr) + "|commit=" + myFuzzClassify(cerr) + "|" + mySnapshot(t, pr.admin) + "|" + g.describe(err), strings.Join(g.trace, "\n")
+		return myFuzzClassify(err) + "|later=" + myFuzzClassify(lerr) + "|commit=" + myFuzzClassify(cerr) + "|" + mySnapshot(t, pr.admin) + "|" + g.describe(err), strings.Join(g.trace, "\n"), false
 	}
-	return myFuzzClassify(err) + "|" + mySnapshot(t, pr.admin) + "|" + g.describe(err), strings.Join(g.trace, "\n")
+	return myFuzzClassify(err) + "|" + mySnapshot(t, pr.admin) + "|" + g.describe(err), strings.Join(g.trace, "\n"), false
 }
 
 func TestRealEngineMySQLPipelineDifferentialFuzz(t *testing.T) {
@@ -345,15 +402,22 @@ func TestRealEngineMySQLPipelineDifferentialFuzz(t *testing.T) {
 			dsn := e.dsn
 			setupItems(t, db)
 			pr := openMyPair(t, db, dsn)
-			bad, fwd, unresolved, ran := 0, 0, 0, 0
+			bad, fwd, unresolved, ran, tried, triedWire, rolledBack := 0, 0, 0, 0, 0, 0, 0
 			for mi, mode := range []string{"PipelineTx", "standalone Flush", "user-managed tx"} {
 				for i := lane; i < perMode; i += testLanes {
 					ran++
 					seed := uint64(1000*(mi+1) + i) // fixed seeds: a failure names the seed and is reproducible
-					w, wtrace := myFuzzRun(t, e, pr, true, seed, mode)
-					s, _ := myFuzzRun(t, e, pr, false, seed, mode)
+					w, wtrace, wired := myFuzzRun(t, e, pr, true, seed, mode)
+					s, _, _ := myFuzzRun(t, e, pr, false, seed, mode)
 					if strings.Contains(wtrace, " = ") {
 						fwd++
+					}
+					if strings.Contains(wtrace, "try#") {
+						tried++
+						rolledBack += strings.Count(w, "rb=true")
+						if wired {
+							triedWire++
+						}
 					}
 					if strings.Contains(w, "ErrArgUnresolved") {
 						unresolved++
@@ -366,7 +430,12 @@ func TestRealEngineMySQLPipelineDifferentialFuzz(t *testing.T) {
 					}
 				}
 			}
-			t.Logf("%d of %d pipelines forwarded values, %d failed with ErrArgUnresolved", fwd, ran, unresolved)
+			t.Logf("%d of %d pipelines forwarded values, %d failed with ErrArgUnresolved; %d had Try blocks, %d of them ran in one batch, %d blocks were rolled back", fwd, ran, unresolved, tried, triedWire, rolledBack)
+			// the blocks must not keep the fuzzed pipelines off the single-round-trip path (some are, for their
+			// statements, as without blocks; and those in a transaction the caller began, as every pipeline)
+			if tried > 0 && triedWire*3 < tried {
+				t.Errorf("only %d of %d pipelines with Try blocks ran in one batch", triedWire, tried)
+			}
 			if bad > 0 {
 				t.Errorf("%d of %d pipelines diverged", bad, ran)
 			}

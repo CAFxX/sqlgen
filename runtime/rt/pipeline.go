@@ -179,6 +179,9 @@ type PipelineOp struct {
 	// Try is set by renderPipelineBatch (PostgreSQL flavor) in a pipeline with Try blocks, on an operation the
 	// statements of the blocks travel with or whose verdicts a block catches (see WireTry); nil otherwise.
 	Try *WireTry
+	// tries are the Try blocks of the pipeline, set on every operation of one that has any when it runs:
+	// RenderMySQLBatch lowers them (mysql_try.go). nil without blocks.
+	tries *tries
 	// colFail[k] is set when a row the statement returned had a value other than 1 in its condition column
 	// _sqlgen_wc<k+1> (Input.ColPreds[k]); reset whenever the statement's rows are scanned again.
 	colFail       []bool
@@ -2249,6 +2252,11 @@ func (p *Pipeline) run() (err error) {
 	defer func() { p.failErr = err }()
 	p.flushed = true
 	p.syncOpsFromPtrs()
+	if p.tries != nil {
+		for i := range p.ops {
+			p.ops[i].tries = p.tries
+		}
+	}
 	defer p.releaseArgBufs()
 
 	if p.buildErr != nil {
