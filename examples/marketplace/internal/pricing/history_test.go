@@ -1,6 +1,7 @@
 package pricing_test
 
 import (
+	"database/sql"
 	"fmt"
 	"math/rand/v2"
 	"slices"
@@ -157,7 +158,14 @@ func TestAPriceTakesEffectWhenItIsSet(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	listing := w.listing(t)
-	priceNow := func() int64 { return w.quote(t, time.Now(), listing)[0].PriceMinor }
+	// the price in force by the database's clock, which sets the periods (the test's may differ)
+	priceNow := func() int64 {
+		var now time.Time
+		if err := w.shop.DB().QueryRow(`SELECT clock_timestamp()`).Scan(&now); err != nil {
+			t.Fatal(err)
+		}
+		return w.quote(t, now, listing)[0].PriceMinor
+	}
 	if priceNow() != 1000 {
 		t.Fatal("a listing without history is at its asking price")
 	}
@@ -235,6 +243,11 @@ func TestHistoryIsProtectedByPrivileges(t *testing.T) {
 		}
 	}
 	const table = `pricing.listing_prices`
+	roles := []string{platform.RoleApp, platform.RoleOperator}
+	pools := map[string]*sql.DB{}
+	for _, role := range roles {
+		pools[role] = w.d.Open(t, role, false)
+	}
 	for name, c := range map[string]struct {
 		sql    string
 		denied bool
@@ -246,8 +259,8 @@ func TestHistoryIsProtectedByPrivileges(t *testing.T) {
 		"a truncation":      {`TRUNCATE ` + table, true},
 		"a changed period":  {`UPDATE ` + table + ` SET period = period WHERE false`, false},
 	} {
-		for _, role := range []string{platform.RoleApp, platform.RoleOperator} {
-			_, err := w.d.Open(t, role, false).Exec(c.sql)
+		for _, role := range roles {
+			_, err := pools[role].Exec(c.sql)
 			denied := platform.SQLState(err) == "42501"
 			if denied != c.denied || !denied && err != nil {
 				t.Errorf("%s as %s: %v", name, role, err)

@@ -179,8 +179,7 @@ it (an order line cannot point at a listing of another marketplace).
   through them (exponential in the depth). It is bounded: 32 levels, 1000 links (one counting once per level it is
   reached at) and 10^12 of a component; a cycle exceeds the depth. Past a bound nothing is listed, the page says
   `components_omitted` and the server logs it (`TestBundlesExplodeLikeTheirPaths`, `TestBundleExpansionIsBounded`).
-  The write side does not check the graph: a cycle, a bundle that is too deep or too wide, or a component quantity past
-  the bound can be stored, and the read side reports it (`OverBounds`, see "What the database guarantees" below).
+  The write side refuses what the read side would have to cut off (see "Bundle graph" below).
 - **Size of a product** (catalog): the pages list every variant, image and attribute value of a product, so the module
   keeps a counter per product (`catalog.product_sizes`) with the limits as named `CHECK`s: at most 100 variants, 20
   images, 50 attribute values and 50 bundles the product is part of. Every statement that writes those rows is one
@@ -190,6 +189,28 @@ it (an order line cannot point at a listing of another marketplace).
   facade turns into a typed `catalog.BoundError` (`catalog.AsBoundError`). Tests: `TestProductSizeIsBounded` (the
   limit, the limit plus one, an over-limit batch that stores nothing, a race for the last place),
   `TestCountersAreTheNumberOfRows` (random sequences), `TestOnlyBundlesAreCounted`.
+- **Bundle graph** (catalog): a write of `part_of_bundle` edges (`ImportRelations`, at most 200 edges a call) is the
+  guards' pipeline, all on the caller's transaction: `NeedsReadCommitted` (a row under any other isolation level, which
+  fails the pipeline: the guards see what the writer they waited for committed only under READ COMMITTED), the tenant's
+  bundle-graph advisory lock (`LockBundleGraph`, exclusive, until the transaction ends; written as a bare `SELECT
+  pg_advisory_xact_lock(...)` because `SELECT 1 FROM pg_advisory_xact_lock(k) WHERE <check>` never takes the lock when
+  the check is false), the write with its counter, then three guard statements that must return no row:
+  `BundleContainers` (the bundles written to and every bundle that contains them, however deep, are at most
+  `MaxBundleContainers` = 200: it is what the other two walk, so what they cost), `BundleCycle` (a written bundle is
+  its own container after a step or more, found with a recursive CTE under `UNION`, so an existing cycle cannot loop
+  it) and `BundleOverBounds` (the expansion of each of those bundles, level by level as the read does, passes the
+  depth 32, the 1000 links or 10^12 of a component). A refusal fails the pipeline, so the whole write rolls back;
+  `catalog.AsBoundError` gives `BundleCycle`, `TooManyContainers`, `BundleOverBounds` (a product that is part of itself is
+  the CHECK `product_relations_no_self_loop`, mapped to `BundleCycle` too). Every statement of a pipeline runs even
+  after an earlier guard failed, so each walk is capped (`LIMIT` on what it reaches) and probes by key through
+  `LATERAL (...) OFFSET 0`, because the planner, told nothing, joins a recursive step by scanning
+  (`TestBundleGuardsCostTheSameWhateverTheContainers`: the work of a guard is the same for 300 and 1500 containers).
+  Tests: `TestBundleCyclesAreRefused` (lengths 1, 2, 3, 10, 31, alone, in a batch, a whole cycle in one batch),
+  `TestBundleWritesFollowTheModel` (random batches against a model), `TestBundlesAreStoredWithinTheBoundsOfTheirExpansion`
+  (depth, width and quantity, at the bound and one past it, in the bundle written and in one above it),
+  `TestBundleEdgesThatCloseACycleTogetherTakeTurns` and `...PassTheBoundsTogetherTakeTurns` (a held transaction
+  between the statements of the first writer; the second must wait), `TestBundleWritesRefuseSnapshotIsolation`.
+  Removing any one guard fails at least one of them.
 - **Prices** (pricing): `pricing.listing_prices` keeps every period a listing had a price, as a `tstzrange`; an
   exclusion constraint (`btree_gist`) refuses two periods of one listing that overlap, and the roles of the
   application may update the period column only (`GRANT UPDATE (period)`), never the price, and may not delete or
@@ -208,8 +229,9 @@ it (an order line cannot point at a listing of another marketplace).
   active: `pricing.promotion_counts` holds the count with the limit as a `CHECK`, and creating and ending a
   promotion move it in the same statement. A coupon has a redemption limit overall and per party, each a counter with
   its `CHECK` (`coupons.redeemed_count`, `coupon_parties.redeemed_count` against the limit copied from the coupon by
-  a composite FK). A redemption is one statement: a CTE checks that the coupon and its promotion are live and the
-  reference unused, the party counter and the coupon counter are incremented, and the redemption is inserted. The
+  a composite FK). A redemption is a lock statement (the attempts at one coupon and reference take turns, so that a
+  retry waits for the attempt it retries and finds it: `TestARetryWaitsForTheAttemptItRetries`) and then one
+  statement: a CTE checks that the coupon and its promotion are live and the reference unused, the party counter and the coupon counter are incremented, and the redemption is inserted. The
   violation of either limit is a named constraint, so of any number of concurrent redemptions exactly as many succeed
   as the limits allow. The roles of the application cannot update redemptions. The discount is computed in the one
   statement of `PricedOffers`, exact and rounded down, and `Discount.Of` in Go gives the same cents
@@ -259,7 +281,8 @@ procedure. A rule is enforced by one of three things, and it is said which:
   isolated by RLS as everywhere else.
 - **By the module's statements, which are the only writers** (the generated statements are private to the module by
   Go's `internal` rule): that a counter is the number of rows it counts, that a balance is the sum of its movements,
-  that a hold is promised only with room, shipped only unexpired and with the units on the shelf, ended once, that a
+  that a hold is promised only with room, shipped only unexpired and with the units on the shelf, ended once, that the
+  bundle graph has no cycle and every bundle expands within the read bounds, that a
   redemption is counted against both limits exactly once, that a price changes only by ending the open period and
   starting the next. Each is a conditional `INSERT`/`UPDATE ... WHERE`, a CTE that writes the rows and moves their
   counter or balance in the same statement, or a guard statement under a lock, with the row count asserted; the
@@ -269,7 +292,7 @@ procedure. A rule is enforced by one of three things, and it is said which:
   hand-written statement with the application's role where privileges allow): a balance or counter that no longer
   matches its rows (`stock_items`, `redeemed_count`, `product_sizes`, `promotion_counts` are updatable by the
   application role, because the statements update them), a hold promised without room or shipped expired, an ended
-  hold that was not settled by its statement, a bundle graph with a cycle or past the read bounds, and a changed
+  hold that was not settled by its statement, a bundle graph with a cycle or past the bounds of its expansion, and a changed
   `period` of a price (the application role may update that column, because ending a period is an update). Reads
   detect the drift that matters (`Reconcile` and `inventory.Consistent` compare the shelf, the promise, the ledger and
   the active holds); the repair is a decision of the operator, not of a trigger. Moving a rule from the second list
@@ -518,7 +541,8 @@ Two things about concurrency are worth keeping, both pinned by tests against rea
   and holder name it), then the stock items by id (`SELECT id ... ORDER BY id FOR UPDATE`), so buyers who reserve the
   same items in any order take turns instead of deadlocking (`TestReservationsOfSeveralItemsNeverDeadlock`,
   `TestReceiptsAndReservationsNeverDeadlock`); nothing uses `SKIP LOCKED`, which would make a buyer lose a unit that
-  was about to be released. A statement that first reads a row and only later locks it for update deadlocks with
+  was about to be released. Writes of bundle edges take one tenant-wide lock (the bundle graph's) first, for the same
+  reason: a check of the graph passes against what is committed. A statement that first reads a row and only later locks it for update deadlocks with
   another doing the same (a lock upgrade), which is why the locks come first and in id order.
 - **Lock, then guard.** Every statement of a pipeline takes a fresh snapshot, and under READ COMMITTED (which
   `platform.writeTx` pins whatever the role's default, `TestWritesAreReadCommittedWhateverTheRoleDefaultsTo`) the
@@ -654,9 +678,6 @@ them.
   need a per-tenant language setting. Facets are counted per request; a large marketplace needs projections (stage 6).
 - **Serving**: there is no server binary yet; configuration (DSN, host names), authentication, rate limits and metrics
   come with the first write endpoint.
-- **Size of a product**: variants, images, attribute values and bundle memberships are bounded on write (section 5).
-  A bundle graph is not: a cycle, a depth, width or quantity past the bounds of the read side can be stored (a rule
-  over a graph needs a trigger to hold against every writer), and the page reports `OverBounds` instead of listing.
 - **Plan caching on the wire path**: the single-round-trip path plans every statement every time (7.5). Either sqlgen
   adds prepared-statement reuse to `pgxwire`, or the heaviest reads become plain prepared queries inside a
   tenant-scoped transaction.

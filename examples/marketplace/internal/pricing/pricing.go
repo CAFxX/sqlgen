@@ -190,6 +190,7 @@ func (r Redemption) Get() (id int64, terms Terms, err error) {
 // limits allow: the statement counts the redemption against both limits, and the constraints of
 // the counters refuse it past either.
 func (o Ops) Redeem(code CouponCode, party runtime.Arg[int64], reference string) Redemption {
+	o.pl.LockRedemption(string(code), reference, o.tenant)
 	o.pl.RecordRedemption(o.tenant, string(code), reference, party)
 	found := o.pl.RedemptionOf(o.tenant, string(code), reference, party).AssertFound().Label(
 		labelRedeem)

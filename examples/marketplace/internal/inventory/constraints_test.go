@@ -1,6 +1,7 @@
 package inventory_test
 
 import (
+	"database/sql"
 	"fmt"
 	"testing"
 
@@ -52,6 +53,11 @@ func TestTheRolesOfTheApplicationCannotRewriteTheRecord(t *testing.T) {
 		movements    = `UPDATE ` + ledger + ` SET `
 		reserved     = `UPDATE ` + reservations + ` SET `
 	)
+	roles := []string{platform.RoleApp, platform.RoleOperator}
+	pools := map[string]*sql.DB{}
+	for _, role := range roles {
+		pools[role] = w.d.Open(t, role, false)
+	}
 	for name, c := range map[string]struct {
 		sql    string
 		denied bool
@@ -68,8 +74,8 @@ func TestTheRolesOfTheApplicationCannotRewriteTheRecord(t *testing.T) {
 		"a balance of the shelf": {`UPDATE inventory.stock_items SET on_hand = on_hand
 			WHERE false`, false},
 	} {
-		for _, role := range []string{platform.RoleApp, platform.RoleOperator} {
-			_, err := w.d.Open(t, role, false).Exec(c.sql)
+		for _, role := range roles {
+			_, err := pools[role].Exec(c.sql)
 			denied := platform.SQLState(err) == "42501"
 			if denied != c.denied || !denied && err != nil {
 				t.Errorf("%s as %s: %v", name, role, err)

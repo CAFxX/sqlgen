@@ -131,7 +131,11 @@ func seedTenant(ctx context.Context, db *platform.DB, spec Spec, index int) (Ten
 		cats.ImportVariants(cat.variants).AssertRows(int64(len(cat.variants)))
 		cats.ImportImages(cat.images).AssertRows(int64(len(cat.images)))
 		cats.SetAttributes(cat.values).AssertRows(int64(len(cat.values)))
-		cats.ImportRelations(cat.relations).AssertRows(int64(len(cat.relations)))
+		related, err := cats.ImportRelations(cat.relations)
+		if err != nil {
+			return err
+		}
+		related.AssertRows(int64(len(cat.relations)))
 		return nil
 	}); err != nil {
 		return Tenant{}, err

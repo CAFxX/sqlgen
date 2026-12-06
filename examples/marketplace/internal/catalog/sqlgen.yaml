@@ -441,6 +441,119 @@ statements:
       SELECT :tenant_id, i.from_product_id, i.to_product_id, i.relation, i.quantity FROM incoming i
       ON CONFLICT DO NOTHING
 
+  # ---- Guards of the bundle graph ----
+  #
+  # An edge 'A part_of_bundle B' makes B contain A. A write of such edges takes the tenant's
+  # bundle-graph lock first (exclusive, until the transaction ends), then writes, then runs the
+  # three guards below, each of which must return no row: the guards see what the writer they
+  # waited for committed only under READ COMMITTED, where every statement takes a new snapshot,
+  # so NeedsReadCommitted comes first. :slugs are the bundles the write added components to.
+  # Every walk is bounded whatever the graph (UNION, so a cycle ends it, and LIMIT on what it
+  # reaches), because the statements of a pipeline all run even when an earlier guard has failed.
+
+  - name: NeedsReadCommitted
+    kind: many
+    sql: |
+      SELECT 1 AS isolation:int32
+      WHERE current_setting('transaction_isolation') <> 'read committed'
+
+  - name: LockBundleGraph
+    kind: exec
+    sql: |
+      SELECT pg_advisory_xact_lock(hashtextextended('catalog.bundles', :tenant_id:int64))
+
+  # A row when the written bundles and the bundles that contain them, directly or not, are more
+  # than :max_containers: what the checks below walk, so what they cost.
+  - name: BundleContainers
+    kind: many
+    sql: |
+      WITH RECURSIVE up(id) AS (
+        SELECT p.id FROM catalog.products p
+        WHERE p.tenant_id = :tenant_id:int64 AND p.slug IN (:slugs:[]string)
+        UNION
+        SELECT r.to_product_id FROM up
+        CROSS JOIN LATERAL (SELECT x.to_product_id FROM catalog.product_relations x
+          WHERE x.tenant_id = :tenant_id AND x.relation = 'part_of_bundle'
+            AND x.from_product_id = up.id OFFSET 0) r)
+      SELECT 1 AS too_many:int32
+      WHERE (SELECT count(*) FROM (SELECT id FROM up LIMIT :max_containers:int64 + 1) c)
+        > :max_containers
+
+  # A row when a written bundle is part of itself, through however many bundles: it is its own
+  # container after at least one step. The walk is cut at :max_pairs (start, container) pairs:
+  # a start with more than :max_containers containers is refused by BundleContainers, so a walk
+  # that was cut finds nothing that matters.
+  - name: BundleCycle
+    kind: many
+    sql: |
+      WITH RECURSIVE up(start_id, id) AS (
+        SELECT p.id, r.to_product_id FROM catalog.products p
+        CROSS JOIN LATERAL (SELECT x.to_product_id FROM catalog.product_relations x
+          WHERE x.tenant_id = :tenant_id:int64 AND x.relation = 'part_of_bundle'
+            AND x.from_product_id = p.id OFFSET 0) r
+        WHERE p.tenant_id = :tenant_id AND p.slug IN (:slugs:[]string)
+        UNION
+        SELECT up.start_id, r.to_product_id FROM up
+        CROSS JOIN LATERAL (SELECT x.to_product_id FROM catalog.product_relations x
+          WHERE x.tenant_id = :tenant_id AND x.relation = 'part_of_bundle'
+            AND x.from_product_id = up.id OFFSET 0) r)
+      SELECT 1 AS cycle:int32
+      FROM (SELECT start_id, id FROM up LIMIT :max_pairs:int64) u
+      WHERE u.start_id = u.id
+      LIMIT 1
+
+  # A row when the expansion of any bundle that the write changed (the written ones and every
+  # bundle that contains one) passes a bound that the read of it applies (BundleComponents: the
+  # same walk, level by level, once per such bundle).
+  - name: BundleOverBounds
+    kind: many
+    sql: |
+      WITH RECURSIVE up(id) AS (
+        SELECT p.id FROM catalog.products p
+        WHERE p.tenant_id = :tenant_id:int64 AND p.slug IN (:slugs:[]string)
+        UNION
+        SELECT r.to_product_id FROM up
+        CROSS JOIN LATERAL (SELECT x.to_product_id FROM catalog.product_relations x
+          WHERE x.tenant_id = :tenant_id AND x.relation = 'part_of_bundle'
+            AND x.from_product_id = up.id OFFSET 0) r
+      ), tops AS (
+        SELECT id FROM up LIMIT :max_tops:int64
+      ), level(top, depth, ids, quantities, links) AS (
+        SELECT t.id, 0, ARRAY[t.id], ARRAY[1::numeric], 0::bigint FROM tops t
+        UNION ALL
+        SELECT l.top, l.depth + 1, n.ids, n.quantities, l.links + n.links
+        FROM level l
+        CROSS JOIN LATERAL (
+          SELECT array_agg(g.id) AS ids, array_agg(g.quantity) AS quantities,
+                 SUM(g.links)::bigint AS links
+          FROM (
+            SELECT e.id, SUM(e.quantity) AS quantity, count(*) AS links
+            FROM (
+              SELECT r.from_product_id AS id, f.quantity * r.quantity AS quantity
+              FROM unnest(l.ids, l.quantities) AS f(id, quantity)
+              CROSS JOIN LATERAL (SELECT x.from_product_id, x.quantity
+                FROM catalog.product_relations x
+                WHERE x.tenant_id = :tenant_id AND x.relation = 'part_of_bundle'
+                  AND x.to_product_id = f.id OFFSET 0) r
+              LIMIT :max_links:int64 + 1
+            ) AS e
+            GROUP BY e.id
+          ) AS g
+        ) AS n
+        WHERE n.ids IS NOT NULL AND l.depth <= :max_depth:int32 AND l.links <= :max_links
+      ), leaf AS (
+        SELECT l.top, u.id, SUM(u.quantity) AS quantity
+        FROM level l
+        CROSS JOIN LATERAL unnest(l.ids, l.quantities) AS u(id, quantity)
+        WHERE l.depth > 0 AND 0 = (SELECT count(*) FROM (SELECT 1
+          FROM catalog.product_relations x WHERE x.tenant_id = :tenant_id
+            AND x.relation = 'part_of_bundle' AND x.to_product_id = u.id LIMIT 1) z)
+        GROUP BY l.top, u.id
+      )
+      SELECT 1 AS over_bounds:int32
+      WHERE EXISTS (SELECT 1 FROM level l WHERE l.depth > :max_depth OR l.links > :max_links)
+         OR EXISTS (SELECT 1 FROM leaf c WHERE c.quantity > :max_quantity:int64)
+
   # Direct neighbours of a product, whichever way the edge is stored: direction is 'out' when the
   # product is the edge's subject ("it is an accessory_to ..."), 'in' when it is the object.
   - name: RelatedProducts
@@ -513,8 +626,10 @@ statements:
             FROM (
               SELECT r.from_product_id AS id, f.quantity * r.quantity AS quantity
               FROM unnest(l.ids, l.quantities) AS f(id, quantity)
-              JOIN catalog.product_relations r ON r.tenant_id = :tenant_id
-                AND r.relation = 'part_of_bundle' AND r.to_product_id = f.id
+              CROSS JOIN LATERAL (SELECT x.from_product_id, x.quantity
+                FROM catalog.product_relations x
+                WHERE x.tenant_id = :tenant_id AND x.relation = 'part_of_bundle'
+                  AND x.to_product_id = f.id OFFSET 0) r
               LIMIT :max_links:int64 + 1
             ) AS e
             GROUP BY e.id
@@ -525,9 +640,9 @@ statements:
         SELECT u.id, SUM(u.quantity) AS quantity
         FROM level l
         CROSS JOIN LATERAL unnest(l.ids, l.quantities) AS u(id, quantity)
-        WHERE l.depth > 0 AND NOT EXISTS (SELECT 1 FROM catalog.product_relations x
-          WHERE x.tenant_id = :tenant_id AND x.relation = 'part_of_bundle'
-            AND x.to_product_id = u.id)
+        WHERE l.depth > 0 AND 0 = (SELECT count(*) FROM (SELECT 1
+          FROM catalog.product_relations x WHERE x.tenant_id = :tenant_id
+            AND x.relation = 'part_of_bundle' AND x.to_product_id = u.id LIMIT 1) z)
         GROUP BY u.id
       ), bound AS (
         SELECT EXISTS (SELECT 1 FROM level l

@@ -125,13 +125,21 @@ statements:
 
   # ---- Redemption ----
 
-  # A redemption is three statements of one pipeline. The first records it, when the coupon and its
-  # promotion are active and inside the window and the reference is new (a repeat of a reference,
-  # a retry, records nothing): the party's count and the coupon's go up by one and the redemption
-  # is written, in one statement, and the constraints of the counters (see the migration) refuse a
-  # party past its share and a coupon past its limit. The second reads the redemption back, which
-  # is what the third, the promotion's terms, goes with: it finds none when the first recorded
-  # nothing and there was nothing to repeat, and the facade asserts that.
+  # The attempts at one redemption (a coupon and a reference: the checkout and its retries) take
+  # turns, so that the one that waits finds what the first recorded and records nothing.
+  - name: LockRedemption
+    kind: exec
+    sql: |
+      SELECT pg_advisory_xact_lock(hashtextextended('pricing.redemption:' || :code:string || ':' ||
+        :reference:string, :tenant_id:int64))
+
+  # A redemption is four statements of one pipeline, the lock first. The second records it, when
+  # the coupon and its promotion are active and inside the window and the reference is new (a
+  # repeat of a reference, a retry, records nothing): the party's count and the coupon's go up by
+  # one and the redemption is written, in one statement, and the constraints of the counters (see
+  # the migration) refuse a party past its share and a coupon past its limit. The third reads the
+  # redemption back, which is what the last, the promotion's terms, goes with: it finds none when
+  # the recording took nothing and there was nothing to repeat, and the facade asserts that.
   - name: RecordRedemption
     kind: exec
     sql: |

@@ -19,7 +19,9 @@ import (
 	"context"
 	"database/sql"
 	"embed"
+	"fmt"
 	"iter"
+	"slices"
 
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/catalog/internal/catalogdb"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/migrate"
@@ -276,10 +278,43 @@ func (o Ops) Activate(id int64) *Activation {
 	return a
 }
 
+// RelationPartOfBundle is the relation of a component to the bundle it is part of.
+const RelationPartOfBundle = "part_of_bundle"
+
 // ImportRelations writes product relations by slug; symmetric kinds are stored once, whichever way
-// they are given.
-func (o Ops) ImportRelations(relations []RelationInput) *runtime.ExecFuture {
-	return o.pl.ImportRelations(relations, o.tenant)
+// they are given. Edges that make a product part of a bundle are written behind the guards of the
+// bundle graph: the pipeline fails, and rolls back, when they close a cycle (BundleCycle), when a
+// bundle that contains them would no longer read within the bounds of its expansion
+// (BundleOverBounds), when the bundles written to and those that contain them are more than
+// MaxBundleContainers (TooManyContainers) or a product is part of more than MaxBundlesPerProduct
+// bundles (TooManyBundles); AsBoundError tells them apart. At most MaxBundleEdgesPerImport such
+// edges go in one call.
+func (o Ops) ImportRelations(relations []RelationInput) (*runtime.ExecFuture, error) {
+	var bundles []string
+	for _, r := range relations {
+		if r.Relation == RelationPartOfBundle {
+			bundles = append(bundles, r.ToSlug)
+		}
+	}
+	if len(bundles) > MaxBundleEdgesPerImport {
+		return nil, fmt.Errorf("catalog: %d bundle edges in one import (at most %d)", len(bundles),
+			MaxBundleEdgesPerImport)
+	}
+	if len(bundles) == 0 {
+		return o.pl.ImportRelations(relations, o.tenant), nil
+	}
+	o.pl.NeedsReadCommitted().AssertRows(0).Label(labelReadCommitted)
+	o.pl.LockBundleGraph(o.tenant)
+	written := o.pl.ImportRelations(relations, o.tenant)
+	slices.Sort(bundles)
+	bundles = slices.Compact(bundles)
+	o.pl.BundleContainers(o.tenant, bundles, MaxBundleContainers).AssertRows(0).Label(
+		labelContainers)
+	o.pl.BundleCycle(o.tenant, bundles, int64(MaxBundleContainers+1)*int64(len(bundles))).
+		AssertRows(0).Label(labelCycle)
+	o.pl.BundleOverBounds(o.tenant, bundles, MaxBundleContainers+1, MaxBundleLinks, MaxBundleDepth,
+		MaxBundleQuantity).AssertRows(0).Label(labelOverBounds)
+	return written, nil
 }
 
 // MaxRelated bounds what Related and RelatedForSale list.
@@ -310,15 +345,19 @@ func (o Ops) Neighbourhood(root int64, maxDepth int32,
 }
 
 // Bounds of the expansion of a bundle into its components. The contents of a bundle past any of
-// them are not listed: the read says so (BundleContents.OverBounds) instead. Nothing stops the
-// write of a relation that closes a cycle or passes a bound; only the number of bundles a product
-// is part of is bounded (MaxBundlesPerProduct).
+// them are not listed: the read says so (BundleContents.OverBounds) instead, and the write of
+// the edges that would pass one is refused (ImportRelations).
 const (
 	MaxBundleDepth = 32 // levels of bundles within bundles; a cycle passes every depth
 	// MaxBundleLinks bounds the component links read, a link counting once per level it is
 	// reached at.
 	MaxBundleLinks    = 1000
 	MaxBundleQuantity = 1_000_000_000_000 // of one component
+	// MaxBundleContainers bounds the bundles that a write of components changes: the bundles it
+	// adds to and all that contain them, directly or not. The checks of a write walk them all.
+	MaxBundleContainers = 200
+	// MaxBundleEdgesPerImport bounds the edges of bundles one ImportRelations call writes.
+	MaxBundleEdgesPerImport = 200
 )
 
 // BundleContents is what a bundle is made of.

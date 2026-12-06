@@ -24,7 +24,7 @@ type Queries struct {
 	cache       *rt.StmtCache
 	txCache     *rt.TxStmtCache
 	usePrepared bool
-	fastSlots   *[12]atomic.Pointer[rt.ManagedStmt]
+	fastSlots   *[13]atomic.Pointer[rt.ManagedStmt]
 }
 
 // New creates a new Queries instance with a dedicated StmtCache configured by opts. The views made by
@@ -34,7 +34,7 @@ func New(db *sql.DB, opts ...runtime.CacheOption) *Queries {
 		db:          db,
 		cache:       rt.NewStmtCache(opts...),
 		usePrepared: true,
-		fastSlots:   new([12]atomic.Pointer[rt.ManagedStmt]),
+		fastSlots:   new([13]atomic.Pointer[rt.ManagedStmt]),
 	}
 }
 
@@ -1506,6 +1506,86 @@ func (pl *Pipeline) GetCoupon(tenantID int64, code string, selectCols ...GetCoup
 	return (*runtime.RowFuture[Coupon])(fut)
 }
 
+type paramsLockRedemption struct {
+	Code      string
+	Reference string
+	TenantID  int64
+}
+
+var descLockRedemption = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:      "LockRedemption",
+	Package:   "pricingdb",
+	StmtVerb:  rt.VerbSelect,
+	StaticSQL: "SELECT pg_advisory_xact_lock(hashtextextended('pricing.redemption:' || $1 || ':' ||\n  $2, $3))",
+	Segments:  []string{"SELECT pg_advisory_xact_lock(hashtextextended('pricing.redemption:' || ", " || ':' ||\n  ", ", ", "))", "", ""},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotSelectGuardHaving},
+	},
+})
+
+func expandLockRedemptionParams(dst *[]any, dialect rt.Dialect, p paramsLockRedemption) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.Code)
+	*dst = append(*dst, p.Reference)
+	*dst = append(*dst, p.TenantID)
+	return nil
+}
+
+func computeLockRedemptionKey(p paramsLockRedemption) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 7
+	vk := rt.MakeVariantKey(descLockRedemption.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+func (q *Queries) LockRedemption(ctx context.Context, code string, reference string, tenantID int64) (sql.Result, error) {
+	p := paramsLockRedemption{
+		Code:      code,
+		Reference: reference,
+		TenantID:  tenantID,
+	}
+	vk, colMask, flagMask, approxArgs := computeLockRedemptionKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
+	_ = expandLockRedemptionParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descLockRedemption.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[9], sqlDialect, descLockRedemption, &in, (*argBuf)...)
+}
+
+func (pl *Pipeline) LockRedemption(code string, reference string, tenantID int64) *runtime.ExecFuture {
+	p := paramsLockRedemption{
+		Code:      code,
+		Reference: reference,
+		TenantID:  tenantID,
+	}
+	vk, colMask, flagMask, approxArgs := computeLockRedemptionKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	expandErr := expandLockRedemptionParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[rt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[9]
+	}
+	fut := pl.p.QueueExec(descLockRedemption.StmtID, descLockRedemption, in, vk, slot, argBuf, expandErr)
+	return (*runtime.ExecFuture)(fut)
+}
+
 type paramsRecordRedemption struct {
 	TenantID  int64
 	Code      string
@@ -1591,7 +1671,7 @@ func (q *Queries) RecordRedemption(ctx context.Context, tenantID int64, code str
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descRecordRedemption.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[9], sqlDialect, descRecordRedemption, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descRecordRedemption.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[10], sqlDialect, descRecordRedemption, &in, (*argBuf)...)
 }
 
 func (pl *Pipeline) RecordRedemption(tenantID int64, code string, reference string, partyID runtime.Arg[int64]) *runtime.ExecFuture {
@@ -1609,7 +1689,7 @@ func (pl *Pipeline) RecordRedemption(tenantID int64, code string, reference stri
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[9]
+		slot = &pl.q.fastSlots[10]
 	}
 	fut := pl.p.QueueExec(descRecordRedemption.StmtID, descRecordRedemption, in, vk, slot, argBuf, expandErr)
 	pl.p.BindForwarded()
@@ -1723,7 +1803,7 @@ func (q *Queries) RedemptionOf(ctx context.Context, tenantID int64, code string,
 		FlagMask: flagMask,
 	}
 	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descRedemptionOf.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[10], sqlDialect, descRedemptionOf, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descRedemptionOf.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[11], sqlDialect, descRedemptionOf, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -1751,7 +1831,7 @@ func (pl *Pipeline) RedemptionOf(tenantID int64, code string, reference string, 
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[10]
+		slot = &pl.q.fastSlots[11]
 	}
 	fut := rt.QueueRow(pl.p, descRedemptionOf.StmtID, descRedemptionOf, in, vk, slot, argBuf, expandErr,
 		func(rs rt.RowScanner, dst *int64) error { return scanRedemptionOfRow(rs, dst, colMask) },
@@ -1899,7 +1979,7 @@ func (q *Queries) CouponTerms(ctx context.Context, tenantID int64, code string, 
 		FlagMask: flagMask,
 	}
 	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descCouponTerms.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[11]), sqlDialect, descCouponTerms, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descCouponTerms.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[12]), sqlDialect, descCouponTerms, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -1927,7 +2007,7 @@ func (pl *Pipeline) CouponTerms(tenantID int64, code string, selectCols ...Coupo
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[11]
+		slot = &pl.q.fastSlots[12]
 	}
 	fut := rt.QueueRow(pl.p, descCouponTerms.StmtID, descCouponTerms, in, vk, rt.FastSlot(colMask, slot), argBuf, expandErr,
 		func(rs rt.RowScanner, dst *Terms) error { return scanCouponTermsRow(rs, dst, colMask) },

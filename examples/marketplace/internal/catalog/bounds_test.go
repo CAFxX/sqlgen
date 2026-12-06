@@ -17,6 +17,13 @@ import (
 	"github.com/CAFxX/sqlgen/runtime"
 )
 
+// queued stands for the queuing of a write that the test's input cannot make invalid.
+func queued(_ *runtime.ExecFuture, err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+
 // boundOf is the bound err is, 0 when it is none.
 func boundOf(err error) catalog.Bound {
 	if b, ok := catalog.AsBoundError(err); ok {
@@ -136,7 +143,7 @@ var kinds = map[string]kind{
 				in = append(in, catalog.RelationInput{FromSlug: slug, ToSlug: w.wholes[i],
 					Relation: "part_of_bundle", Quantity: ptr(int32(1))})
 			}
-			c.ImportRelations(in)
+			queued(c.ImportRelations(in))
 		}},
 }
 
@@ -270,13 +277,13 @@ func TestOnlyBundlesAreCounted(t *testing.T) {
 	w := newSized(t)
 	a, b := w.product(t), w.product(t)
 	err := w.write(func(c catalog.Ops) {
-		c.ImportRelations([]catalog.RelationInput{
+		queued(c.ImportRelations([]catalog.RelationInput{
 			{FromSlug: a, ToSlug: b, Relation: "accessory_to"},
 			{FromSlug: a, ToSlug: b, Relation: "compatible_with"},
 			{FromSlug: b, ToSlug: a, Relation: "substitute_for"},
 			{FromSlug: a, ToSlug: b, Relation: "part_of_bundle", Quantity: ptr(int32(1))},
 			{FromSlug: a, ToSlug: b, Relation: "part_of_bundle", Quantity: ptr(int32(2))},
-		})
+		}))
 	})
 	if err != nil {
 		t.Fatal(err)
