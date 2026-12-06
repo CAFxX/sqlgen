@@ -188,8 +188,7 @@ func (d *DB) DSN(role string) string {
 // Open returns a pool for role through plain pgx (the sequential baseline), or through pgxwire when
 // wire is set.
 func (d *DB) Open(tb testing.TB, role string, wire bool) *sql.DB {
-	db, _ := d.open(tb, role, wire, nil)
-	return db
+	return d.open(tb, role, wire)
 }
 
 // Turns counts network turns of a pool: a turn is a read from the server that follows a write.
@@ -215,16 +214,7 @@ func (c *turnConn) Read(p []byte) (int, error) {
 // OpenCounting is Open on a pgxwire pool whose connections count network turns.
 func (d *DB) OpenCounting(tb testing.TB, role string) (*sql.DB, *Turns) {
 	turns := new(Turns)
-	return d.open(tb, role, true, turns)
-}
-
-func (d *DB) open(tb testing.TB, role string, wire bool, turns *Turns) (*sql.DB, *Turns) {
-	tb.Helper()
-	cfg, err := pgx.ParseConfig(d.DSN(role))
-	if err != nil {
-		tb.Fatal(err)
-	}
-	if turns != nil {
+	return d.open(tb, role, true, func(cfg *pgx.ConnConfig) {
 		cfg.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
 			c, err := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, network, addr)
 			if err != nil {
@@ -232,6 +222,17 @@ func (d *DB) open(tb testing.TB, role string, wire bool, turns *Turns) (*sql.DB,
 			}
 			return &turnConn{Conn: c, t: turns}, nil
 		}
+	}), turns
+}
+
+func (d *DB) open(tb testing.TB, role string, wire bool, with ...func(*pgx.ConnConfig)) *sql.DB {
+	tb.Helper()
+	cfg, err := pgx.ParseConfig(d.DSN(role))
+	if err != nil {
+		tb.Fatal(err)
+	}
+	for _, configure := range with {
+		configure(cfg)
 	}
 	// pgx pings a pooled connection that was idle for over a second: a turn that is not the
 	// application's.
@@ -246,7 +247,7 @@ func (d *DB) open(tb testing.TB, role string, wire bool, turns *Turns) (*sql.DB,
 	}
 	db.SetMaxOpenConns(8)
 	tb.Cleanup(func() { db.Close() })
-	return db, turns
+	return db
 }
 
 // Platform opens the application's *platform.DB for role. Pipelines must take the single-round-trip

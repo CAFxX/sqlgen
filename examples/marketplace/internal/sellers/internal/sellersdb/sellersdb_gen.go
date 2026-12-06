@@ -1412,7 +1412,7 @@ var descImportListings = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Package:      "sellersdb",
 	StmtVerb:     rt.VerbInsert,
 	HasReturning: true,
-	Segments:     []string{"INSERT INTO sellers.listings (tenant_id, seller_id, variant_id, seller_sku, condition,\n  price_minor)\nSELECT ", ", ", ", sv.variant_id, l.seller_sku, l.condition,\n       l.price_minor\nFROM (VALUES ", ")\n  AS l(variant_sku, seller_sku, condition, price_minor)\nJOIN (", ") AS sv ON sv.sku = l.variant_sku\nON CONFLICT (tenant_id, seller_id, seller_sku) DO UPDATE\n  SET price_minor = EXCLUDED.price_minor, condition = EXCLUDED.condition, updated_at = now()\nRETURNING ", "", ""},
+	Segments:     []string{"INSERT INTO sellers.listings (tenant_id, seller_id, variant_id, seller_sku, condition,\n  price_minor)\nSELECT ", ", ", ", sv.variant_id, l.seller_sku, l.condition,\n       l.price_minor\nFROM (VALUES ", ")\n  AS l(variant_sku, seller_sku, condition, price_minor)\nCROSS JOIN LATERAL (\n  SELECT v.variant_id FROM (", ") AS v WHERE v.sku = l.variant_sku\n  OFFSET 0) AS sv\nON CONFLICT (tenant_id, seller_id, seller_sku) DO UPDATE\n  SET price_minor = EXCLUDED.price_minor, condition = EXCLUDED.condition, updated_at = now()\nRETURNING ", "", ""},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotScalar},
@@ -1877,7 +1877,7 @@ var descPublishListings = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Package:      "sellersdb",
 	StmtVerb:     rt.VerbUpdate,
 	HasReturning: true,
-	Segments:     []string{"UPDATE sellers.listings l\n  SET state = 'published', published_at = COALESCE(l.published_at, now()), updated_at = now()\nWHERE ", "l.tenant_id = ", " AND l.id IN (", ")\n  AND l.state IN ('draft', 'paused')\n  AND EXISTS (SELECT 1 FROM sellers.sellers s WHERE s.tenant_id = l.tenant_id\n    AND s.id = l.seller_id AND s.status = 'active')\n  AND l.variant_id IN (SELECT sv.variant_id FROM (", ") AS sv)\n", "RETURNING ", "", ""},
+	Segments:     []string{"UPDATE sellers.listings l\n  SET state = 'published', published_at = COALESCE(l.published_at, now()), updated_at = now()\nWHERE ", "l.tenant_id = ", " AND l.id IN (", ")\n  AND l.state IN ('draft', 'paused')\n  AND EXISTS (SELECT 1 FROM sellers.sellers s WHERE s.tenant_id = l.tenant_id\n    AND s.id = l.seller_id AND s.status = 'active')\n  AND EXISTS (SELECT 1 FROM (", ") AS sv WHERE sv.variant_id = l.variant_id\n    OFFSET 0)\n", "RETURNING ", "", ""},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotBranchGuardOpen},
 		{Kind: rt.SlotScalar},
@@ -2334,10 +2334,10 @@ const (
 )
 
 type paramsProductOffers struct {
-	Offers     runtime.Query
 	Variants   runtime.Query
-	Parties    runtime.Query
 	ProductID  int64
+	Offers     runtime.Query
+	Parties    runtime.Query
 	Limit      int64
 	SelectCols ProductOffersCols
 }
@@ -2349,14 +2349,14 @@ var descProductOffers = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	TopOrderBy:  true,
 	SortKeys:    []string{"o.price_minor", "o.listing_id"},
 	SortKeyMods: []string{"", ""},
-	Segments:    []string{"SELECT ", "\n", "FROM (", ") AS o\nJOIN (", ") AS sv ON sv.variant_id = o.variant_id\nJOIN (", ") AS pd ON pd.party_id = o.seller_party_id\nWHERE sv.product_id = ", "\n", "ORDER BY o.price_minor, o.listing_id\nLIMIT ", ""},
+	Segments:    []string{"SELECT ", "\n", "FROM (SELECT v.variant_id, v.variant_public_id, v.sku FROM (", ") AS v\n      WHERE v.product_id = ", " OFFSET 0) AS sv\nCROSS JOIN LATERAL (\n  SELECT x.listing_id, x.listing_public_id, x.seller_public_id, x.seller_party_id,\n         x.condition, x.price_minor\n  FROM (", ") AS x\n  WHERE x.variant_id = sv.variant_id\n  OFFSET 0) AS o\nCROSS JOIN LATERAL (\n  SELECT d.display_name FROM (", ") AS d\n  WHERE d.party_id = o.seller_party_id\n  OFFSET 0) AS pd\n", "ORDER BY o.price_minor, o.listing_id\nLIMIT ", ""},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotSelectCols},
 		{Kind: rt.SlotColPreds},
 		{Kind: rt.SlotQuery},
-		{Kind: rt.SlotQuery},
-		{Kind: rt.SlotQuery},
 		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotQuery},
+		{Kind: rt.SlotQuery},
 		{Kind: rt.SlotSelectGuardHaving},
 		{Kind: rt.SlotScalar},
 	},
@@ -2370,16 +2370,16 @@ func expandProductOffersParams(dst *[]any, dialect rt.Dialect, p paramsProductOf
 	if err := rt.CheckCols("sellersdb.ProductOffers", uint64(p.SelectCols), uint64(ProductOffersColsAll)); err != nil {
 		return err
 	}
-	if err := rt.AppendQueryArgs(&p.Offers, dst, sqlEngine, "sellersdb.ProductOffers", "Offers"); err != nil {
+	if err := rt.AppendQueryArgs(&p.Variants, dst, sqlEngine, "sellersdb.ProductOffers", "Variants"); err != nil {
 		return err
 	}
-	if err := rt.AppendQueryArgs(&p.Variants, dst, sqlEngine, "sellersdb.ProductOffers", "Variants"); err != nil {
+	*dst = append(*dst, p.ProductID)
+	if err := rt.AppendQueryArgs(&p.Offers, dst, sqlEngine, "sellersdb.ProductOffers", "Offers"); err != nil {
 		return err
 	}
 	if err := rt.AppendQueryArgs(&p.Parties, dst, sqlEngine, "sellersdb.ProductOffers", "Parties"); err != nil {
 		return err
 	}
-	*dst = append(*dst, p.ProductID)
 	*dst = append(*dst, p.Limit)
 	return nil
 }
@@ -2390,16 +2390,16 @@ func expandProductOffersPipelineParams(dst *[]any, dialect rt.Dialect, p paramsP
 	if err := rt.CheckCols("sellersdb.ProductOffers", uint64(p.SelectCols), uint64(ProductOffersColsAll)); err != nil {
 		return err
 	}
-	if err := rt.AppendQueryArgs(&p.Offers, dst, sqlEngine, "sellersdb.ProductOffers", "Offers"); err != nil {
+	if err := rt.AppendQueryArgs(&p.Variants, dst, sqlEngine, "sellersdb.ProductOffers", "Variants"); err != nil {
 		return err
 	}
-	if err := rt.AppendQueryArgs(&p.Variants, dst, sqlEngine, "sellersdb.ProductOffers", "Variants"); err != nil {
+	*dst = append(*dst, rt.BindArg(h, "sellersdb.ProductOffers", "ProductID", fwd0))
+	if err := rt.AppendQueryArgs(&p.Offers, dst, sqlEngine, "sellersdb.ProductOffers", "Offers"); err != nil {
 		return err
 	}
 	if err := rt.AppendQueryArgs(&p.Parties, dst, sqlEngine, "sellersdb.ProductOffers", "Parties"); err != nil {
 		return err
 	}
-	*dst = append(*dst, rt.BindArg(h, "sellersdb.ProductOffers", "ProductID", fwd0))
 	*dst = append(*dst, p.Limit)
 	return nil
 }
@@ -2421,9 +2421,9 @@ func computeProductOffersKey(p paramsProductOffers) (rt.VariantKey, uint64, uint
 	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 9
 	var d0 uint64
-	d0 = rt.QueryShapeTag(p.Offers)
+	d0 = rt.QueryShapeTag(p.Variants)
 	var d1 uint64
-	d1 = rt.QueryShapeTag(p.Variants)
+	d1 = rt.QueryShapeTag(p.Offers)
 	var d2 uint64
 	d2 = rt.QueryShapeTag(p.Parties)
 	vk := rt.MakeVariantKey(descProductOffers.StmtID, colMask, flagMask, orderKey, d0, d1, d2)
@@ -2431,19 +2431,19 @@ func computeProductOffersKey(p paramsProductOffers) (rt.VariantKey, uint64, uint
 }
 
 // ProductOffersQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func ProductOffersQuery(offers runtime.Query, variants runtime.Query, parties runtime.Query, productID int64, limit int64, selectCols ...ProductOffersCols) runtime.Query {
+func ProductOffersQuery(variants runtime.Query, productID int64, offers runtime.Query, parties runtime.Query, limit int64, selectCols ...ProductOffersCols) runtime.Query {
 	p := paramsProductOffers{
-		Offers:     offers,
 		Variants:   variants,
-		Parties:    parties,
 		ProductID:  productID,
+		Offers:     offers,
+		Parties:    parties,
 		Limit:      limit,
 		SelectCols: rt.OrCols(selectCols),
 	}
 	_, colMask, flagMask, _ := computeProductOffersKey(p)
 	var subsBuf [3]runtime.Query
-	subsBuf[0] = p.Offers
-	subsBuf[1] = p.Variants
+	subsBuf[0] = p.Variants
+	subsBuf[1] = p.Offers
 	subsBuf[2] = p.Parties
 	in := rt.RenderInput{
 		ColMask:  colMask,
@@ -2498,18 +2498,18 @@ func scanProductOffersRow(scanner interface{ Scan(...any) error }, dst *ProductO
 	return nil
 }
 
-func (q *Queries) ProductOffers(ctx context.Context, offers runtime.Query, variants runtime.Query, parties runtime.Query, productID int64, limit int64, selectCols ...ProductOffersCols) ([]ProductOffer, error) {
-	return runtime.AppendTo(nil, q.ProductOffersSeq(ctx, offers, variants, parties, productID, limit, selectCols...))
+func (q *Queries) ProductOffers(ctx context.Context, variants runtime.Query, productID int64, offers runtime.Query, parties runtime.Query, limit int64, selectCols ...ProductOffersCols) ([]ProductOffer, error) {
+	return runtime.AppendTo(nil, q.ProductOffersSeq(ctx, variants, productID, offers, parties, limit, selectCols...))
 }
 
-func (q *Queries) ProductOffersSeq(ctx context.Context, offers runtime.Query, variants runtime.Query, parties runtime.Query, productID int64, limit int64, selectCols ...ProductOffersCols) iter.Seq2[ProductOffer, error] {
+func (q *Queries) ProductOffersSeq(ctx context.Context, variants runtime.Query, productID int64, offers runtime.Query, parties runtime.Query, limit int64, selectCols ...ProductOffersCols) iter.Seq2[ProductOffer, error] {
 	return func(yield func(ProductOffer, error) bool) {
 		var zero ProductOffer
 		p := paramsProductOffers{
-			Offers:     offers,
 			Variants:   variants,
-			Parties:    parties,
 			ProductID:  productID,
+			Offers:     offers,
+			Parties:    parties,
 			Limit:      limit,
 			SelectCols: rt.OrCols(selectCols),
 		}
@@ -2522,8 +2522,8 @@ func (q *Queries) ProductOffersSeq(ctx context.Context, offers runtime.Query, va
 			return
 		}
 		var subsBuf [3]runtime.Query
-		subsBuf[0] = p.Offers
-		subsBuf[1] = p.Variants
+		subsBuf[0] = p.Variants
+		subsBuf[1] = p.Offers
 		subsBuf[2] = p.Parties
 		in := rt.RenderInput{
 			ColMask:  colMask,
@@ -2556,10 +2556,10 @@ func (q *Queries) ProductOffersSeq(ctx context.Context, offers runtime.Query, va
 	}
 }
 
-func (pl *Pipeline) ProductOffers(offers runtime.Query, variants runtime.Query, parties runtime.Query, productID runtime.Arg[int64], limit int64, selectCols ...ProductOffersCols) *runtime.SliceFuture[ProductOffer] {
+func (pl *Pipeline) ProductOffers(variants runtime.Query, productID runtime.Arg[int64], offers runtime.Query, parties runtime.Query, limit int64, selectCols ...ProductOffersCols) *runtime.SliceFuture[ProductOffer] {
 	p := paramsProductOffers{
-		Offers:     offers,
 		Variants:   variants,
+		Offers:     offers,
 		Parties:    parties,
 		Limit:      limit,
 		SelectCols: rt.OrCols(selectCols),
@@ -2568,8 +2568,8 @@ func (pl *Pipeline) ProductOffers(offers runtime.Query, variants runtime.Query, 
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandProductOffersPipelineParams(argBuf, sqlDialect, p, pl.p, productID)
 	var subsBuf [3]runtime.Query
-	subsBuf[0] = p.Offers
-	subsBuf[1] = p.Variants
+	subsBuf[0] = p.Variants
+	subsBuf[1] = p.Offers
 	subsBuf[2] = p.Parties
 	in := rt.RenderInput{
 		ColMask:  colMask,
@@ -2596,9 +2596,9 @@ const (
 )
 
 type paramsPriceFacet struct {
-	Offers     runtime.Query
-	Variants   runtime.Query
 	Scope      runtime.Query
+	Variants   runtime.Query
+	Offers     runtime.Query
 	Bands      int32
 	SelectCols PriceFacetCols
 }
@@ -2610,7 +2610,7 @@ var descPriceFacet = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	TopOrderBy:  true,
 	SortKeys:    []string{"band.lo"},
 	SortKeyMods: []string{""},
-	Segments:    []string{"WITH offered AS (\n  SELECT v.product_id, o.price_minor\n  FROM (", ") AS o\n  JOIN (", ") AS v ON v.variant_id = o.variant_id\n  WHERE v.product_id IN (SELECT s.product_id FROM (", ") AS s)\n), cheapest AS (\n  SELECT MIN(price_minor) AS price_minor FROM offered GROUP BY product_id\n), ranged AS (\n  -- the bounds as windows: joined as an aggregate of their own, they are computed once per\n  -- product when the planner believes there is one\n  SELECT price_minor, MIN(price_minor) OVER () AS lo, MAX(price_minor) OVER () AS hi\n  FROM cheapest\n), band AS MATERIALIZED (\n  SELECT MIN(price_minor) AS lo, MAX(price_minor) AS hi\n  FROM ranged\n  GROUP BY width_bucket(price_minor, lo, hi + 1, ", ")\n)\nSELECT ", "\n", "FROM band\nJOIN offered o ON o.price_minor BETWEEN band.lo AND band.hi\nGROUP BY band.lo, band.hi\n", "ORDER BY band.lo"},
+	Segments:    []string{"WITH offered AS (\n  SELECT scoped.product_id, o.price_minor\n  FROM (SELECT DISTINCT s.product_id FROM (", ") AS s) AS scoped\n  CROSS JOIN LATERAL (\n    SELECT v.variant_id FROM (", ") AS v\n    WHERE v.product_id = scoped.product_id\n    OFFSET 0) AS v\n  CROSS JOIN LATERAL (\n    SELECT x.price_minor FROM (", ") AS x\n    WHERE x.variant_id = v.variant_id\n    OFFSET 0) AS o\n), cheapest AS (\n  SELECT MIN(price_minor) AS price_minor FROM offered GROUP BY product_id\n), ranged AS (\n  -- the bounds as windows: joined as an aggregate of their own, they are computed once per\n  -- product when the planner believes there is one\n  SELECT price_minor, MIN(price_minor) OVER () AS lo, MAX(price_minor) OVER () AS hi\n  FROM cheapest\n), band AS MATERIALIZED (\n  SELECT MIN(price_minor) AS lo, MAX(price_minor) AS hi\n  FROM ranged\n  GROUP BY width_bucket(price_minor, lo, hi + 1, ", ")\n)\nSELECT ", "\n", "FROM band\nJOIN offered o ON o.price_minor BETWEEN band.lo AND band.hi\nGROUP BY band.lo, band.hi\n", "ORDER BY band.lo"},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotQuery},
 		{Kind: rt.SlotQuery},
@@ -2630,13 +2630,13 @@ func expandPriceFacetParams(dst *[]any, dialect rt.Dialect, p paramsPriceFacet) 
 	if err := rt.CheckCols("sellersdb.PriceFacet", uint64(p.SelectCols), uint64(PriceFacetColsAll)); err != nil {
 		return err
 	}
-	if err := rt.AppendQueryArgs(&p.Offers, dst, sqlEngine, "sellersdb.PriceFacet", "Offers"); err != nil {
+	if err := rt.AppendQueryArgs(&p.Scope, dst, sqlEngine, "sellersdb.PriceFacet", "Scope"); err != nil {
 		return err
 	}
 	if err := rt.AppendQueryArgs(&p.Variants, dst, sqlEngine, "sellersdb.PriceFacet", "Variants"); err != nil {
 		return err
 	}
-	if err := rt.AppendQueryArgs(&p.Scope, dst, sqlEngine, "sellersdb.PriceFacet", "Scope"); err != nil {
+	if err := rt.AppendQueryArgs(&p.Offers, dst, sqlEngine, "sellersdb.PriceFacet", "Offers"); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.Bands)
@@ -2660,29 +2660,29 @@ func computePriceFacetKey(p paramsPriceFacet) (rt.VariantKey, uint64, uint64, in
 	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 8
 	var d0 uint64
-	d0 = rt.QueryShapeTag(p.Offers)
+	d0 = rt.QueryShapeTag(p.Scope)
 	var d1 uint64
 	d1 = rt.QueryShapeTag(p.Variants)
 	var d2 uint64
-	d2 = rt.QueryShapeTag(p.Scope)
+	d2 = rt.QueryShapeTag(p.Offers)
 	vk := rt.MakeVariantKey(descPriceFacet.StmtID, colMask, flagMask, orderKey, d0, d1, d2)
 	return vk, colMask, flagMask, approxArgs
 }
 
 // PriceFacetQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func PriceFacetQuery(offers runtime.Query, variants runtime.Query, scope runtime.Query, bands int32, selectCols ...PriceFacetCols) runtime.Query {
+func PriceFacetQuery(scope runtime.Query, variants runtime.Query, offers runtime.Query, bands int32, selectCols ...PriceFacetCols) runtime.Query {
 	p := paramsPriceFacet{
-		Offers:     offers,
-		Variants:   variants,
 		Scope:      scope,
+		Variants:   variants,
+		Offers:     offers,
 		Bands:      bands,
 		SelectCols: rt.OrCols(selectCols),
 	}
 	_, colMask, flagMask, _ := computePriceFacetKey(p)
 	var subsBuf [3]runtime.Query
-	subsBuf[0] = p.Offers
+	subsBuf[0] = p.Scope
 	subsBuf[1] = p.Variants
-	subsBuf[2] = p.Scope
+	subsBuf[2] = p.Offers
 	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -2720,17 +2720,17 @@ func scanPriceFacetRow(scanner interface{ Scan(...any) error }, dst *PriceBand, 
 	return nil
 }
 
-func (q *Queries) PriceFacet(ctx context.Context, offers runtime.Query, variants runtime.Query, scope runtime.Query, bands int32, selectCols ...PriceFacetCols) ([]PriceBand, error) {
-	return runtime.AppendTo(nil, q.PriceFacetSeq(ctx, offers, variants, scope, bands, selectCols...))
+func (q *Queries) PriceFacet(ctx context.Context, scope runtime.Query, variants runtime.Query, offers runtime.Query, bands int32, selectCols ...PriceFacetCols) ([]PriceBand, error) {
+	return runtime.AppendTo(nil, q.PriceFacetSeq(ctx, scope, variants, offers, bands, selectCols...))
 }
 
-func (q *Queries) PriceFacetSeq(ctx context.Context, offers runtime.Query, variants runtime.Query, scope runtime.Query, bands int32, selectCols ...PriceFacetCols) iter.Seq2[PriceBand, error] {
+func (q *Queries) PriceFacetSeq(ctx context.Context, scope runtime.Query, variants runtime.Query, offers runtime.Query, bands int32, selectCols ...PriceFacetCols) iter.Seq2[PriceBand, error] {
 	return func(yield func(PriceBand, error) bool) {
 		var zero PriceBand
 		p := paramsPriceFacet{
-			Offers:     offers,
-			Variants:   variants,
 			Scope:      scope,
+			Variants:   variants,
+			Offers:     offers,
 			Bands:      bands,
 			SelectCols: rt.OrCols(selectCols),
 		}
@@ -2743,9 +2743,9 @@ func (q *Queries) PriceFacetSeq(ctx context.Context, offers runtime.Query, varia
 			return
 		}
 		var subsBuf [3]runtime.Query
-		subsBuf[0] = p.Offers
+		subsBuf[0] = p.Scope
 		subsBuf[1] = p.Variants
-		subsBuf[2] = p.Scope
+		subsBuf[2] = p.Offers
 		in := rt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -2777,11 +2777,11 @@ func (q *Queries) PriceFacetSeq(ctx context.Context, offers runtime.Query, varia
 	}
 }
 
-func (pl *Pipeline) PriceFacet(offers runtime.Query, variants runtime.Query, scope runtime.Query, bands int32, selectCols ...PriceFacetCols) *runtime.SliceFuture[PriceBand] {
+func (pl *Pipeline) PriceFacet(scope runtime.Query, variants runtime.Query, offers runtime.Query, bands int32, selectCols ...PriceFacetCols) *runtime.SliceFuture[PriceBand] {
 	p := paramsPriceFacet{
-		Offers:     offers,
-		Variants:   variants,
 		Scope:      scope,
+		Variants:   variants,
+		Offers:     offers,
 		Bands:      bands,
 		SelectCols: rt.OrCols(selectCols),
 	}
@@ -2789,9 +2789,9 @@ func (pl *Pipeline) PriceFacet(offers runtime.Query, variants runtime.Query, sco
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandPriceFacetParams(argBuf, sqlDialect, p)
 	var subsBuf [3]runtime.Query
-	subsBuf[0] = p.Offers
+	subsBuf[0] = p.Scope
 	subsBuf[1] = p.Variants
-	subsBuf[2] = p.Scope
+	subsBuf[2] = p.Offers
 	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,

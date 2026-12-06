@@ -349,15 +349,15 @@ func (o Ops) BundleComponents(bundle runtime.Arg[int64]) Contents {
 func (o Ops) AttributeFacet(scope runtime.Query,
 	except ...string) *runtime.SliceFuture[AttributeFacetRow] {
 	if len(except) == 0 {
-		return o.pl.AttributeFacet(o.tenant, scope)
+		return o.pl.AttributeFacet(scope, o.tenant)
 	}
-	return o.pl.AttributeFacet(o.tenant, scope, catalogdb.ExceptKeys(except))
+	return o.pl.AttributeFacet(scope, o.tenant, catalogdb.ExceptKeys(except))
 }
 
 // AttributeFacetOf is the facet of one attribute.
 func (o Ops) AttributeFacetOf(scope runtime.Query,
 	key string) *runtime.SliceFuture[AttributeFacetRow] {
-	return o.pl.AttributeFacet(o.tenant, scope, catalogdb.OnlyKey(key))
+	return o.pl.AttributeFacet(scope, o.tenant, catalogdb.OnlyKey(key))
 }
 
 // BrandFacet counts the scope's products per brand, the largest first, at most limit brands. The
@@ -365,9 +365,9 @@ func (o Ops) AttributeFacetOf(scope runtime.Query,
 func (o Ops) BrandFacet(scope runtime.Query, limit int,
 	selected ...string) *runtime.SliceFuture[BrandCount] {
 	if len(selected) == 0 {
-		return o.pl.BrandFacet(o.tenant, scope, int64(limit))
+		return o.pl.BrandFacet(scope, o.tenant, int64(limit))
 	}
-	return o.pl.BrandFacet(o.tenant, scope, int64(limit), catalogdb.Selected(selected))
+	return o.pl.BrandFacet(scope, o.tenant, int64(limit), catalogdb.Selected(selected))
 }
 
 // CategoryFacet counts the scope's products under each child of parent (each root when nil).
@@ -378,7 +378,7 @@ func (o Ops) CategoryFacet(parent *platform.PublicID,
 
 // Swatches lists the colors each product of the scope comes in.
 func (o Ops) Swatches(scope runtime.Query) *runtime.SliceFuture[Swatch] {
-	return o.pl.Swatches(o.tenant, scope)
+	return o.pl.Swatches(scope, o.tenant)
 }
 
 // Module is the catalog's non-pipeline lane: streaming, which cannot be a pipeline future.

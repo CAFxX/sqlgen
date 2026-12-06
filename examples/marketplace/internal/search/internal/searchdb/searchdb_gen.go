@@ -256,7 +256,7 @@ var descHits = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	StmtVerb:   rt.VerbSelect,
 	TopOrderBy: true,
 	SortKeys:   []string{"(m.rank)", "(best.price_minor)", "(m.title)", "(m.created_at)", "(m.product_public_id)"},
-	Segments:   []string{"SELECT ", "\n", "FROM (", ") AS m\nCROSS JOIN LATERAL (\n  SELECT o.price_minor, o.condition, o.seller_public_id, o.seller_party_id,\n         count(*) OVER () AS offers\n  FROM (", ") AS v\n  JOIN (", ") AS o ON o.variant_id = v.variant_id\n  WHERE v.product_id = m.product_id\n  ORDER BY o.price_minor, o.listing_id\n  LIMIT 1\n) AS best\nJOIN (", ") AS pd ON pd.party_id = best.seller_party_id\nWHERE ", "\n", "ORDER BY ", "\nLIMIT ", ""},
+	Segments:   []string{"SELECT ", "\n", "FROM (", ") AS m\nCROSS JOIN LATERAL (\n  SELECT o.price_minor, o.condition, o.seller_public_id, o.seller_party_id,\n         count(*) OVER () AS offers\n  FROM (SELECT v.variant_id FROM (", ") AS v\n        WHERE v.product_id = m.product_id OFFSET 0) AS v\n  CROSS JOIN LATERAL (\n    SELECT x.price_minor, x.condition, x.seller_public_id, x.seller_party_id, x.listing_id\n    FROM (", ") AS x\n    WHERE x.variant_id = v.variant_id\n    OFFSET 0) AS o\n  ORDER BY o.price_minor, o.listing_id\n  LIMIT 1\n) AS best\nCROSS JOIN LATERAL (\n  SELECT d.display_name FROM (", ") AS d\n  WHERE d.party_id = best.seller_party_id\n  OFFSET 0) AS pd\nWHERE ", "\n", "ORDER BY ", "\nLIMIT ", ""},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotSelectCols},
 		{Kind: rt.SlotColPreds},
@@ -515,7 +515,7 @@ var descSoldProducts = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "SoldProducts",
 	Package:  "searchdb",
 	StmtVerb: rt.VerbSelect,
-	Segments: []string{"SELECT m.product_id\n", "FROM (", ") AS m\nWHERE EXISTS (\n  SELECT 1\n  FROM (", ") AS v\n  JOIN (", ") AS o ON o.variant_id = v.variant_id\n  WHERE v.product_id = m.product_id)", ""},
+	Segments: []string{"SELECT m.product_id\n", "FROM (", ") AS m\nCROSS JOIN LATERAL (\n  SELECT 1\n  FROM (SELECT v.variant_id FROM (", ") AS v\n        WHERE v.product_id = m.product_id OFFSET 0) AS v\n  CROSS JOIN LATERAL (\n    SELECT 1 FROM (", ") AS x\n    WHERE x.variant_id = v.variant_id\n    OFFSET 0) AS o\n  LIMIT 1\n) AS sold", ""},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotColPreds},
 		{Kind: rt.SlotQuery},

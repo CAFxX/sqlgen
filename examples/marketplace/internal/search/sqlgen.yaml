@@ -8,6 +8,12 @@ extra_imports:
 # statements. The tenant predicates travel inside those queries.
 
 statements:
+  # Both statements below go from a product to its variants to the offers of each, by lookups that
+  # depend on the product (CROSS JOIN LATERAL ... OFFSET 0: no planner may fold them into a join).
+  # A join of the three would be left to the planner's row counts, and those say one row for what
+  # it has not analyzed (a marketplace that went on sale after the last ANALYZE): it would then
+  # read the variants and the offers again for every product.
+
   # One page of matching products that somebody sells: each with its cheapest offer among those
   # composed in (:offers, which carries the price filter).
   - name: Hits
@@ -24,13 +30,20 @@ statements:
       CROSS JOIN LATERAL (
         SELECT o.price_minor, o.condition, o.seller_public_id, o.seller_party_id,
                count(*) OVER () AS offers
-        FROM (:variants:sqlgen.Query) AS v
-        JOIN (:offers:sqlgen.Query) AS o ON o.variant_id = v.variant_id
-        WHERE v.product_id = m.product_id
+        FROM (SELECT v.variant_id FROM (:variants:sqlgen.Query) AS v
+              WHERE v.product_id = m.product_id OFFSET 0) AS v
+        CROSS JOIN LATERAL (
+          SELECT x.price_minor, x.condition, x.seller_public_id, x.seller_party_id, x.listing_id
+          FROM (:offers:sqlgen.Query) AS x
+          WHERE x.variant_id = v.variant_id
+          OFFSET 0) AS o
         ORDER BY o.price_minor, o.listing_id
         LIMIT 1
       ) AS best
-      JOIN (:parties:sqlgen.Query) AS pd ON pd.party_id = best.seller_party_id
+      CROSS JOIN LATERAL (
+        SELECT d.display_name FROM (:parties:sqlgen.Query) AS d
+        WHERE d.party_id = best.seller_party_id
+        OFFSET 0) AS pd
       WHERE :after:sqlgen.Seek
       ORDER BY :sort:sqlgen.Order(rank, from_price_minor, title, created_at, product_public_id)
       LIMIT :limit:int64
@@ -41,11 +54,16 @@ statements:
     sql: |
       SELECT m.product_id
       FROM (:products:sqlgen.Query) AS m
-      WHERE EXISTS (
+      CROSS JOIN LATERAL (
         SELECT 1
-        FROM (:variants:sqlgen.Query) AS v
-        JOIN (:offers:sqlgen.Query) AS o ON o.variant_id = v.variant_id
-        WHERE v.product_id = m.product_id)
+        FROM (SELECT v.variant_id FROM (:variants:sqlgen.Query) AS v
+              WHERE v.product_id = m.product_id OFFSET 0) AS v
+        CROSS JOIN LATERAL (
+          SELECT 1 FROM (:offers:sqlgen.Query) AS x
+          WHERE x.variant_id = v.variant_id
+          OFFSET 0) AS o
+        LIMIT 1
+      ) AS sold
 
   # How many products the scope holds, counting no further than :cap.
   - name: CountProducts

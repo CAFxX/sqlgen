@@ -400,6 +400,19 @@ same code on plain `database/sql` with pgx's statement cache. Allocations are `B
 execution is mostly the facets over the whole catalog: they grow with the marketplace, and a large one would need the
 projections of stage 6. Planning on every flush is what keeps the filtered search from gaining much (DOGFOOD 6).
 
+What a read costs must not depend on what the planner has been told. A marketplace that went on sale after the last
+`ANALYZE` (or in a database never analyzed) is, to the planner, one row per table, and with one row it re-runs a whole
+scope subquery for every row it joins: a search page took 82 s in CI instead of milliseconds. Three things keep that from
+happening. `platform.enable_tenant_rls` sets `STATISTICS 0` on `tenant_id`, so every tenant is guessed at the same
+share of the table whether or not it was analyzed. The statements that combine a scope (the matches of a search) with
+the rows of another table read the scope once (`DISTINCT`) and probe the other table by key, with
+`CROSS JOIN LATERAL (...) OFFSET 0`, which no plan can fold back into a join; the facets keep their per-scope
+aggregates in `MATERIALIZED` CTEs. And `search/plans_test.go` holds every statement of a search to a bound on the work
+of its plan per row of the marketplace (`testpg.Explainer`: the sum over plan nodes of loops times rows read, a
+statement that runs past five seconds counting as infinite) under four states of planner knowledge: nothing analyzed,
+analyzed while empty, analyzed with other marketplaces only, analyzed after the fill. At about a thousand products
+every search statement runs in 1 to 4 ms (median) in all four.
+
 ## 8. The pipeline-first rule of thumb
 
 | Situation | Use |

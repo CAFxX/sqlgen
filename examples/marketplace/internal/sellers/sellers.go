@@ -173,14 +173,14 @@ func (o Ops) End(listing int64) *runtime.ExecFuture {
 // product id may be forwarded from an earlier step of the same pipeline.
 func (o Ops) ProductOffers(product runtime.Arg[int64],
 	limit int) *runtime.SliceFuture[ProductOffer] {
-	return o.pl.ProductOffers(PublishedOffers(o.tenant, PriceRange{}),
-		catalog.SellableVariants(o.tenant), tenants.PartyDirectory(o.tenant), product, int64(limit))
+	return o.pl.ProductOffers(catalog.SellableVariants(o.tenant), product,
+		PublishedOffers(o.tenant, PriceRange{}), tenants.PartyDirectory(o.tenant), int64(limit))
 }
 
 // PriceFacet spreads the products of the scope (a query of product ids, column product_id) over at
 // most bands price bands by their cheapest live offer; a band counts the products with any live
 // offer in it.
 func (o Ops) PriceFacet(scope runtime.Query, bands int) *runtime.SliceFuture[PriceBand] {
-	return o.pl.PriceFacet(PublishedOffers(o.tenant, PriceRange{}),
-		catalog.VariantProducts(o.tenant), scope, int32(bands))
+	return o.pl.PriceFacet(scope, catalog.VariantProducts(o.tenant),
+		PublishedOffers(o.tenant, PriceRange{}), int32(bands))
 }

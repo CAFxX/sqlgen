@@ -110,7 +110,9 @@ statements:
       FROM (VALUES :listings:[]ListingInput(VariantSKU:string, SellerSKU:string, Condition:string,
         PriceMinor:int64::bigint))
         AS l(variant_sku, seller_sku, condition, price_minor)
-      JOIN (:variants:sqlgen.Query) AS sv ON sv.sku = l.variant_sku
+      CROSS JOIN LATERAL (
+        SELECT v.variant_id FROM (:variants:sqlgen.Query) AS v WHERE v.sku = l.variant_sku
+        OFFSET 0) AS sv
       ON CONFLICT (tenant_id, seller_id, seller_sku) DO UPDATE
         SET price_minor = EXCLUDED.price_minor, condition = EXCLUDED.condition, updated_at = now()
       RETURNING id:int64, seller_sku:string
@@ -146,7 +148,8 @@ statements:
         AND l.state IN ('draft', 'paused')
         AND EXISTS (SELECT 1 FROM sellers.sellers s WHERE s.tenant_id = l.tenant_id
           AND s.id = l.seller_id AND s.status = 'active')
-        AND l.variant_id IN (SELECT sv.variant_id FROM (:variants:sqlgen.Query) AS sv)
+        AND EXISTS (SELECT 1 FROM (:variants:sqlgen.Query) AS sv WHERE sv.variant_id = l.variant_id
+          OFFSET 0)
       RETURNING l.id:int64, l.seller_id:int64
 
   # (An arm of an If, so no ORDER BY: see DOGFOOD.md.)
@@ -180,7 +183,10 @@ statements:
 
   # ---- What shoppers see ----
 
-  # The live offers of one product, cheapest first, with the variant on offer and who sells it.
+  # The live offers of one product, cheapest first, with the variant on offer and who sells it:
+  # from the product to its variants to the offers of each to the seller, by lookups that depend on
+  # the row before (CROSS JOIN LATERAL ... OFFSET 0: no planner may fold them into a join, see
+  # Hits in search).
   - name: ProductOffers
     kind: many
     result_type: ProductOffer
@@ -188,10 +194,18 @@ statements:
       SELECT o.listing_public_id:platform.PublicID, sv.variant_public_id:platform.PublicID,
              sv.sku:string, o.condition:string, o.price_minor:int64,
              o.seller_public_id:platform.PublicID, pd.display_name AS seller_name:string
-      FROM (:offers:sqlgen.Query) AS o
-      JOIN (:variants:sqlgen.Query) AS sv ON sv.variant_id = o.variant_id
-      JOIN (:parties:sqlgen.Query) AS pd ON pd.party_id = o.seller_party_id
-      WHERE sv.product_id = :product_id:Arg[int64]
+      FROM (SELECT v.variant_id, v.variant_public_id, v.sku FROM (:variants:sqlgen.Query) AS v
+            WHERE v.product_id = :product_id:Arg[int64] OFFSET 0) AS sv
+      CROSS JOIN LATERAL (
+        SELECT x.listing_id, x.listing_public_id, x.seller_public_id, x.seller_party_id,
+               x.condition, x.price_minor
+        FROM (:offers:sqlgen.Query) AS x
+        WHERE x.variant_id = sv.variant_id
+        OFFSET 0) AS o
+      CROSS JOIN LATERAL (
+        SELECT d.display_name FROM (:parties:sqlgen.Query) AS d
+        WHERE d.party_id = o.seller_party_id
+        OFFSET 0) AS pd
       ORDER BY o.price_minor, o.listing_id
       LIMIT :limit:int64
 
@@ -205,10 +219,16 @@ statements:
     result_type: PriceBand
     sql: |
       WITH offered AS (
-        SELECT v.product_id, o.price_minor
-        FROM (:offers:sqlgen.Query) AS o
-        JOIN (:variants:sqlgen.Query) AS v ON v.variant_id = o.variant_id
-        WHERE v.product_id IN (SELECT s.product_id FROM (:scope:sqlgen.Query) AS s)
+        SELECT scoped.product_id, o.price_minor
+        FROM (SELECT DISTINCT s.product_id FROM (:scope:sqlgen.Query) AS s) AS scoped
+        CROSS JOIN LATERAL (
+          SELECT v.variant_id FROM (:variants:sqlgen.Query) AS v
+          WHERE v.product_id = scoped.product_id
+          OFFSET 0) AS v
+        CROSS JOIN LATERAL (
+          SELECT x.price_minor FROM (:offers:sqlgen.Query) AS x
+          WHERE x.variant_id = v.variant_id
+          OFFSET 0) AS o
       ), cheapest AS (
         SELECT MIN(price_minor) AS price_minor FROM offered GROUP BY product_id
       ), ranged AS (

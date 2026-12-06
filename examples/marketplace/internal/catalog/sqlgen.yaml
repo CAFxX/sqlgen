@@ -501,30 +501,46 @@ statements:
 
   # Counts over a set of products that the caller names as a query of product ids (its scope): a
   # search computes each facet over the matches of every filter but the facet's own.
+  #
+  # Every facet reads the scope once and then looks each of its products up, by the key of the
+  # table (CROSS JOIN LATERAL ... OFFSET 0: the lookup depends on the product, and no planner may
+  # fold it into the join). A facet that joined the scope to a table instead would be left to the
+  # planner's row counts, and those say one row for what it has not analyzed (a marketplace that
+  # went on sale after the last ANALYZE, or a database nothing analyzed): it would then run the
+  # whole scope again for every row of the table.
 
   # One row per value of a filterable attribute among the products of the scope (a range for the
-  # numeric ones); free text has no facet.
+  # numeric ones); free text has no facet. The values are counted first, by their ids, and only
+  # then named.
   - name: AttributeFacet
     kind: many
     result_type: AttributeFacetRow
     sql: |
+      WITH counted AS MATERIALIZED (
+        SELECT v.attribute_id, v.option_id, v.bool_value,
+               MIN(COALESCE(v.int_value, v.dec_value))::text AS min_value,
+               MAX(COALESCE(v.int_value, v.dec_value))::text AS max_value,
+               count(*) AS products
+        FROM (SELECT DISTINCT s.product_id FROM (:scope:sqlgen.Query) AS s) AS scoped
+        CROSS JOIN LATERAL (
+          SELECT x.attribute_id, x.option_id, x.bool_value, x.int_value, x.dec_value
+          FROM catalog.product_attribute_values x
+          WHERE x.tenant_id = :tenant_id:int64 AND x.product_id = scoped.product_id
+          OFFSET 0) AS v
+        GROUP BY v.attribute_id, v.option_id, v.bool_value
+      )
       SELECT d.key:string, d.label:string, d.value_type:string, d.unit:*string,
-             o.value AS option_value:*string, o.label AS option_label:*string, v.bool_value:*bool,
-             MIN(COALESCE(v.int_value, v.dec_value))::text AS min_value:*platform.Decimal,
-             MAX(COALESCE(v.int_value, v.dec_value))::text AS max_value:*platform.Decimal,
-             count(*) AS products:int64
-      FROM catalog.product_attribute_values v
-      JOIN catalog.attribute_definitions d ON d.tenant_id = v.tenant_id AND d.id = v.attribute_id
-        AND d.is_filterable AND d.value_type <> 'text'
-      LEFT JOIN catalog.attribute_options o ON o.tenant_id = v.tenant_id
-        AND o.attribute_id = v.attribute_id AND o.id = v.option_id
-      WHERE v.tenant_id = :tenant_id:int64
-        AND v.product_id IN (SELECT s.product_id FROM (:scope:sqlgen.Query) AS s)
+             o.value AS option_value:*string, o.label AS option_label:*string, c.bool_value:*bool,
+             c.min_value:*platform.Decimal, c.max_value:*platform.Decimal,
+             c.products:int64
+      FROM counted c
+      JOIN catalog.attribute_definitions d ON d.tenant_id = :tenant_id AND d.id = c.attribute_id
+      LEFT JOIN catalog.attribute_options o ON o.tenant_id = :tenant_id
+        AND o.attribute_id = c.attribute_id AND o.id = c.option_id
+      WHERE d.is_filterable AND d.value_type <> 'text'
         {?OnlyKey: AND d.key = :only_key:string }
         {?ExceptKeys: AND d.key NOT IN (:except_keys:[]string) }
-      GROUP BY d.id, d.key, d.label, d.value_type, d.unit, d.position,
-               o.id, o.value, o.label, o.position, v.bool_value
-      ORDER BY d.position, d.key, o.position, o.value, v.bool_value
+      ORDER BY d.position, d.key, o.position, o.value, c.bool_value
 
   # The brands with most products of the scope, :limit at most; with Selected, the named brands come
   # first and are listed whatever they count, so that a selection stays in sight.
@@ -532,6 +548,16 @@ statements:
     kind: many
     result_type: BrandCount
     sql: |
+      WITH n AS MATERIALIZED (
+        SELECT p.brand_id, count(*) AS products
+        FROM (SELECT DISTINCT s.product_id FROM (:scope:sqlgen.Query) AS s) AS scoped
+        CROSS JOIN LATERAL (
+          SELECT x.brand_id FROM catalog.products x
+          WHERE x.tenant_id = :tenant_id:int64 AND x.id = scoped.product_id
+            AND x.brand_id IS NOT NULL
+          OFFSET 0) AS p
+        GROUP BY p.brand_id
+      )
       SELECT top.slug:string, top.name:string, top.products:int64
       FROM (
         SELECT counted.id, counted.slug, counted.name, counted.products, counted.selected
@@ -539,13 +565,7 @@ statements:
           SELECT b.id, b.slug, b.name, COALESCE(n.products, 0) AS products,
                  (false {?Selected: OR b.slug IN (:selected_slugs:[]string) }) AS selected
           FROM catalog.brands b
-          LEFT JOIN (
-            SELECT p.brand_id, count(*) AS products
-            FROM catalog.products p
-            WHERE p.tenant_id = :tenant_id:int64 AND p.brand_id IS NOT NULL
-              AND p.id IN (SELECT s.product_id FROM (:scope:sqlgen.Query) AS s)
-            GROUP BY p.brand_id
-          ) AS n ON n.brand_id = b.id
+          LEFT JOIN n ON n.brand_id = b.id
           WHERE b.tenant_id = :tenant_id
         ) AS counted
         WHERE counted.selected OR counted.products > 0
@@ -571,13 +591,20 @@ statements:
         SELECT b.child_id, c.id
         FROM below b
         JOIN catalog.categories c ON c.tenant_id = :tenant_id AND c.parent_id = b.category_id
+      ), placed AS MATERIALIZED (
+        SELECT p.category_id, count(*) AS products
+        FROM (SELECT DISTINCT s.product_id FROM (:scope:sqlgen.Query) AS s) AS scoped
+        CROSS JOIN LATERAL (
+          SELECT x.category_id FROM catalog.products x
+          WHERE x.tenant_id = :tenant_id AND x.id = scoped.product_id
+          OFFSET 0) AS p
+        GROUP BY p.category_id
       )
       SELECT c.public_id:platform.PublicID, c.slug:string, c.name:string,
-             count(*) AS products:int64
-      FROM below b
-      JOIN catalog.products p ON p.tenant_id = :tenant_id AND p.category_id = b.category_id
+             sum(placed.products)::bigint AS products:int64
+      FROM placed
+      JOIN below b ON b.category_id = placed.category_id
       JOIN catalog.categories c ON c.tenant_id = :tenant_id AND c.id = b.child_id
-      WHERE p.id IN (SELECT s.product_id FROM (:scope:sqlgen.Query) AS s)
       GROUP BY c.id, c.public_id, c.slug, c.name, c.position
       ORDER BY c.position, c.id
 
@@ -586,12 +613,16 @@ statements:
     kind: many
     result_type: Swatch
     sql: |
-      SELECT v.product_id:int64, COALESCE(v.color, '') AS color:string, count(*) AS variants:int64
-      FROM catalog.variants v
-      WHERE v.tenant_id = :tenant_id:int64 AND v.color IS NOT NULL
-        AND v.product_id IN (SELECT s.product_id FROM (:scope:sqlgen.Query) AS s)
-      GROUP BY v.product_id, v.color
-      ORDER BY v.product_id, v.color
+      SELECT scoped.product_id:int64, COALESCE(v.color, '') AS color:string,
+             count(*) AS variants:int64
+      FROM (SELECT DISTINCT s.product_id FROM (:scope:sqlgen.Query) AS s) AS scoped
+      CROSS JOIN LATERAL (
+        SELECT x.color FROM catalog.variants x
+        WHERE x.tenant_id = :tenant_id:int64 AND x.product_id = scoped.product_id
+          AND x.color IS NOT NULL
+        OFFSET 0) AS v
+      GROUP BY scoped.product_id, v.color
+      ORDER BY scoped.product_id, v.color
 
   # ---- Export (streamed, one row at a time: see Module.ExportProducts) ----
 
@@ -655,6 +686,12 @@ statements:
 
   # The active products that match a shopper's filters, one row each (columns in contract.go). Each
   # optional block is one filter; :text ranks the rows, and filters them with MatchingText.
+  #
+  # The attribute filter is written as COALESCE(p.id IN (...), false) so that it stays a sub-plan:
+  # the products that satisfy it are found once, into a hash table that each product is looked up
+  # in. As a plain IN the planner makes it a join, and a planner that thinks the products are
+  # few (it has no statistics for a marketplace that went on sale after the last ANALYZE) finds
+  # them again for every product.
   - name: ProductMatches
     kind: subquery
     sql: |
@@ -675,8 +712,8 @@ statements:
           (SELECT cs.category_id FROM (:categories:sqlgen.Query) AS cs) }
         {?OfBrands: AND p.brand_id IN (SELECT b.id FROM catalog.brands b
           WHERE b.tenant_id = p.tenant_id AND b.slug IN (:brand_slugs:[]string)) }
-        {?WithAttributes: AND p.id IN
-          (SELECT w.product_id FROM (:attributes:sqlgen.Query) AS w) }
+        {?WithAttributes: AND COALESCE(p.id IN
+          (SELECT w.product_id FROM (:attributes:sqlgen.Query) AS w), false) }
 
   # The products that satisfy every attribute filter: the rows of one key are alternatives, and
   # every key must be satisfied.
