@@ -57,6 +57,13 @@ const (
 	ListingEnded     = "ended"
 )
 
+// RuleReadCommitted is the label of the assertion that fails Suspend and Publish in a transaction
+// that is not READ COMMITTED (platform.AssertionLabel recognises it). What keeps a published
+// listing from standing behind a seller that is not active (Publish holds the seller row, Suspend
+// waits for it and then pauses) relies on the statement after the wait seeing what the writer it
+// waited for committed, which only a per-statement snapshot gives.
+const RuleReadCommitted = "seller rules run read committed"
+
 // Listing conditions.
 const (
 	ConditionNew         = "new"
@@ -64,10 +71,6 @@ const (
 	ConditionUsed        = "used"
 	ConditionRefurbished = "refurbished"
 )
-
-// ConstraintNeedsActiveSeller names the deferred constraint that refuses a commit leaving a
-// published listing behind a seller that is not active (see platform.Constraint).
-const ConstraintNeedsActiveSeller = "published_listings_need_an_active_seller"
 
 // Ops is the view of a pipeline for one tenant: every statement it queues carries that tenant's id.
 type Ops struct {
@@ -100,15 +103,23 @@ func (o Ops) Activate(seller runtime.Arg[int64]) *runtime.ExecFuture {
 	return o.pl.ActivateSeller(int64(o.tenant), seller)
 }
 
-// Suspend suspends an active seller. Its published listings must be paused in the same transaction
-// (PauseListings): the database refuses the commit otherwise.
-func (o Ops) Suspend(seller int64, reason string) *runtime.ExecFuture {
-	return o.pl.SuspendSeller(reason, int64(o.tenant), seller)
-}
+// Suspension is a seller's suspension, readable after the pipeline ran.
+type Suspension struct{ paused *runtime.ExecFuture }
 
-// PauseListings pauses every published listing of the seller.
-func (o Ops) PauseListings(seller int64) *runtime.ExecFuture {
-	return o.pl.PauseSellerListings(int64(o.tenant), seller)
+// Paused is how many of the seller's listings went off sale with it.
+func (s *Suspension) Paused() (int64, error) { return s.paused.RowsAffected() }
+
+// Suspend suspends an active seller and pauses its published listings: two statements, the second
+// after the first so that it sees every publication the first waited for (Publish holds the seller
+// row until its transaction ends, SuspendSeller needs it exclusively). The pipeline fails when the
+// seller is not active, and so does a transaction that is not READ COMMITTED (RuleReadCommitted:
+// the second statement would reuse the snapshot of the caller's earlier statements and miss a
+// publication that committed meanwhile). Nothing but this method suspends a seller, which is what
+// keeps a listing from being published behind a seller that is not active.
+func (o Ops) Suspend(seller int64, reason string) *Suspension {
+	platform.RequireReadCommitted(o.pl.Runtime(), RuleReadCommitted)
+	o.pl.SuspendSeller(reason, int64(o.tenant), seller).AssertRows(1).Label("suspend seller")
+	return &Suspension{o.pl.PauseSellerListings(int64(o.tenant), seller)}
 }
 
 // Seller reads one seller account with its party's name (tenants' party directory, composed).
@@ -155,8 +166,11 @@ func (o Ops) ChangePrice(listing, priceMinor int64) *runtime.ExecFuture {
 }
 
 // Publish puts drafts and paused listings live when their seller is active and the catalog offers
-// their variant; it returns the listings that went live.
+// their variant; it returns the listings that went live. It holds each seller row until the
+// transaction ends, so that a concurrent Suspend waits and then pauses what this publishes. It
+// fails the pipeline in a transaction that is not READ COMMITTED, like Suspend, its partner.
 func (o Ops) Publish(ids []int64) *runtime.SliceFuture[PublishedListing] {
+	platform.RequireReadCommitted(o.pl.Runtime(), RuleReadCommitted)
 	return o.pl.PublishListings(int64(o.tenant), ids, catalog.SellableVariants(o.tenant))
 }
 

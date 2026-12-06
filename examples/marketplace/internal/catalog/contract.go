@@ -41,7 +41,6 @@ func VariantProducts(tenant platform.TenantID) runtime.Query {
 // Columns:
 //
 //	category_id bigint
-//	depth       int     0 for the root of the subtree
 func CategorySubtree(tenant platform.TenantID, root platform.PublicID) runtime.Query {
 	return catalogdb.CategorySubtreeQuery(int64(tenant), root)
 }
