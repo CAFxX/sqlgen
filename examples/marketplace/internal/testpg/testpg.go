@@ -1,7 +1,7 @@
 // Package testpg gives tests a throwaway PostgreSQL database: created from the server named by
-// SQLGEN_POSTGRES18_DSN (a superuser DSN of any PostgreSQL 15+), migrated with every module, dropped when the
-// test binary exits (Fresh: one for a single test). Nothing but those databases is ever touched (the three
-// roles are cluster-wide and created only when missing).
+// SQLGEN_POSTGRES18_DSN (a superuser DSN of any PostgreSQL 18), migrated with every module,
+// dropped when the test binary exits (Fresh: one for a single test). Nothing but those databases is
+// ever touched (the three roles are cluster-wide and created only when missing).
 package testpg
 
 import (
@@ -50,7 +50,8 @@ type DB struct {
 
 var (
 	current *DB
-	// template is migrated and never used otherwise, so that Fresh can clone it; created on first use.
+	// template is migrated and never used otherwise, so that Fresh can clone it; created on first
+	// use.
 	template struct {
 		sync.Once
 		db  *DB
@@ -58,8 +59,8 @@ var (
 	}
 )
 
-// Run is the body of TestMain: it creates the database (unless no server is configured), runs the tests and
-// drops it, failing the run when a database cannot be dropped. Tests get it with Get.
+// Run is the body of TestMain: it creates the database (unless no server is configured), runs the
+// tests and drops it, failing the run when a database cannot be dropped. Tests get it with Get.
 func Run(m *testing.M) int {
 	dsn := os.Getenv(EnvDSN)
 	if dsn == "" {
@@ -97,8 +98,8 @@ func Get(tb testing.TB) *DB {
 	return current
 }
 
-// Fresh returns a migrated database of the test's own, cloned from a template and dropped when the test ends:
-// for a test whose writes another run of it (-count), or another test, must not find.
+// Fresh returns a migrated database of the test's own, cloned from a template and dropped when the
+// test ends: for a test whose writes another run of it (-count), or another test, must not find.
 func Fresh(tb testing.TB) *DB {
 	tb.Helper()
 	d := Get(tb)
@@ -139,7 +140,8 @@ func newDatabase(ctx context.Context, admin *sql.DB, base *url.URL, template str
 	var b [6]byte
 	rand.Read(b[:])
 	name := "mkt_test_" + hex.EncodeToString(b[:])
-	if _, err := admin.ExecContext(ctx, fmt.Sprintf("CREATE DATABASE %s OWNER %s TEMPLATE %s", name, platform.RoleOwner, template)); err != nil {
+	if _, err := admin.ExecContext(ctx, fmt.Sprintf("CREATE DATABASE %s OWNER %s TEMPLATE %s", name,
+		platform.RoleOwner, template)); err != nil {
 		return nil, err
 	}
 	return &DB{Name: name, admin: admin, base: base}, nil
@@ -166,7 +168,8 @@ func migrated(ctx context.Context, admin *sql.DB, base *url.URL) (*DB, error) {
 func (d *DB) drop() error {
 	ctx, cancel := context.WithTimeout(context.Background(), dropTimeout)
 	defer cancel()
-	if _, err := d.admin.ExecContext(ctx, fmt.Sprintf("DROP DATABASE IF EXISTS %s WITH (FORCE)", d.Name)); err != nil {
+	if _, err := d.admin.ExecContext(ctx, fmt.Sprintf("DROP DATABASE IF EXISTS %s WITH (FORCE)",
+		d.Name)); err != nil {
 		return fmt.Errorf("database %s is left behind: %w", d.Name, err)
 	}
 	return nil
@@ -175,16 +178,17 @@ func (d *DB) drop() error {
 // DSN connects to the database as one of the platform roles.
 func (d *DB) DSN(role string) string {
 	u := *d.base
-	pw := map[string]string{platform.RoleOwner: passwords.Owner, platform.RoleApp: passwords.App, platform.RoleOperator: passwords.Operator}[role]
+	pw := map[string]string{platform.RoleOwner: passwords.Owner, platform.RoleApp: passwords.App,
+		platform.RoleOperator: passwords.Operator}[role]
 	u.User = url.UserPassword(role, pw)
 	u.Path = "/" + d.Name
 	return u.String()
 }
 
-// Open returns a pool for role through plain pgx (the sequential baseline), or through pgxwire when wire is set.
+// Open returns a pool for role through plain pgx (the sequential baseline), or through pgxwire when
+// wire is set.
 func (d *DB) Open(tb testing.TB, role string, wire bool) *sql.DB {
-	db, _ := d.open(tb, role, wire, nil)
-	return db
+	return d.open(tb, role, wire)
 }
 
 // Turns counts network turns of a pool: a turn is a read from the server that follows a write.
@@ -210,16 +214,7 @@ func (c *turnConn) Read(p []byte) (int, error) {
 // OpenCounting is Open on a pgxwire pool whose connections count network turns.
 func (d *DB) OpenCounting(tb testing.TB, role string) (*sql.DB, *Turns) {
 	turns := new(Turns)
-	return d.open(tb, role, true, turns)
-}
-
-func (d *DB) open(tb testing.TB, role string, wire bool, turns *Turns) (*sql.DB, *Turns) {
-	tb.Helper()
-	cfg, err := pgx.ParseConfig(d.DSN(role))
-	if err != nil {
-		tb.Fatal(err)
-	}
-	if turns != nil {
+	return d.open(tb, role, true, func(cfg *pgx.ConnConfig) {
 		cfg.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
 			c, err := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, network, addr)
 			if err != nil {
@@ -227,9 +222,23 @@ func (d *DB) open(tb testing.TB, role string, wire bool, turns *Turns) (*sql.DB,
 			}
 			return &turnConn{Conn: c, t: turns}, nil
 		}
+	}), turns
+}
+
+func (d *DB) open(tb testing.TB, role string, wire bool, with ...func(*pgx.ConnConfig)) *sql.DB {
+	tb.Helper()
+	cfg, err := pgx.ParseConfig(d.DSN(role))
+	if err != nil {
+		tb.Fatal(err)
 	}
-	// pgx pings a pooled connection that was idle for over a second: a turn that is not the application's.
-	noPing := stdlib.OptionShouldPing(func(context.Context, stdlib.ShouldPingParams) bool { return false })
+	for _, configure := range with {
+		configure(cfg)
+	}
+	// pgx pings a pooled connection that was idle for over a second: a turn that is not the
+	// application's.
+	noPing := stdlib.OptionShouldPing(func(context.Context, stdlib.ShouldPingParams) bool {
+		return false
+	})
 	var db *sql.DB
 	if wire {
 		db = sql.OpenDB(pgxwire.Connector(cfg, noPing))
@@ -238,11 +247,11 @@ func (d *DB) open(tb testing.TB, role string, wire bool, turns *Turns) (*sql.DB,
 	}
 	db.SetMaxOpenConns(8)
 	tb.Cleanup(func() { db.Close() })
-	return db, turns
+	return db
 }
 
-// Platform opens the application's *platform.DB for role. Pipelines must take the single-round-trip path
-// (runtime.WireRequired): a test that would fall back fails instead of passing slowly.
+// Platform opens the application's *platform.DB for role. Pipelines must take the single-round-trip
+// path (runtime.WireRequired): a test that would fall back fails instead of passing slowly.
 func (d *DB) Platform(tb testing.TB, role string) *platform.DB {
 	tb.Helper()
 	p := platform.New(d.Open(tb, role, true), runtime.WithWire(runtime.WireRequired))
@@ -250,7 +259,8 @@ func (d *DB) Platform(tb testing.TB, role string) *platform.DB {
 	return p
 }
 
-// PlatformSequential is Platform on the plain pgx driver: every pipeline runs statement by statement.
+// PlatformSequential is Platform on the plain pgx driver: every pipeline runs statement by
+// statement.
 func (d *DB) PlatformSequential(tb testing.TB, role string) *platform.DB {
 	tb.Helper()
 	p := platform.New(d.Open(tb, role, false))
@@ -269,7 +279,8 @@ func (d *DB) PlatformCounting(tb testing.TB, role string) (*platform.DB, *Turns)
 
 var tenantSeq atomic.Int64
 
-// NewTenant provisions a marketplace (as the control plane does) with a fresh slug and returns its id.
+// NewTenant provisions a marketplace (as the control plane does) with a fresh slug and returns its
+// id.
 func (d *DB) NewTenant(tb testing.TB) platform.TenantID {
 	tb.Helper()
 	n := tenantSeq.Add(1)
@@ -277,7 +288,8 @@ func (d *DB) NewTenant(tb testing.TB) platform.TenantID {
 	ops := d.Platform(tb, platform.RoleOperator)
 	var id *runtime.RowFuture[int64]
 	if err := ops.Control(ctx, func(p *runtime.Pipeline) error {
-		id = tenants.Provision(p).CreateTenant(fmt.Sprintf("test-%d-%s", n, d.Name[len(d.Name)-6:]), fmt.Sprintf("Test marketplace %d", n), "EUR")
+		id = tenants.Provision(p).CreateTenant(fmt.Sprintf("test-%d-%s", n, d.Name[len(d.Name)-6:]),
+			fmt.Sprintf("Test marketplace %d", n), "EUR")
 		return nil
 	}); err != nil {
 		tb.Fatal(err)
@@ -291,8 +303,8 @@ func (d *DB) NewTenant(tb testing.TB) platform.TenantID {
 
 var oneSeq atomic.Int64
 
-// Seeded is the shared read-only dataset (seed.Small: two marketplaces), created on first use. Tests must not
-// modify it; a test that writes seeds its own marketplace with SeedOne.
+// Seeded is the shared read-only dataset (seed.Small: two marketplaces), created on first use.
+// Tests must not modify it; a test that writes seeds its own marketplace with SeedOne.
 func (d *DB) Seeded(tb testing.TB) []seed.Tenant {
 	tb.Helper()
 	d.seedOnce.Do(func() {
@@ -302,10 +314,12 @@ func (d *DB) Seeded(tb testing.TB) []seed.Tenant {
 			return
 		}
 		defer pool.Close()
-		op := platform.New(pool) // the pool is the process's, not the first test's: it is closed with the seeding
+		// the pool is the process's, not the first test's: it is closed with the seeding
+		op := platform.New(pool)
 		defer op.Close()
 		d.seeded, d.seedErr = seed.Run(context.Background(), op, seed.Small())
-		if d.seedErr == nil { // a bulk load is followed by ANALYZE, so that plans are made from statistics
+		// a bulk load is followed by ANALYZE, so that plans are made from statistics
+		if d.seedErr == nil {
 			var owner *sql.DB
 			if owner, d.seedErr = sql.Open("pgx", d.DSN(platform.RoleOwner)); d.seedErr == nil {
 				_, d.seedErr = owner.Exec("ANALYZE")
@@ -323,10 +337,23 @@ func (d *DB) Seeded(tb testing.TB) []seed.Tenant {
 func (d *DB) SeedOne(tb testing.TB) seed.Tenant {
 	tb.Helper()
 	n := oneSeq.Add(1)
-	spec := seed.Spec{Seed: uint64(n), Namespace: fmt.Sprintf("s%d-", n), Tenants: 1, ProductsPerLeaf: 3, Sellers: 4, ListingsPerSeller: 12}
+	spec := seed.Spec{Seed: uint64(n), Namespace: fmt.Sprintf("s%d-", n), Tenants: 1,
+		ProductsPerLeaf: 3, Sellers: 4, ListingsPerSeller: 12}
 	ts, err := seed.Run(context.Background(), d.Platform(tb, platform.RoleOperator), spec)
 	if err != nil {
 		tb.Fatal(err)
 	}
 	return ts[0]
+}
+
+// PublicID is the public id of the row of table whose internal id is id, read on the control plane:
+// what a test needs to name a seeded entity the way a client does.
+func (d *DB) PublicID(tb testing.TB, table string, id int64) platform.PublicID {
+	tb.Helper()
+	var public platform.PublicID
+	if err := d.Open(tb, platform.RoleOperator, false).QueryRow(
+		`SELECT public_id FROM `+table+` WHERE id = $1`, id).Scan(&public); err != nil {
+		tb.Fatalf("testpg: public id of %s %d: %v", table, id, err)
+	}
+	return public
 }

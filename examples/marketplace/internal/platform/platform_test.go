@@ -3,6 +3,7 @@ package platform_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"os"
 	"testing"
 
@@ -13,8 +14,8 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(testpg.Run(m)) }
 
-// The tenant context is transaction-local: after a scoped transaction the very same pooled connection carries
-// no tenant, so the next user of the pool can never inherit it.
+// The tenant context is transaction-local: after a scoped transaction the very same pooled
+// connection carries no tenant, so the next user of the pool can never inherit it.
 func TestTenantContextDoesNotLeakAcrossPooledConnections(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)
@@ -37,7 +38,8 @@ func TestTenantContextDoesNotLeakAcrossPooledConnections(t *testing.T) {
 	}
 
 	var raw sql.NullString
-	if err := pool.QueryRowContext(ctx, "SELECT current_setting('app.tenant_id', true)").Scan(&raw); err != nil {
+	if err := pool.QueryRowContext(ctx, "SELECT current_setting('app.tenant_id', true)").Scan(
+		&raw); err != nil {
 		t.Fatal(err)
 	}
 	if raw.String != "" {
@@ -61,9 +63,9 @@ type serializationFailure struct{}
 func (serializationFailure) Error() string    { return "forced serialization failure" }
 func (serializationFailure) SQLState() string { return "40001" }
 
-// InTx hands out one retried, tenant-scoped transaction: a retryable failure re-runs the callback as a whole in a
-// new transaction (the tenant scope queued again, the first attempt's writes gone), and the tenant context is
-// the transaction's, never the pool's.
+// InTx hands out one retried, tenant-scoped transaction: a retryable failure re-runs the callback
+// as a whole in a new transaction (the tenant scope queued again, the first attempt's writes gone),
+// and the tenant context is the transaction's, never the pool's.
 func TestInTxRetriesTheScopeAsAWhole(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)
@@ -77,11 +79,14 @@ func TestInTxRetriesTheScopeAsAWhole(t *testing.T) {
 	err := app.InTx(ctx, 42, func(tx *sql.Tx) error {
 		attempts++
 		var tenant string
-		if err := tx.QueryRowContext(ctx, "SELECT current_setting('app.tenant_id')").Scan(&tenant); err != nil || tenant != "42" {
+		if err := tx.QueryRowContext(ctx, "SELECT current_setting('app.tenant_id')").Scan(
+			&tenant); err != nil || tenant != "42" {
 			t.Errorf("attempt %d: tenant = %q, %v; want 42", attempts, tenant, err)
 		}
-		// A temporary table lives and dies with the transaction: the failed attempt's rows must not survive it.
-		if _, err := tx.ExecContext(ctx, "CREATE TEMPORARY TABLE scope_probe (n int) ON COMMIT DROP"); err != nil {
+		// A temporary table lives and dies with the transaction: the failed attempt's rows must not
+		// survive it.
+		if _, err := tx.ExecContext(
+			ctx, "CREATE TEMPORARY TABLE scope_probe (n int) ON COMMIT DROP"); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, "INSERT INTO scope_probe VALUES (1)"); err != nil {
@@ -93,10 +98,35 @@ func TestInTxRetriesTheScopeAsAWhole(t *testing.T) {
 		return tx.QueryRowContext(ctx, "SELECT count(*) FROM scope_probe").Scan(&rows)
 	})
 	if err != nil || attempts != 2 || rows != 1 {
-		t.Fatalf("err = %v, attempts = %d, rows = %d; want one retry and one row", err, attempts, rows)
+		t.Fatalf("err = %v, attempts = %d, rows = %d; want one retry and one row", err, attempts,
+			rows)
 	}
 	var raw sql.NullString
-	if err := pool.QueryRowContext(ctx, "SELECT current_setting('app.tenant_id', true)").Scan(&raw); err != nil || raw.String != "" {
+	if err := pool.QueryRowContext(ctx, "SELECT current_setting('app.tenant_id', true)").Scan(
+		&raw); err != nil || raw.String != "" {
 		t.Fatalf("tenant context leaked to the pool: %q, %v", raw.String, err)
+	}
+}
+
+// result is a future that has its outcome already and counts its readers.
+type result struct {
+	value int
+	err   error
+	read  int
+}
+
+func (r *result) Get() (int, error) { r.read++; return r.value, r.err }
+
+// A use case reads its results one after another and checks once: the first failure is the one
+// kept, and nothing is read after it.
+func TestGetKeepsTheFirstError(t *testing.T) {
+	t.Parallel()
+	first := errors.New("first")
+	good, bad, after := &result{value: 1}, &result{err: first},
+		&result{value: 2, err: errors.New("second")}
+	var err error
+	got := []int{platform.Get(&err, good), platform.Get(&err, bad), platform.Get(&err, after)}
+	if err != first || got[0] != 1 || got[1] != 0 || got[2] != 0 || after.read != 0 {
+		t.Errorf("read %v with %v, the last %d times", got, err, after.read)
 	}
 }

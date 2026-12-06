@@ -1,8 +1,9 @@
 // Package audit owns the append-only audit log: who did what to which entity.
 //
-// It is the smallest module and the model for how a module contributes a step to another module's transaction:
-// Record queues one INSERT on the shared pipeline, with the subject taken from an earlier step as a forwarded
-// value, so a business change and its audit entry commit (or roll back) together.
+// It is the smallest module and the model for how a module contributes a step to another module's
+// transaction: Record queues one INSERT on the shared pipeline, with the subject taken from an
+// earlier step as a forwarded value, so a business change and its audit entry commit (or roll back)
+// together.
 package audit
 
 import (
@@ -40,9 +41,11 @@ func In(p *runtime.Pipeline, tenant platform.TenantID) Ops {
 // NoDetails is an entry without details.
 var NoDetails = json.RawMessage(`{}`)
 
-// Record appends an entry. action is "area.verb" ("listing.published"), subjectType the kind of entity
-// ("listing"), subject its id (an earlier step's future.Arg(), or runtime.Val(id)). actor is the user acting, if any.
-func (o Ops) Record(actor *int64, action, subjectType string, subject runtime.Arg[int64], details json.RawMessage) *runtime.ExecFuture {
+// Record appends an entry. action is "area.verb" ("listing.published"), subjectType the kind of
+// entity ("listing"), subject its id (an earlier step's future.Arg(), or runtime.Val(id)). actor is
+// the user acting, if any.
+func (o Ops) Record(actor *int64, action, subjectType string, subject runtime.Arg[int64],
+	details json.RawMessage) *runtime.ExecFuture {
 	return o.pl.Record(o.tenant, actor, action, subjectType, subject, details)
 }
 

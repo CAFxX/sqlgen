@@ -1,11 +1,13 @@
 package: catalogdb
 out: internal/catalogdb/catalogdb_gen.go
 dialect: postgres
+extra_imports:
+  - "github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 
-# Every statement carries the tenant predicate itself (row-level security is the second wall, not the first).
-# Bulk statements take natural keys (slugs, attribute keys): the caller never needs a surrogate id, and a
-# retried import is idempotent. Rows whose natural keys do not resolve are skipped by the inner joins, so a
-# caller that must not lose any asserts the affected-row count.
+# Every statement carries the tenant predicate itself (row-level security is the second wall, not
+# the first). Bulk statements take natural keys (slugs, attribute keys): the caller never needs a
+# surrogate id, and a retried import is idempotent. Rows whose natural keys do not resolve are
+# skipped by the inner joins, so a caller that must not lose any asserts the affected-row count.
 
 statements:
   # ---- Brands ----
@@ -29,16 +31,19 @@ statements:
 
   # ---- Category tree ----
 
-  # The parent is named by slug and must already exist when the statement starts (a statement does not see its own
-  # inserts): write one level per call, parents first, and assert the row count; a child whose parent is missing is skipped.
+  # The parent is named by slug and must already exist when the statement starts (a statement does
+  # not see its own inserts): write one level per call, parents first, and assert the row count; a
+  # child whose parent is missing is skipped.
   - name: UpsertCategories
     kind: exec
     sql: |
       INSERT INTO catalog.categories (tenant_id, parent_id, slug, name, position)
       SELECT :tenant_id:int64, parent.id, c.slug, c.name, c.position
-      FROM (VALUES :categories:[]CategoryInput(Slug:string, Name:string, ParentSlug:*string::text, Position:int32::integer))
+      FROM (VALUES :categories:[]CategoryInput(Slug:string, Name:string, ParentSlug:*string::text,
+        Position:int32::integer))
         AS c(slug, name, parent_slug, position)
-      LEFT JOIN catalog.categories parent ON parent.tenant_id = :tenant_id AND parent.slug = c.parent_slug
+      LEFT JOIN catalog.categories parent ON parent.tenant_id = :tenant_id
+        AND parent.slug = c.parent_slug
       WHERE c.parent_slug IS NULL OR parent.id IS NOT NULL
       ON CONFLICT (tenant_id, slug) DO UPDATE SET name = EXCLUDED.name, position = EXCLUDED.position
 
@@ -46,7 +51,8 @@ statements:
     kind: one
     result_type: Category
     sql: |
-      SELECT id:int64, parent_id:*int64, slug:string, name:string, position:int32
+      SELECT id:int64, public_id:platform.PublicID, parent_id:*int64, slug:string, name:string,
+             position:int32
       FROM catalog.categories
       WHERE tenant_id = :tenant_id:int64 AND slug = :slug:string
 
@@ -57,14 +63,27 @@ statements:
       UPDATE catalog.categories SET parent_id = :new_parent_id:*int64
       WHERE tenant_id = :tenant_id:int64 AND id = :id:int64
 
+  # The direct children of a category named by its public id; without one, the roots. A category
+  # that does not exist has no children.
   - name: ChildCategories
     kind: many
     result_type: Category
     sql: |
-      SELECT id:int64, parent_id:*int64, slug:string, name:string, position:int32
+      SELECT id:int64, public_id:platform.PublicID, parent_id:*int64, slug:string, name:string,
+             position:int32
       FROM catalog.categories
-      WHERE tenant_id = :tenant_id:int64 AND parent_id IS NOT DISTINCT FROM :parent_id:*int64
+      WHERE tenant_id = :tenant_id:int64
+        AND COALESCE(parent_id, 0) = CASE WHEN CAST(:parent:*platform.PublicID AS uuid) IS NULL
+          THEN 0 ELSE (SELECT c.id FROM catalog.categories c
+            WHERE c.tenant_id = :tenant_id AND c.public_id = :parent) END
       ORDER BY position, id
+
+  - name: CategoryID
+    kind: one
+    sql: |
+      SELECT id:int64
+      FROM catalog.categories
+      WHERE tenant_id = :tenant_id:int64 AND public_id = :public_id:platform.PublicID
 
   # The subtree below (and including) a category, depth first, with the path of names for display.
   - name: CategoryTree
@@ -72,11 +91,13 @@ statements:
     result_type: CategoryNode
     sql: |
       WITH RECURSIVE tree AS (
-        SELECT c.id, c.parent_id, c.slug, c.name, c.position, 0 AS depth, ARRAY[c.position::bigint, c.id] AS sort_path
+        SELECT c.id, c.parent_id, c.slug, c.name, c.position, 0 AS depth, ARRAY[c.position::bigint,
+               c.id] AS sort_path
         FROM catalog.categories c
         WHERE c.tenant_id = :tenant_id:int64 AND c.id = :root_id:int64
         UNION ALL
-        SELECT c.id, c.parent_id, c.slug, c.name, c.position, t.depth + 1, t.sort_path || c.position::bigint || c.id
+        SELECT c.id, c.parent_id, c.slug, c.name, c.position, t.depth + 1,
+               t.sort_path || c.position::bigint || c.id
         FROM catalog.categories c
         JOIN tree t ON c.tenant_id = :tenant_id AND c.parent_id = t.id
       )
@@ -90,15 +111,15 @@ statements:
     result_type: CategoryCrumb
     sql: |
       WITH RECURSIVE up AS (
-        SELECT c.id, c.parent_id, c.slug, c.name, 0 AS up_by
+        SELECT c.id, c.public_id, c.parent_id, c.slug, c.name, 0 AS up_by
         FROM catalog.categories c
-        WHERE c.tenant_id = :tenant_id:int64 AND c.id = :category_id:int64
+        WHERE c.tenant_id = :tenant_id:int64 AND c.id = :category_id:Arg[int64]
         UNION ALL
-        SELECT c.id, c.parent_id, c.slug, c.name, u.up_by + 1
+        SELECT c.id, c.public_id, c.parent_id, c.slug, c.name, u.up_by + 1
         FROM catalog.categories c
         JOIN up u ON c.tenant_id = :tenant_id AND c.id = u.parent_id
       )
-      SELECT id:int64, slug:string, name:string
+      SELECT id:int64, public_id:platform.PublicID, slug:string, name:string
       FROM up
       ORDER BY up_by DESC
 
@@ -107,8 +128,10 @@ statements:
   - name: UpsertAttributeDefinitions
     kind: exec
     sql: |
-      INSERT INTO catalog.attribute_definitions (tenant_id, category_id, key, label, value_type, unit, is_required, is_filterable, position)
-      SELECT :tenant_id:int64, c.id, d.key, d.label, d.value_type, d.unit, d.is_required, d.is_filterable, d.position
+      INSERT INTO catalog.attribute_definitions (tenant_id, category_id, key, label, value_type,
+        unit, is_required, is_filterable, position)
+      SELECT :tenant_id:int64, c.id, d.key, d.label, d.value_type, d.unit, d.is_required,
+             d.is_filterable, d.position
       FROM (VALUES :definitions:[]AttributeDefinitionInput(
           CategorySlug:string, Key:string, Label:string, ValueType:string, Unit:*string::text,
           Required:bool::boolean, Filterable:bool::boolean, Position:int32::integer))
@@ -123,12 +146,15 @@ statements:
     sql: |
       INSERT INTO catalog.attribute_options (tenant_id, attribute_id, value, label, position)
       SELECT :tenant_id:int64, d.id, o.value, o.label, o.position
-      FROM (VALUES :options:[]AttributeOptionInput(AttributeKey:string, Value:string, Label:string, Position:int32::integer))
+      FROM (VALUES :options:[]AttributeOptionInput(AttributeKey:string, Value:string, Label:string,
+        Position:int32::integer))
         AS o(attribute_key, value, label, position)
       JOIN catalog.attribute_definitions d ON d.tenant_id = :tenant_id AND d.key = o.attribute_key
-      ON CONFLICT (tenant_id, attribute_id, value) DO UPDATE SET label = EXCLUDED.label, position = EXCLUDED.position
+      ON CONFLICT (tenant_id, attribute_id, value) DO UPDATE SET label = EXCLUDED.label,
+        position = EXCLUDED.position
 
-  # The attributes a product of this category has: those of the category and of every ancestor, outermost first.
+  # The attributes a product of this category has: those of the category and of every ancestor,
+  # outermost first.
   - name: ApplicableAttributes
     kind: many
     result_type: AttributeDefinition
@@ -151,39 +177,65 @@ statements:
         AND d.category_id IN (SELECT catalog.category_lineage(:tenant_id, :category_id:int64))
       ORDER BY o.attribute_id, o.position, o.value
 
-  # Typed values, written by natural key. The column that matches the attribute's type must be set; the
-  # database checks the type, the applicability to the product's category and the option. A decimal is a
-  # specification (a screen size), carried as float64: never an amount of money.
+  # Typed values, written by natural key. The column that matches the attribute's type must be set;
+  # the database checks the type, the applicability to the product's category and the option. A
+  # decimal is a specification (a screen size), written and read back as float64: never an amount
+  # of money. Range filters and facets compare and report the stored number exactly.
   - name: SetProductAttributes
     kind: exec
     sql: |
-      INSERT INTO catalog.product_attribute_values (tenant_id, product_id, attribute_id, value_type, text_value, int_value, dec_value, bool_value, option_id)
-      SELECT :tenant_id:int64, p.id, d.id, d.value_type, v.text_value, v.int_value, v.dec_value, v.bool_value, o.id
+      INSERT INTO catalog.product_attribute_values (tenant_id, product_id, attribute_id, value_type,
+        text_value, int_value, dec_value, bool_value, option_id)
+      SELECT :tenant_id:int64, p.id, d.id, d.value_type, v.text_value, v.int_value, v.dec_value,
+             v.bool_value, o.id
       FROM (VALUES :values:[]AttributeValueInput(
-          ProductSlug:string, Key:string, Text:*string::text, Int:*int64::bigint, Decimal:*float64::numeric,
+          ProductSlug:string, Key:string, Text:*string::text, Int:*int64::bigint,
+          Decimal:*float64::numeric,
           Bool:*bool::boolean, Option:*string::text))
         AS v(product_slug, key, text_value, int_value, dec_value, bool_value, option_value)
       JOIN catalog.products p ON p.tenant_id = :tenant_id AND p.slug = v.product_slug
       JOIN catalog.attribute_definitions d ON d.tenant_id = :tenant_id AND d.key = v.key
-      LEFT JOIN catalog.attribute_options o ON o.tenant_id = :tenant_id AND o.attribute_id = d.id AND o.value = v.option_value
+      LEFT JOIN catalog.attribute_options o ON o.tenant_id = :tenant_id AND o.attribute_id = d.id
+        AND o.value = v.option_value
       ON CONFLICT (tenant_id, product_id, attribute_id) DO UPDATE SET
-        value_type = EXCLUDED.value_type, text_value = EXCLUDED.text_value, int_value = EXCLUDED.int_value,
-        dec_value = EXCLUDED.dec_value, bool_value = EXCLUDED.bool_value, option_id = EXCLUDED.option_id
+        value_type = EXCLUDED.value_type, text_value = EXCLUDED.text_value,
+        int_value = EXCLUDED.int_value,
+        dec_value = EXCLUDED.dec_value, bool_value = EXCLUDED.bool_value,
+        option_id = EXCLUDED.option_id
 
   - name: ProductAttributes
     kind: many
     result_type: ProductAttribute
     sql: |
       SELECT d.key:string, d.label:string, d.value_type:string, d.unit:*string,
-             v.text_value:*string, v.int_value:*int64, v.dec_value::float8 AS dec_value:*float64, v.bool_value:*bool,
+             v.text_value:*string, v.int_value:*int64, v.dec_value::float8 AS dec_value:*float64,
+             v.bool_value:*bool,
              o.value AS option_value:*string, o.label AS option_label:*string
       FROM catalog.product_attribute_values v
       JOIN catalog.attribute_definitions d ON d.tenant_id = v.tenant_id AND d.id = v.attribute_id
-      LEFT JOIN catalog.attribute_options o ON o.tenant_id = v.tenant_id AND o.attribute_id = v.attribute_id AND o.id = v.option_id
-      WHERE v.tenant_id = :tenant_id:int64 AND v.product_id = :product_id:int64
+      LEFT JOIN catalog.attribute_options o ON o.tenant_id = v.tenant_id
+        AND o.attribute_id = v.attribute_id AND o.id = v.option_id
+      WHERE v.tenant_id = :tenant_id:int64 AND v.product_id = :product_id:Arg[int64]
       ORDER BY d.position, d.key
 
   # ---- Products and variants ----
+
+  # The internal id behind a public id, for the steps of the same pipeline to take as a forwarded
+  # value. Only what shoppers may see: active products.
+  - name: ActiveProductID
+    kind: one
+    sql: |
+      SELECT id:int64
+      FROM catalog.products
+      WHERE tenant_id = :tenant_id:int64 AND public_id = :public_id:platform.PublicID
+        AND status = 'active'
+
+  - name: ProductCategoryID
+    kind: one
+    sql: |
+      SELECT category_id:int64
+      FROM catalog.products
+      WHERE tenant_id = :tenant_id:int64 AND id = :product_id:Arg[int64]
 
   # Brand and category are named by slug. Returns the id of every product written.
   - name: ImportProducts
@@ -193,7 +245,8 @@ statements:
       INSERT INTO catalog.products (tenant_id, slug, title, description, brand_id, category_id)
       SELECT :tenant_id:int64, p.slug, p.title, p.description, b.id, c.id
       FROM (VALUES :products:[]ProductInput(
-          Slug:string, Title:string, Description:string, BrandSlug:*string::text, CategorySlug:string))
+          Slug:string, Title:string, Description:string, BrandSlug:*string::text,
+          CategorySlug:string))
         AS p(slug, title, description, brand_slug, category_slug)
       JOIN catalog.categories c ON c.tenant_id = :tenant_id AND c.slug = p.category_slug
       LEFT JOIN catalog.brands b ON b.tenant_id = :tenant_id AND b.slug = p.brand_slug
@@ -207,11 +260,13 @@ statements:
     kind: one
     result_type: ProductDetail
     sql: |
-      SELECT p.id:int64, p.slug:string, p.title:string, p.description:string,
-             (SELECT b.name FROM catalog.brands b WHERE b.tenant_id = p.tenant_id AND b.id = p.brand_id) AS brand_name:*string,
+      SELECT p.id:int64, p.public_id:platform.PublicID, p.slug:string, p.title:string,
+             p.description:string,
+             (SELECT b.name FROM catalog.brands b
+               WHERE b.tenant_id = p.tenant_id AND b.id = p.brand_id) AS brand_name:*string,
              p.category_id:int64, p.status:string, p.metadata:json.RawMessage
       FROM catalog.products p
-      WHERE p.tenant_id = :tenant_id:int64 AND p.id = :id:int64
+      WHERE p.tenant_id = :tenant_id:int64 AND p.id = :id:Arg[int64]
 
   - name: MergeProductMetadata
     kind: exec
@@ -219,14 +274,16 @@ statements:
       UPDATE catalog.products SET metadata = metadata || :patch:json.RawMessage, updated_at = now()
       WHERE tenant_id = :tenant_id:int64 AND id = :id:int64
 
-  # Drafts go live once they have a variant and a value for every required attribute of their category lineage.
-  # The ids are presorted so that concurrent activations lock rows in the same order. Returns the ids that went live.
+  # Drafts go live once they have a variant and a value for every required attribute of their
+  # category lineage. The ids are presorted so that concurrent activations lock rows in the same
+  # order. Returns the ids that went live.
   - name: ActivateProducts
     kind: many
     sql: |
-      UPDATE catalog.products p SET status = 'active', updated_at = now()
+      UPDATE catalog.products p SET status = 'active', activated_at = now(), updated_at = now()
       WHERE p.tenant_id = :tenant_id:int64 AND p.id IN (:ids:[]int64 ASC) AND p.status = 'draft'
-        AND EXISTS (SELECT 1 FROM catalog.variants v WHERE v.tenant_id = p.tenant_id AND v.product_id = p.id)
+        AND EXISTS (SELECT 1 FROM catalog.variants v WHERE v.tenant_id = p.tenant_id
+          AND v.product_id = p.id)
         AND NOT EXISTS (
           SELECT 1 FROM catalog.attribute_definitions d
           WHERE d.tenant_id = p.tenant_id AND d.is_required
@@ -236,7 +293,8 @@ statements:
               WHERE v.tenant_id = p.tenant_id AND v.product_id = p.id AND v.attribute_id = d.id))
       RETURNING p.id:int64
 
-  # Why a draft cannot go live: one row per missing piece, attributes first. Read inside an If arm: no ORDER BY.
+  # Why a draft cannot go live: one row per missing piece, attributes first. Read inside an If arm:
+  # no ORDER BY.
   - name: ActivationBlockers
     kind: many
     result_type: ActivationBlocker
@@ -253,7 +311,8 @@ statements:
       SELECT 'variant', 'at least one variant'
       FROM catalog.products p
       WHERE p.tenant_id = :tenant_id AND p.id = :id
-        AND NOT EXISTS (SELECT 1 FROM catalog.variants v WHERE v.tenant_id = p.tenant_id AND v.product_id = p.id)
+        AND NOT EXISTS (SELECT 1 FROM catalog.variants v WHERE v.tenant_id = p.tenant_id
+          AND v.product_id = p.id)
 
   - name: RetireProduct
     kind: exec
@@ -267,19 +326,22 @@ statements:
       INSERT INTO catalog.variants (tenant_id, product_id, sku, color, size, gtin, weight_g)
       SELECT :tenant_id:int64, p.id, v.sku, v.color, v.size, v.gtin, v.weight_g
       FROM (VALUES :variants:[]VariantInput(
-          ProductSlug:string, SKU:string, Color:*string::text, Size:*string::text, GTIN:*string::text, WeightG:*int32::integer))
+          ProductSlug:string, SKU:string, Color:*string::text, Size:*string::text,
+          GTIN:*string::text, WeightG:*int32::integer))
         AS v(product_slug, sku, color, size, gtin, weight_g)
       JOIN catalog.products p ON p.tenant_id = :tenant_id AND p.slug = v.product_slug
       ON CONFLICT (tenant_id, sku) DO UPDATE SET
-        color = EXCLUDED.color, size = EXCLUDED.size, gtin = EXCLUDED.gtin, weight_g = EXCLUDED.weight_g
+        color = EXCLUDED.color, size = EXCLUDED.size, gtin = EXCLUDED.gtin,
+        weight_g = EXCLUDED.weight_g
 
   - name: ListVariants
     kind: many
     result_type: Variant
     sql: |
-      SELECT id:int64, sku:string, color:*string, size:*string, gtin:*string, weight_g:*int32
+      SELECT id:int64, public_id:platform.PublicID, sku:string, color:*string, size:*string,
+             gtin:*string, weight_g:*int32
       FROM catalog.variants
-      WHERE tenant_id = :tenant_id:int64 AND product_id = :product_id:int64
+      WHERE tenant_id = :tenant_id:int64 AND product_id = :product_id:Arg[int64]
       ORDER BY sku
 
   - name: ImportImages
@@ -288,10 +350,12 @@ statements:
       INSERT INTO catalog.product_images (tenant_id, product_id, url, alt, position, is_primary)
       SELECT :tenant_id:int64, p.id, i.url, i.alt, i.position, i.is_primary
       FROM (VALUES :images:[]ImageInput(
-          ProductSlug:string, URL:string, Alt:string, Position:int32::integer, Primary:bool::boolean))
+          ProductSlug:string, URL:string, Alt:string, Position:int32::integer,
+          Primary:bool::boolean))
         AS i(product_slug, url, alt, position, is_primary)
       JOIN catalog.products p ON p.tenant_id = :tenant_id AND p.slug = i.product_slug
-      ON CONFLICT (tenant_id, product_id, position) DO UPDATE SET url = EXCLUDED.url, alt = EXCLUDED.alt, is_primary = EXCLUDED.is_primary
+      ON CONFLICT (tenant_id, product_id, position) DO UPDATE SET url = EXCLUDED.url,
+        alt = EXCLUDED.alt, is_primary = EXCLUDED.is_primary
 
   - name: ListImages
     kind: many
@@ -299,89 +363,70 @@ statements:
     sql: |
       SELECT id:int64, url:string, alt:string, position:int32, is_primary:bool
       FROM catalog.product_images
-      WHERE tenant_id = :tenant_id:int64 AND product_id = :product_id:int64
+      WHERE tenant_id = :tenant_id:int64 AND product_id = :product_id:Arg[int64]
       ORDER BY position
-
-  # ---- Search: the one statement with optional filters, paged by keyset ----
-
-  # The optional blocks are the filters a shopper may combine; each is an option that carries its own
-  # parameters (OfBrand, InCategories, MatchingText, WithOption). The category filter takes a query
-  # (catalog.CategorySubtree, or any module's query of category ids) instead of an id list, so a filter by a
-  # whole subtree is one more composed query, not a round trip.
-  - name: SearchProducts
-    kind: many
-    result_type: ProductHit
-    args: struct
-    sql: |
-      SELECT p.id:int64, p.slug:string, p.title:string,
-             (SELECT b.name FROM catalog.brands b WHERE b.tenant_id = p.tenant_id AND b.id = p.brand_id) AS brand_name:*string,
-             p.category_id:int64
-      FROM catalog.products p
-      WHERE p.tenant_id = :tenant_id:int64 AND p.status = 'active' AND :after:sqlgen.Seek
-        {?OfBrand: AND p.brand_id = (
-          SELECT b.id FROM catalog.brands b WHERE b.tenant_id = p.tenant_id AND b.slug = :brand_slug:string) }
-        {?InCategories: AND p.category_id IN (SELECT cs.category_id FROM (:categories:sqlgen.Query) AS cs) }
-        {?MatchingText: AND p.search @@ websearch_to_tsquery('simple', :text:string) }
-        {?WithOption: AND EXISTS (
-          SELECT 1 FROM catalog.product_attribute_values av
-          JOIN catalog.attribute_definitions ad ON ad.tenant_id = av.tenant_id AND ad.id = av.attribute_id
-          JOIN catalog.attribute_options ao
-            ON ao.tenant_id = av.tenant_id AND ao.attribute_id = av.attribute_id AND ao.id = av.option_id
-          WHERE av.tenant_id = p.tenant_id AND av.product_id = p.id
-            AND ad.key = :option_key:string AND ao.value = :option_value:string) }
-      ORDER BY :sort:sqlgen.Order(title, id)
-      LIMIT :limit:int64
 
   # ---- Relation graph ----
 
-  # Symmetric relations (compatible_with, substitute_for) are stored once, smaller id first: the statement
-  # canonicalises, the table constraint insists.
+  # Symmetric relations (compatible_with, substitute_for) are stored once, smaller id first: the
+  # statement canonicalises, the table constraint insists.
   - name: ImportRelations
     kind: exec
     sql: |
-      INSERT INTO catalog.product_relations (tenant_id, from_product_id, to_product_id, relation, quantity)
+      INSERT INTO catalog.product_relations (tenant_id, from_product_id, to_product_id, relation,
+        quantity)
       SELECT :tenant_id:int64,
-             CASE WHEN r.relation IN ('compatible_with', 'substitute_for') THEN LEAST(f.id, t.id) ELSE f.id END,
-             CASE WHEN r.relation IN ('compatible_with', 'substitute_for') THEN GREATEST(f.id, t.id) ELSE t.id END,
+             CASE WHEN r.relation IN ('compatible_with', 'substitute_for')
+               THEN LEAST(f.id, t.id) ELSE f.id END,
+             CASE WHEN r.relation IN ('compatible_with', 'substitute_for')
+               THEN GREATEST(f.id, t.id) ELSE t.id END,
              r.relation, r.quantity
-      FROM (VALUES :relations:[]RelationInput(FromSlug:string, ToSlug:string, Relation:string, Quantity:*int32::integer))
+      FROM (VALUES :relations:[]RelationInput(FromSlug:string, ToSlug:string, Relation:string,
+        Quantity:*int32::integer))
         AS r(from_slug, to_slug, relation, quantity)
       JOIN catalog.products f ON f.tenant_id = :tenant_id AND f.slug = r.from_slug
       JOIN catalog.products t ON t.tenant_id = :tenant_id AND t.slug = r.to_slug
       ON CONFLICT DO NOTHING
 
-  # Direct neighbours of a product, whichever way the edge is stored: direction is 'out' when the product is
-  # the edge's subject ("it is an accessory_to ..."), 'in' when it is the object.
+  # Direct neighbours of a product, whichever way the edge is stored: direction is 'out' when the
+  # product is the edge's subject ("it is an accessory_to ..."), 'in' when it is the object.
   - name: RelatedProducts
     kind: many
     result_type: Related
     sql: |
       SELECT r.relation:string,
-             CASE WHEN r.from_product_id = :product_id:int64 THEN 'out' ELSE 'in' END AS direction:string,
-             p.id AS related_id:int64, p.slug:string, p.title:string, r.quantity:*int32
+             CASE WHEN r.from_product_id = :product_id:Arg[int64] THEN 'out' ELSE 'in' END
+               AS direction:string,
+             p.id AS related_id:int64, p.public_id AS related_public_id:platform.PublicID,
+             p.slug:string, p.title:string, r.quantity:*int32
       FROM catalog.product_relations r
       JOIN catalog.products p ON p.tenant_id = r.tenant_id
-        AND p.id = CASE WHEN r.from_product_id = :product_id THEN r.to_product_id ELSE r.from_product_id END
+        AND p.id = CASE WHEN r.from_product_id = :product_id
+          THEN r.to_product_id ELSE r.from_product_id END
       WHERE r.tenant_id = :tenant_id:int64
         AND (r.from_product_id = :product_id OR r.to_product_id = :product_id)
         AND r.relation IN (:relations:[]string)
+        {?ActiveOnly: AND p.status = 'active' }
       ORDER BY r.relation, p.title, p.id
+      LIMIT :limit:int64
 
-  # Everything reachable from a product over edges of the given kinds, in either direction, within max_depth
-  # hops; cycles are cut by the path. One row per product, at its shortest distance.
+  # Everything reachable from a product over edges of the given kinds, in either direction, within
+  # max_depth hops; cycles are cut by the path. One row per product, at its shortest distance.
   - name: ProductNeighbourhood
     kind: many
     result_type: Reachable
     sql: |
       WITH RECURSIVE walk(product_id, depth, path) AS (
-        SELECT CAST(:root_id:int64 AS bigint), 0, array_append(ARRAY[]::bigint[], CAST(:root_id AS bigint))
+        SELECT CAST(:root_id:int64 AS bigint), 0,
+               array_append(ARRAY[]::bigint[], CAST(:root_id AS bigint))
         UNION ALL
         SELECT n.next_id, w.depth + 1, w.path || n.next_id
         FROM walk w
         JOIN catalog.product_relations r ON r.tenant_id = :tenant_id:int64
           AND (r.from_product_id = w.product_id OR r.to_product_id = w.product_id)
           AND r.relation IN (:relations:[]string)
-        CROSS JOIN LATERAL (SELECT CASE WHEN r.from_product_id = w.product_id THEN r.to_product_id ELSE r.from_product_id END AS next_id) n
+        CROSS JOIN LATERAL (SELECT CASE WHEN r.from_product_id = w.product_id
+          THEN r.to_product_id ELSE r.from_product_id END AS next_id) n
         WHERE w.depth < :max_depth:int32 AND n.next_id <> ALL (w.path)
       )
       SELECT p.id AS product_id:int64, p.slug:string, p.title:string, w.depth:int32
@@ -389,28 +434,195 @@ statements:
       JOIN catalog.products p ON p.tenant_id = :tenant_id AND p.id = w.product_id
       ORDER BY w.depth, p.title, p.id
 
-  # Bill of materials: the components of a bundle, bundles inside bundles expanded, quantities multiplied.
+  # The leaf components of a bundle with their total quantities (see Ops.BundleComponents). The
+  # graph is walked level by level, the quantities of a component added up at each, so that its cost
+  # grows with the links read, not with the paths through them, which grow exponentially. The walk
+  # stops past :max_depth levels or :max_links links (a cycle reaches either); it then, as for a
+  # quantity past :max_quantity, lists nothing and returns one row that says so (over_bounds). A
+  # content is named as far as shoppers may know it: with its page when on sale, by title when it
+  # was, not at all when it never was.
   - name: BundleComponents
     kind: many
     result_type: BundleComponent
     sql: |
-      WITH RECURSIVE bom(component_id, quantity, path) AS (
-        SELECT r.from_product_id, r.quantity::bigint, ARRAY[r.to_product_id, r.from_product_id]
-        FROM catalog.product_relations r
-        WHERE r.tenant_id = :tenant_id:int64 AND r.relation = 'part_of_bundle' AND r.to_product_id = :bundle_id:int64
+      WITH RECURSIVE level(depth, ids, quantities, links) AS (
+        SELECT 0, ARRAY[p.id], ARRAY[1::numeric], 0::bigint
+        FROM catalog.products p
+        WHERE p.tenant_id = :tenant_id:int64 AND p.id = :bundle_id:Arg[int64]
         UNION ALL
-        SELECT r.from_product_id, b.quantity * r.quantity, b.path || r.from_product_id
-        FROM bom b
-        JOIN catalog.product_relations r ON r.tenant_id = :tenant_id AND r.relation = 'part_of_bundle' AND r.to_product_id = b.component_id
-        WHERE r.from_product_id <> ALL (b.path)
+        SELECT l.depth + 1, n.ids, n.quantities, l.links + n.links
+        FROM level l
+        CROSS JOIN LATERAL (
+          SELECT array_agg(g.id) AS ids, array_agg(g.quantity) AS quantities,
+                 SUM(g.links)::bigint AS links
+          FROM (
+            SELECT e.id, SUM(e.quantity) AS quantity, count(*) AS links
+            FROM (
+              SELECT r.from_product_id AS id, f.quantity * r.quantity AS quantity
+              FROM unnest(l.ids, l.quantities) AS f(id, quantity)
+              JOIN catalog.product_relations r ON r.tenant_id = :tenant_id
+                AND r.relation = 'part_of_bundle' AND r.to_product_id = f.id
+              LIMIT :max_links:int64 + 1
+            ) AS e
+            GROUP BY e.id
+          ) AS g
+        ) AS n
+        WHERE n.ids IS NOT NULL AND l.depth <= :max_depth:int32 AND l.links <= :max_links
+      ), leaf AS (
+        SELECT u.id, SUM(u.quantity) AS quantity
+        FROM level l
+        CROSS JOIN LATERAL unnest(l.ids, l.quantities) AS u(id, quantity)
+        WHERE l.depth > 0 AND NOT EXISTS (SELECT 1 FROM catalog.product_relations x
+          WHERE x.tenant_id = :tenant_id AND x.relation = 'part_of_bundle'
+            AND x.to_product_id = u.id)
+        GROUP BY u.id
+      ), bound AS (
+        SELECT EXISTS (SELECT 1 FROM level l
+                       WHERE l.depth > :max_depth OR l.links > :max_links)
+            OR EXISTS (SELECT 1 FROM leaf c
+                       WHERE c.quantity > :max_quantity:int64) AS over_bounds
       )
-      SELECT p.id AS product_id:int64, p.slug:string, p.title:string, SUM(b.quantity)::bigint AS quantity:int64
-      FROM bom b
-      JOIN catalog.products p ON p.tenant_id = :tenant_id AND p.id = b.component_id
-      WHERE NOT EXISTS (SELECT 1 FROM catalog.product_relations x
-                        WHERE x.tenant_id = :tenant_id AND x.relation = 'part_of_bundle' AND x.to_product_id = b.component_id)
-      GROUP BY p.id, p.slug, p.title
-      ORDER BY p.title, p.id
+      SELECT COALESCE(p.id, 0) AS product_id:int64,
+             CASE WHEN p.status = 'active' THEN p.public_id END
+               AS product_public_id:*platform.PublicID,
+             CASE WHEN p.status = 'active' THEN p.slug END AS slug:*string,
+             CASE WHEN p.status = 'active' OR p.status = 'retired' AND p.activated_at IS NOT NULL
+               THEN p.title END AS title:*string,
+             CASE WHEN b.over_bounds THEN 0 ELSE COALESCE(c.quantity, 0) END::bigint
+               AS quantity:int64,
+             b.over_bounds:bool
+      FROM bound b
+      LEFT JOIN (leaf c JOIN catalog.products p ON p.tenant_id = :tenant_id AND p.id = c.id)
+        ON NOT b.over_bounds
+      WHERE b.over_bounds OR p.id IS NOT NULL
+      ORDER BY title, quantity, product_id
+
+  # ---- Facets ----
+
+  # Counts over a set of products that the caller names as a query of product ids (its scope): a
+  # search computes each facet over the matches of every filter but the facet's own.
+  #
+  # Every facet reads the scope once and then looks each of its products up, by the key of the
+  # table (CROSS JOIN LATERAL ... OFFSET 0: the lookup depends on the product, and no planner may
+  # fold it into the join). A facet that joined the scope to a table instead would be left to the
+  # planner's row counts, and those say one row for what it has not analyzed (a marketplace that
+  # went on sale after the last ANALYZE, or a database nothing analyzed): it would then run the
+  # whole scope again for every row of the table.
+
+  # One row per value of a filterable attribute among the products of the scope (a range for the
+  # numeric ones); free text has no facet. The values are counted first, by their ids, and only
+  # then named.
+  - name: AttributeFacet
+    kind: many
+    result_type: AttributeFacetRow
+    sql: |
+      WITH counted AS MATERIALIZED (
+        SELECT v.attribute_id, v.option_id, v.bool_value,
+               MIN(COALESCE(v.int_value, v.dec_value))::text AS min_value,
+               MAX(COALESCE(v.int_value, v.dec_value))::text AS max_value,
+               count(*) AS products
+        FROM (SELECT DISTINCT s.product_id FROM (:scope:sqlgen.Query) AS s) AS scoped
+        CROSS JOIN LATERAL (
+          SELECT x.attribute_id, x.option_id, x.bool_value, x.int_value, x.dec_value
+          FROM catalog.product_attribute_values x
+          WHERE x.tenant_id = :tenant_id:int64 AND x.product_id = scoped.product_id
+          OFFSET 0) AS v
+        GROUP BY v.attribute_id, v.option_id, v.bool_value
+      )
+      SELECT d.key:string, d.label:string, d.value_type:string, d.unit:*string,
+             o.value AS option_value:*string, o.label AS option_label:*string, c.bool_value:*bool,
+             c.min_value:*platform.Decimal, c.max_value:*platform.Decimal,
+             c.products:int64
+      FROM counted c
+      JOIN catalog.attribute_definitions d ON d.tenant_id = :tenant_id AND d.id = c.attribute_id
+      LEFT JOIN catalog.attribute_options o ON o.tenant_id = :tenant_id
+        AND o.attribute_id = c.attribute_id AND o.id = c.option_id
+      WHERE d.is_filterable AND d.value_type <> 'text'
+        {?OnlyKey: AND d.key = :only_key:string }
+        {?ExceptKeys: AND d.key NOT IN (:except_keys:[]string) }
+      ORDER BY d.position, d.key, o.position, o.value, c.bool_value
+
+  # The brands with most products of the scope, :limit at most; with Selected, the named brands come
+  # first and are listed whatever they count, so that a selection stays in sight.
+  - name: BrandFacet
+    kind: many
+    result_type: BrandCount
+    sql: |
+      WITH n AS MATERIALIZED (
+        SELECT p.brand_id, count(*) AS products
+        FROM (SELECT DISTINCT s.product_id FROM (:scope:sqlgen.Query) AS s) AS scoped
+        CROSS JOIN LATERAL (
+          SELECT x.brand_id FROM catalog.products x
+          WHERE x.tenant_id = :tenant_id:int64 AND x.id = scoped.product_id
+            AND x.brand_id IS NOT NULL
+          OFFSET 0) AS p
+        GROUP BY p.brand_id
+      )
+      SELECT top.slug:string, top.name:string, top.products:int64
+      FROM (
+        SELECT counted.id, counted.slug, counted.name, counted.products, counted.selected
+        FROM (
+          SELECT b.id, b.slug, b.name, COALESCE(n.products, 0) AS products,
+                 (false {?Selected: OR b.slug IN (:selected_slugs:[]string) }) AS selected
+          FROM catalog.brands b
+          LEFT JOIN n ON n.brand_id = b.id
+          WHERE b.tenant_id = :tenant_id
+        ) AS counted
+        WHERE counted.selected OR counted.products > 0
+        ORDER BY counted.selected DESC, counted.products DESC, counted.name, counted.id
+        LIMIT :limit:int64
+      ) AS top
+      ORDER BY top.selected DESC, top.products DESC, top.name, top.id
+
+  # The products of the scope under each child of a category (each root without one), its whole
+  # subtree counted; children with none are left out.
+  - name: CategoryFacet
+    kind: many
+    result_type: CategoryCount
+    sql: |
+      WITH RECURSIVE below AS (
+        SELECT c.id AS child_id, c.id AS category_id
+        FROM catalog.categories c
+        WHERE c.tenant_id = :tenant_id:int64
+          AND COALESCE(c.parent_id, 0) = CASE WHEN CAST(:parent:*platform.PublicID AS uuid) IS NULL
+            THEN 0 ELSE (SELECT x.id FROM catalog.categories x
+              WHERE x.tenant_id = :tenant_id AND x.public_id = :parent) END
+        UNION ALL
+        SELECT b.child_id, c.id
+        FROM below b
+        JOIN catalog.categories c ON c.tenant_id = :tenant_id AND c.parent_id = b.category_id
+      ), placed AS MATERIALIZED (
+        SELECT p.category_id, count(*) AS products
+        FROM (SELECT DISTINCT s.product_id FROM (:scope:sqlgen.Query) AS s) AS scoped
+        CROSS JOIN LATERAL (
+          SELECT x.category_id FROM catalog.products x
+          WHERE x.tenant_id = :tenant_id AND x.id = scoped.product_id
+          OFFSET 0) AS p
+        GROUP BY p.category_id
+      )
+      SELECT c.public_id:platform.PublicID, c.slug:string, c.name:string,
+             sum(placed.products)::bigint AS products:int64
+      FROM placed
+      JOIN below b ON b.category_id = placed.category_id
+      JOIN catalog.categories c ON c.tenant_id = :tenant_id AND c.id = b.child_id
+      GROUP BY c.id, c.public_id, c.slug, c.name, c.position
+      ORDER BY c.position, c.id
+
+  # The colors each product of the scope comes in: what a result card shows under the picture.
+  - name: Swatches
+    kind: many
+    result_type: Swatch
+    sql: |
+      SELECT scoped.product_id:int64, COALESCE(v.color, '') AS color:string,
+             count(*) AS variants:int64
+      FROM (SELECT DISTINCT s.product_id FROM (:scope:sqlgen.Query) AS s) AS scoped
+      CROSS JOIN LATERAL (
+        SELECT x.color FROM catalog.variants x
+        WHERE x.tenant_id = :tenant_id:int64 AND x.product_id = scoped.product_id
+          AND x.color IS NOT NULL
+        OFFSET 0) AS v
+      GROUP BY scoped.product_id, v.color
+      ORDER BY scoped.product_id, v.color
 
   # ---- Export (streamed, one row at a time: see Module.ExportProducts) ----
 
@@ -418,12 +630,16 @@ statements:
     kind: many
     result_type: ProductExport
     sql: |
-      SELECT p.slug:string, p.title:string, c.slug AS category_slug:string, b.slug AS brand_slug:*string, p.status:string,
+      SELECT p.slug:string, p.title:string, c.slug AS category_slug:string,
+             b.slug AS brand_slug:*string, p.status:string,
              COALESCE((
-               SELECT jsonb_object_agg(d.key, COALESCE(v.text_value, v.int_value::text, v.dec_value::text, v.bool_value::text, o.value))
+               SELECT jsonb_object_agg(d.key, COALESCE(v.text_value, v.int_value::text,
+                      v.dec_value::text, v.bool_value::text, o.value))
                FROM catalog.product_attribute_values v
-               JOIN catalog.attribute_definitions d ON d.tenant_id = v.tenant_id AND d.id = v.attribute_id
-               LEFT JOIN catalog.attribute_options o ON o.tenant_id = v.tenant_id AND o.attribute_id = v.attribute_id AND o.id = v.option_id
+               JOIN catalog.attribute_definitions d ON d.tenant_id = v.tenant_id
+                 AND d.id = v.attribute_id
+               LEFT JOIN catalog.attribute_options o ON o.tenant_id = v.tenant_id
+                 AND o.attribute_id = v.attribute_id AND o.id = v.option_id
                WHERE v.tenant_id = p.tenant_id AND v.product_id = p.id
              ), '{}'::jsonb) AS attributes:json.RawMessage
       FROM catalog.products p
@@ -434,32 +650,89 @@ statements:
 
   # ---- Public query contracts (see contract.go) ----
 
-  # One row per variant of an active product: what a listing card shows. Columns are documented in contract.go.
-  - name: VariantCards
+  # The variants the catalog offers for sale: those of active products (columns in contract.go).
+  - name: SellableVariants
     kind: subquery
     sql: |
-      SELECT v.id AS variant_id, v.sku, v.color, v.size,
-             p.id AS product_id, p.slug AS product_slug, p.title,
-             b.name AS brand_name,
-             c.id AS category_id, c.name AS category_name,
-             (SELECT i.url FROM catalog.product_images i
-               WHERE i.tenant_id = p.tenant_id AND i.product_id = p.id AND i.is_primary) AS image_url
+      SELECT v.id AS variant_id, v.public_id AS variant_public_id, v.sku, v.product_id
       FROM catalog.variants v
-      JOIN catalog.products p ON p.tenant_id = v.tenant_id AND p.id = v.product_id AND p.status = 'active'
-      JOIN catalog.categories c ON c.tenant_id = p.tenant_id AND c.id = p.category_id
-      LEFT JOIN catalog.brands b ON b.tenant_id = p.tenant_id AND b.id = p.brand_id
+      JOIN catalog.products p ON p.tenant_id = v.tenant_id AND p.id = v.product_id
+        AND p.status = 'active'
       WHERE v.tenant_id = :tenant_id:int64
 
+  # Which product each variant belongs to: for a statement that already has its products and only
+  # needs to reach what refers to their variants (columns in contract.go).
+  - name: VariantProducts
+    kind: subquery
+    sql: |
+      SELECT v.id AS variant_id, v.product_id
+      FROM catalog.variants v
+      WHERE v.tenant_id = :tenant_id:int64
+
+  # A category, named by its public id, and everything below it.
   - name: CategorySubtree
     kind: subquery
     sql: |
       WITH RECURSIVE tree AS (
         SELECT c.id AS category_id, 0 AS depth
         FROM catalog.categories c
-        WHERE c.tenant_id = :tenant_id:int64 AND c.id = :root_id:int64
+        WHERE c.tenant_id = :tenant_id:int64 AND c.public_id = :root:platform.PublicID
         UNION ALL
         SELECT c.id, t.depth + 1
         FROM catalog.categories c
         JOIN tree t ON c.tenant_id = :tenant_id AND c.parent_id = t.category_id
       )
       SELECT category_id, depth FROM tree
+
+  # The active products that match a shopper's filters, one row each (columns in contract.go). Each
+  # optional block is one filter; :text ranks the rows, and filters them with MatchingText.
+  #
+  # The attribute filter is written as COALESCE(p.id IN (...), false) so that it stays a sub-plan:
+  # the products that satisfy it are found once, into a hash table that each product is looked up
+  # in. As a plain IN the planner makes it a join, and a planner that thinks the products are
+  # few (it has no statistics for a marketplace that went on sale after the last ANALYZE) finds
+  # them again for every product.
+  - name: ProductMatches
+    kind: subquery
+    sql: |
+      SELECT p.id AS product_id, p.public_id AS product_public_id, p.slug, p.title,
+             c.name AS category_name,
+             (SELECT b.name FROM catalog.brands b
+               WHERE b.tenant_id = p.tenant_id AND b.id = p.brand_id) AS brand_name,
+             (SELECT i.url FROM catalog.product_images i
+               WHERE i.tenant_id = p.tenant_id AND i.product_id = p.id
+                 AND i.is_primary) AS image_url,
+             ts_rank(p.search, websearch_to_tsquery('simple', :text:string))::float8 AS rank,
+             p.created_at
+      FROM catalog.products p
+      JOIN catalog.categories c ON c.tenant_id = p.tenant_id AND c.id = p.category_id
+      WHERE p.tenant_id = :tenant_id:int64 AND p.status = 'active'
+        {?MatchingText: AND p.search @@ websearch_to_tsquery('simple', :text) }
+        {?InCategories: AND p.category_id IN
+          (SELECT cs.category_id FROM (:categories:sqlgen.Query) AS cs) }
+        {?OfBrands: AND p.brand_id IN (SELECT b.id FROM catalog.brands b
+          WHERE b.tenant_id = p.tenant_id AND b.slug IN (:brand_slugs:[]string)) }
+        {?WithAttributes: AND COALESCE(p.id IN
+          (SELECT w.product_id FROM (:attributes:sqlgen.Query) AS w), false) }
+
+  # The products that satisfy every attribute filter: the rows of one key are alternatives, and
+  # every key must be satisfied.
+  - name: ProductsWithAttributes
+    kind: subquery
+    sql: |
+      WITH wanted(key, value, lo, hi, flag) AS (
+        VALUES :filters:[]AttributeFilterRow(Key:string::text, Value:*string::text,
+          Min:*platform.Decimal::numeric, Max:*platform.Decimal::numeric, Flag:*bool::boolean))
+      SELECT v.product_id
+      FROM wanted w
+      JOIN catalog.attribute_definitions d ON d.tenant_id = :tenant_id:int64 AND d.key = w.key
+        AND d.is_filterable
+      JOIN catalog.product_attribute_values v ON v.tenant_id = d.tenant_id AND v.attribute_id = d.id
+      LEFT JOIN catalog.attribute_options o ON o.tenant_id = v.tenant_id
+        AND o.attribute_id = v.attribute_id AND o.id = v.option_id
+      WHERE (w.value IS NULL OR w.value = o.value OR w.value = v.text_value)
+        AND (w.lo IS NULL OR COALESCE(v.int_value, v.dec_value) >= w.lo)
+        AND (w.hi IS NULL OR COALESCE(v.int_value, v.dec_value) <= w.hi)
+        AND (w.flag IS NULL OR v.bool_value = w.flag)
+      GROUP BY v.product_id
+      HAVING count(DISTINCT w.key) = (SELECT count(DISTINCT key) FROM wanted)

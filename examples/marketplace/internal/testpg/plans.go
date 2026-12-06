@@ -1,0 +1,229 @@
+package testpg
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/seed"
+	"github.com/CAFxX/sqlgen/runtime"
+)
+
+// What the server does for a query, measured: for tests that hold queries to plans whose work
+// grows with the data they read, whatever the planner knows of that data.
+
+// Knowledge is what the planner knows of a marketplace when it plans a query on it.
+type Knowledge int
+
+const (
+	// Nothing: no table was ever analyzed.
+	Nothing Knowledge = iota
+	// Emptiness: the tables were analyzed while empty (a database that was just set up).
+	Emptiness
+	// Predecessors: the tables were analyzed with other marketplaces in them, and this one was
+	// provisioned and filled after that.
+	Predecessors
+	// Everything: the tables were analyzed after the marketplace was filled.
+	Everything
+)
+
+func (k Knowledge) String() string {
+	return [...]string{"nothing", "emptiness", "predecessors", "everything"}[k]
+}
+
+// Marketplace seeds one marketplace of seed.Small's size in a database of the test's own (Fresh),
+// so that the planner knows of it what k says, and keeps it so: no table of the database is
+// analyzed or vacuumed behind the test's back.
+func (d *DB) Marketplace(tb testing.TB, k Knowledge) seed.Tenant {
+	tb.Helper()
+	d.owner(tb, `DO $$
+		DECLARE t regclass;
+		BEGIN
+			FOR t IN SELECT oid FROM pg_class
+				WHERE relkind = 'r' AND relowner = current_user::regrole
+			LOOP
+				EXECUTE format('ALTER TABLE %s SET (autovacuum_enabled = false)', t);
+			END LOOP;
+		END $$`)
+	spec := seed.Small()
+	spec.Tenants = 1
+	seedOne := func(namespace string) seed.Tenant {
+		spec.Namespace = namespace
+		ts, err := seed.Run(context.Background(), d.Platform(tb, platform.RoleOperator), spec)
+		if err != nil {
+			tb.Fatal(err)
+		}
+		return ts[0]
+	}
+	analyze := func() { d.owner(tb, `VACUUM ANALYZE`) } // of an empty table: it is empty
+	switch k {
+	case Nothing:
+	case Emptiness:
+		analyze()
+	case Predecessors:
+		seedOne("before-")
+		analyze()
+	case Everything:
+		defer analyze()
+	}
+	return seedOne("shop-")
+}
+
+func (d *DB) owner(tb testing.TB, statement string) {
+	tb.Helper()
+	if _, err := d.Open(tb, platform.RoleOwner, false).Exec(statement); err != nil {
+		tb.Fatalf("testpg: %s: %v", statement, err)
+	}
+}
+
+// Statement is a query as a pool sent it.
+type Statement struct {
+	SQL  string
+	Args []any
+}
+
+// Recorder keeps the queries (SELECT, WITH) that a pool sends.
+type Recorder struct {
+	mu   sync.Mutex
+	sent []Statement
+}
+
+// Take returns the queries sent since the last call, in order.
+func (r *Recorder) Take() []Statement {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	sent := r.sent
+	r.sent = nil
+	return sent
+}
+
+// TraceQueryStart implements pgx.QueryTracer.
+func (r *Recorder) TraceQueryStart(ctx context.Context, _ *pgx.Conn,
+	q pgx.TraceQueryStartData) context.Context {
+	if isQuery(q.SQL) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.sent = append(r.sent, Statement{q.SQL, q.Args})
+	}
+	return ctx
+}
+
+// TraceQueryEnd implements pgx.QueryTracer.
+func (*Recorder) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func isQuery(sql string) bool {
+	for strings.HasPrefix(sql, "--") {
+		_, sql, _ = strings.Cut(sql, "\n")
+	}
+	word := strings.Fields(sql)
+	return len(word) > 0 && (word[0] == "SELECT" || word[0] == "WITH")
+}
+
+// PlatformRecording is PlatformSequential on a pool that records the queries it sends. It does not
+// prepare statements, so that every query is recorded with its text, and it runs them without
+// nested loops: what is recorded must not depend on the plan it is to be judged by.
+func (d *DB) PlatformRecording(tb testing.TB, role string) (*platform.DB, *Recorder) {
+	tb.Helper()
+	r := new(Recorder)
+	db := d.open(tb, role, false, func(cfg *pgx.ConnConfig) {
+		cfg.Tracer = r
+		cfg.RuntimeParams["enable_nestloop"] = "off"
+	})
+	p := platform.New(db, runtime.WithPrepared(false))
+	tb.Cleanup(func() { p.Close() })
+	return p, r
+}
+
+// Plan is how the server executed a query.
+type Plan struct {
+	// Work counts, over the whole run, what every node of the plan was asked for and produced or
+	// discarded: a plan that runs a part again for every row of another has the product of the two.
+	Work float64
+	Took time.Duration
+}
+
+// Explainer returns a function that runs a query as the application does for the tenant, in a
+// read-only transaction of its own under EXPLAIN ANALYZE, and reports what the server did. A
+// query that takes longer than limit is cancelled, and its plan has infinite Work.
+func (d *DB) Explainer(tb testing.TB, tenant platform.TenantID, limit time.Duration) func(
+	Statement) Plan {
+	tb.Helper()
+	db := d.Open(tb, platform.RoleApp, false)
+	return func(q Statement) Plan {
+		tb.Helper()
+		out, err := explain(db, tenant, limit, q)
+		if platform.SQLState(err) == "57014" { // query_canceled: statement_timeout
+			return Plan{Work: math.Inf(1), Took: limit}
+		}
+		if err != nil {
+			tb.Fatalf("testpg: explaining %s %v: %v", q.SQL, q.Args, err)
+		}
+		plan, err := parsePlan(out)
+		if err != nil {
+			tb.Fatalf("testpg: %v: %s", err, out)
+		}
+		return plan
+	}
+}
+
+func explain(db *sql.DB, tenant platform.TenantID, limit time.Duration,
+	q Statement) (string, error) {
+	tx, err := db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	for _, set := range []struct{ name, value string }{
+		{"app.tenant_id", strconv.FormatInt(int64(tenant), 10)},
+		{"statement_timeout", strconv.FormatInt(limit.Milliseconds(), 10)},
+	} {
+		if _, err := tx.Exec(`SELECT set_config($1, $2, true)`, set.name, set.value); err != nil {
+			return "", err
+		}
+	}
+	var out string
+	err = tx.QueryRow("EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) "+q.SQL, q.Args...).Scan(&out)
+	return out, err
+}
+
+type planNode struct {
+	Rows           float64    `json:"Actual Rows"`
+	Loops          float64    `json:"Actual Loops"`
+	Filtered       float64    `json:"Rows Removed by Filter"`
+	JoinFiltered   float64    `json:"Rows Removed by Join Filter"`
+	RecheckRemoved float64    `json:"Rows Removed by Index Recheck"`
+	Plans          []planNode `json:"Plans"`
+}
+
+func (n planNode) work() float64 {
+	w := n.Loops * (1 + n.Rows + n.Filtered + n.JoinFiltered + n.RecheckRemoved)
+	for _, c := range n.Plans {
+		w += c.work()
+	}
+	return w
+}
+
+func parsePlan(explained string) (Plan, error) {
+	var out []struct {
+		Plan      *planNode `json:"Plan"`
+		Execution float64   `json:"Execution Time"`
+	}
+	if err := json.Unmarshal([]byte(explained), &out); err != nil {
+		return Plan{}, err
+	}
+	if len(out) != 1 || out[0].Plan == nil || out[0].Plan.Loops == 0 {
+		return Plan{}, fmt.Errorf("not the plan of an executed query")
+	}
+	took := time.Duration(out[0].Execution * float64(time.Millisecond))
+	return Plan{out[0].Plan.work(), took}, nil
+}

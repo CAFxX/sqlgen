@@ -13,8 +13,8 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(testpg.Run(m)) }
 
-// The seeded marketplaces are what the other tests (and a demo) stand on: hundreds of products, sellers with live
-// listings, drafts that cannot go live, and the same data for the same spec.
+// The seeded marketplaces are what the other tests (and a demo) stand on: hundreds of products,
+// sellers with live listings, drafts that cannot go live, and the same data for the same spec.
 func TestSeededDataset(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)
@@ -27,19 +27,26 @@ func TestSeededDataset(t *testing.T) {
 		var products, active, variants, listings, sellers, values int
 		if err := op.QueryRow(`
 			SELECT (SELECT count(*) FROM catalog.products WHERE tenant_id = $1),
-			       (SELECT count(*) FROM catalog.products WHERE tenant_id = $1 AND status = 'active'),
+			       (SELECT count(*) FROM catalog.products WHERE tenant_id = $1
+			       AND status = 'active'),
 			       (SELECT count(*) FROM catalog.variants WHERE tenant_id = $1),
-			       (SELECT count(*) FROM sellers.listings WHERE tenant_id = $1 AND state = 'published'),
-			       (SELECT count(*) FROM sellers.sellers WHERE tenant_id = $1 AND status = 'active'),
-			       (SELECT count(*) FROM catalog.product_attribute_values WHERE tenant_id = $1)`, int64(tn.ID)).
+			       (SELECT count(*) FROM sellers.listings WHERE tenant_id = $1
+			       AND state = 'published'),
+			       (SELECT count(*) FROM sellers.sellers WHERE tenant_id = $1
+			       AND status = 'active'),
+			       (SELECT count(*) FROM catalog.product_attribute_values WHERE tenant_id = $1)`,
+			int64(tn.ID)).
 			Scan(&products, &active, &variants, &listings, &sellers, &values); err != nil {
 			t.Fatal(err)
 		}
-		t.Logf("%s: %d products (%d active), %d variants, %d attribute values, %d sellers, %d live listings", tn.Slug, products, active, variants, values, sellers, listings)
-		if products < 100 || active != products-2 || variants < products || sellers != 6 || listings != len(tn.Listings) || listings != 6*30 {
+		t.Logf("%s: %d products (%d active), %d variants, %d attribute values, %d sellers, %d "+
+			"live listings", tn.Slug, products, active, variants, values, sellers, listings)
+		if products < 100 || active != products-2 || variants < products || sellers != 6 ||
+			listings != len(tn.Listings) || listings != 6*30 {
 			t.Errorf("%s: unexpected shape", tn.Slug)
 		}
-		if tn.DraftMissingAttribute == 0 || tn.DraftNoVariant == 0 || len(tn.SKUs) == 0 || len(tn.Categories) != 33 {
+		if tn.DraftMissingAttribute == 0 || tn.DraftNoVariant == 0 || len(tn.SKUs) == 0 ||
+			len(tn.Categories) != 33 {
 			t.Errorf("%s: incomplete result %+v", tn.Slug, tn.DraftNoVariant)
 		}
 	}
@@ -63,7 +70,8 @@ func TestSeedIsDeterministic(t *testing.T) {
 	if !slices.Equal(runs[0].SKUs, runs[1].SKUs) {
 		t.Fatalf("the same spec gave different variants:\n%v\n%v", runs[0].SKUs, runs[1].SKUs)
 	}
-	if !slices.Equal(slices.Sorted(maps.Keys(runs[0].Products)), slices.Sorted(maps.Keys(runs[1].Products))) {
+	if !slices.Equal(slices.Sorted(maps.Keys(runs[0].Products)), slices.Sorted(
+		maps.Keys(runs[1].Products))) {
 		t.Fatal("the same spec gave different products")
 	}
 }

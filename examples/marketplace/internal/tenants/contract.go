@@ -6,8 +6,8 @@ import (
 	"github.com/CAFxX/sqlgen/runtime"
 )
 
-// PartyDirectory is the module's public query contract: every party of the tenant, for another module to compose
-// into its own SQL (it never needs to know how parties are stored).
+// PartyDirectory is the module's public query contract: every party of the tenant, for another
+// module to compose into its own SQL (it never needs to know how parties are stored).
 //
 // Columns:
 //
@@ -15,7 +15,8 @@ import (
 //	kind         text    'person' or 'organization'
 //	display_name text    the name to show
 //
-// The query carries the tenant predicate itself. It is not an access boundary: row-level security is.
+// The query carries the tenant predicate itself. It is not an access boundary: row-level security
+// is.
 func PartyDirectory(tenant platform.TenantID) runtime.Query {
 	return tenantsdb.PartyDirectoryQuery(int64(tenant))
 }

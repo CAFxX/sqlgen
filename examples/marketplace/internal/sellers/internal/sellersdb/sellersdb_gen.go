@@ -5,6 +5,7 @@ package sellersdb
 import (
 	"context"
 	"database/sql"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/runtime"
 	"github.com/CAFxX/sqlgen/runtime/rt"
 	"iter"
@@ -241,25 +242,24 @@ type PublishBlocker struct {
 	Detail string
 }
 
-// StorefrontListing is a row of the statements that return it. A field the call did not fill holds its zero value:
+// ProductOffer is a row of the statements that return it. A field the call did not fill holds its zero value:
 // a column left out of the call's SelectCols mask.
-type StorefrontListing struct {
-	ListingID    int64
-	PriceMinor   int64
-	Condition    string
-	SellerSKU    string
-	SellerName   string
-	VariantID    int64
-	SKU          string
-	Color        *string
-	Size         *string
-	ProductID    int64
-	ProductSlug  string
-	Title        string
-	BrandName    *string
-	CategoryID   int64
-	CategoryName string
-	ImageURL     *string
+type ProductOffer struct {
+	ListingPublicID platform.PublicID
+	VariantPublicID platform.PublicID
+	SKU             string
+	Condition       string
+	PriceMinor      int64
+	SellerPublicID  platform.PublicID
+	SellerName      string
+}
+
+// PriceBand is a row of the statements that return it. A field the call did not fill holds its zero value:
+// a column left out of the call's SelectCols mask.
+type PriceBand struct {
+	MinMinor int64
+	MaxMinor int64
+	Products int64
 }
 
 type paramsOpenSeller struct {
@@ -333,8 +333,8 @@ func scanOpenSellerRow(scanner interface{ Scan(...any) error }, dst *int64, colM
 	return nil
 }
 
-// OpenSeller opens a seller account for a party, pending until it is activated. The party may come from the
-// tenants module in the same pipeline (a forwarded value).
+// OpenSeller opens a seller account for a party, pending until it is activated. The party may
+// come from the tenants module in the same pipeline (a forwarded value).
 func (q *Queries) OpenSeller(ctx context.Context, tenantID int64, partyID int64, slug string) (int64, error) {
 	var zero int64
 	p := paramsOpenSeller{
@@ -365,8 +365,8 @@ func (q *Queries) OpenSeller(ctx context.Context, tenantID int64, partyID int64,
 	return item, nil
 }
 
-// OpenSeller opens a seller account for a party, pending until it is activated. The party may come from the
-// tenants module in the same pipeline (a forwarded value).
+// OpenSeller opens a seller account for a party, pending until it is activated. The party may
+// come from the tenants module in the same pipeline (a forwarded value).
 func (pl *Pipeline) OpenSeller(tenantID int64, partyID runtime.Arg[int64], slug string) *runtime.RowFuture[int64] {
 	p := paramsOpenSeller{
 		TenantID: tenantID,
@@ -404,8 +404,8 @@ var descSetFulfillmentLocation = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescr
 	Name:      "SetFulfillmentLocation",
 	Package:   "sellersdb",
 	StmtVerb:  rt.VerbInsert,
-	StaticSQL: "INSERT INTO sellers.fulfillment_locations (tenant_id, seller_id, country, region, city, postal_code, address_line)\nVALUES ($1, $2, $3, $4, $5, $6, $7)\nON CONFLICT (tenant_id, seller_id) DO UPDATE SET\n  country = EXCLUDED.country, region = EXCLUDED.region, city = EXCLUDED.city,\n  postal_code = EXCLUDED.postal_code, address_line = EXCLUDED.address_line",
-	Segments:  []string{"INSERT INTO sellers.fulfillment_locations (tenant_id, seller_id, country, region, city, postal_code, address_line)\n", "", ", ", ", ", ", ", ", ", ", ", ", ", "", "\nON CONFLICT (tenant_id, seller_id) DO UPDATE SET\n  country = EXCLUDED.country, region = EXCLUDED.region, city = EXCLUDED.city,\n  postal_code = EXCLUDED.postal_code, address_line = EXCLUDED.address_line"},
+	StaticSQL: "INSERT INTO sellers.fulfillment_locations (tenant_id, seller_id, country, region, city,\n  postal_code, address_line)\nVALUES ($1, $2, $3, $4,\n  $5, $6, $7)\nON CONFLICT (tenant_id, seller_id) DO UPDATE SET\n  country = EXCLUDED.country, region = EXCLUDED.region, city = EXCLUDED.city,\n  postal_code = EXCLUDED.postal_code, address_line = EXCLUDED.address_line",
+	Segments:  []string{"INSERT INTO sellers.fulfillment_locations (tenant_id, seller_id, country, region, city,\n  postal_code, address_line)\n", "", ", ", ", ", ", ", ",\n  ", ", ", ", ", "", "\nON CONFLICT (tenant_id, seller_id) DO UPDATE SET\n  country = EXCLUDED.country, region = EXCLUDED.region, city = EXCLUDED.city,\n  postal_code = EXCLUDED.postal_code, address_line = EXCLUDED.address_line"},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotInsertValuesOpen},
 		{Kind: rt.SlotScalar},
@@ -512,8 +512,8 @@ var descActivateSeller = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "ActivateSeller",
 	Package:   "sellersdb",
 	StmtVerb:  rt.VerbUpdate,
-	StaticSQL: "UPDATE sellers.sellers s SET status = 'active', suspended_reason = NULL, suspended_at = NULL\nWHERE s.tenant_id = $1 AND s.id = $2 AND s.status IN ('pending', 'suspended')\n  AND EXISTS (SELECT 1 FROM sellers.fulfillment_locations f WHERE f.tenant_id = s.tenant_id AND f.seller_id = s.id)",
-	Segments:  []string{"UPDATE sellers.sellers s SET status = 'active', suspended_reason = NULL, suspended_at = NULL\nWHERE ", "s.tenant_id = ", " AND s.id = ", " AND s.status IN ('pending', 'suspended')\n  AND EXISTS (SELECT 1 FROM sellers.fulfillment_locations f WHERE f.tenant_id = s.tenant_id AND f.seller_id = s.id)", ""},
+	StaticSQL: "UPDATE sellers.sellers s SET status = 'active', suspended_reason = NULL, suspended_at = NULL\nWHERE s.tenant_id = $1 AND s.id = $2\n  AND s.status IN ('pending', 'suspended')\n  AND EXISTS (SELECT 1 FROM sellers.fulfillment_locations f WHERE f.tenant_id = s.tenant_id\n    AND f.seller_id = s.id)",
+	Segments:  []string{"UPDATE sellers.sellers s SET status = 'active', suspended_reason = NULL, suspended_at = NULL\nWHERE ", "s.tenant_id = ", " AND s.id = ", "\n  AND s.status IN ('pending', 'suspended')\n  AND EXISTS (SELECT 1 FROM sellers.fulfillment_locations f WHERE f.tenant_id = s.tenant_id\n    AND f.seller_id = s.id)", ""},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotBranchGuardOpen},
 		{Kind: rt.SlotScalar},
@@ -596,8 +596,8 @@ var descSuspendSeller = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "SuspendSeller",
 	Package:   "sellersdb",
 	StmtVerb:  rt.VerbUpdate,
-	StaticSQL: "UPDATE sellers.sellers SET status = 'suspended', suspended_reason = $1, suspended_at = now()\nWHERE tenant_id = $2 AND id = $3 AND status = 'active'",
-	Segments:  []string{"UPDATE sellers.sellers SET status = 'suspended', suspended_reason = ", ", suspended_at = now()\nWHERE ", "tenant_id = ", " AND id = ", " AND status = 'active'", ""},
+	StaticSQL: "UPDATE sellers.sellers SET status = 'suspended', suspended_reason = $1,\n  suspended_at = now()\nWHERE tenant_id = $2 AND id = $3 AND status = 'active'",
+	Segments:  []string{"UPDATE sellers.sellers SET status = 'suspended', suspended_reason = ", ",\n  suspended_at = now()\nWHERE ", "tenant_id = ", " AND id = ", " AND status = 'active'", ""},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotBranchGuardOpen},
@@ -705,8 +705,9 @@ func computePauseSellerListingsKey(p paramsPauseSellerListings) (rt.VariantKey, 
 	return vk, colMask, flagMask, approxArgs
 }
 
-// PauseSellerListings pauses the seller's published listings. It is what makes a suspension legal: the deferred
-// constraint refuses a commit that leaves a published listing behind a seller that is not active.
+// PauseSellerListings pauses the seller's published listings. It is what makes a suspension
+// legal: the deferred constraint refuses a commit that leaves a published listing behind a
+// seller that is not active.
 func (q *Queries) PauseSellerListings(ctx context.Context, tenantID int64, sellerID int64) (sql.Result, error) {
 	p := paramsPauseSellerListings{
 		TenantID: tenantID,
@@ -723,8 +724,9 @@ func (q *Queries) PauseSellerListings(ctx context.Context, tenantID int64, selle
 	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descPauseSellerListings.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[4], sqlDialect, descPauseSellerListings, &in, (*argBuf)...)
 }
 
-// PauseSellerListings pauses the seller's published listings. It is what makes a suspension legal: the deferred
-// constraint refuses a commit that leaves a published listing behind a seller that is not active.
+// PauseSellerListings pauses the seller's published listings. It is what makes a suspension
+// legal: the deferred constraint refuses a commit that leaves a published listing behind a
+// seller that is not active.
 func (pl *Pipeline) PauseSellerListings(tenantID int64, sellerID int64) *runtime.ExecFuture {
 	p := paramsPauseSellerListings{
 		TenantID: tenantID,
@@ -1409,7 +1411,7 @@ type paramsImportListings struct {
 	TenantID   int64
 	SellerID   int64
 	Listings   []ListingInput
-	Cards      runtime.Query
+	Variants   runtime.Query
 	SelectCols ImportListingsCols
 }
 
@@ -1418,11 +1420,11 @@ var descImportListings = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Package:      "sellersdb",
 	StmtVerb:     rt.VerbInsert,
 	HasReturning: true,
-	Segments:     []string{"INSERT INTO sellers.listings (tenant_id, seller_id, variant_id, seller_sku, condition, price_minor)\nSELECT ", ", ", ", cards.variant_id, l.seller_sku, l.condition, l.price_minor\nFROM (VALUES ", ")\n  AS l(variant_sku, seller_sku, condition, price_minor)\nJOIN (", ") AS cards ON cards.sku = l.variant_sku\nON CONFLICT (tenant_id, seller_id, seller_sku) DO UPDATE SET price_minor = EXCLUDED.price_minor, condition = EXCLUDED.condition, updated_at = now()\nRETURNING ", "", ""},
+	Segments:     []string{"INSERT INTO sellers.listings (tenant_id, seller_id, variant_id, seller_sku, condition,\n  price_minor)\nSELECT ", ", ", ", sv.variant_id, l.seller_sku, l.condition,\n       l.price_minor\nFROM (VALUES ", ")\n  AS l(variant_sku, seller_sku, condition, price_minor)\nCROSS JOIN LATERAL (\n  SELECT v.variant_id FROM (", ") AS v WHERE v.sku = l.variant_sku\n  OFFSET 0) AS sv\nON CONFLICT (tenant_id, seller_id, seller_sku) DO UPDATE\n  SET price_minor = EXCLUDED.price_minor, condition = EXCLUDED.condition, updated_at = now()\nRETURNING ", "", ""},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"", ", ", ", ", ", ", "::bigint"}, NumFields: 4}},
+		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"", ", ", ", ", ",\n  ", "::bigint"}, NumFields: 4}},
 		{Kind: rt.SlotQuery},
 		{Kind: rt.SlotSelectCols},
 		{Kind: rt.SlotColPreds},
@@ -1449,7 +1451,7 @@ func expandImportListingsParams(dst *[]any, dialect rt.Dialect, p paramsImportLi
 		*dst = append(*dst, p.Listings[i].Condition)
 		*dst = append(*dst, p.Listings[i].PriceMinor)
 	}
-	if err := rt.AppendQueryArgs(&p.Cards, dst, sqlEngine, "sellersdb.ImportListings", "Cards"); err != nil {
+	if err := rt.AppendQueryArgs(&p.Variants, dst, sqlEngine, "sellersdb.ImportListings", "Variants"); err != nil {
 		return err
 	}
 	return nil
@@ -1475,7 +1477,7 @@ func computeImportListingsKey(p paramsImportListings) (rt.VariantKey, uint64, ui
 	d0 = uint64(len(p.Listings))
 	approxArgs += len(p.Listings) * 4
 	var d1 uint64
-	d1 = rt.QueryShapeTag(p.Cards)
+	d1 = rt.QueryShapeTag(p.Variants)
 	vk := rt.MakeVariantKey(descImportListings.StmtID, colMask, flagMask, orderKey, d0, d1)
 	return vk, colMask, flagMask, approxArgs
 }
@@ -1505,18 +1507,18 @@ func scanImportListingsRow(scanner interface{ Scan(...any) error }, dst *Listing
 	return nil
 }
 
-func (q *Queries) ImportListings(ctx context.Context, tenantID int64, sellerID int64, listings []ListingInput, cards runtime.Query, selectCols ...ImportListingsCols) ([]ListingRef, error) {
-	return runtime.AppendTo(nil, q.ImportListingsSeq(ctx, tenantID, sellerID, listings, cards, selectCols...))
+func (q *Queries) ImportListings(ctx context.Context, tenantID int64, sellerID int64, listings []ListingInput, variants runtime.Query, selectCols ...ImportListingsCols) ([]ListingRef, error) {
+	return runtime.AppendTo(nil, q.ImportListingsSeq(ctx, tenantID, sellerID, listings, variants, selectCols...))
 }
 
-func (q *Queries) ImportListingsSeq(ctx context.Context, tenantID int64, sellerID int64, listings []ListingInput, cards runtime.Query, selectCols ...ImportListingsCols) iter.Seq2[ListingRef, error] {
+func (q *Queries) ImportListingsSeq(ctx context.Context, tenantID int64, sellerID int64, listings []ListingInput, variants runtime.Query, selectCols ...ImportListingsCols) iter.Seq2[ListingRef, error] {
 	return func(yield func(ListingRef, error) bool) {
 		var zero ListingRef
 		p := paramsImportListings{
 			TenantID:   tenantID,
 			SellerID:   sellerID,
 			Listings:   listings,
-			Cards:      cards,
+			Variants:   variants,
 			SelectCols: rt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeImportListingsKey(p)
@@ -1530,7 +1532,7 @@ func (q *Queries) ImportListingsSeq(ctx context.Context, tenantID int64, sellerI
 		var tupleLensBuf [1]int
 		var subsBuf [1]runtime.Query
 		tupleLensBuf[0] = len(p.Listings)
-		subsBuf[0] = p.Cards
+		subsBuf[0] = p.Variants
 		in := rt.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
@@ -1563,12 +1565,12 @@ func (q *Queries) ImportListingsSeq(ctx context.Context, tenantID int64, sellerI
 	}
 }
 
-func (pl *Pipeline) ImportListings(tenantID int64, sellerID int64, listings []ListingInput, cards runtime.Query, selectCols ...ImportListingsCols) *runtime.SliceFuture[ListingRef] {
+func (pl *Pipeline) ImportListings(tenantID int64, sellerID int64, listings []ListingInput, variants runtime.Query, selectCols ...ImportListingsCols) *runtime.SliceFuture[ListingRef] {
 	p := paramsImportListings{
 		TenantID:   tenantID,
 		SellerID:   sellerID,
 		Listings:   listings,
-		Cards:      cards,
+		Variants:   variants,
 		SelectCols: rt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computeImportListingsKey(p)
@@ -1577,7 +1579,7 @@ func (pl *Pipeline) ImportListings(tenantID int64, sellerID int64, listings []Li
 	var tupleLensBuf [1]int
 	var subsBuf [1]runtime.Query
 	tupleLensBuf[0] = len(p.Listings)
-	subsBuf[0] = p.Cards
+	subsBuf[0] = p.Variants
 	in := rt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -1874,7 +1876,7 @@ const (
 type paramsPublishListings struct {
 	TenantID   int64
 	IDs        []int64
-	Cards      runtime.Query
+	Variants   runtime.Query
 	SelectCols PublishListingsCols
 }
 
@@ -1883,7 +1885,7 @@ var descPublishListings = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Package:      "sellersdb",
 	StmtVerb:     rt.VerbUpdate,
 	HasReturning: true,
-	Segments:     []string{"UPDATE sellers.listings l SET state = 'published', published_at = COALESCE(l.published_at, now()), updated_at = now()\nWHERE ", "l.tenant_id = ", " AND l.id IN (", ") AND l.state IN ('draft', 'paused')\n  AND EXISTS (SELECT 1 FROM sellers.sellers s WHERE s.tenant_id = l.tenant_id AND s.id = l.seller_id AND s.status = 'active')\n  AND l.variant_id IN (SELECT cards.variant_id FROM (", ") AS cards)\n", "RETURNING ", "", ""},
+	Segments:     []string{"UPDATE sellers.listings l\n  SET state = 'published', published_at = COALESCE(l.published_at, now()), updated_at = now()\nWHERE ", "l.tenant_id = ", " AND l.id IN (", ")\n  AND l.state IN ('draft', 'paused')\n  AND EXISTS (SELECT 1 FROM sellers.sellers s WHERE s.tenant_id = l.tenant_id\n    AND s.id = l.seller_id AND s.status = 'active')\n  AND EXISTS (SELECT 1 FROM (", ") AS sv WHERE sv.variant_id = l.variant_id\n    OFFSET 0)\n", "RETURNING ", "", ""},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotBranchGuardOpen},
 		{Kind: rt.SlotScalar},
@@ -1921,7 +1923,7 @@ func expandPublishListingsParams(dst *[]any, dialect rt.Dialect, p paramsPublish
 		}
 		rt.ReleaseIndices(idxBuf)
 	}
-	if err := rt.AppendQueryArgs(&p.Cards, dst, sqlEngine, "sellersdb.PublishListings", "Cards"); err != nil {
+	if err := rt.AppendQueryArgs(&p.Variants, dst, sqlEngine, "sellersdb.PublishListings", "Variants"); err != nil {
 		return err
 	}
 	return nil
@@ -1947,7 +1949,7 @@ func computePublishListingsKey(p paramsPublishListings) (rt.VariantKey, uint64, 
 	d0 = uint64(len(p.IDs))
 	approxArgs += len(p.IDs)
 	var d1 uint64
-	d1 = rt.QueryShapeTag(p.Cards)
+	d1 = rt.QueryShapeTag(p.Variants)
 	vk := rt.MakeVariantKey(descPublishListings.StmtID, colMask, flagMask, orderKey, d0, d1)
 	return vk, colMask, flagMask, approxArgs
 }
@@ -1977,25 +1979,27 @@ func scanPublishListingsRow(scanner interface{ Scan(...any) error }, dst *Publis
 	return nil
 }
 
-// PublishListings puts the draft and paused listings among ids live and returns the ones that went live. A
-// listing goes live when its seller is active and the catalog has the variant on an active product (the card
-// query is catalog's public contract: this module does not know how "active" is stored there).
-func (q *Queries) PublishListings(ctx context.Context, tenantID int64, ids []int64, cards runtime.Query, selectCols ...PublishListingsCols) ([]PublishedListing, error) {
-	return runtime.AppendTo(nil, q.PublishListingsSeq(ctx, tenantID, ids, cards, selectCols...))
+// PublishListings puts the draft and paused listings among ids live and returns the ones that
+// went live. A listing goes live when its seller is active and the catalog has the variant on an
+// active product (catalog.SellableVariants: this module does not know how "active" is stored
+// there).
+func (q *Queries) PublishListings(ctx context.Context, tenantID int64, ids []int64, variants runtime.Query, selectCols ...PublishListingsCols) ([]PublishedListing, error) {
+	return runtime.AppendTo(nil, q.PublishListingsSeq(ctx, tenantID, ids, variants, selectCols...))
 }
 
 // PublishListingsSeq is PublishListings returning the rows as an iterator.
 //
-// PublishListings puts the draft and paused listings among ids live and returns the ones that went live. A
-// listing goes live when its seller is active and the catalog has the variant on an active product (the card
-// query is catalog's public contract: this module does not know how "active" is stored there).
-func (q *Queries) PublishListingsSeq(ctx context.Context, tenantID int64, ids []int64, cards runtime.Query, selectCols ...PublishListingsCols) iter.Seq2[PublishedListing, error] {
+// PublishListings puts the draft and paused listings among ids live and returns the ones that
+// went live. A listing goes live when its seller is active and the catalog has the variant on an
+// active product (catalog.SellableVariants: this module does not know how "active" is stored
+// there).
+func (q *Queries) PublishListingsSeq(ctx context.Context, tenantID int64, ids []int64, variants runtime.Query, selectCols ...PublishListingsCols) iter.Seq2[PublishedListing, error] {
 	return func(yield func(PublishedListing, error) bool) {
 		var zero PublishedListing
 		p := paramsPublishListings{
 			TenantID:   tenantID,
 			IDs:        ids,
-			Cards:      cards,
+			Variants:   variants,
 			SelectCols: rt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computePublishListingsKey(p)
@@ -2009,7 +2013,7 @@ func (q *Queries) PublishListingsSeq(ctx context.Context, tenantID int64, ids []
 		var sliceLensBuf [1]int
 		var subsBuf [1]runtime.Query
 		sliceLensBuf[0] = len(p.IDs)
-		subsBuf[0] = p.Cards
+		subsBuf[0] = p.Variants
 		in := rt.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
@@ -2042,14 +2046,15 @@ func (q *Queries) PublishListingsSeq(ctx context.Context, tenantID int64, ids []
 	}
 }
 
-// PublishListings puts the draft and paused listings among ids live and returns the ones that went live. A
-// listing goes live when its seller is active and the catalog has the variant on an active product (the card
-// query is catalog's public contract: this module does not know how "active" is stored there).
-func (pl *Pipeline) PublishListings(tenantID int64, ids []int64, cards runtime.Query, selectCols ...PublishListingsCols) *runtime.SliceFuture[PublishedListing] {
+// PublishListings puts the draft and paused listings among ids live and returns the ones that
+// went live. A listing goes live when its seller is active and the catalog has the variant on an
+// active product (catalog.SellableVariants: this module does not know how "active" is stored
+// there).
+func (pl *Pipeline) PublishListings(tenantID int64, ids []int64, variants runtime.Query, selectCols ...PublishListingsCols) *runtime.SliceFuture[PublishedListing] {
 	p := paramsPublishListings{
 		TenantID:   tenantID,
 		IDs:        ids,
-		Cards:      cards,
+		Variants:   variants,
 		SelectCols: rt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computePublishListingsKey(p)
@@ -2058,7 +2063,7 @@ func (pl *Pipeline) PublishListings(tenantID int64, ids []int64, cards runtime.Q
 	var sliceLensBuf [1]int
 	var subsBuf [1]runtime.Query
 	sliceLensBuf[0] = len(p.IDs)
-	subsBuf[0] = p.Cards
+	subsBuf[0] = p.Variants
 	in := rt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -2074,14 +2079,14 @@ func (pl *Pipeline) PublishListings(tenantID int64, ids []int64, cards runtime.Q
 type paramsPublishBlockers struct {
 	TenantID int64
 	ID       int64
-	Cards    runtime.Query
+	Variants runtime.Query
 }
 
 var descPublishBlockers = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "PublishBlockers",
 	Package:  "sellersdb",
 	StmtVerb: rt.VerbSelect,
-	Segments: []string{"SELECT 'state' AS reason, l.state AS detail\nFROM sellers.listings l\nWHERE l.tenant_id = ", " AND l.id = ", " AND l.state NOT IN ('draft', 'paused')\nUNION ALL\nSELECT 'seller', s.status\nFROM sellers.listings l\nJOIN sellers.sellers s ON s.tenant_id = l.tenant_id AND s.id = l.seller_id\nWHERE l.tenant_id = ", " AND l.id = ", " AND s.status <> 'active'\nUNION ALL\nSELECT 'product', 'the catalog does not offer this variant'\nFROM sellers.listings l\nWHERE l.tenant_id = ", " AND l.id = ", "\n  AND l.variant_id NOT IN (SELECT cards.variant_id FROM (", ") AS cards)"},
+	Segments: []string{"SELECT 'state' AS reason, l.state AS detail\nFROM sellers.listings l\nWHERE l.tenant_id = ", " AND l.id = ", "\n  AND l.state NOT IN ('draft', 'paused')\nUNION ALL\nSELECT 'seller', s.status\nFROM sellers.listings l\nJOIN sellers.sellers s ON s.tenant_id = l.tenant_id AND s.id = l.seller_id\nWHERE l.tenant_id = ", " AND l.id = ", " AND s.status <> 'active'\nUNION ALL\nSELECT 'product', 'the catalog does not offer this variant'\nFROM sellers.listings l\nWHERE l.tenant_id = ", " AND l.id = ", "\n  AND l.variant_id NOT IN (SELECT sv.variant_id FROM (", ") AS sv)"},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotScalar},
@@ -2103,7 +2108,7 @@ func expandPublishBlockersParams(dst *[]any, dialect rt.Dialect, p paramsPublish
 	*dst = append(*dst, p.ID)
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.ID)
-	if err := rt.AppendQueryArgs(&p.Cards, dst, sqlEngine, "sellersdb.PublishBlockers", "Cards"); err != nil {
+	if err := rt.AppendQueryArgs(&p.Variants, dst, sqlEngine, "sellersdb.PublishBlockers", "Variants"); err != nil {
 		return err
 	}
 	return nil
@@ -2122,24 +2127,24 @@ func computePublishBlockersKey(p paramsPublishBlockers) (rt.VariantKey, uint64, 
 	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 7
 	var d0 uint64
-	d0 = rt.QueryShapeTag(p.Cards)
+	d0 = rt.QueryShapeTag(p.Variants)
 	vk := rt.MakeVariantKey(descPublishBlockers.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
 // PublishBlockersQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
 //
-// PublishBlockers explains why a listing cannot be published: one row per reason, in the order state, seller,
-// product.
-func PublishBlockersQuery(tenantID int64, id int64, cards runtime.Query) runtime.Query {
+// PublishBlockers explains why a listing cannot be published: one row per reason, in the order
+// state, seller, product.
+func PublishBlockersQuery(tenantID int64, id int64, variants runtime.Query) runtime.Query {
 	p := paramsPublishBlockers{
 		TenantID: tenantID,
 		ID:       id,
-		Cards:    cards,
+		Variants: variants,
 	}
 	_, colMask, flagMask, _ := computePublishBlockersKey(p)
 	var subsBuf [1]runtime.Query
-	subsBuf[0] = p.Cards
+	subsBuf[0] = p.Variants
 	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -2162,23 +2167,23 @@ func scanPublishBlockersRow(scanner interface{ Scan(...any) error }, dst *Publis
 	return nil
 }
 
-// PublishBlockers explains why a listing cannot be published: one row per reason, in the order state, seller,
-// product.
-func (q *Queries) PublishBlockers(ctx context.Context, tenantID int64, id int64, cards runtime.Query) ([]PublishBlocker, error) {
-	return runtime.AppendTo(nil, q.PublishBlockersSeq(ctx, tenantID, id, cards))
+// PublishBlockers explains why a listing cannot be published: one row per reason, in the order
+// state, seller, product.
+func (q *Queries) PublishBlockers(ctx context.Context, tenantID int64, id int64, variants runtime.Query) ([]PublishBlocker, error) {
+	return runtime.AppendTo(nil, q.PublishBlockersSeq(ctx, tenantID, id, variants))
 }
 
 // PublishBlockersSeq is PublishBlockers returning the rows as an iterator.
 //
-// PublishBlockers explains why a listing cannot be published: one row per reason, in the order state, seller,
-// product.
-func (q *Queries) PublishBlockersSeq(ctx context.Context, tenantID int64, id int64, cards runtime.Query) iter.Seq2[PublishBlocker, error] {
+// PublishBlockers explains why a listing cannot be published: one row per reason, in the order
+// state, seller, product.
+func (q *Queries) PublishBlockersSeq(ctx context.Context, tenantID int64, id int64, variants runtime.Query) iter.Seq2[PublishBlocker, error] {
 	return func(yield func(PublishBlocker, error) bool) {
 		var zero PublishBlocker
 		p := paramsPublishBlockers{
 			TenantID: tenantID,
 			ID:       id,
-			Cards:    cards,
+			Variants: variants,
 		}
 		vk, colMask, flagMask, approxArgs := computePublishBlockersKey(p)
 		_ = colMask
@@ -2189,7 +2194,7 @@ func (q *Queries) PublishBlockersSeq(ctx context.Context, tenantID int64, id int
 			return
 		}
 		var subsBuf [1]runtime.Query
-		subsBuf[0] = p.Cards
+		subsBuf[0] = p.Variants
 		in := rt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -2221,19 +2226,19 @@ func (q *Queries) PublishBlockersSeq(ctx context.Context, tenantID int64, id int
 	}
 }
 
-// PublishBlockers explains why a listing cannot be published: one row per reason, in the order state, seller,
-// product.
-func (pl *Pipeline) PublishBlockers(tenantID int64, id int64, cards runtime.Query) *runtime.SliceFuture[PublishBlocker] {
+// PublishBlockers explains why a listing cannot be published: one row per reason, in the order
+// state, seller, product.
+func (pl *Pipeline) PublishBlockers(tenantID int64, id int64, variants runtime.Query) *runtime.SliceFuture[PublishBlocker] {
 	p := paramsPublishBlockers{
 		TenantID: tenantID,
 		ID:       id,
-		Cards:    cards,
+		Variants: variants,
 	}
 	vk, colMask, flagMask, approxArgs := computePublishBlockersKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandPublishBlockersParams(argBuf, sqlDialect, p)
 	var subsBuf [1]runtime.Query
-	subsBuf[0] = p.Cards
+	subsBuf[0] = p.Variants
 	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -2320,311 +2325,177 @@ func (pl *Pipeline) EndListing(tenantID int64, id int64) *runtime.ExecFuture {
 	return (*runtime.ExecFuture)(fut)
 }
 
-// StorefrontListingsCols selects output columns of StorefrontListings: OR the StorefrontListingsCol<X> constants together. The zero value
+// ProductOffersCols selects output columns of ProductOffers: OR the ProductOffersCol<X> constants together. The zero value
 // selects every column; a bit that is not one of the constants makes the call fail with
 // runtime.ErrInvalidArgument.
-type StorefrontListingsCols uint64
+type ProductOffersCols uint64
 
 const (
-	StorefrontListingsColListingID    StorefrontListingsCols = 1 << 0
-	StorefrontListingsColPriceMinor   StorefrontListingsCols = 1 << 1
-	StorefrontListingsColCondition    StorefrontListingsCols = 1 << 2
-	StorefrontListingsColSellerSKU    StorefrontListingsCols = 1 << 3
-	StorefrontListingsColSellerName   StorefrontListingsCols = 1 << 4
-	StorefrontListingsColVariantID    StorefrontListingsCols = 1 << 5
-	StorefrontListingsColSKU          StorefrontListingsCols = 1 << 6
-	StorefrontListingsColColor        StorefrontListingsCols = 1 << 7
-	StorefrontListingsColSize         StorefrontListingsCols = 1 << 8
-	StorefrontListingsColProductID    StorefrontListingsCols = 1 << 9
-	StorefrontListingsColProductSlug  StorefrontListingsCols = 1 << 10
-	StorefrontListingsColTitle        StorefrontListingsCols = 1 << 11
-	StorefrontListingsColBrandName    StorefrontListingsCols = 1 << 12
-	StorefrontListingsColCategoryID   StorefrontListingsCols = 1 << 13
-	StorefrontListingsColCategoryName StorefrontListingsCols = 1 << 14
-	StorefrontListingsColImageURL     StorefrontListingsCols = 1 << 15
-	StorefrontListingsColsAll         StorefrontListingsCols = (1 << 16) - 1
+	ProductOffersColListingPublicID ProductOffersCols = 1 << 0
+	ProductOffersColVariantPublicID ProductOffersCols = 1 << 1
+	ProductOffersColSKU             ProductOffersCols = 1 << 2
+	ProductOffersColCondition       ProductOffersCols = 1 << 3
+	ProductOffersColPriceMinor      ProductOffersCols = 1 << 4
+	ProductOffersColSellerPublicID  ProductOffersCols = 1 << 5
+	ProductOffersColSellerName      ProductOffersCols = 1 << 6
+	ProductOffersColsAll            ProductOffersCols = (1 << 7) - 1
 )
 
-// StorefrontListingsOrderCol is a sort column of StorefrontListings: StorefrontListingsOrderBy<Col>.Asc() or .Desc() gives it a direction.
-type StorefrontListingsOrderCol uint8
-
-// StorefrontListingsOrderTerm is a sort column with a direction, accepted by StorefrontListingsOrderOf.
-type StorefrontListingsOrderTerm uint8
-
-func (c StorefrontListingsOrderCol) Asc() StorefrontListingsOrderTerm {
-	return StorefrontListingsOrderTerm(rt.Asc(uint8(c)))
-}
-func (c StorefrontListingsOrderCol) Desc() StorefrontListingsOrderTerm {
-	return StorefrontListingsOrderTerm(rt.Desc(uint8(c)))
-}
-
-const (
-	StorefrontListingsOrderByPriceMinor StorefrontListingsOrderCol = 0
-	StorefrontListingsOrderByListingID  StorefrontListingsOrderCol = 1
-)
-
-// StorefrontListingsOrder is the sort of StorefrontListings, built by StorefrontListingsOrderOf. The zero StorefrontListingsOrder is the order the statement lists:
-// every sort column, in that order, ascending. A cursor (StorefrontListingsSeek) is only valid with the order it was built under.
-type StorefrontListingsOrder struct{ o rt.Order }
-
-// StorefrontListingsOrderOf returns the sort of the given terms in their order; the last sort column, which breaks every
-// tie, is appended ascending (or descending after a descending term) when not named. No term is the zero
-// order. A term list that repeats a column makes the statement fail with runtime.ErrInvalidArgument.
-func StorefrontListingsOrderOf(terms ...StorefrontListingsOrderTerm) StorefrontListingsOrder {
-	return StorefrontListingsOrder{rt.PackOrder(2, terms...)}
-}
-
-// StorefrontListingsSeek is the keyset cursor of StorefrontListings: the position after one row in the sort order it was built with
-// (StorefrontListingsSeekAfter, StorefrontListingsSeekAt). It is only valid with that order: any other order makes the statement
-// fail with runtime.ErrInvalidArgument. The zero value is the first page.
-type StorefrontListingsSeek struct{ s rt.Seek }
-
-// StorefrontListingsSeekKey holds the values of the sort columns (price_minor, listing_id) of the row a page follows, for
-// example the values of a decoded page token. Pass it to StorefrontListingsSeekAt.
-type StorefrontListingsSeekKey struct {
-	PriceMinor int64
-	ListingID  int64
-}
-
-// StorefrontListingsSeekAt returns the cursor positioned after the row with the sort column values key, in order.
-func StorefrontListingsSeekAt(order StorefrontListingsOrder, key StorefrontListingsSeekKey) StorefrontListingsSeek {
-	return StorefrontListingsSeek{rt.NewSeek(order.o, []any{key.PriceMinor, key.ListingID})}
-}
-
-// StorefrontListingsSeekAfter returns the cursor positioned after row in the sort order order: the rows that follow row
-// when the rows are sorted by order. Use it with that same order as the statement's sort.
-func StorefrontListingsSeekAfter(row StorefrontListing, order StorefrontListingsOrder) StorefrontListingsSeek {
-	return StorefrontListingsSeek{rt.NewSeek(order.o, []any{row.PriceMinor, row.ListingID})}
-}
-
-// StorefrontListingsParams holds the required parameters of StorefrontListings; those of its optional blocks travel in their options.
-type StorefrontListingsParams struct {
+type paramsProductOffers struct {
+	Variants   runtime.Query
+	ProductID  int64
+	Offers     runtime.Query
 	Parties    runtime.Query
-	Cards      runtime.Query
-	TenantID   int64
-	After      StorefrontListingsSeek
-	Sort       StorefrontListingsOrder
 	Limit      int64
-	SelectCols StorefrontListingsCols
+	SelectCols ProductOffersCols
 }
 
-type paramsStorefrontListings struct {
-	StorefrontListingsParams
-	Categories runtime.Query
-	blocks     uint64
-}
-
-// StorefrontListingsOption is an option of StorefrontListings: it switches on one optional block of its SQL, with the block's values.
-// Its values are made by InCategories. A block without its option is
-// off. Passing a block twice, or a nil option, fails the call with runtime.ErrInvalidArgument.
-type StorefrontListingsOption interface {
-	isStorefrontListingsOption()
-}
-
-// newParamsStorefrontListings returns p with the options of a call of StorefrontListings applied.
-func newParamsStorefrontListings(p paramsStorefrontListings, opts []StorefrontListingsOption) (paramsStorefrontListings, error) {
-	for _, opt_ := range opts {
-		switch o_ := opt_.(type) {
-		case block_InCategories:
-			if p.blocks&(1<<0) != 0 {
-				return p, rt.ArgumentError("sellersdb.StorefrontListings", "InCategories", "option passed twice")
-			}
-			p.blocks |= 1 << 0
-			p.Categories = o_.categories_
-		default:
-			return p, rt.ArgumentError("sellersdb.StorefrontListings", "opts", "nil option, or a value no option constructor of this package made")
-		}
-	}
-	return p, nil
-}
-
-var descStorefrontListings = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
-	Name:       "StorefrontListings",
-	Package:    "sellersdb",
-	StmtVerb:   rt.VerbSelect,
-	TopOrderBy: true,
-	SortKeys:   []string{"price_minor", "listing_id"},
-	Segments:   []string{"SELECT ", "\n", "FROM (\n  SELECT l.id AS listing_id, l.price_minor, l.condition, l.seller_sku, pd.display_name AS seller_name,\n         cards.variant_id, cards.sku, cards.color, cards.size,\n         cards.product_id, cards.product_slug, cards.title, cards.brand_name,\n         cards.category_id, cards.category_name, cards.image_url\n  FROM sellers.listings l\n  JOIN sellers.sellers s ON s.tenant_id = l.tenant_id AND s.id = l.seller_id AND s.status = 'active'\n  JOIN (", ") AS pd ON pd.party_id = s.party_id\n  JOIN (", ") AS cards ON cards.variant_id = l.variant_id\n  WHERE l.tenant_id = ", " AND l.state = 'published'\n    ", "\n) AS offers\nWHERE ", "\n", "ORDER BY ", "\nLIMIT ", ""},
+var descProductOffers = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:        "ProductOffers",
+	Package:     "sellersdb",
+	StmtVerb:    rt.VerbSelect,
+	TopOrderBy:  true,
+	SortKeys:    []string{"o.price_minor", "o.listing_id"},
+	SortKeyMods: []string{"", ""},
+	Segments:    []string{"SELECT ", "\n", "FROM (SELECT v.variant_id, v.variant_public_id, v.sku FROM (", ") AS v\n      WHERE v.product_id = ", " OFFSET 0) AS sv\nCROSS JOIN LATERAL (\n  SELECT x.listing_id, x.listing_public_id, x.seller_public_id, x.seller_party_id,\n         x.condition, x.price_minor\n  FROM (", ") AS x\n  WHERE x.variant_id = sv.variant_id\n  OFFSET 0) AS o\nCROSS JOIN LATERAL (\n  SELECT d.display_name FROM (", ") AS d\n  WHERE d.party_id = o.seller_party_id\n  OFFSET 0) AS pd\n", "ORDER BY o.price_minor, o.listing_id\nLIMIT ", ""},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotSelectCols},
 		{Kind: rt.SlotColPreds},
 		{Kind: rt.SlotQuery},
-		{Kind: rt.SlotQuery},
 		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotOptBlock, FlagBit: 0, Inner: &rt.QueryDescriptor{
-			Segments: []string{" AND cards.category_id IN (SELECT cs.category_id FROM (", ") AS cs) "},
-			Slots: []rt.Slot{
-				{Kind: rt.SlotQuery},
-			},
-			NumSubs: 1,
-		}},
-		{Kind: rt.SlotSeek},
+		{Kind: rt.SlotQuery},
+		{Kind: rt.SlotQuery},
 		{Kind: rt.SlotSelectGuardHaving},
-		{Kind: rt.SlotOrder},
 		{Kind: rt.SlotScalar},
 	},
-	SelectColExprs: []string{"listing_id", "price_minor", "condition", "seller_sku", "seller_name", "variant_id", "sku", "color", "size", "product_id", "product_slug", "title", "brand_name", "category_id", "category_name", "image_url"},
-	OrderCols:      []string{"price_minor", "listing_id"},
+	SelectColExprs: []string{"o.listing_public_id", "sv.variant_public_id", "sv.sku", "o.condition", "o.price_minor", "o.seller_public_id", "pd.display_name AS seller_name"},
 	NumSubs:        3,
 })
 
-func expandStorefrontListingsParams(dst *[]any, dialect rt.Dialect, p paramsStorefrontListings) error {
+func expandProductOffersParams(dst *[]any, dialect rt.Dialect, p paramsProductOffers) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("sellersdb.StorefrontListings", uint64(p.SelectCols), uint64(StorefrontListingsColsAll)); err != nil {
+	if err := rt.CheckCols("sellersdb.ProductOffers", uint64(p.SelectCols), uint64(ProductOffersColsAll)); err != nil {
 		return err
 	}
-	if err := rt.AppendQueryArgs(&p.Parties, dst, sqlEngine, "sellersdb.StorefrontListings", "Parties"); err != nil {
+	if err := rt.AppendQueryArgs(&p.Variants, dst, sqlEngine, "sellersdb.ProductOffers", "Variants"); err != nil {
 		return err
 	}
-	if err := rt.AppendQueryArgs(&p.Cards, dst, sqlEngine, "sellersdb.StorefrontListings", "Cards"); err != nil {
+	*dst = append(*dst, p.ProductID)
+	if err := rt.AppendQueryArgs(&p.Offers, dst, sqlEngine, "sellersdb.ProductOffers", "Offers"); err != nil {
 		return err
 	}
-	*dst = append(*dst, p.TenantID)
-	if p.blocks&(1<<0) != 0 {
-		if err := rt.AppendQueryArgs(&p.Categories, dst, sqlEngine, "sellersdb.StorefrontListings", "Categories"); err != nil {
-			return err
-		}
-	}
-	if p.After.s.IsActive() {
-		if err := rt.AppendSeekArgs(dst, dialect, "sellersdb.StorefrontListings", "After", "Sort", descStorefrontListings.OrderCols, p.Sort.o, p.After.s); err != nil {
-			return err
-		}
-	}
-	if err := rt.CheckOrder("sellersdb.StorefrontListings", "Sort", descStorefrontListings.OrderCols, p.Sort.o); err != nil {
+	if err := rt.AppendQueryArgs(&p.Parties, dst, sqlEngine, "sellersdb.ProductOffers", "Parties"); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.Limit)
 	return nil
 }
 
-func expandStorefrontListingsArgs(dst *[]any, dialect rt.Dialect, params any) error {
-	return expandStorefrontListingsParams(dst, dialect, params.(paramsStorefrontListings))
+func expandProductOffersPipelineParams(dst *[]any, dialect rt.Dialect, p paramsProductOffers, h *rt.Pipeline, fwd0 runtime.Arg[int64]) error {
+	_ = dialect
+	_ = p
+	if err := rt.CheckCols("sellersdb.ProductOffers", uint64(p.SelectCols), uint64(ProductOffersColsAll)); err != nil {
+		return err
+	}
+	if err := rt.AppendQueryArgs(&p.Variants, dst, sqlEngine, "sellersdb.ProductOffers", "Variants"); err != nil {
+		return err
+	}
+	*dst = append(*dst, rt.BindArg(h, "sellersdb.ProductOffers", "ProductID", fwd0))
+	if err := rt.AppendQueryArgs(&p.Offers, dst, sqlEngine, "sellersdb.ProductOffers", "Offers"); err != nil {
+		return err
+	}
+	if err := rt.AppendQueryArgs(&p.Parties, dst, sqlEngine, "sellersdb.ProductOffers", "Parties"); err != nil {
+		return err
+	}
+	*dst = append(*dst, p.Limit)
+	return nil
 }
 
-func computeStorefrontListingsKey(p paramsStorefrontListings) (rt.VariantKey, uint64, uint64, int) {
+func expandProductOffersArgs(dst *[]any, dialect rt.Dialect, params any) error {
+	return expandProductOffersParams(dst, dialect, params.(paramsProductOffers))
+}
+
+func computeProductOffersKey(p paramsProductOffers) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	colMask = uint64(p.SelectCols & StorefrontListingsColsAll)
-	if colMask != 0 {
-		colMask |= 0x3
-	}
-	if colMask == uint64(StorefrontListingsColsAll) {
+	colMask = uint64(p.SelectCols & ProductOffersColsAll)
+	if colMask == uint64(ProductOffersColsAll) {
 		colMask = 0
 	}
-	flagMask := p.blocks
+	var flagMask uint64
 	var orderSpec rt.Order
 	var hasSeek bool
-	hasSeek = p.After.s.IsActive()
-	orderSpec = p.Sort.o
 	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
-	approxArgs := 11
+	approxArgs := 9
 	var d0 uint64
-	d0 = rt.QueryShapeTag(p.Parties)
+	d0 = rt.QueryShapeTag(p.Variants)
 	var d1 uint64
-	d1 = rt.QueryShapeTag(p.Cards)
+	d1 = rt.QueryShapeTag(p.Offers)
 	var d2 uint64
-	if p.blocks&(1<<0) != 0 {
-		d2 = rt.QueryShapeTag(p.Categories)
-	}
-	vk := rt.MakeVariantKey(descStorefrontListings.StmtID, colMask, flagMask, orderKey, d0, d1, d2)
+	d2 = rt.QueryShapeTag(p.Parties)
+	vk := rt.MakeVariantKey(descProductOffers.StmtID, colMask, flagMask, orderKey, d0, d1, d2)
 	return vk, colMask, flagMask, approxArgs
 }
 
-// StorefrontListingsQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func StorefrontListingsQuery(args StorefrontListingsParams, opts ...StorefrontListingsOption) runtime.Query {
-	p, optErr := newParamsStorefrontListings(paramsStorefrontListings{StorefrontListingsParams: args}, opts)
-	if optErr != nil {
-		return rt.NewInvalidQuery(optErr)
+// ProductOffersQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
+func ProductOffersQuery(variants runtime.Query, productID int64, offers runtime.Query, parties runtime.Query, limit int64, selectCols ...ProductOffersCols) runtime.Query {
+	p := paramsProductOffers{
+		Variants:   variants,
+		ProductID:  productID,
+		Offers:     offers,
+		Parties:    parties,
+		Limit:      limit,
+		SelectCols: rt.OrCols(selectCols),
 	}
-	_, colMask, flagMask, _ := computeStorefrontListingsKey(p)
+	_, colMask, flagMask, _ := computeProductOffersKey(p)
 	var subsBuf [3]runtime.Query
-	subsBuf[0] = p.Parties
-	subsBuf[1] = p.Cards
-	if p.blocks&(1<<0) != 0 {
-		subsBuf[2] = p.Categories
-	}
+	subsBuf[0] = p.Variants
+	subsBuf[1] = p.Offers
+	subsBuf[2] = p.Parties
 	in := rt.RenderInput{
-		ColMask:   colMask,
-		FlagMask:  flagMask,
-		OrderSpec: p.Sort.o,
-		HasSeek:   p.After.s.IsActive(),
-		Subs:      subsBuf[:],
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
 	}
-	return rt.NewQuery(descStorefrontListings, in, p, expandStorefrontListingsArgs)
+	return rt.NewQuery(descProductOffers, in, p, expandProductOffersArgs)
 }
 
-func scanStorefrontListingsRow(scanner interface{ Scan(...any) error }, dst *StorefrontListing, colMask uint64) error {
+func scanProductOffersRow(scanner interface{ Scan(...any) error }, dst *ProductOffer, colMask uint64) error {
 	_ = colMask
-	var item StorefrontListing
-	var scanBuf [16]any
+	var item ProductOffer
+	var scanBuf [7]any
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
-		effMask = uint64(StorefrontListingsColsAll)
+		effMask = uint64(ProductOffersColsAll)
 	}
 	if (effMask & (1 << 0)) != 0 {
-		scanBuf[scanCount] = &item.ListingID
+		scanBuf[scanCount] = &item.ListingPublicID
 		scanCount++
 	}
 	if (effMask & (1 << 1)) != 0 {
-		scanBuf[scanCount] = &item.PriceMinor
+		scanBuf[scanCount] = &item.VariantPublicID
 		scanCount++
 	}
 	if (effMask & (1 << 2)) != 0 {
-		scanBuf[scanCount] = &item.Condition
-		scanCount++
-	}
-	if (effMask & (1 << 3)) != 0 {
-		scanBuf[scanCount] = &item.SellerSKU
-		scanCount++
-	}
-	if (effMask & (1 << 4)) != 0 {
-		scanBuf[scanCount] = &item.SellerName
-		scanCount++
-	}
-	if (effMask & (1 << 5)) != 0 {
-		scanBuf[scanCount] = &item.VariantID
-		scanCount++
-	}
-	if (effMask & (1 << 6)) != 0 {
 		scanBuf[scanCount] = &item.SKU
 		scanCount++
 	}
-	if (effMask & (1 << 7)) != 0 {
-		scanBuf[scanCount] = &item.Color
+	if (effMask & (1 << 3)) != 0 {
+		scanBuf[scanCount] = &item.Condition
 		scanCount++
 	}
-	if (effMask & (1 << 8)) != 0 {
-		scanBuf[scanCount] = &item.Size
+	if (effMask & (1 << 4)) != 0 {
+		scanBuf[scanCount] = &item.PriceMinor
 		scanCount++
 	}
-	if (effMask & (1 << 9)) != 0 {
-		scanBuf[scanCount] = &item.ProductID
+	if (effMask & (1 << 5)) != 0 {
+		scanBuf[scanCount] = &item.SellerPublicID
 		scanCount++
 	}
-	if (effMask & (1 << 10)) != 0 {
-		scanBuf[scanCount] = &item.ProductSlug
-		scanCount++
-	}
-	if (effMask & (1 << 11)) != 0 {
-		scanBuf[scanCount] = &item.Title
-		scanCount++
-	}
-	if (effMask & (1 << 12)) != 0 {
-		scanBuf[scanCount] = &item.BrandName
-		scanCount++
-	}
-	if (effMask & (1 << 13)) != 0 {
-		scanBuf[scanCount] = &item.CategoryID
-		scanCount++
-	}
-	if (effMask & (1 << 14)) != 0 {
-		scanBuf[scanCount] = &item.CategoryName
-		scanCount++
-	}
-	if (effMask & (1 << 15)) != 0 {
-		scanBuf[scanCount] = &item.ImageURL
+	if (effMask & (1 << 6)) != 0 {
+		scanBuf[scanCount] = &item.SellerName
 		scanCount++
 	}
 	scanSlice := scanBuf[:scanCount]
@@ -2635,49 +2506,48 @@ func scanStorefrontListingsRow(scanner interface{ Scan(...any) error }, dst *Sto
 	return nil
 }
 
-func (q *Queries) StorefrontListings(ctx context.Context, args StorefrontListingsParams, opts ...StorefrontListingsOption) ([]StorefrontListing, error) {
-	return runtime.AppendTo(nil, q.StorefrontListingsSeq(ctx, args, opts...))
+func (q *Queries) ProductOffers(ctx context.Context, variants runtime.Query, productID int64, offers runtime.Query, parties runtime.Query, limit int64, selectCols ...ProductOffersCols) ([]ProductOffer, error) {
+	return runtime.AppendTo(nil, q.ProductOffersSeq(ctx, variants, productID, offers, parties, limit, selectCols...))
 }
 
-func (q *Queries) StorefrontListingsSeq(ctx context.Context, args StorefrontListingsParams, opts ...StorefrontListingsOption) iter.Seq2[StorefrontListing, error] {
-	return func(yield func(StorefrontListing, error) bool) {
-		var zero StorefrontListing
-		p, optErr := newParamsStorefrontListings(paramsStorefrontListings{StorefrontListingsParams: args}, opts)
-		if optErr != nil {
-			yield(zero, optErr)
-			return
+func (q *Queries) ProductOffersSeq(ctx context.Context, variants runtime.Query, productID int64, offers runtime.Query, parties runtime.Query, limit int64, selectCols ...ProductOffersCols) iter.Seq2[ProductOffer, error] {
+	return func(yield func(ProductOffer, error) bool) {
+		var zero ProductOffer
+		p := paramsProductOffers{
+			Variants:   variants,
+			ProductID:  productID,
+			Offers:     offers,
+			Parties:    parties,
+			Limit:      limit,
+			SelectCols: rt.OrCols(selectCols),
 		}
-		vk, colMask, flagMask, approxArgs := computeStorefrontListingsKey(p)
+		vk, colMask, flagMask, approxArgs := computeProductOffersKey(p)
 		_ = colMask
 		argBuf := rt.AcquireArgsCap(approxArgs)
 		defer rt.ReleaseArgs(argBuf)
-		if err := expandStorefrontListingsParams(argBuf, sqlDialect, p); err != nil {
+		if err := expandProductOffersParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
 		var subsBuf [3]runtime.Query
-		subsBuf[0] = p.Parties
-		subsBuf[1] = p.Cards
-		if p.blocks&(1<<0) != 0 {
-			subsBuf[2] = p.Categories
-		}
+		subsBuf[0] = p.Variants
+		subsBuf[1] = p.Offers
+		subsBuf[2] = p.Parties
 		in := rt.RenderInput{
-			ColMask:   colMask,
-			FlagMask:  flagMask,
-			OrderSpec: p.Sort.o,
-			HasSeek:   p.After.s.IsActive(),
-			Subs:      subsBuf[:],
+			ColMask:  colMask,
+			FlagMask: flagMask,
+			Subs:     subsBuf[:],
 		}
 		defer rt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descStorefrontListings.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descStorefrontListings, &in, (*argBuf)...)
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descProductOffers.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descProductOffers, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
 		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
-		var item StorefrontListing
+		var item ProductOffer
 		for sqlRows.Next() {
-			if err := scanStorefrontListingsRow(sqlRows, &item, colMask); err != nil {
+			if err := scanProductOffersRow(sqlRows, &item, colMask); err != nil {
 				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
@@ -2694,48 +2564,310 @@ func (q *Queries) StorefrontListingsSeq(ctx context.Context, args StorefrontList
 	}
 }
 
-func (pl *Pipeline) StorefrontListings(args StorefrontListingsParams, opts ...StorefrontListingsOption) *runtime.SliceFuture[StorefrontListing] {
-	p, optErr := newParamsStorefrontListings(paramsStorefrontListings{StorefrontListingsParams: args}, opts)
-	vk, colMask, flagMask, approxArgs := computeStorefrontListingsKey(p)
+func (pl *Pipeline) ProductOffers(variants runtime.Query, productID runtime.Arg[int64], offers runtime.Query, parties runtime.Query, limit int64, selectCols ...ProductOffersCols) *runtime.SliceFuture[ProductOffer] {
+	p := paramsProductOffers{
+		Variants:   variants,
+		Offers:     offers,
+		Parties:    parties,
+		Limit:      limit,
+		SelectCols: rt.OrCols(selectCols),
+	}
+	vk, colMask, flagMask, approxArgs := computeProductOffersKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)
-	expandErr := optErr
-	if expandErr == nil {
-		expandErr = expandStorefrontListingsParams(argBuf, sqlDialect, p)
-	}
+	expandErr := expandProductOffersPipelineParams(argBuf, sqlDialect, p, pl.p, productID)
 	var subsBuf [3]runtime.Query
-	subsBuf[0] = p.Parties
-	subsBuf[1] = p.Cards
-	if p.blocks&(1<<0) != 0 {
-		subsBuf[2] = p.Categories
-	}
+	subsBuf[0] = p.Variants
+	subsBuf[1] = p.Offers
+	subsBuf[2] = p.Parties
 	in := rt.RenderInput{
-		ColMask:   colMask,
-		FlagMask:  flagMask,
-		OrderSpec: p.Sort.o,
-		HasSeek:   p.After.s.IsActive(),
-		Subs:      subsBuf[:],
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
 	}
-	fut := rt.QueueSlice(pl.p, descStorefrontListings.StmtID, descStorefrontListings, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *StorefrontListing) error {
-			return scanStorefrontListingsRow(rs, dst, colMask)
-		},
+	fut := rt.QueueSlice(pl.p, descProductOffers.StmtID, descProductOffers, in, vk, nil, argBuf, expandErr,
+		func(rs rt.RowScanner, dst *ProductOffer) error { return scanProductOffersRow(rs, dst, colMask) },
 	)
-	return (*runtime.SliceFuture[StorefrontListing])(fut)
+	pl.p.BindForwarded()
+	return (*runtime.SliceFuture[ProductOffer])(fut)
+}
+
+// PriceFacetCols selects output columns of PriceFacet: OR the PriceFacetCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// runtime.ErrInvalidArgument.
+type PriceFacetCols uint64
+
+const (
+	PriceFacetColMinMinor PriceFacetCols = 1 << 0
+	PriceFacetColMaxMinor PriceFacetCols = 1 << 1
+	PriceFacetColProducts PriceFacetCols = 1 << 2
+	PriceFacetColsAll     PriceFacetCols = (1 << 3) - 1
+)
+
+type paramsPriceFacet struct {
+	Scope      runtime.Query
+	Variants   runtime.Query
+	Offers     runtime.Query
+	Bands      int32
+	SelectCols PriceFacetCols
+}
+
+var descPriceFacet = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:        "PriceFacet",
+	Package:     "sellersdb",
+	StmtVerb:    rt.VerbSelect,
+	TopOrderBy:  true,
+	SortKeys:    []string{"band.lo"},
+	SortKeyMods: []string{""},
+	Segments:    []string{"WITH offered AS (\n  SELECT scoped.product_id, o.price_minor\n  FROM (SELECT DISTINCT s.product_id FROM (", ") AS s) AS scoped\n  CROSS JOIN LATERAL (\n    SELECT v.variant_id FROM (", ") AS v\n    WHERE v.product_id = scoped.product_id\n    OFFSET 0) AS v\n  CROSS JOIN LATERAL (\n    SELECT x.price_minor FROM (", ") AS x\n    WHERE x.variant_id = v.variant_id\n    OFFSET 0) AS o\n), cheapest AS (\n  SELECT MIN(price_minor) AS price_minor FROM offered GROUP BY product_id\n), ranged AS (\n  -- the bounds as windows: joined as an aggregate of their own, they are computed once per\n  -- product when the planner believes there is one\n  SELECT price_minor, MIN(price_minor) OVER () AS lo, MAX(price_minor) OVER () AS hi\n  FROM cheapest\n), band AS MATERIALIZED (\n  SELECT MIN(price_minor) AS lo, MAX(price_minor) AS hi\n  FROM ranged\n  GROUP BY width_bucket(price_minor, lo, hi + 1, ", ")\n)\nSELECT ", "\n", "FROM band\nJOIN offered o ON o.price_minor BETWEEN band.lo AND band.hi\nGROUP BY band.lo, band.hi\n", "ORDER BY band.lo"},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotQuery},
+		{Kind: rt.SlotQuery},
+		{Kind: rt.SlotQuery},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotSelectCols},
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotSelectGuardHaving},
+	},
+	SelectColExprs: []string{"band.lo::bigint AS min_minor", "band.hi::bigint AS max_minor", "count(DISTINCT o.product_id) AS products"},
+	NumSubs:        3,
+})
+
+func expandPriceFacetParams(dst *[]any, dialect rt.Dialect, p paramsPriceFacet) error {
+	_ = dialect
+	_ = p
+	if err := rt.CheckCols("sellersdb.PriceFacet", uint64(p.SelectCols), uint64(PriceFacetColsAll)); err != nil {
+		return err
+	}
+	if err := rt.AppendQueryArgs(&p.Scope, dst, sqlEngine, "sellersdb.PriceFacet", "Scope"); err != nil {
+		return err
+	}
+	if err := rt.AppendQueryArgs(&p.Variants, dst, sqlEngine, "sellersdb.PriceFacet", "Variants"); err != nil {
+		return err
+	}
+	if err := rt.AppendQueryArgs(&p.Offers, dst, sqlEngine, "sellersdb.PriceFacet", "Offers"); err != nil {
+		return err
+	}
+	*dst = append(*dst, p.Bands)
+	return nil
+}
+
+func expandPriceFacetArgs(dst *[]any, dialect rt.Dialect, params any) error {
+	return expandPriceFacetParams(dst, dialect, params.(paramsPriceFacet))
+}
+
+func computePriceFacetKey(p paramsPriceFacet) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	colMask = uint64(p.SelectCols & PriceFacetColsAll)
+	if colMask == uint64(PriceFacetColsAll) {
+		colMask = 0
+	}
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 8
+	var d0 uint64
+	d0 = rt.QueryShapeTag(p.Scope)
+	var d1 uint64
+	d1 = rt.QueryShapeTag(p.Variants)
+	var d2 uint64
+	d2 = rt.QueryShapeTag(p.Offers)
+	vk := rt.MakeVariantKey(descPriceFacet.StmtID, colMask, flagMask, orderKey, d0, d1, d2)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// PriceFacetQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
+func PriceFacetQuery(scope runtime.Query, variants runtime.Query, offers runtime.Query, bands int32, selectCols ...PriceFacetCols) runtime.Query {
+	p := paramsPriceFacet{
+		Scope:      scope,
+		Variants:   variants,
+		Offers:     offers,
+		Bands:      bands,
+		SelectCols: rt.OrCols(selectCols),
+	}
+	_, colMask, flagMask, _ := computePriceFacetKey(p)
+	var subsBuf [3]runtime.Query
+	subsBuf[0] = p.Scope
+	subsBuf[1] = p.Variants
+	subsBuf[2] = p.Offers
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	return rt.NewQuery(descPriceFacet, in, p, expandPriceFacetArgs)
+}
+
+func scanPriceFacetRow(scanner interface{ Scan(...any) error }, dst *PriceBand, colMask uint64) error {
+	_ = colMask
+	var item PriceBand
+	var scanBuf [3]any
+	scanCount := 0
+	effMask := colMask
+	if effMask == 0 {
+		effMask = uint64(PriceFacetColsAll)
+	}
+	if (effMask & (1 << 0)) != 0 {
+		scanBuf[scanCount] = &item.MinMinor
+		scanCount++
+	}
+	if (effMask & (1 << 1)) != 0 {
+		scanBuf[scanCount] = &item.MaxMinor
+		scanCount++
+	}
+	if (effMask & (1 << 2)) != 0 {
+		scanBuf[scanCount] = &item.Products
+		scanCount++
+	}
+	scanSlice := scanBuf[:scanCount]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) PriceFacet(ctx context.Context, scope runtime.Query, variants runtime.Query, offers runtime.Query, bands int32, selectCols ...PriceFacetCols) ([]PriceBand, error) {
+	return runtime.AppendTo(nil, q.PriceFacetSeq(ctx, scope, variants, offers, bands, selectCols...))
+}
+
+func (q *Queries) PriceFacetSeq(ctx context.Context, scope runtime.Query, variants runtime.Query, offers runtime.Query, bands int32, selectCols ...PriceFacetCols) iter.Seq2[PriceBand, error] {
+	return func(yield func(PriceBand, error) bool) {
+		var zero PriceBand
+		p := paramsPriceFacet{
+			Scope:      scope,
+			Variants:   variants,
+			Offers:     offers,
+			Bands:      bands,
+			SelectCols: rt.OrCols(selectCols),
+		}
+		vk, colMask, flagMask, approxArgs := computePriceFacetKey(p)
+		_ = colMask
+		argBuf := rt.AcquireArgsCap(approxArgs)
+		defer rt.ReleaseArgs(argBuf)
+		if err := expandPriceFacetParams(argBuf, sqlDialect, p); err != nil {
+			yield(zero, err)
+			return
+		}
+		var subsBuf [3]runtime.Query
+		subsBuf[0] = p.Scope
+		subsBuf[1] = p.Variants
+		subsBuf[2] = p.Offers
+		in := rt.RenderInput{
+			ColMask:  colMask,
+			FlagMask: flagMask,
+			Subs:     subsBuf[:],
+		}
+		defer rt.BeginParts(q.txCache, true).End()
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descPriceFacet.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descPriceFacet, &in, (*argBuf)...)
+		if err != nil {
+			yield(zero, err)
+			return
+		}
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		var item PriceBand
+		for sqlRows.Next() {
+			if err := scanPriceFacetRow(sqlRows, &item, colMask); err != nil {
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				yield(zero, err)
+				return
+			}
+			if !yield(item, nil) {
+				return
+			}
+		}
+		err = sqlRows.Err()
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		if err != nil {
+			yield(zero, err)
+		}
+	}
+}
+
+func (pl *Pipeline) PriceFacet(scope runtime.Query, variants runtime.Query, offers runtime.Query, bands int32, selectCols ...PriceFacetCols) *runtime.SliceFuture[PriceBand] {
+	p := paramsPriceFacet{
+		Scope:      scope,
+		Variants:   variants,
+		Offers:     offers,
+		Bands:      bands,
+		SelectCols: rt.OrCols(selectCols),
+	}
+	vk, colMask, flagMask, approxArgs := computePriceFacetKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	expandErr := expandPriceFacetParams(argBuf, sqlDialect, p)
+	var subsBuf [3]runtime.Query
+	subsBuf[0] = p.Scope
+	subsBuf[1] = p.Variants
+	subsBuf[2] = p.Offers
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	fut := rt.QueueSlice(pl.p, descPriceFacet.StmtID, descPriceFacet, in, vk, nil, argBuf, expandErr,
+		func(rs rt.RowScanner, dst *PriceBand) error { return scanPriceFacetRow(rs, dst, colMask) },
+	)
+	return (*runtime.SliceFuture[PriceBand])(fut)
 }
 
 type paramsPublishedOffers struct {
-	TenantID int64
+	TenantID      int64
+	MinPriceMinor int64
+	MaxPriceMinor int64
+	blocks        uint64
+}
+
+// PublishedOffersOption is an option of PublishedOffers: it switches on one optional block of its SQL, with the block's values.
+// Its values are made by PricedFrom, PricedTo. A block without its option is
+// off. Passing a block twice, or a nil option, fails the call with runtime.ErrInvalidArgument.
+type PublishedOffersOption interface {
+	isPublishedOffersOption()
+}
+
+// newParamsPublishedOffers returns p with the options of a call of PublishedOffers applied.
+func newParamsPublishedOffers(p paramsPublishedOffers, opts []PublishedOffersOption) (paramsPublishedOffers, error) {
+	for _, opt_ := range opts {
+		switch o_ := opt_.(type) {
+		case block_PricedFrom:
+			if p.blocks&(1<<0) != 0 {
+				return p, rt.ArgumentError("sellersdb.PublishedOffers", "PricedFrom", "option passed twice")
+			}
+			p.blocks |= 1 << 0
+			p.MinPriceMinor = o_.minPriceMinor_
+		case block_PricedTo:
+			if p.blocks&(1<<1) != 0 {
+				return p, rt.ArgumentError("sellersdb.PublishedOffers", "PricedTo", "option passed twice")
+			}
+			p.blocks |= 1 << 1
+			p.MaxPriceMinor = o_.maxPriceMinor_
+		default:
+			return p, rt.ArgumentError("sellersdb.PublishedOffers", "opts", "nil option, or a value no option constructor of this package made")
+		}
+	}
+	return p, nil
 }
 
 var descPublishedOffers = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
-	Name:      "PublishedOffers",
-	Package:   "sellersdb",
-	StmtVerb:  rt.VerbSelect,
-	StaticSQL: "SELECT l.id AS listing_id, l.seller_id, l.variant_id, l.seller_sku, l.condition, l.price_minor, l.published_at\nFROM sellers.listings l\nJOIN sellers.sellers s ON s.tenant_id = l.tenant_id AND s.id = l.seller_id AND s.status = 'active'\nWHERE l.tenant_id = $1 AND l.state = 'published'",
-	Segments:  []string{"SELECT l.id AS listing_id, l.seller_id, l.variant_id, l.seller_sku, l.condition, l.price_minor, l.published_at\n", "FROM sellers.listings l\nJOIN sellers.sellers s ON s.tenant_id = l.tenant_id AND s.id = l.seller_id AND s.status = 'active'\nWHERE l.tenant_id = ", " AND l.state = 'published'", ""},
+	Name:     "PublishedOffers",
+	Package:  "sellersdb",
+	StmtVerb: rt.VerbSelect,
+	Segments: []string{"SELECT l.id AS listing_id, l.public_id AS listing_public_id, l.seller_id,\n       s.public_id AS seller_public_id, s.party_id AS seller_party_id, l.variant_id,\n       l.seller_sku, l.condition, l.price_minor, l.published_at\n", "FROM sellers.listings l\nJOIN sellers.sellers s ON s.tenant_id = l.tenant_id AND s.id = l.seller_id\n  AND s.status = 'active'\nWHERE l.tenant_id = ", " AND l.state = 'published'\n  ", "\n  ", "", ""},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotColPreds},
 		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotOptBlock, FlagBit: 0, Inner: &rt.QueryDescriptor{
+			Segments: []string{" AND l.price_minor >= ", " "},
+			Slots: []rt.Slot{
+				{Kind: rt.SlotScalar},
+			},
+		}},
+		{Kind: rt.SlotOptBlock, FlagBit: 1, Inner: &rt.QueryDescriptor{
+			Segments: []string{" AND l.price_minor <= ", " "},
+			Slots: []rt.Slot{
+				{Kind: rt.SlotScalar},
+			},
+		}},
 		{Kind: rt.SlotSelectGuardHaving},
 	},
 })
@@ -2744,6 +2876,12 @@ func expandPublishedOffersParams(dst *[]any, dialect rt.Dialect, p paramsPublish
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.TenantID)
+	if p.blocks&(1<<0) != 0 {
+		*dst = append(*dst, p.MinPriceMinor)
+	}
+	if p.blocks&(1<<1) != 0 {
+		*dst = append(*dst, p.MaxPriceMinor)
+	}
 	return nil
 }
 
@@ -2754,19 +2892,22 @@ func expandPublishedOffersArgs(dst *[]any, dialect rt.Dialect, params any) error
 func computePublishedOffersKey(p paramsPublishedOffers) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	var flagMask uint64
+	flagMask := p.blocks
 	var orderSpec rt.Order
 	var hasSeek bool
 	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
-	approxArgs := 5
+	approxArgs := 7
 	vk := rt.MakeVariantKey(descPublishedOffers.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
 // PublishedOffersQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func PublishedOffersQuery(tenantID int64) runtime.Query {
-	p := paramsPublishedOffers{
+func PublishedOffersQuery(tenantID int64, opts ...PublishedOffersOption) runtime.Query {
+	p, optErr := newParamsPublishedOffers(paramsPublishedOffers{
 		TenantID: tenantID,
+	}, opts)
+	if optErr != nil {
+		return rt.NewInvalidQuery(optErr)
 	}
 	_, colMask, flagMask, _ := computePublishedOffersKey(p)
 	in := rt.RenderInput{
@@ -2776,13 +2917,24 @@ func PublishedOffersQuery(tenantID int64) runtime.Query {
 	return rt.NewQuery(descPublishedOffers, in, p, expandPublishedOffersArgs)
 }
 
-type block_InCategories struct {
-	categories_ runtime.Query
+type block_PricedFrom struct {
+	minPriceMinor_ int64
 }
 
-// InCategories switches on the optional block {?InCategories: ...} of StorefrontListings.
-func InCategories(categories runtime.Query) StorefrontListingsOption {
-	return block_InCategories{categories_: categories}
+// PricedFrom switches on the optional block {?PricedFrom: ...} of PublishedOffers.
+func PricedFrom(minPriceMinor int64) PublishedOffersOption {
+	return block_PricedFrom{minPriceMinor_: minPriceMinor}
 }
 
-func (block_InCategories) isStorefrontListingsOption() {}
+func (block_PricedFrom) isPublishedOffersOption() {}
+
+type block_PricedTo struct {
+	maxPriceMinor_ int64
+}
+
+// PricedTo switches on the optional block {?PricedTo: ...} of PublishedOffers.
+func PricedTo(maxPriceMinor int64) PublishedOffersOption {
+	return block_PricedTo{maxPriceMinor_: maxPriceMinor}
+}
+
+func (block_PricedTo) isPublishedOffersOption() {}
