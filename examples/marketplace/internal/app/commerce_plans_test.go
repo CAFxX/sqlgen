@@ -42,7 +42,7 @@ func TestCommerceWorkGrowsWithTheDataWhateverThePlannerKnows(t *testing.T) {
 				tb.Fatal(err)
 			}
 			some := tn.Listings[:min(len(tn.Listings), pricing.MaxQuoteListings)]
-			// a listing with a history: the seeder gives one to every seventh
+			// every listing has a history: its first period begins when it is imported
 			history := tn.Listings[0]
 			stocked, item := stockedVariants(tb, d.Open(tb, platform.RoleOperator, false), tn.ID)
 			now := time.Now()
