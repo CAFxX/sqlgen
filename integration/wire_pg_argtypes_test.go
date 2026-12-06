@@ -14,6 +14,7 @@ package integration
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"fmt"
 	"math"
 	"strings"
@@ -78,8 +79,69 @@ var (
 		{"jsonb", "jsonb", []any{`{"b": 2, "a": 1}`, map[string]any{"a": 1}}, []any{`{"a": 1, "b": 2}`, `{"a":1}`, map[string]any{"a": 1}}, false},
 		{"text", "text", []any{`it's \ ü`, ""}, []any{`it's \ ü`, "", []byte("")}, false},
 		{"bool", "bool", []any{true}, []any{true, false}, false},
+		// non-empty lists of database/sql Null values (also behind pointers) are array literals (not probed
+		// here, DOCS divergence 6: a text column, where pgx refuses them; json, where pgx stores the JSON of the
+		// Go structs; an empty list for an array, which pgx stores as {} and the pipeline sends as JSON's [])
+		{"textArray", "text[]", []any{
+			atStrs, []sql.Null[string]{{V: "NULL", Valid: true}, {}},
+			[]*sql.NullString{{String: "NULL", Valid: true}, nil}, []sql.NullString(nil),
+			[]driver.Valuer{sql.NullInt64{Int64: 1, Valid: true}, sql.NullString{String: "x", Valid: true}},
+		}, []any{atStrs}, false},
+		{"textAnyNull", "text", []any{"NULL", "a,b", `q"u`, ""}, []any{
+			atNullStrings("NULL"), atNullStrings("a,b"), atNullStrings(`q"u`), atNullStrings(""),
+			atNullStrings("<nil>"),
+		}, true},
+		{"int8Array", "int8[]", []any{
+			[]sql.NullInt64{{Int64: 1, Valid: true}, {}}, []sql.NullInt64(nil), []sql.Null[int32]{{V: 5, Valid: true}},
+			[]sql.NullInt32{{Int32: -3, Valid: true}}, []sql.NullInt64{{}, {}}, atNullInt64s(20000),
+		}, nil, false},
+		{"float8NullArray", "float8[]", []any{[]sql.NullFloat64{
+			{Float64: math.NaN(), Valid: true}, {Float64: math.Inf(1), Valid: true}, {Float64: math.Inf(-1), Valid: true},
+			{Float64: math.Copysign(0, -1), Valid: true}, {Float64: 1e21, Valid: true}, {Float64: 1e300, Valid: true},
+			{Float64: 5e-324, Valid: true}, {},
+		}}, nil, false},
+		{"realNullArray", "real[]", []any{
+			[]sql.NullFloat64{{Float64: 1e300, Valid: true}}, []sql.NullFloat64{{Float64: 1e-50, Valid: true}},
+			[]sql.Null[float32]{{V: 0.1, Valid: true}}, []sql.NullInt64{{Int64: 16777217, Valid: true}},
+		}, nil, false},
+		{"boolNullArray", "bool[]", []any{[]sql.NullBool{{Bool: true, Valid: true}, {}}}, nil, false},
+		{"timestamptzNullArray", "timestamptz[]", []any{[]sql.NullTime{{Time: atWall, Valid: true}, {}}}, nil, false},
+		{"timestampNullArray", "timestamp[]", []any{[]sql.NullTime{{Time: atWall.In(atNY), Valid: true}}}, nil, false},
+		{"uuidNullArray", "uuid[]", []any{[]sql.Null[string]{{V: "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11", Valid: true}}},
+			nil, false},
+		{"numericNullArray", "numeric[]", []any{
+			[]sql.NullFloat64{{Float64: 0.1, Valid: true}}, []sql.Null[float32]{{V: 0.1, Valid: true}},
+		}, nil, false},
+		// an empty list is JSON's [] (the array literal {} is a JSON object), a list of the user's own
+		// driver.Valuers JSON (as an array literal, a real[] would store a tie otherwise than pgx)
+		{"jsonList", "json", []any{[]sql.NullInt64{}, []sql.NullInt64(nil), []atValuer{{0.1}}}, nil, false},
+		{"jsonbList", "jsonb", []any{[]sql.NullInt64{}, []sql.NullInt64(nil), []atValuer{{atTies[0]}}}, nil, false},
 	}
+	atStrs = atNullStrings("a,b", `q"u`, `b\s`, "{x}", "NULL", "null", "", " sp ", "<nil>", "ü'")
 )
+
+// atValuer is a driver.Valuer of the user's own.
+type atValuer struct{ F float64 }
+
+func (v atValuer) Value() (driver.Value, error) { return v.F, nil }
+
+// atNullStrings returns ss as sql.NullStrings, "<nil>" as NULL.
+func atNullStrings(ss ...string) []sql.NullString {
+	out := make([]sql.NullString, len(ss))
+	for i, s := range ss {
+		out[i] = sql.NullString{String: s, Valid: s != "<nil>"}
+	}
+	return out
+}
+
+// atNullInt64s returns n sql.NullInt64s, every seventh NULL.
+func atNullInt64s(n int) []sql.NullInt64 {
+	out := make([]sql.NullInt64, n)
+	for i := range out {
+		out[i] = sql.NullInt64{Int64: int64(i), Valid: i%7 != 0}
+	}
+	return out
+}
 
 // atOutcome is what running one statement did, comparable across the ways of running it.
 func atOutcome(n int64, err error) string {
@@ -217,6 +279,107 @@ func TestRealEnginePGWireTypesAfterASchemaChangeInTheSameFlush(t *testing.T) {
 				t.Errorf("wire preferred: %v, %d statement fallbacks, %d describes", err, st.FallbackReasons[rt.FallbackStatement], st.WireDescribes)
 			} else if err := db.QueryRowContext(ctx, "SELECT v::float8 FROM "+name).Scan(&stored); err != nil || stored != 1 {
 				t.Errorf("wire preferred: stored %v (%v), want %v as the sequential path rounds %v", stored, err, 1, atTies[0])
+			}
+		}
+	})
+}
+
+// A forwarded value needs its parameter types: queued after a statement that cannot change what a name
+// resolves to or a column's type (SET, SET LOCAL, LOCK, TRUNCATE, NOTIFY, CREATE INDEX, ...), the pipeline
+// keeps its single round trip; after one that can (a CREATE TEMP TABLE shadowing the table, a comment before it
+// included; on CockroachDB any schema statement, before which it commits the transaction), it runs on the
+// sequential path, or fails saying why where the wire is required. Either way the value stored is the
+// sequential path's. A statement the engine refuses on the sequential path is skipped.
+func TestRealEnginePGWireTypesAfterOtherStatementsInTheSameFlush(t *testing.T) {
+	t.Parallel()
+	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
+		if !e.isPG() {
+			t.Skip("PostgreSQL-protocol engines only")
+		}
+		ctx := ctxT(t)
+		col := "real" // a forwarded value for a real on CockroachDB runs sequentially anyway (FallbackServer)
+		if e.family == famCockroach {
+			col = "float8"
+		}
+		for _, s := range []string{
+			"CREATE TABLE sg_sc (id int8, v " + col + ")",
+			"CREATE TABLE sg_sc_src (k int8 PRIMARY KEY, d float8)",
+			"INSERT INTO sg_sc_src VALUES (1, 0.1)",
+		} {
+			mustExec(t, db, s)
+		}
+		cfg, err := pgx.ParseConfig(e.dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wdb := sql.OpenDB(pgxwire.Connector(cfg))
+		t.Cleanup(func() { _ = wdb.Close() })
+		type pipe = typq.Pipeline
+		// changes: may change the schema, there (always, or only on CockroachDB, which commits the transaction
+		// before a schema statement): the pipeline runs on the sequential path
+		const never, onCockroach, always = 0, 1, 2
+		for _, lead := range []struct {
+			name    string
+			queue   func(pl *pipe)
+			changes int
+		}{
+			{"nothing", func(pl *pipe) {}, never},
+			{"SET", func(pl *pipe) { pl.ScSetTimeout() }, never},
+			{"SET LOCAL", func(pl *pipe) { pl.ScSetLocal() }, never},
+			{"set_config", func(pl *pipe) { pl.ScSetConfig("sg_sc") }, never},
+			{"SET CONSTRAINTS", func(pl *pipe) { pl.ScSetConstraints() }, never},
+			{"LOCK", func(pl *pipe) { pl.ScLock() }, onCockroach},
+			{"TRUNCATE", func(pl *pipe) { pl.ScTruncate() }, onCockroach},
+			{"NOTIFY", func(pl *pipe) { pl.ScNotify() }, onCockroach},
+			{"ANALYZE", func(pl *pipe) { pl.ScAnalyze() }, onCockroach},
+			{"COMMENT", func(pl *pipe) { pl.ScComment() }, onCockroach},
+			{"CREATE INDEX", func(pl *pipe) { pl.ScCreateIndex() }, onCockroach},
+			{"WITH ... INSERT", func(pl *pipe) { pl.ScInsCte(8, 0.5) }, never},
+			{"Try", func(pl *pipe) { pl.Try(func(pl *pipe) { pl.ScIns(7, 0.5) }) }, never},
+			{"CREATE TEMP TABLE", func(pl *pipe) { pl.ScCreate() }, always},
+			{"a comment, CREATE TEMP TABLE", func(pl *pipe) { pl.ScCommentedCreate() }, always},
+		} {
+			changes := lead.changes == always || lead.changes == onCockroach && e.family == famCockroach
+			stored := map[runtime.WireMode]float64{}
+			for i, mode := range []runtime.WireMode{runtime.WireOff, runtime.WirePreferred, runtime.WireRequired} {
+				id := int64(100 + i)
+				q := typq.New(wdb, runtime.WithWire(mode))
+				var got *runtime.RowFuture[float64]
+				err := q.PipelineTx(ctx, nil, func(pl *typq.Pipeline) error {
+					lead.queue(pl)
+					pl.ScInsFwd(id, pl.ScSrc(1).Arg())
+					got = pl.ScGet(id)
+					return nil
+				})
+				if err == nil {
+					stored[mode], err = got.Get()
+				}
+				if mode == runtime.WireOff {
+					if err != nil {
+						t.Logf("%s: refused by the engine, skipped: %v", lead.name, err)
+						break
+					}
+					continue
+				}
+				st := q.CacheStats()
+				fellBack := st.FallbackReasons[runtime.FallbackStatement]
+				switch {
+				case mode == runtime.WireRequired && changes:
+					if err == nil || !strings.Contains(err.Error(), "flush the schema change first") {
+						t.Errorf("%s, wire required: %v, want a schema change fallback error", lead.name, err)
+					}
+				case err != nil:
+					t.Errorf("%s, mode %d: %v", lead.name, mode, err)
+				case stored[mode] != stored[runtime.WireOff]:
+					t.Errorf("%s, mode %d: stored %v, the sequential path %v", lead.name, mode, stored[mode],
+						stored[runtime.WireOff])
+				case changes && (fellBack != 1 || st.SequentialPipelines != 1):
+					t.Errorf("%s: %d statement fallbacks, %d sequential pipelines, want 1", lead.name, fellBack,
+						st.SequentialPipelines)
+				case !changes && (fellBack != 0 || st.WirePipelines != 1):
+					t.Errorf("%s, mode %d: %d statement fallbacks, %d single-round-trip pipelines, want 0 and 1",
+						lead.name, mode, fellBack, st.WirePipelines)
+				}
 			}
 		}
 	})

@@ -59,7 +59,7 @@ func numberOf(v reflect.Value) (n reflect.Value, ok bool) {
 			}
 			v = v.Elem()
 		case reflect.Struct:
-			if !isSQLNull(v.Type()) || !v.Field(1).Bool() {
+			if !IsSQLNull(v.Type()) || !v.Field(1).Bool() {
 				return reflect.Value{}, false
 			}
 			v = v.Field(0) // what its Value returns
@@ -70,9 +70,9 @@ func numberOf(v reflect.Value) (n reflect.Value, ok bool) {
 	return reflect.Value{}, false
 }
 
-// isSQLNull reports whether t is one of the database/sql Null types (NullFloat64, NullInt64, Null[T], ...):
+// IsSQLNull reports whether t is one of the database/sql Null types (NullFloat64, NullInt64, Null[T], ...):
 // a value and its Valid flag.
-func isSQLNull(t reflect.Type) bool {
+func IsSQLNull(t reflect.Type) bool {
 	return t.Kind() == reflect.Struct && t.PkgPath() == "database/sql" &&
 		t.NumField() == 2 && t.Field(1).Name == "Valid"
 }
@@ -86,7 +86,7 @@ func opaqueValuer(t reflect.Type) bool {
 	if t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
-	return !isSQLNull(t)
+	return !IsSQLNull(t)
 }
 
 // asFloat32 returns the float32 pgx binds for the number v in a float4 parameter (an integer converts
@@ -174,20 +174,17 @@ func numbersOf(arg any) (v reflect.Value, ok bool) {
 	return reflect.Value{}, false
 }
 
-// numberElem reports whether a list's elements of type t are numbers as pgx binds them (each one, or NULL,
-// is what numberOf finds): a number kind other than a byte, also behind one pointer or in a database/sql
-// Null type, and not a driver.Valuer of its own.
+// numberElem reports whether a list's elements of type t may be numbers: a number kind other than a byte,
+// also behind one pointer or in a database/sql Null type. Each element is then what numberOf finds, NULL
+// for one that is a driver.Valuer of its own (pgx binds what its Value returns), which leaves it as it is.
 func numberElem(t reflect.Type) bool {
-	if opaqueValuer(t) {
-		return false
-	}
 	if t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
-	if isSQLNull(t) {
+	if IsSQLNull(t) {
 		t = t.Field(0).Type
 	}
-	return t.Kind() != reflect.Uint8 && isNumberKind(t.Kind()) && !opaqueValuer(t)
+	return t.Kind() != reflect.Uint8 && isNumberKind(t.Kind())
 }
 
 func isNumberKind(k reflect.Kind) bool {

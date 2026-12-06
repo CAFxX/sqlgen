@@ -230,3 +230,60 @@ func TestWrappedConnectionForwardsDescribeParams(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// A statement may change the schema for a later one by its first keyword, whatever comments, white space and
+// parentheses come before it and whatever its verb, which is that of its query (CREATE TABLE ... AS SELECT
+// has VerbSelect, an ALTER TABLE ... ON DELETE CASCADE VerbDelete).
+func TestChangesSchema(t *testing.T) {
+	t.Parallel()
+	changes := []string{
+		"CREATE TABLE t (v real)", "create temp table t as select 1", "CREATE VIEW v AS SELECT 1",
+		"CREATE OR REPLACE FUNCTION f() ...", "CREATE TYPE e AS ENUM ('a')", "CREATE SCHEMA s",
+		"CREATE SEQUENCE s", "CREATE /* c */ TEMP TABLE t", "CREATE", "ALTER TABLE t ALTER v TYPE float8",
+		"ALTER TABLE t ADD FOREIGN KEY (a) REFERENCES u ON DELETE CASCADE", "DROP TABLE t", "DO $$ BEGIN END $$",
+		"CALL p()", "EXECUTE s", "IMPORT FOREIGN SCHEMA s FROM SERVER x INTO y", "DISCARD TEMP", "USE db",
+		"SET search_path = s", "SET SESSION search_path TO s", "SET LOCAL search_path TO s",
+		`SET "search_path" TO s`, "SET SCHEMA 's'", "SET ROLE r", "SET LOCAL ROLE r",
+		"SET SESSION AUTHORIZATION r", "SET LOCAL SESSION AUTHORIZATION r", "SET database = d",
+		"RESET search_path", "RESET ALL", "RESET ROLE", "reset session authorization",
+	}
+	keeps := []string{ // also on CockroachDB
+		"SELECT 1", "INSERT INTO t VALUES (1)", "UPDATE t SET a = 1", "DELETE FROM t", "UPSERT INTO t VALUES (1)",
+		"WITH a AS (SELECT 1) SELECT 1", "VALUES (1)", "TABLE t", "SHOW search_path", "SET statement_timeout = 0",
+		"SET LOCAL app.tenant = 'x'", "SET SESSION timezone TO 'UTC'",
+		"SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY", "SET TIME ZONE 'UTC'",
+		"SET CONSTRAINTS ALL DEFERRED", "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",
+		"RESET statement_timeout", "SELECT set_config('search_path', 's', true)",
+	}
+	keepsButOnCockroach := []string{ // CockroachDB commits the transaction before them
+		"LOCK TABLE t", "TRUNCATE t", "NOTIFY c", "ANALYZE t", "COMMENT ON TABLE t IS 'x'",
+		"REFRESH MATERIALIZED VIEW v", "GRANT SELECT ON t TO r", "CREATE INDEX i ON t (a)",
+		"CREATE UNIQUE INDEX i ON t (a)", "create /* c */ index i on t (a)", "CREATE UNIQUE -- c\n INDEX i ON t (a)",
+		"CREATED", "ALTERNATIVE", "DO_IT", "SETTING", "USE2",
+	}
+	// none of these is read as a keyword
+	prefixes := []string{"", " \t\r\n", "(", "( (", "-- CREATE\n", "/* DROP */", "/* a /* ALTER */ b */ (", "-- x\r\n"}
+	for _, prefix := range prefixes {
+		for _, verb := range []StmtVerb{VerbOther, VerbSelect, VerbInsert, VerbUpdate, VerbDelete} {
+			for _, cockroach := range []bool{false, true} {
+				for sqls, want := range map[*[]string]bool{&changes: true, &keeps: false, &keepsButOnCockroach: cockroach} {
+					for _, sql := range *sqls {
+						if got := changesSchema(prefix+sql, verb, cockroach); got != want {
+							t.Errorf("%q (verb %d, CockroachDB %v): %v, want %v", prefix+sql, verb, cockroach, got, want)
+						}
+					}
+				}
+			}
+		}
+	}
+	// no keyword to tell: judged by the verb
+	for _, head := range []string{"", "  ", "/* unterminated", "-- c\rCREATE TABLE t", `"unterminated`, ":"} {
+		for verb, want := range map[StmtVerb]bool{VerbOther: true, VerbSelect: false, VerbInsert: false} {
+			for _, cockroach := range []bool{false, true} {
+				if got := changesSchema(head, verb, cockroach); got != want {
+					t.Errorf("%q (verb %d, CockroachDB %v): %v, want %v", head, verb, cockroach, got, want)
+				}
+			}
+		}
+	}
+}

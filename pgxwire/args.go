@@ -13,6 +13,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/CAFxX/sqlgen/runtime/rt"
 )
 
 // A pipeline statement is sent without declared parameter types, so that a first-seen statement does
@@ -30,9 +32,10 @@ import (
 //     or uuid reads the bytes as they are. It is NOT valid for jsonb (the server expects a version
 //     prefix); cast explicitly there ($1::text::jsonb), or pass a string / json.RawMessage / map.
 //   - [16]byte (a UUID) is sent in the canonical text form.
-//   - a slice or array of driver.Valuers ([]sql.NullFloat64, []sql.Null[T], ...) is sent as an array of
-//     what its elements resolve to, when they all resolve to one of int64, float64, bool or string (or
-//     NULL): {0.1,NULL}, as a prepared statement binds it for an array parameter.
+//   - a non-empty slice or array of database/sql Null values ([]sql.NullFloat64, []sql.Null[T],
+//     []*sql.NullInt64, ...) is sent as an array of what its elements resolve to, when they all resolve to
+//     one of int64, float64, bool or string (or NULL): {0.1,NULL}, as a prepared statement binds it for an
+//     array parameter. A list of driver.Valuers of the user's own, and an empty list, are JSON (below).
 //   - maps, structs and other slices pgx has no encoding for are sent as JSON text, which json and jsonb
 //     columns (and text) accept.
 //   - driver.Valuer values are resolved first, as database/sql does for a prepared statement.
@@ -135,24 +138,36 @@ func resolveArg(m *pgtype.Map, arg any, depth int) (v any, changed bool, err err
 	return string(b), true, nil
 }
 
-// resolveValuerList resolves a slice or array (behind pointers) of driver.Valuers (sql.NullFloat64,
-// sql.Null[T], ...), which pgx encodes only for a declared array type, as a prepared statement's float8[]
-// or text[] parameter: into a []*T of what its elements resolve to, nil for NULL, which pgx writes as an
-// array literal. ok is false, for the caller's JSON, when arg is no such list or its elements resolve to
-// values of different types or of another type than int64, float64, bool or string (a time resolves to
-// its text).
+// resolveValuerList resolves a non-empty slice or array (behind pointers) of database/sql Null values
+// (sql.NullFloat64, sql.Null[T], also behind pointers or in a []driver.Valuer, nil for NULL), which pgx
+// encodes only for a declared array type, as a prepared statement's float8[] or text[] parameter: into a
+// []*T of what its elements resolve to, nil for NULL, which pgx writes as an array literal. ok is false, for
+// the caller's JSON, when arg is no such list (a list of driver.Valuers of the user's own, which may mean
+// anything), when it is empty (the array literal {} is also a JSON object, where pgx stores [] for json), or
+// when its elements resolve to values of different types or of another type than int64, float64, bool or
+// string (a time resolves to its text).
 func resolveValuerList(m *pgtype.Map, arg any, depth int) (list any, ok bool, err error) {
 	rv := reflect.ValueOf(arg)
 	for rv.Kind() == reflect.Pointer && !rv.IsNil() {
 		rv = rv.Elem()
 	}
-	if (rv.Kind() != reflect.Slice && rv.Kind() != reflect.Array) ||
+	if (rv.Kind() != reflect.Slice && rv.Kind() != reflect.Array) || rv.Len() == 0 ||
 		!rv.Type().Elem().Implements(reflect.TypeFor[driver.Valuer]()) {
 		return nil, false, nil
 	}
 	var elem reflect.Type
 	vals := make([]any, rv.Len())
 	for i := range vals {
+		e := rv.Index(i)
+		if e.Kind() == reflect.Interface {
+			e = e.Elem()
+		}
+		if e.Kind() == reflect.Pointer && !e.IsNil() {
+			e = e.Elem()
+		}
+		if e.IsValid() && e.Kind() != reflect.Pointer && !rt.IsSQLNull(e.Type()) {
+			return nil, false, nil
+		}
 		v, _, err := resolveArg(m, rv.Index(i).Interface(), depth+1)
 		if err != nil {
 			return nil, false, fmt.Errorf("element %d: %w", i, err)

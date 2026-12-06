@@ -583,6 +583,10 @@ func TestBindAsSequentialAfterASchemaChange(t *testing.T) {
 		Segments: []string{" (CREATE TABLE copy AS SELECT * FROM orders)"}}
 	alter := &QueryDescriptor{Name: "Widen", StmtID: 9405, Segments: []string{"ALTER TABLE orders ALTER a TYPE float8"}}
 	read := &QueryDescriptor{Name: "Read", StmtID: 9406, StmtVerb: VerbSelect, Segments: []string{"SELECT 1"}}
+	setLocal := &QueryDescriptor{Name: "Tenant", StmtID: 9407, Segments: []string{"SET LOCAL app.tenant = 'x'"}}
+	truncate := &QueryDescriptor{Name: "Wipe", StmtID: 9409, Segments: []string{"TRUNCATE orders"}}
+	shadow := &QueryDescriptor{Name: "Shadow", StmtID: 9408, StmtVerb: VerbSelect,
+		Segments: []string{"/* c */ CREATE TEMP TABLE orders AS SELECT 1 AS a"}}
 	update := func(p *Pipeline, a float64) { fwdPlain(p, fwdUpdate, a, 0.5, int64(7)) }
 	for _, tc := range []struct {
 		name    string
@@ -598,7 +602,11 @@ func TestBindAsSequentialAfterASchemaChange(t *testing.T) {
 			update(p, 0.1)
 		}, "Widen"}, // the first schema change
 		{"before an ALTER", func(p *Pipeline) { update(p, 0.1); fwdPlain(p, alter) }, ""},
+		{"after a commented CREATE ... AS SELECT", func(p *Pipeline) { fwdPlain(p, shadow); update(p, 0.1) }, "Shadow"},
 		{"after a SELECT", func(p *Pipeline) { fwdPlain(p, read); update(p, 0.1) }, ""},
+		{"after a SET LOCAL", func(p *Pipeline) { fwdPlain(p, setLocal); update(p, 0.1) }, ""},
+		// CockroachDB commits the transaction before a TRUNCATE
+		{"after a TRUNCATE", func(p *Pipeline) { fwdPlain(p, truncate); update(p, 0.1) }, "Wipe"},
 		{"after an Abort", func(p *Pipeline) { p.Abort(errors.New("never")); update(p, 0.1) }, ""},
 		{"no types needed after an ALTER", func(p *Pipeline) { fwdPlain(p, alter); update(p, 0.5) }, ""},
 	} {

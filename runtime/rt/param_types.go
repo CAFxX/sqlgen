@@ -221,22 +221,64 @@ func (op *PipelineOp) needsParamTypes(float4OnlyBinary bool) bool {
 	return op.hasTypedArg(float4OnlyBinary)
 }
 
-// mayChangeSchema reports whether op's statement may create or alter what a later statement refers to:
-// one that is not a SELECT, INSERT, UPDATE or DELETE (DDL, but also CALL, DO, ...), or that begins with
-// CREATE (CREATE TABLE ... AS SELECT, CREATE VIEW ... AS SELECT, whose verb is that of their query).
-func (op *PipelineOp) mayChangeSchema() bool {
+// mayChangeSchema reports whether op's statement may change the type of a column, or what a name resolves
+// to, for a later statement, on CockroachDB where cockroach (changesSchema).
+func (op *PipelineOp) mayChangeSchema(cockroach bool) bool {
 	if op.Desc == nil { // an Abort
 		return false
-	}
-	if op.Desc.StmtVerb == VerbOther {
-		return true
 	}
 	head := op.Desc.StaticSQL
 	if len(op.Desc.Segments) > 0 {
 		head = op.Desc.Segments[0]
 	}
-	head = strings.TrimLeft(head, " \t\r\n(")
-	return len(head) >= len("create") && strings.EqualFold(head[:len("create")], "create")
+	return changesSchema(head, op.Desc.StmtVerb, cockroach)
+}
+
+// changesSchema reports whether a statement that begins with head, of verb verb, may change the type of a
+// column or what a name resolves to, judged by its first keyword (comments skipped, as the server does):
+//
+//   - CREATE, except CREATE [UNIQUE] INDEX: a table, view, type, domain, function, schema or sequence may
+//     shadow what a name resolved to (a temporary table shadows a table, whatever comes before CREATE);
+//   - ALTER and DROP; IMPORT, which creates tables; DISCARD, which drops temporary tables;
+//   - DO, CALL and EXECUTE, which may run any of these;
+//   - SET and RESET (also SESSION and LOCAL) of search_path, SCHEMA, ROLE, SESSION AUTHORIZATION and, on
+//     CockroachDB, database, and RESET ALL; USE, CockroachDB's SET database;
+//   - on CockroachDB (cockroach), also any other statement that is not a query, a write, SET, RESET or SHOW
+//     (TRUNCATE, COMMENT, ANALYZE, CREATE INDEX, GRANT, ...): CockroachDB commits the transaction before
+//     such a schema statement (autocommit_before_ddl), which ends the transaction-local settings forwarded
+//     values travel in.
+//
+// Nothing else does elsewhere: SELECT, INSERT, UPDATE, DELETE, WITH, VALUES, SET of any other setting, SET
+// CONSTRAINTS, LOCK, TRUNCATE, NOTIFY, ANALYZE, COMMENT, REFRESH, GRANT, ... A function a SELECT calls may
+// (set_config('search_path', ...)): that is not told. A statement whose head starts with no keyword (an
+// argument, a block) is judged by its verb: anything but SELECT, INSERT, UPDATE and DELETE may.
+func changesSchema(head string, verb StmtVerb, cockroach bool) bool {
+	w, rest := leadingWord(head)
+	switch {
+	case w == "":
+		return verb == VerbOther
+	case cockroach && !anyFold(w, "select", "insert", "update", "delete", "upsert", "with", "values", "table",
+		"set", "reset", "show"):
+		return true
+	case strings.EqualFold(w, "create"):
+		w, rest = leadingWord(rest)
+		if strings.EqualFold(w, "unique") {
+			w, _ = leadingWord(rest)
+		}
+		return !strings.EqualFold(w, "index")
+	case strings.EqualFold(w, "set") || strings.EqualFold(w, "reset"):
+		w, rest = leadingWord(rest)
+		if strings.EqualFold(w, "session") || strings.EqualFold(w, "local") {
+			w, _ = leadingWord(rest) // SET SESSION AUTHORIZATION: AUTHORIZATION
+		}
+		return anyFold(w, "search_path", "schema", "role", "session", "authorization", "database", "all")
+	}
+	return anyFold(w, "alter", "drop", "import", "discard", "do", "call", "execute", "use")
+}
+
+// anyFold reports whether w is one of words, ignoring case.
+func anyFold(w string, words ...string) bool {
+	return slices.ContainsFunc(words, func(k string) bool { return strings.EqualFold(w, k) })
 }
 
 // plainSQL is the canonical plain statement of op: the statement the sequential path sends (no branch
@@ -331,25 +373,20 @@ func describeParamTypes(
 		plains []string
 		miss   []string
 		seen   map[string]int
-		schema *PipelineOp // the first operation so far that may change the schema
+		judged int // the operations before it were judged by mayChangeSchema, none may change the schema
 	)
 	for i := range ops {
 		op := &ops[i]
 		op.described = nil
-		if op.NoOp {
+		if !op.needsParamTypes(float4OnlyBinary) {
 			continue
 		}
-		needs := op.needsParamTypes(float4OnlyBinary)
-		if needs && schema != nil {
-			return nil, NotApplicable(FallbackStatement, "%s needs the server's types of its parameters, which are "+
-				"described before the batch runs, and %s, queued before it in the same flush, may create or alter "+
-				"what it refers to: flush the schema change first", opLabel(op), opLabel(schema))
-		}
-		if schema == nil && op.mayChangeSchema() {
-			schema = op
-		}
-		if !needs {
-			continue
+		for ; judged < i; judged++ { // only a flush with an operation that needs the types judges any
+			if schema := &ops[judged]; schema.mayChangeSchema(float4OnlyBinary) { // the server is CockroachDB
+				return nil, NotApplicable(FallbackStatement, "%s needs the server's types of its parameters, which "+
+					"are described before the batch runs, and %s, queued before it in the same flush, may create or "+
+					"alter what it refers to: flush the schema change first", opLabel(op), opLabel(schema))
+			}
 		}
 		if types == nil {
 			types, plains = make([][]string, len(ops)), make([]string, len(ops))

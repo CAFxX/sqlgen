@@ -147,3 +147,58 @@ statements:
   - name: FrSrc
     kind: one
     sql: SELECT d:float64 FROM sg_fr_src WHERE k = :k:int64
+
+  # Statements queued before one whose forwarded value needs its parameter types
+  # (TestRealEnginePGWireTypesAfterOtherStatementsInTheSameFlush): only those that may change what a name
+  # resolves to or a column's type send the pipeline down the sequential path, a comment before them included.
+  - name: ScSetTimeout
+    kind: exec
+    sql: SET statement_timeout = 60000
+  - name: ScSetLocal
+    kind: exec
+    sql: SET LOCAL application_name = 'sg_sc'
+  - name: ScSetConfig
+    kind: one
+    sql: SELECT set_config('application_name', :t:string, true) AS c:string
+  - name: ScLock
+    kind: exec
+    sql: LOCK TABLE sg_sc IN ROW EXCLUSIVE MODE
+  - name: ScTruncate
+    kind: exec
+    sql: TRUNCATE sg_sc
+  - name: ScNotify
+    kind: exec
+    sql: NOTIFY sg_sc_chan
+  - name: ScSetConstraints
+    kind: exec
+    sql: SET CONSTRAINTS ALL DEFERRED
+  - name: ScAnalyze
+    kind: exec
+    sql: ANALYZE sg_sc
+  - name: ScComment
+    kind: exec
+    sql: COMMENT ON TABLE sg_sc IS 'x'
+  - name: ScCreateIndex
+    kind: exec
+    sql: CREATE INDEX IF NOT EXISTS sg_sc_v ON sg_sc (v)
+  - name: ScCreate
+    kind: exec
+    sql: CREATE TEMP TABLE sg_sc ON COMMIT DROP AS SELECT 1::int8 AS id, 0.5::float8 AS v
+  - name: ScCommentedCreate
+    kind: exec
+    sql: /* a comment */ CREATE TEMP TABLE sg_sc ON COMMIT DROP AS SELECT 1::int8 AS id, 0.5::float8 AS v
+  - name: ScInsCte
+    kind: exec
+    sql: WITH s AS (SELECT 1) INSERT INTO sg_sc (id, v) SELECT :id:int64, :v:float64
+  - name: ScIns
+    kind: exec
+    sql: INSERT INTO sg_sc (id, v) VALUES (:id:int64, :v:float64)
+  - name: ScInsFwd
+    kind: exec
+    sql: INSERT INTO sg_sc (id, v) VALUES (:id:int64, :v:Arg[float64])
+  - name: ScGet
+    kind: one
+    sql: SELECT v::float8 AS v:float64 FROM sg_sc WHERE id = :id:int64
+  - name: ScSrc
+    kind: one
+    sql: SELECT d:float64 FROM sg_sc_src WHERE k = :k:int64
