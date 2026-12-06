@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"github.com/CAFxX/sqlgen/runtime"
 	"github.com/CAFxX/sqlgen/runtime/rt"
+	"iter"
 	"sync/atomic"
 )
 
@@ -22,7 +23,7 @@ type Queries struct {
 	cache       *rt.StmtCache
 	txCache     *rt.TxStmtCache
 	usePrepared bool
-	fastSlots   *[2]atomic.Pointer[rt.ManagedStmt]
+	fastSlots   *[3]atomic.Pointer[rt.ManagedStmt]
 }
 
 // New creates a new Queries instance with a dedicated StmtCache configured by opts. The views made by
@@ -32,7 +33,7 @@ func New(db *sql.DB, opts ...runtime.CacheOption) *Queries {
 		db:          db,
 		cache:       rt.NewStmtCache(opts...),
 		usePrepared: true,
-		fastSlots:   new([2]atomic.Pointer[rt.ManagedStmt]),
+		fastSlots:   new([3]atomic.Pointer[rt.ManagedStmt]),
 	}
 }
 
@@ -372,4 +373,126 @@ func (pl *Pipeline) CurrentTenant() *runtime.RowFuture[*int64] {
 		func(rs rt.RowScanner, dst **int64) error { return scanCurrentTenantRow(rs, dst, colMask) },
 	)
 	return (*runtime.RowFuture[*int64])(fut)
+}
+
+type paramsNeedsReadCommitted struct {
+}
+
+var descNeedsReadCommitted = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:      "NeedsReadCommitted",
+	Package:   "platformdb",
+	StmtVerb:  rt.VerbSelect,
+	StaticSQL: "SELECT 1 AS isolation\nWHERE current_setting('transaction_isolation') <> 'read committed'",
+	Segments:  []string{"SELECT 1 AS isolation\n", "WHERE current_setting('transaction_isolation') <> 'read committed'", ""},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotSelectGuardHaving},
+	},
+})
+
+func expandNeedsReadCommittedParams(dst *[]any, dialect rt.Dialect, p paramsNeedsReadCommitted) error {
+	_ = dialect
+	_ = p
+	return nil
+}
+
+func expandNeedsReadCommittedArgs(dst *[]any, dialect rt.Dialect, params any) error {
+	return expandNeedsReadCommittedParams(dst, dialect, paramsNeedsReadCommitted{})
+}
+
+func computeNeedsReadCommittedKey(p paramsNeedsReadCommitted) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 4
+	vk := rt.MakeVariantKey(descNeedsReadCommitted.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// NeedsReadCommittedQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
+func NeedsReadCommittedQuery() runtime.Query {
+	p := paramsNeedsReadCommitted{}
+	_, colMask, flagMask, _ := computeNeedsReadCommittedKey(p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return rt.NewQuery(descNeedsReadCommitted, in, p, expandNeedsReadCommittedArgs)
+}
+
+func scanNeedsReadCommittedRow(scanner interface{ Scan(...any) error }, dst *int32, colMask uint64) error {
+	_ = colMask
+	var item int32
+	scanDest := [1]any{&item}
+	scanSlice := scanDest[:1]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) NeedsReadCommitted(ctx context.Context) ([]int32, error) {
+	return runtime.AppendTo(nil, q.NeedsReadCommittedSeq(ctx))
+}
+
+func (q *Queries) NeedsReadCommittedSeq(ctx context.Context) iter.Seq2[int32, error] {
+	return func(yield func(int32, error) bool) {
+		var zero int32
+		p := paramsNeedsReadCommitted{}
+		vk, colMask, flagMask, approxArgs := computeNeedsReadCommittedKey(p)
+		_ = colMask
+		argBuf := rt.AcquireArgsCap(approxArgs)
+		defer rt.ReleaseArgs(argBuf)
+		_ = expandNeedsReadCommittedParams(argBuf, sqlDialect, p)
+		in := rt.RenderInput{
+			ColMask:  colMask,
+			FlagMask: flagMask,
+		}
+		defer rt.BeginParts(q.txCache, true).End()
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descNeedsReadCommitted.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[2], sqlDialect, descNeedsReadCommitted, &in, (*argBuf)...)
+		if err != nil {
+			yield(zero, err)
+			return
+		}
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		var item int32
+		for sqlRows.Next() {
+			if err := scanNeedsReadCommittedRow(sqlRows, &item, colMask); err != nil {
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				yield(zero, err)
+				return
+			}
+			if !yield(item, nil) {
+				return
+			}
+		}
+		err = sqlRows.Err()
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		if err != nil {
+			yield(zero, err)
+		}
+	}
+}
+
+func (pl *Pipeline) NeedsReadCommitted() *runtime.SliceFuture[int32] {
+	p := paramsNeedsReadCommitted{}
+	vk, colMask, flagMask, approxArgs := computeNeedsReadCommittedKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	expandErr := expandNeedsReadCommittedParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[rt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[2]
+	}
+	fut := rt.QueueSlice(pl.p, descNeedsReadCommitted.StmtID, descNeedsReadCommitted, in, vk, slot, argBuf, expandErr,
+		func(rs rt.RowScanner, dst *int32) error { return scanNeedsReadCommittedRow(rs, dst, colMask) },
+	)
+	return (*runtime.SliceFuture[int32])(fut)
 }

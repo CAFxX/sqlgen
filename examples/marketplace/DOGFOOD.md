@@ -231,7 +231,7 @@ a pipeline of several modules says which module.)
 
 ## Rules without stored code
 
-The migrations hold no function, trigger or procedure (`TestMigrationsStoreNoCode`): what a constraint cannot state
+The migrated database holds no function, trigger or procedure (`TestMigrationsStoreNoCode`): what a constraint cannot state
 (an acyclic category tree, attribute values that apply to their product's category, a published listing behind an
 active seller) is a guard in the module's own statements (ARCHITECTURE.md, "What the database guarantees"). It works,
 in one round trip, and every race is pinned deterministically. What was clumsy:
@@ -243,6 +243,11 @@ statement composed into two others; correlated (the lineage of each product's ca
 `ActivationBlockers` and `StrandedValues`) it is pasted three times, because a `sqlgen.Query` slot is closed: it
 cannot see the columns of the statement around it. A function did this once. Proposed: a statement kind whose
 parameters may be columns of the enclosing query (`:category_id:column`), expanded in place, or a `fragment` kind.
+The cost is not only text: `ActivateProducts` walks the lineage three times per draft and does 127 to 225 units of
+work per row of the marketplace in the plan test's states (the search statements stay under 80). That is structural
+here (the copies are the statement), so it is the one write-path statement the plan test does not hold to its bound
+(`TestWriteGuardWorkGrowsWithTheDataWhateverThePlannerKnows` holds the guards of the writes, `StrandedValues`
+among them); it stays so until a fragment can be named once.
 
 ### R2. A refusal is a label, not a value (medium)
 
@@ -265,15 +270,16 @@ data-modifying CTE hides. Proposed: say it in DOCS next to data-modifying CTEs (
 
 `SELECT 1 FROM pg_advisory_xact_lock(k) AS l WHERE <a check on the isolation level>` is a natural way to lock and
 check in one statement. The planner turns the check into a one-time filter in front of the function scan, so with the
-check false (the normal case) the lock is never taken. The statements are two (`NeedsReadCommitted`, `LockCategoryTree`
-with a bare `SELECT pg_advisory_xact_lock(...)` in the select list). Not sqlgen's, but the YAML gives no place to
+check false (the normal case) the lock is never taken. The statements are two (`NeedsReadCommitted` of platform,
+`LockCategoryTree` with a bare `SELECT pg_advisory_xact_lock(...)` in the select list). Not sqlgen's, but the YAML gives no place to
 state what the statement is for: a lock whose effect is the side effect looks like a query that returns nothing.
 Proposed: nothing for the generator; `kind: exec` accepting a `SELECT` already helped.
 
-### R5. A requirement on the transaction is a guard statement every module re-writes (low)
+### R5. A requirement on the transaction is a guard statement the modules share by hand (low)
 
-The tree-dependent writes are only sound at READ COMMITTED, so every operation queues `NeedsReadCommitted` first and
-asserts that it returns nothing. `platform.DB.Write` is READ COMMITTED and `Read` is not, which is the real guard; the
+The tree-dependent writes and the seller suspension are only sound at READ COMMITTED, so every such operation queues
+`platform.RequireReadCommitted` first (one statement, `NeedsReadCommitted`, asserted to return nothing; before it
+lived in the catalog and `Suspend` had none, which the review found). `platform.DB.Write` is READ COMMITTED and `Read` is not, which is the real guard; the
 statement defends against a pipeline someone runs on another transaction. Proposed: a pipeline-level
 `runtime.RequireIsolation(level)` that the runtime checks from the transaction's own options, with no round trip.
 

@@ -23,8 +23,9 @@ CREATE TABLE catalog.brands (
 
 -- The category tree is an adjacency list (parent_id). A category has one parent, so the structure
 -- is a tree, and no constraint keeps it acyclic: the module's MoveCategory does, under a per-tenant
--- lock (ARCHITECTURE.md, "What the database guarantees"). The queries that walk the tree use UNION,
--- so a cycle written around the module cannot make them loop.
+-- lock (ARCHITECTURE.md, "What the database guarantees"). The queries that walk the tree end on a
+-- cycle (UNION, or CYCLE where a row carries its depth), so one written around the module cannot
+-- make them loop.
 CREATE TABLE catalog.categories (
     tenant_id bigint NOT NULL REFERENCES tenants.tenants (id),
     id        bigint GENERATED ALWAYS AS IDENTITY,
@@ -181,7 +182,9 @@ CREATE INDEX product_attribute_values_enum ON catalog.product_attribute_values
 --
 -- What a definition applies to is fixed by its category, so that category never changes: the
 -- application roles may update every column of a definition but that one (an UPDATE privilege per
--- column; INSERT stays table-wide).
+-- column; INSERT stays table-wide). The grant names the columns, so a column that a later migration
+-- adds to the table is updatable by nobody until that migration grants it
+-- (TestEveryTenantTableFollowsTheTenancyRules checks that none was forgotten).
 REVOKE UPDATE ON catalog.attribute_definitions FROM marketplace_app, marketplace_operator;
 GRANT UPDATE (key, label, value_type, unit, is_required, is_filterable, position)
     ON catalog.attribute_definitions TO marketplace_app, marketplace_operator;

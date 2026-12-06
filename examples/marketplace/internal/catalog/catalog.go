@@ -20,7 +20,6 @@ import (
 	"context"
 	"database/sql"
 	"embed"
-	"errors"
 	"iter"
 	"slices"
 	"strings"
@@ -115,11 +114,10 @@ var rules = []Rule{RuleAcyclic, RuleValuesApply, RuleReadCommitted}
 // Violated returns the rule whose guard failed the pipeline with err ("" when none did). The
 // transaction was rolled back.
 func Violated(err error) Rule {
-	var ae *runtime.AssertionError
-	if !errors.As(err, &ae) || !slices.Contains(rules, Rule(ae.Label)) {
-		return ""
+	if r := Rule(platform.AssertionLabel(err)); slices.Contains(rules, r) {
+		return r
 	}
-	return Rule(ae.Label)
+	return ""
 }
 
 // Ops is the view of a pipeline for one tenant: every statement it queues carries that tenant's id.
@@ -154,7 +152,7 @@ func (o Ops) CategoryBySlug(slug string) *runtime.RowFuture[Category] {
 // The lock is held until the transaction ends, so that a guard queued after it checks a tree that
 // no concurrent write is about to change.
 func (o Ops) guardTree(exclusive bool) {
-	o.pl.NeedsReadCommitted().AssertRows(0).Label(string(RuleReadCommitted))
+	platform.RequireReadCommitted(o.pl.Runtime(), string(RuleReadCommitted))
 	if exclusive {
 		o.pl.LockCategoryTree(o.tenant)
 		return
@@ -165,7 +163,7 @@ func (o Ops) guardTree(exclusive bool) {
 // guardValues queues the check that no value of the scope's products is stranded: run after the
 // write that could have stranded one, it fails the pipeline, which rolls the write back.
 func (o Ops) guardValues(scope runtime.Query) {
-	o.pl.StrandedValues(o.tenant, scope).AssertRows(0).Label(string(RuleValuesApply))
+	o.pl.StrandedValues(scope, o.tenant).AssertRows(0).Label(string(RuleValuesApply))
 }
 
 // MoveCategory re-parents a category (nil makes it a root); the pipeline fails when the category

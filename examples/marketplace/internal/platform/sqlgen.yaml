@@ -16,3 +16,12 @@ statements:
     kind: one
     sql: |
       SELECT nullif(current_setting('app.tenant_id', true), '')::bigint AS tenant_id:*int64
+
+  # A row when the transaction is not READ COMMITTED. The modules' guards that wait for a concurrent
+  # writer (a lock, a row held FOR SHARE) and then check what it committed need a new snapshot per
+  # statement, which only that level gives (see RequireReadCommitted).
+  - name: NeedsReadCommitted
+    kind: many
+    sql: |
+      SELECT 1 AS isolation:int32
+      WHERE current_setting('transaction_isolation') <> 'read committed'

@@ -144,6 +144,25 @@ func CurrentTenant(p *runtime.Pipeline) *runtime.RowFuture[*int64] {
 	return platformdb.WrapPipeline(p).CurrentTenant()
 }
 
+// RequireReadCommitted queues the check that the transaction runs READ COMMITTED, failing the
+// pipeline with an assertion labelled label (AssertionLabel recognises it) otherwise. A module's
+// rule that no constraint states is kept by a guard that waits for the concurrent writer it would
+// race with (a lock, a row held FOR SHARE) and then reads what that writer committed: only READ
+// COMMITTED takes a new snapshot per statement, so under any other level the guard would check
+// stale data, and the module refuses to write. Queue it before the guard.
+func RequireReadCommitted(p *runtime.Pipeline, label string) {
+	platformdb.WrapPipeline(p).NeedsReadCommitted().AssertRows(0).Label(label)
+}
+
+// AssertionLabel returns the label of the assertion that failed the pipeline with err, or "".
+func AssertionLabel(err error) string {
+	var ae *runtime.AssertionError
+	if errors.As(err, &ae) {
+		return ae.Label
+	}
+	return ""
+}
+
 // Constraint returns the name of the database constraint err violated, or "" when it is not a
 // constraint error.
 func Constraint(err error) string {

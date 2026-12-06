@@ -57,6 +57,19 @@ func publishedCount(t *testing.T, op *sql.DB, tenant platform.TenantID, seller i
 	return n
 }
 
+// pausedListing pauses one published listing of the seller and returns its id: a listing that
+// Publish can put live again.
+func pausedListing(t *testing.T, op *sql.DB, tenant platform.TenantID, seller int64) (id int64) {
+	t.Helper()
+	if err := op.QueryRow(`UPDATE sellers.listings SET state = 'paused' WHERE tenant_id = $1
+		AND id = (SELECT id FROM sellers.listings WHERE tenant_id = $1 AND seller_id = $2
+		AND state = 'published' ORDER BY id LIMIT 1) RETURNING id`,
+		int64(tenant), seller).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
 func sellerStatus(t *testing.T, op *sql.DB, tenant platform.TenantID, seller int64) (s string) {
 	t.Helper()
 	if err := op.QueryRow(`SELECT status FROM sellers.sellers WHERE tenant_id = $1 AND id = $2`,

@@ -3,7 +3,9 @@ package catalog_test
 import (
 	"context"
 	"database/sql"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/catalog"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/catalog/internal/catalogdb"
@@ -42,17 +44,18 @@ func race(t *testing.T, d *testpg.DB, tenant platform.TenantID,
 	return <-done
 }
 
-// A value write and a move that strands it are each legal against the committed state, and not
-// together: the writes that depend on the tree hold it shared, the moves exclusively, so the second
-// waits for the first and then checks against what it committed.
-func TestValueWritesAndMovesSerialise(t *testing.T) {
+// A value write and a write that strands it (a move of the product's category, or of the product to
+// another category) are each legal against the committed state, and not together: the second waits
+// for the first (the move for the tree lock the value write holds shared, the product's change for
+// the product row the value write holds), then checks against what the first committed. Each order.
+func TestValueWritesAndStrandingWritesSerialise(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)
 	app := d.Platform(t, platform.RoleApp)
 	ctx := context.Background()
 
-	// r is a root with the attribute k, x a child of r with the product p, y another root: moving
-	// x under y takes p out of the reach of k.
+	// r is a root with the attribute k, x a child of r with the product p, y another root: moving x
+	// under y, or p to y, takes p out of the reach of k.
 	setup := func(t *testing.T) (tenant platform.TenantID, x, y int64) {
 		tenant = d.NewTenant(t)
 		if err := app.Write(ctx, tenant, func(p *runtime.Pipeline) error {
@@ -79,21 +82,31 @@ func TestValueWritesAndMovesSerialise(t *testing.T) {
 		c.SetAttributes([]catalog.AttributeValueInput{{ProductSlug: "p", Key: "k",
 			Int: ptr(int64(1))}}).AssertRows(1)
 	}
-
-	t.Run("the value first", func(t *testing.T) {
-		tenant, x, y := setup(t)
-		err := race(t, d, tenant, write, func(c catalog.Ops) { c.MoveCategory(x, &y) })
-		if got := catalog.Violated(err); got != catalog.RuleValuesApply {
-			t.Fatalf("the move after the value was written: %v, want the values refusal", err)
-		}
-	})
-	t.Run("the move first", func(t *testing.T) {
-		tenant, x, y := setup(t)
-		err := race(t, d, tenant, func(c catalog.Ops) { c.MoveCategory(x, &y) }, write)
-		if got := catalog.Violated(err); got != catalog.RuleValuesApply {
-			t.Fatalf("the value written after the move: %v, want the values refusal", err)
-		}
-	})
+	for _, strand := range []struct {
+		name string
+		do   func(c catalog.Ops, x, y int64)
+	}{
+		{"a category move", func(c catalog.Ops, x, y int64) { c.MoveCategory(x, &y) }},
+		{"a product's change of category", func(c catalog.Ops, _, _ int64) {
+			c.ImportProducts([]catalog.ProductInput{{Slug: "p", Title: "P", CategorySlug: "y"}}).
+				AssertRows(1)
+		}},
+	} {
+		t.Run(strand.name+" after the value", func(t *testing.T) {
+			tenant, x, y := setup(t)
+			err := race(t, d, tenant, write, func(c catalog.Ops) { strand.do(c, x, y) })
+			if got := catalog.Violated(err); got != catalog.RuleValuesApply {
+				t.Fatalf("the write after the value: %v, want the values refusal", err)
+			}
+		})
+		t.Run(strand.name+" before the value", func(t *testing.T) {
+			tenant, x, y := setup(t)
+			err := race(t, d, tenant, func(c catalog.Ops) { strand.do(c, x, y) }, write)
+			if got := catalog.Violated(err); got != catalog.RuleValuesApply {
+				t.Fatalf("the value after the stranding write: %v, want the values refusal", err)
+			}
+		})
+	}
 }
 
 // The writes that depend on the category tree rely on seeing the changes of the writer they waited
@@ -205,6 +218,34 @@ func TestWritesKeepAttributeValuesApplicable(t *testing.T) {
 			t.Errorf("%s: violated %q, want %q", tc.name, got, tc.want)
 		}
 	}
+
+	// A batch is checked as a whole, whichever of its products the offending write is for (the
+	// products are checked in the order of their slugs).
+	batch := slices.Clone(tn.ByCategory["laptops"][:3])
+	slices.Sort(batch)
+	for bad := range batch {
+		values := make([]catalog.AttributeValueInput, len(batch))
+		products := make([]catalog.ProductInput, len(batch))
+		for i, slug := range batch {
+			key := "memory_gb" // the laptops'
+			if i == bad {
+				key = "refresh_hz" // the monitors'
+			}
+			values[i] = catalog.AttributeValueInput{ProductSlug: slug, Key: key,
+				Int: ptr(int64(32))}
+			products[i] = catalog.ProductInput{Slug: slug, Title: slug, CategorySlug: "laptops"}
+		}
+		products[bad].CategorySlug = "fiction"
+		for name, do := range map[string]func(catalog.Ops){
+			"values":   func(c catalog.Ops) { c.SetAttributes(values) },
+			"products": func(c catalog.Ops) { c.ImportProducts(products) },
+		} {
+			if got := catalog.Violated(try(do)); got != catalog.RuleValuesApply {
+				t.Errorf("a batch of %s with the offending one at %d of %d: violated %q", name, bad,
+					len(batch), got)
+			}
+		}
+	}
 }
 
 // What a definition applies to is its category, which no application role can change: the column is
@@ -229,5 +270,194 @@ func TestDefinitionCategoryIsFixed(t *testing.T) {
 			t.Errorf("%s changing a label: %v", role, err)
 		}
 		tx.Rollback()
+	}
+}
+
+// closeCycle makes the categories a and b each other's parent, on the control plane: a write around
+// the module, which the module's own never allows.
+func closeCycle(t *testing.T, op *sql.DB, tenant platform.TenantID, a, b int64) {
+	t.Helper()
+	if _, err := op.Exec(`UPDATE catalog.categories SET parent_id = $3
+		WHERE tenant_id = $1 AND id = $2`, int64(tenant), a, b); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The category tree is acyclic by the module's writes, not by a constraint: a cycle written around
+// the module (the control plane, the owner) must not make the reads that walk the tree run until
+// the deadline. Each read of a tree or of a lineage ends, whichever way it walks, and still answers
+// what it can: the categories a and b are each other's parent, the active product p is in b, the
+// active product q in the unrelated category c (a read of the subtree of a that looks for q's
+// category in it never finds it, and so has to walk all of it).
+func TestReadsOfACycleEnd(t *testing.T) {
+	t.Parallel()
+	d := testpg.Get(t)
+	app := d.Platform(t, platform.RoleApp)
+	op := d.Open(t, platform.RoleOperator, false)
+	tenant := d.NewTenant(t)
+	ctx := context.Background()
+
+	var refs *runtime.SliceFuture[catalog.ProductRef]
+	if err := app.Write(ctx, tenant, func(p *runtime.Pipeline) error {
+		c := catalog.In(p, tenant)
+		c.UpsertCategories([]catalog.CategoryInput{{Slug: "a", Name: "A"}, {Slug: "c", Name: "C"}}).
+			AssertRows(2)
+		c.UpsertCategories([]catalog.CategoryInput{{Slug: "b", Name: "B", ParentSlug: ptr("a")}}).
+			AssertRows(1)
+		refs = c.ImportProducts([]catalog.ProductInput{{Slug: "p", Title: "P", CategorySlug: "b"},
+			{Slug: "q", Title: "Q", CategorySlug: "c"}})
+		c.ImportVariants([]catalog.VariantInput{{ProductSlug: "p", SKU: "P-1"},
+			{ProductSlug: "q", SKU: "Q-1"}}).AssertRows(2)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var ids []int64
+	for _, r := range ok(t, refs.Get) {
+		ids = append(ids, r.ID)
+	}
+	var live *runtime.SliceFuture[int64]
+	if err := app.Write(ctx, tenant, func(p *runtime.Pipeline) error {
+		live = catalog.In(p, tenant).ActivateProducts(ids)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := ok(t, live.Get); len(got) != 2 {
+		t.Fatalf("%d of the 2 products went live", len(got))
+	}
+	var fa, fb *runtime.RowFuture[catalog.Category]
+	read(t, app, tenant, func(c catalog.Ops) {
+		fa, fb = c.CategoryBySlug("a"), c.CategoryBySlug("b")
+	})
+	a, b := ok(t, fa.Get), ok(t, fb.Get)
+	closeCycle(t, op, tenant, a.ID, b.ID)
+
+	// readWithin runs one read pipeline under a deadline that no read of two categories needs.
+	readWithin := func(t *testing.T, fn func(c catalog.Ops)) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		if err := app.Read(ctx, tenant, func(p *runtime.Pipeline) error {
+			fn(catalog.In(p, tenant))
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Run("Tree", func(t *testing.T) {
+		var tree *runtime.SliceFuture[catalog.CategoryNode]
+		readWithin(t, func(c catalog.Ops) { tree = c.Tree(a.ID) })
+		got := ok(t, tree.Get)
+		if len(got) != 2 || got[0].Slug != "a" || got[0].Depth != 0 || got[1].Slug != "b" ||
+			got[1].Depth != 1 {
+			t.Errorf("the subtree of a: %+v, want a (depth 0) then b (depth 1)", got)
+		}
+	})
+	t.Run("Breadcrumb", func(t *testing.T) {
+		var crumbs *runtime.SliceFuture[catalog.CategoryCrumb]
+		readWithin(t, func(c catalog.Ops) { crumbs = c.Breadcrumb(runtime.Val(b.ID)) })
+		got := ok(t, crumbs.Get)
+		if len(got) != 2 || got[0].Slug != "a" || got[1].Slug != "b" {
+			t.Errorf("the path to b: %+v, want a then b", got)
+		}
+	})
+	t.Run("CategoryFacet and CategorySubtree", func(t *testing.T) {
+		pa := d.PublicID(t, "catalog.categories", a.ID)
+		var all, below *runtime.SliceFuture[catalog.CategoryCount]
+		readWithin(t, func(c catalog.Ops) {
+			all = c.CategoryFacet(&pa, catalog.Matches(tenant, catalog.MatchFilter{}))
+			// the scope is the subtree of a, which is a cycle as well
+			below = c.CategoryFacet(&pa,
+				catalog.Matches(tenant, catalog.MatchFilter{Category: &pa}))
+		})
+		for name, f := range map[string]*runtime.SliceFuture[catalog.CategoryCount]{
+			"the products": all, "the products below a": below} {
+			if got := ok(t, f.Get); len(got) != 1 || got[0].Slug != "b" || got[0].Products != 1 {
+				t.Errorf("%s under the children of a: %+v, want 1 under b", name, got)
+			}
+		}
+	})
+}
+
+// The writes that walk a lineage end on a cycle as well, and still guard: the attributes a product
+// has, the check of its values, the activation and what blocks it, the cycle guard of a move (c
+// under b). The
+// lineage of p's category b is {a, b}; the required attribute z is c's: no walk of the lineage
+// finds c, so each has to go through all of it (a walk that finds what it looks for stops early).
+func TestWritesAmidACycleEnd(t *testing.T) {
+	t.Parallel()
+	d := testpg.Get(t)
+	app := d.Platform(t, platform.RoleApp)
+	op := d.Open(t, platform.RoleOperator, false)
+	tenant := d.NewTenant(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	var refs *runtime.SliceFuture[catalog.ProductRef]
+	if err := app.Write(ctx, tenant, func(p *runtime.Pipeline) error {
+		c := catalog.In(p, tenant)
+		c.UpsertCategories([]catalog.CategoryInput{{Slug: "a", Name: "A"}, {Slug: "c", Name: "C"}}).
+			AssertRows(2)
+		c.UpsertCategories([]catalog.CategoryInput{{Slug: "b", Name: "B", ParentSlug: ptr("a")}}).
+			AssertRows(1)
+		required := func(category, key string) catalog.AttributeDefinitionInput {
+			return catalog.AttributeDefinitionInput{CategorySlug: category, Key: key, Label: key,
+				ValueType: catalog.TypeInteger, Required: true}
+		}
+		c.UpsertAttributeDefinitions([]catalog.AttributeDefinitionInput{required("a", "k"),
+			required("c", "z")}).AssertRows(2)
+		refs = c.ImportProducts([]catalog.ProductInput{{Slug: "p", Title: "P", CategorySlug: "b"}})
+		c.ImportVariants([]catalog.VariantInput{{ProductSlug: "p", SKU: "P-1"}}).AssertRows(1)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p := ok(t, refs.Get)[0].ID
+	var fa, fb, fc *runtime.RowFuture[catalog.Category]
+	read(t, app, tenant, func(c catalog.Ops) {
+		fa, fb, fc = c.CategoryBySlug("a"), c.CategoryBySlug("b"), c.CategoryBySlug("c")
+	})
+	a, b, c := ok(t, fa.Get).ID, ok(t, fb.Get).ID, ok(t, fc.Get).ID
+	closeCycle(t, op, tenant, a, b)
+
+	err := app.Write(ctx, tenant, func(pl *runtime.Pipeline) error {
+		catalog.In(pl, tenant).SetAttributes([]catalog.AttributeValueInput{{ProductSlug: "p",
+			Key: "z", Int: ptr(int64(1))}})
+		return nil
+	})
+	if got := catalog.Violated(err); got != catalog.RuleValuesApply {
+		t.Errorf("a value of c's attribute for a product of b: %v, want the values refusal", err)
+	}
+	var attrs *runtime.SliceFuture[catalog.AttributeDefinition]
+	var first *catalog.Activation
+	if err := app.Write(ctx, tenant, func(pl *runtime.Pipeline) error {
+		cat := catalog.In(pl, tenant)
+		attrs = cat.ApplicableAttributes(b)
+		first = cat.Activate(p) // blocked: the required attribute k has no value
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := ok(t, attrs.Get); len(got) != 1 || got[0].Key != "k" {
+		t.Errorf("the attributes of a product of b: %+v, want k", got)
+	}
+	if live, blockers, err := first.Result(); err != nil || live || len(blockers) != 1 ||
+		blockers[0].Detail != "k" {
+		t.Errorf("activation before k: live %v, blockers %+v (%v), want k", live, blockers, err)
+	}
+	var second *catalog.Activation
+	if err := app.Write(ctx, tenant, func(pl *runtime.Pipeline) error {
+		cat := catalog.In(pl, tenant)
+		cat.SetAttributes([]catalog.AttributeValueInput{{ProductSlug: "p", Key: "k",
+			Int: ptr(int64(1))}}).AssertRows(1)
+		second = cat.Activate(p)
+		cat.MoveCategory(c, &b).AssertRows(1) // the guard looks for c among b's ancestors: none
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if live, _, err := second.Result(); err != nil || !live {
+		t.Errorf("activation after k: live %v (%v)", live, err)
 	}
 }

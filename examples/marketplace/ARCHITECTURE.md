@@ -165,8 +165,9 @@ it (an order line cannot point at a listing of another marketplace).
   the same attribute by FK, applicability to the product's category by the catalog's statements (the writes that
   could strand a value, that is a value write, a product's category change and a category move, each check afterwards
   and fail the pipeline; value writers take the tenant's category lock shared, category moves exclusive, so a move and
-  a value written below it cannot both pass), and a definition's category fixed by privilege (the column is left out
-  of the UPDATE grant).
+  a value written below it cannot both pass, and hold the products they write for `FOR SHARE`, so that a product's
+  change of category, which updates the row, and a value written for it cannot both pass either), and a definition's
+  category fixed by privilege (the column is left out of the UPDATE grant).
   Decimal attributes are specifications, written and read back as `float64`, never money; range filters and numeric
   facets carry the stored number exactly (`platform.Decimal`, a string in JSON). Tests:
   `TestAttributeValuesAreTypedAndScoped`, `TestFacetBoundsFindWhatTheyCameFrom`.
@@ -213,7 +214,8 @@ upgraded.
 
 Migrations are declarative: tables, columns, `CHECK`, `UNIQUE`, composite foreign keys, indexes, generated columns,
 row-level-security policies, `GRANT` and `REVOKE`, and nothing that stores code (no function, trigger or procedure:
-`TestMigrationsStoreNoCode`). A rule that a constraint cannot state is a statement of the module's sqlgen
+`TestMigrationsStoreNoCode`, which asks the migrated database for functions, triggers, rules, operators,
+casts, languages and extensions rather than reading the migrations). A rule that a constraint cannot state is a statement of the module's sqlgen
 configuration, queued on the caller's pipeline with an assertion; the generated package is private to the module
 (Go's `internal` rule), so those statements are the only writers the application has.
 
@@ -223,9 +225,9 @@ configuration, queued on the caller's pipeline with an assertion; the generated 
 | a tenant sees and writes only its rows | forced RLS policy | holds for the application role; the control plane bypasses it |
 | the audit log is append-only | privilege: INSERT and SELECT only | holds for the application and operator roles; the owner can rewrite it |
 | an attribute definition keeps its category | column privilege | same |
-| the category tree is acyclic | `MoveCategory`: tree lock, guard statement | does not hold (the recursive reads use `UNION`, so a cycle ends the walk) |
-| an attribute value applies to its product's category | `SetAttributes`, `ImportProducts`, `MoveCategory`: lock, write, check | does not hold |
-| a published listing has an active seller | `Publish` (seller row `FOR SHARE`), `Suspend` (row updated, then listings paused) | does not hold |
+| the category tree is acyclic | `MoveCategory`: tree lock, guard statement | does not hold; every recursive read of the tree still ends on a cycle (`UNION`, or `CYCLE` where a row carries its depth: `TestReadsOfACycleEnd`) |
+| an attribute value applies to its product's category | `SetAttributes` (tree lock shared, product rows `FOR SHARE`), `ImportProducts` (tree lock shared), `MoveCategory` (tree lock): lock, write, check | does not hold |
+| a published listing has an active seller | `Publish` (seller row `FOR SHARE`), `Suspend` (row updated, then listings paused), both READ COMMITTED only | does not hold |
 
 A writer that is not the module is the application role with raw SQL (a bug, an injection), the control plane, or the
 owner: each has the DML privileges of those tables, so each can write what the last three rules forbid. What the
@@ -233,7 +235,9 @@ database cannot do for them it does not pretend to: the tests that pin them go t
 deterministically, with a transaction held open between the module's own statements), and one case each writes around
 the module to show the rule is the module's (`TestSellerAndListingInvariants`, `TestAuditLogIsAppendOnly`). The
 transactions are READ COMMITTED, which these rules need: each statement of a pipeline then takes a new snapshot and
-sees what the writer it waited for committed. The tree-dependent statements refuse any other level.
+sees what the writer it waited for committed. The tree-dependent writes and `Suspend` and `Publish` refuse any other
+level (`platform.RequireReadCommitted`; `TestTreeWritesRefuseSnapshotIsolation`,
+`TestSuspendAndPublishRefuseSnapshotIsolation`).
 
 ## 7. Composition across modules
 

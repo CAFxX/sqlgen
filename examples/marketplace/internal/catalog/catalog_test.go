@@ -221,8 +221,9 @@ func TestCategoryTreeCannotBecomeCyclic(t *testing.T) {
 	})
 }
 
-// Typed EAV: the database refuses a value whose type, option, category or number of typed columns
-// is wrong.
+// Typed EAV: the database refuses a value whose type, option or number of typed columns is wrong
+// (that the attribute applies to the product's category is the module's statements' to refuse:
+// TestWritesKeepAttributeValuesApplicable).
 func TestAttributeValuesAreTypedAndScoped(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)

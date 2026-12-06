@@ -4,7 +4,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -99,117 +98,6 @@ func TestTooWide(t *testing.T) {
 	} {
 		if got := tooWide(tc.src, tc.markdown); !slices.Equal(got, tc.want) {
 			t.Errorf("%s: %v, want %v", name, got, tc.want)
-		}
-	}
-}
-
-// Migrations are declarative: tables, constraints, indexes, generated columns, policies and
-// privileges, and nothing that stores code in the database. Business rules are statements of the
-// modules' own sqlgen configurations (ARCHITECTURE.md, "What the database guarantees").
-func TestMigrationsStoreNoCode(t *testing.T) {
-	t.Parallel()
-	files, err := filepath.Glob("internal/*/migrations/*.sql")
-	if err != nil || len(files) < 7 {
-		t.Fatalf("found %d migrations: %v", len(files), err)
-	}
-	for _, path := range files {
-		src, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if found := storedCode(string(src)); found != "" {
-			t.Errorf("%s: %q stores code in the database: write the rule as a statement of the "+
-				"module", path, found)
-		}
-	}
-}
-
-// storedCode returns the first statement of src (comments and string literals left out) that
-// creates a function, procedure, aggregate, trigger, rule, or that runs an anonymous block or names
-// a procedural language; "" when there is none.
-func storedCode(src string) string {
-	return storedCodePattern.FindString(stripCommentsAndStrings(src))
-}
-
-var storedCodePattern = regexp.MustCompile(`(?i)\bcreate\s+(or\s+replace\s+)?` +
-	`(constraint\s+trigger|event\s+trigger|trigger|function|procedure|aggregate|rule)\b` +
-	`|\bdo\s+(language\s+\w+\s+)?\$|\blanguage\s+\w+`)
-
-// stripCommentsAndStrings blanks the comments (-- to the end of the line, nested /* */) and the
-// contents of single-quoted strings, quote doubling included, so that words in them are not read
-// as SQL.
-func stripCommentsAndStrings(src string) string {
-	var out strings.Builder
-	for i := 0; i < len(src); {
-		switch {
-		case strings.HasPrefix(src[i:], "--"):
-			for i < len(src) && src[i] != '\n' {
-				i++
-			}
-		case strings.HasPrefix(src[i:], "/*"):
-			for depth := 0; i < len(src); {
-				switch {
-				case strings.HasPrefix(src[i:], "/*"):
-					depth++
-					i += 2
-				case strings.HasPrefix(src[i:], "*/"):
-					depth--
-					i += 2
-				default:
-					i++
-				}
-				if depth == 0 {
-					break
-				}
-			}
-			out.WriteByte(' ')
-		case src[i] == '\'':
-			out.WriteString("''")
-			for i++; i < len(src); i++ {
-				if src[i] == '\'' {
-					if i+1 < len(src) && src[i+1] == '\'' {
-						i++
-						continue
-					}
-					break
-				}
-			}
-			i++
-		default:
-			out.WriteByte(src[i])
-			i++
-		}
-	}
-	return out.String()
-}
-
-func TestStoredCode(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name, src string
-		want      bool
-	}{
-		{"a function", "CREATE FUNCTION f() RETURNS int AS 'select 1' LANGUAGE sql", true},
-		{"or replace", "create or replace\n  function f() returns int", true},
-		{"a procedure", "CREATE PROCEDURE p() AS $$ $$", true},
-		{"a trigger", "CREATE TRIGGER t BEFORE UPDATE ON x EXECUTE FUNCTION f()", true},
-		{"a constraint trigger", "CREATE CONSTRAINT  TRIGGER t AFTER INSERT ON x", true},
-		{"an event trigger", "CREATE EVENT TRIGGER t ON ddl_command_end", true},
-		{"a rule", "CREATE RULE r AS ON UPDATE TO x DO INSTEAD NOTHING", true},
-		{"an aggregate", "CREATE AGGREGATE a(int) (sfunc = f, stype = int)", true},
-		{"an anonymous block", "DO $$ BEGIN END $$", true},
-		{"a language", "ALTER FUNCTION f() LANGUAGE plpgsql", true},
-		{"after a string", "SELECT 'x'; CREATE TRIGGER t", true},
-		{"a table", "CREATE TABLE trigger_log (function text, rule text)", false},
-		{"a policy", "CREATE POLICY p ON t USING (current_setting('x', true) > '')", false},
-		{"a line comment", "-- CREATE FUNCTION f()\nSELECT 1", false},
-		{"a block comment", "/* a /* nested */ CREATE TRIGGER */ SELECT 1", false},
-		{"a string", "SELECT 'CREATE FUNCTION it''s' || ' LANGUAGE sql'", false},
-		{"a comment in a string", "SELECT '-- CREATE TRIGGER'", false},
-		{"a string in a comment", "-- it's CREATE TRIGGER\nSELECT 1", false},
-	} {
-		if got := storedCode(tc.src); (got != "") != tc.want {
-			t.Errorf("%s: storedCode(%q) = %q, want found = %v", tc.name, tc.src, got, tc.want)
 		}
 	}
 }

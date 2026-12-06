@@ -2,6 +2,7 @@ package sellers_test
 
 import (
 	"context"
+	"database/sql"
 	"testing"
 
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
@@ -58,24 +59,13 @@ func TestPublishAndSuspendRaceCannotLeaveAPublishedListingBehind(t *testing.T) {
 		first.commit()
 		return <-done
 	}
-	// a paused listing of a seller, and the number of published ones that seller has
-	pausedListing := func(t *testing.T, seller int64) (listing int64) {
-		if err := op.QueryRow(
-			`UPDATE sellers.listings SET state = 'paused' WHERE tenant_id = $1 AND id = (
-				SELECT id FROM sellers.listings WHERE tenant_id = $1 AND seller_id = $2
-				AND state = 'published' ORDER BY id LIMIT 1) RETURNING id`,
-			int64(tn.ID), seller).Scan(&listing); err != nil {
-			t.Fatal(err)
-		}
-		return listing
-	}
 	published := func(t *testing.T, seller int64) int {
 		return publishedCount(t, op, tn.ID, seller)
 	}
 
 	t.Run("publish first", func(t *testing.T) {
 		seller := tn.Sellers[0]
-		listing := pausedListing(t, seller)
+		listing := pausedListing(t, op, tn.ID, seller)
 		var suspension *sellers.Suspension
 		err := race(t,
 			func(s sellers.Ops) { s.Publish([]int64{listing}) },
@@ -96,7 +86,7 @@ func TestPublishAndSuspendRaceCannotLeaveAPublishedListingBehind(t *testing.T) {
 
 	t.Run("suspend first", func(t *testing.T) {
 		seller := tn.Sellers[1]
-		listing := pausedListing(t, seller)
+		listing := pausedListing(t, op, tn.ID, seller)
 		var live *runtime.SliceFuture[sellers.PublishedListing]
 		err := race(t,
 			func(s sellers.Ops) { s.Suspend(seller, "race") },
@@ -114,4 +104,81 @@ func TestPublishAndSuspendRaceCannotLeaveAPublishedListingBehind(t *testing.T) {
 			t.Fatalf("%d published listings behind a suspended seller", n)
 		}
 	})
+}
+
+// The pair of statements of Suspend (and the one of Publish) rely on seeing what the writer they
+// waited for committed, which only READ COMMITTED gives: in a transaction of any other level they
+// are refused, whatever the caller did before. Were Suspend not, a transaction that took its
+// snapshot before a publication committed would suspend the seller and miss the new listing when
+// pausing the seller's: a published listing behind a suspended seller. A refused write leaves the
+// seller and its listings as they were.
+func TestSuspendAndPublishRefuseSnapshotIsolation(t *testing.T) {
+	t.Parallel()
+	d := testpg.Get(t)
+	pool := d.Open(t, platform.RoleApp, false)
+	op := d.Open(t, platform.RoleOperator, false)
+	app := d.Platform(t, platform.RoleApp)
+	ctx := context.Background()
+
+	levels := []sql.IsolationLevel{sql.LevelReadCommitted, sql.LevelRepeatableRead,
+		sql.LevelSerializable}
+	for _, step := range []struct {
+		name string
+		do   func(s sellers.Ops, seller, listing int64)
+		// after is what the step leaves behind when it ran: the seller's status and how many
+		// listings it has published
+		after func(before int) (status string, published int)
+	}{
+		{"Suspend", func(s sellers.Ops, seller, _ int64) { s.Suspend(seller, "isolation") },
+			func(int) (string, int) { return sellers.SellerSuspended, 0 }},
+		{"Publish", func(s sellers.Ops, _, listing int64) { s.Publish([]int64{listing}) },
+			func(before int) (string, int) { return sellers.SellerActive, before + 1 }},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			t.Parallel()
+			tn := d.SeedOne(t)
+			for i, level := range levels {
+				seller := tn.Sellers[i]
+				listing := pausedListing(t, op, tn.ID, seller) // for Publish to put live
+				// the caller's transaction takes its snapshot first ...
+				tx, _ := testpg.BeginScoped(t, pool, tn.ID, &sql.TxOptions{Isolation: level})
+				if err := tx.QueryRow(`SELECT 1 FROM sellers.sellers WHERE tenant_id = $1
+					AND id = $2`, int64(tn.ID), seller).Scan(new(int)); err != nil {
+					t.Fatal(err)
+				}
+				// ... a publication commits meanwhile (what Suspend must then pause) ...
+				if step.name == "Suspend" {
+					if err := app.Write(ctx, tn.ID, func(p *runtime.Pipeline) error {
+						sellers.In(p, tn.ID).Publish([]int64{listing})
+						return nil
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				before := publishedCount(t, op, tn.ID, seller)
+				// ... and the caller then runs the step in it.
+				pl := sellersdb.New(pool).WithTx(tx).Pipeline(ctx)
+				step.do(sellers.In(pl.Runtime(), tn.ID), seller, listing)
+				err := pl.Flush()
+				refused := platform.AssertionLabel(err) == sellers.RuleReadCommitted
+				if want := level != sql.LevelReadCommitted; refused != want {
+					t.Fatalf("at %v: %v: refused for the isolation level = %v, want %v", level, err,
+						refused, want)
+				}
+				wantStatus, wantPublished := sellers.SellerActive, before
+				if err == nil {
+					if err := tx.Commit(); err != nil {
+						t.Fatal(err)
+					}
+					wantStatus, wantPublished = step.after(before)
+				}
+				status := sellerStatus(t, op, tn.ID, seller)
+				if n := publishedCount(t, op, tn.ID, seller); status != wantStatus ||
+					n != wantPublished {
+					t.Errorf("at %v: seller %s with %d published listing(s), want %s with %d",
+						level, status, n, wantStatus, wantPublished)
+				}
+			}
+		})
+	}
 }
