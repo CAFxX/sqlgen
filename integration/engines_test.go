@@ -1,6 +1,7 @@
 // Package integration runs sqlgen's runtime and generated code against real database engines.
 //
-// SQLGEN_ENGINES=postgres15,mysql84 restricts a run to the named engines (CI runs one per job).
+// SQLGEN_ENGINES=postgres15,mysql84 restricts a run to the named engines (CI runs one per job, or a pair of them
+// on one runner).
 // Engines are configured by DSN environment variables (see engines below). Unset engines are skipped
 // so `go test ./...` stays hermetic, unless SQLGEN_REQUIRE_ENGINES=1, in which case a missing DSN is
 // a failure (CI sets this so the suite can never pass by silently skipping everything).
