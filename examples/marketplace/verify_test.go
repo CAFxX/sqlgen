@@ -15,10 +15,11 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(testpg.Run(m)) }
 
-// writeShareProof makes TestVerifyEveryModuleConfig rewrite each module's share proof (sqlgen-verify
-// -write-share-proof) before scripts/sqlgen-all.sh regenerates the code: go test -run
-// TestVerifyEveryModuleConfig . -args -write-share-proof.
-var writeShareProof = flag.Bool("write-share-proof", false, "rewrite every module's share proof")
+// writeShareProof makes TestVerifyEveryModuleConfig rewrite each module's share proof
+// (sqlgen-verify -write-share-proof) before scripts/sqlgen-all.sh regenerates the code:
+// go test -run TestVerifyEveryModuleConfig . -args -write-share-proof.
+var writeShareProof = flag.Bool("write-share-proof", false,
+	"rewrite every module's share proof")
 
 // sqlgen-verify against the migrated database, connecting as the application role: every statement
 // of every module prepares in every variant its generated code can send, with the declared result
