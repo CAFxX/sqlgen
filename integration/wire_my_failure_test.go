@@ -41,12 +41,12 @@ func myKill(t testing.TB, admin *sql.DB, id int64, query bool) {
 }
 
 // myWaitRunning waits until connection id is executing a statement whose text contains needle.
-func myWaitRunning(t testing.TB, admin *sql.DB, id int64, needle string) {
+func myWaitRunning(t testing.TB, e engine, admin *sql.DB, id int64, needle string) {
 	t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		var n int
-		if err := admin.QueryRow("SELECT COUNT(*) FROM information_schema.processlist WHERE id = ? AND command = 'Query' AND info LIKE ?", id, "%"+needle+"%").Scan(&n); err != nil {
+		if err := admin.QueryRow("SELECT COUNT(*) FROM "+e.processlist()+" WHERE id = ? AND command = 'Query' AND info LIKE ?", id, "%"+needle+"%").Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		if n > 0 {
@@ -353,7 +353,7 @@ func TestRealEngineMySQLWireCancellationAndDeadline(t *testing.T) {
 				return nil
 			})
 		}()
-		myWaitRunning(t, db, id, "SLEEP")
+		myWaitRunning(t, e, db, id, "SLEEP")
 		cancel()
 		select {
 		case err := <-done:
@@ -376,7 +376,7 @@ func TestRealEngineMySQLWireCancellationAndDeadline(t *testing.T) {
 				return nil
 			})
 		}()
-		myWaitRunning(t, db, id, "SLEEP")
+		myWaitRunning(t, e, db, id, "SLEEP")
 		close(dctx.expired)
 		select {
 		case err := <-done:
@@ -429,7 +429,7 @@ func TestRealEngineMySQLWireKilledStatementLeavesTheConnectionClean(t *testing.T
 				return nil
 			})
 		}()
-		myWaitRunning(t, db, id, "SLEEP")
+		myWaitRunning(t, e, db, id, "SLEEP")
 		myKill(t, db, id, true)
 		if got := mySnap(t, db); got != myPristine {
 			t.Fatalf("state during the kill = %s", got)
@@ -481,7 +481,7 @@ func TestRealEngineMySQLWireKilledConnection(t *testing.T) {
 		// park returns a lock for a batch to park on, and what kills the batch's connection id once it has. TiDB
 		// does not interrupt a wait for a user lock: it acts on the kill when the lock is given up.
 		park := func() (lockName string, kill func(id int64)) {
-			lockName, parked, release := myPark(t, db)
+			lockName, parked, release := myPark(t, e, db)
 			return lockName, func(id int64) {
 				t.Helper()
 				parked()
