@@ -35,9 +35,10 @@ type logDriver struct {
 	declines bool
 	// tries makes the wire connection run Try blocks (wire.TryPipeliner), recording what it is handed for them
 	// (recordTries) behind the batch; with wire 1, it also describes parameters. unresolved makes the checks of
-	// forwarded values that a block catches fail.
-	tries, unresolved bool
-	prepared          atomic.Int64
+	// forwarded values that a block catches fail; undos adds to each entry of a step or operation its Undo
+	// (undoSep).
+	tries, unresolved, undos bool
+	prepared                 atomic.Int64
 }
 
 func (d *logDriver) record(entry string) error {

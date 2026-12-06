@@ -7,6 +7,7 @@ package pgxwire
 // than one the blocks raise on purpose (rt.TryStep.Caught) happened, and the first one is its failure.
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -114,6 +115,9 @@ func (b *batchBuilder) step(s *rt.TryStep, refs *[]stmtRef, sp *savepoints) {
 	ref := stmtRef{role: rolePlain}
 	if s.Kind == rt.TryStepVerdict || s.Kind == rt.TryStepSkip {
 		ref = stmtRef{role: roleRaise, step: s}
+	}
+	if s.Undo != "" {
+		ref.undo, ref.release = s.Undo, cmp.Or(sp.first, s.Undo)
 	}
 	b.exec(s.SQL, nil, nil)
 	*refs = append(*refs, ref)

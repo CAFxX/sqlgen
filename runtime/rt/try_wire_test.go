@@ -19,26 +19,39 @@ func (d *logDriver) recordTries(ops []PipelineOp) {
 		op := &ops[i]
 		if op.Try != nil {
 			for _, s := range op.Try.Before {
-				_ = d.record(tryEntry(s))
+				_ = d.record(d.withUndo(tryEntry(s), s.Undo))
 				if d.unresolved && s.Kind == TryStepVerdict && strings.Contains(s.SQL, wireRefMarker) {
 					s.Op.Err = &ArgError{Op: s.Op.opIdx}
 				}
 			}
 		}
-		e := fmt.Sprint("op ", op.opIdx)
+		e, undo := fmt.Sprint("op ", op.opIdx), ""
+		if op.Try != nil {
+			undo = op.Try.Undo
+		}
 		if op.Try != nil && op.Try.Caught {
-			e += " caught, undo " + op.Try.Undo
+			e += " caught, undo " + undo
 		}
 		if strings.Contains(op.SQL, "set_config('sqlgen.t") {
 			e += ", records"
 		}
-		_ = d.record(e)
+		_ = d.record(d.withUndo(e, undo))
 	}
 	if last := &ops[len(ops)-1]; last.Try != nil {
 		for _, s := range last.Try.After {
-			_ = d.record(tryEntry(s))
+			_ = d.record(d.withUndo(tryEntry(s), s.Undo))
 		}
 	}
+}
+
+// undoSep separates an entry from its Undo (logDriver.undos).
+const undoSep = " | undo "
+
+func (d *logDriver) withUndo(e, undo string) string {
+	if !d.undos {
+		return e
+	}
+	return e + undoSep + undo
 }
 
 func tryEntry(s TryStep) string {
@@ -143,12 +156,12 @@ func TestTryWireStatementsAtTheEdges(t *testing.T) {
 // Random programs of blocks: whatever the nesting, the statements a driver is handed open and close the blocks in
 // order, end every segment with the recovery of a savepoint set before it followed by the check of its block's
 // outcome, and put each verdict and skip behind a savepoint released right after it, each verdict right behind the
-// statement that records it.
+// statement that records it; and give each statement and operation the Undo of where it is.
 func TestTryWireStatementsProperty(t *testing.T) {
 	t.Parallel()
 	for seed := range uint64(200) {
 		rnd := rand.New(rand.NewPCG(seed, 7))
-		e := newLogEnv(t, &logDriver{wire: 1, tries: true}, WithWire(WireRequired))
+		e := newLogEnv(t, &logDriver{wire: 1, tries: true, undos: true}, WithWire(WireRequired))
 		var gen func(p *Pipeline, depth int)
 		gen = func(p *Pipeline, depth int) {
 			for range 1 + rnd.IntN(3) {
@@ -181,19 +194,41 @@ func TestTryWireStatementsProperty(t *testing.T) {
 }
 
 // checkTrySteps returns what is wrong with the statements of the blocks in log ("" if nothing).
-func checkTrySteps(log []string) string {
-	var open []string
+func checkTrySteps(entries []string) string {
+	type block struct {
+		savepoint string
+		body      bool // what comes now is in its body (its own statements up to the end of the body included)
+	}
+	var open []block
+	undo := func() string { // what comes now is in the body of the outermost block whose body it is in
+		for _, b := range open {
+			if b.body {
+				return b.savepoint
+			}
+		}
+		return ""
+	}
+	log, undos := make([]string, len(entries)), make([]string, len(entries))
+	for i, e := range entries {
+		log[i], undos[i], _ = strings.Cut(e, undoSep)
+	}
 	set := map[string]bool{} // the savepoints set so far
 	for i, s := range log {
 		name := s[strings.LastIndexByte(s, ' ')+1:]
-		switch {
-		case strings.HasPrefix(s, "open "):
-			open = append(open, name)
-		case strings.HasPrefix(s, "close "):
-			if len(open) == 0 || open[len(open)-1] != name {
+		if strings.HasPrefix(s, "close ") { // a block's RELEASE is outside it
+			if len(open) == 0 || open[len(open)-1].savepoint != name {
 				return fmt.Sprintf("entry %d closes %s, open %v", i, name, open)
 			}
 			open = open[:len(open)-1]
+		}
+		if strings.Contains(entries[i], undoSep) && undos[i] != undo() {
+			return fmt.Sprintf("entry %d: undo %q, want %q", i, undos[i], undo())
+		}
+		switch {
+		case strings.HasPrefix(s, "open "):
+			open = append(open, block{name, true})
+		case len(open) > 0 && s == "ROLLBACK TO SAVEPOINT "+strings.TrimSuffix(open[len(open)-1].savepoint, "o")+"b":
+			open[len(open)-1].body = false // the end of its body
 		case strings.HasPrefix(s, "SAVEPOINT "):
 			set[name] = true
 		case s == "sync":

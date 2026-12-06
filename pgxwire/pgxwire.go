@@ -167,7 +167,8 @@ type stmtRef struct {
 	savepoint, release string
 	step               *rt.TryStep // of a roleRaise
 	// undo is, in a batch with Try blocks, the savepoint whose rollback undoes a failure of the statement in a
-	// transaction the caller began (rt.WireTry.Undo); release is then the earliest savepoint of the batch.
+	// transaction the caller began (rt.WireTry.Undo, rt.TryStep.Undo); release is then the earliest savepoint of
+	// the batch.
 	undo string
 }
 
@@ -541,9 +542,10 @@ func (c *conn) fail(ctx context.Context, pg *pgconn.PgConn, tx bool, refs []stmt
 		return err
 	case failed >= len(refs):
 		return err
-	case !tx && refs[failed].undo != "":
+	case !tx && refs[failed].undo != "" && pg.TxStatus() == 'E':
 		// In a body: the blocks around it are rolled back, as on the sequential path, which leaves the
-		// transaction usable.
+		// transaction usable. Not when the server recovered and went on (a raise that failed where it was to
+		// raise, DOCS "Known divergences"): the blocks are gone then, and the transaction is usable.
 		c.rollbackToSavepoint(ctx, pg, refs[failed].undo, refs[failed].release)
 	}
 	switch ref := refs[failed]; ref.role {

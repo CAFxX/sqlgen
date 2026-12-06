@@ -79,6 +79,9 @@ func TestTryBatchInCallersTransaction(t *testing.T) {
 		// runtime's, does not check what was recorded): the server recovers as from the verdict, and the batch
 		// fails with the error (DOCS.md, Known divergences, row 14).
 		{tryBody, tryRefuse, "", "22012"},
+		// A missing savepoint (3B001) is a recovery's only where a recovery starts a segment: an operation's
+		// fails the batch.
+		{"RELEASE SAVEPOINT sqlgen_test_none", tryPass, "", "3B001"},
 	} {
 		if _, err := pg.Exec(ctx, "BEGIN").ReadAll(); err != nil {
 			t.Fatal(err)

@@ -43,6 +43,7 @@ package rt
 // it reads the verdicts and conditions off the operations that ran, so both paths report alike.
 
 import (
+	"cmp"
 	"errors"
 	"strconv"
 	"strings"
@@ -77,6 +78,9 @@ type TryStep struct {
 	Kind      TryStepKind
 	Savepoint string      // of a TryStepOpen or TryStepClose: the savepoint it sets or releases
 	Op        *PipelineOp // of a TryStepVerdict: the operation of the batch whose verdict it raises
+	// Undo is, as for an operation (WireTry.Undo), the savepoint that begins the outermost block whose body the
+	// statement is in (a statement of block n's own up to the end of its body counts as in its body).
+	Undo string
 }
 
 // Caught reports whether err, the error of step s, is the one it raises on purpose (TryStepVerdict,
@@ -117,9 +121,9 @@ type WireTry struct {
 	// raises a guard error (TryStepVerdict steps do): a driver takes no savepoint of its own for it.
 	Caught bool
 	// Undo is the savepoint that begins the outermost block whose body the operation is in. In a transaction the
-	// caller began, an error of the operation that fails the batch is undone by rolling back to it, and the
-	// savepoint released, as the sequential path rolls those blocks back: the transaction stays usable. Empty
-	// when the operation is in no body.
+	// caller began, an error of the operation that fails the batch and leaves the transaction aborted is undone by
+	// rolling back to it, and the savepoint released, as the sequential path rolls those blocks back: the
+	// transaction stays usable. Empty when the operation is in no body. TryStep.Undo is the same for a step.
 	Undo string
 }
 
@@ -221,6 +225,7 @@ type tryLowering struct {
 	ops     []PipelineOp
 	next    int       // the next operation of the batch
 	pending []TryStep // the statements ahead of it
+	undo    string    // the Undo of what is lowered now
 	b       strings.Builder
 }
 
@@ -234,7 +239,7 @@ func prepareTries(tr *tries, ops []PipelineOp) {
 		if c == nil {
 			continue
 		}
-		op.Try = &WireTry{Caught: true, Undo: r.undo()}
+		op.Try = &WireTry{Caught: true} // Undo: lowerTries
 		if op.Decorators.AssertRows >= 0 && !op.Decorators.IsAbort {
 			op.Decorators.tryRecord = c.num + 1
 		}
@@ -250,17 +255,6 @@ func (r blockRef) catcher() *tryBlock {
 		}
 	}
 	return nil
-}
-
-// undo returns the savepoint that begins the outermost block whose body r is in ("" when none).
-func (r blockRef) undo() string {
-	sp := ""
-	for ; r.b != nil; r = r.b.at {
-		if !r.alt {
-			sp = trySavepoint('o', r.b.num)
-		}
-	}
-	return sp
 }
 
 // lowerTries attaches to ops (prepared by prepareTries, then rendered) the statements that run the Try blocks of
@@ -302,7 +296,9 @@ func (l *tryLowering) span(i, end, k, kEnd int) {
 func (l *tryLowering) block(b *tryBlock) {
 	n := b.num
 	o := trySavepoint('o', n)
-	l.pending = append(l.pending, TryStep{SQL: "SAVEPOINT " + o, Kind: TryStepOpen, Savepoint: o})
+	l.add(TryStep{SQL: "SAVEPOINT " + o, Kind: TryStepOpen, Savepoint: o})
+	outer := l.undo
+	l.undo = cmp.Or(outer, o)
 	l.plain("SELECT set_config('sqlgen.t" + strconv.Itoa(n) + "', '" + tryRunning + "', true)")
 	l.plain("SAVEPOINT " + trySavepoint('b', n))
 	l.span(b.ops.begin, b.ops.alt, b.num+1, b.blocks.alt)
@@ -324,6 +320,7 @@ func (l *tryLowering) block(b *tryBlock) {
 	l.recoverAt(trySavepoint('m', n))
 	l.check(n, tryCommitted, tryNotRun, string(tryFailed), string(tryAborted), string(tryUnresolved))
 	l.plain("ROLLBACK TO SAVEPOINT " + trySavepoint('b', n))
+	l.undo = outer
 
 	if b.hasElse {
 		e := trySavepoint('e', n)
@@ -339,7 +336,7 @@ func (l *tryLowering) block(b *tryBlock) {
 		l.recoverAt(e)
 		l.check(n, tryCommitted, tryNotRun, tryElseRan)
 	}
-	l.pending = append(l.pending, TryStep{SQL: "RELEASE SAVEPOINT " + o, Kind: TryStepClose, Savepoint: o})
+	l.add(TryStep{SQL: "RELEASE SAVEPOINT " + o, Kind: TryStepClose, Savepoint: o})
 }
 
 // check queues the statement that fails, with an error no block raises on purpose, unless t<n> starts like one
@@ -365,7 +362,7 @@ func (l *tryLowering) check(n int, firsts ...string) {
 // SAVEPOINT makes the ROLLBACK TO a no-op when nothing failed.
 func (l *tryLowering) recoverAt(sp string) {
 	l.plain("SAVEPOINT " + sp)
-	l.pending = append(l.pending, TryStep{Kind: TryStepSync})
+	l.add(TryStep{Kind: TryStepSync})
 	l.plain("ROLLBACK TO SAVEPOINT " + sp)
 }
 
@@ -379,6 +376,7 @@ func (l *tryLowering) op(op *PipelineOp) {
 		return
 	}
 	n := l.tr.placeOf(op.opIdx).catcher().num
+	op.Try.Undo = l.undo
 	if op.CheckSQL != "" {
 		l.b.Reset()
 		writeCheckSQL(&l.b, op, n+1)
@@ -424,12 +422,17 @@ func (l *tryLowering) verdict(op *PipelineOp, n int, kind byte, marker string) {
 // raise queues step, which raises an error on purpose, behind the savepoint sp it leaves behind when it does.
 func (l *tryLowering) raise(sp string, step TryStep) {
 	l.plain("SAVEPOINT " + sp)
-	l.pending = append(l.pending, step)
+	l.add(step)
 	l.plain("RELEASE SAVEPOINT " + sp)
 }
 
 func (l *tryLowering) plain(sql string) {
-	l.pending = append(l.pending, TryStep{SQL: sql})
+	l.add(TryStep{SQL: sql})
+}
+
+func (l *tryLowering) add(step TryStep) {
+	step.Undo = l.undo
+	l.pending = append(l.pending, step)
 }
 
 // attach makes what is pending the statements ahead of op.

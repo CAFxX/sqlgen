@@ -106,8 +106,8 @@ type ParamDescriber interface {
 // failure of the statement that starts a segment while the batch recovers from one because its savepoint does
 // not exist (SQLSTATE 3B001), are expected; the first other error fails the batch as a statement's error does,
 // and the operations the server skipped are not delivered.
-// In a transaction the caller began, a failure of an operation in a block's body is undone as far as
-// rt.WireTry.Undo, and a failed assertion or Abort no block catches releases the outermost block savepoint
+// In a transaction the caller began, a failure of an operation or a step in a block's body that leaves the
+// transaction aborted is undone as far as rt.WireTry.Undo (rt.TryStep.Undo), and a failed assertion or Abort no block catches releases the outermost block savepoint
 // still open when the driver has no savepoint of its own before it (rt.TryStepOpen).
 type TryPipeliner interface {
 	RunsTryBlocks() bool

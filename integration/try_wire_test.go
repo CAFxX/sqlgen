@@ -132,10 +132,18 @@ type tryFault struct {
 	steps    atomic.Int64 // in the last batch
 	kind     atomic.Int64 // of the statement replaced
 	recovery atomic.Bool  // the statement replaced is a ROLLBACK TO
+	undo     atomic.Value // string: of the statement replaced in the last batch (rt.TryStep.Undo)
+}
+
+// undone is the savepoint a failure of the statement replaced in the last batch is undone by ("": none).
+func (f *tryFault) undone() string {
+	sp, _ := f.undo.Load().(string)
+	return sp
 }
 
 func (f *tryFault) apply(ops []rt.PipelineOp) {
 	at, k := f.at.Load(), int64(0)
+	f.undo.Store("")
 	for i := range ops {
 		if ops[i].Try == nil {
 			continue
@@ -148,6 +156,7 @@ func (f *tryFault) apply(ops []rt.PipelineOp) {
 				if k == at {
 					f.kind.Store(int64(steps[j].Kind))
 					f.recovery.Store(strings.HasPrefix(steps[j].SQL, "ROLLBACK TO "))
+					f.undo.Store(steps[j].Undo)
 					steps[j].SQL = faultSQL
 				}
 				k++
@@ -254,12 +263,29 @@ var tryFaultPrograms = []func(p *pgq.Pipeline, at int64){
 			p.If(inner.Committed(), func(p *pgq.Pipeline) { p.AddScoreOne(1000, at+3) })
 		})
 	},
+	func(p *pgq.Pipeline, at int64) { // blocks in both arms of an If, and Aborts behind a condition
+		hit, miss := p.AddScoreOne(1, at+1), p.AddScoreOne(1, at+9)
+		p.If(miss.Found(), func(p *pgq.Pipeline) {
+			p.Try(func(p *pgq.Pipeline) { p.AddScoreOne(100, at+2) }).Else(func(p *pgq.Pipeline) { p.AddScoreOne(100, at+3) })
+		}).Else(func(p *pgq.Pipeline) {
+			b := p.Try(func(p *pgq.Pipeline) {
+				p.AddScoreOne(1, at+2)
+				p.If(hit.Found(), func(p *pgq.Pipeline) { p.Abort(errFuzzAbort) })
+			}).Else(func(p *pgq.Pipeline) { p.AddScoreOne(1, at+3) })
+			p.Try(func(p *pgq.Pipeline) {
+				p.If(miss.Found(), func(p *pgq.Pipeline) { p.Abort(errFuzzAbort) })
+				p.AddScoreOne(2, at+3)
+			})
+			p.If(b.RolledBack(), func(p *pgq.Pipeline) { p.AddScoreOne(1000, at+1) })
+		})
+	},
 }
 
 // tryFaultRun runs program on rows of its own (at: a new multiple of 10 every time, so that no run waits for what
 // an earlier one left behind) and returns the scores of the rows after it (in a transaction the caller began, in
-// that transaction; "" when the transaction can no longer be read), and the pipeline's error.
-func tryFaultRun(t *testing.T, e engine, db *sql.DB, program func(*pgq.Pipeline, int64), at int64, userTx bool) (scores string, err error) {
+// that transaction; "" when the transaction can no longer be read), and the pipeline's error. f is the fault of
+// db's connections.
+func tryFaultRun(t *testing.T, e engine, db *sql.DB, f *tryFault, program func(*pgq.Pipeline, int64), at int64, userTx bool) (scores string, err error) {
 	t.Helper()
 	ctx := ctxT(t)
 	mustExec(t, db, "INSERT INTO sg_items VALUES ($1,1,'a',10,'new'),($1+1,1,'b',60,'new'),($1+2,1,'c',20,'new')", at+1)
@@ -299,14 +325,24 @@ func tryFaultRun(t *testing.T, e engine, db *sql.DB, program func(*pgq.Pipeline,
 	p := q.WithTx(tx).Pipeline(ctx)
 	program(p, at)
 	err = p.Flush()
-	return read(tx), err
+	scores = read(tx)
+	if sp := f.undone(); sp != "" {
+		if _, rerr := tx.ExecContext(ctx, "RELEASE SAVEPOINT "+sp); rerr == nil {
+			scores += tryLeft
+		}
+	}
+	return scores, err
 }
 
+// tryLeft marks the scores of a transaction that the batch left in the savepoint f.undone() names.
+const tryLeft = " (a savepoint left)"
+
 // A failure of any statement the blocks add either fails the batch with nothing committed (in a transaction the
-// caller began: the transaction aborted), or, only for one that raises an error on purpose (the verdict of a
-// block, the skip of an Else) where it was to raise it, leaves the state the sequential run leaves: the server
-// recovers from it as from that error, so the COMMIT runs (ErrCommittedResultUnreadable). The batch fails with
-// that failure, never with an error of the blocks'. Every run has rows of its own, so the lanes share a database.
+// caller began: the transaction aborted, unless the statement is in a body: then the blocks around it are undone
+// and the transaction is usable), or, only for one that raises an error on purpose (the verdict of a block, the
+// skip of an Else) where it was to raise it, leaves the state the sequential run leaves: the server recovers from
+// it as from that error, so the COMMIT runs (ErrCommittedResultUnreadable). The batch fails with that failure,
+// never with an error of the blocks'. Every run has rows of its own, so the lanes share a database.
 func TestRealEngineTryWireFaults(t *testing.T) {
 	t.Parallel()
 	forEachServer(t, func(t *testing.T, e engine) {
@@ -317,8 +353,8 @@ func TestRealEngineTryWireFaults(t *testing.T) {
 		le, db := fork(t, e)
 		setupItems(t, db)
 		var at atomic.Int64
-		run := func(t *testing.T, db *sql.DB, program func(*pgq.Pipeline, int64), userTx bool) (string, error) {
-			return tryFaultRun(t, e, db, program, at.Add(10), userTx)
+		run := func(t *testing.T, db *sql.DB, f *tryFault, program func(*pgq.Pipeline, int64), userTx bool) (string, error) {
+			return tryFaultRun(t, e, db, f, program, at.Add(10), userTx)
 		}
 		type use struct {
 			program int
@@ -328,7 +364,7 @@ func TestRealEngineTryWireFaults(t *testing.T) {
 		plain := openWire(t, le.dsn, false)
 		for pi, program := range tryFaultPrograms {
 			for _, userTx := range []bool{false, true} {
-				w, err := run(t, plain, program, userTx)
+				w, err := run(t, plain, &tryFault{}, program, userTx)
 				if err != nil {
 					t.Fatalf("program %d: sequentially: %v", pi, err)
 				}
@@ -344,13 +380,13 @@ func TestRealEngineTryWireFaults(t *testing.T) {
 				for u, want := range want {
 					program := tryFaultPrograms[u.program]
 					f.at.Store(-1)
-					if got, err := run(t, faulty, program, u.userTx); err != nil || got != want {
+					if got, err := run(t, faulty, f, program, u.userTx); err != nil || got != want {
 						t.Fatalf("%+v, no fault: %v, %s, want %s", u, err, got, want)
 					}
 					steps := f.steps.Load()
 					for i := int64(lane); i < steps; i += testLanes {
 						f.at.Store(i)
-						got, err := run(t, faulty, program, u.userTx)
+						got, err := run(t, faulty, f, program, u.userTx)
 						kind := rt.TryStepKind(f.kind.Load())
 						name := fmt.Sprintf("%+v, statement %d of %d (kind %d)", u, i, steps, kind)
 						if err == nil {
@@ -363,6 +399,16 @@ func TestRealEngineTryWireFaults(t *testing.T) {
 						// in a failed transaction, the server refuses what takes a ROLLBACK TO's place unread
 						if !strings.Contains(err.Error(), "sqlgen_fault") && !(f.recovery.Load() && strings.Contains(err.Error(), "25P02")) {
 							t.Errorf("%s: the batch failed with %v, not with the failure", name, err)
+						}
+						if undo := f.undone(); u.userTx && undo != "" {
+							// in a body: usable, the blocks undone (or, raised where it was to raise, recovered from)
+							switch {
+							case got == "" || strings.HasSuffix(got, tryLeft):
+								t.Errorf("%s: %v, in the body of %s: the transaction is left %q", name, err, undo, got)
+							case (kind == rt.TryStepVerdict || kind == rt.TryStepSkip) && got == want:
+								recovered++
+							}
+							continue
 						}
 						// what the batch did stood: committed, or (in a transaction the caller began) still usable
 						stood := got != "10,60,20"
