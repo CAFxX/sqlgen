@@ -16,6 +16,7 @@ import (
 
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/pricing"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/pricing/internal/pricingdb"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/sellers"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/testpg"
 	"github.com/CAFxX/sqlgen/runtime"
@@ -241,7 +242,7 @@ func TestConstructorsRefuseWhatCannotBeStored(t *testing.T) {
 		}
 	}
 	if ref := strings.Repeat("é", pricing.MaxReferenceLength); get(
-		pricing.ParseCheckoutReference(ref))(t) != pricing.CheckoutReference(ref) {
+		pricing.ParseCheckoutReference(ref))(t).String() != ref {
 		t.Error("the longest reference")
 	}
 	if code != "SAVE10" {
@@ -255,6 +256,31 @@ func TestConstructorsRefuseWhatCannotBeStored(t *testing.T) {
 		d != get(pricing.Fixed(1))(t) {
 		t.Errorf("DiscountFrom fixed: %v, %v", d, err)
 	}
+}
+
+// The bound of a checkout reference is the database's (the CHECK of the column), and a reference
+// that was not parsed (the zero value) is never sent.
+func TestTheReferenceBoundIsTheDatabases(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	var check string
+	if err := w.shop.DB().QueryRow(`SELECT pg_get_constraintdef(oid) FROM pg_constraint
+		WHERE conrelid = 'pricing.redemptions'::regclass
+		AND conname = 'redemptions_reference_check'`).Scan(&check); err != nil {
+		t.Fatal(err)
+	}
+	if want := fmt.Sprintf("char_length(reference) <= %d)", pricing.MaxReferenceLength); !strings.Contains(
+		check, want) {
+		t.Errorf("the database's bound is %s, want %s", check, want)
+	}
+	defer func() {
+		if recover() == nil {
+			t.Error("a redemption of the zero reference was queued")
+		}
+	}()
+	p := pricingdb.New(w.app.SQL()).Pipeline(context.Background()) // never flushed
+	pricing.In(p.Runtime(), w.tenant).Redeem("SAVE10", runtime.Val(int64(1)),
+		pricing.CheckoutReference{})
 }
 
 func second[A, B any](_ A, b B) B { return b }
@@ -568,9 +594,13 @@ func (w *world) coupon(t *testing.T, code string, max *int64, perParty int32, p 
 
 func (w *world) redeem(code pricing.CouponCode, party int64,
 	reference string) (pricing.Terms, error) {
+	ref, err := pricing.ParseCheckoutReference(reference)
+	if err != nil {
+		return pricing.Terms{}, err
+	}
 	var r pricing.Redemption
 	if err := w.write(func(o pricing.Ops, _ *runtime.Pipeline) {
-		r = o.Redeem(code, runtime.Val(party), pricing.CheckoutReference(reference))
+		r = o.Redeem(code, runtime.Val(party), ref)
 	}); err != nil {
 		return pricing.Terms{}, err
 	}
@@ -592,7 +622,8 @@ func TestARedemptionIsTimedWhenItIsMade(t *testing.T) {
 	// opens after the transaction began and (being made after it) before the redemption
 	c := w.coupon(t, "OPENED", nil, 1, promo{from: began.Add(time.Microsecond)})
 	p, flush := w.open(tx)
-	r := pricing.In(p, w.tenant).Redeem(c.code, runtime.Val(party), "checkout-1")
+	r := pricing.In(p, w.tenant).Redeem(c.code, runtime.Val(party),
+		get(pricing.ParseCheckoutReference("checkout-1"))(t))
 	if err := flush(); err != nil {
 		t.Fatalf("a redemption inside the window: %v", err)
 	}
@@ -643,9 +674,10 @@ func TestRedemptionRules(t *testing.T) {
 
 	// a retry (the same party and reference) finds the redemption it made and counts nothing
 	var first, again pricing.Redemption
+	order1 := get(pricing.ParseCheckoutReference("order-1"))(t)
 	if err := w.write(func(o pricing.Ops, _ *runtime.Pipeline) {
-		first = o.Redeem(save.code, runtime.Val(alice), "order-1")
-		again = o.Redeem(save.code, runtime.Val(alice), "order-1")
+		first = o.Redeem(save.code, runtime.Val(alice), order1)
+		again = o.Redeem(save.code, runtime.Val(alice), order1)
 	}); err != nil {
 		t.Fatalf("a retry: %v", err)
 	}

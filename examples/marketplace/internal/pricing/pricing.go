@@ -206,8 +206,11 @@ func (r Redemption) Get() (id int64, terms Terms, err error) {
 // the counters refuse it past either.
 func (o Ops) Redeem(code CouponCode, party runtime.Arg[int64],
 	reference CheckoutReference) Redemption {
+	if reference == (CheckoutReference{}) {
+		panic("pricing: Redeem of the zero CheckoutReference (ParseCheckoutReference makes one)")
+	}
 	platform.RequireReadCommitted(o.pl.Runtime(), RuleReadCommitted)
-	ref := string(reference)
+	ref := reference.s
 	o.pl.LockRedemption(string(code), ref, o.tenant)
 	o.pl.RecordRedemption(o.tenant, string(code), ref, party)
 	found := o.pl.RedemptionOf(o.tenant, string(code), ref, party).AssertFound().Label(

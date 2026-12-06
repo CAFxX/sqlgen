@@ -38,10 +38,10 @@ func TestWritesTakeTurnsWithTheWriteInFlight(t *testing.T) {
 		return w.count(t, `SELECT redeemed_count FROM pricing.coupons WHERE tenant_id = $1
 			AND id = $2`, int64(w.tenant), c.id)
 	}
-	redeem := func(c shopCoupon, party int64,
-		reference pricing.CheckoutReference) func(*runtime.Pipeline) {
+	redeem := func(c shopCoupon, party int64, reference string) func(*runtime.Pipeline) {
+		ref := get(pricing.ParseCheckoutReference(reference))(t)
 		return func(p *runtime.Pipeline) {
-			pricing.In(p, w.tenant).Redeem(c.code, runtime.Val(party), reference)
+			pricing.In(p, w.tenant).Redeem(c.code, runtime.Val(party), ref)
 		}
 	}
 	setPrice := func(listing, price int64) func(*runtime.Pipeline) {
@@ -111,10 +111,11 @@ func TestWritesRefuseSnapshotIsolation(t *testing.T) {
 	listing := w.listing(t)
 	party := w.shop.Party(t, "Alice")
 	c := w.coupon(t, "ISOLATED", nil, 1, promo{})
+	ref := get(pricing.ParseCheckoutReference("checkout-1"))(t)
 	ops := map[string]func(*runtime.Pipeline){
 		"FollowAskingPrices": func(p *runtime.Pipeline) { w.changePrice(p, listing, 500) },
 		"Redeem": func(p *runtime.Pipeline) {
-			pricing.In(p, w.tenant).Redeem(c.code, runtime.Val(party), "checkout-1")
+			pricing.In(p, w.tenant).Redeem(c.code, runtime.Val(party), ref)
 		},
 	}
 	for name, op := range ops {
