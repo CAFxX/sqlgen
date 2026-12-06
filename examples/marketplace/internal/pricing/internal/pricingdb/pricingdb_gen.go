@@ -218,8 +218,8 @@ var descEndOpenPrices = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Package:    "pricingdb",
 	StmtVerb:   rt.VerbSelect,
 	DataModCTE: true,
-	HoistWith:  true, WithSeg: 2, WithEnd: 151, WithMain: 152,
-	Segments: []string{"WITH ended AS (\n  UPDATE pricing.listing_prices lp\n  SET period = tstzrange(lower(lp.period), statement_timestamp(), '[)')\n  FROM (", ") AS a\n  WHERE lp.tenant_id = ", " AND lp.listing_id = a.listing_id\n    AND upper_inf(lp.period) AND lp.price_minor <> a.price_minor\n    AND lower(lp.period) < transaction_timestamp()\n)\nSELECT statement_timestamp() AS at", "", ""},
+	HoistWith:  true, WithSeg: 2, WithEnd: 149, WithMain: 150,
+	Segments: []string{"WITH ended AS (\n  UPDATE pricing.listing_prices lp\n  SET period = tstzrange(lower(lp.period), statement_timestamp(), '[)')\n  FROM (", ") AS a\n  WHERE lp.tenant_id = ", " AND lp.listing_id = a.listing_id\n    AND upper_inf(lp.period) AND lp.price_minor <> a.price_minor\n    AND lower(lp.period) < statement_timestamp()\n)\nSELECT statement_timestamp() AS at", "", ""},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotQuery},
 		{Kind: rt.SlotScalar},

@@ -207,9 +207,10 @@ func TestAPriceTakesEffectWhenItIsSet(t *testing.T) {
 
 // A change takes effect when it is made, not when its transaction began: a quote taken in between,
 // at an instant before the change, reads the old price, and so does the history once the change
-// has committed (the price at an instant that has passed is not rewritten). Of the time between
-// the change and its commit nothing can be said: a quote then reads the old price, the history
-// after the commit the new one.
+// has committed. The instants between the change and its commit are the exception: the new period
+// starts at the change and is seen from the commit, so a quote taken then reads the old price and
+// the same quote after the commit the new one (the price at those instants is rewritten; the
+// window is as long as the transaction stays open after the change).
 func TestAPriceTakesEffectWhenTheChangeIsMade(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -227,18 +228,28 @@ func TestAPriceTakesEffectWhenTheChangeIsMade(t *testing.T) {
 	if err := flush(); err != nil {
 		t.Fatal(err)
 	}
+	var window time.Time
+	if err := w.shop.DB().QueryRow(`SELECT clock_timestamp()`).Scan(&window); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.quote(t, window, listing)[0].PriceMinor; got != 1000 {
+		t.Fatalf("before the commit, after the change: %d", got)
+	}
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
 	if got := w.quote(t, between, listing)[0].PriceMinor; got != 1000 {
 		t.Fatalf("the price at %v was quoted 1000 then, and is %d now", between, got)
 	}
+	if got := w.quote(t, window, listing)[0].PriceMinor; got != 2000 {
+		t.Fatalf("the price at %v was quoted 1000 before the commit, and is %d now", window, got)
+	}
 }
 
 // A price change that cannot be made is refused as a whole, and leaves the asking price and the
 // history as they were: one the listing refuses, and one the history refuses after the asking
-// price was written (a second change of the listing in the transaction that changed it, which is
-// not dropped silently).
+// price was written (the listing has a period that a bypassing writer opened in the future, which
+// is not ended, since nothing is written into the future, and not dropped silently).
 func TestPriceChangesAreRefusedWholesale(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -246,6 +257,10 @@ func TestPriceChangesAreRefusedWholesale(t *testing.T) {
 	if err := w.setPrice(listing, 900); err != nil {
 		t.Fatal(err)
 	}
+	future := time.Now().Add(time.Hour)
+	w.endHistory(t, listing, future)
+	w.shop.Exec(t, `INSERT INTO pricing.listing_prices (tenant_id, listing_id, period, price_minor)
+		VALUES ($1, $2, tstzrange($3, NULL, '[)'), 950)`, w.tenant, listing, future)
 	before := w.history(t, listing)
 	err := w.setPrice(listing, -1)
 	if platform.Constraint(err) != "listings_price_minor_check" {
@@ -255,12 +270,8 @@ func TestPriceChangesAreRefusedWholesale(t *testing.T) {
 		t.Errorf("an unknown listing: %v", err)
 	}
 	// a change the history refuses after the asking price was written
-	err = w.write(func(_ pricing.Ops, p *runtime.Pipeline) {
-		w.changePrice(p, listing, 700)
-		w.changePrice(p, listing, 600)
-	})
-	if refusal(err) != pricing.PriceOverlaps {
-		t.Errorf("two changes in one transaction: %v", err)
+	if err := w.setPrice(listing, 700); refusal(err) != pricing.PriceOverlaps {
+		t.Errorf("a change before a period of the future: %v", err)
 	}
 	if asking := w.count(t, `SELECT price_minor FROM sellers.listings WHERE tenant_id = $1
 		AND id = $2`, int64(w.tenant), listing); asking != 900 {
@@ -273,6 +284,42 @@ func TestPriceChangesAreRefusedWholesale(t *testing.T) {
 	if after := w.history(t, listing); !slices.EqualFunc(before, after, same) {
 		t.Fatalf("refused changes altered the history: %+v then %+v", before, after)
 	}
+}
+
+// A change follows one that committed after its transaction began (whichever of the two began
+// first), and one made earlier in its transaction: it is made after either, so it ends the period
+// there, at its own instant.
+func TestAChangeFollowsTheChangesBeforeIt(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	listing := w.listing(t)
+	older, _ := testpg.BeginScoped(t, w.app.SQL(), w.tenant, nil)
+	newer, _ := testpg.BeginScoped(t, w.app.SQL(), w.tenant, nil)
+	for i, tx := range []*sql.Tx{newer, older} {
+		p, flush := w.open(tx)
+		w.changePrice(p, listing, int64(1500+100*i))
+		if err := flush(); err != nil {
+			t.Fatalf("change %d: %v", i, err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.write(func(_ pricing.Ops, p *runtime.Pipeline) {
+		w.changePrice(p, listing, 700)
+		w.changePrice(p, listing, 600)
+	}); err != nil {
+		t.Fatalf("two changes in one transaction: %v", err)
+	}
+	h := w.history(t, listing)
+	prices := []int64{}
+	for _, p := range h {
+		prices = append(prices, p.PriceMinor)
+	}
+	if !slices.Equal(prices, []int64{600, 700, 1600, 1500, 1000}) {
+		t.Fatalf("prices %v", prices)
+	}
+	chain(t, h)
 }
 
 // The roles of the application can add a period and change only the end of one, never a price, a
@@ -355,29 +402,26 @@ func TestPeriodsAreProperInTheDatabase(t *testing.T) {
 	}
 }
 
-// Of any number of changes of one listing at once, each is made or refused whole (as
-// PriceOverlaps), at least one is made, and the history stays one chain.
+// Of any number of changes of one listing at once, each is made in turn, after the one before,
+// and the history stays one chain with a period for each.
 func TestConcurrentPriceChangesTakeTurns(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	listing := w.listing(t)
 	w.endHistory(t, listing, time.Now().Add(-time.Hour))
+	const changes = 6
 	for round := range 2 { // the first finds no period open, the second one
-		won := 0
-		for i, err := range testpg.Together(6, func(i int) error {
+		for i, err := range testpg.Together(changes, func(i int) error {
 			return w.setPrice(listing, int64(100*(round+1)+i))
 		}) {
-			switch {
-			case err == nil:
-				won++
-			case refusal(err) != pricing.PriceOverlaps:
-				t.Errorf("round %d: a loser %d failed with %v", round, i, err)
+			if err != nil {
+				t.Errorf("round %d: change %d failed with %v", round, i, err)
 			}
 		}
-		if won == 0 {
-			t.Fatalf("round %d: no change was made", round)
-		}
 		h := w.history(t, listing)
+		if len(h) != 1+changes*(round+1) {
+			t.Fatalf("round %d: %d periods", round, len(h))
+		}
 		chain(t, h[:len(h)-1]) // the oldest, ended above, is not followed by the next
 	}
 }

@@ -20,8 +20,11 @@ statements:
   # period is not at its asking price (or that has none: a new listing). One statement with the
   # update in a data-modifying CTE would find the open period it is ending still open: the
   # sub-statements of a WITH see the same snapshot. A listing whose price in force is its asking
-  # price is left alone, which makes a retry harmless. An open period that began after this
-  # transaction did (opened by this transaction, or by one that began later and committed first)
+  # price is left alone, which makes a retry harmless. A period is ended only when it began before
+  # the instant of the end (strictly, so no period is empty), which a period that an earlier change
+  # opened did: that change committed before this one could get the listing's row (or it is an
+  # earlier statement of this transaction), and the instant of a statement is when it starts. An
+  # open period that begins later (in the future: a bypassing writer's, or one of a clock set back)
   # is not ended, and the unique index of open periods refuses the new one instead: see
   # PriceOverlaps. Periods that never overlap are this discipline (a period is ended where the
   # next begins, nothing is written into the past or the future, and nothing but the end of a
@@ -41,7 +44,7 @@ statements:
         FROM (:asking:sqlgen.Query) AS a
         WHERE lp.tenant_id = :tenant_id:int64 AND lp.listing_id = a.listing_id
           AND upper_inf(lp.period) AND lp.price_minor <> a.price_minor
-          AND lower(lp.period) < transaction_timestamp()
+          AND lower(lp.period) < statement_timestamp()
       )
       SELECT statement_timestamp() AS at:time.Time
 

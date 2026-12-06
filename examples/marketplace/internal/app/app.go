@@ -159,7 +159,7 @@ func (a *App) SuspendSeller(ctx context.Context, tenant platform.TenantID, selle
 // ChangePrice changes a listing's price as of now: the asking price (what search shows) and the
 // price history (what a quote answers for any time) change together or not at all, and a change
 // is recorded in the audit log. A price change that the history refuses (pricing.PriceOverlaps: a
-// change of the listing made after this transaction began) undoes the asking price's too. A
+// period of the listing that begins in the future) undoes the asking price's too. A
 // change to the price in force (a retry) changes nothing and records nothing.
 func (a *App) ChangePrice(ctx context.Context, tenant platform.TenantID, listing, priceMinor int64,
 	actor *int64) error {

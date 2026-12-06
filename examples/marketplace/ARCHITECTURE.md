@@ -261,14 +261,19 @@ it (an order line cannot point at a listing of another marketplace).
   same instant. That every period ends where the next begins, so that periods never overlap, is this discipline of the
   statements, not a constraint (an exclusion constraint would need `btree_gist`, which ships code; a writer that
   bypasses the module can insert an overlapping period). Two writers of a listing take turns on the listing's row,
-  which the write of the asking price locks (`TestConcurrentPriceChangesTakeTurns`); a change that finds a period of
-  another price opened after its transaction began (by the same transaction, or by a change that began later) is
-  refused (`PriceOverlaps`). A price takes effect when it is set: there is no effective-from argument, so history is
-  never rewritten. **The history begins with the listing**: its first period starts when its asking price is first
-  written, and before that instant the listing has no price, so `pricing.EffectivePrices` (the price at an instant)
-  and `pricing.PricedOffers` (adding the best automatic promotion) have no row for it; nothing falls back to the
-  current asking price, which would rewrite the past (`TestAskingPriceWritesLeaveThePastAlone`). Both compose into
-  any statement like the other contracts.
+  which the write of the asking price locks (`TestConcurrentPriceChangesTakeTurns`): a change ends the period that
+  the one before it opened, whether that one committed while this transaction was open or was made earlier in it,
+  because it is made after it (`TestAChangeFollowsTheChangesBeforeIt`). Only a period that begins after the change
+  (a bypassing writer's period in the future, or a clock set back) is not ended, and the unique index then refuses
+  the change (`PriceOverlaps`). A price takes effect when it is set: there is no effective-from argument, so nothing
+  is written into the past, with one exception: the new period starts at the change but is seen from the commit, so
+  a quote of an instant in between, taken before the commit, reads the old price, and after the commit the new one.
+  That window lasts as long as the transaction stays open after the change, which is the caller's to keep short
+  (`TestAPriceTakesEffectWhenTheChangeIsMade`). **The history begins with the listing**: its first period starts
+  when its asking price is first written, and before that instant the listing has no price, so
+  `pricing.EffectivePrices` (the price at an instant) and `pricing.PricedOffers` (adding the best automatic promotion)
+  have no row for it; nothing falls back to the current asking price, which would rewrite the past
+  (`TestAskingPriceWritesLeaveThePastAlone`). Both compose into any statement like the other contracts.
 - **Promotions and coupons** (pricing): a promotion is a percent (basis points) or a fixed amount, marketplace-wide or
   of one seller, with a validity window; it applies by itself or only with a coupon. At most 20 automatic ones are
   active: `pricing.promotion_counts` holds the count with the limit as a `CHECK`, and creating and ending a promotion

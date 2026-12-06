@@ -70,8 +70,8 @@ const (
 	CouponUnavailable Refusal = iota + 1
 	// PartyLimitReached: the party has redeemed the coupon as often as it may.
 	PartyLimitReached
-	// PriceOverlaps: the listing has a price period open at or after the new one's start (it
-	// opened in the same transaction or at the same time as another change).
+	// PriceOverlaps: the listing has a price period open that begins at or after the change (in
+	// the future: a bypassing writer's, or one of a clock set back), which is not ended.
 	PriceOverlaps
 	// TooManyPromotions: the marketplace has MaxAutomaticPromotions already.
 	TooManyPromotions
@@ -100,15 +100,16 @@ func AsRefusal(err error) (Refusal, bool) {
 // their own pipeline, after the write. asking is their query of the listings they wrote (columns
 // listing_id, price_minor). For each listing whose price in force is not its asking price it ends
 // the open period and opens one at that price, at the instant the change is made (the database's
-// statement_timestamp(): not the start of the transaction, which may be long before), so that
-// what the price was at any instant that has passed never changes; a new listing gets its first
-// period. A listing whose price in force is its asking price is left alone, so a retry is
-// harmless. Changes of one listing take turns on the listing's row, which the write locked (see
-// sellers.PriceHistory), and see what the change they waited for committed (the transaction must
-// be READ COMMITTED: RuleReadCommitted); a change that finds a period of another price opened
-// after its transaction began (by the same transaction, or by a change that began later) is
-// PriceOverlaps. It returns the future of the periods it opened: one per listing whose price
-// changed.
+// statement_timestamp(): not the start of the transaction, which may be long before); a new
+// listing gets its first period. What the price was at an instant that had passed when the change
+// committed never changes; the instants between the change and its commit do (the new period
+// starts at the change and is seen from the commit), so a caller keeps that short. A listing whose
+// price in force is its asking price is left alone, so a retry is harmless. Changes of one listing
+// take turns on the listing's row, which the write locked (see sellers.PriceHistory), and see what
+// the change they waited for committed (the transaction must be READ COMMITTED:
+// RuleReadCommitted), so each ends the period the one before it opened, as does a second change
+// in one transaction; a period that begins after the change is not ended (PriceOverlaps). It
+// returns the future of the periods it opened: one per listing whose price changed.
 func FollowAskingPrices(p *runtime.Pipeline, tenant platform.TenantID,
 	asking runtime.Query) *runtime.ExecFuture {
 	platform.RequireReadCommitted(p, RuleReadCommitted)
