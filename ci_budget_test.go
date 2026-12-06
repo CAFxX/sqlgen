@@ -92,7 +92,12 @@ func TestEveryEngineRunsEveryShard(t *testing.T) {
 	if err := yaml.Unmarshal(raw, &compose); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := job.engines(), slices.Sorted(maps.Keys(compose.Services)); !slices.Equal(got, want) {
+	var served []string // the engines of the job, a comma separated pair sharing a runner counted as two
+	for _, e := range job.engines() {
+		served = append(served, strings.Split(e, ",")...)
+	}
+	slices.Sort(served)
+	if got, want := served, slices.Sorted(maps.Keys(compose.Services)); !slices.Equal(got, want) {
 		t.Errorf("the engines job runs %v, docker-compose.yml has %v", got, want)
 	}
 	shards, others := map[string][]string{}, map[string]int{}

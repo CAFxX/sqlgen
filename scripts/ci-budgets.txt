@@ -10,9 +10,7 @@ race                  180  # recorded 66
 engines-postgres15    150  # recorded 58
 engines-postgres18    180  # recorded 84 (the marketplace tests included)
 engines-cockroach     240  # recorded 111 (the longer of its two shards)
-engines-mysql84       150  # recorded 61
-engines-mysql97       150  # recorded 59
-engines-mariadb1011   150  # recorded 60
-engines-mariadb123    150  # recorded 41
+engines-mysql84,mysql97        150  # recorded TBD
+engines-mariadb1011,mariadb123 150  # recorded TBD
 engines-tidb          180  # recorded 73
 engines-yugabyte    300  # recorded 151 (the longest of its three shards)

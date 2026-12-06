@@ -107,7 +107,7 @@ jobs:
         run: scripts/ci-budget.sh race "$CI_STARTED" "${{ steps.go.outputs.restored }}"
 
   # Real engines: the same docker-compose.yml used locally (`make engines-up`), one engine per job so a
-  # failure names the engine/version. SQLGEN_REQUIRE_ENGINES=1 turns a missing DSN into a failure,
+  # failure names the engine/version (CockroachDB and YugabyteDB: and the shard). SQLGEN_REQUIRE_ENGINES=1 turns a missing DSN into a failure,
   # so this job can never go green by skipping. Every engine runs the full suite per push, its tests in parallel,
   # each in a database of its own; .github/workflows/nightly.yml adds the larger-scale fuzz soak.
   engines:
@@ -119,7 +119,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        engine: [postgres15, postgres18, mysql84, mysql97, mariadb1011, mariadb123, tidb]
+        # a comma separated pair shares one runner: mostly setup (checkout, Go, image pulls), and each of its engines'
+        # suites is short, so one job costs less than two, to run and to wait for in the runner queue
+        engine: [postgres15, postgres18, 'mysql84,mysql97', 'mariadb1011,mariadb123', tidb]
         # CockroachDB (2 runners) and YugabyteDB (3; its DDL is slow, and more parallelism per runner costs more
         # memory than it has) split the integration suite over runners by recorded duration
         # (scripts/test-durations-<engine>.txt). Shard 1 runs the engine's other suites too.
@@ -174,4 +176,4 @@ jobs:
         run: scripts/ci-budget.sh engines-${{ matrix.engine }} "$CI_STARTED" "${{ steps.go.outputs.restored }}"
       - name: engine logs on failure
         if: failure()
-        run: docker compose logs --no-color ${{ matrix.engine }} | tail -200
+        run: docker compose logs --no-color $(echo "${{ matrix.engine }}" | tr , ' ') | tail -200
