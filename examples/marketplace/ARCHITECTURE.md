@@ -121,10 +121,13 @@ it (an order line cannot point at a listing of another marketplace).
   statements that list tenants do not), so the planner uses the
   tenant-first indexes and a missing RLS context can never widen a result.
 - **Row-level security as defense in depth.** Every tenant table has `ENABLE` and `FORCE ROW LEVEL SECURITY` and one
-  policy `tenant_id = platform.current_tenant_id()` for reads and for `WITH CHECK`; the helper
-  `platform.enable_tenant_rls(table)` makes it one line per table in a migration. With no tenant context the function
-  returns NULL, the policy is false, and the table reads as empty and refuses writes: default deny. `tenants.tenants` is read-only for the application role
-  (a SELECT policy and no write privilege): provisioning is the control plane's.
+  policy, `USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::bigint)`, for reads and (having no
+  `WITH CHECK` of its own) for writes. Its module's migration spells out two plain statements per table (the
+  `ALTER TABLE` and the `CREATE POLICY`, 21 times over): no helper function, because a function is stored code, and no
+  generator, because the repetition is short, greppable and checked (`TestEveryTenantTableFollowsTheTenancyRules`
+  fails for a table that lacks the pair or words it differently). With no tenant context the setting is NULL, the
+  policy is false, and the table reads as empty and refuses writes: default deny. `tenants.tenants` is read-only for
+  the application role (a SELECT policy and no write privilege): provisioning is the control plane's.
 - **The context is transaction-local.** `platform.DB.Read/Write` queue `set_config('app.tenant_id', $1, true)` as
   the first step of the pipeline's transaction; `is_local = true` makes it vanish at COMMIT/ROLLBACK, so it can never
   leak to the next user of a pooled connection. On the wire path the step costs nothing (it is one more statement in
@@ -159,9 +162,12 @@ it (an order line cannot point at a listing of another marketplace).
   never for something a query filters on. Variants and attributes that drive a purchase are relational or typed EAV.
 - **EAV** (catalog): definitions tied to a category and inherited by its subtree; values typed by a discriminator
   checked against the definition by a composite FK, exactly one typed column set (a `CHECK`), enum options tied to
-  the same attribute by FK, applicability to the product's category by triggers (on a value write, a product's
-  category change, a category move, and a definition changing category, which is refused; value writers take the
-  tenant's category lock shared, category moves exclusive, so a move and a value written below it cannot both pass).
+  the same attribute by FK, applicability to the product's category by the catalog's statements (the writes that
+  could strand a value, that is a value write, a product's category change and a category move, each check afterwards
+  and fail the pipeline; value writers take the tenant's category lock shared, category moves exclusive, so a move and
+  a value written below it cannot both pass, and hold the products they write for `FOR SHARE`, so that a product's
+  change of category, which updates the row, and a value written for it cannot both pass either), and a definition's
+  category fixed by privilege (the column is left out of the UPDATE grant).
   Decimal attributes are specifications, never money, and they are exact end to end: written, read back (the product
   page too) and used as range bounds and facet bounds as `platform.Decimal` (a string in JSON), never as `float64`. Tests:
   `TestAttributeValuesAreTypedAndScoped`, `TestFacetBoundsFindWhatTheyCameFrom`.
@@ -170,10 +176,11 @@ it (an order line cannot point at a listing of another marketplace).
   that accepts it, so no page or facet shows a value a search refuses (`TestDatabaseAdmitsWhatSearchCanFilterOn` and
   `TestNewestPagesAtTheBoundsOfCreationTimes` pin the two).
 - **Graph** (catalog): the category tree is an adjacency list with recursive CTEs and a concurrency-safe acyclicity
-  trigger (a per-tenant advisory lock taken by every re-parenting, so the second of two opposite moves waits and
-  then sees the first; `TestCategoryTreeCannotBecomeCyclic` includes a deterministic race that fails without the
-  lock; the guard needs READ COMMITTED and raises a serialization failure under any other isolation level, because a
-  snapshot taken before the wait cannot see the move it waited for); `product_relations` is a typed edge table with real FKs (symmetric kinds stored once, smaller id first),
+  guard (`MoveCategory` queues a per-tenant advisory lock, a guard statement that returns a row for a move under the
+  category's own subtree, and the update; the second of two opposite moves waits for the lock and then sees the first;
+  `TestCategoryTreeCannotBecomeCyclic` includes a deterministic race that fails without the lock; the writes that
+  take the lock are refused under any isolation level but READ COMMITTED, because a snapshot taken before the wait
+  cannot see the move it waited for); `product_relations` is a typed edge table with real FKs (symmetric kinds stored once, smaller id first),
   traversed with a cycle-safe recursive CTE. A bundle explodes into its leaf components level by level, the
   quantities of a component added up at each level, so the cost grows with the links read and not with the paths
   through them (exponential in the depth). It is bounded: 32 levels, 1000 links (one counting once per level it is
@@ -190,8 +197,8 @@ it (an order line cannot point at a listing of another marketplace).
   limit, the limit plus one, an over-limit batch that stores nothing, a race for the last place),
   `TestCountersAreTheNumberOfRows` (random sequences), `TestOnlyBundlesAreCounted`.
 - **Bundle graph** (catalog): a write of `part_of_bundle` edges (`ImportRelations`, at most 200 edges a call) is the
-  guards' pipeline, all on the caller's transaction: `NeedsReadCommitted` (a row under any other isolation level, which
-  fails the pipeline: the guards see what the writer they waited for committed only under READ COMMITTED), the tenant's
+  guards' pipeline, all on the caller's transaction: `platform.RequireReadCommitted` (which
+  fails the pipeline under any other isolation level: the guards see what the writer they waited for committed only under READ COMMITTED), the tenant's
   bundle-graph advisory lock (`LockBundleGraph`, exclusive, until the transaction ends; written as a bare `SELECT
   pg_advisory_xact_lock(...)` because `SELECT 1 FROM pg_advisory_xact_lock(k) WHERE <check>` never takes the lock when
   the check is false), the write with its counter, then three guard statements that must return no row:
@@ -211,14 +218,16 @@ it (an order line cannot point at a listing of another marketplace).
   `TestBundleEdgesThatCloseACycleTogetherTakeTurns` and `...PassTheBoundsTogetherTakeTurns` (a held transaction
   between the statements of the first writer; the second must wait), `TestBundleWritesRefuseSnapshotIsolation`.
   Removing any one guard fails at least one of them.
-- **Prices** (pricing): `pricing.listing_prices` keeps every period a listing had a price, as a `tstzrange`; an
-  exclusion constraint (`btree_gist`) refuses two periods of one listing that overlap, and the roles of the
+- **Prices** (pricing): `pricing.listing_prices` keeps every period a listing had a price, as a `tstzrange`; a
+  unique index allows one open period per listing, and the roles of the
   application may update the period column only (`GRANT UPDATE (period)`), never the price, and may not delete or
-  truncate. `SetPrice` is three statements of one pipeline (take the listing's advisory lock, end the open period
-  at the database's `now()`, start the next from it): PostgreSQL does not allow `ON CONFLICT` with an exclusion
-  constraint, and two writers of a listing with no open period would insert one each and deadlock in the
-  constraint, so the lock makes them take turns (`TestConcurrentPriceChangesTakeTurns`); a change that finds a period
-  opened at or after its own start is refused by the constraint (`PriceOverlaps`). A price takes effect when it is set: there is no
+  truncate. `SetPrice` is a pipeline of one READ COMMITTED check, the listing's advisory lock and two statements
+  (end the open period at the database's `now()`, start the next from it): that every period ends where the next
+  begins, so that periods never overlap, is this discipline of the statements, not a constraint (an exclusion
+  constraint would need `btree_gist`, which ships code; a writer that bypasses the module can insert an
+  overlapping period). The lock makes two writers of a listing take turns instead of racing into the unique
+  index (`TestConcurrentPriceChangesTakeTurns`); a change that finds a period open at or after its own start
+  is refused by the index (`PriceOverlaps`). A price takes effect when it is set: there is no
   effective-from argument, so history is never rewritten, and a retry that sets the price already in force changes
   nothing. The asking price on `sellers.listings` is what search and the pages show (`app.ChangePrice` changes
   both in one transaction); `pricing.EffectivePrices` (price at an instant, falling back to the asking price before
@@ -230,7 +239,7 @@ it (an order line cannot point at a listing of another marketplace).
   promotion move it in the same statement. A coupon has a redemption limit overall and per party, each a counter with
   its `CHECK` (`coupons.redeemed_count`, `coupon_parties.redeemed_count` against the limit copied from the coupon by
   a composite FK). A redemption is a lock statement (the attempts at one coupon and reference take turns, so that a
-  retry waits for the attempt it retries and finds it: `TestARetryWaitsForTheAttemptItRetries`) and then one
+  retry waits for the attempt it retries and finds it: `TestWritesTakeTurnsWithTheWriteInFlight`) and then one
   statement: a CTE checks that the coupon and its promotion are live and the reference unused, the party counter and the coupon counter are incremented, and the redemption is inserted. The
   violation of either limit is a named constraint, so of any number of concurrent redemptions exactly as many succeed
   as the limits allow. The roles of the application cannot update redemptions. The discount is computed in the one
@@ -259,7 +268,7 @@ it (an order line cannot point at a listing of another marketplace).
   checkout, `(workflow_id, effect)` for durable effects, the provider event id for webhooks. A retried bulk import
   returns the same ids (`TestImportsAreIdempotent`).
 - **Soft retire, not delete**: referenced rows are retired by status. The audit log cannot be updated, deleted or
-  truncated at all (`marketplace_app` has no privilege; triggers refuse it for everyone, the owner included).
+  truncated by the application and operator roles (they are granted INSERT and SELECT only); the owner role could.
 - **What shoppers may know of a product**: one on sale has a page and appears in searches and related products. Where
   it is part of a bundle, a retired one that was on sale (`products.activated_at`) keeps its title and quantity but no
   id; one that never was, a draft or a draft that was retired, shows its quantity only. The catalog's query withholds
@@ -268,14 +277,14 @@ it (an order line cannot point at a listing of another marketplace).
 ### What the database guarantees (pricing, inventory, the sizes of the catalog)
 
 The migrations of these modules hold declarative DDL only: tables, columns, `CHECK`, `UNIQUE`, foreign keys (composite,
-with the tenant), exclusion constraints, partial and unique indexes, RLS and `GRANT`/`REVOKE`; no function, trigger or
-procedure. A rule is enforced by one of three things, and it is said which:
+with the tenant), partial and unique indexes, RLS and `GRANT`/`REVOKE`; no function, trigger, procedure or extension
+(`btree_gist`, for an exclusion constraint, ships code). A rule is enforced by one of three things, and it is said which:
 
 - **By constraints and privileges, against any writer that is bound by them** (the roles of the application and the
   operator): every range and shape of a column (quantities, lengths, the movement kinds and their deltas), a counter
   within its limit (`stock_promised_within_backorder`, the `product_has_too_many_*` and `redemptions_*` checks,
-  `too_many_automatic_promotions`), at most one active hold of an item per holder, one movement per reference, price
-  periods that never overlap (`EXCLUDE`), and what privileges say: nobody but the owner of the tables updates or
+  `too_many_automatic_promotions`), at most one active hold of an item per holder, one movement per reference, at
+  most one open price period per listing, and what privileges say: nobody but the owner of the tables updates or
   deletes a movement, a redemption or a price (only the period of a price and the status and settlement time of a
   reservation can be updated), and no role of the application may delete or truncate. The tenant's rows are
   isolated by RLS as everywhere else.
@@ -284,7 +293,7 @@ procedure. A rule is enforced by one of three things, and it is said which:
   that a hold is promised only with room, shipped only unexpired and with the units on the shelf, ended once, that the
   bundle graph has no cycle and every bundle expands within the read bounds, that a
   redemption is counted against both limits exactly once, that a price changes only by ending the open period and
-  starting the next. Each is a conditional `INSERT`/`UPDATE ... WHERE`, a CTE that writes the rows and moves their
+  starting the next (so that the periods of a listing never overlap). Each is a conditional `INSERT`/`UPDATE ... WHERE`, a CTE that writes the rows and moves their
   counter or balance in the same statement, or a guard statement under a lock, with the row count asserted; the
   tests prove them against random histories and real concurrent transactions (`TestCountersAreTheNumberOfRows`,
   `TestRedemptionCountersAreTheRedemptions`, `TestTheLedgerReplaysToTheBalances`, `TestConcurrentOperationsConserveTheStock`).
@@ -292,8 +301,9 @@ procedure. A rule is enforced by one of three things, and it is said which:
   hand-written statement with the application's role where privileges allow): a balance or counter that no longer
   matches its rows (`stock_items`, `redeemed_count`, `product_sizes`, `promotion_counts` are updatable by the
   application role, because the statements update them), a hold promised without room or shipped expired, an ended
-  hold that was not settled by its statement, a bundle graph with a cycle or past the bounds of its expansion, and a changed
-  `period` of a price (the application role may update that column, because ending a period is an update). Reads
+  hold that was not settled by its statement, a bundle graph with a cycle or past the bounds of its expansion, overlapping
+  price periods, and a changed `period` of a price (the application role may update that column, because ending a
+  period is an update). Reads
   detect the drift that matters (`Reconcile` and `inventory.Consistent` compare the shelf, the promise, the ledger and
   the active holds); the repair is a decision of the operator, not of a trigger. Moving a rule from the second list
   to the first needs a trigger or a constraint trigger, which this example does not use.
@@ -308,6 +318,37 @@ adds `002_...sql`. The migration role is `marketplace_owner`; `GRANT`s to the ot
 `ALTER DEFAULT PRIVILEGES` in the module's first file, so later tables inherit them. The
 example is unreleased: files may still change, and a database made by an earlier version of it is recreated, not
 upgraded.
+
+### What the database guarantees
+
+Migrations are declarative: tables, columns, `CHECK`, `UNIQUE`, composite foreign keys, indexes, generated columns,
+row-level-security policies, `GRANT` and `REVOKE`, and nothing that stores code (no function, trigger or procedure:
+`TestMigrationsStoreNoCode`, which asks the migrated database for functions, triggers, rules, operators,
+casts, languages and extensions rather than reading the migrations). A rule that a constraint cannot state is a statement of the module's sqlgen
+configuration, queued on the caller's pipeline with an assertion; the generated package is private to the module
+(Go's `internal` rule), so those statements are the only writers the application has.
+
+| Rule | Kept by | Against a writer that goes around the module |
+|---|---|---|
+| keys, tenancy of references, types, enumerations, one typed column per value, an option of its attribute, a suspension explained | constraint | holds |
+| a tenant sees and writes only its rows | forced RLS policy | holds for the application role; the control plane bypasses it |
+| the audit log is append-only | privilege: INSERT and SELECT only | holds for the application and operator roles; the owner can rewrite it |
+| an attribute definition keeps its category | column privilege | same |
+| the category tree is acyclic | `MoveCategory`: tree lock, guard statement | does not hold; every recursive read of the tree still ends on a cycle (`UNION`, or `CYCLE` where a row carries its depth: `TestReadsOfACycleEnd`) |
+| an attribute value applies to its product's category | `SetAttributes` (tree lock shared, product rows `FOR SHARE`), `ImportProducts` (tree lock shared), `MoveCategory` (tree lock): lock, write, check | does not hold |
+| a published listing has an active seller | `Publish` (seller row `FOR SHARE`), `Suspend` (row updated, then listings paused), both READ COMMITTED only | does not hold |
+
+A writer that is not the module is the application role with raw SQL (a bug, an injection), the control plane, or the
+owner: each has the DML privileges of those tables, so each can write what the last three rules forbid. What the
+database cannot do for them it does not pretend to: the tests that pin them go through the module (the races
+deterministically, with a transaction held open between the module's own statements), and one case each writes around
+the module to show the rule is the module's (`TestSellerAndListingInvariants`, `TestAuditLogIsAppendOnly`). The
+transactions are READ COMMITTED, which these rules need: each statement of a pipeline then takes a new snapshot and
+sees what the writer it waited for committed. The tree-dependent writes and `Suspend` and `Publish` refuse any other
+level (`platform.RequireReadCommitted`; `TestTreeWritesRefuseSnapshotIsolation`,
+`TestSuspendAndPublishRefuseSnapshotIsolation`), and so do the writes of pricing (`SetPrice`, `Redeem`) and of inventory
+(`Receive`, `Adjust`, `Reserve`, `Release`, `Commit`, `ExpireDue`), each before its first lock
+(`TestWritesRefuseSnapshotIsolation` in both). Their races run held too: `TestWritesTakeTurnsWithTheWriteInFlight`.
 
 ## 7. Composition across modules
 
@@ -509,7 +550,7 @@ projections of stage 6. Planning on every flush is what keeps the filtered searc
 What a read costs must not depend on what the planner has been told. A marketplace that went on sale after the last
 `ANALYZE` (or in a database never analyzed) is, to the planner, one row per table, and with one row it re-runs a whole
 scope subquery for every row it joins: a search page took 82 s in CI instead of milliseconds. Three things keep that from
-happening. `platform.enable_tenant_rls` sets `STATISTICS 0` on `tenant_id`, so every tenant is guessed at the same
+happening. Every tenant table's migration sets `STATISTICS 0` on `tenant_id`, so every tenant is guessed at the same
 share of the table whether or not it was analyzed. The statements that combine a scope (the matches of a search) with
 the rows of another table read the scope once (`DISTINCT`) and probe the other table by key, with
 `CROSS JOIN LATERAL (...) OFFSET 0`, which no plan can fold back into a join; the facets keep their per-scope
@@ -635,10 +676,12 @@ them.
 8. **Cross-module FKs only onto declared key tables**, composite, `RESTRICT` (section 3); m14 only said "composite
    tenant keys".
 9. **Attribute keys are unique per tenant**, so an attribute shared by several categories is defined once at their
-   common ancestor (and applies to the whole subtree); applicability is a trigger because a foreign key cannot say it.
-10. **A sellers' invariant in the database**: a published listing needs an active seller, checked by a deferred
-    constraint trigger at COMMIT that share-locks the seller row (so a concurrent suspension waits and then pauses the
-    listing), so a use case may do both steps in any order but cannot commit a violation.
+   common ancestor (and applies to the whole subtree); applicability is a check of the module's statements because a foreign
+   key cannot say it.
+10. **A sellers' invariant in the module**: a published listing needs an active seller. `Publish` is a conditional
+    `UPDATE` that holds the seller row `FOR SHARE`; `Suspend` updates the row (which waits for any publication in
+    flight) and, as a statement of its own so that it takes a fresh snapshot, pauses the listings. A trigger would have
+    kept the rule against any writer; the choice is statements (see "What the database guarantees").
 11. **Dependencies**: no third-party dependency beyond pgx (through pgxwire) and the repository's own `verify`; DBOS
     arrives in stage 4 as the only addition.
 12. **Public ids are a `uuidv7()` column**, not encrypted keys or hashids: no key to manage, nothing to decode, ordered

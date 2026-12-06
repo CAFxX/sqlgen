@@ -281,7 +281,7 @@ func TestPeriodsAreProperInTheDatabase(t *testing.T) {
 	w.shop.Exec(t, `INSERT INTO pricing.listing_prices (tenant_id, listing_id, period, price_minor)
 		VALUES ($1, $2, '[2020-01-01,2021-01-01)', 1)`, w.tenant, listing)
 	const improper = "listing_prices_period_is_proper"
-	const overlap = "listing_prices_do_not_overlap"
+	const secondOpen = "listing_prices_one_open"
 	for name, c := range map[string]struct{ period, constraint string }{
 		"an empty period":              {`'empty'`, improper},
 		"a period from the beginning":  {`'(,)'`, improper},
@@ -290,7 +290,8 @@ func TestPeriodsAreProperInTheDatabase(t *testing.T) {
 		"a period including its end":   {`'[2021-01-01,2022-01-01]'`, improper},
 		"a proper closed period":       {`'[2019-01-01,2020-01-01)'`, ""},
 		"a proper open period":         {`'[2021-01-01,)'`, ""},
-		"an overlap":                   {`'[2020-06-01,2020-07-01)'`, overlap},
+		// not refused: that periods do not overlap is the statements' rule (see SetPrice)
+		"a bypassing writer's overlap": {`'[2020-06-01,2020-07-01)'`, ""},
 	} {
 		err := w.d.AsOwner(t, w.tenant, `INSERT INTO pricing.listing_prices (tenant_id, listing_id,
 			period, price_minor) VALUES ($1, $2, `+c.period+`, 1)`, int64(w.tenant), listing)
@@ -298,10 +299,18 @@ func TestPeriodsAreProperInTheDatabase(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
+	// a listing has one open period at most (the loop's inserts were rolled back)
+	w.shop.Exec(t, `INSERT INTO pricing.listing_prices (tenant_id, listing_id, period, price_minor)
+		VALUES ($1, $2, '[2021-01-01,)', 1)`, w.tenant, listing)
+	err := w.d.AsOwner(t, w.tenant, `INSERT INTO pricing.listing_prices (tenant_id, listing_id,
+		period, price_minor) VALUES ($1, $2, '[2023-01-01,)', 1)`, int64(w.tenant), listing)
+	if got := platform.Constraint(err); got != secondOpen {
+		t.Errorf("a second open period: %v", err)
+	}
 }
 
-// Of any number of changes of one listing at once, each is made or refused whole (as an overlap),
-// at least one is made, and the history stays one chain.
+// Of any number of changes of one listing at once, each is made or refused whole (as
+// PriceOverlaps), at least one is made, and the history stays one chain.
 func TestConcurrentPriceChangesTakeTurns(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)

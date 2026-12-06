@@ -148,20 +148,23 @@ func TestCategoryTreeCannotBecomeCyclic(t *testing.T) {
 
 	move := func(id int64, parent *int64) error {
 		return app.Write(ctx, tenant, func(p *runtime.Pipeline) error {
-			catalog.In(p, tenant).MoveCategory(id, parent).AssertFound()
+			catalog.In(p, tenant).MoveCategory(id, parent)
 			return nil
 		})
 	}
 
 	t.Run("a move under the own subtree is refused", func(t *testing.T) {
-		if err := move(ids[0], &ids[n-1]); !catalog.IsCategoryCycle(err) {
+		if err := move(ids[0], &ids[n-1]); catalog.Violated(err) != catalog.RuleAcyclic {
 			t.Fatalf("moving the root under its deepest descendant: %v", err)
 		}
-		if err := move(ids[3], &ids[3]); !catalog.IsCategoryCycle(err) {
+		if err := move(ids[3], &ids[3]); catalog.Violated(err) != catalog.RuleAcyclic {
 			t.Fatalf("a category as its own parent: %v", err)
 		}
 		if err := move(ids[n-1], &ids[0]); err != nil { // a legal move still works
 			t.Fatal(err)
+		}
+		if err := move(-1, &ids[0]); err == nil || catalog.Violated(err) != "" {
+			t.Fatalf("moving a category that does not exist: %v", err)
 		}
 	})
 
@@ -169,65 +172,18 @@ func TestCategoryTreeCannotBecomeCyclic(t *testing.T) {
 		// A under B and B under A are each legal against the committed tree. The second transaction
 		// must wait for the first to finish and then see its result; without the per-tenant lock
 		// both would commit.
-		pool := d.Open(t, platform.RoleApp, false)
-		begin := func() *sql.Tx {
-			tx, err := pool.BeginTx(ctx, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := tx.ExecContext(ctx, "SELECT set_config('app.tenant_id', $1, true)",
-				fmt.Sprint(int64(tenant))); err != nil {
-				t.Fatal(err)
-			}
-			return tx
-		}
 		a, b := ids[1], ids[2]
-		const mv = `UPDATE catalog.categories SET parent_id = $2 WHERE tenant_id = (SELECT
-			platform.current_tenant_id()) AND id = $1`
 		if err := move(a, &ids[0]); err != nil { // start from two siblings
 			t.Fatal(err)
 		}
 		if err := move(b, &ids[0]); err != nil {
 			t.Fatal(err)
 		}
-		first, second := begin(), begin()
-		var secondPID int
-		if err := second.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(
-			&secondPID); err != nil {
-			t.Fatal(err)
-		}
-		defer first.Rollback()
-		defer second.Rollback()
-		if _, err := first.ExecContext(ctx, mv, a, b); err != nil {
-			t.Fatal(err)
-		}
-		done := make(chan error, 1)
-		go func() {
-			if _, err := second.ExecContext(ctx, mv, b, a); err != nil {
-				done <- err
-				return
-			}
-			done <- second.Commit()
-		}()
-		for waiting := false; !waiting; {
-			select {
-			case err := <-done:
-				t.Fatalf("the second move did not wait for the first (%v): both would commit and "+
-					"form a cycle", err)
-			default:
-			}
-			if err := pool.QueryRowContext(
-				ctx,
-				`SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid = $1
-					AND wait_event = 'advisory')`, secondPID).Scan(&waiting); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if err := first.Commit(); err != nil {
-			t.Fatal(err)
-		}
-		if err := <-done; !catalog.IsCategoryCycle(err) {
-			t.Fatalf("the second move after the first committed: %v, want the cycle error", err)
+		err := race(t, d, tenant,
+			func(c catalog.Ops) { c.MoveCategory(a, &b) },
+			func(c catalog.Ops) { c.MoveCategory(b, &a) })
+		if catalog.Violated(err) != catalog.RuleAcyclic {
+			t.Fatalf("the second move after the first committed: %v, want the cycle refusal", err)
 		}
 	})
 
@@ -244,7 +200,7 @@ func TestCategoryTreeCannotBecomeCyclic(t *testing.T) {
 					switch err := move(id, &parent); {
 					case err == nil:
 						accepted.Add(1)
-					case catalog.IsCategoryCycle(err):
+					case catalog.Violated(err) == catalog.RuleAcyclic:
 						refused.Add(1)
 					default:
 						t.Error(err)
@@ -275,8 +231,9 @@ func TestCategoryTreeCannotBecomeCyclic(t *testing.T) {
 	})
 }
 
-// Typed EAV: the database refuses a value whose type, option, category or number of typed columns
-// is wrong.
+// Typed EAV: the database refuses a value whose type, option or number of typed columns is wrong
+// (that the attribute applies to the product's category is the module's statements' to refuse:
+// TestWritesKeepAttributeValuesApplicable).
 func TestAttributeValuesAreTypedAndScoped(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)
@@ -284,7 +241,7 @@ func TestAttributeValuesAreTypedAndScoped(t *testing.T) {
 	op := d.Open(t, platform.RoleOperator, false)
 	ctx := context.Background()
 
-	var laptop, memory, processor, refresh, layoutOpt int64
+	var laptop, memory, processor, layoutOpt int64
 	scan := func(dst *int64, q string, args ...any) {
 		t.Helper()
 		if err := op.QueryRowContext(ctx, q, append([]any{int64(tn.ID)}, args...)...).Scan(
@@ -299,8 +256,6 @@ func TestAttributeValuesAreTypedAndScoped(t *testing.T) {
 		`SELECT id FROM catalog.attribute_definitions WHERE tenant_id = $1 AND key = 'memory_gb'`)
 	scan(&processor,
 		`SELECT id FROM catalog.attribute_definitions WHERE tenant_id = $1 AND key = 'processor'`)
-	scan(&refresh,
-		`SELECT id FROM catalog.attribute_definitions WHERE tenant_id = $1 AND key = 'refresh_hz'`)
 	scan(&layoutOpt,
 		`SELECT o.id FROM catalog.attribute_options o JOIN catalog.attribute_definitions d
 			ON d.tenant_id = o.tenant_id AND d.id = o.attribute_id WHERE o.tenant_id = $1
@@ -343,12 +298,6 @@ func TestAttributeValuesAreTypedAndScoped(t *testing.T) {
 	try("an enum option of another attribute",
 		"product_attribute_values_tenant_id_attribute_id_option_id_fkey",
 		fmt.Sprintf(ins, "option_id", "$5"), laptop, processor, "enum", layoutOpt)
-	try("an attribute of monitors on a laptop", "product_attribute_values_applies",
-		fmt.Sprintf(ins, "int_value", "$5"), laptop, refresh, "integer", 144)
-	try("moving a product away from the category its values belong to",
-		"products_category_keeps_values",
-		`UPDATE catalog.products SET category_id = (SELECT id FROM catalog.categories
-			WHERE tenant_id = $1 AND slug = 'fiction') WHERE tenant_id = $1 AND id = $2`, laptop)
 	try("options exist only for enum attributes",
 		"attribute_options_tenant_id_attribute_id_value_type_fkey",
 		`INSERT INTO catalog.attribute_options (tenant_id, attribute_id, value, label) VALUES ($1,

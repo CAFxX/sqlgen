@@ -60,12 +60,104 @@ statements:
       FROM catalog.categories
       WHERE tenant_id = :tenant_id:int64 AND slug = :slug:string
 
-  # The database rejects a move under the category's own subtree (trigger categories_acyclic).
+  # Only the facade's MoveCategory may queue this: it runs behind the tree lock and the cycle guard,
+  # and is followed by the check of the values the move could strand.
   - name: MoveCategory
     kind: exec
     sql: |
       UPDATE catalog.categories SET parent_id = :new_parent_id:*int64
       WHERE tenant_id = :tenant_id:int64 AND id = :id:int64
+
+  # The category and every ancestor of it. UNION, not UNION ALL: a cycle written around the module
+  # ends the walk instead of looping it.
+  - name: CategoryLineage
+    kind: subquery
+    sql: |
+      WITH RECURSIVE up AS (
+        SELECT c.id, c.parent_id FROM catalog.categories c
+        WHERE c.tenant_id = :tenant_id:int64 AND c.id = :category_id:int64
+        UNION
+        SELECT c.id, c.parent_id FROM catalog.categories c
+        JOIN up ON c.tenant_id = :tenant_id AND c.id = up.parent_id)
+      SELECT id FROM up
+
+  # The guards of the category tree (ARCHITECTURE.md, "What the database guarantees"). A write that
+  # changes the tree or that depends on it takes the tenant's tree lock first (exclusive for the
+  # first, shared for the second), so that a check cannot pass against a tree that a concurrent
+  # write is about to change. Each lock is held to the end of the transaction. The check sees what
+  # the writer it waited for committed only under READ COMMITTED (platform.RequireReadCommitted,
+  # queued before the lock).
+
+  - name: LockCategoryTree
+    kind: exec
+    sql: |
+      SELECT pg_advisory_xact_lock(hashtextextended('catalog.categories', :tenant_id:int64))
+
+  - name: ShareCategoryTree
+    kind: exec
+    sql: |
+      SELECT pg_advisory_xact_lock_shared(hashtextextended('catalog.categories',
+        :tenant_id:int64))
+
+  # A row when the category would be moved under itself or one of its descendants: it is then an
+  # ancestor of (or is) its new parent.
+  - name: MoveMakesCycle
+    kind: many
+    sql: |
+      SELECT 1 AS cycle:int32
+      WHERE :id:int64 IN (:new_parent_lineage:sqlgen.Query)
+
+  # The products of a category and of every category below it (a scope of StrandedValues).
+  - name: ProductsUnder
+    kind: subquery
+    sql: |
+      WITH RECURSIVE below AS (
+        SELECT c.id FROM catalog.categories c
+        WHERE c.tenant_id = :tenant_id:int64 AND c.id = :category_id:int64
+        UNION
+        SELECT c.id FROM catalog.categories c
+        JOIN below b ON c.tenant_id = :tenant_id AND c.parent_id = b.id)
+      SELECT p.id AS product_id FROM catalog.products p
+      WHERE p.tenant_id = :tenant_id AND p.category_id IN (SELECT id FROM below)
+
+  - name: ProductsNamed
+    kind: subquery
+    sql: |
+      SELECT p.id AS product_id FROM catalog.products p
+      WHERE p.tenant_id = :tenant_id:int64 AND p.slug IN (:slugs:[]string)
+
+  # A value of a product of the scope (a query of product ids, column product_id) whose attribute
+  # does not apply to the product's category, that is, whose attribute's category is neither the
+  # product's category nor one of its ancestors. Run after the write that could have caused one.
+  # From each product of the scope to its values by lookups that depend on the row before (CROSS
+  # JOIN LATERAL ... OFFSET 0: no planner may fold them into a join of the products with the
+  # values, which one that knows nothing of the tables does as a nested loop of the two, see Hits
+  # in search).
+  - name: StrandedValues
+    kind: many
+    sql: |
+      SELECT scoped.product_id:int64, v.attribute_id:int64
+      FROM (SELECT DISTINCT s.product_id FROM (:scope:sqlgen.Query) AS s) AS scoped
+      CROSS JOIN LATERAL (
+        SELECT x.category_id FROM catalog.products x
+        WHERE x.tenant_id = :tenant_id:int64 AND x.id = scoped.product_id
+        OFFSET 0) AS p
+      CROSS JOIN LATERAL (
+        SELECT y.attribute_id FROM catalog.product_attribute_values y
+        WHERE y.tenant_id = :tenant_id AND y.product_id = scoped.product_id
+        OFFSET 0) AS v
+      WHERE NOT EXISTS (
+        SELECT 1 FROM catalog.attribute_definitions d
+        WHERE d.tenant_id = :tenant_id AND d.id = v.attribute_id
+          AND d.category_id IN (
+            WITH RECURSIVE up AS (
+              SELECT c.id, c.parent_id FROM catalog.categories c
+              WHERE c.tenant_id = :tenant_id AND c.id = p.category_id
+              UNION
+              SELECT c.id, c.parent_id FROM catalog.categories c
+              JOIN up ON c.tenant_id = :tenant_id AND c.id = up.parent_id)
+            SELECT id FROM up))
+      LIMIT 1
 
   # The direct children of a category named by its public id; without one, the roots. A category
   # that does not exist has no children.
@@ -90,6 +182,8 @@ statements:
       WHERE tenant_id = :tenant_id:int64 AND public_id = :public_id:platform.PublicID
 
   # The subtree below (and including) a category, depth first, with the path of names for display.
+  # CYCLE stops the walk where it would come back to a category: the tree is acyclic by the module's
+  # writes, not by a constraint, and a cycle written around the module must not make this loop.
   - name: CategoryTree
     kind: many
     result_type: CategoryNode
@@ -104,12 +198,13 @@ statements:
                t.sort_path || c.position::bigint || c.id
         FROM catalog.categories c
         JOIN tree t ON c.tenant_id = :tenant_id AND c.parent_id = t.id
-      )
+      ) CYCLE id SET is_cycle USING walked
       SELECT id:int64, parent_id:*int64, slug:string, name:string, depth:int32
       FROM tree
+      WHERE NOT is_cycle
       ORDER BY sort_path
 
-  # The path from the root down to a category: the breadcrumb.
+  # The path from the root down to a category: the breadcrumb (CYCLE: see CategoryTree).
   - name: CategoryAncestors
     kind: many
     result_type: CategoryCrumb
@@ -122,9 +217,10 @@ statements:
         SELECT c.id, c.public_id, c.parent_id, c.slug, c.name, u.up_by + 1
         FROM catalog.categories c
         JOIN up u ON c.tenant_id = :tenant_id AND c.id = u.parent_id
-      )
+      ) CYCLE id SET is_cycle USING walked
       SELECT id:int64, public_id:platform.PublicID, slug:string, name:string
       FROM up
+      WHERE NOT is_cycle
       ORDER BY up_by DESC
 
   # ---- Typed attributes (EAV) ----
@@ -167,7 +263,7 @@ statements:
              d.is_required:bool, d.is_filterable:bool
       FROM catalog.attribute_definitions d
       WHERE d.tenant_id = :tenant_id:int64
-        AND d.category_id IN (SELECT catalog.category_lineage(:tenant_id, :category_id:int64))
+        AND d.category_id IN (:lineage:sqlgen.Query)
       ORDER BY d.position, d.key
 
   - name: ApplicableAttributeOptions
@@ -178,14 +274,18 @@ statements:
       FROM catalog.attribute_options o
       JOIN catalog.attribute_definitions d ON d.tenant_id = o.tenant_id AND d.id = o.attribute_id
       WHERE o.tenant_id = :tenant_id:int64
-        AND d.category_id IN (SELECT catalog.category_lineage(:tenant_id, :category_id:int64))
+        AND d.category_id IN (:lineage:sqlgen.Query)
       ORDER BY o.attribute_id, o.position, o.value
 
   # Typed values, written by natural key. The column that matches the attribute's type must be set;
-  # the database checks the type, the applicability to the product's category and the option. A
-  # decimal is a specification (a screen size), written and read back as the exact number
-  # (platform.Decimal): never an amount of money. A number with more digits than the column keeps is
-  # refused, not rounded.
+  # the database checks the type and the option; that the attribute applies to the product's
+  # category is the facade's check (StrandedValues after this write, under the shared tree lock).
+  # The products are held FOR SHARE until the transaction ends: a write that changes a product's
+  # category updates the row, so it waits for this transaction (and checks against its values), and
+  # this one waits for it (its check then sees the new category). Neither would see the other's
+  # uncommitted write, and both would commit. A decimal is a specification (a screen size),
+  # written and read back as the exact number (platform.Decimal): never an amount of money. A
+  # number with more digits than the column keeps is refused, not rounded.
   - name: SetProductAttributes
     kind: exec
     sql: |
@@ -201,6 +301,7 @@ statements:
         JOIN catalog.attribute_definitions d ON d.tenant_id = :tenant_id AND d.key = v.key
         LEFT JOIN catalog.attribute_options o ON o.tenant_id = :tenant_id
           AND o.attribute_id = d.id AND o.value = v.option_value
+        FOR SHARE OF p
       ), counted AS (
         INSERT INTO catalog.product_sizes (tenant_id, product_id, attribute_values)
         SELECT :tenant_id, i.product_id, count(*) FROM incoming i
@@ -306,7 +407,14 @@ statements:
         AND NOT EXISTS (
           SELECT 1 FROM catalog.attribute_definitions d
           WHERE d.tenant_id = p.tenant_id AND d.is_required
-            AND d.category_id IN (SELECT catalog.category_lineage(p.tenant_id, p.category_id))
+            AND d.category_id IN (
+              WITH RECURSIVE up AS (
+                SELECT c.id, c.parent_id FROM catalog.categories c
+                WHERE c.tenant_id = p.tenant_id AND c.id = p.category_id
+                UNION
+                SELECT c.id, c.parent_id FROM catalog.categories c
+                JOIN up ON c.tenant_id = p.tenant_id AND c.id = up.parent_id)
+              SELECT id FROM up)
             AND NOT EXISTS (
               SELECT 1 FROM catalog.product_attribute_values v
               WHERE v.tenant_id = p.tenant_id AND v.product_id = p.id AND v.attribute_id = d.id))
@@ -321,7 +429,14 @@ statements:
       SELECT 'attribute' AS kind:string, d.key AS detail:string
       FROM catalog.products p
       JOIN catalog.attribute_definitions d ON d.tenant_id = p.tenant_id AND d.is_required
-        AND d.category_id IN (SELECT catalog.category_lineage(p.tenant_id, p.category_id))
+        AND d.category_id IN (
+            WITH RECURSIVE up AS (
+              SELECT c.id, c.parent_id FROM catalog.categories c
+              WHERE c.tenant_id = p.tenant_id AND c.id = p.category_id
+              UNION
+              SELECT c.id, c.parent_id FROM catalog.categories c
+              JOIN up ON c.tenant_id = p.tenant_id AND c.id = up.parent_id)
+            SELECT id FROM up)
       WHERE p.tenant_id = :tenant_id:int64 AND p.id = :id:int64
         AND NOT EXISTS (
           SELECT 1 FROM catalog.product_attribute_values v
@@ -447,15 +562,10 @@ statements:
   # bundle-graph lock first (exclusive, until the transaction ends), then writes, then runs the
   # three guards below, each of which must return no row: the guards see what the writer they
   # waited for committed only under READ COMMITTED, where every statement takes a new snapshot,
-  # so NeedsReadCommitted comes first. :slugs are the bundles the write added components to.
-  # Every walk is bounded whatever the graph (UNION, so a cycle ends it, and LIMIT on what it
-  # reaches), because the statements of a pipeline all run even when an earlier guard has failed.
-
-  - name: NeedsReadCommitted
-    kind: many
-    sql: |
-      SELECT 1 AS isolation:int32
-      WHERE current_setting('transaction_isolation') <> 'read committed'
+  # so platform.RequireReadCommitted comes first. :slugs are the bundles the write added
+  # components to. Every walk is bounded whatever the graph (UNION, so a cycle ends it, and LIMIT
+  # on what it reaches), because the statements of a pipeline all run even when an earlier guard
+  # has failed.
 
   - name: LockBundleGraph
     kind: exec
@@ -743,7 +853,8 @@ statements:
       ORDER BY top.selected DESC, top.products DESC, top.name, top.id
 
   # The products of the scope under each child of a category (each root without one), its whole
-  # subtree counted; children with none are left out.
+  # subtree counted; children with none are left out. UNION: a cycle written around the module ends
+  # the walk (see CategoryLineage).
   - name: CategoryFacet
     kind: many
     result_type: CategoryCount
@@ -755,7 +866,7 @@ statements:
           AND COALESCE(c.parent_id, 0) = CASE WHEN CAST(:parent:*platform.PublicID AS uuid) IS NULL
             THEN 0 ELSE (SELECT x.id FROM catalog.categories x
               WHERE x.tenant_id = :tenant_id AND x.public_id = :parent) END
-        UNION ALL
+        UNION
         SELECT b.child_id, c.id
         FROM below b
         JOIN catalog.categories c ON c.tenant_id = :tenant_id AND c.parent_id = b.category_id
@@ -837,20 +948,21 @@ statements:
       FROM catalog.variants v
       WHERE v.tenant_id = :tenant_id:int64
 
-  # A category, named by its public id, and everything below it.
+  # A category, named by its public id, and everything below it. UNION: a cycle written around the
+  # module ends the walk (see CategoryLineage).
   - name: CategorySubtree
     kind: subquery
     sql: |
       WITH RECURSIVE tree AS (
-        SELECT c.id AS category_id, 0 AS depth
+        SELECT c.id AS category_id
         FROM catalog.categories c
         WHERE c.tenant_id = :tenant_id:int64 AND c.public_id = :root:platform.PublicID
-        UNION ALL
-        SELECT c.id, t.depth + 1
+        UNION
+        SELECT c.id
         FROM catalog.categories c
         JOIN tree t ON c.tenant_id = :tenant_id AND c.parent_id = t.category_id
       )
-      SELECT category_id, depth FROM tree
+      SELECT category_id FROM tree
 
   # The active products that match a shopper's filters, one row each (columns in contract.go). Each
   # optional block is one filter; :text ranks the rows, and filters them with MatchingText.

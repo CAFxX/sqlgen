@@ -8,22 +8,22 @@
 -- Pricing references the key tables sellers.listings and sellers.sellers (never deleted, only
 -- ended or closed) and tenants.parties (the buyer who redeems a coupon).
 --
--- What the database guarantees is what its constraints state: periods that do not overlap, limits
--- on counters, privileges. The rules that need more are the module's statements (sqlgen.yaml):
--- the only writers, each keeping a counter and the rows it counts in step in one statement.
+-- What the database guarantees is what its constraints state: proper periods, at most one open
+-- period per listing, limits on counters, privileges. The rules that need more are the module's
+-- statements (sqlgen.yaml): the only writers, each keeping a counter and the rows it counts in
+-- step in one statement, and the periods of a listing one chain (see SetPrice).
 
 CREATE SCHEMA pricing;
 GRANT USAGE ON SCHEMA pricing TO marketplace_app, marketplace_operator;
 ALTER DEFAULT PRIVILEGES IN SCHEMA pricing GRANT SELECT, INSERT, UPDATE
     ON TABLES TO marketplace_app, marketplace_operator;
 
--- Exclusion constraints on a scalar column and a range need a GiST operator class for the scalar.
-CREATE EXTENSION IF NOT EXISTS btree_gist;
-
 -- ---- Price history ----
 
 -- One row per period in which a listing had a price: [from, to), `to` open for the current one.
--- The database refuses overlapping periods of one listing, so "the price at t" is at most one row.
+-- The statements of the module end the open period at the instant they start the next one, so the
+-- periods of a listing do not overlap and "the price at t" is at most one row. (An exclusion
+-- constraint would say so, but it needs the btree_gist extension, which ships code.)
 CREATE TABLE pricing.listing_prices (
     tenant_id   bigint      NOT NULL,
     id          bigint      GENERATED ALWAYS AS IDENTITY,
@@ -34,10 +34,14 @@ CREATE TABLE pricing.listing_prices (
     FOREIGN KEY (tenant_id, listing_id) REFERENCES sellers.listings (tenant_id, id),
     CONSTRAINT listing_prices_period_is_proper CHECK (
         NOT isempty(period) AND NOT lower_inf(period) AND lower_inc(period)
-        AND NOT upper_inc(period)),
-    CONSTRAINT listing_prices_do_not_overlap EXCLUDE USING gist (
-        tenant_id WITH =, listing_id WITH =, period WITH &&)
+        AND NOT upper_inc(period))
 );
+-- A listing has at most one open period: the second of two changes at one instant, or a change made
+-- by a transaction that started before the one in force began, finds it and is refused.
+CREATE UNIQUE INDEX listing_prices_one_open ON pricing.listing_prices (tenant_id, listing_id)
+    WHERE upper_inf(period);
+-- The periods of a listing, which a quote and a history read.
+CREATE INDEX listing_prices_by_listing ON pricing.listing_prices (tenant_id, listing_id);
 
 -- History is append-only: the roles of the application can add a period and change only the end of
 -- one (the statements end the open period at the database's now() and nothing else), and cannot
@@ -147,6 +151,28 @@ CREATE TABLE pricing.coupon_parties (
 -- one.
 REVOKE UPDATE ON pricing.redemptions FROM marketplace_app, marketplace_operator;
 
-SELECT platform.enable_tenant_rls(t) FROM unnest(ARRAY['pricing.listing_prices',
-    'pricing.promotions', 'pricing.promotion_counts', 'pricing.coupons',
-    'pricing.coupon_parties', 'pricing.redemptions']::regclass[]) AS t;
+-- Row-level security: see platform/migrations/001_tenant_context.sql.
+ALTER TABLE pricing.listing_prices ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY,
+    ALTER COLUMN tenant_id SET STATISTICS 0;
+CREATE POLICY tenant_isolation ON pricing.listing_prices
+    USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::bigint);
+ALTER TABLE pricing.promotions ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY,
+    ALTER COLUMN tenant_id SET STATISTICS 0;
+CREATE POLICY tenant_isolation ON pricing.promotions
+    USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::bigint);
+ALTER TABLE pricing.promotion_counts ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY,
+    ALTER COLUMN tenant_id SET STATISTICS 0;
+CREATE POLICY tenant_isolation ON pricing.promotion_counts
+    USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::bigint);
+ALTER TABLE pricing.coupons ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY,
+    ALTER COLUMN tenant_id SET STATISTICS 0;
+CREATE POLICY tenant_isolation ON pricing.coupons
+    USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::bigint);
+ALTER TABLE pricing.coupon_parties ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY,
+    ALTER COLUMN tenant_id SET STATISTICS 0;
+CREATE POLICY tenant_isolation ON pricing.coupon_parties
+    USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::bigint);
+ALTER TABLE pricing.redemptions ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY,
+    ALTER COLUMN tenant_id SET STATISTICS 0;
+CREATE POLICY tenant_isolation ON pricing.redemptions
+    USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::bigint);

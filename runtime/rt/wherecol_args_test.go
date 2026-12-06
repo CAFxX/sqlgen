@@ -19,7 +19,7 @@ func TestWhereColArgumentsAreBoundOnTheDollarPath(t *testing.T) {
 	// g's own leaf, evaluated by g (the latest operation of the condition)
 	p.If(d.NotFound().And(g.WhereCol("id >= ? AND note <> '?' AND id < ?", int64(3), "x")), queueUpd)
 	p.syncOpsFromPtrs()
-	renderPipelineBatch(context.Background(), nil, DialectDollar, nil, p.ops)
+	renderPipelineBatch(context.Background(), nil, DialectDollar, nil, nil, p.ops)
 	get := p.ops[1]
 	if want := "CASE WHEN (id >= $2 AND note <> '?' AND id < $3) THEN 1 ELSE 0 END"; !strings.Contains(get.SQL, want) {
 		t.Fatalf("get SQL lacks %q:\n%s", want, get.SQL)
@@ -31,7 +31,7 @@ func TestWhereColArgumentsAreBoundOnTheDollarPath(t *testing.T) {
 		t.Fatalf("estimateOpBytes %d < rendered %d", est, len(get.SQL))
 	}
 	// Rendering again (a retried batch) does not append the arguments twice.
-	renderPipelineBatch(context.Background(), nil, DialectDollar, nil, p.ops)
+	renderPipelineBatch(context.Background(), nil, DialectDollar, nil, nil, p.ops)
 	if len(p.ops[1].Args) != 3 {
 		t.Fatalf("args after a second render = %v", p.ops[1].Args)
 	}
@@ -56,7 +56,7 @@ func TestWhereColArgumentsOfARecordedLeaf(t *testing.T) {
 	p2.If(g2.WhereCol("id = ?", int64(9)).And(late.Found()), func(p2 *Pipeline) {})
 	for _, pl := range []*Pipeline{p, p2} {
 		pl.syncOpsFromPtrs()
-		renderPipelineBatch(context.Background(), nil, DialectQuestion, nil, pl.ops)
+		renderPipelineBatch(context.Background(), nil, DialectQuestion, nil, nil, pl.ops)
 		get := pl.ops[1]
 		if !strings.Contains(get.SQL, "CASE WHEN (id = ?) THEN 1 ELSE 0 END") || !reflect.DeepEqual(get.Args, []any{int64(9)}) {
 			t.Fatalf("get SQL/args = %s / %v", get.SQL, get.Args)

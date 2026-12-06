@@ -72,7 +72,7 @@ func TestForwardPostgresShapes(t *testing.T) {
 		thenLine = fwdExec(p, fwdUpdate, bound(p, id), "b", bound(p, id))
 	})
 	ops := fwdOps(p)
-	if err := renderPipelineBatch(context.Background(), &fakeDescriber{}, DialectDollar, nil, ops); err != nil {
+	if err := renderPipelineBatch(context.Background(), &fakeDescriber{}, DialectDollar, nil, nil, ops); err != nil {
 		t.Fatal(err)
 	}
 	want := "WITH _sqlgen_op AS (INSERT INTO orders (customer) VALUES ($1) RETURNING id), " +
@@ -113,7 +113,7 @@ func TestForwardPostgresShapes(t *testing.T) {
 	if _, ok := ops[1].Args[0].(*argRef); !ok {
 		t.Fatal("the forwarded value must be restored")
 	}
-	if err := renderPipelineBatch(context.Background(), &fakeDescriber{}, DialectDollar, nil, ops); err != nil || len(ops[1].Args) != 2 {
+	if err := renderPipelineBatch(context.Background(), &fakeDescriber{}, DialectDollar, nil, nil, ops); err != nil || len(ops[1].Args) != 2 {
 		t.Fatalf("second render: %v %v", err, ops[1].Args)
 	}
 	_ = thenLine
@@ -148,7 +148,7 @@ func TestForwardQuestionDialectIsNotPostgresWire(t *testing.T) {
 	t.Parallel()
 	p := fwdPipeline(EngineSQLite)
 	fwdExec(p, fwdInsertLine, bound(p, fwdRow(p, fwdInsertOrder, "a").Arg()), "s", int64(1))
-	if err := renderPipelineBatch(context.Background(), nil, DialectQuestion, nil, fwdOps(p)); !errors.Is(err, ErrWireNotApplicable) {
+	if err := renderPipelineBatch(context.Background(), nil, DialectQuestion, nil, nil, fwdOps(p)); !errors.Is(err, ErrWireNotApplicable) {
 		t.Fatalf("err = %v", err)
 	}
 }

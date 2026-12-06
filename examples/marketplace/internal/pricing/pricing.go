@@ -15,7 +15,6 @@ package pricing
 
 import (
 	"embed"
-	"errors"
 	"time"
 
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/migrate"
@@ -54,6 +53,12 @@ func In(p *runtime.Pipeline, tenant platform.TenantID) Ops {
 // What a failed step is, for the use case to tell a buyer; see AsRefusal.
 const labelRedeem = "pricing: redeem"
 
+// RuleReadCommitted is the label of the assertion that fails SetPrice and Redeem in a transaction
+// that is not READ COMMITTED (platform.AssertionLabel recognises it). Both take a lock first and
+// then read what the writer they waited for committed (the period it opened, the redemption it
+// recorded), which only a per-statement snapshot lets them see.
+const RuleReadCommitted = "pricing rules run read committed"
+
 // Refusal is a reason pricing refused a step, as the use case that queued it reads it from the
 // error of the pipeline (the whole pipeline is rolled back).
 type Refusal int
@@ -64,8 +69,8 @@ const (
 	CouponUnavailable Refusal = iota + 1
 	// PartyLimitReached: the party has redeemed the coupon as often as it may.
 	PartyLimitReached
-	// PriceOverlaps: the listing has a price period at or after the new one's start (it opened in
-	// the same transaction or at the same time as another change).
+	// PriceOverlaps: the listing has a price period open at or after the new one's start (it
+	// opened in the same transaction or at the same time as another change).
 	PriceOverlaps
 	// TooManyPromotions: the marketplace has MaxAutomaticPromotions already.
 	TooManyPromotions
@@ -73,8 +78,7 @@ const (
 
 // AsRefusal reports which refusal err is, when it is one.
 func AsRefusal(err error) (Refusal, bool) {
-	var a *runtime.AssertionError
-	if errors.As(err, &a) && a.Label == labelRedeem {
+	if platform.AssertionLabel(err) == labelRedeem {
 		return CouponUnavailable, true
 	}
 	switch platform.Constraint(err) {
@@ -82,7 +86,7 @@ func AsRefusal(err error) (Refusal, bool) {
 		return CouponUnavailable, true
 	case "redemptions_within_party_limit":
 		return PartyLimitReached, true
-	case "listing_prices_do_not_overlap":
+	case "listing_prices_one_open":
 		return PriceOverlaps, true
 	case "too_many_automatic_promotions":
 		return TooManyPromotions, true
@@ -93,11 +97,13 @@ func AsRefusal(err error) (Refusal, bool) {
 // SetPrice makes price (minor units) the listing's price from the database's now on: it ends the
 // listing's open period there and opens a new one, so that what the price was at any instant that
 // has passed never changes. A price that is the one in force already changes nothing, so a retry
-// is harmless; changes of one listing take turns (an advisory lock), and one that finds a period
-// opened at or after its own start (in this transaction, or by a change that began later) is
-// PriceOverlaps. The asking price on the listing is the sellers module's (what search shows):
-// change both in one transaction (app.ChangePrice does).
+// is harmless; changes of one listing take turns (an advisory lock, after the check that the
+// transaction is READ COMMITTED: RuleReadCommitted), and one that finds a period open at or after
+// its own start (in this transaction, or by a change that began later) is PriceOverlaps. The
+// asking price on the listing is the sellers module's (what search shows): change both in one
+// transaction (app.ChangePrice does).
 func (o Ops) SetPrice(listing runtime.Arg[int64], price int64) *runtime.ExecFuture {
+	platform.RequireReadCommitted(o.pl.Runtime(), RuleReadCommitted)
 	o.pl.LockPrice(o.tenant, listing)
 	o.pl.EndOpenPrice(o.tenant, listing, price)
 	return o.pl.StartPrice(o.tenant, listing, price)
@@ -190,6 +196,7 @@ func (r Redemption) Get() (id int64, terms Terms, err error) {
 // limits allow: the statement counts the redemption against both limits, and the constraints of
 // the counters refuse it past either.
 func (o Ops) Redeem(code CouponCode, party runtime.Arg[int64], reference string) Redemption {
+	platform.RequireReadCommitted(o.pl.Runtime(), RuleReadCommitted)
 	o.pl.LockRedemption(string(code), reference, o.tenant)
 	o.pl.RecordRedemption(o.tenant, string(code), reference, party)
 	found := o.pl.RedemptionOf(o.tenant, string(code), reference, party).AssertFound().Label(

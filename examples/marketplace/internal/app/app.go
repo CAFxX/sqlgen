@@ -139,15 +139,13 @@ func (a *App) PublishListings(ctx context.Context, tenant platform.TenantID, lis
 }
 
 // SuspendSeller suspends a seller, pauses its live listings and records why, atomically; it returns
-// how many listings went off sale. The database would refuse the commit if the listings
-// were left published.
+// how many listings went off sale.
 func (a *App) SuspendSeller(ctx context.Context, tenant platform.TenantID, seller int64,
 	reason string, actor *int64) (paused int64, err error) {
-	var pause *runtime.ExecFuture
+	var suspension *sellers.Suspension
 	err = a.db.Write(ctx, tenant, func(p *runtime.Pipeline) error {
 		sel, log := sellers.In(p, tenant), audit.In(p, tenant)
-		sel.Suspend(seller, reason).AssertRows(1).Label("suspend seller")
-		pause = sel.PauseListings(seller)
+		suspension = sel.Suspend(seller, reason)
 		details, _ := json.Marshal(map[string]string{"reason": reason})
 		log.Record(actor, "seller.suspended", "seller", runtime.Val(seller), details)
 		return nil
@@ -155,7 +153,7 @@ func (a *App) SuspendSeller(ctx context.Context, tenant platform.TenantID, selle
 	if err != nil {
 		return 0, err
 	}
-	return pause.RowsAffected()
+	return suspension.Paused()
 }
 
 // ChangePrice changes a listing's price as of now: the asking price (what search shows) and the

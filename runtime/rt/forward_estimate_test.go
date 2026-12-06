@@ -43,7 +43,7 @@ func TestPropertyEstimateCoversManyForwardedValuesAndGates(t *testing.T) {
 			}
 			queue(p, depth)
 			ops := fwdOps(p)
-			if err := renderPipelineBatch(context.Background(), &fakeDescriber{}, DialectDollar, nil, ops); err != nil {
+			if err := renderPipelineBatch(context.Background(), &fakeDescriber{}, DialectDollar, nil, nil, ops); err != nil {
 				t.Fatalf("%d values, depth %d: %v", values, depth, err)
 			}
 			op := &ops[len(ops)-1]

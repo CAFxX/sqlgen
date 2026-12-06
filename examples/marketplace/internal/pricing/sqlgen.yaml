@@ -9,19 +9,24 @@ dialect: postgres
 statements:
   # ---- Price history ----
 
-  # A price change is two statements of one pipeline: the first ends the open period at the
+  # A price change is a pipeline of statements: the check that the transaction is READ COMMITTED
+  # (platform.RequireReadCommitted: what follows the lock must see what the writer it waited for
+  # committed), the listing's lock, then two statements. The first ends the open period at the
   # database's now() (when the price is not the one in force), the second opens the new one at the
   # same instant (when the price in force is not the new one). One statement with the update in a
-  # data-modifying CTE would check the exclusion constraint against the row it is ending: the
-  # sub-statements of a WITH see the same snapshot. The first affects no row for the first price of
-  # a listing, and neither does a change to the price already in force: the whole is then a no-op,
-  # which makes a retry harmless. A change in the transaction that opened the open period, or one
-  # that races another, cannot end it (a period has a length) and the exclusion constraint
-  # refuses the new one instead: see PriceOverlaps. Nothing here writes into the past or the
-  # future, and nothing but the end of a period is ever updated.
+  # data-modifying CTE would find the open period it is ending still open: the sub-statements of a
+  # WITH see the same snapshot. The first affects no row for the first price of a listing, and
+  # neither does a change to the price already in force: the whole is then a no-op, which makes a
+  # retry harmless. A change in the transaction that opened the open period, or one that began
+  # before it, cannot end it (a period has a length) and the unique index of open periods refuses
+  # the new one instead: see PriceOverlaps. Periods that never overlap are this discipline (a
+  # period is ended where the next begins, nothing is written into the past or the future, and
+  # nothing but the end of a period is ever updated), not a constraint: see ARCHITECTURE.md, "What
+  # the database guarantees".
   # The changes of one listing's price take turns (an advisory lock until the transaction ends):
-  # two writers of a listing that has no open period would both insert one and wait for each other
-  # in the exclusion constraint, a deadlock. The key is the listing's, mixed with the tenant's.
+  # two writers of a listing that has no open period would both insert one, and the second would
+  # be refused by the unique index for having raced the first instead of following it. The key is
+  # the listing's, mixed with the tenant's.
   - name: LockPrice
     kind: exec
     sql: |

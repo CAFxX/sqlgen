@@ -185,6 +185,21 @@ func (d *DB) DSN(role string) string {
 	return u.String()
 }
 
+// OpenSuperuser returns a pool connected to this database as the server's superuser (the DSN of
+// EnvDSN): for what no platform role may do, such as a test that creates an event trigger or an
+// extension to show that a check finds it. The caller rolls back what it creates.
+func (d *DB) OpenSuperuser(tb testing.TB) *sql.DB {
+	tb.Helper()
+	u := *d.base
+	u.Path = "/" + d.Name
+	db, err := sql.Open("pgx", u.String())
+	if err != nil {
+		tb.Fatal(err)
+	}
+	tb.Cleanup(func() { db.Close() })
+	return db
+}
+
 // Open returns a pool for role through plain pgx (the sequential baseline), or through pgxwire when
 // wire is set.
 func (d *DB) Open(tb testing.TB, role string, wire bool) *sql.DB {
@@ -247,6 +262,12 @@ func (d *DB) open(tb testing.TB, role string, wire bool, with ...func(*pgx.ConnC
 	}
 	db.SetMaxOpenConns(8)
 	db.SetMaxIdleConns(1) // a test holds its pools until it ends: keep the server's slots free
+	if len(with) == 0 {
+		// a test's pools sit idle between its bursts of work, and the server has a few hundred
+		// slots for the many tests of many packages at once. (A pool that counts turns keeps its
+		// connections: a new one would add turns of its own.)
+		db.SetConnMaxIdleTime(200 * time.Millisecond)
+	}
 	tb.Cleanup(func() { db.Close() })
 	return db
 }

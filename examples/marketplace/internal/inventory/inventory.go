@@ -153,6 +153,13 @@ const (
 	labelHolder  = "inventory: holder room"
 )
 
+// RuleReadCommitted is the label of the assertion that fails every write of inventory that takes a
+// lock first (Receive, Adjust, Reserve, Release, Commit, ExpireDue) in a transaction that is not
+// READ COMMITTED (platform.AssertionLabel recognises it): the statements after the lock read what
+// the writer they waited for committed (the shelf, the promise, the holder's holds), which only a
+// per-statement snapshot lets them see.
+const RuleReadCommitted = "inventory rules run read committed"
+
 // Refusal is a reason inventory refused a step, as the use case reads it from the error of its
 // pipeline (the whole pipeline is rolled back).
 type Refusal int
@@ -181,20 +188,17 @@ const (
 
 // AsRefusal reports which refusal err is, when it is one.
 func AsRefusal(err error) (Refusal, bool) {
-	var a *runtime.AssertionError
-	if errors.As(err, &a) {
-		switch a.Label {
-		case labelReserve:
-			return OutOfStock, true
-		case labelCommit:
-			return NothingToCommit, true
-		case labelAdjust:
-			return AdjustRefused, true
-		case labelBackord:
-			return BackorderRefused, true
-		case labelHolder:
-			return HolderAtItsLimit, true
-		}
+	switch platform.AssertionLabel(err) {
+	case labelReserve:
+		return OutOfStock, true
+	case labelCommit:
+		return NothingToCommit, true
+	case labelAdjust:
+		return AdjustRefused, true
+	case labelBackord:
+		return BackorderRefused, true
+	case labelHolder:
+		return HolderAtItsLimit, true
 	}
 	switch platform.Constraint(err) {
 	case "reservations_holds_an_item_once":
@@ -229,6 +233,7 @@ func (o Ops) Receive(lines Lines, reference string) (*runtime.ExecFuture, error)
 		in[i] = inventorydb.ReceiptLine{VariantID: l.Variant, SellerID: l.Seller,
 			Quantity: l.Quantity}
 	}
+	o.requireReadCommitted()
 	o.pl.EnsureItems(o.tenant, in)
 	o.pl.LockItems(itemsOf(lines), o.tenant)
 	return o.pl.Receive(o.tenant, reference, in).AssertRows(int64(len(in))), nil
@@ -246,6 +251,7 @@ func (o Ops) Adjust(variant, seller, delta int64,
 	if err := checkReference(reference); err != nil {
 		return nil, err
 	}
+	o.requireReadCommitted()
 	o.pl.LockItems([]inventorydb.ItemRef{{VariantID: variant, SellerID: seller}}, o.tenant)
 	return o.pl.Adjust(o.tenant, variant, seller, delta, reference).AssertFound().Label(
 		labelAdjust), nil
@@ -276,6 +282,7 @@ func (o Ops) Reserve(holder Holder, expiresAt time.Time, lines Lines) *runtime.E
 			Quantity: l.Quantity}
 	}
 	items := itemsOf(lines)
+	o.requireReadCommitted()
 	o.pl.LockHolder(string(holder), o.tenant)
 	o.pl.LockItems(items, o.tenant)
 	o.settle(inventorydb.PickDueOnItemsQuery(items, o.tenant, MaxLazyExpiry), "expired")
@@ -288,6 +295,7 @@ func (o Ops) Reserve(holder Holder, expiresAt time.Time, lines Lines) *runtime.E
 // Release gives back the holder's active reservations (nothing is wrong if it has none: a release
 // is idempotent) and returns the ids it released.
 func (o Ops) Release(holder Holder) *runtime.SliceFuture[Settled] {
+	o.requireReadCommitted()
 	return o.settle(inventorydb.PickHolderQuery(o.tenant, string(holder), MaxLines), "released")
 }
 
@@ -300,6 +308,7 @@ func (o Ops) Commit(holder Holder, n int) (*runtime.SliceFuture[Settled], error)
 	if n < 1 || n > MaxLines {
 		return nil, bad("%d reservations to ship (1 to %d allowed)", n, MaxLines)
 	}
+	o.requireReadCommitted()
 	return o.settle(inventorydb.PickHolderQuery(o.tenant, string(holder), MaxLines),
 		"committed").AssertRows(int64(n)).Label(labelCommit), nil
 }
@@ -308,7 +317,13 @@ func (o Ops) Commit(holder Holder, n int) (*runtime.SliceFuture[Settled], error)
 // sweep cannot expire a hold early), the earliest first, at most limit of them, clamped to
 // 1..MaxPage (a sweep runs it until it returns fewer), and returns the ids.
 func (o Ops) ExpireDue(limit int) *runtime.SliceFuture[Settled] {
+	o.requireReadCommitted()
 	return o.settle(inventorydb.PickDueQuery(o.tenant, page(limit)), "expired")
+}
+
+// requireReadCommitted queues the check that comes before the first lock of a write.
+func (o Ops) requireReadCommitted() {
+	platform.RequireReadCommitted(o.pl.Runtime(), RuleReadCommitted)
 }
 
 // settle ends the picked reservations as outcome, after locking their stock items.

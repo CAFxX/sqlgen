@@ -70,7 +70,7 @@ var (
 
 func ptRender(t *testing.T, d paramDescriber, cache *StmtCache, ops ...PipelineOp) ([]PipelineOp, error) {
 	t.Helper()
-	err := renderPipelineBatch(context.Background(), d, DialectDollar, cache, ops)
+	err := renderPipelineBatch(context.Background(), d, DialectDollar, cache, nil, ops)
 	return ops, err
 }
 
@@ -149,7 +149,7 @@ func TestGatedRowsAreCastToTheDescribedTypes(t *testing.T) {
 	p.QueueExec(ptTupleIns.StmtID, ptTupleIns, RenderInput{TupleLens: []int{3}}, MakeVariantKey(1, 0, 0, 0, 3), nil, &args, nil)
 	p.BindForwarded()
 	ops := fwdOps(p)
-	if err := renderPipelineBatch(context.Background(), &fakeDescriber{}, DialectDollar, nil, ops); err != nil {
+	if err := renderPipelineBatch(context.Background(), &fakeDescriber{}, DialectDollar, nil, nil, ops); err != nil {
 		t.Fatal(err)
 	}
 	if want := "INSERT INTO t (id, name) VALUES ($1, $2), ($3, $4), ($5, $6) ON CONFLICT (id) DO UPDATE SET name = " + fwdSlot1 + "::t3"; ops[1].SQL != want {
@@ -200,7 +200,7 @@ func TestForwardedValueIsCastToTheDescribedType(t *testing.T) {
 	d := &fakeDescriber{}
 	cache := NewStmtCache()
 	ops := fwdOps(p)
-	if err := renderPipelineBatch(context.Background(), d, DialectDollar, cache, ops); err != nil {
+	if err := renderPipelineBatch(context.Background(), d, DialectDollar, cache, nil, ops); err != nil {
 		t.Fatal(err)
 	}
 	if want := "UPDATE orders SET a = $1, b = " + fwdSlot1 + "::t2 WHERE id = " + fwdSlot1 + "::t3"; ops[1].SQL != want {

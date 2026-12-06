@@ -183,27 +183,22 @@ func TestAHolderHoldsAtMostWhatItCanLetGoOf(t *testing.T) {
 		t.Fatalf("%d reservations of the holder are still active: %v", left, err)
 	}
 	// ... and once it let go it can hold as many again, however many writers add to its cart
-	// together: two that would take it past the limit between them take turns, and one is refused
+	// together: two that would take it past the limit between them take turns (the first is held
+	// between its statements and its commit), and the second is refused
 	if err := w.reserve("cart", w.soon(), all[:100]...); err != nil {
 		t.Fatalf("holding again after letting go: %v", err)
 	}
 	// 100 held, 60 more, and 41 more: 201
-	errs := testpg.Together(2, func(i int) error {
-		if i == 0 {
-			return w.reserve("cart", w.soon(), all[100:160]...)
-		}
-		return w.reserve("cart", w.soon(), all[160:201]...)
+	err = w.race(t, func(o inventory.Ops) {
+		o.Reserve(holder(t, "cart"), w.soon(), lines(t, all[100:160]...))
+	}, func(o inventory.Ops) {
+		o.Reserve(holder(t, "cart"), w.soon(), lines(t, all[160:201]...))
 	})
-	if (errs[0] == nil) == (errs[1] == nil) {
-		t.Fatalf("two writers that take the holder past the limit between them: %v", errs)
+	if refusal(err) != inventory.HolderAtItsLimit {
+		t.Fatalf("the writer that took the holder past the limit: %v", err)
 	}
-	for _, err := range errs {
-		if err != nil && refusal(err) != inventory.HolderAtItsLimit {
-			t.Fatalf("the writer that took the holder past the limit: %v", err)
-		}
-	}
-	if n := w.count(t, "cart", "active"); n != 160 && n != 141 {
-		t.Fatalf("%d reservations held, want 160 or 141", n)
+	if n := w.count(t, "cart", "active"); n != 160 {
+		t.Fatalf("%d reservations held, want 160", n)
 	}
 	w.reconciled(t)
 }

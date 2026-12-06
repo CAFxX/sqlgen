@@ -8,7 +8,37 @@ import (
 	"time"
 
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
+	"github.com/CAFxX/sqlgen/runtime"
 )
+
+// Race runs first's operations in a transaction that stays open (open makes a pipeline of the
+// module's generated package over it and returns its Runtime and its Flush), then second's in
+// the application's own transaction, which must wait for the first; the first is committed then,
+// and Race returns what became of the second. The outcome of the first is read from its futures
+// by the caller.
+func Race(tb testing.TB, pool *sql.DB, app *platform.DB, tenant platform.TenantID,
+	open func(tx *sql.Tx) (*runtime.Pipeline, func() error),
+	first, second func(*runtime.Pipeline)) error {
+	tb.Helper()
+	tx, pid := BeginScoped(tb, pool, tenant, nil)
+	pl, flush := open(tx)
+	first(pl)
+	if err := flush(); err != nil {
+		tb.Fatalf("the first transaction: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- app.Write(context.Background(), tenant, func(p *runtime.Pipeline) error {
+			second(p)
+			return nil
+		})
+	}()
+	WaitBlockedBy(tb, pool, pid, done)
+	if err := tx.Commit(); err != nil {
+		tb.Fatal(err)
+	}
+	return <-done
+}
 
 // BeginScoped opens a transaction on db scoped to the tenant, the way platform.DB scopes its own,
 // and returns it with its backend's pid. A test holds it open between a module's operations (a

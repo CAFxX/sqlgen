@@ -1,8 +1,8 @@
 package integration
 
 // Try blocks on real engines: what a rolled-back block leaves behind, what a failure no block catches does to
-// the transaction there, and what blocks cost on the connections of the wire drivers, which do not run them in
-// one batch yet.
+// the transaction there, and what blocks cost on the connections of the wire drivers: pgxwire runs them in its
+// one batch, mysqlwire takes the sequential path.
 
 import (
 	"context"
@@ -25,8 +25,9 @@ func (f nestedFixture) queue(p *rt.Pipeline, desc *rt.QueryDescriptor, id int) *
 }
 
 // tryProgram queues blocks that commit and that are rolled back, nested ones included, with the outcomes asked
-// for further down; it leaves the rows base+1, base+3, base+5, base+6, base+8, base+9 and row 1 touched touches
-// times. check verifies what the pipeline reports once it ran.
+// for further down (in If arms that write only by UPDATE: a gated INSERT of the fixture's would take the
+// sequential path); it leaves the rows base+1, base+3, base+5, base+6, base+8 and row 1 touched touches times.
+// check verifies what the pipeline reports once it ran.
 func (f nestedFixture) tryProgram(base int) (build func(*runtime.Pipeline), check func(t *testing.T), touches int) {
 	var undone, kept, replaced, outer, inner *rt.Try[*rt.Pipeline]
 	var dropped, instead *rt.ExecFuture
@@ -54,12 +55,9 @@ func (f nestedFixture) tryProgram(base int) (build func(*runtime.Pipeline), chec
 			insert(p, 8)
 		}, same)
 		rt.If(p, outer.Committed(), func(p *rt.Pipeline) {
-			rt.If(p, inner.RolledBack(), func(p *rt.Pipeline) {
-				insert(p, 9)
-				f.queue(p, f.touch, 1)
-			}, same)
+			rt.If(p, inner.RolledBack(), func(p *rt.Pipeline) { f.queue(p, f.touch, 1) }, same)
 		}, same)
-		rt.If(p, undone.Committed(), func(p *rt.Pipeline) { insert(p, 2) }, same)
+		rt.If(p, undone.Committed(), func(p *rt.Pipeline) { f.queue(p, f.touch, 1) }, same)
 	}
 	check = func(t *testing.T) {
 		t.Helper()
@@ -162,7 +160,7 @@ func TestRealEngineTryBlocks(t *testing.T) {
 					t.Fatalf("%s: %v", name, err)
 				}
 				check(t)
-				want := []int{at + 1, at + 3, at + 5, at + 6, at + 8, at + 9}
+				want := []int{at + 1, at + 3, at + 5, at + 6, at + 8}
 				if got := f.ids(t, admin, at, at+49); !slices.Equal(got, want) || touched() != before+touches {
 					t.Errorf("%s: rows %v, want %v; row 1 touched %d times, want %d", name, got, want, touched()-before, touches)
 				}
@@ -172,16 +170,16 @@ func TestRealEngineTryBlocks(t *testing.T) {
 				}
 			}
 			st := d.CacheStats()
-			if st.WirePipelines != 0 {
-				t.Errorf("wire %v: %d pipelines with blocks took the wire path", wire, st.WirePipelines)
-			}
 			if !wire {
 				continue
 			}
-			if st.FallbackReasons[runtime.FallbackTry] == 0 {
-				t.Errorf("no pipeline fell back for its Try blocks: %v", st.FallbackReasons)
+			// pgxwire: every run of every use (tryProgram, then refusedInABlock); mysqlwire: none (it falls back for
+			// the transactions the caller began before it looks at the blocks)
+			if runs, tried := uint64(2*len(tryUses)), st.FallbackReasons[runtime.FallbackTry]; e.isPG() && (st.WirePipelines != runs || tried != 0) ||
+				!e.isPG() && (st.WirePipelines != 0 || tried == 0) {
+				t.Errorf("wire: %d pipelines with blocks took the wire path, %d fell back for them (%v)", st.WirePipelines, tried, st.FallbackReasons)
 			}
-			f.tryRoundTrips(t, admin, db, turns, 5000)
+			f.tryRoundTrips(t, e, admin, db, turns, 5000)
 		}
 		// Nothing of a transaction that lost a block to the database is there. Looked at once, at the end:
 		// CockroachDB makes a reader of such rows wait until the transaction's record expires, about 5 s, when a
@@ -198,8 +196,9 @@ func TestRealEngineTryBlocks(t *testing.T) {
 }
 
 // tryRoundTrips measures what a pipeline of three writes, two of them in blocks of which one is rolled back,
-// costs on the connections of db's wire driver, and that WireRequired refuses it with nothing sent.
-func (f nestedFixture) tryRoundTrips(t *testing.T, admin, db *sql.DB, turns *atomic.Int64, base int) {
+// costs on the connections of db's wire driver: one round trip on pgxwire, which WireRequired accepts; one per
+// statement on mysqlwire, which WireRequired refuses with nothing sent.
+func (f nestedFixture) tryRoundTrips(t *testing.T, e engine, admin, db *sql.DB, turns *atomic.Int64, base int) {
 	t.Helper()
 	ctx := ctxT(t)
 	same := func(p *rt.Pipeline) *rt.Pipeline { return p }
@@ -225,18 +224,29 @@ func (f nestedFixture) tryRoundTrips(t *testing.T, admin, db *sql.DB, turns *ato
 	if err != nil {
 		t.Fatal(err)
 	}
-	// BEGIN, insert, SAVEPOINT, insert, SAVEPOINT, insert, ROLLBACK TO, COMMIT: no RELEASE is sent, the COMMIT
-	// covers them
-	if want := int64(8); cost != want {
+	// sequentially: BEGIN, insert, SAVEPOINT, insert, SAVEPOINT, insert, ROLLBACK TO, COMMIT (no RELEASE is sent,
+	// the COMMIT covers them)
+	want := int64(8)
+	if e.isPG() {
+		want = 1
+	}
+	if cost != want {
 		t.Errorf("a pipeline with two blocks: %d network round trips, want %d", cost, want)
 	}
 	required := runtime.Open(db, runtime.WithWire(runtime.WireRequired))
 	t.Cleanup(func() { _ = required.Close() })
 	cost = measure(t, db, turns, func() { err = required.Pipeline(ctx, program(base+20)) })
-	if !errors.Is(err, runtime.ErrWireNotApplicable) || cost != 0 {
+	rows := []int{base, base + 1, base + 10, base + 11}
+	switch {
+	case e.isPG():
+		if err != nil || cost != 1 {
+			t.Errorf("WireRequired: %v after %d round trips", err, cost)
+		}
+		rows = append(rows, base+20, base+21)
+	case !errors.Is(err, runtime.ErrWireNotApplicable) || cost != 0:
 		t.Errorf("WireRequired: %v after %d round trips", err, cost)
 	}
-	if got := f.ids(t, admin, base, base+29); !slices.Equal(got, []int{base, base + 1, base + 10, base + 11}) {
-		t.Errorf("rows %v", got)
+	if got := f.ids(t, admin, base, base+29); !slices.Equal(got, rows) {
+		t.Errorf("rows %v, want %v", got, rows)
 	}
 }

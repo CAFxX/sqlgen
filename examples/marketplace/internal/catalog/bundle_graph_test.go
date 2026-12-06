@@ -73,7 +73,7 @@ func (g *graph) relations(es []edge) []catalog.RelationInput {
 	var in []catalog.RelationInput
 	for _, e := range es {
 		in = append(in, catalog.RelationInput{FromSlug: g.slugs[e.part], ToSlug: g.slugs[e.whole],
-			Relation: catalog.RelationPartOfBundle, Quantity: ptr(e.qty)})
+			Relation: catalog.PartOfBundle, Quantity: ptr(e.qty)})
 	}
 	return in
 }
@@ -378,28 +378,9 @@ func (g *graph) queue(t *testing.T, es ...edge) func(catalog.Ops) {
 // committed then, and race returns what became of the second. The first's transaction is held
 // between the module's own statements and the commit, by flushing a pipeline of the module's
 // generated package over it.
-func race(t *testing.T, g *graph, first, second func(catalog.Ops)) error {
+func (g *graph) race(t *testing.T, first, second func(catalog.Ops)) error {
 	t.Helper()
-	ctx := context.Background()
-	pool := g.app.SQL()
-	tx, pid := testpg.BeginScoped(t, pool, g.s.Tenant, nil)
-	pl := catalogdb.New(pool).WithTx(tx).Pipeline(ctx)
-	first(catalog.In(pl.Runtime(), g.s.Tenant))
-	if err := pl.Flush(); err != nil {
-		t.Fatalf("the first write: %v", err)
-	}
-	done := make(chan error, 1)
-	go func() {
-		done <- g.app.Write(ctx, g.s.Tenant, func(p *runtime.Pipeline) error {
-			second(catalog.In(p, g.s.Tenant))
-			return nil
-		})
-	}()
-	testpg.WaitBlockedBy(t, pool, pid, done)
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	return <-done
+	return raceOn(t, g.app.SQL(), g.app, g.s.Tenant, first, second)
 }
 
 // Two edges that are each fine against what is stored and close a cycle together (the opposite
@@ -426,7 +407,7 @@ func TestBundleEdgesThatCloseACycleTogetherTakeTurns(t *testing.T) {
 				if reversed {
 					a, b = b, a
 				}
-				err := race(t, g, g.queue(t, a), g.queue(t, b))
+				err := g.race(t, g.queue(t, a), g.queue(t, b))
 				refusedAs(t, "the edge that closes the cycle", err, catalog.BundleCycle)
 				if got, want := len(g.stored(t)), len(tc.base)+1; got != want {
 					t.Errorf("%d edges stored, want %d (only the first)", got, want)
@@ -454,7 +435,7 @@ func TestBundleEdgesThatPassTheBoundsTogetherTakeTurns(t *testing.T) {
 			if reversed {
 				a, b = b, a
 			}
-			err := race(t, g, g.queue(t, a), g.queue(t, b))
+			err := g.race(t, g.queue(t, a), g.queue(t, b))
 			refusedAs(t, "the edge that passes the depth", err, catalog.BundleOverBounds)
 			if got, want := len(g.stored(t)), len(base)+1; got != want {
 				t.Errorf("%d edges stored, want %d (only the first)", got, want)
@@ -478,8 +459,8 @@ func TestBundleWritesRefuseSnapshotIsolation(t *testing.T) {
 			pl := catalogdb.New(pool).WithTx(tx).Pipeline(context.Background())
 			g.queue(t, edge{whole: 1, part: 0, qty: 1})(catalog.In(pl.Runtime(), g.s.Tenant))
 			err := pl.Flush()
-			if want := level != sql.LevelReadCommitted; catalog.IsNotReadCommitted(err) != want ||
-				!want && err != nil {
+			refused := catalog.Violated(err) == catalog.RuleReadCommitted
+			if want := level != sql.LevelReadCommitted; refused != want || !want && err != nil {
 				t.Errorf("the write under %s: %v", name, err)
 			}
 		})

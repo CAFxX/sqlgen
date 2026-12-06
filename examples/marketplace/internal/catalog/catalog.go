@@ -16,12 +16,14 @@
 package catalog
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"embed"
 	"fmt"
 	"iter"
 	"slices"
+	"strings"
 
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/catalog/internal/catalogdb"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/migrate"
@@ -93,15 +95,41 @@ const (
 	PartOfBundle   = "part_of_bundle"
 )
 
-// Violations of the catalog's invariants, as constraint names (see platform.Constraint).
+// Rule is an invariant of the category tree or of the bundle graph that no constraint states: the
+// module's operations keep it, and refuse (with an error that Violated recognises) a write that
+// would break it.
+type Rule string
+
 const (
-	ConstraintCategoryCycle = "categories_acyclic"
-	ConstraintValueApplies  = "product_attribute_values_applies"
+	// RuleAcyclic: a category is never its own ancestor.
+	RuleAcyclic Rule = "category tree stays acyclic"
+	// RuleValuesApply: an attribute value belongs to a product of the attribute's category or of a
+	// category below it.
+	RuleValuesApply Rule = "attribute values apply to their product's category"
+	// RuleReadCommitted: the writes that depend on the category tree or on the bundle graph run
+	// READ COMMITTED, the only isolation level at which they see the changes of the writer they
+	// waited for.
+	RuleReadCommitted Rule = "tree-dependent writes run read committed"
+	// RuleBundlesAcyclic: a bundle is never part of itself, through any number of bundles.
+	RuleBundlesAcyclic Rule = "bundles are not part of themselves"
+	// RuleBundlesWithinBounds: every bundle expands within the bounds its read applies.
+	RuleBundlesWithinBounds Rule = "bundles expand within their bounds"
+	// RuleBundleContainers: the bundles a write adds to, and those that contain them, are at most
+	// MaxBundleContainers.
+	RuleBundleContainers Rule = "bundles have a bounded number of containers"
 )
 
-// IsCategoryCycle reports whether err is the database rejecting a move that would make the category
-// tree cyclic.
-func IsCategoryCycle(err error) bool { return platform.Constraint(err) == ConstraintCategoryCycle }
+var rules = []Rule{RuleAcyclic, RuleValuesApply, RuleReadCommitted, RuleBundlesAcyclic,
+	RuleBundlesWithinBounds, RuleBundleContainers}
+
+// Violated returns the rule whose guard failed the pipeline with err ("" when none did). The
+// transaction was rolled back.
+func Violated(err error) Rule {
+	if r := Rule(platform.AssertionLabel(err)); slices.Contains(rules, r) {
+		return r
+	}
+	return ""
+}
 
 // The size of a product. The pages list every variant, image and attribute value of a product, so
 // the database refuses a product with more than these (the CHECK constraints of product_sizes hold
@@ -141,10 +169,38 @@ func (o Ops) CategoryBySlug(slug string) *runtime.RowFuture[Category] {
 	return o.pl.GetCategoryBySlug(o.tenant, slug)
 }
 
-// MoveCategory re-parents a category (nil makes it a root). The database refuses a move under its
-// own subtree: IsCategoryCycle recognises that error.
+// guardTree queues what a write that changes the category tree (exclusive) or depends on it
+// (shared) needs first: the tenant's tree lock, once the transaction is known to be READ COMMITTED.
+// The lock is held until the transaction ends, so that a guard queued after it checks a tree that
+// no concurrent write is about to change.
+func (o Ops) guardTree(exclusive bool) {
+	platform.RequireReadCommitted(o.pl.Runtime(), string(RuleReadCommitted))
+	if exclusive {
+		o.pl.LockCategoryTree(o.tenant)
+		return
+	}
+	o.pl.ShareCategoryTree(o.tenant)
+}
+
+// guardValues queues the check that no value of the scope's products is stranded: run after the
+// write that could have stranded one, it fails the pipeline, which rolls the write back.
+func (o Ops) guardValues(scope runtime.Query) {
+	o.pl.StrandedValues(scope, o.tenant).AssertRows(0).Label(string(RuleValuesApply))
+}
+
+// MoveCategory re-parents a category (nil makes it a root); the pipeline fails when the category
+// does not exist. A move under the category's own subtree fails it with RuleAcyclic, and one that
+// would leave a product of the subtree with attribute values that no longer apply, with
+// RuleValuesApply (Violated tells them apart).
 func (o Ops) MoveCategory(id int64, newParent *int64) *runtime.ExecFuture {
-	return o.pl.MoveCategory(newParent, o.tenant, id)
+	o.guardTree(true)
+	if newParent != nil {
+		o.pl.MoveMakesCycle(id, catalogdb.CategoryLineageQuery(int64(o.tenant), *newParent)).
+			AssertRows(0).Label(string(RuleAcyclic))
+	}
+	moved := o.pl.MoveCategory(newParent, o.tenant, id).AssertFound().Label("move category")
+	o.guardValues(catalogdb.ProductsUnderQuery(int64(o.tenant), id))
+	return moved
 }
 
 // CategoryID resolves a category's public id, for the steps that take the internal one.
@@ -178,19 +234,43 @@ func (o Ops) UpsertAttributeOptions(options []AttributeOptionInput) *runtime.Exe
 // ApplicableAttributes lists the attributes a product of the category has (its own and its
 // ancestors').
 func (o Ops) ApplicableAttributes(category int64) *runtime.SliceFuture[AttributeDefinition] {
-	return o.pl.ApplicableAttributes(o.tenant, category)
+	return o.pl.ApplicableAttributes(o.tenant, catalogdb.CategoryLineageQuery(int64(o.tenant),
+		category))
 }
 
 // ApplicableOptions lists the enum options of those attributes.
 func (o Ops) ApplicableOptions(category int64) *runtime.SliceFuture[AttributeOption] {
-	return o.pl.ApplicableAttributeOptions(o.tenant, category)
+	return o.pl.ApplicableAttributeOptions(o.tenant, catalogdb.CategoryLineageQuery(
+		int64(o.tenant), category))
 }
 
 // SetAttributes writes typed attribute values by natural key. A value whose product or attribute
-// does not exist is skipped (assert the row count when that matters); one of the wrong type, for
-// the wrong category or with an unknown enum option is rejected by the database.
+// does not exist is skipped (assert the row count when that matters); one of the wrong type or with
+// an unknown enum option is rejected by the database, and one for the wrong category fails the
+// pipeline with RuleValuesApply.
 func (o Ops) SetAttributes(values []AttributeValueInput) *runtime.ExecFuture {
-	return o.pl.SetProductAttributes(values, o.tenant)
+	if len(values) == 0 {
+		return o.pl.SetProductAttributes(values, o.tenant)
+	}
+	o.guardTree(false)
+	written := o.pl.SetProductAttributes(values, o.tenant)
+	o.guardValues(namedProducts(o.tenant, values, func(v AttributeValueInput) string {
+		return v.ProductSlug
+	}))
+	return written
+}
+
+// namedProducts is the scope of the products the items name by slug, each once. The check over it
+// is one statement, so the number of products is bounded by what a statement binds
+// (runtime.ErrCollectionTooLarge past it): write fewer in one call.
+func namedProducts[T any](tenant int64, items []T, slug func(T) string) runtime.Query {
+	slugs := make([]string, len(items))
+	for i, it := range items {
+		slugs[i] = slug(it)
+	}
+	slices.Sort(slugs)
+	slugs = slices.Compact(slugs)
+	return catalogdb.ProductsNamedQuery(tenant, slugs)
 }
 
 // The reads of one product take its id as runtime.Arg: from ActiveProductID of the same pipeline
@@ -211,9 +291,16 @@ func (o Ops) Attributes(product runtime.Arg[int64]) *runtime.SliceFuture[Product
 	return o.pl.ProductAttributes(o.tenant, product)
 }
 
-// ImportProducts upserts products by slug and returns their ids.
+// ImportProducts upserts products by slug and returns their ids. A product that changes category
+// must keep every attribute value applicable, or the pipeline fails with RuleValuesApply.
 func (o Ops) ImportProducts(products []ProductInput) *runtime.SliceFuture[ProductRef] {
-	return o.pl.ImportProducts(o.tenant, products)
+	if len(products) == 0 {
+		return o.pl.ImportProducts(o.tenant, products)
+	}
+	o.guardTree(false)
+	imported := o.pl.ImportProducts(o.tenant, products)
+	o.guardValues(namedProducts(o.tenant, products, func(p ProductInput) string { return p.Slug }))
+	return imported
 }
 
 // Product reads a product in any state.
@@ -265,6 +352,11 @@ func (a *Activation) Result() (activated bool, blockers []ActivationBlocker, err
 		return true, nil, nil
 	}
 	blockers, err = a.blockers.Get()
+	// The statement has no ORDER BY (it is read inside an If arm), so order them here: the
+	// attributes by key, then the variant.
+	slices.SortFunc(blockers, func(x, y ActivationBlocker) int {
+		return cmp.Or(cmp.Compare(x.Kind, y.Kind), strings.Compare(x.Detail, y.Detail))
+	})
 	return false, blockers, err
 }
 
@@ -278,9 +370,6 @@ func (o Ops) Activate(id int64) *Activation {
 	return a
 }
 
-// RelationPartOfBundle is the relation of a component to the bundle it is part of.
-const RelationPartOfBundle = "part_of_bundle"
-
 // ImportRelations writes product relations by slug; symmetric kinds are stored once, whichever way
 // they are given. Edges that make a product part of a bundle are written behind the guards of the
 // bundle graph: the pipeline fails, and rolls back, when they close a cycle (BundleCycle), when a
@@ -292,7 +381,7 @@ const RelationPartOfBundle = "part_of_bundle"
 func (o Ops) ImportRelations(relations []RelationInput) (*runtime.ExecFuture, error) {
 	var bundles []string
 	for _, r := range relations {
-		if r.Relation == RelationPartOfBundle {
+		if r.Relation == PartOfBundle {
 			bundles = append(bundles, r.ToSlug)
 		}
 	}
@@ -303,17 +392,17 @@ func (o Ops) ImportRelations(relations []RelationInput) (*runtime.ExecFuture, er
 	if len(bundles) == 0 {
 		return o.pl.ImportRelations(relations, o.tenant), nil
 	}
-	o.pl.NeedsReadCommitted().AssertRows(0).Label(labelReadCommitted)
+	platform.RequireReadCommitted(o.pl.Runtime(), string(RuleReadCommitted))
 	o.pl.LockBundleGraph(o.tenant)
 	written := o.pl.ImportRelations(relations, o.tenant)
 	slices.Sort(bundles)
 	bundles = slices.Compact(bundles)
 	o.pl.BundleContainers(o.tenant, bundles, MaxBundleContainers).AssertRows(0).Label(
-		labelContainers)
+		string(RuleBundleContainers))
 	o.pl.BundleCycle(o.tenant, bundles, int64(MaxBundleContainers+1)*int64(len(bundles))).
-		AssertRows(0).Label(labelCycle)
+		AssertRows(0).Label(string(RuleBundlesAcyclic))
 	o.pl.BundleOverBounds(o.tenant, bundles, MaxBundleContainers+1, MaxBundleLinks, MaxBundleDepth,
-		MaxBundleQuantity).AssertRows(0).Label(labelOverBounds)
+		MaxBundleQuantity).AssertRows(0).Label(string(RuleBundlesWithinBounds))
 	return written, nil
 }
 

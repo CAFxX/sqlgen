@@ -120,5 +120,16 @@ REVOKE UPDATE ON inventory.reservations FROM marketplace_app, marketplace_operat
 GRANT UPDATE (status, settled_at) ON inventory.reservations
     TO marketplace_app, marketplace_operator;
 
-SELECT platform.enable_tenant_rls(t) FROM unnest(ARRAY['inventory.stock_items',
-    'inventory.reservations', 'inventory.stock_movements']::regclass[]) AS t;
+-- Row-level security: see platform/migrations/001_tenant_context.sql.
+ALTER TABLE inventory.stock_items ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY,
+    ALTER COLUMN tenant_id SET STATISTICS 0;
+CREATE POLICY tenant_isolation ON inventory.stock_items
+    USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::bigint);
+ALTER TABLE inventory.reservations ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY,
+    ALTER COLUMN tenant_id SET STATISTICS 0;
+CREATE POLICY tenant_isolation ON inventory.reservations
+    USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::bigint);
+ALTER TABLE inventory.stock_movements ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY,
+    ALTER COLUMN tenant_id SET STATISTICS 0;
+CREATE POLICY tenant_isolation ON inventory.stock_movements
+    USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::bigint);

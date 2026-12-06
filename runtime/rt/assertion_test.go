@@ -189,7 +189,7 @@ func TestQuestionDialectGuardIsRecognisedAsOverflow(t *testing.T) {
 	overflow := errors.New("SQL logic error: integer overflow (1)")
 
 	q := mk()
-	renderPipelineBatch(context.Background(), nil, DialectQuestion, nil, q)
+	renderPipelineBatch(context.Background(), nil, DialectQuestion, nil, nil, q)
 	if got := TranslateWireError(&q[0], overflow); !errors.Is(got, ErrAssertionFailed) {
 		t.Errorf("assertion: %v", got)
 	}
@@ -204,7 +204,7 @@ func TestQuestionDialectGuardIsRecognisedAsOverflow(t *testing.T) {
 	}
 
 	d := mk()
-	renderPipelineBatch(context.Background(), nil, DialectDollar, nil, d)
+	renderPipelineBatch(context.Background(), nil, DialectDollar, nil, nil, d)
 	if got := TranslateWireError(&d[0], overflow); got != overflow {
 		t.Errorf("$N dialect: a genuine overflow was translated: %v", got)
 	}

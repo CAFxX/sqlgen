@@ -105,12 +105,13 @@ const (
 // ReadCase queues the reads of one use of a module.
 type ReadCase func(p *runtime.Pipeline) error
 
-// WorkGrowsWithTheData holds every read of the cases to WorkPerRow units of work per row of the
-// marketplace, in each state of the planner's knowledge (one parallel subtest each). rowsQuery
-// counts the rows the reads may touch for the tenant given as $1. The reads run as the application
-// on a pool that records them; the server then runs each recorded query under EXPLAIN ANALYZE.
-func WorkGrowsWithTheData(t *testing.T, rowsQuery string,
-	cases func(tb testing.TB, d *DB, tn seed.Tenant) map[string]ReadCase) {
+// EachKnowledge runs fn, in parallel, for a marketplace that the planner knows each Knowledge of.
+// run queues operations on a pipeline of the application's role (read: a read-only transaction;
+// otherwise a write one, which changes the marketplace), and holds the SELECT statements the
+// pipeline sent to WorkPerRow units of work per row of the marketplace. rowsQuery counts the rows
+// the statements may touch for the tenant given as $1.
+func EachKnowledge(t *testing.T, rowsQuery string, fn func(t *testing.T, d *DB, tn seed.Tenant,
+	run func(name string, read bool, queue func(p *runtime.Pipeline)))) {
 	t.Helper()
 	for _, k := range []Knowledge{Nothing, Emptiness, Predecessors, Everything} {
 		t.Run(k.String(), func(t *testing.T) {
@@ -126,8 +127,16 @@ func WorkGrowsWithTheData(t *testing.T, rowsQuery string,
 			db, recorded := d.PlatformRecording(t, platform.RoleApp)
 			explain := d.Explainer(t, tn.ID, PlanLimit)
 			var worst float64
-			for name, read := range cases(t, d, tn) {
-				if err := db.Read(context.Background(), tn.ID, read); err != nil {
+			fn(t, d, tn, func(name string, read bool, queue func(p *runtime.Pipeline)) {
+				t.Helper()
+				run := db.Write
+				if read {
+					run = db.Read
+				}
+				if err := run(context.Background(), tn.ID, func(p *runtime.Pipeline) error {
+					queue(p)
+					return nil
+				}); err != nil {
 					t.Fatalf("%s: %v", name, err)
 				}
 				queries := recorded.Take()
@@ -143,10 +152,27 @@ func WorkGrowsWithTheData(t *testing.T, rowsQuery string,
 							"work for %d rows (%v)", name, k, start, plan.Work, rows, plan.Took)
 					}
 				}
-			}
+			})
 			t.Logf("worst statement: %.0f units of work for %d rows", worst, rows)
 		})
 	}
+}
+
+// WorkGrowsWithTheData holds every read of the cases to WorkPerRow units of work per row of the
+// marketplace, in each state of the planner's knowledge (see EachKnowledge).
+func WorkGrowsWithTheData(t *testing.T, rowsQuery string,
+	cases func(tb testing.TB, d *DB, tn seed.Tenant) map[string]ReadCase) {
+	t.Helper()
+	EachKnowledge(t, rowsQuery, func(t *testing.T, d *DB, tn seed.Tenant,
+		run func(string, bool, func(*runtime.Pipeline))) {
+		for name, read := range cases(t, d, tn) {
+			run(name, true, func(p *runtime.Pipeline) {
+				if err := read(p); err != nil {
+					t.Errorf("%s: %v", name, err)
+				}
+			})
+		}
+	})
 }
 
 // Statement is a query as a pool sent it.

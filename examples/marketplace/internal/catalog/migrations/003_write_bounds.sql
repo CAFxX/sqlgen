@@ -24,7 +24,11 @@ CREATE TABLE catalog.product_sizes (
     -- the bundles a product is part of (relations 'part_of_bundle' that start at it)
     CONSTRAINT product_is_in_too_many_bundles CHECK (bundles <= 50)
 );
-SELECT platform.enable_tenant_rls('catalog.product_sizes');
+-- Row-level security: see platform/migrations/001_tenant_context.sql.
+ALTER TABLE catalog.product_sizes ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY,
+    ALTER COLUMN tenant_id SET STATISTICS 0;
+CREATE POLICY tenant_isolation ON catalog.product_sizes
+    USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::bigint);
 
 -- What is stored already.
 INSERT INTO catalog.product_sizes (tenant_id, product_id, variants, images, attribute_values,

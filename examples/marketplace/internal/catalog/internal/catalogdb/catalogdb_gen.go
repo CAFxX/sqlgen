@@ -27,7 +27,7 @@ type Queries struct {
 	cache       *rt.StmtCache
 	txCache     *rt.TxStmtCache
 	usePrepared bool
-	fastSlots   *[22]atomic.Pointer[rt.ManagedStmt]
+	fastSlots   *[21]atomic.Pointer[rt.ManagedStmt]
 }
 
 // New creates a new Queries instance with a dedicated StmtCache configured by opts. The views made by
@@ -37,7 +37,7 @@ func New(db *sql.DB, opts ...runtime.CacheOption) *Queries {
 		db:          db,
 		cache:       rt.NewStmtCache(opts...),
 		usePrepared: true,
-		fastSlots:   new([22]atomic.Pointer[rt.ManagedStmt]),
+		fastSlots:   new([21]atomic.Pointer[rt.ManagedStmt]),
 	}
 }
 
@@ -279,6 +279,13 @@ type Category struct {
 	Slug     string
 	Name     string
 	Position int32
+}
+
+// StrandedValuesRow is a row of the statements that return it. A field the call did not fill holds its zero value:
+// a column left out of the call's SelectCols mask.
+type StrandedValuesRow struct {
+	ProductID   int64
+	AttributeID int64
 }
 
 // CategoryNode is a row of the statements that return it. A field the call did not fill holds its zero value:
@@ -1176,6 +1183,677 @@ func (pl *Pipeline) MoveCategory(newParentID *int64, tenantID int64, id int64) *
 	return (*runtime.ExecFuture)(fut)
 }
 
+type paramsCategoryLineage struct {
+	TenantID   int64
+	CategoryID int64
+}
+
+var descCategoryLineage = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:      "CategoryLineage",
+	Package:   "catalogdb",
+	StmtVerb:  rt.VerbSelect,
+	StaticSQL: "WITH RECURSIVE up AS (\n  SELECT c.id, c.parent_id FROM catalog.categories c\n  WHERE c.tenant_id = $1 AND c.id = $2\n  UNION\n  SELECT c.id, c.parent_id FROM catalog.categories c\n  JOIN up ON c.tenant_id = $3 AND c.id = up.parent_id)\nSELECT id FROM up",
+	Segments:  []string{"WITH RECURSIVE up AS (\n  SELECT c.id, c.parent_id FROM catalog.categories c\n  WHERE c.tenant_id = ", " AND c.id = ", "\n  UNION\n  SELECT c.id, c.parent_id FROM catalog.categories c\n  JOIN up ON c.tenant_id = ", " AND c.id = up.parent_id)\nSELECT id ", "FROM up", ""},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotSelectGuardHaving},
+	},
+})
+
+func expandCategoryLineageParams(dst *[]any, dialect rt.Dialect, p paramsCategoryLineage) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.CategoryID)
+	*dst = append(*dst, p.TenantID)
+	return nil
+}
+
+func expandCategoryLineageArgs(dst *[]any, dialect rt.Dialect, params any) error {
+	return expandCategoryLineageParams(dst, dialect, params.(paramsCategoryLineage))
+}
+
+func computeCategoryLineageKey(p paramsCategoryLineage) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 6
+	vk := rt.MakeVariantKey(descCategoryLineage.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// CategoryLineageQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
+func CategoryLineageQuery(tenantID int64, categoryID int64) runtime.Query {
+	p := paramsCategoryLineage{
+		TenantID:   tenantID,
+		CategoryID: categoryID,
+	}
+	_, colMask, flagMask, _ := computeCategoryLineageKey(p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return rt.NewQuery(descCategoryLineage, in, p, expandCategoryLineageArgs)
+}
+
+type paramsLockCategoryTree struct {
+	TenantID int64
+}
+
+var descLockCategoryTree = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:      "LockCategoryTree",
+	Package:   "catalogdb",
+	StmtVerb:  rt.VerbSelect,
+	StaticSQL: "SELECT pg_advisory_xact_lock(hashtextextended('catalog.categories', $1))",
+	Segments:  []string{"SELECT pg_advisory_xact_lock(hashtextextended('catalog.categories', ", "))", "", ""},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotSelectGuardHaving},
+	},
+})
+
+func expandLockCategoryTreeParams(dst *[]any, dialect rt.Dialect, p paramsLockCategoryTree) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.TenantID)
+	return nil
+}
+
+func computeLockCategoryTreeKey(p paramsLockCategoryTree) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 5
+	vk := rt.MakeVariantKey(descLockCategoryTree.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+func (q *Queries) LockCategoryTree(ctx context.Context, tenantID int64) (sql.Result, error) {
+	p := paramsLockCategoryTree{
+		TenantID: tenantID,
+	}
+	vk, colMask, flagMask, approxArgs := computeLockCategoryTreeKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
+	_ = expandLockCategoryTreeParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descLockCategoryTree.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[3], sqlDialect, descLockCategoryTree, &in, (*argBuf)...)
+}
+
+func (pl *Pipeline) LockCategoryTree(tenantID int64) *runtime.ExecFuture {
+	p := paramsLockCategoryTree{
+		TenantID: tenantID,
+	}
+	vk, colMask, flagMask, approxArgs := computeLockCategoryTreeKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	expandErr := expandLockCategoryTreeParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[rt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[3]
+	}
+	fut := pl.p.QueueExec(descLockCategoryTree.StmtID, descLockCategoryTree, in, vk, slot, argBuf, expandErr)
+	return (*runtime.ExecFuture)(fut)
+}
+
+type paramsShareCategoryTree struct {
+	TenantID int64
+}
+
+var descShareCategoryTree = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:      "ShareCategoryTree",
+	Package:   "catalogdb",
+	StmtVerb:  rt.VerbSelect,
+	StaticSQL: "SELECT pg_advisory_xact_lock_shared(hashtextextended('catalog.categories',\n  $1))",
+	Segments:  []string{"SELECT pg_advisory_xact_lock_shared(hashtextextended('catalog.categories',\n  ", "))", "", ""},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotSelectGuardHaving},
+	},
+})
+
+func expandShareCategoryTreeParams(dst *[]any, dialect rt.Dialect, p paramsShareCategoryTree) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.TenantID)
+	return nil
+}
+
+func computeShareCategoryTreeKey(p paramsShareCategoryTree) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 5
+	vk := rt.MakeVariantKey(descShareCategoryTree.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+func (q *Queries) ShareCategoryTree(ctx context.Context, tenantID int64) (sql.Result, error) {
+	p := paramsShareCategoryTree{
+		TenantID: tenantID,
+	}
+	vk, colMask, flagMask, approxArgs := computeShareCategoryTreeKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
+	_ = expandShareCategoryTreeParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descShareCategoryTree.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[4], sqlDialect, descShareCategoryTree, &in, (*argBuf)...)
+}
+
+func (pl *Pipeline) ShareCategoryTree(tenantID int64) *runtime.ExecFuture {
+	p := paramsShareCategoryTree{
+		TenantID: tenantID,
+	}
+	vk, colMask, flagMask, approxArgs := computeShareCategoryTreeKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	expandErr := expandShareCategoryTreeParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[rt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[4]
+	}
+	fut := pl.p.QueueExec(descShareCategoryTree.StmtID, descShareCategoryTree, in, vk, slot, argBuf, expandErr)
+	return (*runtime.ExecFuture)(fut)
+}
+
+type paramsMoveMakesCycle struct {
+	ID               int64
+	NewParentLineage runtime.Query
+}
+
+var descMoveMakesCycle = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:     "MoveMakesCycle",
+	Package:  "catalogdb",
+	StmtVerb: rt.VerbSelect,
+	Segments: []string{"SELECT 1 AS cycle\n", "WHERE ", " IN (", ")", ""},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotQuery},
+		{Kind: rt.SlotSelectGuardHaving},
+	},
+	NumSubs: 1,
+})
+
+func expandMoveMakesCycleParams(dst *[]any, dialect rt.Dialect, p paramsMoveMakesCycle) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.ID)
+	if err := rt.AppendQueryArgs(&p.NewParentLineage, dst, sqlEngine, "catalogdb.MoveMakesCycle", "NewParentLineage"); err != nil {
+		return err
+	}
+	return nil
+}
+
+func expandMoveMakesCycleArgs(dst *[]any, dialect rt.Dialect, params any) error {
+	return expandMoveMakesCycleParams(dst, dialect, params.(paramsMoveMakesCycle))
+}
+
+func computeMoveMakesCycleKey(p paramsMoveMakesCycle) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 6
+	var d0 uint64
+	d0 = rt.QueryShapeTag(p.NewParentLineage)
+	vk := rt.MakeVariantKey(descMoveMakesCycle.StmtID, colMask, flagMask, orderKey, d0)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// MoveMakesCycleQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
+func MoveMakesCycleQuery(id int64, newParentLineage runtime.Query) runtime.Query {
+	p := paramsMoveMakesCycle{
+		ID:               id,
+		NewParentLineage: newParentLineage,
+	}
+	_, colMask, flagMask, _ := computeMoveMakesCycleKey(p)
+	var subsBuf [1]runtime.Query
+	subsBuf[0] = p.NewParentLineage
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	return rt.NewQuery(descMoveMakesCycle, in, p, expandMoveMakesCycleArgs)
+}
+
+func scanMoveMakesCycleRow(scanner interface{ Scan(...any) error }, dst *int32, colMask uint64) error {
+	_ = colMask
+	var item int32
+	scanDest := [1]any{&item}
+	scanSlice := scanDest[:1]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) MoveMakesCycle(ctx context.Context, id int64, newParentLineage runtime.Query) ([]int32, error) {
+	return runtime.AppendTo(nil, q.MoveMakesCycleSeq(ctx, id, newParentLineage))
+}
+
+func (q *Queries) MoveMakesCycleSeq(ctx context.Context, id int64, newParentLineage runtime.Query) iter.Seq2[int32, error] {
+	return func(yield func(int32, error) bool) {
+		var zero int32
+		p := paramsMoveMakesCycle{
+			ID:               id,
+			NewParentLineage: newParentLineage,
+		}
+		vk, colMask, flagMask, approxArgs := computeMoveMakesCycleKey(p)
+		_ = colMask
+		argBuf := rt.AcquireArgsCap(approxArgs)
+		defer rt.ReleaseArgs(argBuf)
+		if err := expandMoveMakesCycleParams(argBuf, sqlDialect, p); err != nil {
+			yield(zero, err)
+			return
+		}
+		var subsBuf [1]runtime.Query
+		subsBuf[0] = p.NewParentLineage
+		in := rt.RenderInput{
+			ColMask:  colMask,
+			FlagMask: flagMask,
+			Subs:     subsBuf[:],
+		}
+		defer rt.BeginParts(q.txCache, true).End()
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descMoveMakesCycle.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descMoveMakesCycle, &in, (*argBuf)...)
+		if err != nil {
+			yield(zero, err)
+			return
+		}
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		var item int32
+		for sqlRows.Next() {
+			if err := scanMoveMakesCycleRow(sqlRows, &item, colMask); err != nil {
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				yield(zero, err)
+				return
+			}
+			if !yield(item, nil) {
+				return
+			}
+		}
+		err = sqlRows.Err()
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		if err != nil {
+			yield(zero, err)
+		}
+	}
+}
+
+func (pl *Pipeline) MoveMakesCycle(id int64, newParentLineage runtime.Query) *runtime.SliceFuture[int32] {
+	p := paramsMoveMakesCycle{
+		ID:               id,
+		NewParentLineage: newParentLineage,
+	}
+	vk, colMask, flagMask, approxArgs := computeMoveMakesCycleKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	expandErr := expandMoveMakesCycleParams(argBuf, sqlDialect, p)
+	var subsBuf [1]runtime.Query
+	subsBuf[0] = p.NewParentLineage
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	fut := rt.QueueSlice(pl.p, descMoveMakesCycle.StmtID, descMoveMakesCycle, in, vk, nil, argBuf, expandErr,
+		func(rs rt.RowScanner, dst *int32) error { return scanMoveMakesCycleRow(rs, dst, colMask) },
+	)
+	return (*runtime.SliceFuture[int32])(fut)
+}
+
+type paramsProductsUnder struct {
+	TenantID   int64
+	CategoryID int64
+}
+
+var descProductsUnder = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:      "ProductsUnder",
+	Package:   "catalogdb",
+	StmtVerb:  rt.VerbSelect,
+	StaticSQL: "WITH RECURSIVE below AS (\n  SELECT c.id FROM catalog.categories c\n  WHERE c.tenant_id = $1 AND c.id = $2\n  UNION\n  SELECT c.id FROM catalog.categories c\n  JOIN below b ON c.tenant_id = $3 AND c.parent_id = b.id)\nSELECT p.id AS product_id FROM catalog.products p\nWHERE p.tenant_id = $4 AND p.category_id IN (SELECT id FROM below)",
+	Segments:  []string{"WITH RECURSIVE below AS (\n  SELECT c.id FROM catalog.categories c\n  WHERE c.tenant_id = ", " AND c.id = ", "\n  UNION\n  SELECT c.id FROM catalog.categories c\n  JOIN below b ON c.tenant_id = ", " AND c.parent_id = b.id)\nSELECT p.id AS product_id ", "FROM catalog.products p\nWHERE p.tenant_id = ", " AND p.category_id IN (SELECT id FROM below)", ""},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotSelectGuardHaving},
+	},
+})
+
+func expandProductsUnderParams(dst *[]any, dialect rt.Dialect, p paramsProductsUnder) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.CategoryID)
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.TenantID)
+	return nil
+}
+
+func expandProductsUnderArgs(dst *[]any, dialect rt.Dialect, params any) error {
+	return expandProductsUnderParams(dst, dialect, params.(paramsProductsUnder))
+}
+
+func computeProductsUnderKey(p paramsProductsUnder) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 6
+	vk := rt.MakeVariantKey(descProductsUnder.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// ProductsUnderQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
+func ProductsUnderQuery(tenantID int64, categoryID int64) runtime.Query {
+	p := paramsProductsUnder{
+		TenantID:   tenantID,
+		CategoryID: categoryID,
+	}
+	_, colMask, flagMask, _ := computeProductsUnderKey(p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return rt.NewQuery(descProductsUnder, in, p, expandProductsUnderArgs)
+}
+
+type paramsProductsNamed struct {
+	TenantID int64
+	Slugs    []string
+}
+
+var descProductsNamed = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:     "ProductsNamed",
+	Package:  "catalogdb",
+	StmtVerb: rt.VerbSelect,
+	Segments: []string{"SELECT p.id AS product_id ", "FROM catalog.products p\nWHERE p.tenant_id = ", " AND p.slug IN (", ")", ""},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotSlice},
+		{Kind: rt.SlotSelectGuardHaving},
+	},
+	NumSlices: 1,
+})
+
+func expandProductsNamedParams(dst *[]any, dialect rt.Dialect, p paramsProductsNamed) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.TenantID)
+	if len(p.Slugs) == 0 {
+		return rt.EmptySliceError("catalogdb.ProductsNamed", "Slugs")
+	}
+	for _, v := range p.Slugs {
+		*dst = append(*dst, v)
+	}
+	return nil
+}
+
+func expandProductsNamedArgs(dst *[]any, dialect rt.Dialect, params any) error {
+	return expandProductsNamedParams(dst, dialect, params.(paramsProductsNamed))
+}
+
+func computeProductsNamedKey(p paramsProductsNamed) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 6
+	var d0 uint64
+	d0 = uint64(len(p.Slugs))
+	approxArgs += len(p.Slugs)
+	vk := rt.MakeVariantKey(descProductsNamed.StmtID, colMask, flagMask, orderKey, d0)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// ProductsNamedQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
+func ProductsNamedQuery(tenantID int64, slugs []string) runtime.Query {
+	p := paramsProductsNamed{
+		TenantID: tenantID,
+		Slugs:    slugs,
+	}
+	_, colMask, flagMask, _ := computeProductsNamedKey(p)
+	var sliceLensBuf [1]int
+	sliceLensBuf[0] = len(p.Slugs)
+	in := rt.RenderInput{
+		ColMask:   colMask,
+		FlagMask:  flagMask,
+		SliceLens: sliceLensBuf[:],
+	}
+	return rt.NewQuery(descProductsNamed, in, p, expandProductsNamedArgs)
+}
+
+// StrandedValuesCols selects output columns of StrandedValues: OR the StrandedValuesCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// runtime.ErrInvalidArgument.
+type StrandedValuesCols uint64
+
+const (
+	StrandedValuesColProductID   StrandedValuesCols = 1 << 0
+	StrandedValuesColAttributeID StrandedValuesCols = 1 << 1
+	StrandedValuesColsAll        StrandedValuesCols = (1 << 2) - 1
+)
+
+type paramsStrandedValues struct {
+	Scope      runtime.Query
+	TenantID   int64
+	SelectCols StrandedValuesCols
+}
+
+var descStrandedValues = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:     "StrandedValues",
+	Package:  "catalogdb",
+	StmtVerb: rt.VerbSelect,
+	Segments: []string{"SELECT ", "\n", "FROM (SELECT DISTINCT s.product_id FROM (", ") AS s) AS scoped\nCROSS JOIN LATERAL (\n  SELECT x.category_id FROM catalog.products x\n  WHERE x.tenant_id = ", " AND x.id = scoped.product_id\n  OFFSET 0) AS p\nCROSS JOIN LATERAL (\n  SELECT y.attribute_id FROM catalog.product_attribute_values y\n  WHERE y.tenant_id = ", " AND y.product_id = scoped.product_id\n  OFFSET 0) AS v\nWHERE NOT EXISTS (\n  SELECT 1 FROM catalog.attribute_definitions d\n  WHERE d.tenant_id = ", " AND d.id = v.attribute_id\n    AND d.category_id IN (\n      WITH RECURSIVE up AS (\n        SELECT c.id, c.parent_id FROM catalog.categories c\n        WHERE c.tenant_id = ", " AND c.id = p.category_id\n        UNION\n        SELECT c.id, c.parent_id FROM catalog.categories c\n        JOIN up ON c.tenant_id = ", " AND c.id = up.parent_id)\n      SELECT id FROM up))\n", "LIMIT 1"},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotSelectCols},
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotQuery},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotSelectGuardHaving},
+	},
+	SelectColExprs: []string{"scoped.product_id", "v.attribute_id"},
+	NumSubs:        1,
+})
+
+func expandStrandedValuesParams(dst *[]any, dialect rt.Dialect, p paramsStrandedValues) error {
+	_ = dialect
+	_ = p
+	if err := rt.CheckCols("catalogdb.StrandedValues", uint64(p.SelectCols), uint64(StrandedValuesColsAll)); err != nil {
+		return err
+	}
+	if err := rt.AppendQueryArgs(&p.Scope, dst, sqlEngine, "catalogdb.StrandedValues", "Scope"); err != nil {
+		return err
+	}
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.TenantID)
+	return nil
+}
+
+func expandStrandedValuesArgs(dst *[]any, dialect rt.Dialect, params any) error {
+	return expandStrandedValuesParams(dst, dialect, params.(paramsStrandedValues))
+}
+
+func computeStrandedValuesKey(p paramsStrandedValues) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	colMask = uint64(p.SelectCols & StrandedValuesColsAll)
+	if colMask == uint64(StrandedValuesColsAll) {
+		colMask = 0
+	}
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 6
+	var d0 uint64
+	d0 = rt.QueryShapeTag(p.Scope)
+	vk := rt.MakeVariantKey(descStrandedValues.StmtID, colMask, flagMask, orderKey, d0)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// StrandedValuesQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
+func StrandedValuesQuery(scope runtime.Query, tenantID int64, selectCols ...StrandedValuesCols) runtime.Query {
+	p := paramsStrandedValues{
+		Scope:      scope,
+		TenantID:   tenantID,
+		SelectCols: rt.OrCols(selectCols),
+	}
+	_, colMask, flagMask, _ := computeStrandedValuesKey(p)
+	var subsBuf [1]runtime.Query
+	subsBuf[0] = p.Scope
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	return rt.NewQuery(descStrandedValues, in, p, expandStrandedValuesArgs)
+}
+
+func scanStrandedValuesRow(scanner interface{ Scan(...any) error }, dst *StrandedValuesRow, colMask uint64) error {
+	_ = colMask
+	var item StrandedValuesRow
+	var scanBuf [2]any
+	scanCount := 0
+	effMask := colMask
+	if effMask == 0 {
+		effMask = uint64(StrandedValuesColsAll)
+	}
+	if (effMask & (1 << 0)) != 0 {
+		scanBuf[scanCount] = &item.ProductID
+		scanCount++
+	}
+	if (effMask & (1 << 1)) != 0 {
+		scanBuf[scanCount] = &item.AttributeID
+		scanCount++
+	}
+	scanSlice := scanBuf[:scanCount]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) StrandedValues(ctx context.Context, scope runtime.Query, tenantID int64, selectCols ...StrandedValuesCols) ([]StrandedValuesRow, error) {
+	return runtime.AppendTo(nil, q.StrandedValuesSeq(ctx, scope, tenantID, selectCols...))
+}
+
+func (q *Queries) StrandedValuesSeq(ctx context.Context, scope runtime.Query, tenantID int64, selectCols ...StrandedValuesCols) iter.Seq2[StrandedValuesRow, error] {
+	return func(yield func(StrandedValuesRow, error) bool) {
+		var zero StrandedValuesRow
+		p := paramsStrandedValues{
+			Scope:      scope,
+			TenantID:   tenantID,
+			SelectCols: rt.OrCols(selectCols),
+		}
+		vk, colMask, flagMask, approxArgs := computeStrandedValuesKey(p)
+		_ = colMask
+		argBuf := rt.AcquireArgsCap(approxArgs)
+		defer rt.ReleaseArgs(argBuf)
+		if err := expandStrandedValuesParams(argBuf, sqlDialect, p); err != nil {
+			yield(zero, err)
+			return
+		}
+		var subsBuf [1]runtime.Query
+		subsBuf[0] = p.Scope
+		in := rt.RenderInput{
+			ColMask:  colMask,
+			FlagMask: flagMask,
+			Subs:     subsBuf[:],
+		}
+		defer rt.BeginParts(q.txCache, true).End()
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descStrandedValues.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descStrandedValues, &in, (*argBuf)...)
+		if err != nil {
+			yield(zero, err)
+			return
+		}
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		var item StrandedValuesRow
+		for sqlRows.Next() {
+			if err := scanStrandedValuesRow(sqlRows, &item, colMask); err != nil {
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				yield(zero, err)
+				return
+			}
+			if !yield(item, nil) {
+				return
+			}
+		}
+		err = sqlRows.Err()
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		if err != nil {
+			yield(zero, err)
+		}
+	}
+}
+
+func (pl *Pipeline) StrandedValues(scope runtime.Query, tenantID int64, selectCols ...StrandedValuesCols) *runtime.SliceFuture[StrandedValuesRow] {
+	p := paramsStrandedValues{
+		Scope:      scope,
+		TenantID:   tenantID,
+		SelectCols: rt.OrCols(selectCols),
+	}
+	vk, colMask, flagMask, approxArgs := computeStrandedValuesKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	expandErr := expandStrandedValuesParams(argBuf, sqlDialect, p)
+	var subsBuf [1]runtime.Query
+	subsBuf[0] = p.Scope
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	fut := rt.QueueSlice(pl.p, descStrandedValues.StmtID, descStrandedValues, in, vk, nil, argBuf, expandErr,
+		func(rs rt.RowScanner, dst *StrandedValuesRow) error { return scanStrandedValuesRow(rs, dst, colMask) },
+	)
+	return (*runtime.SliceFuture[StrandedValuesRow])(fut)
+}
+
 // ChildCategoriesCols selects output columns of ChildCategories: OR the ChildCategoriesCol<X> constants together. The zero value
 // selects every column; a bit that is not one of the constants makes the call fail with
 // runtime.ErrInvalidArgument.
@@ -1332,7 +2010,7 @@ func (q *Queries) ChildCategoriesSeq(ctx context.Context, tenantID int64, parent
 			FlagMask: flagMask,
 		}
 		defer rt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descChildCategories.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[3]), sqlDialect, descChildCategories, &in, (*argBuf)...)
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descChildCategories.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[5]), sqlDialect, descChildCategories, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
@@ -1372,7 +2050,7 @@ func (pl *Pipeline) ChildCategories(tenantID int64, parent *platform.PublicID, s
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[3]
+		slot = &pl.q.fastSlots[5]
 	}
 	fut := rt.QueueSlice(pl.p, descChildCategories.StmtID, descChildCategories, in, vk, rt.FastSlot(colMask, slot), argBuf, expandErr,
 		func(rs rt.RowScanner, dst *Category) error { return scanChildCategoriesRow(rs, dst, colMask) },
@@ -1467,7 +2145,7 @@ func (q *Queries) CategoryID(ctx context.Context, tenantID int64, publicID platf
 		FlagMask: flagMask,
 	}
 	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descCategoryID.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[4], sqlDialect, descCategoryID, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descCategoryID.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[6], sqlDialect, descCategoryID, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -1494,7 +2172,7 @@ func (pl *Pipeline) CategoryID(tenantID int64, publicID platform.PublicID) *runt
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[4]
+		slot = &pl.q.fastSlots[6]
 	}
 	fut := rt.QueueRow(pl.p, descCategoryID.StmtID, descCategoryID, in, vk, slot, argBuf, expandErr,
 		func(rs rt.RowScanner, dst *int64) error { return scanCategoryIDRow(rs, dst, colMask) },
@@ -1529,8 +2207,8 @@ var descCategoryTree = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	TopOrderBy:  true,
 	SortKeys:    []string{"sort_path"},
 	SortKeyMods: []string{""},
-	StaticSQL:   "WITH RECURSIVE tree AS (\n  SELECT c.id, c.parent_id, c.slug, c.name, c.position, 0 AS depth, ARRAY[c.position::bigint,\n         c.id] AS sort_path\n  FROM catalog.categories c\n  WHERE c.tenant_id = $1 AND c.id = $2\n  UNION ALL\n  SELECT c.id, c.parent_id, c.slug, c.name, c.position, t.depth + 1,\n         t.sort_path || c.position::bigint || c.id\n  FROM catalog.categories c\n  JOIN tree t ON c.tenant_id = $3 AND c.parent_id = t.id\n)\nSELECT id, parent_id, slug, name, depth\nFROM tree\nORDER BY sort_path",
-	Segments:    []string{"WITH RECURSIVE tree AS (\n  SELECT c.id, c.parent_id, c.slug, c.name, c.position, 0 AS depth, ARRAY[c.position::bigint,\n         c.id] AS sort_path\n  FROM catalog.categories c\n  WHERE c.tenant_id = ", " AND c.id = ", "\n  UNION ALL\n  SELECT c.id, c.parent_id, c.slug, c.name, c.position, t.depth + 1,\n         t.sort_path || c.position::bigint || c.id\n  FROM catalog.categories c\n  JOIN tree t ON c.tenant_id = ", " AND c.parent_id = t.id\n)\nSELECT ", "\n", "FROM tree\n", "ORDER BY sort_path"},
+	StaticSQL:   "WITH RECURSIVE tree AS (\n  SELECT c.id, c.parent_id, c.slug, c.name, c.position, 0 AS depth, ARRAY[c.position::bigint,\n         c.id] AS sort_path\n  FROM catalog.categories c\n  WHERE c.tenant_id = $1 AND c.id = $2\n  UNION ALL\n  SELECT c.id, c.parent_id, c.slug, c.name, c.position, t.depth + 1,\n         t.sort_path || c.position::bigint || c.id\n  FROM catalog.categories c\n  JOIN tree t ON c.tenant_id = $3 AND c.parent_id = t.id\n) CYCLE id SET is_cycle USING walked\nSELECT id, parent_id, slug, name, depth\nFROM tree\nWHERE NOT is_cycle\nORDER BY sort_path",
+	Segments:    []string{"WITH RECURSIVE tree AS (\n  SELECT c.id, c.parent_id, c.slug, c.name, c.position, 0 AS depth, ARRAY[c.position::bigint,\n         c.id] AS sort_path\n  FROM catalog.categories c\n  WHERE c.tenant_id = ", " AND c.id = ", "\n  UNION ALL\n  SELECT c.id, c.parent_id, c.slug, c.name, c.position, t.depth + 1,\n         t.sort_path || c.position::bigint || c.id\n  FROM catalog.categories c\n  JOIN tree t ON c.tenant_id = ", " AND c.parent_id = t.id\n) CYCLE id SET is_cycle USING walked\nSELECT ", "\n", "FROM tree\nWHERE NOT is_cycle\n", "ORDER BY sort_path"},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotScalar},
@@ -1651,7 +2329,7 @@ func (q *Queries) CategoryTreeSeq(ctx context.Context, tenantID int64, rootID in
 			FlagMask: flagMask,
 		}
 		defer rt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descCategoryTree.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[5]), sqlDialect, descCategoryTree, &in, (*argBuf)...)
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descCategoryTree.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[7]), sqlDialect, descCategoryTree, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
@@ -1691,7 +2369,7 @@ func (pl *Pipeline) CategoryTree(tenantID int64, rootID int64, selectCols ...Cat
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[5]
+		slot = &pl.q.fastSlots[7]
 	}
 	fut := rt.QueueSlice(pl.p, descCategoryTree.StmtID, descCategoryTree, in, vk, rt.FastSlot(colMask, slot), argBuf, expandErr,
 		func(rs rt.RowScanner, dst *CategoryNode) error { return scanCategoryTreeRow(rs, dst, colMask) },
@@ -1725,8 +2403,8 @@ var descCategoryAncestors = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor
 	TopOrderBy:  true,
 	SortKeys:    []string{"up_by"},
 	SortKeyMods: []string{"DESC"},
-	StaticSQL:   "WITH RECURSIVE up AS (\n  SELECT c.id, c.public_id, c.parent_id, c.slug, c.name, 0 AS up_by\n  FROM catalog.categories c\n  WHERE c.tenant_id = $1 AND c.id = $2\n  UNION ALL\n  SELECT c.id, c.public_id, c.parent_id, c.slug, c.name, u.up_by + 1\n  FROM catalog.categories c\n  JOIN up u ON c.tenant_id = $3 AND c.id = u.parent_id\n)\nSELECT id, public_id, slug, name\nFROM up\nORDER BY up_by DESC",
-	Segments:    []string{"WITH RECURSIVE up AS (\n  SELECT c.id, c.public_id, c.parent_id, c.slug, c.name, 0 AS up_by\n  FROM catalog.categories c\n  WHERE c.tenant_id = ", " AND c.id = ", "\n  UNION ALL\n  SELECT c.id, c.public_id, c.parent_id, c.slug, c.name, u.up_by + 1\n  FROM catalog.categories c\n  JOIN up u ON c.tenant_id = ", " AND c.id = u.parent_id\n)\nSELECT ", "\n", "FROM up\n", "ORDER BY up_by DESC"},
+	StaticSQL:   "WITH RECURSIVE up AS (\n  SELECT c.id, c.public_id, c.parent_id, c.slug, c.name, 0 AS up_by\n  FROM catalog.categories c\n  WHERE c.tenant_id = $1 AND c.id = $2\n  UNION ALL\n  SELECT c.id, c.public_id, c.parent_id, c.slug, c.name, u.up_by + 1\n  FROM catalog.categories c\n  JOIN up u ON c.tenant_id = $3 AND c.id = u.parent_id\n) CYCLE id SET is_cycle USING walked\nSELECT id, public_id, slug, name\nFROM up\nWHERE NOT is_cycle\nORDER BY up_by DESC",
+	Segments:    []string{"WITH RECURSIVE up AS (\n  SELECT c.id, c.public_id, c.parent_id, c.slug, c.name, 0 AS up_by\n  FROM catalog.categories c\n  WHERE c.tenant_id = ", " AND c.id = ", "\n  UNION ALL\n  SELECT c.id, c.public_id, c.parent_id, c.slug, c.name, u.up_by + 1\n  FROM catalog.categories c\n  JOIN up u ON c.tenant_id = ", " AND c.id = u.parent_id\n) CYCLE id SET is_cycle USING walked\nSELECT ", "\n", "FROM up\nWHERE NOT is_cycle\n", "ORDER BY up_by DESC"},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotScalar},
@@ -1855,7 +2533,7 @@ func (q *Queries) CategoryAncestorsSeq(ctx context.Context, tenantID int64, cate
 			FlagMask: flagMask,
 		}
 		defer rt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descCategoryAncestors.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[6]), sqlDialect, descCategoryAncestors, &in, (*argBuf)...)
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descCategoryAncestors.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[8]), sqlDialect, descCategoryAncestors, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
@@ -1894,7 +2572,7 @@ func (pl *Pipeline) CategoryAncestors(tenantID int64, categoryID runtime.Arg[int
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[6]
+		slot = &pl.q.fastSlots[8]
 	}
 	fut := rt.QueueSlice(pl.p, descCategoryAncestors.StmtID, descCategoryAncestors, in, vk, rt.FastSlot(colMask, slot), argBuf, expandErr,
 		func(rs rt.RowScanner, dst *CategoryCrumb) error { return scanCategoryAncestorsRow(rs, dst, colMask) },
@@ -2201,7 +2879,7 @@ const (
 
 type paramsApplicableAttributes struct {
 	TenantID   int64
-	CategoryID int64
+	Lineage    runtime.Query
 	SelectCols ApplicableAttributesCols
 }
 
@@ -2212,17 +2890,16 @@ var descApplicableAttributes = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescrip
 	TopOrderBy:  true,
 	SortKeys:    []string{"d.position", "d.key"},
 	SortKeyMods: []string{"", ""},
-	StaticSQL:   "SELECT d.id, d.key, d.label, d.value_type, d.unit, d.is_required, d.is_filterable\nFROM catalog.attribute_definitions d\nWHERE d.tenant_id = $1\n  AND d.category_id IN (SELECT catalog.category_lineage($2, $3))\nORDER BY d.position, d.key",
-	Segments:    []string{"SELECT ", "\n", "FROM catalog.attribute_definitions d\nWHERE d.tenant_id = ", "\n  AND d.category_id IN (SELECT catalog.category_lineage(", ", ", "))\n", "ORDER BY d.position, d.key"},
+	Segments:    []string{"SELECT ", "\n", "FROM catalog.attribute_definitions d\nWHERE d.tenant_id = ", "\n  AND d.category_id IN (", ")\n", "ORDER BY d.position, d.key"},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotSelectCols},
 		{Kind: rt.SlotColPreds},
 		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotQuery},
 		{Kind: rt.SlotSelectGuardHaving},
 	},
 	SelectColExprs: []string{"d.id", "d.key", "d.label", "d.value_type", "d.unit", "d.is_required", "d.is_filterable"},
+	NumSubs:        1,
 })
 
 func expandApplicableAttributesParams(dst *[]any, dialect rt.Dialect, p paramsApplicableAttributes) error {
@@ -2232,8 +2909,9 @@ func expandApplicableAttributesParams(dst *[]any, dialect rt.Dialect, p paramsAp
 		return err
 	}
 	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, p.CategoryID)
+	if err := rt.AppendQueryArgs(&p.Lineage, dst, sqlEngine, "catalogdb.ApplicableAttributes", "Lineage"); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -2253,21 +2931,26 @@ func computeApplicableAttributesKey(p paramsApplicableAttributes) (rt.VariantKey
 	var hasSeek bool
 	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 6
-	vk := rt.MakeVariantKey(descApplicableAttributes.StmtID, colMask, flagMask, orderKey)
+	var d0 uint64
+	d0 = rt.QueryShapeTag(p.Lineage)
+	vk := rt.MakeVariantKey(descApplicableAttributes.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
 // ApplicableAttributesQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func ApplicableAttributesQuery(tenantID int64, categoryID int64, selectCols ...ApplicableAttributesCols) runtime.Query {
+func ApplicableAttributesQuery(tenantID int64, lineage runtime.Query, selectCols ...ApplicableAttributesCols) runtime.Query {
 	p := paramsApplicableAttributes{
 		TenantID:   tenantID,
-		CategoryID: categoryID,
+		Lineage:    lineage,
 		SelectCols: rt.OrCols(selectCols),
 	}
 	_, colMask, flagMask, _ := computeApplicableAttributesKey(p)
+	var subsBuf [1]runtime.Query
+	subsBuf[0] = p.Lineage
 	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
+		Subs:     subsBuf[:],
 	}
 	return rt.NewQuery(descApplicableAttributes, in, p, expandApplicableAttributesArgs)
 }
@@ -2317,16 +3000,16 @@ func scanApplicableAttributesRow(scanner interface{ Scan(...any) error }, dst *A
 	return nil
 }
 
-func (q *Queries) ApplicableAttributes(ctx context.Context, tenantID int64, categoryID int64, selectCols ...ApplicableAttributesCols) ([]AttributeDefinition, error) {
-	return runtime.AppendTo(nil, q.ApplicableAttributesSeq(ctx, tenantID, categoryID, selectCols...))
+func (q *Queries) ApplicableAttributes(ctx context.Context, tenantID int64, lineage runtime.Query, selectCols ...ApplicableAttributesCols) ([]AttributeDefinition, error) {
+	return runtime.AppendTo(nil, q.ApplicableAttributesSeq(ctx, tenantID, lineage, selectCols...))
 }
 
-func (q *Queries) ApplicableAttributesSeq(ctx context.Context, tenantID int64, categoryID int64, selectCols ...ApplicableAttributesCols) iter.Seq2[AttributeDefinition, error] {
+func (q *Queries) ApplicableAttributesSeq(ctx context.Context, tenantID int64, lineage runtime.Query, selectCols ...ApplicableAttributesCols) iter.Seq2[AttributeDefinition, error] {
 	return func(yield func(AttributeDefinition, error) bool) {
 		var zero AttributeDefinition
 		p := paramsApplicableAttributes{
 			TenantID:   tenantID,
-			CategoryID: categoryID,
+			Lineage:    lineage,
 			SelectCols: rt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeApplicableAttributesKey(p)
@@ -2337,12 +3020,15 @@ func (q *Queries) ApplicableAttributesSeq(ctx context.Context, tenantID int64, c
 			yield(zero, err)
 			return
 		}
+		var subsBuf [1]runtime.Query
+		subsBuf[0] = p.Lineage
 		in := rt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
+			Subs:     subsBuf[:],
 		}
 		defer rt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descApplicableAttributes.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[7]), sqlDialect, descApplicableAttributes, &in, (*argBuf)...)
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descApplicableAttributes.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descApplicableAttributes, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
@@ -2367,24 +3053,23 @@ func (q *Queries) ApplicableAttributesSeq(ctx context.Context, tenantID int64, c
 	}
 }
 
-func (pl *Pipeline) ApplicableAttributes(tenantID int64, categoryID int64, selectCols ...ApplicableAttributesCols) *runtime.SliceFuture[AttributeDefinition] {
+func (pl *Pipeline) ApplicableAttributes(tenantID int64, lineage runtime.Query, selectCols ...ApplicableAttributesCols) *runtime.SliceFuture[AttributeDefinition] {
 	p := paramsApplicableAttributes{
 		TenantID:   tenantID,
-		CategoryID: categoryID,
+		Lineage:    lineage,
 		SelectCols: rt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computeApplicableAttributesKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandApplicableAttributesParams(argBuf, sqlDialect, p)
+	var subsBuf [1]runtime.Query
+	subsBuf[0] = p.Lineage
 	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
+		Subs:     subsBuf[:],
 	}
-	var slot *atomic.Pointer[rt.ManagedStmt]
-	if pl.q != nil {
-		slot = &pl.q.fastSlots[7]
-	}
-	fut := rt.QueueSlice(pl.p, descApplicableAttributes.StmtID, descApplicableAttributes, in, vk, rt.FastSlot(colMask, slot), argBuf, expandErr,
+	fut := rt.QueueSlice(pl.p, descApplicableAttributes.StmtID, descApplicableAttributes, in, vk, nil, argBuf, expandErr,
 		func(rs rt.RowScanner, dst *AttributeDefinition) error {
 			return scanApplicableAttributesRow(rs, dst, colMask)
 		},
@@ -2407,7 +3092,7 @@ const (
 
 type paramsApplicableAttributeOptions struct {
 	TenantID   int64
-	CategoryID int64
+	Lineage    runtime.Query
 	SelectCols ApplicableAttributeOptionsCols
 }
 
@@ -2418,17 +3103,16 @@ var descApplicableAttributeOptions = rt.RegisterDescriptor(sqlEngine, &rt.QueryD
 	TopOrderBy:  true,
 	SortKeys:    []string{"o.attribute_id", "o.position", "o.value"},
 	SortKeyMods: []string{"", "", ""},
-	StaticSQL:   "SELECT o.attribute_id, o.id, o.value, o.label\nFROM catalog.attribute_options o\nJOIN catalog.attribute_definitions d ON d.tenant_id = o.tenant_id AND d.id = o.attribute_id\nWHERE o.tenant_id = $1\n  AND d.category_id IN (SELECT catalog.category_lineage($2, $3))\nORDER BY o.attribute_id, o.position, o.value",
-	Segments:    []string{"SELECT ", "\n", "FROM catalog.attribute_options o\nJOIN catalog.attribute_definitions d ON d.tenant_id = o.tenant_id AND d.id = o.attribute_id\nWHERE o.tenant_id = ", "\n  AND d.category_id IN (SELECT catalog.category_lineage(", ", ", "))\n", "ORDER BY o.attribute_id, o.position, o.value"},
+	Segments:    []string{"SELECT ", "\n", "FROM catalog.attribute_options o\nJOIN catalog.attribute_definitions d ON d.tenant_id = o.tenant_id AND d.id = o.attribute_id\nWHERE o.tenant_id = ", "\n  AND d.category_id IN (", ")\n", "ORDER BY o.attribute_id, o.position, o.value"},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotSelectCols},
 		{Kind: rt.SlotColPreds},
 		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotQuery},
 		{Kind: rt.SlotSelectGuardHaving},
 	},
 	SelectColExprs: []string{"o.attribute_id", "o.id", "o.value", "o.label"},
+	NumSubs:        1,
 })
 
 func expandApplicableAttributeOptionsParams(dst *[]any, dialect rt.Dialect, p paramsApplicableAttributeOptions) error {
@@ -2438,8 +3122,9 @@ func expandApplicableAttributeOptionsParams(dst *[]any, dialect rt.Dialect, p pa
 		return err
 	}
 	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, p.CategoryID)
+	if err := rt.AppendQueryArgs(&p.Lineage, dst, sqlEngine, "catalogdb.ApplicableAttributeOptions", "Lineage"); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -2459,21 +3144,26 @@ func computeApplicableAttributeOptionsKey(p paramsApplicableAttributeOptions) (r
 	var hasSeek bool
 	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 6
-	vk := rt.MakeVariantKey(descApplicableAttributeOptions.StmtID, colMask, flagMask, orderKey)
+	var d0 uint64
+	d0 = rt.QueryShapeTag(p.Lineage)
+	vk := rt.MakeVariantKey(descApplicableAttributeOptions.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
 // ApplicableAttributeOptionsQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func ApplicableAttributeOptionsQuery(tenantID int64, categoryID int64, selectCols ...ApplicableAttributeOptionsCols) runtime.Query {
+func ApplicableAttributeOptionsQuery(tenantID int64, lineage runtime.Query, selectCols ...ApplicableAttributeOptionsCols) runtime.Query {
 	p := paramsApplicableAttributeOptions{
 		TenantID:   tenantID,
-		CategoryID: categoryID,
+		Lineage:    lineage,
 		SelectCols: rt.OrCols(selectCols),
 	}
 	_, colMask, flagMask, _ := computeApplicableAttributeOptionsKey(p)
+	var subsBuf [1]runtime.Query
+	subsBuf[0] = p.Lineage
 	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
+		Subs:     subsBuf[:],
 	}
 	return rt.NewQuery(descApplicableAttributeOptions, in, p, expandApplicableAttributeOptionsArgs)
 }
@@ -2511,16 +3201,16 @@ func scanApplicableAttributeOptionsRow(scanner interface{ Scan(...any) error }, 
 	return nil
 }
 
-func (q *Queries) ApplicableAttributeOptions(ctx context.Context, tenantID int64, categoryID int64, selectCols ...ApplicableAttributeOptionsCols) ([]AttributeOption, error) {
-	return runtime.AppendTo(nil, q.ApplicableAttributeOptionsSeq(ctx, tenantID, categoryID, selectCols...))
+func (q *Queries) ApplicableAttributeOptions(ctx context.Context, tenantID int64, lineage runtime.Query, selectCols ...ApplicableAttributeOptionsCols) ([]AttributeOption, error) {
+	return runtime.AppendTo(nil, q.ApplicableAttributeOptionsSeq(ctx, tenantID, lineage, selectCols...))
 }
 
-func (q *Queries) ApplicableAttributeOptionsSeq(ctx context.Context, tenantID int64, categoryID int64, selectCols ...ApplicableAttributeOptionsCols) iter.Seq2[AttributeOption, error] {
+func (q *Queries) ApplicableAttributeOptionsSeq(ctx context.Context, tenantID int64, lineage runtime.Query, selectCols ...ApplicableAttributeOptionsCols) iter.Seq2[AttributeOption, error] {
 	return func(yield func(AttributeOption, error) bool) {
 		var zero AttributeOption
 		p := paramsApplicableAttributeOptions{
 			TenantID:   tenantID,
-			CategoryID: categoryID,
+			Lineage:    lineage,
 			SelectCols: rt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeApplicableAttributeOptionsKey(p)
@@ -2531,12 +3221,15 @@ func (q *Queries) ApplicableAttributeOptionsSeq(ctx context.Context, tenantID in
 			yield(zero, err)
 			return
 		}
+		var subsBuf [1]runtime.Query
+		subsBuf[0] = p.Lineage
 		in := rt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
+			Subs:     subsBuf[:],
 		}
 		defer rt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descApplicableAttributeOptions.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[8]), sqlDialect, descApplicableAttributeOptions, &in, (*argBuf)...)
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descApplicableAttributeOptions.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descApplicableAttributeOptions, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
@@ -2561,24 +3254,23 @@ func (q *Queries) ApplicableAttributeOptionsSeq(ctx context.Context, tenantID in
 	}
 }
 
-func (pl *Pipeline) ApplicableAttributeOptions(tenantID int64, categoryID int64, selectCols ...ApplicableAttributeOptionsCols) *runtime.SliceFuture[AttributeOption] {
+func (pl *Pipeline) ApplicableAttributeOptions(tenantID int64, lineage runtime.Query, selectCols ...ApplicableAttributeOptionsCols) *runtime.SliceFuture[AttributeOption] {
 	p := paramsApplicableAttributeOptions{
 		TenantID:   tenantID,
-		CategoryID: categoryID,
+		Lineage:    lineage,
 		SelectCols: rt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computeApplicableAttributeOptionsKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandApplicableAttributeOptionsParams(argBuf, sqlDialect, p)
+	var subsBuf [1]runtime.Query
+	subsBuf[0] = p.Lineage
 	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
+		Subs:     subsBuf[:],
 	}
-	var slot *atomic.Pointer[rt.ManagedStmt]
-	if pl.q != nil {
-		slot = &pl.q.fastSlots[8]
-	}
-	fut := rt.QueueSlice(pl.p, descApplicableAttributeOptions.StmtID, descApplicableAttributeOptions, in, vk, rt.FastSlot(colMask, slot), argBuf, expandErr,
+	fut := rt.QueueSlice(pl.p, descApplicableAttributeOptions.StmtID, descApplicableAttributeOptions, in, vk, nil, argBuf, expandErr,
 		func(rs rt.RowScanner, dst *AttributeOption) error {
 			return scanApplicableAttributeOptionsRow(rs, dst, colMask)
 		},
@@ -2597,7 +3289,7 @@ var descSetProductAttributes = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescrip
 	StmtVerb:   rt.VerbInsert,
 	DataModCTE: true,
 	HoistWith:  true, WithSeg: 6, WithEnd: 265, WithMain: 266,
-	Segments: []string{"WITH incoming AS (\n  SELECT p.id AS product_id, d.id AS attribute_id, d.value_type, v.text_value, v.int_value,\n         v.dec_value, v.bool_value, o.id AS option_id\n  FROM (VALUES ", ")\n    AS v(product_slug, key, text_value, int_value, dec_value, bool_value, option_value)\n  JOIN catalog.products p ON p.tenant_id = ", " AND p.slug = v.product_slug\n  JOIN catalog.attribute_definitions d ON d.tenant_id = ", " AND d.key = v.key\n  LEFT JOIN catalog.attribute_options o ON o.tenant_id = ", "\n    AND o.attribute_id = d.id AND o.value = v.option_value\n), counted AS (\n  INSERT INTO catalog.product_sizes (tenant_id, product_id, attribute_values)\n  SELECT ", ", i.product_id, count(*) FROM incoming i\n  WHERE NOT EXISTS (SELECT 1 FROM catalog.product_attribute_values x\n    WHERE x.tenant_id = ", " AND x.product_id = i.product_id\n      AND x.attribute_id = i.attribute_id)\n  GROUP BY i.product_id ORDER BY i.product_id\n  ON CONFLICT (tenant_id, product_id) DO UPDATE\n    SET attribute_values = catalog.product_sizes.attribute_values + EXCLUDED.attribute_values\n)\nINSERT INTO catalog.product_attribute_values (tenant_id, product_id, attribute_id, value_type,\n  text_value, int_value, dec_value, bool_value, option_id)\nSELECT ", ", i.product_id, i.attribute_id, i.value_type, i.text_value, i.int_value,\n       i.dec_value, i.bool_value, i.option_id\nFROM incoming i\nON CONFLICT (tenant_id, product_id, attribute_id) DO UPDATE SET\n  value_type = EXCLUDED.value_type, text_value = EXCLUDED.text_value,\n  int_value = EXCLUDED.int_value,\n  dec_value = EXCLUDED.dec_value, bool_value = EXCLUDED.bool_value,\n  option_id = EXCLUDED.option_id"},
+	Segments: []string{"WITH incoming AS (\n  SELECT p.id AS product_id, d.id AS attribute_id, d.value_type, v.text_value, v.int_value,\n         v.dec_value, v.bool_value, o.id AS option_id\n  FROM (VALUES ", ")\n    AS v(product_slug, key, text_value, int_value, dec_value, bool_value, option_value)\n  JOIN catalog.products p ON p.tenant_id = ", " AND p.slug = v.product_slug\n  JOIN catalog.attribute_definitions d ON d.tenant_id = ", " AND d.key = v.key\n  LEFT JOIN catalog.attribute_options o ON o.tenant_id = ", "\n    AND o.attribute_id = d.id AND o.value = v.option_value\n  FOR SHARE OF p\n), counted AS (\n  INSERT INTO catalog.product_sizes (tenant_id, product_id, attribute_values)\n  SELECT ", ", i.product_id, count(*) FROM incoming i\n  WHERE NOT EXISTS (SELECT 1 FROM catalog.product_attribute_values x\n    WHERE x.tenant_id = ", " AND x.product_id = i.product_id\n      AND x.attribute_id = i.attribute_id)\n  GROUP BY i.product_id ORDER BY i.product_id\n  ON CONFLICT (tenant_id, product_id) DO UPDATE\n    SET attribute_values = catalog.product_sizes.attribute_values + EXCLUDED.attribute_values\n)\nINSERT INTO catalog.product_attribute_values (tenant_id, product_id, attribute_id, value_type,\n  text_value, int_value, dec_value, bool_value, option_id)\nSELECT ", ", i.product_id, i.attribute_id, i.value_type, i.text_value, i.int_value,\n       i.dec_value, i.bool_value, i.option_id\nFROM incoming i\nON CONFLICT (tenant_id, product_id, attribute_id) DO UPDATE SET\n  value_type = EXCLUDED.value_type, text_value = EXCLUDED.text_value,\n  int_value = EXCLUDED.int_value,\n  dec_value = EXCLUDED.dec_value, bool_value = EXCLUDED.bool_value,\n  option_id = EXCLUDED.option_id"},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"\n      ", ", ", ", ", "::text, ", "::bigint,\n      ", "::numeric,\n      ", "::boolean, ", "::text"}, NumFields: 7}},
 		{Kind: rt.SlotScalar},
@@ -3762,7 +4454,7 @@ var descActivateProducts = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Package:      "catalogdb",
 	StmtVerb:     rt.VerbUpdate,
 	HasReturning: true,
-	Segments:     []string{"UPDATE catalog.products p SET status = 'active', activated_at = now(), updated_at = now()\nWHERE ", "p.tenant_id = ", " AND p.id IN (", ") AND p.status = 'draft'\n  AND EXISTS (SELECT 1 FROM catalog.variants v WHERE v.tenant_id = p.tenant_id\n    AND v.product_id = p.id)\n  AND NOT EXISTS (\n    SELECT 1 FROM catalog.attribute_definitions d\n    WHERE d.tenant_id = p.tenant_id AND d.is_required\n      AND d.category_id IN (SELECT catalog.category_lineage(p.tenant_id, p.category_id))\n      AND NOT EXISTS (\n        SELECT 1 FROM catalog.product_attribute_values v\n        WHERE v.tenant_id = p.tenant_id AND v.product_id = p.id AND v.attribute_id = d.id))\n", "RETURNING p.id", ""},
+	Segments:     []string{"UPDATE catalog.products p SET status = 'active', activated_at = now(), updated_at = now()\nWHERE ", "p.tenant_id = ", " AND p.id IN (", ") AND p.status = 'draft'\n  AND EXISTS (SELECT 1 FROM catalog.variants v WHERE v.tenant_id = p.tenant_id\n    AND v.product_id = p.id)\n  AND NOT EXISTS (\n    SELECT 1 FROM catalog.attribute_definitions d\n    WHERE d.tenant_id = p.tenant_id AND d.is_required\n      AND d.category_id IN (\n        WITH RECURSIVE up AS (\n          SELECT c.id, c.parent_id FROM catalog.categories c\n          WHERE c.tenant_id = p.tenant_id AND c.id = p.category_id\n          UNION\n          SELECT c.id, c.parent_id FROM catalog.categories c\n          JOIN up ON c.tenant_id = p.tenant_id AND c.id = up.parent_id)\n        SELECT id FROM up)\n      AND NOT EXISTS (\n        SELECT 1 FROM catalog.product_attribute_values v\n        WHERE v.tenant_id = p.tenant_id AND v.product_id = p.id AND v.attribute_id = d.id))\n", "RETURNING p.id", ""},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotBranchGuardOpen},
 		{Kind: rt.SlotScalar},
@@ -4038,8 +4730,8 @@ var descActivationBlockers = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescripto
 	Name:      "ActivationBlockers",
 	Package:   "catalogdb",
 	StmtVerb:  rt.VerbSelect,
-	StaticSQL: "SELECT 'attribute' AS kind, d.key AS detail\nFROM catalog.products p\nJOIN catalog.attribute_definitions d ON d.tenant_id = p.tenant_id AND d.is_required\n  AND d.category_id IN (SELECT catalog.category_lineage(p.tenant_id, p.category_id))\nWHERE p.tenant_id = $1 AND p.id = $2\n  AND NOT EXISTS (\n    SELECT 1 FROM catalog.product_attribute_values v\n    WHERE v.tenant_id = p.tenant_id AND v.product_id = p.id AND v.attribute_id = d.id)\nUNION ALL\nSELECT 'variant', 'at least one variant'\nFROM catalog.products p\nWHERE p.tenant_id = $3 AND p.id = $4\n  AND NOT EXISTS (SELECT 1 FROM catalog.variants v WHERE v.tenant_id = p.tenant_id\n    AND v.product_id = p.id)",
-	Segments:  []string{"SELECT 'attribute' AS kind, d.key AS detail\nFROM catalog.products p\nJOIN catalog.attribute_definitions d ON d.tenant_id = p.tenant_id AND d.is_required\n  AND d.category_id IN (SELECT catalog.category_lineage(p.tenant_id, p.category_id))\nWHERE p.tenant_id = ", " AND p.id = ", "\n  AND NOT EXISTS (\n    SELECT 1 FROM catalog.product_attribute_values v\n    WHERE v.tenant_id = p.tenant_id AND v.product_id = p.id AND v.attribute_id = d.id)\nUNION ALL\nSELECT 'variant', 'at least one variant'\nFROM catalog.products p\nWHERE p.tenant_id = ", " AND p.id = ", "\n  AND NOT EXISTS (SELECT 1 FROM catalog.variants v WHERE v.tenant_id = p.tenant_id\n    AND v.product_id = p.id)"},
+	StaticSQL: "SELECT 'attribute' AS kind, d.key AS detail\nFROM catalog.products p\nJOIN catalog.attribute_definitions d ON d.tenant_id = p.tenant_id AND d.is_required\n  AND d.category_id IN (\n      WITH RECURSIVE up AS (\n        SELECT c.id, c.parent_id FROM catalog.categories c\n        WHERE c.tenant_id = p.tenant_id AND c.id = p.category_id\n        UNION\n        SELECT c.id, c.parent_id FROM catalog.categories c\n        JOIN up ON c.tenant_id = p.tenant_id AND c.id = up.parent_id)\n      SELECT id FROM up)\nWHERE p.tenant_id = $1 AND p.id = $2\n  AND NOT EXISTS (\n    SELECT 1 FROM catalog.product_attribute_values v\n    WHERE v.tenant_id = p.tenant_id AND v.product_id = p.id AND v.attribute_id = d.id)\nUNION ALL\nSELECT 'variant', 'at least one variant'\nFROM catalog.products p\nWHERE p.tenant_id = $3 AND p.id = $4\n  AND NOT EXISTS (SELECT 1 FROM catalog.variants v WHERE v.tenant_id = p.tenant_id\n    AND v.product_id = p.id)",
+	Segments:  []string{"SELECT 'attribute' AS kind, d.key AS detail\nFROM catalog.products p\nJOIN catalog.attribute_definitions d ON d.tenant_id = p.tenant_id AND d.is_required\n  AND d.category_id IN (\n      WITH RECURSIVE up AS (\n        SELECT c.id, c.parent_id FROM catalog.categories c\n        WHERE c.tenant_id = p.tenant_id AND c.id = p.category_id\n        UNION\n        SELECT c.id, c.parent_id FROM catalog.categories c\n        JOIN up ON c.tenant_id = p.tenant_id AND c.id = up.parent_id)\n      SELECT id FROM up)\nWHERE p.tenant_id = ", " AND p.id = ", "\n  AND NOT EXISTS (\n    SELECT 1 FROM catalog.product_attribute_values v\n    WHERE v.tenant_id = p.tenant_id AND v.product_id = p.id AND v.attribute_id = d.id)\nUNION ALL\nSELECT 'variant', 'at least one variant'\nFROM catalog.products p\nWHERE p.tenant_id = ", " AND p.id = ", "\n  AND NOT EXISTS (SELECT 1 FROM catalog.variants v WHERE v.tenant_id = p.tenant_id\n    AND v.product_id = p.id)"},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotScalar},
@@ -5106,128 +5798,6 @@ func (pl *Pipeline) ImportRelations(relations []RelationInput, tenantID int64) *
 	return (*runtime.ExecFuture)(fut)
 }
 
-type paramsNeedsReadCommitted struct {
-}
-
-var descNeedsReadCommitted = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
-	Name:      "NeedsReadCommitted",
-	Package:   "catalogdb",
-	StmtVerb:  rt.VerbSelect,
-	StaticSQL: "SELECT 1 AS isolation\nWHERE current_setting('transaction_isolation') <> 'read committed'",
-	Segments:  []string{"SELECT 1 AS isolation\n", "WHERE current_setting('transaction_isolation') <> 'read committed'", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotSelectGuardHaving},
-	},
-})
-
-func expandNeedsReadCommittedParams(dst *[]any, dialect rt.Dialect, p paramsNeedsReadCommitted) error {
-	_ = dialect
-	_ = p
-	return nil
-}
-
-func expandNeedsReadCommittedArgs(dst *[]any, dialect rt.Dialect, params any) error {
-	return expandNeedsReadCommittedParams(dst, dialect, paramsNeedsReadCommitted{})
-}
-
-func computeNeedsReadCommittedKey(p paramsNeedsReadCommitted) (rt.VariantKey, uint64, uint64, int) {
-	_ = p
-	var colMask uint64
-	var flagMask uint64
-	var orderSpec rt.Order
-	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
-	approxArgs := 4
-	vk := rt.MakeVariantKey(descNeedsReadCommitted.StmtID, colMask, flagMask, orderKey)
-	return vk, colMask, flagMask, approxArgs
-}
-
-// NeedsReadCommittedQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func NeedsReadCommittedQuery() runtime.Query {
-	p := paramsNeedsReadCommitted{}
-	_, colMask, flagMask, _ := computeNeedsReadCommittedKey(p)
-	in := rt.RenderInput{
-		ColMask:  colMask,
-		FlagMask: flagMask,
-	}
-	return rt.NewQuery(descNeedsReadCommitted, in, p, expandNeedsReadCommittedArgs)
-}
-
-func scanNeedsReadCommittedRow(scanner interface{ Scan(...any) error }, dst *int32, colMask uint64) error {
-	_ = colMask
-	var item int32
-	scanDest := [1]any{&item}
-	scanSlice := scanDest[:1]
-	if err := scanner.Scan(scanSlice...); err != nil {
-		return err
-	}
-	*dst = item
-	return nil
-}
-
-func (q *Queries) NeedsReadCommitted(ctx context.Context) ([]int32, error) {
-	return runtime.AppendTo(nil, q.NeedsReadCommittedSeq(ctx))
-}
-
-func (q *Queries) NeedsReadCommittedSeq(ctx context.Context) iter.Seq2[int32, error] {
-	return func(yield func(int32, error) bool) {
-		var zero int32
-		p := paramsNeedsReadCommitted{}
-		vk, colMask, flagMask, approxArgs := computeNeedsReadCommittedKey(p)
-		_ = colMask
-		argBuf := rt.AcquireArgsCap(approxArgs)
-		defer rt.ReleaseArgs(argBuf)
-		_ = expandNeedsReadCommittedParams(argBuf, sqlDialect, p)
-		in := rt.RenderInput{
-			ColMask:  colMask,
-			FlagMask: flagMask,
-		}
-		defer rt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descNeedsReadCommitted.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[18], sqlDialect, descNeedsReadCommitted, &in, (*argBuf)...)
-		if err != nil {
-			yield(zero, err)
-			return
-		}
-		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
-		var item int32
-		for sqlRows.Next() {
-			if err := scanNeedsReadCommittedRow(sqlRows, &item, colMask); err != nil {
-				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
-				yield(zero, err)
-				return
-			}
-			if !yield(item, nil) {
-				return
-			}
-		}
-		err = sqlRows.Err()
-		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
-		if err != nil {
-			yield(zero, err)
-		}
-	}
-}
-
-func (pl *Pipeline) NeedsReadCommitted() *runtime.SliceFuture[int32] {
-	p := paramsNeedsReadCommitted{}
-	vk, colMask, flagMask, approxArgs := computeNeedsReadCommittedKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
-	expandErr := expandNeedsReadCommittedParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
-		ColMask:  colMask,
-		FlagMask: flagMask,
-	}
-	var slot *atomic.Pointer[rt.ManagedStmt]
-	if pl.q != nil {
-		slot = &pl.q.fastSlots[18]
-	}
-	fut := rt.QueueSlice(pl.p, descNeedsReadCommitted.StmtID, descNeedsReadCommitted, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *int32) error { return scanNeedsReadCommittedRow(rs, dst, colMask) },
-	)
-	return (*runtime.SliceFuture[int32])(fut)
-}
-
 type paramsLockBundleGraph struct {
 	TenantID int64
 }
@@ -5276,7 +5846,7 @@ func (q *Queries) LockBundleGraph(ctx context.Context, tenantID int64) (sql.Resu
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descLockBundleGraph.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[19], sqlDialect, descLockBundleGraph, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descLockBundleGraph.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[18], sqlDialect, descLockBundleGraph, &in, (*argBuf)...)
 }
 
 func (pl *Pipeline) LockBundleGraph(tenantID int64) *runtime.ExecFuture {
@@ -5292,7 +5862,7 @@ func (pl *Pipeline) LockBundleGraph(tenantID int64) *runtime.ExecFuture {
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[19]
+		slot = &pl.q.fastSlots[18]
 	}
 	fut := pl.p.QueueExec(descLockBundleGraph.StmtID, descLockBundleGraph, in, vk, slot, argBuf, expandErr)
 	return (*runtime.ExecFuture)(fut)
@@ -6788,7 +7358,7 @@ func (q *Queries) BundleComponentsSeq(ctx context.Context, tenantID int64, bundl
 			FlagMask: flagMask,
 		}
 		defer rt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descBundleComponents.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[20]), sqlDialect, descBundleComponents, &in, (*argBuf)...)
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descBundleComponents.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[19]), sqlDialect, descBundleComponents, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
@@ -6830,7 +7400,7 @@ func (pl *Pipeline) BundleComponents(tenantID int64, bundleID runtime.Arg[int64]
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[20]
+		slot = &pl.q.fastSlots[19]
 	}
 	fut := rt.QueueSlice(pl.p, descBundleComponents.StmtID, descBundleComponents, in, vk, rt.FastSlot(colMask, slot), argBuf, expandErr,
 		func(rs rt.RowScanner, dst *BundleComponent) error { return scanBundleComponentsRow(rs, dst, colMask) },
@@ -7475,7 +8045,7 @@ var descCategoryFacet = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	TopOrderBy:  true,
 	SortKeys:    []string{"c.position", "c.id"},
 	SortKeyMods: []string{"", ""},
-	Segments:    []string{"WITH RECURSIVE below AS (\n  SELECT c.id AS child_id, c.id AS category_id\n  FROM catalog.categories c\n  WHERE c.tenant_id = ", "\n    AND COALESCE(c.parent_id, 0) = CASE WHEN CAST(", " AS uuid) IS NULL\n      THEN 0 ELSE (SELECT x.id FROM catalog.categories x\n        WHERE x.tenant_id = ", " AND x.public_id = ", ") END\n  UNION ALL\n  SELECT b.child_id, c.id\n  FROM below b\n  JOIN catalog.categories c ON c.tenant_id = ", " AND c.parent_id = b.category_id\n), placed AS MATERIALIZED (\n  SELECT p.category_id, count(*) AS products\n  FROM (SELECT DISTINCT s.product_id FROM (", ") AS s) AS scoped\n  CROSS JOIN LATERAL (\n    SELECT x.category_id FROM catalog.products x\n    WHERE x.tenant_id = ", " AND x.id = scoped.product_id\n    OFFSET 0) AS p\n  GROUP BY p.category_id\n)\nSELECT ", "\n", "FROM placed\nJOIN below b ON b.category_id = placed.category_id\nJOIN catalog.categories c ON c.tenant_id = ", " AND c.id = b.child_id\nGROUP BY c.id, c.public_id, c.slug, c.name, c.position\n", "ORDER BY c.position, c.id"},
+	Segments:    []string{"WITH RECURSIVE below AS (\n  SELECT c.id AS child_id, c.id AS category_id\n  FROM catalog.categories c\n  WHERE c.tenant_id = ", "\n    AND COALESCE(c.parent_id, 0) = CASE WHEN CAST(", " AS uuid) IS NULL\n      THEN 0 ELSE (SELECT x.id FROM catalog.categories x\n        WHERE x.tenant_id = ", " AND x.public_id = ", ") END\n  UNION\n  SELECT b.child_id, c.id\n  FROM below b\n  JOIN catalog.categories c ON c.tenant_id = ", " AND c.parent_id = b.category_id\n), placed AS MATERIALIZED (\n  SELECT p.category_id, count(*) AS products\n  FROM (SELECT DISTINCT s.product_id FROM (", ") AS s) AS scoped\n  CROSS JOIN LATERAL (\n    SELECT x.category_id FROM catalog.products x\n    WHERE x.tenant_id = ", " AND x.id = scoped.product_id\n    OFFSET 0) AS p\n  GROUP BY p.category_id\n)\nSELECT ", "\n", "FROM placed\nJOIN below b ON b.category_id = placed.category_id\nJOIN catalog.categories c ON c.tenant_id = ", " AND c.id = b.child_id\nGROUP BY c.id, c.public_id, c.slug, c.name, c.position\n", "ORDER BY c.position, c.id"},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotScalar},
@@ -8007,7 +8577,7 @@ func (q *Queries) ExportProductsSeq(ctx context.Context, tenantID int64, selectC
 			FlagMask: flagMask,
 		}
 		defer rt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descExportProducts.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[21]), sqlDialect, descExportProducts, &in, (*argBuf)...)
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descExportProducts.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[20]), sqlDialect, descExportProducts, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
@@ -8046,7 +8616,7 @@ func (pl *Pipeline) ExportProducts(tenantID int64, selectCols ...ExportProductsC
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[21]
+		slot = &pl.q.fastSlots[20]
 	}
 	fut := rt.QueueSlice(pl.p, descExportProducts.StmtID, descExportProducts, in, vk, rt.FastSlot(colMask, slot), argBuf, expandErr,
 		func(rs rt.RowScanner, dst *ProductExport) error { return scanExportProductsRow(rs, dst, colMask) },
@@ -8169,8 +8739,8 @@ var descCategorySubtree = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "CategorySubtree",
 	Package:   "catalogdb",
 	StmtVerb:  rt.VerbSelect,
-	StaticSQL: "WITH RECURSIVE tree AS (\n  SELECT c.id AS category_id, 0 AS depth\n  FROM catalog.categories c\n  WHERE c.tenant_id = $1 AND c.public_id = $2\n  UNION ALL\n  SELECT c.id, t.depth + 1\n  FROM catalog.categories c\n  JOIN tree t ON c.tenant_id = $3 AND c.parent_id = t.category_id\n)\nSELECT category_id, depth FROM tree",
-	Segments:  []string{"WITH RECURSIVE tree AS (\n  SELECT c.id AS category_id, 0 AS depth\n  FROM catalog.categories c\n  WHERE c.tenant_id = ", " AND c.public_id = ", "\n  UNION ALL\n  SELECT c.id, t.depth + 1\n  FROM catalog.categories c\n  JOIN tree t ON c.tenant_id = ", " AND c.parent_id = t.category_id\n)\nSELECT category_id, depth ", "FROM tree", ""},
+	StaticSQL: "WITH RECURSIVE tree AS (\n  SELECT c.id AS category_id\n  FROM catalog.categories c\n  WHERE c.tenant_id = $1 AND c.public_id = $2\n  UNION\n  SELECT c.id\n  FROM catalog.categories c\n  JOIN tree t ON c.tenant_id = $3 AND c.parent_id = t.category_id\n)\nSELECT category_id FROM tree",
+	Segments:  []string{"WITH RECURSIVE tree AS (\n  SELECT c.id AS category_id\n  FROM catalog.categories c\n  WHERE c.tenant_id = ", " AND c.public_id = ", "\n  UNION\n  SELECT c.id\n  FROM catalog.categories c\n  JOIN tree t ON c.tenant_id = ", " AND c.parent_id = t.category_id\n)\nSELECT category_id ", "FROM tree", ""},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotScalar},

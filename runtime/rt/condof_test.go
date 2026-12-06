@@ -27,10 +27,10 @@ func TestCondOfRendersLikeWhereCol(t *testing.T) {
 		pb.If(cb, func(*Pipeline) {})
 		pa.syncOpsFromPtrs()
 		pb.syncOpsFromPtrs()
-		if err := renderPipelineBatch(context.Background(), nil, dialect, nil, pa.ops); err != nil {
+		if err := renderPipelineBatch(context.Background(), nil, dialect, nil, nil, pa.ops); err != nil {
 			t.Fatal(err)
 		}
-		if err := renderPipelineBatch(context.Background(), nil, dialect, nil, pb.ops); err != nil {
+		if err := renderPipelineBatch(context.Background(), nil, dialect, nil, nil, pb.ops); err != nil {
 			t.Fatal(err)
 		}
 		if pa.ops[1].SQL != pb.ops[1].SQL || !reflect.DeepEqual(pa.ops[1].Args, pb.ops[1].Args) {
@@ -100,7 +100,7 @@ func TestCondOfMarkers(t *testing.T) {
 			p, _, g, _ := compoundFixture(t)
 			p.If(g.CondOf(g.op.Desc, c.pred, c.args...), func(*Pipeline) {})
 			p.syncOpsFromPtrs()
-			err := renderPipelineBatch(context.Background(), nil, dialect, nil, p.ops)
+			err := renderPipelineBatch(context.Background(), nil, dialect, nil, nil, p.ops)
 			if (err == nil) != c.ok {
 				t.Fatalf("dialect %v, %q: err = %v, want ok=%v", dialect, c.pred, err, c.ok)
 			}

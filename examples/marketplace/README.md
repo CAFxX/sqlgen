@@ -15,6 +15,9 @@ application is bigger than one package. It shows
   streaming export, an append-only audit log, effective-dated prices the database keeps from overlapping, coupons
   with redemption limits and a stock ledger that replays to its balances, whose "last unit" is decided by row locks
   and conditional statements, not by luck;
+- **rules as statements, not stored code**: the migrations are declarative (no function, trigger or procedure); what a
+  constraint cannot state is a guard in the module's own statements, composed in the caller's pipeline, and
+  ARCHITECTURE.md says which rule is kept by what;
 - the **tests** that pin all of it against a real PostgreSQL, including that the single-round-trip path ran.
 
 The design is in [ARCHITECTURE.md](ARCHITECTURE.md) (start with section 7, "Composition across modules"); what sqlgen

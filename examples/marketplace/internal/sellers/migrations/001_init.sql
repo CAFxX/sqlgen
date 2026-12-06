@@ -70,45 +70,21 @@ CREATE INDEX listings_by_variant ON sellers.listings (tenant_id, variant_id)
     WHERE state = 'published';
 CREATE INDEX listings_by_seller ON sellers.listings (tenant_id, seller_id, state);
 
--- A published listing needs an active seller, at the end of every transaction: suspending a seller
--- must pause (or end) its listings in the same transaction, and a listing cannot be published for a
--- seller that is not active. Deferred, so that a transaction may do both steps in either order.
-CREATE FUNCTION sellers.assert_published_listings_have_active_seller() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-DECLARE
-    v_seller bigint;
-BEGIN
-    IF TG_TABLE_NAME = 'sellers' THEN
-        v_seller := NEW.id;
-    ELSE
-        v_seller := NEW.seller_id;
-    END IF;
-    -- Lock the seller row first: a concurrent suspension (an UPDATE of that row) then waits for
-    -- this transaction to finish and pauses the listing this transaction publishes, instead of both
-    -- committing (write skew).
-    PERFORM 1 FROM sellers.sellers s WHERE s.tenant_id = NEW.tenant_id
-        AND s.id = v_seller FOR SHARE;
-    IF EXISTS (
-        SELECT 1 FROM sellers.listings l
-        JOIN sellers.sellers s ON s.tenant_id = l.tenant_id AND s.id = l.seller_id
-        WHERE l.tenant_id = NEW.tenant_id AND l.seller_id = v_seller AND l.state = 'published'
-            AND s.status <> 'active'
-    ) THEN
-        RAISE EXCEPTION 'seller % has published listings but is not active', v_seller
-            USING ERRCODE = 'check_violation',
-                CONSTRAINT = 'published_listings_need_an_active_seller';
-    END IF;
-    RETURN NULL;
-END
-$$;
-CREATE CONSTRAINT TRIGGER listings_need_an_active_seller AFTER INSERT OR UPDATE OF state, seller_id
-    ON sellers.listings
-    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
-    EXECUTE FUNCTION sellers.assert_published_listings_have_active_seller();
-CREATE CONSTRAINT TRIGGER sellers_keep_listings_valid AFTER UPDATE OF status ON sellers.sellers
-    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
-    EXECUTE FUNCTION sellers.assert_published_listings_have_active_seller();
+-- A published listing needs an active seller, but no constraint says so: the sellers module's
+-- statements publish only for an active seller (holding the seller row FOR SHARE) and pause a
+-- seller's listings when they suspend it (holding the row FOR UPDATE); see ARCHITECTURE.md, "What
+-- the database guarantees".
 
-SELECT platform.enable_tenant_rls(t) FROM unnest(ARRAY[
-    'sellers.sellers', 'sellers.fulfillment_locations', 'sellers.listings']::regclass[]) AS t;
+-- Row-level security: see platform/migrations/001_tenant_context.sql.
+ALTER TABLE sellers.sellers ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY,
+    ALTER COLUMN tenant_id SET STATISTICS 0;
+CREATE POLICY tenant_isolation ON sellers.sellers
+    USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::bigint);
+ALTER TABLE sellers.fulfillment_locations ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY,
+    ALTER COLUMN tenant_id SET STATISTICS 0;
+CREATE POLICY tenant_isolation ON sellers.fulfillment_locations
+    USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::bigint);
+ALTER TABLE sellers.listings ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY,
+    ALTER COLUMN tenant_id SET STATISTICS 0;
+CREATE POLICY tenant_isolation ON sellers.listings
+    USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::bigint);

@@ -1,11 +1,9 @@
 package catalog
 
 import (
-	"errors"
 	"fmt"
 
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // Bound names a limit of what the catalog stores that the database enforces.
@@ -31,30 +29,15 @@ const (
 	BundleOverBounds
 )
 
-// The labels of the guards of the bundle graph that ImportRelations queues.
-const (
-	labelReadCommitted = "catalog: bundle graph needs read committed"
-	labelContainers    = "catalog: bundle containers"
-	labelCycle         = "catalog: bundle cycle"
-	labelOverBounds    = "catalog: bundle bounds"
-)
-
 // guards says, for every guard of the bundle graph, which Bound it is and its limit.
-var guards = map[string]struct {
+var guards = map[Rule]struct {
 	bound Bound
 	limit int64
 	what  string
 }{
-	labelContainers: {TooManyContainers, MaxBundleContainers, "containing bundles"},
-	labelCycle:      {BundleCycle, 0, "a bundle would be part of itself"},
-	labelOverBounds: {BundleOverBounds, 0, "a bundle would pass a bound of its expansion"},
-}
-
-// IsNotReadCommitted reports whether err is the bundle graph's guard finding the transaction in an
-// isolation level other than READ COMMITTED, where its checks could pass against a stale snapshot.
-func IsNotReadCommitted(err error) bool {
-	var a *runtime.AssertionError
-	return errors.As(err, &a) && a.Label == labelReadCommitted
+	RuleBundleContainers:    {TooManyContainers, MaxBundleContainers, "containing bundles"},
+	RuleBundlesAcyclic:      {BundleCycle, 0, "a bundle would be part of itself"},
+	RuleBundlesWithinBounds: {BundleOverBounds, 0, "a bundle would pass a bound of its expansion"},
 }
 
 // bounds says, for every constraint that enforces a Bound, which one it is and its limit.
@@ -95,9 +78,8 @@ func (e *BoundError) Unwrap() error { return e.cause }
 // passing a bound of the catalog (a variant, an image, an attribute value or a bundle membership).
 func AsBoundError(err error) (*BoundError, bool) {
 	b, ok := bounds[platform.Constraint(err)]
-	var a *runtime.AssertionError
-	if !ok && errors.As(err, &a) {
-		b, ok = guards[a.Label]
+	if !ok {
+		b, ok = guards[Violated(err)]
 	}
 	if !ok {
 		return nil, false

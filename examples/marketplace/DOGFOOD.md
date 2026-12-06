@@ -208,13 +208,14 @@ when it is built, so a step is queued or it is not); stage 3b will decide in Go 
 gate a data-modifying statement by hoisting the condition into its CTEs (`WHERE <cond>` on the first modifying
 CTE) instead of refusing the wire path.
 
-### 17. `ON CONFLICT` does not work with an exclusion constraint, so "end the price, start the next" is two statements (low, PostgreSQL)
+### 17. "End the price, start the next" is two statements, and "no overlap" is theirs, not a constraint's (low, PostgreSQL)
 
-`listing_prices` refuses overlapping periods with `EXCLUDE USING gist`. PostgreSQL does not support `ON CONFLICT`
-for exclusion constraints, and the data-modifying CTEs of one statement run in no defined order, so a single statement
-that ends the open period and starts the next could write the new period first. `SetPrice` therefore queues two
-statements (still one round trip); the second asserts one row and the constraint turns a racing writer into
-a typed refusal (`PriceOverlaps`). Not a sqlgen defect; recorded because it decides the shape of the facade.
+An exclusion constraint would state that the periods of a listing never overlap, but it needs the `btree_gist`
+extension, which ships code, and the migrations store none (`TestMigrationsStoreNoCode`). `listing_prices` has a
+unique index of open periods instead, and `SetPrice` keeps the rest: the data-modifying CTEs of one statement see
+one snapshot (a statement that ends the open period and starts the next would find the old one still open), so it
+queues the two statements (still one round trip), and the index turns a racing writer into a typed refusal
+(`PriceOverlaps`). Not a sqlgen defect; recorded because it decides the shape of the facade.
 
 ### 18. The work a plan does inside a function is invisible to `EXPLAIN` (low)
 
@@ -275,6 +276,77 @@ Proposed: nothing; the label mechanism is good, it only has to be taught. (Added
 generated package of the statement, `AssertionError.Package` and `sellersdb.Publish` in the message, so a failure in
 a pipeline of several modules says which module.)
 
+## Rules without stored code
+
+The migrated database holds no function, trigger or procedure (`TestMigrationsStoreNoCode`): what a constraint cannot state
+(an acyclic category tree, attribute values that apply to their product's category, a published listing behind an
+active seller) is a guard in the module's own statements (ARCHITECTURE.md, "What the database guarantees"). It works,
+in one round trip, and every race is pinned deterministically. What was clumsy:
+
+### R1. A correlated fragment cannot be named (medium)
+
+The ancestors of a category are a recursive CTE. Uncorrelated (the lineage of one given category) it is a `subquery`
+statement composed into two others; correlated (the lineage of each product's category, in `ActivateProducts`,
+`ActivationBlockers` and `StrandedValues`) it is pasted three times, because a `sqlgen.Query` slot is closed: it
+cannot see the columns of the statement around it. A function did this once. Proposed: a statement kind whose
+parameters may be columns of the enclosing query (`:category_id:column`), expanded in place, or a `fragment` kind.
+The cost is not only text: `ActivateProducts` walks the lineage three times per draft and does 127 to 225 units of
+work per row of the marketplace in the plan test's states (the search statements stay under 80). That is structural
+here (the copies are the statement), so it is the one write-path statement the plan test does not hold to its bound
+(`TestWriteGuardWorkGrowsWithTheDataWhateverThePlannerKnows` holds the guards of the writes, `StrandedValues`
+among them); it stays so until a fragment can be named once.
+
+### R2. A refusal is a label, not a value (medium)
+
+A guard is `Guard(...).AssertRows(0).Label("category tree stays acyclic")`, and the caller's `catalog.Violated(err)`
+finds the rule again by `errors.As` to `*AssertionError` and a string comparison. A trigger raised an error with a
+constraint name the same way, so nothing is lost, but nothing is gained: a typed error is what the owner asked for.
+Proposed: `AssertRows(0).Fail(ErrAcyclic)` (the pipeline fails with an error that wraps `ErrAcyclic` and the
+`AssertionError`), so that `errors.Is` replaces the label.
+
+### R3. One statement, one snapshot, however many writes it makes (medium, documentation)
+
+Suspending a seller and pausing its listings looks like one statement (a CTE with two writes, "in step"). It is not
+safe: under READ COMMITTED the second write sees the snapshot of the statement's start, before the suspension waited
+for the publication in flight, and misses the listing that publication made live. They are two statements, the second
+after the first (`Suspend` queues both; `TestPublishAndSuspendRaceCannotLeaveAPublishedListingBehind`). Nothing in the
+generator or its documentation says that the snapshot belongs to the statement, which is exactly what a
+data-modifying CTE hides. Proposed: say it in DOCS next to data-modifying CTEs (section 2), with this example.
+
+### R4. A lock statement is easy to write so that it never runs (low, footgun)
+
+`SELECT 1 FROM pg_advisory_xact_lock(k) AS l WHERE <a check on the isolation level>` is a natural way to lock and
+check in one statement. The planner turns the check into a one-time filter in front of the function scan, so with the
+check false (the normal case) the lock is never taken. The statements are two (`NeedsReadCommitted` of platform,
+`LockCategoryTree` with a bare `SELECT pg_advisory_xact_lock(...)` in the select list). Not sqlgen's, but the YAML gives no place to
+state what the statement is for: a lock whose effect is the side effect looks like a query that returns nothing.
+Proposed: nothing for the generator; `kind: exec` accepting a `SELECT` already helped.
+
+### R5. A requirement on the transaction is a guard statement the modules share by hand (low)
+
+The tree-dependent writes and the seller suspension are only sound at READ COMMITTED, so every such operation queues
+`platform.RequireReadCommitted` first (one statement, `NeedsReadCommitted`, asserted to return nothing; before it
+lived in the catalog and `Suspend` had none, which the review found). `platform.DB.Write` is READ COMMITTED and `Read` is not, which is the real guard; the
+statement defends against a pipeline someone runs on another transaction. Proposed: a pipeline-level
+`runtime.RequireIsolation(level)` that the runtime checks from the transaction's own options, with no round trip.
+
+### R6. A check over a collection is one statement, bounded by what a statement binds (low)
+
+`SetAttributes` and `ImportProducts` take a collection of any size, and the check after the write
+(`StrandedValues` over `ProductsNamed(slugs)`) names the distinct products in one statement, which fails with
+`ErrCollectionTooLarge` past what a statement binds: a very large import has to be written in several calls, a bound
+the facade documents and does not hide. Proposed: let a composed query slot take a collection that is split with the
+statement that composes it (the check then runs per chunk, which is sound here: a product is in one chunk).
+
+### R7. Holding a transaction between statements needs the module's generated package (low)
+
+A deterministic race test holds one transaction open between the module's own statements, then runs the other. The
+generated package gives exactly that (`New(db).WithTx(tx).Pipeline(ctx)`, `Flush`), and `catalog.In(pl.Runtime(),
+tenant)` runs the module's real operation on it, but only a test inside the module can import the package, so the
+helper (`testpg.BeginScoped`, `WaitBlockedBy`) takes the tenant context and the wait on `pg_blocking_pids` and
+leaves the pipeline to the test. Proposed: a `runtime` test helper that opens a transaction, flushes pipelines on it
+and reports when another backend waits for it.
+
 ## What worked well
 
 - Four slots filled by three modules in one statement, composed queries that hold optional blocks and further
@@ -289,4 +361,7 @@ a pipeline of several modules says which module.)
 - Keyset pagination types: an order and a cursor cannot be mixed between statements, and the generated `SeekAfter`
   made the oracle tests short.
 - `ASC` presort of an `IN` list for lock order, tuple casts (`::bigint`, `::text`), `ON CONFLICT` upserts by natural
-  key, and a deferred constraint trigger for a cross-table invariant all compose with pipelines without special care.
+  key, and the locks that replace a trigger's (`pg_advisory_xact_lock` and `FOR SHARE` in a statement) all compose
+  with pipelines without special care.
+- A guard after the write it guards (the check sees the write, a failed assertion rolls both back) is simpler than a
+  check of what the write is about to do, and costs a statement in the same round trip.

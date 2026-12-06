@@ -16,7 +16,6 @@ import (
 
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/pricing"
-	"github.com/CAFxX/sqlgen/examples/marketplace/internal/pricing/internal/pricingdb"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/testpg"
 	"github.com/CAFxX/sqlgen/runtime"
 )
@@ -780,42 +779,6 @@ func TestConcurrentRedemptionsRespectEveryLimit(t *testing.T) {
 		}
 		verify(t, c, 6, 2)
 	})
-}
-
-// A retry of a redemption waits for the attempt it retries (they take turns on the redemption), and
-// then finds its redemption and records nothing: the first attempt is held between its statements
-// and its commit.
-func TestARetryWaitsForTheAttemptItRetries(t *testing.T) {
-	t.Parallel()
-	w := newWorld(t)
-	party := w.shop.Party(t, "Alice")
-	c := w.coupon(t, "WAITS", nil, 1, promo{})
-	pool := w.app.SQL()
-	tx, pid := testpg.BeginScoped(t, pool, w.tenant, nil)
-	pl := pricingdb.New(pool).WithTx(tx).Pipeline(context.Background())
-	first := pricing.In(pl.Runtime(), w.tenant).Redeem(c.code, runtime.Val(party), "checkout-7")
-	if err := pl.Flush(); err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() {
-		_, err := w.redeem(c.code, party, "checkout-7")
-		done <- err
-	}()
-	testpg.WaitBlockedBy(t, pool, pid, done)
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	if err := <-done; err != nil {
-		t.Fatalf("the retry: %v", err)
-	}
-	if _, _, err := first.Get(); err != nil {
-		t.Fatalf("the first attempt: %v", err)
-	}
-	if n := w.count(t, `SELECT redeemed_count FROM pricing.coupons WHERE tenant_id = $1
-		AND id = $2`, int64(w.tenant), c.id); n != 1 {
-		t.Fatalf("redeemed %d times", n)
-	}
 }
 
 // A retry of a redemption that races itself redeems once: every attempt finds the one redemption.

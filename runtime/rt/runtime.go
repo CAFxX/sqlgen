@@ -943,6 +943,10 @@ type OpDecorators struct {
 	// ValRecs record, server-side, the values of this operation that later operations use as forwarded
 	// arguments (RowFuture.Arg, ExecFuture.LastInsertIDArg).
 	ValRecs []ValRec
+	// tryRecord, set while renderPipelineBatch renders a pipeline with Try blocks, is 1 + the number of the
+	// block that catches a failed assertion of the operation: the statement records the failure (try_wire.go)
+	// instead of raising it. 0: the assertion raises its guard error.
+	tryRecord int
 }
 
 // guarded reports whether the statement of an operation needs the WITH _sqlgen_op guard shape: an

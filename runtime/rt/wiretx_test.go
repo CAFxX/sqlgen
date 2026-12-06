@@ -494,7 +494,7 @@ func TestExtraConditionsAreRecordedServerSide(t *testing.T) {
 	p.If(f.NotFound(), nil).Else(func(p *Pipeline) { p.QueueExec(3, upd, RenderInput{}, MakeVariantKey(3, 0, 0, 0), nil, nil, nil) })
 	p.If(f.RowsGe(1), nil)
 	p.syncOpsFromPtrs()
-	renderPipelineBatch(context.Background(), nil, DialectDollar, nil, p.ops)
+	renderPipelineBatch(context.Background(), nil, DialectDollar, nil, nil, p.ops)
 
 	op := p.ops[0]
 	if len(op.ExtraConds) != 2 || len(op.Decorators.ExtraConds) != 2 {
@@ -522,7 +522,7 @@ func TestExtraConditionsAreRecordedServerSide(t *testing.T) {
 	for _, assert := range []int64{-1, 1} {
 		exec.Decorators.AssertRows = assert
 		ops := []PipelineOp{exec}
-		renderPipelineBatch(context.Background(), nil, DialectDollar, nil, ops)
+		renderPipelineBatch(context.Background(), nil, DialectDollar, nil, nil, ops)
 		if !strings.Contains(ops[0].SQL, "SELECT (SELECT COUNT(*) FROM _sqlgen_op) AS _cnt") ||
 			!strings.Contains(ops[0].SQL, "(SELECT _ok FROM _sqlgen_cond) AS _c, (SELECT _ok FROM _sqlgen_x2) AS _x2") ||
 			strings.Contains(ops[0].SQL, "(SELECT _ok FROM _sqlgen_chk) AS _a") != (assert >= 0) {
