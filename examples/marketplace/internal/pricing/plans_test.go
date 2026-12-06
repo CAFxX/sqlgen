@@ -70,8 +70,8 @@ func TestQuoteWorkIsPerQuotedListing(t *testing.T) {
 					}
 					for smaller := range size {
 						if few, many := w[smaller][i], w[size][i]; many > 2*few+perListing {
-							t.Errorf("%d quoted listings: %.0f units of work in %d listings, %.0f in %d",
-								quoted, few, listings[smaller], many, listings[size])
+							t.Errorf("%d quoted listings: %.0f units of work in %d listings, "+
+								"%.0f in %d", quoted, few, listings[smaller], many, listings[size])
 						}
 					}
 				}

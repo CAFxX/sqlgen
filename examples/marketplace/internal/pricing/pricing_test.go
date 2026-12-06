@@ -269,8 +269,8 @@ func TestTheReferenceBoundIsTheDatabases(t *testing.T) {
 		AND conname = 'redemptions_reference_check'`).Scan(&check); err != nil {
 		t.Fatal(err)
 	}
-	if want := fmt.Sprintf("char_length(reference) <= %d)", pricing.MaxReferenceLength); !strings.Contains(
-		check, want) {
+	want := fmt.Sprintf("char_length(reference) <= %d)", pricing.MaxReferenceLength)
+	if !strings.Contains(check, want) {
 		t.Errorf("the database's bound is %s, want %s", check, want)
 	}
 	defer func() {

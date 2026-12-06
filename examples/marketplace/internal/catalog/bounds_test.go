@@ -337,7 +337,7 @@ func TestValueAndVariantWritesOfAProductDoNotDeadlock(t *testing.T) {
 	w := newSized(t)
 	slug := w.product(t)
 	pool := w.d.Open(t, platform.RoleApp, false)
-	// run queues the writes of one row of each kind on a pipeline of its own over tx, and flushes it
+	// run queues a write of one row of each kind on a pipeline of its own over tx, and flushes it
 	run := func(tx *sql.Tx, from int, names ...string) error {
 		pl := catalogdb.New(pool).WithTx(tx).Pipeline(context.Background())
 		for _, name := range names {

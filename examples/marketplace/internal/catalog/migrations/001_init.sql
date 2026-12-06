@@ -81,7 +81,8 @@ CREATE TABLE catalog.variants (
     PRIMARY KEY (tenant_id, id),
     UNIQUE (tenant_id, sku),
     -- one variant of a product per colour and size (either may be absent)
-    CONSTRAINT variants_one_per_options UNIQUE NULLS NOT DISTINCT (tenant_id, product_id, color, size),
+    CONSTRAINT variants_one_per_options
+        UNIQUE NULLS NOT DISTINCT (tenant_id, product_id, color, size),
     FOREIGN KEY (tenant_id, product_id) REFERENCES catalog.products (tenant_id, id)
 );
 
