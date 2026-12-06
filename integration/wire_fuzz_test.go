@@ -437,19 +437,23 @@ func fuzzRun(t *testing.T, db *sql.DB, seed uint64, mode string) (outcome, trace
 		err = p.Flush()
 		// A failed assertion or Abort leaves the transaction usable, a database error aborts it: both paths
 		// must agree, and so must a second pipeline in the transaction then (its blocks are numbered as the
-		// first's), and what the transaction holds after both. (Not after a failed assertion or Abort no
+		// first's), and what the transaction holds after both. (Neither after a failed assertion or Abort no
 		// block caught: the sequential path keeps the effect of the failing operation itself, the wire path
 		// discards it.)
 		_, lerr := tx.ExecContext(ctx, "SELECT 1")
+		out := fuzzClassify(err) + "|later=" + fuzzClassify(lerr) + "|" + g.describe(err)
+		if uncaughtGuard(err) {
+			return out, strings.Join(g.trace, "\n"), false
+		}
 		p = q.WithTx(tx).Pipeline(ctx)
 		later := fuzzProgram(p, seed+1_000_000)
 		lerr2 := p.Flush()
 		state := "not compared"
-		if !uncaughtGuard(err) && !uncaughtGuard(lerr2) {
+		if !uncaughtGuard(lerr2) {
 			s, serr := snapshotOf(tx)
 			state = s + fuzzClassify(serr)
 		}
-		return fuzzClassify(err) + "|later=" + fuzzClassify(lerr) + "|" + g.describe(err) + "|second=" + fuzzClassify(lerr2) + "|" + later.describe(lerr2) + "|" + state,
+		return out + "|second=" + fuzzClassify(lerr2) + "|" + later.describe(lerr2) + "|" + state,
 			strings.Join(g.trace, "\n") + "\nsecond pipeline:\n" + strings.Join(later.trace, "\n"), false
 	}
 	return fuzzClassify(err) + "|" + snapshot(t, db) + "|" + g.describe(err), strings.Join(g.trace, "\n"), false
