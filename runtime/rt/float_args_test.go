@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -38,9 +39,19 @@ type (
 	faValuer  float64 // a driver.Valuer: pgx binds what Value returns, not the number
 	faFloats  []float64
 	faNumbers [2]float32
+	// faPtrValuer is a driver.Valuer through its pointer only.
+	faPtrValuer float64
+	// faNullish has the shape of a database/sql Null type, but is not one: pgx does not read it as a number.
+	faNullish struct {
+		V     float64
+		Valid bool
+	}
 )
 
-func (v faValuer) Value() (driver.Value, error) { return "0.1", nil }
+func (v faValuer) Value() (driver.Value, error)     { return "0.1", nil }
+func (v *faPtrValuer) Value() (driver.Value, error) { return "0.1", nil }
+
+func faPtr[T any](v T) *T { return &v }
 
 // faDeep returns v behind n pointers.
 func faDeep(v any, n int) any {
@@ -75,7 +86,7 @@ func TestSequentialArg(t *testing.T) {
 	t.Parallel()
 	r := float64(float32(0.1))  // 0.1 rounded to float32
 	w := float64(float32(0.25)) // exact
-	f64 := func(f float64) *float64 { return &f }
+	f64 := faPtr[float64]
 	for _, tc := range []struct {
 		name   string
 		arg    any
@@ -117,6 +128,7 @@ func TestSequentialArg(t *testing.T) {
 		{"overflow on PostgreSQL", -1e300, "float4", false, math.Inf(-1)},
 		{"underflow on PostgreSQL", 1e-50, "float4", false, float64(0)},
 		{"exact on PostgreSQL", 0.25, "float4", false, nil},
+		{"a tie rounds to even on PostgreSQL", 1 + 0x1p-24, "float4", false, float64(1)},
 		{"an int64 for real on PostgreSQL", int64(16777217), "float4", false, nil},
 		// any engine: a float32 for a numeric parameter widens exactly
 		{"float32 for float8", float32(0.1), "float8", false, r},
@@ -148,6 +160,25 @@ func TestSequentialArg(t *testing.T) {
 		{"bytes", []byte{1}, "float4[]", true, nil},
 		{"strings", []string{"0.1"}, "float4[]", true, nil},
 		{"[]float32 for jsonb[]", []float32{0.1}, "jsonb[]", false, nil},
+		// lists of pointers and of Null types: a NULL element stays NULL
+		{"[]*float64 for real[]", []*float64{f64(0.1), nil}, "float4[]", true, []*float64{&r, nil}},
+		{"[]*float64 without NULLs for real[]", []*float64{f64(0.1)}, "float4[]", true, []float64{r}},
+		{"[]*float64 exact in float32", []*float64{f64(0.25), nil}, "float4[]", true, nil},
+		{"[]*float32 for float8[]", []*float32{faPtr(float32(0.1)), nil}, "float8[]", false, []*float64{&r, nil}},
+		{"[]NullFloat64 for real[]", []sql.NullFloat64{{Float64: 0.1, Valid: true}, {Float64: 0.1}}, "float4[]", true,
+			[]*float64{&r, nil}},
+		{"[]*NullFloat64 for real[]", []*sql.NullFloat64{{Float64: 0.1, Valid: true}, nil}, "float4[]", true,
+			[]*float64{&r, nil}},
+		{"[]Null[float32] for numeric[]", []sql.Null[float32]{{V: 0.1, Valid: true}}, "numeric[]", false, []float64{r}},
+		{"[]Null[float64] all NULL", []sql.Null[float64]{{V: 0.1}}, "float4[]", true, nil},
+		{"[]NullInt64 for real[] on PostgreSQL", []sql.NullInt64{{Int64: 16777217, Valid: true}}, "float4[]", false, nil},
+		{"[]**float64", []**float64{nil}, "float4[]", true, nil},
+		{"a list of Valuers of its own", []faValuer{0.1}, "float4[]", true, nil},
+		{"a list of pointers to Valuers of its own", []*faPtrValuer{faPtr(faPtrValuer(0.1))}, "float4[]", true, nil},
+		{"a list of Nulls of Valuers of its own", []sql.Null[faValuer]{{V: 0.1, Valid: true}}, "float4[]", true, nil},
+		{"a list of *uint8", []*uint8{nil}, "float4[]", true, nil},
+		{"a struct like a Null, not database/sql's", faNullish{V: 0.1, Valid: true}, "float4", true, nil},
+		{"a list of structs like a Null", []faNullish{{V: 0.1, Valid: true}}, "float4[]", true, nil},
 		{"pointers as deep as followed", faDeep(0.1, maxValuerDepth-1), "float4", true, r},
 		{"pointers too deep", faDeep(0.1, maxValuerDepth), "float4", true, nil},
 		{"pointers to a slice as deep as followed", faDeep([]float64{0.1}, maxValuerDepth-1), "float4[]", true, []float64{r}},
@@ -174,16 +205,49 @@ func TestSequentialArg(t *testing.T) {
 	}
 }
 
-// For every float64 and every int64 bound to a real parameter on CockroachDB: what is sent is the float32
-// pgx binds, it is stable, and it is sent instead exactly when it differs; hasTypedArg asks for the types
-// of every argument that changes.
+// pgRealText returns the float32 PostgreSQL's float4in reads from the text a float64 is sent as (its
+// shortest decimal, which strconv rounds to float32 correctly, as strtof does); ok is false where
+// PostgreSQL refuses it as out of range (beyond float32's range, or a nonzero value that becomes zero).
+func pgRealText(f float64) (r float32, ok bool) {
+	g, err := strconv.ParseFloat(strconv.FormatFloat(f, 'g', -1, 64), 32)
+	if err != nil || (g == 0 && f != 0) {
+		return 0, false
+	}
+	return float32(g), true
+}
+
+// faTie reports whether f is the midpoint of the two float32s around it.
+func faTie(f float64) bool {
+	r := float32(f)
+	if float64(r) == f || math.IsInf(float64(r), 0) || math.IsNaN(f) {
+		return false
+	}
+	lo, hi := r, r
+	if float64(r) < f {
+		hi = math.Nextafter32(r, float32(math.Inf(1)))
+	} else {
+		lo = math.Nextafter32(r, float32(math.Inf(-1)))
+	}
+	return f == (float64(lo)+float64(hi))/2
+}
+
+// For every float64 and every int64 bound to a real parameter: what is sent is the float32 pgx binds, it
+// is stable, and it is sent instead exactly when it differs. hasTypedArg asks for the types only of an
+// argument that changes: on CockroachDB of every one, on PostgreSQL at least of every float whose text
+// PostgreSQL reads as another float32 than pgx binds, or refuses (pgRealText), and of no other float than
+// those and the exact float32 ties.
 func TestPropertySequentialArgRoundsAsPgx(t *testing.T) {
 	t.Parallel()
 	rng := rand.New(rand.NewPCG(1, 2))
-	for range 20000 {
+	for i := range 30000 {
 		f := math.Float64frombits(rng.Uint64())
-		if rng.IntN(2) == 0 { // as often near float32's range
+		switch i % 3 {
+		case 1: // as often near float32's range
 			f = math.Ldexp(rng.Float64(), rng.IntN(300)-150)
+		case 2: // as often exactly halfway between two float32s (the next one away from zero)
+			lo := math.Float32frombits(rng.Uint32()&^(0xff<<23) | uint32(rng.IntN(255))<<23) // finite
+			hi := math.Nextafter32(lo, float32(math.Copysign(math.Inf(1), float64(lo))))
+			f = (float64(lo) + float64(hi)) / 2
 		}
 		want := float64(float32(f))
 		for _, binary := range []bool{true, false} {
@@ -196,11 +260,21 @@ func TestPropertySequentialArgRoundsAsPgx(t *testing.T) {
 					t.Fatalf("%v is not stable: %v", got, again)
 				}
 			}
-			// asked for where the text means another number: CockroachDB, or beyond float32's range
 			op := PipelineOp{Args: []any{f}}
 			asks := op.hasTypedArg(binary)
-			if mustAsk := ok && (binary || want == 0 || math.IsInf(want, 0)); asks != mustAsk {
-				t.Fatalf("%v (binary %v): asks for its types %v, want %v", f, binary, asks, mustAsk)
+			pg, pgOK := pgRealText(f)
+			textDiffers := !pgOK || (pg != float32(f) && !math.IsNaN(f))
+			switch {
+			case asks && !ok:
+				t.Fatalf("%v (binary %v): asks for its types, but sends it as it is", f, binary)
+			case binary && asks != ok:
+				t.Fatalf("%v on CockroachDB: asks for its types %v, changes %v", f, asks, ok)
+			case !binary && textDiffers && !asks:
+				t.Fatalf("%v on PostgreSQL: its text reads as %v (%v), pgx binds %v, but its types are not asked for",
+					f, pg, pgOK, float32(f))
+			case !binary && asks && !textDiffers && !faTie(f):
+				// asking costs a describe: only for a tie, whose text can read alike (16777217)
+				t.Fatalf("%v on PostgreSQL: asks for its types, but its text reads as pgx binds it", f)
 			}
 		}
 
@@ -217,7 +291,7 @@ func TestPropertySequentialArgRoundsAsPgx(t *testing.T) {
 
 func TestHasTypedArg(t *testing.T) {
 	t.Parallel()
-	f64 := func(f float64) *float64 { return &f }
+	f64 := faPtr[float64]
 	for _, tc := range []struct {
 		name     string
 		arg      any
@@ -238,6 +312,15 @@ func TestHasTypedArg(t *testing.T) {
 		{"negative float64 beyond float32", -1e300, true, true},
 		{"float64 below float32", 1e-50, true, true},
 		{"float64 a float32 subnormal", 1e-45, false, true},
+		{"float64 a tie rounded down", 1 + 0x1p-24, true, true},
+		{"float64 a tie rounded up", 1 + 3*0x1p-24, true, true},
+		{"float64 a tie below 1", 0.5 + 0x1p-25, true, true},
+		{"negative float64 a tie", -(1 + 0x1p-24), true, true},
+		{"float64 a tie between subnormals", 3 * 0x1p-150, true, true},
+		{"float64 next to a tie", math.Nextafter(1+0x1p-24, 2), false, true},
+		{"float64 a tie between the largest float32s", float64(math.MaxFloat32) - 0x1p103, true, true},
+		{"[]float64 with a tie", []float64{0.5, 1 + 0x1p-24}, true, true},
+		{"pointer to a tie", f64(1 + 0x1p-24), true, true},
 		{"named float64 beyond float32", faPrice(1e300), true, true},
 		{"[]float64 beyond float32", []float64{0.5, 1e300}, true, true},
 		{"named []float64 beyond float32", faFloats{0.5, 1e300}, true, true},
@@ -258,6 +341,19 @@ func TestHasTypedArg(t *testing.T) {
 		{"[]float64 not float32", []float64{0.5, 0.1}, false, true},
 		{"[]float64 float32", []float64{0.5}, false, false},
 		{"[]int64 beyond float32", []int64{1, 1<<24 + 1}, false, true},
+		{"[]*float32", []*float32{nil, faPtr(float32(0.5))}, true, true},
+		{"[]*float32 all NULL", []*float32{nil}, false, false},
+		{"[]*float64 not float32", []*float64{nil, f64(0.1)}, false, true},
+		{"[]*float64 a tie", []*float64{f64(1 + 0x1p-24)}, true, true},
+		{"[]NullFloat64 not float32", []sql.NullFloat64{{}, {Float64: 0.1, Valid: true}}, false, true},
+		{"[]NullFloat64 NULL", []sql.NullFloat64{{Float64: 0.1}}, false, false},
+		{"[]*NullFloat64 beyond float32", []*sql.NullFloat64{nil, {Float64: 1e300, Valid: true}}, true, true},
+		{"[]Null[float32]", []sql.Null[float32]{{V: 0.5, Valid: true}}, true, true},
+		{"[]NullInt64 beyond float32", []sql.NullInt64{{Int64: 1<<24 + 1, Valid: true}}, false, true},
+		{"a list of Valuers of its own", []faValuer{0.1}, false, false},
+		{"a list of pointers to Valuers of its own", []*faPtrValuer{faPtr(faPtrValuer(1e300))}, false, false},
+		{"a list of structs like a Null", []faNullish{{V: 1e300, Valid: true}}, false, false},
+		{"a struct like a Null", faNullish{V: 1e300, Valid: true}, false, false},
 		{"a Valuer of its own", faValuer(0.1), false, false},
 		{"bytes", []byte{1}, false, false},
 		{"a string", "0.1", false, false},
@@ -382,6 +478,12 @@ func TestArgParamTypes(t *testing.T) {
 			t.Errorf("%d elements: %q, want %q", n, got, want)
 		}
 	}
+	// a description with fewer types than the plain statement has parameters leaves the rest unknown
+	op := PipelineOp{Desc: desc, Input: in, Args: []any{0.1, 0.1, int64(1), "x"}}
+	op.Input.SliceLens = []int{2}
+	if got, want := op.argParamTypes(types[:1]), []string{"float4", "float4", "", ""}; !slices.Equal(got, want) {
+		t.Errorf("a short description: %q, want %q", got, want)
+	}
 }
 
 // Without a cache every flush describes, once, however many shapes it has.
@@ -469,5 +571,52 @@ func TestBindAsSequentialOnPostgreSQL(t *testing.T) {
 	}
 	if got := ops[0].Args; got[0] != float64(float32(0.1)) || got[1] != float32(0.1) || got[2] != int64(7) {
 		t.Errorf("args %#v", got)
+	}
+}
+
+// An operation that needs its parameter types, queued after one that may create or alter what it refers to
+// in the same flush, sends the pipeline down the sequential path, naming both, without a describe: the
+// description is taken (or was cached) before the batch runs. Before it, or without it, the types are used.
+func TestBindAsSequentialAfterASchemaChange(t *testing.T) {
+	t.Parallel()
+	createAs := &QueryDescriptor{Name: "CopyOrders", StmtID: 9404, StmtVerb: VerbSelect,
+		Segments: []string{" (CREATE TABLE copy AS SELECT * FROM orders)"}}
+	alter := &QueryDescriptor{Name: "Widen", StmtID: 9405, Segments: []string{"ALTER TABLE orders ALTER a TYPE float8"}}
+	read := &QueryDescriptor{Name: "Read", StmtID: 9406, StmtVerb: VerbSelect, Segments: []string{"SELECT 1"}}
+	update := func(p *Pipeline, a float64) { fwdPlain(p, fwdUpdate, a, 0.5, int64(7)) }
+	for _, tc := range []struct {
+		name    string
+		queue   func(p *Pipeline)
+		decline string // the schema change named, "" when the types are used
+	}{
+		{"after an ALTER", func(p *Pipeline) { fwdPlain(p, alter); update(p, 0.1) }, "Widen"},
+		{"after a CREATE ... AS SELECT", func(p *Pipeline) { fwdPlain(p, createAs); update(p, 0.1) }, "CopyOrders"},
+		{"after an ALTER, a statement without types and a CREATE", func(p *Pipeline) {
+			fwdPlain(p, alter)
+			update(p, 0.5)
+			fwdPlain(p, createAs)
+			update(p, 0.1)
+		}, "Widen"}, // the first schema change
+		{"before an ALTER", func(p *Pipeline) { update(p, 0.1); fwdPlain(p, alter) }, ""},
+		{"after a SELECT", func(p *Pipeline) { fwdPlain(p, read); update(p, 0.1) }, ""},
+		{"after an Abort", func(p *Pipeline) { p.Abort(errors.New("never")); update(p, 0.1) }, ""},
+		{"no types needed after an ALTER", func(p *Pipeline) { fwdPlain(p, alter); update(p, 0.5) }, ""},
+	} {
+		p := fwdPipeline(EngineCockroachDB)
+		tc.queue(p)
+		d := &typesDescriber{float4Binary: true, types: map[string][]string{
+			"UPDATE orders SET a = $1, b = $2 WHERE id = $3": {"float4", "float8", "int8"},
+		}}
+		err := renderPipelineBatch(context.Background(), d, DialectDollar, NewStmtCache(), nil, fwdOps(p))
+		var na *notApplicableError
+		switch {
+		case tc.decline == "" && err != nil:
+			t.Errorf("%s: %v", tc.name, err)
+		case tc.decline != "" && (!errors.As(err, &na) || na.reason != FallbackStatement ||
+			!strings.Contains(err.Error(), tc.decline) || !strings.Contains(err.Error(), "Touch")):
+			t.Errorf("%s: %v, want a statement fallback naming %s and Touch", tc.name, err, tc.decline)
+		case tc.decline != "" && len(d.calls) != 0:
+			t.Errorf("%s: described %q", tc.name, d.calls)
+		}
 	}
 }

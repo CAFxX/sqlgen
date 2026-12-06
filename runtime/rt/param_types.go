@@ -221,6 +221,24 @@ func (op *PipelineOp) needsParamTypes(float4OnlyBinary bool) bool {
 	return op.hasTypedArg(float4OnlyBinary)
 }
 
+// mayChangeSchema reports whether op's statement may create or alter what a later statement refers to:
+// one that is not a SELECT, INSERT, UPDATE or DELETE (DDL, but also CALL, DO, ...), or that begins with
+// CREATE (CREATE TABLE ... AS SELECT, CREATE VIEW ... AS SELECT, whose verb is that of their query).
+func (op *PipelineOp) mayChangeSchema() bool {
+	if op.Desc == nil { // an Abort
+		return false
+	}
+	if op.Desc.StmtVerb == VerbOther {
+		return true
+	}
+	head := op.Desc.StaticSQL
+	if len(op.Desc.Segments) > 0 {
+		head = op.Desc.Segments[0]
+	}
+	head = strings.TrimLeft(head, " \t\r\n(")
+	return len(head) >= len("create") && strings.EqualFold(head[:len("create")], "create")
+}
+
 // plainSQL is the canonical plain statement of op: the statement the sequential path sends (no branch
 // gates, no condition columns, a placeholder for every argument, forwarded values included), with at most one
 // row in each tuple slot and at most one element in each list slot, so that one description serves every
@@ -301,18 +319,36 @@ func oneRowEach(in RenderInput) RenderInput {
 // canonical plain statement (plainSQL), or nil for the operations that do not need them (needsParamTypes).
 // The types come from cache, or from one DescribeParams call for every shape not seen before (one extra
 // round trip, counted in CacheStats.WireDescribes). An error wraps ErrWireNotApplicable: nothing of the
-// batch was sent, and the pipeline runs on the sequential path.
-func describeParamTypes(ctx context.Context, d paramDescriber, cache *StmtCache, ops []PipelineOp, float4OnlyBinary bool) ([][]string, error) {
+// batch was sent, and the pipeline runs on the sequential path. That includes an operation that needs the
+// types queued after one that may change the schema (mayChangeSchema) in the same flush: the description
+// is taken (or was cached) before the batch runs, so it may describe a table that the batch has yet to
+// create or alter.
+func describeParamTypes(
+	ctx context.Context, d paramDescriber, cache *StmtCache, ops []PipelineOp, float4OnlyBinary bool,
+) ([][]string, error) {
 	var (
 		types  [][]string
 		plains []string
 		miss   []string
 		seen   map[string]int
+		schema *PipelineOp // the first operation so far that may change the schema
 	)
 	for i := range ops {
 		op := &ops[i]
 		op.described = nil
-		if op.NoOp || !op.needsParamTypes(float4OnlyBinary) {
+		if op.NoOp {
+			continue
+		}
+		needs := op.needsParamTypes(float4OnlyBinary)
+		if needs && schema != nil {
+			return nil, NotApplicable(FallbackStatement, "%s needs the server's types of its parameters, which are "+
+				"described before the batch runs, and %s, queued before it in the same flush, may create or alter "+
+				"what it refers to: flush the schema change first", opLabel(op), opLabel(schema))
+		}
+		if schema == nil && op.mayChangeSchema() {
+			schema = op
+		}
+		if !needs {
 			continue
 		}
 		if types == nil {

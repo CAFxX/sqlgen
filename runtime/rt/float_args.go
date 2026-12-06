@@ -23,6 +23,9 @@ import (
 //     rounds a value to float32 precision only where it arrives as a binary float4, as the sequential path
 //     sends it; text, and any cast, keep the value as written.
 //
+//   - A float bound to a real placeholder that lies exactly halfway between two float32s: pgx rounds it to
+//     even, PostgreSQL rounds its text to the nearer one (float32Tie).
+//
 // An operation with such an argument (hasTypedArg) gets the types of its plain statement's parameters
 // (describeParamTypes: one description per statement shape, cached), and the argument is bound as the
 // sequential path binds it for its type (bindAsSequential). A forwarded value bound to a real placeholder on
@@ -38,20 +41,18 @@ func float4OnlyBinary(d paramDescriber) bool {
 // maxExactFloat32Int is the largest magnitude below which every integer is a float32.
 const maxExactFloat32Int = 1 << 24
 
-// numberOf returns the number arg holds (a value of an int, uint or float kind), following pointers and the
+// numberOf returns the number v holds (a value of an int, uint or float kind), following pointers and the
 // database/sql Null types as pgx does; ok is false for anything else, NULL included, and for a value whose
 // own driver.Valuer pgx would encode instead.
-func numberOf(arg any) (v reflect.Value, ok bool) {
-	v = reflect.ValueOf(arg)
+func numberOf(v reflect.Value) (n reflect.Value, ok bool) {
 	for range maxValuerDepth {
 		if !v.IsValid() || opaqueValuer(v.Type()) {
 			return reflect.Value{}, false
 		}
-		switch v.Kind() {
-		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
-			reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
-			reflect.Float32, reflect.Float64:
+		if isNumberKind(v.Kind()) {
 			return v, true
+		}
+		switch v.Kind() {
 		case reflect.Pointer:
 			if v.IsNil() {
 				return reflect.Value{}, false
@@ -72,7 +73,8 @@ func numberOf(arg any) (v reflect.Value, ok bool) {
 // isSQLNull reports whether t is one of the database/sql Null types (NullFloat64, NullInt64, Null[T], ...):
 // a value and its Valid flag.
 func isSQLNull(t reflect.Type) bool {
-	return t.Kind() == reflect.Struct && t.PkgPath() == "database/sql" && t.NumField() == 2 && t.Field(1).Name == "Valid"
+	return t.Kind() == reflect.Struct && t.PkgPath() == "database/sql" &&
+		t.NumField() == 2 && t.Field(1).Name == "Valid"
 }
 
 // opaqueValuer reports whether t is a driver.Valuer other than a database/sql Null type (or a pointer to
@@ -105,8 +107,8 @@ func asFloat32(v reflect.Value) (f float32, ok bool) {
 
 // meansMoreThanItsText reports whether the number v, sent as text, could mean another value than the
 // sequential path binds (see above): a float32 always (for a double precision or numeric parameter), for a
-// real parameter a float that float32 cannot hold, and, where float4Binary, any number that float32 cannot
-// hold exactly.
+// real parameter a float that float32 cannot hold or that is a float32 tie, and, where float4Binary, any
+// number that float32 cannot hold exactly.
 func meansMoreThanItsText(v reflect.Value, float4Binary bool) bool {
 	switch {
 	case v.Kind() == reflect.Float32:
@@ -122,18 +124,31 @@ func meansMoreThanItsText(v reflect.Value, float4Binary bool) bool {
 func beyondFloat32Int(n int64) bool { return n > maxExactFloat32Int || n < -maxExactFloat32Int }
 
 // floatMeansMoreThanItsText is meansMoreThanItsText for a float64: where float4Binary, one that is not a
-// float32; elsewhere one that float32 cannot hold at all (a real's text is rounded as pgx rounds the float,
-// but refused beyond float32's range, where pgx binds an infinity or zero).
+// float32; elsewhere one that float32 cannot hold at all (PostgreSQL refuses its text, where pgx binds an
+// infinity or zero) or that lies exactly halfway between two float32s (float32Tie). PostgreSQL reads any
+// other float's shortest decimal text as the float32 pgx binds for it.
 func floatMeansMoreThanItsText(f float64, float4Binary bool) bool {
-	r := float64(float32(f))
+	r := float32(f)
 	if float4Binary {
-		return r != f && !math.IsNaN(f)
+		return float64(r) != f && !math.IsNaN(f)
 	}
-	return f != 0 && !math.IsInf(f, 0) && (r == 0 || math.IsInf(r, 0))
+	return f != 0 && !math.IsInf(f, 0) && (r == 0 || math.IsInf(float64(r), 0) || float32Tie(f, r))
+}
+
+// float32Tie reports whether f, which rounds to the float32 r, lies exactly halfway between r and its
+// neighbour on f's side. pgx rounds a tie to even (1+2^-24 to 1); PostgreSQL rounds the shortest decimal
+// text of f (1.0000000596046448), which is not exactly halfway, to the nearer neighbour (1.0000001). Off a
+// tie no float32 rounding boundary lies between f and its text (the text rounds back to f as a float64,
+// and every boundary is a float64), so both round alike. Both differences are exact (Sterbenz: r and its
+// neighbour are within a factor of two of f).
+func float32Tie(f float64, r float32) bool {
+	d := f - float64(r) // 0 when f is a float32: then o-f, a float32 step (or an infinity), is not 0
+	o := math.Nextafter32(r, float32(math.Copysign(math.Inf(1), d)))
+	return float64(o)-f == d
 }
 
 // numbersOf returns the slice or array arg holds (behind pointers) when its elements are numbers (not
-// bytes); ok is false otherwise.
+// bytes), each possibly behind a pointer or in a database/sql Null type (numberElem); ok is false otherwise.
 func numbersOf(arg any) (v reflect.Value, ok bool) {
 	v = reflect.ValueOf(arg)
 	for range maxValuerDepth {
@@ -151,15 +166,38 @@ func numbersOf(arg any) (v reflect.Value, ok bool) {
 		default:
 			return reflect.Value{}, false
 		}
-		switch v.Type().Elem().Kind() {
-		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
-			reflect.Uint, reflect.Uint16, reflect.Uint32, reflect.Uint64,
-			reflect.Float32, reflect.Float64:
-			return v, true
+		if !numberElem(v.Type().Elem()) {
+			return reflect.Value{}, false
 		}
-		return reflect.Value{}, false
+		return v, true
 	}
 	return reflect.Value{}, false
+}
+
+// numberElem reports whether a list's elements of type t are numbers as pgx binds them (each one, or NULL,
+// is what numberOf finds): a number kind other than a byte, also behind one pointer or in a database/sql
+// Null type, and not a driver.Valuer of its own.
+func numberElem(t reflect.Type) bool {
+	if opaqueValuer(t) {
+		return false
+	}
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if isSQLNull(t) {
+		t = t.Field(0).Type
+	}
+	return t.Kind() != reflect.Uint8 && isNumberKind(t.Kind()) && !opaqueValuer(t)
+}
+
+func isNumberKind(k reflect.Kind) bool {
+	switch k {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
+		reflect.Float32, reflect.Float64:
+		return true
+	}
+	return false
 }
 
 // hasTypedArg reports whether an argument of op means something else as text than what the sequential path
@@ -186,21 +224,15 @@ func (op *PipelineOp) hasTypedArg(float4Binary bool) bool {
 			}
 			continue
 		}
-		if v, ok := numberOf(a); ok {
+		if v, ok := numberOf(reflect.ValueOf(a)); ok {
 			if meansMoreThanItsText(v, float4Binary) {
 				return true
 			}
 			continue
 		}
 		if v, ok := numbersOf(a); ok {
-			if v.Type().Elem().Kind() == reflect.Float32 {
-				if v.Len() > 0 {
-					return true
-				}
-				continue
-			}
 			for i := range v.Len() {
-				if meansMoreThanItsText(v.Index(i), float4Binary) {
+				if e, ok := numberOf(v.Index(i)); ok && meansMoreThanItsText(e, float4Binary) {
 					return true
 				}
 			}
@@ -213,7 +245,8 @@ func (op *PipelineOp) hasTypedArg(float4Binary bool) bool {
 // see wire.ParamDescriber), and whether that is another argument: a float for a real parameter (where
 // float4Binary, any number) becomes the float64 of the float32 pgx binds (an infinity where it overflows,
 // as there), its elements for a real[] one; a float32 for a double precision or numeric parameter, its
-// elements for an array of them, becomes the float64 it widens to (exactly). Anything else is sent as it is.
+// elements for an array of them, becomes the float64 it widens to (exactly). A list becomes a []float64, or a
+// []*float64 with nil for its NULL elements when it has any. Anything else is sent as it is.
 func sequentialArg(arg any, typ string, float4Binary bool) (any, bool) {
 	elem, isArray := strings.CutSuffix(typ, "[]")
 	if elem != "float4" && elem != "float8" && elem != "numeric" {
@@ -230,7 +263,7 @@ func sequentialArg(arg any, typ string, float4Binary bool) (any, bool) {
 		return v.Float(), true
 	}
 	if !isArray {
-		v, ok := numberOf(arg)
+		v, ok := numberOf(reflect.ValueOf(arg))
 		if !ok {
 			return nil, false
 		}
@@ -245,8 +278,16 @@ func sequentialArg(arg any, typ string, float4Binary bool) (any, bool) {
 		return nil, false
 	}
 	out, changed := make([]float64, v.Len()), false
+	var null []bool // elements that are NULL (a nil pointer, an invalid Null), when there are any
 	for i := range out {
-		e := v.Index(i)
+		e, ok := numberOf(v.Index(i))
+		if !ok { // numberElem: NULL
+			if null == nil {
+				null = make([]bool, len(out))
+			}
+			null[i] = true
+			continue
+		}
 		f, ok := bind(e)
 		if !ok {
 			return nil, false
@@ -257,7 +298,16 @@ func sequentialArg(arg any, typ string, float4Binary bool) (any, bool) {
 	if !changed {
 		return nil, false
 	}
-	return out, true
+	if null == nil {
+		return out, true
+	}
+	withNulls := make([]*float64, len(out))
+	for i := range out {
+		if !null[i] {
+			withNulls[i] = &out[i]
+		}
+	}
+	return withNulls, true
 }
 
 // bindAsSequential makes the arguments of ops (with types, per operation, those of the parameters of its
@@ -275,7 +325,9 @@ func bindAsSequential(ops []PipelineOp, types [][]string, float4Binary bool) err
 		for k := range min(len(op.Args), len(at)) {
 			if _, isRef := op.Args[k].(*argRef); isRef {
 				if float4Binary && at[k] == "float4" {
-					return NotApplicable(FallbackServer, "%s: a forwarded value bound to a real (float4) parameter: CockroachDB rounds it to float32 only when it arrives as a binary float4, which a forwarded value cannot", opLabel(op))
+					return NotApplicable(FallbackServer, "%s: a forwarded value bound to a real (float4) parameter: "+
+						"CockroachDB rounds it to float32 only when it arrives as a binary float4, which a forwarded "+
+						"value cannot", opLabel(op))
 				}
 				continue
 			}
