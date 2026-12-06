@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
@@ -13,6 +14,10 @@ import (
 func TestMain(m *testing.M) { os.Exit(testpg.Run(m)) }
 
 const moduleSchemas = `ARRAY['tenants', 'catalog', 'sellers', 'audit']`
+
+// tenantSetting is the tenant the transaction runs for, as PostgreSQL prints the expression of the
+// policies (platform/migrations/001_tenant_context.sql).
+const tenantSetting = `(NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::bigint`
 
 // The tenancy rules of ARCHITECTURE.md as a check over the whole schema, so that a table a later
 // module adds cannot forget them: every tenant-owned table has tenant_id, first in its primary key,
@@ -70,21 +75,22 @@ func TestEveryTenantTableFollowsTheTenancyRules(t *testing.T) {
 		WHERE c.relkind = 'r' AND n.nspname = ANY(`+moduleSchemas+
 		`) AND NOT (c.relrowsecurity AND c.relforcerowsecurity)`)
 
+	// One policy per table, for every command; without a WITH CHECK of its own the USING expression
+	// checks the rows written too.
+	quoted := strings.ReplaceAll(tenantSetting, "'", "''") // inside the string literals below
 	query("a tenant table whose policy is not the tenant check for every command", `
 		SELECT c.oid::regclass::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 		WHERE c.relkind = 'r' AND n.nspname = ANY(`+moduleSchemas+
 		`) AND c.oid <> 'tenants.tenants'::regclass
 		  AND NOT EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = c.oid AND p.polcmd = '*'
-		  AND p.polpermissive
-		      AND pg_get_expr(p.polqual, p.polrelid) = '(tenant_id = platform.current_tenant_id())'
-		      AND pg_get_expr(p.polwithcheck,
-		      p.polrelid) = '(tenant_id = platform.current_tenant_id())')`)
+		  AND p.polpermissive AND p.polwithcheck IS NULL
+		      AND pg_get_expr(p.polqual, p.polrelid) = '(tenant_id = `+quoted+`)')`)
 
 	query("a tenants.tenants policy that is not read-only on the own row, or a write privilege "+
 		"of the application role", `
 		SELECT 'policy' FROM pg_policy p WHERE p.polrelid = 'tenants.tenants'::regclass
 		AND (p.polcmd <> 'r' OR pg_get_expr(p.polqual,
-		p.polrelid) <> '(id = platform.current_tenant_id())')
+		p.polrelid) <> '(id = `+quoted+`)')
 		UNION ALL SELECT 'privilege' WHERE has_table_privilege('`+platform.RoleApp+
 		`', 'tenants.tenants', 'INSERT') OR has_table_privilege('`+platform.RoleApp+
 		`', 'tenants.tenants', 'UPDATE') OR has_table_privilege('`+platform.RoleApp+
@@ -101,17 +107,21 @@ func TestEveryTenantTableFollowsTheTenancyRules(t *testing.T) {
 		SELECT rolname FROM pg_roles WHERE rolname IN ('`+platform.RoleApp+`', '`+
 		platform.RoleOwner+`') AND (rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb)`)
 
-	// The audit log is append-only for everyone the application connects as.
-	var update, del bool
-	if err := op.QueryRow(`SELECT has_table_privilege('`+platform.RoleApp+
-		`', 'audit.entries', 'UPDATE'), has_table_privilege('`+platform.RoleApp+
-		`', 'audit.entries', 'DELETE')`).Scan(&update, &del); err != nil {
-		t.Fatal(err)
-	}
-	if update || del {
-		t.Errorf("the application role may change audit entries (update %v, delete %v)", update,
-			del)
-	}
+	// What no constraint can state, privileges do. The audit log is append-only for the roles the
+	// application and the control plane connect as, and no application role may move an attribute
+	// definition to another category. (The owner, which runs the migrations, can do both: see
+	// ARCHITECTURE.md, "What the database guarantees".)
+	query("a privilege that would let an application role rewrite the audit log or move a "+
+		"definition", `
+		SELECT r || ' ' || what FROM unnest(ARRAY['`+platform.RoleApp+`', '`+platform.RoleOperator+
+		`']) AS r, unnest(ARRAY['audit UPDATE', 'audit DELETE', 'audit TRUNCATE',
+		'definition category UPDATE']) AS what
+		WHERE CASE what
+		  WHEN 'audit UPDATE' THEN has_table_privilege(r, 'audit.entries', 'UPDATE')
+		  WHEN 'audit DELETE' THEN has_table_privilege(r, 'audit.entries', 'DELETE')
+		  WHEN 'audit TRUNCATE' THEN has_table_privilege(r, 'audit.entries', 'TRUNCATE')
+		  ELSE has_column_privilege(r, 'catalog.attribute_definitions', 'category_id', 'UPDATE')
+		END`)
 }
 
 // Row-level security behaves on every tenant table, not only in shape: with no tenant context the

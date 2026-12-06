@@ -45,6 +45,12 @@ statements:
 
   - name: SuspendSeller
     kind: exec
+    doc: |
+      SuspendSeller suspends an active seller. The UPDATE locks the row until the transaction
+      ends, so a publication that holds it FOR SHARE (PublishListings) finishes first. It must be
+      followed, in the same transaction and as a statement of its own, by PauseSellerListings: that
+      statement takes a new snapshot, which sees what the publication committed. A CTE doing both
+      in one statement would not: all of its parts share the snapshot taken before the wait.
     sql: |
       UPDATE sellers.sellers SET status = 'suspended', suspended_reason = :reason:string,
         suspended_at = now()
@@ -54,8 +60,8 @@ statements:
     kind: exec
     doc: |
       PauseSellerListings pauses the seller's published listings. It is what makes a suspension
-      legal: the deferred constraint refuses a commit that leaves a published listing behind a
-      seller that is not active.
+      sound: after it, no listing is published behind the suspended seller (nothing can publish one
+      meanwhile, see SuspendSeller). No constraint says so; the module's Suspend queues both.
     sql: |
       UPDATE sellers.listings SET state = 'paused', updated_at = now()
       WHERE tenant_id = :tenant_id:int64 AND seller_id = :seller_id:int64 AND state = 'published'
@@ -141,13 +147,19 @@ statements:
       went live. A listing goes live when its seller is active and the catalog has the variant on an
       active product (catalog.SellableVariants: this module does not know how "active" is stored
       there).
+
+      The seller row is held FOR SHARE until the transaction ends, which keeps a listing from going
+      live behind a seller that is being suspended: SuspendSeller updates the row, so it waits for
+      this transaction, and the listing is paused after (see PauseSellerListings). Were the row
+      only read, both would commit (write skew). A suspension that committed first leaves the row
+      suspended, which this statement then sees: the listing stays as it is.
     sql: |
       UPDATE sellers.listings l
         SET state = 'published', published_at = COALESCE(l.published_at, now()), updated_at = now()
       WHERE l.tenant_id = :tenant_id:int64 AND l.id IN (:ids:[]int64 ASC)
         AND l.state IN ('draft', 'paused')
         AND EXISTS (SELECT 1 FROM sellers.sellers s WHERE s.tenant_id = l.tenant_id
-          AND s.id = l.seller_id AND s.status = 'active')
+          AND s.id = l.seller_id AND s.status = 'active' FOR SHARE OF s)
         AND EXISTS (SELECT 1 FROM (:variants:sqlgen.Query) AS sv WHERE sv.variant_id = l.variant_id
           OFFSET 0)
       RETURNING l.id:int64, l.seller_id:int64

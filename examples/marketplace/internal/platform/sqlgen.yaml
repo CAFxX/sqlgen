@@ -3,7 +3,7 @@ out: internal/platformdb/platformdb_gen.go
 dialect: postgres
 
 statements:
-  # The tenant context every RLS policy reads (platform.current_tenant_id()). is_local = true: it
+  # The tenant context every RLS policy reads (the setting app.tenant_id). is_local = true: it
   # lasts until the end of the transaction, so it can never leak to the next user of a pooled
   # connection.
   - name: ScopeToTenant
@@ -15,4 +15,4 @@ statements:
   - name: CurrentTenant
     kind: one
     sql: |
-      SELECT platform.current_tenant_id() AS tenant_id:*int64
+      SELECT nullif(current_setting('app.tenant_id', true), '')::bigint AS tenant_id:*int64

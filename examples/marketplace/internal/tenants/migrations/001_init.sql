@@ -22,7 +22,8 @@ CREATE TABLE tenants.tenants (
 -- the control plane (marketplace_operator, which bypasses row-level security) provisions tenants.
 ALTER TABLE tenants.tenants ENABLE ROW LEVEL SECURITY;
 ALTER TABLE tenants.tenants FORCE ROW LEVEL SECURITY;
-CREATE POLICY own_row ON tenants.tenants FOR SELECT USING (id = platform.current_tenant_id());
+CREATE POLICY own_row ON tenants.tenants FOR SELECT
+    USING (id = nullif(current_setting('app.tenant_id', true), '')::bigint);
 -- Reads only: the application role cannot create, change or delete a tenant even under its own
 -- context.
 REVOKE INSERT, UPDATE, DELETE ON tenants.tenants FROM marketplace_app;
@@ -122,6 +123,36 @@ CREATE TABLE tenants.settings (
     PRIMARY KEY (tenant_id, key)
 );
 
-SELECT platform.enable_tenant_rls(t) FROM unnest(ARRAY[
-    'tenants.parties', 'tenants.people', 'tenants.organizations', 'tenants.users', 'tenants.roles',
-    'tenants.role_permissions', 'tenants.memberships', 'tenants.settings']::regclass[]) AS t;
+-- Row-level security: see platform/migrations/001_tenant_context.sql.
+ALTER TABLE tenants.parties ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY,
+    ALTER COLUMN tenant_id SET STATISTICS 0;
+CREATE POLICY tenant_isolation ON tenants.parties
+    USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::bigint);
+ALTER TABLE tenants.people ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY,
+    ALTER COLUMN tenant_id SET STATISTICS 0;
+CREATE POLICY tenant_isolation ON tenants.people
+    USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::bigint);
+ALTER TABLE tenants.organizations ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY,
+    ALTER COLUMN tenant_id SET STATISTICS 0;
+CREATE POLICY tenant_isolation ON tenants.organizations
+    USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::bigint);
+ALTER TABLE tenants.users ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY,
+    ALTER COLUMN tenant_id SET STATISTICS 0;
+CREATE POLICY tenant_isolation ON tenants.users
+    USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::bigint);
+ALTER TABLE tenants.roles ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY,
+    ALTER COLUMN tenant_id SET STATISTICS 0;
+CREATE POLICY tenant_isolation ON tenants.roles
+    USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::bigint);
+ALTER TABLE tenants.role_permissions ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY,
+    ALTER COLUMN tenant_id SET STATISTICS 0;
+CREATE POLICY tenant_isolation ON tenants.role_permissions
+    USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::bigint);
+ALTER TABLE tenants.memberships ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY,
+    ALTER COLUMN tenant_id SET STATISTICS 0;
+CREATE POLICY tenant_isolation ON tenants.memberships
+    USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::bigint);
+ALTER TABLE tenants.settings ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY,
+    ALTER COLUMN tenant_id SET STATISTICS 0;
+CREATE POLICY tenant_isolation ON tenants.settings
+    USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::bigint);

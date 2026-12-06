@@ -274,14 +274,14 @@ var descCurrentTenant = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "CurrentTenant",
 	Package:   "platformdb",
 	StmtVerb:  rt.VerbSelect,
-	StaticSQL: "SELECT platform.current_tenant_id() AS tenant_id",
-	Segments:  []string{"SELECT platform.current_tenant_id() AS tenant_id", "", ""},
+	StaticSQL: "SELECT nullif(current_setting('app.tenant_id', true), '')::bigint AS tenant_id",
+	Segments:  []string{"SELECT nullif(current_setting('app.tenant_id', true), '')::bigint AS tenant_id", "", ""},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotColPreds},
 		{Kind: rt.SlotSelectGuardHaving},
 	},
 	ResultCols: []string{"tenant_id"},
-	ResultExpr: "platform.current_tenant_id()",
+	ResultExpr: "nullif(current_setting('app.tenant_id', true), '')::bigint",
 })
 
 func expandCurrentTenantParams(dst *[]any, dialect rt.Dialect, p paramsCurrentTenant) error {

@@ -2,6 +2,7 @@ package sellers_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -47,6 +48,24 @@ func TestPriceRange(t *testing.T) {
 	}
 }
 
+func publishedCount(t *testing.T, op *sql.DB, tenant platform.TenantID, seller int64) (n int) {
+	t.Helper()
+	if err := op.QueryRow(`SELECT count(*) FROM sellers.listings WHERE tenant_id = $1
+		AND seller_id = $2 AND state = 'published'`, int64(tenant), seller).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func sellerStatus(t *testing.T, op *sql.DB, tenant platform.TenantID, seller int64) (s string) {
+	t.Helper()
+	if err := op.QueryRow(`SELECT status FROM sellers.sellers WHERE tenant_id = $1 AND id = $2`,
+		int64(tenant), seller).Scan(&s); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
 func show(p *int64) string {
 	if p == nil {
 		return "nil"
@@ -54,8 +73,10 @@ func show(p *int64) string {
 	return fmt.Sprint(*p)
 }
 
-// Sellers: suspension must be explained, a published listing needs an active seller at commit, and
-// a listing is published only for an active seller and a variant the catalog offers.
+// Sellers: suspension must be explained, suspending pauses the listings and nothing is published
+// for a seller that is not active (a rule of the module's statements, not a constraint: see the
+// last case), and a listing is published only for an active seller and a variant the catalog
+// offers.
 func TestSellerAndListingInvariants(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)
@@ -71,22 +92,43 @@ func TestSellerAndListingInvariants(t *testing.T) {
 			AND state = 'published' LIMIT 1`, int64(tn.ID), seller).Scan(&live); err != nil {
 		t.Fatal(err)
 	}
+	published := int64(publishedCount(t, op, tn.ID, seller))
 
-	t.Run("a suspended seller cannot keep published listings", func(t *testing.T) {
-		err := app.Write(ctx, tn.ID, func(p *runtime.Pipeline) error {
-			sellers.In(p, tn.ID).Suspend(seller, "chargebacks").AssertRows(1) // listings not paused
-			return nil
+	t.Run("suspending pauses the listings and nothing is published behind the seller",
+		func(t *testing.T) {
+			var suspension *sellers.Suspension
+			if err := app.Write(ctx, tn.ID, func(p *runtime.Pipeline) error {
+				suspension = sellers.In(p, tn.ID).Suspend(seller, "chargebacks")
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			paused := ok(t, suspension.Paused)
+			status, left := sellerStatus(t, op, tn.ID, seller), publishedCount(t, op, tn.ID, seller)
+			if paused != published || status != "suspended" || left != 0 {
+				t.Fatalf("paused %d of %d listings, seller %s, %d still published", paused,
+					published, status, left)
+			}
+			var again *runtime.SliceFuture[sellers.PublishedListing]
+			if err := app.Write(ctx, tn.ID, func(p *runtime.Pipeline) error {
+				again = sellers.In(p, tn.ID).Publish([]int64{live})
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if got := ok(t, again.Get); len(got) != 0 {
+				t.Fatalf("published %v for a suspended seller", got)
+			}
+			// suspending again finds no active seller: the pipeline fails and nothing changes
+			err := app.Write(ctx, tn.ID, func(p *runtime.Pipeline) error {
+				sellers.In(p, tn.ID).Suspend(seller, "again")
+				return nil
+			})
+			var ae *runtime.AssertionError
+			if !errors.As(err, &ae) || ae.Label != "suspend seller" {
+				t.Fatalf("suspending twice: %v", err)
+			}
 		})
-		if got := platform.Constraint(err); got != sellers.ConstraintNeedsActiveSeller {
-			t.Fatalf("suspending without pausing: constraint %q (%v)", got, err)
-		}
-		var status string
-		op.QueryRow(`SELECT status FROM sellers.sellers WHERE tenant_id = $1 AND id = $2`,
-			int64(tn.ID), seller).Scan(&status)
-		if status != "active" {
-			t.Fatalf("the refused suspension left the seller %s", status)
-		}
-	})
 
 	t.Run("suspension is explained", func(t *testing.T) {
 		_, err := op.Exec(
@@ -143,6 +185,25 @@ func TestSellerAndListingInvariants(t *testing.T) {
 			t.Fatalf("constraint %q (%v)", got, err)
 		}
 	})
+
+	// No constraint says that a published listing needs an active seller, so a writer that goes
+	// around the module (here the control plane, with plain SQL) can leave one behind. The
+	// guarantee is the module's: Suspend pauses, Publish checks.
+	t.Run("a writer around the module can suspend a seller and leave listings published",
+		func(t *testing.T) {
+			other := tn.Sellers[1]
+			if publishedCount(t, op, tn.ID, other) == 0 {
+				t.Fatal("the seller has no published listing: the test tests nothing")
+			}
+			if _, err := op.Exec(`UPDATE sellers.sellers SET status = 'suspended',
+				suspended_reason = 'by hand', suspended_at = now() WHERE tenant_id = $1
+				AND id = $2`, int64(tn.ID), other); err != nil {
+				t.Fatal(err)
+			}
+			if publishedCount(t, op, tn.ID, other) == 0 {
+				t.Fatal("the database paused the listings: ARCHITECTURE.md says it does not")
+			}
+		})
 }
 
 // A listing references a variant and a seller of its own marketplace only.

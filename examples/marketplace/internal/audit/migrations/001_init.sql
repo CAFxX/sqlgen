@@ -1,7 +1,9 @@
 -- audit: an append-only log of who did what to which entity. It is an event LOG for people
 -- (support, moderation, compliance), not event sourcing: no module rebuilds its state from it. Rows
--- are never updated or deleted: the application role has no privilege to, and a trigger refuses it
--- for everybody else.
+-- are never updated or deleted: the application and operator roles are granted INSERT and SELECT
+-- only (the default privileges below), so they hold no UPDATE, DELETE or TRUNCATE privilege. The
+-- owner role, which runs the migrations, still could; nothing here stops it (ARCHITECTURE.md,
+-- "What the database guarantees").
 
 CREATE SCHEMA audit;
 GRANT USAGE ON SCHEMA audit TO marketplace_app, marketplace_operator;
@@ -25,16 +27,8 @@ CREATE INDEX entries_by_actor ON audit.entries (tenant_id, actor_user_id)
     WHERE actor_user_id IS NOT NULL;
 CREATE INDEX entries_by_subject ON audit.entries (tenant_id, subject_type, subject_id, id DESC);
 
-CREATE FUNCTION audit.refuse_change() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-BEGIN
-    RAISE EXCEPTION 'audit entries are append-only' USING ERRCODE = 'insufficient_privilege';
-END
-$$;
-CREATE TRIGGER entries_append_only BEFORE UPDATE OR DELETE ON audit.entries
-    FOR EACH ROW EXECUTE FUNCTION audit.refuse_change();
-CREATE TRIGGER entries_no_truncate BEFORE TRUNCATE ON audit.entries
-    FOR EACH STATEMENT EXECUTE FUNCTION audit.refuse_change();
-
-SELECT platform.enable_tenant_rls('audit.entries');
+-- Row-level security: see platform/migrations/001_tenant_context.sql.
+ALTER TABLE audit.entries ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY,
+    ALTER COLUMN tenant_id SET STATISTICS 0;
+CREATE POLICY tenant_isolation ON audit.entries
+    USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::bigint);

@@ -1,6 +1,6 @@
 -- catalog: brands, the category tree, products, variants, typed attributes (EAV), the product
 -- relation graph and images. Every table carries tenant_id and is protected by row-level security
--- (platform.enable_tenant_rls).
+-- (see platform/migrations/001_tenant_context.sql).
 --
 -- Key tables other modules may reference with a foreign key (see ARCHITECTURE.md, "Cross-module
 -- foreign keys"):
@@ -22,7 +22,9 @@ CREATE TABLE catalog.brands (
 );
 
 -- The category tree is an adjacency list (parent_id). A category has one parent, so the structure
--- is a tree; the trigger below keeps it acyclic under concurrent moves.
+-- is a tree, and no constraint keeps it acyclic: the module's MoveCategory does, under a per-tenant
+-- lock (ARCHITECTURE.md, "What the database guarantees"). The queries that walk the tree use UNION,
+-- so a cycle written around the module cannot make them loop.
 CREATE TABLE catalog.categories (
     tenant_id bigint NOT NULL REFERENCES tenants.tenants (id),
     id        bigint GENERATED ALWAYS AS IDENTITY,
@@ -36,58 +38,6 @@ CREATE TABLE catalog.categories (
     CONSTRAINT categories_not_own_parent CHECK (parent_id IS DISTINCT FROM id)
 );
 CREATE INDEX categories_children ON catalog.categories (tenant_id, parent_id, position, id);
-
--- A move is legal when the new parent is not the category itself or one of its descendants.
--- Checking that in a trigger is not enough on its own: two concurrent moves (A under B, B under A)
--- each look fine against a tree that does not yet contain the other, and both commit. Every
--- re-parenting of a tenant therefore takes one transaction-scoped advisory lock first, so the
--- second move runs its check after the first has committed and sees its result (READ COMMITTED
--- gives every statement of the trigger a fresh snapshot). That is why the check refuses any other
--- isolation level: under REPEATABLE READ or SERIALIZABLE the second transaction would check against
--- its old snapshot (SQLSTATE 40001, which a retry policy re-runs on a fresh one).
-CREATE FUNCTION catalog.forbid_category_cycle() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-BEGIN
-    PERFORM pg_advisory_xact_lock(hashtextextended('catalog.categories', NEW.tenant_id));
-    IF current_setting('transaction_isolation') <> 'read committed' THEN
-        RAISE EXCEPTION 'category moves need READ COMMITTED: the check must see the moves that '
-            'committed while it waited'
-            USING ERRCODE = 'serialization_failure';
-    END IF;
-    IF EXISTS (
-        WITH RECURSIVE up AS (
-            SELECT c.id, c.parent_id FROM catalog.categories c WHERE c.tenant_id = NEW.tenant_id
-                AND c.id = NEW.parent_id
-            UNION
-            SELECT c.id, c.parent_id FROM catalog.categories c JOIN up
-                ON c.tenant_id = NEW.tenant_id AND c.id = up.parent_id
-        )
-        SELECT 1 FROM up WHERE up.id = NEW.id
-    ) THEN
-        RAISE EXCEPTION 'category % cannot move under its own descendant %', NEW.id, NEW.parent_id
-            USING ERRCODE = 'check_violation', CONSTRAINT = 'categories_acyclic';
-    END IF;
-    RETURN NEW;
-END
-$$;
-CREATE TRIGGER categories_acyclic BEFORE UPDATE OF parent_id ON catalog.categories
-    FOR EACH ROW WHEN (NEW.parent_id IS NOT NULL AND NEW.parent_id IS DISTINCT FROM OLD.parent_id)
-    EXECUTE FUNCTION catalog.forbid_category_cycle();
-
--- The category and every ancestor of it.
-CREATE FUNCTION catalog.category_lineage(p_tenant bigint, p_category bigint) RETURNS SETOF bigint
-    LANGUAGE sql STABLE
-    AS $$
-    WITH RECURSIVE up AS (
-        SELECT c.id, c.parent_id FROM catalog.categories c WHERE c.tenant_id = p_tenant
-            AND c.id = p_category
-        UNION ALL
-        SELECT c.id, c.parent_id FROM catalog.categories c JOIN up ON c.tenant_id = p_tenant
-            AND c.id = up.parent_id
-    )
-    SELECT id FROM up
-$$;
 
 CREATE TABLE catalog.products (
     tenant_id   bigint      NOT NULL REFERENCES tenants.tenants (id),
@@ -226,103 +176,15 @@ CREATE INDEX product_attribute_values_enum ON catalog.product_attribute_values
     (tenant_id, attribute_id, option_id) WHERE option_id IS NOT NULL;
 
 -- A value is only valid for a product whose category is the attribute's category or below it. A
--- foreign key cannot say that, so triggers do: when a value is written, when a product changes
--- category, when a category is moved (every product of its subtree) and when a definition would
--- change category (never). Writers of values and products take the tenant's category lock in SHARED
--- mode, category moves in exclusive mode (forbid_category_cycle), so a move and a value written for
--- a product below it cannot both pass their checks.
-CREATE FUNCTION catalog.attribute_applies(p_tenant bigint, p_attribute bigint, p_category bigint)
-    RETURNS boolean
-    LANGUAGE sql STABLE
-    AS $$
-    SELECT EXISTS (
-        SELECT 1 FROM catalog.attribute_definitions d
-        WHERE d.tenant_id = p_tenant AND d.id = p_attribute
-          AND d.category_id IN (SELECT catalog.category_lineage(p_tenant, p_category))
-    )
-$$;
-
-CREATE FUNCTION catalog.check_value_applies() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-BEGIN
-    PERFORM pg_advisory_xact_lock_shared(hashtextextended('catalog.categories', NEW.tenant_id));
-    IF NOT catalog.attribute_applies(NEW.tenant_id, NEW.attribute_id,
-        (SELECT p.category_id FROM catalog.products p WHERE p.tenant_id = NEW.tenant_id
-            AND p.id = NEW.product_id FOR SHARE)) THEN
-        RAISE EXCEPTION 'attribute % does not apply to the category of product %', NEW.attribute_id,
-            NEW.product_id
-            USING ERRCODE = 'check_violation', CONSTRAINT = 'product_attribute_values_applies';
-    END IF;
-    RETURN NEW;
-END
-$$;
-CREATE TRIGGER product_attribute_values_applies AFTER INSERT OR UPDATE OF attribute_id, product_id
-    ON catalog.product_attribute_values
-    FOR EACH ROW EXECUTE FUNCTION catalog.check_value_applies();
-
-CREATE FUNCTION catalog.check_category_keeps_values() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-BEGIN
-    PERFORM pg_advisory_xact_lock_shared(hashtextextended('catalog.categories', NEW.tenant_id));
-    IF EXISTS (
-        SELECT 1 FROM catalog.product_attribute_values v
-        WHERE v.tenant_id = NEW.tenant_id AND v.product_id = NEW.id
-          AND NOT catalog.attribute_applies(NEW.tenant_id, v.attribute_id, NEW.category_id)
-    ) THEN
-        RAISE EXCEPTION 'product % has attribute values that do not apply to category %', NEW.id,
-            NEW.category_id
-            USING ERRCODE = 'check_violation', CONSTRAINT = 'products_category_keeps_values';
-    END IF;
-    RETURN NEW;
-END
-$$;
-CREATE TRIGGER products_category_keeps_values AFTER UPDATE OF category_id ON catalog.products
-    FOR EACH ROW WHEN (NEW.category_id IS DISTINCT FROM OLD.category_id)
-    EXECUTE FUNCTION catalog.check_category_keeps_values();
-
-CREATE FUNCTION catalog.check_move_keeps_values() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-BEGIN
-    -- forbid_category_cycle (BEFORE) already holds the tenant's exclusive category lock.
-    IF EXISTS (
-        WITH RECURSIVE below AS (
-            SELECT c.id FROM catalog.categories c WHERE c.tenant_id = NEW.tenant_id
-                AND c.id = NEW.id
-            UNION
-            SELECT c.id FROM catalog.categories c JOIN below b ON c.tenant_id = NEW.tenant_id
-                AND c.parent_id = b.id
-        )
-        SELECT 1 FROM catalog.products p
-        JOIN catalog.product_attribute_values v ON v.tenant_id = p.tenant_id AND v.product_id = p.id
-        WHERE p.tenant_id = NEW.tenant_id AND p.category_id IN (SELECT id FROM below)
-          AND NOT catalog.attribute_applies(p.tenant_id, v.attribute_id, p.category_id)
-    ) THEN
-        RAISE EXCEPTION 'moving category % would leave products with attribute values that no '
-            'longer apply', NEW.id
-            USING ERRCODE = 'check_violation', CONSTRAINT = 'categories_move_keeps_values';
-    END IF;
-    RETURN NULL;
-END
-$$;
-CREATE TRIGGER categories_move_keeps_values AFTER UPDATE OF parent_id ON catalog.categories
-    FOR EACH ROW WHEN (NEW.parent_id IS DISTINCT FROM OLD.parent_id)
-    EXECUTE FUNCTION catalog.check_move_keeps_values();
-
-CREATE FUNCTION catalog.refuse_definition_move() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-BEGIN
-    RAISE EXCEPTION 'an attribute definition stays in its category (define a new attribute instead)'
-        USING ERRCODE = 'check_violation', CONSTRAINT = 'attribute_definitions_category_is_fixed';
-END
-$$;
-CREATE TRIGGER attribute_definitions_category_is_fixed BEFORE UPDATE OF category_id
-    ON catalog.attribute_definitions
-    FOR EACH ROW WHEN (NEW.category_id IS DISTINCT FROM OLD.category_id)
-    EXECUTE FUNCTION catalog.refuse_definition_move();
+-- foreign key cannot say that, so the module's statements do (SetAttributes, ImportProducts,
+-- MoveCategory: ARCHITECTURE.md, "What the database guarantees").
+--
+-- What a definition applies to is fixed by its category, so that category never changes: the
+-- application roles may update every column of a definition but that one (an UPDATE privilege per
+-- column; INSERT stays table-wide).
+REVOKE UPDATE ON catalog.attribute_definitions FROM marketplace_app, marketplace_operator;
+GRANT UPDATE (key, label, value_type, unit, is_required, is_filterable, position)
+    ON catalog.attribute_definitions TO marketplace_app, marketplace_operator;
 
 -- ---- Product relation graph: typed edges with real foreign keys ----
 -- (from) <relation> (to): 'A accessory_to B', 'A replacement_for B', 'A part_of_bundle B' (A is a
@@ -350,8 +212,40 @@ CREATE TABLE catalog.product_relations (
 CREATE INDEX product_relations_incoming ON catalog.product_relations (tenant_id, to_product_id,
     relation);
 
-SELECT platform.enable_tenant_rls(t) FROM unnest(ARRAY[
-    'catalog.brands', 'catalog.categories', 'catalog.products', 'catalog.variants',
-    'catalog.product_images', 'catalog.attribute_definitions', 'catalog.attribute_options',
-    'catalog.product_attribute_values',
-    'catalog.product_relations']::regclass[]) AS t;
+-- Row-level security: see platform/migrations/001_tenant_context.sql.
+ALTER TABLE catalog.brands ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY,
+    ALTER COLUMN tenant_id SET STATISTICS 0;
+CREATE POLICY tenant_isolation ON catalog.brands
+    USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::bigint);
+ALTER TABLE catalog.categories ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY,
+    ALTER COLUMN tenant_id SET STATISTICS 0;
+CREATE POLICY tenant_isolation ON catalog.categories
+    USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::bigint);
+ALTER TABLE catalog.products ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY,
+    ALTER COLUMN tenant_id SET STATISTICS 0;
+CREATE POLICY tenant_isolation ON catalog.products
+    USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::bigint);
+ALTER TABLE catalog.variants ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY,
+    ALTER COLUMN tenant_id SET STATISTICS 0;
+CREATE POLICY tenant_isolation ON catalog.variants
+    USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::bigint);
+ALTER TABLE catalog.product_images ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY,
+    ALTER COLUMN tenant_id SET STATISTICS 0;
+CREATE POLICY tenant_isolation ON catalog.product_images
+    USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::bigint);
+ALTER TABLE catalog.attribute_definitions ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY,
+    ALTER COLUMN tenant_id SET STATISTICS 0;
+CREATE POLICY tenant_isolation ON catalog.attribute_definitions
+    USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::bigint);
+ALTER TABLE catalog.attribute_options ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY,
+    ALTER COLUMN tenant_id SET STATISTICS 0;
+CREATE POLICY tenant_isolation ON catalog.attribute_options
+    USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::bigint);
+ALTER TABLE catalog.product_attribute_values ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY,
+    ALTER COLUMN tenant_id SET STATISTICS 0;
+CREATE POLICY tenant_isolation ON catalog.product_attribute_values
+    USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::bigint);
+ALTER TABLE catalog.product_relations ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY,
+    ALTER COLUMN tenant_id SET STATISTICS 0;
+CREATE POLICY tenant_isolation ON catalog.product_relations
+    USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::bigint);
