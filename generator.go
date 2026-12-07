@@ -2804,7 +2804,7 @@ func generate(cfg Config) ([]byte, error) {
 		}
 		compiled = append(compiled, cs)
 
-		if (cs.Kind == KindOne || cs.Kind == KindMany) && !cs.ScalarResult {
+		if cs.hasRowStruct() {
 			rowProjected[cs.RowTypeName] = rowProjected[cs.RowTypeName] || cs.SelectCols
 			if prevCols, exists := rowStructs[cs.RowTypeName]; exists {
 				owner := rowStructOwner[cs.RowTypeName]
@@ -3434,6 +3434,12 @@ func emitSlotArgExpansion(b *bytes.Buffer, cs *compiledStmt, blk *parsedBlock, p
 // generatedNames are the exported package-level identifiers generated for the statement besides its methods
 // and block constructors: the params structs, the option, mask, order and cursor types, their constants and
 // constructors.
+// hasRowStruct reports whether the statement returns a row struct (RowTypeName) rather than nothing or the
+// value of its one column.
+func (cs *compiledStmt) hasRowStruct() bool {
+	return (cs.Kind == KindOne || cs.Kind == KindMany) && !cs.ScalarResult
+}
+
 func (cs *compiledStmt) generatedNames() []string {
 	n := cs.Name
 	var names []string

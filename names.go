@@ -8,7 +8,8 @@ import (
 
 // checkPackageNames builds the package block of the generated file (every name the statements make it declare,
 // and what declares it) and refuses a configuration for which the file would not compile: a name declared
-// twice, or a type of the configuration spelled like one of the declarations. rowStructs and tupleStructs are
+// twice, a type of the configuration spelled like a declaration other than a row or tuple struct, or such a
+// struct holding itself by value. rowStructs and tupleStructs are
 // the structs the file declares; rowOwner names the statement that first declared each row struct. It returns
 // the option constructors of the optional blocks, which are part of that package block.
 func checkPackageNames(stmts []*compiledStmt, rowStructs []string, rowOwner map[string]string, tupleStructs []string) ([]*blockOption, error) {
@@ -52,16 +53,65 @@ func checkPackageNames(stmts []*compiledStmt, rowStructs []string, rowOwner map[
 	if err != nil {
 		return nil, err
 	}
-	// A package cannot hold two things of one name, so such a type can only resolve to the generated one: a
-	// struct that contains itself, a function used as a type.
-	for _, u := range declaredTypes(stmts) {
-		name, _, _ := strings.Cut(strings.TrimLeft(u.goType, "[]*"), ".")
+	// A package cannot hold two things of one name, so such a type can only resolve to the generated one. A row or
+	// tuple struct is a type the configuration may well mean, in any form but a package qualifier; the others
+	// (functions, variables, the generator's own types) are refused.
+	types := declaredTypes(stmts)
+	for _, u := range types {
+		name, _, qualified := strings.Cut(strings.TrimLeft(u.goType, "[]*"), ".")
+		if !qualified && (slices.Contains(rowStructs, name) || slices.Contains(tupleStructs, name)) {
+			continue
+		}
 		if what, clash := taken[name]; clash {
 			err := fmt.Errorf("sqlgen: statement %s: %s has type %q, and %s is also the name of %s; the generated file would resolve the type to its own declaration: rename one of the two", u.owner, u.role, u.goType, name, what)
 			return nil, inStatement(u.index, at(err, u.at...))
 		}
 	}
+	if err := checkRecursiveStructs(types); err != nil {
+		return nil, err
+	}
 	return options, nil
+}
+
+// checkRecursiveStructs refuses a row or tuple struct that holds itself by value, directly or through other
+// such structs, which Go rejects. A field holds a struct by value when its type is the bare name of the struct:
+// a pointer or a slice of it ends the chain.
+func checkRecursiveStructs(types []declaredType) error {
+	fields := map[string][]declaredType{} // struct -> its fields
+	for _, u := range types {
+		if u.holder != "" {
+			fields[u.holder] = append(fields[u.holder], u)
+		}
+	}
+	done := map[string]bool{} // no cycle is reachable from these
+	var path []string         // the structs holding one another, outermost first
+	var visit func(name string) error
+	visit = func(name string) error {
+		path = append(path, name)
+		for _, f := range fields[name] {
+			if i := slices.Index(path, f.goType); i >= 0 {
+				cycle := strings.Join(append(path[i:], f.goType), " -> ")
+				err := fmt.Errorf("sqlgen: statement %s: %s has type %q, so struct %s holds itself by value (%s), which Go does not allow: make one of these fields a pointer or a slice", f.owner, f.role, f.goType, f.goType, cycle)
+				return inStatement(f.index, at(err, f.at...))
+			}
+			if !done[f.goType] {
+				if err := visit(f.goType); err != nil {
+					return err
+				}
+			}
+		}
+		path = path[:len(path)-1]
+		done[name] = true
+		return nil
+	}
+	for _, u := range types {
+		if u.holder != "" && !done[u.holder] {
+			if err := visit(u.holder); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // renamePackageShadows renames (with the "Param" suffix of reservedParamNames' clashes) the parameters spelled
@@ -96,19 +146,20 @@ type declaredType struct {
 	owner  string // the statement, with the condition when the type is declared in one
 	role   string // what has the type: a column, a parameter or a tuple field
 	goType string
-	at     []any // where the type is declared
+	holder string // the row or tuple struct with a field of this type, if any
+	at     []any  // where the type is declared
 }
 
 // declaredTypes lists the types written in the configuration, statement by statement.
 func declaredTypes(stmts []*compiledStmt) []declaredType {
 	var out []declaredType
 	for i, s := range stmts {
-		add := func(owner, role, goType string, at ...any) {
-			out = append(out, declaredType{i, owner, role, goType, at})
+		add := func(owner, role, goType, holder string, at ...any) {
+			out = append(out, declaredType{i, owner, role, goType, holder, at})
 		}
 		param := func(owner string, p paramDef, at ...any) {
 			if p.Kind == paramScalar || p.Kind == paramSlice {
-				add(owner, fmt.Sprintf("parameter %q", p.RawName), p.GoType, at...)
+				add(owner, fmt.Sprintf("parameter %q", p.RawName), p.GoType, "", at...)
 			}
 		}
 		for _, p := range s.Params {
@@ -117,11 +168,15 @@ func declaredTypes(stmts []*compiledStmt) []declaredType {
 				continue
 			}
 			for _, f := range p.Tuple.Fields {
-				add(s.Name, fmt.Sprintf("field %q of tuple struct %s", f.RawName, p.Tuple.Name), f.GoType, "sql")
+				add(s.Name, fmt.Sprintf("field %q of tuple struct %s", f.RawName, p.Tuple.Name), f.GoType, p.Tuple.Name, "sql")
 			}
 		}
+		row := ""
+		if s.hasRowStruct() {
+			row = s.RowTypeName
+		}
 		for _, c := range s.Cols {
-			add(s.Name, fmt.Sprintf("column %q", c.RawName), c.GoType, "sql")
+			add(s.Name, fmt.Sprintf("column %q", c.RawName), c.GoType, row, "sql")
 		}
 		for j, cd := range s.Conds {
 			for _, p := range cd.Params {

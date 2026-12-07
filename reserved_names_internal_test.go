@@ -168,8 +168,9 @@ statements:
 	}
 }
 
-// Every name the generated file declares at package level is refused as the spelling of a type of the
-// configuration. The names are read from real output, so a new kind of declaration cannot be forgotten.
+// Every name the generated file declares at package level, but for its row and tuple structs, is refused as the
+// spelling of a type of the configuration. The names are read from real output, so a new kind of declaration
+// cannot be forgotten.
 func TestEveryGeneratedDeclarationIsRefusedAsADeclaredType(t *testing.T) {
 	t.Parallel()
 	const config = `package: zz
@@ -213,7 +214,11 @@ statements:
 		user := "  - name: User\n    kind: exec\n    sql: DELETE FROM t WHERE a = :a:" + name + "\n"
 		_, err := GenerateFromYAML([]byte(config + user))
 		want := `parameter "a" has type "` + name + `", and ` + name + ` is also the name of `
-		if err == nil || !strings.Contains(err.Error(), want) {
+		if name == "Account" || name == "GetRow" || name == "Key" { // the row and tuple structs
+			if err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+		} else if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: err = %v, want one containing %q", name, err, want)
 		}
 	}

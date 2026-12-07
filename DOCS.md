@@ -1630,7 +1630,8 @@ The generated file never re-declares runtime symbols: everything user-facing fro
 - a `result_type` (or a tuple struct name such as `[]Queries(...)`) equal to a package-level name above: `statement Q: result_type "Queries" collides with a type or function declared in every generated file; rename it`.
 - a `result_type` or tuple struct name equal to a name generated for a statement (`<Stmt>Cols`, `<Stmt>Order`, `<Stmt>Seek`, and for a statement with `conds:` the type `<Stmt>Conds` and the function `<Stmt>Where`): `sqlgen: result_type "GetAccountConds" collides with a name generated for statement GetAccount; rename the result_type`;
 - a tuple struct named like a row struct (`result_type: Key` and `[]Key(...)`, or `[]GetAccountRow(...)`), or two statements whose names spell one generated helper (`A` with an `Arg[T]` and `APipeline`);
-- a column, parameter or tuple field **type** spelled like anything the file declares (`SELECT parent:Account` with `result_type: Account`, `:x:New`). The generated file would resolve the type to its own declaration, not to yours: `sqlgen: statement GetAccount: column "parent" has type "Account", and Account is also the name of the row struct of statement GetAccount; ...: rename one of the two`.
+- a column, parameter or tuple field **type** spelled like something the file declares that is not a row or tuple struct (`:x:New`, `[]GetAccountCols`). The generated file would resolve the type to its own declaration, not to yours: `sqlgen: statement GetAccount: parameter "x" has type "New", and New is also the name of a declaration of every generated file; ...: rename one of the two`;
+- a row or tuple struct that holds itself by value, directly or through others (`SELECT parent:Account` with `result_type: Account`). Row and tuple structs are otherwise usable as types (`parent:*Account`, `members:[]Account`).
 
 Rename the statement, `result_type`, tuple struct or your type (for example `Queries` to `QueryRecord`).
 
