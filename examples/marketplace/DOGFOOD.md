@@ -227,8 +227,11 @@ extension, which ships code, and the migrations store none (`TestMigrationsStore
 unique index of open periods instead, and `FollowAskingPrices` keeps the rest: the data-modifying CTEs of one statement
 see one snapshot (a statement that ends the open period and starts the next would find the old one still open), so it
 queues the two statements (still one round trip; the first returns its `statement_timestamp()` as the forwarded
-start of the second, so the two meet exactly), and the index turns a racing writer into a typed refusal
-(`PriceOverlaps`). Not a sqlgen defect; recorded because it decides the shape of the facade.
+start of the second, so the two meet exactly). Racing writers of a listing take turns on the listing's row, which the
+write of the asking price locks, so the second ends the period the first opened. What stays is a period that begins
+after the change (written by a writer that bypasses the module, or behind a clock set back): the change does not end
+it, and the unique index refuses the change, typed as `PriceOverlaps`. Not a sqlgen defect; recorded because it
+decides the shape of the facade.
 
 ### 18. The work a plan does inside a function is invisible to `EXPLAIN` (low)
 
@@ -380,7 +383,7 @@ and reports when another backend waits for it.
   dialer measured the real turns (`TestOnboardSellerIsOneAtomicRoundTrip`, `TestPublishListing`).
 - Keyset pagination types: an order and a cursor cannot be mixed between statements, and the generated `SeekAfter`
   made the oracle tests short.
-- `ASC` presort of an `IN` list for lock order, tuple casts (`::bigint`, `::text`), `ON CONFLICT` upserts by natural
+- `ASC` presort of an `IN` list, tuple casts (`::bigint`, `::text`), `ON CONFLICT` upserts by natural
   key, and the locks that replace a trigger's (`pg_advisory_xact_lock` and `FOR SHARE` in a statement) all compose
   with pipelines without special care.
 - A guard after the write it guards (the check sees the write, a failed assertion rolls both back) is simpler than a
