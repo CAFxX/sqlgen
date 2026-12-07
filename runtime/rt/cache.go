@@ -108,7 +108,13 @@ type txState struct {
 
 	tx    *sql.Tx
 	scope *txScope // own, or the one every TxStmtCache of tx shares in the registry (txScopes)
-	own   txScope
+	// promotions are the statement promotions the transaction started (tryPromoteLocked): they wait for a
+	// connection the transaction may hold, so they are awaited only once it ended (awaitPromotions).
+	promotions sync.WaitGroup
+	// runtimeEnds: the runtime began the transaction and ends it, then awaits its promotions. A transaction the
+	// caller began starts none: nobody would await them.
+	runtimeEnds bool
+	own         txScope
 	// registered: this TxStmtCache holds a reference to scope in the registry. Guarded by mu.
 	registered bool
 }
@@ -173,13 +179,14 @@ func registerTxStmtCache(tx *sql.Tx) *TxStmtCache {
 func newRegisteredTxStmtCache(tx *sql.Tx) *TxStmtCache {
 	tc := registerTxStmtCache(tx)
 	tc.scope.managed = true // before the callback can see it
+	tc.state.runtimeEnds = true
 	return tc
 }
 
 // newFieldTxStmtCache is the cache of a transaction runtime.DB's InTx begins and ends. Its scope is its own:
 // whoever shares the transaction is handed the Tx that holds it (or gets the *sql.Tx from it, see publish).
 func newFieldTxStmtCache(tx *sql.Tx) *TxStmtCache {
-	state := &txState{tx: tx}
+	state := &txState{tx: tx, runtimeEnds: true}
 	state.own.managed = true
 	state.own.expires = true
 	state.scope = &state.own
@@ -189,7 +196,7 @@ func newFieldTxStmtCache(tx *sql.Tx) *TxStmtCache {
 // newPrivateTxStmtCache is NewTxStmtCache for a transaction the runtime began around one pipeline and shows
 // to nobody: whatever fails rolls it back at once, so there is nothing to remember or to share.
 func newPrivateTxStmtCache(tx *sql.Tx) *TxStmtCache {
-	state := &txState{tx: tx}
+	state := &txState{tx: tx, runtimeEnds: true}
 	state.own.private = true
 	state.scope = &state.own
 	return newTxStmtCache(state)
@@ -223,6 +230,13 @@ func (tc *TxStmtCache) end() {
 		tc.expired.Store(true)
 	}
 	_ = tc.Close()
+}
+
+// awaitPromotions waits for the statement promotions the transaction started. The runtime calls it once it
+// ended a transaction of its own, which gave its connection back: the statements its caller runs next find them
+// prepared. Calling it while the transaction holds its connection may wait forever.
+func (tc *TxStmtCache) awaitPromotions() {
+	tc.state.promotions.Wait()
 }
 
 // Tx returns the underlying *sql.Tx, handing it out: while a nested transaction is open, its savepoint is sent
@@ -403,6 +417,8 @@ type cacheShard struct {
 	maxPrepared      int
 	maxPreparedProt  int
 	promoteThreshold uint8
+	// promotingInBackground: a statement of the shard is being prepared in the background (tryPromoteLocked).
+	promotingInBackground bool
 
 	preparedHits   uint64
 	partialHits    uint64
@@ -1050,9 +1066,19 @@ func (s *cacheShard) admitToTier1Locked(
 
 // tryPromoteLocked attempts to promote entry (currently in sh.byKey/sh.bySQL) to Tier 2.
 // Caller must hold sh.mu, which tryPromoteLocked unlocks before Returning.
+//
+// The statement is prepared on the pool, db.PrepareContext, which takes a connection of it. txCache is set when
+// the caller holds one, its transaction's: on a pool with a limit (SetMaxOpenConns) every other connection
+// may be taken, by transactions that may themselves wait for this one (a transaction of the caller's, around
+// a pipeline that runs in one of its own), so waiting for a connection could wait forever. The caller then
+// runs the statement as text. In a transaction the runtime ends, the statement is prepared in the background,
+// which the runtime awaits once the transaction gave its connection back (TxStmtCache.awaitPromotions); in one
+// the caller began it stays in Tier 1, for a call outside such a transaction to promote. A pool of one
+// connection keeps what it always did: its transactions run their statements as text.
 func (c *StmtCache) tryPromoteLocked(
 	ctx context.Context,
 	db *sql.DB,
+	txCache *TxStmtCache,
 	sh *cacheShard,
 	shardIdx int,
 	entry *cacheEntry,
@@ -1062,27 +1088,67 @@ func (c *StmtCache) tryPromoteLocked(
 	batchSize int,
 	fastSlot *atomic.Pointer[ManagedStmt],
 ) (*ManagedStmt, string, error) {
-	if sh.preparedProb.len+sh.preparedProt.len >= sh.maxPrepared {
-		if victim := sh.preparedVictim(); victim != nil && freq <= sh.sketch.estimate(victim.hash) {
-			s := entry.text
-			if entry.tier == tierNone {
-				// Standalone entry (Tier-1 admission was refused): it is on no list, so nothing
-				// else would ever remove it from the map and the map would grow without bound.
-				sh.removeMapLocked(entry)
-			}
-			sh.partialHits++
-			sh.mu.Unlock()
-			return nil, s, nil
+	s := entry.text
+	maxOpen := 0
+	if txCache != nil {
+		maxOpen = db.Stats().MaxOpenConnections
+	}
+	background := maxOpen > 0
+	if background && (maxOpen == 1 || !txCache.state.runtimeEnds || sh.promotingInBackground) || sh.preparedProb.len+sh.preparedProt.len >= sh.maxPrepared && sh.victimOutranks(freq) {
+		if entry.tier == tierNone {
+			// Standalone entry (Tier-1 admission was refused): it is on no list, so nothing
+			// else would ever remove it from the map and the map would grow without bound.
+			sh.removeMapLocked(entry)
 		}
+		sh.partialHits++
+		sh.mu.Unlock()
+		return nil, s, nil
 	}
 
 	entry.preparing = true
-	s := entry.text
+	if background {
+		// One per shard at a time: a full pool keeps at most numCacheShards goroutines waiting.
+		sh.promotingInBackground = true
+		sh.mu.Unlock()
+		txCache.state.promotions.Go(func() {
+			prepared, err := db.PrepareContext(ctx, s)
+			sh.mu.Lock()
+			sh.promotingInBackground = false
+			if ms, _, _ := c.finishPromotionLocked(sh, shardIdx, entry, s, prepared, err, stmtID, shapeTag, batchSize, fastSlot); ms != nil {
+				_ = ms.Release() // the reference a caller would have held
+			}
+		})
+		return nil, s, nil
+	}
 	sh.mu.Unlock()
 
 	prepared, err := db.PrepareContext(ctx, s)
 
 	sh.mu.Lock()
+	return c.finishPromotionLocked(sh, shardIdx, entry, s, prepared, err, stmtID, shapeTag, batchSize, fastSlot)
+}
+
+// victimOutranks reports whether the statement Tier 2 would demote to make room is used at least as often
+// as a statement used freq times.
+func (s *cacheShard) victimOutranks(freq uint8) bool {
+	victim := s.preparedVictim()
+	return victim != nil && freq <= s.sketch.estimate(victim.hash)
+}
+
+// finishPromotionLocked moves entry, whose text s was prepared as prepared (or failed with err), to Tier 2 and
+// returns the statement with a reference for the caller. Caller must hold sh.mu, which it unlocks.
+func (c *StmtCache) finishPromotionLocked(
+	sh *cacheShard,
+	shardIdx int,
+	entry *cacheEntry,
+	s string,
+	prepared *sql.Stmt,
+	err error,
+	stmtID uint32,
+	shapeTag uint64,
+	batchSize int,
+	fastSlot *atomic.Pointer[ManagedStmt],
+) (*ManagedStmt, string, error) {
 	entry.preparing = false
 	if err != nil {
 		if entry.tier == tierNone {
@@ -1224,13 +1290,13 @@ func (c *StmtCache) Resolve(
 	if entry != nil {
 		freq := sh.sketch.increment(entry.hash)
 		sh.touchPartialLocked(entry)
-		canPrepareOnDB := usePrepared && db != nil && sh.maxPrepared > 0 && c.globalMaxPrep > 0 && (txCache == nil || db.Stats().MaxOpenConnections != 1)
+		canPrepareOnDB := usePrepared && db != nil && sh.maxPrepared > 0 && c.globalMaxPrep > 0
 		effThresh := sh.promoteThreshold
 		if batchSize > 0 && effThresh > 1 && c.isPromotedBatchSize(stmtID, shapeTag, batchSize) {
 			effThresh = 1
 		}
 		if canPrepareOnDB && !entry.preparing && freq >= effThresh {
-			return c.tryPromoteLocked(ctx, db, sh, shardIdx, entry, freq, stmtID, shapeTag, batchSize, fastSlot)
+			return c.tryPromoteLocked(ctx, db, txCache, sh, shardIdx, entry, freq, stmtID, shapeTag, batchSize, fastSlot)
 		}
 		s := entry.text
 		sh.partialHits++
@@ -1241,7 +1307,7 @@ func (c *StmtCache) Resolve(
 	// 3. Cache Miss (Unseen Variation)
 	freq := sh.sketch.increment(h)
 	sh.misses++
-	canPrepareOnDB := usePrepared && db != nil && sh.maxPrepared > 0 && c.globalMaxPrep > 0 && (txCache == nil || db.Stats().MaxOpenConnections != 1)
+	canPrepareOnDB := usePrepared && db != nil && sh.maxPrepared > 0 && c.globalMaxPrep > 0
 	effThresh := sh.promoteThreshold
 	if batchSize > 0 && effThresh > 1 && c.isPromotedBatchSize(stmtID, shapeTag, batchSize) {
 		effThresh = 1
@@ -1258,7 +1324,7 @@ func (c *StmtCache) Resolve(
 			sh.initEntry(e, exact, key, sqlStr, h, stmtID, shapeTag, batchSize, fastSlot)
 			sh.insertMapLocked(e)
 		}
-		return c.tryPromoteLocked(ctx, db, sh, shardIdx, e, freq, stmtID, shapeTag, batchSize, fastSlot)
+		return c.tryPromoteLocked(ctx, db, txCache, sh, shardIdx, e, freq, stmtID, shapeTag, batchSize, fastSlot)
 	}
 
 	// Standard Tier-1 W-TinyLFU Admission

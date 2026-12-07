@@ -2454,12 +2454,7 @@ func (p *Pipeline) flushWireConn(txOpts *sql.TxOptions, allowPlain bool) (handle
 	if p.db == nil || p.noWire {
 		return false, nil
 	}
-	if p.db.Stats().MaxOpenConnections == 1 {
-		if _, ok := p.db.Driver().(markedDriver); ok {
-			p.noteNoWireWhy(FallbackSingleConn)
-		}
-		return false, nil
-	}
+	// Until it gives conn back, the run takes no other connection of the pool: conn may be its only one.
 	conn, cerr := p.db.Conn(p.ctx)
 	if cerr != nil {
 		if p.cache.requiresWire() {
@@ -2622,6 +2617,7 @@ func (p *Pipeline) runInPrivateTx(tx *sql.Tx, finish func() error) error {
 		err = finish()
 	}
 	ended = true
+	tc.awaitPromotions() // tx gave its connection back
 	return err
 }
 
@@ -2845,7 +2841,9 @@ func runManaged(
 			tc.end()
 			if !returned {
 				_ = tx.Rollback()
+				return
 			}
+			tc.awaitPromotions() // tx was committed or rolled back: it gave its connection back
 		}()
 		err = attemptFn(tc)
 		unfinished := tc.scope.close(ctx)

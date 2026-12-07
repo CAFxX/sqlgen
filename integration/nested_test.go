@@ -705,9 +705,12 @@ func TestRealEngineNestedTransactions(t *testing.T) {
 func (f nestedFixture) roundTrips(t *testing.T, admin, db *sql.DB, d *runtime.DB, turns *atomic.Int64, base int) {
 	t.Helper()
 	ctx := ctxT(t)
-	// warm the statements once: every use runs the same
-	if err := d.InTx(ctx, func(tx *runtime.Tx) error { return f.run(ctx, tx, f.insert, base+98, base+99) }); err != nil {
-		t.Fatal(err)
+	// warm the statements (every use runs the same) twice: a statement promoted in a transaction is prepared
+	// once it ended, on a connection of the pool, and on the other one by the next transaction that runs there
+	for _, at := range []int{base + 96, base + 98} {
+		if err := d.InTx(ctx, func(tx *runtime.Tx) error { return f.run(ctx, tx, f.insert, at, at+1) }); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for i, u := range nestedUses {
 		at := base + 10*i

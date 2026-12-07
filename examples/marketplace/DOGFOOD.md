@@ -194,6 +194,9 @@ application: the flush still counts as a wire pipeline, so `runtime.WireRequired
 healthy. Workaround: a pool of two connections or more. Proposed: send `BEGIN`, the batch and `COMMIT` in one turn on
 that connection too, or else count such flushes apart, so that a service can notice.
 
+**Fixed** (branch `fix/pool-self-deadlock`): the batch takes the only connection, `BEGIN` and `COMMIT` included (one
+turn); nothing else is asked of the pool meanwhile, statement promotion included.
+
 ### 14. `AssertFound` means exactly one row, and there is no "at least one" (low)
 
 Committing a holder's reservations returns one row per line settled; the caller wants "at least one, else refuse"

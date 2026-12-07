@@ -84,20 +84,12 @@ func TestFallbackReasonsAreCounted(t *testing.T) {
 			t.Fatalf("stats %+v", st)
 		}
 	})
-	t.Run("one connection, and a transaction of the caller's, on a driver that needs its own", func(t *testing.T) {
+	t.Run("a transaction of the caller's, on a driver that needs its own", func(t *testing.T) {
 		t.Parallel()
 		cache := NewStmtCache()
 		t.Cleanup(func() { _ = cache.Close() })
 		db := sql.OpenDB(markedConnector{&mockConnector{cfg: &mockDriverConfig{}}})
 		t.Cleanup(func() { _ = db.Close() })
-		db.SetMaxOpenConns(1)
-		if err := runTestPipelineTx(db, cache); err != nil {
-			t.Fatal(err)
-		}
-		if st := cache.Stats(); st.FallbackReasons[FallbackSingleConn] != 1 || reasonSum(st) != 1 {
-			t.Fatalf("one connection: %+v", st)
-		}
-		db.SetMaxOpenConns(2)
 		tx, err := db.Begin()
 		if err != nil {
 			t.Fatal(err)
@@ -108,7 +100,7 @@ func TestFallbackReasonsAreCounted(t *testing.T) {
 			t.Fatal(err)
 		}
 		_ = tx.Rollback()
-		if st := cache.Stats(); st.FallbackReasons[FallbackUserTx] != 1 || reasonSum(st) != st.SequentialPipelines {
+		if st := cache.Stats(); st.FallbackReasons[FallbackUserTx] != 1 || reasonSum(st) != 1 {
 			t.Fatalf("user transaction: %+v", st)
 		}
 	})
