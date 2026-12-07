@@ -16,32 +16,23 @@ import (
 
 // race runs the first operations in a transaction that stays open, then the second's in another
 // one, which must wait for the first (they take the tenant's tree lock): the first is committed
-// then, and race returns what became of the second. The first's transaction is held between the
-// module's own statements and the commit, by flushing a pipeline of the module's generated package
-// over it.
+// then, and race returns what became of the second (see testpg.Race).
 func race(t *testing.T, d *testpg.DB, tenant platform.TenantID,
 	first, second func(catalog.Ops)) error {
 	t.Helper()
-	ctx := context.Background()
-	pool, app := d.Open(t, platform.RoleApp, false), d.Platform(t, platform.RoleApp)
-	tx, pid := testpg.BeginScoped(t, pool, tenant, nil)
-	pl := catalogdb.New(pool).WithTx(tx).Pipeline(ctx)
-	first(catalog.In(pl.Runtime(), tenant))
-	if err := pl.Flush(); err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() {
-		done <- app.Write(ctx, tenant, func(p *runtime.Pipeline) error {
-			second(catalog.In(p, tenant))
-			return nil
-		})
-	}()
-	testpg.WaitBlockedBy(t, pool, pid, done)
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	return <-done
+	return raceOn(t, d.Open(t, platform.RoleApp, false), d.Platform(t, platform.RoleApp), tenant,
+		first, second)
+}
+
+// raceOn is race over a pool and platform database of the application's role.
+func raceOn(t *testing.T, pool *sql.DB, app *platform.DB, tenant platform.TenantID,
+	first, second func(catalog.Ops)) error {
+	t.Helper()
+	return testpg.Race(t, pool, app, tenant, func(tx *sql.Tx) (*runtime.Pipeline, func() error) {
+		pl := catalogdb.New(pool).WithTx(tx).Pipeline(context.Background())
+		return pl.Runtime(), pl.Flush
+	}, func(p *runtime.Pipeline) { first(catalog.In(p, tenant)) },
+		func(p *runtime.Pipeline) { second(catalog.In(p, tenant)) })
 }
 
 // A value write and a write that strands it (a move of the product's category, or of the product to

@@ -3,8 +3,8 @@
 A multi-tenant, B2C-first marketplace on PostgreSQL 18, written end to end with sqlgen: the example to copy when the
 application is bigger than one package. It shows
 
-- **independently owned SQL modules** (tenants, catalog, sellers, audit; more to come) that expose only typed query
-  contracts and pipeline steps, never tables;
+- **independently owned SQL modules** (tenants, catalog, sellers, audit, pricing, inventory; more to come) that expose
+  only typed query contracts and pipeline steps, never tables;
 - **cross-module composition**: modules' queries composed into one another's SQL (a search page is made of the
   catalog's matches, the sellers' offers and the tenants' party names), and one transaction, one network round trip
   across modules (a seller is onboarded, a listing published, a search page with all its facets read, with ids flowing
@@ -12,7 +12,9 @@ application is bigger than one package. It shows
 - **real-world schema patterns**: multi-tenancy with composite keys and forced row-level security, typed EAV, a
   recursive category tree with a concurrency-safe cycle guard, a product relation graph, class-table inheritance,
   faceted full-text search with keyset pagination, public ids over internal keys, bulk upserts by natural key,
-  streaming export, an append-only audit log;
+  streaming export, an append-only audit log, effective-dated prices the database keeps from overlapping, coupons
+  with redemption limits and a stock ledger that replays to its balances, whose "last unit" is decided by row locks
+  and conditional statements, not by luck;
 - **rules as statements, not stored code**: the migrations are declarative (no function, trigger or procedure); what a
   constraint cannot state is a guard in the module's own statements, composed in the caller's pipeline, and
   ARCHITECTURE.md says which rule is kept by what;
@@ -29,6 +31,8 @@ internal/tenants    marketplaces, parties (people, organizations), users, roles,
 internal/catalog    brands, category tree, products, variants, attributes, relations, images
 internal/sellers    seller accounts, fulfillment location, listings
 internal/audit      append-only audit log
+internal/pricing    effective-dated prices, promotions, coupons and their redemptions
+internal/inventory  stock balances over an append-only ledger, reservations with expiry, backorders
 internal/search     product search and facets, composed from other modules' queries; no tables
 internal/app        cross-module use cases (onboard, publish, suspend, search page, product page)
 internal/httpapi    the HTTP read API
@@ -84,5 +88,5 @@ Seed a demo shop: `seed.Run(ctx, operatorDB, seed.Demo())` (four marketplaces).
 
 ## What is not here yet
 
-Pricing, inventory, cart and checkout, payments and durable workflows (DBOS), the ledger, fulfillment, the outbox and
+Carts and checkout (stage 3b), payments and durable workflows (DBOS), the ledger, fulfillment, the outbox and
 analytics: ARCHITECTURE.md section 14 lists the stages.

@@ -3,9 +3,11 @@ package seed
 import (
 	"fmt"
 	"math/rand/v2"
+	"strconv"
 	"strings"
 
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/catalog"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/sellers"
 )
 
@@ -23,8 +25,14 @@ func text(k, v string) catalog.AttributeValueInput {
 func num(k string, v int64) catalog.AttributeValueInput {
 	return catalog.AttributeValueInput{Key: k, Int: i64(v)}
 }
+
+// dec is a decimal value written as its shortest decimal form, so that 15.6 is 15.6 exactly.
 func dec(k string, v float64) catalog.AttributeValueInput {
-	return catalog.AttributeValueInput{Key: k, Decimal: f64(v)}
+	d, err := platform.ParseDecimal(strconv.FormatFloat(v, 'f', -1, 64))
+	if err != nil {
+		panic(err) // a finite float64 always has a plain decimal form
+	}
+	return catalog.AttributeValueInput{Key: k, Decimal: &d}
 }
 func flag(k string, v bool) catalog.AttributeValueInput {
 	return catalog.AttributeValueInput{Key: k, Bool: boolean(v)}

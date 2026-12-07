@@ -20,6 +20,7 @@ import (
 	"context"
 	"database/sql"
 	"embed"
+	"fmt"
 	"iter"
 	"slices"
 	"strings"
@@ -94,8 +95,9 @@ const (
 	PartOfBundle   = "part_of_bundle"
 )
 
-// Rule is an invariant of the category tree that no constraint states: the module's operations keep
-// it, and refuse (with an error that Violated recognises) a write that would break it.
+// Rule is an invariant of the category tree or of the bundle graph that no constraint states: the
+// module's operations keep it, and refuse (with an error that Violated recognises) a write that
+// would break it.
 type Rule string
 
 const (
@@ -104,12 +106,24 @@ const (
 	// RuleValuesApply: an attribute value belongs to a product of the attribute's category or of a
 	// category below it.
 	RuleValuesApply Rule = "attribute values apply to their product's category"
-	// RuleReadCommitted: the writes that depend on the category tree run READ COMMITTED, the only
-	// isolation level at which they see the changes of the writer they waited for.
+	// RuleReadCommitted: the writes that depend on the category tree or on the bundle graph run
+	// READ COMMITTED, the only isolation level at which they see the changes of the writer they
+	// waited for.
 	RuleReadCommitted Rule = "tree-dependent writes run read committed"
+	// RuleBundlesAcyclic: a bundle is never part of itself, through any number of bundles.
+	RuleBundlesAcyclic Rule = "bundles are not part of themselves"
+	// RuleBundlesWithinBounds: every bundle expands within the bounds its read applies.
+	RuleBundlesWithinBounds Rule = "bundles expand within their bounds"
+	// RuleBundleContainers: the bundles a write adds to, and those that contain them, are at most
+	// MaxBundleContainers.
+	RuleBundleContainers Rule = "bundles have a bounded number of containers"
+	// RuleBundleWalkBudget: the bundles a write changes, and every product they are made of, have
+	// at most MaxBundleWalkLinks component links.
+	RuleBundleWalkBudget Rule = "bundle writes check a bounded number of links"
 )
 
-var rules = []Rule{RuleAcyclic, RuleValuesApply, RuleReadCommitted}
+var rules = []Rule{RuleAcyclic, RuleValuesApply, RuleReadCommitted, RuleBundlesAcyclic,
+	RuleBundlesWithinBounds, RuleBundleContainers, RuleBundleWalkBudget}
 
 // Violated returns the rule whose guard failed the pipeline with err ("" when none did). The
 // transaction was rolled back.
@@ -119,6 +133,17 @@ func Violated(err error) Rule {
 	}
 	return ""
 }
+
+// The size of a product. The pages list every variant, image and attribute value of a product, so
+// the database refuses a product with more than these (the CHECK constraints of product_sizes hold
+// the same numbers; TestProductSizeIsBounded pins both).
+const (
+	MaxVariantsPerProduct   = 100
+	MaxImagesPerProduct     = 20
+	MaxAttributesPerProduct = 50
+	// MaxBundlesPerProduct: the bundles a product may be part of.
+	MaxBundlesPerProduct = 50
+)
 
 // Ops is the view of a pipeline for one tenant: every statement it queues carries that tenant's id.
 type Ops struct {
@@ -222,16 +247,16 @@ func (o Ops) ApplicableOptions(category int64) *runtime.SliceFuture[AttributeOpt
 		int64(o.tenant), category))
 }
 
-// SetAttributes writes typed attribute values by natural key. A value whose product or attribute
-// does not exist is skipped (assert the row count when that matters); one of the wrong type or with
-// an unknown enum option is rejected by the database, and one for the wrong category fails the
-// pipeline with RuleValuesApply.
-func (o Ops) SetAttributes(values []AttributeValueInput) *runtime.ExecFuture {
+// SetAttributes writes typed attribute values by natural key and returns the product of each value
+// written. A value whose product or attribute does not exist is skipped (assert the row count when
+// that matters); one of the wrong type or with an unknown enum option is rejected by the database,
+// and one for the wrong category fails the pipeline with RuleValuesApply.
+func (o Ops) SetAttributes(values []AttributeValueInput) *runtime.SliceFuture[int64] {
 	if len(values) == 0 {
-		return o.pl.SetProductAttributes(o.tenant, values)
+		return o.pl.SetProductAttributes(values, o.tenant)
 	}
 	o.guardTree(false)
-	written := o.pl.SetProductAttributes(o.tenant, values)
+	written := o.pl.SetProductAttributes(values, o.tenant)
 	o.guardValues(namedProducts(o.tenant, values, func(v AttributeValueInput) string {
 		return v.ProductSlug
 	}))
@@ -242,13 +267,17 @@ func (o Ops) SetAttributes(values []AttributeValueInput) *runtime.ExecFuture {
 // is one statement, so the number of products is bounded by what a statement binds
 // (runtime.ErrCollectionTooLarge past it): write fewer in one call.
 func namedProducts[T any](tenant int64, items []T, slug func(T) string) runtime.Query {
+	return catalogdb.ProductsNamedQuery(tenant, productSlugs(items, slug))
+}
+
+// productSlugs is the slugs the items name, each once, sorted.
+func productSlugs[T any](items []T, slug func(T) string) []string {
 	slugs := make([]string, len(items))
 	for i, it := range items {
 		slugs[i] = slug(it)
 	}
 	slices.Sort(slugs)
-	slugs = slices.Compact(slugs)
-	return catalogdb.ProductsNamedQuery(tenant, slugs)
+	return slices.Compact(slugs)
 }
 
 // The reads of one product take its id as runtime.Arg: from ActiveProductID of the same pipeline
@@ -270,14 +299,17 @@ func (o Ops) Attributes(product runtime.Arg[int64]) *runtime.SliceFuture[Product
 }
 
 // ImportProducts upserts products by slug and returns their ids. A product that changes category
-// must keep every attribute value applicable, or the pipeline fails with RuleValuesApply.
+// must keep every attribute value applicable, or the pipeline fails with RuleValuesApply. It holds
+// the products until the transaction ends, as the writes of their children do.
 func (o Ops) ImportProducts(products []ProductInput) *runtime.SliceFuture[ProductRef] {
 	if len(products) == 0 {
 		return o.pl.ImportProducts(o.tenant, products)
 	}
 	o.guardTree(false)
+	slugs := productSlugs(products, func(p ProductInput) string { return p.Slug })
+	o.pl.LockProducts(o.tenant, slugs)
 	imported := o.pl.ImportProducts(o.tenant, products)
-	o.guardValues(namedProducts(o.tenant, products, func(p ProductInput) string { return p.Slug }))
+	o.guardValues(catalogdb.ProductsNamedQuery(int64(o.tenant), slugs))
 	return imported
 }
 
@@ -292,16 +324,23 @@ func (o Ops) MergeMetadata(id int64, patch []byte) *runtime.ExecFuture {
 
 func (o Ops) Retire(id int64) *runtime.ExecFuture { return o.pl.RetireProduct(o.tenant, id) }
 
-func (o Ops) ImportVariants(variants []VariantInput) *runtime.ExecFuture {
-	return o.pl.ImportVariants(o.tenant, variants)
+// ImportVariants upserts variants by SKU and returns the product of each one written (a SKU whose
+// product does not exist is skipped). It holds the products until the transaction ends, so that
+// the writes of one product's children take turns. A variant with the colour and size of another
+// of its product fails the pipeline with VariantOptionsTaken (AsBoundError).
+func (o Ops) ImportVariants(variants []VariantInput) *runtime.SliceFuture[int64] {
+	return o.pl.ImportVariants(variants, o.tenant)
 }
 
 func (o Ops) Variants(product runtime.Arg[int64]) *runtime.SliceFuture[Variant] {
 	return o.pl.ListVariants(o.tenant, product)
 }
 
-func (o Ops) ImportImages(images []ImageInput) *runtime.ExecFuture {
-	return o.pl.ImportImages(o.tenant, images)
+// ImportImages upserts images by product and position and returns the product of each one written.
+// It holds the products as ImportVariants does; a second primary image of a product fails the
+// pipeline with SecondPrimaryImage (AsBoundError).
+func (o Ops) ImportImages(images []ImageInput) *runtime.SliceFuture[int64] {
+	return o.pl.ImportImages(images, o.tenant)
 }
 
 func (o Ops) Images(product runtime.Arg[int64]) *runtime.SliceFuture[Image] {
@@ -349,10 +388,57 @@ func (o Ops) Activate(id int64) *Activation {
 }
 
 // ImportRelations writes product relations by slug; symmetric kinds are stored once, whichever way
-// they are given.
-func (o Ops) ImportRelations(relations []RelationInput) *runtime.ExecFuture {
-	return o.pl.ImportRelations(o.tenant, relations)
+// they are given. Edges that make a product part of a bundle are written behind the guards of the
+// bundle graph: the pipeline fails, and rolls back, when they close a cycle (BundleCycle), when a
+// bundle that contains them would no longer read within the bounds of its expansion
+// (BundleOverBounds), when they and every product they are made of have more than
+// MaxBundleWalkLinks component links to check (TooManyLinksToCheck), when the bundles written to
+// and those that contain them are more than
+// MaxBundleContainers (TooManyContainers) or a product is part of more than MaxBundlesPerProduct
+// bundles (TooManyBundles); AsBoundError tells them apart. At most MaxBundleEdgesPerImport such
+// edges go in one call. It returns the subject (from) of each relation it wrote: one that was
+// there already is not written again. The products made part of a bundle are held until the
+// transaction ends, as the writes of their children hold them, and before the bundle graph's lock:
+// a transaction that writes bundle edges after other writes of their products keeps the order.
+func (o Ops) ImportRelations(relations []RelationInput) (*runtime.SliceFuture[int64], error) {
+	var edges []RelationInput
+	for _, r := range relations {
+		if r.Relation == PartOfBundle {
+			edges = append(edges, r)
+		}
+	}
+	if len(edges) > MaxBundleEdgesPerImport {
+		return nil, fmt.Errorf("catalog: %d bundle edges in one import (at most %d)", len(edges),
+			MaxBundleEdgesPerImport)
+	}
+	if len(edges) == 0 {
+		return o.pl.ImportRelations(relations, o.tenant), nil
+	}
+	platform.RequireReadCommitted(o.pl.Runtime(), string(RuleReadCommitted))
+	o.pl.LockProducts(o.tenant, productSlugs(edges, func(r RelationInput) string {
+		return r.FromSlug
+	}))
+	o.pl.LockBundleGraph(o.tenant)
+	written := o.pl.ImportRelations(relations, o.tenant)
+	bundles := productSlugs(edges, func(r RelationInput) string { return r.ToSlug })
+	o.pl.BundleContainers(o.tenant, bundles, MaxBundleContainers).AssertRows(0).Label(
+		string(RuleBundleContainers))
+	o.pl.BundleCycle(o.tenant, bundles, int64(MaxBundleContainers+1)*int64(len(bundles))).
+		AssertRows(0).Label(string(RuleBundlesAcyclic))
+	verdict := o.pl.BundleChecks(o.tenant, bundles, MaxBundleContainers+1, MaxBundleDepth,
+		MaxBundleLinks, MaxBundleWalkLinks, MaxBundleQuantity).Arg()
+	o.pl.RefusedBundleWrite(verdict, verdictOverBudget).AssertRows(0).Label(
+		string(RuleBundleWalkBudget))
+	o.pl.RefusedBundleWrite(verdict, verdictOverBounds).AssertRows(0).Label(
+		string(RuleBundlesWithinBounds))
+	return written, nil
 }
+
+// The verdicts of BundleChecks besides 0 (every bundle the write changed is within its bounds).
+const (
+	verdictOverBudget int32 = 1 // the checks would read more than MaxBundleWalkLinks links
+	verdictOverBounds int32 = 2 // a bundle passes a bound of its expansion
+)
 
 // MaxRelated bounds what Related and RelatedForSale list.
 const MaxRelated = 100
@@ -382,13 +468,27 @@ func (o Ops) Neighbourhood(root int64, maxDepth int32,
 }
 
 // Bounds of the expansion of a bundle into its components. The contents of a bundle past any of
-// them are not listed.
+// them are not listed: the read says so (BundleContents.OverBounds) instead, and the write of
+// the edges that would pass one is refused (ImportRelations).
 const (
 	MaxBundleDepth = 32 // levels of bundles within bundles; a cycle passes every depth
 	// MaxBundleLinks bounds the component links read, a link counting once per level it is
 	// reached at.
 	MaxBundleLinks    = 1000
 	MaxBundleQuantity = 1_000_000_000_000 // of one component
+	// MaxBundleContainers bounds the bundles that a write of components changes: the bundles it
+	// adds to and all that contain them, directly or not. The checks of a write walk them all.
+	MaxBundleContainers = 200
+	// MaxBundleWalkLinks bounds the component links that the checks of a write read: they walk
+	// the bundles it changes level by level, a level that several of them reach at the same depth
+	// once (so a product in many bundles is read once for each depth it is at, not once for each
+	// bundle). A write past it is refused (TooManyLinksToCheck), whatever each bundle's own
+	// expansion; as with MaxBundleContainers, writes elsewhere in the graph (a bundle put into
+	// more bundles, or given more components) can bring a bundle past it, and edges are not
+	// deleted, so from then on nothing can be added to it or below it.
+	MaxBundleWalkLinks = 20 * MaxBundleLinks
+	// MaxBundleEdgesPerImport bounds the edges of bundles one ImportRelations call writes.
+	MaxBundleEdgesPerImport = 200
 )
 
 // BundleContents is what a bundle is made of.

@@ -139,6 +139,23 @@ statements:
       UPDATE sellers.listings SET price_minor = :price_minor:int64, updated_at = now()
       WHERE tenant_id = :tenant_id:int64 AND id = :id:int64 AND state <> 'ended'
 
+  # The asking prices a write of them wrote, for the price history to follow (see PriceHistory):
+  # the listing changed, or the listings of an import (a seller's, by its SKUs).
+  - name: AskingPriceOf
+    kind: subquery
+    sql: |
+      SELECT l.id AS listing_id, l.price_minor
+      FROM sellers.listings l
+      WHERE l.tenant_id = :tenant_id:int64 AND l.id = :id:int64
+
+  - name: AskingPricesOfImport
+    kind: subquery
+    sql: |
+      SELECT l.id AS listing_id, l.price_minor
+      FROM sellers.listings l
+      WHERE l.tenant_id = :tenant_id:int64 AND l.seller_id = :seller_id:int64
+        AND l.seller_sku IN (:seller_skus:[]string)
+
   - name: PublishListings
     kind: many
     result_type: PublishedListing

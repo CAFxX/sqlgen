@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -246,6 +247,7 @@ func (d *DB) open(tb testing.TB, role string, wire bool, with ...func(*pgx.ConnC
 	if err != nil {
 		tb.Fatal(err)
 	}
+	cfg.RuntimeParams["lock_timeout"] = strconv.FormatInt(lockWait.Milliseconds(), 10)
 	for _, configure := range with {
 		configure(cfg)
 	}
@@ -261,8 +263,25 @@ func (d *DB) open(tb testing.TB, role string, wire bool, with ...func(*pgx.ConnC
 		db = sql.OpenDB(stdlib.GetConnector(*cfg, noPing))
 	}
 	db.SetMaxOpenConns(8)
+	db.SetMaxIdleConns(1) // a test holds its pools until it ends: keep the server's slots free
+	if len(with) == 0 {
+		// a test's pools sit idle between its bursts of work, and the server has a few hundred
+		// slots for the many tests of many packages at once. (A pool that counts turns keeps its
+		// connections: a new one would add turns of its own.)
+		db.SetConnMaxIdleTime(200 * time.Millisecond)
+	}
 	tb.Cleanup(func() { db.Close() })
 	return db
+}
+
+// PlatformWithParam is Platform on connections whose session has the server parameter name set to
+// value (for example default_transaction_isolation: a deployment's hardening).
+func (d *DB) PlatformWithParam(tb testing.TB, role, name, value string) *platform.DB {
+	tb.Helper()
+	db := d.open(tb, role, true, func(cfg *pgx.ConnConfig) { cfg.RuntimeParams[name] = value })
+	p := platform.New(db, runtime.WithWire(runtime.WireRequired))
+	tb.Cleanup(func() { p.Close() })
+	return p
 }
 
 // Platform opens the application's *platform.DB for role. Pipelines must take the single-round-trip
