@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -105,11 +106,16 @@ const (
 // ReadCase queues the reads of one use of a module.
 type ReadCase func(p *runtime.Pipeline) error
 
+// Rehearsal is the error a write case aborts its pipeline with (p.Abort(Rehearsal), queued last) to
+// run its statements and leave the marketplace as it was: they are explained on the state they ran
+// on, not on what they made of it (a checkout explained after it closed the cart reads no line).
+var Rehearsal = errors.New("testpg: a rehearsal, rolled back")
+
 // EachKnowledge runs fn, in parallel, for a marketplace that the planner knows each Knowledge of.
 // run queues operations on a pipeline of the application's role (read: a read-only transaction;
-// otherwise a write one, which changes the marketplace), and holds the SELECT statements the
-// pipeline sent to WorkPerRow units of work per row of the marketplace. rowsQuery counts the rows
-// the statements may touch for the tenant given as $1.
+// otherwise a write one, which changes the marketplace unless it ends with Rehearsal), and holds
+// the SELECT statements the pipeline sent to WorkPerRow units of work per row of the marketplace.
+// rowsQuery counts the rows the statements may touch for the tenant given as $1.
 func EachKnowledge(t *testing.T, rowsQuery string, fn func(t *testing.T, d *DB, tn seed.Tenant,
 	run func(name string, read bool, queue func(p *runtime.Pipeline)))) {
 	t.Helper()
@@ -136,7 +142,7 @@ func EachKnowledge(t *testing.T, rowsQuery string, fn func(t *testing.T, d *DB, 
 				if err := run(context.Background(), tn.ID, func(p *runtime.Pipeline) error {
 					queue(p)
 					return nil
-				}); err != nil {
+				}); err != nil && !errors.Is(err, Rehearsal) {
 					t.Fatalf("%s: %v", name, err)
 				}
 				queries := recorded.Take()
