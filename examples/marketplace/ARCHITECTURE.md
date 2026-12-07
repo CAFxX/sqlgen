@@ -667,9 +667,10 @@ Two things about concurrency are worth keeping, both pinned by tests against rea
   another import commits while it waits is locked late, by the upsert (it takes three imports of overlapping new
   products); and a relation that is no bundle edge is written without holding its products, so two transactions
   that write the same relation and the same product's children in opposite orders can meet. A statement that first
-  reads a row and only later locks it for update deadlocks with another doing the same (a lock upgrade), which is why the locks come first and in id
-  order, and why what a statement locked is what the next one changes: a lock statement returns what it locked when
-  the next could pick otherwise (`LockPicked` forwards the ids of the holds it locked to `Settle`).
+  reads a row and only later locks it for update deadlocks with another doing the same (a lock upgrade), which is why
+  the locks come first and in id order, and why what a statement locked is what the next one changes: a lock statement
+  returns what it locked when the next could pick otherwise (`LockPicked` forwards the ids of the holds it locked to
+  `Settle`).
 - **Lock, then guard.** Every statement of a pipeline takes a fresh snapshot, and under READ COMMITTED (which
   `platform.writeTx` pins whatever the role's default, `TestWritesAreReadCommittedWhateverTheRoleDefaultsTo`) the
   statement that follows a lock sees what the lock waited for. The guarded statement therefore reads the committed
