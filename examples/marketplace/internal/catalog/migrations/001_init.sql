@@ -214,8 +214,21 @@ CREATE TABLE catalog.product_relations (
     CONSTRAINT product_relations_symmetric_once CHECK (
         relation NOT IN ('compatible_with', 'substitute_for') OR from_product_id < to_product_id)
 );
-CREATE INDEX product_relations_incoming ON catalog.product_relations (tenant_id, to_product_id,
+-- A walk of bundles asks, product by product, for the links going out of a product (the primary key
+-- finds them) or into one (product_relations_incoming does). A probe answered by the other
+-- direction's index reads every link of the marketplace, for each product of the walk. Keeping each
+-- probe in its own index takes both of the following; neither is enough alone.
+--  1. product_relations_incoming leads with to_product_id, deliberately not with tenant_id
+--     (ARCHITECTURE.md, Tenancy). Led by tenant_id it also serves, by tenant alone, the probe of
+--     the links going out: with one link sampled it costs what the primary key does.
+--  2. The planner is told to know nothing of the two products of a link. A sample can say that a
+--     product narrows nothing (every link sampled going into one product, say), and PostgreSQL 18
+--     then answers the probe of the links going out from product_relations_incoming all the same,
+--     by skipping over the values of its first column.
+CREATE INDEX product_relations_incoming ON catalog.product_relations (to_product_id, tenant_id,
     relation);
+ALTER TABLE catalog.product_relations ALTER COLUMN from_product_id SET STATISTICS 0,
+    ALTER COLUMN to_product_id SET STATISTICS 0;
 
 -- Row-level security: see platform/migrations/001_tenant_context.sql.
 ALTER TABLE catalog.brands ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY,

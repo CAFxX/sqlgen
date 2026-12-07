@@ -43,6 +43,26 @@ func describe(t *testing.T, ctx context.Context, db *sql.DB, tx bool, sqls ...st
 	return out, derr
 }
 
+// CockroachDB, and only CockroachDB, rounds a float4 parameter only when it arrives in binary.
+func TestRoundsFloat4OnlyInBinary(t *testing.T) {
+	t.Parallel()
+	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
+		conn, err := db.Conn(ctxT(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if err := conn.Raw(func(dc any) error {
+			if got := dc.(wire.Float4Rounder).RoundsFloat4OnlyInBinary(); got != e.crdb {
+				t.Errorf("RoundsFloat4OnlyInBinary = %v", got)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 // The server's parameter types, named as a cast writes them: built-in types by their fixed names (bpchar,
 // not format_type's "character", which as a cast is char(1)), user-defined types (an enum, a domain,
 // arrays of them) by asking the server once per connector. A statement the server rejects is an error,

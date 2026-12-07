@@ -111,6 +111,75 @@ func TestResolveArgs(t *testing.T) {
 	}
 }
 
+// A list of driver.Valuers is sent as the array of what its elements resolve to, when they resolve to one
+// type pgx writes in an array; otherwise as JSON, as before.
+func TestResolveArgsValuerLists(t *testing.T) {
+	t.Parallel()
+	m := pgtype.NewMap()
+	ts := time.Date(2024, 3, 1, 22, 30, 0, 0, time.FixedZone("EST", -5*3600))
+	boom := errors.New("boom")
+	for _, tc := range []struct {
+		name string
+		arg  any
+		want string // the text pgx writes for what the list resolves to; "NULL" for nil
+	}{
+		{"NullFloat64", []sql.NullFloat64{{Float64: 0.1, Valid: true}, {}}, "{0.1,NULL}"},
+		{"Null[float32] widened", []sql.Null[float32]{{V: 0.1, Valid: true}}, "{0.10000000149011612}"},
+		{"pointers to NullInt64", []*sql.NullInt64{nil, {Int64: 5, Valid: true}}, "{NULL,5}"},
+		{"pointer to an array of NullBool", &[2]sql.NullBool{{Bool: true, Valid: true}}, "{t,NULL}"},
+		{"NullString quoted", []sql.NullString{{String: `a"b,c`, Valid: true}}, `{"a\"b,c"}`},
+		{"NullTime as its text", []sql.NullTime{{Time: ts, Valid: true}}, `{"2024-03-01 22:30:00-05:00:00"}`},
+		{"all NULL", []sql.NullFloat64{{}, {}}, "{NULL,NULL}"},
+		// the array literal {} is also a JSON object: an empty list is JSON's [], as pgx stores it for json
+		{"empty", []sql.NullFloat64{}, "[]"},
+		{"nil", []sql.NullFloat64(nil), "NULL"},
+		{"Null values as driver.Valuers", []driver.Valuer{sql.NullInt64{Int64: 1, Valid: true}, nil, &sql.NullInt64{}},
+			"{1,NULL,NULL}"},
+		// a driver.Valuer of the user's own may mean anything (a float64 that pgx rounds for real): JSON, as
+		// for any value pgx has no encoding for
+		{"Valuers of the user's own: JSON", []userValuer{{0.1}}, `[{"F":0.1}]`},
+		{"pointers to Valuers of the user's own: JSON", []*userValuer{{0.1}, nil}, `[{"F":0.1},null]`},
+		// the type of an element decides, not its value: a list of typed nils of the user's own type is JSON too
+		{"nil pointers to Valuers of the user's own: JSON", []*userValuer{nil, nil}, `[null,null]`},
+		{"typed nil Valuers of the user's own: JSON", []driver.Valuer{(*userValuer)(nil), nil}, `[null,null]`},
+		{"nil Valuers: NULLs", []driver.Valuer{nil, (*sql.NullString)(nil)}, "{NULL,NULL}"},
+		{"one Valuer of the user's own among Null values: JSON",
+			[]driver.Valuer{sql.NullFloat64{Float64: 0.5, Valid: true}, userValuer{0.1}},
+			`[{"Float64":0.5,"Valid":true},{"F":0.1}]`},
+		{"mixed types: JSON", []sql.Null[any]{{V: int64(1), Valid: true}, {V: "x", Valid: true}},
+			`[{"V":1,"Valid":true},{"V":"x","Valid":true}]`},
+		{"bytes: JSON", []sql.Null[[]byte]{{V: []byte("a"), Valid: true}}, `[{"V":"YQ==","Valid":true}]`},
+	} {
+		out, raws, err := resolveArgs(m, []any{tc.arg})
+		if err != nil || len(raws) != 0 {
+			t.Errorf("%s: raws=%v err=%v", tc.name, raws, err)
+			continue
+		}
+		b, err := m.Encode(0, pgtype.TextFormatCode, out[0], nil)
+		if err != nil {
+			t.Errorf("%s: %#v: %v", tc.name, out[0], err)
+			continue
+		}
+		got := string(b)
+		if b == nil {
+			got = "NULL"
+		}
+		if got != tc.want {
+			t.Errorf("%s: %s, want %s", tc.name, got, tc.want)
+		}
+	}
+	failing := sql.Null[valuerFunc]{V: func() (driver.Value, error) { return nil, boom }, Valid: true}
+	_, _, err := resolveArgs(m, []any{[]sql.Null[valuerFunc]{failing}})
+	if !errors.Is(err, boom) || !strings.Contains(err.Error(), "element 0") {
+		t.Errorf("an element's Valuer error: %v", err)
+	}
+}
+
+// userValuer is a driver.Valuer of the user's own.
+type userValuer struct{ F float64 }
+
+func (v userValuer) Value() (driver.Value, error) { return v.F, nil }
+
 type json2 string
 
 func (j json2) MarshalJSON() ([]byte, error) { return []byte(j), nil }

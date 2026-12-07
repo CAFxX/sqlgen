@@ -123,3 +123,107 @@ statements:
   - name: TmSrcIV
     kind: one
     sql: SELECT iv::text AS iv:string FROM sg_tm_src
+
+  # float64 values for a REAL column (sg_fr), which CockroachDB rounds to float32 only where they arrive as a
+  # binary float4 (TestRealEngineRealColumnFromGeneratedCode): this package is dialect postgres, so the
+  # runtime must find out that the server is CockroachDB by itself.
+  - name: FrIns
+    kind: exec
+    sql: INSERT INTO sg_fr (id, v) VALUES :rows:[]FrRow(ID:int64, V:float64)
+  - name: FrCount
+    kind: one
+    sql: |
+      SELECT count(*) AS n:int64 FROM sg_fr WHERE v = :v:float64
+        {?FrAbove: AND v > :lo:float64}
+  - name: FrCountIn
+    kind: one
+    sql: SELECT count(*) AS n:int64 FROM sg_fr WHERE v IN (:vs:[]float64)
+  - name: FrCountFwd
+    kind: one
+    sql: SELECT count(*) AS n:int64 FROM sg_fr WHERE v = :v:Arg[float64]
+  - name: FrCountID
+    kind: one
+    sql: SELECT count(*) AS n:int64 FROM sg_fr WHERE id = :id:int64
+  - name: FrSrc
+    kind: one
+    sql: SELECT d:float64 FROM sg_fr_src WHERE k = :k:int64
+
+  # Statements queued before one whose forwarded value needs its parameter types
+  # (TestRealEnginePGWireTypesAfterOtherStatementsInTheSameFlush): only those that may change what a name
+  # resolves to or a column's type send the pipeline down the sequential path, a comment before them included.
+  - name: ScSetTimeout
+    kind: exec
+    sql: SET statement_timeout = 60000
+  - name: ScSetLocal
+    kind: exec
+    sql: SET LOCAL application_name = 'sg_sc'
+  - name: ScSetConfig
+    kind: one
+    sql: SELECT set_config('application_name', :t:string, true) AS c:string
+  - name: ScLock
+    kind: exec
+    sql: LOCK TABLE sg_sc IN ROW EXCLUSIVE MODE
+  - name: ScTruncate
+    kind: exec
+    sql: TRUNCATE sg_sc
+  - name: ScNotify
+    kind: exec
+    sql: NOTIFY sg_sc_chan
+  - name: ScSetConstraints
+    kind: exec
+    sql: SET CONSTRAINTS ALL DEFERRED
+  - name: ScAnalyze
+    kind: exec
+    sql: ANALYZE sg_sc
+  - name: ScComment
+    kind: exec
+    sql: COMMENT ON TABLE sg_sc IS 'x'
+  - name: ScCreateIndex
+    kind: exec
+    sql: CREATE INDEX IF NOT EXISTS sg_sc_v ON sg_sc (v)
+  - name: ScCreate
+    kind: exec
+    sql: CREATE TEMP TABLE sg_sc ON COMMIT DROP AS SELECT 1::int8 AS id, 0.5::float8 AS v
+  - name: ScCommentedCreate
+    kind: exec
+    sql: /* a comment */ CREATE TEMP TABLE sg_sc ON COMMIT DROP AS SELECT 1::int8 AS id, 0.5::float8 AS v
+  - name: ScInsCte
+    kind: exec
+    sql: WITH s AS (SELECT 1) INSERT INTO sg_sc (id, v) SELECT :id:int64, :v:float64
+  - name: ScIns
+    kind: exec
+    sql: INSERT INTO sg_sc (id, v) VALUES (:id:int64, :v:float64)
+  - name: ScInsFwd
+    kind: exec
+    sql: INSERT INTO sg_sc (id, v) VALUES (:id:int64, :v:Arg[float64])
+  - name: ScGet
+    kind: one
+    sql: SELECT v::float8 AS v:float64 FROM sg_sc WHERE id = :id:int64
+  - name: ScSrc
+    kind: one
+    sql: SELECT d:float64 FROM sg_sc_src WHERE k = :k:int64
+
+  # Statements the classifier of a pipeline's schema changes must read as such
+  # (TestRealEnginePGWireTypesAfterOtherStatementsInTheSameFlush, ...AfterTransactionControl): a search_path
+  # written another way, a transaction end, a rollback that undoes an earlier flush's CREATE.
+  - name: ScSetLocalSearchPath
+    kind: exec
+    sql: SET LOCAL search_path TO sg_other, public
+  - name: ScSetLocalEscaped
+    kind: exec
+    sql: SET LOCAL U&"search\005fpath" TO sg_other, public
+  - name: ScSetLocalFormFeed
+    kind: exec
+    sql: "SET LOCAL\fsearch_path TO sg_other, public"
+  - name: ScCommit
+    kind: exec
+    sql: COMMIT
+  - name: ScSavepoint
+    kind: exec
+    sql: SAVEPOINT sg_sp
+  - name: ScRollbackTo
+    kind: exec
+    sql: ROLLBACK TO SAVEPOINT sg_sp
+  - name: ScCreateTemp
+    kind: exec
+    sql: CREATE TEMP TABLE sg_sc (id int8, v real) ON COMMIT DROP

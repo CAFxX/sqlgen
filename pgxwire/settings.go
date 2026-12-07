@@ -3,6 +3,8 @@ package pgxwire
 import (
 	"errors"
 	"strings"
+
+	"github.com/CAFxX/sqlgen/runtime/rt"
 )
 
 // A pipeline reads every result in the text format, where the plain pgx driver reads numbers, times and
@@ -61,50 +63,11 @@ func mentionsSetting(sql string) bool {
 	return false
 }
 
-// leadingCommand returns what follows the white space and comments sql starts with, "" when that is nothing
-// or cannot be told.
-func leadingCommand(sql string) string {
-	for {
-		sql = strings.TrimLeft(sql, " \t\r\n")
-		switch {
-		case strings.HasPrefix(sql, "--"):
-			end := strings.IndexAny(sql, "\r\n")
-			if end < 0 || sql[end] == '\r' && !strings.HasPrefix(sql[end+1:], "\n") {
-				return "" // a CR alone ends the comment on PostgreSQL, not on CockroachDB
-			}
-			sql = sql[end+1:]
-		case strings.HasPrefix(sql, "/*"):
-			sql = afterBlockComment(sql)
-		default:
-			return sql
-		}
-	}
-}
-
-// afterBlockComment returns what follows the block comment sql starts with, "" when it does not end. Block
-// comments nest.
-func afterBlockComment(sql string) string {
-	for depth, i := 0, 0; i+1 < len(sql); i++ {
-		switch sql[i : i+2] {
-		case "/*":
-			depth++
-			i++
-		case "*/":
-			depth--
-			i++
-			if depth == 0 {
-				return sql[i+1:]
-			}
-		}
-	}
-	return ""
-}
-
 // startsWithWords reports whether sql starts with words (single spaces in words stand for any white space).
 func startsWithWords(sql, words string) bool {
 	for word := range strings.SplitSeq(words, " ") {
-		sql = leadingCommand(sql)
-		if len(sql) <= len(word) || !strings.EqualFold(sql[:len(word)], word) || !strings.ContainsRune(" \t\r\n/-", rune(sql[len(word)])) {
+		sql = rt.LeadingCommand(sql)
+		if len(sql) <= len(word) || !strings.EqualFold(sql[:len(word)], word) || !strings.ContainsRune(" \t\r\n\f\v/-", rune(sql[len(word)])) {
 			return false
 		}
 		sql = sql[len(word):]

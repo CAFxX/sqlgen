@@ -613,7 +613,10 @@ statements:
   # READ COMMITTED, where every statement takes a new snapshot, so platform.RequireReadCommitted
   # comes first. :slugs are the bundles the write added components to. Every walk is bounded
   # whatever the graph (UNION or a depth, so a cycle ends it, and LIMIT on what it reaches),
-  # because the statements of a pipeline all run even when an earlier guard has failed.
+  # because the statements of a pipeline all run even when an earlier guard has failed. A step of a
+  # walk probes the links of one product by key; the migration (the column order of
+  # product_relations_incoming, and no statistics of the two products of a link) keeps any sample
+  # from moving that probe to an index that does not narrow it.
 
   - name: LockBundleGraph
     kind: exec

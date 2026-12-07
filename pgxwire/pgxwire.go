@@ -110,6 +110,7 @@ var (
 	_ wire.PreamblePipeliner = (*conn)(nil)
 	_ wire.TxPipeliner       = (*conn)(nil)
 	_ wire.ParamDescriber    = (*conn)(nil)
+	_ wire.Float4Rounder     = (*conn)(nil)
 	_ wire.TryPipeliner      = (*conn)(nil)
 )
 
