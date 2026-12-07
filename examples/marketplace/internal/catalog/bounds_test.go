@@ -328,49 +328,308 @@ func TestWritesOfAProductsChildrenHoldTheProduct(t *testing.T) {
 	}
 }
 
-// A transaction that writes a product's attribute values and then its variants, beside another that
-// does the same, does not deadlock: the second waits for the first at its first write, holding
-// nothing of the product (a value write that held the product shared would let both hold it and
-// then wait for each other to write it).
-func TestValueAndVariantWritesOfAProductDoNotDeadlock(t *testing.T) {
+// A transaction that writes a product's attribute values or bundle memberships and then its
+// variants, beside another that writes the same kind of child or the variants, does not deadlock:
+// the second waits for the first at its first write, holding nothing of the product. A value
+// write that held the product shared would let both hold it and then wait for each other to write
+// it; a bundle write that counted the bundle without holding the product would hold its counter
+// and wait for the product, which the other's variant write holds while it waits for the counter.
+// The transactions are the test's own, not the retrying Write's: a deadlock fails one of them.
+func TestChildWritesOfAProductThenItsVariantsDoNotDeadlock(t *testing.T) {
 	t.Parallel()
 	w := newSized(t)
-	slug := w.product(t)
 	pool := w.d.Open(t, platform.RoleApp, false)
-	// run queues a write of one row of each kind on a pipeline of its own over tx, and flushes it
-	run := func(tx *sql.Tx, from int, names ...string) error {
+	for _, c := range []struct{ first, other []string }{
+		{[]string{"attribute values"}, []string{"attribute values", "variants"}},
+		{[]string{"bundles"}, []string{"variants"}},
+	} {
+		t.Run(strings.Join(c.first, "+")+" beside "+strings.Join(c.other, "+"), func(t *testing.T) {
+			slug := w.product(t)
+			// run queues a write of one row of each kind on a pipeline of its own over tx, and
+			// flushes it
+			run := func(tx *sql.Tx, from int, names ...string) error {
+				pl := catalogdb.New(pool).WithTx(tx).Pipeline(context.Background())
+				for _, name := range names {
+					kinds[name].add(w, catalog.In(pl.Runtime(), w.s.Tenant), slug, from, 1)
+				}
+				return pl.Flush()
+			}
+			// the holder's rollback, when the test ends early, runs first: the other then stops
+			// waiting
+			other, _ := testpg.BeginScoped(t, pool, w.s.Tenant, nil)
+			holder, pid := testpg.BeginScoped(t, pool, w.s.Tenant, nil)
+			if err := run(holder, 0, c.first...); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() {
+				err := run(other, 1, c.other...)
+				if err == nil {
+					err = other.Commit()
+				}
+				done <- err
+			}()
+			testpg.WaitBlockedBy(t, w.app.SQL(), pid, 1, done)
+			if err := run(holder, 0, "variants"); err != nil {
+				t.Fatalf("the first transaction: %v", err)
+			}
+			if err := holder.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; err != nil {
+				t.Fatalf("the second transaction: %v", err)
+			}
+			if counted, rows := w.sizes(t, slug); counted != rows || rows[0] != 2 {
+				t.Fatalf("counters %v, rows %v", counted, rows)
+			}
+		})
+	}
+}
+
+// An activation holds the drafts it publishes in id order, as every writer of products holds
+// them, whatever plan its UPDATE runs: alone it locks them in the order of its scan, which the
+// planner picks among indexes of equal cost (products_by_category: the drafts of one category,
+// then of the next) or the table (in the order the rows are stored, here b before a, a having
+// been updated since). A transaction that writes the variants of a and then of b (id order)
+// deadlocked beside an activation of both that scanned the table.
+func TestActivationsHoldTheProductsInIdOrder(t *testing.T) {
+	t.Parallel()
+	d := testpg.Get(t)
+	s := d.NewShop(t)
+	var ids []int64
+	slugs := []string{"draft-a", "draft-b"}
+	for _, slug := range slugs {
+		id := s.ID(t, `INSERT INTO catalog.products (tenant_id, slug, title, category_id)
+			VALUES ($1, $2, 'Draft', $3) RETURNING id`, s.Tenant, slug, s.Category)
+		s.Exec(t, `INSERT INTO catalog.variants (tenant_id, product_id, sku, size)
+			VALUES ($1, $2, $3, '1')`, s.Tenant, id, strings.ToUpper(slug))
+		ids = append(ids, id)
+	}
+	// a new title is a new index entry, so a new row version, stored after b
+	s.Exec(t, `UPDATE catalog.products SET title = 'Draft A' WHERE tenant_id = $1 AND id = $2`,
+		s.Tenant, ids[0])
+	pool := d.Open(t, platform.RoleApp, false)
+	variantOf := func(tx *sql.Tx, slug string) error {
 		pl := catalogdb.New(pool).WithTx(tx).Pipeline(context.Background())
-		for _, name := range names {
-			kinds[name].add(w, catalog.In(pl.Runtime(), w.s.Tenant), slug, from, 1)
-		}
+		catalog.In(pl.Runtime(), s.Tenant).ImportVariants([]catalog.VariantInput{{
+			ProductSlug: slug, SKU: strings.ToUpper(slug) + "-2", Size: ptr("2")}})
 		return pl.Flush()
 	}
-	// the holder's rollback, when the test ends early, runs first: the other then stops waiting
-	other, _ := testpg.BeginScoped(t, pool, w.s.Tenant, nil)
-	holder, pid := testpg.BeginScoped(t, pool, w.s.Tenant, nil)
-	if err := run(holder, 0, "attribute values"); err != nil {
+	other, _ := testpg.BeginScoped(t, pool, s.Tenant, nil)
+	if _, err := other.Exec(`SET LOCAL enable_indexscan = off;
+		SET LOCAL enable_bitmapscan = off`); err != nil {
+		t.Fatal(err)
+	}
+	holder, pid := testpg.BeginScoped(t, pool, s.Tenant, nil)
+	if err := variantOf(holder, slugs[0]); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
 	go func() {
-		err := run(other, 1, "attribute values", "variants")
+		pl := catalogdb.New(pool).WithTx(other).Pipeline(context.Background())
+		live := catalog.In(pl.Runtime(), s.Tenant).ActivateProducts(ids).AssertRows(2)
+		err := pl.Flush()
+		if err == nil {
+			_, err = live.Get()
+		}
 		if err == nil {
 			err = other.Commit()
 		}
 		done <- err
 	}()
-	testpg.WaitBlockedBy(t, w.app.SQL(), pid, 1, done)
-	if err := run(holder, 0, "variants"); err != nil {
-		t.Fatalf("the first transaction: %v", err)
+	testpg.WaitBlockedBy(t, pool, pid, 1, done)
+	if err := variantOf(holder, slugs[1]); err != nil {
+		t.Fatalf("the variants of a, then of b: %v", err)
 	}
 	if err := holder.Commit(); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-done; err != nil {
-		t.Fatalf("the second transaction: %v", err)
+		t.Fatalf("the activation: %v", err)
 	}
-	if counted, rows := w.sizes(t, slug); counted != rows || rows[0] != 2 || rows[2] != 2 {
-		t.Fatalf("counters %v, rows %v", counted, rows)
+}
+
+// Two imports of the same new products, given in other orders, insert them in one order (their
+// slugs'): the second waits for the first at the first product, holding none. In the order it was
+// given, the second inserted b and waited for a, which the first held, and the first then waited
+// for b.
+func TestImportsOfTheSameNewProductsTakeTurns(t *testing.T) {
+	t.Parallel()
+	d := testpg.Get(t)
+	s := d.NewShop(t)
+	pool := d.Open(t, platform.RoleApp, false)
+	importOf := func(tx *sql.Tx, slugs ...string) error {
+		var in []catalog.ProductInput
+		for _, slug := range slugs {
+			in = append(in, catalog.ProductInput{Slug: slug, Title: "New", CategorySlug: "all"})
+		}
+		pl := catalogdb.New(pool).WithTx(tx).Pipeline(context.Background())
+		catalog.In(pl.Runtime(), s.Tenant).ImportProducts(in).AssertRows(int64(len(in)))
+		return pl.Flush()
+	}
+	other, _ := testpg.BeginScoped(t, pool, s.Tenant, nil)
+	holder, pid := testpg.BeginScoped(t, pool, s.Tenant, nil)
+	if err := importOf(holder, "new-a"); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		err := importOf(other, "new-b", "new-a")
+		if err == nil {
+			err = other.Commit()
+		}
+		done <- err
+	}()
+	testpg.WaitBlockedBy(t, pool, pid, 1, done)
+	if err := importOf(holder, "new-b"); err != nil {
+		t.Fatalf("the first import, of a and then of b: %v", err)
+	}
+	if err := holder.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("the second import: %v", err)
+	}
+}
+
+// The writers of products and of their children take their locks in one order (ARCHITECTURE.md,
+// "Locks are taken in one global order"), so that many of them at once over the same few products
+// take turns and the server detects no deadlock (the retrying Write hides one: the test counts
+// them on a database of its own). A pipeline is one write, or several in the order of the seed
+// (products, variants, images, values, bundles), of products in any order, some of them new, and
+// the order of their ids is not that of their slugs. Without the order, ImportProducts locked the
+// products it updated in the order of its join's output, and a bundle write counted a product's
+// bundles without holding the product.
+func TestWritersOfProductsNeverDeadlock(t *testing.T) {
+	t.Parallel()
+	d := testpg.Fresh(t)
+	s := d.NewShop(t)
+	const existing, created, wholes, keys = 4, 3, 6, 6
+	slugs := make([]string, existing+created) // the last ones written by the first import of them
+	for i := range slugs {
+		slugs[i] = fmt.Sprintf("p%02d", i)
+	}
+	ids := make([]int64, existing)
+	for i := existing - 1; i >= 0; i-- { // ids descend as slugs ascend: the two orders differ
+		ids[i] = s.ID(t, `INSERT INTO catalog.products (tenant_id, slug, title, category_id)
+			VALUES ($1, $2, 'P', $3) RETURNING id`, s.Tenant, slugs[i], s.Category)
+	}
+	var wholeSlugs []string
+	for i := range wholes {
+		wholeSlugs = append(wholeSlugs, fmt.Sprint("w", i))
+		s.Exec(t, `INSERT INTO catalog.products (tenant_id, slug, title, category_id)
+			VALUES ($1, $2, 'P', $3)`, s.Tenant, wholeSlugs[i], s.Category)
+	}
+	for i := range keys {
+		s.Exec(t, `INSERT INTO catalog.attribute_definitions (tenant_id, category_id, key, label,
+			value_type) VALUES ($1, $2, $3, 'A', 'text')`, s.Tenant, s.Category, fmt.Sprint("k", i))
+	}
+	var category string
+	if err := s.DB().QueryRow(`SELECT slug FROM catalog.categories WHERE tenant_id = $1
+		AND id = $2`, int64(s.Tenant), s.Category).Scan(&category); err != nil {
+		t.Fatal(err)
+	}
+	writes := []func(c catalog.Ops, r *rand.Rand, set []int){
+		func(c catalog.Ops, r *rand.Rand, set []int) {
+			var in []catalog.ProductInput
+			for _, i := range set {
+				in = append(in, catalog.ProductInput{Slug: slugs[i],
+					Title: fmt.Sprint("P", r.IntN(9)), CategorySlug: category})
+			}
+			c.ImportProducts(in)
+		},
+		func(c catalog.Ops, r *rand.Rand, set []int) {
+			var in []catalog.VariantInput
+			for _, i := range set {
+				in = append(in, catalog.VariantInput{ProductSlug: slugs[i],
+					SKU:  fmt.Sprintf("%s-%d", strings.ToUpper(slugs[i]), r.IntN(4)),
+					Size: ptr(fmt.Sprint(r.IntN(4)))})
+			}
+			c.ImportVariants(in)
+		},
+		func(c catalog.Ops, r *rand.Rand, set []int) {
+			var in []catalog.ImageInput
+			for _, i := range set {
+				in = append(in, catalog.ImageInput{ProductSlug: slugs[i],
+					Position: int32(r.IntN(4)), URL: "https://img.example/x",
+					Primary: r.IntN(4) == 0})
+			}
+			c.ImportImages(in)
+		},
+		func(c catalog.Ops, r *rand.Rand, set []int) {
+			var in []catalog.AttributeValueInput
+			for _, i := range set {
+				in = append(in, catalog.AttributeValueInput{ProductSlug: slugs[i],
+					Key: fmt.Sprint("k", r.IntN(keys)), Text: ptr("x")})
+			}
+			c.SetAttributes(in)
+		},
+		func(c catalog.Ops, r *rand.Rand, set []int) {
+			var in []catalog.RelationInput
+			for _, i := range set {
+				in = append(in, catalog.RelationInput{FromSlug: slugs[i],
+					ToSlug: wholeSlugs[r.IntN(wholes)], Relation: catalog.PartOfBundle,
+					Quantity: ptr(int32(1))})
+			}
+			queued(c.ImportRelations(in))
+		},
+		func(c catalog.Ops, r *rand.Rand, set []int) {
+			var in []int64
+			for _, i := range set {
+				if i < existing {
+					in = append(in, ids[i])
+				}
+			}
+			if len(in) > 0 {
+				c.ActivateProducts(in)
+			}
+		},
+	}
+	app := d.Platform(t, platform.RoleApp)
+	const workers, rounds = 8, 8
+	for i, err := range testpg.Together(workers, func(i int) error {
+		r := rand.New(rand.NewPCG(uint64(i), 17))
+		for range rounds {
+			var set []int
+			for j := range slugs {
+				if r.IntN(2) == 0 {
+					set = append(set, j)
+				}
+			}
+			if len(set) == 0 {
+				set = []int{0}
+			}
+			var queue []int // one write, or several in the seed's order
+			if r.IntN(2) == 0 {
+				queue = []int{r.IntN(len(writes))}
+			} else {
+				for w := range writes {
+					if r.IntN(2) == 0 {
+						queue = append(queue, w)
+					}
+				}
+			}
+			err := app.Write(context.Background(), s.Tenant, func(p *runtime.Pipeline) error {
+				c := catalog.In(p, s.Tenant)
+				for _, w := range queue { // each in an order of its own: a writer orders its locks
+					r.Shuffle(len(set), func(i, j int) { set[i], set[j] = set[j], set[i] })
+					writes[w](c, r, set)
+				}
+				return nil
+			})
+			if _, refused := catalog.AsBoundError(err); err != nil && !refused {
+				return fmt.Errorf("writes %v of %v: %w", queue, set, err)
+			}
+		}
+		return nil
+	}) {
+		if err != nil {
+			t.Errorf("worker %d: %v", i, err)
+		}
+	}
+	app.SQL().Close()
+	if n := d.Deadlocks(t, platform.RoleApp); n > 0 {
+		t.Errorf("%d deadlocks detected by the server", n)
 	}
 }
 

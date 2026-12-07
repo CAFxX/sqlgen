@@ -679,7 +679,8 @@ func TestTheChecksOfABundleWriteReadSharedComponentsOnce(t *testing.T) {
 
 // The bound of a component's quantity is on each component: g0 has 999,999,999,000 of g2 (through
 // a thousand g1) and 2000 of g3, the largest of its two levels, which together pass
-// MaxBundleQuantity although neither component does; and one more g2 passes it.
+// MaxBundleQuantity although neither component does; g2 one past the bound is refused, and g2
+// exactly at it (another 1000 of g2 directly, beside the 2000 of g3) is accepted.
 func TestTheQuantityBoundIsOnEachComponent(t *testing.T) {
 	t.Parallel()
 	const k = (catalog.MaxBundleQuantity - 1) / 1000
@@ -693,4 +694,135 @@ func TestTheQuantityBoundIsOnEachComponent(t *testing.T) {
 	}
 	refusedAs(t, "g2 past the bound", g.put(edge{whole: 0, part: 2,
 		qty: int32(catalog.MaxBundleQuantity - 1000*k + 1)}), catalog.BundleOverBounds)
+	if err := g.put(edge{whole: 0, part: 2,
+		qty: int32(catalog.MaxBundleQuantity - 1000*k)}); err != nil {
+		t.Errorf("g2 exactly at the bound: %v", err)
+	}
+}
+
+// The quantities a bundle's walk adds up are bounded, level by level, by each level's largest leaf:
+// g0 has 2,000,000 of g1 and 1 of g2 directly, and 999,999,000,000 more of g1 through g3, so
+// 1,000,001,000,000 of g1, past MaxBundleQuantity. Bounded by its smallest leaf instead, the first
+// level would add 1 and the bundle would read as within the bound without the exact check.
+func TestALevelIsBoundedByItsLargestLeaf(t *testing.T) {
+	t.Parallel()
+	g := newGraph(t, 4)
+	refusedAs(t, "g1 past the bound", g.put(edge{whole: 0, part: 3, qty: 999_999},
+		edge{whole: 3, part: 1, qty: 1_000_000}, edge{whole: 0, part: 2, qty: 1},
+		edge{whole: 0, part: 1, qty: 2_000_000}), catalog.BundleOverBounds)
+}
+
+// A level is the products a bundle reaches at a depth and their quantities: x is part of t1 once
+// and of t2 twice, so t1's and t2's first levels are the same product in other quantities, and
+// their walks other chains of levels. x has 600 components, and one more is within every bound
+// (t1 and t2 have 602 links each); were the levels one, the walks of t1 and t2 would follow each
+// other's chains as well, and count twice the links.
+func TestLevelsOfOtherQuantitiesAreOtherLevels(t *testing.T) {
+	t.Parallel()
+	const components = 600
+	const x, t1, t2, more = 0, components + 1, components + 2, components + 3
+	g := newGraph(t, more+1)
+	g.rawEdges(t, append(wide(components), edge{whole: t1, part: x, qty: 1},
+		edge{whole: t2, part: x, qty: 2}))
+	if err := g.put(edge{whole: x, part: more, qty: 1}); err != nil {
+		t.Errorf("a component more for x: %v", err)
+	}
+}
+
+// BundleChecks agrees with what BundleComponents, the read, says of each bundle a write changes,
+// on random small graphs (cycles, diamonds and shared parts among them) under random small bounds:
+// the verdict is 2 (over the bounds) exactly when one of the bundles reads as over them. Each case
+// is a graph of its own among 7 products, and both statements run in one transaction.
+func TestBundleChecksAgreeWithTheReadOfEachBundle(t *testing.T) {
+	t.Parallel()
+	const cases, per = 150, 7
+	g := newGraph(t, cases*per)
+	r := rand.New(rand.NewPCG(4, 33))
+	type check struct {
+		base            int
+		edges           map[[2]int]int32 // whole, part (indexes within the case)
+		slugs           []int
+		depth           int32
+		links, quantity int64
+		reachedBy       map[int][]int // part -> wholes
+	}
+	var all []check
+	var raw []edge
+	for c := range cases {
+		k := check{base: c * per, edges: map[[2]int]int32{}, reachedBy: map[int][]int{}}
+		for range r.IntN(12) {
+			w, p := r.IntN(per), r.IntN(per)
+			if _, ok := k.edges[[2]int{w, p}]; ok || w == p {
+				continue
+			}
+			q := int32(1 + r.IntN(4))
+			k.edges[[2]int{w, p}] = q
+			k.reachedBy[p] = append(k.reachedBy[p], w)
+			raw = append(raw, edge{whole: k.base + w, part: k.base + p, qty: q})
+		}
+		for range 1 + r.IntN(2) {
+			k.slugs = append(k.slugs, r.IntN(per))
+		}
+		k.depth, k.links, k.quantity = int32(r.IntN(5)), int64(1+r.IntN(9)), int64(1+r.IntN(30))
+		all = append(all, k)
+	}
+	g.rawEdges(t, raw)
+	// every statement of every case in one pipeline: one round trip
+	pool := g.d.Open(t, platform.RoleApp, true)
+	tx, _ := testpg.BeginScoped(t, pool, g.s.Tenant, nil)
+	pl := catalogdb.New(pool).WithTx(tx).Pipeline(context.Background())
+	tenant := int64(g.s.Tenant)
+	verdicts := make([]*runtime.RowFuture[int32], len(all))
+	reads := make([]map[int]*runtime.SliceFuture[catalogdb.BundleComponent], len(all))
+	for i, k := range all {
+		var slugs []string
+		for _, s := range k.slugs {
+			slugs = append(slugs, g.slugs[k.base+s])
+		}
+		verdicts[i] = pl.BundleChecks(tenant, slugs, catalog.MaxBundleContainers+1, k.depth,
+			k.links, catalog.MaxBundleWalkLinks, k.quantity)
+		// the bundles the write changes: the written ones and every bundle that contains one
+		changed := map[int]bool{}
+		var up func(int)
+		up = func(p int) {
+			if !changed[p] {
+				changed[p] = true
+				for _, w := range k.reachedBy[p] {
+					up(w)
+				}
+			}
+		}
+		for _, s := range k.slugs {
+			up(s)
+		}
+		reads[i] = map[int]*runtime.SliceFuture[catalogdb.BundleComponent]{}
+		for b := range changed {
+			reads[i][b] = pl.BundleComponents(tenant, runtime.Val(g.ids[k.base+b]), k.links,
+				k.depth, k.quantity)
+		}
+	}
+	if err := pl.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	for i, k := range all {
+		verdict, err := verdicts[i].Get()
+		if err != nil {
+			t.Fatalf("case %d: %v", i, err)
+		}
+		var over []int
+		for b, read := range reads[i] {
+			rows, err := read.Get()
+			if err != nil {
+				t.Fatalf("case %d: %v", i, err)
+			}
+			if len(rows) > 0 && rows[0].OverBounds {
+				over = append(over, b)
+			}
+		}
+		if want := map[bool]int32{false: 0, true: 2}[len(over) > 0]; verdict != want {
+			t.Errorf("case %d: verdict %d, want %d (over the bounds: %v); edges %v, written %v, "+
+				"depth %d, links %d, quantity %d", i, verdict, want, over, k.edges, k.slugs,
+				k.depth, k.links, k.quantity)
+		}
+	}
 }

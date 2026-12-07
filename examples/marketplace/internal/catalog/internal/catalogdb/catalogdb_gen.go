@@ -10,8 +10,6 @@ import (
 	"github.com/CAFxX/sqlgen/runtime"
 	"github.com/CAFxX/sqlgen/runtime/rt"
 	"iter"
-	"slices"
-	"sync"
 	"sync/atomic"
 )
 
@@ -234,32 +232,6 @@ type AttributeFilterRow struct {
 	Min   *platform.Decimal
 	Max   *platform.Decimal
 	Flag  *bool
-}
-
-var chunkPool_int64 = sync.Pool{
-	New: func() any {
-		s := make([]int64, 0, 256)
-		return &s
-	},
-}
-
-func compareint64Asc(a, b int64) int {
-	if a < b {
-		return -1
-	}
-	if a > b {
-		return 1
-	}
-	return 0
-}
-
-func isint64AscSorted(s []int64) bool {
-	for i := 1; i < len(s); i++ {
-		if compareint64Asc(s[i-1], s[i]) > 0 {
-			return false
-		}
-	}
-	return true
 }
 
 // Brand is a row of the statements that return it. A field the call did not fill holds its zero value:
@@ -3988,6 +3960,144 @@ func (pl *Pipeline) ProductCategoryID(tenantID int64, productID runtime.Arg[int6
 	return (*runtime.RowFuture[int64])(fut)
 }
 
+type paramsLockProducts struct {
+	TenantID int64
+	Slugs    []string
+}
+
+var descLockProducts = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:        "LockProducts",
+	Package:     "catalogdb",
+	StmtVerb:    rt.VerbSelect,
+	TopOrderBy:  true,
+	SortKeys:    []string{"p.id"},
+	SortKeyMods: []string{""},
+	Segments:    []string{"SELECT p.id ", "FROM catalog.products p\nWHERE p.tenant_id = ", " AND p.slug IN (", ")\n", "ORDER BY p.id\nFOR NO KEY UPDATE"},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotSlice},
+		{Kind: rt.SlotSelectGuardHaving},
+	},
+	NumSlices: 1,
+})
+
+func expandLockProductsParams(dst *[]any, dialect rt.Dialect, p paramsLockProducts) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.TenantID)
+	if len(p.Slugs) == 0 {
+		return rt.EmptySliceError("catalogdb.LockProducts", "Slugs")
+	}
+	for _, v := range p.Slugs {
+		*dst = append(*dst, v)
+	}
+	return nil
+}
+
+func computeLockProductsKey(p paramsLockProducts) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 6
+	var d0 uint64
+	d0 = uint64(len(p.Slugs))
+	approxArgs += len(p.Slugs)
+	vk := rt.MakeVariantKey(descLockProducts.StmtID, colMask, flagMask, orderKey, d0)
+	return vk, colMask, flagMask, approxArgs
+}
+
+func (q *Queries) LockProducts(ctx context.Context, tenantID int64, slugs []string) (sql.Result, error) {
+	totalRows := len(slugs)
+	if totalRows == 0 {
+		return nil, rt.EmptySliceError("catalogdb.LockProducts", "Slugs")
+	}
+	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 1, 1) {
+		return nil, &runtime.CollectionTooLargeError{Statement: "LockProducts", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 1, 1)}
+	}
+	p := paramsLockProducts{
+		TenantID: tenantID,
+		Slugs:    slugs,
+	}
+	_, colMask, flagMask, _ := computeLockProductsKey(p)
+	shapeTag := rt.ComputeBatchShapeTag(colMask, flagMask)
+	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 1)
+	firstChunk := q.cache.PlanBatchChunk(descLockProducts.StmtID, colMask, flagMask, totalRows, maxRows, true)
+	txCache := q.txCache
+	var autoTx *sql.Tx
+	if txCache == nil && firstChunk < totalRows {
+		var err error
+		autoTx, err = q.db.BeginTx(ctx, nil)
+		if err != nil {
+			return nil, err
+		}
+		txCache = rt.NewTxStmtCache(autoTx)
+		defer func() { _ = txCache.Close() }()
+	}
+	defer rt.BeginParts(q.txCache, firstChunk < totalRows).End()
+	var batchRes rt.BatchExecResult
+	for offset := 0; offset < totalRows; {
+		chunkSize := firstChunk
+		if offset > 0 {
+			chunkSize = q.cache.PlanBatchChunk(descLockProducts.StmtID, colMask, flagMask, totalRows-offset, maxRows, false)
+		}
+		chunkRows := slugs[offset : offset+chunkSize]
+		chunkP := p
+		chunkP.Slugs = chunkRows
+		vk, _, _, approxArgs := computeLockProductsKey(chunkP)
+		argBuf := rt.AcquireArgsCap(approxArgs)
+		_ = expandLockProductsParams(argBuf, sqlDialect, chunkP)
+		var sliceLensBuf [1]int
+		sliceLensBuf[0] = len(chunkP.Slugs)
+		in := rt.RenderInput{
+			ColMask:   colMask,
+			FlagMask:  flagMask,
+			SliceLens: sliceLensBuf[:],
+		}
+		res, err := q.cache.Exec(ctx, q.db, txCache, q.usePrepared, vk, descLockProducts.StmtID, shapeTag, chunkSize, nil, sqlDialect, descLockProducts, &in, (*argBuf)...)
+		rt.ReleaseArgs(argBuf)
+		if err != nil {
+			if autoTx != nil {
+				_ = autoTx.Rollback()
+			}
+			return nil, err
+		}
+		rt.AddResult(&batchRes, res)
+		offset += chunkSize
+	}
+	if autoTx != nil {
+		if err := rt.CommitTx(ctx, autoTx); err != nil {
+			return nil, err
+		}
+	}
+	return batchRes, nil
+}
+
+func (pl *Pipeline) LockProducts(tenantID int64, slugs []string) *runtime.ExecFuture {
+	p := paramsLockProducts{
+		TenantID: tenantID,
+		Slugs:    slugs,
+	}
+	vk, colMask, flagMask, approxArgs := computeLockProductsKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	expandErr := expandLockProductsParams(argBuf, sqlDialect, p)
+	if len(p.Slugs) > rt.MaxRowsPerStatement(sqlDialect, 1, 1) && expandErr == nil {
+		expandErr = &runtime.CollectionTooLargeError{Statement: "LockProducts", Package: "catalogdb", Items: len(p.Slugs), Limit: rt.MaxRowsPerStatement(sqlDialect, 1, 1), Pipeline: true}
+	}
+	var sliceLensBuf [1]int
+	sliceLensBuf[0] = len(p.Slugs)
+	in := rt.RenderInput{
+		ColMask:   colMask,
+		FlagMask:  flagMask,
+		SliceLens: sliceLensBuf[:],
+	}
+	fut := pl.p.QueueExec(descLockProducts.StmtID, descLockProducts, in, vk, nil, argBuf, expandErr)
+	return (*runtime.ExecFuture)(fut)
+}
+
 // ImportProductsCols selects output columns of ImportProducts: OR the ImportProductsCol<X> constants together. The zero value
 // selects every column; a bit that is not one of the constants makes the call fail with
 // runtime.ErrInvalidArgument.
@@ -4010,7 +4120,7 @@ var descImportProducts = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Package:      "catalogdb",
 	StmtVerb:     rt.VerbInsert,
 	HasReturning: true,
-	Segments:     []string{"INSERT INTO catalog.products (tenant_id, slug, title, description, brand_id, category_id)\nSELECT ", ", p.slug, p.title, p.description, b.id, c.id\nFROM (VALUES ", ")\n  AS p(slug, title, description, brand_slug, category_slug)\nJOIN catalog.categories c ON c.tenant_id = ", " AND c.slug = p.category_slug\nLEFT JOIN catalog.brands b ON b.tenant_id = ", " AND b.slug = p.brand_slug\nWHERE p.brand_slug IS NULL OR b.id IS NOT NULL\nON CONFLICT (tenant_id, slug) DO UPDATE SET\n  title = EXCLUDED.title, description = EXCLUDED.description, brand_id = EXCLUDED.brand_id,\n  category_id = EXCLUDED.category_id, updated_at = now()\nRETURNING ", "", ""},
+	Segments:     []string{"INSERT INTO catalog.products (tenant_id, slug, title, description, brand_id, category_id)\nSELECT ", ", p.slug, p.title, p.description, b.id, c.id\nFROM (VALUES ", ")\n  AS p(slug, title, description, brand_slug, category_slug)\nJOIN catalog.categories c ON c.tenant_id = ", " AND c.slug = p.category_slug\nLEFT JOIN catalog.brands b ON b.tenant_id = ", " AND b.slug = p.brand_slug\nWHERE p.brand_slug IS NULL OR b.id IS NOT NULL\nORDER BY p.slug\nON CONFLICT (tenant_id, slug) DO UPDATE SET\n  title = EXCLUDED.title, description = EXCLUDED.description, brand_id = EXCLUDED.brand_id,\n  category_id = EXCLUDED.category_id, updated_at = now()\nRETURNING ", "", ""},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"\n    ", ", ", ", ", ", ", "::text,\n    ", ""}, NumFields: 5}},
@@ -4530,11 +4640,12 @@ var descActivateProducts = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Package:      "catalogdb",
 	StmtVerb:     rt.VerbUpdate,
 	HasReturning: true,
-	Segments:     []string{"UPDATE catalog.products p SET status = 'active', activated_at = now(), updated_at = now()\nWHERE ", "p.tenant_id = ", " AND p.id IN (", ") AND p.status = 'draft'\n  AND EXISTS (SELECT 1 FROM catalog.variants v WHERE v.tenant_id = p.tenant_id\n    AND v.product_id = p.id)\n  AND NOT EXISTS (\n    SELECT 1 FROM catalog.attribute_definitions d\n    WHERE d.tenant_id = p.tenant_id AND d.is_required\n      AND d.category_id IN (\n        WITH RECURSIVE up AS (\n          SELECT c.id, c.parent_id FROM catalog.categories c\n          WHERE c.tenant_id = p.tenant_id AND c.id = p.category_id\n          UNION\n          SELECT c.id, c.parent_id FROM catalog.categories c\n          JOIN up ON c.tenant_id = p.tenant_id AND c.id = up.parent_id)\n        SELECT id FROM up)\n      AND NOT EXISTS (\n        SELECT 1 FROM catalog.product_attribute_values v\n        WHERE v.tenant_id = p.tenant_id AND v.product_id = p.id AND v.attribute_id = d.id))\n", "RETURNING p.id", ""},
+	Segments:     []string{"WITH held AS (\n  SELECT d.id FROM catalog.products d\n  WHERE d.tenant_id = ", " AND d.id IN (", ")\n    AND d.status = 'draft'\n  ORDER BY d.id\n  FOR NO KEY UPDATE\n)\nUPDATE catalog.products p SET status = 'active', activated_at = now(), updated_at = now()\nFROM held h\nWHERE ", "p.tenant_id = ", " AND p.id = h.id AND p.status = 'draft'\n  AND EXISTS (SELECT 1 FROM catalog.variants v WHERE v.tenant_id = p.tenant_id\n    AND v.product_id = p.id)\n  AND NOT EXISTS (\n    SELECT 1 FROM catalog.attribute_definitions d\n    WHERE d.tenant_id = p.tenant_id AND d.is_required\n      AND d.category_id IN (\n        WITH RECURSIVE up AS (\n          SELECT c.id, c.parent_id FROM catalog.categories c\n          WHERE c.tenant_id = p.tenant_id AND c.id = p.category_id\n          UNION\n          SELECT c.id, c.parent_id FROM catalog.categories c\n          JOIN up ON c.tenant_id = p.tenant_id AND c.id = up.parent_id)\n        SELECT id FROM up)\n      AND NOT EXISTS (\n        SELECT 1 FROM catalog.product_attribute_values v\n        WHERE v.tenant_id = p.tenant_id AND v.product_id = p.id AND v.attribute_id = d.id))\n", "RETURNING p.id", ""},
 	Slots: []rt.Slot{
-		{Kind: rt.SlotBranchGuardOpen},
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotSlice},
+		{Kind: rt.SlotBranchGuardOpen},
+		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotBranchGuardClose},
 		{Kind: rt.SlotColPreds},
 	},
@@ -4548,19 +4659,10 @@ func expandActivateProductsParams(dst *[]any, dialect rt.Dialect, p paramsActiva
 	if len(p.IDs) == 0 {
 		return rt.EmptySliceError("catalogdb.ActivateProducts", "IDs")
 	}
-	if isint64AscSorted(p.IDs) {
-		for _, v := range p.IDs {
-			*dst = append(*dst, v)
-		}
-	} else {
-		idxBuf := rt.AcquireIndices(len(p.IDs))
-		idx := *idxBuf
-		slices.SortFunc(idx, func(i, j int) int { return compareint64Asc(p.IDs[i], p.IDs[j]) })
-		for _, k := range idx {
-			*dst = append(*dst, p.IDs[k])
-		}
-		rt.ReleaseIndices(idxBuf)
+	for _, v := range p.IDs {
+		*dst = append(*dst, v)
 	}
+	*dst = append(*dst, p.TenantID)
 	return nil
 }
 
@@ -4597,12 +4699,15 @@ func scanActivateProductsRow(scanner interface{ Scan(...any) error }, dst *int64
 
 func (q *Queries) ActivateProducts(ctx context.Context, tenantID int64, ids []int64) ([]int64, error) {
 	totalRows := len(ids)
+	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 2, 1) {
+		return nil, &runtime.CollectionTooLargeError{Statement: "ActivateProducts", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 2, 1)}
+	}
 	p := paramsActivateProducts{
 		TenantID: tenantID,
 		IDs:      ids,
 	}
 	_, colMask, flagMask, _ := computeActivateProductsKey(p)
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 1)
+	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 2, 1)
 	firstChunk := q.cache.PlanBatchChunk(descActivateProducts.StmtID, colMask, flagMask, totalRows, maxRows, false)
 	targetQ := q
 	var autoTx *sql.Tx
@@ -4636,19 +4741,17 @@ func (q *Queries) ActivateProductsSeq(ctx context.Context, tenantID int64, ids [
 			yield(zero, rt.EmptySliceError("catalogdb.ActivateProducts", "IDs"))
 			return
 		}
+		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 2, 1) {
+			yield(zero, &runtime.CollectionTooLargeError{Statement: "ActivateProducts", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 2, 1)})
+			return
+		}
 		p := paramsActivateProducts{
 			TenantID: tenantID,
 			IDs:      ids,
 		}
-		var sortedIdx *[]int
-		if !isint64AscSorted(ids) {
-			sortedIdx = rt.AcquireIndices(totalRows)
-			defer rt.ReleaseIndices(sortedIdx)
-			slices.SortFunc(*sortedIdx, func(i, j int) int { return compareint64Asc(ids[i], ids[j]) })
-		}
 		_, colMask, flagMask, _ := computeActivateProductsKey(p)
 		shapeTag := rt.ComputeBatchShapeTag(colMask, flagMask)
-		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 1)
+		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 2, 1)
 		firstChunk := q.cache.PlanBatchChunk(descActivateProducts.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var ms *rt.ManagedStmt
@@ -4664,15 +4767,7 @@ func (q *Queries) ActivateProductsSeq(ctx context.Context, tenantID int64, ids [
 			chunkP.IDs = chunkRows
 			vk, _, _, approxArgs := computeActivateProductsKey(chunkP)
 			argBuf := rt.AcquireArgsCap(approxArgs)
-			if sortedIdx == nil {
-				_ = expandActivateProductsParams(argBuf, sqlDialect, chunkP)
-			} else {
-				*argBuf = append(*argBuf, chunkP.TenantID)
-				idx := (*sortedIdx)[offset : offset+chunkSize]
-				for _, k := range idx {
-					*argBuf = append(*argBuf, ids[k])
-				}
-			}
+			_ = expandActivateProductsParams(argBuf, sqlDialect, chunkP)
 			var sliceLensBuf [1]int
 			sliceLensBuf[0] = len(chunkP.IDs)
 			in := rt.RenderInput{
@@ -4717,8 +4812,8 @@ func (pl *Pipeline) ActivateProducts(tenantID int64, ids []int64) *runtime.Slice
 	vk, colMask, flagMask, approxArgs := computeActivateProductsKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandActivateProductsParams(argBuf, sqlDialect, p)
-	if len(p.IDs) > rt.MaxRowsPerStatement(sqlDialect, 1, 1) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "ActivateProducts", Package: "catalogdb", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 1, 1), Pipeline: true}
+	if len(p.IDs) > rt.MaxRowsPerStatement(sqlDialect, 2, 1) && expandErr == nil {
+		expandErr = &runtime.CollectionTooLargeError{Statement: "ActivateProducts", Package: "catalogdb", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 2, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = len(p.IDs)
@@ -4731,70 +4826,6 @@ func (pl *Pipeline) ActivateProducts(tenantID int64, ids []int64) *runtime.Slice
 		func(rs rt.RowScanner, dst *int64) error { return scanActivateProductsRow(rs, dst, colMask) },
 	)
 	return (*runtime.SliceFuture[int64])(fut)
-}
-
-// ActivateProductsStreamSeq runs ActivateProducts over the ids rows pulled from seq, in chunks, and yields their rows in order.
-// seq provides the rows of the collection parameter.
-// An empty seq is runtime.ErrEmptySliceParam, like an empty IN list.
-func (q *Queries) ActivateProductsStreamSeq(ctx context.Context, tenantID int64, seq iter.Seq2[int64, error]) iter.Seq2[int64, error] {
-	return func(yield func(int64, error) bool) {
-		var zero int64
-		if seq == nil {
-			yield(zero, runtime.ErrNilArgument)
-			return
-		}
-		totalRows := 0
-		chunkCap := min(256, q.cache.MaxRowsPerBatch(sqlDialect, 1, 1))
-		bufPtr := chunkPool_int64.Get().(*[]int64)
-		chunk := (*bufPtr)[:0]
-		defer func() {
-			clear(chunk[:cap(chunk)])
-			*bufPtr = chunk[:0]
-			chunkPool_int64.Put(bufPtr)
-		}()
-		defer rt.BeginParts(q.txCache, true).End()
-		flushChunk := func() bool {
-			if len(chunk) == 0 {
-				return true
-			}
-			for r, err := range q.ActivateProductsSeq(ctx, tenantID, chunk) {
-				if err != nil {
-					yield(zero, err)
-					return false
-				}
-				if !yield(r, nil) {
-					return false
-				}
-			}
-			chunk = chunk[:0]
-			return true
-		}
-		for item, err := range seq {
-			if err != nil {
-				yield(zero, err)
-				return
-			}
-			totalRows++
-			chunk = append(chunk, item)
-			if len(chunk) >= chunkCap {
-				if !flushChunk() {
-					return
-				}
-			}
-		}
-		if totalRows == 0 {
-			yield(zero, rt.EmptySliceError("catalogdb.ActivateProducts", "IDs"))
-			return
-		}
-		_ = flushChunk()
-	}
-}
-
-// ActivateProductsStream runs ActivateProducts over the ids rows pulled from seq, in chunks, and returns their rows in order.
-// seq provides the rows of the collection parameter.
-// An empty seq is runtime.ErrEmptySliceParam, like an empty IN list.
-func (q *Queries) ActivateProductsStream(ctx context.Context, tenantID int64, seq iter.Seq2[int64, error]) ([]int64, error) {
-	return runtime.AppendTo(nil, q.ActivateProductsStreamSeq(ctx, tenantID, seq))
 }
 
 type paramsActivationBlockers struct {

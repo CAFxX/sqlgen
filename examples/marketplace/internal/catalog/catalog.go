@@ -267,13 +267,17 @@ func (o Ops) SetAttributes(values []AttributeValueInput) *runtime.SliceFuture[in
 // is one statement, so the number of products is bounded by what a statement binds
 // (runtime.ErrCollectionTooLarge past it): write fewer in one call.
 func namedProducts[T any](tenant int64, items []T, slug func(T) string) runtime.Query {
+	return catalogdb.ProductsNamedQuery(tenant, productSlugs(items, slug))
+}
+
+// productSlugs is the slugs the items name, each once, sorted.
+func productSlugs[T any](items []T, slug func(T) string) []string {
 	slugs := make([]string, len(items))
 	for i, it := range items {
 		slugs[i] = slug(it)
 	}
 	slices.Sort(slugs)
-	slugs = slices.Compact(slugs)
-	return catalogdb.ProductsNamedQuery(tenant, slugs)
+	return slices.Compact(slugs)
 }
 
 // The reads of one product take its id as runtime.Arg: from ActiveProductID of the same pipeline
@@ -295,14 +299,17 @@ func (o Ops) Attributes(product runtime.Arg[int64]) *runtime.SliceFuture[Product
 }
 
 // ImportProducts upserts products by slug and returns their ids. A product that changes category
-// must keep every attribute value applicable, or the pipeline fails with RuleValuesApply.
+// must keep every attribute value applicable, or the pipeline fails with RuleValuesApply. It holds
+// the products until the transaction ends, as the writes of their children do.
 func (o Ops) ImportProducts(products []ProductInput) *runtime.SliceFuture[ProductRef] {
 	if len(products) == 0 {
 		return o.pl.ImportProducts(o.tenant, products)
 	}
 	o.guardTree(false)
+	slugs := productSlugs(products, func(p ProductInput) string { return p.Slug })
+	o.pl.LockProducts(o.tenant, slugs)
 	imported := o.pl.ImportProducts(o.tenant, products)
-	o.guardValues(namedProducts(o.tenant, products, func(p ProductInput) string { return p.Slug }))
+	o.guardValues(catalogdb.ProductsNamedQuery(int64(o.tenant), slugs))
 	return imported
 }
 
@@ -390,26 +397,30 @@ func (o Ops) Activate(id int64) *Activation {
 // MaxBundleContainers (TooManyContainers) or a product is part of more than MaxBundlesPerProduct
 // bundles (TooManyBundles); AsBoundError tells them apart. At most MaxBundleEdgesPerImport such
 // edges go in one call. It returns the subject (from) of each relation it wrote: one that was
-// there already is not written again.
+// there already is not written again. The products made part of a bundle are held until the
+// transaction ends, as the writes of their children hold them, and before the bundle graph's lock:
+// a transaction that writes bundle edges after other writes of their products keeps the order.
 func (o Ops) ImportRelations(relations []RelationInput) (*runtime.SliceFuture[int64], error) {
-	var bundles []string
+	var edges []RelationInput
 	for _, r := range relations {
 		if r.Relation == PartOfBundle {
-			bundles = append(bundles, r.ToSlug)
+			edges = append(edges, r)
 		}
 	}
-	if len(bundles) > MaxBundleEdgesPerImport {
-		return nil, fmt.Errorf("catalog: %d bundle edges in one import (at most %d)", len(bundles),
+	if len(edges) > MaxBundleEdgesPerImport {
+		return nil, fmt.Errorf("catalog: %d bundle edges in one import (at most %d)", len(edges),
 			MaxBundleEdgesPerImport)
 	}
-	if len(bundles) == 0 {
+	if len(edges) == 0 {
 		return o.pl.ImportRelations(relations, o.tenant), nil
 	}
 	platform.RequireReadCommitted(o.pl.Runtime(), string(RuleReadCommitted))
+	o.pl.LockProducts(o.tenant, productSlugs(edges, func(r RelationInput) string {
+		return r.FromSlug
+	}))
 	o.pl.LockBundleGraph(o.tenant)
 	written := o.pl.ImportRelations(relations, o.tenant)
-	slices.Sort(bundles)
-	bundles = slices.Compact(bundles)
+	bundles := productSlugs(edges, func(r RelationInput) string { return r.ToSlug })
 	o.pl.BundleContainers(o.tenant, bundles, MaxBundleContainers).AssertRows(0).Label(
 		string(RuleBundleContainers))
 	o.pl.BundleCycle(o.tenant, bundles, int64(MaxBundleContainers+1)*int64(len(bundles))).

@@ -267,7 +267,9 @@ func (d *DB) Explainer(tb testing.TB, tenant platform.TenantID, limit time.Durat
 
 func explain(db *sql.DB, tenant platform.TenantID, limit time.Duration,
 	q Statement) (string, error) {
-	tx, err := db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+	// not read-only: a lock statement (SELECT ... FOR NO KEY UPDATE) is explained too, and what
+	// EXPLAIN ANALYZE ran, locks and writes, is rolled back
+	tx, err := db.BeginTx(context.Background(), nil)
 	if err != nil {
 		return "", err
 	}
