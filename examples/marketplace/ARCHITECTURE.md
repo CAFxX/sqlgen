@@ -221,7 +221,9 @@ it (an order line cannot point at a listing of another marketplace).
 - **Bundle graph** (catalog): a write of `part_of_bundle` edges (`ImportRelations`, at most 200 edges a call) is the
   guards' pipeline, all on the caller's transaction: `platform.RequireReadCommitted` (which fails the pipeline under any
   other isolation level: the guards see what the writer they waited for committed only under READ COMMITTED), the
-  products made part of a bundle (`LockProducts`, whose bundles the write counts), the
+  products made part of a bundle (`LockProducts`, whose bundles the write counts; it forwards the ids it holds, and
+  the write relates no other part: one created while the write waited for the graph would be locked after the
+  graph's lock, which deadlocked with a writer of its variants, `TestBundleWritesRelateOnlyThePartsTheyHeld`), the
   tenant's bundle-graph advisory lock (`LockBundleGraph`, exclusive, until the transaction ends; written as a bare
   `SELECT pg_advisory_xact_lock(...)` because `SELECT 1 FROM pg_advisory_xact_lock(k) WHERE <check>` never takes the
   lock when the check is false), the write with its counter, then the guards (each a statement that must return no row):
@@ -666,19 +668,20 @@ Two things about concurrency are worth keeping, both pinned by tests against rea
   product touch. The products come before the bundle graph because a transaction writes products and their children
   before it can relate them (the seed does): with the graph's lock first, such a transaction, holding its products,
   deadlocked with a bundle write that held the graph and waited for them (`TestWritersOfProductsNeverDeadlock`
-  counts the server's deadlocks, which the retrying `Write` would hide). A move holds the tree exclusively and locks
-  no product, so a shared tree lock taken after products (values written after variants) cannot close a cycle. What
-  is left to the caller: a transaction writes bundle edges once, after its other writes of products, or before
-  writes of only the products it already holds (a write of other products, or a second bundle write, would lock
-  products after the graph's lock). The order has two gaps, where a deadlock (`40P01`) is possible and `Write` runs
-  the transaction again: `ImportProducts` locks the products that existed when its lock statement began, so one that
-  another import commits while it waits is locked late, by the upsert (it takes three imports of overlapping new
-  products); and a relation that is no bundle edge is written without holding its products, so two transactions
-  that write the same relation and the same product's children in opposite orders can meet. A statement that first
-  reads a row and only later locks it for update deadlocks with another doing the same (a lock upgrade), which is why
-  the locks come first and in id order, and why what a statement locked is what the next one changes: a lock statement
-  returns what it locked when the next could pick otherwise (`LockPicked` forwards the ids of the holds it locked to
-  `Settle`).
+  counts the server's deadlocks, which the retrying `Write` would hide). For the same reason a bundle write relates
+  only the parts its `LockProducts` held, not one created while it waited for the graph. A move holds the tree
+  exclusively and locks no product, so a shared tree lock taken after products (values written after variants)
+  cannot close a cycle. What is left to the caller: a transaction writes bundle edges once, after its other writes
+  of products, or before writes of only the products it already holds (a write of other products, or a second
+  bundle write, would lock products after the graph's lock). The order has two gaps, where a deadlock (`40P01`) is
+  possible and `Write` runs the transaction again: `ImportProducts` locks the products that existed when its lock
+  statement began, so one that another import commits while it waits is locked late, by the upsert (it takes three
+  imports of overlapping new products); and a relation that is no bundle edge is written without holding its
+  products, so two transactions that write the same relation and the same product's children in opposite orders can
+  meet. A statement that first reads a row and only later locks it for update deadlocks with another doing the same
+  (a lock upgrade), which is why the locks come first and in id order, and why what a statement locked is what the
+  next one changes: a lock statement returns what it locked when the next could pick otherwise (`LockPicked` forwards
+  the ids of the holds it locked to `Settle`, `LockProducts` the parts of a bundle write to `ImportRelations`).
 - **Lock, then guard.** Every statement of a pipeline takes a fresh snapshot, and under READ COMMITTED (which
   `platform.writeTx` pins whatever the role's default, `TestWritesAreReadCommittedWhateverTheRoleDefaultsTo`) the
   statement that follows a lock sees what the lock waited for. The guarded statement therefore reads the committed
