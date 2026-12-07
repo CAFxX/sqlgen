@@ -945,6 +945,11 @@ func (w *pipelineConnWrapper) DescribeParams(ctx context.Context, sqls []string)
 	return nil, driver.ErrSkip
 }
 
+// RoundsFloat4OnlyInBinary forwards wire.Float4Rounder to the wrapped connection (false without it).
+func (w *pipelineConnWrapper) RoundsFloat4OnlyInBinary() bool {
+	return float4OnlyBinary(paramDescriberOf(w))
+}
+
 // RunsTryBlocks forwards wire.TryPipeliner to the wrapped connection.
 func (w *pipelineConnWrapper) RunsTryBlocks() bool { return runsTryBlocks(w.Conn) }
 

@@ -202,35 +202,171 @@ func (op *PipelineOp) gatedNeedsSequential(gated bool) string {
 
 // needsParamTypes reports whether rendering op for the PostgreSQL flavor needs the types the server gives
 // the parameters of its plain statement: a forwarded value reaches the statement as text and is cast to its
-// parameter's type, and the rows of a gated INSERT ... VALUES (a CTE's VALUES, which the server types by
-// themselves) cast their placeholders. Everything else is typed by the server from the statement itself, as
-// in the plain statement: a gated one-row INSERT ... SELECT list is typed by its target columns.
-func (op *PipelineOp) needsParamTypes() bool {
+// parameter's type, the rows of a gated INSERT ... VALUES (a CTE's VALUES, which the server types by
+// themselves) cast their placeholders, and an argument whose meaning depends on its parameter's type is
+// bound as the sequential path binds it for that type (hasTypedArg). Everything else is typed by the server
+// from the statement itself, as in the plain statement: a gated one-row INSERT ... SELECT list is typed by
+// its target columns.
+func (op *PipelineOp) needsParamTypes(float4OnlyBinary bool) bool {
 	if op.nRefs > 0 {
 		return true
 	}
-	if len(op.Input.BranchGates) == 0 || op.Desc == nil {
-		return false
-	}
-	for i := range op.Desc.Slots {
-		if op.Desc.Slots[i].Kind == SlotInsertTupleValuesOpen {
-			return true
+	if len(op.Input.BranchGates) > 0 && op.Desc != nil {
+		for i := range op.Desc.Slots {
+			if op.Desc.Slots[i].Kind == SlotInsertTupleValuesOpen {
+				return true
+			}
 		}
 	}
-	return false
+	return op.hasTypedArg(float4OnlyBinary)
+}
+
+// mayChangeSchema reports whether op's statement may change the type of a column, or what a name resolves
+// to, for a later statement, on CockroachDB where cockroach (changesSchema).
+func (op *PipelineOp) mayChangeSchema(cockroach bool) bool {
+	if op.Desc == nil { // an Abort
+		return false
+	}
+	head := op.Desc.StaticSQL
+	if len(op.Desc.Segments) > 0 {
+		head = op.Desc.Segments[0]
+	}
+	return changesSchema(head, op.Desc.StmtVerb, cockroach)
+}
+
+// Statements, by their first keyword, that leave every name and column type as they are (changesSchema).
+var (
+	// queries and writes: what a function they call does is not told (set_config('search_path', ...), a
+	// SELECT ... INTO TEMP creating a table)
+	readsAndWrites = []string{"select", "insert", "update", "delete", "merge", "upsert", "with", "values", "table", "show"}
+	// other statements that neither create, drop nor alter anything, nor end or undo any part of the
+	// transaction; granting or revoking USAGE on a schema may still show or hide it on the search_path (not told)
+	inertStatements = []string{"lock", "truncate", "notify", "analyze", "comment", "refresh", "grant", "revoke",
+		"savepoint", "release"}
+	// settings whose change changes what a name resolves to or who runs the statement
+	schemaSettings = []string{"search_path", "schema", "role", "session", "authorization", "session_authorization",
+		"database", "all"}
+)
+
+// changesSchema reports whether a statement that begins with head, of verb verb, may change the type of a
+// column or what a name resolves to for a later statement of the same transaction, or end the transaction (or
+// the part of it a later statement's forwarded values travel in), judged by its first keyword (comments
+// skipped, as the server does). Only statements that provably cannot do so (readsAndWrites, inertStatements,
+// CREATE [UNIQUE] INDEX, SET and RESET of any setting but schemaSettings) keep it from running ahead of the
+// batch; everything else does, so that a statement the list does not know is safe by default:
+//
+//   - CREATE, ALTER, DROP, IMPORT, DISCARD, DO, CALL, EXECUTE, USE: a table, view, type, domain, function,
+//     schema or sequence may shadow what a name resolved to (a temporary table shadows a table, whatever
+//     comes before CREATE);
+//   - COMMIT, END, ROLLBACK, ABORT, PREPARE TRANSACTION and ROLLBACK TO SAVEPOINT, which undoes the DDL of an
+//     earlier flush (and its transaction-local settings), BEGIN, EXPLAIN, COPY, ...;
+//   - SET and RESET of search_path, SCHEMA, ROLE, SESSION AUTHORIZATION (session_authorization), database and
+//     RESET ALL, and of a setting whose name cannot be told (not followed by white space, `=`, `;`, `.`, a
+//     comment or the end of the statement: U&"search\005fpath");
+//   - on CockroachDB (cockroach), also every statement but a query, a write, SET, RESET and SHOW (TRUNCATE,
+//     COMMENT, ANALYZE, CREATE INDEX, GRANT, ...): it commits the transaction before such a schema
+//     statement (autocommit_before_ddl), which ends the transaction-local settings forwarded values travel in.
+//
+// A statement whose head starts with no keyword (an argument, a block) is judged by its verb: anything but
+// SELECT, INSERT, UPDATE and DELETE may; one whose head cannot be read (an unterminated comment) does.
+func changesSchema(head string, verb StmtVerb, cockroach bool) bool {
+	w, rest, ok := leadingWord(head)
+	switch {
+	case !ok:
+		return true
+	case w == "":
+		return verb == VerbOther
+	case anyFold(w, readsAndWrites...):
+		return false
+	case anyFold(w, "set", "reset"):
+		return setsSchemaSetting(rest)
+	case cockroach:
+		return true
+	case anyFold(w, inertStatements...):
+		return false
+	case strings.EqualFold(w, "create"):
+		w, rest, _ = leadingWord(rest)
+		if strings.EqualFold(w, "unique") {
+			w, _, _ = leadingWord(rest)
+		}
+		return !strings.EqualFold(w, "index")
+	}
+	return true
+}
+
+// setsSchemaSetting reports whether the SET or RESET statement that continues with rest (what follows its
+// keyword) may set one of schemaSettings, or one whose name cannot be told.
+func setsSchemaSetting(rest string) bool {
+	w, rest, _ := leadingWord(rest)
+	if anyFold(w, "session", "local") {
+		w, rest, _ = leadingWord(rest) // SET SESSION AUTHORIZATION: AUTHORIZATION
+	}
+	if w == "" || anyFold(w, schemaSettings...) {
+		return true
+	}
+	// What follows a name: the end of the statement, white space, `=`, `;`, a comment, or the `.` of a custom
+	// setting's qualified name. Anything else is another token (U&"search\005fpath" reads as the word U): the
+	// name is not what it seems.
+	nameEnds := rest == "" || strings.IndexByte(sqlSpace+"=;.", rest[0]) >= 0 || strings.HasPrefix(rest, "--") ||
+		strings.HasPrefix(rest, "/*")
+	return !nameEnds
+}
+
+// anyFold reports whether w is one of words, ignoring case.
+func anyFold(w string, words ...string) bool {
+	return slices.ContainsFunc(words, func(k string) bool { return strings.EqualFold(w, k) })
 }
 
 // plainSQL is the canonical plain statement of op: the statement the sequential path sends (no branch
 // gates, no condition columns, a placeholder for every argument, forwarded values included), with at most one
-// row in each tuple slot, so that one description serves every row count (the rows of a slot have the same
-// types; see streamCursor.typeShift).
+// row in each tuple slot and at most one element in each list slot, so that one description serves every
+// row count and list length (the rows of a slot have the same types, as have the elements of a list; see
+// streamCursor.typeShift).
 func (op *PipelineOp) plainSQL() string {
 	in := oneRowEach(op.Input)
 	in.BranchGates, in.ColPreds = nil, nil
 	return BuildComposedSQL(op.Desc, &in, DialectDollar)
 }
 
-// oneRowEach returns in with every tuple slot, its composed queries' included, cut to at most one row.
+// argParamTypes returns the server's type of each argument of op (forwarded values included, in order),
+// given types, those of the parameters of its plain statement: the same list unless a tuple slot has
+// several rows or a list slot several elements, whose arguments have the type of the plain statement's
+// single row or element. The arguments are found by rendering the statement again (nothing of it is sent;
+// the branch gates and condition columns number no argument of op's own), only in that case.
+func (op *PipelineOp) argParamTypes(types []string) []string {
+	if !repeats(&op.Input) {
+		return types
+	}
+	at := make([]string, len(op.Args))
+	cur := streamCursor{dialect: DialectDollar, paramIdx: 1, types: types, argTypes: at}
+	var b strings.Builder
+	streamCoreStatement(&b, &cur, op.Desc, &op.Input)
+	return at
+}
+
+// repeats reports whether in has a tuple slot with several rows or a list slot with several elements, its
+// composed queries' included.
+func repeats(in *RenderInput) bool {
+	for _, n := range in.TupleLens {
+		if n > 1 {
+			return true
+		}
+	}
+	for _, n := range in.SliceLens {
+		if n > 1 {
+			return true
+		}
+	}
+	for i := range in.Subs {
+		if repeats(&in.Subs[i].in) {
+			return true
+		}
+	}
+	return false
+}
+
+// oneRowEach returns in with every tuple slot cut to at most one row and every list slot to at most one
+// element, its composed queries' included.
 func oneRowEach(in RenderInput) RenderInput {
 	if len(in.TupleLens) > 0 {
 		lens := make([]int, len(in.TupleLens))
@@ -238,6 +374,13 @@ func oneRowEach(in RenderInput) RenderInput {
 			lens[i] = min(n, 1)
 		}
 		in.TupleLens = lens
+	}
+	if len(in.SliceLens) > 0 {
+		lens := make([]int, len(in.SliceLens))
+		for i, n := range in.SliceLens {
+			lens[i] = min(n, 1)
+		}
+		in.SliceLens = lens
 	}
 	if len(in.Subs) > 0 {
 		subs := make([]Query, len(in.Subs))
@@ -254,19 +397,32 @@ func oneRowEach(in RenderInput) RenderInput {
 // canonical plain statement (plainSQL), or nil for the operations that do not need them (needsParamTypes).
 // The types come from cache, or from one DescribeParams call for every shape not seen before (one extra
 // round trip, counted in CacheStats.WireDescribes). An error wraps ErrWireNotApplicable: nothing of the
-// batch was sent, and the pipeline runs on the sequential path.
-func describeParamTypes(ctx context.Context, d paramDescriber, cache *StmtCache, ops []PipelineOp) ([][]string, error) {
+// batch was sent, and the pipeline runs on the sequential path. That includes an operation that needs the
+// types queued after one that may change the schema (mayChangeSchema) in the same flush: the description
+// is taken (or was cached) before the batch runs, so it may describe a table that the batch has yet to
+// create or alter. cockroach: d's server is CockroachDB, the one that is float4OnlyBinary.
+func describeParamTypes(
+	ctx context.Context, d paramDescriber, cache *StmtCache, ops []PipelineOp, cockroach bool,
+) ([][]string, error) {
 	var (
 		types  [][]string
 		plains []string
 		miss   []string
 		seen   map[string]int
+		judged int // the operations before it were judged by mayChangeSchema, none may change the schema
 	)
 	for i := range ops {
 		op := &ops[i]
 		op.described = nil
-		if op.NoOp || !op.needsParamTypes() {
+		if !op.needsParamTypes(cockroach) {
 			continue
+		}
+		for ; judged < i; judged++ { // only a flush with an operation that needs the types judges any
+			if schema := &ops[judged]; schema.mayChangeSchema(cockroach) {
+				return nil, NotApplicable(FallbackStatement, "%s needs the server's types of its parameters, which "+
+					"are described before the batch runs, and %s, queued before it in the same flush, may create or "+
+					"alter what it refers to: flush the schema change first", opLabel(op), opLabel(schema))
+			}
 		}
 		if types == nil {
 			types, plains = make([][]string, len(ops)), make([]string, len(ops))

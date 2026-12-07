@@ -29,6 +29,28 @@ func TestTopLevelTestsAreParallelOrSayWhyNot(t *testing.T) {
 	t.Parallel()
 	checked := map[string]int{}
 	fset := token.NewFileSet()
+	forEachTestFile(t, func(path, module string, src []byte) {
+		file, err := parser.ParseFile(fset, path, src, parser.ParseComments|parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		problems, n := lintParallelTests(fset, file)
+		checked[module] += n
+		for _, p := range problems {
+			t.Error(p)
+		}
+	})
+	for _, module := range testModules {
+		if checked[module] == 0 {
+			t.Errorf("module %s: no test checked", module)
+		}
+	}
+}
+
+// forEachTestFile calls fn, in turn, with every _test.go file of every module (testModules), its module and
+// its content.
+func forEachTestFile(t *testing.T, fn func(path, module string, src []byte)) {
+	t.Helper()
 	var walk func(dir, module string)
 	walk = func(dir, module string) {
 		entries, err := os.ReadDir(dir)
@@ -48,24 +70,15 @@ func TestTopLevelTestsAreParallelOrSayWhyNot(t *testing.T) {
 			case e.IsDir():
 				walk(path, module)
 			case strings.HasSuffix(name, "_test.go"):
-				file, err := parser.ParseFile(fset, path, nil, parser.ParseComments|parser.SkipObjectResolution)
+				src, err := os.ReadFile(path)
 				if err != nil {
 					t.Fatal(err)
 				}
-				problems, n := lintParallelTests(fset, file)
-				checked[module] += n
-				for _, p := range problems {
-					t.Error(p)
-				}
+				fn(filepath.ToSlash(path), module, src)
 			}
 		}
 	}
 	walk(".", ".")
-	for _, module := range testModules {
-		if checked[module] == 0 {
-			t.Errorf("module %s: no test checked", module)
-		}
-	}
 }
 
 // lintParallelTests reports the top-level tests of file that break the rule above, and how many it checked.

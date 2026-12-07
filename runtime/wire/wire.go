@@ -87,7 +87,9 @@ type TxPipeliner interface {
 // name usable in a cast ("int8", "timestamp", "my_enum", "int4[]"; "" for a type it cannot name). The
 // statements are the plain statements of operations whose single-round-trip rendering needs those types:
 // a forwarded value (rt.Arg) reaches its statement as text, and the rows of a gated multi-row INSERT
-// are a CTE's VALUES, which the server does not type by the target columns; both are cast. The
+// are a CTE's VALUES, which the server does not type by the target columns; both are cast. A number whose
+// text means another value than a prepared statement binds for its type (a float32 for a double precision
+// parameter, a float beyond float32 for a real one; see Float4Rounder) is bound as there. The
 // runtime asks once per statement shape and caches the answer. DescribeParams must not execute anything,
 // and must leave a transaction the connection is in usable when it fails. An error, or a connection without
 // this interface when the types are needed, makes the runtime run that pipeline sequentially. A batch is
@@ -95,6 +97,15 @@ type TxPipeliner interface {
 // which records the error on it) cast with a cached description that, asked again, differs.
 type ParamDescriber interface {
 	DescribeParams(ctx context.Context, sqls []string) ([][]string, error)
+}
+
+// Float4Rounder is implemented by a ParamDescriber to say whether its server rounds a float4 parameter to
+// float32 precision only when it arrives in the binary format (CockroachDB, which keeps a REAL as a float64;
+// PostgreSQL rounds every float4). Where it does, the runtime binds a number for a float4 parameter as the
+// float64 of the float32 the sequential path sends, and runs on the sequential path a pipeline that forwards
+// a value into one.
+type Float4Rounder interface {
+	RoundsFloat4OnlyInBinary() bool
 }
 
 // TryPipeliner is implemented by a Pipeliner / TxPipeliner that runs the Try blocks of a pipeline in its batch;
