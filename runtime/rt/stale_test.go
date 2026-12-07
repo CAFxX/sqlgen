@@ -281,8 +281,10 @@ func TestStaleStatementInTransactions(t *testing.T) {
 	retry := []TxOption{WithTxRetry(TxRetryPolicy{MaxRetries: 2, BaseDelay: 1, MaxDelay: 1})}
 	for _, prepared := range []bool{true, false} {
 		for _, c := range staleCalls {
-			// two connections: a promotion inside a transaction prepares on the other one
+			// two idle connections and no limit: a promotion inside a transaction prepares on the other one before the
+			// call returns, not in the background
 			f := newStaleFixture(t, "0A000", stalePlanMsg, 2)
+			f.db.SetMaxOpenConns(0)
 			managed := func(opts ...TxOption) (int, error) {
 				attempts := 0
 				err := RunTxWithRetry(ctx, f.db, nil, nil, opts, func(tc *TxStmtCache) error {
@@ -347,6 +349,7 @@ func TestStalePipelineTxIsRetried(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newStaleFixture(t, "0A000", stalePlanMsg, 2)
+	f.db.SetMaxOpenConns(0) // as above: prepared by the runs themselves, so that the change finds them prepared
 	run := func(opts ...TxOption) error {
 		return RunPipelineTx(ctx, f.db, f.cache, nil, true, EnginePostgres, nil, opts, func(p *Pipeline) error {
 			QueueRow(p, 901, f.desc, RenderInput{}, f.key, &f.slot, nil, nil, func(r RowScanner, v *int64) error { return r.Scan(v) })

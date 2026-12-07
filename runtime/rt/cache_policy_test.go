@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -335,4 +336,73 @@ func TestBackgroundPrepare(t *testing.T) {
 			t.Fatalf("statement %v, text %q, %v, %d prepares", ms, text, err, cfg.prepareCalls.Load())
 		}
 	})
+}
+
+// More concurrent transactions than the pool has connections, on a cold cache: each holds its connection idle
+// and wants a statement prepared on the pool. Preparing it there within the call leaves every one waiting for a
+// connection that only the others hold, until their context ends.
+func TestColdCacheTransactionsDoNotDeadlockThePool(t *testing.T) {
+	t.Parallel()
+	const conns, txs = 8, 24
+	type work = func(*TxStmtCache) error
+	for name, inTx := range map[string]func(context.Context, *sql.DB, work) error{
+		"InTx": func(ctx context.Context, db *sql.DB, fn work) error {
+			return RunTxWithRetry(ctx, db, nil, nil, nil, fn)
+		},
+		"caller-owned (WithTx)": func(ctx context.Context, db *sql.DB, fn work) error {
+			tx, err := db.BeginTx(ctx, nil)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = tx.Rollback() }()
+			if err := fn(NewTxStmtCache(tx)); err != nil {
+				return err
+			}
+			return tx.Commit()
+		},
+		"generated autoTx": func(ctx context.Context, db *sql.DB, fn work) error {
+			tx, err := db.BeginTx(ctx, nil)
+			if err != nil {
+				return err
+			}
+			tc := NewTxStmtCache(tx)
+			defer func() { _ = tc.Close(); _ = tx.Rollback() }()
+			if err := fn(tc); err != nil {
+				return err
+			}
+			return CommitTx(ctx, tx)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				cache := NewStmtCache(withPromoteThreshold(1))
+				t.Cleanup(func() { _ = cache.Close() })
+				db := newMockDB(t, &mockDriverConfig{})
+				db.SetMaxOpenConns(conns)
+				ctx, cancel := context.WithTimeout(context.Background(), time.Minute) // only a deadlock gets there
+				defer cancel()
+				var holding atomic.Int32
+				allHeld := make(chan struct{})
+				var wg sync.WaitGroup
+				for i := range txs {
+					wg.Go(func() {
+						if err := inTx(ctx, db, func(tc *TxStmtCache) error {
+							if holding.Add(1) == conns {
+								close(allHeld)
+							}
+							<-allHeld // every connection of the pool is held
+							id := uint32(i + 1)
+							_, err := cache.Exec(ctx, db, tc, true, MakeVariantKey(id, 0, 0, 0), id, 0, 0, nil,
+								DialectDollar, staticExecDesc(id, "t"), &RenderInput{})
+							return err
+						}); err != nil {
+							t.Errorf("transaction %d: %v", i, err)
+						}
+					})
+				}
+				wg.Wait()
+			})
+		})
+	}
 }
