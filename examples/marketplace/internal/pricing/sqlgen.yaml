@@ -148,13 +148,13 @@ statements:
       SELECT pg_advisory_xact_lock(hashtextextended('pricing.redemption:' || :code:string || ':' ||
         :reference:string, :tenant_id:int64))
 
-  # A redemption is four statements of one pipeline, the lock first. The second records it, when
+  # A redemption is three statements of one pipeline, the lock first. The second records it, when
   # the coupon and its promotion are active and inside the window and the reference is new (a
   # repeat of a reference, a retry, records nothing): the party's count and the coupon's go up by
   # one and the redemption is written, in one statement, and the constraints of the counters (see
   # the migration) refuse a party past its share and a coupon past its limit. The third reads the
-  # redemption back, which is what the last, the promotion's terms, goes with: it finds none when
-  # the recording took nothing and there was nothing to repeat, and the facade asserts that.
+  # redemption back: it finds none when the recording took nothing and there was nothing to
+  # repeat, and the facade asserts that. What it redeemed is the contract Redeemed.
   - name: RecordRedemption
     kind: exec
     sql: |
@@ -190,15 +190,14 @@ statements:
       WHERE r.tenant_id = :tenant_id:int64 AND c.code = :code:string
         AND r.reference = :reference:string AND r.party_id = :party_id:Arg[int64]
 
-  - name: CouponTerms
+  # The terms of what a reference redeemed, as the contract Redeemed defines them.
+  - name: RedeemedTerms
     kind: one
     result_type: Terms
     sql: |
-      SELECT p.id AS promotion_id:int64, p.kind:string, p.percent_bps:*int32,
-             p.amount_minor:*int64, p.seller_id:*int64
-      FROM pricing.coupons c
-      JOIN pricing.promotions p ON p.tenant_id = c.tenant_id AND p.id = c.promotion_id
-      WHERE c.tenant_id = :tenant_id:int64 AND c.code = :code:string
+      SELECT t.promotion_id:int64, t.kind:string, t.percent_bps:*int32, t.amount_minor:*int64,
+             t.seller_id:*int64
+      FROM (:redeemed:sqlgen.Query) AS t
 
   # ---- What a buyer pays ----
 
@@ -225,7 +224,7 @@ statements:
       CROSS JOIN LATERAL (
         SELECT lp.price_minor FROM pricing.listing_prices lp
         WHERE lp.tenant_id = :tenant_id:int64 AND lp.listing_id = o.listing_id
-          AND lp.period @> CAST(:at:time.Time AS timestamptz)
+          AND lp.period @> COALESCE(CAST(:at:*time.Time AS timestamptz), statement_timestamp())
         LIMIT 1) AS h
 
   - name: PricedOffers
@@ -243,7 +242,19 @@ statements:
                END AS discount_minor
         FROM pricing.promotions p
         WHERE p.tenant_id = :tenant_id:int64 AND NOT p.needs_coupon AND p.status = 'active'
-          AND p.period @> CAST(:at:time.Time AS timestamptz)
+          AND p.period @> COALESCE(CAST(:at:*time.Time AS timestamptz), statement_timestamp())
           AND (p.seller_id IS NULL OR p.seller_id = e.seller_id)
         ORDER BY discount_minor DESC, p.id
         LIMIT 1) AS d ON true
+
+  # The promotion a coupon redeemed for a reference: no row when there is none (code NULL: no
+  # coupon). A coupon is redeemed once per reference, so it is at most one row.
+  - name: Redeemed
+    kind: subquery
+    sql: |
+      SELECT p.id AS promotion_id, p.kind, p.percent_bps, p.amount_minor, p.seller_id
+      FROM pricing.redemptions r
+      JOIN pricing.coupons c ON c.tenant_id = r.tenant_id AND c.id = r.coupon_id
+      JOIN pricing.promotions p ON p.tenant_id = c.tenant_id AND p.id = c.promotion_id
+      WHERE r.tenant_id = :tenant_id:int64 AND c.code = CAST(:code:*string AS text)
+        AND r.reference = :reference:string

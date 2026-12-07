@@ -16,7 +16,6 @@ package pricing
 
 import (
 	"embed"
-	"time"
 
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/migrate"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
@@ -131,9 +130,9 @@ func (o Ops) PriceHistory(listing int64, limit int) *runtime.SliceFuture[PricePe
 // MaxQuoteListings bounds the listings of one Quote.
 const MaxQuoteListings = 200
 
-// Quote is the price of each listing, at time at, as PricedOffers defines it (a listing that is not
-// on sale has no row). It takes between 1 and MaxQuoteListings listings, with positive ids.
-func (o Ops) Quote(at time.Time, listings []int64) (*runtime.SliceFuture[Quoted], error) {
+// Quote is the price of each listing at the instant, as PricedOffers defines it (a listing that is
+// not on sale has no row). It takes between 1 and MaxQuoteListings listings, with positive ids.
+func (o Ops) Quote(at Instant, listings []int64) (*runtime.SliceFuture[Quoted], error) {
 	if len(listings) < 1 || len(listings) > MaxQuoteListings {
 		return nil, bad("%d listings (1 to %d allowed)", len(listings), MaxQuoteListings)
 	}
@@ -180,32 +179,17 @@ func (o Ops) Coupon(code CouponCode) *runtime.RowFuture[Coupon] {
 	return o.pl.GetCoupon(o.tenant, string(code))
 }
 
-// Redemption is the pending outcome of Redeem.
-type Redemption struct {
-	id    *runtime.RowFuture[int64]
-	terms *runtime.RowFuture[Terms]
-}
-
-// Get returns the id of the redemption and the terms of the promotion it redeemed (DiscountFrom
-// makes a Discount of them), once the pipeline has run.
-func (r Redemption) Get() (id int64, terms Terms, err error) {
-	if id, err = r.id.Get(); err != nil {
-		return 0, Terms{}, err
-	}
-	terms, err = r.terms.Get()
-	return id, terms, err
-}
-
 // Redeem redeems the coupon for a party (a person or organization of the tenants module; a
-// forwarded value is fine) for the reference, the checkout's idempotency key: a coupon is redeemed
-// once for a reference, and a repeat (a retry) finds that redemption again and records nothing.
-// When the coupon is unavailable (CouponUnavailable: unknown, ended, outside its window or used
-// up) or the party has used its share (PartyLimitReached) the pipeline fails and rolls back,
-// nothing is counted, and of any number of concurrent redemptions exactly as many succeed as the
-// limits allow: the statement counts the redemption against both limits, and the constraints of
-// the counters refuse it past either.
+// forwarded value is fine) for the reference, the checkout's idempotency key, and returns the id of
+// the redemption: a coupon is redeemed once for a reference, and a repeat (a retry) finds that
+// redemption again and records nothing. What it redeemed is Redeemed(code, reference), which any
+// later statement of the pipeline can compose. When the coupon is unavailable (CouponUnavailable:
+// unknown, ended, outside its window or used up) or the party has used its share
+// (PartyLimitReached) the pipeline fails and rolls back, nothing is counted, and of any number of
+// concurrent redemptions exactly as many succeed as the limits allow: the statement counts the
+// redemption against both limits, and the constraints of the counters refuse it past either.
 func (o Ops) Redeem(code CouponCode, party runtime.Arg[int64],
-	reference CheckoutReference) Redemption {
+	reference CheckoutReference) *runtime.RowFuture[int64] {
 	if reference == (CheckoutReference{}) {
 		panic("pricing: Redeem of the zero CheckoutReference (ParseCheckoutReference makes one)")
 	}
@@ -213,7 +197,11 @@ func (o Ops) Redeem(code CouponCode, party runtime.Arg[int64],
 	ref := reference.s
 	o.pl.LockRedemption(string(code), ref, o.tenant)
 	o.pl.RecordRedemption(o.tenant, string(code), ref, party)
-	found := o.pl.RedemptionOf(o.tenant, string(code), ref, party).AssertFound().Label(
-		labelRedeem)
-	return Redemption{found, o.pl.CouponTerms(o.tenant, string(code))}
+	return o.pl.RedemptionOf(o.tenant, string(code), ref, party).AssertFound().Label(labelRedeem)
+}
+
+// RedeemedTerms reads the terms of what the coupon redeemed for the reference (DiscountFrom makes a
+// Discount of them), as Redeemed defines it.
+func (o Ops) RedeemedTerms(code CouponCode, reference CheckoutReference) *runtime.RowFuture[Terms] {
+	return o.pl.RedeemedTerms(Redeemed(platform.TenantID(o.tenant), &code, reference))
 }

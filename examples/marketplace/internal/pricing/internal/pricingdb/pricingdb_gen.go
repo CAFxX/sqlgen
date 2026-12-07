@@ -24,7 +24,7 @@ type Queries struct {
 	cache       *rt.StmtCache
 	txCache     *rt.TxStmtCache
 	usePrepared bool
-	fastSlots   *[10]atomic.Pointer[rt.ManagedStmt]
+	fastSlots   *[9]atomic.Pointer[rt.ManagedStmt]
 }
 
 // New creates a new Queries instance with a dedicated StmtCache configured by opts. The views made by
@@ -34,7 +34,7 @@ func New(db *sql.DB, opts ...runtime.CacheOption) *Queries {
 		db:          db,
 		cache:       rt.NewStmtCache(opts...),
 		usePrepared: true,
-		fastSlots:   new([10]atomic.Pointer[rt.ManagedStmt]),
+		fastSlots:   new([9]atomic.Pointer[rt.ManagedStmt]),
 	}
 }
 
@@ -1807,97 +1807,100 @@ func (pl *Pipeline) RedemptionOf(tenantID int64, code string, reference string, 
 	return (*runtime.RowFuture[int64])(fut)
 }
 
-// CouponTermsCols selects output columns of CouponTerms: OR the CouponTermsCol<X> constants together. The zero value
+// RedeemedTermsCols selects output columns of RedeemedTerms: OR the RedeemedTermsCol<X> constants together. The zero value
 // selects every column; a bit that is not one of the constants makes the call fail with
 // runtime.ErrInvalidArgument.
-type CouponTermsCols uint64
+type RedeemedTermsCols uint64
 
 const (
-	CouponTermsColPromotionID CouponTermsCols = 1 << 0
-	CouponTermsColKind        CouponTermsCols = 1 << 1
-	CouponTermsColPercentBps  CouponTermsCols = 1 << 2
-	CouponTermsColAmountMinor CouponTermsCols = 1 << 3
-	CouponTermsColSellerID    CouponTermsCols = 1 << 4
-	CouponTermsColsAll        CouponTermsCols = (1 << 5) - 1
+	RedeemedTermsColPromotionID RedeemedTermsCols = 1 << 0
+	RedeemedTermsColKind        RedeemedTermsCols = 1 << 1
+	RedeemedTermsColPercentBps  RedeemedTermsCols = 1 << 2
+	RedeemedTermsColAmountMinor RedeemedTermsCols = 1 << 3
+	RedeemedTermsColSellerID    RedeemedTermsCols = 1 << 4
+	RedeemedTermsColsAll        RedeemedTermsCols = (1 << 5) - 1
 )
 
-type paramsCouponTerms struct {
-	TenantID   int64
-	Code       string
-	SelectCols CouponTermsCols
+type paramsRedeemedTerms struct {
+	Redeemed   runtime.Query
+	SelectCols RedeemedTermsCols
 }
 
-var descCouponTerms = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
-	Name:      "CouponTerms",
-	Package:   "pricingdb",
-	StmtVerb:  rt.VerbSelect,
-	StaticSQL: "SELECT p.id AS promotion_id, p.kind, p.percent_bps, p.amount_minor, p.seller_id\nFROM pricing.coupons c\nJOIN pricing.promotions p ON p.tenant_id = c.tenant_id AND p.id = c.promotion_id\nWHERE c.tenant_id = $1 AND c.code = $2",
-	Segments:  []string{"SELECT ", "\n", "FROM pricing.coupons c\nJOIN pricing.promotions p ON p.tenant_id = c.tenant_id AND p.id = c.promotion_id\nWHERE c.tenant_id = ", " AND c.code = ", "", ""},
+var descRedeemedTerms = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:     "RedeemedTerms",
+	Package:  "pricingdb",
+	StmtVerb: rt.VerbSelect,
+	Segments: []string{"SELECT ", "\n", "FROM (", ") AS t", ""},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotSelectCols},
 		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotQuery},
 		{Kind: rt.SlotSelectGuardHaving},
 	},
-	SelectColExprs: []string{"p.id AS promotion_id", "p.kind", "p.percent_bps", "p.amount_minor", "p.seller_id"},
+	SelectColExprs: []string{"t.promotion_id", "t.kind", "t.percent_bps", "t.amount_minor", "t.seller_id"},
 	ResultCols:     []string{"promotion_id", "kind", "percent_bps", "amount_minor", "seller_id"},
+	NumSubs:        1,
 })
 
-func expandCouponTermsParams(dst *[]any, dialect rt.Dialect, p paramsCouponTerms) error {
+func expandRedeemedTermsParams(dst *[]any, dialect rt.Dialect, p paramsRedeemedTerms) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("pricingdb.CouponTerms", uint64(p.SelectCols), uint64(CouponTermsColsAll)); err != nil {
+	if err := rt.CheckCols("pricingdb.RedeemedTerms", uint64(p.SelectCols), uint64(RedeemedTermsColsAll)); err != nil {
 		return err
 	}
-	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, p.Code)
+	if err := rt.AppendQueryArgs(&p.Redeemed, dst, sqlEngine, "pricingdb.RedeemedTerms", "Redeemed"); err != nil {
+		return err
+	}
 	return nil
 }
 
-func expandCouponTermsArgs(dst *[]any, dialect rt.Dialect, params any) error {
-	return expandCouponTermsParams(dst, dialect, params.(paramsCouponTerms))
+func expandRedeemedTermsArgs(dst *[]any, dialect rt.Dialect, params any) error {
+	return expandRedeemedTermsParams(dst, dialect, params.(paramsRedeemedTerms))
 }
 
-func computeCouponTermsKey(p paramsCouponTerms) (rt.VariantKey, uint64, uint64, int) {
+func computeRedeemedTermsKey(p paramsRedeemedTerms) (rt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	colMask = uint64(p.SelectCols & CouponTermsColsAll)
-	if colMask == uint64(CouponTermsColsAll) {
+	colMask = uint64(p.SelectCols & RedeemedTermsColsAll)
+	if colMask == uint64(RedeemedTermsColsAll) {
 		colMask = 0
 	}
 	var flagMask uint64
 	var orderSpec rt.Order
 	var hasSeek bool
 	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
-	approxArgs := 6
-	vk := rt.MakeVariantKey(descCouponTerms.StmtID, colMask, flagMask, orderKey)
+	approxArgs := 5
+	var d0 uint64
+	d0 = rt.QueryShapeTag(p.Redeemed)
+	vk := rt.MakeVariantKey(descRedeemedTerms.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
-// CouponTermsQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func CouponTermsQuery(tenantID int64, code string, selectCols ...CouponTermsCols) runtime.Query {
-	p := paramsCouponTerms{
-		TenantID:   tenantID,
-		Code:       code,
+// RedeemedTermsQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
+func RedeemedTermsQuery(redeemed runtime.Query, selectCols ...RedeemedTermsCols) runtime.Query {
+	p := paramsRedeemedTerms{
+		Redeemed:   redeemed,
 		SelectCols: rt.OrCols(selectCols),
 	}
-	_, colMask, flagMask, _ := computeCouponTermsKey(p)
+	_, colMask, flagMask, _ := computeRedeemedTermsKey(p)
+	var subsBuf [1]runtime.Query
+	subsBuf[0] = p.Redeemed
 	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
+		Subs:     subsBuf[:],
 	}
-	return rt.NewQuery(descCouponTerms, in, p, expandCouponTermsArgs)
+	return rt.NewQuery(descRedeemedTerms, in, p, expandRedeemedTermsArgs)
 }
 
-func scanCouponTermsRow(scanner interface{ Scan(...any) error }, dst *Terms, colMask uint64) error {
+func scanRedeemedTermsRow(scanner interface{ Scan(...any) error }, dst *Terms, colMask uint64) error {
 	_ = colMask
 	var item Terms
 	var scanBuf [5]any
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
-		effMask = uint64(CouponTermsColsAll)
+		effMask = uint64(RedeemedTermsColsAll)
 	}
 	if (effMask & (1 << 0)) != 0 {
 		scanBuf[scanCount] = &item.PromotionID
@@ -1927,31 +1930,33 @@ func scanCouponTermsRow(scanner interface{ Scan(...any) error }, dst *Terms, col
 	return nil
 }
 
-func (q *Queries) CouponTerms(ctx context.Context, tenantID int64, code string, selectCols ...CouponTermsCols) (Terms, error) {
+func (q *Queries) RedeemedTerms(ctx context.Context, redeemed runtime.Query, selectCols ...RedeemedTermsCols) (Terms, error) {
 	var zero Terms
-	p := paramsCouponTerms{
-		TenantID:   tenantID,
-		Code:       code,
+	p := paramsRedeemedTerms{
+		Redeemed:   redeemed,
 		SelectCols: rt.OrCols(selectCols),
 	}
-	vk, colMask, flagMask, approxArgs := computeCouponTermsKey(p)
+	vk, colMask, flagMask, approxArgs := computeRedeemedTermsKey(p)
 	_ = colMask
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	defer rt.ReleaseArgs(argBuf)
-	if err := expandCouponTermsParams(argBuf, sqlDialect, p); err != nil {
+	if err := expandRedeemedTermsParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	var subsBuf [1]runtime.Query
+	subsBuf[0] = p.Redeemed
 	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
+		Subs:     subsBuf[:],
 	}
 	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descCouponTerms.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[9]), sqlDialect, descCouponTerms, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descRedeemedTerms.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descRedeemedTerms, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
 	var item Terms
-	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanCouponTermsRow(sqlRow, &item, colMask))
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanRedeemedTermsRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1959,25 +1964,23 @@ func (q *Queries) CouponTerms(ctx context.Context, tenantID int64, code string, 
 	return item, nil
 }
 
-func (pl *Pipeline) CouponTerms(tenantID int64, code string, selectCols ...CouponTermsCols) *runtime.RowFuture[Terms] {
-	p := paramsCouponTerms{
-		TenantID:   tenantID,
-		Code:       code,
+func (pl *Pipeline) RedeemedTerms(redeemed runtime.Query, selectCols ...RedeemedTermsCols) *runtime.RowFuture[Terms] {
+	p := paramsRedeemedTerms{
+		Redeemed:   redeemed,
 		SelectCols: rt.OrCols(selectCols),
 	}
-	vk, colMask, flagMask, approxArgs := computeCouponTermsKey(p)
+	vk, colMask, flagMask, approxArgs := computeRedeemedTermsKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)
-	expandErr := expandCouponTermsParams(argBuf, sqlDialect, p)
+	expandErr := expandRedeemedTermsParams(argBuf, sqlDialect, p)
+	var subsBuf [1]runtime.Query
+	subsBuf[0] = p.Redeemed
 	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
+		Subs:     subsBuf[:],
 	}
-	var slot *atomic.Pointer[rt.ManagedStmt]
-	if pl.q != nil {
-		slot = &pl.q.fastSlots[9]
-	}
-	fut := rt.QueueRow(pl.p, descCouponTerms.StmtID, descCouponTerms, in, vk, rt.FastSlot(colMask, slot), argBuf, expandErr,
-		func(rs rt.RowScanner, dst *Terms) error { return scanCouponTermsRow(rs, dst, colMask) },
+	fut := rt.QueueRow(pl.p, descRedeemedTerms.StmtID, descRedeemedTerms, in, vk, nil, argBuf, expandErr,
+		func(rs rt.RowScanner, dst *Terms) error { return scanRedeemedTermsRow(rs, dst, colMask) },
 	)
 	return (*runtime.RowFuture[Terms])(fut)
 }
@@ -2207,14 +2210,14 @@ func (pl *Pipeline) Quote(priced runtime.Query, listingIDs []int64, selectCols .
 type paramsEffectivePrices struct {
 	Offers   runtime.Query
 	TenantID int64
-	At       time.Time
+	At       *time.Time
 }
 
 var descEffectivePrices = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "EffectivePrices",
 	Package:  "pricingdb",
 	StmtVerb: rt.VerbSelect,
-	Segments: []string{"SELECT o.listing_id, o.seller_id, o.variant_id, h.price_minor\n", "FROM (", ") AS o\nCROSS JOIN LATERAL (\n  SELECT lp.price_minor FROM pricing.listing_prices lp\n  WHERE lp.tenant_id = ", " AND lp.listing_id = o.listing_id\n    AND lp.period @> CAST(", " AS timestamptz)\n  LIMIT 1) AS h", ""},
+	Segments: []string{"SELECT o.listing_id, o.seller_id, o.variant_id, h.price_minor\n", "FROM (", ") AS o\nCROSS JOIN LATERAL (\n  SELECT lp.price_minor FROM pricing.listing_prices lp\n  WHERE lp.tenant_id = ", " AND lp.listing_id = o.listing_id\n    AND lp.period @> COALESCE(CAST(", " AS timestamptz), statement_timestamp())\n  LIMIT 1) AS h", ""},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotColPreds},
 		{Kind: rt.SlotQuery},
@@ -2255,7 +2258,7 @@ func computeEffectivePricesKey(p paramsEffectivePrices) (rt.VariantKey, uint64, 
 }
 
 // EffectivePricesQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func EffectivePricesQuery(offers runtime.Query, tenantID int64, at time.Time) runtime.Query {
+func EffectivePricesQuery(offers runtime.Query, tenantID int64, at *time.Time) runtime.Query {
 	p := paramsEffectivePrices{
 		Offers:   offers,
 		TenantID: tenantID,
@@ -2275,14 +2278,14 @@ func EffectivePricesQuery(offers runtime.Query, tenantID int64, at time.Time) ru
 type paramsPricedOffers struct {
 	Prices   runtime.Query
 	TenantID int64
-	At       time.Time
+	At       *time.Time
 }
 
 var descPricedOffers = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:     "PricedOffers",
 	Package:  "pricingdb",
 	StmtVerb: rt.VerbSelect,
-	Segments: []string{"SELECT e.listing_id, e.seller_id, e.variant_id, e.price_minor,\n       COALESCE(d.discount_minor, 0)::bigint AS discount_minor, d.promotion_id,\n       e.price_minor - COALESCE(d.discount_minor, 0) AS payable_minor\n", "FROM (", ") AS e\nLEFT JOIN LATERAL (\n  SELECT p.id AS promotion_id,\n         CASE p.kind\n           WHEN 'percent' THEN div(e.price_minor::numeric * p.percent_bps, 10000)::bigint\n           ELSE least(p.amount_minor, e.price_minor)\n         END AS discount_minor\n  FROM pricing.promotions p\n  WHERE p.tenant_id = ", " AND NOT p.needs_coupon AND p.status = 'active'\n    AND p.period @> CAST(", " AS timestamptz)\n    AND (p.seller_id IS NULL OR p.seller_id = e.seller_id)\n  ORDER BY discount_minor DESC, p.id\n  LIMIT 1) AS d ON true", ""},
+	Segments: []string{"SELECT e.listing_id, e.seller_id, e.variant_id, e.price_minor,\n       COALESCE(d.discount_minor, 0)::bigint AS discount_minor, d.promotion_id,\n       e.price_minor - COALESCE(d.discount_minor, 0) AS payable_minor\n", "FROM (", ") AS e\nLEFT JOIN LATERAL (\n  SELECT p.id AS promotion_id,\n         CASE p.kind\n           WHEN 'percent' THEN div(e.price_minor::numeric * p.percent_bps, 10000)::bigint\n           ELSE least(p.amount_minor, e.price_minor)\n         END AS discount_minor\n  FROM pricing.promotions p\n  WHERE p.tenant_id = ", " AND NOT p.needs_coupon AND p.status = 'active'\n    AND p.period @> COALESCE(CAST(", " AS timestamptz), statement_timestamp())\n    AND (p.seller_id IS NULL OR p.seller_id = e.seller_id)\n  ORDER BY discount_minor DESC, p.id\n  LIMIT 1) AS d ON true", ""},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotColPreds},
 		{Kind: rt.SlotQuery},
@@ -2323,7 +2326,7 @@ func computePricedOffersKey(p paramsPricedOffers) (rt.VariantKey, uint64, uint64
 }
 
 // PricedOffersQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func PricedOffersQuery(prices runtime.Query, tenantID int64, at time.Time) runtime.Query {
+func PricedOffersQuery(prices runtime.Query, tenantID int64, at *time.Time) runtime.Query {
 	p := paramsPricedOffers{
 		Prices:   prices,
 		TenantID: tenantID,
@@ -2338,4 +2341,65 @@ func PricedOffersQuery(prices runtime.Query, tenantID int64, at time.Time) runti
 		Subs:     subsBuf[:],
 	}
 	return rt.NewQuery(descPricedOffers, in, p, expandPricedOffersArgs)
+}
+
+type paramsRedeemed struct {
+	TenantID  int64
+	Code      *string
+	Reference string
+}
+
+var descRedeemed = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:      "Redeemed",
+	Package:   "pricingdb",
+	StmtVerb:  rt.VerbSelect,
+	StaticSQL: "SELECT p.id AS promotion_id, p.kind, p.percent_bps, p.amount_minor, p.seller_id\nFROM pricing.redemptions r\nJOIN pricing.coupons c ON c.tenant_id = r.tenant_id AND c.id = r.coupon_id\nJOIN pricing.promotions p ON p.tenant_id = c.tenant_id AND p.id = c.promotion_id\nWHERE r.tenant_id = $1 AND c.code = CAST($2 AS text)\n  AND r.reference = $3",
+	Segments:  []string{"SELECT p.id AS promotion_id, p.kind, p.percent_bps, p.amount_minor, p.seller_id\n", "FROM pricing.redemptions r\nJOIN pricing.coupons c ON c.tenant_id = r.tenant_id AND c.id = r.coupon_id\nJOIN pricing.promotions p ON p.tenant_id = c.tenant_id AND p.id = c.promotion_id\nWHERE r.tenant_id = ", " AND c.code = CAST(", " AS text)\n  AND r.reference = ", "", ""},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotSelectGuardHaving},
+	},
+})
+
+func expandRedeemedParams(dst *[]any, dialect rt.Dialect, p paramsRedeemed) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.Code)
+	*dst = append(*dst, p.Reference)
+	return nil
+}
+
+func expandRedeemedArgs(dst *[]any, dialect rt.Dialect, params any) error {
+	return expandRedeemedParams(dst, dialect, params.(paramsRedeemed))
+}
+
+func computeRedeemedKey(p paramsRedeemed) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 7
+	vk := rt.MakeVariantKey(descRedeemed.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// RedeemedQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
+func RedeemedQuery(tenantID int64, code *string, reference string) runtime.Query {
+	p := paramsRedeemed{
+		TenantID:  tenantID,
+		Code:      code,
+		Reference: reference,
+	}
+	_, colMask, flagMask, _ := computeRedeemedKey(p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return rt.NewQuery(descRedeemed, in, p, expandRedeemedArgs)
 }

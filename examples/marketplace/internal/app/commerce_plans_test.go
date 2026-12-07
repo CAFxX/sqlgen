@@ -48,7 +48,7 @@ func TestCommerceWorkGrowsWithTheDataWhateverThePlannerKnows(t *testing.T) {
 			now := time.Now()
 			quote := func(at time.Time, listings []int64) testpg.ReadCase {
 				return func(p *runtime.Pipeline) error {
-					_, err := pricing.In(p, tn.ID).Quote(at, listings)
+					_, err := pricing.In(p, tn.ID).Quote(pricing.At(at), listings)
 					return err
 				}
 			}
