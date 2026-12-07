@@ -81,7 +81,8 @@ func TestARequestIsWhatCanBeStored(t *testing.T) {
 // an error.
 func TestAPlacementRacedOutOfALineIsUnorderable(t *testing.T) {
 	t.Parallel()
-	err := &runtime.RolledBackError{Cause: &runtime.AssertionError{Label: "orders: place the order"}}
+	placement := &runtime.AssertionError{Label: "orders: place the order"}
+	err := &runtime.RolledBackError{Cause: placement}
 	if r, ok := orders.AsRefusal(err); !ok || r != orders.Unorderable {
 		t.Fatalf("%v is %v, %v", err, r, ok)
 	}
