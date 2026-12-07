@@ -399,7 +399,9 @@ func (o Ops) Activate(id int64) *Activation {
 // edges go in one call. It returns the subject (from) of each relation it wrote: one that was
 // there already is not written again. The products made part of a bundle are held until the
 // transaction ends, as the writes of their children hold them, and before the bundle graph's lock:
-// a transaction that writes bundle edges after other writes of their products keeps the order.
+// a transaction that writes bundle edges after other writes of their products keeps the order. A
+// part that did not exist when they were locked (created while the write waited for the graph) is
+// skipped, as an unknown slug is: relating it would lock it after the graph's lock.
 func (o Ops) ImportRelations(relations []RelationInput) (*runtime.SliceFuture[int64], error) {
 	var edges []RelationInput
 	for _, r := range relations {
@@ -412,14 +414,14 @@ func (o Ops) ImportRelations(relations []RelationInput) (*runtime.SliceFuture[in
 			MaxBundleEdgesPerImport)
 	}
 	if len(edges) == 0 {
-		return o.pl.ImportRelations(relations, o.tenant), nil
+		return o.pl.ImportRelations(relations, o.tenant, runtime.Val("{}")), nil
 	}
 	platform.RequireReadCommitted(o.pl.Runtime(), string(RuleReadCommitted))
-	o.pl.LockProducts(o.tenant, productSlugs(edges, func(r RelationInput) string {
+	held := o.pl.LockProducts(o.tenant, productSlugs(edges, func(r RelationInput) string {
 		return r.FromSlug
-	}))
+	})).Arg()
 	o.pl.LockBundleGraph(o.tenant)
-	written := o.pl.ImportRelations(relations, o.tenant)
+	written := o.pl.ImportRelations(relations, o.tenant, held)
 	bundles := productSlugs(edges, func(r RelationInput) string { return r.ToSlug })
 	o.pl.BundleContainers(o.tenant, bundles, MaxBundleContainers).AssertRows(0).Label(
 		string(RuleBundleContainers))
