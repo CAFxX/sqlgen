@@ -1,0 +1,249 @@
+package: pricingdb
+out: internal/pricingdb/pricingdb_gen.go
+dialect: postgres
+
+# Statements that need another module's data compose its public query (a :name:sqlgen.Query slot):
+# the offers of sellers. This module never reads sellers' tables. Every statement carries the
+# tenant predicate itself.
+
+statements:
+  # ---- Price history ----
+
+  # The history follows the asking prices (FollowAskingPrices): :asking is the sellers module's
+  # query of the listings a write of asking prices changed (listing_id, price_minor), composed by
+  # the statements below in the pipeline of that write, after it. Two statements, after the check
+  # that the transaction is READ COMMITTED (platform.RequireReadCommitted: what follows the wait
+  # for a listing's row must see what the writer it waited for committed): the end of each open
+  # period whose price is not the asking price, at the instant of that statement
+  # (statement_timestamp(): when the change is made, not when its transaction began, which may be
+  # long before), which it returns, then a period from that instant for each listing whose open
+  # period is not at its asking price (or that has none: a new listing). One statement with the
+  # update in a data-modifying CTE would find the open period it is ending still open: the
+  # sub-statements of a WITH see the same snapshot. A listing whose price in force is its asking
+  # price is left alone, which makes a retry harmless. A period is ended only when it began before
+  # the instant of the end (strictly, so no period is empty), which a period that an earlier change
+  # opened did: that change committed before this one could get the listing's row (or it is an
+  # earlier statement of this transaction), and the instant of a statement is when it starts. An
+  # open period that begins later (in the future: a bypassing writer's, or one of a clock set back)
+  # is not ended, and the unique index of open periods refuses the new one instead: see
+  # PriceOverlaps. Periods that never overlap are this discipline (a period is ended where the
+  # next begins, nothing is written into the past or the future, and nothing but the end of a
+  # period is ever updated), not a constraint: see ARCHITECTURE.md, "What the database
+  # guarantees".
+  # The changes of one listing's price take turns on the listing's row, which the write of its
+  # asking price locks until its transaction ends (an UPDATE, or an upsert, does): see
+  # sellers.PriceHistory. Without the turns, two writers of a listing that has no open period
+  # would both insert one, and the second would be refused by the unique index for having raced
+  # the first instead of following it.
+  - name: EndOpenPrices
+    kind: one
+    sql: |
+      WITH ended AS (
+        UPDATE pricing.listing_prices lp
+        SET period = tstzrange(lower(lp.period), statement_timestamp(), '[)')
+        FROM (:asking:sqlgen.Query) AS a
+        WHERE lp.tenant_id = :tenant_id:int64 AND lp.listing_id = a.listing_id
+          AND upper_inf(lp.period) AND lp.price_minor <> a.price_minor
+          AND lower(lp.period) < statement_timestamp()
+      )
+      SELECT statement_timestamp() AS at:time.Time
+
+  - name: StartPrices
+    kind: exec
+    sql: |
+      INSERT INTO pricing.listing_prices (tenant_id, listing_id, period, price_minor)
+      SELECT :tenant_id:int64, a.listing_id,
+             tstzrange(CAST(:at:Arg[time.Time] AS timestamptz), NULL, '[)'), a.price_minor
+      FROM (:asking:sqlgen.Query) AS a
+      WHERE NOT EXISTS (SELECT 1 FROM pricing.listing_prices lp WHERE lp.tenant_id = :tenant_id
+        AND lp.listing_id = a.listing_id AND upper_inf(lp.period)
+        AND lp.price_minor = a.price_minor)
+      ORDER BY a.listing_id
+
+  - name: PriceHistory
+    kind: many
+    result_type: PricePeriod
+    sql: |
+      SELECT lower(period) AS valid_from:time.Time, upper(period) AS valid_to:*time.Time,
+             price_minor:int64
+      FROM pricing.listing_prices
+      WHERE tenant_id = :tenant_id:int64 AND listing_id = :listing_id:int64
+      ORDER BY lower(period) DESC
+      LIMIT :limit:int64
+
+  # ---- Promotions and coupons ----
+
+  # An automatic promotion (one that needs no coupon) is counted in the same statement; the
+  # counter's constraint says how many a marketplace may have.
+  - name: CreatePromotion
+    kind: one
+    sql: |
+      WITH counted AS (
+        INSERT INTO pricing.promotion_counts (tenant_id, automatic)
+        SELECT :tenant_id:int64, 1 WHERE NOT :needs_coupon:bool
+        ON CONFLICT (tenant_id) DO UPDATE
+          SET automatic = pricing.promotion_counts.automatic + 1
+      )
+      INSERT INTO pricing.promotions (tenant_id, name, kind, percent_bps, amount_minor, seller_id,
+        needs_coupon, period)
+      VALUES (:tenant_id, :name:string, :kind:string, :percent_bps:*int32,
+        :amount_minor:*int64, :seller_id:*int64, :needs_coupon,
+        tstzrange(CAST(:starts_at:time.Time AS timestamptz),
+          CAST(:ends_at:*time.Time AS timestamptz), '[)'))
+      RETURNING id:int64
+
+  # Ending an automatic promotion gives its place back. It returns the id of the promotion it
+  # ended: none when it had ended.
+  - name: EndPromotion
+    kind: many
+    sql: |
+      WITH ended AS (
+        UPDATE pricing.promotions SET status = 'ended'
+        WHERE tenant_id = :tenant_id:int64 AND id = :id:int64 AND status = 'active'
+        RETURNING id, needs_coupon
+      ), freed AS (
+        UPDATE pricing.promotion_counts SET automatic = automatic - 1
+        WHERE tenant_id = :tenant_id AND EXISTS (SELECT 1 FROM ended WHERE NOT needs_coupon)
+      )
+      SELECT e.id:int64 FROM ended e
+
+  # A page of promotions, oldest first, after the id of the last one seen.
+  - name: ListPromotions
+    kind: many
+    result_type: Promotion
+    sql: |
+      SELECT p.id:int64, p.name:string, p.kind:string, p.percent_bps:*int32,
+             p.amount_minor:*int64, p.seller_id:*int64, p.needs_coupon:bool,
+             lower(p.period) AS starts_at:time.Time, upper(p.period) AS ends_at:*time.Time,
+             p.status:string
+      FROM pricing.promotions p
+      WHERE p.tenant_id = :tenant_id:int64 AND p.id > :after_id:int64
+      ORDER BY p.id
+      LIMIT :limit:int64
+
+  - name: CreateCoupon
+    kind: one
+    sql: |
+      INSERT INTO pricing.coupons (tenant_id, promotion_id, code, max_redemptions, max_per_party)
+      VALUES (:tenant_id:int64, :promotion_id:Arg[int64], :code:string, :max_redemptions:*int64,
+        :max_per_party:int32)
+      RETURNING id:int64
+
+  - name: GetCoupon
+    kind: one
+    result_type: Coupon
+    sql: |
+      SELECT c.id:int64, c.promotion_id:int64, c.code:string, c.max_redemptions:*int64,
+             c.max_per_party:int32, c.redeemed_count:int64, c.status:string
+      FROM pricing.coupons c
+      WHERE c.tenant_id = :tenant_id:int64 AND c.code = :code:string
+
+  # ---- Redemption ----
+
+  # The attempts at one redemption (a coupon and a reference: the checkout and its retries) take
+  # turns, so that the one that waits finds what the first recorded and records nothing.
+  - name: LockRedemption
+    kind: exec
+    sql: |
+      SELECT pg_advisory_xact_lock(hashtextextended('pricing.redemption:' || :code:string || ':' ||
+        :reference:string, :tenant_id:int64))
+
+  # A redemption is four statements of one pipeline, the lock first. The second records it, when
+  # the coupon and its promotion are active and inside the window and the reference is new (a
+  # repeat of a reference, a retry, records nothing): the party's count and the coupon's go up by
+  # one and the redemption is written, in one statement, and the constraints of the counters (see
+  # the migration) refuse a party past its share and a coupon past its limit. The third reads the
+  # redemption back, which is what the last, the promotion's terms, goes with: it finds none when
+  # the recording took nothing and there was nothing to repeat, and the facade asserts that.
+  - name: RecordRedemption
+    kind: exec
+    sql: |
+      WITH due AS (
+        SELECT c.id, c.max_per_party
+        FROM pricing.coupons c
+        JOIN pricing.promotions p ON p.tenant_id = c.tenant_id AND p.id = c.promotion_id
+        WHERE c.tenant_id = :tenant_id:int64 AND c.code = :code:string AND c.status = 'active'
+          AND p.status = 'active' AND p.period @> statement_timestamp()
+          AND NOT EXISTS (SELECT 1 FROM pricing.redemptions r WHERE r.tenant_id = c.tenant_id
+            AND r.coupon_id = c.id AND r.reference = :reference:string)
+      ), party AS (
+        INSERT INTO pricing.coupon_parties (tenant_id, coupon_id, party_id, max_per_party,
+          redeemed_count)
+        SELECT :tenant_id, d.id, :party_id:Arg[int64], d.max_per_party, 1 FROM due d
+        ON CONFLICT (tenant_id, coupon_id, party_id) DO UPDATE
+          SET redeemed_count = pricing.coupon_parties.redeemed_count + 1
+        RETURNING coupon_id
+      ), counted AS (
+        UPDATE pricing.coupons c SET redeemed_count = c.redeemed_count + 1
+        FROM party WHERE c.tenant_id = :tenant_id AND c.id = party.coupon_id
+        RETURNING c.id
+      )
+      INSERT INTO pricing.redemptions (tenant_id, coupon_id, party_id, reference)
+      SELECT :tenant_id, c.id, :party_id, :reference FROM counted c
+
+  - name: RedemptionOf
+    kind: one
+    sql: |
+      SELECT r.id:int64
+      FROM pricing.redemptions r
+      JOIN pricing.coupons c ON c.tenant_id = r.tenant_id AND c.id = r.coupon_id
+      WHERE r.tenant_id = :tenant_id:int64 AND c.code = :code:string
+        AND r.reference = :reference:string AND r.party_id = :party_id:Arg[int64]
+
+  - name: CouponTerms
+    kind: one
+    result_type: Terms
+    sql: |
+      SELECT p.id AS promotion_id:int64, p.kind:string, p.percent_bps:*int32,
+             p.amount_minor:*int64, p.seller_id:*int64
+      FROM pricing.coupons c
+      JOIN pricing.promotions p ON p.tenant_id = c.tenant_id AND p.id = c.promotion_id
+      WHERE c.tenant_id = :tenant_id:int64 AND c.code = :code:string
+
+  # ---- What a buyer pays ----
+
+  # The price of each listing named, as the contracts define it at :at, for listings on sale. The
+  # listings are a list, which the contract's subquery is probed with: the work grows with the
+  # list and not with the marketplace.
+  - name: Quote
+    kind: many
+    result_type: Quoted
+    sql: |
+      SELECT q.listing_id:int64, q.price_minor:int64, q.discount_minor:int64,
+             q.promotion_id:*int64, q.payable_minor:int64
+      FROM (:priced:sqlgen.Query) AS q
+      WHERE q.listing_id IN (:listing_ids:[]int64)
+      ORDER BY q.listing_id
+
+  # ---- Public query contracts (see contract.go) ----
+
+  - name: EffectivePrices
+    kind: subquery
+    sql: |
+      SELECT o.listing_id, o.seller_id, o.variant_id, h.price_minor
+      FROM (:offers:sqlgen.Query) AS o
+      CROSS JOIN LATERAL (
+        SELECT lp.price_minor FROM pricing.listing_prices lp
+        WHERE lp.tenant_id = :tenant_id:int64 AND lp.listing_id = o.listing_id
+          AND lp.period @> CAST(:at:time.Time AS timestamptz)
+        LIMIT 1) AS h
+
+  - name: PricedOffers
+    kind: subquery
+    sql: |
+      SELECT e.listing_id, e.seller_id, e.variant_id, e.price_minor,
+             COALESCE(d.discount_minor, 0)::bigint AS discount_minor, d.promotion_id,
+             e.price_minor - COALESCE(d.discount_minor, 0) AS payable_minor
+      FROM (:prices:sqlgen.Query) AS e
+      LEFT JOIN LATERAL (
+        SELECT p.id AS promotion_id,
+               CASE p.kind
+                 WHEN 'percent' THEN div(e.price_minor::numeric * p.percent_bps, 10000)::bigint
+                 ELSE least(p.amount_minor, e.price_minor)
+               END AS discount_minor
+        FROM pricing.promotions p
+        WHERE p.tenant_id = :tenant_id:int64 AND NOT p.needs_coupon AND p.status = 'active'
+          AND p.period @> CAST(:at:time.Time AS timestamptz)
+          AND (p.seller_id IS NULL OR p.seller_id = e.seller_id)
+        ORDER BY discount_minor DESC, p.id
+        LIMIT 1) AS d ON true

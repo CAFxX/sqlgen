@@ -68,7 +68,11 @@ CREATE INDEX listings_storefront ON sellers.listings (tenant_id, price_minor, id
     WHERE state = 'published';
 CREATE INDEX listings_by_variant ON sellers.listings (tenant_id, variant_id)
     WHERE state = 'published';
-CREATE INDEX listings_by_seller ON sellers.listings (tenant_id, seller_id, state);
+-- A seller's listings, with their state to read but not to search by: as a key column, the state
+-- lets a planner that believes the table tiny find a listing by id among all the published ones
+-- of the tenant (a skip scan over the sellers), which costs the marketplace instead of the key's
+-- one probe (pricing's TestQuoteWorkIsPerQuotedListing).
+CREATE INDEX listings_by_seller ON sellers.listings (tenant_id, seller_id) INCLUDE (state);
 
 -- A published listing needs an active seller, but no constraint says so: the sellers module's
 -- statements publish only for an active seller (holding the seller row FOR SHARE) and pause a

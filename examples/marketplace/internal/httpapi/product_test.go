@@ -175,7 +175,7 @@ func TestProductPageShowsNothingNeverOnSale(t *testing.T) {
 // by level. Contents past the bounds of that are left out, which the page says and the log tells.
 func TestBundleGraphWithManyPaths(t *testing.T) {
 	t.Parallel()
-	d := testpg.Get(t)
+	d := testpg.Fresh(t) // the cycle below is a state the write side refuses
 	s := d.NewShop(t)
 	config, log := shopAPI(t, d, s), new(syncBuffer)
 	config.Log = slog.New(slog.NewTextHandler(log, nil))
@@ -202,7 +202,12 @@ func TestBundleGraphWithManyPaths(t *testing.T) {
 		t.Errorf("contents %v, omitted %v, log %q", parts, got["components_omitted"],
 			log.b.String())
 	}
-	// a bundle that contains itself cannot be listed
+	// a bundle that contains itself cannot be listed (the database refuses to store one: the
+	// trigger is off to build what the read side must survive)
+	if _, err := d.Open(t, platform.RoleOwner, false).Exec(
+		`ALTER TABLE catalog.product_relations DISABLE TRIGGER USER`); err != nil {
+		t.Fatal(err)
+	}
 	s.Relate(t, top, catalog.PartOfBundle, level[0], 1)
 	got = productPage(t, d, h, top)
 	if got["components_omitted"] != true || len(items(got["components"])) != 0 ||
