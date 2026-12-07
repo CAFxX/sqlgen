@@ -434,8 +434,7 @@ func TestRealEnginePGWireTypesAfterOtherStatementsInTheSameFlush(t *testing.T) {
 // A statement that ends the transaction (COMMIT), or undoes what an earlier flush of it did (ROLLBACK TO
 // SAVEPOINT of a CREATE TEMP TABLE that shadowed a table), changes what a later forwarded value's statement
 // resolves to or the settings it travels in: the pipeline runs on the sequential path, and stores what the
-// sequential path stores. A column altered by an earlier flush than the one a forwarded value is queued in
-// (whose types are cached by then) is described again.
+// sequential path stores.
 func TestRealEnginePGWireTypesAfterTransactionControl(t *testing.T) {
 	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
@@ -482,24 +481,6 @@ func TestRealEnginePGWireTypesAfterTransactionControl(t *testing.T) {
 				pl := q.Pipeline(ctx)
 				pl.ScCommit()
 				pl.ScInsFwd(id, pl.ScSrc(1).Arg())
-				fut := pl.ScGet(id)
-				return fut, pl.Flush()
-			}},
-			{"ALTER TABLE in an earlier flush", 0, func(q *typq.Queries, id int64) (*runtime.RowFuture[float64],
-				error) {
-				for _, flush := range []func(pl *typq.Pipeline){
-					func(pl *typq.Pipeline) { pl.ScAlterReal() },
-					func(pl *typq.Pipeline) { pl.ScInsFwd(id+1000, pl.ScSrc(1).Arg()) }, // describes: real
-					func(pl *typq.Pipeline) { pl.ScAlterDouble() },
-				} {
-					pl := q.Pipeline(ctx)
-					flush(pl)
-					if err := pl.Flush(); err != nil {
-						return nil, err
-					}
-				}
-				pl := q.Pipeline(ctx)
-				pl.ScInsFwd(id, pl.ScSrc(1).Arg()) // must describe again: float8
 				fut := pl.ScGet(id)
 				return fut, pl.Flush()
 			}},

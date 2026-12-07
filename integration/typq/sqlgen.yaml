@@ -224,12 +224,6 @@ statements:
   - name: ScRollbackTo
     kind: exec
     sql: ROLLBACK TO SAVEPOINT sg_sp
-  - name: ScAlterReal
-    kind: exec
-    sql: ALTER TABLE sg_sc ALTER v TYPE real
-  - name: ScAlterDouble
-    kind: exec
-    sql: ALTER TABLE sg_sc ALTER v TYPE float8
   - name: ScCreateTemp
     kind: exec
     sql: CREATE TEMP TABLE sg_sc (id int8, v real) ON COMMIT DROP

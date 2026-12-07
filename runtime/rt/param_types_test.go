@@ -254,6 +254,9 @@ func TestChangesSchema(t *testing.T) {
 		`SET "search_path" TO s`, "SET SCHEMA 's'", "SET ROLE r", "SET LOCAL ROLE r",
 		"SET SESSION AUTHORIZATION r", "SET LOCAL SESSION AUTHORIZATION r", "SET database = d",
 		"RESET search_path", "RESET ALL", "RESET ROLE", "reset session authorization", "RESET LOCAL search_path;",
+		// the one-word spelling of SESSION AUTHORIZATION
+		"SET session_authorization = 'r'", "SET LOCAL SESSION_AUTHORIZATION TO r", `SET "session_authorization" = r`,
+		"RESET session_authorization",
 		// a setting name that is not followed by white space, `=`, `;`, `.` or a comment is not read as a name
 		`SET LOCAL U&"search\005fpath" TO s`, `SET U&"x" TO 1`, "SET x&y TO 1", "SET", "SET LOCAL", "SET SESSION",
 		"SET LOCAL x, y", `SET "x"y = 1`, `SET "x"TO 1`, `SET "unterminated`, "SET /* unterminated", "SET LOCAL x-1",
@@ -317,85 +320,6 @@ func TestChangesSchema(t *testing.T) {
 	}
 }
 
-// The descriptions cached by an earlier flush may describe what a later flush changes: a flush that ran a
-// statement that may change the schema (a CREATE, a ROLLBACK, ...) makes the next flush of a shape describe
-// it again; one that ran none (a SET of another setting, a SELECT) does not. CockroachDB, where more
-// statements count, as in changesSchema.
-func TestFlushForgetsParamTypesAfterASchemaChange(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	stmt := func(id uint32, verb StmtVerb, sql string) *QueryDescriptor {
-		return &QueryDescriptor{Name: sql, StmtID: id, StmtVerb: verb, Segments: []string{sql}}
-	}
-	for _, tc := range []struct {
-		sql              string
-		verb             StmtVerb
-		forgets, crdbToo bool
-	}{
-		{"CREATE TEMP TABLE orders (customer text)", VerbOther, true, true},
-		{"ROLLBACK TO SAVEPOINT s", VerbOther, true, true},
-		{"SELECT 1", VerbSelect, false, false},
-		{"SET LOCAL x = 1", VerbOther, false, false},
-		{"TRUNCATE orders", VerbOther, false, true}, // CockroachDB commits the transaction before it
-	} {
-		for _, eng := range []Engine{EnginePostgres, EngineCockroachDB} {
-			cfg := &mockDriverConfig{enableWire: true, describe: &fakeDescriber{}}
-			db := newMockDB(t, cfg)
-			cache := NewStmtCache()
-			flush := func(other *QueryDescriptor) {
-				t.Helper()
-				p := NewPipeline(ctx, db, cache, nil, false, eng)
-				producer := fwdRow(p, fwdGetOrder, "x")
-				fwdExec(p, fwdUpdate, 0.1, bound(p, producer.Arg()), int64(7))
-				if other != nil { // after the statement that needs the types: no fallback, it only runs
-					key := MakeVariantKey(other.StmtID, 0, 0, 0)
-					p.QueueExec(other.StmtID, other, RenderInput{}, key, nil, &[]any{}, nil)
-				}
-				if err := p.Flush(); err != nil {
-					t.Fatalf("%s: %v", tc.sql, err)
-				}
-			}
-			flush(nil)
-			flush(nil)
-			if n := cache.Stats().WireDescribes; n != 1 {
-				t.Fatalf("%s: %d describes of the same shape, want one", tc.sql, n)
-			}
-			flush(stmt(9701, tc.verb, tc.sql))
-			flush(nil)
-			want := uint64(1)
-			if tc.forgets && eng == EnginePostgres || tc.crdbToo && eng == EngineCockroachDB {
-				want = 2
-			}
-			if n := cache.Stats().WireDescribes; n != want {
-				t.Errorf("%s on %s: %d describes, want %d", tc.sql, eng, n, want)
-			}
-		}
-	}
-}
-
-// Only the engines that describe parameter types have descriptions to forget; none is forgotten without a
-// cache.
-func TestFlushForgetsParamTypesOnlyWhereTheyAreCached(t *testing.T) {
-	t.Parallel()
-	create := &QueryDescriptor{Name: "Create", StmtID: 9702, StmtVerb: VerbOther,
-		Segments: []string{"CREATE TABLE t (v int)"}}
-	key := MakeVariantKey(create.StmtID, 0, 0, 0)
-	for _, eng := range []Engine{EnginePostgres, EngineCockroachDB, EngineMySQL, EngineMariaDB, EngineSQLite} {
-		cache := NewStmtCache()
-		epoch := cache.paramTypesEpoch()
-		p := NewPipeline(context.Background(), newMockDB(t, &mockDriverConfig{}), cache, nil, false, eng)
-		p.QueueExec(create.StmtID, create, RenderInput{}, key, nil, &[]any{}, nil)
-		if err := p.Flush(); err != nil {
-			t.Fatalf("%s: %v", eng, err)
-		}
-		if forgot := cache.paramTypesEpoch() != epoch; forgot != (eng.Dialect() == DialectDollar) {
-			t.Errorf("%s: forgot the descriptions: %v", eng, forgot)
-		}
-	}
-	// no cache: nothing to forget, nothing to fail
-	(*StmtCache)(nil).forgetParamTypesAfter([]PipelineOp{{Desc: create}}, false)
-}
-
 // An operation that needs the types, queued after a statement that CockroachDB commits before (TRUNCATE),
 // goes on the sequential path there, and is described as usual elsewhere.
 func TestDescribeParamTypesAfterAStatementCockroachCommitsBefore(t *testing.T) {
@@ -408,7 +332,7 @@ func TestDescribeParamTypesAfterAStatementCockroachCommitsBefore(t *testing.T) {
 		producer := fwdRow(p, fwdGetOrder, "x")
 		fwdExec(p, fwdUpdate, 0.1, bound(p, producer.Arg()), int64(7))
 		ops, d := fwdOps(p), &fakeDescriber{}
-		_, err := describeParamTypes(context.Background(), d, NewStmtCache(), ops, false, cockroach)
+		_, err := describeParamTypes(context.Background(), d, NewStmtCache(), ops, cockroach)
 		if got := errors.Is(err, ErrWireNotApplicable); got != cockroach || !got && err != nil {
 			t.Errorf("CockroachDB %v: %v", cockroach, err)
 		}

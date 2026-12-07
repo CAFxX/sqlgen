@@ -1473,11 +1473,11 @@ func renderPipelineBatch(ctx context.Context, d paramDescriber, dialect Dialect,
 	var types [][]string
 	if dialect == DialectDollar {
 		var err error
-		binary := float4OnlyBinary(d)
-		if types, err = describeParamTypes(ctx, d, cache, ops, binary, isCockroachDB(d)); err != nil {
+		cockroach := float4OnlyBinary(d)
+		if types, err = describeParamTypes(ctx, d, cache, ops, cockroach); err != nil {
 			return err
 		}
-		if err = bindAsSequential(ops, types, binary); err != nil {
+		if err = bindAsSequential(ops, types, cockroach); err != nil {
 			return err
 		}
 	}

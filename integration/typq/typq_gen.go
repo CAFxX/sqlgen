@@ -25,7 +25,7 @@ type Queries struct {
 	cache       *rt.StmtCache
 	txCache     *rt.TxStmtCache
 	usePrepared bool
-	fastSlots   *[54]atomic.Pointer[rt.ManagedStmt]
+	fastSlots   *[52]atomic.Pointer[rt.ManagedStmt]
 }
 
 // New creates a new Queries instance with a dedicated StmtCache configured by opts. The views made by
@@ -35,7 +35,7 @@ func New(db *sql.DB, opts ...runtime.CacheOption) *Queries {
 		db:          db,
 		cache:       rt.NewStmtCache(opts...),
 		usePrepared: true,
-		fastSlots:   new([54]atomic.Pointer[rt.ManagedStmt]),
+		fastSlots:   new([52]atomic.Pointer[rt.ManagedStmt]),
 	}
 }
 
@@ -5961,122 +5961,6 @@ func (pl *Pipeline) ScRollbackTo() *runtime.ExecFuture {
 	return (*runtime.ExecFuture)(fut)
 }
 
-type paramsScAlterReal struct {
-}
-
-var descScAlterReal = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
-	Name:      "ScAlterReal",
-	Package:   "typq",
-	StaticSQL: "ALTER TABLE sg_sc ALTER v TYPE real",
-	Segments:  []string{"ALTER TABLE sg_sc ALTER v TYPE real"},
-})
-
-func expandScAlterRealParams(dst *[]any, dialect rt.Dialect, p paramsScAlterReal) error {
-	_ = dialect
-	_ = p
-	return nil
-}
-
-func computeScAlterRealKey(p paramsScAlterReal) (rt.VariantKey, uint64, uint64, int) {
-	_ = p
-	var colMask uint64
-	var flagMask uint64
-	var orderSpec rt.Order
-	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
-	approxArgs := 4
-	vk := rt.MakeVariantKey(descScAlterReal.StmtID, colMask, flagMask, orderKey)
-	return vk, colMask, flagMask, approxArgs
-}
-
-func (q *Queries) ScAlterReal(ctx context.Context) (sql.Result, error) {
-	p := paramsScAlterReal{}
-	vk, colMask, flagMask, approxArgs := computeScAlterRealKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
-	defer rt.ReleaseArgs(argBuf)
-	_ = expandScAlterRealParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
-		ColMask:  colMask,
-		FlagMask: flagMask,
-	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descScAlterReal.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[51], sqlDialect, descScAlterReal, &in, (*argBuf)...)
-}
-
-func (pl *Pipeline) ScAlterReal() *runtime.ExecFuture {
-	p := paramsScAlterReal{}
-	vk, colMask, flagMask, approxArgs := computeScAlterRealKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
-	expandErr := expandScAlterRealParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
-		ColMask:  colMask,
-		FlagMask: flagMask,
-	}
-	var slot *atomic.Pointer[rt.ManagedStmt]
-	if pl.q != nil {
-		slot = &pl.q.fastSlots[51]
-	}
-	fut := pl.p.QueueExec(descScAlterReal.StmtID, descScAlterReal, in, vk, slot, argBuf, expandErr)
-	return (*runtime.ExecFuture)(fut)
-}
-
-type paramsScAlterDouble struct {
-}
-
-var descScAlterDouble = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
-	Name:      "ScAlterDouble",
-	Package:   "typq",
-	StaticSQL: "ALTER TABLE sg_sc ALTER v TYPE float8",
-	Segments:  []string{"ALTER TABLE sg_sc ALTER v TYPE float8"},
-})
-
-func expandScAlterDoubleParams(dst *[]any, dialect rt.Dialect, p paramsScAlterDouble) error {
-	_ = dialect
-	_ = p
-	return nil
-}
-
-func computeScAlterDoubleKey(p paramsScAlterDouble) (rt.VariantKey, uint64, uint64, int) {
-	_ = p
-	var colMask uint64
-	var flagMask uint64
-	var orderSpec rt.Order
-	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
-	approxArgs := 4
-	vk := rt.MakeVariantKey(descScAlterDouble.StmtID, colMask, flagMask, orderKey)
-	return vk, colMask, flagMask, approxArgs
-}
-
-func (q *Queries) ScAlterDouble(ctx context.Context) (sql.Result, error) {
-	p := paramsScAlterDouble{}
-	vk, colMask, flagMask, approxArgs := computeScAlterDoubleKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
-	defer rt.ReleaseArgs(argBuf)
-	_ = expandScAlterDoubleParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
-		ColMask:  colMask,
-		FlagMask: flagMask,
-	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descScAlterDouble.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[52], sqlDialect, descScAlterDouble, &in, (*argBuf)...)
-}
-
-func (pl *Pipeline) ScAlterDouble() *runtime.ExecFuture {
-	p := paramsScAlterDouble{}
-	vk, colMask, flagMask, approxArgs := computeScAlterDoubleKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
-	expandErr := expandScAlterDoubleParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
-		ColMask:  colMask,
-		FlagMask: flagMask,
-	}
-	var slot *atomic.Pointer[rt.ManagedStmt]
-	if pl.q != nil {
-		slot = &pl.q.fastSlots[52]
-	}
-	fut := pl.p.QueueExec(descScAlterDouble.StmtID, descScAlterDouble, in, vk, slot, argBuf, expandErr)
-	return (*runtime.ExecFuture)(fut)
-}
-
 type paramsScCreateTemp struct {
 }
 
@@ -6115,7 +5999,7 @@ func (q *Queries) ScCreateTemp(ctx context.Context) (sql.Result, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descScCreateTemp.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[53], sqlDialect, descScCreateTemp, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descScCreateTemp.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[51], sqlDialect, descScCreateTemp, &in, (*argBuf)...)
 }
 
 func (pl *Pipeline) ScCreateTemp() *runtime.ExecFuture {
@@ -6129,7 +6013,7 @@ func (pl *Pipeline) ScCreateTemp() *runtime.ExecFuture {
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[53]
+		slot = &pl.q.fastSlots[51]
 	}
 	fut := pl.p.QueueExec(descScCreateTemp.StmtID, descScCreateTemp, in, vk, slot, argBuf, expandErr)
 	return (*runtime.ExecFuture)(fut)

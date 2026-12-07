@@ -38,10 +38,6 @@ func float4OnlyBinary(d paramDescriber) bool {
 	return ok && r.RoundsFloat4OnlyInBinary()
 }
 
-// isCockroachDB reports whether d's server is CockroachDB, which a connection tells apart by the one trait
-// float4OnlyBinary reads (wire.Float4Rounder).
-func isCockroachDB(d paramDescriber) bool { return float4OnlyBinary(d) }
-
 // maxExactFloat32Int is the largest magnitude below which every integer is a float32.
 const maxExactFloat32Int = 1 << 24
 

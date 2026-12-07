@@ -719,7 +719,7 @@ func TestLateDescribeReplyIsNotCached(t *testing.T) {
 		d.hook = func() { forget.do(cache) }
 		ops := []PipelineOp{{Desc: fwdUpdate, nRefs: 1, Input: RenderInput{}}}
 		plain := ops[0].plainSQL()
-		types, err := describeParamTypes(ctx, d, cache, ops, false, false)
+		types, err := describeParamTypes(ctx, d, cache, ops, false)
 		if err != nil || len(types[0]) != 1 {
 			t.Fatalf("%s: %v %v", forget.name, types, err)
 		}
@@ -730,8 +730,7 @@ func TestLateDescribeReplyIsNotCached(t *testing.T) {
 			t.Fatalf("%s: lookAgain cached the late reply", forget.name)
 		}
 		d.hook = nil
-		if _, err := describeParamTypes(ctx, d, cache, ops, false, false); err != nil ||
-			cache.lookupParamTypes(plain) == nil {
+		if _, err := describeParamTypes(ctx, d, cache, ops, false); err != nil || cache.lookupParamTypes(plain) == nil {
 			t.Fatalf("%s: an undisturbed description is cached: %v", forget.name, err)
 		}
 	}

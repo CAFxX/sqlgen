@@ -81,21 +81,6 @@ func (c *StmtCache) forgetParamTypes() {
 	c.paramEpoch++
 }
 
-// forgetParamTypesAfter is forgetParamTypes for the flush of ops that ran a statement that may have changed
-// the schema (mayChangeSchema; cockroach as there): the descriptions cached before it, by an earlier flush,
-// may be stale.
-func (c *StmtCache) forgetParamTypesAfter(ops []PipelineOp, cockroach bool) {
-	if c == nil {
-		return
-	}
-	for i := range ops {
-		if ops[i].mayChangeSchema(cockroach) {
-			c.forgetParamTypes()
-			return
-		}
-	}
-}
-
 // doubtParamTypes drops the cached descriptions the single-round-trip batch ops cast with, when err, its
 // failure, can come from one that a schema change made wrong: a data or type error (or a stale statement),
 // not at COMMIT, whose outcome may be unknown, and not the caller's own Abort. Whatever comes next looks
@@ -259,7 +244,8 @@ var (
 	inertStatements = []string{"lock", "truncate", "notify", "analyze", "comment", "refresh", "grant", "revoke",
 		"savepoint", "release"}
 	// settings whose change changes what a name resolves to or who runs the statement
-	schemaSettings = []string{"search_path", "schema", "role", "session", "authorization", "database", "all"}
+	schemaSettings = []string{"search_path", "schema", "role", "session", "authorization", "session_authorization",
+		"database", "all"}
 )
 
 // changesSchema reports whether a statement that begins with head, of verb verb, may change the type of a
@@ -274,7 +260,8 @@ var (
 //     comes before CREATE);
 //   - COMMIT, END, ROLLBACK, ABORT, PREPARE TRANSACTION and ROLLBACK TO SAVEPOINT, which undoes the DDL of an
 //     earlier flush (and its transaction-local settings), BEGIN, EXPLAIN, COPY, ...;
-//   - SET and RESET of search_path, SCHEMA, ROLE, SESSION AUTHORIZATION and RESET ALL, and of a setting
+//   - SET and RESET of search_path, SCHEMA, ROLE, SESSION AUTHORIZATION (session_authorization), database,
+//     RESET ALL, and of a setting
 //     whose name cannot be told (not followed by white space, `=`, `;`, `.`, a comment or the end of the statement: U&"search\005fpath");
 //   - on CockroachDB (cockroach), also every statement but a query, a write, SET, RESET and SHOW (TRUNCATE,
 //     COMMENT, ANALYZE, CREATE INDEX, GRANT, ...): it commits the transaction before such a schema
@@ -413,9 +400,9 @@ func oneRowEach(in RenderInput) RenderInput {
 // batch was sent, and the pipeline runs on the sequential path. That includes an operation that needs the
 // types queued after one that may change the schema (mayChangeSchema) in the same flush: the description
 // is taken (or was cached) before the batch runs, so it may describe a table that the batch has yet to
-// create or alter.
+// create or alter. cockroach: d's server is CockroachDB, the one that is float4OnlyBinary.
 func describeParamTypes(
-	ctx context.Context, d paramDescriber, cache *StmtCache, ops []PipelineOp, float4OnlyBinary, cockroach bool,
+	ctx context.Context, d paramDescriber, cache *StmtCache, ops []PipelineOp, cockroach bool,
 ) ([][]string, error) {
 	var (
 		types  [][]string
@@ -427,7 +414,7 @@ func describeParamTypes(
 	for i := range ops {
 		op := &ops[i]
 		op.described = nil
-		if !op.needsParamTypes(float4OnlyBinary) {
+		if !op.needsParamTypes(cockroach) {
 			continue
 		}
 		for ; judged < i; judged++ { // only a flush with an operation that needs the types judges any
