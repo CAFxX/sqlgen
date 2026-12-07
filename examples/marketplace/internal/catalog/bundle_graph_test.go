@@ -506,6 +506,10 @@ type linkSample struct {
 
 var (
 	ownLinks = linkSample{name: "its own links"}
+	// one link: it seems that there is one row to find, whatever index finds it
+	oneLink = linkSample{"one link", func(t *testing.T, g *graph) {
+		g.rawEdges(t, inBundles(1))
+	}}
 	// every link goes out of one product: it seems that the product of a link narrows nothing
 	oneComponent = linkSample{"links of one component", func(t *testing.T, g *graph) {
 		g.rawEdges(t, inBundles(300))
@@ -703,8 +707,8 @@ func TestTheChecksOfABundleWriteHaveABudget(t *testing.T) {
 // each depth they are at, three times (79K units, 0.1 s). The write is accepted.
 func TestTheChecksOfABundleWriteReadSharedComponentsOnce(t *testing.T) {
 	t.Parallel()
-	inEachSample(t, []linkSample{ownLinks, oneComponent, accessoriesOnly}, func(t *testing.T,
-		newGraph func(int) *graph, filled func()) {
+	samples := []linkSample{ownLinks, oneLink, oneComponent, accessoriesOnly}
+	inEachSample(t, samples, func(t *testing.T, newGraph func(int) *graph, filled func()) {
 		const components, bundles, outer = catalog.MaxBundleLinks - 10, 49, 3
 		g := newGraph(1 + components + bundles*(1+outer) + 1)
 		const x = 0
@@ -738,7 +742,7 @@ func TestTheChecksOfABundleWriteReadSharedComponentsOnce(t *testing.T) {
 			if !strings.Contains(q.SQL, "AS verdict") {
 				continue
 			}
-			if w := explain(q).Work; w > 300_000 {
+			if w := explain(q).Work; w > 150_000 {
 				t.Errorf("%.0f units of work for the checks of the write", w)
 			}
 		}

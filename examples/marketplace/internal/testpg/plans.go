@@ -92,8 +92,9 @@ func (d *DB) Freeze(tb testing.TB) {
 		END $$`)
 }
 
-// Analyze has the planner sample every table as it is now (of an empty one, that it is empty). Only
-// the tables' owner may: for any other role the server skips them with a mere warning.
+// Analyze has the planner sample every table as it is now (of an empty one, that it is empty). It
+// runs as the owner: a role that owns neither a table nor the database, and lacks the MAINTAIN
+// privilege on it (PostgreSQL 17 and later), only gets a warning that the table was skipped.
 func (d *DB) Analyze(tb testing.TB) {
 	tb.Helper()
 	d.owner(tb, `VACUUM ANALYZE`)
