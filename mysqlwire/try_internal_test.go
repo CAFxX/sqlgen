@@ -26,7 +26,7 @@ var tryDesc = &rt.QueryDescriptor{Name: "Upd", StmtID: 1, StmtVerb: rt.VerbUpdat
 	Slots:    []rt.Slot{{Kind: rt.SlotBranchGuardWhere}}}
 
 // batchMarkerRe matches the end of a block of a batch on MySQL, which builds its marker (rt.MySQLBatch.TryResume).
-var batchMarkerRe = regexp.MustCompile(`CONCAT\('(sqlgen:try:[A-Z2-7]{26}:)',\d+\)`)
+var batchMarkerRe = regexp.MustCompile(`CONCAT\('(sg:[A-Za-z0-9_-]{11}:)',\d+\)`)
 
 // markerOf returns what the markers of the batch q begin with: the marker prefix and the batch's nonce.
 func markerOf(t *testing.T, q string) string {
@@ -52,9 +52,8 @@ func syntaxErrorIn(format, fragment string) error {
 }
 
 // syntaxMessages are the messages of error 1064 in the languages a session can ask for (lc_messages), as the engines
-// render them (the real-engine TestTryBlocksInEveryMessageLanguage runs them): the quoted fragment is not the first
-// text
-// they quote, and anything may follow it.
+// render them (the real-engine TestTryBlocksInEveryMessageLanguage runs them all): the quoted fragment is not the first
+// text they quote, and anything may follow it.
 var syntaxMessages = []struct{ name, format string }{
 	{"en_US", "You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version " +
 		"for the right syntax to use near '%s' at line 1"},
@@ -112,8 +111,10 @@ func tryRun(t *testing.T, ctx context.Context, route func(q string) (driver.Rows
 	return err, blocks, batches, comp
 }
 
-// The probe asks whether the server prepares ROLLBACK TO SAVEPOINT: an error of the server says it does not, any
-// other error is no verdict.
+// The probe asks whether the server prepares ROLLBACK TO SAVEPOINT. Any error of the server, one that is no verdict
+// elsewhere included, says it does not: the server has passed the other probes, and a batch that stops at the end of a
+// block asks for nothing more, so one that fails this probe every time still runs pipelines. A transport error or the
+// end of the probe's context is no verdict.
 func TestProbeOfSavepoints(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -130,9 +131,14 @@ func TestProbeOfSavepoints(t *testing.T) {
 			return r, nil
 		}, false, capYes},
 		{"another refusal (a proxy)", func() (driver.Rows, error) { return nil, myErr(1064) }, false, capYes},
+		{"the catch-all of TiDB and Vitess", func() (driver.Rows, error) { return nil, myErr(1105) }, false, capYes},
+		{"short of prepared statements (MariaDB's limit)", probeFails(myErr(1461)), false, capYes},
+		{"short of memory", func() (driver.Rows, error) { return nil, myErr(1037) }, false, capYes},
+		{"a killed query", func() (driver.Rows, error) { return nil, myErr(1317) }, false, capYes},
 		{"transport error", func() (driver.Rows, error) { return nil, errTransport }, false, capUnknown},
-		{"short of prepared statements (MariaDB's limit)", probeFails(myErr(1461)), false, capUnknown},
-		{"short of memory", func() (driver.Rows, error) { return nil, myErr(1037) }, false, capUnknown},
+		{"an unusable connection", func() (driver.Rows, error) { return nil, driver.ErrBadConn }, false, capUnknown},
+		{"the probe ran out of time", func() (driver.Rows, error) { return nil, context.DeadlineExceeded }, false,
+			capUnknown},
 		{"transport error when closed", func() (driver.Rows, error) {
 			r := rowsOf(fset{})
 			r.closeErr = errTransport
@@ -225,8 +231,8 @@ func TestTryBlocksFailOnAnyOtherError(t *testing.T) {
 		{"an end without a number", []answer{near("$m")}},
 		{"an end with a sign", []answer{near("$m+0")}},
 		{"an end beyond any int", []answer{near("$m99999999999999999999")}},
-		{"an end without the batch's nonce", []answer{near("sqlgen:try:0")}},
-		{"the end of another batch", []answer{near("sqlgen:try:AAAAAAAAAAAAAAAAAAAAAAAAAA:0")}},
+		{"an end without the batch's nonce", []answer{near("sg:0")}},
+		{"the end of another batch", []answer{near("sg:AAAAAAAAAAA:0")}},
 		{"another error naming an end", []answer{func(m string) error {
 			return &mysql.MySQLError{Number: 1146, Message: "Table '" + m + "0' doesn't exist"}
 		}}},

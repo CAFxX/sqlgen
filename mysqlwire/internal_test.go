@@ -464,7 +464,7 @@ func TestProbeVerdicts(t *testing.T) {
 
 // Only the errors a server that cannot run pipelines gives for good are verdicts; every other error is no verdict,
 // whichever way it is wrapped: a healthy server answers some of them for a moment, and the connector would refuse
-// pipelines (or, on MariaDB and TiDB, pay one more round trip per block rolled back) for the rest of its life.
+// pipelines for the rest of its life. (The savepoint probe is judged apart: TestProbeOfSavepoints.)
 func TestNoVerdict(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -473,7 +473,7 @@ func TestNoVerdict(t *testing.T) {
 		why     string
 	}{
 		{myErr(1064), true, "the server does not parse what the probes send"},
-		{myErr(1295), true, "MySQL does not prepare ROLLBACK TO SAVEPOINT"},
+		{myErr(1295), true, "the server does not run the statement as a prepared one"},
 		{myErr(1235), true, "the server does not support the statement"},
 		{myErr(1193), true, "the server does not know the variable"},
 		{myErr(1243), true, "a proxy lost the session's prepared statement"},
@@ -514,9 +514,8 @@ func TestNoVerdict(t *testing.T) {
 }
 
 // A server error that a healthy server answers for a moment (1053 shutting down, 1317 KILL QUERY, 1927 and 4031 a
-// killed session, 1969 and 3024 a time limit, 1226 a quota, ...) is no verdict wherever it comes: from init, from the
-// probe's first query or a later result set of it, from the forwarding probe, or from the savepoint probe of MariaDB
-// and TiDB. Nothing is remembered; the connect fails.
+// killed session, 1969 and 3024 a time limit, 1226 a quota, ...) is no verdict from init, from the probe's first query
+// or a later result set of it, or from the forwarding probe. Nothing is remembered; the connect fails.
 func TestTransientServerErrorsAreNoVerdict(t *testing.T) {
 	t.Parallel()
 	for _, n := range []uint16{1053, 1317, 1927, 4031, 1969, 3024, 1226} {
@@ -537,12 +536,6 @@ func TestTransientServerErrorsAreNoVerdict(t *testing.T) {
 		fc.fwd = func() (driver.Rows, error) { return rowsOf(fset{cols: []string{"a", "b"}, rowErr: myErr(n)}), nil }
 		if err := conn.probe(context.Background(), cn, "8.4.0"); err == nil || conn.state != capUnknown {
 			t.Errorf("error %d reading the forwarding probe: err = %v, state %v", n, err, conn.state)
-		}
-		// the savepoint probe
-		conn, cn, mc := probeConn(func() (driver.Rows, error) { return goodProbe(), nil })
-		mc.sp = func() (driver.Rows, error) { return nil, myErr(n) }
-		if err := conn.probe(context.Background(), cn, "11.4.2-MariaDB"); err == nil || conn.state != capUnknown {
-			t.Errorf("error %d on the savepoint probe of MariaDB: err = %v, state %v", n, err, conn.state)
 		}
 		// init
 		ic := newConn(&minConn{script: []resp{{nil, myErr(n)}}})
@@ -631,8 +624,8 @@ func TestConnectorClock(t *testing.T) {
 	if probing, err := c.startAttempt(context.Background()); !probing || err != nil {
 		t.Fatalf("the first attempt: probing %v, err %v", probing, err)
 	}
-	waiters := c.probing
-	c.endAttempt(true)
+	waiters := c.probing.done
+	c.endAttempt(attemptInconclusive)
 	select {
 	case <-waiters:
 	default:
@@ -649,17 +642,28 @@ type gatedConnector struct {
 	dials, early atomic.Int32
 	entered      chan struct{} // closed once the first dial has begun
 	gate         chan struct{}
+	fail         error // if not nil, what the first dial returns once gate is closed
+	// second, if not nil, holds the second dial: it sends on second once it has begun, and then waits to receive.
+	second chan struct{}
 }
 
 func (g *gatedConnector) Connect(ctx context.Context) (driver.Conn, error) {
-	if g.dials.Add(1) == 1 {
+	n := g.dials.Add(1)
+	if n == 1 {
 		close(g.entered)
 		select {
 		case <-g.gate:
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
+		if g.fail != nil {
+			return nil, g.fail
+		}
 		return capableConn(), nil
+	}
+	if n == 2 && g.second != nil {
+		g.second <- struct{}{}
+		<-g.second
 	}
 	select {
 	case <-g.gate:
@@ -697,18 +701,104 @@ func TestOnePipelineAtATimeProbes(t *testing.T) {
 	}
 }
 
+// parkCtx reports each time Done is asked for, which startAttempt does only to wait for an attempt in flight.
+type parkCtx struct {
+	context.Context
+	events chan<- string
+}
+
+func (c parkCtx) Done() <-chan struct{} {
+	c.events <- "waits"
+	return c.Context.Done()
+}
+
+// An attempt that the prober's own context ended says nothing about the server and does not count for those that
+// waited for it: one of them probes next, and the others wait for that one. An attempt that failed counts: behind the
+// next one they run sequentially.
+func TestWaitersBehindAnEndedProber(t *testing.T) {
+	t.Parallel()
+	const waiters = 8
+	for _, tc := range []struct {
+		name   string
+		fail   error  // of the first dial; nil: the prober's context ends instead
+		others string // what the waiters but the second prober do while it dials
+		behind int    // how many of the waiters get errProbing
+		dials  int32
+	}{
+		{"the prober's context ends", nil, "waits", 0, 1 + waiters},
+		{"the prober's dial fails", errTransport, "returns", waiters - 1, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := &gatedConnector{entered: make(chan struct{}), gate: make(chan struct{}), fail: tc.fail,
+				second: make(chan struct{})}
+			c := &connector{multi: g}
+			pctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			prober := make(chan error, 1)
+			go func() { _, err := c.connectPipe(pctx); prober <- err }()
+			<-g.entered
+			events := make(chan string, 4*waiters)
+			errs := make(chan error, waiters)
+			for range waiters {
+				go func() {
+					cn, err := c.connectPipe(parkCtx{context.Background(), events})
+					if err == nil && cn == nil {
+						err = errors.New("no companion")
+					}
+					errs <- err
+					events <- "returns"
+				}()
+				if e := <-events; e != "waits" {
+					t.Fatalf("a waiter %s while the first prober dials", e)
+				}
+			}
+			want := tc.fail
+			if tc.fail == nil {
+				want = context.Canceled
+				cancel()
+			} else {
+				close(g.gate)
+			}
+			if err := <-prober; !errors.Is(err, want) {
+				t.Fatalf("the prober: %v", err)
+			}
+			<-g.second // one waiter is the second prober
+			for range waiters - 1 {
+				if e := <-events; e != tc.others {
+					t.Errorf("behind the second prober a waiter %s", e)
+				}
+			}
+			g.second <- struct{}{}
+			behind := 0
+			for range waiters {
+				switch err := <-errs; {
+				case errors.Is(err, errProbing):
+					behind++
+				case err == nil:
+				default:
+					t.Errorf("a waiter: %v", err)
+				}
+			}
+			if n := g.dials.Load(); behind != tc.behind || n != tc.dials {
+				t.Errorf("%d waiters got errProbing, %d dials; want %d and %d", behind, n, tc.behind, tc.dials)
+			}
+		})
+	}
+}
+
 // A caller waits for one attempt at most, and no longer than its context: behind one attempt that is still
 // unknown and another already probing, it runs sequentially (errProbing).
 func TestWaitForAnAttemptIsBounded(t *testing.T) {
 	t.Parallel()
 	// The attempt waited for has ended (closed), and another is in flight (not nil) as the caller looks again.
-	c := &connector{probing: closedChan()}
+	c := &connector{probing: &attempt{done: closedChan()}}
 	if probing, err := c.startAttempt(context.Background()); probing || !errors.Is(err, errProbing) {
 		t.Fatalf("behind two attempts: probing %v, err %v", probing, err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	c = &connector{probing: make(chan struct{})}
+	c = &connector{probing: &attempt{done: make(chan struct{})}}
 	if probing, err := c.startAttempt(ctx); probing || !errors.Is(err, context.Canceled) {
 		t.Fatalf("a caller whose context ended: probing %v, err %v", probing, err)
 	}
@@ -720,7 +810,7 @@ func TestWaitForAnAttemptIsBounded(t *testing.T) {
 func TestPipelineWhileProbingFallsBack(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]*connector{
-		"another probes": {probing: closedChan()},
+		"another probes": {probing: &attempt{done: closedChan()}},
 		"cooling down":   {retryAt: time.Unix(1<<40, 0)},
 	} {
 		c.loc = time.UTC

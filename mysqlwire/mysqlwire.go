@@ -114,10 +114,10 @@ type connector struct {
 	savepoints bool
 
 	// While what the server runs is unknown (capUnknown), one attempt at a time opens a companion and probes it
-	// (probing: closed when it ends), and after an attempt whose init or probe ended with no verdict (noVerdict)
+	// (probing: the one in flight), and after an attempt whose init or probe ended with no verdict (noVerdict)
 	// none does before retryAt: a server that keeps failing that way is not dialled by every pipeline
 	// (startAttempt). now is the clock (nil: time.Now); tests set it.
-	probing chan struct{}
+	probing *attempt
 	retryAt time.Time
 	now     func() time.Time
 
@@ -130,6 +130,21 @@ type connector struct {
 // not dialled, initialised and probed by every pipeline. One attempt per interval at most, and the first success
 // or verdict ends it.
 const retryInterval = 5 * time.Second
+
+// attempt is one opening and probing of a companion while what the server runs is unknown.
+type attempt struct {
+	done      chan struct{} // closed when it ends
+	abandoned bool          // it ended as attemptAbandoned; set before done is closed
+}
+
+// attemptEnd is how an attempt ended.
+type attemptEnd uint8
+
+const (
+	attemptEnded        attemptEnd = iota // in any way but the two below
+	attemptInconclusive                   // its init or probe failed with no verdict: the cool-down starts
+	attemptAbandoned                      // the prober's own context ended its dial: no waiter counts it
+)
 
 // errProbing and errCoolingDown are why no companion is opened while what the server runs is unknown (the pipeline
 // runs sequentially, filed under rt.FallbackProbing: see userConn.pipeline): another attempt is probing the server
@@ -148,16 +163,18 @@ func (c *connector) clock() time.Time {
 
 // startAttempt decides whether a companion may be opened now. Once what the server runs is known, any number may.
 // Before, one attempt at a time probes it (probing: the caller ends it with endAttempt): the others wait for its
-// verdict, for one attempt at most (errProbing behind it) and no longer than ctx, rather than dial and probe too
-// or run sequentially; during the cool-down none is opened (errCoolingDown).
+// verdict, for one attempt at most (errProbing behind it; an abandoned one, which says nothing about the server, is
+// not counted) and no longer than ctx, rather than dial and probe too or run sequentially; during the cool-down none
+// is opened (errCoolingDown).
 func (c *connector) startAttempt(ctx context.Context) (probing bool, err error) {
-	for waited := false; ; waited = true {
+	for waited := false; ; {
 		inFlight, probing, err := c.claimAttempt(waited)
 		if inFlight == nil {
 			return probing, err
 		}
 		select {
-		case <-inFlight:
+		case <-inFlight.done:
+			waited = !inFlight.abandoned
 		case <-ctx.Done():
 			return false, ctx.Err()
 		}
@@ -165,7 +182,7 @@ func (c *connector) startAttempt(ctx context.Context) (probing bool, err error) 
 }
 
 // claimAttempt is one step of startAttempt: the attempt to wait for (inFlight), or the decision.
-func (c *connector) claimAttempt(waited bool) (inFlight chan struct{}, probing bool, err error) {
+func (c *connector) claimAttempt(waited bool) (inFlight *attempt, probing bool, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	switch {
@@ -178,18 +195,19 @@ func (c *connector) claimAttempt(waited bool) (inFlight chan struct{}, probing b
 	case c.clock().Before(c.retryAt):
 		return nil, false, errCoolingDown
 	}
-	c.probing = make(chan struct{})
+	c.probing = &attempt{done: make(chan struct{})}
 	return nil, true, nil
 }
 
-// endAttempt ends the attempt that startAttempt began, and starts the cool-down when it was inconclusive: its init or
-// probe failed with no verdict, and what the server runs is still unknown.
-func (c *connector) endAttempt(inconclusive bool) {
+// endAttempt ends the attempt that startAttempt began, and starts the cool-down when it was inconclusive and what the
+// server runs is still unknown.
+func (c *connector) endAttempt(end attemptEnd) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	close(c.probing)
+	c.probing.abandoned = end == attemptAbandoned
+	close(c.probing.done)
 	c.probing = nil
-	if inconclusive && c.state == capUnknown {
+	if end == attemptInconclusive && c.state == capUnknown {
 		c.retryAt = c.clock().Add(retryInterval)
 	}
 }
@@ -216,12 +234,17 @@ func (c *connector) connectPipe(ctx context.Context) (*conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	inconclusive := false
+	end := attemptEnded
 	if probing {
-		defer func() { c.endAttempt(inconclusive) }()
+		defer func() { c.endAttempt(end) }()
 	}
 	dc, err := c.multi.Connect(ctx)
 	if err != nil {
+		// Only the dial runs under the caller's context (init and the probes do not): what failed once that has
+		// ended says nothing about the server.
+		if ctx.Err() != nil {
+			end = attemptAbandoned
+		}
 		return nil, err
 	}
 	qc, ok := dc.(driver.QueryerContext)
@@ -232,7 +255,7 @@ func (c *connector) connectPipe(ctx context.Context) (*conn, error) {
 	cn := &conn{Conn: dc, qc: qc, c: c}
 	if err := cn.init(ctx); err != nil {
 		_ = dc.Close()
-		inconclusive = true
+		end = attemptInconclusive
 		return nil, err
 	}
 	if !cn.pipelining {
@@ -261,8 +284,9 @@ func (c *connector) refused() bool {
 // probe checks, once per connector, that the server runs the statement sequences pipelines consist of
 // (user variables, ROW_COUNT, FOUND_ROWS, a server-side prepared statement, several statements in one
 // text) and learns whether it has RETURNING. A server that rejects it (a proxy in front of MySQL, an old
-// version) is remembered as not capable; an error that is no verdict (noVerdict) is not remembered and fails the
-// Connect. It runs within an attempt (startAttempt), so one at a time, and decides everything at once at its end.
+// version) is remembered as not capable; an error that is no verdict (noVerdict; the savepoint probe, the last, has
+// its own rule) is not remembered and fails the Connect. It runs within an attempt (startAttempt), so one at a time,
+// and decides everything at once at its end.
 func (c *connector) probe(ctx context.Context, cn *conn, version string) error {
 	c.mu.Lock()
 	known := c.state != capUnknown
@@ -304,13 +328,16 @@ func (c *connector) probe(ctx context.Context, cn *conn, version string) error {
 		return ferr
 	}
 	// A server that prepares ROLLBACK TO SAVEPOINT (MariaDB, TiDB) undoes a Try block inside the batch; MySQL
-	// refuses it (1295), and a batch takes one more round trip per block it rolls back.
+	// refuses it (1295), and a batch takes one more round trip per block it rolls back. That way needs nothing more
+	// than what the server has just passed, so any error it answers here declines the other, one that is no verdict
+	// elsewhere included: a server that fails this every time (1105, say) would never be decided otherwise. Only an
+	// error that is not the server's (transport, the probe's time) leaves it unknown.
 	const sq = "PREPARE sqlgen_s FROM 'ROLLBACK TO SAVEPOINT sqlgen_probe';DEALLOCATE PREPARE sqlgen_s;"
 	srows, serr := cn.qc.QueryContext(pctx, sq, nil)
 	if serr == nil {
 		serr = srows.Close()
 	}
-	if noVerdict(serr) {
+	if serr != nil && !errors.As(serr, new(*mysql.MySQLError)) {
 		return serr
 	}
 	c.mu.Lock()
@@ -320,11 +347,12 @@ func (c *connector) probe(ctx context.Context, cn *conn, version string) error {
 	return nil
 }
 
-// noVerdict reports whether err, the failure of a probe or of init, says nothing lasting about what the server runs.
-// Only the server errors that say it cannot or may not run what the probes ask for are verdicts, kept for the
-// connector's lifetime (see verdictErrors); everything else is no verdict: a transport error, and any error a healthy
-// server answers for a moment (shutting down, a killed query or session, a time or quota limit, out of memory or of
-// prepared statements, ...). The connector then probes again with a later companion.
+// noVerdict reports whether err, the failure of init or of a probe other than that of savepoints (see probe), says
+// nothing lasting about what the server runs. Only the server errors that say it cannot or may not run what the probes
+// ask for are verdicts, kept for the connector's lifetime (see verdictErrors); everything else is no verdict: a
+// transport error, and any error a healthy server answers for a moment (shutting down, a killed query or session, a
+// time or quota limit, out of memory or of prepared statements, ...). The connector then probes again with a later
+// companion.
 func noVerdict(err error) bool {
 	if errors.Is(err, errUnexpectedAnswer) {
 		return false
@@ -337,12 +365,13 @@ func noVerdict(err error) bool {
 }
 
 // verdictErrors are the server errors of the probes (and of init) that a server that cannot run pipelines gives
-// for good: it does not parse what they send (1064), does not run it in the prepared statement protocol (1295: MySQL
-// for ROLLBACK TO SAVEPOINT), does not know the statement (1235) or the variable (1193), has lost the session's
-// prepared statement (1243: a proxy), or the account may not run it (1044, 1045, 1142, 1227). Of the engines of the
-// integration suite only MySQL's 1295 comes up; a user without privileges gets none of the privilege errors from the
-// probes on any of them. Not verdicts: 1105 (ER_UNKNOWN_ERROR, the catch-all of TiDB and Vitess for any failure,
-// transient ones included) and 1047 (ER_UNKNOWN_COM_ERROR, which a Galera node answers while it is not ready).
+// for good: it does not parse what they send (1064), does not run it in the prepared statement protocol (1295), does
+// not know the statement (1235) or the variable (1193), has lost the session's prepared statement (1243: a proxy), or
+// the account may not run it (1044, 1045, 1142, 1227). No engine of the integration suite gives one to these probes
+// (MySQL's 1295 for savepoints is judged by probe itself), and a user without privileges gets none of the privilege
+// errors from them on any of those. Not verdicts: 1105 (ER_UNKNOWN_ERROR, the catch-all of TiDB and Vitess for any
+// failure, transient ones included) and 1047 (ER_UNKNOWN_COM_ERROR, which a Galera node answers while it is not
+// ready).
 var verdictErrors = []uint16{1044, 1045, 1064, 1142, 1193, 1227, 1235, 1243, 1295}
 
 // errUnexpectedAnswer is the verdict of a probe that the server answered without an error, but not what was asked.

@@ -23,7 +23,7 @@ package rt
 // savepoint and no end: only its state.
 //
 // MySQL cannot prepare a savepoint statement (1295), so there the end prepares, when the block is to be undone,
-// a text that is not SQL, the end's marker sqlgen:try:<nonce>:<n> (mysqlTryMarker): the server answers 1064,
+// a text that is not SQL, the end's marker sg:<nonce>:<n> (mysqlTryMarker): the server answers 1064,
 // quoting it, and stops the batch, leaving the transaction as it is. The driver recognises the error
 // (MySQLBatch.TryResume: a quoted fragment is exactly the marker, and the batch stopped at the end of block n) and
 // sends, in one more round trip, ROLLBACK TO SAVEPOINT and the rest of the batch from the RELEASE on. A batch
@@ -33,8 +33,8 @@ package rt
 //
 // No other error may be taken for an end. A 1064 of any other statement quotes up to 80 characters of the batch
 // from where it failed, so the marker is never in the batch's text: the end builds it with
-// CONCAT('sqlgen:try:<nonce>:',<n>), where the nonce's colon is followed by a quote, not a digit. The nonce is
-// random per batch (128 bits), so no value the batch carries and no statement of the caller's holds a marker
+// CONCAT('sg:<nonce>:',<n>), where the nonce's colon is followed by a quote, not a digit. The nonce is
+// random per batch (64 bits), so no value the batch carries and no statement of the caller's holds a marker
 // either: the only text that is one is the value of @sqlgen_q, which only the end's PREPARE parses. The driver
 // reports no count of the statements that ran (it skips those that return no rows), so the position TryResume
 // checks is the result sets read and how far the batch has gone on: a second guard, not the first.
@@ -44,6 +44,7 @@ package rt
 
 import (
 	"crypto/rand"
+	"encoding/base64"
 	"strconv"
 	"strings"
 )
@@ -55,13 +56,20 @@ const (
 )
 
 // mysqlTryMarker begins the marker that the end of block n prepares, on a server that cannot prepare ROLLBACK TO
-// SAVEPOINT, to stop the batch when the block is to be undone: sqlgen:try:<nonce>:<n>, which is not SQL, and
-// whose 40-odd characters the server quotes whole (it quotes up to 80).
-const mysqlTryMarker = "sqlgen:try:"
+// SAVEPOINT, to stop the batch when the block is to be undone: sg:<nonce>:<n>, which is not SQL.
+//
+// The marker must stay short, 18 characters up to block 999: the server quotes up to 80 of them, but cuts the whole
+// message at 512 bytes, and what comes before the quote can take nearly all of that: Russian messages
+// (lc_messages) in a results' character set without Cyrillic (latin1, ascii) spell every letter as \04XX.
+const mysqlTryMarker = "sg:"
 
 // newMySQLTryMarker returns what the markers of a batch begin with: mysqlTryMarker, a nonce of the batch's own
-// (crypto/rand.Text: 26 base32 characters, no quote, no colon) and a colon.
-func newMySQLTryMarker() string { return mysqlTryMarker + rand.Text() + ":" }
+// (64 random bits as 11 characters of URL-safe base64: no quote, no colon, no backslash) and a colon.
+func newMySQLTryMarker() string {
+	var nonce [8]byte
+	_, _ = rand.Read(nonce[:]) // never fails (crypto/rand)
+	return mysqlTryMarker + base64.RawURLEncoding.EncodeToString(nonce[:]) + ":"
+}
 
 // mysqlErrSyntax is the error number of a statement that is not SQL (ER_PARSE_ERROR).
 const mysqlErrSyntax = 1064

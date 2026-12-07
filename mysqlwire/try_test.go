@@ -536,8 +536,9 @@ func TestTryBlockConditionLeavesAcrossInserts(t *testing.T) {
 }
 
 // The end of a block that MySQL undoes in a second round trip is recognised whatever language the session's messages
-// are in (lc_messages, here set in the DSN): the messages of some quote more text than the fragment that the server
-// could not parse, and put it elsewhere (mysqlwire.SyntaxLanguages).
+// are in (lc_messages, here set in the DSN) and whatever character set it gets them in: the messages of some quote more
+// text than the fragment that the server could not parse, and put it elsewhere, and a message is cut at 512 bytes,
+// which a Russian one nearly reaches when the results' character set has no Cyrillic and every letter is escaped.
 func TestTryBlocksInEveryMessageLanguage(t *testing.T) {
 	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e testEngine, _, plain *sql.DB) {
@@ -550,23 +551,30 @@ func TestTryBlocksInEveryMessageLanguage(t *testing.T) {
 		if strings.Contains(e.dsn, "?") {
 			sep = "&"
 		}
-		for _, lang := range mysqlwire.SyntaxLanguages() {
-			var turns atomic.Int32
-			dsn := e.dsn + sep + "lc_messages=%27" + lang + "%27"
-			db, err := mysqlwire.OpenDBRewriting(dsn, func(s string) string { turns.Add(1); return s })
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = db.Close() })
-			var b *rt.Try[*rt.Pipeline]
-			err = k.tx(ctxT(t), db, nil, nil, func(p *rt.Pipeline) error {
-				b = tryq(p, func(p *rt.Pipeline) { k.Upd(p, 1, 9).AssertRows(1) }) // not found: undone
-				return nil
+		// a locale of every language MySQL has error messages in (none selects its norwegian-ny)
+		langs := strings.Fields("bg_BG cs_CZ da_DK de_DE el_GR en_US es_ES et_EE fr_FR hu_HU it_IT ja_JP ko_KR nl_NL " +
+			"no_NO pl_PL pt_PT ro_RO ru_RU sk_SK sr_RS sv_SE uk_UA")
+		for _, lang := range langs {
+			t.Run(lang, func(t *testing.T) {
+				t.Parallel() // a connection each, none of which writes anything
+				var turns atomic.Int32
+				// results in ascii: every letter beyond it is escaped, so the message is as long as it can be
+				dsn := e.dsn + sep + "lc_messages=%27" + lang + "%27&character_set_results=ascii"
+				db, err := mysqlwire.OpenDBRewriting(dsn, func(s string) string { turns.Add(1); return s })
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = db.Close() })
+				var b *rt.Try[*rt.Pipeline]
+				err = k.tx(ctxT(t), db, nil, nil, func(p *rt.Pipeline) error {
+					b = tryq(p, func(p *rt.Pipeline) { k.Upd(p, 1, 9).AssertRows(1) }) // not found: undone
+					return nil
+				})
+				if err != nil || !errors.Is(b.Err(), runtime.ErrRolledBack) || turns.Load() != 2 {
+					t.Errorf("err = %v, block %v, %d round trips; want the block undone in 2",
+						err, b.Err(), turns.Load())
+				}
 			})
-			if err != nil || !errors.Is(b.Err(), runtime.ErrRolledBack) || turns.Load() != 2 {
-				t.Errorf("lc_messages=%s: err = %v, block %v, %d round trips; want the block undone in 2",
-					lang, err, b.Err(), turns.Load())
-			}
 		}
 	})
 }

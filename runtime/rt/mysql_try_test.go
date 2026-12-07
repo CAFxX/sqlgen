@@ -110,7 +110,7 @@ var (
 	tryStateRe = regexp.MustCompile(`^SET @sqlgen_t(\d+)=IF\(.*,-1,-2\)$`)
 	trySpRe    = regexp.MustCompile(`^(SAVEPOINT|RELEASE SAVEPOINT) sqlgen_sp_t(\d+)b$`)
 	tryUndoRe  = regexp.MustCompile(`^SET @sqlgen_q=IF\(@sqlgen_t(\d+)>=0,(.*),'DO 0'\)$`)
-	tryNonceRe = regexp.MustCompile(`^sqlgen:try:[A-Z2-7]{26}:$`)
+	tryNonceRe = regexp.MustCompile(`^sg:[A-Za-z0-9_-]{11}:$`)
 )
 
 // Every batch of a random pipeline with Try blocks has the invariants of every batch (checkMySQLBatch), and
@@ -269,10 +269,12 @@ func TestPropertyMySQLTryBatches(t *testing.T) {
 // The driver goes on past the end of a block only for the error that end raises, where the batch stopped there.
 // checkNoMySQLTryEnd checks that a syntax error of no statement of batch b but the PREPARE of an end can be taken
 // for an end: the server quotes up to 80 characters of the batch from where a statement failed, which may be
-// anywhere, so the batch holds no marker (its nonce, a colon, a digit) anywhere, and no such quote is one.
+// anywhere, so the batch holds no marker (its nonce, a colon, a digit) anywhere, and no such quote is one. A marker is
+// short: the server cuts a message at 512 bytes, most of which a translation can take before the quoted text
+// (TestTryBlocksInEveryMessageLanguage of mysqlwire).
 func checkNoMySQLTryEnd(t *testing.T, name string, b *MySQLBatch) {
 	t.Helper()
-	if !tryNonceRe.MatchString(b.tryMarker) {
+	if !tryNonceRe.MatchString(b.tryMarker) || len(b.tryMarker+"999") > 20 {
 		t.Fatalf("%s: the markers begin with %q", name, b.tryMarker)
 	}
 	if loc := regexp.MustCompile(regexp.QuoteMeta(b.tryMarker) + `\d`).FindStringIndex(b.SQL); loc != nil {
@@ -325,7 +327,7 @@ func TestMySQLTryResumeDeclines(t *testing.T) {
 		at      int
 	}{
 		{"another error", 1062, msg("0"), e.sets, 0},
-		{"no marker", mysqlErrSyntax, "near 'sqlgen:tr' at line 1", e.sets, 0},
+		{"no marker", mysqlErrSyntax, "near 'sg' at line 1", e.sets, 0},
 		{"no digits", mysqlErrSyntax, msg(""), e.sets, 0},
 		{"a leading zero", mysqlErrSyntax, msg("00"), e.sets, 0},
 		{"a sign", mysqlErrSyntax, msg("+0"), e.sets, 0},
@@ -335,7 +337,7 @@ func TestMySQLTryResumeDeclines(t *testing.T) {
 		{"one quote", mysqlErrSyntax, "near '" + marker + "0", e.sets, 0},
 		{"no quotes", mysqlErrSyntax, "near " + marker + "0", e.sets, 0},
 		{"the marker of another batch", mysqlErrSyntax, other, e.sets, 0},
-		{"a marker without the nonce", mysqlErrSyntax, "near 'sqlgen:try:0' at line 1", e.sets, 0},
+		{"a marker without the nonce", mysqlErrSyntax, "near 'sg:0' at line 1", e.sets, 0},
 		{"the end as the batch quotes it", mysqlErrSyntax,
 			"near ' );SET @sqlgen_p=-1;SET @sqlgen_q=IF(@sqlgen_t0>=0,CONCAT('" +
 				marker + "',0),'DO 0');PREPARE s' at line 1",
@@ -476,10 +478,10 @@ func (c localizedSyntaxError) message(fragment string) string { return fmt.Sprin
 
 // The end of a block is the marker quoted anywhere in the message, however the language words the rest; a quoted
 // text that is not exactly the marker and a number as the end renders it is none, and the first one that is wins.
-// In the cases below, sqlgen:try: stands for the batch's marker m, nonce included.
+// In the cases below, sg: stands for the batch's marker m, nonce included.
 func TestMySQLTryEndOf(t *testing.T) {
 	t.Parallel()
-	const m = "sqlgen:try:N0NCE:"
+	const m = "sg:N0NCE:"
 	for _, c := range localizedSyntaxErrors {
 		for _, n := range []int{0, 7, 1234567} {
 			if got, ok := mysqlTryEndOf(c.message(m+strconv.Itoa(n)), m); !ok || got != n {
@@ -492,26 +494,26 @@ func TestMySQLTryEndOf(t *testing.T) {
 		n             int
 		ok            bool
 	}{
-		{"a quote of something else before it", `'x' near 'sqlgen:try:3' 'y'`, 3, true},
-		{"double quotes", `[parser:1064] near "sqlgen:try:3"`, 3, true},
-		{"the quote is the opening one", `it's near 'sqlgen:try:3'`, 3, true},
-		{"a malformed one, then an end", `near 'sqlgen:try:03' and 'sqlgen:try:4'`, 4, true},
-		{"one beyond any int, then an end", `near 'sqlgen:try:99999999999999999999' and 'sqlgen:try:5'`, 5, true},
-		{"the marker twice, an end the second time", `near 'sqlgen:try:x' 'sqlgen:try:6'`, 6, true},
+		{"a quote of something else before it", `'x' near 'sg:3' 'y'`, 3, true},
+		{"double quotes", `[parser:1064] near "sg:3"`, 3, true},
+		{"the quote is the opening one", `it's near 'sg:3'`, 3, true},
+		{"a malformed one, then an end", `near 'sg:03' and 'sg:4'`, 4, true},
+		{"one beyond any int, then an end", `near 'sg:99999999999999999999' and 'sg:5'`, 5, true},
+		{"the marker twice, an end the second time", `near 'sg:x' 'sg:6'`, 6, true},
 		// the position tells (TryResume)
-		{"the end of a text that is quoted", `near 'SELECT 'sqlgen:try:2' FROM t'`, 2, true},
+		{"the end of a text that is quoted", `near 'SELECT 'sg:2' FROM t'`, 2, true},
 		{"no message", "", 0, false},
-		{"the marker is not quoted", `near sqlgen:try:3 at line 1`, 0, false},
-		{"the message begins with the marker", `sqlgen:try:3' near`, 0, false},
-		{"the message is the marker", `sqlgen:try:3`, 0, false},
-		{"only an opening quote", `near 'sqlgen:try:3`, 0, false},
-		{"another quote closes it", `near 'sqlgen:try:3"`, 0, false},
-		{"more text in the quotes", `near 'sqlgen:try:3 x'`, 0, false},
-		{"text before the marker in the quotes", `near 'x sqlgen:try:3'`, 0, false},
-		{"no digits", `near 'sqlgen:try:'`, 0, false},
-		{"a sign", `near 'sqlgen:try:-3' 'sqlgen:try:+3'`, 0, false},
-		{"a leading zero", `near 'sqlgen:try:00'`, 0, false},
-		{"beyond any int", `near 'sqlgen:try:99999999999999999999'`, 0, false},
+		{"the marker is not quoted", `near sg:3 at line 1`, 0, false},
+		{"the message begins with the marker", `sg:3' near`, 0, false},
+		{"the message is the marker", `sg:3`, 0, false},
+		{"only an opening quote", `near 'sg:3`, 0, false},
+		{"another quote closes it", `near 'sg:3"`, 0, false},
+		{"more text in the quotes", `near 'sg:3 x'`, 0, false},
+		{"text before the marker in the quotes", `near 'x sg:3'`, 0, false},
+		{"no digits", `near 'sg:'`, 0, false},
+		{"a sign", `near 'sg:-3' 'sg:+3'`, 0, false},
+		{"a leading zero", `near 'sg:00'`, 0, false},
+		{"beyond any int", `near 'sg:99999999999999999999'`, 0, false},
 	} {
 		msg := strings.ReplaceAll(c.message, mysqlTryMarker, m)
 		if n, ok := mysqlTryEndOf(msg, m); ok != c.ok || n != c.n {
@@ -519,9 +521,9 @@ func TestMySQLTryEndOf(t *testing.T) {
 		}
 	}
 	for _, c := range []struct{ name, message, marker string }{
-		{"no nonce", `near 'sqlgen:try:3'`, m},
-		{"another nonce", `near 'sqlgen:try:OTHER:3'`, m},
-		{"the nonce's prefix", `near 'sqlgen:try:N0N:3'`, m},
+		{"no nonce", `near 'sg:3'`, m},
+		{"another nonce", `near 'sg:OTHER:3'`, m},
+		{"the nonce's prefix", `near 'sg:N0N:3'`, m},
 		{"the end as the batch quotes it", `near 'IF(@sqlgen_t3>=0,CONCAT('` + m + `',3),'DO 0')'`, m},
 		{"no marker: the batch has no ends", `near '` + m + `3'`, ""},
 	} {
