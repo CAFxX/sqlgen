@@ -661,9 +661,13 @@ Two things about concurrency are worth keeping, both pinned by tests against rea
   counts the server's deadlocks, which the retrying `Write` would hide). A move holds the tree exclusively and locks
   no product, so a shared tree lock taken after products (values written after variants) cannot close a cycle. What
   is left to the caller: a transaction writes bundle edges once, after its other writes of products, or before
-  writes of only the products the bundle write holds (a write of other products, or a second bundle write, would lock
-  products after the graph's lock). A statement that first reads a row and only later locks
-  it for update deadlocks with another doing the same (a lock upgrade), which is why the locks come first and in id
+  writes of only the products it already holds (a write of other products, or a second bundle write, would lock
+  products after the graph's lock). The order has two gaps, where a deadlock (`40P01`) is possible and `Write` runs
+  the transaction again: `ImportProducts` locks the products that existed when its lock statement began, so one that
+  another import commits while it waits is locked late, by the upsert (it takes three imports of overlapping new
+  products); and a relation that is no bundle edge is written without holding its products, so two transactions
+  that write the same relation and the same product's children in opposite orders can meet. A statement that first
+  reads a row and only later locks it for update deadlocks with another doing the same (a lock upgrade), which is why the locks come first and in id
   order, and why what a statement locked is what the next one changes: a lock statement returns what it locked when
   the next could pick otherwise (`LockPicked` forwards the ids of the holds it locked to `Settle`).
 - **Lock, then guard.** Every statement of a pipeline takes a fresh snapshot, and under READ COMMITTED (which
