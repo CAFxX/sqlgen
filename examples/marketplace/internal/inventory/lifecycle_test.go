@@ -280,14 +280,6 @@ func TestReceiptsAndReservationsNeverDeadlock(t *testing.T) {
 	w := worldIn(t, testpg.Fresh(t), 2) // a database of its own: it counts its deadlocks alone
 	w.receive(t, w.line(1, 0, 1000))    // the item of variant 1 gets the lower id
 	w.receive(t, w.line(0, 0, 1000))
-	deadlocks := func() (n int64) {
-		if err := w.shop.DB().QueryRow(`SELECT deadlocks FROM pg_stat_database
-			WHERE datname = current_database()`).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		return n
-	}
-	before := deadlocks()
 	start := time.Now()
 	errs := testpg.Together(16, func(i int) error {
 		for round := range 6 {
@@ -319,8 +311,10 @@ func TestReceiptsAndReservationsNeverDeadlock(t *testing.T) {
 			t.Errorf("failed: %v (SQLSTATE %s)", err, platform.SQLState(err))
 		}
 	}
-	if n := deadlocks() - before; n > 0 {
-		t.Errorf("%d deadlocks detected by the server in %v", n, time.Since(start))
-	}
+	elapsed := time.Since(start)
 	w.reconciled(t)
+	w.app.SQL().Close()
+	if n := w.d.Deadlocks(t, platform.RoleApp); n > 0 {
+		t.Errorf("%d deadlocks detected by the server in %v", n, elapsed)
+	}
 }

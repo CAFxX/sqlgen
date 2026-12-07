@@ -79,19 +79,54 @@ const (
 // polls it waits on done.
 func WaitBlockedBy[T any](tb testing.TB, db *sql.DB, pid, n int, done <-chan T) {
 	tb.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), lockWait)
-	defer cancel()
-	for pause := firstPoll; ; pause = min(2*pause, lastPoll) {
+	pollUntil(tb, "a blocked transaction", done, func(ctx context.Context) (bool, error) {
 		var blocked int
-		if err := db.QueryRowContext(ctx, `WITH RECURSIVE waiting(pid) AS (
+		err := db.QueryRowContext(ctx, `WITH RECURSIVE waiting(pid) AS (
 				SELECT a.pid FROM pg_stat_activity a WHERE $1 = ANY(pg_blocking_pids(a.pid))
 				UNION
 				SELECT a.pid FROM pg_stat_activity a JOIN waiting w
 					ON w.pid = ANY(pg_blocking_pids(a.pid)))
-			SELECT count(*) FROM waiting`, pid).Scan(&blocked); err != nil {
-			tb.Fatalf("waiting for a blocked transaction: %v", err)
+			SELECT count(*) FROM waiting`, pid).Scan(&blocked)
+		return blocked >= n, err
+	})
+}
+
+// Deadlocks is the number of deadlocks the server has detected in the database: on a database of
+// the test's own (Fresh), the test's. The application's Write runs a transaction that a deadlock
+// ended again, which hides the deadlock from its caller, so a test that claims there is none
+// counts them here. A backend adds its deadlocks to the count when it exits (and, idle, at most a
+// second after the last time): Deadlocks first waits until no backend of role is connected to the
+// database, so the test closes the pools of role first.
+func (d *DB) Deadlocks(tb testing.TB, role string) int64 {
+	tb.Helper()
+	pollUntil[struct{}](tb, "the backends of "+role+" to exit", nil,
+		func(ctx context.Context) (bool, error) {
+			var connected int
+			err := d.admin.QueryRowContext(ctx, `SELECT count(*) FROM pg_stat_activity
+				WHERE datname = $1 AND usename = $2`, d.Name, role).Scan(&connected)
+			return connected == 0, err
+		})
+	var n int64
+	if err := d.admin.QueryRow(`SELECT deadlocks FROM pg_stat_database WHERE datname = $1`,
+		d.Name).Scan(&n); err != nil {
+		tb.Fatal(err)
+	}
+	return n
+}
+
+// pollUntil polls ready, with pauses that double from firstPoll to lastPoll, until it is true: it
+// fails the test when ready fails, when lockWait passes, or when done delivers first (nil: never).
+func pollUntil[T any](tb testing.TB, what string, done <-chan T,
+	ready func(context.Context) (bool, error)) {
+	tb.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), lockWait)
+	defer cancel()
+	for pause := firstPoll; ; pause = min(2*pause, lastPoll) {
+		ok, err := ready(ctx)
+		if err != nil {
+			tb.Fatalf("waiting for %s: %v", what, err)
 		}
-		if blocked >= n {
+		if ok {
 			return
 		}
 		select {

@@ -49,12 +49,12 @@ func TestTheLastUnitsGoToExactlyAsManyBuyersAsThereAreUnits(t *testing.T) {
 	}
 }
 
-// Buyers that reserve several items together, in any order, take turns and never deadlock: with
-// 10 units of each of two items, buyers of 1 + 2 units win exactly 5 times, and the stock is
-// conserved.
+// Buyers that reserve several items together, in any order, take turns and never deadlock (the
+// server detects none: a retry would hide one): with 10 units of each of two items, buyers of
+// 1 + 2 units win exactly 5 times, and the stock is conserved.
 func TestReservationsOfSeveralItemsNeverDeadlock(t *testing.T) {
 	t.Parallel()
-	w := newWorld(t, 2)
+	w := worldIn(t, testpg.Fresh(t), 2) // a database of its own: it counts its deadlocks alone
 	// create the items in the opposite order of their variants, so that the id order of the stock
 	// items is not the order the lines come in
 	w.receive(t, w.line(1, 0, 10))
@@ -75,6 +75,10 @@ func TestReservationsOfSeveralItemsNeverDeadlock(t *testing.T) {
 		}
 	}
 	w.reconciled(t)
+	w.app.SQL().Close()
+	if n := w.d.Deadlocks(t, platform.RoleApp); n > 0 {
+		t.Errorf("%d deadlocks detected by the server", n)
+	}
 }
 
 // Reserving, releasing, shipping, expiring, receiving and counting all at once, over the same few
