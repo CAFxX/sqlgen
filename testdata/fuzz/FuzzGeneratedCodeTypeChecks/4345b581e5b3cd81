@@ -1,0 +1,7 @@
+go test fuzz v1
+string("SELECT A:A WHERE(:X:int 0 :X)IN(:A:[]string)")
+string("A")
+string("A")
+byte('\x01')
+byte('\x00')
+byte('\x01')
