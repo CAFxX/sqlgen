@@ -44,15 +44,21 @@ func tmParams(k string) typq.TmInsParams { return typq.TmInsParams(tmRow(k)) }
 
 // tmQueue queues, with the keys prefixed by pre, every way of storing the source row: a one-row INSERT,
 // a multi-row INSERT with and without a column list, and an INSERT of values forwarded from sg_tm_src;
-// then it counts, with forwarded values in the WHERE clause, the rows stored so far.
-func tmQueue(p *typq.Pipeline, pre string) *runtime.RowFuture[int64] {
+// then it counts, with forwarded values in the WHERE clause, the rows stored so far. The real column gets
+// its value forwarded only where fwdReal: on CockroachDB that pipeline would run sequentially
+// (TestRealEngineRealColumnFromGeneratedCode).
+func tmQueue(p *typq.Pipeline, pre string, fwdReal bool) *runtime.RowFuture[int64] {
 	p.TmIns(tmParams(pre + "plain")).AssertRows(1)
 	p.TmInsRows([]typq.TmRow{tmRow(pre + "rows1"), tmRow(pre + "rows2")}).AssertRows(2)
 	p.TmInsRowsAll([]typq.TmRowAll{typq.TmRowAll(tmRow(pre + "all1")), typq.TmRowAll(tmRow(pre + "all2"))}).AssertRows(2)
 	u, ts := p.TmSrcU().AssertFound(), p.TmSrcTS().AssertFound()
+	f4 := runtime.Val(tmValue.F4)
+	if fwdReal {
+		f4 = p.TmSrcF4().Arg()
+	}
 	p.TmInsFwd(typq.TmInsFwdPipelineParams{
 		K: pre + "fwd", Ts: ts.Arg(), Tstz: p.TmSrcTSTZ().Arg(), D: p.TmSrcD().Arg(), U: u.Arg(), N: p.TmSrcN().Arg(),
-		I2: p.TmSrcI2().Arg(), I4: p.TmSrcI4().Arg(), I8: p.TmSrcI8().Arg(), F4: p.TmSrcF4().Arg(), F8: p.TmSrcF8().Arg(),
+		I2: p.TmSrcI2().Arg(), I4: p.TmSrcI4().Arg(), I8: p.TmSrcI8().Arg(), F4: f4, F8: p.TmSrcF8().Arg(),
 		T: p.TmSrcT().Arg(), Vc: p.TmSrcVC().Arg(), C: p.TmSrcC().Arg(), B: p.TmSrcB().Arg(), J: p.TmSrcJ().Arg(),
 		Jb: p.TmSrcJB().Arg(), Bo: p.TmSrcBO().Arg(), E: p.TmSrcE().Arg(), Dm: p.TmSrcDM().Arg(), Ia: p.TmSrcIA().Arg(),
 		Ta: p.TmSrcTA().Arg(), Iv: p.TmSrcIV().Arg(),
@@ -62,14 +68,14 @@ func tmQueue(p *typq.Pipeline, pre string) *runtime.RowFuture[int64] {
 
 // tmPipeline stores the source row in every way outside an If, inside its taken arm and inside its arm
 // that is not taken, in one PipelineTx; it reports the two counts.
-func tmPipeline(ctx context.Context, q *typq.Queries) (string, error) {
+func tmPipeline(ctx context.Context, q *typq.Queries, fwdReal bool) (string, error) {
 	var outside, inside *runtime.RowFuture[int64]
 	err := q.PipelineTx(ctx, nil, func(p *typq.Pipeline) error {
-		outside = tmQueue(p, "")
+		outside = tmQueue(p, "", fwdReal)
 		p.If(outside.Found(), func(p *typq.Pipeline) {
-			inside = tmQueue(p, "if-")
+			inside = tmQueue(p, "if-", fwdReal)
 		}).Else(func(p *typq.Pipeline) {
-			tmQueue(p, "never-")
+			tmQueue(p, "never-", fwdReal)
 		})
 		return nil
 	})
@@ -120,7 +126,9 @@ func TestRealEngineServerTypedParams(t *testing.T) {
 					mustExec(t, db, "DELETE FROM sg_tm")
 					var counts string
 					var err error
-					got[run] = measure(t, qdb, turns, func() { counts, err = tmPipeline(ctx, q) })
+					got[run] = measure(t, qdb, turns, func() {
+						counts, err = tmPipeline(ctx, q, e.family != famCockroach)
+					})
 					if err != nil {
 						t.Fatalf("%q wire=%v: %v", variant, wire, err)
 					}
