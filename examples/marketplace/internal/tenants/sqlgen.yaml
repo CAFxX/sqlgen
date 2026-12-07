@@ -166,3 +166,8 @@ statements:
       SELECT p.id AS party_id, p.kind, p.display_name
       FROM tenants.parties p
       WHERE p.tenant_id = :tenant_id:int64
+
+  - name: Currency
+    kind: subquery
+    sql: |
+      SELECT t.currency FROM tenants.tenants t WHERE t.id = :tenant_id:int64

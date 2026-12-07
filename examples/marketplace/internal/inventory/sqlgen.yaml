@@ -33,15 +33,15 @@ statements:
       ORDER BY l.variant_id, l.seller_id
       ON CONFLICT (tenant_id, variant_id, seller_id) DO NOTHING
 
-  # Locks the stock items of the lines (those that exist) in the order of their ids.
+  # Locks the stock items of the lines (those that exist; at most :limit lines are read) in the
+  # order of their ids.
   - name: LockItems
     kind: many
     sql: |
       SELECT s.id:int64
-      FROM (VALUES :lines:[]ItemRef(VariantID:int64::bigint ASC, SellerID:int64::bigint))
-        AS l(variant_id, seller_id)
-      JOIN inventory.stock_items s ON s.tenant_id = :tenant_id:int64
-        AND s.variant_id = l.variant_id AND s.seller_id = l.seller_id
+      FROM inventory.stock_items s
+      WHERE s.tenant_id = :tenant_id:int64 AND (s.variant_id, s.seller_id) IN (
+        SELECT l.variant_id, l.seller_id FROM (:lines:sqlgen.Query) AS l LIMIT :limit:int64)
       ORDER BY s.id
       FOR UPDATE OF s
 
@@ -110,29 +110,35 @@ statements:
         :tenant_id:int64))
 
   # A holder holds at most MaxHeldItems items at a time, which is what Release and Commit read:
-  # a row when :n more fit, none when they do not.
+  # a row when the lines fit, none when they do not (the lines are counted up to one past it).
   - name: HolderRoom
     kind: one
     sql: |
       SELECT 1 AS room:int64
       WHERE (SELECT count(*) FROM inventory.reservations r WHERE r.tenant_id = :tenant_id:int64
-          AND r.holder = :holder:string AND r.status = 'active') + :n:int64 <= :max_held:int64
+          AND r.holder = :holder:string AND r.status = 'active')
+        + (SELECT count(*) FROM (SELECT 1 FROM (:lines:sqlgen.Query) AS l
+            LIMIT :max_held:int64 + 1) AS n) <= :max_held
 
-  # Promises units to a holder until a time, all lines or none: a reservation per line, the
-  # movement that explains it and the units promised, in one statement. A line is promised only if
-  # its item has the room (the shelf plus the backorder limit, minus what is promised); the facade
-  # asserts one row per line, so a line without room, or whose item does not exist, fails the
-  # pipeline. Of any number of transactions competing for the last unit exactly one finds it:
-  # they take turns on the lock of the item.
+  # Promises units to a holder for a time from when the statement runs, all lines or none: a
+  # reservation per line, the movement that explains it and the units promised, in one statement.
+  # A line is promised only if its item has the room (the shelf plus the backorder limit, minus
+  # what is promised); the statement returns a row only when every line was (the facade asserts
+  # it), so a line without room, or whose item does not exist, fails the pipeline. Of any number
+  # of transactions competing for the last unit exactly one finds it: they take turns on the lock
+  # of the item.
   - name: Reserve
-    kind: exec
+    kind: one
     sql: |
-      WITH held AS (
-        INSERT INTO inventory.reservations (tenant_id, stock_item_id, quantity, holder, expires_at)
-        SELECT :tenant_id:int64, s.id, l.quantity, :holder:string, :expires_at:time.Time
-        FROM (VALUES :lines:[]ReservationLine(VariantID:int64::bigint ASC, SellerID:int64::bigint,
-            Quantity:int64::bigint))
-          AS l(variant_id, seller_id, quantity)
+      WITH lines AS MATERIALIZED (
+        SELECT l.variant_id, l.seller_id, l.quantity FROM (:lines:sqlgen.Query) AS l
+        LIMIT :limit:int64
+      ), held AS (
+        INSERT INTO inventory.reservations (tenant_id, stock_item_id, quantity, holder,
+          created_at, expires_at)
+        SELECT :tenant_id:int64, s.id, l.quantity, :holder:string, statement_timestamp(),
+               statement_timestamp() + make_interval(secs => :life_seconds:int64)
+        FROM lines l
         JOIN inventory.stock_items s ON s.tenant_id = :tenant_id AND s.variant_id = l.variant_id
           AND s.seller_id = l.seller_id
         WHERE s.reserved + l.quantity <= s.on_hand + s.backorder_limit
@@ -143,10 +149,12 @@ statements:
           reserved_delta, reservation_id)
         SELECT :tenant_id, h.stock_item_id, 'reserve', 0, h.quantity, h.id FROM held h
         ORDER BY h.stock_item_id
+      ), balance AS (
+        UPDATE inventory.stock_items s SET reserved = s.reserved + h.quantity, updated_at = now()
+        FROM held h
+        WHERE s.tenant_id = :tenant_id AND s.id = h.stock_item_id
       )
-      UPDATE inventory.stock_items s SET reserved = s.reserved + h.quantity, updated_at = now()
-      FROM held h
-      WHERE s.tenant_id = :tenant_id AND s.id = h.stock_item_id
+      SELECT count(*) AS reserved:int64 FROM held HAVING count(*) = (SELECT count(*) FROM lines)
 
   # The reservations a settlement is about (private to this module): those of one holder (at most
   # MaxHeldItems are active: Reserve sees to it), those that are due (the earliest first), or
@@ -172,8 +180,8 @@ statements:
     kind: subquery
     sql: |
       SELECT r.id
-      FROM (VALUES :lines:[]ItemRef(VariantID:int64::bigint ASC, SellerID:int64::bigint))
-        AS l(variant_id, seller_id)
+      FROM (SELECT l.variant_id, l.seller_id FROM (:lines:sqlgen.Query) AS l
+            LIMIT :max_lines:int64) AS l
       JOIN inventory.stock_items s ON s.tenant_id = :tenant_id:int64
         AND s.variant_id = l.variant_id AND s.seller_id = l.seller_id
       JOIN LATERAL (
@@ -305,6 +313,14 @@ statements:
       WHERE a.variant_id IN (:variant_ids:[]int64)
       ORDER BY a.variant_id, a.seller_id
 
+  # Lines given by the caller, as a query that the statements above compose like any other.
+  - name: Given
+    kind: subquery
+    sql: |
+      SELECT l.variant_id, l.seller_id, l.quantity
+      FROM (VALUES :lines:[]GivenLine(VariantID:int64::bigint, SellerID:int64::bigint,
+          Quantity:int64::bigint)) AS l(variant_id, seller_id, quantity)
+
   # ---- Public query contract (see contract.go) ----
 
   - name: Availability
@@ -315,3 +331,11 @@ statements:
              s.on_hand + s.backorder_limit - s.reserved AS promisable
       FROM inventory.stock_items s
       WHERE s.tenant_id = :tenant_id:int64
+
+  - name: Holding
+    kind: subquery
+    sql: |
+      SELECT s.variant_id, s.seller_id, r.quantity
+      FROM inventory.reservations r
+      JOIN inventory.stock_items s ON s.tenant_id = r.tenant_id AND s.id = r.stock_item_id
+      WHERE r.tenant_id = :tenant_id:int64 AND r.holder = :holder:string AND r.status = 'active'

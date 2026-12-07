@@ -66,7 +66,7 @@ func (w *world) quote(t *testing.T, at time.Time, listings ...int64) []pricing.Q
 	var f *runtime.SliceFuture[pricing.Quoted]
 	if err := w.read(func(o pricing.Ops) {
 		var err error
-		if f, err = o.Quote(at, listings); err != nil {
+		if f, err = o.Quote(pricing.At(at), listings); err != nil {
 			t.Fatal(err)
 		}
 	}); err != nil {
@@ -461,14 +461,14 @@ func TestQuoteOnlyPricesListingsOnSale(t *testing.T) {
 			"none": nil, "too many": ids(pricing.MaxQuoteListings + 1), "zero": {0},
 			"negative": {5, -1},
 		} {
-			if _, err := o.Quote(time.Now(), listings); !errors.Is(err, pricing.ErrBad) {
+			if _, err := o.Quote(pricing.Now(), listings); !errors.Is(err, pricing.ErrBad) {
 				t.Errorf("%s: %v", name, err)
 			}
 		}
-		if _, err := o.Quote(time.Now(), ids(pricing.MaxQuoteListings)); err != nil {
+		if _, err := o.Quote(pricing.Now(), ids(pricing.MaxQuoteListings)); err != nil {
 			t.Errorf("as many as are allowed: %v", err)
 		}
-		if _, err := o.Quote(time.Now(), ids(1)); err != nil {
+		if _, err := o.Quote(pricing.Now(), ids(1)); err != nil {
 			t.Errorf("one: %v", err)
 		}
 	})
@@ -598,14 +598,14 @@ func (w *world) redeem(code pricing.CouponCode, party int64,
 	if err != nil {
 		return pricing.Terms{}, err
 	}
-	var r pricing.Redemption
+	var terms *runtime.RowFuture[pricing.Terms]
 	if err := w.write(func(o pricing.Ops, _ *runtime.Pipeline) {
-		r = o.Redeem(code, runtime.Val(party), ref)
+		o.Redeem(code, runtime.Val(party), ref)
+		terms = o.RedeemedTerms(code, ref)
 	}); err != nil {
 		return pricing.Terms{}, err
 	}
-	_, terms, err := r.Get()
-	return terms, err
+	return terms.Get()
 }
 
 // A redemption is inside its promotion's window by the clock of the redemption, not of the start of
@@ -627,7 +627,7 @@ func TestARedemptionIsTimedWhenItIsMade(t *testing.T) {
 	if err := flush(); err != nil {
 		t.Fatalf("a redemption inside the window: %v", err)
 	}
-	if _, _, err := r.Get(); err != nil {
+	if _, err := r.Get(); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -673,7 +673,7 @@ func TestRedemptionRules(t *testing.T) {
 	consistent(save, 1) // the failed claim did not count
 
 	// a retry (the same party and reference) finds the redemption it made and counts nothing
-	var first, again pricing.Redemption
+	var first, again *runtime.RowFuture[int64]
 	order1 := get(pricing.ParseCheckoutReference("order-1"))(t)
 	if err := w.write(func(o pricing.Ops, _ *runtime.Pipeline) {
 		first = o.Redeem(save.code, runtime.Val(alice), order1)
@@ -681,9 +681,9 @@ func TestRedemptionRules(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("a retry: %v", err)
 	}
-	if a, _, err := first.Get(); err != nil {
+	if a, err := first.Get(); err != nil {
 		t.Fatal(err)
-	} else if b, _, err := again.Get(); err != nil || a != b {
+	} else if b, err := again.Get(); err != nil || a != b {
 		t.Fatalf("a retry found redemption %d, then %d (%v)", a, b, err)
 	}
 	consistent(save, 1)

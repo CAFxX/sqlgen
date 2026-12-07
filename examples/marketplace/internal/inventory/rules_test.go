@@ -174,7 +174,7 @@ func TestRefusals(t *testing.T) {
 	// a pipeline that fails part-way is rolled back whole
 	err := w.write(func(o inventory.Ops) {
 		get(o.Receive(lines(t, w.line(0, 0, 100)), "big delivery"))(t)
-		o.Reserve(holder(t, "y"), w.soon(), lines(t, w.line(1, 1, 1))) // no stock: refused
+		o.Reserve(holder(t, "y"), w.soon(), given(t, w.line(1, 1, 1))) // no stock: refused
 	})
 	if refusal(err) != inventory.OutOfStock {
 		t.Fatalf("%v", err)
@@ -195,11 +195,11 @@ func TestTheLedgerExplainsEveryChange(t *testing.T) {
 	w.receive(t, w.line(0, 0, 10))
 	steps := []func(o inventory.Ops){
 		func(o inventory.Ops) { get(o.Adjust(k.variant, k.seller, -2, w.ref("count")))(t) },
-		func(o inventory.Ops) { o.Reserve(holder(t, "a"), w.soon(), lines(t, w.line(0, 0, 3))) },
-		func(o inventory.Ops) { o.Reserve(holder(t, "b"), w.soon(), lines(t, w.line(0, 0, 2))) },
+		func(o inventory.Ops) { o.Reserve(holder(t, "a"), w.soon(), given(t, w.line(0, 0, 3))) },
+		func(o inventory.Ops) { o.Reserve(holder(t, "b"), w.soon(), given(t, w.line(0, 0, 2))) },
 		func(o inventory.Ops) { o.Release("b") },
 		func(o inventory.Ops) { get(o.Commit("a", 1))(t) },
-		func(o inventory.Ops) { o.Reserve(holder(t, "c"), w.soon(), lines(t, w.line(0, 0, 1))) },
+		func(o inventory.Ops) { o.Reserve(holder(t, "c"), w.soon(), given(t, w.line(0, 0, 1))) },
 	}
 	for _, step := range steps {
 		if err := w.write(step); err != nil {
