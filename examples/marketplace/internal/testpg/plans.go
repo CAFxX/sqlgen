@@ -118,9 +118,6 @@ const (
 	PlanLimit = 5 * time.Second
 )
 
-// ReadCase queues the reads of one use of a module.
-type ReadCase func(p *runtime.Pipeline) error
-
 // Rehearsal is the error a write case aborts its pipeline with (p.Abort(Rehearsal), queued last) to
 // run its statements and leave the marketplace as it was: they are explained on the state they ran
 // on, not on what they made of it (a checkout explained after it closed the cart reads no line).
@@ -177,23 +174,6 @@ func EachKnowledge(t *testing.T, rowsQuery string, fn func(t *testing.T, d *DB, 
 			t.Logf("worst statement: %.0f units of work for %d rows", worst, rows)
 		})
 	}
-}
-
-// WorkGrowsWithTheData holds every read of the cases to WorkPerRow units of work per row of the
-// marketplace, in each state of the planner's knowledge (see EachKnowledge).
-func WorkGrowsWithTheData(t *testing.T, rowsQuery string,
-	cases func(tb testing.TB, d *DB, tn seed.Tenant) map[string]ReadCase) {
-	t.Helper()
-	EachKnowledge(t, rowsQuery, func(t *testing.T, d *DB, tn seed.Tenant,
-		run func(string, bool, func(*runtime.Pipeline))) {
-		for name, read := range cases(t, d, tn) {
-			run(name, true, func(p *runtime.Pipeline) {
-				if err := read(p); err != nil {
-					t.Errorf("%s: %v", name, err)
-				}
-			})
-		}
-	})
 }
 
 // Statement is a query as a pool sent it.

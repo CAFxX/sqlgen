@@ -70,19 +70,13 @@ func TestRealEngineWireFailurePathsLeaveTheConnectionClean(t *testing.T) {
 					p.AddScoreOne(1, 2)
 					return nil
 				})
-			}, func(err error) bool {
-				var pgErr *pgconn.PgError
-				return errors.As(err, &pgErr) && pgErr.Code == "23505"
-			}},
+			}, duplicateKey},
 			{"error in a standalone Flush", func() error {
 				p := q.Pipeline(ctx)
 				p.AddScoreOne(1, 1)
 				p.InsertItem(1, 1, "dup", 0, "x")
 				return p.Flush()
-			}, func(err error) bool {
-				var pgErr *pgconn.PgError
-				return errors.As(err, &pgErr) && pgErr.Code == "23505"
-			}},
+			}, duplicateKey},
 			{"error in a user-managed transaction", func() error {
 				tx, err := wdb.BeginTx(ctx, nil)
 				if err != nil {
@@ -93,10 +87,7 @@ func TestRealEngineWireFailurePathsLeaveTheConnectionClean(t *testing.T) {
 				p.AddScoreOne(1, 1)
 				p.InsertItem(1, 1, "dup", 0, "x")
 				return p.Flush()
-			}, func(err error) bool {
-				var pgErr *pgconn.PgError
-				return errors.As(err, &pgErr) && pgErr.Code == "23505"
-			}},
+			}, duplicateKey},
 		}
 		for _, f := range failures {
 			before := turns.Load()

@@ -556,11 +556,10 @@ Use it only when a pipeline cannot express the work; prefer set-based SQL (`INSE
 
 ### 7.3 Reads
 
-Independent reads that belong to one application operation are **one read pipeline** (`platform.DB.Read`): one
-snapshot (REPEATABLE READ, READ ONLY; `TestPageIsOneSnapshot`), one round trip, any number of modules. A
-tenant-scoped read cannot do without it: the tenant context needs the transaction. The pool needs two connections or
-more: on a pool of one, every read costs three turns (DOGFOOD 13). Two things let a page that looks sequential stay
-one pipeline:
+Independent reads that belong to one application operation are **one read pipeline** (`platform.DB.Read`): one snapshot
+(REPEATABLE READ, READ ONLY; `TestPageIsOneSnapshot`), one round trip, any number of modules. A tenant-scoped read
+cannot do without it: the tenant context needs the transaction. Two things let a page that looks sequential stay one
+pipeline:
 
 - **Forwarding.** `app.ProductPage` takes a public id: the first step resolves it (and aborts the page when nothing on
   sale has it), the next eight receive the `bigint` as `runtime.Arg`, and the breadcrumb receives a second forwarded
@@ -661,17 +660,19 @@ LATERAL (...) OFFSET 0`, which no plan can fold back into a join; the facets kee
 answered by the other direction's index reads every link of the marketplace. Two things together keep each in its own,
 neither enough alone: the index of the incoming links leads with `to_product_id` (4), and the two products of a link
 have `STATISTICS 0`. With the index led by `tenant_id`, a sample of one link makes the two indexes cost the same; with
-statistics, a sample of other marketplaces' links can say that a product narrows nothing, which PostgreSQL 18 answers by
-skipping over an index's first column (the bundle guards are tested against such samples). And
-`testpg.WorkGrowsWithTheData` holds every statement of a module's reads (search, `pricing/plans_test.go`,
-`inventory/plans_test.go`) to a bound on the work of its plan per row of the marketplace (`testpg.Explainer`: the sum
-over plan nodes of loops times rows read, a statement that runs past five seconds counting as infinite) under four
+statistics, a sample of other marketplaces' links can say that a product narrows nothing, which PostgreSQL 18 answers
+by skipping over an index's first column (the bundle guards are tested against such samples). And
+`testpg.EachKnowledge` holds every query (`SELECT` or `WITH`, run under `EXPLAIN ANALYZE` and rolled back) of the
+search and of the guards of catalog writes (`search/plans_test.go`), and of pricing, inventory and the checkout
+(`app/commerce_plans_test.go`) to a bound on the work of its plan per row of the marketplace (`testpg.Explainer`: the
+sum over plan nodes of loops times rows read, a statement that runs past five seconds counting as infinite) under four
 states of planner knowledge: nothing analyzed, analyzed while empty, analyzed with other marketplaces only, analyzed
-after the fill. At about a thousand products every search statement runs in 1 to 4 ms (median) in all four. The quote of
-180 listings is the dearest of the new reads (about 130 units of work per row of a marketplace that has no more rows
-than listings): an index probe per listing for its price and one for its promotion, as many as there are listings quoted
-and no more (`pricing.MaxQuoteListings` bounds them). The writes are not measured this way (EXPLAIN ANALYZE would run
-them); their shape is a few probes by key under the locks of the rows they change.
+after the fill. At about a thousand products every search statement runs in 1 to 4 ms (median) in all four. The quote
+of 180 listings is the dearest of the new reads (about 130 units of work per row of a marketplace that has no more rows
+than listings): an index probe per listing for its price and one for its promotion, as many as there are listings
+quoted and no more (`pricing.MaxQuoteListings` bounds them; `TestQuoteWorkIsPerQuotedListing` holds the work per quoted
+listing). A plain `INSERT` or `UPDATE` is not measured this way; its shape is a few probes by key under the locks of
+the rows it changes.
 
 ### 7.6 Pricing and inventory as steps of other pipelines
 
@@ -941,9 +942,6 @@ client of the modules, not a shortcut around them.
 - **A write-off while units are promised** (inventory): an adjustment that would leave more promised than the shelf
   and the backorder limit cover is refused (`AdjustRefused`). Ending the cheapest holds, or backordering their
   orders, is a decision of the order's lifecycle (stage 4 or 5).
-- **An expected total in the checkout request**: the request names the cart's revision, not the prices; a price or a
-  promotion that changed since the buyer saw the cart is charged as it is now. A guard on the total the buyer saw
-  (one more condition of `Place`, refused typed) would make that visible.
 - **One coupon per checkout**: the request carries at most one; stacking needs an order between coupons.
 - **Holder kinds**: the checkout's holds are named `checkout:<buyer>:<key>`; a typed `Holder` per kind of holder
   (a checkout, a manual hold) would make collisions impossible rather than unlikely.

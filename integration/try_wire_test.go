@@ -10,6 +10,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"go/scanner"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -23,18 +24,6 @@ import (
 	"github.com/CAFxX/sqlgen/runtime/rt"
 	"github.com/CAFxX/sqlgen/runtime/wire"
 )
-
-// resetItems puts sg_items back to the rows every case starts from.
-func resetItems(t *testing.T, db *sql.DB) {
-	t.Helper()
-	mustExec(t, db, "DELETE FROM sg_items")
-	mustExec(t, db, "INSERT INTO sg_items VALUES (1,1,'a',10,'new'),(2,1,'b',60,'new'),(3,1,'c',20,'new')")
-}
-
-// sliceErr is an error of a type that == cannot compare.
-type sliceErr []string
-
-func (e sliceErr) Error() string { return "slice error " + strings.Join(e, ",") }
 
 // tryErr describes the outcome of a block.
 func tryErr(e error) string {
@@ -71,11 +60,11 @@ var tryWireCases = []struct {
 			p.AddScoreOne(1, 1)
 			b = p.Try(func(p *pgq.Pipeline) {
 				p.AddScoreOne(1, 2)
-				p.Abort(sliceErr{"x"})
+				p.Abort(scanner.ErrorList{}) // a slice: == panics on it
 			}).Else(func(p *pgq.Pipeline) { p.AddScoreOne(1, 3) })
 			return nil
 		})
-		var se sliceErr
+		var se scanner.ErrorList
 		return fmt.Sprintf("%s %s %v", fuzzClassify(err), tryErr(b.Err()), errors.As(b.Err(), &se))
 	}},
 	{"a database error in a nested body", func(t *testing.T, db *sql.DB) string {

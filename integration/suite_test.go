@@ -108,6 +108,19 @@ func ids(rows []item) []int64 {
 	return out
 }
 
+// resetItems puts sg_items back to the rows every case starts from.
+func resetItems(t *testing.T, db *sql.DB) {
+	t.Helper()
+	mustExec(t, db, "DELETE FROM sg_items")
+	mustExec(t, db, "INSERT INTO sg_items VALUES (1,1,'a',10,'new'),(2,1,'b',60,'new'),(3,1,'c',20,'new')")
+}
+
+// duplicateKey reports whether err is an engine's refusal of a duplicate key.
+func duplicateKey(err error) bool {
+	var st interface{ SQLState() string }
+	return errors.As(err, &st) && st.SQLState() == "23505" || myErrNum(err) == 1062
+}
+
 func ctxT(t *testing.T) context.Context {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
