@@ -240,6 +240,9 @@ func tryFaultLane(t *testing.T, e testEngine, k *kv, plain *sql.DB, lane int, at
 				t.Fatalf("program %d, flush %v: sequentially: %v", pi, flush, err)
 			}
 			for kind := range numTryFaultKinds {
+				if kind == tryFaultSyntax && (e.maria || e.tidb) {
+					continue // a server that prepares ROLLBACK TO SAVEPOINT never stops at an end to mistake
+				}
 				name := fmt.Sprintf("program %d, flush %v, fault kind %d", pi, flush, kind)
 				set(kind, -1)
 				got, err := tryFaultRun(t, ctxT(t), k, plain, db, program, at.Add(10), flush)
