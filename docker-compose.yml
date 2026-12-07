@@ -26,7 +26,9 @@ services:
   postgres18:
     image: postgres:18
     environment: { POSTGRES_USER: postgres, POSTGRES_PASSWORD: password, POSTGRES_DB: sqlgen_test }
-    command: ["postgres", "-c", "fsync=off", "-c", "max_connections=200"]
+    # jit=off: the planner overestimates a few of the marketplace's recursive statements past jit_above_cost, and
+    # compiling them took a quarter of the server's CPU in its tests (22 of 84 s, in 417 of 104,000 calls).
+    command: ["postgres", "-c", "fsync=off", "-c", "max_connections=200", "-c", "jit=off"]
     ports: ["${SQLGEN_POSTGRES18_PORT:-54318}:5432"]
     healthcheck: { test: ["CMD-SHELL", "pg_isready -U postgres -d sqlgen_test"], start_period: 30s, start_interval: 1s, interval: 3s, timeout: 5s, retries: 20 }
 

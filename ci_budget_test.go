@@ -1,6 +1,7 @@
 package sqlgen_test
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -80,8 +81,8 @@ func (j ciJob) engines() []string {
 	return slices.Compact(out)
 }
 
-// Every engine of the compose stack runs in the engines job, and one split into shards runs every shard, each
-// once, and its other suites in exactly one of them.
+// Every engine of the compose stack runs in the engines job, except PostgreSQL 18, which has a job of its own
+// (engines-postgres18); one split into shards runs every shard, each once, and its other suites in exactly one of them.
 func TestEveryEngineRunsEveryShard(t *testing.T) {
 	t.Parallel()
 	job := readCI(t).Jobs["engines"]
@@ -93,13 +94,13 @@ func TestEveryEngineRunsEveryShard(t *testing.T) {
 	if err := yaml.Unmarshal(raw, &compose); err != nil {
 		t.Fatal(err)
 	}
-	var served []string // the engines of the job, a comma separated pair sharing a runner counted as two
+	served := []string{"postgres18"} // and those of the engines job, a comma separated pair counted as two
 	for _, e := range job.engines() {
 		served = append(served, strings.Split(e, ",")...)
 	}
 	slices.Sort(served)
 	if got, want := served, slices.Sorted(maps.Keys(compose.Services)); !slices.Equal(got, want) {
-		t.Errorf("the engines job runs %v, docker-compose.yml has %v", got, want)
+		t.Errorf("the engine jobs run %v, docker-compose.yml has %v", got, want)
 	}
 	shards, others := map[string][]string{}, map[string]int{}
 	for _, in := range job.Strategy.Matrix.Include {
@@ -128,7 +129,7 @@ func TestEveryEngineRunsEveryShard(t *testing.T) {
 // the engines start in the background right after the checkout (before the Go setup, whose time they overlap), are
 // waited for exactly once before the first suite, and every suite then runs whether or not another failed, as long as
 // the engines are up (the job fails at the end, with every failing suite named by its own step). Each suite runs
-// exactly once, the marketplace tests in the postgres18 leg only, and each part of a sharded engine runs its own.
+// exactly once, and each part of a sharded engine runs its own.
 func checkEngineSteps(t *testing.T, job ciJob) {
 	t.Helper()
 	const whenUp = "${{ !cancelled() && steps.up.outcome == 'success'"
@@ -164,12 +165,6 @@ func checkEngineSteps(t *testing.T, job ciJob) {
 				if !strings.Contains(s.Run, "SHARD=${{ matrix.shard }}") {
 					t.Errorf("step %q: every shard must run the integration suite, its own part: run %q", s.Name, s.Run)
 				}
-			case "test-marketplace":
-				// not an engine suite of its own: it runs on the one PostgreSQL 18 server that is up anyway
-				want = whenUp + " && matrix.engine == 'postgres18' }}"
-				if !slices.Contains(job.Strategy.Matrix.Engine, "postgres18") {
-					t.Errorf("step %q: there is no postgres18 leg", s.Name)
-				}
 			default:
 				if !strings.HasPrefix(s.If, whenUp+" && matrix.integration_only != true") || strings.Contains(s.If, "matrix.shard") {
 					t.Errorf("step %q: if %q", s.Name, s.If)
@@ -180,13 +175,67 @@ func checkEngineSteps(t *testing.T, job ciJob) {
 			}
 		}
 	}
-	for _, step := range []string{"start", "setup", "wait", "test-integration", "test-marketplace", "test-verify", "test-pgxwire", "test-mysqlwire"} {
+	for _, step := range []string{"start", "setup", "wait", "test-integration", "test-verify", "test-pgxwire", "test-mysqlwire"} {
 		if count[step] != 1 {
 			t.Errorf("%d %s steps, want exactly 1", count[step], step)
 		}
 	}
 	if !(0 <= start && start < setup && setup < wait && wait < firstSuite) {
 		t.Errorf("step order: engines start %d, Go setup %d, engines up %d, first suite %d: want it in this order", start, setup, wait, firstSuite)
+	}
+}
+
+// The job of PostgreSQL 18 starts the server right after the checkout and runs every suite at once (`make
+// test-postgres18`) in one step, each compiled test waiting for the server: no step compiles or waits on its own.
+func TestPostgres18JobRunsEverySuiteAtOnce(t *testing.T) {
+	t.Parallel()
+	var got []string
+	for _, s := range readCI(t).Jobs["engines-postgres18"].Steps {
+		scripted := strings.Contains(s.Run, "ci-engines.sh") || strings.Contains(s.Run, "make ")
+		if scripted || s.Uses == "./.github/actions/go" {
+			if s.If != "" {
+				t.Errorf("step %q: if %q, want it unconditional", s.Name, s.If)
+			}
+			got = append(got, cmp.Or(s.Run, s.Uses))
+		}
+	}
+	want := []string{
+		"scripts/ci-engines.sh start postgres18",
+		"./.github/actions/go",
+		`make test-postgres18 INTEG_TIMEOUT=15m GOTESTFLAGS="-v -exec='$PWD/scripts/ci-engines.sh wait'"`,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("steps %q, want %q", got, want)
+	}
+
+	if _, err := exec.LookPath("make"); err != nil {
+		t.Skip(err)
+	}
+	// -n lists the commands of the sub-makes too, and runs none
+	cmd := exec.Command("make", "-n", "test-postgres18", "GOTESTFLAGS=-exec=probe")
+	cmd.Env = append(os.Environ(), "MAKEFLAGS=", "MFLAGS=")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("make -n: %v: %s", err, out)
+	}
+	var suites []string
+	for line := range strings.Lines(string(out)) {
+		_, after, found := strings.Cut(line, " cd ")
+		if !found || !strings.Contains(line, "go test ") {
+			continue
+		}
+		module, _, _ := strings.Cut(after, " ")
+		suites = append(suites, module)
+		if !strings.Contains(line, "-exec=probe") || !strings.Contains(line, "-race") {
+			t.Errorf("%s: without the flags of the job or the race detector: %s", module, line)
+		}
+	}
+	slices.Sort(suites)
+	if want := []string{"examples/marketplace", "integration", "pgxwire", "verify"}; !slices.Equal(suites, want) {
+		t.Errorf("make test-postgres18 tests %v, want %v:\n%s", suites, want, out)
+	}
+	if !strings.Contains(string(out), " -k ") {
+		t.Errorf("a failing suite must not stop the others (make -k):\n%s", out)
 	}
 }
 
@@ -268,8 +317,8 @@ func TestCIBudgetScript(t *testing.T) {
 	}
 }
 
-// scripts/ci-engines.sh starts `make engines-up` detached (so it returns while the engines are still coming up) and
-// `wait` replays its output with its exit status.
+// scripts/ci-engines.sh starts `make engines-up` detached (so it returns while the engines are still coming up);
+// `wait` replays its output with its exit status, and `wait COMMAND...` runs the command once the engines are up.
 func TestCIEnginesScript(t *testing.T) {
 	t.Parallel()
 	if info, err := os.Stat("scripts/ci-engines.sh"); err != nil || info.Mode()&0o100 == 0 {
@@ -319,12 +368,23 @@ func TestCIEnginesScript(t *testing.T) {
 			}
 			released := make(chan error, 1)
 			go func() { released <- os.WriteFile(release, []byte("up\n"), 0o600) }()
-			out, code := run(ctx, "wait")
-			if code != c.status || !strings.Contains(out, "make engines-up ENGINES=cockroach") {
-				t.Errorf("wait: exit %d (want %d), output %q", code, c.status, out)
+			// the first wait is the one `go test -exec` makes: the command (here one that exits with 7) runs only on
+			// engines that came up, and then its output and status are all there is
+			out, code := run(ctx, "wait", "sh", "-c", `echo "ran $1"; exit 7`, "sh", "a test")
+			if c.status == 0 {
+				if out != "ran a test\n" || code != 7 {
+					t.Errorf("wait COMMAND: exit %d (want 7), output %q (want the command's alone)", code, out)
+				}
+			} else if code != c.status || strings.Contains(out, "ran") ||
+				!strings.Contains(out, "make engines-up ENGINES=cockroach") {
+				t.Errorf("wait COMMAND: exit %d (want %d), output %q: the command must not run", code, c.status, out)
 			}
 			if err := <-released; err != nil {
 				t.Error(err)
+			}
+			out, code = run(ctx, "wait")
+			if code != c.status || !strings.Contains(out, "make engines-up ENGINES=cockroach") {
+				t.Errorf("wait: exit %d (want %d), output %q", code, c.status, out)
 			}
 		})
 	}

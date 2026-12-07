@@ -37,7 +37,7 @@ ENV := . scripts/engines-env.sh &&
 FUZZTIME ?= 3m
 BENCHTIME ?= 100ms
 
-.PHONY: all test test-cover test-race check gen fuzz bench-smoke test-fuzz-sqlite-full test-fuzz-sqlite-race test-fuzz-sqlite-random test-integration-random test-marketplace marketplace-build engines-up engines-build engines-down test-engines test-integration test-pgxwire test-pgxwire-engine test-mysqlwire test-mysqlwire-engine test-wire-hermetic test-fuzz-sqlite bench-engines test-verify verify
+.PHONY: all test test-cover test-race check gen fuzz bench-smoke test-fuzz-sqlite-full test-fuzz-sqlite-race test-fuzz-sqlite-random test-integration-random test-marketplace test-postgres18 marketplace-build engines-up engines-build engines-down test-engines test-integration test-pgxwire test-pgxwire-engine test-mysqlwire test-mysqlwire-engine test-wire-hermetic test-fuzz-sqlite bench-engines test-verify verify
 
 all: check test
 
@@ -78,8 +78,15 @@ gen:
 # The flagship marketplace example (nested module ./examples/marketplace) against PostgreSQL 18: every test
 # creates a throwaway database (dropped afterwards) on the server named by SQLGEN_POSTGRES18_DSN, and
 # sqlgen-verify checks every module's configuration against it. `make engines-up ENGINES=postgres18` first.
+# Four packages of four tests at a time, as on a CI runner: with the defaults of a larger machine they exhaust the
+# server's connections.
 test-marketplace:
-	$(ENV) cd examples/marketplace && SQLGEN_REQUIRE_ENGINES=1 go test -race -count=1 $(if $(RUN),-run '$(RUN)') $(GOTESTFLAGS) ./...
+	$(ENV) cd examples/marketplace && SQLGEN_REQUIRE_ENGINES=1 go test -race -count=1 -p 4 -parallel 4 $(if $(RUN),-run '$(RUN)') $(GOTESTFLAGS) ./...
+
+# Every suite that runs against PostgreSQL 18 (the engine suites and the marketplace's), at once, as CI does: one
+# server serves them all. A failing suite does not stop the others; make names each one at the end.
+test-postgres18:
+	+$(MAKE) --no-print-directory -k -j4 --output-sync=target test-integration test-verify test-pgxwire test-marketplace ENGINES=postgres18
 
 # Real engines: PostgreSQL 15/18, CockroachDB, YugabyteDB, MySQL 8.4/9.7, MariaDB 10.11/12.3, TiDB. The integration module
 # also exercises pgxwire and mysqlwire (single-round-trip pipelines); `test-pgxwire` / `test-mysqlwire`

@@ -5,11 +5,16 @@
 # measurement and the reason. Recorded: the longest of runs 47686235367, 47687979622, 47691100195 and 47692913782
 # (2026-12-06), with a build cache.
 #
+# engines-postgres18: 126 s is the job after a change of the runtime package (every dependent rebuilds, though the cache
+# is restored) on the slowest runner CPU drawn (Xeon 8370C), 2026-12-07, run 47909659335 of a temporary workflow with
+# the job's steps; 62 to 94 s when nothing rebuilds. The 83 s recorded before knew no rebuild, and predates the
+# marketplace's pricing, inventory and orders.
+#
 # job                             budget
 test                               120  # recorded 34
 race                               150  # recorded 89
 engines-postgres15                 120  # recorded 44
-engines-postgres18                 140  # recorded 83 (the marketplace tests included)
+engines-postgres18                 210  # recorded 126 (the marketplace tests included), see above
 engines-cockroach                  180  # recorded 108 (the longer of its two shards)
 engines-mysql84,mysql97            130  # recorded 81 (two engines on one runner)
 engines-mariadb1011,mariadb123     130  # recorded 77 (two engines on one runner)
