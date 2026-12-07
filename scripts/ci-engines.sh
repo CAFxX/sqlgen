@@ -1,9 +1,11 @@
 #!/bin/sh
 # Starts the engines of a CI job in the background (`start ENGINES`, right after the checkout) so that pulling the
-# images and the engines' own start-up overlap the Go setup and the compilation, and waits for them (`wait`, just
-# before the tests). `make engines-up` runs detached; its output and exit status land in $RUNNER_TEMP/engines/, and
-# `wait` replays the output and fails with the status of `engines-up`. Needs the engines' ports (ci-engine-ports.sh)
-# in the environment of `start`.
+# images and the engines' own start-up overlap the Go setup and the compilation, and waits for them. `make engines-up`
+# runs detached; its output and exit status land in $RUNNER_TEMP/engines/. `wait` (a step of its own, before the
+# tests) replays the output and fails with the status of `engines-up`. `wait COMMAND...` is for `go test -exec`: it
+# runs COMMAND once the engines are up (quietly: its output is the test's), so that compiling a test overlaps the
+# start-up too, and fails like `wait` when they did not come up. Needs the engines' ports (ci-engine-ports.sh) in the
+# environment of `start`.
 set -eu
 dir="${RUNNER_TEMP:?}/engines"
 case "${1:-}" in
@@ -22,11 +24,16 @@ wait)
     i=$((i + 1))
     sleep 0.5
   done
+  shift
+  status=$(cat "$dir/status")
+  if [ "$status" -eq 0 ] && [ "$#" -gt 0 ]; then
+    exec "$@"
+  fi
   cat "$dir/log"
-  exit "$(cat "$dir/status")"
+  exit "$status"
   ;;
 *)
-  echo "usage: ci-engines.sh start ENGINES | wait" >&2
+  echo "usage: ci-engines.sh start ENGINES | wait [COMMAND...]" >&2
   exit 2
   ;;
 esac

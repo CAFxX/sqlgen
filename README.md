@@ -126,6 +126,8 @@ make test-mysqlwire ENGINES=mysql84,mysql97
 make verify ENGINES=postgres18,mysql84
 # generated call vs hand-written database/sql, PipelineTx wire vs sequential
 make bench-engines ENGINES=postgres18
+# every suite against PostgreSQL 18, the marketplace example's included, at once (as CI runs them)
+make test-postgres18
 make engines-down
 ```
 
