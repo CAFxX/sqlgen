@@ -6,6 +6,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -164,5 +165,61 @@ statements:
 	// promoted onto it (a statement name could collide with one, and users would reach queue plumbing).
 	if !strings.Contains(string(src), "type Pipeline struct {\n\tp *rt.Pipeline\n") {
 		t.Error("the generated Pipeline must hold *rt.Pipeline in the unexported field p, not embed it")
+	}
+}
+
+// Every name the generated file declares at package level, but for its row and tuple structs, is refused as the
+// spelling of a type of the configuration. The names are read from real output, so a new kind of declaration
+// cannot be forgotten.
+func TestEveryGeneratedDeclarationIsRefusedAsADeclaredType(t *testing.T) {
+	t.Parallel()
+	const config = `package: zz
+dialect: postgres
+statements:
+  - name: List
+    kind: many
+    args: struct
+    result_type: Account
+    sql: |
+      SELECT id:int64, role:string FROM u WHERE (id, role) IN (:keys:[]Key(ID:int64 ASC, Role:string))
+      AND id <> :skip:Arg[int64] AND :after:sqlgen.Seek {?ByRole: AND role = :role:Arg[string]}
+      ORDER BY :sort:sqlgen.Order(role, id)
+    conds:
+      - name: Positive
+        sql: id > :min:int64
+  - name: Get
+    kind: one
+    sql: SELECT id:int64, role:string FROM u WHERE id = :id:int64
+`
+	src, err := GenerateFromYAML([]byte(config))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for name := range parseGenerated(t, "zz", src).Scope.Objects {
+		if ast.IsExported(name) {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	// One of each kind, so that the loop below cannot pass by covering less than it claims.
+	for _, want := range []string{"Account", "ByRole", "ByRoleArg", "GetRow", "Key", "ListCols", "ListColsAll",
+		"ListConds", "ListOption", "ListOrder", "ListOrderByRole", "ListParams", "ListPipelineOption",
+		"ListPipelineParams", "ListQuery", "ListSeek", "ListSeekKey", "ListWhere", "Queries", "WrapPipeline"} {
+		if !slices.Contains(names, want) {
+			t.Fatalf("the configuration no longer generates %s: %v", want, names)
+		}
+	}
+	for _, name := range names {
+		user := "  - name: User\n    kind: exec\n    sql: DELETE FROM t WHERE a = :a:" + name + "\n"
+		_, err := GenerateFromYAML([]byte(config + user))
+		want := `parameter "a" has type "` + name + `", and ` + name + ` is also the name of `
+		if name == "Account" || name == "GetRow" || name == "Key" { // the row and tuple structs
+			if err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+		} else if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: err = %v, want one containing %q", name, err, want)
+		}
 	}
 }
