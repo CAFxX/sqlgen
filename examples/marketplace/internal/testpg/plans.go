@@ -52,15 +52,7 @@ func (d *DB) Marketplace(tb testing.TB, k Knowledge) seed.Tenant {
 // says, and keeps it so: no table of the database is analyzed or vacuumed behind the test's back.
 func (d *DB) MarketplaceOf(tb testing.TB, k Knowledge, listingsPerSeller int) seed.Tenant {
 	tb.Helper()
-	d.owner(tb, `DO $$
-		DECLARE t regclass;
-		BEGIN
-			FOR t IN SELECT oid FROM pg_class
-				WHERE relkind = 'r' AND relowner = current_user::regrole
-			LOOP
-				EXECUTE format('ALTER TABLE %s SET (autovacuum_enabled = false)', t);
-			END LOOP;
-		END $$`)
+	d.Freeze(tb)
 	spec := seed.Small()
 	spec.Tenants, spec.ListingsPerSeller = 1, listingsPerSeller
 	seedOne := func(namespace string) seed.Tenant {
@@ -71,18 +63,40 @@ func (d *DB) MarketplaceOf(tb testing.TB, k Knowledge, listingsPerSeller int) se
 		}
 		return ts[0]
 	}
-	analyze := func() { d.owner(tb, `VACUUM ANALYZE`) } // of an empty table: it is empty
 	switch k {
 	case Nothing:
 	case Emptiness:
-		analyze()
+		d.Analyze(tb)
 	case Predecessors:
 		seedOne("before-")
-		analyze()
+		d.Analyze(tb)
 	case Everything:
-		defer analyze()
+		defer d.Analyze(tb)
 	}
 	return seedOne("shop-")
+}
+
+// Freeze keeps the server from analyzing or vacuuming a table of the database on its own, so that
+// the planner knows of it only what the test has it Analyze. For a database of the test's own
+// (Fresh).
+func (d *DB) Freeze(tb testing.TB) {
+	tb.Helper()
+	d.owner(tb, `DO $$
+		DECLARE t regclass;
+		BEGIN
+			FOR t IN SELECT oid FROM pg_class
+				WHERE relkind = 'r' AND relowner = current_user::regrole
+			LOOP
+				EXECUTE format('ALTER TABLE %s SET (autovacuum_enabled = false)', t);
+			END LOOP;
+		END $$`)
+}
+
+// Analyze has the planner sample every table as it is now (of an empty one, that it is empty). Only
+// the tables' owner may: for any other role the server skips them with a mere warning.
+func (d *DB) Analyze(tb testing.TB) {
+	tb.Helper()
+	d.owner(tb, `VACUUM ANALYZE`)
 }
 
 func (d *DB) owner(tb testing.TB, statement string) {

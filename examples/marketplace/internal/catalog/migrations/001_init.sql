@@ -216,6 +216,12 @@ CREATE TABLE catalog.product_relations (
 );
 CREATE INDEX product_relations_incoming ON catalog.product_relations (tenant_id, to_product_id,
     relation);
+-- The planner is told to know nothing of the two products of a link. What it samples of them can
+-- say that a product narrows nothing (every link sampled going out of one component, say), and it
+-- then finds the links of a product in the other direction's index, by tenant and relation alone:
+-- every link of the marketplace, for each product of a walk of bundles.
+ALTER TABLE catalog.product_relations ALTER COLUMN from_product_id SET STATISTICS 0,
+    ALTER COLUMN to_product_id SET STATISTICS 0;
 
 -- Row-level security: see platform/migrations/001_tenant_context.sql.
 ALTER TABLE catalog.brands ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY,
