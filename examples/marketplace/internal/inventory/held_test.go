@@ -42,7 +42,7 @@ func TestWritesTakeTurnsWithTheWriteInFlight(t *testing.T) {
 	w.receive(t, w.line(0, 0, 5), w.line(1, 0, 1))
 	soon := w.soon()
 	reserve := func(h string, ls ...inventory.Line) func(inventory.Ops) {
-		return func(o inventory.Ops) { o.Reserve(holder(t, h), soon, lines(t, ls...)) }
+		return func(o inventory.Ops) { o.Reserve(holder(t, h), soon, given(t, ls...)) }
 	}
 
 	t.Run("the last unit goes to the first", func(t *testing.T) {
@@ -159,7 +159,7 @@ func TestTheLedgerOfAnItemIsInTheOrderOfItsChanges(t *testing.T) {
 	w.receive(t, w.line(0, 0, 5))
 	_, pid, run := w.hold(t)
 	if err := run(func(o inventory.Ops) {
-		o.Reserve(holder(t, "first"), w.soon(), lines(t, w.line(0, 0, 1)))
+		o.Reserve(holder(t, "first"), w.soon(), given(t, w.line(0, 0, 1)))
 	}, false); err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +229,7 @@ func TestASweepSettlesOnlyWhatItLocked(t *testing.T) {
 	}()
 	testpg.WaitBlockedBy(t, w.app.SQL(), pid, 1, done)
 	go func() { // locks A, waits for B
-		done <- reserve(func(o inventory.Ops) { o.Reserve(h, soon, both) }, true)
+		done <- reserve(func(o inventory.Ops) { o.Reserve(h, soon, inventory.Given(both)) }, true)
 	}()
 	testpg.WaitBlockedBy(t, w.app.SQL(), pid, 2, done)
 	if err := first.Commit(); err != nil {
@@ -249,7 +249,7 @@ func TestASweepSettlesOnlyWhatItLocked(t *testing.T) {
 // A hold is made, and runs out, by the database's clock when the statement runs, not when its
 // transaction began: a transaction that began before a hold ran out cannot ship it after, and a
 // sweep in it finds it due (and records the end when it is made), as does a reservation of its
-// units; nor can it make a hold that runs out before it is made (BadExpiry).
+// units; and a hold lasts for its life from when its statement runs.
 func TestHoldsAreTimedWhenTheStatementRuns(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t, 1)
@@ -290,11 +290,23 @@ func TestHoldsAreTimedWhenTheStatementRuns(t *testing.T) {
 		t.Errorf("a hold settled at %v by a transaction that began at %v", settled, began)
 	}
 	run, began = begin()
-	one := lines(t, w.line(0, 0, 1))
 	if err := run(func(o inventory.Ops) {
-		o.Reserve(holder(t, "late"), began.Add(time.Microsecond), one)
-	}, false); refusal(err) != inventory.BadExpiry {
-		t.Errorf("a hold that ran out before it was made: %v", err)
+		get(o.Reserve(holder(t, "late"), time.Hour, given(t, w.line(0, 0, 1))))(t)
+	}, true); err != nil {
+		t.Fatal(err)
+	}
+	var made, expires time.Time
+	if err := w.shop.DB().QueryRow(`SELECT created_at, expires_at FROM inventory.reservations
+		WHERE tenant_id = $1 AND holder = 'late'`, int64(w.tenant)).Scan(&made,
+		&expires); err != nil {
+		t.Fatal(err)
+	}
+	if !made.After(began) || expires.Sub(made) != time.Hour {
+		t.Errorf("a hold for an hour made at %v, expiring at %v, by a transaction that began "+
+			"at %v", made, expires, began)
+	}
+	if _, err := w.settle(t, "late", false, 0); err != nil {
+		t.Fatal(err)
 	}
 	// a reservation ends the holds that ran out on its items first: all five units are free
 	if err := w.reserve("cart", w.soon(), w.line(0, 0, 1)); err != nil {
@@ -302,7 +314,7 @@ func TestHoldsAreTimedWhenTheStatementRuns(t *testing.T) {
 	}
 	run, _ = begin()
 	if err := run(func(o inventory.Ops) {
-		o.Reserve(holder(t, "all"), w.soon(), lines(t, w.line(0, 0, 5)))
+		o.Reserve(holder(t, "all"), w.soon(), given(t, w.line(0, 0, 5)))
 	}, false); err != nil {
 		t.Errorf("a reservation of the units of a hold that ran out: %v", err)
 	}
@@ -404,7 +416,7 @@ func TestWritesRefuseSnapshotIsolation(t *testing.T) {
 			get(o.Adjust(w.variants[0], w.sellers[0], 1, w.ref("count")))(t)
 		},
 		"Reserve": func(o inventory.Ops) {
-			o.Reserve(holder(t, "h"), soon, lines(t, w.line(0, 0, 1)))
+			o.Reserve(holder(t, "h"), soon, given(t, w.line(0, 0, 1)))
 		},
 		"Release":   func(o inventory.Ops) { o.Release(holder(t, "h")) },
 		"Commit":    func(o inventory.Ops) { get(o.Commit(holder(t, "h"), 1))(t) },

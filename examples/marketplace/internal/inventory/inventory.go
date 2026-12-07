@@ -10,9 +10,10 @@
 // two agree); the constraints of the tables are what the database guarantees whoever writes, and
 // a writer that bypasses the module's statements is not guaranteed to keep the balance equal to
 // the ledger. Units may be promised beyond the shelf up to the item's backorder limit (a
-// backorder); they cannot ship before they are received. A hold that has run out of time
-// promises nothing: Reserve ends the ones on its items first, ExpireDue sweeps the rest, and
-// Commit ships only a hold that has not expired (by the database's clock).
+// backorder); they cannot ship before they are received. A hold lasts for a time from when it is
+// made, by the database's clock, and once it has run out it promises nothing: Reserve ends the
+// ones on its items first, ExpireDue sweeps the rest, and Commit ships only a hold that has not
+// expired.
 //
 // The operations that must succeed assert what they expect (their statements are guarded writes),
 // which fails the pipeline of the use case and rolls everything back; AsRefusal says which rule
@@ -62,7 +63,7 @@ const (
 	MaxLazyExpiry = 1000
 	// MaxHolderLength bounds a holder's name, in characters.
 	MaxHolderLength = 100
-	// MaxReservationLife is the longest a reservation can be held.
+	// MaxReservationLife is the longest a reservation can be held (whole seconds count).
 	MaxReservationLife = 30 * 24 * time.Hour
 	// MaxPage bounds a page of a list: a limit is clamped to 1..MaxPage.
 	MaxPage = 200
@@ -122,6 +123,15 @@ func NewLines(lines ...Line) (Lines, error) {
 // All returns the lines, in a canonical order.
 func (l Lines) All() []Line { return slices.Clone(l.lines) }
 
+// Given is the lines as a query of the columns Reserve reads (variant_id, seller_id, quantity).
+func Given(lines Lines) runtime.Query {
+	in := make([]inventorydb.GivenLine, len(lines.lines))
+	for i, l := range lines.lines {
+		in[i] = inventorydb.GivenLine{VariantID: l.Variant, SellerID: l.Seller, Quantity: l.Quantity}
+	}
+	return inventorydb.GivenQuery(in)
+}
+
 // Holder names who a reservation is held for (a cart, an order): the reservations of one holder are
 // given back or shipped together, and a holder holds a stock item once.
 type Holder string
@@ -169,8 +179,6 @@ const (
 	OutOfStock Refusal = iota + 1
 	// AlreadyHeld: the holder already holds one of the items.
 	AlreadyHeld
-	// BadExpiry: the reservation would not expire in the future, or in 30 days.
-	BadExpiry
 	// NothingToCommit: the holder does not have the reservations to ship, or the shelf lacks units
 	// for one.
 	NothingToCommit
@@ -203,8 +211,6 @@ func AsRefusal(err error) (Refusal, bool) {
 	switch platform.Constraint(err) {
 	case "reservations_holds_an_item_once":
 		return AlreadyHeld, true
-	case "reservations_expire_within_a_month":
-		return BadExpiry, true
 	case "stock_movements_reference_once":
 		return DuplicateReference, true
 	}
@@ -240,7 +246,7 @@ func (o Ops) Receive(lines Lines, reference string) (*runtime.ExecFuture, error)
 	}
 	o.requireReadCommitted()
 	o.pl.EnsureItems(o.tenant, in)
-	o.pl.LockItems(itemsOf(lines), o.tenant)
+	o.pl.LockItems(o.tenant, Given(lines), MaxLines)
 	return o.pl.Receive(o.tenant, reference, in).AssertRows(int64(len(in))), nil
 }
 
@@ -258,7 +264,8 @@ func (o Ops) Adjust(variant, seller, delta int64,
 		return nil, err
 	}
 	o.requireReadCommitted()
-	o.pl.LockItems([]inventorydb.ItemRef{{VariantID: variant, SellerID: seller}}, o.tenant)
+	item := Given(Lines{[]Line{{Variant: variant, Seller: seller, Quantity: 1}}})
+	o.pl.LockItems(o.tenant, item, 1)
 	return o.pl.Adjust(o.tenant, variant, seller, delta, reference).AssertFound().Label(
 		labelAdjust), nil
 }
@@ -274,28 +281,30 @@ func (o Ops) SetBackorderLimit(variant, seller, limit int64) (*runtime.RowFuture
 		labelBackord), nil
 }
 
-// Reserve promises the lines to the holder until expiresAt, all of them or none: OutOfStock if any
-// line has no room (the shelf plus the backorder limit, minus what is promised), AlreadyHeld if the
-// holder holds the item already, BadExpiry if expiresAt is not in the future or beyond
-// MaxReservationLife, HolderAtItsLimit if the holder would hold more than MaxHeldItems items. The
-// holds on these items that have run out of time (by the database's clock; at most MaxLazyExpiry
-// of the earliest) end first, in the same transaction: they promise nothing. Of any number of
-// concurrent reservations of the last unit exactly one wins.
-func (o Ops) Reserve(holder Holder, expiresAt time.Time, lines Lines) *runtime.ExecFuture {
-	in := make([]inventorydb.ReservationLine, len(lines.lines))
-	for i, l := range lines.lines {
-		in[i] = inventorydb.ReservationLine{VariantID: l.Variant, SellerID: l.Seller,
-			Quantity: l.Quantity}
+// Reserve promises the lines to the holder for life (from when its statement runs, by the
+// database's clock: at least a second, at most MaxReservationLife), all of them or none: OutOfStock
+// if any line has no room (the shelf plus the backorder limit, minus what is promised), AlreadyHeld
+// if the holder holds the item already, HolderAtItsLimit if the holder would hold more than
+// MaxHeldItems items. lines is a query of the columns variant_id, seller_id and quantity (bigint),
+// each (variant, seller) once and each quantity from 1 to MaxQuantity: Given makes it of Lines, and
+// a module composes its own (orders: the demand of a cart), of which at most MaxHeldItems are read
+// (more is HolderAtItsLimit). The holds on these items that have run out of time (at most
+// MaxLazyExpiry of the earliest) end first, in the same transaction: they promise nothing. Of any
+// number of concurrent reservations of the last unit exactly one wins. It returns the number of
+// lines reserved.
+func (o Ops) Reserve(holder Holder, life time.Duration,
+	lines runtime.Query) (*runtime.RowFuture[int64], error) {
+	if life < time.Second || life > MaxReservationLife {
+		return nil, bad("a hold for %v (a second to %v)", life, MaxReservationLife)
 	}
-	items := itemsOf(lines)
 	o.requireReadCommitted()
 	o.pl.LockHolder(string(holder), o.tenant)
-	o.pl.LockItems(items, o.tenant)
-	o.settle(inventorydb.PickDueOnItemsQuery(items, o.tenant, MaxLazyExpiry), "expired")
-	o.pl.HolderRoom(o.tenant, string(holder), int64(len(in)), MaxHeldItems).AssertFound().Label(
-		labelHolder)
-	return o.pl.Reserve(o.tenant, string(holder), expiresAt.UTC(), in).AssertRows(
-		int64(len(in))).Label(labelReserve)
+	o.pl.LockItems(o.tenant, lines, MaxHeldItems+1)
+	o.settle(inventorydb.PickDueOnItemsQuery(lines, MaxHeldItems+1, o.tenant, MaxLazyExpiry),
+		"expired")
+	o.pl.HolderRoom(o.tenant, string(holder), lines, MaxHeldItems).AssertFound().Label(labelHolder)
+	return o.pl.Reserve(lines, MaxHeldItems+1, o.tenant, string(holder),
+		int64(life/time.Second)).AssertFound().Label(labelReserve), nil
 }
 
 // Release gives back the holder's active reservations (nothing is wrong if it has none: a release
@@ -337,14 +346,6 @@ func (o Ops) requireReadCommitted() {
 func (o Ops) settle(picked runtime.Query, outcome string) *runtime.SliceFuture[Settled] {
 	locked := o.pl.LockPicked(picked, o.tenant).Arg()
 	return o.pl.Settle(outcome, o.tenant, locked)
-}
-
-func itemsOf(lines Lines) []inventorydb.ItemRef {
-	items := make([]inventorydb.ItemRef, len(lines.lines))
-	for i, l := range lines.lines {
-		items[i] = inventorydb.ItemRef{VariantID: l.Variant, SellerID: l.Seller}
-	}
-	return items
 }
 
 // ReservationsOf lists the holder's reservations, in any status, by stock item.
