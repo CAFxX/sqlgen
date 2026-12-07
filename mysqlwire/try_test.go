@@ -94,11 +94,25 @@ var tryPrograms = []func(k *kv, p *rt.Pipeline, at int64){
 	},
 }
 
-// A tryFault makes the statement number at (counted over every round trip) among those the blocks add fail.
+// A tryFault makes the statement number at (counted over every round trip) among its sites fail.
 type tryFault struct {
 	mu        sync.Mutex
+	kind      tryFaultKind
 	at, sites int
 }
+
+// tryFaultKind is how a tryFault fails a statement, and which statements are its sites.
+type tryFaultKind uint8
+
+const (
+	// tryFaultMissing replaces a statement of the blocks by one that reads a table that does not exist (1146).
+	tryFaultMissing tryFaultKind = iota
+	// tryFaultSyntax makes any statement up to the one that commits not SQL (1064), from its end on: the server
+	// quotes up to 80 characters of what follows, which behind the last statement of a block's body is the end of
+	// the block, and must not be taken for it (rt.MySQLBatch.TryResume).
+	tryFaultSyntax
+	numTryFaultKinds
+)
 
 // tryStmtRe matches the statements of the blocks; a PREPARE, EXECUTE or DEALLOCATE behind the end of a block is
 // one too, and so is every SET @sqlgen_p=-1 but the one that begins the batch.
@@ -108,7 +122,9 @@ func (f *tryFault) rewrite(text string) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	stmts := strings.Split(text, ";")
-	end := false // behind the SET @sqlgen_q of the end of a block
+	end := false        // behind the SET @sqlgen_q of the end of a block
+	committing := false // behind the SET @sqlgen_q that decides between COMMIT and ROLLBACK
+	committed := false  // behind the statement that commits
 	for i, s := range stmts {
 		site := tryStmtRe.MatchString(s) || i > 0 && s == "SET @sqlgen_p=-1"
 		switch {
@@ -119,11 +135,24 @@ func (f *tryFault) rewrite(text string) string {
 		case end && strings.HasPrefix(s, "DEALLOCATE "):
 			site, end = true, false
 		}
+		if f.kind == tryFaultSyntax {
+			site = s != "" && !committed
+		}
+		switch {
+		case strings.HasPrefix(s, "SET @sqlgen_q=IF(@sqlgen_f<0,'COMMIT'"):
+			committing = true
+		case s == "COMMIT" || committing && strings.HasPrefix(s, "EXECUTE "):
+			committed = true
+		}
 		if !site {
 			continue
 		}
 		if f.sites == f.at {
-			stmts[i] = "SELECT sqlgen_fault FROM sqlgen_fault_none"
+			if f.kind == tryFaultSyntax {
+				stmts[i] = s + " ) sqlgen_fault" // a parenthesis that closes nothing: the server fails at it
+			} else {
+				stmts[i] = "SELECT sqlgen_fault FROM sqlgen_fault_none"
+			}
 		}
 		f.sites++
 	}
@@ -198,45 +227,47 @@ func tryFaultLane(t *testing.T, e testEngine, k *kv, plain *sql.DB, lane int, at
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	set := func(n int) (sites int) {
+	set := func(kind tryFaultKind, n int) (sites int) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		sites, f.at, f.sites = f.sites, n, 0
+		sites, f.kind, f.at, f.sites = f.sites, kind, n, 0
 		return sites
 	}
 	for pi, program := range tryPrograms {
 		for _, flush := range []bool{false, true} {
-			name := fmt.Sprintf("program %d, flush %v", pi, flush)
 			want, err := tryFaultRun(t, ctxT(t), k, plain, plain, program, at.Add(10), flush)
 			if err != nil {
-				t.Fatalf("%s: sequentially: %v", name, err)
+				t.Fatalf("program %d, flush %v: sequentially: %v", pi, flush, err)
 			}
-			set(-1)
-			got, err := tryFaultRun(t, ctxT(t), k, plain, db, program, at.Add(10), flush)
-			if err != nil || got != want {
-				t.Fatalf("%s, no fault: %v, %s, want %s", name, err, got, want)
-			}
-			sites := set(-1)
-			if sites == 0 { // rewrite sees only the batches of the single-round-trip path
-				t.Fatalf("%s did not run in one batch", name)
-			}
-			for i := lane; i < sites; i += tryLanes {
-				set(i)
+			for kind := range numTryFaultKinds {
+				name := fmt.Sprintf("program %d, flush %v, fault kind %d", pi, flush, kind)
+				set(kind, -1)
 				got, err := tryFaultRun(t, ctxT(t), k, plain, db, program, at.Add(10), flush)
-				switch {
-				case err == nil && got != want:
-					t.Errorf("%s, statement %d of %d, not reached: %s, want %s", name, i, sites, got, want)
-				case err == nil:
-					skipped++
-				case !strings.Contains(err.Error(), "sqlgen_fault"):
-					t.Errorf("%s, statement %d of %d: the pipeline failed with %v, not with the failure", name, i, sites, err)
-				case got != "10,60,20":
-					t.Errorf("%s, statement %d of %d: %v, and the database holds %s", name, i, sites, err, got)
-				case errors.Is(err, runtime.ErrCommittedResultUnreadable):
-					t.Errorf("%s, statement %d of %d: %v says the transaction committed", name, i, sites, err)
-				default:
-					fired++
-					companionClean(t, e, db)
+				if err != nil || got != want {
+					t.Fatalf("%s, no fault: %v, %s, want %s", name, err, got, want)
+				}
+				sites := set(kind, -1)
+				if sites == 0 { // rewrite sees only the batches of the single-round-trip path
+					t.Fatalf("%s did not run in one batch", name)
+				}
+				for i := lane; i < sites; i += tryLanes {
+					set(kind, i)
+					got, err := tryFaultRun(t, ctxT(t), k, plain, db, program, at.Add(10), flush)
+					switch {
+					case err == nil && got != want:
+						t.Errorf("%s, statement %d of %d, not reached: %s, want %s", name, i, sites, got, want)
+					case err == nil:
+						skipped++
+					case !strings.Contains(err.Error(), "sqlgen_fault"):
+						t.Errorf("%s, statement %d of %d: the pipeline failed with %v, not with the failure", name, i, sites, err)
+					case got != "10,60,20":
+						t.Errorf("%s, statement %d of %d: %v, and the database holds %s", name, i, sites, err, got)
+					case errors.Is(err, runtime.ErrCommittedResultUnreadable):
+						t.Errorf("%s, statement %d of %d: %v says the transaction committed", name, i, sites, err)
+					default:
+						fired++
+						companionClean(t, e, db)
+					}
 				}
 			}
 		}

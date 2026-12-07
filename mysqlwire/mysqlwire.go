@@ -113,9 +113,11 @@ type connector struct {
 	// savepoints: the server prepares ROLLBACK TO SAVEPOINT (rt.MySQLFlavor.PreparesSavepoints).
 	savepoints bool
 
-	// retryAt is the earliest time a companion is opened again after an attempt whose probe or init ended with no
-	// verdict (noVerdict): a server that keeps failing that way is not asked by every pipeline. now is the clock
-	// (nil: time.Now); tests set it.
+	// While what the server runs is unknown (capUnknown), one attempt at a time opens a companion and probes it
+	// (probing), and after an attempt whose init or probe ended with no verdict (noVerdict) none does before
+	// retryAt: a server that keeps failing that way is not dialled by every pipeline. The pipelines that ask
+	// meanwhile run sequentially (startAttempt). now is the clock (nil: time.Now); tests set it.
+	probing bool
 	retryAt time.Time
 	now     func() time.Time
 
@@ -129,10 +131,13 @@ type connector struct {
 // or verdict ends it.
 const retryInterval = 5 * time.Second
 
-// errCoolingDown is why no companion is opened while the connector waits to probe again (the pipeline runs
-// sequentially: see userConn.pipeline).
-var errCoolingDown = errors.New("mysqlwire: the last attempt to open a pipeline connection was inconclusive, " +
-	"not trying again yet")
+// errProbing and errCoolingDown are why no companion is opened while what the server runs is unknown (the pipeline
+// runs sequentially, filed under rt.FallbackProbing: see userConn.pipeline): another attempt is probing the server,
+// or the last one was inconclusive and retryInterval has not passed.
+var (
+	errProbing     = errors.New("mysqlwire: another connection is probing the server")
+	errCoolingDown = errors.New("mysqlwire: the last attempt to probe the server was inconclusive, not trying again yet")
+)
 
 func (c *connector) clock() time.Time {
 	if c.now != nil {
@@ -141,19 +146,30 @@ func (c *connector) clock() time.Time {
 	return time.Now()
 }
 
-// coolingDown reports whether a companion must not be opened yet (see retryInterval).
-func (c *connector) coolingDown() bool {
+// startAttempt decides whether a companion may be opened now. Once what the server runs is known, any number may;
+// before, one attempt at a time (probing: the caller ends it with endAttempt), and none during the cool-down.
+func (c *connector) startAttempt() (probing bool, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.clock().Before(c.retryAt)
+	switch {
+	case c.state != capUnknown:
+		return false, nil
+	case c.probing:
+		return false, errProbing
+	case c.clock().Before(c.retryAt):
+		return false, errCoolingDown
+	}
+	c.probing = true
+	return true, nil
 }
 
-// inconclusive starts the wait before the next attempt, when what the server runs is still unknown: once it is
-// known, a companion that failed to initialise says something about that connection only.
-func (c *connector) inconclusive() {
+// endAttempt ends the attempt that startAttempt began, and starts the cool-down when it was inconclusive: its init or
+// probe failed with no verdict, and what the server runs is still unknown.
+func (c *connector) endAttempt(inconclusive bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.state == capUnknown {
+	c.probing = false
+	if inconclusive && c.state == capUnknown {
 		c.retryAt = c.clock().Add(retryInterval)
 	}
 }
@@ -173,10 +189,16 @@ func (c *connector) Connect(ctx context.Context) (driver.Conn, error) {
 }
 
 // connectPipe opens a companion: a multi-statement connection that runs batches only. It returns nil,
-// with nothing left open, when the server cannot run pipelines; err is a failure to connect.
+// with nothing left open, when the server cannot run pipelines; err is a failure to connect, or errProbing or
+// errCoolingDown (startAttempt).
 func (c *connector) connectPipe(ctx context.Context) (*conn, error) {
-	if c.coolingDown() {
-		return nil, errCoolingDown
+	probing, err := c.startAttempt()
+	if err != nil {
+		return nil, err
+	}
+	inconclusive := false
+	if probing {
+		defer func() { c.endAttempt(inconclusive) }()
 	}
 	dc, err := c.multi.Connect(ctx)
 	if err != nil {
@@ -190,7 +212,7 @@ func (c *connector) connectPipe(ctx context.Context) (*conn, error) {
 	cn := &conn{Conn: dc, qc: qc, c: c}
 	if err := cn.init(ctx); err != nil {
 		_ = dc.Close()
-		c.inconclusive()
+		inconclusive = true
 		return nil, err
 	}
 	if !cn.pipelining {
@@ -220,65 +242,45 @@ func (c *connector) refused() bool {
 // (user variables, ROW_COUNT, FOUND_ROWS, a server-side prepared statement, several statements in one
 // text) and learns whether it has RETURNING. A server that rejects it (a proxy in front of MySQL, an old
 // version) is remembered as not capable; an error that is no verdict (noVerdict) is not remembered and fails the
-// Connect.
+// Connect. It runs within an attempt (startAttempt), so one at a time, and decides everything at once at its end.
 func (c *connector) probe(ctx context.Context, cn *conn, version string) error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.state != capUnknown {
+	known := c.state != capUnknown
+	c.mu.Unlock()
+	if known {
 		return nil
 	}
 	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	const q = "SET @sqlgen_probe=1;SET @sqlgen_probe_q='DO 0';PREPARE sqlgen_s FROM @sqlgen_probe_q;EXECUTE sqlgen_s;DEALLOCATE PREPARE sqlgen_s;" +
 		"SELECT 1;SELECT ROW_COUNT(),FOUND_ROWS(),@sqlgen_probe;"
-	rows, err := cn.qc.QueryContext(pctx, q, nil)
-	ok := err == nil
-	if ok {
-		// first result set: SELECT 1; second: the three values.
-		dest := make([]driver.Value, 1)
-		ok = rows.Next(dest) == nil
-		if rs, is := rows.(driver.RowsNextResultSet); ok && is && rs.HasNextResultSet() && rs.NextResultSet() == nil {
-			dest3 := make([]driver.Value, 3)
-			ok = rows.Next(dest3) == nil
-			if v, vok := summaryInt(dest3[2]); !vok || v != 1 {
-				ok = false
-			}
-		} else {
-			ok = false
-		}
-		if cerr := rows.Close(); cerr != nil {
-			ok, err = false, cerr
-		}
+	// first result set: SELECT 1; second: the three values.
+	one, three := make([]driver.Value, 1), make([]driver.Value, 3)
+	err := readProbe(pctx, cn, q, one, three)
+	if v, ok := summaryInt(three[2]); err == nil && (!ok || v != 1) {
+		err = errUnexpectedAnswer
 	}
-	if !ok {
-		if noVerdict(err) {
-			return err
-		}
+	if noVerdict(err) {
+		return err
+	}
+	if err != nil {
+		c.mu.Lock()
+		defer c.mu.Unlock()
 		c.state = capNo
 		return nil
 	}
-	c.state = capYes
-	c.returning = hasReturning(version)
-	c.tidb = isTiDB(version)
 	// Forwarded values assign a user variable inside an expression (deprecated by MySQL 8.0, so a later
 	// server may refuse it) and reset LAST_INSERT_ID with DO. A server that refuses either keeps the
 	// pipelines that forward values on the sequential path; the others are unaffected.
 	const fq = "DO LAST_INSERT_ID(0);SELECT (@sqlgen_probe_v:=2),LAST_INSERT_ID();"
-	if frows, ferr := cn.qc.QueryContext(pctx, fq, nil); ferr == nil {
-		dest := make([]driver.Value, 2)
-		fok := frows.Next(dest) == nil
-		if v, vok := summaryInt(dest[0]); !vok || v != 2 {
-			fok = false
-		}
-		if v, vok := summaryInt(dest[1]); !vok || v != 0 {
-			fok = false
-		}
-		if cerr := frows.Close(); cerr != nil {
-			fok = false
-		}
-		c.forward = fok
-	} else if noVerdict(ferr) {
-		c.state = capUnknown
+	two := make([]driver.Value, 2)
+	ferr := readProbe(pctx, cn, fq, two)
+	v, vok := summaryInt(two[0])
+	id, idok := summaryInt(two[1])
+	if ferr == nil && (!vok || v != 2 || !idok || id != 0) {
+		ferr = errUnexpectedAnswer
+	}
+	if noVerdict(ferr) {
 		return ferr
 	}
 	// A server that prepares ROLLBACK TO SAVEPOINT (MariaDB, TiDB) undoes a Try block inside the batch; MySQL
@@ -289,10 +291,12 @@ func (c *connector) probe(ctx context.Context, cn *conn, version string) error {
 		serr = srows.Close()
 	}
 	if noVerdict(serr) {
-		c.state = capUnknown
 		return serr
 	}
-	c.savepoints = serr == nil
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.state, c.returning, c.tidb = capYes, hasReturning(version), isTiDB(version)
+	c.forward, c.savepoints = ferr == nil, serr == nil
 	return nil
 }
 
@@ -302,6 +306,9 @@ func (c *connector) probe(ctx context.Context, cn *conn, version string) error {
 // server answers for a moment (shutting down, a killed query or session, a time or quota limit, out of memory or of
 // prepared statements, ...). The connector then probes again with a later companion.
 func noVerdict(err error) bool {
+	if errors.Is(err, errUnexpectedAnswer) {
+		return false
+	}
 	var me *mysql.MySQLError
 	if !errors.As(err, &me) {
 		return err != nil
@@ -311,11 +318,56 @@ func noVerdict(err error) bool {
 
 // verdictErrors are the server errors of the probes (and of init) that a server that cannot run pipelines gives
 // for good: it does not parse what they send (1064), does not run it in the prepared statement protocol (1295: MySQL
-// for ROLLBACK TO SAVEPOINT), does not know the command (1047), the statement (1235) or the variable (1193), a proxy
-// answers for it (1105) or has lost the session's prepared statement (1243), or the account may not run it (1044,
-// 1045, 1142, 1227). Of the engines of the integration suite only MySQL's 1295 comes up; a user without privileges
-// gets none of the privilege errors from the probes on any of them.
-var verdictErrors = []uint16{1044, 1045, 1047, 1064, 1105, 1142, 1193, 1227, 1235, 1243, 1295}
+// for ROLLBACK TO SAVEPOINT), does not know the statement (1235) or the variable (1193), has lost the session's
+// prepared statement (1243: a proxy), or the account may not run it (1044, 1045, 1142, 1227). Of the engines of the
+// integration suite only MySQL's 1295 comes up; a user without privileges gets none of the privilege errors from the
+// probes on any of them. Not verdicts: 1105 (ER_UNKNOWN_ERROR, the catch-all of TiDB and Vitess for any failure,
+// transient ones included) and 1047 (ER_UNKNOWN_COM_ERROR, which a Galera node answers while it is not ready).
+var verdictErrors = []uint16{1044, 1045, 1064, 1142, 1193, 1227, 1235, 1243, 1295}
+
+// errUnexpectedAnswer is the verdict of a probe that the server answered without an error, but not what was asked.
+var errUnexpectedAnswer = errors.New("mysqlwire: unexpected answer to a probe")
+
+// readProbe runs the probe q on cn and reads the first row of each of its result sets into dests, in order. Its
+// error is the first of the server or the transport, wherever it arises (that of a later statement of q arrives
+// when its result set is asked for), or errUnexpectedAnswer for a result set or a row that is missing.
+func readProbe(ctx context.Context, cn *conn, q string, dests ...[]driver.Value) error {
+	rows, err := cn.qc.QueryContext(ctx, q, nil)
+	if err != nil {
+		return err
+	}
+	err = readFirstRows(rows, dests)
+	if cerr := rows.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
+func readFirstRows(rows driver.Rows, dests [][]driver.Value) error {
+	for i, dest := range dests {
+		if i > 0 {
+			rs, ok := rows.(driver.RowsNextResultSet)
+			if !ok || !rs.HasNextResultSet() {
+				return errUnexpectedAnswer
+			}
+			if err := rs.NextResultSet(); err != nil {
+				return unexpectedIfEOF(err)
+			}
+		}
+		if err := rows.Next(dest); err != nil {
+			return unexpectedIfEOF(err)
+		}
+	}
+	return nil
+}
+
+// unexpectedIfEOF is err, or errUnexpectedAnswer for io.EOF: what was to be read is not there.
+func unexpectedIfEOF(err error) error {
+	if errors.Is(err, io.EOF) {
+		return errUnexpectedAnswer
+	}
+	return err
+}
 
 func (c *connector) capable() (ok, returning, tidb, forward, savepoints bool) {
 	c.mu.Lock()
@@ -415,6 +467,9 @@ func (u *userConn) pipeline(ctx context.Context) (*conn, error) {
 		return nil, errNotCapable
 	}
 	p, err := u.c.connectPipe(ctx)
+	if errors.Is(err, errProbing) || errors.Is(err, errCoolingDown) {
+		return nil, rt.NotApplicableCause(rt.FallbackProbing, err, "mysqlwire: what the server runs is not known yet")
+	}
 	if err != nil {
 		return nil, rt.NotApplicableCause(rt.FallbackServer, err, "mysqlwire: opening the pipeline connection")
 	}

@@ -23,17 +23,27 @@ package rt
 // savepoint and no end: only its state.
 //
 // MySQL cannot prepare a savepoint statement (1295), so there the end prepares, when the block is to be undone,
-// a text that is not SQL ('sqlgen:try:<n>'): the server answers 1064, quoting it, and stops the batch, leaving
-// the transaction as it is. The driver recognises the error (MySQLBatch.TryResume: the quoted fragment is exactly
-// that text, and the batch stopped at the end of block n) and sends, in one more round
-// trip, ROLLBACK TO SAVEPOINT and the rest of the batch from the RELEASE on. A batch therefore takes one round
-// trip on MariaDB and TiDB, and on MySQL one more for each block that is rolled back. Any other error stops the
-// batch as without blocks: the driver rolls the transaction back, and the pipeline fails with the error.
+// a text that is not SQL, the end's marker sqlgen:try:<nonce>:<n> (mysqlTryMarker): the server answers 1064,
+// quoting it, and stops the batch, leaving the transaction as it is. The driver recognises the error
+// (MySQLBatch.TryResume: a quoted fragment is exactly the marker, and the batch stopped at the end of block n) and
+// sends, in one more round trip, ROLLBACK TO SAVEPOINT and the rest of the batch from the RELEASE on. A batch
+// therefore takes one round trip on MariaDB and TiDB, and on MySQL one more for each block that is rolled back. Any
+// other error stops the batch as without blocks: the driver rolls the transaction back, and the pipeline fails
+// with the error.
+//
+// No other error may be taken for an end. A 1064 of any other statement quotes up to 80 characters of the batch
+// from where it failed, so the marker is never in the batch's text: the end builds it with
+// CONCAT('sqlgen:try:<nonce>:',<n>), where the nonce's colon is followed by a quote, not a digit. The nonce is
+// random per batch (128 bits), so no value the batch carries and no statement of the caller's holds a marker
+// either: the only text that is one is the value of @sqlgen_q, which only the end's PREPARE parses. The driver
+// reports no count of the statements that ran (it skips those that return no rows), so the position TryResume
+// checks is the result sets read and how far the batch has gone on: a second guard, not the first.
 //
 // The runtime then decides every outcome from the results by the walk the sequential executor takes
 // (runBlock), as on the PostgreSQL flavor (try_wire.go).
 
 import (
+	"crypto/rand"
 	"strconv"
 	"strings"
 )
@@ -44,9 +54,14 @@ const (
 	tryNotRunState  = -2 // the If arms around it, or the blocks around it, did not let it run
 )
 
-// mysqlTryMarker begins the text that the end of block n prepares, on a server that cannot prepare ROLLBACK TO
-// SAVEPOINT, to stop the batch when the block is to be undone: sqlgen:try:<n>, which is not SQL.
+// mysqlTryMarker begins the marker that the end of block n prepares, on a server that cannot prepare ROLLBACK TO
+// SAVEPOINT, to stop the batch when the block is to be undone: sqlgen:try:<nonce>:<n>, which is not SQL, and
+// whose 40-odd characters the server quotes whole (it quotes up to 80).
 const mysqlTryMarker = "sqlgen:try:"
+
+// newMySQLTryMarker returns what the markers of a batch begin with: mysqlTryMarker, a nonce of the batch's own
+// (crypto/rand.Text: 26 base32 characters, no quote, no colon) and a colon.
+func newMySQLTryMarker() string { return mysqlTryMarker + rand.Text() + ":" }
 
 // mysqlErrSyntax is the error number of a statement that is not SQL (ER_PARSE_ERROR).
 const mysqlErrSyntax = 1064
@@ -135,6 +150,7 @@ const (
 func (r *mysqlBatchRender) renderTries() error {
 	if !r.o.Flavor.PreparesSavepoints {
 		r.batch.tryEnds = make([]mysqlTryEnd, len(r.tr.blocks))
+		r.batch.tryMarker = newMySQLTryMarker()
 	}
 	r.catches = make([]uint8, len(r.tr.blocks))
 	for i := range r.ops {
@@ -208,11 +224,11 @@ func (r *mysqlBatchRender) block(b *tryBlock) error {
 		return err
 	}
 	if catches != 0 {
-		undo := "ROLLBACK TO SAVEPOINT " + sp
+		undo := "'ROLLBACK TO SAVEPOINT " + sp + "'"
 		if r.batch.tryEnds != nil {
-			undo = mysqlTryMarker + strconv.Itoa(n)
+			undo = "CONCAT('" + r.batch.tryMarker + "'," + strconv.Itoa(n) + ")" // never the marker itself: see above
 		}
-		r.b.WriteString("SET @sqlgen_p=-1;SET @sqlgen_q=IF(" + state + ">=0,'" + undo + "','DO 0');" +
+		r.b.WriteString("SET @sqlgen_p=-1;SET @sqlgen_q=IF(" + state + ">=0," + undo + ",'DO 0');" +
 			"PREPARE sqlgen_s FROM @sqlgen_q;EXECUTE sqlgen_s;DEALLOCATE PREPARE sqlgen_s;")
 		if r.batch.tryEnds != nil {
 			r.batch.tryEnds[n] = mysqlTryEnd{sets: len(r.batch.sets), resume: r.b.Len()}
@@ -235,7 +251,7 @@ func (m *MySQLBatch) TryResume(number uint16, message string, sets, at int) (sql
 	if number != mysqlErrSyntax || m.tryEnds == nil {
 		return "", 0, false
 	}
-	n, ok := mysqlTryEndOf(message)
+	n, ok := mysqlTryEndOf(message, m.tryMarker)
 	if !ok || n >= len(m.tryEnds) {
 		return "", 0, false
 	}
@@ -246,18 +262,21 @@ func (m *MySQLBatch) TryResume(number uint16, message string, sets, at int) (sql
 	return "ROLLBACK TO SAVEPOINT " + trySavepoint('b', n) + ";" + m.SQL[e.resume:], e.resume, true
 }
 
-// mysqlTryEndOf returns the block n whose end raised the syntax error message: the server quotes the text it
-// could not parse (MySQL: near 'text'; TiDB: near "text"), in the language of the session (lc_messages: a
-// translation may quote more, and put the fragment anywhere), so the end is the first quoted text that is exactly
-// mysqlTryMarker and n as the end renders it, wherever in the message. A statement of the caller's that is not SQL
-// and quotes that text is taken for it only where the batch is at the end of a block (see TryResume).
-func mysqlTryEndOf(message string) (n int, ok bool) {
+// mysqlTryEndOf returns the block n whose end raised the syntax error message, in a batch whose markers begin with
+// marker: the server quotes the text it could not parse (MySQL: near 'text'; TiDB: near "text"), in the language
+// of the session (lc_messages: a translation may quote more, and put the fragment anywhere), so the end is the
+// first quoted text that is exactly marker and n as the end renders it, wherever in the message. No other text
+// the server could quote holds that (see the top of this file); the position is checked too (TryResume).
+func mysqlTryEndOf(message, marker string) (n int, ok bool) {
+	if marker == "" {
+		return 0, false
+	}
 	for rest := message; ; {
-		i := strings.Index(rest, mysqlTryMarker)
+		i := strings.Index(rest, marker)
 		if i < 0 {
 			return 0, false
 		}
-		start := i + len(mysqlTryMarker)
+		start := i + len(marker)
 		digits := rest[start:]
 		digits = digits[:len(digits)-len(strings.TrimLeft(digits, "0123456789"))]
 		end := start + len(digits)

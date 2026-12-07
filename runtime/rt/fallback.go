@@ -51,6 +51,10 @@ const (
 	// (RenderMySQLBatch with InTx, which only a third-party driver asks for: mysqlwire runs every pipeline there
 	// sequentially).
 	FallbackTry
+	// FallbackProbing: the wire driver does not know yet what the server runs, and does not wait to learn it
+	// (mysqlwire): another connection is probing the server, or the last probe was inconclusive (the server was
+	// shutting down, killing sessions, short of a resource, ...) and the next waits a few seconds. Transient.
+	FallbackProbing
 
 	// NumFallbackReasons is the number of reasons (the length of CacheStats.FallbackReasons).
 	NumFallbackReasons
@@ -69,6 +73,7 @@ var fallbackNames = [NumFallbackReasons]string{
 	FallbackSession:     "session-settings",
 	FallbackWireOff:     "wire-off",
 	FallbackTry:         "try-block",
+	FallbackProbing:     "probing",
 }
 
 // String returns the reason's short name ("user-transaction", "packet-size", ...).

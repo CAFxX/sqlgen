@@ -487,7 +487,9 @@ type MySQLBatch struct {
 	// tryEnds, by block number, where the end of each Try block that may be undone stops the batch on a server
 	// that cannot prepare ROLLBACK TO SAVEPOINT (raises); nil otherwise, and without blocks.
 	tryEnds []mysqlTryEnd
-	tries   bool // the batch has Try blocks
+	// tryMarker begins the text the end of each of those blocks prepares (mysqlTryMarker); "" when tryEnds is nil.
+	tryMarker string
+	tries     bool // the batch has Try blocks
 }
 
 // mysqlTryEnd is where the end of a Try block is in a batch: sets result sets come before it, and the batch goes

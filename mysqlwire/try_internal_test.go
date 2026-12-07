@@ -9,6 +9,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -23,8 +24,22 @@ import (
 var tryDesc = &rt.QueryDescriptor{Name: "Upd", StmtID: 1, StmtVerb: rt.VerbUpdate, Segments: []string{"UPDATE t SET v = 1", ""},
 	Slots: []rt.Slot{{Kind: rt.SlotBranchGuardWhere}}}
 
-// endOfBlock is the error with which the end of block n asks to be undone.
-func endOfBlock(n string) error { return syntaxErrorNear("sqlgen:try:" + n) }
+// batchMarkerRe matches the end of a block of a batch on MySQL, which builds its marker (rt.MySQLBatch.TryResume).
+var batchMarkerRe = regexp.MustCompile(`CONCAT\('(sqlgen:try:[A-Z2-7]{26}:)',\d+\)`)
+
+// markerOf returns what the markers of the batch q begin with: the marker prefix and the batch's nonce.
+func markerOf(t *testing.T, q string) string {
+	t.Helper()
+	m := batchMarkerRe.FindStringSubmatch(q)
+	if m == nil {
+		t.Fatalf("no end of a block in %q", q)
+	}
+	return m[1]
+}
+
+// endOfBlock is the error with which the end of block n asks to be undone, in a batch whose markers begin with
+// marker: the server quotes the marker, which the end's PREPARE parses.
+func endOfBlock(marker, n string) error { return syntaxErrorNear(marker + n) }
 
 // syntaxErrorNear is MySQL's error for a statement that is not SQL from fragment on.
 func syntaxErrorNear(fragment string) error { return syntaxErrorIn(syntaxMessages[0].format, fragment) }
@@ -135,14 +150,17 @@ func TestTryBlocksResumeBehindTheEndOfEachBlockUndone(t *testing.T) {
 			counts := map[string]int64{
 				"@sqlgen_f": -1, "@sqlgen_n0": 0, "@sqlgen_n1": 0, "@sqlgen_n2": 1, "@sqlgen_t0": 0, "@sqlgen_t1": 1,
 			}
-			turn := 0
+			turn, marker := 0, ""
 			err, blocks, batches, _ := tryRun(t, context.Background(), func(q string) (driver.Rows, error, bool) {
 				if !strings.HasPrefix(q, "SET @sqlgen_p=-1;") && !strings.HasPrefix(q, "ROLLBACK TO SAVEPOINT") {
 					return nil, nil, false
 				}
 				turn++
+				if turn == 1 {
+					marker = markerOf(t, q)
+				}
 				if turn <= 2 {
-					return nil, syntaxErrorIn(lang.format, "sqlgen:try:"+string(rune('0'+turn-1))), true
+					return nil, syntaxErrorIn(lang.format, marker+string(rune('0'+turn-1))), true
 				}
 				return summaryOf(q, counts), nil, true
 			})
@@ -168,39 +186,58 @@ func TestTryBlocksResumeBehindTheEndOfEachBlockUndone(t *testing.T) {
 // blocks: the transaction is rolled back, and the prepared statement deallocated.
 func TestTryBlocksFailOnAnyOtherError(t *testing.T) {
 	t.Parallel()
+	// An answer is given the batch's marker; in a quoted text, $m stands for it.
+	type answer = func(marker string) error
+	fixed := func(err error) answer { return func(string) error { return err } }
+	in := func(lang int, text string) answer {
+		return func(m string) error {
+			return syntaxErrorIn(syntaxMessages[lang].format, strings.ReplaceAll(text, "$m", m))
+		}
+	}
+	near := func(text string) answer { return in(0, text) }
+	end := func(n string) answer { return near("$m" + n) }
 	for _, c := range []struct {
 		name  string
-		turns []error // what each round trip answers
+		turns []answer // what each round trip answers
 	}{
-		{"another error first", []error{myErr(1062)}},
-		{"another error behind the end of a block", []error{endOfBlock("0"), myErr(1062)}},
-		{"the end of a block that does not exist", []error{endOfBlock("2")}},
-		{"an earlier end behind a later one", []error{endOfBlock("1"), endOfBlock("0")}},
-		{"the same end twice", []error{endOfBlock("0"), endOfBlock("0")}},
-		{"a syntax error that is not an end", []error{&mysql.MySQLError{Number: 1064, Message: "near 'x'"}}},
+		{"another error first", []answer{fixed(myErr(1062))}},
+		{"another error behind the end of a block", []answer{end("0"), fixed(myErr(1062))}},
+		{"the end of a block that does not exist", []answer{end("2")}},
+		{"an earlier end behind a later one", []answer{end("1"), end("0")}},
+		{"the same end twice", []answer{end("0"), end("0")}},
+		{"a syntax error that is not an end", []answer{fixed(&mysql.MySQLError{Number: 1064, Message: "near 'x'"})}},
 		// a statement that is not SQL whose text quotes the marker: only the whole fragment is an end
-		{"a fragment that begins with an end", []error{syntaxErrorNear("sqlgen:try:0 x")}},
-		{"a fragment that ends with an end", []error{syntaxErrorNear("x sqlgen:try:0")}},
-		{"an end not quoted", []error{&mysql.MySQLError{Number: 1064, Message: "near sqlgen:try:0 at line 1"}}},
-		{"an end with a leading zero", []error{syntaxErrorNear("sqlgen:try:00")}},
-		{"an end without a number", []error{syntaxErrorNear("sqlgen:try:")}},
-		{"an end with a sign", []error{syntaxErrorNear("sqlgen:try:+0")}},
-		{"an end beyond any int", []error{syntaxErrorNear("sqlgen:try:99999999999999999999")}},
-		{"another error naming an end", []error{
-			&mysql.MySQLError{Number: 1146, Message: "Table 'sqlgen:try:0' doesn't exist"},
+		{"a fragment that begins with an end", []answer{near("$m0 x")}},
+		{"a fragment that ends with an end", []answer{near("x $m0")}},
+		{"an end not quoted", []answer{func(m string) error {
+			return &mysql.MySQLError{Number: 1064, Message: "near " + m + "0 at line 1"}
+		}}},
+		{"an end with a leading zero", []answer{near("$m00")}},
+		{"an end without a number", []answer{near("$m")}},
+		{"an end with a sign", []answer{near("$m+0")}},
+		{"an end beyond any int", []answer{near("$m99999999999999999999")}},
+		{"an end without the batch's nonce", []answer{near("sqlgen:try:0")}},
+		{"the end of another batch", []answer{near("sqlgen:try:AAAAAAAAAAAAAAAAAAAAAAAAAA:0")}},
+		{"another error naming an end", []answer{func(m string) error {
+			return &mysql.MySQLError{Number: 1146, Message: "Table '" + m + "0' doesn't exist"}
+		}}},
+		{"the same end twice, in another language", []answer{end("0"), in(2, "$m0")}},
+		{"a syntax error that is not an end, in another language", []answer{in(3, "x")}},
+		{"another, behind the end of a block", []answer{end("0"), in(1, "x")}},
+		// A syntax error of a body's last statement quotes up to 80 characters of what follows: the end, which
+		// builds the marker and so never holds it.
+		{"a syntax error that quotes the end", []answer{
+			near(");SET @sqlgen_p=-1;SET @sqlgen_q=IF(@sqlgen_t0>=0,CONCAT('$m',0),'DO 0');PREPARE"),
 		}},
-		{"the same end twice, in another language", []error{
-			endOfBlock("0"), syntaxErrorIn(syntaxMessages[2].format, "sqlgen:try:0"),
+		{"behind the end of a block, a syntax error that quotes the next end", []answer{
+			end("0"), in(2, ");SET @sqlgen_p=-1;SET @sqlgen_q=IF(@sqlgen_t1>=0,CONCAT('$m',1),'DO 0');PREPARE"),
 		}},
-		{"a syntax error that is not an end, in another language", []error{
-			syntaxErrorIn(syntaxMessages[3].format, "x"),
-		}},
-		{"another, behind the end of a block", []error{endOfBlock("0"), syntaxErrorIn(syntaxMessages[1].format, "x")}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			turn := 0
+			turn, marker := 0, ""
 			var recovery string
+			var last error
 			err, _, batches, _ := tryRun(t, context.Background(), func(q string) (driver.Rows, error, bool) {
 				if strings.HasPrefix(q, "ROLLBACK;SELECT @sqlgen_p;") {
 					recovery = q
@@ -210,9 +247,12 @@ func TestTryBlocksFailOnAnyOtherError(t *testing.T) {
 					return nil, nil, false
 				}
 				turn++
-				return nil, c.turns[turn-1], true
+				if turn == 1 {
+					marker = markerOf(t, q)
+				}
+				last = c.turns[turn-1](marker)
+				return nil, last, true
 			})
-			last := c.turns[len(c.turns)-1]
 			var me *mysql.MySQLError
 			if !errors.As(err, &me) || me != last {
 				t.Fatalf("err = %v, want %v", err, last)
@@ -263,7 +303,7 @@ func TestTryBlocksEndedBetweenTurns(t *testing.T) {
 					if c.second == nil {
 						cancel()
 					}
-					return nil, endOfBlock("0"), true
+					return nil, endOfBlock(markerOf(t, q), "0"), true
 				}
 				return nil, c.second, true
 			})
