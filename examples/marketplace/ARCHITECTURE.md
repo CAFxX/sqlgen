@@ -33,7 +33,7 @@ same name), its migrations, its `sqlgen.yaml` and generated package, its public 
 | search | none | the composed product search and its facets | 2 | tenants, catalog, sellers |
 | pricing | `pricing` | effective-dated prices, promotions, coupons, redemptions | 3a | sellers |
 | inventory | `inventory` | stock balances, movement ledger, reservations | 3a | catalog, sellers |
-| orders | `orders` | carts, checkout idempotency, orders, suborders, snapshots, order history | 3b | everything above |
+| orders | `orders` | carts, checkout idempotency, orders, suborders, snapshots | 3b | tenants, catalog, sellers, pricing, inventory |
 | payments | `payments` | intents, append-only events (event sourced), projection, refunds, provider inbox | 4 | orders |
 | ledger | `ledger` | double-entry accounts, journals, postings, payouts | 5 | orders, payments |
 | fulfillment | `fulfillment` | shipments, returns, inspections, restocking | 5 | orders, inventory |
@@ -308,21 +308,38 @@ it (an order line cannot point at a listing of another marketplace).
   `movements_referenced`), accepted once per item. A failed multi-line reservation vanishes whole with the pipeline's
   rollback. Movements and reservations cannot be updated or deleted by the roles of the application (a reservation
   changes only `status` and `settled_at`).
+- **Carts and orders** (orders): a buyer has at most one open cart (partial unique index); every change of it moves
+  its `revision` on to the next of one sequence, in the statement that locks its row (an upsert on that index), so a
+  revision names one state of one cart, and the cart counts its lines (`carts_lines_within_bound`: at most 100, of at
+  most 1000 units each). A checkout names the revision the buyer saw and an idempotency key; it places an order with
+  one suborder per seller and a line per listing, each line a snapshot of what it cost then (the title, the SKU, the
+  unit price, the automatic promotion's discount and the coupon's share), and closes the cart, in one statement that
+  reads the cart and the prices once. A coupon applies after the automatic promotion, to the lines of its seller (or
+  every line): a percent takes its share of each line, rounded down; a fixed amount (at most what those lines cost) is
+  split in proportion, each share rounded down and the units left over going one each to the largest remainders (the
+  lowest listing on a tie), so that the shares add up to the amount (`TestCheckoutChargesWhatTheOracleSays` against an
+  oracle in Go). Every total is a `CHECK` of its row (`orders_total_is_subtotal_less_discount`, the suborders' and the
+  lines' own), and the unique keys say one order per cart and per `(buyer, idempotency key)`. Orders, suborders and
+  lines cannot be updated or deleted by the roles of the application. The order's history (paid, shipped) begins with
+  payments (stage 4); `placed_at` records the placement.
 - **Idempotency convention**: an operation that a client or a job may repeat carries a natural key that is unique per
   tenant, and a bulk statement is an upsert by it; a single-entity registration (a party, a seller) is duplicate-guarded
   instead: the repeat fails on the unique key and the caller reads the row. The keys: `external_ref` of a party, slug
-  of a product, `seller_sku` of a listing; later `(tenant, buyer, idempotency_key)` plus a request fingerprint for
-  checkout, `(workflow_id, effect)` for durable effects, the provider event id for webhooks. A retried bulk import
+  of a product, `seller_sku` of a listing, `(tenant, buyer, idempotency_key)` plus a request fingerprint (SHA-256 of
+  the revision and the coupon) for a checkout; later `(workflow_id, effect)` for durable effects, the provider event id
+  for webhooks. A retried bulk import
   returns the same ids (`TestImportsAreIdempotent`).
-- **Retries** (a client that repeats a write after a lost answer; `platform.DB.Write`'s own retry reruns a transaction
-  that rolled back, so it repeats nothing): a price change to the price in force changes nothing and records no audit
-  entry; a receipt or adjustment with a reference already told is refused (`DuplicateReference`), so nothing is
-  counted twice; a redemption with the same coupon and `CheckoutReference` finds the first and records nothing; a
-  repeated reservation of an item the holder holds is refused (`AlreadyHeld`), a repeated `Release` releases nothing,
-  and a repeated `Commit` finds nothing to ship (`NothingToCommit`). `CreatePromotion` and `CreateCoupon` have no key
-  of the caller's: a coupon's code is unique, so a repeat is refused, but a repeated promotion is a second one (and
-  takes a place among the 20 automatic ones); a caller that cannot tell whether its creation committed lists the
-  promotions (`Promotions`) before it creates again.
+- **Retries** (a client that repeats a write after a lost answer; `platform.DB.Write`'s own retry reruns a
+  transaction that rolled back, so it repeats nothing): a price change to the price in force changes nothing and
+  records no audit entry; a receipt or adjustment with a reference already told is refused (`DuplicateReference`),
+  so nothing is counted twice; a redemption with the same coupon and `CheckoutReference` finds the first and records
+  nothing; a repeated reservation of an item the holder holds is refused (`AlreadyHeld`), a repeated `Release`
+  releases nothing, and a repeated `Commit` finds nothing to ship (`NothingToCommit`); a repeated checkout answers
+  the order the first placed (`Placed.Replayed`), and one under the same key for another request is refused
+  (`KeyReused`). `CreatePromotion` and `CreateCoupon` have no key of the caller's: a coupon's code is unique, so a
+  repeat is refused, but a repeated promotion is a second one (and takes a place among the 20 automatic ones); a
+  caller that cannot tell whether its creation committed lists the promotions (`Promotions`) before it creates
+  again.
 - **Soft retire, not delete**: referenced rows are retired by status, and the module's statements delete nothing they
   count or record from. Privileges hold it where a deletion would break a rule: the audit log, the stock ledger and
   reservations, prices, redemptions, promotions, coupons and their counters, the stock balances and the sizes of
@@ -334,7 +351,7 @@ it (an order line cannot point at a listing of another marketplace).
   id; one that never was, a draft or a draft that was retired, shows its quantity only. The catalog's query withholds
   the rest, so it never leaves the module (`TestProductPageShowsNothingNeverOnSale`).
 
-### What the database guarantees (pricing, inventory, the sizes of the catalog)
+### What the database guarantees (pricing, inventory, orders, the sizes of the catalog)
 
 The migrations of these modules hold declarative DDL only: tables, columns, `CHECK`, `UNIQUE`, foreign keys (composite,
 with the tenant), partial and unique indexes, RLS and `GRANT`/`REVOKE`; no function, trigger, procedure or extension
@@ -345,32 +362,41 @@ which:
   operator): every range and shape of a column (quantities, lengths, the movement kinds and their deltas, the
   reference of a delivery or a count), a counter within its limit (`stock_promised_within_backorder`, the
   `product_has_too_many_*` and `redemptions_*` checks, `too_many_automatic_promotions`), at most one active hold of an
-  item per holder, one movement per reference, at most one open price period per listing, and what privileges say:
-  nobody but the owner of the tables updates or deletes a movement, a redemption or a price (only the period of a price
-  and the status and settlement time of a reservation can be updated), and no role of the application may delete or
+  item per holder, one movement per reference, at most one open price period per listing, at most one open cart per
+  buyer and 100 lines per cart, one order per cart and per buyer's key, the totals of each order, suborder and line
+  (each the row's own subtotal less its discounts), a line's suborder of the same order and seller (a composite
+  foreign key), and what privileges say:
+  nobody but the owner of the tables updates or deletes a movement, a redemption, a price or an order, its suborders
+  and its lines (only the period of a price and the status and settlement time of a reservation can be updated), and
+  no role of the application may delete or
   truncate a row of these tables or a counter of `product_sizes` (`TestEveryTenantTableFollowsTheTenancyRules` pins
   them). The tenant's rows are isolated by RLS as everywhere else.
-- **By the module's statements, which are the only writers** (the generated statements are private to the module by Go's
-  `internal` rule): that a counter is the number of rows it counts, that a balance is the sum of its movements, that a
-  hold is promised only with room, shipped only unexpired and with the units on the shelf, ended once, that the bundle
-  graph has no cycle and every bundle expands within the read bounds, that a redemption is counted against both limits
-  exactly once, that a price changes only by ending the open period and starting the next (so that the periods of a
-  listing never overlap), and that every asking price written has its period (sellers cannot write one without
-  `pricing.FollowAskingPrices`). Each is a conditional `INSERT`/`UPDATE ... WHERE`, a CTE that writes the rows and moves
-  their counter or balance in the same statement, or a guard statement under a lock, with the row count asserted; the
-  tests prove them against random histories and real concurrent transactions (`TestCountersAreTheNumberOfRows`,
-  `TestRedemptionCountersAreTheRedemptions`, `TestTheLedgerReplaysToTheBalances`,
-  `TestConcurrentOperationsConserveTheStock`).
+- **By the module's statements, which are the only writers** (the generated statements are private to the module by
+  Go's `internal` rule): that a counter is the number of rows it counts, that a balance is the sum of its movements,
+  that a hold is promised only with room, shipped only unexpired and with the units on the shelf, ended once, that
+  the bundle graph has no cycle and every bundle expands within the read bounds, that a redemption is counted
+  against both limits exactly once, that a price changes only by ending the open period and starting the next (so
+  that the periods of a listing never overlap), that every asking price written has its period (sellers cannot write
+  one without `pricing.FollowAskingPrices`), that a cart's counter is its lines and every change moves its revision
+  on, that an order is placed only of the cart the buyer saw, of lines on sale and priced, with its stock held and
+  its coupon redeemed, and that an order's totals are the sums of its suborders' and lines'. Each is a conditional
+  `INSERT`/`UPDATE ... WHERE`, a CTE that writes the rows and moves their counter or balance in the same statement,
+  or a guard statement under a lock, with the row count asserted; the tests prove them against random histories and
+  real concurrent transactions (`TestCountersAreTheNumberOfRows`, `TestRedemptionCountersAreTheRedemptions`,
+  `TestTheLedgerReplaysToTheBalances`, `TestConcurrentOperationsConserveTheStock`).
 - **Not guaranteed against a writer that bypasses the module** (the owner of the tables, a superuser, a migration, a
   hand-written statement with the application's role where privileges allow): a balance or counter that no longer
   matches its rows (`stock_items`, `redeemed_count`, `product_sizes`, `promotion_counts` are updatable by the
-  application role, because the statements update them), a hold promised without room or shipped expired, an ended hold
-  that was not settled by its statement, a bundle graph with a cycle or past the bounds of its expansion, overlapping
-  price periods, an asking price without its period (a listing priced by hand has a history that says otherwise, or
-  none), and a changed `period` of a price (the application role may update that column, because ending a period is an
-  update). Reads detect the drift that matters (`Reconcile` and `inventory.Consistent` compare the shelf, the
-  promise, the ledger and the active holds); the repair is a decision of the operator, not of a trigger. Moving a rule
-  from the second list to the first needs a trigger or a constraint trigger, which this example does not use.
+  application role, because the statements update them), a hold promised without room or shipped expired, an ended
+  hold that was not settled by its statement, a bundle graph with a cycle or past the bounds of its expansion,
+  overlapping price periods, an asking price without its period (a listing priced by hand has a history that says
+  otherwise, or none), a changed `period` of a price (the application role may update that column, because ending a
+  period is an update), a cart line changed by hand without its revision (the checkout of the revision the buyer saw
+  would place what the buyer did not see), and an order whose totals are not the sums of its rows (each row's own
+  arithmetic is a `CHECK`; the sums across rows are the statement's). Reads detect the drift that matters
+  (`Reconcile` and `inventory.Consistent` compare the shelf, the promise, the ledger and the active holds); the
+  repair is a decision of the operator, not of a trigger. Moving a rule from the second list to the first needs a
+  trigger or a constraint trigger, which this example does not use.
 
 ## 6. Migrations
 
@@ -631,7 +657,7 @@ way (EXPLAIN ANALYZE would run them); their shape is a few probes by key under t
 
 ### 7.6 Pricing and inventory as steps of other pipelines
 
-Stage 3b's checkout queues these steps; their contracts are made for it. Every operation returns a future or a
+The checkout (7.7) queues these steps; their contracts are made for it. Every operation returns a future or a
 `runtime.Query`, takes the pipeline of its caller and ids as `runtime.Arg`, and never a caller's SQL fragment. Each is a
 few statements of the caller's pipeline, the rule in the `WHERE` of one of them and its row count asserted with a
 label: a reservation (`Reserve`) is the READ COMMITTED check, the holder's lock, the items' lock, the guard of the
@@ -640,37 +666,40 @@ counts it and the read of the redemption (a retry finds the first); a price chan
 the asking price, then the check and the two statements of the history. The failure of any step rolls the whole
 pipeline back, and `AsRefusal` turns the label (or the constraint name of a database check) into a typed `Refusal`.
 Input is parsed at the boundary into types that cannot hold an invalid value (`Lines`: merged, at most 200,
-canonically ordered; `Holder`; `Discount`; `Window`; `CouponCode`; `CheckoutReference`).
+canonically ordered; `Holder`; `Discount`; `Window`; `CouponCode`; `CheckoutReference`; `Instant`, which is `Now()`,
+the clock of the statement, or `At(t)`).
 
 Two things about concurrency are worth keeping, both pinned by tests against real concurrent connections
 (`inventory/race_test.go`, `TestConcurrentRedemptionsRespectEveryLimit`):
 
-- **Locks are taken in one global order, by statements that only lock**: the holder's advisory lock first (tenant and
-  holder name it), then the stock items by id (`SELECT id ... ORDER BY id FOR UPDATE`), so buyers who reserve the same
-  items in any order take turns instead of deadlocking (`TestReservationsOfSeveralItemsNeverDeadlock`,
-  `TestReceiptsAndReservationsNeverDeadlock`); nothing uses `SKIP LOCKED`, which would make a buyer lose a unit that was
-  about to be released. Writes of bundle edges take one tenant-wide lock (the bundle graph's) before they write, for
-  the same reason: a check of the graph passes against what is committed. The catalog's order, across the statements
-  of a transaction: the category tree's lock (shared by the writers of products and values, exclusive for a move), the
-  products in id order (`FOR NO KEY UPDATE`: every writer of a product or of its variants, images, values or bundle
-  memberships, `ActivateProducts` too, holds the products before it writes, in a statement or CTE that only locks),
-  the bundle graph's lock, then the counters of `catalog.product_sizes`, whose rows only writers that hold the
-  product touch. The products come before the bundle graph because a transaction writes products and their children
-  before it can relate them (the seed does): with the graph's lock first, such a transaction, holding its products,
-  deadlocked with a bundle write that held the graph and waited for them (`TestWritersOfProductsNeverDeadlock`
-  counts the server's deadlocks, which the retrying `Write` would hide). A move holds the tree exclusively and locks
-  no product, so a shared tree lock taken after products (values written after variants) cannot close a cycle. What
-  is left to the caller: a transaction writes bundle edges once, after its other writes of products, or before
-  writes of only the products it already holds (a write of other products, or a second bundle write, would lock
-  products after the graph's lock). The order has two gaps, where a deadlock (`40P01`) is possible and `Write` runs
-  the transaction again: `ImportProducts` locks the products that existed when its lock statement began, so one that
-  another import commits while it waits is locked late, by the upsert (it takes three imports of overlapping new
-  products); and a relation that is no bundle edge is written without holding its products, so two transactions
-  that write the same relation and the same product's children in opposite orders can meet. A statement that first
-  reads a row and only later locks it for update deadlocks with another doing the same (a lock upgrade), which is why
-  the locks come first and in id order, and why what a statement locked is what the next one changes: a lock statement
-  returns what it locked when the next could pick otherwise (`LockPicked` forwards the ids of the holds it locked to
-  `Settle`).
+- **Locks are taken in one global order, by statements that only lock**: the buyer's open cart first (`LockCart`,
+  `FOR NO KEY UPDATE`; a change of the cart takes it with its upsert, then writes the lines), then a redemption's
+  advisory lock and the coupon's rows, then the holder's advisory lock (tenant and holder name it), then the stock
+  items by id (`SELECT id ... ORDER BY id FOR UPDATE`), so buyers who reserve the same items in any order take turns
+  instead of deadlocking (`TestReservationsOfSeveralItemsNeverDeadlock`,
+  `TestReceiptsAndReservationsNeverDeadlock`); nothing uses `SKIP LOCKED`, which would make a buyer lose a unit that
+  was about to be released. Writes of bundle edges take one tenant-wide lock (the bundle graph's) before they write,
+  for the same reason: a check of the graph passes against what is committed. The catalog's order, across the
+  statements of a transaction: the category tree's lock (shared by the writers of products and values, exclusive for
+  a move), the products in id order (`FOR NO KEY UPDATE`: every writer of a product or of its variants, images,
+  values or bundle memberships, `ActivateProducts` too, holds the products before it writes, in a statement or CTE
+  that only locks), the bundle graph's lock, then the counters of `catalog.product_sizes`, whose rows only writers
+  that hold the product touch. The products come before the bundle graph because a transaction writes products and
+  their children before it can relate them (the seed does): with the graph's lock first, such a transaction, holding
+  its products, deadlocked with a bundle write that held the graph and waited for them
+  (`TestWritersOfProductsNeverDeadlock` counts the server's deadlocks, which the retrying `Write` would hide). A
+  move holds the tree exclusively and locks no product, so a shared tree lock taken after products (values written
+  after variants) cannot close a cycle. What is left to the caller: a transaction writes bundle edges once, after
+  its other writes of products, or before writes of only the products it already holds (a write of other products,
+  or a second bundle write, would lock products after the graph's lock). The order has two gaps, where a deadlock
+  (`40P01`) is possible and `Write` runs the transaction again: `ImportProducts` locks the products that existed
+  when its lock statement began, so one that another import commits while it waits is locked late, by the upsert (it
+  takes three imports of overlapping new products); and a relation that is no bundle edge is written without holding
+  its products, so two transactions that write the same relation and the same product's children in opposite orders
+  can meet. A statement that first reads a row and only later locks it for update deadlocks with another doing the
+  same (a lock upgrade), which is why the locks come first and in id order, and why what a statement locked is what
+  the next one changes: a lock statement returns what it locked when the next could pick otherwise (`LockPicked`
+  forwards the ids of the holds it locked to `Settle`).
 - **Lock, then guard.** Every statement of a pipeline takes a fresh snapshot, and under READ COMMITTED (which
   `platform.writeTx` pins whatever the role's default, `TestWritesAreReadCommittedWhateverTheRoleDefaultsTo`) the
   statement that follows a lock sees what the lock waited for. The guarded statement therefore reads the committed
@@ -680,6 +709,70 @@ Two things about concurrency are worth keeping, both pinned by tests against rea
   holder's `'inventory.holder:' || holder`, a redemption's `'pricing.redemption:' || code || ':' || reference`; the
   tenant-wide locks of the category tree and the bundle graph name no key), so it never collides with another
   tenant's or another rule's (a collision of the hash would only make two writers take turns).
+
+### 7.7 The checkout: five modules, one statement list, one round trip
+
+`app.Checkout` is the script; each line queues a module's typed steps on the shared pipeline and nothing comes back
+to Go before the pipeline runs:
+
+```go
+c.placing = p.Try(func(p *runtime.Pipeline) {
+    placing := orders.In(p, tenant).Checkout(buyer, r) // guards; locks the cart
+    if code, ok := r.Coupon(); ok {
+        pricing.In(p, tenant).Redeem(code, runtime.Val(buyer), placing.Reference())
+    }
+    _, err = inventory.In(p, tenant).Reserve(placing.Holder(), orders.PaymentWindow,
+        placing.Demand())
+    placing.Place() // the order, its suborders and lines; closes the cart
+})
+c.order = orders.In(p, tenant).PlacedUnder(buyer, r.Key())
+```
+
+The cart's lines never come back to Go: they are queries. `orders.Demand` (the cart's quantity per variant and
+seller, of the listings on sale) is the `lines` of `inventory.Reserve`; `pricing.Redeemed` (the terms of the
+promotion the coupon redeemed for this checkout's reference) and the cart priced now (`pricing.PricedOffers`, with
+the titles of `catalog.SellableVariants`) are composed into `Place`, which writes the order, the suborders and the
+lines and closes the cart in one statement, so that all of them come from one reading of the cart and the prices.
+
+**Round trips**, each counted with `testpg.Turns` (`TestCheckoutPlacesTheCartInOneRoundTrip`): putting in and taking
+out of the cart, the cart page, the order page and the checkout are one each. The checkout is one whatever it
+answers: a first placement, a retry, a twin that waited for the first, or a refusal. Its statements: the five of
+orders' guards (the READ COMMITTED check, the key unused, the cart at its revision and locked, not empty, every line
+orderable), pricing's four (with a coupon), inventory's seven (its check, the holder's lock, the items' lock, the
+lazy expiry's lock and settlement, the holder's room, the reservation), orders' coupon guard and placement, the read
+of the order: nineteen statements and the block's savepoint. Three READ COMMITTED checks run where one would do,
+because each module guards its own steps (DOGFOOD R5). The sequential path runs the same steps a statement at a
+time and answers the same (`TestTheSequentialPathChecksOutAsTheWirePathDoes`).
+
+**Where `p.Try` is used, and why only there.** The block makes a failure an answer: when a guard fails (the key
+placed an order, the cart changed, a line cannot be ordered, the coupon or the stock refused), the block is rolled
+back and the pipeline goes on to the read of the order placed under the key. A retry fails the key's guard and
+finds its order; a twin (two submissions of one form) waits on the cart's lock, finds the cart checked out and finds
+the first's order; a refusal finds none, and the block's error says which (`orders.AsRefusal`, `pricing.AsRefusal`,
+`inventory.AsRefusal`). Nothing inside it is a block of its own: an order placed without the coupon the buyer
+entered, or without some of its lines because their stock ran out, is not the order the buyer saw, so a coupon or the
+stock refused is the checkout refused, all or nothing. The limits of a coupon are constraints (a database error, not
+an assertion): they fail the whole pipeline, which is rolled back the same way, and `pricing.AsRefusal` types them.
+
+**Idempotency.** A request is the key (1 to 64 letters, digits and `._:-`), the revision of the cart the buyer saw
+and the coupon; the order records the key and a fingerprint of the rest. A retry of the same request answers the
+same order (`Replayed`); another request under the key is `KeyReused`. Of any number of twins exactly one places the
+order and every one answers it (`TestRacingCheckoutsSettleByTheRules`, which also races the last unit, a coupon's
+last redemption and a change of the cart against its checkout, and counts the server's deadlocks: none). The key's
+guard runs before the cart's: without it, a request under a used key for the cart the buyer opened next would reach
+the order's unique key, an error, not an answer. The checkout's name in other modules (`checkout:<buyer>:<key>`) is
+the redemption's reference and the holder of the stock.
+
+**Plans.** A composed contract joined to the cart line by line runs once per line when the planner knows little (it
+did, for every line, read the whole marketplace's offers). Each contract is therefore read once, for the keys of the
+step before it (`WHERE listing_id = ANY (ARRAY(SELECT listing_id FROM lines))`, an array computed first), into a
+materialized CTE; whatever the planner knows, the work is the cart's (`TestCommerceWorkGrowsWithTheDataWhateverThe
+PlannerKnows` rehearses the checkout, rolled back, so that its statements are measured on the cart they read).
+
+**Payments** are not part of it. The stock is held for `orders.PaymentWindow` (30 minutes) and the coupon is redeemed;
+the order is the seam: stage 4 writes the payment's intent, or the row of an outbox or a durable workflow's queue, as
+one more step of the same pipeline, and a payment that never comes lets the hold expire (inventory's lazy expiry and
+sweep). Nothing here calls a provider.
 
 ## 8. The pipeline-first rule of thumb
 
@@ -739,6 +832,9 @@ client of the modules, not a shortcut around them.
 | Faceted search: full text, subtree, typed EAV filters, price | search over catalog, sellers, tenants | 2 |
 | Inventory movement ledger + reservations | inventory | 3a |
 | Idempotency keys and request fingerprints | checkout | 3b |
+| Optimistic concurrency (a revision the client names) | carts | 3b |
+| Snapshots of what a line cost | order lines | 3b |
+| Parent and child documents (order, suborders per seller) | orders | 3b |
 | Event sourcing | payments (events authoritative, projection) | 4 |
 | Inbox / transactional outbox with `SKIP LOCKED` | payments webhooks / integration | 4, 6 |
 | Double-entry ledger | ledger | 5 |
@@ -783,21 +879,12 @@ client of the modules, not a shortcut around them.
    and suspend, the seed, the isolation and composition tests, `sqlgen-verify`.
 2. **Read side** (built): search and facets composed across modules, the search and product pages as single
    pipelines, public ids, the HTTP read API.
-3. **Commerce core**: pricing, inventory (3a, built), carts, idempotent pipeline-first checkout (3b: parent order,
-   suborders, reservations, snapshots; `INSERT ... SELECT` from the cart; conditional updates with row-count
-   assertions; bounded retry on serialization failures). Design notes for 3b, from the review of 3a:
-   - *Redeem's terms inside one pipeline.* `Redemption.Get` returns the terms of the promotion after the pipeline
-     ran, but a checkout prices the order in the same pipeline: the statement that records the redemption should
-     return the terms (kind, basis points, amount) as forwarded values (`runtime.Arg`) for the order's price
-     snapshot, not make the caller read them back.
-   - *Reserve idempotency per holder.* A retry of a checkout reserves again: today it fails with `AlreadyHeld`.
-     Make `(tenant, holder)` plus the checkout's idempotency key the identity, so the retry finds the holds it made
-     and succeeds without promising twice.
-   - *Write-off while promised.* An adjustment that would leave more promised than the shelf and the backorder
-     limit cover is refused (`AdjustRefused`); a write-off of damaged units while promised needs a decision (end
-     the cheapest holds, or backorder) that belongs to the order stage, not to this module.
-   - *A typed holder.* `Holder` is a string with a length; checkout wants `Holder` made from a cart or an order id
-     (a constructor per kind), so that two kinds of holder cannot collide.
+3. **Commerce core** (built): pricing, inventory (3a), carts and the idempotent pipeline-first checkout (3b: parent
+   order, suborders, holds, coupon, snapshots, one round trip; 7.7). What 3b did with the design notes of 3a's
+   review: the coupon's terms are not read back but composed (`pricing.Redeemed`, a query, is a slot of the
+   statement that places the order); a retry never reserves again (the key's guard answers it before inventory is
+   asked); a holder and a redemption's reference are the checkout's name, `checkout:<buyer>:<key>`, a namespace of
+   their own. The write-off while promised is still open (section 15).
 4. **Payments and DBOS**: event-sourced payments, webhook inbox, `dbos.enqueue_workflow` from the checkout
    transaction, durable messages, idempotent effects.
 5. **Ledger and fulfillment**: double-entry journals with a database-enforced balance, shipments, returns, refunds,
@@ -818,3 +905,12 @@ client of the modules, not a shortcut around them.
 - **RLS for views**: if a module ever exposes a database view instead of a `runtime.Query`, it must be
   `security_invoker` so policies apply; not needed yet.
 - **Partitioning and archiving**: deliberately none until a measured need.
+- **A write-off while units are promised** (inventory): an adjustment that would leave more promised than the shelf
+  and the backorder limit cover is refused (`AdjustRefused`). Ending the cheapest holds, or backordering their
+  orders, is a decision of the order's lifecycle (stage 4 or 5).
+- **An expected total in the checkout request**: the request names the cart's revision, not the prices; a price or a
+  promotion that changed since the buyer saw the cart is charged as it is now. A guard on the total the buyer saw
+  (one more condition of `Place`, refused typed) would make that visible.
+- **One coupon per checkout**: the request carries at most one; stacking needs an order between coupons.
+- **Holder kinds**: the checkout's holds are named `checkout:<buyer>:<key>`; a typed `Holder` per kind of holder
+  (a checkout, a manual hold) would make collisions impossible rather than unlikely.

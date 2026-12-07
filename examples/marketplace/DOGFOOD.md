@@ -153,6 +153,10 @@ Seen again in stage 3a: the generated `BundleComponents` takes its two bounds (d
 appear in the SQL, and both are integers, so a reordered statement would swap them without a compile error; the
 facade passes them by name from constants and the bounds tests (`TestBundleExpansionIsBounded`) would notice.
 
+And in stage 3b: `CartOffersQuery` changed its signature three times while the statement was tuned for its plans
+(the slots and the price bound moved into CTEs), each time a compile error at the one call, but the bound and the
+tenant are both `int64`, so an edit that swapped only those two would have compiled.
+
 `MoveCategory(newParentID, tenantID, id)` because `SET parent_id = :new_parent_id` comes before `WHERE tenant_id`;
 `RelatedProducts(productID, tenantID, relations)`. Reordering SQL silently reorders the Go signature, and the facades
 exist partly to hide it. `args: struct` avoids it at the price of a struct. Proposed: allow
@@ -216,7 +220,9 @@ updates the balances, records the movements and settles the reservation must be 
 a statement with a data-modifying `WITH` queued inside an `If` arm makes the pipeline run sequentially
 (`FallbackStatement`: DOCS section "Data-modifying CTEs"; an error under `WireRequired`). Stage 3b's checkout wants
 "reserve, but only if the cart has stock-managed lines". No workaround was needed in 3a (an empty `Lines` is refused
-when it is built, so a step is queued or it is not); stage 3b will decide in Go which steps to queue. Proposed:
+when it is built, so a step is queued or it is not), nor in 3b: the checkout decides in Go which steps to queue (the
+redemption only for a request with a coupon), every line is stock-managed, and the conditional writes run inside a
+`Try` block, where a data-modifying statement keeps the wire path. Proposed:
 gate a data-modifying statement by hoisting the condition into its CTEs (`WHERE <cond>` on the first modifying
 CTE) instead of refusing the wire path.
 
@@ -240,6 +246,38 @@ fires a trigger does its work in a function body that is not part of the plan `E
 of those has to be pinned by their own tests (`TestBundleExpansionIsBounded`), not by the plan test; the stage 3a
 modules have no stored code, so their plans show all of their work. Proposed for
 the generator: nothing; for the example, `auto_explain` with `log_nested_statements` in the test database.
+
+### 19. The check for unfiltered writes reads another CTE's condition as the `UPDATE`'s (medium, false positive)
+
+The statement that places an order ends with `closed AS (UPDATE orders.carts c SET ... FROM placed o WHERE
+c.tenant_id = :tenant_id AND c.id = o.cart_id)`; an earlier CTE of it joins `coupon c ON c.seller_id IS NULL OR
+c.seller_id = l.seller_id`. The generator refused it ("the UPDATE has no condition ... that restricts it however the
+options fall"), and accepted it as soon as either alias was renamed: the analysis of the `UPDATE`'s condition takes
+the alias's `OR` from the other CTE. Workaround: the `UPDATE`'s alias is `cart`. Wished: aliases resolved per CTE
+(each `WITH` item is its own scope).
+
+### 20. A placeholder in a cast is typed by the cast on one path and by Go on the other (medium)
+
+`hashtextextended('orders.checkout:' || CAST(:buyer:int64 AS text) || ...)` ran on the wire path, where the
+argument is sent with the type Go declares, and failed on the sequential path without prepared statements ("unable to
+encode 7 into text format for text"), where PostgreSQL infers the parameter's type from the cast (`text`) and pgx
+refuses to encode an `int64` as one. Only the plan test, which records statements on that path, found it. Workaround:
+the name is built in Go and passed as one `string`. Wished: the generator casts a placeholder to the SQL type of its
+declared Go type (`$3::bigint`) wherever the statement does not, as finding 15 asks for `VALUES`, so that the two
+paths type it the same.
+
+### 21. A composed contract joined row by row runs once per row when the planner knows little (medium, performance)
+
+The cart page joined each cart line to the priced offers (`pricing.PricedOffers`, itself a composition of three
+modules' queries) by the line's listing, in a `LEFT JOIN LATERAL (... OFFSET 0)`, then in a plain `LEFT JOIN`. With
+statistics of an empty or a smaller marketplace, the planner put the whole composed query on the inner side of a
+nested loop without a parameterized path, and read the marketplace's offers once per line (0.7 million units of work
+for 40 lines of a 726-row marketplace; the bound is 150 per row). What holds in every state: each contract read once,
+for the keys of the step before it, into a materialized CTE (`priced AS MATERIALIZED (SELECT ... FROM (:priced) q
+WHERE q.listing_id = ANY (ARRAY(SELECT listing_id FROM lines)))`), and the results joined after. A slot cannot be
+handed the keys it will be probed with (finding 10, R1), so every consumer of a contract repeats this. Wished: a
+`sqlgen.Query` slot that declares its probe (`:priced:sqlgen.Query(listing_id)`), expanded by the generator into that
+shape.
 
 ## Composition ergonomics
 
@@ -283,6 +321,9 @@ application-level answer; the use cases need different subsets, so it has not be
 which makes the same statement unusable with a plain value through its `*Queries` method without `runtime.Val`.
 Acceptable, but "the same step with a known value or a forwarded value" is common (audit's `Record`).
 Proposed: nothing now; if a later stage needs a column of a multi-column row, DOCS already names `ColArg`.
+Stage 3b wanted one: the statement that opens or touches a cart returns its revision, and the statements after it
+wanted its id too. There is no `ColArg`, so they find the cart again by the buyer's open-cart predicate (a unique
+partial index makes it one row), which costs a probe per statement and repeats the predicate in five statements.
 
 A forwarded value is also one scalar: `Arg[[]int64]` is refused. The sweep of due holds forwards the ids it locked to
 the statement that settles them (inventory's `LockPicked`, then `Settle`), so it forwards the text of a `bigint[]`
@@ -349,7 +390,8 @@ nothing. Proposed: nothing for the generator; `kind: exec` accepting a `SELECT` 
 The tree-dependent writes and the seller suspension are only sound at READ COMMITTED, so every such operation queues
 `platform.RequireReadCommitted` first (one statement, `NeedsReadCommitted`, asserted to return nothing; before it lived
 in the catalog and `Suspend` had none, which the review found). `platform.DB.Write` is READ COMMITTED and `Read` is not,
-which is the real guard; the statement defends against a pipeline someone runs on another transaction. Proposed: a
+which is the real guard; the statement defends against a pipeline someone runs on another transaction. A checkout
+runs three of them (orders', pricing's and inventory's, each guarding its own steps) where one would do. Proposed: a
 pipeline-level `runtime.RequireIsolation(level)` that the runtime checks from the transaction's own options, with no
 round trip.
 
@@ -388,3 +430,9 @@ and reports when another backend waits for it.
   with pipelines without special care.
 - A guard after the write it guards (the check sees the write, a failed assertion rolls both back) is simpler than a
   check of what the write is about to do, and costs a statement in the same round trip.
+- `p.Try` made the checkout's idempotency a script, not a protocol: the guards and the writes run in a block, a retry
+  or a twin fails a guard, the block is rolled back, and the read after it finds the order the first placed, all in
+  the same round trip (`*RolledBackError` keeps the guard's `AssertionError` for `errors.As`). A refusal is answered
+  the same way, so the use case has one path: read the order, else report what refused it.
+- `testpg.Rehearsal`: a write case that ends with `p.Abort` runs every statement and leaves the data as it was, so
+  the plan test measures the checkout on the cart it reads, not on the closed cart it leaves.

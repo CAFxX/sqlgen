@@ -46,9 +46,9 @@ func EffectivePrices(tenant platform.TenantID, at Instant) runtime.Query {
 }
 
 // PricedOffers is EffectivePrices with the best of the promotions that apply by themselves at the
-// instant (inside their window, of the listing's seller or of the whole marketplace): the one that takes
-// the most off the price, the oldest on a tie. A promotion that needs a coupon is not in it: it is
-// redeemed (Ops.Redeem) and applied by the checkout, which composes Redeemed.
+// instant (inside their window, of the listing's seller or of the whole marketplace): the one that
+// takes the most off the price, the oldest on a tie. A promotion that needs a coupon is not in it:
+// it is redeemed (Ops.Redeem) and applied by the checkout, which composes Redeemed.
 //
 // Columns:
 //

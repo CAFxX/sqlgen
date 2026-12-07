@@ -33,8 +33,9 @@ internal/sellers    seller accounts, fulfillment location, listings
 internal/audit      append-only audit log
 internal/pricing    effective-dated prices, promotions, coupons and their redemptions
 internal/inventory  stock balances over an append-only ledger, reservations with expiry, backorders
+internal/orders     carts, idempotent checkout, orders split by seller, what each line cost
 internal/search     product search and facets, composed from other modules' queries; no tables
-internal/app        cross-module use cases (onboard, publish, suspend, search page, product page)
+internal/app        cross-module use cases (onboard, publish, pages, cart, checkout)
 internal/httpapi    the HTTP read API
 internal/seed       deterministic generator: tenants, ~145 products each, sellers, listings
 internal/migrate    the migration runner      internal/bootstrap  module order, roles, migrate
@@ -77,6 +78,11 @@ query, err := search.NewRequest(search.Params{Text: "phone", Sort: search.PriceL
 page, err := a.Search(ctx, tenant, query) // hits, count and facets in one round trip
 detail, err := a.ProductPage(ctx, tenant, page.Results.Hits[0].ProductPublicID)
 
+revision, err := a.PutInCart(ctx, tenant, buyer, listingID, 2) // the cart the buyer now sees
+key, err := orders.ParseIdempotencyKey(formToken)             // one per checkout form
+req, err := orders.NewRequest(key, revision, nil)             // nil: no coupon
+placed, err := a.Checkout(ctx, tenant, buyer, req) // one round trip; a retry answers the same order
+
 // the same over HTTP; the marketplace is chosen by the host name
 api := httpapi.New(httpapi.Config{App: a, Tenant: httpapi.Hosts(shops), Timeout: 5 * time.Second})
 err = httpapi.NewServer(":8080", api).ListenAndServe()
@@ -88,5 +94,5 @@ Seed a demo shop: `seed.Run(ctx, operatorDB, seed.Demo())` (four marketplaces).
 
 ## What is not here yet
 
-Carts and checkout (stage 3b), payments and durable workflows (DBOS), the ledger, fulfillment, the outbox and
-analytics: ARCHITECTURE.md section 14 lists the stages.
+Payments and durable workflows (DBOS), the ledger, fulfillment, the outbox and analytics: ARCHITECTURE.md
+section 14 lists the stages.

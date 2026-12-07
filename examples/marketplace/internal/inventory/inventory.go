@@ -127,7 +127,8 @@ func (l Lines) All() []Line { return slices.Clone(l.lines) }
 func Given(lines Lines) runtime.Query {
 	in := make([]inventorydb.GivenLine, len(lines.lines))
 	for i, l := range lines.lines {
-		in[i] = inventorydb.GivenLine{VariantID: l.Variant, SellerID: l.Seller, Quantity: l.Quantity}
+		in[i] = inventorydb.GivenLine{VariantID: l.Variant, SellerID: l.Seller,
+			Quantity: l.Quantity}
 	}
 	return inventorydb.GivenQuery(in)
 }
