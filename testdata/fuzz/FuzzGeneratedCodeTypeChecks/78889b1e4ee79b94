@@ -1,0 +1,7 @@
+go test fuzz v1
+string("SELECT A:_")
+string("A")
+string("")
+byte('\x03')
+byte('¤')
+byte('*')
