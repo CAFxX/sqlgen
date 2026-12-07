@@ -25,7 +25,7 @@ type Queries struct {
 	cache       *rt.StmtCache
 	txCache     *rt.TxStmtCache
 	usePrepared bool
-	fastSlots   *[10]atomic.Pointer[rt.ManagedStmt]
+	fastSlots   *[11]atomic.Pointer[rt.ManagedStmt]
 }
 
 // New creates a new Queries instance with a dedicated StmtCache configured by opts. The views made by
@@ -35,7 +35,7 @@ func New(db *sql.DB, opts ...runtime.CacheOption) *Queries {
 		db:          db,
 		cache:       rt.NewStmtCache(opts...),
 		usePrepared: true,
-		fastSlots:   new([10]atomic.Pointer[rt.ManagedStmt]),
+		fastSlots:   new([11]atomic.Pointer[rt.ManagedStmt]),
 	}
 }
 
@@ -174,6 +174,15 @@ type CartLine struct {
 	InStock       bool
 }
 
+type CartTotal struct {
+	Orderable     bool
+	SubtotalMinor int64
+	DiscountMinor int64
+	CouponMinor   int64
+	TotalMinor    int64
+	Currency      string
+}
+
 // Order is a row of the statements that return it. A field the call did not fill holds its zero value:
 // a column left out of the call's SelectCols mask.
 type Order struct {
@@ -214,6 +223,14 @@ type OrderLine struct {
 	PromotionID         *int64
 	CouponDiscountMinor int64
 	TotalMinor          int64
+}
+
+// OrderEvent is a row of the statements that return it. A field the call did not fill holds its zero value:
+// a column left out of the call's SelectCols mask.
+type OrderEvent struct {
+	Sequence   int32
+	Kind       string
+	OccurredAt time.Time
 }
 
 type paramsTouchCart struct {
@@ -1042,6 +1059,220 @@ func CartOffersQuery(tenantID int64, buyer int64, priced runtime.Query, maxUnitP
 	return rt.NewQuery(descCartOffers, in, p, expandCartOffersArgs)
 }
 
+type paramsPricedCart struct {
+	Cart   runtime.Query
+	Coupon runtime.Query
+}
+
+var descPricedCart = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:     "PricedCart",
+	Package:  "ordersdb",
+	StmtVerb: rt.VerbSelect,
+	Segments: []string{"WITH lines AS MATERIALIZED (\n  SELECT l.listing_id, l.quantity, l.seller_id, l.variant_id, l.title, l.sku,\n         l.price_minor, l.discount_minor, l.promotion_id, l.orderable,\n         l.quantity * (l.price_minor - l.discount_minor) AS net_minor\n  FROM (", ") AS l\n), coupon AS MATERIALIZED (\n  SELECT t.kind, t.percent_bps, t.amount_minor, t.seller_id\n  FROM (", ") AS t\n), eligible AS (\n  SELECT l.listing_id, l.net_minor::numeric AS net, c.kind, c.percent_bps,\n         least(c.amount_minor, sum(l.net_minor) OVER ())::numeric AS amount,\n         sum(l.net_minor) OVER () AS base\n  FROM lines l JOIN coupon c ON c.seller_id IS NULL OR c.seller_id = l.seller_id\n  WHERE l.orderable\n), shares AS (\n  SELECT e.listing_id, e.kind, e.amount,\n         CASE e.kind WHEN 'percent' THEN div(e.net * e.percent_bps, 10000)\n           ELSE COALESCE(div(e.amount * e.net, nullif(e.base, 0)), 0) END AS share,\n         CASE e.kind WHEN 'percent' THEN 0\n           ELSE COALESCE(mod(e.amount * e.net, nullif(e.base, 0)), 0) END AS remainder\n  FROM eligible e\n), coupon_shares AS (\n  SELECT s.listing_id, s.share + CASE WHEN s.kind = 'fixed'\n           AND row_number() OVER (ORDER BY s.remainder DESC, s.listing_id)\n             <= s.amount - sum(s.share) OVER () THEN 1 ELSE 0 END AS share\n  FROM shares s\n)\nSELECT l.listing_id, l.quantity, l.seller_id, l.variant_id, l.title, l.sku, l.price_minor,\n       l.discount_minor, l.promotion_id, l.orderable,\n       COALESCE(s.share, 0)::bigint AS coupon_minor\n", "FROM lines l LEFT JOIN coupon_shares s ON s.listing_id = l.listing_id", ""},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotQuery},
+		{Kind: rt.SlotQuery},
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotSelectGuardHaving},
+	},
+	NumSubs: 2,
+})
+
+func expandPricedCartParams(dst *[]any, dialect rt.Dialect, p paramsPricedCart) error {
+	_ = dialect
+	_ = p
+	if err := rt.AppendQueryArgs(&p.Cart, dst, sqlEngine, "ordersdb.PricedCart", "Cart"); err != nil {
+		return err
+	}
+	if err := rt.AppendQueryArgs(&p.Coupon, dst, sqlEngine, "ordersdb.PricedCart", "Coupon"); err != nil {
+		return err
+	}
+	return nil
+}
+
+func expandPricedCartArgs(dst *[]any, dialect rt.Dialect, params any) error {
+	return expandPricedCartParams(dst, dialect, params.(paramsPricedCart))
+}
+
+func computePricedCartKey(p paramsPricedCart) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 6
+	var d0 uint64
+	d0 = rt.QueryShapeTag(p.Cart)
+	var d1 uint64
+	d1 = rt.QueryShapeTag(p.Coupon)
+	vk := rt.MakeVariantKey(descPricedCart.StmtID, colMask, flagMask, orderKey, d0, d1)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// PricedCartQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
+func PricedCartQuery(cart runtime.Query, coupon runtime.Query) runtime.Query {
+	p := paramsPricedCart{
+		Cart:   cart,
+		Coupon: coupon,
+	}
+	_, colMask, flagMask, _ := computePricedCartKey(p)
+	var subsBuf [2]runtime.Query
+	subsBuf[0] = p.Cart
+	subsBuf[1] = p.Coupon
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	return rt.NewQuery(descPricedCart, in, p, expandPricedCartArgs)
+}
+
+type paramsCartTotal struct {
+	Currency runtime.Query
+	Priced   runtime.Query
+}
+
+var descCartTotal = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:     "CartTotal",
+	Package:  "ordersdb",
+	StmtVerb: rt.VerbSelect,
+	Segments: []string{"SELECT COALESCE(bool_and(l.orderable), false) AS orderable,\n       COALESCE(sum(l.quantity * l.price_minor), 0)::bigint AS subtotal_minor,\n       COALESCE(sum(l.quantity * l.discount_minor + l.coupon_minor), 0)::bigint\n         AS discount_minor,\n       COALESCE(sum(l.coupon_minor), 0)::bigint AS coupon_minor,\n       COALESCE(sum(l.quantity * (l.price_minor - l.discount_minor) - l.coupon_minor), 0)\n         ::bigint AS total_minor,\n       (SELECT c.currency FROM (", ") AS c) AS currency\n", "FROM (", ") AS l", ""},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotQuery},
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotQuery},
+		{Kind: rt.SlotSelectGuardHaving},
+	},
+	ResultCols: []string{"orderable", "subtotal_minor", "discount_minor", "coupon_minor", "total_minor", "currency"},
+	NumSubs:    2,
+})
+
+func expandCartTotalParams(dst *[]any, dialect rt.Dialect, p paramsCartTotal) error {
+	_ = dialect
+	_ = p
+	if err := rt.AppendQueryArgs(&p.Currency, dst, sqlEngine, "ordersdb.CartTotal", "Currency"); err != nil {
+		return err
+	}
+	if err := rt.AppendQueryArgs(&p.Priced, dst, sqlEngine, "ordersdb.CartTotal", "Priced"); err != nil {
+		return err
+	}
+	return nil
+}
+
+func expandCartTotalArgs(dst *[]any, dialect rt.Dialect, params any) error {
+	return expandCartTotalParams(dst, dialect, params.(paramsCartTotal))
+}
+
+func computeCartTotalKey(p paramsCartTotal) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 6
+	var d0 uint64
+	d0 = rt.QueryShapeTag(p.Currency)
+	var d1 uint64
+	d1 = rt.QueryShapeTag(p.Priced)
+	vk := rt.MakeVariantKey(descCartTotal.StmtID, colMask, flagMask, orderKey, d0, d1)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// CartTotalQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
+func CartTotalQuery(currency runtime.Query, priced runtime.Query) runtime.Query {
+	p := paramsCartTotal{
+		Currency: currency,
+		Priced:   priced,
+	}
+	_, colMask, flagMask, _ := computeCartTotalKey(p)
+	var subsBuf [2]runtime.Query
+	subsBuf[0] = p.Currency
+	subsBuf[1] = p.Priced
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	return rt.NewQuery(descCartTotal, in, p, expandCartTotalArgs)
+}
+
+func scanCartTotalRow(scanner interface{ Scan(...any) error }, dst *CartTotal, colMask uint64) error {
+	_ = colMask
+	var item CartTotal
+	var scanBuf [6]any
+	scanBuf[0] = &item.Orderable
+	scanBuf[1] = &item.SubtotalMinor
+	scanBuf[2] = &item.DiscountMinor
+	scanBuf[3] = &item.CouponMinor
+	scanBuf[4] = &item.TotalMinor
+	scanBuf[5] = &item.Currency
+	scanSlice := scanBuf[:6]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) CartTotal(ctx context.Context, currency runtime.Query, priced runtime.Query) (CartTotal, error) {
+	var zero CartTotal
+	p := paramsCartTotal{
+		Currency: currency,
+		Priced:   priced,
+	}
+	vk, colMask, flagMask, approxArgs := computeCartTotalKey(p)
+	_ = colMask
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	defer rt.ReleaseArgs(argBuf)
+	if err := expandCartTotalParams(argBuf, sqlDialect, p); err != nil {
+		return zero, err
+	}
+	var subsBuf [2]runtime.Query
+	subsBuf[0] = p.Currency
+	subsBuf[1] = p.Priced
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descCartTotal.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descCartTotal, &in, (*argBuf)...)
+	if err != nil {
+		return zero, err
+	}
+	var item CartTotal
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanCartTotalRow(sqlRow, &item, colMask))
+	_ = ms.Release()
+	if err != nil {
+		return zero, err
+	}
+	return item, nil
+}
+
+func (pl *Pipeline) CartTotal(currency runtime.Query, priced runtime.Query) *runtime.RowFuture[CartTotal] {
+	p := paramsCartTotal{
+		Currency: currency,
+		Priced:   priced,
+	}
+	vk, colMask, flagMask, approxArgs := computeCartTotalKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	expandErr := expandCartTotalParams(argBuf, sqlDialect, p)
+	var subsBuf [2]runtime.Query
+	subsBuf[0] = p.Currency
+	subsBuf[1] = p.Priced
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	fut := rt.QueueRow(pl.p, descCartTotal.StmtID, descCartTotal, in, vk, nil, argBuf, expandErr,
+		func(rs rt.RowScanner, dst *CartTotal) error { return scanCartTotalRow(rs, dst, colMask) },
+	)
+	return (*runtime.RowFuture[CartTotal])(fut)
+}
+
 type paramsKeyUsed struct {
 	TenantID int64
 	Buyer    int64
@@ -1450,312 +1681,17 @@ func (pl *Pipeline) CartEmpty(tenantID int64, buyer int64) *runtime.SliceFuture[
 	return (*runtime.SliceFuture[int32])(fut)
 }
 
-type paramsUnorderable struct {
-	Cart runtime.Query
-}
-
-var descUnorderable = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
-	Name:     "Unorderable",
-	Package:  "ordersdb",
-	StmtVerb: rt.VerbSelect,
-	Segments: []string{"SELECT l.listing_id ", "FROM (", ") AS l WHERE NOT l.orderable", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotQuery},
-		{Kind: rt.SlotSelectGuardHaving},
-	},
-	NumSubs: 1,
-})
-
-func expandUnorderableParams(dst *[]any, dialect rt.Dialect, p paramsUnorderable) error {
-	_ = dialect
-	_ = p
-	if err := rt.AppendQueryArgs(&p.Cart, dst, sqlEngine, "ordersdb.Unorderable", "Cart"); err != nil {
-		return err
-	}
-	return nil
-}
-
-func expandUnorderableArgs(dst *[]any, dialect rt.Dialect, params any) error {
-	return expandUnorderableParams(dst, dialect, params.(paramsUnorderable))
-}
-
-func computeUnorderableKey(p paramsUnorderable) (rt.VariantKey, uint64, uint64, int) {
-	_ = p
-	var colMask uint64
-	var flagMask uint64
-	var orderSpec rt.Order
-	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
-	approxArgs := 5
-	var d0 uint64
-	d0 = rt.QueryShapeTag(p.Cart)
-	vk := rt.MakeVariantKey(descUnorderable.StmtID, colMask, flagMask, orderKey, d0)
-	return vk, colMask, flagMask, approxArgs
-}
-
-// UnorderableQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func UnorderableQuery(cart runtime.Query) runtime.Query {
-	p := paramsUnorderable{
-		Cart: cart,
-	}
-	_, colMask, flagMask, _ := computeUnorderableKey(p)
-	var subsBuf [1]runtime.Query
-	subsBuf[0] = p.Cart
-	in := rt.RenderInput{
-		ColMask:  colMask,
-		FlagMask: flagMask,
-		Subs:     subsBuf[:],
-	}
-	return rt.NewQuery(descUnorderable, in, p, expandUnorderableArgs)
-}
-
-func scanUnorderableRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64) error {
-	_ = colMask
-	var item int64
-	scanDest := [1]any{&item}
-	scanSlice := scanDest[:1]
-	if err := scanner.Scan(scanSlice...); err != nil {
-		return err
-	}
-	*dst = item
-	return nil
-}
-
-func (q *Queries) Unorderable(ctx context.Context, cart runtime.Query) ([]int64, error) {
-	return runtime.AppendTo(nil, q.UnorderableSeq(ctx, cart))
-}
-
-func (q *Queries) UnorderableSeq(ctx context.Context, cart runtime.Query) iter.Seq2[int64, error] {
-	return func(yield func(int64, error) bool) {
-		var zero int64
-		p := paramsUnorderable{
-			Cart: cart,
-		}
-		vk, colMask, flagMask, approxArgs := computeUnorderableKey(p)
-		_ = colMask
-		argBuf := rt.AcquireArgsCap(approxArgs)
-		defer rt.ReleaseArgs(argBuf)
-		if err := expandUnorderableParams(argBuf, sqlDialect, p); err != nil {
-			yield(zero, err)
-			return
-		}
-		var subsBuf [1]runtime.Query
-		subsBuf[0] = p.Cart
-		in := rt.RenderInput{
-			ColMask:  colMask,
-			FlagMask: flagMask,
-			Subs:     subsBuf[:],
-		}
-		defer rt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descUnorderable.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descUnorderable, &in, (*argBuf)...)
-		if err != nil {
-			yield(zero, err)
-			return
-		}
-		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
-		var item int64
-		for sqlRows.Next() {
-			if err := scanUnorderableRow(sqlRows, &item, colMask); err != nil {
-				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
-				yield(zero, err)
-				return
-			}
-			if !yield(item, nil) {
-				return
-			}
-		}
-		err = sqlRows.Err()
-		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
-		if err != nil {
-			yield(zero, err)
-		}
-	}
-}
-
-func (pl *Pipeline) Unorderable(cart runtime.Query) *runtime.SliceFuture[int64] {
-	p := paramsUnorderable{
-		Cart: cart,
-	}
-	vk, colMask, flagMask, approxArgs := computeUnorderableKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
-	expandErr := expandUnorderableParams(argBuf, sqlDialect, p)
-	var subsBuf [1]runtime.Query
-	subsBuf[0] = p.Cart
-	in := rt.RenderInput{
-		ColMask:  colMask,
-		FlagMask: flagMask,
-		Subs:     subsBuf[:],
-	}
-	fut := rt.QueueSlice(pl.p, descUnorderable.StmtID, descUnorderable, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *int64) error { return scanUnorderableRow(rs, dst, colMask) },
-	)
-	return (*runtime.SliceFuture[int64])(fut)
-}
-
-type paramsCouponIdle struct {
-	Coupon runtime.Query
-	Demand runtime.Query
-}
-
-var descCouponIdle = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
-	Name:     "CouponIdle",
-	Package:  "ordersdb",
-	StmtVerb: rt.VerbSelect,
-	Segments: []string{"SELECT 1 AS idle ", "FROM (", ") AS t\nWHERE NOT EXISTS (SELECT 1 FROM (", ") AS d\n  WHERE t.seller_id IS NULL OR d.seller_id = t.seller_id)", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotQuery},
-		{Kind: rt.SlotQuery},
-		{Kind: rt.SlotSelectGuardHaving},
-	},
-	NumSubs: 2,
-})
-
-func expandCouponIdleParams(dst *[]any, dialect rt.Dialect, p paramsCouponIdle) error {
-	_ = dialect
-	_ = p
-	if err := rt.AppendQueryArgs(&p.Coupon, dst, sqlEngine, "ordersdb.CouponIdle", "Coupon"); err != nil {
-		return err
-	}
-	if err := rt.AppendQueryArgs(&p.Demand, dst, sqlEngine, "ordersdb.CouponIdle", "Demand"); err != nil {
-		return err
-	}
-	return nil
-}
-
-func expandCouponIdleArgs(dst *[]any, dialect rt.Dialect, params any) error {
-	return expandCouponIdleParams(dst, dialect, params.(paramsCouponIdle))
-}
-
-func computeCouponIdleKey(p paramsCouponIdle) (rt.VariantKey, uint64, uint64, int) {
-	_ = p
-	var colMask uint64
-	var flagMask uint64
-	var orderSpec rt.Order
-	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
-	approxArgs := 6
-	var d0 uint64
-	d0 = rt.QueryShapeTag(p.Coupon)
-	var d1 uint64
-	d1 = rt.QueryShapeTag(p.Demand)
-	vk := rt.MakeVariantKey(descCouponIdle.StmtID, colMask, flagMask, orderKey, d0, d1)
-	return vk, colMask, flagMask, approxArgs
-}
-
-// CouponIdleQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func CouponIdleQuery(coupon runtime.Query, demand runtime.Query) runtime.Query {
-	p := paramsCouponIdle{
-		Coupon: coupon,
-		Demand: demand,
-	}
-	_, colMask, flagMask, _ := computeCouponIdleKey(p)
-	var subsBuf [2]runtime.Query
-	subsBuf[0] = p.Coupon
-	subsBuf[1] = p.Demand
-	in := rt.RenderInput{
-		ColMask:  colMask,
-		FlagMask: flagMask,
-		Subs:     subsBuf[:],
-	}
-	return rt.NewQuery(descCouponIdle, in, p, expandCouponIdleArgs)
-}
-
-func scanCouponIdleRow(scanner interface{ Scan(...any) error }, dst *int32, colMask uint64) error {
-	_ = colMask
-	var item int32
-	scanDest := [1]any{&item}
-	scanSlice := scanDest[:1]
-	if err := scanner.Scan(scanSlice...); err != nil {
-		return err
-	}
-	*dst = item
-	return nil
-}
-
-func (q *Queries) CouponIdle(ctx context.Context, coupon runtime.Query, demand runtime.Query) ([]int32, error) {
-	return runtime.AppendTo(nil, q.CouponIdleSeq(ctx, coupon, demand))
-}
-
-func (q *Queries) CouponIdleSeq(ctx context.Context, coupon runtime.Query, demand runtime.Query) iter.Seq2[int32, error] {
-	return func(yield func(int32, error) bool) {
-		var zero int32
-		p := paramsCouponIdle{
-			Coupon: coupon,
-			Demand: demand,
-		}
-		vk, colMask, flagMask, approxArgs := computeCouponIdleKey(p)
-		_ = colMask
-		argBuf := rt.AcquireArgsCap(approxArgs)
-		defer rt.ReleaseArgs(argBuf)
-		if err := expandCouponIdleParams(argBuf, sqlDialect, p); err != nil {
-			yield(zero, err)
-			return
-		}
-		var subsBuf [2]runtime.Query
-		subsBuf[0] = p.Coupon
-		subsBuf[1] = p.Demand
-		in := rt.RenderInput{
-			ColMask:  colMask,
-			FlagMask: flagMask,
-			Subs:     subsBuf[:],
-		}
-		defer rt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descCouponIdle.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descCouponIdle, &in, (*argBuf)...)
-		if err != nil {
-			yield(zero, err)
-			return
-		}
-		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
-		var item int32
-		for sqlRows.Next() {
-			if err := scanCouponIdleRow(sqlRows, &item, colMask); err != nil {
-				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
-				yield(zero, err)
-				return
-			}
-			if !yield(item, nil) {
-				return
-			}
-		}
-		err = sqlRows.Err()
-		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
-		if err != nil {
-			yield(zero, err)
-		}
-	}
-}
-
-func (pl *Pipeline) CouponIdle(coupon runtime.Query, demand runtime.Query) *runtime.SliceFuture[int32] {
-	p := paramsCouponIdle{
-		Coupon: coupon,
-		Demand: demand,
-	}
-	vk, colMask, flagMask, approxArgs := computeCouponIdleKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
-	expandErr := expandCouponIdleParams(argBuf, sqlDialect, p)
-	var subsBuf [2]runtime.Query
-	subsBuf[0] = p.Coupon
-	subsBuf[1] = p.Demand
-	in := rt.RenderInput{
-		ColMask:  colMask,
-		FlagMask: flagMask,
-		Subs:     subsBuf[:],
-	}
-	fut := rt.QueueSlice(pl.p, descCouponIdle.StmtID, descCouponIdle, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *int32) error { return scanCouponIdleRow(rs, dst, colMask) },
-	)
-	return (*runtime.SliceFuture[int32])(fut)
-}
-
 type paramsPlace struct {
-	Cart        runtime.Query
-	Coupon      runtime.Query
-	TenantID    int64
-	Buyer       int64
-	Key         string
-	Fingerprint []byte
+	Priced       runtime.Query
+	Coupon       runtime.Query
+	Held         runtime.Query
+	Currency     runtime.Query
+	DueMinor     int64
+	CurrencyCode string
+	TenantID     int64
+	Buyer        int64
+	Key          string
+	Fingerprint  []byte
 }
 
 var descPlace = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
@@ -1763,11 +1699,16 @@ var descPlace = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Package:    "ordersdb",
 	StmtVerb:   rt.VerbSelect,
 	DataModCTE: true,
-	HoistWith:  true, WithSeg: 11, WithEnd: 26, WithMain: 27,
-	Segments: []string{"WITH lines AS MATERIALIZED (\n  SELECT l.listing_id, l.quantity, l.seller_id, l.variant_id, l.title, l.sku,\n         l.price_minor, l.discount_minor, l.promotion_id, l.orderable,\n         l.quantity * (l.price_minor - l.discount_minor) AS net_minor\n  FROM (", ") AS l\n), coupon AS MATERIALIZED (\n  SELECT t.promotion_id, t.kind, t.percent_bps, t.amount_minor, t.seller_id\n  FROM (", ") AS t\n), eligible AS (\n  SELECT l.listing_id, l.net_minor::numeric AS net, c.kind, c.percent_bps,\n         least(c.amount_minor, sum(l.net_minor) OVER ())::numeric AS amount,\n         sum(l.net_minor) OVER () AS base\n  FROM lines l JOIN coupon c ON c.seller_id IS NULL OR c.seller_id = l.seller_id\n), shares AS (\n  SELECT e.listing_id, e.kind, e.amount,\n         CASE e.kind WHEN 'percent' THEN div(e.net * e.percent_bps, 10000)\n           ELSE COALESCE(div(e.amount * e.net, nullif(e.base, 0)), 0) END AS share,\n         CASE e.kind WHEN 'percent' THEN 0\n           ELSE COALESCE(mod(e.amount * e.net, nullif(e.base, 0)), 0) END AS remainder\n  FROM eligible e\n), coupon_shares AS (\n  SELECT s.listing_id, s.share + CASE WHEN s.kind = 'fixed'\n           AND row_number() OVER (ORDER BY s.remainder DESC, s.listing_id)\n             <= s.amount - sum(s.share) OVER () THEN 1 ELSE 0 END AS share\n  FROM shares s\n), priced AS MATERIALIZED (\n  SELECT l.*, COALESCE(s.share, 0)::bigint AS coupon_minor\n  FROM lines l LEFT JOIN coupon_shares s ON s.listing_id = l.listing_id\n), totals AS (\n  SELECT count(*) AS lines, count(*) FILTER (WHERE NOT p.orderable) AS unorderable,\n         sum(p.quantity * p.price_minor) AS subtotal,\n         sum(p.quantity * p.discount_minor + p.coupon_minor) AS discount\n  FROM priced p\n), placed AS (\n  INSERT INTO orders.orders (tenant_id, buyer_party_id, cart_id, idempotency_key,\n    fingerprint, coupon_promotion_id, line_count, subtotal_minor, discount_minor,\n    total_minor, placed_at)\n  SELECT ", ", ", ", c.id, ", ", ", ",\n         (SELECT promotion_id FROM coupon), t.lines, t.subtotal, t.discount,\n         t.subtotal - t.discount, statement_timestamp()\n  FROM orders.carts c, totals t\n  WHERE c.tenant_id = ", " AND c.buyer_party_id = ", " AND c.status = 'open'\n    AND t.lines > 0 AND t.unorderable = 0\n  RETURNING id, cart_id\n), suborders AS (\n  INSERT INTO orders.suborders (tenant_id, order_id, seller_id, line_count, subtotal_minor,\n    discount_minor, total_minor)\n  SELECT ", ", o.id, p.seller_id, count(*), sum(p.quantity * p.price_minor),\n         sum(p.quantity * p.discount_minor + p.coupon_minor),\n         sum(p.quantity * (p.price_minor - p.discount_minor) - p.coupon_minor)\n  FROM placed o, priced p\n  GROUP BY o.id, p.seller_id\n  ORDER BY p.seller_id\n  RETURNING id, order_id, seller_id\n), lines_written AS (\n  INSERT INTO orders.order_lines (tenant_id, order_id, suborder_id, seller_id, listing_id,\n    variant_id, title, sku, quantity, unit_price_minor, unit_discount_minor, promotion_id,\n    coupon_discount_minor, total_minor)\n  SELECT ", ", s.order_id, s.id, p.seller_id, p.listing_id, p.variant_id, p.title,\n         p.sku, p.quantity, p.price_minor, p.discount_minor, p.promotion_id, p.coupon_minor,\n         p.quantity * (p.price_minor - p.discount_minor) - p.coupon_minor\n  FROM suborders s JOIN priced p ON p.seller_id = s.seller_id\n  ORDER BY p.listing_id\n), closed AS (\n  UPDATE orders.carts cart SET status = 'checked_out', updated_at = now()\n  FROM placed o WHERE cart.tenant_id = ", " AND cart.id = o.cart_id\n)\nSELECT o.id ", "FROM placed o", ""},
+	HoistWith:  true, WithSeg: 16, WithEnd: 26, WithMain: 27,
+	Segments: []string{"WITH lines AS MATERIALIZED (\n  SELECT * FROM (", ") AS l\n), coupon AS MATERIALIZED (\n  SELECT t.promotion_id FROM (", ") AS t\n), held AS MATERIALIZED (\n  SELECT h.variant_id, h.seller_id, sum(h.quantity) AS quantity\n  FROM (", ") AS h\n  GROUP BY h.variant_id, h.seller_id\n), unheld AS (\n  SELECT l.variant_id, l.seller_id FROM lines l\n  LEFT JOIN held h ON h.variant_id = l.variant_id AND h.seller_id = l.seller_id\n  WHERE l.orderable\n  GROUP BY l.variant_id, l.seller_id\n  HAVING sum(l.quantity) > COALESCE(min(h.quantity), 0)\n), totals AS MATERIALIZED (\n  SELECT count(*) AS lines,\n         count(*) FILTER (WHERE NOT l.orderable) + (SELECT count(*) FROM unheld)\n           AS unorderable,\n         sum(l.quantity * l.price_minor) AS subtotal,\n         sum(l.quantity * l.discount_minor + l.coupon_minor) AS discount,\n         sum(l.coupon_minor) AS coupon,\n         (SELECT c.currency FROM (", ") AS c) AS currency\n  FROM lines l\n), verdict AS MATERIALIZED (\n  SELECT t.*, t.lines = 0 OR t.unorderable > 0 AS unorderable_lines,\n         EXISTS (SELECT 1 FROM coupon) AND t.coupon = 0 AS coupon_idle,\n         t.subtotal - t.discount IS DISTINCT FROM ", "\n           OR t.currency IS DISTINCT FROM ", " AS price_changed\n  FROM totals t\n), placed AS (\n  INSERT INTO orders.orders (tenant_id, buyer_party_id, cart_id, idempotency_key,\n    fingerprint, coupon_promotion_id, line_count, subtotal_minor, discount_minor,\n    total_minor, placed_at)\n  SELECT ", ", ", ", c.id, ", ", ", ",\n         (SELECT promotion_id FROM coupon), v.lines, v.subtotal, v.discount,\n         v.subtotal - v.discount, statement_timestamp()\n  FROM orders.carts c, verdict v\n  WHERE c.tenant_id = ", " AND c.buyer_party_id = ", " AND c.status = 'open'\n    AND NOT (v.unorderable_lines OR v.coupon_idle OR v.price_changed)\n  RETURNING id, cart_id, placed_at\n), suborders AS (\n  INSERT INTO orders.suborders (tenant_id, order_id, seller_id, line_count, subtotal_minor,\n    discount_minor, total_minor)\n  SELECT ", ", o.id, l.seller_id, count(*), sum(l.quantity * l.price_minor),\n         sum(l.quantity * l.discount_minor + l.coupon_minor),\n         sum(l.quantity * (l.price_minor - l.discount_minor) - l.coupon_minor)\n  FROM placed o, lines l\n  GROUP BY o.id, l.seller_id\n  ORDER BY l.seller_id\n  RETURNING id, order_id, seller_id\n), lines_written AS (\n  INSERT INTO orders.order_lines (tenant_id, order_id, suborder_id, seller_id, listing_id,\n    variant_id, title, sku, quantity, unit_price_minor, unit_discount_minor, promotion_id,\n    coupon_discount_minor, total_minor)\n  SELECT ", ", s.order_id, s.id, l.seller_id, l.listing_id, l.variant_id, l.title,\n         l.sku, l.quantity, l.price_minor, l.discount_minor, l.promotion_id, l.coupon_minor,\n         l.quantity * (l.price_minor - l.discount_minor) - l.coupon_minor\n  FROM suborders s JOIN lines l ON l.seller_id = s.seller_id\n  ORDER BY l.listing_id\n), event AS (\n  INSERT INTO orders.order_events (tenant_id, order_id, sequence, kind, occurred_at)\n  SELECT ", ", o.id, 1, 'placed', o.placed_at FROM placed o\n), closed AS (\n  UPDATE orders.carts cart SET status = 'checked_out', updated_at = now()\n  FROM placed o WHERE cart.tenant_id = ", " AND cart.id = o.cart_id\n)\nSELECT o.id AS order_id ", "FROM verdict v LEFT JOIN placed o ON true", ""},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotQuery},
 		{Kind: rt.SlotQuery},
+		{Kind: rt.SlotQuery},
+		{Kind: rt.SlotQuery},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotScalar},
@@ -1780,26 +1721,35 @@ var descPlace = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 		{Kind: rt.SlotColPreds},
 		{Kind: rt.SlotSelectGuardHaving},
 	},
-	ResultCols: []string{"id"},
+	ResultCols: []string{"order_id"},
 	ResultExpr: "o.id",
-	NumSubs:    2,
+	NumSubs:    4,
 })
 
 func expandPlaceParams(dst *[]any, dialect rt.Dialect, p paramsPlace) error {
 	_ = dialect
 	_ = p
-	if err := rt.AppendQueryArgs(&p.Cart, dst, sqlEngine, "ordersdb.Place", "Cart"); err != nil {
+	if err := rt.AppendQueryArgs(&p.Priced, dst, sqlEngine, "ordersdb.Place", "Priced"); err != nil {
 		return err
 	}
 	if err := rt.AppendQueryArgs(&p.Coupon, dst, sqlEngine, "ordersdb.Place", "Coupon"); err != nil {
 		return err
 	}
+	if err := rt.AppendQueryArgs(&p.Held, dst, sqlEngine, "ordersdb.Place", "Held"); err != nil {
+		return err
+	}
+	if err := rt.AppendQueryArgs(&p.Currency, dst, sqlEngine, "ordersdb.Place", "Currency"); err != nil {
+		return err
+	}
+	*dst = append(*dst, p.DueMinor)
+	*dst = append(*dst, p.CurrencyCode)
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.Buyer)
 	*dst = append(*dst, p.Key)
 	*dst = append(*dst, p.Fingerprint)
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.Buyer)
+	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.TenantID)
@@ -1817,29 +1767,39 @@ func computePlaceKey(p paramsPlace) (rt.VariantKey, uint64, uint64, int) {
 	var orderSpec rt.Order
 	var hasSeek bool
 	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
-	approxArgs := 10
+	approxArgs := 14
 	var d0 uint64
-	d0 = rt.QueryShapeTag(p.Cart)
+	d0 = rt.QueryShapeTag(p.Priced)
 	var d1 uint64
 	d1 = rt.QueryShapeTag(p.Coupon)
-	vk := rt.MakeVariantKey(descPlace.StmtID, colMask, flagMask, orderKey, d0, d1)
+	var d2 uint64
+	d2 = rt.QueryShapeTag(p.Held)
+	var d3 uint64
+	d3 = rt.QueryShapeTag(p.Currency)
+	vk := rt.MakeVariantKey(descPlace.StmtID, colMask, flagMask, orderKey, d0, d1, d2, d3)
 	return vk, colMask, flagMask, approxArgs
 }
 
 // PlaceQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func PlaceQuery(cart runtime.Query, coupon runtime.Query, tenantID int64, buyer int64, key string, fingerprint []byte) runtime.Query {
+func PlaceQuery(priced runtime.Query, coupon runtime.Query, held runtime.Query, currency runtime.Query, dueMinor int64, currencyCode string, tenantID int64, buyer int64, key string, fingerprint []byte) runtime.Query {
 	p := paramsPlace{
-		Cart:        cart,
-		Coupon:      coupon,
-		TenantID:    tenantID,
-		Buyer:       buyer,
-		Key:         key,
-		Fingerprint: fingerprint,
+		Priced:       priced,
+		Coupon:       coupon,
+		Held:         held,
+		Currency:     currency,
+		DueMinor:     dueMinor,
+		CurrencyCode: currencyCode,
+		TenantID:     tenantID,
+		Buyer:        buyer,
+		Key:          key,
+		Fingerprint:  fingerprint,
 	}
 	_, colMask, flagMask, _ := computePlaceKey(p)
-	var subsBuf [2]runtime.Query
-	subsBuf[0] = p.Cart
+	var subsBuf [4]runtime.Query
+	subsBuf[0] = p.Priced
 	subsBuf[1] = p.Coupon
+	subsBuf[2] = p.Held
+	subsBuf[3] = p.Currency
 	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -1848,9 +1808,9 @@ func PlaceQuery(cart runtime.Query, coupon runtime.Query, tenantID int64, buyer 
 	return rt.NewQuery(descPlace, in, p, expandPlaceArgs)
 }
 
-func scanPlaceRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64) error {
+func scanPlaceRow(scanner interface{ Scan(...any) error }, dst **int64, colMask uint64) error {
 	_ = colMask
-	var item int64
+	var item *int64
 	scanDest := [1]any{&item}
 	scanSlice := scanDest[:1]
 	if err := scanner.Scan(scanSlice...); err != nil {
@@ -1860,15 +1820,19 @@ func scanPlaceRow(scanner interface{ Scan(...any) error }, dst *int64, colMask u
 	return nil
 }
 
-func (q *Queries) Place(ctx context.Context, cart runtime.Query, coupon runtime.Query, tenantID int64, buyer int64, key string, fingerprint []byte) (int64, error) {
-	var zero int64
+func (q *Queries) Place(ctx context.Context, priced runtime.Query, coupon runtime.Query, held runtime.Query, currency runtime.Query, dueMinor int64, currencyCode string, tenantID int64, buyer int64, key string, fingerprint []byte) (*int64, error) {
+	var zero *int64
 	p := paramsPlace{
-		Cart:        cart,
-		Coupon:      coupon,
-		TenantID:    tenantID,
-		Buyer:       buyer,
-		Key:         key,
-		Fingerprint: fingerprint,
+		Priced:       priced,
+		Coupon:       coupon,
+		Held:         held,
+		Currency:     currency,
+		DueMinor:     dueMinor,
+		CurrencyCode: currencyCode,
+		TenantID:     tenantID,
+		Buyer:        buyer,
+		Key:          key,
+		Fingerprint:  fingerprint,
 	}
 	vk, colMask, flagMask, approxArgs := computePlaceKey(p)
 	_ = colMask
@@ -1877,9 +1841,11 @@ func (q *Queries) Place(ctx context.Context, cart runtime.Query, coupon runtime.
 	if err := expandPlaceParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
-	var subsBuf [2]runtime.Query
-	subsBuf[0] = p.Cart
+	var subsBuf [4]runtime.Query
+	subsBuf[0] = p.Priced
 	subsBuf[1] = p.Coupon
+	subsBuf[2] = p.Held
+	subsBuf[3] = p.Currency
 	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -1890,7 +1856,7 @@ func (q *Queries) Place(ctx context.Context, cart runtime.Query, coupon runtime.
 	if err != nil {
 		return zero, err
 	}
-	var item int64
+	var item *int64
 	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanPlaceRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
@@ -1899,30 +1865,83 @@ func (q *Queries) Place(ctx context.Context, cart runtime.Query, coupon runtime.
 	return item, nil
 }
 
-func (pl *Pipeline) Place(cart runtime.Query, coupon runtime.Query, tenantID int64, buyer int64, key string, fingerprint []byte) *runtime.RowFuture[int64] {
+func (pl *Pipeline) Place(priced runtime.Query, coupon runtime.Query, held runtime.Query, currency runtime.Query, dueMinor int64, currencyCode string, tenantID int64, buyer int64, key string, fingerprint []byte) *runtime.RowFuture[*int64] {
 	p := paramsPlace{
-		Cart:        cart,
-		Coupon:      coupon,
-		TenantID:    tenantID,
-		Buyer:       buyer,
-		Key:         key,
-		Fingerprint: fingerprint,
+		Priced:       priced,
+		Coupon:       coupon,
+		Held:         held,
+		Currency:     currency,
+		DueMinor:     dueMinor,
+		CurrencyCode: currencyCode,
+		TenantID:     tenantID,
+		Buyer:        buyer,
+		Key:          key,
+		Fingerprint:  fingerprint,
 	}
 	vk, colMask, flagMask, approxArgs := computePlaceKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)
 	expandErr := expandPlaceParams(argBuf, sqlDialect, p)
-	var subsBuf [2]runtime.Query
-	subsBuf[0] = p.Cart
+	var subsBuf [4]runtime.Query
+	subsBuf[0] = p.Priced
 	subsBuf[1] = p.Coupon
+	subsBuf[2] = p.Held
+	subsBuf[3] = p.Currency
 	in := rt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 		Subs:     subsBuf[:],
 	}
 	fut := rt.QueueRow(pl.p, descPlace.StmtID, descPlace, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *int64) error { return scanPlaceRow(rs, dst, colMask) },
+		func(rs rt.RowScanner, dst **int64) error { return scanPlaceRow(rs, dst, colMask) },
 	)
-	return (*runtime.RowFuture[int64])(fut)
+	return (*runtime.RowFuture[*int64])(fut)
+}
+
+// PlaceConds are the conditions that sqlgen.yaml declares on Place (the conds: key of the statement), as
+// methods of the pipeline conditions they return. Each is decided by the server, on the row the operation returned,
+// in the same round trip as the statement; NULL counts as false.
+type PlaceConds struct{ f *rt.RowFuture[*int64] }
+
+// PlaceWhere returns the conditions of Place for f, the future of a Place operation. A condition applied to
+// the future of another statement fails the pipeline with runtime.ErrInvalidArgument before anything is sent.
+func PlaceWhere(f *runtime.RowFuture[*int64]) PlaceConds {
+	return PlaceConds{(*rt.RowFuture[*int64])(f)}
+}
+
+// Unorderable is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// A line cannot be ordered, or is not held for the checkout.
+//
+// SQL:
+//
+//	v.unorderable_lines
+func (fut PlaceConds) Unorderable() runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descPlace, "v.unorderable_lines"))
+}
+
+// CouponIdle is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// The coupon redeemed takes nothing off the cart.
+//
+// SQL:
+//
+//	v.coupon_idle
+func (fut PlaceConds) CouponIdle() runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descPlace, "v.coupon_idle"))
+}
+
+// PriceChanged is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// The cart costs another amount than the buyer agreed to pay.
+//
+// SQL:
+//
+//	v.price_changed
+func (fut PlaceConds) PriceChanged() runtime.PipelineCond {
+	return runtime.PipelineCond(fut.f.CondOf(descPlace, "v.price_changed"))
 }
 
 // PlacedUnderCols selects output columns of PlacedUnder: OR the PlacedUnderCol<X> constants together. The zero value
@@ -2784,6 +2803,203 @@ func (pl *Pipeline) LinesOf(tenantID int64, buyer int64, order platform.PublicID
 		func(rs rt.RowScanner, dst *OrderLine) error { return scanLinesOfRow(rs, dst, colMask) },
 	)
 	return (*runtime.SliceFuture[OrderLine])(fut)
+}
+
+// EventsOfCols selects output columns of EventsOf: OR the EventsOfCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// runtime.ErrInvalidArgument.
+type EventsOfCols uint64
+
+const (
+	EventsOfColSequence   EventsOfCols = 1 << 0
+	EventsOfColKind       EventsOfCols = 1 << 1
+	EventsOfColOccurredAt EventsOfCols = 1 << 2
+	EventsOfColsAll       EventsOfCols = (1 << 3) - 1
+)
+
+type paramsEventsOf struct {
+	TenantID   int64
+	Buyer      int64
+	Order      platform.PublicID
+	Limit      int64
+	SelectCols EventsOfCols
+}
+
+var descEventsOf = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:        "EventsOf",
+	Package:     "ordersdb",
+	StmtVerb:    rt.VerbSelect,
+	TopOrderBy:  true,
+	SortKeys:    []string{"e.sequence"},
+	SortKeyMods: []string{""},
+	StaticSQL:   "SELECT e.sequence, e.kind, e.occurred_at\nFROM orders.orders o\nJOIN orders.order_events e ON e.tenant_id = o.tenant_id AND e.order_id = o.id\nWHERE o.tenant_id = $1 AND o.buyer_party_id = $2\n  AND o.public_id = $3\nORDER BY e.sequence\nLIMIT $4",
+	Segments:    []string{"SELECT ", "\n", "FROM orders.orders o\nJOIN orders.order_events e ON e.tenant_id = o.tenant_id AND e.order_id = o.id\nWHERE o.tenant_id = ", " AND o.buyer_party_id = ", "\n  AND o.public_id = ", "\n", "ORDER BY e.sequence\nLIMIT ", ""},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotSelectCols},
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotSelectGuardHaving},
+		{Kind: rt.SlotScalar},
+	},
+	SelectColExprs: []string{"e.sequence", "e.kind", "e.occurred_at"},
+})
+
+func expandEventsOfParams(dst *[]any, dialect rt.Dialect, p paramsEventsOf) error {
+	_ = dialect
+	_ = p
+	if err := rt.CheckCols("ordersdb.EventsOf", uint64(p.SelectCols), uint64(EventsOfColsAll)); err != nil {
+		return err
+	}
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.Buyer)
+	*dst = append(*dst, p.Order)
+	*dst = append(*dst, p.Limit)
+	return nil
+}
+
+func expandEventsOfArgs(dst *[]any, dialect rt.Dialect, params any) error {
+	return expandEventsOfParams(dst, dialect, params.(paramsEventsOf))
+}
+
+func computeEventsOfKey(p paramsEventsOf) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	colMask = uint64(p.SelectCols & EventsOfColsAll)
+	if colMask == uint64(EventsOfColsAll) {
+		colMask = 0
+	}
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 8
+	vk := rt.MakeVariantKey(descEventsOf.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// EventsOfQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
+func EventsOfQuery(tenantID int64, buyer int64, order platform.PublicID, limit int64, selectCols ...EventsOfCols) runtime.Query {
+	p := paramsEventsOf{
+		TenantID:   tenantID,
+		Buyer:      buyer,
+		Order:      order,
+		Limit:      limit,
+		SelectCols: rt.OrCols(selectCols),
+	}
+	_, colMask, flagMask, _ := computeEventsOfKey(p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return rt.NewQuery(descEventsOf, in, p, expandEventsOfArgs)
+}
+
+func scanEventsOfRow(scanner interface{ Scan(...any) error }, dst *OrderEvent, colMask uint64) error {
+	_ = colMask
+	var item OrderEvent
+	var scanBuf [3]any
+	scanCount := 0
+	effMask := colMask
+	if effMask == 0 {
+		effMask = uint64(EventsOfColsAll)
+	}
+	if (effMask & (1 << 0)) != 0 {
+		scanBuf[scanCount] = &item.Sequence
+		scanCount++
+	}
+	if (effMask & (1 << 1)) != 0 {
+		scanBuf[scanCount] = &item.Kind
+		scanCount++
+	}
+	if (effMask & (1 << 2)) != 0 {
+		scanBuf[scanCount] = &item.OccurredAt
+		scanCount++
+	}
+	scanSlice := scanBuf[:scanCount]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) EventsOf(ctx context.Context, tenantID int64, buyer int64, order platform.PublicID, limit int64, selectCols ...EventsOfCols) ([]OrderEvent, error) {
+	return runtime.AppendTo(nil, q.EventsOfSeq(ctx, tenantID, buyer, order, limit, selectCols...))
+}
+
+func (q *Queries) EventsOfSeq(ctx context.Context, tenantID int64, buyer int64, order platform.PublicID, limit int64, selectCols ...EventsOfCols) iter.Seq2[OrderEvent, error] {
+	return func(yield func(OrderEvent, error) bool) {
+		var zero OrderEvent
+		p := paramsEventsOf{
+			TenantID:   tenantID,
+			Buyer:      buyer,
+			Order:      order,
+			Limit:      limit,
+			SelectCols: rt.OrCols(selectCols),
+		}
+		vk, colMask, flagMask, approxArgs := computeEventsOfKey(p)
+		_ = colMask
+		argBuf := rt.AcquireArgsCap(approxArgs)
+		defer rt.ReleaseArgs(argBuf)
+		if err := expandEventsOfParams(argBuf, sqlDialect, p); err != nil {
+			yield(zero, err)
+			return
+		}
+		in := rt.RenderInput{
+			ColMask:  colMask,
+			FlagMask: flagMask,
+		}
+		defer rt.BeginParts(q.txCache, true).End()
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descEventsOf.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[10]), sqlDialect, descEventsOf, &in, (*argBuf)...)
+		if err != nil {
+			yield(zero, err)
+			return
+		}
+		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		var item OrderEvent
+		for sqlRows.Next() {
+			if err := scanEventsOfRow(sqlRows, &item, colMask); err != nil {
+				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				yield(zero, err)
+				return
+			}
+			if !yield(item, nil) {
+				return
+			}
+		}
+		err = sqlRows.Err()
+		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		if err != nil {
+			yield(zero, err)
+		}
+	}
+}
+
+func (pl *Pipeline) EventsOf(tenantID int64, buyer int64, order platform.PublicID, limit int64, selectCols ...EventsOfCols) *runtime.SliceFuture[OrderEvent] {
+	p := paramsEventsOf{
+		TenantID:   tenantID,
+		Buyer:      buyer,
+		Order:      order,
+		Limit:      limit,
+		SelectCols: rt.OrCols(selectCols),
+	}
+	vk, colMask, flagMask, approxArgs := computeEventsOfKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	expandErr := expandEventsOfParams(argBuf, sqlDialect, p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[rt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[10]
+	}
+	fut := rt.QueueSlice(pl.p, descEventsOf.StmtID, descEventsOf, in, vk, rt.FastSlot(colMask, slot), argBuf, expandErr,
+		func(rs rt.RowScanner, dst *OrderEvent) error { return scanEventsOfRow(rs, dst, colMask) },
+	)
+	return (*runtime.SliceFuture[OrderEvent])(fut)
 }
 
 type paramsDemand struct {

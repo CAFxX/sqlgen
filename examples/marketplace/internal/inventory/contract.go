@@ -25,6 +25,19 @@ func Availability(tenant platform.TenantID) runtime.Query {
 	return inventorydb.AvailabilityQuery(int64(tenant))
 }
 
+// Holding is what the holder holds: its active reservations, one row per stock item (a holder
+// holds an item once), for the use case that reserved to check that what it is about to sell is
+// held (a statement later in the pipeline of the reservation sees it).
+//
+// Columns:
+//
+//	variant_id bigint  the variant (catalog)
+//	seller_id  bigint  the seller
+//	quantity   bigint  the units held
+func Holding(tenant platform.TenantID, holder Holder) runtime.Query {
+	return inventorydb.HoldingQuery(int64(tenant), string(holder))
+}
+
 // Consistent reports whether the ledger, the reservations and the balance of the stock item agree:
 // the shelf and the promise equal the sums of the ledger's deltas, and the promise equals the
 // quantity of the active reservations.

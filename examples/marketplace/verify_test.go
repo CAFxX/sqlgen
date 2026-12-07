@@ -60,13 +60,14 @@ var composed = map[string]map[string]string{
 		"ProductMatches": "InCategories and WithAttributes together are two slots (search tests)",
 	},
 	"orders": {
-		"PutLine":     "composes sellers.PublishedOffers (app tests)",
-		"Demand":      "composes sellers.PublishedOffers (app tests)",
-		"CartOffers":  "composes pricing.PricedOffers and catalog.SellableVariants (app tests)",
-		"CartLines":   "composes CartOffers and inventory.Availability (app tests)",
-		"Unorderable": "composes CartOffers (app tests)",
-		"CouponIdle":  "composes pricing.Redeemed and Demand (app tests)",
-		"Place":       "composes CartOffers and pricing.Redeemed (app tests)",
+		"PutLine":    "composes sellers.PublishedOffers (app tests)",
+		"Demand":     "composes sellers.PublishedOffers (app tests)",
+		"CartOffers": "composes pricing.PricedOffers and catalog.SellableVariants (app tests)",
+		"CartLines":  "composes CartOffers and inventory.Availability (app tests)",
+		"PricedCart": "composes CartOffers and pricing.Redeemed or Redeemable (app tests)",
+		"CartTotal":  "composes PricedCart and tenants.Currency (app tests)",
+		"Place": "composes PricedCart, pricing.Redeemed, inventory.Holding and tenants.Currency " +
+			"(app tests)",
 	},
 	"pricing": {
 		"EndOpenPrices":   "composes the asking prices of sellers.PriceHistory (pricing tests)",

@@ -78,10 +78,13 @@ query, err := search.NewRequest(search.Params{Text: "phone", Sort: search.PriceL
 page, err := a.Search(ctx, tenant, query) // hits, count and facets in one round trip
 detail, err := a.ProductPage(ctx, tenant, page.Results.Hits[0].ProductPublicID)
 
-revision, err := a.PutInCart(ctx, tenant, buyer, listingID, 2) // the cart the buyer now sees
-key, err := orders.ParseIdempotencyKey(formToken)             // one per checkout form
-req, err := orders.NewRequest(key, revision, nil)             // nil: no coupon
+_, err = a.PutInCart(ctx, tenant, buyer, listingID, 2)
+cart, err := a.Cart(ctx, tenant, buyer, nil)      // nil: no coupon; its total is what is charged
+key, err := orders.ParseIdempotencyKey(formToken) // one per checkout form
+due, err := orders.NewMoney(cart.Total.TotalMinor, cart.Total.Currency)
+req, err := orders.NewRequest(key, cart.Cart.Revision, nil, due)
 placed, err := a.Checkout(ctx, tenant, buyer, req) // one round trip; a retry answers the same order
+// a price changed since the page: *orders.PriceChangedError says what the cart costs now
 
 // the same over HTTP; the marketplace is chosen by the host name
 api := httpapi.New(httpapi.Config{App: a, Tenant: httpapi.Hosts(shops), Timeout: 5 * time.Second})

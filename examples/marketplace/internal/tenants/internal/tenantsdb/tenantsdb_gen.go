@@ -2673,3 +2673,56 @@ func PartyDirectoryQuery(tenantID int64) runtime.Query {
 	}
 	return rt.NewQuery(descPartyDirectory, in, p, expandPartyDirectoryArgs)
 }
+
+type paramsCurrency struct {
+	TenantID int64
+}
+
+var descCurrency = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:      "Currency",
+	Package:   "tenantsdb",
+	StmtVerb:  rt.VerbSelect,
+	StaticSQL: "SELECT t.currency FROM tenants.tenants t WHERE t.id = $1",
+	Segments:  []string{"SELECT t.currency ", "FROM tenants.tenants t WHERE t.id = ", "", ""},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotSelectGuardHaving},
+	},
+})
+
+func expandCurrencyParams(dst *[]any, dialect rt.Dialect, p paramsCurrency) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.TenantID)
+	return nil
+}
+
+func expandCurrencyArgs(dst *[]any, dialect rt.Dialect, params any) error {
+	return expandCurrencyParams(dst, dialect, params.(paramsCurrency))
+}
+
+func computeCurrencyKey(p paramsCurrency) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 5
+	vk := rt.MakeVariantKey(descCurrency.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// CurrencyQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
+func CurrencyQuery(tenantID int64) runtime.Query {
+	p := paramsCurrency{
+		TenantID: tenantID,
+	}
+	_, colMask, flagMask, _ := computeCurrencyKey(p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return rt.NewQuery(descCurrency, in, p, expandCurrencyArgs)
+}

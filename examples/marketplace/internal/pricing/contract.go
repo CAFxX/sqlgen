@@ -78,3 +78,12 @@ func Redeemed(tenant platform.TenantID, code *CouponCode,
 	reference CheckoutReference) runtime.Query {
 	return pricingdb.RedeemedQuery(int64(tenant), (*string)(code), reference.s)
 }
+
+// Redeemable is the promotion of the coupon with the code when the party could redeem it now: the
+// coupon and its promotion active and inside its window, with redemptions left, of which the
+// party has not used its share. One row, or none (code nil: no coupon). It has the columns of
+// Redeemed, so that what a cart would cost with the coupon (before the checkout redeems it) and
+// what the checkout charges (after) are one computation of the same terms.
+func Redeemable(tenant platform.TenantID, code *CouponCode, party int64) runtime.Query {
+	return pricingdb.RedeemableQuery(int64(tenant), (*string)(code), party)
+}

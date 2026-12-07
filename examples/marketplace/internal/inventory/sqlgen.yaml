@@ -331,3 +331,11 @@ statements:
              s.on_hand + s.backorder_limit - s.reserved AS promisable
       FROM inventory.stock_items s
       WHERE s.tenant_id = :tenant_id:int64
+
+  - name: Holding
+    kind: subquery
+    sql: |
+      SELECT s.variant_id, s.seller_id, r.quantity
+      FROM inventory.reservations r
+      JOIN inventory.stock_items s ON s.tenant_id = r.tenant_id AND s.id = r.stock_item_id
+      WHERE r.tenant_id = :tenant_id:int64 AND r.holder = :holder:string AND r.status = 'active'

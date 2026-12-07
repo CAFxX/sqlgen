@@ -26,7 +26,7 @@ func TestRacingCheckoutsSettleByTheRules(t *testing.T) {
 			t.Parallel()
 			mug := s.items(t, "Twin mug", 5, 1000)[0]
 			buyer := s.Party(t, "twin")
-			r := request(t, "twin", s.put(t, buyer, mug, 2), "")
+			r := request(t, "twin", s.put(t, buyer, mug, 2), "", eur(t, 2000))
 			placed := make([]app.Placed, racers)
 			errs := testpg.Together(racers, func(i int) (err error) {
 				placed[i], err = s.a.Checkout(ctx, s.Tenant, buyer, r)
@@ -45,7 +45,7 @@ func TestRacingCheckoutsSettleByTheRules(t *testing.T) {
 						placed[i].Order.ID)
 				}
 			}
-			if f := s.footprint(t, buyer, "twin"); first != 1 || f != (footprint{1, 1, 0}) {
+			if f := s.footprint(t, buyer, "twin"); first != 1 || f != (footprint{1, 1, 1, 0}) {
 				t.Fatalf("%d twins placed the order, which left %+v", first, f)
 			}
 		})
@@ -54,7 +54,7 @@ func TestRacingCheckoutsSettleByTheRules(t *testing.T) {
 			t.Parallel()
 			last := s.items(t, "Last mug", 1, 1000)[0]
 			wins := race(t, s, "last", func(buyer int64) orders.Request {
-				return request(t, "k", s.put(t, buyer, last, 1), "")
+				return request(t, "k", s.put(t, buyer, last, 1), "", eur(t, 1000))
 			}, inventory.OutOfStock)
 			if wins != 1 {
 				t.Fatalf("%d buyers got the last unit", wins)
@@ -66,7 +66,7 @@ func TestRacingCheckoutsSettleByTheRules(t *testing.T) {
 			mug := s.items(t, "Coupon mug", racers, 1000)[0]
 			s.promotion(t, get(pricing.Percent(1000))(t), nil, "LAST", ptr[int64](1), 1)
 			wins := race(t, s, "coupon", func(buyer int64) orders.Request {
-				return request(t, "k", s.put(t, buyer, mug, 1), "LAST")
+				return request(t, "k", s.put(t, buyer, mug, 1), "LAST", eur(t, 900))
 			}, pricing.CouponUnavailable)
 			if wins != 1 {
 				t.Fatalf("%d buyers redeemed the last redemption", wins)
@@ -74,39 +74,84 @@ func TestRacingCheckoutsSettleByTheRules(t *testing.T) {
 		})
 		// A change of the cart racing its checkout: either the checkout places the cart as the
 		// buyer saw it and the change opens the next cart, or the change lands and the checkout is
-		// refused; never an order of a cart the buyer did not see.
+		// refused; never an order of a cart the buyer did not see. Each buyer races their own
+		// cart, all at once.
 		t.Run("a change of the cart", func(t *testing.T) {
 			t.Parallel()
 			mug := s.items(t, "Changed mug", 10*racers, 1000)[0]
+			buyers, requests := make([]int64, racers), make([]orders.Request, racers)
 			for i := range racers {
-				buyer := s.Party(t, fmt.Sprint("changer ", i))
-				r := request(t, "k", s.put(t, buyer, mug, 1), "")
-				var placed app.Placed
-				errs := testpg.Together(2, func(j int) (err error) {
-					if j == 0 {
-						placed, err = s.a.Checkout(ctx, s.Tenant, buyer, r)
-						return err
-					}
-					_, err = s.a.PutInCart(ctx, s.Tenant, buyer, mug.listing, 2)
+				buyers[i] = s.Party(t, fmt.Sprint("changer ", i))
+				requests[i] = request(t, "k", s.put(t, buyers[i], mug, 1), "", eur(t, 1000))
+			}
+			placed := make([]app.Placed, racers)
+			errs := testpg.Together(2*racers, func(j int) (err error) {
+				i := j / 2
+				if j%2 == 0 {
+					placed[i], err = s.a.Checkout(ctx, s.Tenant, buyers[i], requests[i])
 					return err
-				})
-				if errs[1] != nil {
-					t.Fatalf("the change failed: %v", errs[1])
 				}
-				cart := get(s.a.Cart(ctx, s.Tenant, buyer))(t)
+				_, err = s.a.PutInCart(ctx, s.Tenant, buyers[i], mug.listing, 2)
+				return err
+			})
+			for i, buyer := range buyers {
+				checkout, change := errs[2*i], errs[2*i+1]
+				if change != nil {
+					t.Fatalf("the change failed: %v", change)
+				}
+				cart := get(s.a.Cart(ctx, s.Tenant, buyer, nil))(t)
 				switch {
-				case errs[0] == nil:
-					lines := get(s.a.Order(ctx, s.Tenant, buyer, placed.Order.PublicID))(t).Lines
+				case checkout == nil:
+					lines := get(s.a.Order(ctx, s.Tenant, buyer, placed[i].Order.PublicID))(t).Lines
 					if lines[0].Quantity != 1 || cart.Cart.LineCount != 1 {
 						t.Fatalf("placed %+v, and the next cart is %+v", lines, cart.Cart)
 					}
-				case refused(errs[0]) == orders.CartChanged:
+				case refused(checkout) == orders.CartChanged:
 					if cart.Lines[0].Quantity != 2 {
 						t.Fatalf("the cart after a refused checkout: %+v", cart)
 					}
 				default:
-					t.Fatalf("the checkout failed: %v", errs[0])
+					t.Fatalf("the checkout failed: %v", checkout)
 				}
+			}
+		})
+		// A line taken off sale while the checkout runs: a seller's transaction pauses it and
+		// holds its stock item, so that the checkout passes its guards, waits for the item when
+		// it reserves, and reads what the seller committed from there on. The placement finds
+		// the line unorderable (and not held: the reservation read the cart without it), and the
+		// checkout is refused and leaves nothing.
+		t.Run("a line taken off sale during the checkout", func(t *testing.T) {
+			t.Parallel()
+			its := s.items(t, "Pausing mug", 10, 1000, 1001)
+			buyer := s.Party(t, "pausing")
+			r := request(t, "k", s.fill(t, buyer, cartLine{its[0], 1}, cartLine{its[1], 1}), "",
+				eur(t, 2001))
+			tx, pid := testpg.BeginScoped(t, s.DB(), s.Tenant, nil)
+			for _, q := range []string{
+				`UPDATE sellers.listings SET state = 'paused' WHERE id = $1`,
+				`SELECT 1 FROM inventory.stock_items s JOIN sellers.listings l
+					ON l.tenant_id = s.tenant_id AND l.variant_id = s.variant_id
+					AND l.seller_id = s.seller_id
+				WHERE l.id = $1 FOR UPDATE OF s`,
+			} {
+				if _, err := tx.Exec(q, its[1].listing); err != nil {
+					t.Fatal(err)
+				}
+			}
+			done := make(chan error, 1)
+			go func() {
+				_, err := s.a.Checkout(ctx, s.Tenant, buyer, r)
+				done <- err
+			}()
+			testpg.WaitBlockedBy(t, s.DB(), pid, 1, done)
+			if err := tx.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; refused(err) != orders.Unorderable {
+				t.Fatalf("a checkout of a line taken off sale under it: %v", err)
+			}
+			if f := s.footprint(t, buyer, "k"); f != (footprint{}) {
+				t.Fatalf("the refusal left %+v", f)
 			}
 		})
 	})

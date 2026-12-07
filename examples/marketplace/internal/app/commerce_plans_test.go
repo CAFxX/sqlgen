@@ -167,12 +167,18 @@ func buyCart(t *testing.T, d *testpg.DB, tn seed.Tenant,
 			}
 		}
 	})
+	var total *runtime.RowFuture[orders.CartTotal]
 	run("the cart page", true, func(p *runtime.Pipeline) {
 		ord := orders.In(p, tn.ID)
 		ord.Cart(buyer)
 		ord.CartLines(buyer)
+		total = ord.CartTotal(buyer, nil)
 	})
 	rev, err := revision.Get()
+	if err != nil {
+		t.Fatal(err)
+	}
+	shown, err := total.Get()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +186,11 @@ func buyCart(t *testing.T, d *testpg.DB, tn seed.Tenant,
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err := orders.NewRequest(key, rev, nil)
+	due, err := orders.NewMoney(shown.TotalMinor, shown.Currency)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := orders.NewRequest(key, rev, nil, due)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,6 +214,7 @@ func buyCart(t *testing.T, d *testpg.DB, tn seed.Tenant,
 		ord.Order(buyer, placed.PublicID)
 		ord.Suborders(buyer, placed.PublicID)
 		ord.Lines(buyer, placed.PublicID)
+		ord.Events(buyer, placed.PublicID)
 	})
 }
 

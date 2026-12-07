@@ -2403,3 +2403,64 @@ func RedeemedQuery(tenantID int64, code *string, reference string) runtime.Query
 	}
 	return rt.NewQuery(descRedeemed, in, p, expandRedeemedArgs)
 }
+
+type paramsRedeemable struct {
+	TenantID int64
+	Code     *string
+	PartyID  int64
+}
+
+var descRedeemable = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:      "Redeemable",
+	Package:   "pricingdb",
+	StmtVerb:  rt.VerbSelect,
+	StaticSQL: "SELECT p.id AS promotion_id, p.kind, p.percent_bps, p.amount_minor, p.seller_id\nFROM pricing.coupons c\nJOIN pricing.promotions p ON p.tenant_id = c.tenant_id AND p.id = c.promotion_id\nWHERE c.tenant_id = $1 AND c.code = CAST($2 AS text)\n  AND c.status = 'active' AND p.status = 'active' AND p.period @> statement_timestamp()\n  AND (c.max_redemptions IS NULL OR c.redeemed_count < c.max_redemptions)\n  AND NOT EXISTS (SELECT 1 FROM pricing.coupon_parties cp\n    WHERE cp.tenant_id = c.tenant_id AND cp.coupon_id = c.id\n      AND cp.party_id = $3 AND cp.redeemed_count >= cp.max_per_party)",
+	Segments:  []string{"SELECT p.id AS promotion_id, p.kind, p.percent_bps, p.amount_minor, p.seller_id\n", "FROM pricing.coupons c\nJOIN pricing.promotions p ON p.tenant_id = c.tenant_id AND p.id = c.promotion_id\nWHERE c.tenant_id = ", " AND c.code = CAST(", " AS text)\n  AND c.status = 'active' AND p.status = 'active' AND p.period @> statement_timestamp()\n  AND (c.max_redemptions IS NULL OR c.redeemed_count < c.max_redemptions)\n  AND NOT EXISTS (SELECT 1 FROM pricing.coupon_parties cp\n    WHERE cp.tenant_id = c.tenant_id AND cp.coupon_id = c.id\n      AND cp.party_id = ", " AND cp.redeemed_count >= cp.max_per_party)", ""},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotSelectGuardHaving},
+	},
+})
+
+func expandRedeemableParams(dst *[]any, dialect rt.Dialect, p paramsRedeemable) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.Code)
+	*dst = append(*dst, p.PartyID)
+	return nil
+}
+
+func expandRedeemableArgs(dst *[]any, dialect rt.Dialect, params any) error {
+	return expandRedeemableParams(dst, dialect, params.(paramsRedeemable))
+}
+
+func computeRedeemableKey(p paramsRedeemable) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 7
+	vk := rt.MakeVariantKey(descRedeemable.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// RedeemableQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
+func RedeemableQuery(tenantID int64, code *string, partyID int64) runtime.Query {
+	p := paramsRedeemable{
+		TenantID: tenantID,
+		Code:     code,
+		PartyID:  partyID,
+	}
+	_, colMask, flagMask, _ := computeRedeemableKey(p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return rt.NewQuery(descRedeemable, in, p, expandRedeemableArgs)
+}

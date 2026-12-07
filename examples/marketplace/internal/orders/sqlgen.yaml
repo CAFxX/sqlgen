@@ -129,6 +129,67 @@ statements:
              o.discount_minor, o.promotion_id, o.listing_id IS NOT NULL AS orderable
       FROM lines l LEFT JOIN offers o ON o.listing_id = l.listing_id
 
+  # The lines of the buyer's open cart priced now (:cart, CartOffers) with what the coupon takes off
+  # each (:coupon, the terms of pricing.Redeemed or pricing.Redeemable; no row: no coupon): the
+  # columns of CartOffers and coupon_minor (private to the module: the cart's total and the order
+  # are both of it, so that what the buyer is shown is what the checkout charges). A percent coupon
+  # takes its share off each orderable line it applies to, rounded down; a fixed one takes its
+  # amount (up to what those lines cost) and splits it over them in proportion, each share rounded
+  # down and the units left over going one each to the lines with the largest remainders (the
+  # lowest listing on a tie), so that the shares add up to the amount exactly. Both apply to the
+  # price after the automatic promotion.
+  - name: PricedCart
+    kind: subquery
+    sql: |
+      WITH lines AS MATERIALIZED (
+        SELECT l.listing_id, l.quantity, l.seller_id, l.variant_id, l.title, l.sku,
+               l.price_minor, l.discount_minor, l.promotion_id, l.orderable,
+               l.quantity * (l.price_minor - l.discount_minor) AS net_minor
+        FROM (:cart:sqlgen.Query) AS l
+      ), coupon AS MATERIALIZED (
+        SELECT t.kind, t.percent_bps, t.amount_minor, t.seller_id
+        FROM (:coupon:sqlgen.Query) AS t
+      ), eligible AS (
+        SELECT l.listing_id, l.net_minor::numeric AS net, c.kind, c.percent_bps,
+               least(c.amount_minor, sum(l.net_minor) OVER ())::numeric AS amount,
+               sum(l.net_minor) OVER () AS base
+        FROM lines l JOIN coupon c ON c.seller_id IS NULL OR c.seller_id = l.seller_id
+        WHERE l.orderable
+      ), shares AS (
+        SELECT e.listing_id, e.kind, e.amount,
+               CASE e.kind WHEN 'percent' THEN div(e.net * e.percent_bps, 10000)
+                 ELSE COALESCE(div(e.amount * e.net, nullif(e.base, 0)), 0) END AS share,
+               CASE e.kind WHEN 'percent' THEN 0
+                 ELSE COALESCE(mod(e.amount * e.net, nullif(e.base, 0)), 0) END AS remainder
+        FROM eligible e
+      ), coupon_shares AS (
+        SELECT s.listing_id, s.share + CASE WHEN s.kind = 'fixed'
+                 AND row_number() OVER (ORDER BY s.remainder DESC, s.listing_id)
+                   <= s.amount - sum(s.share) OVER () THEN 1 ELSE 0 END AS share
+        FROM shares s
+      )
+      SELECT l.listing_id, l.quantity, l.seller_id, l.variant_id, l.title, l.sku, l.price_minor,
+             l.discount_minor, l.promotion_id, l.orderable,
+             COALESCE(s.share, 0)::bigint AS coupon_minor
+      FROM lines l LEFT JOIN coupon_shares s ON s.listing_id = l.listing_id
+
+  # What the buyer's open cart costs now (:priced, PricedCart), in the marketplace's currency
+  # (:currency, tenants.Currency): the sums of its orderable lines, and whether every line is
+  # orderable (false for an empty cart). total_minor is what a checkout of the cart charges.
+  - name: CartTotal
+    kind: one
+    result_type: CartTotal
+    sql: |
+      SELECT COALESCE(bool_and(l.orderable), false) AS orderable:bool,
+             COALESCE(sum(l.quantity * l.price_minor), 0)::bigint AS subtotal_minor:int64,
+             COALESCE(sum(l.quantity * l.discount_minor + l.coupon_minor), 0)::bigint
+               AS discount_minor:int64,
+             COALESCE(sum(l.coupon_minor), 0)::bigint AS coupon_minor:int64,
+             COALESCE(sum(l.quantity * (l.price_minor - l.discount_minor) - l.coupon_minor), 0)
+               ::bigint AS total_minor:int64,
+             (SELECT c.currency FROM (:currency:sqlgen.Query) AS c) AS currency:string
+      FROM (:priced:sqlgen.Query) AS l
+
   # ---- Checkout ----
 
   # A row when the buyer has placed an order under the key: the checkout is a retry.
@@ -158,102 +219,95 @@ statements:
       WHERE c.tenant_id = :tenant_id:int64 AND c.buyer_party_id = :buyer:int64
         AND c.status = 'open' AND c.line_count = 0
 
-  # The listings of the cart (:cart, CartOffers) that cannot be ordered.
-  - name: Unorderable
-    kind: many
-    sql: |
-      SELECT l.listing_id:int64 FROM (:cart:sqlgen.Query) AS l WHERE NOT l.orderable
-
-  # A row when the coupon redeemed (:coupon, pricing.Redeemed) applies to no line of the cart: it
-  # is of a seller none of whose listings is in it.
-  - name: CouponIdle
-    kind: many
-    sql: |
-      SELECT 1 AS idle:int32 FROM (:coupon:sqlgen.Query) AS t
-      WHERE NOT EXISTS (SELECT 1 FROM (:demand:sqlgen.Query) AS d
-        WHERE t.seller_id IS NULL OR d.seller_id = t.seller_id)
-
-  # Places the order of the buyer's open cart (:cart, CartOffers), with the coupon it redeemed
-  # (:coupon, pricing.Redeemed; no row: none), in one statement that reads the lines and their
-  # prices once: the order with its totals and the request's key and fingerprint, a suborder per
-  # seller with its totals, a line per listing with the snapshot of what it cost, and the cart
-  # closed. Nothing is written unless every line can be ordered. A percent coupon takes its share
-  # off each line it applies to, rounded down; a fixed one takes its amount (up to what those
-  # lines cost) and splits it over them in proportion, each share rounded down and the units left
-  # over going one each to the lines with the largest remainders (the lowest listing on a tie),
-  # so that the shares add up to the amount exactly. Both apply to the price after the automatic
-  # promotion. It returns the order's id.
+  # Places the order of the buyer's open cart (:priced, PricedCart of the coupon it redeemed), in
+  # one statement that reads the lines and their prices once: the order with its totals and the
+  # request's key and fingerprint, a suborder per seller with its totals, a line per listing with
+  # the snapshot of what it cost, the order's first event ('placed'), and the cart closed. It
+  # places nothing, and its row says why, unless every line can be ordered and is held for the
+  # checkout (:held, inventory.Holding: what the reservation earlier in the pipeline holds), the
+  # coupon redeemed (:coupon, pricing.Redeemed; no row: none) takes something off, and the total
+  # in the marketplace's currency (:currency, tenants.Currency) is the amount the buyer agreed to
+  # pay. It returns one row: the order's id (NULL: none placed), and its conds say why not.
   - name: Place
     kind: one
     sql: |
       WITH lines AS MATERIALIZED (
-        SELECT l.listing_id, l.quantity, l.seller_id, l.variant_id, l.title, l.sku,
-               l.price_minor, l.discount_minor, l.promotion_id, l.orderable,
-               l.quantity * (l.price_minor - l.discount_minor) AS net_minor
-        FROM (:cart:sqlgen.Query) AS l
+        SELECT * FROM (:priced:sqlgen.Query) AS l
       ), coupon AS MATERIALIZED (
-        SELECT t.promotion_id, t.kind, t.percent_bps, t.amount_minor, t.seller_id
-        FROM (:coupon:sqlgen.Query) AS t
-      ), eligible AS (
-        SELECT l.listing_id, l.net_minor::numeric AS net, c.kind, c.percent_bps,
-               least(c.amount_minor, sum(l.net_minor) OVER ())::numeric AS amount,
-               sum(l.net_minor) OVER () AS base
-        FROM lines l JOIN coupon c ON c.seller_id IS NULL OR c.seller_id = l.seller_id
-      ), shares AS (
-        SELECT e.listing_id, e.kind, e.amount,
-               CASE e.kind WHEN 'percent' THEN div(e.net * e.percent_bps, 10000)
-                 ELSE COALESCE(div(e.amount * e.net, nullif(e.base, 0)), 0) END AS share,
-               CASE e.kind WHEN 'percent' THEN 0
-                 ELSE COALESCE(mod(e.amount * e.net, nullif(e.base, 0)), 0) END AS remainder
-        FROM eligible e
-      ), coupon_shares AS (
-        SELECT s.listing_id, s.share + CASE WHEN s.kind = 'fixed'
-                 AND row_number() OVER (ORDER BY s.remainder DESC, s.listing_id)
-                   <= s.amount - sum(s.share) OVER () THEN 1 ELSE 0 END AS share
-        FROM shares s
-      ), priced AS MATERIALIZED (
-        SELECT l.*, COALESCE(s.share, 0)::bigint AS coupon_minor
-        FROM lines l LEFT JOIN coupon_shares s ON s.listing_id = l.listing_id
-      ), totals AS (
-        SELECT count(*) AS lines, count(*) FILTER (WHERE NOT p.orderable) AS unorderable,
-               sum(p.quantity * p.price_minor) AS subtotal,
-               sum(p.quantity * p.discount_minor + p.coupon_minor) AS discount
-        FROM priced p
+        SELECT t.promotion_id FROM (:coupon:sqlgen.Query) AS t
+      ), held AS MATERIALIZED (
+        SELECT h.variant_id, h.seller_id, sum(h.quantity) AS quantity
+        FROM (:held:sqlgen.Query) AS h
+        GROUP BY h.variant_id, h.seller_id
+      ), unheld AS (
+        SELECT l.variant_id, l.seller_id FROM lines l
+        LEFT JOIN held h ON h.variant_id = l.variant_id AND h.seller_id = l.seller_id
+        WHERE l.orderable
+        GROUP BY l.variant_id, l.seller_id
+        HAVING sum(l.quantity) > COALESCE(min(h.quantity), 0)
+      ), totals AS MATERIALIZED (
+        SELECT count(*) AS lines,
+               count(*) FILTER (WHERE NOT l.orderable) + (SELECT count(*) FROM unheld)
+                 AS unorderable,
+               sum(l.quantity * l.price_minor) AS subtotal,
+               sum(l.quantity * l.discount_minor + l.coupon_minor) AS discount,
+               sum(l.coupon_minor) AS coupon,
+               (SELECT c.currency FROM (:currency:sqlgen.Query) AS c) AS currency
+        FROM lines l
+      ), verdict AS MATERIALIZED (
+        SELECT t.*, t.lines = 0 OR t.unorderable > 0 AS unorderable_lines,
+               EXISTS (SELECT 1 FROM coupon) AND t.coupon = 0 AS coupon_idle,
+               t.subtotal - t.discount IS DISTINCT FROM :due_minor:int64
+                 OR t.currency IS DISTINCT FROM :currency_code:string AS price_changed
+        FROM totals t
       ), placed AS (
         INSERT INTO orders.orders (tenant_id, buyer_party_id, cart_id, idempotency_key,
           fingerprint, coupon_promotion_id, line_count, subtotal_minor, discount_minor,
           total_minor, placed_at)
         SELECT :tenant_id:int64, :buyer:int64, c.id, :key:string, :fingerprint:[]byte,
-               (SELECT promotion_id FROM coupon), t.lines, t.subtotal, t.discount,
-               t.subtotal - t.discount, statement_timestamp()
-        FROM orders.carts c, totals t
+               (SELECT promotion_id FROM coupon), v.lines, v.subtotal, v.discount,
+               v.subtotal - v.discount, statement_timestamp()
+        FROM orders.carts c, verdict v
         WHERE c.tenant_id = :tenant_id AND c.buyer_party_id = :buyer AND c.status = 'open'
-          AND t.lines > 0 AND t.unorderable = 0
-        RETURNING id, cart_id
+          AND NOT (v.unorderable_lines OR v.coupon_idle OR v.price_changed)
+        RETURNING id, cart_id, placed_at
       ), suborders AS (
         INSERT INTO orders.suborders (tenant_id, order_id, seller_id, line_count, subtotal_minor,
           discount_minor, total_minor)
-        SELECT :tenant_id, o.id, p.seller_id, count(*), sum(p.quantity * p.price_minor),
-               sum(p.quantity * p.discount_minor + p.coupon_minor),
-               sum(p.quantity * (p.price_minor - p.discount_minor) - p.coupon_minor)
-        FROM placed o, priced p
-        GROUP BY o.id, p.seller_id
-        ORDER BY p.seller_id
+        SELECT :tenant_id, o.id, l.seller_id, count(*), sum(l.quantity * l.price_minor),
+               sum(l.quantity * l.discount_minor + l.coupon_minor),
+               sum(l.quantity * (l.price_minor - l.discount_minor) - l.coupon_minor)
+        FROM placed o, lines l
+        GROUP BY o.id, l.seller_id
+        ORDER BY l.seller_id
         RETURNING id, order_id, seller_id
       ), lines_written AS (
         INSERT INTO orders.order_lines (tenant_id, order_id, suborder_id, seller_id, listing_id,
           variant_id, title, sku, quantity, unit_price_minor, unit_discount_minor, promotion_id,
           coupon_discount_minor, total_minor)
-        SELECT :tenant_id, s.order_id, s.id, p.seller_id, p.listing_id, p.variant_id, p.title,
-               p.sku, p.quantity, p.price_minor, p.discount_minor, p.promotion_id, p.coupon_minor,
-               p.quantity * (p.price_minor - p.discount_minor) - p.coupon_minor
-        FROM suborders s JOIN priced p ON p.seller_id = s.seller_id
-        ORDER BY p.listing_id
+        SELECT :tenant_id, s.order_id, s.id, l.seller_id, l.listing_id, l.variant_id, l.title,
+               l.sku, l.quantity, l.price_minor, l.discount_minor, l.promotion_id, l.coupon_minor,
+               l.quantity * (l.price_minor - l.discount_minor) - l.coupon_minor
+        FROM suborders s JOIN lines l ON l.seller_id = s.seller_id
+        ORDER BY l.listing_id
+      ), event AS (
+        INSERT INTO orders.order_events (tenant_id, order_id, sequence, kind, occurred_at)
+        SELECT :tenant_id, o.id, 1, 'placed', o.placed_at FROM placed o
       ), closed AS (
         UPDATE orders.carts cart SET status = 'checked_out', updated_at = now()
         FROM placed o WHERE cart.tenant_id = :tenant_id AND cart.id = o.cart_id
       )
-      SELECT o.id:int64 FROM placed o
+      SELECT o.id AS order_id:*int64 FROM verdict v LEFT JOIN placed o ON true
+    conds:
+      - name: Unorderable
+        doc: A line cannot be ordered, or is not held for the checkout.
+        sql: v.unorderable_lines
+      - name: CouponIdle
+        doc: The coupon redeemed takes nothing off the cart.
+        sql: v.coupon_idle
+      - name: PriceChanged
+        doc: The cart costs another amount than the buyer agreed to pay.
+        sql: v.price_changed
 
   # ---- Orders ----
 
@@ -311,6 +365,19 @@ statements:
       WHERE o.tenant_id = :tenant_id:int64 AND o.buyer_party_id = :buyer:int64
         AND o.public_id = :order:platform.PublicID
       ORDER BY l.listing_id
+      LIMIT :limit:int64
+
+  # The history of the buyer's order, oldest first, at most :limit events.
+  - name: EventsOf
+    kind: many
+    result_type: OrderEvent
+    sql: |
+      SELECT e.sequence:int32, e.kind:string, e.occurred_at:time.Time
+      FROM orders.orders o
+      JOIN orders.order_events e ON e.tenant_id = o.tenant_id AND e.order_id = o.id
+      WHERE o.tenant_id = :tenant_id:int64 AND o.buyer_party_id = :buyer:int64
+        AND o.public_id = :order:platform.PublicID
+      ORDER BY e.sequence
       LIMIT :limit:int64
 
   # ---- Public query contract (see contract.go) ----

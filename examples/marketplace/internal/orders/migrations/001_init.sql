@@ -9,6 +9,7 @@
 --   suborders    the part of an order one seller fulfils, with its totals
 --   order_lines  what was bought: the listing, the title and SKU, the unit price, the automatic
 --                promotion and the coupon's share, as they were at the checkout
+--   order_events what happened to an order, in order: an append-only history for the buyer
 --
 -- What keeps a cart's count equal to its lines and an order's totals equal to the sums of its
 -- lines is the module's statements (sqlgen.yaml): the count moves in the statement that writes the
@@ -16,8 +17,8 @@
 -- the cart and the prices. What the database itself guarantees is what the constraints below
 -- state: the bounds, the arithmetic of each line and of each total, a line in the suborder of its
 -- order and of its seller, one open cart per buyer, one order per cart and per idempotency key,
--- and privileges: an order is a record that the roles of the application can add and never change
--- or remove.
+-- and privileges: an order and its events are a record that the roles of the application can add
+-- and never change or remove.
 --
 -- Orders references the key tables tenants.parties (the buyer), sellers.sellers and
 -- sellers.listings, catalog.variants and pricing.promotions (never deleted, only ended).
@@ -69,8 +70,9 @@ GRANT UPDATE (quantity), DELETE ON orders.cart_items TO marketplace_app, marketp
 -- ---- Orders ----
 
 -- The idempotency key is the buyer's: unique per buyer, and the fingerprint (SHA-256 of the
--- request: the cart's revision and the coupon) tells a retry from another request under the same
--- key. status has one value until payments (stage 4) moves an order on.
+-- request: the cart's revision, the coupon and the amount the buyer agreed to pay) tells a retry
+-- from another request under the same key. status has one value until payments (stage 4) moves
+-- an order on.
 CREATE TABLE orders.orders (
     tenant_id           bigint      NOT NULL,
     id                  bigint      GENERATED ALWAYS AS IDENTITY,
@@ -150,6 +152,23 @@ CREATE TABLE orders.order_lines (
         total_minor = quantity * (unit_price_minor - unit_discount_minor) - coupon_discount_minor)
 );
 
+-- What happened to an order, numbered from 1 in the order it happened: the history the buyer's
+-- order page shows. It is an event log, not event sourcing: the order's row is its state, written
+-- in the statement that appends the event. The checkout appends 'placed'; the stages that move an
+-- order on (payments, fulfilment) add their kinds here and append theirs. The roles of the
+-- application can add an event and never change or remove one (the schema's default privileges).
+CREATE TABLE orders.order_events (
+    tenant_id   bigint      NOT NULL,
+    id          bigint      GENERATED ALWAYS AS IDENTITY,
+    order_id    bigint      NOT NULL,
+    sequence    int         NOT NULL CHECK (sequence > 0),
+    kind        text        NOT NULL CHECK (kind IN ('placed')),
+    occurred_at timestamptz NOT NULL,
+    PRIMARY KEY (tenant_id, id),
+    UNIQUE (tenant_id, order_id, sequence),
+    FOREIGN KEY (tenant_id, order_id) REFERENCES orders.orders (tenant_id, id)
+);
+
 -- Row-level security: see platform/migrations/001_tenant_context.sql.
 ALTER TABLE orders.carts ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY,
     ALTER COLUMN tenant_id SET STATISTICS 0;
@@ -170,4 +189,8 @@ CREATE POLICY tenant_isolation ON orders.suborders
 ALTER TABLE orders.order_lines ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY,
     ALTER COLUMN tenant_id SET STATISTICS 0;
 CREATE POLICY tenant_isolation ON orders.order_lines
+    USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::bigint);
+ALTER TABLE orders.order_events ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY,
+    ALTER COLUMN tenant_id SET STATISTICS 0;
+CREATE POLICY tenant_isolation ON orders.order_events
     USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::bigint);

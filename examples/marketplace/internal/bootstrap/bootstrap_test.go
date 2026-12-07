@@ -145,6 +145,7 @@ func TestEveryTenantTableFollowsTheTenancyRules(t *testing.T) {
 		"orders.orders":                 "SELECT,INSERT",
 		"orders.suborders":              "SELECT,INSERT",
 		"orders.order_lines":            "SELECT,INSERT",
+		"orders.order_events":           "SELECT,INSERT",
 		"pricing.listing_prices":        "SELECT,INSERT,UPDATE(…)",
 		"pricing.coupon_parties":        "SELECT,INSERT,UPDATE",
 		"pricing.coupons":               "SELECT,INSERT,UPDATE",

@@ -311,24 +311,32 @@ it (an order line cannot point at a listing of another marketplace).
 - **Carts and orders** (orders): a buyer has at most one open cart (partial unique index); every change of it moves
   its `revision` on to the next of one sequence, in the statement that locks its row (an upsert on that index), so a
   revision names one state of one cart, and the cart counts its lines (`carts_lines_within_bound`: at most 100, of at
-  most 1000 units each). A checkout names the revision the buyer saw and an idempotency key; it places an order with
-  one suborder per seller and a line per listing, each line a snapshot of what it cost then (the title, the SKU, the
-  unit price, the automatic promotion's discount and the coupon's share), and closes the cart, in one statement that
-  reads the cart and the prices once. A coupon applies after the automatic promotion, to the lines of its seller (or
-  every line): a percent takes its share of each line, rounded down; a fixed amount (at most what those lines cost) is
-  split in proportion, each share rounded down and the units left over going one each to the largest remainders (the
-  lowest listing on a tie), so that the shares add up to the amount (`TestCheckoutChargesWhatTheOracleSays` against an
-  oracle in Go). Every total is a `CHECK` of its row (`orders_total_is_subtotal_less_discount`, the suborders' and the
-  lines' own), and the unique keys say one order per cart and per `(buyer, idempotency key)`. Orders, suborders and
-  lines cannot be updated or deleted by the roles of the application. The order's history (paid, shipped) begins with
-  payments (stage 4); `placed_at` records the placement.
+  most 1000 units each). A checkout names the revision the buyer saw, an idempotency key, and the amount the cart page
+  showed (`CartTotal`, with the coupon if one is entered): **the price charged is the price the buyer saw**. It places
+  an order with one suborder per seller and a line per listing, each line a snapshot of what it cost then (the title,
+  the SKU, the unit price, the automatic promotion's discount and the coupon's share), and closes the cart, in one
+  statement that reads the cart and the prices once and places nothing unless its total is that amount, in the
+  marketplace's currency (else `PriceChanged`, which says what the cart costs now:
+  `TestACheckoutChargesWhatTheBuyerWasShown`). The cart page's total and the placement are one computation
+  (`PricedCart`) of the same coupon terms (`pricing.Redeemable` before the redemption, `pricing.Redeemed` after). A
+  coupon applies after the automatic promotion, to the lines of its seller (or every line): a percent takes its share
+  of each line, rounded down; a fixed amount (at most what those lines cost) is split in proportion, each share
+  rounded down and the units left over going one each to the largest remainders (the lowest listing on a tie), so that
+  the shares add up to the amount (`TestCheckoutChargesWhatTheOracleSays` against an oracle in Go); a coupon that
+  takes nothing off (no line of its seller, or only free ones) is refused (`CouponIdle`), not redeemed for nothing.
+  Every total is a `CHECK` of its row (`orders_total_is_subtotal_less_discount`, the suborders' and the lines' own),
+  and the unique keys say one order per cart and per `(buyer, idempotency key)`. **The order's history** is
+  `orders.order_events`, an append-only event log (not event sourcing: the order's row is its state), numbered per
+  order; the placement appends `placed` in its statement and the order page shows the history in its round trip. Later
+  stages add their kinds (paid, shipped). Orders, suborders, lines and events cannot be updated or deleted by the
+  roles of the application (`TestAnOrderIsARecord`).
 - **Idempotency convention**: an operation that a client or a job may repeat carries a natural key that is unique per
-  tenant, and a bulk statement is an upsert by it; a single-entity registration (a party, a seller) is duplicate-guarded
-  instead: the repeat fails on the unique key and the caller reads the row. The keys: `external_ref` of a party, slug
-  of a product, `seller_sku` of a listing, `(tenant, buyer, idempotency_key)` plus a request fingerprint (SHA-256 of
-  the revision and the coupon) for a checkout; later `(workflow_id, effect)` for durable effects, the provider event id
-  for webhooks. A retried bulk import
-  returns the same ids (`TestImportsAreIdempotent`).
+  tenant, and a bulk statement is an upsert by it; a single-entity registration (a party, a seller) is
+  duplicate-guarded instead: the repeat fails on the unique key and the caller reads the row. The keys: `external_ref`
+  of a party, slug of a product, `seller_sku` of a listing, `(tenant, buyer, idempotency_key)` plus a request
+  fingerprint (SHA-256 of the revision, the coupon and the amount) for a checkout; later `(workflow_id, effect)` for
+  durable effects, the provider event id for webhooks. A retried bulk import returns the same ids
+  (`TestImportsAreIdempotent`).
 - **Retries** (a client that repeats a write after a lost answer; `platform.DB.Write`'s own retry reruns a
   transaction that rolled back, so it repeats nothing): a price change to the price in force changes nothing and
   records no audit entry; a receipt or adjustment with a reference already told is refused (`DuplicateReference`),
@@ -718,50 +726,64 @@ to Go before the pipeline runs:
 ```go
 c.placing = p.Try(func(p *runtime.Pipeline) {
     placing := orders.In(p, tenant).Checkout(buyer, r) // guards; locks the cart
-    if code, ok := r.Coupon(); ok {
-        pricing.In(p, tenant).Redeem(code, runtime.Val(buyer), placing.Reference())
+    if code := r.Coupon(); code != nil {
+        pricing.In(p, tenant).Redeem(*code, runtime.Val(buyer), placing.Reference())
     }
     _, err = inventory.In(p, tenant).Reserve(placing.Holder(), orders.PaymentWindow,
         placing.Demand())
-    placing.Place() // the order, its suborders and lines; closes the cart
+    placing.Place() // the order, its suborders, lines and first event; closes the cart
 })
 c.order = orders.In(p, tenant).PlacedUnder(buyer, r.Key())
+p.If(c.order.NotFound(), func(p *runtime.Pipeline) { // refused: what the cart costs now
+    c.total = orders.In(p, tenant).CartTotal(buyer, r.Coupon())
+})
 ```
 
 The cart's lines never come back to Go: they are queries. `orders.Demand` (the cart's quantity per variant and
-seller, of the listings on sale) is the `lines` of `inventory.Reserve`; `pricing.Redeemed` (the terms of the
-promotion the coupon redeemed for this checkout's reference) and the cart priced now (`pricing.PricedOffers`, with
-the titles of `catalog.SellableVariants`) are composed into `Place`, which writes the order, the suborders and the
-lines and closes the cart in one statement, so that all of them come from one reading of the cart and the prices.
+seller, of the listings on sale) is the `lines` of `inventory.Reserve`. `Place` composes the cart priced now
+(`pricing.PricedOffers`, with the titles of `catalog.SellableVariants`) with the terms of the promotion the coupon
+redeemed for this checkout's reference (`pricing.Redeemed`), what the reservation holds (`inventory.Holding`) and the
+marketplace's currency (`tenants.Currency`); it writes the order, the suborders, the lines and the order's first event
+and closes the cart in one statement, so that all of them come from one reading of the cart and the prices. It writes
+nothing unless every line is orderable and held for the checkout (a listing unpublished when the reservation read
+the cart and republished before the placement is not held: `TestAPlacementSellsOnlyWhatIsHeld`), the coupon takes
+something off, and the total is the request's amount. Its row's `conds` say which failed, and an `If` on them aborts
+the block with the refusal (`Unorderable`, `CouponIdle`, `PriceChanged`), in the same round trip.
 
-**Round trips**, each counted with `testpg.Turns` (`TestCheckoutPlacesTheCartInOneRoundTrip`): putting in and taking
-out of the cart, the cart page, the order page and the checkout are one each. The checkout is one whatever it
-answers: a first placement, a retry, a twin that waited for the first, or a refusal. Its statements: the five of
-orders' guards (the READ COMMITTED check, the key unused, the cart at its revision and locked, not empty, every line
-orderable), pricing's four (with a coupon), inventory's seven (its check, the holder's lock, the items' lock, the
-lazy expiry's lock and settlement, the holder's room, the reservation), orders' coupon guard and placement, the read
-of the order: nineteen statements and the block's savepoint. Three READ COMMITTED checks run where one would do,
-because each module guards its own steps (DOGFOOD R5). The sequential path runs the same steps a statement at a
-time and answers the same (`TestTheSequentialPathChecksOutAsTheWirePathDoes`).
+**Round trips**, each counted with `testpg.Turns`: putting in the cart, the cart page (with its total), the checkout,
+a retry and the order page (with its history) are one each (`TestCheckoutPlacesTheCartInOneRoundTrip`). Every refusal
+and taking out of the cart are counted case by case (`TestEveryRefusalIsTypedAndLeavesNothing`): a refusal inside the
+checkout's block is one round trip, whatever refused (a guard, the stock, the placement: the block is rolled back to
+its savepoint and the transaction commits); a refusal that fails the whole transaction is two, because the failed
+transaction needs a `ROLLBACK` of its own (pgxwire sends it). Those are the constraints (a coupon used up, a party's
+share, a full cart) and the assertions of a change of the cart, which has no block (a listing not on sale).
+`PriceChanged` costs no more: the read of what the cart costs now runs in the same pipeline, only when no order was
+found. The checkout's statements: orders' four guards (the READ COMMITTED check, the key unused, the cart at its
+revision and locked, not empty), pricing's four (with a coupon), inventory's seven (its check, the holder's lock, the
+items' lock, the lazy expiry's lock and settlement, the holder's room, the reservation), the placement and its three
+conditional aborts, the read of the order and, on a refusal, of the cart's total, and the block's savepoint. Three
+READ COMMITTED checks run where one would do, because each module guards its own steps (DOGFOOD R5). The sequential
+path runs the same steps a statement at a time and answers the same (`TestTheSequentialPathChecksOutAsTheWirePathDoes`).
 
 **Where `p.Try` is used, and why only there.** The block makes a failure an answer: when a guard fails (the key
-placed an order, the cart changed, a line cannot be ordered, the coupon or the stock refused), the block is rolled
-back and the pipeline goes on to the read of the order placed under the key. A retry fails the key's guard and
-finds its order; a twin (two submissions of one form) waits on the cart's lock, finds the cart checked out and finds
-the first's order; a refusal finds none, and the block's error says which (`orders.AsRefusal`, `pricing.AsRefusal`,
+placed an order, the cart changed, the stock or the coupon refused, the placement refused), the block is rolled back
+and the pipeline goes on to the read of the order placed under the key. A retry fails the key's guard and finds its
+order; a twin (two submissions of one form) waits on the cart's lock, finds the cart checked out and finds the
+first's order; a refusal finds none, and the block's error says which (`orders.AsRefusal`, `pricing.AsRefusal`,
 `inventory.AsRefusal`). Nothing inside it is a block of its own: an order placed without the coupon the buyer
 entered, or without some of its lines because their stock ran out, is not the order the buyer saw, so a coupon or the
 stock refused is the checkout refused, all or nothing. The limits of a coupon are constraints (a database error, not
 an assertion): they fail the whole pipeline, which is rolled back the same way, and `pricing.AsRefusal` types them.
 
-**Idempotency.** A request is the key (1 to 64 letters, digits and `._:-`), the revision of the cart the buyer saw
-and the coupon; the order records the key and a fingerprint of the rest. A retry of the same request answers the
-same order (`Replayed`); another request under the key is `KeyReused`. Of any number of twins exactly one places the
-order and every one answers it (`TestRacingCheckoutsSettleByTheRules`, which also races the last unit, a coupon's
-last redemption and a change of the cart against its checkout, and counts the server's deadlocks: none). The key's
-guard runs before the cart's: without it, a request under a used key for the cart the buyer opened next would reach
-the order's unique key, an error, not an answer. The checkout's name in other modules (`checkout:<buyer>:<key>`) is
-the redemption's reference and the holder of the stock.
+**Idempotency.** A request is the key (1 to 64 letters, digits and `._:-`), the revision of the cart the buyer saw,
+the coupon and the amount the cart page showed (`orders.Money`: minor units and the currency's code); the order
+records the key and a fingerprint of the rest. A retry of the same request answers the same order (`Replayed`);
+another request under the key (another amount included) is `KeyReused`. Of any number of twins exactly one places
+the order and every one answers it (`TestRacingCheckoutsSettleByTheRules`, which also races the last unit, a coupon's
+last redemption, a change of the cart against its checkout and a seller pausing a line under it, and counts the
+server's deadlocks: none). The key's guard runs before the cart's: without it, a request under a used key for the
+cart the buyer opened next would reach the order's unique key, an error, not an answer. The checkout's name in other
+modules (`checkout:<buyer>:<key>`) is the redemption's reference and the holder of the stock.
 
 **Plans.** A composed contract joined to the cart line by line runs once per line when the planner knows little (it
 did, for every line, read the whole marketplace's offers). Each contract is therefore read once, for the keys of the
@@ -880,11 +902,11 @@ client of the modules, not a shortcut around them.
 2. **Read side** (built): search and facets composed across modules, the search and product pages as single
    pipelines, public ids, the HTTP read API.
 3. **Commerce core** (built): pricing, inventory (3a), carts and the idempotent pipeline-first checkout (3b: parent
-   order, suborders, holds, coupon, snapshots, one round trip; 7.7). What 3b did with the design notes of 3a's
-   review: the coupon's terms are not read back but composed (`pricing.Redeemed`, a query, is a slot of the
-   statement that places the order); a retry never reserves again (the key's guard answers it before inventory is
-   asked); a holder and a redemption's reference are the checkout's name, `checkout:<buyer>:<key>`, a namespace of
-   their own. The write-off while promised is still open (section 15).
+   order, suborders, holds, coupon, snapshots, the price the buyer saw, the order's history, one round trip; 7.7).
+   What 3b did with the design notes of 3a's review: the coupon's terms are not read back but composed
+   (`pricing.Redeemed`, a query, is a slot of the statement that places the order); a retry never reserves again (the
+   key's guard answers it before inventory is asked); a holder and a redemption's reference are the checkout's name,
+   `checkout:<buyer>:<key>`, a namespace of their own. The write-off while promised is still open (section 15).
 4. **Payments and DBOS**: event-sourced payments, webhook inbox, `dbos.enqueue_workflow` from the checkout
    transaction, durable messages, idempotent effects.
 5. **Ledger and fulfillment**: double-entry journals with a database-enforced balance, shipments, returns, refunds,

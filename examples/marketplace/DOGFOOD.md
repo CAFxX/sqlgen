@@ -279,6 +279,17 @@ handed the keys it will be probed with (finding 10, R1), so every consumer of a 
 `sqlgen.Query` slot that declares its probe (`:priced:sqlgen.Query(listing_id)`), expanded by the generator into that
 shape.
 
+### 22. A refusal that fails the transaction costs a second round trip (medium, documented)
+
+A failed assertion or `Abort` inside a `Try` block is rolled back to the block's savepoint and the batch goes on to
+`COMMIT`: one round trip. A database error (a constraint: a coupon used up, a party's share, a full cart) and an
+assertion outside any block (the cart's `NotOnSale`) abort the transaction, the server skips the rest of the batch,
+`COMMIT` included, and pgxwire sends the `ROLLBACK` in a second round trip (`TestEveryRefusalIsTypedAndLeavesNothing`
+counts each). The docs had claimed one for every refusal. Workarounds: a limit written as a conditional write that
+finds no row (an assertion in the block) instead of a counter's `CHECK` (which then only backs it up), or the
+refusal accepted at two round trips, as here. Wished: a batch that ends a failed transaction itself (a `ROLLBACK`
+the server runs only when the transaction failed, as the MySQL path's `IF(@sqlgen_f<0,'COMMIT','ROLLBACK')` does).
+
 ## Composition ergonomics
 
 The owner's requirement: cross-module pipeline and transaction composition should be clean, functional and efficient.

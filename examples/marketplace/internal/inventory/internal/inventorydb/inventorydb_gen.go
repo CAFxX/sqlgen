@@ -2892,3 +2892,60 @@ func AvailabilityQuery(tenantID int64) runtime.Query {
 	}
 	return rt.NewQuery(descAvailability, in, p, expandAvailabilityArgs)
 }
+
+type paramsHolding struct {
+	TenantID int64
+	Holder   string
+}
+
+var descHolding = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:      "Holding",
+	Package:   "inventorydb",
+	StmtVerb:  rt.VerbSelect,
+	StaticSQL: "SELECT s.variant_id, s.seller_id, r.quantity\nFROM inventory.reservations r\nJOIN inventory.stock_items s ON s.tenant_id = r.tenant_id AND s.id = r.stock_item_id\nWHERE r.tenant_id = $1 AND r.holder = $2 AND r.status = 'active'",
+	Segments:  []string{"SELECT s.variant_id, s.seller_id, r.quantity\n", "FROM inventory.reservations r\nJOIN inventory.stock_items s ON s.tenant_id = r.tenant_id AND s.id = r.stock_item_id\nWHERE r.tenant_id = ", " AND r.holder = ", " AND r.status = 'active'", ""},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotSelectGuardHaving},
+	},
+})
+
+func expandHoldingParams(dst *[]any, dialect rt.Dialect, p paramsHolding) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.Holder)
+	return nil
+}
+
+func expandHoldingArgs(dst *[]any, dialect rt.Dialect, params any) error {
+	return expandHoldingParams(dst, dialect, params.(paramsHolding))
+}
+
+func computeHoldingKey(p paramsHolding) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 6
+	vk := rt.MakeVariantKey(descHolding.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// HoldingQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
+func HoldingQuery(tenantID int64, holder string) runtime.Query {
+	p := paramsHolding{
+		TenantID: tenantID,
+		Holder:   holder,
+	}
+	_, colMask, flagMask, _ := computeHoldingKey(p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return rt.NewQuery(descHolding, in, p, expandHoldingArgs)
+}

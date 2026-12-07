@@ -258,3 +258,19 @@ statements:
       JOIN pricing.promotions p ON p.tenant_id = c.tenant_id AND p.id = c.promotion_id
       WHERE r.tenant_id = :tenant_id:int64 AND c.code = CAST(:code:*string AS text)
         AND r.reference = :reference:string
+
+  # The promotion of the coupon, when the party could redeem it now (what RecordRedemption would
+  # record, and the counters' constraints would let through): no row otherwise (code NULL: no
+  # coupon).
+  - name: Redeemable
+    kind: subquery
+    sql: |
+      SELECT p.id AS promotion_id, p.kind, p.percent_bps, p.amount_minor, p.seller_id
+      FROM pricing.coupons c
+      JOIN pricing.promotions p ON p.tenant_id = c.tenant_id AND p.id = c.promotion_id
+      WHERE c.tenant_id = :tenant_id:int64 AND c.code = CAST(:code:*string AS text)
+        AND c.status = 'active' AND p.status = 'active' AND p.period @> statement_timestamp()
+        AND (c.max_redemptions IS NULL OR c.redeemed_count < c.max_redemptions)
+        AND NOT EXISTS (SELECT 1 FROM pricing.coupon_parties cp
+          WHERE cp.tenant_id = c.tenant_id AND cp.coupon_id = c.id
+            AND cp.party_id = :party_id:int64 AND cp.redeemed_count >= cp.max_per_party)
