@@ -239,7 +239,10 @@ func (g *myFuzzGen) gen(p myPipe, depth, n int) {
 				f = p.InsertItemReturning(id, 1, "r", int64(g.rnd.IntN(100)), "new")
 			} else {
 				g.tr(depth, "insert multi returning %d,%d", id, id+10)
-				f = p.InsertItemsReturning([]myNew{{ID: id, Org: 1, Name: "r", Score: 5, Status: "new"}, {ID: id + 10, Org: 1, Name: "r", Score: 6, Status: "new"}})
+				f = p.InsertItemsReturning([]myNew{
+					{ID: id, Org: 1, Name: "r", Score: 5, Status: "new"},
+					{ID: id + 10, Org: 1, Name: "r", Score: 6, Status: "new"},
+				})
 			}
 			g.maybeAssertRows(depth, f, 3)
 			g.add("insret", f)
@@ -367,7 +370,8 @@ func (g *myFuzzGen) describe(err error) string {
 	}
 	for _, b := range g.tries {
 		e := b.Err()
-		fmt.Fprintf(&sb, " try[%s,rb=%v,sk=%v]", myFuzzClassify(e), errors.Is(e, runtime.ErrRolledBack), errors.Is(e, runtime.ErrBranchNotTaken))
+		fmt.Fprintf(&sb, " try[%s,rb=%v,sk=%v]", myFuzzClassify(e),
+			errors.Is(e, runtime.ErrRolledBack), errors.Is(e, runtime.ErrBranchNotTaken))
 	}
 	for i, f := range g.futs {
 		fmt.Fprintf(&sb, " %s[%s]", g.kinds[i], f.desc())
@@ -377,7 +381,9 @@ func (g *myFuzzGen) describe(err error) string {
 
 // myFuzzRun executes the pipeline generated from seed in the given mode and returns everything an
 // observer can see plus the generator trace.
-func myFuzzRun(t *testing.T, e engine, pr myPair, wire bool, seed uint64, mode string) (outcome, trace string, wired bool) {
+func myFuzzRun(
+	t *testing.T, e engine, pr myPair, wire bool, seed uint64, mode string,
+) (outcome, trace string, wired bool) {
 	t.Helper()
 	mustExec(t, pr.admin, "DELETE FROM sg_items")
 	mustExec(t, pr.admin, "INSERT INTO sg_items VALUES (1,1,'a',10,'new'),(2,1,'b',60,'new'),(3,1,'c',20,'new')")
@@ -416,9 +422,11 @@ func myFuzzRun(t *testing.T, e engine, pr myPair, wire bool, seed uint64, mode s
 		// sequential path too: both pools must agree, on what the caller's COMMIT keeps as well.
 		_, lerr := tx.ExecContext(ctx, "SELECT 1")
 		cerr := tx.Commit()
-		return myFuzzClassify(err) + "|later=" + myFuzzClassify(lerr) + "|commit=" + myFuzzClassify(cerr) + "|" + mySnapshot(t, pr.admin) + "|" + g.describe(err), strings.Join(g.trace, "\n"), false
+		return myFuzzClassify(err) + "|later=" + myFuzzClassify(lerr) + "|commit=" + myFuzzClassify(cerr) +
+			"|" + mySnapshot(t, pr.admin) + "|" + g.describe(err), strings.Join(g.trace, "\n"), false
 	}
-	return myFuzzClassify(err) + "|" + mySnapshot(t, pr.admin) + "|" + g.describe(err), strings.Join(g.trace, "\n"), false
+	return myFuzzClassify(err) + "|" + mySnapshot(t, pr.admin) + "|" + g.describe(err),
+		strings.Join(g.trace, "\n"), false
 }
 
 func TestRealEngineMySQLPipelineDifferentialFuzz(t *testing.T) {
@@ -455,12 +463,16 @@ func TestRealEngineMySQLPipelineDifferentialFuzz(t *testing.T) {
 					if w != s {
 						bad++
 						if bad <= 5 {
-							t.Errorf("[%s seed=%d] wire diverges from sequential\n wire : %s\n plain: %s\n generated:\n%s", mode, seed, w, s, wtrace)
+							t.Errorf("[%s seed=%d] wire diverges from sequential\n wire : %s\n "+
+								"plain: %s\n generated:\n%s",
+								mode, seed, w, s, wtrace)
 						}
 					}
 				}
 			}
-			t.Logf("%d of %d pipelines forwarded values, %d failed with ErrArgUnresolved; %d had Try blocks, %d of them ran in one batch, %d blocks were rolled back", fwd, ran, unresolved, tried, triedWire, rolledBack)
+			t.Logf("%d of %d pipelines forwarded values, %d failed with ErrArgUnresolved; "+
+				"%d had Try blocks, %d of them ran in one batch, %d blocks were rolled back",
+				fwd, ran, unresolved, tried, triedWire, rolledBack)
 			// the blocks must not keep the fuzzed pipelines off the single-round-trip path (some are, for their
 			// statements, as without blocks; and those in a transaction the caller began, as every pipeline)
 			if tried > 0 && triedWire*3 < tried {
@@ -520,7 +532,9 @@ var myCondVariants = []myCondVariant{
 	{"d.NotFound&g.Found", func(o myCondOps) runtime.PipelineCond { return o.d.src.NotFound().And(o.g.src.Found()) }},
 	{"g.Found&d.NotFound", func(o myCondOps) runtime.PipelineCond { return o.g.src.Found().And(o.d.src.NotFound()) }},
 	{"get.Found&del.Eq0", func(o myCondOps) runtime.PipelineCond { return o.g.src.Found().And(o.d.src.RowsEq(0)) }},
-	{"!(d.NotFound&g.Found)", func(o myCondOps) runtime.PipelineCond { return o.d.src.NotFound().And(o.g.src.Found()).Not() }},
+	{"!(d.NotFound&g.Found)", func(o myCondOps) runtime.PipelineCond {
+		return o.d.src.NotFound().And(o.g.src.Found()).Not()
+	}},
 	{"d.Found|g.Found", func(o myCondOps) runtime.PipelineCond { return o.d.src.Found().Or(o.g.src.Found()) }},
 	{"d.Found|m.Found", func(o myCondOps) runtime.PipelineCond { return o.d.src.Found().Or(o.m.src.Found()) }},
 	{"g.Found&m.NotFound", func(o myCondOps) runtime.PipelineCond { return o.g.src.Found().And(o.m.src.NotFound()) }},
@@ -587,9 +601,15 @@ var myCondVariants = []myCondVariant{
 		return o.g.src.Found().And(o.g.src.RowsEq(1)).And(o.d.src.NotFound())
 	}},
 	// operations that never ran (their branch was not taken) count as false, also under Not
-	{"skipped.Found|d.NotFound", func(o myCondOps) runtime.PipelineCond { return o.skipped.src.Found().Or(o.d.src.NotFound()) }},
-	{"skipped.NotFound&g.Found", func(o myCondOps) runtime.PipelineCond { return o.skipped.src.NotFound().And(o.g.src.Found()) }},
-	{"!skipped.Found&g.Found", func(o myCondOps) runtime.PipelineCond { return o.skipped.src.Found().Not().And(o.g.src.Found()) }},
+	{"skipped.Found|d.NotFound", func(o myCondOps) runtime.PipelineCond {
+		return o.skipped.src.Found().Or(o.d.src.NotFound())
+	}},
+	{"skipped.NotFound&g.Found", func(o myCondOps) runtime.PipelineCond {
+		return o.skipped.src.NotFound().And(o.g.src.Found())
+	}},
+	{"!skipped.Found&g.Found", func(o myCondOps) runtime.PipelineCond {
+		return o.skipped.src.Found().Not().And(o.g.src.Found())
+	}},
 	{"skipped.NotFound", func(o myCondOps) runtime.PipelineCond { return o.skipped.src.NotFound() }},
 	{"!skipped.Found", func(o myCondOps) runtime.PipelineCond { return o.skipped.src.Found().Not() }},
 }
@@ -609,7 +629,10 @@ func myCondScenarios() []myScn {
 				o.m = p.GetItem(999)
 				o.s = p.ItemsByIDs([]int64{1, 2})
 				if p.Returning() {
-					o.r = p.InsertItemsReturning([]myNew{{ID: 70, Org: 7, Name: "r1", Status: "x"}, {ID: 71, Org: 7, Name: "r2", Status: "x"}})
+					o.r = p.InsertItemsReturning([]myNew{
+						{ID: 70, Org: 7, Name: "r1", Status: "x"},
+						{ID: 71, Org: 7, Name: "r2", Status: "x"},
+					})
 				} else {
 					o.r = p.ItemsByIDs([]int64{3, 4})
 				}

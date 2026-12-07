@@ -21,8 +21,9 @@ import (
 )
 
 // tryDesc is a statement gated in its WHERE clause, as generated code renders every one.
-var tryDesc = &rt.QueryDescriptor{Name: "Upd", StmtID: 1, StmtVerb: rt.VerbUpdate, Segments: []string{"UPDATE t SET v = 1", ""},
-	Slots: []rt.Slot{{Kind: rt.SlotBranchGuardWhere}}}
+var tryDesc = &rt.QueryDescriptor{Name: "Upd", StmtID: 1, StmtVerb: rt.VerbUpdate,
+	Segments: []string{"UPDATE t SET v = 1", ""},
+	Slots:    []rt.Slot{{Kind: rt.SlotBranchGuardWhere}}}
 
 // batchMarkerRe matches the end of a block of a batch on MySQL, which builds its marker (rt.MySQLBatch.TryResume).
 var batchMarkerRe = regexp.MustCompile(`CONCAT\('(sqlgen:try:[A-Z2-7]{26}:)',\d+\)`)
@@ -123,12 +124,20 @@ func TestProbeOfSavepoints(t *testing.T) {
 	}{
 		{"prepared (MariaDB, TiDB)", func() (driver.Rows, error) { return rowsOf(fset{}), nil }, true, capYes},
 		{"refused (MySQL)", func() (driver.Rows, error) { return nil, myErr(1295) }, false, capYes},
-		{"refused when closed", func() (driver.Rows, error) { r := rowsOf(fset{}); r.closeErr = myErr(1295); return r, nil }, false, capYes},
+		{"refused when closed", func() (driver.Rows, error) {
+			r := rowsOf(fset{})
+			r.closeErr = myErr(1295)
+			return r, nil
+		}, false, capYes},
 		{"another refusal (a proxy)", func() (driver.Rows, error) { return nil, myErr(1064) }, false, capYes},
 		{"transport error", func() (driver.Rows, error) { return nil, errTransport }, false, capUnknown},
 		{"short of prepared statements (MariaDB's limit)", probeFails(myErr(1461)), false, capUnknown},
 		{"short of memory", func() (driver.Rows, error) { return nil, myErr(1037) }, false, capUnknown},
-		{"transport error when closed", func() (driver.Rows, error) { r := rowsOf(fset{}); r.closeErr = errTransport; return r, nil }, false, capUnknown},
+		{"transport error when closed", func() (driver.Rows, error) {
+			r := rowsOf(fset{})
+			r.closeErr = errTransport
+			return r, nil
+		}, false, capUnknown},
 	} {
 		conn, cn, mc := probeConn(func() (driver.Rows, error) { return goodProbe(), nil })
 		mc.sp = c.sp
@@ -257,7 +266,8 @@ func TestTryBlocksFailOnAnyOtherError(t *testing.T) {
 			if !errors.As(err, &me) || me != last {
 				t.Fatalf("err = %v, want %v", err, last)
 			}
-			if turn != len(c.turns) || recovery != "ROLLBACK;SELECT @sqlgen_p;DEALLOCATE PREPARE sqlgen_s;" || len(batches) != turn+1 {
+			if turn != len(c.turns) || recovery != "ROLLBACK;SELECT @sqlgen_p;DEALLOCATE PREPARE sqlgen_s;" ||
+				len(batches) != turn+1 {
 				t.Fatalf("%d turns, recovery %q, queries %q", turn, recovery, batches)
 			}
 		})

@@ -15,12 +15,14 @@ import (
 // against the sequential path, is the differential fuzz of the integration module.
 
 // tryOne is a query of one row and one column, whose value can be forwarded.
-var tryOne = &QueryDescriptor{Name: "One", StmtID: 210, StmtVerb: VerbSelect, Segments: []string{"SELECT id ", "FROM t WHERE id = ", ""},
-	Slots: []Slot{{Kind: SlotColPreds}, {Kind: SlotScalar}}, ResultCols: []string{"id"}, ResultExpr: "id"}
+var tryOne = &QueryDescriptor{Name: "One", StmtID: 210, StmtVerb: VerbSelect,
+	Segments: []string{"SELECT id ", "FROM t WHERE id = ", ""},
+	Slots:    []Slot{{Kind: SlotColPreds}, {Kind: SlotScalar}}, ResultCols: []string{"id"}, ResultExpr: "id"}
 
 // tryExec is a statement with a WHERE clause for its gates, as generated code renders every one.
-var tryExec = &QueryDescriptor{Name: "Exec", StmtID: 211, StmtVerb: VerbUpdate, Segments: []string{"UPDATE t SET status = ", "", ""},
-	Slots: []Slot{{Kind: SlotScalar}, {Kind: SlotBranchGuardWhere}}}
+var tryExec = &QueryDescriptor{Name: "Exec", StmtID: 211, StmtVerb: VerbUpdate,
+	Segments: []string{"UPDATE t SET status = ", "", ""},
+	Slots:    []Slot{{Kind: SlotScalar}, {Kind: SlotBranchGuardWhere}}}
 
 // tryPipeline builds random pipelines of statements, assertions, Aborts, forwarded values, Try blocks with and
 // without an Else, and If chains over the outcomes of blocks and the row counts of statements.
@@ -166,7 +168,9 @@ func TestPropertyMySQLTryBatches(t *testing.T) {
 						}
 						caughtRefs++
 						if !strings.Contains(s+",", mysqlTryVar('t', c.num)+","+mysqlTryVar('u', c.num)+",") {
-							t.Fatalf("%s: block %d catches the forwarded value of op %d, which the summary does not report: %s", name, c.num, i, s)
+							t.Fatalf("%s: block %d catches the forwarded value of op %d, "+
+								"which the summary does not report: %s",
+								name, c.num, i, s)
 						}
 					}
 				}
@@ -205,7 +209,8 @@ func TestPropertyMySQLTryBatches(t *testing.T) {
 				marker := b.tryMarker + m[1] // what the end's PREPARE parses and the server quotes
 				e := b.tryEnds[num]
 				rest := b.SQL[e.resume:]
-				if !strings.HasPrefix(rest, "RELEASE SAVEPOINT "+sp+";") || !strings.HasSuffix(b.SQL[:e.resume], "DEALLOCATE PREPARE sqlgen_s;") {
+				if !strings.HasPrefix(rest, "RELEASE SAVEPOINT "+sp+";") ||
+					!strings.HasSuffix(b.SQL[:e.resume], "DEALLOCATE PREPARE sqlgen_s;") {
 					t.Fatalf("%s: block %d resumes at %d: %q", name, num, e.resume, rest)
 				}
 				if e.resume <= pos || strings.Contains(b.SQL[pos:e.resume], ";SET ") {
@@ -222,11 +227,14 @@ func TestPropertyMySQLTryBatches(t *testing.T) {
 					t.Fatalf("%s: block %d ends after %d result sets, recorded %d", name, num, sets, e.sets)
 				}
 				for _, msg := range []string{
-					"You have an error in your SQL syntax; check the manual ... near '" + marker + "' at line 1", // MySQL
-					`[parser:1064]You have an error in your SQL syntax; ... near "` + marker + `" `,              // TiDB
+					// MySQL
+					"You have an error in your SQL syntax; check the manual ... near '" + marker + "' at line 1",
+					// TiDB
+					`[parser:1064]You have an error in your SQL syntax; ... near "` + marker + `" `,
 				} {
 					text, next, ok := b.TryResume(mysqlErrSyntax, msg, e.sets, 0)
-					if !ok || next != e.resume || text != "ROLLBACK TO SAVEPOINT "+sp+";"+rest || len(text) >= len(b.SQL) {
+					if !ok || next != e.resume || text != "ROLLBACK TO SAVEPOINT "+sp+";"+rest ||
+						len(text) >= len(b.SQL) {
 						t.Fatalf("%s: TryResume of block %s = %q, %d, %v", name, m[1], text, next, ok)
 					}
 					resumes++
@@ -242,7 +250,8 @@ func TestPropertyMySQLTryBatches(t *testing.T) {
 						want = mysqlTryVar('t', r.b.num) + ">=0"
 					}
 					if !strings.Contains(ops[i].SQL, want) {
-						t.Fatalf("%s: op %d in block %d (Else: %v) is not gated on it:\n%s", name, i, r.b.num, r.alt, ops[i].SQL)
+						t.Fatalf("%s: op %d in block %d (Else: %v) is not gated on it:\n%s",
+							name, i, r.b.num, r.alt, ops[i].SQL)
 					}
 					if !r.alt {
 						break
@@ -252,7 +261,8 @@ func TestPropertyMySQLTryBatches(t *testing.T) {
 		}
 	}
 	if blocks < 250 || undos < 200 || resumes < 200 || caughtRefs < 20 {
-		t.Fatalf("%d blocks, %d ends, %d resumptions, %d caught forwarded values: too few to mean anything", blocks, undos, resumes, caughtRefs)
+		t.Fatalf("%d blocks, %d ends, %d resumptions, %d caught forwarded values: too few to mean anything",
+			blocks, undos, resumes, caughtRefs)
 	}
 }
 
@@ -327,7 +337,8 @@ func TestMySQLTryResumeDeclines(t *testing.T) {
 		{"the marker of another batch", mysqlErrSyntax, other, e.sets, 0},
 		{"a marker without the nonce", mysqlErrSyntax, "near 'sqlgen:try:0' at line 1", e.sets, 0},
 		{"the end as the batch quotes it", mysqlErrSyntax,
-			"near ' );SET @sqlgen_p=-1;SET @sqlgen_q=IF(@sqlgen_t0>=0,CONCAT('" + marker + "',0),'DO 0');PREPARE s' at line 1",
+			"near ' );SET @sqlgen_p=-1;SET @sqlgen_q=IF(@sqlgen_t0>=0,CONCAT('" +
+				marker + "',0),'DO 0');PREPARE s' at line 1",
 			e.sets, 0},
 		{"no such block", mysqlErrSyntax, msg(strconv.Itoa(len(b.tryEnds))), e.sets, 0},
 		{"not at its end: fewer result sets", mysqlErrSyntax, msg("0"), e.sets - 1, 0},
@@ -367,18 +378,21 @@ func TestMySQLTryNotApplicable(t *testing.T) {
 	ins := *shapeDescs()[5].desc // a multi-row INSERT with a literal among its rows
 	ins.UngatableValues = true
 	try(p, func(p *Pipeline) {
-		p.QueueExec(9, &ins, RenderInput{TupleLens: []int{1}}, MakeVariantKey(9, 0, 0, 0), nil, &[]any{"DEFAULT", "x", int64(1)}, nil)
+		p.QueueExec(9, &ins, RenderInput{TupleLens: []int{1}}, MakeVariantKey(9, 0, 0, 0), nil,
+			&[]any{"DEFAULT", "x", int64(1)}, nil)
 	})
 	p.syncOpsFromPtrs()
 	for i := range p.ops {
 		p.ops[i].tries = p.tries
 	}
-	if _, err := RenderMySQLBatch(p.ops, MySQLRenderOptions{Flavor: &MySQLFlavor{}}); !errors.Is(err, ErrWireNotApplicable) {
+	if _, err := RenderMySQLBatch(p.ops,
+		MySQLRenderOptions{Flavor: &MySQLFlavor{}}); !errors.Is(err, ErrWireNotApplicable) {
 		t.Fatalf("an INSERT in a block whose rows cannot be gated: %v", err)
 	}
 
 	// a statement without a slot for its gates (only one that generated code did not render)
-	noSlot := &QueryDescriptor{Name: "NoSlot", StmtID: 212, StmtVerb: VerbUpdate, Segments: []string{"UPDATE t SET a = 1"}}
+	noSlot := &QueryDescriptor{Name: "NoSlot", StmtID: 212, StmtVerb: VerbUpdate,
+		Segments: []string{"UPDATE t SET a = 1"}}
 	p = NewPipeline(context.Background(), nil, NewStmtCache(), nil, false, EngineMySQL)
 	try(p, func(p *Pipeline) {
 		p.QueueExec(noSlot.StmtID, noSlot, RenderInput{}, MakeVariantKey(noSlot.StmtID, 0, 0, 0), nil, nil, nil)
@@ -387,7 +401,8 @@ func TestMySQLTryNotApplicable(t *testing.T) {
 	for i := range p.ops {
 		p.ops[i].tries = p.tries
 	}
-	if _, err := RenderMySQLBatch(p.ops, MySQLRenderOptions{Flavor: &MySQLFlavor{}}); fallbackReasonOf(err) != FallbackStatement {
+	if _, err := RenderMySQLBatch(p.ops,
+		MySQLRenderOptions{Flavor: &MySQLFlavor{}}); fallbackReasonOf(err) != FallbackStatement {
 		t.Fatalf("a statement in a block with no place for its gates: %v", err)
 	}
 }
@@ -396,7 +411,9 @@ func TestMySQLTryNotApplicable(t *testing.T) {
 // consumer reports its unresolved value there, the batch going on; a state out of range is an error.
 func TestMySQLTryApplyCaughtValues(t *testing.T) {
 	t.Parallel()
-	b := &MySQLBatch{nOps: 2, sum: []sumCol{{kind: sumCount, op: 0}, {kind: sumTryFail, op: 0}, {kind: sumTryRef, op: 0}}}
+	b := &MySQLBatch{nOps: 2, sum: []sumCol{
+		{kind: sumCount, op: 0}, {kind: sumTryFail, op: 0}, {kind: sumTryRef, op: 0},
+	}}
 	for _, c := range []struct {
 		state, ref int64
 		wantErr    bool

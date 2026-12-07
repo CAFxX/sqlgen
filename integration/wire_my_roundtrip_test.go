@@ -35,7 +35,9 @@ var myNetSeq atomic.Int64
 // (it needs db.Conn); one stays idle and warm so connection establishment is never measured. On the
 // mysqlwire pool that connection's pipeline companion is opened right away too (myWarmCompanion), so a
 // measurement never includes opening it either.
-func myOpenCounted(t testing.TB, dsn string, wire bool, mutate func(*mysql.Config), snoops ...*snoop) (db *sql.DB, turns *atomic.Int64) {
+func myOpenCounted(
+	t testing.TB, dsn string, wire bool, mutate func(*mysql.Config), snoops ...*snoop,
+) (db *sql.DB, turns *atomic.Int64) {
 	t.Helper()
 	cfg, err := mysql.ParseDSN(dsn)
 	if err != nil {
@@ -100,7 +102,8 @@ func myWarmCompanion(t testing.TB, db *sql.DB) {
 		if !ok {
 			return fmt.Errorf("%T is not a wire.TxPipeliner", dc)
 		}
-		err := tp.ExecTxPipeline(ctx, nil, []rt.PipelineOp{{Desc: myWarmDesc, Decorators: rt.OpDecorators{AssertRows: -1}}})
+		err := tp.ExecTxPipeline(ctx, nil,
+			[]rt.PipelineOp{{Desc: myWarmDesc, Decorators: rt.OpDecorators{AssertRows: -1}}})
 		if errors.Is(err, rt.ErrWireNotApplicable) {
 			return nil
 		}
@@ -157,7 +160,8 @@ func myConnID(t testing.TB, db *sql.DB) int64 {
 	defer cache.Close()
 	var f *rt.RowFuture[int64]
 	if err := rt.RunPipelineTx(ctx, db, cache, nil, true, rt.EngineMySQL, nil, nil, func(p *rt.Pipeline) error {
-		f = rt.QueueRow[int64](p, myConnIDDesc.StmtID, myConnIDDesc, rt.RenderInput{}, rt.MakeVariantKey(myConnIDDesc.StmtID, 0, 0, 0), nil, myRawArgs(), nil,
+		f = rt.QueueRow[int64](p, myConnIDDesc.StmtID, myConnIDDesc, rt.RenderInput{},
+			rt.MakeVariantKey(myConnIDDesc.StmtID, 0, 0, 0), nil, myRawArgs(), nil,
 			func(s rt.RowScanner, d *int64) error { return s.Scan(d) })
 		return nil
 	}); err != nil {
@@ -213,15 +217,18 @@ var (
 	// it back (a condition to wait on instead of a sleep).
 	myParkDesc = &rt.QueryDescriptor{
 		Name: "Park", StmtID: 9009, StmtVerb: rt.VerbOther,
-		StaticSQL: "DO GET_LOCK(?, 60)", Segments: []string{"DO GET_LOCK(", ", 60)"}, Slots: []rt.Slot{{Kind: rt.SlotScalar}},
+		StaticSQL: "DO GET_LOCK(?, 60)", Segments: []string{"DO GET_LOCK(", ", 60)"},
+		Slots: []rt.Slot{{Kind: rt.SlotScalar}},
 	}
 	myUnparkDesc = &rt.QueryDescriptor{
 		Name: "Unpark", StmtID: 9010, StmtVerb: rt.VerbOther,
-		StaticSQL: "DO RELEASE_LOCK(?)", Segments: []string{"DO RELEASE_LOCK(", ")"}, Slots: []rt.Slot{{Kind: rt.SlotScalar}},
+		StaticSQL: "DO RELEASE_LOCK(?)", Segments: []string{"DO RELEASE_LOCK(", ")"},
+		Slots: []rt.Slot{{Kind: rt.SlotScalar}},
 	}
 	// DO SLEEP(5) alone returns 1 and no error when KILL QUERY interrupts it; as part of a larger statement
 	// the interruption is error 1317.
-	myKillableDesc   = myStaticDesc(9005, "Killable", rt.VerbUpdate, "UPDATE sg_items SET score = score WHERE id = 2 AND SLEEP(5) = 0")
+	myKillableDesc = myStaticDesc(9005, "Killable", rt.VerbUpdate,
+		"UPDATE sg_items SET score = score WHERE id = 2 AND SLEEP(5) = 0")
 	myConnIDDesc     = myStaticDesc(9006, "ConnID", rt.VerbSelect, "SELECT CONNECTION_ID()")
 	myDeallocDesc    = myStaticDesc(9007, "Dealloc", rt.VerbOther, "DEALLOCATE PREPARE sqlgen_s")
 	myWarmDesc       = myStaticDesc(9008, "Warm", rt.VerbOther, "DO 0")
@@ -232,7 +239,8 @@ var (
 		StaticSQL: "UPDATE sg_items SET score = score + ? WHERE id = ?",
 		Segments:  []string{"UPDATE sg_items SET score = score + ", " WHERE ", "id = ", "", ""},
 		Slots: []rt.Slot{
-			{Kind: rt.SlotScalar}, {Kind: rt.SlotBranchGuardOpen}, {Kind: rt.SlotScalar}, {Kind: rt.SlotBranchGuardClose},
+			{Kind: rt.SlotScalar}, {Kind: rt.SlotBranchGuardOpen},
+			{Kind: rt.SlotScalar}, {Kind: rt.SlotBranchGuardClose},
 		},
 	}
 )
@@ -270,7 +278,9 @@ func myPark(t *testing.T, e engine, admin *sql.DB) (lockName string, parked, rel
 		t.Helper()
 		eventually(t, "a batch is parked", func() bool { // the monitor's own statement mentions the text too: skip it
 			var n int
-			err := admin.QueryRow("SELECT COUNT(*) FROM "+e.processlist()+" WHERE id <> CONNECTION_ID() AND command = 'Query' AND info LIKE '%DO GET_LOCK(%' AND info LIKE ?", "%"+lockName+"%").Scan(&n)
+			err := admin.QueryRow("SELECT COUNT(*) FROM "+e.processlist()+
+				" WHERE id <> CONNECTION_ID() AND command = 'Query' AND info LIKE '%DO GET_LOCK(%' AND info LIKE ?",
+				"%"+lockName+"%").Scan(&n)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -331,7 +341,8 @@ func myRawArgs(args ...any) *[]any {
 
 // myQueue queues a hand-written exec statement on p.
 func myQueue(p *myq.Pipeline, desc *rt.QueryDescriptor, args ...any) *runtime.ExecFuture {
-	return (*runtime.ExecFuture)((*rt.Pipeline)(p.Runtime()).QueueExec(desc.StmtID, desc, rt.RenderInput{}, rt.MakeVariantKey(desc.StmtID, 0, 0, 0), nil, myRawArgs(args...), nil))
+	return (*runtime.ExecFuture)((*rt.Pipeline)(p.Runtime()).QueueExec(desc.StmtID, desc, rt.RenderInput{},
+		rt.MakeVariantKey(desc.StmtID, 0, 0, 0), nil, myRawArgs(args...), nil))
 }
 
 // myQueueSleep queues DO SLEEP(secs).
@@ -350,14 +361,17 @@ type myWorkload struct {
 }
 
 func myMixedN(n int) myWorkload {
-	return myWorkload{fmt.Sprintf("%d guarded updates + read + If/Else + assertion", n), int64(n) + 5, func(ctx context.Context, q *myq.Queries) error {
+	return myWorkload{fmt.Sprintf("%d guarded updates + read + If/Else + assertion", n), int64(n) + 5, func(
+		ctx context.Context, q *myq.Queries,
+	) error {
 		return q.PipelineTx(ctx, nil, func(p *myq.Pipeline) error {
 			for i := 0; i < n; i++ {
 				p.AddScoreOne(1, int64(i%4)+1).AssertRows(1)
 			}
 			get := p.GetItem(1).AssertFound()
 			p.If(get.Found(),
-				func(p *myq.Pipeline) { p.AddScoreOne(-1, 1).AssertRows(1) }).Else(func(p *myq.Pipeline) { p.AddScoreOne(7, 3).AssertRows(1) })
+				func(p *myq.Pipeline) { p.AddScoreOne(-1, 1).AssertRows(1) }).Else(
+				func(p *myq.Pipeline) { p.AddScoreOne(7, 3).AssertRows(1) })
 			p.ItemsByIDs([]int64{1, 2, 3})
 			return nil
 		})
@@ -417,10 +431,12 @@ func TestRealEngineMySQLWirePipelineTxIsOneRoundTrip(t *testing.T) {
 		for _, w := range loads {
 			r := results[w.name]
 			if r[1].firstSeen != 1 || r[1].warmed != 1 {
-				t.Errorf("%s: a PipelineTx must cost exactly one network turn (first-seen and warmed), got %d / %d", w.name, r[1].firstSeen, r[1].warmed)
+				t.Errorf("%s: a PipelineTx must cost exactly one network turn (first-seen and warmed), got %d / %d",
+					w.name, r[1].firstSeen, r[1].warmed)
 			}
 			if r[0].warmed < w.seqMin || r[0].firstSeen < w.seqMin {
-				t.Errorf("%s: the sequential baseline should cost at least %d turns, got first-seen=%d warmed=%d", w.name, w.seqMin, r[0].firstSeen, r[0].warmed)
+				t.Errorf("%s: the sequential baseline should cost at least %d turns, got first-seen=%d warmed=%d",
+					w.name, w.seqMin, r[0].firstSeen, r[0].warmed)
 			}
 		}
 	})
@@ -495,7 +511,8 @@ func myTurnCases() []myTurnCase {
 	// Try blocks: one that commits, one rolled back by a failed assertion and one by an Abort, nested in one that
 	// commits, then one that commits after them
 	tries := func(p *myq.Pipeline) {
-		p.Try(func(p *myq.Pipeline) { p.AddScoreOne(1, 1).AssertRows(1) }).Else(func(p *myq.Pipeline) { p.AddScoreOne(10, 1) })
+		p.Try(func(p *myq.Pipeline) { p.AddScoreOne(1, 1).AssertRows(1) }).Else(
+			func(p *myq.Pipeline) { p.AddScoreOne(10, 1) })
 		p.Try(func(p *myq.Pipeline) {
 			p.Try(func(p *myq.Pipeline) {
 				p.AddScoreOne(1, 2)
@@ -508,7 +525,8 @@ func myTurnCases() []myTurnCase {
 	}
 	return []myTurnCase{
 		{name: "PipelineTx, Try blocks, two of them rolled back", wire: 1, seqMin: 4, run: ptx(tries), undone: 2},
-		{name: "standalone Flush, Try blocks, two of them rolled back", wire: 1, seqMin: 4, run: flush(tries), undone: 2},
+		{name: "standalone Flush, Try blocks, two of them rolled back",
+			wire: 1, seqMin: 4, run: flush(tries), undone: 2},
 		{"PipelineTx", false, 1, 4, ptx(ok), nil, 0},
 		{"standalone Flush", false, 1, 4, flush(ok), nil, 0},
 		{"PipelineTx, failed assertion", false, 1, 0, ptx(failAssert), myIsAssertion, 0},
@@ -567,10 +585,12 @@ func TestRealEngineMySQLWireTurnCountsOfFlushAndFailurePaths(t *testing.T) {
 					}
 					if wire && !c.userTx {
 						if want := c.wireTurns(e); n != want {
-							t.Errorf("%s: wire path cost %d turn(s) (round %d), want exactly %d", c.name, n, round, want)
+							t.Errorf("%s: wire path cost %d turn(s) (round %d), want exactly %d",
+								c.name, n, round, want)
 						}
 					} else if c.seqMin > 0 && n < c.seqMin {
-						t.Errorf("%s (wire=%v): sequential path cost %d turn(s), want at least %d", c.name, wire, n, c.seqMin)
+						t.Errorf("%s (wire=%v): sequential path cost %d turn(s), want at least %d",
+							c.name, wire, n, c.seqMin)
 					}
 					r := cost[c.name]
 					r[wi] = n

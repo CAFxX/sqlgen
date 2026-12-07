@@ -36,14 +36,16 @@ var tryPrograms = []func(k *kv, p *rt.Pipeline, at int64){
 			k.Upd(p, 1, at+2)
 			k.Upd(p, 1, at+9).AssertRows(1)
 		}).Else(func(p *rt.Pipeline) { k.Upd(p, 10, at+3) })
-		tryq(p, func(p *rt.Pipeline) { k.Upd(p, 2, at+2).AssertRows(1) }).Else(func(p *rt.Pipeline) { k.Upd(p, 20, at+3) })
+		tryq(p, func(p *rt.Pipeline) { k.Upd(p, 2, at+2).AssertRows(1) }).Else(
+			func(p *rt.Pipeline) { k.Upd(p, 20, at+3) })
 		ifp(p, b.RolledBack(), func(p *rt.Pipeline) { k.Upd(p, 100, at+1) })
 	},
 	func(k *kv, p *rt.Pipeline, at int64) {
 		var inner *rt.Try[*rt.Pipeline]
 		outer := tryq(p, func(p *rt.Pipeline) {
 			k.Upd(p, 1, at+1)
-			inner = tryq(p, func(p *rt.Pipeline) { k.Upd(p, 1, at+2).AssertRows(0) }).Else(func(p *rt.Pipeline) { k.Upd(p, 1, at+3) })
+			inner = tryq(p, func(p *rt.Pipeline) { k.Upd(p, 1, at+2).AssertRows(0) }).Else(
+				func(p *rt.Pipeline) { k.Upd(p, 1, at+3) })
 			tryq(p, func(p *rt.Pipeline) { k.Upd(p, 1, at+2) })
 			k.Upd(p, 1, at+9).AssertRows(1)
 		}).Else(func(p *rt.Pipeline) { k.Upd(p, 50, at+3) })
@@ -116,7 +118,8 @@ const (
 
 // tryStmtRe matches the statements of the blocks; a PREPARE, EXECUTE or DEALLOCATE behind the end of a block is
 // one too, and so is every SET @sqlgen_p=-1 but the one that begins the batch.
-var tryStmtRe = regexp.MustCompile(`^(SET @sqlgen_[tu]\d+=|SET @sqlgen_q=IF\(@sqlgen_t|((RELEASE |ROLLBACK TO )?SAVEPOINT sqlgen_sp_t\d+b)$)`)
+var tryStmtRe = regexp.MustCompile(
+	`^(SET @sqlgen_[tu]\d+=|SET @sqlgen_q=IF\(@sqlgen_t|((RELEASE |ROLLBACK TO )?SAVEPOINT sqlgen_sp_t\d+b)$)`)
 
 func (f *tryFault) rewrite(text string) string {
 	f.mu.Lock()
@@ -165,7 +168,8 @@ func tryFaultRun(t *testing.T, pctx context.Context, k *kv, plain, db *sql.DB, p
 	at int64, flush bool) (string, error) {
 	t.Helper()
 	ctx := ctxT(t)
-	if _, err := plain.ExecContext(ctx, fmt.Sprintf("INSERT INTO %s (id, v) VALUES (%d, 10), (%d, 60), (%d, 20)", k.table, at+1, at+2, at+3)); err != nil {
+	if _, err := plain.ExecContext(ctx, fmt.Sprintf("INSERT INTO %s (id, v) VALUES (%d, 10), (%d, 60), (%d, 20)",
+		k.table, at+1, at+2, at+3)); err != nil {
 		t.Fatal(err)
 	}
 	var err error
@@ -262,7 +266,8 @@ func tryFaultLane(t *testing.T, e testEngine, k *kv, plain *sql.DB, lane int, at
 					case err == nil:
 						skipped++
 					case !strings.Contains(err.Error(), "sqlgen_fault"):
-						t.Errorf("%s, statement %d of %d: the pipeline failed with %v, not with the failure", name, i, sites, err)
+						t.Errorf("%s, statement %d of %d: the pipeline failed with %v, not with the failure",
+							name, i, sites, err)
 					case got != "10,60,20":
 						t.Errorf("%s, statement %d of %d: %v, and the database holds %s", name, i, sites, err, got)
 					case errors.Is(err, runtime.ErrCommittedResultUnreadable):
