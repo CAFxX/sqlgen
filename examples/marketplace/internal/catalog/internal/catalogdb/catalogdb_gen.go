@@ -9038,8 +9038,8 @@ var descSellableVariants = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Name:      "SellableVariants",
 	Package:   "catalogdb",
 	StmtVerb:  rt.VerbSelect,
-	StaticSQL: "SELECT v.id AS variant_id, v.public_id AS variant_public_id, v.sku, v.product_id\nFROM catalog.variants v\nJOIN catalog.products p ON p.tenant_id = v.tenant_id AND p.id = v.product_id\n  AND p.status = 'active'\nWHERE v.tenant_id = $1",
-	Segments:  []string{"SELECT v.id AS variant_id, v.public_id AS variant_public_id, v.sku, v.product_id\n", "FROM catalog.variants v\nJOIN catalog.products p ON p.tenant_id = v.tenant_id AND p.id = v.product_id\n  AND p.status = 'active'\nWHERE v.tenant_id = ", "", ""},
+	StaticSQL: "SELECT v.id AS variant_id, v.public_id AS variant_public_id, v.sku, v.product_id,\n       p.title || COALESCE(' (' || NULLIF(concat_ws(', ', v.color, v.size), '') || ')', '')\n         AS title\nFROM catalog.variants v\nJOIN catalog.products p ON p.tenant_id = v.tenant_id AND p.id = v.product_id\n  AND p.status = 'active'\nWHERE v.tenant_id = $1",
+	Segments:  []string{"SELECT v.id AS variant_id, v.public_id AS variant_public_id, v.sku, v.product_id,\n       p.title || COALESCE(' (' || NULLIF(concat_ws(', ', v.color, v.size), '') || ')', '')\n         AS title\n", "FROM catalog.variants v\nJOIN catalog.products p ON p.tenant_id = v.tenant_id AND p.id = v.product_id\n  AND p.status = 'active'\nWHERE v.tenant_id = ", "", ""},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotColPreds},
 		{Kind: rt.SlotScalar},
