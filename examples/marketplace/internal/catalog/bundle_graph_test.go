@@ -30,7 +30,12 @@ type graph struct {
 
 func newGraph(t *testing.T, n int) *graph {
 	t.Helper()
-	d := testpg.Get(t)
+	return newGraphIn(t, testpg.Get(t), n)
+}
+
+// newGraphIn is newGraph in the database d.
+func newGraphIn(t *testing.T, d *testpg.DB, n int) *graph {
+	t.Helper()
 	g := &graph{d: d, s: d.NewShop(t), app: d.Platform(t, platform.RoleApp)}
 	g.op = g.s.DB()
 	rows, err := g.op.Query(`INSERT INTO catalog.products (tenant_id, slug, title, category_id,
@@ -491,62 +496,127 @@ func TestBundleContainersAreBounded(t *testing.T) {
 	}
 }
 
+// linkSample is what the planner has sampled of the bundle links when it plans the guards: those
+// of the marketplace under test (before is nil), or only those that another marketplace had before
+// it was filled.
+type linkSample struct {
+	name   string
+	before func(t *testing.T, g *graph) // fills the other marketplace, of 301 products
+}
+
+var (
+	ownLinks = linkSample{name: "its own links"}
+	// one link: it seems that there is one row to find, whatever index finds it
+	oneLink = linkSample{"one link", func(t *testing.T, g *graph) {
+		g.rawEdges(t, inBundles(1))
+	}}
+	// every link goes out of one product: it seems that the product of a link narrows nothing
+	oneComponent = linkSample{"links of one component", func(t *testing.T, g *graph) {
+		g.rawEdges(t, inBundles(300))
+	}}
+	// no link is of a bundle, and every link goes into one product: it seems that the links of
+	// bundles are none, and that few steps through the products they go into find them all
+	accessoriesOnly = linkSample{"accessories only", func(t *testing.T, g *graph) {
+		for i := 1; i <= 40; i++ {
+			g.s.Relate(t, g.ids[i], "accessory_to", g.ids[0])
+		}
+	}}
+)
+
+// inEachSample runs test, in parallel, for each sample, in a database of its own that only it
+// analyzes: in the package's one the planner knows what autovacuum last saw of the other tests'
+// marketplaces. test makes its marketplaces with newGraph and calls filled once they are.
+func inEachSample(t *testing.T, samples []linkSample,
+	test func(t *testing.T, newGraph func(n int) *graph, filled func())) {
+	t.Helper()
+	for _, s := range samples {
+		t.Run(s.name, func(t *testing.T) {
+			t.Parallel()
+			d := testpg.Fresh(t)
+			d.Freeze(t)
+			newGraph := func(n int) *graph { return newGraphIn(t, d, n) }
+			filled := func() { d.Analyze(t) }
+			if s.before != nil {
+				s.before(t, newGraph(301))
+				d.Analyze(t)
+				filled = func() {}
+			}
+			test(t, newGraph, filled)
+		})
+	}
+}
+
+// inBundles is the edges that make g0 a component of each of g1 to g(n).
+func inBundles(n int) (es []edge) {
+	for i := 1; i <= n; i++ {
+		es = append(es, edge{whole: i, part: 0, qty: 1})
+	}
+	return es
+}
+
+// guardWork is the units of work of each guard of a write that adds components to g0.
+func (g *graph) guardWork(t *testing.T) map[string]float64 {
+	t.Helper()
+	db, recorded := g.d.PlatformRecording(t, platform.RoleApp)
+	slugs := []string{g.slugs[0]}
+	if err := db.Read(context.Background(), g.s.Tenant, func(p *runtime.Pipeline) error {
+		pl := catalogdb.WrapPipeline(p)
+		tenant := int64(g.s.Tenant)
+		pl.BundleContainers(tenant, slugs, catalog.MaxBundleContainers)
+		pl.BundleCycle(tenant, slugs, catalog.MaxBundleContainers+1)
+		pl.BundleChecks(tenant, slugs, catalog.MaxBundleContainers+1, catalog.MaxBundleDepth,
+			catalog.MaxBundleLinks, catalog.MaxBundleWalkLinks, catalog.MaxBundleQuantity)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	explain := g.d.Explainer(t, g.s.Tenant, testpg.PlanLimit)
+	work := map[string]float64{}
+	for _, q := range recorded.Take() {
+		for name, text := range map[string]string{"containers": "AS too_many",
+			"cycle": "up(start_id, id)", "checks": "AS verdict"} {
+			if strings.Contains(q.SQL, text) {
+				work[name] = explain(q).Work
+			}
+		}
+	}
+	if len(work) != 3 {
+		t.Fatalf("%d of the 3 guards were sent", len(work))
+	}
+	return work
+}
+
 // What the guards cost does not grow with the bundles a bundle is contained in: past
 // MaxBundleContainers they refuse, and what they read to find that is the same for any number.
 func TestBundleGuardsCostTheSameWhateverTheContainers(t *testing.T) {
 	t.Parallel()
-	work := map[int]map[string]float64{} // by containers, then guard
-	for _, containers := range []int{catalog.MaxBundleContainers + 100, 1500} {
-		g := newGraph(t, containers+1)
-		// g0 is part of every other product, written as the owner would (no counters)
-		g.s.Exec(t, `INSERT INTO catalog.product_relations (tenant_id, from_product_id,
-				to_product_id, relation, quantity)
-			SELECT $1, $2, id, 'part_of_bundle', 1 FROM unnest($3::bigint[]) AS u(id)
-			WHERE id <> $2`, g.s.Tenant, g.ids[0], g.ids)
-		refusedAs(t, fmt.Sprint(containers, " containers"), g.put(edge{whole: 0, part: 1, qty: 1}),
-			catalog.TooManyContainers)
-
-		// what the planner knows of a marketplace that has been in use for a while
-		g.s.Exec(t, `ANALYZE catalog.products`)
-		g.s.Exec(t, `ANALYZE catalog.product_relations`)
-		db, recorded := g.d.PlatformRecording(t, platform.RoleApp)
-		slugs := []string{g.slugs[0]}
-		if err := db.Read(context.Background(), g.s.Tenant, func(p *runtime.Pipeline) error {
-			pl := catalogdb.WrapPipeline(p)
-			tenant := int64(g.s.Tenant)
-			pl.BundleContainers(tenant, slugs, catalog.MaxBundleContainers)
-			pl.BundleCycle(tenant, slugs, catalog.MaxBundleContainers+1)
-			pl.BundleChecks(tenant, slugs, catalog.MaxBundleContainers+1, catalog.MaxBundleDepth,
-				catalog.MaxBundleLinks, catalog.MaxBundleWalkLinks, catalog.MaxBundleQuantity)
-			return nil
-		}); err != nil {
-			t.Fatal(err)
+	inEachSample(t, []linkSample{ownLinks, oneComponent}, func(t *testing.T,
+		newGraph func(int) *graph, filled func()) {
+		const few, many = catalog.MaxBundleContainers + 100, 1500
+		graphs := map[int]*graph{} // by containers
+		for _, containers := range []int{few, many} {
+			g := newGraph(containers + 1)
+			g.rawEdges(t, inBundles(containers)) // as the owner would (no counters)
+			refusedAs(t, fmt.Sprint(containers, " containers"),
+				g.put(edge{whole: 0, part: 1, qty: 1}), catalog.TooManyContainers)
+			graphs[containers] = g
 		}
-		explain := g.d.Explainer(t, g.s.Tenant, testpg.PlanLimit)
-		work[containers] = map[string]float64{}
-		for _, q := range recorded.Take() {
-			for name, text := range map[string]string{"containers": "AS too_many",
-				"cycle": "up(start_id, id)", "checks": "AS verdict"} {
-				if strings.Contains(q.SQL, text) {
-					work[containers][name] = explain(q).Work
-				}
+		filled()
+		work := map[int]map[string]float64{} // by containers, then guard
+		for containers, g := range graphs {
+			work[containers] = g.guardWork(t)
+			t.Logf("%d containers: %v", containers, work[containers])
+		}
+		for guard, w := range work[many] {
+			if w > 25_000 {
+				t.Errorf("%s: %.0f units of work for %d containers", guard, w, many)
+			}
+			if w > 1.2*work[few][guard] {
+				t.Errorf("%s: %.0f units of work for %d containers, %.0f for %d", guard, w, many,
+					work[few][guard], few)
 			}
 		}
-		if len(work[containers]) != 3 {
-			t.Fatalf("%d of the 3 guards were sent", len(work[containers]))
-		}
-		t.Logf("%d containers: %v", containers, work[containers])
-	}
-	few, many := work[catalog.MaxBundleContainers+100], work[1500]
-	for guard, w := range many {
-		if w > 25_000 {
-			t.Errorf("%s: %.0f units of work for 1500 containers", guard, w)
-		}
-		if w > 1.2*few[guard] {
-			t.Errorf("%s: %.0f units of work for 1500 containers, %.0f for %d", guard, w,
-				few[guard], catalog.MaxBundleContainers+100)
-		}
-	}
+	})
 }
 
 // rawEdges stores the edges as the owner would (no counters, no guards): the shapes that legal
@@ -637,44 +707,46 @@ func TestTheChecksOfABundleWriteHaveABudget(t *testing.T) {
 // each depth they are at, three times (79K units, 0.1 s). The write is accepted.
 func TestTheChecksOfABundleWriteReadSharedComponentsOnce(t *testing.T) {
 	t.Parallel()
-	const components, bundles, outer = catalog.MaxBundleLinks - 10, 49, 3
-	g := newGraph(t, 1+components+bundles*(1+outer)+1)
-	const x = 0
-	es := wide(components)
-	next := components + 1
-	for range bundles {
-		b := next
-		es = append(es, edge{whole: b, part: x, qty: 1})
-		for i := range outer {
-			es = append(es, edge{whole: b + 1 + i, part: b, qty: 1})
+	samples := []linkSample{ownLinks, oneLink, oneComponent, accessoriesOnly}
+	inEachSample(t, samples, func(t *testing.T, newGraph func(int) *graph, filled func()) {
+		const components, bundles, outer = catalog.MaxBundleLinks - 10, 49, 3
+		g := newGraph(1 + components + bundles*(1+outer) + 1)
+		const x = 0
+		es := wide(components)
+		next := components + 1
+		for range bundles {
+			b := next
+			es = append(es, edge{whole: b, part: x, qty: 1})
+			for i := range outer {
+				es = append(es, edge{whole: b + 1 + i, part: b, qty: 1})
+			}
+			next = b + 1 + outer
 		}
-		next = b + 1 + outer
-	}
-	g.rawEdges(t, es)
-	g.s.Exec(t, `ANALYZE catalog.products`)
-	g.s.Exec(t, `ANALYZE catalog.product_relations`)
-	if err := g.put(edge{whole: x, part: next, qty: 1}); err != nil {
-		t.Fatalf("a component more: %v", err)
-	}
+		g.rawEdges(t, es)
+		filled()
+		if err := g.put(edge{whole: x, part: next, qty: 1}); err != nil {
+			t.Fatalf("a component more: %v", err)
+		}
 
-	db, recorded := g.d.PlatformRecording(t, platform.RoleApp)
-	if err := db.Read(context.Background(), g.s.Tenant, func(p *runtime.Pipeline) error {
-		catalogdb.WrapPipeline(p).BundleChecks(int64(g.s.Tenant), []string{g.slugs[x]},
-			catalog.MaxBundleContainers+1, catalog.MaxBundleDepth, catalog.MaxBundleLinks,
-			catalog.MaxBundleWalkLinks, catalog.MaxBundleQuantity)
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	explain := g.d.Explainer(t, g.s.Tenant, testpg.PlanLimit)
-	for _, q := range recorded.Take() {
-		if !strings.Contains(q.SQL, "AS verdict") {
-			continue
+		db, recorded := g.d.PlatformRecording(t, platform.RoleApp)
+		if err := db.Read(context.Background(), g.s.Tenant, func(p *runtime.Pipeline) error {
+			catalogdb.WrapPipeline(p).BundleChecks(int64(g.s.Tenant), []string{g.slugs[x]},
+				catalog.MaxBundleContainers+1, catalog.MaxBundleDepth, catalog.MaxBundleLinks,
+				catalog.MaxBundleWalkLinks, catalog.MaxBundleQuantity)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
 		}
-		if w := explain(q).Work; w > 300_000 {
-			t.Errorf("%.0f units of work for the checks of the write", w)
+		explain := g.d.Explainer(t, g.s.Tenant, testpg.PlanLimit)
+		for _, q := range recorded.Take() {
+			if !strings.Contains(q.SQL, "AS verdict") {
+				continue
+			}
+			if w := explain(q).Work; w > 150_000 {
+				t.Errorf("%.0f units of work for the checks of the write", w)
+			}
 		}
-	}
+	})
 }
 
 // The bound of a component's quantity is on each component: g0 has 999,999,999,000 of g2 (through
