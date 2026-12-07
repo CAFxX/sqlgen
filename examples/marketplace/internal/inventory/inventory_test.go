@@ -211,7 +211,7 @@ func (w *world) asOwner(t *testing.T, statements func(exec func(query string, ar
 	}
 }
 
-func (w *world) reserve(h string, expires time.Time, ls ...inventory.Line) error {
+func (w *world) reserve(h string, life time.Duration, ls ...inventory.Line) error {
 	hh, err := inventory.NewHolder(h)
 	if err != nil {
 		return err
@@ -220,10 +220,23 @@ func (w *world) reserve(h string, expires time.Time, ls ...inventory.Line) error
 	if err != nil {
 		return err
 	}
-	return w.write(func(o inventory.Ops) { o.Reserve(hh, expires, l) })
+	var bad error
+	if err := w.write(func(o inventory.Ops) {
+		_, bad = o.Reserve(hh, life, inventory.Given(l))
+	}); err != nil {
+		return err
+	}
+	return bad
 }
 
-func (w *world) soon() time.Time { return time.Now().Add(time.Hour) }
+// soon is a life a test's hold does not outlive.
+func (w *world) soon() time.Duration { return time.Hour }
+
+// given is the lines as Reserve takes them.
+func given(t *testing.T, ls ...inventory.Line) runtime.Query {
+	t.Helper()
+	return inventory.Given(lines(t, ls...))
+}
 
 type itemKey struct{ variant, seller int64 }
 
@@ -447,7 +460,6 @@ func TestTheLedgerReplaysToTheBalances(t *testing.T) {
 			w := newWorld(t, 3)
 			r := rand.New(rand.NewPCG(seed, 5))
 			m := &model{items: map[itemKey]*item{}}
-			base := time.Now().UTC().Truncate(time.Second)
 			key := func() itemKey {
 				return itemKey{w.variants[r.IntN(len(w.variants))],
 					w.sellers[r.IntN(len(w.sellers))]}
@@ -508,8 +520,8 @@ func TestTheLedgerReplaysToTheBalances(t *testing.T) {
 							Quantity: 1 + r.Int64N(4)})
 					}
 					merged := lines(t, ls...)
-					expires := base.Add(time.Duration(1+r.IntN(48)) * time.Hour)
-					name = fmt.Sprint("reserve ", h, merged.All(), expires.Sub(base))
+					life := time.Duration(1+r.IntN(48)) * time.Hour
+					name = fmt.Sprint("reserve ", h, merged.All(), life)
 					// the holds that ran out on these items end first, and count for nothing
 					want := true
 					for _, l := range merged.All() {
@@ -529,7 +541,7 @@ func TestTheLedgerReplaysToTheBalances(t *testing.T) {
 							want = false
 						}
 					}
-					err := w.reserve(h, expires, merged.All()...)
+					err := w.reserve(h, life, merged.All()...)
 					if want {
 						for _, l := range merged.All() {
 							k := itemKey{l.Variant, l.Seller}

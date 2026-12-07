@@ -11,6 +11,7 @@ import (
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/catalog"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/inventory"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/migrate"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/orders"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/pricing"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/sellers"
@@ -28,6 +29,7 @@ func Migrations() []migrate.Module {
 		audit.Migrations(),
 		pricing.Migrations(),
 		inventory.Migrations(),
+		orders.Migrations(),
 	}
 }
 
