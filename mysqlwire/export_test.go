@@ -45,3 +45,14 @@ func CompanionQuery(ctx context.Context, c *sql.Conn, query string) (row []strin
 	})
 	return row, rerr
 }
+
+// OpenDBRewriting is OpenDB whose batches go through rewrite: it changes the text of every round trip of a batch
+// before it is sent. The real-engine tests use it to make a statement of a batch fail.
+func OpenDBRewriting(dsn string, rewrite func(string) string) (*sql.DB, error) {
+	c, err := NewConnector(dsn)
+	if err != nil {
+		return nil, err
+	}
+	c.(*connector).rewrite = rewrite
+	return sql.OpenDB(c), nil
+}

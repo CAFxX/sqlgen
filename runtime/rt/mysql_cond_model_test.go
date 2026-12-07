@@ -222,7 +222,7 @@ func (m *modelPipeline) build(p *Pipeline, arm []modelArm, depth int) {
 }
 
 var (
-	conditionRecordRe = regexp.MustCompile(`^SET @sqlgen_([cl]\d+)=COALESCE\((.*),0\)$`)
+	conditionRecordRe = regexp.MustCompile(`^SET @sqlgen_([ce]\d+)=COALESCE\((.*),0\)$`)
 	foldStartRe       = regexp.MustCompile(`^SET @sqlgen_w(\d+)=1$`)
 	foldRe            = regexp.MustCompile(`\(@sqlgen_w(\d+):=@sqlgen_w(\d+) AND _sqlgen_op\._sqlgen_wc(\d+)\)`)
 	mysqlVarRe        = regexp.MustCompile(`@sqlgen_\w+`)

@@ -18,19 +18,29 @@ func opLabel(op *PipelineOp) string {
 // statement is being written at a time, so one cursor serves the whole batch.
 func (r *mysqlBatchRender) cursor(i int, failGate bool) *streamCursor {
 	r.st = mysqlArgs{fl: r.o.Flavor, args: r.args[i]}
-	r.my = mysqlCursor{st: &r.st, failGate: failGate}
+	r.my = mysqlCursor{st: &r.st, failGate: failGate, scope: r.scope}
 	r.cur = streamCursor{dialect: DialectQuestion, paramIdx: 1, my: &r.my}
 	return &r.cur
 }
 
-// writeOwnGates writes the gates of an operation's enclosing If branches alone (1 when it has none).
+// writeOwnGates writes the condition under which the operation being rendered runs, given that no earlier guard
+// failed: the gates of its enclosing If branches and the scope of the Try blocks around it (1 when it has none).
 func (r *mysqlBatchRender) writeOwnGates(gates []BranchGate) {
-	if len(gates) == 0 {
+	if len(gates) == 0 && r.scope == "" {
 		r.b.WriteByte('1')
 		return
 	}
-	m := mysqlCursor{}
+	m := mysqlCursor{scope: r.scope}
 	m.writeGates(&r.b, gates, r.numBuf[:0])
+}
+
+// failVar is the variable a verdict of the operation being rendered is recorded in: @sqlgen_f (it fails the
+// batch), or @sqlgen_t<n> of the Try block n that catches it. caught reports the latter.
+func (r *mysqlBatchRender) failVar() (name string, caught bool) {
+	if c := r.at.catcher(); c != nil {
+		return mysqlTryVar('t', c.num), true
+	}
+	return "@sqlgen_f", false
 }
 
 // writeFailSet writes the statement that records operation i as the first failed guard when it is not
@@ -49,7 +59,12 @@ func (r *mysqlBatchRender) writeCount(i int, op *PipelineOp) {
 }
 
 func (r *mysqlBatchRender) writeFailSet(i int, gates []BranchGate, want *int64) {
-	r.b.WriteString("SET @sqlgen_f=IF(@sqlgen_f<0 AND (")
+	v, caught := r.failVar()
+	r.b.WriteString("SET " + v + "=IF(")
+	if !caught { // in a block, the scope says that the block has not failed yet
+		r.b.WriteString(v + "<0 AND ")
+	}
+	r.b.WriteByte('(')
 	r.writeOwnGates(gates)
 	r.b.WriteByte(')')
 	if want != nil {
@@ -61,7 +76,7 @@ func (r *mysqlBatchRender) writeFailSet(i int, gates []BranchGate, want *int64) 
 	}
 	r.b.WriteByte(',')
 	r.num(i)
-	r.b.WriteString(",@sqlgen_f);")
+	r.b.WriteString("," + v + ");")
 }
 
 func (r *mysqlBatchRender) renderOp(i int, op *PipelineOp, failGate bool) error {
@@ -77,7 +92,7 @@ func (r *mysqlBatchRender) renderOp(i int, op *PipelineOp, failGate bool) error 
 	if desc == nil {
 		return errors.New("operation without a statement descriptor")
 	}
-	if why := op.gatedNeedsSequential(); why != "" {
+	if why := op.gatedNeedsSequential(len(op.Input.BranchGates) > 0 || r.scope != ""); why != "" {
 		return NotApplicable(FallbackStatement, "%s", why)
 	}
 	if desc.readsLastInsertID() {
@@ -204,6 +219,11 @@ func (r *mysqlBatchRender) renderOp(i int, op *PipelineOp, failGate bool) error 
 	if cur.my.st.err != nil {
 		return cur.my.st.err
 	}
+	if r.scope != "" && !cur.my.gated {
+		// Only a statement that generated code did not render lacks the slots for its gates. In a Try block it would
+		// run whatever the block's state says: in an Else, after the block committed.
+		return NotApplicable(FallbackStatement, "the statement has no place for the gates of the Try blocks around it")
+	}
 	r.b.WriteByte(';')
 
 	if op.mysqlNeedsCount() {
@@ -256,7 +276,7 @@ func (r *mysqlBatchRender) renderOp(i int, op *PipelineOp, failGate bool) error 
 	}
 	for j := range dec.LeafRecs {
 		lr := &dec.LeafRecs[j]
-		if err := r.writeRecord('l', lr.CondID, lr.Cond, i, op); err != nil {
+		if err := r.writeRecord(mysqlLeafKind, lr.CondID, lr.Cond, i, op); err != nil {
 			return err
 		}
 	}
@@ -275,7 +295,7 @@ const (
 // writeLastIDReset writes the statement that resets the server's LAST_INSERT_ID() to mysqlNoID before an
 // INSERT, when the operation's own If gates are open (a statement that does not run leaves the value alone).
 func (r *mysqlBatchRender) writeLastIDReset(gates []BranchGate) {
-	if len(gates) == 0 {
+	if len(gates) == 0 && r.scope == "" {
 		r.b.WriteString("DO LAST_INSERT_ID(" + mysqlNoID + ");")
 		return
 	}
@@ -342,9 +362,15 @@ func containsFold(s, lower string) bool {
 // writeRefChecks writes, for consumer i, one check per forwarded value it uses (in argument order): when
 // its gates are open, no earlier guard failed and the value is unresolved, it records the value's ID in
 // @sqlgen_r and len(ops)+i in @sqlgen_f, which gates the consumer and everything after it off (nothing of
-// the consumer ran, so no savepoint is needed); MySQLBatch.Apply builds the *ArgError.
+// the consumer ran, so no savepoint is needed); MySQLBatch.Apply builds the *ArgError. A Try block n that
+// catches the verdict records them in @sqlgen_u<n> and @sqlgen_t<n> instead.
 func (r *mysqlBatchRender) writeRefChecks(i int, op *PipelineOp) error {
 	var err error
+	fail, caught := r.failVar()
+	vars := [2]string{"@sqlgen_r", fail}
+	if c := r.at.catcher(); caught {
+		vars[0] = mysqlTryVar('u', c.num)
+	}
 	op.forEachRef(func(ref *argRef) {
 		j := opIndex(r.ops, ref.op)
 		if j < 0 || j >= i {
@@ -353,10 +379,12 @@ func (r *mysqlBatchRender) writeRefChecks(i int, op *PipelineOp) error {
 			}
 			return
 		}
-		for _, v := range [2]byte{'r', 'f'} {
-			r.b.WriteString("SET @sqlgen_")
-			r.b.WriteByte(v)
-			r.b.WriteString("=IF(@sqlgen_f<0 AND (")
+		for k, v := range vars {
+			r.b.WriteString("SET " + v + "=IF(")
+			if !caught { // in a block, the scope says that the block has not failed yet
+				r.b.WriteString(fail + "<0 AND ")
+			}
+			r.b.WriteByte('(')
 			r.writeOwnGates(op.Input.BranchGates)
 			r.b.WriteString(") AND NOT COALESCE(@sqlgen_n")
 			r.num(j)
@@ -367,14 +395,12 @@ func (r *mysqlBatchRender) writeRefChecks(i int, op *PipelineOp) error {
 				r.b.WriteString("<>0")
 			}
 			r.b.WriteString(",0),")
-			if v == 'r' {
+			if k == 0 {
 				r.num(ref.id)
 			} else {
 				r.num(len(r.ops) + i)
 			}
-			r.b.WriteString(",@sqlgen_")
-			r.b.WriteByte(v)
-			r.b.WriteString(");")
+			r.b.WriteString("," + v + ");")
 		}
 	})
 	return err
@@ -432,6 +458,11 @@ func (c *PipelineCond) countColPred() int {
 	return 0
 }
 
+// mysqlLeafKind names the session variable @sqlgen_e<ID> that records the leaf of a compound condition whose
+// condition ID is ID (OpDecorators.LeafRecs). Each kind of variable has a letter of its own: @sqlgen_l<i> is the
+// key the INSERT at operation i generated, and condition IDs and operation indexes overlap.
+const mysqlLeafKind = 'e'
+
 // writeRecord writes `SET @sqlgen_<kind><id>=COALESCE(<cond>,0);`.
 func (r *mysqlBatchRender) writeRecord(kind byte, id int, c *PipelineCond, i int, op *PipelineOp) error {
 	r.b.WriteString("SET @sqlgen_")
@@ -482,7 +513,8 @@ func (r *mysqlBatchRender) writeCond(c *PipelineCond, i int, op *PipelineOp) err
 
 func (r *mysqlBatchRender) writeLeaf(c *PipelineCond, i int, op *PipelineOp) error {
 	if c.recorded != 0 {
-		r.b.WriteString("COALESCE(@sqlgen_l")
+		r.b.WriteString("COALESCE(@sqlgen_")
+		r.b.WriteByte(mysqlLeafKind)
 		r.num(c.recorded)
 		r.b.WriteString(",0)")
 		return nil
@@ -491,7 +523,7 @@ func (r *mysqlBatchRender) writeLeaf(c *PipelineCond, i int, op *PipelineOp) err
 		r.b.WriteByte('0')
 		return nil
 	}
-	gated := len(op.Input.BranchGates) > 0
+	gated := len(op.Input.BranchGates) > 0 || r.scope != ""
 	if gated {
 		r.b.WriteString("IF(")
 		r.writeOwnGates(op.Input.BranchGates)
@@ -542,7 +574,8 @@ var dummyGates [65]BranchGate
 // arguments), summary included.
 func estimateMySQLOpBytes(fl *MySQLFlavor, op *PipelineOp, args []any) int {
 	in := op.Input
-	numGates := len(in.BranchGates)
+	// A gate over the outcome of a Try block is written out, and each block around the operation adds a term.
+	numGates := gateUnits(in.BranchGates) + mysqlScopeTerms(op)
 	// The failure gate counts as one more gate.
 	if numGates+1 < len(dummyGates) {
 		in.BranchGates = dummyGates[:numGates+1]
