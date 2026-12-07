@@ -2549,14 +2549,7 @@ func resolveImports(cfg *Config, stmts []*compiledStmt, runtimePkg, rtPkg string
 	hasStream := false
 	hasIter := false
 
-	type usedType struct {
-		stmt, goType string
-		at           []any // where the type is declared
-		index        int   // the statement
-	}
-	var used []usedType
-
-	for i, s := range stmts {
+	for _, s := range stmts {
 		if s.IsStatic && s.Kind != KindSubquery {
 			hasStatic = true
 		}
@@ -2566,25 +2559,7 @@ func resolveImports(cfg *Config, stmts []*compiledStmt, runtimePkg, rtPkg string
 		if s.CanStream {
 			hasStream = true
 		}
-		checkType := func(t string) {
-			used = append(used, usedType{s.Name, t, []any{"sql"}, i})
-			for prefix, pkg := range autoImportPrefixes {
-				search := t
-				for {
-					idx := strings.Index(search, prefix)
-					if idx < 0 {
-						break
-					}
-					if idx == 0 || !isIdentContByte(search[idx-1]) {
-						impSet[pkg] = true
-						break
-					}
-					search = search[idx+len(prefix):]
-				}
-			}
-		}
 		for _, p := range s.Params {
-			checkType(p.GoType)
 			if p.HasSort {
 				hasSort = true
 				if p.ElemGoType == "[]byte" || p.ElemGoType == "[]uint8" {
@@ -2596,24 +2571,27 @@ func resolveImports(cfg *Config, stmts []*compiledStmt, runtimePkg, rtPkg string
 					hasSort = true
 				}
 				for _, f := range p.Tuple.Fields {
-					checkType(f.GoType)
 					if f.HasSort && (f.GoType == "[]byte" || f.GoType == "[]uint8") {
 						hasByteSliceSort = true
 					}
 				}
 			}
 		}
-		for _, c := range s.Cols {
-			checkType(c.GoType)
-		}
-		for j, cd := range s.Conds {
-			for _, p := range cd.Params {
-				n := len(used)
-				checkType(p.GoType)
-				for k := n; k < len(used); k++ {
-					used[k].stmt = fmt.Sprintf("%s: cond %q", s.Name, cd.Name)
-					used[k].at = []any{"conds", j, "sql"}
+	}
+	used := declaredTypes(stmts)
+	for _, u := range used {
+		for prefix, pkg := range autoImportPrefixes {
+			search := u.goType
+			for {
+				idx := strings.Index(search, prefix)
+				if idx < 0 {
+					break
 				}
+				if idx == 0 || !isIdentContByte(search[idx-1]) {
+					impSet[pkg] = true
+					break
+				}
+				search = search[idx+len(prefix):]
 			}
 		}
 	}
@@ -2648,7 +2626,7 @@ func resolveImports(cfg *Config, stmts []*compiledStmt, runtimePkg, rtPkg string
 	for _, u := range used {
 		for _, pkg := range qualifiedPackages(u.goType) {
 			if !known[pkg] {
-				return nil, inStatement(u.index, at(fmt.Errorf("statement %s: type %q uses package %q which is not imported; add its import path to extra_imports", u.stmt, u.goType, pkg), u.at...))
+				return nil, inStatement(u.index, at(fmt.Errorf("statement %s: type %q uses package %q which is not imported; add its import path to extra_imports", u.owner, u.goType, pkg), u.at...))
 			}
 		}
 	}
