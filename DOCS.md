@@ -250,7 +250,7 @@ statements:
   - Complex expressions without a trailing identifier (e.g., `COUNT(*):int64` without `AS alias`) MUST include `AS <alias>:type`.
 - **Column and parameter restrictions**:
   - Conditional output columns must come after all unconditional ones, and a statement may have at most 64 unconditional output columns; `sqlgen` rejects anything else.
-  - A parameter whose Go name would shadow a generated local (e.g. `:in:string`) is renamed with a `Param` suffix (`inParam`).
+  - A parameter whose Go name would shadow a generated local (e.g. `:in:string`) is renamed with a `Param` suffix (`inParam`), and so is one spelled like the package of a declared type (`:slog` next to a `slog.Level` column).
 - **Checked against the database**: the declared types are never read from a database when generating; `sqlgen-verify` (section 1, "Verifying against a database") compares them, and their nullability, with a development database.
 - **Single-Column vs. Struct Return Types**:
   - A `kind: one` or `kind: many` statement with **exactly 1 output column and no `result_type`** returns that column's value directly: `(T, error)` for `one`, `([]T, error)` and `iter.Seq2[T, error]` for `many`, and `*runtime.RowFuture[T]` / `*runtime.SliceFuture[T]` in a pipeline. `T` is whatever the column is declared as: `int64`, `time.Time`, `[]byte`, a pointer or nullable type (`*string`), a named type from another package.
@@ -1628,9 +1628,12 @@ The generated file never re-declares runtime symbols: everything user-facing fro
 - a block whose constructor is a name above, another statement's generated name, a `result_type` or a tuple struct name, or that another statement declares with other parameters (section 2.5): the error names both places;
 - a statement named like one of the methods above: `statement name "Close" collides with a method generated on *Queries / *Pipeline; rename it`;
 - a `result_type` (or a tuple struct name such as `[]Queries(...)`) equal to a package-level name above: `statement Q: result_type "Queries" collides with a type or function declared in every generated file; rename it`.
-- a `result_type` or tuple struct name equal to a name generated for a statement (`<Stmt>Cols`, `<Stmt>Order`, `<Stmt>Seek`, and for a statement with `conds:` the type `<Stmt>Conds` and the function `<Stmt>Where`): `sqlgen: result_type "GetAccountConds" collides with a name generated for statement GetAccount; rename the result_type`.
+- a `result_type` or tuple struct name equal to a name generated for a statement (`<Stmt>Cols`, `<Stmt>Order`, `<Stmt>Seek`, and for a statement with `conds:` the type `<Stmt>Conds` and the function `<Stmt>Where`): `sqlgen: result_type "GetAccountConds" collides with a name generated for statement GetAccount; rename the result_type`;
+- a tuple struct named like a row struct (`result_type: Key` and `[]Key(...)`, or `[]GetAccountRow(...)`), or two statements whose names spell one generated helper (`A` with an `Arg[T]` and `APipeline`);
+- a column, parameter or tuple field **type** spelled like something the file declares that is not a row or tuple struct (`:x:New`, `[]GetAccountCols`). The generated file would resolve the type to its own declaration, not to yours: `sqlgen: statement GetAccount: parameter "x" has type "New", and New is also the name of a declaration of every generated file; ...: rename one of the two`;
+- a row or tuple struct that holds itself by value, directly or through others (`SELECT parent:Account` with `result_type: Account`). Row and tuple structs are otherwise usable as types (`parent:*Account`, `members:[]Account`).
 
-Rename the statement or `result_type` (for example `Queries` to `QueryRecord`).
+Rename the statement, `result_type`, tuple struct or your type (for example `Queries` to `QueryRecord`).
 
 ## 4. Known divergences
 

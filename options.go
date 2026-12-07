@@ -365,9 +365,9 @@ func optionSignature(params []paramDef) string {
 }
 
 // blockOptions collects the option constructors of a package and checks that each name means one signature
-// and collides with no other package-level identifier of the generated file. rowStructs and tupleStructs are
-// the names of the result types and tuple structs the file declares.
-func blockOptions(stmts []*compiledStmt, rowStructs, tupleStructs []string) ([]*blockOption, error) {
+// and collides with no other package-level identifier of the generated file. taken maps those identifiers to
+// what declares them; the constructors are added to it.
+func blockOptions(stmts []*compiledStmt, taken map[string]string) ([]*blockOption, error) {
 	byName := map[string]*blockOption{}
 	var out []*blockOption
 	for i, cs := range stmts {
@@ -386,21 +386,6 @@ func blockOptions(stmts []*compiledStmt, rowStructs, tupleStructs []string) ([]*
 		}
 	}
 
-	taken := map[string]string{}
-	for n := range reservedTypeNames {
-		taken[n] = "a declaration of every generated file"
-	}
-	for _, n := range rowStructs {
-		taken[n] = "a result_type or row struct"
-	}
-	for _, n := range tupleStructs {
-		taken[n] = "a tuple struct"
-	}
-	for _, cs := range stmts {
-		for _, n := range cs.generatedNames() {
-			taken[n] = "a name generated for statement " + cs.Name
-		}
-	}
 	for _, o := range out {
 		names := []string{o.name}
 		if o.hasArgs() {
