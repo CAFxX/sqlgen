@@ -212,7 +212,7 @@ func setupFz(t *testing.T, db *sql.DB) {
 
 // shortGC lets CockroachDB drop the old versions of a fuzz table after a few seconds instead of the default
 // hours: the suite deletes and reloads the table thousands of times, which would otherwise pile up in the
-// compose stack's 1 GiB in-memory store until the node dies.
+// compose stack's 4 GiB store until the node dies.
 func shortGC(t *testing.T, db *sql.DB, table string) {
 	t.Helper()
 	var version string

@@ -43,7 +43,7 @@ services:
     tmpfs: ["/cockroach/cockroach-data:size=4g"]
     ports: ["${SQLGEN_COCKROACH_PORT:-54326}:26257"]
     healthcheck:
-      test: ["CMD-SHELL", "[ -f /tmp/.sqlgen-gc ] || { cockroach sql --insecure -e 'ALTER RANGE default CONFIGURE ZONE USING gc.ttlseconds = 600' && touch /tmp/.sqlgen-gc; }; cockroach sql --insecure -e 'select 1'"]
+      test: ["CMD-SHELL", "[ -f /cockroach/cockroach-data/.sqlgen-gc ] || { cockroach sql --insecure -e 'ALTER RANGE default CONFIGURE ZONE USING gc.ttlseconds = 600' && touch /cockroach/cockroach-data/.sqlgen-gc; }; cockroach sql --insecure -e 'select 1'"]
       start_period: 30s
       start_interval: 1s
       interval: 3s
