@@ -228,8 +228,9 @@ const (
 	// (RenderMySQLBatch with InTx, which only a third-party driver asks for: mysqlwire runs every pipeline there
 	// sequentially).
 	FallbackTry = rt.FallbackTry
-	// FallbackProbing: the wire driver does not know yet what the server runs (mysqlwire: another connection
-	// is probing it, or the last probe was inconclusive and the next waits a few seconds). Transient.
+	// FallbackProbing: the wire driver does not know yet what the server runs (mysqlwire: the last probe was
+	// inconclusive and the next waits a few seconds, or the pipeline waited for one probe and another is still
+	// running). Transient.
 	FallbackProbing = rt.FallbackProbing
 	// NumFallbackReasons is the length of CacheStats.FallbackReasons.
 	NumFallbackReasons = rt.NumFallbackReasons

@@ -613,7 +613,14 @@ func TestConnectPipeDoesNotWaitOnceProbed(t *testing.T) {
 	}
 }
 
-// The connector's own clock is the wall clock.
+func closedChan() chan struct{} {
+	ch := make(chan struct{})
+	close(ch)
+	return ch
+}
+
+// The connector's own clock is the wall clock: an inconclusive attempt, which wakes those that wait for it, starts a
+// cool-down by it.
 func TestConnectorClock(t *testing.T) {
 	t.Parallel()
 	c := &connector{}
@@ -621,20 +628,27 @@ func TestConnectorClock(t *testing.T) {
 	if got := c.clock(); got.Before(before) {
 		t.Fatalf("clock %v before %v", got, before)
 	}
-	if probing, err := c.startAttempt(); !probing || err != nil {
+	if probing, err := c.startAttempt(context.Background()); !probing || err != nil {
 		t.Fatalf("the first attempt: probing %v, err %v", probing, err)
 	}
+	waiters := c.probing
 	c.endAttempt(true)
-	if _, err := c.startAttempt(); !errors.Is(err, errCoolingDown) {
+	select {
+	case <-waiters:
+	default:
+		t.Fatal("the end of the attempt does not wake those that wait for it")
+	}
+	if _, err := c.startAttempt(context.Background()); !errors.Is(err, errCoolingDown) {
 		t.Fatalf("after an inconclusive attempt: %v", err)
 	}
 }
 
-// gatedConnector opens capable companions; the first waits for gate (or for its context) before it connects.
+// gatedConnector opens capable companions; the first waits for gate (or for its context) before it connects. It
+// counts the dials, and those that began before gate closed.
 type gatedConnector struct {
-	dials   atomic.Int32
-	entered chan struct{} // closed once the first dial has begun
-	gate    chan struct{}
+	dials, early atomic.Int32
+	entered      chan struct{} // closed once the first dial has begun
+	gate         chan struct{}
 }
 
 func (g *gatedConnector) Connect(ctx context.Context) (driver.Conn, error) {
@@ -645,66 +659,68 @@ func (g *gatedConnector) Connect(ctx context.Context) (driver.Conn, error) {
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
+		return capableConn(), nil
+	}
+	select {
+	case <-g.gate:
+	default:
+		g.early.Add(1)
 	}
 	return capableConn(), nil
 }
 
 func (g *gatedConnector) Driver() driver.Driver { return fakeDriver{} }
 
-// While what the server runs is unknown, one pipeline at a time dials and probes it: those that ask meanwhile do
-// not dial, nor wait for its verdict, but run sequentially at once (errProbing). Once it is known, each opens its own
-// companion.
+// While what the server runs is unknown, one pipeline at a time dials and probes it: those that ask meanwhile
+// neither dial nor probe, nor run sequentially, but wait for its verdict, and then each opens its own companion.
 func TestOnePipelineAtATimeProbes(t *testing.T) {
 	t.Parallel()
 	g := &gatedConnector{entered: make(chan struct{}), gate: make(chan struct{})}
 	c := &connector{multi: g}
-	first := make(chan error, 1)
-	go func() {
-		cn, err := c.connectPipe(context.Background())
-		if err == nil && cn == nil {
-			err = errors.New("no companion")
-		}
-		first <- err
-	}()
-	<-g.entered
-	// The others return without waiting; the deadline only bounds a regression in which they would wait.
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	const callers = 16
 	var wg sync.WaitGroup
-	for range 16 {
+	for i := range callers {
 		wg.Go(func() {
-			if cn, err := c.connectPipe(ctx); cn != nil || !errors.Is(err, errProbing) {
-				t.Errorf("while another probes: cn = %v, err = %v", cn, err)
+			if i > 0 {
+				<-g.entered // the others come while the first one probes
+			}
+			if cn, err := c.connectPipe(context.Background()); cn == nil || err != nil {
+				t.Errorf("caller %d: cn = %v, err = %v", i, cn, err)
 			}
 		})
 	}
-	wg.Wait()
-	if n := g.dials.Load(); n != 1 {
-		t.Fatalf("%d dials while one probes", n)
-	}
+	<-g.entered
 	close(g.gate)
-	if err := <-first; err != nil {
-		t.Fatal(err)
-	}
-	for range 4 {
-		wg.Go(func() {
-			if cn, err := c.connectPipe(ctx); cn == nil || err != nil {
-				t.Errorf("once probed: cn = %v, err = %v", cn, err)
-			}
-		})
-	}
 	wg.Wait()
-	if n := g.dials.Load(); n != 5 {
-		t.Fatalf("%d dials, want 5", n)
+	if n, early := g.dials.Load(), g.early.Load(); n != callers || early != 0 {
+		t.Fatalf("%d dials, %d of them while the first probed", n, early)
 	}
 }
 
-// A pipeline that starts while the server is being probed, or in the cool-down after an inconclusive probe, runs
-// sequentially, filed under FallbackProbing: a pipeline that requires the wire fails, saying so.
+// A caller waits for one attempt at most, and no longer than its context: behind one attempt that is still
+// unknown and another already probing, it runs sequentially (errProbing).
+func TestWaitForAnAttemptIsBounded(t *testing.T) {
+	t.Parallel()
+	// The attempt waited for has ended (closed), and another is in flight (not nil) as the caller looks again.
+	c := &connector{probing: closedChan()}
+	if probing, err := c.startAttempt(context.Background()); probing || !errors.Is(err, errProbing) {
+		t.Fatalf("behind two attempts: probing %v, err %v", probing, err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	c = &connector{probing: make(chan struct{})}
+	if probing, err := c.startAttempt(ctx); probing || !errors.Is(err, context.Canceled) {
+		t.Fatalf("a caller whose context ended: probing %v, err %v", probing, err)
+	}
+}
+
+// A pipeline that would wait for more than one attempt to probe the server, or that starts in the cool-down after an
+// inconclusive one, runs sequentially, filed under FallbackProbing: a pipeline that requires the wire fails, saying
+// so.
 func TestPipelineWhileProbingFallsBack(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]*connector{
-		"another probes": {probing: true},
+		"another probes": {probing: closedChan()},
 		"cooling down":   {retryAt: time.Unix(1<<40, 0)},
 	} {
 		c.loc = time.UTC

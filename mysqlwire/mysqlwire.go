@@ -114,10 +114,10 @@ type connector struct {
 	savepoints bool
 
 	// While what the server runs is unknown (capUnknown), one attempt at a time opens a companion and probes it
-	// (probing), and after an attempt whose init or probe ended with no verdict (noVerdict) none does before
-	// retryAt: a server that keeps failing that way is not dialled by every pipeline. The pipelines that ask
-	// meanwhile run sequentially (startAttempt). now is the clock (nil: time.Now); tests set it.
-	probing bool
+	// (probing: closed when it ends), and after an attempt whose init or probe ended with no verdict (noVerdict)
+	// none does before retryAt: a server that keeps failing that way is not dialled by every pipeline
+	// (startAttempt). now is the clock (nil: time.Now); tests set it.
+	probing chan struct{}
 	retryAt time.Time
 	now     func() time.Time
 
@@ -132,10 +132,10 @@ type connector struct {
 const retryInterval = 5 * time.Second
 
 // errProbing and errCoolingDown are why no companion is opened while what the server runs is unknown (the pipeline
-// runs sequentially, filed under rt.FallbackProbing: see userConn.pipeline): another attempt is probing the server,
-// or the last one was inconclusive and retryInterval has not passed.
+// runs sequentially, filed under rt.FallbackProbing: see userConn.pipeline): another attempt is probing the server
+// after the one waited for, or the last one was inconclusive and retryInterval has not passed.
 var (
-	errProbing     = errors.New("mysqlwire: another connection is probing the server")
+	errProbing     = errors.New("mysqlwire: another connection is still probing the server")
 	errCoolingDown = errors.New("mysqlwire: the last attempt to probe the server was inconclusive, not trying again yet")
 )
 
@@ -146,21 +146,40 @@ func (c *connector) clock() time.Time {
 	return time.Now()
 }
 
-// startAttempt decides whether a companion may be opened now. Once what the server runs is known, any number may;
-// before, one attempt at a time (probing: the caller ends it with endAttempt), and none during the cool-down.
-func (c *connector) startAttempt() (probing bool, err error) {
+// startAttempt decides whether a companion may be opened now. Once what the server runs is known, any number may.
+// Before, one attempt at a time probes it (probing: the caller ends it with endAttempt): the others wait for its
+// verdict, for one attempt at most (errProbing behind it) and no longer than ctx, rather than dial and probe too
+// or run sequentially; during the cool-down none is opened (errCoolingDown).
+func (c *connector) startAttempt(ctx context.Context) (probing bool, err error) {
+	for waited := false; ; waited = true {
+		inFlight, probing, err := c.claimAttempt(waited)
+		if inFlight == nil {
+			return probing, err
+		}
+		select {
+		case <-inFlight:
+		case <-ctx.Done():
+			return false, ctx.Err()
+		}
+	}
+}
+
+// claimAttempt is one step of startAttempt: the attempt to wait for (inFlight), or the decision.
+func (c *connector) claimAttempt(waited bool) (inFlight chan struct{}, probing bool, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	switch {
 	case c.state != capUnknown:
-		return false, nil
-	case c.probing:
-		return false, errProbing
+		return nil, false, nil
+	case c.probing != nil && waited:
+		return nil, false, errProbing
+	case c.probing != nil:
+		return c.probing, false, nil
 	case c.clock().Before(c.retryAt):
-		return false, errCoolingDown
+		return nil, false, errCoolingDown
 	}
-	c.probing = true
-	return true, nil
+	c.probing = make(chan struct{})
+	return nil, true, nil
 }
 
 // endAttempt ends the attempt that startAttempt began, and starts the cool-down when it was inconclusive: its init or
@@ -168,7 +187,8 @@ func (c *connector) startAttempt() (probing bool, err error) {
 func (c *connector) endAttempt(inconclusive bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.probing = false
+	close(c.probing)
+	c.probing = nil
 	if inconclusive && c.state == capUnknown {
 		c.retryAt = c.clock().Add(retryInterval)
 	}
@@ -192,7 +212,7 @@ func (c *connector) Connect(ctx context.Context) (driver.Conn, error) {
 // with nothing left open, when the server cannot run pipelines; err is a failure to connect, or errProbing or
 // errCoolingDown (startAttempt).
 func (c *connector) connectPipe(ctx context.Context) (*conn, error) {
-	probing, err := c.startAttempt()
+	probing, err := c.startAttempt(ctx)
 	if err != nil {
 		return nil, err
 	}
