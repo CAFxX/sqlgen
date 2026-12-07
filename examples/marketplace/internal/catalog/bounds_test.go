@@ -492,6 +492,95 @@ func TestImportsOfTheSameNewProductsTakeTurns(t *testing.T) {
 	}
 }
 
+// A bundle write relates only the parts it held before the bundle graph's lock. Here the part is
+// created while the write waits for the graph, and the writer of its variants then holds it and
+// waits for the graph too: the bundle write, which saw the new part after its wait, counted the
+// part's bundles at the counter the other held, and the two deadlocked.
+func TestBundleWritesRelateOnlyThePartsTheyHeld(t *testing.T) {
+	t.Parallel()
+	d := testpg.Get(t)
+	s := d.NewShop(t)
+	for _, slug := range []string{"held", "whole"} {
+		s.Exec(t, `INSERT INTO catalog.products (tenant_id, slug, title, category_id)
+			VALUES ($1, $2, 'P', $3)`, s.Tenant, slug, s.Category)
+	}
+	pool := d.Open(t, platform.RoleApp, false)
+	// run flushes the writes of one pipeline over tx
+	run := func(tx *sql.Tx, write func(c catalog.Ops)) error {
+		pl := catalogdb.New(pool).WithTx(tx).Pipeline(context.Background())
+		write(catalog.In(pl.Runtime(), s.Tenant))
+		return pl.Flush()
+	}
+	bundle := func(part string) func(c catalog.Ops) {
+		return func(c catalog.Ops) {
+			queued(c.ImportRelations([]catalog.RelationInput{{FromSlug: part, ToSlug: "whole",
+				Relation: catalog.PartOfBundle, Quantity: ptr(int32(1))}}))
+		}
+	}
+	// inTurn runs the writes and commits on a goroutine of its own
+	inTurn := func(tx *sql.Tx, write func(c catalog.Ops)) <-chan error {
+		done := make(chan error, 1)
+		go func() {
+			err := run(tx, write)
+			if err == nil {
+				err = tx.Commit()
+			}
+			done <- err
+		}()
+		return done
+	}
+	// the rollbacks run in the reverse order of the Begins: the graph's holder first
+	late, _ := testpg.BeginScoped(t, pool, s.Tenant, nil)
+	variants, _ := testpg.BeginScoped(t, pool, s.Tenant, nil)
+	graph, pid := testpg.BeginScoped(t, pool, s.Tenant, nil)
+	if err := run(graph, bundle("held")); err != nil {
+		t.Fatal(err)
+	}
+	lateDone := inTurn(late, bundle("new"))
+	testpg.WaitBlockedBy(t, pool, pid, 1, lateDone)
+	s.Exec(t, `INSERT INTO catalog.products (tenant_id, slug, title, category_id)
+		VALUES ($1, 'new', 'P', $2)`, s.Tenant, s.Category)
+	if err := run(variants, func(c catalog.Ops) {
+		c.ImportVariants([]catalog.VariantInput{{ProductSlug: "new", SKU: "NEW-1"}})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	variantsDone := inTurn(variants, bundle("new"))
+	testpg.WaitBlockedBy(t, pool, pid, 2, variantsDone)
+	if err := graph.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-lateDone; err != nil {
+		t.Errorf("the bundle write that waited for the graph: %v", err)
+	}
+	if err := <-variantsDone; err != nil {
+		t.Errorf("the writer of the variants and then of a bundle: %v", err)
+	}
+	var bundles int
+	if err := s.DB().QueryRow(`SELECT bundles FROM catalog.product_sizes z
+		JOIN catalog.products p ON p.tenant_id = z.tenant_id AND p.id = z.product_id
+		WHERE p.tenant_id = $1 AND p.slug = 'new'`, int64(s.Tenant)).Scan(&bundles); err != nil {
+		t.Fatal(err)
+	}
+	if bundles != 1 {
+		t.Errorf("the new part is counted in %d bundles, want 1", bundles)
+	}
+	// the held parts are forwarded within the pipeline: a bundle write is still one round trip
+	app, turns := d.PlatformCounting(t, platform.RoleApp)
+	for i, part := range []string{"held", "new"} { // the first warms the statement shapes
+		before := turns.Count()
+		if err := app.Write(context.Background(), s.Tenant, func(p *runtime.Pipeline) error {
+			bundle(part)(catalog.In(p, s.Tenant))
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if got := turns.Count() - before; i > 0 && got != 1 {
+			t.Errorf("a bundle write took %d round trips, want 1", got)
+		}
+	}
+}
+
 // The writers of products and of their children take their locks in one order (ARCHITECTURE.md,
 // "Locks are taken in one global order"), so that many of them at once over the same few products
 // take turns and the server detects no deadlock (the retrying Write hides one: the test counts

@@ -3966,20 +3966,19 @@ type paramsLockProducts struct {
 }
 
 var descLockProducts = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
-	Name:        "LockProducts",
-	Package:     "catalogdb",
-	StmtVerb:    rt.VerbSelect,
-	TopOrderBy:  true,
-	SortKeys:    []string{"p.id"},
-	SortKeyMods: []string{""},
-	Segments:    []string{"SELECT p.id ", "FROM catalog.products p\nWHERE p.tenant_id = ", " AND p.slug IN (", ")\n", "ORDER BY p.id\nFOR NO KEY UPDATE"},
+	Name:     "LockProducts",
+	Package:  "catalogdb",
+	StmtVerb: rt.VerbSelect,
+	Segments: []string{"SELECT CAST(ARRAY(\n  SELECT p.id FROM catalog.products p\n  WHERE p.tenant_id = ", " AND p.slug IN (", ")\n  ORDER BY p.id\n  FOR NO KEY UPDATE) AS text) AS held", "", ""},
 	Slots: []rt.Slot{
-		{Kind: rt.SlotColPreds},
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotSlice},
+		{Kind: rt.SlotColPreds},
 		{Kind: rt.SlotSelectGuardHaving},
 	},
-	NumSlices: 1,
+	ResultCols: []string{"held"},
+	ResultExpr: "CAST(ARRAY(\n  SELECT p.id FROM catalog.products p\n  WHERE p.tenant_id =  AND p.slug IN ()\n  ORDER BY p.id\n  FOR NO KEY UPDATE) AS text)",
+	NumSlices:  1,
 })
 
 func expandLockProductsParams(dst *[]any, dialect rt.Dialect, p paramsLockProducts) error {
@@ -3993,6 +3992,10 @@ func expandLockProductsParams(dst *[]any, dialect rt.Dialect, p paramsLockProduc
 		*dst = append(*dst, v)
 	}
 	return nil
+}
+
+func expandLockProductsArgs(dst *[]any, dialect rt.Dialect, params any) error {
+	return expandLockProductsParams(dst, dialect, params.(paramsLockProducts))
 }
 
 func computeLockProductsKey(p paramsLockProducts) (rt.VariantKey, uint64, uint64, int) {
@@ -4010,82 +4013,47 @@ func computeLockProductsKey(p paramsLockProducts) (rt.VariantKey, uint64, uint64
 	return vk, colMask, flagMask, approxArgs
 }
 
-func (q *Queries) LockProducts(ctx context.Context, tenantID int64, slugs []string) (sql.Result, error) {
-	totalRows := len(slugs)
-	if totalRows == 0 {
-		return nil, rt.EmptySliceError("catalogdb.LockProducts", "Slugs")
-	}
-	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 1, 1) {
-		return nil, &runtime.CollectionTooLargeError{Statement: "LockProducts", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 1, 1)}
-	}
+// LockProductsQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
+func LockProductsQuery(tenantID int64, slugs []string) runtime.Query {
 	p := paramsLockProducts{
 		TenantID: tenantID,
 		Slugs:    slugs,
 	}
 	_, colMask, flagMask, _ := computeLockProductsKey(p)
-	shapeTag := rt.ComputeBatchShapeTag(colMask, flagMask)
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 1)
-	firstChunk := q.cache.PlanBatchChunk(descLockProducts.StmtID, colMask, flagMask, totalRows, maxRows, true)
-	txCache := q.txCache
-	var autoTx *sql.Tx
-	if txCache == nil && firstChunk < totalRows {
-		var err error
-		autoTx, err = q.db.BeginTx(ctx, nil)
-		if err != nil {
-			return nil, err
-		}
-		txCache = rt.NewTxStmtCache(autoTx)
-		defer func() { _ = txCache.Close() }()
+	var sliceLensBuf [1]int
+	sliceLensBuf[0] = len(p.Slugs)
+	in := rt.RenderInput{
+		ColMask:   colMask,
+		FlagMask:  flagMask,
+		SliceLens: sliceLensBuf[:],
 	}
-	defer rt.BeginParts(q.txCache, firstChunk < totalRows).End()
-	var batchRes rt.BatchExecResult
-	for offset := 0; offset < totalRows; {
-		chunkSize := firstChunk
-		if offset > 0 {
-			chunkSize = q.cache.PlanBatchChunk(descLockProducts.StmtID, colMask, flagMask, totalRows-offset, maxRows, false)
-		}
-		chunkRows := slugs[offset : offset+chunkSize]
-		chunkP := p
-		chunkP.Slugs = chunkRows
-		vk, _, _, approxArgs := computeLockProductsKey(chunkP)
-		argBuf := rt.AcquireArgsCap(approxArgs)
-		_ = expandLockProductsParams(argBuf, sqlDialect, chunkP)
-		var sliceLensBuf [1]int
-		sliceLensBuf[0] = len(chunkP.Slugs)
-		in := rt.RenderInput{
-			ColMask:   colMask,
-			FlagMask:  flagMask,
-			SliceLens: sliceLensBuf[:],
-		}
-		res, err := q.cache.Exec(ctx, q.db, txCache, q.usePrepared, vk, descLockProducts.StmtID, shapeTag, chunkSize, nil, sqlDialect, descLockProducts, &in, (*argBuf)...)
-		rt.ReleaseArgs(argBuf)
-		if err != nil {
-			if autoTx != nil {
-				_ = autoTx.Rollback()
-			}
-			return nil, err
-		}
-		rt.AddResult(&batchRes, res)
-		offset += chunkSize
-	}
-	if autoTx != nil {
-		if err := rt.CommitTx(ctx, autoTx); err != nil {
-			return nil, err
-		}
-	}
-	return batchRes, nil
+	return rt.NewQuery(descLockProducts, in, p, expandLockProductsArgs)
 }
 
-func (pl *Pipeline) LockProducts(tenantID int64, slugs []string) *runtime.ExecFuture {
+func scanLockProductsRow(scanner interface{ Scan(...any) error }, dst *string, colMask uint64) error {
+	_ = colMask
+	var item string
+	scanDest := [1]any{&item}
+	scanSlice := scanDest[:1]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) LockProducts(ctx context.Context, tenantID int64, slugs []string) (string, error) {
+	var zero string
 	p := paramsLockProducts{
 		TenantID: tenantID,
 		Slugs:    slugs,
 	}
 	vk, colMask, flagMask, approxArgs := computeLockProductsKey(p)
+	_ = colMask
 	argBuf := rt.AcquireArgsCap(approxArgs)
-	expandErr := expandLockProductsParams(argBuf, sqlDialect, p)
-	if len(p.Slugs) > rt.MaxRowsPerStatement(sqlDialect, 1, 1) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "LockProducts", Package: "catalogdb", Items: len(p.Slugs), Limit: rt.MaxRowsPerStatement(sqlDialect, 1, 1), Pipeline: true}
+	defer rt.ReleaseArgs(argBuf)
+	if err := expandLockProductsParams(argBuf, sqlDialect, p); err != nil {
+		return zero, err
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = len(p.Slugs)
@@ -4094,8 +4062,39 @@ func (pl *Pipeline) LockProducts(tenantID int64, slugs []string) *runtime.ExecFu
 		FlagMask:  flagMask,
 		SliceLens: sliceLensBuf[:],
 	}
-	fut := pl.p.QueueExec(descLockProducts.StmtID, descLockProducts, in, vk, nil, argBuf, expandErr)
-	return (*runtime.ExecFuture)(fut)
+	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descLockProducts.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descLockProducts, &in, (*argBuf)...)
+	if err != nil {
+		return zero, err
+	}
+	var item string
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanLockProductsRow(sqlRow, &item, colMask))
+	_ = ms.Release()
+	if err != nil {
+		return zero, err
+	}
+	return item, nil
+}
+
+func (pl *Pipeline) LockProducts(tenantID int64, slugs []string) *runtime.RowFuture[string] {
+	p := paramsLockProducts{
+		TenantID: tenantID,
+		Slugs:    slugs,
+	}
+	vk, colMask, flagMask, approxArgs := computeLockProductsKey(p)
+	argBuf := rt.AcquireArgsCap(approxArgs)
+	expandErr := expandLockProductsParams(argBuf, sqlDialect, p)
+	var sliceLensBuf [1]int
+	sliceLensBuf[0] = len(p.Slugs)
+	in := rt.RenderInput{
+		ColMask:   colMask,
+		FlagMask:  flagMask,
+		SliceLens: sliceLensBuf[:],
+	}
+	fut := rt.QueueRow(pl.p, descLockProducts.StmtID, descLockProducts, in, vk, nil, argBuf, expandErr,
+		func(rs rt.RowScanner, dst *string) error { return scanLockProductsRow(rs, dst, colMask) },
+	)
+	return (*runtime.RowFuture[string])(fut)
 }
 
 // ImportProductsCols selects output columns of ImportProducts: OR the ImportProductsCol<X> constants together. The zero value
@@ -5914,6 +5913,7 @@ func (pl *Pipeline) ListImages(tenantID int64, productID runtime.Arg[int64], sel
 type paramsImportRelations struct {
 	Relations []RelationInput
 	TenantID  int64
+	Held      string
 }
 
 var descImportRelations = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
@@ -5921,10 +5921,11 @@ var descImportRelations = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	Package:    "catalogdb",
 	StmtVerb:   rt.VerbSelect,
 	DataModCTE: true,
-	HoistWith:  true, WithSeg: 5, WithEnd: 255, WithMain: 256,
-	Segments: []string{"WITH incoming AS (\n  SELECT CASE WHEN r.relation IN ('compatible_with', 'substitute_for')\n           THEN LEAST(f.id, t.id) ELSE f.id END AS from_product_id,\n         CASE WHEN r.relation IN ('compatible_with', 'substitute_for')\n           THEN GREATEST(f.id, t.id) ELSE t.id END AS to_product_id,\n         r.relation, r.quantity\n  FROM (VALUES ", ")\n    AS r(from_slug, to_slug, relation, quantity)\n  JOIN catalog.products f ON f.tenant_id = ", " AND f.slug = r.from_slug\n  JOIN catalog.products t ON t.tenant_id = ", " AND t.slug = r.to_slug\n), written AS (\n  INSERT INTO catalog.product_relations (tenant_id, from_product_id, to_product_id,\n    relation, quantity)\n  SELECT ", ", i.from_product_id, i.to_product_id, i.relation, i.quantity\n  FROM incoming i\n  ON CONFLICT DO NOTHING\n  RETURNING from_product_id, relation\n), counted AS (\n  INSERT INTO catalog.product_sizes (tenant_id, product_id, bundles)\n  SELECT ", ", w.from_product_id, count(*) FROM written w\n  WHERE w.relation = 'part_of_bundle'\n  GROUP BY w.from_product_id ORDER BY w.from_product_id\n  ON CONFLICT (tenant_id, product_id) DO UPDATE\n    SET bundles = catalog.product_sizes.bundles + EXCLUDED.bundles\n)\nSELECT w.from_product_id AS product_id ", "FROM written w", ""},
+	HoistWith:  true, WithSeg: 6, WithEnd: 255, WithMain: 256,
+	Segments: []string{"WITH incoming AS (\n  SELECT CASE WHEN r.relation IN ('compatible_with', 'substitute_for')\n           THEN LEAST(f.id, t.id) ELSE f.id END AS from_product_id,\n         CASE WHEN r.relation IN ('compatible_with', 'substitute_for')\n           THEN GREATEST(f.id, t.id) ELSE t.id END AS to_product_id,\n         r.relation, r.quantity\n  FROM (VALUES ", ")\n    AS r(from_slug, to_slug, relation, quantity)\n  JOIN catalog.products f ON f.tenant_id = ", " AND f.slug = r.from_slug\n  JOIN catalog.products t ON t.tenant_id = ", " AND t.slug = r.to_slug\n  WHERE r.relation <> 'part_of_bundle' OR f.id = ANY(CAST(", " AS bigint[]))\n), written AS (\n  INSERT INTO catalog.product_relations (tenant_id, from_product_id, to_product_id,\n    relation, quantity)\n  SELECT ", ", i.from_product_id, i.to_product_id, i.relation, i.quantity\n  FROM incoming i\n  ON CONFLICT DO NOTHING\n  RETURNING from_product_id, relation\n), counted AS (\n  INSERT INTO catalog.product_sizes (tenant_id, product_id, bundles)\n  SELECT ", ", w.from_product_id, count(*) FROM written w\n  WHERE w.relation = 'part_of_bundle'\n  GROUP BY w.from_product_id ORDER BY w.from_product_id\n  ON CONFLICT (tenant_id, product_id) DO UPDATE\n    SET bundles = catalog.product_sizes.bundles + EXCLUDED.bundles\n)\nSELECT w.from_product_id AS product_id ", "FROM written w", ""},
 	Slots: []rt.Slot{
 		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"", ", ", ", ", ",\n    ", "::integer"}, NumFields: 4}},
+		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotScalar},
 		{Kind: rt.SlotScalar},
@@ -5949,6 +5950,27 @@ func expandImportRelationsParams(dst *[]any, dialect rt.Dialect, p paramsImportR
 	}
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.Held)
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.TenantID)
+	return nil
+}
+
+func expandImportRelationsPipelineParams(dst *[]any, dialect rt.Dialect, p paramsImportRelations, h *rt.Pipeline, fwd0 runtime.Arg[string]) error {
+	_ = dialect
+	_ = p
+	if len(p.Relations) == 0 {
+		return rt.EmptySliceError("catalogdb.ImportRelations", "Relations")
+	}
+	for i := range p.Relations {
+		*dst = append(*dst, p.Relations[i].FromSlug)
+		*dst = append(*dst, p.Relations[i].ToSlug)
+		*dst = append(*dst, p.Relations[i].Relation)
+		*dst = append(*dst, p.Relations[i].Quantity)
+	}
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, rt.BindArg(h, "catalogdb.ImportRelations", "Held", fwd0))
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.TenantID)
 	return nil
@@ -5965,7 +5987,7 @@ func computeImportRelationsKey(p paramsImportRelations) (rt.VariantKey, uint64, 
 	var orderSpec rt.Order
 	var hasSeek bool
 	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
-	approxArgs := 6
+	approxArgs := 7
 	var d0 uint64
 	d0 = uint64(len(p.Relations))
 	approxArgs += len(p.Relations) * 4
@@ -5974,10 +5996,11 @@ func computeImportRelationsKey(p paramsImportRelations) (rt.VariantKey, uint64, 
 }
 
 // ImportRelationsQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func ImportRelationsQuery(relations []RelationInput, tenantID int64) runtime.Query {
+func ImportRelationsQuery(relations []RelationInput, tenantID int64, held string) runtime.Query {
 	p := paramsImportRelations{
 		Relations: relations,
 		TenantID:  tenantID,
+		Held:      held,
 	}
 	_, colMask, flagMask, _ := computeImportRelationsKey(p)
 	var tupleLensBuf [1]int
@@ -6002,17 +6025,18 @@ func scanImportRelationsRow(scanner interface{ Scan(...any) error }, dst *int64,
 	return nil
 }
 
-func (q *Queries) ImportRelations(ctx context.Context, relations []RelationInput, tenantID int64) ([]int64, error) {
+func (q *Queries) ImportRelations(ctx context.Context, relations []RelationInput, tenantID int64, held string) ([]int64, error) {
 	totalRows := len(relations)
-	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 4, 4) {
-		return nil, &runtime.CollectionTooLargeError{Statement: "ImportRelations", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 4, 4)}
+	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 5, 4) {
+		return nil, &runtime.CollectionTooLargeError{Statement: "ImportRelations", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 5, 4)}
 	}
 	p := paramsImportRelations{
 		Relations: relations,
 		TenantID:  tenantID,
+		Held:      held,
 	}
 	_, colMask, flagMask, _ := computeImportRelationsKey(p)
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 4, 4)
+	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 5, 4)
 	firstChunk := q.cache.PlanBatchChunk(descImportRelations.StmtID, colMask, flagMask, totalRows, maxRows, false)
 	targetQ := q
 	var autoTx *sql.Tx
@@ -6025,7 +6049,7 @@ func (q *Queries) ImportRelations(ctx context.Context, relations []RelationInput
 		targetQ = q.WithTx(autoTx)
 		defer func() { _ = targetQ.Close() }()
 	}
-	out, err := runtime.AppendTo(nil, targetQ.ImportRelationsSeq(ctx, relations, tenantID))
+	out, err := runtime.AppendTo(nil, targetQ.ImportRelationsSeq(ctx, relations, tenantID, held))
 	if autoTx != nil {
 		if err != nil {
 			_ = autoTx.Rollback()
@@ -6038,7 +6062,7 @@ func (q *Queries) ImportRelations(ctx context.Context, relations []RelationInput
 	return out, err
 }
 
-func (q *Queries) ImportRelationsSeq(ctx context.Context, relations []RelationInput, tenantID int64) iter.Seq2[int64, error] {
+func (q *Queries) ImportRelationsSeq(ctx context.Context, relations []RelationInput, tenantID int64, held string) iter.Seq2[int64, error] {
 	return func(yield func(int64, error) bool) {
 		var zero int64
 		totalRows := len(relations)
@@ -6046,17 +6070,18 @@ func (q *Queries) ImportRelationsSeq(ctx context.Context, relations []RelationIn
 			yield(zero, rt.EmptySliceError("catalogdb.ImportRelations", "Relations"))
 			return
 		}
-		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 4, 4) {
-			yield(zero, &runtime.CollectionTooLargeError{Statement: "ImportRelations", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 4, 4)})
+		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 5, 4) {
+			yield(zero, &runtime.CollectionTooLargeError{Statement: "ImportRelations", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 5, 4)})
 			return
 		}
 		p := paramsImportRelations{
 			Relations: relations,
 			TenantID:  tenantID,
+			Held:      held,
 		}
 		_, colMask, flagMask, _ := computeImportRelationsKey(p)
 		shapeTag := rt.ComputeBatchShapeTag(colMask, flagMask)
-		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 4, 4)
+		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 5, 4)
 		firstChunk := q.cache.PlanBatchChunk(descImportRelations.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var ms *rt.ManagedStmt
@@ -6109,16 +6134,16 @@ func (q *Queries) ImportRelationsSeq(ctx context.Context, relations []RelationIn
 	}
 }
 
-func (pl *Pipeline) ImportRelations(relations []RelationInput, tenantID int64) *runtime.SliceFuture[int64] {
+func (pl *Pipeline) ImportRelations(relations []RelationInput, tenantID int64, held runtime.Arg[string]) *runtime.SliceFuture[int64] {
 	p := paramsImportRelations{
 		Relations: relations,
 		TenantID:  tenantID,
 	}
 	vk, colMask, flagMask, approxArgs := computeImportRelationsKey(p)
 	argBuf := rt.AcquireArgsCap(approxArgs)
-	expandErr := expandImportRelationsParams(argBuf, sqlDialect, p)
-	if len(p.Relations) > rt.MaxRowsPerStatement(sqlDialect, 4, 4) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "ImportRelations", Package: "catalogdb", Items: len(p.Relations), Limit: rt.MaxRowsPerStatement(sqlDialect, 4, 4), Pipeline: true}
+	expandErr := expandImportRelationsPipelineParams(argBuf, sqlDialect, p, pl.p, held)
+	if len(p.Relations) > rt.MaxRowsPerStatement(sqlDialect, 5, 4) && expandErr == nil {
+		expandErr = &runtime.CollectionTooLargeError{Statement: "ImportRelations", Package: "catalogdb", Items: len(p.Relations), Limit: rt.MaxRowsPerStatement(sqlDialect, 5, 4), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Relations)
@@ -6130,6 +6155,7 @@ func (pl *Pipeline) ImportRelations(relations []RelationInput, tenantID int64) *
 	fut := rt.QueueSlice(pl.p, descImportRelations.StmtID, descImportRelations, in, vk, nil, argBuf, expandErr,
 		func(rs rt.RowScanner, dst *int64) error { return scanImportRelationsRow(rs, dst, colMask) },
 	)
+	pl.p.BindForwarded()
 	return (*runtime.SliceFuture[int64])(fut)
 }
 

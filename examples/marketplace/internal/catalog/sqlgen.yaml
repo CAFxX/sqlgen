@@ -368,14 +368,17 @@ statements:
   # ends: the products' place in the order every writer takes its locks in (ARCHITECTURE.md, "Locks
   # are taken in one global order"), for the writes that would otherwise lock them in another
   # order (ImportProducts: as its join returns them) or later (a bundle write: after the bundle
-  # graph's lock).
+  # graph's lock). Returns the ids it holds as one value, the text of a bigint[] (a forwarded value
+  # is a scalar; see DOGFOOD.md, finding 10), for a bundle write: a product created while the write
+  # waited for the graph's lock is one it does not hold, and must not relate.
   - name: LockProducts
-    kind: exec
+    kind: one
     sql: |
-      SELECT p.id FROM catalog.products p
-      WHERE p.tenant_id = :tenant_id:int64 AND p.slug IN (:slugs:[]string)
-      ORDER BY p.id
-      FOR NO KEY UPDATE
+      SELECT CAST(ARRAY(
+        SELECT p.id FROM catalog.products p
+        WHERE p.tenant_id = :tenant_id:int64 AND p.slug IN (:slugs:[]string)
+        ORDER BY p.id
+        FOR NO KEY UPDATE) AS text) AS held:string
 
   # Brand and category are named by slug. Returns the id of every product written. Behind
   # LockProducts, which holds the products that exist; the new ones are inserted in slug order, so
@@ -571,7 +574,8 @@ statements:
   # ---- Relation graph ----
 
   # Symmetric relations (compatible_with, substitute_for) are stored once, smaller id first: the
-  # statement canonicalises, the table constraint insists.
+  # statement canonicalises, the table constraint insists. A bundle edge is written only when its
+  # part is among :held, the products LockProducts holds (a write without bundle edges passes '{}').
   - name: ImportRelations
     kind: many
     sql: |
@@ -586,6 +590,7 @@ statements:
           AS r(from_slug, to_slug, relation, quantity)
         JOIN catalog.products f ON f.tenant_id = :tenant_id:int64 AND f.slug = r.from_slug
         JOIN catalog.products t ON t.tenant_id = :tenant_id AND t.slug = r.to_slug
+        WHERE r.relation <> 'part_of_bundle' OR f.id = ANY(CAST(:held:Arg[string] AS bigint[]))
       ), written AS (
         INSERT INTO catalog.product_relations (tenant_id, from_product_id, to_product_id,
           relation, quantity)
