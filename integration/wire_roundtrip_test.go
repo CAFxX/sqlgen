@@ -91,9 +91,9 @@ func countingDBWithRTT(t testing.TB, dsn string, wire bool, rtt time.Duration, s
 	} else {
 		db = sql.OpenDB(stdlib.GetConnector(*cfg, noPing))
 	}
-	// Two connections, one kept idle and warm, so that connection establishment (startup, authentication)
-	// is never measured.
-	db.SetMaxOpenConns(2)
+	// Two connections kept idle and warm, so that connection establishment (startup, authentication) is never
+	// measured. No limit on open ones: a statement run in a transaction is then prepared before the run returns,
+	// never in the background, where it could add its turn to a later measurement.
 	db.SetMaxIdleConns(2)
 	t.Cleanup(func() { _ = db.Close() })
 	return db, turns, writes

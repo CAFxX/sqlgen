@@ -132,7 +132,7 @@ func TestRealEngineMySQLWireFailurePathsLeaveTheConnectionClean(t *testing.T) {
 		seedItems(t, db)
 		ctx := ctxT(t)
 		wdb, turns := myOpenCounted(t, e.dsn, true, nil)
-		wdb.SetMaxOpenConns(1) // every run, a sequential one's statement promotions included, on the one checked below
+		wdb.SetMaxOpenConns(1) // every run on the one connection checked below, with nothing prepared beside it
 		q := myq.New(wdb)
 		defer q.Close()
 		id := myConnID(t, wdb)

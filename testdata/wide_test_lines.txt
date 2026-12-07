@@ -39,7 +39,7 @@
 3 integration/keyset_kspg_test.go
 3 integration/keyset_kssl_test.go
 6 integration/lexing_differential_test.go
-32 integration/nested_test.go
+33 integration/nested_test.go
 1 integration/order_wide_test.go
 5 integration/retry_test.go
 4 integration/rows_deadlock_test.go

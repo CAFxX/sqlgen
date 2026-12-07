@@ -147,7 +147,6 @@ func TestRealEngineTryBlocks(t *testing.T) {
 		}
 		for i, wire := range []bool{false, true} {
 			db, turns := crossOpen(t, e, wire)
-			db.SetMaxOpenConns(2) // a joined transaction prepares on the pool
 			d := runtime.Open(db)
 			t.Cleanup(func() { _ = d.Close() })
 			ctx := ctxT(t)
@@ -199,7 +198,8 @@ func TestRealEngineTryBlocks(t *testing.T) {
 
 // tryRoundTrips measures what a pipeline of three writes, two of them in blocks of which one is rolled back,
 // costs on the connections of db's wire driver: one round trip on pgxwire, which WireRequired accepts; one per
-// statement on mysqlwire, which WireRequired refuses with nothing sent.
+// statement on mysqlwire, which WireRequired refuses with nothing sent. db's pool has no limit (crossOpen), so
+// the warm-up run returns with the statement prepared and nothing runs beside the measured one.
 func (f nestedFixture) tryRoundTrips(t *testing.T, e engine, admin, db *sql.DB, turns *atomic.Int64, base int) {
 	t.Helper()
 	ctx := ctxT(t)

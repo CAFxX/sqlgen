@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 const (
@@ -108,13 +109,7 @@ type txState struct {
 
 	tx    *sql.Tx
 	scope *txScope // own, or the one every TxStmtCache of tx shares in the registry (txScopes)
-	// promotions are the statement promotions the transaction started (tryPromoteLocked): they wait for a
-	// connection the transaction may hold, so they are awaited only once it ended (awaitPromotions).
-	promotions sync.WaitGroup
-	// runtimeEnds: the runtime began the transaction and ends it, then awaits its promotions. A transaction the
-	// caller began starts none: nobody would await them.
-	runtimeEnds bool
-	own         txScope
+	own   txScope
 	// registered: this TxStmtCache holds a reference to scope in the registry. Guarded by mu.
 	registered bool
 }
@@ -179,14 +174,13 @@ func registerTxStmtCache(tx *sql.Tx) *TxStmtCache {
 func newRegisteredTxStmtCache(tx *sql.Tx) *TxStmtCache {
 	tc := registerTxStmtCache(tx)
 	tc.scope.managed = true // before the callback can see it
-	tc.state.runtimeEnds = true
 	return tc
 }
 
 // newFieldTxStmtCache is the cache of a transaction runtime.DB's InTx begins and ends. Its scope is its own:
 // whoever shares the transaction is handed the Tx that holds it (or gets the *sql.Tx from it, see publish).
 func newFieldTxStmtCache(tx *sql.Tx) *TxStmtCache {
-	state := &txState{tx: tx, runtimeEnds: true}
+	state := &txState{tx: tx}
 	state.own.managed = true
 	state.own.expires = true
 	state.scope = &state.own
@@ -196,7 +190,7 @@ func newFieldTxStmtCache(tx *sql.Tx) *TxStmtCache {
 // newPrivateTxStmtCache is NewTxStmtCache for a transaction the runtime began around one pipeline and shows
 // to nobody: whatever fails rolls it back at once, so there is nothing to remember or to share.
 func newPrivateTxStmtCache(tx *sql.Tx) *TxStmtCache {
-	state := &txState{tx: tx, runtimeEnds: true}
+	state := &txState{tx: tx}
 	state.own.private = true
 	state.scope = &state.own
 	return newTxStmtCache(state)
@@ -230,13 +224,6 @@ func (tc *TxStmtCache) end() {
 		tc.expired.Store(true)
 	}
 	_ = tc.Close()
-}
-
-// awaitPromotions waits for the statement promotions the transaction started. The runtime calls it once it
-// ended a transaction of its own, which gave its connection back: the statements its caller runs next find them
-// prepared. Calling it while the transaction holds its connection may wait forever.
-func (tc *TxStmtCache) awaitPromotions() {
-	tc.state.promotions.Wait()
 }
 
 // Tx returns the underlying *sql.Tx, handing it out: while a nested transaction is open, its savepoint is sent
@@ -417,8 +404,8 @@ type cacheShard struct {
 	maxPrepared      int
 	maxPreparedProt  int
 	promoteThreshold uint8
-	// promotingInBackground: a statement of the shard is being prepared in the background (tryPromoteLocked).
-	promotingInBackground bool
+	// preparingInBackground: a statement of the shard is being prepared in the background (tryPromoteLocked).
+	preparingInBackground bool
 
 	preparedHits   uint64
 	partialHits    uint64
@@ -757,6 +744,11 @@ type StmtCache struct {
 	maxBatchParams int
 	closed         atomic.Bool
 
+	// The background prepares (prepareInBackground): Close cancels closing, then waits for them.
+	closing       context.Context
+	cancelClosing context.CancelFunc
+	background    sync.WaitGroup
+
 	batchMu       sync.RWMutex
 	batchTrackers map[batchShapeKey]*batchShapeTracker
 
@@ -790,6 +782,7 @@ func NewStmtCache(opts ...CacheOption) *StmtCache {
 		wireOff:        cfg.Wire == WireOff,
 		unprepared:     cfg.Unprepared,
 	}
+	c.closing, c.cancelClosing = context.WithCancel(context.Background())
 
 	perShardPartial := 0
 	if cfg.MaxSQLVariants > 0 {
@@ -1069,12 +1062,10 @@ func (s *cacheShard) admitToTier1Locked(
 //
 // The statement is prepared on the pool, db.PrepareContext, which takes a connection of it. txCache is set when
 // the caller holds one, its transaction's: on a pool with a limit (SetMaxOpenConns) every other connection
-// may be taken, by transactions that may themselves wait for this one (a transaction of the caller's, around
-// a pipeline that runs in one of its own), so waiting for a connection could wait forever. The caller then
-// runs the statement as text. In a transaction the runtime ends, the statement is prepared in the background,
-// which the runtime awaits once the transaction gave its connection back (TxStmtCache.awaitPromotions); in one
-// the caller began it stays in Tier 1, for a call outside such a transaction to promote. A pool of one
-// connection keeps what it always did: its transactions run their statements as text.
+// may be taken, by work that may itself wait for this call or this transaction, so neither ever waits for one:
+// the caller runs the statement as text and it is prepared in the background (prepareInBackground), at most one
+// per shard, hence per statement, at a time. A pool of one connection leaves the statements of its transactions
+// as text.
 func (c *StmtCache) tryPromoteLocked(
 	ctx context.Context,
 	db *sql.DB,
@@ -1094,7 +1085,9 @@ func (c *StmtCache) tryPromoteLocked(
 		maxOpen = db.Stats().MaxOpenConnections
 	}
 	background := maxOpen > 0
-	if background && (maxOpen == 1 || !txCache.state.runtimeEnds || sh.promotingInBackground) || sh.preparedProb.len+sh.preparedProt.len >= sh.maxPrepared && sh.victimOutranks(freq) {
+	// closed is read under sh.mu, which Close takes after setting it: every background.Go precedes its Wait.
+	skip := background && (maxOpen == 1 || sh.preparingInBackground || c.closed.Load())
+	if skip || sh.preparedProb.len+sh.preparedProt.len >= sh.maxPrepared && sh.victimOutranks(freq) {
 		if entry.tier == tierNone {
 			// Standalone entry (Tier-1 admission was refused): it is on no list, so nothing
 			// else would ever remove it from the map and the map would grow without bound.
@@ -1107,17 +1100,11 @@ func (c *StmtCache) tryPromoteLocked(
 
 	entry.preparing = true
 	if background {
-		// One per shard at a time: a full pool keeps at most numCacheShards goroutines waiting.
-		sh.promotingInBackground = true
-		sh.mu.Unlock()
-		txCache.state.promotions.Go(func() {
-			prepared, err := db.PrepareContext(ctx, s)
-			sh.mu.Lock()
-			sh.promotingInBackground = false
-			if ms, _, _ := c.finishPromotionLocked(sh, shardIdx, entry, s, prepared, err, stmtID, shapeTag, batchSize, fastSlot); ms != nil {
-				_ = ms.Release() // the reference a caller would have held
-			}
+		sh.preparingInBackground = true
+		c.background.Go(func() {
+			c.prepareInBackground(ctx, db, sh, shardIdx, entry, s, stmtID, shapeTag, batchSize, fastSlot)
 		})
+		sh.mu.Unlock()
 		return nil, s, nil
 	}
 	sh.mu.Unlock()
@@ -1126,6 +1113,37 @@ func (c *StmtCache) tryPromoteLocked(
 
 	sh.mu.Lock()
 	return c.finishPromotionLocked(sh, shardIdx, entry, s, prepared, err, stmtID, shapeTag, batchSize, fastSlot)
+}
+
+// backgroundPrepareTimeout bounds a background prepare, the wait for its connection included.
+const backgroundPrepareTimeout = 5 * time.Second
+
+// prepareInBackground promotes entry for a caller that must not wait for a connection. It outlives the call,
+// so it keeps ctx's values but not its cancellation: backgroundPrepareTimeout bounds it and Close cancels it.
+// A failure leaves the statement for a later call to prepare.
+func (c *StmtCache) prepareInBackground(
+	ctx context.Context,
+	db *sql.DB,
+	sh *cacheShard,
+	shardIdx int,
+	entry *cacheEntry,
+	s string,
+	stmtID uint32,
+	shapeTag uint64,
+	batchSize int,
+	fastSlot *atomic.Pointer[ManagedStmt],
+) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), backgroundPrepareTimeout)
+	defer cancel()
+	defer context.AfterFunc(c.closing, cancel)()
+
+	prepared, err := db.PrepareContext(ctx, s)
+
+	sh.mu.Lock()
+	sh.preparingInBackground = false
+	if ms, _, _ := c.finishPromotionLocked(sh, shardIdx, entry, s, prepared, err, stmtID, shapeTag, batchSize, fastSlot); ms != nil {
+		_ = ms.Release() // the reference a caller would have held
+	}
 }
 
 // victimOutranks reports whether the statement Tier 2 would demote to make room is used at least as often
@@ -1700,11 +1718,13 @@ func (c *StmtCache) Stats() CacheStats {
 	return st
 }
 
-// Close closes all Tier-2 prepared statements and clears all shards.
+// Close closes all Tier-2 prepared statements and clears all shards. It cancels the background prepares and
+// returns once they ended.
 func (c *StmtCache) Close() error {
 	if c == nil || !c.closed.CompareAndSwap(false, true) {
 		return nil
 	}
+	c.cancelClosing()
 	var firstErr error
 	for i := range c.shards {
 		sh := &c.shards[i]
@@ -1741,5 +1761,6 @@ func (c *StmtCache) Close() error {
 			}
 		}
 	}
+	c.background.Wait()
 	return firstErr
 }

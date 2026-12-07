@@ -2625,7 +2625,6 @@ func (p *Pipeline) runInPrivateTx(tx *sql.Tx, finish func() error) error {
 		err = finish()
 	}
 	ended = true
-	tc.awaitPromotions() // tx gave its connection back
 	return err
 }
 
@@ -2849,9 +2848,7 @@ func runManaged(
 			tc.end()
 			if !returned {
 				_ = tx.Rollback()
-				return
 			}
-			tc.awaitPromotions() // tx was committed or rolled back: it gave its connection back
 		}()
 		err = attemptFn(tc)
 		unfinished := tc.scope.close(ctx)

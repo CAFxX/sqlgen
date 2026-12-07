@@ -9,6 +9,7 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -132,14 +133,14 @@ func TestCachePolicy(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				txc := newPrivateTxStmtCache(tx) // a transaction the runtime ends
+				txc := NewTxStmtCache(tx)
 				ms, text, err := c.Resolve(ctx, db, txc, true, key, 1, 0, 0, nil, DialectDollar, desc, &RenderInput{})
 				if err != nil {
 					t.Fatal(err)
 				}
 				_ = txc.Close()
 				_ = tx.Rollback()
-				txc.awaitPromotions() // the transaction gave its connection back: the promotion got one
+				awaitPrepares(c) // the transaction gave its connection back: the prepare got one
 				return ms, text
 			}
 			if ms, text := resolveInTx(); (ms != nil) != (tc.conns == 0) || (ms == nil) == (text == "") {
@@ -166,10 +167,13 @@ func TestCachePolicy(t *testing.T) {
 	}
 }
 
-// A promotion in the background, which waits for the connection its transaction holds: at most one per shard
-// waits at a time, a failed one leaves the statement to the next try, and one that ends after the cache was
-// closed keeps nothing.
-func TestBackgroundPromotion(t *testing.T) {
+// awaitPrepares waits for the background prepares of c that earlier calls started.
+func awaitPrepares(c *StmtCache) { c.background.Wait() }
+
+// A prepare in the background, which waits for the connection its transaction holds: at most one per shard
+// waits at a time, it outlives the call that started it but not its timeout, a failed one leaves the statement
+// to the next try, and Close cancels it and waits for it.
+func TestBackgroundPrepare(t *testing.T) {
 	t.Parallel()
 	a, sameShard := sameShardKeys(t)
 	otherShard := MakeVariantKey(3, 0, 0, 0, 1)
@@ -177,27 +181,30 @@ func TestBackgroundPromotion(t *testing.T) {
 		otherShard = MakeVariantKey(3, 0, 0, 0, cand)
 	}
 	keys := []VariantKey{a, sameShard, otherShard}
-	// inTx resolves keys in a transaction on the last free connection, then ends it and awaits its promotions.
+	// inTx resolves keys in a transaction on the last free connection, runs beforeEnd, then ends it and awaits
+	// the prepares.
 	inTx := func(t *testing.T, c *StmtCache, db *sql.DB, beforeEnd func()) {
 		t.Helper()
 		tx, err := db.Begin()
 		if err != nil {
 			t.Fatal(err)
 		}
-		txc := newPrivateTxStmtCache(tx)
+		txc := NewTxStmtCache(tx)
+		ctx, cancel := context.WithCancel(context.Background())
 		for i, key := range keys {
 			id := uint32(i + 1)
-			ms, text, err := c.Resolve(context.Background(), db, txc, true, key, id, 0, 0, nil, DialectDollar,
+			ms, text, err := c.Resolve(ctx, db, txc, true, key, id, 0, 0, nil, DialectDollar,
 				staticExecDesc(id, "t"), &RenderInput{})
 			if err != nil || (ms == nil) == (text == "") {
 				t.Fatalf("key %d: statement %v, text %q, %v", i, ms, text, err)
 			}
-			_ = ms.Release() // a statement prepared by an earlier transaction
+			_ = ms.Release() // a statement prepared for an earlier transaction
 		}
+		cancel() // the call is over: its prepares go on
 		beforeEnd()
 		_ = txc.Close()
 		_ = tx.Rollback()
-		txc.awaitPromotions()
+		awaitPrepares(c)
 	}
 	setup := func(t *testing.T) (*StmtCache, *sql.DB, *mockDriverConfig) {
 		c := NewStmtCache(withPromoteThreshold(1))
@@ -228,7 +235,7 @@ func TestBackgroundPromotion(t *testing.T) {
 		verifyCacheInvariants(t, c)
 	})
 
-	t.Run("a failed promotion is tried again", func(t *testing.T) {
+	t.Run("a failed prepare is tried again", func(t *testing.T) {
 		t.Parallel()
 		c, db, cfg := setup(t)
 		inTx(t, c, db, func() { cfg.mu.Lock(); cfg.failPrepare = errors.New("prepare refused"); cfg.mu.Unlock() })
@@ -243,42 +250,89 @@ func TestBackgroundPromotion(t *testing.T) {
 		verifyCacheInvariants(t, c)
 	})
 
-	t.Run("a transaction of the caller's promotes nothing", func(t *testing.T) {
+	t.Run("the wait for a connection is bounded", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			c, db, cfg := setup(t)
+			start := time.Now()
+			inTx(t, c, db, func() { awaitPrepares(c) }) // the connection never comes free meanwhile
+			if waited := time.Since(start); waited != backgroundPrepareTimeout || cfg.prepareCalls.Load() != 0 {
+				t.Fatalf("gave up after %v, %d prepares", waited, cfg.prepareCalls.Load())
+			}
+			inTx(t, c, db, func() {})
+			if st := c.Stats(); st.Promotions != 2 {
+				t.Fatalf("%+v", st)
+			}
+			verifyCacheInvariants(t, c)
+		})
+	})
+
+	t.Run("Close cancels one waiting for a connection", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			c, db, cfg := setup(t)
+			start := time.Now()
+			inTx(t, c, db, func() { _ = c.Close() }) // the connection is not free: only Close ends the wait
+			if st := c.Stats(); time.Since(start) != 0 || cfg.prepareCalls.Load() != 0 || st.Promotions != 0 {
+				t.Fatalf("after %v: %d prepares, %+v", time.Since(start), cfg.prepareCalls.Load(), st)
+			}
+		})
+	})
+
+	t.Run("Close waits for one under way", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			c, db, cfg := setup(t)
+			release := make(chan struct{})
+			cfg.prepareHook = func(string) { <-release } // a driver that does not heed the cancellation
+			tx, err := db.Begin()
+			if err != nil {
+				t.Fatal(err)
+			}
+			txc := NewTxStmtCache(tx)
+			_, text, err := c.Resolve(context.Background(), db, txc, true, a, 1, 0, 0, nil, DialectDollar,
+				staticExecDesc(1, "t"), &RenderInput{})
+			if err != nil || text == "" {
+				t.Fatal(text, err)
+			}
+			_ = txc.Close()
+			_ = tx.Rollback()
+			synctest.Wait() // the prepare is in the driver
+			var closed atomic.Bool
+			go func() { _ = c.Close(); closed.Store(true) }()
+			synctest.Wait()
+			if closed.Load() {
+				t.Fatal("Close returned with a prepare under way")
+			}
+			close(release)
+			synctest.Wait()
+			if !closed.Load() || cfg.prepareCalls.Load() != 1 || cfg.openStmts.Load() != 0 {
+				t.Fatalf("closed %v, %d prepares, %d open", closed.Load(), cfg.prepareCalls.Load(),
+					cfg.openStmts.Load())
+			}
+		})
+	})
+
+	// A call that passed the cache's closed check before Close set it reaches tryPromoteLocked after: a prepare
+	// started there would outlive Close.
+	t.Run("a call that raced Close starts none", func(t *testing.T) {
 		t.Parallel()
 		c, db, cfg := setup(t)
 		tx, err := db.Begin()
 		if err != nil {
 			t.Fatal(err)
 		}
-		txc := NewTxStmtCache(tx) // nobody would await a promotion: the caller ends tx
-		for range 3 {
-			ms, text, err := c.Resolve(context.Background(), db, txc, true, a, 1, 0, 0, nil, DialectDollar,
-				staticExecDesc(1, "t"), &RenderInput{})
-			if err != nil || ms != nil || text == "" {
-				t.Fatalf("statement %v, text %q, %v", ms, text, err)
-			}
-		}
+		txc := NewTxStmtCache(tx)
+		_ = c.Close()
+		sh := &c.shards[0]
+		sh.mu.Lock()
+		ms, text, err := c.tryPromoteLocked(context.Background(), db, txc, sh, 0, &cacheEntry{text: "SELECT 1"},
+			1, 1, 0, 0, nil)
 		_ = txc.Close()
 		_ = tx.Rollback()
-		txc.awaitPromotions()
-		if st := c.Stats(); cfg.prepareCalls.Load() != 0 || st.Promotions != 0 {
-			t.Fatalf("%d prepares, %+v", cfg.prepareCalls.Load(), st)
-		}
-		// outside the transaction the statement, hot by now, is prepared at once
-		ms, _, err := c.Resolve(context.Background(), db, nil, true, a, 1, 0, 0, nil, DialectDollar,
-			staticExecDesc(1, "t"), &RenderInput{})
-		if err != nil || ms == nil {
-			t.Fatalf("statement %v, %v", ms, err)
-		}
-		_ = ms.Release()
-	})
-
-	t.Run("the cache closed meanwhile", func(t *testing.T) {
-		t.Parallel()
-		c, db, cfg := setup(t)
-		inTx(t, c, db, func() { _ = c.Close() })
-		if st := c.Stats(); cfg.prepareCalls.Load() != 2 || st.Promotions != 0 || cfg.openStmts.Load() != 0 {
-			t.Fatalf("%d prepares, %d open, %+v", cfg.prepareCalls.Load(), cfg.openStmts.Load(), st)
+		awaitPrepares(c)
+		if ms != nil || text != "SELECT 1" || err != nil || cfg.prepareCalls.Load() != 0 {
+			t.Fatalf("statement %v, text %q, %v, %d prepares", ms, text, err, cfg.prepareCalls.Load())
 		}
 	})
 }

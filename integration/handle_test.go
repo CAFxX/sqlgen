@@ -226,9 +226,7 @@ func TestRealEngineHandles(t *testing.T) {
 			for _, u := range hUses {
 				var err error
 				var cost int64
-				// warm the third time: a statement promoted in a transaction is prepared once it ended, on a
-				// connection of the pool, and on the other one by the next transaction that runs there
-				for range 3 {
+				for range 2 { // the second time is warm
 					cost = measure(t, db, turns, func() { err = u.run(ctx, d, f, func() {}, 1, 2) })
 					if err != nil {
 						t.Fatalf("%s: %v", u.name, err)

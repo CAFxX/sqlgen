@@ -9,6 +9,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -438,10 +439,11 @@ func TestWireTxPipelinerOnTheOnlyConnection(t *testing.T) {
 	}
 }
 
-// A transaction the runtime begins (a sequential pipeline's, an InTx attempt) holds a connection of the pool:
-// with the other connections taken by a transaction of the caller's, promoting a statement must not wait for
-// one of them. The promotion runs once the transaction gave its connection back, before the run returns.
-func TestRuntimeTransactionNeverWaitsForASecondConnection(t *testing.T) {
+// A transaction (a sequential pipeline's, an InTx attempt, a generated multi-chunk insert's) holds a
+// connection of the pool: with the others taken by a transaction of the caller's, neither it nor the run that
+// committed it may wait for the prepare of a statement. Here the prepare does not end before the run returned,
+// so a run that waited for it would deadlock the bubble. A pool of one connection runs the statement as text.
+func TestTransactionNeverWaitsForAPrepare(t *testing.T) {
 	t.Parallel()
 	runs := []struct {
 		name string
@@ -471,37 +473,57 @@ func TestRuntimeTransactionNeverWaitsForASecondConnection(t *testing.T) {
 				return err
 			})
 		}},
+		// the chunked inserts of the generated packages wrap their own transaction as one of the caller's
+		{"generated autoTx insert", func(ctx context.Context, db *sql.DB, cache *StmtCache) error {
+			tx, err := db.BeginTx(ctx, nil)
+			if err != nil {
+				return err
+			}
+			tc := NewTxStmtCache(tx)
+			defer func() { _ = tc.Close(); _ = tx.Rollback() }()
+			key := MakeVariantKey(7, 0, 0, 0)
+			if _, err := cache.Exec(ctx, db, tc, true, key, 7, 0, 100, nil, DialectDollar, wireTxTestDesc,
+				&RenderInput{}); err != nil {
+				return err
+			}
+			return CommitTx(ctx, tx)
+		}},
 	}
 	for _, r := range runs {
 		for _, conns := range []int{1, 2} {
 			t.Run(fmt.Sprintf("%s, %d connections", r.name, conns), func(t *testing.T) {
 				t.Parallel()
-				cache := NewStmtCache(withPromoteThreshold(1)) // promotion on first use
-				t.Cleanup(func() { _ = cache.Close() })
-				cfg := &mockDriverConfig{}
-				db := newMockDB(t, cfg)
-				db.SetMaxOpenConns(conns)
-				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // only reached on a deadlock
-				defer cancel()
-				if conns == 2 {
-					userTx, err := db.BeginTx(ctx, nil)
-					if err != nil {
-						t.Fatal(err)
+				synctest.Test(t, func(t *testing.T) {
+					cache := NewStmtCache(withPromoteThreshold(1)) // promotion on first use
+					t.Cleanup(func() { _ = cache.Close() })
+					returned := make(chan struct{})
+					cfg := &mockDriverConfig{prepareHook: func(string) { <-returned }}
+					db := newMockDB(t, cfg)
+					db.SetMaxOpenConns(conns)
+					ctx := context.Background()
+					if conns == 2 {
+						userTx, err := db.BeginTx(ctx, nil)
+						if err != nil {
+							t.Fatal(err)
+						}
+						defer func() { _ = userTx.Rollback() }()
 					}
-					defer func() { _ = userTx.Rollback() }()
-				}
-				for i := range 2 {
-					if err := r.run(ctx, db, cache); err != nil {
-						t.Fatalf("run %d: %v", i, err)
+					for i := range 2 {
+						if err := r.run(ctx, db, cache); err != nil {
+							t.Fatalf("run %d: %v", i, err)
+						}
+						if i == 0 {
+							close(returned)
+						}
+						awaitPrepares(cache)
+						// the first run starts the prepare; the second runs the statement
+						st, n := cache.Stats(), map[bool]int{true: 1}[conns > 1]
+						if st.Promotions != uint64(n) || st.ActivePrepared != n || st.PreparedHits != uint64(i*n) ||
+							cfg.prepareCalls.Load() != int64(n) {
+							t.Fatalf("run %d: %d prepares, %+v", i, cfg.prepareCalls.Load(), st)
+						}
 					}
-					// the first run returns with the statement prepared; the second runs it. A pool of one
-					// connection runs it as text.
-					st, n := cache.Stats(), map[bool]int{true: 1}[conns > 1]
-					if st.Promotions != uint64(n) || st.ActivePrepared != n || st.PreparedHits != uint64(i*n) ||
-						cfg.prepareCalls.Load() != int64(n) {
-						t.Fatalf("run %d: %d prepares, %+v", i, cfg.prepareCalls.Load(), st)
-					}
-				}
+				})
 			})
 		}
 	}
