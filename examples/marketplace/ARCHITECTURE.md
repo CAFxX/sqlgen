@@ -118,8 +118,10 @@ it (an order line cannot point at a listing of another marketplace).
   opaque type. No function takes "a tenant id from the request body"; every operation takes a `TenantID` its caller
   obtained from the session.
 - **Every tenant-plane statement carries its tenant predicate** (`WHERE tenant_id = :tenant_id`; only the control-plane
-  statements that list tenants do not), so the planner uses the
-  tenant-first indexes and a missing RLS context can never widen a result.
+  statements that list tenants do not), so the planner uses the tenant-first indexes and a missing RLS context can never
+  widen a result. A secondary index need not lead with the tenant, and `catalog.product_relations_incoming`
+  `(to_product_id, tenant_id, relation)` deliberately does not: led by `tenant_id` it would rival the primary key of
+  `product_relations` for the links going out of a product, which it can narrow by tenant alone (7.5).
 - **Row-level security as defense in depth.** Every tenant table has `ENABLE` and `FORCE ROW LEVEL SECURITY` and one
   policy, `USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::bigint)`, for reads and (having no
   `WITH CHECK` of its own) for writes. Its module's migration spells out two plain statements per table (the
@@ -619,15 +621,21 @@ from happening. Every tenant table's migration sets `STATISTICS 0` on `tenant_id
 same share of the table whether or not it was analyzed. The statements that combine a scope (the matches of a search)
 with the rows of another table read the scope once (`DISTINCT`) and probe the other table by key, with `CROSS JOIN
 LATERAL (...) OFFSET 0`, which no plan can fold back into a join; the facets keep their per-scope aggregates in
-`MATERIALIZED` CTEs. And `testpg.WorkGrowsWithTheData` holds every statement of a module's reads (search,
-`pricing/plans_test.go`, `inventory/plans_test.go`) to a bound on the work of its plan per row of the marketplace
-(`testpg.Explainer`: the sum over plan nodes of loops times rows read, a statement that runs past five seconds counting
-as infinite) under four states of planner knowledge: nothing analyzed, analyzed while empty, analyzed with other
-marketplaces only, analyzed after the fill. At about a thousand products every search statement runs in 1 to 4 ms
-(median) in all four. The quote of 180 listings is the dearest of the new reads (about 130 units of work per row of a
-marketplace that has no more rows than listings): an index probe per listing for its price and one for its promotion, as
-many as there are listings quoted and no more (`pricing.MaxQuoteListings` bounds them). The writes are not measured this
-way (EXPLAIN ANALYZE would run them); their shape is a few probes by key under the locks of the rows they change.
+`MATERIALIZED` CTEs. The links between products (`catalog.product_relations`) are probed from either end, and a probe
+answered by the other direction's index reads every link of the marketplace. Two things together keep each in its own,
+neither enough alone: the index of the incoming links leads with `to_product_id` (4), and the two products of a link
+have `STATISTICS 0`. With the index led by `tenant_id`, a sample of one link makes the two indexes cost the same; with
+statistics, a sample of other marketplaces' links can say that a product narrows nothing, which PostgreSQL 18 answers by
+skipping over an index's first column (the bundle guards are tested against such samples). And
+`testpg.WorkGrowsWithTheData` holds every statement of a module's reads (search, `pricing/plans_test.go`,
+`inventory/plans_test.go`) to a bound on the work of its plan per row of the marketplace (`testpg.Explainer`: the sum
+over plan nodes of loops times rows read, a statement that runs past five seconds counting as infinite) under four
+states of planner knowledge: nothing analyzed, analyzed while empty, analyzed with other marketplaces only, analyzed
+after the fill. At about a thousand products every search statement runs in 1 to 4 ms (median) in all four. The quote of
+180 listings is the dearest of the new reads (about 130 units of work per row of a marketplace that has no more rows
+than listings): an index probe per listing for its price and one for its promotion, as many as there are listings quoted
+and no more (`pricing.MaxQuoteListings` bounds them). The writes are not measured this way (EXPLAIN ANALYZE would run
+them); their shape is a few probes by key under the locks of the rows they change.
 
 ### 7.6 Pricing and inventory as steps of other pipelines
 
