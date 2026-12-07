@@ -1,6 +1,7 @@
 package inventory_test
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -31,23 +32,27 @@ func (w *world) reservedOf(t *testing.T, variant int) int64 {
 	return w.stock(t, w.variants[variant])[0].Reserved
 }
 
-// Reservations expire in the future, within a month; once a hold has run out of time the sweep
-// gives it back, the earliest first, a page at a time, by the database's clock.
+// A reservation is held for a second to a month; once a hold has run out of time the sweep gives
+// it back, the earliest first, a page at a time, by the database's clock.
 func TestExpiry(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t, 1)
 	w.receive(t, w.line(0, 0, 10))
-	now := time.Now().UTC().Truncate(time.Second)
-	for name, at := range map[string]time.Time{"in the past": now.Add(-time.Hour),
-		"too far":                 now.Add(inventory.MaxReservationLife + time.Hour),
-		"just beyond the longest": now.Add(inventory.MaxReservationLife + 5*time.Second)} {
-		if err := w.reserve("h", at, w.line(0, 0, 1)); refusal(err) != inventory.BadExpiry {
-			t.Errorf("a reservation expiring %s: %v", name, err)
+	for _, life := range []time.Duration{-time.Hour, 0, time.Second - 1,
+		inventory.MaxReservationLife + time.Second} {
+		if err := w.reserve("h", life, w.line(0, 0, 1)); !errors.Is(err, inventory.ErrBad) {
+			t.Errorf("a reservation for %v: %v", life, err)
 		}
 	}
-	longest := now.Add(inventory.MaxReservationLife - time.Minute)
-	if err := w.reserve("h", longest, w.line(0, 0, 1)); err != nil {
-		t.Fatalf("a reservation for just under the longest life: %v", err)
+	// the shortest life, given back, and the longest, kept
+	if err := w.reserve("brief", time.Second, w.line(0, 0, 1)); err != nil {
+		t.Fatalf("a reservation for a second: %v", err)
+	}
+	if _, err := w.settle(t, "brief", false, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.reserve("h", inventory.MaxReservationLife, w.line(0, 0, 1)); err != nil {
+		t.Fatalf("a reservation for the longest life: %v", err)
 	}
 	holders := []string{"c0", "c1", "c2", "c3", "c4"}
 	for _, h := range holders {
@@ -190,9 +195,9 @@ func TestAHolderHoldsAtMostWhatItCanLetGoOf(t *testing.T) {
 	}
 	// 100 held, 60 more, and 41 more: 201
 	err = w.race(t, func(o inventory.Ops) {
-		o.Reserve(holder(t, "cart"), w.soon(), lines(t, all[100:160]...))
+		o.Reserve(holder(t, "cart"), w.soon(), given(t, all[100:160]...))
 	}, func(o inventory.Ops) {
-		o.Reserve(holder(t, "cart"), w.soon(), lines(t, all[160:201]...))
+		o.Reserve(holder(t, "cart"), w.soon(), given(t, all[160:201]...))
 	})
 	if refusal(err) != inventory.HolderAtItsLimit {
 		t.Fatalf("the writer that took the holder past the limit: %v", err)

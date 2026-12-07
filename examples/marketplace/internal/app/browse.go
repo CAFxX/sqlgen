@@ -23,6 +23,8 @@ const (
 	theMarketplace = "marketplace"
 	theCategory    = "category"
 	theProduct     = "product"
+	theCart        = "cart"
+	theOrder       = "order"
 )
 
 // notFound turns the failed assertion that a page's subject exists into ErrNotFound.
@@ -30,7 +32,7 @@ func notFound(err error) error {
 	var ae *runtime.AssertionError
 	if errors.As(err, &ae) {
 		switch ae.Label {
-		case theMarketplace, theCategory, theProduct:
+		case theMarketplace, theCategory, theProduct, theCart, theOrder:
 			return fmt.Errorf("%w: no such %s", ErrNotFound, ae.Label)
 		}
 	}

@@ -20,3 +20,12 @@ import (
 func PartyDirectory(tenant platform.TenantID) runtime.Query {
 	return tenantsdb.PartyDirectoryQuery(int64(tenant))
 }
+
+// Currency is the currency of the tenant's marketplace, which every amount in it is in: one row.
+//
+// Columns:
+//
+//	currency text  the ISO 4217 code (three capital letters)
+func Currency(tenant platform.TenantID) runtime.Query {
+	return tenantsdb.CurrencyQuery(int64(tenant))
+}

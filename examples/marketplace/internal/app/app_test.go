@@ -464,7 +464,7 @@ func TestAskingPriceWritesLeaveThePastAlone(t *testing.T) {
 		var f *runtime.SliceFuture[pricing.Quoted]
 		if err := db.Read(ctx, tn.ID, func(p *runtime.Pipeline) error {
 			var err error
-			f, err = pricing.In(p, tn.ID).Quote(at, []int64{id})
+			f, err = pricing.In(p, tn.ID).Quote(pricing.At(at), []int64{id})
 			return err
 		}); err != nil {
 			t.Fatal(err)
