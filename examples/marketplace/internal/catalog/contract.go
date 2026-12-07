@@ -19,6 +19,8 @@ import (
 //	variant_public_id uuid    the variant's name outside the application
 //	sku               text    the catalog SKU of the variant
 //	product_id        bigint
+//	title             text    the product's title, then the variant's colour and size in
+//	                          parentheses when it has them: what a cart or an order line shows
 func SellableVariants(tenant platform.TenantID) runtime.Query {
 	return catalogdb.SellableVariantsQuery(int64(tenant))
 }

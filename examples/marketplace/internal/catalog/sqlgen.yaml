@@ -1045,7 +1045,9 @@ statements:
   - name: SellableVariants
     kind: subquery
     sql: |
-      SELECT v.id AS variant_id, v.public_id AS variant_public_id, v.sku, v.product_id
+      SELECT v.id AS variant_id, v.public_id AS variant_public_id, v.sku, v.product_id,
+             p.title || COALESCE(' (' || NULLIF(concat_ws(', ', v.color, v.size), '') || ')', '')
+               AS title
       FROM catalog.variants v
       JOIN catalog.products p ON p.tenant_id = v.tenant_id AND p.id = v.product_id
         AND p.status = 'active'

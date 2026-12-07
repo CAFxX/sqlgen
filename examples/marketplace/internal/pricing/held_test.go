@@ -139,3 +139,26 @@ func TestWritesRefuseSnapshotIsolation(t *testing.T) {
 		}
 	}
 }
+
+// Now is when the statement runs, not when its transaction began: a price changed in between is
+// the price a read of now answers (a checkout reads its prices after waiting for locks).
+func TestNowIsWhenTheStatementRuns(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	listing := w.listing(t)
+	tx, _ := testpg.BeginScoped(t, w.app.SQL(), w.tenant, nil) // its transaction has begun
+	if err := w.setPrice(listing, 777); err != nil {
+		t.Fatal(err)
+	}
+	p, flush := w.open(tx)
+	quoted, err := pricing.In(p, w.tenant).Quote(pricing.Now(), []int64{listing})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := flush(); err != nil {
+		t.Fatal(err)
+	}
+	if q := get(quoted.Get())(t); len(q) != 1 || q[0].PriceMinor != 777 {
+		t.Fatalf("now is %+v, want the price of 777 set after the transaction began", q)
+	}
+}

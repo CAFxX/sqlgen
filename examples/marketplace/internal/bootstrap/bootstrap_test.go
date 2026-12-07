@@ -15,7 +15,8 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(testpg.Run(m)) }
 
-const moduleSchemas = `ARRAY['tenants', 'catalog', 'sellers', 'audit', 'pricing', 'inventory']`
+const moduleSchemas = `ARRAY['tenants', 'catalog', 'sellers', 'audit', 'pricing', 'inventory',
+	'orders']`
 
 // tenantSetting is the tenant the transaction runs for, as PostgreSQL prints the expression of the
 // policies (platform/migrations/001_tenant_context.sql).
@@ -139,6 +140,12 @@ func TestEveryTenantTableFollowsTheTenancyRules(t *testing.T) {
 		"inventory.stock_items":         "SELECT,INSERT,UPDATE",
 		"inventory.stock_movements":     "SELECT,INSERT",
 		"inventory.reservations":        "SELECT,INSERT,UPDATE(…)",
+		"orders.carts":                  "SELECT,INSERT,UPDATE(…)",
+		"orders.cart_items":             "SELECT,INSERT,UPDATE(…),DELETE",
+		"orders.orders":                 "SELECT,INSERT",
+		"orders.suborders":              "SELECT,INSERT",
+		"orders.order_lines":            "SELECT,INSERT",
+		"orders.order_events":           "SELECT,INSERT",
 		"pricing.listing_prices":        "SELECT,INSERT,UPDATE(…)",
 		"pricing.coupon_parties":        "SELECT,INSERT,UPDATE",
 		"pricing.coupons":               "SELECT,INSERT,UPDATE",

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"testing"
-	"time"
 
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/pricing"
@@ -45,7 +44,7 @@ func TestQuoteWorkIsPerQuotedListing(t *testing.T) {
 				explain := d.Explainer(t, tn.ID, testpg.PlanLimit)
 				for i, quoted := range []int{1, 150} {
 					if err := db.Read(context.Background(), tn.ID, func(p *runtime.Pipeline) error {
-						_, err := pricing.In(p, tn.ID).Quote(time.Now(), tn.Listings[:quoted])
+						_, err := pricing.In(p, tn.ID).Quote(pricing.Now(), tn.Listings[:quoted])
 						return err
 					}); err != nil {
 						t.Fatal(err)
