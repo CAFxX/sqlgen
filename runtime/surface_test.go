@@ -36,7 +36,7 @@ var userSurface = []string{
 	"type Handle",
 	"type FallbackReason", "const FallbackOther", "const FallbackNotWireConn", "const FallbackUserTx",
 	"const FallbackStatement", "const FallbackArgument", "const FallbackTxOptions", "const FallbackPacketSize", "const FallbackServer", "const FallbackSession",
-	"const FallbackWireOff", "const FallbackTry", "const NumFallbackReasons",
+	"const FallbackWireOff", "const FallbackTry", "const FallbackProbing", "const NumFallbackReasons",
 	"func WrapConnector",
 	// values the generated API takes and returns
 	"type Query", "type Arg", "func Val", "func Null",

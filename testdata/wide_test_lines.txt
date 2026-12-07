@@ -65,9 +65,7 @@
 3 integration/wire_my_bench_test.go
 9 integration/wire_my_cond_test.go
 28 integration/wire_my_failure_test.go
-8 integration/wire_my_fuzz_test.go
 12 integration/wire_my_guard_test.go
-15 integration/wire_my_roundtrip_test.go
 24 integration/wire_my_test.go
 22 integration/wire_my_usertx_test.go
 4 integration/wire_one_rows_test.go

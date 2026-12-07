@@ -173,10 +173,12 @@ func TestRealEngineTryBlocks(t *testing.T) {
 			if !wire {
 				continue
 			}
-			// pgxwire: every run of every use (tryProgram, then refusedInABlock); mysqlwire: none (it falls back for
-			// the transactions the caller began before it looks at the blocks)
+			// pgxwire: every run of every use (tryProgram, then refusedInABlock). mysqlwire: none, and none for the
+			// blocks: it runs blocks, but falls back for the transactions the caller began, and the fixture's
+			// hand-written statements have no place for the gates its blocks need (the generated ones do: the
+			// differential fuzz and the turn counts run them).
 			if runs, tried := uint64(2*len(tryUses)), st.FallbackReasons[runtime.FallbackTry]; e.isPG() && (st.WirePipelines != runs || tried != 0) ||
-				!e.isPG() && (st.WirePipelines != 0 || tried == 0) {
+				!e.isPG() && (st.WirePipelines != 0 || tried != 0) {
 				t.Errorf("wire: %d pipelines with blocks took the wire path, %d fell back for them (%v)", st.WirePipelines, tried, st.FallbackReasons)
 			}
 			f.tryRoundTrips(t, e, admin, db, turns, 5000)
@@ -225,7 +227,8 @@ func (f nestedFixture) tryRoundTrips(t *testing.T, e engine, admin, db *sql.DB, 
 		t.Fatal(err)
 	}
 	// sequentially: BEGIN, insert, SAVEPOINT, insert, SAVEPOINT, insert, ROLLBACK TO, COMMIT (no RELEASE is sent,
-	// the COMMIT covers them)
+	// the COMMIT covers them); mysqlwire runs these sequentially too, its blocks needing gates the fixture's
+	// statements have no place for (wire_my_roundtrip_test.go counts its blocks' round trips)
 	want := int64(8)
 	if e.isPG() {
 		want = 1

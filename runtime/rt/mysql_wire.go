@@ -59,6 +59,11 @@ type MySQLFlavor struct {
 	// expression (SELECT ..., (@v:=col); deprecated by MySQL 8.0 but still accepted) and DO
 	// LAST_INSERT_ID(0). Without it a batch with forwarded values is not applicable (it runs sequentially).
 	Forwarding bool
+	// PreparesSavepoints reports that the server runs ROLLBACK TO SAVEPOINT as a prepared statement (MariaDB,
+	// TiDB): a Try block is undone inside the batch, which stays one round trip. Without it (MySQL answers
+	// 1295) the batch stops, with an error, at the end of a block that is to be undone, and the driver sends
+	// the rest in one more round trip (MySQLBatch.TryResume).
+	PreparesSavepoints bool
 }
 
 const unsafeBackslashCharsets = "big5 cp932 gb2312 gbk sjis gb18030"
@@ -355,6 +360,11 @@ type mysqlCursor struct {
 	// failGate: an earlier operation of the batch may have failed an assertion or aborted, so every
 	// statement of this operation must also be gated on @sqlgen_f<0.
 	failGate bool
+	// scope is the condition under which the operation runs as far as the Try blocks around it say
+	// (mysqlScope), "" outside every block.
+	scope string
+	// gated: writeGates wrote the gates into the statement.
+	gated bool
 	// keepResultSet: the statement is a DELETE ... RETURNING. MariaDB answers one whose WHERE is constantly
 	// false ("Impossible WHERE": a closed gate is a constant, @sqlgen_c1=1) with a bare OK packet and no
 	// (empty) result set, which would shift every later result set of the batch. A gate that the
@@ -388,7 +398,8 @@ func (m *mysqlCursor) writeArg(b *strings.Builder, idx int) {
 }
 
 func (m *mysqlCursor) writeGates(b *strings.Builder, gates []BranchGate, numBuf []byte) {
-	if m.keepResultSet && (m.failGate || len(gates) > 0) {
+	m.gated = true
+	if m.keepResultSet && (m.failGate || m.scope != "" || len(gates) > 0) {
 		b.WriteByte('(')
 		defer b.WriteString(" OR RAND()<0)")
 	}
@@ -397,11 +408,28 @@ func (m *mysqlCursor) writeGates(b *strings.Builder, gates []BranchGate, numBuf 
 		b.WriteString("@sqlgen_f<0")
 		first = false
 	}
+	if m.scope != "" {
+		if !first {
+			b.WriteString(" AND ")
+		}
+		b.WriteString(m.scope)
+		first = false
+	}
 	for _, g := range gates {
 		if !first {
 			b.WriteString(" AND ")
 		}
 		first = false
+		if g.Cond.overBlocks() {
+			// No operation records a condition over the outcome of a Try block: it is written out.
+			if !g.WantTrue {
+				b.WriteString("NOT ")
+			}
+			b.WriteByte('(')
+			writeMySQLBlockCond(b, g.Cond, numBuf)
+			b.WriteByte(')')
+			continue
+		}
 		b.WriteString("@sqlgen_c")
 		b.Write(strconv.AppendInt(numBuf, int64(g.CondID), 10))
 		if g.WantTrue {
@@ -427,12 +455,14 @@ type MySQLRenderOptions struct {
 type sumKind uint8
 
 const (
-	sumFail   sumKind = iota // @sqlgen_f
-	sumCount                 // @sqlgen_n<op>
-	sumCond                  // @sqlgen_c<CondID> of op.Decorators.ProduceCond
-	sumExtra                 // @sqlgen_c<CondID> of op.ExtraConds[extra]
-	sumRef                   // @sqlgen_r: the ID of the unresolved forwarded value of a failed consumer
-	sumLastID                // @sqlgen_l<op>: the key the INSERT generated (ExecFuture.Result().LastInsertId())
+	sumFail    sumKind = iota // @sqlgen_f
+	sumCount                  // @sqlgen_n<op>
+	sumCond                   // @sqlgen_c<CondID> of op.Decorators.ProduceCond
+	sumExtra                  // @sqlgen_c<CondID> of op.ExtraConds[extra]
+	sumRef                    // @sqlgen_r: the ID of the unresolved forwarded value of a failed consumer
+	sumLastID                 // @sqlgen_l<op>: the key the INSERT generated (ExecFuture.Result().LastInsertId())
+	sumTryFail                // @sqlgen_t<op>: the state of Try block op, which catches a forwarded value
+	sumTryRef                 // @sqlgen_u<op>: the ID of the forwarded value of a consumer block op caught
 )
 
 type sumCol struct {
@@ -454,7 +484,18 @@ type MySQLBatch struct {
 	extra    []uint8 // per operation (nil when none): hidden condition columns after the result's own
 	prepared bool
 	sum      []sumCol
+	// tryEnds, by block number, where the end of each Try block that may be undone stops the batch on a server
+	// that cannot prepare ROLLBACK TO SAVEPOINT (raises); nil otherwise, and without blocks.
+	tryEnds []mysqlTryEnd
+	// tryMarker begins the text the end of each of those blocks prepares (mysqlTryMarker); "" when tryEnds is nil.
+	tryMarker string
+	tries     bool // the batch has Try blocks
 }
+
+// mysqlTryEnd is where the end of a Try block is in a batch: sets result sets come before it, and the batch goes
+// on at SQL[resume:] once the block is undone (resume is 0 for a block that is never undone: none of its
+// statements can fail it).
+type mysqlTryEnd struct{ sets, resume int }
 
 const (
 	opTrim      uint8 = 1 << iota // the result set has the RETURNING counter as an extra column
@@ -516,6 +557,10 @@ func (m *MySQLBatch) Savepoint(i int) (string, bool) {
 // (it has a guard that can fail), which a failed COMMIT leaves behind.
 func (m *MySQLBatch) UsesPrepare() bool { return m.own && m.prepared }
 
+// HasTryBlocks reports whether the batch runs Try blocks. The end of each is a server-side prepared statement
+// too, which a failure of it may leave behind.
+func (m *MySQLBatch) HasTryBlocks() bool { return m.tries }
+
 func mysqlSavepointName(i int) string { return "sqlgen_sp" + strconv.Itoa(i) }
 
 // Apply feeds the summary row to the operations: affected-row counts, recorded conditions, and the
@@ -528,12 +573,15 @@ func (m *MySQLBatch) Apply(ops []PipelineOp, row []any) (failed int, err error) 
 	}
 	failed = -1
 	refID := 0
+	var caught []int64 // the state of a block that catches a forwarded value, followed by its value's ID
 	for i, c := range m.sum {
 		v, ok := summaryInt(row[i])
 		if !ok {
 			return -1, fmt.Errorf("sqlgen: summary column %d is %v, want an integer", i, row[i])
 		}
 		switch c.kind {
+		case sumTryFail, sumTryRef:
+			caught = append(caught, v)
 		case sumRef:
 			refID = int(v)
 		case sumFail:
@@ -551,28 +599,29 @@ func (m *MySQLBatch) Apply(ops []PipelineOp, row []any) (failed int, err error) 
 			ec.Val, ec.Set = v != 0, true
 		}
 	}
+	// A block caught an unresolved forwarded value: the consumer reports it (its verdict, which the runtime's walk
+	// reads), and the batch went on.
+	for k := 0; k+1 < len(caught); k += 2 {
+		state := caught[k]
+		switch {
+		case state >= int64(len(ops)) && state < 2*int64(len(ops)):
+			if _, err := m.refFailed(ops, row, int(state)-len(ops), int(caught[k+1])); err != nil {
+				return -1, err
+			}
+		case state < tryNotRunState || state >= int64(len(ops)):
+			return -1, fmt.Errorf("sqlgen: summary gives a Try block the state %d of %d operations", state, len(ops))
+		}
+	}
 	if failed < 0 {
 		return -1, nil
 	}
 	if failed >= len(ops) && failed < 2*len(ops) {
 		// A consumer whose forwarded value is unresolved (it did not run): failed is len(ops) + its index.
 		failed -= len(ops)
-		op := &ops[failed]
-		r := op.refByID(refID)
-		if r == nil {
-			return -1, fmt.Errorf("sqlgen: summary names forwarded value %d, which operation %d does not use", refID, failed)
+		aerr, err := m.refFailed(ops, row, failed, refID)
+		if err != nil {
+			return -1, err
 		}
-		var got int64
-		known := false
-		if j := opIndex(ops, r.op); j >= 0 {
-			for i, c := range m.sum {
-				if c.kind == sumCount && c.op == j {
-					got, known = summaryInt(row[i])
-				}
-			}
-		}
-		aerr := r.argError(op, got, known)
-		op.Err = aerr
 		return failed, aerr
 	}
 	if failed >= len(ops) {
@@ -596,6 +645,28 @@ func (m *MySQLBatch) Apply(ops []PipelineOp, row []any) (failed int, err error) 
 	}
 	op.Err = aerr
 	return failed, aerr
+}
+
+// refFailed stores in operation i of ops, a consumer of the forwarded value with the ID refID that the summary
+// row says is unresolved, the *ArgError the sequential path returns, and returns it.
+func (m *MySQLBatch) refFailed(ops []PipelineOp, row []any, i, refID int) (*ArgError, error) {
+	op := &ops[i]
+	r := op.refByID(refID)
+	if r == nil {
+		return nil, fmt.Errorf("sqlgen: summary names forwarded value %d, which operation %d does not use", refID, i)
+	}
+	var got int64
+	known := false
+	if j := opIndex(ops, r.op); j >= 0 {
+		for k, c := range m.sum {
+			if c.kind == sumCount && c.op == j {
+				got, known = summaryInt(row[k])
+			}
+		}
+	}
+	aerr := r.argError(op, got, known)
+	op.Err = aerr
+	return aerr, nil
 }
 
 // opIndex returns the index in ops of the operation op (a pointer to the pipeline's own copy), or -1.
@@ -668,6 +739,34 @@ type mysqlBatchRender struct {
 	cur    streamCursor
 	my     mysqlCursor
 	st     mysqlArgs
+	// failGate: an operation rendered so far may have failed an assertion or aborted (mysqlCursor.failGate).
+	failGate bool
+	// tr are the Try blocks of the batch (nil: none), at where the operation being rendered was queued, and
+	// scope the condition of at (mysqlScope).
+	tr    *tries
+	at    blockRef
+	scope string
+	// catches holds, by block number, the kinds of verdict each block catches (tryCatchesVerdict, tryCatchesRef);
+	// next is the next operation of the batch renderTries renders.
+	catches []uint8
+	next    int
+}
+
+// op renders operation i, queued at r.at.
+func (r *mysqlBatchRender) op(i int) error {
+	op := &r.ops[i]
+	r.spans[2*i] = r.b.Len()
+	if op.nRefs > 0 {
+		r.failGate = true // the consumer itself is gated on its own check
+	}
+	if err := r.renderOp(i, op, r.failGate); err != nil {
+		return fmt.Errorf("%s: %w", opLabel(op), err)
+	}
+	r.spans[2*i+1] = r.b.Len()
+	if op.Decorators.IsAbort || op.Decorators.AssertRows >= 0 {
+		r.failGate = true
+	}
+	return nil
 }
 
 func (r *mysqlBatchRender) num(n int) { r.b.Write(strconv.AppendInt(r.numBuf[:0], int64(n), 10)) }
@@ -694,6 +793,14 @@ func RenderMySQLBatch(ops []PipelineOp, o MySQLRenderOptions) (*MySQLBatch, erro
 	r.args = make([][]any, len(ops))
 	r.spans = make([]int, 2*len(ops))
 	est := 1024
+	if len(ops) > 0 && ops[0].tries != nil {
+		if o.InTx {
+			return nil, NotApplicable(FallbackTry, "Try blocks in a transaction the caller began on the MySQL flavor")
+		}
+		r.tr = ops[0].tries
+		r.batch.tries = true
+		est += estimateMySQLTryBytes(r.tr)
+	}
 	for i := range ops {
 		a, err := o.Flavor.normalize(ops[i].Args)
 		if err != nil {
@@ -740,19 +847,14 @@ func RenderMySQLBatch(ops []PipelineOp, o MySQLRenderOptions) (*MySQLBatch, erro
 		}
 	}
 
-	failGate := false
-	for i := range ops {
-		r.spans[2*i] = r.b.Len()
-		if ops[i].nRefs > 0 {
-			failGate = true // the consumer itself is gated on its own check
+	if r.tr == nil {
+		for i := range ops {
+			if err := r.op(i); err != nil {
+				return nil, err
+			}
 		}
-		if err := r.renderOp(i, &ops[i], failGate); err != nil {
-			return nil, fmt.Errorf("%s: %w", opLabel(&ops[i]), err)
-		}
-		r.spans[2*i+1] = r.b.Len()
-		if ops[i].Decorators.IsAbort || ops[i].Decorators.AssertRows >= 0 {
-			failGate = true
-		}
+	} else if err := r.renderTries(); err != nil {
+		return nil, err
 	}
 
 	if r.batch.own {
@@ -786,6 +888,10 @@ func RenderMySQLBatch(ops []PipelineOp, o MySQLRenderOptions) (*MySQLBatch, erro
 				r.num(ops[c.op].ExtraConds[c.extra].CondID)
 			case sumRef:
 				r.b.WriteString("@sqlgen_r")
+			case sumTryFail:
+				r.b.WriteString(mysqlTryVar('t', c.op))
+			case sumTryRef:
+				r.b.WriteString(mysqlTryVar('u', c.op))
 			case sumLastID:
 				if c.extra > 0 {
 					r.b.WriteString("@sqlgen_v")

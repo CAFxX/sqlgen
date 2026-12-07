@@ -1341,6 +1341,38 @@ func TestConnectorKeepsTheConfig(t *testing.T) {
 	})
 }
 
+// The recorded leaves of a compound condition keep their values across INSERTs queued between them and the If: the
+// generated key of the INSERT at operation n and the leaf whose condition ID is n are different session variables.
+func TestCompoundConditionLeavesAcrossInserts(t *testing.T) {
+	t.Parallel()
+	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
+		t.Parallel()
+		k := newKVTable(t, plain)
+		run := func(db *sql.DB) string {
+			if _, err := plain.Exec("DELETE FROM " + k.table + " WHERE id >= 4"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := plain.Exec("UPDATE " + k.table + " SET v = id*10"); err != nil {
+				t.Fatal(err)
+			}
+			var chain *rt.IfChain[*rt.Pipeline]
+			err := k.tx(ctxT(t), db, nil, nil, func(p *rt.Pipeline) error {
+				a := k.Upd(p, 1, 1) // found; its leaf is recorded for the If
+				for j := range int64(4) {
+					k.Ins(p, 4+j, 7) // operations 1..4 record their generated keys
+				}
+				c := k.Upd(p, 1, 9) // not found
+				chain = ifp(p, a.Found().And(c.NotFound()), func(p *rt.Pipeline) { k.Upd(p, 1000, 3) })
+				return nil
+			})
+			return fmt.Sprintf("err=%v taken=%v rows=%v", err, chain.Taken(0), k.rows(t, plain))
+		}
+		if w, s := run(db), run(plain); w != s {
+			t.Errorf("single round trip %s\nsequential %s", w, s)
+		}
+	})
+}
+
 // ifp is the generated Pipeline.If for tests that queue on a *rt.Pipeline directly.
 func ifp(p *rt.Pipeline, cond rt.PipelineCond, fn func(*rt.Pipeline)) *rt.IfChain[*rt.Pipeline] {
 	return rt.If(p, cond, fn, func(h *rt.Pipeline) *rt.Pipeline { return h })
