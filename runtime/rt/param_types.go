@@ -260,9 +260,9 @@ var (
 //     comes before CREATE);
 //   - COMMIT, END, ROLLBACK, ABORT, PREPARE TRANSACTION and ROLLBACK TO SAVEPOINT, which undoes the DDL of an
 //     earlier flush (and its transaction-local settings), BEGIN, EXPLAIN, COPY, ...;
-//   - SET and RESET of search_path, SCHEMA, ROLE, SESSION AUTHORIZATION (session_authorization), database,
-//     RESET ALL, and of a setting
-//     whose name cannot be told (not followed by white space, `=`, `;`, `.`, a comment or the end of the statement: U&"search\005fpath");
+//   - SET and RESET of search_path, SCHEMA, ROLE, SESSION AUTHORIZATION (session_authorization), database and
+//     RESET ALL, and of a setting whose name cannot be told (not followed by white space, `=`, `;`, `.`, a
+//     comment or the end of the statement: U&"search\005fpath");
 //   - on CockroachDB (cockroach), also every statement but a query, a write, SET, RESET and SHOW (TRUNCATE,
 //     COMMENT, ANALYZE, CREATE INDEX, GRANT, ...): it commits the transaction before such a schema
 //     statement (autocommit_before_ddl), which ends the transaction-local settings forwarded values travel in.
