@@ -160,11 +160,14 @@ func TestRealEngineMySQLWireRequired(t *testing.T) {
 		}
 		wantCounted(t, q2.CacheStats(), 0, 1, runtime.FallbackUserTx)
 
-		// one connection: the batches need a second one
+		// one connection: the batch takes it, and runs on its companion
 		one := openMyWire(t, dsn, true)
 		one.SetMaxOpenConns(1)
 		q3 := myq.New(one, runtime.WithWire(runtime.WireRequired))
 		defer q3.Close()
-		wantRefused(t, q3.PipelineTx(ctxT(t), nil, queue), runtime.FallbackSingleConn, "SetMaxOpenConns(1)")
+		if err := q3.PipelineTx(ctxT(t), nil, queue); err != nil {
+			t.Fatal(err)
+		}
+		wantCounted(t, q3.CacheStats(), 1, 0, 0)
 	})
 }

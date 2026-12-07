@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 const (
@@ -403,6 +404,8 @@ type cacheShard struct {
 	maxPrepared      int
 	maxPreparedProt  int
 	promoteThreshold uint8
+	// preparingInBackground: a statement of the shard is being prepared in the background (tryPromoteLocked).
+	preparingInBackground bool
 
 	preparedHits   uint64
 	partialHits    uint64
@@ -741,6 +744,11 @@ type StmtCache struct {
 	maxBatchParams int
 	closed         atomic.Bool
 
+	// The background prepares (prepareInBackground): Close cancels closing, then waits for them.
+	closing       context.Context
+	cancelClosing context.CancelFunc
+	background    sync.WaitGroup
+
 	batchMu       sync.RWMutex
 	batchTrackers map[batchShapeKey]*batchShapeTracker
 
@@ -774,6 +782,7 @@ func NewStmtCache(opts ...CacheOption) *StmtCache {
 		wireOff:        cfg.Wire == WireOff,
 		unprepared:     cfg.Unprepared,
 	}
+	c.closing, c.cancelClosing = context.WithCancel(context.Background())
 
 	perShardPartial := 0
 	if cfg.MaxSQLVariants > 0 {
@@ -1050,9 +1059,17 @@ func (s *cacheShard) admitToTier1Locked(
 
 // tryPromoteLocked attempts to promote entry (currently in sh.byKey/sh.bySQL) to Tier 2.
 // Caller must hold sh.mu, which tryPromoteLocked unlocks before Returning.
+//
+// The statement is prepared on the pool, db.PrepareContext, which takes a connection of it. txCache is set when
+// the caller holds one, its transaction's: on a pool with a limit (SetMaxOpenConns) every other connection
+// may be taken, by work that may itself wait for this call or this transaction, so neither ever waits for one:
+// the caller runs the statement as text and it is prepared in the background (prepareInBackground), at most one
+// per shard, hence per statement, at a time. A pool of one connection leaves the statements of its transactions
+// as text.
 func (c *StmtCache) tryPromoteLocked(
 	ctx context.Context,
 	db *sql.DB,
+	txCache *TxStmtCache,
 	sh *cacheShard,
 	shardIdx int,
 	entry *cacheEntry,
@@ -1062,27 +1079,94 @@ func (c *StmtCache) tryPromoteLocked(
 	batchSize int,
 	fastSlot *atomic.Pointer[ManagedStmt],
 ) (*ManagedStmt, string, error) {
-	if sh.preparedProb.len+sh.preparedProt.len >= sh.maxPrepared {
-		if victim := sh.preparedVictim(); victim != nil && freq <= sh.sketch.estimate(victim.hash) {
-			s := entry.text
-			if entry.tier == tierNone {
-				// Standalone entry (Tier-1 admission was refused): it is on no list, so nothing
-				// else would ever remove it from the map and the map would grow without bound.
-				sh.removeMapLocked(entry)
-			}
-			sh.partialHits++
-			sh.mu.Unlock()
-			return nil, s, nil
+	s := entry.text
+	maxOpen := 0
+	if txCache != nil {
+		maxOpen = db.Stats().MaxOpenConnections
+	}
+	background := maxOpen > 0
+	// closed is read under sh.mu, which Close takes after setting it: every background.Go precedes its Wait.
+	skip := background && (maxOpen == 1 || sh.preparingInBackground || c.closed.Load())
+	if skip || sh.preparedProb.len+sh.preparedProt.len >= sh.maxPrepared && sh.victimOutranks(freq) {
+		if entry.tier == tierNone {
+			// Standalone entry (Tier-1 admission was refused): it is on no list, so nothing
+			// else would ever remove it from the map and the map would grow without bound.
+			sh.removeMapLocked(entry)
 		}
+		sh.partialHits++
+		sh.mu.Unlock()
+		return nil, s, nil
 	}
 
 	entry.preparing = true
-	s := entry.text
+	if background {
+		sh.preparingInBackground = true
+		c.background.Go(func() {
+			c.prepareInBackground(ctx, db, sh, shardIdx, entry, s, stmtID, shapeTag, batchSize, fastSlot)
+		})
+		sh.mu.Unlock()
+		return nil, s, nil
+	}
 	sh.mu.Unlock()
 
 	prepared, err := db.PrepareContext(ctx, s)
 
 	sh.mu.Lock()
+	return c.finishPromotionLocked(sh, shardIdx, entry, s, prepared, err, stmtID, shapeTag, batchSize, fastSlot)
+}
+
+// backgroundPrepareTimeout bounds a background prepare, the wait for its connection included.
+const backgroundPrepareTimeout = 5 * time.Second
+
+// prepareInBackground promotes entry for a caller that must not wait for a connection. It outlives the call,
+// so it keeps ctx's values but not its cancellation: backgroundPrepareTimeout bounds it and Close cancels it.
+// A failure leaves the statement for a later call to prepare.
+func (c *StmtCache) prepareInBackground(
+	ctx context.Context,
+	db *sql.DB,
+	sh *cacheShard,
+	shardIdx int,
+	entry *cacheEntry,
+	s string,
+	stmtID uint32,
+	shapeTag uint64,
+	batchSize int,
+	fastSlot *atomic.Pointer[ManagedStmt],
+) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), backgroundPrepareTimeout)
+	defer cancel()
+	defer context.AfterFunc(c.closing, cancel)()
+
+	prepared, err := db.PrepareContext(ctx, s)
+
+	sh.mu.Lock()
+	sh.preparingInBackground = false
+	if ms, _, _ := c.finishPromotionLocked(sh, shardIdx, entry, s, prepared, err, stmtID, shapeTag, batchSize, fastSlot); ms != nil {
+		_ = ms.Release() // the reference a caller would have held
+	}
+}
+
+// victimOutranks reports whether the statement Tier 2 would demote to make room is used at least as often
+// as a statement used freq times.
+func (s *cacheShard) victimOutranks(freq uint8) bool {
+	victim := s.preparedVictim()
+	return victim != nil && freq <= s.sketch.estimate(victim.hash)
+}
+
+// finishPromotionLocked moves entry, whose text s was prepared as prepared (or failed with err), to Tier 2 and
+// returns the statement with a reference for the caller. Caller must hold sh.mu, which it unlocks.
+func (c *StmtCache) finishPromotionLocked(
+	sh *cacheShard,
+	shardIdx int,
+	entry *cacheEntry,
+	s string,
+	prepared *sql.Stmt,
+	err error,
+	stmtID uint32,
+	shapeTag uint64,
+	batchSize int,
+	fastSlot *atomic.Pointer[ManagedStmt],
+) (*ManagedStmt, string, error) {
 	entry.preparing = false
 	if err != nil {
 		if entry.tier == tierNone {
@@ -1224,13 +1308,13 @@ func (c *StmtCache) Resolve(
 	if entry != nil {
 		freq := sh.sketch.increment(entry.hash)
 		sh.touchPartialLocked(entry)
-		canPrepareOnDB := usePrepared && db != nil && sh.maxPrepared > 0 && c.globalMaxPrep > 0 && (txCache == nil || db.Stats().MaxOpenConnections != 1)
+		canPrepareOnDB := usePrepared && db != nil && sh.maxPrepared > 0 && c.globalMaxPrep > 0
 		effThresh := sh.promoteThreshold
 		if batchSize > 0 && effThresh > 1 && c.isPromotedBatchSize(stmtID, shapeTag, batchSize) {
 			effThresh = 1
 		}
 		if canPrepareOnDB && !entry.preparing && freq >= effThresh {
-			return c.tryPromoteLocked(ctx, db, sh, shardIdx, entry, freq, stmtID, shapeTag, batchSize, fastSlot)
+			return c.tryPromoteLocked(ctx, db, txCache, sh, shardIdx, entry, freq, stmtID, shapeTag, batchSize, fastSlot)
 		}
 		s := entry.text
 		sh.partialHits++
@@ -1241,7 +1325,7 @@ func (c *StmtCache) Resolve(
 	// 3. Cache Miss (Unseen Variation)
 	freq := sh.sketch.increment(h)
 	sh.misses++
-	canPrepareOnDB := usePrepared && db != nil && sh.maxPrepared > 0 && c.globalMaxPrep > 0 && (txCache == nil || db.Stats().MaxOpenConnections != 1)
+	canPrepareOnDB := usePrepared && db != nil && sh.maxPrepared > 0 && c.globalMaxPrep > 0
 	effThresh := sh.promoteThreshold
 	if batchSize > 0 && effThresh > 1 && c.isPromotedBatchSize(stmtID, shapeTag, batchSize) {
 		effThresh = 1
@@ -1258,7 +1342,7 @@ func (c *StmtCache) Resolve(
 			sh.initEntry(e, exact, key, sqlStr, h, stmtID, shapeTag, batchSize, fastSlot)
 			sh.insertMapLocked(e)
 		}
-		return c.tryPromoteLocked(ctx, db, sh, shardIdx, e, freq, stmtID, shapeTag, batchSize, fastSlot)
+		return c.tryPromoteLocked(ctx, db, txCache, sh, shardIdx, e, freq, stmtID, shapeTag, batchSize, fastSlot)
 	}
 
 	// Standard Tier-1 W-TinyLFU Admission
@@ -1634,11 +1718,13 @@ func (c *StmtCache) Stats() CacheStats {
 	return st
 }
 
-// Close closes all Tier-2 prepared statements and clears all shards.
+// Close closes all Tier-2 prepared statements and clears all shards. It cancels the background prepares and
+// returns once they ended.
 func (c *StmtCache) Close() error {
 	if c == nil || !c.closed.CompareAndSwap(false, true) {
 		return nil
 	}
+	c.cancelClosing()
 	var firstErr error
 	for i := range c.shards {
 		sh := &c.shards[i]
@@ -1675,5 +1761,6 @@ func (c *StmtCache) Close() error {
 			}
 		}
 	}
+	c.background.Wait()
 	return firstErr
 }

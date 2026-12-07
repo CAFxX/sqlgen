@@ -75,8 +75,7 @@ func myOpenCounted(
 		}
 		db = sql.OpenDB(c)
 	}
-	db.SetMaxOpenConns(2)
-	db.SetMaxIdleConns(2)
+	db.SetMaxIdleConns(2) // and no limit on open ones, as in countingDB: no prepare runs in the background
 	t.Cleanup(func() { _ = db.Close() })
 	if wire {
 		myWarmCompanion(t, db)

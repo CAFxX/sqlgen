@@ -132,6 +132,7 @@ func TestRealEngineMySQLWireFailurePathsLeaveTheConnectionClean(t *testing.T) {
 		seedItems(t, db)
 		ctx := ctxT(t)
 		wdb, turns := myOpenCounted(t, e.dsn, true, nil)
+		wdb.SetMaxOpenConns(1) // every run on the one connection checked below, with nothing prepared beside it
 		q := myq.New(wdb)
 		defer q.Close()
 		id := myConnID(t, wdb)
@@ -227,16 +228,12 @@ func TestRealEngineMySQLWireFailurePathsLeaveTheConnectionClean(t *testing.T) {
 			}},
 		}
 		for _, f := range failures {
-			seqBefore := q.CacheStats().SequentialPipelines
 			err := f.run()
-			sequential := q.CacheStats().SequentialPipelines > seqBefore
 			if err == nil || !f.check(err) {
 				t.Fatalf("%s: err = %v", f.name, err)
 			}
 			t.Logf("%s: %s -> %v", e.name, f.name, err)
-			// (a pipeline that ran on the sequential path, a user-managed transaction's or a fallback, may have
-			// prepared its statements on the pool's second connection while its transaction held the first)
-			if st := wdb.Stats(); st.InUse != 0 || st.OpenConnections != 1 && !sequential {
+			if st := wdb.Stats(); st.InUse != 0 || st.OpenConnections != 1 {
 				t.Fatalf("%s: pool state after the failure: %+v", f.name, st)
 			}
 			// first, since the next batch on the session would end a transaction left open
@@ -807,7 +804,7 @@ func TestRealEngineMySQLWireSessionVariablesDoNotLeakBetweenBatches(t *testing.T
 					fq := myq.New(fresh)
 					defer fq.Close()
 					dirty := openMyWire(t, e.dsn, true)
-					dirty.SetMaxOpenConns(2)
+					dirty.SetMaxOpenConns(1) // every run on the one long-lived connection
 					dq := myq.New(dirty)
 					defer dq.Close()
 					id := myConnID(t, dirty)

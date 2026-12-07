@@ -91,9 +91,9 @@ func countingDBWithRTT(t testing.TB, dsn string, wire bool, rtt time.Duration, s
 	} else {
 		db = sql.OpenDB(stdlib.GetConnector(*cfg, noPing))
 	}
-	// Two connections so that the single-round-trip path is eligible (it needs db.Conn), one kept idle
-	// and warm so that connection establishment (startup, authentication) is never measured.
-	db.SetMaxOpenConns(2)
+	// Two connections kept idle and warm, so that connection establishment (startup, authentication) is never
+	// measured. No limit on open ones: a statement run in a transaction is then prepared before the run returns,
+	// never in the background, where it could add its turn to a later measurement.
 	db.SetMaxIdleConns(2)
 	t.Cleanup(func() { _ = db.Close() })
 	return db, turns, writes
@@ -275,10 +275,9 @@ func TestRealEngineWireFlushVariantsRoundTrips(t *testing.T) {
 	})
 }
 
-// With a single-connection pool the runtime never borrows a second connection (that would deadlock), so a
-// PipelineTx or a standalone Flush begins an ordinary transaction on the only connection and sends the
-// operations through the wire pipeliner of that very connection: BEGIN, one turn for the operations,
-// COMMIT. It completes (no deadlock) and is counted as a wire pipeline.
+// With a single-connection pool a PipelineTx or a standalone Flush takes the only connection for its batch,
+// BEGIN and COMMIT included: one turn, as on a larger pool, and no deadlock (nothing else is asked of the pool
+// meanwhile).
 func TestRealEngineWireSingleConnectionPool(t *testing.T) {
 	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
@@ -307,8 +306,8 @@ func TestRealEngineWireSingleConnectionPool(t *testing.T) {
 			}
 		})
 		t.Logf("%s: SetMaxOpenConns(1): PipelineTx = %d turn(s), standalone Flush = %d turn(s)", e.name, ptx, flush)
-		if ptx != 3 || flush != 3 {
-			t.Errorf("single-connection pool: PipelineTx=%d Flush=%d turns, want 3 (BEGIN, operations, COMMIT)", ptx, flush)
+		if ptx != 1 || flush != 1 {
+			t.Errorf("single-connection pool: PipelineTx=%d Flush=%d turns, want 1", ptx, flush)
 		}
 		if st := q.CacheStats(); st.WirePipelines != 2 || st.SequentialPipelines != 0 {
 			t.Errorf("stats = %+v, want 2 wire / 0 sequential pipelines", st)

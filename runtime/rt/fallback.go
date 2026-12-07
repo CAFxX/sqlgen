@@ -21,9 +21,6 @@ const (
 	// FallbackUserTx: the pipeline runs in a transaction the caller began on a driver that cannot run a
 	// batch inside it (mysqlwire).
 	FallbackUserTx
-	// FallbackSingleConn: the pool is limited to one connection (db.SetMaxOpenConns(1)) and the driver's
-	// batches need a second one (mysqlwire).
-	FallbackSingleConn
 	// FallbackStatement: a statement of the batch has no single-round-trip form (a RETURNING it would
 	// have to run twice, an INSERT inside an If arm that cannot be gated, an ordered SELECT whose order the
 	// wrapper cannot keep, a statement that reads LAST_INSERT_ID() itself, ...).
@@ -64,7 +61,6 @@ var fallbackNames = [NumFallbackReasons]string{
 	FallbackOther:       "other",
 	FallbackNotWireConn: "not-wire-connection",
 	FallbackUserTx:      "user-transaction",
-	FallbackSingleConn:  "single-connection",
 	FallbackStatement:   "statement",
 	FallbackArgument:    "argument",
 	FallbackTxOptions:   "tx-options",
@@ -93,8 +89,6 @@ func (r FallbackReason) detail() string {
 		return "the pipeline runs in a transaction you began and this driver cannot run a batch inside it; use PipelineTx or a standalone Pipeline"
 	case FallbackWireOff:
 		return "the single-round-trip path is switched off by WithWire(WireOff)"
-	case FallbackSingleConn:
-		return "the pool allows one connection (db.SetMaxOpenConns(1)) and this driver's batches need a second one"
 	}
 	return "a wire driver declined the batch"
 }

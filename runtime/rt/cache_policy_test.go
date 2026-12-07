@@ -5,8 +5,12 @@ package rt
 
 import (
 	"context"
+	"database/sql"
+	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -92,26 +96,313 @@ func TestCachePolicy(t *testing.T) {
 		}
 	})
 
-	t.Run("a transaction on the only connection never prepares", func(t *testing.T) {
-		t.Parallel()
-		c := NewStmtCache(withPromoteThreshold(1)) // promotion on first use
-		t.Cleanup(func() { _ = c.Close() })
-		db := newMockDB(t, &mockDriverConfig{})
-		db.SetMaxOpenConns(1)
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // only reached on a deadlock
-		defer cancel()
-		tx, err := db.BeginTx(ctx, nil)
+	// A transaction holds a connection of the pool: preparing on the pool while holding it would wait for a
+	// connection that, on a full pool, only the transaction itself can free. The statement runs as text and is
+	// prepared once a connection is free, then hit by the transactions after it. A pool without a limit never
+	// makes anyone wait: the statement is prepared at once. A pool of one connection runs it as text.
+	for _, tc := range []struct {
+		name  string
+		conns int
+		held  int // connections held by others (a transaction of the caller's)
+	}{
+		{"a pool without a limit", 0, 3},
+		{"the only connection", 1, 0},
+		{"the last free connection", 2, 1},
+		{"a full pool of many", 4, 3},
+	} {
+		promotes := tc.conns != 1
+		t.Run("a transaction on "+tc.name+" never waits for another", func(t *testing.T) {
+			t.Parallel()
+			c := NewStmtCache(withPromoteThreshold(1)) // promotion on first use
+			t.Cleanup(func() { _ = c.Close() })
+			cfg := &mockDriverConfig{}
+			db := newMockDB(t, cfg)
+			db.SetMaxOpenConns(tc.conns)
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // only reached on a deadlock
+			defer cancel()
+			for range tc.held {
+				other, err := db.BeginTx(ctx, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = other.Rollback() }()
+			}
+			key, desc := MakeVariantKey(1, 0, 0, 0), staticExecDesc(1, "t")
+			resolveInTx := func() (*ManagedStmt, string) {
+				t.Helper()
+				tx, err := db.BeginTx(ctx, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				txc := NewTxStmtCache(tx)
+				ms, text, err := c.Resolve(ctx, db, txc, true, key, 1, 0, 0, nil, DialectDollar, desc, &RenderInput{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				_ = txc.Close()
+				_ = tx.Rollback()
+				awaitPrepares(c) // the transaction gave its connection back: the prepare got one
+				return ms, text
+			}
+			if ms, text := resolveInTx(); (ms != nil) != (tc.conns == 0) || (ms == nil) == (text == "") {
+				t.Fatalf("holding the connection: statement %v, text %q", ms, text)
+			} else {
+				_ = ms.Release()
+			}
+			if got := cfg.prepareCalls.Load(); got != map[bool]int64{true: 1}[promotes] {
+				t.Fatalf("prepared %d times", got)
+			}
+			ms, _ := resolveInTx()
+			if (ms != nil) != promotes {
+				t.Fatalf("the next transaction: statement %v, %+v", ms, c.Stats())
+			}
+			_ = ms.Release()
+			if st, n := c.Stats(), map[bool]uint64{true: 1}[promotes]; st.Promotions != n || st.PreparedHits != n {
+				t.Fatalf("%+v", st)
+			}
+			verifyCacheInvariants(t, c)
+			if _ = c.Close(); cfg.openStmts.Load() != 0 { // no reference was left behind
+				t.Fatalf("%d statements left open", cfg.openStmts.Load())
+			}
+		})
+	}
+}
+
+// awaitPrepares waits for the background prepares of c that earlier calls started.
+func awaitPrepares(c *StmtCache) { c.background.Wait() }
+
+// A prepare in the background, which waits for the connection its transaction holds: at most one per shard
+// waits at a time, it outlives the call that started it but not its timeout, a failed one leaves the statement
+// to the next try, and Close cancels it and waits for it.
+func TestBackgroundPrepare(t *testing.T) {
+	t.Parallel()
+	a, sameShard := sameShardKeys(t)
+	otherShard := MakeVariantKey(3, 0, 0, 0, 1)
+	for cand := uint64(2); otherShard.hash()&(numCacheShards-1) == a.hash()&(numCacheShards-1); cand++ {
+		otherShard = MakeVariantKey(3, 0, 0, 0, cand)
+	}
+	keys := []VariantKey{a, sameShard, otherShard}
+	// inTx resolves keys in a transaction on the last free connection, runs beforeEnd, then ends it and awaits
+	// the prepares.
+	inTx := func(t *testing.T, c *StmtCache, db *sql.DB, beforeEnd func()) {
+		t.Helper()
+		tx, err := db.Begin()
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer func() { _ = tx.Rollback() }()
-		tc := NewTxStmtCache(tx)
-		defer func() { _ = tc.Close() }()
-		for i := range 3 { // unseen, then seen
-			ms, text, err := c.Resolve(ctx, db, tc, true, MakeVariantKey(1, 0, 0, 0), 1, 0, 0, nil, DialectDollar, staticExecDesc(1, "t"), &RenderInput{})
-			if err != nil || ms != nil || text == "" {
-				t.Fatalf("call %d: statement %v, text %q, %v", i, ms, text, err)
+		txc := NewTxStmtCache(tx)
+		ctx, cancel := context.WithCancel(context.Background())
+		for i, key := range keys {
+			id := uint32(i + 1)
+			ms, text, err := c.Resolve(ctx, db, txc, true, key, id, 0, 0, nil, DialectDollar,
+				staticExecDesc(id, "t"), &RenderInput{})
+			if err != nil || (ms == nil) == (text == "") {
+				t.Fatalf("key %d: statement %v, text %q, %v", i, ms, text, err)
 			}
+			_ = ms.Release() // a statement prepared for an earlier transaction
+		}
+		cancel() // the call is over: its prepares go on
+		beforeEnd()
+		_ = txc.Close()
+		_ = tx.Rollback()
+		awaitPrepares(c)
+	}
+	setup := func(t *testing.T) (*StmtCache, *sql.DB, *mockDriverConfig) {
+		c := NewStmtCache(withPromoteThreshold(1))
+		t.Cleanup(func() { _ = c.Close() })
+		cfg := &mockDriverConfig{}
+		db := newMockDB(t, cfg)
+		db.SetMaxOpenConns(2)
+		other, err := db.Begin() // takes the other connection for the whole test
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = other.Rollback() })
+		return c, db, cfg
+	}
+
+	t.Run("one per shard", func(t *testing.T) {
+		t.Parallel()
+		c, db, cfg := setup(t)
+		inTx(t, c, db, func() {})
+		st := c.Stats()
+		if cfg.prepareCalls.Load() != 2 || st.Promotions != 2 || st.ActivePrepared != 2 || st.PreparedHits != 0 {
+			t.Fatalf("%d prepares, %+v", cfg.prepareCalls.Load(), st)
+		}
+		inTx(t, c, db, func() {}) // the shard is free again: the statement that waited its turn is prepared now
+		if st = c.Stats(); cfg.prepareCalls.Load() != 3 || st.Promotions != 3 || st.ActivePrepared != 3 || st.PreparedHits != 2 {
+			t.Fatalf("%d prepares, %+v", cfg.prepareCalls.Load(), st)
+		}
+		verifyCacheInvariants(t, c)
+	})
+
+	t.Run("a failed prepare is tried again", func(t *testing.T) {
+		t.Parallel()
+		c, db, cfg := setup(t)
+		inTx(t, c, db, func() { cfg.mu.Lock(); cfg.failPrepare = errors.New("prepare refused"); cfg.mu.Unlock() })
+		if st := c.Stats(); cfg.prepareCalls.Load() != 2 || st.Promotions != 0 || st.ActivePrepared != 0 {
+			t.Fatalf("%d prepares, %+v", cfg.prepareCalls.Load(), st)
+		}
+		cfg.failPrepare = nil
+		inTx(t, c, db, func() {})
+		if st := c.Stats(); cfg.prepareCalls.Load() != 4 || st.Promotions != 2 {
+			t.Fatalf("%d prepares, %+v", cfg.prepareCalls.Load(), st)
+		}
+		verifyCacheInvariants(t, c)
+	})
+
+	t.Run("the wait for a connection is bounded", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			c, db, cfg := setup(t)
+			start := time.Now()
+			inTx(t, c, db, func() { awaitPrepares(c) }) // the connection never comes free meanwhile
+			if waited := time.Since(start); waited != backgroundPrepareTimeout || cfg.prepareCalls.Load() != 0 {
+				t.Fatalf("gave up after %v, %d prepares", waited, cfg.prepareCalls.Load())
+			}
+			inTx(t, c, db, func() {})
+			if st := c.Stats(); st.Promotions != 2 {
+				t.Fatalf("%+v", st)
+			}
+			verifyCacheInvariants(t, c)
+		})
+	})
+
+	t.Run("Close cancels one waiting for a connection", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			c, db, cfg := setup(t)
+			start := time.Now()
+			inTx(t, c, db, func() { _ = c.Close() }) // the connection is not free: only Close ends the wait
+			if st := c.Stats(); time.Since(start) != 0 || cfg.prepareCalls.Load() != 0 || st.Promotions != 0 {
+				t.Fatalf("after %v: %d prepares, %+v", time.Since(start), cfg.prepareCalls.Load(), st)
+			}
+		})
+	})
+
+	t.Run("Close waits for one under way", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			c, db, cfg := setup(t)
+			release := make(chan struct{})
+			cfg.prepareHook = func(string) { <-release } // a driver that does not heed the cancellation
+			tx, err := db.Begin()
+			if err != nil {
+				t.Fatal(err)
+			}
+			txc := NewTxStmtCache(tx)
+			_, text, err := c.Resolve(context.Background(), db, txc, true, a, 1, 0, 0, nil, DialectDollar,
+				staticExecDesc(1, "t"), &RenderInput{})
+			if err != nil || text == "" {
+				t.Fatal(text, err)
+			}
+			_ = txc.Close()
+			_ = tx.Rollback()
+			synctest.Wait() // the prepare is in the driver
+			var closed atomic.Bool
+			go func() { _ = c.Close(); closed.Store(true) }()
+			synctest.Wait()
+			if closed.Load() {
+				t.Fatal("Close returned with a prepare under way")
+			}
+			close(release)
+			synctest.Wait()
+			if !closed.Load() || cfg.prepareCalls.Load() != 1 || cfg.openStmts.Load() != 0 {
+				t.Fatalf("closed %v, %d prepares, %d open", closed.Load(), cfg.prepareCalls.Load(),
+					cfg.openStmts.Load())
+			}
+		})
+	})
+
+	// A call that passed the cache's closed check before Close set it reaches tryPromoteLocked after: a prepare
+	// started there would outlive Close.
+	t.Run("a call that raced Close starts none", func(t *testing.T) {
+		t.Parallel()
+		c, db, cfg := setup(t)
+		tx, err := db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		txc := NewTxStmtCache(tx)
+		_ = c.Close()
+		sh := &c.shards[0]
+		sh.mu.Lock()
+		ms, text, err := c.tryPromoteLocked(context.Background(), db, txc, sh, 0, &cacheEntry{text: "SELECT 1"},
+			1, 1, 0, 0, nil)
+		_ = txc.Close()
+		_ = tx.Rollback()
+		awaitPrepares(c)
+		if ms != nil || text != "SELECT 1" || err != nil || cfg.prepareCalls.Load() != 0 {
+			t.Fatalf("statement %v, text %q, %v, %d prepares", ms, text, err, cfg.prepareCalls.Load())
 		}
 	})
+}
+
+// More concurrent transactions than the pool has connections, on a cold cache: each holds its connection idle
+// and wants a statement prepared on the pool. Preparing it there within the call leaves every one waiting for a
+// connection that only the others hold, until their context ends.
+func TestColdCacheTransactionsDoNotDeadlockThePool(t *testing.T) {
+	t.Parallel()
+	const conns, txs = 8, 24
+	type work = func(*TxStmtCache) error
+	for name, inTx := range map[string]func(context.Context, *sql.DB, work) error{
+		"InTx": func(ctx context.Context, db *sql.DB, fn work) error {
+			return RunTxWithRetry(ctx, db, nil, nil, nil, fn)
+		},
+		"caller-owned (WithTx)": func(ctx context.Context, db *sql.DB, fn work) error {
+			tx, err := db.BeginTx(ctx, nil)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = tx.Rollback() }()
+			if err := fn(NewTxStmtCache(tx)); err != nil {
+				return err
+			}
+			return tx.Commit()
+		},
+		"generated autoTx": func(ctx context.Context, db *sql.DB, fn work) error {
+			tx, err := db.BeginTx(ctx, nil)
+			if err != nil {
+				return err
+			}
+			tc := NewTxStmtCache(tx)
+			defer func() { _ = tc.Close(); _ = tx.Rollback() }()
+			if err := fn(tc); err != nil {
+				return err
+			}
+			return CommitTx(ctx, tx)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				cache := NewStmtCache(withPromoteThreshold(1))
+				t.Cleanup(func() { _ = cache.Close() })
+				db := newMockDB(t, &mockDriverConfig{})
+				db.SetMaxOpenConns(conns)
+				ctx, cancel := context.WithTimeout(context.Background(), time.Minute) // only a deadlock gets there
+				defer cancel()
+				var holding atomic.Int32
+				allHeld := make(chan struct{})
+				var wg sync.WaitGroup
+				for i := range txs {
+					wg.Go(func() {
+						if err := inTx(ctx, db, func(tc *TxStmtCache) error {
+							if holding.Add(1) == conns {
+								close(allHeld)
+							}
+							<-allHeld // every connection of the pool is held
+							id := uint32(i + 1)
+							_, err := cache.Exec(ctx, db, tc, true, MakeVariantKey(id, 0, 0, 0), id, 0, 0, nil,
+								DialectDollar, staticExecDesc(id, "t"), &RenderInput{})
+							return err
+						}); err != nil {
+							t.Errorf("transaction %d: %v", i, err)
+						}
+					})
+				}
+				wg.Wait()
+			})
+		})
+	}
 }

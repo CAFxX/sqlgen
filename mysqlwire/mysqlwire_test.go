@@ -424,7 +424,6 @@ func TestAssertionFailureRollsBackAndKeepsTheConnectionClean(t *testing.T) {
 	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
 		k := newKVTable(t, db)
 		ctx := ctxT(t)
-		db.SetMaxOpenConns(2) // one would keep the pipelines off the wire
 
 		if err := k.tx(ctx, db, nil, nil, func(p *rt.Pipeline) error { k.Get(p, 1); return nil }); err != nil {
 			t.Fatal(err)
@@ -483,7 +482,6 @@ func TestAbortAndConditionsOverTheWire(t *testing.T) {
 	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
 		k := newKVTable(t, db)
 		ctx := ctxT(t)
-		db.SetMaxOpenConns(2) // one would keep the pipelines off the wire
 
 		// If/Else on rows found, with the skipped branch inert
 		var thenRes, elseRes *rt.IfChain[*rt.Pipeline]
@@ -577,7 +575,6 @@ func TestServerErrorMidBatchRollsBackAndIsAttributed(t *testing.T) {
 	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
 		k := newKVTable(t, db)
 		ctx := ctxT(t)
-		db.SetMaxOpenConns(2) // one would keep the pipelines off the wire
 		companion := ""
 		for _, withGuard := range []bool{false, true} { // the guard makes the batch end through a prepared COMMIT
 			var failing *rt.ExecFuture
@@ -1230,8 +1227,7 @@ func TestConnectorAndPlainBehaviour(t *testing.T) {
 		sameRows(t, k.rows(t, plain), []row{{1, 15}, {2, 20}, {3, 31}})
 
 		// a pipeline can follow a transaction on the same connection, and a pooled connection is reset
-		// between uses (two connections at most: one would keep the pipelines off the wire)
-		db.SetMaxOpenConns(2)
+		// between uses
 		if err := k.tx(ctx, db, nil, nil, func(p *rt.Pipeline) error { k.Upd(p, 1, 3); return nil }); err != nil {
 			t.Fatal(err)
 		}

@@ -111,8 +111,8 @@ func myStaleOps(t *testing.T, db *sql.DB) staleOps {
 }
 
 // TestRealEngineSchemaChangeDoesNotBreakHotStatements changes the type of a result column under statements
-// that are prepared and cached, and checks what every way of running them observes afterwards. The pool is
-// small, so every step meets a connection that holds the stale state.
+// that are prepared and cached, and checks what every way of running them observes afterwards. The pool keeps
+// few connections, so every step meets one that holds the stale state.
 func TestRealEngineSchemaChangeDoesNotBreakHotStatements(t *testing.T) {
 	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
@@ -121,7 +121,7 @@ func TestRealEngineSchemaChangeDoesNotBreakHotStatements(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = ddl.Close() })
-		db.SetMaxOpenConns(2) // one for the statements, one for a promotion inside a transaction
+		db.SetMaxOpenConns(0) // no limit: a promotion inside a transaction is done when the call returns
 		db.SetMaxIdleConns(2)
 		setupItems(t, ddl)
 		mustExec(t, ddl, "INSERT INTO sg_items VALUES (1, 1, 'a', 10, 'new')")

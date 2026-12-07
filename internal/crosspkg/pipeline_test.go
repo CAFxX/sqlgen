@@ -243,7 +243,7 @@ func TestPipelineAllocationBudget(t *testing.T) {
 		flush  bool
 		budget float64 // measured
 		slack  float64 // the view itself when it escapes (+1); on Flush, the driver's run-to-run drift (+1)
-	}{{false, 24, 1}, {true, 74, 2}} {
+	}{{false, 24, 1}, {true, 76, 2}} { // Flush: with a look for a wire pipeliner (db.Conn)
 		// The driver's allocations drift by one or two over many runs: alternate the two measurements and
 		// keep the best of each.
 		o, v := math.Inf(1), math.Inf(1)

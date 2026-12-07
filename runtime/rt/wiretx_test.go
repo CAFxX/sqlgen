@@ -9,6 +9,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -403,18 +404,29 @@ func TestRunPipelineTxInsideUserManagedTransaction(t *testing.T) {
 	}
 }
 
-func TestWireTxPipelinerNeedsAPooledConnection(t *testing.T) {
+func TestWireTxPipelinerOnTheOnlyConnection(t *testing.T) {
 	t.Parallel()
-	// MaxOpenConns(1): the runtime never parks the only connection in db.Conn; it runs portably.
+	// MaxOpenConns(1): the batch takes the only connection, BEGIN and COMMIT included, as on a larger pool.
 	cfg := &mockDriverConfig{enableWireTx: true}
 	db, cache := newWireTxDB(t, cfg)
 	db.SetMaxOpenConns(1)
-	if err := pipelineTx(context.Background(), db, cache, nil, nil, func(p *Pipeline) error { queueTestExec(p); return nil }); err != nil {
-		t.Fatal(err)
+	for _, run := range []func() error{
+		func() error { return runTestPipelineTx(db, cache) },
+		func() error {
+			p := NewPipeline(context.Background(), db, cache, nil, true, EnginePostgres)
+			queueTestExec(p)
+			return p.Flush()
+		},
+	} {
+		if err := run(); err != nil {
+			t.Fatal(err)
+		}
 	}
-	// BeginTx + the ops through the transactional wire.Pipeliner sentinel + Commit.
-	if cfg.wireTxCalls.Load() != 0 || cfg.beginCalls.Load() != 1 || cfg.wireCalls.Load() != 1 {
+	if cfg.wireTxCalls.Load() != 2 || cfg.beginCalls.Load() != 0 || cfg.wireCalls.Load() != 0 {
 		t.Fatalf("wireTx=%d begin=%d wire=%d", cfg.wireTxCalls.Load(), cfg.beginCalls.Load(), cfg.wireCalls.Load())
+	}
+	if st := cache.Stats(); st.WirePipelines != 2 || st.SequentialPipelines != 0 {
+		t.Fatalf("%+v", st)
 	}
 
 	// A context that is already canceled cannot get a connection: the error surfaces from BeginTx.
@@ -424,6 +436,96 @@ func TestWireTxPipelinerNeedsAPooledConnection(t *testing.T) {
 	err := pipelineTx(ctx, db, cache, nil, nil, func(p *Pipeline) error { queueTestExec(p); return nil })
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// A transaction (a sequential pipeline's, an InTx attempt, a generated multi-chunk insert's) holds a
+// connection of the pool: with the others taken by a transaction of the caller's, neither it nor the run that
+// committed it may wait for the prepare of a statement. Here the prepare does not end before the run returned,
+// so a run that waited for it would deadlock the bubble. A pool of one connection runs the statement as text.
+func TestTransactionNeverWaitsForAPrepare(t *testing.T) {
+	t.Parallel()
+	runs := []struct {
+		name string
+		run  func(ctx context.Context, db *sql.DB, cache *StmtCache) error
+	}{
+		{"standalone pipeline", func(ctx context.Context, db *sql.DB, cache *StmtCache) error {
+			p := NewPipeline(ctx, db, cache, nil, true, EnginePostgres)
+			queueTestExec(p)
+			return p.Flush()
+		}},
+		{"PipelineTx", func(ctx context.Context, db *sql.DB, cache *StmtCache) error {
+			return pipelineTx(ctx, db, cache, nil, nil, func(p *Pipeline) error { queueTestExec(p); return nil })
+		}},
+		{"InTx", func(ctx context.Context, db *sql.DB, cache *StmtCache) error {
+			return RunTxWithRetry(ctx, db, nil, nil, nil, func(tc *TxStmtCache) error {
+				key := MakeVariantKey(7, 0, 0, 0)
+				_, err := cache.Exec(ctx, db, tc, true, key, 7, 0, 0, nil, DialectDollar, wireTxTestDesc,
+					&RenderInput{})
+				return err
+			})
+		}},
+		{"runtime.DB InTx", func(ctx context.Context, db *sql.DB, cache *StmtCache) error {
+			return DBInTx(ctx, &DB{db: db, cache: cache}, nil, func(tx Tx) error {
+				key := MakeVariantKey(7, 0, 0, 0)
+				_, err := cache.Exec(ctx, db, tx.tc, true, key, 7, 0, 0, nil, DialectDollar, wireTxTestDesc,
+					&RenderInput{})
+				return err
+			})
+		}},
+		// the chunked inserts of the generated packages wrap their own transaction as one of the caller's
+		{"generated autoTx insert", func(ctx context.Context, db *sql.DB, cache *StmtCache) error {
+			tx, err := db.BeginTx(ctx, nil)
+			if err != nil {
+				return err
+			}
+			tc := NewTxStmtCache(tx)
+			defer func() { _ = tc.Close(); _ = tx.Rollback() }()
+			key := MakeVariantKey(7, 0, 0, 0)
+			if _, err := cache.Exec(ctx, db, tc, true, key, 7, 0, 100, nil, DialectDollar, wireTxTestDesc,
+				&RenderInput{}); err != nil {
+				return err
+			}
+			return CommitTx(ctx, tx)
+		}},
+	}
+	for _, r := range runs {
+		for _, conns := range []int{1, 2} {
+			t.Run(fmt.Sprintf("%s, %d connections", r.name, conns), func(t *testing.T) {
+				t.Parallel()
+				synctest.Test(t, func(t *testing.T) {
+					cache := NewStmtCache(withPromoteThreshold(1)) // promotion on first use
+					t.Cleanup(func() { _ = cache.Close() })
+					returned := make(chan struct{})
+					cfg := &mockDriverConfig{prepareHook: func(string) { <-returned }}
+					db := newMockDB(t, cfg)
+					db.SetMaxOpenConns(conns)
+					ctx := context.Background()
+					if conns == 2 {
+						userTx, err := db.BeginTx(ctx, nil)
+						if err != nil {
+							t.Fatal(err)
+						}
+						defer func() { _ = userTx.Rollback() }()
+					}
+					for i := range 2 {
+						if err := r.run(ctx, db, cache); err != nil {
+							t.Fatalf("run %d: %v", i, err)
+						}
+						if i == 0 {
+							close(returned)
+						}
+						awaitPrepares(cache)
+						// the first run starts the prepare; the second runs the statement
+						st, n := cache.Stats(), map[bool]int{true: 1}[conns > 1]
+						if st.Promotions != uint64(n) || st.ActivePrepared != n || st.PreparedHits != uint64(i*n) ||
+							cfg.prepareCalls.Load() != int64(n) {
+							t.Fatalf("run %d: %d prepares, %+v", i, cfg.prepareCalls.Load(), st)
+						}
+					}
+				})
+			})
+		}
 	}
 }
 

@@ -694,7 +694,7 @@ func TestRealEngineNestedTransactions(t *testing.T) {
 					return
 				}
 				canceled(t, d, 4, base+500)
-				db.SetMaxOpenConns(2) // with one, the statements of a transaction cannot be prepared on the pool
+				db.SetMaxOpenConns(0) // no limit: the statements are prepared before the runs that are measured
 				f.roundTrips(t, admin, db, d, turns, base+300)
 			})
 		}
