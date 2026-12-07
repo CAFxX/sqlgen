@@ -1872,6 +1872,135 @@ func (pl *Pipeline) ChangeListingPrice(priceMinor int64, tenantID int64, id int6
 	return (*runtime.ExecFuture)(fut)
 }
 
+type paramsAskingPriceOf struct {
+	TenantID int64
+	ID       int64
+}
+
+var descAskingPriceOf = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:      "AskingPriceOf",
+	Package:   "sellersdb",
+	StmtVerb:  rt.VerbSelect,
+	StaticSQL: "SELECT l.id AS listing_id, l.price_minor\nFROM sellers.listings l\nWHERE l.tenant_id = $1 AND l.id = $2",
+	Segments:  []string{"SELECT l.id AS listing_id, l.price_minor\n", "FROM sellers.listings l\nWHERE l.tenant_id = ", " AND l.id = ", "", ""},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotSelectGuardHaving},
+	},
+})
+
+func expandAskingPriceOfParams(dst *[]any, dialect rt.Dialect, p paramsAskingPriceOf) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.ID)
+	return nil
+}
+
+func expandAskingPriceOfArgs(dst *[]any, dialect rt.Dialect, params any) error {
+	return expandAskingPriceOfParams(dst, dialect, params.(paramsAskingPriceOf))
+}
+
+func computeAskingPriceOfKey(p paramsAskingPriceOf) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 6
+	vk := rt.MakeVariantKey(descAskingPriceOf.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// AskingPriceOfQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
+func AskingPriceOfQuery(tenantID int64, id int64) runtime.Query {
+	p := paramsAskingPriceOf{
+		TenantID: tenantID,
+		ID:       id,
+	}
+	_, colMask, flagMask, _ := computeAskingPriceOfKey(p)
+	in := rt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return rt.NewQuery(descAskingPriceOf, in, p, expandAskingPriceOfArgs)
+}
+
+type paramsAskingPricesOfImport struct {
+	TenantID   int64
+	SellerID   int64
+	SellerSKUs []string
+}
+
+var descAskingPricesOfImport = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+	Name:     "AskingPricesOfImport",
+	Package:  "sellersdb",
+	StmtVerb: rt.VerbSelect,
+	Segments: []string{"SELECT l.id AS listing_id, l.price_minor\n", "FROM sellers.listings l\nWHERE l.tenant_id = ", " AND l.seller_id = ", "\n  AND l.seller_sku IN (", ")", ""},
+	Slots: []rt.Slot{
+		{Kind: rt.SlotColPreds},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotScalar},
+		{Kind: rt.SlotSlice},
+		{Kind: rt.SlotSelectGuardHaving},
+	},
+	NumSlices: 1,
+})
+
+func expandAskingPricesOfImportParams(dst *[]any, dialect rt.Dialect, p paramsAskingPricesOfImport) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.SellerID)
+	if len(p.SellerSKUs) == 0 {
+		return rt.EmptySliceError("sellersdb.AskingPricesOfImport", "SellerSKUs")
+	}
+	for _, v := range p.SellerSKUs {
+		*dst = append(*dst, v)
+	}
+	return nil
+}
+
+func expandAskingPricesOfImportArgs(dst *[]any, dialect rt.Dialect, params any) error {
+	return expandAskingPricesOfImportParams(dst, dialect, params.(paramsAskingPricesOfImport))
+}
+
+func computeAskingPricesOfImportKey(p paramsAskingPricesOfImport) (rt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec rt.Order
+	var hasSeek bool
+	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 7
+	var d0 uint64
+	d0 = uint64(len(p.SellerSKUs))
+	approxArgs += len(p.SellerSKUs)
+	vk := rt.MakeVariantKey(descAskingPricesOfImport.StmtID, colMask, flagMask, orderKey, d0)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// AskingPricesOfImportQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
+func AskingPricesOfImportQuery(tenantID int64, sellerID int64, sellerSKUs []string) runtime.Query {
+	p := paramsAskingPricesOfImport{
+		TenantID:   tenantID,
+		SellerID:   sellerID,
+		SellerSKUs: sellerSKUs,
+	}
+	_, colMask, flagMask, _ := computeAskingPricesOfImportKey(p)
+	var sliceLensBuf [1]int
+	sliceLensBuf[0] = len(p.SellerSKUs)
+	in := rt.RenderInput{
+		ColMask:   colMask,
+		FlagMask:  flagMask,
+		SliceLens: sliceLensBuf[:],
+	}
+	return rt.NewQuery(descAskingPricesOfImport, in, p, expandAskingPricesOfImportArgs)
+}
+
 // PublishListingsCols selects output columns of PublishListings: OR the PublishListingsCol<X> constants together. The zero value
 // selects every column; a bit that is not one of the constants makes the call fail with
 // runtime.ErrInvalidArgument.

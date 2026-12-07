@@ -1,0 +1,317 @@
+package: inventorydb
+out: internal/inventorydb/inventorydb_gen.go
+dialect: postgres
+
+# A change of the stock is one statement that writes what happened (a movement of the ledger), the
+# change it makes to the balance of the stock item and, for a reservation, the reservation row: they
+# cannot part, whatever the interleaving, because they are one statement and the balance moves by
+# the amount of the movement. The rules are in the statements too: each is a guarded write (the
+# rule is in the WHERE clause), and the facade asserts how many rows it wrote, which fails the
+# pipeline of the use case (and rolls everything back) when the guard refused; the constraints of
+# the tables (see the migration) are what the database guarantees whatever the writer.
+#
+# A guard reads what other transactions committed, so the statement that guards comes after the
+# one that takes the lock its rule depends on, in the same READ COMMITTED transaction (each
+# statement sees what was committed before it began): the stock items a statement changes are
+# locked first, in the order of their ids (LockItems, LockPicked), so that writers take turns and
+# never wait for one another in a circle; a holder's reservations take turns on an advisory lock
+# (LockHolder) before. Every statement carries the tenant predicate itself.
+
+statements:
+  # ---- Receiving and counting ----
+
+  # The stock items a receipt is about, created the first time: no row is locked by it (an item
+  # that exists is left alone), and the new ones are created in one order.
+  - name: EnsureItems
+    kind: exec
+    sql: |
+      INSERT INTO inventory.stock_items (tenant_id, variant_id, seller_id)
+      SELECT :tenant_id:int64, l.variant_id, l.seller_id
+      FROM (VALUES :lines:[]ReceiptLine(VariantID:int64::bigint ASC, SellerID:int64::bigint,
+          Quantity:int64::bigint))
+        AS l(variant_id, seller_id, quantity)
+      ORDER BY l.variant_id, l.seller_id
+      ON CONFLICT (tenant_id, variant_id, seller_id) DO NOTHING
+
+  # Locks the stock items of the lines (those that exist) in the order of their ids.
+  - name: LockItems
+    kind: many
+    sql: |
+      SELECT s.id:int64
+      FROM (VALUES :lines:[]ItemRef(VariantID:int64::bigint ASC, SellerID:int64::bigint))
+        AS l(variant_id, seller_id)
+      JOIN inventory.stock_items s ON s.tenant_id = :tenant_id:int64
+        AND s.variant_id = l.variant_id AND s.seller_id = l.seller_id
+      ORDER BY s.id
+      FOR UPDATE OF s
+
+  # Units arrive: one receipt movement per line and the units on the shelf. The lines are distinct
+  # (the facade merges them). A reference is accepted once per item (a unique index).
+  - name: Receive
+    kind: exec
+    sql: |
+      WITH moved AS (
+        INSERT INTO inventory.stock_movements (tenant_id, stock_item_id, kind, on_hand_delta,
+          reserved_delta, reference)
+        SELECT :tenant_id:int64, s.id, 'receipt', l.quantity, 0, :reference:string
+        FROM (VALUES :lines:[]ReceiptLine(VariantID:int64::bigint ASC, SellerID:int64::bigint,
+            Quantity:int64::bigint))
+          AS l(variant_id, seller_id, quantity)
+        JOIN inventory.stock_items s ON s.tenant_id = :tenant_id AND s.variant_id = l.variant_id
+          AND s.seller_id = l.seller_id
+        ORDER BY s.id
+        RETURNING stock_item_id, on_hand_delta
+      )
+      UPDATE inventory.stock_items s SET on_hand = s.on_hand + m.on_hand_delta, updated_at = now()
+      FROM moved m
+      WHERE s.tenant_id = :tenant_id AND s.id = m.stock_item_id
+
+  # A correction of the shelf (a count, a loss, a find): refused (no row) if the shelf would go
+  # below zero or below what is promised (up to the backorder limit).
+  - name: Adjust
+    kind: one
+    sql: |
+      WITH target AS (
+        SELECT s.id FROM inventory.stock_items s
+        WHERE s.tenant_id = :tenant_id:int64 AND s.variant_id = :variant_id:int64
+          AND s.seller_id = :seller_id:int64 AND s.on_hand + :delta:int64 >= 0
+          AND s.reserved <= s.on_hand + :delta + s.backorder_limit
+      ), moved AS (
+        INSERT INTO inventory.stock_movements (tenant_id, stock_item_id, kind, on_hand_delta,
+          reserved_delta, reference)
+        SELECT :tenant_id, t.id, 'adjustment', :delta, 0, :reference:string
+        FROM target t
+      )
+      UPDATE inventory.stock_items s SET on_hand = s.on_hand + :delta, updated_at = now()
+      FROM target t
+      WHERE s.tenant_id = :tenant_id AND s.id = t.id
+      RETURNING s.id:int64
+
+  # How far past the shelf units may be promised. Not a quantity: no ledger row. Applies only if
+  # what is promised already fits.
+  - name: SetBackorderLimit
+    kind: one
+    sql: |
+      UPDATE inventory.stock_items s SET backorder_limit = :backorder_limit:int64,
+        updated_at = now()
+      WHERE s.tenant_id = :tenant_id:int64 AND s.variant_id = :variant_id:int64
+        AND s.seller_id = :seller_id:int64
+        AND s.reserved <= s.on_hand + :backorder_limit
+      RETURNING s.id:int64
+
+  # ---- Reservations ----
+
+  # The reservations of one holder take turns (an advisory lock, until the transaction ends),
+  # so that the guard below counts what the holder's other reservations committed.
+  - name: LockHolder
+    kind: exec
+    sql: |
+      SELECT pg_advisory_xact_lock(hashtextextended('inventory.holder:' || :holder:string,
+        :tenant_id:int64))
+
+  # A holder holds at most MaxHeldItems items at a time, which is what Release and Commit read:
+  # a row when :n more fit, none when they do not.
+  - name: HolderRoom
+    kind: one
+    sql: |
+      SELECT 1 AS room:int64
+      WHERE (SELECT count(*) FROM inventory.reservations r WHERE r.tenant_id = :tenant_id:int64
+          AND r.holder = :holder:string AND r.status = 'active') + :n:int64 <= :max_held:int64
+
+  # Promises units to a holder until a time, all lines or none: a reservation per line, the
+  # movement that explains it and the units promised, in one statement. A line is promised only if
+  # its item has the room (the shelf plus the backorder limit, minus what is promised); the facade
+  # asserts one row per line, so a line without room, or whose item does not exist, fails the
+  # pipeline. Of any number of transactions competing for the last unit exactly one finds it:
+  # they take turns on the lock of the item.
+  - name: Reserve
+    kind: exec
+    sql: |
+      WITH held AS (
+        INSERT INTO inventory.reservations (tenant_id, stock_item_id, quantity, holder, expires_at)
+        SELECT :tenant_id:int64, s.id, l.quantity, :holder:string, :expires_at:time.Time
+        FROM (VALUES :lines:[]ReservationLine(VariantID:int64::bigint ASC, SellerID:int64::bigint,
+            Quantity:int64::bigint))
+          AS l(variant_id, seller_id, quantity)
+        JOIN inventory.stock_items s ON s.tenant_id = :tenant_id AND s.variant_id = l.variant_id
+          AND s.seller_id = l.seller_id
+        WHERE s.reserved + l.quantity <= s.on_hand + s.backorder_limit
+        ORDER BY s.id
+        RETURNING id, stock_item_id, quantity
+      ), moved AS (
+        INSERT INTO inventory.stock_movements (tenant_id, stock_item_id, kind, on_hand_delta,
+          reserved_delta, reservation_id)
+        SELECT :tenant_id, h.stock_item_id, 'reserve', 0, h.quantity, h.id FROM held h
+        ORDER BY h.stock_item_id
+      )
+      UPDATE inventory.stock_items s SET reserved = s.reserved + h.quantity, updated_at = now()
+      FROM held h
+      WHERE s.tenant_id = :tenant_id AND s.id = h.stock_item_id
+
+  # The reservations a settlement is about (private to this module): those of one holder (at most
+  # MaxHeldItems are active: Reserve sees to it), those that are due (the earliest first), or
+  # those due on the items of some lines (what a reservation ends first, so that units whose hold
+  # ran out are not promised to nobody). All are bounded and read by an index.
+  - name: PickHolder
+    kind: subquery
+    sql: |
+      SELECT r.id FROM inventory.reservations r
+      WHERE r.tenant_id = :tenant_id:int64 AND r.holder = :holder:string AND r.status = 'active'
+      LIMIT :limit:int64
+
+  - name: PickDue
+    kind: subquery
+    sql: |
+      SELECT r.id FROM inventory.reservations r
+      WHERE r.tenant_id = :tenant_id:int64 AND r.status = 'active'
+        AND r.expires_at <= statement_timestamp()
+      ORDER BY r.expires_at, r.id
+      LIMIT :limit:int64
+
+  - name: PickDueOnItems
+    kind: subquery
+    sql: |
+      SELECT r.id
+      FROM (VALUES :lines:[]ItemRef(VariantID:int64::bigint ASC, SellerID:int64::bigint))
+        AS l(variant_id, seller_id)
+      JOIN inventory.stock_items s ON s.tenant_id = :tenant_id:int64
+        AND s.variant_id = l.variant_id AND s.seller_id = l.seller_id
+      JOIN LATERAL (
+        SELECT d.id, d.expires_at FROM inventory.reservations d
+        WHERE d.tenant_id = s.tenant_id AND d.stock_item_id = s.id AND d.status = 'active'
+          AND d.expires_at <= statement_timestamp()) AS r ON true
+      ORDER BY r.expires_at, r.id
+      LIMIT :limit:int64
+
+  # Picks the reservations of a settlement, locks their stock items in the order of their ids and
+  # returns the ids it picked, for Settle: the pick is made once, so that what is settled is on
+  # items this transaction holds. (Picked again after the wait for the locks, a pick of what is
+  # due would find the next due reservations, once another sweep had ended these, on items it never
+  # locked.) The ids are one value, the text of a bigint[] (a forwarded value is a scalar; see
+  # DOGFOOD.md, finding 10), of at most MaxLazyExpiry ids (the largest pick).
+  - name: LockPicked
+    kind: one
+    sql: |
+      WITH picked AS MATERIALIZED (
+        SELECT p.id FROM (:picked:sqlgen.Query) AS p
+      ), locked AS (
+        SELECT s.id FROM inventory.stock_items s
+        WHERE s.tenant_id = :tenant_id:int64 AND s.id IN (
+          SELECT r.stock_item_id FROM inventory.reservations r
+          WHERE r.tenant_id = :tenant_id AND r.id IN (SELECT id FROM picked))
+        ORDER BY s.id
+        FOR UPDATE OF s
+      )
+      SELECT CAST(ARRAY(SELECT id FROM picked ORDER BY id) AS text) AS ids:string
+      FROM (SELECT count(*) FROM locked) AS l
+
+  # Ends the active reservations among those LockPicked picked, as :outcome (released, expired or
+  # committed), writes the movement of each and changes the balance of its item, in one statement,
+  # and returns the ids of those it ended. A release or an expiry gives the promise back; a commit
+  # ships the units (they leave the shelf and the promise together), only while the hold holds
+  # (by the database's clock when the statement runs) and only if the shelf has them. A
+  # reservation the guards refuse is not ended: the facade asserts how many it expects.
+  - name: Settle
+    kind: many
+    result_type: Settled
+    sql: |
+      WITH ended AS (
+        UPDATE inventory.reservations r SET status = :outcome:string,
+          settled_at = statement_timestamp()
+        WHERE r.tenant_id = :tenant_id:int64 AND r.status = 'active'
+          AND r.id = ANY(CAST(:picked:Arg[string] AS bigint[]))
+          AND (:outcome <> 'committed' OR r.expires_at > statement_timestamp() AND EXISTS (
+            SELECT 1 FROM inventory.stock_items s WHERE s.tenant_id = r.tenant_id
+              AND s.id = r.stock_item_id AND s.on_hand >= r.quantity))
+        RETURNING r.id, r.stock_item_id, r.quantity
+      ), moved AS (
+        INSERT INTO inventory.stock_movements (tenant_id, stock_item_id, kind, on_hand_delta,
+          reserved_delta, reservation_id)
+        SELECT :tenant_id, e.stock_item_id,
+               CASE :outcome WHEN 'committed' THEN 'ship' WHEN 'released' THEN 'release'
+                 ELSE 'expire' END,
+               CASE WHEN :outcome = 'committed' THEN -e.quantity ELSE 0 END, -e.quantity, e.id
+        FROM ended e
+        ORDER BY e.stock_item_id, e.id
+      ), balance AS (
+        UPDATE inventory.stock_items s
+        SET on_hand = s.on_hand - CASE WHEN :outcome = 'committed' THEN t.quantity ELSE 0 END,
+            reserved = s.reserved - t.quantity, updated_at = now()
+        FROM (SELECT e.stock_item_id, sum(e.quantity)::bigint AS quantity FROM ended e
+              GROUP BY e.stock_item_id) AS t
+        WHERE s.tenant_id = :tenant_id AND s.id = t.stock_item_id
+      )
+      SELECT e.id:int64 FROM ended e
+
+  # ---- Reads ----
+
+  - name: ReservationsOf
+    kind: many
+    result_type: Reservation
+    sql: |
+      SELECT r.id:int64, r.stock_item_id:int64, s.variant_id:int64, s.seller_id:int64,
+             r.quantity:int64, r.holder:string, r.status:string, r.created_at:time.Time,
+             r.expires_at:time.Time, r.settled_at:*time.Time
+      FROM inventory.reservations r
+      JOIN inventory.stock_items s ON s.tenant_id = r.tenant_id AND s.id = r.stock_item_id
+      WHERE r.tenant_id = :tenant_id:int64 AND r.holder = :holder:string
+      ORDER BY r.stock_item_id, r.id
+      LIMIT :limit:int64
+
+  # A page of the ledger of one stock item, oldest first.
+  - name: Ledger
+    kind: many
+    result_type: Movement
+    sql: |
+      SELECT m.id:int64, m.kind:string, m.on_hand_delta:int64, m.reserved_delta:int64,
+             m.reservation_id:*int64, m.reference:*string, m.created_at:time.Time
+      FROM inventory.stock_movements m
+      WHERE m.tenant_id = :tenant_id:int64 AND m.stock_item_id = :stock_item_id:int64
+        AND m.id > :after_id:int64
+      ORDER BY m.id
+      LIMIT :limit:int64
+
+  # What the ledger and the reservations say about a page of stock items (by id): the sums that
+  # must equal the balance. A batch job's check (and the tests'), not a hot path.
+  - name: Reconcile
+    kind: many
+    result_type: Reconciliation
+    sql: |
+      SELECT s.id AS stock_item_id:int64, s.on_hand:int64, s.reserved:int64,
+             l.on_hand AS ledger_on_hand:int64, l.reserved AS ledger_reserved:int64,
+             a.quantity AS active_quantity:int64
+      FROM inventory.stock_items s
+      CROSS JOIN LATERAL (
+        SELECT COALESCE(sum(m.on_hand_delta), 0)::bigint AS on_hand,
+               COALESCE(sum(m.reserved_delta), 0)::bigint AS reserved
+        FROM inventory.stock_movements m
+        WHERE m.tenant_id = s.tenant_id AND m.stock_item_id = s.id) AS l
+      CROSS JOIN LATERAL (
+        SELECT COALESCE(sum(r.quantity), 0)::bigint AS quantity
+        FROM inventory.reservations r
+        WHERE r.tenant_id = s.tenant_id AND r.stock_item_id = s.id AND r.status = 'active') AS a
+      WHERE s.tenant_id = :tenant_id:int64 AND s.id > :after_id:int64
+      ORDER BY s.id
+      LIMIT :limit:int64
+
+  # The stock of the variants named, as the contract defines it.
+  - name: StockOf
+    kind: many
+    result_type: Stock
+    sql: |
+      SELECT a.stock_item_id:int64, a.variant_id:int64, a.seller_id:int64, a.on_hand:int64,
+             a.reserved:int64, a.backorder_limit:int64, a.available:int64, a.promisable:int64
+      FROM (:availability:sqlgen.Query) AS a
+      WHERE a.variant_id IN (:variant_ids:[]int64)
+      ORDER BY a.variant_id, a.seller_id
+
+  # ---- Public query contract (see contract.go) ----
+
+  - name: Availability
+    kind: subquery
+    sql: |
+      SELECT s.id AS stock_item_id, s.variant_id, s.seller_id, s.on_hand, s.reserved,
+             s.backorder_limit, GREATEST(s.on_hand - s.reserved, 0) AS available,
+             s.on_hand + s.backorder_limit - s.reserved AS promisable
+      FROM inventory.stock_items s
+      WHERE s.tenant_id = :tenant_id:int64

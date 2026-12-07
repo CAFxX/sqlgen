@@ -10,11 +10,17 @@ import (
 	"unicode/utf8"
 )
 
-// maxColumns is what a GitHub code block shows without scrolling.
-const maxColumns = 100
+const (
+	// maxColumns is what a GitHub code block shows without scrolling.
+	maxColumns = 100
+	// maxProseColumns is the width the prose of the documents is wrapped at (a reader's editor
+	// shows it whole; a table row cannot be wrapped and is exempt).
+	maxProseColumns = 120
+)
 
 // Everything a reader of the example sees as code (SQL, configuration, Go, and the code blocks of
-// the documents) fits a GitHub code block. Generated files are exempt.
+// the documents) fits a GitHub code block, and the prose of the documents is wrapped. Generated
+// files are exempt.
 func TestCodeFitsAGitHubCodeBlock(t *testing.T) {
 	t.Parallel()
 	seen := 0
@@ -32,7 +38,7 @@ func TestCodeFitsAGitHubCodeBlock(t *testing.T) {
 		}
 		seen++
 		for _, l := range tooWide(string(src), ext == ".md") {
-			t.Errorf("%s:%d: wider than %d columns", path, l, maxColumns)
+			t.Errorf("%s:%d: too wide", path, l)
 		}
 		return nil
 	})
@@ -41,25 +47,29 @@ func TestCodeFitsAGitHubCodeBlock(t *testing.T) {
 	}
 }
 
-// tooWide lists the lines (1-based) wider than maxColumns, a tab counting as four; in markdown only
-// the lines of fenced code blocks count (prose is wrapped by the reader). A fence of backticks or
-// tildes closes at a line of at least as many of the same, and nothing else.
+// tooWide lists the lines (1-based) wider than maxColumns, a tab counting as four; in markdown that
+// is the lines of fenced code blocks, and the prose outside them may have maxProseColumns (a table
+// row any width). A fence of backticks or tildes closes at a line of at least as many of the same,
+// and nothing else.
 func tooWide(src string, markdown bool) []int {
 	var wide []int
 	fence := "" // the run that opened the block the line is in
 	for i, line := range strings.Split(src, "\n") {
+		limit := maxColumns
 		if markdown {
 			text := strings.TrimSpace(line)
 			switch {
 			case fence == "":
-				fence = openingFence(text)
-				continue
+				if fence = openingFence(text); fence != "" || strings.HasPrefix(text, "|") {
+					continue
+				}
+				limit = maxProseColumns
 			case strings.HasPrefix(text, fence) && strings.Trim(text, fence[:1]) == "":
 				fence = ""
 				continue
 			}
 		}
-		if utf8.RuneCountInString(line)+3*strings.Count(line, "\t") > maxColumns {
+		if utf8.RuneCountInString(line)+3*strings.Count(line, "\t") > limit {
 			wide = append(wide, i+1)
 		}
 	}
@@ -79,6 +89,7 @@ func openingFence(text string) string {
 func TestTooWide(t *testing.T) {
 	t.Parallel()
 	fits, long := strings.Repeat("x", maxColumns), strings.Repeat("x", maxColumns+1)
+	prose, longProse := strings.Repeat("x", maxProseColumns), strings.Repeat("x", maxProseColumns+1)
 	for name, tc := range map[string]struct {
 		src      string
 		markdown bool
@@ -88,7 +99,9 @@ func TestTooWide(t *testing.T) {
 		"over it":           {src: "a\n" + long, want: []int{2}},
 		"a tab counts four": {src: "\t" + fits[3:], want: []int{1}},
 		"runes, not bytes":  {src: strings.Repeat("é", maxColumns)},
-		"markdown prose":    {src: long, markdown: true},
+		"markdown prose":    {src: long + "\n" + prose, markdown: true},
+		"long prose":        {src: "a\n" + longProse, markdown: true, want: []int{2}},
+		"a table row":       {src: "| " + longProse + " |", markdown: true},
 		"markdown code block": {src: long + "\n```go\n" + long + "\n```\n" + long, markdown: true,
 			want: []int{3}},
 		"a shorter fence inside": {src: "````\n```\n" + long + "\n````\n" + long, markdown: true,

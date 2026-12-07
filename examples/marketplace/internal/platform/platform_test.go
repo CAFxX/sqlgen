@@ -130,3 +130,22 @@ func TestGetKeepsTheFirstError(t *testing.T) {
 		t.Errorf("read %v with %v, the last %d times", got, err, after.read)
 	}
 }
+
+// A write is READ COMMITTED whatever the server hands out by default: the statements that take a
+// lock and then read what others committed while they waited are only sound there, and a
+// deployment that hardens its roles with default_transaction_isolation must not weaken them.
+func TestWritesAreReadCommittedWhateverTheRoleDefaultsTo(t *testing.T) {
+	t.Parallel()
+	d := testpg.Get(t)
+	ctx := context.Background()
+	for _, level := range []string{"repeatable read", "serializable"} {
+		app := d.PlatformWithParam(t, platform.RoleApp, "default_transaction_isolation", level)
+		var seen string
+		err := app.InTx(ctx, 1, func(tx *sql.Tx) error {
+			return tx.QueryRow(`SHOW transaction_isolation`).Scan(&seen)
+		})
+		if err != nil || seen != "read committed" {
+			t.Errorf("InTx under a default of %s: %q, %v", level, seen, err)
+		}
+	}
+}

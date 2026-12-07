@@ -14,6 +14,7 @@ package sellers
 
 import (
 	"embed"
+	"errors"
 
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/catalog"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/migrate"
@@ -148,21 +149,62 @@ func (o Ops) ListingCounts(seller int64) *runtime.SliceFuture[StateCount] {
 	return o.pl.SellerListingCounts(int64(o.tenant), seller)
 }
 
-// ImportListings upserts a seller's listings (as drafts), naming each variant by its catalog SKU. A
-// SKU the catalog does not offer (unknown, or its product is not active) is skipped: assert the row
-// count to refuse that.
-func (o Ops) ImportListings(seller int64,
-	listings []ListingInput) *runtime.SliceFuture[ListingRef] {
-	return o.pl.ImportListings(int64(o.tenant), seller, listings,
+// PriceHistory is what records, in the pipeline of a write of asking prices and after it, that the
+// listings of asking have their asking price from now on: pricing.FollowAskingPrices (this module
+// cannot name pricing, which composes its offers). asking is a query with the columns listing_id
+// bigint and price_minor bigint. Every write of an asking price takes one and queues it, so that
+// no path that sets an asking price can leave the history behind; the future it returns counts
+// the listings whose price changed. The write has locked the rows of the listings it wrote until
+// its transaction ends (an UPDATE, or an upsert, does): the changes of one listing's price take
+// turns on it, which is what keeps the history one chain.
+type PriceHistory func(p *runtime.Pipeline, tenant platform.TenantID,
+	asking runtime.Query) *runtime.ExecFuture
+
+// ErrNoPriceHistory fails the pipeline of a write of asking prices queued without a PriceHistory.
+var ErrNoPriceHistory = errors.New("sellers: an asking price written without its price history")
+
+// unrecorded reports a write of asking prices queued without a history, and fails its pipeline
+// (ErrNoPriceHistory: it rolls back, the write included).
+func (o Ops) unrecorded(history PriceHistory) bool {
+	if history == nil {
+		o.pl.Runtime().Abort(ErrNoPriceHistory)
+	}
+	return history == nil
+}
+
+// ImportListings upserts a seller's listings (as drafts), naming each variant by its catalog SKU,
+// and queues history for their asking prices (see PriceHistory). A SKU the catalog does not offer
+// (unknown, or its product is not active) is skipped: assert the row count to refuse that.
+func (o Ops) ImportListings(seller int64, listings []ListingInput,
+	history PriceHistory) *runtime.SliceFuture[ListingRef] {
+	imported := o.pl.ImportListings(int64(o.tenant), seller, listings,
 		catalog.SellableVariants(o.tenant))
+	if o.unrecorded(history) {
+		return imported
+	}
+	skus := make([]string, len(listings))
+	for i, l := range listings {
+		skus[i] = l.SellerSKU
+	}
+	history(o.pl.Runtime(), o.tenant,
+		sellersdb.AskingPricesOfImportQuery(int64(o.tenant), seller, skus))
+	return imported
 }
 
 func (o Ops) Listing(id int64) *runtime.RowFuture[Listing] {
 	return o.pl.GetListing(int64(o.tenant), id)
 }
 
-func (o Ops) ChangePrice(listing, priceMinor int64) *runtime.ExecFuture {
-	return o.pl.ChangeListingPrice(priceMinor, int64(o.tenant), listing)
+// ChangePrice changes the asking price of a listing that has not ended (the pipeline fails with
+// the label "change price" for any other) and queues history for it (see PriceHistory), whose
+// future it returns: a row when the price changed, none when it was the price in force (a retry).
+func (o Ops) ChangePrice(listing, priceMinor int64, history PriceHistory) *runtime.ExecFuture {
+	changed := o.pl.ChangeListingPrice(priceMinor, int64(o.tenant), listing).AssertRows(1).Label(
+		"change price")
+	if o.unrecorded(history) {
+		return changed
+	}
+	return history(o.pl.Runtime(), o.tenant, sellersdb.AskingPriceOfQuery(int64(o.tenant), listing))
 }
 
 // Publish puts drafts and paused listings live when their seller is active and the catalog offers

@@ -41,10 +41,16 @@ func (k Knowledge) String() string {
 	return [...]string{"nothing", "emptiness", "predecessors", "everything"}[k]
 }
 
-// Marketplace seeds one marketplace of seed.Small's size in a database of the test's own (Fresh),
-// so that the planner knows of it what k says, and keeps it so: no table of the database is
-// analyzed or vacuumed behind the test's back.
+// Marketplace seeds one marketplace of seed.Small's size (see MarketplaceOf).
 func (d *DB) Marketplace(tb testing.TB, k Knowledge) seed.Tenant {
+	tb.Helper()
+	return d.MarketplaceOf(tb, k, seed.Small().ListingsPerSeller)
+}
+
+// MarketplaceOf seeds one marketplace of seed.Small's shape with listingsPerSeller listings for
+// each seller, in a database of the test's own (Fresh), so that the planner knows of it what k
+// says, and keeps it so: no table of the database is analyzed or vacuumed behind the test's back.
+func (d *DB) MarketplaceOf(tb testing.TB, k Knowledge, listingsPerSeller int) seed.Tenant {
 	tb.Helper()
 	d.owner(tb, `DO $$
 		DECLARE t regclass;
@@ -56,7 +62,7 @@ func (d *DB) Marketplace(tb testing.TB, k Knowledge) seed.Tenant {
 			END LOOP;
 		END $$`)
 	spec := seed.Small()
-	spec.Tenants = 1
+	spec.Tenants, spec.ListingsPerSeller = 1, listingsPerSeller
 	seedOne := func(namespace string) seed.Tenant {
 		spec.Namespace = namespace
 		ts, err := seed.Run(context.Background(), d.Platform(tb, platform.RoleOperator), spec)
@@ -84,6 +90,89 @@ func (d *DB) owner(tb testing.TB, statement string) {
 	if _, err := d.Open(tb, platform.RoleOwner, false).Exec(statement); err != nil {
 		tb.Fatalf("testpg: %s: %v", statement, err)
 	}
+}
+
+const (
+	// WorkPerRow bounds the work of a statement by the rows of the marketplace it may read. The
+	// statements do at most 80 units of work per row, whatever the planner knows; before they were
+	// made independent of it, some did thousands per row, or ran out of time, in the states of
+	// less knowledge.
+	WorkPerRow = 150
+	// PlanLimit cancels a statement that should have taken milliseconds.
+	PlanLimit = 5 * time.Second
+)
+
+// ReadCase queues the reads of one use of a module.
+type ReadCase func(p *runtime.Pipeline) error
+
+// EachKnowledge runs fn, in parallel, for a marketplace that the planner knows each Knowledge of.
+// run queues operations on a pipeline of the application's role (read: a read-only transaction;
+// otherwise a write one, which changes the marketplace), and holds the SELECT statements the
+// pipeline sent to WorkPerRow units of work per row of the marketplace. rowsQuery counts the rows
+// the statements may touch for the tenant given as $1.
+func EachKnowledge(t *testing.T, rowsQuery string, fn func(t *testing.T, d *DB, tn seed.Tenant,
+	run func(name string, read bool, queue func(p *runtime.Pipeline)))) {
+	t.Helper()
+	for _, k := range []Knowledge{Nothing, Emptiness, Predecessors, Everything} {
+		t.Run(k.String(), func(t *testing.T) {
+			t.Parallel()
+			d := Fresh(t)
+			tn := d.Marketplace(t, k)
+			var rows int
+			err := d.Open(t, platform.RoleOperator, false).QueryRow(rowsQuery,
+				int64(tn.ID)).Scan(&rows)
+			if err != nil || rows == 0 {
+				t.Fatalf("%d rows: %v", rows, err)
+			}
+			db, recorded := d.PlatformRecording(t, platform.RoleApp)
+			explain := d.Explainer(t, tn.ID, PlanLimit)
+			var worst float64
+			fn(t, d, tn, func(name string, read bool, queue func(p *runtime.Pipeline)) {
+				t.Helper()
+				run := db.Write
+				if read {
+					run = db.Read
+				}
+				if err := run(context.Background(), tn.ID, func(p *runtime.Pipeline) error {
+					queue(p)
+					return nil
+				}); err != nil {
+					t.Fatalf("%s: %v", name, err)
+				}
+				queries := recorded.Take()
+				if len(queries) == 0 {
+					t.Fatalf("%s sent no query", name)
+				}
+				for _, q := range queries {
+					plan := explain(q)
+					worst = max(worst, plan.Work)
+					if plan.Work > WorkPerRow*float64(rows) {
+						start := strings.Join(strings.Fields(q.SQL)[:6], " ")
+						t.Errorf("%s with the planner knowing %v: %s...\n\tdid %.0f units of "+
+							"work for %d rows (%v)", name, k, start, plan.Work, rows, plan.Took)
+					}
+				}
+			})
+			t.Logf("worst statement: %.0f units of work for %d rows", worst, rows)
+		})
+	}
+}
+
+// WorkGrowsWithTheData holds every read of the cases to WorkPerRow units of work per row of the
+// marketplace, in each state of the planner's knowledge (see EachKnowledge).
+func WorkGrowsWithTheData(t *testing.T, rowsQuery string,
+	cases func(tb testing.TB, d *DB, tn seed.Tenant) map[string]ReadCase) {
+	t.Helper()
+	EachKnowledge(t, rowsQuery, func(t *testing.T, d *DB, tn seed.Tenant,
+		run func(string, bool, func(*runtime.Pipeline))) {
+		for name, read := range cases(t, d, tn) {
+			run(name, true, func(p *runtime.Pipeline) {
+				if err := read(p); err != nil {
+					t.Errorf("%s: %v", name, err)
+				}
+			})
+		}
+	})
 }
 
 // Statement is a query as a pool sent it.
@@ -178,7 +267,9 @@ func (d *DB) Explainer(tb testing.TB, tenant platform.TenantID, limit time.Durat
 
 func explain(db *sql.DB, tenant platform.TenantID, limit time.Duration,
 	q Statement) (string, error) {
-	tx, err := db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+	// not read-only: a lock statement (SELECT ... FOR NO KEY UPDATE) is explained too, and what
+	// EXPLAIN ANALYZE ran, locks and writes, is rolled back
+	tx, err := db.BeginTx(context.Background(), nil)
 	if err != nil {
 		return "", err
 	}
