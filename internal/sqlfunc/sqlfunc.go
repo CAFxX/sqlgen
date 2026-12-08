@@ -66,15 +66,27 @@ const commonScalars = `
 	random replace round rtrim sign sin sqrt substr substring tan trim upper
 `
 
-var pgScalars = words(commonScalars, `
+// Those of PostgreSQL's scalar names that return a set of rows (pg_proc.proretset): no aggregates, but one call
+// can multiply the rows of a SELECT list.
+const pgSetReturning = `
+	generate_series generate_subscripts regexp_matches regexp_split_to_table string_to_table unnest
+
+	json_array_elements json_array_elements_text json_each json_each_text json_object_keys
+	json_populate_recordset json_to_recordset jsonb_array_elements jsonb_array_elements_text jsonb_each
+	jsonb_each_text jsonb_object_keys jsonb_path_query jsonb_populate_recordset jsonb_to_recordset
+`
+
+var setReturning = words(pgSetReturning)
+
+var pgScalars = words(commonScalars, pgSetReturning, `
 	acosd acosh asind asinh atan2d atand atanh cbrt cosd cosh cot cotd div erf erfc factorial gamma gcd lcm
 	lgamma min_scale random_normal scale setseed sind sinh tand tanh trim_scale trunc width_bucket greatest least
 
 	ascii bit_length btrim casefold character_length chr convert convert_from convert_to crc32 crc32c decode
 	encode format initcap left lpad md5 normalize octet_length overlay parse_ident position quote_ident
-	quote_literal quote_nullable regexp_count regexp_instr regexp_like regexp_match regexp_matches
-	regexp_replace regexp_split_to_array regexp_split_to_table regexp_substr repeat reverse right rpad sha224
-	sha256 sha384 sha512 split_part starts_with string_to_array string_to_table strpos to_ascii to_bin to_hex
+	quote_literal quote_nullable regexp_count regexp_instr regexp_like regexp_match
+	regexp_replace regexp_split_to_array regexp_substr repeat reverse right rpad sha224
+	sha256 sha384 sha512 split_part starts_with string_to_array strpos to_ascii to_bin to_hex
 	to_oct translate unistr get_bit get_byte set_bit set_byte bit_count
 
 	to_char to_date to_number to_timestamp
@@ -85,20 +97,20 @@ var pgScalars = words(commonScalars, `
 
 	num_nonnulls num_nulls
 
-	array_to_json json json_array json_array_elements json_array_elements_text json_array_length
-	json_build_array json_build_object json_each json_each_text json_exists json_extract_path
-	json_extract_path_text json_object json_object_keys json_populate_record json_populate_recordset json_query
-	json_scalar json_serialize json_strip_nulls json_to_record json_to_recordset json_typeof json_value
-	jsonb_array_elements jsonb_array_elements_text jsonb_array_length jsonb_build_array jsonb_build_object
-	jsonb_each jsonb_each_text jsonb_extract_path jsonb_extract_path_text jsonb_insert jsonb_object
-	jsonb_object_keys jsonb_path_exists jsonb_path_match jsonb_path_query jsonb_path_query_array
-	jsonb_path_query_first jsonb_populate_record jsonb_populate_recordset jsonb_pretty jsonb_set
-	jsonb_set_lax jsonb_strip_nulls jsonb_to_record jsonb_to_recordset jsonb_typeof row_to_json to_json
+	array_to_json json json_array json_array_length
+	json_build_array json_build_object json_exists json_extract_path
+	json_extract_path_text json_object json_populate_record json_query
+	json_scalar json_serialize json_strip_nulls json_to_record json_typeof json_value
+	jsonb_array_length jsonb_build_array jsonb_build_object
+	jsonb_extract_path jsonb_extract_path_text jsonb_insert jsonb_object
+	jsonb_path_exists jsonb_path_match jsonb_path_query_array
+	jsonb_path_query_first jsonb_populate_record jsonb_pretty jsonb_set
+	jsonb_set_lax jsonb_strip_nulls jsonb_to_record jsonb_typeof row_to_json to_json
 	to_jsonb
 
 	array_append array_cat array_dims array_fill array_length array_lower array_ndims array_position
 	array_positions array_prepend array_remove array_replace array_reverse array_sample array_shuffle
-	array_sort array_to_string array_upper cardinality generate_series generate_subscripts trim_array unnest
+	array_sort array_to_string array_upper cardinality trim_array
 
 	daterange int4range int8range isempty lower_inc lower_inf numrange range_merge tsrange tstzrange upper_inc
 	upper_inf multirange
@@ -191,6 +203,10 @@ func IsScalar(dialect, name string) bool {
 	_, s := sets(dialect)
 	return s[name]
 }
+
+// ReturnsSet reports whether PostgreSQL's built-in function name returns a set of rows; the other dialects have
+// no such function that an expression can call.
+func ReturnsSet(name string) bool { return setReturning[name] }
 
 // Aggregates lists the built-in aggregate functions known for the dialect, sorted.
 func Aggregates(dialect string) []string {
