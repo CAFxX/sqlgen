@@ -23,6 +23,9 @@ func TestUnfilteredWriteGuard(t *testing.T) {
 	t.Parallel()
 	const pg, my, lite = "postgres", "mysql", "sqlite"
 	opt := " {?A: AND x = :x:int64}"
+	with := "WITH c AS (SELECT id, ok FROM u WHERE 1=1" + opt + ")\n"
+	long := strings.Repeat("a", 63) // PostgreSQL keeps 63 bytes of a name
+	const untold = "changes a table that cannot be told"
 	for _, tc := range []struct {
 		name, dialect, kind, sql string
 		want                     string // "" when it must generate
@@ -96,14 +99,6 @@ func TestUnfilteredWriteGuard(t *testing.T) {
 		{"derived table with a block", pg, "exec", "DELETE FROM t WHERE id IN (SELECT s.id FROM (SELECT id FROM u WHERE 1=1" + opt + ") AS s)", lostFilter},
 		{"materialized WITH query with columns", pg, "exec", "WITH c (id) AS NOT MATERIALIZED (SELECT id FROM u WHERE 1=1" + opt + ")\nDELETE FROM t WHERE id IN (SELECT id FROM c)", lostFilter},
 
-		{"CASE over a column", pg, "exec", "DELETE FROM t WHERE org = CASE WHEN true THEN :org:int64 END" + opt, ""},
-		{"CAST of a column", pg, "exec", "DELETE FROM t WHERE CAST(org AS text) = 'a'" + opt, ""},
-		{"EXTRACT from a column", pg, "exec", "DELETE FROM t WHERE EXTRACT(epoch FROM seen_at) > 0" + opt, ""},
-		{"column in an array", pg, "exec", "DELETE FROM t WHERE ARRAY[org] @> ARRAY[1]" + opt, ""},
-		{"SQLite bracketed column", lite, "exec", "DELETE FROM t WHERE [org] IS NOT NULL" + opt, ""},
-		{"NOT IN", pg, "exec", "DELETE FROM t WHERE org NOT IN (1, 2)" + opt, ""},
-		{"IS NOT DISTINCT FROM", pg, "exec", "DELETE FROM t WHERE org IS NOT DISTINCT FROM :org:int64" + opt, ""},
-		{"MySQL ! of a parenthesised test", my, "exec", "DELETE FROM t WHERE !(org <> :org:int64)" + opt, ""},
 		{"line comment at the end", pg, "exec", "DELETE FROM t WHERE org = :org:int64" + opt + " -- done", ""},
 		{"line comment on the last line", pg, "exec", "UPDATE t SET n = 1 WHERE org = :org:int64" + opt + "\n-- done\n", ""},
 		{"SELECT with a line comment at the end", pg, "many", "SELECT id:int64 FROM t WHERE 1=1" + opt + " -- done", ""},
@@ -124,11 +119,156 @@ func TestUnfilteredWriteGuard(t *testing.T) {
 		{"STRAIGHT_JOIN", my, "exec", "UPDATE t STRAIGHT_JOIN u ON TRUE SET t.n = 0 WHERE u.n = 1" + opt, lostFilter},
 		{"WITH query named by a keyword", pg, "exec", "WITH zone AS (SELECT id FROM u WHERE 1=1" + opt + ")\nDELETE FROM t WHERE id IN (SELECT id FROM zone)", lostFilter},
 
+		// Restrictions the rule does not prove: not a comparison of the column with a value (a join, a negation,
+		// a column inside an expression), or one under an OR.
+		{"CASE over a column", pg, "exec",
+			"DELETE FROM t WHERE org = CASE WHEN true THEN :org:int64 END" + opt, lostFilter},
+		{"CAST of a column", pg, "exec", "DELETE FROM t WHERE CAST(org AS text) = 'a'" + opt, lostFilter},
+		{"EXTRACT from a column", pg, "exec", "DELETE FROM t WHERE EXTRACT(epoch FROM seen_at) > 0" + opt, lostFilter},
+		{"column in an array", pg, "exec", "DELETE FROM t WHERE ARRAY[org] @> ARRAY[1]" + opt, lostFilter},
+		{"SQLite bracketed column", lite, "exec", "DELETE FROM t WHERE [org] IS NOT NULL" + opt, lostFilter},
+		{"NOT IN", pg, "exec", "DELETE FROM t WHERE org NOT IN (1, 2)" + opt, lostFilter},
+		{"IS NOT DISTINCT FROM", pg, "exec",
+			"DELETE FROM t WHERE org IS NOT DISTINCT FROM :org:int64" + opt, lostFilter},
+		{"MySQL ! of a parenthesised test", my, "exec", "DELETE FROM t WHERE !(org <> :org:int64)" + opt, lostFilter},
+		{"join tied by an alias", pg, "exec",
+			"UPDATE ONLY s.t AS a SET n = 0 FROM u WHERE (a.u = u.id) AND u.n = 1" + opt, lostFilter},
+		{"delete using, tied", pg, "exec", "DELETE FROM s.t x USING u WHERE x.u = u.id AND u.n = 1" + opt, lostFilter},
+		{"MySQL join tied by ON", my, "exec",
+			"UPDATE LOW_PRIORITY t JOIN u ON u.id = t.u SET t.n = 0 WHERE u.n = 1" + opt, lostFilter},
+		{"MySQL multi-table delete, tied", my, "exec",
+			"DELETE t.* FROM t JOIN u ON u.id = t.u WHERE u.n = 1" + opt, lostFilter},
+		{"ON with the target in every branch", my, "exec",
+			"UPDATE t JOIN u ON (t.id = u.a OR t.id = u.b) AND u.g = 1 SET t.n = 0 WHERE u.e = 1" + opt, lostFilter},
+		{"a later ON ties the target", my, "exec",
+			"DELETE t FROM u JOIN v ON v.u = u.id JOIN t ON t.id = v.t WHERE u.e = 1" + opt, lostFilter},
+		{"correlated subquery ties the target", pg, "exec",
+			"UPDATE t SET n = 0 FROM u WHERE u.id = (SELECT v.u FROM v WHERE v.t = t.id)" + opt, lostFilter},
+		{"every OR branch restricts", pg, "exec",
+			"DELETE FROM t WHERE (org = :org:int64 OR owner = :org)" + opt, lostFilter},
+		{"IS NOT NULL", pg, "exec", "DELETE FROM t WHERE dead_at IS NOT NULL" + opt, lostFilter},
+		{"SQLite qualified double-quoted column", lite, "exec", `DELETE FROM t WHERE t."org" <> ''` + opt, lostFilter},
+
+		// Holes of the name-tracking analysis this rule replaced: each is refused because nothing compares a
+		// column of the written table with a value, whatever the other names stand for.
+		{"keyword alias after AS", my, "exec",
+			with + "UPDATE t JOIN c AS user ON t.id = user.id SET t.n = 0 WHERE user.ok = 1", lostFilter},
+		{"keyword alias without AS", my, "exec",
+			with + "UPDATE t JOIN c offset ON t.id = offset.id SET t.n = 0 WHERE offset.ok = 1", lostFilter},
+		{"keyword alias of a derived table", my, "exec",
+			"UPDATE t JOIN (SELECT id, ok FROM u WHERE 1=1" + opt +
+				") only ON t.id = only.id SET t.n = 0 WHERE only.ok = 1", lostFilter},
+		{"PostgreSQL keyword alias", pg, "exec",
+			with + "UPDATE t SET n = 0 FROM c of, w WHERE w.k = 1 AND t.c_id = of.id", lostFilter},
+		{"SQLite join keyword as alias", lite, "exec",
+			with + "UPDATE t SET n = 0 FROM c AS left, w WHERE w.k = 1 AND t.c_id = left.id", lostFilter},
+		{"whole row of a keyword alias", pg, "exec",
+			with + "UPDATE t SET n = 0 FROM c AS of WHERE t.name = row_to_json(of)::text", lostFilter},
+		{"column of a keyword alias in function notation", pg, "exec",
+			with + "UPDATE t SET n = 0 FROM c AS of WHERE t.id = id(of)", lostFilter},
+		{"cast of a keyword alias", pg, "exec",
+			with + "UPDATE t SET n = 0 FROM c AS of WHERE t.name = of::text", lostFilter},
+		{"alias end inside CASE", my, "exec",
+			with + "UPDATE t JOIN c AS end ON TRUE SET t.n = 0 " +
+				"WHERE t.k = CASE WHEN end.ok = 1 THEN t.k ELSE 0 END", lostFilter},
+		{"table name hidden by a keyword alias", my, "exec",
+			"UPDATE t user, w t SET user.n = 0 WHERE t.k = 1" + opt, lostFilter},
+		{"Unicode-escaped qualifier", pg, "exec",
+			"DELETE FROM t AS a USING u WHERE U&\"a\".org = :org:int64" + opt, lostFilter},
+		{"qualifier that differs past 63 bytes", pg, "exec",
+			"UPDATE t AS " + long + "x SET n = 0 FROM u AS " + long + "y " +
+				"WHERE " + long + "y.org = :org:int64" + opt, lostFilter},
+		{"truncated WITH query name", pg, "exec",
+			"WITH " + long + "x AS (SELECT id, k FROM u WHERE 1=1" + opt + ")\nDELETE FROM t USING " + long +
+				"y WHERE t.id = " + long + "y.id AND " + long + "y.k = 1", lostFilter},
+		{"quoted qualifier of another case", pg, "exec",
+			`UPDATE t AS a SET n = 0 FROM u AS "A" WHERE "A".org = :org:int64` + opt, lostFilter},
+		{"MySQL qualifier of another case", my, "exec",
+			"UPDATE t AS a JOIN u AS A ON TRUE SET a.n = 0 WHERE A.org = :org:int64" + opt, lostFilter},
+		{"ANSI_QUOTES reference to a WITH query", my, "exec",
+			with + `DELETE FROM t WHERE id IN (SELECT id FROM "c")`, lostFilter},
+		{"ANSI_QUOTES column as the value", my, "exec",
+			`UPDATE t JOIN w ON TRUE SET t.n = 0 WHERE t.w_id = "w"."id"` + opt, lostFilter},
+		{"MySQL double-quoted value", my, "exec", `DELETE FROM t WHERE t.name = "x"` + opt, lostFilter},
+		{"SQLite double-quoted column as the value", lite, "exec",
+			`DELETE FROM t WHERE kind = "kind"` + opt, lostFilter},
+		{"SQLite string as a table", lite, "exec", with + "DELETE FROM t WHERE id IN (SELECT id FROM 'c')", lostFilter},
+		{"MySQL number that runs into BETWEEN", my, "exec",
+			"DELETE FROM t WHERE k = 1e1between 0 AND org = :org:int64" + opt, notAnalyzed},
+		{"MySQL number that runs into OR", my, "exec",
+			"DELETE FROM t WHERE k = 1e1or 1 = 1 AND org = :org:int64" + opt, notAnalyzed},
+		{"WITH query named like a number", my, "exec",
+			"WITH 1c AS (SELECT id FROM u WHERE 1=1" + opt + ")\n" +
+				"DELETE FROM t WHERE id IN (SELECT id FROM 1c)", notAnalyzed},
+		{"number literals", my, "exec",
+			"DELETE FROM t WHERE 1e+5 <> 0x1F AND 2 > 0b01 AND 1.5 < 2E3" + opt, lostFilter},
+		{"block that ends inside a BETWEEN", pg, "exec",
+			"DELETE FROM t WHERE x = 1 AND {?A: k BETWEEN 0 AND} org = :org:int64", lostFilter},
+		{"OR after an optional LIMIT", my, "exec",
+			"DELETE FROM t WHERE org = :org:int64 {?A: LIMIT 1} OR TRUE", lostFilter},
+		{"filter on the written table, joined, unqualified", pg, "exec",
+			"UPDATE t SET n = 0 FROM u WHERE org = :org:int64" + opt, lostFilter},
+		{"multi-table UPDATE filtering one written table", my, "exec",
+			"UPDATE t JOIN u ON u.id = t.u SET t.n = 0, u.m = 1 WHERE t.org = :org:int64" + opt, lostFilter},
+		{"multi-table UPDATE with an unqualified assignment", my, "exec",
+			"UPDATE t JOIN u ON u.id = t.u SET n = 0 WHERE t.org = :org:int64" + opt, untold},
+		{"value that names the column", pg, "exec",
+			"DELETE FROM t WHERE org = coalesce(:org:int64, org)" + opt, lostFilter},
+		{"comparison with ALL", pg, "exec", "DELETE FROM t WHERE org = ALL(:orgs:string::bigint[])" + opt, lostFilter},
+		{"parentheses that may hold a query", pg, "exec",
+			"DELETE FROM t AS values WHERE (values.org = :org:int64)" + opt, lostFilter},
+		{"IN a subquery", pg, "exec",
+			"DELETE FROM t WHERE id IN (SELECT id FROM u WHERE u.org = :org:int64)" + opt, lostFilter},
+
+		{"keyword alias that is also an operator", pg, "exec",
+			"DELETE FROM t AS match WHERE match.org = :org:int64" + opt, ""},
+		{"parenthesised filter", pg, "exec", "DELETE FROM t AS a WHERE (a.org = :org:int64 AND x = 1)" + opt, ""},
+		{"filter on the table's keyword alias", my, "exec",
+			"UPDATE t AS user JOIN w ON TRUE SET user.n = 0 WHERE user.org = :org:int64" + opt, ""},
+		{"SQLite string compared with the column of its name", lite, "exec",
+			"DELETE FROM t WHERE kind = 'kind'" + opt, ""},
+		{"long alias", pg, "exec", "DELETE FROM t AS " + long + "x WHERE " + long + "x.org = :org:int64" + opt, ""},
+		{"quoted qualifier of the same name", pg, "exec",
+			`UPDATE t AS a SET n = 0 FROM u WHERE "a".org = :org:int64` + opt, ""},
+		{"IN list of a slice", lite, "exec", "DELETE FROM t WHERE org IN (:orgs:[]int64)" + opt, ""},
+		{"= ANY of an array", pg, "exec", "DELETE FROM t WHERE org = ANY(:orgs:string::bigint[])" + opt, ""},
+		{"BETWEEN SYMMETRIC", pg, "exec",
+			"DELETE FROM t WHERE k BETWEEN SYMMETRIC :a:int64 AND :b:int64 AND x = 1" + opt, ""},
+		{"null-safe equality", my, "exec", "DELETE FROM t WHERE org <=> :org:int64" + opt, ""},
+		{"value computed from a parameter", pg, "exec",
+			"DELETE FROM t WHERE seen_at < now() - make_interval(0, 0, 0, :days:int32) " +
+				"AND k > -CAST(:k:int64 AS bigint)" +
+				opt, ""},
+		{"multi-table UPDATE filtering each written table", my, "exec",
+			"UPDATE t JOIN u ON u.id = t.u SET t.n = 0, u.m = 1 WHERE t.org = :org:int64 AND u.org = :org" + opt, ""},
+		{"multi-table DELETE filtering each written table", my, "exec",
+			"DELETE t, u FROM t JOIN u ON TRUE WHERE t.id = :id:int64 AND u.id = :id" + opt, ""},
+		{"MySQL DELETE FROM ... USING", my, "exec",
+			"DELETE FROM t USING t JOIN u ON u.id = t.u WHERE t.org = :org:int64" + opt, ""},
+		{"PostgreSQL DELETE ... USING", pg, "exec",
+			"DELETE FROM ONLY s.t AS x USING u WHERE x.org = :org:int64 AND x.u = u.id" + opt, ""},
+		{"MySQL ORDER BY and LIMIT", my, "exec",
+			"DELETE FROM t WHERE org = :org:int64" + opt + " ORDER BY id LIMIT 10", ""},
+
+		{"alias missing after AS", pg, "exec", "DELETE FROM t AS WHERE org = :org:int64" + opt, untold},
+		{"parenthesised target", pg, "exec", "UPDATE (t) SET n = 0 WHERE org = :org:int64" + opt, untold},
+		{"MySQL DELETE list without FROM", my, "exec", "DELETE t WHERE org = :org:int64" + opt, untold},
+		{"MySQL DELETE of a partition", my, "exec",
+			"DELETE FROM t PARTITION (p0) WHERE org = :org:int64" + opt, untold},
+		{"comparison without a value", pg, "exec", "DELETE FROM t WHERE x <> 1 AND org IN" + opt, lostFilter},
+		{"cast to a number", pg, "exec", "DELETE FROM t WHERE org = 1 :: 2" + opt, lostFilter},
+		{"parenthesised column as the value", pg, "exec", "DELETE FROM t WHERE org = (org)" + opt, lostFilter},
+		{"function of the column as the value", pg, "exec", "DELETE FROM t WHERE org = abs(org)" + opt, lostFilter},
+		{"CAST without a type", pg, "exec", "DELETE FROM t WHERE org = CAST(:org:int64 AS)" + opt, lostFilter},
+		{"octal literal and a parenthesised value", pg, "exec",
+			"DELETE FROM t WHERE k > 0o17 AND org = (:org:int64)" + opt, ""},
+		{"UPDATE t *", pg, "exec", "UPDATE t * SET n = 0 WHERE org = :org:int64::pg_catalog.int8 + 1" + opt, ""},
+		{"cast with a type modifier", pg, "exec", "DELETE FROM t WHERE amount = :a:string::numeric(10, 2)" + opt, ""},
+		{"SQLite UPDATE OR IGNORE", lite, "exec", "UPDATE OR IGNORE t SET n = 0 WHERE org = :org:int64" + opt, ""},
+		{"MySQL DELETE FROM a list USING", my, "exec",
+			"DELETE FROM t, u USING t JOIN u ON TRUE WHERE t.id = :id:int64 AND u.id = :id" + opt, ""},
+		{"MySQL SELECT that cannot be read", my, "many", "SELECT id:int64 FROM t WHERE k = 1x" + opt, ""},
 		{"IS DISTINCT FROM in SET", pg, "exec", "UPDATE t SET f = id IS DISTINCT FROM 1 WHERE id = :id:int64" + opt, ""},
-		{"join tied by an alias", pg, "exec", "UPDATE ONLY s.t AS a SET n = 0 FROM u WHERE (a.u = u.id) AND u.n = 1" + opt, ""},
-		{"delete using, tied", pg, "exec", "DELETE FROM s.t x USING u WHERE x.u = u.id AND u.n = 1" + opt, ""},
-		{"MySQL join tied by ON", my, "exec", "UPDATE LOW_PRIORITY t JOIN u ON u.id = t.u SET t.n = 0 WHERE u.n = 1" + opt, ""},
-		{"MySQL multi-table delete, tied", my, "exec", "DELETE t.* FROM t JOIN u ON u.id = t.u WHERE u.n = 1" + opt, ""},
 		{"MySQL SELECT with an executable comment", my, "many", "SELECT /*! STRAIGHT_JOIN */ id:int64 FROM t WHERE 1=1" + opt, ""},
 		{"MySQL optimizer hint", my, "exec", "DELETE /*+ BKA(t) */ FROM t WHERE org = :org:int64" + opt, ""},
 		{"quoted names that look like SQL", my, "exec", "DELETE FROM t WHERE `a--b or 1` = 1" + opt, ""},
@@ -137,21 +277,15 @@ func TestUnfilteredWriteGuard(t *testing.T) {
 		{"ON with a branch that leaves the target out", my, "exec", "UPDATE t JOIN u ON t.id = u.id OR u.g = 1 SET t.n = 0 WHERE u.e = 1" + opt, lostFilter},
 		{"ON that a block turns into an alternative", my, "exec", "UPDATE t JOIN u ON t.id = u.id {?G: OR u.g = 1} SET t.n = 0 WHERE u.e = 1", lostFilter},
 		{"negated ON", my, "exec", "UPDATE t JOIN u ON NOT (t.id <> u.id AND u.g = 1) SET t.n = 0 WHERE u.e = 1" + opt, lostFilter},
-		{"ON with the target in every branch", my, "exec", "UPDATE t JOIN u ON (t.id = u.a OR t.id = u.b) AND u.g = 1 SET t.n = 0 WHERE u.e = 1" + opt, ""},
-		{"a later ON ties the target", my, "exec", "DELETE t FROM u JOIN v ON v.u = u.id JOIN t ON t.id = v.t WHERE u.e = 1" + opt, ""},
 		{"subquery alias that hides the target", pg, "exec", "UPDATE t SET n = 0 FROM u WHERE u.e = (SELECT 1 FROM flags AS t WHERE t.id = 1) {?B: AND t.id = :b:int64}", lostFilter},
 		{"subquery table that hides the target", pg, "exec", "UPDATE t SET n = 0 FROM u WHERE u.e = (SELECT 1 FROM s.t WHERE t.id = 1)" + opt, lostFilter},
-		{"correlated subquery ties the target", pg, "exec", "UPDATE t SET n = 0 FROM u WHERE u.id = (SELECT v.u FROM v WHERE v.t = t.id)" + opt, ""},
 		{"optional SET text that ends with an operator", pg, "exec", "UPDATE t SET n = n {?A: + 1 +} WHERE id = 1", badSetList},
 		{"optional SET text that ends with a word operator", pg, "exec", "UPDATE t SET n = n > 1 {?A: OR n < 0 AND} WHERE id = 1", badSetList},
 		{"required filter", pg, "exec", "DELETE FROM t WHERE org = :org:int64" + opt, ""},
 		{"required filter after the block", pg, "exec", "DELETE FROM t WHERE {?A: x = :x:int64 AND} org = :org:int64", ""},
 		{"required filter beside an optional OR group", pg, "exec", "DELETE FROM t WHERE org = :org:int64 AND (1=1 {?A: OR x = :x:int64})", ""},
-		{"every OR branch restricts", pg, "exec", "DELETE FROM t WHERE (org = :org:int64 OR owner = :org)" + opt, ""},
-		{"IS NOT NULL", pg, "exec", "DELETE FROM t WHERE dead_at IS NOT NULL" + opt, ""},
 		{"BETWEEN", pg, "exec", "DELETE FROM t WHERE n BETWEEN 1 AND :n:int64" + opt, ""},
 		{"join with a restricting condition", pg, "exec", "UPDATE t SET n = 0 FROM u WHERE t.id = u.id AND t.org = :org:int64" + opt, ""},
-		{"SQLite qualified double-quoted column", lite, "exec", `DELETE FROM t WHERE t."org" <> ''` + opt, ""},
 		{"line comment ended inside its block", pg, "exec", "DELETE FROM t WHERE org = :org:int64 {?A: AND x = 1 -- why\n}", ""},
 		{"trailing RETURNING block", pg, "many", "DELETE FROM t WHERE org = :org:int64 {?A: AND x = :x:int64} RETURNING id:int64", ""},
 		{"locking SELECT", pg, "many", "SELECT id:int64 FROM t WHERE 1=1" + opt + " FOR UPDATE", ""},
@@ -208,9 +342,8 @@ func TestUnfilteredWriteGuard(t *testing.T) {
 	}
 }
 
-// What one query of a statement declares says nothing about the same name in another: an alias of a composed
-// query in one WITH query is not the alias of a write in the next, and the words of the statement that follows
-// the WITH queries are not aliases of the last one.
+// The guard tracks no names: an alias of a composed query in one WITH query, or a name that a WITH query, a
+// derived table or a join declares, neither stands for nor hides the qualifier of a write's own filter.
 func TestUnfilteredWriteGuardScopesNames(t *testing.T) {
 	t.Parallel()
 	const composed = "(:q:sqlgen.Query)"
@@ -235,7 +368,7 @@ WITH a AS (SELECT c.k FROM Q AS c)
 UPDATE s.t c SET n = 0 WHERE c.n = :n:int64`, ""},
 		{"the same name given to a table in the condition", `
 WITH a AS (SELECT c.n FROM Q AS c)
-DELETE FROM t WHERE t.k IN (SELECT c.k FROM v c)`, ""},
+DELETE FROM t WHERE t.k IN (SELECT c.k FROM v c)`, lostFilter},
 		{"UPDATE after WITH queries with composed queries", `
 WITH r AS (DELETE FROM s.r WHERE org = :org:int64 AND ref IN (SELECT x.ref FROM Q AS x) RETURNING id)
 UPDATE s.coupons c SET n = 0 FROM r WHERE c.org = :org AND c.id = r.id`, ""},
@@ -295,14 +428,15 @@ func TestAllowUnfilteredOptionalWhere(t *testing.T) {
 
 func TestAllowUnfilteredMustBeNeeded(t *testing.T) {
 	t.Parallel()
-	for _, sql := range []string{
-		"DELETE FROM t WHERE org = :org:int64 {?A: AND x = :x:int64}",
-		"DELETE FROM t",
-		"INSERT INTO t (a) VALUES (:a:int64) {?A: ON CONFLICT DO NOTHING}",
+	for _, tc := range []struct{ dialect, kind, sql string }{
+		{"postgres", "exec", "DELETE FROM t WHERE org = :org:int64 {?A: AND x = :x:int64}"},
+		{"postgres", "exec", "DELETE FROM t"},
+		{"postgres", "exec", "INSERT INTO t (a) VALUES (:a:int64) {?A: ON CONFLICT DO NOTHING}"},
+		{"mysql", "many", "SELECT id:int64 FROM t WHERE k = 1x {?A: AND x = :x:int64}"}, // unreadable, and no write
 	} {
-		_, err := genYAML("postgres", guardStmt("exec", "    allow_unfiltered: true\n", sql))
+		_, err := genYAML(tc.dialect, guardStmt(tc.kind, "    allow_unfiltered: true\n", tc.sql))
 		if err == nil || !strings.Contains(err.Error(), "allow_unfiltered: true is not needed") {
-			t.Errorf("%s: err = %v", sql, err)
+			t.Errorf("%s: err = %v", tc.sql, err)
 		}
 	}
 }

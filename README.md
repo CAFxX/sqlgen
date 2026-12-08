@@ -9,8 +9,8 @@ What it takes off your hands: writing the argument lists and `Scan` calls, and k
 SQL; gluing SQL strings together for optional filters, `IN` lists, sort orders and page cursors; splitting a
 large batch to fit the engine's parameter limit; retrying a transaction that lost a deadlock or serialization
 conflict; and paying one network round trip per statement in a transaction whose statements you already know.
-An `UPDATE` or `DELETE` that could end up without a filter is refused when the code is generated, unless the
-statement says that is intended.
+An `UPDATE` or `DELETE` whose options could take its filter away is refused when the code is generated: outside
+the options it must compare a column of the table it changes with a value, unless the statement says otherwise.
 
 ```yaml
 package: store

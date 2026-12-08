@@ -1,214 +1,225 @@
 package gen_test
 
 import (
+	"database/sql"
 	"fmt"
 	"math/rand/v2"
-	"slices"
 	"strings"
 	"testing"
+
+	"github.com/CAFxX/sqlgen/internal/plan"
 )
 
-// writeStmts builds statements of several queries in which it knows, for every UPDATE and DELETE, whether a
-// filter stays however the options fall. Aliases come from one small pool, so that the queries of a statement
-// reuse each other's names.
-type writeStmts struct {
-	r        *rand.Rand
-	params   int
-	sources  []string // WITH queries that hold a composed query or a block
-	unlosing bool     // every write so far keeps a filter
+// writeGen builds UPDATE and DELETE statements over three seeded tables (t, the one written; u, which a write
+// may read; src, which a WITH query and a composed query read) out of
+//
+//   - filters, which compare a column with values no seeded row holds (the parameters are bound to NULL), and
+//   - traps, which every seeded row satisfies, or which the database reads otherwise than a filter: a column
+//     compared with itself or with another table's, a negation, a subquery, a SQLite "name",
+//
+// arranged with AND, OR, NOT, parentheses and optional blocks, qualified by the written table's alias, its
+// quoted alias, another table's alias, or nothing.
+type writeGen struct {
+	r            *rand.Rand
+	n            int    // parameters and blocks so far
+	qual, quoted string // the qualifier of the written table's columns, and the same name quoted
+	other        string // the qualifier of the other table the write reads, "" when it reads none
 }
 
-func (g *writeStmts) pick(s ...string) string { return s[g.r.IntN(len(s))] }
+func (g *writeGen) pick(s ...string) string { return s[g.r.IntN(len(s))] }
 
-func (g *writeStmts) next() int { g.params++; return g.params }
+func (g *writeGen) next() int { g.n++; return g.n }
 
-func (g *writeStmts) query() string { return fmt.Sprintf(":q%d:sqlgen.Query", g.next()) }
+func (g *writeGen) param() string { return fmt.Sprintf(":p%d:int64", g.next()) }
 
-func (g *writeStmts) param() string { return fmt.Sprintf(":p%d:int64", g.next()) }
+func (g *writeGen) block(body string) string { return fmt.Sprintf("{?B%d: %s}", g.next(), body) }
 
-// aliases returns n distinct names.
-func (g *writeStmts) aliases(n int) []string {
-	pool := []string{"c", "o", "l", "s", "cart", "orders", "x"}
-	g.r.Shuffle(len(pool), func(i, j int) { pool[i], pool[j] = pool[j], pool[i] })
-	return pool[:n]
-}
-
-// noise is text that says nothing to the database.
-func (g *writeStmts) noise() string {
-	return g.pick("", "", "",
-		"/* WHERE c.org = 1 */ ", "/* ) UPDATE o SET (:q) AS c */ ", "-- DELETE FROM t AS cart (\n")
-}
-
-// source is a WITH query that loses rows or columns with the options; its aliases are its own.
-func (g *writeStmts) source(name string) string {
-	a := g.aliases(1)[0]
-	body := g.pick(
-		fmt.Sprintf("SELECT %[1]s.id, %[1]s.k FROM (%[2]s) AS %[1]s", a, g.query()),
-		fmt.Sprintf("SELECT (SELECT %[1]s.id FROM (%[2]s) %[1]s) AS got, 1 AS k", a, g.query()),
-		fmt.Sprintf("SELECT %[1]s.id, %[1]s.k FROM v AS %[1]s WHERE TRUE {?B%[2]d: AND %[1]s.k = %[3]s}",
-			a, g.next(), g.param()),
-		fmt.Sprintf("INSERT INTO u (id) SELECT %[1]s.id FROM (%[2]s) AS %[1]s RETURNING id, 1 AS k", a, g.query()),
-		fmt.Sprintf("SELECT %[1]s.id, %[1]s.k FROM ((SELECT 1 AS one) d JOIN (%[2]s) AS %[1]s ON TRUE)", a, g.query()),
-	)
-	g.sources = append(g.sources, name)
-	return name + " AS (" + g.noise() + body + ")"
-}
-
-// write is an UPDATE or DELETE of one table, alone or reading others.
-func (g *writeStmts) write() string {
-	table := g.pick("carts", "s.carts", "orders.orders", `"s"."carts"`, "orders.carts")
-	ref := strings.Trim(table[strings.LastIndex(table, ".")+1:], `"`)
-	// A query cannot give two of its tables one name, so no other table of the write takes the target's.
-	names := slices.DeleteFunc(g.aliases(4), func(a string) bool { return a == ref })
-	alias, other, inner := names[0], names[1], names[2]
-	target := table
-	if g.r.IntN(3) > 0 {
-		ref, target = alias, table+g.pick(" ", " AS ")+g.pick(alias, `"`+alias+`"`)
-	}
-	src := g.sources[g.r.IntN(len(g.sources))]
-	// The tables read besides the changed one: w is static, other (if any) can lose rows.
-	var from string
-	joined, tainted := g.r.IntN(2) == 0, ""
-	if joined {
-		from = "ref_data w"
-		if g.r.IntN(2) == 0 {
-			tainted = other
-			from = g.pick(
-				fmt.Sprintf("(%s) AS %s, %s", g.query(), other, from),
-				fmt.Sprintf("%s %s, %s", src, other, from),
-				fmt.Sprintf("((SELECT 1 AS one) d JOIN (%s) AS %s ON TRUE), %s", g.query(), other, from),
-				fmt.Sprintf("(v JOIN %s AS %s ON TRUE), %s", src, other, from),
-			)
-		}
-	}
-
-	var conds []string
-	restricts, ties := false, !joined
-	for range g.r.IntN(4) {
-		cond, r, t := g.condition(ref, tainted, src, inner, joined)
-		if g.r.IntN(8) == 0 { // an alternative that is always true takes the whole condition with it
-			cond, r, t = "("+cond+" OR TRUE)", false, false
-		}
-		conds = append(conds, g.noise()+cond)
-		restricts, ties = restricts || r, ties || t
-	}
-	where := "WHERE " + strings.Join(conds, " AND ")
-	if len(conds) == 0 {
-		where = g.pick("", "WHERE TRUE", fmt.Sprintf("{?B%d: WHERE %s.org = %s}", g.next(), ref, g.param()))
-	}
-	if !restricts || !ties {
-		g.unlosing = false
-	}
-	if strings.HasPrefix(where, "WHERE") && g.r.IntN(4) == 0 {
-		where += fmt.Sprintf(" {?B%d: AND %s.n = %s}", g.next(), ref, g.param())
-	}
-
-	verb, clause := "DELETE FROM "+target, " USING "
-	if g.r.IntN(2) == 0 {
-		verb, clause = "UPDATE "+target+" SET n = 0", " FROM "
-	}
-	if !joined {
-		clause = ""
-	}
-	return verb + clause + from + " " + g.noise() + where
-}
-
-// condition is one AND operand of the WHERE of a write of ref: restricts says that it stays and restricts rows,
-// ties that it stays and speaks of the changed table's rows.
-func (g *writeStmts) condition(ref, tainted, src, inner string, joined bool) (cond string, restricts, ties bool) {
-	kinds := 10
-	if joined {
-		kinds = 13
-	}
-	switch g.r.IntN(kinds) {
+// qualifier returns what qualifies a column, and whether the guard counts the column as the written table's.
+func (g *writeGen) qualifier() (string, bool) {
+	switch g.r.IntN(5) {
 	case 0:
-		return ref + ".org = " + g.param(), true, true
+		return "", g.other == ""
 	case 1:
-		return ref + ".name <> 'x) WHERE (:q) /*'", true, true
-	case 2:
-		return fmt.Sprintf("%[1]s.id IN (SELECT %[2]s.id FROM v AS %[2]s WHERE %[2]s.k = 1)", ref, inner), true, true
-	case 3: // says nothing outside a subquery, a string or a comment
-		return g.pick("1 = 1", "'"+ref+".org = 1' <> ''", "EXISTS (SELECT 1 FROM v WHERE v.k = 1)",
-			ref+".id = "+ref+".id", "TRUE /* AND "+ref+".org = 1 */"), false, false
-	case 4:
-		return fmt.Sprintf("%s.id IN (%s)", ref, g.query()), false, false
-	case 5:
-		return fmt.Sprintf("%[1]s.id IN (SELECT %[2]s.id FROM %[3]s AS %[2]s)", ref, inner, src), false, false
-	case 6:
-		return fmt.Sprintf("%s.id IN (SELECT id FROM %s)", ref, src), false, false
-	case 7:
-		return fmt.Sprintf("%[1]s.id IN (SELECT %[2]s.id FROM (%[3]s) %[2]s)", ref, inner, g.query()), false, false
-	case 8: // a name of a subquery, used by one nested in it
-		return fmt.Sprintf("%[1]s.id IN (SELECT (SELECT %[2]s.id) FROM %[3]s %[2]s)", ref, inner, src), false, false
-	case 9:
-		if tainted == "" {
-			return "TRUE", false, false
+		if g.other != "" {
+			return g.other + ".", false
 		}
-		return g.pick(ref+".t_id = "+tainted+".id", tainted+".k = 1", "w.k = "+tainted+".k",
-			ref+".org IN (SELECT "+tainted+".id)", ref+".org IN (SELECT (SELECT "+tainted+".id) FROM v)"), false, false
-	case 10:
-		return "w.k = 1", true, false
-	case 11:
-		return ref + ".w_id = w.id", false, true
-	default:
-		return ref + ".n = 7", true, true // the column that the UPDATE sets
+		fallthrough
+	case 2:
+		return g.quoted + ".", !strings.HasPrefix(g.quoted, `"`) // SQLite reads "x" as a string where it can
 	}
+	return g.qual + ".", true
 }
 
-// statement returns a statement, its kind, and whether all its writes keep a filter.
-func (g *writeStmts) statement() (sql, kind string, filtered bool) {
-	g.sources, g.params, g.unlosing = nil, 0, true
-	with := []string{g.source("w0")}
-	writes := 0
-	for i := range g.r.IntN(4) {
-		name := fmt.Sprintf("w%d", i+1)
-		if g.r.IntN(2) == 0 {
-			with = append(with, g.source(name))
+// value returns a value that names no seeded row's.
+func (g *writeGen) value() string {
+	return g.pick(g.param(), g.param(), "100", "abs("+g.param()+")", g.param()+" + 1", "CAST("+g.param()+" AS INTEGER)")
+}
+
+// atom returns a filter or a trap, and whether the guard proves it a filter of the written table (between:
+// one that holds BETWEEN, which no block may hold or follow).
+func (g *writeGen) atom(depth int) (sql string, filter, between bool) {
+	q, own := g.qualifier()
+	c := q + "org"
+	switch g.r.IntN(9) {
+	case 0:
+		return c + " = " + g.value(), own, false
+	case 1:
+		return c + " IN (" + g.value() + ", " + g.value() + ")", own, false
+	case 2:
+		return c + " IN (:ids" + fmt.Sprint(g.next()) + ":[]int64)", own, false
+	case 3:
+		return c + " BETWEEN " + g.value() + " AND " + g.value(), own, true
+	case 4:
+		return g.pick(c+" > 100", c+" < -100", c+" >= "+g.param(), q+"name = 'zz'"), own, false
+	case 5:
+		if depth < 2 {
+			s, _ := g.cond(depth + 1)
+			return g.pick("(", "NOT (") + s + ")", false, false
+		}
+	case 6:
+		if g.other != "" {
+			return g.pick(c+" = "+g.other+".org", g.other+".k <> 100"), false, false
+		}
+	}
+	return g.pick("TRUE", "1 = 1", "NOT FALSE", c+" = "+c, c+" <> 100", c+" IS NOT NULL", c+" NOT IN (100)",
+		"NOT "+c+" = 100", c+" IN (SELECT org FROM src)", c+" IN (:q"+fmt.Sprint(g.next())+":sqlgen.Query)",
+		c+" = coalesce("+g.param()+", "+c+")", c+" = abs("+c+")", c+" IN (100, "+c+")", c+" = (SELECT "+c+")",
+		c+` = "org"`, c+" = CASE WHEN TRUE THEN "+c+" END", c+" >= "+c), false, false
+}
+
+// cond returns a condition and whether the guard proves it filters the written table: an AND operand at its
+// top level, outside every block, is a filter, and no OR stands at that level (in a block or not).
+func (g *writeGen) cond(depth int) (string, bool) {
+	var b strings.Builder
+	filtered, alternative, blockedBetween := false, false, false
+	blocks := depth == 0 // sqlgen does not nest blocks
+	if blocks && g.r.IntN(6) == 0 {
+		s, _, between := g.atom(2)
+		b.WriteString(g.block(s+" AND") + " ")
+		blockedBetween = blockedBetween || between
+	}
+	for i := range 1 + g.r.IntN(3) {
+		inBlock := blocks && i > 0 && g.r.IntN(3) == 0
+		s, filter, between := g.atom(map[bool]int{true: 2, false: depth}[inBlock])
+		join := ""
+		if i > 0 {
+			join = g.pick("AND ", "AND ", "OR ")
+			alternative = alternative || join == "OR "
+		}
+		if inBlock {
+			b.WriteString(" " + g.block(join+s))
+			blockedBetween = blockedBetween || between
 			continue
 		}
-		writes++
-		with = append(with, name+g.pick(" AS (", " AS NOT MATERIALIZED (")+g.write()+" RETURNING 1 AS id, 1 AS k)")
+		b.WriteString(" " + join + s)
+		filtered = filtered || filter
 	}
-	kind, main := "exec", ""
-	switch n := g.r.IntN(4); {
-	case n == 0 && writes > 0:
-		kind, main = "many", "SELECT 'update t' AS u:string"
-	case n == 1:
-		main = fmt.Sprintf("INSERT INTO orders.events (id) SELECT x.id FROM %s x", g.sources[0])
-	default:
-		main = g.write()
-	}
-	return "WITH " + strings.Join(with, ",\n") + "\n" + g.noise() + main, kind, g.unlosing
+	return strings.TrimSpace(b.String()), filtered && !alternative && !blockedBetween && depth == 0
 }
 
-// No statement with a write that can lose its filter is generated, and every other one is.
+// statement returns an UPDATE or DELETE of t and whether the guard must accept it.
+func (g *writeGen) statement() (string, bool) {
+	g.n, g.other = 0, ""
+	var b strings.Builder
+	froms := []string{"u AS o", "u", "(SELECT id, org, k FROM u) AS o"}
+	if g.r.IntN(3) == 0 {
+		froms = append(froms, "c AS o")
+		b.WriteString("WITH c AS (SELECT id, org, k FROM src WHERE k > " + g.param() + " " +
+			g.block("AND k < 100") + ")\n")
+	}
+	ref := [][3]string{{"t", "t", "[t]"}, {"t AS a", "a", "`a`"}, {"t AS b", "b", `"b"`}, {`t AS "of"`, "of", `"of"`},
+		{"main.t", "t", `"t"`}, {"t AS c", "c", "[c]"}}[g.r.IntN(6)]
+	g.qual, g.quoted = ref[1], ref[2]
+	if g.r.IntN(2) == 0 {
+		b.WriteString("DELETE FROM " + ref[0])
+	} else {
+		b.WriteString("UPDATE " + ref[0] + " SET n = 7 " + g.block(", k = 9"))
+		if g.r.IntN(3) == 0 {
+			from := g.pick(froms...)
+			b.WriteString(" FROM " + from)
+			g.other = from[strings.LastIndexByte(from, ' ')+1:]
+		}
+	}
+	if g.r.IntN(15) == 0 {
+		cond, _ := g.cond(1)
+		return b.String() + " " + g.block("WHERE "+cond), false
+	}
+	cond, filtered := g.cond(0)
+	// The guard reads the statements with optional blocks or composed queries: give each one.
+	return b.String() + " WHERE " + cond + " " + g.block("AND k < 100"), filtered
+}
+
+// The guard's invariant: a write it accepts, sent with every optional block off and parameters that name no
+// row, changes no row. Every statement writeGen builds is generated and, when it generates, run on SQLite
+// against seeded tables; the statements whose filter the guard's rule proves must generate.
 func TestUnfilteredWriteGuardProperty(t *testing.T) {
 	t.Parallel()
-	const shards, perShard = 8, 500
+	const shards, perShard = 8, 250
 	for shard := range uint64(shards) {
 		t.Run(fmt.Sprint(shard), func(t *testing.T) {
 			t.Parallel()
-			g := &writeStmts{r: rand.New(rand.NewPCG(shard, 19))}
-			var seen [2]int
-			for i := range perShard {
-				sql, kind, filtered := g.statement()
-				_, err := genYAML("postgres", guardStmt(kind, "", sql))
-				switch {
-				case filtered:
-					seen[0]++
-					if err != nil {
-						t.Fatalf("statement %d keeps a filter on every write, but: %v\n%s", i, err, sql)
-					}
-				default:
-					seen[1]++
-					if err == nil || !strings.Contains(err.Error(), lostFilter) {
-						t.Fatalf("statement %d has a write that can lose its filter: err = %v\n%s", i, err, sql)
-					}
+			db, err := sql.Open("sqlite", ":memory:")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			db.SetMaxOpenConns(1) // one in-memory database
+			for _, table := range []string{"t", "u", "src"} {
+				if _, err := db.Exec("CREATE TABLE " + table + " (id INTEGER, org INTEGER, k INTEGER, n INTEGER, " +
+					"name TEXT); INSERT INTO " + table + " VALUES (1, 1, 1, 0, 'r1'), (2, 2, 2, 0, 'r2'), " +
+					"(3, 3, 3, 0, 'r3')"); err != nil {
+					t.Fatal(err)
 				}
 			}
-			if seen[0] < perShard/10 || seen[1] < perShard/10 {
-				t.Fatalf("lopsided: %d filtered, %d not", seen[0], seen[1])
+			g := &writeGen{r: rand.New(rand.NewPCG(shard, 23))}
+			var accepted, ran, proven int
+			for i := range perShard {
+				stmt, filtered := g.statement()
+				render, err := renderBase("sqlite", stmt)
+				if filtered {
+					proven++
+					if err != nil {
+						t.Fatalf("statement %d has a filter of the guard's shape, but: %v\n%s", i, err, stmt)
+					}
+				}
+				if err != nil {
+					continue
+				}
+				accepted++
+				tx, err := db.Begin()
+				if err != nil {
+					t.Fatal(err)
+				}
+				res, err := tx.Exec(render.SQL, make([]any, len(render.Args))...)
+				if err == nil { // SQLite rejects some arrangements (an ambiguous column, a table c and an alias c)
+					ran++
+					if n, err := res.RowsAffected(); err != nil || n != 0 {
+						t.Errorf("statement %d generates, and with every option off changes %d rows (%v):\n%s\n"+
+							"sent as:\n%s", i, n, err, stmt, render.SQL)
+					}
+				}
+				if err := tx.Rollback(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if proven < perShard/10 || accepted == proven || ran < accepted*3/4 || perShard-accepted < perShard/3 {
+				t.Fatalf("lopsided: %d proven, %d accepted, %d ran, of %d", proven, accepted, ran, perShard)
 			}
 		})
 	}
+}
+
+// renderBase generates the statement stmt (kind exec, with a subquery statement whose query fills its
+// sqlgen.Query slots) and returns its SQL with every optional block off, as the generated code sends it.
+func renderBase(dialect, stmt string) (plan.Render, error) {
+	cfg := "package: p\nout: p_gen.go\ndialect: " + dialect + "\nstatements:\n" + guardStmt("exec", "", stmt) +
+		"  - name: S\n    kind: subquery\n    sql: SELECT org FROM src\n"
+	p, err := plan.FromYAML("sqlgen.yaml", []byte(cfg))
+	if err != nil {
+		return plan.Render{}, err
+	}
+	if v := p.Statements[0].Variants[0]; v.Label == "base" {
+		return v.Renders[0], nil
+	}
+	return plan.Render{}, fmt.Errorf("statement Q has no base variant first")
 }

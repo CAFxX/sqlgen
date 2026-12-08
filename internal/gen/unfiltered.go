@@ -4,30 +4,27 @@ package gen
 //
 // An absent option switches its block off, so a statement whose filter sits in blocks widens when a caller
 // forgets one. For SELECT that is the point; for UPDATE and DELETE it can rewrite or empty a table. checkWrites
-// therefore requires, of every UPDATE and DELETE (top level or data-modifying CTE) of a statement with
-// optional blocks or composed queries, a condition that restricts it however the options fall:
+// therefore generates an UPDATE or DELETE (top level or data-modifying CTE) of a statement with optional blocks
+// or composed queries only when it can prove, from the write's own text, a filter that no option takes away:
 //
-//   - the WHERE keyword is outside every block;
-//   - the WHERE clause, read as a boolean expression, has in each of its OR branches an AND operand that is
-//     outside every block, that no block can turn into an alternative (a block next to it joins it with AND,
-//     and no block adds an OR beside it), and that restricts rows: it names a column outside any subquery,
-//     is not a comparison of an expression with itself, does not go through a composed query, a cursor or a
-//     WITH query or derived table that has blocks, and, where the write joins tables, does not compare
-//     columns with columns (a join condition).
+//   - the WHERE keyword is outside every block, and nothing at the top level of what follows it, inside the
+//     blocks there included, is an alternative (OR, XOR, MySQL's ||): the condition is then an AND of operands,
+//     whatever the options (generated SQL adds none: a cursor predicate is parenthesised, a query cannot stand
+//     at that level);
+//   - one of those operands, outside every block (a block beside it starts or ends with AND), is
+//     <column> <comparison> <value>, or a parenthesised condition that has such an operand, where the column
+//     is one of the table the write changes: qualifier.column,
+//     the qualifier being the table's alias, or its name when it has none; a bare column only when the write
+//     reads no other table. The comparison is =, <=>, <, <=, >, >=, IN (...), = ANY (...) or BETWEEN ... AND
+//     ...; the value names no column (parameters, literals, and arithmetic, casts and function calls of them).
 //
-// A write that reads other tables must also name a column of each table it changes, as <table>.<column>, in the
-// condition or in the ON clause of an inner join, outside the blocks: else nothing ties its filter to that
-// table's rows.
+// Each table a write changes needs such an operand: a MySQL multi-table UPDATE changes the tables its SET list
+// qualifies, a multi-table DELETE those it lists.
 //
-// A name that qualifies another (c.id) stands for what the query it is written in, or one around it, declares
-// (a WITH query sees the names of the WITH queries beside it, not the aliases of the statement they belong to):
-// what another query declares under the same name does not count against it. A bare name may be a column that
-// any query of the statement returns, so it counts wherever it was declared, except where it only names
-// something (FROM t c, UPDATE s.t).
-//
-// The analysis is lexical, so it errs on the side of rejecting: whatever it cannot read does not count. It
-// guards against filters that options can take away, not against a condition written to be true for every row
-// (id > 0 OR id <= 0): it does not decide what a condition matches.
+// The operand speaks of the changed table's own columns against values no row supplies, so the names that WITH
+// queries, derived tables and joins declare need no tracking: whatever else the condition says can only narrow
+// what the operand allows. Whatever the rule does not recognise counts as unfiltered. It guards against filters
+// that options take away, not against a value chosen to match every row (id > :min with the smallest min).
 // allow_unfiltered: true on the statement accepts the risk.
 //
 // It also rejects an UPDATE (or upsert) whose SET list is not valid SQL for every combination of options.
@@ -47,13 +44,12 @@ type condTokKind uint8
 const (
 	ctWord     condTokKind = iota // keyword or unquoted identifier, lower-cased
 	ctQuoted                      // quoted identifier, lower-cased without quotes
-	ctDQuoted                     // SQLite "...": an identifier, or a string when no column has the name
+	ctDQuoted                     // SQLite or MySQL "...": an identifier or a string, as the context and settings make it
 	ctString                      // string literal
 	ctNumber                      // numeric literal
 	ctOp                          // operator or punctuation
-	ctParam                       // a bound parameter (or another generated fragment)
-	ctQuery                       // a composed sqlgen.Query
-	ctSeek                        // a sqlgen.Seek cursor predicate (true on the first page)
+	ctParam                       // a bound parameter
+	ctOpaque                      // other generated SQL: a composed query, a cursor predicate, an ORDER BY or column list
 	ctOpenBlk                     // start of an optional block (only before the tree is built)
 	ctCloseBlk                    // end of an optional block (only before the tree is built)
 )
@@ -61,6 +57,9 @@ const (
 type condTok struct {
 	kind condTokKind
 	text string
+	// ident is the name a word or quoted identifier stands for, as the engine compares names: two names with the
+	// same ident are the same name (others may be too: PostgreSQL truncates names, SQLite ignores case).
+	ident string
 }
 
 // condNode is a token, or (group != 0) a parenthesised '(', bracketed '[', CASE ... END 'c' or optional block
@@ -69,18 +68,6 @@ type condNode struct {
 	condTok
 	group byte
 	kids  []condNode
-	scope *queryScope // non-nil for a group that is a query of its own (see isOwnQuery)
-}
-
-// queryScope holds the tainted names that one query declares.
-type queryScope struct {
-	withNames, aliases map[string]bool
-	// inWith: the query is one of the WITH clause that starts the query around it, whose aliases it cannot see.
-	inWith bool
-}
-
-func newScope(inWith bool) *queryScope {
-	return &queryScope{withNames: map[string]bool{}, aliases: map[string]bool{}, inWith: inWith}
 }
 
 func (n condNode) is(word string) bool {
@@ -119,14 +106,19 @@ func (f sqlFamily) lex(out []condTok, s string) ([]condTok, error) {
 			i = end
 			continue
 		case tokString:
-			out, i = append(out, condTok{ctString, s[i:end]}), end
+			t := condTok{kind: ctString, text: s[i:end]}
+			if f.mysql && s[i] == '"' { // a name with ANSI_QUOTES
+				t = condTok{kind: ctDQuoted, text: strings.ToLower(s[i+1 : end-1]), ident: s[i+1 : end-1]}
+			}
+			out, i = append(out, t), end
 			continue
 		case tokQuotedIdent:
 			k := ctQuoted
-			if f.sqlite && s[i] == '"' {
+			if f.sqlite && s[i] == '"' { // a string where no column has the name
 				k = ctDQuoted
 			}
-			out, i = append(out, condTok{k, strings.ToLower(s[i+1 : end-1])}), end
+			inner := s[i+1 : end-1]
+			out, i = append(out, condTok{kind: k, text: strings.ToLower(inner), ident: inner}), end
 			continue
 		}
 		c := s[i]
@@ -134,18 +126,22 @@ func (f sqlFamily) lex(out []condTok, s string) ([]condTok, error) {
 		case isSpaceByte(c):
 			i++
 		case c >= '0' && c <= '9' || (c == '.' && i+1 < len(s) && s[i+1] >= '0' && s[i+1] <= '9'):
+			j := numberEnd(s, i)
+			if j < len(s) && isWordByte(s[j]) {
+				// MySQL reads 1e1or as 1e1 OR, and 1x as a name; other engines reject both or split them.
+				return nil, fmt.Errorf("the number at %s runs into a word: separate them with a space", excerpt(s, i))
+			}
+			out, i = append(out, condTok{kind: ctNumber, text: strings.ToLower(s[i:j])}), j
+		case isWordByte(c):
 			j := i + 1
-			for j < len(s) && (isIdentContByte(s[j]) || s[j] == '.' ||
-				((s[j] == '+' || s[j] == '-') && (s[j-1] == 'e' || s[j-1] == 'E') && !strings.HasPrefix(s[i:], "0x"))) {
+			for j < len(s) && (isWordByte(s[j]) || s[j] >= '0' && s[j] <= '9') {
 				j++
 			}
-			out, i = append(out, condTok{ctNumber, strings.ToLower(s[i:j])}), j
-		case isIdentStartByte(c) || c >= 0x80:
-			j := i + 1
-			for j < len(s) && (isIdentContByte(s[j]) || s[j] >= 0x80 || (s[j] == '$' && !f.mysql)) {
-				j++
+			ident := s[i:j]
+			if f.postgres { // PostgreSQL folds the ASCII letters of an unquoted name
+				ident = asciiLower(ident)
 			}
-			out, i = append(out, condTok{ctWord, strings.ToLower(s[i:j])}), j
+			out, i = append(out, condTok{kind: ctWord, text: strings.ToLower(s[i:j]), ident: ident}), j
 		default:
 			op := s[i : i+1]
 			for _, o := range sqlOperators {
@@ -154,10 +150,62 @@ func (f sqlFamily) lex(out []condTok, s string) ([]condTok, error) {
 					break
 				}
 			}
-			out, i = append(out, condTok{ctOp, op}), i+len(op)
+			out, i = append(out, condTok{kind: ctOp, text: op}), i+len(op)
 		}
 	}
 	return out, nil
+}
+
+// isWordByte reports whether b continues a word other than as a digit.
+func isWordByte(b byte) bool { return isIdentStartByte(b) || b == '$' || b >= 0x80 }
+
+// numberEnd is the end of the numeric literal at s[i]: decimal digits with an optional fraction and exponent,
+// or 0x, 0b, 0o and their digits.
+func numberEnd(s string, i int) int {
+	digits := func(j int, ok func(byte) bool) int {
+		for j < len(s) && ok(s[j]) {
+			j++
+		}
+		return j
+	}
+	dec := func(b byte) bool { return b >= '0' && b <= '9' }
+	if s[i] == '0' && i+2 < len(s) {
+		var ok func(byte) bool
+		switch s[i+1] | 0x20 {
+		case 'x':
+			ok = func(b byte) bool { return dec(b) || (b|0x20) >= 'a' && (b|0x20) <= 'f' }
+		case 'b':
+			ok = func(b byte) bool { return b == '0' || b == '1' }
+		case 'o':
+			ok = func(b byte) bool { return b >= '0' && b <= '7' }
+		}
+		if ok != nil && ok(s[i+2]) {
+			return digits(i+2, ok)
+		}
+	}
+	j := digits(i, dec)
+	if j < len(s) && s[j] == '.' {
+		j = digits(j+1, dec)
+	}
+	if j+1 < len(s) && s[j]|0x20 == 'e' {
+		k := j + 1
+		if s[k] == '+' || s[k] == '-' {
+			k++
+		}
+		if k < len(s) && dec(s[k]) {
+			j = digits(k, dec)
+		}
+	}
+	return j
+}
+
+func asciiLower(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 'A' && r <= 'Z' {
+			return r + 'a' - 'A'
+		}
+		return r
+	}, s)
 }
 
 // lexBlock appends the tokens of a parsed block: its text, one token per bound or generated fragment, and
@@ -172,12 +220,10 @@ func (f sqlFamily) lexBlock(out []condTok, blk *parsedBlock) ([]condTok, error) 
 			continue
 		}
 		switch sl := blk.Slots[i]; sl.Kind {
-		case genrt.SlotScalar, genrt.SlotSlice, genrt.SlotTupleSlice, genrt.SlotOrder, genrt.SlotSelectCols:
+		case genrt.SlotScalar, genrt.SlotSlice, genrt.SlotTupleSlice:
 			out = append(out, condTok{kind: ctParam, text: "?" + strconv.Itoa(sl.ParamIdx)})
-		case genrt.SlotQuery:
-			out = append(out, condTok{kind: ctQuery, text: "?query"})
-		case genrt.SlotSeek:
-			out = append(out, condTok{kind: ctSeek, text: "?seek"})
+		case genrt.SlotQuery, genrt.SlotSeek, genrt.SlotOrder, genrt.SlotSelectCols:
+			out = append(out, condTok{kind: ctOpaque, text: "?generated"})
 		case genrt.SlotOptBlock:
 			if out, err = f.lexBlock(append(out, condTok{kind: ctOpenBlk}), sl.Inner); err != nil {
 				return nil, err
@@ -248,10 +294,6 @@ func condTree(toks []condTok) ([]condNode, error) {
 			return errors.New("an optional block must hold balanced parentheses, brackets and CASE ... END")
 		}
 		stack = stack[:len(stack)-1]
-		before := stack[len(stack)-1].kids
-		if isOwnQuery(before, top) {
-			top.scope = newScope(followsAs(before) && before[0].is("with"))
-		}
 		add(top)
 		return nil
 	}
@@ -285,14 +327,7 @@ func condTree(toks []condTok) ([]condNode, error) {
 	return stack[0].kids, nil
 }
 
-// anyNode reports whether pred holds for a node of the lists, at any depth.
-func anyNode(nodes []condNode, pred func(condNode) bool) bool {
-	return slices.ContainsFunc(nodes, func(n condNode) bool { return pred(n) || anyNode(n.kids, pred) })
-}
-
 func isBlockNode(n condNode) bool { return n.group == '{' }
-
-func dynamicNode(n condNode) bool { return n.group == '{' || (n.group == 0 && n.kind == ctQuery) }
 
 func isSubquery(n condNode) bool {
 	if n.group != '(' || len(n.kids) == 0 {
@@ -302,61 +337,26 @@ func isSubquery(n condNode) bool {
 	return first.is("select") || first.is("with") || first.is("values") || isSubquery(first)
 }
 
-// followsAs reports whether what comes after before is introduced by AS [NOT] [MATERIALIZED].
-func followsAs(before []condNode) bool {
-	k := len(before) - 1
-	return k >= 0 && (before[k].is("as") || before[k].is("materialized"))
-}
-
-// isOwnQuery reports whether the group n, which follows before, is certainly a query whose table names and
-// aliases cannot be referred to outside it: a subquery, or a data-modifying WITH query. Unlike isSubquery it
-// leaves out ((SELECT ...) ...), which may be a join in parentheses, whose aliases the query around it sees.
-func isOwnQuery(before []condNode, n condNode) bool {
-	if n.group != '(' || len(n.kids) == 0 {
-		return false
-	}
-	first := n.kids[0]
-	if first.is("select") || first.is("with") || first.is("values") {
-		return true
-	}
-	return followsAs(before) && (first.is("insert") || first.is("update") || first.is("delete") || first.is("merge"))
-}
-
-// isTableName reports whether n can be the table that an alias follows. The IGNORE and LOW_PRIORITY of MySQL's
-// UPDATE are not: what follows them is the table.
-func isTableName(n condNode) bool {
-	return isName(n) && !n.is("ignore") && !n.is("low_priority") && !(n.kind == ctWord && sqlKeywords[n.text])
-}
-
-// onlyNames reports whether the name nodes[i] cannot refer to anything the statement declares: the name given
-// by AS c, a table written with its schema (UPDATE s.t) or the alias after a table (UPDATE s.t c, JOIN (...) c).
-func onlyNames(nodes []condNode, i int) bool {
-	if i > 0 && nodes[i-1].is("as") {
-		return true
-	}
-	schema := func(j int) int { // the start of the qualified name that ends at j
-		for j >= 2 && nodes[j-1].is(".") {
-			j -= 2
+// flat is nodes with its optional blocks replaced by what they hold: the nodes at the level of nodes in some
+// combination of the options.
+func flat(nodes []condNode) []condNode {
+	var out []condNode
+	for _, n := range nodes {
+		if n.group == '{' {
+			out = append(out, flat(n.kids)...)
+		} else {
+			out = append(out, n)
 		}
-		return j
 	}
-	j := schema(i)
-	if j == i { // an alias follows a table: a derived one, or a name
-		j--
-		if j < 0 || !(nodes[j].group == '(' || isTableName(nodes[j])) {
-			return false
-		}
-		j = schema(j)
-	}
-	if j == 0 {
-		return false
-	}
-	before := nodes[j-1]
-	return before.is("from") || before.is("join") || before.is("update") || before.is("using") || before.is("into") || before.is("only")
+	return out
 }
 
-// sqlKeywords are the words of a condition that are not column names. A column that has one of these names
-// counts when qualified (t.user).
+// isName reports whether n is a name the engine reads as one wherever it stands: a word or a quoted identifier.
+func isName(n condNode) bool { return n.group == 0 && (n.kind == ctWord || n.kind == ctQuoted) }
+
+// sqlKeywords are the words that are not a column when they stand alone: some are values (CURRENT_DATE, USER,
+// TRUE), the others cannot start an expression. A column that has one of these names counts when qualified
+// (t.user).
 var sqlKeywords = setOf(strings.Fields(`all and any array as asymmetric at between binary both by case cast
 	collate cross current_catalog current_date current_role current_schema current_time current_timestamp
 	current_user default distinct div else end escape exists false for from full glob group having ilike in inner
@@ -365,407 +365,12 @@ var sqlKeywords = setOf(strings.Fields(`all and any array as asymmetric at betwe
 	select session_user similar some symmetric sysdate system_user then trailing true union unique unknown user
 	using utc_date utc_time utc_timestamp values when where with xor zone`)...)
 
-var sqlComparisons = setOf("=", "<>", "!=", "<", ">", "<=", ">=", "<=>", "is", "like", "ilike", "in", "between",
-	"regexp", "rlike", "glob", "match", "similar")
+// valueWords are the words that are a value standing alone, in every dialect.
+var valueWords = setOf("true", "false", "null", "current_date", "current_time", "current_timestamp", "localtime",
+	"localtimestamp")
 
-func isComparison(n condNode) bool {
-	return n.group == 0 && (n.kind == ctOp || n.kind == ctWord) && sqlComparisons[n.text]
-}
-
-var sqlIntervalUnits = setOf("microsecond", "second", "minute", "hour", "day", "week", "month", "quarter", "year")
-
+// sqlTypeWords continue a type name (double precision, timestamp with time zone).
 var sqlTypeWords = setOf("precision", "varying", "with", "without", "time", "zone", "unsigned", "signed")
-
-// columnRefs counts the column names of an expression outside its subqueries and CASE expressions.
-func columnRefs(nodes []condNode) int {
-	count := 0
-	nextIs := func(i int, g byte) bool { return i+1 < len(nodes) && nodes[i+1].group == g }
-	for i := 0; i < len(nodes); i++ {
-		n := nodes[i]
-		switch n.group {
-		case '(':
-			if isSubquery(n) {
-				continue
-			}
-			kids, fn := n.kids, ""
-			if i > 0 && nodes[i-1].group == 0 {
-				fn = nodes[i-1].text
-			}
-			switch fn {
-			case "cast", "convert": // the type is not a column
-				if end := slices.IndexFunc(kids, func(k condNode) bool { return k.is("as") || k.is("using") || k.is(",") }); end >= 0 {
-					kids = kids[:end]
-				}
-			case "extract": // neither is the field
-				kids = kids[min(1, len(kids)):]
-			}
-			count += columnRefs(kids)
-			continue
-		case '[':
-			count += columnRefs(n.kids)
-			continue
-		case 0:
-		default:
-			continue
-		}
-		switch n.kind {
-		case ctWord, ctQuoted, ctDQuoted:
-			qualified := false
-			for i+2 < len(nodes) && nodes[i+1].is(".") && nodes[i+2].group == 0 {
-				i, qualified = i+2, true
-			}
-			switch {
-			case nextIs(i, '('): // a function, or a keyword before a list
-			case qualified, n.kind == ctQuoted:
-				count++
-			case n.kind == ctDQuoted:
-			case n.text == "collate":
-				i++
-			case n.text == "interval":
-				i++
-				if i+1 < len(nodes) && sqlIntervalUnits[nodes[i+1].text] {
-					i++
-				}
-			case sqlKeywords[n.text]:
-			case i+1 < len(nodes) && nodes[i+1].group == 0 && nodes[i+1].kind == ctString: // DATE '...', _utf8'...'
-			default:
-				count++
-			}
-		case ctOp:
-			switch n.text {
-			case "@": // a MySQL variable
-				i++
-			case "::": // a type name
-				i++
-				for i+2 < len(nodes) && nodes[i+1].is(".") {
-					i += 2
-				}
-				for i+1 < len(nodes) && (nodes[i+1].group == '(' || nodes[i+1].group == '[' || sqlTypeWords[nodes[i+1].text]) {
-					i++
-				}
-			}
-		}
-	}
-	return count
-}
-
-// isName reports whether n can be (a part of) the name of a column or table.
-func isName(n condNode) bool {
-	return n.group == 0 && (n.kind == ctWord || n.kind == ctQuoted || n.kind == ctDQuoted)
-}
-
-// spell writes an expression for comparison, dropping parentheses around a whole side and the qualifiers of
-// names (t.id compared with id is, as far as can be told, a column compared with itself).
-func spell(nodes []condNode) string {
-	for len(nodes) == 1 && nodes[0].group == '(' {
-		nodes = nodes[0].kids
-	}
-	var b strings.Builder
-	var walk func([]condNode)
-	walk = func(nodes []condNode) {
-		for i := 0; i < len(nodes); i++ {
-			n := nodes[i]
-			if isName(n) && i+1 < len(nodes) && nodes[i+1].is(".") {
-				i++
-				continue
-			}
-			if n.group == 0 {
-				b.WriteString(n.text)
-				b.WriteByte(' ')
-				continue
-			}
-			b.WriteByte(n.group)
-			walk(n.kids)
-			b.WriteByte(';')
-		}
-	}
-	walk(nodes)
-	return b.String()
-}
-
-type writeAnalyzer struct {
-	f sqlFamily
-	// tainted holds the names of WITH queries and derived tables that have optional blocks or composed
-	// queries; scopes those of the query being read and of the queries around it, outermost first.
-	tainted map[string]bool
-	scopes  []*queryScope
-	dynamic bool // the statement has optional blocks
-	// why is the reason the first write that can lose its filter can; setErr the first invalid SET list.
-	why    string
-	setErr string
-	writes int
-	prev   [2]string // the two previous tokens in text order, blocks transparent
-}
-
-func (a *writeAnalyzer) isAnd(n condNode) bool { return n.is("and") || (a.f.mysql && n.is("&&")) }
-func (a *writeAnalyzer) isOr(n condNode) bool  { return n.is("or") || (a.f.mysql && n.is("||")) }
-func (a *writeAnalyzer) isXor(n condNode) bool { return a.f.mysql && n.is("xor") }
-
-// restricts reports whether the boolean expression nodes (negated: its negation) restricts rows whatever the
-// options. joined: the write reads more than the table it changes.
-func (a *writeAnalyzer) restricts(nodes []condNode, negated, joined bool) bool {
-	for _, n := range nodes {
-		if n.group == '{' && (negated || slices.ContainsFunc(n.kids, func(k condNode) bool { return a.isOr(k) || a.isXor(k) })) {
-			return false // a block that adds an alternative
-		}
-	}
-	if slices.ContainsFunc(nodes, a.isXor) {
-		return false
-	}
-	branches := a.branches(nodes)
-	// Every branch of an OR must restrict; of a negated OR (an AND of negations) one is enough.
-	for _, br := range branches {
-		if a.restrictsAll(br, negated, joined) == negated {
-			return negated
-		}
-	}
-	return !negated
-}
-
-// branches splits an expression at its ORs.
-func (a *writeAnalyzer) branches(nodes []condNode) (out [][]condNode) {
-	start := 0
-	for i, n := range nodes {
-		if a.isOr(n) {
-			out, start = append(out, nodes[start:i]), i+1
-		}
-	}
-	return append(out, nodes[start:])
-}
-
-// operands splits an expression without OR at its ANDs, other than those of BETWEEN.
-func (a *writeAnalyzer) operands(nodes []condNode) (out [][]condNode) {
-	start, between := 0, 0
-	for i, n := range nodes {
-		switch {
-		case n.is("between"):
-			between++
-		case a.isAnd(n) && between > 0:
-			between--
-		case a.isAnd(n):
-			out, start = append(out, nodes[start:i]), i+1
-		}
-	}
-	return append(out, nodes[start:])
-}
-
-// names reports whether the nodes outside optional blocks name a column of one of the tables, qualified. In a
-// subquery that may give the name to something of its own (FROM flags AS t) it does not mean the outer table.
-func names(nodes []condNode, tables []string) bool {
-	for i, n := range nodes {
-		if n.group != 0 && n.group != '{' {
-			inner := tables
-			if isSubquery(n) {
-				inner = slices.DeleteFunc(slices.Clone(tables), func(t string) bool { return mayDeclare(n.kids, t) })
-			}
-			if names(n.kids, inner) {
-				return true
-			}
-		}
-		if isName(n) && i+1 < len(nodes) && nodes[i+1].is(".") && slices.Contains(tables, n.text) {
-			return true
-		}
-	}
-	return false
-}
-
-// mayDeclare reports whether name appears other than as the qualifier of a column: it may then be a table or an
-// alias of the subquery nodes. A qualified name counts when it follows what precedes a table (FROM s.t).
-func mayDeclare(nodes []condNode, name string) bool {
-	for i, n := range nodes {
-		if n.group != 0 && mayDeclare(n.kids, name) {
-			return true
-		}
-		if !isName(n) || n.text != name || (i+1 < len(nodes) && nodes[i+1].is(".")) {
-			continue
-		}
-		j := i
-		for j >= 2 && nodes[j-1].is(".") {
-			j -= 2
-		}
-		if j == i || (j > 0 && (nodes[j-1].is("from") || nodes[j-1].is("join") || nodes[j-1].is(","))) {
-			return true
-		}
-	}
-	return false
-}
-
-// everyBranch reports whether every OR branch of the condition has an AND operand for which has holds, looking
-// into parentheses. No block may add an alternative.
-func (a *writeAnalyzer) everyBranch(nodes []condNode, has func(op []condNode) bool) bool {
-	alternative := func(n condNode) bool { return a.isOr(n) || a.isXor(n) }
-	if slices.ContainsFunc(nodes, a.isXor) ||
-		slices.ContainsFunc(nodes, func(n condNode) bool { return n.group == '{' && slices.ContainsFunc(n.kids, alternative) }) {
-		return false
-	}
-	for _, br := range a.branches(nodes) {
-		if !slices.ContainsFunc(a.operands(br), func(op []condNode) bool {
-			if len(op) == 1 && op[0].group == '(' && !isSubquery(op[0]) {
-				return a.everyBranch(op[0].kids, has)
-			}
-			return has(op)
-		}) {
-			return false
-		}
-	}
-	return true
-}
-
-// tied reports whether every OR branch of the condition restricts rows by a column of the changed table, named
-// outside blocks.
-func (a *writeAnalyzer) tied(nodes []condNode, tables []string) bool {
-	return a.everyBranch(nodes, func(op []condNode) bool { return names(op, tables) && a.restrictsOperand(op, false, false) })
-}
-
-// joinedOn reports whether the ON clause of one of the joins of head names one of the tables in every OR branch.
-func (a *writeAnalyzer) joinedOn(head []condNode, tables []string) bool {
-	ends := func(n condNode) bool {
-		return n.is("join") || n.is("straight_join") || n.is("inner") || n.is("cross") || n.is("natural") || n.is(",") || n.is("on")
-	}
-	for i, n := range head {
-		if !n.is("on") {
-			continue
-		}
-		clause := head[i+1:]
-		if end := slices.IndexFunc(clause, ends); end >= 0 {
-			clause = clause[:end]
-		}
-		if a.everyBranch(clause, func(op []condNode) bool { return len(op) > 0 && !op[0].is("not") && names(op, tables) }) {
-			return true
-		}
-	}
-	return false
-}
-
-// changedTables are the names by which the columns of the table an UPDATE or DELETE changes can be qualified:
-// its alias or name (several for a multi-table DELETE). head is the text after the verb.
-func changedTables(head []condNode) []string {
-	i := 0
-	for i < len(head) && (head[i].is("low_priority") || head[i].is("quick") || head[i].is("ignore") || head[i].is("only") ||
-		head[i].is("or") || head[i].is("rollback") || head[i].is("abort") || head[i].is("replace") || head[i].is("fail")) {
-		i++
-	}
-	if i < len(head) && head[i].is("from") {
-		i++
-		if i < len(head) && head[i].is("only") {
-			i++
-		}
-	}
-	var out []string
-	for i < len(head) && isName(head[i]) {
-		name := head[i].text
-		for i++; i+1 < len(head) && head[i].is("."); i += 2 {
-			if isName(head[i+1]) { // not the .* of a multi-table DELETE
-				name = head[i+1].text
-			}
-		}
-		if i < len(head) && head[i].is("as") {
-			i++
-		}
-		if i < len(head) && isName(head[i]) && !(head[i].kind == ctWord && (sqlKeywords[head[i].text] || head[i].text == "set" || head[i].text == "straight_join" || head[i].text == "partition")) {
-			name = head[i].text
-			i++
-		}
-		out = append(out, name)
-		if i >= len(head) || !head[i].is(",") {
-			break
-		}
-		i++
-	}
-	return out
-}
-
-// restrictsAll is restricts for an expression without OR: an AND of operands.
-func (a *writeAnalyzer) restrictsAll(nodes []condNode, negated, joined bool) bool {
-	for _, op := range a.operands(nodes) {
-		if a.restrictsOperand(op, negated, joined) != negated {
-			return !negated
-		}
-	}
-	return negated
-}
-
-// restrictsOperand strips from an AND operand the blocks that are further operands (those before it end with
-// AND, those after it start with AND, or with a clause that ends the condition).
-func (a *writeAnalyzer) restrictsOperand(nodes []condNode, negated, joined bool) bool {
-	for len(nodes) > 0 && nodes[0].group == '{' {
-		kids := nodes[0].kids
-		if len(kids) == 0 || !a.isAnd(kids[len(kids)-1]) {
-			return false
-		}
-		nodes = nodes[1:]
-	}
-	for len(nodes) > 0 && nodes[len(nodes)-1].group == '{' {
-		kids := nodes[len(nodes)-1].kids
-		if len(kids) == 0 || !(a.isAnd(kids[0]) || kids[0].is("order") || kids[0].is("limit") || kids[0].is("returning")) {
-			return false
-		}
-		nodes = nodes[:len(nodes)-1]
-	}
-	if len(nodes) == 0 || slices.ContainsFunc(nodes, isBlockNode) {
-		return false
-	}
-	return a.restrictsAtom(nodes, negated, joined)
-}
-
-func (a *writeAnalyzer) restrictsAtom(nodes []condNode, negated, joined bool) bool {
-	if len(nodes) > 1 && nodes[0].is("not") {
-		return a.restrictsAtom(nodes[1:], !negated, joined)
-	}
-	if a.f.mysql && nodes[0].is("!") { // binds tighter than a comparison
-		return len(nodes) == 2 && nodes[1].group == '(' && a.restrictsAtom(nodes[1:], !negated, joined)
-	}
-	if len(nodes) == 1 && nodes[0].group == '(' && !isSubquery(nodes[0]) {
-		return a.restricts(nodes[0].kids, negated, joined)
-	}
-	if a.anyTainted(nodes) || anyNode(nodes, func(n condNode) bool { return n.group == 0 && n.kind == ctSeek }) {
-		return false
-	}
-	// A boolean nested inside a larger expression, as in (x OR TRUE) IS TRUE, is not followed.
-	var nested func([]condNode) bool
-	nested = func(list []condNode) bool {
-		return slices.ContainsFunc(list, func(n condNode) bool {
-			if n.group != '(' && n.group != '[' || isSubquery(n) {
-				return false
-			}
-			return slices.ContainsFunc(n.kids, func(k condNode) bool {
-				return a.isAnd(k) || a.isOr(k) || a.isXor(k) || k.is("not") || isComparison(k)
-			}) || nested(n.kids)
-		})
-	}
-	if nested(nodes) {
-		return false
-	}
-	at := -1
-	for i, n := range nodes {
-		if isComparison(n) {
-			if at >= 0 {
-				return false // x IS NULL IS NOT NULL
-			}
-			at = i
-		}
-	}
-	if at < 0 {
-		return columnRefs(nodes) > 0
-	}
-	lhs, rhs := nodes[:at], nodes[at+1:]
-	if len(lhs) > 0 && lhs[len(lhs)-1].is("not") {
-		lhs = lhs[:len(lhs)-1]
-	}
-	if nodes[at].is("is") {
-		if len(rhs) > 0 && rhs[0].is("not") {
-			rhs = rhs[1:]
-		}
-		if len(rhs) > 1 && rhs[0].is("distinct") && rhs[1].is("from") {
-			rhs = rhs[2:]
-		}
-	}
-	if spell(lhs) == spell(rhs) {
-		return false // x = x
-	}
-	l, r := columnRefs(lhs), columnRefs(rhs)
-	return l+r > 0 && !(joined && l > 0 && r > 0)
-}
 
 // clauseEnd is the index of the first node of nodes that is one of the words, or len(nodes).
 func clauseEnd(nodes []condNode, words ...string) int {
@@ -816,6 +421,22 @@ func completeAssignment(item []condNode) bool {
 // isOperator reports whether n is an operator, which cannot end an expression.
 func isOperator(n condNode) bool {
 	return n.group == 0 && (n.kind == ctOp || n.is("and") || n.is("or") || n.is("not"))
+}
+
+var sqlComparisons = setOf("=", "<>", "!=", "<", ">", "<=", ">=", "<=>", "is", "like", "ilike", "in", "between",
+	"regexp", "rlike", "glob", "match", "similar")
+
+func isComparison(n condNode) bool {
+	return n.group == 0 && (n.kind == ctOp || n.kind == ctWord) && sqlComparisons[n.text]
+}
+
+type writeAnalyzer struct {
+	f       sqlFamily
+	dynamic bool // the statement has optional blocks
+	// why is the reason the first write that can lose its filter can; setErr the first invalid SET list.
+	why    string
+	setErr string
+	prev   [2]string // the two previous tokens in text order, blocks transparent
 }
 
 // checkSet checks the SET list that starts rest, which one of the words ends, and that no block after a clause
@@ -907,7 +528,6 @@ func (a *writeAnalyzer) unfiltered(verb, why string) {
 
 // write analyzes the UPDATE or DELETE whose keyword precedes span.
 func (a *writeAnalyzer) write(verb string, span []condNode) {
-	a.writes++
 	setAt := -1
 	if verb == "update" {
 		setAt = clauseEnd(span, "set")
@@ -926,50 +546,289 @@ func (a *writeAnalyzer) write(verb string, span []condNode) {
 		a.unfiltered(verb, "has no WHERE clause outside the optional blocks")
 		return
 	}
-	// A write that reads other tables (UPDATE ... FROM, DELETE ... USING, joins, table lists).
-	var joins func([]condNode) bool
-	joins = func(list []condNode) bool {
-		return slices.ContainsFunc(list, func(n condNode) bool {
-			return n.is("join") || n.is("straight_join") || n.is("using") || n.is(",") || (n.group == '{' && joins(n.kids))
-		})
-	}
+	var quals []string
 	var joined bool
 	if verb == "update" {
-		optionalFrom := func(n condNode) bool { return n.group == '{' && len(n.kids) > 0 && n.kids[0].is("from") }
-		after := span[setAt+1 : whereAt]
-		joined = joins(span[:setAt]) || clauseEnd(after, "from") < len(after) || slices.ContainsFunc(after, optionalFrom)
+		quals, joined = updated(span[:setAt], span[setAt+1:whereAt])
 	} else {
-		joined = joins(span[:whereAt])
+		quals, joined = deleted(span[:whereAt])
+	}
+	if len(quals) == 0 {
+		a.unfiltered(verb, "changes a table that cannot be told: write UPDATE t [AS a] SET or DELETE FROM t [AS a] WHERE, and qualify each assignment of a multi-table UPDATE (SET t.n = ...)")
+		return
 	}
 	cond := span[whereAt+1:]
-	cond = cond[:clauseEnd(cond, "returning", "order", "limit")]
-	if !a.restricts(cond, false, joined) {
-		a.unfiltered(verb, "has no condition outside the optional blocks that restricts it however the options fall (a column compared in a way that is not constant, not through a composed query, and not only a join condition)")
-		return
-	}
-	if !joined {
-		return
-	}
-	headEnd := whereAt
-	if verb == "update" {
-		headEnd = setAt
-	}
-	tables := changedTables(span[:headEnd])
-	head := span[:headEnd]
-	on := clauseEnd(head, "on")
-	// The ON clause of an outer join does not exclude rows of the table it preserves.
-	if anyNode(head, func(n condNode) bool { return n.is("left") || n.is("right") || n.is("full") || n.is("outer") }) {
-		on = len(head)
-	}
-	for _, table := range tables {
-		if one := []string{table}; !a.joinedOn(head[on:], one) && !a.tied(cond, one) {
-			a.unfiltered(verb, "reads other tables, and nothing outside the optional blocks ties its filter to the table it changes: restrict a column written as "+table+".<column>")
+	for _, q := range quals {
+		if !a.filters(cond, q, !joined) {
+			col := q + ".<column>"
+			if !joined {
+				col = "<column>"
+			}
+			a.unfiltered(verb, "has no condition, outside the optional blocks and joined to the rest of its WHERE by AND (no OR), that compares "+col+" with parameters or literals (=, <, >, <=, >=, IN (...), = ANY (...), BETWEEN)")
 			return
 		}
 	}
-	if len(tables) == 0 {
-		a.unfiltered(verb, "reads other tables, and the table it changes cannot be told")
+}
+
+// stripWords drops the words that lead nodes.
+func stripWords(nodes []condNode, words ...string) []condNode {
+	for len(nodes) > 0 && slices.ContainsFunc(words, nodes[0].is) {
+		nodes = nodes[1:]
 	}
+	return nodes
+}
+
+// target reads the table reference that starts nodes, name[.name...] [*] [[AS] alias], and returns the name
+// that qualifies its columns (the alias, else the table's name) and its length; n == 0 when there is none.
+func target(nodes []condNode) (qual string, n int) {
+	name := func(i int) bool {
+		return i < len(nodes) && nodes[i].ident != "" && (isName(nodes[i]) || nodes[i].kind == ctDQuoted && nodes[i].group == 0)
+	}
+	if !name(0) {
+		return "", 0
+	}
+	qual, n = nodes[0].ident, 1
+	for name(n+1) && nodes[n].is(".") {
+		qual, n = nodes[n+1].ident, n+2
+	}
+	if n < len(nodes) && nodes[n].is("*") { // PostgreSQL's ONLY t *
+		n++
+	}
+	as := n < len(nodes) && nodes[n].is("as")
+	switch {
+	case as && name(n+1):
+		return nodes[n+1].ident, n + 2
+	case as:
+		return "", 0
+	case name(n) && !nodes[n].is("using"):
+		return nodes[n].ident, n + 1
+	}
+	return qual, n
+}
+
+// tableList reads the list of table names that starts nodes (a multi-table DELETE's: t1, t2.*) and returns
+// them and the list's length.
+func tableList(nodes []condNode) (quals []string, n int) {
+	for n < len(nodes) && isName(nodes[n]) {
+		quals, n = append(quals, nodes[n].ident), n+1
+		if n+1 < len(nodes) && nodes[n].is(".") && nodes[n+1].is("*") {
+			n += 2
+		}
+		if n+1 >= len(nodes) || !nodes[n].is(",") {
+			break
+		}
+		n++
+	}
+	return quals, n
+}
+
+// updated returns the qualifiers of the tables an UPDATE changes, from head (between UPDATE and SET) and rest
+// (from SET to WHERE), and whether it reads other tables.
+func updated(head, rest []condNode) (quals []string, joined bool) {
+	head = stripWords(head, "low_priority", "ignore", "only")
+	if len(head) > 1 && head[0].is("or") { // SQLite's UPDATE OR IGNORE
+		head = head[2:]
+	}
+	if q, n := target(head); n > 0 && n == len(head) {
+		rest = flat(rest)
+		return []string{q}, clauseEnd(rest, "from") < len(rest) // UPDATE ... SET ... FROM
+	}
+	// MySQL's multi-table UPDATE changes the tables its SET list qualifies.
+	set := flat(rest[:setListEnd(rest, "where")])
+	for _, item := range splitList(set) {
+		if len(item) < 4 || !isName(item[0]) || !item[1].is(".") || !isName(item[2]) || !isAssign(item[3]) {
+			return nil, true
+		}
+		if !slices.Contains(quals, item[0].ident) {
+			quals = append(quals, item[0].ident)
+		}
+	}
+	return quals, true
+}
+
+// deleted returns the qualifiers of the tables a DELETE changes, from head (between DELETE and WHERE), and
+// whether it reads other tables.
+func deleted(head []condNode) (quals []string, joined bool) {
+	head = stripWords(head, "low_priority", "quick", "ignore")
+	if len(head) == 0 || !head[0].is("from") { // MySQL's DELETE t1, t2 FROM ...
+		quals, n := tableList(head)
+		if n == 0 || n == len(head) || !head[n].is("from") {
+			return nil, true
+		}
+		return quals, true
+	}
+	head = stripWords(head[1:], "only")
+	q, n := target(head)
+	switch {
+	case n > 0 && n == len(head):
+		return []string{q}, false
+	case n > 0 && head[n].is("using"): // PostgreSQL's DELETE FROM t USING u, MySQL's DELETE FROM t USING t JOIN u
+		return []string{q}, true
+	}
+	if quals, n := tableList(head); n > 0 && n < len(head) && head[n].is("using") { // MySQL's DELETE FROM t1, t2 USING
+		return quals, true
+	}
+	return nil, true
+}
+
+// filters reports whether the condition cond, which follows WHERE, has an AND operand that compares a column of
+// qual (bare: or an unqualified column) with a value however the options fall.
+func (a *writeAnalyzer) filters(cond []condNode, qual string, bare bool) bool {
+	// The whole rest of the write, not just up to RETURNING, ORDER or LIMIT: those words may be columns.
+	if slices.ContainsFunc(flat(cond), func(n condNode) bool {
+		return n.is("or") || n.is("xor") || (a.f.mysql && n.is("||"))
+	}) {
+		return false
+	}
+	cond = cond[:clauseEnd(cond, "returning", "order", "limit")]
+	// Split at the ANDs that are not BETWEEN's; a block cannot hold or follow a BETWEEN, so that the split is
+	// the same with every combination of options.
+	var operands [][]condNode
+	start, between := 0, 0
+	for i, n := range cond {
+		switch {
+		case n.group == '{':
+			if between > 0 || slices.ContainsFunc(flat(n.kids), func(k condNode) bool { return k.is("between") }) {
+				return false
+			}
+		case n.is("between"):
+			between++
+		case n.is("and") && between > 0:
+			between--
+		case n.is("and"):
+			operands, start = append(operands, cond[start:i]), i+1
+		}
+	}
+	operands = append(operands, cond[start:])
+	for _, op := range operands {
+		// A block before the operand ends with AND, one after it starts with AND or a clause that ends the
+		// condition: present or not, the operand stays one.
+		for len(op) > 0 && op[0].group == '{' && len(op[0].kids) > 0 && op[0].kids[len(op[0].kids)-1].is("and") {
+			op = op[1:]
+		}
+		for len(op) > 0 && op[len(op)-1].group == '{' && len(op[len(op)-1].kids) > 0 &&
+			slices.ContainsFunc([]string{"and", "returning", "order", "limit"}, op[len(op)-1].kids[0].is) {
+			op = op[:len(op)-1]
+		}
+		if slices.ContainsFunc(op, isBlockNode) {
+			continue
+		}
+		if len(op) == 1 && op[0].group == '(' && !isSubquery(op[0]) && a.filters(op[0].kids, qual, bare) {
+			return true
+		}
+		if a.isFilter(op, qual, bare) {
+			return true
+		}
+	}
+	return false
+}
+
+// isFilter reports whether the operand nodes is <column> <comparison> <value>, the column one of qual (bare: or
+// an unqualified one).
+func (a *writeAnalyzer) isFilter(nodes []condNode, qual string, bare bool) bool {
+	var rest []condNode
+	switch {
+	case len(nodes) > 3 && isName(nodes[0]) && nodes[0].ident == qual && nodes[1].is(".") && isName(nodes[2]):
+		rest = nodes[3:]
+	case len(nodes) > 1 && bare && isName(nodes[0]) && !(nodes[0].kind == ctWord && sqlKeywords[nodes[0].text]):
+		rest = nodes[1:]
+	default:
+		return false
+	}
+	op, rest := rest[0], rest[1:]
+	switch {
+	case len(rest) == 0:
+		return false
+	case op.is("in"):
+		return len(rest) == 1 && rest[0].group == '(' && !isSubquery(rest[0]) &&
+			!slices.ContainsFunc(splitList(rest[0].kids), func(v []condNode) bool { return !a.value(v) })
+	case op.is("=") && (rest[0].is("any") || rest[0].is("some")):
+		return len(rest) == 2 && rest[1].group == '(' && a.value(rest[1].kids)
+	case op.is("between"):
+		if rest[0].is("symmetric") {
+			rest = rest[1:]
+		}
+		and := slices.IndexFunc(rest, func(n condNode) bool { return n.is("and") })
+		return and >= 0 && a.value(rest[:and]) && a.value(rest[and+1:])
+	case op.group == 0 && op.kind == ctOp && slices.Contains([]string{"=", "<", "<=", ">", ">=", "<=>"}, op.text):
+		return a.value(rest)
+	}
+	return false
+}
+
+// value reports whether nodes is an expression that names no column: parameters, literals, and arithmetic,
+// casts and function calls of them.
+func (a *writeAnalyzer) value(nodes []condNode) bool {
+	operand := true // an operand comes next, else an operator
+	for i := 0; i < len(nodes); i++ {
+		n := nodes[i]
+		if !operand {
+			switch {
+			case n.is("::") && a.f.postgres:
+				end := typeEnd(nodes, i+1)
+				if end == i+1 {
+					return false
+				}
+				i = end - 1
+			case n.group == 0 && n.kind == ctOp && slices.Contains([]string{"+", "-", "*", "/", "%"}, n.text),
+				n.is("||") && !a.f.mysql:
+				operand = true
+			default:
+				return false
+			}
+			continue
+		}
+		call := i+1 < len(nodes) && nodes[i+1].group == '(' && n.group == 0 && n.kind == ctWord
+		switch {
+		case n.is("-") || n.is("+"):
+			continue
+		case n.group == 0 && (n.kind == ctParam || n.kind == ctString || n.kind == ctNumber),
+			n.group == 0 && n.kind == ctWord && valueWords[n.text] && !call:
+		case n.group == '(' && !isSubquery(n):
+			if !a.value(n.kids) {
+				return false
+			}
+		case call && n.is("cast"):
+			kids := nodes[i+1].kids
+			as := slices.IndexFunc(kids, func(k condNode) bool { return k.is("as") })
+			if as < 0 || !a.value(kids[:as]) || as+1 == len(kids) || typeEnd(kids, as+1) != len(kids) {
+				return false
+			}
+			i++
+		case call && !sqlKeywords[n.text]:
+			if args := nodes[i+1].kids; len(args) > 0 &&
+				slices.ContainsFunc(splitList(args), func(v []condNode) bool { return !a.value(v) }) {
+				return false
+			}
+			i++
+		default:
+			return false
+		}
+		operand = false
+	}
+	return !operand
+}
+
+// typeEnd is the end of the type name that starts nodes[i:] (i itself when there is none): a name, qualified or
+// of several words, with an optional list of numbers and array brackets.
+func typeEnd(nodes []condNode, i int) int {
+	if i >= len(nodes) || !isName(nodes[i]) {
+		return i
+	}
+	for i++; i+1 < len(nodes) && nodes[i].is(".") && isName(nodes[i+1]); i += 2 {
+	}
+	for i < len(nodes) {
+		n := nodes[i]
+		switch {
+		case n.group == 0 && sqlTypeWords[n.text],
+			n.group == '[' && len(n.kids) == 0,
+			n.group == '(' && !slices.ContainsFunc(n.kids, func(k condNode) bool { return k.kind != ctNumber && !k.is(",") }):
+			i++
+		default:
+			return i
+		}
+	}
+	return i
 }
 
 // walk finds the writes of a node list.
@@ -979,9 +838,7 @@ func (a *writeAnalyzer) walk(nodes []condNode) {
 			if n.group != '{' {
 				a.prev = [2]string{"(", a.prev[0]}
 			}
-			leave := a.enter(n)
 			a.walk(n.kids)
-			leave()
 			if n.group != '{' {
 				a.prev = [2]string{")", a.prev[0]}
 			}
@@ -1003,114 +860,10 @@ func (a *writeAnalyzer) walk(nodes []condNode) {
 			}
 		}
 		if n.is("merge") && (a.prev[0] == "" || a.prev[0] == ")") {
-			a.writes++
 			a.unfiltered("merge", "cannot be analyzed")
 		}
 		a.prev = [2]string{n.text, a.prev[0]}
 	}
-}
-
-// enter makes what n declares visible while its kids are read, until leave is called.
-func (a *writeAnalyzer) enter(n condNode) (leave func()) {
-	if n.scope == nil {
-		return func() {}
-	}
-	a.scopes = append(a.scopes, n.scope)
-	return func() { a.scopes = a.scopes[:len(a.scopes)-1] }
-}
-
-// canQualify reports whether name, qualifying another here, can stand for something tainted.
-func (a *writeAnalyzer) canQualify(name string) bool {
-	hidden := false // the scope at hand is the one around a query of its WITH clause
-	for i := len(a.scopes) - 1; i >= 0; i-- {
-		s := a.scopes[i]
-		if s.withNames[name] || (!hidden && s.aliases[name]) {
-			return true
-		}
-		hidden = s.inWith
-	}
-	return false
-}
-
-// isTainted reports whether nodes[i] is, or holds, an optional block, a composed query or a name that may stand
-// for something that has one.
-func (a *writeAnalyzer) isTainted(nodes []condNode, i int) bool {
-	n := nodes[i]
-	switch {
-	case dynamicNode(n):
-		return true
-	case n.group != 0:
-		defer a.enter(n)()
-		return a.anyTainted(n.kids)
-	case !isName(n):
-		return false
-	case i+1 < len(nodes) && nodes[i+1].is("."):
-		return a.canQualify(n.text)
-	}
-	return a.tainted[n.text] && !onlyNames(nodes, i)
-}
-
-func (a *writeAnalyzer) anyTainted(nodes []condNode) bool {
-	for i := range nodes {
-		if a.isTainted(nodes, i) {
-			return true
-		}
-	}
-	return false
-}
-
-// A word of these after a WITH query starts the statement the WITH belongs to: it is not an alias.
-var sqlStatementVerbs = setOf("delete", "insert", "merge", "replace", "table", "update")
-
-// taint collects the names under which a list with optional blocks or composed queries is referred to: WITH
-// queries, derived tables, and the aliases of those names. It reports whether it added one.
-func (a *writeAnalyzer) taint(nodes []condNode) bool {
-	added := false
-	// declared: the position is that of a WITH query's name, where a word that is a keyword elsewhere names it.
-	mark := func(i int, declared bool) {
-		if i >= 0 && i < len(nodes) {
-			n, scope := nodes[i], a.scopes[len(a.scopes)-1]
-			here := scope.aliases
-			if declared {
-				here = scope.withNames
-			}
-			if isName(n) && (declared || n.kind != ctWord || !sqlKeywords[n.text]) && !here[n.text] {
-				here[n.text], a.tainted[n.text], added = true, true, true
-			}
-		}
-	}
-	for i, n := range nodes {
-		if n.group != 0 {
-			leave := a.enter(n)
-			added = a.taint(n.kids) || added
-			leave()
-		}
-		if n.group != 0 && n.group != '(' || !a.isTainted(nodes, i) {
-			continue
-		}
-		if n.group == '(' { // name AS [NOT] [MATERIALIZED] (...), name (columns) AS (...)
-			k := i - 1
-			for k >= 0 && (nodes[k].is("materialized") || nodes[k].is("not")) {
-				k--
-			}
-			if k >= 0 && nodes[k].is("as") {
-				k--
-				if k >= 0 && nodes[k].group == '(' {
-					k--
-				}
-				mark(k, true)
-				if i+1 < len(nodes) && nodes[i+1].group == 0 && nodes[i+1].kind == ctWord && sqlStatementVerbs[nodes[i+1].text] {
-					continue
-				}
-			}
-		}
-		if i+1 < len(nodes) && nodes[i+1].is("as") { // (...) AS alias
-			mark(i+2, false)
-		} else {
-			mark(i+1, false)
-		}
-	}
-	return added
 }
 
 // checkWrites rejects a statement that has an UPDATE or DELETE whose filter can disappear with absent options
@@ -1124,7 +877,7 @@ func checkWrites(cs *compiledStmt, dialect string, allow bool) error {
 		}
 		return nil
 	}
-	a := &writeAnalyzer{f: familyOf(dialect), tainted: map[string]bool{}, dynamic: cs.hasBlocks()}
+	a := &writeAnalyzer{f: familyOf(dialect), dynamic: cs.hasBlocks()}
 	toks, err := a.f.lexBlock(nil, &cs.Root)
 	if err == nil && !slices.ContainsFunc(toks, func(t condTok) bool {
 		return t.kind == ctWord && (t.text == "update" || t.text == "delete" || t.text == "merge")
@@ -1158,15 +911,12 @@ func checkWrites(cs *compiledStmt, dialect string, allow bool) error {
 		}
 		return fmt.Errorf("statement %s: cannot analyze its writes (what an UPDATE or DELETE keeps filtering, and whether a SET list stays valid) when options are absent: %w; %s", cs.Name, err, hint)
 	}
-	a.scopes = []*queryScope{newScope(false)}
-	for a.taint(tree) {
-	}
 	a.walk(tree)
 	switch {
 	case a.setErr != "":
 		return fmt.Errorf("statement %s: %s", cs.Name, a.setErr)
 	case a.why != "" && !allow:
-		return fmt.Errorf("statement %s: %s, so a call without options could affect every row: keep a restricting condition outside the blocks (WHERE tenant_id = :tenant_id:int64 {?ByName: AND name = :name:string}), or set allow_unfiltered: true on the statement if that is intended", cs.Name, a.why)
+		return fmt.Errorf("statement %s: %s, so a call without options could affect every row: keep such a condition outside the blocks (WHERE tenant_id = :tenant_id:int64 {?ByName: AND name = :name:string}), or set allow_unfiltered: true on the statement if that is intended", cs.Name, a.why)
 	case a.why == "" && allow:
 		return unneeded
 	}

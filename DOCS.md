@@ -408,7 +408,7 @@ rows, err = q.SearchMembers(ctx, orgID, WithOrgDetails())                    // 
 
 #### Writes keep a filter (`allow_unfiltered`)
 
-An absent option widens a statement. For a `SELECT` that is the point; for an `UPDATE` or a `DELETE` it can rewrite or empty a table. So generation fails for an `UPDATE` or `DELETE` (data-modifying CTEs included) of a statement with optional blocks or `sqlgen.Query` slots unless a restricting condition stays however the options fall:
+An absent option widens a statement. For a `SELECT` that is the point; for an `UPDATE` or a `DELETE` it can rewrite or empty a table. So an `UPDATE` or `DELETE` (data-modifying CTEs included) of a statement with optional blocks or `sqlgen.Query` slots is generated only when its own text proves a filter that no option takes away:
 
 ```yaml
 statements:
@@ -420,15 +420,17 @@ statements:
         {?OlderThan: AND created_at < :before:int64 }
 ```
 
-- the `WHERE` keyword is outside every block;
-- every `OR` branch of the condition has an `AND` operand that is outside every block, joined to adjacent blocks by `AND` (no block may add an `OR` beside it), and that names a column outside any subquery: `TRUE`, `1 = 1`, `id = id` or a condition only inside comments or strings do not count;
-- nor does an operand that goes through a composed `sqlgen.Query`, a cursor, or a `WITH` query or derived table that has blocks, nor, when the write joins tables, a comparison of columns with columns (a join condition);
-- an alias that has blocks or composed queries behind it counts against the query that declares it and the queries inside it, not against another query's own alias of the same name (`c.id` in a second `WITH` query);
-- a write that joins tables also ties its filter to each table it changes: a restricting condition on `<table or alias>.<column>`, or the `ON` clause of an inner join naming it, outside the blocks;
+- the `WHERE` keyword is outside every block, and nothing at the top level of the condition, inside the blocks at that level included, is an `OR` (nor MySQL's `XOR` or `||`); parentheses may hold one;
+- one operand of the condition's top-level `AND`, outside every block (a block beside it starts or ends with `AND`), is `<column> <comparison> <value>`, or a parenthesised condition that has such an operand;
+- the column is one of the table the write changes: `<alias>.<column>`, or `<table>.<column>` when the table has no alias; a bare `<column>` only when the write reads no other table (no `FROM`, `USING` or join). Each table a write changes needs such an operand: a MySQL multi-table `UPDATE` changes the tables its `SET` list qualifies (so each assignment must be qualified), a multi-table `DELETE` the tables it lists;
+- the comparison is `=`, `<=>`, `<`, `<=`, `>`, `>=`, `IN (...)`, `= ANY (...)` or `BETWEEN [SYMMETRIC] ... AND ...`;
+- the value names no column: parameters, literals (numbers, strings, `TRUE`, `FALSE`, `NULL`, `CURRENT_DATE`, ...), and arithmetic, `||` (outside MySQL), casts (`CAST`, `::`) and function calls of them. A subquery, a composed query, a `CASE`, or a SQLite or MySQL `"..."` (a name, as the context or `ANSI_QUOTES` make it) is not a value;
 - the text that leaving a block out, or putting it in, places side by side reads as it does apart: `1{?A:0}` would be `10`, `-{?A: 0 }-` a comment (a space between them is enough);
-- a `MERGE` always counts as unfiltered, and SQL the analysis cannot read (a MySQL `/*! ... */` comment, say) is refused.
+- a `MERGE` always counts as unfiltered, and SQL the analysis cannot read (a MySQL `/*! ... */` comment, a number that runs into a word, as `1e1or`) is refused.
 
-The analysis is lexical and errs on the side of refusing. It protects against filters that options can take away, not against a condition written to match every row (`id > 0 OR id <= 0`). `allow_unfiltered: true` on the statement accepts the risk (and is itself an error where it is not needed). Independently of it, the `SET` list of an `UPDATE` or upsert with optional blocks must be valid with every combination of options: keep at least one complete assignment outside the blocks and give each optional one its comma (`{?Name: , name = :name:string}` after it, or `{?Name: name = :name:string,}` before it). `allow_unfiltered` does not skip this check. Two options that assign the same column are left to the database.
+Nothing else counts. A join condition, a condition on another table, `<>`, `NOT IN`, `IS NULL`, `EXISTS (...)` or `IN (SELECT ...)` may narrow the write further, but is not its filter; the names that `WITH` queries, derived tables and joins declare play no part. A statement without options or composed queries is not checked: its SQL is what runs.
+
+The rule errs on the side of refusing. It protects against filters that options can take away, not against a value chosen to match every row (`id > :min` with the smallest `min`). `allow_unfiltered: true` on the statement accepts the risk (and is itself an error where it is not needed). Independently of it, the `SET` list of an `UPDATE` or upsert with optional blocks must be valid with every combination of options: keep at least one complete assignment outside the blocks and give each optional one its comma (`{?Name: , name = :name:string}` after it, or `{?Name: name = :name:string,}` before it). `allow_unfiltered` does not skip this check. Two options that assign the same column are left to the database.
 
 #### Runtime Column Projection (`SelectCols`)
 

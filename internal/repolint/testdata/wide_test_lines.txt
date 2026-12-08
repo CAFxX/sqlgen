@@ -90,7 +90,7 @@
 8 internal/gen/statement_doc_test.go
 1 internal/gen/typecheck_test.go
 6 internal/gen/typed_values_test.go
-74 internal/gen/unfiltered_test.go
+68 internal/gen/unfiltered_test.go
 28 internal/gen/unresolved_internal_test.go
 26 internal/gen/with_hoist_internal_test.go
 17 internal/gen/yamlsql_test.go
