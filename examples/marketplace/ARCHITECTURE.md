@@ -569,14 +569,13 @@ err := db.Write(ctx, tenant, func(p *sqlgen.Pipeline) error {
 
 **What it costs.** One transaction, one network round trip on the wire path including the first sighting where no
 step needs the server's parameter types, and one extra "describe" turn the first time a shape with a forwarded
-value is seen (counted in `CacheStats.WireDescribes`; the tests warm it). Measured in tests (counting dialer, wire
-path required): onboarding 1 turn, publish 1 turn on both branches, suspend 1 turn, every read page 1 turn.
+value is seen (counted in `CacheStats.WireDescribes`). What each use case costs is held by tests (section 9).
 Allocations: the views add none; the cost of a pipeline is its statements and decoded rows (`BenchmarkCatalogReads`:
 4 reads, 601 allocs/op; the read pages: section 7.5).
 
 **Equivalence.** The tests run the same use case on the wire path and on a plain `*sql.DB` (sequential) and require
-identical results (`TestOnboardSellerIsOneAtomicRoundTrip`, `TestPublishListing`,
-`TestPagesAreOneRoundTripOnOneSnapshot`, `TestSearchIsOneRoundTripAndSameOnBothPaths`); `sqlgen.WireRequired`
+identical results (`TestOnboardSellerIsAtomic`, `TestPublishListing`, `TestPagesAreTheSameOnBothPaths`,
+`TestSearchIsTheSameOnBothPaths`); `sqlgen.WireRequired`
 makes a fallback an error, and `CacheStats` assertions (`SequentialPipelines == 0`, `FallbackReasons`) prove the
 fast path ran.
 
@@ -626,9 +625,9 @@ pipeline:
   query composed into it, with its seek and limit when it is a page: `search` asks for the colors of the products of
   `searchdb.HitsQuery(page)`. The same snapshot makes both evaluations agree (the cost: DOGFOOD 10).
 
-`TestPagesAreOneRoundTripOnOneSnapshot` and `TestSearchIsOneRoundTripAndSameOnBothPaths` count the turns and compare
-with the sequential path; `TestPagesStayInsideTheMarketplace` and `TestSearchStaysInsideTheMarketplace` check tenant
-isolation, the latter also with row-level security bypassed.
+`TestPagesAreTheSameOnBothPaths` and `TestSearchIsTheSameOnBothPaths` compare with the sequential path;
+`TestPagesStayInsideTheMarketplace` and `TestSearchStaysInsideTheMarketplace` check tenant isolation, the latter also
+with row-level security bypassed.
 
 ### 7.4 The search: one page out of three modules
 
@@ -823,21 +822,20 @@ the cart and republished before the placement is not held: `TestAPlacementSellsO
 something off, and the total is the request's amount. Its row's `conds` say which failed, and an `If` on them aborts
 the block with the refusal (`Unorderable`, `CouponIdle`, `PriceChanged`), in the same round trip.
 
-**Round trips**, each counted with `testpg.Turns`: putting in the cart, the cart page (with its total), the checkout,
-a retry and the order page (with its history) are one each (`TestCheckoutPlacesTheCartInOneRoundTrip`). Every refusal
-and taking out of the cart are counted case by case (`TestEveryRefusalIsTypedAndLeavesNothing`): a refusal inside the
-checkout's block is one round trip, whatever refused (a guard, the stock, the placement: the block is rolled back to
-its savepoint and the transaction commits); a refusal that fails the whole transaction is two, because the failed
-transaction needs a `ROLLBACK` of its own (pgxwire sends it). Those are the constraints (a coupon used up, a party's
-share, a full cart) and the assertions of a change of the cart, which has no block (a listing not on sale).
-`PriceChanged` costs no more: the read of what the cart costs now runs in the same pipeline, only when no order was
-found. The checkout's statements: orders' four guards (the READ COMMITTED check, the key unused, the cart at its
-revision and locked, not empty), pricing's four (with a coupon), inventory's seven (its check, the holder's lock, the
-items' lock, the lazy expiry's lock and settlement, the holder's room, the reservation), the placement and its three
-conditional aborts, the payment's intent, the read of the order and, on a refusal, of the cart's total, and the block's
-savepoint. Three READ COMMITTED checks run where one would do, because each module guards its own steps (DOGFOOD R5).
-The sequential path runs the same steps a statement at a time and answers the same
-(`TestTheSequentialPathChecksOutAsTheWirePathDoes`).
+**Round trips** (the budgets of section 9): putting in the cart, the cart page (with its total), the checkout, a retry
+and the order page (with its history) are one each. Every refusal and taking out of the cart are counted case by case
+(`TestEveryRefusalIsTypedAndLeavesNothing`): a refusal inside the checkout's block is one round trip, whatever refused
+(a guard, the stock, the placement: the block is rolled back to its savepoint and the transaction commits); a refusal
+that fails the whole transaction is two, because the failed transaction needs a `ROLLBACK` of its own (pgxwire sends
+it). Those are the constraints (a coupon used up, a party's share, a full cart) and the assertions of a change of the
+cart, which has no block (a listing not on sale). `PriceChanged` costs no more: the read of what the cart costs now runs
+in the same pipeline, only when no order was found. The checkout's statements: orders' four guards (the READ COMMITTED
+check, the key unused, the cart at its revision and locked, not empty), pricing's four (with a coupon), inventory's
+seven (its check, the holder's lock, the items' lock, the lazy expiry's lock and settlement, the holder's room, the
+reservation), the placement and its three conditional aborts, the payment's intent, the read of the order and, on a
+refusal, of the cart's total, and the block's savepoint. Three READ COMMITTED checks run where one would do, because
+each module guards its own steps (DOGFOOD R5). The sequential path runs the same steps a statement at a time and answers
+the same (`TestTheSequentialPathChecksOutAsTheWirePathDoes`).
 
 **Where `p.Try` is used, and why only there.** The block makes a failure an answer: when a guard fails (the key
 placed an order, the cart changed, the stock or the coupon refused, the placement refused), the block is rolled back
@@ -1140,8 +1138,16 @@ requested -> received          (the seller says the units arrived: restock, refu
 `FallbackReasons`, `WireDescribes` and the cache counters. Services export them as metrics; tests assert them
 (`SequentialPipelines == 0`). `testpg` opens pools with `sqlgen.WireRequired`, so a pipeline that would fall back
 fails the test instead of passing slowly, and `testpg.Turns` (a counting dialer: a turn is a read that follows a
-write) measures real network round trips as DOCS recommends. Constraint violations surface as `*pgconn.PgError`;
-`platform.Constraint(err)` names the constraint, which facades turn into typed checks (`catalog.AsBoundError`).
+write that runs a statement) measures real network round trips as DOCS recommends. Constraint violations surface as
+`*pgconn.PgError`; `platform.Constraint(err)` names the constraint, which facades turn into typed checks
+(`catalog.AsBoundError`).
+
+**Round-trip budgets.** One table (`budgets`, `internal/app/budgets_test.go`) says what each use case, HTTP request,
+worker step, background pass and workflow costs on the application's pool, the control plane's and DBOS's, each opened
+as a deployment opens it. A count above its row fails, and so does a count below it: a change that saves a round trip
+lowers the row. Left out, because no operation determines them: connecting, the first use of a statement, the driver's
+ping of an idle connection, DBOS's polling and a worker's start and close; of DBOS's pool only the transactions that
+name a workflow of the operation count.
 
 ## 10. Testing
 

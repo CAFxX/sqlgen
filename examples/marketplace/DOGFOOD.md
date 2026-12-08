@@ -488,7 +488,7 @@ annotation types the Go argument, not the SQL parameter. `sqlgen-verify` reports
 - Query composition across generated packages with a derived table (`JOIN (:cards:sqlgen.Query) AS cards`), nested
   with other composed queries and a recursive CTE, with the correct cache identity.
 - `sqlgen.WireRequired` and `CacheStats`: a use case that silently fell back would have failed the build; a counting
-  dialer measured the real turns (`TestOnboardSellerIsOneAtomicRoundTrip`, `TestPublishListing`).
+  dialer measures the real turns (the round-trip budgets, ARCHITECTURE 9).
 - Keyset pagination types: an order and a cursor cannot be mixed between statements, and the generated `SeekAfter`
   made the oracle tests short.
 - `ASC` presort of an `IN` list, tuple casts (`::bigint`, `::text`), `ON CONFLICT` upserts by natural

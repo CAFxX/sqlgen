@@ -335,20 +335,15 @@ func demanding(t testing.TB, d *testpg.DB, electronics int64) search.Request {
 }
 
 // A results page (hits, count, four facets with one more statement per filtered attribute, colors)
-// is one network round trip, and the sequential path answers every search identically.
-func TestSearchIsOneRoundTripAndSameOnBothPaths(t *testing.T) {
+// takes the pipelined path, and the sequential path answers every search identically.
+func TestSearchIsTheSameOnBothPaths(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)
 	tn := d.Seeded(t)[0]
-	wire, turns := d.PlatformCounting(t, platform.RoleApp)
+	wire := d.Platform(t, platform.RoleApp)
 	sequential := d.PlatformSequential(t, platform.RoleApp)
 	heavy := demanding(t, d, tn.Categories["electronics"])
-	run(t, wire, tn.ID, heavy) // prepare the statements on the connection
-	before := turns.Count()
 	got := run(t, wire, tn.ID, heavy)[0]
-	if n := turns.Count() - before; n != 1 {
-		t.Errorf("a results page took %d round trips, want 1", n)
-	}
 	if len(got.Hits) != 10 || got.Next == "" || len(got.Brands) == 0 || len(got.Prices) == 0 ||
 		len(got.Categories) == 0 || len(got.Attributes) == 0 {
 		t.Errorf("the demanding search is too undemanding: %d hits of %d, %d brands, %d bands, %d "+

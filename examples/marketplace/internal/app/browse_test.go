@@ -28,13 +28,13 @@ func onSale(t *testing.T, d *testpg.DB, tn seed.Tenant) []platform.PublicID {
 	return ids
 }
 
-// A category page and a product page read four modules' data on one snapshot in ONE network round
-// trip (the product page forwarding the id it resolved from the public one into eight further
-// reads), and the sequential path returns the same pages.
-func TestPagesAreOneRoundTripOnOneSnapshot(t *testing.T) {
+// A category page and a product page read four modules' data on one snapshot (the product page
+// forwarding the id it resolved from the public one into eight further reads), and the sequential
+// path returns the same pages.
+func TestPagesAreTheSameOnBothPaths(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)
-	a, db, turns := application(t)
+	a, db := application(t)
 	tn := d.Seeded(t)[0]
 	seq := app.New(d.PlatformSequential(t, platform.RoleApp))
 	electronics := d.PublicID(t, "catalog.categories", tn.Categories["electronics"])
@@ -44,13 +44,9 @@ func TestPagesAreOneRoundTripOnOneSnapshot(t *testing.T) {
 	}
 	products := onSale(t, d, tn)
 
-	var listing app.SearchPage
-	if got := turnsOf(t, turns, func(int) {
-		if listing, err = a.Search(ctx, tn.ID, category); err != nil {
-			t.Fatal(err)
-		}
-	}); got != 1 {
-		t.Errorf("the category page took %d round trips, want 1", got)
+	listing, err := a.Search(ctx, tn.ID, category)
+	if err != nil {
+		t.Fatal(err)
 	}
 	if listing.Marketplace.Slug != tn.Slug || len(listing.Breadcrumb) != 1 ||
 		len(listing.Subcategories) != 5 || len(listing.Results.Hits) != 20 ||
@@ -63,14 +59,6 @@ func TestPagesAreOneRoundTripOnOneSnapshot(t *testing.T) {
 		t.Fatalf("the sequential path returns another category page: %v", err)
 	}
 
-	if got := turnsOf(t, turns, func(i int) {
-		// another product warms up: the measured run resolves an id it has not seen
-		if _, err := a.ProductPage(ctx, tn.ID, products[i]); err != nil {
-			t.Fatal(err)
-		}
-	}); got != 1 {
-		t.Errorf("a product page took %d round trips, want 1", got)
-	}
 	var bundles, related int
 	for i, id := range products {
 		w, err := a.ProductPage(ctx, tn.ID, id)
@@ -107,7 +95,7 @@ func TestPagesAreOneRoundTripOnOneSnapshot(t *testing.T) {
 func TestPagesStayInsideTheMarketplace(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)
-	a, _, _ := application(t)
+	a, _ := application(t)
 	unguarded := app.New(d.Platform(t, platform.RoleOperator)) // BYPASSRLS
 	ts := d.Seeded(t)
 	mine, theirs := ts[0], ts[1]
