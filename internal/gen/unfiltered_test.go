@@ -23,6 +23,7 @@ func TestUnfilteredWriteGuard(t *testing.T) {
 	t.Parallel()
 	const pg, my, lite = "postgres", "mysql", "sqlite"
 	opt := " {?A: AND x = :x:int64}"
+	with := "WITH c AS (SELECT id, ok FROM u WHERE 1=1" + opt + ")\n"
 	for _, tc := range []struct {
 		name, dialect, kind, sql string
 		want                     string // "" when it must generate
@@ -114,6 +115,60 @@ func TestUnfilteredWriteGuard(t *testing.T) {
 		{"adjacent blocks join around a third", pg, "exec", "DELETE FROM t WHERE org = 1 -{?A:1}{?B:2}-1\nAND org = 2", notAnalyzed},
 		{"SQLite double-quoted WITH reference", lite, "exec", "WITH c AS (SELECT id FROM u WHERE 1=1" + opt + ")\nDELETE FROM t WHERE id IN (SELECT id FROM \"c\")", lostFilter},
 		{"column equal to itself, qualified", pg, "exec", "DELETE FROM t WHERE id IS NOT DISTINCT FROM t.id" + opt, lostFilter},
+
+		// An alias may be spelled like a keyword.
+		{"keyword alias after AS", my, "exec",
+			with + "UPDATE t JOIN c AS user ON t.id = user.id SET t.n = 0 WHERE user.ok = 1", lostFilter},
+		{"keyword alias without AS", my, "exec",
+			with + "UPDATE t JOIN c offset ON t.id = offset.id SET t.n = 0 WHERE offset.ok = 1", lostFilter},
+		{"keyword alias of a derived table", my, "exec",
+			"UPDATE t JOIN (SELECT id, ok FROM u WHERE 1=1" + opt + ") only ON t.id = only.id SET t.n = 0 " +
+				"WHERE only.ok = 1", lostFilter},
+		{"PostgreSQL keyword alias", pg, "exec",
+			with + "UPDATE t SET n = 0 FROM c of, w WHERE w.k = 1 AND t.c_id = of.id", lostFilter},
+		{"SQLite join keyword as alias", lite, "exec",
+			with + "UPDATE t SET n = 0 FROM c AS left, w WHERE w.k = 1 AND t.c_id = left.id", lostFilter},
+		{"keyword alias referred to as a row", pg, "exec",
+			with + "UPDATE t SET n = 0 FROM c AS of WHERE t.name = row_to_json(of)::text", lostFilter},
+		{"keyword alias that is also an operator", pg, "exec",
+			"DELETE FROM t AS match WHERE match.org = :org:int64" + opt, ""},
+		{"alias end inside CASE", my, "exec",
+			with + "UPDATE t JOIN c AS end ON TRUE SET t.n = 0 WHERE t.k = CASE WHEN end.ok = 1 THEN t.k " +
+				"ELSE 0 END", lostFilter},
+		{"alias that also starts a query", pg, "exec",
+			"DELETE FROM t AS values WHERE (values.org = :org:int64)" + opt, ""},
+		{"keyword that follows a source is no alias", lite, "exec",
+			with + "DELETE FROM t WHERE t.name LIKE 'a%' AND (SELECT id FROM c) LIKE '1'", ""},
+		{"filter on the table's keyword alias", my, "exec",
+			"UPDATE t AS user JOIN w ON TRUE SET user.n = 0 WHERE user.org = :org:int64" + opt, ""},
+		{"table name hidden by a keyword alias", my, "exec",
+			"UPDATE t user, w t SET user.n = 0 WHERE t.k = 1" + opt, lostFilter},
+		{"WITH query named like a number", my, "exec",
+			"WITH 1c AS (SELECT id FROM u WHERE 1=1" + opt + ")\nDELETE FROM t " +
+				"WHERE id IN (SELECT id FROM 1c)", lostFilter},
+		{"number literals", my, "exec",
+			"DELETE FROM t WHERE 1e+5 <> 0x1F AND 2 > 0b01 AND 1.5 < 2E3" + opt, lostFilter},
+
+		// With ANSI_QUOTES, MySQL reads "..." as a name.
+		{"ANSI_QUOTES reference to a WITH query", my, "exec",
+			with + `DELETE FROM t WHERE id IN (SELECT id FROM "c")`, lostFilter},
+		{"ANSI_QUOTES qualifier", my, "exec",
+			with + `UPDATE t JOIN w ON TRUE SET t.n = 0 WHERE w.k = 1 AND t.c_id IN (SELECT "c".id)`, lostFilter},
+		{"ANSI_QUOTES alias", my, "exec",
+			with + `UPDATE t JOIN c AS "x" ON TRUE JOIN w ON TRUE SET t.n = 0 WHERE w.k = 1 ` +
+				`AND t.c_id = x.id`, lostFilter},
+		{"ANSI_QUOTES join condition", my, "exec",
+			`UPDATE t JOIN w ON TRUE SET t.n = 0 WHERE t.w_id = "w"."id"` + opt, lostFilter},
+		{"double-quoted strings", my, "exec",
+			with + `UPDATE t, w SET t.n = "a" WHERE w.k = "x" AND t.name = "o'k)"`, ""},
+		{"double-quoted date literal", my, "exec", `DELETE FROM t WHERE DATE "2020-01-01" < now()` + opt, lostFilter},
+
+		// SQLite takes a '...' string for a name where only a name fits.
+		{"SQLite string as a table", lite, "exec", with + "DELETE FROM t WHERE id IN (SELECT id FROM 'c')", lostFilter},
+		{"SQLite string as an alias", lite, "exec",
+			with + "UPDATE t SET n = 0 FROM c AS 'x', w WHERE w.k = 1 AND t.c_id = x.id", lostFilter},
+		{"SQLite string compared with the column of its name", lite, "exec",
+			"DELETE FROM t WHERE kind = 'kind'" + opt, ""},
 		{"join filtered on the other table only", pg, "exec", "UPDATE t SET n = 0 FROM u WHERE u.enabled = 1 {?A: AND t.id = :id:int64}", lostFilter},
 		{"join filtered on the other table in one branch", pg, "exec", "UPDATE t AS a SET n = 0 FROM u WHERE a.u = u.id AND u.n = 1 OR u.n = 2" + opt, lostFilter},
 		{"delete using, other table only", pg, "exec", "DELETE FROM s.t USING u WHERE u.enabled = 1" + opt, lostFilter},

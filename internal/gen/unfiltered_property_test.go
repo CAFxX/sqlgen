@@ -3,6 +3,7 @@ package gen_test
 import (
 	"fmt"
 	"math/rand/v2"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -10,9 +11,10 @@ import (
 
 // writeStmts builds statements of several queries in which it knows, for every UPDATE and DELETE, whether a
 // filter stays however the options fall. Aliases come from one small pool, so that the queries of a statement
-// reuse each other's names.
+// reuse each other's names; some are keywords that the dialect takes as an alias.
 type writeStmts struct {
 	r        *rand.Rand
+	keywords []string
 	params   int
 	sources  []string // WITH queries that hold a composed query or a block
 	unlosing bool     // every write so far keeps a filter
@@ -26,11 +28,32 @@ func (g *writeStmts) query() string { return fmt.Sprintf(":q%d:sqlgen.Query", g.
 
 func (g *writeStmts) param() string { return fmt.Sprintf(":p%d:int64", g.next()) }
 
+// pool holds the names that aliases come from.
+func (g *writeStmts) pool() []string {
+	return append([]string{"c", "o", "l", "s", "cart", "orders", "x"}, g.keywords...)
+}
+
 // aliases returns n distinct names.
 func (g *writeStmts) aliases(n int) []string {
-	pool := []string{"c", "o", "l", "s", "cart", "orders", "x"}
+	pool := g.pool()
 	g.r.Shuffle(len(pool), func(i, j int) { pool[i], pool[j] = pool[j], pool[i] })
 	return pool[:n]
+}
+
+// sqlPieces matches the comments, strings, quoted names and parameters of a statement, which quote leaves
+// alone, and its words.
+var sqlPieces = regexp.MustCompile(`/\*.*?\*/|--[^\n]*|'[^']*'|"[^"]*"|:\w+|\w+`)
+
+// quote puts some of the occurrences of the names of a statement in double quotes, each on its own: PostgreSQL,
+// SQLite and MySQL with ANSI_QUOTES read "c" as c.
+func (g *writeStmts) quote(sql string) string {
+	names := append(g.pool(), "w", "w0", "w1", "w2", "w3", "ref_data", "v")
+	return sqlPieces.ReplaceAllStringFunc(sql, func(s string) string {
+		if slices.Contains(names, s) && g.r.IntN(5) == 0 {
+			return `"` + s + `"`
+		}
+		return s
+	})
 }
 
 // noise is text that says nothing to the database.
@@ -178,21 +201,30 @@ func (g *writeStmts) statement() (sql, kind string, filtered bool) {
 	default:
 		main = g.write()
 	}
-	return "WITH " + strings.Join(with, ",\n") + "\n" + g.noise() + main, kind, g.unlosing
+	return g.quote("WITH " + strings.Join(with, ",\n") + "\n" + g.noise() + main), kind, g.unlosing
 }
 
 // No statement with a write that can lose its filter is generated, and every other one is.
 func TestUnfilteredWriteGuardProperty(t *testing.T) {
 	t.Parallel()
-	const shards, perShard = 8, 500
+	const shards, perShard = 9, 500
+	dialects := []struct {
+		name     string
+		keywords []string // each is an alias, without AS too, to an engine of the dialect
+	}{
+		{"postgres", []string{"of", "zone", "between", "match", "values"}},
+		{"mysql", []string{"user", "offset", "only", "zone", "end"}},
+		{"sqlite", []string{"user", "offset", "like", "for", "true"}},
+	}
 	for shard := range uint64(shards) {
-		t.Run(fmt.Sprint(shard), func(t *testing.T) {
+		d := dialects[shard%uint64(len(dialects))]
+		t.Run(fmt.Sprint(d.name, shard), func(t *testing.T) {
 			t.Parallel()
-			g := &writeStmts{r: rand.New(rand.NewPCG(shard, 19))}
+			g := &writeStmts{r: rand.New(rand.NewPCG(shard, 19)), keywords: d.keywords}
 			var seen [2]int
 			for i := range perShard {
 				sql, kind, filtered := g.statement()
-				_, err := genYAML("postgres", guardStmt(kind, "", sql))
+				_, err := genYAML(d.name, guardStmt(kind, "", sql))
 				switch {
 				case filtered:
 					seen[0]++

@@ -35,6 +35,7 @@ package gen
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -47,7 +48,7 @@ type condTokKind uint8
 const (
 	ctWord     condTokKind = iota // keyword or unquoted identifier, lower-cased
 	ctQuoted                      // quoted identifier, lower-cased without quotes
-	ctDQuoted                     // SQLite "...": an identifier, or a string when no column has the name
+	ctDQuoted                     // SQLite and MySQL "...": a name or a string (columns, sql_mode ANSI_QUOTES)
 	ctString                      // string literal
 	ctNumber                      // numeric literal
 	ctOp                          // operator or punctuation
@@ -118,33 +119,31 @@ func (f sqlFamily) lex(out []condTok, s string) ([]condTok, error) {
 			}
 			i = end
 			continue
-		case tokString:
-			out, i = append(out, condTok{ctString, s[i:end]}), end
-			continue
-		case tokQuotedIdent:
-			k := ctQuoted
-			if f.sqlite && s[i] == '"' {
-				k = ctDQuoted
+		case tokString, tokQuotedIdent:
+			tok := condTok{ctString, s[i:end]}
+			switch {
+			case s[i] == '"' && (f.mysql || f.sqlite):
+				tok = condTok{ctDQuoted, strings.ToLower(s[i+1 : end-1])}
+			case kind == tokQuotedIdent:
+				tok = condTok{ctQuoted, strings.ToLower(s[i+1 : end-1])}
 			}
-			out, i = append(out, condTok{k, strings.ToLower(s[i+1 : end-1])}), end
+			out, i = append(out, tok), end
 			continue
 		}
 		c := s[i]
 		switch {
 		case isSpaceByte(c):
 			i++
-		case c >= '0' && c <= '9' || (c == '.' && i+1 < len(s) && s[i+1] >= '0' && s[i+1] <= '9'):
+		case c >= '0' && c <= '9' && (!f.mysql || mysqlNumber.MatchString(s[i:f.wordEnd(s, i)])) ||
+			(c == '.' && i+1 < len(s) && s[i+1] >= '0' && s[i+1] <= '9'):
 			j := i + 1
 			for j < len(s) && (isIdentContByte(s[j]) || s[j] == '.' ||
 				((s[j] == '+' || s[j] == '-') && (s[j-1] == 'e' || s[j-1] == 'E') && !strings.HasPrefix(s[i:], "0x"))) {
 				j++
 			}
 			out, i = append(out, condTok{ctNumber, strings.ToLower(s[i:j])}), j
-		case isIdentStartByte(c) || c >= 0x80:
-			j := i + 1
-			for j < len(s) && (isIdentContByte(s[j]) || s[j] >= 0x80 || (s[j] == '$' && !f.mysql)) {
-				j++
-			}
+		case isIdentContByte(c) || c >= 0x80: // of the digits, only those of a MySQL name such as 1c
+			j := f.wordEnd(s, i)
 			out, i = append(out, condTok{ctWord, strings.ToLower(s[i:j])}), j
 		default:
 			op := s[i : i+1]
@@ -158,6 +157,18 @@ func (f sqlFamily) lex(out []condTok, s string) ([]condTok, error) {
 		}
 	}
 	return out, nil
+}
+
+// mysqlNumber matches what MySQL reads as a number: any other word that starts with a digit is a name.
+var mysqlNumber = regexp.MustCompile(`^([0-9]+([eE][0-9]*)?|0x[0-9a-fA-F]+|0b[01]+)$`)
+
+// wordEnd is the end of the keyword or unquoted identifier that starts at s[i].
+func (f sqlFamily) wordEnd(s string, i int) int {
+	j := i + 1
+	for j < len(s) && (isIdentContByte(s[j]) || s[j] >= 0x80 || (s[j] == '$' && !f.mysql)) {
+		j++
+	}
+	return j
 }
 
 // lexBlock appends the tokens of a parsed block: its text, one token per bound or generated fragment, and
@@ -255,7 +266,12 @@ func condTree(toks []condTok) ([]condNode, error) {
 		add(top)
 		return nil
 	}
-	for _, t := range toks {
+	dot := func(i int) bool { return i >= 0 && i < len(toks) && toks[i].kind == ctOp && toks[i].text == "." }
+	for i, t := range toks {
+		// Beside a "." a word is a name (match.id, t.end), also one that is read as more than that elsewhere.
+		if t.kind == ctWord && (sqlComparisons[t.text] || sqlClauseAliases[t.text]) && (dot(i-1) || dot(i+1)) {
+			t.kind = ctQuoted
+		}
 		var err error
 		switch {
 		case t.kind == ctOpenBlk:
@@ -356,7 +372,7 @@ func onlyNames(nodes []condNode, i int) bool {
 }
 
 // sqlKeywords are the words of a condition that are not column names. A column that has one of these names
-// counts when qualified (t.user).
+// counts when qualified (t.user). Engines take many of them as a table alias.
 var sqlKeywords = setOf(strings.Fields(`all and any array as asymmetric at between binary both by case cast
 	collate cross current_catalog current_date current_role current_schema current_time current_timestamp
 	current_user default distinct div else end escape exists false for from full glob group having ilike in inner
@@ -371,6 +387,10 @@ var sqlComparisons = setOf("=", "<>", "!=", "<", ">", "<=", ">=", "<=>", "is", "
 func isComparison(n condNode) bool {
 	return n.group == 0 && (n.kind == ctOp || n.kind == ctWord) && sqlComparisons[n.text]
 }
+
+// sqlClauseAliases are the words besides the comparisons that shape a statement here and that an engine takes
+// as an alias.
+var sqlClauseAliases = setOf("end", "values", "with")
 
 var sqlIntervalUnits = setOf("microsecond", "second", "minute", "hour", "day", "week", "month", "quarter", "year")
 
@@ -427,7 +447,7 @@ func columnRefs(nodes []condNode) int {
 					i++
 				}
 			case sqlKeywords[n.text]:
-			case i+1 < len(nodes) && nodes[i+1].group == 0 && nodes[i+1].kind == ctString: // DATE '...', _utf8'...'
+			case i+1 < len(nodes) && nodes[i+1].group == 0 && (nodes[i+1].kind == ctString || nodes[i+1].kind == ctDQuoted): // DATE '...', _utf8"..."
 			default:
 				count++
 			}
@@ -637,6 +657,11 @@ func (a *writeAnalyzer) joinedOn(head []condNode, tables []string) bool {
 	return false
 }
 
+// sqlAfterTarget are the words that can follow the name of a table that an UPDATE or DELETE changes; any other
+// word there is its alias, whatever it means elsewhere.
+var sqlAfterTarget = setOf("cross", "from", "inner", "join", "left", "natural", "not", "partition", "right", "set",
+	"straight_join", "using")
+
 // changedTables are the names by which the columns of the table an UPDATE or DELETE changes can be qualified:
 // its alias or name (several for a multi-table DELETE). head is the text after the verb.
 func changedTables(head []condNode) []string {
@@ -659,10 +684,11 @@ func changedTables(head []condNode) []string {
 				name = head[i+1].text
 			}
 		}
-		if i < len(head) && head[i].is("as") {
+		as := i < len(head) && head[i].is("as")
+		if as {
 			i++
 		}
-		if i < len(head) && isName(head[i]) && !(head[i].kind == ctWord && (sqlKeywords[head[i].text] || head[i].text == "set" || head[i].text == "straight_join" || head[i].text == "partition")) {
+		if i < len(head) && isName(head[i]) && (as || !(head[i].kind == ctWord && sqlAfterTarget[head[i].text])) {
 			name = head[i].text
 			i++
 		}
@@ -1032,6 +1058,14 @@ func (a *writeAnalyzer) canQualify(name string) bool {
 	return false
 }
 
+// nameOf returns what n names where it can be a name: SQLite also takes a '...' string for a table or an alias.
+func (a *writeAnalyzer) nameOf(n condNode) (string, bool) {
+	if a.f.sqlite && n.group == 0 && n.kind == ctString {
+		return strings.ToLower(n.text[1 : len(n.text)-1]), true
+	}
+	return n.text, isName(n)
+}
+
 // isTainted reports whether nodes[i] is, or holds, an optional block, a composed query or a name that may stand
 // for something that has one.
 func (a *writeAnalyzer) isTainted(nodes []condNode, i int) bool {
@@ -1042,12 +1076,15 @@ func (a *writeAnalyzer) isTainted(nodes []condNode, i int) bool {
 	case n.group != 0:
 		defer a.enter(n)()
 		return a.anyTainted(n.kids)
-	case !isName(n):
+	}
+	name, ok := a.nameOf(n)
+	switch {
+	case !ok:
 		return false
 	case i+1 < len(nodes) && nodes[i+1].is("."):
-		return a.canQualify(n.text)
+		return a.canQualify(name)
 	}
-	return a.tainted[n.text] && !onlyNames(nodes, i)
+	return a.tainted[name] && !onlyNames(nodes, i)
 }
 
 func (a *writeAnalyzer) anyTainted(nodes []condNode) bool {
@@ -1066,17 +1103,28 @@ var sqlStatementVerbs = setOf("delete", "insert", "merge", "replace", "table", "
 // queries, derived tables, and the aliases of those names. It reports whether it added one.
 func (a *writeAnalyzer) taint(nodes []condNode) bool {
 	added := false
-	// declared: the position is that of a WITH query's name, where a word that is a keyword elsewhere names it.
+	// declared: the position is that of a WITH query's name. There and after AS a word of sqlKeywords is a name.
+	// Elsewhere it may be the keyword that follows a source (FROM c WHERE, ... LIKE), so it is taken for an alias
+	// only where it qualifies a name, as an alias does (user.id).
 	mark := func(i int, declared bool) {
-		if i >= 0 && i < len(nodes) {
-			n, scope := nodes[i], a.scopes[len(a.scopes)-1]
-			here := scope.aliases
-			if declared {
-				here = scope.withNames
-			}
-			if isName(n) && (declared || n.kind != ctWord || !sqlKeywords[n.text]) && !here[n.text] {
-				here[n.text], a.tainted[n.text], added = true, true, true
-			}
+		if i < 0 || i >= len(nodes) {
+			return
+		}
+		name, ok := a.nameOf(nodes[i])
+		if !ok {
+			return
+		}
+		scope := a.scopes[len(a.scopes)-1]
+		here := scope.aliases
+		if declared {
+			here = scope.withNames
+		}
+		if !here[name] {
+			here[name], added = true, true
+		}
+		keyword := nodes[i].kind == ctWord && sqlKeywords[name]
+		if (!keyword || declared || (i > 0 && nodes[i-1].is("as"))) && !a.tainted[name] {
+			a.tainted[name], added = true, true
 		}
 	}
 	for i, n := range nodes {
