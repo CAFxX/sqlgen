@@ -484,7 +484,9 @@ func TestFindingsSayWhatTheyAreAbout(t *testing.T) {
 		`level=WARN msg="payflow: a refund is not ended"`:     {Payment: id, Refund: id},
 		`level=ERROR msg="payflow: a refund needs a person"`: {Refund: id,
 			RefundStatus: payments.RefundDeclined},
-		`level=WARN msg="payflow: an overdue shipment was not canceled"`: {Suborder: id},
+		`level=ERROR msg="payflow: an overdue shipment needs a person"`: {Suborder: id},
+		`level=ERROR msg="payflow: a refund needs a person" tenant=7`: {Tenant: 7, Refund: id,
+			RefundStatus: payments.RefundRequested, Err: app.ErrUnrecorded},
 	} {
 		out.Reset()
 		w.report(context.Background())(f)

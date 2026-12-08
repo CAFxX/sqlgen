@@ -41,14 +41,16 @@ type Finding struct {
 	Err             error // why
 }
 
-// NeedsPerson reports that someone has to look: the provider's word does not show what became of
-// the money (ErrUnconfirmed) or does not fit the marketplace's record, the capture was begun and
-// the pass could not end it, so that the money may have been taken, or a refund was declined, so
-// that the buyer has not had the money back. The next pass tries every unfinished payment and
-// refund again.
+// NeedsPerson reports that someone has to look: money is held or has moved and the marketplace's
+// record does not settle it. The provider's word does not show what became of it (ErrUnconfirmed)
+// or does not fit the record; the capture was begun and the pass could not end it, so that the
+// money may have been taken; a refund was declined, so that the buyer has not had the money back,
+// or was returned and not recorded (ErrUnrecorded); or an overdue shipment was not canceled, so
+// that the buyer has neither the goods nor the money. The next pass tries again what is unfinished.
 func (f Finding) NeedsPerson() bool {
 	return f.Event != "" || f.Status == payments.Capturing ||
-		f.RefundStatus == payments.RefundDeclined || errors.Is(f.Err, ErrUnconfirmed)
+		f.RefundStatus == payments.RefundDeclined || f.Suborder != platform.PublicID{} ||
+		errors.Is(f.Err, ErrUnconfirmed) || errors.Is(f.Err, ErrUnrecorded)
 }
 
 // Tally counts what a pass came across: payments and refunds it took to their end and those it

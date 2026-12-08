@@ -298,15 +298,12 @@ A named parameter used in two places is one Go argument and two bound parameters
 one `$n` as often as it likes; a statement that reads the value twice sends it twice (`Move`, `Classify`).
 Reconciliation's listing computes its cutoff in a one-row `FROM` subquery for that reason. Composed queries bind
 their own: the ledger's journal of a capture joins `orders.Suborders`, a contract that takes no tenant, to the
-payment's, which does. Proposed: reuse the placeholder where the dialect numbers them.
-
-### 24. The unfiltered-write guard does not count a join to the statement's own rows (low)
-
-The guard applies to statements with optional blocks or composed queries, and wants of each `UPDATE` a comparison of
-the changed table's column with a value. `OpenRefund` composes `orders.SuborderNamed` and updates the intent of the
-refund it has just inserted (`... FROM refund r WHERE i.tenant_id = r.tenant_id AND i.id = r.intent_id`), which the
-guard refuses. Naming the tenant again would send it twice (23), so the statement sets `allow_unfiltered: true`, which
-accepts every write it has, ones added later included. Proposed: let the flag name the table.
+payment's, which does. It also costs where the guard on unfiltered writes applies (statements with optional blocks or
+composed queries): the guard wants of each `UPDATE` a comparison of the changed table's column with a value, and does
+not count a join to the statement's own rows. `OpenRefund` updates the intent of the refund it has just inserted, for
+which `i.tenant_id = r.tenant_id AND i.id = r.intent_id` would do; to pass the guard it says
+`i.tenant_id = :tenant_id` instead and sends the tenant a second time. The other way out, `allow_unfiltered: true`,
+turns the guard off for every write of the statement. Proposed: reuse the placeholder where the dialect numbers them.
 
 ## Composition ergonomics
 

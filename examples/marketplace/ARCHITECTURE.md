@@ -997,8 +997,9 @@ became of a workflow: it reads the application's own tables, which say it whatev
 - **Unfinished payments** (not final `Grace`, 15m, after their window) are advanced until they end or stop moving: the
   same `Advance`, with the same rules, so an answer that does not show what became of the money concludes nothing. It
   is safe beside a live workflow. What remains is reported and tried again by the next pass, at Error
-  what needs a person (`Finding.NeedsPerson`: `app.ErrUnconfirmed`, or a payment still `capturing`, whose money may have
-  been taken), else at Warn.
+  what needs a person (`Finding.NeedsPerson`: money held or moved that the record does not settle, such as
+  `app.ErrUnconfirmed`, a payment still `capturing`, whose money may have been taken, a refund returned and not
+  recorded, `app.ErrUnrecorded`, or an overdue shipment not canceled), else at Warn.
 - **Declined refunds** are reported at Error on every pass until a person, having paid the buyer some other way or
   decided not to, says so (as the operator, `UPDATE payments.refunds SET resolution = '...'`).
 - **Unfinished refunds** (asked for `Grace` ago and still `requested`) are taken one step, `AdvanceRefund`.
@@ -1054,8 +1055,9 @@ made, and the others are refused whole (`fulfillment.NotAllowed`).
   the refund, its amount reserved on the intent, the event and the enqueue of its workflow, in one statement) and
   tells the history. A suborder that cost nothing has no refund.
 - `Sweep` cancels what is past its time, as `Cancel` does, in every marketplace: a keyset walk of the control plane
-  over the awaiting shipments, each canceled in its tenant's scope. One that fails is reported and tried again by the
-  next sweep; until a sweep comes, the seller may still ship late.
+  over the awaiting shipments, each canceled in its tenant's scope and within an attempt's time, so that a row held
+  elsewhere does not stop the sweep. One that fails is reported at Error and tried again by the next sweep; until a
+  sweep comes, the seller may still ship late.
 
 A refund is `requested` until the provider's word ends it, once, as `refunded` or `declined`.
 `app.Payments.AdvanceRefund` asks (`Provider.Refund` under the key `refund:<id>`, outside any transaction) and records

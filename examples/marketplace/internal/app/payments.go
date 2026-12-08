@@ -40,6 +40,10 @@ func NewPayments(db *platform.DB, provider payments.Provider,
 // sense where the payment is (and stays). Nothing is changed; someone has to look.
 var ErrUnconfirmed = errors.New("app: the provider's answer does not move the payment")
 
+// ErrUnrecorded is the error of a refund the provider says it returned and whose record failed:
+// the money has moved and the marketplace's books may not show it.
+var ErrUnrecorded = errors.New("app: the money was returned and recording it failed")
+
 // paying is a payment under way: what was read of it, and who is asked.
 type paying struct {
 	*Payments
@@ -318,7 +322,8 @@ func queueChange(p *sqlgen.Pipeline, tenant platform.TenantID, c payments.Change
 // returns the refund as it then is, which is still requested when the provider has not decided or
 // the call went unanswered (an error). A refund that ended is returned as it is. Repeating it until
 // the refund ends is all a worker does; any number of workers may do so at once. ErrNotFound when
-// there is no such refund, ErrUnconfirmed when the provider's answer is not about this money.
+// there is no such refund, ErrUnconfirmed when the provider's answer is not about this money,
+// ErrUnrecorded when the provider returned it and recording that failed.
 func (s *Payments) AdvanceRefund(ctx context.Context, tenant platform.TenantID,
 	id platform.PublicID) (payments.Refund, error) {
 	var reading payments.RefundReading
@@ -342,7 +347,11 @@ func (s *Payments) AdvanceRefund(ctx context.Context, tenant platform.TenantID,
 	if report.Amount == r.Amount {
 		switch report.State {
 		case payments.StateRefunded:
-			return s.endRefund(ctx, tenant, r, payments.RefundDone)
+			after, err := s.endRefund(ctx, tenant, r, payments.RefundDone)
+			if err != nil {
+				err = fmt.Errorf("%w: refund %v: %w", ErrUnrecorded, r.ID, err)
+			}
+			return after, err
 		case payments.StateDeclined:
 			return s.endRefund(ctx, tenant, r, payments.RefundDeclined)
 		case payments.StatePending:

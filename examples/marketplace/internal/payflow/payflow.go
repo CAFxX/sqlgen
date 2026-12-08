@@ -63,7 +63,7 @@ type Payments interface {
 
 // Sweeper is what cancels the shipments past their time: app.Fulfillment.
 type Sweeper interface {
-	Sweep(ctx context.Context, control *platform.DB, page int,
+	Sweep(ctx context.Context, control *platform.DB, page int, attempt time.Duration,
 		found func(app.Finding)) (int, error)
 }
 
@@ -81,8 +81,8 @@ type Config struct {
 	// Attempts bounds a workflow (500, about five days of waits): past it the workflow ends in
 	// error and the payment or refund stays where it is, for reconciliation.
 	Attempts int
-	// AttemptTimeout bounds one attempt, the provider's calls included (30s), not the wait for its
-	// turn.
+	// AttemptTimeout bounds one attempt, the provider's calls included, and one cancel of the sweep
+	// (30s), not the wait for its turn.
 	AttemptTimeout time.Duration
 	// Concurrency bounds the attempts under way at a time (1000). A waiting workflow takes none of
 	// it, and nothing here bounds how many wait: each open payment and refund is held in memory.
@@ -248,7 +248,8 @@ func (w *Worker) pass(ctx context.Context) {
 		w.cfg.Logger.InfoContext(ctx, "payflow: reconciled", "ended", tally.Ended,
 			"open", tally.Open, "disputed", tally.Disputed, "declined", tally.Declined)
 	}
-	canceled, err := w.cfg.Fulfillment.Sweep(ctx, w.cfg.Control, reconcilePage, w.report(ctx))
+	canceled, err := w.cfg.Fulfillment.Sweep(ctx, w.cfg.Control, reconcilePage,
+		w.cfg.AttemptTimeout, w.report(ctx))
 	switch {
 	case ctx.Err() != nil:
 	case err != nil:
@@ -262,15 +263,15 @@ func (w *Worker) pass(ctx context.Context) {
 // report logs what a pass could not settle, at Error what needs a person.
 func (w *Worker) report(ctx context.Context) func(app.Finding) {
 	return func(f app.Finding) {
-		what, says := "a payment", " is not ended"
-		if (f.Refund != platform.PublicID{}) {
-			what = "a refund"
-		}
-		level := slog.LevelWarn
+		what := "a payment"
 		switch {
 		case f.Suborder != platform.PublicID{}:
-			what, says = "an overdue shipment", " was not canceled"
-		case f.NeedsPerson():
+			what = "an overdue shipment"
+		case f.Refund != platform.PublicID{}:
+			what = "a refund"
+		}
+		level, says := slog.LevelWarn, " is not ended"
+		if f.NeedsPerson() {
 			level, says = slog.LevelError, " needs a person"
 		}
 		w.cfg.Logger.Log(ctx, level, "payflow: "+what+says, "tenant", f.Tenant,

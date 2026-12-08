@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -526,12 +527,12 @@ func TestTheSweepCancelsWhatIsOverdue(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, page := range []int{0, app.MaxSweepPage + 1} {
-		if _, err := a.ful.Sweep(ctx, a.control, page, ignore); err == nil {
+		if _, err := a.ful.Sweep(ctx, a.control, page, time.Minute, ignore); err == nil {
 			t.Errorf("a page of %d accepted", page)
 		}
 	}
 	for _, want := range []int{4, 0} {
-		n, err := a.ful.Sweep(ctx, a.control, 1, func(f app.Finding) { t.Error(f) })
+		n, err := a.ful.Sweep(ctx, a.control, 1, time.Minute, func(f app.Finding) { t.Error(f) })
 		if err != nil || n != want {
 			t.Fatalf("swept %d (%v), want %d", n, err, want)
 		}
@@ -545,7 +546,7 @@ func TestTheSweepCancelsWhatIsOverdue(t *testing.T) {
 		t.Errorf("one that was not due: %v", err)
 	}
 	// a role that row-level security binds would find nothing: it fails instead
-	if _, err := a.ful.Sweep(ctx, a.db, 1, ignore); err == nil {
+	if _, err := a.ful.Sweep(ctx, a.db, 1, time.Minute, ignore); err == nil {
 		t.Error("the application's role swept")
 	}
 }
@@ -567,11 +568,11 @@ func TestTheSweepGoesOnPastWhatItCannotCancel(t *testing.T) {
 		t.Fatal(err)
 	}
 	var found []app.Finding
-	n, err := app.NewFulfillment(gone).Sweep(ctx, a.control, 1,
+	n, err := app.NewFulfillment(gone).Sweep(ctx, a.control, 1, time.Minute,
 		func(f app.Finding) { found = append(found, f) })
 	if err != nil || n != 0 || len(found) != 2 || found[0].Suborder != parts[0].name ||
 		found[1].Suborder != parts[1].name || found[0].Tenant != a.Tenant || found[0].Err == nil ||
-		found[0].NeedsPerson() {
+		!found[0].NeedsPerson() {
 		t.Fatalf("swept %d (%v), found %+v", n, err, found)
 	}
 
@@ -587,7 +588,8 @@ func TestTheSweepGoesOnPastWhatItCannotCancel(t *testing.T) {
 		var swept int
 		go func() {
 			var err error
-			swept, err = a.ful.Sweep(ctx, a.control, 1, func(f app.Finding) { t.Error(f) })
+			swept, err = a.ful.Sweep(ctx, a.control, 1, time.Minute,
+				func(f app.Finding) { t.Error(f) })
 			done <- err
 		}()
 		testpg.WaitBlockedBy(t, a.DB(), pid, 1, done)
@@ -610,6 +612,46 @@ func TestTheSweepGoesOnPastWhatItCannotCancel(t *testing.T) {
 	n, err = behind(more[0], cut, func(func() error) { cancel() })
 	if !errors.Is(err, context.Canceled) || n != 0 {
 		t.Fatalf("a sweep cut short: %d, %v", n, err)
+	}
+}
+
+// A shipment whose row another transaction holds costs the sweep its attempt, not the pass.
+func TestTheSweepDoesNotWaitOnAHeldShipment(t *testing.T) {
+	t.Parallel()
+	a := newAudited(t)
+	_, parts := a.both(t)
+	var holders []*sql.Tx
+	for _, p := range parts {
+		a.due(t, p)
+		tx, _ := testpg.BeginScoped(t, a.DB(), a.Tenant, nil)
+		if _, err := tx.Exec(shipmentLock, a.Tenant, p.name); err != nil {
+			t.Fatal(err)
+		}
+		holders = append(holders, tx)
+	}
+	// fails a sweep that waits for the holders, which outlast it
+	guarded, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	var found []app.Finding
+	n, err := a.ful.Sweep(guarded, a.control, 1, 100*time.Millisecond,
+		func(f app.Finding) { found = append(found, f) })
+	if err != nil || n != 0 || len(found) != 2 || found[0].Suborder != parts[0].name ||
+		found[1].Suborder != parts[1].name ||
+		!errors.Is(found[0].Err, context.DeadlineExceeded) {
+		t.Fatalf("swept %d (%v), found %+v", n, err, found)
+	}
+	for _, tx := range holders {
+		if err := tx.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// an attempt given up may still reach the server: each is canceled by one of the two, once
+	if _, err := a.ful.Sweep(ctx, a.control, 2, time.Minute,
+		func(f app.Finding) { t.Error(f) }); err != nil {
+		t.Fatal(err)
+	}
+	if open := a.refunds(t); len(open) != 2 {
+		t.Errorf("%d refunds open, want one of each canceled shipment", len(open))
 	}
 }
 

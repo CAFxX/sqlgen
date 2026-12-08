@@ -134,9 +134,6 @@ statements:
   # nothing gets no refund.
   - name: OpenRefund
     kind: one
-    # its UPDATE of the intents takes its row from the refund the statement writes, so that the
-    # tenant is sent once (DOGFOOD 24)
-    allow_unfiltered: true
     sql: |
       WITH sale AS MATERIALIZED (
         SELECT i.tenant_id, i.id AS intent_id, s.suborder_id, s.total_minor
@@ -154,7 +151,7 @@ statements:
         SET refunded_minor = i.refunded_minor + r.amount_minor, version = i.version + 1,
             updated_at = statement_timestamp()
         FROM refund r
-        WHERE i.tenant_id = r.tenant_id AND i.id = r.intent_id
+        WHERE i.tenant_id = :tenant_id:int64 AND i.id = r.intent_id
         RETURNING i.tenant_id, i.id, i.version, r.amount_minor
       ), logged AS (
         INSERT INTO payments.events (tenant_id, intent_id, sequence, kind, amount_minor)

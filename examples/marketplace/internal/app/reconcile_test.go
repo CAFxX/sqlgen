@@ -394,7 +394,7 @@ func TestReconciliationReadsOnlyWhatIsLeftOver(t *testing.T) {
 		func(app.Finding) {}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.ful.Sweep(ctx, control, 2, ignore); err != nil {
+	if _, err := a.ful.Sweep(ctx, control, 2, time.Minute, ignore); err != nil {
 		t.Fatal(err)
 	}
 	tx := get(a.super.Begin())(t)
@@ -493,6 +493,33 @@ func TestReconciliationEndsRefundsAndSurfacesTheDeclined(t *testing.T) {
 	if tally, found = a.pass(t, a.pay, 0); tally != (app.Tally{}) || found != nil {
 		t.Fatalf("closed: %+v %+v", tally, found)
 	}
+}
+
+// Money the provider says it returned and that cannot be recorded is a person's to look at.
+func TestARefundReturnedAndNotRecordedNeedsAPerson(t *testing.T) {
+	t.Parallel()
+	a := newAudited(t)
+	_, parts := a.both(t)
+	id := a.canceled(t, parts[0])
+	// the application's database goes away while the provider is asked
+	gone := a.d.Platform(t, platform.RoleApp)
+	pay := app.NewPayments(gone, answering{a.fake,
+		func(_ fakepay.Op, r payments.Report) payments.Report {
+			if err := gone.SQL().Close(); err != nil {
+				t.Error(err)
+			}
+			return r
+		}}, func(platform.TenantID) []byte { return []byte(secret) })
+	tally, found := a.pass(t, pay, 0)
+	if tally != (app.Tally{Open: 1}) || len(found) != 1 || found[0].Refund != id ||
+		!errors.Is(found[0].Err, app.ErrUnrecorded) || !found[0].NeedsPerson() {
+		t.Fatalf("%+v %+v", tally, found)
+	}
+	// asking again returns nothing twice: the next pass records it
+	if tally, found := a.pass(t, a.pay, 0); tally != (app.Tally{Ended: 1}) || found != nil {
+		t.Fatalf("%+v %+v", tally, found)
+	}
+	a.check(t)
 }
 
 // A provider that is away leaves refunds open, and a pass says so for each.

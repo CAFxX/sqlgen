@@ -1410,10 +1410,11 @@ var descOpenRefund = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Package:    "paymentsdb",
 	StmtVerb:   genrt.VerbSelect,
 	DataModCTE: true,
-	HoistWith:  true, WithSeg: 3, WithEnd: 632, WithMain: 633,
-	Segments: []string{"WITH sale AS MATERIALIZED (\n  SELECT i.tenant_id, i.id AS intent_id, s.suborder_id, s.total_minor\n  FROM (", ") AS s\n  JOIN payments.intents i ON i.tenant_id = s.tenant_id AND i.order_id = s.order_id\n  WHERE i.tenant_id = ", " AND i.status = 'captured'\n), refund AS (\n  INSERT INTO payments.refunds (tenant_id, intent_id, suborder_id, reference, amount_minor)\n  SELECT tenant_id, intent_id, suborder_id, ", ", total_minor\n  FROM sale WHERE total_minor > 0\n  ON CONFLICT (tenant_id, reference) DO NOTHING\n  RETURNING tenant_id, public_id, intent_id, amount_minor\n), reserved AS (\n  UPDATE payments.intents i\n  SET refunded_minor = i.refunded_minor + r.amount_minor, version = i.version + 1,\n      updated_at = statement_timestamp()\n  FROM refund r\n  WHERE i.tenant_id = r.tenant_id AND i.id = r.intent_id\n  RETURNING i.tenant_id, i.id, i.version, r.amount_minor\n), logged AS (\n  INSERT INTO payments.events (tenant_id, intent_id, sequence, kind, amount_minor)\n  SELECT tenant_id, id, version, 'refund_requested', amount_minor FROM reserved\n)\nSELECT (SELECT dbos.enqueue_workflow(\n         workflow_name => ", ",\n         queue_name => ", ",\n         positional_args => ARRAY[json_build_object('v', CAST(", " AS int),\n           'tenant', r.tenant_id, 'refund', r.public_id)],\n         workflow_id => 'refund:' || r.tenant_id || ':' || r.public_id)\n       FROM refund r) AS workflow_id\n", "FROM sale", ""},
+	HoistWith:  true, WithSeg: 4, WithEnd: 260, WithMain: 261,
+	Segments: []string{"WITH sale AS MATERIALIZED (\n  SELECT i.tenant_id, i.id AS intent_id, s.suborder_id, s.total_minor\n  FROM (", ") AS s\n  JOIN payments.intents i ON i.tenant_id = s.tenant_id AND i.order_id = s.order_id\n  WHERE i.tenant_id = ", " AND i.status = 'captured'\n), refund AS (\n  INSERT INTO payments.refunds (tenant_id, intent_id, suborder_id, reference, amount_minor)\n  SELECT tenant_id, intent_id, suborder_id, ", ", total_minor\n  FROM sale WHERE total_minor > 0\n  ON CONFLICT (tenant_id, reference) DO NOTHING\n  RETURNING tenant_id, public_id, intent_id, amount_minor\n), reserved AS (\n  UPDATE payments.intents i\n  SET refunded_minor = i.refunded_minor + r.amount_minor, version = i.version + 1,\n      updated_at = statement_timestamp()\n  FROM refund r\n  WHERE i.tenant_id = ", " AND i.id = r.intent_id\n  RETURNING i.tenant_id, i.id, i.version, r.amount_minor\n), logged AS (\n  INSERT INTO payments.events (tenant_id, intent_id, sequence, kind, amount_minor)\n  SELECT tenant_id, id, version, 'refund_requested', amount_minor FROM reserved\n)\nSELECT (SELECT dbos.enqueue_workflow(\n         workflow_name => ", ",\n         queue_name => ", ",\n         positional_args => ARRAY[json_build_object('v', CAST(", " AS int),\n           'tenant', r.tenant_id, 'refund', r.public_id)],\n         workflow_id => 'refund:' || r.tenant_id || ':' || r.public_id)\n       FROM refund r) AS workflow_id\n", "FROM sale", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotQuery},
+		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
@@ -1435,6 +1436,7 @@ func expandOpenRefundParams(dst *[]any, dialect genrt.Dialect, p paramsOpenRefun
 	}
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.Reference)
+	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.Workflow)
 	*dst = append(*dst, p.Queue)
 	*dst = append(*dst, p.Version)

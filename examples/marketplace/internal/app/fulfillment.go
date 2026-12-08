@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/fulfillment"
@@ -116,13 +117,15 @@ const MaxSweepPage = 1000
 // Sweep cancels every shipment of every marketplace that is past its time to ship, as Cancel does,
 // and returns how many it canceled. control is the control plane's database
 // (platform.RoleOperator), which is only read, page rows at a time (1 to MaxSweepPage): each
-// shipment is canceled in its own tenant's scope, one that the seller shipped or canceled meanwhile
-// is left as it is, and one that fails is told to found and tried again by the next sweep. A sweep
-// is of what was overdue when it began; it ends early with ctx or when control fails.
+// shipment is canceled in its own tenant's scope and within attempt, so that a row held elsewhere
+// does not stop the sweep. One that the seller shipped or canceled meanwhile is left as it is, and
+// one that fails is told to found and tried again by the next sweep. A sweep is of what was overdue
+// when it began; it ends early with ctx or when control fails.
 func (f *Fulfillment) Sweep(ctx context.Context, control *platform.DB, page int,
-	found func(Finding)) (canceled int, err error) {
-	if page < 1 || page > MaxSweepPage {
-		return 0, fmt.Errorf("app: sweep: a page of %d (1 to %d)", page, MaxSweepPage)
+	attempt time.Duration, found func(Finding)) (canceled int, err error) {
+	if page < 1 || page > MaxSweepPage || attempt <= 0 {
+		return 0, fmt.Errorf("app: sweep: a page of %d and an attempt of %v: want 1 to %d and a "+
+			"positive duration", page, attempt, MaxSweepPage)
 	}
 	overdue := func(p *sqlgen.Pipeline,
 		after *fulfillment.Overdue) *sqlgen.SliceFuture[fulfillment.Overdue] {
@@ -130,7 +133,9 @@ func (f *Fulfillment) Sweep(ctx context.Context, control *platform.DB, page int,
 	}
 	err = walk(ctx, control, page, overdue, func(o fulfillment.Overdue) error {
 		tenant := platform.TenantID(o.TenantID)
-		err := f.cancelOverdue(ctx, tenant, o.SellerID, o.PublicID)
+		bounded, cancel := context.WithTimeout(ctx, attempt)
+		defer cancel()
+		err := f.cancelOverdue(bounded, tenant, o.SellerID, o.PublicID)
 		switch _, refused := fulfillment.AsRefusal(err); {
 		case err == nil:
 			canceled++
