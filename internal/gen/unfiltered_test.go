@@ -58,6 +58,11 @@ func TestUnfilteredWriteGuard(t *testing.T) {
 		{"data-modifying CTE", pg, "many", "WITH d AS (DELETE FROM t WHERE 1=1 {?A: AND id = :id:int64} RETURNING id)\nSELECT id:int64 FROM d", lostFilter},
 		{"second write of the statement", pg, "exec", "WITH d AS (DELETE FROM u WHERE id = :id:int64 RETURNING id)\nUPDATE t SET n = 0 WHERE TRUE" + opt, lostFilter},
 		{"join condition only", pg, "exec", "UPDATE t SET n = 0 FROM u WHERE t.id = u.id" + opt, lostFilter},
+		// IGNORE and LOW_PRIORITY are not a table that c, a WITH query with a block, would be the alias of.
+		{"UPDATE IGNORE of a WITH query", my, "exec", "WITH c AS (SELECT id FROM s WHERE 1=1" + opt + ")\n" +
+			"UPDATE IGNORE c z JOIN t ON t.id = z.id SET t.x = 1 WHERE z.id IS NOT NULL", lostFilter},
+		{"UPDATE LOW_PRIORITY of a WITH query", my, "exec", "WITH c AS (SELECT id FROM s WHERE 1=1" + opt + ")\n" +
+			"UPDATE LOW_PRIORITY c AS z JOIN t ON t.id = z.id SET t.x = 1 WHERE z.id IS NOT NULL", lostFilter},
 		{"MySQL multi-table delete", my, "exec", "DELETE t FROM t JOIN u ON u.id = t.id WHERE t.id = u.id" + opt, lostFilter},
 		{"MERGE", pg, "exec", "MERGE INTO t USING u ON t.id = u.id WHEN MATCHED THEN DELETE" + opt, "the MERGE cannot be analyzed"},
 		{"SQLite upper-case keywords and comment", lite, "exec", "delete from t WHERE/*org = 1*/true" + opt, lostFilter},

@@ -322,6 +322,12 @@ func isOwnQuery(before []condNode, n condNode) bool {
 	return followsAs(before) && (first.is("insert") || first.is("update") || first.is("delete") || first.is("merge"))
 }
 
+// isTableName reports whether n can be the table that an alias follows. The IGNORE and LOW_PRIORITY of MySQL's
+// UPDATE are not: what follows them is the table.
+func isTableName(n condNode) bool {
+	return isName(n) && !n.is("ignore") && !n.is("low_priority") && !(n.kind == ctWord && sqlKeywords[n.text])
+}
+
 // onlyNames reports whether the name nodes[i] cannot refer to anything the statement declares: the name given
 // by AS c, a table written with its schema (UPDATE s.t) or the alias after a table (UPDATE s.t c, JOIN (...) c).
 func onlyNames(nodes []condNode, i int) bool {
@@ -335,9 +341,9 @@ func onlyNames(nodes []condNode, i int) bool {
 		return j
 	}
 	j := schema(i)
-	if j == i { // an alias follows a table
+	if j == i { // an alias follows a table: a derived one, or a name
 		j--
-		if j < 0 || !(nodes[j].group == '(' || (isName(nodes[j]) && !(nodes[j].kind == ctWord && sqlKeywords[nodes[j].text]))) {
+		if j < 0 || !(nodes[j].group == '(' || isTableName(nodes[j])) {
 			return false
 		}
 		j = schema(j)
