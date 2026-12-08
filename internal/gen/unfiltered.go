@@ -19,6 +19,12 @@ package gen
 // condition or in the ON clause of an inner join, outside the blocks: else nothing ties its filter to that
 // table's rows.
 //
+// A name that qualifies another (c.id) stands for what the query it is written in, or one around it, declares
+// (a WITH query sees the names of the WITH queries beside it, not the aliases of the statement they belong to):
+// what another query declares under the same name does not count against it. A bare name may be a column that
+// any query of the statement returns, so it counts wherever it was declared, except where it only names
+// something (FROM t c, UPDATE s.t).
+//
 // The analysis is lexical, so it errs on the side of rejecting: whatever it cannot read does not count. It
 // guards against filters that options can take away, not against a condition written to be true for every row
 // (id > 0 OR id <= 0): it does not decide what a condition matches.
@@ -63,6 +69,18 @@ type condNode struct {
 	condTok
 	group byte
 	kids  []condNode
+	scope *queryScope // non-nil for a group that is a query of its own (see isOwnQuery)
+}
+
+// queryScope holds the tainted names that one query declares.
+type queryScope struct {
+	withNames, aliases map[string]bool
+	// inWith: the query is one of the WITH clause that starts the query around it, whose aliases it cannot see.
+	inWith bool
+}
+
+func newScope(inWith bool) *queryScope {
+	return &queryScope{withNames: map[string]bool{}, aliases: map[string]bool{}, inWith: inWith}
 }
 
 func (n condNode) is(word string) bool {
@@ -230,6 +248,10 @@ func condTree(toks []condTok) ([]condNode, error) {
 			return errors.New("an optional block must hold balanced parentheses, brackets and CASE ... END")
 		}
 		stack = stack[:len(stack)-1]
+		before := stack[len(stack)-1].kids
+		if isOwnQuery(before, top) {
+			top.scope = newScope(followsAs(before) && before[0].is("with"))
+		}
 		add(top)
 		return nil
 	}
@@ -278,6 +300,59 @@ func isSubquery(n condNode) bool {
 	}
 	first := n.kids[0]
 	return first.is("select") || first.is("with") || first.is("values") || isSubquery(first)
+}
+
+// followsAs reports whether what comes after before is introduced by AS [NOT] [MATERIALIZED].
+func followsAs(before []condNode) bool {
+	k := len(before) - 1
+	return k >= 0 && (before[k].is("as") || before[k].is("materialized"))
+}
+
+// isOwnQuery reports whether the group n, which follows before, is certainly a query whose table names and
+// aliases cannot be referred to outside it: a subquery, or a data-modifying WITH query. Unlike isSubquery it
+// leaves out ((SELECT ...) ...), which may be a join in parentheses, whose aliases the query around it sees.
+func isOwnQuery(before []condNode, n condNode) bool {
+	if n.group != '(' || len(n.kids) == 0 {
+		return false
+	}
+	first := n.kids[0]
+	if first.is("select") || first.is("with") || first.is("values") {
+		return true
+	}
+	return followsAs(before) && (first.is("insert") || first.is("update") || first.is("delete") || first.is("merge"))
+}
+
+// isTableName reports whether n can be the table that an alias follows. The IGNORE and LOW_PRIORITY of MySQL's
+// UPDATE are not: what follows them is the table.
+func isTableName(n condNode) bool {
+	return isName(n) && !n.is("ignore") && !n.is("low_priority") && !(n.kind == ctWord && sqlKeywords[n.text])
+}
+
+// onlyNames reports whether the name nodes[i] cannot refer to anything the statement declares: the name given
+// by AS c, a table written with its schema (UPDATE s.t) or the alias after a table (UPDATE s.t c, JOIN (...) c).
+func onlyNames(nodes []condNode, i int) bool {
+	if i > 0 && nodes[i-1].is("as") {
+		return true
+	}
+	schema := func(j int) int { // the start of the qualified name that ends at j
+		for j >= 2 && nodes[j-1].is(".") {
+			j -= 2
+		}
+		return j
+	}
+	j := schema(i)
+	if j == i { // an alias follows a table: a derived one, or a name
+		j--
+		if j < 0 || !(nodes[j].group == '(' || isTableName(nodes[j])) {
+			return false
+		}
+		j = schema(j)
+	}
+	if j == 0 {
+		return false
+	}
+	before := nodes[j-1]
+	return before.is("from") || before.is("join") || before.is("update") || before.is("using") || before.is("into") || before.is("only")
 }
 
 // sqlKeywords are the words of a condition that are not column names. A column that has one of these names
@@ -409,9 +484,12 @@ func spell(nodes []condNode) string {
 }
 
 type writeAnalyzer struct {
-	f       sqlFamily
-	tainted map[string]bool // names of WITH queries and derived tables that have optional blocks or composed queries
-	dynamic bool            // the statement has optional blocks
+	f sqlFamily
+	// tainted holds the names of WITH queries and derived tables that have optional blocks or composed
+	// queries; scopes those of the query being read and of the queries around it, outermost first.
+	tainted map[string]bool
+	scopes  []*queryScope
+	dynamic bool // the statement has optional blocks
 	// why is the reason the first write that can lose its filter can; setErr the first invalid SET list.
 	why    string
 	setErr string
@@ -640,9 +718,7 @@ func (a *writeAnalyzer) restrictsAtom(nodes []condNode, negated, joined bool) bo
 	if len(nodes) == 1 && nodes[0].group == '(' && !isSubquery(nodes[0]) {
 		return a.restricts(nodes[0].kids, negated, joined)
 	}
-	if anyNode(nodes, func(n condNode) bool {
-		return dynamicNode(n) || (n.group == 0 && n.kind == ctSeek) || (isName(n) && a.tainted[n.text])
-	}) {
+	if a.anyTainted(nodes) || anyNode(nodes, func(n condNode) bool { return n.group == 0 && n.kind == ctSeek }) {
 		return false
 	}
 	// A boolean nested inside a larger expression, as in (x OR TRUE) IS TRUE, is not followed.
@@ -903,7 +979,9 @@ func (a *writeAnalyzer) walk(nodes []condNode) {
 			if n.group != '{' {
 				a.prev = [2]string{"(", a.prev[0]}
 			}
+			leave := a.enter(n)
 			a.walk(n.kids)
+			leave()
 			if n.group != '{' {
 				a.prev = [2]string{")", a.prev[0]}
 			}
@@ -932,6 +1010,58 @@ func (a *writeAnalyzer) walk(nodes []condNode) {
 	}
 }
 
+// enter makes what n declares visible while its kids are read, until leave is called.
+func (a *writeAnalyzer) enter(n condNode) (leave func()) {
+	if n.scope == nil {
+		return func() {}
+	}
+	a.scopes = append(a.scopes, n.scope)
+	return func() { a.scopes = a.scopes[:len(a.scopes)-1] }
+}
+
+// canQualify reports whether name, qualifying another here, can stand for something tainted.
+func (a *writeAnalyzer) canQualify(name string) bool {
+	hidden := false // the scope at hand is the one around a query of its WITH clause
+	for i := len(a.scopes) - 1; i >= 0; i-- {
+		s := a.scopes[i]
+		if s.withNames[name] || (!hidden && s.aliases[name]) {
+			return true
+		}
+		hidden = s.inWith
+	}
+	return false
+}
+
+// isTainted reports whether nodes[i] is, or holds, an optional block, a composed query or a name that may stand
+// for something that has one.
+func (a *writeAnalyzer) isTainted(nodes []condNode, i int) bool {
+	n := nodes[i]
+	switch {
+	case dynamicNode(n):
+		return true
+	case n.group != 0:
+		defer a.enter(n)()
+		return a.anyTainted(n.kids)
+	case !isName(n):
+		return false
+	case i+1 < len(nodes) && nodes[i+1].is("."):
+		return a.canQualify(n.text)
+	}
+	return a.tainted[n.text] && !onlyNames(nodes, i)
+}
+
+func (a *writeAnalyzer) anyTainted(nodes []condNode) bool {
+	for i := range nodes {
+		if a.isTainted(nodes, i) {
+			return true
+		}
+	}
+	return false
+}
+
+// A word of these after a WITH query starts the statement the WITH belongs to: it is not an alias.
+var sqlStatementVerbs = setOf("delete", "insert", "merge", "replace", "table", "update")
+
 // taint collects the names under which a list with optional blocks or composed queries is referred to: WITH
 // queries, derived tables, and the aliases of those names. It reports whether it added one.
 func (a *writeAnalyzer) taint(nodes []condNode) bool {
@@ -939,20 +1069,23 @@ func (a *writeAnalyzer) taint(nodes []condNode) bool {
 	// declared: the position is that of a WITH query's name, where a word that is a keyword elsewhere names it.
 	mark := func(i int, declared bool) {
 		if i >= 0 && i < len(nodes) {
-			n := nodes[i]
-			if isName(n) && (declared || n.kind != ctWord || !sqlKeywords[n.text]) && !a.tainted[n.text] {
-				a.tainted[n.text], added = true, true
+			n, scope := nodes[i], a.scopes[len(a.scopes)-1]
+			here := scope.aliases
+			if declared {
+				here = scope.withNames
+			}
+			if isName(n) && (declared || n.kind != ctWord || !sqlKeywords[n.text]) && !here[n.text] {
+				here[n.text], a.tainted[n.text], added = true, true, true
 			}
 		}
 	}
-	isTainted := func(n condNode) bool {
-		return dynamicNode(n) || (isName(n) && a.tainted[n.text])
-	}
 	for i, n := range nodes {
-		if n.group != 0 && a.taint(n.kids) {
-			added = true
+		if n.group != 0 {
+			leave := a.enter(n)
+			added = a.taint(n.kids) || added
+			leave()
 		}
-		if !(isTainted(n) || (n.group == '(' && anyNode(n.kids, isTainted))) || n.group == '{' {
+		if n.group != 0 && n.group != '(' || !a.isTainted(nodes, i) {
 			continue
 		}
 		if n.group == '(' { // name AS [NOT] [MATERIALIZED] (...), name (columns) AS (...)
@@ -966,6 +1099,9 @@ func (a *writeAnalyzer) taint(nodes []condNode) bool {
 					k--
 				}
 				mark(k, true)
+				if i+1 < len(nodes) && nodes[i+1].group == 0 && nodes[i+1].kind == ctWord && sqlStatementVerbs[nodes[i+1].text] {
+					continue
+				}
 			}
 		}
 		if i+1 < len(nodes) && nodes[i+1].is("as") { // (...) AS alias
@@ -1022,6 +1158,7 @@ func checkWrites(cs *compiledStmt, dialect string, allow bool) error {
 		}
 		return fmt.Errorf("statement %s: cannot analyze its writes (what an UPDATE or DELETE keeps filtering, and whether a SET list stays valid) when options are absent: %w; %s", cs.Name, err, hint)
 	}
+	a.scopes = []*queryScope{newScope(false)}
 	for a.taint(tree) {
 	}
 	a.walk(tree)

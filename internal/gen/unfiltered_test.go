@@ -58,6 +58,11 @@ func TestUnfilteredWriteGuard(t *testing.T) {
 		{"data-modifying CTE", pg, "many", "WITH d AS (DELETE FROM t WHERE 1=1 {?A: AND id = :id:int64} RETURNING id)\nSELECT id:int64 FROM d", lostFilter},
 		{"second write of the statement", pg, "exec", "WITH d AS (DELETE FROM u WHERE id = :id:int64 RETURNING id)\nUPDATE t SET n = 0 WHERE TRUE" + opt, lostFilter},
 		{"join condition only", pg, "exec", "UPDATE t SET n = 0 FROM u WHERE t.id = u.id" + opt, lostFilter},
+		// IGNORE and LOW_PRIORITY are not a table that c, a WITH query with a block, would be the alias of.
+		{"UPDATE IGNORE of a WITH query", my, "exec", "WITH c AS (SELECT id FROM s WHERE 1=1" + opt + ")\n" +
+			"UPDATE IGNORE c z JOIN t ON t.id = z.id SET t.x = 1 WHERE z.id IS NOT NULL", lostFilter},
+		{"UPDATE LOW_PRIORITY of a WITH query", my, "exec", "WITH c AS (SELECT id FROM s WHERE 1=1" + opt + ")\n" +
+			"UPDATE LOW_PRIORITY c AS z JOIN t ON t.id = z.id SET t.x = 1 WHERE z.id IS NOT NULL", lostFilter},
 		{"MySQL multi-table delete", my, "exec", "DELETE t FROM t JOIN u ON u.id = t.id WHERE t.id = u.id" + opt, lostFilter},
 		{"MERGE", pg, "exec", "MERGE INTO t USING u ON t.id = u.id WHEN MATCHED THEN DELETE" + opt, "the MERGE cannot be analyzed"},
 		{"SQLite upper-case keywords and comment", lite, "exec", "delete from t WHERE/*org = 1*/true" + opt, lostFilter},
@@ -198,6 +203,83 @@ func TestUnfilteredWriteGuard(t *testing.T) {
 				}
 			} else if err != nil {
 				t.Fatalf("allow_unfiltered: true: err = %v", err)
+			}
+		})
+	}
+}
+
+// What one query of a statement declares says nothing about the same name in another: an alias of a composed
+// query in one WITH query is not the alias of a write in the next, and the words of the statement that follows
+// the WITH queries are not aliases of the last one.
+func TestUnfilteredWriteGuardScopesNames(t *testing.T) {
+	t.Parallel()
+	const composed = "(:q:sqlgen.Query)"
+	for _, tc := range []struct{ name, sql, want string }{
+		{"alias of a composed query in an earlier WITH query", `
+WITH a AS (SELECT (SELECT c.n FROM Q AS c) AS m),
+d AS (UPDATE s.carts c SET n = 0 FROM a o WHERE c.org = :org:int64 AND c.id = o.m)
+SELECT 1 AS one:int32`, ""},
+		{"alias of a composed query in a later WITH query", `
+WITH d AS (DELETE FROM s.t c WHERE c.org = :org:int64 RETURNING c.id),
+a AS (SELECT c.id FROM Q AS c)
+SELECT 1 AS one:int32`, ""},
+		{"alias in a data-modifying WITH query", `
+WITH a AS NOT MATERIALIZED (INSERT INTO u (id) SELECT c.id FROM Q AS c RETURNING id)
+DELETE FROM t c WHERE c.org = :org:int64`, ""},
+		{"schema named like the table, before an INSERT", `
+WITH d AS (UPDATE orders.orders SET status = 1 WHERE status = 0
+  AND id IN (SELECT x.id FROM Q AS x) RETURNING id)
+INSERT INTO orders.events (id) SELECT c.id FROM d c`, ""},
+		{"alias of a composed query elsewhere, filter on the column set", `
+WITH a AS (SELECT c.k FROM Q AS c)
+UPDATE s.t c SET n = 0 WHERE c.n = :n:int64`, ""},
+		{"the same name given to a table in the condition", `
+WITH a AS (SELECT c.n FROM Q AS c)
+DELETE FROM t WHERE t.k IN (SELECT c.k FROM v c)`, ""},
+		{"UPDATE after WITH queries with composed queries", `
+WITH r AS (DELETE FROM s.r WHERE org = :org:int64 AND ref IN (SELECT x.ref FROM Q AS x) RETURNING id)
+UPDATE s.coupons c SET n = 0 FROM r WHERE c.org = :org AND c.id = r.id`, ""},
+		{"write after the WITH queries, filtered by the table's name", `
+WITH a AS (SELECT id FROM Q AS x)
+UPDATE carts SET n = 0 WHERE carts.org = :org:int64`, ""},
+		{"alias of the statement after the WITH queries", `
+WITH d AS (DELETE FROM t c WHERE c.org = :org:int64 RETURNING c.id)
+INSERT INTO u (id) SELECT c.id FROM Q AS c`, ""},
+
+		{"alias declared in the query of the write", `
+DELETE FROM t USING Q AS c, w WHERE w.k = 1 AND t.c_id = c.id`, lostFilter},
+		{"alias declared in an enclosing query", `
+DELETE FROM t WHERE EXISTS (SELECT 1 FROM Q AS c WHERE EXISTS (SELECT 1 WHERE c.id = t.c_id))`, lostFilter},
+		{"alias of the write's query, used in a subquery", `
+DELETE FROM t USING Q AS c, w WHERE w.k = 1 AND t.k IN (SELECT c.id)`, lostFilter},
+		{"alias used before its declaration", `
+DELETE FROM t WHERE EXISTS (SELECT (SELECT c.id) FROM Q AS c)`, lostFilter},
+		{"alias of a parenthesised join that starts with a subquery", `
+DELETE FROM t USING ((SELECT 1 AS one) d JOIN Q AS c ON TRUE), w
+WHERE w.k = 1 AND t.c_id = c.id`, lostFilter},
+		{"alias of a join in parentheses", `
+UPDATE t SET n = 0 FROM (v JOIN Q AS c ON TRUE), w WHERE w.k = 1 AND t.c_id = c.id`, lostFilter},
+		{"output column of another WITH query", `
+WITH a AS (SELECT :q:sqlgen.Query AS victim)
+DELETE FROM t USING a WHERE a.k = 1 AND t.id = victim`, lostFilter},
+		{"WITH query of the enclosing statement", `
+WITH c AS (SELECT id FROM Q AS x),
+d AS (DELETE FROM t USING w WHERE w.k = 1 AND t.c_id = c.id)
+SELECT 1 AS one:int32`, lostFilter},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			kind := "exec"
+			if strings.Contains(tc.sql, ":int32") {
+				kind = "many"
+			}
+			sql := strings.ReplaceAll(strings.TrimPrefix(tc.sql, "\n"), " Q ", " "+composed+" ")
+			_, err := genYAML("postgres", guardStmt(kind, "", sql))
+			switch {
+			case tc.want == "" && err != nil:
+				t.Fatal(err)
+			case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
+				t.Fatalf("want error containing %q, got %v", tc.want, err)
 			}
 		})
 	}
