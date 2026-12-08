@@ -272,9 +272,9 @@ func TestDriverErrorVerdicts(t *testing.T) {
 		{"pgx commit rollback", pgx.ErrTxCommitRollback, "refused KKKK"},
 
 		{"mysql deadlock", my(1213, "40001"), "retry retry@commit app stmt commit refused LLWK"},
-		{"mysql deadlock, no state", my(1213, ""), "app stmt commit refused KKWK"},
+		{"mysql deadlock, no state", my(1213, ""), "retry retry@commit app stmt commit refused LLWK"},
 		{"mysql lock wait", my(1205, "HY000"), "retry retry@commit app stmt commit refused LLKK"},
-		{"mariadb record changed", my(1020, "HY000"), "app stmt commit refused KKWK"},
+		{"mariadb record changed", my(1020, "HY000"), "retry retry@commit app stmt commit refused LLWK"},
 		{"tidb write conflict", my(9007, "HY000"), "retry retry@commit app stmt commit refused LLWK"},
 		{"tidb kv retry", my(8022, "HY000"), "retry retry@commit app stmt commit refused LLWK"},
 		{"tidb schema changed", my(8028, "HY000"), "refused KKWK"},
@@ -322,7 +322,7 @@ func TestDriverErrorVerdicts(t *testing.T) {
 		{"unique then serialization", errors.Join(pg("23505"), pg("40001")), "retry retry@commit app stmt commit refused LLKK"},
 		{"serialization then unique", errors.Join(pg("40001"), pg("23505")), "retry retry@commit app stmt commit refused WWKK"},
 		{"unknown then serialization", errors.Join(pg("XX000"), pg("40001")), "retry retry@commit app stmt LLKK"},
-		{"unique then deadlock", errors.Join(my(1062, ""), my(1213, "")), "app stmt commit refused KKKK"},
+		{"unique then deadlock", errors.Join(my(1062, ""), my(1213, "")), "retry retry@commit app stmt commit refused LLKK"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

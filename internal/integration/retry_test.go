@@ -97,22 +97,28 @@ func TestRealEngineDeadlockIsRetryable(t *testing.T) {
 func TestRealEngineSerializationFailureIsRetryable(t *testing.T) {
 	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
-		if e.isMySQL() {
+		var snapshot bool // MariaDB 11.6+ innodb_snapshot_isolation: error 1020
+		if e.isMySQL() && (e.family != famMariaDB || db.QueryRow("SELECT @@innodb_snapshot_isolation").Scan(&snapshot) != nil || !snapshot) {
 			t.Skip("MySQL-family engines resolve this by locking (TiDB defaults to pessimistic transactions), not by serialization failure; see the deadlock test and the TiDB optimistic-mode test")
 		}
 		table := makeTable(t, db, "ser", "CREATE TABLE %s (id INT PRIMARY KEY, v INT NOT NULL)")
 		mustExec(t, db, fmt.Sprintf("INSERT INTO %s VALUES (1, 0)", table))
 		ctx := context.Background()
 		iso := sql.LevelSerializable
-		if e.family == famPostgres || e.family == famYugabyte {
-			// snapshot isolation: the second writer fails with 40001. (YugabyteDB's SERIALIZABLE takes read
-			// locks, so the first UPDATE below would wait on the second transaction's read forever.)
+		if e.family == famPostgres || e.family == famYugabyte || snapshot {
+			// snapshot isolation: the second writer fails with 40001 or 1020. (The SERIALIZABLE of YugabyteDB and
+			// MariaDB takes read locks, so the first UPDATE below would wait on the second transaction's read.)
 			iso = sql.LevelRepeatableRead
 		}
 		tx1, _ := db.BeginTx(ctx, &sql.TxOptions{Isolation: iso})
 		tx2, _ := db.BeginTx(ctx, &sql.TxOptions{Isolation: iso})
 		defer tx1.Rollback()
 		defer tx2.Rollback()
+		if snapshot { // a server whose messages are not English: the error number must do
+			if _, err := tx2.ExecContext(ctx, "SET lc_messages = 'de_DE'"); err != nil {
+				t.Fatal(err)
+			}
+		}
 		for _, tx := range []*sql.Tx{tx1, tx2} {
 			var v int
 			if err := tx.QueryRowContext(ctx, fmt.Sprintf("SELECT v FROM %s WHERE id = 1", table)).Scan(&v); err != nil {

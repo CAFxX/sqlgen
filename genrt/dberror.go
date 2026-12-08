@@ -271,14 +271,11 @@ func IsRetryableTxError(err error, duringCommit bool) bool {
 	if errors.As(err, &cd) && (mysqlVerdicts[cd.Code()]|sqliteVerdict(cd.Code()))&transient != 0 {
 		return true
 	}
-	var num interface{ Number() uint16 }
-	if errors.As(err, &num) && mysqlVerdicts[int(num.Number())]&transient != 0 {
+	if walkErrors(err, func(e error) bool { return mysqlVerdicts[typedMySQLNumber(e)]&transient != 0 }) {
 		return true
 	}
 
-	// Drivers that expose codes as struct fields rather than methods (go-sql-driver/mysql's
-	// MySQLError.Number / .SQLState) are recognised by their stable message text.
-	// Only unambiguous driver phrasing: a bare "40001" or "deadlock" would also match data values in
+	// Drivers whose errors carry no code the runtime reads are recognised by their stable message text. Only unambiguous driver phrasing: a bare "40001" or "deadlock" would also match data values in
 	// permanent errors (e.g. "Duplicate entry '40001' for key ...") and make RunTxWithRetry re-run a
 	// transaction that can never succeed.
 	msg := strings.ToLower(err.Error())
