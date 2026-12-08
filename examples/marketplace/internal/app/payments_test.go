@@ -1,0 +1,945 @@
+package app_test
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"testing"
+
+	"github.com/CAFxX/sqlgen"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/app"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/inventory"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/orders"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/payments"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/payments/fakepay"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/pricing"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/testpg"
+)
+
+// The invariants of payments, which every test of this file and of payments_property_test.go holds
+// the system to (till.check):
+//
+//   - money is never taken for another amount or currency than the buyer was shown;
+//   - at most one capture per order, whatever is retried, repeated or reordered;
+//   - an unanswered call is neither success nor failure: a payment is captured only when the
+//     provider took the money, and given up only when the provider confirms nothing can be taken;
+//   - every change is an event, and the payment (and the order) is the replay of its events;
+//   - the stock and the coupon of a canceled order are given back exactly once.
+
+const secret = "a marketplace's notification secret"
+
+// stocked is the units the shop of a till has of each of its items.
+const stocked = 100
+
+// till is a shop that takes payments through a fake provider.
+type till struct {
+	*shop
+	fake   *fakepay.Provider
+	pay    *app.Payments
+	items  []item
+	coupon int64 // the coupon TENOFF's id
+	sales  []sale
+	super  *sql.DB
+}
+
+// sale is an order placed in a till, with what the buyer was shown.
+type sale struct {
+	app.Placed
+	buyer     int64
+	request   orders.Request
+	shown     orders.Money
+	coupon    string
+	buys      map[int]int64 // units by item index
+	zero      bool
+	reference string
+}
+
+func newTill(t *testing.T) *till { return tillIn(t, newShop(t)) }
+
+func tillIn(t *testing.T, s *shop) *till {
+	t.Helper()
+	w := &till{shop: s, fake: fakepay.New([]byte(secret)), super: s.d.OpenSuperuser(t)}
+	w.pay = w.through(w.fake)
+	w.items = w.shop.items(t, "tea", stocked, 700, 1300, 1)
+	w.promotion(t, get(pricing.Fixed(500))(t), nil, "TENOFF", nil, 100)
+	w.coupon = w.ID(t, `SELECT id FROM pricing.coupons WHERE tenant_id = $1 AND code = 'TENOFF'`,
+		w.Tenant)
+	return w
+}
+
+// through is the payments of the till's shop with another provider.
+func (w *till) through(p payments.Provider) *app.Payments {
+	return app.NewPayments(w.db, p, func(platform.TenantID) []byte { return []byte(secret) })
+}
+
+// sell checks out units of the items (by index) for a new buyer.
+func (w *till) sell(t testing.TB, code string, buys map[int]int64) sale {
+	t.Helper()
+	buyer := w.Party(t, fmt.Sprint("buyer ", len(w.sales)))
+	var lines []cartLine
+	for i, n := range buys {
+		lines = append(lines, cartLine{w.items[i], int(n)})
+	}
+	w.fill(t, buyer, lines...)
+	r := w.ask(t, buyer, fmt.Sprint("sale-", len(w.sales)), code)
+	placed := get(w.a.Checkout(ctx, w.Tenant, buyer, r))(t)
+	sold := sale{Placed: placed, buyer: buyer, request: r, shown: r.Due(), coupon: code,
+		buys: buys, zero: r.Due().Minor() == 0,
+		reference: fmt.Sprintf("checkout:%d:sale-%d", buyer, len(w.sales))}
+	w.sales = append(w.sales, sold)
+	return sold
+}
+
+func (w *till) intent(t testing.TB, id platform.PublicID) (payments.Intent, []payments.Event) {
+	t.Helper()
+	var (
+		intent  payments.Reading
+		history *sqlgen.SliceFuture[payments.Event]
+	)
+	if err := w.db.Read(ctx, w.Tenant, func(p *sqlgen.Pipeline) error {
+		intent = payments.In(p, w.Tenant).Payment(id)
+		history = payments.In(p, w.Tenant).History(id)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return get(intent.Get())(t), get(history.Get())(t)
+}
+
+// advance takes the payment one step further, which must not fail.
+func (w *till) advance(t testing.TB, s sale) payments.Status {
+	t.Helper()
+	return get(w.pay.Advance(ctx, w.Tenant, s.Payment))(t).Status
+}
+
+// drive advances the payment until it is final, and returns the states it passed.
+func (w *till) drive(t testing.TB, s sale) []payments.Status {
+	t.Helper()
+	var seen []payments.Status
+	for range payments.MaxEvents {
+		status := w.advance(t, s)
+		seen = append(seen, status)
+		if status.Final() {
+			return seen
+		}
+	}
+	t.Fatalf("payment not final after %v", seen)
+	return nil
+}
+
+// overdue ends the payment window of the sale (the intent's, not the stock's).
+func (w *till) overdue(t testing.TB, s sale) {
+	t.Helper()
+	w.superExec(t, `UPDATE payments.intents SET expires_at = statement_timestamp()
+		WHERE tenant_id = $1 AND public_id = $2`, w.Tenant, s.Payment)
+}
+
+// lapse ends the holds of the sale's stock, as the passing of its time would.
+func (w *till) lapse(t testing.TB, s sale) {
+	t.Helper()
+	w.superExec(t, `UPDATE inventory.reservations SET created_at = created_at - interval '1 hour',
+			expires_at = expires_at - interval '1 hour'
+		WHERE tenant_id = $1 AND holder = $2 AND status = 'active'`, w.Tenant, s.reference)
+}
+
+func (w *till) superExec(t testing.TB, query string, args ...any) {
+	t.Helper()
+	if _, err := w.super.Exec(query, args...); err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+}
+
+func (w *till) notify(t testing.TB, m fakepay.Message) payments.Delivery {
+	t.Helper()
+	return get(w.pay.Notify(ctx, w.Tenant, m.Body, m.Signature))(t)
+}
+
+// books is everything the invariants are about, as the database has it: read in one query on the
+// control plane, past the modules.
+type books struct {
+	Sales map[string]struct {
+		Status, Currency, Order, OrderEvents string
+		Version                              int
+		Amount, Total                        int64
+		Events                               []payments.Event
+	}
+	// on hand, reserved and the sums of their ledger, by variant
+	Stock map[int64][4]int64
+	// the coupon's count, the sum of its parties' and its redemptions in force
+	Coupon [3]int64
+}
+
+func (w *till) books(t testing.TB) (b books) {
+	t.Helper()
+	var doc []byte
+	if err := w.DB().QueryRow(`SELECT json_build_object(
+		'sales', (SELECT json_object_agg(i.public_id, json_build_object(
+				'status', i.status, 'version', i.version, 'amount', i.amount_minor,
+				'currency', i.currency, 'total', o.total_minor, 'order', o.status,
+				'orderEvents', (SELECT string_agg(e.kind, ' ' ORDER BY e.sequence)
+					FROM orders.order_events e
+					WHERE e.tenant_id = o.tenant_id AND e.order_id = o.id),
+				'events', (SELECT json_agg(json_build_object('sequence', e.sequence,
+						'kind', e.kind, 'amountMinor', e.amount_minor) ORDER BY e.sequence)
+					FROM payments.events e
+					WHERE e.tenant_id = i.tenant_id AND e.intent_id = i.id)))
+			FROM payments.intents i JOIN orders.orders o
+				ON o.tenant_id = i.tenant_id AND o.id = i.order_id
+			WHERE i.tenant_id = $1),
+		'stock', (SELECT json_object_agg(s.variant_id, (
+				SELECT json_build_array(s.on_hand, s.reserved, sum(m.on_hand_delta),
+					sum(m.reserved_delta))
+				FROM inventory.stock_movements m
+				WHERE m.tenant_id = s.tenant_id AND m.stock_item_id = s.id))
+			FROM inventory.stock_items s WHERE s.tenant_id = $1),
+		'coupon', (SELECT json_build_array(c.redeemed_count,
+				(SELECT COALESCE(sum(p.redeemed_count), 0) FROM pricing.coupon_parties p
+					WHERE p.tenant_id = c.tenant_id AND p.coupon_id = c.id),
+				(SELECT count(*) FROM pricing.redemptions r WHERE r.tenant_id = c.tenant_id
+					AND r.coupon_id = c.id AND r.returned_at IS NULL))
+			FROM pricing.coupons c WHERE c.tenant_id = $1 AND c.id = $2))`,
+		w.Tenant, w.coupon).Scan(&doc); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(doc, &b); err != nil {
+		t.Fatalf("%s: %v", doc, err)
+	}
+	return b
+}
+
+// check holds every sale of the till to the invariants of payments.
+func (w *till) check(t testing.TB) {
+	t.Helper()
+	b := w.books(t)
+	if len(b.Sales) != len(w.sales) {
+		t.Fatalf("%d payments for %d orders", len(b.Sales), len(w.sales))
+	}
+	held, shipped := map[int]int64{}, map[int]int64{}
+	var redeemed int64
+	for i, s := range w.sales {
+		in, ok := b.Sales[s.Payment.String()]
+		status := payments.Status(in.Status)
+		state, err := payments.Replay(in.Events)
+		if !ok || err != nil || state != status || len(in.Events) != in.Version {
+			t.Fatalf("sale %d: the intent is %s at version %d, its history %+v replays to %s (%v)",
+				i, status, in.Version, in.Events, state, err)
+		}
+		for _, e := range in.Events {
+			if e.AmountMinor != s.shown.Minor() {
+				t.Fatalf("sale %d: an event of %d, the buyer saw %v", i, e.AmountMinor, s.shown)
+			}
+		}
+		if in.Amount != s.shown.Minor() || in.Currency != s.shown.Currency() ||
+			in.Total != s.shown.Minor() {
+			t.Fatalf("sale %d: a payment of %d %s and an order of %d, the buyer saw %v", i,
+				in.Amount, in.Currency, in.Total, s.shown)
+		}
+
+		took, at := w.fake.Captures(s.Payment), w.fake.State(s.Payment)
+		switch {
+		case len(took) > 1 || len(took) == 1 && took[0] != s.shown:
+			t.Fatalf("sale %d: the provider took %v, the buyer saw %v", i, took, s.shown)
+		case len(took) == 1 && status != payments.Capturing && status != payments.Captured:
+			t.Fatalf("sale %d: money taken and the payment is %s", i, status)
+		case status == payments.Captured && len(took) != 1 && !s.zero:
+			t.Fatalf("sale %d: captured, and the provider took nothing (%s)", i, at)
+		case status.Unpaid() && !s.zero && at != payments.StateVoided &&
+			at != payments.StateDeclined:
+			t.Fatalf("sale %d: given up as %s while the provider has it %s", i, status, at)
+		case s.zero && at != payments.StateNone:
+			t.Fatalf("sale %d: the provider was asked about nothing to pay", i)
+		}
+
+		order := "placed"
+		switch {
+		case status == payments.Captured:
+			order = "paid"
+		case status.Unpaid():
+			order = "canceled"
+		}
+		events := "placed"
+		if order != "placed" {
+			events += " " + order
+		}
+		if in.Order != order || in.OrderEvents != events {
+			t.Fatalf("sale %d: the payment is %s, the order %s with events %q", i, status,
+				in.Order, in.OrderEvents)
+		}
+
+		for item, n := range s.buys {
+			switch status {
+			case payments.Capturing, payments.Captured:
+				shipped[item] += n
+			case payments.RequiresAuthorization, payments.AuthorizationPending,
+				payments.Authorized:
+				held[item] += n
+			}
+		}
+		if s.coupon != "" && !status.Unpaid() {
+			redeemed++
+		}
+	}
+	// Exact sums: a unit or a redemption given back twice, or not at all, shows.
+	for i, it := range w.items {
+		want := [4]int64{stocked - shipped[i], held[i], stocked - shipped[i], held[i]}
+		if got := b.Stock[it.variant]; got != want {
+			t.Fatalf("item %d: on hand, reserved and their ledger sums %v, want %v", i, got, want)
+		}
+	}
+	if want := [3]int64{redeemed, redeemed, redeemed}; b.Coupon != want {
+		t.Fatalf("the coupon counts %v redemptions, %d sales hold one", b.Coupon, redeemed)
+	}
+}
+
+// ---- The ways a payment ends ----
+
+func TestPaymentIsCapturedForWhatTheBuyerSaw(t *testing.T) {
+	t.Parallel()
+	w := newTill(t)
+	s := w.sell(t, "TENOFF", map[int]int64{0: 2, 1: 1}) // 2*700 + 1300 - 500
+	if s.shown != eur(t, 2200) {
+		t.Fatalf("shown %v", s.shown)
+	}
+	w.check(t)
+	// Each step is two round trips: the read and the transaction that records it.
+	for _, want := range []payments.Status{payments.Authorized, payments.Capturing,
+		payments.Captured} {
+		turns := w.turns.Count()
+		if got := w.advance(t, s); got != want {
+			t.Fatalf("advanced to %s, want %s", got, want)
+		}
+		if n := w.turns.Count() - turns; n != 2 {
+			t.Errorf("to %s: %d round trips, want 2", want, n)
+		}
+		w.check(t)
+	}
+	if got := w.fake.Captures(s.Payment); !slices.Equal(got, []orders.Money{eur(t, 2200)}) {
+		t.Errorf("taken %v", got)
+	}
+	if w.advance(t, s) != payments.Captured {
+		t.Error("a final payment moved")
+	}
+	// The provider's notifications of what the worker already recorded, and their redeliveries,
+	// change nothing.
+	for _, m := range w.fake.Mail() {
+		if d := w.notify(t, m); d != (payments.Delivery{Outcome: payments.Ignored}) {
+			t.Errorf("late notification: %+v", d)
+		}
+		turns := w.turns.Count()
+		if d := w.notify(t, m); d != (payments.Delivery{Outcome: payments.Ignored,
+			Duplicate: true}) {
+			t.Errorf("redelivery: %+v", d)
+		}
+		if n := w.turns.Count() - turns; n != 1 {
+			t.Errorf("a delivery took %d round trips", n)
+		}
+	}
+	w.check(t)
+	// The checkout's retry answers the same order and payment, and opens no second one.
+	again := get(w.a.Checkout(ctx, w.Tenant, s.buyer, s.request))(t)
+	if !again.Replayed || again.Payment != s.Payment || again.Order.Status != "paid" {
+		t.Errorf("retried: %+v", again)
+	}
+	w.check(t)
+}
+
+// Every way of ending without money cancels the order and gives back the coupon and the stock.
+func TestPaymentsThatEndWithoutMoney(t *testing.T) {
+	t.Parallel()
+	fault := func(op fakepay.Op, f fakepay.Fault) func(*till, testing.TB, sale) {
+		return func(w *till, _ testing.TB, _ sale) {
+			w.fake.Script(func(o fakepay.Op, _ platform.PublicID) fakepay.Fault {
+				if o == op {
+					return f
+				}
+				return fakepay.OK
+			})
+		}
+	}
+	for name, tc := range map[string]struct {
+		prepare func(w *till, t testing.TB, s sale)
+		want    []payments.Status
+	}{
+		"declined": {fault(fakepay.Authorize, fakepay.Decline),
+			[]payments.Status{payments.Declined}},
+		"never asked for in time": {func(w *till, t testing.TB, s sale) { w.overdue(t, s) },
+			[]payments.Status{payments.Expired}},
+		"pending past the window": {func(w *till, t testing.TB, s sale) {
+			fault(fakepay.Authorize, fakepay.Pend)(w, t, s)
+			if got := w.advance(t, s); got != payments.AuthorizationPending {
+				t.Fatalf("pending: %s", got)
+			}
+			if got := w.advance(t, s); got != payments.AuthorizationPending {
+				t.Fatalf("still pending: %s", got)
+			}
+			w.check(t)
+			w.overdue(t, s)
+		}, []payments.Status{payments.Expired}},
+		"the stock's hold ran out": {func(w *till, t testing.TB, s sale) {
+			w.advance(t, s)
+			w.lapse(t, s)
+		}, []payments.Status{payments.Voided}},
+		"capture refused": {fault(fakepay.Capture, fakepay.Decline),
+			[]payments.Status{payments.Authorized, payments.Capturing, payments.Failed}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newTill(t)
+			kept := w.sell(t, "TENOFF", map[int]int64{0: 1})
+			s := w.sell(t, "TENOFF", map[int]int64{0: 3, 1: 2})
+			tc.prepare(w, t, s)
+			if got := w.drive(t, s); !slices.Equal(got, tc.want) {
+				t.Errorf("passed %v, want %v", got, tc.want)
+			}
+			w.check(t)
+			// the other order is not touched
+			if in, _ := w.intent(t, kept.Payment); in.Status != payments.RequiresAuthorization {
+				t.Errorf("the other payment is %s", in.Status)
+			}
+			// nothing the provider said late changes it
+			w.fake.Script(nil)
+			for _, m := range w.fake.Mail() {
+				w.notify(t, m)
+			}
+			w.drive(t, s)
+			w.check(t)
+		})
+	}
+}
+
+// No money is taken for units that are not on the shelf: an order of units promised ahead of their
+// delivery (a backorder) is given up when its capture would begin (ARCHITECTURE.md, section 15).
+func TestUnitsThatHaveNotArrivedAreNotPaidFor(t *testing.T) {
+	t.Parallel()
+	w := newTill(t)
+	w.write(t, func(p *sqlgen.Pipeline) error {
+		_, err := inventory.In(p, w.Tenant).SetBackorderLimit(w.items[0].variant,
+			w.items[0].seller, 5)
+		return err
+	})
+	s := w.sell(t, "TENOFF", map[int]int64{0: stocked + 1})
+	if got := w.drive(t, s); !slices.Equal(got, []payments.Status{payments.Authorized,
+		payments.Voided}) {
+		t.Errorf("passed %v", got)
+	}
+	w.check(t)
+}
+
+// A pending authorization the buyer completes is learned from the notification or, if that is lost,
+// by asking.
+func TestPendingAuthorizationIsResolved(t *testing.T) {
+	t.Parallel()
+	for _, notified := range []bool{true, false} {
+		for _, approved := range []bool{true, false} {
+			t.Run(fmt.Sprintf("notified=%v/approved=%v", notified, approved), func(t *testing.T) {
+				t.Parallel()
+				w := newTill(t)
+				s := w.sell(t, "TENOFF", map[int]int64{1: 2})
+				w.fake.Script(func(op fakepay.Op, _ platform.PublicID) fakepay.Fault {
+					return fakepay.Pend
+				})
+				w.advance(t, s)
+				w.fake.Script(nil)
+				w.fake.Resolve(s.Payment, approved)
+				want := payments.Declined
+				if approved {
+					want = payments.Authorized
+				}
+				if notified {
+					mail := w.fake.Mail()
+					turns := w.turns.Count()
+					d := w.notify(t, mail[len(mail)-1])
+					if d != (payments.Delivery{Outcome: payments.Applied}) {
+						t.Fatalf("delivery %+v", d)
+					}
+					if n := w.turns.Count() - turns; n != 1 {
+						t.Errorf("a notification that ends a payment took %d round trips", n)
+					}
+					w.check(t)
+				} else if got := w.advance(t, s); got != want {
+					t.Fatalf("asked: %s, want %s", got, want)
+				}
+				if in, _ := w.intent(t, s.Payment); in.Status != want {
+					t.Fatalf("payment %s, want %s", in.Status, want)
+				}
+				w.check(t)
+				w.drive(t, s)
+				w.check(t)
+			})
+		}
+	}
+}
+
+// A call without an answer concludes nothing, whether or not the provider acted, and the retry
+// under the same key ends where an answered call would have.
+func TestUnansweredCallsConcludeNothing(t *testing.T) {
+	t.Parallel()
+	for _, op := range []fakepay.Op{fakepay.Authorize, fakepay.Capture, fakepay.Void,
+		fakepay.Retrieve} {
+		for _, fault := range []fakepay.Fault{fakepay.Unreachable, fakepay.Lost} {
+			t.Run(fmt.Sprintf("%s/%d", op, fault), func(t *testing.T) {
+				t.Parallel()
+				w := newTill(t)
+				s := w.sell(t, "TENOFF", map[int]int64{0: 2})
+				want := payments.Captured
+				switch op { // arrange for the call to be made
+				case fakepay.Retrieve:
+					w.fake.Script(func(fakepay.Op, platform.PublicID) fakepay.Fault {
+						return fakepay.Pend
+					})
+					w.advance(t, s)
+					w.fake.Resolve(s.Payment, true)
+				case fakepay.Void:
+					w.overdue(t, s)
+					want = payments.Expired
+				}
+				lost := 0
+				w.fake.Script(func(o fakepay.Op, _ platform.PublicID) fakepay.Fault {
+					if o != op || lost == 2 {
+						return fakepay.OK
+					}
+					lost++
+					return fault
+				})
+				var final payments.Status
+				for failures := 0; !final.Final(); {
+					before, _ := w.intent(t, s.Payment)
+					after, err := w.pay.Advance(ctx, w.Tenant, s.Payment)
+					if errors.Is(err, fakepay.ErrNoAnswer) {
+						if failures++; failures > 2 || after.Status != before.Status {
+							t.Fatalf("unanswered: %s then %s", before.Status, after.Status)
+						}
+						if now, _ := w.intent(t, s.Payment); now.Version != before.Version {
+							t.Fatalf("unanswered, and the payment moved to %s", now.Status)
+						}
+					} else if err != nil {
+						t.Fatal(err)
+					}
+					w.check(t)
+					final = after.Status
+				}
+				// (A void whose answer was lost is not asked again: asking where the payment
+				// stands says it is voided.)
+				if final != want || lost == 0 {
+					t.Errorf("ended %s after %d lost calls, want %s", final, lost, want)
+				}
+			})
+		}
+	}
+}
+
+// answering is a provider whose answers are altered.
+type answering struct {
+	payments.Provider
+	alter func(op fakepay.Op, r payments.Report) payments.Report
+}
+
+func (a answering) Authorize(ctx context.Context, key string, id platform.PublicID,
+	amount orders.Money) (payments.Report, error) {
+	r, err := a.Provider.Authorize(ctx, key, id, amount)
+	return a.alter(fakepay.Authorize, r), err
+}
+
+func (a answering) Capture(ctx context.Context, key string, id platform.PublicID,
+	amount orders.Money) (payments.Report, error) {
+	r, err := a.Provider.Capture(ctx, key, id, amount)
+	return a.alter(fakepay.Capture, r), err
+}
+
+func (a answering) Void(ctx context.Context, key string,
+	id platform.PublicID) (payments.Report, error) {
+	r, err := a.Provider.Void(ctx, key, id)
+	return a.alter(fakepay.Void, r), err
+}
+
+// An answer about other money, another provider payment, or one that makes no sense, moves nothing.
+func TestAnswersThatDoNotFitAreRefused(t *testing.T) {
+	t.Parallel()
+	usd := get(orders.NewMoney(700, "USD"))(t)
+	for name, tc := range map[string]struct {
+		op    fakepay.Op
+		alter func(payments.Report) payments.Report
+	}{
+		"authorized less": {fakepay.Authorize, func(r payments.Report) payments.Report {
+			r.Amount = get(orders.NewMoney(699, "EUR"))(t)
+			return r
+		}},
+		"authorized another currency": {fakepay.Authorize,
+			func(r payments.Report) payments.Report { r.Amount = usd; return r }},
+		"captured another amount": {fakepay.Capture, func(r payments.Report) payments.Report {
+			r.Amount = get(orders.NewMoney(7000, "EUR"))(t)
+			return r
+		}},
+		"capture of another provider payment": {fakepay.Capture,
+			func(r payments.Report) payments.Report { r.ID = "somebody else's"; return r }},
+		"capture undecided": {fakepay.Capture, func(r payments.Report) payments.Report {
+			r.State = payments.StatePending
+			return r
+		}},
+		"authorization captured": {fakepay.Authorize, func(r payments.Report) payments.Report {
+			r.State = payments.StateCaptured
+			return r
+		}},
+		"void answers captured": {fakepay.Void, func(r payments.Report) payments.Report {
+			r.State = payments.StateCaptured
+			return r
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newTill(t)
+			s := w.sell(t, "", map[int]int64{0: 1})
+			pay := w.through(answering{w.fake, func(op fakepay.Op,
+				r payments.Report) payments.Report {
+				if op == tc.op {
+					return tc.alter(r)
+				}
+				return r
+			}})
+			if tc.op == fakepay.Void {
+				w.overdue(t, s)
+			}
+			for range payments.MaxEvents {
+				before, _ := w.intent(t, s.Payment)
+				_, err := pay.Advance(ctx, w.Tenant, s.Payment)
+				if err == nil {
+					continue
+				}
+				after, _ := w.intent(t, s.Payment)
+				if !errors.Is(err, app.ErrUnconfirmed) || after.Version != before.Version {
+					t.Fatalf("%v, and the payment moved from %s to %s", err, before.Status,
+						after.Status)
+				}
+				return
+			}
+			t.Fatal("the answer was taken")
+		})
+	}
+}
+
+// An answer overtaken by another worker is judged against a state that is gone: it is no error, and
+// the payment says where it stands.
+func TestAnAnswerThatWasOvertakenIsNoError(t *testing.T) {
+	t.Parallel()
+	w := newTill(t)
+	s := w.sell(t, "", map[int]int64{0: 1})
+	pay := w.through(answering{w.fake, func(_ fakepay.Op, r payments.Report) payments.Report {
+		w.drive(t, s)
+		r.State = payments.StateCaptured // makes no sense of an authorization
+		return r
+	}})
+	got, err := pay.Advance(ctx, w.Tenant, s.Payment)
+	if err != nil || got.Status != payments.Captured {
+		t.Errorf("%s, %v", got.Status, err)
+	}
+	w.check(t)
+}
+
+// An order that costs nothing is paid without a provider.
+func TestAnOrderThatCostsNothingNeedsNoProvider(t *testing.T) {
+	t.Parallel()
+	w := newTill(t)
+	paid := w.sell(t, "TENOFF", map[int]int64{2: 3}) // 3 minor units, 500 off
+	expired := w.sell(t, "TENOFF", map[int]int64{2: 1})
+	if !paid.zero || !expired.zero {
+		t.Fatalf("shown %v and %v", paid.shown, expired.shown)
+	}
+	w.fake.Script(func(fakepay.Op, platform.PublicID) fakepay.Fault {
+		t.Error("the provider was called")
+		return fakepay.Unreachable
+	})
+	if got := w.drive(t, paid); !slices.Equal(got, []payments.Status{payments.Authorized,
+		payments.Capturing, payments.Captured}) {
+		t.Errorf("passed %v", got)
+	}
+	w.overdue(t, expired)
+	if got := w.drive(t, expired); !slices.Equal(got, []payments.Status{payments.Expired}) {
+		t.Errorf("passed %v", got)
+	}
+	w.check(t)
+}
+
+func TestPaymentOfAnotherMarketplaceIsNotFound(t *testing.T) {
+	t.Parallel()
+	w, other := newTill(t), newTill(t)
+	s := w.sell(t, "", map[int]int64{0: 1})
+	for _, id := range []platform.PublicID{s.Payment, {}} {
+		if _, err := other.pay.Advance(ctx, other.Tenant, id); !errors.Is(err, app.ErrNotFound) {
+			t.Errorf("%v: %v", id, err)
+		}
+	}
+	// nor can the other marketplace's signed notification move it
+	w.fake.Script(func(fakepay.Op, platform.PublicID) fakepay.Fault { return fakepay.Lost })
+	if _, err := w.pay.Advance(ctx, w.Tenant, s.Payment); !errors.Is(err, fakepay.ErrNoAnswer) {
+		t.Fatal(err)
+	}
+	m := w.fake.Mail()[0]
+	if d := other.notify(t, m); d != (payments.Delivery{Outcome: payments.Rejected,
+		Reason: "unknown payment"}) {
+		t.Errorf("the other marketplace's delivery: %+v", d)
+	}
+	w.check(t)
+	if d := w.notify(t, m); d.Outcome != payments.Applied {
+		t.Errorf("its own: %+v", d)
+	}
+}
+
+// ---- Notifications ----
+
+// notification signs a notification of the test's own making.
+func notification(t testing.TB, key string, fields map[string]any) fakepay.Message {
+	t.Helper()
+	body, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fakepay.Message{Body: body, Signature: payments.Sign([]byte(key), body)}
+}
+
+func TestNotificationsThatDoNotFit(t *testing.T) {
+	t.Parallel()
+	w := newTill(t)
+	s := w.sell(t, "TENOFF", map[int]int64{0: 2}) // 900
+	w.advance(t, s)                               // authorized, and the provider's id is known
+	in, _ := w.intent(t, s.Payment)
+	events := 0
+	send := func(kind string, change map[string]any) payments.Delivery {
+		t.Helper()
+		events++
+		fields := map[string]any{"id": fmt.Sprint("n", events), "type": kind,
+			"payment": s.Payment, "provider_payment": in.ProviderPayment, "amount_minor": 900,
+			"currency": "EUR"}
+		for k, v := range change {
+			fields[k] = v
+		}
+		d := w.notify(t, notification(t, secret, fields))
+		w.check(t)
+		return d
+	}
+	rejected := func(reason string) payments.Delivery {
+		return payments.Delivery{Outcome: payments.Rejected, Reason: reason}
+	}
+	money, provider := "another amount or currency", "another provider payment"
+	for _, tc := range []struct {
+		kind   string
+		change map[string]any
+		want   payments.Delivery
+	}{
+		{"captured", nil, rejected("captured while authorized")},
+		{"captured", map[string]any{"amount_minor": 901}, rejected(money)},
+		{"declined", map[string]any{"currency": "USD"}, rejected(money)},
+		{"captured", map[string]any{"provider_payment": "other"}, rejected(provider)},
+		{"declined", map[string]any{"payment": platform.PublicID{1}},
+			rejected("unknown payment")},
+		{"declined", nil, payments.Delivery{Outcome: payments.Ignored}},
+		{"authorized", nil, payments.Delivery{Outcome: payments.Ignored}},
+	} {
+		if got := send(tc.kind, tc.change); got != tc.want {
+			t.Errorf("%s %v: %+v, want %+v", tc.kind, tc.change, got, tc.want)
+		}
+	}
+	// A capture the provider reports for the capturing payment is its confirmation.
+	w.advance(t, s)
+	if got := send("captured", map[string]any{"amount_minor": 1}); got != rejected(money) {
+		t.Errorf("%+v", got)
+	}
+	w.fake.Script(func(fakepay.Op, platform.PublicID) fakepay.Fault { return fakepay.Lost })
+	if _, err := w.pay.Advance(ctx, w.Tenant, s.Payment); !errors.Is(err, fakepay.ErrNoAnswer) {
+		t.Fatal(err)
+	}
+	mail := w.fake.Mail()
+	if got := w.notify(t, mail[len(mail)-1]); got.Outcome != payments.Applied {
+		t.Errorf("the capture's notification: %+v", got)
+	}
+	w.check(t)
+
+	// Money reported for an order that was canceled is rejected, for reconciliation to find.
+	s = w.sell(t, "", map[int]int64{0: 1})
+	w.overdue(t, s)
+	w.fake.Script(nil)
+	w.drive(t, s)
+	got := w.notify(t, notification(t, secret, map[string]any{"id": "late", "type": "captured",
+		"payment": s.Payment, "provider_payment": "x", "amount_minor": 700, "currency": "EUR"}))
+	if got != rejected("captured while expired") {
+		t.Errorf("%+v", got)
+	}
+	w.check(t)
+}
+
+// A notification that is not signed with the marketplace's secret, or is not one, is not stored.
+func TestNotificationsAreVerifiedBeforeAnythingIsStored(t *testing.T) {
+	t.Parallel()
+	w := newTill(t)
+	s := w.sell(t, "", map[int]int64{0: 1})
+	good := map[string]any{"id": "1", "type": "declined", "payment": s.Payment,
+		"provider_payment": "p", "amount_minor": 700, "currency": "EUR"}
+	m := notification(t, secret, good)
+	for name, tc := range map[string]struct {
+		message fakepay.Message
+		want    error
+	}{
+		"another secret": {notification(t, "guess", good), payments.ErrSignature},
+		"no signature":   {fakepay.Message{Body: m.Body}, payments.ErrSignature},
+		"an altered body": {fakepay.Message{Body: append(slices.Clone(m.Body), ' '),
+			Signature: m.Signature}, payments.ErrSignature},
+		"not one": {notification(t, secret, map[string]any{"id": "1"}),
+			payments.ErrNotification},
+	} {
+		_, err := w.pay.Notify(ctx, w.Tenant, tc.message.Body, tc.message.Signature)
+		if !errors.Is(err, tc.want) {
+			t.Errorf("%s: %v, want %v", name, err, tc.want)
+		}
+	}
+	var stored int
+	if err := w.DB().QueryRow(`SELECT count(*) FROM payments.inbox WHERE tenant_id = $1`,
+		w.Tenant).Scan(&stored); err != nil || stored != 0 {
+		t.Errorf("%d notifications stored (%v)", stored, err)
+	}
+	w.check(t)
+}
+
+// ---- Concurrency ----
+
+// Any number of workers and deliveries at once: one capture, one event per change.
+func TestRacingWorkersAndNotificationsTakeTheMoneyOnce(t *testing.T) {
+	t.Parallel()
+	w := newTill(t)
+	for round := range 6 {
+		s := w.sell(t, "TENOFF", map[int]int64{0: 1, 1: 1})
+		if round%3 == 2 {
+			w.fake.Script(func(op fakepay.Op, _ platform.PublicID) fakepay.Fault {
+				if op == fakepay.Capture {
+					return fakepay.Decline
+				}
+				return fakepay.OK
+			})
+		}
+		deliver := func() error {
+			for _, m := range w.fake.Mail() {
+				if _, err := w.pay.Notify(ctx, w.Tenant, m.Body, m.Signature); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		for _, err := range testpg.Together(8, func(i int) error {
+			for range payments.MaxEvents {
+				if i%2 == 1 {
+					if err := deliver(); err != nil {
+						return err
+					}
+				}
+				in, err := w.pay.Advance(ctx, w.Tenant, s.Payment)
+				if err != nil {
+					return err
+				}
+				if in.Status.Final() {
+					return deliver()
+				}
+			}
+			return fmt.Errorf("payment not final")
+		}) {
+			if err != nil {
+				t.Fatalf("round %d: %v", round, err)
+			}
+		}
+		w.check(t)
+		w.fake.Script(nil)
+	}
+}
+
+// Of concurrent deliveries of one notification one applies it, and all say so.
+func TestConcurrentRedeliveriesApplyOnce(t *testing.T) {
+	t.Parallel()
+	w := newTill(t)
+	for round := range 4 {
+		s := w.sell(t, "TENOFF", map[int]int64{0: 1})
+		w.fake.Script(func(fakepay.Op, platform.PublicID) fakepay.Fault { return fakepay.Pend })
+		w.advance(t, s)
+		w.fake.Resolve(s.Payment, round%2 == 0)
+		mail := w.fake.Mail()
+		m := mail[len(mail)-1]
+		got := make([]payments.Delivery, 8)
+		for _, err := range testpg.Together(len(got), func(i int) (err error) {
+			got[i], err = w.pay.Notify(ctx, w.Tenant, m.Body, m.Signature)
+			return err
+		}) {
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		first := 0
+		for _, d := range got {
+			if d.Outcome != payments.Applied {
+				t.Errorf("round %d: %+v", round, d)
+			}
+			if !d.Duplicate {
+				first++
+			}
+		}
+		if first != 1 {
+			t.Errorf("round %d: %d deliveries were first", round, first)
+		}
+		w.check(t)
+	}
+}
+
+// The statement that moves a payment allows exactly what the table of transitions allows.
+func TestMoveAllowsWhatTheTableAllows(t *testing.T) {
+	t.Parallel()
+	w := newTill(t)
+	s := w.sell(t, "", map[int]int64{0: 1})
+	states := []payments.Status{payments.RequiresAuthorization, payments.AuthorizationPending,
+		payments.Authorized, payments.Capturing, payments.Captured, payments.Declined,
+		payments.Expired, payments.Voided, payments.Failed}
+	version := 100
+	for _, from := range states {
+		for _, to := range states[1:] {
+			version++
+			w.superExec(t, `UPDATE payments.intents SET status = $3, version = $4
+				WHERE tenant_id = $1 AND public_id = $2`, w.Tenant, s.Payment, from, version)
+			err := w.db.Write(ctx, w.Tenant, func(p *sqlgen.Pipeline) error {
+				payments.In(p, w.Tenant).Move(payments.Change{Payment: s.Payment, To: to,
+					Amount: s.shown})
+				return nil
+			})
+			refusal, _ := payments.AsRefusal(err)
+			if allowed := from.CanBecome(to); allowed != (err == nil) ||
+				!allowed && refusal != payments.Stale {
+				t.Errorf("%s to %s: %v, want allowed %v", from, to, err, allowed)
+			}
+		}
+	}
+}
+
+// The path without pipelining ends payments as the wire path does.
+func TestTheSequentialPathPaysAsTheWirePathDoes(t *testing.T) {
+	t.Parallel()
+	d := testpg.Get(t)
+	w := tillIn(t, shopIn(t, d, d.PlatformSequential(t, platform.RoleApp)))
+	paid := w.sell(t, "TENOFF", map[int]int64{0: 1})
+	failed := w.sell(t, "TENOFF", map[int]int64{1: 2})
+	declined := w.sell(t, "TENOFF", map[int]int64{1: 1})
+	w.drive(t, paid)
+	w.fake.Script(func(op fakepay.Op, id platform.PublicID) fakepay.Fault {
+		if op == fakepay.Capture || id == declined.Payment {
+			return fakepay.Decline
+		}
+		return fakepay.OK
+	})
+	if got := w.drive(t, failed); got[len(got)-1] != payments.Failed {
+		t.Errorf("passed %v", got)
+	}
+	w.drive(t, declined)
+	for _, m := range w.fake.Mail() {
+		first, again := w.notify(t, m), w.notify(t, m)
+		if first.Duplicate || !again.Duplicate || again.Outcome != first.Outcome {
+			t.Errorf("%+v then %+v", first, again)
+		}
+	}
+	w.check(t)
+}

@@ -1381,32 +1381,87 @@ func (pl *Pipeline) Reserve(lines sqlgen.Query, limit int64, tenantID int64, hol
 	return (*sqlgen.RowFuture[int64])(fut)
 }
 
+type paramsNamed struct {
+	Holder string
+}
+
+var descNamed = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:      "Named",
+	Package:   "inventorydb",
+	StmtVerb:  genrt.VerbSelect,
+	StaticSQL: "SELECT CAST($1 AS text) AS holder",
+	Segments:  []string{"SELECT CAST(", " AS text) AS holder", "", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotSelectGuardHaving},
+	},
+})
+
+func expandNamedParams(dst *[]any, dialect genrt.Dialect, p paramsNamed) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.Holder)
+	return nil
+}
+
+func expandNamedArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandNamedParams(dst, dialect, params.(paramsNamed))
+}
+
+func computeNamedKey(p paramsNamed) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 5
+	vk := genrt.MakeVariantKey(descNamed.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// NamedQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func NamedQuery(holder string) sqlgen.Query {
+	p := paramsNamed{
+		Holder: holder,
+	}
+	_, colMask, flagMask, _ := computeNamedKey(p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return genrt.NewQuery(descNamed, in, p, expandNamedArgs)
+}
+
 type paramsPickHolder struct {
 	TenantID int64
-	Holder   string
+	Holder   sqlgen.Query
 	Limit    int64
 }
 
 var descPickHolder = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:      "PickHolder",
-	Package:   "inventorydb",
-	StmtVerb:  genrt.VerbSelect,
-	StaticSQL: "SELECT r.id FROM inventory.reservations r\nWHERE r.tenant_id = $1 AND r.holder = $2 AND r.status = 'active'\nLIMIT $3",
-	Segments:  []string{"SELECT r.id ", "FROM inventory.reservations r\nWHERE r.tenant_id = ", " AND r.holder = ", " AND r.status = 'active'\n", "LIMIT ", ""},
+	Name:     "PickHolder",
+	Package:  "inventorydb",
+	StmtVerb: genrt.VerbSelect,
+	Segments: []string{"SELECT r.id ", "FROM inventory.reservations r\nWHERE r.tenant_id = ", " AND r.status = 'active'\n  AND r.holder = ANY (ARRAY(SELECT h.holder FROM (", ") AS h))\n", "LIMIT ", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotColPreds},
 		{Kind: genrt.SlotScalar},
-		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotQuery},
 		{Kind: genrt.SlotSelectGuardHaving},
 		{Kind: genrt.SlotScalar},
 	},
+	NumSubs: 1,
 })
 
 func expandPickHolderParams(dst *[]any, dialect genrt.Dialect, p paramsPickHolder) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, p.Holder)
+	if err := genrt.AppendQueryArgs(&p.Holder, dst, sqlEngine, "inventorydb.PickHolder", "Holder"); err != nil {
+		return err
+	}
 	*dst = append(*dst, p.Limit)
 	return nil
 }
@@ -1423,21 +1478,26 @@ func computePickHolderKey(p paramsPickHolder) (genrt.VariantKey, uint64, uint64,
 	var hasSeek bool
 	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 7
-	vk := genrt.MakeVariantKey(descPickHolder.StmtID, colMask, flagMask, orderKey)
+	var d0 uint64
+	d0 = genrt.QueryShapeTag(p.Holder)
+	vk := genrt.MakeVariantKey(descPickHolder.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
 // PickHolderQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
-func PickHolderQuery(tenantID int64, holder string, limit int64) sqlgen.Query {
+func PickHolderQuery(tenantID int64, holder sqlgen.Query, limit int64) sqlgen.Query {
 	p := paramsPickHolder{
 		TenantID: tenantID,
 		Holder:   holder,
 		Limit:    limit,
 	}
 	_, colMask, flagMask, _ := computePickHolderKey(p)
+	var subsBuf [1]sqlgen.Query
+	subsBuf[0] = p.Holder
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
+		Subs:     subsBuf[:],
 	}
 	return genrt.NewQuery(descPickHolder, in, p, expandPickHolderArgs)
 }

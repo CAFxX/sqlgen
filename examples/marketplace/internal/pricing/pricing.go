@@ -200,6 +200,18 @@ func (o Ops) Redeem(code CouponCode, party sqlgen.Arg[int64],
 	return o.pl.RedemptionOf(o.tenant, string(code), ref, party).AssertFound().Label(labelRedeem)
 }
 
+// Query is the reference as the query Unredeem reads (a column reference, one row).
+func (r CheckoutReference) Query() sqlgen.Query { return pricingdb.ReferenceQuery(r.s) }
+
+// Unredeem gives back what the reference redeemed (reference is a query with a column reference:
+// CheckoutReference.Query, or another module's contract): the redemption no longer counts against
+// the limits of the coupon and of the party. It is idempotent, and nothing happens for a reference
+// that redeemed no coupon. A reference that gave its redemption back cannot redeem that coupon
+// again (CouponUnavailable).
+func (o Ops) Unredeem(reference sqlgen.Query) *sqlgen.ExecFuture {
+	return o.pl.Unredeem(o.tenant, reference)
+}
+
 // RedeemedTerms reads the terms of what the coupon redeemed for the reference (DiscountFrom makes a
 // Discount of them), as Redeemed defines it.
 func (o Ops) RedeemedTerms(code CouponCode, reference CheckoutReference) *sqlgen.RowFuture[Terms] {

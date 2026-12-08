@@ -147,7 +147,7 @@ func (w *world) settle(t *testing.T, h string, commit bool, n int) ([]inventory.
 		if commit {
 			f = get(o.Commit(holder(t, h), n))(t)
 		} else {
-			f = o.Release(holder(t, h))
+			f = o.Release(holder(t, h).Query())
 		}
 	})
 	if err != nil {

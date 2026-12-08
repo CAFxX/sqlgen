@@ -258,6 +258,12 @@ options fall"), and accepted it as soon as either alias was renamed: the analysi
 the alias's `OR` from the other CTE. Workaround: the `UPDATE`'s alias is `cart`. Wished: aliases resolved per CTE
 (each `WITH` item is its own scope).
 
+It came back in stage 4, in a CTE that updates the rows of a composed query and then writes another table
+(`orders.Conclude`: `UPDATE ... WHERE ... id IN (SELECT ... FROM (:order:sqlgen.Query) ...)` followed by an `INSERT`;
+`pricing.Unredeem`: two counters' updates after it): the words of the statements that follow (`insert`, `into`, the
+schema's name, the alias, `set`) were counted with the composed value, and the generator reported that no condition
+restricts the `UPDATE`. Reordering the conditions did not help. Workaround: the updated table has no alias.
+
 ### 20. A placeholder in a cast is typed by the cast on one path and by Go on the other (medium)
 
 `hashtextextended('orders.checkout:' || CAST(:buyer:int64 AS text) || ...)` ran on the wire path, which writes the
@@ -353,6 +359,13 @@ the statement that settles them (inventory's `LockPicked`, then `Settle`), so it
 It works and is bounded (by the limit of the sweep), but the types say nothing. Proposed: forwarding of a
 one-column array result as `Arg[[]T]`.
 
+Nor can an `Arg` be bound in a `kind: subquery`, so a value one step learns cannot parameterise a query another
+module composes. A notification of a payment names the payment only, and what follows concerns its order, its
+holder and its redemption's reference: instead of forwarding them, `payments.CheckoutOf(payment)` is composed into
+each effect (`inventory.Release`, `pricing.Unredeem`, `orders.Conclude` take a query). It keeps the delivery at one
+round trip, and costs a probe of the intent per effect and a second shape of `Release` for a caller with a plain
+holder (`Holder.Query()`).
+
 ### C5. Futures of a failed pipeline all return the pipeline's error
 
 Fine in principle (DOCS 3.4), but a use case that wants to report "which step failed" has to use `AssertionError.Label`,
@@ -388,6 +401,10 @@ finds the rule again by `errors.As` to `*AssertionError` and a string comparison
 constraint name the same way, so nothing is lost, but nothing is gained: a typed error is what the owner asked for.
 Proposed: `AssertRows(0).Fail(ErrAcyclic)` (the pipeline fails with an error that wraps `ErrAcyclic` and the
 `AssertionError`), so that `errors.Is` replaces the label.
+
+A refusal also cannot say why: the statement that moves a payment either moves one row or none, and the reason a
+notification was refused (another amount, an unknown payment, too late) is worked out again by a second statement
+(`payments.Classify`).
 
 ### R3. One statement, one snapshot, however many writes it makes (medium, documentation)
 
@@ -456,5 +473,8 @@ and reports when another backend waits for it.
   or a twin fails a guard, the block is rolled back, and the read after it finds the order the first placed, all in
   the same round trip (`*RolledBackError` keeps the guard's `AssertionError` for `errors.As`). A refusal is answered
   the same way, so the use case has one path: read the order, else report what refused it.
+- Nested `p.Try` blocks made a webhook one round trip with no read before it: the outer block turns a repeat into an
+  answer (the inbox's key refuses it), the inner one undoes a change the payment cannot take while the notification
+  stays, and the statements after them classify and read what came of it (`app.Payments.Notify`).
 - `testpg.Rehearsal`: a write case that ends with `p.Abort` runs every statement and leaves the data as it was, so
   the plan test measures the checkout on the cart it reads, not on the closed cart it leaves.

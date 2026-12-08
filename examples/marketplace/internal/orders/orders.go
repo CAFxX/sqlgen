@@ -52,6 +52,17 @@ type (
 	Suborder   = ordersdb.Suborder
 	OrderLine  = ordersdb.OrderLine
 	OrderEvent = ordersdb.OrderEvent
+	Item       = ordersdb.Item
+)
+
+// Conclusion is how a placed order ends: it is concluded once.
+type Conclusion string
+
+const (
+	// Paid: the payment of the order was captured.
+	Paid Conclusion = "paid"
+	// Canceled: the order's payment ended without money; nothing is owed and nothing will ship.
+	Canceled Conclusion = "canceled"
 )
 
 // The bounds of the module; the database states the first two as well.
@@ -142,6 +153,7 @@ const (
 	labelCartChanged = "orders: the cart is as the buyer saw it"
 	labelEmpty       = "orders: the cart has lines"
 	labelNotOnSale   = "orders: the listing is on sale"
+	labelConclude    = "orders: the order is placed and not concluded"
 )
 
 // RuleReadCommitted is the label of the assertion that fails a checkout in a transaction that is
@@ -248,6 +260,10 @@ func NewRequest(key IdempotencyKey, revision int64, coupon *pricing.CouponCode,
 
 // Key is the request's idempotency key.
 func (r Request) Key() IdempotencyKey { return r.key }
+
+// Due is the amount the buyer was shown and agreed to pay: what an order placed for the request
+// costs.
+func (r Request) Due() Money { return r.due }
 
 // Coupon is the request's coupon: nil when it has none.
 func (r Request) Coupon() *pricing.CouponCode {
@@ -440,4 +456,17 @@ func (o Ops) Lines(buyer int64, order platform.PublicID) *sqlgen.SliceFuture[Ord
 // Events reads the history of the buyer's order, oldest first (at most MaxOrderEvents).
 func (o Ops) Events(buyer int64, order platform.PublicID) *sqlgen.SliceFuture[OrderEvent] {
 	return o.pl.EventsOf(int64(o.tenant), buyer, order, MaxOrderEvents)
+}
+
+// Conclude ends the placed order that order names (a query with a column order_id, as
+// payments.CheckoutOf is) and appends the event that says so. It must be placed: an order that was
+// concluded already fails the pipeline.
+func (o Ops) Conclude(order sqlgen.Query, c Conclusion) *sqlgen.ExecFuture {
+	return o.pl.Conclude(string(c), int64(o.tenant), order).AssertRows(1).Label(labelConclude)
+}
+
+// Items reads what the order that order names (a query with a column order_id) bought, by variant
+// and seller (at most MaxCartLines).
+func (o Ops) Items(order sqlgen.Query) *sqlgen.SliceFuture[Item] {
+	return o.pl.Items(int64(o.tenant), order, MaxCartLines)
 }

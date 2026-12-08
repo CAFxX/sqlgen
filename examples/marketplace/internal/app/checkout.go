@@ -8,6 +8,7 @@ import (
 	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/inventory"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/orders"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/payments"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/pricing"
 )
@@ -79,10 +80,11 @@ func (a *App) Cart(ctx context.Context, tenant platform.TenantID, buyer int64,
 	return page, err
 }
 
-// Placed is the answer to a checkout: the order placed for the request, and whether an earlier
-// checkout of the same request (a retry, or a twin that ran at the same time) placed it.
+// Placed is the answer to a checkout: the order placed for the request, its payment, and whether an
+// earlier checkout of the same request (a retry, or a twin that ran at the same time) placed it.
 type Placed struct {
 	Order    orders.Order
+	Payment  platform.PublicID // what Payments.Advance and the provider's notifications name
 	Replayed bool
 }
 
@@ -93,9 +95,10 @@ type Placed struct {
 //     it, and locks it (twins of a request take turns from here); pricing redeems the coupon;
 //     inventory holds the cart's demand for the payment window; orders places the order, its
 //     suborders, its lines and its first event, and closes the cart, if every line is held and
-//     the total is the request's amount;
-//  2. orders reads the order placed under the key, and, when there is none, what the cart costs
-//     now (for PriceChanged to say).
+//     the total is the request's amount; payments opens the order's payment, for that total in
+//     the currency the buyer agreed to;
+//  2. orders reads the order placed under the key, payments its payment, and, when there is none,
+//     what the cart costs now (for PriceChanged to say).
 //
 // The block is where a failure is a business answer, not an error: a retry fails the guard that the
 // key is new, a twin that waited for the first finds the cart checked out, and the read after the
@@ -110,8 +113,8 @@ type Placed struct {
 // *orders.PriceChangedError with what the cart costs now, read after the block), pricing.AsRefusal
 // (CouponUnavailable, PartyLimitReached), inventory.AsRefusal (OutOfStock).
 //
-// Payment is not part of it: the hold lasts orders.PaymentWindow, and the seam for a payment step
-// (a DBOS workflow, or an outbox read by one) is the order this returns.
+// Taking the money is not part of it (a provider cannot be called inside a transaction): the hold
+// lasts orders.PaymentWindow, and Payments.Advance moves the payment this returns on.
 func (a *App) Checkout(ctx context.Context, tenant platform.TenantID, buyer int64,
 	r orders.Request) (Placed, error) {
 	var c checkout
@@ -131,14 +134,20 @@ func (a *App) Checkout(ctx context.Context, tenant platform.TenantID, buyer int6
 	case !r.PlacedBy(o):
 		return Placed{}, orders.ErrKeyReused
 	}
-	return Placed{Order: o, Replayed: c.placing.Err() != nil}, nil
+	payment, err := c.payment.Get()
+	if err != nil {
+		return Placed{}, err
+	}
+	return Placed{Order: o, Payment: payment, Replayed: c.placing.Err() != nil}, nil
 }
 
-// checkout is a checkout queued: the block that places the order, the read of the order placed
-// under the key after it and, when there is none, the read of what the cart costs now.
+// checkout is a checkout queued: the block that places the order, the reads of the order placed
+// under the key and of its payment after it and, when there is none, the read of what the cart
+// costs now.
 type checkout struct {
 	placing *sqlgen.Try[*sqlgen.Pipeline]
 	order   *sqlgen.RowFuture[orders.Order]
+	payment *sqlgen.RowFuture[platform.PublicID]
 	total   *sqlgen.RowFuture[orders.CartTotal]
 }
 
@@ -160,6 +169,7 @@ func (c checkout) refusal() error {
 // queueCheckout queues the script of Checkout.
 func queueCheckout(p *sqlgen.Pipeline, tenant platform.TenantID, buyer int64,
 	r orders.Request) (c checkout, err error) {
+	placed := orders.PlacedOrder(tenant, buyer, r.Key())
 	c.placing = p.Try(func(p *sqlgen.Pipeline) {
 		placing := orders.In(p, tenant).Checkout(buyer, r)
 		if code := r.Coupon(); code != nil {
@@ -168,8 +178,11 @@ func queueCheckout(p *sqlgen.Pipeline, tenant platform.TenantID, buyer int64,
 		_, err = inventory.In(p, tenant).Reserve(placing.Holder(), orders.PaymentWindow,
 			placing.Demand())
 		placing.Place()
+		payments.In(p, tenant).Open(placed, r.Due().Currency(), string(placing.Holder()),
+			orders.PaymentWindow)
 	})
 	c.order = orders.In(p, tenant).PlacedUnder(buyer, r.Key())
+	c.payment = payments.In(p, tenant).Of(placed)
 	p.If(c.order.NotFound(), func(p *sqlgen.Pipeline) {
 		c.total = orders.In(p, tenant).CartTotal(buyer, r.Coupon())
 	})

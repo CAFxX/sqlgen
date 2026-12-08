@@ -380,7 +380,48 @@ statements:
       ORDER BY e.sequence
       LIMIT :limit:int64
 
-  # ---- Public query contract (see contract.go) ----
+  # An order leaves 'placed' once: the status moves and the event that says so is appended in one
+  # statement. No row when the order (:order, a query with a column order_id) is not placed. (The
+  # updated table has no alias: DOGFOOD.md, finding 19.)
+  - name: Conclude
+    kind: exec
+    sql: |
+      WITH concluded AS (
+        UPDATE orders.orders SET status = :status:string
+        WHERE tenant_id = :tenant_id:int64 AND status = 'placed'
+          AND id = ANY (ARRAY(SELECT s.order_id FROM (:order:sqlgen.Query) AS s))
+        RETURNING id
+      )
+      INSERT INTO orders.order_events (tenant_id, order_id, sequence, kind, occurred_at)
+      SELECT :tenant_id, c.id,
+             (SELECT max(e.sequence) + 1 FROM orders.order_events e
+              WHERE e.tenant_id = :tenant_id AND e.order_id = c.id),
+             :status, statement_timestamp()
+      FROM concluded c
+
+  # What the order (:order, a query with a column order_id) bought, added up over the listings of a
+  # seller that offer one variant: what was held for it, and what leaves the shelf for it.
+  - name: Items
+    kind: many
+    result_type: Item
+    sql: |
+      SELECT l.variant_id:int64, l.seller_id:int64, sum(l.quantity)::bigint AS quantity:int64
+      FROM orders.order_lines l
+      WHERE l.tenant_id = :tenant_id:int64
+        AND l.order_id = ANY (ARRAY(SELECT s.order_id FROM (:order:sqlgen.Query) AS s))
+      GROUP BY l.variant_id, l.seller_id
+      ORDER BY l.variant_id, l.seller_id
+      LIMIT :limit:int64
+
+  # ---- Public query contracts (see contract.go) ----
+
+  - name: PlacedOrder
+    kind: subquery
+    sql: |
+      SELECT o.id AS order_id, o.total_minor
+      FROM orders.orders o
+      WHERE o.tenant_id = :tenant_id:int64 AND o.buyer_party_id = :buyer:int64
+        AND o.idempotency_key = :key:string
 
   - name: Demand
     kind: subquery

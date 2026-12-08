@@ -72,7 +72,7 @@ func TestWritesTakeTurnsWithTheWriteInFlight(t *testing.T) {
 		}
 		var released *sqlgen.SliceFuture[inventory.Settled]
 		err := w.race(t, func(o inventory.Ops) { get(o.Commit(holder(t, "cart"), 1))(t) },
-			func(o inventory.Ops) { released = o.Release(holder(t, "cart")) })
+			func(o inventory.Ops) { released = o.Release(holder(t, "cart").Query()) })
 		if err != nil {
 			t.Fatalf("the release: %v", err)
 		}
@@ -103,7 +103,7 @@ func TestWritesTakeTurnsWithTheWriteInFlight(t *testing.T) {
 		if err := w.reserve("cart-2", soon, w.line(0, 0, 1)); err != nil {
 			t.Fatal(err)
 		}
-		err := w.race(t, func(o inventory.Ops) { o.Release(holder(t, "cart-2")) },
+		err := w.race(t, func(o inventory.Ops) { o.Release(holder(t, "cart-2").Query()) },
 			func(o inventory.Ops) { get(o.Commit(holder(t, "cart-2"), 1))(t) })
 		if refusal(err) != inventory.NothingToCommit {
 			t.Fatalf("the shipment: %v", err)
@@ -418,7 +418,7 @@ func TestWritesRefuseSnapshotIsolation(t *testing.T) {
 		"Reserve": func(o inventory.Ops) {
 			o.Reserve(holder(t, "h"), soon, given(t, w.line(0, 0, 1)))
 		},
-		"Release":   func(o inventory.Ops) { o.Release(holder(t, "h")) },
+		"Release":   func(o inventory.Ops) { o.Release(holder(t, "h").Query()) },
 		"Commit":    func(o inventory.Ops) { get(o.Commit(holder(t, "h"), 1))(t) },
 		"ExpireDue": func(o inventory.Ops) { o.ExpireDue(1) },
 	}

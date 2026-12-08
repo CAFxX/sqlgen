@@ -117,7 +117,9 @@ CREATE TABLE pricing.coupons (
 CREATE INDEX coupons_by_promotion ON pricing.coupons (tenant_id, promotion_id);
 
 -- One row per redemption: who, which coupon, and what for (reference: the checkout that redeemed
--- it, which cannot redeem the same coupon twice).
+-- it, which cannot redeem the same coupon twice). A redemption whose checkout bought nothing in the
+-- end (its payment was not captured) is given back once: returned_at says when, and the counters
+-- no longer count it. The row stays.
 CREATE TABLE pricing.redemptions (
     tenant_id   bigint      NOT NULL,
     id          bigint      GENERATED ALWAYS AS IDENTITY,
@@ -125,12 +127,14 @@ CREATE TABLE pricing.redemptions (
     party_id    bigint      NOT NULL,
     reference   text        NOT NULL CHECK (reference <> '' AND char_length(reference) <= 100),
     redeemed_at timestamptz NOT NULL DEFAULT statement_timestamp(),
+    returned_at timestamptz,
     PRIMARY KEY (tenant_id, id),
     UNIQUE (tenant_id, coupon_id, reference),
     FOREIGN KEY (tenant_id, coupon_id) REFERENCES pricing.coupons (tenant_id, id),
     FOREIGN KEY (tenant_id, party_id) REFERENCES tenants.parties (tenant_id, id)
 );
 CREATE INDEX redemptions_by_party ON pricing.redemptions (tenant_id, coupon_id, party_id);
+CREATE INDEX redemptions_by_reference ON pricing.redemptions (tenant_id, reference);
 
 -- How often each party has redeemed a coupon, with the coupon's limit per party (the foreign key
 -- keeps the copy the coupon's). The statement that records a redemption adds one here, and the
@@ -148,9 +152,10 @@ CREATE TABLE pricing.coupon_parties (
     CONSTRAINT redemptions_within_party_limit CHECK (redeemed_count <= max_per_party)
 );
 
--- Redemptions are a record: the roles of the application can add one and never change or remove
--- one.
+-- Redemptions are a record: the roles of the application can add one, say that it was given back,
+-- and change nothing else or remove it.
 REVOKE UPDATE ON pricing.redemptions FROM marketplace_app, marketplace_operator;
+GRANT UPDATE (returned_at) ON pricing.redemptions TO marketplace_app, marketplace_operator;
 
 -- Row-level security: see platform/migrations/001_tenant_context.sql.
 ALTER TABLE pricing.listing_prices ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY,

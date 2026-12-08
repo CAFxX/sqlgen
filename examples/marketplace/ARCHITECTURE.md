@@ -36,7 +36,7 @@ A deployment turns PostgreSQL's JIT off for the database (`ALTER DATABASE <datab
 | pricing | `pricing` | effective-dated prices, promotions, coupons, redemptions | 3a | sellers |
 | inventory | `inventory` | stock balances, movement ledger, reservations | 3a | catalog, sellers |
 | orders | `orders` | carts, checkout idempotency, orders, suborders, snapshots | 3b | tenants, catalog, sellers, pricing, inventory |
-| payments | `payments` | intents, append-only events (event sourced), projection, refunds, provider inbox | 4 | orders |
+| payments | `payments` | intents (the projection), append-only events (event sourced), the inbox of provider notifications | 4 | orders |
 | ledger | `ledger` | double-entry accounts, journals, postings, payouts | 5 | orders, payments |
 | fulfillment | `fulfillment` | shipments, returns, inspections, restocking | 5 | orders, inventory |
 | integration | `integration` | transactional outbox, webhook delivery | 6 | orders |
@@ -91,11 +91,12 @@ noted) and why they are safe to reference:
 | Key table | Referenced by | Why stable |
 |---|---|---|
 | `tenants.tenants (id)` | every tenant-owned root table | a tenant is never deleted |
-| `tenants.parties (tenant_id, id)` | sellers, later orders (buyer), payments | parties are never deleted, only disabled |
+| `tenants.parties (tenant_id, id)` | sellers, later orders (buyer) | parties are never deleted, only disabled |
 | `tenants.users (tenant_id, id)` | audit (actor), later orders | users are disabled, not deleted |
 | `catalog.variants (tenant_id, id)` | sellers.listings, later inventory, orders | retired by product status, never deleted |
 | `catalog.products`, `catalog.categories` | later pricing, orders snapshots | same |
 | `sellers.listings (tenant_id, id)`, `sellers.sellers` | later pricing, inventory, orders | listings are never deleted |
+| `orders.orders (tenant_id, id)` | payments | an order is never deleted; only its status changes |
 
 Rules: the **referencing** module's migration declares the constraint (it needs the integrity, it owns the
 column); the referenced module commits to never changing or deleting those rows (no cascades across modules: every
@@ -127,7 +128,7 @@ it (an order line cannot point at a listing of another marketplace).
 - **Row-level security as defense in depth.** Every tenant table has `ENABLE` and `FORCE ROW LEVEL SECURITY` and one
   policy, `USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::bigint)`, for reads and (having no
   `WITH CHECK` of its own) for writes. Its module's migration spells out two plain statements per table (the
-  `ALTER TABLE` and the `CREATE POLICY`, 21 times over): no helper function, because a function is stored code, and no
+  `ALTER TABLE` and the `CREATE POLICY`): no helper function, because a function is stored code, and no
   generator, because the repetition is short, greppable and checked (`TestEveryTenantTableFollowsTheTenancyRules`
   fails for a table that lacks the pair or words it differently). With no tenant context the setting is NULL, the
   policy is false, and the table reads as empty and refuses writes: default deny. `tenants.tenants` is read-only for
@@ -292,9 +293,11 @@ it (an order line cannot point at a listing of another marketplace).
   the attempt it retries and finds it: `TestWritesTakeTurnsWithTheWriteInFlight`) and then one statement: a CTE checks
   that the coupon and its promotion are live and the reference unused, the party counter and the coupon counter are
   incremented, and the redemption is inserted. The violation of either limit is a named constraint, so of any number of
-  concurrent redemptions exactly as many succeed as the limits allow. The roles of the application cannot update
-  redemptions. The discount is computed in the one statement of `PricedOffers`, exact and rounded down, and an exact
-  big-integer oracle in the tests gives the same cents (`TestTheQuoteTakesOffExactlyWhatTheOracleSays`).
+  concurrent redemptions exactly as many succeed as the limits allow. A canceled order gives its redemption back
+  (`Unredeem`, once: the row stays, marked `returned_at`, and both counters go down), and its reference does not
+  redeem that coupon again. Of a redemption the roles of the application can update that mark only. The discount is
+  computed in the one statement of `PricedOffers`, exact and rounded down, and an exact big-integer oracle in the tests
+  gives the same cents (`TestTheQuoteTakesOffExactlyWhatTheOracleSays`).
 - **Stock** (inventory): `inventory.stock_items` holds one balance per (variant, seller location) and
   `inventory.stock_movements` is the append-only ledger: replaying it gives `on_hand` and `reserved` exactly
   (`Reconcile`; `TestTheLedgerReplaysToTheBalances` replays random histories against an independent model). `reserved`
@@ -333,39 +336,51 @@ it (an order line cannot point at a listing of another marketplace).
   Every total is a `CHECK` of its row (`orders_total_is_subtotal_less_discount`, the suborders' and the lines' own),
   and the unique keys say one order per cart and per `(buyer, idempotency key)`. **The order's history** is
   `orders.order_events`, an append-only event log (not event sourcing: the order's row is its state), numbered per
-  order; the placement appends `placed` in its statement and the order page shows the history in its round trip. Later
-  stages add their kinds (paid, shipped). Orders, suborders, lines and events cannot be updated or deleted by the
-  roles of the application (`TestAnOrderIsARecord`).
+  order; the placement appends `placed` in its statement and the order page shows the history in its round trip. Its
+  payment concludes it, `paid` or `canceled`, once (`Conclude` moves the status from `placed` and appends the event
+  in one statement); later stages add their kinds (shipped). Of an order the roles of the application can update the
+  status only; suborders, lines and events they cannot update, and none of them can they delete
+  (`TestAnOrderIsARecord`).
+- **Payments** (event sourced): `payments.events` is the history, append-only by privilege, and `payments.intents` is
+  its projection, written by the same statement (`Move`: the intent moves and the event is appended), so that
+  `payments.Replay` of the events is the intent's state and version. The table of transitions is a Go value that the
+  statement receives (`status IN (:from)`). No state is entered twice (the graph has no cycle,
+  `TestTransitions`), so the check of the current state is the whole optimistic check: no expected version is passed.
+  One intent per order, of the order's own total; the provider and its id of the payment are fixed by its first
+  answer. A notification is kept once per `(provider, event id)` with the verified bytes and what came of it
+  (`applied`, `stale`, `rejected` and why).
 - **Idempotency convention**: an operation that a client or a job may repeat carries a natural key that is unique per
   tenant, and a bulk statement is an upsert by it; a single-entity registration (a party, a seller) is
   duplicate-guarded instead: the repeat fails on the unique key and the caller reads the row. The keys: `external_ref`
   of a party, slug of a product, `seller_sku` of a listing, `(tenant, buyer, idempotency_key)` plus a request
-  fingerprint (SHA-256 of the revision, the coupon and the amount) for a checkout; later `(workflow_id, effect)` for
-  durable effects, the provider event id for webhooks. A retried bulk import returns the same ids
+  fingerprint (SHA-256 of the revision, the coupon and the amount) for a checkout, the provider event id for a
+  notification, `payment:<id>:authorize`, `capture` or `void` for the calls to a provider; later
+  `(workflow_id, effect)` for durable effects. A retried bulk import returns the same ids
   (`TestImportsAreIdempotent`).
 - **Retries** (a client that repeats a write after a lost answer; `platform.DB.Write`'s own retry reruns a
   transaction that rolled back, so it repeats nothing): a price change to the price in force changes nothing and
   records no audit entry; a receipt or adjustment with a reference already told is refused (`DuplicateReference`),
   so nothing is counted twice; a redemption with the same coupon and `CheckoutReference` finds the first and records
-  nothing; a repeated reservation of an item the holder holds is refused (`AlreadyHeld`), a repeated `Release`
-  releases nothing, and a repeated `Commit` finds nothing to ship (`NothingToCommit`); a repeated checkout answers
-  the order the first placed (`Placed.Replayed`), and one under the same key for another request is refused
-  (`KeyReused`). `CreatePromotion` and `CreateCoupon` have no key of the caller's: a coupon's code is unique, so a
-  repeat is refused, but a repeated promotion is a second one (and takes a place among the 20 automatic ones); a
-  caller that cannot tell whether its creation committed lists the promotions (`Promotions`) before it creates
-  again.
+  nothing, and a repeated `Unredeem` gives nothing back; a repeated reservation of an item the holder holds is refused
+  (`AlreadyHeld`), a repeated `Release` releases nothing, and a repeated `Commit` finds nothing to ship
+  (`NothingToCommit`); a repeated checkout answers the order the first placed (`Placed.Replayed`), and one under the
+  same key for another request is refused (`KeyReused`). `CreatePromotion` and `CreateCoupon` have no key of the
+  caller's: a coupon's code is unique, so a repeat is refused, but a repeated promotion is a second one (and takes a
+  place among the 20 automatic ones); a caller that cannot tell whether its creation committed lists the promotions
+  (`Promotions`) before it creates again.
 - **Soft retire, not delete**: referenced rows are retired by status, and the module's statements delete nothing they
   count or record from. Privileges hold it where a deletion would break a rule: the audit log, the stock ledger and
   reservations, prices, redemptions, promotions, coupons and their counters, the stock balances and the sizes of
-  products cannot be deleted (or truncated) by the application and operator roles, and the audit log, the ledger and
-  redemptions not updated either; the owner role could. The other tables keep the default DELETE grant (no statement
-  uses it): `TestEveryTenantTableFollowsTheTenancyRules` pins every privilege of both roles on every table.
+  products, intents, payment events and notifications cannot be deleted (or truncated) by the application and
+  operator roles, and the audit log, the ledger and the payment events not updated either; the owner role could. The
+  other tables keep the default DELETE grant (no statement uses it): `TestEveryTenantTableFollowsTheTenancyRules` pins
+  every privilege of both roles on every table.
 - **What shoppers may know of a product**: one on sale has a page and appears in searches and related products. Where
   it is part of a bundle, a retired one that was on sale (`products.activated_at`) keeps its title and quantity but no
   id; one that never was, a draft or a draft that was retired, shows its quantity only. The catalog's query withholds
   the rest, so it never leaves the module (`TestProductPageShowsNothingNeverOnSale`).
 
-### What the database guarantees (pricing, inventory, orders, the sizes of the catalog)
+### What the database guarantees (pricing, inventory, orders, payments, the sizes of the catalog)
 
 The migrations of these modules hold declarative DDL only: tables, columns, `CHECK`, `UNIQUE`, foreign keys (composite,
 with the tenant), partial and unique indexes, RLS and `GRANT`/`REVOKE`; no function, trigger, procedure or extension
@@ -380,8 +395,10 @@ which:
   buyer and 100 lines per cart, one order per cart and per buyer's key, the totals of each order, suborder and line
   (each the row's own subtotal less its discounts), a line's suborder of the same order and seller (a composite
   foreign key), and what privileges say:
-  nobody but the owner of the tables updates or deletes a movement, a redemption, a price or an order, its suborders
-  and its lines (only the period of a price and the status and settlement time of a reservation can be updated), and
+  nobody but the owner of the tables deletes a movement, a redemption, a price, an order, its suborders and lines, a
+  payment, its events or a notification, or updates more of them than the period of a price, the status and settlement
+  time of a reservation, the mark of a redemption given back, the status of an order, the state of an intent (not its
+  amount, currency or order) and what came of a notification; and
   no role of the application may delete or
   truncate a row of these tables or a counter of `product_sizes` (`TestEveryTenantTableFollowsTheTenancyRules` pins
   them). The tenant's rows are isolated by RLS as everywhere else.
@@ -389,7 +406,9 @@ which:
   Go's `internal` rule): that a counter is the number of rows it counts, that a balance is the sum of its movements,
   that a hold is promised only with room, shipped only unexpired and with the units on the shelf, ended once, that
   the bundle graph has no cycle and every bundle expands within the read bounds, that a redemption is counted
-  against both limits exactly once, that a price changes only by ending the open period and starting the next (so
+  against both limits exactly once and given back at most once, that a payment moves only as the table of
+  transitions says, with its event, and that what a state means for the order, its stock and its coupon happens in
+  the same transaction, that a price changes only by ending the open period and starting the next (so
   that the periods of a listing never overlap), that every asking price written has its period (sellers cannot write
   one without `pricing.FollowAskingPrices`), that a cart's counter is its lines and every change moves its revision
   on, that an order is placed only of the cart the buyer saw, of lines on sale and priced, with its stock held and
@@ -746,6 +765,8 @@ c.placing = p.Try(func(p *sqlgen.Pipeline) {
     _, err = inventory.In(p, tenant).Reserve(placing.Holder(), orders.PaymentWindow,
         placing.Demand())
     placing.Place() // the order, its suborders, lines and first event; closes the cart
+    payments.In(p, tenant).Open(orders.PlacedOrder(tenant, buyer, r.Key()), r.Due().Currency(),
+        string(placing.Holder()), orders.PaymentWindow)
 })
 c.order = orders.In(p, tenant).PlacedUnder(buyer, r.Key())
 p.If(c.order.NotFound(), func(p *sqlgen.Pipeline) { // refused: what the cart costs now
@@ -775,9 +796,10 @@ share, a full cart) and the assertions of a change of the cart, which has no blo
 found. The checkout's statements: orders' four guards (the READ COMMITTED check, the key unused, the cart at its
 revision and locked, not empty), pricing's four (with a coupon), inventory's seven (its check, the holder's lock, the
 items' lock, the lazy expiry's lock and settlement, the holder's room, the reservation), the placement and its three
-conditional aborts, the read of the order and, on a refusal, of the cart's total, and the block's savepoint. Three
-READ COMMITTED checks run where one would do, because each module guards its own steps (DOGFOOD R5). The sequential
-path runs the same steps a statement at a time and answers the same (`TestTheSequentialPathChecksOutAsTheWirePathDoes`).
+conditional aborts, the payment's intent, the read of the order and, on a refusal, of the cart's total, and the block's
+savepoint. Three READ COMMITTED checks run where one would do, because each module guards its own steps (DOGFOOD R5).
+The sequential path runs the same steps a statement at a time and answers the same
+(`TestTheSequentialPathChecksOutAsTheWirePathDoes`).
 
 **Where `p.Try` is used, and why only there.** The block makes a failure an answer: when a guard fails (the key
 placed an order, the cart changed, the stock or the coupon refused, the placement refused), the block is rolled back
@@ -805,10 +827,56 @@ step before it (`WHERE listing_id = ANY (ARRAY(SELECT listing_id FROM lines))`, 
 materialized CTE; whatever the planner knows, the work is the cart's (`TestCommerceWorkGrowsWithTheDataWhateverThe
 PlannerKnows` rehearses the checkout, rolled back, so that its statements are measured on the cart they read).
 
-**Payments** are not part of it. The stock is held for `orders.PaymentWindow` (30 minutes) and the coupon is redeemed;
-the order is the seam: stage 4 writes the payment's intent, or the row of an outbox or a durable workflow's queue, as
-one more step of the same pipeline, and a payment that never comes lets the hold expire (inventory's lazy expiry and
-sweep). Nothing here calls a provider.
+**The payment** is opened in the checkout's block (`Open` composes `orders.PlacedOrder`, so that the amount is the
+order's own total, which the placement proved to be the amount the buyer was shown): there is no order without its
+payment, and a retry finds both. Nothing here calls a provider. The stock is held and the coupon redeemed for
+`orders.PaymentWindow` (30 minutes), and what happens to them is the payment's business (7.8).
+
+### 7.8 Payments: two ways forward, one place for what a state does
+
+```
+requires_authorization -> authorization_pending -> authorized -> capturing -> captured
+            |                      |                  |              |
+            +----------------------+                  |              +-> failed
+            |  declined, expired                      +-> voided
+```
+
+(`requires_authorization` also moves to `authorized` directly.) A payment moves on in two ways, which may race each
+other and themselves and are safe to repeat:
+
+- `app.Payments.Advance`, a worker's step: one round trip reads the payment and its order's lines, the provider is
+  called **outside any transaction**, and one round trip records the answer. An authorization is asked for or, once
+  asked, looked up; past the window it is given up. An authorized payment begins its capture by taking the units off
+  the shelf (`inventory.Commit`); if they cannot ship it is voided instead. A capturing one is captured.
+- `app.Payments.Notify`, a provider's notification: HMAC-SHA256 over the raw bytes, then one round trip that keeps
+  the event once, applies it if the payment can still take it, says what came of it and does what follows. The whole
+  delivery is a `p.Try` block (a repeat is refused by the inbox's key and rolled back), and the change is a block
+  inside it (a stale or ill-fitting one is undone while the notification is kept).
+
+What a state means is in one function, `queueChange`, queued in the transaction of the change: `captured` makes the
+order paid; `declined`, `expired`, `voided` and `failed` cancel it and give back the coupon and the stock (the holds,
+or after a failed capture the units, received again as `payment:<id>`). Because a state is entered at most once, each
+effect happens at most once, whoever gets there first. The effects find the order by the payment as a query
+(`payments.CheckoutOf`), so a notification needs no read before it writes. The coupon is locked before the stock, as
+in the checkout.
+
+**Unanswered calls.** An error from the provider concludes nothing: the payment stays where it is and the next step
+repeats the call under the same idempotency key, or asks (`Retrieve`). A payment is given up only after the provider
+confirms a `Void`, which is final there, so money cannot arrive afterwards for a canceled order. An answer that does
+not fit (another amount, currency or provider payment, a state that makes no sense) changes nothing and is
+`app.ErrUnconfirmed`, for a person to look at; a notification that does not fit is kept as `rejected`.
+`payments.Provider` states what an adapter must do (idempotency keys kept while a payment is open, the final void);
+`payments/fakepay` is the only implementation, a scripted provider in memory with a mailbox of notifications. An order
+that costs nothing passes the same states with no provider called.
+
+The invariants (the amount the buyer saw, one capture, nothing concluded from silence, the state is the replay of the
+events, stock and coupon given back exactly once) are checked after every action of seeded random interleavings of
+workers, provider faults, repeated and reordered notifications and elapsed windows, including a step that overtakes
+another between its provider call and its record (`TestPaymentsHoldUnderAnyInterleaving`).
+
+**Not built yet** (stage 4, second part): nothing calls `Advance` on its own. Until the durable workflow exists, a
+payment moves only when a caller or a notification moves it: an unpaid order keeps its coupon, and its holds run out
+by inventory's own expiry. There is no HTTP endpoint for notifications and no adapter of a real provider.
 
 ## 8. The pipeline-first rule of thumb
 
@@ -823,7 +891,7 @@ sweep). Nothing here calls a provider.
 | one query, nothing else | still `Read`: the tenant context needs the transaction, and the transaction costs no extra turn |
 | rows to consume one by one, or too many to hold | `Module.Stream...` inside `ReadTx` |
 | a statement that must lock rows in a stable order | a lock first, `SELECT ... ORDER BY id FOR NO KEY UPDATE` (a statement: `LockProducts`; a CTE: `ActivateProducts`): an `ASC` presort orders the rows a statement binds, not those its plan scans |
-| an action that cannot be inside the database transaction (a provider call) | outside it, with the effect recorded under an idempotency key (stage 4) |
+| an action that cannot be inside the database transaction (a provider call) | outside it, under an idempotency key, with the answer recorded in a transaction of its own (7.8) |
 
 ## 9. Observability
 
@@ -903,7 +971,7 @@ client of the modules, not a shortcut around them.
     flight) and, as a statement of its own so that it takes a fresh snapshot, pauses the listings. A trigger would have
     kept the rule against any writer; the choice is statements (see "What the database guarantees").
 11. **Dependencies**: no third-party dependency beyond pgx (through pgxwire) and the repository's own `verify`; DBOS
-    arrives in stage 4 as the only addition.
+    is to be the only addition (stage 4, second part).
 12. **Public ids are a `uuidv7()` column**, not encrypted keys or hashids: no key to manage, nothing to decode, ordered
     index inserts; the price is one unique index per exposed table and a resolving step.
 13. **Search is a module without tables.** The composed page belongs to none of catalog, sellers or tenants; putting
@@ -921,8 +989,10 @@ client of the modules, not a shortcut around them.
    (`pricing.Redeemed`, a query, is a slot of the statement that places the order); a retry never reserves again (the
    key's guard answers it before inventory is asked); a holder and a redemption's reference are the checkout's name,
    `checkout:<buyer>:<key>`, a namespace of their own. The write-off while promised is still open (section 15).
-4. **Payments and DBOS**: event-sourced payments, webhook inbox, `dbos.enqueue_workflow` from the checkout
-   transaction, durable messages, idempotent effects.
+4. **Payments and DBOS**: built are the event-sourced payments, the intent opened by the checkout, the inbox of
+   signed notifications, the provider's interface with its simulator, and the effects of each state (7.8). To come:
+   DBOS (`dbos.enqueue_workflow` in the checkout's transaction, durable messages from the notification, the workflow
+   that calls `Advance`).
 5. **Ledger and fulfillment**: double-entry journals that balance by construction (a posting row carries the debit
    account, the credit account and one amount), shipments, returns, refunds, payouts.
 6. **Background and analytics**: imports, outbox dispatch, reconciliation, projections, streaming exports.
@@ -944,6 +1014,12 @@ client of the modules, not a shortcut around them.
 - **A write-off while units are promised** (inventory): an adjustment that would leave more promised than the shelf
   and the backorder limit cover is refused (`AdjustRefused`). Ending the cheapest holds, or backordering their
   orders, is a decision of the order's lifecycle (stage 4 or 5).
+- **A backorder at capture**: units are taken off the shelf when the capture begins, and units promised ahead of their
+  delivery are not there, so such an order is voided and canceled although the marketplace allows the backorder. No
+  money is taken for goods that are not there; selling them needs a capture that waits for the delivery (stage 5).
+- **A decline** cancels the order (and frees its stock and coupon). Leaving the buyer another attempt within the
+  window means a state that returns to `requires_authorization`: the table of transitions, `queueChange`, and an
+  expected version in `Move`, because a state could then be entered twice.
 - **One coupon per checkout**: the request carries at most one; stacking needs an order between coupons.
 - **Holder kinds**: the checkout's holds are named `checkout:<buyer>:<key>`; a typed `Holder` per kind of holder
   (a checkout, a manual hold) would make collisions impossible rather than unlikely.

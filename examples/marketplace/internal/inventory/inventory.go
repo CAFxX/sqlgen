@@ -145,6 +145,9 @@ func NewHolder(s string) (Holder, error) {
 	return Holder(s), nil
 }
 
+// Query is the holder as the query Release reads (a column holder, one row).
+func (h Holder) Query() sqlgen.Query { return inventorydb.NamedQuery(string(h)) }
+
 // Ops is the view of a pipeline for one tenant: every statement it queues carries that tenant's id.
 type Ops struct {
 	pl     *inventorydb.Pipeline
@@ -308,11 +311,12 @@ func (o Ops) Reserve(holder Holder, life time.Duration,
 		int64(life/time.Second)).AssertFound().Label(labelReserve), nil
 }
 
-// Release gives back the holder's active reservations (nothing is wrong if it has none: a release
-// is idempotent) and returns the ids it released.
-func (o Ops) Release(holder Holder) *sqlgen.SliceFuture[Settled] {
+// Release gives back the active reservations of the holder that holder names (a query with a column
+// holder, of one row: Holder.Query, or another module's contract). Nothing is wrong if it has none
+// (a release is idempotent). It returns the ids it released.
+func (o Ops) Release(holder sqlgen.Query) *sqlgen.SliceFuture[Settled] {
 	o.requireReadCommitted()
-	return o.settle(inventorydb.PickHolderQuery(o.tenant, string(holder), MaxLines), "released")
+	return o.settle(inventorydb.PickHolderQuery(o.tenant, holder, MaxLines), "released")
 }
 
 // Commit ships the holder's n active reservations (the lines of its order): the units leave the
@@ -325,7 +329,7 @@ func (o Ops) Commit(holder Holder, n int) (*sqlgen.SliceFuture[Settled], error) 
 		return nil, bad("%d reservations to ship (1 to %d allowed)", n, MaxLines)
 	}
 	o.requireReadCommitted()
-	return o.settle(inventorydb.PickHolderQuery(o.tenant, string(holder), MaxLines),
+	return o.settle(inventorydb.PickHolderQuery(o.tenant, holder.Query(), MaxLines),
 		"committed").AssertRows(int64(n)).Label(labelCommit), nil
 }
 
