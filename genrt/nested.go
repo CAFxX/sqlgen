@@ -358,9 +358,7 @@ func (s *txScope) settle(ctx context.Context, tx *sql.Tx, keep bool) error {
 // lose dooms the transaction of the root level r: the savepoint statement what failed with err (after prior,
 // which may be nil), so what the transaction holds, or whether there still is one, is unknown.
 func (r *txScope) lose(what string, err, prior error) {
-	if IsRetryableTxError(err, false) || isRejectedUnexecuted(err) {
-		r.remember(err)
-	}
+	r.remember(err)
 	cause := fmt.Errorf("sqlgen: %s failed, so the whole transaction can only be rolled back: %w", what, err)
 	if prior != nil {
 		cause = fmt.Errorf("%w (after: %w)", cause, prior)

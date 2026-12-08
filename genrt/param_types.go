@@ -87,12 +87,12 @@ func (c *StmtCache) forgetParamTypes() {
 // them up again. It returns the one the failed operation cast with, nil when that operation cast with none
 // (or the driver names no operation): only a change of it can make running the batch again end otherwise.
 func (c *StmtCache) doubtParamTypes(ops []PipelineOp, err error) *paramShape {
-	var st interface{ SQLState() string }
 	var commit *CommitError
-	if c == nil || err == nil || errors.As(err, &commit) || errors.Is(err, ErrCommittedResultUnreadable) || !errors.As(err, &st) {
+	if c == nil || err == nil || errors.As(err, &commit) || errors.Is(err, ErrCommittedResultUnreadable) {
 		return nil
 	}
-	if stale, _ := staleStatement(err); !stale && !strings.HasPrefix(st.SQLState(), "22") && !strings.HasPrefix(st.SQLState(), "42") {
+	state, _ := sqlState(err)
+	if stale, _ := staleStatement(err); !stale && !strings.HasPrefix(state, "22") && !strings.HasPrefix(state, "42") {
 		return nil
 	}
 	var doubted []*paramShape

@@ -9,18 +9,13 @@ package genrt
 import (
 	"context"
 	"database/sql"
-	"database/sql/driver"
 	"errors"
 	"fmt"
-	"io"
-	"net"
 	"reflect"
 	stdruntime "runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 	"weak"
 )
 
@@ -485,9 +480,7 @@ func (s *txScope) observe(tx *sql.Tx, engine Engine, err error) {
 		}
 		return
 	}
-	if IsRetryableTxError(err, false) || isRejectedUnexecuted(err) {
-		r.remember(err)
-	}
+	r.remember(err)
 	if offTx || r.failure.Load() != nil {
 		return
 	}
@@ -556,15 +549,6 @@ func rowsUnread(engine Engine, err error) bool {
 	return strings.HasPrefix(err.Error(), "sql: ") || !isServerError(err)
 }
 
-// isServerError reports whether err carries the typed code of an error a database sent. Message texts are not
-// enough: a driver's complaint about a row it cannot decode quotes the data.
-func isServerError(err error) bool {
-	return walkErrors(err, func(e error) bool {
-		_, coded := serverCodeRefuses(e)
-		return coded
-	})
-}
-
 // offTxError is the failure of a database call made for a statement of a transaction on another connection of
 // the pool (preparing it): the attempt's own, retried if transient, and no news about the transaction.
 type offTxError struct{ err error }
@@ -580,8 +564,12 @@ func (tc *TxStmtCache) offTx(engine Engine, err error) error {
 	return tc.observe(engine, &offTxError{err})
 }
 
-// remember adds err to the scope's own errors, unless it is the latest one already.
+// remember adds err, which one of the runtime's own calls returned, to the scope's own errors if it asks for a
+// retry, unless it is the latest one already.
 func (s *txScope) remember(err error) {
+	if !retryableOwn(err, false) {
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if n := len(s.own); n > 0 && sameError(s.own[n-1], err) {
@@ -602,273 +590,6 @@ func (s *txScope) ownErrors() []error {
 func sameError(a, b error) bool {
 	t := reflect.TypeOf(a)
 	return t == reflect.TypeOf(b) && t.Comparable() && a == b
-}
-
-// isDatabaseError reports whether err, returned by one of sqlgen's database calls, can be the database's: not
-// an empty result, a use of a finished transaction, a canceled context (see observe), database/sql's own
-// complaint about arguments and scan destinations (whose text quotes data) or one of the runtime's verdicts (a
-// refusal, a failed assertion, an unresolved argument).
-func isDatabaseError(err error) bool {
-	if err == nil || errors.Is(err, sql.ErrNoRows) || errors.Is(err, sql.ErrTxDone) ||
-		isContextError(err) || errors.Is(err, ErrInvalidArgument) ||
-		errors.Is(err, ErrTxRollbackOnly) || errors.Is(err, ErrAssertionFailed) || errors.Is(err, ErrArgUnresolved) {
-		return false
-	}
-	return !strings.HasPrefix(err.Error(), "sql: ")
-}
-
-func isContextError(err error) bool {
-	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
-}
-
-// isConnectionError reports whether err means that the connection it was returned by is gone.
-func isConnectionError(err error) bool {
-	if errors.Is(err, driver.ErrBadConn) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-		return true
-	}
-	var netErr net.Error
-	if errors.As(err, &netErr) {
-		return true
-	}
-	// Drivers the runtime does not import, whose errors for this carry nothing but their exact text:
-	// go-sql-driver/mysql's ErrInvalidConn and pgx's pgconn.ErrConnClosed.
-	return walkErrors(err, func(e error) bool {
-		return e.Error() == "invalid connection" || e.Error() == "conn closed"
-	})
-}
-
-// damage is what a failed statement leaves of the transaction it ran in, whatever the level.
-type damage uint8
-
-const (
-	statementUndone    damage = iota // the statement alone is gone: the level it ran in goes on
-	levelAborted                     // the server takes nothing more until the transaction, or a savepoint, is rolled back
-	transactionAborted               // nothing but a rollback of the whole transaction is left
-)
-
-// damageOf classifies err, a database's error of a statement of engine run on tx. The whole transaction is gone
-// when the server rolled all of it back (so that later statements would run on their own), lost it or ends the
-// session, or when
-// rolling back to a savepoint would not do: PostgreSQL and YugabyteDB would let the transaction commit behind a
-// serialization failure, and the same statement would fail again; CockroachDB cannot always return to a
-// savepoint behind a canceled statement (query_canceled: a statement or transaction timeout, CANCEL QUERY).
-func damageOf(tx *sql.Tx, engine Engine, err error) damage {
-	if isConnectionError(err) {
-		return transactionAborted
-	}
-	switch engine {
-	case EngineSQLite:
-		return abortedIf(sqliteRolledBack(tx))
-	case EngineMySQL, EngineMariaDB:
-		return abortedIf(mysqlAborted(tx, mysqlErrorNumber(err)))
-	case EnginePostgres, EngineCockroachDB:
-	default: // only a descriptor built by hand names no engine: nothing says what the transaction still holds
-		return transactionAborted
-	}
-	state := sqlState(err)
-	switch {
-	case isTransactionRollback(err), endsSession(state), engine == EngineCockroachDB && state == "57014":
-		return transactionAborted
-	case state != "", // every error the server raises aborts the transaction block
-		IsRetryableTxError(err, false): // a driver that only has the message
-		return levelAborted
-	}
-	return statementUndone
-}
-
-// endsSession reports whether state is that of an error behind which PostgreSQL closes the connection: the
-// backend was terminated or the server is shutting down (class 57P), or a transaction timeout.
-func endsSession(state string) bool {
-	return strings.HasPrefix(state, "57P") || state == "25P03" || state == "25P04"
-}
-
-func abortedIf(gone bool) damage {
-	if gone {
-		return transactionAborted
-	}
-	return statementUndone
-}
-
-// isTransactionRollback reports whether err is of PostgreSQL's class 40, "transaction rollback": serialization
-// failures (CockroachDB's retry errors among them), deadlocks and statements of unknown completion.
-func isTransactionRollback(err error) bool {
-	if state := sqlState(err); state != "" {
-		return strings.HasPrefix(state, "40")
-	}
-	msg := strings.ToLower(err.Error()) // a driver that only has the message
-	for _, marker := range []string{"sqlstate 40", "deadlock detected", "could not serialize access", "restart transaction"} {
-		if strings.Contains(msg, marker) {
-			return true
-		}
-	}
-	return false
-}
-
-// mysqlAborted: the MySQL-family errors after which InnoDB (or TiDB) has rolled back the whole transaction.
-// Every other error undoes its statement only.
-func mysqlAborted(tx *sql.Tx, number int) bool {
-	switch number {
-	case 1213, // deadlock
-		1206,             // the lock table is full
-		1614,             // XA branch rolled back: deadlock
-		1020,             // MariaDB innodb_snapshot_isolation: record changed since last read
-		9007, 8022, 8028: // TiDB: write conflict, retryable KV error, schema changed
-		return true
-	case 1205: // lock wait timeout: the statement, unless the server runs with innodb_rollback_on_timeout
-		ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
-		defer cancel()
-		var whole string
-		if err := tx.QueryRowContext(ctx, "SELECT @@innodb_rollback_on_timeout").Scan(&whole); err != nil {
-			return true // cannot tell: assume the worst
-		}
-		return whole != "0" && !strings.EqualFold(whole, "OFF")
-	}
-	return false
-}
-
-const probeTimeout = 5 * time.Second
-
-// sqliteRolledBack asks SQLite whether the failed statement took the transaction with it (SQLITE_FULL, IOERR,
-// NOMEM, BUSY, INTERRUPT may, ON CONFLICT ROLLBACK and RAISE(ROLLBACK) do): BEGIN only succeeds outside a
-// transaction. It leaves the connection as it found it.
-func sqliteRolledBack(tx *sql.Tx) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
-	defer cancel()
-	_, err := tx.ExecContext(ctx, "BEGIN")
-	if err == nil {
-		_, _ = tx.ExecContext(ctx, "ROLLBACK")
-		return true
-	}
-	return !errors.Is(err, sql.ErrTxDone) && !strings.Contains(err.Error(), "within a transaction")
-}
-
-// walkErrors calls match on err and on everything it wraps until match returns true.
-func walkErrors(err error, match func(error) bool) bool {
-	if err == nil {
-		return false
-	}
-	if match(err) {
-		return true
-	}
-	switch w := err.(type) {
-	case interface{ Unwrap() error }:
-		return walkErrors(w.Unwrap(), match)
-	case interface{ Unwrap() []error }:
-		for _, e := range w.Unwrap() {
-			if walkErrors(e, match) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func sqlState(err error) string {
-	var st interface{ SQLState() string }
-	if errors.As(err, &st) {
-		return st.SQLState()
-	}
-	return ""
-}
-
-// driverField returns the integer field name of e when e is the type pkg.typ: the codes of a driver the
-// runtime does not import. Only used on error paths.
-func driverField(e error, pkg, typ, name string) (int, bool) {
-	v := reflect.ValueOf(e)
-	if v.Kind() != reflect.Pointer || v.IsNil() {
-		return 0, false
-	}
-	v = v.Elem()
-	if v.Kind() != reflect.Struct || v.Type().PkgPath() != pkg || v.Type().Name() != typ {
-		return 0, false
-	}
-	f := v.FieldByName(name)
-	if !f.IsValid() || !f.CanUint() {
-		return 0, false
-	}
-	return int(f.Uint()), true
-}
-
-// typedMySQLNumber is the MySQL error number e itself carries, 0 when it has none.
-func typedMySQLNumber(e error) int {
-	if num, ok := e.(interface{ Number() uint16 }); ok {
-		return int(num.Number())
-	}
-	n, _ := driverField(e, "github.com/go-sql-driver/mysql", "MySQLError", "Number")
-	return n
-}
-
-// mysqlErrorNumber is the MySQL error number of an error a MySQL-family statement returned.
-func mysqlErrorNumber(err error) (number int) {
-	if walkErrors(err, func(e error) bool {
-		if number = typedMySQLNumber(e); number == 0 {
-			if cd, ok := e.(interface{ Code() int }); ok {
-				number = cd.Code()
-			}
-		}
-		return number != 0
-	}) {
-		return number
-	}
-	msg := err.Error()
-	if i := strings.Index(msg, "Error "); i >= 0 {
-		digits := msg[i+len("Error "):]
-		if end := strings.IndexAny(digits, " :"); end > 0 {
-			number, _ = strconv.Atoi(digits[:end])
-		}
-	}
-	return number
-}
-
-// transientDatabaseCode reports whether err carries the typed code of a database driver for a transient
-// failure. It is the only evidence accepted from an error sqlgen did not produce itself: message texts,
-// connection errors and bare Code methods occur in errors that have nothing to do with the database.
-func transientDatabaseCode(err error) bool {
-	return walkErrors(err, func(e error) bool {
-		if st, ok := e.(interface{ SQLState() string }); ok {
-			switch st.SQLState() {
-			case "40001", "40P01", "55P03":
-				return true
-			}
-		}
-		if retryableMySQLNumber(typedMySQLNumber(e)) {
-			return true
-		}
-		cd, ok := e.(interface{ Code() int })
-		if !ok || !isModernSQLite(e) {
-			return false
-		}
-		low := cd.Code() & 0xFF
-		return low == 5 || low == 6
-	})
-}
-
-// isModernSQLite reports whether e is an error of modernc.org/sqlite.
-func isModernSQLite(e error) bool {
-	t := reflect.TypeOf(e)
-	if t.Kind() == reflect.Pointer {
-		t = t.Elem()
-	}
-	return t.PkgPath() == "modernc.org/sqlite"
-}
-
-// retryableAttempt reports whether a transaction attempt that ended with err may be run again. Only the
-// database can ask for that: err carries a driver's typed code of a transient failure, or reaches one of own,
-// the errors the attempt's own begin, statements or commit returned, which IsRetryableTxError classifies,
-// connection errors and message texts included. Everything else is the application's and is final.
-func retryableAttempt(err error, duringCommit bool, own []error) bool {
-	if err == nil || neverRetried(err) {
-		return false
-	}
-	if transientDatabaseCode(err) {
-		return true
-	}
-	for _, o := range own {
-		if errors.Is(err, o) && (IsRetryableTxError(o, duringCommit) || isRejectedUnexecuted(o)) {
-			return true
-		}
-	}
-	return false
 }
 
 // managed reports whether sqlgen ends tc's level (InTx, a nested transaction).

@@ -546,30 +546,22 @@ type numberedError uint16
 func (e numberedError) Error() string  { return "numbered" }
 func (e numberedError) Number() uint16 { return uint16(e) }
 
-type fieldError struct {
-	Number uint16
-	Text   string
-}
+// fieldError has go-sql-driver's field without being its type.
+type fieldError struct{ Number uint16 }
 
 func (*fieldError) Error() string { return "field" }
 
-// Driver codes are found anywhere in an error tree, and read from the types of drivers the runtime does not import.
+// Driver codes are found anywhere in an error tree. The fields of a driver's error type are read from that
+// driver's type only (internal/integration reads the real one).
 func TestDriverCodes(t *testing.T) {
 	t.Parallel()
 	joined := errors.Join(errors.New("other"), fmt.Errorf("x: %w", numberedError(1213)))
 	if !transientDatabaseCode(joined) || mysqlErrorNumber(joined) != 1213 || transientDatabaseCode(errors.Join(errors.New("other"))) {
 		t.Error("a code inside errors.Join")
 	}
-	const pkg = "github.com/CAFxX/sqlgen/genrt"
-	if n, ok := driverField(&fieldError{Number: 1205}, pkg, "fieldError", "Number"); !ok || n != 1205 {
-		t.Errorf("driverField = %d, %v", n, ok)
-	}
-	for _, field := range []string{"Text", "Missing"} {
-		if _, ok := driverField(&fieldError{}, pkg, "fieldError", field); ok {
-			t.Errorf("driverField read %s", field)
+	for _, err := range []error{&fieldError{Number: 1205}, (*fieldError)(nil), numberedError(0)} {
+		if n := typedMySQLNumber(err); n != 0 {
+			t.Errorf("typedMySQLNumber(%T) = %d", err, n)
 		}
-	}
-	if _, ok := driverField(numberedError(1), pkg, "numberedError", "Number"); ok {
-		t.Error("driverField read a non-struct")
 	}
 }
