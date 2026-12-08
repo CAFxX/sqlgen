@@ -89,22 +89,21 @@ type TxPipeliner interface {
 // a forwarded value (genrt.Arg) reaches its statement as text, and the rows of a gated multi-row INSERT
 // are a CTE's VALUES, which the server does not type by the target columns; both are cast. A number whose
 // text means another value than a prepared statement binds for its type (a float32 for a double precision
-// parameter, a float beyond float32 for a real one; see Float4Rounder) is bound as there. The
+// parameter, a float beyond float32 for a real one) is bound as there. The
 // runtime asks once per statement shape and caches the answer. DescribeParams must not execute anything,
 // and must leave a transaction the connection is in usable when it fails. An error, or a connection without
 // this interface when the types are needed, makes the runtime run that pipeline sequentially. A batch is
 // sent once more when the operation that failed it (the one the driver passed to genrt.TranslateWireError,
 // which records the error on it) cast with a cached description that, asked again, differs.
+//
+// RoundsFloat4OnlyInBinary says whether the server rounds a float4 parameter to float32 precision only when
+// it arrives in the binary format (CockroachDB, which keeps a REAL as a float64; PostgreSQL rounds every
+// float4). Where it does, the runtime binds a number for a float4 parameter as the float64 of the float32
+// the sequential path sends, and runs on the sequential path a pipeline that forwards a value into one. A
+// connection without this interface is assumed to be of such a server: a wrapper forwards both methods or
+// loses the single round trip for every pipeline with a number that float32 does not hold exactly.
 type ParamDescriber interface {
 	DescribeParams(ctx context.Context, sqls []string) ([][]string, error)
-}
-
-// Float4Rounder is implemented by a ParamDescriber to say whether its server rounds a float4 parameter to
-// float32 precision only when it arrives in the binary format (CockroachDB, which keeps a REAL as a float64;
-// PostgreSQL rounds every float4). Where it does, the runtime binds a number for a float4 parameter as the
-// float64 of the float32 the sequential path sends, and runs on the sequential path a pipeline that forwards
-// a value into one.
-type Float4Rounder interface {
 	RoundsFloat4OnlyInBinary() bool
 }
 

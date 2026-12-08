@@ -10,9 +10,10 @@ import (
 )
 
 // paramDescriber is the method set of wire.ParamDescriber: a PostgreSQL-flavor pipeliner that can tell the
-// runtime which type the server gives each parameter of a statement.
+// runtime which type the server gives each parameter of a statement, and how its server rounds a float4.
 type paramDescriber interface {
 	DescribeParams(ctx context.Context, sqls []string) ([][]string, error)
+	RoundsFloat4OnlyInBinary() bool
 }
 
 // paramDescriberOf returns the connection's wire.ParamDescriber, or nil (see wirePipelinerOf).
@@ -400,7 +401,7 @@ func oneRowEach(in RenderInput) RenderInput {
 // batch was sent, and the pipeline runs on the sequential path. That includes an operation that needs the
 // types queued after one that may change the schema (mayChangeSchema) in the same flush: the description
 // is taken (or was cached) before the batch runs, so it may describe a table that the batch has yet to
-// create or alter. cockroach: d's server is CockroachDB, the one that is float4OnlyBinary.
+// create or alter. cockroach: float4OnlyBinary(d).
 func describeParamTypes(
 	ctx context.Context, d paramDescriber, cache *StmtCache, ops []PipelineOp, cockroach bool,
 ) ([][]string, error) {

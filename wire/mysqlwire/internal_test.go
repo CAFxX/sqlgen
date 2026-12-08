@@ -21,6 +21,7 @@ import (
 
 	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/genrt"
+	"github.com/CAFxX/sqlgen/wire"
 )
 
 // ---- scripted rows ----
@@ -1727,5 +1728,20 @@ func TestProbeForwardingVerdicts(t *testing.T) {
 				t.Fatalf("state = %v capable = %v forward = %v", c.state, ok, fwd)
 			}
 		})
+	}
+}
+
+// The runtime reads a capability from its method being there, so an absent one is part of the contract: a
+// pipeline in the caller's transaction runs sequentially (no wire.Pipeliner), and nothing is described. The
+// present ones are asserted next to userConn.
+func TestUserConnLacks(t *testing.T) {
+	t.Parallel()
+	var c any = (*userConn)(nil)
+	_, plain := c.(wire.Pipeliner)
+	_, preamble := c.(wire.PreamblePipeliner)
+	_, describes := c.(wire.ParamDescriber)
+	if plain || preamble || describes {
+		t.Errorf("userConn implements Pipeliner %t, PreamblePipeliner %t, ParamDescriber %t",
+			plain, preamble, describes)
 	}
 }

@@ -2,9 +2,9 @@ package wire
 
 func RowsFromDriverRows(ctx context.Context, dRows driver.Rows) (*sql.Rows, error)
 type Flavored interface{ WireFlavor() genrt.WireFlavor }
-type Float4Rounder interface{ RoundsFloat4OnlyInBinary() bool }
 type ParamDescriber interface {
 	DescribeParams(ctx context.Context, sqls []string) ([][]string, error)
+	RoundsFloat4OnlyInBinary() bool
 }
 type Pipeliner interface {
 	ExecPipeline(ctx context.Context, ops []genrt.PipelineOp) error
