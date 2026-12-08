@@ -1306,12 +1306,14 @@ func TestFailureBehindTheEndOfABatch(t *testing.T) {
 					}
 				case unknown:
 					// the runtime marks a *genrt.CommitError unknown unless its cause proves a rollback: a cause that
-					// would has to come marked already, unless it is the server's answer to the COMMIT itself (here, where
-					// the batch stopped before the summary), whose code decides: a deadlock or lock timeout rolled back
+					// would has to come marked already, unless it is the server's answer to the COMMIT itself
+					// (here, where the batch stopped before the summary), whose code decides: a deadlock or lock
+					// timeout rolled back
 					var ce *genrt.CommitError
 					var me *mysql.MySQLError
 					rolled := c.name == "the summary is not reached" && errors.As(cause, &me) && me.Number != 1317
-					if !errors.As(err, &ce) || !errors.Is(err, cause) || genrt.IsRetryableTxError(ce.Err, true) != rolled {
+					marked := errors.As(err, &ce) && errors.Is(err, cause)
+					if !marked || genrt.IsRetryableTxError(ce.Err, true) != rolled {
 						t.Fatalf("err = %v (commit error %v)", err, isCommitError(err))
 					}
 				case rolledBack:
