@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"cmp"
+	"database/sql"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -15,6 +16,7 @@ import (
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/app"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/inventory"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/orders"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/payments"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/pricing"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/testpg"
@@ -28,6 +30,7 @@ type shop struct {
 	a     *app.App
 	db    *platform.DB
 	turns *testpg.Turns
+	super *sql.DB // for what no platform role may read: DBOS's tables
 }
 
 // newShop is a marketplace of the test's own in the shared database, used through the wire path.
@@ -41,6 +44,7 @@ func shopIn(t *testing.T, d *testpg.DB, db *platform.DB) *shop {
 		s.db, s.turns = d.PlatformCounting(t, platform.RoleApp)
 	}
 	s.a = app.New(s.db)
+	s.super = d.OpenSuperuser(t)
 	return s
 }
 
@@ -221,19 +225,28 @@ func refused(err error) any {
 }
 
 // footprint is what a checkout of the buyer under the key leaves in every module.
-type footprint struct{ orders, events, holds, redemptions int64 }
+type footprint struct{ orders, events, holds, redemptions, workflows int64 }
 
 func (s *shop) footprint(t testing.TB, buyer int64, key string) (f footprint) {
 	t.Helper()
 	name := fmt.Sprintf("checkout:%d:%s", buyer, key)
-	err := s.DB().QueryRow(`SELECT
+	// The workflows counted are the tenant's but those of another buyer's payment: one that names
+	// no payment at all is counted too.
+	err := s.super.QueryRow(`SELECT
 		(SELECT count(*) FROM orders.orders WHERE tenant_id = $1 AND buyer_party_id = $2),
 		(SELECT count(*) FROM orders.order_events e JOIN orders.orders o
 			ON o.tenant_id = e.tenant_id AND o.id = e.order_id
 			WHERE o.tenant_id = $1 AND o.buyer_party_id = $2),
 		(SELECT count(*) FROM inventory.reservations WHERE tenant_id = $1 AND holder = $3),
-		(SELECT count(*) FROM pricing.redemptions WHERE tenant_id = $1 AND reference = $3)`,
-		s.Tenant, buyer, name).Scan(&f.orders, &f.events, &f.holds, &f.redemptions)
+		(SELECT count(*) FROM pricing.redemptions WHERE tenant_id = $1 AND reference = $3),
+		(SELECT count(*) FROM dbos.workflow_status w
+			WHERE starts_with(w.workflow_uuid, 'pay:' || $1 || ':') AND NOT EXISTS (
+				SELECT FROM payments.intents i JOIN orders.orders o
+					ON o.tenant_id = i.tenant_id AND o.id = i.order_id
+				WHERE i.tenant_id = $1 AND o.buyer_party_id <> $2
+					AND w.workflow_uuid = 'pay:' || $1 || ':' || i.public_id))`,
+		s.Tenant, buyer, name).Scan(&f.orders, &f.events, &f.holds, &f.redemptions,
+		&f.workflows)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -393,7 +406,7 @@ func TestCheckoutPlacesTheCartInOneRoundTrip(t *testing.T) {
 		}
 	}
 
-	if f := s.footprint(t, buyer, "order-1"); f != (footprint{1, 1, 4, 1}) {
+	if f := s.footprint(t, buyer, "order-1"); f != (footprint{1, 1, 4, 1, 1}) {
 		t.Fatalf("the checkout left %+v", f)
 	}
 	// an order is its buyer's: another buyer of the marketplace does not find it
@@ -430,7 +443,7 @@ func TestCheckoutPlacesTheCartInOneRoundTrip(t *testing.T) {
 	}); n != 1 {
 		t.Errorf("a retry took %d round trips", n)
 	}
-	if f := s.footprint(t, buyer, "order-1"); f != (footprint{1, 1, 4, 1}) {
+	if f := s.footprint(t, buyer, "order-1"); f != (footprint{1, 1, 4, 1, 1}) {
 		t.Fatalf("the retries left %+v", f)
 	}
 
@@ -982,4 +995,30 @@ func (its story) tell(t *testing.T, s *shop, a *app.App, who string) (story []st
 	_, err := a.Checkout(ctx, s.Tenant, repriced, request(t, "repriced",
 		s.put(t, repriced, its.mug, 1), "", eur(t, 1998)))
 	return append(story, fmt.Sprintf("repriced: %v", err))
+}
+
+// The workflow is enqueued by the checkout's own transaction: when that does not commit, there is
+// none, and the checkout that then places the order enqueues its one.
+func TestACheckoutThatDoesNotCommitEnqueuesNothing(t *testing.T) {
+	t.Parallel()
+	w := newTill(t)
+	sold := w.shopper(t, "TENOFF", map[int]int64{0: 1})
+	err := w.db.Write(ctx, w.Tenant, func(p *sqlgen.Pipeline) error {
+		_, err := app.QueueCheckout(p, w.Tenant, sold.buyer, sold.request)
+		// a step of the same transaction that fails, after the checkout's
+		payments.In(p, w.Tenant).Move(payments.Change{To: payments.Authorized, Amount: sold.shown})
+		return err
+	})
+	if r, _ := payments.AsRefusal(err); r != payments.Stale {
+		t.Fatalf("%v, want the failure of the step after the checkout", err)
+	}
+	if f := w.footprint(t, sold.buyer, "sale-0"); f != (footprint{}) {
+		t.Fatalf("the transaction left %+v", f)
+	}
+	for range 2 { // and its replay enqueues no second one
+		get(w.a.Checkout(ctx, w.Tenant, sold.buyer, sold.request))(t)
+		if f := w.footprint(t, sold.buyer, "sale-0"); f != (footprint{1, 1, 1, 1, 1}) {
+			t.Fatalf("the checkout left %+v", f)
+		}
+	}
 }

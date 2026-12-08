@@ -67,6 +67,23 @@ statements:
       FROM payments.intents i
       WHERE i.tenant_id = :tenant_id:int64 AND i.public_id = :payment:platform.PublicID
 
+  # Enqueues the durable workflow of the payment of the order (:order, a query with a column
+  # order_id), in the transaction that opens it: the workflow exists exactly when the order does.
+  # dbos.enqueue_workflow is DBOS's documented SQL client function. The input and the id (the Go
+  # WorkflowInput and WorkflowID) come from the row row-level security showed this transaction.
+  - name: HandOver
+    kind: one
+    sql: |
+      SELECT dbos.enqueue_workflow(
+               workflow_name => :workflow:string,
+               queue_name => :queue:string,
+               positional_args => ARRAY[json_build_object('v', CAST(:version:int32 AS int),
+                 'tenant', i.tenant_id, 'payment', i.public_id)],
+               workflow_id => 'pay:' || i.tenant_id || ':' || i.public_id) AS workflow_id:string
+      FROM payments.intents i
+      WHERE i.tenant_id = :tenant_id:int64
+        AND i.order_id IN (SELECT o.order_id FROM (:order:sqlgen.Query) AS o)
+
   # The payment of the order (:order, a query with a column order_id).
   - name: PaymentOf
     kind: one

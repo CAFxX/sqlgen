@@ -436,6 +436,31 @@ helper (`testpg.BeginScoped`, `WaitBlockedBy`) takes the tenant context and the 
 leaves the pipeline to the test. Proposed: a `sqlgen` test helper that opens a transaction, flushes pipelines on it
 and reports when another backend waits for it.
 
+## A library with tables of its own (DBOS)
+
+The payment workflow runs on DBOS v1.10.0, whose state lives in the application's database (ARCHITECTURE.md 7.9). The
+checkout calling its SQL function is one more statement of the pipeline; `sqlgen-verify` prepares it like any other
+once DBOS's schema is in the database it checks.
+
+### D1. A library's transaction cannot run generated statements (medium, not sqlgen's)
+
+DBOS commits a step's writes with its record of the step only through `RunAsTransaction`, which on PostgreSQL takes a
+`*pgxpool.Pool` and hands the step a `dbos.Tx` of its own (`Exec`, `Query`, `QueryRow`): no `*sql.Tx` or `pgx.Tx` for
+`WithTx` or a pipeline. The example makes every step safe to repeat instead (a state is left once). Proposed upstream:
+accept a `*sql.Tx`, or expose the native transaction.
+
+### D2. Cancelling the context given to DBOS cancels its workflows for good (high, not sqlgen's)
+
+`dbos.NewContext(ctx, ...)` takes the cancellation of `ctx` for the user cancelling every workflow under way, which
+are then `CANCELLED` and never recovered: with a process's signal context, a deployment strands the work it
+interrupts. Only `dbos.Shutdown` leaves them pending. `payflow` gives DBOS no caller's context.
+
+### D3. A placeholder in a variadic argument has no type until it is cast (low, PostgreSQL)
+
+`json_build_object('v', :version:int32)` does not prepare (`could not determine data type of parameter`): the
+annotation types the Go argument, not the SQL parameter. `sqlgen-verify` reports it;
+`CAST(:version:int32 AS int)` fixes it.
+
 ## What worked well
 
 - Four slots filled by three modules in one statement, composed queries that hold optional blocks and further

@@ -280,7 +280,8 @@ func TestRowLevelSecurityOnEveryTenantTable(t *testing.T) {
 // code: it is a stored query, declarative like a policy.
 const storedCode = `
 	SELECT 'function ' || p.oid::regprocedure::text FROM pg_proc p WHERE p.oid >= 16384
-	UNION ALL SELECT 'trigger ' || tgname FROM pg_trigger WHERE NOT tgisinternal
+	UNION ALL SELECT 'trigger ' || tgname || ' on ' || tgrelid::regclass::text FROM pg_trigger
+		WHERE NOT tgisinternal
 	UNION ALL SELECT 'event trigger ' || evtname FROM pg_event_trigger
 	UNION ALL SELECT 'rule ' || r.rulename FROM pg_rewrite r JOIN pg_class c ON c.oid = r.ev_class
 		WHERE c.relnamespace NOT IN ('pg_catalog'::regnamespace, 'information_schema'::regnamespace)
@@ -291,12 +292,20 @@ const storedCode = `
 	UNION ALL SELECT 'language ' || lanname FROM pg_language WHERE oid >= 16384
 	UNION ALL SELECT 'extension ' || extname FROM pg_extension WHERE extname <> 'plpgsql'`
 
-// found runs storedCode and returns what it listed.
-func found(t *testing.T, q interface {
+type querier interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-}) (what []string) {
+}
+
+// found runs storedCode and returns what it listed.
+func found(t *testing.T, q querier) []string {
 	t.Helper()
-	rows, err := q.QueryContext(context.Background(), storedCode)
+	return column(t, q, storedCode)
+}
+
+// column returns the rows of a query of one column of text.
+func column(t *testing.T, q querier, query string) (what []string) {
+	t.Helper()
+	rows, err := q.QueryContext(context.Background(), query)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -314,14 +323,78 @@ func found(t *testing.T, q interface {
 	return what
 }
 
+// dbosCode is the stored code DBOS installs in its schema, third-party infrastructure the owner
+// accepted: its SQL client functions and the trigger that tells a waiting workflow of a message.
+var dbosCode = []string{
+	"function dbos.enqueue_workflow(text,text,json[],json,text,text,text,text,bigint,bigint,text," +
+		"integer,text,text,text,bigint,text)",
+	"function dbos.notifications_function()",
+	"function dbos.send_message(text,json,text,text)",
+	"trigger dbos_notifications_trigger on dbos.notifications",
+}
+
+// ours is what storedCode lists besides exactly what DBOS installs.
+func ours(t *testing.T, listed []string) []string {
+	t.Helper()
+	for _, d := range dbosCode {
+		i := slices.Index(listed, d)
+		if i < 0 {
+			t.Errorf("DBOS's %s is not listed", d)
+			continue
+		}
+		listed = slices.Delete(listed, i, i+1)
+	}
+	return listed
+}
+
 // Migrations are declarative: tables, constraints, indexes, generated columns, policies, privileges
-// and nothing that stores code in the database. Business rules are statements of the modules' own
-// sqlgen configurations (ARCHITECTURE.md, "What the database guarantees"). Asked of the database
-// the migrations produced, not of their text, which any spelling can hide from.
+// and nothing that stores code in the database, DBOS's own migrations excepted (dbosCode). Business
+// rules are statements of the modules' own sqlgen configurations (ARCHITECTURE.md, "What the
+// database guarantees"). Asked of the database the migrations produced, not of their text, which
+// any spelling can hide from.
 func TestMigrationsStoreNoCode(t *testing.T) {
 	t.Parallel()
-	for _, what := range found(t, testpg.Get(t).Open(t, platform.RoleOperator, false)) {
+	for _, what := range ours(t, found(t, testpg.Get(t).Open(t, platform.RoleOperator, false))) {
 		t.Errorf("the migrations store code: %s", what)
+	}
+}
+
+// The application's role has of DBOS's schema what its checkout and its workers need, and no other
+// role but the owner anything.
+func TestWhatTheApplicationMayDoWithDBOS(t *testing.T) {
+	t.Parallel()
+	d := testpg.Get(t)
+	got := strings.Join(column(t, d.Open(t, platform.RoleOperator, false), `
+		WITH granted AS (
+			SELECT 'schema ' || n.nspname AS what, a.grantee, a.privilege_type
+			FROM pg_namespace n, aclexplode(n.nspacl) a
+			WHERE n.nspname = 'dbos' AND a.grantee <> n.nspowner
+			UNION ALL SELECT c.relname::text, a.grantee, a.privilege_type
+			FROM pg_class c, aclexplode(c.relacl) a
+			WHERE c.relnamespace = 'dbos'::regnamespace AND a.grantee <> c.relowner
+			UNION ALL SELECT c.relname || '.' || t.attname, a.grantee, a.privilege_type
+			FROM pg_class c JOIN pg_attribute t ON t.attrelid = c.oid, aclexplode(t.attacl) a
+			WHERE c.relnamespace = 'dbos'::regnamespace
+			UNION ALL SELECT 'function ' || p.proname, a.grantee, a.privilege_type
+			FROM pg_proc p, aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a
+			WHERE p.pronamespace = 'dbos'::regnamespace AND a.grantee <> p.proowner
+		)
+		SELECT CASE grantee WHEN 0 THEN 'PUBLIC' ELSE grantee::regrole::text END || ' ' || what ||
+			': ' || string_agg(privilege_type, ', ' ORDER BY privilege_type)
+		FROM granted GROUP BY grantee, what ORDER BY 1`), "\n")
+	want := strings.ReplaceAll(`application_versions: INSERT, SELECT, UPDATE
+dbos_migrations: SELECT
+function enqueue_workflow: EXECUTE
+notifications: INSERT, SELECT, UPDATE
+operation_outputs: INSERT, SELECT
+queues: INSERT, SELECT, UPDATE
+schema dbos: USAGE
+workflow_input: INSERT, SELECT
+workflow_output: INSERT, SELECT, UPDATE
+workflow_schedules: SELECT
+workflow_status: INSERT, SELECT, UPDATE`, "\n", "\nmarketplace_app ")
+	if want = "marketplace_app " + want; got != want {
+		t.Errorf("granted:\n%s\nwant:\n%s", got, want)
 	}
 }
 
@@ -379,7 +452,7 @@ func TestStoredCodeFindsEachKind(t *testing.T) {
 			if _, err := tx.ExecContext(ctx, tc.ddl); err != nil {
 				t.Fatal(err)
 			}
-			got := found(t, tx)
+			got := ours(t, found(t, tx))
 			if tc.want == "" {
 				if len(got) != 0 {
 					t.Errorf("listed %v, want nothing", got)

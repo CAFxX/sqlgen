@@ -154,12 +154,7 @@ func migrated(ctx context.Context, admin *sql.DB, base *url.URL) (*DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	owner, err := sql.Open("pgx", d.DSN(platform.RoleOwner))
-	if err == nil {
-		err = bootstrap.Migrate(ctx, owner)
-		owner.Close()
-	}
-	if err != nil {
+	if err := bootstrap.Migrate(ctx, d.DSN(platform.RoleOwner)); err != nil {
 		return nil, errors.Join(err, d.drop())
 	}
 	return d, nil
