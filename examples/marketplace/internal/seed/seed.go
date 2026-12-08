@@ -21,6 +21,7 @@ import (
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/app"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/catalog"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/inventory"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/ledger"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/pricing"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/sellers"
@@ -88,20 +89,13 @@ func seedTenant(ctx context.Context, db *platform.DB, spec Spec, index int) (Ten
 	def := tenantNames[index]
 	r := rand.New(rand.NewPCG(spec.Seed, uint64(index)))
 
-	var id *sqlgen.RowFuture[int64]
-	if err := db.Control(ctx, func(p *sqlgen.Pipeline) error {
-		id = tenants.Provision(p).CreateTenant(spec.Namespace+def.slug, def.name,
-			def.currency).AssertFound()
-		return nil
-	}); err != nil {
-		return Tenant{}, err
-	}
-	tid, err := id.Get()
+	slug := spec.Namespace + def.slug
+	id, err := app.New(db).ProvisionMarketplace(ctx, app.Marketplace{Slug: slug, Name: def.name,
+		Currency: def.currency, CommissionBPS: ledger.DefaultCommissionBPS})
 	if err != nil {
 		return Tenant{}, err
 	}
-	t := Tenant{ID: platform.TenantID(tid), Slug: spec.Namespace + def.slug, Currency: def.currency,
-		Products: map[string]int64{}}
+	t := Tenant{ID: id, Slug: slug, Currency: def.currency, Products: map[string]int64{}}
 	cat := buildCatalog(r, def.slug, spec.ProductsPerLeaf)
 
 	// Phase 1: reference data, the whole catalog and its relations: one pipeline, one transaction.

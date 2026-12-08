@@ -2161,3 +2161,60 @@ func CheckoutOfQuery(tenantID int64, payment platform.PublicID) sqlgen.Query {
 	}
 	return genrt.NewQuery(descCheckoutOf, in, p, expandCheckoutOfArgs)
 }
+
+type paramsCaptureOf struct {
+	TenantID int64
+	Payment  platform.PublicID
+}
+
+var descCaptureOf = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:      "CaptureOf",
+	Package:   "paymentsdb",
+	StmtVerb:  genrt.VerbSelect,
+	StaticSQL: "SELECT i.tenant_id, i.public_id AS payment, i.order_id\nFROM payments.intents i\nWHERE i.tenant_id = $1 AND i.public_id = $2\n  AND i.status = 'captured'",
+	Segments:  []string{"SELECT i.tenant_id, i.public_id AS payment, i.order_id\n", "FROM payments.intents i\nWHERE i.tenant_id = ", " AND i.public_id = ", "\n  AND i.status = 'captured'", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotSelectGuardHaving},
+	},
+})
+
+func expandCaptureOfParams(dst *[]any, dialect genrt.Dialect, p paramsCaptureOf) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.Payment)
+	return nil
+}
+
+func expandCaptureOfArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandCaptureOfParams(dst, dialect, params.(paramsCaptureOf))
+}
+
+func computeCaptureOfKey(p paramsCaptureOf) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 6
+	vk := genrt.MakeVariantKey(descCaptureOf.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// CaptureOfQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func CaptureOfQuery(tenantID int64, payment platform.PublicID) sqlgen.Query {
+	p := paramsCaptureOf{
+		TenantID: tenantID,
+		Payment:  payment,
+	}
+	_, colMask, flagMask, _ := computeCaptureOfKey(p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return genrt.NewQuery(descCaptureOf, in, p, expandCaptureOfArgs)
+}

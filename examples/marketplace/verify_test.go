@@ -59,6 +59,9 @@ var composed = map[string]map[string]string{
 	"catalog": {
 		"ProductMatches": "InCategories and WithAttributes together are two slots (search tests)",
 	},
+	"ledger": {
+		"PostCapture": "composes payments.CaptureOf and orders.SellerTotals (ledger tests)",
+	},
 	"orders": {
 		"PutLine":    "composes sellers.PublishedOffers (app tests)",
 		"Demand":     "composes sellers.PublishedOffers (app tests)",

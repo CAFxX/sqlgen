@@ -231,3 +231,11 @@ statements:
       SELECT i.order_id, i.checkout_reference AS holder, i.checkout_reference AS reference
       FROM payments.intents i
       WHERE i.tenant_id = :tenant_id:int64 AND i.public_id = :payment:platform.PublicID
+
+  - name: CaptureOf
+    kind: subquery
+    sql: |
+      SELECT i.tenant_id, i.public_id AS payment, i.order_id
+      FROM payments.intents i
+      WHERE i.tenant_id = :tenant_id:int64 AND i.public_id = :payment:platform.PublicID
+        AND i.status = 'captured'

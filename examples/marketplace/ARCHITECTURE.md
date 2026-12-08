@@ -37,7 +37,7 @@ A deployment turns PostgreSQL's JIT off for the database (`ALTER DATABASE <datab
 | inventory | `inventory` | stock balances, movement ledger, reservations | 3a | catalog, sellers |
 | orders | `orders` | carts, checkout idempotency, orders, suborders, snapshots | 3b | tenants, catalog, sellers, pricing, inventory |
 | payments | `payments` | intents (the projection), append-only events (event sourced), the inbox of provider notifications | 4 | orders |
-| ledger | `ledger` | double-entry accounts, journals, postings, payouts | 5 | orders, payments |
+| ledger | `ledger` | the marketplace's terms, double-entry journals and postings (payouts to come) | 5 | tenants, sellers, orders, payments |
 | fulfillment | `fulfillment` | shipments, returns, inspections, restocking | 5 | orders, inventory |
 | integration | `integration` | transactional outbox, webhook delivery | 6 | orders |
 | analytics | `analytics` | incremental projections, reports | 6 | read-only on contracts |
@@ -68,10 +68,11 @@ expose. This is sqlgen's documented "module boundary" pattern (DOCS "Module boun
 
 1. **Named query constructors** (`contract.go`): functions returning `sqlgen.Query` for other modules to compose into
    their SQL (`catalog.Matches`, `catalog.SellableVariants`, `tenants.PartyDirectory`, `sellers.PublishedOffers`).
-   Each documents its **output columns and types** and carries the tenant predicate itself. A `sqlgen.Query` is not
-   a typed view and not an access boundary: its columns are a contract the module's tests pin, and row-level security
-   is the wall. A query is added to the contract only when another module needs it; the contract grows by decision,
-   not by accident.
+   Each documents its **output columns and types** and carries the tenant predicate itself (but for
+   `orders.SellerTotals`, which a statement joins to a query that carries it, by `tenant_id`, so that the statement
+   binds the tenant once). A `sqlgen.Query` is not a typed view and not an access boundary: its columns are a
+   contract the module's tests pin, and row-level security is the wall. A query is added to the contract only when
+   another module needs it; the contract grows by decision, not by accident.
 2. **Operations as pipeline steps** (`In(p, tenant).Step(...)`): typed methods that queue one statement on a shared
    pipeline and return its future. Steps take values from earlier steps as `sqlgen.Arg[T]`. They never begin or end a
    transaction.
@@ -98,6 +99,7 @@ noted) and why they are safe to reference:
 | `catalog.products`, `catalog.categories` | later pricing, orders snapshots | same |
 | `sellers.listings (tenant_id, id)`, `sellers.sellers` | later pricing, inventory, orders | listings are never deleted |
 | `orders.orders (tenant_id, id)` | payments | an order is never deleted; only its status changes |
+| `orders.suborders (tenant_id, id)`, `(tenant_id, id, seller_id)` | ledger | a suborder is never changed or deleted |
 
 Rules: the **referencing** module's migration declares the constraint (it needs the integrity, it owns the
 column); the referenced module commits to never changing or deleting those rows (no cascades across modules: every
@@ -143,7 +145,9 @@ it (an order line cannot point at a listing of another marketplace).
   no DDL), and no BYPASSRLS; `marketplace_operator` is the control plane (tenant provisioning, seeding,
   reconciliation's listing of what is left over, later cross-tenant reporting), non-owner, `BYPASSRLS`. Roles are
   cluster-wide, so `bootstrap.ProvisionRoles` is provisioning, not a migration. The `tenants.tenants` table has a read
-  policy for the own row and no INSERT policy: only the control plane creates a marketplace.
+  policy for the own row and no INSERT policy: only the control plane creates a marketplace, and only through
+  `app.ProvisionMarketplace`, which writes the tenant and its ledger's terms in one transaction (the tenants module
+  does not write the ledger; `TestOnlyTheApplicationProvisionsMarketplaces`).
 - Tests: `TestRowLevelSecurity` (no context sees nothing; a tenant sees only its rows; cannot insert, update or delete
   another's; the table owner is bound by FORCE; a tenant cannot provision tenants),
   `TestTenantContextDoesNotLeakAcrossPooledConnections` (one physical connection, scoped transaction, then raw read),
@@ -376,8 +380,9 @@ it (an order line cannot point at a listing of another marketplace).
 - **Soft retire, not delete**: referenced rows are retired by status, and the module's statements delete nothing they
   count or record from. Privileges hold it where a deletion would break a rule: the audit log, the stock ledger and
   reservations, prices, redemptions, promotions, coupons and their counters, the stock balances and the sizes of
-  products, intents, payment events and notifications cannot be deleted (or truncated) by the application and
-  operator roles, and the audit log, the ledger and the payment events not updated either; the owner role could. The
+  products, intents, payment events and notifications, and the terms, journals and postings of the money ledger
+  cannot be deleted (or truncated) by the application and operator roles, and the audit log, both ledgers and the
+  payment events not updated either (nor the terms written by the application); the owner role could. The
   other tables keep the default DELETE grant (no statement uses it): `TestEveryTenantTableFollowsTheTenancyRules` pins
   every privilege of both roles on every table.
 - **What shoppers may know of a product**: one on sale has a page and appears in searches and related products. Where
@@ -385,7 +390,7 @@ it (an order line cannot point at a listing of another marketplace).
   id; one that never was, a draft or a draft that was retired, shows its quantity only. The catalog's query withholds
   the rest, so it never leaves the module (`TestProductPageShowsNothingNeverOnSale`).
 
-### What the database guarantees (pricing, inventory, orders, payments, the sizes of the catalog)
+### What the database guarantees (pricing, inventory, orders, payments, ledger, the sizes of the catalog)
 
 The migrations of these modules hold declarative DDL only: tables, columns, `CHECK`, `UNIQUE`, foreign keys (composite,
 with the tenant), partial and unique indexes, RLS and `GRANT`/`REVOKE`; no function, trigger, procedure or extension
@@ -396,7 +401,10 @@ rule is enforced by one of three things, and it is said which:
   operator): every range and shape of a column (quantities, lengths, the movement kinds and their deltas, the
   reference of a delivery or a count), a counter within its limit (`stock_promised_within_backorder`, the
   `product_has_too_many_*` and `redemptions_*` checks, `too_many_automatic_promotions`), at most one active hold of an
-  item per holder, one movement per reference, at most one open price period per listing, at most one open cart per
+  item per holder, one movement per reference, one journal per reference, a posting of a positive amount between two
+  different accounts of the chart (so every journal balances), naming a seller exactly when one of them is a
+  seller's, and a posting that names a seller and a suborder naming that suborder's seller (a composite foreign
+  key), at most one open price period per listing, at most one open cart per
   buyer and 100 lines per cart, one order per cart and per buyer's key, the totals of each order, suborder and line
   (each the row's own subtotal less its discounts), a line's suborder of the same order and seller (a composite
   foreign key), and what privileges say:
@@ -413,15 +421,17 @@ rule is enforced by one of three things, and it is said which:
   the bundle graph has no cycle and every bundle expands within the read bounds, that a redemption is counted
   against both limits exactly once and given back at most once, that a payment moves only as the table of
   transitions says, with its event, and that what a state means for the order, its stock and its coupon happens in
-  the same transaction, that a price changes only by ending the open period and starting the next (so
-  that the periods of a listing never overlap), that every asking price written has its period (sellers cannot write
-  one without `pricing.FollowAskingPrices`), that a cart's counter is its lines and every change moves its revision
-  on, that an order is placed only of the cart the buyer saw, of lines on sale and priced, with its stock held and
-  its coupon redeemed, and that an order's totals are the sums of its suborders' and lines'. Each is a conditional
-  `INSERT`/`UPDATE ... WHERE`, a CTE that writes the rows and moves their counter or balance in the same statement,
-  or a guard statement under a lock, with the row count asserted; the tests prove them against random histories and
-  real concurrent transactions (`TestCountersAreTheNumberOfRows`, `TestRedemptionCountersAreTheRedemptions`,
-  `TestTheLedgerReplaysToTheBalances`, `TestConcurrentOperationsConserveTheStock`).
+  the same transaction, that a captured payment of more than nothing has its journal and no other payment has one, with
+  each suborder's total split into the commission of the marketplace's rate and the rest, that a price changes only by
+  ending the open period and starting the next (so that the periods of a listing never overlap), that every asking
+  price written has its period (sellers cannot write one without `pricing.FollowAskingPrices`), that a cart's counter
+  is its lines and every change moves its revision on, that an order is placed only of the cart the buyer saw, of lines
+  on sale and priced, with its stock held and its coupon redeemed, and that an order's totals are the sums of its
+  suborders' and lines'. Each is a conditional `INSERT`/`UPDATE ... WHERE`, a CTE that writes the rows and moves their
+  counter or balance in the same statement, or a guard statement under a lock, with the row count asserted; the tests
+  prove them against random histories and real concurrent transactions (`TestCountersAreTheNumberOfRows`,
+  `TestRedemptionCountersAreTheRedemptions`, `TestTheLedgerReplaysToTheBalances`,
+  `TestConcurrentOperationsConserveTheStock`).
 - **Not guaranteed against a writer that bypasses the module** (the owner of the tables, a superuser, a migration, a
   hand-written statement with the application's role where privileges allow): a balance or counter that no longer
   matches its rows (`stock_items`, `redeemed_count`, `product_sizes`, `promotion_counts` are updatable by the
@@ -873,12 +883,24 @@ other and themselves and are safe to repeat:
   inside it (a stale or ill-fitting one is undone while the notification is kept).
 
 What a state means is in one function, `queueChange`, queued in the transaction of the change: `captured` makes the
-order paid; `declined`, `expired`, `voided` and `failed` cancel it and give back the coupon and the reservations,
-held or confirmed. **Payment moves no stock**: units leave the shelf when they ship, so an order accepted as a
-backorder is paid like any other and its units stay promised to it. Because a state is entered at most once, each
-effect happens at most once, whoever gets there first. The effects find the order by the payment as a query
-(`payments.CheckoutOf`), so a notification needs no read before it writes. The coupon is locked before the stock, as
-in the checkout.
+order paid and posts the money to the ledger (below); `declined`, `expired`, `voided` and `failed` cancel it and give
+back the coupon and the reservations, held or confirmed. **Payment moves no stock**: units leave the shelf when they
+ship, so an order accepted as a backorder is paid like any other and its units stay promised to it. Because a state is
+entered at most once, each effect happens at most once, whoever gets there first. The effects find the order by the
+payment as a query (`payments.CheckoutOf`), so a notification needs no read before it writes. The coupon is locked
+before the stock, as in the checkout.
+
+**The journal of a capture.** `ledger.Ops.PostCapture` is one more statement of the change: a journal named
+`capture:<payment>`, and per suborder a posting of what the seller is owed (the total less the commission,
+`seller_pending`) and one of the commission, each from the money held at the provider (`clearing`); a part that is
+nothing is not posted, and a capture of nothing (a fully discounted order) has no journal. The statement reads the
+capture itself (`payments.CaptureOf`: no row unless the payment is captured) and the suborders' totals
+(`orders.SellerTotals`), so it posts nothing that did not happen and needs no read before it. The commission is the
+marketplace's `commission_bps` (`ledger.terms`, written with the marketplace, `app.ProvisionMarketplace`) of each
+suborder's total after discounts, rounded down to whole minor units; a coupon is thus borne by the sellers. A
+marketplace without terms cannot capture: the record fails whole and is tried again, and reconciliation reports the
+payment, which is still `capturing`. (A notification of that capture is kept as `rejected`, and is disputed, 7.10,
+until the capture is recorded.) No balance is stored: `ledger.Ops.Balance` sums the postings.
 
 **Unanswered calls.** An error from the provider concludes nothing: the payment stays where it is and the next step
 repeats the call under the same idempotency key, or asks (`Retrieve`). A payment is given up only after the provider
@@ -1122,9 +1144,10 @@ client of the modules, not a shortcut around them.
    signed notifications, the provider's interface with its simulator, the effects of each state (7.8) and the durable
    workflow enqueued by the checkout (7.9), reconciliation (7.10) and the webhook and payment-status endpoints
    (7.11). To come: an adapter of a real provider.
-5. **Ledger and fulfillment**: double-entry journals that balance by construction (a posting row carries the debit
-   account, the credit account and one amount), shipments (which take the confirmed units off the shelf), returns,
-   refunds, payouts.
+5. **Ledger and fulfillment**: built is the double-entry ledger, whose journals balance by construction (a posting
+   row carries the debit account, the credit account and one amount), with the journal of each capture (7.8). To come:
+   shipments (which take the confirmed units off the shelf), returns, refunds, payouts, settlement against the
+   provider's books.
 6. **Background and analytics**: imports, outbox dispatch, reconciliation, projections, streaming exports.
 
 ## 15. Open decisions

@@ -54,7 +54,8 @@ type Control struct{ pl *tenantsdb.Pipeline }
 // Provision returns the control-plane view of p.
 func Provision(p *sqlgen.Pipeline) Control { return Control{tenantsdb.WrapPipeline(p)} }
 
-// CreateTenant provisions a marketplace and returns its id.
+// CreateTenant adds a marketplace and returns its id: one step of app.ProvisionMarketplace, which
+// writes what a marketplace also needs of other modules.
 func (c Control) CreateTenant(slug, name, currency string) *sqlgen.RowFuture[int64] {
 	return c.pl.CreateTenant(slug, name, currency)
 }

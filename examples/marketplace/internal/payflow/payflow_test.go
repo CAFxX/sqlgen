@@ -450,7 +450,7 @@ func TestTwoWorkersOfOneExecutorTakeTheMoneyOnce(t *testing.T) {
 		t.Fatalf("the replaced ended %q, %v", got, err)
 	}
 	want := state{payment: "captured", order: "paid", holds: "confirmed",
-		history: "created authorized capture_started captured"}
+		history: "created authorized capture_started captured", journals: 1, booked: due}
 	if got := m.state(t, id); got != want {
 		t.Fatalf("%+v", got)
 	}

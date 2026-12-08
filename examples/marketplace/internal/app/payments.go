@@ -8,6 +8,7 @@ import (
 
 	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/inventory"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/ledger"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/orders"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/payments"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
@@ -270,7 +271,8 @@ func unlessStale(err error) error {
 // does:
 //
 //   - capturing confirms the order's reservations (g), which then do not expire;
-//   - captured makes the order paid (the units leave the shelf when they ship, not here);
+//   - captured makes the order paid (the units leave the shelf when they ship, not here) and
+//     posts the money to the ledger: owed to each seller, less the commission;
 //   - a payment that ends without money (declined, expired, voided, failed) cancels the order and
 //     gives back its coupon and its stock, confirmed or not. (Whether a decline should rather leave
 //     the buyer another attempt is a product decision: this is where it is made, with the table of
@@ -288,6 +290,7 @@ func queueChange(p *sqlgen.Pipeline, tenant platform.TenantID, c payments.Change
 		return err
 	case c.To == payments.Captured:
 		orders.In(p, tenant).Conclude(of, orders.Paid)
+		ledger.In(p, tenant).PostCapture(c.Payment)
 	case c.To.Unpaid():
 		pricing.In(p, tenant).Unredeem(of)
 		inventory.In(p, tenant).Release(of)

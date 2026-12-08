@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -529,5 +530,54 @@ func TestChangePriceKeepsTheAskingPriceAndTheHistoryInStep(t *testing.T) {
 		audited != 2 {
 		t.Fatalf("refused changes left asking price %d, %d periods, %d audit entries", asking,
 			periods, audited)
+	}
+}
+
+var marketplaces atomic.Int64
+
+// A marketplace and its terms are written together or not at all.
+func TestProvisionMarketplaceWritesTheTermsWithTheTenant(t *testing.T) {
+	t.Parallel()
+	d := testpg.Get(t)
+	control, super := app.New(d.Platform(t, platform.RoleOperator)), d.OpenSuperuser(t)
+	provision := func(slug string, bps int32) (platform.TenantID, error) {
+		return control.ProvisionMarketplace(ctx, app.Marketplace{Slug: slug, Name: "A market",
+			Currency: "EUR", CommissionBPS: bps})
+	}
+	slug := fmt.Sprint("provisioned-", marketplaces.Add(1))
+	// stored is the marketplaces of a slug, with the rates of their terms (-1: without).
+	stored := func(slug string) (out string) {
+		t.Helper()
+		if err := super.QueryRow(`SELECT COALESCE(string_agg(
+				t.id || ':' || COALESCE(l.commission_bps, -1), ' '), '')
+			FROM tenants.tenants t LEFT JOIN ledger.terms l ON l.tenant_id = t.id
+			WHERE t.slug = $1`, slug).Scan(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	id, err := provision(slug, 250)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprint(id, ":250")
+	if got := stored(slug); got != want {
+		t.Fatalf("stored %q, want %q", got, want)
+	}
+	if _, err := provision(slug, 300); platform.Constraint(err) != "tenants_slug_key" {
+		t.Errorf("a slug taken: %v", err)
+	}
+	if got := stored(slug); got != want {
+		t.Errorf("after a slug taken: %q, want %q", got, want)
+	}
+	for _, bps := range []int32{-1, 10001} {
+		refused := fmt.Sprint(slug, "-refused")
+		if _, err := provision(refused, bps); platform.Constraint(err) !=
+			"terms_commission_bps_check" {
+			t.Errorf("%d bps: %v", bps, err)
+		}
+		if got := stored(refused); got != "" {
+			t.Errorf("%d bps left the marketplace %q", bps, got)
+		}
 	}
 }

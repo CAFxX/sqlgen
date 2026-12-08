@@ -119,6 +119,8 @@ CREATE TABLE orders.suborders (
     UNIQUE (tenant_id, order_id, seller_id),
     -- what a line's foreign key names: the suborder of its order and of its seller
     UNIQUE (tenant_id, id, order_id, seller_id),
+    -- what a ledger posting's names: the suborder of its seller
+    UNIQUE (tenant_id, id, seller_id),
     FOREIGN KEY (tenant_id, order_id) REFERENCES orders.orders (tenant_id, id),
     FOREIGN KEY (tenant_id, seller_id) REFERENCES sellers.sellers (tenant_id, id),
     CONSTRAINT suborders_total_is_subtotal_less_discount CHECK (

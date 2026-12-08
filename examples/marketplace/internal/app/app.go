@@ -24,6 +24,7 @@ import (
 
 	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/audit"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/ledger"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/pricing"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/sellers"
@@ -35,6 +36,29 @@ type App struct{ db *platform.DB }
 
 // New returns the application on db.
 func New(db *platform.DB) *App { return &App{db} }
+
+// Marketplace is what the control plane provisions.
+type Marketplace struct {
+	Slug, Name, Currency string
+	CommissionBPS        int32 // what it takes of a sale, in basis points: 0 to 10000
+}
+
+// ProvisionMarketplace creates a marketplace and its ledger's terms, without which it could capture
+// no payment, in one transaction: this is the only way one comes to be. It is the control plane's:
+// the App is on a database of the operator role.
+func (a *App) ProvisionMarketplace(ctx context.Context,
+	in Marketplace) (platform.TenantID, error) {
+	var id *sqlgen.RowFuture[int64]
+	if err := a.db.Control(ctx, func(p *sqlgen.Pipeline) error {
+		id = tenants.Provision(p).CreateTenant(in.Slug, in.Name, in.Currency).AssertFound()
+		ledger.Provision(p).Terms(id.Arg(), in.CommissionBPS)
+		return nil
+	}); err != nil {
+		return 0, err
+	}
+	v, err := id.Get()
+	return platform.TenantID(v), err
+}
 
 // Location is a seller's fulfillment location.
 type Location struct{ Country, Region, City, PostalCode, AddressLine string }

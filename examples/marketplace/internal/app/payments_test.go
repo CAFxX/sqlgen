@@ -32,12 +32,18 @@ import (
 //   - every change is an event, and the payment (and the order) is the replay of its events;
 //   - the stock and the coupon of a canceled order are given back exactly once;
 //   - money is taken only for units confirmed to the order while their hold lasted, and payment
-//     moves no stock: the units of a paid order, backordered ones included, stay promised to it.
+//     moves no stock: the units of a paid order, backordered ones included, stay promised to it;
+//   - the ledger has one journal of each captured payment, whoever learned of the capture and
+//     however often, with each seller's part of the order split into what it is owed and the
+//     commission; and no journal of any other.
 
 const secret = "a marketplace's notification secret"
 
 // stocked is the units the shop of a till has of each of its items.
 const stocked = 100
+
+// rate is the commission of a till's marketplace, in basis points: one that rounds.
+const rate = 777
 
 // till is a shop that takes payments through a fake provider.
 type till struct {
@@ -73,6 +79,12 @@ func tillIn(t *testing.T, s *shop) *till {
 	w.items = w.shop.items(t, "tea", stocked, 700, 1300, 1)
 	// the first variant listed a second time, used: another line of an order, the same stock
 	w.items = append(w.items, w.listed(t, w.items[0].seller, w.items[0], "used", 400))
+	// and an item of another seller, so that an order is split between two
+	coffee := w.Offers(t, w.Product(t, "coffee", 900))[0]
+	w.items = append(w.items, w.offer(t, w.seller(t, "roaster"),
+		item{variant: coffee.Variant}, 850, stocked))
+	w.superExec(t, `UPDATE ledger.terms SET commission_bps = $2 WHERE tenant_id = $1`, w.Tenant,
+		rate)
 	w.promotion(t, get(pricing.Fixed(500))(t), nil, "TENOFF", nil, 100)
 	w.coupon = w.ID(t, `SELECT id FROM pricing.coupons WHERE tenant_id = $1 AND code = 'TENOFF'`,
 		w.Tenant)
@@ -227,7 +239,11 @@ type books struct {
 		Amount, Total                        int64
 		Events                               []payments.Event
 		Holds                                []string // statuses of the order's reservations
+		Split                                []struct {
+			Suborder, Seller, Total int64
+		} // the order's suborders, by id
 	}
+	Journals map[string]string // by reference: the postings of each
 	// on hand, reserved and the sums of their ledger, by variant
 	Stock map[int64][4]int64
 	// the coupon's count, the sum of its parties' and its redemptions in force
@@ -243,7 +259,17 @@ func (w *till) books(t testing.TB) (b books) {
 			FROM dbos.workflow_status w JOIN dbos.workflow_input n USING (workflow_uuid)
 			WHERE starts_with(w.workflow_uuid, 'pay:' || $1::bigint || ':')
 				AND w.name = 'marketplace.payment' AND w.queue_name = 'payments'),
+		'journals', (SELECT json_object_agg(j.reference, (
+				SELECT string_agg(concat_ws(' ', p.suborder_id, p.debit, p.credit, p.seller_id,
+					p.amount_minor), ', ' ORDER BY p.suborder_id, p.credit)
+				FROM ledger.postings p
+				WHERE p.tenant_id = j.tenant_id AND p.journal_id = j.id))
+			FROM ledger.journals j WHERE j.tenant_id = $1),
 		'sales', (SELECT json_object_agg(i.public_id, json_build_object(
+				'split', (SELECT json_agg(json_build_object('suborder', s.id,
+						'seller', s.seller_id, 'total', s.total_minor) ORDER BY s.id)
+					FROM orders.suborders s
+					WHERE s.tenant_id = o.tenant_id AND s.order_id = o.id),
 				'status', i.status, 'version', i.version, 'amount', i.amount_minor,
 				'currency', i.currency, 'total', o.total_minor, 'order', o.status,
 				'orderEvents', (SELECT string_agg(e.kind, ' ' ORDER BY e.sequence)
@@ -310,6 +336,7 @@ func (w *till) check(t testing.TB) {
 	}
 	promised := map[int64]int64{} // units by variant
 	var redeemed int64
+	journals := map[string]string{} // what the ledger should hold
 	for i, s := range w.sales {
 		in, ok := b.Sales[s.Payment.String()]
 		status := payments.Status(in.Status)
@@ -392,6 +419,32 @@ func (w *till) check(t testing.TB) {
 		if s.coupon != "" && !status.Unpaid() {
 			redeemed++
 		}
+		if status != payments.Captured {
+			continue
+		}
+		var postings []string
+		var split int64
+		for _, part := range in.Split {
+			commission := part.Total * rate / 10000
+			if commission > 0 {
+				postings = append(postings, fmt.Sprintf("%d clearing commission %d",
+					part.Suborder, commission))
+			}
+			if part.Total > commission {
+				postings = append(postings, fmt.Sprintf("%d clearing seller_pending %d %d",
+					part.Suborder, part.Seller, part.Total-commission))
+			}
+			split += part.Total
+		}
+		if split != s.shown.Minor() {
+			t.Fatalf("sale %d: suborders of %d in all, the buyer saw %v", i, split, s.shown)
+		}
+		if split > 0 { // a free order moves no money: it has no journal
+			journals["capture:"+s.Payment.String()] = strings.Join(postings, ", ")
+		}
+	}
+	if !maps.Equal(b.Journals, journals) {
+		t.Fatalf("the ledger holds\n%v\nwant\n%v", b.Journals, journals)
 	}
 	// Exact sums: a unit or a redemption given back twice, or not at all, shows.
 	for i, it := range w.items {
@@ -452,6 +505,27 @@ func TestPaymentIsCapturedForWhatTheBuyerSaw(t *testing.T) {
 		}
 	}
 	w.check(t)
+	// A capture learned from the provider's notification is recorded, its journal included, in one
+	// round trip: of an order split between two sellers.
+	heard := w.sell(t, "TENOFF", map[int]int64{0: 1, 4: 2})
+	w.advance(t, heard)
+	w.advance(t, heard)
+	w.met(fakepay.Capture, fakepay.Lost)
+	if _, err := w.pay.Advance(ctx, w.Tenant, heard.Payment); !errors.Is(err, fakepay.ErrNoAnswer) {
+		t.Fatal(err)
+	}
+	w.check(t)
+	mail := w.fake.Mail()
+	turns := w.turns.Count()
+	if d := w.notify(t, mail[len(mail)-1]); told(d) != (payments.Delivery{
+		Outcome: payments.Applied}) {
+		t.Fatalf("delivery %+v", d)
+	}
+	if n := w.turns.Count() - turns; n != 1 {
+		t.Errorf("a capture by notification took %d round trips", n)
+	}
+	w.check(t)
+	w.fake.Script(nil)
 	// The checkout's retry answers the same order and payment, and opens no second one.
 	again := get(w.a.Checkout(ctx, w.Tenant, s.buyer, s.request))(t)
 	if !again.Replayed || again.Payment != s.Payment || again.Order.Status != "paid" {
@@ -539,6 +613,44 @@ func TestABackorderIsPaidForAndStaysPromised(t *testing.T) {
 	if got := w.drive(t, s); !slices.Equal(got, []payments.Status{payments.Authorized,
 		payments.Capturing, payments.Captured}) {
 		t.Errorf("passed %v", got)
+	}
+	w.check(t)
+}
+
+// A marketplace without terms takes no capture: neither a worker's record nor a notification's
+// changes anything, and once the terms are there the capture is recorded and posted.
+func TestACaptureWaitsForTheMarketplacesTerms(t *testing.T) {
+	t.Parallel()
+	w := newTill(t)
+	s := w.sell(t, "TENOFF", map[int]int64{0: 1, 4: 1})
+	w.advance(t, s)
+	w.advance(t, s)
+	w.superExec(t, `DELETE FROM ledger.terms WHERE tenant_id = $1`, w.Tenant)
+	refused := func(err error) {
+		t.Helper()
+		if !strings.HasPrefix(platform.AssertionLabel(err), "ledger:") {
+			t.Fatalf("%v, want the ledger to refuse", err)
+		}
+		if in, _ := w.intent(t, s.Payment); in.Status != payments.Capturing {
+			t.Fatalf("the payment is %s", in.Status)
+		}
+		w.check(t)
+	}
+	_, err := w.pay.Advance(ctx, w.Tenant, s.Payment)
+	refused(err)
+	mail := w.fake.Mail()
+	m := mail[len(mail)-1]
+	_, err = w.pay.Notify(ctx, w.Tenant, m.Body, m.Signature)
+	refused(err)
+	// the notification is kept, as one that could not be applied
+	if d := w.notify(t, m); told(d) != (payments.Delivery{Outcome: payments.Rejected,
+		Duplicate: true, Reason: d.Reason}) {
+		t.Errorf("redelivery: %+v", d)
+	}
+	w.superExec(t, `INSERT INTO ledger.terms (tenant_id, commission_bps) VALUES ($1, $2)`,
+		w.Tenant, rate)
+	if got := w.advance(t, s); got != payments.Captured {
+		t.Fatalf("advanced to %s", got)
 	}
 	w.check(t)
 }

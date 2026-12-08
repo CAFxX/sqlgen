@@ -425,6 +425,12 @@ statements:
       WHERE o.tenant_id = :tenant_id:int64 AND o.buyer_party_id = :buyer:int64
         AND o.idempotency_key = :key:string
 
+  - name: SellerTotals
+    kind: subquery
+    sql: |
+      SELECT s.tenant_id, s.order_id, s.id AS suborder_id, s.seller_id, s.total_minor
+      FROM orders.suborders s
+
   - name: Demand
     kind: subquery
     sql: |

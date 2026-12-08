@@ -3347,6 +3347,54 @@ func PlacedOrderQuery(tenantID int64, buyer int64, key string) sqlgen.Query {
 	return genrt.NewQuery(descPlacedOrder, in, p, expandPlacedOrderArgs)
 }
 
+type paramsSellerTotals struct {
+}
+
+var descSellerTotals = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:      "SellerTotals",
+	Package:   "ordersdb",
+	StmtVerb:  genrt.VerbSelect,
+	StaticSQL: "SELECT s.tenant_id, s.order_id, s.id AS suborder_id, s.seller_id, s.total_minor\nFROM orders.suborders s",
+	Segments:  []string{"SELECT s.tenant_id, s.order_id, s.id AS suborder_id, s.seller_id, s.total_minor\n", "FROM orders.suborders s", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotSelectGuardHaving},
+	},
+})
+
+func expandSellerTotalsParams(dst *[]any, dialect genrt.Dialect, p paramsSellerTotals) error {
+	_ = dialect
+	_ = p
+	return nil
+}
+
+func expandSellerTotalsArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandSellerTotalsParams(dst, dialect, paramsSellerTotals{})
+}
+
+func computeSellerTotalsKey(p paramsSellerTotals) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 4
+	vk := genrt.MakeVariantKey(descSellerTotals.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// SellerTotalsQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func SellerTotalsQuery() sqlgen.Query {
+	p := paramsSellerTotals{}
+	_, colMask, flagMask, _ := computeSellerTotalsKey(p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return genrt.NewQuery(descSellerTotals, in, p, expandSellerTotalsArgs)
+}
+
 type paramsDemand struct {
 	TenantID int64
 	Buyer    int64

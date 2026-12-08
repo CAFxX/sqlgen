@@ -113,6 +113,9 @@ func interleave(t *testing.T, w *till, seed uint64, got *reached,
 		if i == 1 {
 			buys[3] = 1 // the same variant as item 0, listed again: one reservation for both
 		}
+		if i > 1 {
+			buys[4] = units // of another seller: a suborder each
+		}
 		w.sell(t, code, buys)
 	}
 	var log []string
