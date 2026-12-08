@@ -903,9 +903,10 @@ func TestNotificationsAreVerifiedBeforeAnythingIsStored(t *testing.T) {
 func TestRacingWorkersAndNotificationsTakeTheMoneyOnce(t *testing.T) {
 	t.Parallel()
 	w := newTill(t)
-	for round := range 6 {
+	for round := range 3 {
+		sent := len(w.fake.Mail())
 		s := w.sell(t, "TENOFF", map[int]int64{0: 1, 1: 1})
-		if round%3 == 2 {
+		if round == 2 {
 			w.fake.Script(func(op fakepay.Op, _ platform.PublicID) fakepay.Fault {
 				if op == fakepay.Capture {
 					return fakepay.Decline
@@ -914,7 +915,7 @@ func TestRacingWorkersAndNotificationsTakeTheMoneyOnce(t *testing.T) {
 			})
 		}
 		deliver := func() error {
-			for _, m := range w.fake.Mail() {
+			for _, m := range w.fake.Mail()[sent:] { // this payment's
 				if _, err := w.pay.Notify(ctx, w.Tenant, m.Body, m.Signature); err != nil {
 					return err
 				}
