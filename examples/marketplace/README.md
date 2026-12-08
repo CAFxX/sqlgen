@@ -38,7 +38,7 @@ internal/payments   payment intents over append-only events, notifications, a si
 internal/search     product search and facets, composed from other modules' queries; no tables
 internal/app        cross-module use cases (onboard, publish, pages, cart, checkout, payment)
 internal/payflow    the durable workflow (DBOS) that takes the money of each order
-internal/httpapi    the HTTP read API
+internal/httpapi    the HTTP API
 internal/seed       deterministic generator: tenants, ~145 products each, sellers, listings
 internal/migrate    the migration runner      internal/bootstrap  module order, roles, migrate
 internal/testpg     a throwaway PostgreSQL database per test run, counting dialer, shared datasets
@@ -57,8 +57,9 @@ make gen                               # regenerate the sqlgen code of every mod
 ```
 
 The tests need `SQLGEN_POSTGRES18_DSN` (the make target sets it): a superuser of a PostgreSQL 18 server. Each test
-binary creates `mkt_test_<random>`, migrates it, and drops it at exit; the three database roles
-(`marketplace_owner`, `marketplace_app`, `marketplace_operator`) are created when missing and left in place.
+binary copies a migrated template into `mkt_test_<random>` and drops it at exit (the last one drops the template); the
+three database roles (`marketplace_owner`, `marketplace_app`, `marketplace_operator`) are created when missing and left
+in place.
 
 Benchmarks of the read pages, of composed pipelines and of the cost of the module views:
 
@@ -90,20 +91,25 @@ placed, err := a.Checkout(ctx, tenant, buyer, req) // one round trip; a retry an
 
 pay := app.NewPayments(db, provider, secrets) // secrets: a marketplace's notification key
 // a worker runs the workflow each checkout enqueued; pool is a *pgxpool.Pool of the application
-worker, err := payflow.Start(pool, pay, payflow.Config{ExecutorID: "payments-0"})
+// with the operator's database it also reconciles what no workflow finishes
+worker, err := payflow.Start(pool, pay,
+    payflow.Config{ExecutorID: "payments-0", Control: operatorDB})
 defer worker.Close()
 delivery, err := worker.Notify(ctx, tenant, body, signature) // a notification of the provider
 
 // the same over HTTP; the marketplace is chosen by the host name
-api := httpapi.New(httpapi.Config{App: a, Tenant: httpapi.Hosts(shops), Timeout: 5 * time.Second})
+api := httpapi.New(httpapi.Config{App: a, Tenant: httpapi.Hosts(shops), Timeout: 5 * time.Second,
+    Notifications: worker, Buyer: signedInBuyer})
 err = httpapi.NewServer(":8080", api).ListenAndServe()
 // GET /v1/search?q=phone&opt.os=ios&range.storage_gb=128..&sort=price_asc
 // GET /v1/products/{id}
+// GET /v1/payments/{id}            the signed-in buyer's
+// POST /v1/payment-notifications   the provider's, signed
 ```
 
 Seed a demo shop: `seed.Run(ctx, operatorDB, seed.Demo())` (four marketplaces).
 
 ## What is not here yet
 
-Reconciliation of payments, the ledger, fulfillment, the outbox and analytics: ARCHITECTURE.md section 14 lists the
-stages.
+A real payment provider's adapter, the ledger, fulfillment, the outbox and analytics: ARCHITECTURE.md section 14 lists
+the stages.

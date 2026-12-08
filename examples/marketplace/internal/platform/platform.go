@@ -160,6 +160,14 @@ func RequireReadCommitted(p *sqlgen.Pipeline, label string) {
 	platformdb.WrapPipeline(p).NeedsReadCommitted().AssertRows(0).Label(label)
 }
 
+// RequireEveryTenant queues the check that the transaction's role is one that row-level security
+// does not bind (RoleOperator), failing the pipeline otherwise: control-plane work that looks for
+// rows of any tenant would, on the application's database, find none and call that an answer.
+func RequireEveryTenant(p *sqlgen.Pipeline) {
+	platformdb.WrapPipeline(p).SeesEveryTenant().AssertRows(1).Label(
+		"the role sees past row-level security, as a pass over every tenant needs")
+}
+
 // AssertionLabel returns the label of the assertion that failed the pipeline with err, or "".
 func AssertionLabel(err error) string {
 	var ae *sqlgen.AssertionError

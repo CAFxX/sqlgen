@@ -5,7 +5,8 @@ extra_imports:
   - "github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 
 # Payments are event sourced: events is the history, intents its projection, and the only statements
-# that write either write both. Every statement carries the tenant predicate itself.
+# that write either write both. Every statement carries the tenant predicate itself, those of
+# reconciliation aside, which are the control plane's.
 
 statements:
   # Opens the payment of the order (:order, a query with columns order_id and total_minor:
@@ -67,6 +68,21 @@ statements:
                AS left_us:int64
       FROM payments.intents i
       WHERE i.tenant_id = :tenant_id:int64 AND i.public_id = :payment:platform.PublicID
+
+  # The payment, if its order is one of :orders (a query with a column order_id: orders.OfBuyer),
+  # read as IntentOf reads one.
+  - name: PaymentAmong
+    kind: one
+    result_type: Row
+    sql: |
+      SELECT i.public_id:platform.PublicID, i.status:string, i.version:int32,
+             i.amount_minor:int64, i.currency:string, i.checkout_reference:string,
+             i.provider:*string, i.provider_payment_id:*string,
+             (extract(epoch FROM i.expires_at - statement_timestamp()) * 1000000)::int8
+               AS left_us:int64
+      FROM payments.intents i
+      WHERE i.tenant_id = :tenant_id:int64 AND i.public_id = :payment:platform.PublicID
+        AND EXISTS (SELECT 1 FROM (:orders:sqlgen.Query) AS o WHERE o.order_id = i.order_id)
 
   # Enqueues the durable workflow of the payment of the order (:order, a query with a column
   # order_id), in the transaction that opens it: the workflow exists exactly when the order does.
@@ -161,6 +177,51 @@ statements:
       FROM payments.inbox n
       WHERE n.tenant_id = :tenant_id:int64 AND n.provider = :provider:string
         AND n.provider_event_id = :event:string
+
+  # ---- Reconciliation: the control plane's, across the marketplaces ----
+
+  # The payments that are not final (the states something may follow, which the partial index and
+  # the module's table of transitions both say) whose window ended :grace_us ago, oldest first,
+  # after the one at (:after_expiry, :after_tenant, :after_id). The first page fixes that instant,
+  # which later ones pass back as :before: a walk of the pages ends.
+  - name: Unfinished
+    kind: many
+    args: struct
+    result_type: Unfinished
+    sql: |
+      SELECT i.tenant_id:int64, i.id:int64, i.public_id:platform.PublicID, i.status:string,
+             i.version:int32, i.expires_at:time.Time, w.before:time.Time
+      FROM (SELECT COALESCE(CAST(:before:*time.Time AS timestamptz), statement_timestamp()
+              - CAST(:grace_us:int64 AS bigint) * interval '1 microsecond') AS before) AS w
+      JOIN payments.intents i ON i.expires_at <= w.before
+      WHERE i.status IN ('requires_authorization', 'authorization_pending', 'authorized',
+              'capturing')
+        AND (i.expires_at, i.tenant_id, i.id)
+              > (:after_expiry:time.Time, :after_tenant:int64, :after_id:int64)
+      ORDER BY i.expires_at, i.tenant_id, i.id
+      LIMIT :limit:int64
+
+  # The notifications that could not be applied (rejected, until a person gives one another
+  # outcome), after the one at the keys given. A capture told before its payment was ready for it
+  # is disputed no longer once the payment is captured as the notification says.
+  - name: Disputed
+    kind: many
+    args: struct
+    result_type: Dispute
+    sql: |
+      SELECT n.tenant_id:int64, n.provider:string, n.provider_event_id:string,
+             n.payment:platform.PublicID, n.reason:*string
+      FROM payments.inbox n
+      WHERE n.outcome = 'rejected'
+        AND (n.tenant_id, n.provider, n.provider_event_id)
+              > (:after_tenant:int64, :after_provider:string, :after_event:string)
+        AND NOT EXISTS (SELECT 1 FROM payments.intents i
+          WHERE i.tenant_id = n.tenant_id AND i.public_id = n.payment AND n.kind = 'captured'
+            AND i.status = 'captured' AND i.amount_minor = n.amount_minor
+            AND i.currency = n.currency AND i.provider = n.provider
+            AND i.provider_payment_id = n.provider_payment_id)
+      ORDER BY n.tenant_id, n.provider, n.provider_event_id
+      LIMIT :limit:int64
 
   # ---- Public query contract (see contract.go) ----
 

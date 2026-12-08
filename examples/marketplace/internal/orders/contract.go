@@ -19,6 +19,16 @@ func PlacedOrder(tenant platform.TenantID, buyer int64, key IdempotencyKey) sqlg
 	return ordersdb.PlacedOrderQuery(int64(tenant), buyer, key.s)
 }
 
+// OfBuyer is the orders the buyer placed, for the module that reads what hangs off an order for
+// whoever it belongs to only (payments.Ops.PaymentAmong). It carries the tenant predicate itself.
+//
+// Columns:
+//
+//	order_id bigint
+func OfBuyer(tenant platform.TenantID, buyer int64) sqlgen.Query {
+	return ordersdb.OfBuyerQuery(int64(tenant), buyer)
+}
+
 // Demand is a public query contract: what the buyer's open cart asks of inventory, the
 // quantity of each (variant, seller) of its listings on sale (sellers.PublishedOffers), added up
 // over the listings of a seller that offer one variant. It is the lines inventory.Ops.Reserve

@@ -95,6 +95,13 @@ CREATE TABLE payments.inbox (
 );
 GRANT UPDATE (outcome, reason) ON payments.inbox TO marketplace_app, marketplace_operator;
 
+-- What reconciliation reads, across the marketplaces (so neither index starts with the tenant): the
+-- payments not final, by the end of their window, and the notifications still disputed.
+CREATE INDEX intents_unfinished ON payments.intents (expires_at, tenant_id, id)
+    WHERE status IN ('requires_authorization', 'authorization_pending', 'authorized', 'capturing');
+CREATE INDEX inbox_disputed ON payments.inbox (tenant_id, provider, provider_event_id)
+    WHERE outcome = 'rejected';
+
 -- Row-level security: see platform/migrations/001_tenant_context.sql.
 ALTER TABLE payments.intents ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY,
     ALTER COLUMN tenant_id SET STATISTICS 0;

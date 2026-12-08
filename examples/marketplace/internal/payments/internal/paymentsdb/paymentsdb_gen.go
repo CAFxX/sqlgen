@@ -185,6 +185,28 @@ type DeliveryRow struct {
 	Reason  *string
 }
 
+// Unfinished is a row of the statements that return it. A field the call did not fill holds its zero value:
+// a column left out of the call's SelectCols mask.
+type Unfinished struct {
+	TenantID  int64
+	ID        int64
+	PublicID  platform.PublicID
+	Status    string
+	Version   int32
+	ExpiresAt time.Time
+	Before    time.Time
+}
+
+// Dispute is a row of the statements that return it. A field the call did not fill holds its zero value:
+// a column left out of the call's SelectCols mask.
+type Dispute struct {
+	TenantID        int64
+	Provider        string
+	ProviderEventID string
+	Payment         platform.PublicID
+	Reason          *string
+}
+
 type paramsOpen struct {
 	TenantID    int64
 	Reference   string
@@ -633,6 +655,216 @@ func (pl *Pipeline) IntentOf(tenantID int64, payment platform.PublicID, selectCo
 	}
 	fut := genrt.QueueRow(pl.p, descIntentOf.StmtID, descIntentOf, in, vk, genrt.FastSlot(colMask, slot), argBuf, expandErr,
 		func(rs genrt.RowScanner, dst *Row) error { return scanIntentOfRow(rs, dst, colMask) },
+	)
+	return (*sqlgen.RowFuture[Row])(fut)
+}
+
+// PaymentAmongCols selects output columns of PaymentAmong: OR the PaymentAmongCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// sqlgen.ErrInvalidArgument.
+type PaymentAmongCols uint64
+
+const (
+	PaymentAmongColPublicID          PaymentAmongCols = 1 << 0
+	PaymentAmongColStatus            PaymentAmongCols = 1 << 1
+	PaymentAmongColVersion           PaymentAmongCols = 1 << 2
+	PaymentAmongColAmountMinor       PaymentAmongCols = 1 << 3
+	PaymentAmongColCurrency          PaymentAmongCols = 1 << 4
+	PaymentAmongColCheckoutReference PaymentAmongCols = 1 << 5
+	PaymentAmongColProvider          PaymentAmongCols = 1 << 6
+	PaymentAmongColProviderPaymentID PaymentAmongCols = 1 << 7
+	PaymentAmongColLeftUs            PaymentAmongCols = 1 << 8
+	PaymentAmongColsAll              PaymentAmongCols = (1 << 9) - 1
+)
+
+type paramsPaymentAmong struct {
+	TenantID   int64
+	Payment    platform.PublicID
+	Orders     sqlgen.Query
+	SelectCols PaymentAmongCols
+}
+
+var descPaymentAmong = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:     "PaymentAmong",
+	Package:  "paymentsdb",
+	StmtVerb: genrt.VerbSelect,
+	Segments: []string{"SELECT ", "\n", "FROM payments.intents i\nWHERE i.tenant_id = ", " AND i.public_id = ", "\n  AND EXISTS (SELECT 1 FROM (", ") AS o WHERE o.order_id = i.order_id)", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotSelectCols},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotQuery},
+		{Kind: genrt.SlotSelectGuardHaving},
+	},
+	SelectColExprs: []string{"i.public_id", "i.status", "i.version", "i.amount_minor", "i.currency", "i.checkout_reference", "i.provider", "i.provider_payment_id", "(extract(epoch FROM i.expires_at - statement_timestamp()) * 1000000)::int8\n         AS left_us"},
+	ResultCols:     []string{"public_id", "status", "version", "amount_minor", "currency", "checkout_reference", "provider", "provider_payment_id", "left_us"},
+	NumSubs:        1,
+})
+
+func expandPaymentAmongParams(dst *[]any, dialect genrt.Dialect, p paramsPaymentAmong) error {
+	_ = dialect
+	_ = p
+	if err := genrt.CheckCols("paymentsdb.PaymentAmong", uint64(p.SelectCols), uint64(PaymentAmongColsAll)); err != nil {
+		return err
+	}
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.Payment)
+	if err := genrt.AppendQueryArgs(&p.Orders, dst, sqlEngine, "paymentsdb.PaymentAmong", "Orders"); err != nil {
+		return err
+	}
+	return nil
+}
+
+func expandPaymentAmongArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandPaymentAmongParams(dst, dialect, params.(paramsPaymentAmong))
+}
+
+func computePaymentAmongKey(p paramsPaymentAmong) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	colMask = uint64(p.SelectCols & PaymentAmongColsAll)
+	if colMask == uint64(PaymentAmongColsAll) {
+		colMask = 0
+	}
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 7
+	var d0 uint64
+	d0 = genrt.QueryShapeTag(p.Orders)
+	vk := genrt.MakeVariantKey(descPaymentAmong.StmtID, colMask, flagMask, orderKey, d0)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// PaymentAmongQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func PaymentAmongQuery(tenantID int64, payment platform.PublicID, orders sqlgen.Query, selectCols ...PaymentAmongCols) sqlgen.Query {
+	p := paramsPaymentAmong{
+		TenantID:   tenantID,
+		Payment:    payment,
+		Orders:     orders,
+		SelectCols: genrt.OrCols(selectCols),
+	}
+	_, colMask, flagMask, _ := computePaymentAmongKey(p)
+	var subsBuf [1]sqlgen.Query
+	subsBuf[0] = p.Orders
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	return genrt.NewQuery(descPaymentAmong, in, p, expandPaymentAmongArgs)
+}
+
+func scanPaymentAmongRow(scanner interface{ Scan(...any) error }, dst *Row, colMask uint64) error {
+	_ = colMask
+	var item Row
+	var scanBuf [9]any
+	scanCount := 0
+	effMask := colMask
+	if effMask == 0 {
+		effMask = uint64(PaymentAmongColsAll)
+	}
+	if (effMask & (1 << 0)) != 0 {
+		scanBuf[scanCount] = &item.PublicID
+		scanCount++
+	}
+	if (effMask & (1 << 1)) != 0 {
+		scanBuf[scanCount] = &item.Status
+		scanCount++
+	}
+	if (effMask & (1 << 2)) != 0 {
+		scanBuf[scanCount] = &item.Version
+		scanCount++
+	}
+	if (effMask & (1 << 3)) != 0 {
+		scanBuf[scanCount] = &item.AmountMinor
+		scanCount++
+	}
+	if (effMask & (1 << 4)) != 0 {
+		scanBuf[scanCount] = &item.Currency
+		scanCount++
+	}
+	if (effMask & (1 << 5)) != 0 {
+		scanBuf[scanCount] = &item.CheckoutReference
+		scanCount++
+	}
+	if (effMask & (1 << 6)) != 0 {
+		scanBuf[scanCount] = &item.Provider
+		scanCount++
+	}
+	if (effMask & (1 << 7)) != 0 {
+		scanBuf[scanCount] = &item.ProviderPaymentID
+		scanCount++
+	}
+	if (effMask & (1 << 8)) != 0 {
+		scanBuf[scanCount] = &item.LeftUs
+		scanCount++
+	}
+	scanSlice := scanBuf[:scanCount]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) PaymentAmong(ctx context.Context, tenantID int64, payment platform.PublicID, orders sqlgen.Query, selectCols ...PaymentAmongCols) (Row, error) {
+	var zero Row
+	p := paramsPaymentAmong{
+		TenantID:   tenantID,
+		Payment:    payment,
+		Orders:     orders,
+		SelectCols: genrt.OrCols(selectCols),
+	}
+	vk, colMask, flagMask, approxArgs := computePaymentAmongKey(p)
+	_ = colMask
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
+	if err := expandPaymentAmongParams(argBuf, sqlDialect, p); err != nil {
+		return zero, err
+	}
+	var subsBuf [1]sqlgen.Query
+	subsBuf[0] = p.Orders
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descPaymentAmong.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descPaymentAmong, &in, (*argBuf)...)
+	if err != nil {
+		return zero, err
+	}
+	var item Row
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanPaymentAmongRow(sqlRow, &item, colMask))
+	_ = ms.Release()
+	if err != nil {
+		return zero, err
+	}
+	return item, nil
+}
+
+func (pl *Pipeline) PaymentAmong(tenantID int64, payment platform.PublicID, orders sqlgen.Query, selectCols ...PaymentAmongCols) *sqlgen.RowFuture[Row] {
+	p := paramsPaymentAmong{
+		TenantID:   tenantID,
+		Payment:    payment,
+		Orders:     orders,
+		SelectCols: genrt.OrCols(selectCols),
+	}
+	vk, colMask, flagMask, approxArgs := computePaymentAmongKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandPaymentAmongParams(argBuf, sqlDialect, p)
+	var subsBuf [1]sqlgen.Query
+	subsBuf[0] = p.Orders
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	fut := genrt.QueueRow(pl.p, descPaymentAmong.StmtID, descPaymentAmong, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *Row) error { return scanPaymentAmongRow(rs, dst, colMask) },
 	)
 	return (*sqlgen.RowFuture[Row])(fut)
 }
@@ -1490,6 +1722,387 @@ func (pl *Pipeline) DeliveryOf(tenantID int64, provider string, event string, se
 		func(rs genrt.RowScanner, dst *DeliveryRow) error { return scanDeliveryOfRow(rs, dst, colMask) },
 	)
 	return (*sqlgen.RowFuture[DeliveryRow])(fut)
+}
+
+// UnfinishedCols selects output columns of Unfinished: OR the UnfinishedCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// sqlgen.ErrInvalidArgument.
+type UnfinishedCols uint64
+
+const (
+	UnfinishedColTenantID  UnfinishedCols = 1 << 0
+	UnfinishedColID        UnfinishedCols = 1 << 1
+	UnfinishedColPublicID  UnfinishedCols = 1 << 2
+	UnfinishedColStatus    UnfinishedCols = 1 << 3
+	UnfinishedColVersion   UnfinishedCols = 1 << 4
+	UnfinishedColExpiresAt UnfinishedCols = 1 << 5
+	UnfinishedColBefore    UnfinishedCols = 1 << 6
+	UnfinishedColsAll      UnfinishedCols = (1 << 7) - 1
+)
+
+type UnfinishedParams struct {
+	Before      *time.Time
+	GraceUs     int64
+	AfterExpiry time.Time
+	AfterTenant int64
+	AfterID     int64
+	Limit       int64
+	SelectCols  UnfinishedCols
+}
+
+var descUnfinished = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:        "Unfinished",
+	Package:     "paymentsdb",
+	StmtVerb:    genrt.VerbSelect,
+	TopOrderBy:  true,
+	SortKeys:    []string{"i.expires_at", "i.tenant_id", "i.id"},
+	SortKeyMods: []string{"", "", ""},
+	Segments:    []string{"SELECT ", "\n", "FROM (SELECT COALESCE(CAST(", " AS timestamptz), statement_timestamp()\n        - CAST(", " AS bigint) * interval '1 microsecond') AS before) AS w\nJOIN payments.intents i ON i.expires_at <= w.before\nWHERE i.status IN ('requires_authorization', 'authorization_pending', 'authorized',\n        'capturing')\n  AND (i.expires_at, i.tenant_id, i.id)\n        > (", ", ", ", ", ")\n", "ORDER BY i.expires_at, i.tenant_id, i.id\nLIMIT ", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotSelectCols},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotSelectGuardHaving},
+		{Kind: genrt.SlotScalar},
+	},
+	SelectColExprs: []string{"i.tenant_id", "i.id", "i.public_id", "i.status", "i.version", "i.expires_at", "w.before"},
+})
+
+func expandUnfinishedParams(dst *[]any, dialect genrt.Dialect, p UnfinishedParams) error {
+	_ = dialect
+	_ = p
+	if err := genrt.CheckCols("paymentsdb.Unfinished", uint64(p.SelectCols), uint64(UnfinishedColsAll)); err != nil {
+		return err
+	}
+	*dst = append(*dst, p.Before)
+	*dst = append(*dst, p.GraceUs)
+	*dst = append(*dst, p.AfterExpiry)
+	*dst = append(*dst, p.AfterTenant)
+	*dst = append(*dst, p.AfterID)
+	*dst = append(*dst, p.Limit)
+	return nil
+}
+
+func expandUnfinishedArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandUnfinishedParams(dst, dialect, params.(UnfinishedParams))
+}
+
+func computeUnfinishedKey(p UnfinishedParams) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	colMask = uint64(p.SelectCols & UnfinishedColsAll)
+	if colMask != 0 {
+		colMask |= 0x40
+	}
+	if colMask == uint64(UnfinishedColsAll) {
+		colMask = 0
+	}
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 10
+	vk := genrt.MakeVariantKey(descUnfinished.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// UnfinishedQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func UnfinishedQuery(p UnfinishedParams) sqlgen.Query {
+	_, colMask, flagMask, _ := computeUnfinishedKey(p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return genrt.NewQuery(descUnfinished, in, p, expandUnfinishedArgs)
+}
+
+func scanUnfinishedRow(scanner interface{ Scan(...any) error }, dst *Unfinished, colMask uint64) error {
+	_ = colMask
+	var item Unfinished
+	var scanBuf [7]any
+	scanCount := 0
+	effMask := colMask
+	if effMask == 0 {
+		effMask = uint64(UnfinishedColsAll)
+	}
+	if (effMask & (1 << 0)) != 0 {
+		scanBuf[scanCount] = &item.TenantID
+		scanCount++
+	}
+	if (effMask & (1 << 1)) != 0 {
+		scanBuf[scanCount] = &item.ID
+		scanCount++
+	}
+	if (effMask & (1 << 2)) != 0 {
+		scanBuf[scanCount] = &item.PublicID
+		scanCount++
+	}
+	if (effMask & (1 << 3)) != 0 {
+		scanBuf[scanCount] = &item.Status
+		scanCount++
+	}
+	if (effMask & (1 << 4)) != 0 {
+		scanBuf[scanCount] = &item.Version
+		scanCount++
+	}
+	if (effMask & (1 << 5)) != 0 {
+		scanBuf[scanCount] = &item.ExpiresAt
+		scanCount++
+	}
+	if (effMask & (1 << 6)) != 0 {
+		scanBuf[scanCount] = &item.Before
+		scanCount++
+	}
+	scanSlice := scanBuf[:scanCount]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) Unfinished(ctx context.Context, p UnfinishedParams) ([]Unfinished, error) {
+	return sqlgen.AppendTo(nil, q.UnfinishedSeq(ctx, p))
+}
+
+func (q *Queries) UnfinishedSeq(ctx context.Context, p UnfinishedParams) iter.Seq2[Unfinished, error] {
+	return func(yield func(Unfinished, error) bool) {
+		var zero Unfinished
+		vk, colMask, flagMask, approxArgs := computeUnfinishedKey(p)
+		_ = colMask
+		argBuf := genrt.AcquireArgsCap(approxArgs)
+		defer genrt.ReleaseArgs(argBuf)
+		if err := expandUnfinishedParams(argBuf, sqlDialect, p); err != nil {
+			yield(zero, err)
+			return
+		}
+		in := genrt.RenderInput{
+			ColMask:  colMask,
+			FlagMask: flagMask,
+		}
+		defer genrt.BeginParts(q.txCache, true).End()
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descUnfinished.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descUnfinished, &in, (*argBuf)...)
+		if err != nil {
+			yield(zero, err)
+			return
+		}
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		var item Unfinished
+		for sqlRows.Next() {
+			if err := scanUnfinishedRow(sqlRows, &item, colMask); err != nil {
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				yield(zero, err)
+				return
+			}
+			if !yield(item, nil) {
+				return
+			}
+		}
+		err = sqlRows.Err()
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		if err != nil {
+			yield(zero, err)
+		}
+	}
+}
+
+func (pl *Pipeline) Unfinished(p UnfinishedParams) *sqlgen.SliceFuture[Unfinished] {
+	vk, colMask, flagMask, approxArgs := computeUnfinishedKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandUnfinishedParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	fut := genrt.QueueSlice(pl.p, descUnfinished.StmtID, descUnfinished, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *Unfinished) error { return scanUnfinishedRow(rs, dst, colMask) },
+	)
+	return (*sqlgen.SliceFuture[Unfinished])(fut)
+}
+
+// DisputedCols selects output columns of Disputed: OR the DisputedCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// sqlgen.ErrInvalidArgument.
+type DisputedCols uint64
+
+const (
+	DisputedColTenantID        DisputedCols = 1 << 0
+	DisputedColProvider        DisputedCols = 1 << 1
+	DisputedColProviderEventID DisputedCols = 1 << 2
+	DisputedColPayment         DisputedCols = 1 << 3
+	DisputedColReason          DisputedCols = 1 << 4
+	DisputedColsAll            DisputedCols = (1 << 5) - 1
+)
+
+type DisputedParams struct {
+	AfterTenant   int64
+	AfterProvider string
+	AfterEvent    string
+	Limit         int64
+	SelectCols    DisputedCols
+}
+
+var descDisputed = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:        "Disputed",
+	Package:     "paymentsdb",
+	StmtVerb:    genrt.VerbSelect,
+	TopOrderBy:  true,
+	SortKeys:    []string{"n.tenant_id", "n.provider", "n.provider_event_id"},
+	SortKeyMods: []string{"", "", ""},
+	Segments:    []string{"SELECT ", "\n", "FROM payments.inbox n\nWHERE n.outcome = 'rejected'\n  AND (n.tenant_id, n.provider, n.provider_event_id)\n        > (", ", ", ", ", ")\n  AND NOT EXISTS (SELECT 1 FROM payments.intents i\n    WHERE i.tenant_id = n.tenant_id AND i.public_id = n.payment AND n.kind = 'captured'\n      AND i.status = 'captured' AND i.amount_minor = n.amount_minor\n      AND i.currency = n.currency AND i.provider = n.provider\n      AND i.provider_payment_id = n.provider_payment_id)\n", "ORDER BY n.tenant_id, n.provider, n.provider_event_id\nLIMIT ", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotSelectCols},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotSelectGuardHaving},
+		{Kind: genrt.SlotScalar},
+	},
+	SelectColExprs: []string{"n.tenant_id", "n.provider", "n.provider_event_id", "n.payment", "n.reason"},
+})
+
+func expandDisputedParams(dst *[]any, dialect genrt.Dialect, p DisputedParams) error {
+	_ = dialect
+	_ = p
+	if err := genrt.CheckCols("paymentsdb.Disputed", uint64(p.SelectCols), uint64(DisputedColsAll)); err != nil {
+		return err
+	}
+	*dst = append(*dst, p.AfterTenant)
+	*dst = append(*dst, p.AfterProvider)
+	*dst = append(*dst, p.AfterEvent)
+	*dst = append(*dst, p.Limit)
+	return nil
+}
+
+func expandDisputedArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandDisputedParams(dst, dialect, params.(DisputedParams))
+}
+
+func computeDisputedKey(p DisputedParams) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	colMask = uint64(p.SelectCols & DisputedColsAll)
+	if colMask == uint64(DisputedColsAll) {
+		colMask = 0
+	}
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 8
+	vk := genrt.MakeVariantKey(descDisputed.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// DisputedQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func DisputedQuery(p DisputedParams) sqlgen.Query {
+	_, colMask, flagMask, _ := computeDisputedKey(p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return genrt.NewQuery(descDisputed, in, p, expandDisputedArgs)
+}
+
+func scanDisputedRow(scanner interface{ Scan(...any) error }, dst *Dispute, colMask uint64) error {
+	_ = colMask
+	var item Dispute
+	var scanBuf [5]any
+	scanCount := 0
+	effMask := colMask
+	if effMask == 0 {
+		effMask = uint64(DisputedColsAll)
+	}
+	if (effMask & (1 << 0)) != 0 {
+		scanBuf[scanCount] = &item.TenantID
+		scanCount++
+	}
+	if (effMask & (1 << 1)) != 0 {
+		scanBuf[scanCount] = &item.Provider
+		scanCount++
+	}
+	if (effMask & (1 << 2)) != 0 {
+		scanBuf[scanCount] = &item.ProviderEventID
+		scanCount++
+	}
+	if (effMask & (1 << 3)) != 0 {
+		scanBuf[scanCount] = &item.Payment
+		scanCount++
+	}
+	if (effMask & (1 << 4)) != 0 {
+		scanBuf[scanCount] = &item.Reason
+		scanCount++
+	}
+	scanSlice := scanBuf[:scanCount]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) Disputed(ctx context.Context, p DisputedParams) ([]Dispute, error) {
+	return sqlgen.AppendTo(nil, q.DisputedSeq(ctx, p))
+}
+
+func (q *Queries) DisputedSeq(ctx context.Context, p DisputedParams) iter.Seq2[Dispute, error] {
+	return func(yield func(Dispute, error) bool) {
+		var zero Dispute
+		vk, colMask, flagMask, approxArgs := computeDisputedKey(p)
+		_ = colMask
+		argBuf := genrt.AcquireArgsCap(approxArgs)
+		defer genrt.ReleaseArgs(argBuf)
+		if err := expandDisputedParams(argBuf, sqlDialect, p); err != nil {
+			yield(zero, err)
+			return
+		}
+		in := genrt.RenderInput{
+			ColMask:  colMask,
+			FlagMask: flagMask,
+		}
+		defer genrt.BeginParts(q.txCache, true).End()
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descDisputed.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descDisputed, &in, (*argBuf)...)
+		if err != nil {
+			yield(zero, err)
+			return
+		}
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		var item Dispute
+		for sqlRows.Next() {
+			if err := scanDisputedRow(sqlRows, &item, colMask); err != nil {
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				yield(zero, err)
+				return
+			}
+			if !yield(item, nil) {
+				return
+			}
+		}
+		err = sqlRows.Err()
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		if err != nil {
+			yield(zero, err)
+		}
+	}
+}
+
+func (pl *Pipeline) Disputed(p DisputedParams) *sqlgen.SliceFuture[Dispute] {
+	vk, colMask, flagMask, approxArgs := computeDisputedKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandDisputedParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	fut := genrt.QueueSlice(pl.p, descDisputed.StmtID, descDisputed, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *Dispute) error { return scanDisputedRow(rs, dst, colMask) },
+	)
+	return (*sqlgen.SliceFuture[Dispute])(fut)
 }
 
 type paramsCheckoutOf struct {

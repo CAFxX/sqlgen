@@ -1,0 +1,185 @@
+package payflow
+
+import (
+	"context"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/dbos-inc/dbos-transact-golang/dbos"
+
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/payments"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/payments/fakepay"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
+)
+
+// reconciling has a worker reconcile, at once and again and again.
+func (m *market) reconciling(t *testing.T) func(*Config) {
+	control := m.d.Platform(t, platform.RoleOperator)
+	return func(c *Config) {
+		c.Control, c.ReconcileEvery, c.Grace = control, 5*time.Millisecond, time.Nanosecond
+	}
+}
+
+func (m *market) becomes(t *testing.T, id platform.PublicID, want string) {
+	t.Helper()
+	eventually(t, "the payment is "+want, func() bool { return m.state(t, id).payment == want })
+}
+
+// What no workflow will finish is ended by the reconciliation of any worker: the payment of a
+// workflow that DBOS marked failed, of one that gave up, and of one left to an executor that never
+// came back. If that executor does come back, its workflow finds the payment ended and ends.
+func TestReconciliationEndsThePaymentsOfStrandedWorkflows(t *testing.T) {
+	t.Parallel()
+	m := newMarket(t)
+	failed := m.order(t)
+	m.exec(t, `UPDATE dbos.workflow_status SET status = 'MAX_RECOVERY_ATTEMPTS_EXCEEDED'`)
+
+	retired := func(c *Config) {
+		c.ExecutorID, c.RetryFirst, c.RetryMax = "retired", time.Hour, time.Hour
+	}
+	left := m.order(t)
+	m.calls(fakepay.Authorize, fakepay.Pend)
+	w := m.start(t, nil, retired)
+	m.waits(t, payments.WorkflowID(m.Tenant, left))
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	m.fake.Script(func(fakepay.Op, platform.PublicID) fakepay.Fault { return fakepay.Unreachable })
+	gaveUp := m.order(t)
+	w = m.start(t, nil, func(c *Config) { c.Attempts = 2 })
+	if _, err := ended(w, payments.WorkflowID(m.Tenant, gaveUp)); err == nil {
+		t.Fatal("the workflow did not give up")
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	m.fake.Script(nil)
+	m.fake.Resolve(left, true)
+	for _, id := range []platform.PublicID{failed, left, gaveUp} {
+		m.overdue(t, id)
+	}
+	m.start(t, nil, m.reconciling(t))
+	m.becomes(t, failed, "expired")
+	m.becomes(t, left, "captured")
+	m.becomes(t, gaveUp, "expired")
+	workflow := payments.WorkflowID(m.Tenant, left)
+	if got := m.workflowStatus(t, workflow); got != "PENDING" {
+		t.Fatalf("the retired executor's workflow is %s", got)
+	}
+
+	back := m.start(t, nil, retired)
+	// it ends at the end of the wait it was left in, which a message cuts short
+	if err := dbos.Send(back.dbos, workflow, "", payments.Topic); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ended(back, workflow); err != nil || got != payments.Captured {
+		t.Fatalf("ended %q, %v", got, err)
+	}
+	if n := len(m.fake.Captures(left)); n != 1 {
+		t.Fatalf("%d captures", n)
+	}
+}
+
+// stuck answers about one payment as if its money were taken, and about another not until the call
+// is given up.
+type stuck struct {
+	*fakepay.Provider
+	taken, silent platform.PublicID
+	asked         chan struct{}
+	once          sync.Once
+	gaveUp        chan struct{}
+}
+
+func (s *stuck) Retrieve(ctx context.Context, id platform.PublicID) (payments.Report, error) {
+	switch id {
+	case s.silent:
+		s.once.Do(func() { close(s.asked) })
+		<-ctx.Done()
+		select {
+		case s.gaveUp <- struct{}{}:
+		default:
+		}
+		return payments.Report{}, ctx.Err()
+	case s.taken:
+		return payments.Report{State: payments.StateCaptured, ID: "taken"}, nil
+	}
+	return s.Provider.Retrieve(ctx, id)
+}
+
+func (s *stuck) Void(ctx context.Context, key string,
+	id platform.PublicID) (payments.Report, error) {
+	if id == s.taken {
+		return payments.Report{State: payments.StateCaptured, ID: "taken"}, nil
+	}
+	return s.Provider.Void(ctx, key, id)
+}
+
+// A pass logs what it cannot end, loudly where only a person can, and Close ends the pass under
+// way, a call to the provider that does not return included.
+func TestReconciliationReportsAndStopsWithItsWorker(t *testing.T) {
+	t.Parallel()
+	m := newMarket(t)
+	taken, silent := m.order(t), m.order(t)
+	m.exec(t, `DELETE FROM dbos.workflow_status`) // nothing but reconciliation looks at them
+	m.overdue(t, taken)
+	m.overdue(t, silent)
+	provider := &stuck{Provider: m.fake, taken: taken, silent: silent, asked: make(chan struct{}),
+		gaveUp: make(chan struct{}, 1)}
+	w := m.start(t, m.through(provider), m.reconciling(t), func(c *Config) {
+		c.AttemptTimeout = time.Hour
+	})
+	select {
+	case <-provider.asked:
+	case <-time.After(patience):
+		t.Fatal("no pass")
+	}
+	if got := m.logs.matching("ERROR payflow: a payment needs a person"); len(got) != 1 {
+		t.Fatalf("logged %q", m.logs.matching(""))
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-provider.gaveUp:
+	default:
+		t.Fatal("closed with a pass under way")
+	}
+	if got := m.state(t, taken); got.payment != "requires_authorization" || got.order != "placed" {
+		t.Fatalf("%+v", got)
+	}
+}
+
+// A payment left open and a pass that fails are logged, and the next pass is made.
+func TestAFailedPassIsLoggedAndMadeAgain(t *testing.T) {
+	t.Parallel()
+	m := newMarket(t)
+	id := m.order(t)
+	m.exec(t, `DELETE FROM dbos.workflow_status`)
+	m.overdue(t, id)
+	m.calls(fakepay.Retrieve, fakepay.Unreachable)
+	m.start(t, nil, m.reconciling(t))
+	eventually(t, "two passes log the payment left open", func() bool {
+		return len(m.logs.matching("WARN payflow: a payment is not ended")) >= 2
+	})
+	m.fake.Script(nil)
+	m.becomes(t, id, "expired")
+
+	// a worker closed between two passes does not wait for the next
+	idle := m.start(t, nil, m.reconciling(t), func(c *Config) {
+		c.ReconcileEvery, c.ExecutorID = time.Hour, "idle"
+	})
+	if err := idle.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	app := m.d.Platform(t, platform.RoleApp)
+	m.start(t, nil, m.reconciling(t), func(c *Config) {
+		c.Control, c.ExecutorID = app, "misconfigured"
+	})
+	eventually(t, "two passes fail", func() bool {
+		return len(m.logs.matching("ERROR payflow: reconciliation failed")) >= 2
+	})
+}

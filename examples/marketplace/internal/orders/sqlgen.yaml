@@ -410,6 +410,13 @@ statements:
 
   # ---- Public query contracts (see contract.go) ----
 
+  - name: OfBuyer
+    kind: subquery
+    sql: |
+      SELECT o.id AS order_id
+      FROM orders.orders o
+      WHERE o.tenant_id = :tenant_id:int64 AND o.buyer_party_id = :buyer:int64
+
   - name: PlacedOrder
     kind: subquery
     sql: |

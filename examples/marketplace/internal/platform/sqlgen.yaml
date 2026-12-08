@@ -25,3 +25,11 @@ statements:
     sql: |
       SELECT 1 AS isolation:int32
       WHERE current_setting('transaction_isolation') <> 'read committed'
+
+  # A row when the transaction's role sees the rows of every tenant (see RequireEveryTenant).
+  - name: SeesEveryTenant
+    kind: many
+    sql: |
+      SELECT 1 AS every:int32
+      FROM pg_roles r
+      WHERE r.rolname = current_user AND (r.rolbypassrls OR r.rolsuper)

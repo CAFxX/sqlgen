@@ -2,6 +2,6 @@
 // ARCHITECTURE.md.
 //
 // The code is under internal/: one package per module (platform, tenants, catalog, sellers, audit,
-// search, pricing, inventory, orders), the application layer (app), the read API (httpapi) and the
-// support for tests and seeding.
+// search, pricing, inventory, orders, payments), the application layer (app), the HTTP API
+// (httpapi), the payment workflow (payflow) and the support for tests and seeding.
 package marketplace

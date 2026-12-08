@@ -3229,6 +3229,63 @@ func (pl *Pipeline) ItemCount(tenantID int64, order sqlgen.Query) *sqlgen.RowFut
 	return (*sqlgen.RowFuture[int64])(fut)
 }
 
+type paramsOfBuyer struct {
+	TenantID int64
+	Buyer    int64
+}
+
+var descOfBuyer = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:      "OfBuyer",
+	Package:   "ordersdb",
+	StmtVerb:  genrt.VerbSelect,
+	StaticSQL: "SELECT o.id AS order_id\nFROM orders.orders o\nWHERE o.tenant_id = $1 AND o.buyer_party_id = $2",
+	Segments:  []string{"SELECT o.id AS order_id\n", "FROM orders.orders o\nWHERE o.tenant_id = ", " AND o.buyer_party_id = ", "", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotSelectGuardHaving},
+	},
+})
+
+func expandOfBuyerParams(dst *[]any, dialect genrt.Dialect, p paramsOfBuyer) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.Buyer)
+	return nil
+}
+
+func expandOfBuyerArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandOfBuyerParams(dst, dialect, params.(paramsOfBuyer))
+}
+
+func computeOfBuyerKey(p paramsOfBuyer) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 6
+	vk := genrt.MakeVariantKey(descOfBuyer.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// OfBuyerQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func OfBuyerQuery(tenantID int64, buyer int64) sqlgen.Query {
+	p := paramsOfBuyer{
+		TenantID: tenantID,
+		Buyer:    buyer,
+	}
+	_, colMask, flagMask, _ := computeOfBuyerKey(p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return genrt.NewQuery(descOfBuyer, in, p, expandOfBuyerArgs)
+}
+
 type paramsPlacedOrder struct {
 	TenantID int64
 	Buyer    int64

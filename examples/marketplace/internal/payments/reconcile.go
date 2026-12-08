@@ -1,0 +1,49 @@
+package payments
+
+import (
+	"time"
+
+	"github.com/CAFxX/sqlgen"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/payments/internal/paymentsdb"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
+)
+
+// Control is the view of a control-plane pipeline (platform.DB.Control): the payments of every
+// marketplace, for reconciliation. It changes nothing: a payment is changed in its tenant's scope.
+type Control struct{ pl *paymentsdb.Pipeline }
+
+// Across returns that view on p. The pipeline fails unless its role sees every tenant's rows.
+func Across(p *sqlgen.Pipeline) Control {
+	platform.RequireEveryTenant(p)
+	return Control{paymentsdb.WrapPipeline(p)}
+}
+
+// Unfinished is a payment that is not final although its window is past: whose it is and where it
+// stands.
+type Unfinished = paymentsdb.Unfinished
+
+// Unfinished reads at most limit payments that are not final and whose window ended grace ago,
+// oldest first, after the one given (nil: the first page, which fixes what the walk is of).
+func (c Control) Unfinished(grace time.Duration, after *Unfinished,
+	limit int) *sqlgen.SliceFuture[Unfinished] {
+	p := paymentsdb.UnfinishedParams{GraceUs: grace.Microseconds(), Limit: int64(limit)}
+	if after != nil {
+		p.Before, p.AfterExpiry = &after.Before, after.ExpiresAt
+		p.AfterTenant, p.AfterID = after.TenantID, after.ID
+	}
+	return c.pl.Unfinished(p)
+}
+
+// Dispute is a notification that could not be applied: money may have moved in a way the
+// marketplace's record does not show.
+type Dispute = paymentsdb.Dispute
+
+// Disputed reads at most limit disputed notifications, after the one given (nil: the first page).
+func (c Control) Disputed(after *Dispute, limit int) *sqlgen.SliceFuture[Dispute] {
+	p := paymentsdb.DisputedParams{Limit: int64(limit)}
+	if after != nil {
+		p.AfterTenant, p.AfterProvider = after.TenantID, after.Provider
+		p.AfterEvent = after.ProviderEventID
+	}
+	return c.pl.Disputed(p)
+}

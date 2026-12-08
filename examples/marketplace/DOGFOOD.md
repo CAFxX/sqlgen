@@ -292,6 +292,13 @@ every execution: in the example's test run that was 22 of the server's 84 CPU se
 transactions that compilation does not pay off for; the test server runs with `jit=off`, `docker-compose.yml`). Not a
 sqlgen defect.
 
+### 23. A parameter named twice is sent twice (low, performance)
+
+A named parameter used in two places is one Go argument and two bound parameters on PostgreSQL too, which can refer to
+one `$n` as often as it likes; a statement that reads the value twice sends it twice (`Move`, `Classify`).
+Reconciliation's listing computes its cutoff in a one-row `FROM` subquery for that reason. Proposed: reuse the
+placeholder where the dialect numbers them.
+
 ## Composition ergonomics
 
 The owner's requirement: cross-module pipeline and transaction composition should be clean, functional and efficient.

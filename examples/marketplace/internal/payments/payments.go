@@ -275,6 +275,12 @@ func (o Ops) Payment(id platform.PublicID) Reading {
 	return Reading{o.pl.IntentOf(o.tenant, id)}
 }
 
+// PaymentAmong reads a payment if its order is one of orders (a query with a column order_id:
+// orders.OfBuyer): sql.ErrNoRows otherwise, as for one that does not exist.
+func (o Ops) PaymentAmong(id platform.PublicID, orders sqlgen.Query) Reading {
+	return Reading{o.pl.PaymentAmong(o.tenant, id, orders)}
+}
+
 // History reads the events of a payment, oldest first.
 func (o Ops) History(id platform.PublicID) *sqlgen.SliceFuture[Event] {
 	return o.pl.EventsOf(o.tenant, id, MaxEvents)

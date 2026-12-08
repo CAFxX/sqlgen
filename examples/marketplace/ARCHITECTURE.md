@@ -45,7 +45,7 @@ A deployment turns PostgreSQL's JIT off for the database (`ALTER DATABASE <datab
 "Depends on" is the migration order and the import order: a module may import and reference only modules above it
 (`internal/bootstrap` lists them in that order and applies the migrations in it). There are no import cycles because
 dependencies only point up; a feedback ("when X happens in orders, update Y in analytics") is a step the orchestrator
-queues, or an event, never a back-edge. `internal/app` (the use cases) and `internal/httpapi` (the read API) sit above
+queues, or an event, never a back-edge. `internal/app` (the use cases) and `internal/httpapi` (the HTTP API) sit above
 every module and, like `search`, own no tables. `internal/payflow` (the durable workflow that takes the money, 7.9)
 sits above `app`, and owns none either: DBOS's tables are in schema `dbos`.
 
@@ -140,10 +140,10 @@ it (an order line cannot point at a listing of another marketplace).
   the same batch); plain single queries outside a transaction have no tenant and therefore see nothing, by design.
 - **Three database roles.** `marketplace_owner` owns the objects and runs migrations (RLS is FORCEd on it too);
   `marketplace_app` is what the application connects as: it owns nothing, has DML only (no TRUNCATE, no REFERENCES,
-  no DDL), and no BYPASSRLS; `marketplace_operator` is the control plane (tenant provisioning, seeding, later
-  cross-tenant reporting), non-owner, `BYPASSRLS`. Roles are cluster-wide, so `bootstrap.ProvisionRoles` is
-  provisioning, not a migration. The `tenants.tenants` table has a read policy for the own row and no INSERT policy:
-  only the control plane creates a marketplace.
+  no DDL), and no BYPASSRLS; `marketplace_operator` is the control plane (tenant provisioning, seeding,
+  reconciliation's listing of what is left over, later cross-tenant reporting), non-owner, `BYPASSRLS`. Roles are
+  cluster-wide, so `bootstrap.ProvisionRoles` is provisioning, not a migration. The `tenants.tenants` table has a read
+  policy for the own row and no INSERT policy: only the control plane creates a marketplace.
 - Tests: `TestRowLevelSecurity` (no context sees nothing; a tenant sees only its rows; cannot insert, update or delete
   another's; the table owner is bound by FORCE; a tenant cannot provision tenants),
   `TestTenantContextDoesNotLeakAcrossPooledConnections` (one physical connection, scoped transaction, then raw read),
@@ -892,10 +892,10 @@ canceled, and nothing of the answer recorded.
 **What only a person can resolve**, because money may have moved: a `capturing` payment whose capture is answered with
 something that does not fit, or never confirmed either way. It holds its order `pending`, the order's coupon redemption
 counted, and its units confirmed to it, which nothing expires. A payment whose void is answered `captured` stays where
-it was and holds the same, except units not yet confirmed, which their hold's expiry gives back. **Nothing in the
-example resolves either**: there is no operation or operator tool for it. The workflow of 7.9 only repeats the call
-until it gives up (a `capturing` payment moves on only if a later answer to `Capture`, or the provider's `captured`
-notification, fits).
+it was and holds the same, except units not yet confirmed, which their hold's expiry gives back. Both are surfaced
+(7.10) and **nothing in the example resolves either**: there is no operation or operator tool for it. The workflow of
+7.9 and reconciliation only repeat the call (a `capturing` payment moves on only if a later answer to `Capture`, or
+the provider's `captured` notification, fits).
 `payments.Provider` states what an adapter must do (idempotency keys kept while a payment is open, the final void);
 `payments/fakepay` is the only implementation, a scripted provider in memory with a mailbox of notifications. An order
 that costs nothing passes the same states with no provider called.
@@ -933,28 +933,73 @@ cannot run sqlgen's statements: DOGFOOD D1) that makes this safe, but that `Adva
 - so an unpaid order gives back its coupon and stock once its window has ended and the provider answers.
 
 **Not guaranteed**: exactly-once calls to the provider (an interrupted or unanswered one is made again, under the same
-key); and that every payment ends. A workflow gives up after 500 attempts (about five days of waiting) and ends in
-`ERROR`, the payment where it was; DBOS also stops one it has recovered 100 times, and ends one in `ERROR` if its own
-bookkeeping fails for good. **Nothing picks those up yet** (reconciliation is stage 4, third part), and the cases of
-7.8 that need a person still do.
+key); and that every workflow finishes its payment. A workflow gives up after 500 attempts (about five days of
+waiting) and ends in `ERROR`, the payment where it was; DBOS also stops one it has recovered 100 times, and ends one
+in `ERROR` if its own bookkeeping fails for good. Reconciliation (7.10) takes those payments on; the cases of 7.8 that
+need a person still do.
 
 **Operating it** (`payflow.Config`): the executor id must be stable across restarts, because only a worker of the same
-name recovers what one left pending (a retired name's workflows wait until a worker takes it again; a StatefulSet's
-ordinal is such a name). The application version is fixed, so that a deployment recovers its predecessor's workflows:
-a change of the workflow's steps that cannot replay them needs a new workflow name (or `dbos.Patch`), and `Start`
-refuses `DBOS__APPVERSION`. `Concurrency` (1000) bounds the attempts under way, not the workflows: DBOS's own limit
-counts waiting ones too, so that abandoned checkouts would hold it for their whole window and later orders would expire
-without being authorized. So a worker takes every workflow that is enqueued when it looks, and its memory grows with
-the open payments. Limiting how many a client can open belongs to checkout admission, which this example does not have.
-The pool given to `Start` needs two connections at least (one listens). DBOS's rows are never deleted: retention is not
-set up. Only `Worker.Close` stops a worker: DBOS takes the cancellation of the context it was made with for a
-cancellation of every workflow under way, for good, so it is given none of the caller's.
+name recovers what one left pending (a retired name's workflows wait until a worker takes it again, their payments
+being reconciled meanwhile; a StatefulSet's ordinal is such a name). The application version is fixed, so that a
+deployment recovers its predecessor's workflows: a change of the workflow's steps that cannot replay them needs a new
+workflow name (or `dbos.Patch`), and `Start` refuses `DBOS__APPVERSION`. `Concurrency` (1000) bounds the attempts
+under way, not the workflows: DBOS's own limit counts waiting ones too, so that abandoned checkouts would hold it for
+their whole window and later orders would expire without being authorized. So a worker takes every workflow that is
+enqueued when it looks, and its memory grows with the open payments. Limiting how many a client can open belongs to
+checkout admission, which this example does not have. The pool given to `Start` needs two connections at least (one
+listens). DBOS's rows are never deleted: retention is not set up. Only `Worker.Close` stops a worker: DBOS takes the
+cancellation of the context it was made with for a cancellation of every workflow under way, for good, so it is given
+none of the caller's.
 
 **Tenancy**: DBOS's tables have no row-level security. A workflow is told the tenant and the payment's id, taken from
 the row the checkout's transaction could see, and records of each attempt the state it found: no amount, nothing
 about anyone. The worker reads and writes in that tenant's scope, so an input that named another's payment finds none
 (`TestAWorkflowToldTheWrongThingChangesNothing`). The application role can read and write every tenant's rows of
 `dbos`, as it can choose any tenant's scope: a compromised application is not contained by either.
+
+### 7.10 Reconciliation: what no workflow finishes
+
+`app.Payments.Reconcile` is one pass over the whole database, and a worker given the control plane's database
+(`payflow.Config.Control`) makes one every `ReconcileEvery` (5m). It does not ask DBOS what became of a workflow: it
+reads the application's own tables, which say it whatever the reason.
+
+- **Disputed notifications** (inbox rows `rejected`: money for a canceled order, another amount or provider payment,
+  an unknown payment) are reported on every pass until a person, having dealt with one, gives it another outcome (as
+  the operator, `UPDATE payments.inbox SET outcome = 'stale', reason = '...'`). A capture told before its payment was
+  ready is dropped from the list once the payment is `captured` as it says.
+- **Unfinished payments** (not final `Grace`, 15m, after their window) are advanced until they end or stop moving: the
+  same `Advance`, with the same rules, so an answer that does not show what became of the money concludes nothing. It
+  is safe beside a live workflow. What remains is reported: `Finding.NeedsPerson` (`app.ErrUnconfirmed`, logged at
+  Error) or else tried again by the next pass (logged at Warn).
+
+The listing is the control plane's (`payments.Across`, which fails on a role that row-level security binds rather than
+find nothing), a keyset walk in pages over two partial indexes that hold only what is left over; each payment is then
+changed in its own tenant's scope. No connection is held while the provider is called. A pass makes one attempt at a
+time, so a provider that is away makes it long (each attempt is bounded by `AttemptTimeout`) and the next one late.
+
+It is a timer of the worker and not a DBOS scheduled workflow: it backs DBOS up, so it should not wait on DBOS's queue;
+a schedule would also need write access to `dbos.workflow_schedules` and leave a row per tick. Every worker with a
+control database makes its own passes, which is safe and costs that many repeated provider calls for what stays open.
+
+Consequences to know: a payment whose workflow died is looked at only after its window, when the stock's hold has
+ended too, so an authorization that was not yet secured is voided and the sale lost rather than risked. The workflow
+rows of a retired executor id stay `PENDING`; should the id return, they find their payment final and end. Provider
+settlement against the marketplace's records (money moved that no notification and no answer ever told of) is not
+looked for (stages 5 and 6).
+
+### 7.11 The payment endpoints
+
+- `POST /v1/payment-notifications` is the provider's webhook. The marketplace is the host's, as everywhere; the body
+  (at most 16 KiB) is read as bytes and nothing is made of them until their HMAC under **that marketplace's** secret
+  matches the `Payment-Signature` header, so a refusal costs no round trip and a sender reaches only the marketplace
+  whose secret it holds (which must therefore differ between marketplaces). 200 with the outcome for everything
+  handled, repeats included; 401, 400, 413 for what will not be handled; 500 or 503 to be delivered again. With a
+  `payflow.Worker` as `Config.Notifications` it also wakes the workflow.
+- `GET /v1/payments/{id}` is the buyer's: status, amount, currency, in one round trip. Another buyer's, another
+  marketplace's and an unknown one are the same 404. Who the buyer is comes from `Config.Buyer`, the deployment's
+  authentication: the example has none, and without one the endpoint is not served.
+
+Neither has rate limiting.
 
 ## 8. The pipeline-first rule of thumb
 
@@ -982,16 +1027,17 @@ write) measures real network round trips as DOCS recommends. Constraint violatio
 
 ## 10. Testing
 
-Every test run creates one throwaway database (`CREATE DATABASE ... OWNER marketplace_owner`), applies every
-module's migrations as the owner, and drops it at exit; roles are created only when missing. Tests run in parallel
+A run migrates one template database as the owner (`bootstrap.Migrate`, named by a hash of what it applies, shared by
+the packages and dropped by the last one); each test binary works on a copy of it (`CREATE DATABASE ... TEMPLATE`)
+that it drops at exit, and roles are created only when missing. Tests run in parallel
 inside a package, each on its own tenant, and share one seeded read-only dataset where the data is only read
 (`Seeded`); a test that changes data seeds its own marketplace (`SeedOne`). Real PostgreSQL 18 only; the example is
 deliberately PostgreSQL-specific (RLS, advisory locks, partial indexes, recursive CTEs, full text, `uuidv7()`).
 `sqlgen-verify` runs over every module's configuration against the migrated database as the application role
 (`TestVerifyEveryModuleConfig`; the findings that remain are justified in the test and in DOGFOOD).
-DBOS's schema is part of every test database; the tests of `payflow` each take a database of their own (a worker takes
-whatever its database enqueues) and stop workers by closing them while an attempt is held at a point, never by killing
-a process or by waiting a time.
+DBOS's schema is part of every test database; the tests of `payflow` and of reconciliation each take a database of
+their own (a worker takes whatever its database enqueues, and a pass looks at every marketplace) and stop workers by
+closing them while an attempt is held at a point, never by killing a process or by waiting a time.
 `make test-marketplace` runs everything; `make check` also vets the module and checks the generated code.
 
 ## 11. The seed
@@ -1072,8 +1118,8 @@ client of the modules, not a shortcut around them.
    `checkout:<buyer>:<key>`, a namespace of their own. The write-off while promised is still open (section 15).
 4. **Payments and DBOS**: built are the event-sourced payments, the intent opened by the checkout, the inbox of
    signed notifications, the provider's interface with its simulator, the effects of each state (7.8) and the durable
-   workflow enqueued by the checkout (7.9). To come: reconciliation, the HTTP endpoints, an adapter of a real
-   provider.
+   workflow enqueued by the checkout (7.9), reconciliation (7.10) and the webhook and payment-status endpoints
+   (7.11). To come: an adapter of a real provider.
 5. **Ledger and fulfillment**: double-entry journals that balance by construction (a posting row carries the debit
    account, the credit account and one amount), shipments (which take the confirmed units off the shelf), returns,
    refunds, payouts.
@@ -1083,8 +1129,10 @@ client of the modules, not a shortcut around them.
 
 - **Search**: PostgreSQL full text with the `simple` configuration; per-language configurations and trigram matching
   need a per-tenant language setting. Facets are counted per request; a large marketplace needs projections (stage 6).
-- **Serving**: there is no server binary yet; configuration (DSN, host names), authentication, rate limits and metrics
-  come with the first write endpoint.
+- **Serving**: there is no server binary yet; configuration (DSN, host names, secrets), the authentication of buyers,
+  rate limits and metrics are the deployment's.
+- **Closing a dispute** is an `UPDATE` by the operator (7.10). An operator's tool, and who may use it, would come with
+  the ledger's corrections (stage 5).
 - **Plan caching on the wire path**: the single-round-trip path plans every statement every time (7.5). Either sqlgen
   adds prepared-statement reuse to `pgxwire`, or the heaviest reads become plain prepared queries inside a
   tenant-scoped transaction.

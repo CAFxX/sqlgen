@@ -1,13 +1,18 @@
 package testpg
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/app"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/orders"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/pricing"
 )
 
 // Shop is a marketplace of a test's own, built row by row with plain SQL on the control plane: for
@@ -182,4 +187,36 @@ func (s *Shop) Relate(tb testing.TB, from int64, relation string, to int64, quan
 	s.Exec(tb, `INSERT INTO catalog.product_relations (tenant_id, from_product_id,
 			to_product_id, relation, quantity) VALUES ($1, $2, $3, $4, $5)`,
 		s.Tenant, from, to, relation, q)
+}
+
+// Checkout has the buyer order one unit of the listing, with the coupon unless "", through the
+// application's use cases, and returns the payment of the order: what a test of payments starts
+// from. The shop's currency is EUR.
+func (s *Shop) Checkout(a *app.App, buyer, listing int64,
+	coupon string) (platform.PublicID, error) {
+	ctx := context.Background()
+	var none platform.PublicID
+	if _, err := a.PutInCart(ctx, s.Tenant, buyer, listing, 1); err != nil {
+		return none, err
+	}
+	var code *pricing.CouponCode
+	if coupon != "" {
+		parsed, err := pricing.ParseCouponCode(coupon)
+		if err != nil {
+			return none, err
+		}
+		code = &parsed
+	}
+	page, err := a.Cart(ctx, s.Tenant, buyer, code)
+	if err != nil {
+		return none, err
+	}
+	key, err1 := orders.ParseIdempotencyKey("order")
+	due, err2 := orders.NewMoney(page.Total.TotalMinor, "EUR")
+	request, err3 := orders.NewRequest(key, page.Cart.Revision, code, due)
+	if err := errors.Join(err1, err2, err3); err != nil {
+		return none, err
+	}
+	placed, err := a.Checkout(ctx, s.Tenant, buyer, request)
+	return placed.Payment, err
 }
