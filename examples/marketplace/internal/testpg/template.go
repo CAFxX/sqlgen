@@ -9,6 +9,9 @@ import (
 	"fmt"
 	"io/fs"
 	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
 	"runtime/debug"
 
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/bootstrap"
@@ -16,19 +19,21 @@ import (
 )
 
 // The migrated database that every test database is a copy of is shared by the packages of a run,
-// and by concurrent runs of the same schema: migrating takes seconds (DBOS alone has a hundred
-// migrations), copying it a fraction of one. It is named by what is in it, built under another name
-// so that a half-migrated one is never copied, and dropped by the last package that used it. Two
-// advisory locks of the server's database order this: "build" is held only to create or drop it,
-// "use" is shared by everyone copying it for as long as they run. A run that is killed leaves the
-// database behind for the next one of the same schema to use and drop.
+// and by concurrent runs of the same schema and migrating code: migrating takes seconds (DBOS alone
+// has a hundred migrations), copying it a fraction of one. It is named by what is in it, built
+// under another name so that a half-migrated one is never copied, and dropped by the last package
+// that used it. Two advisory locks of the server's database order this: "build" is held only to
+// create or drop it, "use" is shared by everyone copying it for as long as they run. A run that is
+// killed leaves the database behind for the next one of the same name to use and drop.
 type template struct {
 	name string
 	conn *sql.Conn // holds the shared lock of use
 }
 
 func acquireTemplate(ctx context.Context, admin *sql.DB, base *url.URL) (*template, error) {
-	name, err := templateName()
+	// internal/, found from where this file was compiled from (so not under -trimpath).
+	_, file, _, _ := runtime.Caller(0)
+	name, err := templateName(os.DirFS(filepath.Join(filepath.Dir(file), "..")))
 	if err != nil {
 		return nil, err
 	}
@@ -112,10 +117,16 @@ func build(ctx context.Context, admin *sql.DB, base *url.URL, name string) error
 	return nil
 }
 
-// templateName is of a hash of everything bootstrap.Migrate applies: the modules' migrations, and
-// DBOS's, which are those of its version.
-func templateName() (string, error) {
+// templateName is of a hash of everything bootstrap.Migrate applies and of what applies it: the
+// modules' migrations, the Go sources of internal/bootstrap and internal/migrate (read from code,
+// which is internal/), and DBOS's, which are those of its version.
+func templateName(code fs.FS) (string, error) {
 	h := sha256.New()
+	add := func(owner string, fsys fs.FS, path string) error {
+		body, err := fs.ReadFile(fsys, path)
+		fmt.Fprintf(h, "%s %s %d\n%s", owner, path, len(body), body)
+		return err
+	}
 	info, ok := debug.ReadBuildInfo()
 	if !ok {
 		return "", errors.New("testpg: a binary without build information")
@@ -135,11 +146,20 @@ func templateName() (string, error) {
 			if err != nil || d.IsDir() {
 				return err
 			}
-			body, err := fs.ReadFile(m.FS, path)
-			fmt.Fprintf(h, "%s %s %d\n%s", m.Name, path, len(body), body)
-			return err
+			return add(m.Name, m.FS, path)
 		}); err != nil {
 			return "", err
+		}
+	}
+	for _, dir := range []string{"bootstrap", "migrate"} {
+		sources, err := fs.Glob(code, dir+"/*.go")
+		if err != nil || len(sources) == 0 {
+			return "", fmt.Errorf("testpg: no Go sources of internal/%s: %v", dir, err)
+		}
+		for _, path := range sources {
+			if err := add("code", code, path); err != nil {
+				return "", err
+			}
 		}
 	}
 	return "mkt_template_" + hex.EncodeToString(h.Sum(nil)[:8]), nil

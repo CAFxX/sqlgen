@@ -149,8 +149,8 @@ func (c claiming) Void(context.Context, string, platform.PublicID) (payments.Rep
 
 // Where the provider's word says that money may have been taken, or makes no sense, nothing is
 // concluded, however often a pass comes by: the payment, its order, stock and coupon stay as they
-// are, and the finding says that a person has to look. An unanswered call is no such thing: the
-// next pass tries again.
+// are, and the finding says that a person has to look. An unanswered call is no such thing, and the
+// next pass tries again, unless it was to capture: then the money may have been taken.
 func TestReconciliationLeavesToAPersonWhatMayHaveTakenMoney(t *testing.T) {
 	t.Parallel()
 	a := newAudited(t)
@@ -199,6 +199,21 @@ func TestReconciliationLeavesToAPersonWhatMayHaveTakenMoney(t *testing.T) {
 	if tally, found := a.pass(t, a.pay, 0); tally != (app.Tally{Ended: 2}) || len(found) > 0 {
 		t.Fatalf("%+v %v", tally, found)
 	}
+
+	taking := a.sell(t, "", map[int]int64{0: 1})
+	a.advance(t, taking)
+	a.advance(t, taking)
+	a.overdue(t, taking)
+	a.met(fakepay.Capture, fakepay.Lost)
+	tally, found = a.pass(t, a.pay, 0)
+	if tally != (app.Tally{Open: 1}) || len(found) != 1 || found[0].Status != payments.Capturing ||
+		!found[0].NeedsPerson() || !errors.Is(found[0].Err, fakepay.ErrNoAnswer) {
+		t.Fatalf("a capture that was not answered: %+v %+v", tally, found)
+	}
+	a.fake.Script(nil)
+	if tally, found := a.pass(t, a.pay, 0); tally != (app.Tally{Ended: 1}) || len(found) > 0 {
+		t.Fatalf("%+v %v", tally, found)
+	}
 	a.check(t)
 }
 
@@ -237,7 +252,8 @@ func TestReconciliationSurfacesWhatNotificationsDoNotFit(t *testing.T) {
 	events := func(found []app.Finding) []string {
 		var ids []string
 		for _, f := range found {
-			if f.Event == "" || !f.NeedsPerson() || f.Err == nil || f.Tenant != a.Tenant {
+			if f.Event == "" || !f.NeedsPerson() || f.Err == nil || f.Tenant != a.Tenant ||
+				f.Provider != a.fake.Name() {
 				t.Fatalf("found %+v", f)
 			}
 			ids = append(ids, f.Event)

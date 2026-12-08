@@ -77,10 +77,10 @@ type Config struct {
 	// it, and nothing here bounds how many wait: each open payment is held in memory.
 	Concurrency int
 	// Control is the control plane's database (platform.RoleOperator). With one the worker
-	// reconciles (app.Payments.Reconcile): every ReconcileEvery (5m) it takes on the payments of
-	// every marketplace that are not final Grace (15m) after their window, one at a time beside
-	// Concurrency, and logs what remains, at Error what needs a person. Any number of workers may
-	// and at least one must, or what a workflow does not finish stays open.
+	// reconciles (app.Payments.Reconcile): as it starts and every ReconcileEvery (5m) it takes on
+	// the payments of every marketplace that are not final Grace (15m) after their window, one at a
+	// time beside Concurrency, and logs what remains, at Error what needs a person. Any number of
+	// workers may and at least one must, or what a workflow does not finish stays open.
 	Control               *platform.DB
 	ReconcileEvery, Grace time.Duration
 	// Logger gets the worker's and DBOS's logs (slog.Default()).
@@ -201,7 +201,7 @@ func (w *Worker) Close() error {
 	return dbos.Shutdown(w.dbos, shutdownWait)
 }
 
-// reconcile makes a pass every ReconcileEvery until ctx ends.
+// reconcile makes a pass at once, then one every ReconcileEvery, until ctx ends.
 func (w *Worker) reconcile(ctx context.Context) {
 	tick := time.NewTicker(w.cfg.ReconcileEvery)
 	defer tick.Stop()
@@ -213,14 +213,9 @@ func (w *Worker) reconcile(ctx context.Context) {
 			level, what = slog.LevelError, "payflow: a payment needs a person"
 		}
 		w.cfg.Logger.Log(ctx, level, what, "tenant", f.Tenant, "payment", f.Payment,
-			"status", f.Status, "event", f.Event, "reason", f.Err)
+			"status", f.Status, "provider", f.Provider, "event", f.Event, "reason", f.Err)
 	}
 	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
-		}
 		tally, err := w.payments.Reconcile(ctx, w.cfg.Control, how, report)
 		switch {
 		case ctx.Err() != nil:
@@ -230,6 +225,11 @@ func (w *Worker) reconcile(ctx context.Context) {
 		case tally != app.Tally{}:
 			w.cfg.Logger.InfoContext(ctx, "payflow: reconciled", "ended", tally.Ended,
 				"open", tally.Open, "disputed", tally.Disputed)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
 		}
 	}
 }

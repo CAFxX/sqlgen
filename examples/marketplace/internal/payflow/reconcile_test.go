@@ -2,6 +2,7 @@ package payflow
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -152,6 +153,29 @@ func TestReconciliationReportsAndStopsWithItsWorker(t *testing.T) {
 	}
 }
 
+// The first pass does not wait for the timer, so that a worker restarted more often than
+// ReconcileEvery still reconciles, and Close does not wait for the next one. A disputed
+// notification is logged with all that names it to whoever handles it.
+func TestAWorkerReconcilesAsItStarts(t *testing.T) {
+	t.Parallel()
+	m := newMarket(t)
+	id := m.order(t)
+	m.exec(t, `DELETE FROM dbos.workflow_status`)
+	m.overdue(t, id)
+	m.exec(t, `INSERT INTO payments.inbox (tenant_id, provider, provider_event_id, payment, kind,
+		amount_minor, currency, provider_payment_id, payload, outcome)
+		VALUES ($1, 'acme', 'odd', $2, 'captured', 1, 'EUR', 'p1', '', 'rejected')`, m.Tenant, id)
+	w := m.start(t, nil, m.reconciling(t), func(c *Config) { c.ReconcileEvery = time.Hour })
+	m.becomes(t, id, "expired")
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	got := m.logs.matching("ERROR payflow: a payment needs a person")
+	if len(got) != 1 || !strings.Contains(got[0], " provider=acme event=odd ") {
+		t.Fatalf("logged %q", m.logs.matching(""))
+	}
+}
+
 // A payment left open and a pass that fails are logged, and the next pass is made.
 func TestAFailedPassIsLoggedAndMadeAgain(t *testing.T) {
 	t.Parallel()
@@ -166,14 +190,6 @@ func TestAFailedPassIsLoggedAndMadeAgain(t *testing.T) {
 	})
 	m.fake.Script(nil)
 	m.becomes(t, id, "expired")
-
-	// a worker closed between two passes does not wait for the next
-	idle := m.start(t, nil, m.reconciling(t), func(c *Config) {
-		c.ReconcileEvery, c.ExecutorID = time.Hour, "idle"
-	})
-	if err := idle.Close(); err != nil {
-		t.Fatal(err)
-	}
 
 	app := m.d.Platform(t, platform.RoleApp)
 	m.start(t, nil, m.reconciling(t), func(c *Config) {

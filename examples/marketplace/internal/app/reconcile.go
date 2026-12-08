@@ -30,16 +30,18 @@ type Finding struct {
 	Payment platform.PublicID
 	// Status is where the payment stands; "" for a disputed notification.
 	Status payments.Status
-	// Event is the provider's id of a disputed notification (payments.Dispute), "" otherwise.
-	Event string
-	Err   error // why
+	// Provider and Event name a disputed notification (payments.Dispute) within its tenant: who
+	// sent it and its id of it. "" for an unfinished payment.
+	Provider, Event string
+	Err             error // why
 }
 
-// NeedsPerson reports that repeating will not settle it: the provider's word does not show what
-// became of the money (ErrUnconfirmed), or does not fit the marketplace's record. Anything else is
-// tried again by the next pass.
+// NeedsPerson reports that someone has to look: the provider's word does not show what became of
+// the money (ErrUnconfirmed) or does not fit the marketplace's record, or the capture was begun and
+// the pass could not end it, so that the money may have been taken. The next pass tries every
+// unfinished payment again.
 func (f Finding) NeedsPerson() bool {
-	return f.Event != "" || errors.Is(f.Err, ErrUnconfirmed)
+	return f.Event != "" || f.Status == payments.Capturing || errors.Is(f.Err, ErrUnconfirmed)
 }
 
 // Tally counts what a pass came across: payments it took to their end, payments it left open, and
@@ -70,7 +72,8 @@ func (s *Payments) Reconcile(ctx context.Context, control *platform.DB, r Reconc
 	}
 	if err := walk(ctx, control, r.Page, disputed, func(d payments.Dispute) error {
 		f := Finding{Tenant: platform.TenantID(d.TenantID), Payment: d.Payment,
-			Event: d.ProviderEventID, Err: errors.New("app: a notification was rejected")}
+			Provider: d.Provider, Event: d.ProviderEventID,
+			Err: errors.New("app: a notification was rejected")}
 		if d.Reason != nil {
 			f.Err = fmt.Errorf("app: a notification was rejected: %s", *d.Reason)
 		}

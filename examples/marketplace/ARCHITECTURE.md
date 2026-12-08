@@ -960,17 +960,19 @@ about anyone. The worker reads and writes in that tenant's scope, so an input th
 ### 7.10 Reconciliation: what no workflow finishes
 
 `app.Payments.Reconcile` is one pass over the whole database, and a worker given the control plane's database
-(`payflow.Config.Control`) makes one every `ReconcileEvery` (5m). It does not ask DBOS what became of a workflow: it
-reads the application's own tables, which say it whatever the reason.
+(`payflow.Config.Control`) makes one as it starts and then every `ReconcileEvery` (5m). It does not ask DBOS what
+became of a workflow: it reads the application's own tables, which say it whatever the reason.
 
 - **Disputed notifications** (inbox rows `rejected`: money for a canceled order, another amount or provider payment,
   an unknown payment) are reported on every pass until a person, having dealt with one, gives it another outcome (as
-  the operator, `UPDATE payments.inbox SET outcome = 'stale', reason = '...'`). A capture told before its payment was
-  ready is dropped from the list once the payment is `captured` as it says.
+  the operator, `UPDATE payments.inbox SET outcome = 'stale', reason = '...'` of the row of the logged `tenant`,
+  `provider` and `event`). A capture told before its payment was ready is dropped from the list once the payment is
+  `captured` as it says.
 - **Unfinished payments** (not final `Grace`, 15m, after their window) are advanced until they end or stop moving: the
   same `Advance`, with the same rules, so an answer that does not show what became of the money concludes nothing. It
-  is safe beside a live workflow. What remains is reported: `Finding.NeedsPerson` (`app.ErrUnconfirmed`, logged at
-  Error) or else tried again by the next pass (logged at Warn).
+  is safe beside a live workflow. What remains is reported and tried again by the next pass, at Error
+  what needs a person (`Finding.NeedsPerson`: `app.ErrUnconfirmed`, or a payment still `capturing`, whose money may have
+  been taken), else at Warn.
 
 The listing is the control plane's (`payments.Across`, which fails on a role that row-level security binds rather than
 find nothing), a keyset walk in pages over two partial indexes that hold only what is left over; each payment is then
@@ -1027,9 +1029,9 @@ write) measures real network round trips as DOCS recommends. Constraint violatio
 
 ## 10. Testing
 
-A run migrates one template database as the owner (`bootstrap.Migrate`, named by a hash of what it applies, shared by
-the packages and dropped by the last one); each test binary works on a copy of it (`CREATE DATABASE ... TEMPLATE`)
-that it drops at exit, and roles are created only when missing. Tests run in parallel
+A run migrates one template database as the owner (`bootstrap.Migrate`, named by a hash of what it applies and of the
+code that applies it, shared by the packages and dropped by the last one); each test binary works on a copy of it
+(`CREATE DATABASE ... TEMPLATE`) that it drops at exit, and roles are created only when missing. Tests run in parallel
 inside a package, each on its own tenant, and share one seeded read-only dataset where the data is only read
 (`Seeded`); a test that changes data seeds its own marketplace (`SeedOne`). Real PostgreSQL 18 only; the example is
 deliberately PostgreSQL-specific (RLS, advisory locks, partial indexes, recursive CTEs, full text, `uuidv7()`).

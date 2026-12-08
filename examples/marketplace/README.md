@@ -59,7 +59,8 @@ make gen                               # regenerate the sqlgen code of every mod
 The tests need `SQLGEN_POSTGRES18_DSN` (the make target sets it): a superuser of a PostgreSQL 18 server. Each test
 binary copies a migrated template into `mkt_test_<random>` and drops it at exit (the last one drops the template); the
 three database roles (`marketplace_owner`, `marketplace_app`, `marketplace_operator`) are created when missing and left
-in place.
+in place. A run that is killed leaves a `mkt_template_*` database behind (and its `mkt_test_*` ones): the next run of
+the same migrations and migrating code uses and drops the template, any other leaves it for you to drop.
 
 Benchmarks of the read pages, of composed pipelines and of the cost of the module views:
 
