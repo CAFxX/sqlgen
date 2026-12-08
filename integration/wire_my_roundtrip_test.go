@@ -44,7 +44,6 @@ func myOpenCounted(
 		t.Fatal(err)
 	}
 	turns = new(atomic.Int64)
-	writes := new(atomic.Int64)
 	network := cfg.Net
 	if network == "" {
 		network = "tcp"
@@ -55,7 +54,7 @@ func myOpenCounted(
 		if err != nil {
 			return nil, err
 		}
-		return &turnConn{Conn: c, turns: turns, writes: writes, snoops: snoops}, nil
+		return countedConn(c, turns, 0, snoops), nil
 	})
 	t.Cleanup(func() { mysql.DeregisterDialContext(name) }) // runs after db.Close below (LIFO)
 	cfg.Net = name

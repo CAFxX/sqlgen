@@ -119,7 +119,7 @@ func TestRealEngineServerTypedParams(t *testing.T) {
 			}
 			var stored [2]string
 			for path, wire := range []bool{false, true} {
-				qdb, turns, _ := countingDB(t, vdsn, wire)
+				qdb, turns := countingDB(t, vdsn, wire)
 				q := typq.New(qdb)
 				var got [2]int64
 				for run := range got {

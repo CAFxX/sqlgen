@@ -27,6 +27,7 @@ import (
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/seed"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/tenants"
+	"github.com/CAFxX/sqlgen/internal/testdb"
 	"github.com/CAFxX/sqlgen/pgxwire"
 	"github.com/CAFxX/sqlgen/runtime"
 )
@@ -207,25 +208,11 @@ func (d *DB) Open(tb testing.TB, role string, wire bool) *sql.DB {
 	return d.open(tb, role, wire)
 }
 
-// Turns counts network turns of a pool: a turn is a read from the server that follows a write.
+// Turns counts the network turns of a pool (testdb.CountTurns).
 type Turns struct{ n atomic.Int64 }
 
 // Count is the number of turns so far.
 func (t *Turns) Count() int64 { return t.n.Load() }
-
-type turnConn struct {
-	net.Conn
-	t     *Turns
-	wrote atomic.Bool
-}
-
-func (c *turnConn) Write(p []byte) (int, error) { c.wrote.Store(true); return c.Conn.Write(p) }
-func (c *turnConn) Read(p []byte) (int, error) {
-	if c.wrote.Swap(false) {
-		c.t.n.Add(1)
-	}
-	return c.Conn.Read(p)
-}
 
 // OpenCounting is Open on a pgxwire pool whose connections count network turns.
 func (d *DB) OpenCounting(tb testing.TB, role string) (*sql.DB, *Turns) {
@@ -236,7 +223,7 @@ func (d *DB) OpenCounting(tb testing.TB, role string) (*sql.DB, *Turns) {
 			if err != nil {
 				return nil, err
 			}
-			return &turnConn{Conn: c, t: turns}, nil
+			return testdb.CountTurns(c, func() { turns.n.Add(1) }), nil
 		}
 	}), turns
 }

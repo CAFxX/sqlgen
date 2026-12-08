@@ -190,8 +190,7 @@ func crossSQLite(t *testing.T) (db, qdb *sql.DB) {
 func crossOpen(t *testing.T, e engine, wire bool) (*sql.DB, *atomic.Int64) {
 	t.Helper()
 	if e.isPG() {
-		db, turns, _ := countingDB(t, e.dsn, wire)
-		return db, turns
+		return countingDB(t, e.dsn, wire)
 	}
 	return myOpenCounted(t, e.dsn, wire, nil)
 }
