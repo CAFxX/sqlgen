@@ -76,10 +76,14 @@ const (
 	// MaxDueMinor bounds what an order costs: MaxCartLines lines of MaxLineQuantity units at
 	// MaxUnitPriceMinor.
 	MaxDueMinor = MaxCartLines * MaxLineQuantity * MaxUnitPriceMinor
+	// MaxReturns bounds the returns the buyer can ask for of one suborder, expired ones included
+	// (the database holds a shipment to it: shipments_returns_within_limit).
+	MaxReturns = 3
 	// MaxOrderEvents bounds the events of an order its page shows, the oldest first: it was placed
-	// and concluded, and each of its suborders (one per line at most) shipped and delivered, or
-	// canceled and refunded. An order never has more, so the page shows all of its history.
-	MaxOrderEvents = 2 + 2*MaxCartLines
+	// and concluded, and each of its suborders (one per line at most) shipped, delivered and had
+	// MaxReturns returns asked for and refunded, or was canceled and refunded. An order never has
+	// more, so the page shows all of its history.
+	MaxOrderEvents = 2 + (2+2*MaxReturns)*MaxCartLines
 	// PaymentWindow is how long a placed order's stock is held for its payment.
 	PaymentWindow = 30 * time.Minute
 )
@@ -476,7 +480,9 @@ const (
 	Delivered Happening = "delivered"
 	// SuborderCanceled: it will not ship (the seller canceled, or did not ship in time).
 	SuborderCanceled Happening = "suborder_canceled"
-	// Refunded: its money was returned to the buyer.
+	// ReturnRequested: the buyer asked to send units of it back.
+	ReturnRequested Happening = "return_requested"
+	// Refunded: money of it was returned to the buyer.
 	Refunded Happening = "refunded"
 )
 

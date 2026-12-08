@@ -13,6 +13,12 @@ statements:
       VALUES (:slug:string, :name:string, :currency:string)
       RETURNING id:int64
 
+  # The ids of at most :limit marketplaces after :after, for a pass over all of them.
+  - name: TenantsAfter
+    kind: many
+    sql: |
+      SELECT id:int64 FROM tenants.tenants WHERE id > :after:int64 ORDER BY id LIMIT :limit:int64
+
   # ---- Tenant data plane ----
 
   - name: GetTenant

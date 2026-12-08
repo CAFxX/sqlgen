@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/ledger"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/orders"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/payments"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/payments/fakepay"
@@ -116,6 +117,9 @@ type harness struct {
 	t    *testing.T
 	mu   sync.Mutex
 	runs map[platform.PublicID]*run
+	// calls serialises the payouts' calls of the fake, calling being the one under way
+	calls   sync.Mutex
+	calling platform.PublicID
 }
 
 // at stops the calling attempt, when the payment's worker is to be stopped there, until the worker
@@ -183,6 +187,24 @@ func (a advancing) AdvanceRefund(ctx context.Context, tenant platform.TenantID,
 	return got, err
 }
 
+func (a advancing) AdvancePayout(ctx context.Context, tenant platform.TenantID,
+	id platform.PublicID) (ledger.Payout, error) {
+	status := a.m.payoutStatus(a.t, id)
+	if r := a.runs[id]; r.pending != nil && status == string(ledger.PayoutRequested) {
+		r.pending(a.m, a.t, id)
+	}
+	if err := a.at(ctx, id, "entering "+status); err != nil {
+		return ledger.Payout{}, err
+	}
+	got, err := a.m.through(provider{a.harness}).AdvancePayout(ctx, tenant, id)
+	if err == nil {
+		if err := a.at(ctx, id, "recorded "+string(got.Status)); err != nil {
+			return ledger.Payout{}, err
+		}
+	}
+	return got, err
+}
+
 // provider is the market's fake with the points around its calls.
 type provider struct{ *harness }
 
@@ -233,6 +255,21 @@ func (p provider) Refund(ctx context.Context, key string, id platform.PublicID,
 	})
 }
 
+// Payout's points are the payout's, which the key names; the fake's script is told no payment.
+func (p provider) Payout(ctx context.Context, key string, to payments.Payee,
+	amount orders.Money) (payments.Report, error) {
+	payout, err := platform.ParsePublicID(strings.TrimPrefix(key, "payout:"))
+	if err != nil {
+		return payments.Report{}, err
+	}
+	return p.around(ctx, payout, fakepay.Payout, func() (payments.Report, error) {
+		p.calls.Lock() // one at a time, so that the script knows whose call it meets
+		defer p.calls.Unlock()
+		p.calling = payout
+		return p.m.fake.Payout(ctx, key, to, amount)
+	})
+}
+
 func (p provider) Retrieve(ctx context.Context,
 	id platform.PublicID) (payments.Report, error) {
 	return p.around(ctx, id, fakepay.Retrieve, func() (payments.Report, error) {
@@ -242,6 +279,9 @@ func (p provider) Retrieve(ctx context.Context,
 
 // fault is what the fake makes of the next call of a method for a payment.
 func (h *harness) fault(op fakepay.Op, id platform.PublicID) fakepay.Fault {
+	if op == fakepay.Payout {
+		id = h.calling
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	r := h.runs[id]
@@ -447,5 +487,91 @@ func TestARefundSurvivesAWorkerStoppedAnywhere(t *testing.T) {
 		if n := len(m.fake.Refunds(r.id)); n != returned {
 			t.Errorf("%s: the money was returned %d times", r.name, n)
 		}
+	}
+}
+
+var paying = points("entering requested", "calling payout", "answered payout")
+
+var payoutScenarios = []scenario{
+	{name: "paid", path: join(paying, points("recorded paid")), history: "paid"},
+	{name: "paid through unanswered calls", path: join(paying, points("recorded paid")),
+		faults: map[fakepay.Op][]fakepay.Fault{
+			fakepay.Payout: {fakepay.Unreachable, fakepay.Lost}},
+		history: "paid"},
+	{name: "payout refused", path: join(paying, points("recorded failed")),
+		faults:  map[fakepay.Op][]fakepay.Fault{fakepay.Payout: {fakepay.Decline}},
+		history: "failed"},
+	{name: "pending, then sent", path: join(paying, points("recorded paid")),
+		faults: map[fakepay.Op][]fakepay.Fault{fakepay.Payout: {fakepay.Pend}},
+		pending: func(m *market, t testing.TB, id platform.PublicID) {
+			m.fake.ResolvePayouts(m.payee(t, id), true)
+		},
+		history: "paid"},
+}
+
+// Whatever step boundary a worker is stopped at, the next one ends the payout as an uninterrupted
+// one would: the money sent at most once, one journal when it was and none when it was not, and the
+// seller owed exactly what was not sent. A run repeated meanwhile opens nothing.
+func TestAPayoutSurvivesAWorkerStoppedAnywhere(t *testing.T) {
+	t.Parallel()
+	m := newMarket(t)
+	h := &harness{m: m, t: t, runs: map[platform.PublicID]*run{}}
+	random := rand.New(rand.NewPCG(5, 6))
+	var runs []*run
+	for i := range payoutScenarios {
+		for _, stops := range stopsOf(&payoutScenarios[i], random) {
+			runs = append(runs, &run{scenario: &payoutScenarios[i], stops: stops,
+				faults: map[fakepay.Op][]fakepay.Fault{}})
+		}
+	}
+	const amount = 900
+	sellers := m.owed(t, len(runs), amount)
+	if got := get(m.pay.PayOut(ctx, m.Tenant, 3, patience))(t); got.Opened != len(runs) {
+		t.Fatalf("the run opened %+v, want %d", got, len(runs))
+	}
+	seller := map[*run]int64{}
+	for i, r := range runs {
+		seller[r] = sellers[i]
+		r.id = m.payoutOf(t, sellers[i])
+		for op, faults := range r.scenario.faults {
+			r.faults[op] = slices.Clone(faults)
+		}
+		h.runs[r.id] = r
+	}
+	id := func(r *run) string { return ledger.PayoutWorkflowID(m.Tenant, r.id) }
+	restart(t, m, h, runs, id, func(w *Worker, r *run) (string, error) {
+		got, err := endedAs[ledger.PayoutStatus](w, id(r))
+		return string(got), err
+	}, func(r *run) string { return r.history })
+
+	again := get(m.pay.PayOut(ctx, m.Tenant, 100, patience))(t)
+	failed := 0
+	for _, r := range runs {
+		sent := m.fake.Payouts(payments.Payee{Tenant: m.Tenant, Seller: seller[r]})
+		var journals int
+		var available int64
+		if err := m.super.QueryRow(`SELECT
+				(SELECT count(*) FROM ledger.journals
+					WHERE tenant_id = $1 AND reference = 'payout:' || $3),
+				(SELECT sum(CASE credit WHEN 'seller_available' THEN amount_minor
+						ELSE -amount_minor END)
+					FROM ledger.postings WHERE tenant_id = $1 AND seller_id = $2)`, m.Tenant,
+			seller[r], r.id.String()).Scan(&journals, &available); err != nil {
+			t.Fatal(err)
+		}
+		want, owed := 1, int64(0)
+		if r.history == "failed" {
+			want, owed = 0, amount
+			failed++
+		}
+		if got := m.payoutStatus(t, r.id); got != r.history || len(sent) != want ||
+			journals != want || available != owed {
+			t.Errorf("%s: %s, sent %v, %d journals, %d owed", r.name, got, sent, journals,
+				available)
+		}
+	}
+	if again.Opened != failed {
+		t.Errorf("the run after opened %d payouts, want one per failed one: %d", again.Opened,
+			failed)
 	}
 }

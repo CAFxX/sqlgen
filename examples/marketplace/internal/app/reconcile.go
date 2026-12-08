@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/CAFxX/sqlgen"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/ledger"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/payments"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 )
@@ -24,17 +25,21 @@ type Reconciliation struct {
 // MaxReconciliationPage bounds Reconciliation.Page.
 const MaxReconciliationPage = 1000
 
-// Finding is something a pass of Payments.Reconcile or of Fulfillment.Sweep could not settle.
+// Finding is something a pass of Payments.Reconcile, of Fulfillment.Sweep or of the payout runs
+// could not settle. A finding of a tenant alone is of its payout run.
 type Finding struct {
 	Tenant  platform.TenantID
-	Payment platform.PublicID // zero for a shipment
+	Payment platform.PublicID // zero when it is about no payment
 	// Status is where an unfinished payment stands.
 	Status payments.Status
 	// Refund is the refund the finding is about, and where it stands.
 	Refund       platform.PublicID
 	RefundStatus payments.RefundStatus
-	// Suborder is whose shipment a sweep could not cancel.
-	Suborder platform.PublicID
+	// Suborder is whose shipment a sweep could not cancel, Return the return it could not expire.
+	Suborder, Return platform.PublicID
+	// Payout is the payout the finding is about, and where it stands.
+	Payout       platform.PublicID
+	PayoutStatus ledger.PayoutStatus
 	// Provider and Event name a disputed notification (payments.Dispute) within its tenant: who
 	// sent it and its id of it. "" for an unfinished payment.
 	Provider, Event string
@@ -45,16 +50,19 @@ type Finding struct {
 // record does not settle it. The provider's word does not show what became of it (ErrUnconfirmed)
 // or does not fit the record; the capture was begun and the pass could not end it, so that the
 // money may have been taken; a refund was declined, so that the buyer has not had the money back,
-// or was returned and not recorded (ErrUnrecorded); or an overdue shipment was not canceled, so
-// that the buyer has neither the goods nor the money. The next pass tries again what is unfinished.
+// or a payout failed, so that the seller has not had theirs;
+// a refund or payout was sent and not recorded (ErrUnrecorded); or an overdue shipment was not
+// canceled, so that the buyer has neither the goods nor the money. The next pass tries again what
+// is unfinished.
 func (f Finding) NeedsPerson() bool {
 	return f.Event != "" || f.Status == payments.Capturing ||
-		f.RefundStatus == payments.RefundDeclined || f.Suborder != platform.PublicID{} ||
+		f.RefundStatus == payments.RefundDeclined || f.PayoutStatus == ledger.PayoutFailed ||
+		f.Suborder != platform.PublicID{} ||
 		errors.Is(f.Err, ErrUnconfirmed) || errors.Is(f.Err, ErrUnrecorded)
 }
 
-// Tally counts what a pass came across: payments and refunds it took to their end and those it
-// left open, disputed notifications, and declined refunds nobody has resolved.
+// Tally counts what a pass came across: payments, refunds and payouts it took to their end and
+// those it left open, disputed notifications, and declined refunds nobody has resolved.
 type Tally struct{ Ended, Open, Disputed, Declined int }
 
 // Reconcile is one pass over what is left over, in every marketplace. First every disputed
@@ -65,8 +73,8 @@ type Tally struct{ Ended, Open, Disputed, Declined int }
 // that is gone, or none. It is Advance, under the rules of every attempt: nothing is concluded from
 // an answer that does not show what became of the money, and it is safe beside the payment's own
 // workflow.
-// Last, a refund asked for Grace ago that has not ended is taken one step (AdvanceRefund), in the
-// same way. found is called with each thing that remains.
+// Last, a refund or payout asked for Grace ago that has not ended is taken one step (AdvanceRefund,
+// AdvancePayout), in the same way. found is called with each thing that remains.
 //
 // control is the control plane's database (platform.RoleOperator), which is only read: each payment
 // changes in its own tenant's scope. A pass is one attempt at a time, over what was due when it
@@ -136,7 +144,7 @@ func (s *Payments) Reconcile(ctx context.Context, control *platform.DB, r Reconc
 		after *payments.UnfinishedRefund) *sqlgen.SliceFuture[payments.UnfinishedRefund] {
 		return payments.Across(p).UnfinishedRefunds(r.Grace, after, r.Page)
 	}
-	err := walk(ctx, control, r.Page, refunds, func(u payments.UnfinishedRefund) error {
+	if err := walk(ctx, control, r.Page, refunds, func(u payments.UnfinishedRefund) error {
 		f := Finding{Tenant: platform.TenantID(u.TenantID), Payment: u.Payment,
 			Refund: u.PublicID, RefundStatus: payments.RefundRequested}
 		bounded, cancel := context.WithTimeout(ctx, r.Attempt)
@@ -145,6 +153,34 @@ func (s *Payments) Reconcile(ctx context.Context, control *platform.DB, r Reconc
 		after, f.Err = s.AdvanceRefund(bounded, f.Tenant, u.PublicID)
 		if after.Status.Final() {
 			tally.Ended++
+			return nil
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		tally.Open++
+		found(f)
+		return nil
+	}); err != nil {
+		return tally, err
+	}
+	payouts := func(p *sqlgen.Pipeline,
+		after *ledger.UnfinishedPayout) *sqlgen.SliceFuture[ledger.UnfinishedPayout] {
+		return ledger.Across(p).UnfinishedPayouts(r.Grace, after, r.Page)
+	}
+	err := walk(ctx, control, r.Page, payouts, func(u ledger.UnfinishedPayout) error {
+		f := Finding{Tenant: platform.TenantID(u.TenantID), Payout: u.PublicID,
+			PayoutStatus: ledger.PayoutRequested}
+		bounded, cancel := context.WithTimeout(ctx, r.Attempt)
+		defer cancel()
+		var after ledger.Payout
+		after, f.Err = s.AdvancePayout(bounded, f.Tenant, u.PublicID)
+		if after.Status.Final() {
+			tally.Ended++
+			if after.Status == ledger.PayoutFailed { // as its workflow would have logged
+				f.PayoutStatus = after.Status
+				found(f)
+			}
 			return nil
 		}
 		if err := ctx.Err(); err != nil {

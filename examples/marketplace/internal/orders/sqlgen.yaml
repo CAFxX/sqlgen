@@ -465,6 +465,13 @@ statements:
       FROM orders.suborders s
       WHERE s.public_id = :suborder:platform.PublicID
 
+  - name: AllLines
+    kind: subquery
+    sql: |
+      SELECT l.tenant_id, l.order_id, l.suborder_id, l.listing_id, l.variant_id, l.seller_id,
+             l.quantity, l.total_minor
+      FROM orders.order_lines l
+
   - name: Demand
     kind: subquery
     sql: |

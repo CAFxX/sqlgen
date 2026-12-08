@@ -1,6 +1,8 @@
 package: ledgerdb
 out: internal/ledgerdb/ledgerdb_gen.go
 dialect: postgres
+extra_imports:
+  - "github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 
 # The journals are the record of money that moved: the statement that posts one reads the fact and
 # its amounts through the other modules' contracts, so it can post nothing that did not happen. A
@@ -53,41 +55,210 @@ statements:
       )
       SELECT 1 AS captured:int32 FROM sale LIMIT 1
 
-  # The journal of a refund of a suborder's total (:refund, payments.RefundedOf: one row, none
-  # unless the money was returned): what the capture of the payment posted for the suborder, each
-  # posting reversed, so that the marketplace gives up its commission and the seller its share
-  # exactly as they were taken, whatever the rate is by now. The reference names the refund, so
-  # that posting again posts nothing.
+  # The journal of a refund of money of a suborder (:refund, payments.RefundedOf: one row, none
+  # unless the money was returned): the marketplace gives up the part of its commission that the
+  # money bears and the seller the rest, as the capture of the payment posted them, whatever the
+  # rate is by now. The reference names the refund, so that posting again posts nothing.
   #
-  # One row when the money was returned and is exactly what the capture posted for the suborder,
-  # none otherwise.
+  # THE ROUNDING OF A COMMISSION'S REVERSAL IS HERE AND NOWHERE ELSE: of the commission C taken of
+  # a suborder of total S, with R of it returned before, a refund of a gives up
+  # floor(C*(R+a)/S) - floor(C*R/S). So the refunds of all of S give up exactly C and cost the
+  # seller exactly S - C, in any order. The caller's transaction holds the payment's row (the
+  # refund's end writes it), so that the refunds of one payment are posted one after another, each
+  # seeing the ones before (READ COMMITTED).
+  #
+  # One row when the money was returned and is no more than is left of what the capture posted for
+  # the suborder, none otherwise.
   - name: PostRefund
     kind: one
     sql: |
       WITH sale AS MATERIALIZED (
-        SELECT r.tenant_id, r.refund, r.amount_minor AS refunded_minor, p.credit AS account,
-               p.seller_id, p.suborder_id, p.amount_minor
+        SELECT r.tenant_id, r.refund, r.suborder_id, r.amount_minor AS refunded_minor,
+               sum(p.amount_minor) AS total,
+               COALESCE(sum(p.amount_minor) FILTER (WHERE p.credit = 'commission'), 0)
+                 AS commission,
+               max(p.seller_id) AS seller_id
         FROM (:refund:sqlgen.Query) AS r
         JOIN ledger.postings p ON p.tenant_id = r.tenant_id AND p.suborder_id = r.suborder_id
         JOIN ledger.journals j ON j.tenant_id = p.tenant_id AND j.id = p.journal_id
           AND j.reference = 'capture:' || r.payment
-      ), whole AS (
-        SELECT tenant_id, refund FROM sale
-        GROUP BY tenant_id, refund, refunded_minor
-        HAVING sum(amount_minor) = refunded_minor
+        GROUP BY r.tenant_id, r.refund, r.suborder_id, r.amount_minor
+      ), share AS MATERIALIZED (
+        SELECT s.tenant_id, s.refund, s.suborder_id, s.seller_id, s.refunded_minor,
+               (div(s.commission * (b.returned + s.refunded_minor), s.total)
+                 - div(s.commission * b.returned, s.total))::int8 AS commission_minor
+        FROM sale s CROSS JOIN LATERAL (
+          SELECT COALESCE(sum(p.amount_minor), 0) AS returned
+          FROM ledger.postings p
+          JOIN ledger.journals j ON j.tenant_id = p.tenant_id AND j.id = p.journal_id
+            AND j.kind = 'refund' AND j.reference <> 'refund:' || s.refund
+          WHERE p.tenant_id = s.tenant_id AND p.suborder_id = s.suborder_id
+        ) AS b
+        WHERE b.returned + s.refunded_minor <= s.total
       ), journal AS (
         INSERT INTO ledger.journals (tenant_id, reference, kind)
-        SELECT tenant_id, 'refund:' || refund, 'refund' FROM whole
+        SELECT tenant_id, 'refund:' || refund, 'refund' FROM share
         ON CONFLICT (tenant_id, reference) DO NOTHING
         RETURNING tenant_id, id
       ), posted AS (
         INSERT INTO ledger.postings (tenant_id, journal_id, debit, credit, seller_id,
           suborder_id, amount_minor)
-        SELECT j.tenant_id, j.id, sale.account, 'clearing', sale.seller_id, sale.suborder_id,
-               sale.amount_minor
-        FROM journal j CROSS JOIN sale
+        SELECT j.tenant_id, j.id, p.account, 'clearing', p.seller_id, share.suborder_id,
+               p.amount_minor
+        FROM journal j CROSS JOIN share CROSS JOIN LATERAL (VALUES
+            ('seller_pending', share.seller_id, share.refunded_minor - share.commission_minor),
+            ('commission', NULL, share.commission_minor)
+          ) AS p(account, seller_id, amount_minor)
+        WHERE p.amount_minor > 0
       )
-      SELECT 1 AS refunded:int32 FROM whole
+      SELECT 1 AS refunded:int32 FROM share
+
+  # The journals of the suborders released by this transaction (:released, their ids, as
+  # fulfillment.Ops.Release says; :suborders, orders.Suborders): of each, what is still pending for
+  # its seller becomes available. Nothing pending (a free or fully returned suborder) posts nothing,
+  # and the reference names the suborder, so that it is released once. Says how many were given.
+  - name: PostReleases
+    kind: one
+    sql: |
+      WITH released AS MATERIALIZED (
+        SELECT u.id FROM unnest(CAST(:released:Arg[string] AS bigint[])) AS u(id)
+      ), owed AS MATERIALIZED (
+        SELECT s.tenant_id, s.suborder_id, s.seller_id, s.public_id,
+               (SELECT COALESCE(sum(CASE p.credit WHEN 'seller_pending' THEN p.amount_minor
+                    ELSE -p.amount_minor END), 0)
+                FROM ledger.postings p
+                WHERE p.tenant_id = s.tenant_id AND p.suborder_id = s.suborder_id
+                  AND 'seller_pending' IN (p.debit, p.credit))::int8 AS amount_minor
+        FROM (:suborders:sqlgen.Query) AS s
+        WHERE s.tenant_id = :tenant_id:int64
+          AND s.suborder_id = ANY (ARRAY(SELECT id FROM released))
+      ), journal AS (
+        INSERT INTO ledger.journals (tenant_id, reference, kind)
+        SELECT tenant_id, 'release:' || public_id, 'release' FROM owed WHERE amount_minor > 0
+        ON CONFLICT (tenant_id, reference) DO NOTHING
+        RETURNING tenant_id, id, reference
+      ), posted AS (
+        INSERT INTO ledger.postings (tenant_id, journal_id, debit, credit, seller_id,
+          suborder_id, amount_minor)
+        SELECT j.tenant_id, j.id, 'seller_pending', 'seller_available', o.seller_id,
+               o.suborder_id, o.amount_minor
+        FROM journal j JOIN owed o ON j.reference = 'release:' || o.public_id
+      )
+      SELECT count(*) AS released:int64 FROM released
+
+  # Opens nothing while the release of the same transaction (:released) was a full page of :limit,
+  # since more may be due: a payout is of all that the run releases. Then
+  # opens a payout of what is available to each of at most :limit sellers, by seller id, who have
+  # none under way and none since the run began (:before: now for its first page, which it says),
+  # and enqueues the durable workflow of each: none without the other. A payout is of at most
+  # :max_minor; the rest of a larger balance is paid by a later run. The balance and the number of
+  # the payout are of one snapshot: a statement that does not see an earlier payout numbers its own
+  # the same and opens nothing (the unique key, which waits for the other's transaction).
+  - name: OpenPayouts
+    kind: one
+    args: struct
+    result_type: Opened
+    sql: |
+      WITH a AS MATERIALIZED (
+        SELECT CAST(:tenant_id:int64 AS bigint) AS tenant_id,
+               COALESCE(CAST(:before:*time.Time AS timestamptz), now()) AS before,
+               CAST(:limit:int64 AS bigint) AS page,
+               cardinality(CAST(:released:Arg[string] AS bigint[])) AS released
+      ), moved AS (
+        SELECT p.seller_id, p.amount_minor FROM a
+        JOIN ledger.postings p ON p.tenant_id = a.tenant_id AND p.credit = 'seller_available'
+        UNION ALL
+        SELECT p.seller_id, -p.amount_minor FROM a
+        JOIN ledger.postings p ON p.tenant_id = a.tenant_id AND p.debit = 'seller_available'
+      ), owed AS (
+        SELECT seller_id, LEAST(sum(amount_minor), :max_minor:int64)::int8 AS amount_minor
+        FROM moved GROUP BY seller_id HAVING sum(amount_minor) > 0
+      ), due AS MATERIALIZED (
+        SELECT a.tenant_id, o.seller_id, o.amount_minor,
+               1 + COALESCE((SELECT max(x.number) FROM ledger.payouts x
+                 WHERE x.tenant_id = a.tenant_id AND x.seller_id = o.seller_id), 0) AS number
+        FROM a CROSS JOIN owed o
+        WHERE a.released < a.page AND NOT EXISTS (
+          SELECT 1 FROM ledger.payouts x
+          WHERE x.tenant_id = a.tenant_id AND x.seller_id = o.seller_id
+            AND (x.status = 'requested' OR x.created_at >= a.before))
+        ORDER BY o.seller_id
+        LIMIT (SELECT page FROM a)
+      ), opened AS (
+        INSERT INTO ledger.payouts (tenant_id, seller_id, number, amount_minor)
+        SELECT tenant_id, seller_id, number, amount_minor FROM due ORDER BY seller_id
+        ON CONFLICT DO NOTHING
+        RETURNING tenant_id, public_id
+      )
+      SELECT a.before:time.Time, (SELECT count(*) FROM due) AS due:int64,
+             (SELECT count(dbos.enqueue_workflow(
+                workflow_name => :workflow:string,
+                queue_name => :queue:string,
+                positional_args => ARRAY[json_build_object('v', CAST(:version:int32 AS int),
+                  'tenant', o.tenant_id, 'payout', o.public_id)],
+                workflow_id => 'payout:' || o.tenant_id || ':' || o.public_id))
+              FROM opened o) AS opened:int64
+      FROM a
+
+  - name: ReadPayout
+    kind: one
+    result_type: PayoutRow
+    sql: |
+      SELECT p.public_id:platform.PublicID, p.status:string, p.seller_id:int64,
+             p.amount_minor:int64, c.currency:string
+      FROM ledger.payouts p CROSS JOIN (:currency:sqlgen.Query) AS c
+      WHERE p.tenant_id = :tenant_id:int64 AND p.public_id = :payout:platform.PublicID
+
+  # The one end of a requested payout: concurrent ends take turns on its row, and the one that
+  # waited finds it ended. No row otherwise.
+  - name: EndPayout
+    kind: exec
+    sql: |
+      UPDATE ledger.payouts SET status = :status:string, updated_at = statement_timestamp()
+      WHERE tenant_id = :tenant_id:int64 AND public_id = :payout:platform.PublicID
+        AND status = 'requested'
+
+  # The journal of a payout whose money was sent: it is no longer owed to the seller, nor held. The
+  # reference names the payout, so that posting again posts nothing. One row when it is paid, none
+  # otherwise.
+  - name: PostPayout
+    kind: one
+    sql: |
+      WITH paid AS MATERIALIZED (
+        SELECT tenant_id, public_id, seller_id, amount_minor FROM ledger.payouts
+        WHERE tenant_id = :tenant_id:int64 AND public_id = :payout:platform.PublicID
+          AND status = 'paid'
+      ), journal AS (
+        INSERT INTO ledger.journals (tenant_id, reference, kind)
+        SELECT tenant_id, 'payout:' || public_id, 'payout' FROM paid
+        ON CONFLICT (tenant_id, reference) DO NOTHING
+        RETURNING tenant_id, id
+      ), posted AS (
+        INSERT INTO ledger.postings (tenant_id, journal_id, debit, credit, seller_id,
+          amount_minor)
+        SELECT j.tenant_id, j.id, 'seller_available', 'clearing', paid.seller_id,
+               paid.amount_minor
+        FROM journal j CROSS JOIN paid
+      )
+      SELECT 1 AS paid:int32 FROM paid
+
+  # The payouts not ended that were opened :grace_us ago, oldest first, in every marketplace, paged
+  # as payments' unfinished refunds are.
+  - name: UnfinishedPayouts
+    kind: many
+    args: struct
+    result_type: UnfinishedPayout
+    sql: |
+      SELECT p.tenant_id:int64, p.id:int64, p.public_id:platform.PublicID, p.seller_id:int64,
+             p.created_at:time.Time, w.before:time.Time
+      FROM (SELECT COALESCE(CAST(:before:*time.Time AS timestamptz), statement_timestamp()
+              - CAST(:grace_us:int64 AS bigint) * interval '1 microsecond') AS before) AS w
+      JOIN ledger.payouts p ON p.created_at <= w.before
+      WHERE p.status = 'requested'
+        AND (p.created_at, p.tenant_id, p.id)
+              > (:after_created:time.Time, :after_tenant:int64, :after_id:int64)
+      ORDER BY p.created_at, p.tenant_id, p.id
+      LIMIT :limit:int64
 
   # The balance of one of the marketplace's own accounts: what was debited less what was credited
   # for money held (clearing, an asset), the other way round for what is earned.

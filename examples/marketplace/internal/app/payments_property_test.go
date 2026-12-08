@@ -53,6 +53,13 @@ func (m meddling) Refund(ctx context.Context, key string, id platform.PublicID,
 	return m.Provider.Refund(ctx, key, id, amount)
 }
 
+func (m meddling) Payout(ctx context.Context, key string, to payments.Payee,
+	amount orders.Money) (payments.Report, error) {
+	m.meanwhile()
+	defer m.meanwhile()
+	return m.Provider.Payout(ctx, key, to, amount)
+}
+
 func (m meddling) Retrieve(ctx context.Context,
 	id platform.PublicID) (payments.Report, error) {
 	m.meanwhile()
@@ -85,7 +92,9 @@ func TestPaymentsHoldUnderAnyInterleaving(t *testing.T) {
 			"applied", "stale", "duplicate", "unanswered", "overtaken", "backorder captured",
 			"lapsed", "shipped", "delivered", "canceled by the seller", "canceled when due",
 			"refused", "short shelf", "refunded", "refund declined", "refund pending",
-			"refund unanswered"} {
+			"refund unanswered", "return asked", "return refused", "return received",
+			"return expired", "released", "paid out", "payout failed", "payout pending",
+			"payout unanswered"} {
 			if got.what[want] == 0 && !t.Failed() {
 				t.Errorf("no interleaving reached %q: %v", want, got.what)
 			}

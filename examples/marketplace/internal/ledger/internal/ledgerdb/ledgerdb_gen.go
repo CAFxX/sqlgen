@@ -6,8 +6,11 @@ import (
 	"context"
 	"database/sql"
 	"github.com/CAFxX/sqlgen"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/genrt"
+	"iter"
 	"sync/atomic"
+	"time"
 )
 
 // The runtime contract this file was generated for: it does not compile against another.
@@ -22,7 +25,7 @@ type Queries struct {
 	cache       *genrt.StmtCache
 	txCache     *genrt.TxStmtCache
 	usePrepared bool
-	fastSlots   *[3]atomic.Pointer[genrt.ManagedStmt]
+	fastSlots   *[5]atomic.Pointer[genrt.ManagedStmt]
 }
 
 // New creates a new Queries instance with a dedicated StmtCache configured by opts. The views made by
@@ -32,7 +35,7 @@ func New(db *sql.DB, opts ...sqlgen.CacheOption) *Queries {
 		db:          db,
 		cache:       genrt.NewStmtCache(opts...),
 		usePrepared: true,
-		fastSlots:   new([3]atomic.Pointer[genrt.ManagedStmt]),
+		fastSlots:   new([5]atomic.Pointer[genrt.ManagedStmt]),
 	}
 }
 
@@ -150,6 +153,33 @@ func (pl *Pipeline) Try(fn func(*Pipeline)) *sqlgen.Try[*Pipeline] {
 }
 
 func (pl *Pipeline) arm(h *genrt.Pipeline) *Pipeline { return &Pipeline{p: h, q: pl.q} }
+
+type Opened struct {
+	Before time.Time
+	Due    int64
+	Opened int64
+}
+
+// PayoutRow is a row of the statements that return it. A field the call did not fill holds its zero value:
+// a column left out of the call's SelectCols mask.
+type PayoutRow struct {
+	PublicID    platform.PublicID
+	Status      string
+	SellerID    int64
+	AmountMinor int64
+	Currency    string
+}
+
+// UnfinishedPayout is a row of the statements that return it. A field the call did not fill holds its zero value:
+// a column left out of the call's SelectCols mask.
+type UnfinishedPayout struct {
+	TenantID  int64
+	ID        int64
+	PublicID  platform.PublicID
+	SellerID  int64
+	CreatedAt time.Time
+	Before    time.Time
+}
 
 type paramsProvisionTerms struct {
 	TenantID      int64
@@ -385,8 +415,8 @@ var descPostRefund = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Package:    "ledgerdb",
 	StmtVerb:   genrt.VerbSelect,
 	DataModCTE: true,
-	HoistWith:  true, WithSeg: 1, WithEnd: 844, WithMain: 845,
-	Segments: []string{"WITH sale AS MATERIALIZED (\n  SELECT r.tenant_id, r.refund, r.amount_minor AS refunded_minor, p.credit AS account,\n         p.seller_id, p.suborder_id, p.amount_minor\n  FROM (", ") AS r\n  JOIN ledger.postings p ON p.tenant_id = r.tenant_id AND p.suborder_id = r.suborder_id\n  JOIN ledger.journals j ON j.tenant_id = p.tenant_id AND j.id = p.journal_id\n    AND j.reference = 'capture:' || r.payment\n), whole AS (\n  SELECT tenant_id, refund FROM sale\n  GROUP BY tenant_id, refund, refunded_minor\n  HAVING sum(amount_minor) = refunded_minor\n), journal AS (\n  INSERT INTO ledger.journals (tenant_id, reference, kind)\n  SELECT tenant_id, 'refund:' || refund, 'refund' FROM whole\n  ON CONFLICT (tenant_id, reference) DO NOTHING\n  RETURNING tenant_id, id\n), posted AS (\n  INSERT INTO ledger.postings (tenant_id, journal_id, debit, credit, seller_id,\n    suborder_id, amount_minor)\n  SELECT j.tenant_id, j.id, sale.account, 'clearing', sale.seller_id, sale.suborder_id,\n         sale.amount_minor\n  FROM journal j CROSS JOIN sale\n)\nSELECT 1 AS refunded ", "FROM whole", ""},
+	HoistWith:  true, WithSeg: 1, WithEnd: 1652, WithMain: 1653,
+	Segments: []string{"WITH sale AS MATERIALIZED (\n  SELECT r.tenant_id, r.refund, r.suborder_id, r.amount_minor AS refunded_minor,\n         sum(p.amount_minor) AS total,\n         COALESCE(sum(p.amount_minor) FILTER (WHERE p.credit = 'commission'), 0)\n           AS commission,\n         max(p.seller_id) AS seller_id\n  FROM (", ") AS r\n  JOIN ledger.postings p ON p.tenant_id = r.tenant_id AND p.suborder_id = r.suborder_id\n  JOIN ledger.journals j ON j.tenant_id = p.tenant_id AND j.id = p.journal_id\n    AND j.reference = 'capture:' || r.payment\n  GROUP BY r.tenant_id, r.refund, r.suborder_id, r.amount_minor\n), share AS MATERIALIZED (\n  SELECT s.tenant_id, s.refund, s.suborder_id, s.seller_id, s.refunded_minor,\n         (div(s.commission * (b.returned + s.refunded_minor), s.total)\n           - div(s.commission * b.returned, s.total))::int8 AS commission_minor\n  FROM sale s CROSS JOIN LATERAL (\n    SELECT COALESCE(sum(p.amount_minor), 0) AS returned\n    FROM ledger.postings p\n    JOIN ledger.journals j ON j.tenant_id = p.tenant_id AND j.id = p.journal_id\n      AND j.kind = 'refund' AND j.reference <> 'refund:' || s.refund\n    WHERE p.tenant_id = s.tenant_id AND p.suborder_id = s.suborder_id\n  ) AS b\n  WHERE b.returned + s.refunded_minor <= s.total\n), journal AS (\n  INSERT INTO ledger.journals (tenant_id, reference, kind)\n  SELECT tenant_id, 'refund:' || refund, 'refund' FROM share\n  ON CONFLICT (tenant_id, reference) DO NOTHING\n  RETURNING tenant_id, id\n), posted AS (\n  INSERT INTO ledger.postings (tenant_id, journal_id, debit, credit, seller_id,\n    suborder_id, amount_minor)\n  SELECT j.tenant_id, j.id, p.account, 'clearing', p.seller_id, share.suborder_id,\n         p.amount_minor\n  FROM journal j CROSS JOIN share CROSS JOIN LATERAL (VALUES\n      ('seller_pending', share.seller_id, share.refunded_minor - share.commission_minor),\n      ('commission', NULL, share.commission_minor)\n    ) AS p(account, seller_id, amount_minor)\n  WHERE p.amount_minor > 0\n)\nSELECT 1 AS refunded ", "FROM share", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotQuery},
 		{Kind: genrt.SlotColPreds},
@@ -505,6 +535,914 @@ func (pl *Pipeline) PostRefund(refund sqlgen.Query) *sqlgen.RowFuture[int32] {
 	return (*sqlgen.RowFuture[int32])(fut)
 }
 
+type paramsPostReleases struct {
+	Released  string
+	Suborders sqlgen.Query
+	TenantID  int64
+}
+
+var descPostReleases = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:       "PostReleases",
+	Package:    "ledgerdb",
+	StmtVerb:   genrt.VerbSelect,
+	DataModCTE: true,
+	HoistWith:  true, WithSeg: 3, WithEnd: 627, WithMain: 628,
+	Segments: []string{"WITH released AS MATERIALIZED (\n  SELECT u.id FROM unnest(CAST(", " AS bigint[])) AS u(id)\n), owed AS MATERIALIZED (\n  SELECT s.tenant_id, s.suborder_id, s.seller_id, s.public_id,\n         (SELECT COALESCE(sum(CASE p.credit WHEN 'seller_pending' THEN p.amount_minor\n              ELSE -p.amount_minor END), 0)\n          FROM ledger.postings p\n          WHERE p.tenant_id = s.tenant_id AND p.suborder_id = s.suborder_id\n            AND 'seller_pending' IN (p.debit, p.credit))::int8 AS amount_minor\n  FROM (", ") AS s\n  WHERE s.tenant_id = ", "\n    AND s.suborder_id = ANY (ARRAY(SELECT id FROM released))\n), journal AS (\n  INSERT INTO ledger.journals (tenant_id, reference, kind)\n  SELECT tenant_id, 'release:' || public_id, 'release' FROM owed WHERE amount_minor > 0\n  ON CONFLICT (tenant_id, reference) DO NOTHING\n  RETURNING tenant_id, id, reference\n), posted AS (\n  INSERT INTO ledger.postings (tenant_id, journal_id, debit, credit, seller_id,\n    suborder_id, amount_minor)\n  SELECT j.tenant_id, j.id, 'seller_pending', 'seller_available', o.seller_id,\n         o.suborder_id, o.amount_minor\n  FROM journal j JOIN owed o ON j.reference = 'release:' || o.public_id\n)\nSELECT count(*) AS released ", "FROM released", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotQuery},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotSelectGuardHaving},
+	},
+	ResultCols: []string{"released"},
+	ResultExpr: "count(*)",
+	NumSubs:    1,
+})
+
+func expandPostReleasesParams(dst *[]any, dialect genrt.Dialect, p paramsPostReleases) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.Released)
+	if err := genrt.AppendQueryArgs(&p.Suborders, dst, sqlEngine, "ledgerdb.PostReleases", "Suborders"); err != nil {
+		return err
+	}
+	*dst = append(*dst, p.TenantID)
+	return nil
+}
+
+func expandPostReleasesPipelineParams(dst *[]any, dialect genrt.Dialect, p paramsPostReleases, h *genrt.Pipeline, fwd0 sqlgen.Arg[string]) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, genrt.BindArg(h, "ledgerdb.PostReleases", "Released", fwd0))
+	if err := genrt.AppendQueryArgs(&p.Suborders, dst, sqlEngine, "ledgerdb.PostReleases", "Suborders"); err != nil {
+		return err
+	}
+	*dst = append(*dst, p.TenantID)
+	return nil
+}
+
+func expandPostReleasesArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandPostReleasesParams(dst, dialect, params.(paramsPostReleases))
+}
+
+func computePostReleasesKey(p paramsPostReleases) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 7
+	var d0 uint64
+	d0 = genrt.QueryShapeTag(p.Suborders)
+	vk := genrt.MakeVariantKey(descPostReleases.StmtID, colMask, flagMask, orderKey, d0)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// PostReleasesQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func PostReleasesQuery(released string, suborders sqlgen.Query, tenantID int64) sqlgen.Query {
+	p := paramsPostReleases{
+		Released:  released,
+		Suborders: suborders,
+		TenantID:  tenantID,
+	}
+	_, colMask, flagMask, _ := computePostReleasesKey(p)
+	var subsBuf [1]sqlgen.Query
+	subsBuf[0] = p.Suborders
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	return genrt.NewQuery(descPostReleases, in, p, expandPostReleasesArgs)
+}
+
+func scanPostReleasesRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64) error {
+	_ = colMask
+	var item int64
+	scanDest := [1]any{&item}
+	scanSlice := scanDest[:1]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) PostReleases(ctx context.Context, released string, suborders sqlgen.Query, tenantID int64) (int64, error) {
+	var zero int64
+	p := paramsPostReleases{
+		Released:  released,
+		Suborders: suborders,
+		TenantID:  tenantID,
+	}
+	vk, colMask, flagMask, approxArgs := computePostReleasesKey(p)
+	_ = colMask
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
+	if err := expandPostReleasesParams(argBuf, sqlDialect, p); err != nil {
+		return zero, err
+	}
+	var subsBuf [1]sqlgen.Query
+	subsBuf[0] = p.Suborders
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descPostReleases.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descPostReleases, &in, (*argBuf)...)
+	if err != nil {
+		return zero, err
+	}
+	var item int64
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanPostReleasesRow(sqlRow, &item, colMask))
+	_ = ms.Release()
+	if err != nil {
+		return zero, err
+	}
+	return item, nil
+}
+
+func (pl *Pipeline) PostReleases(released sqlgen.Arg[string], suborders sqlgen.Query, tenantID int64) *sqlgen.RowFuture[int64] {
+	p := paramsPostReleases{
+		Suborders: suborders,
+		TenantID:  tenantID,
+	}
+	vk, colMask, flagMask, approxArgs := computePostReleasesKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandPostReleasesPipelineParams(argBuf, sqlDialect, p, pl.p, released)
+	var subsBuf [1]sqlgen.Query
+	subsBuf[0] = p.Suborders
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	fut := genrt.QueueRow(pl.p, descPostReleases.StmtID, descPostReleases, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *int64) error { return scanPostReleasesRow(rs, dst, colMask) },
+	)
+	pl.p.BindForwarded()
+	return (*sqlgen.RowFuture[int64])(fut)
+}
+
+type OpenPayoutsParams struct {
+	TenantID int64
+	Before   *time.Time
+	Limit    int64
+	Released string
+	MaxMinor int64
+	Workflow string
+	Queue    string
+	Version  int32
+}
+
+var descOpenPayouts = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:       "OpenPayouts",
+	Package:    "ledgerdb",
+	StmtVerb:   genrt.VerbSelect,
+	DataModCTE: true,
+	HoistWith:  true, WithSeg: 5, WithEnd: 832, WithMain: 833,
+	Segments: []string{"WITH a AS MATERIALIZED (\n  SELECT CAST(", " AS bigint) AS tenant_id,\n         COALESCE(CAST(", " AS timestamptz), now()) AS before,\n         CAST(", " AS bigint) AS page,\n         cardinality(CAST(", " AS bigint[])) AS released\n), moved AS (\n  SELECT p.seller_id, p.amount_minor FROM a\n  JOIN ledger.postings p ON p.tenant_id = a.tenant_id AND p.credit = 'seller_available'\n  UNION ALL\n  SELECT p.seller_id, -p.amount_minor FROM a\n  JOIN ledger.postings p ON p.tenant_id = a.tenant_id AND p.debit = 'seller_available'\n), owed AS (\n  SELECT seller_id, LEAST(sum(amount_minor), ", ")::int8 AS amount_minor\n  FROM moved GROUP BY seller_id HAVING sum(amount_minor) > 0\n), due AS MATERIALIZED (\n  SELECT a.tenant_id, o.seller_id, o.amount_minor,\n         1 + COALESCE((SELECT max(x.number) FROM ledger.payouts x\n           WHERE x.tenant_id = a.tenant_id AND x.seller_id = o.seller_id), 0) AS number\n  FROM a CROSS JOIN owed o\n  WHERE a.released < a.page AND NOT EXISTS (\n    SELECT 1 FROM ledger.payouts x\n    WHERE x.tenant_id = a.tenant_id AND x.seller_id = o.seller_id\n      AND (x.status = 'requested' OR x.created_at >= a.before))\n  ORDER BY o.seller_id\n  LIMIT (SELECT page FROM a)\n), opened AS (\n  INSERT INTO ledger.payouts (tenant_id, seller_id, number, amount_minor)\n  SELECT tenant_id, seller_id, number, amount_minor FROM due ORDER BY seller_id\n  ON CONFLICT DO NOTHING\n  RETURNING tenant_id, public_id\n)\nSELECT a.before, (SELECT count(*) FROM due) AS due,\n       (SELECT count(dbos.enqueue_workflow(\n          workflow_name => ", ",\n          queue_name => ", ",\n          positional_args => ARRAY[json_build_object('v', CAST(", " AS int),\n            'tenant', o.tenant_id, 'payout', o.public_id)],\n          workflow_id => 'payout:' || o.tenant_id || ':' || o.public_id))\n        FROM opened o) AS opened\n", "FROM a", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotSelectGuardHaving},
+	},
+	ResultCols: []string{"before", "due", "opened"},
+})
+
+func expandOpenPayoutsParams(dst *[]any, dialect genrt.Dialect, p OpenPayoutsParams) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.Before)
+	*dst = append(*dst, p.Limit)
+	*dst = append(*dst, p.Released)
+	*dst = append(*dst, p.MaxMinor)
+	*dst = append(*dst, p.Workflow)
+	*dst = append(*dst, p.Queue)
+	*dst = append(*dst, p.Version)
+	return nil
+}
+
+// OpenPayoutsPipelineParams is OpenPayoutsParams for the Pipeline method: an Arg[T] parameter takes a value (sqlgen.Val, or
+// sqlgen.Null for SQL NULL) or one forwarded from an earlier operation of the pipeline (a RowFuture's Arg, an
+// ExecFuture's LastInsertIDArg). An Arg field left unset fails the pipeline (sqlgen.ErrInvalidArgument).
+type OpenPayoutsPipelineParams struct {
+	TenantID int64
+	Before   *time.Time
+	Limit    int64
+	Released sqlgen.Arg[string]
+	MaxMinor int64
+	Workflow string
+	Queue    string
+	Version  int32
+}
+
+func expandOpenPayoutsPipelineParams(dst *[]any, dialect genrt.Dialect, p OpenPayoutsParams, h *genrt.Pipeline, fwd0 sqlgen.Arg[string]) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.Before)
+	*dst = append(*dst, p.Limit)
+	*dst = append(*dst, genrt.BindArg(h, "ledgerdb.OpenPayouts", "Released", fwd0))
+	*dst = append(*dst, p.MaxMinor)
+	*dst = append(*dst, p.Workflow)
+	*dst = append(*dst, p.Queue)
+	*dst = append(*dst, p.Version)
+	return nil
+}
+
+func expandOpenPayoutsArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandOpenPayoutsParams(dst, dialect, params.(OpenPayoutsParams))
+}
+
+func computeOpenPayoutsKey(p OpenPayoutsParams) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 12
+	vk := genrt.MakeVariantKey(descOpenPayouts.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// OpenPayoutsQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func OpenPayoutsQuery(p OpenPayoutsParams) sqlgen.Query {
+	_, colMask, flagMask, _ := computeOpenPayoutsKey(p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return genrt.NewQuery(descOpenPayouts, in, p, expandOpenPayoutsArgs)
+}
+
+func scanOpenPayoutsRow(scanner interface{ Scan(...any) error }, dst *Opened, colMask uint64) error {
+	_ = colMask
+	var item Opened
+	var scanBuf [3]any
+	scanBuf[0] = &item.Before
+	scanBuf[1] = &item.Due
+	scanBuf[2] = &item.Opened
+	scanSlice := scanBuf[:3]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) OpenPayouts(ctx context.Context, p OpenPayoutsParams) (Opened, error) {
+	var zero Opened
+	vk, colMask, flagMask, approxArgs := computeOpenPayoutsKey(p)
+	_ = colMask
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
+	_ = expandOpenPayoutsParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descOpenPayouts.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descOpenPayouts, &in, (*argBuf)...)
+	if err != nil {
+		return zero, err
+	}
+	var item Opened
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanOpenPayoutsRow(sqlRow, &item, colMask))
+	_ = ms.Release()
+	if err != nil {
+		return zero, err
+	}
+	return item, nil
+}
+
+func (pl *Pipeline) OpenPayouts(pa OpenPayoutsPipelineParams) *sqlgen.RowFuture[Opened] {
+	p := OpenPayoutsParams{
+		TenantID: pa.TenantID,
+		Before:   pa.Before,
+		Limit:    pa.Limit,
+		MaxMinor: pa.MaxMinor,
+		Workflow: pa.Workflow,
+		Queue:    pa.Queue,
+		Version:  pa.Version,
+	}
+	vk, colMask, flagMask, approxArgs := computeOpenPayoutsKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandOpenPayoutsPipelineParams(argBuf, sqlDialect, p, pl.p, pa.Released)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	fut := genrt.QueueRow(pl.p, descOpenPayouts.StmtID, descOpenPayouts, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *Opened) error { return scanOpenPayoutsRow(rs, dst, colMask) },
+	)
+	pl.p.BindForwarded()
+	return (*sqlgen.RowFuture[Opened])(fut)
+}
+
+// ReadPayoutCols selects output columns of ReadPayout: OR the ReadPayoutCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// sqlgen.ErrInvalidArgument.
+type ReadPayoutCols uint64
+
+const (
+	ReadPayoutColPublicID    ReadPayoutCols = 1 << 0
+	ReadPayoutColStatus      ReadPayoutCols = 1 << 1
+	ReadPayoutColSellerID    ReadPayoutCols = 1 << 2
+	ReadPayoutColAmountMinor ReadPayoutCols = 1 << 3
+	ReadPayoutColCurrency    ReadPayoutCols = 1 << 4
+	ReadPayoutColsAll        ReadPayoutCols = (1 << 5) - 1
+)
+
+type paramsReadPayout struct {
+	Currency   sqlgen.Query
+	TenantID   int64
+	Payout     platform.PublicID
+	SelectCols ReadPayoutCols
+}
+
+var descReadPayout = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:     "ReadPayout",
+	Package:  "ledgerdb",
+	StmtVerb: genrt.VerbSelect,
+	Segments: []string{"SELECT ", "\n", "FROM ledger.payouts p CROSS JOIN (", ") AS c\nWHERE p.tenant_id = ", " AND p.public_id = ", "", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotSelectCols},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotQuery},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotSelectGuardHaving},
+	},
+	SelectColExprs: []string{"p.public_id", "p.status", "p.seller_id", "p.amount_minor", "c.currency"},
+	ResultCols:     []string{"public_id", "status", "seller_id", "amount_minor", "currency"},
+	NumSubs:        1,
+})
+
+func expandReadPayoutParams(dst *[]any, dialect genrt.Dialect, p paramsReadPayout) error {
+	_ = dialect
+	_ = p
+	if err := genrt.CheckCols("ledgerdb.ReadPayout", uint64(p.SelectCols), uint64(ReadPayoutColsAll)); err != nil {
+		return err
+	}
+	if err := genrt.AppendQueryArgs(&p.Currency, dst, sqlEngine, "ledgerdb.ReadPayout", "Currency"); err != nil {
+		return err
+	}
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.Payout)
+	return nil
+}
+
+func expandReadPayoutArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandReadPayoutParams(dst, dialect, params.(paramsReadPayout))
+}
+
+func computeReadPayoutKey(p paramsReadPayout) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	colMask = uint64(p.SelectCols & ReadPayoutColsAll)
+	if colMask == uint64(ReadPayoutColsAll) {
+		colMask = 0
+	}
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 7
+	var d0 uint64
+	d0 = genrt.QueryShapeTag(p.Currency)
+	vk := genrt.MakeVariantKey(descReadPayout.StmtID, colMask, flagMask, orderKey, d0)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// ReadPayoutQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func ReadPayoutQuery(currency sqlgen.Query, tenantID int64, payout platform.PublicID, selectCols ...ReadPayoutCols) sqlgen.Query {
+	p := paramsReadPayout{
+		Currency:   currency,
+		TenantID:   tenantID,
+		Payout:     payout,
+		SelectCols: genrt.OrCols(selectCols),
+	}
+	_, colMask, flagMask, _ := computeReadPayoutKey(p)
+	var subsBuf [1]sqlgen.Query
+	subsBuf[0] = p.Currency
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	return genrt.NewQuery(descReadPayout, in, p, expandReadPayoutArgs)
+}
+
+func scanReadPayoutRow(scanner interface{ Scan(...any) error }, dst *PayoutRow, colMask uint64) error {
+	_ = colMask
+	var item PayoutRow
+	var scanBuf [5]any
+	scanCount := 0
+	effMask := colMask
+	if effMask == 0 {
+		effMask = uint64(ReadPayoutColsAll)
+	}
+	if (effMask & (1 << 0)) != 0 {
+		scanBuf[scanCount] = &item.PublicID
+		scanCount++
+	}
+	if (effMask & (1 << 1)) != 0 {
+		scanBuf[scanCount] = &item.Status
+		scanCount++
+	}
+	if (effMask & (1 << 2)) != 0 {
+		scanBuf[scanCount] = &item.SellerID
+		scanCount++
+	}
+	if (effMask & (1 << 3)) != 0 {
+		scanBuf[scanCount] = &item.AmountMinor
+		scanCount++
+	}
+	if (effMask & (1 << 4)) != 0 {
+		scanBuf[scanCount] = &item.Currency
+		scanCount++
+	}
+	scanSlice := scanBuf[:scanCount]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) ReadPayout(ctx context.Context, currency sqlgen.Query, tenantID int64, payout platform.PublicID, selectCols ...ReadPayoutCols) (PayoutRow, error) {
+	var zero PayoutRow
+	p := paramsReadPayout{
+		Currency:   currency,
+		TenantID:   tenantID,
+		Payout:     payout,
+		SelectCols: genrt.OrCols(selectCols),
+	}
+	vk, colMask, flagMask, approxArgs := computeReadPayoutKey(p)
+	_ = colMask
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
+	if err := expandReadPayoutParams(argBuf, sqlDialect, p); err != nil {
+		return zero, err
+	}
+	var subsBuf [1]sqlgen.Query
+	subsBuf[0] = p.Currency
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descReadPayout.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descReadPayout, &in, (*argBuf)...)
+	if err != nil {
+		return zero, err
+	}
+	var item PayoutRow
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanReadPayoutRow(sqlRow, &item, colMask))
+	_ = ms.Release()
+	if err != nil {
+		return zero, err
+	}
+	return item, nil
+}
+
+func (pl *Pipeline) ReadPayout(currency sqlgen.Query, tenantID int64, payout platform.PublicID, selectCols ...ReadPayoutCols) *sqlgen.RowFuture[PayoutRow] {
+	p := paramsReadPayout{
+		Currency:   currency,
+		TenantID:   tenantID,
+		Payout:     payout,
+		SelectCols: genrt.OrCols(selectCols),
+	}
+	vk, colMask, flagMask, approxArgs := computeReadPayoutKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandReadPayoutParams(argBuf, sqlDialect, p)
+	var subsBuf [1]sqlgen.Query
+	subsBuf[0] = p.Currency
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	fut := genrt.QueueRow(pl.p, descReadPayout.StmtID, descReadPayout, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *PayoutRow) error { return scanReadPayoutRow(rs, dst, colMask) },
+	)
+	return (*sqlgen.RowFuture[PayoutRow])(fut)
+}
+
+type paramsEndPayout struct {
+	Status   string
+	TenantID int64
+	Payout   platform.PublicID
+}
+
+var descEndPayout = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:      "EndPayout",
+	Package:   "ledgerdb",
+	StmtVerb:  genrt.VerbUpdate,
+	StaticSQL: "UPDATE ledger.payouts SET status = $1, updated_at = statement_timestamp()\nWHERE tenant_id = $2 AND public_id = $3\n  AND status = 'requested'",
+	Segments:  []string{"UPDATE ledger.payouts SET status = ", ", updated_at = statement_timestamp()\nWHERE ", "tenant_id = ", " AND public_id = ", "\n  AND status = 'requested'", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotBranchGuardOpen},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotBranchGuardClose},
+	},
+})
+
+func expandEndPayoutParams(dst *[]any, dialect genrt.Dialect, p paramsEndPayout) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.Status)
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.Payout)
+	return nil
+}
+
+func computeEndPayoutKey(p paramsEndPayout) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 7
+	vk := genrt.MakeVariantKey(descEndPayout.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+func (q *Queries) EndPayout(ctx context.Context, status string, tenantID int64, payout platform.PublicID) (sql.Result, error) {
+	p := paramsEndPayout{
+		Status:   status,
+		TenantID: tenantID,
+		Payout:   payout,
+	}
+	vk, colMask, flagMask, approxArgs := computeEndPayoutKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
+	_ = expandEndPayoutParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descEndPayout.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[1], sqlDialect, descEndPayout, &in, (*argBuf)...)
+}
+
+func (pl *Pipeline) EndPayout(status string, tenantID int64, payout platform.PublicID) *sqlgen.ExecFuture {
+	p := paramsEndPayout{
+		Status:   status,
+		TenantID: tenantID,
+		Payout:   payout,
+	}
+	vk, colMask, flagMask, approxArgs := computeEndPayoutKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandEndPayoutParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[genrt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[1]
+	}
+	fut := pl.p.QueueExec(descEndPayout.StmtID, descEndPayout, in, vk, slot, argBuf, expandErr)
+	return (*sqlgen.ExecFuture)(fut)
+}
+
+type paramsPostPayout struct {
+	TenantID int64
+	Payout   platform.PublicID
+}
+
+var descPostPayout = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:       "PostPayout",
+	Package:    "ledgerdb",
+	StmtVerb:   genrt.VerbSelect,
+	DataModCTE: true,
+	HoistWith:  true, WithSeg: 2, WithEnd: 487, WithMain: 488,
+	StaticSQL: "WITH paid AS MATERIALIZED (\n  SELECT tenant_id, public_id, seller_id, amount_minor FROM ledger.payouts\n  WHERE tenant_id = $1 AND public_id = $2\n    AND status = 'paid'\n), journal AS (\n  INSERT INTO ledger.journals (tenant_id, reference, kind)\n  SELECT tenant_id, 'payout:' || public_id, 'payout' FROM paid\n  ON CONFLICT (tenant_id, reference) DO NOTHING\n  RETURNING tenant_id, id\n), posted AS (\n  INSERT INTO ledger.postings (tenant_id, journal_id, debit, credit, seller_id,\n    amount_minor)\n  SELECT j.tenant_id, j.id, 'seller_available', 'clearing', paid.seller_id,\n         paid.amount_minor\n  FROM journal j CROSS JOIN paid\n)\nSELECT 1 AS paid FROM paid",
+	Segments:  []string{"WITH paid AS MATERIALIZED (\n  SELECT tenant_id, public_id, seller_id, amount_minor FROM ledger.payouts\n  WHERE tenant_id = ", " AND public_id = ", "\n    AND status = 'paid'\n), journal AS (\n  INSERT INTO ledger.journals (tenant_id, reference, kind)\n  SELECT tenant_id, 'payout:' || public_id, 'payout' FROM paid\n  ON CONFLICT (tenant_id, reference) DO NOTHING\n  RETURNING tenant_id, id\n), posted AS (\n  INSERT INTO ledger.postings (tenant_id, journal_id, debit, credit, seller_id,\n    amount_minor)\n  SELECT j.tenant_id, j.id, 'seller_available', 'clearing', paid.seller_id,\n         paid.amount_minor\n  FROM journal j CROSS JOIN paid\n)\nSELECT 1 AS paid ", "FROM paid", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotSelectGuardHaving},
+	},
+	ResultCols: []string{"paid"},
+	ResultExpr: "1",
+})
+
+func expandPostPayoutParams(dst *[]any, dialect genrt.Dialect, p paramsPostPayout) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.Payout)
+	return nil
+}
+
+func expandPostPayoutArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandPostPayoutParams(dst, dialect, params.(paramsPostPayout))
+}
+
+func computePostPayoutKey(p paramsPostPayout) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 6
+	vk := genrt.MakeVariantKey(descPostPayout.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// PostPayoutQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func PostPayoutQuery(tenantID int64, payout platform.PublicID) sqlgen.Query {
+	p := paramsPostPayout{
+		TenantID: tenantID,
+		Payout:   payout,
+	}
+	_, colMask, flagMask, _ := computePostPayoutKey(p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return genrt.NewQuery(descPostPayout, in, p, expandPostPayoutArgs)
+}
+
+func scanPostPayoutRow(scanner interface{ Scan(...any) error }, dst *int32, colMask uint64) error {
+	_ = colMask
+	var item int32
+	scanDest := [1]any{&item}
+	scanSlice := scanDest[:1]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) PostPayout(ctx context.Context, tenantID int64, payout platform.PublicID) (int32, error) {
+	var zero int32
+	p := paramsPostPayout{
+		TenantID: tenantID,
+		Payout:   payout,
+	}
+	vk, colMask, flagMask, approxArgs := computePostPayoutKey(p)
+	_ = colMask
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
+	_ = expandPostPayoutParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descPostPayout.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[2], sqlDialect, descPostPayout, &in, (*argBuf)...)
+	if err != nil {
+		return zero, err
+	}
+	var item int32
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanPostPayoutRow(sqlRow, &item, colMask))
+	_ = ms.Release()
+	if err != nil {
+		return zero, err
+	}
+	return item, nil
+}
+
+func (pl *Pipeline) PostPayout(tenantID int64, payout platform.PublicID) *sqlgen.RowFuture[int32] {
+	p := paramsPostPayout{
+		TenantID: tenantID,
+		Payout:   payout,
+	}
+	vk, colMask, flagMask, approxArgs := computePostPayoutKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandPostPayoutParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[genrt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[2]
+	}
+	fut := genrt.QueueRow(pl.p, descPostPayout.StmtID, descPostPayout, in, vk, slot, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *int32) error { return scanPostPayoutRow(rs, dst, colMask) },
+	)
+	return (*sqlgen.RowFuture[int32])(fut)
+}
+
+// UnfinishedPayoutsCols selects output columns of UnfinishedPayouts: OR the UnfinishedPayoutsCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// sqlgen.ErrInvalidArgument.
+type UnfinishedPayoutsCols uint64
+
+const (
+	UnfinishedPayoutsColTenantID  UnfinishedPayoutsCols = 1 << 0
+	UnfinishedPayoutsColID        UnfinishedPayoutsCols = 1 << 1
+	UnfinishedPayoutsColPublicID  UnfinishedPayoutsCols = 1 << 2
+	UnfinishedPayoutsColSellerID  UnfinishedPayoutsCols = 1 << 3
+	UnfinishedPayoutsColCreatedAt UnfinishedPayoutsCols = 1 << 4
+	UnfinishedPayoutsColBefore    UnfinishedPayoutsCols = 1 << 5
+	UnfinishedPayoutsColsAll      UnfinishedPayoutsCols = (1 << 6) - 1
+)
+
+type UnfinishedPayoutsParams struct {
+	Before       *time.Time
+	GraceUs      int64
+	AfterCreated time.Time
+	AfterTenant  int64
+	AfterID      int64
+	Limit        int64
+	SelectCols   UnfinishedPayoutsCols
+}
+
+var descUnfinishedPayouts = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:        "UnfinishedPayouts",
+	Package:     "ledgerdb",
+	StmtVerb:    genrt.VerbSelect,
+	TopOrderBy:  true,
+	SortKeys:    []string{"p.created_at", "p.tenant_id", "p.id"},
+	SortKeyMods: []string{"", "", ""},
+	Segments:    []string{"SELECT ", "\n", "FROM (SELECT COALESCE(CAST(", " AS timestamptz), statement_timestamp()\n        - CAST(", " AS bigint) * interval '1 microsecond') AS before) AS w\nJOIN ledger.payouts p ON p.created_at <= w.before\nWHERE p.status = 'requested'\n  AND (p.created_at, p.tenant_id, p.id)\n        > (", ", ", ", ", ")\n", "ORDER BY p.created_at, p.tenant_id, p.id\nLIMIT ", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotSelectCols},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotSelectGuardHaving},
+		{Kind: genrt.SlotScalar},
+	},
+	SelectColExprs: []string{"p.tenant_id", "p.id", "p.public_id", "p.seller_id", "p.created_at", "w.before"},
+})
+
+func expandUnfinishedPayoutsParams(dst *[]any, dialect genrt.Dialect, p UnfinishedPayoutsParams) error {
+	_ = dialect
+	_ = p
+	if err := genrt.CheckCols("ledgerdb.UnfinishedPayouts", uint64(p.SelectCols), uint64(UnfinishedPayoutsColsAll)); err != nil {
+		return err
+	}
+	*dst = append(*dst, p.Before)
+	*dst = append(*dst, p.GraceUs)
+	*dst = append(*dst, p.AfterCreated)
+	*dst = append(*dst, p.AfterTenant)
+	*dst = append(*dst, p.AfterID)
+	*dst = append(*dst, p.Limit)
+	return nil
+}
+
+func expandUnfinishedPayoutsArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandUnfinishedPayoutsParams(dst, dialect, params.(UnfinishedPayoutsParams))
+}
+
+func computeUnfinishedPayoutsKey(p UnfinishedPayoutsParams) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	colMask = uint64(p.SelectCols & UnfinishedPayoutsColsAll)
+	if colMask != 0 {
+		colMask |= 0x20
+	}
+	if colMask == uint64(UnfinishedPayoutsColsAll) {
+		colMask = 0
+	}
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 10
+	vk := genrt.MakeVariantKey(descUnfinishedPayouts.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// UnfinishedPayoutsQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func UnfinishedPayoutsQuery(p UnfinishedPayoutsParams) sqlgen.Query {
+	_, colMask, flagMask, _ := computeUnfinishedPayoutsKey(p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return genrt.NewQuery(descUnfinishedPayouts, in, p, expandUnfinishedPayoutsArgs)
+}
+
+func scanUnfinishedPayoutsRow(scanner interface{ Scan(...any) error }, dst *UnfinishedPayout, colMask uint64) error {
+	_ = colMask
+	var item UnfinishedPayout
+	var scanBuf [6]any
+	scanCount := 0
+	effMask := colMask
+	if effMask == 0 {
+		effMask = uint64(UnfinishedPayoutsColsAll)
+	}
+	if (effMask & (1 << 0)) != 0 {
+		scanBuf[scanCount] = &item.TenantID
+		scanCount++
+	}
+	if (effMask & (1 << 1)) != 0 {
+		scanBuf[scanCount] = &item.ID
+		scanCount++
+	}
+	if (effMask & (1 << 2)) != 0 {
+		scanBuf[scanCount] = &item.PublicID
+		scanCount++
+	}
+	if (effMask & (1 << 3)) != 0 {
+		scanBuf[scanCount] = &item.SellerID
+		scanCount++
+	}
+	if (effMask & (1 << 4)) != 0 {
+		scanBuf[scanCount] = &item.CreatedAt
+		scanCount++
+	}
+	if (effMask & (1 << 5)) != 0 {
+		scanBuf[scanCount] = &item.Before
+		scanCount++
+	}
+	scanSlice := scanBuf[:scanCount]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) UnfinishedPayouts(ctx context.Context, p UnfinishedPayoutsParams) ([]UnfinishedPayout, error) {
+	return sqlgen.AppendTo(nil, q.UnfinishedPayoutsSeq(ctx, p))
+}
+
+func (q *Queries) UnfinishedPayoutsSeq(ctx context.Context, p UnfinishedPayoutsParams) iter.Seq2[UnfinishedPayout, error] {
+	return func(yield func(UnfinishedPayout, error) bool) {
+		var zero UnfinishedPayout
+		vk, colMask, flagMask, approxArgs := computeUnfinishedPayoutsKey(p)
+		_ = colMask
+		argBuf := genrt.AcquireArgsCap(approxArgs)
+		defer genrt.ReleaseArgs(argBuf)
+		if err := expandUnfinishedPayoutsParams(argBuf, sqlDialect, p); err != nil {
+			yield(zero, err)
+			return
+		}
+		in := genrt.RenderInput{
+			ColMask:  colMask,
+			FlagMask: flagMask,
+		}
+		defer genrt.BeginParts(q.txCache, true).End()
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descUnfinishedPayouts.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descUnfinishedPayouts, &in, (*argBuf)...)
+		if err != nil {
+			yield(zero, err)
+			return
+		}
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		var item UnfinishedPayout
+		for sqlRows.Next() {
+			if err := scanUnfinishedPayoutsRow(sqlRows, &item, colMask); err != nil {
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				yield(zero, err)
+				return
+			}
+			if !yield(item, nil) {
+				return
+			}
+		}
+		err = sqlRows.Err()
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		if err != nil {
+			yield(zero, err)
+		}
+	}
+}
+
+func (pl *Pipeline) UnfinishedPayouts(p UnfinishedPayoutsParams) *sqlgen.SliceFuture[UnfinishedPayout] {
+	vk, colMask, flagMask, approxArgs := computeUnfinishedPayoutsKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandUnfinishedPayoutsParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	fut := genrt.QueueSlice(pl.p, descUnfinishedPayouts.StmtID, descUnfinishedPayouts, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *UnfinishedPayout) error {
+			return scanUnfinishedPayoutsRow(rs, dst, colMask)
+		},
+	)
+	return (*sqlgen.SliceFuture[UnfinishedPayout])(fut)
+}
+
 type paramsBalance struct {
 	TenantID int64
 	Account  string
@@ -592,7 +1530,7 @@ func (q *Queries) Balance(ctx context.Context, tenantID int64, account string) (
 		FlagMask: flagMask,
 	}
 	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descBalance.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[1], sqlDialect, descBalance, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descBalance.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[3], sqlDialect, descBalance, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -619,7 +1557,7 @@ func (pl *Pipeline) Balance(tenantID int64, account string) *sqlgen.RowFuture[in
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[1]
+		slot = &pl.q.fastSlots[3]
 	}
 	fut := genrt.QueueRow(pl.p, descBalance.StmtID, descBalance, in, vk, slot, argBuf, expandErr,
 		func(rs genrt.RowScanner, dst *int64) error { return scanBalanceRow(rs, dst, colMask) },
@@ -719,7 +1657,7 @@ func (q *Queries) SellerBalance(ctx context.Context, tenantID int64, account str
 		FlagMask: flagMask,
 	}
 	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descSellerBalance.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[2], sqlDialect, descSellerBalance, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descSellerBalance.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[4], sqlDialect, descSellerBalance, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -747,7 +1685,7 @@ func (pl *Pipeline) SellerBalance(tenantID int64, account string, sellerID int64
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[2]
+		slot = &pl.q.fastSlots[4]
 	}
 	fut := genrt.QueueRow(pl.p, descSellerBalance.StmtID, descSellerBalance, in, vk, slot, argBuf, expandErr,
 		func(rs genrt.RowScanner, dst *int64) error { return scanSellerBalanceRow(rs, dst, colMask) },

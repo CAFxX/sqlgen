@@ -173,7 +173,7 @@ CREATE TABLE orders.order_events (
     suborder_id bigint,
     sequence    int         NOT NULL CHECK (sequence > 0),
     kind        text        NOT NULL CHECK (kind IN ('placed', 'paid', 'canceled', 'shipped',
-        'delivered', 'suborder_canceled', 'refunded')),
+        'delivered', 'suborder_canceled', 'return_requested', 'refunded')),
     occurred_at timestamptz NOT NULL,
     PRIMARY KEY (tenant_id, id),
     UNIQUE (tenant_id, order_id, sequence),
@@ -181,7 +181,7 @@ CREATE TABLE orders.order_events (
     FOREIGN KEY (tenant_id, suborder_id, order_id)
         REFERENCES orders.suborders (tenant_id, id, order_id),
     CONSTRAINT order_events_of_a_suborder_name_it CHECK ((suborder_id IS NOT NULL)
-        = (kind IN ('shipped', 'delivered', 'suborder_canceled', 'refunded')))
+        = (kind IN ('shipped', 'delivered', 'suborder_canceled', 'return_requested', 'refunded')))
 );
 
 -- Row-level security: see platform/migrations/001_tenant_context.sql.

@@ -3607,6 +3607,54 @@ func SuborderNamedQuery(suborder platform.PublicID) sqlgen.Query {
 	return genrt.NewQuery(descSuborderNamed, in, p, expandSuborderNamedArgs)
 }
 
+type paramsAllLines struct {
+}
+
+var descAllLines = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:      "AllLines",
+	Package:   "ordersdb",
+	StmtVerb:  genrt.VerbSelect,
+	StaticSQL: "SELECT l.tenant_id, l.order_id, l.suborder_id, l.listing_id, l.variant_id, l.seller_id,\n       l.quantity, l.total_minor\nFROM orders.order_lines l",
+	Segments:  []string{"SELECT l.tenant_id, l.order_id, l.suborder_id, l.listing_id, l.variant_id, l.seller_id,\n       l.quantity, l.total_minor\n", "FROM orders.order_lines l", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotSelectGuardHaving},
+	},
+})
+
+func expandAllLinesParams(dst *[]any, dialect genrt.Dialect, p paramsAllLines) error {
+	_ = dialect
+	_ = p
+	return nil
+}
+
+func expandAllLinesArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandAllLinesParams(dst, dialect, paramsAllLines{})
+}
+
+func computeAllLinesKey(p paramsAllLines) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 4
+	vk := genrt.MakeVariantKey(descAllLines.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// AllLinesQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func AllLinesQuery() sqlgen.Query {
+	p := paramsAllLines{}
+	_, colMask, flagMask, _ := computeAllLinesKey(p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return genrt.NewQuery(descAllLines, in, p, expandAllLinesArgs)
+}
+
 type paramsDemand struct {
 	TenantID int64
 	Buyer    int64

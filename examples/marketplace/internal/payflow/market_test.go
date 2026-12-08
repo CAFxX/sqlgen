@@ -143,6 +143,58 @@ func (m *market) refundStatus(t testing.TB, id platform.PublicID) (status string
 	return status
 }
 
+// owed makes n new sellers each owed amount, available to be paid out, as the ledger has it after
+// their suborders were released, and returns them.
+func (m *market) owed(t testing.TB, n int, amount int64) []int64 {
+	t.Helper()
+	sellers := make([]int64, n)
+	for i := range sellers {
+		sellers[i] = m.ID(t, `WITH p AS (
+				INSERT INTO tenants.parties (tenant_id, kind, display_name)
+				VALUES ($1, 'organization', $2::text) RETURNING id
+			)
+			INSERT INTO sellers.sellers (tenant_id, party_id, slug, status)
+			SELECT $1, p.id, $2, 'active' FROM p RETURNING id`, m.Tenant,
+			fmt.Sprint("paid-", i))
+		m.exec(t, `WITH j AS (
+				INSERT INTO ledger.journals (tenant_id, reference, kind)
+				VALUES ($1, 'release:fixture-' || $2::bigint, 'release') RETURNING id
+			)
+			INSERT INTO ledger.postings (tenant_id, journal_id, debit, credit, seller_id,
+				amount_minor)
+			SELECT $1, j.id, 'seller_pending', 'seller_available', $2, $3 FROM j`, m.Tenant,
+			sellers[i], amount)
+	}
+	return sellers
+}
+
+// payoutOf is the seller's one payout.
+func (m *market) payoutOf(t testing.TB, seller int64) (id platform.PublicID) {
+	t.Helper()
+	if err := m.super.QueryRow(`SELECT public_id FROM ledger.payouts
+		WHERE tenant_id = $1 AND seller_id = $2`, m.Tenant, seller).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// payee is whom a payout pays.
+func (m *market) payee(t testing.TB, id platform.PublicID) payments.Payee {
+	t.Helper()
+	return payments.Payee{Tenant: m.Tenant, Seller: m.ID(t, `SELECT seller_id FROM ledger.payouts
+		WHERE tenant_id = $1 AND public_id = $2`, m.Tenant, id)}
+}
+
+// payoutStatus is where a payout stands.
+func (m *market) payoutStatus(t testing.TB, id platform.PublicID) (status string) {
+	t.Helper()
+	if err := m.super.QueryRow(`SELECT status FROM ledger.payouts
+		WHERE tenant_id = $1 AND public_id = $2`, m.Tenant, id).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	return status
+}
+
 // order checks out one unit, with the coupon, for a new buyer: its payment's workflow is enqueued.
 func (m *market) order(t testing.TB) platform.PublicID {
 	t.Helper()

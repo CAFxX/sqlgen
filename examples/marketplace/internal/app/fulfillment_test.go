@@ -145,14 +145,17 @@ func (w *till) refund(t testing.TB, id platform.PublicID) payments.Refund {
 	return get(w.pay.AdvanceRefund(ctx, w.Tenant, id))(t)
 }
 
-// refusal names why a step of a shipment was refused; "" for one that was not.
+// refusal names why a step of a shipment or return was refused; "" for one that was not.
 func refusal(t testing.TB, err error) string {
 	t.Helper()
 	if err == nil {
 		return ""
 	}
-	if r, ok := fulfillment.AsRefusal(err); ok && r == fulfillment.NotAllowed {
-		return "not allowed"
+	if r, ok := fulfillment.AsRefusal(err); ok {
+		return map[fulfillment.Refusal]string{fulfillment.NotAllowed: "not allowed",
+			fulfillment.TooManyReturns: "too many returns", fulfillment.ReturnOpen: "return open",
+			fulfillment.NotReturnable: "not returnable",
+			fulfillment.BadRestock:    "bad restock"}[r]
 	}
 	if r, ok := inventory.AsRefusal(err); ok && r == inventory.NothingToCommit {
 		return "nothing to commit"
@@ -533,8 +536,8 @@ func TestTheSweepCancelsWhatIsOverdue(t *testing.T) {
 	}
 	for _, want := range []int{4, 0} {
 		n, err := a.ful.Sweep(ctx, a.control, 1, time.Minute, func(f app.Finding) { t.Error(f) })
-		if err != nil || n != want {
-			t.Fatalf("swept %d (%v), want %d", n, err, want)
+		if err != nil || n != (app.Swept{Canceled: want}) {
+			t.Fatalf("swept %+v (%v), want %d canceled", n, err, want)
 		}
 		a.check(t)
 		other.check(t)
@@ -570,14 +573,15 @@ func TestTheSweepGoesOnPastWhatItCannotCancel(t *testing.T) {
 	var found []app.Finding
 	n, err := app.NewFulfillment(gone).Sweep(ctx, a.control, 1, time.Minute,
 		func(f app.Finding) { found = append(found, f) })
-	if err != nil || n != 0 || len(found) != 2 || found[0].Suborder != parts[0].name ||
+	if err != nil || n != (app.Swept{}) || len(found) != 2 || found[0].Suborder != parts[0].name ||
 		found[1].Suborder != parts[1].name || found[0].Tenant != a.Tenant || found[0].Err == nil ||
 		!found[0].NeedsPerson() {
-		t.Fatalf("swept %d (%v), found %+v", n, err, found)
+		t.Fatalf("swept %+v (%v), found %+v", n, err, found)
 	}
 
 	// the sweep lists the shipment while another's step of it is under way, and waits for it
-	behind := func(p part, ctx context.Context, then func(commit func() error)) (int, error) {
+	behind := func(p part, ctx context.Context,
+		then func(commit func() error)) (app.Swept, error) {
 		tx, pid := testpg.BeginScoped(t, a.DB(), a.Tenant, nil)
 		if _, err := tx.Exec(`UPDATE fulfillment.shipments h SET status = 'canceled'
 			FROM orders.suborders s WHERE s.tenant_id = h.tenant_id AND s.id = h.suborder_id
@@ -585,7 +589,7 @@ func TestTheSweepGoesOnPastWhatItCannotCancel(t *testing.T) {
 			t.Fatal(err)
 		}
 		done := make(chan error, 1)
-		var swept int
+		var swept app.Swept
 		go func() {
 			var err error
 			swept, err = a.ful.Sweep(ctx, a.control, 1, time.Minute,
@@ -602,16 +606,16 @@ func TestTheSweepGoesOnPastWhatItCannotCancel(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if n, err := behind(parts[0], ctx, commit); err != nil || n != 1 {
-		t.Fatalf("swept %d (%v), want the one nobody else took", n, err)
+	if n, err := behind(parts[0], ctx, commit); err != nil || n.Canceled != 1 {
+		t.Fatalf("swept %+v (%v), want the one nobody else took", n, err)
 	}
 	_, more := a.both(t)
 	a.due(t, more[0])
 	cut, cancel := context.WithCancel(ctx)
 	defer cancel()
 	n, err = behind(more[0], cut, func(func() error) { cancel() })
-	if !errors.Is(err, context.Canceled) || n != 0 {
-		t.Fatalf("a sweep cut short: %d, %v", n, err)
+	if !errors.Is(err, context.Canceled) || n != (app.Swept{}) {
+		t.Fatalf("a sweep cut short: %+v, %v", n, err)
 	}
 }
 
@@ -635,10 +639,10 @@ func TestTheSweepDoesNotWaitOnAHeldShipment(t *testing.T) {
 	var found []app.Finding
 	n, err := a.ful.Sweep(guarded, a.control, 1, 100*time.Millisecond,
 		func(f app.Finding) { found = append(found, f) })
-	if err != nil || n != 0 || len(found) != 2 || found[0].Suborder != parts[0].name ||
+	if err != nil || n != (app.Swept{}) || len(found) != 2 || found[0].Suborder != parts[0].name ||
 		found[1].Suborder != parts[1].name ||
 		!errors.Is(found[0].Err, context.DeadlineExceeded) {
-		t.Fatalf("swept %d (%v), found %+v", n, err, found)
+		t.Fatalf("swept %+v (%v), found %+v", n, err, found)
 	}
 	for _, tx := range holders {
 		if err := tx.Rollback(); err != nil {
@@ -793,14 +797,17 @@ func TestRacingWorkersRefundOnce(t *testing.T) {
 
 // ---- Round trips ----
 
-// Every use case is one round trip, refused ones included; a step of a refund one on each side of
-// the provider's call.
+// Every use case is one round trip, refused ones included; a page of a payout run is one; and a
+// step of a refund or payout is one on each side of the provider's call.
 func TestFulfillmentIsOneRoundTrip(t *testing.T) {
 	t.Parallel()
 	w := newTill(t)
-	var parts [2][]part
+	var (
+		parts [2][]part
+		sales [2]sale
+	)
 	for i := range parts {
-		_, parts[i] = w.both(t)
+		sales[i], parts[i] = w.both(t)
 	}
 	tracking := parcel(t)
 	count := func(what string, want int64, step func(parts []part) error) {
@@ -827,10 +834,61 @@ func TestFulfillmentIsOneRoundTrip(t *testing.T) {
 	if n := turnsOf(t, w.turns, func(attempt int) { w.refund(t, refunds[attempt]) }); n != 2 {
 		t.Errorf("a step of a refund cost %d round trips", n)
 	}
-	w.check(t)
+
+	// returns of parts[.][0], shipped above, and the payouts of what is left
+	var (
+		asked [2]fulfillment.Return
+		lines = w.returnLines(t, units{0: 1})
+		none  = get(fulfillment.NewRestock())(t)
+		some  = get(fulfillment.NewRestock(w.items[0].listing))(t)
+	)
+	for i, what := range []string{"a return's request", "a refused request"} {
+		if n := turnsOf(t, w.turns, func(attempt int) {
+			back, err := w.ful.RequestReturn(ctx, w.Tenant, sales[attempt].buyer,
+				parts[attempt][0].name, lines)
+			if (err != nil) != (i == 1) {
+				t.Fatal(err)
+			}
+			asked[attempt] = back
+		}); n != 1 {
+			t.Errorf("%s cost %d round trips", what, n)
+		}
+	}
+	for i, what := range []string{"a receipt", "a refused receipt"} {
+		if n := turnsOf(t, w.turns, func(attempt int) {
+			restock := some
+			if attempt == 0 {
+				restock = none
+			}
+			_, err := w.ful.ReceiveReturn(ctx, w.Tenant, parts[attempt][0].seller,
+				asked[attempt].ID, restock)
+			if (err != nil) != (i == 1) {
+				t.Fatal(err)
+			}
+		}); n != 1 {
+			t.Errorf("%s cost %d round trips", what, n)
+		}
+	}
+	w.settle(t)
+	if n := turnsOf(t, w.turns, func(attempt int) {
+		w.closes(t, parts[attempt][0])
+		if got := w.payOut(t, 100); got.Released != 1 {
+			t.Fatalf("run %d: %+v", attempt, got)
+		}
+	}); n != 1 {
+		t.Errorf("a payout run of one page cost %d round trips", n)
+	}
+	w.owes(t, parts[0][1].seller, 100) // a second seller to pay
+	w.payOut(t, 100)
+	rows := w.payoutRows(t)
+	if n := turnsOf(t, w.turns, func(attempt int) {
+		get(w.pay.AdvancePayout(ctx, w.Tenant, rows[attempt].id))(t)
+	}); n != 2 {
+		t.Errorf("a step of a payout cost %d round trips", n)
+	}
 }
 
-// The path without pipelining ships, cancels and refunds as the wire path does.
+// The path without pipelining ships, cancels, returns, refunds and pays out as the wire path does.
 func TestTheSequentialPathFulfillsAsTheWirePathDoes(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)
@@ -843,23 +901,43 @@ func TestTheSequentialPathFulfillsAsTheWirePathDoes(t *testing.T) {
 	w.refused(t, "not allowed", w.ship(t, parts[0]), w.cancel(parts[0]))
 	w.refund(t, w.canceled(t, parts[1]))
 	w.check(t)
+	s, more := w.both(t)
+	if err := w.ship(t, more[0]); err != nil {
+		t.Fatal(err)
+	}
+	back := get(w.sendBack(t, s, more[0], units{0: 1, 3: 1}))(t)
+	_, bad := w.takeBack(t, more[0], back.ID, 4)
+	w.refused(t, "bad restock", bad)
+	get(w.takeBack(t, more[0], back.ID, 3))(t)
+	w.settle(t)
+	w.closes(t, parts[0], more[0])
+	if got := w.payOut(t, 1); got != (app.Run{Released: 2, Opened: 1}) {
+		t.Fatalf("a run: %+v", got)
+	}
+	w.send(t)
+	w.check(t)
 	_, short := w.paid(t, "", map[int]int64{0: stocked})
 	w.refused(t, "nothing to commit", w.ship(t, short[0]))
 }
 
 // ---- Any interleaving ----
 
-// fulfill ships, delivers, cancels (by the seller and by the deadline), and refunds the sales of w
-// in the order of seed, with a provider that declines, delays and loses answers to refunds, and
-// with workers overtaking one another around its calls. Every step is accepted or refused as the
-// shipment's state and the shelf say, the invariants hold after every action, and once the
-// provider answers again every refund ends.
+// fulfill ships, delivers, cancels (by the seller and by the deadline), returns, receives and
+// expires, ends return windows, runs payouts and refunds and pays, the sales of w in the order of
+// seed, with a provider that declines, delays and loses answers, and with workers overtaking one
+// another around its calls. Every step is accepted or refused as the state of the shipment, its
+// returns and the shelf say, the invariants hold after every action, and once the provider answers
+// again every refund and payout ends and every seller has been paid what was released.
 func fulfill(t *testing.T, w *till, seed uint64, got *reached) {
 	t.Helper()
 	r := rand.New(rand.NewPCG(seed, 5))
-	var all []part
+	var (
+		of  [][]part // by sale
+		all []part
+	)
 	for _, s := range w.sales {
-		all = append(all, w.parts(t, s)...)
+		of = append(of, w.parts(t, s))
+		all = append(all, of[len(of)-1]...)
 	}
 	faults := []fakepay.Fault{fakepay.OK, fakepay.OK, fakepay.OK, fakepay.Decline, fakepay.Pend,
 		fakepay.Unreachable, fakepay.Lost}
@@ -867,12 +945,12 @@ func fulfill(t *testing.T, w *till, seed uint64, got *reached) {
 		return faults[r.IntN(len(faults))]
 	})
 	depth := 0
-	var refund func()
+	var refund, payOut func()
 	pay := w.through(meddling{w.fake, func() {
 		if depth < 2 && r.IntN(5) == 0 {
 			depth++
 			defer func() { depth-- }()
-			refund()
+			[]func(){refund, payOut}[r.IntN(2)]()
 		}
 	}})
 	refund = func() {
@@ -894,9 +972,12 @@ func fulfill(t *testing.T, w *till, seed uint64, got *reached) {
 			got.add("refund declined")
 		}
 	}
-	// state is the shipment's, and whether the shelf has every unit the suborder bought.
+	w.check(t)
+	// state is the shipment's, and whether the shelf has every unit the suborder bought. Only
+	// what the test did since the last check could change what it read, and every action of the
+	// loops below ends in one.
 	state := func(p part) (status string, short bool) {
-		for _, sold := range w.books(t).Sales {
+		for _, sold := range w.last.Sales {
 			for _, s := range sold.Split {
 				if s.Name == p.name {
 					status = s.Shipment
@@ -941,6 +1022,38 @@ func fulfill(t *testing.T, w *till, seed uint64, got *reached) {
 			got.add("refused")
 		}
 	}
+	returns := returning{w: w, t: t, r: r, got: got, late: map[platform.PublicID]bool{}}
+	payOut = func() {
+		var open []payoutRow
+		for _, p := range w.payoutRows(t) {
+			if p.status == ledger.PayoutRequested {
+				open = append(open, p)
+			}
+		}
+		if len(open) == 0 || r.IntN(3) == 0 {
+			run := get(pay.PayOut(ctx, w.Tenant, 1+r.IntN(3), time.Minute))(t)
+			if run.Released > 0 {
+				got.add("released")
+			}
+			return
+		}
+		x := open[r.IntN(len(open))]
+		after, err := pay.AdvancePayout(ctx, w.Tenant, x.id)
+		switch {
+		case errors.Is(err, fakepay.ErrNoAnswer):
+			got.add("payout unanswered")
+		case err != nil:
+			t.Fatalf("advance a payout: %v", err)
+		case after.Status == ledger.PayoutRequested:
+			got.add("payout pending")
+			w.fake.ResolvePayouts(payments.Payee{Tenant: w.Tenant, Seller: x.seller},
+				r.IntN(3) > 0)
+		case after.Status == ledger.PayoutPaid:
+			got.add("paid out")
+		default:
+			got.add("payout failed")
+		}
+	}
 	for range 40 {
 		p := all[r.IntN(len(all))]
 		switch n := r.IntN(20); {
@@ -966,6 +1079,49 @@ func fulfill(t *testing.T, w *till, seed uint64, got *reached) {
 		}
 		w.check(t)
 	}
+	// then, mostly, what becomes of what was shipped
+	var sent []int // sales with a suborder that was
+	for i, s := range w.sales {
+		for _, p := range w.parts(t, s) {
+			status, short := state(p)
+			if status == "awaiting" && !short && r.IntN(4) > 0 {
+				step("ship", p, "awaiting", func(p part) error { return w.ship(t, p) }, "shipped")
+				w.check(t)
+				status = "shipped"
+			}
+			if status == "shipped" || status == "delivered" {
+				sent = append(sent, i)
+			}
+		}
+	}
+	for range 40 {
+		i := r.IntN(len(w.sales))
+		if len(sent) > 0 && r.IntN(6) > 0 {
+			i = sent[r.IntN(len(sent))]
+		}
+		ps := of[i]
+		p := ps[r.IntN(len(ps))]
+		switch n := r.IntN(20); {
+		case n < 6:
+			returns.ask(w.sales[i], p)
+		case n < 8:
+			returns.receive(p)
+		case n < 10:
+			returns.expire(p)
+		case n < 11:
+			w.closes(t, p)
+		case n < 17:
+			payOut()
+		case n < 18:
+			refund()
+		case n < 19:
+			w.fake.ResolveRefunds(w.sales[i].Payment, r.IntN(3) > 0)
+		default:
+			w.superExec(t, `UPDATE payments.refunds SET resolution = 'paid by hand'
+				WHERE tenant_id = $1 AND status = 'declined'`, w.Tenant)
+		}
+		w.check(t)
+	}
 	w.fake.Script(nil)
 	pay = w.pay
 	for _, s := range w.sales {
@@ -976,5 +1132,173 @@ func fulfill(t *testing.T, w *till, seed uint64, got *reached) {
 			t.Fatalf("seed %d: refund %v is still open", seed, id)
 		}
 	}
+	// nothing holds anything any longer, and every window ends
+	for _, s := range w.books(t).Sales {
+		for _, x := range s.Split {
+			for _, back := range x.Returns {
+				if back.Status == "requested" {
+					w.late(t, back.ID)
+					if err := w.expire(back.ID); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+		}
+	}
+	w.superExec(t, `UPDATE payments.refunds SET resolution = 'paid by hand'
+		WHERE tenant_id = $1 AND status = 'declined'`, w.Tenant)
+	w.closes(t, all...)
+	for _, item := range []int{0, 4} { // both sellers
+		w.fake.ResolvePayouts(payments.Payee{Tenant: w.Tenant, Seller: w.items[item].seller}, true)
+	}
+	for range 2 { // what was under way is ended first, then what is left is paid
+		w.send(t)
+		w.payOut(t, 2)
+		w.send(t)
+	}
 	w.check(t)
+	var owed, unreleased int
+	if err := w.super.QueryRow(`SELECT
+			(SELECT COALESCE(sum(CASE WHEN credit = 'seller_available' THEN amount_minor
+					WHEN debit = 'seller_available' THEN -amount_minor END), 0)
+				FROM ledger.postings WHERE tenant_id = $1),
+			(SELECT count(*) FROM fulfillment.shipments
+				WHERE tenant_id = $1 AND return_by IS NOT NULL AND released_at IS NULL)`,
+		w.Tenant).Scan(&owed, &unreleased); err != nil || owed != 0 || unreleased != 0 {
+		t.Fatalf("seed %d: %d still owed, %d shipments not released (%v)", seed, owed,
+			unreleased, err)
+	}
+}
+
+// returning drives the returns of a till against a model of what they may do.
+type returning struct {
+	w    *till
+	t    *testing.T
+	r    *rand.Rand
+	got  *reached
+	late map[platform.PublicID]bool
+}
+
+// of is the suborder as the database has it; nil before it was paid for.
+func (x returning) of(p part) *suborder {
+	for _, s := range x.w.last.Sales {
+		for _, part := range s.Split {
+			if part.Name == p.name && part.Shipment != "" {
+				return &part
+			}
+		}
+	}
+	return nil
+}
+
+// ask requests a return of some units, sometimes more than there are left.
+func (x returning) ask(s sale, p part) {
+	x.t.Helper()
+	asked := units{}
+	for item, n := range s.buys {
+		if x.w.items[item].seller == p.seller && x.r.IntN(2) == 0 {
+			asked[item] = 1 + x.r.Int32N(int32(min(n+1, 4)))
+		}
+	}
+	if len(asked) == 0 {
+		return
+	}
+	want := "not found"
+	if now := x.of(p); now != nil {
+		left := map[int64]int64{}
+		for _, l := range now.Lines {
+			left[l.Listing] = l.Quantity
+		}
+		open := false
+		for _, back := range now.Returns {
+			open = open || back.Status == "requested"
+			for _, e := range back.Lines {
+				if back.Status == "received" {
+					left[e.Listing] -= e.Quantity
+				}
+			}
+		}
+		short := false
+		for item, n := range asked {
+			short = short || int64(n) > left[x.w.items[item].listing]
+		}
+		switch {
+		case !fulfilled[now.Shipment].shipped || now.Closed || now.Released:
+			want = "not allowed"
+		case len(now.Returns) == orders.MaxReturns:
+			want = "too many returns"
+		case open:
+			want = "return open"
+		case short:
+			want = "not returnable"
+		default:
+			want = ""
+		}
+	}
+	_, err := x.w.sendBack(x.t, s, p, asked)
+	if is := refusal(x.t, err); is != want {
+		x.t.Fatalf("a return of %v was refused %q, want %q", asked, is, want)
+	}
+	if want == "" {
+		x.got.add("return asked")
+	} else {
+		x.got.add("return refused")
+	}
+}
+
+// one is a return of the suborder, the open one if there is one more often than not.
+func (x returning) one(p part) *returned {
+	now := x.of(p)
+	if now == nil || len(now.Returns) == 0 {
+		return nil
+	}
+	if last := &now.Returns[len(now.Returns)-1]; x.r.IntN(4) > 0 {
+		return last
+	}
+	return &now.Returns[x.r.IntN(len(now.Returns))]
+}
+
+func (x returning) receive(p part) {
+	x.t.Helper()
+	back := x.one(p)
+	if back == nil {
+		return
+	}
+	var restock []int
+	for item, it := range x.w.items {
+		if x.r.IntN(2) == 0 && slices.ContainsFunc(back.Lines, func(e returnedLine) bool {
+			return e.Listing == it.listing
+		}) {
+			restock = append(restock, item)
+		}
+	}
+	want := "not allowed"
+	if back.Status == "requested" {
+		want = ""
+		x.got.add("return received")
+	}
+	_, err := x.w.takeBack(x.t, p, back.ID, restock...)
+	if is := refusal(x.t, err); is != want {
+		x.t.Fatalf("the receipt of a %s return was refused %q", back.Status, is)
+	}
+}
+
+func (x returning) expire(p part) {
+	x.t.Helper()
+	back := x.one(p)
+	if back == nil {
+		return
+	}
+	if x.r.IntN(2) == 0 {
+		x.w.late(x.t, back.ID)
+		x.late[back.ID] = true
+	}
+	want := "not allowed"
+	if back.Status == "requested" && x.late[back.ID] {
+		want = ""
+		x.got.add("return expired")
+	}
+	if is := refusal(x.t, x.w.expire(back.ID)); is != want {
+		x.t.Fatalf("the expiry of a %s return was refused %q", back.Status, is)
+	}
 }

@@ -564,7 +564,7 @@ func (pl *Pipeline) LockItems(tenantID int64, lines sqlgen.Query, limit int64) *
 type paramsReceive struct {
 	TenantID  int64
 	Reference string
-	Lines     []ReceiptLine
+	Lines     sqlgen.Query
 }
 
 var descReceive = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
@@ -573,17 +573,17 @@ var descReceive = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	StmtVerb:   genrt.VerbUpdate,
 	DataModCTE: true,
 	HoistWith:  true, WithSeg: 4, WithEnd: 125, WithMain: 126,
-	Segments: []string{"WITH moved AS (\n  INSERT INTO inventory.stock_movements (tenant_id, stock_item_id, kind, on_hand_delta,\n    reserved_delta, reference)\n  SELECT ", ", s.id, 'receipt', l.quantity, 0, ", "\n  FROM (VALUES ", ")\n    AS l(variant_id, seller_id, quantity)\n  JOIN inventory.stock_items s ON s.tenant_id = ", " AND s.variant_id = l.variant_id\n    AND s.seller_id = l.seller_id\n  ORDER BY s.id\n  RETURNING stock_item_id, on_hand_delta\n)\nUPDATE inventory.stock_items s SET on_hand = s.on_hand + m.on_hand_delta, updated_at = now()\nFROM moved m\nWHERE ", "s.tenant_id = ", " AND s.id = m.stock_item_id", ""},
+	Segments: []string{"WITH moved AS (\n  INSERT INTO inventory.stock_movements (tenant_id, stock_item_id, kind, on_hand_delta,\n    reserved_delta, reference)\n  SELECT ", ", s.id, 'receipt', l.quantity, 0, ", "\n  FROM (", ") AS l\n  JOIN inventory.stock_items s ON s.tenant_id = ", " AND s.variant_id = l.variant_id\n    AND s.seller_id = l.seller_id\n  ORDER BY s.id\n  RETURNING stock_item_id, on_hand_delta\n)\nUPDATE inventory.stock_items s SET on_hand = s.on_hand + m.on_hand_delta, updated_at = now()\nFROM moved m\nWHERE ", "s.tenant_id = ", " AND s.id = m.stock_item_id", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
-		{Kind: genrt.SlotTupleSlice, Tuple: &genrt.TupleDescriptor{Segments: []string{"", "::bigint, ", "::bigint,\n      ", "::bigint"}, NumFields: 3}},
+		{Kind: genrt.SlotQuery},
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotBranchGuardOpen},
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotBranchGuardClose},
 	},
-	NumTuples: 1,
+	NumSubs: 1,
 })
 
 func expandReceiveParams(dst *[]any, dialect genrt.Dialect, p paramsReceive) error {
@@ -591,25 +591,8 @@ func expandReceiveParams(dst *[]any, dialect genrt.Dialect, p paramsReceive) err
 	_ = p
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.Reference)
-	if len(p.Lines) == 0 {
-		return genrt.EmptySliceError("inventorydb.Receive", "Lines")
-	}
-	if isReceiptLineSorted(p.Lines) {
-		for i := range p.Lines {
-			*dst = append(*dst, p.Lines[i].VariantID)
-			*dst = append(*dst, p.Lines[i].SellerID)
-			*dst = append(*dst, p.Lines[i].Quantity)
-		}
-	} else {
-		idxBuf := genrt.AcquireIndices(len(p.Lines))
-		idx := *idxBuf
-		slices.SortFunc(idx, func(i, j int) int { return compareReceiptLine(p.Lines[i], p.Lines[j]) })
-		for _, k := range idx {
-			*dst = append(*dst, p.Lines[k].VariantID)
-			*dst = append(*dst, p.Lines[k].SellerID)
-			*dst = append(*dst, p.Lines[k].Quantity)
-		}
-		genrt.ReleaseIndices(idxBuf)
+	if err := genrt.AppendQueryArgs(&p.Lines, dst, sqlEngine, "inventorydb.Receive", "Lines"); err != nil {
+		return err
 	}
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.TenantID)
@@ -625,99 +608,34 @@ func computeReceiveKey(p paramsReceive) (genrt.VariantKey, uint64, uint64, int) 
 	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 7
 	var d0 uint64
-	d0 = uint64(len(p.Lines))
-	approxArgs += len(p.Lines) * 3
+	d0 = genrt.QueryShapeTag(p.Lines)
 	vk := genrt.MakeVariantKey(descReceive.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
-func (q *Queries) Receive(ctx context.Context, tenantID int64, reference string, lines []ReceiptLine) (sql.Result, error) {
-	totalRows := len(lines)
-	if totalRows == 0 {
-		return nil, genrt.EmptySliceError("inventorydb.Receive", "Lines")
-	}
-	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 4, 3) {
-		return nil, &sqlgen.CollectionTooLargeError{Statement: "Receive", Package: "inventorydb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 4, 3)}
-	}
+func (q *Queries) Receive(ctx context.Context, tenantID int64, reference string, lines sqlgen.Query) (sql.Result, error) {
 	p := paramsReceive{
 		TenantID:  tenantID,
 		Reference: reference,
 		Lines:     lines,
 	}
-	var sortedIdx *[]int
-	if !isReceiptLineSorted(lines) {
-		sortedIdx = genrt.AcquireIndices(totalRows)
-		defer genrt.ReleaseIndices(sortedIdx)
-		slices.SortFunc(*sortedIdx, func(i, j int) int { return compareReceiptLine(lines[i], lines[j]) })
+	vk, colMask, flagMask, approxArgs := computeReceiveKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
+	if err := expandReceiveParams(argBuf, sqlDialect, p); err != nil {
+		return nil, err
 	}
-	_, colMask, flagMask, _ := computeReceiveKey(p)
-	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 4, 3)
-	firstChunk := q.cache.PlanBatchChunk(descReceive.StmtID, colMask, flagMask, totalRows, maxRows, true)
-	txCache := q.txCache
-	var autoTx *sql.Tx
-	if txCache == nil && firstChunk < totalRows {
-		var err error
-		autoTx, err = q.db.BeginTx(ctx, nil)
-		if err != nil {
-			return nil, err
-		}
-		txCache = genrt.NewTxStmtCache(autoTx)
-		defer func() { _ = txCache.Close() }()
+	var subsBuf [1]sqlgen.Query
+	subsBuf[0] = p.Lines
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
 	}
-	defer genrt.BeginParts(q.txCache, firstChunk < totalRows).End()
-	var batchRes genrt.BatchExecResult
-	for offset := 0; offset < totalRows; {
-		chunkSize := firstChunk
-		if offset > 0 {
-			chunkSize = q.cache.PlanBatchChunk(descReceive.StmtID, colMask, flagMask, totalRows-offset, maxRows, false)
-		}
-		chunkRows := lines[offset : offset+chunkSize]
-		chunkP := p
-		chunkP.Lines = chunkRows
-		vk, _, _, approxArgs := computeReceiveKey(chunkP)
-		argBuf := genrt.AcquireArgsCap(approxArgs)
-		if sortedIdx == nil {
-			_ = expandReceiveParams(argBuf, sqlDialect, chunkP)
-		} else {
-			*argBuf = append(*argBuf, chunkP.TenantID)
-			*argBuf = append(*argBuf, chunkP.Reference)
-			idx := (*sortedIdx)[offset : offset+chunkSize]
-			for _, k := range idx {
-				*argBuf = append(*argBuf, lines[k].VariantID)
-				*argBuf = append(*argBuf, lines[k].SellerID)
-				*argBuf = append(*argBuf, lines[k].Quantity)
-			}
-			*argBuf = append(*argBuf, chunkP.TenantID)
-			*argBuf = append(*argBuf, chunkP.TenantID)
-		}
-		var tupleLensBuf [1]int
-		tupleLensBuf[0] = len(chunkP.Lines)
-		in := genrt.RenderInput{
-			ColMask:   colMask,
-			FlagMask:  flagMask,
-			TupleLens: tupleLensBuf[:],
-		}
-		res, err := q.cache.Exec(ctx, q.db, txCache, q.usePrepared, vk, descReceive.StmtID, shapeTag, chunkSize, nil, sqlDialect, descReceive, &in, (*argBuf)...)
-		genrt.ReleaseArgs(argBuf)
-		if err != nil {
-			if autoTx != nil {
-				_ = autoTx.Rollback()
-			}
-			return nil, err
-		}
-		genrt.AddResult(&batchRes, res)
-		offset += chunkSize
-	}
-	if autoTx != nil {
-		if err := genrt.CommitTx(ctx, autoTx); err != nil {
-			return nil, err
-		}
-	}
-	return batchRes, nil
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descReceive.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descReceive, &in, (*argBuf)...)
 }
 
-func (pl *Pipeline) Receive(tenantID int64, reference string, lines []ReceiptLine) *sqlgen.ExecFuture {
+func (pl *Pipeline) Receive(tenantID int64, reference string, lines sqlgen.Query) *sqlgen.ExecFuture {
 	p := paramsReceive{
 		TenantID:  tenantID,
 		Reference: reference,
@@ -726,15 +644,12 @@ func (pl *Pipeline) Receive(tenantID int64, reference string, lines []ReceiptLin
 	vk, colMask, flagMask, approxArgs := computeReceiveKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandReceiveParams(argBuf, sqlDialect, p)
-	if len(p.Lines) > genrt.MaxRowsPerStatement(sqlDialect, 4, 3) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{Statement: "Receive", Package: "inventorydb", Items: len(p.Lines), Limit: genrt.MaxRowsPerStatement(sqlDialect, 4, 3), Pipeline: true}
-	}
-	var tupleLensBuf [1]int
-	tupleLensBuf[0] = len(p.Lines)
+	var subsBuf [1]sqlgen.Query
+	subsBuf[0] = p.Lines
 	in := genrt.RenderInput{
-		ColMask:   colMask,
-		FlagMask:  flagMask,
-		TupleLens: tupleLensBuf[:],
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
 	}
 	fut := pl.p.QueueExec(descReceive.StmtID, descReceive, in, vk, nil, argBuf, expandErr)
 	return (*sqlgen.ExecFuture)(fut)

@@ -61,3 +61,15 @@ func HolderOf(tenant platform.TenantID, suborder platform.PublicID) sqlgen.Query
 func RefundedOf(tenant platform.TenantID, refund platform.PublicID) sqlgen.Query {
 	return paymentsdb.RefundedOfQuery(int64(tenant), refund)
 }
+
+// HeldSuborders is the suborders whose money is not settled, for the release of the sellers' money
+// (fulfillment.Ops.Release): those with a refund requested, and those with a declined one that
+// nobody has resolved, whose buyer has not had the money back. It carries the tenant predicate
+// itself.
+//
+// Columns:
+//
+//	suborder_id bigint  repeated for a suborder with more than one such refund
+func HeldSuborders(tenant platform.TenantID) sqlgen.Query {
+	return paymentsdb.HeldSubordersQuery(int64(tenant))
+}

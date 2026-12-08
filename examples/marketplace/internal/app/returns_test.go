@@ -1,0 +1,1014 @@
+package app_test
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/app"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/fulfillment"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/ledger"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/orders"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/payments"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/payments/fakepay"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/testpg"
+)
+
+// units are how many of each item (by index) to return.
+type units map[int]int32
+
+func (w *till) returnLines(t testing.TB, u units) fulfillment.ReturnLines {
+	t.Helper()
+	var lines []fulfillment.ReturnLine
+	for i, n := range u {
+		lines = append(lines, fulfillment.ReturnLine{Listing: w.items[i].listing, Quantity: n})
+	}
+	return get(fulfillment.NewReturnLines(lines...))(t)
+}
+
+// sendBack is the buyer of s returning units of its suborder p.
+func (w *till) sendBack(t testing.TB, s sale, p part, u units) (fulfillment.Return, error) {
+	t.Helper()
+	return w.ful.RequestReturn(ctx, w.Tenant, s.buyer, p.name, w.returnLines(t, u))
+}
+
+// takeBack is the seller of p receiving the return, putting the items of restock on the shelf.
+func (w *till) takeBack(t testing.TB, p part, id platform.PublicID,
+	restock ...int) (fulfillment.Return, error) {
+	t.Helper()
+	listings := make([]int64, len(restock))
+	for i, item := range restock {
+		listings[i] = w.items[item].listing
+	}
+	return w.ful.ReceiveReturn(ctx, w.Tenant, p.seller, id,
+		get(fulfillment.NewRestock(listings...))(t))
+}
+
+// returned is sendBack and takeBack of the same units, none restocked.
+func (w *till) returned(t testing.TB, s sale, p part, u units) fulfillment.Return {
+	t.Helper()
+	r := get(w.sendBack(t, s, p, u))(t)
+	return get(w.takeBack(t, p, r.ID))(t)
+}
+
+// expire is what the sweep does with a return it found overdue.
+func (w *till) expire(id platform.PublicID) error {
+	return app.ExpireOverdue(w.ful, ctx, w.Tenant, id)
+}
+
+// late lets the time a return has to arrive pass.
+func (w *till) late(t testing.TB, id platform.PublicID) {
+	t.Helper()
+	w.superExec(t, `UPDATE fulfillment.returns SET receive_by = statement_timestamp()
+		WHERE tenant_id = $1 AND public_id = $2`, w.Tenant, id)
+}
+
+// closes ends the return window of a shipped suborder.
+func (w *till) closes(t testing.TB, ps ...part) {
+	t.Helper()
+	for _, p := range ps {
+		w.superExec(t, `UPDATE fulfillment.shipments h SET return_by = statement_timestamp()
+			FROM orders.suborders s WHERE s.tenant_id = h.tenant_id AND s.id = h.suborder_id
+				AND h.tenant_id = $1 AND s.public_id = $2 AND h.return_by IS NOT NULL`,
+			w.Tenant, p.name)
+	}
+}
+
+// released says whether the money of the suborder was released to its seller.
+func (w *till) released(t testing.TB, p part) (yes bool) {
+	t.Helper()
+	if err := w.super.QueryRow(`SELECT h.released_at IS NOT NULL FROM fulfillment.shipments h
+		JOIN orders.suborders s ON s.tenant_id = h.tenant_id AND s.id = h.suborder_id
+		WHERE h.tenant_id = $1 AND s.public_id = $2`, w.Tenant, p.name).Scan(&yes); err != nil {
+		t.Fatal(err)
+	}
+	return yes
+}
+
+func (w *till) payOut(t testing.TB, page int) app.Run {
+	t.Helper()
+	return get(w.pay.PayOut(ctx, w.Tenant, page, time.Minute))(t)
+}
+
+// payoutRow is a payout as the database has it.
+type payoutRow struct {
+	id             platform.PublicID
+	seller, amount int64
+	status         ledger.PayoutStatus
+}
+
+// payoutRows are the till's payouts, oldest first.
+func (w *till) payoutRows(t testing.TB) (all []payoutRow) {
+	t.Helper()
+	rows := get(w.super.Query(`SELECT public_id, seller_id, amount_minor, status
+		FROM ledger.payouts WHERE tenant_id = $1 ORDER BY id`, w.Tenant))(t)
+	defer rows.Close()
+	for rows.Next() {
+		var p payoutRow
+		if err := rows.Scan(&p.id, &p.seller, &p.amount, &p.status); err != nil {
+			t.Fatal(err)
+		}
+		all = append(all, p)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return all
+}
+
+// send asks the provider about every payout under way.
+func (w *till) send(t testing.TB) {
+	t.Helper()
+	for _, p := range w.payoutRows(t) {
+		if p.status == ledger.PayoutRequested {
+			get(w.pay.AdvancePayout(ctx, w.Tenant, p.id))(t)
+		}
+	}
+}
+
+// settle asks the provider about every refund under way.
+func (w *till) settle(t testing.TB) {
+	t.Helper()
+	for _, id := range w.refunds(t) {
+		w.refund(t, id)
+	}
+}
+
+// refusing has the provider refuse every call of the operation.
+func (w *till) refusing(op fakepay.Op) {
+	w.fake.Script(func(asked fakepay.Op, _ platform.PublicID) fakepay.Fault {
+		if asked == op {
+			return fakepay.Decline
+		}
+		return fakepay.OK
+	})
+}
+
+// balance is what the ledger holds of the account for the seller of p.
+func (w *till) balance(t testing.TB, account string, seller int64) (minor int64) {
+	t.Helper()
+	if err := w.super.QueryRow(`SELECT COALESCE(sum(CASE WHEN credit = $2 THEN amount_minor
+			ELSE -amount_minor END), 0)
+		FROM ledger.postings WHERE tenant_id = $1 AND $2 IN (debit, credit) AND seller_id = $3`,
+		w.Tenant, account, seller).Scan(&minor); err != nil {
+		t.Fatal(err)
+	}
+	return minor
+}
+
+// ---- What is refunded ----
+
+// Over any mix of cancellations and partial returns of orders, at any commission and any split of
+// the units, no more is refunded than was captured, a suborder all of whose units came back is
+// refunded exactly what it cost, its commission and its seller's share reversed exactly (check),
+// and what is released afterwards is exactly what was not refunded.
+func TestRefundsOfAnySplitReturnNoMoreThanWasCaptured(t *testing.T) {
+	t.Parallel()
+	var got reached
+	got.what = map[string]int{}
+	t.Cleanup(func() {
+		for _, want := range []string{"canceled", "returned", "returned whole", "expired",
+			"refund declined", "released"} {
+			if got.what[want] == 0 && !t.Failed() {
+				t.Errorf("no split reached %q: %v", want, got.what)
+			}
+		}
+	})
+	for seed := range uint64(6) {
+		t.Run(fmt.Sprint("seed", seed), func(t *testing.T) {
+			t.Parallel()
+			splitReturns(t, newTill(t), seed, &got)
+		})
+	}
+}
+
+func splitReturns(t *testing.T, w *till, seed uint64, got *reached) {
+	r := rand.New(rand.NewPCG(seed, 31))
+	w.fake.Script(func(op fakepay.Op, _ platform.PublicID) fakepay.Fault {
+		if op == fakepay.Refund && r.IntN(8) == 0 {
+			got.add("refund declined")
+			return fakepay.Decline
+		}
+		return fakepay.OK
+	})
+	var all []part
+	for i, rate := range []int64{r.Int64N(10001), 9999, []int64{0, 1, 10000}[seed%3]} {
+		buys := map[int]int64{r.IntN(5): 1 + r.Int64N(7)}
+		for item := range 5 {
+			if r.IntN(2) == 0 {
+				buys[item] = 1 + r.Int64N(7)
+			}
+		}
+		w.superExec(t, `UPDATE ledger.terms SET commission_bps = $2 WHERE tenant_id = $1`,
+			w.Tenant, rate)
+		s, parts := w.paid(t, []string{"TENOFF", ""}[i%2], buys)
+		w.rates[s.Payment] = rate
+		all = append(all, parts...)
+		for _, p := range parts {
+			if r.IntN(5) == 0 {
+				w.canceled(t, p)
+				got.add("canceled")
+				continue
+			}
+			if err := w.ship(t, p); err != nil {
+				t.Fatal(err)
+			}
+			left := units{} // units of p the buyer still has
+			for item, n := range buys {
+				if w.items[item].seller == p.seller {
+					left[item] = int32(n)
+				}
+			}
+			for k := 0; k < orders.MaxReturns && len(left) > 0; k++ {
+				asked, restock := units{}, []int{}
+				all := k == orders.MaxReturns-1 && r.IntN(2) == 0
+				for item, n := range left {
+					switch {
+					case all:
+						asked[item] = n
+					case r.IntN(3) > 0:
+						asked[item] = 1 + r.Int32N(n)
+					default:
+						continue
+					}
+					if r.IntN(2) == 0 {
+						restock = append(restock, item)
+					}
+				}
+				if len(asked) == 0 {
+					continue
+				}
+				back := get(w.sendBack(t, s, p, asked))(t)
+				if r.IntN(6) == 0 {
+					w.late(t, back.ID)
+					if err := w.expire(back.ID); err != nil {
+						t.Fatal(err)
+					}
+					got.add("expired")
+					continue
+				}
+				get(w.takeBack(t, p, back.ID, restock...))(t)
+				got.add("returned")
+				for item, n := range asked {
+					if left[item] -= n; left[item] == 0 {
+						delete(left, item)
+					}
+				}
+				if len(left) == 0 {
+					got.add("returned whole")
+				}
+				if r.IntN(2) == 0 {
+					w.settle(t)
+				}
+				w.check(t)
+			}
+		}
+	}
+	w.settle(t)
+	w.check(t)
+	w.closes(t, all...)
+	got.add("released")
+	w.payOut(t, 2)
+	w.send(t)
+	w.check(t) // what was released is what was not refunded, and it is what was paid
+}
+
+// ---- What a seller is paid ----
+
+// A seller is paid only the money of suborders that can no longer be refunded, once: not of one
+// that has not shipped, may still be returned, has a return under way, or has a refund that is
+// asked for or was refused and is not resolved. Whatever the number of runs at once.
+func TestASellerIsPaidOnlyWhatCanNoLongerBeRefunded(t *testing.T) {
+	t.Parallel()
+	w := newTill(t)
+	type sold struct {
+		s sale
+		p part
+	}
+	var of [7]sold
+	for i := range of {
+		s, parts := w.paid(t, "", map[int]int64{0: 2})
+		of[i] = sold{s, parts[0]}
+	}
+	unshipped, open, returning, asked, refused, clean, canceled :=
+		of[0], of[1], of[2], of[3], of[4], of[5], of[6]
+	for _, x := range []sold{open, returning, asked, refused, clean} {
+		if err := w.ship(t, x.p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.canceled(t, canceled.p)
+	w.settle(t)
+	pending := get(w.sendBack(t, returning.s, returning.p, units{0: 1}))(t)
+	w.refusing(fakepay.Refund)
+	w.returned(t, refused.s, refused.p, units{0: 1})
+	w.settle(t)
+	w.fake.Script(nil)
+	w.returned(t, asked.s, asked.p, units{0: 1})
+	w.closes(t, returning.p, asked.p, refused.p, clean.p)
+
+	// runs at once, a suborder and a seller at a time
+	runs := func() (total app.Run) {
+		t.Helper()
+		var (
+			mu  sync.Mutex
+			all sync.WaitGroup
+		)
+		for range 6 {
+			all.Go(func() {
+				run, err := w.pay.PayOut(ctx, w.Tenant, 1, time.Minute)
+				mu.Lock()
+				defer mu.Unlock()
+				if err != nil {
+					t.Error(err)
+				}
+				total.Released += run.Released
+				total.Opened += run.Opened
+			})
+		}
+		all.Wait()
+		return total
+	}
+	paid := func(want, got app.Run, released ...sold) {
+		t.Helper()
+		if got != want {
+			t.Fatalf("the runs did %+v, want %+v", got, want)
+		}
+		for i, x := range of {
+			if x.p == canceled.p || x.p == unshipped.p {
+				continue
+			}
+			want := slices.ContainsFunc(released, func(r sold) bool { return r.p == x.p })
+			if yes := w.released(t, x.p); yes != want {
+				t.Fatalf("sale %d: released %v", i, yes)
+			}
+		}
+		w.check(t)
+	}
+	paid(app.Run{Released: 1, Opened: 1}, runs(), clean)
+	// nothing more while the payout is under way, nor once it is paid
+	paid(app.Run{}, runs(), clean)
+	w.send(t)
+	paid(app.Run{}, runs(), clean)
+
+	// each hold lifted lets go of exactly its suborder
+	w.settle(t) // the refund asked for
+	paid(app.Run{Released: 1, Opened: 1}, runs(), clean, asked)
+	get(w.takeBack(t, returning.p, pending.ID))(t)
+	paid(app.Run{}, runs(), clean, asked) // its refund is asked for
+	w.settle(t)
+	// the seller has a payout under way: released, and paid by a run after it
+	paid(app.Run{Released: 1}, runs(), clean, asked, returning)
+	w.send(t)
+	w.superExec(t, `UPDATE payments.refunds SET resolution = 'paid by hand'
+		WHERE tenant_id = $1 AND status = 'declined'`, w.Tenant)
+	paid(app.Run{Released: 1, Opened: 1}, runs(), clean, asked, returning, refused)
+	w.send(t)
+	w.closes(t, open.p)
+	paid(app.Run{Released: 1, Opened: 1}, runs(), clean, asked, returning, refused, open)
+	w.send(t)
+	w.check(t)
+	if got := w.balance(t, "seller_available", clean.p.seller); got != 0 {
+		t.Errorf("%d is still owed", got)
+	}
+}
+
+// A run that read the balance before another run opened its payout, and had it paid, opens none:
+// the payout it would open is numbered like that one.
+func TestARunThatDidNotSeeAPayoutOpensNone(t *testing.T) {
+	t.Parallel()
+	w := newTill(t)
+	_, parts := w.paid(t, "", map[int]int64{0: 2})
+	p := parts[0]
+	if err := w.ship(t, p); err != nil {
+		t.Fatal(err)
+	}
+	w.closes(t, p)
+	w.refusing(fakepay.Payout)
+	w.payOut(t, 10)
+	w.send(t) // refused: the money stays available, and the next run pays it as payout 2
+	w.fake.Script(nil)
+	owed := w.balance(t, "seller_available", p.seller)
+
+	// another run, in the test's own hands: its payout, sent and recorded, not yet committed
+	tx, pid := testpg.BeginScoped(t, w.DB(), w.Tenant, nil)
+	if _, err := tx.Exec(`WITH paid AS (
+			INSERT INTO ledger.payouts (tenant_id, seller_id, number, amount_minor, status)
+			VALUES ($1, $2, 2, $3, 'paid') RETURNING public_id
+		), j AS (
+			INSERT INTO ledger.journals (tenant_id, reference, kind)
+			SELECT $1, 'payout:' || public_id, 'payout' FROM paid RETURNING id
+		)
+		INSERT INTO ledger.postings (tenant_id, journal_id, debit, credit, seller_id,
+			amount_minor)
+		SELECT $1, id, 'seller_available', 'clearing', $2, $3 FROM j`, w.Tenant, p.seller,
+		owed); err != nil {
+		t.Fatal(err)
+	}
+	var run app.Run
+	done := make(chan error, 1)
+	go func() {
+		var err error
+		run, err = w.pay.PayOut(ctx, w.Tenant, 10, time.Minute)
+		done <- err
+	}()
+	testpg.WaitBlockedBy(t, w.DB(), pid, 1, done)
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if got := w.payoutRows(t); run.Opened != 0 || len(got) != 2 ||
+		w.balance(t, "seller_available", p.seller) != 0 {
+		t.Fatalf("the run opened %d, the payouts are %+v", run.Opened, got)
+	}
+}
+
+// A payout is sent once and posted once, however many workers ask at once, whatever is lost.
+func TestAPayoutIsSentAndPostedOnce(t *testing.T) {
+	t.Parallel()
+	w := newTill(t)
+	_, parts := w.paid(t, "", map[int]int64{0: 2, 4: 1})
+	for _, p := range parts {
+		if err := w.ship(t, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.closes(t, parts...)
+	w.payOut(t, 10)
+	rows := w.payoutRows(t)
+	if len(rows) != 2 {
+		t.Fatalf("payouts %+v", rows)
+	}
+	first, second := rows[0].id, rows[1].id
+
+	// the provider's answer is lost: it sent the money, and asking again sends no more
+	for _, fault := range []fakepay.Fault{fakepay.Unreachable, fakepay.Lost} {
+		w.fake.Script(func(fakepay.Op, platform.PublicID) fakepay.Fault { return fault })
+		out, err := w.pay.AdvancePayout(ctx, w.Tenant, first)
+		if !errors.Is(err, fakepay.ErrNoAnswer) || out.Status != ledger.PayoutRequested {
+			t.Fatalf("unanswered: %+v, %v", out, err)
+		}
+		w.check(t)
+	}
+	w.fake.Script(nil)
+	var racing []func() error
+	for range 4 {
+		racing = append(racing, func() error {
+			out, err := w.pay.AdvancePayout(ctx, w.Tenant, first)
+			if err == nil && out.Status != ledger.PayoutPaid {
+				err = fmt.Errorf("a racing worker left it %s", out.Status)
+			}
+			return err
+		})
+	}
+	w.held(t, `SELECT 1 FROM ledger.payouts WHERE tenant_id = $1 AND public_id = $2 FOR UPDATE`,
+		[]any{w.Tenant, first}, racing...)
+	w.check(t)
+	if out := get(w.pay.AdvancePayout(ctx, w.Tenant, first))(t); out.Status != ledger.PayoutPaid {
+		t.Errorf("asked of an ended payout: %+v", out)
+	}
+
+	// an answer about other money, and one that is no word on a payout, record nothing
+	for name, alter := range map[string]func(*payments.Report){
+		"another amount": func(r *payments.Report) {
+			r.Amount = get(orders.NewMoney(1, "EUR"))(t)
+		},
+		"another state": func(r *payments.Report) { r.State = payments.StateCaptured },
+	} {
+		odd := w.through(misreporting{w.fake, alter})
+		out, err := odd.AdvancePayout(ctx, w.Tenant, second)
+		if !errors.Is(err, app.ErrUnconfirmed) || out.Status != ledger.PayoutRequested {
+			t.Errorf("%s: %+v, %v", name, out, err)
+		}
+	}
+	// the money is sent and recording it fails: the next attempt records it
+	cut, cancel := context.WithCancel(ctx)
+	defer cancel()
+	odd := w.through(misreporting{w.fake, func(*payments.Report) { cancel() }})
+	if _, err := odd.AdvancePayout(cut, w.Tenant, second); !errors.Is(err, app.ErrUnrecorded) {
+		t.Errorf("sent and not recorded: %v", err)
+	}
+	if out := get(w.pay.AdvancePayout(ctx, w.Tenant, second))(t); out.Status != ledger.PayoutPaid {
+		t.Errorf("recorded at last: %+v", out)
+	}
+	w.check(t)
+	if _, err := w.pay.AdvancePayout(ctx, w.Tenant,
+		platform.PublicID{1}); !errors.Is(err, app.ErrNotFound) {
+		t.Errorf("no such payout: %v", err)
+	}
+}
+
+// misreporting is a provider whose word on payouts is altered.
+type misreporting struct {
+	*fakepay.Provider
+	alter func(*payments.Report)
+}
+
+func (m misreporting) Payout(ctx context.Context, key string, to payments.Payee,
+	amount orders.Money) (payments.Report, error) {
+	r, err := m.Provider.Payout(ctx, key, to, amount)
+	m.alter(&r)
+	return r, err
+}
+
+// ---- Races ----
+
+// A return, the end of its window and the release of the money take turns on the shipment: units
+// are never taken back of money that was released, nor money released with units under way.
+func TestAReturnAndTheReleaseTakeTurns(t *testing.T) {
+	t.Parallel()
+	w := newTill(t)
+	shipped := func() (sale, part) {
+		t.Helper()
+		s, parts := w.paid(t, "", map[int]int64{0: 2})
+		if err := w.ship(t, parts[0]); err != nil {
+			t.Fatal(err)
+		}
+		return s, parts[0]
+	}
+	// behind holds the shipment's row, starts the request, has the holder do meanwhile, commits
+	// and returns what the request came to.
+	behind := func(s sale, p part, meanwhile func(tx *sql.Tx)) error {
+		t.Helper()
+		tx, pid := testpg.BeginScoped(t, w.DB(), w.Tenant, nil)
+		if _, err := tx.Exec(shipmentLock, w.Tenant, p.name); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		lines := w.returnLines(t, units{0: 1})
+		go func() {
+			_, err := w.ful.RequestReturn(ctx, w.Tenant, s.buyer, p.name, lines)
+			done <- err
+		}()
+		testpg.WaitBlockedBy(t, w.DB(), pid, 1, done)
+		meanwhile(tx)
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		return <-done
+	}
+	set := func(tx *sql.Tx, p part, what string) {
+		t.Helper()
+		if _, err := tx.Exec(`UPDATE fulfillment.shipments h SET `+what+`
+			FROM orders.suborders s WHERE s.tenant_id = h.tenant_id AND s.id = h.suborder_id
+				AND h.tenant_id = $1 AND s.public_id = $2`, w.Tenant, p.name); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Asked before the window ended, it waited while the money was released: refused, although
+	// the time it saw was within the window.
+	s, p := shipped()
+	err := behind(s, p, func(tx *sql.Tx) {
+		set(tx, p, "return_by = statement_timestamp(), released_at = statement_timestamp()")
+	})
+	if got := refusal(t, err); got != "not allowed" {
+		t.Errorf("a return of released money was refused %q", got)
+	}
+	w.superExec(t, `UPDATE fulfillment.shipments SET released_at = NULL WHERE tenant_id = $1`,
+		w.Tenant)
+
+	// The same, the window having ended and nothing released: accepted, as asked within it, and
+	// the money then waits for the return.
+	s, p = shipped()
+	err = behind(s, p, func(tx *sql.Tx) { set(tx, p, "return_by = statement_timestamp()") })
+	if err != nil {
+		t.Errorf("a return asked within the window: %v", err)
+	}
+	if w.payOut(t, 10); w.released(t, p) {
+		t.Error("released with a return under way")
+	}
+
+	// A release does not wait for a shipment that is being changed: the next run has it.
+	_, p = shipped()
+	w.closes(t, p)
+	tx, _ := testpg.BeginScoped(t, w.DB(), w.Tenant, nil)
+	if _, err := tx.Exec(shipmentLock, w.Tenant, p.name); err != nil {
+		t.Fatal(err)
+	}
+	if w.payOut(t, 10); w.released(t, p) {
+		t.Error("released a shipment held elsewhere")
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if w.payOut(t, 10); !w.released(t, p) {
+		t.Error("not released once let go")
+	}
+	w.check(t)
+
+	// A run beside a return that is being received releases nothing of it.
+	s, p = shipped()
+	back := get(w.sendBack(t, s, p, units{0: 1}))(t)
+	w.closes(t, p)
+	w.held(t, `SELECT 1 FROM fulfillment.returns WHERE tenant_id = $1 AND public_id = $2
+		FOR UPDATE`, []any{w.Tenant, back.ID}, func() error {
+		_, err := w.takeBack(t, p, back.ID)
+		if w.payOut(t, 10); w.released(t, p) {
+			return errors.New("released while the return was being received")
+		}
+		return err
+	})
+	w.check(t)
+
+	// A delivery reported late does not open a window that has ended, and one reported in time
+	// ends it ReturnWindow later.
+	s, p = shipped()
+	w.closes(t, p)
+	if err := w.deliver(p); err != nil {
+		t.Fatal(err)
+	}
+	_, err = w.sendBack(t, s, p, units{0: 1})
+	if got := refusal(t, err); got != "not allowed" {
+		t.Errorf("a return after a late delivery report was refused %q", got)
+	}
+	_, p = shipped()
+	if err := w.deliver(p); err != nil {
+		t.Fatal(err)
+	}
+	var left float64
+	if err := w.super.QueryRow(`SELECT extract(epoch FROM h.return_by - h.delivered_at)
+		FROM fulfillment.shipments h
+		JOIN orders.suborders s ON s.tenant_id = h.tenant_id AND s.id = h.suborder_id
+		WHERE h.tenant_id = $1 AND s.public_id = $2`, w.Tenant, p.name).Scan(&left); err != nil {
+		t.Fatal(err)
+	}
+	if got := time.Duration(left * float64(time.Second)); got != fulfillment.ReturnWindow {
+		t.Errorf("the window ends %v after the delivery", got)
+	}
+	w.check(t)
+}
+
+// Of any number of requests of a suborder at once one opens its return, and of receipts and
+// expiries of that return one ends it.
+func TestAReturnIsOpenedAndEndedOnce(t *testing.T) {
+	t.Parallel()
+	w := newTill(t)
+	s, parts := w.paid(t, "TENOFF", map[int]int64{0: 4})
+	p := parts[0]
+	if err := w.ship(t, p); err != nil {
+		t.Fatal(err)
+	}
+	for round := range 2 {
+		var (
+			mu     sync.Mutex
+			opened []platform.PublicID
+		)
+		var racing []func() error
+		for range 4 {
+			racing = append(racing, func() error {
+				back, err := w.sendBack(t, s, p, units{0: 1})
+				mu.Lock()
+				defer mu.Unlock()
+				opened = append(opened, back.ID)
+				if r, ok := fulfillment.AsRefusal(err); ok && r == fulfillment.ReturnOpen {
+					return nil
+				}
+				return err
+			})
+		}
+		w.held(t, shipmentLock, []any{w.Tenant, p.name}, racing...)
+		// every one of them is told of the one return
+		if len(slices.Compact(slices.Clone(opened))) != 1 {
+			t.Fatalf("returns %v", opened)
+		}
+		id := opened[0]
+		w.late(t, id)
+		receive := func() error { _, err := w.takeBack(t, p, id, 0); return err }
+		expire := func() error { return w.expire(id) }
+		steps := []func() error{receive, expire, receive, expire}
+		if round == 1 {
+			steps = []func() error{expire, receive, expire, receive}
+		}
+		w.once(t, `SELECT 1 FROM fulfillment.returns WHERE tenant_id = $1 AND public_id = $2
+			FOR UPDATE`, []any{w.Tenant, id}, steps...)
+		w.check(t)
+	}
+	var returns int
+	if err := w.super.QueryRow(`SELECT return_count FROM fulfillment.shipments
+		WHERE tenant_id = $1`, w.Tenant).Scan(&returns); err != nil || returns != 2 {
+		t.Errorf("%d returns counted of two (%v): refused requests count", returns, err)
+	}
+}
+
+// ---- Whose, and what ----
+
+// Only the buyer of an order returns its units, only units it bought and has not returned, of a
+// shipment within its window; only its seller receives them. A refused step changes nothing.
+func TestReturnsAreRefusedUnlessTheUnitsAreTheirs(t *testing.T) {
+	t.Parallel()
+	w := newTill(t)
+	s, parts := w.both(t) // 2 of item 0 and 1 of item 3 from one seller, 3 of item 4 from another
+	mine, other := parts[0], parts[1]
+	stranger := w.Party(t, "stranger")
+	elsewhere := newShop(t)
+	unpaid := w.sell(t, "", map[int]int64{0: 1})
+	request := func(tenant platform.TenantID, buyer int64, p part, u units) string {
+		t.Helper()
+		_, err := w.ful.RequestReturn(ctx, tenant, buyer, p.name, w.returnLines(t, u))
+		return refusal(t, err)
+	}
+	expect := func(want string, got ...string) {
+		t.Helper()
+		for i, g := range got {
+			if g != want {
+				t.Errorf("request %d was refused %q, want %q", i, g, want)
+			}
+		}
+		w.check(t)
+	}
+	expect("not allowed", request(w.Tenant, s.buyer, mine, units{0: 1})) // not shipped
+	if err := errors.Join(w.ship(t, mine), w.cancel(other)); err != nil {
+		t.Fatal(err)
+	}
+	expect("not allowed", request(w.Tenant, s.buyer, other, units{4: 1})) // canceled
+	expect("not found",
+		request(w.Tenant, stranger, mine, units{0: 1}),
+		request(w.Tenant, 0, mine, units{0: 1}),
+		request(elsewhere.Tenant, s.buyer, mine, units{0: 1}),
+		request(w.Tenant, unpaid.buyer, w.parts(t, unpaid)[0], units{0: 1}),
+		request(w.Tenant, s.buyer, part{name: platform.PublicID{1}}, units{0: 1}))
+	expect("not returnable",
+		request(w.Tenant, s.buyer, mine, units{1: 1}), // not bought
+		request(w.Tenant, s.buyer, mine, units{4: 1}), // of the other suborder
+		request(w.Tenant, s.buyer, mine, units{0: 3}), // more than bought
+		request(w.Tenant, s.buyer, mine, units{0: 1, 3: 2}))
+	for _, bad := range [][]fulfillment.ReturnLine{
+		nil,
+		{{Listing: 0, Quantity: 1}},
+		{{Listing: 1, Quantity: 0}},
+		{{Listing: 1, Quantity: orders.MaxLineQuantity + 1}},
+		{{Listing: 1, Quantity: 1}, {Listing: 1, Quantity: 1}},
+		manyLines(orders.MaxCartLines + 1),
+	} {
+		if _, err := fulfillment.NewReturnLines(bad...); !errors.Is(err, fulfillment.ErrBad) {
+			t.Errorf("%d lines %+.80v: %v", len(bad), bad, err)
+		}
+	}
+	get(fulfillment.NewReturnLines(manyLines(orders.MaxCartLines)...))(t)
+	many := make([]int64, orders.MaxCartLines+1)
+	for i := range many {
+		many[i] = int64(i + 1)
+	}
+	for _, bad := range [][]int64{{0}, {-1, 2}, {2, 2}, many} {
+		if _, err := fulfillment.NewRestock(bad...); !errors.Is(err, fulfillment.ErrBad) {
+			t.Errorf("restock %.20v: %v", bad, err)
+		}
+	}
+	get(fulfillment.NewRestock(many[:orders.MaxCartLines]...))(t)
+
+	back := get(w.sendBack(t, s, mine, units{0: 1}))(t)
+	if back.Status != fulfillment.ReturnRequested {
+		t.Errorf("asked: %+v", back)
+	}
+	// a repeat is told of the return that is open
+	again, err := w.sendBack(t, s, mine, units{0: 1})
+	if got := refusal(t, err); got != "return open" || again != back {
+		t.Errorf("repeated: %q %+v, want %+v", got, again, back)
+	}
+	receive := func(tenant platform.TenantID, seller int64, id platform.PublicID,
+		restock ...int64) string {
+		t.Helper()
+		_, err := w.ful.ReceiveReturn(ctx, tenant, seller, id,
+			get(fulfillment.NewRestock(restock...))(t))
+		return refusal(t, err)
+	}
+	expect("not found",
+		receive(w.Tenant, other.seller, back.ID),
+		receive(w.Tenant, 0, back.ID),
+		receive(elsewhere.Tenant, mine.seller, back.ID),
+		receive(w.Tenant, mine.seller, platform.PublicID{1}))
+	expect("bad restock",
+		receive(w.Tenant, mine.seller, back.ID, w.items[3].listing), // not of this return
+		receive(w.Tenant, mine.seller, back.ID, w.items[0].listing, w.items[3].listing))
+	if err := w.expire(back.ID); refusal(t, err) != "not allowed" {
+		t.Errorf("expired before its time: %v", err)
+	}
+	if got := get(w.takeBack(t, mine, back.ID, 0))(t); got.Status != fulfillment.ReturnReceived {
+		t.Errorf("received: %+v", got)
+	}
+	expect("not allowed", receive(w.Tenant, mine.seller, back.ID))
+	// what came back cannot come back again; the rest can
+	expect("not returnable", request(w.Tenant, s.buyer, mine, units{0: 2}))
+	w.closes(t, mine)
+	expect("not allowed", request(w.Tenant, s.buyer, mine, units{0: 1}))
+}
+
+func manyLines(n int) []fulfillment.ReturnLine {
+	lines := make([]fulfillment.ReturnLine, n)
+	for i := range lines {
+		lines[i] = fulfillment.ReturnLine{Listing: int64(i + 1), Quantity: 1}
+	}
+	return lines
+}
+
+// ---- Every limit, when it is full ----
+
+// A suborder has at most orders.MaxReturns returns, expired ones included; with all of them its
+// history is the longest that the order's page and the payment's allow for.
+func TestASuborderHasSoManyReturnsAndNoMore(t *testing.T) {
+	t.Parallel()
+	w := newTill(t)
+	s, parts := w.paid(t, "", map[int]int64{0: orders.MaxReturns + 1})
+	p := parts[0]
+	spent, expired := w.paid(t, "", map[int]int64{1: 2})
+	if err := errors.Join(w.ship(t, p), w.deliver(p), w.ship(t, expired[0])); err != nil {
+		t.Fatal(err)
+	}
+	_, before := w.intent(t, s.Payment)
+	for range orders.MaxReturns {
+		w.returned(t, s, p, units{0: 1})
+		back := get(w.sendBack(t, spent, expired[0], units{1: 1}))(t)
+		w.late(t, back.ID)
+		if err := w.expire(back.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := w.sendBack(t, s, p, units{0: 1})
+	if got := refusal(t, err); got != "too many returns" {
+		t.Errorf("one more was refused %q", got)
+	}
+	_, err = w.sendBack(t, spent, expired[0], units{1: 1})
+	if got := refusal(t, err); got != "too many returns" {
+		t.Errorf("one more after expiries was refused %q", got)
+	}
+	w.settle(t)
+	w.check(t)
+	// what one suborder adds to the histories at most
+	perSuborder := (orders.MaxOrderEvents - 2) / orders.MaxCartLines
+	sold := w.books(t).Sales[s.Payment.String()]
+	if got := len(strings.Fields(sold.Split[0].Events)); got != perSuborder {
+		t.Errorf("%d events of the suborder, MaxOrderEvents allows for %d", got, perSuborder)
+	}
+	_, after := w.intent(t, s.Payment)
+	refundEvents := payments.MaxEvents - 5 // of every suborder an order may have
+	if got := len(after) - len(before); got != refundEvents/orders.MaxCartLines {
+		t.Errorf("%d events of its refunds, MaxEvents allows for %d", got,
+			refundEvents/orders.MaxCartLines)
+	}
+}
+
+// A run and a sweep with more to do than a page does it all, a page at a time, and ends.
+func TestRunsAndSweepsDoMoreThanAPage(t *testing.T) {
+	t.Parallel()
+	a := newAudited(t)
+	var due []part
+	var sales []sale
+	for range 5 {
+		s, parts := a.paid(t, "", map[int]int64{0: 1})
+		if err := a.ship(t, parts[0]); err != nil {
+			t.Fatal(err)
+		}
+		due, sales = append(due, parts[0]), append(sales, s)
+	}
+	// three returns past their time
+	for i := range 3 {
+		back := get(a.sendBack(t, sales[i], due[i], units{0: 1}))(t)
+		a.late(t, back.ID)
+	}
+	swept, err := a.ful.Sweep(ctx, a.control, 1, time.Minute, ignore)
+	if err != nil || swept != (app.Swept{Expired: 3}) {
+		t.Fatalf("swept %+v, %v", swept, err)
+	}
+	// one of them is returned whole: released too, though there is nothing of it to release
+	a.returned(t, sales[0], due[0], units{0: 1})
+	a.settle(t)
+	a.closes(t, due...)
+	if got := a.payOut(t, 1); got != (app.Run{Released: 5, Opened: 1}) {
+		t.Fatalf("a run of pages of one: %+v", got)
+	}
+	a.send(t)
+	a.check(t)
+
+	// more sellers owed than a page, in two marketplaces
+	other := tillIn(t, shopIn(t, a.d, nil))
+	for _, w := range []*till{a.till, other} {
+		for i := range 3 {
+			w.owes(t, w.seller(t, fmt.Sprint("owed-", i)), 100)
+		}
+	}
+	run, err := a.pay.PayOutAll(ctx, a.control, 1, time.Minute, func(f app.Finding) {
+		t.Errorf("found %+v", f)
+	})
+	if err != nil || run != (app.Run{Opened: 6}) {
+		t.Fatalf("every run: %+v, %v", run, err)
+	}
+	// a run that fails is told, and does not stop the others
+	other.superExec(t, `UPDATE ledger.payouts SET status = 'failed', number = $2
+		WHERE tenant_id = $1`, other.Tenant, int64(1<<63-1))
+	a.superExec(t, `UPDATE ledger.payouts SET status = 'failed' WHERE tenant_id = $1
+		AND status = 'requested'`, a.Tenant)
+	var found []app.Finding
+	run, err = a.pay.PayOutAll(ctx, a.control, 100, time.Minute,
+		func(f app.Finding) { found = append(found, f) })
+	if err != nil || run != (app.Run{Opened: 3}) || len(found) != 1 ||
+		found[0].Tenant != other.Tenant || found[0].Err == nil {
+		t.Fatalf("with one failing: %+v, %v, %+v", run, err, found)
+	}
+	cut, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := a.pay.PayOutAll(cut, a.control, 1, time.Minute,
+		ignore); !errors.Is(err, context.Canceled) {
+		t.Errorf("cut short: %v", err)
+	}
+	for _, bad := range []struct {
+		page    int
+		attempt time.Duration
+	}{{0, time.Minute}, {app.MaxPayoutPage + 1, time.Minute}, {1, 0}} {
+		if _, err := a.pay.PayOut(ctx, a.Tenant, bad.page, bad.attempt); err == nil {
+			t.Errorf("a run with %+v", bad)
+		}
+		if _, err := a.pay.PayOutAll(ctx, a.control, bad.page, bad.attempt, ignore); err == nil {
+			t.Errorf("runs with %+v", bad)
+		}
+	}
+	a.payOut(t, app.MaxPayoutPage)
+}
+
+// owes posts that the seller has the amount available, as a release would.
+func (w *till) owes(t testing.TB, seller, amount int64) {
+	t.Helper()
+	w.superExec(t, `WITH j AS (
+			INSERT INTO ledger.journals (tenant_id, reference, kind)
+			VALUES ($1, 'release:fixture-' || $2::bigint, 'release') RETURNING id
+		)
+		INSERT INTO ledger.postings (tenant_id, journal_id, debit, credit, seller_id,
+			amount_minor)
+		SELECT $1, j.id, 'seller_pending', 'seller_available', $2, $3 FROM j`, w.Tenant, seller,
+		amount)
+}
+
+// A balance larger than one payment may be is paid a payout at a time.
+func TestAPayoutIsAtMostTheLargestPayment(t *testing.T) {
+	t.Parallel()
+	w := newTill(t)
+	seller := w.seller(t, "rich")
+	w.owes(t, seller, orders.MaxDueMinor+5)
+	for _, want := range []int64{orders.MaxDueMinor, 5} {
+		if got := w.payOut(t, 10); got.Opened != 1 {
+			t.Fatalf("opened %+v", got)
+		}
+		rows := w.payoutRows(t)
+		last := rows[len(rows)-1]
+		if last.amount != want {
+			t.Fatalf("a payout of %d, want %d", last.amount, want)
+		}
+		get(w.pay.AdvancePayout(ctx, w.Tenant, last.id))(t)
+	}
+	if got := w.payOut(t, 10); got.Opened != 0 {
+		t.Errorf("with nothing owed: %+v", got)
+	}
+}
+
+// ---- What is left over ----
+
+// A payout whose workflow did not end it is ended by reconciliation once it is Grace old, and one
+// the provider refuses is told to a person, as its workflow would have.
+func TestReconciliationEndsPayoutsLeftBehind(t *testing.T) {
+	t.Parallel()
+	a := newAudited(t)
+	var sellers []int64
+	for i := range 3 {
+		sellers = append(sellers, a.seller(t, fmt.Sprint("left-", i)))
+		a.owes(t, sellers[i], 100)
+	}
+	a.payOut(t, 10)
+	rows := a.payoutRows(t)
+	if tally, found := a.pass(t, a.pay, time.Hour); tally != (app.Tally{}) || found != nil {
+		t.Fatalf("before their grace is over: %+v %+v", tally, found)
+	}
+	// the provider has not decided on the first, refuses the second and sends the third
+	calls := 0
+	a.fake.Script(func(fakepay.Op, platform.PublicID) fakepay.Fault {
+		calls++
+		return []fakepay.Fault{fakepay.Pend, fakepay.Decline, fakepay.OK}[min(calls-1, 2)]
+	})
+	tally, found := a.pass(t, a.pay, 0)
+	if tally != (app.Tally{Ended: 2, Open: 1}) || len(found) != 2 {
+		t.Fatalf("a pass: %+v %+v", tally, found)
+	}
+	for i, want := range []struct {
+		status ledger.PayoutStatus
+		person bool
+	}{{ledger.PayoutRequested, false}, {ledger.PayoutFailed, true}} {
+		f := found[i]
+		if f.Tenant != a.Tenant || f.Payout != rows[i].id || f.PayoutStatus != want.status ||
+			f.NeedsPerson() != want.person {
+			t.Errorf("found %+v, want %s", f, want.status)
+		}
+	}
+	a.fake.ResolvePayouts(payments.Payee{Tenant: a.Tenant, Seller: sellers[0]}, true)
+	if tally, found := a.pass(t, a.pay, 0); tally != (app.Tally{Ended: 1}) || found != nil {
+		t.Errorf("once decided: %+v %+v", tally, found)
+	}
+}

@@ -1,13 +1,18 @@
 // Package fulfillment owns what becomes of a paid order: one shipment for each seller's part of it,
-// which the seller ships or cancels, and which is canceled when it is not shipped in time.
+// which the seller ships or cancels, and which is canceled when it is not shipped in time; and the
+// returns of shipped units.
 //
-//	awaiting -> shipped -> delivered
-//	    `-----> canceled
+//	shipment:  awaiting -> shipped -> delivered
+//	               `-----> canceled
+//	return:    requested -> received | expired
 //
-// Each step is one conditional update of the shipment's row (Ops), from the states the table of
-// transitions says: of any number of steps at once that a shipment cannot all take, one is made and
-// the others refused (NotAllowed). The module moves no stock and no money: what a step means for
-// the order, its stock and its payment is the application's, in the transaction of the step.
+// Each step is one conditional update of the shipment's or the return's row (Ops), from the states
+// that may take it: of any number of steps at once that one cannot all take, one is made and the
+// others refused (NotAllowed). A suborder may be returned until its return window ends
+// (ReturnWindow after its delivery); then its money is released to the seller, once (Ops.Release).
+// A return and the release take turns on the shipment's row, and a released suborder is never
+// returned. The module moves no stock and no money: what a step means for the order, its stock and
+// its payment is the application's, in the transaction of the step.
 package fulfillment
 
 import (
@@ -103,6 +108,10 @@ type Shipment struct {
 	ShipBy time.Time // when the sweep may cancel it
 	// Carrier and Tracking are "" until it ships.
 	Carrier, Tracking string
+	// ReturnBy is when the time to ask for a return ends; zero until it ships.
+	ReturnBy time.Time
+	// Released says that the suborder's money is the seller's to be paid: nothing is returned.
+	Released bool
 }
 
 // Reading is the future of a Shipment.
@@ -116,7 +125,10 @@ func (r Reading) Get() (Shipment, error) {
 	if err != nil {
 		return Shipment{}, err
 	}
-	s := Shipment{Status: Status(row.Status), ShipBy: row.ShipBy}
+	s := Shipment{Status: Status(row.Status), ShipBy: row.ShipBy, Released: row.ReleasedAt != nil}
+	if row.ReturnBy != nil {
+		s.ReturnBy = *row.ReturnBy
+	}
 	if row.Carrier != nil && row.Tracking != nil {
 		s.Carrier, s.Tracking = *row.Carrier, *row.Tracking
 	}
@@ -135,22 +147,49 @@ func In(p *sqlgen.Pipeline, tenant platform.TenantID) Ops {
 }
 
 const (
-	labelOpen = "fulfillment: a captured order's suborders get their shipments"
-	labelStep = "fulfillment: the shipment may take the step"
+	labelOpen       = "fulfillment: a captured order's suborders get their shipments"
+	labelStep       = "fulfillment: the shipment or return may take the step"
+	labelReturnable = "fulfillment: the suborder may be returned now"
+	labelNoneOpen   = "fulfillment: no return of the suborder is open"
+	labelUnits      = "fulfillment: the suborder has the units to return"
+	labelRestock    = "fulfillment: what is restocked is of the return"
 )
 
 // Refusal is a reason the module refused a step, as the use case reads it from the error of its
 // pipeline (or of its Try block).
 type Refusal int
 
-// NotAllowed: the seller's shipment is not in a state that may be followed by the one asked for
-// (it took another step first), or it is not overdue, or the seller has none of that name.
-const NotAllowed Refusal = 1
+// The refusals.
+const (
+	// NotAllowed: the shipment or return is not in a state that may take the step (it took another
+	// first, its time is past, its money released, or it is not yet due), or there is none of that
+	// name.
+	NotAllowed Refusal = iota + 1
+	// TooManyReturns: the suborder has had orders.MaxReturns returns.
+	TooManyReturns
+	// ReturnOpen: a return of the suborder is open; another may follow once it is received or has
+	// expired.
+	ReturnOpen
+	// NotReturnable: a line is not one of the suborder, or fewer of its units are left than asked.
+	NotReturnable
+	// BadRestock: a listing to restock is not a line of the return.
+	BadRestock
+)
 
 // AsRefusal reports which refusal err is, when it is one.
 func AsRefusal(err error) (Refusal, bool) {
-	if platform.AssertionLabel(err) == labelStep {
+	switch platform.AssertionLabel(err) {
+	case labelStep, labelReturnable:
 		return NotAllowed, true
+	case labelNoneOpen:
+		return ReturnOpen, true
+	case labelUnits:
+		return NotReturnable, true
+	case labelRestock:
+		return BadRestock, true
+	}
+	if platform.Constraint(err) == "shipments_returns_within_limit" {
+		return TooManyReturns, true
 	}
 	return 0, false
 }
@@ -182,7 +221,9 @@ func (o Ops) Cancel(seller int64, suborder platform.PublicID, overdue bool) {
 func (o Ops) step(to Status, seller int64, suborder platform.PublicID, carrier, number *string,
 	overdue bool) {
 	o.pl.Step(fulfillmentdb.StepParams{Status: string(to), Carrier: carrier, Tracking: number,
-		Overdue: overdue, TenantID: o.tenant, SellerID: seller, From: predecessors(to),
+		Overdue: overdue, WindowSeconds: int64(ReturnWindow / time.Second),
+		AssumedSeconds: int64(AssumedDelivered / time.Second),
+		TenantID:       o.tenant, SellerID: seller, From: predecessors(to),
 		Suborder: orders.SuborderNamed(suborder)}).AssertRows(1).Label(labelStep)
 }
 
@@ -191,8 +232,8 @@ func (o Ops) Shipment(seller int64, suborder platform.PublicID) Reading {
 	return Reading{o.pl.ShipmentOf(orders.SuborderNamed(suborder), o.tenant, seller)}
 }
 
-// Control is the view of a control-plane pipeline (platform.DB.Control): the shipments of every
-// marketplace, for the sweep. It changes nothing: a shipment is changed in its tenant's scope.
+// Control is the view of a control-plane pipeline (platform.DB.Control): the shipments and returns
+// of every marketplace, for the sweep. It changes nothing: each is changed in its tenant's scope.
 type Control struct{ pl *fulfillmentdb.Pipeline }
 
 // Across returns that view on p. The pipeline fails unless its role sees every tenant's rows.

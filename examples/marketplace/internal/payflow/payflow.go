@@ -1,9 +1,10 @@
 // Package payflow runs the durable workflows that move the money, on DBOS: one that takes the money
-// of every order, and one that returns that of every refund.
+// of every order, one that returns that of every refund and one that sends that of every payout.
 //
-// A checkout enqueues one workflow per order in its own transaction (payments.Ops.HandOver), and a
-// cancellation one per refund in its own (payments.Ops.OpenRefund). A workflow calls
-// app.Payments.Advance, or AdvanceRefund, until what it is about is final, waiting between attempts
+// A checkout enqueues one workflow per order in its own transaction (payments.Ops.HandOver), a
+// cancellation or a return's receipt one per refund in its own (payments.Ops.OpenRefund), and a
+// payout run one per payout (ledger.Ops.OpenPayouts). A workflow calls app.Payments.Advance,
+// AdvanceRefund or AdvancePayout until what it is about is final, waiting between attempts
 // that do not move it, a notification of the provider ending a payment's wait (Worker.Notify). All
 // it concludes is in the application's tables: DBOS records which attempts were made and what state
 // each found, so that a workflow interrupted anywhere continues in the next worker of the same
@@ -12,8 +13,9 @@
 //
 // A workflow may never finish: it gives up, DBOS marks it failed, or its executor id is retired. So
 // a worker given the control plane's database also reconciles (Config.Control), on a timer of its
-// own and not as a DBOS workflow, which would share the fate of what it backs up, and on the same
-// timer cancels what sellers did not ship in time (Config.Fulfillment).
+// own and not as a DBOS workflow, which would share the fate of what it backs up; on the same timer
+// it cancels what sellers did not ship in time and expires what buyers did not send back in time
+// (Config.Fulfillment), and on another it makes the payout runs.
 package payflow
 
 import (
@@ -28,6 +30,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/app"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/ledger"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/payments"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 )
@@ -42,7 +45,7 @@ const (
 
 	stepName = "advance"
 
-	// reconcilePage is how many rows reconciliation, and the sweep, read at a time.
+	// reconcilePage is how many rows reconciliation, the sweep and a payout run take at a time.
 	reconcilePage = 100
 
 	// shutdownWait bounds each stage of Close (DBOS waits up to it for each of its parts).
@@ -57,14 +60,18 @@ type Payments interface {
 		signature string) (payments.Delivery, error)
 	AdvanceRefund(ctx context.Context, tenant platform.TenantID,
 		id platform.PublicID) (payments.Refund, error)
+	AdvancePayout(ctx context.Context, tenant platform.TenantID,
+		id platform.PublicID) (ledger.Payout, error)
+	PayOutAll(ctx context.Context, control *platform.DB, page int, attempt time.Duration,
+		found func(app.Finding)) (app.Run, error)
 	Reconcile(ctx context.Context, control *platform.DB, r app.Reconciliation,
 		found func(app.Finding)) (app.Tally, error)
 }
 
-// Sweeper is what cancels the shipments past their time: app.Fulfillment.
+// Sweeper is what ends the shipments and returns past their time: app.Fulfillment.
 type Sweeper interface {
 	Sweep(ctx context.Context, control *platform.DB, page int, attempt time.Duration,
-		found func(app.Finding)) (int, error)
+		found func(app.Finding)) (app.Swept, error)
 }
 
 // Config tunes a worker. A zero field takes its default, except ExecutorID.
@@ -75,28 +82,31 @@ type Config struct {
 	// Poll is how often the queue is looked at for new workflows (1s).
 	Poll time.Duration
 	// RetryFirst and RetryMax are the wait after an attempt that did not move the payment, or end
-	// the refund: it doubles from the first (1s) to at most the second (15m), and ends early when
-	// the payment window does, or when a notification arrives.
+	// the refund or payout: it doubles from the first (1s) to at most the second (15m), and ends
+	// early when the payment window does, or when a notification arrives.
 	RetryFirst, RetryMax time.Duration
 	// Attempts bounds a workflow (500, about five days of waits): past it the workflow ends in
-	// error and the payment or refund stays where it is, for reconciliation.
+	// error and the payment, refund or payout stays where it is, for reconciliation.
 	Attempts int
-	// AttemptTimeout bounds one attempt, the provider's calls included, and one cancel of the sweep
-	// (30s), not the wait for its turn.
+	// AttemptTimeout bounds one attempt, the provider's calls included, one step of the sweep and
+	// one round trip of a payout run (30s), not the wait for its turn.
 	AttemptTimeout time.Duration
 	// Concurrency bounds the attempts under way at a time (1000). A waiting workflow takes none of
-	// it, and nothing here bounds how many wait: each open payment and refund is held in memory.
+	// it, and nothing here bounds how many wait: each open payment, refund and payout is held in
+	// memory.
 	Concurrency int
 	// Control is the control plane's database (platform.RoleOperator). With one the worker
 	// reconciles (app.Payments.Reconcile): as it starts and every ReconcileEvery (5m) it takes on
 	// the payments of every marketplace that are not final Grace (15m) after their window, one at a
 	// time beside Concurrency, and logs what remains, at Error what needs a person. After each pass
-	// it cancels the shipments past their time (Fulfillment, which Control requires). Any number of
-	// workers may and at least one must, or what a workflow does not finish stays open and no
-	// deadline is kept.
+	// it cancels the shipments and expires the returns past their time (Fulfillment, which Control
+	// requires); and as it starts and every PayoutEvery (24h) it makes the payout run of every
+	// marketplace. Any number of workers may and at least one must, or what a workflow does not
+	// finish stays open, no deadline is kept and no seller is paid.
 	Control               *platform.DB
 	Fulfillment           Sweeper
 	ReconcileEvery, Grace time.Duration
+	PayoutEvery           time.Duration
 	// Logger gets the worker's and DBOS's logs (slog.Default()).
 	Logger *slog.Logger
 }
@@ -110,7 +120,7 @@ func (c Config) withDefaults() (Config, error) {
 		def   time.Duration
 	}{{&c.Poll, time.Second}, {&c.RetryFirst, time.Second}, {&c.RetryMax, 15 * time.Minute},
 		{&c.AttemptTimeout, 30 * time.Second}, {&c.ReconcileEvery, 5 * time.Minute},
-		{&c.Grace, 15 * time.Minute}} {
+		{&c.Grace, 15 * time.Minute}, {&c.PayoutEvery, 24 * time.Hour}} {
 		if *v.field < 0 {
 			return c, errors.New("payflow: a negative duration in Config")
 		}
@@ -195,6 +205,7 @@ func Start(pool *pgxpool.Pool, p Payments, cfg Config) (*Worker, error) {
 	}
 	dbos.RegisterWorkflow(d, w.payment, dbos.WithWorkflowName(payments.WorkflowName))
 	dbos.RegisterWorkflow(d, w.refund, dbos.WithWorkflowName(payments.RefundWorkflowName))
+	dbos.RegisterWorkflow(d, w.payout, dbos.WithWorkflowName(ledger.PayoutWorkflowName))
 	// No worker concurrency of DBOS's: it counts waiting workflows, so that abandoned checkouts
 	// would keep new orders from being taken within their window.
 	if _, err := dbos.RegisterQueue(d, payments.QueueName,
@@ -220,18 +231,38 @@ func (w *Worker) Close() error {
 	return dbos.Shutdown(w.dbos, shutdownWait)
 }
 
-// reconcile makes a pass at once, then one every ReconcileEvery, until ctx ends: reconciliation,
-// then the sweep.
+// reconcile makes a pass and the payout runs at once, then a pass every ReconcileEvery
+// (reconciliation, then the sweep) and the runs every PayoutEvery, until ctx ends.
 func (w *Worker) reconcile(ctx context.Context) {
 	tick := time.NewTicker(w.cfg.ReconcileEvery)
 	defer tick.Stop()
+	runs := time.NewTicker(w.cfg.PayoutEvery)
+	defer runs.Stop()
+	w.pass(ctx)
+	w.payOut(ctx)
 	for {
-		w.pass(ctx)
 		select {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
+			w.pass(ctx)
+		case <-runs.C:
+			w.payOut(ctx)
 		}
+	}
+}
+
+// payOut makes the payout run of every marketplace.
+func (w *Worker) payOut(ctx context.Context) {
+	run, err := w.payments.PayOutAll(ctx, w.cfg.Control, reconcilePage, w.cfg.AttemptTimeout,
+		w.report(ctx))
+	switch {
+	case ctx.Err() != nil:
+	case err != nil:
+		w.cfg.Logger.ErrorContext(ctx, "payflow: the payout runs failed", "error", err)
+	case run != app.Run{}:
+		w.cfg.Logger.InfoContext(ctx, "payflow: paid out", "released", run.Released,
+			"payouts", run.Opened)
 	}
 }
 
@@ -248,15 +279,15 @@ func (w *Worker) pass(ctx context.Context) {
 		w.cfg.Logger.InfoContext(ctx, "payflow: reconciled", "ended", tally.Ended,
 			"open", tally.Open, "disputed", tally.Disputed, "declined", tally.Declined)
 	}
-	canceled, err := w.cfg.Fulfillment.Sweep(ctx, w.cfg.Control, reconcilePage,
+	swept, err := w.cfg.Fulfillment.Sweep(ctx, w.cfg.Control, reconcilePage,
 		w.cfg.AttemptTimeout, w.report(ctx))
 	switch {
 	case ctx.Err() != nil:
 	case err != nil:
 		w.cfg.Logger.ErrorContext(ctx, "payflow: the sweep failed", "error", err)
-	case canceled != 0:
-		w.cfg.Logger.InfoContext(ctx, "payflow: canceled what was not shipped in time",
-			"shipments", canceled)
+	case swept != app.Swept{}:
+		w.cfg.Logger.InfoContext(ctx, "payflow: ended what was past its time",
+			"shipments_canceled", swept.Canceled, "returns_expired", swept.Expired)
 	}
 }
 
@@ -267,8 +298,14 @@ func (w *Worker) report(ctx context.Context) func(app.Finding) {
 		switch {
 		case f.Suborder != platform.PublicID{}:
 			what = "an overdue shipment"
+		case f.Return != platform.PublicID{}:
+			what = "an overdue return"
 		case f.Refund != platform.PublicID{}:
 			what = "a refund"
+		case f.Payout != platform.PublicID{}:
+			what = "a payout"
+		case f.Payment == platform.PublicID{} && f.Status == "" && f.Event == "":
+			what = "a payout run"
 		}
 		level, says := slog.LevelWarn, " is not ended"
 		if f.NeedsPerson() {
@@ -276,7 +313,8 @@ func (w *Worker) report(ctx context.Context) func(app.Finding) {
 		}
 		w.cfg.Logger.Log(ctx, level, "payflow: "+what+says, "tenant", f.Tenant,
 			"payment", f.Payment, "status", f.Status, "refund", f.Refund,
-			"refund_status", f.RefundStatus, "suborder", f.Suborder, "provider", f.Provider,
+			"refund_status", f.RefundStatus, "suborder", f.Suborder, "return", f.Return,
+			"payout", f.Payout, "payout_status", f.PayoutStatus, "provider", f.Provider,
 			"event", f.Event, "reason", f.Err)
 	}
 }
@@ -316,7 +354,7 @@ type found struct {
 // other (the next one repeats it): an error ends the workflow, for what does not exist.
 type attempting func(context.Context) (found, error)
 
-// payment is the workflow of a payment, refund that of a refund.
+// payment is the workflow of a payment, refund that of a refund, payout that of a payout.
 func (w *Worker) payment(ctx dbos.Context, in payments.WorkflowInput) (payments.Status, error) {
 	status, err := w.run(ctx, in.Version,
 		fmt.Sprintf("payment %v of tenant %d", in.Payment, in.Tenant), w.paying(in))
@@ -330,17 +368,24 @@ func (w *Worker) refund(ctx dbos.Context,
 	return payments.RefundStatus(status), err
 }
 
+func (w *Worker) payout(ctx dbos.Context,
+	in ledger.PayoutWorkflowInput) (ledger.PayoutStatus, error) {
+	status, err := w.run(ctx, in.Version,
+		fmt.Sprintf("payout %v of tenant %d", in.Payout, in.Tenant), w.payingOut(in))
+	return ledger.PayoutStatus(status), err
+}
+
 // run is the loop of a workflow: attempts, with a durable wait after each that did not move what it
 // is about, until that is final. It must be deterministic: it branches on what its steps recorded
-// only. A payment and a refund change state a bounded number of times, so the attempts that wait
-// are what Attempts bounds.
+// only. A payment, a refund and a payout change state a bounded number of times, so the attempts
+// that wait are what Attempts bounds.
 func (w *Worker) run(ctx dbos.Context, input int, what string,
 	try attempting) (string, error) {
 	if input != payments.WorkflowInputVersion {
 		return "", fmt.Errorf("payflow: input of version %d, not %d", input,
 			payments.WorkflowInputVersion)
 	}
-	version, idle := 1, 0 // a payment is opened at version 1, and a refund stays there
+	version, idle := 1, 0 // a payment is opened at version 1; refunds and payouts stay there
 	for range w.cfg.Attempts {
 		at, err := dbos.RunAsStep(ctx, func(ctx context.Context) (found, error) {
 			return w.attempt(ctx, try)
@@ -414,5 +459,30 @@ func (w *Worker) refunding(in payments.RefundWorkflowInput) attempting {
 			return found{}, nil
 		}
 		return found{Status: string(r.Status), Version: 1, Final: r.Status.Final()}, nil
+	}
+}
+
+// payingOut is an attempt at a payout: app.Payments.AdvancePayout. A payout the provider refused is
+// logged at Error: the seller is still owed and a later run tries again, but one whose payouts keep
+// failing needs a person.
+func (w *Worker) payingOut(in ledger.PayoutWorkflowInput) attempting {
+	return func(ctx context.Context) (found, error) {
+		out, err := w.payments.AdvancePayout(ctx, in.Tenant, in.Payout)
+		if errors.Is(err, app.ErrNotFound) {
+			return found{}, fmt.Errorf("payflow: tenant %d has no payout %v: %w", in.Tenant,
+				in.Payout, err)
+		}
+		if err != nil {
+			w.cfg.Logger.WarnContext(ctx, "payflow: the payout was not advanced",
+				"tenant", in.Tenant, "payout", in.Payout, "error", err)
+		}
+		if out.Status == ledger.PayoutFailed {
+			w.cfg.Logger.ErrorContext(ctx, "payflow: a payout failed", "tenant", in.Tenant,
+				"payout", in.Payout, "seller", out.Seller, "amount", out.Amount)
+		}
+		if out.Status == "" {
+			return found{}, nil
+		}
+		return found{Status: string(out.Status), Version: 1, Final: out.Status.Final()}, nil
 	}
 }

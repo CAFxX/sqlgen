@@ -50,6 +50,22 @@ func SuborderNamed(suborder platform.PublicID) sqlgen.Query {
 	return ordersdb.SuborderNamedQuery(suborder)
 }
 
+// Lines is the lines of the orders, for a statement that joins it by its own tenant_id,
+// order_id and listing_id (fulfillment's returns), which is where its tenant predicate comes from,
+// as with Suborders. A listing is on one line of an order at most.
+//
+// Columns:
+//
+//	tenant_id   bigint
+//	order_id    bigint  with listing_id, how a line is found (the index is theirs)
+//	suborder_id bigint
+//	listing_id  bigint  what the buyer and the seller call the line
+//	variant_id  bigint
+//	seller_id   bigint
+//	quantity    int     units bought
+//	total_minor bigint  what they cost, after discounts
+func Lines() sqlgen.Query { return ordersdb.AllLinesQuery() }
+
 // Demand is a public query contract: what the buyer's open cart asks of inventory, the
 // quantity of each (variant, seller) of its listings on sale (sellers.PublishedOffers), added up
 // over the listings of a seller that offer one variant. It is the lines inventory.Ops.Reserve

@@ -125,13 +125,13 @@ statements:
 
   # ---- Refunds ----
 
-  # Opens the refund of all that a suborder (:suborder, orders.SuborderNamed) of a captured payment
-  # cost, once per cause (:reference: a repeat opens nothing). One statement writes the refund,
-  # reserves its amount on the intent (whose constraint keeps what is refunded within what was
-  # captured, and whose row lock makes the refunds of one payment take turns), appends the event and
-  # enqueues the refund's durable workflow (as HandOver does a payment's): none of them without the
-  # others. One row when the suborder is of a captured payment, none otherwise; a suborder that cost
-  # nothing gets no refund.
+  # Opens the refund of money (total_minor) of a suborder of a captured payment, as :suborder says
+  # (a query with the columns tenant_id, order_id, suborder_id and total_minor), once per cause
+  # (:reference: a repeat opens nothing). One statement writes the refund, reserves its amount on
+  # the intent (whose constraint keeps what is refunded within what was captured, and whose row lock
+  # makes the refunds of one payment take turns), appends the event and enqueues the refund's
+  # durable workflow (as HandOver does a payment's): none of them without the others. One row when
+  # the suborder is of a captured payment, none otherwise; no money gets no refund.
   - name: OpenRefund
     kind: one
     sql: |
@@ -350,6 +350,14 @@ statements:
       FROM (:suborder:sqlgen.Query) AS s
       JOIN payments.intents i ON i.tenant_id = s.tenant_id AND i.order_id = s.order_id
       WHERE i.tenant_id = :tenant_id:int64
+
+  - name: HeldSuborders
+    kind: subquery
+    sql: |
+      SELECT r.suborder_id
+      FROM payments.refunds r
+      WHERE r.tenant_id = :tenant_id:int64
+        AND (r.status = 'requested' OR r.status = 'declined' AND r.resolution IS NULL)
 
   - name: RefundedOf
     kind: subquery

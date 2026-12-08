@@ -57,13 +57,16 @@ func (o Ops) Refund(id platform.PublicID) RefundReading {
 	return RefundReading{o.pl.ReadRefund(orders.Suborders(), o.tenant, id)}
 }
 
-// OpenRefund queues the refund of all that the suborder cost, named by what caused it (reference,
-// once per marketplace: a repeat opens nothing), with the event that says so and the durable
-// workflow that returns the money (see RefundWorkflowInput). The payment of the suborder's order
-// must be captured, or the pipeline fails; of a suborder that cost nothing there is no refund.
-func (o Ops) OpenRefund(suborder platform.PublicID, reference string) {
-	o.pl.OpenRefund(orders.SuborderNamed(suborder), o.tenant, reference, RefundWorkflowName,
-		QueueName, WorkflowInputVersion).AssertFound().Label(labelRefundable)
+// OpenRefund queues the refund of money of a suborder, which what names (a query with the columns
+// tenant_id, order_id, suborder_id and total_minor, the money to give back: orders.SuborderNamed
+// for all the suborder cost, fulfillment.ReturnedValue for a return's units), named by what caused
+// it (reference, once per marketplace: a repeat opens nothing), with the event that says so and the
+// durable workflow that returns the money (see RefundWorkflowInput). The payment of the suborder's
+// order must be captured and what must name a row, or the pipeline fails; of no money there is no
+// refund.
+func (o Ops) OpenRefund(what sqlgen.Query, reference string) {
+	o.pl.OpenRefund(what, o.tenant, reference, RefundWorkflowName, QueueName,
+		WorkflowInputVersion).AssertFound().Label(labelRefundable)
 }
 
 // EndRefund queues the end of a requested refund, as to says (RefundDone or RefundDeclined), with

@@ -27,6 +27,8 @@ const (
 	Void      Op = "void"
 	Retrieve  Op = "retrieve"
 	Refund    Op = "refund"
+	// Payout: its script is told no payment (the zero id).
+	Payout Op = "payout"
 )
 
 // Fault is what the script makes of a call.
@@ -35,10 +37,10 @@ type Fault int
 const (
 	// OK: the call does what it is asked.
 	OK Fault = iota
-	// Decline: an authorization, a capture or a refund is refused (other calls: OK).
+	// Decline: an authorization, a capture, a refund or a payout is refused (other calls: OK).
 	Decline
-	// Pend: an authorization stays undecided until Resolve, a refund until ResolveRefunds (other
-	// calls: OK).
+	// Pend: an authorization stays undecided until Resolve, a refund until ResolveRefunds, a payout
+	// until ResolvePayouts (other calls: OK).
 	Pend
 	// Unreachable: the call fails before the provider does anything.
 	Unreachable
@@ -57,6 +59,7 @@ var (
 type request struct {
 	op      Op
 	payment platform.PublicID
+	payee   payments.Payee // of a payout
 	amount  orders.Money
 }
 
@@ -65,8 +68,8 @@ type answered struct {
 	report  payments.Report
 }
 
-// refund is what the provider has of a refund asked of it.
-type refund struct {
+// transfer is what the provider has of a refund or a payout asked of it.
+type transfer struct {
 	request request
 	state   payments.State
 }
@@ -84,12 +87,12 @@ type Provider struct {
 	mu     sync.Mutex
 	script func(Op, platform.PublicID) Fault
 	// what it knows of each payment, and what it answered under each key
-	payments map[platform.PublicID]payments.Report
-	keys     map[string]answered
-	captures map[platform.PublicID][]orders.Money
-	refunds  map[string]*refund // by key
-	mail     []Message
-	ids      int
+	payments  map[platform.PublicID]payments.Report
+	keys      map[string]answered
+	captures  map[platform.PublicID][]orders.Money
+	transfers map[string]*transfer // refunds and payouts, by key
+	mail      []Message
+	ids       int
 }
 
 var _ payments.Provider = (*Provider)(nil)
@@ -98,7 +101,8 @@ var _ payments.Provider = (*Provider)(nil)
 func New(secret []byte) *Provider {
 	return &Provider{secret: slices.Clone(secret),
 		payments: map[platform.PublicID]payments.Report{}, keys: map[string]answered{},
-		captures: map[platform.PublicID][]orders.Money{}, refunds: map[string]*refund{}}
+		captures:  map[platform.PublicID][]orders.Money{},
+		transfers: map[string]*transfer{}}
 }
 
 // Script sets what each call from now on meets: nil is OK always. It is called with the provider
@@ -115,7 +119,7 @@ func (p *Provider) Name() string { return "fake" }
 // Authorize holds amount.
 func (p *Provider) Authorize(ctx context.Context, key string, payment platform.PublicID,
 	amount orders.Money) (payments.Report, error) {
-	return p.call(ctx, key, request{Authorize, payment, amount},
+	return p.call(ctx, key, request{op: Authorize, payment: payment, amount: amount},
 		func(fault Fault, now payments.Report) payments.Report {
 			if now.State != payments.StateNone {
 				return now // asked under another key: the payment is what it is
@@ -140,7 +144,7 @@ func (p *Provider) Authorize(ctx context.Context, key string, payment platform.P
 // retried capture from taking the money twice.
 func (p *Provider) Capture(ctx context.Context, key string, payment platform.PublicID,
 	amount orders.Money) (payments.Report, error) {
-	return p.call(ctx, key, request{Capture, payment, amount},
+	return p.call(ctx, key, request{op: Capture, payment: payment, amount: amount},
 		func(fault Fault, now payments.Report) payments.Report {
 			held := now.State == payments.StateAuthorized || now.State == payments.StateCaptured
 			if fault == Decline || !held || now.Amount != amount {
@@ -171,65 +175,104 @@ func (p *Provider) Void(ctx context.Context, key string,
 // Refund returns amount of a captured payment, again for every new key and whatever was returned
 // before: only the idempotency key keeps a retried refund from returning the money twice, and only
 // the caller keeps the refunds of a payment within what it took. A repeat under a key reports the
-// refund as it is now. It sends no notification.
+// Refund returns money of a captured payment: only of one it captured.
 func (p *Provider) Refund(ctx context.Context, key string, payment platform.PublicID,
 	amount orders.Money) (payments.Report, error) {
+	return p.transfer(ctx, key, request{op: Refund, payment: payment, amount: amount},
+		payments.StateRefunded)
+}
+
+// Payout sends money to a seller.
+func (p *Provider) Payout(ctx context.Context, key string, to payments.Payee,
+	amount orders.Money) (payments.Report, error) {
+	return p.transfer(ctx, key, request{op: Payout, payee: to, amount: amount}, payments.StatePaid)
+}
+
+// transfer asks for money to be moved: done is the state of one that was. A repeat under the key
+// moves nothing and reports it as it is now.
+func (p *Provider) transfer(ctx context.Context, key string, asked request,
+	done payments.State) (payments.Report, error) {
 	if err := ctx.Err(); err != nil {
 		return payments.Report{}, err
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	fault := p.meets(Refund, payment)
+	fault := p.meets(asked.op, asked.payment)
 	if fault == Unreachable {
 		return payments.Report{}, ErrNoAnswer
 	}
-	asked := request{Refund, payment, amount}
-	r, known := p.refunds[key]
+	t, known := p.transfers[key]
 	switch {
-	case known && r.request != asked:
+	case known && t.request != asked:
 		return payments.Report{}, ErrKeyReused
 	case !known:
-		r = &refund{asked, payments.StateRefunded}
+		t = &transfer{asked, done}
 		switch {
-		case fault == Decline || p.payments[payment].State != payments.StateCaptured:
-			r.state = payments.StateDeclined
+		case fault == Decline,
+			asked.op == Refund && p.payments[asked.payment].State != payments.StateCaptured:
+			t.state = payments.StateDeclined
 		case fault == Pend:
-			r.state = payments.StatePending
+			t.state = payments.StatePending
 		}
-		p.refunds[key] = r
+		p.transfers[key] = t
 	}
 	if fault == Lost {
 		return payments.Report{}, ErrNoAnswer
 	}
-	return payments.Report{State: r.state, ID: "fake_refund_" + key, Amount: amount}, nil
+	return payments.Report{State: t.state, ID: "fake_" + key, Amount: asked.amount}, nil
 }
 
 // ResolveRefunds decides the pending refunds of the payment.
 func (p *Provider) ResolveRefunds(payment platform.PublicID, approve bool) {
+	p.resolve(request{op: Refund, payment: payment}, payments.StateRefunded, approve)
+}
+
+// ResolvePayouts decides the pending payouts to the seller.
+func (p *Provider) ResolvePayouts(to payments.Payee, approve bool) {
+	p.resolve(request{op: Payout, payee: to}, payments.StatePaid, approve)
+}
+
+func (p *Provider) resolve(of request, done payments.State, approve bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for _, r := range p.refunds {
-		if r.request.payment != payment || r.state != payments.StatePending {
+	for _, t := range p.transfers {
+		if t.of() != of || t.state != payments.StatePending {
 			continue
 		}
-		r.state = payments.StateDeclined
+		t.state = payments.StateDeclined
 		if approve {
-			r.state = payments.StateRefunded
+			t.state = done
 		}
 	}
 }
 
+// of is the transfer's request without its amount: what it is about.
+func (t *transfer) of() request {
+	r := t.request
+	r.amount = orders.Money{}
+	return r
+}
+
 // Refunds is the money the provider returned of the payment, by the key it was asked under.
 func (p *Provider) Refunds(payment platform.PublicID) map[string]orders.Money {
+	return p.moved(request{op: Refund, payment: payment}, payments.StateRefunded)
+}
+
+// Payouts is the money the provider sent the seller, by the key it was asked under.
+func (p *Provider) Payouts(to payments.Payee) map[string]orders.Money {
+	return p.moved(request{op: Payout, payee: to}, payments.StatePaid)
+}
+
+func (p *Provider) moved(of request, done payments.State) map[string]orders.Money {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	returned := map[string]orders.Money{}
-	for key, r := range p.refunds {
-		if r.request.payment == payment && r.state == payments.StateRefunded {
-			returned[key] = r.request.amount
+	moved := map[string]orders.Money{}
+	for key, t := range p.transfers {
+		if t.of() == of && t.state == done {
+			moved[key] = t.request.amount
 		}
 	}
-	return returned
+	return moved
 }
 
 // Retrieve reports the payment.

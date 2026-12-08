@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -195,12 +196,48 @@ func TestAFailedPassIsLoggedAndMadeAgain(t *testing.T) {
 
 	bound := m.d.Platform(t, platform.RoleApp)
 	m.start(t, nil, m.reconciling(t), func(c *Config) {
-		c.Control, c.ExecutorID = bound, "misconfigured"
+		c.Control, c.ExecutorID, c.PayoutEvery = bound, "misconfigured", 5*time.Millisecond
 	})
 	eventually(t, "two passes fail", func() bool {
 		return len(m.logs.matching("ERROR payflow: reconciliation failed")) >= 2 &&
-			len(m.logs.matching("ERROR payflow: the sweep failed")) >= 2
+			len(m.logs.matching("ERROR payflow: the sweep failed")) >= 2 &&
+			len(m.logs.matching("ERROR payflow: the payout runs failed")) >= 2
 	})
+}
+
+// A worker with a control plane makes the payout runs as it starts and every PayoutEvery, and
+// sends what they open. A payout the provider refuses is logged to a person, and paid by a later
+// run.
+func TestAWorkerPaysSellers(t *testing.T) {
+	t.Parallel()
+	m := newMarket(t)
+	seller := m.owed(t, 1, 700)[0]
+	var refused atomic.Bool
+	m.fake.Script(func(fakepay.Op, platform.PublicID) fakepay.Fault {
+		if refused.CompareAndSwap(false, true) {
+			return fakepay.Decline
+		}
+		return fakepay.OK
+	})
+	m.start(t, nil, m.reconciling(t), func(c *Config) { c.PayoutEvery = 5 * time.Millisecond })
+	to := payments.Payee{Tenant: m.Tenant, Seller: seller}
+	eventually(t, "the refused payout is logged", func() bool {
+		return len(m.logs.matching("ERROR payflow: a payout failed")) > 0
+	})
+	eventually(t, "a later run pays", func() bool { return len(m.fake.Payouts(to)) == 1 })
+	eventually(t, "it is recorded", func() bool {
+		var paid, requested int
+		if err := m.super.QueryRow(`SELECT count(*) FILTER (WHERE status = 'paid'),
+				count(*) FILTER (WHERE status = 'requested')
+			FROM ledger.payouts WHERE tenant_id = $1`, m.Tenant).Scan(&paid,
+			&requested); err != nil {
+			t.Fatal(err)
+		}
+		return paid == 1 && requested == 0
+	})
+	if got := m.fake.Payouts(to); len(got) != 1 {
+		t.Fatalf("sent %v", got)
+	}
 }
 
 // A worker with a control plane cancels what a seller did not ship in time and returns the money,

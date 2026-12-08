@@ -357,6 +357,10 @@ the statement that settles them (inventory's `LockPicked`, then `Settle` or `Con
 bigint[]))`). It works and is bounded (by the limit of the sweep), but the types say nothing. Proposed: forwarding of a
 one-column array result as `Arg[[]T]`.
 
+A plain slice cannot be bound as an array either: `:ids:[]int64` is valid only as the whole list of `IN (...)`. A
+statement that needs the array itself (the receipt of a return marks the lines to restock and counts that each listing
+named is one) takes its text and casts it.
+
 Nor can an `Arg` be bound in a `kind: subquery`, so a value one step learns cannot parameterise a query another
 module composes. A notification of a payment names the payment only, and what follows concerns its order, its
 holder and its redemption's reference: instead of forwarding them, `payments.CheckoutOf(payment)` is composed into
