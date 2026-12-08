@@ -15,9 +15,9 @@ application is bigger than one package. It shows
   streaming export, an append-only audit log, effective-dated prices the database keeps from overlapping, coupons
   with redemption limits and a stock ledger that replays to its balances, whose "last unit" is decided by row locks
   and conditional statements, not by luck;
-- **rules as statements, not stored code**: the migrations are declarative (no function, trigger or procedure); what a
-  constraint cannot state is a guard in the module's own statements, composed in the caller's pipeline, and
-  ARCHITECTURE.md says which rule is kept by what;
+- **rules as statements, not stored code**: the migrations are declarative (no function, trigger or procedure; DBOS
+  brings its own); what a constraint cannot state is a guard in the module's own statements, composed in the caller's
+  pipeline, and ARCHITECTURE.md says which rule is kept by what;
 - the **tests** that pin all of it against a real PostgreSQL, including that the single-round-trip path ran.
 
 The design is in [ARCHITECTURE.md](ARCHITECTURE.md) (start with section 7, "Composition across modules"); what sqlgen
@@ -37,6 +37,7 @@ internal/orders     carts, idempotent checkout, orders split by seller, what eac
 internal/payments   payment intents over append-only events, notifications, a simulated provider
 internal/search     product search and facets, composed from other modules' queries; no tables
 internal/app        cross-module use cases (onboard, publish, pages, cart, checkout, payment)
+internal/payflow    the durable workflow (DBOS) that takes the money of each order
 internal/httpapi    the HTTP read API
 internal/seed       deterministic generator: tenants, ~145 products each, sellers, listings
 internal/migrate    the migration runner      internal/bootstrap  module order, roles, migrate
@@ -88,9 +89,10 @@ placed, err := a.Checkout(ctx, tenant, buyer, req) // one round trip; a retry an
 // a price changed since the page: *orders.PriceChangedError says what the cart costs now
 
 pay := app.NewPayments(db, provider, secrets) // secrets: a marketplace's notification key
-// one step of a payment; repeat until intent.Status.Final()
-intent, err := pay.Advance(ctx, tenant, placed.Payment)
-delivery, err := pay.Notify(ctx, tenant, body, signature) // a notification of the provider
+// a worker runs the workflow each checkout enqueued; pool is a *pgxpool.Pool of the application
+worker, err := payflow.Start(pool, pay, payflow.Config{ExecutorID: "payments-0"})
+defer worker.Close()
+delivery, err := worker.Notify(ctx, tenant, body, signature) // a notification of the provider
 
 // the same over HTTP; the marketplace is chosen by the host name
 api := httpapi.New(httpapi.Config{App: a, Tenant: httpapi.Hosts(shops), Timeout: 5 * time.Second})
@@ -103,5 +105,5 @@ Seed a demo shop: `seed.Run(ctx, operatorDB, seed.Demo())` (four marketplaces).
 
 ## What is not here yet
 
-Durable workflows (DBOS) that drive the payments, the ledger, fulfillment, the outbox and analytics: ARCHITECTURE.md
-section 14 lists the stages.
+Reconciliation of payments, the ledger, fulfillment, the outbox and analytics: ARCHITECTURE.md section 14 lists the
+stages.

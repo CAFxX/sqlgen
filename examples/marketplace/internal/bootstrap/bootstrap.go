@@ -1,11 +1,17 @@
-// Package bootstrap assembles the application's modules in dependency order: the one place that
-// knows the whole list. Production uses it from a deploy job, tests from internal/testpg.
+// Package bootstrap assembles the application's modules in dependency order, and installs DBOS,
+// which runs its durable workflows (internal/payflow): the one place that knows the whole list.
+// Production uses it from a deploy job, tests from internal/testpg.
 package bootstrap
 
 import (
 	"context"
 	"database/sql"
+	"embed"
 	"fmt"
+	"log/slog"
+	"os"
+
+	"github.com/dbos-inc/dbos-transact-golang/dbos"
 
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/audit"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/catalog"
@@ -19,8 +25,12 @@ import (
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/tenants"
 )
 
+//go:embed migrations/*.sql
+var grants embed.FS
+
 // Migrations are every module's migrations, dependencies first: a module may reference only modules
-// above it.
+// above it. The last set is what the application may do with DBOS's schema, which must exist
+// (Migrate).
 func Migrations() []migrate.Module {
 	return []migrate.Module{
 		platform.Migrations(),
@@ -32,11 +42,25 @@ func Migrations() []migrate.Module {
 		inventory.Migrations(),
 		orders.Migrations(),
 		payments.Migrations(),
+		{Name: "dbos", FS: grants, Dir: "migrations"},
 	}
 }
 
-// Migrate applies every pending migration. db must connect as platform.RoleOwner.
-func Migrate(ctx context.Context, db *sql.DB) error {
+// Migrate installs or upgrades DBOS's system tables (its own migrations, in schema dbos, including
+// the stored code it brings: see ARCHITECTURE.md) and applies every pending migration. ownerURL is
+// a connection URL of platform.RoleOwner. The application launches DBOS without migrating.
+func Migrate(ctx context.Context, ownerURL string) error {
+	// DBOS reports each of its migrations at Info: a deploy that wants them has its own logger.
+	quiet := slog.New(slog.NewTextHandler(os.Stderr,
+		&slog.HandlerOptions{Level: slog.LevelWarn}))
+	if err := dbos.Migrate(ctx, ownerURL, dbos.WithMigrateLogger(quiet)); err != nil {
+		return fmt.Errorf("bootstrap: migrate DBOS: %w", err)
+	}
+	db, err := sql.Open("pgx", ownerURL)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
 	return migrate.Apply(ctx, db, Migrations()...)
 }
 

@@ -1,0 +1,458 @@
+package payflow
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"maps"
+	"math"
+	"math/rand/v2"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/orders"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/payments"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/payments/fakepay"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/testpg"
+)
+
+// calls counts the calls of a method the fake answers, which all meet fault.
+func (m *market) calls(of fakepay.Op, fault fakepay.Fault) func() int {
+	var (
+		mu sync.Mutex
+		n  int
+	)
+	m.fake.Script(func(op fakepay.Op, _ platform.PublicID) fakepay.Fault {
+		if op != of {
+			return fakepay.OK
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		n++
+		return fault
+	})
+	return func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return n
+	}
+}
+
+// A payment the provider has not decided waits in the database: the notification may reach another
+// worker than the one that began to wait, and wakes the workflow well before the wait ends. A
+// redelivery sends no second message.
+func TestANotificationWakesAWaitingWorkflowAfterARestart(t *testing.T) {
+	t.Parallel()
+	m := newMarket(t)
+	m.calls(fakepay.Authorize, fakepay.Pend)
+	id := m.order(t)
+	workflow := payments.WorkflowID(m.Tenant, id)
+	hour := func(c *Config) { c.RetryFirst, c.RetryMax = time.Hour, time.Hour }
+	w := m.start(t, nil, hour)
+	m.waits(t, workflow)
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	w = m.start(t, nil, hour)
+	m.fake.Resolve(id, true)
+	mail := m.fake.Mail()
+	approved := mail[len(mail)-1]
+	for _, again := range []bool{false, true} {
+		d := get(w.Notify(ctx, m.Tenant, approved.Body, approved.Signature))(t)
+		if d.Outcome != payments.Applied || d.Duplicate != again {
+			t.Fatalf("delivery %+v", d)
+		}
+	}
+	if got, err := ended(w, workflow); err != nil || got != payments.Captured {
+		t.Fatalf("ended %q, %v", got, err)
+	}
+	var sent int
+	if err := m.super.QueryRow(`SELECT count(*) FROM dbos.notifications
+		WHERE destination_uuid = $1`, workflow).Scan(&sent); err != nil || sent != 1 {
+		t.Fatalf("%d messages (%v)", sent, err)
+	}
+	if n := len(m.fake.Captures(id)); n != 1 {
+		t.Fatalf("%d captures", n)
+	}
+	// What DBOS records of the attempts, in tables without row-level security, is their state.
+	rows := get(m.super.Query(`SELECT output FROM dbos.operation_outputs
+		WHERE workflow_uuid = $1 AND function_name = 'advance'`, workflow))(t)
+	defer rows.Close()
+	attempts := 0
+	for ; rows.Next(); attempts++ {
+		var output []byte // portable JSON, as the input the checkout wrote
+		if err := rows.Scan(&output); err != nil {
+			t.Fatal(err)
+		}
+		var recorded map[string]any
+		if err := json.Unmarshal(output, &recorded); err != nil {
+			t.Fatalf("%s: %v", output, err)
+		}
+		left, _ := recorded["Left"].(float64)
+		if of := time.Duration(left); of <= orders.PaymentWindow/2 || of > orders.PaymentWindow {
+			t.Fatalf("%v left of a window of %v", of, orders.PaymentWindow)
+		}
+		got := slices.Sorted(maps.Keys(recorded))
+		if !slices.Equal(got, []string{"Left", "Status", "Version"}) {
+			t.Fatalf("an attempt recorded %v", recorded)
+		}
+	}
+	if err := rows.Err(); err != nil || attempts == 0 {
+		t.Fatalf("%d attempts (%v)", attempts, err)
+	}
+}
+
+// A checkout its buyer abandons waits out the payment window: it keeps no other order's payment
+// from being taken, however low Concurrency is.
+func TestAWaitingPaymentKeepsNoOtherFromBeingTaken(t *testing.T) {
+	t.Parallel()
+	m := newMarket(t)
+	abandoned := m.order(t)
+	m.fake.Script(func(op fakepay.Op, id platform.PublicID) fakepay.Fault {
+		if op == fakepay.Authorize && id == abandoned {
+			return fakepay.Pend
+		}
+		return fakepay.OK
+	})
+	w := m.start(t, nil, func(c *Config) {
+		c.Concurrency, c.RetryFirst, c.RetryMax = 1, time.Hour, time.Hour
+	})
+	m.waits(t, payments.WorkflowID(m.Tenant, abandoned))
+	next := m.order(t)
+	got, err := ended(w, payments.WorkflowID(m.Tenant, next))
+	if err != nil || got != payments.Captured {
+		t.Fatalf("ended %q, %v", got, err)
+	}
+}
+
+// A notification is handled whether or not its workflow can be woken, and a delivery that is
+// refused wakes none.
+func TestANotificationWithoutAWorkflowIsHandled(t *testing.T) {
+	t.Parallel()
+	m := newMarket(t)
+	id := m.order(t)
+	m.exec(t, `DELETE FROM dbos.workflow_status`)
+	w := m.start(t, nil)
+	amount := get(m.pay.Advance(ctx, m.Tenant, id))(t).Amount // authorizes, and notifies
+	mail := m.fake.Mail()
+	if _, err := w.Notify(ctx, m.Tenant, mail[0].Body, "forged"); err == nil {
+		t.Fatal("a forged signature was accepted")
+	}
+	get(m.fake.Capture(ctx, "elsewhere", id, amount))(t)
+	m.exec(t, `UPDATE payments.intents SET status = 'capturing' WHERE public_id = $1`, id)
+	mail = m.fake.Mail()
+	d := get(w.Notify(ctx, m.Tenant, mail[len(mail)-1].Body, mail[len(mail)-1].Signature))(t)
+	if d.Outcome != payments.Applied {
+		t.Fatalf("delivery %+v", d)
+	}
+	if len(m.logs.matching("was not woken")) != 1 {
+		t.Fatalf("logged %q", m.logs.matching(""))
+	}
+}
+
+// A payment that never becomes final does not keep its workflow for ever: after its attempts it
+// ends in error, the payment where it was, for someone to look at.
+func TestTheWorkflowGivesUpAfterItsAttempts(t *testing.T) {
+	t.Parallel()
+	m := newMarket(t)
+	asked := m.calls(fakepay.Authorize, fakepay.Unreachable)
+	id := m.order(t)
+	w := m.start(t, nil, func(c *Config) { c.Attempts = 3 })
+	workflow := payments.WorkflowID(m.Tenant, id)
+	_, err := ended(w, workflow)
+	if err == nil || !strings.Contains(err.Error(), "not final after 3 attempts") {
+		t.Fatalf("ended with %v", err)
+	}
+	if got := m.state(t, id); got.payment != "requires_authorization" || got.order != "placed" {
+		t.Fatalf("%+v", got)
+	}
+	if n, status := asked(), m.workflowStatus(t, workflow); n != 3 || status != "ERROR" {
+		t.Fatalf("%d calls, workflow %s", n, status)
+	}
+}
+
+// What a workflow is told cannot reach past the marketplace it names (the payment is read in that
+// tenant's scope), and an input of another version is not guessed at.
+func TestAWorkflowToldTheWrongThingChangesNothing(t *testing.T) {
+	t.Parallel()
+	m := newMarket(t)
+	asked := m.calls(fakepay.Authorize, fakepay.OK)
+	id := m.order(t)
+	other := m.d.NewTenant(t)
+	m.exec(t, `DELETE FROM dbos.workflow_status`) // the order's own would take it
+	enqueue := func(workflow string, version int, tenant platform.TenantID) {
+		m.exec(t, `SELECT dbos.enqueue_workflow(workflow_name => $1, queue_name => $2,
+				positional_args => ARRAY[json_build_object('v', $3::int, 'tenant', $4::bigint,
+					'payment', $5::uuid)], workflow_id => $6)`, payments.WorkflowName,
+			payments.QueueName, version, tenant, id, workflow)
+	}
+	enqueue("another tenant's", payments.WorkflowInputVersion, other)
+	enqueue("another version", payments.WorkflowInputVersion+1, m.Tenant)
+	w := m.start(t, nil)
+	for workflow, why := range map[string]string{"another tenant's": "has no payment",
+		"another version": "input of version 2"} {
+		if _, err := ended(w, workflow); err == nil || !strings.Contains(err.Error(), why) {
+			t.Errorf("%s: ended with %v", workflow, err)
+		}
+	}
+	if got := m.state(t, id); got.payment != "requires_authorization" || asked() != 0 {
+		t.Fatalf("%+v, %d calls", got, asked())
+	}
+}
+
+func TestStartRefusesWhatItCannotRunOn(t *testing.T) {
+	t.Parallel()
+	d := testpg.Fresh(t)
+	quiet := Config{ExecutorID: "worker", Logger: slog.New(&logs{})}
+	super := d.OpenSuperuser(t)
+	connect := func(role string, conns int32) *pgxpool.Pool {
+		config := get(pgxpool.ParseConfig(d.DSN(role)))(t)
+		config.MaxConns = conns
+		pool := get(pgxpool.NewWithConfig(ctx, config))(t)
+		t.Cleanup(pool.Close)
+		return pool
+	}
+	refused := func(why string, pool *pgxpool.Pool) {
+		if w, err := Start(pool, nil, quiet); err == nil {
+			w.Close()
+			t.Errorf("started %s", why)
+		}
+	}
+	// the operator has nothing of DBOS's schema
+	refused("without privileges", connect(platform.RoleOperator, 2))
+	pool := connect(platform.RoleApp, 2)
+	refused("on one connection", connect(platform.RoleApp, 1))
+	// a grant missing is found at the start, not by the first payment
+	for _, grant := range []string{"INSERT ON dbos.queues", "UPDATE ON dbos.workflow_status"} {
+		if _, err := super.Exec("REVOKE " + grant + " FROM " + platform.RoleApp); err != nil {
+			t.Fatal(err)
+		}
+		refused("without "+grant, pool)
+		if _, err := super.Exec("GRANT " + grant + " TO " + platform.RoleApp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, cfg := range map[string]Config{
+		"no executor id":    {},
+		"negative poll":     {ExecutorID: "w", Poll: -1},
+		"negative attempts": {ExecutorID: "w", Attempts: -1},
+		"negative limit":    {ExecutorID: "w", Concurrency: -1},
+		"max below first":   {ExecutorID: "w", RetryFirst: time.Hour, RetryMax: time.Minute},
+	} {
+		if _, err := Start(pool, nil, cfg); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// answering is a Payments of which only Advance is called.
+type answering struct {
+	Payments
+	advance func(context.Context) (payments.Intent, error)
+}
+
+func (a answering) Advance(ctx context.Context, _ platform.TenantID,
+	_ platform.PublicID) (payments.Intent, error) {
+	return a.advance(ctx)
+}
+
+// Concurrency bounds the attempts under way, and the wait for a turn is none of an attempt's time.
+// A shutdown ends that wait with nothing attempted.
+func TestAttemptsTakeTurns(t *testing.T) {
+	t.Parallel()
+	for _, bound := range []int{1, 3} {
+		synctest.Test(t, func(t *testing.T) {
+			const attempts = 7
+			var (
+				mu                sync.Mutex
+				under, most, made int
+			)
+			count := func(by int) {
+				mu.Lock()
+				defer mu.Unlock()
+				under += by
+				most = max(most, under)
+				made += max(by, 0)
+			}
+			w := &Worker{cfg: Config{AttemptTimeout: time.Minute},
+				turns: make(chan struct{}, bound)}
+			w.payments = answering{advance: func(ctx context.Context) (payments.Intent, error) {
+				deadline, _ := ctx.Deadline()
+				if has := time.Until(deadline); has != time.Minute {
+					t.Errorf("an attempt began with %v of its minute", has)
+				}
+				count(1)
+				defer count(-1)
+				time.Sleep(40 * time.Second) // of the bubble's clock
+				return payments.Intent{Version: 1, Left: time.Second}, nil
+			}}
+			var all sync.WaitGroup
+			for range attempts {
+				all.Go(func() {
+					at, err := w.attempt(t.Context(), payments.WorkflowInput{})
+					if err != nil || at.Left != time.Second {
+						t.Errorf("found %+v, %v", at, err)
+					}
+				})
+			}
+			all.Wait()
+			if most != bound || made != attempts {
+				t.Fatalf("%d at once of %d attempts, bound %d", most, made, bound)
+			}
+
+			for range bound {
+				w.turns <- struct{}{}
+			}
+			stopping, stop := context.WithCancel(t.Context())
+			stopped := make(chan error)
+			go func() {
+				_, err := w.attempt(stopping, payments.WorkflowInput{})
+				stopped <- err
+			}()
+			synctest.Wait()
+			stop()
+			if err := <-stopped; !errors.Is(err, context.Canceled) || made != attempts {
+				t.Fatalf("stopped with %v, %d attempts", err, made)
+			}
+		})
+	}
+}
+
+// An attempt waiting for its turn when its worker stops is not lost with it.
+func TestAWorkerStoppedBeforeAnAttemptsTurnLeavesItToTheNext(t *testing.T) {
+	t.Parallel()
+	m := newMarket(t)
+	one := func(c *Config) { c.Concurrency = 1 }
+	w := m.start(t, nil, one)
+	w.turns <- struct{}{} // an attempt that does not end
+	id := m.order(t)
+	workflow := payments.WorkflowID(m.Tenant, id)
+	eventually(t, "the workflow is taken", func() bool {
+		return m.workflowStatus(t, workflow) == "PENDING"
+	})
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if status := m.workflowStatus(t, workflow); status != "PENDING" {
+		t.Fatalf("left %s", status)
+	}
+	got, err := ended(m.start(t, nil, one), workflow)
+	if err != nil || got != payments.Captured {
+		t.Fatalf("ended %q, %v", got, err)
+	}
+}
+
+// The wait doubles from RetryFirst to at most RetryMax, and never runs past the end of the payment
+// window by more than RetryFirst.
+func TestWait(t *testing.T) {
+	t.Parallel()
+	random := rand.New(rand.NewPCG(3, 4))
+	size := func() time.Duration {
+		return 1 + time.Duration(random.Int64N(math.MaxInt64>>random.IntN(62)))
+	}
+	for range 2000 {
+		a, b := size(), size()
+		c := Config{RetryFirst: min(a, b), RetryMax: max(a, b)}
+		if got := c.wait(0, 0); got != c.RetryFirst {
+			t.Fatalf("%+v: the first wait is %v", c, got)
+		}
+		idle, left := random.IntN(70), size()
+		d, next := c.wait(idle, 0), c.wait(idle+1, 0)
+		doubled := c.RetryMax
+		if d <= c.RetryMax/2 {
+			doubled = 2 * d
+		}
+		if d < c.RetryFirst || d > c.RetryMax || next != doubled {
+			t.Fatalf("%+v: waits %v after %d, then %v", c, d, idle, next)
+		}
+		got := c.wait(idle, left)
+		switch {
+		case got > d || got <= 0:
+			t.Fatalf("%+v: %v with %v left, %v without a window", c, got, left, d)
+		case got < d && got-c.RetryFirst != left:
+			t.Fatalf("%+v: cut to %v with %v left", c, got, left)
+		case got == d && left < d-c.RetryFirst:
+			t.Fatalf("%+v: %v runs past the %v left", c, got, left)
+		}
+	}
+}
+
+// DBOS lets the environment override the application version, and a worker of another version would
+// never recover what this application's left.
+//
+//sqlgen:serial it sets an environment variable of the process
+func TestStartRefusesAnOverriddenVersion(t *testing.T) {
+	t.Setenv("DBOS__APPVERSION", "another")
+	config := get(pgxpool.ParseConfig(testpg.Get(t).DSN(platform.RoleApp)))(t)
+	pool := get(pgxpool.NewWithConfig(ctx, config))(t)
+	defer pool.Close()
+	w, err := Start(pool, nil, Config{ExecutorID: "worker", Logger: slog.New(&logs{})})
+	if err == nil || !strings.Contains(err.Error(), "DBOS__APPVERSION") {
+		w.Close()
+		t.Fatalf("started: %v", err)
+	}
+}
+
+// slow is the market's fake, whose first capture is answered only when the test says.
+type slow struct {
+	*fakepay.Provider
+	first    atomic.Bool
+	captured chan struct{} // closed when the first has taken the money
+	answer   chan struct{}
+}
+
+func (s *slow) Capture(ctx context.Context, key string, id platform.PublicID,
+	amount orders.Money) (payments.Report, error) {
+	report, err := s.Provider.Capture(ctx, key, id, amount)
+	if s.first.CompareAndSwap(false, true) {
+		close(s.captured)
+		select {
+		case <-s.answer:
+		case <-ctx.Done():
+			return payments.Report{}, ctx.Err()
+		}
+	}
+	return report, err
+}
+
+// Two workers of one executor id (one started before the process it replaces has stopped) run the
+// same workflow at once: the money is still taken once, and both end with the same.
+func TestTwoWorkersOfOneExecutorTakeTheMoneyOnce(t *testing.T) {
+	t.Parallel()
+	m := newMarket(t)
+	id := m.order(t)
+	workflow := payments.WorkflowID(m.Tenant, id)
+	provider := &slow{Provider: m.fake, captured: make(chan struct{}), answer: make(chan struct{})}
+	old := m.start(t, m.through(provider))
+	select {
+	case <-provider.captured:
+	case <-time.After(patience):
+		t.Fatal("no capture")
+	}
+	replacement := m.start(t, m.through(provider))
+	if got, err := ended(replacement, workflow); err != nil || got != payments.Captured {
+		t.Fatalf("the replacement ended %q, %v", got, err)
+	}
+	close(provider.answer)
+	if got, err := ended(old, workflow); err != nil || got != payments.Captured {
+		t.Fatalf("the replaced ended %q, %v", got, err)
+	}
+	want := state{payment: "captured", order: "paid", holds: "confirmed",
+		history: "created authorized capture_started captured"}
+	if got := m.state(t, id); got != want {
+		t.Fatalf("%+v", got)
+	}
+	if n := len(m.fake.Captures(id)); n != 1 {
+		t.Fatalf("%d captures", n)
+	}
+}

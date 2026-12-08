@@ -46,7 +46,8 @@ A deployment turns PostgreSQL's JIT off for the database (`ALTER DATABASE <datab
 (`internal/bootstrap` lists them in that order and applies the migrations in it). There are no import cycles because
 dependencies only point up; a feedback ("when X happens in orders, update Y in analytics") is a step the orchestrator
 queues, or an event, never a back-edge. `internal/app` (the use cases) and `internal/httpapi` (the read API) sit above
-every module and, like `search`, own no tables.
+every module and, like `search`, own no tables. `internal/payflow` (the durable workflow that takes the money, 7.9)
+sits above `app`, and owns none either: DBOS's tables are in schema `dbos`.
 
 ### Layout of a module
 
@@ -357,8 +358,8 @@ it (an order line cannot point at a listing of another marketplace).
   duplicate-guarded instead: the repeat fails on the unique key and the caller reads the row. The keys: `external_ref`
   of a party, slug of a product, `seller_sku` of a listing, `(tenant, buyer, idempotency_key)` plus a request
   fingerprint (SHA-256 of the revision, the coupon and the amount) for a checkout, the provider event id for a
-  notification, `payment:<id>:authorize`, `capture` or `void` for the calls to a provider; later
-  `(workflow_id, effect)` for durable effects. A retried bulk import returns the same ids
+  notification, `payment:<id>:authorize`, `capture` or `void` for the calls to a provider, `pay:<tenant>:<payment>`
+  for an order's workflow (7.9). A retried bulk import returns the same ids
   (`TestImportsAreIdempotent`).
 - **Retries** (a client that repeats a write after a lost answer; `platform.DB.Write`'s own retry reruns a
   transaction that rolled back, so it repeats nothing): a price change to the price in force changes nothing and
@@ -388,8 +389,8 @@ it (an order line cannot point at a listing of another marketplace).
 
 The migrations of these modules hold declarative DDL only: tables, columns, `CHECK`, `UNIQUE`, foreign keys (composite,
 with the tenant), partial and unique indexes, RLS and `GRANT`/`REVOKE`; no function, trigger, procedure or extension
-(`btree_gist`, for an exclusion constraint, ships code). A rule is enforced by one of three things, and it is said
-which:
+(`btree_gist`, for an exclusion constraint, ships code; the one stored code in the database is DBOS's, section 6). A
+rule is enforced by one of three things, and it is said which:
 
 - **By constraints and privileges, against any writer that is bound by them** (the roles of the application and the
   operator): every range and shape of a column (quantities, lengths, the movement kinds and their deltas, the
@@ -446,10 +447,22 @@ adds `002_...sql`. The migration role is `marketplace_owner`; `GRANT`s to the ot
 example is unreleased: files may still change, and a database made by an earlier version of it is recreated, not
 upgraded.
 
+**DBOS** (`github.com/dbos-inc/dbos-transact-golang` v1.10.0, MIT, no paid feature) keeps the state of its workflows in
+schema `dbos` of the same database, which is what lets a checkout enqueue one in its own transaction.
+`bootstrap.Migrate` runs DBOS's own migrations (`dbos.Migrate`, as the owner) before the modules', and the application
+launches it without migrating. What that installs is third-party infrastructure, not part of the example's rules, and
+includes stored code: the plpgsql functions `dbos.enqueue_workflow` (which the checkout calls) and
+`dbos.send_message`, and a trigger with its function on `dbos.notifications` (`TestMigrationsStoreNoCode` lists
+exactly these, so anything more fails). DBOS would grant an application role every privilege on every table of the
+schema; the example grants instead what a checkout and a worker use (`bootstrap/migrations/001_dbos_grants.sql`,
+pinned by `TestWhatTheApplicationMayDoWithDBOS`; each was found necessary by revoking it), nothing to `PUBLIC` or the
+operator. A DBOS upgrade is a deliberate change that may need a grant.
+
 ### What the database guarantees
 
 Migrations are declarative: tables, columns, `CHECK`, `UNIQUE`, composite foreign keys, indexes, generated columns,
-row-level-security policies, `GRANT` and `REVOKE`, and nothing that stores code (no function, trigger or procedure:
+row-level-security policies, `GRANT` and `REVOKE`, and nothing that stores code (no function, trigger or procedure,
+DBOS's own aside:
 `TestMigrationsStoreNoCode`, which asks the migrated database for functions, triggers, rules, operators, casts,
 languages and extensions rather than reading the migrations). A rule that a constraint cannot state is a statement of
 the module's sqlgen configuration, queued on the caller's pipeline with an assertion; the generated package is private
@@ -483,7 +496,7 @@ This is the chapter the rest of the application is built on. There are three idi
 
 ### 7.1 Pipeline composition (the orchestrator owns the transaction, modules contribute steps)
 
-**Roles.** The *orchestrator* (an `internal/app` use case, later a workflow step) owns the transaction: it calls
+**Roles.** The *orchestrator* (an `internal/app` use case) owns the transaction: it calls
 `platform.DB.Write` or `Read`, which begins the pipeline's transaction, queues the tenant scope, and runs the callback
 that **only queues**. The callback receives sqlgen's shared handle, `*sqlgen.Pipeline`: no module owns it, so every
 module and the orchestrator hold the same type. A *module* contributes **typed steps**: `catalog.In(p,
@@ -769,8 +782,9 @@ c.placing = p.Try(func(p *sqlgen.Pipeline) {
     _, err = inventory.In(p, tenant).Reserve(placing.Holder(), orders.PaymentWindow,
         placing.Demand())
     placing.Place() // the order, its suborders, lines and first event; closes the cart
-    payments.In(p, tenant).Open(orders.PlacedOrder(tenant, buyer, r.Key()), r.Due().Currency(),
-        string(placing.Holder()), orders.PaymentWindow)
+    placed, pay := orders.PlacedOrder(tenant, buyer, r.Key()), payments.In(p, tenant)
+    pay.Open(placed, r.Due().Currency(), string(placing.Holder()), orders.PaymentWindow)
+    pay.HandOver(placed) // dbos.enqueue_workflow: the order's workflow, in this transaction
 })
 c.order = orders.In(p, tenant).PlacedUnder(buyer, r.Key())
 p.If(c.order.NotFound(), func(p *sqlgen.Pipeline) { // refused: what the cart costs now
@@ -879,8 +893,9 @@ canceled, and nothing of the answer recorded.
 something that does not fit, or never confirmed either way. It holds its order `pending`, the order's coupon redemption
 counted, and its units confirmed to it, which nothing expires. A payment whose void is answered `captured` stays where
 it was and holds the same, except units not yet confirmed, which their hold's expiry gives back. **Nothing in the
-example resolves either**: there is no operation, worker or operator tool for it (a `capturing` payment moves on only
-if a later answer to `Capture`, or the provider's `captured` notification, fits).
+example resolves either**: there is no operation or operator tool for it. The workflow of 7.9 only repeats the call
+until it gives up (a `capturing` payment moves on only if a later answer to `Capture`, or the provider's `captured`
+notification, fits).
 `payments.Provider` states what an adapter must do (idempotency keys kept while a payment is open, the final void);
 `payments/fakepay` is the only implementation, a scripted provider in memory with a mailbox of notifications. An order
 that costs nothing passes the same states with no provider called.
@@ -893,10 +908,53 @@ another between its provider call and its record (`TestPaymentsHoldUnderAnyInter
 to the scheduler: a transaction of the test holds the row they all write until every participant waits for it, workers
 and deliveries on a payment, and the sweep and a checkout against securing and canceling on an item's stock.
 
-**Not built yet** (stage 4, second part): nothing calls `Advance` on its own. Until the durable workflow exists, a
-payment moves only when a caller or a notification moves it: an unpaid order keeps its coupon, and its holds run out
-by inventory's own expiry, and a paid order's units stay confirmed until stage 5 ships them (`inventory.Commit`).
-There is no HTTP endpoint for notifications and no adapter of a real provider.
+### 7.9 The durable workflow that takes the money
+
+Every order gets one workflow (`internal/payflow`), enqueued by the checkout's transaction: `payments.Ops.HandOver`
+is one more statement of its block, `SELECT dbos.enqueue_workflow(...)` from the intent just opened, so the checkout
+is still one round trip, and an order that is not placed, or a replay of one that is, enqueues nothing. The workflow's
+id is the payment's (`payments.WorkflowID`).
+
+The workflow is a loop around one step, `app.Payments.Advance`: it returns when the payment is final; after a step
+that moved the payment it takes the next at once; otherwise it waits (`dbos.Recv`, a durable wait) 1s, doubling to
+15m, cut short when the payment window ends or when a notification arrives. `payflow.Worker.Notify` is
+`app.Payments.Notify` followed, for a notification that moved the payment, by a durable message to its workflow, best
+effort: a lost one delays the workflow to the end of its wait. What a state means stays in `queueChange`: the workflow
+writes nothing of its own to the application's tables. It is not DBOS's transactional step (`RunAsTransaction`, which
+cannot run sqlgen's statements: DOGFOOD D1) that makes this safe, but that `Advance` may be repeated.
+
+**Guaranteed**, given a provider that keeps its contract (idempotency keys, a final void):
+
+- an order placed has its workflow, committed with it;
+- a worker stopped anywhere (before or after a provider call, between a commit and DBOS's record of it, while
+  waiting) leaves the workflow pending; the next worker of the same executor id ends it in the state an uninterrupted
+  one would have, with at most one capture (`TestAPaymentSurvivesAWorkerStoppedAnywhere`, which stops workers at each
+  of those points of eight ways a payment goes, and `TestTwoWorkersOfOneExecutorTakeTheMoneyOnce`);
+- so an unpaid order gives back its coupon and stock once its window has ended and the provider answers.
+
+**Not guaranteed**: exactly-once calls to the provider (an interrupted or unanswered one is made again, under the same
+key); and that every payment ends. A workflow gives up after 500 attempts (about five days of waiting) and ends in
+`ERROR`, the payment where it was; DBOS also stops one it has recovered 100 times, and ends one in `ERROR` if its own
+bookkeeping fails for good. **Nothing picks those up yet** (reconciliation is stage 4, third part), and the cases of
+7.8 that need a person still do.
+
+**Operating it** (`payflow.Config`): the executor id must be stable across restarts, because only a worker of the same
+name recovers what one left pending (a retired name's workflows wait until a worker takes it again; a StatefulSet's
+ordinal is such a name). The application version is fixed, so that a deployment recovers its predecessor's workflows:
+a change of the workflow's steps that cannot replay them needs a new workflow name (or `dbos.Patch`), and `Start`
+refuses `DBOS__APPVERSION`. `Concurrency` (1000) bounds the attempts under way, not the workflows: DBOS's own limit
+counts waiting ones too, so that abandoned checkouts would hold it for their whole window and later orders would expire
+without being authorized. So a worker takes every workflow that is enqueued when it looks, and its memory grows with
+the open payments. Limiting how many a client can open belongs to checkout admission, which this example does not have.
+The pool given to `Start` needs two connections at least (one listens). DBOS's rows are never deleted: retention is not
+set up. Only `Worker.Close` stops a worker: DBOS takes the cancellation of the context it was made with for a
+cancellation of every workflow under way, for good, so it is given none of the caller's.
+
+**Tenancy**: DBOS's tables have no row-level security. A workflow is told the tenant and the payment's id, taken from
+the row the checkout's transaction could see, and records of each attempt the state it found: no amount, nothing
+about anyone. The worker reads and writes in that tenant's scope, so an input that named another's payment finds none
+(`TestAWorkflowToldTheWrongThingChangesNothing`). The application role can read and write every tenant's rows of
+`dbos`, as it can choose any tenant's scope: a compromised application is not contained by either.
 
 ## 8. The pipeline-first rule of thumb
 
@@ -931,6 +989,9 @@ inside a package, each on its own tenant, and share one seeded read-only dataset
 deliberately PostgreSQL-specific (RLS, advisory locks, partial indexes, recursive CTEs, full text, `uuidv7()`).
 `sqlgen-verify` runs over every module's configuration against the migrated database as the application role
 (`TestVerifyEveryModuleConfig`; the findings that remain are justified in the test and in DOGFOOD).
+DBOS's schema is part of every test database; the tests of `payflow` each take a database of their own (a worker takes
+whatever its database enqueues) and stop workers by closing them while an attempt is held at a point, never by killing
+a process or by waiting a time.
 `make test-marketplace` runs everything; `make check` also vets the module and checks the generated code.
 
 ## 11. The seed
@@ -990,8 +1051,8 @@ client of the modules, not a shortcut around them.
     `UPDATE` that holds the seller row `FOR SHARE`; `Suspend` updates the row (which waits for any publication in
     flight) and, as a statement of its own so that it takes a fresh snapshot, pauses the listings. A trigger would have
     kept the rule against any writer; the choice is statements (see "What the database guarantees").
-11. **Dependencies**: no third-party dependency beyond pgx (through pgxwire) and the repository's own `verify`; DBOS
-    is to be the only addition (stage 4, second part).
+11. **Dependencies**: no third-party dependency beyond pgx (through pgxwire), the repository's own `verify` and DBOS
+    (section 6), in this module only.
 12. **Public ids are a `uuidv7()` column**, not encrypted keys or hashids: no key to manage, nothing to decode, ordered
     index inserts; the price is one unique index per exposed table and a resolving step.
 13. **Search is a module without tables.** The composed page belongs to none of catalog, sellers or tenants; putting
@@ -1010,9 +1071,9 @@ client of the modules, not a shortcut around them.
    key's guard answers it before inventory is asked); a holder and a redemption's reference are the checkout's name,
    `checkout:<buyer>:<key>`, a namespace of their own. The write-off while promised is still open (section 15).
 4. **Payments and DBOS**: built are the event-sourced payments, the intent opened by the checkout, the inbox of
-   signed notifications, the provider's interface with its simulator, and the effects of each state (7.8). To come:
-   DBOS (`dbos.enqueue_workflow` in the checkout's transaction, durable messages from the notification, the workflow
-   that calls `Advance`).
+   signed notifications, the provider's interface with its simulator, the effects of each state (7.8) and the durable
+   workflow enqueued by the checkout (7.9). To come: reconciliation, the HTTP endpoints, an adapter of a real
+   provider.
 5. **Ledger and fulfillment**: double-entry journals that balance by construction (a posting row carries the debit
    account, the credit account and one amount), shipments (which take the confirmed units off the shelf), returns,
    refunds, payouts.

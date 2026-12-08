@@ -197,9 +197,25 @@ func (w *till) superExec(t testing.TB, query string, args ...any) {
 	}
 }
 
+// notify delivers a message, whose delivery must say the payment and the event it names.
 func (w *till) notify(t testing.TB, m fakepay.Message) payments.Delivery {
 	t.Helper()
-	return get(w.pay.Notify(ctx, w.Tenant, m.Body, m.Signature))(t)
+	d := get(w.pay.Notify(ctx, w.Tenant, m.Body, m.Signature))(t)
+	var sent struct {
+		ID      string
+		Payment platform.PublicID
+	}
+	if err := json.Unmarshal(m.Body, &sent); err != nil || d.Event != sent.ID ||
+		d.Payment != sent.Payment {
+		t.Fatalf("a delivery of %s says event %q of %v (%v)", m.Body, d.Event, d.Payment, err)
+	}
+	return d
+}
+
+// told is what came of a delivery, without what it was about.
+func told(d payments.Delivery) payments.Delivery {
+	d.Payment, d.Event = platform.PublicID{}, ""
+	return d
 }
 
 // books is everything the invariants are about, as the database has it: read in one query on the
@@ -215,13 +231,18 @@ type books struct {
 	// on hand, reserved and the sums of their ledger, by variant
 	Stock map[int64][4]int64
 	// the coupon's count, the sum of its parties' and its redemptions in force
-	Coupon [3]int64
+	Coupon    [3]int64
+	Workflows map[string]json.RawMessage // by id: what each was told
 }
 
 func (w *till) books(t testing.TB) (b books) {
 	t.Helper()
 	var doc []byte
-	if err := w.DB().QueryRow(`SELECT json_build_object(
+	if err := w.super.QueryRow(`SELECT json_build_object(
+		'workflows', (SELECT json_object_agg(w.workflow_uuid, n.inputs::json)
+			FROM dbos.workflow_status w JOIN dbos.workflow_input n USING (workflow_uuid)
+			WHERE starts_with(w.workflow_uuid, 'pay:' || $1::bigint || ':')
+				AND w.name = 'marketplace.payment' AND w.queue_name = 'payments'),
 		'sales', (SELECT json_object_agg(i.public_id, json_build_object(
 				'status', i.status, 'version', i.version, 'amount', i.amount_minor,
 				'currency', i.currency, 'total', o.total_minor, 'order', o.status,
@@ -258,12 +279,34 @@ func (w *till) books(t testing.TB) (b books) {
 	return b
 }
 
+// canonical is the JSON text of doc with the members of every object in order.
+func canonical(t testing.TB, doc []byte) string {
+	t.Helper()
+	var v any
+	if err := json.Unmarshal(doc, &v); err != nil {
+		t.Fatalf("%s: %v", doc, err)
+	}
+	return string(get(json.Marshal(v))(t))
+}
+
 // check holds every sale of the till to the invariants of payments.
 func (w *till) check(t testing.TB) {
 	t.Helper()
 	b := w.books(t)
 	if len(b.Sales) != len(w.sales) {
 		t.Fatalf("%d payments for %d orders", len(b.Sales), len(w.sales))
+	}
+	// Every order has one workflow, which was told whose payment and which, and nothing else.
+	if len(b.Workflows) != len(w.sales) {
+		t.Fatalf("%d workflows for %d orders", len(b.Workflows), len(w.sales))
+	}
+	for i, s := range w.sales {
+		want := fmt.Sprintf(`{"namedArgs":{},"positionalArgs":`+
+			`[{"payment":"%v","tenant":%d,"v":1}]}`, s.Payment, w.Tenant)
+		told := b.Workflows[payments.WorkflowID(w.Tenant, s.Payment)]
+		if got := canonical(t, told); got != want {
+			t.Fatalf("sale %d: its workflow was told %s, want %s", i, got, want)
+		}
 	}
 	promised := map[int64]int64{} // units by variant
 	var redeemed int64
@@ -396,11 +439,11 @@ func TestPaymentIsCapturedForWhatTheBuyerSaw(t *testing.T) {
 	// The provider's notifications of what the worker already recorded, and their redeliveries,
 	// change nothing.
 	for _, m := range w.fake.Mail() {
-		if d := w.notify(t, m); d != (payments.Delivery{Outcome: payments.Ignored}) {
+		if d := w.notify(t, m); told(d) != (payments.Delivery{Outcome: payments.Ignored}) {
 			t.Errorf("late notification: %+v", d)
 		}
 		turns := w.turns.Count()
-		if d := w.notify(t, m); d != (payments.Delivery{Outcome: payments.Ignored,
+		if d := w.notify(t, m); told(d) != (payments.Delivery{Outcome: payments.Ignored,
 			Duplicate: true}) {
 			t.Errorf("redelivery: %+v", d)
 		}
@@ -556,7 +599,7 @@ func TestPendingAuthorizationIsResolved(t *testing.T) {
 					mail := w.fake.Mail()
 					turns := w.turns.Count()
 					d := w.notify(t, mail[len(mail)-1])
-					if d != (payments.Delivery{Outcome: payments.Applied}) {
+					if told(d) != (payments.Delivery{Outcome: payments.Applied}) {
 						t.Fatalf("delivery %+v", d)
 					}
 					if n := w.turns.Count() - turns; n != 1 {
@@ -876,7 +919,7 @@ func TestPaymentOfAnotherMarketplaceIsNotFound(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := w.fake.Mail()[0]
-	if d := other.notify(t, m); d != (payments.Delivery{Outcome: payments.Rejected,
+	if d := other.notify(t, m); told(d) != (payments.Delivery{Outcome: payments.Rejected,
 		Reason: "unknown payment"}) {
 		t.Errorf("the other marketplace's delivery: %+v", d)
 	}
@@ -936,13 +979,13 @@ func TestNotificationsThatDoNotFit(t *testing.T) {
 		{"declined", nil, payments.Delivery{Outcome: payments.Ignored}},
 		{"authorized", nil, payments.Delivery{Outcome: payments.Ignored}},
 	} {
-		if got := send(tc.kind, tc.change); got != tc.want {
+		if got := send(tc.kind, tc.change); told(got) != tc.want {
 			t.Errorf("%s %v: %+v, want %+v", tc.kind, tc.change, got, tc.want)
 		}
 	}
 	// A capture the provider reports for the capturing payment is its confirmation.
 	w.advance(t, s)
-	if got := send("captured", map[string]any{"amount_minor": 1}); got != rejected(money) {
+	if got := send("captured", map[string]any{"amount_minor": 1}); told(got) != rejected(money) {
 		t.Errorf("%+v", got)
 	}
 	w.fake.Script(func(fakepay.Op, platform.PublicID) fakepay.Fault { return fakepay.Lost })
@@ -962,7 +1005,7 @@ func TestNotificationsThatDoNotFit(t *testing.T) {
 	w.drive(t, s)
 	got := w.notify(t, notification(t, secret, map[string]any{"id": "late", "type": "captured",
 		"payment": s.Payment, "provider_payment": "x", "amount_minor": 700, "currency": "EUR"}))
-	if got != rejected("captured while expired") {
+	if told(got) != rejected("captured while expired") {
 		t.Errorf("%+v", got)
 	}
 	w.check(t)

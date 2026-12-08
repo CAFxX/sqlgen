@@ -164,9 +164,13 @@ type Intent struct {
 	Reference string
 	// Provider and ProviderPayment are "" until a provider answered.
 	Provider, ProviderPayment string
-	ExpiresAt                 time.Time // the end of the payment window
-	Overdue                   bool      // the window had run out when it was read
+	// Left is what remained of the payment window when it was read, by the database's clock, which
+	// alone decides when the window ends: not positive once it has.
+	Left time.Duration
 }
+
+// Overdue reports that the window had run out when the payment was read.
+func (i Intent) Overdue() bool { return i.Left <= 0 }
 
 // Reading is the future of an Intent.
 type Reading struct {
@@ -185,8 +189,8 @@ func (r Reading) Get() (Intent, error) {
 	}
 	return Intent{ID: row.PublicID, Status: Status(row.Status), Version: int(row.Version),
 		Amount: amount, Reference: row.CheckoutReference, Provider: deref(row.Provider),
-		ProviderPayment: deref(row.ProviderPaymentID), ExpiresAt: row.ExpiresAt,
-		Overdue: row.Overdue}, nil
+		ProviderPayment: deref(row.ProviderPaymentID),
+		Left:            time.Duration(row.LeftUs) * time.Microsecond}, nil
 }
 
 func deref(s *string) string {
@@ -216,6 +220,7 @@ func In(p *sqlgen.Pipeline, tenant platform.TenantID) Ops {
 
 const (
 	labelOpen     = "payments: the order gets its payment"
+	labelHandOver = "payments: the payment gets its workflow"
 	labelStale    = "payments: the payment may become that"
 	labelReceived = "payments: the notification is new"
 )
@@ -251,6 +256,13 @@ func AsRefusal(err error) (Refusal, bool) {
 func (o Ops) Open(order sqlgen.Query, currency, reference string, life time.Duration) {
 	o.pl.Open(o.tenant, reference, currency, int64(life/time.Second), order).AssertRows(1).Label(
 		labelOpen)
+}
+
+// HandOver queues the durable workflow of the payment of the order that order names (a query with
+// a column order_id) on its queue, as part of the transaction (see WorkflowInput).
+func (o Ops) HandOver(order sqlgen.Query) {
+	o.pl.HandOver(WorkflowName, QueueName, WorkflowInputVersion, o.tenant,
+		order).AssertFound().Label(labelHandOver)
 }
 
 // Of reads the id of the payment of the order that order names (a query with a column order_id).
@@ -323,11 +335,14 @@ type Delivery struct {
 	Outcome   Outcome
 	Reason    string
 	Duplicate bool
+	Payment   platform.PublicID // the payment it names
+	Event     string            // the provider's id of the event
 }
 
 // DeliveryReading is the future of a Delivery.
 type DeliveryReading struct {
 	row *sqlgen.RowFuture[paymentsdb.DeliveryRow]
+	of  Notification
 }
 
 // Get returns what came of the notification.
@@ -336,10 +351,11 @@ func (r DeliveryReading) Get() (Delivery, error) {
 	if err != nil {
 		return Delivery{}, err
 	}
-	return Delivery{Outcome: Outcome(deref(row.Outcome)), Reason: deref(row.Reason)}, nil
+	return Delivery{Outcome: Outcome(deref(row.Outcome)), Reason: deref(row.Reason),
+		Payment: r.of.payment, Event: r.of.id}, nil
 }
 
 // Delivery reads what came of a notification of the provider.
 func (o Ops) Delivery(provider string, n Notification) DeliveryReading {
-	return DeliveryReading{o.pl.DeliveryOf(o.tenant, provider, n.id)}
+	return DeliveryReading{o.pl.DeliveryOf(o.tenant, provider, n.id), n}
 }

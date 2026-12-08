@@ -131,7 +131,7 @@ func (p paying) authorize(ctx context.Context) (payments.Intent, error) {
 	var report payments.Report
 	var err error
 	// Past the window nothing new is asked for: only what the provider already has counts.
-	if in.Status == payments.RequiresAuthorization && !in.Overdue {
+	if in.Status == payments.RequiresAuthorization && !in.Overdue() {
 		report, err = p.provider.Authorize(ctx, p.key("authorize"), in.ID, in.Amount)
 	} else {
 		report, err = p.provider.Retrieve(ctx, in.ID)
@@ -147,7 +147,7 @@ func (p paying) authorize(ctx context.Context) (payments.Intent, error) {
 		to = payments.Declined
 	case report.State == payments.StateVoided:
 		to = payments.Expired
-	case in.Overdue:
+	case in.Overdue():
 		return p.abandon(ctx, payments.Expired)
 	case report.State == payments.StatePending && in.Status == payments.RequiresAuthorization:
 		to = payments.AuthorizationPending
@@ -157,7 +157,7 @@ func (p paying) authorize(ctx context.Context) (payments.Intent, error) {
 		return in, p.unconfirmed(report)
 	}
 	after, err := p.record(ctx, to, report)
-	if in.Overdue && errors.Is(err, ErrUnconfirmed) {
+	if in.Overdue() && errors.Is(err, ErrUnconfirmed) {
 		// An answer that cannot be recorded is, past the window, given up like no answer: nothing
 		// is taken on it, and the order does not hold its coupon for ever.
 		return p.abandon(ctx, payments.Expired)

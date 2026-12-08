@@ -45,7 +45,7 @@ func TestRacingCheckoutsSettleByTheRules(t *testing.T) {
 						placed[i].Order.ID)
 				}
 			}
-			if f := s.footprint(t, buyer, "twin"); first != 1 || f != (footprint{1, 1, 1, 0}) {
+			if f := s.footprint(t, buyer, "twin"); first != 1 || f != (footprint{1, 1, 1, 0, 1}) {
 				t.Fatalf("%d twins placed the order, which left %+v", first, f)
 			}
 		})

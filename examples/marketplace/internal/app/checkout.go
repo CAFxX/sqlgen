@@ -96,7 +96,7 @@ type Placed struct {
 //     inventory holds the cart's demand for the payment window; orders places the order, its
 //     suborders, its lines and its first event, and closes the cart, if every line is held and
 //     the total is the request's amount; payments opens the order's payment, for that total in
-//     the currency the buyer agreed to;
+//     the currency the buyer agreed to, and enqueues the durable workflow that takes it;
 //  2. orders reads the order placed under the key, payments its payment, and, when there is none,
 //     what the cart costs now (for PriceChanged to say).
 //
@@ -114,7 +114,8 @@ type Placed struct {
 // (CouponUnavailable, PartyLimitReached), inventory.AsRefusal (OutOfStock).
 //
 // Taking the money is not part of it (a provider cannot be called inside a transaction): the hold
-// lasts orders.PaymentWindow, and Payments.Advance moves the payment this returns on.
+// lasts orders.PaymentWindow, and the workflow enqueued with the order (internal/payflow) calls
+// Payments.Advance until the payment this returns is final.
 func (a *App) Checkout(ctx context.Context, tenant platform.TenantID, buyer int64,
 	r orders.Request) (Placed, error) {
 	var c checkout
@@ -178,8 +179,9 @@ func queueCheckout(p *sqlgen.Pipeline, tenant platform.TenantID, buyer int64,
 		_, err = inventory.In(p, tenant).Reserve(placing.Holder(), orders.PaymentWindow,
 			placing.Demand())
 		placing.Place()
-		payments.In(p, tenant).Open(placed, r.Due().Currency(), string(placing.Holder()),
-			orders.PaymentWindow)
+		pay := payments.In(p, tenant)
+		pay.Open(placed, r.Due().Currency(), string(placing.Holder()), orders.PaymentWindow)
+		pay.HandOver(placed)
 	})
 	c.order = orders.In(p, tenant).PlacedUnder(buyer, r.Key())
 	c.payment = payments.In(p, tenant).Of(placed)

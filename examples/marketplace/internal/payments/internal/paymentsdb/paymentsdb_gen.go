@@ -165,8 +165,7 @@ type Row struct {
 	CheckoutReference string
 	Provider          *string
 	ProviderPaymentID *string
-	ExpiresAt         time.Time
-	Overdue           bool
+	LeftUs            int64
 }
 
 // Event is a row of the statements that return it. A field the call did not fill holds its zero value:
@@ -457,9 +456,8 @@ const (
 	IntentOfColCheckoutReference IntentOfCols = 1 << 5
 	IntentOfColProvider          IntentOfCols = 1 << 6
 	IntentOfColProviderPaymentID IntentOfCols = 1 << 7
-	IntentOfColExpiresAt         IntentOfCols = 1 << 8
-	IntentOfColOverdue           IntentOfCols = 1 << 9
-	IntentOfColsAll              IntentOfCols = (1 << 10) - 1
+	IntentOfColLeftUs            IntentOfCols = 1 << 8
+	IntentOfColsAll              IntentOfCols = (1 << 9) - 1
 )
 
 type paramsIntentOf struct {
@@ -472,7 +470,7 @@ var descIntentOf = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:      "IntentOf",
 	Package:   "paymentsdb",
 	StmtVerb:  genrt.VerbSelect,
-	StaticSQL: "SELECT i.public_id, i.status, i.version, i.amount_minor, i.currency, i.checkout_reference, i.provider, i.provider_payment_id, i.expires_at, i.expires_at <= statement_timestamp() AS overdue\nFROM payments.intents i\nWHERE i.tenant_id = $1 AND i.public_id = $2",
+	StaticSQL: "SELECT i.public_id, i.status, i.version, i.amount_minor, i.currency, i.checkout_reference, i.provider, i.provider_payment_id, (extract(epoch FROM i.expires_at - statement_timestamp()) * 1000000)::int8\n         AS left_us\nFROM payments.intents i\nWHERE i.tenant_id = $1 AND i.public_id = $2",
 	Segments:  []string{"SELECT ", "\n", "FROM payments.intents i\nWHERE i.tenant_id = ", " AND i.public_id = ", "", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotSelectCols},
@@ -481,8 +479,8 @@ var descIntentOf = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotSelectGuardHaving},
 	},
-	SelectColExprs: []string{"i.public_id", "i.status", "i.version", "i.amount_minor", "i.currency", "i.checkout_reference", "i.provider", "i.provider_payment_id", "i.expires_at", "i.expires_at <= statement_timestamp() AS overdue"},
-	ResultCols:     []string{"public_id", "status", "version", "amount_minor", "currency", "checkout_reference", "provider", "provider_payment_id", "expires_at", "overdue"},
+	SelectColExprs: []string{"i.public_id", "i.status", "i.version", "i.amount_minor", "i.currency", "i.checkout_reference", "i.provider", "i.provider_payment_id", "(extract(epoch FROM i.expires_at - statement_timestamp()) * 1000000)::int8\n         AS left_us"},
+	ResultCols:     []string{"public_id", "status", "version", "amount_minor", "currency", "checkout_reference", "provider", "provider_payment_id", "left_us"},
 })
 
 func expandIntentOfParams(dst *[]any, dialect genrt.Dialect, p paramsIntentOf) error {
@@ -534,7 +532,7 @@ func IntentOfQuery(tenantID int64, payment platform.PublicID, selectCols ...Inte
 func scanIntentOfRow(scanner interface{ Scan(...any) error }, dst *Row, colMask uint64) error {
 	_ = colMask
 	var item Row
-	var scanBuf [10]any
+	var scanBuf [9]any
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
@@ -573,11 +571,7 @@ func scanIntentOfRow(scanner interface{ Scan(...any) error }, dst *Row, colMask 
 		scanCount++
 	}
 	if (effMask & (1 << 8)) != 0 {
-		scanBuf[scanCount] = &item.ExpiresAt
-		scanCount++
-	}
-	if (effMask & (1 << 9)) != 0 {
-		scanBuf[scanCount] = &item.Overdue
+		scanBuf[scanCount] = &item.LeftUs
 		scanCount++
 	}
 	scanSlice := scanBuf[:scanCount]
@@ -641,6 +635,157 @@ func (pl *Pipeline) IntentOf(tenantID int64, payment platform.PublicID, selectCo
 		func(rs genrt.RowScanner, dst *Row) error { return scanIntentOfRow(rs, dst, colMask) },
 	)
 	return (*sqlgen.RowFuture[Row])(fut)
+}
+
+type paramsHandOver struct {
+	Workflow string
+	Queue    string
+	Version  int32
+	TenantID int64
+	Order    sqlgen.Query
+}
+
+var descHandOver = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:     "HandOver",
+	Package:  "paymentsdb",
+	StmtVerb: genrt.VerbSelect,
+	Segments: []string{"SELECT dbos.enqueue_workflow(\n         workflow_name => ", ",\n         queue_name => ", ",\n         positional_args => ARRAY[json_build_object('v', CAST(", " AS int),\n           'tenant', i.tenant_id, 'payment', i.public_id)],\n         workflow_id => 'pay:' || i.tenant_id || ':' || i.public_id) AS workflow_id\n", "FROM payments.intents i\nWHERE i.tenant_id = ", "\n  AND i.order_id IN (SELECT o.order_id FROM (", ") AS o)", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotQuery},
+		{Kind: genrt.SlotSelectGuardHaving},
+	},
+	ResultCols: []string{"workflow_id"},
+	ResultExpr: "dbos.enqueue_workflow(\n         workflow_name => ,\n         queue_name => ,\n         positional_args => ARRAY[json_build_object('v', CAST( AS int),\n           'tenant', i.tenant_id, 'payment', i.public_id)],\n         workflow_id => 'pay:' || i.tenant_id || ':' || i.public_id)",
+	NumSubs:    1,
+})
+
+func expandHandOverParams(dst *[]any, dialect genrt.Dialect, p paramsHandOver) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.Workflow)
+	*dst = append(*dst, p.Queue)
+	*dst = append(*dst, p.Version)
+	*dst = append(*dst, p.TenantID)
+	if err := genrt.AppendQueryArgs(&p.Order, dst, sqlEngine, "paymentsdb.HandOver", "Order"); err != nil {
+		return err
+	}
+	return nil
+}
+
+func expandHandOverArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandHandOverParams(dst, dialect, params.(paramsHandOver))
+}
+
+func computeHandOverKey(p paramsHandOver) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 9
+	var d0 uint64
+	d0 = genrt.QueryShapeTag(p.Order)
+	vk := genrt.MakeVariantKey(descHandOver.StmtID, colMask, flagMask, orderKey, d0)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// HandOverQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func HandOverQuery(workflow string, queue string, version int32, tenantID int64, order sqlgen.Query) sqlgen.Query {
+	p := paramsHandOver{
+		Workflow: workflow,
+		Queue:    queue,
+		Version:  version,
+		TenantID: tenantID,
+		Order:    order,
+	}
+	_, colMask, flagMask, _ := computeHandOverKey(p)
+	var subsBuf [1]sqlgen.Query
+	subsBuf[0] = p.Order
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	return genrt.NewQuery(descHandOver, in, p, expandHandOverArgs)
+}
+
+func scanHandOverRow(scanner interface{ Scan(...any) error }, dst *string, colMask uint64) error {
+	_ = colMask
+	var item string
+	scanDest := [1]any{&item}
+	scanSlice := scanDest[:1]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) HandOver(ctx context.Context, workflow string, queue string, version int32, tenantID int64, order sqlgen.Query) (string, error) {
+	var zero string
+	p := paramsHandOver{
+		Workflow: workflow,
+		Queue:    queue,
+		Version:  version,
+		TenantID: tenantID,
+		Order:    order,
+	}
+	vk, colMask, flagMask, approxArgs := computeHandOverKey(p)
+	_ = colMask
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
+	if err := expandHandOverParams(argBuf, sqlDialect, p); err != nil {
+		return zero, err
+	}
+	var subsBuf [1]sqlgen.Query
+	subsBuf[0] = p.Order
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descHandOver.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descHandOver, &in, (*argBuf)...)
+	if err != nil {
+		return zero, err
+	}
+	var item string
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanHandOverRow(sqlRow, &item, colMask))
+	_ = ms.Release()
+	if err != nil {
+		return zero, err
+	}
+	return item, nil
+}
+
+func (pl *Pipeline) HandOver(workflow string, queue string, version int32, tenantID int64, order sqlgen.Query) *sqlgen.RowFuture[string] {
+	p := paramsHandOver{
+		Workflow: workflow,
+		Queue:    queue,
+		Version:  version,
+		TenantID: tenantID,
+		Order:    order,
+	}
+	vk, colMask, flagMask, approxArgs := computeHandOverKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandHandOverParams(argBuf, sqlDialect, p)
+	var subsBuf [1]sqlgen.Query
+	subsBuf[0] = p.Order
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	fut := genrt.QueueRow(pl.p, descHandOver.StmtID, descHandOver, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *string) error { return scanHandOverRow(rs, dst, colMask) },
+	)
+	return (*sqlgen.RowFuture[string])(fut)
 }
 
 type paramsPaymentOf struct {
