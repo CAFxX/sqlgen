@@ -7,64 +7,11 @@ package genrt
 // statement is given a new text, which no connection holds anything for.
 
 import (
-	"errors"
 	"math/rand/v2"
-	"reflect"
 	"slices"
 	"strconv"
-	"strings"
 	"sync/atomic"
 )
-
-// staleRoutines names, per SQLSTATE of a stale statement, the PostgreSQL routines that raise it while
-// looking a statement or its plan up, before anything of it runs.
-var staleRoutines = map[string][]string{
-	"0A000": {"RevalidateCachedQuery"},                       // the plan cache: the result type changed
-	"26000": {"FetchPreparedStatement", "exec_bind_message"}, // the prepared statement is gone
-}
-
-// staleStatement classifies err. stale: it looks like the complaint about a stale statement (the SQLSTATE,
-// and for 0A000, which covers many things, the plan cache's own), so that the statement is not to be used
-// again. unexecuted: it also proves that the server rejected the statement before running it, which takes
-// the routine that raised it. The code and message alone do not: a procedure that committed some work may
-// raise them (CockroachDB reports nothing that tells the two apart). An error raised inside a function (it
-// has a context) is neither: the statement did start.
-func staleStatement(err error) (stale, unexecuted bool) {
-	var st interface{ SQLState() string }
-	if !errors.As(err, &st) {
-		return false, false
-	}
-	state := st.SQLState()
-	routines, ok := staleRoutines[state]
-	if !ok || errorField(st, "Where") != "" {
-		return false, false
-	}
-	unexecuted = slices.Contains(routines, errorField(st, "Routine")) // unlike the message, never translated
-	stale = unexecuted || state == "26000" || strings.Contains(err.Error(), "cached plan must not change result type")
-	return stale, unexecuted
-}
-
-// isRejectedUnexecuted reports whether err proves that a stale statement was rejected before running.
-func isRejectedUnexecuted(err error) bool {
-	_, unexecuted := staleStatement(err)
-	return unexecuted
-}
-
-// errorField returns the string field name of the driver error e (pgconn.PgError, pq.Error: types the
-// runtime does not import), "" when it has none. Only used on error paths.
-func errorField(e any, name string) string {
-	v := reflect.ValueOf(e)
-	if v.Kind() == reflect.Pointer {
-		v = v.Elem()
-	}
-	if v.Kind() != reflect.Struct {
-		return ""
-	}
-	if f := v.FieldByName(name); f.IsValid() && f.Kind() == reflect.String {
-		return f.String()
-	}
-	return ""
-}
 
 const replanMarker = "\n/* sqlgen:replan "
 

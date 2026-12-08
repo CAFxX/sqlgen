@@ -44,7 +44,6 @@ package genrt
 
 import (
 	"cmp"
-	"errors"
 	"strconv"
 	"strings"
 )
@@ -102,8 +101,8 @@ func (s *TryStep) Caught(err error) bool {
 
 // raisedOnPurpose reports whether err is the error a statement of sqlgen's raises on purpose with marker.
 func raisedOnPurpose(err error, marker string) bool {
-	var st interface{ SQLState() string }
-	return errors.As(err, &st) && st.SQLState() == "22P02" && strings.Contains(err.Error(), marker)
+	state, _ := sqlState(err)
+	return state == "22P02" && strings.Contains(err.Error(), marker)
 }
 
 // WireTry is what an operation of a pipeline with Try blocks carries for its wire driver (PipelineOp.Try), when

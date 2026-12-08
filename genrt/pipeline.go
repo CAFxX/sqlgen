@@ -1127,8 +1127,7 @@ func TranslateWireError(op *PipelineOp, err error) error {
 	if op.overflowGuard {
 		return translateOverflowGuard(op, err)
 	}
-	var st interface{ SQLState() string }
-	if errors.As(err, &st) && st.SQLState() != "22P02" {
+	if state, ok := sqlState(err); ok && state != "22P02" {
 		op.Err = err
 		return err
 	}
@@ -1203,11 +1202,9 @@ func translateRefError(op *PipelineOp, msg string) *ArgError {
 // possible failure is the constant integer overflow ABS(-9223372036854775808): there is no marker, so an
 // overflow of that class on a guarded operation is taken to be the guard.
 func translateOverflowGuard(op *PipelineOp, err error) error {
-	isOverflow := false
-	var st interface{ SQLState() string }
-	if errors.As(err, &st) && st.SQLState() == "22003" {
-		isOverflow = true
-	} else {
+	state, _ := sqlState(err)
+	isOverflow := state == "22003"
+	if !isOverflow {
 		msg := strings.ToLower(err.Error())
 		isOverflow = strings.Contains(msg, "sqlstate 22003") ||
 			strings.Contains(msg, "integer overflow") ||
@@ -2689,90 +2686,6 @@ func TxIsolation(level sql.IsolationLevel) TxOption {
 // TxReadOnly is sqlgen.ReadOnly: a read-only transaction.
 func TxReadOnly() TxOption {
 	return func(cfg txCfg) txCfg { return cfg.with(txOptionReadOnly) }
-}
-
-// neverRetried: errors after which running the work again is wrong whatever else they carry.
-func neverRetried(err error) bool {
-	return errors.Is(err, context.Canceled) ||
-		errors.Is(err, context.DeadlineExceeded) ||
-		errors.Is(err, ErrAssertionFailed) ||
-		errors.Is(err, ErrCommittedResultUnreadable) ||
-		errors.Is(err, ErrCommitOutcomeUnknown)
-}
-
-// IsRetryableTxError classifies err, which a database call returned: whether it is a transient deadlock, lock
-// timeout, serialization failure or (before the commit) lost connection (go-sql-driver's ErrInvalidConn and pgx's
-// ErrConnClosed included). Transport drops during Commit are never retried. It reads message texts and treats
-// every net.Error as the database connection's, so it must not be given an application's error; InTx and
-// PipelineTx apply it only to what their own calls returned.
-func IsRetryableTxError(err error, duringCommit bool) bool {
-	if err == nil || neverRetried(err) {
-		return false
-	}
-	// Ahead of the COMMIT a lost connection takes the transaction with it and nothing of it is kept; a COMMIT may
-	// have been processed before the connection broke.
-	if isConnectionError(err) {
-		return !duringCommit
-	}
-
-	// Structured codes first (errors.As walks wrapped errors, e.g. fmt.Errorf("...: %w", err)).
-	var st interface{ SQLState() string }
-	if errors.As(err, &st) {
-		switch st.SQLState() {
-		case "40001", "40P01", "55P03":
-			return true
-		}
-	}
-	var cd interface{ Code() int }
-	if errors.As(err, &cd) {
-		code := cd.Code()
-		if retryableMySQLNumber(code) {
-			return true
-		}
-		if lowByte := code & 0xFF; lowByte == 5 || lowByte == 6 { // SQLITE_BUSY / SQLITE_LOCKED (+ extended codes)
-			return true
-		}
-	}
-	var num interface{ Number() uint16 }
-	if errors.As(err, &num) {
-		if retryableMySQLNumber(int(num.Number())) {
-			return true
-		}
-	}
-
-	// Drivers that expose codes as struct fields rather than methods (go-sql-driver/mysql's
-	// MySQLError.Number / .SQLState) are recognised by their stable message text.
-	// Only unambiguous driver phrasing: a bare "40001" or "deadlock" would also match data values in
-	// permanent errors (e.g. "Duplicate entry '40001' for key ...") and make RunTxWithRetry re-run a
-	// transaction that can never succeed.
-	msg := strings.ToLower(err.Error())
-	for _, marker := range transientErrorMarkers {
-		if strings.Contains(msg, marker) {
-			return true
-		}
-	}
-	return false
-}
-
-// retryableMySQLNumber: MySQL/MariaDB error numbers that are transient and safe to retry: 1213 deadlock,
-// 1205 lock wait timeout, MariaDB's 1020 (record changed since last read), and TiDB's 9007 (write conflict, "try again later") and 8022 ("KV error safe to
-// retry", raised at commit).
-func retryableMySQLNumber(n int) bool {
-	switch n {
-	case 1213, 1205, 1020, 9007, 8022:
-		return true
-	}
-	return false
-}
-
-var transientErrorMarkers = []string{
-	"sqlstate 40001", "sqlstate 40p01", "sqlstate 55p03", // PostgreSQL / CockroachDB
-	"deadlock detected", "could not serialize access", "restart transaction", // PostgreSQL / CockroachDB
-	"error 1213 (", "error 1205 (", // MySQL / MariaDB: deadlock, lock wait timeout
-	"error 9007 (", "error 8022 (", "[try again later]", // TiDB: write conflict, KV error safe to retry
-	"deadlock found when trying to get lock", "lock wait timeout exceeded",
-	"record has changed since last read",                                             // MariaDB 11.6+ (innodb_snapshot_isolation): error 1020, "try restarting transaction"
-	"sqlite_busy", "sqlite_locked", "database is locked", "database table is locked", // SQLite
 }
 
 // txOptions returns the options to begin the transaction with: given (the *sql.TxOptions of the generated
