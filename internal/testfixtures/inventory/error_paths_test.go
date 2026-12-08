@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/CAFxX/sqlgen/runtime"
-	"github.com/CAFxX/sqlgen/runtime/rt"
+	"github.com/CAFxX/sqlgen"
+	"github.com/CAFxX/sqlgen/genrt"
 )
 
 // openSQLite is a database of one connection, with the schema statements applied.
@@ -51,7 +51,7 @@ func TestDatabaseErrorsAreReportedByEveryCallShape(t *testing.T) {
 		if closed {
 			_ = db.Close()
 		}
-		q := New(db, runtime.WithMaxBatchParams(1)) // one row per statement: 3 rows are three chunks
+		q := New(db, sqlgen.WithMaxBatchParams(1)) // one row per statement: 3 rows are three chunks
 		t.Cleanup(func() { _ = q.Close() })
 		return q
 	}
@@ -158,7 +158,7 @@ func TestFailedImplicitCommitIsReported(t *testing.T) {
 		CREATE TRIGGER t1 AFTER INSERT ON order_items BEGIN INSERT INTO child VALUES (1); END;
 		CREATE TRIGGER t2 AFTER INSERT ON archived_orders BEGIN INSERT INTO child VALUES (1); END;
 		CREATE TRIGGER t3 AFTER DELETE ON orders BEGIN INSERT INTO child VALUES (1); END`)
-	q := New(db, runtime.WithMaxBatchParams(1)) // one row per statement: two rows are two chunks
+	q := New(db, sqlgen.WithMaxBatchParams(1)) // one row per statement: two rows are two chunks
 	t.Cleanup(func() { _ = q.Close() })
 	_, items := q.InsertOrderItems(ctx, []NewOrderItem{{OrderID: 1}, {OrderID: 2}})
 	_, archive := q.InsertArchivedOrders(ctx, []ArchivedOrderRow{{ID: 1}, {ID: 2}})
@@ -186,18 +186,18 @@ func TestDeleteStreamReportsItsErrors(t *testing.T) {
 	db := openSQLite(t, ":memory:") // no tables: every chunk fails
 	boom := errors.New("boom")
 	for _, limit := range []int{1, 100} { // a chunk flushed while the source is read, or after it ended
-		q := New(db, runtime.WithMaxBatchParams(limit))
+		q := New(db, sqlgen.WithMaxBatchParams(limit))
 		t.Cleanup(func() { _ = q.Close() })
 		_, source := q.DeleteFulfilledOrdersByIDsStream(ctx, func(yield func(int64, error) bool) { yield(0, boom) })
 		if source != boom {
 			t.Errorf("limit %d, source error: %v", limit, source)
 		}
-		_, chunk := q.DeleteFulfilledOrdersByIDsStream(ctx, runtime.FromSlice([]int64{1, 2}))
+		_, chunk := q.DeleteFulfilledOrdersByIDsStream(ctx, sqlgen.FromSlice([]int64{1, 2}))
 		if chunk == nil || !strings.Contains(chunk.Error(), "no such table") {
 			t.Errorf("limit %d, failed chunk: %v", limit, chunk)
 		}
-		_, empty := q.DeleteFulfilledOrdersByIDsStream(ctx, runtime.FromSlice([]int64(nil)))
-		if !errors.Is(empty, runtime.ErrEmptySliceParam) {
+		_, empty := q.DeleteFulfilledOrdersByIDsStream(ctx, sqlgen.FromSlice([]int64(nil)))
+		if !errors.Is(empty, sqlgen.ErrEmptySliceParam) {
 			t.Errorf("limit %d, empty source: %v", limit, empty)
 		}
 	}
@@ -209,13 +209,13 @@ func TestCollectionTooLargeForOneStatement(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	db := openSQLite(t, ":memory:", SchemaDDL)
-	small := New(db, runtime.WithMaxBatchParams(2)) // one key of two columns
+	small := New(db, sqlgen.WithMaxBatchParams(2)) // one key of two columns
 	t.Cleanup(func() { _ = small.Close() })
 	keys := make([]SKUKey, 2)
 	_, plain := small.GetInventoryBySKUs(ctx, keys)
 	for shape, err := range map[string]error{"plain": plain, "Seq": drain(small.GetInventoryBySKUsSeq(ctx, keys))} {
-		if !errors.Is(err, runtime.ErrCollectionTooLarge) {
-			t.Errorf("GetInventoryBySKUs, %s: err = %v, want runtime.ErrCollectionTooLarge", shape, err)
+		if !errors.Is(err, sqlgen.ErrCollectionTooLarge) {
+			t.Errorf("GetInventoryBySKUs, %s: err = %v, want sqlgen.ErrCollectionTooLarge", shape, err)
 		}
 	}
 	const n = 40_000 // beyond SQLite's parameters of one statement
@@ -227,9 +227,9 @@ func TestCollectionTooLargeForOneStatement(t *testing.T) {
 	} {
 		p := small.Pipeline(ctx)
 		queue(p)
-		var tooLarge *runtime.CollectionTooLargeError
+		var tooLarge *sqlgen.CollectionTooLargeError
 		if err := p.Flush(); !errors.As(err, &tooLarge) || !strings.Contains(tooLarge.Statement, name) {
-			t.Errorf("%s: err = %v, want a *runtime.CollectionTooLargeError", name, err)
+			t.Errorf("%s: err = %v, want a *sqlgen.CollectionTooLargeError", name, err)
 		}
 	}
 }
@@ -249,8 +249,8 @@ func TestUnknownMaskBitsAreAnError(t *testing.T) {
 		"StreamFulfilledOrders":    streamed,
 		"StreamFulfilledOrdersSeq": drain(q.StreamFulfilledOrdersSeq(ctx, 1, 1<<63)),
 	} {
-		if !errors.Is(err, runtime.ErrInvalidArgument) {
-			t.Errorf("%s: err = %v, want runtime.ErrInvalidArgument", shape, err)
+		if !errors.Is(err, sqlgen.ErrInvalidArgument) {
+			t.Errorf("%s: err = %v, want sqlgen.ErrInvalidArgument", shape, err)
 		}
 	}
 }
@@ -277,7 +277,7 @@ func TestEmptyAndNilCollections(t *testing.T) {
 	if err := pl.Flush(); err != nil {
 		t.Fatal(err)
 	}
-	for name, f := range map[string]*runtime.ExecFuture{"InsertOrderItems": fItems, "InsertArchivedOrders": fArchived} {
+	for name, f := range map[string]*sqlgen.ExecFuture{"InsertOrderItems": fItems, "InsertArchivedOrders": fArchived} {
 		res, err := f.Result()
 		if err != nil {
 			t.Fatalf("%s(nil) = %v", name, err)
@@ -287,21 +287,21 @@ func TestEmptyAndNilCollections(t *testing.T) {
 		}
 	}
 
-	if _, err := q.DeleteFulfilledOrdersByIDs(ctx, nil); !errors.Is(err, runtime.ErrEmptySliceParam) {
+	if _, err := q.DeleteFulfilledOrdersByIDs(ctx, nil); !errors.Is(err, sqlgen.ErrEmptySliceParam) {
 		t.Fatalf("DeleteFulfilledOrdersByIDs(nil) = %v", err)
 	}
-	if _, err := q.DeleteFulfilledOrdersByIDsStream(ctx, runtime.FromSlice([]int64(nil))); !errors.Is(err, runtime.ErrEmptySliceParam) {
+	if _, err := q.DeleteFulfilledOrdersByIDsStream(ctx, sqlgen.FromSlice([]int64(nil))); !errors.Is(err, sqlgen.ErrEmptySliceParam) {
 		t.Fatalf("DeleteFulfilledOrdersByIDsStream(empty) = %v", err)
 	}
-	if _, err := q.DeleteFulfilledOrdersByIDsStream(ctx, nil); !errors.Is(err, runtime.ErrNilArgument) {
+	if _, err := q.DeleteFulfilledOrdersByIDsStream(ctx, nil); !errors.Is(err, sqlgen.ErrNilArgument) {
 		t.Fatalf("DeleteFulfilledOrdersByIDsStream(nil) = %v", err)
 	}
-	if res, err := q.DeleteFulfilledOrdersByIDsStream(ctx, runtime.FromSlice([]int64{998, 999})); err != nil {
+	if res, err := q.DeleteFulfilledOrdersByIDsStream(ctx, sqlgen.FromSlice([]int64{998, 999})); err != nil {
 		t.Fatalf("DeleteFulfilledOrdersByIDsStream = %v", err)
 	} else if n, _ := res.RowsAffected(); n != 0 {
 		t.Fatalf("DeleteFulfilledOrdersByIDsStream deleted %d unknown orders", n)
 	}
-	if _, err := q.GetInventoryBySKUs(ctx, nil); !errors.Is(err, runtime.ErrEmptySliceParam) {
+	if _, err := q.GetInventoryBySKUs(ctx, nil); !errors.Is(err, sqlgen.ErrEmptySliceParam) {
 		t.Fatalf("GetInventoryBySKUs(nil) = %v", err)
 	}
 	_, itemsStream := q.InsertOrderItemsStream(ctx, nil)
@@ -312,8 +312,8 @@ func TestEmptyAndNilCollections(t *testing.T) {
 		"InTx":                       q.InTx(ctx, nil, nil),
 		"PipelineTx":                 q.PipelineTx(ctx, nil, nil),
 	} {
-		if !errors.Is(err, runtime.ErrNilArgument) {
-			t.Errorf("%s(nil): err = %v, want runtime.ErrNilArgument", name, err)
+		if !errors.Is(err, sqlgen.ErrNilArgument) {
+			t.Errorf("%s(nil): err = %v, want sqlgen.ErrNilArgument", name, err)
 		}
 	}
 
@@ -322,20 +322,20 @@ func TestEmptyAndNilCollections(t *testing.T) {
 	unsorted := []SKUKey{{WarehouseID: 2, SKU: "Z"}, {WarehouseID: 1, SKU: "B"}, {WarehouseID: 1, SKU: "A"}}
 	qq := GetInventoryBySKUsQuery(unsorted)
 	var args []any
-	if err := rt.AppendQueryArgs(&qq, &args, rt.EngineSQLite, "test.S", "q"); err != nil {
+	if err := genrt.AppendQueryArgs(&qq, &args, genrt.EngineSQLite, "test.S", "q"); err != nil {
 		t.Fatal(err)
 	}
 	if want := []any{int64(1), "A", int64(1), "B", int64(2), "Z"}; !slices.Equal(args, want) {
 		t.Fatalf("expanded args = %v, want %v", args, want)
 	}
 	empty := GetInventoryBySKUsQuery(nil)
-	if err := rt.AppendQueryArgs(&empty, &args, rt.EngineSQLite, "test.S", "q"); !errors.Is(err, runtime.ErrEmptySliceParam) {
+	if err := genrt.AppendQueryArgs(&empty, &args, genrt.EngineSQLite, "test.S", "q"); !errors.Is(err, sqlgen.ErrEmptySliceParam) {
 		t.Fatalf("expanding an empty tuple slice = %v", err)
 	}
 	pl = q.Pipeline(ctx)
 	pl.DeleteFulfilledOrdersByIDs([]int64{9, 3, 5})
 	pl.DeleteFulfilledOrdersByIDs(nil)
-	if err := pl.Flush(); !errors.Is(err, runtime.ErrEmptySliceParam) {
+	if err := pl.Flush(); !errors.Is(err, sqlgen.ErrEmptySliceParam) {
 		t.Fatalf("Flush with an empty IN list = %v", err)
 	}
 }

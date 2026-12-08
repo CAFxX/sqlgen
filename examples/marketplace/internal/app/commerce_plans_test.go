@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/app"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/inventory"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/orders"
@@ -12,7 +13,6 @@ import (
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/pricing"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/seed"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/testpg"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // What pricing, inventory and orders read must not depend on what the planner knows of the
@@ -37,9 +37,9 @@ func TestCommerceWorkGrowsWithTheDataWhateverThePlannerKnows(t *testing.T) {
 		(SELECT count(*) FROM inventory.stock_movements WHERE tenant_id = $1) +
 		(SELECT count(*) FROM inventory.reservations WHERE tenant_id = $1)`,
 		func(t *testing.T, d *testpg.DB, tn seed.Tenant,
-			run func(string, bool, func(*runtime.Pipeline))) {
+			run func(string, bool, func(*sqlgen.Pipeline))) {
 			for name, read := range commerceReads(t, d, tn) {
-				run(name, true, func(p *runtime.Pipeline) {
+				run(name, true, func(p *sqlgen.Pipeline) {
 					if err := read(p); err != nil {
 						t.Errorf("%s: %v", name, err)
 					}
@@ -50,7 +50,7 @@ func TestCommerceWorkGrowsWithTheDataWhateverThePlannerKnows(t *testing.T) {
 }
 
 // readCase queues the reads of one use of a module.
-type readCase func(p *runtime.Pipeline) error
+type readCase func(p *sqlgen.Pipeline) error
 
 // commerceReads are the reads of pricing and inventory.
 func commerceReads(tb testing.TB, d *testpg.DB, tn seed.Tenant) map[string]readCase {
@@ -69,13 +69,13 @@ func commerceReads(tb testing.TB, d *testpg.DB, tn seed.Tenant) map[string]readC
 	stocked, item := stockedVariants(tb, d.Open(tb, platform.RoleOperator, false), tn.ID)
 	now := time.Now()
 	quote := func(at time.Time, listings []int64) readCase {
-		return func(p *runtime.Pipeline) error {
+		return func(p *sqlgen.Pipeline) error {
 			_, err := pricing.In(p, tn.ID).Quote(pricing.At(at), listings)
 			return err
 		}
 	}
 	stock := func(variants []int64) readCase {
-		return func(p *runtime.Pipeline) error {
+		return func(p *sqlgen.Pipeline) error {
 			_, err := inventory.In(p, tn.ID).StockOf(variants)
 			return err
 		}
@@ -85,29 +85,29 @@ func commerceReads(tb testing.TB, d *testpg.DB, tn seed.Tenant) map[string]readC
 		"a quote of one listing":         quote(now, some[:1]),
 		"a quote in the past":            quote(now.Add(-30*24*time.Hour), some),
 		"a quote before the first price": quote(now.Add(-5*365*24*time.Hour), some),
-		"price history": func(p *runtime.Pipeline) error {
+		"price history": func(p *sqlgen.Pipeline) error {
 			pricing.In(p, tn.ID).PriceHistory(history, pricing.MaxPage)
 			return nil
 		},
-		"promotions": func(p *runtime.Pipeline) error {
+		"promotions": func(p *sqlgen.Pipeline) error {
 			pricing.In(p, tn.ID).Promotions(0, pricing.MaxPage)
 			return nil
 		},
-		"a coupon": func(p *runtime.Pipeline) error {
+		"a coupon": func(p *sqlgen.Pipeline) error {
 			pricing.In(p, tn.ID).Coupon(code)
 			return nil
 		},
 		"the stock of many variants": stock(stocked),
 		"the stock of one variant":   stock(stocked[:1]),
-		"reconciliation": func(p *runtime.Pipeline) error {
+		"reconciliation": func(p *sqlgen.Pipeline) error {
 			inventory.In(p, tn.ID).Reconcile(0, inventory.MaxPage)
 			return nil
 		},
-		"the ledger of an item": func(p *runtime.Pipeline) error {
+		"the ledger of an item": func(p *sqlgen.Pipeline) error {
 			inventory.In(p, tn.ID).Ledger(item, 0, inventory.MaxPage)
 			return nil
 		},
-		"the reservations of a holder": func(p *runtime.Pipeline) error {
+		"the reservations of a holder": func(p *sqlgen.Pipeline) error {
 			inventory.In(p, tn.ID).ReservationsOf(holder)
 			return nil
 		},
@@ -117,7 +117,7 @@ func commerceReads(tb testing.TB, d *testpg.DB, tn seed.Tenant) map[string]readC
 // buyCart fills a cart of many lines with stock, reads its page, rehearses its checkout, places it
 // and reads the order's page.
 func buyCart(t *testing.T, d *testpg.DB, tn seed.Tenant,
-	run func(string, bool, func(*runtime.Pipeline))) {
+	run func(string, bool, func(*sqlgen.Pipeline))) {
 	t.Helper()
 	op := d.Open(t, platform.RoleOperator, false)
 	var buyer int64
@@ -153,7 +153,7 @@ func buyCart(t *testing.T, d *testpg.DB, tn seed.Tenant,
 		t.Fatal(err)
 	}
 	// the receipt is not measured: explained after it ran, it would be a receipt told twice
-	receive := func(p *runtime.Pipeline) error {
+	receive := func(p *sqlgen.Pipeline) error {
 		_, err := inventory.In(p, tn.ID).Receive(lines, "for the cart")
 		return err
 	}
@@ -161,8 +161,8 @@ func buyCart(t *testing.T, d *testpg.DB, tn seed.Tenant,
 	if err != nil {
 		t.Fatal(err)
 	}
-	var revision *runtime.RowFuture[int64]
-	run("filling a cart", false, func(p *runtime.Pipeline) {
+	var revision *sqlgen.RowFuture[int64]
+	run("filling a cart", false, func(p *sqlgen.Pipeline) {
 		for _, s := range sales {
 			var err error
 			if revision, err = orders.In(p, tn.ID).PutInCart(buyer, s.listing, 1); err != nil {
@@ -170,8 +170,8 @@ func buyCart(t *testing.T, d *testpg.DB, tn seed.Tenant,
 			}
 		}
 	})
-	var total *runtime.RowFuture[orders.CartTotal]
-	run("the cart page", true, func(p *runtime.Pipeline) {
+	var total *sqlgen.RowFuture[orders.CartTotal]
+	run("the cart page", true, func(p *sqlgen.Pipeline) {
 		ord := orders.In(p, tn.ID)
 		ord.Cart(buyer)
 		ord.CartLines(buyer)
@@ -197,13 +197,13 @@ func buyCart(t *testing.T, d *testpg.DB, tn seed.Tenant,
 	if err != nil {
 		t.Fatal(err)
 	}
-	var order *runtime.RowFuture[orders.Order]
-	checkout := func(p *runtime.Pipeline) {
+	var order *sqlgen.RowFuture[orders.Order]
+	checkout := func(p *sqlgen.Pipeline) {
 		if order, err = app.QueueCheckout(p, tn.ID, buyer, r); err != nil {
 			t.Fatal(err)
 		}
 	}
-	run("a checkout", false, func(p *runtime.Pipeline) {
+	run("a checkout", false, func(p *sqlgen.Pipeline) {
 		checkout(p)
 		p.Abort(testpg.Rehearsal)
 	})
@@ -212,7 +212,7 @@ func buyCart(t *testing.T, d *testpg.DB, tn seed.Tenant,
 	if err != nil {
 		t.Fatal(err)
 	}
-	run("the order page", true, func(p *runtime.Pipeline) {
+	run("the order page", true, func(p *sqlgen.Pipeline) {
 		ord := orders.In(p, tn.ID)
 		ord.Order(buyer, placed.PublicID)
 		ord.Suborders(buyer, placed.PublicID)

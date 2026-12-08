@@ -1,0 +1,23 @@
+package verify
+
+const (
+	Warning	Severity	= iota + 1
+	Error
+)
+func (f Finding) String() string
+func (s Severity) MarshalText() ([]byte, error)
+func (s Severity) String() string
+func Check(ctx context.Context, path, dsn string) ([]Finding, Summary, error)
+type Finding struct {
+	Severity	Severity	`json:"severity"`
+	File		string		`json:"file"`
+	Line		int		`json:"line"`
+	Statement	string		`json:"statement"`
+	Variant		string		`json:"variant,omitempty"`
+	Message		string		`json:"message"`
+}
+type Severity uint8
+type Summary struct {
+	Statements, Variants, Prepared	int
+	Errors, Warnings		int
+}

@@ -11,7 +11,7 @@ Moving money between accounts without losing or inventing any. It teaches:
 - **Ending a transaction on purpose** (`Abort`) with your own error, or committing a different
   outcome (a transfer refused for lack of funds is recorded).
 - **A transaction with Go code between the statements** (`InTx`), reusing the same queued writes.
-- **Retries** of serialization failures and deadlocks (`runtime.WithTxRetry`).
+- **Retries** of serialization failures and deadlocks (`sqlgen.WithTxRetry`).
 
 ## Idempotency
 
@@ -28,7 +28,7 @@ Every submission carries a key, and the ledger decides each key once per organiz
   whether one is frozen). To try again, submit under a new key.
 - A submission that fails (frozen or unknown account, a guard that refuses, a database error)
   rolls its claim back: the key is still free.
-- When nobody knows whether the `COMMIT` went through (`runtime.ErrCommitOutcomeUnknown`),
+- When nobody knows whether the `COMMIT` went through (`sqlgen.ErrCommitOutcomeUnknown`),
   submit again under the same key: it is decided now, or it was already (`ErrKeyUsed`). The
   ledger does not compare the two requests, so a key must belong to one request only.
 

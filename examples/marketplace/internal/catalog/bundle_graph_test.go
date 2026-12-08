@@ -8,11 +8,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/catalog"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/catalog/internal/catalogdb"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/testpg"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // ---- The guards of the bundle graph ----
@@ -88,7 +88,7 @@ func (g *graph) put(es ...edge) error {
 	if len(es) == 0 {
 		return nil
 	}
-	return g.app.Write(context.Background(), g.s.Tenant, func(p *runtime.Pipeline) error {
+	return g.app.Write(context.Background(), g.s.Tenant, func(p *sqlgen.Pipeline) error {
 		_, err := catalog.In(p, g.s.Tenant).ImportRelations(g.relations(es))
 		return err
 	})
@@ -559,7 +559,7 @@ func (g *graph) guardWork(t *testing.T) map[string]float64 {
 	t.Helper()
 	db, recorded := g.d.PlatformRecording(t, platform.RoleApp)
 	slugs := []string{g.slugs[0]}
-	if err := db.Read(context.Background(), g.s.Tenant, func(p *runtime.Pipeline) error {
+	if err := db.Read(context.Background(), g.s.Tenant, func(p *sqlgen.Pipeline) error {
 		pl := catalogdb.WrapPipeline(p)
 		tenant := int64(g.s.Tenant)
 		pl.BundleContainers(tenant, slugs, catalog.MaxBundleContainers)
@@ -729,7 +729,7 @@ func TestTheChecksOfABundleWriteReadSharedComponentsOnce(t *testing.T) {
 		}
 
 		db, recorded := g.d.PlatformRecording(t, platform.RoleApp)
-		if err := db.Read(context.Background(), g.s.Tenant, func(p *runtime.Pipeline) error {
+		if err := db.Read(context.Background(), g.s.Tenant, func(p *sqlgen.Pipeline) error {
 			catalogdb.WrapPipeline(p).BundleChecks(int64(g.s.Tenant), []string{g.slugs[x]},
 				catalog.MaxBundleContainers+1, catalog.MaxBundleDepth, catalog.MaxBundleLinks,
 				catalog.MaxBundleWalkLinks, catalog.MaxBundleQuantity)
@@ -844,8 +844,8 @@ func TestBundleChecksAgreeWithTheReadOfEachBundle(t *testing.T) {
 	tx, _ := testpg.BeginScoped(t, pool, g.s.Tenant, nil)
 	pl := catalogdb.New(pool).WithTx(tx).Pipeline(context.Background())
 	tenant := int64(g.s.Tenant)
-	verdicts := make([]*runtime.RowFuture[int32], len(all))
-	reads := make([]map[int]*runtime.SliceFuture[catalogdb.BundleComponent], len(all))
+	verdicts := make([]*sqlgen.RowFuture[int32], len(all))
+	reads := make([]map[int]*sqlgen.SliceFuture[catalogdb.BundleComponent], len(all))
 	for i, k := range all {
 		var slugs []string
 		for _, s := range k.slugs {
@@ -867,9 +867,9 @@ func TestBundleChecksAgreeWithTheReadOfEachBundle(t *testing.T) {
 		for _, s := range k.slugs {
 			up(s)
 		}
-		reads[i] = map[int]*runtime.SliceFuture[catalogdb.BundleComponent]{}
+		reads[i] = map[int]*sqlgen.SliceFuture[catalogdb.BundleComponent]{}
 		for b := range changed {
-			reads[i][b] = pl.BundleComponents(tenant, runtime.Val(g.ids[k.base+b]), k.links,
+			reads[i][b] = pl.BundleComponents(tenant, sqlgen.Val(g.ids[k.base+b]), k.links,
 				k.depth, k.quantity)
 		}
 	}

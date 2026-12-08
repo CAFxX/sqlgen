@@ -8,11 +8,11 @@ import (
 	goruntime "runtime"
 	"testing"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/internal/crosspkg/testdata/a"
 	"github.com/CAFxX/sqlgen/internal/crosspkg/testdata/b"
 	"github.com/CAFxX/sqlgen/internal/crosspkg/testdata/d"
 	"github.com/CAFxX/sqlgen/internal/crosspkg/testdata/e"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 func nameOf(t *testing.T, db *sql.DB, id int64) string {
@@ -89,7 +89,7 @@ func TestOperationsOfTwoPackagesInOnePipelineTx(t *testing.T) {
 		p.AddItem(1, "first") // item 3 has the name: a duplicate key
 		return nil
 	})
-	if err == nil || errors.Is(err, runtime.ErrAssertionFailed) {
+	if err == nil || errors.Is(err, sqlgen.ErrAssertionFailed) {
 		t.Fatalf("err = %v, want the database's duplicate key error", err)
 	}
 	if n1, n2 := nameOf(t, db, 1), nameOf(t, db, 2); n1 != "x" || n2 != "y-belif" {
@@ -112,11 +112,11 @@ func TestForwardingFromAnotherPipelineFails(t *testing.T) {
 	}
 	p2 := qa.Pipeline(ctx)
 	open := b.WrapPipeline(p2.Runtime()).CountGrp(1)
-	for name, n := range map[string]*runtime.RowFuture[int64]{"a pipeline that ran": ran, "another open pipeline": open} {
+	for name, n := range map[string]*sqlgen.RowFuture[int64]{"a pipeline that ran": ran, "another open pipeline": open} {
 		p := qa.Pipeline(ctx)
 		p.Touch("zz", 2)
 		p.SetGrp(n.Arg(), 1)
-		if err := p.Flush(); !errors.Is(err, runtime.ErrInvalidArgument) {
+		if err := p.Flush(); !errors.Is(err, sqlgen.ErrInvalidArgument) {
 			t.Errorf("%s: err = %v, want ErrInvalidArgument", name, err)
 		}
 	}
@@ -138,7 +138,7 @@ func TestViewLifecycle(t *testing.T) {
 	p := qa.Pipeline(ctx)
 	bv := b.WrapPipeline(p.Runtime())
 	bv.Touch("queued", 1)
-	if err := bv.Flush(); !errors.Is(err, runtime.ErrInvalidArgument) {
+	if err := bv.Flush(); !errors.Is(err, sqlgen.ErrInvalidArgument) {
 		t.Errorf("Flush on a view: err = %v, want ErrInvalidArgument", err)
 	}
 	if nameOf(t, db, 1) != "x" {
@@ -147,10 +147,10 @@ func TestViewLifecycle(t *testing.T) {
 	if err := p.Flush(); err != nil || nameOf(t, db, 1) != "x-bqueued" {
 		t.Fatalf("owner Flush: %v, name %q", err, nameOf(t, db, 1))
 	}
-	if _, err := bv.Touch("late", 1).Result(); !errors.Is(err, runtime.ErrPipelineRan) {
+	if _, err := bv.Touch("late", 1).Result(); !errors.Is(err, sqlgen.ErrPipelineRan) {
 		t.Errorf("view queued after Flush: err = %v, want ErrPipelineRan", err)
 	}
-	if _, err := b.WrapPipeline(p.Runtime()).Touch("late", 1).Result(); !errors.Is(err, runtime.ErrPipelineRan) {
+	if _, err := b.WrapPipeline(p.Runtime()).Touch("late", 1).Result(); !errors.Is(err, sqlgen.ErrPipelineRan) {
 		t.Errorf("view made after Flush: err = %v, want ErrPipelineRan", err)
 	}
 
@@ -158,7 +158,7 @@ func TestViewLifecycle(t *testing.T) {
 	if err := qa.PipelineTx(ctx, nil, func(p *a.Pipeline) error { kept = b.WrapPipeline(p.Runtime()); return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := kept.Touch("escaped", 1).Result(); !errors.Is(err, runtime.ErrPipelineRan) {
+	if _, err := kept.Touch("escaped", 1).Result(); !errors.Is(err, sqlgen.ErrPipelineRan) {
 		t.Errorf("view kept after PipelineTx: err = %v, want ErrPipelineRan", err)
 	}
 
@@ -180,7 +180,7 @@ func TestViewLifecycle(t *testing.T) {
 			build(p)
 			return nil
 		})
-		if !errors.Is(err, runtime.ErrInvalidArgument) {
+		if !errors.Is(err, sqlgen.ErrInvalidArgument) {
 			t.Errorf("%s: err = %v, want ErrInvalidArgument", name, err)
 		}
 	}
@@ -195,16 +195,16 @@ func TestViewOfAnotherEngineFails(t *testing.T) {
 	t.Parallel()
 	db := openDB(t)
 	qa := a.New(db)
-	for name, queue := range map[string]func(p *runtime.Pipeline){
-		"postgres": func(p *runtime.Pipeline) { d.WrapPipeline(p).Touch("d", 2) },
-		"mysql":    func(p *runtime.Pipeline) { e.WrapPipeline(p).Touch("e", 2) },
+	for name, queue := range map[string]func(p *sqlgen.Pipeline){
+		"postgres": func(p *sqlgen.Pipeline) { d.WrapPipeline(p).Touch("d", 2) },
+		"mysql":    func(p *sqlgen.Pipeline) { e.WrapPipeline(p).Touch("e", 2) },
 	} {
 		err := qa.PipelineTx(context.Background(), nil, func(p *a.Pipeline) error {
 			p.Touch("before", 1)
 			queue(p.Runtime())
 			return nil
 		})
-		if !errors.Is(err, runtime.ErrInvalidArgument) {
+		if !errors.Is(err, sqlgen.ErrInvalidArgument) {
 			t.Errorf("%s view on a sqlite pipeline: err = %v, want ErrInvalidArgument", name, err)
 		}
 	}

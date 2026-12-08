@@ -12,8 +12,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/ledger"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // open is a new ledger on a database file that several connections can use at once. SQLite has one
@@ -94,7 +94,7 @@ func (m *model) transfer(t ledger.Transfer) (bool, error) {
 	case t.Key == "" || t.AmountCents <= 0 || t.From == t.To:
 		return false, ledger.ErrInvalidTransfer
 	case !fromOK || !toOK:
-		return false, runtime.ErrAssertionFailed
+		return false, sqlgen.ErrAssertionFailed
 	case m.spent[keyID{t.OrgID, t.Key}]:
 		return false, ledger.ErrKeyUsed
 	case m.frozen[from] || m.frozen[to]:
@@ -121,7 +121,7 @@ func (m *model) sweep(org, fromID, toID int64, key string) (int64, error) {
 	case m.spent[keyID{org, key}]:
 		return 0, ledger.ErrKeyUsed
 	case cents > 0 && (!toOK || m.frozen[from] || m.frozen[to]):
-		return 0, runtime.ErrAssertionFailed
+		return 0, sqlgen.ErrAssertionFailed
 	}
 	m.spent[keyID{org, key}] = true
 	if cents > 0 {
@@ -167,7 +167,7 @@ func TestRandomSubmissions(t *testing.T) {
 					if _, ok := m.balance[accountID{org, from}]; ok {
 						m.frozen[accountID{org, from}] = true
 					} else {
-						wantErr = runtime.ErrAssertionFailed
+						wantErr = sqlgen.ErrAssertionFailed
 					}
 				case n < 12:
 					call = fmt.Sprintf("Sweep(%d, %d, %d, %q)", org, from, to, key)

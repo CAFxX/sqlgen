@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/CAFxX/sqlgen/cmd/sqlgen-verify/verify"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/testpg"
-	"github.com/CAFxX/sqlgen/verify"
 )
 
 func TestMain(m *testing.M) { os.Exit(testpg.Run(m)) }

@@ -5,15 +5,15 @@ import (
 	"database/sql"
 	"testing"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/pricing"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/pricing/internal/pricingdb"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/testpg"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // open is a pipeline of the module's generated package over the transaction, and its Flush.
-func (w *world) open(tx *sql.Tx) (*runtime.Pipeline, func() error) {
+func (w *world) open(tx *sql.Tx) (*sqlgen.Pipeline, func() error) {
 	pl := pricingdb.New(w.app.SQL()).WithTx(tx).Pipeline(context.Background())
 	return pl.Runtime(), pl.Flush
 }
@@ -21,7 +21,7 @@ func (w *world) open(tx *sql.Tx) (*runtime.Pipeline, func() error) {
 // race runs first's operations in a transaction that stays open, then second's in another one,
 // which must wait for the first: the first is committed then, and race returns what became of the
 // second (see testpg.Race).
-func (w *world) race(t *testing.T, first, second func(*runtime.Pipeline)) error {
+func (w *world) race(t *testing.T, first, second func(*sqlgen.Pipeline)) error {
 	t.Helper()
 	return testpg.Race(t, w.app.SQL(), w.app, w.tenant, w.open, first, second)
 }
@@ -38,14 +38,14 @@ func TestWritesTakeTurnsWithTheWriteInFlight(t *testing.T) {
 		return w.count(t, `SELECT redeemed_count FROM pricing.coupons WHERE tenant_id = $1
 			AND id = $2`, int64(w.tenant), c.id)
 	}
-	redeem := func(c shopCoupon, party int64, reference string) func(*runtime.Pipeline) {
+	redeem := func(c shopCoupon, party int64, reference string) func(*sqlgen.Pipeline) {
 		ref := get(pricing.ParseCheckoutReference(reference))(t)
-		return func(p *runtime.Pipeline) {
-			pricing.In(p, w.tenant).Redeem(c.code, runtime.Val(party), ref)
+		return func(p *sqlgen.Pipeline) {
+			pricing.In(p, w.tenant).Redeem(c.code, sqlgen.Val(party), ref)
 		}
 	}
-	setPrice := func(listing, price int64) func(*runtime.Pipeline) {
-		return func(p *runtime.Pipeline) { w.changePrice(p, listing, price) }
+	setPrice := func(listing, price int64) func(*sqlgen.Pipeline) {
+		return func(p *sqlgen.Pipeline) { w.changePrice(p, listing, price) }
 	}
 
 	t.Run("a retry waits for the attempt it retries, and records nothing", func(t *testing.T) {
@@ -112,10 +112,10 @@ func TestWritesRefuseSnapshotIsolation(t *testing.T) {
 	party := w.shop.Party(t, "Alice")
 	c := w.coupon(t, "ISOLATED", nil, 1, promo{})
 	ref := get(pricing.ParseCheckoutReference("checkout-1"))(t)
-	ops := map[string]func(*runtime.Pipeline){
-		"FollowAskingPrices": func(p *runtime.Pipeline) { w.changePrice(p, listing, 500) },
-		"Redeem": func(p *runtime.Pipeline) {
-			pricing.In(p, w.tenant).Redeem(c.code, runtime.Val(party), ref)
+	ops := map[string]func(*sqlgen.Pipeline){
+		"FollowAskingPrices": func(p *sqlgen.Pipeline) { w.changePrice(p, listing, 500) },
+		"Redeem": func(p *sqlgen.Pipeline) {
+			pricing.In(p, w.tenant).Redeem(c.code, sqlgen.Val(party), ref)
 		},
 	}
 	for name, op := range ops {

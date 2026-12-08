@@ -9,9 +9,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/catalog/internal/catalogdb"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // Bounds of the attribute filters of one search; they bound its statement and its facets.
@@ -149,7 +149,7 @@ func (s AttributeFilters) Without(key string) AttributeFilters {
 }
 
 // query is the query of the products that satisfy the filters; the set must not be empty.
-func (s AttributeFilters) query(tenant platform.TenantID) runtime.Query {
+func (s AttributeFilters) query(tenant platform.TenantID) sqlgen.Query {
 	var rows []catalogdb.AttributeFilterRow
 	for _, f := range s.list {
 		if len(f.options) == 0 {

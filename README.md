@@ -5,6 +5,13 @@
 `sqlgen` compiles a `sqlgen.yaml` file of annotated SQL into strongly typed, idiomatic Go code on top of
 `database/sql`, backed by a small zero-reflection runtime.
 
+What it takes off your hands: writing the argument lists and `Scan` calls, and keeping them in step with the
+SQL; gluing SQL strings together for optional filters, `IN` lists, sort orders and page cursors; splitting a
+large batch to fit the engine's parameter limit; retrying a transaction that lost a deadlock or serialization
+conflict; and paying one network round trip per statement in a transaction whose statements you already know.
+An `UPDATE` or `DELETE` that could end up without a filter is refused when the code is generated, unless the
+statement says that is intended.
+
 ```yaml
 package: store
 out: store_gen.go
@@ -49,7 +56,7 @@ res, err := q.InsertItems(ctx, newItems)    // chunked automatically; an empty s
 ```
 
 A `many` statement has two forms, `X` (a slice) and `XSeq` (an iterator: `for row, err := range q.XSeq(ctx, ...)`);
-`runtime.AppendTo(dst, seq)` appends any iterator's rows to your slice (`dst[:0]` reuses a buffer, `nil` gives a new slice).
+`sqlgen.AppendTo(dst, seq)` appends any iterator's rows to your slice (`dst[:0]` reuses a buffer, `nil` gives a new slice).
 
 Typed output columns and parameters, slices (`IN (:ids:[]int64)`), multi-row tuple inserts with automatic
 wire-limit-aware batching and streaming, optional `{?Name: ...}` blocks switched on by typed
@@ -60,7 +67,7 @@ CockroachDB or YugabyteDB, or the `mysqlwire` driver on MySQL, MariaDB or TiDB, 
 `COMMIT`) is one network round-trip, measured, with `CacheStats` counters to verify it, also when a later statement uses a
 value an earlier one produced (`:order_id:Arg[int64]` fed by `order.Arg()`, the id an `INSERT ... RETURNING` generated; on
 `pgxwire` such a statement shape costs one describe round trip the first time it is seen). Independently generated packages share one pipeline
-(`pkg.WrapPipeline(p)`; `*runtime.Pipeline` is the shared handle, with its own `If`, `Try` and `Abort`, for code that belongs to none of them). `Try`/`Else` blocks undo a part of a
+(`pkg.WrapPipeline(p)`; `*sqlgen.Pipeline` is the shared handle, with its own `If`, `Try` and `Abort`, for code that belongs to none of them). `Try`/`Else` blocks undo a part of a
 pipeline and let the rest go on, still in one round trip on `pgxwire` (a statement at a time on `mysqlwire`). A two-tier adaptive statement cache
 (rendered SQL, then prepared statements) keeps hot statements prepared without any caller bookkeeping.
 
@@ -70,13 +77,13 @@ database whose schema is applied, and turns a wrong type, a missing `*T` for a n
 keyset tie-breaker into a CI failure:
 
 ```sh
-go run github.com/CAFxX/sqlgen/verify/cmd/sqlgen-verify -config sqlgen.yaml -dsn "$DEV_DATABASE_URL"
+go run github.com/CAFxX/sqlgen/cmd/sqlgen-verify -config sqlgen.yaml -dsn "$DEV_DATABASE_URL"
 ```
 
 **Examples:** [examples/](examples/README.md) has a ledger and a member directory that run offline
 on SQLite, and a larger multi-tenant marketplace on PostgreSQL 18.
 
-**Documentation:** [DOCS.md](DOCS.md) is the user manual and DSL cookbook; [SPEC.md](SPEC.md) is the
+**Documentation:** [DOCS.md](DOCS.md) is the user manual and DSL cookbook; [docs/SPEC.md](docs/SPEC.md) is the
 engineering specification.
 
 ## Status
@@ -89,7 +96,7 @@ The CI matrix runs the whole suite against real servers with real drivers (`pgx`
 PostgreSQL 15 and 18, CockroachDB, YugabyteDB 2025.2, MySQL 8.4 and 9.7, MariaDB 10.11 and 12.3, TiDB 8.5, plus SQLite
 (`modernc.org/sqlite`). Every engine runs the whole suite per push; a nightly workflow adds a larger-scale fuzz soak. See "Engine support" in DOCS.md for what each engine supports. The single-roundtrip pipeline path has one
 driver per wire protocol, each a nested module so the main module keeps its two dependencies:
-`github.com/CAFxX/sqlgen/pgxwire` (PostgreSQL 15, 18, CockroachDB and YugabyteDB) and `github.com/CAFxX/sqlgen/mysqlwire`
+`github.com/CAFxX/sqlgen/wire/pgxwire` (PostgreSQL 15, 18, CockroachDB and YugabyteDB) and `github.com/CAFxX/sqlgen/wire/mysqlwire`
 (MySQL 8.4, 9.7, MariaDB 10.11, 12.3 and TiDB; your pool keeps `multiStatements` off, the batches run on a private companion connection, see DOCS.md 3.4). Both are verified to take
 exactly one network turn per `PipelineTx`, first-seen statements included (on `pgxwire`, a statement shape whose
 forwarded values or gated rows need the server's parameter types costs one describe turn the first time); every other engine and driver (SQLite,
@@ -104,8 +111,10 @@ listed in DOCS "Known divergences".
 
 ```sh
 make check            # gofmt, go vet (every module), fixtures and generated code up to date
-make gen              # regenerate the engine fixtures (integration/fixtures templates), then
+make gen              # regenerate the engine fixtures (internal/integration/fixtures templates), then
                       # every generated package
+make api              # rewrite the checked-in exported API of the public packages
+                      # (internal/repolint/testdata/api), which make test compares with the source
 make test             # hermetic tests (SQLite + mock driver): at full size with the coverage
                       # gate, and under -race
 make engines-up       # start every real engine in containers (docker compose);
@@ -139,14 +148,14 @@ Every test runs in parallel (a lint fails one that neither calls `t.Parallel` no
 (`internal/testdb`), so they can create what they like. On YugabyteDB, where DDL is slow and fails beside other
 DDL in one database, the pgxwire and verify tests that use the server take turns instead. `PARALLEL=<n>` sets the
 width of the engine targets (8; 4 with YugabyteDB, whose backends cost memory).
-The per-engine fixtures (`integration/{pgq,myq,mdbq,fzpg,fzmy,fzsl}/sqlgen.yaml` and their Go adapters) are rendered from
+The per-engine fixtures (`internal/integration/{pgq,myq,mdbq,fzpg,fzmy,fzsl}/sqlgen.yaml` and their Go adapters) are rendered from
 one template each by `make gen`; never edit them by hand. `SQLGEN_FUZZ_SCALE=<n>` grows every fuzz suite. The seeded
 suites run with a fixed seed; `SQLGEN_FUZZ_SEED=<n>` chooses another, such as the one a failing nightly run
 (`make test-fuzz-sqlite-random`, `make test-integration-random`) printed.
 
-The real-engine suite lives in the nested module `integration/`, the pipeline drivers in `pgxwire/` (pgx) and
-`mysqlwire/` (go-sql-driver/mysql), and `sqlgen-verify` in `verify/` (all three drivers), so the main module depends only
-on `yaml` and (for its tests) `sqlite`.
+The real-engine suite lives in the nested module `internal/integration/`, the pipeline drivers in `wire/pgxwire/` (pgx)
+and `wire/mysqlwire/` (go-sql-driver/mysql), and `sqlgen-verify` in `cmd/sqlgen-verify/` (all three drivers), so the main
+module depends only on `yaml` and (for its tests) `sqlite`.
 
 ## License
 

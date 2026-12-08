@@ -9,15 +9,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/inventory"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/inventory/internal/inventorydb"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/testpg"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // open is a pipeline of the module's generated package over the transaction, and its Flush.
-func (w *world) open(tx *sql.Tx) (*runtime.Pipeline, func() error) {
+func (w *world) open(tx *sql.Tx) (*sqlgen.Pipeline, func() error) {
 	pl := inventorydb.New(w.app.SQL()).WithTx(tx).Pipeline(context.Background())
 	return pl.Runtime(), pl.Flush
 }
@@ -28,8 +28,8 @@ func (w *world) open(tx *sql.Tx) (*runtime.Pipeline, func() error) {
 func (w *world) race(t *testing.T, first, second func(inventory.Ops)) error {
 	t.Helper()
 	return testpg.Race(t, w.app.SQL(), w.app, w.tenant, w.open,
-		func(p *runtime.Pipeline) { first(inventory.In(p, w.tenant)) },
-		func(p *runtime.Pipeline) { second(inventory.In(p, w.tenant)) })
+		func(p *sqlgen.Pipeline) { first(inventory.In(p, w.tenant)) },
+		func(p *sqlgen.Pipeline) { second(inventory.In(p, w.tenant)) })
 }
 
 // Rules that only the module's statements keep, against a writer held between its statements and
@@ -70,7 +70,7 @@ func TestWritesTakeTurnsWithTheWriteInFlight(t *testing.T) {
 		if err := w.reserve("cart", soon, w.line(0, 0, 1)); err != nil {
 			t.Fatal(err)
 		}
-		var released *runtime.SliceFuture[inventory.Settled]
+		var released *sqlgen.SliceFuture[inventory.Settled]
 		err := w.race(t, func(o inventory.Ops) { get(o.Commit(holder(t, "cart"), 1))(t) },
 			func(o inventory.Ops) { released = o.Release(holder(t, "cart")) })
 		if err != nil {
@@ -114,7 +114,7 @@ func TestWritesTakeTurnsWithTheWriteInFlight(t *testing.T) {
 			t.Fatal(err)
 		}
 		w.age(t, "lapsed")
-		var swept *runtime.SliceFuture[inventory.Settled]
+		var swept *sqlgen.SliceFuture[inventory.Settled]
 		err := w.race(t, reserve("taker", w.line(0, 0, 1)),
 			func(o inventory.Ops) { swept = o.ExpireDue(inventory.MaxPage) })
 		if err != nil {
@@ -223,7 +223,7 @@ func TestASweepSettlesOnlyWhatItLocked(t *testing.T) {
 	both, h := lines(t, w.line(0, 0, 1), w.line(1, 0, 1)), holder(t, "both")
 	soon := w.soon()
 	done := make(chan error, 2)
-	var swept *runtime.SliceFuture[inventory.Settled]
+	var swept *sqlgen.SliceFuture[inventory.Settled]
 	go func() { // waits for B
 		done <- sweep(func(o inventory.Ops) { swept = o.ExpireDue(1) }, true)
 	}()
@@ -279,7 +279,7 @@ func TestHoldsAreTimedWhenTheStatementRuns(t *testing.T) {
 		t.Errorf("the shipment of a hold that ran out: %v", err)
 	}
 	run, began := begin()
-	var swept *runtime.SliceFuture[inventory.Settled]
+	var swept *sqlgen.SliceFuture[inventory.Settled]
 	if err := run(func(o inventory.Ops) { swept = o.ExpireDue(1) }, true); err != nil {
 		t.Fatal(err)
 	}

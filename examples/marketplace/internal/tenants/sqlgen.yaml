@@ -25,7 +25,7 @@ statements:
       WHERE id = :tenant_id:int64
 
   # A party is created in two steps of one pipeline: InsertParty returns the id, the subtype row
-  # takes it as a forwarded value (runtime.Arg) on the server, in the same round trip.
+  # takes it as a forwarded value (sqlgen.Arg) on the server, in the same round trip.
   - name: InsertParty
     kind: one
     sql: |

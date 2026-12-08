@@ -67,7 +67,7 @@ make test-marketplace RUN='^$' GOTESTFLAGS='-bench=. -benchmem -benchtime=300x'
 ## Use it
 
 ```go
-db := platform.New(pgxwireDB, runtime.WithWire(runtime.WireRequired)) // connect as marketplace_app
+db := platform.New(pgxwireDB, sqlgen.WithWire(sqlgen.WireRequired)) // connect as marketplace_app
 a := app.New(db)
 
 seller, err := a.OnboardSeller(ctx, tenant,

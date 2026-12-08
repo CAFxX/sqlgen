@@ -4,9 +4,9 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/sellers/internal/sellersdb"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // ErrBadPriceRange is the error of a price range NewPriceRange refuses.
@@ -54,7 +54,7 @@ func NewPriceRange(min, max *int64) (PriceRange, error) {
 //	condition         text    'new', 'like_new', 'used' or 'refurbished'
 //	price_minor       bigint  the asking price in the marketplace's currency, integer minor units
 //	published_at      timestamptz
-func PublishedOffers(tenant platform.TenantID, price PriceRange) runtime.Query {
+func PublishedOffers(tenant platform.TenantID, price PriceRange) sqlgen.Query {
 	var buf [2]sellersdb.PublishedOffersOption
 	opts := buf[:0]
 	if price.min != nil {

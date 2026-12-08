@@ -14,12 +14,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/pricing"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/pricing/internal/pricingdb"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/sellers"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/testpg"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 func TestMain(m *testing.M) { os.Exit(testpg.Run(m)) }
@@ -47,15 +47,15 @@ func worldOf(t *testing.T, d *testpg.DB) *world {
 }
 
 // write queues what queue says on the tenant's pipeline and commits it, or returns why it did not.
-func (w *world) write(queue func(o pricing.Ops, p *runtime.Pipeline)) error {
-	return w.app.Write(context.Background(), w.tenant, func(p *runtime.Pipeline) error {
+func (w *world) write(queue func(o pricing.Ops, p *sqlgen.Pipeline)) error {
+	return w.app.Write(context.Background(), w.tenant, func(p *sqlgen.Pipeline) error {
 		queue(pricing.In(p, w.tenant), p)
 		return nil
 	})
 }
 
 func (w *world) read(queue func(o pricing.Ops)) error {
-	return w.app.Read(context.Background(), w.tenant, func(p *runtime.Pipeline) error {
+	return w.app.Read(context.Background(), w.tenant, func(p *sqlgen.Pipeline) error {
 		queue(pricing.In(p, w.tenant))
 		return nil
 	})
@@ -63,7 +63,7 @@ func (w *world) read(queue func(o pricing.Ops)) error {
 
 func (w *world) quote(t *testing.T, at time.Time, listings ...int64) []pricing.Quoted {
 	t.Helper()
-	var f *runtime.SliceFuture[pricing.Quoted]
+	var f *sqlgen.SliceFuture[pricing.Quoted]
 	if err := w.read(func(o pricing.Ops) {
 		var err error
 		if f, err = o.Quote(pricing.At(at), listings); err != nil {
@@ -81,18 +81,18 @@ func (w *world) quote(t *testing.T, at time.Time, listings ...int64) []pricing.Q
 
 // changePrice queues a change of the listing's asking price, which the history follows, the way
 // every writer of asking prices does (sellers.ChangePrice with pricing.FollowAskingPrices).
-func (w *world) changePrice(p *runtime.Pipeline, listing, price int64) *runtime.ExecFuture {
+func (w *world) changePrice(p *sqlgen.Pipeline, listing, price int64) *sqlgen.ExecFuture {
 	return sellers.In(p, w.tenant).ChangePrice(listing, price, pricing.FollowAskingPrices)
 }
 
 // setPrice changes the price as of the instant of the change, in a transaction of its own.
 func (w *world) setPrice(listing, price int64) error {
-	return w.write(func(_ pricing.Ops, p *runtime.Pipeline) { w.changePrice(p, listing, price) })
+	return w.write(func(_ pricing.Ops, p *sqlgen.Pipeline) { w.changePrice(p, listing, price) })
 }
 
 // endPromotion ends the promotion.
 func (w *world) endPromotion(id int64) error {
-	return w.write(func(o pricing.Ops, _ *runtime.Pipeline) { o.EndPromotion(id) })
+	return w.write(func(o pricing.Ops, _ *sqlgen.Pipeline) { o.EndPromotion(id) })
 }
 
 // count runs a query that returns one number as the control plane.
@@ -178,8 +178,8 @@ func TestTheQuoteTakesOffExactlyWhatTheOracleSays(t *testing.T) {
 	win := get(pricing.NewWindow(now.Add(-time.Hour), nil))(t)
 	for _, d := range discounts { // one promotion at a time: the best of one is itself
 		spec := get(pricing.NewPromotion("p", d.d, win, nil, false))(t)
-		var id *runtime.RowFuture[int64]
-		create := func(o pricing.Ops, _ *runtime.Pipeline) { id = o.CreatePromotion(spec) }
+		var id *sqlgen.RowFuture[int64]
+		create := func(o pricing.Ops, _ *sqlgen.Pipeline) { id = o.CreatePromotion(spec) }
 		if err := w.write(create); err != nil {
 			t.Fatal(err)
 		}
@@ -279,7 +279,7 @@ func TestTheReferenceBoundIsTheDatabases(t *testing.T) {
 		}
 	}()
 	p := pricingdb.New(w.app.SQL()).Pipeline(context.Background()) // never flushed
-	pricing.In(p.Runtime(), w.tenant).Redeem("SAVE10", runtime.Val(int64(1)),
+	pricing.In(p.Runtime(), w.tenant).Redeem("SAVE10", sqlgen.Val(int64(1)),
 		pricing.CheckoutReference{})
 }
 
@@ -316,14 +316,14 @@ func (w *world) promote(t *testing.T, name string, p *promo) {
 	}
 	win := get(pricing.NewWindow(p.from, end))(t)
 	spec := get(pricing.NewPromotion(name, p.d, win, p.seller, p.needsCoupon))(t)
-	var f *runtime.RowFuture[int64]
-	create := func(o pricing.Ops, _ *runtime.Pipeline) { f = o.CreatePromotion(spec) }
+	var f *sqlgen.RowFuture[int64]
+	create := func(o pricing.Ops, _ *sqlgen.Pipeline) { f = o.CreatePromotion(spec) }
 	if err := w.write(create); err != nil {
 		t.Fatal(err)
 	}
 	p.id = get(f.Get())(t)
 	if p.ended {
-		end := func(o pricing.Ops, _ *runtime.Pipeline) { o.EndPromotion(p.id) }
+		end := func(o pricing.Ops, _ *sqlgen.Pipeline) { o.EndPromotion(p.id) }
 		if err := w.write(end); err != nil {
 			t.Fatal(err)
 		}
@@ -449,7 +449,7 @@ func TestQuoteOnlyPricesListingsOnSale(t *testing.T) {
 	if len(rows) != 1 || rows[0].ListingID != offers[0].Listing || rows[0].PriceMinor != 1000 {
 		t.Fatalf("quote of a live, a paused and an unknown listing: %+v", rows)
 	}
-	w.write(func(o pricing.Ops, _ *runtime.Pipeline) {
+	w.write(func(o pricing.Ops, _ *sqlgen.Pipeline) {
 		ids := func(n int) []int64 {
 			ids := make([]int64, n)
 			for i := range ids {
@@ -485,7 +485,7 @@ func TestPromotionsAreBounded(t *testing.T) {
 	make1 := func(needsCoupon bool) error {
 		win := get(pricing.NewWindow(now, nil))(t)
 		spec := get(pricing.NewPromotion("p", fixed, win, nil, needsCoupon))(t)
-		return w.write(func(o pricing.Ops, _ *runtime.Pipeline) { o.CreatePromotion(spec) })
+		return w.write(func(o pricing.Ops, _ *sqlgen.Pipeline) { o.CreatePromotion(spec) })
 	}
 	for range pricing.MaxAutomaticPromotions - 3 {
 		if err := make1(false); err != nil {
@@ -516,7 +516,7 @@ func TestPromotionsAreBounded(t *testing.T) {
 
 	var all []pricing.Promotion
 	for after := int64(0); ; {
-		var f *runtime.SliceFuture[pricing.Promotion]
+		var f *sqlgen.SliceFuture[pricing.Promotion]
 		if err := w.read(func(o pricing.Ops) { f = o.Promotions(after, 7) }); err != nil {
 			t.Fatal(err)
 		}
@@ -533,8 +533,8 @@ func TestPromotionsAreBounded(t *testing.T) {
 		t.Fatal("promotions are not listed oldest first")
 	}
 	first := all[0].ID
-	var ended [2]*runtime.SliceFuture[int64]
-	if err := w.write(func(o pricing.Ops, _ *runtime.Pipeline) {
+	var ended [2]*sqlgen.SliceFuture[int64]
+	if err := w.write(func(o pricing.Ops, _ *sqlgen.Pipeline) {
 		ended[0], ended[1] = o.EndPromotion(first), o.EndPromotion(first)
 	}); err != nil {
 		t.Fatal(err)
@@ -582,9 +582,9 @@ func (w *world) coupon(t *testing.T, code string, max *int64, perParty int32, p 
 	w.promote(t, "coupon "+code, &p)
 	c := shopCoupon{code: get(pricing.ParseCouponCode(code))(t), promotion: p.id}
 	spec := get(pricing.NewCoupon(c.code, max, perParty))(t)
-	var f *runtime.RowFuture[int64]
-	if err := w.write(func(o pricing.Ops, _ *runtime.Pipeline) {
-		f = o.CreateCoupon(runtime.Val(p.id), spec)
+	var f *sqlgen.RowFuture[int64]
+	if err := w.write(func(o pricing.Ops, _ *sqlgen.Pipeline) {
+		f = o.CreateCoupon(sqlgen.Val(p.id), spec)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -598,9 +598,9 @@ func (w *world) redeem(code pricing.CouponCode, party int64,
 	if err != nil {
 		return pricing.Terms{}, err
 	}
-	var terms *runtime.RowFuture[pricing.Terms]
-	if err := w.write(func(o pricing.Ops, _ *runtime.Pipeline) {
-		o.Redeem(code, runtime.Val(party), ref)
+	var terms *sqlgen.RowFuture[pricing.Terms]
+	if err := w.write(func(o pricing.Ops, _ *sqlgen.Pipeline) {
+		o.Redeem(code, sqlgen.Val(party), ref)
 		terms = o.RedeemedTerms(code, ref)
 	}); err != nil {
 		return pricing.Terms{}, err
@@ -622,7 +622,7 @@ func TestARedemptionIsTimedWhenItIsMade(t *testing.T) {
 	// opens after the transaction began and (being made after it) before the redemption
 	c := w.coupon(t, "OPENED", nil, 1, promo{from: began.Add(time.Microsecond)})
 	p, flush := w.open(tx)
-	r := pricing.In(p, w.tenant).Redeem(c.code, runtime.Val(party),
+	r := pricing.In(p, w.tenant).Redeem(c.code, sqlgen.Val(party),
 		get(pricing.ParseCheckoutReference("checkout-1"))(t))
 	if err := flush(); err != nil {
 		t.Fatalf("a redemption inside the window: %v", err)
@@ -643,7 +643,7 @@ func TestRedemptionRules(t *testing.T) {
 	tenant := int64(w.tenant)
 	consistent := func(c shopCoupon, want int64) {
 		t.Helper()
-		var f *runtime.RowFuture[pricing.Coupon]
+		var f *sqlgen.RowFuture[pricing.Coupon]
 		if err := w.read(func(o pricing.Ops) { f = o.Coupon(c.code) }); err != nil {
 			t.Fatal(err)
 		}
@@ -673,11 +673,11 @@ func TestRedemptionRules(t *testing.T) {
 	consistent(save, 1) // the failed claim did not count
 
 	// a retry (the same party and reference) finds the redemption it made and counts nothing
-	var first, again *runtime.RowFuture[int64]
+	var first, again *sqlgen.RowFuture[int64]
 	order1 := get(pricing.ParseCheckoutReference("order-1"))(t)
-	if err := w.write(func(o pricing.Ops, _ *runtime.Pipeline) {
-		first = o.Redeem(save.code, runtime.Val(alice), order1)
-		again = o.Redeem(save.code, runtime.Val(alice), order1)
+	if err := w.write(func(o pricing.Ops, _ *sqlgen.Pipeline) {
+		first = o.Redeem(save.code, sqlgen.Val(alice), order1)
+		again = o.Redeem(save.code, sqlgen.Val(alice), order1)
 	}); err != nil {
 		t.Fatalf("a retry: %v", err)
 	}
@@ -741,8 +741,8 @@ func TestRedemptionRules(t *testing.T) {
 		w.promote(t, "automatic", &p)
 		spec := get(pricing.NewCoupon("NOPE", nil, 1))(t)
 		couponOf := func(promotion int64) error {
-			return w.write(func(o pricing.Ops, _ *runtime.Pipeline) {
-				o.CreateCoupon(runtime.Val(promotion), spec)
+			return w.write(func(o pricing.Ops, _ *sqlgen.Pipeline) {
+				o.CreateCoupon(sqlgen.Val(promotion), spec)
 			})
 		}
 		err := couponOf(p.id)
@@ -1137,8 +1137,8 @@ func TestAutomaticPromotionsAreCounted(t *testing.T) {
 		}
 		win := get(pricing.NewWindow(now, nil))(t)
 		spec := get(pricing.NewPromotion("p", fixed, win, nil, needsCoupon))(t)
-		var f *runtime.RowFuture[int64]
-		err := w.write(func(o pricing.Ops, _ *runtime.Pipeline) { f = o.CreatePromotion(spec) })
+		var f *sqlgen.RowFuture[int64]
+		err := w.write(func(o pricing.Ops, _ *sqlgen.Pipeline) { f = o.CreatePromotion(spec) })
 		automatic := w.count(t, `SELECT count(*) FROM pricing.promotions WHERE tenant_id = $1
 			AND NOT needs_coupon AND status = 'active'`, tenant)
 		switch {
@@ -1172,9 +1172,9 @@ func TestTenantsAreStrangers(t *testing.T) {
 	if _, err := b.redeem(c.code, party, "x"); refusal(err) != pricing.CouponUnavailable {
 		t.Errorf("another tenant redeems a code: %v", err)
 	}
-	var f *runtime.SliceFuture[pricing.Promotion]
-	var h *runtime.SliceFuture[pricing.PricePeriod]
-	var g *runtime.RowFuture[pricing.Coupon]
+	var f *sqlgen.SliceFuture[pricing.Promotion]
+	var h *sqlgen.SliceFuture[pricing.PricePeriod]
+	var g *sqlgen.RowFuture[pricing.Coupon]
 	if err := b.read(func(o pricing.Ops) {
 		f, h, g = o.Promotions(0, 100), o.PriceHistory(listing, 100), o.Coupon(c.code)
 	}); err != nil {
@@ -1193,7 +1193,7 @@ func TestTenantsAreStrangers(t *testing.T) {
 		t.Errorf("another tenant quotes %d listings", len(rows))
 	}
 	// scoped to b, writing a's rows: b sees no listing of a's to change
-	err := b.app.Write(context.Background(), b.tenant, func(p *runtime.Pipeline) error {
+	err := b.app.Write(context.Background(), b.tenant, func(p *sqlgen.Pipeline) error {
 		a.changePrice(p, listing, 1)
 		return nil
 	})

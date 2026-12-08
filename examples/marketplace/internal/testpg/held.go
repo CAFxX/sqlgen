@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // Race runs first's operations in a transaction that stays open (open makes a pipeline of the
@@ -17,8 +17,8 @@ import (
 // and Race returns what became of the second. The outcome of the first is read from its futures
 // by the caller.
 func Race(tb testing.TB, pool *sql.DB, app *platform.DB, tenant platform.TenantID,
-	open func(tx *sql.Tx) (*runtime.Pipeline, func() error),
-	first, second func(*runtime.Pipeline)) error {
+	open func(tx *sql.Tx) (*sqlgen.Pipeline, func() error),
+	first, second func(*sqlgen.Pipeline)) error {
 	tb.Helper()
 	tx, pid := BeginScoped(tb, pool, tenant, nil)
 	pl, flush := open(tx)
@@ -28,7 +28,7 @@ func Race(tb testing.TB, pool *sql.DB, app *platform.DB, tenant platform.TenantI
 	}
 	done := make(chan error, 1)
 	go func() {
-		done <- app.Write(context.Background(), tenant, func(p *runtime.Pipeline) error {
+		done <- app.Write(context.Background(), tenant, func(p *sqlgen.Pipeline) error {
 			second(p)
 			return nil
 		})

@@ -10,10 +10,10 @@ import (
 	"embed"
 	"encoding/json"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/audit/internal/auditdb"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/migrate"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 //go:embed migrations/*.sql
@@ -34,7 +34,7 @@ type Ops struct {
 }
 
 // In returns the audit operations on p for the tenant.
-func In(p *runtime.Pipeline, tenant platform.TenantID) Ops {
+func In(p *sqlgen.Pipeline, tenant platform.TenantID) Ops {
 	return Ops{auditdb.WrapPipeline(p), int64(tenant)}
 }
 
@@ -42,14 +42,14 @@ func In(p *runtime.Pipeline, tenant platform.TenantID) Ops {
 var NoDetails = json.RawMessage(`{}`)
 
 // Record appends an entry. action is "area.verb" ("listing.published"), subjectType the kind of
-// entity ("listing"), subject its id (an earlier step's future.Arg(), or runtime.Val(id)). actor is
+// entity ("listing"), subject its id (an earlier step's future.Arg(), or sqlgen.Val(id)). actor is
 // the user acting, if any.
-func (o Ops) Record(actor *int64, action, subjectType string, subject runtime.Arg[int64],
-	details json.RawMessage) *runtime.ExecFuture {
+func (o Ops) Record(actor *int64, action, subjectType string, subject sqlgen.Arg[int64],
+	details json.RawMessage) *sqlgen.ExecFuture {
 	return o.pl.Record(o.tenant, actor, action, subjectType, subject, details)
 }
 
 // History lists the latest entries about one entity, newest first.
-func (o Ops) History(subjectType string, subject int64, limit int) *runtime.SliceFuture[Entry] {
+func (o Ops) History(subjectType string, subject int64, limit int) *sqlgen.SliceFuture[Entry] {
 	return o.pl.SubjectHistory(o.tenant, subjectType, subject, int64(limit))
 }

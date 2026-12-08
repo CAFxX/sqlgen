@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/internal/crosspkg/testdata/a"
 	"github.com/CAFxX/sqlgen/internal/crosspkg/testdata/b"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // Packages a and b both generate a statement called Touch. A failure in a pipeline that queues both names the
@@ -30,8 +30,8 @@ func TestErrorsNameThePackageOfTheStatement(t *testing.T) {
 				queue(p)
 				return nil
 			})
-			var ae *runtime.AssertionError
-			if !errors.As(err, &ae) || !errors.Is(err, runtime.ErrAssertionFailed) {
+			var ae *sqlgen.AssertionError
+			if !errors.As(err, &ae) || !errors.Is(err, sqlgen.ErrAssertionFailed) {
 				t.Fatalf("%s: err = %v, want an AssertionError", pkg, err)
 			}
 			if ae.Statement != "Touch" || ae.Package != pkg || ae.Op != 1 || ae.Label != "lbl" {
@@ -49,8 +49,8 @@ func TestErrorsNameThePackageOfTheStatement(t *testing.T) {
 			p.SetGrp(none.Arg(), 1)
 			return nil
 		})
-		var ae *runtime.ArgError
-		if !errors.As(err, &ae) || !errors.Is(err, runtime.ErrArgUnresolved) {
+		var ae *sqlgen.ArgError
+		if !errors.As(err, &ae) || !errors.Is(err, sqlgen.ErrArgUnresolved) {
 			t.Fatalf("err = %v, want an ArgError", err)
 		}
 		if ae.Statement != "SetGrp" || ae.Package != "a" || ae.Producer != "GrpOf" || ae.ProducerPackage != "b" {
@@ -67,7 +67,7 @@ func TestErrorsNameThePackageOfTheStatement(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, err := b.WrapPipeline(p.Runtime()).Touch("late", 1).Result()
-		var re *runtime.PipelineRanError
+		var re *sqlgen.PipelineRanError
 		if !errors.As(err, &re) || re.Statement != "Touch" || re.Package != "b" || !strings.Contains(err.Error(), `statement "b.Touch"`) {
 			t.Errorf("err = %v (%+v)", err, re)
 		}
@@ -83,7 +83,7 @@ func TestErrorsNameThePackageOfTheStatement(t *testing.T) {
 			p.SetGrp(stale.Arg(), 1)
 			return nil
 		})
-		if !errors.Is(err, runtime.ErrInvalidArgument) || !strings.Contains(err.Error(), "a.SetGrp: G: forwards a value from another pipeline") {
+		if !errors.Is(err, sqlgen.ErrInvalidArgument) || !strings.Contains(err.Error(), "a.SetGrp: G: forwards a value from another pipeline") {
 			t.Errorf("err = %v, want ErrInvalidArgument naming a.SetGrp", err)
 		}
 	})

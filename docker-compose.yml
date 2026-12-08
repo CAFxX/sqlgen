@@ -1,4 +1,4 @@
-# Real-engine matrix for the integration suite (integration/). Used locally and mirrored in CI.
+# Real-engine matrix for the integration suite (internal/integration/). Used locally and mirrored in CI.
 # Ports are overridable and deliberately away from the defaults so they never collide with other stacks.
 #   make engines-up | engines-down | test-engines
 #

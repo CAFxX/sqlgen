@@ -12,10 +12,10 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/catalog"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/testpg"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 func TestMain(m *testing.M) { os.Exit(testpg.Run(m)) }
@@ -35,7 +35,7 @@ func decimal(t testing.TB, s string) *platform.Decimal {
 // read runs fn as one scoped read pipeline and fails the test on error.
 func read(t *testing.T, db *platform.DB, tenant platform.TenantID, fn func(c catalog.Ops)) {
 	t.Helper()
-	if err := db.Read(context.Background(), tenant, func(p *runtime.Pipeline) error {
+	if err := db.Read(context.Background(), tenant, func(p *sqlgen.Pipeline) error {
 		fn(catalog.In(p, tenant))
 		return nil
 	}); err != nil {
@@ -64,11 +64,11 @@ func TestCategoryTreeQueries(t *testing.T) {
 
 	run := func() (tree []catalog.CategoryNode, crumbs []catalog.CategoryCrumb,
 		kids []catalog.Category) {
-		var tf *runtime.SliceFuture[catalog.CategoryNode]
-		var cf *runtime.SliceFuture[catalog.CategoryCrumb]
-		var kf *runtime.SliceFuture[catalog.Category]
+		var tf *sqlgen.SliceFuture[catalog.CategoryNode]
+		var cf *sqlgen.SliceFuture[catalog.CategoryCrumb]
+		var kf *sqlgen.SliceFuture[catalog.Category]
 		read(t, app, tn.ID, func(c catalog.Ops) {
-			tf, cf, kf = c.Tree(electronics), c.Breadcrumb(runtime.Val(laptops)),
+			tf, cf, kf = c.Tree(electronics), c.Breadcrumb(sqlgen.Val(laptops)),
 				c.Children(&computers)
 		})
 		return ok(t, tf.Get), ok(t, cf.Get), ok(t, kf.Get)
@@ -124,7 +124,7 @@ func TestCategoryTreeCannotBecomeCyclic(t *testing.T) {
 
 	const n = 10
 	ids := make([]int64, n)
-	if err := app.Write(ctx, tenant, func(p *runtime.Pipeline) error {
+	if err := app.Write(ctx, tenant, func(p *sqlgen.Pipeline) error {
 		c := catalog.In(p, tenant)
 		c.UpsertCategories([]catalog.CategoryInput{{Slug: "c0", Name: "C0"}}).AssertRows(1)
 		// a chain c0 <- c1 <- c2 ...: one level per statement, parents resolve by slug
@@ -136,7 +136,7 @@ func TestCategoryTreeCannotBecomeCyclic(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	var fs []*runtime.RowFuture[catalog.Category]
+	var fs []*sqlgen.RowFuture[catalog.Category]
 	read(t, app, tenant, func(c catalog.Ops) {
 		for i := range ids {
 			fs = append(fs, c.CategoryBySlug(fmt.Sprintf("c%d", i)))
@@ -147,7 +147,7 @@ func TestCategoryTreeCannotBecomeCyclic(t *testing.T) {
 	}
 
 	move := func(id int64, parent *int64) error {
-		return app.Write(ctx, tenant, func(p *runtime.Pipeline) error {
+		return app.Write(ctx, tenant, func(p *sqlgen.Pipeline) error {
 			catalog.In(p, tenant).MoveCategory(id, parent)
 			return nil
 		})
@@ -314,8 +314,8 @@ func TestSetAndReadAttributes(t *testing.T) {
 	ctx := context.Background()
 	slug := tn.ByCategory["laptops"][0]
 
-	var attrs *runtime.SliceFuture[catalog.ProductAttribute]
-	if err := app.Write(ctx, tn.ID, func(p *runtime.Pipeline) error {
+	var attrs *sqlgen.SliceFuture[catalog.ProductAttribute]
+	if err := app.Write(ctx, tn.ID, func(p *sqlgen.Pipeline) error {
 		c := catalog.In(p, tn.ID)
 		c.SetAttributes([]catalog.AttributeValueInput{
 			{ProductSlug: slug, Key: "screen_in", Decimal: decimal(t, "15.6")},
@@ -323,7 +323,7 @@ func TestSetAndReadAttributes(t *testing.T) {
 			{ProductSlug: slug, Key: "processor", Option: ptr("x86-i7")},
 			{ProductSlug: slug, Key: "touchscreen", Bool: ptr(true)},
 		}).AssertRows(4)
-		attrs = c.Attributes(runtime.Val(tn.Products[slug]))
+		attrs = c.Attributes(sqlgen.Val(tn.Products[slug]))
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -347,7 +347,7 @@ func TestSetAndReadAttributes(t *testing.T) {
 		t.Errorf("touchscreen = %+v", a)
 	}
 
-	err := app.Write(ctx, tn.ID, func(p *runtime.Pipeline) error {
+	err := app.Write(ctx, tn.ID, func(p *sqlgen.Pipeline) error {
 		catalog.In(p, tn.ID).SetAttributes([]catalog.AttributeValueInput{
 			{ProductSlug: slug, Key: "processor", Option: ptr("quantum")}})
 		return nil
@@ -369,7 +369,7 @@ func TestActivationNeedsVariantsAndRequiredAttributes(t *testing.T) {
 
 	activate := func(id int64) (bool, []catalog.ActivationBlocker) {
 		var a *catalog.Activation
-		if err := app.Write(ctx, tn.ID, func(p *runtime.Pipeline) error {
+		if err := app.Write(ctx, tn.ID, func(p *sqlgen.Pipeline) error {
 			a = catalog.In(p, tn.ID).Activate(id)
 			return nil
 		}); err != nil {
@@ -401,7 +401,7 @@ func TestActivationNeedsVariantsAndRequiredAttributes(t *testing.T) {
 
 	// the draft is the last one of the category
 	slug := tn.ByCategory["laptops"][len(tn.ByCategory["laptops"])-1]
-	if err := app.Write(ctx, tn.ID, func(p *runtime.Pipeline) error {
+	if err := app.Write(ctx, tn.ID, func(p *sqlgen.Pipeline) error {
 		c := catalog.In(p, tn.ID)
 		c.SetAttributes([]catalog.AttributeValueInput{
 			{ProductSlug: slug, Key: "memory_gb", Int: ptr(int64(16))}, {
@@ -432,17 +432,17 @@ func TestRelationGraph(t *testing.T) {
 	bundles := tn.ByCategory["bundles"] // starter, pro, duo
 	id := func(slug string) int64 { return tn.Products[slug] }
 
-	var related *runtime.SliceFuture[catalog.Related]
-	var near, far *runtime.SliceFuture[catalog.Reachable]
+	var related *sqlgen.SliceFuture[catalog.Related]
+	var near, far *sqlgen.SliceFuture[catalog.Reachable]
 	var bom catalog.Contents
 	read(t, app, tn.ID, func(c catalog.Ops) {
-		related = c.Related(runtime.Val(id(laptops[1])), catalog.AccessoryTo,
+		related = c.Related(sqlgen.Val(id(laptops[1])), catalog.AccessoryTo,
 			catalog.CompatibleWith, catalog.ReplacementFor, catalog.SubstituteFor)
 		near = c.Neighbourhood(id(laptops[0]), 1, catalog.ReplacementFor, catalog.SubstituteFor,
 			catalog.CompatibleWith, catalog.AccessoryTo)
 		far = c.Neighbourhood(id(laptops[0]), 6, catalog.ReplacementFor, catalog.SubstituteFor,
 			catalog.CompatibleWith, catalog.AccessoryTo)
-		bom = c.BundleComponents(runtime.Val(id(bundles[1])))
+		bom = c.BundleComponents(sqlgen.Val(id(bundles[1])))
 	})
 
 	got := map[string]string{} // slug -> relation/direction
@@ -569,8 +569,8 @@ func TestImportsAreIdempotent(t *testing.T) {
 	ctx := context.Background()
 
 	run := func() []catalog.ProductRef {
-		var f *runtime.SliceFuture[catalog.ProductRef]
-		if err := app.Write(ctx, tenant, func(p *runtime.Pipeline) error {
+		var f *sqlgen.SliceFuture[catalog.ProductRef]
+		if err := app.Write(ctx, tenant, func(p *sqlgen.Pipeline) error {
 			c := catalog.In(p, tenant)
 			c.UpsertBrands([]catalog.BrandInput{{Slug: "acme", Name: "Acme"}}).AssertRows(1)
 			c.UpsertCategories([]catalog.CategoryInput{{Slug: "tools", Name: "Tools"}}).AssertRows(
@@ -607,14 +607,14 @@ func TestCatalogIsolation(t *testing.T) {
 	app := d.Platform(t, platform.RoleApp)
 	op := d.Open(t, platform.RoleOperator, false)
 
-	var mine, theirs *runtime.SliceFuture[catalog.Category]
+	var mine, theirs *sqlgen.SliceFuture[catalog.Category]
 	read(t, app, a.ID, func(c catalog.Ops) { mine = c.Children(nil) })
 	if got := ok(t, mine.Get); len(got) != 4 {
 		t.Fatalf("tenant a sees %d root categories, want its own 4", len(got))
 	}
 	// Tenant a asks for tenant b's category by id: nothing, because the statement carries a's
 	// tenant id and the policy would hide it anyway.
-	var node *runtime.SliceFuture[catalog.CategoryNode]
+	var node *sqlgen.SliceFuture[catalog.CategoryNode]
 	theirElectronics := d.PublicID(t, "catalog.categories", b.Categories["electronics"])
 	read(t, app, a.ID, func(c catalog.Ops) {
 		node = c.Tree(b.Categories["electronics"])

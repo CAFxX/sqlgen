@@ -7,9 +7,9 @@ import (
 	"os"
 	"testing"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/testpg"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 func TestMain(m *testing.M) { os.Exit(testpg.Run(m)) }
@@ -21,12 +21,12 @@ func TestTenantContextDoesNotLeakAcrossPooledConnections(t *testing.T) {
 	d := testpg.Get(t)
 	pool := d.Open(t, platform.RoleApp, true)
 	pool.SetMaxOpenConns(1) // every use below runs on the one physical connection
-	app := platform.New(pool, runtime.WithWire(runtime.WireRequired))
+	app := platform.New(pool, sqlgen.WithWire(sqlgen.WireRequired))
 	defer app.Close()
 	ctx := context.Background()
 
-	var seen *runtime.RowFuture[*int64]
-	if err := app.Write(ctx, 42, func(p *runtime.Pipeline) error {
+	var seen *sqlgen.RowFuture[*int64]
+	if err := app.Write(ctx, 42, func(p *sqlgen.Pipeline) error {
 		seen = platform.CurrentTenant(p)
 		return nil
 	}); err != nil {
@@ -46,8 +46,8 @@ func TestTenantContextDoesNotLeakAcrossPooledConnections(t *testing.T) {
 		t.Fatalf("tenant context leaked to the pooled connection: %q", raw.String)
 	}
 
-	var after *runtime.RowFuture[*int64]
-	if err := app.Control(ctx, func(p *runtime.Pipeline) error {
+	var after *sqlgen.RowFuture[*int64]
+	if err := app.Control(ctx, func(p *sqlgen.Pipeline) error {
 		after = platform.CurrentTenant(p)
 		return nil
 	}); err != nil {

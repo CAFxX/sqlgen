@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/inventory"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // ---- The limits of the inputs, at the edge of each ----
@@ -145,8 +145,8 @@ func TestPagesAreClamped(t *testing.T) {
 		t.Fatal(err)
 	}
 	page := func(limit int) (movements, reconciliations int) {
-		var l *runtime.SliceFuture[inventory.Movement]
-		var r *runtime.SliceFuture[inventory.Reconciliation]
+		var l *sqlgen.SliceFuture[inventory.Movement]
+		var r *sqlgen.SliceFuture[inventory.Reconciliation]
 		if err := w.read(func(o inventory.Ops) {
 			l, r = o.Ledger(item, 0, limit), o.Reconcile(0, limit)
 		}); err != nil {
@@ -209,7 +209,7 @@ func TestAHoldersReservationsAreListedByItem(t *testing.T) {
 	if err := w.reserve("h", w.soon(), w.line(1, 0, 1), w.line(0, 0, 2)); err != nil {
 		t.Fatal(err)
 	}
-	var f *runtime.SliceFuture[inventory.Reservation]
+	var f *sqlgen.SliceFuture[inventory.Reservation]
 	if err := w.read(func(o inventory.Ops) { f = o.ReservationsOf(holder(t, "h")) }); err != nil {
 		t.Fatal(err)
 	}

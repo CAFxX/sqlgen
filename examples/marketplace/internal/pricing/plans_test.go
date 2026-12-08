@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/pricing"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/testpg"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // A quote costs what the listings quoted cost, whatever the planner knows of the marketplace: its
@@ -43,7 +43,7 @@ func TestQuoteWorkIsPerQuotedListing(t *testing.T) {
 				db, recorded := d.PlatformRecording(t, platform.RoleApp)
 				explain := d.Explainer(t, tn.ID, testpg.PlanLimit)
 				for i, quoted := range []int{1, 150} {
-					if err := db.Read(context.Background(), tn.ID, func(p *runtime.Pipeline) error {
+					if err := db.Read(context.Background(), tn.ID, func(p *sqlgen.Pipeline) error {
 						_, err := pricing.In(p, tn.ID).Quote(pricing.Now(), tn.Listings[:quoted])
 						return err
 					}); err != nil {

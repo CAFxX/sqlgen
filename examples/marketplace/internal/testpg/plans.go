@@ -15,9 +15,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/seed"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // What the server does for a query, measured: for tests that hold queries to plans whose work
@@ -129,7 +129,7 @@ var Rehearsal = errors.New("testpg: a rehearsal, rolled back")
 // the SELECT statements the pipeline sent to WorkPerRow units of work per row of the marketplace.
 // rowsQuery counts the rows the statements may touch for the tenant given as $1.
 func EachKnowledge(t *testing.T, rowsQuery string, fn func(t *testing.T, d *DB, tn seed.Tenant,
-	run func(name string, read bool, queue func(p *runtime.Pipeline)))) {
+	run func(name string, read bool, queue func(p *sqlgen.Pipeline)))) {
 	t.Helper()
 	for _, k := range []Knowledge{Nothing, Emptiness, Predecessors, Everything} {
 		t.Run(k.String(), func(t *testing.T) {
@@ -145,13 +145,13 @@ func EachKnowledge(t *testing.T, rowsQuery string, fn func(t *testing.T, d *DB, 
 			db, recorded := d.PlatformRecording(t, platform.RoleApp)
 			explain := d.Explainer(t, tn.ID, PlanLimit)
 			var worst float64
-			fn(t, d, tn, func(name string, read bool, queue func(p *runtime.Pipeline)) {
+			fn(t, d, tn, func(name string, read bool, queue func(p *sqlgen.Pipeline)) {
 				t.Helper()
 				run := db.Write
 				if read {
 					run = db.Read
 				}
-				if err := run(context.Background(), tn.ID, func(p *runtime.Pipeline) error {
+				if err := run(context.Background(), tn.ID, func(p *sqlgen.Pipeline) error {
 					queue(p)
 					return nil
 				}); err != nil && !errors.Is(err, Rehearsal) {
@@ -229,7 +229,7 @@ func (d *DB) PlatformRecording(tb testing.TB, role string) (*platform.DB, *Recor
 		cfg.Tracer = r
 		cfg.RuntimeParams["enable_nestloop"] = "off"
 	})
-	p := platform.New(db, runtime.WithPrepared(false))
+	p := platform.New(db, sqlgen.WithPrepared(false))
 	tb.Cleanup(func() { p.Close() })
 	return p, r
 }

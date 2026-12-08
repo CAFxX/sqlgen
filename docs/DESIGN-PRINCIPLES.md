@@ -1,6 +1,6 @@
 # sqlgen design principles
 
-These rules apply to every user-facing surface: the YAML keys, the SQL DSL, the generated API, the `runtime`
+These rules apply to every user-facing surface: the YAML keys, the SQL DSL, the generated API, the `sqlgen`
 package, the wire drivers, errors and DOCS. A design that breaks one needs a written exception that the owner
 accepts. Reviewers and implementers are briefed with this file and [API-REVIEW-CHECKLIST.md](API-REVIEW-CHECKLIST.md).
 
@@ -39,8 +39,8 @@ accepts. Reviewers and implementers are briefed with this file and [API-REVIEW-C
   defect report: it is fixed, or recorded in DOCS "Known divergences" (a test rejects it anywhere else).
 
 ## 5. Small, idiomatic Go surface
-- `runtime` exports only what users call (`TestSurfaceIsClassified` lists it); the plumbing that generated code and the wire
-  drivers share lives in `runtime/rt`, which has no API promise. A new exported symbol is classified before it is added.
+- `sqlgen` (the module root) exports only what users call (`TestSurfaceIsClassified` lists it); the plumbing that generated code and the wire
+  drivers share lives in `genrt`, which has no API promise. A new exported symbol is classified before it is added.
 - Generated types do not embed runtime types that would promote internal methods.
 - Prefer values and ranges over callbacks. Avoid several positional parameters of the same type and positional
   `bool` parameters.

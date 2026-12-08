@@ -5,13 +5,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/app"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/catalog"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/search"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/sellers"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/testpg"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // What a composed pipeline costs against the same number of operations queued from one package, on
@@ -87,10 +87,10 @@ func BenchmarkCatalogReads(b *testing.B) {
 	electronics := tn.Categories["electronics"]
 	computers := d.PublicID(b, "catalog.categories", tn.Categories["computers"])
 	repeat(b, func() error {
-		return db.Read(ctx, tn.ID, func(p *runtime.Pipeline) error {
+		return db.Read(ctx, tn.ID, func(p *sqlgen.Pipeline) error {
 			c := catalog.In(p, tn.ID)
 			c.Tree(electronics)
-			c.Breadcrumb(runtime.Val(tn.Categories["computers"]))
+			c.Breadcrumb(sqlgen.Val(tn.Categories["computers"]))
 			c.Children(&computers)
 			c.Brands()
 			return nil
@@ -102,7 +102,7 @@ func BenchmarkViews(b *testing.B) {
 	d := testpg.Get(b)
 	tn := d.Seeded(b)[0]
 	db := d.Platform(b, platform.RoleApp)
-	if err := db.Read(ctx, tn.ID, func(p *runtime.Pipeline) error {
+	if err := db.Read(ctx, tn.ID, func(p *sqlgen.Pipeline) error {
 		b.ReportAllocs()
 		b.ResetTimer()
 		for i := 0; i < b.N; i++ {

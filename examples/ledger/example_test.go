@@ -8,8 +8,8 @@ import (
 	"math"
 	"strings"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/ledger"
-	"github.com/CAFxX/sqlgen/runtime"
 	_ "modernc.org/sqlite"
 )
 
@@ -71,7 +71,7 @@ func ExampleService_Transfer() {
 	// An account that does not exist fails the assertion on the read.
 	typo := ledger.Transfer{Key: "typo", OrgID: 1, From: 10, To: 99, AmountCents: 1}
 	_, err = s.Transfer(ctx, typo)
-	fmt.Println("unknown account:", errors.Is(err, runtime.ErrAssertionFailed))
+	fmt.Println("unknown account:", errors.Is(err, sqlgen.ErrAssertionFailed))
 
 	check(s.Freeze(ctx, 1, 20))
 	gift := ledger.Transfer{Key: "gift", OrgID: 1, From: 10, To: 20, AmountCents: 1}
@@ -116,10 +116,10 @@ func ExampleService_Sweep() {
 	// debit that ran before it in the same transaction is rolled back.
 	check(s.OpenAccount(ctx, 1, 30, math.MaxInt64-100))
 	_, err = s.Sweep(ctx, 1, 20, 30, "overflow")
-	fmt.Println("receiver would overflow:", errors.Is(err, runtime.ErrAssertionFailed))
+	fmt.Println("receiver would overflow:", errors.Is(err, sqlgen.ErrAssertionFailed))
 	check(s.Freeze(ctx, 1, 10))
 	_, err = s.Sweep(ctx, 1, 20, 10, "frozen")
-	fmt.Println("receiver is frozen:", errors.Is(err, runtime.ErrAssertionFailed))
+	fmt.Println("receiver is frozen:", errors.Is(err, sqlgen.ErrAssertionFailed))
 	printBalances(s, 20)
 
 	_, err = s.Sweep(ctx, 1, 20, 20, "self")

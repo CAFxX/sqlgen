@@ -10,7 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen"
 )
 
 // held is a database whose one statement waits until released: for the server to answer it, or, atRow, for the
@@ -77,7 +77,7 @@ func TestInTxNeverCommitsWhileRowsAreOwed(t *testing.T) {
 			d := &held{atRow: c.atRow, entered: make(chan struct{}), release: make(chan struct{})}
 			db := sql.OpenDB(d)
 			t.Cleanup(func() { _ = db.Close() })
-			q := New(db, runtime.WithPrepared(false))
+			q := New(db, sqlgen.WithPrepared(false))
 			t.Cleanup(func() { _ = q.Close() })
 
 			var view *Queries
@@ -102,7 +102,7 @@ func TestInTxNeverCommitsWhileRowsAreOwed(t *testing.T) {
 				return nil
 			})
 			<-done
-			if !errors.Is(err, runtime.ErrTxRollbackOnly) || d.commits.Load() != 0 {
+			if !errors.Is(err, sqlgen.ErrTxRollbackOnly) || d.commits.Load() != 0 {
 				t.Fatalf("InTx: %v, %d commits", err, d.commits.Load())
 			}
 		})

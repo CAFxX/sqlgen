@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/app"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/catalog"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/inventory"
@@ -24,7 +25,6 @@ import (
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/pricing"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/sellers"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/tenants"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // Spec sizes the data. The zero value is not valid: use Small or Demo.
@@ -88,8 +88,8 @@ func seedTenant(ctx context.Context, db *platform.DB, spec Spec, index int) (Ten
 	def := tenantNames[index]
 	r := rand.New(rand.NewPCG(spec.Seed, uint64(index)))
 
-	var id *runtime.RowFuture[int64]
-	if err := db.Control(ctx, func(p *runtime.Pipeline) error {
+	var id *sqlgen.RowFuture[int64]
+	if err := db.Control(ctx, func(p *sqlgen.Pipeline) error {
 		id = tenants.Provision(p).CreateTenant(spec.Namespace+def.slug, def.name,
 			def.currency).AssertFound()
 		return nil
@@ -105,8 +105,8 @@ func seedTenant(ctx context.Context, db *platform.DB, spec Spec, index int) (Ten
 	cat := buildCatalog(r, def.slug, spec.ProductsPerLeaf)
 
 	// Phase 1: reference data, the whole catalog and its relations: one pipeline, one transaction.
-	var products *runtime.SliceFuture[catalog.ProductRef]
-	if err := db.Write(ctx, t.ID, func(p *runtime.Pipeline) error {
+	var products *sqlgen.SliceFuture[catalog.ProductRef]
+	if err := db.Write(ctx, t.ID, func(p *sqlgen.Pipeline) error {
 		people, cats := tenants.In(p, t.ID), catalog.In(p, t.ID)
 
 		people.CreateRole("seller_admin", "Seller administrator").AssertFound()
@@ -160,8 +160,8 @@ func seedTenant(ctx context.Context, db *platform.DB, spec Spec, index int) (Ten
 	for _, c := range categories {
 		slugs = append(slugs, c.slug)
 	}
-	byslug := map[string]*runtime.RowFuture[catalog.Category]{}
-	if err := db.Write(ctx, t.ID, func(p *runtime.Pipeline) error {
+	byslug := map[string]*sqlgen.RowFuture[catalog.Category]{}
+	if err := db.Write(ctx, t.ID, func(p *sqlgen.Pipeline) error {
 		cats := catalog.In(p, t.ID)
 		cats.ActivateProducts(live).AssertRows(int64(len(live))).Label("activate products")
 		for _, s := range slugs {
@@ -202,9 +202,9 @@ func seedTenant(ctx context.Context, db *platform.DB, spec Spec, index int) (Ten
 		}
 		t.Sellers = append(t.Sellers, onboarded.SellerID)
 
-		var listed *runtime.SliceFuture[sellers.ListingRef]
+		var listed *sqlgen.SliceFuture[sellers.ListingRef]
 		inputs := listingsFor(r, cat, spec.ListingsPerSeller, s)
-		if err := db.Write(ctx, t.ID, func(p *runtime.Pipeline) error {
+		if err := db.Write(ctx, t.ID, func(p *sqlgen.Pipeline) error {
 			listed = sellers.In(p, t.ID).ImportListings(onboarded.SellerID, inputs,
 				pricing.FollowAskingPrices).AssertRows(int64(len(inputs)))
 			return nil
@@ -236,8 +236,8 @@ func seedTenant(ctx context.Context, db *platform.DB, spec Spec, index int) (Ten
 // apply by themselves and two with a coupon each. (The import of each listing opened its first
 // price period.)
 func seedCommerce(ctx context.Context, db *platform.DB, r *rand.Rand, t *Tenant) error {
-	listings := make([]*runtime.RowFuture[sellers.Listing], len(t.Listings))
-	if err := db.Read(ctx, t.ID, func(p *runtime.Pipeline) error {
+	listings := make([]*sqlgen.RowFuture[sellers.Listing], len(t.Listings))
+	if err := db.Read(ctx, t.ID, func(p *sqlgen.Pipeline) error {
 		for i, id := range t.Listings {
 			listings[i] = sellers.In(p, t.ID).Listing(id).AssertFound()
 		}
@@ -257,7 +257,7 @@ func seedCommerce(ctx context.Context, db *platform.DB, r *rand.Rand, t *Tenant)
 		asking = append(asking, l)
 	}
 	now := time.Now()
-	return db.Write(ctx, t.ID, func(p *runtime.Pipeline) error {
+	return db.Write(ctx, t.ID, func(p *sqlgen.Pipeline) error {
 		stock := inventory.In(p, t.ID)
 		for len(lines) > 0 {
 			chunk := lines[:min(len(lines), inventory.MaxLines)]
@@ -285,7 +285,7 @@ func seedCommerce(ctx context.Context, db *platform.DB, r *rand.Rand, t *Tenant)
 // seedPromotions: a marketplace-wide 5% and a fixed amount off one seller's listings, both applying
 // by themselves; and two coupons, WELCOME10 (10%, unlimited, once per party) and FLASH20 (20%, five
 // redemptions in all).
-func seedPromotions(p *runtime.Pipeline, t *Tenant, now time.Time) error {
+func seedPromotions(p *sqlgen.Pipeline, t *Tenant, now time.Time) error {
 	day := 24 * time.Hour
 	price := pricing.In(p, t.ID)
 	window := func(from, to time.Duration) (pricing.Window, error) {

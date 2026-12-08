@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/internal/crosspkg/testdata/a"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // A random program of writes, reads, runs, raw statements, savepoints of the caller's own and nested
@@ -108,7 +108,7 @@ func (l generatedLevel) read(ctx context.Context, item int64) (int64, error) {
 func (l generatedLevel) run(ctx context.Context, items, grps []int64) error {
 	p := l.q.Pipeline(ctx)
 	for i := range items {
-		p.SetGrp(runtime.Val(grps[i]), items[i])
+		p.SetGrp(sqlgen.Val(grps[i]), items[i])
 	}
 	return p.Flush()
 }
@@ -119,16 +119,16 @@ func (l generatedLevel) nest(ctx context.Context, fn func(txLevel) error) error 
 func (l generatedLevel) batch(ctx context.Context, items, grps []int64) error {
 	return l.q.PipelineTx(ctx, nil, func(p *a.Pipeline) error {
 		for i := range items {
-			p.SetGrp(runtime.Val(grps[i]), items[i])
+			p.SetGrp(sqlgen.Val(grps[i]), items[i])
 		}
 		return nil
 	})
 }
 
-// handleLevel is a *runtime.Tx; its single statements go through a view of its *sql.Tx.
+// handleLevel is a *sqlgen.Tx; its single statements go through a view of its *sql.Tx.
 type handleLevel struct {
 	q  *a.Queries
-	tx *runtime.Tx
+	tx *sqlgen.Tx
 }
 
 func (l handleLevel) view() *a.Queries { return l.q.WithTx(l.tx.SQL()) }
@@ -139,25 +139,25 @@ func (l handleLevel) write(ctx context.Context, item, grp int64) error {
 	return err
 }
 func (l handleLevel) read(ctx context.Context, item int64) (int64, error) {
-	var got *runtime.RowFuture[int64]
-	if err := l.tx.Run(ctx, func(p *runtime.Pipeline) { got = a.WrapPipeline(p).GetGrp(item) }); err != nil {
+	var got *sqlgen.RowFuture[int64]
+	if err := l.tx.Run(ctx, func(p *sqlgen.Pipeline) { got = a.WrapPipeline(p).GetGrp(item) }); err != nil {
 		return 0, err
 	}
 	return got.Get()
 }
 func (l handleLevel) run(ctx context.Context, items, grps []int64) error {
-	return l.tx.Run(ctx, func(p *runtime.Pipeline) {
+	return l.tx.Run(ctx, func(p *sqlgen.Pipeline) {
 		for i := range items {
-			a.WrapPipeline(p).SetGrp(runtime.Val(grps[i]), items[i])
+			a.WrapPipeline(p).SetGrp(sqlgen.Val(grps[i]), items[i])
 		}
 	})
 }
 func (l handleLevel) raw() *sql.Tx { return l.tx.SQL() }
 func (l handleLevel) nest(ctx context.Context, fn func(txLevel) error) error {
-	return l.tx.InTx(ctx, func(tx *runtime.Tx) error { return fn(handleLevel{l.q, tx}) })
+	return l.tx.InTx(ctx, func(tx *sqlgen.Tx) error { return fn(handleLevel{l.q, tx}) })
 }
 func (l handleLevel) batch(ctx context.Context, items, grps []int64) error {
-	return l.tx.InTx(ctx, func(tx *runtime.Tx) error { return handleLevel{l.q, tx}.run(ctx, items, grps) })
+	return l.tx.InTx(ctx, func(tx *sqlgen.Tx) error { return handleLevel{l.q, tx}.run(ctx, items, grps) })
 }
 
 // modelLevel is what the model knows of a level.
@@ -185,7 +185,7 @@ func (in *interpreter) check(ok bool, format string, args ...any) {
 // refused checks that sqlgen refuses err's work in a level that can only be rolled back.
 func (in *interpreter) refused(err error) {
 	in.t.Helper()
-	in.check(errors.Is(err, runtime.ErrTxRollbackOnly) && !errors.Is(err, runtime.ErrTxAborted), "in a doomed level: %v", err)
+	in.check(errors.Is(err, sqlgen.ErrTxRollbackOnly) && !errors.Is(err, sqlgen.ErrTxAborted), "in a doomed level: %v", err)
 }
 
 func (in *interpreter) steps(l txLevel, m *modelLevel, steps []step) {
@@ -202,7 +202,7 @@ func (in *interpreter) steps(l txLevel, m *modelLevel, steps []step) {
 			case m.doomed:
 				in.refused(err)
 			case bad: // the statement is undone, and the level goes on, whatever its depth
-				in.check(err != nil && !errors.Is(err, runtime.ErrTxRollbackOnly), "a refused write: %v", err)
+				in.check(err != nil && !errors.Is(err, sqlgen.ErrTxRollbackOnly), "a refused write: %v", err)
 			default:
 				in.check(err == nil, "write: %v", err)
 				m.grps[item] = grp
@@ -215,7 +215,7 @@ func (in *interpreter) steps(l txLevel, m *modelLevel, steps []step) {
 				in.refused(err)
 				continue
 			}
-			in.check(errors.Is(err, context.Canceled) && !errors.Is(err, runtime.ErrTxRollbackOnly), "a canceled write: %v", err)
+			in.check(errors.Is(err, context.Canceled) && !errors.Is(err, sqlgen.ErrTxRollbackOnly), "a canceled write: %v", err)
 		case stepRead:
 			got, err := l.read(in.ctx, item)
 			if m.doomed {
@@ -270,7 +270,7 @@ func (in *interpreter) steps(l txLevel, m *modelLevel, steps []step) {
 				in.refused(err)
 				continue
 			}
-			in.check(bad == (err != nil) && !errors.Is(err, runtime.ErrTxAborted), "nested batch: %v", err)
+			in.check(bad == (err != nil) && !errors.Is(err, sqlgen.ErrTxAborted), "nested batch: %v", err)
 			if !bad {
 				for i := range s.items {
 					m.grps[s.items[i]] = s.grps[i]
@@ -334,7 +334,7 @@ func TestNestedTransactionProgramsMatchAModel(t *testing.T) {
 				}
 				q := a.New(db)
 				defer q.Close()
-				handle := runtime.Open(db)
+				handle := sqlgen.Open(db)
 				defer handle.Close()
 				for program := range programs {
 					r := rand.New(rand.NewPCG(uint64(shard), uint64(program)))
@@ -358,7 +358,7 @@ func TestNestedTransactionProgramsMatchAModel(t *testing.T) {
 					case "generated InTx":
 						err = q.InTx(in.ctx, nil, func(tq *a.Queries) error { return body(generatedLevel{tq}) })
 					case "handle InTx":
-						err = handle.InTx(in.ctx, func(tx *runtime.Tx) error { return body(handleLevel{q, tx}) })
+						err = handle.InTx(in.ctx, func(tx *sqlgen.Tx) error { return body(handleLevel{q, tx}) })
 					default:
 						tx, berr := db.Begin()
 						in.check(berr == nil, "Begin: %v", berr)

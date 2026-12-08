@@ -9,10 +9,10 @@ import (
 	"os"
 	"testing"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/sellers"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/testpg"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 func TestMain(m *testing.M) { os.Exit(testpg.Run(m)) }
@@ -110,7 +110,7 @@ func TestSellerAndListingInvariants(t *testing.T) {
 	t.Run("suspending pauses the listings and nothing is published behind the seller",
 		func(t *testing.T) {
 			var suspension *sellers.Suspension
-			if err := app.Write(ctx, tn.ID, func(p *runtime.Pipeline) error {
+			if err := app.Write(ctx, tn.ID, func(p *sqlgen.Pipeline) error {
 				suspension = sellers.In(p, tn.ID).Suspend(seller, "chargebacks")
 				return nil
 			}); err != nil {
@@ -122,8 +122,8 @@ func TestSellerAndListingInvariants(t *testing.T) {
 				t.Fatalf("paused %d of %d listings, seller %s, %d still published", paused,
 					published, status, left)
 			}
-			var again *runtime.SliceFuture[sellers.PublishedListing]
-			if err := app.Write(ctx, tn.ID, func(p *runtime.Pipeline) error {
+			var again *sqlgen.SliceFuture[sellers.PublishedListing]
+			if err := app.Write(ctx, tn.ID, func(p *sqlgen.Pipeline) error {
 				again = sellers.In(p, tn.ID).Publish([]int64{live})
 				return nil
 			}); err != nil {
@@ -133,11 +133,11 @@ func TestSellerAndListingInvariants(t *testing.T) {
 				t.Fatalf("published %v for a suspended seller", got)
 			}
 			// suspending again finds no active seller: the pipeline fails and nothing changes
-			err := app.Write(ctx, tn.ID, func(p *runtime.Pipeline) error {
+			err := app.Write(ctx, tn.ID, func(p *sqlgen.Pipeline) error {
 				sellers.In(p, tn.ID).Suspend(seller, "again")
 				return nil
 			})
-			var ae *runtime.AssertionError
+			var ae *sqlgen.AssertionError
 			if !errors.As(err, &ae) || ae.Label != "suspend seller" {
 				t.Fatalf("suspending twice: %v", err)
 			}
@@ -153,8 +153,8 @@ func TestSellerAndListingInvariants(t *testing.T) {
 	})
 
 	t.Run("one location per seller, replaced when set again", func(t *testing.T) {
-		if err := app.Write(ctx, tn.ID, func(p *runtime.Pipeline) error {
-			sellers.In(p, tn.ID).SetFulfillmentLocation(runtime.Val(seller), "NL", "NH",
+		if err := app.Write(ctx, tn.ID, func(p *sqlgen.Pipeline) error {
+			sellers.In(p, tn.ID).SetFulfillmentLocation(sqlgen.Val(seller), "NL", "NH",
 				"Amsterdam", "1011", "1 Canal Street").AssertRows(1)
 			return nil
 		}); err != nil {
@@ -239,7 +239,7 @@ func TestAskingPricesAreNotWrittenWithoutTheirHistory(t *testing.T) {
 				Condition: sellers.ConditionNew, PriceMinor: 2000}}, nil)
 		},
 	} {
-		err := db.Write(context.Background(), shop.Tenant, func(p *runtime.Pipeline) error {
+		err := db.Write(context.Background(), shop.Tenant, func(p *sqlgen.Pipeline) error {
 			write(sellers.In(p, shop.Tenant))
 			return nil
 		})

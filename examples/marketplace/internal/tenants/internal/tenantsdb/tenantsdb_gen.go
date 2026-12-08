@@ -6,41 +6,41 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"github.com/CAFxX/sqlgen/runtime"
-	"github.com/CAFxX/sqlgen/runtime/rt"
+	"github.com/CAFxX/sqlgen"
+	"github.com/CAFxX/sqlgen/genrt"
 	"iter"
 	"sync/atomic"
 	"time"
 )
 
 // The runtime contract this file was generated for: it does not compile against another.
-const _ = rt.GeneratedCodeV4
+const _ = genrt.GeneratedCodeV4
 
-const sqlDialect = rt.DialectDollar
-const sqlEngine = rt.EnginePostgres
+const sqlDialect = genrt.DialectDollar
+const sqlEngine = genrt.EnginePostgres
 
 // Queries executes strongly-typed SQL statements backed by a two-tier adaptive statement cache.
 type Queries struct {
 	db          *sql.DB
-	cache       *rt.StmtCache
-	txCache     *rt.TxStmtCache
+	cache       *genrt.StmtCache
+	txCache     *genrt.TxStmtCache
 	usePrepared bool
-	fastSlots   *[14]atomic.Pointer[rt.ManagedStmt]
+	fastSlots   *[14]atomic.Pointer[genrt.ManagedStmt]
 }
 
 // New creates a new Queries instance with a dedicated StmtCache configured by opts. The views made by
 // WithTx and WithPrepared share it.
-func New(db *sql.DB, opts ...runtime.CacheOption) *Queries {
+func New(db *sql.DB, opts ...sqlgen.CacheOption) *Queries {
 	return &Queries{
 		db:          db,
-		cache:       rt.NewStmtCache(opts...),
+		cache:       genrt.NewStmtCache(opts...),
 		usePrepared: true,
-		fastSlots:   new([14]atomic.Pointer[rt.ManagedStmt]),
+		fastSlots:   new([14]atomic.Pointer[genrt.ManagedStmt]),
 	}
 }
 
 // CacheStats returns aggregated telemetry across all 16 statement cache shards.
-func (q *Queries) CacheStats() runtime.CacheStats { return q.cache.Stats() }
+func (q *Queries) CacheStats() sqlgen.CacheStats { return q.cache.Stats() }
 
 // Close closes the underlying StmtCache.
 func (q *Queries) Close() error {
@@ -71,18 +71,18 @@ func (q *Queries) Tx() *sql.Tx {
 // WithTx returns a Queries view bound to tx with safe ManagedStmt reference tracking. tx must not be nil.
 func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 	cp := *q
-	cp.txCache = rt.NewTxStmtCache(tx)
+	cp.txCache = genrt.NewTxStmtCache(tx)
 	return &cp
 }
 
 // InTx executes fn inside a database transaction with optional retry policy. Called on a view that is
 // already in a transaction (WithTx, or the *Queries of an enclosing InTx) it runs fn in that transaction
 // and does not retry: the outermost InTx owns the retries, the commit and the rollback. txOpts must then be nil.
-func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Queries) error, opts ...runtime.TxOption) error {
+func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Queries) error, opts ...sqlgen.TxOption) error {
 	if fn == nil {
-		return runtime.ErrNilArgument
+		return sqlgen.ErrNilArgument
 	}
-	return rt.RunTxWithRetry(ctx, q.db, q.txCache, txOpts, opts, func(tc *rt.TxStmtCache) error {
+	return genrt.RunTxWithRetry(ctx, q.db, q.txCache, txOpts, opts, func(tc *genrt.TxStmtCache) error {
 		txQ := *q
 		txQ.txCache = tc
 		return fn(&txQ)
@@ -91,21 +91,21 @@ func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Quer
 
 // Pipeline queues strongly-typed SQL operations for single-roundtrip execution or sequential fallback.
 type Pipeline struct {
-	p *rt.Pipeline
+	p *genrt.Pipeline
 	q *Queries // nil for a view made by WrapPipeline
 }
 
 // Pipeline creates a new Pipeline bound to ctx.
 func (q *Queries) Pipeline(ctx context.Context) *Pipeline {
-	return &Pipeline{p: rt.NewPipeline(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine), q: q}
+	return &Pipeline{p: genrt.NewPipeline(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine), q: q}
 }
 
 // PipelineTx executes a transactional pipeline batch with optional retry policy.
-func (q *Queries) PipelineTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Pipeline) error, opts ...runtime.TxOption) error {
+func (q *Queries) PipelineTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Pipeline) error, opts ...sqlgen.TxOption) error {
 	if fn == nil {
-		return runtime.ErrNilArgument
+		return sqlgen.ErrNilArgument
 	}
-	return rt.RunPipelineTx(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine, txOpts, opts, func(p *rt.Pipeline) error {
+	return genrt.RunPipelineTx(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine, txOpts, opts, func(p *genrt.Pipeline) error {
 		return fn(&Pipeline{p: p, q: q})
 	})
 }
@@ -113,16 +113,16 @@ func (q *Queries) PipelineTx(ctx context.Context, txOpts *sql.TxOptions, fn func
 // WrapPipeline returns this package's view of p, a pipeline (or If arm) of another generated package
 // (pass its Runtime()): the operations queued on the view join p, in queue order, in p's transaction
 // and round trip. p keeps its database, transaction, cache and lifecycle; the view cannot Flush it. An
-// operation fails the pipeline with runtime.ErrInvalidArgument when p runs on another engine.
-func WrapPipeline(p *runtime.Pipeline) *Pipeline {
-	if !rt.ValidPipeline((*rt.Pipeline)(p)) {
-		panic("sqlgen: WrapPipeline of a nil or zero *runtime.Pipeline: pass the Runtime() of a pipeline")
+// operation fails the pipeline with sqlgen.ErrInvalidArgument when p runs on another engine.
+func WrapPipeline(p *sqlgen.Pipeline) *Pipeline {
+	if !genrt.ValidPipeline((*genrt.Pipeline)(p)) {
+		panic("sqlgen: WrapPipeline of a nil or zero *sqlgen.Pipeline: pass the Runtime() of a pipeline")
 	}
-	return &Pipeline{p: (*rt.Pipeline)(p)}
+	return &Pipeline{p: (*genrt.Pipeline)(p)}
 }
 
 // Runtime returns the pipeline pl queues on, for the WrapPipeline of another generated package.
-func (pl *Pipeline) Runtime() *runtime.Pipeline { return (*runtime.Pipeline)(pl.p) }
+func (pl *Pipeline) Runtime() *sqlgen.Pipeline { return (*sqlgen.Pipeline)(pl.p) }
 
 // Abort fails the pipeline with err when the operation runs (inside an If arm: when the arm is taken);
 // the transaction rolls back, or, inside a Try block, that block does.
@@ -132,7 +132,7 @@ func (pl *Pipeline) Abort(err error) { pl.p.Abort(err) }
 // WrapPipeline cannot flush: the pipeline's owner does.
 func (pl *Pipeline) Flush() error {
 	if pl.q == nil {
-		return rt.RefuseViewFlush(pl.p)
+		return genrt.RefuseViewFlush(pl.p)
 	}
 	return pl.p.Flush()
 }
@@ -140,19 +140,19 @@ func (pl *Pipeline) Flush() error {
 // If starts an If chain on pl: fn queues the arm's operations on the handle it receives, which runs
 // them only when cond holds. That handle can queue only while fn runs, and no other handle can meanwhile.
 // Add arms with ElseIf and Else (at most one arm runs); Taken(i) reports which one ran.
-func (pl *Pipeline) If(cond runtime.PipelineCond, fn func(*Pipeline)) *runtime.IfChain[*Pipeline] {
-	return (*runtime.IfChain[*Pipeline])(rt.If(pl.p, rt.PipelineCond(cond), fn, pl.arm))
+func (pl *Pipeline) If(cond sqlgen.PipelineCond, fn func(*Pipeline)) *sqlgen.IfChain[*Pipeline] {
+	return (*sqlgen.IfChain[*Pipeline])(genrt.If(pl.p, genrt.PipelineCond(cond), fn, pl.arm))
 }
 
 // Try queues a Try block on pl: fn queues the operations of its body on the handle it receives, and their
 // writes stand only if all of them succeed. A failed assertion, an Abort or an unresolved forwarded argument
 // rolls the block back, runs the alternative added with Else, and lets the pipeline go on; any other error
 // fails the pipeline. Err says what became of the block once the pipeline ran.
-func (pl *Pipeline) Try(fn func(*Pipeline)) *runtime.Try[*Pipeline] {
-	return (*runtime.Try[*Pipeline])(rt.QueueTry(pl.p, fn, pl.arm))
+func (pl *Pipeline) Try(fn func(*Pipeline)) *sqlgen.Try[*Pipeline] {
+	return (*sqlgen.Try[*Pipeline])(genrt.QueueTry(pl.p, fn, pl.arm))
 }
 
-func (pl *Pipeline) arm(h *rt.Pipeline) *Pipeline { return &Pipeline{p: h, q: pl.q} }
+func (pl *Pipeline) arm(h *genrt.Pipeline) *Pipeline { return &Pipeline{p: h, q: pl.q} }
 
 type RoleGrant struct {
 	RoleKey    string
@@ -210,26 +210,26 @@ type paramsCreateTenant struct {
 	Currency string
 }
 
-var descCreateTenant = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descCreateTenant = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:         "CreateTenant",
 	Package:      "tenantsdb",
-	StmtVerb:     rt.VerbInsert,
+	StmtVerb:     genrt.VerbInsert,
 	HasReturning: true,
 	StaticSQL:    "INSERT INTO tenants.tenants (slug, name, currency)\nVALUES ($1, $2, $3)\nRETURNING id",
 	Segments:     []string{"INSERT INTO tenants.tenants (slug, name, currency)\n", "", ", ", ", ", "", "\nRETURNING id", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotInsertValuesOpen},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotInsertValuesClose},
-		{Kind: rt.SlotColPreds},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotInsertValuesOpen},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotInsertValuesClose},
+		{Kind: genrt.SlotColPreds},
 	},
 	ResultCols: []string{"id"},
 	ResultExpr: "id",
 })
 
-func expandCreateTenantParams(dst *[]any, dialect rt.Dialect, p paramsCreateTenant) error {
+func expandCreateTenantParams(dst *[]any, dialect genrt.Dialect, p paramsCreateTenant) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.Slug)
@@ -238,19 +238,19 @@ func expandCreateTenantParams(dst *[]any, dialect rt.Dialect, p paramsCreateTena
 	return nil
 }
 
-func expandCreateTenantArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandCreateTenantArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandCreateTenantParams(dst, dialect, params.(paramsCreateTenant))
 }
 
-func computeCreateTenantKey(p paramsCreateTenant) (rt.VariantKey, uint64, uint64, int) {
+func computeCreateTenantKey(p paramsCreateTenant) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 7
-	vk := rt.MakeVariantKey(descCreateTenant.StmtID, colMask, flagMask, orderKey)
+	vk := genrt.MakeVariantKey(descCreateTenant.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -275,15 +275,15 @@ func (q *Queries) CreateTenant(ctx context.Context, slug string, name string, cu
 	}
 	vk, colMask, flagMask, approxArgs := computeCreateTenantKey(p)
 	_ = colMask
-	argBuf := rt.AcquireArgsCap(approxArgs)
-	defer rt.ReleaseArgs(argBuf)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
 	_ = expandCreateTenantParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descCreateTenant.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[0], sqlDialect, descCreateTenant, &in, (*argBuf)...)
+	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descCreateTenant.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[0], sqlDialect, descCreateTenant, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -296,32 +296,32 @@ func (q *Queries) CreateTenant(ctx context.Context, slug string, name string, cu
 	return item, nil
 }
 
-func (pl *Pipeline) CreateTenant(slug string, name string, currency string) *runtime.RowFuture[int64] {
+func (pl *Pipeline) CreateTenant(slug string, name string, currency string) *sqlgen.RowFuture[int64] {
 	p := paramsCreateTenant{
 		Slug:     slug,
 		Name:     name,
 		Currency: currency,
 	}
 	vk, colMask, flagMask, approxArgs := computeCreateTenantKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandCreateTenantParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[rt.ManagedStmt]
+	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[0]
 	}
-	fut := rt.QueueRow(pl.p, descCreateTenant.StmtID, descCreateTenant, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *int64) error { return scanCreateTenantRow(rs, dst, colMask) },
+	fut := genrt.QueueRow(pl.p, descCreateTenant.StmtID, descCreateTenant, in, vk, slot, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *int64) error { return scanCreateTenantRow(rs, dst, colMask) },
 	)
-	return (*runtime.RowFuture[int64])(fut)
+	return (*sqlgen.RowFuture[int64])(fut)
 }
 
 // GetTenantCols selects output columns of GetTenant: OR the GetTenantCol<X> constants together. The zero value
 // selects every column; a bit that is not one of the constants makes the call fail with
-// runtime.ErrInvalidArgument.
+// sqlgen.ErrInvalidArgument.
 type GetTenantCols uint64
 
 const (
@@ -339,37 +339,37 @@ type paramsGetTenant struct {
 	SelectCols GetTenantCols
 }
 
-var descGetTenant = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descGetTenant = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:      "GetTenant",
 	Package:   "tenantsdb",
-	StmtVerb:  rt.VerbSelect,
+	StmtVerb:  genrt.VerbSelect,
 	StaticSQL: "SELECT id, slug, name, currency, status, created_at\nFROM tenants.tenants\nWHERE id = $1",
 	Segments:  []string{"SELECT ", "\n", "FROM tenants.tenants\nWHERE id = ", "", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotSelectCols},
-		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotSelectGuardHaving},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotSelectCols},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotSelectGuardHaving},
 	},
 	SelectColExprs: []string{"id", "slug", "name", "currency", "status", "created_at"},
 	ResultCols:     []string{"id", "slug", "name", "currency", "status", "created_at"},
 })
 
-func expandGetTenantParams(dst *[]any, dialect rt.Dialect, p paramsGetTenant) error {
+func expandGetTenantParams(dst *[]any, dialect genrt.Dialect, p paramsGetTenant) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("tenantsdb.GetTenant", uint64(p.SelectCols), uint64(GetTenantColsAll)); err != nil {
+	if err := genrt.CheckCols("tenantsdb.GetTenant", uint64(p.SelectCols), uint64(GetTenantColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.TenantID)
 	return nil
 }
 
-func expandGetTenantArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandGetTenantArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandGetTenantParams(dst, dialect, params.(paramsGetTenant))
 }
 
-func computeGetTenantKey(p paramsGetTenant) (rt.VariantKey, uint64, uint64, int) {
+func computeGetTenantKey(p paramsGetTenant) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & GetTenantColsAll)
@@ -377,26 +377,26 @@ func computeGetTenantKey(p paramsGetTenant) (rt.VariantKey, uint64, uint64, int)
 		colMask = 0
 	}
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
-	vk := rt.MakeVariantKey(descGetTenant.StmtID, colMask, flagMask, orderKey)
+	vk := genrt.MakeVariantKey(descGetTenant.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
-// GetTenantQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func GetTenantQuery(tenantID int64, selectCols ...GetTenantCols) runtime.Query {
+// GetTenantQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func GetTenantQuery(tenantID int64, selectCols ...GetTenantCols) sqlgen.Query {
 	p := paramsGetTenant{
 		TenantID:   tenantID,
-		SelectCols: rt.OrCols(selectCols),
+		SelectCols: genrt.OrCols(selectCols),
 	}
 	_, colMask, flagMask, _ := computeGetTenantKey(p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return rt.NewQuery(descGetTenant, in, p, expandGetTenantArgs)
+	return genrt.NewQuery(descGetTenant, in, p, expandGetTenantArgs)
 }
 
 func scanGetTenantRow(scanner interface{ Scan(...any) error }, dst *Tenant, colMask uint64) error {
@@ -444,21 +444,21 @@ func (q *Queries) GetTenant(ctx context.Context, tenantID int64, selectCols ...G
 	var zero Tenant
 	p := paramsGetTenant{
 		TenantID:   tenantID,
-		SelectCols: rt.OrCols(selectCols),
+		SelectCols: genrt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computeGetTenantKey(p)
 	_ = colMask
-	argBuf := rt.AcquireArgsCap(approxArgs)
-	defer rt.ReleaseArgs(argBuf)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
 	if err := expandGetTenantParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descGetTenant.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[1]), sqlDialect, descGetTenant, &in, (*argBuf)...)
+	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descGetTenant.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[1]), sqlDialect, descGetTenant, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -471,26 +471,26 @@ func (q *Queries) GetTenant(ctx context.Context, tenantID int64, selectCols ...G
 	return item, nil
 }
 
-func (pl *Pipeline) GetTenant(tenantID int64, selectCols ...GetTenantCols) *runtime.RowFuture[Tenant] {
+func (pl *Pipeline) GetTenant(tenantID int64, selectCols ...GetTenantCols) *sqlgen.RowFuture[Tenant] {
 	p := paramsGetTenant{
 		TenantID:   tenantID,
-		SelectCols: rt.OrCols(selectCols),
+		SelectCols: genrt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computeGetTenantKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandGetTenantParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[rt.ManagedStmt]
+	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[1]
 	}
-	fut := rt.QueueRow(pl.p, descGetTenant.StmtID, descGetTenant, in, vk, rt.FastSlot(colMask, slot), argBuf, expandErr,
-		func(rs rt.RowScanner, dst *Tenant) error { return scanGetTenantRow(rs, dst, colMask) },
+	fut := genrt.QueueRow(pl.p, descGetTenant.StmtID, descGetTenant, in, vk, genrt.FastSlot(colMask, slot), argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *Tenant) error { return scanGetTenantRow(rs, dst, colMask) },
 	)
-	return (*runtime.RowFuture[Tenant])(fut)
+	return (*sqlgen.RowFuture[Tenant])(fut)
 }
 
 type paramsInsertParty struct {
@@ -500,27 +500,27 @@ type paramsInsertParty struct {
 	ExternalRef *string
 }
 
-var descInsertParty = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descInsertParty = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:         "InsertParty",
 	Package:      "tenantsdb",
-	StmtVerb:     rt.VerbInsert,
+	StmtVerb:     genrt.VerbInsert,
 	HasReturning: true,
 	StaticSQL:    "INSERT INTO tenants.parties (tenant_id, kind, display_name, external_ref)\nVALUES ($1, $2, $3, $4)\nRETURNING id",
 	Segments:     []string{"INSERT INTO tenants.parties (tenant_id, kind, display_name, external_ref)\n", "", ", ", ", ", ", ", "", "\nRETURNING id", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotInsertValuesOpen},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotInsertValuesClose},
-		{Kind: rt.SlotColPreds},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotInsertValuesOpen},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotInsertValuesClose},
+		{Kind: genrt.SlotColPreds},
 	},
 	ResultCols: []string{"id"},
 	ResultExpr: "id",
 })
 
-func expandInsertPartyParams(dst *[]any, dialect rt.Dialect, p paramsInsertParty) error {
+func expandInsertPartyParams(dst *[]any, dialect genrt.Dialect, p paramsInsertParty) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.TenantID)
@@ -530,19 +530,19 @@ func expandInsertPartyParams(dst *[]any, dialect rt.Dialect, p paramsInsertParty
 	return nil
 }
 
-func expandInsertPartyArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandInsertPartyArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandInsertPartyParams(dst, dialect, params.(paramsInsertParty))
 }
 
-func computeInsertPartyKey(p paramsInsertParty) (rt.VariantKey, uint64, uint64, int) {
+func computeInsertPartyKey(p paramsInsertParty) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 8
-	vk := rt.MakeVariantKey(descInsertParty.StmtID, colMask, flagMask, orderKey)
+	vk := genrt.MakeVariantKey(descInsertParty.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -568,15 +568,15 @@ func (q *Queries) InsertParty(ctx context.Context, tenantID int64, kind string, 
 	}
 	vk, colMask, flagMask, approxArgs := computeInsertPartyKey(p)
 	_ = colMask
-	argBuf := rt.AcquireArgsCap(approxArgs)
-	defer rt.ReleaseArgs(argBuf)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
 	_ = expandInsertPartyParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descInsertParty.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[2], sqlDialect, descInsertParty, &in, (*argBuf)...)
+	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descInsertParty.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[2], sqlDialect, descInsertParty, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -589,7 +589,7 @@ func (q *Queries) InsertParty(ctx context.Context, tenantID int64, kind string, 
 	return item, nil
 }
 
-func (pl *Pipeline) InsertParty(tenantID int64, kind string, displayName string, externalRef *string) *runtime.RowFuture[int64] {
+func (pl *Pipeline) InsertParty(tenantID int64, kind string, displayName string, externalRef *string) *sqlgen.RowFuture[int64] {
 	p := paramsInsertParty{
 		TenantID:    tenantID,
 		Kind:        kind,
@@ -597,20 +597,20 @@ func (pl *Pipeline) InsertParty(tenantID int64, kind string, displayName string,
 		ExternalRef: externalRef,
 	}
 	vk, colMask, flagMask, approxArgs := computeInsertPartyKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandInsertPartyParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[rt.ManagedStmt]
+	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[2]
 	}
-	fut := rt.QueueRow(pl.p, descInsertParty.StmtID, descInsertParty, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *int64) error { return scanInsertPartyRow(rs, dst, colMask) },
+	fut := genrt.QueueRow(pl.p, descInsertParty.StmtID, descInsertParty, in, vk, slot, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *int64) error { return scanInsertPartyRow(rs, dst, colMask) },
 	)
-	return (*runtime.RowFuture[int64])(fut)
+	return (*sqlgen.RowFuture[int64])(fut)
 }
 
 type paramsInsertPerson struct {
@@ -620,27 +620,27 @@ type paramsInsertPerson struct {
 	FamilyName string
 }
 
-var descInsertPerson = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descInsertPerson = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:         "InsertPerson",
 	Package:      "tenantsdb",
-	StmtVerb:     rt.VerbInsert,
+	StmtVerb:     genrt.VerbInsert,
 	HasReturning: true,
 	StaticSQL:    "INSERT INTO tenants.people (tenant_id, party_id, given_name, family_name)\nVALUES ($1, $2, $3, $4)\nRETURNING party_id",
 	Segments:     []string{"INSERT INTO tenants.people (tenant_id, party_id, given_name, family_name)\n", "", ", ", ", ", ", ", "", "\nRETURNING party_id", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotInsertValuesOpen},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotInsertValuesClose},
-		{Kind: rt.SlotColPreds},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotInsertValuesOpen},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotInsertValuesClose},
+		{Kind: genrt.SlotColPreds},
 	},
 	ResultCols: []string{"party_id"},
 	ResultExpr: "party_id",
 })
 
-func expandInsertPersonParams(dst *[]any, dialect rt.Dialect, p paramsInsertPerson) error {
+func expandInsertPersonParams(dst *[]any, dialect genrt.Dialect, p paramsInsertPerson) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.TenantID)
@@ -650,29 +650,29 @@ func expandInsertPersonParams(dst *[]any, dialect rt.Dialect, p paramsInsertPers
 	return nil
 }
 
-func expandInsertPersonPipelineParams(dst *[]any, dialect rt.Dialect, p paramsInsertPerson, h *rt.Pipeline, fwd0 runtime.Arg[int64]) error {
+func expandInsertPersonPipelineParams(dst *[]any, dialect genrt.Dialect, p paramsInsertPerson, h *genrt.Pipeline, fwd0 sqlgen.Arg[int64]) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, rt.BindArg(h, "tenantsdb.InsertPerson", "PartyID", fwd0))
+	*dst = append(*dst, genrt.BindArg(h, "tenantsdb.InsertPerson", "PartyID", fwd0))
 	*dst = append(*dst, p.GivenName)
 	*dst = append(*dst, p.FamilyName)
 	return nil
 }
 
-func expandInsertPersonArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandInsertPersonArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandInsertPersonParams(dst, dialect, params.(paramsInsertPerson))
 }
 
-func computeInsertPersonKey(p paramsInsertPerson) (rt.VariantKey, uint64, uint64, int) {
+func computeInsertPersonKey(p paramsInsertPerson) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 8
-	vk := rt.MakeVariantKey(descInsertPerson.StmtID, colMask, flagMask, orderKey)
+	vk := genrt.MakeVariantKey(descInsertPerson.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -698,15 +698,15 @@ func (q *Queries) InsertPerson(ctx context.Context, tenantID int64, partyID int6
 	}
 	vk, colMask, flagMask, approxArgs := computeInsertPersonKey(p)
 	_ = colMask
-	argBuf := rt.AcquireArgsCap(approxArgs)
-	defer rt.ReleaseArgs(argBuf)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
 	_ = expandInsertPersonParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descInsertPerson.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[3], sqlDialect, descInsertPerson, &in, (*argBuf)...)
+	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descInsertPerson.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[3], sqlDialect, descInsertPerson, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -719,28 +719,28 @@ func (q *Queries) InsertPerson(ctx context.Context, tenantID int64, partyID int6
 	return item, nil
 }
 
-func (pl *Pipeline) InsertPerson(tenantID int64, partyID runtime.Arg[int64], givenName string, familyName string) *runtime.RowFuture[int64] {
+func (pl *Pipeline) InsertPerson(tenantID int64, partyID sqlgen.Arg[int64], givenName string, familyName string) *sqlgen.RowFuture[int64] {
 	p := paramsInsertPerson{
 		TenantID:   tenantID,
 		GivenName:  givenName,
 		FamilyName: familyName,
 	}
 	vk, colMask, flagMask, approxArgs := computeInsertPersonKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandInsertPersonPipelineParams(argBuf, sqlDialect, p, pl.p, partyID)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[rt.ManagedStmt]
+	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[3]
 	}
-	fut := rt.QueueRow(pl.p, descInsertPerson.StmtID, descInsertPerson, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *int64) error { return scanInsertPersonRow(rs, dst, colMask) },
+	fut := genrt.QueueRow(pl.p, descInsertPerson.StmtID, descInsertPerson, in, vk, slot, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *int64) error { return scanInsertPersonRow(rs, dst, colMask) },
 	)
 	pl.p.BindForwarded()
-	return (*runtime.RowFuture[int64])(fut)
+	return (*sqlgen.RowFuture[int64])(fut)
 }
 
 type paramsInsertOrganization struct {
@@ -750,27 +750,27 @@ type paramsInsertOrganization struct {
 	TaxID     *string
 }
 
-var descInsertOrganization = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descInsertOrganization = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:         "InsertOrganization",
 	Package:      "tenantsdb",
-	StmtVerb:     rt.VerbInsert,
+	StmtVerb:     genrt.VerbInsert,
 	HasReturning: true,
 	StaticSQL:    "INSERT INTO tenants.organizations (tenant_id, party_id, legal_name, tax_id)\nVALUES ($1, $2, $3, $4)\nRETURNING party_id",
 	Segments:     []string{"INSERT INTO tenants.organizations (tenant_id, party_id, legal_name, tax_id)\n", "", ", ", ", ", ", ", "", "\nRETURNING party_id", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotInsertValuesOpen},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotInsertValuesClose},
-		{Kind: rt.SlotColPreds},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotInsertValuesOpen},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotInsertValuesClose},
+		{Kind: genrt.SlotColPreds},
 	},
 	ResultCols: []string{"party_id"},
 	ResultExpr: "party_id",
 })
 
-func expandInsertOrganizationParams(dst *[]any, dialect rt.Dialect, p paramsInsertOrganization) error {
+func expandInsertOrganizationParams(dst *[]any, dialect genrt.Dialect, p paramsInsertOrganization) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.TenantID)
@@ -780,29 +780,29 @@ func expandInsertOrganizationParams(dst *[]any, dialect rt.Dialect, p paramsInse
 	return nil
 }
 
-func expandInsertOrganizationPipelineParams(dst *[]any, dialect rt.Dialect, p paramsInsertOrganization, h *rt.Pipeline, fwd0 runtime.Arg[int64]) error {
+func expandInsertOrganizationPipelineParams(dst *[]any, dialect genrt.Dialect, p paramsInsertOrganization, h *genrt.Pipeline, fwd0 sqlgen.Arg[int64]) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, rt.BindArg(h, "tenantsdb.InsertOrganization", "PartyID", fwd0))
+	*dst = append(*dst, genrt.BindArg(h, "tenantsdb.InsertOrganization", "PartyID", fwd0))
 	*dst = append(*dst, p.LegalName)
 	*dst = append(*dst, p.TaxID)
 	return nil
 }
 
-func expandInsertOrganizationArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandInsertOrganizationArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandInsertOrganizationParams(dst, dialect, params.(paramsInsertOrganization))
 }
 
-func computeInsertOrganizationKey(p paramsInsertOrganization) (rt.VariantKey, uint64, uint64, int) {
+func computeInsertOrganizationKey(p paramsInsertOrganization) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 8
-	vk := rt.MakeVariantKey(descInsertOrganization.StmtID, colMask, flagMask, orderKey)
+	vk := genrt.MakeVariantKey(descInsertOrganization.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -828,15 +828,15 @@ func (q *Queries) InsertOrganization(ctx context.Context, tenantID int64, partyI
 	}
 	vk, colMask, flagMask, approxArgs := computeInsertOrganizationKey(p)
 	_ = colMask
-	argBuf := rt.AcquireArgsCap(approxArgs)
-	defer rt.ReleaseArgs(argBuf)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
 	_ = expandInsertOrganizationParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descInsertOrganization.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[4], sqlDialect, descInsertOrganization, &in, (*argBuf)...)
+	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descInsertOrganization.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[4], sqlDialect, descInsertOrganization, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -849,28 +849,28 @@ func (q *Queries) InsertOrganization(ctx context.Context, tenantID int64, partyI
 	return item, nil
 }
 
-func (pl *Pipeline) InsertOrganization(tenantID int64, partyID runtime.Arg[int64], legalName string, taxID *string) *runtime.RowFuture[int64] {
+func (pl *Pipeline) InsertOrganization(tenantID int64, partyID sqlgen.Arg[int64], legalName string, taxID *string) *sqlgen.RowFuture[int64] {
 	p := paramsInsertOrganization{
 		TenantID:  tenantID,
 		LegalName: legalName,
 		TaxID:     taxID,
 	}
 	vk, colMask, flagMask, approxArgs := computeInsertOrganizationKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandInsertOrganizationPipelineParams(argBuf, sqlDialect, p, pl.p, partyID)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[rt.ManagedStmt]
+	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[4]
 	}
-	fut := rt.QueueRow(pl.p, descInsertOrganization.StmtID, descInsertOrganization, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *int64) error { return scanInsertOrganizationRow(rs, dst, colMask) },
+	fut := genrt.QueueRow(pl.p, descInsertOrganization.StmtID, descInsertOrganization, in, vk, slot, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *int64) error { return scanInsertOrganizationRow(rs, dst, colMask) },
 	)
 	pl.p.BindForwarded()
-	return (*runtime.RowFuture[int64])(fut)
+	return (*sqlgen.RowFuture[int64])(fut)
 }
 
 type paramsCreateUser struct {
@@ -879,26 +879,26 @@ type paramsCreateUser struct {
 	Email    string
 }
 
-var descCreateUser = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descCreateUser = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:         "CreateUser",
 	Package:      "tenantsdb",
-	StmtVerb:     rt.VerbInsert,
+	StmtVerb:     genrt.VerbInsert,
 	HasReturning: true,
 	StaticSQL:    "INSERT INTO tenants.users (tenant_id, person_id, email)\nVALUES ($1, $2, $3)\nRETURNING id",
 	Segments:     []string{"INSERT INTO tenants.users (tenant_id, person_id, email)\n", "", ", ", ", ", "", "\nRETURNING id", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotInsertValuesOpen},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotInsertValuesClose},
-		{Kind: rt.SlotColPreds},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotInsertValuesOpen},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotInsertValuesClose},
+		{Kind: genrt.SlotColPreds},
 	},
 	ResultCols: []string{"id"},
 	ResultExpr: "id",
 })
 
-func expandCreateUserParams(dst *[]any, dialect rt.Dialect, p paramsCreateUser) error {
+func expandCreateUserParams(dst *[]any, dialect genrt.Dialect, p paramsCreateUser) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.TenantID)
@@ -907,28 +907,28 @@ func expandCreateUserParams(dst *[]any, dialect rt.Dialect, p paramsCreateUser) 
 	return nil
 }
 
-func expandCreateUserPipelineParams(dst *[]any, dialect rt.Dialect, p paramsCreateUser, h *rt.Pipeline, fwd0 runtime.Arg[int64]) error {
+func expandCreateUserPipelineParams(dst *[]any, dialect genrt.Dialect, p paramsCreateUser, h *genrt.Pipeline, fwd0 sqlgen.Arg[int64]) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, rt.BindArg(h, "tenantsdb.CreateUser", "PersonID", fwd0))
+	*dst = append(*dst, genrt.BindArg(h, "tenantsdb.CreateUser", "PersonID", fwd0))
 	*dst = append(*dst, p.Email)
 	return nil
 }
 
-func expandCreateUserArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandCreateUserArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandCreateUserParams(dst, dialect, params.(paramsCreateUser))
 }
 
-func computeCreateUserKey(p paramsCreateUser) (rt.VariantKey, uint64, uint64, int) {
+func computeCreateUserKey(p paramsCreateUser) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 7
-	vk := rt.MakeVariantKey(descCreateUser.StmtID, colMask, flagMask, orderKey)
+	vk := genrt.MakeVariantKey(descCreateUser.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -953,15 +953,15 @@ func (q *Queries) CreateUser(ctx context.Context, tenantID int64, personID int64
 	}
 	vk, colMask, flagMask, approxArgs := computeCreateUserKey(p)
 	_ = colMask
-	argBuf := rt.AcquireArgsCap(approxArgs)
-	defer rt.ReleaseArgs(argBuf)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
 	_ = expandCreateUserParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descCreateUser.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[5], sqlDialect, descCreateUser, &in, (*argBuf)...)
+	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descCreateUser.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[5], sqlDialect, descCreateUser, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -974,32 +974,32 @@ func (q *Queries) CreateUser(ctx context.Context, tenantID int64, personID int64
 	return item, nil
 }
 
-func (pl *Pipeline) CreateUser(tenantID int64, personID runtime.Arg[int64], email string) *runtime.RowFuture[int64] {
+func (pl *Pipeline) CreateUser(tenantID int64, personID sqlgen.Arg[int64], email string) *sqlgen.RowFuture[int64] {
 	p := paramsCreateUser{
 		TenantID: tenantID,
 		Email:    email,
 	}
 	vk, colMask, flagMask, approxArgs := computeCreateUserKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandCreateUserPipelineParams(argBuf, sqlDialect, p, pl.p, personID)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[rt.ManagedStmt]
+	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[5]
 	}
-	fut := rt.QueueRow(pl.p, descCreateUser.StmtID, descCreateUser, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *int64) error { return scanCreateUserRow(rs, dst, colMask) },
+	fut := genrt.QueueRow(pl.p, descCreateUser.StmtID, descCreateUser, in, vk, slot, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *int64) error { return scanCreateUserRow(rs, dst, colMask) },
 	)
 	pl.p.BindForwarded()
-	return (*runtime.RowFuture[int64])(fut)
+	return (*sqlgen.RowFuture[int64])(fut)
 }
 
 // GetUserByEmailCols selects output columns of GetUserByEmail: OR the GetUserByEmailCol<X> constants together. The zero value
 // selects every column; a bit that is not one of the constants makes the call fail with
-// runtime.ErrInvalidArgument.
+// sqlgen.ErrInvalidArgument.
 type GetUserByEmailCols uint64
 
 const (
@@ -1017,27 +1017,27 @@ type paramsGetUserByEmail struct {
 	SelectCols GetUserByEmailCols
 }
 
-var descGetUserByEmail = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descGetUserByEmail = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:      "GetUserByEmail",
 	Package:   "tenantsdb",
-	StmtVerb:  rt.VerbSelect,
+	StmtVerb:  genrt.VerbSelect,
 	StaticSQL: "SELECT u.id, u.person_id, u.email, u.status, p.display_name\nFROM tenants.users u\nJOIN tenants.parties p ON p.tenant_id = u.tenant_id AND p.id = u.person_id\nWHERE u.tenant_id = $1 AND u.email = $2",
 	Segments:  []string{"SELECT ", "\n", "FROM tenants.users u\nJOIN tenants.parties p ON p.tenant_id = u.tenant_id AND p.id = u.person_id\nWHERE u.tenant_id = ", " AND u.email = ", "", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotSelectCols},
-		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotSelectGuardHaving},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotSelectCols},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotSelectGuardHaving},
 	},
 	SelectColExprs: []string{"u.id", "u.person_id", "u.email", "u.status", "p.display_name"},
 	ResultCols:     []string{"id", "person_id", "email", "status", "display_name"},
 })
 
-func expandGetUserByEmailParams(dst *[]any, dialect rt.Dialect, p paramsGetUserByEmail) error {
+func expandGetUserByEmailParams(dst *[]any, dialect genrt.Dialect, p paramsGetUserByEmail) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("tenantsdb.GetUserByEmail", uint64(p.SelectCols), uint64(GetUserByEmailColsAll)); err != nil {
+	if err := genrt.CheckCols("tenantsdb.GetUserByEmail", uint64(p.SelectCols), uint64(GetUserByEmailColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.TenantID)
@@ -1045,11 +1045,11 @@ func expandGetUserByEmailParams(dst *[]any, dialect rt.Dialect, p paramsGetUserB
 	return nil
 }
 
-func expandGetUserByEmailArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandGetUserByEmailArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandGetUserByEmailParams(dst, dialect, params.(paramsGetUserByEmail))
 }
 
-func computeGetUserByEmailKey(p paramsGetUserByEmail) (rt.VariantKey, uint64, uint64, int) {
+func computeGetUserByEmailKey(p paramsGetUserByEmail) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & GetUserByEmailColsAll)
@@ -1057,27 +1057,27 @@ func computeGetUserByEmailKey(p paramsGetUserByEmail) (rt.VariantKey, uint64, ui
 		colMask = 0
 	}
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 6
-	vk := rt.MakeVariantKey(descGetUserByEmail.StmtID, colMask, flagMask, orderKey)
+	vk := genrt.MakeVariantKey(descGetUserByEmail.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
-// GetUserByEmailQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func GetUserByEmailQuery(tenantID int64, email string, selectCols ...GetUserByEmailCols) runtime.Query {
+// GetUserByEmailQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func GetUserByEmailQuery(tenantID int64, email string, selectCols ...GetUserByEmailCols) sqlgen.Query {
 	p := paramsGetUserByEmail{
 		TenantID:   tenantID,
 		Email:      email,
-		SelectCols: rt.OrCols(selectCols),
+		SelectCols: genrt.OrCols(selectCols),
 	}
 	_, colMask, flagMask, _ := computeGetUserByEmailKey(p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return rt.NewQuery(descGetUserByEmail, in, p, expandGetUserByEmailArgs)
+	return genrt.NewQuery(descGetUserByEmail, in, p, expandGetUserByEmailArgs)
 }
 
 func scanGetUserByEmailRow(scanner interface{ Scan(...any) error }, dst *User, colMask uint64) error {
@@ -1122,21 +1122,21 @@ func (q *Queries) GetUserByEmail(ctx context.Context, tenantID int64, email stri
 	p := paramsGetUserByEmail{
 		TenantID:   tenantID,
 		Email:      email,
-		SelectCols: rt.OrCols(selectCols),
+		SelectCols: genrt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computeGetUserByEmailKey(p)
 	_ = colMask
-	argBuf := rt.AcquireArgsCap(approxArgs)
-	defer rt.ReleaseArgs(argBuf)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
 	if err := expandGetUserByEmailParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descGetUserByEmail.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[6]), sqlDialect, descGetUserByEmail, &in, (*argBuf)...)
+	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descGetUserByEmail.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[6]), sqlDialect, descGetUserByEmail, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -1149,27 +1149,27 @@ func (q *Queries) GetUserByEmail(ctx context.Context, tenantID int64, email stri
 	return item, nil
 }
 
-func (pl *Pipeline) GetUserByEmail(tenantID int64, email string, selectCols ...GetUserByEmailCols) *runtime.RowFuture[User] {
+func (pl *Pipeline) GetUserByEmail(tenantID int64, email string, selectCols ...GetUserByEmailCols) *sqlgen.RowFuture[User] {
 	p := paramsGetUserByEmail{
 		TenantID:   tenantID,
 		Email:      email,
-		SelectCols: rt.OrCols(selectCols),
+		SelectCols: genrt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computeGetUserByEmailKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandGetUserByEmailParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[rt.ManagedStmt]
+	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[6]
 	}
-	fut := rt.QueueRow(pl.p, descGetUserByEmail.StmtID, descGetUserByEmail, in, vk, rt.FastSlot(colMask, slot), argBuf, expandErr,
-		func(rs rt.RowScanner, dst *User) error { return scanGetUserByEmailRow(rs, dst, colMask) },
+	fut := genrt.QueueRow(pl.p, descGetUserByEmail.StmtID, descGetUserByEmail, in, vk, genrt.FastSlot(colMask, slot), argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *User) error { return scanGetUserByEmailRow(rs, dst, colMask) },
 	)
-	return (*runtime.RowFuture[User])(fut)
+	return (*sqlgen.RowFuture[User])(fut)
 }
 
 type paramsCreateRole struct {
@@ -1178,26 +1178,26 @@ type paramsCreateRole struct {
 	Name     string
 }
 
-var descCreateRole = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descCreateRole = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:         "CreateRole",
 	Package:      "tenantsdb",
-	StmtVerb:     rt.VerbInsert,
+	StmtVerb:     genrt.VerbInsert,
 	HasReturning: true,
 	StaticSQL:    "INSERT INTO tenants.roles (tenant_id, key, name)\nVALUES ($1, $2, $3)\nON CONFLICT (tenant_id, key) DO UPDATE SET name = EXCLUDED.name\nRETURNING id",
 	Segments:     []string{"INSERT INTO tenants.roles (tenant_id, key, name)\n", "", ", ", ", ", "", "\nON CONFLICT (tenant_id, key) DO UPDATE SET name = EXCLUDED.name\nRETURNING id", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotInsertValuesOpen},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotInsertValuesClose},
-		{Kind: rt.SlotColPreds},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotInsertValuesOpen},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotInsertValuesClose},
+		{Kind: genrt.SlotColPreds},
 	},
 	ResultCols: []string{"id"},
 	ResultExpr: "id",
 })
 
-func expandCreateRoleParams(dst *[]any, dialect rt.Dialect, p paramsCreateRole) error {
+func expandCreateRoleParams(dst *[]any, dialect genrt.Dialect, p paramsCreateRole) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.TenantID)
@@ -1206,19 +1206,19 @@ func expandCreateRoleParams(dst *[]any, dialect rt.Dialect, p paramsCreateRole) 
 	return nil
 }
 
-func expandCreateRoleArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandCreateRoleArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandCreateRoleParams(dst, dialect, params.(paramsCreateRole))
 }
 
-func computeCreateRoleKey(p paramsCreateRole) (rt.VariantKey, uint64, uint64, int) {
+func computeCreateRoleKey(p paramsCreateRole) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 7
-	vk := rt.MakeVariantKey(descCreateRole.StmtID, colMask, flagMask, orderKey)
+	vk := genrt.MakeVariantKey(descCreateRole.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -1243,15 +1243,15 @@ func (q *Queries) CreateRole(ctx context.Context, tenantID int64, key string, na
 	}
 	vk, colMask, flagMask, approxArgs := computeCreateRoleKey(p)
 	_ = colMask
-	argBuf := rt.AcquireArgsCap(approxArgs)
-	defer rt.ReleaseArgs(argBuf)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
 	_ = expandCreateRoleParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descCreateRole.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[7], sqlDialect, descCreateRole, &in, (*argBuf)...)
+	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descCreateRole.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[7], sqlDialect, descCreateRole, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -1264,27 +1264,27 @@ func (q *Queries) CreateRole(ctx context.Context, tenantID int64, key string, na
 	return item, nil
 }
 
-func (pl *Pipeline) CreateRole(tenantID int64, key string, name string) *runtime.RowFuture[int64] {
+func (pl *Pipeline) CreateRole(tenantID int64, key string, name string) *sqlgen.RowFuture[int64] {
 	p := paramsCreateRole{
 		TenantID: tenantID,
 		Key:      key,
 		Name:     name,
 	}
 	vk, colMask, flagMask, approxArgs := computeCreateRoleKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandCreateRoleParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[rt.ManagedStmt]
+	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[7]
 	}
-	fut := rt.QueueRow(pl.p, descCreateRole.StmtID, descCreateRole, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *int64) error { return scanCreateRoleRow(rs, dst, colMask) },
+	fut := genrt.QueueRow(pl.p, descCreateRole.StmtID, descCreateRole, in, vk, slot, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *int64) error { return scanCreateRoleRow(rs, dst, colMask) },
 	)
-	return (*runtime.RowFuture[int64])(fut)
+	return (*sqlgen.RowFuture[int64])(fut)
 }
 
 type paramsGrantPermissions struct {
@@ -1292,25 +1292,25 @@ type paramsGrantPermissions struct {
 	Grants   []RoleGrant
 }
 
-var descGrantPermissions = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descGrantPermissions = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:     "GrantPermissions",
 	Package:  "tenantsdb",
-	StmtVerb: rt.VerbInsert,
+	StmtVerb: genrt.VerbInsert,
 	Segments: []string{"INSERT INTO tenants.role_permissions (tenant_id, role_id, permission)\nSELECT ", ", r.id, g.permission\nFROM (VALUES ", ") AS g(role_key,\n  permission)\nJOIN tenants.roles r ON r.tenant_id = ", " AND r.key = g.role_key\nON CONFLICT DO NOTHING"},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"", ", ", ""}, NumFields: 2}},
-		{Kind: rt.SlotScalar},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotTupleSlice, Tuple: &genrt.TupleDescriptor{Segments: []string{"", ", ", ""}, NumFields: 2}},
+		{Kind: genrt.SlotScalar},
 	},
 	NumTuples: 1,
 })
 
-func expandGrantPermissionsParams(dst *[]any, dialect rt.Dialect, p paramsGrantPermissions) error {
+func expandGrantPermissionsParams(dst *[]any, dialect genrt.Dialect, p paramsGrantPermissions) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.TenantID)
 	if len(p.Grants) == 0 {
-		return rt.EmptySliceError("tenantsdb.GrantPermissions", "Grants")
+		return genrt.EmptySliceError("tenantsdb.GrantPermissions", "Grants")
 	}
 	for i := range p.Grants {
 		*dst = append(*dst, p.Grants[i].RoleKey)
@@ -1320,35 +1320,35 @@ func expandGrantPermissionsParams(dst *[]any, dialect rt.Dialect, p paramsGrantP
 	return nil
 }
 
-func computeGrantPermissionsKey(p paramsGrantPermissions) (rt.VariantKey, uint64, uint64, int) {
+func computeGrantPermissionsKey(p paramsGrantPermissions) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 6
 	var d0 uint64
 	d0 = uint64(len(p.Grants))
 	approxArgs += len(p.Grants) * 2
-	vk := rt.MakeVariantKey(descGrantPermissions.StmtID, colMask, flagMask, orderKey, d0)
+	vk := genrt.MakeVariantKey(descGrantPermissions.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
 func (q *Queries) GrantPermissions(ctx context.Context, tenantID int64, grants []RoleGrant) (sql.Result, error) {
 	totalRows := len(grants)
 	if totalRows == 0 {
-		return nil, rt.EmptySliceError("tenantsdb.GrantPermissions", "Grants")
+		return nil, genrt.EmptySliceError("tenantsdb.GrantPermissions", "Grants")
 	}
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 2, 2) {
-		return nil, &runtime.CollectionTooLargeError{Statement: "GrantPermissions", Package: "tenantsdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 2, 2)}
+		return nil, &sqlgen.CollectionTooLargeError{Statement: "GrantPermissions", Package: "tenantsdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 2, 2)}
 	}
 	p := paramsGrantPermissions{
 		TenantID: tenantID,
 		Grants:   grants,
 	}
 	_, colMask, flagMask, _ := computeGrantPermissionsKey(p)
-	shapeTag := rt.ComputeBatchShapeTag(colMask, flagMask)
+	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 2, 2)
 	firstChunk := q.cache.PlanBatchChunk(descGrantPermissions.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	txCache := q.txCache
@@ -1359,11 +1359,11 @@ func (q *Queries) GrantPermissions(ctx context.Context, tenantID int64, grants [
 		if err != nil {
 			return nil, err
 		}
-		txCache = rt.NewTxStmtCache(autoTx)
+		txCache = genrt.NewTxStmtCache(autoTx)
 		defer func() { _ = txCache.Close() }()
 	}
-	defer rt.BeginParts(q.txCache, firstChunk < totalRows).End()
-	var batchRes rt.BatchExecResult
+	defer genrt.BeginParts(q.txCache, firstChunk < totalRows).End()
+	var batchRes genrt.BatchExecResult
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
 		if offset > 0 {
@@ -1373,54 +1373,54 @@ func (q *Queries) GrantPermissions(ctx context.Context, tenantID int64, grants [
 		chunkP := p
 		chunkP.Grants = chunkRows
 		vk, _, _, approxArgs := computeGrantPermissionsKey(chunkP)
-		argBuf := rt.AcquireArgsCap(approxArgs)
+		argBuf := genrt.AcquireArgsCap(approxArgs)
 		_ = expandGrantPermissionsParams(argBuf, sqlDialect, chunkP)
 		var tupleLensBuf [1]int
 		tupleLensBuf[0] = len(chunkP.Grants)
-		in := rt.RenderInput{
+		in := genrt.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
 			TupleLens: tupleLensBuf[:],
 		}
 		res, err := q.cache.Exec(ctx, q.db, txCache, q.usePrepared, vk, descGrantPermissions.StmtID, shapeTag, chunkSize, nil, sqlDialect, descGrantPermissions, &in, (*argBuf)...)
-		rt.ReleaseArgs(argBuf)
+		genrt.ReleaseArgs(argBuf)
 		if err != nil {
 			if autoTx != nil {
 				_ = autoTx.Rollback()
 			}
 			return nil, err
 		}
-		rt.AddResult(&batchRes, res)
+		genrt.AddResult(&batchRes, res)
 		offset += chunkSize
 	}
 	if autoTx != nil {
-		if err := rt.CommitTx(ctx, autoTx); err != nil {
+		if err := genrt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}
 	return batchRes, nil
 }
 
-func (pl *Pipeline) GrantPermissions(tenantID int64, grants []RoleGrant) *runtime.ExecFuture {
+func (pl *Pipeline) GrantPermissions(tenantID int64, grants []RoleGrant) *sqlgen.ExecFuture {
 	p := paramsGrantPermissions{
 		TenantID: tenantID,
 		Grants:   grants,
 	}
 	vk, colMask, flagMask, approxArgs := computeGrantPermissionsKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandGrantPermissionsParams(argBuf, sqlDialect, p)
-	if len(p.Grants) > rt.MaxRowsPerStatement(sqlDialect, 2, 2) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "GrantPermissions", Package: "tenantsdb", Items: len(p.Grants), Limit: rt.MaxRowsPerStatement(sqlDialect, 2, 2), Pipeline: true}
+	if len(p.Grants) > genrt.MaxRowsPerStatement(sqlDialect, 2, 2) && expandErr == nil {
+		expandErr = &sqlgen.CollectionTooLargeError{Statement: "GrantPermissions", Package: "tenantsdb", Items: len(p.Grants), Limit: genrt.MaxRowsPerStatement(sqlDialect, 2, 2), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Grants)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		TupleLens: tupleLensBuf[:],
 	}
 	fut := pl.p.QueueExec(descGrantPermissions.StmtID, descGrantPermissions, in, vk, nil, argBuf, expandErr)
-	return (*runtime.ExecFuture)(fut)
+	return (*sqlgen.ExecFuture)(fut)
 }
 
 type paramsAddMember struct {
@@ -1430,22 +1430,22 @@ type paramsAddMember struct {
 	RoleKey        string
 }
 
-var descAddMember = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descAddMember = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:      "AddMember",
 	Package:   "tenantsdb",
-	StmtVerb:  rt.VerbInsert,
+	StmtVerb:  genrt.VerbInsert,
 	StaticSQL: "INSERT INTO tenants.memberships (tenant_id, organization_id, user_id, role_id)\nSELECT $1, $2, $3, r.id\nFROM tenants.roles r\nWHERE r.tenant_id = $4 AND r.key = $5\nON CONFLICT (tenant_id, organization_id, user_id) DO UPDATE SET role_id = EXCLUDED.role_id",
 	Segments:  []string{"INSERT INTO tenants.memberships (tenant_id, organization_id, user_id, role_id)\nSELECT ", ", ", ", ", ", r.id\nFROM tenants.roles r\nWHERE r.tenant_id = ", " AND r.key = ", "\nON CONFLICT (tenant_id, organization_id, user_id) DO UPDATE SET role_id = EXCLUDED.role_id"},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
 	},
 })
 
-func expandAddMemberParams(dst *[]any, dialect rt.Dialect, p paramsAddMember) error {
+func expandAddMemberParams(dst *[]any, dialect genrt.Dialect, p paramsAddMember) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.TenantID)
@@ -1456,15 +1456,15 @@ func expandAddMemberParams(dst *[]any, dialect rt.Dialect, p paramsAddMember) er
 	return nil
 }
 
-func computeAddMemberKey(p paramsAddMember) (rt.VariantKey, uint64, uint64, int) {
+func computeAddMemberKey(p paramsAddMember) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 8
-	vk := rt.MakeVariantKey(descAddMember.StmtID, colMask, flagMask, orderKey)
+	vk := genrt.MakeVariantKey(descAddMember.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -1476,17 +1476,17 @@ func (q *Queries) AddMember(ctx context.Context, tenantID int64, organizationID 
 		RoleKey:        roleKey,
 	}
 	vk, colMask, flagMask, approxArgs := computeAddMemberKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
-	defer rt.ReleaseArgs(argBuf)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
 	_ = expandAddMemberParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descAddMember.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[8], sqlDialect, descAddMember, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descAddMember.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[8], sqlDialect, descAddMember, &in, (*argBuf)...)
 }
 
-func (pl *Pipeline) AddMember(tenantID int64, organizationID int64, userID int64, roleKey string) *runtime.ExecFuture {
+func (pl *Pipeline) AddMember(tenantID int64, organizationID int64, userID int64, roleKey string) *sqlgen.ExecFuture {
 	p := paramsAddMember{
 		TenantID:       tenantID,
 		OrganizationID: organizationID,
@@ -1494,23 +1494,23 @@ func (pl *Pipeline) AddMember(tenantID int64, organizationID int64, userID int64
 		RoleKey:        roleKey,
 	}
 	vk, colMask, flagMask, approxArgs := computeAddMemberKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandAddMemberParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[rt.ManagedStmt]
+	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[8]
 	}
 	fut := pl.p.QueueExec(descAddMember.StmtID, descAddMember, in, vk, slot, argBuf, expandErr)
-	return (*runtime.ExecFuture)(fut)
+	return (*sqlgen.ExecFuture)(fut)
 }
 
 // OrganizationMembersCols selects output columns of OrganizationMembers: OR the OrganizationMembersCol<X> constants together. The zero value
 // selects every column; a bit that is not one of the constants makes the call fail with
-// runtime.ErrInvalidArgument.
+// sqlgen.ErrInvalidArgument.
 type OrganizationMembersCols uint64
 
 const (
@@ -1527,29 +1527,29 @@ type paramsOrganizationMembers struct {
 	SelectCols     OrganizationMembersCols
 }
 
-var descOrganizationMembers = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descOrganizationMembers = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:        "OrganizationMembers",
 	Package:     "tenantsdb",
-	StmtVerb:    rt.VerbSelect,
+	StmtVerb:    genrt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"u.id"},
 	SortKeyMods: []string{""},
 	StaticSQL:   "SELECT u.id, u.email, p.display_name, r.key AS role_key\nFROM tenants.memberships m\nJOIN tenants.users u ON u.tenant_id = m.tenant_id AND u.id = m.user_id\nJOIN tenants.parties p ON p.tenant_id = u.tenant_id AND p.id = u.person_id\nJOIN tenants.roles r ON r.tenant_id = m.tenant_id AND r.id = m.role_id\nWHERE m.tenant_id = $1 AND m.organization_id = $2\nORDER BY u.id",
 	Segments:    []string{"SELECT ", "\n", "FROM tenants.memberships m\nJOIN tenants.users u ON u.tenant_id = m.tenant_id AND u.id = m.user_id\nJOIN tenants.parties p ON p.tenant_id = u.tenant_id AND p.id = u.person_id\nJOIN tenants.roles r ON r.tenant_id = m.tenant_id AND r.id = m.role_id\nWHERE m.tenant_id = ", " AND m.organization_id = ", "\n", "ORDER BY u.id"},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotSelectCols},
-		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotSelectGuardHaving},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotSelectCols},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotSelectGuardHaving},
 	},
 	SelectColExprs: []string{"u.id", "u.email", "p.display_name", "r.key AS role_key"},
 })
 
-func expandOrganizationMembersParams(dst *[]any, dialect rt.Dialect, p paramsOrganizationMembers) error {
+func expandOrganizationMembersParams(dst *[]any, dialect genrt.Dialect, p paramsOrganizationMembers) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("tenantsdb.OrganizationMembers", uint64(p.SelectCols), uint64(OrganizationMembersColsAll)); err != nil {
+	if err := genrt.CheckCols("tenantsdb.OrganizationMembers", uint64(p.SelectCols), uint64(OrganizationMembersColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.TenantID)
@@ -1557,11 +1557,11 @@ func expandOrganizationMembersParams(dst *[]any, dialect rt.Dialect, p paramsOrg
 	return nil
 }
 
-func expandOrganizationMembersArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandOrganizationMembersArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandOrganizationMembersParams(dst, dialect, params.(paramsOrganizationMembers))
 }
 
-func computeOrganizationMembersKey(p paramsOrganizationMembers) (rt.VariantKey, uint64, uint64, int) {
+func computeOrganizationMembersKey(p paramsOrganizationMembers) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & OrganizationMembersColsAll)
@@ -1569,27 +1569,27 @@ func computeOrganizationMembersKey(p paramsOrganizationMembers) (rt.VariantKey, 
 		colMask = 0
 	}
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 6
-	vk := rt.MakeVariantKey(descOrganizationMembers.StmtID, colMask, flagMask, orderKey)
+	vk := genrt.MakeVariantKey(descOrganizationMembers.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
-// OrganizationMembersQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func OrganizationMembersQuery(tenantID int64, organizationID int64, selectCols ...OrganizationMembersCols) runtime.Query {
+// OrganizationMembersQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func OrganizationMembersQuery(tenantID int64, organizationID int64, selectCols ...OrganizationMembersCols) sqlgen.Query {
 	p := paramsOrganizationMembers{
 		TenantID:       tenantID,
 		OrganizationID: organizationID,
-		SelectCols:     rt.OrCols(selectCols),
+		SelectCols:     genrt.OrCols(selectCols),
 	}
 	_, colMask, flagMask, _ := computeOrganizationMembersKey(p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return rt.NewQuery(descOrganizationMembers, in, p, expandOrganizationMembersArgs)
+	return genrt.NewQuery(descOrganizationMembers, in, p, expandOrganizationMembersArgs)
 }
 
 func scanOrganizationMembersRow(scanner interface{ Scan(...any) error }, dst *Member, colMask uint64) error {
@@ -1626,7 +1626,7 @@ func scanOrganizationMembersRow(scanner interface{ Scan(...any) error }, dst *Me
 }
 
 func (q *Queries) OrganizationMembers(ctx context.Context, tenantID int64, organizationID int64, selectCols ...OrganizationMembersCols) ([]Member, error) {
-	return runtime.AppendTo(nil, q.OrganizationMembersSeq(ctx, tenantID, organizationID, selectCols...))
+	return sqlgen.AppendTo(nil, q.OrganizationMembersSeq(ctx, tenantID, organizationID, selectCols...))
 }
 
 func (q *Queries) OrganizationMembersSeq(ctx context.Context, tenantID int64, organizationID int64, selectCols ...OrganizationMembersCols) iter.Seq2[Member, error] {
@@ -1635,31 +1635,31 @@ func (q *Queries) OrganizationMembersSeq(ctx context.Context, tenantID int64, or
 		p := paramsOrganizationMembers{
 			TenantID:       tenantID,
 			OrganizationID: organizationID,
-			SelectCols:     rt.OrCols(selectCols),
+			SelectCols:     genrt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeOrganizationMembersKey(p)
 		_ = colMask
-		argBuf := rt.AcquireArgsCap(approxArgs)
-		defer rt.ReleaseArgs(argBuf)
+		argBuf := genrt.AcquireArgsCap(approxArgs)
+		defer genrt.ReleaseArgs(argBuf)
 		if err := expandOrganizationMembersParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
-		in := rt.RenderInput{
+		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
 		}
-		defer rt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descOrganizationMembers.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[9]), sqlDialect, descOrganizationMembers, &in, (*argBuf)...)
+		defer genrt.BeginParts(q.txCache, true).End()
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descOrganizationMembers.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[9]), sqlDialect, descOrganizationMembers, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item Member
 		for sqlRows.Next() {
 			if err := scanOrganizationMembersRow(sqlRows, &item, colMask); err != nil {
-				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -1668,39 +1668,39 @@ func (q *Queries) OrganizationMembersSeq(ctx context.Context, tenantID int64, or
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
 	}
 }
 
-func (pl *Pipeline) OrganizationMembers(tenantID int64, organizationID int64, selectCols ...OrganizationMembersCols) *runtime.SliceFuture[Member] {
+func (pl *Pipeline) OrganizationMembers(tenantID int64, organizationID int64, selectCols ...OrganizationMembersCols) *sqlgen.SliceFuture[Member] {
 	p := paramsOrganizationMembers{
 		TenantID:       tenantID,
 		OrganizationID: organizationID,
-		SelectCols:     rt.OrCols(selectCols),
+		SelectCols:     genrt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computeOrganizationMembersKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandOrganizationMembersParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[rt.ManagedStmt]
+	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[9]
 	}
-	fut := rt.QueueSlice(pl.p, descOrganizationMembers.StmtID, descOrganizationMembers, in, vk, rt.FastSlot(colMask, slot), argBuf, expandErr,
-		func(rs rt.RowScanner, dst *Member) error { return scanOrganizationMembersRow(rs, dst, colMask) },
+	fut := genrt.QueueSlice(pl.p, descOrganizationMembers.StmtID, descOrganizationMembers, in, vk, genrt.FastSlot(colMask, slot), argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *Member) error { return scanOrganizationMembersRow(rs, dst, colMask) },
 	)
-	return (*runtime.SliceFuture[Member])(fut)
+	return (*sqlgen.SliceFuture[Member])(fut)
 }
 
 // UserPermissionsCols selects output columns of UserPermissions: OR the UserPermissionsCol<X> constants together. The zero value
 // selects every column; a bit that is not one of the constants makes the call fail with
-// runtime.ErrInvalidArgument.
+// sqlgen.ErrInvalidArgument.
 type UserPermissionsCols uint64
 
 const (
@@ -1715,29 +1715,29 @@ type paramsUserPermissions struct {
 	SelectCols UserPermissionsCols
 }
 
-var descUserPermissions = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descUserPermissions = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:        "UserPermissions",
 	Package:     "tenantsdb",
-	StmtVerb:    rt.VerbSelect,
+	StmtVerb:    genrt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"m.organization_id", "rp.permission"},
 	SortKeyMods: []string{"", ""},
 	StaticSQL:   "SELECT m.organization_id, rp.permission\nFROM tenants.memberships m\nJOIN tenants.role_permissions rp ON rp.tenant_id = m.tenant_id AND rp.role_id = m.role_id\nWHERE m.tenant_id = $1 AND m.user_id = $2\nORDER BY m.organization_id, rp.permission",
 	Segments:    []string{"SELECT ", "\n", "FROM tenants.memberships m\nJOIN tenants.role_permissions rp ON rp.tenant_id = m.tenant_id AND rp.role_id = m.role_id\nWHERE m.tenant_id = ", " AND m.user_id = ", "\n", "ORDER BY m.organization_id, rp.permission"},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotSelectCols},
-		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotSelectGuardHaving},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotSelectCols},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotSelectGuardHaving},
 	},
 	SelectColExprs: []string{"m.organization_id", "rp.permission"},
 })
 
-func expandUserPermissionsParams(dst *[]any, dialect rt.Dialect, p paramsUserPermissions) error {
+func expandUserPermissionsParams(dst *[]any, dialect genrt.Dialect, p paramsUserPermissions) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("tenantsdb.UserPermissions", uint64(p.SelectCols), uint64(UserPermissionsColsAll)); err != nil {
+	if err := genrt.CheckCols("tenantsdb.UserPermissions", uint64(p.SelectCols), uint64(UserPermissionsColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.TenantID)
@@ -1745,11 +1745,11 @@ func expandUserPermissionsParams(dst *[]any, dialect rt.Dialect, p paramsUserPer
 	return nil
 }
 
-func expandUserPermissionsArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandUserPermissionsArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandUserPermissionsParams(dst, dialect, params.(paramsUserPermissions))
 }
 
-func computeUserPermissionsKey(p paramsUserPermissions) (rt.VariantKey, uint64, uint64, int) {
+func computeUserPermissionsKey(p paramsUserPermissions) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & UserPermissionsColsAll)
@@ -1757,27 +1757,27 @@ func computeUserPermissionsKey(p paramsUserPermissions) (rt.VariantKey, uint64, 
 		colMask = 0
 	}
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 6
-	vk := rt.MakeVariantKey(descUserPermissions.StmtID, colMask, flagMask, orderKey)
+	vk := genrt.MakeVariantKey(descUserPermissions.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
-// UserPermissionsQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func UserPermissionsQuery(tenantID int64, userID int64, selectCols ...UserPermissionsCols) runtime.Query {
+// UserPermissionsQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func UserPermissionsQuery(tenantID int64, userID int64, selectCols ...UserPermissionsCols) sqlgen.Query {
 	p := paramsUserPermissions{
 		TenantID:   tenantID,
 		UserID:     userID,
-		SelectCols: rt.OrCols(selectCols),
+		SelectCols: genrt.OrCols(selectCols),
 	}
 	_, colMask, flagMask, _ := computeUserPermissionsKey(p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return rt.NewQuery(descUserPermissions, in, p, expandUserPermissionsArgs)
+	return genrt.NewQuery(descUserPermissions, in, p, expandUserPermissionsArgs)
 }
 
 func scanUserPermissionsRow(scanner interface{ Scan(...any) error }, dst *Grant, colMask uint64) error {
@@ -1806,7 +1806,7 @@ func scanUserPermissionsRow(scanner interface{ Scan(...any) error }, dst *Grant,
 }
 
 func (q *Queries) UserPermissions(ctx context.Context, tenantID int64, userID int64, selectCols ...UserPermissionsCols) ([]Grant, error) {
-	return runtime.AppendTo(nil, q.UserPermissionsSeq(ctx, tenantID, userID, selectCols...))
+	return sqlgen.AppendTo(nil, q.UserPermissionsSeq(ctx, tenantID, userID, selectCols...))
 }
 
 func (q *Queries) UserPermissionsSeq(ctx context.Context, tenantID int64, userID int64, selectCols ...UserPermissionsCols) iter.Seq2[Grant, error] {
@@ -1815,31 +1815,31 @@ func (q *Queries) UserPermissionsSeq(ctx context.Context, tenantID int64, userID
 		p := paramsUserPermissions{
 			TenantID:   tenantID,
 			UserID:     userID,
-			SelectCols: rt.OrCols(selectCols),
+			SelectCols: genrt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeUserPermissionsKey(p)
 		_ = colMask
-		argBuf := rt.AcquireArgsCap(approxArgs)
-		defer rt.ReleaseArgs(argBuf)
+		argBuf := genrt.AcquireArgsCap(approxArgs)
+		defer genrt.ReleaseArgs(argBuf)
 		if err := expandUserPermissionsParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
-		in := rt.RenderInput{
+		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
 		}
-		defer rt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descUserPermissions.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[10]), sqlDialect, descUserPermissions, &in, (*argBuf)...)
+		defer genrt.BeginParts(q.txCache, true).End()
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descUserPermissions.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[10]), sqlDialect, descUserPermissions, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item Grant
 		for sqlRows.Next() {
 			if err := scanUserPermissionsRow(sqlRows, &item, colMask); err != nil {
-				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -1848,34 +1848,34 @@ func (q *Queries) UserPermissionsSeq(ctx context.Context, tenantID int64, userID
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
 	}
 }
 
-func (pl *Pipeline) UserPermissions(tenantID int64, userID int64, selectCols ...UserPermissionsCols) *runtime.SliceFuture[Grant] {
+func (pl *Pipeline) UserPermissions(tenantID int64, userID int64, selectCols ...UserPermissionsCols) *sqlgen.SliceFuture[Grant] {
 	p := paramsUserPermissions{
 		TenantID:   tenantID,
 		UserID:     userID,
-		SelectCols: rt.OrCols(selectCols),
+		SelectCols: genrt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computeUserPermissionsKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandUserPermissionsParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[rt.ManagedStmt]
+	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[10]
 	}
-	fut := rt.QueueSlice(pl.p, descUserPermissions.StmtID, descUserPermissions, in, vk, rt.FastSlot(colMask, slot), argBuf, expandErr,
-		func(rs rt.RowScanner, dst *Grant) error { return scanUserPermissionsRow(rs, dst, colMask) },
+	fut := genrt.QueueSlice(pl.p, descUserPermissions.StmtID, descUserPermissions, in, vk, genrt.FastSlot(colMask, slot), argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *Grant) error { return scanUserPermissionsRow(rs, dst, colMask) },
 	)
-	return (*runtime.SliceFuture[Grant])(fut)
+	return (*sqlgen.SliceFuture[Grant])(fut)
 }
 
 type paramsPutSetting struct {
@@ -1884,22 +1884,22 @@ type paramsPutSetting struct {
 	Value    json.RawMessage
 }
 
-var descPutSetting = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descPutSetting = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:      "PutSetting",
 	Package:   "tenantsdb",
-	StmtVerb:  rt.VerbInsert,
+	StmtVerb:  genrt.VerbInsert,
 	StaticSQL: "INSERT INTO tenants.settings (tenant_id, key, value)\nVALUES ($1, $2, $3)\nON CONFLICT (tenant_id, key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()",
 	Segments:  []string{"INSERT INTO tenants.settings (tenant_id, key, value)\n", "", ", ", ", ", "", "\nON CONFLICT (tenant_id, key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()"},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotInsertValuesOpen},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotInsertValuesClose},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotInsertValuesOpen},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotInsertValuesClose},
 	},
 })
 
-func expandPutSettingParams(dst *[]any, dialect rt.Dialect, p paramsPutSetting) error {
+func expandPutSettingParams(dst *[]any, dialect genrt.Dialect, p paramsPutSetting) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.TenantID)
@@ -1908,15 +1908,15 @@ func expandPutSettingParams(dst *[]any, dialect rt.Dialect, p paramsPutSetting) 
 	return nil
 }
 
-func computePutSettingKey(p paramsPutSetting) (rt.VariantKey, uint64, uint64, int) {
+func computePutSettingKey(p paramsPutSetting) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 7
-	vk := rt.MakeVariantKey(descPutSetting.StmtID, colMask, flagMask, orderKey)
+	vk := genrt.MakeVariantKey(descPutSetting.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -1927,35 +1927,35 @@ func (q *Queries) PutSetting(ctx context.Context, tenantID int64, key string, va
 		Value:    value,
 	}
 	vk, colMask, flagMask, approxArgs := computePutSettingKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
-	defer rt.ReleaseArgs(argBuf)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
 	_ = expandPutSettingParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descPutSetting.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[11], sqlDialect, descPutSetting, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descPutSetting.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[11], sqlDialect, descPutSetting, &in, (*argBuf)...)
 }
 
-func (pl *Pipeline) PutSetting(tenantID int64, key string, value json.RawMessage) *runtime.ExecFuture {
+func (pl *Pipeline) PutSetting(tenantID int64, key string, value json.RawMessage) *sqlgen.ExecFuture {
 	p := paramsPutSetting{
 		TenantID: tenantID,
 		Key:      key,
 		Value:    value,
 	}
 	vk, colMask, flagMask, approxArgs := computePutSettingKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandPutSettingParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[rt.ManagedStmt]
+	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[11]
 	}
 	fut := pl.p.QueueExec(descPutSetting.StmtID, descPutSetting, in, vk, slot, argBuf, expandErr)
-	return (*runtime.ExecFuture)(fut)
+	return (*sqlgen.ExecFuture)(fut)
 }
 
 type paramsGetSetting struct {
@@ -1963,23 +1963,23 @@ type paramsGetSetting struct {
 	Key      string
 }
 
-var descGetSetting = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descGetSetting = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:      "GetSetting",
 	Package:   "tenantsdb",
-	StmtVerb:  rt.VerbSelect,
+	StmtVerb:  genrt.VerbSelect,
 	StaticSQL: "SELECT value\nFROM tenants.settings\nWHERE tenant_id = $1 AND key = $2",
 	Segments:  []string{"SELECT value\n", "FROM tenants.settings\nWHERE tenant_id = ", " AND key = ", "", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotSelectGuardHaving},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotSelectGuardHaving},
 	},
 	ResultCols: []string{"value"},
 	ResultExpr: "value",
 })
 
-func expandGetSettingParams(dst *[]any, dialect rt.Dialect, p paramsGetSetting) error {
+func expandGetSettingParams(dst *[]any, dialect genrt.Dialect, p paramsGetSetting) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.TenantID)
@@ -1987,34 +1987,34 @@ func expandGetSettingParams(dst *[]any, dialect rt.Dialect, p paramsGetSetting) 
 	return nil
 }
 
-func expandGetSettingArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandGetSettingArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandGetSettingParams(dst, dialect, params.(paramsGetSetting))
 }
 
-func computeGetSettingKey(p paramsGetSetting) (rt.VariantKey, uint64, uint64, int) {
+func computeGetSettingKey(p paramsGetSetting) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 6
-	vk := rt.MakeVariantKey(descGetSetting.StmtID, colMask, flagMask, orderKey)
+	vk := genrt.MakeVariantKey(descGetSetting.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
-// GetSettingQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func GetSettingQuery(tenantID int64, key string) runtime.Query {
+// GetSettingQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func GetSettingQuery(tenantID int64, key string) sqlgen.Query {
 	p := paramsGetSetting{
 		TenantID: tenantID,
 		Key:      key,
 	}
 	_, colMask, flagMask, _ := computeGetSettingKey(p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return rt.NewQuery(descGetSetting, in, p, expandGetSettingArgs)
+	return genrt.NewQuery(descGetSetting, in, p, expandGetSettingArgs)
 }
 
 func scanGetSettingRow(scanner interface{ Scan(...any) error }, dst *json.RawMessage, colMask uint64) error {
@@ -2037,15 +2037,15 @@ func (q *Queries) GetSetting(ctx context.Context, tenantID int64, key string) (j
 	}
 	vk, colMask, flagMask, approxArgs := computeGetSettingKey(p)
 	_ = colMask
-	argBuf := rt.AcquireArgsCap(approxArgs)
-	defer rt.ReleaseArgs(argBuf)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
 	_ = expandGetSettingParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descGetSetting.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[12], sqlDialect, descGetSetting, &in, (*argBuf)...)
+	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descGetSetting.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[12], sqlDialect, descGetSetting, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -2058,31 +2058,31 @@ func (q *Queries) GetSetting(ctx context.Context, tenantID int64, key string) (j
 	return item, nil
 }
 
-func (pl *Pipeline) GetSetting(tenantID int64, key string) *runtime.RowFuture[json.RawMessage] {
+func (pl *Pipeline) GetSetting(tenantID int64, key string) *sqlgen.RowFuture[json.RawMessage] {
 	p := paramsGetSetting{
 		TenantID: tenantID,
 		Key:      key,
 	}
 	vk, colMask, flagMask, approxArgs := computeGetSettingKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandGetSettingParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[rt.ManagedStmt]
+	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[12]
 	}
-	fut := rt.QueueRow(pl.p, descGetSetting.StmtID, descGetSetting, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *json.RawMessage) error { return scanGetSettingRow(rs, dst, colMask) },
+	fut := genrt.QueueRow(pl.p, descGetSetting.StmtID, descGetSetting, in, vk, slot, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *json.RawMessage) error { return scanGetSettingRow(rs, dst, colMask) },
 	)
-	return (*runtime.RowFuture[json.RawMessage])(fut)
+	return (*sqlgen.RowFuture[json.RawMessage])(fut)
 }
 
 // ListSettingsCols selects output columns of ListSettings: OR the ListSettingsCol<X> constants together. The zero value
 // selects every column; a bit that is not one of the constants makes the call fail with
-// runtime.ErrInvalidArgument.
+// sqlgen.ErrInvalidArgument.
 type ListSettingsCols uint64
 
 const (
@@ -2097,39 +2097,39 @@ type paramsListSettings struct {
 	SelectCols ListSettingsCols
 }
 
-var descListSettings = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descListSettings = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:        "ListSettings",
 	Package:     "tenantsdb",
-	StmtVerb:    rt.VerbSelect,
+	StmtVerb:    genrt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"key"},
 	SortKeyMods: []string{""},
 	StaticSQL:   "SELECT key, value, updated_at\nFROM tenants.settings\nWHERE tenant_id = $1\nORDER BY key",
 	Segments:    []string{"SELECT ", "\n", "FROM tenants.settings\nWHERE tenant_id = ", "\n", "ORDER BY key"},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotSelectCols},
-		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotSelectGuardHaving},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotSelectCols},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotSelectGuardHaving},
 	},
 	SelectColExprs: []string{"key", "value", "updated_at"},
 })
 
-func expandListSettingsParams(dst *[]any, dialect rt.Dialect, p paramsListSettings) error {
+func expandListSettingsParams(dst *[]any, dialect genrt.Dialect, p paramsListSettings) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("tenantsdb.ListSettings", uint64(p.SelectCols), uint64(ListSettingsColsAll)); err != nil {
+	if err := genrt.CheckCols("tenantsdb.ListSettings", uint64(p.SelectCols), uint64(ListSettingsColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.TenantID)
 	return nil
 }
 
-func expandListSettingsArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandListSettingsArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandListSettingsParams(dst, dialect, params.(paramsListSettings))
 }
 
-func computeListSettingsKey(p paramsListSettings) (rt.VariantKey, uint64, uint64, int) {
+func computeListSettingsKey(p paramsListSettings) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & ListSettingsColsAll)
@@ -2137,26 +2137,26 @@ func computeListSettingsKey(p paramsListSettings) (rt.VariantKey, uint64, uint64
 		colMask = 0
 	}
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
-	vk := rt.MakeVariantKey(descListSettings.StmtID, colMask, flagMask, orderKey)
+	vk := genrt.MakeVariantKey(descListSettings.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
-// ListSettingsQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func ListSettingsQuery(tenantID int64, selectCols ...ListSettingsCols) runtime.Query {
+// ListSettingsQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func ListSettingsQuery(tenantID int64, selectCols ...ListSettingsCols) sqlgen.Query {
 	p := paramsListSettings{
 		TenantID:   tenantID,
-		SelectCols: rt.OrCols(selectCols),
+		SelectCols: genrt.OrCols(selectCols),
 	}
 	_, colMask, flagMask, _ := computeListSettingsKey(p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return rt.NewQuery(descListSettings, in, p, expandListSettingsArgs)
+	return genrt.NewQuery(descListSettings, in, p, expandListSettingsArgs)
 }
 
 func scanListSettingsRow(scanner interface{ Scan(...any) error }, dst *Setting, colMask uint64) error {
@@ -2189,7 +2189,7 @@ func scanListSettingsRow(scanner interface{ Scan(...any) error }, dst *Setting, 
 }
 
 func (q *Queries) ListSettings(ctx context.Context, tenantID int64, selectCols ...ListSettingsCols) ([]Setting, error) {
-	return runtime.AppendTo(nil, q.ListSettingsSeq(ctx, tenantID, selectCols...))
+	return sqlgen.AppendTo(nil, q.ListSettingsSeq(ctx, tenantID, selectCols...))
 }
 
 func (q *Queries) ListSettingsSeq(ctx context.Context, tenantID int64, selectCols ...ListSettingsCols) iter.Seq2[Setting, error] {
@@ -2197,31 +2197,31 @@ func (q *Queries) ListSettingsSeq(ctx context.Context, tenantID int64, selectCol
 		var zero Setting
 		p := paramsListSettings{
 			TenantID:   tenantID,
-			SelectCols: rt.OrCols(selectCols),
+			SelectCols: genrt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeListSettingsKey(p)
 		_ = colMask
-		argBuf := rt.AcquireArgsCap(approxArgs)
-		defer rt.ReleaseArgs(argBuf)
+		argBuf := genrt.AcquireArgsCap(approxArgs)
+		defer genrt.ReleaseArgs(argBuf)
 		if err := expandListSettingsParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
-		in := rt.RenderInput{
+		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
 		}
-		defer rt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descListSettings.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[13]), sqlDialect, descListSettings, &in, (*argBuf)...)
+		defer genrt.BeginParts(q.txCache, true).End()
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descListSettings.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[13]), sqlDialect, descListSettings, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item Setting
 		for sqlRows.Next() {
 			if err := scanListSettingsRow(sqlRows, &item, colMask); err != nil {
-				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -2230,137 +2230,137 @@ func (q *Queries) ListSettingsSeq(ctx context.Context, tenantID int64, selectCol
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
 	}
 }
 
-func (pl *Pipeline) ListSettings(tenantID int64, selectCols ...ListSettingsCols) *runtime.SliceFuture[Setting] {
+func (pl *Pipeline) ListSettings(tenantID int64, selectCols ...ListSettingsCols) *sqlgen.SliceFuture[Setting] {
 	p := paramsListSettings{
 		TenantID:   tenantID,
-		SelectCols: rt.OrCols(selectCols),
+		SelectCols: genrt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computeListSettingsKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandListSettingsParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[rt.ManagedStmt]
+	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[13]
 	}
-	fut := rt.QueueSlice(pl.p, descListSettings.StmtID, descListSettings, in, vk, rt.FastSlot(colMask, slot), argBuf, expandErr,
-		func(rs rt.RowScanner, dst *Setting) error { return scanListSettingsRow(rs, dst, colMask) },
+	fut := genrt.QueueSlice(pl.p, descListSettings.StmtID, descListSettings, in, vk, genrt.FastSlot(colMask, slot), argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *Setting) error { return scanListSettingsRow(rs, dst, colMask) },
 	)
-	return (*runtime.SliceFuture[Setting])(fut)
+	return (*sqlgen.SliceFuture[Setting])(fut)
 }
 
 type paramsPartyDirectory struct {
 	TenantID int64
 }
 
-var descPartyDirectory = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descPartyDirectory = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:      "PartyDirectory",
 	Package:   "tenantsdb",
-	StmtVerb:  rt.VerbSelect,
+	StmtVerb:  genrt.VerbSelect,
 	StaticSQL: "SELECT p.id AS party_id, p.kind, p.display_name\nFROM tenants.parties p\nWHERE p.tenant_id = $1",
 	Segments:  []string{"SELECT p.id AS party_id, p.kind, p.display_name\n", "FROM tenants.parties p\nWHERE p.tenant_id = ", "", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotSelectGuardHaving},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotSelectGuardHaving},
 	},
 })
 
-func expandPartyDirectoryParams(dst *[]any, dialect rt.Dialect, p paramsPartyDirectory) error {
+func expandPartyDirectoryParams(dst *[]any, dialect genrt.Dialect, p paramsPartyDirectory) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.TenantID)
 	return nil
 }
 
-func expandPartyDirectoryArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandPartyDirectoryArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandPartyDirectoryParams(dst, dialect, params.(paramsPartyDirectory))
 }
 
-func computePartyDirectoryKey(p paramsPartyDirectory) (rt.VariantKey, uint64, uint64, int) {
+func computePartyDirectoryKey(p paramsPartyDirectory) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
-	vk := rt.MakeVariantKey(descPartyDirectory.StmtID, colMask, flagMask, orderKey)
+	vk := genrt.MakeVariantKey(descPartyDirectory.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
-// PartyDirectoryQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func PartyDirectoryQuery(tenantID int64) runtime.Query {
+// PartyDirectoryQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func PartyDirectoryQuery(tenantID int64) sqlgen.Query {
 	p := paramsPartyDirectory{
 		TenantID: tenantID,
 	}
 	_, colMask, flagMask, _ := computePartyDirectoryKey(p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return rt.NewQuery(descPartyDirectory, in, p, expandPartyDirectoryArgs)
+	return genrt.NewQuery(descPartyDirectory, in, p, expandPartyDirectoryArgs)
 }
 
 type paramsCurrency struct {
 	TenantID int64
 }
 
-var descCurrency = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descCurrency = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:      "Currency",
 	Package:   "tenantsdb",
-	StmtVerb:  rt.VerbSelect,
+	StmtVerb:  genrt.VerbSelect,
 	StaticSQL: "SELECT t.currency FROM tenants.tenants t WHERE t.id = $1",
 	Segments:  []string{"SELECT t.currency ", "FROM tenants.tenants t WHERE t.id = ", "", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotSelectGuardHaving},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotSelectGuardHaving},
 	},
 })
 
-func expandCurrencyParams(dst *[]any, dialect rt.Dialect, p paramsCurrency) error {
+func expandCurrencyParams(dst *[]any, dialect genrt.Dialect, p paramsCurrency) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.TenantID)
 	return nil
 }
 
-func expandCurrencyArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandCurrencyArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandCurrencyParams(dst, dialect, params.(paramsCurrency))
 }
 
-func computeCurrencyKey(p paramsCurrency) (rt.VariantKey, uint64, uint64, int) {
+func computeCurrencyKey(p paramsCurrency) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
-	vk := rt.MakeVariantKey(descCurrency.StmtID, colMask, flagMask, orderKey)
+	vk := genrt.MakeVariantKey(descCurrency.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
-// CurrencyQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func CurrencyQuery(tenantID int64) runtime.Query {
+// CurrencyQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func CurrencyQuery(tenantID int64) sqlgen.Query {
 	p := paramsCurrency{
 		TenantID: tenantID,
 	}
 	_, colMask, flagMask, _ := computeCurrencyKey(p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return rt.NewQuery(descCurrency, in, p, expandCurrencyArgs)
+	return genrt.NewQuery(descCurrency, in, p, expandCurrencyArgs)
 }

@@ -1,0 +1,340 @@
+package integration
+
+// Measures real network turns (testdb.CountTurns). The counter wraps the pgx connection's dial function, so it
+// sees every byte the driver exchanges with the server and nothing else.
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"fmt"
+	"net"
+	"slices"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
+
+	"github.com/CAFxX/sqlgen/internal/integration/pgq"
+	"github.com/CAFxX/sqlgen/internal/testdb"
+	"github.com/CAFxX/sqlgen/wire/pgxwire"
+)
+
+// snoop counts the Writes carrying needle on the connections of the pools it is given to: tests use it to
+// assert that a statement's text never went over the wire.
+type snoop struct {
+	needle []byte
+	hits   atomic.Int64
+}
+
+func newSnoop(needle string) *snoop { return &snoop{needle: []byte(needle)} }
+
+type snoopConn struct {
+	net.Conn
+	snoops []*snoop
+}
+
+func (c snoopConn) Write(p []byte) (int, error) {
+	for _, s := range c.snoops {
+		if bytes.Contains(p, s.needle) {
+			s.hits.Add(1)
+		}
+	}
+	return c.Conn.Write(p)
+}
+
+// countedConn counts c's turns in turns, each paying rtt, a simulated network round-trip time, and shows its
+// Writes to snoops.
+func countedConn(c net.Conn, turns *atomic.Int64, rtt time.Duration, snoops []*snoop) net.Conn {
+	return snoopConn{snoops: snoops, Conn: testdb.CountTurns(c, func() {
+		turns.Add(1)
+		if rtt > 0 {
+			time.Sleep(rtt)
+		}
+	})}
+}
+
+// countingDB opens dsn with a dialer that counts turns. wire selects pgxwire (single round-trip
+// pipelines) or the plain pgx stdlib driver (the sequential baseline).
+func countingDB(t testing.TB, dsn string, wire bool, snoops ...*snoop) (db *sql.DB, turns *atomic.Int64) {
+	t.Helper()
+	return countingDBWithRTT(t, dsn, wire, 0, snoops...)
+}
+
+// countingDBWithRTT is countingDB with a simulated network round-trip time added to every turn.
+func countingDBWithRTT(t testing.TB, dsn string, wire bool, rtt time.Duration, snoops ...*snoop) (db *sql.DB, turns *atomic.Int64) {
+	t.Helper()
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	turns = new(atomic.Int64)
+	cfg.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		c, err := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		return countedConn(c, turns, rtt, snoops), nil
+	}
+	// pgx's stdlib driver pings a pooled connection that was idle for more than a second before handing it
+	// out again. That health check is a turn that has nothing to do with sqlgen; keep it out of the numbers.
+	noPing := stdlib.OptionShouldPing(func(context.Context, stdlib.ShouldPingParams) bool { return false })
+	if wire {
+		db = sql.OpenDB(pgxwire.Connector(cfg, noPing))
+	} else {
+		db = sql.OpenDB(stdlib.GetConnector(*cfg, noPing))
+	}
+	// Two connections kept idle, which measure warms. No limit on open ones: a statement run in a transaction is
+	// then prepared before the run returns, never in the background, where it could add its turn to a later
+	// measurement.
+	db.SetMaxIdleConns(2)
+	t.Cleanup(func() { _ = db.Close() })
+	return db, turns
+}
+
+// measure returns the number of turns fn costs on established connections. It first runs a statement on each of
+// the two a call may hold at once (its transaction's, and the one a statement is prepared on), counting what the
+// test holds already, so that no measurement includes connection establishment (startup, authentication).
+func measure(t testing.TB, db *sql.DB, turns *atomic.Int64, fn func()) int64 {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	st := db.Stats()
+	warm := max(1, 2-st.InUse)
+	if st.MaxOpenConnections == 1 {
+		warm = 1
+	}
+	conns := make([]*sql.Conn, warm)
+	for i := range conns {
+		var err error
+		if conns[i], err = db.Conn(ctx); err != nil {
+			t.Fatal(err)
+		}
+		var one int
+		if err := conns[i].QueryRowContext(ctx, "SELECT 1").Scan(&one); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Returned in reverse: fn gets the connection the pool would have handed out anyway.
+	for _, c := range slices.Backward(conns) {
+		if err := c.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if db.Stats().MaxIdleClosed != st.MaxIdleClosed {
+		t.Fatal("measure: the pool does not keep the connections it warmed: SetMaxIdleConns(2)")
+	}
+	before := turns.Load()
+	fn()
+	return turns.Load() - before
+}
+
+// A pipeline workload: n guarded updates, optionally with a read, an If/Else and an assertion, so that
+// every kind of operation the wire path knows is represented.
+type workload struct {
+	name   string
+	seqMin int64 // fewest turns the sequential path can take: BEGIN + one per executed statement + COMMIT
+	fn     func(ctx context.Context, q *pgq.Queries) error
+	// describes is the extra turn the single-round-trip path takes first-seen to describe the statements
+	// whose parameter types it needs (a forwarded value; CacheStats.WireDescribes), 0 or 1.
+	describes int64
+}
+
+func transferN(n int) workload {
+	return workload{name: fmt.Sprintf("%d guarded updates", n), seqMin: int64(n) + 2, fn: func(ctx context.Context, q *pgq.Queries) error {
+		return q.PipelineTx(ctx, nil, func(p *pgq.Pipeline) error {
+			for i := 0; i < n; i++ {
+				p.AddScoreOne(1, int64(i%4)+1).AssertRows(1)
+			}
+			return nil
+		})
+	}}
+}
+
+var mixedWorkload = workload{name: "read + If/Else + assertions", seqMin: 6, fn: func(ctx context.Context, q *pgq.Queries) error {
+	return q.PipelineTx(ctx, nil, func(p *pgq.Pipeline) error {
+		get := p.GetItem(1).AssertFound()
+		p.If(get.Found(),
+			func(p *pgq.Pipeline) {
+				p.AddScoreOne(-1, 1).AssertRows(1)
+				p.AddScoreOne(1, 2).AssertRows(1)
+			}).Else(func(p *pgq.Pipeline) { p.AddScoreOne(7, 3).AssertRows(1) })
+		p.ItemsByIDs([]int64{1, 2, 3})
+		return nil
+	})
+}}
+
+func seedItems(t *testing.T, db *sql.DB) {
+	t.Helper()
+	setupItems(t, db)
+	for i := 1; i <= 4; i++ {
+		mustExec(t, db, fmt.Sprintf("INSERT INTO sg_items VALUES (%d, 1, 'n%d', %d, 'new')", i, i, i*10))
+	}
+}
+
+// The headline claim: a PipelineTx is ONE network round-trip on the single-round-trip path, however many
+// operations it carries, versus BEGIN + one turn per statement + COMMIT on the sequential path.
+func TestRealEngineWirePipelineTxIsOneRoundTrip(t *testing.T) {
+	t.Parallel()
+	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
+		if !e.isPG() {
+			t.Skip("PostgreSQL protocol only")
+		}
+		dsn := e.dsn
+		seedItems(t, db)
+		ctx := ctxT(t)
+
+		loads := []workload{transferN(1), transferN(3), transferN(10), mixedWorkload, forwardWorkload}
+		type result struct{ firstSeen, warmed int64 }
+		results := map[string][2]result{} // [sequential, wire]
+
+		for wi, wire := range []bool{false, true} {
+			// A fresh database handle per path: the first run of each workload is "first-seen" (no statement
+			// text has been seen by this connection), the second is "warmed".
+			wdb, turns := countingDB(t, dsn, wire)
+			q := pgq.New(wdb)
+			for _, w := range loads {
+				var r result
+				r.firstSeen = measure(t, wdb, turns, func() {
+					if err := w.fn(ctx, q); err != nil {
+						t.Fatalf("%s: %v", w.name, err)
+					}
+				})
+				r.warmed = measure(t, wdb, turns, func() {
+					if err := w.fn(ctx, q); err != nil {
+						t.Fatalf("%s: %v", w.name, err)
+					}
+				})
+				pair := results[w.name]
+				pair[wi] = r
+				results[w.name] = pair
+			}
+			st := q.CacheStats()
+			var describes uint64
+			for _, w := range loads {
+				describes += uint64(w.describes)
+			}
+			if wire && (st.SequentialPipelines != 0 || st.WirePipelines != uint64(2*len(loads)) || st.WireDescribes != describes) {
+				t.Fatalf("wire stats: %+v", st)
+			}
+			if !wire && (st.WirePipelines != 0 || st.SequentialPipelines != uint64(2*len(loads))) {
+				t.Fatalf("sequential stats: %+v", st)
+			}
+			q.Close()
+		}
+
+		for _, w := range loads {
+			r := results[w.name]
+			t.Logf("%-12s %-32s turns: sequential first-seen=%d warmed=%d | wire first-seen=%d warmed=%d",
+				e.name, w.name, r[0].firstSeen, r[0].warmed, r[1].firstSeen, r[1].warmed)
+		}
+		for _, w := range loads {
+			r := results[w.name]
+			if r[1].firstSeen != 1+w.describes || r[1].warmed != 1 {
+				t.Errorf("%s: a PipelineTx must cost exactly one network turn (first-seen: plus %d describe), got %d / %d", w.name, w.describes, r[1].firstSeen, r[1].warmed)
+			}
+			if r[0].warmed < w.seqMin || r[0].firstSeen < w.seqMin {
+				t.Errorf("%s: the sequential baseline should cost at least %d turns, got first-seen=%d warmed=%d", w.name, w.seqMin, r[0].firstSeen, r[0].warmed)
+			}
+		}
+	})
+}
+
+// A standalone Flush and a Flush inside a user-managed transaction are one turn too (the latter for the
+// operations only: BEGIN and COMMIT belong to the caller).
+func TestRealEngineWireFlushVariantsRoundTrips(t *testing.T) {
+	t.Parallel()
+	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
+		if !e.isPG() {
+			t.Skip("PostgreSQL protocol only")
+		}
+		seedItems(t, db)
+		ctx := ctxT(t)
+		wdb, turns := countingDB(t, e.dsn, true)
+		q := pgq.New(wdb)
+		defer q.Close()
+		build := func(p *pgq.Pipeline) {
+			get := p.GetItem(1)
+			p.If(get.Found(), func(p *pgq.Pipeline) { p.AddScoreOne(1, 2).AssertRows(1) })
+		}
+
+		standalone := measure(t, wdb, turns, func() {
+			p := q.Pipeline(ctx)
+			build(p)
+			if err := p.Flush(); err != nil {
+				t.Fatal(err)
+			}
+		})
+		var userTx int64
+		tx, err := wdb.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		userTx = measure(t, wdb, turns, func() { // BEGIN was sent before the measurement window
+			p := q.WithTx(tx).Pipeline(ctx)
+			build(p)
+			if err := p.Flush(); err != nil {
+				t.Fatal(err)
+			}
+		})
+		commit := measure(t, wdb, turns, func() {
+			if err := tx.Commit(); err != nil {
+				t.Fatal(err)
+			}
+		})
+		t.Logf("%s: standalone Flush = %d turn(s); Flush in a user-managed tx = %d turn(s) (+%d for the caller's COMMIT)", e.name, standalone, userTx, commit)
+		if standalone != 1 || userTx != 1 {
+			t.Fatalf("standalone=%d userTx=%d, want 1 and 1", standalone, userTx)
+		}
+		st := q.CacheStats()
+		if st.WirePipelines != 2 || st.SequentialPipelines != 0 {
+			t.Fatalf("stats = %+v", st)
+		}
+	})
+}
+
+// With a single-connection pool a PipelineTx or a standalone Flush takes the only connection for its batch,
+// BEGIN and COMMIT included: one turn, as on a larger pool, and no deadlock (nothing else is asked of the pool
+// meanwhile).
+func TestRealEngineWireSingleConnectionPool(t *testing.T) {
+	t.Parallel()
+	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
+		if !e.isPG() {
+			t.Skip("PostgreSQL protocol only")
+		}
+		seedItems(t, db)
+		ctx, cancel := context.WithTimeout(ctxT(t), 20*time.Second)
+		defer cancel()
+		wdb, turns := countingDB(t, e.dsn, true)
+		wdb.SetMaxOpenConns(1)
+		q := pgq.New(wdb)
+		defer q.Close()
+
+		ptx := measure(t, wdb, turns, func() {
+			if err := transferN(3).fn(ctx, q); err != nil {
+				t.Fatal(err)
+			}
+		})
+		flush := measure(t, wdb, turns, func() {
+			p := q.Pipeline(ctx)
+			p.AddScoreOne(1, 1).AssertRows(1)
+			p.AddScoreOne(1, 2).AssertRows(1)
+			if err := p.Flush(); err != nil {
+				t.Fatal(err)
+			}
+		})
+		t.Logf("%s: SetMaxOpenConns(1): PipelineTx = %d turn(s), standalone Flush = %d turn(s)", e.name, ptx, flush)
+		if ptx != 1 || flush != 1 {
+			t.Errorf("single-connection pool: PipelineTx=%d Flush=%d turns, want 1", ptx, flush)
+		}
+		if st := q.CacheStats(); st.WirePipelines != 2 || st.SequentialPipelines != 0 {
+			t.Errorf("stats = %+v, want 2 wire / 0 sequential pipelines", st)
+		}
+		var score int64
+		if err := wdb.QueryRow("SELECT score FROM sg_items WHERE id = 1").Scan(&score); err != nil || score != 10+1+1 {
+			t.Errorf("score of item 1 = %d (%v), want 12", score, err)
+		}
+	})
+}

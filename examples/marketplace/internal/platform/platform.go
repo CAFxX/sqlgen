@@ -16,9 +16,9 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/migrate"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform/internal/platformdb"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // Database roles. The application connects as RoleApp, which owns nothing and is subject to
@@ -50,7 +50,7 @@ type DB struct {
 }
 
 // New wraps db. Open db with pgxwire.OpenDB for single-round-trip pipelines.
-func New(db *sql.DB, opts ...runtime.CacheOption) *DB {
+func New(db *sql.DB, opts ...sqlgen.CacheOption) *DB {
 	return &DB{db: db, q: platformdb.New(db, opts...)}
 }
 
@@ -61,7 +61,7 @@ func (d *DB) Close() error { return d.q.Close() }
 func (d *DB) SQL() *sql.DB { return d.db }
 
 // Stats are the statement-cache and pipeline-path counters of the application.
-func (d *DB) Stats() runtime.CacheStats { return d.q.CacheStats() }
+func (d *DB) Stats() sqlgen.CacheStats { return d.q.CacheStats() }
 
 // writeTx is the isolation of every write: READ COMMITTED, whatever the server, the role or the
 // driver default to. A guard that takes a lock in one statement and reads in the next relies on
@@ -71,20 +71,20 @@ var writeTx = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
 // Read runs fn's queued operations as one read-only transaction on a single snapshot (REPEATABLE
 // READ), scoped to the tenant, in one network round trip on the wire path. fn only queues: it may
 // be called again on retry.
-func (d *DB) Read(ctx context.Context, tenant TenantID, fn func(p *runtime.Pipeline) error) error {
+func (d *DB) Read(ctx context.Context, tenant TenantID, fn func(p *sqlgen.Pipeline) error) error {
 	return d.q.PipelineTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true},
 		d.scoped(tenant, fn),
-		runtime.WithTxRetry(runtime.DefaultRetryPolicy()))
+		sqlgen.WithTxRetry(sqlgen.DefaultRetryPolicy()))
 }
 
 // Write runs fn's queued operations as one atomic read-committed transaction scoped to the tenant.
 // Deadlocks and serialization failures are retried; fn only queues, so it is safe to run again.
-func (d *DB) Write(ctx context.Context, tenant TenantID, fn func(p *runtime.Pipeline) error) error {
-	return d.q.PipelineTx(ctx, writeTx, d.scoped(tenant, fn), runtime.WithTxRetry(
-		runtime.DefaultRetryPolicy()))
+func (d *DB) Write(ctx context.Context, tenant TenantID, fn func(p *sqlgen.Pipeline) error) error {
+	return d.q.PipelineTx(ctx, writeTx, d.scoped(tenant, fn), sqlgen.WithTxRetry(
+		sqlgen.DefaultRetryPolicy()))
 }
 
-func (d *DB) scoped(tenant TenantID, fn func(p *runtime.Pipeline) error) func(
+func (d *DB) scoped(tenant TenantID, fn func(p *sqlgen.Pipeline) error) func(
 	p *platformdb.Pipeline) error {
 	return func(p *platformdb.Pipeline) error {
 		p.ScopeToTenant(int64(tenant)).AssertFound().Label("tenant scope")
@@ -95,10 +95,10 @@ func (d *DB) scoped(tenant TenantID, fn func(p *runtime.Pipeline) error) func(
 // Control runs fn's queued operations as one transaction without a tenant context: control-plane
 // work that spans tenants. Only RoleOperator sees any row there; for RoleApp every tenant-owned
 // table is empty.
-func (d *DB) Control(ctx context.Context, fn func(p *runtime.Pipeline) error) error {
+func (d *DB) Control(ctx context.Context, fn func(p *sqlgen.Pipeline) error) error {
 	return d.q.PipelineTx(ctx, writeTx,
 		func(p *platformdb.Pipeline) error { return fn(p.Runtime()) },
-		runtime.WithTxRetry(runtime.DefaultRetryPolicy()))
+		sqlgen.WithTxRetry(sqlgen.DefaultRetryPolicy()))
 }
 
 // InTx is the lane for Go that must read before it decides what to write next (a pipeline cannot):
@@ -113,7 +113,7 @@ func (d *DB) InTx(ctx context.Context, tenant TenantID, fn func(tx *sql.Tx) erro
 			return err
 		}
 		return fn(txq.Tx())
-	}, runtime.WithTxRetry(runtime.DefaultRetryPolicy()))
+	}, sqlgen.WithTxRetry(sqlgen.DefaultRetryPolicy()))
 }
 
 // ReadTx is the streaming lane: a scoped read-only transaction handed to fn as a *sql.Tx, for a
@@ -146,7 +146,7 @@ func Get[T any](err *error, f interface{ Get() (T, error) }) (v T) {
 }
 
 // CurrentTenant reports the tenant context of the calling transaction, for tests and diagnostics.
-func CurrentTenant(p *runtime.Pipeline) *runtime.RowFuture[*int64] {
+func CurrentTenant(p *sqlgen.Pipeline) *sqlgen.RowFuture[*int64] {
 	return platformdb.WrapPipeline(p).CurrentTenant()
 }
 
@@ -156,13 +156,13 @@ func CurrentTenant(p *runtime.Pipeline) *runtime.RowFuture[*int64] {
 // race with (a lock, a row held FOR SHARE) and then reads what that writer committed: only READ
 // COMMITTED takes a new snapshot per statement, so under any other level the guard would check
 // stale data, and the module refuses to write. Queue it before the guard.
-func RequireReadCommitted(p *runtime.Pipeline, label string) {
+func RequireReadCommitted(p *sqlgen.Pipeline, label string) {
 	platformdb.WrapPipeline(p).NeedsReadCommitted().AssertRows(0).Label(label)
 }
 
 // AssertionLabel returns the label of the assertion that failed the pipeline with err, or "".
 func AssertionLabel(err error) string {
-	var ae *runtime.AssertionError
+	var ae *sqlgen.AssertionError
 	if errors.As(err, &ae) {
 		return ae.Label
 	}

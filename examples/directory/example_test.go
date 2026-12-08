@@ -6,8 +6,8 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/directory"
-	"github.com/CAFxX/sqlgen/runtime"
 	_ "modernc.org/sqlite"
 )
 
@@ -106,10 +106,10 @@ func ExampleService_Search_refused() {
 	check(err)
 	byAge := directory.SearchMembersOrderOf(directory.SearchMembersOrderByJoinedAt.Asc())
 	_, err = s.Search(ctx, directory.Search{OrgID: 7, Size: 2, Order: byAge, After: first.Next})
-	fmt.Println("cursor of another order:", errors.Is(err, runtime.ErrInvalidArgument))
+	fmt.Println("cursor of another order:", errors.Is(err, sqlgen.ErrInvalidArgument))
 
 	_, err = s.Search(ctx, directory.Search{OrgID: 7, Size: 2, Statuses: []string{}})
-	fmt.Println("no status at all:", errors.Is(err, runtime.ErrEmptySliceParam))
+	fmt.Println("no status at all:", errors.Is(err, sqlgen.ErrEmptySliceParam))
 
 	_, err = s.Search(ctx, directory.Search{OrgID: 7})
 	fmt.Println(err)

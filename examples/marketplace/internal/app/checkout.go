@@ -5,11 +5,11 @@ import (
 	"database/sql"
 	"errors"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/inventory"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/orders"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/pricing"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // The buying side: a buyer's cart and the checkout that turns it into an order. The buyer is the
@@ -22,8 +22,8 @@ import (
 // (what the buyer's checkout names): orders.NotOnSale, orders.CartFull (orders.AsRefusal).
 func (a *App) PutInCart(ctx context.Context, tenant platform.TenantID, buyer, listing int64,
 	quantity int) (revision int64, err error) {
-	var rev *runtime.RowFuture[int64]
-	err = a.db.Write(ctx, tenant, func(p *runtime.Pipeline) error {
+	var rev *sqlgen.RowFuture[int64]
+	err = a.db.Write(ctx, tenant, func(p *sqlgen.Pipeline) error {
 		rev, err = orders.In(p, tenant).PutInCart(buyer, listing, quantity)
 		return err
 	})
@@ -36,8 +36,8 @@ func (a *App) PutInCart(ctx context.Context, tenant platform.TenantID, buyer, li
 // RemoveFromCart takes a listing out of the buyer's cart and returns the cart's new revision.
 func (a *App) RemoveFromCart(ctx context.Context, tenant platform.TenantID, buyer,
 	listing int64) (revision int64, err error) {
-	var rev *runtime.RowFuture[int64]
-	err = a.db.Write(ctx, tenant, func(p *runtime.Pipeline) error {
+	var rev *sqlgen.RowFuture[int64]
+	err = a.db.Write(ctx, tenant, func(p *sqlgen.Pipeline) error {
 		rev = orders.In(p, tenant).RemoveFromCart(buyer, listing)
 		return nil
 	})
@@ -61,11 +61,11 @@ type CartPage struct {
 func (a *App) Cart(ctx context.Context, tenant platform.TenantID, buyer int64,
 	coupon *pricing.CouponCode) (CartPage, error) {
 	var (
-		cart  *runtime.RowFuture[orders.Cart]
-		lines *runtime.SliceFuture[orders.CartLine]
-		total *runtime.RowFuture[orders.CartTotal]
+		cart  *sqlgen.RowFuture[orders.Cart]
+		lines *sqlgen.SliceFuture[orders.CartLine]
+		total *sqlgen.RowFuture[orders.CartTotal]
 	)
-	err := a.db.Read(ctx, tenant, func(p *runtime.Pipeline) error {
+	err := a.db.Read(ctx, tenant, func(p *sqlgen.Pipeline) error {
 		ord := orders.In(p, tenant)
 		cart, lines = ord.Cart(buyer).AssertFound().Label(theCart), ord.CartLines(buyer)
 		total = ord.CartTotal(buyer, coupon)
@@ -115,7 +115,7 @@ type Placed struct {
 func (a *App) Checkout(ctx context.Context, tenant platform.TenantID, buyer int64,
 	r orders.Request) (Placed, error) {
 	var c checkout
-	err := a.db.Write(ctx, tenant, func(p *runtime.Pipeline) (err error) {
+	err := a.db.Write(ctx, tenant, func(p *sqlgen.Pipeline) (err error) {
 		c, err = queueCheckout(p, tenant, buyer, r)
 		return err
 	})
@@ -137,9 +137,9 @@ func (a *App) Checkout(ctx context.Context, tenant platform.TenantID, buyer int6
 // checkout is a checkout queued: the block that places the order, the read of the order placed
 // under the key after it and, when there is none, the read of what the cart costs now.
 type checkout struct {
-	placing *runtime.Try[*runtime.Pipeline]
-	order   *runtime.RowFuture[orders.Order]
-	total   *runtime.RowFuture[orders.CartTotal]
+	placing *sqlgen.Try[*sqlgen.Pipeline]
+	order   *sqlgen.RowFuture[orders.Order]
+	total   *sqlgen.RowFuture[orders.CartTotal]
 }
 
 // refusal is the answer of a checkout that placed no order: the refusal that rolled the block back,
@@ -158,19 +158,19 @@ func (c checkout) refusal() error {
 }
 
 // queueCheckout queues the script of Checkout.
-func queueCheckout(p *runtime.Pipeline, tenant platform.TenantID, buyer int64,
+func queueCheckout(p *sqlgen.Pipeline, tenant platform.TenantID, buyer int64,
 	r orders.Request) (c checkout, err error) {
-	c.placing = p.Try(func(p *runtime.Pipeline) {
+	c.placing = p.Try(func(p *sqlgen.Pipeline) {
 		placing := orders.In(p, tenant).Checkout(buyer, r)
 		if code := r.Coupon(); code != nil {
-			pricing.In(p, tenant).Redeem(*code, runtime.Val(buyer), placing.Reference())
+			pricing.In(p, tenant).Redeem(*code, sqlgen.Val(buyer), placing.Reference())
 		}
 		_, err = inventory.In(p, tenant).Reserve(placing.Holder(), orders.PaymentWindow,
 			placing.Demand())
 		placing.Place()
 	})
 	c.order = orders.In(p, tenant).PlacedUnder(buyer, r.Key())
-	p.If(c.order.NotFound(), func(p *runtime.Pipeline) {
+	p.If(c.order.NotFound(), func(p *sqlgen.Pipeline) {
 		c.total = orders.In(p, tenant).CartTotal(buyer, r.Coupon())
 	})
 	return c, err
@@ -189,12 +189,12 @@ type OrderPage struct {
 func (a *App) Order(ctx context.Context, tenant platform.TenantID, buyer int64,
 	id platform.PublicID) (OrderPage, error) {
 	var (
-		order     *runtime.RowFuture[orders.Order]
-		suborders *runtime.SliceFuture[orders.Suborder]
-		lines     *runtime.SliceFuture[orders.OrderLine]
-		events    *runtime.SliceFuture[orders.OrderEvent]
+		order     *sqlgen.RowFuture[orders.Order]
+		suborders *sqlgen.SliceFuture[orders.Suborder]
+		lines     *sqlgen.SliceFuture[orders.OrderLine]
+		events    *sqlgen.SliceFuture[orders.OrderEvent]
 	)
-	err := a.db.Read(ctx, tenant, func(p *runtime.Pipeline) error {
+	err := a.db.Read(ctx, tenant, func(p *sqlgen.Pipeline) error {
 		ord := orders.In(p, tenant)
 		order = ord.Order(buyer, id).AssertFound().Label(theOrder)
 		suborders, lines = ord.Suborders(buyer, id), ord.Lines(buyer, id)

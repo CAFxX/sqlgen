@@ -1,4 +1,4 @@
-# Costs in slot-seconds (see internal/testshard; 4 slots here) of the top-level tests of integration/ in the YugabyteDB
+# Costs in slot-seconds (see internal/testshard; 4 slots here) of the top-level tests of internal/integration/ in the YugabyteDB
 # jobs of CI, for make test-integration ENGINES=yugabyte SHARD=k/n. other-suites: what the first shard also runs
 # (sqlgen-verify, the pgxwire driver). A test not listed is placed by a hash of its name. Record again when the
 # shards drift apart, from the logs of several CI runs (their integration steps: gh api

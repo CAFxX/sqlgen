@@ -1,7 +1,7 @@
 // Package plan is the verification plan of a sqlgen configuration: every statement with its declared output
 // columns, and the SQL variants its generated code can send, each with the Go type bound to every
 // placeholder. Package sqlgen builds it (it alone knows how a statement renders) and the sqlgen-verify
-// command (module github.com/CAFxX/sqlgen/verify) checks it against a database. It is internal: neither
+// command (module github.com/CAFxX/sqlgen/cmd/sqlgen-verify) checks it against a database. It is internal: neither
 // side exports it to users.
 package plan
 

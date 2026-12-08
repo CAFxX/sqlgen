@@ -25,6 +25,7 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/catalog"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/inventory"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/migrate"
@@ -33,7 +34,6 @@ import (
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/pricing"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/sellers"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/tenants"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 //go:embed migrations/*.sql
@@ -281,7 +281,7 @@ type Ops struct {
 }
 
 // In returns the orders operations on p for the tenant.
-func In(p *runtime.Pipeline, tenant platform.TenantID) Ops {
+func In(p *sqlgen.Pipeline, tenant platform.TenantID) Ops {
 	return Ops{ordersdb.WrapPipeline(p), tenant}
 }
 
@@ -290,7 +290,7 @@ func In(p *runtime.Pipeline, tenant platform.TenantID) Ops {
 // PutInCart sets the quantity (1 to MaxLineQuantity) of a listing in the buyer's open cart (opened
 // if the buyer has none) and returns the cart's new revision. NotOnSale if the listing is not on
 // sale, CartFull if it is a new line of a cart that has MaxCartLines.
-func (o Ops) PutInCart(buyer, listing int64, quantity int) (*runtime.RowFuture[int64], error) {
+func (o Ops) PutInCart(buyer, listing int64, quantity int) (*sqlgen.RowFuture[int64], error) {
 	if quantity < 1 || quantity > MaxLineQuantity {
 		return nil, bad("a quantity of %d (1 to %d)", quantity, MaxLineQuantity)
 	}
@@ -303,33 +303,33 @@ func (o Ops) PutInCart(buyer, listing int64, quantity int) (*runtime.RowFuture[i
 
 // RemoveFromCart takes a listing out of the buyer's open cart (nothing is wrong if it is not in it)
 // and returns the cart's new revision.
-func (o Ops) RemoveFromCart(buyer, listing int64) *runtime.RowFuture[int64] {
+func (o Ops) RemoveFromCart(buyer, listing int64) *sqlgen.RowFuture[int64] {
 	revision := o.pl.TouchCart(int64(o.tenant), buyer)
 	o.pl.RemoveLine(int64(o.tenant), buyer, listing)
 	return revision
 }
 
 // Cart reads the buyer's open cart: no row when the buyer has none.
-func (o Ops) Cart(buyer int64) *runtime.RowFuture[Cart] {
+func (o Ops) Cart(buyer int64) *sqlgen.RowFuture[Cart] {
 	return o.pl.CartOf(int64(o.tenant), buyer)
 }
 
 // CartLines reads the lines of the buyer's open cart (at most MaxCartLines), by listing, with
 // what each costs now and whether its seller can promise its quantity.
-func (o Ops) CartLines(buyer int64) *runtime.SliceFuture[CartLine] {
+func (o Ops) CartLines(buyer int64) *sqlgen.SliceFuture[CartLine] {
 	return o.pl.CartLines(o.cartOffers(buyer), inventory.Availability(o.tenant), MaxCartLines)
 }
 
 // CartTotal reads what the buyer's open cart costs now, with the coupon (nil: none) when the buyer
 // could redeem it: the amount a checkout of the cart with that coupon charges, which its request
 // names.
-func (o Ops) CartTotal(buyer int64, coupon *pricing.CouponCode) *runtime.RowFuture[CartTotal] {
+func (o Ops) CartTotal(buyer int64, coupon *pricing.CouponCode) *sqlgen.RowFuture[CartTotal] {
 	return o.pl.CartTotal(tenants.Currency(o.tenant), ordersdb.PricedCartQuery(o.cartOffers(buyer),
 		pricing.Redeemable(o.tenant, coupon, buyer)))
 }
 
 // cartOffers is what the lines of the buyer's open cart cost now, by the database's clock.
-func (o Ops) cartOffers(buyer int64) runtime.Query {
+func (o Ops) cartOffers(buyer int64) sqlgen.Query {
 	return ordersdb.CartOffersQuery(int64(o.tenant), buyer,
 		pricing.PricedOffers(o.tenant, pricing.Now()), MaxUnitPriceMinor,
 		catalog.SellableVariants(o.tenant))
@@ -388,7 +388,7 @@ func (c Checkout) Holder() inventory.Holder {
 func (c Checkout) name() string { return fmt.Sprintf("checkout:%d:%s", c.buyer, c.request.key.s) }
 
 // Demand is what the cart asks of inventory, as Reserve reads it (see contract.go).
-func (c Checkout) Demand() runtime.Query { return Demand(c.o.tenant, c.buyer) }
+func (c Checkout) Demand() sqlgen.Query { return Demand(c.o.tenant, c.buyer) }
 
 // Place queues what makes the order, after the steps of the other modules: the statement that
 // places the order, its suborders, its lines and its first event, priced now with the coupon that
@@ -396,7 +396,7 @@ func (c Checkout) Demand() runtime.Query { return Demand(c.o.tenant, c.buyer) }
 // its row says, if any, which rolls the checkout back: Unorderable (a line cannot be ordered, or
 // inventory holds less of it for Holder than the cart asks), CouponIdle (the request's coupon takes
 // nothing off), PriceChanged (the total is not the request's amount). It returns the order's id.
-func (c Checkout) Place() *runtime.RowFuture[*int64] {
+func (c Checkout) Place() *sqlgen.RowFuture[*int64] {
 	tenant := c.o.tenant
 	coupon := pricing.Redeemed(tenant, c.request.coupon, c.Reference())
 	due := c.request.due
@@ -404,8 +404,8 @@ func (c Checkout) Place() *runtime.RowFuture[*int64] {
 		inventory.Holding(tenant, c.Holder()), tenants.Currency(tenant), due.minor, due.currency,
 		int64(tenant), c.buyer, c.request.key.s, c.request.fingerprint())
 	why := ordersdb.PlaceWhere(placed)
-	refuse := func(err error) func(*runtime.Pipeline) {
-		return func(p *runtime.Pipeline) { p.Abort(err) }
+	refuse := func(err error) func(*sqlgen.Pipeline) {
+		return func(p *sqlgen.Pipeline) { p.Abort(err) }
 	}
 	c.o.pl.Runtime().If(why.Unorderable(), refuse(errUnorderable)).
 		ElseIf(why.CouponIdle(), refuse(errCouponIdle)).
@@ -414,30 +414,30 @@ func (c Checkout) Place() *runtime.RowFuture[*int64] {
 }
 
 // PlacedUnder reads the order the buyer placed under the key: no row when there is none.
-func (o Ops) PlacedUnder(buyer int64, key IdempotencyKey) *runtime.RowFuture[Order] {
+func (o Ops) PlacedUnder(buyer int64, key IdempotencyKey) *sqlgen.RowFuture[Order] {
 	return o.pl.PlacedUnder(int64(o.tenant), buyer, key.s)
 }
 
 // ---- Orders ----
 
 // Order reads the buyer's order: no row when the buyer has none of that id.
-func (o Ops) Order(buyer int64, order platform.PublicID) *runtime.RowFuture[Order] {
+func (o Ops) Order(buyer int64, order platform.PublicID) *sqlgen.RowFuture[Order] {
 	return o.pl.OrderOf(int64(o.tenant), buyer, order)
 }
 
 // Suborders reads the suborders of the buyer's order, by seller (at most MaxCartLines: one per
 // line at most).
-func (o Ops) Suborders(buyer int64, order platform.PublicID) *runtime.SliceFuture[Suborder] {
+func (o Ops) Suborders(buyer int64, order platform.PublicID) *sqlgen.SliceFuture[Suborder] {
 	return o.pl.SubordersOf(int64(o.tenant), buyer, order, MaxCartLines)
 }
 
 // Lines reads the lines of the buyer's order, by listing (at most MaxCartLines: the order's
 // line_count bounds them).
-func (o Ops) Lines(buyer int64, order platform.PublicID) *runtime.SliceFuture[OrderLine] {
+func (o Ops) Lines(buyer int64, order platform.PublicID) *sqlgen.SliceFuture[OrderLine] {
 	return o.pl.LinesOf(int64(o.tenant), buyer, order, MaxCartLines)
 }
 
 // Events reads the history of the buyer's order, oldest first (at most MaxOrderEvents).
-func (o Ops) Events(buyer int64, order platform.PublicID) *runtime.SliceFuture[OrderEvent] {
+func (o Ops) Events(buyer int64, order platform.PublicID) *sqlgen.SliceFuture[OrderEvent] {
 	return o.pl.EventsOf(int64(o.tenant), buyer, order, MaxOrderEvents)
 }

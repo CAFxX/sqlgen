@@ -1,0 +1,750 @@
+// Package pgxwire gives sqlgen's pipelines real single-round-trip execution on PostgreSQL-protocol
+// servers (PostgreSQL, CockroachDB, ...) through the pgx driver.
+//
+// It returns an ordinary *sql.DB. Everything that is not a sqlgen pipeline behaves exactly as with
+// pgx's stdlib driver; a sqlgen Pipeline, PipelineTx or Pipeline.Flush additionally sends all of its
+// statements, and for PipelineTx and standalone flushes also BEGIN and COMMIT, to the server in ONE
+// network round-trip (one write, one Sync). See the sqlgen DOCS.md, section 3.4, for when that path is taken and how to verify it.
+//
+//	db, err := pgxwire.OpenDB("postgres://user:pass@host/db")
+//	q := mydb.New(db)
+//	err = q.PipelineTx(ctx, nil, func(p *mydb.Pipeline) error { ...; return nil })
+//
+// # Statement typing
+//
+// A first-seen pipeline must not cost an extra describe round-trip, so statements are sent with
+// pgx's QueryExecModeExec semantics: unnamed Parse/Bind/Execute, parameters in text format and without
+// declared types (the server infers them from context), results in text format decoded here. Where
+// sqlgen's rewrite of a statement takes a placeholder out of the context that typed it (a forwarded value,
+// the rows of a gated multi-row INSERT), the runtime casts it to the type the server describes for the
+// plain statement (DescribeParams: one extra round trip the first time a statement shape is seen, cached
+// afterwards). The consequences:
+//
+//   - pgx's statement cache is not used for pipelines, so the server parses every statement of every
+//     flush. That costs server CPU, never a round-trip. Parse-heavy hot paths that gain nothing from
+//     batching can stay on the sequential (prepared-statement) path by using a plain *sql.DB.
+//   - A Go value is resolved to a form the server reads correctly whatever type it infers for the
+//     placeholder (times keep their own offset, []byte travels as raw binary, maps and structs as JSON,
+//     ...) and is otherwise converted by pgx's default type mapping, like QueryExecModeExec. See args.go
+//     and the sqlgen DOCS.md, section 3.4, "Argument types on the single-round-trip path".
+//   - pgx query tracers do not observe pipeline batches (they run below pgx.Conn); use
+//     sqlgen.CacheStats.WirePipelines to confirm the path.
+package pgxwire
+
+import (
+	"cmp"
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/stdlib"
+
+	"github.com/CAFxX/sqlgen"
+	"github.com/CAFxX/sqlgen/genrt"
+	"github.com/CAFxX/sqlgen/wire"
+)
+
+// OpenDB parses dsn (a URL or key/value connection string, as accepted by pgx.ParseConfig) and returns
+// a *sql.DB whose connections run sqlgen pipelines in a single round-trip.
+func OpenDB(dsn string) (*sql.DB, error) {
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		return nil, err
+	}
+	return sql.OpenDB(Connector(cfg)), nil
+}
+
+// Connector returns a driver.Connector for sql.OpenDB. cfg is copied. Options are those of
+// stdlib.GetConnector (for example stdlib.OptionAfterConnect). The connections implement
+// wire.Pipeliner and wire.TxPipeliner and are already wrapped with sqlgen.WrapConnector
+// so that user-managed transactions (q.WithTx(tx).Pipeline(ctx)) also flush in one round-trip.
+func Connector(cfg *pgx.ConnConfig, opts ...stdlib.OptionOpenDB) driver.Connector {
+	return sqlgen.WrapConnector(&connector{base: stdlib.GetConnector(*cfg, opts...), names: &typeNames{}})
+}
+
+type connector struct {
+	base  driver.Connector
+	names *typeNames // shared by the connections: user-defined type OIDs are per database
+}
+
+func (c *connector) Driver() driver.Driver { return c.base.Driver() }
+
+func (c *connector) Connect(ctx context.Context) (driver.Conn, error) {
+	dc, err := c.base.Connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	sc, ok := dc.(*stdlib.Conn)
+	if !ok {
+		_ = dc.Close()
+		return nil, fmt.Errorf("pgxwire: unexpected connection type %T", dc)
+	}
+	return &conn{Conn: sc, names: c.names}, nil
+}
+
+// conn is a pgx stdlib connection that can also run pipelines. Everything else (prepare, query, exec,
+// begin, reset, validity) is promoted from the embedded *stdlib.Conn.
+type conn struct {
+	*stdlib.Conn
+	conv   map[uint32]converter    // result decoders by type OID, built lazily (a conn is used by one goroutine at a time)
+	names  *typeNames              // the connector's, see DescribeParams
+	fronts map[string]pgconn.Batch // see front
+	// refs and results are the room a batch's bookkeeping takes, kept (empty) for the next one.
+	refs    []stmtRef
+	results []*pgconn.Result
+}
+
+// maxKeptStmts bounds the room a connection keeps between batches.
+const maxKeptStmts = 64
+
+var (
+	_ wire.Pipeliner         = (*conn)(nil)
+	_ wire.PreamblePipeliner = (*conn)(nil)
+	_ wire.TxPipeliner       = (*conn)(nil)
+	_ wire.ParamDescriber    = (*conn)(nil)
+	_ wire.Float4Rounder     = (*conn)(nil)
+	_ wire.TryPipeliner      = (*conn)(nil)
+)
+
+// ExecPipeline sends ops in one round-trip. Inside a transaction the caller began (a user-managed
+// *sql.Tx) the ops simply run there and the caller owns commit and rollback; a failed assertion or Abort
+// leaves that transaction usable (each guarded operation runs after a SAVEPOINT, and the failure rolls
+// back to it), a database error of one of the operations aborts it like PostgreSQL does. On an idle connection the
+// batch is wrapped in BEGIN ... COMMIT, exactly like ExecTxPipeline with default options: atomicity
+// then does not depend on the engine's handling of implicit transactions (CockroachDB, for one, rejects
+// the transaction-local set_config the condition recording relies on outside an explicit transaction).
+func (c *conn) ExecPipeline(ctx context.Context, ops []genrt.PipelineOp) error {
+	return c.exec(ctx, false, nil, nil, ops)
+}
+
+// ExecPipelineAfter is ExecPipeline with the savepoint statements of pre in front of the batch
+// (wire.PreamblePipeliner). The connection must be in a transaction.
+func (c *conn) ExecPipelineAfter(ctx context.Context, pre *genrt.Preamble, ops []genrt.PipelineOp) error {
+	return c.exec(ctx, false, nil, pre, ops)
+}
+
+// ExecTxPipeline sends BEGIN, ops and COMMIT in one round-trip.
+func (c *conn) ExecTxPipeline(ctx context.Context, txOpts *sql.TxOptions, ops []genrt.PipelineOp) error {
+	return c.exec(ctx, true, txOpts, nil, ops)
+}
+
+type stmtRole uint8
+
+const (
+	roleBegin stmtRole = iota
+	roleOp
+	roleCond      // reads back the condition recorded by roleOp's statement
+	roleExtraCond // reads back op.ExtraConds[extra]
+	roleCommit
+	roleSavepoint     // SAVEPOINT before a guarded operation of a user-managed transaction
+	roleRelease       // RELEASE of the first savepoint (and with it every later one)
+	roleCheck         // op.CheckSQL: fails when a forwarded value of the operation is unresolved
+	rolePlain         // a statement of the driver's own with nothing to read
+	rolePreamble      // a statement of the runtime's preamble
+	roleSettings      // checkSettings ahead of the statements; savepoint is set in a transaction the caller began
+	roleSettingsAfter // checkSettings behind the statements
+	roleRaise         // genrt.TryStepVerdict, genrt.TryStepSkip (step): raises an error on purpose
+	roleSync          // the end of a segment of a batch with Try blocks (genrt.TryStepSync)
+)
+
+type stmtRef struct {
+	role  stmtRole
+	op    *genrt.PipelineOp
+	extra int // index into op.ExtraConds for roleExtraCond
+	// rawArgs are the 1-based numbers of the []byte arguments of a roleOp statement, which travel as raw
+	// binary parameters (see args.go).
+	rawArgs []int
+	// savepoint is, for a roleOp or roleCheck, the savepoint taken right before it (a guarded operation inside a
+	// user-managed transaction), and for roleSettings the savepoint around it; release is what the recovery
+	// from its guard error releases (savepoints.guard).
+	savepoint, release string
+	step               *genrt.TryStep // of a roleRaise
+	// undo is, in a batch with Try blocks, the savepoint whose rollback undoes a failure of the statement in a
+	// transaction the caller began (genrt.WireTry.Undo, genrt.TryStep.Undo); release is then the earliest savepoint of
+	// the batch.
+	undo string
+}
+
+func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, pre *genrt.Preamble, ops []genrt.PipelineOp) error {
+	pc := c.Conn.Conn()
+	if pc.IsClosed() {
+		return driver.ErrBadConn
+	}
+	pg := pc.PgConn()
+	if !tx && pg.TxStatus() == 'I' {
+		tx = true
+	}
+	// A transaction the caller began. A failed assertion or Abort must leave it usable, as on the
+	// sequential path, but the server aborts the whole transaction when the guard raises: each guarded
+	// operation therefore runs after a SAVEPOINT (in the same batch, no extra round-trip), and a guard
+	// failure rolls back to it (one extra round-trip, on that error path only).
+	userTx := !tx
+	var ahead []string
+	if pre != nil {
+		if tx {
+			return errors.New("pgxwire: the connection is in no transaction to set a savepoint in")
+		}
+		ahead = pre.SQL
+	}
+
+	var (
+		b   = batchBuilder{segmented: hasTry(ops)}
+		eqb pgx.ExtendedQueryBuilder
+		// BEGIN and COMMIT or a savepoint around, two checkSettings
+		refs     = slices.Grow(c.refs, len(ops)+len(ahead)+4)
+		sp       savepoints
+		commitAt = -1
+	)
+	c.refs = nil
+	defer func() {
+		if cap(refs) <= maxKeptStmts {
+			clear(refs) // nothing of the operations is kept alive
+			c.refs = refs[:0]
+		}
+	}()
+	check, checkAfter, err := settingsChecks(pg.ParameterStatus("DateStyle"), userTx, ops)
+	if err != nil {
+		return err
+	}
+	add := func(sql string, ref stmtRef) {
+		b.exec(sql, nil, nil)
+		refs = append(refs, ref)
+	}
+	var begin string
+	if tx {
+		if begin, err = beginSQL(txOpts); err != nil {
+			return err
+		}
+		refs = append(refs, stmtRef{role: roleBegin})
+	}
+	for _, s := range ahead { // before any savepoint of the driver's own: rolling back to one must keep these
+		add(s, stmtRef{role: rolePreamble})
+	}
+	switch {
+	case check == 0 && len(ahead) > 0:
+		add("SAVEPOINT "+settingsSavepoint, stmtRef{role: rolePlain})
+		add(checkSettings, stmtRef{role: roleSettings, savepoint: settingsSavepoint, release: settingsSavepoint})
+		add("RELEASE SAVEPOINT "+settingsSavepoint, stmtRef{role: rolePlain})
+	case check == 0: // the usual case: everything ahead of the first operation is the same every time
+		b.front(c, begin)
+		if tx {
+			refs = append(refs, stmtRef{role: roleSettings})
+		} else {
+			refs = append(refs, stmtRef{role: rolePlain}, stmtRef{role: roleSettings, savepoint: settingsSavepoint, release: settingsSavepoint}, stmtRef{role: rolePlain})
+		}
+	case tx:
+		b.exec(begin, nil, nil)
+	case check > 0:
+		// In a transaction the caller began, declining must undo the statements that run ahead of the check
+		// too: the savepoint is taken before them. With Try blocks it stays until the batch ends: releasing it
+		// at the check would release the savepoints of a block open there.
+		add("SAVEPOINT "+settingsSavepoint, stmtRef{role: rolePlain})
+		if b.segmented {
+			sp.first = settingsSavepoint
+		}
+	}
+	for i := range ops {
+		op := &ops[i]
+		if op.Try != nil {
+			for j := range op.Try.Before {
+				b.step(&op.Try.Before[j], &refs, &sp)
+			}
+		}
+		if sp.blocks && setsTransactionMode(op.SQL) {
+			// The blocks' statements run ahead of it where the sequential path may run none (a block that queued
+			// nothing, one in an If arm not taken), and the server refuses it behind a statement.
+			return genrt.NotApplicable(genrt.FallbackTry, "a statement that sets a mode of the transaction behind a Try block")
+		}
+		// Declared parameter types stay empty: the server infers them, so the batch needs no describe
+		// round-trip, even for a statement text pgx has never seen (the runtime asked DescribeParams
+		// beforehand for the few statements it casts). The arguments are first resolved to
+		// forms that are read correctly whatever type the server infers (see args.go).
+		args, raws, err := resolveArgs(pc.TypeMap(), op.Args)
+		if err == nil {
+			err = eqb.Build(pc.TypeMap(), nil, args)
+		}
+		if err != nil {
+			// An invalid argument, whatever the cause says (a driver.Valuer's own error): nothing was sent, so the
+			// runtime must not take it for the database's and run the transaction again.
+			return fmt.Errorf("pgxwire: %s: %w: %w (the single-round-trip path sends arguments without declared types: convert the value yourself or give its placeholder an explicit cast in the SQL, for example $N::text; see DOCS.md section 3.4)", opName(op), genrt.ErrInvalidArgument, err)
+		}
+		switch {
+		case i != check || i == 0:
+		case userTx: // its failure must leave the caller's transaction usable
+			add(checkSettings, stmtRef{role: roleSettings, savepoint: settingsSavepoint, release: settingsSavepoint})
+			if !b.segmented {
+				add("RELEASE SAVEPOINT "+settingsSavepoint, stmtRef{role: rolePlain})
+			}
+		default:
+			add(checkSettings, stmtRef{role: roleSettings})
+		}
+		ref := stmtRef{role: roleOp, op: op}
+		if op.Try != nil && op.Try.Undo != "" {
+			ref.undo, ref.release = op.Try.Undo, cmp.Or(sp.first, op.Try.Undo)
+		}
+		if userTx && raisesGuard(op) {
+			ref.savepoint = savepointName(i)
+			ref.release = sp.guard(ref.savepoint)
+			add("SAVEPOINT "+ref.savepoint, stmtRef{role: roleSavepoint})
+		}
+		if op.CheckSQL != "" {
+			// Fails before the operation runs when one of its forwarded values is unresolved.
+			add(op.CheckSQL, stmtRef{role: roleCheck, op: op, savepoint: ref.savepoint, release: ref.release, undo: ref.undo})
+		}
+		for _, r := range raws {
+			eqb.ParamFormats[r.idx] = pgx.BinaryFormatCode
+			eqb.ParamValues[r.idx] = r.val
+			ref.rawArgs = append(ref.rawArgs, r.idx+1)
+		}
+		b.exec(op.SQL, eqb.ParamValues, eqb.ParamFormats)
+		refs = append(refs, ref)
+		if op.Decorators.ProduceCond != nil {
+			// The condition was recorded server-side by set_config('sqlgen.c<ID>', ..., true). Read it back
+			// inside the same batch: later operations are gated on it by the server, and the Go side needs
+			// the value to resolve IfResult.Taken(0) and the skipped futures.
+			add(condSQL(op.Decorators.CondID), stmtRef{role: roleCond, op: op})
+			for j := range op.ExtraConds {
+				add(condSQL(op.ExtraConds[j].CondID), stmtRef{role: roleExtraCond, op: op, extra: j})
+			}
+		}
+	}
+	if last := &ops[len(ops)-1]; last.Try != nil {
+		for j := range last.Try.After {
+			b.step(&last.Try.After[j], &refs, &sp)
+		}
+	}
+	if checkAfter {
+		add(checkSettings, stmtRef{role: roleSettingsAfter})
+	}
+	if sp.first != "" {
+		// releasing the first savepoint releases every later one: no subtransaction outlives the batch
+		add("RELEASE SAVEPOINT "+sp.first, stmtRef{role: roleRelease})
+	}
+	if tx {
+		commitAt = len(refs)
+		add("COMMIT", stmtRef{role: roleCommit})
+	}
+
+	results := slices.Grow(c.results, len(refs)+1)
+	c.results = nil
+	defer func() {
+		if cap(results) <= maxKeptStmts {
+			clear(results)
+			c.results = results[:0]
+		}
+	}()
+	if pre != nil {
+		pre.Sent = true
+	}
+	var failed int
+	if b.segmented {
+		b.step(&genrt.TryStep{Kind: genrt.TryStepSync}, &refs, &sp) // the end of the last segment
+		results, failed, err = b.sendSegments(ctx, pg, refs, results)
+	} else {
+		mrr := pg.ExecBatch(ctx, &b.batch)
+		for mrr.NextResult() {
+			res, err := readResult(mrr.ResultReader(), refs, len(results))
+			results = append(results, res)
+			if err != nil {
+				break
+			}
+		}
+		err = mrr.Close()
+		failed = firstFailed(results)
+	}
+	if pre != nil {
+		for pre.Done < len(ahead) && pre.Done < len(results) && (results[pre.Done] == nil || results[pre.Done].Err == nil) {
+			pre.Done++
+		}
+		pre.Sent = pre.Done > 0 || err == nil || !pgconn.SafeToRetry(err)
+	}
+	if err == nil && len(results) != len(refs) {
+		err = fmt.Errorf("pgxwire: server answered %d of %d statements", len(results), len(refs))
+	}
+	if commitAt >= 0 && len(results) == len(refs) && results[commitAt] != nil && results[commitAt].Err != nil {
+		// The answer to the COMMIT did not confirm it, and says more than whatever failed behind it.
+		err, failed = results[commitAt].Err, commitAt
+	}
+	if err != nil {
+		if commitAt >= 0 && commitAt < len(results) && results[commitAt] == nil {
+			// The server answered the COMMIT: the writes are durable, and what failed came behind that answer
+			// (a backend terminated before ReadyForQuery, the connection lost there), or, in a batch with Try
+			// blocks, a statement that was to raise a verdict or skip an Else on purpose failed in another way,
+			// which the server recovered from as from that error. The outcome is known and the transaction never
+			// runs again, whatever the code of this failure says.
+			return fmt.Errorf("%w: %w", sqlgen.ErrCommittedResultUnreadable, err)
+		}
+		return c.fail(ctx, pg, tx, refs, failed, err)
+	}
+	if err := c.deliver(ctx, refs, results); err != nil {
+		if tx {
+			// Every statement answered, the COMMIT included: the writes are durable, only reading a result
+			// into Go failed. Not a commit-time failure (the outcome is known), never retried.
+			return fmt.Errorf("%w: %w", sqlgen.ErrCommittedResultUnreadable, err)
+		}
+		return err // a user-managed transaction: still open, the caller decides
+	}
+	return nil
+}
+
+// raisesGuard reports whether a statement of op fails with a guard error when its assertion, Abort or forwarded
+// value fails: unless a Try block catches that (genrt.WireTry).
+func raisesGuard(op *genrt.PipelineOp) bool {
+	if op.Try != nil && op.Try.Caught {
+		return false
+	}
+	return op.Decorators.AssertRows >= 0 || op.Decorators.IsAbort || op.CheckSQL != ""
+}
+
+// front puts begin and checkSettings in front of a batch whose settings check comes before its first operation,
+// or, when begin is empty (a transaction the caller began), checkSettings between a SAVEPOINT and its RELEASE:
+// for a batch with one Sync, a copy of their encoding (conn.front).
+func (b *batchBuilder) front(c *conn, begin string) {
+	if !b.segmented {
+		b.batch = c.front(begin)
+		return
+	}
+	if begin == "" {
+		b.exec("SAVEPOINT "+settingsSavepoint, nil, nil)
+		b.exec(checkSettings, nil, nil)
+		b.exec("RELEASE SAVEPOINT "+settingsSavepoint, nil, nil)
+		return
+	}
+	b.exec(begin, nil, nil)
+	b.exec(checkSettings, nil, nil)
+}
+
+// front returns the front of a batch whose settings check comes before its first operation: begin and
+// checkSettings, or, when begin is empty (a transaction the caller began), checkSettings between a SAVEPOINT
+// and its RELEASE. It is encoded once per connection and copied: the copy appends the rest of the batch into
+// the spare room of the same buffer, which is free again once the batch has been written (the connection
+// runs one batch at a time). This leans on pgconn.Batch only ever appending to what it holds, which
+// TestBatchFront checks.
+func (c *conn) front(begin string) pgconn.Batch {
+	b, ok := c.fronts[begin]
+	if !ok {
+		first, last := begin, ""
+		if begin == "" {
+			first, last = "SAVEPOINT "+settingsSavepoint, "RELEASE SAVEPOINT "+settingsSavepoint
+		}
+		b.ExecParams(first, nil, nil, nil, nil)
+		b.ExecParams(checkSettings, nil, nil, nil, nil)
+		if last != "" {
+			b.ExecParams(last, nil, nil, nil, nil)
+		}
+		if c.fronts == nil {
+			c.fronts = make(map[string]pgconn.Batch)
+		}
+		c.fronts[begin] = b
+	}
+	return b
+}
+
+// readResult takes the answer to refs[i] off rr. The result is nil for a statement of which only success or
+// failure matters: reading it would only allocate.
+func readResult(rr *pgconn.ResultReader, refs []stmtRef, i int) (*pgconn.Result, error) {
+	if i < len(refs) {
+		switch refs[i].role {
+		case roleOp, roleCond, roleExtraCond:
+		default:
+			tag, err := rr.Close()
+			if err == nil && refs[i].role == roleCommit {
+				err = commitTagError(tag)
+			}
+			if err != nil {
+				return &pgconn.Result{Err: err}, err
+			}
+			return nil, nil
+		}
+	}
+	res := collect(rr)
+	return res, res.Err
+}
+
+// commitTagError is nil when tag, the server's answer to a COMMIT, says that it committed. A COMMIT of a failed
+// transaction rolls it back and reports that in the tag alone.
+func commitTagError(tag pgconn.CommandTag) error {
+	switch s := tag.String(); s {
+	case "COMMIT":
+		return nil
+	case "ROLLBACK":
+		return pgx.ErrTxCommitRollback // as pgx's own Commit reports it
+	default:
+		return fmt.Errorf("pgxwire: the server answered the COMMIT with %q", s)
+	}
+}
+
+// collect is rr.Read with one buffer for the values of a row where pgconn allocates each of them.
+func collect(rr *pgconn.ResultReader) *pgconn.Result {
+	res := &pgconn.Result{}
+	for rr.NextRow() {
+		if res.FieldDescriptions == nil {
+			res.FieldDescriptions = slices.Clone(rr.FieldDescriptions())
+		}
+		values := rr.Values()
+		size := 0
+		for _, v := range values {
+			size += len(v)
+		}
+		row, buf := make([][]byte, len(values)), make([]byte, size)
+		for i, v := range values {
+			if v != nil { // NULL stays nil, an empty value does not
+				n := copy(buf, v)
+				row[i], buf = buf[:n:n], buf[n:]
+			}
+		}
+		res.Rows = append(res.Rows, row)
+	}
+	res.CommandTag, res.Err = rr.Close()
+	return res
+}
+
+// firstFailed returns the index of the statement that failed a batch with one Sync, answered by results:
+// statements are answered in order, so it is the first without a clean result.
+func firstFailed(results []*pgconn.Result) int {
+	failed := len(results)
+	if failed > 0 && results[failed-1] != nil && results[failed-1].Err != nil {
+		failed--
+	}
+	return failed
+}
+
+// fail leaves the connection clean after a batch failed with err at refs[failed] (len(refs) or more: past its
+// statements) and translates err for the runtime.
+func (c *conn) fail(ctx context.Context, pg *pgconn.PgConn, tx bool, refs []stmtRef, failed int, err error) error {
+	var pgErr *pgconn.PgError
+	isServerErr := errors.As(err, &pgErr)
+
+	if tx && !pg.IsClosed() && pg.TxStatus() != 'I' {
+		// A statement failed after BEGIN: the server is in an aborted transaction and skipped the rest of
+		// the batch (including COMMIT). Roll back; this is the only extra round-trip and only on errors.
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		if _, rerr := pg.Exec(rctx, "ROLLBACK").ReadAll(); rerr != nil {
+			_ = pg.Close(rctx) // database/sql discards it at the next checkout (ResetSession -> ErrBadConn)
+		}
+		cancel()
+	}
+
+	switch {
+	case !isServerErr:
+		// Transport, protocol or context error. In a transaction the COMMIT may already have been
+		// processed, so the outcome is unknown: report it as a commit-time failure (never retried).
+		if tx && !pgconn.SafeToRetry(err) { // nothing sent: nothing can have been committed
+			return &genrt.CommitError{Err: err}
+		}
+		return err
+	case failed >= len(refs):
+		return err
+	case !tx && refs[failed].undo != "" && pg.TxStatus() == 'E':
+		// In a body: the blocks around it are rolled back, as on the sequential path, which leaves the
+		// transaction usable. Not when the server recovered and went on (a raise that failed where it was to
+		// raise, DOCS "Known divergences"): the blocks are gone then, and the transaction is usable.
+		c.rollbackToSavepoint(ctx, pg, refs[failed].undo, refs[failed].release)
+	}
+	switch ref := refs[failed]; ref.role {
+	case roleCheck:
+		terr := genrt.TranslateWireError(ref.op, err)
+		if ref.savepoint != "" && isGuardError(ref.op, terr) {
+			c.rollbackToSavepoint(ctx, pg, ref.savepoint, ref.release)
+		}
+		return terr
+	case roleOp:
+		terr := genrt.TranslateWireError(ref.op, err)
+		if ref.savepoint != "" && isGuardError(ref.op, terr) {
+			c.rollbackToSavepoint(ctx, pg, ref.savepoint, ref.release)
+		}
+		if herr := withRawArgHint(terr, ref.rawArgs); herr != terr {
+			ref.op.Err = herr
+			return herr
+		}
+		return terr
+	case roleCommit:
+		return &genrt.CommitError{Err: err}
+	case roleSettings:
+		if pgErr.Code != settingsFailed {
+			return err
+		}
+		if ref.savepoint != "" {
+			c.rollbackToSavepoint(ctx, pg, ref.savepoint, ref.savepoint)
+		}
+		return genrt.NotApplicable(genrt.FallbackSession, "%s", settingsNeeded)
+	case roleSettingsAfter:
+		if pgErr.Code != settingsFailed {
+			return err
+		}
+		return errSettingsChanged // not wrapping err: its SQLSTATE says nothing about the caller's data
+	default:
+		return err
+	}
+}
+
+// deliver hands the answers of a successful batch to the operations.
+func (c *conn) deliver(ctx context.Context, refs []stmtRef, results []*pgconn.Result) error {
+	for i, ref := range refs {
+		res := results[i]
+		if res == skipped { // the operation did not run, which the runtime knows from the others
+			continue
+		}
+		switch ref.role {
+		case roleCond:
+			ref.op.CondVal, ref.op.CondSet = condValue(res)
+		case roleExtraCond:
+			ec := &ref.op.ExtraConds[ref.extra]
+			ec.Val, ec.Set = condValue(res)
+		case roleOp:
+			if err := c.deliverOp(ctx, ref.op, res); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (c *conn) deliverOp(ctx context.Context, op *genrt.PipelineOp, res *pgconn.Result) error {
+	switch op.WireResult() {
+	case genrt.WireResultCommandTag:
+		op.RowCount = res.CommandTag.RowsAffected()
+	case genrt.WireResultGuarded:
+		op.RowCount = 0
+		if len(res.Rows) > 0 && len(res.Rows[0]) > 0 {
+			n, err := strconv.ParseInt(string(res.Rows[0][0]), 10, 64)
+			if err != nil {
+				return fmt.Errorf("pgxwire: %s: affected-row count %q: %w", opName(op), res.Rows[0][0], err)
+			}
+			op.RowCount = n
+		}
+	case genrt.WireResultRows:
+		sqlRows, err := wire.RowsFromDriverRows(ctx, c.driverRows(res))
+		if err != nil {
+			return err
+		}
+		op.RowCount, err = op.ScanWireRows(sqlRows)
+		_ = sqlRows.Close()
+		if err != nil {
+			return err
+		}
+	case genrt.WireResultDiscard:
+	}
+	return nil
+}
+
+func savepointName(opIndex int) string { return "sqlgen_sp" + strconv.Itoa(opIndex) }
+
+// isGuardError reports whether err is the assertion / abort error TranslateWireError made of the
+// guard's own failure on op (as opposed to a database error of the caller's statement).
+func isGuardError(op *genrt.PipelineOp, err error) bool {
+	switch err.(type) {
+	case *sqlgen.AssertionError, *sqlgen.ArgError:
+		return true
+	}
+	return op.Decorators.IsAbort && op.AbortErr != nil && err == op.AbortErr
+}
+
+// rollbackToSavepoint revives the user-managed transaction a guard failure aborted: it returns to the
+// state right before the failing operation (the work of the operations before it stays) and releases release,
+// the earliest savepoint the batch set that is still there, and with it every later one. When this fails (a
+// connection error, or an engine that needs a full restart) the transaction stays aborted and the caller's own
+// rollback handles it; the original error is returned either way.
+func (c *conn) rollbackToSavepoint(ctx context.Context, pg *pgconn.PgConn, savepoint, release string) {
+	if pg.IsClosed() || pg.TxStatus() == 'I' {
+		return
+	}
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_, _ = pg.Exec(rctx, "ROLLBACK TO SAVEPOINT "+savepoint+"; RELEASE SAVEPOINT "+release).ReadAll()
+}
+
+// settingsChecks places checkSettings in a batch (settings.go): ahead of ops[check] (-1: nowhere, nothing
+// returns rows) and, when after is set, behind the last operation. It declines, before anything is sent,
+// the batches whose results are known not to be read exactly and those it cannot check.
+func settingsChecks(dateStyle string, userTx bool, ops []genrt.PipelineOp) (check int, after bool, err error) {
+	last := -1 // the last statement that returns rows
+	for i := range ops {
+		if ops[i].WireResult() == genrt.WireResultRows {
+			last = i
+		}
+	}
+	if last < 0 {
+		return -1, false, nil
+	}
+	if dateStyle != "" && !strings.HasPrefix(dateStyle, "ISO") {
+		return 0, false, genrt.NotApplicable(genrt.FallbackSession, "DateStyle is %q: %s", dateStyle, settingsNeeded)
+	}
+	setTransaction := false
+	for i := range ops {
+		sql := ops[i].SQL
+		if mentionsSetting(sql) {
+			return 0, false, genrt.NotApplicable(genrt.FallbackSession, "a statement of the batch names a session setting its results are read under")
+		}
+		if i == check && ops[i].WireResult() == genrt.WireResultCommandTag && ops[i].CheckSQL == "" && precedesQueries(sql) {
+			check++
+			setTransaction = setTransaction || setsTransactionMode(sql)
+		}
+	}
+	if userTx && setTransaction {
+		// checkSettings could only go behind it, with no savepoint before it (it cannot run in one): were the
+		// check to fail, the statement could not run again after that query
+		return 0, false, genrt.NotApplicable(genrt.FallbackStatement, "SET TRANSACTION ahead of statements that return rows, in a transaction the caller began")
+	}
+	return check, last > check, nil
+}
+
+func condSQL(id int) string {
+	return "SELECT current_setting('sqlgen.c" + strconv.Itoa(id) + "', true)"
+}
+
+// condValue reads the answer of condSQL: set is false when the condition was never recorded (the
+// operation was gated off, so the setting is NULL or empty).
+func condValue(res *pgconn.Result) (val, set bool) {
+	if len(res.Rows) != 1 || len(res.Rows[0]) != 1 {
+		return false, false
+	}
+	switch string(res.Rows[0][0]) {
+	case "true":
+		return true, true
+	case "false":
+		return false, true
+	}
+	return false, false
+}
+
+func opName(op *genrt.PipelineOp) string {
+	if op.Desc != nil && op.Desc.Name != "" {
+		return op.Desc.QualifiedName()
+	}
+	return "pipeline statement"
+}
+
+// beginSQL renders the BEGIN for txOpts with the same isolation mapping as pgx's stdlib driver.
+func beginSQL(o *sql.TxOptions) (string, error) {
+	if o == nil {
+		return "BEGIN", nil
+	}
+	var sb strings.Builder
+	sb.WriteString("BEGIN")
+	switch o.Isolation {
+	case sql.LevelDefault:
+	case sql.LevelReadUncommitted:
+		sb.WriteString(" ISOLATION LEVEL READ UNCOMMITTED")
+	case sql.LevelReadCommitted:
+		sb.WriteString(" ISOLATION LEVEL READ COMMITTED")
+	case sql.LevelRepeatableRead, sql.LevelSnapshot:
+		sb.WriteString(" ISOLATION LEVEL REPEATABLE READ")
+	case sql.LevelSerializable:
+		sb.WriteString(" ISOLATION LEVEL SERIALIZABLE")
+	default:
+		return "", fmt.Errorf("unsupported isolation: %v", o.Isolation)
+	}
+	if o.ReadOnly {
+		sb.WriteString(" READ ONLY")
+	}
+	return sb.String(), nil
+}

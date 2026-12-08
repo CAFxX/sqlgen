@@ -40,7 +40,7 @@ jobs:
       - name: tests + coverage gate >= 95%
         run: make test-cover
 
-      # The seeded differential suite (integration/fuzz_*_test.go) needs no server for SQLite; the engines
+      # The seeded differential suite (internal/integration/fuzz_*_test.go) needs no server for SQLite; the engines
       # job below runs the same cases on every server engine.
       - name: differential fuzz against SQLite
         run: make test-fuzz-sqlite-full

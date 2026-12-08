@@ -10,12 +10,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/catalog"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/search"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/sellers"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/testpg"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // Searches over marketplaces built for them: the cases the generated data does not have.
@@ -293,7 +293,7 @@ func TestSearchOfAFailedRead(t *testing.T) {
 	failed := errors.New("failed")
 	var pending *search.Pending
 	err := d.Platform(t, platform.RoleApp).Read(context.Background(), tn.ID,
-		func(p *runtime.Pipeline) error {
+		func(p *sqlgen.Pipeline) error {
 			pending = search.In(p, tn.ID).Search(search.Request{})
 			return failed
 		})

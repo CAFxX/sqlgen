@@ -1,0 +1,4 @@
+package pgxwire
+
+func Connector(cfg *pgx.ConnConfig, opts ...stdlib.OptionOpenDB) driver.Connector
+func OpenDB(dsn string) (*sql.DB, error)

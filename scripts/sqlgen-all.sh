@@ -8,6 +8,6 @@ tmp=$(mktemp -d)
 trap 'rm -f "$tmp/sqlgen"; rmdir "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
 go build -o "$tmp/sqlgen" ./cmd/sqlgen
-for c in examples/*/sqlgen.yaml integration/*/sqlgen.yaml integration/xpkg/*/sqlgen.yaml internal/*/testdata/*/sqlgen.yaml internal/testfixtures/*/sqlgen.yaml examples/marketplace/internal/*/sqlgen.yaml; do
+for c in examples/*/sqlgen.yaml internal/integration/*/sqlgen.yaml internal/integration/xpkg/*/sqlgen.yaml internal/*/testdata/*/sqlgen.yaml internal/testfixtures/*/sqlgen.yaml examples/marketplace/internal/*/sqlgen.yaml; do
 	"$tmp/sqlgen" -config "$c" "$@" || { echo "sqlgen failed for $c" >&2; exit 1; }
 done

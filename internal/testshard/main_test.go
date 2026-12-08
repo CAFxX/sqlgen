@@ -164,10 +164,10 @@ const recordedRun = `2026-01-01T00:00:00.1Z === RUN   TestA
 --- PASS: TestB (7.25s)
     --- PASS: TestB/sub (7.00s)
 --- PASS: TestC (1.50s)
-2026-01-01T00:00:10Z ok  	example.com/sqlgen/integration	40.000s
-2026-01-01T00:00:11Z ok  	example.com/sqlgen/verify	1.250s
-2026-01-01T00:00:11Z ok  	example.com/sqlgen/pgxwire	1.750s	coverage: 93.7% of statements
-ok  	example.com/sqlgen/verify/cmd/sqlgen-verify	0.001s
+2026-01-01T00:00:10Z ok  	example.com/sqlgen/internal/integration	40.000s
+2026-01-01T00:00:11Z ok  	example.com/sqlgen/cmd/sqlgen-verify/verify	1.250s
+2026-01-01T00:00:11Z ok  	example.com/sqlgen/wire/pgxwire	1.750s	coverage: 93.7% of statements
+ok  	example.com/sqlgen/cmd/sqlgen-verify	0.001s
 `
 
 // the leaves of a parallel test, a serial test times the slots, the other suites times the slots
@@ -179,10 +179,10 @@ func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("disk ful
 
 func TestRecordReportsInputAndOutputErrors(t *testing.T) {
 	t.Parallel()
-	if err := record([]io.Reader{iotest.ErrReader(errors.New("torn"))}, "integration", 1, failingWriter{}); err == nil || err.Error() != "torn" {
+	if err := record([]io.Reader{iotest.ErrReader(errors.New("torn"))}, "internal/integration", 1, failingWriter{}); err == nil || err.Error() != "torn" {
 		t.Errorf("reading: %v", err)
 	}
-	if err := record([]io.Reader{strings.NewReader("--- PASS: TestA (1.00s)\n")}, "integration", 1, failingWriter{}); err == nil || err.Error() != "disk full" {
+	if err := record([]io.Reader{strings.NewReader("--- PASS: TestA (1.00s)\n")}, "internal/integration", 1, failingWriter{}); err == nil || err.Error() != "disk full" {
 		t.Errorf("writing: %v", err)
 	}
 }
@@ -198,7 +198,7 @@ func TestRecordTakesTheMedianOfTheRuns(t *testing.T) {
 	err := record([]io.Reader{
 		log(1, 10, "ok  \texample.com/verify\t4.00s\n"), log(100, 20, ""), log(3, 30, "ok  \texample.com/verify\t6.00s\n"),
 		log(2, 40, "ok  \texample.com/verify\t0.50s\n"), // under a second: not the shard that runs the other suites
-	}, "integration", 2, &out)
+	}, "internal/integration", 2, &out)
 	if want := "other-suites 10.00\nTestB 25.00\nTestA 2.50\n"; err != nil || out.String() != want {
 		t.Errorf("%q, %v, want %q", out.String(), err, want)
 	}
@@ -213,7 +213,7 @@ func TestRecordScalesCostsToTheCapacityOfTheShard(t *testing.T) {
 --- PASS: TestA/y (20.00s)
 === PAUSE TestB
 --- PASS: TestB (20.00s)
-ok  	example.com/sqlgen/integration	%s
+ok  	example.com/sqlgen/internal/integration	%s
 `
 	for _, c := range []struct{ name, wall, want string }{
 		{"over", "5.000s", "TestA 16.00\nTestB 4.00\n"},                   // 4 slots * 5 s = 20 of 100
@@ -221,7 +221,7 @@ ok  	example.com/sqlgen/integration	%s
 		{"under", "26.000s", "TestA 80.00\nTestB 20.00\n"},
 	} {
 		var out strings.Builder
-		err := record([]io.Reader{strings.NewReader(fmt.Sprintf(log, c.wall))}, "integration", 4, &out)
+		err := record([]io.Reader{strings.NewReader(fmt.Sprintf(log, c.wall))}, "internal/integration", 4, &out)
 		if err != nil || out.String() != c.want {
 			t.Errorf("%s: %q, %v, want %q", c.name, out.String(), err, c.want)
 		}
@@ -232,7 +232,7 @@ ok  	example.com/sqlgen/integration	%s
 func TestRecordedDurationsArePlannable(t *testing.T) {
 	t.Parallel()
 	var out strings.Builder
-	if err := record([]io.Reader{strings.NewReader(recordedRun)}, "integration", 4, &out); err != nil {
+	if err := record([]io.Reader{strings.NewReader(recordedRun)}, "internal/integration", 4, &out); err != nil {
 		t.Fatal(err)
 	}
 	durations, err := readDurations(strings.NewReader(out.String()))

@@ -5,40 +5,40 @@ package platformdb
 import (
 	"context"
 	"database/sql"
-	"github.com/CAFxX/sqlgen/runtime"
-	"github.com/CAFxX/sqlgen/runtime/rt"
+	"github.com/CAFxX/sqlgen"
+	"github.com/CAFxX/sqlgen/genrt"
 	"iter"
 	"sync/atomic"
 )
 
 // The runtime contract this file was generated for: it does not compile against another.
-const _ = rt.GeneratedCodeV4
+const _ = genrt.GeneratedCodeV4
 
-const sqlDialect = rt.DialectDollar
-const sqlEngine = rt.EnginePostgres
+const sqlDialect = genrt.DialectDollar
+const sqlEngine = genrt.EnginePostgres
 
 // Queries executes strongly-typed SQL statements backed by a two-tier adaptive statement cache.
 type Queries struct {
 	db          *sql.DB
-	cache       *rt.StmtCache
-	txCache     *rt.TxStmtCache
+	cache       *genrt.StmtCache
+	txCache     *genrt.TxStmtCache
 	usePrepared bool
-	fastSlots   *[3]atomic.Pointer[rt.ManagedStmt]
+	fastSlots   *[3]atomic.Pointer[genrt.ManagedStmt]
 }
 
 // New creates a new Queries instance with a dedicated StmtCache configured by opts. The views made by
 // WithTx and WithPrepared share it.
-func New(db *sql.DB, opts ...runtime.CacheOption) *Queries {
+func New(db *sql.DB, opts ...sqlgen.CacheOption) *Queries {
 	return &Queries{
 		db:          db,
-		cache:       rt.NewStmtCache(opts...),
+		cache:       genrt.NewStmtCache(opts...),
 		usePrepared: true,
-		fastSlots:   new([3]atomic.Pointer[rt.ManagedStmt]),
+		fastSlots:   new([3]atomic.Pointer[genrt.ManagedStmt]),
 	}
 }
 
 // CacheStats returns aggregated telemetry across all 16 statement cache shards.
-func (q *Queries) CacheStats() runtime.CacheStats { return q.cache.Stats() }
+func (q *Queries) CacheStats() sqlgen.CacheStats { return q.cache.Stats() }
 
 // Close closes the underlying StmtCache.
 func (q *Queries) Close() error {
@@ -69,18 +69,18 @@ func (q *Queries) Tx() *sql.Tx {
 // WithTx returns a Queries view bound to tx with safe ManagedStmt reference tracking. tx must not be nil.
 func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 	cp := *q
-	cp.txCache = rt.NewTxStmtCache(tx)
+	cp.txCache = genrt.NewTxStmtCache(tx)
 	return &cp
 }
 
 // InTx executes fn inside a database transaction with optional retry policy. Called on a view that is
 // already in a transaction (WithTx, or the *Queries of an enclosing InTx) it runs fn in that transaction
 // and does not retry: the outermost InTx owns the retries, the commit and the rollback. txOpts must then be nil.
-func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Queries) error, opts ...runtime.TxOption) error {
+func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Queries) error, opts ...sqlgen.TxOption) error {
 	if fn == nil {
-		return runtime.ErrNilArgument
+		return sqlgen.ErrNilArgument
 	}
-	return rt.RunTxWithRetry(ctx, q.db, q.txCache, txOpts, opts, func(tc *rt.TxStmtCache) error {
+	return genrt.RunTxWithRetry(ctx, q.db, q.txCache, txOpts, opts, func(tc *genrt.TxStmtCache) error {
 		txQ := *q
 		txQ.txCache = tc
 		return fn(&txQ)
@@ -89,21 +89,21 @@ func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Quer
 
 // Pipeline queues strongly-typed SQL operations for single-roundtrip execution or sequential fallback.
 type Pipeline struct {
-	p *rt.Pipeline
+	p *genrt.Pipeline
 	q *Queries // nil for a view made by WrapPipeline
 }
 
 // Pipeline creates a new Pipeline bound to ctx.
 func (q *Queries) Pipeline(ctx context.Context) *Pipeline {
-	return &Pipeline{p: rt.NewPipeline(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine), q: q}
+	return &Pipeline{p: genrt.NewPipeline(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine), q: q}
 }
 
 // PipelineTx executes a transactional pipeline batch with optional retry policy.
-func (q *Queries) PipelineTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Pipeline) error, opts ...runtime.TxOption) error {
+func (q *Queries) PipelineTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Pipeline) error, opts ...sqlgen.TxOption) error {
 	if fn == nil {
-		return runtime.ErrNilArgument
+		return sqlgen.ErrNilArgument
 	}
-	return rt.RunPipelineTx(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine, txOpts, opts, func(p *rt.Pipeline) error {
+	return genrt.RunPipelineTx(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine, txOpts, opts, func(p *genrt.Pipeline) error {
 		return fn(&Pipeline{p: p, q: q})
 	})
 }
@@ -111,16 +111,16 @@ func (q *Queries) PipelineTx(ctx context.Context, txOpts *sql.TxOptions, fn func
 // WrapPipeline returns this package's view of p, a pipeline (or If arm) of another generated package
 // (pass its Runtime()): the operations queued on the view join p, in queue order, in p's transaction
 // and round trip. p keeps its database, transaction, cache and lifecycle; the view cannot Flush it. An
-// operation fails the pipeline with runtime.ErrInvalidArgument when p runs on another engine.
-func WrapPipeline(p *runtime.Pipeline) *Pipeline {
-	if !rt.ValidPipeline((*rt.Pipeline)(p)) {
-		panic("sqlgen: WrapPipeline of a nil or zero *runtime.Pipeline: pass the Runtime() of a pipeline")
+// operation fails the pipeline with sqlgen.ErrInvalidArgument when p runs on another engine.
+func WrapPipeline(p *sqlgen.Pipeline) *Pipeline {
+	if !genrt.ValidPipeline((*genrt.Pipeline)(p)) {
+		panic("sqlgen: WrapPipeline of a nil or zero *sqlgen.Pipeline: pass the Runtime() of a pipeline")
 	}
-	return &Pipeline{p: (*rt.Pipeline)(p)}
+	return &Pipeline{p: (*genrt.Pipeline)(p)}
 }
 
 // Runtime returns the pipeline pl queues on, for the WrapPipeline of another generated package.
-func (pl *Pipeline) Runtime() *runtime.Pipeline { return (*runtime.Pipeline)(pl.p) }
+func (pl *Pipeline) Runtime() *sqlgen.Pipeline { return (*sqlgen.Pipeline)(pl.p) }
 
 // Abort fails the pipeline with err when the operation runs (inside an If arm: when the arm is taken);
 // the transaction rolls back, or, inside a Try block, that block does.
@@ -130,7 +130,7 @@ func (pl *Pipeline) Abort(err error) { pl.p.Abort(err) }
 // WrapPipeline cannot flush: the pipeline's owner does.
 func (pl *Pipeline) Flush() error {
 	if pl.q == nil {
-		return rt.RefuseViewFlush(pl.p)
+		return genrt.RefuseViewFlush(pl.p)
 	}
 	return pl.p.Flush()
 }
@@ -138,73 +138,73 @@ func (pl *Pipeline) Flush() error {
 // If starts an If chain on pl: fn queues the arm's operations on the handle it receives, which runs
 // them only when cond holds. That handle can queue only while fn runs, and no other handle can meanwhile.
 // Add arms with ElseIf and Else (at most one arm runs); Taken(i) reports which one ran.
-func (pl *Pipeline) If(cond runtime.PipelineCond, fn func(*Pipeline)) *runtime.IfChain[*Pipeline] {
-	return (*runtime.IfChain[*Pipeline])(rt.If(pl.p, rt.PipelineCond(cond), fn, pl.arm))
+func (pl *Pipeline) If(cond sqlgen.PipelineCond, fn func(*Pipeline)) *sqlgen.IfChain[*Pipeline] {
+	return (*sqlgen.IfChain[*Pipeline])(genrt.If(pl.p, genrt.PipelineCond(cond), fn, pl.arm))
 }
 
 // Try queues a Try block on pl: fn queues the operations of its body on the handle it receives, and their
 // writes stand only if all of them succeed. A failed assertion, an Abort or an unresolved forwarded argument
 // rolls the block back, runs the alternative added with Else, and lets the pipeline go on; any other error
 // fails the pipeline. Err says what became of the block once the pipeline ran.
-func (pl *Pipeline) Try(fn func(*Pipeline)) *runtime.Try[*Pipeline] {
-	return (*runtime.Try[*Pipeline])(rt.QueueTry(pl.p, fn, pl.arm))
+func (pl *Pipeline) Try(fn func(*Pipeline)) *sqlgen.Try[*Pipeline] {
+	return (*sqlgen.Try[*Pipeline])(genrt.QueueTry(pl.p, fn, pl.arm))
 }
 
-func (pl *Pipeline) arm(h *rt.Pipeline) *Pipeline { return &Pipeline{p: h, q: pl.q} }
+func (pl *Pipeline) arm(h *genrt.Pipeline) *Pipeline { return &Pipeline{p: h, q: pl.q} }
 
 type paramsScopeToTenant struct {
 	TenantID int64
 }
 
-var descScopeToTenant = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descScopeToTenant = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:      "ScopeToTenant",
 	Package:   "platformdb",
-	StmtVerb:  rt.VerbSelect,
+	StmtVerb:  genrt.VerbSelect,
 	StaticSQL: "SELECT set_config('app.tenant_id', CAST(CAST($1 AS bigint) AS text), true) AS\n       tenant",
 	Segments:  []string{"SELECT set_config('app.tenant_id', CAST(CAST(", " AS bigint) AS text), true) AS\n       tenant", "", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotSelectGuardHaving},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotSelectGuardHaving},
 	},
 	ResultCols: []string{"tenant"},
 	ResultExpr: "set_config('app.tenant_id', CAST(CAST( AS bigint) AS text), true)",
 })
 
-func expandScopeToTenantParams(dst *[]any, dialect rt.Dialect, p paramsScopeToTenant) error {
+func expandScopeToTenantParams(dst *[]any, dialect genrt.Dialect, p paramsScopeToTenant) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.TenantID)
 	return nil
 }
 
-func expandScopeToTenantArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandScopeToTenantArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandScopeToTenantParams(dst, dialect, params.(paramsScopeToTenant))
 }
 
-func computeScopeToTenantKey(p paramsScopeToTenant) (rt.VariantKey, uint64, uint64, int) {
+func computeScopeToTenantKey(p paramsScopeToTenant) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
-	vk := rt.MakeVariantKey(descScopeToTenant.StmtID, colMask, flagMask, orderKey)
+	vk := genrt.MakeVariantKey(descScopeToTenant.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
-// ScopeToTenantQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func ScopeToTenantQuery(tenantID int64) runtime.Query {
+// ScopeToTenantQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func ScopeToTenantQuery(tenantID int64) sqlgen.Query {
 	p := paramsScopeToTenant{
 		TenantID: tenantID,
 	}
 	_, colMask, flagMask, _ := computeScopeToTenantKey(p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return rt.NewQuery(descScopeToTenant, in, p, expandScopeToTenantArgs)
+	return genrt.NewQuery(descScopeToTenant, in, p, expandScopeToTenantArgs)
 }
 
 func scanScopeToTenantRow(scanner interface{ Scan(...any) error }, dst *string, colMask uint64) error {
@@ -226,15 +226,15 @@ func (q *Queries) ScopeToTenant(ctx context.Context, tenantID int64) (string, er
 	}
 	vk, colMask, flagMask, approxArgs := computeScopeToTenantKey(p)
 	_ = colMask
-	argBuf := rt.AcquireArgsCap(approxArgs)
-	defer rt.ReleaseArgs(argBuf)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
 	_ = expandScopeToTenantParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descScopeToTenant.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[0], sqlDialect, descScopeToTenant, &in, (*argBuf)...)
+	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descScopeToTenant.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[0], sqlDialect, descScopeToTenant, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -247,75 +247,75 @@ func (q *Queries) ScopeToTenant(ctx context.Context, tenantID int64) (string, er
 	return item, nil
 }
 
-func (pl *Pipeline) ScopeToTenant(tenantID int64) *runtime.RowFuture[string] {
+func (pl *Pipeline) ScopeToTenant(tenantID int64) *sqlgen.RowFuture[string] {
 	p := paramsScopeToTenant{
 		TenantID: tenantID,
 	}
 	vk, colMask, flagMask, approxArgs := computeScopeToTenantKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandScopeToTenantParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[rt.ManagedStmt]
+	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[0]
 	}
-	fut := rt.QueueRow(pl.p, descScopeToTenant.StmtID, descScopeToTenant, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *string) error { return scanScopeToTenantRow(rs, dst, colMask) },
+	fut := genrt.QueueRow(pl.p, descScopeToTenant.StmtID, descScopeToTenant, in, vk, slot, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *string) error { return scanScopeToTenantRow(rs, dst, colMask) },
 	)
-	return (*runtime.RowFuture[string])(fut)
+	return (*sqlgen.RowFuture[string])(fut)
 }
 
 type paramsCurrentTenant struct {
 }
 
-var descCurrentTenant = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descCurrentTenant = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:      "CurrentTenant",
 	Package:   "platformdb",
-	StmtVerb:  rt.VerbSelect,
+	StmtVerb:  genrt.VerbSelect,
 	StaticSQL: "SELECT nullif(current_setting('app.tenant_id', true), '')::bigint AS tenant_id",
 	Segments:  []string{"SELECT nullif(current_setting('app.tenant_id', true), '')::bigint AS tenant_id", "", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotSelectGuardHaving},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotSelectGuardHaving},
 	},
 	ResultCols: []string{"tenant_id"},
 	ResultExpr: "nullif(current_setting('app.tenant_id', true), '')::bigint",
 })
 
-func expandCurrentTenantParams(dst *[]any, dialect rt.Dialect, p paramsCurrentTenant) error {
+func expandCurrentTenantParams(dst *[]any, dialect genrt.Dialect, p paramsCurrentTenant) error {
 	_ = dialect
 	_ = p
 	return nil
 }
 
-func expandCurrentTenantArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandCurrentTenantArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandCurrentTenantParams(dst, dialect, paramsCurrentTenant{})
 }
 
-func computeCurrentTenantKey(p paramsCurrentTenant) (rt.VariantKey, uint64, uint64, int) {
+func computeCurrentTenantKey(p paramsCurrentTenant) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 4
-	vk := rt.MakeVariantKey(descCurrentTenant.StmtID, colMask, flagMask, orderKey)
+	vk := genrt.MakeVariantKey(descCurrentTenant.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
-// CurrentTenantQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func CurrentTenantQuery() runtime.Query {
+// CurrentTenantQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func CurrentTenantQuery() sqlgen.Query {
 	p := paramsCurrentTenant{}
 	_, colMask, flagMask, _ := computeCurrentTenantKey(p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return rt.NewQuery(descCurrentTenant, in, p, expandCurrentTenantArgs)
+	return genrt.NewQuery(descCurrentTenant, in, p, expandCurrentTenantArgs)
 }
 
 func scanCurrentTenantRow(scanner interface{ Scan(...any) error }, dst **int64, colMask uint64) error {
@@ -335,15 +335,15 @@ func (q *Queries) CurrentTenant(ctx context.Context) (*int64, error) {
 	p := paramsCurrentTenant{}
 	vk, colMask, flagMask, approxArgs := computeCurrentTenantKey(p)
 	_ = colMask
-	argBuf := rt.AcquireArgsCap(approxArgs)
-	defer rt.ReleaseArgs(argBuf)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
 	_ = expandCurrentTenantParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descCurrentTenant.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[1], sqlDialect, descCurrentTenant, &in, (*argBuf)...)
+	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descCurrentTenant.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[1], sqlDialect, descCurrentTenant, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -356,71 +356,71 @@ func (q *Queries) CurrentTenant(ctx context.Context) (*int64, error) {
 	return item, nil
 }
 
-func (pl *Pipeline) CurrentTenant() *runtime.RowFuture[*int64] {
+func (pl *Pipeline) CurrentTenant() *sqlgen.RowFuture[*int64] {
 	p := paramsCurrentTenant{}
 	vk, colMask, flagMask, approxArgs := computeCurrentTenantKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandCurrentTenantParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[rt.ManagedStmt]
+	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[1]
 	}
-	fut := rt.QueueRow(pl.p, descCurrentTenant.StmtID, descCurrentTenant, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst **int64) error { return scanCurrentTenantRow(rs, dst, colMask) },
+	fut := genrt.QueueRow(pl.p, descCurrentTenant.StmtID, descCurrentTenant, in, vk, slot, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst **int64) error { return scanCurrentTenantRow(rs, dst, colMask) },
 	)
-	return (*runtime.RowFuture[*int64])(fut)
+	return (*sqlgen.RowFuture[*int64])(fut)
 }
 
 type paramsNeedsReadCommitted struct {
 }
 
-var descNeedsReadCommitted = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descNeedsReadCommitted = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:      "NeedsReadCommitted",
 	Package:   "platformdb",
-	StmtVerb:  rt.VerbSelect,
+	StmtVerb:  genrt.VerbSelect,
 	StaticSQL: "SELECT 1 AS isolation\nWHERE current_setting('transaction_isolation') <> 'read committed'",
 	Segments:  []string{"SELECT 1 AS isolation\n", "WHERE current_setting('transaction_isolation') <> 'read committed'", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotSelectGuardHaving},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotSelectGuardHaving},
 	},
 })
 
-func expandNeedsReadCommittedParams(dst *[]any, dialect rt.Dialect, p paramsNeedsReadCommitted) error {
+func expandNeedsReadCommittedParams(dst *[]any, dialect genrt.Dialect, p paramsNeedsReadCommitted) error {
 	_ = dialect
 	_ = p
 	return nil
 }
 
-func expandNeedsReadCommittedArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandNeedsReadCommittedArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandNeedsReadCommittedParams(dst, dialect, paramsNeedsReadCommitted{})
 }
 
-func computeNeedsReadCommittedKey(p paramsNeedsReadCommitted) (rt.VariantKey, uint64, uint64, int) {
+func computeNeedsReadCommittedKey(p paramsNeedsReadCommitted) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 4
-	vk := rt.MakeVariantKey(descNeedsReadCommitted.StmtID, colMask, flagMask, orderKey)
+	vk := genrt.MakeVariantKey(descNeedsReadCommitted.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
-// NeedsReadCommittedQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func NeedsReadCommittedQuery() runtime.Query {
+// NeedsReadCommittedQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func NeedsReadCommittedQuery() sqlgen.Query {
 	p := paramsNeedsReadCommitted{}
 	_, colMask, flagMask, _ := computeNeedsReadCommittedKey(p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return rt.NewQuery(descNeedsReadCommitted, in, p, expandNeedsReadCommittedArgs)
+	return genrt.NewQuery(descNeedsReadCommitted, in, p, expandNeedsReadCommittedArgs)
 }
 
 func scanNeedsReadCommittedRow(scanner interface{ Scan(...any) error }, dst *int32, colMask uint64) error {
@@ -436,7 +436,7 @@ func scanNeedsReadCommittedRow(scanner interface{ Scan(...any) error }, dst *int
 }
 
 func (q *Queries) NeedsReadCommitted(ctx context.Context) ([]int32, error) {
-	return runtime.AppendTo(nil, q.NeedsReadCommittedSeq(ctx))
+	return sqlgen.AppendTo(nil, q.NeedsReadCommittedSeq(ctx))
 }
 
 func (q *Queries) NeedsReadCommittedSeq(ctx context.Context) iter.Seq2[int32, error] {
@@ -445,24 +445,24 @@ func (q *Queries) NeedsReadCommittedSeq(ctx context.Context) iter.Seq2[int32, er
 		p := paramsNeedsReadCommitted{}
 		vk, colMask, flagMask, approxArgs := computeNeedsReadCommittedKey(p)
 		_ = colMask
-		argBuf := rt.AcquireArgsCap(approxArgs)
-		defer rt.ReleaseArgs(argBuf)
+		argBuf := genrt.AcquireArgsCap(approxArgs)
+		defer genrt.ReleaseArgs(argBuf)
 		_ = expandNeedsReadCommittedParams(argBuf, sqlDialect, p)
-		in := rt.RenderInput{
+		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
 		}
-		defer rt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descNeedsReadCommitted.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[2], sqlDialect, descNeedsReadCommitted, &in, (*argBuf)...)
+		defer genrt.BeginParts(q.txCache, true).End()
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descNeedsReadCommitted.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[2], sqlDialect, descNeedsReadCommitted, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item int32
 		for sqlRows.Next() {
 			if err := scanNeedsReadCommittedRow(sqlRows, &item, colMask); err != nil {
-				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -471,28 +471,28 @@ func (q *Queries) NeedsReadCommittedSeq(ctx context.Context) iter.Seq2[int32, er
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
 	}
 }
 
-func (pl *Pipeline) NeedsReadCommitted() *runtime.SliceFuture[int32] {
+func (pl *Pipeline) NeedsReadCommitted() *sqlgen.SliceFuture[int32] {
 	p := paramsNeedsReadCommitted{}
 	vk, colMask, flagMask, approxArgs := computeNeedsReadCommittedKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandNeedsReadCommittedParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[rt.ManagedStmt]
+	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[2]
 	}
-	fut := rt.QueueSlice(pl.p, descNeedsReadCommitted.StmtID, descNeedsReadCommitted, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *int32) error { return scanNeedsReadCommittedRow(rs, dst, colMask) },
+	fut := genrt.QueueSlice(pl.p, descNeedsReadCommitted.StmtID, descNeedsReadCommitted, in, vk, slot, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *int32) error { return scanNeedsReadCommittedRow(rs, dst, colMask) },
 	)
-	return (*runtime.SliceFuture[int32])(fut)
+	return (*sqlgen.SliceFuture[int32])(fut)
 }

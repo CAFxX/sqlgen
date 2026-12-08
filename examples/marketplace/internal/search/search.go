@@ -8,12 +8,12 @@
 package search
 
 import (
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/catalog"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/search/internal/searchdb"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/sellers"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/tenants"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // Bounds of what one results page counts and lists.
@@ -54,23 +54,23 @@ type Results struct {
 
 // Ops is search's view of a pipeline for one tenant.
 type Ops struct {
-	p      *runtime.Pipeline
+	p      *sqlgen.Pipeline
 	tenant platform.TenantID
 }
 
 // In returns the search operations on p for the tenant.
-func In(p *runtime.Pipeline, tenant platform.TenantID) Ops { return Ops{p, tenant} }
+func In(p *sqlgen.Pipeline, tenant platform.TenantID) Ops { return Ops{p, tenant} }
 
 // Pending is a search queued on a pipeline; Get reads it once the pipeline ran.
 type Pending struct {
 	request    Request
-	hits       *runtime.SliceFuture[searchdb.Hit]
-	swatches   *runtime.SliceFuture[catalog.Swatch]
-	total      *runtime.RowFuture[int64]
-	categories *runtime.SliceFuture[catalog.CategoryCount]
-	brands     *runtime.SliceFuture[catalog.BrandCount]
-	prices     *runtime.SliceFuture[sellers.PriceBand]
-	attributes []*runtime.SliceFuture[catalog.AttributeFacetRow]
+	hits       *sqlgen.SliceFuture[searchdb.Hit]
+	swatches   *sqlgen.SliceFuture[catalog.Swatch]
+	total      *sqlgen.RowFuture[int64]
+	categories *sqlgen.SliceFuture[catalog.CategoryCount]
+	brands     *sqlgen.SliceFuture[catalog.BrandCount]
+	prices     *sqlgen.SliceFuture[sellers.PriceBand]
+	attributes []*sqlgen.SliceFuture[catalog.AttributeFacetRow]
 }
 
 // Search queues one results page: the hits, their colors, the count and the facets.
@@ -81,7 +81,7 @@ func (o Ops) Search(r Request) *Pending {
 	variants := catalog.VariantProducts(o.tenant)
 	offers := sellers.PublishedOffers(o.tenant, r.price)
 	// sold is the products that satisfy f and have an offer in the price range.
-	sold := func(f catalog.MatchFilter) runtime.Query {
+	sold := func(f catalog.MatchFilter) sqlgen.Query {
 		return searchdb.SoldProductsQuery(catalog.Matches(o.tenant, f), variants, offers)
 	}
 	all := sold(r.match)

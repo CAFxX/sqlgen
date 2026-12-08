@@ -6,14 +6,14 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/inventory"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 func (w *world) stock(t *testing.T, variants ...int64) []inventory.Stock {
 	t.Helper()
-	var f *runtime.SliceFuture[inventory.Stock]
+	var f *sqlgen.SliceFuture[inventory.Stock]
 	if err := w.read(func(o inventory.Ops) { f = get(o.StockOf(variants))(t) }); err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +217,7 @@ func TestTheLedgerExplainsEveryChange(t *testing.T) {
 	}
 	var movements []inventory.Movement
 	for after := int64(0); ; {
-		var f *runtime.SliceFuture[inventory.Movement]
+		var f *sqlgen.SliceFuture[inventory.Movement]
 		if err := w.read(func(o inventory.Ops) { f = o.Ledger(item, after, 3) }); err != nil {
 			t.Fatal(err)
 		}
@@ -305,10 +305,10 @@ func TestTenantsAreStrangers(t *testing.T) {
 	if err := a.reserve("h", a.soon(), a.line(0, 0, 1)); err != nil {
 		t.Fatal(err)
 	}
-	var s *runtime.SliceFuture[inventory.Stock]
-	var r *runtime.SliceFuture[inventory.Reservation]
-	var l *runtime.SliceFuture[inventory.Movement]
-	var c *runtime.SliceFuture[inventory.Reconciliation]
+	var s *sqlgen.SliceFuture[inventory.Stock]
+	var r *sqlgen.SliceFuture[inventory.Reservation]
+	var l *sqlgen.SliceFuture[inventory.Movement]
+	var c *sqlgen.SliceFuture[inventory.Reconciliation]
 	var item int64
 	if err := a.shop.DB().QueryRow(`SELECT id FROM inventory.stock_items WHERE tenant_id = $1`,
 		int64(a.tenant)).Scan(&item); err != nil {
@@ -330,7 +330,7 @@ func TestTenantsAreStrangers(t *testing.T) {
 		t.Errorf("reserving another tenant's stock: %v", err)
 	}
 	// b's session writing rows of a
-	err := b.app.Write(t.Context(), b.tenant, func(p *runtime.Pipeline) error {
+	err := b.app.Write(t.Context(), b.tenant, func(p *sqlgen.Pipeline) error {
 		inventory.In(p, a.tenant).Receive(lines(t, a.line(0, 0, 1)), "x")
 		return nil
 	})
