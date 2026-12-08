@@ -12,45 +12,6 @@ import (
 	"time"
 )
 
-// condKind identifies the type of boolean predicate in a PipelineCond AST.
-type condKind uint8
-
-const (
-	condRowsEq condKind = iota
-	condRowsGt
-	condRowsGe
-	condRowsLt
-	condRowsLe
-	condColPred
-	condAnd
-	condOr
-	condNot
-	condTryCommitted
-	condTryRolledBack
-)
-
-// PipelineCond represents a composable boolean condition over a pipelined operation's result.
-// Constructing PipelineCond values never performs string formatting or heap string builder allocations.
-type PipelineCond struct {
-	kind      condKind
-	op        *PipelineOp
-	threshold int64
-	// col is the condition predicate of a condColPred leaf: the 1-based index into Op.Input.ColPreds,
-	// whose value the operation's statement returns as its column _sqlgen_wc<col> (0: none, false).
-	col   int
-	left  *PipelineCond
-	right *PipelineCond
-	// block is the Try block of a condTryCommitted or condTryRolledBack leaf. No operation produces a
-	// condition with such a leaf (OpDecorators.ProduceCond): its gates carry it, and its other leaves are
-	// recorded by their operations.
-	block *tryBlock
-	// recorded is set only on the leaves of a condition bound by Pipeline.If whose operation is NOT the
-	// operation that evaluates the condition (the latest one of a compound): it is the ID under which
-	// that leaf's own operation recorded the leaf's value server-side (OpDecorators.LeafRecs). The
-	// evaluating statement reads the recorded value instead of looking at its own rows.
-	recorded int
-}
-
 // And combines c and other with a logical AND.
 func (c PipelineCond) And(other PipelineCond) PipelineCond {
 	l := c
@@ -135,92 +96,6 @@ func ValidPipeline(p *Pipeline) bool { return p != nil && p.pipelineState != nil
 // EvalCond evaluates c in Go, for a wire driver (or a test double of one) that has to decide a condition
 // itself, as the sequential path does.
 func EvalCond(c *PipelineCond) bool { return c.eval() }
-
-// ProducedCond represents an additional boolean condition evaluated after a PipelineOp completes.
-type ProducedCond struct {
-	CondID int
-	Cond   *PipelineCond
-	// Val and Set are filled in by a wire driver that read the condition back from the server (as
-	// PipelineOp.CondVal / CondSet are for the first condition). When Set is false the condition is
-	// evaluated in Go after the results were scanned.
-	Val, Set bool
-}
-
-// PipelineOp represents a single queued operation inside a Pipeline or PipelineTx.
-type PipelineOp struct {
-	opIdx int    // position in the pipeline's queue (AssertionError.Op)
-	label string // set by the future's Label (AssertionError.Label)
-	// argsRewritten is set when renderPipelineBatch replaced Args for the wire (condition arguments appended,
-	// forwarded values removed); origArgs are the operation's own arguments, restored by dropCondArgs.
-	argsRewritten bool
-	origArgs      []any
-	// nRefs is the number of forwarded values among Args (BindForwarded); countRows is set on a producer
-	// whose value is forwarded (RowFuture.Arg): the sequential path then counts every row it returns, so
-	// that "more than one row" is detected as on the single-round-trip paths.
-	nRefs     int
-	countRows bool
-	// described is the cached description of the parameter types the operation was last rendered with, nil
-	// when it needed none or they were described for that very batch.
-	described  *paramShape
-	stmtID     uint32
-	Desc       *QueryDescriptor
-	Input      RenderInput
-	Decorators OpDecorators
-	ExtraConds []ProducedCond
-	key        VariantKey
-	fastSlot   *atomic.Pointer[ManagedStmt]
-	SQL        string
-	Args       []any
-	// CheckSQL, set by renderPipelineBatch (PostgreSQL flavor) on an operation that uses forwarded values,
-	// is a statement the driver must send right before SQL, inside the same batch: it fails with a marked
-	// error (TranslateWireError makes an *ArgError of it) when the operation would run and a forwarded value
-	// is unresolved. Inside a transaction the caller began, take the operation's savepoint before it.
-	CheckSQL string
-	// Try is set by renderPipelineBatch (PostgreSQL flavor) in a pipeline with Try blocks, on an operation the
-	// statements of the blocks travel with or whose verdicts a block catches (see WireTry); nil otherwise.
-	Try *WireTry
-	// tries are the Try blocks of the pipeline, set on every operation of one that has any when it runs:
-	// RenderMySQLBatch lowers them (mysql_try.go). nil without blocks.
-	tries *tries
-	// colFail[k] is set when a row the statement returned had a value other than 1 in its condition column
-	// _sqlgen_wc<k+1> (Input.ColPreds[k]); reset whenever the statement's rows are scanned again.
-	colFail       []bool
-	argBuf        *[]any
-	HasResultCols bool
-	IsSingleRow   bool
-	// noOp marks an operation that has nothing to send: a statement whose multi-row VALUES collection was
-	// empty (see QueueExecNoop). It never reaches a wire driver; its result is zero rows, no error.
-	noOp bool
-	// noOpDesc is the statement a multi-row NoOp stands for (Desc is nil: nothing is sent); conditions
-	// declared on another statement are refused on it.
-	noOpDesc     *QueryDescriptor
-	execSeq      func(ctx context.Context, p *Pipeline, op *PipelineOp) error
-	ScanWireRows func(rows *sql.Rows) (int64, error)
-	OnSkipped    func()
-	OnDone       func(rowCount int64, err error)
-	AbortErr     error
-	RowCount     int64
-	// matched is, on the sequential path, the number of rows the statement of a producer matched (RowCount
-	// of a one operation is at most 1): its value is forwarded only when that is exactly one.
-	matched int64
-	// lastID / lastIDKnown: the generated key of an INSERT that ran on the MySQL-family single-round-trip
-	// path (read back in the batch's summary row), or 0 for a statement that generates none. Unknown (false)
-	// where the path has no such value (the $N dialects).
-	lastID      int64
-	lastIDKnown bool
-	Skipped     bool
-	CondVal     bool
-	CondSet     bool
-	Err         error
-	// overflowGuard is set by renderPipelineBatch for an operation whose guard was rendered for the
-	// question dialect (SQLite, which the example suites use to simulate a wire driver): that dialect
-	// cannot carry a marker in an error message, its guard is a constant integer overflow, and
-	// TranslateWireError recognises that overflow instead of a marker.
-	overflowGuard bool
-	// queueErr is set on an operation queued after its pipeline ran (ErrPipelineRan): it never runs and
-	// its future reports this error.
-	queueErr error
-}
 
 // ExecFuture represents the pending result of an exec statement queued in a Pipeline.
 type ExecFuture struct {

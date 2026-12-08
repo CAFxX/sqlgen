@@ -56,7 +56,8 @@ Target Go version: **Go 1.27+** (matches `go.mod`)
 ├── sqlgen.go, handle.go, futures.go,   # Package sqlgen: the whole user API
 │   seq.go
 ├── genrt/                              # What generated code imports (no API promise)
-│   ├── runtime.go                      # Core types, pools, VariantKey, Order/Seek, iterator helpers
+│   ├── model.go                        # Shared data model: QueryDescriptor, PipelineOp, PipelineCond and their parts
+│   ├── runtime.go                      # Pools, VariantKey, Order/Seek, errors, descriptor registration, Query
 │   ├── sql_stream.go                   # Single-strings.Builder SQL renderer (BuildComposedSQL, renderPipelineBatch)
 │   ├── cache.go                        # 16-shard Two-Tier W-TinyLFU + SLRU StmtCache, ManagedStmt, TxStmtCache
 │   ├── pipeline.go                     # Pipeline, PipelineTx, Futures, If/Then/Else, WrapConnector, TxRetryPolicy
@@ -313,7 +314,7 @@ To allow any statement inside a pipelined `p.If(...)` branch to be gated on the 
 
 ---
 
-## 5. Core Runtime Primitives, `VariantKey`, `Order`/`Seek` & Pools (`genrt/runtime.go`)
+## 5. Core Runtime Primitives, `VariantKey`, `Order`/`Seek` & Pools (`genrt/runtime.go`, `genrt/model.go`)
 
 ```go
 package runtime
@@ -976,7 +977,7 @@ Applications whose tests pin sqlgen's behaviour; they are not documentation.
 
 ### 12.1. Six Engineering Verification Oracles
 1. **AST & Static Invariant Gate (`TestSingleStringsBuilderASTAudit`)**:
-   - Parse `genrt`'s `runtime.go`, `sql_stream.go`, `cache.go` and `pipeline.go`, `generator.go`, and all generated `*_gen.go` files using `go/parser` and `go/ast`.
+   - Parse `genrt`'s `model.go`, `runtime.go`, `sql_stream.go`, `cache.go` and `pipeline.go`, `generator.go`, and all generated `*_gen.go` files using `go/parser` and `go/ast`.
    - Assert `reflect` is never imported.
    - Assert `strings.Builder` is instantiated ONLY inside `BuildComposedSQL` (1) and `renderPipelineBatch` (1).
    - Assert `fmt.Sprintf`, `strings.Join`, and `bytes.Buffer` are never called in `genrt/sql_stream.go`.

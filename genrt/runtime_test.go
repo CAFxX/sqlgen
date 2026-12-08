@@ -35,6 +35,7 @@ import (
 func TestSingleStringsBuilderASTAudit(t *testing.T) {
 	t.Parallel()
 	filesToAudit := []string{
+		"model.go",
 		"runtime.go",
 		"sql_stream.go",
 		"cache.go",
