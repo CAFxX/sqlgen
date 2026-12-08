@@ -870,7 +870,8 @@ in the checkout.
 repeats the call under the same idempotency key, or asks (`Retrieve`). A payment is given up only after the provider
 confirms a `Void`, which is final there, so money cannot arrive afterwards for a canceled order. An answer that does
 not fit (another amount, currency or provider payment, a state that makes no sense) changes nothing and is
-`app.ErrUnconfirmed`, for a person to look at; a notification that does not fit is kept as `rejected`. Past the window
+`app.ErrUnconfirmed`, for a person to look at; a notification that does not fit is kept as `rejected`. One exception:
+an authorization reported `voided` gives the payment up whatever provider payment the answer names. Past the window
 an answer about the authorization that does not fit is given up like no answer: the authorization is voided, the order
 canceled, and nothing of the answer recorded.
 
