@@ -63,9 +63,9 @@ func RefundedOf(tenant platform.TenantID, refund platform.PublicID) sqlgen.Query
 }
 
 // HeldSuborders is the suborders whose money is not settled, for the release of the sellers' money
-// (fulfillment.Ops.Release): those with a refund requested, and those with a declined one that
-// nobody has resolved, whose buyer has not had the money back. It carries the tenant predicate
-// itself.
+// (fulfillment.Ops.Release): those with a refund requested, and those with a declined one,
+// resolved or not: the buyer may have been paid by hand, and then the seller is not owed the money.
+// It carries the tenant predicate itself.
 //
 // Columns:
 //

@@ -146,51 +146,67 @@ statements:
       )
       SELECT count(*) AS released:int64 FROM released
 
-  # Opens nothing while the release of the same transaction (:released) was a full page of :limit,
-  # since more may be due: a payout is of all that the run releases. Then
-  # opens a payout of what is available to each of at most :limit sellers, by seller id, who have
-  # none under way and none since the run began (:before: now for its first page, which it says),
-  # and enqueues the durable workflow of each: none without the other. A payout is of at most
-  # :max_minor; the rest of a larger balance is paid by a later run. The balance and the number of
-  # the payout are of one snapshot: a statement that does not see an earlier payout numbers its own
-  # the same and opens nothing (the unique key, which waits for the other's transaction).
+  # Opens nothing, and stays where it is, while the release of the same transaction (:released) was
+  # a full page of :limit, since more may be due: a payout is of all that the run releases. Then it
+  # takes the next :limit sellers by id after :after_seller who were ever owed something available
+  # (one index probe for each, so that a page reads the postings of its own sellers only) and opens
+  # a payout to each of them who is owed something now and has none under way, and enqueues the
+  # durable workflow of each: none without the other. A payout is of at most :max_minor; the rest of
+  # a larger balance is paid by a later run. The balance and the number of the payout are of one
+  # snapshot: a statement that does not see an earlier payout numbers its own the same and opens
+  # nothing (the unique key, which waits for the other's transaction).
+  #
+  # :before, the instant of the run (now for its first page), is only said back, for the release of
+  # the pages that follow.
   - name: OpenPayouts
     kind: one
     args: struct
     result_type: Opened
     sql: |
-      WITH a AS MATERIALIZED (
+      WITH RECURSIVE a AS MATERIALIZED (
         SELECT CAST(:tenant_id:int64 AS bigint) AS tenant_id,
                COALESCE(CAST(:before:*time.Time AS timestamptz), now()) AS before,
+               CAST(:after_seller:int64 AS bigint) AS after_seller,
                CAST(:limit:int64 AS bigint) AS page,
                cardinality(CAST(:released:Arg[string] AS bigint[])) AS released
-      ), moved AS (
-        SELECT p.seller_id, p.amount_minor FROM a
-        JOIN ledger.postings p ON p.tenant_id = a.tenant_id AND p.credit = 'seller_available'
+      ), seller (id, n) AS (
+        SELECT after_seller, CAST(0 AS bigint) FROM a WHERE released < page
         UNION ALL
-        SELECT p.seller_id, -p.amount_minor FROM a
-        JOIN ledger.postings p ON p.tenant_id = a.tenant_id AND p.debit = 'seller_available'
-      ), owed AS (
-        SELECT seller_id, LEAST(sum(amount_minor), :max_minor:int64)::int8 AS amount_minor
-        FROM moved GROUP BY seller_id HAVING sum(amount_minor) > 0
-      ), due AS MATERIALIZED (
-        SELECT a.tenant_id, o.seller_id, o.amount_minor,
-               1 + COALESCE((SELECT max(x.number) FROM ledger.payouts x
-                 WHERE x.tenant_id = a.tenant_id AND x.seller_id = o.seller_id), 0) AS number
-        FROM a CROSS JOIN owed o
-        WHERE a.released < a.page AND NOT EXISTS (
-          SELECT 1 FROM ledger.payouts x
-          WHERE x.tenant_id = a.tenant_id AND x.seller_id = o.seller_id
-            AND (x.status = 'requested' OR x.created_at >= a.before))
-        ORDER BY o.seller_id
-        LIMIT (SELECT page FROM a)
+        SELECT next.seller_id, s.n + 1
+        FROM a CROSS JOIN seller s CROSS JOIN LATERAL (
+          SELECT p.seller_id FROM ledger.postings p
+          WHERE p.tenant_id = a.tenant_id AND p.credit = 'seller_available'
+            AND p.seller_id > s.id
+          ORDER BY p.seller_id
+          LIMIT 1) AS next
+        WHERE s.n < a.page
+      ), owed AS MATERIALIZED (
+        SELECT a.tenant_id, s.id AS seller_id, (
+            COALESCE((SELECT sum(c.amount_minor) FROM ledger.postings c
+              WHERE c.tenant_id = a.tenant_id AND c.credit = 'seller_available'
+                AND c.seller_id = s.id), 0)
+          - COALESCE((SELECT sum(d.amount_minor) FROM ledger.postings d
+              WHERE d.tenant_id = a.tenant_id AND d.debit = 'seller_available'
+                AND d.seller_id = s.id), 0))::int8 AS amount_minor
+        FROM a CROSS JOIN seller s
+        WHERE s.n > 0
       ), opened AS (
         INSERT INTO ledger.payouts (tenant_id, seller_id, number, amount_minor)
-        SELECT tenant_id, seller_id, number, amount_minor FROM due ORDER BY seller_id
+        SELECT o.tenant_id, o.seller_id,
+               1 + COALESCE((SELECT max(x.number) FROM ledger.payouts x
+                 WHERE x.tenant_id = o.tenant_id AND x.seller_id = o.seller_id), 0),
+               LEAST(o.amount_minor, :max_minor:int64)
+        FROM owed o
+        WHERE o.amount_minor > 0 AND NOT EXISTS (
+          SELECT 1 FROM ledger.payouts x
+          WHERE x.tenant_id = o.tenant_id AND x.seller_id = o.seller_id
+            AND x.status = 'requested')
+        ORDER BY o.seller_id
         ON CONFLICT DO NOTHING
         RETURNING tenant_id, public_id
       )
-      SELECT a.before:time.Time, (SELECT count(*) FROM due) AS due:int64,
+      SELECT a.before:time.Time, (SELECT count(*) FROM owed) AS sellers:int64,
+             COALESCE((SELECT max(id) FROM seller), a.after_seller) AS last_seller:int64,
              (SELECT count(dbos.enqueue_workflow(
                 workflow_name => :workflow:string,
                 queue_name => :queue:string,

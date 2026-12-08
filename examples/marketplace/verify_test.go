@@ -68,7 +68,7 @@ var composed = map[string]map[string]string{
 		"LockReturnable": "composes orders.SuborderNamed and OfBuyer (app tests)",
 		"OpenReturn":     "composes orders.SuborderNamed (app tests)",
 		"ReturnLines":    "composes orders.SuborderNamed and Lines (app tests)",
-		"OpenReturnOf":   "composes orders.SuborderNamed and OfBuyer (app tests)",
+		"ReturnUnder":    "composes orders.SuborderNamed and OfBuyer (app tests)",
 		"LockReleasable": "composes payments.HeldSuborders (app tests)",
 		"Release":        "composes payments.HeldSuborders (app tests)",
 		"ReturnedValue":  "composes orders.Suborders and Lines (app tests)",

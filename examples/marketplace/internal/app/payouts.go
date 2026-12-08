@@ -16,43 +16,57 @@ import (
 )
 
 // MaxPayoutPage bounds the page of a payout run: how many suborders one transaction releases and
-// how many payouts it opens.
+// how many sellers it pays.
 const MaxPayoutPage = 1000
+
+// MaxRunPages bounds the pages, and so the round trips, of a payout run of one marketplace.
+const MaxRunPages = 10_000
+
+// ErrRunCapped is the error of a payout run that made MaxRunPages pages and may not be done. What
+// it released and opened is done. The next run goes on with the releases, but takes the sellers
+// from the first again: those after the pages' last seller are reached only with a larger page.
+var ErrRunCapped = errors.New("app: the payout run stopped at its limit of pages")
 
 // Run counts what a payout run did: suborders whose money was released and payouts opened.
 type Run struct{ Released, Opened int }
 
 // PayOut is the payout run of one marketplace: the money of the suborders that can no longer be
 // returned is released to their sellers, and each seller who is owed something and has no payout
-// under way gets one, with the workflow that sends it. A round trip, one transaction, does page of
-// each (1 to MaxPayoutPage), payouts once the releases are done, so that each is of all that its
-// seller is due; a full page is followed by another. A run does what was due when it began, and
-// ends; what another transaction holds or changes as it runs is left to a later run. A run is safe
-// beside any other, and may be repeated: what it released and opened is done. attempt bounds each
-// round trip; an error says how far the run got.
+// under way gets one, with the workflow that sends it. A round trip, one transaction, is a page
+// (1 to MaxPayoutPage): it releases at most page suborders and, once the releases are done, so that
+// each payout is of all that its seller is due, pays the next page sellers by id. A run does what
+// was due when it began, opens at most one payout to a seller, and ends, after MaxRunPages pages at
+// the latest (ErrRunCapped); what another transaction holds or changes as it runs is left to a
+// later run. A run is safe beside any other, and may be repeated: what it released and opened is
+// done. attempt bounds each round trip; an error says how far the run got.
 func (s *Payments) PayOut(ctx context.Context, tenant platform.TenantID, page int,
 	attempt time.Duration) (run Run, err error) {
 	if page < 1 || page > MaxPayoutPage || attempt <= 0 {
 		return run, fmt.Errorf("app: payout run: a page of %d and an attempt of %v: want 1 to "+
 			"%d and a positive duration", page, attempt, MaxPayoutPage)
 	}
-	var before *time.Time
-	for {
-		released, opened, err := s.payOutPage(ctx, tenant, before, page, attempt)
+	var (
+		before *time.Time
+		seller int64 // the last one paid or passed over
+	)
+	for range s.runPages {
+		released, at, err := s.payOutPage(ctx, tenant, before, seller, page, attempt)
 		if err != nil {
 			return run, fmt.Errorf("app: payout run of tenant %d: %w", tenant, err)
 		}
 		run.Released += int(released)
-		run.Opened += int(opened.Opened)
-		before = &opened.Before
-		if released < int64(page) && opened.Due < int64(page) {
+		run.Opened += int(at.Opened)
+		before, seller = &at.Before, at.LastSeller
+		if released < int64(page) && at.Sellers < int64(page) {
 			return run, nil
 		}
 	}
+	return run, fmt.Errorf("%w: %d of %d for tenant %d, as far as seller %d", ErrRunCapped,
+		s.runPages, page, tenant, seller)
 }
 
 func (s *Payments) payOutPage(ctx context.Context, tenant platform.TenantID, before *time.Time,
-	page int, attempt time.Duration) (int64, ledger.Opened, error) {
+	afterSeller int64, page int, attempt time.Duration) (int64, ledger.Opened, error) {
 	ctx, cancel := context.WithTimeout(ctx, attempt)
 	defer cancel()
 	var (
@@ -63,7 +77,7 @@ func (s *Payments) payOutPage(ctx context.Context, tenant platform.TenantID, bef
 		books := ledger.In(p, tenant)
 		freed := fulfillment.In(p, tenant).Release(before, payments.HeldSuborders(tenant), page)
 		released = books.PostReleases(freed)
-		opened = books.OpenPayouts(freed, before, page)
+		opened = books.OpenPayouts(freed, before, afterSeller, page)
 		return nil
 	}); err != nil {
 		return 0, ledger.Opened{}, err

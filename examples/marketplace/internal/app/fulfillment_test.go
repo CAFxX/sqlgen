@@ -843,14 +843,21 @@ func TestFulfillmentIsOneRoundTrip(t *testing.T) {
 		none  = get(fulfillment.NewRestock())(t)
 		some  = get(fulfillment.NewRestock(w.items[0].listing))(t)
 	)
-	for i, what := range []string{"a return's request", "a refused request"} {
+	key, another := newKey(t), newKey(t)
+	for i, what := range []string{"a return's request", "a repeated request", "a refused request"} {
+		under := key
+		if i == 2 {
+			under = another
+		}
 		if n := turnsOf(t, w.turns, func(attempt int) {
 			back, err := w.ful.RequestReturn(ctx, w.Tenant, sales[attempt].buyer,
-				parts[attempt][0].name, lines)
-			if (err != nil) != (i == 1) {
+				parts[attempt][0].name, under, lines)
+			if (err != nil) != (i == 2) {
 				t.Fatal(err)
 			}
-			asked[attempt] = back
+			if i == 0 {
+				asked[attempt] = back
+			}
 		}); n != 1 {
 			t.Errorf("%s cost %d round trips", what, n)
 		}

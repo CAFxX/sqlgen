@@ -8,13 +8,14 @@
 --
 -- What keeps a shipment's steps in order is the module's one statement that takes them
 -- (sqlgen.yaml): it moves a shipment only from a state that may be followed by the new one, by its
--- seller. That no more units come back than were bought, and none once the money is released, is
--- the module's statements too, under the shipment's row lock. What the database itself guarantees
--- is what the constraints below state: one shipment per suborder, of its seller, the parcel and the
--- instants of the states that have them, money released only of a shipped one, at most 3 returns of
--- one and one of them open at a time, and privileges: of a shipment only its state, parcel, return
--- window, release and count of returns change, of a return its status and whether each line went
--- back on the shelf, and none can be removed.
+-- seller. That no more units come back than were bought, none once the money is released, and at
+-- most 3 returns of a shipment are asked for (each counted on it, and a constraint holds the count)
+-- is the module's statements too, under the shipment's row lock. What the database itself
+-- guarantees is what the constraints below state: one shipment per suborder, of its seller, the
+-- parcel and the instants of the states that have them, money released only of a shipped one, one
+-- return of a shipment open at a time and one under a key, and privileges: of a shipment only its
+-- state, parcel, return window, release and count of returns change, of a return its status and
+-- whether each line went back on the shelf, and none can be removed.
 
 CREATE SCHEMA fulfillment;
 GRANT USAGE ON SCHEMA fulfillment TO marketplace_app, marketplace_operator;
@@ -63,13 +64,15 @@ CREATE INDEX shipments_overdue ON fulfillment.shipments (ship_by, tenant_id, sub
 CREATE INDEX shipments_unreleased ON fulfillment.shipments (tenant_id, return_by, suborder_id)
     WHERE released_at IS NULL AND return_by IS NOT NULL;
 
--- receive_by is when the buyer's time to get the units to the seller ends: from then the sweep may
--- expire the return.
+-- key is the buyer's name for the request that opened the return, which a repeat of it is answered
+-- by. receive_by is when the buyer's time to get the units to the seller ends: from then the sweep
+-- may expire the return.
 CREATE TABLE fulfillment.returns (
     tenant_id   bigint      NOT NULL,
     id          bigint      GENERATED ALWAYS AS IDENTITY,
     public_id   uuid        NOT NULL DEFAULT uuidv7(),
     suborder_id bigint      NOT NULL,
+    key         text        NOT NULL CHECK (key <> '' AND char_length(key) <= 64),
     status      text        NOT NULL DEFAULT 'requested'
         CHECK (status IN ('requested', 'received', 'expired')),
     receive_by  timestamptz NOT NULL,
@@ -77,11 +80,11 @@ CREATE TABLE fulfillment.returns (
     updated_at  timestamptz NOT NULL DEFAULT statement_timestamp(),
     PRIMARY KEY (tenant_id, id),
     UNIQUE (tenant_id, public_id),
+    CONSTRAINT returns_asked_once UNIQUE (tenant_id, suborder_id, key),
     FOREIGN KEY (tenant_id, suborder_id)
         REFERENCES fulfillment.shipments (tenant_id, suborder_id)
 );
 GRANT UPDATE (status, updated_at) ON fulfillment.returns TO marketplace_app, marketplace_operator;
-CREATE INDEX returns_by_suborder ON fulfillment.returns (tenant_id, suborder_id);
 CREATE UNIQUE INDEX returns_one_open ON fulfillment.returns (tenant_id, suborder_id)
     WHERE status = 'requested';
 -- What the sweep reads, across the marketplaces.

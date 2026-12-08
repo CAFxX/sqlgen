@@ -51,14 +51,16 @@ type Finding struct {
 // or does not fit the record; the capture was begun and the pass could not end it, so that the
 // money may have been taken; a refund was declined, so that the buyer has not had the money back,
 // or a payout failed, so that the seller has not had theirs;
-// a refund or payout was sent and not recorded (ErrUnrecorded); or an overdue shipment was not
-// canceled, so that the buyer has neither the goods nor the money. The next pass tries again what
-// is unfinished.
+// a refund or payout was sent and not recorded (ErrUnrecorded); an overdue shipment was not
+// canceled, so that the buyer has neither the goods nor the money; or a payout run stopped at its
+// limit (ErrRunCapped), so that sellers may go unpaid. The next pass tries again what is
+// unfinished.
 func (f Finding) NeedsPerson() bool {
 	return f.Event != "" || f.Status == payments.Capturing ||
 		f.RefundStatus == payments.RefundDeclined || f.PayoutStatus == ledger.PayoutFailed ||
 		f.Suborder != platform.PublicID{} ||
-		errors.Is(f.Err, ErrUnconfirmed) || errors.Is(f.Err, ErrUnrecorded)
+		errors.Is(f.Err, ErrUnconfirmed) || errors.Is(f.Err, ErrUnrecorded) ||
+		errors.Is(f.Err, ErrRunCapped)
 }
 
 // Tally counts what a pass came across: payments, refunds and payouts it took to their end and

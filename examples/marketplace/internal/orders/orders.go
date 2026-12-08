@@ -192,11 +192,14 @@ func AsRefusal(err error) (Refusal, bool) {
 	return 0, false
 }
 
-// IdempotencyKey is the buyer's name for one checkout: 1 to 64 letters, digits and . _ : -,
-// starting with a letter or digit (a UUID is one). The zero value is none.
+// IdempotencyKey is the buyer's name for one request, a checkout or a return: 1 to 64 letters,
+// digits and . _ : -, starting with a letter or digit (a UUID is one). The zero value is none.
 type IdempotencyKey struct{ s string }
 
 var idempotencyKey = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$`)
+
+// String is the key as given.
+func (k IdempotencyKey) String() string { return k.s }
 
 // ParseIdempotencyKey checks a key.
 func ParseIdempotencyKey(s string) (IdempotencyKey, error) {

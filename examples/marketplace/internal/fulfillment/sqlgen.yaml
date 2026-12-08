@@ -110,20 +110,22 @@ statements:
       FOR NO KEY UPDATE OF h
 
   # The second, which sees what whoever held the row committed (READ COMMITTED), opens the return,
-  # unless one of the suborder is open (no row then), and counts it on the shipment, whose
-  # constraint holds the count to its limit: a repeat while one is open counts nothing.
+  # unless one of the suborder is open or was asked for under the key (no row then), and counts it
+  # on the shipment, whose constraint holds the count to its limit: a request that opens none counts
+  # nothing.
   - name: OpenReturn
     kind: one
     sql: |
       WITH opened AS (
-        INSERT INTO fulfillment.returns (tenant_id, suborder_id, receive_by)
-        SELECT s.tenant_id, s.suborder_id,
+        INSERT INTO fulfillment.returns (tenant_id, suborder_id, key, receive_by)
+        SELECT s.tenant_id, s.suborder_id, k.key,
                statement_timestamp() + make_interval(secs => :within_seconds:int64)
         FROM (:suborder:sqlgen.Query) AS s
+        CROSS JOIN (SELECT CAST(:key:string AS text) AS key) AS k
         WHERE s.tenant_id = :tenant_id:int64 AND NOT EXISTS (
           SELECT 1 FROM fulfillment.returns r
           WHERE r.tenant_id = s.tenant_id AND r.suborder_id = s.suborder_id
-            AND r.status = 'requested')
+            AND (r.status = 'requested' OR r.key = k.key))
         RETURNING tenant_id, suborder_id, public_id
       ), counted AS (
         UPDATE fulfillment.shipments h SET return_count = h.return_count + 1
@@ -191,17 +193,27 @@ statements:
       WHERE r.tenant_id = :tenant_id:int64 AND r.public_id = :return:platform.PublicID
         AND r.status = 'requested' AND r.receive_by <= statement_timestamp()
 
-  # The open return of the buyer's suborder: one row when the buyer has such a shipment, its columns
-  # NULL when no return of it is open.
-  - name: OpenReturnOf
+  # The return of the buyer's suborder asked for under :key, and whether it is of exactly :lines
+  # (each listing once): one row when the buyer has such a shipment, its first columns NULL when
+  # nothing was asked under the key.
+  - name: ReturnUnder
     kind: one
-    result_type: OpenRow
+    result_type: UnderRow
     sql: |
-      SELECT r.public_id:*platform.PublicID, r.receive_by:*time.Time
+      WITH asked (listing_id, quantity) AS (
+        VALUES :lines:[]AskedLine(ListingID:int64::bigint, Quantity:int32::int)
+      )
+      SELECT r.public_id:*platform.PublicID, r.status:*string, r.receive_by:*time.Time,
+             ((SELECT count(*) FROM asked) = (SELECT count(*) FROM fulfillment.return_lines e
+                WHERE e.tenant_id = r.tenant_id AND e.return_id = r.id)
+              AND NOT EXISTS (SELECT 1 FROM asked a WHERE NOT EXISTS (
+                SELECT 1 FROM fulfillment.return_lines e
+                WHERE e.tenant_id = r.tenant_id AND e.return_id = r.id
+                  AND e.listing_id = a.listing_id AND e.quantity = a.quantity))) AS same:bool
       FROM (:suborder:sqlgen.Query) AS s
       JOIN fulfillment.shipments h ON h.tenant_id = s.tenant_id AND h.suborder_id = s.suborder_id
       LEFT JOIN fulfillment.returns r ON r.tenant_id = h.tenant_id
-        AND r.suborder_id = h.suborder_id AND r.status = 'requested'
+        AND r.suborder_id = h.suborder_id AND r.key = :key:string
       WHERE h.tenant_id = :tenant_id:int64
         AND EXISTS (SELECT 1 FROM (:orders:sqlgen.Query) AS o WHERE o.order_id = s.order_id)
 
@@ -235,7 +247,7 @@ statements:
   # ---- Releasing the money ----
 
   # A suborder's money is released once its return window has ended with no return of it open and
-  # no refund of it under way (:held, a query with a column suborder_id). Two statements: the first
+  # nothing holding its money (:held, a query with a column suborder_id). Two statements: the first
   # locks at most :limit such shipments, the longest due first, skipping what another transaction
   # holds (a later run takes it), and says which they are; the second marks those that still hold
   # nothing as it sees them, which is after whoever held a row committed (READ COMMITTED). :before

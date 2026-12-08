@@ -115,35 +115,42 @@ func (f *Fulfillment) step(ctx context.Context, tenant platform.TenantID, seller
 }
 
 // RequestReturn records that the buyer sends back units of a shipped suborder, within its return
-// window, to reach the seller within fulfillment.ReceiveWithin. It returns the return of the
-// suborder that is open then: the new one or, when this is refused because one already was
-// (fulfillment.ReturnOpen, as a repeat of the request is), that one, unless it ended meanwhile.
+// window, to reach the seller within fulfillment.ReceiveWithin. key is the buyer's name for the
+// request: a repeat of it is answered with the return it opened, as that stands by then, and opens
+// no other. fulfillment.ErrKeyReused when the key asked for other lines of the suborder.
 func (f *Fulfillment) RequestReturn(ctx context.Context, tenant platform.TenantID, buyer int64,
-	suborder platform.PublicID, lines fulfillment.ReturnLines) (fulfillment.Return, error) {
+	suborder platform.PublicID, key orders.IdempotencyKey,
+	lines fulfillment.ReturnLines) (fulfillment.Return, error) {
 	if buyer < 1 {
 		return fulfillment.Return{}, ErrNotFound
 	}
+	if key == (orders.IdempotencyKey{}) {
+		return fulfillment.Return{}, fmt.Errorf("%w: a return without a key", fulfillment.ErrBad)
+	}
 	var (
 		tried *sqlgen.Try[*sqlgen.Pipeline]
-		open  fulfillment.OpenReturnReading
+		under fulfillment.UnderReading
 	)
 	if err := f.db.Write(ctx, tenant, func(p *sqlgen.Pipeline) error {
 		tried = p.Try(func(p *sqlgen.Pipeline) {
-			fulfillment.In(p, tenant).RequestReturn(buyer, suborder, lines)
+			fulfillment.In(p, tenant).RequestReturn(buyer, suborder, key, lines)
 			orders.In(p, tenant).Record(suborder, orders.ReturnRequested)
 		})
-		open = fulfillment.In(p, tenant).OpenReturnOf(buyer, suborder)
+		under = fulfillment.In(p, tenant).ReturnUnder(buyer, suborder, key, lines)
 		return nil
 	}); err != nil {
 		return fulfillment.Return{}, err
 	}
-	now, err := open.Get()
-	if errors.Is(err, sql.ErrNoRows) {
+	asked, err := under.Get()
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
 		return fulfillment.Return{}, ErrNotFound
-	} else if err != nil {
+	case err != nil:
 		return fulfillment.Return{}, err
+	case asked == fulfillment.Return{}:
+		return asked, tried.Err()
 	}
-	return now, tried.Err()
+	return asked, nil // the return this opened or, the block refused, the one a repeat asks of
 }
 
 // ReceiveReturn records that the units of the seller's return arrived: those of the restocked

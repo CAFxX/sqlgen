@@ -27,13 +27,14 @@ type Payments struct {
 	db       *platform.DB
 	provider payments.Provider
 	secret   func(platform.TenantID) []byte
+	runPages int // MaxRunPages, which a test lowers
 }
 
 // NewPayments returns the payments of the marketplaces on db. secret is the key each marketplace's
 // notifications are signed with (an empty one: the marketplace takes none).
 func NewPayments(db *platform.DB, provider payments.Provider,
 	secret func(platform.TenantID) []byte) *Payments {
-	return &Payments{db, provider, secret}
+	return &Payments{db, provider, secret, MaxRunPages}
 }
 
 // ErrUnconfirmed is the error of an answer of the provider that confirms nothing the payment can

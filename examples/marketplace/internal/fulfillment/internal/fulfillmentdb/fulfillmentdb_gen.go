@@ -181,11 +181,13 @@ type Overdue struct {
 	Before     time.Time
 }
 
-// OpenRow is a row of the statements that return it. A field the call did not fill holds its zero value:
+// UnderRow is a row of the statements that return it. A field the call did not fill holds its zero value:
 // a column left out of the call's SelectCols mask.
-type OpenRow struct {
+type UnderRow struct {
 	PublicID  *platform.PublicID
+	Status    *string
 	ReceiveBy *time.Time
+	Same      bool
 }
 
 // ReturnRow is a row of the statements that return it. A field the call did not fill holds its zero value:
@@ -1021,6 +1023,7 @@ func (pl *Pipeline) LockReturnable(suborder sqlgen.Query, tenantID int64, orders
 type paramsOpenReturn struct {
 	WithinSeconds int64
 	Suborder      sqlgen.Query
+	Key           string
 	TenantID      int64
 }
 
@@ -1029,11 +1032,12 @@ var descOpenReturn = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Package:    "fulfillmentdb",
 	StmtVerb:   genrt.VerbSelect,
 	DataModCTE: true,
-	HoistWith:  true, WithSeg: 3, WithEnd: 423, WithMain: 424,
-	Segments: []string{"WITH opened AS (\n  INSERT INTO fulfillment.returns (tenant_id, suborder_id, receive_by)\n  SELECT s.tenant_id, s.suborder_id,\n         statement_timestamp() + make_interval(secs => ", ")\n  FROM (", ") AS s\n  WHERE s.tenant_id = ", " AND NOT EXISTS (\n    SELECT 1 FROM fulfillment.returns r\n    WHERE r.tenant_id = s.tenant_id AND r.suborder_id = s.suborder_id\n      AND r.status = 'requested')\n  RETURNING tenant_id, suborder_id, public_id\n), counted AS (\n  UPDATE fulfillment.shipments h SET return_count = h.return_count + 1\n  FROM opened o WHERE h.tenant_id = o.tenant_id AND h.suborder_id = o.suborder_id\n    AND h.status IN ('shipped', 'delivered')\n)\nSELECT public_id ", "FROM opened", ""},
+	HoistWith:  true, WithSeg: 4, WithEnd: 442, WithMain: 443,
+	Segments: []string{"WITH opened AS (\n  INSERT INTO fulfillment.returns (tenant_id, suborder_id, key, receive_by)\n  SELECT s.tenant_id, s.suborder_id, k.key,\n         statement_timestamp() + make_interval(secs => ", ")\n  FROM (", ") AS s\n  CROSS JOIN (SELECT CAST(", " AS text) AS key) AS k\n  WHERE s.tenant_id = ", " AND NOT EXISTS (\n    SELECT 1 FROM fulfillment.returns r\n    WHERE r.tenant_id = s.tenant_id AND r.suborder_id = s.suborder_id\n      AND (r.status = 'requested' OR r.key = k.key))\n  RETURNING tenant_id, suborder_id, public_id\n), counted AS (\n  UPDATE fulfillment.shipments h SET return_count = h.return_count + 1\n  FROM opened o WHERE h.tenant_id = o.tenant_id AND h.suborder_id = o.suborder_id\n    AND h.status IN ('shipped', 'delivered')\n)\nSELECT public_id ", "FROM opened", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotQuery},
+		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotColPreds},
 		{Kind: genrt.SlotSelectGuardHaving},
@@ -1050,6 +1054,7 @@ func expandOpenReturnParams(dst *[]any, dialect genrt.Dialect, p paramsOpenRetur
 	if err := genrt.AppendQueryArgs(&p.Suborder, dst, sqlEngine, "fulfillmentdb.OpenReturn", "Suborder"); err != nil {
 		return err
 	}
+	*dst = append(*dst, p.Key)
 	*dst = append(*dst, p.TenantID)
 	return nil
 }
@@ -1065,7 +1070,7 @@ func computeOpenReturnKey(p paramsOpenReturn) (genrt.VariantKey, uint64, uint64,
 	var orderSpec genrt.Order
 	var hasSeek bool
 	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
-	approxArgs := 7
+	approxArgs := 8
 	var d0 uint64
 	d0 = genrt.QueryShapeTag(p.Suborder)
 	vk := genrt.MakeVariantKey(descOpenReturn.StmtID, colMask, flagMask, orderKey, d0)
@@ -1073,10 +1078,11 @@ func computeOpenReturnKey(p paramsOpenReturn) (genrt.VariantKey, uint64, uint64,
 }
 
 // OpenReturnQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
-func OpenReturnQuery(withinSeconds int64, suborder sqlgen.Query, tenantID int64) sqlgen.Query {
+func OpenReturnQuery(withinSeconds int64, suborder sqlgen.Query, key string, tenantID int64) sqlgen.Query {
 	p := paramsOpenReturn{
 		WithinSeconds: withinSeconds,
 		Suborder:      suborder,
+		Key:           key,
 		TenantID:      tenantID,
 	}
 	_, colMask, flagMask, _ := computeOpenReturnKey(p)
@@ -1102,11 +1108,12 @@ func scanOpenReturnRow(scanner interface{ Scan(...any) error }, dst *platform.Pu
 	return nil
 }
 
-func (q *Queries) OpenReturn(ctx context.Context, withinSeconds int64, suborder sqlgen.Query, tenantID int64) (platform.PublicID, error) {
+func (q *Queries) OpenReturn(ctx context.Context, withinSeconds int64, suborder sqlgen.Query, key string, tenantID int64) (platform.PublicID, error) {
 	var zero platform.PublicID
 	p := paramsOpenReturn{
 		WithinSeconds: withinSeconds,
 		Suborder:      suborder,
+		Key:           key,
 		TenantID:      tenantID,
 	}
 	vk, colMask, flagMask, approxArgs := computeOpenReturnKey(p)
@@ -1137,10 +1144,11 @@ func (q *Queries) OpenReturn(ctx context.Context, withinSeconds int64, suborder 
 	return item, nil
 }
 
-func (pl *Pipeline) OpenReturn(withinSeconds int64, suborder sqlgen.Query, tenantID int64) *sqlgen.RowFuture[platform.PublicID] {
+func (pl *Pipeline) OpenReturn(withinSeconds int64, suborder sqlgen.Query, key string, tenantID int64) *sqlgen.RowFuture[platform.PublicID] {
 	p := paramsOpenReturn{
 		WithinSeconds: withinSeconds,
 		Suborder:      suborder,
+		Key:           key,
 		TenantID:      tenantID,
 	}
 	vk, colMask, flagMask, approxArgs := computeOpenReturnKey(p)
@@ -1557,117 +1565,148 @@ func (pl *Pipeline) ExpireReturn(tenantID int64, returnParam platform.PublicID) 
 	return (*sqlgen.ExecFuture)(fut)
 }
 
-// OpenReturnOfCols selects output columns of OpenReturnOf: OR the OpenReturnOfCol<X> constants together. The zero value
+// ReturnUnderCols selects output columns of ReturnUnder: OR the ReturnUnderCol<X> constants together. The zero value
 // selects every column; a bit that is not one of the constants makes the call fail with
 // sqlgen.ErrInvalidArgument.
-type OpenReturnOfCols uint64
+type ReturnUnderCols uint64
 
 const (
-	OpenReturnOfColPublicID  OpenReturnOfCols = 1 << 0
-	OpenReturnOfColReceiveBy OpenReturnOfCols = 1 << 1
-	OpenReturnOfColsAll      OpenReturnOfCols = (1 << 2) - 1
+	ReturnUnderColPublicID  ReturnUnderCols = 1 << 0
+	ReturnUnderColStatus    ReturnUnderCols = 1 << 1
+	ReturnUnderColReceiveBy ReturnUnderCols = 1 << 2
+	ReturnUnderColSame      ReturnUnderCols = 1 << 3
+	ReturnUnderColsAll      ReturnUnderCols = (1 << 4) - 1
 )
 
-type paramsOpenReturnOf struct {
+type paramsReturnUnder struct {
+	Lines      []AskedLine
 	Suborder   sqlgen.Query
+	Key        string
 	TenantID   int64
 	Orders     sqlgen.Query
-	SelectCols OpenReturnOfCols
+	SelectCols ReturnUnderCols
 }
 
-var descOpenReturnOf = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:     "OpenReturnOf",
+var descReturnUnder = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:     "ReturnUnder",
 	Package:  "fulfillmentdb",
 	StmtVerb: genrt.VerbSelect,
-	Segments: []string{"SELECT ", "\n", "FROM (", ") AS s\nJOIN fulfillment.shipments h ON h.tenant_id = s.tenant_id AND h.suborder_id = s.suborder_id\nLEFT JOIN fulfillment.returns r ON r.tenant_id = h.tenant_id\n  AND r.suborder_id = h.suborder_id AND r.status = 'requested'\nWHERE h.tenant_id = ", "\n  AND EXISTS (SELECT 1 FROM (", ") AS o WHERE o.order_id = s.order_id)", ""},
+	Segments: []string{"WITH asked (listing_id, quantity) AS (\n  VALUES ", "\n)\nSELECT ", "\n", "FROM (", ") AS s\nJOIN fulfillment.shipments h ON h.tenant_id = s.tenant_id AND h.suborder_id = s.suborder_id\nLEFT JOIN fulfillment.returns r ON r.tenant_id = h.tenant_id\n  AND r.suborder_id = h.suborder_id AND r.key = ", "\nWHERE h.tenant_id = ", "\n  AND EXISTS (SELECT 1 FROM (", ") AS o WHERE o.order_id = s.order_id)", ""},
 	Slots: []genrt.Slot{
+		{Kind: genrt.SlotTupleSlice, Tuple: &genrt.TupleDescriptor{Segments: []string{"", "::bigint, ", "::int"}, NumFields: 2}},
 		{Kind: genrt.SlotSelectCols},
 		{Kind: genrt.SlotColPreds},
 		{Kind: genrt.SlotQuery},
 		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotQuery},
 		{Kind: genrt.SlotSelectGuardHaving},
 	},
-	SelectColExprs: []string{"r.public_id", "r.receive_by"},
-	ResultCols:     []string{"public_id", "receive_by"},
+	SelectColExprs: []string{"r.public_id", "r.status", "r.receive_by", "((SELECT count(*) FROM asked) = (SELECT count(*) FROM fulfillment.return_lines e\n          WHERE e.tenant_id = r.tenant_id AND e.return_id = r.id)\n        AND NOT EXISTS (SELECT 1 FROM asked a WHERE NOT EXISTS (\n          SELECT 1 FROM fulfillment.return_lines e\n          WHERE e.tenant_id = r.tenant_id AND e.return_id = r.id\n            AND e.listing_id = a.listing_id AND e.quantity = a.quantity))) AS same"},
+	ResultCols:     []string{"public_id", "status", "receive_by", "same"},
+	NumTuples:      1,
 	NumSubs:        2,
 })
 
-func expandOpenReturnOfParams(dst *[]any, dialect genrt.Dialect, p paramsOpenReturnOf) error {
+func expandReturnUnderParams(dst *[]any, dialect genrt.Dialect, p paramsReturnUnder) error {
 	_ = dialect
 	_ = p
-	if err := genrt.CheckCols("fulfillmentdb.OpenReturnOf", uint64(p.SelectCols), uint64(OpenReturnOfColsAll)); err != nil {
+	if err := genrt.CheckCols("fulfillmentdb.ReturnUnder", uint64(p.SelectCols), uint64(ReturnUnderColsAll)); err != nil {
 		return err
 	}
-	if err := genrt.AppendQueryArgs(&p.Suborder, dst, sqlEngine, "fulfillmentdb.OpenReturnOf", "Suborder"); err != nil {
+	if len(p.Lines) == 0 {
+		return genrt.EmptySliceError("fulfillmentdb.ReturnUnder", "Lines")
+	}
+	for i := range p.Lines {
+		*dst = append(*dst, p.Lines[i].ListingID)
+		*dst = append(*dst, p.Lines[i].Quantity)
+	}
+	if err := genrt.AppendQueryArgs(&p.Suborder, dst, sqlEngine, "fulfillmentdb.ReturnUnder", "Suborder"); err != nil {
 		return err
 	}
+	*dst = append(*dst, p.Key)
 	*dst = append(*dst, p.TenantID)
-	if err := genrt.AppendQueryArgs(&p.Orders, dst, sqlEngine, "fulfillmentdb.OpenReturnOf", "Orders"); err != nil {
+	if err := genrt.AppendQueryArgs(&p.Orders, dst, sqlEngine, "fulfillmentdb.ReturnUnder", "Orders"); err != nil {
 		return err
 	}
 	return nil
 }
 
-func expandOpenReturnOfArgs(dst *[]any, dialect genrt.Dialect, params any) error {
-	return expandOpenReturnOfParams(dst, dialect, params.(paramsOpenReturnOf))
+func expandReturnUnderArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandReturnUnderParams(dst, dialect, params.(paramsReturnUnder))
 }
 
-func computeOpenReturnOfKey(p paramsOpenReturnOf) (genrt.VariantKey, uint64, uint64, int) {
+func computeReturnUnderKey(p paramsReturnUnder) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	colMask = uint64(p.SelectCols & OpenReturnOfColsAll)
-	if colMask == uint64(OpenReturnOfColsAll) {
+	colMask = uint64(p.SelectCols & ReturnUnderColsAll)
+	if colMask == uint64(ReturnUnderColsAll) {
 		colMask = 0
 	}
 	var flagMask uint64
 	var orderSpec genrt.Order
 	var hasSeek bool
 	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
-	approxArgs := 7
+	approxArgs := 9
 	var d0 uint64
-	d0 = genrt.QueryShapeTag(p.Suborder)
+	d0 = uint64(len(p.Lines))
+	approxArgs += len(p.Lines) * 2
 	var d1 uint64
-	d1 = genrt.QueryShapeTag(p.Orders)
-	vk := genrt.MakeVariantKey(descOpenReturnOf.StmtID, colMask, flagMask, orderKey, d0, d1)
+	d1 = genrt.QueryShapeTag(p.Suborder)
+	var d2 uint64
+	d2 = genrt.QueryShapeTag(p.Orders)
+	vk := genrt.MakeVariantKey(descReturnUnder.StmtID, colMask, flagMask, orderKey, d0, d1, d2)
 	return vk, colMask, flagMask, approxArgs
 }
 
-// OpenReturnOfQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
-func OpenReturnOfQuery(suborder sqlgen.Query, tenantID int64, orders sqlgen.Query, selectCols ...OpenReturnOfCols) sqlgen.Query {
-	p := paramsOpenReturnOf{
+// ReturnUnderQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func ReturnUnderQuery(lines []AskedLine, suborder sqlgen.Query, key string, tenantID int64, orders sqlgen.Query, selectCols ...ReturnUnderCols) sqlgen.Query {
+	p := paramsReturnUnder{
+		Lines:      lines,
 		Suborder:   suborder,
+		Key:        key,
 		TenantID:   tenantID,
 		Orders:     orders,
 		SelectCols: genrt.OrCols(selectCols),
 	}
-	_, colMask, flagMask, _ := computeOpenReturnOfKey(p)
+	_, colMask, flagMask, _ := computeReturnUnderKey(p)
+	var tupleLensBuf [1]int
 	var subsBuf [2]sqlgen.Query
+	tupleLensBuf[0] = len(p.Lines)
 	subsBuf[0] = p.Suborder
 	subsBuf[1] = p.Orders
 	in := genrt.RenderInput{
-		ColMask:  colMask,
-		FlagMask: flagMask,
-		Subs:     subsBuf[:],
+		ColMask:   colMask,
+		FlagMask:  flagMask,
+		TupleLens: tupleLensBuf[:],
+		Subs:      subsBuf[:],
 	}
-	return genrt.NewQuery(descOpenReturnOf, in, p, expandOpenReturnOfArgs)
+	return genrt.NewQuery(descReturnUnder, in, p, expandReturnUnderArgs)
 }
 
-func scanOpenReturnOfRow(scanner interface{ Scan(...any) error }, dst *OpenRow, colMask uint64) error {
+func scanReturnUnderRow(scanner interface{ Scan(...any) error }, dst *UnderRow, colMask uint64) error {
 	_ = colMask
-	var item OpenRow
-	var scanBuf [2]any
+	var item UnderRow
+	var scanBuf [4]any
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
-		effMask = uint64(OpenReturnOfColsAll)
+		effMask = uint64(ReturnUnderColsAll)
 	}
 	if (effMask & (1 << 0)) != 0 {
 		scanBuf[scanCount] = &item.PublicID
 		scanCount++
 	}
 	if (effMask & (1 << 1)) != 0 {
+		scanBuf[scanCount] = &item.Status
+		scanCount++
+	}
+	if (effMask & (1 << 2)) != 0 {
 		scanBuf[scanCount] = &item.ReceiveBy
+		scanCount++
+	}
+	if (effMask & (1 << 3)) != 0 {
+		scanBuf[scanCount] = &item.Same
 		scanCount++
 	}
 	scanSlice := scanBuf[:scanCount]
@@ -1678,36 +1717,41 @@ func scanOpenReturnOfRow(scanner interface{ Scan(...any) error }, dst *OpenRow, 
 	return nil
 }
 
-func (q *Queries) OpenReturnOf(ctx context.Context, suborder sqlgen.Query, tenantID int64, orders sqlgen.Query, selectCols ...OpenReturnOfCols) (OpenRow, error) {
-	var zero OpenRow
-	p := paramsOpenReturnOf{
+func (q *Queries) ReturnUnder(ctx context.Context, lines []AskedLine, suborder sqlgen.Query, key string, tenantID int64, orders sqlgen.Query, selectCols ...ReturnUnderCols) (UnderRow, error) {
+	var zero UnderRow
+	p := paramsReturnUnder{
+		Lines:      lines,
 		Suborder:   suborder,
+		Key:        key,
 		TenantID:   tenantID,
 		Orders:     orders,
 		SelectCols: genrt.OrCols(selectCols),
 	}
-	vk, colMask, flagMask, approxArgs := computeOpenReturnOfKey(p)
+	vk, colMask, flagMask, approxArgs := computeReturnUnderKey(p)
 	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
-	if err := expandOpenReturnOfParams(argBuf, sqlDialect, p); err != nil {
+	if err := expandReturnUnderParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	var tupleLensBuf [1]int
 	var subsBuf [2]sqlgen.Query
+	tupleLensBuf[0] = len(p.Lines)
 	subsBuf[0] = p.Suborder
 	subsBuf[1] = p.Orders
 	in := genrt.RenderInput{
-		ColMask:  colMask,
-		FlagMask: flagMask,
-		Subs:     subsBuf[:],
+		ColMask:   colMask,
+		FlagMask:  flagMask,
+		TupleLens: tupleLensBuf[:],
+		Subs:      subsBuf[:],
 	}
 	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descOpenReturnOf.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descOpenReturnOf, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descReturnUnder.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descReturnUnder, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
-	var item OpenRow
-	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanOpenReturnOfRow(sqlRow, &item, colMask))
+	var item UnderRow
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanReturnUnderRow(sqlRow, &item, colMask))
 	_ = ms.Release()
 	if err != nil {
 		return zero, err
@@ -1715,28 +1759,33 @@ func (q *Queries) OpenReturnOf(ctx context.Context, suborder sqlgen.Query, tenan
 	return item, nil
 }
 
-func (pl *Pipeline) OpenReturnOf(suborder sqlgen.Query, tenantID int64, orders sqlgen.Query, selectCols ...OpenReturnOfCols) *sqlgen.RowFuture[OpenRow] {
-	p := paramsOpenReturnOf{
+func (pl *Pipeline) ReturnUnder(lines []AskedLine, suborder sqlgen.Query, key string, tenantID int64, orders sqlgen.Query, selectCols ...ReturnUnderCols) *sqlgen.RowFuture[UnderRow] {
+	p := paramsReturnUnder{
+		Lines:      lines,
 		Suborder:   suborder,
+		Key:        key,
 		TenantID:   tenantID,
 		Orders:     orders,
 		SelectCols: genrt.OrCols(selectCols),
 	}
-	vk, colMask, flagMask, approxArgs := computeOpenReturnOfKey(p)
+	vk, colMask, flagMask, approxArgs := computeReturnUnderKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandOpenReturnOfParams(argBuf, sqlDialect, p)
+	expandErr := expandReturnUnderParams(argBuf, sqlDialect, p)
+	var tupleLensBuf [1]int
 	var subsBuf [2]sqlgen.Query
+	tupleLensBuf[0] = len(p.Lines)
 	subsBuf[0] = p.Suborder
 	subsBuf[1] = p.Orders
 	in := genrt.RenderInput{
-		ColMask:  colMask,
-		FlagMask: flagMask,
-		Subs:     subsBuf[:],
+		ColMask:   colMask,
+		FlagMask:  flagMask,
+		TupleLens: tupleLensBuf[:],
+		Subs:      subsBuf[:],
 	}
-	fut := genrt.QueueRow(pl.p, descOpenReturnOf.StmtID, descOpenReturnOf, in, vk, nil, argBuf, expandErr,
-		func(rs genrt.RowScanner, dst *OpenRow) error { return scanOpenReturnOfRow(rs, dst, colMask) },
+	fut := genrt.QueueRow(pl.p, descReturnUnder.StmtID, descReturnUnder, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *UnderRow) error { return scanReturnUnderRow(rs, dst, colMask) },
 	)
-	return (*sqlgen.RowFuture[OpenRow])(fut)
+	return (*sqlgen.RowFuture[UnderRow])(fut)
 }
 
 // ReturnOfCols selects output columns of ReturnOf: OR the ReturnOfCol<X> constants together. The zero value

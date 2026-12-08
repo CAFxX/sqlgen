@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -35,10 +36,25 @@ func (w *till) returnLines(t testing.TB, u units) fulfillment.ReturnLines {
 	return get(fulfillment.NewReturnLines(lines...))(t)
 }
 
-// sendBack is the buyer of s returning units of its suborder p.
+// requests numbers the keys of the return requests, each its own.
+var requests atomic.Int64
+
+func newKey(t testing.TB) orders.IdempotencyKey {
+	t.Helper()
+	return get(orders.ParseIdempotencyKey(fmt.Sprint("return-", requests.Add(1))))(t)
+}
+
+// sendBack is the buyer of s returning units of its suborder p, in a request of its own.
 func (w *till) sendBack(t testing.TB, s sale, p part, u units) (fulfillment.Return, error) {
 	t.Helper()
-	return w.ful.RequestReturn(ctx, w.Tenant, s.buyer, p.name, w.returnLines(t, u))
+	return w.sendUnder(t, newKey(t), s, p, u)
+}
+
+// sendUnder is sendBack as the request named by key.
+func (w *till) sendUnder(t testing.TB, key orders.IdempotencyKey, s sale, p part,
+	u units) (fulfillment.Return, error) {
+	t.Helper()
+	return w.ful.RequestReturn(ctx, w.Tenant, s.buyer, p.name, key, w.returnLines(t, u))
 }
 
 // takeBack is the seller of p receiving the return, putting the items of restock on the shelf.
@@ -549,9 +565,9 @@ func TestAReturnAndTheReleaseTakeTurns(t *testing.T) {
 			t.Fatal(err)
 		}
 		done := make(chan error, 1)
-		lines := w.returnLines(t, units{0: 1})
+		key, lines := newKey(t), w.returnLines(t, units{0: 1})
 		go func() {
-			_, err := w.ful.RequestReturn(ctx, w.Tenant, s.buyer, p.name, lines)
+			_, err := w.ful.RequestReturn(ctx, w.Tenant, s.buyer, p.name, key, lines)
 			done <- err
 		}()
 		testpg.WaitBlockedBy(t, w.DB(), pid, 1, done)
@@ -666,8 +682,103 @@ func TestAReturnAndTheReleaseTakeTurns(t *testing.T) {
 	w.check(t)
 }
 
-// Of any number of requests of a suborder at once one opens its return, and of receipts and
-// expiries of that return one ends it.
+// The release looks again before it marks. Its first statement may lock a shipment of which a
+// return committed after the statement's snapshot and before the lock (READ COMMITTED checks the
+// locked row again, not what NOT EXISTS read), and the seller may receive that return before the
+// second statement. The statements are the module's, run here in a transaction of the test's own.
+func TestTheReleaseMarksOnlyWhatStillHoldsNothing(t *testing.T) {
+	t.Parallel()
+	w := newTill(t)
+	db, sent := w.d.PlatformRecording(t, platform.RoleApp)
+	get(app.NewPayments(db, w.fake, nil).PayOut(ctx, w.Tenant, 10, time.Minute))(t)
+	var lock, mark testpg.Statement
+	for _, s := range sent.Take() {
+		switch {
+		case strings.Contains(s.SQL, "SKIP LOCKED"):
+			lock = s
+		case strings.Contains(s.SQL, "SET released_at"):
+			mark = s
+		}
+	}
+	var parts [3]part
+	for i := range parts {
+		_, of := w.paid(t, "", map[int]int64{0: 1})
+		parts[i] = of[0]
+		if err := w.ship(t, parts[i]); err != nil {
+			t.Fatal(err)
+		}
+		w.closes(t, parts[i])
+	}
+	returning, refunding, clean := parts[0], parts[1], parts[2]
+
+	tx, _ := testpg.BeginScoped(t, w.DB(), w.Tenant, nil)
+	var locked, marked string
+	if err := tx.QueryRow(lock.SQL, lock.Args...).Scan(&locked); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(strings.Split(locked, ",")); got != len(parts) {
+		t.Fatalf("locked %s", locked)
+	}
+	w.askedBehindTheLock(t, returning)
+	// and received too: no return is open, and its refund is under way
+	get(w.takeBack(t, refunding, w.askedBehindTheLock(t, refunding)))(t)
+	args := slices.Clone(mark.Args)
+	args[slices.Index(args, any("{}"))] = locked
+	if err := tx.QueryRow(mark.SQL, args...).Scan(&marked); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	for name, p := range map[string]part{"a return open": returning,
+		"a refund under way": refunding, "nothing": clean} {
+		if got := w.released(t, p); got != (p == clean) {
+			t.Errorf("%s: released %v (%s of %s)", name, got, marked, locked)
+		}
+	}
+}
+
+// askedBehindTheLock writes a return of one unit of item 0 of p around the module, which would
+// wait for the shipment's row that the caller's transaction holds.
+func (w *till) askedBehindTheLock(t testing.TB, p part) (id platform.PublicID) {
+	t.Helper()
+	if err := w.super.QueryRow(`WITH r AS (
+			INSERT INTO fulfillment.returns (tenant_id, suborder_id, key, receive_by)
+			SELECT tenant_id, id, 'behind', now() + interval '1 day' FROM orders.suborders
+			WHERE tenant_id = $1 AND public_id = $2
+			RETURNING tenant_id, id, public_id
+		), l AS (
+			INSERT INTO fulfillment.return_lines (tenant_id, return_id, listing_id, quantity)
+			SELECT tenant_id, id, $3, 1 FROM r
+		)
+		SELECT public_id FROM r`, w.Tenant, p.name, w.items[0].listing).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// A payout ends once: a worker whose answer comes after another recorded the payout as paid
+// records nothing, whatever it was told.
+func TestAPaidPayoutIsNotRecordedAsFailed(t *testing.T) {
+	t.Parallel()
+	w := newTill(t)
+	seller := w.seller(t, "owed")
+	w.owes(t, seller, 100)
+	w.payOut(t, 10)
+	id := w.payoutRows(t)[0].id
+	late := w.through(misreporting{w.fake, func(r *payments.Report) {
+		get(w.pay.AdvancePayout(ctx, w.Tenant, id))(t)
+		r.State = payments.StateDeclined
+	}})
+	out := get(late.AdvancePayout(ctx, w.Tenant, id))(t)
+	if out.Status != ledger.PayoutPaid || w.balance(t, "seller_available", seller) != 0 {
+		t.Errorf("the payout is %+v", out)
+	}
+}
+
+// Of any number of requests of a suborder at once one opens its return: the twins of a request are
+// all answered with it, and other requests are refused. Of receipts and expiries of that return one
+// ends it.
 func TestAReturnIsOpenedAndEndedOnce(t *testing.T) {
 	t.Parallel()
 	w := newTill(t)
@@ -678,26 +789,33 @@ func TestAReturnIsOpenedAndEndedOnce(t *testing.T) {
 	}
 	for round := range 2 {
 		var (
-			mu     sync.Mutex
-			opened []platform.PublicID
+			mu      sync.Mutex
+			opened  []platform.PublicID
+			refused int
 		)
+		twins := newKey(t)
 		var racing []func() error
 		for range 4 {
+			key := twins
+			if round == 1 {
+				key = newKey(t) // rivals
+			}
 			racing = append(racing, func() error {
-				back, err := w.sendBack(t, s, p, units{0: 1})
+				back, err := w.sendUnder(t, key, s, p, units{0: 1})
 				mu.Lock()
 				defer mu.Unlock()
-				opened = append(opened, back.ID)
-				if r, ok := fulfillment.AsRefusal(err); ok && r == fulfillment.ReturnOpen {
+				if r, ok := fulfillment.AsRefusal(err); ok && r == fulfillment.ReturnOpen &&
+					back == (fulfillment.Return{}) {
+					refused++
 					return nil
 				}
+				opened = append(opened, back.ID)
 				return err
 			})
 		}
 		w.held(t, shipmentLock, []any{w.Tenant, p.name}, racing...)
-		// every one of them is told of the one return
-		if len(slices.Compact(slices.Clone(opened))) != 1 {
-			t.Fatalf("returns %v", opened)
+		if len(slices.Compact(slices.Clone(opened))) != 1 || refused != round*3 {
+			t.Fatalf("round %d: returns %v, %d refused", round, opened, refused)
 		}
 		id := opened[0]
 		w.late(t, id)
@@ -718,6 +836,65 @@ func TestAReturnIsOpenedAndEndedOnce(t *testing.T) {
 	}
 }
 
+// ---- Repeats ----
+
+// A repeat of a request is answered with the return it opened, whatever has become of that and of
+// the suborder since, and opens and counts none. Another request under its key is refused; the key
+// names a request of one suborder.
+func TestARepeatedReturnRequestIsAnsweredWithItsReturn(t *testing.T) {
+	t.Parallel()
+	w := newTill(t)
+	s, parts := w.both(t)
+	p, other := parts[0], parts[1]
+	if err := errors.Join(w.ship(t, p), w.ship(t, other)); err != nil {
+		t.Fatal(err)
+	}
+	received, expired := newKey(t), newKey(t)
+	asked := units{0: 1, 3: 1}
+	repeated := func(key orders.IdempotencyKey, u units, id platform.PublicID,
+		status fulfillment.ReturnStatus) {
+		t.Helper()
+		got, err := w.sendUnder(t, key, s, p, u)
+		if err != nil || got.ID != id || got.Status != status {
+			t.Errorf("repeated: %+v, %v; want %v %s", got, err, id, status)
+		}
+	}
+	first := get(w.sendUnder(t, received, s, p, asked))(t)
+	repeated(received, asked, first.ID, fulfillment.ReturnRequested)
+	get(w.takeBack(t, p, first.ID))(t)
+	repeated(received, asked, first.ID, fulfillment.ReturnReceived)
+	second := get(w.sendUnder(t, expired, s, p, units{0: 1}))(t)
+	repeated(received, asked, first.ID, fulfillment.ReturnReceived) // beside another that is open
+	w.late(t, second.ID)
+	if err := w.expire(second.ID); err != nil {
+		t.Fatal(err)
+	}
+	repeated(expired, units{0: 1}, second.ID, fulfillment.ReturnExpired)
+	// other units, fewer lines, more lines
+	for _, u := range []units{{0: 2, 3: 1}, {0: 1}, {0: 1, 3: 1, 4: 1}} {
+		if _, err := w.sendUnder(t, received, s, p, u); !errors.Is(err, fulfillment.ErrKeyReused) {
+			t.Errorf("%v under a used key: %v", u, err)
+		}
+	}
+	get(w.sendUnder(t, received, s, other, units{4: 1}))(t)
+	w.settle(t)
+	w.closes(t, p)
+	repeated(received, asked, first.ID, fulfillment.ReturnReceived) // past the window
+	w.payOut(t, 10)
+	repeated(expired, units{0: 1}, second.ID, fulfillment.ReturnExpired) // released
+	w.check(t)
+	var returns, counted int
+	if err := w.super.QueryRow(`SELECT count(*), max(h.return_count)
+		FROM fulfillment.returns r JOIN fulfillment.shipments h
+			ON h.tenant_id = r.tenant_id AND h.suborder_id = r.suborder_id
+		WHERE r.tenant_id = $1`, w.Tenant).Scan(&returns, &counted); err != nil {
+		t.Fatal(err)
+	}
+	if returns != 3 || counted != 2 {
+		t.Errorf("%d returns, %d counted on a shipment; want 3 and 2", returns, counted)
+	}
+}
+
 // ---- Whose, and what ----
 
 // Only the buyer of an order returns its units, only units it bought and has not returned, of a
@@ -732,7 +909,7 @@ func TestReturnsAreRefusedUnlessTheUnitsAreTheirs(t *testing.T) {
 	unpaid := w.sell(t, "", map[int]int64{0: 1})
 	request := func(tenant platform.TenantID, buyer int64, p part, u units) string {
 		t.Helper()
-		_, err := w.ful.RequestReturn(ctx, tenant, buyer, p.name, w.returnLines(t, u))
+		_, err := w.ful.RequestReturn(ctx, tenant, buyer, p.name, newKey(t), w.returnLines(t, u))
 		return refusal(t, err)
 	}
 	expect := func(want string, got ...string) {
@@ -788,10 +965,10 @@ func TestReturnsAreRefusedUnlessTheUnitsAreTheirs(t *testing.T) {
 	if back.Status != fulfillment.ReturnRequested {
 		t.Errorf("asked: %+v", back)
 	}
-	// a repeat is told of the return that is open
-	again, err := w.sendBack(t, s, mine, units{0: 1})
-	if got := refusal(t, err); got != "return open" || again != back {
-		t.Errorf("repeated: %q %+v, want %+v", got, again, back)
+	expect("return open", request(w.Tenant, s.buyer, mine, units{0: 1}))
+	if _, err := w.ful.RequestReturn(ctx, w.Tenant, s.buyer, mine.name, orders.IdempotencyKey{},
+		w.returnLines(t, units{0: 1})); !errors.Is(err, fulfillment.ErrBad) {
+		t.Errorf("a request without a key: %v", err)
 	}
 	receive := func(tenant platform.TenantID, seller int64, id platform.PublicID,
 		restock ...int64) string {
@@ -844,11 +1021,11 @@ func TestASuborderHasSoManyReturnsAndNoMore(t *testing.T) {
 	}
 	_, before := w.intent(t, s.Payment)
 	for i := range orders.MaxReturns {
-		asked := get(w.sendBack(t, s, p, units{0: 1}))(t)
-		// a repeat is told of the open return, also when no other may follow it
-		again, err := w.sendBack(t, s, p, units{0: 1})
-		if got := refusal(t, err); got != "return open" || again != asked {
-			t.Errorf("return %d repeated: %q %+v, want %+v", i, got, again, asked)
+		key := newKey(t)
+		asked := get(w.sendUnder(t, key, s, p, units{0: 1}))(t)
+		// a repeat is answered, also when no other return may follow
+		if again := get(w.sendUnder(t, key, s, p, units{0: 1}))(t); again != asked {
+			t.Errorf("return %d repeated: %+v, want %+v", i, again, asked)
 		}
 		get(w.takeBack(t, p, asked.ID))(t)
 		back := get(w.sendBack(t, spent, expired[0], units{1: 1}))(t)
@@ -956,6 +1133,109 @@ func TestRunsAndSweepsDoMoreThanAPage(t *testing.T) {
 		}
 	}
 	a.payOut(t, app.MaxPayoutPage)
+}
+
+// A run opens one payout to a seller at most, also of one whose payout ends, with money still
+// owed, while the run goes on: here each fails as it is opened.
+func TestARunPaysASellerOnce(t *testing.T) {
+	t.Parallel()
+	a := newAudited(t)
+	for i := range 3 {
+		a.owes(t, a.seller(t, fmt.Sprint("again-", i)), 100)
+	}
+	a.superExec(t, `ALTER TABLE ledger.payouts ALTER COLUMN status SET DEFAULT 'failed'`)
+	for _, page := range []int{1, 2, 3} {
+		before := len(a.payoutRows(t))
+		if got := a.payOut(t, page); got != (app.Run{Opened: 3}) ||
+			len(a.payoutRows(t)) != before+3 {
+			t.Fatalf("a run of pages of %d: %+v", page, got)
+		}
+	}
+}
+
+// A page of a payout run reads the postings of its own sellers, not those of the marketplace.
+func TestAPageOfAPayoutRunReadsItsSellersOnly(t *testing.T) {
+	t.Parallel()
+	a := newAudited(t)
+	a.d.Freeze(t)
+	db, sent := a.d.PlatformRecording(t, platform.RoleApp)
+	get(app.NewPayments(db, a.fake, nil).PayOut(ctx, a.Tenant, 2, time.Minute))(t)
+	const sellers = 2000
+	a.superExec(t, `WITH p AS (
+			INSERT INTO tenants.parties (tenant_id, kind, display_name)
+			SELECT $1, 'organization', 'bulk-' || n FROM generate_series(1, $2::int) n
+			RETURNING id
+		), s AS (
+			INSERT INTO sellers.sellers (tenant_id, party_id, slug, status)
+			SELECT $1, id, 'bulk-' || id, 'active' FROM p RETURNING id
+		), j AS (
+			INSERT INTO ledger.journals (tenant_id, reference, kind)
+			SELECT $1, 'release:bulk-' || id, 'release' FROM s RETURNING id, reference
+		)
+		INSERT INTO ledger.postings (tenant_id, journal_id, debit, credit, seller_id,
+			amount_minor)
+		SELECT $1, j.id, 'seller_pending', 'seller_available', s.id, 100
+		FROM s JOIN j ON j.reference = 'release:bulk-' || s.id`, a.Tenant, sellers)
+	a.d.Analyze(t)
+	explain := a.d.Explainer(t, a.Tenant, testpg.PlanLimit)
+	pages := 0
+	for _, s := range sent.Take() {
+		if !strings.Contains(s.SQL, "INSERT INTO ledger.payouts") {
+			continue
+		}
+		pages++
+		if work := explain(s).Work; work > sellers/10 {
+			t.Errorf("%.0f units of work for a page of 2 of %d sellers", work, sellers)
+		}
+	}
+	if pages != 1 {
+		t.Fatalf("explained %d pages", pages)
+	}
+}
+
+// A run makes at most MaxRunPages pages and says so, as something for a person. What it did is
+// done: the next run goes on with the releases, but takes the sellers from the first again, so
+// that those past its last page are reached only with a larger page.
+func TestAPayoutRunStopsAtItsLimit(t *testing.T) {
+	t.Parallel()
+	a := newAudited(t)
+	for range 3 {
+		_, parts := a.paid(t, "", map[int]int64{0: 1})
+		if err := a.ship(t, parts[0]); err != nil {
+			t.Fatal(err)
+		}
+		a.closes(t, parts[0])
+	}
+	pay := a.through(a.fake)
+	run := func(pages, page int, want app.Run, capped bool) {
+		t.Helper()
+		app.CapRuns(pay, pages)
+		got, err := pay.PayOut(ctx, a.Tenant, page, time.Minute)
+		if got != want || errors.Is(err, app.ErrRunCapped) != capped || (err != nil) != capped {
+			t.Fatalf("a run of %d pages of %d: %+v, %v; want %+v, capped %v", pages, page, got,
+				err, want, capped)
+		}
+	}
+	run(2, 1, app.Run{Released: 2}, true)
+	run(3, 1, app.Run{Released: 1, Opened: 1}, false)
+	for i := range 3 {
+		a.owes(t, a.seller(t, fmt.Sprint("capped-", i)), 100)
+	}
+	// four sellers ever owed, the first with its payout under way
+	run(2, 1, app.Run{Opened: 1}, true)
+	run(2, 1, app.Run{}, true) // the last two are not reached again
+	run(2, 3, app.Run{Opened: 2}, false)
+
+	var found []app.Finding
+	app.CapRuns(pay, 1)
+	if _, err := pay.PayOutAll(ctx, a.control, 1, time.Minute,
+		func(f app.Finding) { found = append(found, f) }); err != nil {
+		t.Fatal(err)
+	}
+	if len(found) != 1 || found[0].Tenant != a.Tenant ||
+		!errors.Is(found[0].Err, app.ErrRunCapped) || !found[0].NeedsPerson() {
+		t.Errorf("found %+v", found)
+	}
 }
 
 // owes posts that the seller has the amount available, as a release would.

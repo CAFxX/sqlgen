@@ -155,9 +155,10 @@ func (pl *Pipeline) Try(fn func(*Pipeline)) *sqlgen.Try[*Pipeline] {
 func (pl *Pipeline) arm(h *genrt.Pipeline) *Pipeline { return &Pipeline{p: h, q: pl.q} }
 
 type Opened struct {
-	Before time.Time
-	Due    int64
-	Opened int64
+	Before     time.Time
+	Sellers    int64
+	LastSeller int64
+	Opened     int64
 }
 
 // PayoutRow is a row of the statements that return it. A field the call did not fill holds its zero value:
@@ -688,14 +689,15 @@ func (pl *Pipeline) PostReleases(released sqlgen.Arg[string], suborders sqlgen.Q
 }
 
 type OpenPayoutsParams struct {
-	TenantID int64
-	Before   *time.Time
-	Limit    int64
-	Released string
-	MaxMinor int64
-	Workflow string
-	Queue    string
-	Version  int32
+	TenantID    int64
+	Before      *time.Time
+	AfterSeller int64
+	Limit       int64
+	Released    string
+	MaxMinor    int64
+	Workflow    string
+	Queue       string
+	Version     int32
 }
 
 var descOpenPayouts = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
@@ -703,9 +705,10 @@ var descOpenPayouts = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor
 	Package:    "ledgerdb",
 	StmtVerb:   genrt.VerbSelect,
 	DataModCTE: true,
-	HoistWith:  true, WithSeg: 5, WithEnd: 832, WithMain: 833,
-	Segments: []string{"WITH a AS MATERIALIZED (\n  SELECT CAST(", " AS bigint) AS tenant_id,\n         COALESCE(CAST(", " AS timestamptz), now()) AS before,\n         CAST(", " AS bigint) AS page,\n         cardinality(CAST(", " AS bigint[])) AS released\n), moved AS (\n  SELECT p.seller_id, p.amount_minor FROM a\n  JOIN ledger.postings p ON p.tenant_id = a.tenant_id AND p.credit = 'seller_available'\n  UNION ALL\n  SELECT p.seller_id, -p.amount_minor FROM a\n  JOIN ledger.postings p ON p.tenant_id = a.tenant_id AND p.debit = 'seller_available'\n), owed AS (\n  SELECT seller_id, LEAST(sum(amount_minor), ", ")::int8 AS amount_minor\n  FROM moved GROUP BY seller_id HAVING sum(amount_minor) > 0\n), due AS MATERIALIZED (\n  SELECT a.tenant_id, o.seller_id, o.amount_minor,\n         1 + COALESCE((SELECT max(x.number) FROM ledger.payouts x\n           WHERE x.tenant_id = a.tenant_id AND x.seller_id = o.seller_id), 0) AS number\n  FROM a CROSS JOIN owed o\n  WHERE a.released < a.page AND NOT EXISTS (\n    SELECT 1 FROM ledger.payouts x\n    WHERE x.tenant_id = a.tenant_id AND x.seller_id = o.seller_id\n      AND (x.status = 'requested' OR x.created_at >= a.before))\n  ORDER BY o.seller_id\n  LIMIT (SELECT page FROM a)\n), opened AS (\n  INSERT INTO ledger.payouts (tenant_id, seller_id, number, amount_minor)\n  SELECT tenant_id, seller_id, number, amount_minor FROM due ORDER BY seller_id\n  ON CONFLICT DO NOTHING\n  RETURNING tenant_id, public_id\n)\nSELECT a.before, (SELECT count(*) FROM due) AS due,\n       (SELECT count(dbos.enqueue_workflow(\n          workflow_name => ", ",\n          queue_name => ", ",\n          positional_args => ARRAY[json_build_object('v', CAST(", " AS int),\n            'tenant', o.tenant_id, 'payout', o.public_id)],\n          workflow_id => 'payout:' || o.tenant_id || ':' || o.public_id))\n        FROM opened o) AS opened\n", "FROM a", ""},
+	HoistWith:  true, WithSeg: 6, WithEnd: 277, WithMain: 278,
+	Segments: []string{"WITH RECURSIVE a AS MATERIALIZED (\n  SELECT CAST(", " AS bigint) AS tenant_id,\n         COALESCE(CAST(", " AS timestamptz), now()) AS before,\n         CAST(", " AS bigint) AS after_seller,\n         CAST(", " AS bigint) AS page,\n         cardinality(CAST(", " AS bigint[])) AS released\n), seller (id, n) AS (\n  SELECT after_seller, CAST(0 AS bigint) FROM a WHERE released < page\n  UNION ALL\n  SELECT next.seller_id, s.n + 1\n  FROM a CROSS JOIN seller s CROSS JOIN LATERAL (\n    SELECT p.seller_id FROM ledger.postings p\n    WHERE p.tenant_id = a.tenant_id AND p.credit = 'seller_available'\n      AND p.seller_id > s.id\n    ORDER BY p.seller_id\n    LIMIT 1) AS next\n  WHERE s.n < a.page\n), owed AS MATERIALIZED (\n  SELECT a.tenant_id, s.id AS seller_id, (\n      COALESCE((SELECT sum(c.amount_minor) FROM ledger.postings c\n        WHERE c.tenant_id = a.tenant_id AND c.credit = 'seller_available'\n          AND c.seller_id = s.id), 0)\n    - COALESCE((SELECT sum(d.amount_minor) FROM ledger.postings d\n        WHERE d.tenant_id = a.tenant_id AND d.debit = 'seller_available'\n          AND d.seller_id = s.id), 0))::int8 AS amount_minor\n  FROM a CROSS JOIN seller s\n  WHERE s.n > 0\n), opened AS (\n  INSERT INTO ledger.payouts (tenant_id, seller_id, number, amount_minor)\n  SELECT o.tenant_id, o.seller_id,\n         1 + COALESCE((SELECT max(x.number) FROM ledger.payouts x\n           WHERE x.tenant_id = o.tenant_id AND x.seller_id = o.seller_id), 0),\n         LEAST(o.amount_minor, ", ")\n  FROM owed o\n  WHERE o.amount_minor > 0 AND NOT EXISTS (\n    SELECT 1 FROM ledger.payouts x\n    WHERE x.tenant_id = o.tenant_id AND x.seller_id = o.seller_id\n      AND x.status = 'requested')\n  ORDER BY o.seller_id\n  ON CONFLICT DO NOTHING\n  RETURNING tenant_id, public_id\n)\nSELECT a.before, (SELECT count(*) FROM owed) AS sellers,\n       COALESCE((SELECT max(id) FROM seller), a.after_seller) AS last_seller,\n       (SELECT count(dbos.enqueue_workflow(\n          workflow_name => ", ",\n          queue_name => ", ",\n          positional_args => ARRAY[json_build_object('v', CAST(", " AS int),\n            'tenant', o.tenant_id, 'payout', o.public_id)],\n          workflow_id => 'payout:' || o.tenant_id || ':' || o.public_id))\n        FROM opened o) AS opened\n", "FROM a", ""},
 	Slots: []genrt.Slot{
+		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
@@ -717,7 +720,7 @@ var descOpenPayouts = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor
 		{Kind: genrt.SlotColPreds},
 		{Kind: genrt.SlotSelectGuardHaving},
 	},
-	ResultCols: []string{"before", "due", "opened"},
+	ResultCols: []string{"before", "sellers", "last_seller", "opened"},
 })
 
 func expandOpenPayoutsParams(dst *[]any, dialect genrt.Dialect, p OpenPayoutsParams) error {
@@ -725,6 +728,7 @@ func expandOpenPayoutsParams(dst *[]any, dialect genrt.Dialect, p OpenPayoutsPar
 	_ = p
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.Before)
+	*dst = append(*dst, p.AfterSeller)
 	*dst = append(*dst, p.Limit)
 	*dst = append(*dst, p.Released)
 	*dst = append(*dst, p.MaxMinor)
@@ -738,14 +742,15 @@ func expandOpenPayoutsParams(dst *[]any, dialect genrt.Dialect, p OpenPayoutsPar
 // sqlgen.Null for SQL NULL) or one forwarded from an earlier operation of the pipeline (a RowFuture's Arg, an
 // ExecFuture's LastInsertIDArg). An Arg field left unset fails the pipeline (sqlgen.ErrInvalidArgument).
 type OpenPayoutsPipelineParams struct {
-	TenantID int64
-	Before   *time.Time
-	Limit    int64
-	Released sqlgen.Arg[string]
-	MaxMinor int64
-	Workflow string
-	Queue    string
-	Version  int32
+	TenantID    int64
+	Before      *time.Time
+	AfterSeller int64
+	Limit       int64
+	Released    sqlgen.Arg[string]
+	MaxMinor    int64
+	Workflow    string
+	Queue       string
+	Version     int32
 }
 
 func expandOpenPayoutsPipelineParams(dst *[]any, dialect genrt.Dialect, p OpenPayoutsParams, h *genrt.Pipeline, fwd0 sqlgen.Arg[string]) error {
@@ -753,6 +758,7 @@ func expandOpenPayoutsPipelineParams(dst *[]any, dialect genrt.Dialect, p OpenPa
 	_ = p
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.Before)
+	*dst = append(*dst, p.AfterSeller)
 	*dst = append(*dst, p.Limit)
 	*dst = append(*dst, genrt.BindArg(h, "ledgerdb.OpenPayouts", "Released", fwd0))
 	*dst = append(*dst, p.MaxMinor)
@@ -773,7 +779,7 @@ func computeOpenPayoutsKey(p OpenPayoutsParams) (genrt.VariantKey, uint64, uint6
 	var orderSpec genrt.Order
 	var hasSeek bool
 	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
-	approxArgs := 12
+	approxArgs := 13
 	vk := genrt.MakeVariantKey(descOpenPayouts.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
@@ -791,11 +797,12 @@ func OpenPayoutsQuery(p OpenPayoutsParams) sqlgen.Query {
 func scanOpenPayoutsRow(scanner interface{ Scan(...any) error }, dst *Opened, colMask uint64) error {
 	_ = colMask
 	var item Opened
-	var scanBuf [3]any
+	var scanBuf [4]any
 	scanBuf[0] = &item.Before
-	scanBuf[1] = &item.Due
-	scanBuf[2] = &item.Opened
-	scanSlice := scanBuf[:3]
+	scanBuf[1] = &item.Sellers
+	scanBuf[2] = &item.LastSeller
+	scanBuf[3] = &item.Opened
+	scanSlice := scanBuf[:4]
 	if err := scanner.Scan(scanSlice...); err != nil {
 		return err
 	}
@@ -830,13 +837,14 @@ func (q *Queries) OpenPayouts(ctx context.Context, p OpenPayoutsParams) (Opened,
 
 func (pl *Pipeline) OpenPayouts(pa OpenPayoutsPipelineParams) *sqlgen.RowFuture[Opened] {
 	p := OpenPayoutsParams{
-		TenantID: pa.TenantID,
-		Before:   pa.Before,
-		Limit:    pa.Limit,
-		MaxMinor: pa.MaxMinor,
-		Workflow: pa.Workflow,
-		Queue:    pa.Queue,
-		Version:  pa.Version,
+		TenantID:    pa.TenantID,
+		Before:      pa.Before,
+		AfterSeller: pa.AfterSeller,
+		Limit:       pa.Limit,
+		MaxMinor:    pa.MaxMinor,
+		Workflow:    pa.Workflow,
+		Queue:       pa.Queue,
+		Version:     pa.Version,
 	}
 	vk, colMask, flagMask, approxArgs := computeOpenPayoutsKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)

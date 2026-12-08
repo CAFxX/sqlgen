@@ -168,7 +168,7 @@ const (
 	// TooManyReturns: the suborder has had orders.MaxReturns returns.
 	TooManyReturns
 	// ReturnOpen: a return of the suborder is open; another may follow once it is received or has
-	// expired.
+	// expired. (Of a request under a key that opened a return, ReturnUnder answers that one.)
 	ReturnOpen
 	// NotReturnable: a line is not one of the suborder, or fewer of its units are left than asked.
 	NotReturnable

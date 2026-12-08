@@ -58,20 +58,21 @@ func (o Ops) PostReleases(released sqlgen.Arg[string]) *sqlgen.RowFuture[int64] 
 	return o.pl.PostReleases(released, orders.Suborders(), int64(o.tenant))
 }
 
-// Opened is what a page of a payout run came to: the instant the run began, how many sellers were
-// due and how many payouts were opened (fewer when another run got there first).
+// Opened is what a page of a payout run came to: the instant the run began (Before), how many
+// sellers it looked at (Sellers, a full page of them when more may follow), the last of them
+// (LastSeller, which the next page goes on after) and how many payouts it opened.
 type Opened = ledgerdb.Opened
 
-// OpenPayouts queues the payouts, with their workflows, of at most limit sellers who are owed
-// something available, have no payout under way and have had none since before (nil: the first page
-// of a run). Every amount is what the seller has available, up to orders.MaxDueMinor. released is
-// what the same transaction released, a page of at most limit: after a full one nothing is opened,
-// for a page that follows may release more of the same sellers.
-func (o Ops) OpenPayouts(released sqlgen.Arg[string], before *time.Time,
+// OpenPayouts queues the next page of a payout run: of the next limit sellers by id after
+// afterSeller (0 for the first page), those who are owed something available and have no payout
+// under way get one, with its workflow, of all they have available up to orders.MaxDueMinor. before
+// is the instant of the run (nil for the first page, which says it). released is what the same
+// transaction released, a page of at most limit: after a full one nothing is opened and the run
+// stays where it was, for a page that follows may release more of the same sellers.
+func (o Ops) OpenPayouts(released sqlgen.Arg[string], before *time.Time, afterSeller int64,
 	limit int) *sqlgen.RowFuture[Opened] {
 	return o.pl.OpenPayouts(ledgerdb.OpenPayoutsPipelineParams{TenantID: int64(o.tenant),
-		Before:   before,
-		Released: released,
+		Before: before, AfterSeller: afterSeller, Released: released,
 		MaxMinor: orders.MaxDueMinor, Limit: int64(limit), Workflow: PayoutWorkflowName,
 		Queue: payments.QueueName, Version: payments.WorkflowInputVersion})
 }

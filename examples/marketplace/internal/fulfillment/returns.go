@@ -1,6 +1,7 @@
 package fulfillment
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -89,16 +90,22 @@ func (r Restock) array() string {
 	return "{" + strings.Join(elements, ",") + "}"
 }
 
-// RequestReturn queues the buyer's return of lines of the suborder, to reach the seller within
-// ReceiveWithin of now. It fails the pipeline when the buyer's suborder may not be returned now
-// (NotAllowed), has had orders.MaxReturns returns (TooManyReturns) or one is open (ReturnOpen), and
-// when a line is not one of the suborder or has fewer units left (NotReturnable). It needs READ
-// COMMITTED: each statement must see what the one whose row lock it waited for committed.
-func (o Ops) RequestReturn(buyer int64, suborder platform.PublicID, l ReturnLines) {
+// ErrKeyReused is the error of a request under a key that opened a return of other lines of the
+// suborder.
+var ErrKeyReused = errors.New("fulfillment: the idempotency key asked for another return")
+
+// RequestReturn queues the buyer's return of lines of the suborder under the key, to reach the
+// seller within ReceiveWithin of now. It fails the pipeline when the buyer's suborder may not be
+// returned now (NotAllowed), has had orders.MaxReturns returns (TooManyReturns), has one open or
+// one under the key (ReturnOpen), and when a line is not one of the suborder or has fewer units
+// left (NotReturnable). Whether the failure is of a repeat is what ReturnUnder reads. It needs
+// READ COMMITTED: each statement must see what the one whose row lock it waited for committed.
+func (o Ops) RequestReturn(buyer int64, suborder platform.PublicID, key orders.IdempotencyKey,
+	l ReturnLines) {
 	named := orders.SuborderNamed(suborder)
 	o.pl.LockReturnable(named, o.tenant, orders.OfBuyer(platform.TenantID(o.tenant), buyer)).
 		AssertFound().Label(labelReturnable)
-	o.pl.OpenReturn(int64(ReceiveWithin/time.Second), named, o.tenant).
+	o.pl.OpenReturn(int64(ReceiveWithin/time.Second), named, key.String(), o.tenant).
 		AssertFound().Label(labelNoneOpen)
 	o.pl.ReturnLines(named, l.lines, orders.Lines(), o.tenant).
 		AssertRows(int64(len(l.lines))).Label(labelUnits)
@@ -120,25 +127,30 @@ func (o Ops) ExpireReturn(id platform.PublicID) {
 	o.pl.ExpireReturn(o.tenant, id).AssertRows(1).Label(labelStep)
 }
 
-// OpenReturnReading is the future of the open return of a buyer's suborder.
-type OpenReturnReading struct {
-	row *sqlgen.RowFuture[fulfillmentdb.OpenRow]
+// UnderReading is the future of the return of a buyer's suborder asked for under a key.
+type UnderReading struct {
+	row *sqlgen.RowFuture[fulfillmentdb.UnderRow]
 }
 
-// Get returns the open return, the zero Return when none is: sql.ErrNoRows when the buyer has no
-// shipment of that name.
-func (r OpenReturnReading) Get() (Return, error) {
+// Get returns the return, the zero Return when nothing was asked under the key: sql.ErrNoRows when
+// the buyer has no shipment of that name, ErrKeyReused when the return is of other lines.
+func (r UnderReading) Get() (Return, error) {
 	row, err := r.row.Get()
-	if err != nil || row.PublicID == nil || row.ReceiveBy == nil {
+	switch {
+	case err != nil || row.PublicID == nil || row.Status == nil || row.ReceiveBy == nil:
 		return Return{}, err
+	case !row.Same:
+		return Return{}, ErrKeyReused
 	}
-	return Return{ID: *row.PublicID, Status: ReturnRequested, ReceiveBy: *row.ReceiveBy}, nil
+	return Return{ID: *row.PublicID, Status: ReturnStatus(*row.Status),
+		ReceiveBy: *row.ReceiveBy}, nil
 }
 
-// OpenReturnOf reads the open return of the buyer's suborder.
-func (o Ops) OpenReturnOf(buyer int64, suborder platform.PublicID) OpenReturnReading {
-	return OpenReturnReading{o.pl.OpenReturnOf(orders.SuborderNamed(suborder), o.tenant,
-		orders.OfBuyer(platform.TenantID(o.tenant), buyer))}
+// ReturnUnder reads the return of the buyer's suborder asked for under the key, with these lines.
+func (o Ops) ReturnUnder(buyer int64, suborder platform.PublicID, key orders.IdempotencyKey,
+	l ReturnLines) UnderReading {
+	return UnderReading{o.pl.ReturnUnder(l.lines, orders.SuborderNamed(suborder), key.String(),
+		o.tenant, orders.OfBuyer(platform.TenantID(o.tenant), buyer))}
 }
 
 // ReturnReading is the future of a Return.
@@ -162,9 +174,10 @@ func (o Ops) Return(seller int64, id platform.PublicID) ReturnReading {
 }
 
 // Release queues the release of at most limit suborders whose return window had ended at before
-// (nil: now) and that have no return open and no refund under way (held, a query with a column
-// suborder_id), and returns which they are, for the statement that posts their money
-// (ledger.Ops.PostReleases). A released suborder is never returned again. It needs READ COMMITTED.
+// (nil: now) and that have no return open and are not held for their money (held, a query with a
+// column suborder_id: payments.HeldSuborders), and returns which they are, for the statement that
+// posts their money (ledger.Ops.PostReleases). A released suborder is never returned again. It
+// needs READ COMMITTED.
 func (o Ops) Release(before *time.Time, held sqlgen.Query, limit int) sqlgen.Arg[string] {
 	locked := o.pl.LockReleasable(o.tenant, before, held, int64(limit)).Arg()
 	return o.pl.Release(o.tenant, locked, held).Arg()

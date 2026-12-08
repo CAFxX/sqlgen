@@ -361,10 +361,10 @@ it (an order line cannot point at a listing of another marketplace).
   tenant, and a bulk statement is an upsert by it; a single-entity registration (a party, a seller) is
   duplicate-guarded instead: the repeat fails on the unique key and the caller reads the row. The keys: `external_ref`
   of a party, slug of a product, `seller_sku` of a listing, `(tenant, buyer, idempotency_key)` plus a request
-  fingerprint (SHA-256 of the revision, the coupon and the amount) for a checkout, the provider event id for a
-  notification, `payment:<id>:authorize`, `capture` or `void` for the calls to a provider, `pay:<tenant>:<payment>`
-  for an order's workflow (7.9). A retried bulk import returns the same ids
-  (`TestImportsAreIdempotent`).
+  fingerprint (SHA-256 of the revision, the coupon and the amount) for a checkout, `(tenant, suborder, key)` for a
+  return request (a repeat is compared by its lines), the provider event id for a notification,
+  `payment:<id>:authorize`, `capture` or `void` for the calls to a provider, `pay:<tenant>:<payment>` for an order's
+  workflow (7.9). A retried bulk import returns the same ids (`TestImportsAreIdempotent`).
 - **Retries** (a client that repeats a write after a lost answer; `platform.DB.Write`'s own retry reruns a
   transaction that rolled back, so it repeats nothing): a price change to the price in force changes nothing and
   records no audit entry; a receipt or adjustment with a reference already told is refused (`DuplicateReference`),
@@ -405,7 +405,7 @@ rule is enforced by one of three things, and it is said which:
   different accounts of the chart (so every journal balances), naming a seller exactly when one of them is a
   seller's, and a posting that names a seller and a suborder naming that suborder's seller (a composite foreign
   key), one shipment per suborder, of its seller, with the parcel and instants of its state (only a shipped one has a
-  return window or is released), at most `orders.MaxReturns` returns of a suborder and one of them open, one payout of
+  return window or is released), one return of a suborder open and one under a key, one payout of
   a seller under way and its payouts numbered each number once, one refund per cause, what a payment has refunded
   within what it captured, at most one open price period per listing, at most one open cart per
   buyer and 100 lines per cart, one order per cart and per buyer's key, the totals of each order, suborder and line
@@ -429,13 +429,15 @@ rule is enforced by one of three things, and it is said which:
   each suborder's total split into the commission of the marketplace's rate and the rest, that a shipment is shipped
   or canceled once, by its seller, with its units leaving the shelf or the promise and the refund opened in the same
   transaction, that a refund ends once and a refunded one reverses its share of what the capture posted, that no more
-  units come back than were bought, that a seller's money is released once, after the window, with nothing of the
-  suborder left to refund, and is not taken back after, that a payout is of what is available and is posted once, that a
-  price changes only by ending the open period and starting the next (so that the periods of a listing never overlap),
-  that every asking price written has its period (sellers cannot write one without `pricing.FollowAskingPrices`), that a
-  cart's counter is its lines and every change moves its revision on, that an order is placed only of the cart the buyer
-  saw, of lines on sale and priced, with its stock held and its coupon redeemed, and that an order's totals are the sums
-  of its suborders' and lines'. Each is a conditional `INSERT`/`UPDATE ... WHERE`, a CTE that writes the rows and moves
+  units come back than were bought and no suborder has more than `orders.MaxReturns` returns (each is counted on
+  its shipment, whose constraint holds the count), that a seller's money is released once, after the window, with
+  nothing of the suborder left to refund, and is not taken back after, that a payout is of what is available and is
+  posted once, that a price changes only by ending the open period and starting the next (so that the periods of a
+  listing never overlap), that every asking price written has its period (sellers cannot write one without
+  `pricing.FollowAskingPrices`), that a cart's counter is its lines and every change moves its revision on, that an
+  order is placed only of the cart the buyer saw, of lines on sale and priced, with its stock held and its coupon
+  redeemed, and that an order's totals are the sums of its suborders' and lines'. Each is a conditional
+  `INSERT`/`UPDATE ... WHERE`, a CTE that writes the rows and moves
   their counter or balance in the same statement, or a guard statement under a lock, with the row count asserted; the
   tests prove them against random histories and real concurrent transactions (`TestCountersAreTheNumberOfRows`,
   `TestRedemptionCountersAreTheRedemptions`, `TestTheLedgerReplaysToTheBalances`,
@@ -1003,7 +1005,8 @@ became of a workflow: it reads the application's own tables, which say it whatev
   is safe beside a live workflow. What remains is reported and tried again by the next pass, at Error
   what needs a person (`Finding.NeedsPerson`: money held or moved that the record does not settle, such as
   `app.ErrUnconfirmed`, a payment still `capturing`, whose money may have been taken, money sent back or out and not
-  recorded, `app.ErrUnrecorded`, a failed payout, or an overdue shipment not canceled), else at Warn.
+  recorded, `app.ErrUnrecorded`, a failed payout, an overdue shipment not canceled, or a payout run that stopped at
+  its limit), else at Warn.
 - **Declined refunds** are reported at Error on every pass until a person, having paid the buyer some other way or
   decided not to, says so (as the operator, `UPDATE payments.refunds SET resolution = '...'`). The money of its suborder
   is not released to the seller, resolved or not (7.13, 15).
@@ -1088,22 +1091,30 @@ requested -> received          (the seller says the units arrived: restock, refu
 ```
 
 - `app.Fulfillment.RequestReturn` (a line is a listing and a quantity) is refused for units not bought or already
-  received back, while a return of the suborder is open (`ReturnOpen`, with that one: a repeat of a request gets it),
-  and after `orders.MaxReturns` (3) of them, expired ones included, which bounds the histories of the order and
-  payment (`orders.MaxOrderEvents`, `payments.MaxEvents`).
+  received back, while a return of the suborder is open (`ReturnOpen`), and after `orders.MaxReturns` (3) of them,
+  expired ones included, which bounds the histories of the order and payment (`orders.MaxOrderEvents`,
+  `payments.MaxEvents`). The request carries the buyer's key, kept on the return and unique per suborder: a repeat is
+  answered with that return as it stands, also once it ended or the window did, and other lines under the key are
+  `fulfillment.ErrKeyReused`.
 - `ReceiveReturn` records the receipt, which listings go back on the shelf (`inventory.Ops.Restock`) and opens the
   refund of the units' money, one round trip. A line's money for its first n returned units is
   `floor(total * n / quantity)`, so any split of a line's units refunds exactly its total. The full price is refunded:
   no restocking fee and no return shipping.
 - **Release.** What is still pending for the seller of a suborder moves to available (journal `release:<suborder>`)
-  once its window has ended with no return of it open and no refund of it requested or declined.
+  once its window has ended with no return of it open and no refund of it requested or declined. A declined refund
+  holds it even once resolved, and nothing releases it until the operator's tools of stage 5's PR 4 (15).
   It is permanent (`shipments.released_at`): no return is accepted after it, also one asked just before the window
   ended that waited for the shipment's row. The release skips a shipment held by another transaction.
 - **Payout run** (`app.Payments.PayOut`, `PayOutAll`; a worker with a control plane makes one as it starts and every
   `PayoutEvery`, 24h): a transaction, one round trip, releases at most a page and, once a page of releases is not
-  full, opens a payout of what is available to each of at most a page of sellers that have none under way, with its
-  workflow. Its number (the seller's payouts so far plus one) is read with the balance, so that a run that did not
-  see another's payout opens one of the same number, which the unique key refuses.
+  full, takes the next page of sellers by id (a keyset over those ever owed something available, reading their
+  postings only) and opens a payout of what is available to each that has none under way, with its workflow. So a
+  run pays a seller once at most. Its number (the seller's payouts so far plus one) is read with the balance, so that
+  a run that did not see another's payout opens one of the same number, which the unique key refuses.
+- A run makes at most `app.MaxRunPages` (10 000) pages of a marketplace, then fails with `app.ErrRunCapped`, which is
+  logged at Error. What it released and opened is done and the next run goes on with the releases, but takes the
+  sellers from the first again: those past its last page are never reached until the page is larger (the worker's is
+  100, so a million sellers).
 - A payout is `requested` until the provider's word ends it as `paid` (journal `payout:<payout>`) or `failed`
   (nothing is posted; a later run tries again, and it is logged at Error). `AdvancePayout` asks under the key
   `payout:<id>`, so the money is sent once. A payout is at most `orders.MaxDueMinor`; the rest follows.
@@ -1242,9 +1253,11 @@ client of the modules, not a shortcut around them.
 - **Closing a dispute**, or a declined refund, is an `UPDATE` by the operator (7.10). An operator's tool, and who may
   use it, would come with the ledger's corrections (stage 5). A suborder with a declined refund is never released,
   resolved or not: the buyer may have been paid by hand, and then the seller is not owed that money. Telling the two
-  apart, posting the correction and releasing the rest need that tool.
+  apart, posting the correction and releasing the rest need that tool, and until it exists (stage 5, PR 4) nothing
+  releases such a suborder.
 - **Balances** are summed from all of a seller's postings at each payout run, whose cost grows with the history; a
-  kept balance waits for a measured need.
+  kept balance waits for a measured need. A run looks at every seller ever owed something, and stops at
+  `app.MaxRunPages` pages of them (7.13).
 - **A seller whose payouts keep failing** is tried by every run, each logged at Error; there is no backoff or block.
 - **Plan caching on the wire path**: the single-round-trip path plans every statement every time (7.5). Either sqlgen
   adds prepared-statement reuse to `pgxwire`, or the heaviest reads become plain prepared queries inside a
