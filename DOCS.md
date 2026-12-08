@@ -423,6 +423,7 @@ statements:
 - the `WHERE` keyword is outside every block;
 - every `OR` branch of the condition has an `AND` operand that is outside every block, joined to adjacent blocks by `AND` (no block may add an `OR` beside it), and that names a column outside any subquery: `TRUE`, `1 = 1`, `id = id` or a condition only inside comments or strings do not count;
 - nor does an operand that goes through a composed `sqlgen.Query`, a cursor, or a `WITH` query or derived table that has blocks, nor, when the write joins tables, a comparison of columns with columns (a join condition);
+- an alias that has blocks or composed queries behind it counts against the query that declares it and the queries inside it, not against another query's own alias of the same name (`c.id` in a second `WITH` query);
 - a write that joins tables also ties its filter to each table it changes: a restricting condition on `<table or alias>.<column>`, or the `ON` clause of an inner join naming it, outside the blocks;
 - the text that leaving a block out, or putting it in, places side by side reads as it does apart: `1{?A:0}` would be `10`, `-{?A: 0 }-` a comment (a space between them is enough);
 - a `MERGE` always counts as unfiltered, and SQL the analysis cannot read (a MySQL `/*! ... */` comment, say) is refused.
