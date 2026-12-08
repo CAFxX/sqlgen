@@ -59,7 +59,10 @@ Target Go version: **Go 1.27+** (matches `go.mod`)
 │   ├── model.go                        # Shared data model: QueryDescriptor, PipelineOp, PipelineCond and their parts
 │   ├── runtime.go                      # Pools, VariantKey, Order/Seek, errors, descriptor registration, Query
 │   ├── sql_stream.go                   # Single-strings.Builder SQL renderer (BuildComposedSQL, renderPipelineBatch)
-│   ├── cache.go                        # 16-shard Two-Tier W-TinyLFU + SLRU StmtCache, ManagedStmt, TxStmtCache
+│   ├── cache.go                        # 16-shard Two-Tier StmtCache: options, lookup, Query/Exec, stats
+│   ├── cache_policy.go                 # W-TinyLFU + SLRU admission, promotion and eviction
+│   ├── cache_batch.go                  # Batch row limits and chunk-size planning
+│   ├── tx_stmt_cache.go                # ManagedStmt, TxStmtCache
 │   ├── pipeline.go                     # Pipeline and its state
 │   ├── queue.go, future.go,            # Queueing, futures, If/Then/Else, conditions
 │   │   if_chain.go, cond.go
@@ -802,7 +805,7 @@ func formatSeekSQL(b *strings.Builder, dialect Dialect, paramIndex *int, numBuf 
 
 ---
 
-## 7. 16-Shard Two-Tier W-TinyLFU + SLRU Statement Cache (`genrt/cache.go`)
+## 7. 16-Shard Two-Tier W-TinyLFU + SLRU Statement Cache (`genrt/cache.go`, `cache_policy.go`, `cache_batch.go`, `tx_stmt_cache.go`)
 
 ### 7.1. 4-Bit `tinyLFUSketch` Implementation
 ```go
@@ -982,7 +985,7 @@ Applications whose tests pin sqlgen's behaviour; they are not documentation.
 
 ### 12.1. Six Engineering Verification Oracles
 1. **AST & Static Invariant Gate (`TestSingleStringsBuilderASTAudit`)**:
-   - Parse `genrt`'s `model.go`, `runtime.go`, `sql_stream.go`, `cache.go`, `pipeline.go` and the files split from it (`cond.go`, `conn.go`, `exec.go`, `flush.go`, `future.go`, `if_chain.go`, `queue.go`, `tx_retry.go`, `wire_errors.go`), `generator.go`, and all generated `*_gen.go` files using `go/parser` and `go/ast`.
+   - Parse `genrt`'s `model.go`, `runtime.go`, `sql_stream.go`, `cache.go`, `pipeline.go` and the files split from those two (`cache_batch.go`, `cache_policy.go`, `tx_stmt_cache.go`, `cond.go`, `conn.go`, `exec.go`, `flush.go`, `future.go`, `if_chain.go`, `queue.go`, `tx_retry.go`, `wire_errors.go`), `generator.go`, and all generated `*_gen.go` files using `go/parser` and `go/ast`.
    - Assert `reflect` is never imported.
    - Assert `strings.Builder` is instantiated ONLY inside `BuildComposedSQL` (1) and `renderPipelineBatch` (1).
    - Assert `fmt.Sprintf`, `strings.Join`, and `bytes.Buffer` are never called in `genrt/sql_stream.go`.
