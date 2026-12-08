@@ -888,7 +888,9 @@ The invariants (the amount the buyer saw, one capture, nothing concluded from si
 events, stock and coupon given back exactly once, no money for a hold that had run out) are checked after every
 action of seeded random interleavings of workers, provider faults, repeated and reordered notifications, elapsed
 windows and holds and their sweeps, backorders among the orders, including a step that overtakes
-another between its provider call and its record (`TestPaymentsHoldUnderAnyInterleaving`).
+another between its provider call and its record (`TestPaymentsHoldUnderAnyInterleaving`). Races are forced, not left
+to the scheduler: a transaction of the test holds the row they all write until every participant waits for it, workers
+and deliveries on a payment, and the sweep and a checkout against securing and canceling on an item's stock.
 
 **Not built yet** (stage 4, second part): nothing calls `Advance` on its own. Until the durable workflow exists, a
 payment moves only when a caller or a notification moves it: an unpaid order keeps its coupon, and its holds run out

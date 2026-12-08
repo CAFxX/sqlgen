@@ -87,6 +87,15 @@ func (w *till) through(p payments.Provider) *app.Payments {
 // sell checks out units of the items (by index) for a new buyer.
 func (w *till) sell(t testing.TB, code string, buys map[int]int64) sale {
 	t.Helper()
+	sold := w.shopper(t, code, buys)
+	sold.Placed = get(w.a.Checkout(ctx, w.Tenant, sold.buyer, sold.request))(t)
+	w.sales = append(w.sales, sold)
+	return sold
+}
+
+// shopper is a new buyer about to check out units of the items: the sale, short of its order.
+func (w *till) shopper(t testing.TB, code string, buys map[int]int64) sale {
+	t.Helper()
 	buyer := w.Party(t, fmt.Sprint("buyer ", len(w.sales)))
 	var lines []cartLine
 	for i, n := range buys {
@@ -94,12 +103,9 @@ func (w *till) sell(t testing.TB, code string, buys map[int]int64) sale {
 	}
 	w.fill(t, buyer, lines...)
 	r := w.ask(t, buyer, fmt.Sprint("sale-", len(w.sales)), code)
-	placed := get(w.a.Checkout(ctx, w.Tenant, buyer, r))(t)
-	sold := sale{Placed: placed, buyer: buyer, request: r, shown: r.Due(), coupon: code,
-		buys: buys, zero: r.Due().Minor() == 0,
+	return sale{buyer: buyer, request: r, shown: r.Due(), coupon: code, buys: buys,
+		zero:      r.Due().Minor() == 0,
 		reference: fmt.Sprintf("checkout:%d:sale-%d", buyer, len(w.sales))}
-	w.sales = append(w.sales, sold)
-	return sold
 }
 
 func (w *till) intent(t testing.TB, id platform.PublicID) (payments.Intent, []payments.Event) {
@@ -999,51 +1005,100 @@ func TestNotificationsAreVerifiedBeforeAnythingIsStored(t *testing.T) {
 
 // ---- Concurrency ----
 
-// Any number of workers and deliveries at once: one capture, one event per change.
+// held runs the participants while a transaction of the test holds the row that lock selects, each
+// started once those before it wait for that row (directly or behind one another), and lets them go
+// only when all wait: they are then in the middle of their writes together, whatever the machine.
+// One that ends without waiting fails the test, as does any that fails.
+func (w *till) held(t *testing.T, lock string, args []any, participants ...func() error) {
+	t.Helper()
+	tx, pid := testpg.BeginScoped(t, w.DB(), w.Tenant, nil)
+	if err := tx.QueryRow(lock, args...).Scan(new(int)); err != nil {
+		t.Fatalf("%s: %v", lock, err)
+	}
+	done := make(chan error, len(participants))
+	for i, participant := range participants {
+		go func() { done <- participant() }()
+		testpg.WaitBlockedBy(t, w.DB(), pid, i+1, done)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	for range participants {
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// intentLock selects the payment's row, which every change of it writes first.
+const intentLock = `SELECT 1 FROM payments.intents
+	WHERE tenant_id = $1 AND public_id = $2 FOR UPDATE`
+
+// Any number of workers and deliveries at once: one capture, one event per change. At every step
+// all of them are held in the middle of the change, each having read the payment as it was.
 func TestRacingWorkersAndNotificationsTakeTheMoneyOnce(t *testing.T) {
 	t.Parallel()
 	w := newTill(t)
-	for round := range 3 {
-		sent := len(w.fake.Mail())
+	for _, refused := range []bool{false, true} { // the capture
 		s := w.sell(t, "TENOFF", map[int]int64{0: 1, 1: 1})
-		if round == 2 {
-			w.fake.Script(func(op fakepay.Op, _ platform.PublicID) fakepay.Fault {
-				if op == fakepay.Capture {
-					return fakepay.Decline
-				}
-				return fakepay.OK
-			})
-		}
-		deliver := func() error {
-			for _, m := range w.fake.Mail()[sent:] { // this payment's
-				if _, err := w.pay.Notify(ctx, w.Tenant, m.Body, m.Signature); err != nil {
-					return err
-				}
+		// lost has a worker's call answered and the answer lost: the provider has acted and
+		// notifies, and the payment does not know yet.
+		lost := func() fakepay.Message {
+			t.Helper()
+			w.fake.Script(func(fakepay.Op, platform.PublicID) fakepay.Fault { return fakepay.Lost })
+			if _, err := w.pay.Advance(ctx, w.Tenant, s.Payment); !errors.Is(err,
+				fakepay.ErrNoAnswer) {
+				t.Fatal(err)
 			}
-			return nil
+			w.fake.Script(nil)
+			mail := w.fake.Mail()
+			return mail[len(mail)-1]
 		}
-		for _, err := range testpg.Together(8, func(i int) error {
-			for range payments.MaxEvents {
-				if i%2 == 1 {
-					if err := deliver(); err != nil {
-						return err
+		// race has four workers, and four deliveries of the news if there is any, make the change
+		// to want at once.
+		race := func(want payments.Status, news ...fakepay.Message) {
+			t.Helper()
+			before, _ := w.intent(t, s.Payment)
+			var all []func() error
+			for range 4 {
+				all = append(all, func() error {
+					got, err := w.pay.Advance(ctx, w.Tenant, s.Payment)
+					if err == nil && got.Status != want {
+						err = fmt.Errorf("a worker ends at %s, want %s", got.Status, want)
 					}
-				}
-				in, err := w.pay.Advance(ctx, w.Tenant, s.Payment)
-				if err != nil {
 					return err
-				}
-				if in.Status.Final() {
-					return deliver()
+				})
+				for _, m := range news {
+					all = append(all, func() error {
+						d, err := w.pay.Notify(ctx, w.Tenant, m.Body, m.Signature)
+						if err == nil && d.Outcome == payments.Rejected {
+							err = fmt.Errorf("rejected: %+v", d)
+						}
+						return err
+					})
 				}
 			}
-			return fmt.Errorf("payment not final")
-		}) {
-			if err != nil {
-				t.Fatalf("round %d: %v", round, err)
+			w.held(t, intentLock, []any{w.Tenant, s.Payment}, all...)
+			after, _ := w.intent(t, s.Payment)
+			if after.Status != want || after.Version != before.Version+1 {
+				t.Fatalf("from %s at %d to %s at %d, want one change to %s", before.Status,
+					before.Version, after.Status, after.Version, want)
 			}
+			w.check(t)
 		}
-		w.check(t)
+		race(payments.Authorized, lost())
+		race(payments.Capturing)
+		if !refused {
+			race(payments.Captured, lost())
+			continue
+		}
+		w.fake.Script(func(op fakepay.Op, _ platform.PublicID) fakepay.Fault {
+			if op == fakepay.Capture {
+				return fakepay.Decline
+			}
+			return fakepay.OK
+		})
+		race(payments.Failed)
 		w.fake.Script(nil)
 	}
 }
@@ -1052,35 +1107,112 @@ func TestRacingWorkersAndNotificationsTakeTheMoneyOnce(t *testing.T) {
 func TestConcurrentRedeliveriesApplyOnce(t *testing.T) {
 	t.Parallel()
 	w := newTill(t)
-	for round := range 4 {
+	for _, approve := range []bool{true, false} {
 		s := w.sell(t, "TENOFF", map[int]int64{0: 1})
 		w.fake.Script(func(fakepay.Op, platform.PublicID) fakepay.Fault { return fakepay.Pend })
 		w.advance(t, s)
-		w.fake.Resolve(s.Payment, round%2 == 0)
+		w.fake.Resolve(s.Payment, approve)
 		mail := w.fake.Mail()
 		m := mail[len(mail)-1]
 		got := make([]payments.Delivery, 8)
-		for _, err := range testpg.Together(len(got), func(i int) (err error) {
-			got[i], err = w.pay.Notify(ctx, w.Tenant, m.Body, m.Signature)
-			return err
-		}) {
-			if err != nil {
-				t.Fatal(err)
+		all := make([]func() error, len(got))
+		for i := range all {
+			all[i] = func() (err error) {
+				got[i], err = w.pay.Notify(ctx, w.Tenant, m.Body, m.Signature)
+				return err
 			}
 		}
+		w.held(t, intentLock, []any{w.Tenant, s.Payment}, all...)
 		first := 0
 		for _, d := range got {
 			if d.Outcome != payments.Applied {
-				t.Errorf("round %d: %+v", round, d)
+				t.Errorf("approve %v: %+v", approve, d)
 			}
 			if !d.Duplicate {
 				first++
 			}
 		}
 		if first != 1 {
-			t.Errorf("round %d: %d deliveries were first", round, first)
+			t.Errorf("approve %v: %d deliveries were first", approve, first)
 		}
 		w.check(t)
+	}
+}
+
+// The sweep of expired holds and a checkout of the same item and coupon, racing the step that
+// secures a payment's units or cancels its order: all three wait for the item's stock, in each of
+// three orders (which put every two of them both ways round), and every one of them is done, the
+// books are exact, and the server detects no deadlock (the retrying Write would hide one).
+func TestTheSweepAndACheckoutRaceTheStepsOfAPayment(t *testing.T) {
+	t.Parallel()
+	d := testpg.Fresh(t) // a database of its own: it counts its deadlocks alone
+	t.Run("races", func(t *testing.T) {
+		for _, tc := range []struct {
+			name              string
+			authorized, lapse bool
+			want              payments.Status
+		}{
+			// The sweep ends another order's hold of the item.
+			{"secure", true, false, payments.Capturing},
+			// The sweep ends the very hold that the step is about.
+			{"secure a lapsed hold", true, true, payments.Voided},
+			{"cancel", false, true, payments.Expired},
+		} {
+			for first := range 3 {
+				t.Run(fmt.Sprintf("%s/order %d", tc.name, first), func(t *testing.T) {
+					t.Parallel()
+					w := tillIn(t, shopIn(t, d, nil))
+					s := w.sell(t, "TENOFF", map[int]int64{0: 2})
+					if tc.authorized {
+						w.advance(t, s)
+					} else {
+						w.overdue(t, s)
+					}
+					due := s
+					if tc.lapse {
+						w.lapse(t, s)
+					} else {
+						due = w.sell(t, "", map[int]int64{0: 1})
+						w.lapse(t, due)
+					}
+					next := w.shopper(t, "TENOFF", map[int]int64{0: 1})
+					sweep := func() error {
+						return w.db.Write(ctx, w.Tenant, func(p *sqlgen.Pipeline) error {
+							inventory.In(p, w.Tenant).ExpireDue(inventory.MaxPage)
+							return nil
+						})
+					}
+					step := func() error {
+						got, err := w.pay.Advance(ctx, w.Tenant, s.Payment)
+						if err == nil && got.Status != tc.want {
+							err = fmt.Errorf("the step ends at %s, want %s", got.Status, tc.want)
+						}
+						return err
+					}
+					checkout := func() (err error) {
+						next.Placed, err = w.a.Checkout(ctx, w.Tenant, next.buyer, next.request)
+						return err
+					}
+					all := []func() error{sweep, step, checkout}
+					w.held(t, `SELECT 1 FROM inventory.stock_items s JOIN sellers.listings l
+							ON l.tenant_id = s.tenant_id AND l.variant_id = s.variant_id
+							AND l.seller_id = s.seller_id
+						WHERE l.id = $1 FOR UPDATE OF s`, []any{w.items[0].listing},
+						slices.Concat(all[first:], all[:first])...)
+					w.sales = append(w.sales, next)
+					w.check(t)
+					var held int
+					if err := w.super.QueryRow(`SELECT count(*) FROM inventory.reservations
+						WHERE tenant_id = $1 AND holder = $2 AND status = 'active'`, w.Tenant,
+						due.reference).Scan(&held); err != nil || held != 0 {
+						t.Errorf("%d holds that had run out remain (%v)", held, err)
+					}
+				})
+			}
+		}
+	})
+	if n := d.Deadlocks(t, platform.RoleApp); n > 0 {
+		t.Errorf("%d deadlocks detected by the server", n)
 	}
 }
 
