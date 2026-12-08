@@ -2919,7 +2919,7 @@ func TestStmtCacheConcurrentAdversarialStress(t *testing.T) {
 }
 
 // Regression tests for defects found by executing the rendered pipeline SQL on real PostgreSQL and
-// CockroachDB (integration/wire_pg_test.go). They pin the SQL shape so a regression fails without a
+// CockroachDB (internal/integration/wire_pg_test.go). They pin the SQL shape so a regression fails without a
 // database.
 
 func renderPipelineOp(t *testing.T, dialect Dialect, desc *QueryDescriptor, in RenderInput, dec OpDecorators) string {

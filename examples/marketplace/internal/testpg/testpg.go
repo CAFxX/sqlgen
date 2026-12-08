@@ -28,7 +28,7 @@ import (
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/seed"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/tenants"
-	"github.com/CAFxX/sqlgen/pgxwire"
+	"github.com/CAFxX/sqlgen/wire/pgxwire"
 )
 
 // EnvDSN names the environment variable that holds the superuser DSN of the PostgreSQL server.

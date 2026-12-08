@@ -41,7 +41,7 @@ func placeholderCount(sql string, dollar bool) int {
 func TestPlanArgsMatchPlaceholdersInEveryRepoConfig(t *testing.T) {
 	t.Parallel()
 	var files []string
-	for _, g := range []string{"../../examples/*/sqlgen.yaml", "../../integration/*/sqlgen.yaml", "../../integration/xpkg/*/sqlgen.yaml",
+	for _, g := range []string{"../../examples/*/sqlgen.yaml", "../../internal/integration/*/sqlgen.yaml", "../../internal/integration/xpkg/*/sqlgen.yaml",
 		"../../internal/*/testdata/*/sqlgen.yaml"} {
 		m, _ := filepath.Glob(g)
 		files = append(files, m...)

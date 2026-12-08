@@ -10,7 +10,7 @@ import (
 // The assertion and condition guards are CTEs with side effects (an error, set_config). PostgreSQL
 // removes a CTE whose output the statement never uses, so EVERY guard must be referenced by the final
 // SELECT of EVERY statement shape: verb x result columns x assertion x condition(s) x branch gates.
-// This test pins that structurally; the real-engine matrix (integration/wire_guard_test.go) proves the
+// This test pins that structurally; the real-engine matrix (internal/integration/wire_guard_test.go) proves the
 // planner honours it.
 
 var guardCTERe = regexp.MustCompile(`, (_sqlgen_(?:chk|cond|x\d+|l\d+)) AS \(`)

@@ -21,7 +21,9 @@ import (
 //	//sqlgen:serial <reason>
 //
 // testModules names every module of the repository, so that a walk that misses one fails.
-var testModules = []string{".", "examples/marketplace", "integration", "mysqlwire", "pgxwire", "verify"}
+var testModules = []string{
+	".", "cmd/sqlgen-verify", "examples/marketplace", "internal/integration", "wire/mysqlwire", "wire/pgxwire",
+}
 
 const serialDirective = "//sqlgen:serial"
 

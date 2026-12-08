@@ -10,7 +10,7 @@ import (
 )
 
 // Value forwarding on the sequential path (SQLite): the semantics the wire paths are compared against
-// (integration/wire_*_test.go).
+// (internal/integration/wire_*_test.go).
 
 func TestForwardSequential(t *testing.T) {
 	t.Parallel()

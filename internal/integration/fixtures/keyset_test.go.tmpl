@@ -1,0 +1,35 @@
+package integration
+
+// Binds the generated keyset-over-a-join package <%.Pkg%> to the engine-agnostic cases of keyset_join_test.go.
+
+import (
+	"context"
+	"database/sql"
+
+	"github.com/CAFxX/sqlgen/internal/integration/<%.Pkg%>"
+)
+
+func ksCases<%.Title%>(db *sql.DB) []ksCase {
+	q := <%.Pkg%>.New(db)
+<%- range $s := ksStatements%>
+	<%$s.Var%> := func(ctx context.Context, terms []ksTerm, limit int64) func() ([]string, error) {
+		cols := []<%$.Pkg%>.<%$s.Name%>OrderCol{<%range $i, $c := $s.Cols%><%if $i%>, <%end%><%$.Pkg%>.<%$s.Name%>OrderBy<%$c.Field%><%end%>}
+		var ts []<%$.Pkg%>.<%$s.Name%>OrderTerm
+		for _, t := range terms {
+			if t.desc {
+				ts = append(ts, cols[t.col].Desc())
+			} else {
+				ts = append(ts, cols[t.col].Asc())
+			}
+		}
+		return ksPage(func(after <%$.Pkg%>.<%$s.Name%>Seek, order <%$.Pkg%>.<%$s.Name%>Order, limit int64) ([]<%$.Pkg%>.<%$s.Name%>Row, error) {
+			return q.<%$s.Name%>(ctx, <%$.Pkg%>.<%$s.Name%>Params{After: after, Sort: order, Limit: limit})
+		}, <%$.Pkg%>.<%$s.Name%>OrderOf(ts...), <%$.Pkg%>.<%$s.Name%>SeekAfter, limit)
+	}
+<%- end%>
+	return []ksCase{
+<%- range $s := ksStatements%>
+		{name: "<%$s.Label%>", cols: []string{<%range $i, $c := $s.Cols%><%if $i%>, <%end%>"<%$c.Name%>"<%end%>}, open: <%$s.Var%>},
+<%- end%>
+	}
+}

@@ -233,8 +233,9 @@ func TestPostgres18JobRunsEverySuiteAtOnce(t *testing.T) {
 		}
 	}
 	slices.Sort(suites)
-	if want := []string{"examples/marketplace", "integration", "pgxwire", "verify"}; !slices.Equal(suites, want) {
-		t.Errorf("make test-postgres18 tests %v, want %v:\n%s", suites, want, out)
+	wantSuites := []string{"cmd/sqlgen-verify", "examples/marketplace", "internal/integration", "wire/pgxwire"}
+	if !slices.Equal(suites, wantSuites) {
+		t.Errorf("make test-postgres18 tests %v, want %v:\n%s", suites, wantSuites, out)
 	}
 	if !strings.Contains(string(out), " -k ") {
 		t.Errorf("a failing suite must not stop the others (make -k):\n%s", out)
@@ -456,8 +457,8 @@ func TestWireDriversAreGatedPerEngine(t *testing.T) {
 				t.Fatalf("%v: %s", err, out)
 			}
 			for _, engine := range strings.Split(c.engines, ",") {
-				run := fmt.Sprintf("cd %s && SQLGEN_ENGINES=%s go test", c.module, engine)
-				gate := fmt.Sprintf(`if [ -n "%s" ]; then cd %s && ../scripts/covgate.sh cover.out 90 %s;`, engine, c.module, c.module)
+				run := fmt.Sprintf("cd wire/%s && SQLGEN_ENGINES=%s go test", c.module, engine)
+				gate := fmt.Sprintf(`if [ -n "%s" ]; then cd wire/%s && ../../scripts/covgate.sh cover.out 90 %s;`, engine, c.module, c.module)
 				if strings.Count(string(out), run) != 1 || strings.Count(string(out), gate) != 1 || strings.Index(string(out), run) > strings.Index(string(out), gate) {
 					t.Errorf("%s: want one test run of %s followed by its own coverage gate in:\n%s", c.engines, engine, out)
 				}

@@ -4,8 +4,8 @@ go 1.27
 
 require (
 	github.com/CAFxX/sqlgen v0.0.0
-	github.com/CAFxX/sqlgen/pgxwire v0.0.0
-	github.com/CAFxX/sqlgen/verify v0.0.0-00010101000000-000000000000
+	github.com/CAFxX/sqlgen/cmd/sqlgen-verify v0.0.0-00010101000000-000000000000
+	github.com/CAFxX/sqlgen/wire/pgxwire v0.0.0
 	github.com/jackc/pgx/v5 v5.13.0
 )
 
@@ -32,6 +32,6 @@ require (
 
 replace github.com/CAFxX/sqlgen => ../..
 
-replace github.com/CAFxX/sqlgen/pgxwire => ../../pgxwire
+replace github.com/CAFxX/sqlgen/wire/pgxwire => ../../wire/pgxwire
 
-replace github.com/CAFxX/sqlgen/verify => ../../verify
+replace github.com/CAFxX/sqlgen/cmd/sqlgen-verify => ../../cmd/sqlgen-verify

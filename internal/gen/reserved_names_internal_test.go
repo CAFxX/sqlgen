@@ -37,7 +37,8 @@ func TestReservedNamesCoverGeneratedLocals(t *testing.T) {
 	if err != nil || len(configs) == 0 {
 		t.Fatalf("no example configs found: %v", err)
 	}
-	configs = append(configs, "../../integration/pgq/sqlgen.yaml", "../../integration/myq/sqlgen.yaml")
+	configs = append(configs, "../../internal/integration/pgq/sqlgen.yaml",
+		"../../internal/integration/myq/sqlgen.yaml")
 	missing := map[string][]string{}
 	for _, cfgPath := range configs {
 		data, err := os.ReadFile(cfgPath)

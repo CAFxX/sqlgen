@@ -25,8 +25,8 @@ jobs:
           go-version-file: go.mod
           cache-dependency-path: |
             go.sum
-            integration/go.sum
-            verify/go.sum
+            internal/integration/go.sum
+            cmd/sqlgen-verify/go.sum
       - name: tests (race, full size)
         run: make test-race
       # prints the seed it drew; run even when the tests above fail
@@ -48,7 +48,7 @@ jobs:
           go-version-file: go.mod
           cache-dependency-path: |
             go.sum
-            integration/go.sum
+            internal/integration/go.sum
       - name: engine ports outside the ephemeral range
         run: scripts/ci-engine-ports.sh >> "$GITHUB_ENV"
       - name: start ${{ matrix.engine }}
