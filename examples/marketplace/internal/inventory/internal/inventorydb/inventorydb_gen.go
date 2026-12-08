@@ -25,7 +25,7 @@ type Queries struct {
 	cache       *genrt.StmtCache
 	txCache     *genrt.TxStmtCache
 	usePrepared bool
-	fastSlots   *[7]atomic.Pointer[genrt.ManagedStmt]
+	fastSlots   *[8]atomic.Pointer[genrt.ManagedStmt]
 }
 
 // New creates a new Queries instance with a dedicated StmtCache configured by opts. The views made by
@@ -35,7 +35,7 @@ func New(db *sql.DB, opts ...sqlgen.CacheOption) *Queries {
 		db:          db,
 		cache:       genrt.NewStmtCache(opts...),
 		usePrepared: true,
-		fastSlots:   new([7]atomic.Pointer[genrt.ManagedStmt]),
+		fastSlots:   new([8]atomic.Pointer[genrt.ManagedStmt]),
 	}
 }
 
@@ -219,12 +219,12 @@ type Movement struct {
 // Reconciliation is a row of the statements that return it. A field the call did not fill holds its zero value:
 // a column left out of the call's SelectCols mask.
 type Reconciliation struct {
-	StockItemID    int64
-	OnHand         int64
-	Reserved       int64
-	LedgerOnHand   int64
-	LedgerReserved int64
-	ActiveQuantity int64
+	StockItemID      int64
+	OnHand           int64
+	Reserved         int64
+	LedgerOnHand     int64
+	LedgerReserved   int64
+	PromisedQuantity int64
 }
 
 // Stock is a row of the statements that return it. A field the call did not fill holds its zero value:
@@ -1085,7 +1085,7 @@ var descHolderRoom = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:     "HolderRoom",
 	Package:  "inventorydb",
 	StmtVerb: genrt.VerbSelect,
-	Segments: []string{"SELECT 1 AS room\n", "WHERE (SELECT count(*) FROM inventory.reservations r WHERE r.tenant_id = ", "\n    AND r.holder = ", " AND r.status = 'active')\n  + (SELECT count(*) FROM (SELECT 1 FROM (", ") AS l\n      LIMIT ", " + 1) AS n) <= ", "", ""},
+	Segments: []string{"SELECT 1 AS room\n", "WHERE (SELECT count(*) FROM inventory.reservations r WHERE r.tenant_id = ", "\n    AND r.holder = ", " AND r.status IN ('active', 'confirmed'))\n  + (SELECT count(*) FROM (SELECT 1 FROM (", ") AS l\n      LIMIT ", " + 1) AS n) <= ", "", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotColPreds},
 		{Kind: genrt.SlotScalar},
@@ -1444,7 +1444,7 @@ var descPickHolder = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:     "PickHolder",
 	Package:  "inventorydb",
 	StmtVerb: genrt.VerbSelect,
-	Segments: []string{"SELECT r.id ", "FROM inventory.reservations r\nWHERE r.tenant_id = ", " AND r.status = 'active'\n  AND r.holder = ANY (ARRAY(SELECT h.holder FROM (", ") AS h))\n", "LIMIT ", ""},
+	Segments: []string{"SELECT r.id ", "FROM inventory.reservations r\nWHERE r.tenant_id = ", " AND r.status IN ('active', 'confirmed')\n  AND r.holder = ANY (ARRAY(SELECT h.holder FROM (", ") AS h))\n", "LIMIT ", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotColPreds},
 		{Kind: genrt.SlotScalar},
@@ -1772,6 +1772,89 @@ func (pl *Pipeline) LockPicked(picked sqlgen.Query, tenantID int64) *sqlgen.RowF
 	return (*sqlgen.RowFuture[string])(fut)
 }
 
+type paramsConfirm struct {
+	TenantID int64
+	Picked   string
+}
+
+var descConfirm = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:      "Confirm",
+	Package:   "inventorydb",
+	StmtVerb:  genrt.VerbUpdate,
+	StaticSQL: "UPDATE inventory.reservations r SET status = 'confirmed'\nWHERE r.tenant_id = $1 AND r.status = 'active'\n  AND r.expires_at > statement_timestamp()\n  AND r.id = ANY(CAST($2 AS bigint[]))",
+	Segments:  []string{"UPDATE inventory.reservations r SET status = 'confirmed'\nWHERE ", "r.tenant_id = ", " AND r.status = 'active'\n  AND r.expires_at > statement_timestamp()\n  AND r.id = ANY(CAST(", " AS bigint[]))", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotBranchGuardOpen},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotBranchGuardClose},
+	},
+})
+
+func expandConfirmParams(dst *[]any, dialect genrt.Dialect, p paramsConfirm) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.Picked)
+	return nil
+}
+
+func expandConfirmPipelineParams(dst *[]any, dialect genrt.Dialect, p paramsConfirm, h *genrt.Pipeline, fwd0 sqlgen.Arg[string]) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, genrt.BindArg(h, "inventorydb.Confirm", "Picked", fwd0))
+	return nil
+}
+
+func computeConfirmKey(p paramsConfirm) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 6
+	vk := genrt.MakeVariantKey(descConfirm.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+func (q *Queries) Confirm(ctx context.Context, tenantID int64, picked string) (sql.Result, error) {
+	p := paramsConfirm{
+		TenantID: tenantID,
+		Picked:   picked,
+	}
+	vk, colMask, flagMask, approxArgs := computeConfirmKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
+	_ = expandConfirmParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descConfirm.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[3], sqlDialect, descConfirm, &in, (*argBuf)...)
+}
+
+func (pl *Pipeline) Confirm(tenantID int64, picked sqlgen.Arg[string]) *sqlgen.ExecFuture {
+	p := paramsConfirm{
+		TenantID: tenantID,
+	}
+	vk, colMask, flagMask, approxArgs := computeConfirmKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandConfirmPipelineParams(argBuf, sqlDialect, p, pl.p, picked)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[genrt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[3]
+	}
+	fut := pl.p.QueueExec(descConfirm.StmtID, descConfirm, in, vk, slot, argBuf, expandErr)
+	pl.p.BindForwarded()
+	return (*sqlgen.ExecFuture)(fut)
+}
+
 type paramsSettle struct {
 	Outcome  string
 	TenantID int64
@@ -1783,10 +1866,11 @@ var descSettle = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Package:    "inventorydb",
 	StmtVerb:   genrt.VerbSelect,
 	DataModCTE: true,
-	HoistWith:  true, WithSeg: 9, WithEnd: 29, WithMain: 30,
-	StaticSQL: "WITH ended AS (\n  UPDATE inventory.reservations r SET status = $1,\n    settled_at = statement_timestamp()\n  WHERE r.tenant_id = $2 AND r.status = 'active'\n    AND r.id = ANY(CAST($3 AS bigint[]))\n    AND ($4 <> 'committed' OR r.expires_at > statement_timestamp() AND EXISTS (\n      SELECT 1 FROM inventory.stock_items s WHERE s.tenant_id = r.tenant_id\n        AND s.id = r.stock_item_id AND s.on_hand >= r.quantity))\n  RETURNING r.id, r.stock_item_id, r.quantity\n), moved AS (\n  INSERT INTO inventory.stock_movements (tenant_id, stock_item_id, kind, on_hand_delta,\n    reserved_delta, reservation_id)\n  SELECT $5, e.stock_item_id,\n         CASE $6 WHEN 'committed' THEN 'ship' WHEN 'released' THEN 'release'\n           ELSE 'expire' END,\n         CASE WHEN $7 = 'committed' THEN -e.quantity ELSE 0 END, -e.quantity, e.id\n  FROM ended e\n  ORDER BY e.stock_item_id, e.id\n), balance AS (\n  UPDATE inventory.stock_items s\n  SET on_hand = s.on_hand - CASE WHEN $8 = 'committed' THEN t.quantity ELSE 0 END,\n      reserved = s.reserved - t.quantity, updated_at = now()\n  FROM (SELECT e.stock_item_id, sum(e.quantity)::bigint AS quantity FROM ended e\n        GROUP BY e.stock_item_id) AS t\n  WHERE s.tenant_id = $9 AND s.id = t.stock_item_id\n)\nSELECT e.id FROM ended e",
-	Segments:  []string{"WITH ended AS (\n  UPDATE inventory.reservations r SET status = ", ",\n    settled_at = statement_timestamp()\n  WHERE r.tenant_id = ", " AND r.status = 'active'\n    AND r.id = ANY(CAST(", " AS bigint[]))\n    AND (", " <> 'committed' OR r.expires_at > statement_timestamp() AND EXISTS (\n      SELECT 1 FROM inventory.stock_items s WHERE s.tenant_id = r.tenant_id\n        AND s.id = r.stock_item_id AND s.on_hand >= r.quantity))\n  RETURNING r.id, r.stock_item_id, r.quantity\n), moved AS (\n  INSERT INTO inventory.stock_movements (tenant_id, stock_item_id, kind, on_hand_delta,\n    reserved_delta, reservation_id)\n  SELECT ", ", e.stock_item_id,\n         CASE ", " WHEN 'committed' THEN 'ship' WHEN 'released' THEN 'release'\n           ELSE 'expire' END,\n         CASE WHEN ", " = 'committed' THEN -e.quantity ELSE 0 END, -e.quantity, e.id\n  FROM ended e\n  ORDER BY e.stock_item_id, e.id\n), balance AS (\n  UPDATE inventory.stock_items s\n  SET on_hand = s.on_hand - CASE WHEN ", " = 'committed' THEN t.quantity ELSE 0 END,\n      reserved = s.reserved - t.quantity, updated_at = now()\n  FROM (SELECT e.stock_item_id, sum(e.quantity)::bigint AS quantity FROM ended e\n        GROUP BY e.stock_item_id) AS t\n  WHERE s.tenant_id = ", " AND s.id = t.stock_item_id\n)\nSELECT e.id ", "FROM ended e", ""},
+	HoistWith:  true, WithSeg: 10, WithEnd: 29, WithMain: 30,
+	StaticSQL: "WITH ended AS (\n  UPDATE inventory.reservations r SET status = $1,\n    settled_at = statement_timestamp()\n  WHERE r.tenant_id = $2 AND r.status IN ('active', 'confirmed')\n    AND r.id = ANY(CAST($3 AS bigint[]))\n    AND ($4 <> 'expired' OR r.status = 'active')\n    AND ($5 <> 'committed'\n      OR (r.status = 'confirmed' OR r.expires_at > statement_timestamp()) AND EXISTS (\n        SELECT 1 FROM inventory.stock_items s WHERE s.tenant_id = r.tenant_id\n          AND s.id = r.stock_item_id AND s.on_hand >= r.quantity))\n  RETURNING r.id, r.stock_item_id, r.quantity\n), moved AS (\n  INSERT INTO inventory.stock_movements (tenant_id, stock_item_id, kind, on_hand_delta,\n    reserved_delta, reservation_id)\n  SELECT $6, e.stock_item_id,\n         CASE $7 WHEN 'committed' THEN 'ship' WHEN 'released' THEN 'release'\n           ELSE 'expire' END,\n         CASE WHEN $8 = 'committed' THEN -e.quantity ELSE 0 END, -e.quantity, e.id\n  FROM ended e\n  ORDER BY e.stock_item_id, e.id\n), balance AS (\n  UPDATE inventory.stock_items s\n  SET on_hand = s.on_hand - CASE WHEN $9 = 'committed' THEN t.quantity ELSE 0 END,\n      reserved = s.reserved - t.quantity, updated_at = now()\n  FROM (SELECT e.stock_item_id, sum(e.quantity)::bigint AS quantity FROM ended e\n        GROUP BY e.stock_item_id) AS t\n  WHERE s.tenant_id = $10 AND s.id = t.stock_item_id\n)\nSELECT e.id FROM ended e",
+	Segments:  []string{"WITH ended AS (\n  UPDATE inventory.reservations r SET status = ", ",\n    settled_at = statement_timestamp()\n  WHERE r.tenant_id = ", " AND r.status IN ('active', 'confirmed')\n    AND r.id = ANY(CAST(", " AS bigint[]))\n    AND (", " <> 'expired' OR r.status = 'active')\n    AND (", " <> 'committed'\n      OR (r.status = 'confirmed' OR r.expires_at > statement_timestamp()) AND EXISTS (\n        SELECT 1 FROM inventory.stock_items s WHERE s.tenant_id = r.tenant_id\n          AND s.id = r.stock_item_id AND s.on_hand >= r.quantity))\n  RETURNING r.id, r.stock_item_id, r.quantity\n), moved AS (\n  INSERT INTO inventory.stock_movements (tenant_id, stock_item_id, kind, on_hand_delta,\n    reserved_delta, reservation_id)\n  SELECT ", ", e.stock_item_id,\n         CASE ", " WHEN 'committed' THEN 'ship' WHEN 'released' THEN 'release'\n           ELSE 'expire' END,\n         CASE WHEN ", " = 'committed' THEN -e.quantity ELSE 0 END, -e.quantity, e.id\n  FROM ended e\n  ORDER BY e.stock_item_id, e.id\n), balance AS (\n  UPDATE inventory.stock_items s\n  SET on_hand = s.on_hand - CASE WHEN ", " = 'committed' THEN t.quantity ELSE 0 END,\n      reserved = s.reserved - t.quantity, updated_at = now()\n  FROM (SELECT e.stock_item_id, sum(e.quantity)::bigint AS quantity FROM ended e\n        GROUP BY e.stock_item_id) AS t\n  WHERE s.tenant_id = ", " AND s.id = t.stock_item_id\n)\nSELECT e.id ", "FROM ended e", ""},
 	Slots: []genrt.Slot{
+		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
@@ -1808,6 +1892,7 @@ func expandSettleParams(dst *[]any, dialect genrt.Dialect, p paramsSettle) error
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.Picked)
 	*dst = append(*dst, p.Outcome)
+	*dst = append(*dst, p.Outcome)
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.Outcome)
 	*dst = append(*dst, p.Outcome)
@@ -1822,6 +1907,7 @@ func expandSettlePipelineParams(dst *[]any, dialect genrt.Dialect, p paramsSettl
 	*dst = append(*dst, p.Outcome)
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, genrt.BindArg(h, "inventorydb.Settle", "Picked", fwd0))
+	*dst = append(*dst, p.Outcome)
 	*dst = append(*dst, p.Outcome)
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.Outcome)
@@ -1897,7 +1983,7 @@ func (q *Queries) SettleSeq(ctx context.Context, outcome string, tenantID int64,
 			FlagMask: flagMask,
 		}
 		defer genrt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descSettle.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[3], sqlDialect, descSettle, &in, (*argBuf)...)
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descSettle.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[4], sqlDialect, descSettle, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
@@ -1936,7 +2022,7 @@ func (pl *Pipeline) Settle(outcome string, tenantID int64, picked sqlgen.Arg[str
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[3]
+		slot = &pl.q.fastSlots[4]
 	}
 	fut := genrt.QueueSlice(pl.p, descSettle.StmtID, descSettle, in, vk, slot, argBuf, expandErr,
 		func(rs genrt.RowScanner, dst *Settled) error { return scanSettleRow(rs, dst, colMask) },
@@ -2122,7 +2208,7 @@ func (q *Queries) ReservationsOfSeq(ctx context.Context, tenantID int64, holder 
 			FlagMask: flagMask,
 		}
 		defer genrt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descReservationsOf.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[4]), sqlDialect, descReservationsOf, &in, (*argBuf)...)
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descReservationsOf.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[5]), sqlDialect, descReservationsOf, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
@@ -2163,7 +2249,7 @@ func (pl *Pipeline) ReservationsOf(tenantID int64, holder string, limit int64, s
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[4]
+		slot = &pl.q.fastSlots[5]
 	}
 	fut := genrt.QueueSlice(pl.p, descReservationsOf.StmtID, descReservationsOf, in, vk, genrt.FastSlot(colMask, slot), argBuf, expandErr,
 		func(rs genrt.RowScanner, dst *Reservation) error { return scanReservationsOfRow(rs, dst, colMask) },
@@ -2338,7 +2424,7 @@ func (q *Queries) LedgerSeq(ctx context.Context, tenantID int64, stockItemID int
 			FlagMask: flagMask,
 		}
 		defer genrt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descLedger.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[5]), sqlDialect, descLedger, &in, (*argBuf)...)
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descLedger.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[6]), sqlDialect, descLedger, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
@@ -2380,7 +2466,7 @@ func (pl *Pipeline) Ledger(tenantID int64, stockItemID int64, afterID int64, lim
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[5]
+		slot = &pl.q.fastSlots[6]
 	}
 	fut := genrt.QueueSlice(pl.p, descLedger.StmtID, descLedger, in, vk, genrt.FastSlot(colMask, slot), argBuf, expandErr,
 		func(rs genrt.RowScanner, dst *Movement) error { return scanLedgerRow(rs, dst, colMask) },
@@ -2394,13 +2480,13 @@ func (pl *Pipeline) Ledger(tenantID int64, stockItemID int64, afterID int64, lim
 type ReconcileCols uint64
 
 const (
-	ReconcileColStockItemID    ReconcileCols = 1 << 0
-	ReconcileColOnHand         ReconcileCols = 1 << 1
-	ReconcileColReserved       ReconcileCols = 1 << 2
-	ReconcileColLedgerOnHand   ReconcileCols = 1 << 3
-	ReconcileColLedgerReserved ReconcileCols = 1 << 4
-	ReconcileColActiveQuantity ReconcileCols = 1 << 5
-	ReconcileColsAll           ReconcileCols = (1 << 6) - 1
+	ReconcileColStockItemID      ReconcileCols = 1 << 0
+	ReconcileColOnHand           ReconcileCols = 1 << 1
+	ReconcileColReserved         ReconcileCols = 1 << 2
+	ReconcileColLedgerOnHand     ReconcileCols = 1 << 3
+	ReconcileColLedgerReserved   ReconcileCols = 1 << 4
+	ReconcileColPromisedQuantity ReconcileCols = 1 << 5
+	ReconcileColsAll             ReconcileCols = (1 << 6) - 1
 )
 
 type paramsReconcile struct {
@@ -2417,8 +2503,8 @@ var descReconcile = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	TopOrderBy:  true,
 	SortKeys:    []string{"s.id"},
 	SortKeyMods: []string{""},
-	StaticSQL:   "SELECT s.id AS stock_item_id, s.on_hand, s.reserved, l.on_hand AS ledger_on_hand, l.reserved AS ledger_reserved, a.quantity AS active_quantity\nFROM inventory.stock_items s\nCROSS JOIN LATERAL (\n  SELECT COALESCE(sum(m.on_hand_delta), 0)::bigint AS on_hand,\n         COALESCE(sum(m.reserved_delta), 0)::bigint AS reserved\n  FROM inventory.stock_movements m\n  WHERE m.tenant_id = s.tenant_id AND m.stock_item_id = s.id) AS l\nCROSS JOIN LATERAL (\n  SELECT COALESCE(sum(r.quantity), 0)::bigint AS quantity\n  FROM inventory.reservations r\n  WHERE r.tenant_id = s.tenant_id AND r.stock_item_id = s.id AND r.status = 'active') AS a\nWHERE s.tenant_id = $1 AND s.id > $2\nORDER BY s.id\nLIMIT $3",
-	Segments:    []string{"SELECT ", "\n", "FROM inventory.stock_items s\nCROSS JOIN LATERAL (\n  SELECT COALESCE(sum(m.on_hand_delta), 0)::bigint AS on_hand,\n         COALESCE(sum(m.reserved_delta), 0)::bigint AS reserved\n  FROM inventory.stock_movements m\n  WHERE m.tenant_id = s.tenant_id AND m.stock_item_id = s.id) AS l\nCROSS JOIN LATERAL (\n  SELECT COALESCE(sum(r.quantity), 0)::bigint AS quantity\n  FROM inventory.reservations r\n  WHERE r.tenant_id = s.tenant_id AND r.stock_item_id = s.id AND r.status = 'active') AS a\nWHERE s.tenant_id = ", " AND s.id > ", "\n", "ORDER BY s.id\nLIMIT ", ""},
+	StaticSQL:   "SELECT s.id AS stock_item_id, s.on_hand, s.reserved, l.on_hand AS ledger_on_hand, l.reserved AS ledger_reserved, a.quantity AS promised_quantity\nFROM inventory.stock_items s\nCROSS JOIN LATERAL (\n  SELECT COALESCE(sum(m.on_hand_delta), 0)::bigint AS on_hand,\n         COALESCE(sum(m.reserved_delta), 0)::bigint AS reserved\n  FROM inventory.stock_movements m\n  WHERE m.tenant_id = s.tenant_id AND m.stock_item_id = s.id) AS l\nCROSS JOIN LATERAL (\n  SELECT COALESCE(sum(r.quantity), 0)::bigint AS quantity\n  FROM inventory.reservations r\n  WHERE r.tenant_id = s.tenant_id AND r.stock_item_id = s.id\n    AND r.status IN ('active', 'confirmed')) AS a\nWHERE s.tenant_id = $1 AND s.id > $2\nORDER BY s.id\nLIMIT $3",
+	Segments:    []string{"SELECT ", "\n", "FROM inventory.stock_items s\nCROSS JOIN LATERAL (\n  SELECT COALESCE(sum(m.on_hand_delta), 0)::bigint AS on_hand,\n         COALESCE(sum(m.reserved_delta), 0)::bigint AS reserved\n  FROM inventory.stock_movements m\n  WHERE m.tenant_id = s.tenant_id AND m.stock_item_id = s.id) AS l\nCROSS JOIN LATERAL (\n  SELECT COALESCE(sum(r.quantity), 0)::bigint AS quantity\n  FROM inventory.reservations r\n  WHERE r.tenant_id = s.tenant_id AND r.stock_item_id = s.id\n    AND r.status IN ('active', 'confirmed')) AS a\nWHERE s.tenant_id = ", " AND s.id > ", "\n", "ORDER BY s.id\nLIMIT ", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotSelectCols},
 		{Kind: genrt.SlotColPreds},
@@ -2427,7 +2513,7 @@ var descReconcile = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 		{Kind: genrt.SlotSelectGuardHaving},
 		{Kind: genrt.SlotScalar},
 	},
-	SelectColExprs: []string{"s.id AS stock_item_id", "s.on_hand", "s.reserved", "l.on_hand AS ledger_on_hand", "l.reserved AS ledger_reserved", "a.quantity AS active_quantity"},
+	SelectColExprs: []string{"s.id AS stock_item_id", "s.on_hand", "s.reserved", "l.on_hand AS ledger_on_hand", "l.reserved AS ledger_reserved", "a.quantity AS promised_quantity"},
 })
 
 func expandReconcileParams(dst *[]any, dialect genrt.Dialect, p paramsReconcile) error {
@@ -2511,7 +2597,7 @@ func scanReconcileRow(scanner interface{ Scan(...any) error }, dst *Reconciliati
 		scanCount++
 	}
 	if (effMask & (1 << 5)) != 0 {
-		scanBuf[scanCount] = &item.ActiveQuantity
+		scanBuf[scanCount] = &item.PromisedQuantity
 		scanCount++
 	}
 	scanSlice := scanBuf[:scanCount]
@@ -2548,7 +2634,7 @@ func (q *Queries) ReconcileSeq(ctx context.Context, tenantID int64, afterID int6
 			FlagMask: flagMask,
 		}
 		defer genrt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descReconcile.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[6]), sqlDialect, descReconcile, &in, (*argBuf)...)
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descReconcile.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[7]), sqlDialect, descReconcile, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
@@ -2589,7 +2675,7 @@ func (pl *Pipeline) Reconcile(tenantID int64, afterID int64, limit int64, select
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[6]
+		slot = &pl.q.fastSlots[7]
 	}
 	fut := genrt.QueueSlice(pl.p, descReconcile.StmtID, descReconcile, in, vk, genrt.FastSlot(colMask, slot), argBuf, expandErr,
 		func(rs genrt.RowScanner, dst *Reconciliation) error { return scanReconcileRow(rs, dst, colMask) },
@@ -2962,8 +3048,8 @@ var descHolding = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:      "Holding",
 	Package:   "inventorydb",
 	StmtVerb:  genrt.VerbSelect,
-	StaticSQL: "SELECT s.variant_id, s.seller_id, r.quantity\nFROM inventory.reservations r\nJOIN inventory.stock_items s ON s.tenant_id = r.tenant_id AND s.id = r.stock_item_id\nWHERE r.tenant_id = $1 AND r.holder = $2 AND r.status = 'active'",
-	Segments:  []string{"SELECT s.variant_id, s.seller_id, r.quantity\n", "FROM inventory.reservations r\nJOIN inventory.stock_items s ON s.tenant_id = r.tenant_id AND s.id = r.stock_item_id\nWHERE r.tenant_id = ", " AND r.holder = ", " AND r.status = 'active'", ""},
+	StaticSQL: "SELECT s.variant_id, s.seller_id, r.quantity\nFROM inventory.reservations r\nJOIN inventory.stock_items s ON s.tenant_id = r.tenant_id AND s.id = r.stock_item_id\nWHERE r.tenant_id = $1 AND r.holder = $2\n  AND r.status IN ('active', 'confirmed')",
+	Segments:  []string{"SELECT s.variant_id, s.seller_id, r.quantity\n", "FROM inventory.reservations r\nJOIN inventory.stock_items s ON s.tenant_id = r.tenant_id AND s.id = r.stock_item_id\nWHERE r.tenant_id = ", " AND r.holder = ", "\n  AND r.status IN ('active', 'confirmed')", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotColPreds},
 		{Kind: genrt.SlotScalar},

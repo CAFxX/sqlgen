@@ -28,7 +28,9 @@ import (
 //   - an unanswered call is neither success nor failure: a payment is captured only when the
 //     provider took the money, and given up only when the provider confirms nothing can be taken;
 //   - every change is an event, and the payment (and the order) is the replay of its events;
-//   - the stock and the coupon of a canceled order are given back exactly once.
+//   - the stock and the coupon of a canceled order are given back exactly once;
+//   - money is taken only for units confirmed to the order while their hold lasted, and payment
+//     moves no stock: the units of a paid order, backordered ones included, stay promised to it.
 
 const secret = "a marketplace's notification secret"
 
@@ -43,6 +45,7 @@ type till struct {
 	items  []item
 	coupon int64 // the coupon TENOFF's id
 	sales  []sale
+	lapsed map[platform.PublicID]bool // payments whose hold ran out before it was confirmed
 	super  *sql.DB
 }
 
@@ -62,9 +65,12 @@ func newTill(t *testing.T) *till { return tillIn(t, newShop(t)) }
 
 func tillIn(t *testing.T, s *shop) *till {
 	t.Helper()
-	w := &till{shop: s, fake: fakepay.New([]byte(secret)), super: s.d.OpenSuperuser(t)}
+	w := &till{shop: s, fake: fakepay.New([]byte(secret)), super: s.d.OpenSuperuser(t),
+		lapsed: map[platform.PublicID]bool{}}
 	w.pay = w.through(w.fake)
 	w.items = w.shop.items(t, "tea", stocked, 700, 1300, 1)
+	// the first variant listed a second time, used: another line of an order, the same stock
+	w.items = append(w.items, w.listed(t, w.items[0].seller, w.items[0], "used", 400))
 	w.promotion(t, get(pricing.Fixed(500))(t), nil, "TENOFF", nil, 100)
 	w.coupon = w.ID(t, `SELECT id FROM pricing.coupons WHERE tenant_id = $1 AND code = 'TENOFF'`,
 		w.Tenant)
@@ -138,12 +144,42 @@ func (w *till) overdue(t testing.TB, s sale) {
 		WHERE tenant_id = $1 AND public_id = $2`, w.Tenant, s.Payment)
 }
 
-// lapse ends the holds of the sale's stock, as the passing of its time would.
+// lapse lets the time of the sale's hold pass, whatever has become of it: a hold that is still
+// only a hold runs out, one that was confirmed does not.
 func (w *till) lapse(t testing.TB, s sale) {
 	t.Helper()
-	w.superExec(t, `UPDATE inventory.reservations SET created_at = created_at - interval '1 hour',
-			expires_at = expires_at - interval '1 hour'
-		WHERE tenant_id = $1 AND holder = $2 AND status = 'active'`, w.Tenant, s.reference)
+	var held bool
+	if err := w.super.QueryRow(`WITH aged AS (
+			UPDATE inventory.reservations SET created_at = created_at - interval '1 hour',
+				expires_at = expires_at - interval '1 hour'
+			WHERE tenant_id = $1 AND holder = $2 RETURNING status)
+		SELECT EXISTS (SELECT 1 FROM aged WHERE status = 'active')`, w.Tenant,
+		s.reference).Scan(&held); err != nil {
+		t.Fatal(err)
+	}
+	if held {
+		w.lapsed[s.Payment] = true
+	}
+}
+
+// sweep gives back the holds that have run out.
+func (w *till) sweep(t testing.TB) {
+	t.Helper()
+	w.write(t, func(p *sqlgen.Pipeline) error {
+		inventory.In(p, w.Tenant).ExpireDue(inventory.MaxPage)
+		return nil
+	})
+}
+
+// backorders lets the items be promised ahead of their delivery.
+func (w *till) backorders(t testing.TB, limit int64) {
+	t.Helper()
+	for _, it := range w.items {
+		w.write(t, func(p *sqlgen.Pipeline) error {
+			_, err := inventory.In(p, w.Tenant).SetBackorderLimit(it.variant, it.seller, limit)
+			return err
+		})
+	}
 }
 
 func (w *till) superExec(t testing.TB, query string, args ...any) {
@@ -166,6 +202,7 @@ type books struct {
 		Version                              int
 		Amount, Total                        int64
 		Events                               []payments.Event
+		Holds                                []string // statuses of the order's reservations
 	}
 	// on hand, reserved and the sums of their ledger, by variant
 	Stock map[int64][4]int64
@@ -183,6 +220,8 @@ func (w *till) books(t testing.TB) (b books) {
 				'orderEvents', (SELECT string_agg(e.kind, ' ' ORDER BY e.sequence)
 					FROM orders.order_events e
 					WHERE e.tenant_id = o.tenant_id AND e.order_id = o.id),
+				'holds', (SELECT json_agg(r.status) FROM inventory.reservations r
+					WHERE r.tenant_id = i.tenant_id AND r.holder = i.checkout_reference),
 				'events', (SELECT json_agg(json_build_object('sequence', e.sequence,
 						'kind', e.kind, 'amountMinor', e.amount_minor) ORDER BY e.sequence)
 					FROM payments.events e
@@ -218,7 +257,7 @@ func (w *till) check(t testing.TB) {
 	if len(b.Sales) != len(w.sales) {
 		t.Fatalf("%d payments for %d orders", len(b.Sales), len(w.sales))
 	}
-	held, shipped := map[int]int64{}, map[int]int64{}
+	promised := map[int64]int64{} // units by variant
 	var redeemed int64
 	for i, s := range w.sales {
 		in, ok := b.Sales[s.Payment.String()]
@@ -270,13 +309,33 @@ func (w *till) check(t testing.TB) {
 				in.Order, in.OrderEvents)
 		}
 
+		// One reservation per variant bought, all in the same state, which the payment's says.
+		bought := map[int64]int64{}
 		for item, n := range s.buys {
-			switch status {
-			case payments.Capturing, payments.Captured:
-				shipped[item] += n
-			case payments.RequiresAuthorization, payments.AuthorizationPending,
-				payments.Authorized:
-				held[item] += n
+			bought[w.items[item].variant] += n
+		}
+		var may []string
+		switch {
+		case status == payments.Capturing || status == payments.Captured:
+			may = []string{"confirmed"}
+			if w.lapsed[s.Payment] {
+				t.Fatalf("sale %d: %s on a hold that had run out", i, status)
+			}
+		case status.Unpaid():
+			may = []string{"released", "expired"}
+		case w.lapsed[s.Payment]:
+			may = []string{"active", "expired"}
+		default:
+			may = []string{"active"}
+		}
+		if len(in.Holds) != len(bought) || len(slices.Compact(slices.Clone(in.Holds))) != 1 ||
+			!slices.Contains(may, in.Holds[0]) {
+			t.Fatalf("sale %d: the payment is %s and its reservations %v, want %v", i, status,
+				in.Holds, may)
+		}
+		if in.Holds[0] == "active" || in.Holds[0] == "confirmed" {
+			for variant, n := range bought {
+				promised[variant] += n
 			}
 		}
 		if s.coupon != "" && !status.Unpaid() {
@@ -285,7 +344,7 @@ func (w *till) check(t testing.TB) {
 	}
 	// Exact sums: a unit or a redemption given back twice, or not at all, shows.
 	for i, it := range w.items {
-		want := [4]int64{stocked - shipped[i], held[i], stocked - shipped[i], held[i]}
+		want := [4]int64{stocked, promised[it.variant], stocked, promised[it.variant]}
 		if got := b.Stock[it.variant]; got != want {
 			t.Fatalf("item %d: on hand, reserved and their ledger sums %v, want %v", i, got, want)
 		}
@@ -305,6 +364,9 @@ func TestPaymentIsCapturedForWhatTheBuyerSaw(t *testing.T) {
 		t.Fatalf("shown %v", s.shown)
 	}
 	w.check(t)
+	// A statement with a forwarded value (the confirmation of the stock) costs the pool that first
+	// runs it a round trip of its own, to learn its types: another payment goes first.
+	w.drive(t, w.sell(t, "", map[int]int64{1: 1}))
 	// Each step is two round trips: the read and the transaction that records it.
 	for _, want := range []payments.Status{payments.Authorized, payments.Capturing,
 		payments.Captured} {
@@ -383,6 +445,11 @@ func TestPaymentsThatEndWithoutMoney(t *testing.T) {
 			w.advance(t, s)
 			w.lapse(t, s)
 		}, []payments.Status{payments.Voided}},
+		"the stock's hold ran out and was swept": {func(w *till, t testing.TB, s sale) {
+			w.advance(t, s)
+			w.lapse(t, s)
+			w.sweep(t)
+		}, []payments.Status{payments.Voided}},
 		"capture refused": {fault(fakepay.Capture, fakepay.Decline),
 			[]payments.Status{payments.Authorized, payments.Capturing, payments.Failed}},
 	} {
@@ -411,22 +478,50 @@ func TestPaymentsThatEndWithoutMoney(t *testing.T) {
 	}
 }
 
-// No money is taken for units that are not on the shelf: an order of units promised ahead of their
-// delivery (a backorder) is given up when its capture would begin (ARCHITECTURE.md, section 15).
-func TestUnitsThatHaveNotArrivedAreNotPaidFor(t *testing.T) {
+// An order accepted as a backorder is paid like any other: its units, those not delivered yet
+// included, are confirmed to it before the capture and stay promised to it.
+func TestABackorderIsPaidForAndStaysPromised(t *testing.T) {
 	t.Parallel()
 	w := newTill(t)
-	w.write(t, func(p *sqlgen.Pipeline) error {
-		_, err := inventory.In(p, w.Tenant).SetBackorderLimit(w.items[0].variant,
-			w.items[0].seller, 5)
-		return err
-	})
-	s := w.sell(t, "TENOFF", map[int]int64{0: stocked + 1})
+	w.backorders(t, 5)
+	s := w.sell(t, "TENOFF", map[int]int64{0: stocked + 5})
 	if got := w.drive(t, s); !slices.Equal(got, []payments.Status{payments.Authorized,
-		payments.Voided}) {
+		payments.Capturing, payments.Captured}) {
 		t.Errorf("passed %v", got)
 	}
 	w.check(t)
+}
+
+// Once confirmed, the units of an order do not run out with the hold's time: the payment goes on,
+// or gives them back itself.
+func TestConfirmedUnitsDoNotExpire(t *testing.T) {
+	t.Parallel()
+	for _, refused := range []bool{false, true} {
+		t.Run(fmt.Sprint("capture refused=", refused), func(t *testing.T) {
+			t.Parallel()
+			w := newTill(t)
+			w.backorders(t, 5)
+			s := w.sell(t, "", map[int]int64{0: stocked + 1, 1: 2, 3: 1})
+			w.advance(t, s)
+			if got := w.advance(t, s); got != payments.Capturing {
+				t.Fatalf("advanced to %s", got)
+			}
+			w.lapse(t, s)
+			w.sweep(t)
+			w.check(t)
+			want := payments.Captured
+			if refused {
+				want = payments.Failed
+				w.fake.Script(func(fakepay.Op, platform.PublicID) fakepay.Fault {
+					return fakepay.Decline
+				})
+			}
+			if got := w.advance(t, s); got != want {
+				t.Errorf("ended %s, want %s", got, want)
+			}
+			w.check(t)
+		})
+	}
 }
 
 // A pending authorization the buyer completes is learned from the notification or, if that is lost,

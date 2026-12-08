@@ -52,7 +52,6 @@ type (
 	Suborder   = ordersdb.Suborder
 	OrderLine  = ordersdb.OrderLine
 	OrderEvent = ordersdb.OrderEvent
-	Item       = ordersdb.Item
 )
 
 // Conclusion is how a placed order ends: it is concluded once.
@@ -465,8 +464,8 @@ func (o Ops) Conclude(order sqlgen.Query, c Conclusion) *sqlgen.ExecFuture {
 	return o.pl.Conclude(string(c), int64(o.tenant), order).AssertRows(1).Label(labelConclude)
 }
 
-// Items reads what the order that order names (a query with a column order_id) bought, by variant
-// and seller (at most MaxCartLines).
-func (o Ops) Items(order sqlgen.Query) *sqlgen.SliceFuture[Item] {
-	return o.pl.Items(int64(o.tenant), order, MaxCartLines)
+// ItemCount reads how many things the order that order names (a query with a column order_id)
+// bought, by variant and seller: the number of reservations made for it.
+func (o Ops) ItemCount(order sqlgen.Query) *sqlgen.RowFuture[int64] {
+	return o.pl.ItemCount(int64(o.tenant), order)
 }

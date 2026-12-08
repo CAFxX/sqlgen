@@ -68,14 +68,15 @@ func (r *reached) add(what string) {
 
 // Whatever order the workers, the provider's answers (declines, delays, calls that fail before or
 // after acting), its notifications (repeated, reordered, withheld) and the passing of the payment
-// window come in, the invariants hold after every action, and once the provider answers again
-// every payment ends.
+// window and of the holds (and their sweep) come in, the invariants hold after every action, and
+// once the provider answers again every payment ends.
 func TestPaymentsHoldUnderAnyInterleaving(t *testing.T) {
 	t.Parallel()
 	got := &reached{what: map[string]int{}}
 	t.Cleanup(func() {
 		for _, want := range []string{"captured", "declined", "expired", "voided", "failed",
-			"applied", "stale", "duplicate", "unanswered", "overtaken"} {
+			"applied", "stale", "duplicate", "unanswered", "overtaken", "backorder captured",
+			"lapsed"} {
 			if got.what[want] == 0 && !t.Failed() {
 				t.Errorf("no interleaving reached %q: %v", want, got.what)
 			}
@@ -91,8 +92,18 @@ func TestPaymentsHoldUnderAnyInterleaving(t *testing.T) {
 
 func interleave(t *testing.T, r *rand.Rand, got *reached) {
 	w := newTill(t)
-	for _, code := range []string{"TENOFF", "", "TENOFF", ""} {
-		w.sell(t, code, map[int]int64{r.IntN(2): 1 + r.Int64N(3)})
+	w.backorders(t, stocked)
+	backorder := r.IntN(4) // one of the sales is of more units than are on the shelf
+	for i, code := range []string{"TENOFF", "", "TENOFF", ""} {
+		units := 1 + r.Int64N(3)
+		if i == backorder {
+			units += stocked
+		}
+		buys := map[int]int64{r.IntN(2): units}
+		if i == 1 {
+			buys[3] = 1 // the same variant as item 0, listed again: one reservation for both
+		}
+		w.sell(t, code, buys)
 	}
 	var log []string
 	note := func(format string, args ...any) { log = append(log, fmt.Sprintf(format, args...)) }
@@ -154,8 +165,11 @@ func interleave(t *testing.T, r *rand.Rand, got *reached) {
 		switch n := r.IntN(20); {
 		case n < 11:
 			advance(i)
-		case n < 16:
+		case n < 15:
 			deliver()
+		case n < 16:
+			note("%*ssweep", 2*depth, "")
+			w.sweep(t)
 		case n < 18:
 			approve := r.IntN(3) > 0
 			note("%*sresolve %d %v", 2*depth, "", i, approve)
@@ -179,6 +193,7 @@ func interleave(t *testing.T, r *rand.Rand, got *reached) {
 	w.fake.Script(nil)
 	pay = w.pay
 	for i, s := range w.sales {
+		w.fake.Resolve(s.Payment, r.IntN(3) > 0)
 		for range payments.MaxEvents {
 			advance(i)
 		}
@@ -187,6 +202,12 @@ func interleave(t *testing.T, r *rand.Rand, got *reached) {
 			t.Fatalf("sale %d is still %s", i, in.Status)
 		}
 		got.add(string(in.Status))
+		if i == backorder && in.Status == payments.Captured {
+			got.add("backorder captured")
+		}
+		if w.lapsed[s.Payment] {
+			got.add("lapsed")
+		}
 		if n := slices.IndexFunc(history, func(e payments.Event) bool {
 			return e.ProviderEventID != nil
 		}); n >= 0 {

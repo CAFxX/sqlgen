@@ -47,15 +47,15 @@ type paying struct {
 	provider payments.Provider
 }
 
-// goods is what the order bought and who it is held for.
+// goods is the stock held for the order: for whom, in how many reservations.
 type goods struct {
-	holder inventory.Holder
-	lines  inventory.Lines
+	holder       inventory.Holder
+	reservations int
 }
 
 // Advance takes the payment one step further, by what its state asks: authorize it (or ask where
-// the authorization stands, and give it up once its window has run out), take the stock off the
-// shelf, or capture. It returns the payment as it then is, which may be as it was (the provider has
+// the authorization stands, and give it up once its window has run out), confirm the order's stock
+// to it, or capture. It returns the payment as it then is, which may be as it was (the provider has
 // not decided, or a call went unanswered: an error). A final payment is returned as it is.
 // Repeating it until the payment is final is all a worker does; any number of workers may do so at
 // once. ErrNotFound when there is no such payment, ErrUnconfirmed when the provider's answer makes
@@ -90,16 +90,16 @@ func (p paying) step(ctx context.Context) (payments.Intent, error) {
 	return p.intent, nil
 }
 
-// read reads the payment and its order's goods on one snapshot.
+// read reads the payment and the stock held for its order on one snapshot.
 func (s *Payments) read(ctx context.Context, tenant platform.TenantID,
 	id platform.PublicID) (paying, error) {
 	var (
 		intent payments.Reading
-		items  *sqlgen.SliceFuture[orders.Item]
+		items  *sqlgen.RowFuture[int64]
 	)
 	err := s.db.Read(ctx, tenant, func(p *sqlgen.Pipeline) error {
 		intent = payments.In(p, tenant).Payment(id)
-		items = orders.In(p, tenant).Items(payments.CheckoutOf(tenant, id))
+		items = orders.In(p, tenant).ItemCount(payments.CheckoutOf(tenant, id))
 		return nil
 	})
 	if err != nil {
@@ -114,25 +114,13 @@ func (s *Payments) read(ctx context.Context, tenant platform.TenantID,
 	if p.intent.Amount.Minor() == 0 {
 		p.provider = free{}
 	}
-	bought, err := items.Get()
+	n, err := items.Get()
 	if err != nil {
 		return paying{}, err
 	}
-	p.goods, err = goodsOf(p.intent.Reference, bought)
+	p.goods.reservations = int(n)
+	p.goods.holder, err = inventory.NewHolder(p.intent.Reference)
 	return p, err
-}
-
-func goodsOf(reference string, bought []orders.Item) (g goods, err error) {
-	if g.holder, err = inventory.NewHolder(reference); err != nil {
-		return goods{}, err
-	}
-	lines := make([]inventory.Line, len(bought))
-	for i, it := range bought {
-		lines[i] = inventory.Line{Variant: it.VariantID, Seller: it.SellerID,
-			Quantity: it.Quantity}
-	}
-	g.lines, err = inventory.NewLines(lines...)
-	return g, err
 }
 
 // key is the idempotency key of the payment's one call of a kind.
@@ -168,13 +156,13 @@ func (p paying) authorize(ctx context.Context) (payments.Intent, error) {
 	return in, p.unconfirmed(report)
 }
 
-// secure takes the units of the order off the shelf as the capture begins: if they can no longer
-// ship (their hold ran out, or they were promised and have not arrived) the authorization is given
-// up instead, and no money is taken for goods that are not there.
+// secure confirms the order's units to it as the capture begins, backordered ones included: from
+// then on their hold does not run out. If it already has, they are no longer the order's and the
+// authorization is given up instead: no money is taken for units that may be someone else's.
 func (p paying) secure(ctx context.Context) (payments.Intent, error) {
 	after, err := p.change(ctx, payments.Change{Payment: p.intent.ID, To: payments.Capturing,
 		Amount: p.intent.Amount})
-	if r, _ := inventory.AsRefusal(err); r == inventory.NothingToCommit {
+	if r, _ := inventory.AsRefusal(err); r == inventory.NothingToConfirm {
 		return p.abandon(ctx, payments.Voided)
 	}
 	return after, err
@@ -267,36 +255,28 @@ func unlessStale(err error) error {
 // the checkout's locks (the coupon before the stock). This is the one place that says what a state
 // does:
 //
-//   - capturing takes the order's units off the shelf (g);
-//   - captured makes the order paid;
+//   - capturing confirms the order's reservations (g), which then do not expire;
+//   - captured makes the order paid (the units leave the shelf when they ship, not here);
 //   - a payment that ends without money (declined, expired, voided, failed) cancels the order and
-//     gives back its coupon and its stock: the holds, or after a failed capture the units that left
-//     the shelf, received again under the payment's name. (Whether a decline should rather leave
+//     gives back its coupon and its stock, confirmed or not. (Whether a decline should rather leave
 //     the buyer another attempt is a product decision: this is where it is made, with the table of
 //     transitions.)
 //
 // The change itself is what makes all of it happen once: it leaves a state that is never entered
-// again. g is read by capturing and failed only, which notifications never ask for.
+// again. g is read by capturing only, which notifications never ask for.
 func queueChange(p *sqlgen.Pipeline, tenant platform.TenantID, c payments.Change,
 	g goods) error {
 	payments.In(p, tenant).Move(c)
 	of := payments.CheckoutOf(tenant, c.Payment)
 	switch {
 	case c.To == payments.Capturing:
-		_, err := inventory.In(p, tenant).Commit(g.holder, len(g.lines.All()))
+		_, err := inventory.In(p, tenant).Confirm(g.holder, g.reservations)
 		return err
 	case c.To == payments.Captured:
 		orders.In(p, tenant).Conclude(of, orders.Paid)
 	case c.To.Unpaid():
 		pricing.In(p, tenant).Unredeem(of)
-		if c.To == payments.Failed {
-			if _, err := inventory.In(p, tenant).Receive(g.lines,
-				"payment:"+c.Payment.String()); err != nil {
-				return err
-			}
-		} else {
-			inventory.In(p, tenant).Release(of)
-		}
+		inventory.In(p, tenant).Release(of)
 		orders.In(p, tenant).Conclude(of, orders.Canceled)
 	}
 	return nil

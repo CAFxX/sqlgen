@@ -109,6 +109,24 @@ func TestWritesTakeTurnsWithTheWriteInFlight(t *testing.T) {
 			t.Fatalf("the shipment: %v", err)
 		}
 	})
+	t.Run("a confirmation and a release take turns", func(t *testing.T) {
+		if err := w.reserve("ordered", soon, w.line(0, 0, 1)); err != nil {
+			t.Fatal(err)
+		}
+		err := w.race(t, func(o inventory.Ops) { get(o.Confirm(holder(t, "ordered"), 1))(t) },
+			func(o inventory.Ops) { o.Release(holder(t, "ordered").Query()) })
+		if err != nil || w.count(t, "ordered", "released") != 1 {
+			t.Fatalf("the release after the confirmation: %v", err)
+		}
+		if err := w.reserve("given up", soon, w.line(0, 0, 1)); err != nil {
+			t.Fatal(err)
+		}
+		err = w.race(t, func(o inventory.Ops) { o.Release(holder(t, "given up").Query()) },
+			func(o inventory.Ops) { get(o.Confirm(holder(t, "given up"), 1))(t) })
+		if refusal(err) != inventory.NothingToConfirm {
+			t.Fatalf("the confirmation after the release: %v", err)
+		}
+	})
 	t.Run("a sweep finds the hold that a reservation ended", func(t *testing.T) {
 		if err := w.reserve("lapsed", soon, w.line(0, 0, 1)); err != nil {
 			t.Fatal(err)
@@ -419,6 +437,7 @@ func TestWritesRefuseSnapshotIsolation(t *testing.T) {
 			o.Reserve(holder(t, "h"), soon, given(t, w.line(0, 0, 1)))
 		},
 		"Release":   func(o inventory.Ops) { o.Release(holder(t, "h").Query()) },
+		"Confirm":   func(o inventory.Ops) { get(o.Confirm(holder(t, "h"), 1))(t) },
 		"Commit":    func(o inventory.Ops) { get(o.Commit(holder(t, "h"), 1))(t) },
 		"ExpireDue": func(o inventory.Ops) { o.ExpireDue(1) },
 	}
@@ -440,5 +459,42 @@ func TestWritesRefuseSnapshotIsolation(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A sweep picks the holds that are due and ends them after it has locked their items: one that was
+// confirmed in between stays. (The pick is made here by hand: in a sweep, only time passing between
+// the confirmation and the pick makes a confirmed reservation one of the picked.)
+func TestAnExpiryDoesNotEndWhatWasConfirmed(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, 1)
+	w.receive(t, w.line(0, 0, 2))
+	for _, h := range []string{"order", "cart"} {
+		if err := w.reserve(h, w.soon(), w.line(0, 0, 1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.write(func(o inventory.Ops) { get(o.Confirm("order", 1))(t) }); err != nil {
+		t.Fatal(err)
+	}
+	var ended *sqlgen.SliceFuture[inventory.Settled]
+	err := w.app.Write(context.Background(), w.tenant, func(p *sqlgen.Pipeline) error {
+		q, tenant := inventorydb.WrapPipeline(p), int64(w.tenant)
+		pick := inventorydb.PickHolderQuery(tenant, inventory.Holder("order").Query(), 1)
+		ended = q.Settle("expired", tenant, q.LockPicked(pick, tenant).Arg())
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := get(ended.Get())(t); len(got) != 0 || w.count(t, "order", "confirmed") != 1 {
+		t.Fatalf("ended %v", got)
+	}
+	// Nor does it stand in a sweep's way: a sweep of one, with the confirmed reservation the
+	// oldest, ends the hold that is due.
+	w.ageBy(t, map[string]time.Duration{"order": 2 * time.Hour, "cart": time.Hour})
+	if got, err := w.expire(t, 1); err != nil || len(got) != 1 ||
+		w.count(t, "cart", "expired") != 1 {
+		t.Fatalf("swept %v, %v", got, err)
 	}
 }

@@ -399,19 +399,15 @@ statements:
              :status, statement_timestamp()
       FROM concluded c
 
-  # What the order (:order, a query with a column order_id) bought, added up over the listings of a
-  # seller that offer one variant: what was held for it, and what leaves the shelf for it.
-  - name: Items
-    kind: many
-    result_type: Item
+  # How many things the order (:order, a query with a column order_id) bought, as stock counts them:
+  # the listings of a seller that offer one variant are one. As many reservations were made for it.
+  - name: ItemCount
+    kind: one
     sql: |
-      SELECT l.variant_id:int64, l.seller_id:int64, sum(l.quantity)::bigint AS quantity:int64
+      SELECT count(DISTINCT (l.variant_id, l.seller_id)) AS items:int64
       FROM orders.order_lines l
       WHERE l.tenant_id = :tenant_id:int64
         AND l.order_id = ANY (ARRAY(SELECT s.order_id FROM (:order:sqlgen.Query) AS s))
-      GROUP BY l.variant_id, l.seller_id
-      ORDER BY l.variant_id, l.seller_id
-      LIMIT :limit:int64
 
   # ---- Public query contracts (see contract.go) ----
 

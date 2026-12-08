@@ -116,7 +116,7 @@ statements:
     sql: |
       SELECT 1 AS room:int64
       WHERE (SELECT count(*) FROM inventory.reservations r WHERE r.tenant_id = :tenant_id:int64
-          AND r.holder = :holder:string AND r.status = 'active')
+          AND r.holder = :holder:string AND r.status IN ('active', 'confirmed'))
         + (SELECT count(*) FROM (SELECT 1 FROM (:lines:sqlgen.Query) AS l
             LIMIT :max_held:int64 + 1) AS n) <= :max_held
 
@@ -171,7 +171,7 @@ statements:
     kind: subquery
     sql: |
       SELECT r.id FROM inventory.reservations r
-      WHERE r.tenant_id = :tenant_id:int64 AND r.status = 'active'
+      WHERE r.tenant_id = :tenant_id:int64 AND r.status IN ('active', 'confirmed')
         AND r.holder = ANY (ARRAY(SELECT h.holder FROM (:holder:sqlgen.Query) AS h))
       LIMIT :limit:int64
 
@@ -221,11 +221,23 @@ statements:
       SELECT CAST(ARRAY(SELECT id FROM picked ORDER BY id) AS text) AS ids:string
       FROM (SELECT count(*) FROM locked) AS l
 
-  # Ends the active reservations among those LockPicked picked, as :outcome (released, expired or
+  # Confirms the holds among those LockPicked picked that have not run out (by the database's clock
+  # when the statement runs): a confirmed reservation does not expire. Nothing moves: the units were
+  # promised and stay promised. The facade asserts how many it expects.
+  - name: Confirm
+    kind: exec
+    sql: |
+      UPDATE inventory.reservations r SET status = 'confirmed'
+      WHERE r.tenant_id = :tenant_id:int64 AND r.status = 'active'
+        AND r.expires_at > statement_timestamp()
+        AND r.id = ANY(CAST(:picked:Arg[string] AS bigint[]))
+
+  # Ends the reservations among those LockPicked picked, as :outcome (released, expired or
   # committed), writes the movement of each and changes the balance of its item, in one statement,
-  # and returns the ids of those it ended. A release or an expiry gives the promise back; a commit
-  # ships the units (they leave the shelf and the promise together), only while the hold holds
-  # (by the database's clock when the statement runs) and only if the shelf has them. A
+  # and returns the ids of those it ended. A release or an expiry gives the promise back, and an
+  # expiry ends only a hold (a reservation confirmed since it was picked stays); a commit ships the
+  # units (they leave the shelf and the promise together), only if confirmed or while the hold holds
+  # (by the database's clock when the statement runs), and only if the shelf has them. A
   # reservation the guards refuse is not ended: the facade asserts how many it expects.
   - name: Settle
     kind: many
@@ -234,11 +246,13 @@ statements:
       WITH ended AS (
         UPDATE inventory.reservations r SET status = :outcome:string,
           settled_at = statement_timestamp()
-        WHERE r.tenant_id = :tenant_id:int64 AND r.status = 'active'
+        WHERE r.tenant_id = :tenant_id:int64 AND r.status IN ('active', 'confirmed')
           AND r.id = ANY(CAST(:picked:Arg[string] AS bigint[]))
-          AND (:outcome <> 'committed' OR r.expires_at > statement_timestamp() AND EXISTS (
-            SELECT 1 FROM inventory.stock_items s WHERE s.tenant_id = r.tenant_id
-              AND s.id = r.stock_item_id AND s.on_hand >= r.quantity))
+          AND (:outcome <> 'expired' OR r.status = 'active')
+          AND (:outcome <> 'committed'
+            OR (r.status = 'confirmed' OR r.expires_at > statement_timestamp()) AND EXISTS (
+              SELECT 1 FROM inventory.stock_items s WHERE s.tenant_id = r.tenant_id
+                AND s.id = r.stock_item_id AND s.on_hand >= r.quantity))
         RETURNING r.id, r.stock_item_id, r.quantity
       ), moved AS (
         INSERT INTO inventory.stock_movements (tenant_id, stock_item_id, kind, on_hand_delta,
@@ -295,7 +309,7 @@ statements:
     sql: |
       SELECT s.id AS stock_item_id:int64, s.on_hand:int64, s.reserved:int64,
              l.on_hand AS ledger_on_hand:int64, l.reserved AS ledger_reserved:int64,
-             a.quantity AS active_quantity:int64
+             a.quantity AS promised_quantity:int64
       FROM inventory.stock_items s
       CROSS JOIN LATERAL (
         SELECT COALESCE(sum(m.on_hand_delta), 0)::bigint AS on_hand,
@@ -305,7 +319,8 @@ statements:
       CROSS JOIN LATERAL (
         SELECT COALESCE(sum(r.quantity), 0)::bigint AS quantity
         FROM inventory.reservations r
-        WHERE r.tenant_id = s.tenant_id AND r.stock_item_id = s.id AND r.status = 'active') AS a
+        WHERE r.tenant_id = s.tenant_id AND r.stock_item_id = s.id
+          AND r.status IN ('active', 'confirmed')) AS a
       WHERE s.tenant_id = :tenant_id:int64 AND s.id > :after_id:int64
       ORDER BY s.id
       LIMIT :limit:int64
@@ -346,4 +361,5 @@ statements:
       SELECT s.variant_id, s.seller_id, r.quantity
       FROM inventory.reservations r
       JOIN inventory.stock_items s ON s.tenant_id = r.tenant_id AND s.id = r.stock_item_id
-      WHERE r.tenant_id = :tenant_id:int64 AND r.holder = :holder:string AND r.status = 'active'
+      WHERE r.tenant_id = :tenant_id:int64 AND r.holder = :holder:string
+        AND r.status IN ('active', 'confirmed')

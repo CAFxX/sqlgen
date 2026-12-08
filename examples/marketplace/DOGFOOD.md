@@ -354,9 +354,9 @@ open-cart predicate (a unique partial index makes it one row), which costs a pro
 predicate in five statements.
 
 A forwarded value is also one scalar: `Arg[[]int64]` is refused. The sweep of due holds forwards the ids it locked to
-the statement that settles them (inventory's `LockPicked`, then `Settle`), so it forwards the text of a `bigint[]`
-(`CAST(ARRAY(...) AS text)`, an `Arg[string]`) and the consumer casts it back (`= ANY(CAST(:picked AS bigint[]))`).
-It works and is bounded (by the limit of the sweep), but the types say nothing. Proposed: forwarding of a
+the statement that settles them (inventory's `LockPicked`, then `Settle` or `Confirm`), so it forwards the text of a
+`bigint[]` (`CAST(ARRAY(...) AS text)`, an `Arg[string]`) and the consumer casts it back (`= ANY(CAST(:picked AS
+bigint[]))`). It works and is bounded (by the limit of the sweep), but the types say nothing. Proposed: forwarding of a
 one-column array result as `Arg[[]T]`.
 
 Nor can an `Arg` be bound in a `kind: subquery`, so a value one step learns cannot parameterise a query another

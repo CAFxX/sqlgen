@@ -301,22 +301,25 @@ it (an order line cannot point at a listing of another marketplace).
 - **Stock** (inventory): `inventory.stock_items` holds one balance per (variant, seller location) and
   `inventory.stock_movements` is the append-only ledger: replaying it gives `on_hand` and `reserved` exactly
   (`Reconcile`; `TestTheLedgerReplaysToTheBalances` replays random histories against an independent model). `reserved`
-  counts the units promised by active reservations, `backorder_limit` how many may be promised past `on_hand` (`CHECK
+  counts the units promised by open reservations (holds, `active`, which expire; and confirmed ones, which do not),
+  `backorder_limit` how many may be promised past `on_hand` (`CHECK
   reserved <= on_hand + backorder_limit`). Every operation is one statement that writes the ledger rows and moves the
   balance by what they say (a CTE inserts the movements, the main statement updates the balance from them), after a lock
   statement that takes the stock items `FOR UPDATE` in id order (a pipeline's next statement sees what the lock waited
   for, because the transaction is pinned to READ COMMITTED); a statement's `WHERE` is the rule (room to promise, units
   on the shelf, an unexpired hold) and the facade asserts the row count, with a label for each refusal (`OutOfStock`,
-  `NothingToCommit`, `AdjustRefused`, `HolderAtItsLimit`). A holder holds an item at most once while active (partial
-  unique index), and at most `MaxHeldItems` items: the holder's reservations take turns on an advisory lock named by
-  tenant and holder, then a guard statement counts them. A hold that ran out of time promises nothing: the Reserve
-  pipeline ends the due holds of the items it asks for first. A sweep (`ExpireDue`, and that lazy expiry) picks the due
-  holds once, locks their items and returns the ids it picked; the settlement ends those and no others, so it never ends
-  a hold on an item it did not lock (picked again after the wait, it found the next due holds and deadlocked with a
-  reservation: `TestASweepSettlesOnlyWhatItLocked`). A receipt and an adjustment carry a reference (required;
-  `movements_referenced`), accepted once per item. A failed multi-line reservation vanishes whole with the pipeline's
-  rollback. Movements and reservations cannot be updated or deleted by the roles of the application (a reservation
-  changes only `status` and `settled_at`).
+  `NothingToConfirm`, `NothingToCommit`, `AdjustRefused`, `HolderAtItsLimit`). **Confirming** (`Confirm`: an order
+  whose payment is about to be captured) turns a holder's holds, only those that have not run out, into reservations
+  that do not expire, backordered units included; nothing moves, and only a release or a shipment (`Commit`) ends
+  them. A holder holds an item at most once at a time (partial unique index), and at most `MaxHeldItems` items: the
+  holder's reservations take turns on an advisory lock named by tenant and holder, then a guard statement counts them. A
+  hold that ran out of time promises nothing: the Reserve pipeline ends the due holds of the items it asks for first. A
+  sweep (`ExpireDue`, and that lazy expiry) picks the due holds once, locks their items and returns the ids it picked;
+  the settlement ends those and no others, so it never ends a hold on an item it did not lock (picked again after the
+  wait, it found the next due holds and deadlocked with a reservation: `TestASweepSettlesOnlyWhatItLocked`). A receipt
+  and an adjustment carry a reference (required; `movements_referenced`), accepted once per item. A failed multi-line
+  reservation vanishes whole with the pipeline's rollback. Movements and reservations cannot be updated or deleted by
+  the roles of the application (a reservation changes only `status` and `settled_at`).
 - **Carts and orders** (orders): a buyer has at most one open cart (partial unique index); every change of it moves
   its `revision` on to the next of one sequence, in the statement that locks its row (an upsert on that index), so a
   revision names one state of one cart, and the cart counts its lines (`carts_lines_within_bound`: at most 100, of at
@@ -362,7 +365,8 @@ it (an order line cannot point at a listing of another marketplace).
   records no audit entry; a receipt or adjustment with a reference already told is refused (`DuplicateReference`),
   so nothing is counted twice; a redemption with the same coupon and `CheckoutReference` finds the first and records
   nothing, and a repeated `Unredeem` gives nothing back; a repeated reservation of an item the holder holds is refused
-  (`AlreadyHeld`), a repeated `Release` releases nothing, and a repeated `Commit` finds nothing to ship
+  (`AlreadyHeld`), a repeated `Release` releases nothing, a repeated `Confirm` finds nothing to confirm
+  (`NothingToConfirm`), and a repeated `Commit` finds nothing to ship
   (`NothingToCommit`); a repeated checkout answers the order the first placed (`Placed.Replayed`), and one under the
   same key for another request is refused (`KeyReused`). `CreatePromotion` and `CreateCoupon` have no key of the
   caller's: a coupon's code is unique, so a repeat is refused, but a repeated promotion is a second one (and takes a
@@ -844,18 +848,20 @@ requires_authorization -> authorization_pending -> authorized -> capturing -> ca
 (`requires_authorization` also moves to `authorized` directly.) A payment moves on in two ways, which may race each
 other and themselves and are safe to repeat:
 
-- `app.Payments.Advance`, a worker's step: one round trip reads the payment and its order's lines, the provider is
-  called **outside any transaction**, and one round trip records the answer. An authorization is asked for or, once
-  asked, looked up; past the window it is given up. An authorized payment begins its capture by taking the units off
-  the shelf (`inventory.Commit`); if they cannot ship it is voided instead. A capturing one is captured.
+- `app.Payments.Advance`, a worker's step: one round trip reads the payment and counts what its order bought, the
+  provider is called **outside any transaction**, and one round trip records the answer. An authorization is asked for
+  or, once asked, looked up; past the window it is given up. An authorized payment begins its capture by confirming the
+  order's reservations (`inventory.Confirm`); if their hold has run out it is voided instead. A capturing one is
+  captured, so money is taken only for units that are the order's to keep.
 - `app.Payments.Notify`, a provider's notification: HMAC-SHA256 over the raw bytes, then one round trip that keeps
   the event once, applies it if the payment can still take it, says what came of it and does what follows. The whole
   delivery is a `p.Try` block (a repeat is refused by the inbox's key and rolled back), and the change is a block
   inside it (a stale or ill-fitting one is undone while the notification is kept).
 
 What a state means is in one function, `queueChange`, queued in the transaction of the change: `captured` makes the
-order paid; `declined`, `expired`, `voided` and `failed` cancel it and give back the coupon and the stock (the holds,
-or after a failed capture the units, received again as `payment:<id>`). Because a state is entered at most once, each
+order paid; `declined`, `expired`, `voided` and `failed` cancel it and give back the coupon and the reservations,
+held or confirmed. **Payment moves no stock**: units leave the shelf when they ship, so an order accepted as a
+backorder is paid like any other and its units stay promised to it. Because a state is entered at most once, each
 effect happens at most once, whoever gets there first. The effects find the order by the payment as a query
 (`payments.CheckoutOf`), so a notification needs no read before it writes. The coupon is locked before the stock, as
 in the checkout.
@@ -864,19 +870,22 @@ in the checkout.
 repeats the call under the same idempotency key, or asks (`Retrieve`). A payment is given up only after the provider
 confirms a `Void`, which is final there, so money cannot arrive afterwards for a canceled order. An answer that does
 not fit (another amount, currency or provider payment, a state that makes no sense) changes nothing and is
-`app.ErrUnconfirmed`, for a person to look at; a notification that does not fit is kept as `rejected`.
+`app.ErrUnconfirmed`, for a person to look at; a notification that does not fit is kept as `rejected`. A capture that
+is never confirmed either way keeps its units promised until someone resolves it: nothing expires them.
 `payments.Provider` states what an adapter must do (idempotency keys kept while a payment is open, the final void);
 `payments/fakepay` is the only implementation, a scripted provider in memory with a mailbox of notifications. An order
 that costs nothing passes the same states with no provider called.
 
 The invariants (the amount the buyer saw, one capture, nothing concluded from silence, the state is the replay of the
-events, stock and coupon given back exactly once) are checked after every action of seeded random interleavings of
-workers, provider faults, repeated and reordered notifications and elapsed windows, including a step that overtakes
+events, stock and coupon given back exactly once, no money for a hold that had run out) are checked after every
+action of seeded random interleavings of workers, provider faults, repeated and reordered notifications, elapsed
+windows and holds and their sweeps, backorders among the orders, including a step that overtakes
 another between its provider call and its record (`TestPaymentsHoldUnderAnyInterleaving`).
 
 **Not built yet** (stage 4, second part): nothing calls `Advance` on its own. Until the durable workflow exists, a
 payment moves only when a caller or a notification moves it: an unpaid order keeps its coupon, and its holds run out
-by inventory's own expiry. There is no HTTP endpoint for notifications and no adapter of a real provider.
+by inventory's own expiry, and a paid order's units stay confirmed until stage 5 ships them (`inventory.Commit`).
+There is no HTTP endpoint for notifications and no adapter of a real provider.
 
 ## 8. The pipeline-first rule of thumb
 
@@ -994,7 +1003,8 @@ client of the modules, not a shortcut around them.
    DBOS (`dbos.enqueue_workflow` in the checkout's transaction, durable messages from the notification, the workflow
    that calls `Advance`).
 5. **Ledger and fulfillment**: double-entry journals that balance by construction (a posting row carries the debit
-   account, the credit account and one amount), shipments, returns, refunds, payouts.
+   account, the credit account and one amount), shipments (which take the confirmed units off the shelf), returns,
+   refunds, payouts.
 6. **Background and analytics**: imports, outbox dispatch, reconciliation, projections, streaming exports.
 
 ## 15. Open decisions
@@ -1014,9 +1024,6 @@ client of the modules, not a shortcut around them.
 - **A write-off while units are promised** (inventory): an adjustment that would leave more promised than the shelf
   and the backorder limit cover is refused (`AdjustRefused`). Ending the cheapest holds, or backordering their
   orders, is a decision of the order's lifecycle (stage 4 or 5).
-- **A backorder at capture**: units are taken off the shelf when the capture begins, and units promised ahead of their
-  delivery are not there, so such an order is voided and canceled although the marketplace allows the backorder. No
-  money is taken for goods that are not there; selling them needs a capture that waits for the delivery (stage 5).
 - **A decline** cancels the order (and frees its stock and coupon). Leaving the buyer another attempt within the
   window means a state that returns to `requires_authorization`: the table of transitions, `queueChange`, and an
   expected version in `Move`, because a state could then be entered twice.
