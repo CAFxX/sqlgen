@@ -210,8 +210,8 @@ func (p paying) unconfirmed(report payments.Report) error {
 		p.intent.Status, p.provider.Name(), report.State, report.Amount)
 }
 
-// record moves the payment on the provider's answer, which must be about the payment's money and,
-// once one is known, its provider payment (an answer that voids it is about neither).
+// record moves the payment on the provider's answer, which must be about the payment's money (an
+// answer that voids it is about none) and, once one is known, its provider payment.
 func (p paying) record(ctx context.Context, to payments.Status,
 	report payments.Report) (payments.Intent, error) {
 	if report.State != payments.StateVoided && report.Amount != p.intent.Amount {
@@ -219,9 +219,9 @@ func (p paying) record(ctx context.Context, to payments.Status,
 	}
 	c := payments.Change{Payment: p.intent.ID, To: to, Amount: p.intent.Amount,
 		Provider: p.provider.Name(), ProviderPayment: report.ID}
-	// A void is of the payment, whatever the provider calls it (nothing of it can be taken after
-	// it): it never has to agree with the provider payment already recorded.
-	if report.State == payments.StateVoided && p.intent.ProviderPayment != "" {
+	// An authorization given up expires whatever the provider calls the payment it voided (nothing
+	// of it can be taken after that): the id recorded before does not have to agree.
+	if to == payments.Expired && p.intent.ProviderPayment != "" {
 		c.ProviderPayment = ""
 	}
 	after, err := p.change(ctx, c)

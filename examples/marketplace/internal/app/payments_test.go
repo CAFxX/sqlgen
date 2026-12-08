@@ -793,6 +793,32 @@ func TestAnswersThatDoNotFitAreRefused(t *testing.T) {
 	}
 }
 
+// A capture under way needs a person when the answers disagree: a void that names another provider
+// payment than the recorded one does not fail it.
+func TestAVoidOfAnotherProviderPaymentDoesNotFailACapture(t *testing.T) {
+	t.Parallel()
+	w := newTill(t)
+	s := w.sell(t, "TENOFF", map[int]int64{0: 1})
+	w.advance(t, s) // authorized
+	w.advance(t, s) // capturing
+	w.fake.Script(func(op fakepay.Op, _ platform.PublicID) fakepay.Fault {
+		if op == fakepay.Capture {
+			return fakepay.Decline
+		}
+		return fakepay.OK
+	})
+	pay := w.through(answering{w.fake, func(op fakepay.Op, r payments.Report) payments.Report {
+		if op == fakepay.Void {
+			r.ID = "somebody else's"
+		}
+		return r
+	}})
+	got, err := pay.Advance(ctx, w.Tenant, s.Payment)
+	if !errors.Is(err, app.ErrUnconfirmed) || got.Status != payments.Capturing {
+		t.Fatalf("%s, %v", got.Status, err)
+	}
+}
+
 // An answer overtaken by another worker is judged against a state that is gone: it is no error, and
 // the payment says where it stands.
 func TestAnAnswerThatWasOvertakenIsNoError(t *testing.T) {
