@@ -1,7 +1,8 @@
-// Package testpg gives tests a throwaway PostgreSQL database: created from the server named by
+// Package testpg gives tests a throwaway PostgreSQL database: created on the server named by
 // SQLGEN_POSTGRES18_DSN (a superuser DSN of any PostgreSQL 18), migrated with every module,
-// dropped when the test binary exits (Fresh: one for a single test). Nothing but those databases is
-// ever touched (the three roles are cluster-wide and created only when missing).
+// dropped when the test binary exits (Fresh: one for a single test). Nothing but those databases
+// and the template they are copies of (template.go) is ever touched (the three roles are
+// cluster-wide and created only when missing).
 package testpg
 
 import (
@@ -51,13 +52,7 @@ type DB struct {
 
 var (
 	current *DB
-	// template is migrated and never used otherwise, so that Fresh can clone it; created on first
-	// use.
-	template struct {
-		sync.Once
-		db  *DB
-		err error
-	}
+	source  *template // what the databases of this process are copies of
 )
 
 // Run is the body of TestMain: it creates the database (unless no server is configured), runs the
@@ -78,11 +73,7 @@ func Run(m *testing.M) int {
 	}
 	current = d
 	code := m.Run()
-	var left error
-	if template.db != nil {
-		left = template.db.drop()
-	}
-	if err := errors.Join(left, d.drop()); err != nil {
+	if err := errors.Join(d.drop(), source.release()); err != nil {
 		fmt.Fprintln(os.Stderr, "testpg:", err)
 		code = max(code, 1)
 	}
@@ -99,17 +90,12 @@ func Get(tb testing.TB) *DB {
 	return current
 }
 
-// Fresh returns a migrated database of the test's own, cloned from a template and dropped when the
-// test ends: for a test whose writes another run of it (-count), or another test, must not find.
+// Fresh returns a migrated database of the test's own, dropped when the test ends: for a test whose
+// writes another run of it (-count), or another test, must not find.
 func Fresh(tb testing.TB) *DB {
 	tb.Helper()
 	d := Get(tb)
-	ctx := context.Background()
-	template.Do(func() { template.db, template.err = migrated(ctx, d.admin, d.base) })
-	if template.err != nil {
-		tb.Fatal(template.err)
-	}
-	c, err := newDatabase(ctx, d.admin, d.base, template.db.Name)
+	c, err := newDatabase(context.Background(), d.admin, d.base, source.name)
 	if err != nil {
 		tb.Fatal(err)
 	}
@@ -133,7 +119,14 @@ func create(ctx context.Context, adminDSN string) (*DB, error) {
 	if err := bootstrap.ProvisionRoles(ctx, admin, passwords); err != nil {
 		return nil, err
 	}
-	return migrated(ctx, admin, base)
+	if source, err = acquireTemplate(ctx, admin, base); err != nil {
+		return nil, err
+	}
+	d, err := newDatabase(ctx, admin, base, source.name)
+	if err != nil {
+		return nil, errors.Join(err, source.release())
+	}
+	return d, nil
 }
 
 // newDatabase creates a database owned by the owner role, as a copy of template.
@@ -146,18 +139,6 @@ func newDatabase(ctx context.Context, admin *sql.DB, base *url.URL, template str
 		return nil, err
 	}
 	return &DB{Name: name, admin: admin, base: base}, nil
-}
-
-// migrated creates a database with every module's migrations applied.
-func migrated(ctx context.Context, admin *sql.DB, base *url.URL) (*DB, error) {
-	d, err := newDatabase(ctx, admin, base, "template1")
-	if err != nil {
-		return nil, err
-	}
-	if err := bootstrap.Migrate(ctx, d.DSN(platform.RoleOwner)); err != nil {
-		return nil, errors.Join(err, d.drop())
-	}
-	return d, nil
 }
 
 // drop removes the database; the error names the one left behind on the server.
