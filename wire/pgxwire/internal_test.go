@@ -20,6 +20,7 @@ import (
 
 	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/genrt"
+	"github.com/CAFxX/sqlgen/wire"
 )
 
 type foreignConn struct{ driver.Conn }
@@ -423,5 +424,14 @@ func TestDecodeEscapeBytea(t *testing.T) {
 		if got, err := decodeEscapeBytea([]byte(in)); err == nil {
 			t.Errorf("%q: decoded as %q", in, got)
 		}
+	}
+}
+
+// The runtime reads a capability from its method being there, so an absent one is part of the contract: without
+// wire.Flavored the connection gets PostgreSQL SQL. The present ones are asserted next to conn.
+func TestConnIsNotFlavored(t *testing.T) {
+	t.Parallel()
+	if _, ok := any((*conn)(nil)).(wire.Flavored); ok {
+		t.Error("conn implements wire.Flavored")
 	}
 }

@@ -42,7 +42,7 @@ const firstUserOID = 16384
 
 const describeSavepoint = "sqlgen_describe"
 
-// RoundsFloat4OnlyInBinary implements wire.Float4Rounder: CockroachDB, which announces itself with the
+// RoundsFloat4OnlyInBinary implements wire.ParamDescriber: CockroachDB, which announces itself with the
 // crdb_version parameter status at startup, keeps a REAL as a float64 and rounds only a binary float4.
 func (c *conn) RoundsFloat4OnlyInBinary() bool {
 	return c.Conn.Conn().PgConn().ParameterStatus("crdb_version") != ""

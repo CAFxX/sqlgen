@@ -32,10 +32,11 @@ import (
 // CockroachDB reaches the statement as text, which no cast rounds: that pipeline runs on the sequential path.
 
 // float4OnlyBinary reports whether d's server rounds a float4 parameter to float32 precision only when it
-// arrives in the binary format (wire.Float4Rounder: CockroachDB).
+// arrives in the binary format (CockroachDB). Nobody can ask a connection without a describer, and a server
+// of dialect postgres may be CockroachDB: it is assumed to, so a number whose text it might keep unrounded
+// needs a description, and without one its pipeline runs sequentially.
 func float4OnlyBinary(d paramDescriber) bool {
-	r, ok := d.(interface{ RoundsFloat4OnlyInBinary() bool })
-	return ok && r.RoundsFloat4OnlyInBinary()
+	return d == nil || d.RoundsFloat4OnlyInBinary()
 }
 
 // maxExactFloat32Int is the largest magnitude below which every integer is a float32.
