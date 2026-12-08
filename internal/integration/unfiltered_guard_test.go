@@ -13,10 +13,10 @@ import (
 
 // The unfiltered-write guard (internal/gen/unfiltered.go) on the engines whose syntax it reads beyond SQLite's:
 // PostgreSQL's data-modifying WITH queries, USING, whole-row and function-notation references, U&"..." names and
-// truncation to 63 bytes, MySQL's multi-table writes and its keyword aliases. Each statement either generates,
-// and then changes no row when sent with every optional block off and every parameter NULL (the guard's
-// invariant), or is a hole of the name-tracking analysis the guard replaced: refused, and, generated anyway with
-// allow_unfiltered, it changes rows on the engine, which shows that the refusal is needed.
+// truncation to 63 bytes, MERGE, MySQL's multi-table writes and its keyword aliases, upserts and REPLACE. Each
+// statement either generates, and then changes no row when sent with every optional block off and every
+// parameter NULL (the guard's invariant), or is a hole: refused, and, generated anyway with allow_unfiltered, it
+// changes rows on the engine, which shows that the refusal is needed.
 func TestUnfilteredWriteGuardEngines(t *testing.T) {
 	t.Parallel()
 	const opt = " {?A: AND k = :x:int64}"
@@ -45,6 +45,17 @@ func TestUnfilteredWriteGuardEngines(t *testing.T) {
 				"DELETE FROM t USING " + long + "y WHERE t.id = " + long + "y.id AND " + long + "y.k >= 1", false},
 			{`UPDATE t AS a SET n = 7 FROM u AS "A" WHERE "A".org = 1` + opt, false},
 			{"DELETE FROM t WHERE org = coalesce(:org:int64, org)" + opt, false},
+			// Writes that change rows already there other than UPDATE and DELETE.
+			{"INSERT INTO t (id, org, n) SELECT id, org, 7 FROM u AS s WHERE s.org = :org:int64" + opt +
+				" ON CONFLICT (id) DO UPDATE SET n = excluded.n", true},
+			{"INSERT INTO t (id, n) SELECT :id:int64, 7 FROM u WHERE TRUE" + opt +
+				" ON CONFLICT (id) DO UPDATE SET n = 7", true},
+			{"INSERT INTO t (id, org, n) SELECT id, org, 7 FROM u WHERE TRUE" + opt +
+				" ON CONFLICT (id) DO UPDATE SET n = excluded.n", false},
+			{"WITH m AS (MERGE INTO t USING u ON t.id = u.id {?A: AND u.k = :x:int64} " +
+				"WHEN MATCHED THEN UPDATE SET n = 7 RETURNING t.id)\nSELECT count(*) FROM m", false},
+			{"EXPLAIN ANALYZE MERGE INTO t USING u ON t.id = u.id {?A: AND u.k = :x:int64} " +
+				"WHEN MATCHED THEN UPDATE SET n = 7", false},
 		},
 		"mysql84": {
 			{"UPDATE t JOIN u ON u.id = t.c_id SET t.n = 7, u.n = 7 WHERE t.org = :org:int64 AND u.org = :org" +
@@ -62,6 +73,14 @@ func TestUnfilteredWriteGuardEngines(t *testing.T) {
 				") only ON t.id = only.id SET t.n = 7 WHERE only.k >= 1", false},
 			{"UPDATE t user, w t SET user.n = 7 WHERE t.k = 1" + opt, false},
 			{"UPDATE t AS a JOIN u AS A ON TRUE SET a.n = 7 WHERE A.org = 1" + opt, false},
+			// Writes that change rows already there other than UPDATE and DELETE.
+			{"INSERT INTO t (id, org, n) SELECT id, org, 7 FROM u WHERE u.org = :org:int64" + opt +
+				" ON DUPLICATE KEY UPDATE n = 7",
+				true},
+			{"REPLACE INTO t (id, org, n) SELECT id, org, 7 FROM u WHERE id IN (:ids:[]int64)" + opt, true},
+			{"INSERT INTO t (id, org, n) SELECT id, org, 7 FROM u WHERE TRUE" + opt + " ON DUPLICATE KEY UPDATE n = 7",
+				false},
+			{"REPLACE INTO t (id, org, n) SELECT id, org, 7 FROM u WHERE TRUE" + opt, false},
 		},
 	}
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
@@ -84,6 +103,9 @@ func TestUnfilteredWriteGuardEngines(t *testing.T) {
 			if _, err := db.ExecContext(ctx, seed); err != nil {
 				t.Fatal(err)
 			}
+		}
+		if _, err := db.ExecContext(ctx, "CREATE UNIQUE INDEX t_id ON t (id)"); err != nil { // the upserts' key
+			t.Fatal(err)
 		}
 		for _, tc := range list {
 			render, err := guardRender(dialect, tc.sql, false)

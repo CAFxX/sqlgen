@@ -267,9 +267,10 @@ func TestUnfilteredWriteGuard(t *testing.T) {
 		{"SQLite UPDATE OR IGNORE", lite, "exec", "UPDATE OR IGNORE t SET n = 0 WHERE org = :org:int64" + opt, ""},
 		{"MySQL DELETE FROM a list USING", my, "exec",
 			"DELETE FROM t, u USING t JOIN u ON TRUE WHERE t.id = :id:int64 AND u.id = :id" + opt, ""},
-		{"MySQL SELECT that cannot be read", my, "many", "SELECT id:int64 FROM t WHERE k = 1x" + opt, ""},
+		{"MySQL SELECT that cannot be read", my, "many", "SELECT id:int64 FROM t WHERE k = 1x" + opt, notAnalyzed},
 		{"IS DISTINCT FROM in SET", pg, "exec", "UPDATE t SET f = id IS DISTINCT FROM 1 WHERE id = :id:int64" + opt, ""},
-		{"MySQL SELECT with an executable comment", my, "many", "SELECT /*! STRAIGHT_JOIN */ id:int64 FROM t WHERE 1=1" + opt, ""},
+		{"MySQL SELECT with an executable comment", my, "many",
+			"SELECT /*! STRAIGHT_JOIN */ id:int64 FROM t WHERE 1=1" + opt, notAnalyzed},
 		{"MySQL optimizer hint", my, "exec", "DELETE /*+ BKA(t) */ FROM t WHERE org = :org:int64" + opt, ""},
 		{"quoted names that look like SQL", my, "exec", "DELETE FROM t WHERE `a--b or 1` = 1" + opt, ""},
 		{"SQLite bracketed name that looks like SQL", lite, "exec", "DELETE FROM t WHERE [a--b] = 1" + opt, ""},
@@ -291,6 +292,89 @@ func TestUnfilteredWriteGuard(t *testing.T) {
 		{"locking SELECT", pg, "many", "SELECT id:int64 FROM t WHERE 1=1" + opt + " FOR UPDATE", ""},
 		{"upsert", pg, "exec", "INSERT INTO t (id, n) VALUES (:id:int64, 1) ON CONFLICT (id) DO UPDATE SET n = 2 {?A: , x = :x:int64}", ""},
 		{"no blocks, no composed query", pg, "exec", "DELETE FROM t", ""},
+
+		// Whatever can change rows already there: upserts and REPLACE that take their rows from a query.
+		{"upsert from a query", pg, "exec", "INSERT INTO t (id, n) SELECT id, 0 FROM t WHERE TRUE" + opt +
+			" ON CONFLICT (id) DO UPDATE SET n = excluded.n", lostFilter},
+		{"SQLite upsert from a query", lite, "exec", "INSERT INTO t (id, n) SELECT id, 0 FROM t WHERE TRUE" + opt +
+			" ON CONFLICT (id) DO UPDATE SET n = excluded.n", lostFilter},
+		{"MySQL upsert from a query", my, "exec", "INSERT INTO t (id, n) SELECT id, 0 FROM t WHERE TRUE" + opt +
+			" ON DUPLICATE KEY UPDATE n = 1", lostFilter},
+		{"optional upsert clause", pg, "exec",
+			"INSERT INTO t (id, n) SELECT id, 0 FROM t WHERE TRUE {?A: ON CONFLICT (id) DO UPDATE SET n = 1}",
+			lostFilter},
+		{"MySQL REPLACE from a query", my, "exec", "REPLACE INTO t (id, n) SELECT id, 0 FROM t WHERE TRUE" + opt,
+			lostFilter},
+		{"MySQL REPLACE without INTO", my, "exec", "REPLACE t SELECT * FROM u WHERE TRUE" + opt, lostFilter},
+		{"SQLite INSERT OR REPLACE from a query", lite, "exec",
+			"INSERT OR REPLACE INTO t (id, n) SELECT id, 0 FROM t WHERE TRUE" + opt, lostFilter},
+		{"REPLACE that gives the key a value", lite, "exec",
+			"REPLACE INTO t (id, n) SELECT :id:int64, n FROM t WHERE TRUE" + opt, lostFilter},
+		{"upsert from a set operation", pg, "exec",
+			"INSERT INTO t (id, n) SELECT id, 0 FROM t WHERE id = :id:int64 UNION SELECT id, 0 FROM u WHERE TRUE" +
+				opt + " ON CONFLICT (id) DO UPDATE SET n = 1", lostFilter},
+		{"upsert from a join filtered on one side", pg, "exec",
+			"INSERT INTO t (id, n) SELECT u.id, 0 FROM u JOIN v ON TRUE WHERE u.id = :id:int64" + opt +
+				" ON CONFLICT (id) DO UPDATE SET n = 1", lostFilter},
+		{"upsert from VALUES and a query", pg, "exec",
+			"INSERT INTO t (id, n) VALUES (1, 1) UNION SELECT id, 0 FROM u WHERE TRUE" + opt +
+				" ON CONFLICT (id) DO UPDATE SET n = 1", lostFilter},
+		{"upsert from TABLE", pg, "exec", "INSERT INTO t TABLE u ON CONFLICT (id) DO UPDATE SET n = 1 WHERE TRUE" + opt,
+			lostFilter},
+		{"upsert on a constraint", pg, "exec", "INSERT INTO t (id, n) SELECT :id:int64, 0 FROM u WHERE TRUE" + opt +
+			" ON CONFLICT ON CONSTRAINT t_pk DO UPDATE SET n = 1", lostFilter},
+		{"upsert whose key column takes a column", pg, "exec",
+			"INSERT INTO t (id, n) SELECT u.id, :n:int64 FROM u WHERE TRUE" + opt +
+				" ON CONFLICT (id) DO UPDATE SET n = 1", lostFilter},
+		{"upsert with an optional column", pg, "exec",
+			"INSERT INTO t (id {?A: , n}) SELECT :id:int64 {?A: , u.n} FROM u WHERE TRUE " +
+				"ON CONFLICT (id) DO UPDATE SET n = 1", lostFilter},
+		{"second ON CONFLICT clause without the value", lite, "exec",
+			"INSERT INTO t (org, id) SELECT :org:int64, id FROM u WHERE TRUE" + opt +
+				" ON CONFLICT (org) DO NOTHING ON CONFLICT (id) DO UPDATE SET n = 1", lostFilter},
+		{"MERGE in a WITH query", pg, "many", "WITH m AS (MERGE INTO t USING u ON t.id = u.id" + opt +
+			" WHEN MATCHED THEN DELETE RETURNING t.id) SELECT id:int64 FROM m", "the MERGE cannot be analyzed"},
+		{"EXPLAIN ANALYZE MERGE", pg, "exec", "EXPLAIN ANALYZE MERGE INTO t USING u ON t.id = u.id" + opt +
+			" WHEN MATCHED THEN DELETE", "the MERGE cannot be analyzed"},
+		{"write before a filtered one", pg, "exec", "UPDATE t SET n = 0; DELETE FROM t WHERE t.id = :id:int64" + opt,
+			"the UPDATE has no WHERE clause"},
+		{"write after an unreadable SELECT", my, "exec", "SELECT 1 FROM t WHERE id = 1{?A:0}; UPDATE t SET n = 0",
+			notAnalyzed},
+		{"SQLite write after an unreadable SELECT", lite, "exec",
+			"SELECT 1 FROM t WHERE id = 1{?A:0}; UPDATE t SET n = 0", notAnalyzed},
+		{"TRUNCATE after a SELECT", pg, "exec", "SELECT 1 FROM t WHERE 1=1" + opt + "; TRUNCATE t",
+			"the TRUNCATE statement cannot be analyzed"},
+		{"CALL", my, "exec", "CALL p(:x:int64)" + opt, "the CALL statement cannot be analyzed"},
+		{"EXPLAIN EXECUTE", pg, "exec", "EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE p (1)" + opt,
+			"the EXECUTE statement cannot be analyzed"},
+		{"filtered write after EXPLAIN options", pg, "exec",
+			"EXPLAIN (ANALYZE, FORMAT JSON) DELETE FROM t WHERE org = :org:int64" + opt, ""},
+		{"statement in parentheses", pg, "exec", "(SELECT 1 FROM t WHERE 1=1" + opt + ");", ""},
+		{"upsert from a filtered query", pg, "exec",
+			"INSERT INTO t (id, n) SELECT id, 0 FROM u AS s WHERE s.org = :org:int64" + opt +
+				" ON CONFLICT (id) DO UPDATE SET n = excluded.n", ""},
+		{"upsert from a filtered query in parentheses after WITH", pg, "exec",
+			"INSERT INTO t (id, n) (WITH s AS (SELECT 1) SELECT id, 0 FROM u WHERE org = :org:int64" + opt +
+				") ON CONFLICT (id) DO UPDATE SET n = 1", ""},
+		{"MySQL REPLACE from a filtered query", my, "exec",
+			"REPLACE INTO t (id, n) SELECT id, 0 FROM u WHERE id IN (:ids:[]int64)" + opt, ""},
+		{"upsert that gives a key column a value", pg, "exec",
+			"INSERT INTO s.t AS x (org, id, n) SELECT :org:int64 AS org, u.id, 0 FROM u JOIN v ON TRUE WHERE TRUE" +
+				opt + " ON CONFLICT (org, id) DO UPDATE SET n = 1", ""},
+		{"SQLite upserts that give key columns values", lite, "exec",
+			"INSERT INTO \"t\" (org, id) SELECT DISTINCT :org:int64, 1 FROM u WHERE TRUE" + opt +
+				" ON CONFLICT (org) DO NOTHING ON CONFLICT (id) DO UPDATE SET n = 1", ""},
+		{"upsert from a filtered query with OVERRIDING", pg, "exec",
+			"INSERT INTO t (id, n) OVERRIDING SYSTEM VALUE SELECT id, 0 FROM u WHERE org = :org:int64" + opt +
+				" ON CONFLICT (id) DO UPDATE SET n = 1", ""},
+		{"upsert of listed rows", my, "exec",
+			"INSERT INTO t (id, n) VALUES (:id:int64, 1) ON DUPLICATE KEY UPDATE n = 2" + opt, ""},
+		{"MySQL INSERT and REPLACE functions", my, "many",
+			"SELECT insert(name, 1, 1, 'x') AS a:string, replace(name, 'a', 'b') AS b:string FROM t WHERE 1=1" + opt,
+			""},
+		{"column named merge", pg, "many", "SELECT merge:int64 FROM t WHERE 1=1" + opt, ""},
+		{"INSERT from an unfiltered query", pg, "exec", "INSERT INTO t (id, n) SELECT id, 0 FROM u WHERE TRUE" + opt +
+			" ON CONFLICT DO NOTHING", ""},
 		{"SELECT with blocks", pg, "many", "SELECT id:int64 FROM t WHERE 1=1" + opt, ""},
 
 		{"all assignments optional", pg, "exec", "UPDATE t SET {?A: x = :x:int64,} {?B: y = :y:int64} WHERE id = :id:int64", badSetList},
@@ -418,11 +502,17 @@ SELECT 1 AS one:int32`, lostFilter},
 	}
 }
 
-// With allow_unfiltered, a WHERE clause may be a block of its own.
-func TestAllowUnfilteredOptionalWhere(t *testing.T) {
+// allow_unfiltered accepts a WHERE clause that is a block of its own, and SQL the analysis cannot read in a
+// statement without blocks (whose SET lists, if any, are then valid as written).
+func TestAllowUnfilteredAccepts(t *testing.T) {
 	t.Parallel()
-	if _, err := genYAML("postgres", guardStmt("exec", "    allow_unfiltered: true\n", "UPDATE t SET n = 1 {?A: WHERE id = :id:int64}")); err != nil {
-		t.Fatal(err)
+	for _, tc := range []struct{ dialect, sql string }{
+		{"postgres", "UPDATE t SET n = 1 {?A: WHERE id = :id:int64}"},
+		{"mysql", "DELETE FROM t WHERE id IN (:q:sqlgen.Query) /*! AND TRUE */"},
+	} {
+		if _, err := genYAML(tc.dialect, guardStmt("exec", "    allow_unfiltered: true\n", tc.sql)); err != nil {
+			t.Errorf("%s: %v", tc.sql, err)
+		}
 	}
 }
 
@@ -432,7 +522,6 @@ func TestAllowUnfilteredMustBeNeeded(t *testing.T) {
 		{"postgres", "exec", "DELETE FROM t WHERE org = :org:int64 {?A: AND x = :x:int64}"},
 		{"postgres", "exec", "DELETE FROM t"},
 		{"postgres", "exec", "INSERT INTO t (a) VALUES (:a:int64) {?A: ON CONFLICT DO NOTHING}"},
-		{"mysql", "many", "SELECT id:int64 FROM t WHERE k = 1x {?A: AND x = :x:int64}"}, // unreadable, and no write
 	} {
 		_, err := genYAML(tc.dialect, guardStmt(tc.kind, "    allow_unfiltered: true\n", tc.sql))
 		if err == nil || !strings.Contains(err.Error(), "allow_unfiltered: true is not needed") {

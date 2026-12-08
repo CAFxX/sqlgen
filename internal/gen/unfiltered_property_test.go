@@ -10,8 +10,9 @@ import (
 	"github.com/CAFxX/sqlgen/internal/plan"
 )
 
-// writeGen builds UPDATE and DELETE statements over three seeded tables (t, the one written; u, which a write
-// may read; src, which a WITH query and a composed query read) out of
+// writeGen builds writes over three seeded tables (t, the one written; u, which a write may read; src, which a
+// WITH query and a composed query read): UPDATE, DELETE, and upserts and REPLACE that take their rows from a
+// query or list them, alone or two to a statement, with conditions made out of
 //
 //   - filters, which compare a column with values no seeded row holds (the parameters are bound to NULL), and
 //   - traps, which every seeded row satisfies, or which the database reads otherwise than a filter: a column
@@ -117,9 +118,20 @@ func (g *writeGen) cond(depth int) (string, bool) {
 	return strings.TrimSpace(b.String()), filtered && !alternative && !blockedBetween && depth == 0
 }
 
-// statement returns an UPDATE or DELETE of t and whether the guard must accept it.
+// statement returns one or two writes of t, separated by ';', and whether the guard must accept it.
 func (g *writeGen) statement() (string, bool) {
-	g.n, g.other = 0, ""
+	g.n = 0
+	stmt, filtered := g.write()
+	if g.r.IntN(6) == 0 {
+		second, ok := g.write()
+		stmt, filtered = stmt+";\n"+second, filtered && ok
+	}
+	return stmt, filtered
+}
+
+// write returns a write of t and whether the guard must accept it.
+func (g *writeGen) write() (string, bool) {
+	g.other = ""
 	var b strings.Builder
 	froms := []string{"u AS o", "u", "(SELECT id, org, k FROM u) AS o"}
 	if g.r.IntN(3) == 0 {
@@ -130,6 +142,9 @@ func (g *writeGen) statement() (string, bool) {
 	ref := [][3]string{{"t", "t", "[t]"}, {"t AS a", "a", "`a`"}, {"t AS b", "b", `"b"`}, {`t AS "of"`, "of", `"of"`},
 		{"main.t", "t", `"t"`}, {"t AS c", "c", "[c]"}}[g.r.IntN(6)]
 	g.qual, g.quoted = ref[1], ref[2]
+	if g.r.IntN(3) == 0 {
+		return g.insert(ref[0])
+	}
 	if g.r.IntN(2) == 0 {
 		b.WriteString("DELETE FROM " + ref[0])
 	} else {
@@ -140,18 +155,48 @@ func (g *writeGen) statement() (string, bool) {
 			g.other = from[strings.LastIndexByte(from, ' ')+1:]
 		}
 	}
-	if g.r.IntN(15) == 0 {
+	switch g.r.IntN(15) {
+	case 0:
 		cond, _ := g.cond(1)
 		return b.String() + " " + g.block("WHERE "+cond), false
+	case 1: // no WHERE: before another write, whose filter is not this one's
+		return b.String() + " " + g.block("WHERE k < 100"), false
 	}
 	cond, filtered := g.cond(0)
 	// The guard reads the statements with optional blocks or composed queries: give each one.
 	return b.String() + " WHERE " + cond + " " + g.block("AND k < 100"), filtered
 }
 
+// insert returns an upsert or a REPLACE of t whose rows a query reads from source (t itself, whose every row
+// they conflict with on id, and on name, a unique key that only REPLACE takes as its own), or a list gives, and
+// whether the guard must accept it. New rows have n = 7.
+func (g *writeGen) insert(source string) (string, bool) {
+	verb := g.pick("INSERT ", "INSERT OR REPLACE ", "REPLACE ")
+	head, upsert := verb+"INTO t (id, org, k, n, name) ", ""
+	if verb == "INSERT " || verb == "INSERT OR REPLACE " && g.r.IntN(2) == 0 {
+		upsert = " ON CONFLICT (id) DO UPDATE SET n = excluded.n WHERE TRUE"
+	}
+	switch g.r.IntN(5) {
+	case 0: // rows the text lists, and maybe a query's, which no condition proves filtered then
+		rows := "VALUES (" + g.param() + ", 1, 1, 7, 'v') " + g.block(", ("+g.param()+", 2, 2, 7, 'w')")
+		if g.r.IntN(2) == 0 {
+			cond, _ := g.cond(0)
+			return head + rows + " UNION ALL SELECT id, org, k, 7, name FROM " + source + " WHERE " + cond +
+				upsert, false
+		}
+		return head + rows + upsert, true
+	case 1: // a query that gives the upsert's conflict key a value, which proves nothing to REPLACE
+		return head + "SELECT " + g.param() + ", org, k, 7, name FROM " + source + " WHERE TRUE " +
+			g.block("AND k < 100") + upsert, verb == "INSERT "
+	}
+	cond, filtered := g.cond(0)
+	return head + "SELECT id, org, k, 7, name FROM " + source + " WHERE " + cond + " " + g.block("AND k < 100") +
+		upsert, filtered
+}
+
 // The guard's invariant: a write it accepts, sent with every optional block off and parameters that name no
-// row, changes no row. Every statement writeGen builds is generated and, when it generates, run on SQLite
-// against seeded tables; the statements whose filter the guard's rule proves must generate.
+// row, changes no row (it may add some). Every statement writeGen builds is generated and, when it generates,
+// run on SQLite against seeded tables; the statements whose filter the guard's rule proves must generate.
 func TestUnfilteredWriteGuardProperty(t *testing.T) {
 	t.Parallel()
 	const shards, perShard = 8, 250
@@ -170,6 +215,10 @@ func TestUnfilteredWriteGuardProperty(t *testing.T) {
 					"(3, 3, 3, 0, 'r3')"); err != nil {
 					t.Fatal(err)
 				}
+			}
+			const keys = "CREATE UNIQUE INDEX t_id ON t (id); CREATE UNIQUE INDEX t_name ON t (name)"
+			if _, err := db.Exec(keys); err != nil {
+				t.Fatal(err)
 			}
 			g := &writeGen{r: rand.New(rand.NewPCG(shard, 23))}
 			var accepted, ran, proven int
@@ -190,12 +239,15 @@ func TestUnfilteredWriteGuardProperty(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				res, err := tx.Exec(render.SQL, make([]any, len(render.Args))...)
-				if err == nil { // SQLite rejects some arrangements (an ambiguous column, a table c and an alias c)
+				// SQLite rejects some arrangements (an ambiguous column, a table c and an alias c).
+				if _, err := tx.Exec(render.SQL, make([]any, len(render.Args))...); err == nil {
 					ran++
-					if n, err := res.RowsAffected(); err != nil || n != 0 {
+					var kept int
+					const seeded = "SELECT count(*) FROM t WHERE (id, org, k, n, name) IN " +
+						"(VALUES (1, 1, 1, 0, 'r1'), (2, 2, 2, 0, 'r2'), (3, 3, 3, 0, 'r3'))"
+					if err := tx.QueryRow(seeded).Scan(&kept); err != nil || kept != 3 {
 						t.Errorf("statement %d generates, and with every option off changes %d rows (%v):\n%s\n"+
-							"sent as:\n%s", i, n, err, stmt, render.SQL)
+							"sent as:\n%s", i, 3-kept, err, stmt, render.SQL)
 					}
 				}
 				if err := tx.Rollback(); err != nil {

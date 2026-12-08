@@ -137,7 +137,7 @@ statements:
     kind: one                                   # Required: "exec" | "one" | "many" | "subquery"
     result_type: Account                        # Optional exported row struct name for "one"/"many" (default: "<Name>Row"); never a predeclared type
     args: auto                                  # Optional argument style: auto (default) | positional | struct (section 2.2)
-    # allow_unfiltered: true                    # Only for an UPDATE / DELETE whose filter can vanish with the options (section 2.5)
+    # allow_unfiltered: true                    # Only for a write whose filter can vanish with the options (section 2.5)
     # scalar_functions: [app.display_name]      # Only for a chunked SELECT: user functions of its select list that are not aggregates (section 3.2)
     doc: |                                      # Optional free text: the Go doc comment of the statement's generated methods
       GetAccount returns one account of an organization.
@@ -408,7 +408,7 @@ rows, err = q.SearchMembers(ctx, orgID, WithOrgDetails())                    // 
 
 #### Writes keep a filter (`allow_unfiltered`)
 
-An absent option widens a statement. For a `SELECT` that is the point; for an `UPDATE` or a `DELETE` it can rewrite or empty a table. So an `UPDATE` or `DELETE` (data-modifying CTEs included) of a statement with optional blocks or `sqlgen.Query` slots is generated only when its own text proves a filter that no option takes away:
+An absent option widens a statement. For a `SELECT` that is the point; for a write it can rewrite or empty a table. So every write of a statement with optional blocks or `sqlgen.Query` slots that can change rows already there (in data-modifying CTEs too, after `EXPLAIN`, and in each statement of several separated by `;`) is generated only when its own text proves a filter that no option takes away:
 
 ```yaml
 statements:
@@ -426,9 +426,10 @@ statements:
 - the comparison is `=`, `<=>`, `<`, `<=`, `>`, `>=`, `IN (...)`, `= ANY (...)` or `BETWEEN [SYMMETRIC] ... AND ...`;
 - the value names no column: parameters, literals (numbers, strings, `TRUE`, `FALSE`, `NULL`, `CURRENT_DATE`, ...), and arithmetic, `||` (outside MySQL), casts (`CAST`, `::`) and function calls of them. A subquery, a composed query, a `CASE`, or a SQLite or MySQL `"..."` (a name, as the context or `ANSI_QUOTES` make it) is not a value;
 - the text that leaving a block out, or putting it in, places side by side reads as it does apart: `1{?A:0}` would be `10`, `-{?A: 0 }-` a comment (a space between them is enough);
-- a `MERGE` always counts as unfiltered, and SQL the analysis cannot read (a MySQL `/*! ... */` comment, a number that runs into a word, as `1e1or`) is refused.
+- an `INSERT` that can change rows already there (`REPLACE`, SQLite's `INSERT OR REPLACE`, `ON CONFLICT ... DO UPDATE`, `ON DUPLICATE KEY UPDATE`, in a block or not) changes the rows its new ones conflict with. Rows it lists (`VALUES`, MySQL's `SET`) need nothing more; `VALUES ... UNION SELECT ...` is a query. Rows a query supplies need one of two proofs: the query is one `SELECT ... FROM <one table> [AS alias] WHERE <condition>` (after `WITH` queries, or in parentheses; no join, derived table or `UNION`) whose condition filters that table as above, a bare column included; or, for an `INSERT` without `REPLACE`, every `ON CONFLICT (<columns>)` target names a column to which the `SELECT` list, outside the blocks, gives a value through the `INSERT`'s column list (`INSERT INTO t (tenant_id, ...) SELECT :tenant_id, ... ON CONFLICT (tenant_id, ...)`): a row the upsert changes then holds that value, as if an `UPDATE` compared the column with it. `REPLACE`, MySQL's upsert and `ON CONFLICT ON CONSTRAINT` have no such target;
+- a `MERGE` always counts as unfiltered, and so does a statement (of several separated by `;`, or the only one) that starts, after opening parentheses or `EXPLAIN` and its options, with anything but `SELECT`, `VALUES`, `TABLE`, `WITH`, `INSERT`, `REPLACE`, `UPDATE`, `DELETE` or `MERGE` (`TRUNCATE`, `CALL`, DDL, `EXPLAIN EXECUTE`); SQL the analysis cannot read (a MySQL `/*! ... */` comment, a number that runs into a word, as `1e1or`, text that a block joins to its neighbour) is refused, in a `SELECT` too: unread text may hold a write.
 
-Nothing else counts. A join condition, a condition on another table, `<>`, `NOT IN`, `IS NULL`, `EXISTS (...)` or `IN (SELECT ...)` may narrow the write further, but is not its filter; the names that `WITH` queries, derived tables and joins declare play no part. A statement without options or composed queries is not checked: its SQL is what runs.
+Nothing else counts. A join condition, a condition on another table, `<>`, `NOT IN`, `IS NULL`, `EXISTS (...)` or `IN (SELECT ...)` may narrow the write further, but is not its filter; the names that `WITH` queries, derived tables and joins declare play no part. A statement without options or composed queries is not checked: its SQL is what runs. Nor is what the schema does beyond the statement's text: triggers, foreign-key actions (`ON DELETE CASCADE`), and SQLite's table-level `ON CONFLICT REPLACE`, which turns a plain `INSERT ... SELECT` into a `REPLACE`.
 
 The rule errs on the side of refusing. It protects against filters that options can take away, not against a value chosen to match every row (`id > :min` with the smallest `min`). `allow_unfiltered: true` on the statement accepts the risk (and is itself an error where it is not needed). Independently of it, the `SET` list of an `UPDATE` or upsert with optional blocks must be valid with every combination of options: keep at least one complete assignment outside the blocks and give each optional one its comma (`{?Name: , name = :name:string}` after it, or `{?Name: name = :name:string,}` before it). `allow_unfiltered` does not skip this check. Two options that assign the same column are left to the database.
 

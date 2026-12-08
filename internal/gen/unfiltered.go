@@ -3,9 +3,10 @@ package gen
 // The guard against unfiltered writes.
 //
 // An absent option switches its block off, so a statement whose filter sits in blocks widens when a caller
-// forgets one. For SELECT that is the point; for UPDATE and DELETE it can rewrite or empty a table. checkWrites
-// therefore generates an UPDATE or DELETE (top level or data-modifying CTE) of a statement with optional blocks
-// or composed queries only when it can prove, from the write's own text, a filter that no option takes away:
+// forgets one. For SELECT that is the point; for a write it can rewrite or empty a table. checkWrites therefore
+// generates a statement with optional blocks or composed queries only when, for each write in it that can change
+// rows already there (wherever it stands: a data-modifying CTE, after EXPLAIN, after a ';'), it can prove from
+// the text a filter that no option takes away. For an UPDATE or DELETE:
 //
 //   - the WHERE keyword is outside every block, and nothing at the top level of what follows it, inside the
 //     blocks there included, is an alternative (OR, XOR, MySQL's ||): the condition is then an AND of operands,
@@ -20,6 +21,11 @@ package gen
 //
 // Each table a write changes needs such an operand: a MySQL multi-table UPDATE changes the tables its SET list
 // qualifies, a multi-table DELETE those it lists.
+//
+// An upsert or a REPLACE changes the rows its new ones conflict with: rows it lists need no proof, rows a query
+// supplies need the query to filter the one table it reads as above, or (no REPLACE) each ON CONFLICT target
+// to name a column that the query gives a value. A MERGE is never proven, nor a statement that starts with
+// another word than readStatements; text the analysis cannot read is refused, since it may hold any of these.
 //
 // The operand speaks of the changed table's own columns against values no row supplies, so the names that WITH
 // queries, derived tables and joins declare need no tracking: whatever else the condition says can only narrow
@@ -224,6 +230,13 @@ func (f sqlFamily) lexBlock(out []condTok, blk *parsedBlock) ([]condTok, error) 
 			out = append(out, condTok{kind: ctParam, text: "?" + strconv.Itoa(sl.ParamIdx)})
 		case genrt.SlotQuery, genrt.SlotSeek, genrt.SlotOrder, genrt.SlotSelectCols:
 			out = append(out, condTok{kind: ctOpaque, text: "?generated"})
+		// The VALUES list of an INSERT, which the generated code may send as a one-row SELECT: rows the text lists.
+		case genrt.SlotInsertValuesOpen:
+			out = append(out, condTok{kind: ctWord, text: "values", ident: "values"}, condTok{kind: ctOp, text: "("})
+		case genrt.SlotInsertValuesClose:
+			out = append(out, condTok{kind: ctOp, text: ")"})
+		case genrt.SlotInsertTupleValuesOpen:
+			out = append(out, condTok{kind: ctWord, text: "values", ident: "values"})
 		case genrt.SlotOptBlock:
 			if out, err = f.lexBlock(append(out, condTok{kind: ctOpenBlk}), sl.Inner); err != nil {
 				return nil, err
@@ -831,7 +844,66 @@ func typeEnd(nodes []condNode, i int) int {
 	return i
 }
 
-// walk finds the writes of a node list.
+// statementEnd is the length of the statement that starts nodes: up to the first ';', or the first block that
+// holds one (a block that ends a statement may as well end it early: the span only shrinks).
+func statementEnd(nodes []condNode) int {
+	for i, n := range nodes {
+		if n.is(";") || n.group == '{' && slices.ContainsFunc(flat(n.kids), func(k condNode) bool { return k.is(";") }) {
+			return i
+		}
+	}
+	return len(nodes)
+}
+
+// firstNode is the first node of nodes, blocks transparent; the zero node when there is none.
+func firstNode(nodes []condNode) condNode {
+	for _, n := range nodes {
+		if n.group != '{' {
+			return n
+		}
+		if k := firstNode(n.kids); k.text != "" || k.group != 0 {
+			return k
+		}
+	}
+	return condNode{}
+}
+
+// writeWords are the words that start the writes walk analyzes.
+var writeWords = setOf("update", "delete", "insert", "replace", "merge")
+
+// readStatements are the words a statement may start with for the analysis to see every write in it (after
+// opening parentheses, and after EXPLAIN and its options); any other statement (TRUNCATE, CALL, DDL, EXPLAIN
+// EXECUTE, ...) can change rows in ways it does not read.
+var readStatements = setOf("select", "values", "table", "with", "insert", "replace", "update", "delete", "merge")
+
+// unreadStatement returns the first token of the first statement of toks (statements are separated by ';')
+// that does not start with one of readStatements, or "" when there is none.
+func unreadStatement(toks []condTok) string {
+	const start, explain, inside = 0, 1, 2
+	state := start
+	for _, t := range toks {
+		word := t.kind == ctWord && readStatements[t.text]
+		switch {
+		case t.kind == ctOpenBlk || t.kind == ctCloseBlk:
+		case t.kind == ctOp && t.text == ";":
+			state = start
+		case state == inside:
+		case word:
+			state = inside
+		case state == start && t.kind == ctWord && t.text == "explain":
+			state = explain
+		case state == start && t.kind == ctOp && t.text == "(":
+		case state == explain && !(t.kind == ctWord && slices.Contains([]string{"execute", "create", "declare"}, t.text)):
+			// an option of EXPLAIN
+		default:
+			return t.text
+		}
+	}
+	return ""
+}
+
+// walk finds the writes of a node list: every UPDATE, DELETE, INSERT, REPLACE and MERGE that can change rows
+// already there, each analyzed over the text up to the end of its statement.
 func (a *writeAnalyzer) walk(nodes []condNode) {
 	for i, n := range nodes {
 		if n.group != 0 {
@@ -844,11 +916,18 @@ func (a *writeAnalyzer) walk(nodes []condNode) {
 			}
 			continue
 		}
-		if n.is("update") || n.is("delete") {
+		span := nodes[i+1:]
+		if n.kind == ctWord && writeWords[n.text] {
+			span = span[:statementEnd(span)]
+		}
+		// A word that a parenthesised list follows is a function: MySQL's INSERT(...) and REPLACE(...).
+		next := firstNode(span)
+		switch {
+		case n.is("update") || n.is("delete"):
 			switch p := a.prev[0]; {
-			case p == "do" || (p == "key" && a.prev[1] == "duplicate"): // an upsert changes the conflicting row only
+			case p == "do" || (p == "key" && a.prev[1] == "duplicate"): // an upsert: insert looks after its rows
 				if a.dynamic && n.is("update") {
-					list := nodes[i+1:]
+					list := span
 					if p == "do" {
 						list = list[min(len(list), clauseEnd(list, "set")+1):]
 					}
@@ -856,21 +935,157 @@ func (a *writeAnalyzer) walk(nodes []condNode) {
 				}
 			case p == "for" || p == "key" || p == "on" || p == "then" || p == ".": // a lock clause, a MERGE action
 			default:
-				a.write(n.text, nodes[i+1:])
+				a.write(n.text, span)
 			}
-		}
-		if n.is("merge") && (a.prev[0] == "" || a.prev[0] == ")") {
+		case (n.is("insert") || n.is("replace") && a.prev[0] != "or") && next.group != '(':
+			a.insert(n.text, span)
+		case n.is("merge") && next.is("into"):
 			a.unfiltered("merge", "cannot be analyzed")
 		}
 		a.prev = [2]string{n.text, a.prev[0]}
 	}
 }
 
-// checkWrites rejects a statement that has an UPDATE or DELETE whose filter can disappear with absent options
+// insert analyzes the INSERT or REPLACE whose keyword precedes span. One that can change rows already there
+// (REPLACE, SQLite's INSERT OR REPLACE, an ON CONFLICT DO UPDATE or ON DUPLICATE KEY UPDATE upsert) changes
+// those its new rows conflict with. Rows written out with VALUES (or MySQL's SET) are as many as the text lists;
+// rows a query supplies need a proof that they are filtered: queryFiltered's, or conflictKeyFixed's.
+func (a *writeAnalyzer) insert(verb string, span []condNode) {
+	head := stripWords(span, "low_priority", "delayed", "high_priority", "ignore")
+	replaces := verb == "replace"
+	if len(head) > 1 && head[0].is("or") { // SQLite's INSERT OR REPLACE, OR IGNORE, ...
+		replaces = replaces || head[1].is("replace")
+		head = head[2:]
+	}
+	if !replaces && !upserts(span) {
+		return
+	}
+	// INTO name[.name...] [AS alias] [(columns)] [OVERRIDING ... VALUE]
+	head = stripWords(head, "into")
+	i := 0
+	for i < len(head) && (isName(head[i]) || head[i].kind == ctDQuoted && head[i].group == 0) &&
+		!head[i].is("select") && !head[i].is("values") && !head[i].is("with") {
+		i++
+		if i+1 < len(head) && head[i].is(".") {
+			i++
+		} else {
+			break
+		}
+	}
+	if i+1 < len(head) && head[i].is("as") {
+		i += 2
+	}
+	var cols []condNode
+	if i < len(head) && head[i].group == '(' && !isSubquery(head[i]) {
+		cols, i = head[i].kids, i+1
+	}
+	if i < len(head) && head[i].is("overriding") {
+		i += 3
+	}
+	src := head[min(i, len(head)):]
+	if len(src) > 0 && (src[0].is("values") || src[0].is("value") || src[0].is("default") || src[0].is("set")) &&
+		!hasSetOperation(src) { // not VALUES (...) UNION SELECT ...
+		return
+	}
+	body := selectBody(src)
+	if body == nil || !a.queryFiltered(body) && (replaces || !a.conflictKeyFixed(cols, body, span)) {
+		a.unfiltered(verb, "can change rows already there (REPLACE or an upsert), and takes its rows from a query that neither reads a single table under a condition, outside the optional blocks and joined to the rest of its WHERE by AND (no OR), that compares one of its columns with parameters or literals (=, <, >, <=, >=, IN (...), = ANY (...), BETWEEN), nor gives such a value to a column of each ON CONFLICT (...) target; list the rows with VALUES, or filter the query so")
+	}
+}
+
+// upserts reports whether the INSERT span has an ON CONFLICT DO UPDATE or ON DUPLICATE KEY UPDATE clause,
+// optional or not.
+func upserts(span []condNode) bool {
+	f := flat(span)
+	for i := 1; i < len(f); i++ {
+		if f[i-1].is("do") && f[i].is("update") || f[i-1].is("duplicate") && f[i].is("key") {
+			return true
+		}
+	}
+	return false
+}
+
+// hasSetOperation reports whether the query nodes combines queries (UNION, INTERSECT, EXCEPT, MINUS) at its
+// top level, in a block or not.
+func hasSetOperation(nodes []condNode) bool {
+	return slices.ContainsFunc(flat(nodes), func(n condNode) bool {
+		return n.is("union") || n.is("intersect") || n.is("except") || n.is("minus")
+	})
+}
+
+// selectBody is what follows the SELECT keyword of the query src (after WITH queries, or in parentheses), and
+// nil when src is not a single SELECT: a set operation, TABLE, or a query the analysis cannot read.
+func selectBody(src []condNode) []condNode {
+	if hasSetOperation(src) {
+		return nil
+	}
+	if len(src) > 0 && isSubquery(src[0]) {
+		return selectBody(src[0].kids)
+	}
+	if len(src) > 0 && src[0].is("with") { // the WITH queries are groups: the first SELECT at this level is the query
+		src = src[min(len(src), clauseEnd(src, "select")):]
+	}
+	if len(src) == 0 || !src[0].is("select") {
+		return nil
+	}
+	return src[1:]
+}
+
+// queryFiltered reports whether the SELECT whose body follows reads FROM <one table> WHERE <condition>, the
+// condition filtering that table as an UPDATE's filters the table it changes. A join, a derived table or a
+// SELECT without FROM does not.
+func (a *writeAnalyzer) queryFiltered(body []condNode) bool {
+	body = body[min(len(body), clauseEnd(body, "from")+1):]
+	whereAt := clauseEnd(body, "where")
+	q, n := target(body[:whereAt])
+	if whereAt == len(body) || n == 0 || n != whereAt {
+		return false
+	}
+	cond := body[whereAt+1:]
+	return a.filters(cond[:setListEnd(cond, "group", "having", "window", "order", "limit", "on", "returning")], q, true)
+}
+
+// conflictKeyFixed reports whether each ON CONFLICT (...) clause of the upsert span (none of MySQL's) names a
+// column to which the SELECT whose body follows gives a value (as filters reads one) through the column list
+// cols: a row the upsert changes has the column of the new row it conflicts with, so it holds that value, as if
+// an UPDATE compared the column with it. A block in either list counts as no proof: it moves the columns.
+func (a *writeAnalyzer) conflictKeyFixed(cols, body, span []condNode) bool {
+	list := stripWords(body[:clauseEnd(body, "from")], "all", "distinct")
+	names, items := splitList(cols), splitList(list)
+	if len(cols) == 0 || len(names) != len(items) || slices.ContainsFunc(cols, isBlockNode) ||
+		slices.ContainsFunc(list, isBlockNode) {
+		return false
+	}
+	fixed := map[string]bool{}
+	for k, name := range names {
+		item := items[k]
+		if len(item) > 2 && item[len(item)-2].is("as") {
+			item = item[:len(item)-2]
+		}
+		if len(name) == 1 && isName(name[0]) && a.value(item) {
+			fixed[name[0].ident] = true
+		}
+	}
+	f, clauses := flat(span), 0
+	for i, n := range f {
+		if !n.is("conflict") {
+			continue
+		}
+		clauses++
+		if i+1 == len(f) || f[i+1].group != '(' || !slices.ContainsFunc(splitList(f[i+1].kids), func(e []condNode) bool {
+			return len(e) == 1 && isName(e[0]) && fixed[e[0].ident]
+		}) {
+			return false
+		}
+	}
+	return clauses > 0
+}
+
+// checkWrites rejects a statement that has a write whose filter can disappear with absent options
 // (unless allow), an allow that is not needed, and an UPDATE whose SET list is not valid for every
 // combination of options. dialect is the dialect: of the configuration.
 func checkWrites(cs *compiledStmt, dialect string, allow bool) error {
-	unneeded := fmt.Errorf("statement %s: allow_unfiltered: true is not needed (no UPDATE or DELETE of the statement can lose its filter with absent options): remove it", cs.Name)
+	unneeded := fmt.Errorf("statement %s: allow_unfiltered: true is not needed (no write of the statement can lose its filter with absent options): remove it", cs.Name)
 	if !cs.hasBlocks() && cs.TotalSubs == 0 {
 		if allow {
 			return unneeded
@@ -879,8 +1094,9 @@ func checkWrites(cs *compiledStmt, dialect string, allow bool) error {
 	}
 	a := &writeAnalyzer{f: familyOf(dialect), dynamic: cs.hasBlocks()}
 	toks, err := a.f.lexBlock(nil, &cs.Root)
-	if err == nil && !slices.ContainsFunc(toks, func(t condTok) bool {
-		return t.kind == ctWord && (t.text == "update" || t.text == "delete" || t.text == "merge")
+	unread := unreadStatement(toks)
+	if err == nil && unread == "" && !slices.ContainsFunc(toks, func(t condTok) bool {
+		return t.kind == ctWord && writeWords[t.text]
 	}) {
 		if allow {
 			return unneeded
@@ -895,13 +1111,8 @@ func checkWrites(cs *compiledStmt, dialect string, allow bool) error {
 		_, err = a.f.checkBlockJoins(&cs.Root, nil)
 	}
 	if err != nil {
-		switch {
-		case cs.StmtVerb == genrt.VerbSelect && !a.f.postgres: // no dialect but PostgreSQL's writes inside a SELECT
-			if allow {
-				return unneeded
-			}
-			return nil
-		case allow && !cs.hasBlocks():
+		// Unread text may hold a write, after a ';' as well: only allow_unfiltered accepts it.
+		if allow && !cs.hasBlocks() {
 			return nil
 		}
 		// allow_unfiltered accepts a lost filter, not a SET list that nothing has checked.
@@ -909,7 +1120,10 @@ func checkWrites(cs *compiledStmt, dialect string, allow bool) error {
 		if cs.hasBlocks() {
 			hint = "rewrite it"
 		}
-		return fmt.Errorf("statement %s: cannot analyze its writes (what an UPDATE or DELETE keeps filtering, and whether a SET list stays valid) when options are absent: %w; %s", cs.Name, err, hint)
+		return fmt.Errorf("statement %s: cannot analyze its writes (what each keeps filtering, and whether a SET list stays valid) when options are absent: %w; %s", cs.Name, err, hint)
+	}
+	if unread != "" {
+		a.unfiltered(unread, "statement cannot be analyzed")
 	}
 	a.walk(tree)
 	switch {
