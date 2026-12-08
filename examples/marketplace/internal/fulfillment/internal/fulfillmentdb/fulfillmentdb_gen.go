@@ -872,41 +872,47 @@ func (pl *Pipeline) Overdue(p OverdueParams) *sqlgen.SliceFuture[Overdue] {
 	return (*sqlgen.SliceFuture[Overdue])(fut)
 }
 
-type paramsCountReturn struct {
+type paramsLockReturnable struct {
 	Suborder sqlgen.Query
 	TenantID int64
 	Orders   sqlgen.Query
 }
 
-var descCountReturn = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:     "CountReturn",
+var descLockReturnable = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:     "LockReturnable",
 	Package:  "fulfillmentdb",
-	StmtVerb: genrt.VerbUpdate,
-	Segments: []string{"UPDATE fulfillment.shipments h SET return_count = h.return_count + 1\nFROM (", ") AS s\nWHERE ", "h.tenant_id = ", " AND s.tenant_id = h.tenant_id\n  AND h.suborder_id = s.suborder_id AND h.released_at IS NULL\n  AND h.return_by > statement_timestamp()\n  AND EXISTS (SELECT 1 FROM (", ") AS o WHERE o.order_id = s.order_id)", ""},
+	StmtVerb: genrt.VerbSelect,
+	Segments: []string{"SELECT 1 AS returnable\n", "FROM (", ") AS s\nJOIN fulfillment.shipments h ON h.tenant_id = s.tenant_id AND h.suborder_id = s.suborder_id\nWHERE h.tenant_id = ", " AND h.released_at IS NULL\n  AND h.return_by > statement_timestamp()\n  AND EXISTS (SELECT 1 FROM (", ") AS o WHERE o.order_id = s.order_id)\n", "FOR NO KEY UPDATE OF h"},
 	Slots: []genrt.Slot{
+		{Kind: genrt.SlotColPreds},
 		{Kind: genrt.SlotQuery},
-		{Kind: genrt.SlotBranchGuardOpen},
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotQuery},
-		{Kind: genrt.SlotBranchGuardClose},
+		{Kind: genrt.SlotSelectGuardHaving},
 	},
-	NumSubs: 2,
+	ResultCols: []string{"returnable"},
+	ResultExpr: "1",
+	NumSubs:    2,
 })
 
-func expandCountReturnParams(dst *[]any, dialect genrt.Dialect, p paramsCountReturn) error {
+func expandLockReturnableParams(dst *[]any, dialect genrt.Dialect, p paramsLockReturnable) error {
 	_ = dialect
 	_ = p
-	if err := genrt.AppendQueryArgs(&p.Suborder, dst, sqlEngine, "fulfillmentdb.CountReturn", "Suborder"); err != nil {
+	if err := genrt.AppendQueryArgs(&p.Suborder, dst, sqlEngine, "fulfillmentdb.LockReturnable", "Suborder"); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.TenantID)
-	if err := genrt.AppendQueryArgs(&p.Orders, dst, sqlEngine, "fulfillmentdb.CountReturn", "Orders"); err != nil {
+	if err := genrt.AppendQueryArgs(&p.Orders, dst, sqlEngine, "fulfillmentdb.LockReturnable", "Orders"); err != nil {
 		return err
 	}
 	return nil
 }
 
-func computeCountReturnKey(p paramsCountReturn) (genrt.VariantKey, uint64, uint64, int) {
+func expandLockReturnableArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandLockReturnableParams(dst, dialect, params.(paramsLockReturnable))
+}
+
+func computeLockReturnableKey(p paramsLockReturnable) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
@@ -918,22 +924,18 @@ func computeCountReturnKey(p paramsCountReturn) (genrt.VariantKey, uint64, uint6
 	d0 = genrt.QueryShapeTag(p.Suborder)
 	var d1 uint64
 	d1 = genrt.QueryShapeTag(p.Orders)
-	vk := genrt.MakeVariantKey(descCountReturn.StmtID, colMask, flagMask, orderKey, d0, d1)
+	vk := genrt.MakeVariantKey(descLockReturnable.StmtID, colMask, flagMask, orderKey, d0, d1)
 	return vk, colMask, flagMask, approxArgs
 }
 
-func (q *Queries) CountReturn(ctx context.Context, suborder sqlgen.Query, tenantID int64, orders sqlgen.Query) (sql.Result, error) {
-	p := paramsCountReturn{
+// LockReturnableQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func LockReturnableQuery(suborder sqlgen.Query, tenantID int64, orders sqlgen.Query) sqlgen.Query {
+	p := paramsLockReturnable{
 		Suborder: suborder,
 		TenantID: tenantID,
 		Orders:   orders,
 	}
-	vk, colMask, flagMask, approxArgs := computeCountReturnKey(p)
-	argBuf := genrt.AcquireArgsCap(approxArgs)
-	defer genrt.ReleaseArgs(argBuf)
-	if err := expandCountReturnParams(argBuf, sqlDialect, p); err != nil {
-		return nil, err
-	}
+	_, colMask, flagMask, _ := computeLockReturnableKey(p)
 	var subsBuf [2]sqlgen.Query
 	subsBuf[0] = p.Suborder
 	subsBuf[1] = p.Orders
@@ -942,18 +944,35 @@ func (q *Queries) CountReturn(ctx context.Context, suborder sqlgen.Query, tenant
 		FlagMask: flagMask,
 		Subs:     subsBuf[:],
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descCountReturn.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descCountReturn, &in, (*argBuf)...)
+	return genrt.NewQuery(descLockReturnable, in, p, expandLockReturnableArgs)
 }
 
-func (pl *Pipeline) CountReturn(suborder sqlgen.Query, tenantID int64, orders sqlgen.Query) *sqlgen.ExecFuture {
-	p := paramsCountReturn{
+func scanLockReturnableRow(scanner interface{ Scan(...any) error }, dst *int32, colMask uint64) error {
+	_ = colMask
+	var item int32
+	scanDest := [1]any{&item}
+	scanSlice := scanDest[:1]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) LockReturnable(ctx context.Context, suborder sqlgen.Query, tenantID int64, orders sqlgen.Query) (int32, error) {
+	var zero int32
+	p := paramsLockReturnable{
 		Suborder: suborder,
 		TenantID: tenantID,
 		Orders:   orders,
 	}
-	vk, colMask, flagMask, approxArgs := computeCountReturnKey(p)
+	vk, colMask, flagMask, approxArgs := computeLockReturnableKey(p)
+	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandCountReturnParams(argBuf, sqlDialect, p)
+	defer genrt.ReleaseArgs(argBuf)
+	if err := expandLockReturnableParams(argBuf, sqlDialect, p); err != nil {
+		return zero, err
+	}
 	var subsBuf [2]sqlgen.Query
 	subsBuf[0] = p.Suborder
 	subsBuf[1] = p.Orders
@@ -962,8 +981,41 @@ func (pl *Pipeline) CountReturn(suborder sqlgen.Query, tenantID int64, orders sq
 		FlagMask: flagMask,
 		Subs:     subsBuf[:],
 	}
-	fut := pl.p.QueueExec(descCountReturn.StmtID, descCountReturn, in, vk, nil, argBuf, expandErr)
-	return (*sqlgen.ExecFuture)(fut)
+	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descLockReturnable.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descLockReturnable, &in, (*argBuf)...)
+	if err != nil {
+		return zero, err
+	}
+	var item int32
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanLockReturnableRow(sqlRow, &item, colMask))
+	_ = ms.Release()
+	if err != nil {
+		return zero, err
+	}
+	return item, nil
+}
+
+func (pl *Pipeline) LockReturnable(suborder sqlgen.Query, tenantID int64, orders sqlgen.Query) *sqlgen.RowFuture[int32] {
+	p := paramsLockReturnable{
+		Suborder: suborder,
+		TenantID: tenantID,
+		Orders:   orders,
+	}
+	vk, colMask, flagMask, approxArgs := computeLockReturnableKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandLockReturnableParams(argBuf, sqlDialect, p)
+	var subsBuf [2]sqlgen.Query
+	subsBuf[0] = p.Suborder
+	subsBuf[1] = p.Orders
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	fut := genrt.QueueRow(pl.p, descLockReturnable.StmtID, descLockReturnable, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *int32) error { return scanLockReturnableRow(rs, dst, colMask) },
+	)
+	return (*sqlgen.RowFuture[int32])(fut)
 }
 
 type paramsOpenReturn struct {
@@ -973,16 +1025,18 @@ type paramsOpenReturn struct {
 }
 
 var descOpenReturn = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:         "OpenReturn",
-	Package:      "fulfillmentdb",
-	StmtVerb:     genrt.VerbInsert,
-	HasReturning: true,
-	Segments:     []string{"INSERT INTO fulfillment.returns (tenant_id, suborder_id, receive_by)\nSELECT s.tenant_id, s.suborder_id,\n       statement_timestamp() + make_interval(secs => ", ")\nFROM (", ") AS s\nWHERE s.tenant_id = ", " AND NOT EXISTS (\n  SELECT 1 FROM fulfillment.returns r\n  WHERE r.tenant_id = s.tenant_id AND r.suborder_id = s.suborder_id\n    AND r.status = 'requested')\nRETURNING public_id", ""},
+	Name:       "OpenReturn",
+	Package:    "fulfillmentdb",
+	StmtVerb:   genrt.VerbSelect,
+	DataModCTE: true,
+	HoistWith:  true, WithSeg: 3, WithEnd: 423, WithMain: 424,
+	Segments: []string{"WITH opened AS (\n  INSERT INTO fulfillment.returns (tenant_id, suborder_id, receive_by)\n  SELECT s.tenant_id, s.suborder_id,\n         statement_timestamp() + make_interval(secs => ", ")\n  FROM (", ") AS s\n  WHERE s.tenant_id = ", " AND NOT EXISTS (\n    SELECT 1 FROM fulfillment.returns r\n    WHERE r.tenant_id = s.tenant_id AND r.suborder_id = s.suborder_id\n      AND r.status = 'requested')\n  RETURNING tenant_id, suborder_id, public_id\n), counted AS (\n  UPDATE fulfillment.shipments h SET return_count = h.return_count + 1\n  FROM opened o WHERE h.tenant_id = o.tenant_id AND h.suborder_id = o.suborder_id\n    AND h.status IN ('shipped', 'delivered')\n)\nSELECT public_id ", "FROM opened", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotQuery},
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotSelectGuardHaving},
 	},
 	ResultCols: []string{"public_id"},
 	ResultExpr: "public_id",
@@ -1016,6 +1070,24 @@ func computeOpenReturnKey(p paramsOpenReturn) (genrt.VariantKey, uint64, uint64,
 	d0 = genrt.QueryShapeTag(p.Suborder)
 	vk := genrt.MakeVariantKey(descOpenReturn.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
+}
+
+// OpenReturnQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func OpenReturnQuery(withinSeconds int64, suborder sqlgen.Query, tenantID int64) sqlgen.Query {
+	p := paramsOpenReturn{
+		WithinSeconds: withinSeconds,
+		Suborder:      suborder,
+		TenantID:      tenantID,
+	}
+	_, colMask, flagMask, _ := computeOpenReturnKey(p)
+	var subsBuf [1]sqlgen.Query
+	subsBuf[0] = p.Suborder
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	return genrt.NewQuery(descOpenReturn, in, p, expandOpenReturnArgs)
 }
 
 func scanOpenReturnRow(scanner interface{ Scan(...any) error }, dst *platform.PublicID, colMask uint64) error {

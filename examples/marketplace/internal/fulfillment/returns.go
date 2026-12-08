@@ -66,12 +66,16 @@ type Restock struct{ listings []int64 }
 
 // NewRestock validates the listings the seller restocks: each once, at most orders.MaxCartLines.
 func NewRestock(listings ...int64) (Restock, error) {
+	if len(listings) > orders.MaxCartLines {
+		return Restock{}, fmt.Errorf("%w: restock of %d listings (at most %d)", ErrBad,
+			len(listings), orders.MaxCartLines)
+	}
 	sorted := slices.Clone(listings)
 	slices.Sort(sorted)
-	if len(sorted) > orders.MaxCartLines || len(sorted) > 0 && sorted[0] < 1 ||
+	if len(sorted) > 0 && sorted[0] < 1 ||
 		len(slices.Compact(slices.Clone(sorted))) != len(listings) {
-		return Restock{}, fmt.Errorf("%w: restock of the listings %v (positive, each once, at "+
-			"most %d)", ErrBad, listings, orders.MaxCartLines)
+		return Restock{}, fmt.Errorf("%w: restock of the listings %v (positive, each once)",
+			ErrBad, listings)
 	}
 	return Restock{sorted}, nil
 }
@@ -92,8 +96,8 @@ func (r Restock) array() string {
 // COMMITTED: each statement must see what the one whose row lock it waited for committed.
 func (o Ops) RequestReturn(buyer int64, suborder platform.PublicID, l ReturnLines) {
 	named := orders.SuborderNamed(suborder)
-	o.pl.CountReturn(named, o.tenant, orders.OfBuyer(platform.TenantID(o.tenant), buyer)).
-		AssertRows(1).Label(labelReturnable)
+	o.pl.LockReturnable(named, o.tenant, orders.OfBuyer(platform.TenantID(o.tenant), buyer)).
+		AssertFound().Label(labelReturnable)
 	o.pl.OpenReturn(int64(ReceiveWithin/time.Second), named, o.tenant).
 		AssertFound().Label(labelNoneOpen)
 	o.pl.ReturnLines(named, l.lines, orders.Lines(), o.tenant).

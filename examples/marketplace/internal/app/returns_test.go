@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -230,7 +231,8 @@ func splitReturns(t *testing.T, w *till, seed uint64, got *reached) {
 			for k := 0; k < orders.MaxReturns && len(left) > 0; k++ {
 				asked, restock := units{}, []int{}
 				all := k == orders.MaxReturns-1 && r.IntN(2) == 0
-				for item, n := range left {
+				for _, item := range slices.Sorted(maps.Keys(left)) { // as the seed's draws
+					n := left[item]
 					switch {
 					case all:
 						asked[item] = n
@@ -275,8 +277,9 @@ func splitReturns(t *testing.T, w *till, seed uint64, got *reached) {
 	w.settle(t)
 	w.check(t)
 	w.closes(t, all...)
-	got.add("released")
-	w.payOut(t, 2)
+	if w.payOut(t, 2).Released > 0 {
+		got.add("released")
+	}
 	w.send(t)
 	w.check(t) // what was released is what was not refunded, and it is what was paid
 }
@@ -611,14 +614,27 @@ func TestAReturnAndTheReleaseTakeTurns(t *testing.T) {
 	s, p = shipped()
 	back := get(w.sendBack(t, s, p, units{0: 1}))(t)
 	w.closes(t, p)
-	w.held(t, `SELECT 1 FROM fulfillment.returns WHERE tenant_id = $1 AND public_id = $2
-		FOR UPDATE`, []any{w.Tenant, back.ID}, func() error {
-		_, err := w.takeBack(t, p, back.ID)
-		if w.payOut(t, 10); w.released(t, p) {
-			return errors.New("released while the return was being received")
-		}
-		return err
-	})
+	tx, pid := testpg.BeginScoped(t, w.DB(), w.Tenant, nil)
+	if _, err := tx.Exec(`SELECT 1 FROM fulfillment.returns WHERE tenant_id = $1
+		AND public_id = $2 FOR UPDATE`, w.Tenant, back.ID); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	none := get(fulfillment.NewRestock())(t)
+	go func() {
+		_, err := w.ful.ReceiveReturn(ctx, w.Tenant, p.seller, back.ID, none)
+		done <- err
+	}()
+	testpg.WaitBlockedBy(t, w.DB(), pid, 1, done)
+	if w.payOut(t, 10); w.released(t, p) {
+		t.Error("released while the return was being received")
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
 	w.check(t)
 
 	// A delivery reported late does not open a window that has ended, and one reported in time
@@ -826,8 +842,14 @@ func TestASuborderHasSoManyReturnsAndNoMore(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, before := w.intent(t, s.Payment)
-	for range orders.MaxReturns {
-		w.returned(t, s, p, units{0: 1})
+	for i := range orders.MaxReturns {
+		asked := get(w.sendBack(t, s, p, units{0: 1}))(t)
+		// a repeat is told of the open return, also when no other may follow it
+		again, err := w.sendBack(t, s, p, units{0: 1})
+		if got := refusal(t, err); got != "return open" || again != asked {
+			t.Errorf("return %d repeated: %q %+v, want %+v", i, got, again, asked)
+		}
+		get(w.takeBack(t, p, asked.ID))(t)
 		back := get(w.sendBack(t, spent, expired[0], units{1: 1}))(t)
 		w.late(t, back.ID)
 		if err := w.expire(back.ID); err != nil {

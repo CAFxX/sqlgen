@@ -117,7 +117,7 @@ func (f *Fulfillment) step(ctx context.Context, tenant platform.TenantID, seller
 // RequestReturn records that the buyer sends back units of a shipped suborder, within its return
 // window, to reach the seller within fulfillment.ReceiveWithin. It returns the return of the
 // suborder that is open then: the new one or, when this is refused because one already was
-// (fulfillment.ReturnOpen, as a repeat of the request is), that one.
+// (fulfillment.ReturnOpen, as a repeat of the request is), that one, unless it ended meanwhile.
 func (f *Fulfillment) RequestReturn(ctx context.Context, tenant platform.TenantID, buyer int64,
 	suborder platform.PublicID, lines fulfillment.ReturnLines) (fulfillment.Return, error) {
 	if buyer < 1 {

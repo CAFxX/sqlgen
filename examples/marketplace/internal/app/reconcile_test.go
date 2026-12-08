@@ -407,8 +407,9 @@ func TestReconciliationReadsOnlyWhatIsLeftOver(t *testing.T) {
 	for _, s := range append(sent.Take(), ran.Take()...) {
 		var index string
 		switch {
-		case strings.Contains(s.SQL, "ORDER BY h.return_by"), // before what their holds say
-			strings.Contains(s.SQL, "SET released_at"):
+		case strings.Contains(s.SQL, "SET released_at"):
+			continue // by the keys of what the statement before it locked
+		case strings.Contains(s.SQL, "ORDER BY h.return_by"): // before what its holds say
 			index = "shipments_unreleased"
 		case strings.Contains(s.SQL, "ORDER BY i.expires_at"):
 			index = "intents_unfinished"

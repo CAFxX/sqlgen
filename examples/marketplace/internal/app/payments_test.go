@@ -850,10 +850,11 @@ func (w *till) checkPayouts(t testing.TB, b books, m *money) {
 			t.Fatalf("seller %d was sent money nothing asked for: %v", seller, rest)
 		}
 	}
-	for seller, available := range m.available {
-		if available < flying[seller] || available < 0 {
-			t.Fatalf("seller %d: %d available and %d being paid", seller, available,
-				flying[seller])
+	for _, it := range w.items {
+		available := m.available[it.seller]
+		if available < flying[it.seller] || available < 0 {
+			t.Fatalf("seller %d: %d available and %d being paid", it.seller, available,
+				flying[it.seller])
 		}
 	}
 }

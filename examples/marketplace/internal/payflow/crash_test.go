@@ -316,7 +316,7 @@ func stopsOf(s *scenario, random *rand.Rand) [][]string {
 // one left, and then has the last one end every workflow (id is its id, end waits for it and
 // want is what it must end with).
 func restart(t *testing.T, m *market, h *harness, runs []*run, id func(*run) string,
-	end func(*Worker, *run) (string, error), want func(*run) string) {
+	end func(*Worker, *run) (string, error), want func(*run) string) (last *Worker) {
 	t.Helper()
 	m.fake.Script(h.fault)
 	name := func(r *run) string { return fmt.Sprintf("%s, stopped at %q", r.name, r.stops) }
@@ -338,7 +338,7 @@ func restart(t *testing.T, m *market, h *harness, runs []*run, id func(*run) str
 					t.FailNow() // the others would each be waited for in vain
 				}
 			}
-			return
+			return w
 		}
 		timeout, cancel := context.WithTimeout(ctx, patience)
 		for _, r := range stopping {
@@ -539,10 +539,14 @@ func TestAPayoutSurvivesAWorkerStoppedAnywhere(t *testing.T) {
 		h.runs[r.id] = r
 	}
 	id := func(r *run) string { return ledger.PayoutWorkflowID(m.Tenant, r.id) }
-	restart(t, m, h, runs, id, func(w *Worker, r *run) (string, error) {
+	last := restart(t, m, h, runs, id, func(w *Worker, r *run) (string, error) {
 		got, err := endedAs[ledger.PayoutStatus](w, id(r))
 		return string(got), err
 	}, func(r *run) string { return r.history })
+	// the harness knows these payouts only: no worker of it takes up what the next run opens
+	if err := last.Close(); err != nil {
+		t.Fatal(err)
+	}
 
 	again := get(m.pay.PayOut(ctx, m.Tenant, 100, patience))(t)
 	failed := 0

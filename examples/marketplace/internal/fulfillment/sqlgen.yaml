@@ -94,34 +94,43 @@ statements:
 
   # ---- Returns ----
 
-  # A return takes three statements. The first counts it on the shipment of the buyer's suborder,
-  # which holds the row until the transaction ends: the returns of one suborder and the release of
-  # its money take turns on it. Only a shipped suborder, within its return window and not released,
-  # may be returned; the database holds the count to its limit. No row otherwise.
-  - name: CountReturn
-    kind: exec
+  # A return takes three statements. The first locks the shipment of the buyer's suborder until the
+  # transaction ends: the returns of one suborder and the release of its money take turns on it.
+  # Only a shipped suborder, within its return window and not released, may be returned. No row
+  # otherwise.
+  - name: LockReturnable
+    kind: one
     sql: |
-      UPDATE fulfillment.shipments h SET return_count = h.return_count + 1
+      SELECT 1 AS returnable:int32
       FROM (:suborder:sqlgen.Query) AS s
-      WHERE h.tenant_id = :tenant_id:int64 AND s.tenant_id = h.tenant_id
-        AND h.suborder_id = s.suborder_id AND h.released_at IS NULL
+      JOIN fulfillment.shipments h ON h.tenant_id = s.tenant_id AND h.suborder_id = s.suborder_id
+      WHERE h.tenant_id = :tenant_id:int64 AND h.released_at IS NULL
         AND h.return_by > statement_timestamp()
         AND EXISTS (SELECT 1 FROM (:orders:sqlgen.Query) AS o WHERE o.order_id = s.order_id)
+      FOR NO KEY UPDATE OF h
 
   # The second, which sees what whoever held the row committed (READ COMMITTED), opens the return,
-  # unless one of the suborder is open: no row then.
+  # unless one of the suborder is open (no row then), and counts it on the shipment, whose
+  # constraint holds the count to its limit: a repeat while one is open counts nothing.
   - name: OpenReturn
     kind: one
     sql: |
-      INSERT INTO fulfillment.returns (tenant_id, suborder_id, receive_by)
-      SELECT s.tenant_id, s.suborder_id,
-             statement_timestamp() + make_interval(secs => :within_seconds:int64)
-      FROM (:suborder:sqlgen.Query) AS s
-      WHERE s.tenant_id = :tenant_id:int64 AND NOT EXISTS (
-        SELECT 1 FROM fulfillment.returns r
-        WHERE r.tenant_id = s.tenant_id AND r.suborder_id = s.suborder_id
-          AND r.status = 'requested')
-      RETURNING public_id:platform.PublicID
+      WITH opened AS (
+        INSERT INTO fulfillment.returns (tenant_id, suborder_id, receive_by)
+        SELECT s.tenant_id, s.suborder_id,
+               statement_timestamp() + make_interval(secs => :within_seconds:int64)
+        FROM (:suborder:sqlgen.Query) AS s
+        WHERE s.tenant_id = :tenant_id:int64 AND NOT EXISTS (
+          SELECT 1 FROM fulfillment.returns r
+          WHERE r.tenant_id = s.tenant_id AND r.suborder_id = s.suborder_id
+            AND r.status = 'requested')
+        RETURNING tenant_id, suborder_id, public_id
+      ), counted AS (
+        UPDATE fulfillment.shipments h SET return_count = h.return_count + 1
+        FROM opened o WHERE h.tenant_id = o.tenant_id AND h.suborder_id = o.suborder_id
+          AND h.status IN ('shipped', 'delivered')
+      )
+      SELECT public_id:platform.PublicID FROM opened
 
   # The third puts the lines on the open return, each one of a line of the suborder (:order_lines,
   # orders.Lines) with as many units left: those bought less those received back. One row per line

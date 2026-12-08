@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -1195,7 +1196,8 @@ func (x returning) of(p part) *suborder {
 func (x returning) ask(s sale, p part) {
 	x.t.Helper()
 	asked := units{}
-	for item, n := range s.buys {
+	for _, item := range slices.Sorted(maps.Keys(s.buys)) { // in one order, as the seed's draws
+		n := s.buys[item]
 		if x.w.items[item].seller == p.seller && x.r.IntN(2) == 0 {
 			asked[item] = 1 + x.r.Int32N(int32(min(n+1, 4)))
 		}
