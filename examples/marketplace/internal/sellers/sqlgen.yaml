@@ -78,28 +78,6 @@ statements:
       LEFT JOIN sellers.fulfillment_locations f ON f.tenant_id = s.tenant_id AND f.seller_id = s.id
       WHERE s.tenant_id = :tenant_id:int64 AND s.id = :id:int64
 
-  - name: ListSellers
-    kind: many
-    result_type: SellerSummary
-    args: struct
-    sql: |
-      SELECT s.id:int64, s.slug:string, s.status:string, pd.display_name:string
-      FROM sellers.sellers s
-      JOIN (:parties:sqlgen.Query) AS pd ON pd.party_id = s.party_id
-      WHERE s.tenant_id = :tenant_id:int64 AND :after:sqlgen.Seek
-      ORDER BY :sort:sqlgen.Order(slug, id)
-      LIMIT :limit:int64
-
-  - name: SellerListingCounts
-    kind: many
-    result_type: StateCount
-    sql: |
-      SELECT state:string, COUNT(*) AS listings:int64
-      FROM sellers.listings
-      WHERE tenant_id = :tenant_id:int64 AND seller_id = :seller_id:int64
-      GROUP BY state
-      ORDER BY state
-
   # ---- Listings ----
 
   # Variants are named by catalog SKU and resolved through catalog's public query. Listings of one
@@ -203,12 +181,6 @@ statements:
       FROM sellers.listings l
       WHERE l.tenant_id = :tenant_id AND l.id = :id
         AND l.variant_id NOT IN (SELECT sv.variant_id FROM (:variants:sqlgen.Query) AS sv)
-
-  - name: EndListing
-    kind: exec
-    sql: |
-      UPDATE sellers.listings SET state = 'ended', updated_at = now()
-      WHERE tenant_id = :tenant_id:int64 AND id = :id:int64 AND state <> 'ended'
 
   # ---- What shoppers see ----
 

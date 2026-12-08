@@ -95,7 +95,7 @@ noted) and why they are safe to reference:
 | `tenants.users (tenant_id, id)` | audit (actor), later orders | users are disabled, not deleted |
 | `catalog.variants (tenant_id, id)` | sellers.listings, later inventory, orders | retired by product status, never deleted |
 | `catalog.products`, `catalog.categories` | later pricing, orders snapshots | same |
-| `sellers.listings (tenant_id, id)`, `sellers.sellers` | later pricing, inventory, orders | listings end, never deleted |
+| `sellers.listings (tenant_id, id)`, `sellers.sellers` | later pricing, inventory, orders | listings are never deleted |
 
 Rules: the **referencing** module's migration declares the constraint (it needs the integrity, it owns the
 column); the referenced module commits to never changing or deleting those rows (no cascades across modules: every
@@ -119,9 +119,8 @@ it (an order line cannot point at a listing of another marketplace).
 - **The tenant comes from trusted context only**: authenticated request context into `platform.TenantID`, an
   opaque type. No function takes "a tenant id from the request body"; every operation takes a `TenantID` its caller
   obtained from the session.
-- **Every tenant-plane statement carries its tenant predicate** (`WHERE tenant_id = :tenant_id`; only the control-plane
-  statements that list tenants do not), so the planner uses the tenant-first indexes and a missing RLS context can never
-  widen a result. A secondary index need not lead with the tenant, and `catalog.product_relations_incoming`
+- **Every tenant-plane statement carries its tenant predicate** (`WHERE tenant_id = :tenant_id`), so the
+  planner uses the tenant-first indexes and a missing RLS context can never widen a result. A secondary index need not lead with the tenant, and `catalog.product_relations_incoming`
   `(to_product_id, tenant_id, relation)` deliberately does not: led by `tenant_id` it would rival the primary key of
   `product_relations` for the links going out of a product, which it can narrow by tenant alone (7.5).
 - **Row-level security as defense in depth.** Every tenant table has `ENABLE` and `FORCE ROW LEVEL SECURITY` and one
@@ -923,8 +922,8 @@ client of the modules, not a shortcut around them.
    `checkout:<buyer>:<key>`, a namespace of their own. The write-off while promised is still open (section 15).
 4. **Payments and DBOS**: event-sourced payments, webhook inbox, `dbos.enqueue_workflow` from the checkout
    transaction, durable messages, idempotent effects.
-5. **Ledger and fulfillment**: double-entry journals with a database-enforced balance, shipments, returns, refunds,
-   payouts.
+5. **Ledger and fulfillment**: double-entry journals that balance by construction (a posting row carries the debit
+   account, the credit account and one amount), shipments, returns, refunds, payouts.
 6. **Background and analytics**: imports, outbox dispatch, reconciliation, projections, streaming exports.
 
 ## 15. Open decisions

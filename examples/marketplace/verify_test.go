@@ -83,7 +83,6 @@ var composed = map[string]map[string]string{
 	},
 	"sellers": {
 		"GetSeller":      "composes tenants.PartyDirectory (sellers tests)",
-		"ListSellers":    "composes tenants.PartyDirectory (sellers tests)",
 		"ImportListings": "composes catalog.SellableVariants (sellers, app tests)",
 		"ProductOffers":  "composes catalog and tenants queries into three slots (app tests)",
 		"PriceFacet":     "composes catalog queries into two of its slots (search tests)",
