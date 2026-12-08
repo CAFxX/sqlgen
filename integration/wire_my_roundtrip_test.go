@@ -32,9 +32,8 @@ var myNetSeq atomic.Int64
 // myOpenCounted opens dsn with a dialer that counts turns. wire selects mysqlwire (single round-trip
 // pipelines) or the plain go-sql-driver (the sequential baseline). mutate may adjust the parsed config
 // (session parameters, ...). The pool has two connections so that the single-round-trip path is eligible
-// (it needs db.Conn); one stays idle and warm so connection establishment is never measured. On the
-// mysqlwire pool that connection's pipeline companion is opened right away too (myWarmCompanion), so a
-// measurement never includes opening it either.
+// (it needs db.Conn), both warm (warmPool). On the mysqlwire pool their pipeline companions are opened right
+// away too (myWarmCompanion), so a measurement never includes opening one either.
 func myOpenCounted(
 	t testing.TB, dsn string, wire bool, mutate func(*mysql.Config), snoops ...*snoop,
 ) (db *sql.DB, turns *atomic.Int64) {
@@ -76,26 +75,19 @@ func myOpenCounted(
 	}
 	db.SetMaxIdleConns(2) // and no limit on open ones, as in countingDB: no prepare runs in the background
 	t.Cleanup(func() { _ = db.Close() })
+	var warm func(context.Context, *sql.Conn) error
 	if wire {
-		myWarmCompanion(t, db)
+		warm = myWarmCompanion
 	}
+	warmPool(t, db, warm)
 	return db, turns
 }
 
-// myWarmCompanion opens the pipeline companion of the connection db hands out next (database/sql reuses the
-// most recently returned idle connection) with a no-op batch sent to it directly (TCP, handshake, one init
-// query and, once per connector, the capability probe: what opening any pooled connection costs). The
+// myWarmCompanion opens conn's pipeline companion with a no-op batch sent to it directly (TCP, handshake, one
+// init query and, once per connector, the capability probe: what opening any pooled connection costs). The
 // caller's CacheStats are untouched. A server that cannot run batches has nothing to warm.
-func myWarmCompanion(t testing.TB, db *sql.DB) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	conn, err := db.Conn(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	if err := conn.Raw(func(dc any) error {
+func myWarmCompanion(ctx context.Context, conn *sql.Conn) error {
+	return conn.Raw(func(dc any) error {
 		tp, ok := dc.(wire.TxPipeliner)
 		if !ok {
 			return fmt.Errorf("%T is not a wire.TxPipeliner", dc)
@@ -106,9 +98,7 @@ func myWarmCompanion(t testing.TB, db *sql.DB) {
 			return nil
 		}
 		return err
-	}); err != nil {
-		t.Fatalf("warming the pipeline companion: %v", err)
-	}
+	})
 }
 
 // myReseed puts the shared fixture back to its four rows (the table must exist: seedItems).

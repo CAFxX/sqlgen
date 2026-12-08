@@ -85,12 +85,34 @@ func countingDBWithRTT(t testing.TB, dsn string, wire bool, rtt time.Duration, s
 	} else {
 		db = sql.OpenDB(stdlib.GetConnector(*cfg, noPing))
 	}
-	// Two connections kept idle and warm, so that connection establishment (startup, authentication) is never
-	// measured. No limit on open ones: a statement run in a transaction is then prepared before the run returns,
+	// No limit on open connections: a statement run in a transaction is then prepared before the run returns,
 	// never in the background, where it could add its turn to a later measurement.
 	db.SetMaxIdleConns(2)
 	t.Cleanup(func() { _ = db.Close() })
+	warmPool(t, db, nil)
 	return db, turns
+}
+
+// warmPool opens the two connections a measured call may hold at once (its transaction's, and the one a
+// statement is prepared on) and leaves them idle, so that no measurement includes connection establishment
+// (startup, authentication). each, when not nil, runs on both.
+func warmPool(t testing.TB, db *sql.DB, each func(context.Context, *sql.Conn) error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	for range 2 {
+		conn, err := db.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close() // held until both are open
+		if each == nil {
+			continue
+		}
+		if err := each(ctx, conn); err != nil {
+			t.Fatalf("warming a connection: %v", err)
+		}
+	}
 }
 
 // measure returns the number of turns fn costs on an already established connection.
