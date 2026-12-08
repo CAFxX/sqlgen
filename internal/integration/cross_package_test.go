@@ -186,6 +186,16 @@ func crossSQLite(t *testing.T) (db, qdb *sql.DB) {
 	return db, qdb
 }
 
+// crossFailTurns is what a batch that fails costs on e's single-round-trip driver: its own round trip, in which
+// pgxwire's COMMIT behind a Sync of its own and mysqlwire's conditional COMMIT end the transaction, plus a
+// ROLLBACK on CockroachDB, where pgxwire keeps a single Sync (DOCS "Failure semantics").
+func crossFailTurns(e engine) int64 {
+	if e.family == famCockroach {
+		return 2
+	}
+	return 1
+}
+
 // crossOpen opens e with a turn-counting dialer, on the single-round-trip driver when wire is set.
 func crossOpen(t *testing.T, e engine, wire bool) (*sql.DB, *atomic.Int64) {
 	t.Helper()

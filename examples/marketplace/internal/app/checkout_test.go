@@ -656,10 +656,10 @@ func TestACheckoutChargesWhatTheBuyerWasShown(t *testing.T) {
 
 // Every refusal of a checkout, or of a change of the cart, is typed, takes the round trips it
 // takes, and leaves nothing behind in any module: no order, no event, no hold, no redemption, and
-// the cart as it was. A refusal in the checkout's block is one round trip (the block is rolled
-// back to its savepoint and the transaction goes on to commit); one that fails the whole
-// transaction (a constraint, or an assertion outside a block: the cart's) is two, as the failed
-// transaction needs its own ROLLBACK. Taking a line out of the cart is one.
+// the cart as it was. Each is one round trip: a refusal in the checkout's block is rolled back
+// to its savepoint and the transaction goes on to commit; one that fails the whole transaction (a
+// constraint, or an assertion outside a block: the cart's) is rolled back by the batch's COMMIT.
+// Taking a line out of the cart is one too.
 func TestEveryRefusalIsTypedAndLeavesNothing(t *testing.T) {
 	t.Parallel()
 	s := newShop(t)
@@ -795,7 +795,7 @@ func TestEveryRefusalIsTypedAndLeavesNothing(t *testing.T) {
 				s.put(t, buyer, mug, 1)
 				return s.ask(t, buyer, "refused", "USEDUP")
 			}))
-		}, want: pricing.CouponUnavailable, turns: 2},
+		}, want: pricing.CouponUnavailable, turns: 1},
 		"a coupon of another seller": {prepare: func(t *testing.T, b [2]int64) func(int) act {
 			return checkout(each(b, func(buyer int64) orders.Request {
 				s.put(t, buyer, mug, 1)
@@ -815,7 +815,7 @@ func TestEveryRefusalIsTypedAndLeavesNothing(t *testing.T) {
 				s.put(t, buyer, mug, 1)
 				return s.ask(t, buyer, "refused", "ONCE")
 			}))
-		}, want: pricing.PartyLimitReached, turns: 2},
+		}, want: pricing.PartyLimitReached, turns: 1},
 		"a key used for another request": {prepare: func(t *testing.T, b [2]int64) func(int) act {
 			return checkout(each(b, func(buyer int64) orders.Request {
 				s.put(t, buyer, mug, 1)
@@ -826,7 +826,7 @@ func TestEveryRefusalIsTypedAndLeavesNothing(t *testing.T) {
 		}, key: "same", want: orders.KeyReused, turns: 1},
 		"a listing not on sale": {prepare: func(*testing.T, [2]int64) func(int) act {
 			return put(paused[2], 1)
-		}, want: orders.NotOnSale, turns: 2},
+		}, want: orders.NotOnSale, turns: 1},
 		"a line past the cart's bound": {prepare: func(t *testing.T, b [2]int64) func(int) act {
 			for _, buyer := range b {
 				s.put(t, buyer, mug, 1)
@@ -835,7 +835,7 @@ func TestEveryRefusalIsTypedAndLeavesNothing(t *testing.T) {
 					orders.MaxCartLines)
 			}
 			return put(scarce, 1)
-		}, want: orders.CartFull, turns: 2},
+		}, want: orders.CartFull, turns: 1},
 		"taking a line out of the cart": {prepare: func(t *testing.T, b [2]int64) func(int) act {
 			for _, buyer := range b {
 				s.put(t, buyer, mug, 1)

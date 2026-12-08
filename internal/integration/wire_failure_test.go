@@ -44,10 +44,18 @@ func TestRealEngineWireFailurePathsLeaveTheConnectionClean(t *testing.T) {
 		opened := wdb.Stats().OpenConnections
 
 		stop := errors.New("stop")
+		// A transaction of the batch's own ends in the batch's round trip, its failure included: the COMMIT behind a
+		// Sync of its own rolls the aborted transaction back. CockroachDB keeps a single Sync (it can then run the
+		// batch again by itself) and pays a ROLLBACK when a statement fails.
+		own := int64(1)
+		if e.family == famCockroach {
+			own = 2
+		}
 		failures := []struct {
 			name  string
 			run   func() error
 			check func(error) bool
+			turns int64
 		}{
 			{"failed assertion", func() error {
 				return q.PipelineTx(ctx, nil, func(p *pgq.Pipeline) error {
@@ -55,7 +63,7 @@ func TestRealEngineWireFailurePathsLeaveTheConnectionClean(t *testing.T) {
 					p.AddScoreOne(1, 999).AssertRows(1)
 					return nil
 				})
-			}, func(err error) bool { return errors.Is(err, sqlgen.ErrAssertionFailed) }},
+			}, func(err error) bool { return errors.Is(err, sqlgen.ErrAssertionFailed) }, own},
 			{"Abort in a taken branch", func() error {
 				return q.PipelineTx(ctx, nil, func(p *pgq.Pipeline) error {
 					p.AddScoreOne(1, 1)
@@ -63,7 +71,7 @@ func TestRealEngineWireFailurePathsLeaveTheConnectionClean(t *testing.T) {
 					p.If(g.Found(), func(p *pgq.Pipeline) { p.Abort(stop) })
 					return nil
 				})
-			}, func(err error) bool { return errors.Is(err, stop) }},
+			}, func(err error) bool { return errors.Is(err, stop) }, own},
 			{"server error in the middle of the batch", func() error {
 				return q.PipelineTx(ctx, nil, func(p *pgq.Pipeline) error {
 					p.AddScoreOne(1, 1)
@@ -71,13 +79,21 @@ func TestRealEngineWireFailurePathsLeaveTheConnectionClean(t *testing.T) {
 					p.AddScoreOne(1, 2)
 					return nil
 				})
-			}, duplicateKey},
+			}, duplicateKey, own},
 			{"error in a standalone Flush", func() error {
 				p := q.Pipeline(ctx)
 				p.AddScoreOne(1, 1)
 				p.InsertItem(1, 1, "dup", 0, "x")
 				return p.Flush()
-			}, duplicateKey},
+			}, duplicateKey, own},
+			{"failed assertion behind a Try block", func() error {
+				// a batch with Try blocks has Syncs of its own: the COMMIT is behind one on every engine
+				return q.PipelineTx(ctx, nil, func(p *pgq.Pipeline) error {
+					p.Try(func(p *pgq.Pipeline) { p.AddScoreOne(1, 2).AssertRows(1) })
+					p.AddScoreOne(1, 999).AssertRows(1)
+					return nil
+				})
+			}, func(err error) bool { return errors.Is(err, sqlgen.ErrAssertionFailed) }, 1},
 			{"error in a user-managed transaction", func() error {
 				tx, err := wdb.BeginTx(ctx, nil)
 				if err != nil {
@@ -88,7 +104,7 @@ func TestRealEngineWireFailurePathsLeaveTheConnectionClean(t *testing.T) {
 				p.AddScoreOne(1, 1)
 				p.InsertItem(1, 1, "dup", 0, "x")
 				return p.Flush()
-			}, duplicateKey},
+			}, duplicateKey, 3}, // the caller's BEGIN and ROLLBACK, and the batch
 		}
 		for _, f := range failures {
 			before := turns.Load()
@@ -98,8 +114,8 @@ func TestRealEngineWireFailurePathsLeaveTheConnectionClean(t *testing.T) {
 				t.Fatalf("%s: err = %v", f.name, err)
 			}
 			t.Logf("%s: %s failed after %d turn(s)", e.name, f.name, cost)
-			if cost > 3 { // the batch, one ROLLBACK for the aborted transaction, plus the user tx's BEGIN/ROLLBACK
-				t.Fatalf("%s: a failure must cost the batch plus at most a rollback, got %d turns", f.name, cost)
+			if cost != f.turns {
+				t.Fatalf("%s: the failure cost %d turns, want %d", f.name, cost, f.turns)
 			}
 			if st := wdb.Stats(); st.InUse != 0 || st.OpenConnections != opened {
 				t.Fatalf("%s: pool state after the failure: %+v (opened %d)", f.name, st, opened)
@@ -157,7 +173,7 @@ func TestRealEngineWireRetriesAConflictDetectedMidBatch(t *testing.T) {
 		}
 		seedItems(t, db)
 		ctx := ctxT(t)
-		wdb, _ := countingDB(t, e.dsn, true)
+		wdb, turns := countingDB(t, e.dsn, true)
 		wdb.SetMaxOpenConns(4)
 		q := pgq.New(wdb)
 		defer q.Close()
@@ -172,25 +188,37 @@ func TestRealEngineWireRetriesAConflictDetectedMidBatch(t *testing.T) {
 		}
 
 		var attempts atomic.Int64
-		done := make(chan error, 1)
-		go func() {
-			done <- q.PipelineTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead}, func(p *pgq.Pipeline) error {
-				attempts.Add(1)
-				p.AddScoreOne(10, 1).AssertRows(1)
-				return nil
-			}, sqlgen.WithTxRetry(sqlgen.TxRetryPolicy{MaxRetries: 5, BaseDelay: time.Millisecond, MaxDelay: 5 * time.Millisecond}))
-		}()
-		// release the row lock, by committing, once the pipeline's UPDATE waits for it
-		waitBlocked(t, e, db, holder, "sg_items")
-		if err := holder.Commit(); err != nil {
-			t.Fatal(err)
-		}
-		if err := <-done; err != nil {
-			t.Fatalf("PipelineTx: %v", err)
-		}
-		t.Logf("%s: %d attempt(s)", e.name, attempts.Load())
+		repeatable := &sql.TxOptions{Isolation: sql.LevelRepeatableRead}
+		retry := sqlgen.WithTxRetry(sqlgen.TxRetryPolicy{MaxRetries: 5, BaseDelay: time.Millisecond, MaxDelay: 5 * time.Millisecond})
+		cost := measure(t, wdb, turns, func() {
+			done := make(chan error, 1)
+			go func() {
+				done <- q.PipelineTx(ctx, repeatable, func(p *pgq.Pipeline) error {
+					attempts.Add(1)
+					p.AddScoreOne(10, 1).AssertRows(1)
+					return nil
+				}, retry)
+			}()
+			// release the row lock, by committing, once the pipeline's UPDATE waits for it
+			waitBlocked(t, e, db, holder, "sg_items")
+			if err := holder.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; err != nil {
+				t.Fatalf("PipelineTx: %v", err)
+			}
+		})
+		t.Logf("%s: %d attempt(s), %d turn(s)", e.name, attempts.Load(), cost)
 		if e.family == famPostgres && attempts.Load() != 2 {
 			t.Fatalf("expected the concurrent-update error to cost exactly one retry, attempts = %d", attempts.Load())
+		}
+		// one turn per attempt, the failed ones included; on CockroachDB a failed one pays a ROLLBACK too
+		perFailed := int64(1)
+		if e.family == famCockroach {
+			perFailed = 2
+		}
+		if want := 1 + (attempts.Load()-1)*perFailed; cost != want {
+			t.Fatalf("%d attempts cost %d turns, want %d", attempts.Load(), cost, want)
 		}
 		if got := snapshot(t, db); got != "1/1/n1/21/new;2/1/n2/20/new;3/1/n3/30/new;4/1/n4/40/new;" {
 			t.Fatalf("state = %s", got)

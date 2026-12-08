@@ -4,7 +4,7 @@
 // It returns an ordinary *sql.DB. Everything that is not a sqlgen pipeline behaves exactly as with
 // pgx's stdlib driver; a sqlgen Pipeline, PipelineTx or Pipeline.Flush additionally sends all of its
 // statements, and for PipelineTx and standalone flushes also BEGIN and COMMIT, to the server in ONE
-// network round-trip (one write, one Sync). See the sqlgen DOCS.md, section 3.4, for when that path is taken and how to verify it.
+// network round-trip (one write). See the sqlgen DOCS.md, section 3.4, for when that path is taken and how to verify it.
 //
 //	db, err := pgxwire.OpenDB("postgres://user:pass@host/db")
 //	q := mydb.New(db)
@@ -178,8 +178,12 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, pre *ge
 		return driver.ErrBadConn
 	}
 	pg := pc.PgConn()
-	if !tx && pg.TxStatus() == 'I' {
+	switch status := pg.TxStatus(); {
+	case !tx && status == 'I':
 		tx = true
+	case tx && status != 'I':
+		// The batch's BEGIN would fail or be ignored, and its COMMIT end a transaction it did not begin.
+		return fmt.Errorf("pgxwire: ExecTxPipeline on a connection already in a transaction (status %q)", status)
 	}
 	// A transaction the caller began. A failed assertion or Abort must leave it usable, as on the
 	// sequential path, but the server aborts the whole transaction when the guard raises: each guarded
@@ -194,14 +198,25 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, pre *ge
 		ahead = pre.SQL
 	}
 
+	tries := hasTry(ops)
+	// The COMMIT of a transaction of the batch's own goes in a segment of its own, behind a Sync: when a statement
+	// fails, the server skips to that Sync and the COMMIT of the aborted transaction rolls it back (its tag says
+	// ROLLBACK), in the same round trip. Behind a single Sync it would be skipped too, leaving the transaction for
+	// a ROLLBACK of its own. CockroachDB keeps that single Sync: it answers a Sync by sending what it holds, after
+	// which it can no longer run the transaction again by itself when the COMMIT meets a serialization failure, as
+	// it does for a batch it has sent nothing of. A batch with Try blocks has sent its first segments already.
+	splitCommit := tx && (tries || !c.isCockroach())
 	var (
-		b   = batchBuilder{segmented: hasTry(ops)}
+		b   = batchBuilder{segmented: tries || splitCommit}
 		eqb pgx.ExtendedQueryBuilder
-		// BEGIN and COMMIT or a savepoint around, two checkSettings
-		refs     = slices.Grow(c.refs, len(ops)+len(ahead)+4)
+		// BEGIN and COMMIT or a savepoint around, two checkSettings, two Syncs
+		refs     = slices.Grow(c.refs, len(ops)+len(ahead)+6)
 		sp       savepoints
 		commitAt = -1
 	)
+	if b.segmented {
+		b.stmts = make([]queuedStmt, 0, cap(refs))
+	}
 	c.refs = nil
 	defer func() {
 		if cap(refs) <= maxKeptStmts {
@@ -327,6 +342,9 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, pre *ge
 		// releasing the first savepoint releases every later one: no subtransaction outlives the batch
 		add("RELEASE SAVEPOINT "+sp.first, stmtRef{role: roleRelease})
 	}
+	if splitCommit {
+		b.step(&genrt.TryStep{Kind: genrt.TryStepSync}, &refs, &sp)
+	}
 	if tx {
 		commitAt = len(refs)
 		add("COMMIT", stmtRef{role: roleCommit})
@@ -368,19 +386,22 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, pre *ge
 	if err == nil && len(results) != len(refs) {
 		err = fmt.Errorf("pgxwire: server answered %d of %d statements", len(results), len(refs))
 	}
-	if commitAt >= 0 && len(results) == len(refs) && results[commitAt] != nil && results[commitAt].Err != nil {
-		// The answer to the COMMIT did not confirm it, and says more than whatever failed behind it.
-		err, failed = results[commitAt].Err, commitAt
-	}
-	if err != nil {
-		if commitAt >= 0 && commitAt < len(results) && results[commitAt] == nil {
+	if commitAt >= 0 && commitAt < len(results) {
+		switch res := results[commitAt]; {
+		case res == nil && err != nil:
 			// The server answered the COMMIT: the writes are durable, and what failed came behind that answer
 			// (a backend terminated before ReadyForQuery, the connection lost there), or, in a batch with Try
 			// blocks, a statement that was to raise a verdict or skip an Else on purpose failed in another way,
 			// which the server recovered from as from that error. The outcome is known and the transaction never
-			// runs again, whatever the code of this failure says.
+			// runs again, whatever the code of this failure says. (A COMMIT of a transaction no longer open counts
+			// as skipped: sendSegments.)
 			return fmt.Errorf("%w: %w", sqlgen.ErrCommittedResultUnreadable, err)
+		case res != nil && res.Err != nil:
+			// The answer to the COMMIT did not confirm it, and says more than whatever failed behind it.
+			err, failed = res.Err, commitAt
 		}
+	}
+	if err != nil {
 		return c.fail(ctx, pg, tx, refs, failed, err)
 	}
 	if err := c.deliver(ctx, refs, results); err != nil {
@@ -523,8 +544,10 @@ func (c *conn) fail(ctx context.Context, pg *pgconn.PgConn, tx bool, refs []stmt
 	isServerErr := errors.As(err, &pgErr)
 
 	if tx && !pg.IsClosed() && pg.TxStatus() != 'I' {
-		// A statement failed after BEGIN: the server is in an aborted transaction and skipped the rest of
-		// the batch (including COMMIT). Roll back; this is the only extra round-trip and only on errors.
+		// A statement failed after BEGIN in a batch with one Sync (CockroachDB's, see exec): the server skipped the
+		// rest of it, its COMMIT included. Elsewhere the COMMIT in a segment of its own has ended the transaction
+		// already; should a server keep it all the same, it is rolled back here too. An extra round trip, on
+		// these error paths only.
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		if _, rerr := pg.Exec(rctx, "ROLLBACK").ReadAll(); rerr != nil {
 			_ = pg.Close(rctx) // database/sql discards it at the next checkout (ResetSession -> ErrBadConn)
