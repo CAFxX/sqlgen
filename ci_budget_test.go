@@ -55,8 +55,10 @@ type ciJob struct {
 			}
 		}
 	}
-	Steps []struct{ Name, ID, Run, Uses, If string }
+	Steps []ciStep
 }
+
+type ciStep struct{ Name, ID, Run, Uses, If string }
 
 func readCI(t *testing.T) ciWorkflow {
 	t.Helper()
@@ -239,17 +241,24 @@ func TestPostgres18JobRunsEverySuiteAtOnce(t *testing.T) {
 	}
 }
 
-// Every job of ci.yml times itself against a recorded budget, and every budget belongs to a job.
+// Every job of ci.yml times itself against a recorded budget, and every budget belongs to a job. What is measured is
+// what scripts/ci-budgets.txt defines: from the job's clock to its last test step.
 func TestEveryCIJobHasATimeBudget(t *testing.T) {
 	t.Parallel()
+	raw, err := os.ReadFile(budgetsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const definition = "from the job's clock (after the checkout) to its last test step"
+	if !strings.Contains(string(raw), definition) {
+		t.Errorf("%s no longer says a budget is measured %q: change what ci.yml measures, and this test, with it",
+			budgetsFile, definition)
+	}
 	var jobs []string
 	for name, job := range readCI(t).Jobs {
-		var runs []string
-		for _, s := range job.Steps {
-			runs = append(runs, s.Run)
-		}
-		// the clock starts right after the checkout, and the check is the last step that runs on success
-		if len(job.Steps) < 3 || !strings.HasPrefix(job.Steps[0].Uses, "actions/checkout@") || !strings.Contains(runs[1], "CI_STARTED=$(date +%s)") {
+		// the clock starts right after the checkout
+		if len(job.Steps) < 3 || !strings.HasPrefix(job.Steps[0].Uses, "actions/checkout@") ||
+			!strings.Contains(job.Steps[1].Run, "CI_STARTED=$(date +%s)") {
 			t.Errorf("job %s: the second step does not start the job clock", name)
 		}
 		label := name
@@ -260,13 +269,7 @@ func TestEveryCIJobHasATimeBudget(t *testing.T) {
 				names = append(names, name+"-"+e)
 			}
 		}
-		check := fmt.Sprintf(`scripts/ci-budget.sh %s "$CI_STARTED" "${{ steps.go.outputs.restored }}"`, label)
-		i := slices.IndexFunc(runs, func(r string) bool { return strings.TrimSpace(r) == check })
-		if i < 0 {
-			t.Errorf("job %s: no step runs %s", name, check)
-		} else if rest := runs[i+1:]; slices.ContainsFunc(rest, func(r string) bool { return strings.Contains(r, "make test") }) {
-			t.Errorf("job %s: tests run after the budget check", name)
-		}
+		checkBudgetSteps(t, name, label, job)
 		jobs = append(jobs, names...)
 	}
 	budgets := readBudgets(t)
@@ -282,6 +285,42 @@ func TestEveryCIJobHasATimeBudget(t *testing.T) {
 	}
 }
 
+// checkBudgetSteps checks the end of a job: the last test step, the clock stop, the steps that only fill the cache,
+// the budget check, and the steps that run on failure. The cache is thus neither measured nor, when the check fails
+// the job, left unsaved.
+func checkBudgetSteps(t *testing.T, name, label string, job ciJob) {
+	t.Helper()
+	const (
+		stopClock = `echo "CI_ENDED=$(date +%s)" >> "$GITHUB_ENV"`
+		fillCache = "github.ref == 'refs/heads/main' || steps.go.outputs.restored == ''"
+	)
+	check := fmt.Sprintf(`scripts/ci-budget.sh %s "$CI_STARTED" "$CI_ENDED" "${{ steps.go.outputs.restored }}"`, label)
+	index := func(run string) int {
+		return slices.IndexFunc(job.Steps, func(s ciStep) bool { return strings.TrimSpace(s.Run) == run && s.If == "" })
+	}
+	stop, checked := index(stopClock), index(check)
+	if stop < 1 || checked <= stop {
+		t.Errorf("job %s: want an unconditional step %q and after it one running %q", name, stopClock, check)
+		return
+	}
+	// a `make` target other than a *-build one tests something
+	last := strings.Fields(job.Steps[stop-1].Run)
+	if len(last) < 2 || last[0] != "make" || strings.HasSuffix(last[1], "-build") {
+		t.Errorf("job %s: the clock stops after %q, not right after the last test step", name, job.Steps[stop-1].Run)
+	}
+	for i, s := range job.Steps {
+		step := cmp.Or(s.Name, s.Run, s.Uses)
+		switch {
+		case i < stop && s.If == fillCache:
+			t.Errorf("job %s: step %q only fills the cache, yet is measured: move it after the clock stop", name, step)
+		case stop < i && i < checked && s.If != fillCache:
+			t.Errorf("job %s: step %q runs after the clock stop, so no budget covers it", name, step)
+		case checked < i && s.If != "failure()":
+			t.Errorf("job %s: step %q is skipped when the budget check fails the job", name, step)
+		}
+	}
+}
+
 func TestCIBudgetScript(t *testing.T) {
 	t.Parallel()
 	if info, err := os.Stat("scripts/ci-budget.sh"); err != nil || info.Mode()&0o100 == 0 {
@@ -291,19 +330,24 @@ func TestCIBudgetScript(t *testing.T) {
 	if err := os.WriteFile(budgets, []byte("# job seconds\nquick 1000 # recorded 1\nslow 5\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ago := func(s int) string { return strconv.FormatInt(time.Now().Unix()-int64(s), 10) }
 	for _, c := range []struct {
 		name string
 		args []string
 		ok   bool
 		says string
 	}{
-		{"within", []string{"quick", ago(10)}, true, "of a 1000s budget"},
-		{"over", []string{"slow", ago(60)}, false, "::error::slow took"},
-		{"over with a restored cache", []string{"slow", ago(60), "go-race-1"}, false, "::error::"},
-		{"over, building from nothing", []string{"slow", ago(60), ""}, true, "::warning::slow took"},
-		{"within, building from nothing", []string{"quick", ago(1), ""}, true, "quick:"},
-		{"unknown job", []string{"qui", ago(1)}, false, "qui has no budget"},
+		{"within", []string{"quick", "100", "110"}, true, "quick: 10s of a 1000s budget"},
+		{"exactly the budget", []string{"slow", "100", "105"}, true, "slow: 5s of a 5s budget"},
+		{"over", []string{"slow", "100", "106"}, false, "::error::slow took 6s"},
+		{"over with a restored cache", []string{"slow", "100", "160", "go-race-1"}, false, "::error::"},
+		{"over, building from nothing", []string{"slow", "100", "160", ""}, true, "::warning::slow took 60s"},
+		{"within, building from nothing", []string{"quick", "100", "101", ""}, true, "quick:"},
+		{"unknown job", []string{"qui", "100", "101"}, false, "qui has no budget"},
+		{"no end", []string{"quick", "100"}, false, "usage:"},
+		{"clock never stopped", []string{"quick", "100", ""}, false, "not a time"},
+		{"clock never started", []string{"quick", "", "101"}, false, "not a time"},
+		{"not a number", []string{"quick", "100", "1e3"}, false, "not a time"},
+		{"ends before it starts", []string{"quick", "101", "100"}, false, "ends before it starts"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
