@@ -510,6 +510,17 @@ func TestRealEnginePreparedStatementPromotion(t *testing.T) {
 		if err := a.Close(); err != nil {
 			t.Fatalf("Close: %v", err)
 		}
+
+		// On a pool with a limit a transaction never waits for a prepare: its statements are prepared in the
+		// background. Each turn is one more transaction, until one is served prepared (ctx bounds the wait).
+		db.SetMaxOpenConns(2) // the transaction's connection, and one for the prepare
+		b := newAPI(e, db)
+		defer b.Close()
+		for b.CacheStats().PreparedHits == 0 {
+			if _, _, err := b.ReadInTx(ctx, searchArgs{}, []int64{1}); err != nil {
+				t.Fatalf("no statement of a transaction was served prepared: %v (%+v)", err, b.CacheStats())
+			}
+		}
 	})
 }
 

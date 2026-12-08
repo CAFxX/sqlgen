@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -221,6 +222,23 @@ func TestBackgroundPrepare(t *testing.T) {
 		return c, db, cfg
 	}
 
+	// startOne resolves a in a transaction and ends it, which leaves its prepare to the background.
+	startOne := func(t *testing.T, c *StmtCache, db *sql.DB) {
+		t.Helper()
+		tx, err := db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		txc := NewTxStmtCache(tx)
+		_, text, err := c.Resolve(context.Background(), db, txc, true, a, 1, 0, 0, nil, DialectDollar,
+			staticExecDesc(1, "t"), &RenderInput{})
+		if err != nil || text == "" {
+			t.Fatal(text, err)
+		}
+		_ = txc.Close()
+		_ = tx.Rollback()
+	}
+
 	t.Run("one per shard", func(t *testing.T) {
 		t.Parallel()
 		c, db, cfg := setup(t)
@@ -286,18 +304,7 @@ func TestBackgroundPrepare(t *testing.T) {
 			c, db, cfg := setup(t)
 			release := make(chan struct{})
 			cfg.prepareHook = func(string) { <-release } // a driver that does not heed the cancellation
-			tx, err := db.Begin()
-			if err != nil {
-				t.Fatal(err)
-			}
-			txc := NewTxStmtCache(tx)
-			_, text, err := c.Resolve(context.Background(), db, txc, true, a, 1, 0, 0, nil, DialectDollar,
-				staticExecDesc(1, "t"), &RenderInput{})
-			if err != nil || text == "" {
-				t.Fatal(text, err)
-			}
-			_ = txc.Close()
-			_ = tx.Rollback()
+			startOne(t, c, db)
 			synctest.Wait() // the prepare is in the driver
 			var closed atomic.Bool
 			go func() { _ = c.Close(); closed.Store(true) }()
@@ -312,6 +319,29 @@ func TestBackgroundPrepare(t *testing.T) {
 					cfg.openStmts.Load())
 			}
 		})
+	})
+
+	t.Run("one whose statement goes stale meanwhile is closed", func(t *testing.T) {
+		t.Parallel()
+		c, db, cfg := setup(t)
+		var sent []string // by the prepares of a, one at a time
+		cfg.prepareHook = func(query string) {
+			if sent = append(sent, query); len(sent) == 1 { // a schema change, reported to another call
+				stale := staleErr{state: "0A000", msg: stalePlanMsg, Routine: pgRoutine("0A000")}
+				c.replaceStale(nil, a, nil, query, stale, staticExecDesc(1, "t"), DialectDollar, &RenderInput{})
+			}
+		}
+		startOne(t, c, db)
+		awaitPrepares(c)
+		if st := c.Stats(); len(sent) != 1 || cfg.openStmts.Load() != 0 || st.ActivePrepared != 0 {
+			t.Fatalf("sent %q, %d open, %+v", sent, cfg.openStmts.Load(), st)
+		}
+		startOne(t, c, db) // the next call prepares the replacement
+		awaitPrepares(c)
+		if st := c.Stats(); len(sent) != 2 || !strings.Contains(sent[1], replanMarker) || st.ActivePrepared != 1 {
+			t.Fatalf("sent %q, %+v", sent, st)
+		}
+		verifyCacheInvariants(t, c)
 	})
 
 	// A call that passed the cache's closed check before Close set it reaches tryPromoteLocked after: a prepare

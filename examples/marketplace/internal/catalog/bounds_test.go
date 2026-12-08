@@ -511,11 +511,12 @@ func TestBundleWritesRelateOnlyThePartsTheyHeld(t *testing.T) {
 		write(catalog.In(pl.Runtime(), s.Tenant))
 		return pl.Flush()
 	}
-	bundle := func(part string) func(c catalog.Ops) {
-		return func(c catalog.Ops) {
-			queued(c.ImportRelations([]catalog.RelationInput{{FromSlug: part, ToSlug: "whole",
-				Relation: catalog.PartOfBundle, Quantity: ptr(int32(1))}}))
-		}
+	// bundle makes part a component of "whole" and returns the subjects the write answers
+	bundle := func(c catalog.Ops, part string) *runtime.SliceFuture[int64] {
+		wrote, err := c.ImportRelations([]catalog.RelationInput{{FromSlug: part, ToSlug: "whole",
+			Relation: catalog.PartOfBundle, Quantity: ptr(int32(1))}})
+		queued(wrote, err)
+		return wrote
 	}
 	// inTurn runs the writes and commits on a goroutine of its own
 	inTurn := func(tx *sql.Tx, write func(c catalog.Ops)) <-chan error {
@@ -533,10 +534,11 @@ func TestBundleWritesRelateOnlyThePartsTheyHeld(t *testing.T) {
 	late, _ := testpg.BeginScoped(t, pool, s.Tenant, nil)
 	variants, _ := testpg.BeginScoped(t, pool, s.Tenant, nil)
 	graph, pid := testpg.BeginScoped(t, pool, s.Tenant, nil)
-	if err := run(graph, bundle("held")); err != nil {
+	if err := run(graph, func(c catalog.Ops) { bundle(c, "held") }); err != nil {
 		t.Fatal(err)
 	}
-	lateDone := inTurn(late, bundle("new"))
+	var lateWrote *runtime.SliceFuture[int64]
+	lateDone := inTurn(late, func(c catalog.Ops) { lateWrote = bundle(c, "new") })
 	testpg.WaitBlockedBy(t, pool, pid, 1, lateDone)
 	s.Exec(t, `INSERT INTO catalog.products (tenant_id, slug, title, category_id)
 		VALUES ($1, 'new', 'P', $2)`, s.Tenant, s.Category)
@@ -545,13 +547,15 @@ func TestBundleWritesRelateOnlyThePartsTheyHeld(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	variantsDone := inTurn(variants, bundle("new"))
+	variantsDone := inTurn(variants, func(c catalog.Ops) { bundle(c, "new") })
 	testpg.WaitBlockedBy(t, pool, pid, 2, variantsDone)
 	if err := graph.Commit(); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-lateDone; err != nil {
 		t.Errorf("the bundle write that waited for the graph: %v", err)
+	} else if got := ok(t, lateWrote.Get); len(got) != 0 {
+		t.Errorf("the write that waited for the graph related %v, a part it did not hold", got)
 	}
 	if err := <-variantsDone; err != nil {
 		t.Errorf("the writer of the variants and then of a bundle: %v", err)
@@ -570,7 +574,7 @@ func TestBundleWritesRelateOnlyThePartsTheyHeld(t *testing.T) {
 	for i, part := range []string{"held", "new"} { // the first warms the statement shapes
 		before := turns.Count()
 		if err := app.Write(context.Background(), s.Tenant, func(p *runtime.Pipeline) error {
-			bundle(part)(catalog.In(p, s.Tenant))
+			bundle(catalog.In(p, s.Tenant), part)
 			return nil
 		}); err != nil {
 			t.Fatal(err)

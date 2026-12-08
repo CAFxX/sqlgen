@@ -292,6 +292,15 @@ finds no row (an assertion in the block) instead of a counter's `CHECK` (which t
 refusal accepted at two round trips, as here. Wished: a batch that ends a failed transaction itself (a `ROLLBACK`
 the server runs only when the transaction failed, as the MySQL path's `IF(@sqlgen_f<0,'COMMIT','ROLLBACK')` does).
 
+### 23. A default PostgreSQL server JIT-compiles the recursive catalog statements (medium, performance, PostgreSQL)
+
+The planner cannot know how far a `WITH RECURSIVE` walk goes, and puts a few of the catalog's recursive statements
+past `jit_above_cost` although they read a handful of rows, so a server with the default `jit = on` compiles them on
+every execution: in the example's test run that was 22 of the server's 84 CPU seconds, in 417 of 104,000 calls
+(`pg_stat_statements`). Remedy, for a deployment: `ALTER DATABASE <database> SET jit = off` (these are short
+transactions that compilation does not pay off for; the test server runs with `jit=off`, `docker-compose.yml`). Not a
+sqlgen defect.
+
 ## Composition ergonomics
 
 The owner's requirement: cross-module pipeline and transaction composition should be clean, functional and efficient.
