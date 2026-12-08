@@ -98,7 +98,10 @@ func TestRealEngineSerializationFailureIsRetryable(t *testing.T) {
 	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		var snapshot bool // MariaDB 11.6+ innodb_snapshot_isolation: error 1020
-		if e.isMySQL() && (e.family != famMariaDB || db.QueryRow("SELECT @@innodb_snapshot_isolation").Scan(&snapshot) != nil || !snapshot) {
+		if e.family == famMariaDB && db.QueryRow("SELECT @@innodb_snapshot_isolation").Scan(&snapshot) != nil {
+			snapshot = false // 10.x has no such variable
+		}
+		if e.isMySQL() && !snapshot {
 			t.Skip("MySQL-family engines resolve this by locking (TiDB defaults to pessimistic transactions), not by serialization failure; see the deadlock test and the TiDB optimistic-mode test")
 		}
 		table := makeTable(t, db, "ser", "CREATE TABLE %s (id INT PRIMARY KEY, v INT NOT NULL)")

@@ -78,7 +78,8 @@ func (r *oneValue) Next(dest []driver.Value) error {
 }
 
 var scriptStatements = func() (s [4]*genrt.QueryDescriptor) {
-	for i, e := range []genrt.Engine{genrt.EnginePostgres, genrt.EngineCockroachDB, genrt.EngineMySQL, genrt.EngineSQLite} {
+	engines := []genrt.Engine{genrt.EnginePostgres, genrt.EngineCockroachDB, genrt.EngineMySQL, genrt.EngineSQLite}
+	for i, e := range engines {
 		s[i] = genrt.RegisterDescriptor(e, &genrt.QueryDescriptor{Name: "stmt", StaticSQL: "stmt"})
 	}
 	return s
@@ -124,7 +125,9 @@ func verdicts(t *testing.T, err error) string {
 		return attempts == 2
 	}
 	add(again(&scriptDriver{}, func(*sqlgen.Tx) error { return err }), "app")
-	add(again(&scriptDriver{stmt: err}, func(tx *sqlgen.Tx) error { return execScript(ctx, tx, scriptStatements[0]) }), "stmt")
+	add(again(&scriptDriver{stmt: err}, func(tx *sqlgen.Tx) error {
+		return execScript(ctx, tx, scriptStatements[0])
+	}), "stmt")
 	add(again(&scriptDriver{commit: err}, func(*sqlgen.Tx) error { return nil }), "commit")
 
 	db, _ := open(&scriptDriver{commit: err})
@@ -139,7 +142,8 @@ func verdicts(t *testing.T, err error) string {
 		_, h := open(&scriptDriver{stmt: err})
 		level := "K"
 		whole := h.InTx(ctx, func(tx *sqlgen.Tx) error {
-			if nested := tx.InTx(ctx, func(n *sqlgen.Tx) error { _ = execScript(ctx, n, d); return nil }); nested != nil {
+			swallow := func(n *sqlgen.Tx) error { _ = execScript(ctx, n, d); return nil }
+			if tx.InTx(ctx, swallow) != nil {
 				level = "L"
 			}
 			return nil
@@ -237,7 +241,8 @@ func TestDriverErrorVerdicts(t *testing.T) {
 	t.Parallel()
 	pg := func(code string) error { return &pgconn.PgError{Severity: "ERROR", Code: code, Message: "m"} }
 	plan := func(code, routine, where string) error {
-		return &pgconn.PgError{Severity: "ERROR", Code: code, Message: "cached plan must not change result type", Routine: routine, Where: where}
+		return &pgconn.PgError{Severity: "ERROR", Code: code, Routine: routine, Where: where,
+			Message: "cached plan must not change result type"}
 	}
 	// A message in another language, as a server with lc_messages set sends it.
 	my := func(n uint16, state string) error {
@@ -246,14 +251,16 @@ func TestDriverErrorVerdicts(t *testing.T) {
 		return e
 	}
 	lite := sqliteErrors(t)
+	const retried = "retry retry@commit app stmt commit refused "
+	unreadable := fmt.Errorf("%w: %w", genrt.ErrCommittedResultUnreadable, pg("40001"))
 	cases := []struct {
 		name string
 		err  error
 		want string
 	}{
-		{"pg serialization", pg("40001"), "retry retry@commit app stmt commit refused WWKK"},
-		{"pg deadlock", pg("40P01"), "retry retry@commit app stmt commit refused WWKK"},
-		{"pg lock not available", pg("55P03"), "retry retry@commit app stmt commit refused LLKK"},
+		{"pg serialization", pg("40001"), retried + "WWKK"},
+		{"pg deadlock", pg("40P01"), retried + "WWKK"},
+		{"pg lock not available", pg("55P03"), retried + "LLKK"},
 		{"pg completion unknown", pg("40003"), "WWKK"},
 		{"pg unique", pg("23505"), "refused LLKK"},
 		{"pg in failed transaction", pg("25P02"), "refused LLKK"},
@@ -271,12 +278,12 @@ func TestDriverErrorVerdicts(t *testing.T) {
 		{"pq stale plan", &pqError{"0A000", "RevalidateCachedQuery", ""}, "stmt commit refused LLKK stale rerun"},
 		{"pgx commit rollback", pgx.ErrTxCommitRollback, "refused KKKK"},
 
-		{"mysql deadlock", my(1213, "40001"), "retry retry@commit app stmt commit refused LLWK"},
-		{"mysql deadlock, no state", my(1213, ""), "retry retry@commit app stmt commit refused LLWK"},
-		{"mysql lock wait", my(1205, "HY000"), "retry retry@commit app stmt commit refused LLKK"},
-		{"mariadb record changed", my(1020, "HY000"), "retry retry@commit app stmt commit refused LLWK"},
-		{"tidb write conflict", my(9007, "HY000"), "retry retry@commit app stmt commit refused LLWK"},
-		{"tidb kv retry", my(8022, "HY000"), "retry retry@commit app stmt commit refused LLWK"},
+		{"mysql deadlock", my(1213, "40001"), retried + "LLWK"},
+		{"mysql deadlock, no state", my(1213, ""), retried + "LLWK"},
+		{"mysql lock wait", my(1205, "HY000"), retried + "LLKK"},
+		{"mariadb record changed", my(1020, "HY000"), retried + "LLWK"},
+		{"tidb write conflict", my(9007, "HY000"), retried + "LLWK"},
+		{"tidb kv retry", my(8022, "HY000"), retried + "LLWK"},
 		{"tidb schema changed", my(8028, "HY000"), "refused KKWK"},
 		{"mysql lock table full", my(1206, "HY000"), "refused KKWK"},
 		{"mysql duplicate", my(1062, "23000"), "refused KKKK"},
@@ -284,8 +291,8 @@ func TestDriverErrorVerdicts(t *testing.T) {
 		{"mysql storage engine", my(1030, "HY000"), "KKKK"},
 		{"mysql invalid connection", mysql.ErrInvalidConn, "retry stmt WWWW"},
 
-		{"sqlite busy", lite[5], "retry retry@commit app stmt commit refused LLKK"},
-		{"sqlite busy snapshot", lite[517], "retry retry@commit app stmt commit refused LLKK"},
+		{"sqlite busy", lite[5], retried + "LLKK"},
+		{"sqlite busy snapshot", lite[517], retried + "LLKK"},
 		{"sqlite unique", lite[1555], "refused KKKK"},
 		{"sqlite full", lite[13], "refused KKKK"},
 		{"sqlite error", lite[1], "KKKK"},
@@ -295,9 +302,9 @@ func TestDriverErrorVerdicts(t *testing.T) {
 		{"Code deadlock", codeError(1213), "retry retry@commit stmt commit refused LLWK"},
 		{"Code storage engine", codeError(1030), "KKKK"},
 		{"Code other", codeError(7), "KKKK"},
-		{"Number deadlock", numberError(1213), "retry retry@commit app stmt commit refused LLWK"},
+		{"Number deadlock", numberError(1213), retried + "LLWK"},
 		{"Number duplicate", numberError(1062), "refused KKKK"},
-		{"SQLState serialization", stateError("40001"), "retry retry@commit app stmt commit refused WWKK"},
+		{"SQLState serialization", stateError("40001"), retried + "WWKK"},
 		{"SQLState empty", stateError(""), "KKKK"},
 		{"SQLState short", stateError("22"), "LLKK"},
 
@@ -314,15 +321,15 @@ func TestDriverErrorVerdicts(t *testing.T) {
 		{"tx done", sql.ErrTxDone, "refused KKKK"},
 		{"unsent", unsentError{true}, "refused KKKK"},
 		{"maybe sent", unsentError{false}, "KKKK"},
-		{"committed, unreadable", fmt.Errorf("%w: %w", genrt.ErrCommittedResultUnreadable, pg("40001")), "refused WWKK"},
+		{"committed, unreadable", unreadable, "refused WWKK"},
 		{"commit unknown", fmt.Errorf("%w: %w", genrt.ErrCommitOutcomeUnknown, pg("40001")), "WWKK"},
 
 		// Several codes: the retry loop takes any transient one, a COMMIT is refused only by all of them, and the
 		// other decisions go by the first.
-		{"unique then serialization", errors.Join(pg("23505"), pg("40001")), "retry retry@commit app stmt commit refused LLKK"},
-		{"serialization then unique", errors.Join(pg("40001"), pg("23505")), "retry retry@commit app stmt commit refused WWKK"},
+		{"unique then serialization", errors.Join(pg("23505"), pg("40001")), retried + "LLKK"},
+		{"serialization then unique", errors.Join(pg("40001"), pg("23505")), retried + "WWKK"},
 		{"unknown then serialization", errors.Join(pg("XX000"), pg("40001")), "retry retry@commit app stmt LLKK"},
-		{"unique then deadlock", errors.Join(my(1062, ""), my(1213, "")), "retry retry@commit app stmt commit refused LLKK"},
+		{"unique then deadlock", errors.Join(my(1062, ""), my(1213, "")), retried + "LLKK"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
