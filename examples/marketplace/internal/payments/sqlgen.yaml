@@ -62,8 +62,8 @@ statements:
     result_type: Row
     sql: |
       SELECT i.public_id:platform.PublicID, i.status:string, i.version:int32,
-             i.amount_minor:int64, i.currency:string, i.checkout_reference:string,
-             i.provider:*string, i.provider_payment_id:*string,
+             i.amount_minor:int64, i.refunded_minor:int64, i.currency:string,
+             i.checkout_reference:string, i.provider:*string, i.provider_payment_id:*string,
              (extract(epoch FROM i.expires_at - statement_timestamp()) * 1000000)::int8
                AS left_us:int64
       FROM payments.intents i
@@ -76,8 +76,8 @@ statements:
     result_type: Row
     sql: |
       SELECT i.public_id:platform.PublicID, i.status:string, i.version:int32,
-             i.amount_minor:int64, i.currency:string, i.checkout_reference:string,
-             i.provider:*string, i.provider_payment_id:*string,
+             i.amount_minor:int64, i.refunded_minor:int64, i.currency:string,
+             i.checkout_reference:string, i.provider:*string, i.provider_payment_id:*string,
              (extract(epoch FROM i.expires_at - statement_timestamp()) * 1000000)::int8
                AS left_us:int64
       FROM payments.intents i
@@ -122,6 +122,90 @@ statements:
       WHERE i.tenant_id = :tenant_id:int64 AND i.public_id = :payment:platform.PublicID
       ORDER BY e.sequence
       LIMIT :limit:int64
+
+  # ---- Refunds ----
+
+  # Opens the refund of all that a suborder (:suborder, orders.SuborderNamed) of a captured payment
+  # cost, once per cause (:reference: a repeat opens nothing). One statement writes the refund,
+  # reserves its amount on the intent (whose constraint keeps what is refunded within what was
+  # captured, and whose row lock makes the refunds of one payment take turns), appends the event and
+  # enqueues the refund's durable workflow (as HandOver does a payment's): none of them without the
+  # others. One row when the suborder is of a captured payment, none otherwise; a suborder that cost
+  # nothing gets no refund.
+  - name: OpenRefund
+    kind: one
+    sql: |
+      WITH sale AS MATERIALIZED (
+        SELECT i.tenant_id, i.id AS intent_id, s.suborder_id, s.total_minor
+        FROM (:suborder:sqlgen.Query) AS s
+        JOIN payments.intents i ON i.tenant_id = s.tenant_id AND i.order_id = s.order_id
+        WHERE i.tenant_id = :tenant_id:int64 AND i.status = 'captured'
+      ), refund AS (
+        INSERT INTO payments.refunds (tenant_id, intent_id, suborder_id, reference, amount_minor)
+        SELECT tenant_id, intent_id, suborder_id, :reference:string, total_minor
+        FROM sale WHERE total_minor > 0
+        ON CONFLICT (tenant_id, reference) DO NOTHING
+        RETURNING tenant_id, public_id, intent_id, amount_minor
+      ), reserved AS (
+        UPDATE payments.intents i
+        SET refunded_minor = i.refunded_minor + r.amount_minor, version = i.version + 1,
+            updated_at = statement_timestamp()
+        FROM refund r
+        WHERE i.tenant_id = :tenant_id:int64 AND i.id = r.intent_id
+        RETURNING i.tenant_id, i.id, i.version, r.amount_minor
+      ), logged AS (
+        INSERT INTO payments.events (tenant_id, intent_id, sequence, kind, amount_minor)
+        SELECT tenant_id, id, version, 'refund_requested', amount_minor FROM reserved
+      )
+      SELECT (SELECT dbos.enqueue_workflow(
+               workflow_name => :workflow:string,
+               queue_name => :queue:string,
+               positional_args => ARRAY[json_build_object('v', CAST(:version:int32 AS int),
+                 'tenant', r.tenant_id, 'refund', r.public_id)],
+               workflow_id => 'refund:' || r.tenant_id || ':' || r.public_id)
+             FROM refund r) AS workflow_id:*string
+      FROM sale
+
+  - name: ReadRefund
+    kind: one
+    result_type: RefundRow
+    sql: |
+      SELECT r.public_id:platform.PublicID, r.status:string, r.amount_minor:int64,
+             i.currency:string, i.public_id AS payment:platform.PublicID,
+             s.public_id AS suborder:platform.PublicID
+      FROM payments.refunds r
+      JOIN payments.intents i ON i.tenant_id = r.tenant_id AND i.id = r.intent_id
+      JOIN (:suborders:sqlgen.Query) AS s
+        ON s.tenant_id = r.tenant_id AND s.suborder_id = r.suborder_id
+      WHERE r.tenant_id = :tenant_id:int64 AND r.public_id = :refund:platform.PublicID
+
+  # The one end of a requested refund: it is refunded or declined, the intent takes back what it
+  # reserved for a declined one, and the event says which, in one statement. Concurrent ends take
+  # turns on the refund's row, and the one that waited finds it ended. No row otherwise.
+  - name: EndRefund
+    kind: exec
+    sql: |
+      WITH a AS (
+        SELECT CAST(:status:string AS text) AS status
+      ), ended AS (
+        UPDATE payments.refunds r SET status = a.status, updated_at = statement_timestamp()
+        FROM a
+        WHERE r.tenant_id = :tenant_id:int64 AND r.public_id = :refund:platform.PublicID
+          AND r.status = 'requested'
+        RETURNING r.tenant_id, r.intent_id, r.amount_minor, r.status
+      ), moved AS (
+        UPDATE payments.intents i
+        SET version = i.version + 1, updated_at = statement_timestamp(),
+            refunded_minor = i.refunded_minor
+              - CASE e.status WHEN 'declined' THEN e.amount_minor ELSE 0 END
+        FROM ended e
+        WHERE i.tenant_id = e.tenant_id AND i.id = e.intent_id
+        RETURNING i.tenant_id, i.id, i.version, e.amount_minor, e.status
+      )
+      INSERT INTO payments.events (tenant_id, intent_id, sequence, kind, amount_minor)
+      SELECT tenant_id, id, version,
+             CASE status WHEN 'declined' THEN 'refund_declined' ELSE 'refunded' END, amount_minor
+      FROM moved
 
   # ---- Notifications ----
 
@@ -223,7 +307,60 @@ statements:
       ORDER BY n.tenant_id, n.provider, n.provider_event_id
       LIMIT :limit:int64
 
+  # The refunds not ended that were asked for :grace_us ago, oldest first, after the one at
+  # (:after_created, :after_tenant, :after_id); the pages are of one instant, as Unfinished's.
+  - name: UnfinishedRefunds
+    kind: many
+    args: struct
+    result_type: UnfinishedRefund
+    sql: |
+      SELECT r.tenant_id:int64, r.id:int64, r.public_id:platform.PublicID,
+             i.public_id AS payment:platform.PublicID, r.created_at:time.Time, w.before:time.Time
+      FROM (SELECT COALESCE(CAST(:before:*time.Time AS timestamptz), statement_timestamp()
+              - CAST(:grace_us:int64 AS bigint) * interval '1 microsecond') AS before) AS w
+      JOIN payments.refunds r ON r.created_at <= w.before
+      JOIN payments.intents i ON i.tenant_id = r.tenant_id AND i.id = r.intent_id
+      WHERE r.status = 'requested'
+        AND (r.created_at, r.tenant_id, r.id)
+              > (:after_created:time.Time, :after_tenant:int64, :after_id:int64)
+      ORDER BY r.created_at, r.tenant_id, r.id
+      LIMIT :limit:int64
+
+  # The declined refunds that nobody has resolved, after the one at the keys given.
+  - name: DeclinedRefunds
+    kind: many
+    args: struct
+    result_type: DeclinedRefund
+    sql: |
+      SELECT r.tenant_id:int64, r.id:int64, r.public_id:platform.PublicID,
+             i.public_id AS payment:platform.PublicID
+      FROM payments.refunds r
+      JOIN payments.intents i ON i.tenant_id = r.tenant_id AND i.id = r.intent_id
+      WHERE r.status = 'declined' AND r.resolution IS NULL
+        AND (r.tenant_id, r.id) > (:after_tenant:int64, :after_id:int64)
+      ORDER BY r.tenant_id, r.id
+      LIMIT :limit:int64
+
   # ---- Public query contract (see contract.go) ----
+
+  - name: HolderOf
+    kind: subquery
+    sql: |
+      SELECT i.checkout_reference AS holder
+      FROM (:suborder:sqlgen.Query) AS s
+      JOIN payments.intents i ON i.tenant_id = s.tenant_id AND i.order_id = s.order_id
+      WHERE i.tenant_id = :tenant_id:int64
+
+  - name: RefundedOf
+    kind: subquery
+    sql: |
+      SELECT r.tenant_id, r.public_id AS refund, r.suborder_id, r.amount_minor,
+             i.public_id AS payment
+      FROM payments.refunds r
+      JOIN payments.intents i ON i.tenant_id = r.tenant_id AND i.id = r.intent_id
+      WHERE r.tenant_id = :tenant_id:int64 AND r.public_id = :refund:platform.PublicID
+        AND r.status = 'refunded'
+
 
   - name: CheckoutOf
     kind: subquery

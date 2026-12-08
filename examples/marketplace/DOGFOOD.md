@@ -203,11 +203,11 @@ turn); nothing else is asked of the pool meanwhile, statement promotion included
 
 ### 14. `AssertFound` means exactly one row, and there is no "at least one" (low)
 
-Committing a holder's reservations returns one row per line settled; the caller wants "at least one, else refuse"
+Shipping a holder's reservations returns one row per line settled; the caller wants "at least one, else refuse"
 (nothing to commit). `AssertFound()` on a slice future asserts exactly one row, and `AssertRows(0)` passes trivially,
-so the facade makes the caller state how many lines it expects (`Commit(holder, n)`, n from 1 to 200, anything else is
-refused before the statement is queued). Expected: an assertion for a lower bound (`AssertAtLeast(1)`), the usual
-shape of "this write must have affected something".
+so `inventory.Commit` queues a guard statement of its own for it (`Remaining`), and `fulfillment`'s opening of the
+shipments wraps its `INSERT` in a CTE to return one row. Expected: an assertion for a lower bound
+(`AssertAtLeast(1)`), the usual shape of "this write must have affected something".
 
 ### 15. A `VALUES` list in a CTE types its placeholders as text (low)
 
@@ -297,8 +297,13 @@ sqlgen defect.
 A named parameter used in two places is one Go argument and two bound parameters on PostgreSQL too, which can refer to
 one `$n` as often as it likes; a statement that reads the value twice sends it twice (`Move`, `Classify`).
 Reconciliation's listing computes its cutoff in a one-row `FROM` subquery for that reason. Composed queries bind
-their own: the ledger's journal of a capture joins `orders.SellerTotals`, a contract that takes no tenant, to the
-payment's, which does. Proposed: reuse the placeholder where the dialect numbers them.
+their own: the ledger's journal of a capture joins `orders.Suborders`, a contract that takes no tenant, to the
+payment's, which does. It also costs where the guard on unfiltered writes applies (statements with optional blocks or
+composed queries): the guard wants of each `UPDATE` a comparison of the changed table's column with a value, and does
+not count a join to the statement's own rows. `OpenRefund` updates the intent of the refund it has just inserted, for
+which `i.tenant_id = r.tenant_id AND i.id = r.intent_id` would do; to pass the guard it says
+`i.tenant_id = :tenant_id` instead and sends the tenant a second time. The other way out, `allow_unfiltered: true`,
+turns the guard off for every write of the statement. Proposed: reuse the placeholder where the dialect numbers them.
 
 ## Composition ergonomics
 

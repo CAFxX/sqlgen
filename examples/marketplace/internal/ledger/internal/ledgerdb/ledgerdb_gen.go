@@ -376,6 +376,135 @@ func (pl *Pipeline) PostCapture(capture sqlgen.Query, totals sqlgen.Query) *sqlg
 	return (*sqlgen.RowFuture[int32])(fut)
 }
 
+type paramsPostRefund struct {
+	Refund sqlgen.Query
+}
+
+var descPostRefund = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:       "PostRefund",
+	Package:    "ledgerdb",
+	StmtVerb:   genrt.VerbSelect,
+	DataModCTE: true,
+	HoistWith:  true, WithSeg: 1, WithEnd: 844, WithMain: 845,
+	Segments: []string{"WITH sale AS MATERIALIZED (\n  SELECT r.tenant_id, r.refund, r.amount_minor AS refunded_minor, p.credit AS account,\n         p.seller_id, p.suborder_id, p.amount_minor\n  FROM (", ") AS r\n  JOIN ledger.postings p ON p.tenant_id = r.tenant_id AND p.suborder_id = r.suborder_id\n  JOIN ledger.journals j ON j.tenant_id = p.tenant_id AND j.id = p.journal_id\n    AND j.reference = 'capture:' || r.payment\n), whole AS (\n  SELECT tenant_id, refund FROM sale\n  GROUP BY tenant_id, refund, refunded_minor\n  HAVING sum(amount_minor) = refunded_minor\n), journal AS (\n  INSERT INTO ledger.journals (tenant_id, reference, kind)\n  SELECT tenant_id, 'refund:' || refund, 'refund' FROM whole\n  ON CONFLICT (tenant_id, reference) DO NOTHING\n  RETURNING tenant_id, id\n), posted AS (\n  INSERT INTO ledger.postings (tenant_id, journal_id, debit, credit, seller_id,\n    suborder_id, amount_minor)\n  SELECT j.tenant_id, j.id, sale.account, 'clearing', sale.seller_id, sale.suborder_id,\n         sale.amount_minor\n  FROM journal j CROSS JOIN sale\n)\nSELECT 1 AS refunded ", "FROM whole", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotQuery},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotSelectGuardHaving},
+	},
+	ResultCols: []string{"refunded"},
+	ResultExpr: "1",
+	NumSubs:    1,
+})
+
+func expandPostRefundParams(dst *[]any, dialect genrt.Dialect, p paramsPostRefund) error {
+	_ = dialect
+	_ = p
+	if err := genrt.AppendQueryArgs(&p.Refund, dst, sqlEngine, "ledgerdb.PostRefund", "Refund"); err != nil {
+		return err
+	}
+	return nil
+}
+
+func expandPostRefundArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandPostRefundParams(dst, dialect, params.(paramsPostRefund))
+}
+
+func computePostRefundKey(p paramsPostRefund) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 5
+	var d0 uint64
+	d0 = genrt.QueryShapeTag(p.Refund)
+	vk := genrt.MakeVariantKey(descPostRefund.StmtID, colMask, flagMask, orderKey, d0)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// PostRefundQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func PostRefundQuery(refund sqlgen.Query) sqlgen.Query {
+	p := paramsPostRefund{
+		Refund: refund,
+	}
+	_, colMask, flagMask, _ := computePostRefundKey(p)
+	var subsBuf [1]sqlgen.Query
+	subsBuf[0] = p.Refund
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	return genrt.NewQuery(descPostRefund, in, p, expandPostRefundArgs)
+}
+
+func scanPostRefundRow(scanner interface{ Scan(...any) error }, dst *int32, colMask uint64) error {
+	_ = colMask
+	var item int32
+	scanDest := [1]any{&item}
+	scanSlice := scanDest[:1]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) PostRefund(ctx context.Context, refund sqlgen.Query) (int32, error) {
+	var zero int32
+	p := paramsPostRefund{
+		Refund: refund,
+	}
+	vk, colMask, flagMask, approxArgs := computePostRefundKey(p)
+	_ = colMask
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
+	if err := expandPostRefundParams(argBuf, sqlDialect, p); err != nil {
+		return zero, err
+	}
+	var subsBuf [1]sqlgen.Query
+	subsBuf[0] = p.Refund
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descPostRefund.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descPostRefund, &in, (*argBuf)...)
+	if err != nil {
+		return zero, err
+	}
+	var item int32
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanPostRefundRow(sqlRow, &item, colMask))
+	_ = ms.Release()
+	if err != nil {
+		return zero, err
+	}
+	return item, nil
+}
+
+func (pl *Pipeline) PostRefund(refund sqlgen.Query) *sqlgen.RowFuture[int32] {
+	p := paramsPostRefund{
+		Refund: refund,
+	}
+	vk, colMask, flagMask, approxArgs := computePostRefundKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandPostRefundParams(argBuf, sqlDialect, p)
+	var subsBuf [1]sqlgen.Query
+	subsBuf[0] = p.Refund
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	fut := genrt.QueueRow(pl.p, descPostRefund.StmtID, descPostRefund, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *int32) error { return scanPostRefundRow(rs, dst, colMask) },
+	)
+	return (*sqlgen.RowFuture[int32])(fut)
+}
+
 type paramsBalance struct {
 	TenantID int64
 	Account  string

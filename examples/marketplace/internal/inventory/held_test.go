@@ -71,8 +71,9 @@ func TestWritesTakeTurnsWithTheWriteInFlight(t *testing.T) {
 			t.Fatal(err)
 		}
 		var released *sqlgen.SliceFuture[inventory.Settled]
-		err := w.race(t, func(o inventory.Ops) { get(o.Commit(holder(t, "cart"), 1))(t) },
-			func(o inventory.Ops) { released = o.Release(holder(t, "cart").Query()) })
+		of := holder(t, "cart").Query()
+		err := w.race(t, func(o inventory.Ops) { get(o.Commit(of, w.sellers[0]))(t) },
+			func(o inventory.Ops) { released = o.Release(of, inventory.EverySeller) })
 		if err != nil {
 			t.Fatalf("the release: %v", err)
 		}
@@ -94,7 +95,9 @@ func TestWritesTakeTurnsWithTheWriteInFlight(t *testing.T) {
 		}
 		delivery := lines(t, w.line(0, 0, 1))
 		err := w.race(t, func(o inventory.Ops) { get(o.Receive(delivery, w.ref("delivery")))(t) },
-			func(o inventory.Ops) { get(o.Commit(holder(t, "backordered"), 1))(t) })
+			func(o inventory.Ops) {
+				get(o.Commit(holder(t, "backordered").Query(), w.sellers[0]))(t)
+			})
 		if err != nil {
 			t.Fatalf("the shipment: %v", err)
 		}
@@ -103,8 +106,9 @@ func TestWritesTakeTurnsWithTheWriteInFlight(t *testing.T) {
 		if err := w.reserve("cart-2", soon, w.line(0, 0, 1)); err != nil {
 			t.Fatal(err)
 		}
-		err := w.race(t, func(o inventory.Ops) { o.Release(holder(t, "cart-2").Query()) },
-			func(o inventory.Ops) { get(o.Commit(holder(t, "cart-2"), 1))(t) })
+		of := holder(t, "cart-2").Query()
+		err := w.race(t, func(o inventory.Ops) { o.Release(of, inventory.EverySeller) },
+			func(o inventory.Ops) { get(o.Commit(holder(t, "cart-2").Query(), w.sellers[0]))(t) })
 		if refusal(err) != inventory.NothingToCommit {
 			t.Fatalf("the shipment: %v", err)
 		}
@@ -114,14 +118,17 @@ func TestWritesTakeTurnsWithTheWriteInFlight(t *testing.T) {
 			t.Fatal(err)
 		}
 		err := w.race(t, func(o inventory.Ops) { get(o.Confirm(holder(t, "ordered"), 1))(t) },
-			func(o inventory.Ops) { o.Release(holder(t, "ordered").Query()) })
+			func(o inventory.Ops) {
+				o.Release(holder(t, "ordered").Query(), inventory.EverySeller)
+			})
 		if err != nil || w.count(t, "ordered", "released") != 1 {
 			t.Fatalf("the release after the confirmation: %v", err)
 		}
 		if err := w.reserve("given up", soon, w.line(0, 0, 1)); err != nil {
 			t.Fatal(err)
 		}
-		err = w.race(t, func(o inventory.Ops) { o.Release(holder(t, "given up").Query()) },
+		of := holder(t, "given up").Query()
+		err = w.race(t, func(o inventory.Ops) { o.Release(of, inventory.EverySeller) },
 			func(o inventory.Ops) { get(o.Confirm(holder(t, "given up"), 1))(t) })
 		if refusal(err) != inventory.NothingToConfirm {
 			t.Fatalf("the confirmation after the release: %v", err)
@@ -292,8 +299,8 @@ func TestHoldsAreTimedWhenTheStatementRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 	run, _ := begin()
-	if err := run(func(o inventory.Ops) { get(o.Commit(cart, 1))(t) }, false); refusal(
-		err) != inventory.NothingToCommit {
+	ship := func(o inventory.Ops) { get(o.Commit(cart.Query(), w.sellers[0]))(t) }
+	if err := run(ship, false); refusal(err) != inventory.NothingToCommit {
 		t.Errorf("the shipment of a hold that ran out: %v", err)
 	}
 	run, began := begin()
@@ -436,9 +443,13 @@ func TestWritesRefuseSnapshotIsolation(t *testing.T) {
 		"Reserve": func(o inventory.Ops) {
 			o.Reserve(holder(t, "h"), soon, given(t, w.line(0, 0, 1)))
 		},
-		"Release":   func(o inventory.Ops) { o.Release(holder(t, "h").Query()) },
-		"Confirm":   func(o inventory.Ops) { get(o.Confirm(holder(t, "h"), 1))(t) },
-		"Commit":    func(o inventory.Ops) { get(o.Commit(holder(t, "h"), 1))(t) },
+		"Release": func(o inventory.Ops) {
+			o.Release(holder(t, "h").Query(), inventory.EverySeller)
+		},
+		"Confirm": func(o inventory.Ops) { get(o.Confirm(holder(t, "h"), 1))(t) },
+		"Commit": func(o inventory.Ops) {
+			get(o.Commit(holder(t, "h").Query(), w.sellers[0]))(t)
+		},
 		"ExpireDue": func(o inventory.Ops) { o.ExpireDue(1) },
 	}
 	for name, op := range ops {
@@ -480,7 +491,8 @@ func TestAnExpiryDoesNotEndWhatWasConfirmed(t *testing.T) {
 	var ended *sqlgen.SliceFuture[inventory.Settled]
 	err := w.app.Write(context.Background(), w.tenant, func(p *sqlgen.Pipeline) error {
 		q, tenant := inventorydb.WrapPipeline(p), int64(w.tenant)
-		pick := inventorydb.PickHolderQuery(tenant, inventory.Holder("order").Query(), 1)
+		pick := inventorydb.PickHolderQuery(inventory.EverySeller, tenant,
+			inventory.Holder("order").Query(), 1)
 		ended = q.Settle("expired", tenant, q.LockPicked(pick, tenant).Arg())
 		return nil
 	})

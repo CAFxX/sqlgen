@@ -1,0 +1,83 @@
+package: fulfillmentdb
+out: internal/fulfillmentdb/fulfillmentdb_gen.go
+dialect: postgres
+extra_imports:
+  - "github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
+
+# A shipment is one row per suborder. Every statement carries the tenant predicate itself, that of
+# the sweep aside, which is the control plane's. A statement names each argument once.
+
+statements:
+  # The shipments of a captured order (:captured, a query with the columns tenant_id and order_id:
+  # no row unless the payment is captured), one for each of its suborders (:suborders,
+  # orders.Suborders), to ship within :within_seconds of now. One row when there were any, none
+  # otherwise.
+  - name: Open
+    kind: one
+    sql: |
+      WITH opened AS (
+        INSERT INTO fulfillment.shipments (tenant_id, suborder_id, seller_id, ship_by)
+        SELECT s.tenant_id, s.suborder_id, s.seller_id,
+               statement_timestamp() + make_interval(secs => :within_seconds:int64)
+        FROM (:captured:sqlgen.Query) AS c
+        JOIN (:suborders:sqlgen.Query) AS s
+          ON s.tenant_id = c.tenant_id AND s.order_id = c.order_id
+        RETURNING suborder_id
+      )
+      SELECT 1 AS opened:int32 WHERE EXISTS (SELECT 1 FROM opened)
+
+  # The one step of a shipment: to :status from the states that may be followed by it (:from, from
+  # the module's table of transitions), by its seller, with the parcel's carrier and number when it
+  # ships and, when only an overdue one may take the step (:overdue), once its time to ship is past.
+  # Concurrent steps take turns on the row, and the one that waited checks the state the first
+  # committed (READ COMMITTED), so a state is left once. No row otherwise.
+  - name: Step
+    kind: exec
+    args: struct
+    sql: |
+      WITH a AS (
+        SELECT CAST(:status:string AS text) AS status, CAST(:carrier:*string AS text) AS carrier,
+               CAST(:tracking:*string AS text) AS tracking, CAST(:overdue:bool AS bool) AS overdue
+      )
+      UPDATE fulfillment.shipments h
+      SET status = a.status, carrier = COALESCE(a.carrier, h.carrier),
+          tracking = COALESCE(a.tracking, h.tracking),
+          shipped_at = CASE a.status WHEN 'shipped' THEN statement_timestamp()
+            ELSE h.shipped_at END,
+          delivered_at = CASE a.status WHEN 'delivered' THEN statement_timestamp()
+            ELSE h.delivered_at END
+      FROM a, (:suborder:sqlgen.Query) AS s
+      WHERE h.tenant_id = :tenant_id:int64 AND s.tenant_id = h.tenant_id
+        AND h.suborder_id = s.suborder_id AND h.seller_id = :seller_id:int64
+        AND h.status IN (:from:[]string)
+        AND (NOT a.overdue OR h.ship_by <= statement_timestamp())
+
+  - name: ShipmentOf
+    kind: one
+    result_type: Row
+    sql: |
+      SELECT h.status:string, h.ship_by:time.Time, h.carrier:*string, h.tracking:*string
+      FROM (:suborder:sqlgen.Query) AS s
+      JOIN fulfillment.shipments h ON h.tenant_id = s.tenant_id AND h.suborder_id = s.suborder_id
+      WHERE h.tenant_id = :tenant_id:int64 AND h.seller_id = :seller_id:int64
+
+  # The shipments awaiting past their time, in every marketplace, the longest overdue first, after
+  # the one at (:after_ship_by, :after_tenant, :after_suborder). The first page fixes the instant,
+  # which later ones pass back as :before: a walk of the pages ends.
+  - name: Overdue
+    kind: many
+    args: struct
+    result_type: Overdue
+    sql: |
+      SELECT h.tenant_id:int64, h.suborder_id:int64, h.seller_id:int64,
+             s.public_id:platform.PublicID, h.ship_by:time.Time, w.before:time.Time
+      FROM (SELECT COALESCE(CAST(:before:*time.Time AS timestamptz),
+              statement_timestamp()) AS before) AS w
+      JOIN fulfillment.shipments h ON h.ship_by <= w.before
+      JOIN (:suborders:sqlgen.Query) AS s
+        ON s.tenant_id = h.tenant_id AND s.suborder_id = h.suborder_id
+      WHERE h.status = 'awaiting'
+        AND (h.ship_by, h.tenant_id, h.suborder_id)
+              > (:after_ship_by:time.Time, :after_tenant:int64, :after_suborder:int64)
+      ORDER BY h.ship_by, h.tenant_id, h.suborder_id
+      LIMIT :limit:int64

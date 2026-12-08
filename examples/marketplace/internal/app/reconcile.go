@@ -24,41 +24,53 @@ type Reconciliation struct {
 // MaxReconciliationPage bounds Reconciliation.Page.
 const MaxReconciliationPage = 1000
 
-// Finding is something a pass could not settle.
+// Finding is something a pass of Payments.Reconcile or of Fulfillment.Sweep could not settle.
 type Finding struct {
 	Tenant  platform.TenantID
-	Payment platform.PublicID
-	// Status is where the payment stands; "" for a disputed notification.
+	Payment platform.PublicID // zero for a shipment
+	// Status is where an unfinished payment stands.
 	Status payments.Status
+	// Refund is the refund the finding is about, and where it stands.
+	Refund       platform.PublicID
+	RefundStatus payments.RefundStatus
+	// Suborder is whose shipment a sweep could not cancel.
+	Suborder platform.PublicID
 	// Provider and Event name a disputed notification (payments.Dispute) within its tenant: who
 	// sent it and its id of it. "" for an unfinished payment.
 	Provider, Event string
 	Err             error // why
 }
 
-// NeedsPerson reports that someone has to look: the provider's word does not show what became of
-// the money (ErrUnconfirmed) or does not fit the marketplace's record, or the capture was begun and
-// the pass could not end it, so that the money may have been taken. The next pass tries every
-// unfinished payment again.
+// NeedsPerson reports that someone has to look: money is held or has moved and the marketplace's
+// record does not settle it. The provider's word does not show what became of it (ErrUnconfirmed)
+// or does not fit the record; the capture was begun and the pass could not end it, so that the
+// money may have been taken; a refund was declined, so that the buyer has not had the money back,
+// or was returned and not recorded (ErrUnrecorded); or an overdue shipment was not canceled, so
+// that the buyer has neither the goods nor the money. The next pass tries again what is unfinished.
 func (f Finding) NeedsPerson() bool {
-	return f.Event != "" || f.Status == payments.Capturing || errors.Is(f.Err, ErrUnconfirmed)
+	return f.Event != "" || f.Status == payments.Capturing ||
+		f.RefundStatus == payments.RefundDeclined || f.Suborder != platform.PublicID{} ||
+		errors.Is(f.Err, ErrUnconfirmed) || errors.Is(f.Err, ErrUnrecorded)
 }
 
-// Tally counts what a pass came across: payments it took to their end, payments it left open, and
-// disputed notifications.
-type Tally struct{ Ended, Open, Disputed int }
+// Tally counts what a pass came across: payments and refunds it took to their end and those it
+// left open, disputed notifications, and declined refunds nobody has resolved.
+type Tally struct{ Ended, Open, Disputed, Declined int }
 
 // Reconcile is one pass over what is left over, in every marketplace. First every disputed
-// notification is reported, which costs no call to the provider. Then a payment that is not final
-// Grace after its window ended is advanced until it ends or stops moving, whatever was to take it
-// there: a workflow that gave up or that DBOS marked failed, one left to an executor that is gone,
-// or none. It is Advance, under the rules of every attempt: nothing is concluded from an answer
-// that does not show what became of the money, and it is safe beside the payment's own workflow.
-// found is called with each thing that remains.
+// notification, and every declined refund that nobody has resolved (the operator, with an UPDATE of
+// the refund's resolution), is reported, which costs no call to the provider. Then a payment that
+// is not final Grace after its window ended is advanced until it ends or stops moving, whatever
+// was to take it there: a workflow that gave up or that DBOS marked failed, one left to an executor
+// that is gone, or none. It is Advance, under the rules of every attempt: nothing is concluded from
+// an answer that does not show what became of the money, and it is safe beside the payment's own
+// workflow.
+// Last, a refund asked for Grace ago that has not ended is taken one step (AdvanceRefund), in the
+// same way. found is called with each thing that remains.
 //
 // control is the control plane's database (platform.RoleOperator), which is only read: each payment
-// changes in its own tenant's scope. A pass is one attempt at a time, over the payments that were
-// due when it began; it ends early with ctx or when control fails.
+// changes in its own tenant's scope. A pass is one attempt at a time, over what was due when it
+// reached each kind; it ends early with ctx or when control fails.
 func (s *Payments) Reconcile(ctx context.Context, control *platform.DB, r Reconciliation,
 	found func(Finding)) (Tally, error) {
 	var tally Tally
@@ -66,9 +78,9 @@ func (s *Payments) Reconcile(ctx context.Context, control *platform.DB, r Reconc
 		return tally, fmt.Errorf("app: %+v: want a Grace of 0 or more, a positive Attempt and a "+
 			"Page of 1 to %d", r, MaxReconciliationPage)
 	}
-	disputed := func(c payments.Control,
+	disputed := func(p *sqlgen.Pipeline,
 		after *payments.Dispute) *sqlgen.SliceFuture[payments.Dispute] {
-		return c.Disputed(after, r.Page)
+		return payments.Across(p).Disputed(after, r.Page)
 	}
 	if err := walk(ctx, control, r.Page, disputed, func(d payments.Dispute) error {
 		f := Finding{Tenant: platform.TenantID(d.TenantID), Payment: d.Payment,
@@ -83,11 +95,24 @@ func (s *Payments) Reconcile(ctx context.Context, control *platform.DB, r Reconc
 	}); err != nil {
 		return tally, err
 	}
-	unfinished := func(c payments.Control,
-		after *payments.Unfinished) *sqlgen.SliceFuture[payments.Unfinished] {
-		return c.Unfinished(r.Grace, after, r.Page)
+	declined := func(p *sqlgen.Pipeline,
+		after *payments.DeclinedRefund) *sqlgen.SliceFuture[payments.DeclinedRefund] {
+		return payments.Across(p).DeclinedRefunds(after, r.Page)
 	}
-	err := walk(ctx, control, r.Page, unfinished, func(u payments.Unfinished) error {
+	if err := walk(ctx, control, r.Page, declined, func(d payments.DeclinedRefund) error {
+		tally.Declined++
+		found(Finding{Tenant: platform.TenantID(d.TenantID), Payment: d.Payment,
+			Refund: d.PublicID, RefundStatus: payments.RefundDeclined,
+			Err: errors.New("app: a refund was declined")})
+		return nil
+	}); err != nil {
+		return tally, err
+	}
+	unfinished := func(p *sqlgen.Pipeline,
+		after *payments.Unfinished) *sqlgen.SliceFuture[payments.Unfinished] {
+		return payments.Across(p).Unfinished(r.Grace, after, r.Page)
+	}
+	if err := walk(ctx, control, r.Page, unfinished, func(u payments.Unfinished) error {
 		f := Finding{Tenant: platform.TenantID(u.TenantID), Payment: u.PublicID}
 		var in payments.Intent
 		in, f.Err = s.finish(ctx, f.Tenant, u, r.Attempt)
@@ -104,6 +129,30 @@ func (s *Payments) Reconcile(ctx context.Context, control *platform.DB, r Reconc
 		tally.Open++
 		found(f)
 		return nil
+	}); err != nil {
+		return tally, err
+	}
+	refunds := func(p *sqlgen.Pipeline,
+		after *payments.UnfinishedRefund) *sqlgen.SliceFuture[payments.UnfinishedRefund] {
+		return payments.Across(p).UnfinishedRefunds(r.Grace, after, r.Page)
+	}
+	err := walk(ctx, control, r.Page, refunds, func(u payments.UnfinishedRefund) error {
+		f := Finding{Tenant: platform.TenantID(u.TenantID), Payment: u.Payment,
+			Refund: u.PublicID, RefundStatus: payments.RefundRequested}
+		bounded, cancel := context.WithTimeout(ctx, r.Attempt)
+		defer cancel()
+		var after payments.Refund
+		after, f.Err = s.AdvanceRefund(bounded, f.Tenant, u.PublicID)
+		if after.Status.Final() {
+			tally.Ended++
+			return nil
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		tally.Open++
+		found(f)
+		return nil
 	})
 	return tally, err
 }
@@ -111,19 +160,19 @@ func (s *Payments) Reconcile(ctx context.Context, control *platform.DB, r Reconc
 // walk visits the rows of a control-plane query, a page of at most size at a time, each page after
 // the last row of the one before.
 func walk[T any](ctx context.Context, control *platform.DB, size int,
-	read func(payments.Control, *T) *sqlgen.SliceFuture[T], visit func(T) error) error {
+	read func(*sqlgen.Pipeline, *T) *sqlgen.SliceFuture[T], visit func(T) error) error {
 	var last *T
 	for {
 		var rows *sqlgen.SliceFuture[T]
 		if err := control.Control(ctx, func(p *sqlgen.Pipeline) error {
-			rows = read(payments.Across(p), last)
+			rows = read(p, last)
 			return nil
 		}); err != nil {
-			return fmt.Errorf("app: reconcile: %w", err)
+			return fmt.Errorf("app: list what is left over: %w", err)
 		}
 		page, err := rows.Get()
 		if err != nil {
-			return fmt.Errorf("app: reconcile: %w", err)
+			return fmt.Errorf("app: list what is left over: %w", err)
 		}
 		for _, row := range page {
 			if err := visit(row); err != nil {

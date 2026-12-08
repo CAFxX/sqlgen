@@ -166,14 +166,26 @@ statements:
   # MaxHeldItems are active: Reserve sees to it), those that are due (the earliest first), or
   # those due on the items of some lines (what a reservation ends first, so that units whose hold
   # ran out are not promised to nobody). All are bounded and read by an index.
-  # :holder is a query with a column holder, of one row.
+  # :holder is a query with a column holder, of one row; :seller narrows its reservations to those
+  # of that seller's items (0: every seller's).
   - name: PickHolder
     kind: subquery
     sql: |
-      SELECT r.id FROM inventory.reservations r
+      SELECT r.id FROM (SELECT CAST(:seller:int64 AS bigint) AS seller_id) AS a
+      JOIN inventory.reservations r ON a.seller_id = 0 OR EXISTS (
+        SELECT 1 FROM inventory.stock_items s WHERE s.tenant_id = r.tenant_id
+          AND s.id = r.stock_item_id AND s.seller_id = a.seller_id)
       WHERE r.tenant_id = :tenant_id:int64 AND r.status IN ('active', 'confirmed')
         AND r.holder = ANY (ARRAY(SELECT h.holder FROM (:holder:sqlgen.Query) AS h))
       LIMIT :limit:int64
+
+  # A row when whether there is a picked reservation is as :some says. A shipment asks twice: that
+  # there is something to ship, with its items locked, and that nothing is left afterwards.
+  - name: Remaining
+    kind: one
+    sql: |
+      SELECT 1 AS ok:int32
+      WHERE EXISTS (SELECT 1 FROM (:picked:sqlgen.Query) AS p) = CAST(:some:bool AS boolean)
 
   - name: PickDue
     kind: subquery

@@ -372,9 +372,11 @@ statements:
     kind: many
     result_type: OrderEvent
     sql: |
-      SELECT e.sequence:int32, e.kind:string, e.occurred_at:time.Time
+      SELECT e.sequence:int32, e.kind:string, e.occurred_at:time.Time,
+             s.public_id AS suborder:*platform.PublicID
       FROM orders.orders o
       JOIN orders.order_events e ON e.tenant_id = o.tenant_id AND e.order_id = o.id
+      LEFT JOIN orders.suborders s ON s.tenant_id = e.tenant_id AND s.id = e.suborder_id
       WHERE o.tenant_id = :tenant_id:int64 AND o.buyer_party_id = :buyer:int64
         AND o.public_id = :order:platform.PublicID
       ORDER BY e.sequence
@@ -397,6 +399,29 @@ statements:
               WHERE e.tenant_id = :tenant_id AND e.order_id = c.id),
              :status, statement_timestamp()
       FROM concluded c
+
+  # What happens to a seller's part of an order takes two statements: the first holds the order's
+  # row, so that the writers of its history take turns, and the second, which sees what a writer it
+  # waited for committed (READ COMMITTED), numbers the event after the last.
+  - name: LockOrderOf
+    kind: exec
+    sql: |
+      SELECT 1 FROM orders.suborders s
+      JOIN orders.orders o ON o.tenant_id = s.tenant_id AND o.id = s.order_id
+      WHERE s.tenant_id = :tenant_id:int64 AND s.public_id = :suborder:platform.PublicID
+      FOR NO KEY UPDATE OF o
+
+  - name: Record
+    kind: exec
+    sql: |
+      INSERT INTO orders.order_events (tenant_id, order_id, suborder_id, sequence, kind,
+        occurred_at)
+      SELECT s.tenant_id, s.order_id, s.id,
+             (SELECT max(e.sequence) + 1 FROM orders.order_events e
+              WHERE e.tenant_id = s.tenant_id AND e.order_id = s.order_id),
+             :kind:string, statement_timestamp()
+      FROM orders.suborders s
+      WHERE s.tenant_id = :tenant_id:int64 AND s.public_id = :suborder:platform.PublicID
 
   # How many things the order (:order, a query with a column order_id) bought, as stock counts them:
   # the listings of a seller that offer one variant are one. As many reservations were made for it.
@@ -425,11 +450,20 @@ statements:
       WHERE o.tenant_id = :tenant_id:int64 AND o.buyer_party_id = :buyer:int64
         AND o.idempotency_key = :key:string
 
-  - name: SellerTotals
+  - name: AllSuborders
     kind: subquery
     sql: |
-      SELECT s.tenant_id, s.order_id, s.id AS suborder_id, s.seller_id, s.total_minor
+      SELECT s.tenant_id, s.order_id, s.id AS suborder_id, s.seller_id, s.total_minor,
+             s.public_id
       FROM orders.suborders s
+
+  - name: SuborderNamed
+    kind: subquery
+    sql: |
+      SELECT s.tenant_id, s.order_id, s.id AS suborder_id, s.seller_id, s.total_minor,
+             s.public_id
+      FROM orders.suborders s
+      WHERE s.public_id = :suborder:platform.PublicID
 
   - name: Demand
     kind: subquery

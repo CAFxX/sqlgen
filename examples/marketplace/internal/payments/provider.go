@@ -18,9 +18,11 @@ const (
 	StateDeclined   State = "declined"   // refused: an authorization, or the capture asked for
 	StateCaptured   State = "captured"   // the money was taken
 	StateVoided     State = "voided"     // given up: nothing of it can be taken
+	StateRefunded   State = "refunded"   // of a refund: the money was returned
 )
 
-// Report is the provider's answer about a payment.
+// Report is the provider's answer about a payment, or about a refund of one (StatePending,
+// StateRefunded or StateDeclined, and the refund's amount).
 type Report struct {
 	State State
 	ID    string // the provider's id of the payment; "" when it has none
@@ -39,6 +41,10 @@ type Report struct {
 //     key reused for another request is an error. So a retried capture takes the money once. Keys
 //     are remembered for as long as a payment is not final (an adapter whose provider forgets
 //     them sooner has to ask what happened, Retrieve, before it repeats a call).
+//   - Refund is the exception to the first half: a repeat under its key does nothing more and
+//     reports the refund as it is now, so that asking again is how its end is learned (no
+//     notification tells it). Its keys are remembered for as long as the refund is requested.
+//     (An adapter whose provider replays its first answer, or forgets keys, looks the refund up.)
 //   - Void is final: once it reports StateVoided no authorization or capture of the payment can
 //     succeed, one already on its way included. A captured payment is not voided: Void reports
 //     StateCaptured and changes nothing.
@@ -55,6 +61,9 @@ type Provider interface {
 		amount orders.Money) (Report, error)
 	// Void gives the payment up.
 	Void(ctx context.Context, key string, payment platform.PublicID) (Report, error)
+	// Refund returns amount of the captured payment's money to who paid it.
+	Refund(ctx context.Context, key string, payment platform.PublicID,
+		amount orders.Money) (Report, error)
 	// Retrieve reports the payment as it is now.
 	Retrieve(ctx context.Context, payment platform.PublicID) (Report, error)
 }

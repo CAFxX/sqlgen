@@ -185,8 +185,8 @@ const (
 	OutOfStock Refusal = iota + 1
 	// AlreadyHeld: the holder already holds one of the items.
 	AlreadyHeld
-	// NothingToCommit: the holder does not have the reservations to ship, or the shelf lacks units
-	// for one.
+	// NothingToCommit: the holder has nothing of the seller's to ship, a hold among it ran out, or
+	// the shelf lacks units for one.
 	NothingToCommit
 	// AdjustRefused: no such stock item, or the shelf would go below zero or below what is
 	// promised (plus the backorder limit).
@@ -318,12 +318,16 @@ func (o Ops) Reserve(holder Holder, life time.Duration,
 		int64(life/time.Second)).AssertFound().Label(labelReserve), nil
 }
 
+// EverySeller is the seller of a Release of all of a holder's reservations.
+const EverySeller int64 = 0
+
 // Release gives back the reservations, held or confirmed, of the holder that holder names (a query
-// with a column holder, of one row: Holder.Query, or another module's contract). Nothing is wrong
-// if it has none (a release is idempotent). It returns the ids it released.
-func (o Ops) Release(holder sqlgen.Query) *sqlgen.SliceFuture[Settled] {
+// with a column holder, of one row: Holder.Query, or another module's contract), those of the
+// seller's items only unless seller is EverySeller. Nothing is wrong if it has none (a release is
+// idempotent). It returns the ids it released.
+func (o Ops) Release(holder sqlgen.Query, seller int64) *sqlgen.SliceFuture[Settled] {
 	o.requireReadCommitted()
-	return o.settle(inventorydb.PickHolderQuery(o.tenant, holder, MaxLines), "released")
+	return o.settle(o.held(holder, seller), "released")
 }
 
 // Confirm confirms the holder's n holds (the lines of its order): from then on they do not expire,
@@ -335,22 +339,31 @@ func (o Ops) Confirm(holder Holder, n int) (*sqlgen.ExecFuture, error) {
 		return nil, bad("%d reservations to confirm (1 to %d allowed)", n, MaxLines)
 	}
 	o.requireReadCommitted()
-	picked := o.lock(inventorydb.PickHolderQuery(o.tenant, holder.Query(), MaxLines))
+	picked := o.lock(o.held(holder.Query(), EverySeller))
 	return o.pl.Confirm(o.tenant, picked).AssertRows(int64(n)).Label(labelConfirm), nil
 }
 
-// Commit ships the holder's n reservations (the lines of its order): the units leave the shelf and
-// the promise. It is all or nothing (the pipeline is rolled back otherwise): NothingToCommit if the
-// holder does not have exactly n reservations that are confirmed or have not expired (by the
-// database's clock), or the shelf lacks units for any (a backorder not yet received). It returns
-// the ids it shipped.
-func (o Ops) Commit(holder Holder, n int) (*sqlgen.SliceFuture[Settled], error) {
-	if n < 1 || n > MaxLines {
-		return nil, bad("%d reservations to ship (1 to %d allowed)", n, MaxLines)
+// Commit ships what the holder that holder names (as for Release) holds of the seller's items: the
+// units leave the shelf and the promise. It is all or nothing (the pipeline is rolled back
+// otherwise): NothingToCommit if the holder holds nothing of the seller's, or any of it is a hold
+// that has expired (by the database's clock; a confirmed reservation does not) or lacks units on
+// the shelf (a backorder not yet received). It returns the ids it shipped.
+func (o Ops) Commit(holder sqlgen.Query, seller int64) (*sqlgen.SliceFuture[Settled], error) {
+	if seller < 1 {
+		return nil, bad("a shipment of seller %d", seller)
 	}
 	o.requireReadCommitted()
-	return o.settle(inventorydb.PickHolderQuery(o.tenant, holder.Query(), MaxLines),
-		"committed").AssertRows(int64(n)).Label(labelCommit), nil
+	held := o.held(holder, seller)
+	locked := o.lock(held)
+	o.pl.Remaining(held, true).AssertFound().Label(labelCommit)
+	shipped := o.pl.Settle("committed", o.tenant, locked)
+	o.pl.Remaining(held, false).AssertFound().Label(labelCommit)
+	return shipped, nil
+}
+
+// held is the open reservations of the holder at the seller (EverySeller: all of them).
+func (o Ops) held(holder sqlgen.Query, seller int64) sqlgen.Query {
+	return inventorydb.PickHolderQuery(seller, o.tenant, holder, MaxLines)
 }
 
 // ExpireDue gives back the holds that have expired (by the database's clock: a

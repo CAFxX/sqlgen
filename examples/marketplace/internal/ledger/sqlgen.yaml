@@ -15,7 +15,7 @@ statements:
 
   # The journal of the capture of a payment (:capture, payments.CaptureOf: one row, none unless
   # the payment is captured), from the totals of its order's suborders (:totals,
-  # orders.SellerTotals): per suborder, the marketplace holds the money (clearing) and owes it to
+  # orders.Suborders): per suborder, the marketplace holds the money (clearing) and owes it to
   # the seller less its commission, which it keeps. A part that is nothing is not posted, and a
   # capture of nothing has no journal. The reference names the payment, so that posting again posts
   # nothing.
@@ -52,6 +52,42 @@ statements:
         WHERE p.amount_minor > 0
       )
       SELECT 1 AS captured:int32 FROM sale LIMIT 1
+
+  # The journal of a refund of a suborder's total (:refund, payments.RefundedOf: one row, none
+  # unless the money was returned): what the capture of the payment posted for the suborder, each
+  # posting reversed, so that the marketplace gives up its commission and the seller its share
+  # exactly as they were taken, whatever the rate is by now. The reference names the refund, so
+  # that posting again posts nothing.
+  #
+  # One row when the money was returned and is exactly what the capture posted for the suborder,
+  # none otherwise.
+  - name: PostRefund
+    kind: one
+    sql: |
+      WITH sale AS MATERIALIZED (
+        SELECT r.tenant_id, r.refund, r.amount_minor AS refunded_minor, p.credit AS account,
+               p.seller_id, p.suborder_id, p.amount_minor
+        FROM (:refund:sqlgen.Query) AS r
+        JOIN ledger.postings p ON p.tenant_id = r.tenant_id AND p.suborder_id = r.suborder_id
+        JOIN ledger.journals j ON j.tenant_id = p.tenant_id AND j.id = p.journal_id
+          AND j.reference = 'capture:' || r.payment
+      ), whole AS (
+        SELECT tenant_id, refund FROM sale
+        GROUP BY tenant_id, refund, refunded_minor
+        HAVING sum(amount_minor) = refunded_minor
+      ), journal AS (
+        INSERT INTO ledger.journals (tenant_id, reference, kind)
+        SELECT tenant_id, 'refund:' || refund, 'refund' FROM whole
+        ON CONFLICT (tenant_id, reference) DO NOTHING
+        RETURNING tenant_id, id
+      ), posted AS (
+        INSERT INTO ledger.postings (tenant_id, journal_id, debit, credit, seller_id,
+          suborder_id, amount_minor)
+        SELECT j.tenant_id, j.id, sale.account, 'clearing', sale.seller_id, sale.suborder_id,
+               sale.amount_minor
+        FROM journal j CROSS JOIN sale
+      )
+      SELECT 1 AS refunded:int32 FROM whole
 
   # The balance of one of the marketplace's own accounts: what was debited less what was credited
   # for money held (clearing, an asset), the other way round for what is earned.

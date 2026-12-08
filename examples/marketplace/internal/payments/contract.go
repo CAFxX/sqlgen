@@ -2,6 +2,7 @@ package payments
 
 import (
 	"github.com/CAFxX/sqlgen"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/orders"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/payments/internal/paymentsdb"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 )
@@ -33,4 +34,30 @@ func CheckoutOf(tenant platform.TenantID, payment platform.PublicID) sqlgen.Quer
 //	order_id  bigint  the order it pays for
 func CaptureOf(tenant platform.TenantID, payment platform.PublicID) sqlgen.Query {
 	return paymentsdb.CaptureOfQuery(int64(tenant), payment)
+}
+
+// HolderOf is who the stock of the suborder's order is held for (inventory.Ops.Commit and Release,
+// with the suborder's seller): one row, none when there is no such suborder or no payment of it.
+// It carries the tenant predicate itself and is not an access boundary.
+//
+// Columns:
+//
+//	holder text
+func HolderOf(tenant platform.TenantID, suborder platform.PublicID) sqlgen.Query {
+	return paymentsdb.HolderOfQuery(orders.SuborderNamed(suborder), int64(tenant))
+}
+
+// RefundedOf is the fact that a refund's money was returned, for the module that records it
+// (ledger.Ops.PostRefund): one row when the refund is refunded, none otherwise, as CaptureOf. It
+// carries the tenant predicate itself and is not an access boundary.
+//
+// Columns:
+//
+//	tenant_id    bigint
+//	refund       uuid    the refund's public id
+//	suborder_id  bigint  whose money it is
+//	amount_minor bigint
+//	payment      uuid    the public id of the payment it returns money of
+func RefundedOf(tenant platform.TenantID, refund platform.PublicID) sqlgen.Query {
+	return paymentsdb.RefundedOfQuery(int64(tenant), refund)
 }

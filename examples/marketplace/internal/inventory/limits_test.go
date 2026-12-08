@@ -2,6 +2,7 @@ package inventory_test
 
 import (
 	"errors"
+	"math"
 	"strings"
 	"testing"
 
@@ -109,12 +110,13 @@ func TestOperationsAcceptTheirLimitsAndNoMore(t *testing.T) {
 		refused("one more backorder", second(o.SetBackorderLimit(1, 1,
 			inventory.MaxBackorderLimit+1)))
 		refused("a backorder of -1", second(o.SetBackorderLimit(1, 1, -1)))
-		_, err = o.Commit("h", 1)
-		accepted("a commit of one", err)
-		_, err = o.Commit("h", inventory.MaxLines)
-		accepted("a commit of the most", err)
-		refused("a commit of none", second(o.Commit("h", 0)))
-		refused("a commit of one more", second(o.Commit("h", inventory.MaxLines+1)))
+		of := inventory.Holder("h").Query()
+		_, err = o.Commit(of, 1)
+		accepted("a shipment of the first seller", err)
+		_, err = o.Commit(of, math.MaxInt64)
+		accepted("a shipment of the last seller", err)
+		refused("a shipment of no seller", second(o.Commit(of, inventory.EverySeller)))
+		refused("a shipment of seller -1", second(o.Commit(of, -1)))
 		_, err = o.StockOf(make1(inventory.MaxLines))
 		accepted("the stock of the most variants", err)
 		refused("the stock of one more", second(o.StockOf(make1(inventory.MaxLines+1))))

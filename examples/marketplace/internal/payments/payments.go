@@ -14,7 +14,9 @@
 //	           |--> declined <----------|                   `--> voided
 //	           `--> expired  <----------'
 //
-// (requires_authorization also goes to authorized.) The module takes no money and gives no stock
+// (requires_authorization also goes to authorized.) A captured payment keeps its state while money
+// of it is refunded: each refund (Ops.OpenRefund) is requested once and ends refunded or declined,
+// with an event of the payment's history for each. The module takes no money and gives no stock
 // back: the application calls the provider (Provider) between transactions, and what a change of a
 // payment means for the order, its stock and its coupon is the application's, in the transaction of
 // the change.
@@ -45,9 +47,10 @@ func Migrations() migrate.Module {
 // Event is one entry of the history of a payment.
 type Event = paymentsdb.Event
 
-// MaxEvents bounds the history of a payment: it has at most as many events as states it can pass
-// through.
-const MaxEvents = 5
+// MaxEvents bounds the history of a payment: one event for each state it can pass through, and two
+// for each of its refunds, of which there is one per suborder (so one per line of the order at
+// most). A history never has more.
+const MaxEvents = 5 + 2*orders.MaxCartLines
 
 // Status is the state of a payment.
 type Status string
@@ -124,13 +127,37 @@ func (s Status) kind() string {
 	return string(s)
 }
 
-// Replay folds the history of a payment into the state it is in, and refuses a history that the
-// table of transitions does not allow: events numbered from 1 without a gap, the first 'created',
-// each following the one before. The state and the number of events are what the intent of the
-// payment says (its status and version).
-func Replay(history []Event) (Status, error) {
-	var state Status
+// Replay folds the history of a payment into the state it is in and what of it has been refunded
+// or is being, and refuses a history that cannot have happened: events numbered from 1 without a
+// gap, the first 'created', each state following the one before by the table of transitions, and
+// refunds only of a captured payment, within what was captured, each ended after it was asked for.
+// The state, the refunded amount and the number of events are what the intent of the payment says
+// (its status, refunded_minor and version).
+func Replay(history []Event) (state Status, refunded int64, err error) {
+	var captured, open int64 // what was captured, and what is asked back and not yet answered
 	for i, e := range history {
+		if e.Sequence != int32(i+1) {
+			return "", 0, fmt.Errorf("payments: event %d is numbered %d", i+1, e.Sequence)
+		}
+		n := e.AmountMinor
+		switch e.Kind {
+		case "refund_requested":
+			if state != Captured || n <= 0 || n > captured-refunded {
+				return "", 0, fmt.Errorf("payments: event %d asks %d back of %d captured and %d "+
+					"refunded, while %q", i+1, n, captured, refunded, state)
+			}
+			refunded, open = refunded+n, open+n
+			continue
+		case "refunded", "refund_declined":
+			if state != Captured || n <= 0 || n > open {
+				return "", 0, fmt.Errorf("payments: event %d ends a refund of %d with %d asked "+
+					"for, while %q", i+1, n, open, state)
+			}
+			if open -= n; e.Kind == "refund_declined" {
+				refunded -= n
+			}
+			continue
+		}
 		next := Status(e.Kind)
 		switch e.Kind {
 		case "created":
@@ -139,19 +166,20 @@ func Replay(history []Event) (Status, error) {
 			next = Capturing
 		}
 		switch {
-		case e.Sequence != int32(i+1):
-			return "", fmt.Errorf("payments: event %d is numbered %d", i+1, e.Sequence)
 		case next.kind() != e.Kind:
-			return "", fmt.Errorf("payments: event %d is %q, which records no change", i+1, e.Kind)
+			return "", 0, fmt.Errorf("payments: event %d is %q, which records no change", i+1,
+				e.Kind)
 		case i == 0 && next != RequiresAuthorization || i > 0 && !state.CanBecome(next):
-			return "", fmt.Errorf("payments: event %d is %q after %q", i+1, e.Kind, state)
+			return "", 0, fmt.Errorf("payments: event %d is %q after %q", i+1, e.Kind, state)
 		}
-		state = next
+		if state = next; state == Captured {
+			captured = n
+		}
 	}
 	if state == "" {
-		return "", errors.New("payments: a payment without a history")
+		return "", 0, errors.New("payments: a payment without a history")
 	}
-	return state, nil
+	return state, refunded, nil
 }
 
 // Intent is the payment of an order as it stands.
@@ -160,6 +188,8 @@ type Intent struct {
 	Status  Status
 	Version int          // the number of events of its history
 	Amount  orders.Money // what the buyer agreed to pay; never changes
+	// Refunded is what of it has been returned, or is being.
+	Refunded orders.Money
 	// Reference is the checkout's name in the other modules.
 	Reference string
 	// Provider and ProviderPayment are "" until a provider answered.
@@ -187,8 +217,13 @@ func (r Reading) Get() (Intent, error) {
 	if err != nil {
 		return Intent{}, fmt.Errorf("payments: payment %v: %w", row.PublicID, err)
 	}
+	refunded, err := orders.NewMoney(row.RefundedMinor, row.Currency)
+	if err != nil {
+		return Intent{}, fmt.Errorf("payments: payment %v: %w", row.PublicID, err)
+	}
 	return Intent{ID: row.PublicID, Status: Status(row.Status), Version: int(row.Version),
-		Amount: amount, Reference: row.CheckoutReference, Provider: deref(row.Provider),
+		Amount: amount, Refunded: refunded, Reference: row.CheckoutReference,
+		Provider:        deref(row.Provider),
 		ProviderPayment: deref(row.ProviderPaymentID),
 		Left:            time.Duration(row.LeftUs) * time.Microsecond}, nil
 }
@@ -219,10 +254,11 @@ func In(p *sqlgen.Pipeline, tenant platform.TenantID) Ops {
 }
 
 const (
-	labelOpen     = "payments: the order gets its payment"
-	labelHandOver = "payments: the payment gets its workflow"
-	labelStale    = "payments: the payment may become that"
-	labelReceived = "payments: the notification is new"
+	labelOpen       = "payments: the order gets its payment"
+	labelHandOver   = "payments: the payment gets its workflow"
+	labelStale      = "payments: the payment may become that"
+	labelReceived   = "payments: the notification is new"
+	labelRefundable = "payments: the suborder's money was captured"
 )
 
 // Refusal is a reason the module refused a step, as the use case reads it from the error of its
@@ -231,8 +267,8 @@ type Refusal int
 
 const (
 	// Stale: the payment is not in a state that may be followed by the one asked for (another
-	// worker or a notification moved it first), or the change is about other money or another
-	// provider payment.
+	// worker or a notification moved it first), the change is about other money or another
+	// provider payment, or the refund to be ended is not requested.
 	Stale Refusal = iota + 1
 	// Duplicate: the notification was received before.
 	Duplicate

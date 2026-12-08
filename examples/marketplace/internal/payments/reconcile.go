@@ -47,3 +47,33 @@ func (c Control) Disputed(after *Dispute, limit int) *sqlgen.SliceFuture[Dispute
 	}
 	return c.pl.Disputed(p)
 }
+
+// UnfinishedRefund is a refund that is not ended: whose it is, and of which payment.
+type UnfinishedRefund = paymentsdb.UnfinishedRefund
+
+// UnfinishedRefunds reads at most limit refunds not ended that were asked for grace ago, oldest
+// first, after the one given (nil: the first page, which fixes what the walk is of).
+func (c Control) UnfinishedRefunds(grace time.Duration, after *UnfinishedRefund,
+	limit int) *sqlgen.SliceFuture[UnfinishedRefund] {
+	p := paymentsdb.UnfinishedRefundsParams{GraceUs: grace.Microseconds(), Limit: int64(limit)}
+	if after != nil {
+		p.Before, p.AfterCreated = &after.Before, after.CreatedAt
+		p.AfterTenant, p.AfterID = after.TenantID, after.ID
+	}
+	return c.pl.UnfinishedRefunds(p)
+}
+
+// DeclinedRefund is a refund the provider refused, which leaves its buyer unpaid until someone
+// does something about it.
+type DeclinedRefund = paymentsdb.DeclinedRefund
+
+// DeclinedRefunds reads at most limit declined refunds that nobody has resolved, after the one
+// given (nil: the first page).
+func (c Control) DeclinedRefunds(after *DeclinedRefund,
+	limit int) *sqlgen.SliceFuture[DeclinedRefund] {
+	p := paymentsdb.DeclinedRefundsParams{Limit: int64(limit)}
+	if after != nil {
+		p.AfterTenant, p.AfterID = after.TenantID, after.ID
+	}
+	return c.pl.DeclinedRefunds(p)
+}

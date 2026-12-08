@@ -25,7 +25,7 @@ type Queries struct {
 	cache       *genrt.StmtCache
 	txCache     *genrt.TxStmtCache
 	usePrepared bool
-	fastSlots   *[11]atomic.Pointer[genrt.ManagedStmt]
+	fastSlots   *[13]atomic.Pointer[genrt.ManagedStmt]
 }
 
 // New creates a new Queries instance with a dedicated StmtCache configured by opts. The views made by
@@ -35,7 +35,7 @@ func New(db *sql.DB, opts ...sqlgen.CacheOption) *Queries {
 		db:          db,
 		cache:       genrt.NewStmtCache(opts...),
 		usePrepared: true,
-		fastSlots:   new([11]atomic.Pointer[genrt.ManagedStmt]),
+		fastSlots:   new([13]atomic.Pointer[genrt.ManagedStmt]),
 	}
 }
 
@@ -231,6 +231,7 @@ type OrderEvent struct {
 	Sequence   int32
 	Kind       string
 	OccurredAt time.Time
+	Suborder   *platform.PublicID
 }
 
 type paramsTouchCart struct {
@@ -2814,7 +2815,8 @@ const (
 	EventsOfColSequence   EventsOfCols = 1 << 0
 	EventsOfColKind       EventsOfCols = 1 << 1
 	EventsOfColOccurredAt EventsOfCols = 1 << 2
-	EventsOfColsAll       EventsOfCols = (1 << 3) - 1
+	EventsOfColSuborder   EventsOfCols = 1 << 3
+	EventsOfColsAll       EventsOfCols = (1 << 4) - 1
 )
 
 type paramsEventsOf struct {
@@ -2832,8 +2834,8 @@ var descEventsOf = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	TopOrderBy:  true,
 	SortKeys:    []string{"e.sequence"},
 	SortKeyMods: []string{""},
-	StaticSQL:   "SELECT e.sequence, e.kind, e.occurred_at\nFROM orders.orders o\nJOIN orders.order_events e ON e.tenant_id = o.tenant_id AND e.order_id = o.id\nWHERE o.tenant_id = $1 AND o.buyer_party_id = $2\n  AND o.public_id = $3\nORDER BY e.sequence\nLIMIT $4",
-	Segments:    []string{"SELECT ", "\n", "FROM orders.orders o\nJOIN orders.order_events e ON e.tenant_id = o.tenant_id AND e.order_id = o.id\nWHERE o.tenant_id = ", " AND o.buyer_party_id = ", "\n  AND o.public_id = ", "\n", "ORDER BY e.sequence\nLIMIT ", ""},
+	StaticSQL:   "SELECT e.sequence, e.kind, e.occurred_at, s.public_id AS suborder\nFROM orders.orders o\nJOIN orders.order_events e ON e.tenant_id = o.tenant_id AND e.order_id = o.id\nLEFT JOIN orders.suborders s ON s.tenant_id = e.tenant_id AND s.id = e.suborder_id\nWHERE o.tenant_id = $1 AND o.buyer_party_id = $2\n  AND o.public_id = $3\nORDER BY e.sequence\nLIMIT $4",
+	Segments:    []string{"SELECT ", "\n", "FROM orders.orders o\nJOIN orders.order_events e ON e.tenant_id = o.tenant_id AND e.order_id = o.id\nLEFT JOIN orders.suborders s ON s.tenant_id = e.tenant_id AND s.id = e.suborder_id\nWHERE o.tenant_id = ", " AND o.buyer_party_id = ", "\n  AND o.public_id = ", "\n", "ORDER BY e.sequence\nLIMIT ", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotSelectCols},
 		{Kind: genrt.SlotColPreds},
@@ -2843,7 +2845,7 @@ var descEventsOf = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 		{Kind: genrt.SlotSelectGuardHaving},
 		{Kind: genrt.SlotScalar},
 	},
-	SelectColExprs: []string{"e.sequence", "e.kind", "e.occurred_at"},
+	SelectColExprs: []string{"e.sequence", "e.kind", "e.occurred_at", "s.public_id AS suborder"},
 })
 
 func expandEventsOfParams(dst *[]any, dialect genrt.Dialect, p paramsEventsOf) error {
@@ -2899,7 +2901,7 @@ func EventsOfQuery(tenantID int64, buyer int64, order platform.PublicID, limit i
 func scanEventsOfRow(scanner interface{ Scan(...any) error }, dst *OrderEvent, colMask uint64) error {
 	_ = colMask
 	var item OrderEvent
-	var scanBuf [3]any
+	var scanBuf [4]any
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
@@ -2915,6 +2917,10 @@ func scanEventsOfRow(scanner interface{ Scan(...any) error }, dst *OrderEvent, c
 	}
 	if (effMask & (1 << 2)) != 0 {
 		scanBuf[scanCount] = &item.OccurredAt
+		scanCount++
+	}
+	if (effMask & (1 << 3)) != 0 {
+		scanBuf[scanCount] = &item.Suborder
 		scanCount++
 	}
 	scanSlice := scanBuf[:scanCount]
@@ -3093,6 +3099,159 @@ func (pl *Pipeline) Conclude(status string, tenantID int64, order sqlgen.Query) 
 		Subs:     subsBuf[:],
 	}
 	fut := pl.p.QueueExec(descConclude.StmtID, descConclude, in, vk, nil, argBuf, expandErr)
+	return (*sqlgen.ExecFuture)(fut)
+}
+
+type paramsLockOrderOf struct {
+	TenantID int64
+	Suborder platform.PublicID
+}
+
+var descLockOrderOf = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:      "LockOrderOf",
+	Package:   "ordersdb",
+	StmtVerb:  genrt.VerbSelect,
+	StaticSQL: "SELECT 1 FROM orders.suborders s\nJOIN orders.orders o ON o.tenant_id = s.tenant_id AND o.id = s.order_id\nWHERE s.tenant_id = $1 AND s.public_id = $2\nFOR NO KEY UPDATE OF o",
+	Segments:  []string{"SELECT 1 ", "FROM orders.suborders s\nJOIN orders.orders o ON o.tenant_id = s.tenant_id AND o.id = s.order_id\nWHERE s.tenant_id = ", " AND s.public_id = ", "\n", "FOR NO KEY UPDATE OF o"},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotSelectGuardHaving},
+	},
+})
+
+func expandLockOrderOfParams(dst *[]any, dialect genrt.Dialect, p paramsLockOrderOf) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.Suborder)
+	return nil
+}
+
+func computeLockOrderOfKey(p paramsLockOrderOf) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 6
+	vk := genrt.MakeVariantKey(descLockOrderOf.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+func (q *Queries) LockOrderOf(ctx context.Context, tenantID int64, suborder platform.PublicID) (sql.Result, error) {
+	p := paramsLockOrderOf{
+		TenantID: tenantID,
+		Suborder: suborder,
+	}
+	vk, colMask, flagMask, approxArgs := computeLockOrderOfKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
+	_ = expandLockOrderOfParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descLockOrderOf.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[11], sqlDialect, descLockOrderOf, &in, (*argBuf)...)
+}
+
+func (pl *Pipeline) LockOrderOf(tenantID int64, suborder platform.PublicID) *sqlgen.ExecFuture {
+	p := paramsLockOrderOf{
+		TenantID: tenantID,
+		Suborder: suborder,
+	}
+	vk, colMask, flagMask, approxArgs := computeLockOrderOfKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandLockOrderOfParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[genrt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[11]
+	}
+	fut := pl.p.QueueExec(descLockOrderOf.StmtID, descLockOrderOf, in, vk, slot, argBuf, expandErr)
+	return (*sqlgen.ExecFuture)(fut)
+}
+
+type paramsRecord struct {
+	Kind     string
+	TenantID int64
+	Suborder platform.PublicID
+}
+
+var descRecord = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:      "Record",
+	Package:   "ordersdb",
+	StmtVerb:  genrt.VerbInsert,
+	StaticSQL: "INSERT INTO orders.order_events (tenant_id, order_id, suborder_id, sequence, kind,\n  occurred_at)\nSELECT s.tenant_id, s.order_id, s.id,\n       (SELECT max(e.sequence) + 1 FROM orders.order_events e\n        WHERE e.tenant_id = s.tenant_id AND e.order_id = s.order_id),\n       $1, statement_timestamp()\nFROM orders.suborders s\nWHERE s.tenant_id = $2 AND s.public_id = $3",
+	Segments:  []string{"INSERT INTO orders.order_events (tenant_id, order_id, suborder_id, sequence, kind,\n  occurred_at)\nSELECT s.tenant_id, s.order_id, s.id,\n       (SELECT max(e.sequence) + 1 FROM orders.order_events e\n        WHERE e.tenant_id = s.tenant_id AND e.order_id = s.order_id),\n       ", ", statement_timestamp()\nFROM orders.suborders s\nWHERE s.tenant_id = ", " AND s.public_id = ", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+	},
+})
+
+func expandRecordParams(dst *[]any, dialect genrt.Dialect, p paramsRecord) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.Kind)
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.Suborder)
+	return nil
+}
+
+func computeRecordKey(p paramsRecord) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 7
+	vk := genrt.MakeVariantKey(descRecord.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+func (q *Queries) Record(ctx context.Context, kind string, tenantID int64, suborder platform.PublicID) (sql.Result, error) {
+	p := paramsRecord{
+		Kind:     kind,
+		TenantID: tenantID,
+		Suborder: suborder,
+	}
+	vk, colMask, flagMask, approxArgs := computeRecordKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
+	_ = expandRecordParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descRecord.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[12], sqlDialect, descRecord, &in, (*argBuf)...)
+}
+
+func (pl *Pipeline) Record(kind string, tenantID int64, suborder platform.PublicID) *sqlgen.ExecFuture {
+	p := paramsRecord{
+		Kind:     kind,
+		TenantID: tenantID,
+		Suborder: suborder,
+	}
+	vk, colMask, flagMask, approxArgs := computeRecordKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandRecordParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[genrt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[12]
+	}
+	fut := pl.p.QueueExec(descRecord.StmtID, descRecord, in, vk, slot, argBuf, expandErr)
 	return (*sqlgen.ExecFuture)(fut)
 }
 
@@ -3347,32 +3506,32 @@ func PlacedOrderQuery(tenantID int64, buyer int64, key string) sqlgen.Query {
 	return genrt.NewQuery(descPlacedOrder, in, p, expandPlacedOrderArgs)
 }
 
-type paramsSellerTotals struct {
+type paramsAllSuborders struct {
 }
 
-var descSellerTotals = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:      "SellerTotals",
+var descAllSuborders = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:      "AllSuborders",
 	Package:   "ordersdb",
 	StmtVerb:  genrt.VerbSelect,
-	StaticSQL: "SELECT s.tenant_id, s.order_id, s.id AS suborder_id, s.seller_id, s.total_minor\nFROM orders.suborders s",
-	Segments:  []string{"SELECT s.tenant_id, s.order_id, s.id AS suborder_id, s.seller_id, s.total_minor\n", "FROM orders.suborders s", ""},
+	StaticSQL: "SELECT s.tenant_id, s.order_id, s.id AS suborder_id, s.seller_id, s.total_minor,\n       s.public_id\nFROM orders.suborders s",
+	Segments:  []string{"SELECT s.tenant_id, s.order_id, s.id AS suborder_id, s.seller_id, s.total_minor,\n       s.public_id\n", "FROM orders.suborders s", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotColPreds},
 		{Kind: genrt.SlotSelectGuardHaving},
 	},
 })
 
-func expandSellerTotalsParams(dst *[]any, dialect genrt.Dialect, p paramsSellerTotals) error {
+func expandAllSubordersParams(dst *[]any, dialect genrt.Dialect, p paramsAllSuborders) error {
 	_ = dialect
 	_ = p
 	return nil
 }
 
-func expandSellerTotalsArgs(dst *[]any, dialect genrt.Dialect, params any) error {
-	return expandSellerTotalsParams(dst, dialect, paramsSellerTotals{})
+func expandAllSubordersArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandAllSubordersParams(dst, dialect, paramsAllSuborders{})
 }
 
-func computeSellerTotalsKey(p paramsSellerTotals) (genrt.VariantKey, uint64, uint64, int) {
+func computeAllSubordersKey(p paramsAllSuborders) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
@@ -3380,19 +3539,72 @@ func computeSellerTotalsKey(p paramsSellerTotals) (genrt.VariantKey, uint64, uin
 	var hasSeek bool
 	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 4
-	vk := genrt.MakeVariantKey(descSellerTotals.StmtID, colMask, flagMask, orderKey)
+	vk := genrt.MakeVariantKey(descAllSuborders.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
-// SellerTotalsQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
-func SellerTotalsQuery() sqlgen.Query {
-	p := paramsSellerTotals{}
-	_, colMask, flagMask, _ := computeSellerTotalsKey(p)
+// AllSubordersQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func AllSubordersQuery() sqlgen.Query {
+	p := paramsAllSuborders{}
+	_, colMask, flagMask, _ := computeAllSubordersKey(p)
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return genrt.NewQuery(descSellerTotals, in, p, expandSellerTotalsArgs)
+	return genrt.NewQuery(descAllSuborders, in, p, expandAllSubordersArgs)
+}
+
+type paramsSuborderNamed struct {
+	Suborder platform.PublicID
+}
+
+var descSuborderNamed = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:      "SuborderNamed",
+	Package:   "ordersdb",
+	StmtVerb:  genrt.VerbSelect,
+	StaticSQL: "SELECT s.tenant_id, s.order_id, s.id AS suborder_id, s.seller_id, s.total_minor,\n       s.public_id\nFROM orders.suborders s\nWHERE s.public_id = $1",
+	Segments:  []string{"SELECT s.tenant_id, s.order_id, s.id AS suborder_id, s.seller_id, s.total_minor,\n       s.public_id\n", "FROM orders.suborders s\nWHERE s.public_id = ", "", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotSelectGuardHaving},
+	},
+})
+
+func expandSuborderNamedParams(dst *[]any, dialect genrt.Dialect, p paramsSuborderNamed) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.Suborder)
+	return nil
+}
+
+func expandSuborderNamedArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandSuborderNamedParams(dst, dialect, params.(paramsSuborderNamed))
+}
+
+func computeSuborderNamedKey(p paramsSuborderNamed) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 5
+	vk := genrt.MakeVariantKey(descSuborderNamed.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// SuborderNamedQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func SuborderNamedQuery(suborder platform.PublicID) sqlgen.Query {
+	p := paramsSuborderNamed{
+		Suborder: suborder,
+	}
+	_, colMask, flagMask, _ := computeSuborderNamedKey(p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return genrt.NewQuery(descSuborderNamed, in, p, expandSuborderNamedArgs)
 }
 
 type paramsDemand struct {

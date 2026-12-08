@@ -112,5 +112,5 @@ Seed a demo shop: `seed.Run(ctx, operatorDB, seed.Demo())` (four marketplaces).
 
 ## What is not here yet
 
-A real payment provider's adapter, fulfillment, refunds, payouts, the outbox and analytics: ARCHITECTURE.md
+A real payment provider's adapter, returns, payouts, the outbox and analytics: ARCHITECTURE.md
 section 14 lists the stages.

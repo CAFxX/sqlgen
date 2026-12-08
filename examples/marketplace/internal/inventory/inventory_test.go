@@ -139,15 +139,17 @@ func (w *world) backorder(t *testing.T, variant, seller, limit int64) error {
 	return w.write(func(o inventory.Ops) { get(o.SetBackorderLimit(variant, seller, limit))(t) })
 }
 
-// settle commits (n > 0 reservations) or releases the holder's reservations and returns the ids.
-func (w *world) settle(t *testing.T, h string, commit bool, n int) ([]inventory.Settled, error) {
+// settle ships or releases the holder's reservations of the seller's items (a release also
+// inventory.EverySeller) and returns the ids.
+func (w *world) settle(t *testing.T, h string, commit bool,
+	seller int64) ([]inventory.Settled, error) {
 	t.Helper()
 	var f *sqlgen.SliceFuture[inventory.Settled]
 	err := w.write(func(o inventory.Ops) {
 		if commit {
-			f = get(o.Commit(holder(t, h), n))(t)
+			f = get(o.Commit(holder(t, h).Query(), seller))(t)
 		} else {
-			f = o.Release(holder(t, h).Query())
+			f = o.Release(holder(t, h).Query(), seller)
 		}
 	})
 	if err != nil {
@@ -385,9 +387,6 @@ func TestLinesAreValidatedAndMerged(t *testing.T) {
 	w := newWorld(t, 1)
 	w.write(func(o inventory.Ops) {
 		for _, n := range []int{0, -1, inventory.MaxLines + 1} {
-			if _, err := o.Commit("h", n); !errors.Is(err, inventory.ErrBad) {
-				t.Errorf("a commit of %d reservations: %v", n, err)
-			}
 			if _, err := o.Confirm("h", n); !errors.Is(err, inventory.ErrBad) {
 				t.Errorf("a confirmation of %d reservations: %v", n, err)
 			}
@@ -571,24 +570,29 @@ func TestTheLedgerReplaysToTheBalances(t *testing.T) {
 						t.Fatalf("step %d %s: refused=%v, the rules say refused=%v: %v", step, name,
 							err != nil, !want, err)
 					}
-				case 6: // release or commit
+				case 6: // release or commit, of one seller's or (a release) of all
 					h := holders[r.IntN(len(holders))]
 					commit := r.IntN(2) == 0
+					seller := w.sellers[r.IntN(len(w.sellers))]
+					if !commit && r.IntN(2) == 0 {
+						seller = inventory.EverySeller
+					}
 					var mine, holding []*reservation // all the open ones, those not expired
 					for _, x := range m.res {
-						if x.holder == h && x.open() {
+						if x.holder == h && x.open() &&
+							(seller == inventory.EverySeller || x.item.seller == seller) {
 							mine = append(mine, x)
 							if !x.due {
 								holding = append(holding, x)
 							}
 						}
 					}
-					n := max(1, len(holding)+r.IntN(2)) // sometimes one more than the holder has
-					name = fmt.Sprint("settle ", h, " commit=", commit, " n=", n)
-					settled, err := w.settle(t, h, commit, n)
+					name = fmt.Sprint("settle ", h, " commit=", commit, " seller=", seller)
+					settled, err := w.settle(t, h, commit, seller)
 					want, ended, status := true, mine, "released"
 					if commit {
-						want, ended, status = n == len(holding) && len(holding) > 0, holding,
+						// a shipment is all the holder has there, or none
+						want, ended, status = len(mine) > 0 && len(holding) == len(mine), mine,
 							"committed"
 						for _, x := range holding {
 							if m.items[x.item].onHand < x.qty {

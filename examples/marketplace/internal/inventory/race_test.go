@@ -105,7 +105,7 @@ func TestConcurrentOperationsConserveTheStock(t *testing.T) {
 			_, err = w.settle(t, h, false, 0)
 		case 3:
 			op = "commit"
-			_, err = w.settle(t, h, true, 1+r.IntN(2))
+			_, err = w.settle(t, h, true, w.sellers[r.IntN(len(w.sellers))])
 		case 4:
 			op = "expire"
 			_, err = w.expire(t, 10)
@@ -185,7 +185,7 @@ func TestSettlingRacesTheHold(t *testing.T) {
 		errs := testpg.Together(12, func(i int) error {
 			switch i % 4 {
 			case 0:
-				_, err := w.settle(t, h, true, 1)
+				_, err := w.settle(t, h, true, w.sellers[0])
 				return err
 			case 1:
 				_, err := w.settle(t, h, false, 0)
