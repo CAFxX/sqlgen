@@ -59,14 +59,6 @@ func (c Control) CreateTenant(slug, name, currency string) *runtime.RowFuture[in
 	return c.pl.CreateTenant(slug, name, currency)
 }
 
-// TenantBySlug finds a marketplace by its slug.
-func (c Control) TenantBySlug(slug string) *runtime.RowFuture[Tenant] {
-	return c.pl.GetTenantBySlug(slug)
-}
-
-// Tenants lists every marketplace.
-func (c Control) Tenants() *runtime.SliceFuture[Tenant] { return c.pl.ListTenants() }
-
 // Ops is the view of a pipeline for one tenant: every statement it queues carries that tenant's id
 // (the database enforces it again through row-level security).
 type Ops struct {

@@ -98,7 +98,7 @@ Verify fills every `sqlgen.Query` slot of a statement with the same candidate, a
 (plus one level of nesting). So:
 
 - A statement whose producer is in another configuration is not verified: one warning, nothing about its columns,
-  types or nullability. Nine statements of the example are in that state, among them the whole search page and the
+  types or nullability. Many statements of the example are in that state, among them the whole search page and the
   offers of a product page (`composed` in `verify_test.go`, which fails when an entry stops being needed).
 - Two slots that need different columns cannot be filled even when both producers are in the same configuration.
   Reproduced with `Ids` (`SELECT id AS a`), `Names` (`SELECT name AS b`) and a statement selecting `x.a` from
@@ -149,6 +149,12 @@ ascending): `Order(title, id)` sorts by `title, id`. `OrderOf(ID.Asc())` is the 
 
 ### 9. Positional parameters follow their first textual position (low)
 
+`MoveCategory(newParentID, tenantID, id)` because `SET parent_id = :new_parent_id` comes before `WHERE tenant_id`;
+`RelatedProducts(productID, tenantID, relations)`. Reordering SQL silently reorders the Go signature, and the facades
+exist partly to hide it. `args: struct` avoids it at the price of a struct. Proposed: allow
+declaring the order (`args: [tenant_id, id, new_parent_id]`) or default to the order of first declaration in a leading
+comment.
+
 Seen again in stage 3a: the generated `BundleComponents` takes its two bounds (depth, links) in the order they first
 appear in the SQL, and both are integers, so a reordered statement would swap them without a compile error; the
 facade passes them by name from constants and the bounds tests (`TestBundleExpansionIsBounded`) would notice.
@@ -156,12 +162,6 @@ facade passes them by name from constants and the bounds tests (`TestBundleExpan
 And in stage 3b: `CartOffersQuery` changed its signature three times while the statement was tuned for its plans
 (the slots and the price bound moved into CTEs), each time a compile error at the one call, but the bound and the
 tenant are both `int64`, so an edit that swapped only those two would have compiled.
-
-`MoveCategory(newParentID, tenantID, id)` because `SET parent_id = :new_parent_id` comes before `WHERE tenant_id`;
-`RelatedProducts(productID, tenantID, relations)`. Reordering SQL silently reorders the Go signature, and the facades
-exist partly to hide it. `args: struct` avoids it at the price of a struct. Proposed: allow
-declaring the order (`args: [tenant_id, id, new_parent_id]`) or default to the order of first declaration in a leading
-comment.
 
 ### 10. The rows of one step cannot be the input of the next (medium, performance)
 
@@ -190,13 +190,13 @@ Proposed: `{?Name: ... | otherwise ...}`.
 
 ### 13. On a pool of one connection a one-round-trip read takes three turns (low, documented)
 
-With `db.SetMaxOpenConns(1)` a warm product, category or front page takes 3 turns instead of 1 (a cold product page 4
+With `db.SetMaxOpenConns(1)` a warm product, category or front page took 3 turns instead of 1 (a cold product page 4
 instead of 2), counted with `testpg.Turns` on `pgxwire`. Cause: `flushWireConn` (`runtime/rt/pipeline.go`) never
-borrows the only connection of a pool for a batch (`MaxOpenConnections == 1`), so `PipelineTx` begins an ordinary
-transaction and sends the operations inside it: `BEGIN`, the batch, `COMMIT`. DOCS 3.4 lists it. Nothing tells the
-application: the flush still counts as a wire pipeline, so `runtime.WireRequired` accepts it and `CacheStats` looks
-healthy. Workaround: a pool of two connections or more. Proposed: send `BEGIN`, the batch and `COMMIT` in one turn on
-that connection too, or else count such flushes apart, so that a service can notice.
+borrowed the only connection of a pool for a batch (`MaxOpenConnections == 1`), so `PipelineTx` began an ordinary
+transaction and sent the operations inside it: `BEGIN`, the batch, `COMMIT`. DOCS 3.4 listed it. Nothing told the
+application: the flush still counted as a wire pipeline, so `runtime.WireRequired` accepted it and `CacheStats` looked
+healthy. Workaround then: a pool of two connections or more. Proposed: send `BEGIN`, the batch and `COMMIT` in one turn
+on that connection too, or else count such flushes apart, so that a service can notice.
 
 **Fixed** (branch `fix/pool-self-deadlock`): the batch takes the only connection, `BEGIN` and `COMMIT` included (one
 turn); nothing else is asked of the pool meanwhile, statement promotion included.
@@ -244,11 +244,10 @@ decides the shape of the facade.
 
 ### 18. The work a plan does inside a function is invisible to `EXPLAIN` (low)
 
-`testpg.Explainer` sums loops times rows over plan nodes; a statement that calls a function or
-fires a trigger does its work in a function body that is not part of the plan `EXPLAIN ANALYZE` shows. The bounded work
-of those has to be pinned by their own tests (`TestBundleExpansionIsBounded`), not by the plan test; the stage 3a
-modules have no stored code, so their plans show all of their work. Proposed for
-the generator: nothing; for the example, `auto_explain` with `log_nested_statements` in the test database.
+`testpg.Explainer` sums loops times rows over plan nodes; a statement that calls a function or fires a trigger does
+its work in a function body that is not part of the plan `EXPLAIN ANALYZE` shows. The example stores no code
+(`TestMigrationsStoreNoCode`), so its plans show all of their work; an application that does would need `auto_explain`
+with `log_nested_statements` to see it. Proposed for the generator: nothing.
 
 ### 19. The check for unfiltered writes reads another CTE's condition as the `UPDATE`'s (medium, false positive)
 
@@ -261,13 +260,13 @@ the alias's `OR` from the other CTE. Workaround: the `UPDATE`'s alias is `cart`.
 
 ### 20. A placeholder in a cast is typed by the cast on one path and by Go on the other (medium)
 
-`hashtextextended('orders.checkout:' || CAST(:buyer:int64 AS text) || ...)` ran on the wire path, where the
-argument is sent with the type Go declares, and failed on the sequential path without prepared statements ("unable to
-encode 7 into text format for text"), where PostgreSQL infers the parameter's type from the cast (`text`) and pgx
-refuses to encode an `int64` as one. Only the plan test, which records statements on that path, found it. Workaround:
-the name is built in Go and passed as one `string`. Wished: the generator casts a placeholder to the SQL type of its
-declared Go type (`$3::bigint`) wherever the statement does not, as finding 15 asks for `VALUES`, so that the two
-paths type it the same.
+`hashtextextended('orders.checkout:' || CAST(:buyer:int64 AS text) || ...)` ran on the wire path, which writes the
+number as the text the server asks for (DOCS, Known divergences, row 6), and failed on the sequential path without
+prepared statements ("unable to encode 7 into text format for text"), where PostgreSQL infers the parameter's type from
+the cast (`text`) and pgx refuses to encode an `int64` as one. Only the plan test, which records statements on that
+path, found it. Workaround: the name is built in Go and passed as one `string`. Wished: the generator casts a
+placeholder to the SQL type of its declared Go type (`$3::bigint`) wherever the statement does not, as finding 15 asks
+for `VALUES`, so that the two paths type it the same.
 
 ### 21. A composed contract joined row by row runs once per row when the planner knows little (medium, performance)
 
@@ -292,6 +291,15 @@ counts each). The docs had claimed one for every refusal. Workarounds: a limit w
 finds no row (an assertion in the block) instead of a counter's `CHECK` (which then only backs it up), or the
 refusal accepted at two round trips, as here. Wished: a batch that ends a failed transaction itself (a `ROLLBACK`
 the server runs only when the transaction failed, as the MySQL path's `IF(@sqlgen_f<0,'COMMIT','ROLLBACK')` does).
+
+### 23. A default PostgreSQL server JIT-compiles the recursive catalog statements (medium, performance, PostgreSQL)
+
+The planner cannot know how far a `WITH RECURSIVE` walk goes, and puts a few of the catalog's recursive statements
+past `jit_above_cost` although they read a handful of rows, so a server with the default `jit = on` compiles them on
+every execution: in the example's test run that was 22 of the server's 84 CPU seconds, in 417 of 104,000 calls
+(`pg_stat_statements`). Remedy, for a deployment: `ALTER DATABASE <database> SET jit = off` (these are short
+transactions that compilation does not pay off for; the test server runs with `jit=off`, `docker-compose.yml`). Not a
+sqlgen defect.
 
 ## Composition ergonomics
 
@@ -333,11 +341,11 @@ application-level answer; the use cases need different subsets, so it has not be
 
 `fut.Arg()` forwards a one-column result; a consumer parameter must be written `:id:Arg[int64]` at every occurrence,
 which makes the same statement unusable with a plain value through its `*Queries` method without `runtime.Val`.
-Acceptable, but "the same step with a known value or a forwarded value" is common (audit's `Record`).
-Proposed: nothing now; if a later stage needs a column of a multi-column row, DOCS already names `ColArg`.
-Stage 3b wanted one: the statement that opens or touches a cart returns its revision, and the statements after it
-wanted its id too. There is no `ColArg`, so they find the cart again by the buyer's open-cart predicate (a unique
-partial index makes it one row), which costs a probe per statement and repeats the predicate in five statements.
+Acceptable, but "the same step with a known value or a forwarded value" is common (audit's `Record`). Proposed: nothing
+now. Stage 3b wanted a column of a multi-column row: the statement that opens or touches a cart returns its revision,
+and the statements after it wanted its id too. None can be forwarded, so they find the cart again by the buyer's
+open-cart predicate (a unique partial index makes it one row), which costs a probe per statement and repeats the
+predicate in five statements.
 
 A forwarded value is also one scalar: `Arg[[]int64]` is refused. The sweep of due holds forwards the ids it locked to
 the statement that settles them (inventory's `LockPicked`, then `Settle`), so it forwards the text of a `bigint[]`

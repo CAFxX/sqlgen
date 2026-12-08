@@ -181,7 +181,7 @@ func TestRealEngineMySQLWireFailurePathsLeaveTheConnectionClean(t *testing.T) {
 					p.AddScoreOne(1, 2)
 					return nil
 				})
-			}, myIsDup},
+			}, duplicateKey},
 			{"syntax error in a hand-written statement mid-batch", func() error {
 				return q.PipelineTx(ctx, nil, func(p *myq.Pipeline) error {
 					p.AddScoreOne(1, 1).AssertRows(1)
@@ -202,7 +202,7 @@ func TestRealEngineMySQLWireFailurePathsLeaveTheConnectionClean(t *testing.T) {
 				p.AddScoreOne(1, 1)
 				p.InsertItem(1, 1, "dup", 0, "x")
 				return p.Flush()
-			}, myIsDup},
+			}, duplicateKey},
 			{"failed assertion in a standalone Flush", func() error {
 				p := q.Pipeline(ctx)
 				p.AddScoreOne(1, 1)
@@ -212,7 +212,7 @@ func TestRealEngineMySQLWireFailurePathsLeaveTheConnectionClean(t *testing.T) {
 			{"error in a user-managed transaction", userTx(func(p *myq.Pipeline) {
 				p.AddScoreOne(1, 1)
 				p.InsertItem(1, 1, "dup", 0, "x")
-			}), myIsDup},
+			}), duplicateKey},
 			{"failed assertion in a user-managed transaction", userTx(func(p *myq.Pipeline) {
 				p.AddScoreOne(1, 1).AssertRows(1)
 				p.AddScoreOne(1, 999).AssertRows(1)

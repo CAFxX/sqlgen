@@ -34,8 +34,6 @@ func Migrations() migrate.Module {
 
 type (
 	Seller           = sellersdb.Seller
-	SellerSummary    = sellersdb.SellerSummary
-	StateCount       = sellersdb.StateCount
 	ListingInput     = sellersdb.ListingInput
 	ListingRef       = sellersdb.ListingRef
 	Listing          = sellersdb.Listing
@@ -128,27 +126,6 @@ func (o Ops) Seller(id int64) *runtime.RowFuture[Seller] {
 	return o.pl.GetSeller(tenants.PartyDirectory(o.tenant), int64(o.tenant), id)
 }
 
-// SellerCursor continues Sellers after a row; the zero value is the first page.
-type SellerCursor = sellersdb.ListSellersSeek
-
-// NextSellerCursor is the cursor after the last seller of a page.
-func NextSellerCursor(last SellerSummary) SellerCursor {
-	return sellersdb.ListSellersSeekAfter(last, sellersdb.ListSellersOrder{})
-}
-
-// Sellers returns a page of sellers by slug.
-func (o Ops) Sellers(after SellerCursor, limit int) *runtime.SliceFuture[SellerSummary] {
-	return o.pl.ListSellers(sellersdb.ListSellersParams{
-		Parties: tenants.PartyDirectory(o.tenant), TenantID: int64(o.tenant), After: after,
-		Limit: int64(limit),
-	})
-}
-
-// ListingCounts counts a seller's listings per state.
-func (o Ops) ListingCounts(seller int64) *runtime.SliceFuture[StateCount] {
-	return o.pl.SellerListingCounts(int64(o.tenant), seller)
-}
-
 // PriceHistory is what records, in the pipeline of a write of asking prices and after it, that the
 // listings of asking have their asking price from now on: pricing.FollowAskingPrices (this module
 // cannot name pricing, which composes its offers). asking is a query with the columns listing_id
@@ -219,10 +196,6 @@ func (o Ops) Publish(ids []int64) *runtime.SliceFuture[PublishedListing] {
 // PublishBlockers explains why a listing cannot be published.
 func (o Ops) PublishBlockers(listing int64) *runtime.SliceFuture[PublishBlocker] {
 	return o.pl.PublishBlockers(int64(o.tenant), listing, catalog.SellableVariants(o.tenant))
-}
-
-func (o Ops) End(listing int64) *runtime.ExecFuture {
-	return o.pl.EndListing(int64(o.tenant), listing)
 }
 
 // ProductOffers lists the live offers of one product, cheapest first, at most limit of them. The

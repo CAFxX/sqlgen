@@ -94,12 +94,6 @@ func (f nestedFixture) refusedInABlock(base int) func(*runtime.Pipeline) {
 	}
 }
 
-// duplicateKey reports whether err is an engine's refusal of a duplicate key.
-func duplicateKey(err error) bool {
-	var st interface{ SQLState() string }
-	return errors.As(err, &st) && st.SQLState() == "23505" || myErrNum(err) == 1062
-}
-
 // tryUses are the ways to run a pipeline with blocks.
 var tryUses = []struct {
 	name string

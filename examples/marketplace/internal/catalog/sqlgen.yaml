@@ -271,17 +271,6 @@ statements:
         AND d.category_id IN (:lineage:sqlgen.Query)
       ORDER BY d.position, d.key
 
-  - name: ApplicableAttributeOptions
-    kind: many
-    result_type: AttributeOption
-    sql: |
-      SELECT o.attribute_id:int64, o.id:int64, o.value:string, o.label:string
-      FROM catalog.attribute_options o
-      JOIN catalog.attribute_definitions d ON d.tenant_id = o.tenant_id AND d.id = o.attribute_id
-      WHERE o.tenant_id = :tenant_id:int64
-        AND d.category_id IN (:lineage:sqlgen.Query)
-      ORDER BY o.attribute_id, o.position, o.value
-
   # Typed values, written by natural key. The column that matches the attribute's type must be set;
   # the database checks the type and the option; that the attribute applies to the product's
   # category is the facade's check (StrandedValues after this write, under the shared tree lock).

@@ -13,24 +13,6 @@ statements:
       VALUES (:slug:string, :name:string, :currency:string)
       RETURNING id:int64
 
-  - name: GetTenantBySlug
-    kind: one
-    result_type: Tenant
-    sql: |
-      SELECT id:int64, slug:string, name:string, currency:string, status:string,
-             created_at:time.Time
-      FROM tenants.tenants
-      WHERE slug = :slug:string
-
-  - name: ListTenants
-    kind: many
-    result_type: Tenant
-    sql: |
-      SELECT id:int64, slug:string, name:string, currency:string, status:string,
-             created_at:time.Time
-      FROM tenants.tenants
-      ORDER BY id
-
   # ---- Tenant data plane ----
 
   - name: GetTenant

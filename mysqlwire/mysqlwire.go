@@ -434,11 +434,8 @@ func hasReturning(version string) bool {
 		return false
 	}
 	major, minor := 0, 0
-	rest := version
 	// MariaDB reports e.g. "10.11.19-MariaDB-ubu2204" or, behind old replication proxies, "5.5.5-10.11.19-MariaDB".
-	if strings.HasPrefix(rest, "5.5.5-") {
-		rest = rest[len("5.5.5-"):]
-	}
+	rest := strings.TrimPrefix(version, "5.5.5-")
 	parts := strings.SplitN(rest, ".", 3)
 	if len(parts) >= 2 {
 		major, _ = strconv.Atoi(parts[0])

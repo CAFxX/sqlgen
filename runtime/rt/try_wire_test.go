@@ -3,6 +3,7 @@ package rt
 import (
 	"errors"
 	"fmt"
+	"go/scanner"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -314,7 +315,7 @@ func TestTryStepCaught(t *testing.T) {
 	t.Parallel()
 	asserted := &PipelineOp{Decorators: OpDecorators{AssertRows: 1}}
 	aborted := &PipelineOp{Decorators: OpDecorators{AssertRows: -1, IsAbort: true}, AbortErr: errApp}
-	uncomparable := &PipelineOp{Decorators: OpDecorators{AssertRows: -1, IsAbort: true}, AbortErr: sliceErr{"x"}}
+	uncomparable := &PipelineOp{Decorators: OpDecorators{AssertRows: -1, IsAbort: true}, AbortErr: scanner.ErrorList{}}
 	plain := &PipelineOp{Decorators: OpDecorators{AssertRows: -1}}
 	marked := func(m string) error {
 		return sqlStateErr{state: "22P02", msg: `invalid input syntax for type integer: "` + m + `"`}
@@ -341,11 +342,6 @@ func TestTryStepCaught(t *testing.T) {
 		}
 	}
 }
-
-// sliceErr is an error of a type == cannot compare.
-type sliceErr []string
-
-func (e sliceErr) Error() string { return strings.Join(e, ",") }
 
 // Pipelines with blocks that one batch does not run go sequentially, for a reason of their own.
 func TestTryWireDeclines(t *testing.T) {
