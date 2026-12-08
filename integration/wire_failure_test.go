@@ -39,6 +39,7 @@ func TestRealEngineWireFailurePathsLeaveTheConnectionClean(t *testing.T) {
 		wdb, turns := countingDB(t, e.dsn, true)
 		q := pgq.New(wdb)
 		defer q.Close()
+		measure(t, wdb, turns, func() {}) // every connection measure uses is up: no failure may change their number
 		pid := backendPID(t, wdb)
 		opened := wdb.Stats().OpenConnections
 

@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"fmt"
 	"net"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -85,42 +86,45 @@ func countingDBWithRTT(t testing.TB, dsn string, wire bool, rtt time.Duration, s
 	} else {
 		db = sql.OpenDB(stdlib.GetConnector(*cfg, noPing))
 	}
-	// No limit on open connections: a statement run in a transaction is then prepared before the run returns,
-	// never in the background, where it could add its turn to a later measurement.
+	// Two connections kept idle, which measure warms. No limit on open ones: a statement run in a transaction is
+	// then prepared before the run returns, never in the background, where it could add its turn to a later
+	// measurement.
 	db.SetMaxIdleConns(2)
 	t.Cleanup(func() { _ = db.Close() })
-	warmPool(t, db, nil)
 	return db, turns
 }
 
-// warmPool opens the two connections a measured call may hold at once (its transaction's, and the one a
-// statement is prepared on) and leaves them idle, so that no measurement includes connection establishment
-// (startup, authentication). each, when not nil, runs on both.
-func warmPool(t testing.TB, db *sql.DB, each func(context.Context, *sql.Conn) error) {
+// measure returns the number of turns fn costs on established connections. It first runs a statement on each of
+// the two a call may hold at once (its transaction's, and the one a statement is prepared on), counting what the
+// test holds already, so that no measurement includes connection establishment (startup, authentication).
+func measure(t testing.TB, db *sql.DB, turns *atomic.Int64, fn func()) int64 {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	for range 2 {
-		conn, err := db.Conn(ctx)
-		if err != nil {
+	st := db.Stats()
+	warm := max(1, 2-st.InUse)
+	if st.MaxOpenConnections == 1 {
+		warm = 1
+	}
+	conns := make([]*sql.Conn, warm)
+	for i := range conns {
+		var err error
+		if conns[i], err = db.Conn(ctx); err != nil {
 			t.Fatal(err)
 		}
-		defer conn.Close() // held until both are open
-		if each == nil {
-			continue
-		}
-		if err := each(ctx, conn); err != nil {
-			t.Fatalf("warming a connection: %v", err)
+		var one int
+		if err := conns[i].QueryRowContext(ctx, "SELECT 1").Scan(&one); err != nil {
+			t.Fatal(err)
 		}
 	}
-}
-
-// measure returns the number of turns fn costs on an already established connection.
-func measure(t testing.TB, db *sql.DB, turns *atomic.Int64, fn func()) int64 {
-	t.Helper()
-	var one int
-	if err := db.QueryRow("SELECT 1").Scan(&one); err != nil { // connection up, authenticated, warm
-		t.Fatal(err)
+	// Returned in reverse: fn gets the connection the pool would have handed out anyway.
+	for _, c := range slices.Backward(conns) {
+		if err := c.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if db.Stats().MaxIdleClosed != st.MaxIdleClosed {
+		t.Fatal("measure: the pool does not keep the connections it warmed: SetMaxIdleConns(2)")
 	}
 	before := turns.Load()
 	fn()

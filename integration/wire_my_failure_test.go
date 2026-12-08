@@ -265,15 +265,14 @@ func TestRealEngineMySQLWireFailurePathsLeaveTheConnectionClean(t *testing.T) {
 		}
 
 		// many failures in a row must not leak connections or statements
-		before := wdb.Stats()
+		open := wdb.Stats().OpenConnections
 		for i := 0; i < 100; i++ {
 			err := q.PipelineTx(ctx, nil, func(p *myq.Pipeline) error { p.AddScoreOne(1, 999).AssertFound(); return nil })
 			if !errors.Is(err, runtime.ErrAssertionFailed) {
 				t.Fatalf("iteration %d: %v", i, err)
 			}
 		}
-		if st := wdb.Stats(); st.InUse != 0 || st.OpenConnections != before.OpenConnections ||
-			st.MaxIdleClosed != before.MaxIdleClosed {
+		if st := wdb.Stats(); st.InUse != 0 || st.OpenConnections != open || st.MaxIdleClosed != 0 {
 			t.Fatalf("pool after 100 failures: %+v", st)
 		}
 		myNoPrepared(t, wdb, "after 100 failures")
