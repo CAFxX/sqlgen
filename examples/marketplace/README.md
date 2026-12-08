@@ -3,8 +3,7 @@
 A multi-tenant, B2C-first marketplace on PostgreSQL 18, written end to end with sqlgen: the example to copy when the
 application is bigger than one package. It shows
 
-- **independently owned SQL modules** (tenants, catalog, sellers, audit, pricing, inventory; more to come) that expose
-  only typed query contracts and pipeline steps, never tables;
+- **independently owned SQL modules** that expose only typed query contracts and pipeline steps, never tables;
 - **cross-module composition**: modules' queries composed into one another's SQL (a search page is made of the
   catalog's matches, the sellers' offers and the tenants' party names), and one transaction, one network round trip
   across modules (a seller is onboarded, a listing published, a search page with all its facets read, with ids flowing

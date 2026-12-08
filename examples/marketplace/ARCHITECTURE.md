@@ -1,8 +1,8 @@
 # Marketplace: architecture
 
 A multi-tenant, B2C-first marketplace on PostgreSQL 18, built end to end with sqlgen. This document is the design
-of the WHOLE application; the code in this directory is the part built so far (stages 1, 2 and 3a, see section 14). When
-code and document disagree, that is a bug in one of them: the tests that pin the rules are named in each section.
+of the WHOLE application; the code in this directory is the part built so far (section 14). When code and document
+disagree, that is a bug in one of them: the tests that pin the rules are named in each section.
 
 The point of the example is to show what sqlgen buys in a real, data-intensive application: independently owned
 SQL modules that compose through typed contracts, and business operations that span modules as ONE transaction and,
@@ -1025,7 +1025,7 @@ Neither has rate limiting.
 (`SequentialPipelines == 0`). `testpg` opens pools with `sqlgen.WireRequired`, so a pipeline that would fall back
 fails the test instead of passing slowly, and `testpg.Turns` (a counting dialer: a turn is a read that follows a
 write) measures real network round trips as DOCS recommends. Constraint violations surface as `*pgconn.PgError`;
-`platform.Constraint(err)` names the constraint, which facades turn into typed checks (`catalog.IsCategoryCycle`).
+`platform.Constraint(err)` names the constraint, which facades turn into typed checks (`catalog.AsBoundError`).
 
 ## 10. Testing
 
