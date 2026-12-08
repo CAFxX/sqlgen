@@ -1252,9 +1252,9 @@ func TestFailureBehindTheEndOfABatch(t *testing.T) {
 	}
 	type outcome uint8
 	const (
-		committed  outcome = iota // ErrCommittedResultUnreadable
-		unknown                   // a *genrt.CommitError that the runtime cannot take for a rollback
-		rolledBack                // a failed guard: nothing was committed
+		committed   outcome = iota // ErrCommittedResultUnreadable
+		commitError                // a *genrt.CommitError: unknown outcome, unless its cause proves a rollback
+		rolledBack                 // a failed guard: nothing was committed
 	)
 	for _, cause := range []error{errTransport, context.Canceled, myErr(1317), myErr(1213), myErr(1205)} {
 		for _, c := range []struct {
@@ -1283,10 +1283,10 @@ func TestFailureBehindTheEndOfABatch(t *testing.T) {
 			}, rolledBack},
 			{"COMMIT or ROLLBACK, the summary row fails", guarded, func() *frows {
 				return rowsOf(selSet(), fset{cols: []string{"f", "n"}, rowErr: cause})
-			}, unknown},
+			}, commitError},
 			{"the summary is not reached", plain, func() *frows {
 				return rowsOf(selSet(), fset{cols: []string{"n"}, nextErr: cause})
-			}, unknown},
+			}, commitError},
 		} {
 			t.Run(c.name+", "+cause.Error(), func(t *testing.T) {
 				t.Parallel()
@@ -1304,7 +1304,7 @@ func TestFailureBehindTheEndOfABatch(t *testing.T) {
 					if len(mc.log()) != 1 {
 						t.Fatalf("a committed batch needs no recovery turn: %q", mc.log())
 					}
-				case unknown:
+				case commitError:
 					// the runtime marks a *genrt.CommitError unknown unless its cause proves a rollback: a cause that
 					// would has to come marked already, unless it is the server's answer to the COMMIT itself
 					// (here, where the batch stopped before the summary), whose code decides: a deadlock or lock
