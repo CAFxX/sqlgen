@@ -73,8 +73,9 @@ CREATE TABLE payments.events (
 );
 
 -- What the provider notified: the payment it names (which may name none of this marketplace), what
--- it says, the verified body as it was received (bytes: the signature can be checked again), and
--- what came of it. outcome is set in the transaction that inserts the row.
+-- it says, the verified body byte for byte as it was received (the record of what was said; its
+-- signature is not kept, so the row alone does not prove who said it), and what came of it. outcome
+-- is set in the transaction that inserts the row.
 CREATE TABLE payments.inbox (
     tenant_id           bigint      NOT NULL,
     provider            text        NOT NULL CHECK (provider <> ''),
