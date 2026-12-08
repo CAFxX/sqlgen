@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/directory"
 	"github.com/CAFxX/sqlgen/examples/ledger"
+	"github.com/CAFxX/sqlgen/internal/gen"
 	"github.com/CAFxX/sqlgen/internal/testfixtures/clearing"
 	"github.com/CAFxX/sqlgen/internal/testfixtures/inventory"
 	"github.com/CAFxX/sqlgen/verify"
@@ -123,13 +123,13 @@ func checkClean(t *testing.T, ctx context.Context, cfg, dsn string) {
 }
 
 // parseConfig reads a configuration file.
-func parseConfig(t *testing.T, file string) sqlgen.Config {
+func parseConfig(t *testing.T, file string) gen.Config {
 	t.Helper()
 	data, err := os.ReadFile(file)
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := sqlgen.ParseYAML(data)
+	c, err := gen.ParseYAML(data)
 	if err != nil {
 		t.Fatalf("%s: %v", file, err)
 	}
@@ -138,7 +138,7 @@ func parseConfig(t *testing.T, file string) sqlgen.Config {
 
 // declares reports whether the configuration file has a statement of that name.
 func declares(t *testing.T, cfg, stmt string) bool {
-	return slices.ContainsFunc(parseConfig(t, cfg).Statements, func(s sqlgen.StatementSpec) bool { return s.Name == stmt })
+	return slices.ContainsFunc(parseConfig(t, cfg).Statements, func(s gen.StatementSpec) bool { return s.Name == stmt })
 }
 
 func verifyCtx(t *testing.T) context.Context {

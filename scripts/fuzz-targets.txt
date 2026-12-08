@@ -1,10 +1,10 @@
 # Every native Go fuzz target of the repository: <directory of its package> <target>. scripts/fuzz.sh fails
 # unless this list and the func FuzzXxx(f *testing.F) declarations match exactly, so a target that moves,
 # is renamed or disappears cannot leave a fuzz run silently doing nothing, and a new one cannot be left out.
-. FuzzParseSQL
-. FuzzParseYAML
-. FuzzGeneratedCodeTypeChecks
-. FuzzSQLLexer
+internal/gen FuzzParseSQL
+internal/gen FuzzParseYAML
+internal/gen FuzzGeneratedCodeTypeChecks
+internal/gen FuzzSQLLexer
 runtime/rt FuzzEstimateOpBytesUpperBound
 runtime/rt FuzzEstimateMySQLOpBytesUpperBound
 runtime/rt FuzzVariantKeyAndSubqueryShapeBijectivity

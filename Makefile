@@ -43,7 +43,7 @@ all: check test
 
 # Hermetic tests (SQLite + mock driver, the fuzz targets' seed corpora included); no containers needed. Every test
 # runs twice: at full size with the coverage gate, and under the race detector (where only the heavy
-# single-goroutine property loops are smaller: raceReduced in race_test.go; SQLGEN_RACE_FULL=1 runs those in full).
+# single-goroutine property loops are smaller: raceReduced in internal/gen/race_test.go; SQLGEN_RACE_FULL=1 runs those in full).
 test: test-cover test-race
 
 test-cover:

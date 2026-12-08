@@ -39,7 +39,7 @@ func TestSingleStringsBuilderASTAudit(t *testing.T) {
 		"sql_stream.go",
 		"cache.go",
 		"pipeline.go",
-		"../../generator.go",
+		"../../internal/gen/generator.go",
 		"../../examples/ledger/ledger_gen.go",
 		"../../examples/directory/directory_gen.go",
 		"../../internal/testfixtures/inventory/inventory_gen.go",

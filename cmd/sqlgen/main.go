@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"runtime/debug"
 
-	"github.com/CAFxX/sqlgen"
+	"github.com/CAFxX/sqlgen/internal/gen"
 )
 
 var exitFunc = os.Exit
@@ -70,20 +70,20 @@ func run(args []string, dir string, stdout, stderr io.Writer) int {
 	cfgPath, outPath = within(dir, cfgPath), within(dir, outPath)
 
 	if !toStdout && !checkMode {
-		if err := sqlgen.GenerateFromYAMLFile(cfgPath, outPath); err != nil {
+		if err := gen.GenerateFromYAMLFile(cfgPath, outPath); err != nil {
 			reportErr(stderr, err)
 			return 1
 		}
 		return 0
 	}
 
-	cfg, err := sqlgen.ParseYAMLFile(cfgPath)
+	cfg, err := gen.ParseYAMLFile(cfgPath)
 	if err != nil {
 		reportErr(stderr, err)
 		return 1
 	}
 
-	src, err := sqlgen.Generate(cfg)
+	src, err := gen.Generate(cfg)
 	if err != nil {
 		reportErr(stderr, err)
 		return 1
@@ -97,7 +97,7 @@ func run(args []string, dir string, stdout, stderr io.Writer) int {
 		return 0
 	}
 
-	targetOut, err := sqlgen.OutputPath(cfgPath, cfg, outPath)
+	targetOut, err := gen.OutputPath(cfgPath, cfg, outPath)
 	if err != nil {
 		reportErr(stderr, err)
 		return 1

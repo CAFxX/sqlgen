@@ -13,7 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 	_ "modernc.org/sqlite"
 
-	"github.com/CAFxX/sqlgen"
+	"github.com/CAFxX/sqlgen/internal/gen"
 )
 
 // lexCase is one adversarial statement: sqlgen must either refuse it (refused: a fragment of the error) or
@@ -59,7 +59,7 @@ var staticSQLRE = regexp.MustCompile(`StaticSQL: ("(?:[^"\\]|\\.)*")`)
 
 // generatedSQL generates one statement and returns the SQL its descriptor sends, or the generator's error.
 func generatedSQL(dialect, text string) (string, error) {
-	src, err := sqlgen.Generate(sqlgen.Config{PackageName: "p", Dialect: dialect, Statements: []sqlgen.StatementSpec{{Name: "S", Kind: sqlgen.KindMany, SQL: text}}})
+	src, err := gen.Generate(gen.Config{PackageName: "p", Dialect: dialect, Statements: []gen.StatementSpec{{Name: "S", Kind: gen.KindMany, SQL: text}}})
 	if err != nil {
 		return "", err
 	}

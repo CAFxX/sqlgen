@@ -17,7 +17,7 @@ import (
 	"os"
 	"strings"
 
-	_ "github.com/CAFxX/sqlgen" // builds the plan (internal/plan)
+	_ "github.com/CAFxX/sqlgen/internal/gen" // builds the plan (internal/plan)
 	"github.com/CAFxX/sqlgen/internal/plan"
 )
 
