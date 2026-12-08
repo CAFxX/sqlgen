@@ -60,7 +60,12 @@ Target Go version: **Go 1.27+** (matches `go.mod`)
 │   ├── runtime.go                      # Pools, VariantKey, Order/Seek, errors, descriptor registration, Query
 │   ├── sql_stream.go                   # Single-strings.Builder SQL renderer (BuildComposedSQL, renderPipelineBatch)
 │   ├── cache.go                        # 16-shard Two-Tier W-TinyLFU + SLRU StmtCache, ManagedStmt, TxStmtCache
-│   ├── pipeline.go                     # Pipeline, PipelineTx, Futures, If/Then/Else, WrapConnector, TxRetryPolicy
+│   ├── pipeline.go                     # Pipeline and its state
+│   ├── queue.go, future.go,            # Queueing, futures, If/Then/Else, conditions
+│   │   if_chain.go, cond.go
+│   ├── exec.go, flush.go               # Executor and row scanning; flush strategies
+│   ├── conn.go, wire_errors.go         # WrapConnector and the wire driver seam; error translation
+│   ├── tx_retry.go                     # PipelineTx, InTx options, TxRetryPolicy
 │   └── runtime_test.go                 # AST audit, mockdriver faults, PBT, fuzzing, concurrency & benchmark tests
 ├── wire/
 │   ├── wire.go                         # Driver SPI interfaces (Pipeliner, TxPipeliner, Flavored) and RowsFromDriverRows; imported only by wire drivers
@@ -872,7 +877,7 @@ func (s *tinyLFUSketch) estimate(h uint64) uint8 {
 
 ---
 
-## 8. Single-Roundtrip `Pipeline`, `PipelineTx`, `If/Then/Else` & `TxRetryPolicy` (`genrt/pipeline.go`)
+## 8. Single-Roundtrip `Pipeline`, `PipelineTx`, `If/Then/Else` & `TxRetryPolicy` (`genrt/pipeline.go`, `queue.go`, `flush.go`, `exec.go`, `tx_retry.go`)
 
 1. **Wire-Pipelined Mode (`wire.TxPipeliner` / `wire.Pipeliner`)**:
    - `wire.TxPipeliner.ExecTxPipeline(ctx, txOpts, ops)` runs `BEGIN [isolation / read-only from txOpts]`, every operation and `COMMIT` in one round-trip. It is detected via `db.Conn` + `conn.Raw` (unwrapping `WrapConnector`'s wrapper) when the runtime owns the transaction: `PipelineTx` (via `RunPipelineTx`, which only *queues* in the user callback and begins the transaction when it flushes, retrying the whole attempt under `WithTxRetry`) and a standalone `Pipeline.Flush`. It also runs on a pool of one connection: until the batch gave the connection back, nothing else is asked of the pool. On any error the implementation leaves no transaction open on the connection (an extra `ROLLBACK` round-trip is allowed on the error path only) and reports a broken connection to the pool; an error raised by the `COMMIT`, and a transport or context error once the batch was sent, is wrapped in `*genrt.CommitError`; the runtime removes the wrapper and applies the commit-outcome rule (below). An error reading a result into Go (`ScanWireRows`, a decoding error) after every answer of the batch, its `COMMIT` included, was read is not a commit-time failure: the transaction committed, and the driver returns it wrapping `ErrCommittedResultUnreadable` (own transaction, no failed guard) or as is (user-managed transaction, or a failed guard rolled the batch back). So is a failure of the server or the connection behind the confirmed `COMMIT`, whatever its code: pgxwire takes the answer to the `COMMIT`, the batch's last statement, as the confirmation; mysqlwire with a summary result set behind the `COMMIT` takes the arrival of that result as it, and without one cannot see such a failure apart from one of the `COMMIT`. A batch of which anything was sent is never reported as `driver.ErrBadConn`, so `database/sql` cannot send it again.
@@ -977,7 +982,7 @@ Applications whose tests pin sqlgen's behaviour; they are not documentation.
 
 ### 12.1. Six Engineering Verification Oracles
 1. **AST & Static Invariant Gate (`TestSingleStringsBuilderASTAudit`)**:
-   - Parse `genrt`'s `model.go`, `runtime.go`, `sql_stream.go`, `cache.go` and `pipeline.go`, `generator.go`, and all generated `*_gen.go` files using `go/parser` and `go/ast`.
+   - Parse `genrt`'s `model.go`, `runtime.go`, `sql_stream.go`, `cache.go`, `pipeline.go` and the files split from it (`cond.go`, `conn.go`, `exec.go`, `flush.go`, `future.go`, `if_chain.go`, `queue.go`, `tx_retry.go`, `wire_errors.go`), `generator.go`, and all generated `*_gen.go` files using `go/parser` and `go/ast`.
    - Assert `reflect` is never imported.
    - Assert `strings.Builder` is instantiated ONLY inside `BuildComposedSQL` (1) and `renderPipelineBatch` (1).
    - Assert `fmt.Sprintf`, `strings.Join`, and `bytes.Buffer` are never called in `genrt/sql_stream.go`.
