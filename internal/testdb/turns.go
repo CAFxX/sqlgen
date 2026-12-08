@@ -5,9 +5,12 @@ import (
 	"sync/atomic"
 )
 
-// CountTurns wraps a driver's connection to its server and calls turn once for every network turn on it: a
-// Read from the socket that follows a Write, the client having sent something and then waiting for the server.
-// Pipelined messages written back to back are one turn, however many statements they carry.
+// CountTurns wraps a driver's connection to its server and calls turn once for every network turn on it: the
+// client sent something and then received the server's answer. Pipelined messages written back to back are one
+// turn, however many statements they carry.
+//
+// The turn is counted when the answer arrives, never when the Read for it starts: a driver may have that Read
+// waiting before it writes (pgx's background reader, started when a Write takes over 15ms).
 func CountTurns(c net.Conn, turn func()) net.Conn { return &turnConn{Conn: c, turn: turn} }
 
 type turnConn struct {
@@ -22,8 +25,9 @@ func (c *turnConn) Write(p []byte) (int, error) {
 }
 
 func (c *turnConn) Read(p []byte) (int, error) {
-	if c.wrote.Swap(false) {
+	n, err := c.Conn.Read(p)
+	if n > 0 && c.wrote.Swap(false) {
 		c.turn()
 	}
-	return c.Conn.Read(p)
+	return n, err
 }
