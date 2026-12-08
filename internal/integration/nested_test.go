@@ -695,6 +695,7 @@ func TestRealEngineNestedTransactions(t *testing.T) {
 				}
 				canceled(t, d, 4, base+500)
 				db.SetMaxOpenConns(0) // no limit: the statements are prepared before the runs that are measured
+				db.SetMaxIdleConns(2) // the limit of one lowered it, and measure keeps two
 				f.roundTrips(t, admin, db, d, turns, base+300)
 			})
 		}

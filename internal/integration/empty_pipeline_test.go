@@ -147,7 +147,7 @@ func TestRealEnginePGWireEmptyValuesInPipelines(t *testing.T) {
 
 		var results [2][2]emptyOutcome // [wire][tx]
 		for wi, wire := range []bool{true, false} {
-			wdb, turns, _ := countingDB(t, dsn, wire, insert, update)
+			wdb, turns := countingDB(t, dsn, wire, insert, update)
 			q := pgq.New(wdb)
 			for ti, tx := range []bool{true, false} {
 				mixed(q, tx) // warm: statement texts seen by the connection
@@ -189,7 +189,7 @@ func TestRealEnginePGWireEmptyValuesInPipelines(t *testing.T) {
 		checkSnoops(t, insert, update)
 
 		// A VALUES list that is NOT the INSERT row source stays an error, also in a pipeline.
-		wdb, _, _ := countingDB(t, dsn, true)
+		wdb, _ := countingDB(t, dsn, true)
 		q := pgq.New(wdb)
 		defer q.Close()
 		if _, err := q.ApplyDeltas(ctx, nil); !errors.Is(err, sqlgen.ErrEmptySliceParam) {

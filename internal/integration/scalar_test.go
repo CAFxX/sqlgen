@@ -46,7 +46,7 @@ func TestRealEngineScalarResults(t *testing.T) {
 		var wdb *sql.DB
 		var turns *atomic.Int64
 		if e.isPG() {
-			wdb, turns, _ = countingDB(t, e.dsn, true)
+			wdb, turns = countingDB(t, e.dsn, true)
 		} else {
 			wdb, turns = myOpenCounted(t, e.dsn, true, nil)
 		}

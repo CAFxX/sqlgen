@@ -47,7 +47,7 @@ func BenchmarkPipelineTx(b *testing.B) {
 					for _, wire := range []bool{false, true} {
 						name := fmt.Sprintf("rtt=%v/ops=%d/%s", rtt, ops, map[bool]string{false: "sequential", true: "wire"}[wire])
 						b.Run(name, func(b *testing.B) {
-							db, turns, _ := countingDBWithRTT(b, dsn, wire, rtt)
+							db, turns := countingDBWithRTT(b, dsn, wire, rtt)
 							q := pgq.New(db)
 							defer q.Close()
 							ctx := context.Background()

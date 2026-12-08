@@ -207,7 +207,7 @@ func (d *DB) Open(tb testing.TB, role string, wire bool) *sql.DB {
 	return d.open(tb, role, wire)
 }
 
-// Turns counts network turns of a pool: a turn is a read from the server that follows a write.
+// Turns counts the network turns of a pool: a turn is an answer to what was written to the server.
 type Turns struct{ n atomic.Int64 }
 
 // Count is the number of turns so far.
@@ -220,11 +220,15 @@ type turnConn struct {
 }
 
 func (c *turnConn) Write(p []byte) (int, error) { c.wrote.Store(true); return c.Conn.Write(p) }
+
+// Read counts the turn when the answer arrives, not when the read for it starts: pgx may be reading
+// before the request is written (its background reader, when a Write takes over 15ms).
 func (c *turnConn) Read(p []byte) (int, error) {
-	if c.wrote.Swap(false) {
+	n, err := c.Conn.Read(p)
+	if n > 0 && c.wrote.Swap(false) {
 		c.t.n.Add(1)
 	}
-	return c.Conn.Read(p)
+	return n, err
 }
 
 // OpenCounting is Open on a pgxwire pool whose connections count network turns.
