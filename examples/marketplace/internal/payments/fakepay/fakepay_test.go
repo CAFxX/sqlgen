@@ -62,6 +62,36 @@ func TestTheFakeKeepsTheContractOfAProvider(t *testing.T) {
 		t.Fatalf("a captured payment was voided: %s", s)
 	}
 
+	// A refund is made once per key, and asking again says where it is by then.
+	for _, fault = range []fakepay.Fault{fakepay.Pend, fakepay.OK} {
+		if s := state(p.Refund(ctx, "r", a, money)); s != payments.StatePending {
+			t.Fatalf("refund: %s", s)
+		}
+	}
+	p.ResolveRefunds(a, true)
+	if s := state(p.Refund(ctx, "r", a, money)); s != payments.StateRefunded {
+		t.Fatalf("the resolved refund: %s", s)
+	}
+	if got := p.Refunds(a); len(got) != 1 || got["r"] != money {
+		t.Fatalf("one key returned %v", got)
+	}
+	if s := state(p.Refund(ctx, "r2", a, money)); s != payments.StateRefunded ||
+		len(p.Refunds(a)) != 2 { // only the key keeps the money from being returned twice
+		t.Fatalf("another key: %s, %v", s, p.Refunds(a))
+	}
+	if _, err := p.Refund(ctx, "r", b, money); !errors.Is(err, fakepay.ErrKeyReused) {
+		t.Fatalf("a refund's key for another payment: %v", err)
+	}
+	if s := state(p.Refund(ctx, "rc", c, money)); s != payments.StateDeclined {
+		t.Fatalf("a refund of money never taken: %s", s)
+	}
+	cut, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := p.Refund(cut, "r3", a, money); !errors.Is(err, context.Canceled) ||
+		len(p.Refunds(a)) != 2 {
+		t.Fatalf("a call cut short: %v", err)
+	}
+
 	// A void is final, also of a payment it has not heard of yet.
 	if s := state(p.Void(ctx, "vb", b)); s != payments.StateVoided {
 		t.Fatalf("void: %s", s)

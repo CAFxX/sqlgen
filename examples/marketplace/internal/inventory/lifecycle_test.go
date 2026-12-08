@@ -120,7 +120,8 @@ func TestAHoldThatRanOutPromisesNothing(t *testing.T) {
 	w.age(t, "cart-a")
 
 	// it cannot ship, and the refusal rolls everything back
-	if _, err := w.settle(t, "cart-a", true, 2); refusal(err) != inventory.NothingToCommit {
+	_, err := w.settle(t, "cart-a", true, w.sellers[0])
+	if refusal(err) != inventory.NothingToCommit {
 		t.Fatalf("shipping a hold that expired an hour ago: %v", err)
 	}
 	if st := w.stock(t, w.variants[0], w.variants[1]); st[0].OnHand != 1 || st[1].OnHand != 3 {
@@ -300,7 +301,7 @@ func TestReceiptsAndReservationsNeverDeadlock(t *testing.T) {
 					w.line(0, 0, 1))
 			default: // and the other way: giving back, and shipping
 				h := fmt.Sprint("h-", i-2, "-", round)
-				_, err = w.settle(t, h, round%2 == 0, 2)
+				_, err = w.settle(t, h, round%2 == 0, w.sellers[0])
 				if refusal(err) == inventory.NothingToCommit {
 					err = nil
 				}

@@ -37,8 +37,8 @@ A deployment turns PostgreSQL's JIT off for the database (`ALTER DATABASE <datab
 | inventory | `inventory` | stock balances, movement ledger, reservations | 3a | catalog, sellers |
 | orders | `orders` | carts, checkout idempotency, orders, suborders, snapshots | 3b | tenants, catalog, sellers, pricing, inventory |
 | payments | `payments` | intents (the projection), append-only events (event sourced), the inbox of provider notifications | 4 | orders |
+| fulfillment | `fulfillment` | one shipment per suborder: shipped, delivered or canceled (returns to come) | 5 | orders, inventory |
 | ledger | `ledger` | the marketplace's terms, double-entry journals and postings (payouts to come) | 5 | tenants, sellers, orders, payments |
-| fulfillment | `fulfillment` | shipments, returns, inspections, restocking | 5 | orders, inventory |
 | integration | `integration` | transactional outbox, webhook delivery | 6 | orders |
 | analytics | `analytics` | incremental projections, reports | 6 | read-only on contracts |
 
@@ -46,7 +46,7 @@ A deployment turns PostgreSQL's JIT off for the database (`ALTER DATABASE <datab
 (`internal/bootstrap` lists them in that order and applies the migrations in it). There are no import cycles because
 dependencies only point up; a feedback ("when X happens in orders, update Y in analytics") is a step the orchestrator
 queues, or an event, never a back-edge. `internal/app` (the use cases) and `internal/httpapi` (the HTTP API) sit above
-every module and, like `search`, own no tables. `internal/payflow` (the durable workflow that takes the money, 7.9)
+every module and, like `search`, own no tables. `internal/payflow` (the durable workflows that move the money, 7.9)
 sits above `app`, and owns none either: DBOS's tables are in schema `dbos`.
 
 ### Layout of a module
@@ -69,8 +69,8 @@ expose. This is sqlgen's documented "module boundary" pattern (DOCS "Module boun
 1. **Named query constructors** (`contract.go`): functions returning `sqlgen.Query` for other modules to compose into
    their SQL (`catalog.Matches`, `catalog.SellableVariants`, `tenants.PartyDirectory`, `sellers.PublishedOffers`).
    Each documents its **output columns and types** and carries the tenant predicate itself (but for
-   `orders.SellerTotals`, which a statement joins to a query that carries it, by `tenant_id`, so that the statement
-   binds the tenant once). A `sqlgen.Query` is not a typed view and not an access boundary: its columns are a
+   `orders.Suborders` and `SuborderNamed`, which a statement joins by `tenant_id` to what carries it, so that the
+   statement binds the tenant once). A `sqlgen.Query` is not a typed view and not an access boundary: its columns are a
    contract the module's tests pin, and row-level security is the wall. A query is added to the contract only when
    another module needs it; the contract grows by decision, not by accident.
 2. **Operations as pipeline steps** (`In(p, tenant).Step(...)`): typed methods that queue one statement on a shared
@@ -99,7 +99,7 @@ noted) and why they are safe to reference:
 | `catalog.products`, `catalog.categories` | later pricing, orders snapshots | same |
 | `sellers.listings (tenant_id, id)`, `sellers.sellers` | later pricing, inventory, orders | listings are never deleted |
 | `orders.orders (tenant_id, id)` | payments | an order is never deleted; only its status changes |
-| `orders.suborders (tenant_id, id)`, `(tenant_id, id, seller_id)` | ledger | a suborder is never changed or deleted |
+| `orders.suborders (tenant_id, id)`, `(tenant_id, id, seller_id)` | payments, fulfillment, ledger | a suborder is never changed or deleted |
 
 Rules: the **referencing** module's migration declares the constraint (it needs the integrity, it owns the
 column); the referenced module commits to never changing or deleting those rows (no cascades across modules: every
@@ -390,7 +390,7 @@ it (an order line cannot point at a listing of another marketplace).
   id; one that never was, a draft or a draft that was retired, shows its quantity only. The catalog's query withholds
   the rest, so it never leaves the module (`TestProductPageShowsNothingNeverOnSale`).
 
-### What the database guarantees (pricing, inventory, orders, payments, ledger, the sizes of the catalog)
+### What the database guarantees (pricing, inventory, orders, payments, fulfillment, ledger, the sizes of the catalog)
 
 The migrations of these modules hold declarative DDL only: tables, columns, `CHECK`, `UNIQUE`, foreign keys (composite,
 with the tenant), partial and unique indexes, RLS and `GRANT`/`REVOKE`; no function, trigger, procedure or extension
@@ -404,14 +404,16 @@ rule is enforced by one of three things, and it is said which:
   item per holder, one movement per reference, one journal per reference, a posting of a positive amount between two
   different accounts of the chart (so every journal balances), naming a seller exactly when one of them is a
   seller's, and a posting that names a seller and a suborder naming that suborder's seller (a composite foreign
-  key), at most one open price period per listing, at most one open cart per
+  key), one shipment per suborder, of its seller, with the parcel and instants of its state, one refund per cause, what
+  a payment has refunded within what it captured, at most one open price period per listing, at most one open cart per
   buyer and 100 lines per cart, one order per cart and per buyer's key, the totals of each order, suborder and line
   (each the row's own subtotal less its discounts), a line's suborder of the same order and seller (a composite
   foreign key), and what privileges say:
   nobody but the owner of the tables deletes a movement, a redemption, a price, an order, its suborders and lines, a
   payment, its events or a notification, or updates more of them than the period of a price, the status and settlement
   time of a reservation, the mark of a redemption given back, the status of an order, the state of an intent (not its
-  amount, currency or order) and what came of a notification; and
+  amount, currency or order), what came of a notification, the state and parcel of a shipment and the status of a
+  refund (its resolution by the operator alone); and
   no role of the application may delete or
   truncate a row of these tables or a counter of `product_sizes` (`TestEveryTenantTableFollowsTheTenancyRules` pins
   them). The tenant's rows are isolated by RLS as everywhere else.
@@ -422,7 +424,9 @@ rule is enforced by one of three things, and it is said which:
   against both limits exactly once and given back at most once, that a payment moves only as the table of
   transitions says, with its event, and that what a state means for the order, its stock and its coupon happens in
   the same transaction, that a captured payment of more than nothing has its journal and no other payment has one, with
-  each suborder's total split into the commission of the marketplace's rate and the rest, that a price changes only by
+  each suborder's total split into the commission of the marketplace's rate and the rest, that a shipment is shipped
+  or canceled once, by its seller, with its units leaving the shelf or the promise and the refund opened in the same
+  transaction, that a refund ends once and a refunded one reverses what the capture posted, that a price changes only by
   ending the open period and starting the next (so that the periods of a listing never overlap), that every asking
   price written has its period (sellers cannot write one without `pricing.FollowAskingPrices`), that a cart's counter
   is its lines and every change moves its revision on, that an order is placed only of the cart the buyer saw, of lines
@@ -883,19 +887,19 @@ other and themselves and are safe to repeat:
   inside it (a stale or ill-fitting one is undone while the notification is kept).
 
 What a state means is in one function, `queueChange`, queued in the transaction of the change: `captured` makes the
-order paid and posts the money to the ledger (below); `declined`, `expired`, `voided` and `failed` cancel it and give
-back the coupon and the reservations, held or confirmed. **Payment moves no stock**: units leave the shelf when they
-ship, so an order accepted as a backorder is paid like any other and its units stay promised to it. Because a state is
-entered at most once, each effect happens at most once, whoever gets there first. The effects find the order by the
-payment as a query (`payments.CheckoutOf`), so a notification needs no read before it writes. The coupon is locked
-before the stock, as in the checkout.
+order paid, posts the money to the ledger (below) and opens the shipments (7.12); `declined`, `expired`, `voided` and
+`failed` cancel it and give back the coupon and the reservations, held or confirmed. **Payment moves no stock**: units
+leave the shelf when they ship, so an order accepted as a backorder is paid like any other and its units stay promised
+to it. Because a state is entered at most once, each effect happens at most once, whoever gets there first. The
+effects find the order by the payment as a query (`payments.CheckoutOf`), so a notification needs no read before it
+writes. The coupon is locked before the stock, as in the checkout.
 
 **The journal of a capture.** `ledger.Ops.PostCapture` is one more statement of the change: a journal named
 `capture:<payment>`, and per suborder a posting of what the seller is owed (the total less the commission,
 `seller_pending`) and one of the commission, each from the money held at the provider (`clearing`); a part that is
 nothing is not posted, and a capture of nothing (a fully discounted order) has no journal. The statement reads the
 capture itself (`payments.CaptureOf`: no row unless the payment is captured) and the suborders' totals
-(`orders.SellerTotals`), so it posts nothing that did not happen and needs no read before it. The commission is the
+(`orders.Suborders`), so it posts nothing that did not happen and needs no read before it. The commission is the
 marketplace's `commission_bps` (`ledger.terms`, written with the marketplace, `app.ProvisionMarketplace`) of each
 suborder's total after discounts, rounded down to whole minor units; a coupon is thus borne by the sellers. A
 marketplace without terms cannot capture: the record fails whole and is tried again, and reconciliation reports the
@@ -932,10 +936,10 @@ and deliveries on a payment, and the sweep and a checkout against securing and c
 
 ### 7.9 The durable workflow that takes the money
 
-Every order gets one workflow (`internal/payflow`), enqueued by the checkout's transaction: `payments.Ops.HandOver`
-is one more statement of its block, `SELECT dbos.enqueue_workflow(...)` from the intent just opened, so the checkout
-is still one round trip, and an order that is not placed, or a replay of one that is, enqueues nothing. The workflow's
-id is the payment's (`payments.WorkflowID`).
+Every order gets one workflow (`internal/payflow`; every refund one too, 7.12), enqueued by the checkout's
+transaction: `payments.Ops.HandOver` is one more statement of its block, `SELECT dbos.enqueue_workflow(...)` from the
+intent just opened, so the checkout is still one round trip, and an order that is not placed, or a replay of one that
+is, enqueues nothing. The workflow's id is the payment's (`payments.WorkflowID`).
 
 The workflow is a loop around one step, `app.Payments.Advance`: it returns when the payment is final; after a step
 that moved the payment it takes the next at once; otherwise it waits (`dbos.Recv`, a durable wait) 1s, doubling to
@@ -995,9 +999,14 @@ became of a workflow: it reads the application's own tables, which say it whatev
   is safe beside a live workflow. What remains is reported and tried again by the next pass, at Error
   what needs a person (`Finding.NeedsPerson`: `app.ErrUnconfirmed`, or a payment still `capturing`, whose money may have
   been taken), else at Warn.
+- **Declined refunds** are reported at Error on every pass until a person, having paid the buyer some other way or
+  decided not to, says so (as the operator, `UPDATE payments.refunds SET resolution = '...'`).
+- **Unfinished refunds** (asked for `Grace` ago and still `requested`) are taken one step, `AdvanceRefund`.
+
+The same timer then sweeps the shipments past their time (7.12).
 
 The listing is the control plane's (`payments.Across`, which fails on a role that row-level security binds rather than
-find nothing), a keyset walk in pages over two partial indexes that hold only what is left over; each payment is then
+find nothing), a keyset walk in pages over partial indexes that hold only what is left over; each row is then
 changed in its own tenant's scope. No connection is held while the provider is called. A pass makes one attempt at a
 time, so a provider that is away makes it long (each attempt is bounded by `AttemptTimeout`) and the next one late.
 
@@ -1024,6 +1033,38 @@ looked for (stages 5 and 6).
   authentication: the example has none, and without one the endpoint is not served.
 
 Neither has rate limiting.
+
+### 7.12 Fulfillment, cancellation and refunds
+
+The capture opens one shipment per suborder (`fulfillment.Ops.Open`), to ship within `fulfillment.ShipWithin` (7 days).
+
+```
+awaiting -> shipped -> delivered
+    `-----> canceled
+```
+
+Each step is one transaction, one round trip, whose first statement moves the shipment's row from a state that may be
+followed by the new one: of racing steps (the seller ships, the seller cancels, the deadline passes) exactly one is
+made, and the others are refused whole (`fulfillment.NotAllowed`).
+
+- `app.Fulfillment.Ship` takes the units off the shelf and out of the promise (`inventory.Commit` of what the order
+  holds of that seller's items, all or nothing: a backorder not yet received refuses the shipment) and tells the
+  order's history. `Deliver` records the arrival; there is no carrier's adapter, so the seller says it.
+- `Cancel` releases that seller's reservations, opens the refund of the suborder's total (`payments.Ops.OpenRefund`:
+  the refund, its amount reserved on the intent, the event and the enqueue of its workflow, in one statement) and
+  tells the history. A suborder that cost nothing has no refund.
+- `Sweep` cancels what is past its time, as `Cancel` does, in every marketplace: a keyset walk of the control plane
+  over the awaiting shipments, each canceled in its tenant's scope. One that fails is reported and tried again by the
+  next sweep; until a sweep comes, the seller may still ship late.
+
+A refund is `requested` until the provider's word ends it, once, as `refunded` or `declined`.
+`app.Payments.AdvanceRefund` asks (`Provider.Refund` under the key `refund:<id>`, outside any transaction) and records
+in one transaction: the refund's end, and for returned money the journal that reverses the capture's postings of the
+suborder (`ledger.Ops.PostRefund`: the commission is given up as it was taken) and the order's history. Its workflow
+(`payments.RefundWorkflowName`, the loop of 7.9 around that step) and reconciliation (7.10) repeat it until it ends.
+Money is returned once because the key is the refund's and a refund is one per cause; the adapter's part is to keep
+that key for as long as the refund is requested. A declined refund returns its reservation, posts nothing and waits
+for a person (7.10): the example has no other way to pay the buyer.
 
 ## 8. The pipeline-first rule of thumb
 
@@ -1144,10 +1185,10 @@ client of the modules, not a shortcut around them.
    signed notifications, the provider's interface with its simulator, the effects of each state (7.8) and the durable
    workflow enqueued by the checkout (7.9), reconciliation (7.10) and the webhook and payment-status endpoints
    (7.11). To come: an adapter of a real provider.
-5. **Ledger and fulfillment**: built is the double-entry ledger, whose journals balance by construction (a posting
-   row carries the debit account, the credit account and one amount), with the journal of each capture (7.8). To come:
-   shipments (which take the confirmed units off the shelf), returns, refunds, payouts, settlement against the
-   provider's books.
+5. **Ledger and fulfillment**: built are the double-entry ledger, whose journals balance by construction (a posting
+   row carries the debit account, the credit account and one amount), with the journal of each capture (7.8), and the
+   shipments with cancellation and its refund (7.12). To come: returns, payouts, settlement against the provider's
+   books.
 6. **Background and analytics**: imports, outbox dispatch, reconciliation, projections, streaming exports.
 
 ## 15. Open decisions
@@ -1156,8 +1197,8 @@ client of the modules, not a shortcut around them.
   need a per-tenant language setting. Facets are counted per request; a large marketplace needs projections (stage 6).
 - **Serving**: there is no server binary yet; configuration (DSN, host names, secrets), the authentication of buyers,
   rate limits and metrics are the deployment's.
-- **Closing a dispute** is an `UPDATE` by the operator (7.10). An operator's tool, and who may use it, would come with
-  the ledger's corrections (stage 5).
+- **Closing a dispute**, or a declined refund, is an `UPDATE` by the operator (7.10). An operator's tool, and who may
+  use it, would come with the ledger's corrections (stage 5).
 - **Plan caching on the wire path**: the single-round-trip path plans every statement every time (7.5). Either sqlgen
   adds prepared-statement reuse to `pgxwire`, or the heaviest reads become plain prepared queries inside a
   tenant-scoped transaction.

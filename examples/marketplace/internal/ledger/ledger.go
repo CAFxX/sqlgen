@@ -9,7 +9,8 @@
 // (pending: not yet to be paid out), and the marketplace keeps the commission. The commission is
 // the marketplace's rate (basis points of the suborder's total, after discounts, so that a coupon
 // is borne by the sellers as the order splits it), rounded down to whole minor units
-// (sqlgen.yaml, PostCapture).
+// (sqlgen.yaml, PostCapture). A refund of a suborder's money reverses what its capture posted for
+// it (PostRefund).
 package ledger
 
 import (
@@ -87,7 +88,10 @@ func In(p *sqlgen.Pipeline, tenant platform.TenantID) Ops {
 	return Ops{ledgerdb.WrapPipeline(p), tenant}
 }
 
-const labelCapture = "ledger: a captured payment, in a marketplace with terms"
+const (
+	labelCapture = "ledger: a captured payment, in a marketplace with terms"
+	labelRefund  = "ledger: money returned that is what a suborder's capture posted"
+)
 
 // PostCapture queues the journal of the capture of a payment, after the step that captures it. It
 // fails the pipeline when the payment is not captured, and when the marketplace has no terms (a
@@ -95,7 +99,15 @@ const labelCapture = "ledger: a captured payment, in a marketplace with terms"
 // journal is posted gets no second one; a capture of nothing (a fully discounted order) has none.
 func (o Ops) PostCapture(payment platform.PublicID) {
 	o.pl.PostCapture(payments.CaptureOf(o.tenant, payment),
-		orders.SellerTotals()).AssertFound().Label(labelCapture)
+		orders.Suborders()).AssertFound().Label(labelCapture)
+}
+
+// PostRefund queues the journal of a refund, after the step that ends it as refunded: the postings
+// of the capture of the suborder, reversed. It fails the pipeline when the money was not returned,
+// and when it is not all that the capture posted for the suborder. A refund whose journal is posted
+// gets no second one.
+func (o Ops) PostRefund(refund platform.PublicID) {
+	o.pl.PostRefund(payments.RefundedOf(o.tenant, refund)).AssertFound().Label(labelRefund)
 }
 
 // Balance reads the balance of an account: for clearing, the money held; for the others, what has

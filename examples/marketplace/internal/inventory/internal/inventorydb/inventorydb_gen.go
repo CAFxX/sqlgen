@@ -1435,6 +1435,7 @@ func NamedQuery(holder string) sqlgen.Query {
 }
 
 type paramsPickHolder struct {
+	Seller   int64
 	TenantID int64
 	Holder   sqlgen.Query
 	Limit    int64
@@ -1444,9 +1445,10 @@ var descPickHolder = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:     "PickHolder",
 	Package:  "inventorydb",
 	StmtVerb: genrt.VerbSelect,
-	Segments: []string{"SELECT r.id ", "FROM inventory.reservations r\nWHERE r.tenant_id = ", " AND r.status IN ('active', 'confirmed')\n  AND r.holder = ANY (ARRAY(SELECT h.holder FROM (", ") AS h))\n", "LIMIT ", ""},
+	Segments: []string{"SELECT r.id ", "FROM (SELECT CAST(", " AS bigint) AS seller_id) AS a\nJOIN inventory.reservations r ON a.seller_id = 0 OR EXISTS (\n  SELECT 1 FROM inventory.stock_items s WHERE s.tenant_id = r.tenant_id\n    AND s.id = r.stock_item_id AND s.seller_id = a.seller_id)\nWHERE r.tenant_id = ", " AND r.status IN ('active', 'confirmed')\n  AND r.holder = ANY (ARRAY(SELECT h.holder FROM (", ") AS h))\n", "LIMIT ", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotQuery},
 		{Kind: genrt.SlotSelectGuardHaving},
@@ -1458,6 +1460,7 @@ var descPickHolder = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 func expandPickHolderParams(dst *[]any, dialect genrt.Dialect, p paramsPickHolder) error {
 	_ = dialect
 	_ = p
+	*dst = append(*dst, p.Seller)
 	*dst = append(*dst, p.TenantID)
 	if err := genrt.AppendQueryArgs(&p.Holder, dst, sqlEngine, "inventorydb.PickHolder", "Holder"); err != nil {
 		return err
@@ -1477,7 +1480,7 @@ func computePickHolderKey(p paramsPickHolder) (genrt.VariantKey, uint64, uint64,
 	var orderSpec genrt.Order
 	var hasSeek bool
 	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
-	approxArgs := 7
+	approxArgs := 8
 	var d0 uint64
 	d0 = genrt.QueryShapeTag(p.Holder)
 	vk := genrt.MakeVariantKey(descPickHolder.StmtID, colMask, flagMask, orderKey, d0)
@@ -1485,8 +1488,9 @@ func computePickHolderKey(p paramsPickHolder) (genrt.VariantKey, uint64, uint64,
 }
 
 // PickHolderQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
-func PickHolderQuery(tenantID int64, holder sqlgen.Query, limit int64) sqlgen.Query {
+func PickHolderQuery(seller int64, tenantID int64, holder sqlgen.Query, limit int64) sqlgen.Query {
 	p := paramsPickHolder{
+		Seller:   seller,
 		TenantID: tenantID,
 		Holder:   holder,
 		Limit:    limit,
@@ -1500,6 +1504,139 @@ func PickHolderQuery(tenantID int64, holder sqlgen.Query, limit int64) sqlgen.Qu
 		Subs:     subsBuf[:],
 	}
 	return genrt.NewQuery(descPickHolder, in, p, expandPickHolderArgs)
+}
+
+type paramsRemaining struct {
+	Picked sqlgen.Query
+	Some   bool
+}
+
+var descRemaining = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:     "Remaining",
+	Package:  "inventorydb",
+	StmtVerb: genrt.VerbSelect,
+	Segments: []string{"SELECT 1 AS ok\n", "WHERE EXISTS (SELECT 1 FROM (", ") AS p) = CAST(", " AS boolean)", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotQuery},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotSelectGuardHaving},
+	},
+	ResultCols: []string{"ok"},
+	ResultExpr: "1",
+	NumSubs:    1,
+})
+
+func expandRemainingParams(dst *[]any, dialect genrt.Dialect, p paramsRemaining) error {
+	_ = dialect
+	_ = p
+	if err := genrt.AppendQueryArgs(&p.Picked, dst, sqlEngine, "inventorydb.Remaining", "Picked"); err != nil {
+		return err
+	}
+	*dst = append(*dst, p.Some)
+	return nil
+}
+
+func expandRemainingArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandRemainingParams(dst, dialect, params.(paramsRemaining))
+}
+
+func computeRemainingKey(p paramsRemaining) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 6
+	var d0 uint64
+	d0 = genrt.QueryShapeTag(p.Picked)
+	vk := genrt.MakeVariantKey(descRemaining.StmtID, colMask, flagMask, orderKey, d0)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// RemainingQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func RemainingQuery(picked sqlgen.Query, some bool) sqlgen.Query {
+	p := paramsRemaining{
+		Picked: picked,
+		Some:   some,
+	}
+	_, colMask, flagMask, _ := computeRemainingKey(p)
+	var subsBuf [1]sqlgen.Query
+	subsBuf[0] = p.Picked
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	return genrt.NewQuery(descRemaining, in, p, expandRemainingArgs)
+}
+
+func scanRemainingRow(scanner interface{ Scan(...any) error }, dst *int32, colMask uint64) error {
+	_ = colMask
+	var item int32
+	scanDest := [1]any{&item}
+	scanSlice := scanDest[:1]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) Remaining(ctx context.Context, picked sqlgen.Query, some bool) (int32, error) {
+	var zero int32
+	p := paramsRemaining{
+		Picked: picked,
+		Some:   some,
+	}
+	vk, colMask, flagMask, approxArgs := computeRemainingKey(p)
+	_ = colMask
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
+	if err := expandRemainingParams(argBuf, sqlDialect, p); err != nil {
+		return zero, err
+	}
+	var subsBuf [1]sqlgen.Query
+	subsBuf[0] = p.Picked
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descRemaining.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descRemaining, &in, (*argBuf)...)
+	if err != nil {
+		return zero, err
+	}
+	var item int32
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanRemainingRow(sqlRow, &item, colMask))
+	_ = ms.Release()
+	if err != nil {
+		return zero, err
+	}
+	return item, nil
+}
+
+func (pl *Pipeline) Remaining(picked sqlgen.Query, some bool) *sqlgen.RowFuture[int32] {
+	p := paramsRemaining{
+		Picked: picked,
+		Some:   some,
+	}
+	vk, colMask, flagMask, approxArgs := computeRemainingKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandRemainingParams(argBuf, sqlDialect, p)
+	var subsBuf [1]sqlgen.Query
+	subsBuf[0] = p.Picked
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	fut := genrt.QueueRow(pl.p, descRemaining.StmtID, descRemaining, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *int32) error { return scanRemainingRow(rs, dst, colMask) },
+	)
+	return (*sqlgen.RowFuture[int32])(fut)
 }
 
 type paramsPickDue struct {

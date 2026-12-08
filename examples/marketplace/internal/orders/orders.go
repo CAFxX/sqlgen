@@ -76,8 +76,10 @@ const (
 	// MaxDueMinor bounds what an order costs: MaxCartLines lines of MaxLineQuantity units at
 	// MaxUnitPriceMinor.
 	MaxDueMinor = MaxCartLines * MaxLineQuantity * MaxUnitPriceMinor
-	// MaxOrderEvents bounds the events of an order its page shows, the oldest first.
-	MaxOrderEvents = 100
+	// MaxOrderEvents bounds the events of an order its page shows, the oldest first: it was placed
+	// and concluded, and each of its suborders (one per line at most) shipped and delivered, or
+	// canceled and refunded. An order never has more, so the page shows all of its history.
+	MaxOrderEvents = 2 + 2*MaxCartLines
 	// PaymentWindow is how long a placed order's stock is held for its payment.
 	PaymentWindow = 30 * time.Minute
 )
@@ -462,6 +464,28 @@ func (o Ops) Events(buyer int64, order platform.PublicID) *sqlgen.SliceFuture[Or
 // concluded already fails the pipeline.
 func (o Ops) Conclude(order sqlgen.Query, c Conclusion) *sqlgen.ExecFuture {
 	return o.pl.Conclude(string(c), int64(o.tenant), order).AssertRows(1).Label(labelConclude)
+}
+
+// Happening is something that happened to one seller's part of a paid order.
+type Happening string
+
+const (
+	// Shipped: the seller sent it.
+	Shipped Happening = "shipped"
+	// Delivered: it arrived.
+	Delivered Happening = "delivered"
+	// SuborderCanceled: it will not ship (the seller canceled, or did not ship in time).
+	SuborderCanceled Happening = "suborder_canceled"
+	// Refunded: its money was returned to the buyer.
+	Refunded Happening = "refunded"
+)
+
+// Record appends what happened to the suborder to its order's history. The writers of one order's
+// history take turns on the order's row until their transactions end, and number their events after
+// each other's (READ COMMITTED; at a stricter isolation two writers collide and one fails).
+func (o Ops) Record(suborder platform.PublicID, h Happening) {
+	o.pl.LockOrderOf(int64(o.tenant), suborder)
+	o.pl.Record(string(h), int64(o.tenant), suborder).AssertRows(1)
 }
 
 // ItemCount reads how many things the order that order names (a query with a column order_id)

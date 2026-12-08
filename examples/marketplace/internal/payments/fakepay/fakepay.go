@@ -26,6 +26,7 @@ const (
 	Capture   Op = "capture"
 	Void      Op = "void"
 	Retrieve  Op = "retrieve"
+	Refund    Op = "refund"
 )
 
 // Fault is what the script makes of a call.
@@ -34,9 +35,10 @@ type Fault int
 const (
 	// OK: the call does what it is asked.
 	OK Fault = iota
-	// Decline: an authorization, or a capture, is refused (other calls: OK).
+	// Decline: an authorization, a capture or a refund is refused (other calls: OK).
 	Decline
-	// Pend: an authorization stays undecided until Resolve (other calls: OK).
+	// Pend: an authorization stays undecided until Resolve, a refund until ResolveRefunds (other
+	// calls: OK).
 	Pend
 	// Unreachable: the call fails before the provider does anything.
 	Unreachable
@@ -63,6 +65,12 @@ type answered struct {
 	report  payments.Report
 }
 
+// refund is what the provider has of a refund asked of it.
+type refund struct {
+	request request
+	state   payments.State
+}
+
 // Message is a notification waiting in the mailbox: what the provider would post, signed.
 type Message struct {
 	Body      []byte
@@ -79,6 +87,7 @@ type Provider struct {
 	payments map[platform.PublicID]payments.Report
 	keys     map[string]answered
 	captures map[platform.PublicID][]orders.Money
+	refunds  map[string]*refund // by key
 	mail     []Message
 	ids      int
 }
@@ -89,7 +98,7 @@ var _ payments.Provider = (*Provider)(nil)
 func New(secret []byte) *Provider {
 	return &Provider{secret: slices.Clone(secret),
 		payments: map[platform.PublicID]payments.Report{}, keys: map[string]answered{},
-		captures: map[platform.PublicID][]orders.Money{}}
+		captures: map[platform.PublicID][]orders.Money{}, refunds: map[string]*refund{}}
 }
 
 // Script sets what each call from now on meets: nil is OK always. It is called with the provider
@@ -159,6 +168,70 @@ func (p *Provider) Void(ctx context.Context, key string,
 		})
 }
 
+// Refund returns amount of a captured payment, again for every new key and whatever was returned
+// before: only the idempotency key keeps a retried refund from returning the money twice, and only
+// the caller keeps the refunds of a payment within what it took. A repeat under a key reports the
+// refund as it is now. It sends no notification.
+func (p *Provider) Refund(ctx context.Context, key string, payment platform.PublicID,
+	amount orders.Money) (payments.Report, error) {
+	if err := ctx.Err(); err != nil {
+		return payments.Report{}, err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	fault := p.meets(Refund, payment)
+	if fault == Unreachable {
+		return payments.Report{}, ErrNoAnswer
+	}
+	asked := request{Refund, payment, amount}
+	r, known := p.refunds[key]
+	switch {
+	case known && r.request != asked:
+		return payments.Report{}, ErrKeyReused
+	case !known:
+		r = &refund{asked, payments.StateRefunded}
+		switch {
+		case fault == Decline || p.payments[payment].State != payments.StateCaptured:
+			r.state = payments.StateDeclined
+		case fault == Pend:
+			r.state = payments.StatePending
+		}
+		p.refunds[key] = r
+	}
+	if fault == Lost {
+		return payments.Report{}, ErrNoAnswer
+	}
+	return payments.Report{State: r.state, ID: "fake_refund_" + key, Amount: amount}, nil
+}
+
+// ResolveRefunds decides the pending refunds of the payment.
+func (p *Provider) ResolveRefunds(payment platform.PublicID, approve bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, r := range p.refunds {
+		if r.request.payment != payment || r.state != payments.StatePending {
+			continue
+		}
+		r.state = payments.StateDeclined
+		if approve {
+			r.state = payments.StateRefunded
+		}
+	}
+}
+
+// Refunds is the money the provider returned of the payment, by the key it was asked under.
+func (p *Provider) Refunds(payment platform.PublicID) map[string]orders.Money {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	returned := map[string]orders.Money{}
+	for key, r := range p.refunds {
+		if r.request.payment == payment && r.state == payments.StateRefunded {
+			returned[key] = r.request.amount
+		}
+	}
+	return returned
+}
+
 // Retrieve reports the payment.
 func (p *Provider) Retrieve(ctx context.Context,
 	payment platform.PublicID) (payments.Report, error) {
@@ -175,10 +248,7 @@ func (p *Provider) call(ctx context.Context, key string, r request,
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	fault := OK
-	if p.script != nil {
-		fault = p.script(r.op, r.payment)
-	}
+	fault := p.meets(r.op, r.payment)
 	if fault == Unreachable {
 		return payments.Report{}, ErrNoAnswer
 	}
@@ -203,6 +273,14 @@ func (p *Provider) call(ctx context.Context, key string, r request,
 		return payments.Report{}, ErrNoAnswer
 	}
 	return report, nil
+}
+
+// meets is what the script makes of a call.
+func (p *Provider) meets(op Op, payment platform.PublicID) Fault {
+	if p.script == nil {
+		return OK
+	}
+	return p.script(op, payment)
 }
 
 // Resolve decides a pending authorization, as the buyer's step (3-D Secure) would: nothing happens

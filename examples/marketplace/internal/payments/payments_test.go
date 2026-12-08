@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/orders"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/payments"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 )
@@ -46,8 +47,9 @@ func TestTransitions(t *testing.T) {
 			t.Errorf("%s: final %v unpaid %v", s, s.Final(), s.Unpaid())
 		}
 	}
-	if most != payments.MaxEvents {
-		t.Errorf("the longest history has %d events, MaxEvents is %d", most, payments.MaxEvents)
+	// and two more for each refund: one per suborder, of which there is one per line at most
+	if want := most + 2*orders.MaxCartLines; want != payments.MaxEvents {
+		t.Errorf("the longest history has %d events, MaxEvents is %d", want, payments.MaxEvents)
 	}
 	for _, s := range []payments.Status{"", "refunded"} {
 		if s.Final() || s.Unpaid() {
@@ -96,8 +98,9 @@ func TestReplay(t *testing.T) {
 			at = next[r.IntN(len(next))]
 			history = append(history, event(len(history)+1, at))
 		}
-		if got, err := payments.Replay(history); err != nil || got != at {
-			t.Fatalf("%+v replays to %s, %v; want %s", history, got, err, at)
+		if got, refunded, err := payments.Replay(history); err != nil || got != at ||
+			refunded != 0 {
+			t.Fatalf("%+v replays to %s and %d, %v; want %s", history, got, refunded, err, at)
 		}
 		i := r.IntN(len(history))
 		for name, broken := range map[string][]payments.Event{
@@ -109,8 +112,69 @@ func TestReplay(t *testing.T) {
 			"a state's name for its event": replaced(history, 0,
 				func(e *payments.Event) { e.Kind = "requires_authorization" }),
 		} {
-			if got, err := payments.Replay(broken); err == nil {
+			if got, _, err := payments.Replay(broken); err == nil {
 				t.Fatalf("%s %+v replays to %s", name, broken, got)
+			}
+		}
+	}
+}
+
+// Refunds of a captured payment replay to what is returned or still to be: whatever order they are
+// asked for and ended in. A refund of money that was not captured, of more than was, or ended
+// without having been asked for does not replay.
+func TestReplayOfRefunds(t *testing.T) {
+	t.Parallel()
+	r := rand.New(rand.NewPCG(5, 22))
+	const amount = 1000
+	captured := []payments.Event{}
+	for i, s := range []payments.Status{payments.RequiresAuthorization, payments.Authorized,
+		payments.Capturing, payments.Captured} {
+		e := event(i+1, s)
+		e.AmountMinor = amount
+		captured = append(captured, e)
+	}
+	add := func(h []payments.Event, kind string, minor int64) []payments.Event {
+		return append(slices.Clone(h), payments.Event{Sequence: int32(len(h) + 1), Kind: kind,
+			AmountMinor: minor})
+	}
+	for range 2000 {
+		history, refunded, pending := captured, int64(0), []int64{}
+		for range r.IntN(12) {
+			if free := amount - refunded; free > 0 && (len(pending) == 0 || r.IntN(2) == 0) {
+				n := 1 + r.Int64N(free)
+				history, refunded = add(history, "refund_requested", n), refunded+n
+				pending = append(pending, n)
+				continue
+			}
+			if len(pending) == 0 {
+				continue
+			}
+			i := r.IntN(len(pending))
+			n := pending[i]
+			pending = slices.Delete(pending, i, i+1)
+			if r.IntN(2) == 0 {
+				history = add(history, "refunded", n)
+			} else {
+				history, refunded = add(history, "refund_declined", n), refunded-n
+			}
+		}
+		got, back, err := payments.Replay(history)
+		if err != nil || got != payments.Captured || back != refunded {
+			t.Fatalf("%+v replays to %s and %d (%v), want %d", history, got, back, err, refunded)
+		}
+		var open int64
+		for _, n := range pending {
+			open += n
+		}
+		for name, broken := range map[string][]payments.Event{
+			"beyond the capture": add(history, "refund_requested", amount-refunded+1),
+			"ended unasked":      add(history, "refunded", open+1),
+			"declined unasked":   add(history, "refund_declined", open+1),
+			"of nothing":         add(history, "refund_requested", 0),
+			"before the capture": add(captured[:3], "refund_requested", 1),
+		} {
+			if got, back, err := payments.Replay(broken); err == nil {
+				t.Fatalf("%s %+v replays to %s and %d", name, broken, got, back)
 			}
 		}
 	}
@@ -206,4 +270,15 @@ func TestParseNotification(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
+}
+
+// A refund ends refunded or declined: asking for another end is a programming error.
+func TestARefundEndsRefundedOrDeclined(t *testing.T) {
+	t.Parallel()
+	defer func() {
+		if recover() == nil {
+			t.Error("no panic")
+		}
+	}()
+	payments.Ops{}.EndRefund(platform.PublicID{}, payments.RefundRequested)
 }

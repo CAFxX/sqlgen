@@ -119,8 +119,10 @@ CREATE TABLE orders.suborders (
     UNIQUE (tenant_id, order_id, seller_id),
     -- what a line's foreign key names: the suborder of its order and of its seller
     UNIQUE (tenant_id, id, order_id, seller_id),
-    -- what a ledger posting's names: the suborder of its seller
+    -- what a ledger posting's and a shipment's names: the suborder of its seller
     UNIQUE (tenant_id, id, seller_id),
+    -- what an order event's names: the suborder of its order
+    UNIQUE (tenant_id, id, order_id),
     FOREIGN KEY (tenant_id, order_id) REFERENCES orders.orders (tenant_id, id),
     FOREIGN KEY (tenant_id, seller_id) REFERENCES sellers.sellers (tenant_id, id),
     CONSTRAINT suborders_total_is_subtotal_less_discount CHECK (
@@ -161,19 +163,25 @@ CREATE TABLE orders.order_lines (
 -- What happened to an order, numbered from 1 in the order it happened: the history the buyer's
 -- order page shows. It is an event log, not event sourcing: the order's row is its state, written
 -- in the statement that appends the event. The checkout appends 'placed', the end of the payment
--- 'paid' or 'canceled'; the stages that move an order further (fulfilment) add their kinds here.
+-- 'paid' or 'canceled'; what happens afterwards happens to one seller's part (suborder_id).
 -- The roles of the application can add an event and never change or remove one (the schema's
 -- default privileges).
 CREATE TABLE orders.order_events (
     tenant_id   bigint      NOT NULL,
     id          bigint      GENERATED ALWAYS AS IDENTITY,
     order_id    bigint      NOT NULL,
+    suborder_id bigint,
     sequence    int         NOT NULL CHECK (sequence > 0),
-    kind        text        NOT NULL CHECK (kind IN ('placed', 'paid', 'canceled')),
+    kind        text        NOT NULL CHECK (kind IN ('placed', 'paid', 'canceled', 'shipped',
+        'delivered', 'suborder_canceled', 'refunded')),
     occurred_at timestamptz NOT NULL,
     PRIMARY KEY (tenant_id, id),
     UNIQUE (tenant_id, order_id, sequence),
-    FOREIGN KEY (tenant_id, order_id) REFERENCES orders.orders (tenant_id, id)
+    FOREIGN KEY (tenant_id, order_id) REFERENCES orders.orders (tenant_id, id),
+    FOREIGN KEY (tenant_id, suborder_id, order_id)
+        REFERENCES orders.suborders (tenant_id, id, order_id),
+    CONSTRAINT order_events_of_a_suborder_name_it CHECK ((suborder_id IS NOT NULL)
+        = (kind IN ('shipped', 'delivered', 'suborder_canceled', 'refunded')))
 );
 
 -- Row-level security: see platform/migrations/001_tenant_context.sql.

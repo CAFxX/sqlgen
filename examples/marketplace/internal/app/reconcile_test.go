@@ -394,6 +394,9 @@ func TestReconciliationReadsOnlyWhatIsLeftOver(t *testing.T) {
 		func(app.Finding) {}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := a.ful.Sweep(ctx, control, 2, ignore); err != nil {
+		t.Fatal(err)
+	}
 	tx := get(a.super.Begin())(t)
 	defer tx.Rollback()
 	get(tx.Exec(`SET LOCAL enable_seqscan = off`))(t)
@@ -405,6 +408,12 @@ func TestReconciliationReadsOnlyWhatIsLeftOver(t *testing.T) {
 			index = "intents_unfinished"
 		case strings.Contains(s.SQL, "FROM payments.inbox n"):
 			index = "inbox_disputed"
+		case strings.Contains(s.SQL, "ORDER BY r.created_at"):
+			index = "refunds_unfinished"
+		case strings.Contains(s.SQL, "r.status = 'declined'"):
+			index = "refunds_declined"
+		case strings.Contains(s.SQL, "ORDER BY h.ship_by"):
+			index = "shipments_overdue"
 		default:
 			continue
 		}
@@ -422,7 +431,81 @@ func TestReconciliationReadsOnlyWhatIsLeftOver(t *testing.T) {
 		}
 		explained[index] = true
 	}
-	if len(explained) != 2 {
+	if len(explained) != 5 {
 		t.Fatalf("explained %v", explained)
 	}
+}
+
+// A refund no workflow finishes is taken on once it is Grace old, however many pages there are of
+// them; what the provider has not decided stays open, and a declined one is a person's until the
+// operator closes it.
+func TestReconciliationEndsRefundsAndSurfacesTheDeclined(t *testing.T) {
+	t.Parallel()
+	a := newAudited(t)
+	var ids []platform.PublicID
+	var sales []sale
+	for range 3 {
+		s, parts := a.both(t)
+		ids = append(ids, a.canceled(t, parts[0]), a.canceled(t, parts[1]))
+		sales = append(sales, s)
+	}
+	if tally, found := a.pass(t, a.pay, time.Hour); tally != (app.Tally{}) || found != nil {
+		t.Fatalf("young refunds: %+v %+v", tally, found)
+	}
+	// the first is declined, and two more (more than a page), the second undecided, the rest
+	// returned
+	var calls int
+	a.fake.Script(func(op fakepay.Op, _ platform.PublicID) fakepay.Fault {
+		calls++
+		switch calls {
+		case 1, 3, 4:
+			return fakepay.Decline
+		case 2:
+			return fakepay.Pend
+		}
+		return fakepay.OK
+	})
+	tally, found := a.pass(t, a.pay, 0)
+	a.fake.Script(nil)
+	if tally != (app.Tally{Ended: 5, Open: 1}) || len(found) != 1 || found[0].Refund != ids[1] ||
+		found[0].RefundStatus != payments.RefundRequested || found[0].NeedsPerson() ||
+		found[0].Payment != sales[0].Payment {
+		t.Fatalf("%+v %+v", tally, found)
+	}
+	a.check(t)
+	a.fake.ResolveRefunds(sales[0].Payment, true)
+	for pass := range 2 { // declined until a person closes them
+		tally, found = a.pass(t, a.pay, 0)
+		want := app.Tally{Ended: 1 - pass, Declined: 3}
+		if tally != want || len(found) != 3 || found[0].Refund != ids[0] ||
+			found[1].Refund != ids[2] || found[2].Refund != ids[3] ||
+			found[0].RefundStatus != payments.RefundDeclined || !found[0].NeedsPerson() ||
+			found[0].Tenant != a.Tenant || found[0].Payment != sales[0].Payment {
+			t.Fatalf("pass %d: %+v %+v", pass, tally, found)
+		}
+	}
+	a.check(t)
+	if _, err := a.d.Open(t, platform.RoleOperator, false).Exec(`UPDATE payments.refunds
+		SET resolution = 'paid by hand' WHERE tenant_id = $1 AND status = 'declined'`,
+		a.Tenant); err != nil {
+		t.Fatal(err)
+	}
+	if tally, found = a.pass(t, a.pay, 0); tally != (app.Tally{}) || found != nil {
+		t.Fatalf("closed: %+v %+v", tally, found)
+	}
+}
+
+// A provider that is away leaves refunds open, and a pass says so for each.
+func TestReconciliationKeepsARefundTheProviderDoesNotAnswer(t *testing.T) {
+	t.Parallel()
+	a := newAudited(t)
+	_, parts := a.both(t)
+	id := a.canceled(t, parts[0])
+	a.met(fakepay.Refund, fakepay.Unreachable)
+	tally, found := a.pass(t, a.pay, 0)
+	if tally != (app.Tally{Open: 1}) || len(found) != 1 || found[0].Refund != id ||
+		!errors.Is(found[0].Err, fakepay.ErrNoAnswer) {
+		t.Fatalf("%+v %+v", tally, found)
+	}
+	a.check(t)
 }

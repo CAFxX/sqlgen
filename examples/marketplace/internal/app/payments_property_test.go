@@ -46,6 +46,13 @@ func (m meddling) Void(ctx context.Context, key string,
 	return m.Provider.Void(ctx, key, id)
 }
 
+func (m meddling) Refund(ctx context.Context, key string, id platform.PublicID,
+	amount orders.Money) (payments.Report, error) {
+	m.meanwhile()
+	defer m.meanwhile()
+	return m.Provider.Refund(ctx, key, id, amount)
+}
+
 func (m meddling) Retrieve(ctx context.Context,
 	id platform.PublicID) (payments.Report, error) {
 	m.meanwhile()
@@ -76,7 +83,9 @@ func TestPaymentsHoldUnderAnyInterleaving(t *testing.T) {
 	t.Cleanup(func() {
 		for _, want := range []string{"captured", "declined", "expired", "voided", "failed",
 			"applied", "stale", "duplicate", "unanswered", "overtaken", "backorder captured",
-			"lapsed"} {
+			"lapsed", "shipped", "delivered", "canceled by the seller", "canceled when due",
+			"refused", "short shelf", "refunded", "refund declined", "refund pending",
+			"refund unanswered"} {
 			if got.what[want] == 0 && !t.Failed() {
 				t.Errorf("no interleaving reached %q: %v", want, got.what)
 			}
@@ -88,11 +97,12 @@ func TestPaymentsHoldUnderAnyInterleaving(t *testing.T) {
 			w := newTill(t)
 			interleave(t, w, seed, got, func(advance func(int)) {
 				for i := range w.sales {
-					for range payments.MaxEvents {
+					for range maxSteps {
 						advance(i)
 					}
 				}
 			})
+			fulfill(t, w, seed, got)
 		})
 	}
 }

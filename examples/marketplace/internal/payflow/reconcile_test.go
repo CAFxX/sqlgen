@@ -9,6 +9,7 @@ import (
 
 	"github.com/dbos-inc/dbos-transact-golang/dbos"
 
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/app"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/payments"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/payments/fakepay"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
@@ -19,6 +20,7 @@ func (m *market) reconciling(t *testing.T) func(*Config) {
 	control := m.d.Platform(t, platform.RoleOperator)
 	return func(c *Config) {
 		c.Control, c.ReconcileEvery, c.Grace = control, 5*time.Millisecond, time.Nanosecond
+		c.Fulfillment = app.NewFulfillment(m.db)
 	}
 }
 
@@ -191,11 +193,43 @@ func TestAFailedPassIsLoggedAndMadeAgain(t *testing.T) {
 	m.fake.Script(nil)
 	m.becomes(t, id, "expired")
 
-	app := m.d.Platform(t, platform.RoleApp)
+	bound := m.d.Platform(t, platform.RoleApp)
 	m.start(t, nil, m.reconciling(t), func(c *Config) {
-		c.Control, c.ExecutorID = app, "misconfigured"
+		c.Control, c.ExecutorID = bound, "misconfigured"
 	})
 	eventually(t, "two passes fail", func() bool {
-		return len(m.logs.matching("ERROR payflow: reconciliation failed")) >= 2
+		return len(m.logs.matching("ERROR payflow: reconciliation failed")) >= 2 &&
+			len(m.logs.matching("ERROR payflow: the sweep failed")) >= 2
 	})
+}
+
+// A worker with a control plane cancels what a seller did not ship in time and returns the money,
+// and takes on the refund of a workflow that gave up.
+func TestAWorkerSweepsAndRefunds(t *testing.T) {
+	t.Parallel()
+	m := newMarket(t)
+	stranded := m.canceled(t, 1)[0]
+	m.fake.Script(func(fakepay.Op, platform.PublicID) fakepay.Fault { return fakepay.Unreachable })
+	w := m.start(t, nil, func(c *Config) { c.Attempts = 2 })
+	if _, err := endedAs[payments.RefundStatus](w,
+		payments.RefundWorkflowID(m.Tenant, stranded.refund)); err == nil {
+		t.Fatal("the workflow did not give up")
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	m.fake.Script(nil)
+
+	late := m.order(t)
+	m.start(t, nil, m.reconciling(t))
+	m.becomes(t, late, "captured")
+	m.exec(t, `UPDATE fulfillment.shipments h SET ship_by = statement_timestamp()
+		WHERE h.tenant_id = $1 AND h.status = 'awaiting'`, m.Tenant)
+	eventually(t, "both are refunded", func() bool {
+		return m.refundStatus(t, stranded.refund) == "refunded" &&
+			m.state(t, late).booked == 0 && m.state(t, late).journals == 2
+	})
+	if a, b := len(m.fake.Refunds(late)), len(m.fake.Refunds(stranded.payment)); a != 1 || b != 1 {
+		t.Fatalf("%d and %d refunds", a, b)
+	}
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"github.com/CAFxX/sqlgen"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/fulfillment"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/inventory"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/ledger"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/orders"
@@ -20,7 +21,7 @@ import (
 // records the answer (Advance), and the provider notifies (Notify). Each change is one transaction
 // that also does what it means for the order (queueChange), and the provider is never called inside
 // one: what an unanswered call did is unknown, so nothing is concluded from it and the call is made
-// again under the same idempotency key.
+// again under the same idempotency key. Money goes back the same way (AdvanceRefund).
 type Payments struct {
 	db       *platform.DB
 	provider payments.Provider
@@ -45,7 +46,18 @@ type paying struct {
 	tenant   platform.TenantID
 	intent   payments.Intent
 	goods    goods
-	provider payments.Provider
+	provider taker
+}
+
+// taker is what takes the money of one payment: the provider, or free.
+type taker interface {
+	Name() string
+	Authorize(ctx context.Context, key string, payment platform.PublicID,
+		amount orders.Money) (payments.Report, error)
+	Capture(ctx context.Context, key string, payment platform.PublicID,
+		amount orders.Money) (payments.Report, error)
+	Void(ctx context.Context, key string, payment platform.PublicID) (payments.Report, error)
+	Retrieve(ctx context.Context, payment platform.PublicID) (payments.Report, error)
 }
 
 // goods is the stock held for the order: for whom, in how many reservations.
@@ -271,8 +283,9 @@ func unlessStale(err error) error {
 // does:
 //
 //   - capturing confirms the order's reservations (g), which then do not expire;
-//   - captured makes the order paid (the units leave the shelf when they ship, not here) and
-//     posts the money to the ledger: owed to each seller, less the commission;
+//   - captured makes the order paid (the units leave the shelf when they ship, not here), posts
+//     the money to the ledger, owed to each seller less the commission, and opens a shipment for
+//     each seller to ship (Fulfillment);
 //   - a payment that ends without money (declined, expired, voided, failed) cancels the order and
 //     gives back its coupon and its stock, confirmed or not. (Whether a decline should rather leave
 //     the buyer another attempt is a product decision: this is where it is made, with the table of
@@ -291,12 +304,82 @@ func queueChange(p *sqlgen.Pipeline, tenant platform.TenantID, c payments.Change
 	case c.To == payments.Captured:
 		orders.In(p, tenant).Conclude(of, orders.Paid)
 		ledger.In(p, tenant).PostCapture(c.Payment)
+		fulfillment.In(p, tenant).Open(payments.CaptureOf(tenant, c.Payment))
 	case c.To.Unpaid():
 		pricing.In(p, tenant).Unredeem(of)
-		inventory.In(p, tenant).Release(of)
+		inventory.In(p, tenant).Release(of, inventory.EverySeller)
 		orders.In(p, tenant).Conclude(of, orders.Canceled)
 	}
 	return nil
+}
+
+// AdvanceRefund takes a requested refund one step further: it asks the provider, which returns the
+// money once under the refund's key however often it is asked, and records what it says. It
+// returns the refund as it then is, which is still requested when the provider has not decided or
+// the call went unanswered (an error). A refund that ended is returned as it is. Repeating it until
+// the refund ends is all a worker does; any number of workers may do so at once. ErrNotFound when
+// there is no such refund, ErrUnconfirmed when the provider's answer is not about this money.
+func (s *Payments) AdvanceRefund(ctx context.Context, tenant platform.TenantID,
+	id platform.PublicID) (payments.Refund, error) {
+	var reading payments.RefundReading
+	if err := s.db.Read(ctx, tenant, func(p *sqlgen.Pipeline) error {
+		reading = payments.In(p, tenant).Refund(id)
+		return nil
+	}); err != nil {
+		return payments.Refund{}, err
+	}
+	r, err := reading.Get()
+	if errors.Is(err, sql.ErrNoRows) {
+		return payments.Refund{}, ErrNotFound
+	}
+	if err != nil || r.Status != payments.RefundRequested {
+		return r, err
+	}
+	report, err := s.provider.Refund(ctx, fmt.Sprintf("refund:%v", r.ID), r.Payment, r.Amount)
+	if err != nil {
+		return r, err
+	}
+	if report.Amount == r.Amount {
+		switch report.State {
+		case payments.StateRefunded:
+			return s.endRefund(ctx, tenant, r, payments.RefundDone)
+		case payments.StateDeclined:
+			return s.endRefund(ctx, tenant, r, payments.RefundDeclined)
+		case payments.StatePending:
+			return r, nil
+		}
+	}
+	return r, fmt.Errorf("%w: refund %v of %v is requested and %s says %q of %v", ErrUnconfirmed,
+		r.ID, r.Amount, s.provider.Name(), report.State, report.Amount)
+}
+
+// endRefund records the provider's word on the refund, with what it means, in one transaction and
+// one round trip: money returned is posted to the ledger and told in the order's history. A refund
+// that another worker ended first is returned as it is.
+func (s *Payments) endRefund(ctx context.Context, tenant platform.TenantID, r payments.Refund,
+	to payments.RefundStatus) (payments.Refund, error) {
+	var (
+		ended *sqlgen.Try[*sqlgen.Pipeline]
+		after payments.RefundReading
+	)
+	if err := s.db.Write(ctx, tenant, func(p *sqlgen.Pipeline) error {
+		ended = p.Try(func(p *sqlgen.Pipeline) {
+			payments.In(p, tenant).EndRefund(r.ID, to)
+			if to == payments.RefundDone {
+				ledger.In(p, tenant).PostRefund(r.ID)
+				orders.In(p, tenant).Record(r.Suborder, orders.Refunded)
+			}
+		})
+		after = payments.In(p, tenant).Refund(r.ID)
+		return nil
+	}); err != nil {
+		return r, err
+	}
+	now, err := after.Get()
+	if err != nil {
+		return r, err
+	}
+	return now, unlessStale(ended.Err())
 }
 
 // Payment is where the buyer's payment stands, in one round trip: ErrNotFound for another buyer's

@@ -25,7 +25,7 @@ type Queries struct {
 	cache       *genrt.StmtCache
 	txCache     *genrt.TxStmtCache
 	usePrepared bool
-	fastSlots   *[4]atomic.Pointer[genrt.ManagedStmt]
+	fastSlots   *[5]atomic.Pointer[genrt.ManagedStmt]
 }
 
 // New creates a new Queries instance with a dedicated StmtCache configured by opts. The views made by
@@ -35,7 +35,7 @@ func New(db *sql.DB, opts ...sqlgen.CacheOption) *Queries {
 		db:          db,
 		cache:       genrt.NewStmtCache(opts...),
 		usePrepared: true,
-		fastSlots:   new([4]atomic.Pointer[genrt.ManagedStmt]),
+		fastSlots:   new([5]atomic.Pointer[genrt.ManagedStmt]),
 	}
 }
 
@@ -161,6 +161,7 @@ type Row struct {
 	Status            string
 	Version           int32
 	AmountMinor       int64
+	RefundedMinor     int64
 	Currency          string
 	CheckoutReference string
 	Provider          *string
@@ -176,6 +177,17 @@ type Event struct {
 	AmountMinor     int64
 	ProviderEventID *string
 	OccurredAt      time.Time
+}
+
+// RefundRow is a row of the statements that return it. A field the call did not fill holds its zero value:
+// a column left out of the call's SelectCols mask.
+type RefundRow struct {
+	PublicID    platform.PublicID
+	Status      string
+	AmountMinor int64
+	Currency    string
+	Payment     platform.PublicID
+	Suborder    platform.PublicID
 }
 
 // DeliveryRow is a row of the statements that return it. A field the call did not fill holds its zero value:
@@ -205,6 +217,26 @@ type Dispute struct {
 	ProviderEventID string
 	Payment         platform.PublicID
 	Reason          *string
+}
+
+// UnfinishedRefund is a row of the statements that return it. A field the call did not fill holds its zero value:
+// a column left out of the call's SelectCols mask.
+type UnfinishedRefund struct {
+	TenantID  int64
+	ID        int64
+	PublicID  platform.PublicID
+	Payment   platform.PublicID
+	CreatedAt time.Time
+	Before    time.Time
+}
+
+// DeclinedRefund is a row of the statements that return it. A field the call did not fill holds its zero value:
+// a column left out of the call's SelectCols mask.
+type DeclinedRefund struct {
+	TenantID int64
+	ID       int64
+	PublicID platform.PublicID
+	Payment  platform.PublicID
 }
 
 type paramsOpen struct {
@@ -474,12 +506,13 @@ const (
 	IntentOfColStatus            IntentOfCols = 1 << 1
 	IntentOfColVersion           IntentOfCols = 1 << 2
 	IntentOfColAmountMinor       IntentOfCols = 1 << 3
-	IntentOfColCurrency          IntentOfCols = 1 << 4
-	IntentOfColCheckoutReference IntentOfCols = 1 << 5
-	IntentOfColProvider          IntentOfCols = 1 << 6
-	IntentOfColProviderPaymentID IntentOfCols = 1 << 7
-	IntentOfColLeftUs            IntentOfCols = 1 << 8
-	IntentOfColsAll              IntentOfCols = (1 << 9) - 1
+	IntentOfColRefundedMinor     IntentOfCols = 1 << 4
+	IntentOfColCurrency          IntentOfCols = 1 << 5
+	IntentOfColCheckoutReference IntentOfCols = 1 << 6
+	IntentOfColProvider          IntentOfCols = 1 << 7
+	IntentOfColProviderPaymentID IntentOfCols = 1 << 8
+	IntentOfColLeftUs            IntentOfCols = 1 << 9
+	IntentOfColsAll              IntentOfCols = (1 << 10) - 1
 )
 
 type paramsIntentOf struct {
@@ -492,7 +525,7 @@ var descIntentOf = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:      "IntentOf",
 	Package:   "paymentsdb",
 	StmtVerb:  genrt.VerbSelect,
-	StaticSQL: "SELECT i.public_id, i.status, i.version, i.amount_minor, i.currency, i.checkout_reference, i.provider, i.provider_payment_id, (extract(epoch FROM i.expires_at - statement_timestamp()) * 1000000)::int8\n         AS left_us\nFROM payments.intents i\nWHERE i.tenant_id = $1 AND i.public_id = $2",
+	StaticSQL: "SELECT i.public_id, i.status, i.version, i.amount_minor, i.refunded_minor, i.currency, i.checkout_reference, i.provider, i.provider_payment_id, (extract(epoch FROM i.expires_at - statement_timestamp()) * 1000000)::int8\n         AS left_us\nFROM payments.intents i\nWHERE i.tenant_id = $1 AND i.public_id = $2",
 	Segments:  []string{"SELECT ", "\n", "FROM payments.intents i\nWHERE i.tenant_id = ", " AND i.public_id = ", "", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotSelectCols},
@@ -501,8 +534,8 @@ var descIntentOf = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotSelectGuardHaving},
 	},
-	SelectColExprs: []string{"i.public_id", "i.status", "i.version", "i.amount_minor", "i.currency", "i.checkout_reference", "i.provider", "i.provider_payment_id", "(extract(epoch FROM i.expires_at - statement_timestamp()) * 1000000)::int8\n         AS left_us"},
-	ResultCols:     []string{"public_id", "status", "version", "amount_minor", "currency", "checkout_reference", "provider", "provider_payment_id", "left_us"},
+	SelectColExprs: []string{"i.public_id", "i.status", "i.version", "i.amount_minor", "i.refunded_minor", "i.currency", "i.checkout_reference", "i.provider", "i.provider_payment_id", "(extract(epoch FROM i.expires_at - statement_timestamp()) * 1000000)::int8\n         AS left_us"},
+	ResultCols:     []string{"public_id", "status", "version", "amount_minor", "refunded_minor", "currency", "checkout_reference", "provider", "provider_payment_id", "left_us"},
 })
 
 func expandIntentOfParams(dst *[]any, dialect genrt.Dialect, p paramsIntentOf) error {
@@ -554,7 +587,7 @@ func IntentOfQuery(tenantID int64, payment platform.PublicID, selectCols ...Inte
 func scanIntentOfRow(scanner interface{ Scan(...any) error }, dst *Row, colMask uint64) error {
 	_ = colMask
 	var item Row
-	var scanBuf [9]any
+	var scanBuf [10]any
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
@@ -577,22 +610,26 @@ func scanIntentOfRow(scanner interface{ Scan(...any) error }, dst *Row, colMask 
 		scanCount++
 	}
 	if (effMask & (1 << 4)) != 0 {
-		scanBuf[scanCount] = &item.Currency
+		scanBuf[scanCount] = &item.RefundedMinor
 		scanCount++
 	}
 	if (effMask & (1 << 5)) != 0 {
-		scanBuf[scanCount] = &item.CheckoutReference
+		scanBuf[scanCount] = &item.Currency
 		scanCount++
 	}
 	if (effMask & (1 << 6)) != 0 {
-		scanBuf[scanCount] = &item.Provider
+		scanBuf[scanCount] = &item.CheckoutReference
 		scanCount++
 	}
 	if (effMask & (1 << 7)) != 0 {
-		scanBuf[scanCount] = &item.ProviderPaymentID
+		scanBuf[scanCount] = &item.Provider
 		scanCount++
 	}
 	if (effMask & (1 << 8)) != 0 {
+		scanBuf[scanCount] = &item.ProviderPaymentID
+		scanCount++
+	}
+	if (effMask & (1 << 9)) != 0 {
 		scanBuf[scanCount] = &item.LeftUs
 		scanCount++
 	}
@@ -669,12 +706,13 @@ const (
 	PaymentAmongColStatus            PaymentAmongCols = 1 << 1
 	PaymentAmongColVersion           PaymentAmongCols = 1 << 2
 	PaymentAmongColAmountMinor       PaymentAmongCols = 1 << 3
-	PaymentAmongColCurrency          PaymentAmongCols = 1 << 4
-	PaymentAmongColCheckoutReference PaymentAmongCols = 1 << 5
-	PaymentAmongColProvider          PaymentAmongCols = 1 << 6
-	PaymentAmongColProviderPaymentID PaymentAmongCols = 1 << 7
-	PaymentAmongColLeftUs            PaymentAmongCols = 1 << 8
-	PaymentAmongColsAll              PaymentAmongCols = (1 << 9) - 1
+	PaymentAmongColRefundedMinor     PaymentAmongCols = 1 << 4
+	PaymentAmongColCurrency          PaymentAmongCols = 1 << 5
+	PaymentAmongColCheckoutReference PaymentAmongCols = 1 << 6
+	PaymentAmongColProvider          PaymentAmongCols = 1 << 7
+	PaymentAmongColProviderPaymentID PaymentAmongCols = 1 << 8
+	PaymentAmongColLeftUs            PaymentAmongCols = 1 << 9
+	PaymentAmongColsAll              PaymentAmongCols = (1 << 10) - 1
 )
 
 type paramsPaymentAmong struct {
@@ -697,8 +735,8 @@ var descPaymentAmong = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescripto
 		{Kind: genrt.SlotQuery},
 		{Kind: genrt.SlotSelectGuardHaving},
 	},
-	SelectColExprs: []string{"i.public_id", "i.status", "i.version", "i.amount_minor", "i.currency", "i.checkout_reference", "i.provider", "i.provider_payment_id", "(extract(epoch FROM i.expires_at - statement_timestamp()) * 1000000)::int8\n         AS left_us"},
-	ResultCols:     []string{"public_id", "status", "version", "amount_minor", "currency", "checkout_reference", "provider", "provider_payment_id", "left_us"},
+	SelectColExprs: []string{"i.public_id", "i.status", "i.version", "i.amount_minor", "i.refunded_minor", "i.currency", "i.checkout_reference", "i.provider", "i.provider_payment_id", "(extract(epoch FROM i.expires_at - statement_timestamp()) * 1000000)::int8\n         AS left_us"},
+	ResultCols:     []string{"public_id", "status", "version", "amount_minor", "refunded_minor", "currency", "checkout_reference", "provider", "provider_payment_id", "left_us"},
 	NumSubs:        1,
 })
 
@@ -760,7 +798,7 @@ func PaymentAmongQuery(tenantID int64, payment platform.PublicID, orders sqlgen.
 func scanPaymentAmongRow(scanner interface{ Scan(...any) error }, dst *Row, colMask uint64) error {
 	_ = colMask
 	var item Row
-	var scanBuf [9]any
+	var scanBuf [10]any
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
@@ -783,22 +821,26 @@ func scanPaymentAmongRow(scanner interface{ Scan(...any) error }, dst *Row, colM
 		scanCount++
 	}
 	if (effMask & (1 << 4)) != 0 {
-		scanBuf[scanCount] = &item.Currency
+		scanBuf[scanCount] = &item.RefundedMinor
 		scanCount++
 	}
 	if (effMask & (1 << 5)) != 0 {
-		scanBuf[scanCount] = &item.CheckoutReference
+		scanBuf[scanCount] = &item.Currency
 		scanCount++
 	}
 	if (effMask & (1 << 6)) != 0 {
-		scanBuf[scanCount] = &item.Provider
+		scanBuf[scanCount] = &item.CheckoutReference
 		scanCount++
 	}
 	if (effMask & (1 << 7)) != 0 {
-		scanBuf[scanCount] = &item.ProviderPaymentID
+		scanBuf[scanCount] = &item.Provider
 		scanCount++
 	}
 	if (effMask & (1 << 8)) != 0 {
+		scanBuf[scanCount] = &item.ProviderPaymentID
+		scanCount++
+	}
+	if (effMask & (1 << 9)) != 0 {
 		scanBuf[scanCount] = &item.LeftUs
 		scanCount++
 	}
@@ -1354,6 +1396,440 @@ func (pl *Pipeline) EventsOf(tenantID int64, payment platform.PublicID, limit in
 	return (*sqlgen.SliceFuture[Event])(fut)
 }
 
+type paramsOpenRefund struct {
+	Suborder  sqlgen.Query
+	TenantID  int64
+	Reference string
+	Workflow  string
+	Queue     string
+	Version   int32
+}
+
+var descOpenRefund = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:       "OpenRefund",
+	Package:    "paymentsdb",
+	StmtVerb:   genrt.VerbSelect,
+	DataModCTE: true,
+	HoistWith:  true, WithSeg: 3, WithEnd: 632, WithMain: 633,
+	Segments: []string{"WITH sale AS MATERIALIZED (\n  SELECT i.tenant_id, i.id AS intent_id, s.suborder_id, s.total_minor\n  FROM (", ") AS s\n  JOIN payments.intents i ON i.tenant_id = s.tenant_id AND i.order_id = s.order_id\n  WHERE i.tenant_id = ", " AND i.status = 'captured'\n), refund AS (\n  INSERT INTO payments.refunds (tenant_id, intent_id, suborder_id, reference, amount_minor)\n  SELECT tenant_id, intent_id, suborder_id, ", ", total_minor\n  FROM sale WHERE total_minor > 0\n  ON CONFLICT (tenant_id, reference) DO NOTHING\n  RETURNING tenant_id, public_id, intent_id, amount_minor\n), reserved AS (\n  UPDATE payments.intents i\n  SET refunded_minor = i.refunded_minor + r.amount_minor, version = i.version + 1,\n      updated_at = statement_timestamp()\n  FROM refund r\n  WHERE i.tenant_id = r.tenant_id AND i.id = r.intent_id\n  RETURNING i.tenant_id, i.id, i.version, r.amount_minor\n), logged AS (\n  INSERT INTO payments.events (tenant_id, intent_id, sequence, kind, amount_minor)\n  SELECT tenant_id, id, version, 'refund_requested', amount_minor FROM reserved\n)\nSELECT (SELECT dbos.enqueue_workflow(\n         workflow_name => ", ",\n         queue_name => ", ",\n         positional_args => ARRAY[json_build_object('v', CAST(", " AS int),\n           'tenant', r.tenant_id, 'refund', r.public_id)],\n         workflow_id => 'refund:' || r.tenant_id || ':' || r.public_id)\n       FROM refund r) AS workflow_id\n", "FROM sale", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotQuery},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotSelectGuardHaving},
+	},
+	ResultCols: []string{"workflow_id"},
+	ResultExpr: "(SELECT dbos.enqueue_workflow(\n         workflow_name => ,\n         queue_name => ,\n         positional_args => ARRAY[json_build_object('v', CAST( AS int),\n           'tenant', r.tenant_id, 'refund', r.public_id)],\n         workflow_id => 'refund:' || r.tenant_id || ':' || r.public_id)\n       FROM refund r)",
+	NumSubs:    1,
+})
+
+func expandOpenRefundParams(dst *[]any, dialect genrt.Dialect, p paramsOpenRefund) error {
+	_ = dialect
+	_ = p
+	if err := genrt.AppendQueryArgs(&p.Suborder, dst, sqlEngine, "paymentsdb.OpenRefund", "Suborder"); err != nil {
+		return err
+	}
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.Reference)
+	*dst = append(*dst, p.Workflow)
+	*dst = append(*dst, p.Queue)
+	*dst = append(*dst, p.Version)
+	return nil
+}
+
+func expandOpenRefundArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandOpenRefundParams(dst, dialect, params.(paramsOpenRefund))
+}
+
+func computeOpenRefundKey(p paramsOpenRefund) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 10
+	var d0 uint64
+	d0 = genrt.QueryShapeTag(p.Suborder)
+	vk := genrt.MakeVariantKey(descOpenRefund.StmtID, colMask, flagMask, orderKey, d0)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// OpenRefundQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func OpenRefundQuery(suborder sqlgen.Query, tenantID int64, reference string, workflow string, queue string, version int32) sqlgen.Query {
+	p := paramsOpenRefund{
+		Suborder:  suborder,
+		TenantID:  tenantID,
+		Reference: reference,
+		Workflow:  workflow,
+		Queue:     queue,
+		Version:   version,
+	}
+	_, colMask, flagMask, _ := computeOpenRefundKey(p)
+	var subsBuf [1]sqlgen.Query
+	subsBuf[0] = p.Suborder
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	return genrt.NewQuery(descOpenRefund, in, p, expandOpenRefundArgs)
+}
+
+func scanOpenRefundRow(scanner interface{ Scan(...any) error }, dst **string, colMask uint64) error {
+	_ = colMask
+	var item *string
+	scanDest := [1]any{&item}
+	scanSlice := scanDest[:1]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) OpenRefund(ctx context.Context, suborder sqlgen.Query, tenantID int64, reference string, workflow string, queue string, version int32) (*string, error) {
+	var zero *string
+	p := paramsOpenRefund{
+		Suborder:  suborder,
+		TenantID:  tenantID,
+		Reference: reference,
+		Workflow:  workflow,
+		Queue:     queue,
+		Version:   version,
+	}
+	vk, colMask, flagMask, approxArgs := computeOpenRefundKey(p)
+	_ = colMask
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
+	if err := expandOpenRefundParams(argBuf, sqlDialect, p); err != nil {
+		return zero, err
+	}
+	var subsBuf [1]sqlgen.Query
+	subsBuf[0] = p.Suborder
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descOpenRefund.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descOpenRefund, &in, (*argBuf)...)
+	if err != nil {
+		return zero, err
+	}
+	var item *string
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanOpenRefundRow(sqlRow, &item, colMask))
+	_ = ms.Release()
+	if err != nil {
+		return zero, err
+	}
+	return item, nil
+}
+
+func (pl *Pipeline) OpenRefund(suborder sqlgen.Query, tenantID int64, reference string, workflow string, queue string, version int32) *sqlgen.RowFuture[*string] {
+	p := paramsOpenRefund{
+		Suborder:  suborder,
+		TenantID:  tenantID,
+		Reference: reference,
+		Workflow:  workflow,
+		Queue:     queue,
+		Version:   version,
+	}
+	vk, colMask, flagMask, approxArgs := computeOpenRefundKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandOpenRefundParams(argBuf, sqlDialect, p)
+	var subsBuf [1]sqlgen.Query
+	subsBuf[0] = p.Suborder
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	fut := genrt.QueueRow(pl.p, descOpenRefund.StmtID, descOpenRefund, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst **string) error { return scanOpenRefundRow(rs, dst, colMask) },
+	)
+	return (*sqlgen.RowFuture[*string])(fut)
+}
+
+// ReadRefundCols selects output columns of ReadRefund: OR the ReadRefundCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// sqlgen.ErrInvalidArgument.
+type ReadRefundCols uint64
+
+const (
+	ReadRefundColPublicID    ReadRefundCols = 1 << 0
+	ReadRefundColStatus      ReadRefundCols = 1 << 1
+	ReadRefundColAmountMinor ReadRefundCols = 1 << 2
+	ReadRefundColCurrency    ReadRefundCols = 1 << 3
+	ReadRefundColPayment     ReadRefundCols = 1 << 4
+	ReadRefundColSuborder    ReadRefundCols = 1 << 5
+	ReadRefundColsAll        ReadRefundCols = (1 << 6) - 1
+)
+
+type paramsReadRefund struct {
+	Suborders  sqlgen.Query
+	TenantID   int64
+	Refund     platform.PublicID
+	SelectCols ReadRefundCols
+}
+
+var descReadRefund = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:     "ReadRefund",
+	Package:  "paymentsdb",
+	StmtVerb: genrt.VerbSelect,
+	Segments: []string{"SELECT ", "\n", "FROM payments.refunds r\nJOIN payments.intents i ON i.tenant_id = r.tenant_id AND i.id = r.intent_id\nJOIN (", ") AS s\n  ON s.tenant_id = r.tenant_id AND s.suborder_id = r.suborder_id\nWHERE r.tenant_id = ", " AND r.public_id = ", "", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotSelectCols},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotQuery},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotSelectGuardHaving},
+	},
+	SelectColExprs: []string{"r.public_id", "r.status", "r.amount_minor", "i.currency", "i.public_id AS payment", "s.public_id AS suborder"},
+	ResultCols:     []string{"public_id", "status", "amount_minor", "currency", "payment", "suborder"},
+	NumSubs:        1,
+})
+
+func expandReadRefundParams(dst *[]any, dialect genrt.Dialect, p paramsReadRefund) error {
+	_ = dialect
+	_ = p
+	if err := genrt.CheckCols("paymentsdb.ReadRefund", uint64(p.SelectCols), uint64(ReadRefundColsAll)); err != nil {
+		return err
+	}
+	if err := genrt.AppendQueryArgs(&p.Suborders, dst, sqlEngine, "paymentsdb.ReadRefund", "Suborders"); err != nil {
+		return err
+	}
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.Refund)
+	return nil
+}
+
+func expandReadRefundArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandReadRefundParams(dst, dialect, params.(paramsReadRefund))
+}
+
+func computeReadRefundKey(p paramsReadRefund) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	colMask = uint64(p.SelectCols & ReadRefundColsAll)
+	if colMask == uint64(ReadRefundColsAll) {
+		colMask = 0
+	}
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 7
+	var d0 uint64
+	d0 = genrt.QueryShapeTag(p.Suborders)
+	vk := genrt.MakeVariantKey(descReadRefund.StmtID, colMask, flagMask, orderKey, d0)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// ReadRefundQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func ReadRefundQuery(suborders sqlgen.Query, tenantID int64, refund platform.PublicID, selectCols ...ReadRefundCols) sqlgen.Query {
+	p := paramsReadRefund{
+		Suborders:  suborders,
+		TenantID:   tenantID,
+		Refund:     refund,
+		SelectCols: genrt.OrCols(selectCols),
+	}
+	_, colMask, flagMask, _ := computeReadRefundKey(p)
+	var subsBuf [1]sqlgen.Query
+	subsBuf[0] = p.Suborders
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	return genrt.NewQuery(descReadRefund, in, p, expandReadRefundArgs)
+}
+
+func scanReadRefundRow(scanner interface{ Scan(...any) error }, dst *RefundRow, colMask uint64) error {
+	_ = colMask
+	var item RefundRow
+	var scanBuf [6]any
+	scanCount := 0
+	effMask := colMask
+	if effMask == 0 {
+		effMask = uint64(ReadRefundColsAll)
+	}
+	if (effMask & (1 << 0)) != 0 {
+		scanBuf[scanCount] = &item.PublicID
+		scanCount++
+	}
+	if (effMask & (1 << 1)) != 0 {
+		scanBuf[scanCount] = &item.Status
+		scanCount++
+	}
+	if (effMask & (1 << 2)) != 0 {
+		scanBuf[scanCount] = &item.AmountMinor
+		scanCount++
+	}
+	if (effMask & (1 << 3)) != 0 {
+		scanBuf[scanCount] = &item.Currency
+		scanCount++
+	}
+	if (effMask & (1 << 4)) != 0 {
+		scanBuf[scanCount] = &item.Payment
+		scanCount++
+	}
+	if (effMask & (1 << 5)) != 0 {
+		scanBuf[scanCount] = &item.Suborder
+		scanCount++
+	}
+	scanSlice := scanBuf[:scanCount]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) ReadRefund(ctx context.Context, suborders sqlgen.Query, tenantID int64, refund platform.PublicID, selectCols ...ReadRefundCols) (RefundRow, error) {
+	var zero RefundRow
+	p := paramsReadRefund{
+		Suborders:  suborders,
+		TenantID:   tenantID,
+		Refund:     refund,
+		SelectCols: genrt.OrCols(selectCols),
+	}
+	vk, colMask, flagMask, approxArgs := computeReadRefundKey(p)
+	_ = colMask
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
+	if err := expandReadRefundParams(argBuf, sqlDialect, p); err != nil {
+		return zero, err
+	}
+	var subsBuf [1]sqlgen.Query
+	subsBuf[0] = p.Suborders
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descReadRefund.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descReadRefund, &in, (*argBuf)...)
+	if err != nil {
+		return zero, err
+	}
+	var item RefundRow
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanReadRefundRow(sqlRow, &item, colMask))
+	_ = ms.Release()
+	if err != nil {
+		return zero, err
+	}
+	return item, nil
+}
+
+func (pl *Pipeline) ReadRefund(suborders sqlgen.Query, tenantID int64, refund platform.PublicID, selectCols ...ReadRefundCols) *sqlgen.RowFuture[RefundRow] {
+	p := paramsReadRefund{
+		Suborders:  suborders,
+		TenantID:   tenantID,
+		Refund:     refund,
+		SelectCols: genrt.OrCols(selectCols),
+	}
+	vk, colMask, flagMask, approxArgs := computeReadRefundKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandReadRefundParams(argBuf, sqlDialect, p)
+	var subsBuf [1]sqlgen.Query
+	subsBuf[0] = p.Suborders
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	fut := genrt.QueueRow(pl.p, descReadRefund.StmtID, descReadRefund, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *RefundRow) error { return scanReadRefundRow(rs, dst, colMask) },
+	)
+	return (*sqlgen.RowFuture[RefundRow])(fut)
+}
+
+type paramsEndRefund struct {
+	Status   string
+	TenantID int64
+	Refund   platform.PublicID
+}
+
+var descEndRefund = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:       "EndRefund",
+	Package:    "paymentsdb",
+	StmtVerb:   genrt.VerbInsert,
+	DataModCTE: true,
+	HoistWith:  true, WithSeg: 3, WithEnd: 455, WithMain: 456,
+	StaticSQL: "WITH a AS (\n  SELECT CAST($1 AS text) AS status\n), ended AS (\n  UPDATE payments.refunds r SET status = a.status, updated_at = statement_timestamp()\n  FROM a\n  WHERE r.tenant_id = $2 AND r.public_id = $3\n    AND r.status = 'requested'\n  RETURNING r.tenant_id, r.intent_id, r.amount_minor, r.status\n), moved AS (\n  UPDATE payments.intents i\n  SET version = i.version + 1, updated_at = statement_timestamp(),\n      refunded_minor = i.refunded_minor\n        - CASE e.status WHEN 'declined' THEN e.amount_minor ELSE 0 END\n  FROM ended e\n  WHERE i.tenant_id = e.tenant_id AND i.id = e.intent_id\n  RETURNING i.tenant_id, i.id, i.version, e.amount_minor, e.status\n)\nINSERT INTO payments.events (tenant_id, intent_id, sequence, kind, amount_minor)\nSELECT tenant_id, id, version,\n       CASE status WHEN 'declined' THEN 'refund_declined' ELSE 'refunded' END, amount_minor\nFROM moved",
+	Segments:  []string{"WITH a AS (\n  SELECT CAST(", " AS text) AS status\n), ended AS (\n  UPDATE payments.refunds r SET status = a.status, updated_at = statement_timestamp()\n  FROM a\n  WHERE r.tenant_id = ", " AND r.public_id = ", "\n    AND r.status = 'requested'\n  RETURNING r.tenant_id, r.intent_id, r.amount_minor, r.status\n), moved AS (\n  UPDATE payments.intents i\n  SET version = i.version + 1, updated_at = statement_timestamp(),\n      refunded_minor = i.refunded_minor\n        - CASE e.status WHEN 'declined' THEN e.amount_minor ELSE 0 END\n  FROM ended e\n  WHERE i.tenant_id = e.tenant_id AND i.id = e.intent_id\n  RETURNING i.tenant_id, i.id, i.version, e.amount_minor, e.status\n)\nINSERT INTO payments.events (tenant_id, intent_id, sequence, kind, amount_minor)\nSELECT tenant_id, id, version,\n       CASE status WHEN 'declined' THEN 'refund_declined' ELSE 'refunded' END, amount_minor\nFROM moved"},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+	},
+})
+
+func expandEndRefundParams(dst *[]any, dialect genrt.Dialect, p paramsEndRefund) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.Status)
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.Refund)
+	return nil
+}
+
+func computeEndRefundKey(p paramsEndRefund) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 7
+	vk := genrt.MakeVariantKey(descEndRefund.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+func (q *Queries) EndRefund(ctx context.Context, status string, tenantID int64, refund platform.PublicID) (sql.Result, error) {
+	p := paramsEndRefund{
+		Status:   status,
+		TenantID: tenantID,
+		Refund:   refund,
+	}
+	vk, colMask, flagMask, approxArgs := computeEndRefundKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
+	_ = expandEndRefundParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descEndRefund.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[2], sqlDialect, descEndRefund, &in, (*argBuf)...)
+}
+
+func (pl *Pipeline) EndRefund(status string, tenantID int64, refund platform.PublicID) *sqlgen.ExecFuture {
+	p := paramsEndRefund{
+		Status:   status,
+		TenantID: tenantID,
+		Refund:   refund,
+	}
+	vk, colMask, flagMask, approxArgs := computeEndRefundKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandEndRefundParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[genrt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[2]
+	}
+	fut := pl.p.QueueExec(descEndRefund.StmtID, descEndRefund, in, vk, slot, argBuf, expandErr)
+	return (*sqlgen.ExecFuture)(fut)
+}
+
 type ReceiveParams struct {
 	TenantID        int64
 	Provider        string
@@ -1534,7 +2010,7 @@ func (q *Queries) Classify(ctx context.Context, tenantID int64, provider string,
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descClassify.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[2], sqlDialect, descClassify, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descClassify.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[3], sqlDialect, descClassify, &in, (*argBuf)...)
 }
 
 func (pl *Pipeline) Classify(tenantID int64, provider string, event string) *sqlgen.ExecFuture {
@@ -1552,7 +2028,7 @@ func (pl *Pipeline) Classify(tenantID int64, provider string, event string) *sql
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[2]
+		slot = &pl.q.fastSlots[3]
 	}
 	fut := pl.p.QueueExec(descClassify.StmtID, descClassify, in, vk, slot, argBuf, expandErr)
 	return (*sqlgen.ExecFuture)(fut)
@@ -1687,7 +2163,7 @@ func (q *Queries) DeliveryOf(ctx context.Context, tenantID int64, provider strin
 		FlagMask: flagMask,
 	}
 	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descDeliveryOf.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[3]), sqlDialect, descDeliveryOf, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descDeliveryOf.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[4]), sqlDialect, descDeliveryOf, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -1716,7 +2192,7 @@ func (pl *Pipeline) DeliveryOf(tenantID int64, provider string, event string, se
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[3]
+		slot = &pl.q.fastSlots[4]
 	}
 	fut := genrt.QueueRow(pl.p, descDeliveryOf.StmtID, descDeliveryOf, in, vk, genrt.FastSlot(colMask, slot), argBuf, expandErr,
 		func(rs genrt.RowScanner, dst *DeliveryRow) error { return scanDeliveryOfRow(rs, dst, colMask) },
@@ -2103,6 +2579,497 @@ func (pl *Pipeline) Disputed(p DisputedParams) *sqlgen.SliceFuture[Dispute] {
 		func(rs genrt.RowScanner, dst *Dispute) error { return scanDisputedRow(rs, dst, colMask) },
 	)
 	return (*sqlgen.SliceFuture[Dispute])(fut)
+}
+
+// UnfinishedRefundsCols selects output columns of UnfinishedRefunds: OR the UnfinishedRefundsCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// sqlgen.ErrInvalidArgument.
+type UnfinishedRefundsCols uint64
+
+const (
+	UnfinishedRefundsColTenantID  UnfinishedRefundsCols = 1 << 0
+	UnfinishedRefundsColID        UnfinishedRefundsCols = 1 << 1
+	UnfinishedRefundsColPublicID  UnfinishedRefundsCols = 1 << 2
+	UnfinishedRefundsColPayment   UnfinishedRefundsCols = 1 << 3
+	UnfinishedRefundsColCreatedAt UnfinishedRefundsCols = 1 << 4
+	UnfinishedRefundsColBefore    UnfinishedRefundsCols = 1 << 5
+	UnfinishedRefundsColsAll      UnfinishedRefundsCols = (1 << 6) - 1
+)
+
+type UnfinishedRefundsParams struct {
+	Before       *time.Time
+	GraceUs      int64
+	AfterCreated time.Time
+	AfterTenant  int64
+	AfterID      int64
+	Limit        int64
+	SelectCols   UnfinishedRefundsCols
+}
+
+var descUnfinishedRefunds = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:        "UnfinishedRefunds",
+	Package:     "paymentsdb",
+	StmtVerb:    genrt.VerbSelect,
+	TopOrderBy:  true,
+	SortKeys:    []string{"r.created_at", "r.tenant_id", "r.id"},
+	SortKeyMods: []string{"", "", ""},
+	Segments:    []string{"SELECT ", "\n", "FROM (SELECT COALESCE(CAST(", " AS timestamptz), statement_timestamp()\n        - CAST(", " AS bigint) * interval '1 microsecond') AS before) AS w\nJOIN payments.refunds r ON r.created_at <= w.before\nJOIN payments.intents i ON i.tenant_id = r.tenant_id AND i.id = r.intent_id\nWHERE r.status = 'requested'\n  AND (r.created_at, r.tenant_id, r.id)\n        > (", ", ", ", ", ")\n", "ORDER BY r.created_at, r.tenant_id, r.id\nLIMIT ", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotSelectCols},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotSelectGuardHaving},
+		{Kind: genrt.SlotScalar},
+	},
+	SelectColExprs: []string{"r.tenant_id", "r.id", "r.public_id", "i.public_id AS payment", "r.created_at", "w.before"},
+})
+
+func expandUnfinishedRefundsParams(dst *[]any, dialect genrt.Dialect, p UnfinishedRefundsParams) error {
+	_ = dialect
+	_ = p
+	if err := genrt.CheckCols("paymentsdb.UnfinishedRefunds", uint64(p.SelectCols), uint64(UnfinishedRefundsColsAll)); err != nil {
+		return err
+	}
+	*dst = append(*dst, p.Before)
+	*dst = append(*dst, p.GraceUs)
+	*dst = append(*dst, p.AfterCreated)
+	*dst = append(*dst, p.AfterTenant)
+	*dst = append(*dst, p.AfterID)
+	*dst = append(*dst, p.Limit)
+	return nil
+}
+
+func expandUnfinishedRefundsArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandUnfinishedRefundsParams(dst, dialect, params.(UnfinishedRefundsParams))
+}
+
+func computeUnfinishedRefundsKey(p UnfinishedRefundsParams) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	colMask = uint64(p.SelectCols & UnfinishedRefundsColsAll)
+	if colMask != 0 {
+		colMask |= 0x20
+	}
+	if colMask == uint64(UnfinishedRefundsColsAll) {
+		colMask = 0
+	}
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 10
+	vk := genrt.MakeVariantKey(descUnfinishedRefunds.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// UnfinishedRefundsQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func UnfinishedRefundsQuery(p UnfinishedRefundsParams) sqlgen.Query {
+	_, colMask, flagMask, _ := computeUnfinishedRefundsKey(p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return genrt.NewQuery(descUnfinishedRefunds, in, p, expandUnfinishedRefundsArgs)
+}
+
+func scanUnfinishedRefundsRow(scanner interface{ Scan(...any) error }, dst *UnfinishedRefund, colMask uint64) error {
+	_ = colMask
+	var item UnfinishedRefund
+	var scanBuf [6]any
+	scanCount := 0
+	effMask := colMask
+	if effMask == 0 {
+		effMask = uint64(UnfinishedRefundsColsAll)
+	}
+	if (effMask & (1 << 0)) != 0 {
+		scanBuf[scanCount] = &item.TenantID
+		scanCount++
+	}
+	if (effMask & (1 << 1)) != 0 {
+		scanBuf[scanCount] = &item.ID
+		scanCount++
+	}
+	if (effMask & (1 << 2)) != 0 {
+		scanBuf[scanCount] = &item.PublicID
+		scanCount++
+	}
+	if (effMask & (1 << 3)) != 0 {
+		scanBuf[scanCount] = &item.Payment
+		scanCount++
+	}
+	if (effMask & (1 << 4)) != 0 {
+		scanBuf[scanCount] = &item.CreatedAt
+		scanCount++
+	}
+	if (effMask & (1 << 5)) != 0 {
+		scanBuf[scanCount] = &item.Before
+		scanCount++
+	}
+	scanSlice := scanBuf[:scanCount]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) UnfinishedRefunds(ctx context.Context, p UnfinishedRefundsParams) ([]UnfinishedRefund, error) {
+	return sqlgen.AppendTo(nil, q.UnfinishedRefundsSeq(ctx, p))
+}
+
+func (q *Queries) UnfinishedRefundsSeq(ctx context.Context, p UnfinishedRefundsParams) iter.Seq2[UnfinishedRefund, error] {
+	return func(yield func(UnfinishedRefund, error) bool) {
+		var zero UnfinishedRefund
+		vk, colMask, flagMask, approxArgs := computeUnfinishedRefundsKey(p)
+		_ = colMask
+		argBuf := genrt.AcquireArgsCap(approxArgs)
+		defer genrt.ReleaseArgs(argBuf)
+		if err := expandUnfinishedRefundsParams(argBuf, sqlDialect, p); err != nil {
+			yield(zero, err)
+			return
+		}
+		in := genrt.RenderInput{
+			ColMask:  colMask,
+			FlagMask: flagMask,
+		}
+		defer genrt.BeginParts(q.txCache, true).End()
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descUnfinishedRefunds.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descUnfinishedRefunds, &in, (*argBuf)...)
+		if err != nil {
+			yield(zero, err)
+			return
+		}
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		var item UnfinishedRefund
+		for sqlRows.Next() {
+			if err := scanUnfinishedRefundsRow(sqlRows, &item, colMask); err != nil {
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				yield(zero, err)
+				return
+			}
+			if !yield(item, nil) {
+				return
+			}
+		}
+		err = sqlRows.Err()
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		if err != nil {
+			yield(zero, err)
+		}
+	}
+}
+
+func (pl *Pipeline) UnfinishedRefunds(p UnfinishedRefundsParams) *sqlgen.SliceFuture[UnfinishedRefund] {
+	vk, colMask, flagMask, approxArgs := computeUnfinishedRefundsKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandUnfinishedRefundsParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	fut := genrt.QueueSlice(pl.p, descUnfinishedRefunds.StmtID, descUnfinishedRefunds, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *UnfinishedRefund) error {
+			return scanUnfinishedRefundsRow(rs, dst, colMask)
+		},
+	)
+	return (*sqlgen.SliceFuture[UnfinishedRefund])(fut)
+}
+
+// DeclinedRefundsCols selects output columns of DeclinedRefunds: OR the DeclinedRefundsCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// sqlgen.ErrInvalidArgument.
+type DeclinedRefundsCols uint64
+
+const (
+	DeclinedRefundsColTenantID DeclinedRefundsCols = 1 << 0
+	DeclinedRefundsColID       DeclinedRefundsCols = 1 << 1
+	DeclinedRefundsColPublicID DeclinedRefundsCols = 1 << 2
+	DeclinedRefundsColPayment  DeclinedRefundsCols = 1 << 3
+	DeclinedRefundsColsAll     DeclinedRefundsCols = (1 << 4) - 1
+)
+
+type DeclinedRefundsParams struct {
+	AfterTenant int64
+	AfterID     int64
+	Limit       int64
+	SelectCols  DeclinedRefundsCols
+}
+
+var descDeclinedRefunds = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:        "DeclinedRefunds",
+	Package:     "paymentsdb",
+	StmtVerb:    genrt.VerbSelect,
+	TopOrderBy:  true,
+	SortKeys:    []string{"r.tenant_id", "r.id"},
+	SortKeyMods: []string{"", ""},
+	Segments:    []string{"SELECT ", "\n", "FROM payments.refunds r\nJOIN payments.intents i ON i.tenant_id = r.tenant_id AND i.id = r.intent_id\nWHERE r.status = 'declined' AND r.resolution IS NULL\n  AND (r.tenant_id, r.id) > (", ", ", ")\n", "ORDER BY r.tenant_id, r.id\nLIMIT ", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotSelectCols},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotSelectGuardHaving},
+		{Kind: genrt.SlotScalar},
+	},
+	SelectColExprs: []string{"r.tenant_id", "r.id", "r.public_id", "i.public_id AS payment"},
+})
+
+func expandDeclinedRefundsParams(dst *[]any, dialect genrt.Dialect, p DeclinedRefundsParams) error {
+	_ = dialect
+	_ = p
+	if err := genrt.CheckCols("paymentsdb.DeclinedRefunds", uint64(p.SelectCols), uint64(DeclinedRefundsColsAll)); err != nil {
+		return err
+	}
+	*dst = append(*dst, p.AfterTenant)
+	*dst = append(*dst, p.AfterID)
+	*dst = append(*dst, p.Limit)
+	return nil
+}
+
+func expandDeclinedRefundsArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandDeclinedRefundsParams(dst, dialect, params.(DeclinedRefundsParams))
+}
+
+func computeDeclinedRefundsKey(p DeclinedRefundsParams) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	colMask = uint64(p.SelectCols & DeclinedRefundsColsAll)
+	if colMask == uint64(DeclinedRefundsColsAll) {
+		colMask = 0
+	}
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 7
+	vk := genrt.MakeVariantKey(descDeclinedRefunds.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// DeclinedRefundsQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func DeclinedRefundsQuery(p DeclinedRefundsParams) sqlgen.Query {
+	_, colMask, flagMask, _ := computeDeclinedRefundsKey(p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return genrt.NewQuery(descDeclinedRefunds, in, p, expandDeclinedRefundsArgs)
+}
+
+func scanDeclinedRefundsRow(scanner interface{ Scan(...any) error }, dst *DeclinedRefund, colMask uint64) error {
+	_ = colMask
+	var item DeclinedRefund
+	var scanBuf [4]any
+	scanCount := 0
+	effMask := colMask
+	if effMask == 0 {
+		effMask = uint64(DeclinedRefundsColsAll)
+	}
+	if (effMask & (1 << 0)) != 0 {
+		scanBuf[scanCount] = &item.TenantID
+		scanCount++
+	}
+	if (effMask & (1 << 1)) != 0 {
+		scanBuf[scanCount] = &item.ID
+		scanCount++
+	}
+	if (effMask & (1 << 2)) != 0 {
+		scanBuf[scanCount] = &item.PublicID
+		scanCount++
+	}
+	if (effMask & (1 << 3)) != 0 {
+		scanBuf[scanCount] = &item.Payment
+		scanCount++
+	}
+	scanSlice := scanBuf[:scanCount]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) DeclinedRefunds(ctx context.Context, p DeclinedRefundsParams) ([]DeclinedRefund, error) {
+	return sqlgen.AppendTo(nil, q.DeclinedRefundsSeq(ctx, p))
+}
+
+func (q *Queries) DeclinedRefundsSeq(ctx context.Context, p DeclinedRefundsParams) iter.Seq2[DeclinedRefund, error] {
+	return func(yield func(DeclinedRefund, error) bool) {
+		var zero DeclinedRefund
+		vk, colMask, flagMask, approxArgs := computeDeclinedRefundsKey(p)
+		_ = colMask
+		argBuf := genrt.AcquireArgsCap(approxArgs)
+		defer genrt.ReleaseArgs(argBuf)
+		if err := expandDeclinedRefundsParams(argBuf, sqlDialect, p); err != nil {
+			yield(zero, err)
+			return
+		}
+		in := genrt.RenderInput{
+			ColMask:  colMask,
+			FlagMask: flagMask,
+		}
+		defer genrt.BeginParts(q.txCache, true).End()
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descDeclinedRefunds.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descDeclinedRefunds, &in, (*argBuf)...)
+		if err != nil {
+			yield(zero, err)
+			return
+		}
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		var item DeclinedRefund
+		for sqlRows.Next() {
+			if err := scanDeclinedRefundsRow(sqlRows, &item, colMask); err != nil {
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				yield(zero, err)
+				return
+			}
+			if !yield(item, nil) {
+				return
+			}
+		}
+		err = sqlRows.Err()
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		if err != nil {
+			yield(zero, err)
+		}
+	}
+}
+
+func (pl *Pipeline) DeclinedRefunds(p DeclinedRefundsParams) *sqlgen.SliceFuture[DeclinedRefund] {
+	vk, colMask, flagMask, approxArgs := computeDeclinedRefundsKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandDeclinedRefundsParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	fut := genrt.QueueSlice(pl.p, descDeclinedRefunds.StmtID, descDeclinedRefunds, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *DeclinedRefund) error { return scanDeclinedRefundsRow(rs, dst, colMask) },
+	)
+	return (*sqlgen.SliceFuture[DeclinedRefund])(fut)
+}
+
+type paramsHolderOf struct {
+	Suborder sqlgen.Query
+	TenantID int64
+}
+
+var descHolderOf = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:     "HolderOf",
+	Package:  "paymentsdb",
+	StmtVerb: genrt.VerbSelect,
+	Segments: []string{"SELECT i.checkout_reference AS holder\n", "FROM (", ") AS s\nJOIN payments.intents i ON i.tenant_id = s.tenant_id AND i.order_id = s.order_id\nWHERE i.tenant_id = ", "", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotQuery},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotSelectGuardHaving},
+	},
+	NumSubs: 1,
+})
+
+func expandHolderOfParams(dst *[]any, dialect genrt.Dialect, p paramsHolderOf) error {
+	_ = dialect
+	_ = p
+	if err := genrt.AppendQueryArgs(&p.Suborder, dst, sqlEngine, "paymentsdb.HolderOf", "Suborder"); err != nil {
+		return err
+	}
+	*dst = append(*dst, p.TenantID)
+	return nil
+}
+
+func expandHolderOfArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandHolderOfParams(dst, dialect, params.(paramsHolderOf))
+}
+
+func computeHolderOfKey(p paramsHolderOf) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 6
+	var d0 uint64
+	d0 = genrt.QueryShapeTag(p.Suborder)
+	vk := genrt.MakeVariantKey(descHolderOf.StmtID, colMask, flagMask, orderKey, d0)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// HolderOfQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func HolderOfQuery(suborder sqlgen.Query, tenantID int64) sqlgen.Query {
+	p := paramsHolderOf{
+		Suborder: suborder,
+		TenantID: tenantID,
+	}
+	_, colMask, flagMask, _ := computeHolderOfKey(p)
+	var subsBuf [1]sqlgen.Query
+	subsBuf[0] = p.Suborder
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	return genrt.NewQuery(descHolderOf, in, p, expandHolderOfArgs)
+}
+
+type paramsRefundedOf struct {
+	TenantID int64
+	Refund   platform.PublicID
+}
+
+var descRefundedOf = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:      "RefundedOf",
+	Package:   "paymentsdb",
+	StmtVerb:  genrt.VerbSelect,
+	StaticSQL: "SELECT r.tenant_id, r.public_id AS refund, r.suborder_id, r.amount_minor,\n       i.public_id AS payment\nFROM payments.refunds r\nJOIN payments.intents i ON i.tenant_id = r.tenant_id AND i.id = r.intent_id\nWHERE r.tenant_id = $1 AND r.public_id = $2\n  AND r.status = 'refunded'",
+	Segments:  []string{"SELECT r.tenant_id, r.public_id AS refund, r.suborder_id, r.amount_minor,\n       i.public_id AS payment\n", "FROM payments.refunds r\nJOIN payments.intents i ON i.tenant_id = r.tenant_id AND i.id = r.intent_id\nWHERE r.tenant_id = ", " AND r.public_id = ", "\n  AND r.status = 'refunded'", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotSelectGuardHaving},
+	},
+})
+
+func expandRefundedOfParams(dst *[]any, dialect genrt.Dialect, p paramsRefundedOf) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.Refund)
+	return nil
+}
+
+func expandRefundedOfArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandRefundedOfParams(dst, dialect, params.(paramsRefundedOf))
+}
+
+func computeRefundedOfKey(p paramsRefundedOf) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 6
+	vk := genrt.MakeVariantKey(descRefundedOf.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// RefundedOfQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func RefundedOfQuery(tenantID int64, refund platform.PublicID) sqlgen.Query {
+	p := paramsRefundedOf{
+		TenantID: tenantID,
+		Refund:   refund,
+	}
+	_, colMask, flagMask, _ := computeRefundedOfKey(p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return genrt.NewQuery(descRefundedOf, in, p, expandRefundedOfArgs)
 }
 
 type paramsCheckoutOf struct {

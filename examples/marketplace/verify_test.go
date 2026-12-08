@@ -59,8 +59,15 @@ var composed = map[string]map[string]string{
 	"catalog": {
 		"ProductMatches": "InCategories and WithAttributes together are two slots (search tests)",
 	},
+	"fulfillment": {
+		"Open":       "composes payments.CaptureOf and orders.Suborders (app tests)",
+		"Step":       "composes orders.SuborderNamed (app tests)",
+		"ShipmentOf": "composes orders.SuborderNamed (app tests)",
+		"Overdue":    "composes orders.Suborders (app tests)",
+	},
 	"ledger": {
-		"PostCapture": "composes payments.CaptureOf and orders.SellerTotals (ledger tests)",
+		"PostCapture": "composes payments.CaptureOf and orders.Suborders (ledger tests)",
+		"PostRefund":  "composes payments.RefundedOf (app tests)",
 	},
 	"orders": {
 		"PutLine":    "composes sellers.PublishedOffers (app tests)",
@@ -73,7 +80,9 @@ var composed = map[string]map[string]string{
 			"(app tests)",
 	},
 	"payments": {
-		"Open": "composes orders.PlacedOrder (app tests)",
+		"Open":       "composes orders.PlacedOrder (app tests)",
+		"OpenRefund": "composes orders.SuborderNamed (app tests)",
+		"ReadRefund": "composes orders.Suborders (app tests)",
 	},
 	"pricing": {
 		"EndOpenPrices":   "composes the asking prices of sellers.PriceHistory (pricing tests)",

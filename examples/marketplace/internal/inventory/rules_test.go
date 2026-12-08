@@ -89,7 +89,9 @@ func TestBackorders(t *testing.T) {
 	}
 
 	commit := func() error {
-		return w.write(func(o inventory.Ops) { get(o.Commit("buyer", 2))(t) })
+		return w.write(func(o inventory.Ops) {
+			get(o.Commit(inventory.Holder("buyer").Query(), sl[0]))(t)
+		})
 	}
 	if err := commit(); refusal(err) != inventory.NothingToCommit {
 		t.Fatalf("shipping a backorder before it arrives: %v", err)
@@ -148,7 +150,7 @@ func TestRefusals(t *testing.T) {
 			t.Errorf("%s: refusal %v (%v), want %v", name, got, c.err, c.want)
 		}
 	}
-	if _, err := w.settle(t, "nobody", true, 1); refusal(err) != inventory.NothingToCommit {
+	if _, err := w.settle(t, "nobody", true, sl[0]); refusal(err) != inventory.NothingToCommit {
 		t.Errorf("shipping nothing: %v", err)
 	}
 	// receiving what the catalog or the seller do not know is a foreign key violation
@@ -197,8 +199,8 @@ func TestTheLedgerExplainsEveryChange(t *testing.T) {
 		func(o inventory.Ops) { get(o.Adjust(k.variant, k.seller, -2, w.ref("count")))(t) },
 		func(o inventory.Ops) { o.Reserve(holder(t, "a"), w.soon(), given(t, w.line(0, 0, 3))) },
 		func(o inventory.Ops) { o.Reserve(holder(t, "b"), w.soon(), given(t, w.line(0, 0, 2))) },
-		func(o inventory.Ops) { o.Release(inventory.Holder("b").Query()) },
-		func(o inventory.Ops) { get(o.Commit("a", 1))(t) },
+		func(o inventory.Ops) { o.Release(inventory.Holder("b").Query(), inventory.EverySeller) },
+		func(o inventory.Ops) { get(o.Commit(inventory.Holder("a").Query(), k.seller))(t) },
 		func(o inventory.Ops) { o.Reserve(holder(t, "c"), w.soon(), given(t, w.line(0, 0, 1))) },
 	}
 	for _, step := range steps {

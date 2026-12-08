@@ -165,6 +165,24 @@ func (a advancing) Advance(ctx context.Context, tenant platform.TenantID,
 	return in, err
 }
 
+func (a advancing) AdvanceRefund(ctx context.Context, tenant platform.TenantID,
+	id platform.PublicID) (payments.Refund, error) {
+	status := a.m.refundStatus(a.t, id)
+	if r := a.runs[id]; r.pending != nil && status == string(payments.RefundRequested) {
+		r.pending(a.m, a.t, r.id)
+	}
+	if err := a.at(ctx, id, "entering "+status); err != nil {
+		return payments.Refund{}, err
+	}
+	got, err := a.m.through(provider{a.harness}).AdvanceRefund(ctx, tenant, id)
+	if err == nil {
+		if err := a.at(ctx, id, "recorded "+string(got.Status)); err != nil {
+			return payments.Refund{}, err
+		}
+	}
+	return got, err
+}
+
 // provider is the market's fake with the points around its calls.
 type provider struct{ *harness }
 
@@ -200,6 +218,18 @@ func (p provider) Void(ctx context.Context, key string,
 	id platform.PublicID) (payments.Report, error) {
 	return p.around(ctx, id, fakepay.Void, func() (payments.Report, error) {
 		return p.m.fake.Void(ctx, key, id)
+	})
+}
+
+// Refund's points are the refund's, which the key names.
+func (p provider) Refund(ctx context.Context, key string, id platform.PublicID,
+	amount orders.Money) (payments.Report, error) {
+	refund, err := platform.ParsePublicID(strings.TrimPrefix(key, "refund:"))
+	if err != nil {
+		return payments.Report{}, err
+	}
+	return p.around(ctx, refund, fakepay.Refund, func() (payments.Report, error) {
+		return p.m.fake.Refund(ctx, key, id, amount)
 	})
 }
 
@@ -242,6 +272,56 @@ func stopsOf(s *scenario, random *rand.Rand) [][]string {
 	return all
 }
 
+// restart starts one worker after another, stopping each at the next point of every run that has
+// one left, and then has the last one end every workflow (id is its id, end waits for it and
+// want is what it must end with).
+func restart(t *testing.T, m *market, h *harness, runs []*run, id func(*run) string,
+	end func(*Worker, *run) (string, error), want func(*run) string) {
+	t.Helper()
+	m.fake.Script(h.fault)
+	name := func(r *run) string { return fmt.Sprintf("%s, stopped at %q", r.name, r.stops) }
+
+	for worker := 1; ; worker++ {
+		var stopping []*run
+		for _, r := range runs {
+			r.reached, r.waiting = make(chan struct{}), false
+			if len(r.stops) > 0 {
+				stopping = append(stopping, r)
+			}
+		}
+		w := m.start(t, advancing{harness: h})
+		if len(stopping) == 0 {
+			for _, r := range runs {
+				got, err := end(w, r)
+				if err != nil || got != want(r) {
+					t.Errorf("%s: the workflow ended %q, %v", r.name, got, err)
+					t.FailNow() // the others would each be waited for in vain
+				}
+			}
+			return
+		}
+		timeout, cancel := context.WithTimeout(ctx, patience)
+		for _, r := range stopping {
+			select {
+			case <-r.reached:
+			case <-timeout.Done():
+				t.Fatalf("worker %d never reached %s", worker, name(r))
+			}
+		}
+		cancel()
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range stopping {
+			// interrupted, not cancelled and not failed: the next worker's to take up
+			if got := m.workflowStatus(t, id(r)); got != "PENDING" {
+				t.Fatalf("%s: the workflow of a stopped worker is %s", name(r), got)
+			}
+			r.stops = r.stops[1:]
+		}
+	}
+}
+
 // Whatever step boundary a worker is stopped at, the next one takes the payment to the state an
 // uninterrupted one would: the same events, the same effects on the order, its stock and coupon,
 // and at most one capture. All orders share the workers, so their workflows are also concurrent
@@ -269,49 +349,11 @@ func TestAPaymentSurvivesAWorkerStoppedAnywhere(t *testing.T) {
 		}
 		h.runs[id] = r
 	}
-	m.fake.Script(h.fault)
-	name := func(r *run) string { return fmt.Sprintf("%s, stopped at %q", r.name, r.stops) }
-
-	for worker := 1; ; worker++ {
-		var stopping []*run
-		for _, r := range runs {
-			r.reached, r.waiting = make(chan struct{}), false
-			if len(r.stops) > 0 {
-				stopping = append(stopping, r)
-			}
-		}
-		w := m.start(t, advancing{harness: h})
-		if len(stopping) == 0 {
-			for _, r := range runs {
-				got, err := ended(w, payments.WorkflowID(m.Tenant, r.id))
-				if err != nil || got != r.last() {
-					t.Errorf("%s: the workflow ended %q, %v; %+v", r.name, got, err,
-						m.state(t, r.id))
-					t.FailNow() // the others would each be waited for in vain
-				}
-			}
-			break
-		}
-		timeout, cancel := context.WithTimeout(ctx, patience)
-		for _, r := range stopping {
-			select {
-			case <-r.reached:
-			case <-timeout.Done():
-				t.Fatalf("worker %d never reached %s; it is %+v", worker, name(r), m.state(t, r.id))
-			}
-		}
-		cancel()
-		if err := w.Close(); err != nil {
-			t.Fatal(err)
-		}
-		for _, r := range stopping {
-			// interrupted, not cancelled and not failed: the next worker's to take up
-			if got := m.workflowStatus(t, payments.WorkflowID(m.Tenant, r.id)); got != "PENDING" {
-				t.Fatalf("%s: the workflow of a stopped worker is %s", name(r), got)
-			}
-			r.stops = r.stops[1:]
-		}
-	}
+	restart(t, m, h, runs, func(r *run) string { return payments.WorkflowID(m.Tenant, r.id) },
+		func(w *Worker, r *run) (string, error) {
+			got, err := ended(w, payments.WorkflowID(m.Tenant, r.id))
+			return string(got), err
+		}, func(r *run) string { return string(r.last()) })
 
 	for _, r := range runs {
 		captured := strings.HasSuffix(r.history, " captured")
@@ -328,6 +370,82 @@ func TestAPaymentSurvivesAWorkerStoppedAnywhere(t *testing.T) {
 		}
 		if n := len(m.fake.Captures(r.id)); n > 1 || captured != (n == 1) {
 			t.Errorf("%s: %d captures", r.name, n)
+		}
+	}
+}
+
+var asked = points("entering requested", "calling refund", "answered refund")
+
+var refundScenarios = []scenario{
+	{name: "refunded", path: join(asked, points("recorded refunded")),
+		history: "refunded"},
+	{name: "refunded through unanswered calls", path: join(asked, points("recorded refunded")),
+		faults: map[fakepay.Op][]fakepay.Fault{
+			fakepay.Refund: {fakepay.Unreachable, fakepay.Lost}},
+		history: "refunded"},
+	{name: "refund declined", path: join(asked, points("recorded declined")),
+		faults:  map[fakepay.Op][]fakepay.Fault{fakepay.Refund: {fakepay.Decline}},
+		history: "refund_declined"},
+	{name: "pending, then returned", path: join(asked, points("recorded refunded")),
+		faults: map[fakepay.Op][]fakepay.Fault{fakepay.Refund: {fakepay.Pend}},
+		pending: func(m *market, _ testing.TB, id platform.PublicID) {
+			m.fake.ResolveRefunds(id, true)
+		},
+		history: "refunded"},
+}
+
+// Whatever step boundary a worker is stopped at, the next one ends the refund as an uninterrupted
+// one would: the money returned at most once, one event, one journal.
+func TestARefundSurvivesAWorkerStoppedAnywhere(t *testing.T) {
+	t.Parallel()
+	m := newMarket(t)
+	h := &harness{m: m, t: t, runs: map[platform.PublicID]*run{}}
+	random := rand.New(rand.NewPCG(3, 4))
+	var runs []*run
+	for i := range refundScenarios {
+		for _, stops := range stopsOf(&refundScenarios[i], random) {
+			runs = append(runs, &run{scenario: &refundScenarios[i], stops: stops,
+				faults: map[fakepay.Op][]fakepay.Fault{}})
+		}
+	}
+	refunds := map[*run]platform.PublicID{}
+	for i, canceled := range m.canceled(t, len(runs)) {
+		r := runs[i]
+		r.id, refunds[r] = canceled.payment, canceled.refund
+		for op, faults := range r.scenario.faults {
+			r.faults[op] = slices.Clone(faults)
+		}
+		// the provider names the payment, the points of a run the refund
+		h.runs[canceled.payment], h.runs[canceled.refund] = r, r
+	}
+	status := func(r *run) string {
+		if r.history == "refunded" {
+			return string(payments.RefundDone)
+		}
+		return string(payments.RefundDeclined)
+	}
+	id := func(r *run) string { return payments.RefundWorkflowID(m.Tenant, refunds[r]) }
+	restart(t, m, h, runs, id, func(w *Worker, r *run) (string, error) {
+		got, err := endedAs[payments.RefundStatus](w, id(r))
+		return string(got), err
+	}, status)
+
+	for _, r := range runs {
+		want := state{payment: "captured", order: "paid", holds: "released",
+			history:  "created authorized capture_started captured refund_requested " + r.history,
+			journals: 1, booked: due}
+		returned := 0
+		if r.history == "refunded" {
+			want.journals, want.booked, returned = 2, 0, 1
+		}
+		if got := m.state(t, r.id); got != want {
+			t.Errorf("%s: %+v, want %+v", r.name, got, want)
+		}
+		if got := m.refundStatus(t, refunds[r]); got != status(r) {
+			t.Errorf("%s: the refund is %s", r.name, got)
+		}
+		if n := len(m.fake.Refunds(r.id)); n != returned {
+			t.Errorf("%s: the money was returned %d times", r.name, n)
 		}
 	}
 }

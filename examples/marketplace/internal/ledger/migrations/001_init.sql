@@ -36,7 +36,7 @@ CREATE TABLE ledger.journals (
     id        bigint      GENERATED ALWAYS AS IDENTITY,
     -- the idempotency key of the fact: its kind and the id of what happened
     reference text        NOT NULL,
-    kind      text        NOT NULL CHECK (kind IN ('capture')),
+    kind      text        NOT NULL CHECK (kind IN ('capture', 'refund')),
     posted_at timestamptz NOT NULL DEFAULT statement_timestamp(),
     PRIMARY KEY (tenant_id, id),
     UNIQUE (tenant_id, reference),
@@ -69,6 +69,8 @@ CREATE TABLE ledger.postings (
         (seller_id IS NOT NULL) = (debit IN ('seller_pending', 'seller_available')
             OR credit IN ('seller_pending', 'seller_available')))
 );
+-- What the capture of a suborder posted, which its refund reverses.
+CREATE INDEX postings_by_suborder ON ledger.postings (tenant_id, suborder_id);
 -- The two halves of a balance.
 CREATE INDEX postings_by_debit ON ledger.postings (tenant_id, debit, seller_id)
     INCLUDE (amount_minor);

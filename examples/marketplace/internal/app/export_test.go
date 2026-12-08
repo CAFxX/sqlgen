@@ -6,6 +6,9 @@ import (
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 )
 
+// CancelOverdue is what Sweep does with one shipment it found past its time.
+var CancelOverdue = (*Fulfillment).cancelOverdue
+
 // QueueCheckout queues the script of Checkout on p, for a test that measures its statements, and
 // returns the read of the order placed under the request's key.
 func QueueCheckout(p *sqlgen.Pipeline, tenant platform.TenantID, buyer int64,

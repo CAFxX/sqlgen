@@ -102,6 +102,47 @@ func (m *market) write(t testing.TB, queue func(p *sqlgen.Pipeline) error) {
 	}
 }
 
+// refunding is a canceled order: its payment and the refund of its one suborder.
+type refunding struct{ payment, refund platform.PublicID }
+
+// canceled is n orders, paid and then canceled by their seller: each refund's workflow is
+// enqueued.
+func (m *market) canceled(t testing.TB, n int) []refunding {
+	t.Helper()
+	all := make([]refunding, n)
+	ful := app.NewFulfillment(m.db)
+	for i, id := range m.orders(t, n) {
+		for status := payments.Status(""); status != payments.Captured; {
+			status = get(m.pay.Advance(ctx, m.Tenant, id))(t).Status
+		}
+		var suborder platform.PublicID
+		if err := m.super.QueryRow(`SELECT s.public_id FROM payments.intents i
+			JOIN orders.suborders s ON s.tenant_id = i.tenant_id AND s.order_id = i.order_id
+			WHERE i.tenant_id = $1 AND i.public_id = $2`, m.Tenant,
+			id).Scan(&suborder); err != nil {
+			t.Fatal(err)
+		}
+		get(ful.Cancel(ctx, m.Tenant, m.Seller, suborder))(t)
+		all[i].payment = id
+		if err := m.super.QueryRow(`SELECT public_id FROM payments.refunds
+			WHERE tenant_id = $1 AND reference = 'cancel:' || $2`, m.Tenant,
+			suborder.String()).Scan(&all[i].refund); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return all
+}
+
+// refundStatus is where a refund stands.
+func (m *market) refundStatus(t testing.TB, id platform.PublicID) (status string) {
+	t.Helper()
+	if err := m.super.QueryRow(`SELECT status FROM payments.refunds
+		WHERE tenant_id = $1 AND public_id = $2`, m.Tenant, id).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	return status
+}
+
 // order checks out one unit, with the coupon, for a new buyer: its payment's workflow is enqueued.
 func (m *market) order(t testing.TB) platform.PublicID {
 	t.Helper()
@@ -161,8 +202,8 @@ type state struct {
 	payment, order, history string
 	holds                   string // the statuses of the order's reservations
 	couponReturned          bool
-	journals                int   // capture journals of the payment in the ledger
-	booked                  int64 // the money their postings hold
+	journals                int   // journals of the payment's capture and refunds in the ledger
+	booked                  int64 // the money the ledger holds for them
 }
 
 func (m *market) state(t testing.TB, id platform.PublicID) (s state) {
@@ -175,10 +216,16 @@ func (m *market) state(t testing.TB, id platform.PublicID) (s state) {
 			(SELECT bool_and(r.returned_at IS NOT NULL) FROM pricing.redemptions r
 				WHERE r.tenant_id = i.tenant_id AND r.reference = i.checkout_reference),
 			(SELECT count(*) FROM ledger.journals j WHERE j.tenant_id = i.tenant_id
-				AND j.reference = 'capture:' || i.public_id),
-			(SELECT COALESCE(sum(p.amount_minor), 0) FROM ledger.journals j
+				AND j.reference IN (SELECT 'capture:' || i.public_id UNION ALL
+					SELECT 'refund:' || r.public_id FROM payments.refunds r
+					WHERE r.tenant_id = i.tenant_id AND r.intent_id = i.id)),
+			(SELECT COALESCE(sum(CASE WHEN p.debit = 'clearing' THEN p.amount_minor
+					ELSE -p.amount_minor END), 0) FROM ledger.journals j
 				JOIN ledger.postings p ON p.tenant_id = j.tenant_id AND p.journal_id = j.id
-				WHERE j.tenant_id = i.tenant_id AND j.reference = 'capture:' || i.public_id)
+				WHERE j.tenant_id = i.tenant_id
+					AND j.reference IN (SELECT 'capture:' || i.public_id UNION ALL
+						SELECT 'refund:' || r.public_id FROM payments.refunds r
+						WHERE r.tenant_id = i.tenant_id AND r.intent_id = i.id))
 		FROM payments.intents i JOIN orders.orders o
 			ON o.tenant_id = i.tenant_id AND o.id = i.order_id
 		WHERE i.tenant_id = $1 AND i.public_id = $2`, m.Tenant, id).Scan(&s.payment, &s.order,
@@ -213,9 +260,13 @@ func (m *market) start(t testing.TB, p Payments, configure ...func(*Config)) *Wo
 	return w
 }
 
-// ended waits for the workflow to end and returns what it ended with.
+// ended waits for the workflow of a payment to end and returns what it ended with.
 func ended(w *Worker, workflow string) (payments.Status, error) {
-	h, err := dbos.RetrieveWorkflow[payments.Status](w.dbos, workflow)
+	return endedAs[payments.Status](w, workflow)
+}
+
+func endedAs[T ~string](w *Worker, workflow string) (T, error) {
+	h, err := dbos.RetrieveWorkflow[T](w.dbos, workflow)
 	if err != nil {
 		return "", err
 	}

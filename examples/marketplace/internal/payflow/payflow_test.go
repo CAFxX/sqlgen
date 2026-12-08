@@ -18,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/app"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/orders"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/payments"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/payments/fakepay"
@@ -103,7 +104,7 @@ func TestANotificationWakesAWaitingWorkflowAfterARestart(t *testing.T) {
 			t.Fatalf("%v left of a window of %v", of, orders.PaymentWindow)
 		}
 		got := slices.Sorted(maps.Keys(recorded))
-		if !slices.Equal(got, []string{"Left", "Status", "Version"}) {
+		if !slices.Equal(got, []string{"Final", "Left", "Status", "Version"}) {
 			t.Fatalf("an attempt recorded %v", recorded)
 		}
 	}
@@ -198,9 +199,19 @@ func TestAWorkflowToldTheWrongThingChangesNothing(t *testing.T) {
 	}
 	enqueue("another tenant's", payments.WorkflowInputVersion, other)
 	enqueue("another version", payments.WorkflowInputVersion+1, m.Tenant)
+	refund := func(workflow string, version int, tenant platform.TenantID) {
+		m.exec(t, `SELECT dbos.enqueue_workflow(workflow_name => $1, queue_name => $2,
+				positional_args => ARRAY[json_build_object('v', $3::int, 'tenant', $4::bigint,
+					'refund', $5::uuid)], workflow_id => $6)`, payments.RefundWorkflowName,
+			payments.QueueName, version, tenant, id, workflow)
+	}
+	refund("a refund there is none of", payments.WorkflowInputVersion, m.Tenant)
+	refund("a refund of another version", payments.WorkflowInputVersion+1, m.Tenant)
 	w := m.start(t, nil)
 	for workflow, why := range map[string]string{"another tenant's": "has no payment",
-		"another version": "input of version 2"} {
+		"another version":             "input of version 2",
+		"a refund there is none of":   "has no refund",
+		"a refund of another version": "input of version 2"} {
 		if _, err := ended(w, workflow); err == nil || !strings.Contains(err.Error(), why) {
 			t.Errorf("%s: ended with %v", workflow, err)
 		}
@@ -243,6 +254,8 @@ func TestStartRefusesWhatItCannotRunOn(t *testing.T) {
 		}
 	}
 	for name, cfg := range map[string]Config{
+		"a control plane without its sweep": {ExecutorID: "w",
+			Control: d.Platform(t, platform.RoleOperator)},
 		"no executor id":    {},
 		"negative poll":     {ExecutorID: "w", Poll: -1},
 		"negative attempts": {ExecutorID: "w", Attempts: -1},
@@ -301,7 +314,7 @@ func TestAttemptsTakeTurns(t *testing.T) {
 			var all sync.WaitGroup
 			for range attempts {
 				all.Go(func() {
-					at, err := w.attempt(t.Context(), payments.WorkflowInput{})
+					at, err := w.attempt(t.Context(), w.paying(payments.WorkflowInput{}))
 					if err != nil || at.Left != time.Second {
 						t.Errorf("found %+v, %v", at, err)
 					}
@@ -318,7 +331,7 @@ func TestAttemptsTakeTurns(t *testing.T) {
 			stopping, stop := context.WithCancel(t.Context())
 			stopped := make(chan error)
 			go func() {
-				_, err := w.attempt(stopping, payments.WorkflowInput{})
+				_, err := w.attempt(stopping, w.paying(payments.WorkflowInput{}))
 				stopped <- err
 			}()
 			synctest.Wait()
@@ -456,5 +469,27 @@ func TestTwoWorkersOfOneExecutorTakeTheMoneyOnce(t *testing.T) {
 	}
 	if n := len(m.fake.Captures(id)); n != 1 {
 		t.Fatalf("%d captures", n)
+	}
+}
+
+// What a pass could not settle is logged as what it is, at Error when a person has to look.
+func TestFindingsSayWhatTheyAreAbout(t *testing.T) {
+	t.Parallel()
+	var out strings.Builder
+	w := &Worker{cfg: Config{Logger: slog.New(slog.NewTextHandler(&out, nil))}}
+	id := platform.PublicID{1}
+	for says, f := range map[string]app.Finding{
+		`level=WARN msg="payflow: a payment is not ended"`:    {Payment: id},
+		`level=ERROR msg="payflow: a payment needs a person"`: {Status: payments.Capturing},
+		`level=WARN msg="payflow: a refund is not ended"`:     {Payment: id, Refund: id},
+		`level=ERROR msg="payflow: a refund needs a person"`: {Refund: id,
+			RefundStatus: payments.RefundDeclined},
+		`level=WARN msg="payflow: an overdue shipment was not canceled"`: {Suborder: id},
+	} {
+		out.Reset()
+		w.report(context.Background())(f)
+		if !strings.Contains(out.String(), says) {
+			t.Errorf("%+v logged %q, want %s", f, out.String(), says)
+		}
 	}
 }

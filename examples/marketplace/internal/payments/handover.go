@@ -26,7 +26,22 @@ type WorkflowInput struct {
 	Payment platform.PublicID `json:"payment"`
 }
 
-// WorkflowInputVersion is the Version of the input Ops.HandOver writes.
+// RefundWorkflowName is the workflow of a refund, on the same queue: Ops.OpenRefund enqueues it.
+const RefundWorkflowName = "marketplace.refund"
+
+// RefundWorkflowInput is all the workflow of a refund is told, as WorkflowInput.
+type RefundWorkflowInput struct {
+	Version int               `json:"v"`
+	Tenant  platform.TenantID `json:"tenant"`
+	Refund  platform.PublicID `json:"refund"`
+}
+
+// RefundWorkflowID is the id of the workflow of a refund: one per refund.
+func RefundWorkflowID(tenant platform.TenantID, refund platform.PublicID) string {
+	return fmt.Sprintf("refund:%d:%v", tenant, refund)
+}
+
+// WorkflowInputVersion is the Version of the inputs Ops.HandOver and Ops.OpenRefund write.
 const WorkflowInputVersion = 1
 
 // WorkflowID is the id of the workflow of a payment: one per payment, so that enqueuing it again
