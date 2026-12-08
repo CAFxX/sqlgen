@@ -1,9 +1,7 @@
 package integration
 
-// Measures real network turns. A "turn" is a Read from the socket that follows a Write: the client sent
-// something and then had to wait for the server. Pipelined messages written back to back are one turn,
-// however many statements they carry. The counter wraps the pgx connection's dial function, so it sees
-// every byte the driver exchanges with the server and nothing else.
+// Measures real network turns (testdb.CountTurns). The counter wraps the pgx connection's dial function, so it
+// sees every byte the driver exchanges with the server and nothing else.
 
 import (
 	"bytes"
@@ -11,6 +9,7 @@ import (
 	"database/sql"
 	"fmt"
 	"net"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,17 +18,9 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/CAFxX/sqlgen/integration/pgq"
+	"github.com/CAFxX/sqlgen/internal/testdb"
 	"github.com/CAFxX/sqlgen/pgxwire"
 )
-
-type turnConn struct {
-	net.Conn
-	delay  time.Duration // simulated network round-trip time, paid once per turn
-	turns  *atomic.Int64
-	wrote  atomic.Bool
-	writes *atomic.Int64
-	snoops []*snoop
-}
 
 // snoop counts the Writes carrying needle on the connections of the pools it is given to: tests use it to
 // assert that a statement's text never went over the wire.
@@ -40,48 +31,52 @@ type snoop struct {
 
 func newSnoop(needle string) *snoop { return &snoop{needle: []byte(needle)} }
 
-func (c *turnConn) Write(p []byte) (int, error) {
+type snoopConn struct {
+	net.Conn
+	snoops []*snoop
+}
+
+func (c snoopConn) Write(p []byte) (int, error) {
 	for _, s := range c.snoops {
 		if bytes.Contains(p, s.needle) {
 			s.hits.Add(1)
 		}
 	}
-	c.wrote.Store(true)
-	c.writes.Add(1)
 	return c.Conn.Write(p)
 }
 
-func (c *turnConn) Read(p []byte) (int, error) {
-	if c.wrote.Swap(false) {
-		c.turns.Add(1)
-		if c.delay > 0 {
-			time.Sleep(c.delay)
+// countedConn counts c's turns in turns, each paying rtt, a simulated network round-trip time, and shows its
+// Writes to snoops.
+func countedConn(c net.Conn, turns *atomic.Int64, rtt time.Duration, snoops []*snoop) net.Conn {
+	return snoopConn{snoops: snoops, Conn: testdb.CountTurns(c, func() {
+		turns.Add(1)
+		if rtt > 0 {
+			time.Sleep(rtt)
 		}
-	}
-	return c.Conn.Read(p)
+	})}
 }
 
 // countingDB opens dsn with a dialer that counts turns. wire selects pgxwire (single round-trip
 // pipelines) or the plain pgx stdlib driver (the sequential baseline).
-func countingDB(t testing.TB, dsn string, wire bool, snoops ...*snoop) (db *sql.DB, turns, writes *atomic.Int64) {
+func countingDB(t testing.TB, dsn string, wire bool, snoops ...*snoop) (db *sql.DB, turns *atomic.Int64) {
 	t.Helper()
 	return countingDBWithRTT(t, dsn, wire, 0, snoops...)
 }
 
 // countingDBWithRTT is countingDB with a simulated network round-trip time added to every turn.
-func countingDBWithRTT(t testing.TB, dsn string, wire bool, rtt time.Duration, snoops ...*snoop) (db *sql.DB, turns, writes *atomic.Int64) {
+func countingDBWithRTT(t testing.TB, dsn string, wire bool, rtt time.Duration, snoops ...*snoop) (db *sql.DB, turns *atomic.Int64) {
 	t.Helper()
 	cfg, err := pgx.ParseConfig(dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
-	turns, writes = new(atomic.Int64), new(atomic.Int64)
+	turns = new(atomic.Int64)
 	cfg.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		c, err := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, network, addr)
 		if err != nil {
 			return nil, err
 		}
-		return &turnConn{Conn: c, delay: rtt, turns: turns, writes: writes, snoops: snoops}, nil
+		return countedConn(c, turns, rtt, snoops), nil
 	}
 	// pgx's stdlib driver pings a pooled connection that was idle for more than a second before handing it
 	// out again. That health check is a turn that has nothing to do with sqlgen; keep it out of the numbers.
@@ -91,20 +86,45 @@ func countingDBWithRTT(t testing.TB, dsn string, wire bool, rtt time.Duration, s
 	} else {
 		db = sql.OpenDB(stdlib.GetConnector(*cfg, noPing))
 	}
-	// Two connections kept idle and warm, so that connection establishment (startup, authentication) is never
-	// measured. No limit on open ones: a statement run in a transaction is then prepared before the run returns,
-	// never in the background, where it could add its turn to a later measurement.
+	// Two connections kept idle, which measure warms. No limit on open ones: a statement run in a transaction is
+	// then prepared before the run returns, never in the background, where it could add its turn to a later
+	// measurement.
 	db.SetMaxIdleConns(2)
 	t.Cleanup(func() { _ = db.Close() })
-	return db, turns, writes
+	return db, turns
 }
 
-// measure returns the number of turns fn costs on an already established connection.
+// measure returns the number of turns fn costs on established connections. It first runs a statement on each of
+// the two a call may hold at once (its transaction's, and the one a statement is prepared on), counting what the
+// test holds already, so that no measurement includes connection establishment (startup, authentication).
 func measure(t testing.TB, db *sql.DB, turns *atomic.Int64, fn func()) int64 {
 	t.Helper()
-	var one int
-	if err := db.QueryRow("SELECT 1").Scan(&one); err != nil { // connection up, authenticated, warm
-		t.Fatal(err)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	st := db.Stats()
+	warm := max(1, 2-st.InUse)
+	if st.MaxOpenConnections == 1 {
+		warm = 1
+	}
+	conns := make([]*sql.Conn, warm)
+	for i := range conns {
+		var err error
+		if conns[i], err = db.Conn(ctx); err != nil {
+			t.Fatal(err)
+		}
+		var one int
+		if err := conns[i].QueryRowContext(ctx, "SELECT 1").Scan(&one); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Returned in reverse: fn gets the connection the pool would have handed out anyway.
+	for _, c := range slices.Backward(conns) {
+		if err := c.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if db.Stats().MaxIdleClosed != st.MaxIdleClosed {
+		t.Fatal("measure: the pool does not keep the connections it warmed: SetMaxIdleConns(2)")
 	}
 	before := turns.Load()
 	fn()
@@ -173,7 +193,7 @@ func TestRealEngineWirePipelineTxIsOneRoundTrip(t *testing.T) {
 		for wi, wire := range []bool{false, true} {
 			// A fresh database handle per path: the first run of each workload is "first-seen" (no statement
 			// text has been seen by this connection), the second is "warmed".
-			wdb, turns, _ := countingDB(t, dsn, wire)
+			wdb, turns := countingDB(t, dsn, wire)
 			q := pgq.New(wdb)
 			for _, w := range loads {
 				var r result
@@ -232,7 +252,7 @@ func TestRealEngineWireFlushVariantsRoundTrips(t *testing.T) {
 		}
 		seedItems(t, db)
 		ctx := ctxT(t)
-		wdb, turns, _ := countingDB(t, e.dsn, true)
+		wdb, turns := countingDB(t, e.dsn, true)
 		q := pgq.New(wdb)
 		defer q.Close()
 		build := func(p *pgq.Pipeline) {
@@ -287,7 +307,7 @@ func TestRealEngineWireSingleConnectionPool(t *testing.T) {
 		seedItems(t, db)
 		ctx, cancel := context.WithTimeout(ctxT(t), 20*time.Second)
 		defer cancel()
-		wdb, turns, _ := countingDB(t, e.dsn, true)
+		wdb, turns := countingDB(t, e.dsn, true)
 		wdb.SetMaxOpenConns(1)
 		q := pgq.New(wdb)
 		defer q.Close()

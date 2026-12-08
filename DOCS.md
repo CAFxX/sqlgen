@@ -1046,7 +1046,7 @@ An empty pipeline, or one whose `fn` returned an error, sends nothing. Calling `
 
 A flush that fails while being built or that queued nothing counts as neither; a flush that fails on the server still counts on the path it ran. A `Queries` made with `runtime.WithWire(runtime.WireRequired)` fails the flush that would fall back instead of counting it (see "Making the fast path mandatory" below), which is how a service or a test makes sure a `*sql.DB` opened with plain `sql.Open("pgx", ...)` does not silently lose the fast path.
 
-To count real network turns instead of trusting a counter, wrap the dialer: a *turn* is a `Read` that follows a `Write`.
+To count real network turns instead of trusting a counter, wrap the dialer: a *turn* is the server's answer to what you wrote. Count it when the `Read` that brings the answer returns, not when it starts: pgx reads in the background when a `Write` takes over 15 ms (a loaded machine), so that `Read` may be waiting before the request goes out.
 
 ```go
 type turnConn struct {
@@ -1056,8 +1056,9 @@ type turnConn struct {
 }
 func (c *turnConn) Write(p []byte) (int, error) { c.wrote.Store(true); return c.Conn.Write(p) }
 func (c *turnConn) Read(p []byte) (int, error) {
-    if c.wrote.Swap(false) { c.turns.Add(1) }
-    return c.Conn.Read(p)
+    n, err := c.Conn.Read(p)
+    if n > 0 && c.wrote.Swap(false) { c.turns.Add(1) }
+    return n, err
 }
 
 cfg, _ := pgx.ParseConfig(dsn)
@@ -1068,13 +1069,13 @@ cfg.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error)
 db := sql.OpenDB(pgxwire.Connector(cfg))
 ```
 
-`integration/wire_roundtrip_test.go` is exactly this, run against PostgreSQL 15, 18 and CockroachDB. Warm the connection first (the startup/authentication handshake is turns too), and note that pgx's stdlib driver pings a pooled connection that was idle for more than a second before reuse (one extra turn that is not sqlgen's; `stdlib.OptionShouldPing` controls it).
+`internal/testdb/turns.go` is this counter, and `integration/wire_roundtrip_test.go` runs it against PostgreSQL 15, 18 and CockroachDB. Warm the connections first (the startup/authentication handshake is turns too, and a statement run in a transaction is prepared on a second connection), and note that pgx's stdlib driver pings a pooled connection that was idle for more than a second before reuse (one extra turn that is not sqlgen's; `stdlib.OptionShouldPing` controls it).
 
-**Measured round-trips** (network turns per `PipelineTx`, established connection; `integration/wire_roundtrip_test.go`):
+**Measured round-trips** (network turns per `PipelineTx`, established connections; `integration/wire_roundtrip_test.go`):
 
 | Workload | Sequential (plain pgx) first-seen / warmed | pgxwire first-seen / warmed |
 | :--- | :--- | :--- |
-| 1 guarded update | 4 / 8 on PG 15 and 18, 4 / 6 on CockroachDB | **1 / 1** on PG 15, PG 18, CockroachDB |
+| 1 guarded update | 4 / 5 | **1 / 1** on all three |
 | 3 guarded updates | 5 / 5 | **1 / 1** on all three |
 | 10 guarded updates | 12 / 12 | **1 / 1** on all three |
 | read + `If`/`Else` + 3 assertions | 8 / 10 | **1 / 1** on all three |
@@ -1084,7 +1085,7 @@ db := sql.OpenDB(pgxwire.Connector(cfg))
 | forwarded values (`Arg[T]`, 2 consumers) | 10 / 14 | **2 / 1** on PG 18, CockroachDB, YugabyteDB (first-seen: the describe of the consumers' statement shapes, `CacheStats.WireDescribes`) |
 | every form of `INSERT` and of forwarded value over 22 column types, enum and domain included (`integration/wire_types_test.go`) | n/a | **3 / 1** on PG 18, CockroachDB, YugabyteDB (first-seen: the describe, the names of user-defined types the connector meets for the first time, the batch) |
 
-The sequential figures include the extra `Prepare` round-trips of statement-cache promotion and vary by run; the lower bound is `BEGIN` + one per executed statement + `COMMIT`. CockroachDB reaches the same single round-trip as PostgreSQL. Wall-clock effect, measured with `go test -bench PipelineTx` on a loopback server (`ENGINES=postgres18`, 10 guarded updates): about 2.5 ms for pgxwire against 16 ms sequential; with 5 ms of simulated network latency per turn 5.7 ms against 69 ms. The win is the round-trips removed, so it grows with the latency to your database and with the number of statements.
+The sequential figures include the extra `Prepare` round-trips of statement-cache promotion; the lower bound is `BEGIN` + one per executed statement + `COMMIT`. CockroachDB reaches the same single round-trip as PostgreSQL. Wall-clock effect, measured with `go test -bench PipelineTx` on a loopback server (`ENGINES=postgres18`, 10 guarded updates): about 2.5 ms for pgxwire against 16 ms sequential; with 5 ms of simulated network latency per turn 5.7 ms against 69 ms. The win is the round-trips removed, so it grows with the latency to your database and with the number of statements.
 
 #### The MySQL and MariaDB path (`mysqlwire`)
 
@@ -1116,11 +1117,11 @@ The table above ("When the single-round-trip path is used") applies with `START 
 
 **Failure semantics.** Same observable contract as the PostgreSQL path (`runtime.ErrAssertionFailed` with `Statement` / `Want` / `Got`, your `Abort` error, the `*mysql.MySQLError`), with two mechanical differences. A failed assertion or `Abort` is not a server error: the rest of the batch is gated off, the transaction rolls back, the summary row says which operation failed and with how many rows, and no extra round-trip is needed (1 turn). A database error of one of the statements (a duplicate key, a deadlock, ...) is the real driver error: the connection then runs `ROLLBACK; SELECT @sqlgen_p` (one extra turn, error path only) to leave the transaction closed and to learn which operation it was; deadlock (1213) and lock-wait-timeout (1205) pass through unchanged, so `WithTxRetry` retries them as on the sequential path. An error of the `COMMIT` itself counts as on the sequential path; a transport or context error once the batch was sent has an unknown outcome, matches `runtime.ErrCommitOutcomeUnknown` and is never retried. As on pgxwire, a result that cannot be read into Go after the batch committed (no guard failed) is reported wrapping `runtime.ErrCommittedResultUnreadable`, and so is a failure once the server began to answer what follows a confirmed `COMMIT`: the writes are committed; when a guard failed the batch rolled back and the read error is returned as is. A pipeline inside a transaction you began (`q.WithTx(tx).Pipeline(ctx)`) runs on the sequential path, so it behaves exactly as there; when the recovery turn cannot tell what happened, the companion is closed, which rolls its transaction back, and the next pipeline opens a new one.
 
-**Measured round-trips** (network turns per `PipelineTx`, established connection and companion, identical on MySQL 8.4, 9.7 and MariaDB 10.11, 12.3; `integration/wire_my_roundtrip_test.go`):
+**Measured round-trips** (network turns per `PipelineTx`, established connections and companions, identical on MySQL 8.4, 9.7 and MariaDB 10.11, 12.3; `integration/wire_my_roundtrip_test.go`):
 
 | Workload | Sequential (plain go-sql-driver) | mysqlwire |
 | :--- | :--- | :--- |
-| 1 guarded update + read + `If`/`Else` + assertion | 12 first-seen / 10 warmed | **1** |
+| 1 guarded update + read + `If`/`Else` + assertion | 11 first-seen / 10 warmed | **1** |
 | 3 / 8 / 25 guarded updates (same shape) | 8 / 13 / 30 | **1 / 1 / 1** |
 | standalone `Flush()` | 4 | **1** |
 | `Flush()` in a user-managed tx | 2 | the sequential path: 2 or more (statement-cache promotion; Known divergences, row 11) |

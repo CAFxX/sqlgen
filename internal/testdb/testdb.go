@@ -1,5 +1,6 @@
 // Package testdb gives the engine tests of the repository's modules databases of their own, so that tests
-// which create the same tables can run side by side.
+// which create the same tables can run side by side, and counts the network turns those tests assert
+// (CountTurns).
 //
 // An engine is named as in docker-compose.yml (postgres18, cockroach, yugabyte, mysql84, mariadb123, tidb, ...)
 // and its server by the DSN of its compose database. The test binary registers the database/sql drivers: "pgx"

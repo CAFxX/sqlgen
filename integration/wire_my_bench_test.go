@@ -34,7 +34,6 @@ func myBenchOpen(b *testing.B, dsn string, wire bool, rtt time.Duration) (db *sq
 		b.Fatal(err)
 	}
 	turns = new(atomic.Int64)
-	writes := new(atomic.Int64)
 	network := cfg.Net
 	if network == "" {
 		network = "tcp"
@@ -45,7 +44,7 @@ func myBenchOpen(b *testing.B, dsn string, wire bool, rtt time.Duration) (db *sq
 		if err != nil {
 			return nil, err
 		}
-		return &turnConn{Conn: c, delay: rtt, turns: turns, writes: writes}, nil
+		return countedConn(c, turns, rtt, nil), nil
 	})
 	b.Cleanup(func() { mysql.DeregisterDialContext(name) })
 	cfg.Net = name

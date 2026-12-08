@@ -36,9 +36,10 @@ func TestRealEngineWireFailurePathsLeaveTheConnectionClean(t *testing.T) {
 		}
 		seedItems(t, db)
 		ctx := ctxT(t)
-		wdb, turns, _ := countingDB(t, e.dsn, true)
+		wdb, turns := countingDB(t, e.dsn, true)
 		q := pgq.New(wdb)
 		defer q.Close()
+		measure(t, wdb, turns, func() {}) // every connection measure uses is up: no failure may change their number
 		pid := backendPID(t, wdb)
 		opened := wdb.Stats().OpenConnections
 
@@ -156,7 +157,7 @@ func TestRealEngineWireRetriesAConflictDetectedMidBatch(t *testing.T) {
 		}
 		seedItems(t, db)
 		ctx := ctxT(t)
-		wdb, _, _ := countingDB(t, e.dsn, true)
+		wdb, _ := countingDB(t, e.dsn, true)
 		wdb.SetMaxOpenConns(4)
 		q := pgq.New(wdb)
 		defer q.Close()
@@ -269,7 +270,7 @@ func TestRealEngineWireRetriesAnErrorRaisedAtCommit(t *testing.T) {
 			_, _ = db.Exec("DROP SEQUENCE IF EXISTS " + seq)
 		})
 		ctx := ctxT(t)
-		wdb, turns, _ := countingDB(t, e.dsn, true)
+		wdb, turns := countingDB(t, e.dsn, true)
 		q := pgq.New(wdb)
 		defer q.Close()
 		pid := backendPID(t, wdb)
