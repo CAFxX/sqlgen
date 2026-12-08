@@ -120,9 +120,10 @@ it (an order line cannot point at a listing of another marketplace).
   opaque type. No function takes "a tenant id from the request body"; every operation takes a `TenantID` its caller
   obtained from the session.
 - **Every tenant-plane statement carries its tenant predicate** (`WHERE tenant_id = :tenant_id`), so the
-  planner uses the tenant-first indexes and a missing RLS context can never widen a result. A secondary index need not lead with the tenant, and `catalog.product_relations_incoming`
-  `(to_product_id, tenant_id, relation)` deliberately does not: led by `tenant_id` it would rival the primary key of
-  `product_relations` for the links going out of a product, which it can narrow by tenant alone (7.5).
+  planner uses the tenant-first indexes and a missing RLS context can never widen a result. A secondary index need not
+  lead with the tenant, and `catalog.product_relations_incoming` `(to_product_id, tenant_id, relation)` deliberately
+  does not: led by `tenant_id` it would rival the primary key of `product_relations` for the links going out of a
+  product, which it can narrow by tenant alone (7.5).
 - **Row-level security as defense in depth.** Every tenant table has `ENABLE` and `FORCE ROW LEVEL SECURITY` and one
   policy, `USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::bigint)`, for reads and (having no
   `WITH CHECK` of its own) for writes. Its module's migration spells out two plain statements per table (the
