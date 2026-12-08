@@ -65,14 +65,14 @@ expose. This is sqlgen's documented "module boundary" pattern (DOCS "Module boun
 
 ### What a module may expose
 
-1. **Named query constructors** (`contract.go`): functions returning `runtime.Query` for other modules to compose into
+1. **Named query constructors** (`contract.go`): functions returning `sqlgen.Query` for other modules to compose into
    their SQL (`catalog.Matches`, `catalog.SellableVariants`, `tenants.PartyDirectory`, `sellers.PublishedOffers`).
-   Each documents its **output columns and types** and carries the tenant predicate itself. A `runtime.Query` is not
+   Each documents its **output columns and types** and carries the tenant predicate itself. A `sqlgen.Query` is not
    a typed view and not an access boundary: its columns are a contract the module's tests pin, and row-level security
    is the wall. A query is added to the contract only when another module needs it; the contract grows by decision,
    not by accident.
 2. **Operations as pipeline steps** (`In(p, tenant).Step(...)`): typed methods that queue one statement on a shared
-   pipeline and return its future. Steps take values from earlier steps as `runtime.Arg[T]`. They never begin or end a
+   pipeline and return its future. Steps take values from earlier steps as `sqlgen.Arg[T]`. They never begin or end a
    transaction.
 3. **Row types** as aliases of the generated ones (`type Tenant = tenantsdb.Tenant`), so callers can name what they get.
 4. **Streaming** (`Module.Export...`) for results that must not be materialized: it takes the `*sql.Tx` of
@@ -462,7 +462,7 @@ This is the chapter the rest of the application is built on. There are three idi
 
 **Roles.** The *orchestrator* (an `internal/app` use case, later a workflow step) owns the transaction: it calls
 `platform.DB.Write` or `Read`, which begins the pipeline's transaction, queues the tenant scope, and runs the callback
-that **only queues**. The callback receives sqlgen's shared handle, `*runtime.Pipeline`: no module owns it, so every
+that **only queues**. The callback receives sqlgen's shared handle, `*sqlgen.Pipeline`: no module owns it, so every
 module and the orchestrator hold the same type. A *module* contributes **typed steps**: `catalog.In(p,
 tenant).Activate(id)` queues statements of the catalog's generated package on the orchestrator's pipeline (sqlgen's
 `WrapPipeline`) and returns futures. The callback is pure queuing, so the retry policy of `Write` may run it again;
@@ -470,7 +470,7 @@ nothing in it touches the database or global state.
 
 ```go
 // internal/app: the onboarding of a seller reads like a script. One transaction, one round trip.
-err := db.Write(ctx, tenant, func(p *runtime.Pipeline) error {
+err := db.Write(ctx, tenant, func(p *sqlgen.Pipeline) error {
     people, sel, log := tenants.In(p, tenant), sellers.In(p, tenant), audit.In(p, tenant)
 
     party  := people.RegisterOrganization(in.LegalName, taxID, ref)  // tenants
@@ -485,19 +485,19 @@ err := db.Write(ctx, tenant, func(p *runtime.Pipeline) error {
 
 **Idioms** (every module follows them; the facade doc comments say so):
 
-1. **A step is a method of the module's `Ops`**, a tenant-bound view built by `In(p *runtime.Pipeline, tenant)`.
+1. **A step is a method of the module's `Ops`**, a tenant-bound view built by `In(p *sqlgen.Pipeline, tenant)`.
    The view hides the tenant parameter and the generated names, adds nothing else, and allocates nothing
    (`BenchmarkViews`: 0 B/op, 0 allocs/op for `catalog.In` + `sellers.In`).
-2. **Values flow as `runtime.Arg[T]`.** A step that consumes an id declares the parameter `Arg[int64]` in its YAML
+2. **Values flow as `sqlgen.Arg[T]`.** A step that consumes an id declares the parameter `Arg[int64]` in its YAML
    (`:party_id:Arg[int64]`); the producer's future gives `.Arg()`. The value never comes back to Go between the
-   steps; `runtime.Val(x)` passes a known value. An unresolvable value fails the pipeline with a typed `ArgError`.
+   steps; `sqlgen.Val(x)` passes a known value. An unresolvable value fails the pipeline with a typed `ArgError`.
 3. **Assertions are part of the step call** (`.AssertRows(n)`, `.AssertFound()`, `.Label("...")`): a failed one
    aborts and rolls back everything queued, in any module, and the error names the statement, the queue position and
    the label. They are also how a bulk step that skips unresolved natural keys is made strict.
 4. **Branches are `p.If(cond, arm).ElseIf(...).Else(...)`** on a future's condition (`Found`, `NotFound`, `RowsGt`, or a
    condition the owning module declares in its `sqlgen.yaml` (`conds:`) and generates as a typed method,
    `<module>db.<Statement>Where(f).<Cond>(args)`, combined with `And/Or/Not`: the SQL of a condition lives in the
-   module's YAML and application code never writes any); an arm queues on its own handle (`func(p *runtime.Pipeline)`,
+   module's YAML and application code never writes any); an arm queues on its own handle (`func(p *sqlgen.Pipeline)`,
    the same shared handle type) and may call any module's steps. `app.PublishListing` shows the shape: a sellers update
    guarded by a catalog query, then an `If` that records the audit entry when it applied and reads the reasons when it
    did not: three modules, two outcomes, one round trip either way.
@@ -520,12 +520,12 @@ Allocations: the views add none; the cost of a pipeline is its statements and de
 
 **Equivalence.** The tests run the same use case on the wire path and on a plain `*sql.DB` (sequential) and require
 identical results (`TestOnboardSellerIsOneAtomicRoundTrip`, `TestPublishListing`,
-`TestPagesAreOneRoundTripOnOneSnapshot`, `TestSearchIsOneRoundTripAndSameOnBothPaths`); `runtime.WireRequired`
+`TestPagesAreOneRoundTripOnOneSnapshot`, `TestSearchIsOneRoundTripAndSameOnBothPaths`); `sqlgen.WireRequired`
 makes a fallback an error, and `CacheStats` assertions (`SequentialPipelines == 0`, `FallbackReasons`) prove the
 fast path ran.
 
 **Friction.** Several parts of this style are heavier than they should be (a forwarding wrapper per statement per
-module; the shared handle (`*runtime.Pipeline`, with `If` and `Abort`) already removed the owner's `If` handle
+module; the shared handle (`*sqlgen.Pipeline`, with `If` and `Abort`) already removed the owner's `If` handle
 leaking into facades and the `p.Runtime()` plumbing). They are recorded with
 proposed API changes in `DOGFOOD.md` (section "Composition ergonomics"); this document describes the idiom as it is
 today, and later stages should not invent a second one.
@@ -543,7 +543,7 @@ pipelines, with the transaction in the orchestrator's hands:
   would re-run work the outer transaction has already committed to); a `PipelineTx` or `InTx` of a module that joined
   with `WithTx` runs in the scope as a nested transaction (a savepoint).
 - A nested transaction that fails is undone alone, and `fn` may handle its error and go on, unless the error matches
-  `runtime.ErrTxAborted`: no savepoint undoes that one (DOCS 3.3, "Nested transactions"). A failed `Flush` directly
+  `sqlgen.ErrTxAborted`: no savepoint undoes that one (DOCS 3.3, "Nested transactions"). A failed `Flush` directly
   inside `platform.DB.InTx`, or an error after which the server aborted the transaction, dooms it: handling the error
   does not make `platform.DB.InTx` commit (DOCS 3.3, "A transaction that can only be rolled back"). `ReadTx` calls
   `Commit` itself, so `fn` must return the errors it gets.
@@ -564,7 +564,7 @@ cannot do without it: the tenant context needs the transaction. Two things let a
 pipeline:
 
 - **Forwarding.** `app.ProductPage` takes a public id: the first step resolves it (and aborts the page when nothing on
-  sale has it), the next eight receive the `bigint` as `runtime.Arg`, and the breadcrumb receives a second forwarded
+  sale has it), the next eight receive the `bigint` as `sqlgen.Arg`, and the breadcrumb receives a second forwarded
   value, the product's category.
 - **Composing instead of reading back.** Whatever a later statement needs of an earlier one's rows is the earlier
   query composed into it, with its seek and limit when it is a page: `search` asks for the colors of the products of
@@ -679,7 +679,7 @@ the rows it changes.
 ### 7.6 Pricing and inventory as steps of other pipelines
 
 The checkout (7.7) queues these steps; their contracts are made for it. Every operation returns a future or a
-`runtime.Query`, takes the pipeline of its caller and ids as `runtime.Arg`, and never a caller's SQL fragment. Each is a
+`sqlgen.Query`, takes the pipeline of its caller and ids as `sqlgen.Arg`, and never a caller's SQL fragment. Each is a
 few statements of the caller's pipeline, the rule in the `WHERE` of one of them and its row count asserted with a
 label: a reservation (`Reserve`) is the READ COMMITTED check, the holder's lock, the items' lock, the guard of the
 holder's room and the conditional insert; a redemption (`Redeem`) the check, its lock, the conditional insert that
@@ -738,17 +738,17 @@ Two things about concurrency are worth keeping, both pinned by tests against rea
 to Go before the pipeline runs:
 
 ```go
-c.placing = p.Try(func(p *runtime.Pipeline) {
+c.placing = p.Try(func(p *sqlgen.Pipeline) {
     placing := orders.In(p, tenant).Checkout(buyer, r) // guards; locks the cart
     if code := r.Coupon(); code != nil {
-        pricing.In(p, tenant).Redeem(*code, runtime.Val(buyer), placing.Reference())
+        pricing.In(p, tenant).Redeem(*code, sqlgen.Val(buyer), placing.Reference())
     }
     _, err = inventory.In(p, tenant).Reserve(placing.Holder(), orders.PaymentWindow,
         placing.Demand())
     placing.Place() // the order, its suborders, lines and first event; closes the cart
 })
 c.order = orders.In(p, tenant).PlacedUnder(buyer, r.Key())
-p.If(c.order.NotFound(), func(p *runtime.Pipeline) { // refused: what the cart costs now
+p.If(c.order.NotFound(), func(p *sqlgen.Pipeline) { // refused: what the cart costs now
     c.total = orders.In(p, tenant).CartTotal(buyer, r.Coupon())
 })
 ```
@@ -818,7 +818,7 @@ sweep). Nothing here calls a provider.
 | a business operation that writes (and maybe reads) | `Write` (one `PipelineTx`), steps from the modules involved |
 | decisions that depend on data | `If` on a future's condition inside the same pipeline, not a round trip to Go |
 | a set of rows to create or change | one set-based statement (`INSERT ... SELECT`, `VALUES :rows`, conditional `UPDATE`), never a Go loop of one-row statements |
-| a value one step produces for the next | `runtime.Arg` forwarding, never read-back-and-pass |
+| a value one step produces for the next | `sqlgen.Arg` forwarding, never read-back-and-pass |
 | rows one step produces for the next | compose the producing query into the consumer (7.3) |
 | one query, nothing else | still `Read`: the tenant context needs the transaction, and the transaction costs no extra turn |
 | rows to consume one by one, or too many to hold | `Module.Stream...` inside `ReadTx` |
@@ -827,9 +827,9 @@ sweep). Nothing here calls a provider.
 
 ## 9. Observability
 
-`platform.DB.Stats()` is the `runtime.CacheStats` of the owning `*Queries`: `WirePipelines`, `SequentialPipelines`,
+`platform.DB.Stats()` is the `sqlgen.CacheStats` of the owning `*Queries`: `WirePipelines`, `SequentialPipelines`,
 `FallbackReasons`, `WireDescribes` and the cache counters. Services export them as metrics; tests assert them
-(`SequentialPipelines == 0`). `testpg` opens pools with `runtime.WireRequired`, so a pipeline that would fall back
+(`SequentialPipelines == 0`). `testpg` opens pools with `sqlgen.WireRequired`, so a pipeline that would fall back
 fails the test instead of passing slowly, and `testpg.Turns` (a counting dialer: a turn is a read that follows a
 write) measures real network round trips as DOCS recommends. Constraint violations surface as `*pgconn.PgError`;
 `platform.Constraint(err)` names the constraint, which facades turn into typed checks (`catalog.IsCategoryCycle`).
@@ -938,7 +938,7 @@ client of the modules, not a shortcut around them.
   tenant-scoped transaction.
 - **Per-tenant settings schema**: `tenants.settings` stores JSON by key; a typed registry of known keys (with defaults
   and validation) is worth adding with the first module that reads one.
-- **RLS for views**: if a module ever exposes a database view instead of a `runtime.Query`, it must be
+- **RLS for views**: if a module ever exposes a database view instead of a `sqlgen.Query`, it must be
   `security_invoker` so policies apply; not needed yet.
 - **Partitioning and archiving**: deliberately none until a measured need.
 - **A write-off while units are promised** (inventory): an adjustment that would leave more promised than the shelf

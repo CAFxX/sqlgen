@@ -255,7 +255,7 @@ func TestDocsDoNotMentionRemovedNames(t *testing.T) {
 // methods call: only its lines that say "primitive" may spell the name.
 func docFiles(t *testing.T) []string {
 	t.Helper()
-	files := []string{"DOCS.md", "README.md", "SPEC.md"}
+	files := []string{"DOCS.md", "README.md"}
 	more, err := filepath.Glob("docs/*.md")
 	if err != nil {
 		t.Fatal(err)
@@ -435,7 +435,7 @@ func TestDocsShowNoSQLTextInPipelineConditions(t *testing.T) {
 func TestDocsShowOnlyTheChainedIf(t *testing.T) {
 	t.Parallel()
 	n := 0
-	for _, f := range []string{"DOCS.md", "README.md", "SPEC.md"} {
+	for _, f := range []string{"DOCS.md", "README.md", "docs/SPEC.md"} {
 		raw, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)

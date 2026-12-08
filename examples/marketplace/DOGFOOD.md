@@ -191,10 +191,10 @@ Proposed: `{?Name: ... | otherwise ...}`.
 ### 13. On a pool of one connection a one-round-trip read takes three turns (low, documented)
 
 With `db.SetMaxOpenConns(1)` a warm product, category or front page took 3 turns instead of 1 (a cold product page 4
-instead of 2), counted with `testpg.Turns` on `pgxwire`. Cause: `flushWireConn` (`runtime/rt/pipeline.go`) never
+instead of 2), counted with `testpg.Turns` on `pgxwire`. Cause: `flushWireConn` (`genrt/pipeline.go`) never
 borrowed the only connection of a pool for a batch (`MaxOpenConnections == 1`), so `PipelineTx` began an ordinary
 transaction and sent the operations inside it: `BEGIN`, the batch, `COMMIT`. DOCS 3.4 listed it. Nothing told the
-application: the flush still counted as a wire pipeline, so `runtime.WireRequired` accepted it and `CacheStats` looked
+application: the flush still counted as a wire pipeline, so `sqlgen.WireRequired` accepted it and `CacheStats` looked
 healthy. Workaround then: a pool of two connections or more. Proposed: send `BEGIN`, the batch and `COMMIT` in one turn
 on that connection too, or else count such flushes apart, so that a service can notice.
 
@@ -319,16 +319,16 @@ re-typed to pass `catalog.SellableVariants(tenant)` every time.
 
 ### C2. The orchestrator must pick one package's generated `Pipeline` as the handle (fixed)
 
-Fixed: `runtime.Pipeline` has `If` and `Abort`, and `platform.DB` hands the shared handle out (`func(p
-*runtime.Pipeline) error`); the text below is the report as it was written.
+Fixed: `sqlgen.Pipeline` has `If` and `Abort`, and `platform.DB` hands the shared handle out (`func(p
+*sqlgen.Pipeline) error`); the text below is the report as it was written.
 
-`runtime.Pipeline` has no methods, so `If`, `Abort` and `Flush` exist only on a generated package's `Pipeline`. The
+`sqlgen.Pipeline` has no methods, so `If`, `Abort` and `Flush` exist only on a generated package's `Pipeline`. The
 orchestrator's callback therefore receives `platform.Pipeline` (an alias of `platformdb.Pipeline`), `If` arms receive
 it again, and a facade that needs an `If` of its own (catalog's `Activate`) uses its own generated `Pipeline` on the
 same shared one. Every use site writes `p.Runtime()` to hand the shared pipeline to `X.In(...)`. Proposed:
-`runtime.Pipeline` gets `If`, `Abort` and arm handles of its own (`p.If(cond, func(p *runtime.Pipeline))`), and
-`PipelineTx` of any package hands out the shared handle (`func(p *runtime.Pipeline) error`), so orchestration code
-depends on `runtime` only and the kernel's generated package is an implementation detail.
+`sqlgen.Pipeline` gets `If`, `Abort` and arm handles of its own (`p.If(cond, func(p *sqlgen.Pipeline))`), and
+`PipelineTx` of any package hands out the shared handle (`func(p *sqlgen.Pipeline) error`), so orchestration code
+depends on `sqlgen` only and the kernel's generated package is an implementation detail.
 
 ### C3. Three `X.In(rt, tenant)` lines at the top of every use case
 
@@ -340,7 +340,7 @@ application-level answer; the use cases need different subsets, so it has not be
 ### C4. `Arg` is only for single-column rows and wants a declaration in the consumer's YAML
 
 `fut.Arg()` forwards a one-column result; a consumer parameter must be written `:id:Arg[int64]` at every occurrence,
-which makes the same statement unusable with a plain value through its `*Queries` method without `runtime.Val`.
+which makes the same statement unusable with a plain value through its `*Queries` method without `sqlgen.Val`.
 Acceptable, but "the same step with a known value or a forwarded value" is common (audit's `Record`). Proposed: nothing
 now. Stage 3b wanted a column of a multi-column row: the statement that opens or touches a cart returns its revision,
 and the statements after it wanted its id too. None can be forwarded, so they find the cart again by the buyer's
@@ -431,7 +431,7 @@ A deterministic race test holds one transaction open between the module's own st
 generated package gives exactly that (`New(db).WithTx(tx).Pipeline(ctx)`, `Flush`), and `catalog.In(pl.Runtime(),
 tenant)` runs the module's real operation on it, but only a test inside the module can import the package, so the
 helper (`testpg.BeginScoped`, `WaitBlockedBy`) takes the tenant context and the wait on `pg_blocking_pids` and
-leaves the pipeline to the test. Proposed: a `runtime` test helper that opens a transaction, flushes pipelines on it
+leaves the pipeline to the test. Proposed: a `sqlgen` test helper that opens a transaction, flushes pipelines on it
 and reports when another backend waits for it.
 
 ## What worked well
@@ -440,10 +440,10 @@ and reports when another backend waits for it.
   composed queries, and no two shapes confused in the statement cache
   (`TestSearchesOfCollidingShapesDoNotShareStatements`); `sqlgen.Order` and `Seek` over that composed page, in five
   orders, agreed with an oracle written in Go.
-- `runtime.Arg` across packages: party id into sellers, seller id into audit, in one round trip, no Go glue.
+- `sqlgen.Arg` across packages: party id into sellers, seller id into audit, in one round trip, no Go glue.
 - Query composition across generated packages with a derived table (`JOIN (:cards:sqlgen.Query) AS cards`), nested
   with other composed queries and a recursive CTE, with the correct cache identity.
-- `runtime.WireRequired` and `CacheStats`: a use case that silently fell back would have failed the build; a counting
+- `sqlgen.WireRequired` and `CacheStats`: a use case that silently fell back would have failed the build; a counting
   dialer measured the real turns (`TestOnboardSellerIsOneAtomicRoundTrip`, `TestPublishListing`).
 - Keyset pagination types: an order and a cursor cannot be mixed between statements, and the generated `SeekAfter`
   made the oracle tests short.

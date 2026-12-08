@@ -20,7 +20,7 @@ not only demonstrated bugs.
 - [ ] Is a lifecycle or ordering rule enforced by the API's shape, or only by DOCS?
 
 **Idiomatic Go and leakage**
-- [ ] Are new exported symbols ones that users call? Diff `go doc -short ./runtime` before and after (a symbol that only generated code or a wire driver uses belongs in `runtime/rt`).
+- [ ] Are new exported symbols ones that users call? Read the diff `make api` makes in `internal/repolint/testdata/api` (a symbol that only generated code or a wire driver uses belongs in `genrt`).
 - [ ] Callbacks where a value or iterator would do? Same-typed or `bool` positional parameters? `any` in a signature?
 - [ ] Does any exported signature accept SQL text or `any` for values? SQL belongs in the module's sqlgen.yaml.
 - [ ] Is naming consistent with the per-statement scheme and the existing DSL directives?
