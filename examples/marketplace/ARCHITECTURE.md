@@ -870,8 +870,16 @@ in the checkout.
 repeats the call under the same idempotency key, or asks (`Retrieve`). A payment is given up only after the provider
 confirms a `Void`, which is final there, so money cannot arrive afterwards for a canceled order. An answer that does
 not fit (another amount, currency or provider payment, a state that makes no sense) changes nothing and is
-`app.ErrUnconfirmed`, for a person to look at; a notification that does not fit is kept as `rejected`. A capture that
-is never confirmed either way keeps its units promised until someone resolves it: nothing expires them.
+`app.ErrUnconfirmed`, for a person to look at; a notification that does not fit is kept as `rejected`. Past the window
+an answer about the authorization that does not fit is given up like no answer: the authorization is voided, the order
+canceled, and nothing of the answer recorded.
+
+**What only a person can resolve**, because money may have moved: a `capturing` payment whose capture is answered with
+something that does not fit, or never confirmed either way. It holds its order `pending`, the order's coupon redemption
+counted, and its units confirmed to it, which nothing expires. A payment whose void is answered `captured` stays where
+it was and holds the same, except units not yet confirmed, which their hold's expiry gives back. **Nothing in the
+example resolves either**: there is no operation, worker or operator tool for it (a `capturing` payment moves on only
+if a later answer to `Capture`, or the provider's `captured` notification, fits).
 `payments.Provider` states what an adapter must do (idempotency keys kept while a payment is open, the final void);
 `payments/fakepay` is the only implementation, a scripted provider in memory with a mailbox of notifications. An order
 that costs nothing passes the same states with no provider called.

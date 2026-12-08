@@ -651,6 +651,75 @@ func (a answering) Void(ctx context.Context, key string,
 	return a.alter(fakepay.Void, r), err
 }
 
+func (a answering) Retrieve(ctx context.Context,
+	id platform.PublicID) (payments.Report, error) {
+	r, err := a.Provider.Retrieve(ctx, id)
+	return a.alter(fakepay.Retrieve, r), err
+}
+
+// Past the window an answer that does not fit the payment is given up like no answer: the provider
+// voids, the order is canceled, its coupon and stock are given back, and nothing of the answer is
+// recorded or captured. Within the window it only stops the payment (ErrUnconfirmed).
+func TestAnOverduePaymentIsVoidedWhateverTheProviderSays(t *testing.T) {
+	t.Parallel()
+	usd := get(orders.NewMoney(900, "USD"))(t)
+	for name, tc := range map[string]struct {
+		// pending: the provider's id of the payment is known when it speaks of another.
+		pending bool
+		alter   func(*payments.Report)
+	}{
+		"authorized less": {alter: func(r *payments.Report) {
+			r.Amount = get(orders.NewMoney(899, "EUR"))(t)
+		}},
+		"authorized another currency": {alter: func(r *payments.Report) { r.Amount = usd }},
+		"declined another amount": {alter: func(r *payments.Report) {
+			r.State, r.Amount = payments.StateDeclined, usd
+		}},
+		"another provider payment": {pending: true,
+			alter: func(r *payments.Report) { r.ID = "somebody else's" }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newTill(t)
+			s := w.sell(t, "TENOFF", map[int]int64{0: 2}) // 900
+			if tc.pending {
+				w.fake.Script(func(fakepay.Op, platform.PublicID) fakepay.Fault {
+					return fakepay.Pend
+				})
+				w.advance(t, s)
+				w.fake.Script(nil)
+				w.fake.Resolve(s.Payment, true)
+			}
+			pay := w.through(answering{w.fake, func(_ fakepay.Op,
+				r payments.Report) payments.Report {
+				switch r.State {
+				case payments.StateAuthorized:
+					tc.alter(&r)
+				case payments.StateVoided: // it names the provider payment the provider speaks of
+					if tc.pending {
+						tc.alter(&r)
+					}
+				}
+				return r
+			}})
+			if !tc.pending {
+				_, err := pay.Advance(ctx, w.Tenant, s.Payment)
+				if !errors.Is(err, app.ErrUnconfirmed) {
+					t.Fatalf("within the window: %v", err)
+				}
+			}
+			w.overdue(t, s)
+			got, err := pay.Advance(ctx, w.Tenant, s.Payment)
+			if err != nil || got.Status != payments.Expired ||
+				w.fake.State(s.Payment) != payments.StateVoided {
+				t.Fatalf("%s (%v), and the provider has it %s", got.Status, err,
+					w.fake.State(s.Payment))
+			}
+			w.check(t)
+		})
+	}
+}
+
 // An answer about other money, another provider payment, or one that makes no sense, moves nothing.
 func TestAnswersThatDoNotFitAreRefused(t *testing.T) {
 	t.Parallel()

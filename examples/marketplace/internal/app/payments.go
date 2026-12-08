@@ -139,21 +139,30 @@ func (p paying) authorize(ctx context.Context) (payments.Intent, error) {
 	if err != nil {
 		return in, err
 	}
+	var to payments.Status
 	switch {
 	case report.State == payments.StateAuthorized:
-		return p.record(ctx, payments.Authorized, report)
+		to = payments.Authorized
 	case report.State == payments.StateDeclined:
-		return p.record(ctx, payments.Declined, report)
+		to = payments.Declined
 	case report.State == payments.StateVoided:
-		return p.record(ctx, payments.Expired, report)
+		to = payments.Expired
 	case in.Overdue:
 		return p.abandon(ctx, payments.Expired)
 	case report.State == payments.StatePending && in.Status == payments.RequiresAuthorization:
-		return p.record(ctx, payments.AuthorizationPending, report)
+		to = payments.AuthorizationPending
 	case report.State == payments.StatePending:
 		return in, nil
+	default:
+		return in, p.unconfirmed(report)
 	}
-	return in, p.unconfirmed(report)
+	after, err := p.record(ctx, to, report)
+	if in.Overdue && errors.Is(err, ErrUnconfirmed) {
+		// An answer that cannot be recorded is, past the window, given up like no answer: nothing
+		// is taken on it, and the order does not hold its coupon for ever.
+		return p.abandon(ctx, payments.Expired)
+	}
+	return after, err
 }
 
 // secure confirms the order's units to it as the capture begins, backordered ones included: from
@@ -201,8 +210,8 @@ func (p paying) unconfirmed(report payments.Report) error {
 		p.intent.Status, p.provider.Name(), report.State, report.Amount)
 }
 
-// record moves the payment on the provider's answer, which must be about the payment's money (an
-// answer that voids it is about none).
+// record moves the payment on the provider's answer, which must be about the payment's money and,
+// once one is known, its provider payment (an answer that voids it is about neither).
 func (p paying) record(ctx context.Context, to payments.Status,
 	report payments.Report) (payments.Intent, error) {
 	if report.State != payments.StateVoided && report.Amount != p.intent.Amount {
@@ -210,6 +219,11 @@ func (p paying) record(ctx context.Context, to payments.Status,
 	}
 	c := payments.Change{Payment: p.intent.ID, To: to, Amount: p.intent.Amount,
 		Provider: p.provider.Name(), ProviderPayment: report.ID}
+	// A void is of the payment, whatever the provider calls it (nothing of it can be taken after
+	// it): it never has to agree with the provider payment already recorded.
+	if report.State == payments.StateVoided && p.intent.ProviderPayment != "" {
+		c.ProviderPayment = ""
+	}
 	after, err := p.change(ctx, c)
 	if err == nil && after.Status.CanBecome(to) {
 		// Refused although nothing moved it: the answer is about another provider payment.
