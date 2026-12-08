@@ -25,7 +25,7 @@ func withDesc(verb StmtVerb, main string, returning bool) *QueryDescriptor {
 func TestDataModifyingWithIsHoistedIntoTheWrapper(t *testing.T) {
 	t.Parallel()
 	two := int64(2)
-	cond := &PipelineCond{kind: CondRowsGt, threshold: 0}
+	cond := &PipelineCond{kind: condRowsGt, threshold: 0}
 	for _, tc := range []struct {
 		name string
 		desc *QueryDescriptor

@@ -28,7 +28,7 @@ func renderLit(t *testing.T, fl *MySQLFlavor, arg any) string {
 		t.Fatalf("normalize(%#v): %v", arg, err)
 	}
 	var b strings.Builder
-	fl.WriteLiteral(&b, norm[0])
+	fl.writeLiteral(&b, norm[0])
 	if bound := fl.literalBound(norm[0]); len(b.String()) > bound {
 		t.Errorf("literalBound(%#v) = %d < %d (%s)", arg, bound, b.Len(), b.String())
 	}
@@ -325,7 +325,7 @@ func checkMySQLBatch(t *testing.T, name string, b *MySQLBatch, ops []PipelineOp,
 		if op.HasResultCols && !op.Decorators.IsAbort {
 			wantSets++
 		}
-		_, hasSP := b.Savepoint(i)
+		_, hasSP := b.savepoint(i)
 		if want := inTx && op.Decorators.AssertRows >= 0 && !op.Decorators.IsAbort; hasSP != want || savepoints[i] != want {
 			t.Errorf("%s: op %d savepoint = %v/%v, want %v", name, i, hasSP, savepoints[i], want)
 		}
@@ -344,7 +344,7 @@ func checkMySQLBatch(t *testing.T, name string, b *MySQLBatch, ops []PipelineOp,
 func TestMySQLShapeMatrix(t *testing.T) {
 	t.Parallel()
 	fl := &MySQLFlavor{Returning: true, Forwarding: true}
-	rows := func(k CondKind, n int64) *PipelineCond { return &PipelineCond{kind: k, threshold: n} }
+	rows := func(k condKind, n int64) *PipelineCond { return &PipelineCond{kind: k, threshold: n} }
 	type condShape struct {
 		build func(self *PipelineOp) (*PipelineCond, []ProducedCond)
 		pred  bool
@@ -352,29 +352,29 @@ func TestMySQLShapeMatrix(t *testing.T) {
 	condShapes := map[string]condShape{
 		"none": {build: func(*PipelineOp) (*PipelineCond, []ProducedCond) { return nil, nil }},
 		"single": {build: func(self *PipelineOp) (*PipelineCond, []ProducedCond) {
-			c := rows(CondRowsGt, 0)
+			c := rows(condRowsGt, 0)
 			c.op = self
 			return c, nil
 		}},
 		"single+2x": {build: func(self *PipelineOp) (*PipelineCond, []ProducedCond) {
-			a, b, c := rows(CondRowsGt, 0), rows(CondRowsEq, 1), rows(CondRowsLe, 5)
+			a, b, c := rows(condRowsGt, 0), rows(condRowsEq, 1), rows(condRowsLe, 5)
 			a.op, b.op, c.op = self, self, self
 			return a, []ProducedCond{{CondID: 7, Cond: b}, {CondID: 8, Cond: c}}
 		}},
 		"colpred": {pred: true, build: func(self *PipelineOp) (*PipelineCond, []ProducedCond) {
 			self.Input.ColPreds = []ColPred{{SQL: markPred("score > ? AND name <> ?"), Args: []any{int64(1), "it's"}}}
 			self.colFail = make([]bool, 1)
-			return &PipelineCond{kind: CondColPred, op: self, col: 1}, nil
+			return &PipelineCond{kind: condColPred, op: self, col: 1}, nil
 		}},
 		"recorded": {build: func(self *PipelineOp) (*PipelineCond, []ProducedCond) {
-			return &PipelineCond{kind: CondOr, left: &PipelineCond{kind: CondRowsEq, recorded: 30, op: &PipelineOp{}}, right: &PipelineCond{kind: CondRowsGt, op: self}}, nil
+			return &PipelineCond{kind: condOr, left: &PipelineCond{kind: condRowsEq, recorded: 30, op: &PipelineOp{}}, right: &PipelineCond{kind: condRowsGt, op: self}}, nil
 		}},
 		"not(and)+ge+lt": {build: func(self *PipelineOp) (*PipelineCond, []ProducedCond) {
-			return &PipelineCond{kind: CondNot, left: &PipelineCond{kind: CondAnd,
-				left: &PipelineCond{kind: CondRowsGe, op: self, threshold: 2}, right: &PipelineCond{kind: CondRowsLt, op: self, threshold: 3}}}, nil
+			return &PipelineCond{kind: condNot, left: &PipelineCond{kind: condAnd,
+				left: &PipelineCond{kind: condRowsGe, op: self, threshold: 2}, right: &PipelineCond{kind: condRowsLt, op: self, threshold: 3}}}, nil
 		}},
 		"no op": {build: func(*PipelineOp) (*PipelineCond, []ProducedCond) {
-			return &PipelineCond{kind: CondRowsEq}, nil
+			return &PipelineCond{kind: condRowsEq}, nil
 		}},
 	}
 	for _, sd := range shapeDescs() {
@@ -393,10 +393,10 @@ func TestMySQLShapeMatrix(t *testing.T) {
 								// an earlier operation that records what the gates and the recorded leaf read (conditions
 								// 20, 21 and leaf record 30)
 								pre := mkOp(shapeDescs()[2], nil, OpDecorators{AssertRows: -1})
-								pre.Decorators.ProduceCond, pre.Decorators.CondID = &PipelineCond{kind: CondRowsGt, op: &pre}, 20
-								pre.Decorators.ExtraConds = []ProducedCond{{CondID: 21, Cond: &PipelineCond{kind: CondRowsEq, op: &pre}}}
+								pre.Decorators.ProduceCond, pre.Decorators.CondID = &PipelineCond{kind: condRowsGt, op: &pre}, 20
+								pre.Decorators.ExtraConds = []ProducedCond{{CondID: 21, Cond: &PipelineCond{kind: condRowsEq, op: &pre}}}
 								pre.ExtraConds = pre.Decorators.ExtraConds
-								pre.Decorators.LeafRecs = []ProducedCond{{CondID: 30, Cond: &PipelineCond{kind: CondRowsGt, op: &pre}}}
+								pre.Decorators.LeafRecs = []ProducedCond{{CondID: 30, Cond: &PipelineCond{kind: condRowsGt, op: &pre}}}
 								ops = append(ops, pre)
 								if prior {
 									ops = append(ops, PipelineOp{Decorators: OpDecorators{AssertRows: -1, IsAbort: true}, AbortErr: errors.New("stop")})
@@ -408,7 +408,7 @@ func TestMySQLShapeMatrix(t *testing.T) {
 								self.Decorators.ProduceCond, self.Decorators.CondID, self.Decorators.ExtraConds = cond, 3, extra
 								self.ExtraConds = extra
 								for l := 0; l < nLeaf; l++ {
-									self.Decorators.LeafRecs = append(self.Decorators.LeafRecs, ProducedCond{CondID: 40 + l, Cond: &PipelineCond{kind: CondRowsEq, op: self, threshold: int64(l)}})
+									self.Decorators.LeafRecs = append(self.Decorators.LeafRecs, ProducedCond{CondID: 40 + l, Cond: &PipelineCond{kind: condRowsEq, op: self, threshold: int64(l)}})
 								}
 								// a trailing gated op, to see the conditions used as gates
 								if cond != nil {
@@ -466,7 +466,7 @@ func repoint(c *PipelineCond, op *PipelineOp) {
 		return
 	}
 	switch c.kind {
-	case CondAnd, CondOr, CondNot:
+	case condAnd, condOr, condNot:
 		repoint(c.left, op)
 		repoint(c.right, op)
 	default:
@@ -523,8 +523,8 @@ func TestMySQLGoldenShapes(t *testing.T) {
 		if b.SQL != want {
 			t.Fatalf("got\n%s\nwant\n%s", b.SQL, want)
 		}
-		if got := b.ResultSetOps(); len(got) != 1 || got[0] != 1 || !b.HasSummary() || b.SummaryLen() != 1 || b.CommitPos() != 2 || !b.OwnsTx() || b.UsesPrepare() {
-			t.Fatalf("layout: sets=%v summary=%d commit=%d own=%v prepare=%v", got, b.SummaryLen(), b.CommitPos(), b.OwnsTx(), b.UsesPrepare())
+		if got := b.ResultSetOps(); len(got) != 1 || got[0] != 1 || !b.HasSummary() || b.SummaryLen() != 1 || b.CommitPos() != 2 || !b.own || b.UsesPrepare() {
+			t.Fatalf("layout: sets=%v summary=%d commit=%d own=%v prepare=%v", got, b.SummaryLen(), b.CommitPos(), b.own, b.UsesPrepare())
 		}
 	})
 
@@ -544,7 +544,7 @@ func TestMySQLGoldenShapes(t *testing.T) {
 	t.Run("assertion, condition and a gated statement", func(t *testing.T) {
 		t.Parallel()
 		ops := []PipelineOp{mkOp(descs["update"], nil, OpDecorators{AssertRows: 1}), mkOp(descs["update-no-where"], []BranchGate{{CondID: 1, WantTrue: true}}, OpDecorators{AssertRows: -1})}
-		ops[0].Decorators.ProduceCond = &PipelineCond{kind: CondRowsGt, op: &ops[0]}
+		ops[0].Decorators.ProduceCond = &PipelineCond{kind: condRowsGt, op: &ops[0]}
 		ops[0].Decorators.CondID = 1
 		b, err := RenderMySQLBatch(ops, MySQLRenderOptions{Flavor: fl})
 		if err != nil {
@@ -576,13 +576,13 @@ func TestMySQLGoldenShapes(t *testing.T) {
 		if b.SQL != want {
 			t.Fatalf("got\n%s\nwant\n%s", b.SQL, want)
 		}
-		if sp, ok := b.Savepoint(0); !ok || sp != "sqlgen_sp0" {
+		if sp, ok := b.savepoint(0); !ok || sp != "sqlgen_sp0" {
 			t.Fatalf("savepoint = %q %v", sp, ok)
 		}
-		if _, ok := b.Savepoint(5); ok {
+		if _, ok := b.savepoint(5); ok {
 			t.Fatal("savepoint of an unknown operation")
 		}
-		if b.OwnsTx() || b.UsesPrepare() {
+		if b.own || b.UsesPrepare() {
 			t.Fatal("a batch in the caller's transaction owns nothing")
 		}
 	})
@@ -633,7 +633,7 @@ func TestMySQLGoldenShapes(t *testing.T) {
 		ops := []PipelineOp{mkOp(descs["select"], []BranchGate{{CondID: 9, WantTrue: true}}, OpDecorators{AssertRows: -1})}
 		ops[0].Args = []any{int64(5)}
 		ops[0].Input.ColPreds = []ColPred{{SQL: markPred("score > ?"), Args: []any{int64(1)}}}
-		ops[0].Decorators.ProduceCond = &PipelineCond{kind: CondColPred, op: &ops[0], col: 1}
+		ops[0].Decorators.ProduceCond = &PipelineCond{kind: condColPred, op: &ops[0], col: 1}
 		ops[0].Decorators.CondID = 2
 		b, err := RenderMySQLBatch(ops, MySQLRenderOptions{Flavor: fl, InTx: true})
 		if err != nil {
@@ -663,7 +663,7 @@ func TestMySQLWhereColNeedsInExpressionAssignment(t *testing.T) {
 	}
 	ops := []PipelineOp{mkOp(sel, nil, OpDecorators{AssertRows: -1})}
 	ops[0].Input.ColPreds = []ColPred{{SQL: markPred("score > 1")}}
-	ops[0].Decorators.ProduceCond = &PipelineCond{kind: CondColPred, op: &ops[0], col: 1}
+	ops[0].Decorators.ProduceCond = &PipelineCond{kind: condColPred, op: &ops[0], col: 1}
 	ops[0].Decorators.CondID = 2
 	_, err := RenderMySQLBatch(ops, MySQLRenderOptions{Flavor: &MySQLFlavor{}, InTx: true})
 	if !errors.Is(err, ErrWireNotApplicable) || fallbackReasonOf(err) != FallbackServer {
@@ -713,7 +713,7 @@ func TestMySQLReturning(t *testing.T) {
 		t.Parallel()
 		ops := mk(OpDecorators{AssertRows: -1})
 		ops[0].Input.ColPreds = []ColPred{{SQL: markPred("id > 1")}}
-		ops[0].Decorators.ProduceCond = &PipelineCond{kind: CondColPred, op: &ops[0], col: 1}
+		ops[0].Decorators.ProduceCond = &PipelineCond{kind: condColPred, op: &ops[0], col: 1}
 		_, err := RenderMySQLBatch(ops, MySQLRenderOptions{Flavor: &MySQLFlavor{Returning: true}, InTx: true})
 		if !errors.Is(err, ErrWireNotApplicable) {
 			t.Fatalf("err = %v", err)
@@ -793,8 +793,8 @@ func TestMySQLApply(t *testing.T) {
 			mkOp(sds[2], nil, OpDecorators{AssertRows: 1}),
 			mkOp(sds[0], nil, OpDecorators{AssertRows: -1}),
 		}
-		ops[0].Decorators.ProduceCond, ops[0].Decorators.CondID = &PipelineCond{kind: CondRowsGt, op: &ops[0]}, 5
-		ops[0].Decorators.ExtraConds = []ProducedCond{{CondID: 6, Cond: &PipelineCond{kind: CondRowsEq, op: &ops[0]}}}
+		ops[0].Decorators.ProduceCond, ops[0].Decorators.CondID = &PipelineCond{kind: condRowsGt, op: &ops[0]}, 5
+		ops[0].Decorators.ExtraConds = []ProducedCond{{CondID: 6, Cond: &PipelineCond{kind: condRowsEq, op: &ops[0]}}}
 		ops[0].ExtraConds = ops[0].Decorators.ExtraConds
 		ops[1].Desc = &QueryDescriptor{Name: "named", StmtVerb: VerbUpdate, Segments: []string{"UPDATE t SET a = 1", ""}}
 		ops[1].Args = nil
@@ -884,12 +884,12 @@ func FuzzEstimateMySQLOpBytesUpperBound(f *testing.F) {
 		for i := range op.Args {
 			op.Args[i] = pool[(i+int(nArgsRaw))%len(pool)]
 		}
-		leaf := &PipelineCond{kind: CondRowsEq + CondKind(condRaw%5), op: &op, threshold: int64(nArgsRaw)}
+		leaf := &PipelineCond{kind: condRowsEq + condKind(condRaw%5), op: &op, threshold: int64(nArgsRaw)}
 		switch condRaw % 4 {
 		case 1:
 			op.Decorators.ProduceCond, op.Decorators.CondID = leaf, math.MaxInt32
 		case 2:
-			op.Decorators.ProduceCond, op.Decorators.CondID = &PipelineCond{kind: CondNot, left: leaf}, 3
+			op.Decorators.ProduceCond, op.Decorators.CondID = &PipelineCond{kind: condNot, left: leaf}, 3
 			op.Decorators.LeafRecs = []ProducedCond{{CondID: 9, Cond: leaf}}
 		case 3:
 			if sd.desc.StmtVerb == VerbSelect {
@@ -897,8 +897,8 @@ func FuzzEstimateMySQLOpBytesUpperBound(f *testing.F) {
 				k := int(nArgsRaw)
 				op.Input.ColPreds = []ColPred{{SQL: markPred(text + " = ?"), Args: []any{pool[k%len(pool)]}}, {SQL: markPred("? <> ?"), Args: []any{pool[(k+1)%len(pool)], pool[(k+2)%len(pool)]}}}
 				op.colFail = make([]bool, 2)
-				op.Decorators.ProduceCond, op.Decorators.CondID = &PipelineCond{kind: CondOr, left: &PipelineCond{kind: CondColPred, op: &op, col: 1},
-					right: &PipelineCond{kind: CondAnd, left: leaf, right: &PipelineCond{kind: CondColPred, op: &op, col: 2}}}, 4
+				op.Decorators.ProduceCond, op.Decorators.CondID = &PipelineCond{kind: condOr, left: &PipelineCond{kind: condColPred, op: &op, col: 1},
+					right: &PipelineCond{kind: condAnd, left: leaf, right: &PipelineCond{kind: condColPred, op: &op, col: 2}}}, 4
 			}
 		}
 		fl := &MySQLFlavor{Charset: []string{"", "gbk", "binary", "utf8mb4"}[charsetRaw%4]}
@@ -953,4 +953,12 @@ func BenchmarkRenderMySQLBatch(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
+}
+
+// savepoint returns the name of the savepoint taken before operation i, if there is one.
+func (m *MySQLBatch) savepoint(i int) (string, bool) {
+	if i < 0 || i >= len(m.flags) || m.flags[i]&opSavepoint == 0 {
+		return "", false
+	}
+	return mysqlSavepointName(i), true
 }

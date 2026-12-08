@@ -52,8 +52,8 @@ func newManagedStmt(stmt *sql.Stmt, initialRefs int32) *ManagedStmt {
 	return m
 }
 
-// Acquire increments the reference count if the statement is still alive (refs > 0).
-func (m *ManagedStmt) Acquire() bool {
+// acquire increments the reference count if the statement is still alive (refs > 0).
+func (m *ManagedStmt) acquire() bool {
 	for {
 		cur := m.refs.Load()
 		if cur <= 0 {
@@ -235,9 +235,9 @@ func (tc *TxStmtCache) Tx() *sql.Tx {
 	return tc.tx
 }
 
-// StmtFromManaged returns a transaction-bound *sql.Stmt for ms, acquiring a reference
+// stmtFromManaged returns a transaction-bound *sql.Stmt for ms, acquiring a reference
 // on ms for the lifetime of tc on first use within the transaction.
-func (tc *TxStmtCache) StmtFromManaged(ctx context.Context, ms *ManagedStmt) (*sql.Stmt, error) {
+func (tc *TxStmtCache) stmtFromManaged(ctx context.Context, ms *ManagedStmt) (*sql.Stmt, error) {
 	tc = tc.stmts()
 	tc.mu.Lock()
 	defer tc.mu.Unlock()
@@ -251,7 +251,7 @@ func (tc *TxStmtCache) StmtFromManaged(ctx context.Context, ms *ManagedStmt) (*s
 		tc.state.mu.Unlock()
 		return txStmt, nil
 	}
-	if !ms.Acquire() {
+	if !ms.acquire() {
 		tc.state.mu.Unlock()
 		return nil, errors.New("sqlgen: managed statement already released")
 	}
@@ -735,7 +735,7 @@ type StmtCache struct {
 	wireRequired  bool
 	wireOff       bool
 	unprepared    bool
-	// slots is the fast-slot table of a sqlgen.DB's cache, indexed by StmtID (Slot); nil otherwise.
+	// slots is the fast-slot table of a sqlgen.DB's cache, indexed by StmtID (slot); nil otherwise.
 	slots          []atomic.Pointer[ManagedStmt]
 	wireDescribes  atomic.Uint64
 	totalPrepared  atomic.Int64
@@ -828,8 +828,8 @@ func NewStmtCache(opts ...CacheOption) *StmtCache {
 	return c
 }
 
-// MaxBatchParams returns the configured maximum bind parameters per batch chunk.
-func (c *StmtCache) MaxBatchParams() int {
+// batchParamLimit returns the configured maximum bind parameters per batch chunk.
+func (c *StmtCache) batchParamLimit() int {
 	if c == nil || c.maxBatchParams <= 0 {
 		return defaultMaxBatchParams
 	}
@@ -856,7 +856,7 @@ func MaxRowsPerStatement(dialect Dialect, scalarCount, tupleFields int) int {
 // WithMaxBatchParams, scalar parameter count S, and tuple arity F.
 func (c *StmtCache) MaxRowsPerBatch(dialect Dialect, scalarCount, tupleFields int) int {
 	wireLimit := wireParamLimit(dialect)
-	budget := c.MaxBatchParams()
+	budget := c.batchParamLimit()
 	if budget > wireLimit {
 		budget = wireLimit
 	}
@@ -986,9 +986,9 @@ func (c *StmtCache) evictGlobalPreparedVictim(skipShardIdx int) *ManagedStmt {
 	return nil
 }
 
-// LookupSQL checks whether an exact VariantKey already has a rendered SQL string cached in Tier 1 or Tier 2.
-func (c *StmtCache) LookupSQL(key VariantKey) (string, bool) {
-	if c == nil || !key.IsExact() || c.closed.Load() {
+// lookupSQL checks whether an exact VariantKey already has a rendered SQL string cached in Tier 1 or Tier 2.
+func (c *StmtCache) lookupSQL(key VariantKey) (string, bool) {
+	if c == nil || !key.isExact() || c.closed.Load() {
 		return "", false
 	}
 	h := key.hash()
@@ -1232,8 +1232,8 @@ func (c *StmtCache) finishPromotionLocked(
 	return newMS, "", nil
 }
 
-// Resolve resolves a statement variation in the two-tier cache without closure allocations.
-func (c *StmtCache) Resolve(
+// resolve looks up or renders a statement variation in the two-tier cache without closure allocations.
+func (c *StmtCache) resolve(
 	ctx context.Context,
 	db *sql.DB,
 	txCache *TxStmtCache,
@@ -1256,13 +1256,13 @@ func (c *StmtCache) Resolve(
 	usePrepared = usePrepared && !c.unprepared
 
 	if usePrepared && fastSlot != nil {
-		if ms := fastSlot.Load(); ms != nil && ms.Acquire() {
+		if ms := fastSlot.Load(); ms != nil && ms.acquire() {
 			c.fastHits.Add(1)
 			return ms, "", nil
 		}
 	}
 
-	exact := key.IsExact()
+	exact := key.isExact()
 	var sqlStr string
 	var h uint64
 	if exact {
@@ -1282,7 +1282,7 @@ func (c *StmtCache) Resolve(
 	// 1. Hit in Tier 2 (Prepared)
 	if entry != nil {
 		if ms := entry.ms.Load(); ms != nil {
-			if usePrepared && ms.Acquire() {
+			if usePrepared && ms.acquire() {
 				sh.sketch.increment(entry.hash)
 				sh.touchPreparedLocked(entry)
 				sh.preparedHits++
@@ -1398,7 +1398,7 @@ func (c *StmtCache) query(
 	if err := txCache.refusal(); err != nil {
 		return nil, nil, err
 	}
-	ms, sqlStr, err := c.Resolve(ctx, db, txCache, usePrepared, key, stmtID, shapeTag, batchSize, fastSlot, dialect, desc, in)
+	ms, sqlStr, err := c.resolve(ctx, db, txCache, usePrepared, key, stmtID, shapeTag, batchSize, fastSlot, dialect, desc, in)
 	if err != nil {
 		return nil, nil, txCache.offTx(desc.dbEngine(), err)
 	}
@@ -1408,7 +1408,7 @@ func (c *StmtCache) query(
 	}
 	if ms != nil {
 		if txCache != nil {
-			txStmt, err := txCache.StmtFromManaged(ctx, ms)
+			txStmt, err := txCache.stmtFromManaged(ctx, ms)
 			if err != nil {
 				_ = ms.Release()
 				return nil, nil, err
@@ -1418,7 +1418,7 @@ func (c *StmtCache) query(
 				c.replaceStale(txCache, key, ms, "", err, desc, dialect, in)
 				txCache.forgetFailed(ms)
 				_ = ms.Release()
-				return nil, nil, txCache.Observe(desc.dbEngine(), err)
+				return nil, nil, txCache.observe(desc.dbEngine(), err)
 			}
 			return rows, ms, nil
 		}
@@ -1440,7 +1440,7 @@ func (c *StmtCache) query(
 		if err != nil {
 			c.replaceStale(txCache, key, nil, sqlStr, err, desc, dialect, in)
 		}
-		return rows, nil, txCache.Observe(desc.dbEngine(), err)
+		return rows, nil, txCache.observe(desc.dbEngine(), err)
 	}
 	rows, err := db.QueryContext(ctx, sqlStr, args...)
 	if err != nil {
@@ -1496,7 +1496,7 @@ func (c *StmtCache) queryRow(
 	if err := txCache.refusal(); err != nil {
 		return nil, nil, err
 	}
-	ms, sqlStr, err := c.Resolve(ctx, db, txCache, usePrepared, key, stmtID, shapeTag, batchSize, fastSlot, dialect, desc, in)
+	ms, sqlStr, err := c.resolve(ctx, db, txCache, usePrepared, key, stmtID, shapeTag, batchSize, fastSlot, dialect, desc, in)
 	if err != nil {
 		return nil, nil, txCache.offTx(desc.dbEngine(), err)
 	}
@@ -1506,7 +1506,7 @@ func (c *StmtCache) queryRow(
 	}
 	if ms != nil {
 		if txCache != nil {
-			txStmt, err := txCache.StmtFromManaged(ctx, ms)
+			txStmt, err := txCache.stmtFromManaged(ctx, ms)
 			if err != nil {
 				_ = ms.Release()
 				return nil, nil, err
@@ -1515,7 +1515,7 @@ func (c *StmtCache) queryRow(
 			if err := row.Err(); err != nil {
 				c.replaceStale(txCache, key, ms, "", err, desc, dialect, in)
 				txCache.forgetFailed(ms)
-				_ = txCache.Observe(desc.dbEngine(), err) // while the statement is still admitted
+				_ = txCache.observe(desc.dbEngine(), err) // while the statement is still admitted
 			}
 			return row, ms, nil
 		}
@@ -1533,7 +1533,7 @@ func (c *StmtCache) queryRow(
 		row := txCache.tx.QueryRowContext(ctx, sqlStr, args...)
 		if err := row.Err(); err != nil {
 			c.replaceStale(txCache, key, nil, sqlStr, err, desc, dialect, in)
-			_ = txCache.Observe(desc.dbEngine(), err)
+			_ = txCache.observe(desc.dbEngine(), err)
 		}
 		return row, nil, nil
 	}
@@ -1590,7 +1590,7 @@ func (c *StmtCache) exec(
 	if err := txCache.refusal(); err != nil {
 		return nil, err
 	}
-	ms, sqlStr, err := c.Resolve(ctx, db, txCache, usePrepared, key, stmtID, shapeTag, batchSize, fastSlot, dialect, desc, in)
+	ms, sqlStr, err := c.resolve(ctx, db, txCache, usePrepared, key, stmtID, shapeTag, batchSize, fastSlot, dialect, desc, in)
 	if err != nil {
 		return nil, txCache.offTx(desc.dbEngine(), err)
 	}
@@ -1601,7 +1601,7 @@ func (c *StmtCache) exec(
 	if ms != nil {
 		defer func() { _ = ms.Release() }()
 		if txCache != nil {
-			txStmt, err := txCache.StmtFromManaged(ctx, ms)
+			txStmt, err := txCache.stmtFromManaged(ctx, ms)
 			if err != nil {
 				return nil, err
 			}
@@ -1610,7 +1610,7 @@ func (c *StmtCache) exec(
 				c.replaceStale(txCache, key, ms, "", err, desc, dialect, in)
 				txCache.forgetFailed(ms)
 			}
-			return res, txCache.Observe(desc.dbEngine(), err)
+			return res, txCache.observe(desc.dbEngine(), err)
 		}
 		res, err := ms.stmt.ExecContext(ctx, args...)
 		if err != nil {
@@ -1626,7 +1626,7 @@ func (c *StmtCache) exec(
 		if err != nil {
 			c.replaceStale(txCache, key, nil, sqlStr, err, desc, dialect, in)
 		}
-		return res, txCache.Observe(desc.dbEngine(), err)
+		return res, txCache.observe(desc.dbEngine(), err)
 	}
 	res, err := db.ExecContext(ctx, sqlStr, args...)
 	if err != nil {
@@ -1642,7 +1642,7 @@ func (c *StmtCache) LookupState(key VariantKey, sqlStr string) EntryState {
 	if c == nil {
 		return StateAbsent
 	}
-	exact := key.IsExact()
+	exact := key.isExact()
 	var h uint64
 	if exact {
 		h = key.hash()

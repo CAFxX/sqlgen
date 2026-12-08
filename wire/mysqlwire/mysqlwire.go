@@ -24,7 +24,7 @@
 //     connection, statement by statement (the sequential path).
 //   - The arguments of a pipeline are sent INLINED as literals (the protocol has no way to bind
 //     parameters of a multi-statement text), rendered by the sqlgen runtime according to rules that were
-//     verified against the prepared-statement path; see genrt.MySQLFlavor.WriteLiteral. An argument that
+//     verified against the prepared-statement path; see genrt.MySQLFlavor.writeLiteral. An argument that
 //     cannot be inlined (an unsupported Go type, NaN) makes the pipeline run on the sequential path.
 //   - Per companion it reads max_allowed_packet and the character set once, and per connector it probes
 //     once that the server runs the statement sequences the pipelines are made of (a proxy in front of

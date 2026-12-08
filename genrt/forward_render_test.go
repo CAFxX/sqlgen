@@ -102,7 +102,7 @@ func TestForwardPostgresShapes(t *testing.T) {
 	if want := "SELECT CASE WHEN (current_setting('sqlgen.c1', true) = 'true') IS NOT TRUE THEN 1 WHEN COALESCE(left(current_setting('sqlgen.v1', true), 1), '') NOT IN ('v', 'n') THEN ('sqlgen:ref:1:' || COALESCE(current_setting('sqlgen.v1', true), '?'))::int ELSE 1 END"; ops[2].CheckSQL != want {
 		t.Fatalf("gated check:\n got %s\nwant %s", ops[2].CheckSQL, want)
 	}
-	if len(ops[2].Args) != 1 || ops[2].Args[0] != "b" || !ops[2].Forwards() {
+	if len(ops[2].Args) != 1 || ops[2].Args[0] != "b" || ops[2].nRefs == 0 {
 		t.Fatalf("compacted args %v", ops[2].Args)
 	}
 	// A declined batch runs sequentially with the original arguments; rendering again is idempotent.

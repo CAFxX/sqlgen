@@ -72,28 +72,12 @@ func (p *Pipeline) bindRef(stmt, field string, r *argRef) any {
 	default:
 		return r
 	}
-	p.SetBuildError(ArgumentError(stmt, field, problem))
+	p.setBuildError(ArgumentError(stmt, field, problem))
 	return nil
 }
 
 // unsetArg is the problem of the zero Arg.
 const unsetArg = "not set (the zero sqlgen.Arg); write sqlgen.Val or sqlgen.Null"
-
-// Bind appends to dst the value of a, the argument of the parameter field of the statement stmt
-// (package.Statement), where only a value can be bound: outside a pipeline, or for a parameter not declared
-// Arg[T]. It refuses an unset Arg and a forwarded value with ErrInvalidArgument, and then appends nothing.
-// For generated code.
-func Bind[T any](dst *[]any, stmt, field string, a Arg[T]) error {
-	if a.ref != ownValue {
-		problem := unsetArg
-		if a.ref != nil {
-			problem = "forwarded from a pipeline operation: only a pipeline step of a parameter declared Arg[T] takes it"
-		}
-		return ArgumentError(stmt, field, problem)
-	}
-	*dst = append(*dst, a.v)
-	return nil
-}
 
 // ErrArgUnresolved is matched (errors.Is) by every *ArgError.
 var ErrArgUnresolved = errors.New("sqlgen: forwarded pipeline argument unresolved")
@@ -197,7 +181,7 @@ func (p *Pipeline) refuseProducer(op *PipelineOp, method, problem string) {
 	if stmt == "" { // the no-op of an empty VALUES list carries no statement
 		stmt = "operation " + strconv.Itoa(op.opIdx)
 	}
-	p.SetBuildError(ArgumentError(stmt, method, problem))
+	p.setBuildError(ArgumentError(stmt, method, problem))
 }
 
 // Arg returns the value of the operation's single result column, forwarded to a later operation of the
@@ -344,6 +328,3 @@ next:
 		fn(r)
 	}
 }
-
-// Forwards reports whether the operation uses a value forwarded from an earlier operation.
-func (op *PipelineOp) Forwards() bool { return op.nRefs > 0 }

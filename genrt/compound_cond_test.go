@@ -114,8 +114,8 @@ func TestConditionLeavesOfGatedOperationsAreFalseWhenTheOperationDidNotRun(t *te
 	t.Parallel()
 	sel := &QueryDescriptor{StmtVerb: VerbSelect, Segments: []string{"SELECT id FROM t WHERE id = ", ""}, Slots: []Slot{{Kind: SlotScalar}}}
 	gates := []BranchGate{{CondID: 4, WantTrue: true}, {CondID: 5, WantTrue: false}}
-	dec := OpDecorators{AssertRows: -1, ProduceCond: &PipelineCond{kind: CondRowsEq, op: &PipelineOp{}, threshold: 0}, CondID: 6,
-		LeafRecs: []ProducedCond{{CondID: 7, Cond: &PipelineCond{kind: CondRowsGt, op: &PipelineOp{}}}}}
+	dec := OpDecorators{AssertRows: -1, ProduceCond: &PipelineCond{kind: condRowsEq, op: &PipelineOp{}, threshold: 0}, CondID: 6,
+		LeafRecs: []ProducedCond{{CondID: 7, Cond: &PipelineCond{kind: condRowsGt, op: &PipelineOp{}}}}}
 	got := renderPipelineOp(t, DialectDollar, sel, RenderInput{BranchGates: gates}, dec)
 	for _, want := range []string{
 		"set_config('sqlgen.c6', CASE WHEN (CASE WHEN (current_setting('sqlgen.c4', true) = 'true' AND current_setting('sqlgen.c5', true) = 'false') THEN (COUNT(*) = 0) ELSE FALSE END)",

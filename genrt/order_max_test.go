@@ -153,7 +153,7 @@ func TestPackOrderMarksInvalidTermLists(t *testing.T) {
 		{testTerm(Desc(3)), testTerm(Asc(0))},
 	}
 	for _, terms := range valid {
-		if !OrderValid(PackOrder(MaxOrderCols, terms...)) {
+		if !orderValid(PackOrder(MaxOrderCols, terms...)) {
 			t.Errorf("%v must be valid", terms)
 		}
 	}
@@ -161,7 +161,7 @@ func TestPackOrderMarksInvalidTermLists(t *testing.T) {
 	for i := range all {
 		all[i] = testTerm(Asc(uint8(i)))
 	}
-	if !OrderValid(PackOrder(MaxOrderCols, all...)) {
+	if !orderValid(PackOrder(MaxOrderCols, all...)) {
 		t.Error("every column named once must be valid")
 	}
 	for name, terms := range map[string][]testTerm{
@@ -170,15 +170,15 @@ func TestPackOrderMarksInvalidTermLists(t *testing.T) {
 		"beyond MaxOrderCols":     {testTerm(Asc(MaxOrderCols))},
 		"valid then out of range": {testTerm(Asc(0)), testTerm(Desc(60))},
 	} {
-		if OrderValid(PackOrder(MaxOrderCols, terms...)) {
+		if orderValid(PackOrder(MaxOrderCols, terms...)) {
 			t.Errorf("%s: must be invalid", name)
 		}
 	}
-	if !OrderValid(0) {
+	if !orderValid(0) {
 		t.Error("the zero Order must be valid")
 	}
 	// A column the statement does not have (here 3 sort columns) is invalid even below MaxOrderCols.
-	if OrderValid(PackOrder(3, testTerm(Asc(3)))) || !OrderValid(PackOrder(3, testTerm(Asc(2)))) {
+	if orderValid(PackOrder(3, testTerm(Asc(3)))) || !orderValid(PackOrder(3, testTerm(Asc(2)))) {
 		t.Error("terms must be checked against the statement's own number of sort columns")
 	}
 	// The invalid flag must not disturb the terms that were kept.
@@ -265,7 +265,7 @@ func TestAscDescDoNotWrapAround(t *testing.T) {
 		if Asc(idx) != 0 || Desc(idx) != 0 {
 			t.Errorf("Asc/Desc(%d) = %d/%d, want the zero term", idx, Asc(idx), Desc(idx))
 		}
-		if OrderValid(PackOrder(MaxOrderCols, Asc(idx))) {
+		if orderValid(PackOrder(MaxOrderCols, Asc(idx))) {
 			t.Errorf("an order with column %d must be invalid", idx)
 		}
 	}

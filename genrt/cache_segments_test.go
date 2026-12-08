@@ -97,8 +97,8 @@ func TestCloseEmptiesTheFastSlots(t *testing.T) {
 	for name, key := range map[string]VariantKey{"exact key": MakeVariantKey(7, 0, 0, 0), "keyed by SQL": MakeVariantKey(0, 0, 0, 0)} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			if key.IsExact() != (name == "exact key") {
-				t.Fatalf("IsExact = %v", key.IsExact())
+			if key.isExact() != (name == "exact key") {
+				t.Fatalf("isExact = %v", key.isExact())
 			}
 			c := NewStmtCache()
 			db := newMockDB(t, &mockDriverConfig{})
@@ -107,7 +107,7 @@ func TestCloseEmptiesTheFastSlots(t *testing.T) {
 				if i == 2*int(defaultPromoteThreshold) {
 					t.Fatalf("no statement in the fast slot after %d calls: %+v", i, c.Stats())
 				}
-				ms, _, err := c.Resolve(context.Background(), db, nil, true, key, 7, 0, 0, &slot, DialectDollar, staticExecDesc(7, "t"), &RenderInput{})
+				ms, _, err := c.resolve(context.Background(), db, nil, true, key, 7, 0, 0, &slot, DialectDollar, staticExecDesc(7, "t"), &RenderInput{})
 				if err == nil {
 					err = ms.Release()
 				}

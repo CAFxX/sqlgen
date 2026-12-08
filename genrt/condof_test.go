@@ -74,11 +74,11 @@ func TestCondOfOfAnotherStatementFailsTheBuild(t *testing.T) {
 func TestCondOfNilAndNoSlot(t *testing.T) {
 	t.Parallel()
 	var rf *RowFuture[int64]
-	if c := rf.CondOf(nil, "id = 1"); c.kind != CondColPred || c.op != nil {
+	if c := rf.CondOf(nil, "id = 1"); c.kind != condColPred || c.op != nil {
 		t.Fatalf("nil row future: %+v", c)
 	}
 	var sf *SliceFuture[int64]
-	if c := sf.CondOf(nil, "id = 1"); c.kind != CondColPred || c.op != nil {
+	if c := sf.CondOf(nil, "id = 1"); c.kind != condColPred || c.op != nil {
 		t.Fatalf("nil slice future: %+v", c)
 	}
 }
@@ -119,7 +119,7 @@ func TestCondOfOnANoOpFutureOfAnotherStatement(t *testing.T) {
 	other := &QueryDescriptor{Name: "ListThings", Package: "pkga"}
 	p := NewPipeline(context.Background(), nil, nil, nil, true, EnginePostgres)
 	f := QueueSliceNoop[int64](p, own)
-	if c := f.CondOf(own, "id > 0"); p.buildErr != nil || c.kind != CondColPred {
+	if c := f.CondOf(own, "id > 0"); p.buildErr != nil || c.kind != condColPred {
 		t.Fatalf("own condition: %+v, %v", c, p.buildErr)
 	}
 	f.CondOf(other, "id > 0")

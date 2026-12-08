@@ -104,7 +104,7 @@ func (s txScript) play(t *testing.T, lane scopeLane) []string {
 			var future *ExecFuture
 			switch step.kind {
 			case stepStatement:
-				_, err = cache.Exec(context.Background(), db, tc, false, MakeVariantKey(7, 0, 0, 0), 7, 0, 0, nil, s.engine.Dialect(), desc, &RenderInput{})
+				_, err = cache.Exec(context.Background(), db, tc, false, MakeVariantKey(7, 0, 0, 0), 7, 0, 0, nil, s.engine.dialect(), desc, &RenderInput{})
 			case stepRun, stepAbort, stepAssert:
 				err = lane.run(db, cache, tc, s.engine, func(p *Pipeline) {
 					future = queueOn(p, desc)
@@ -698,18 +698,18 @@ func TestFastSlotsAndWithoutPrepared(t *testing.T) {
 			if target.TxCache != nil || target.DB != d.db {
 				t.Fatalf("target = %+v", target)
 			}
-			slot := target.Cache.Slot(early.StmtID)
-			if slot == nil || target.Cache.Slot(late.StmtID) != nil || target.Cache.Slot(^uint32(0)) != nil {
-				t.Fatalf("slots: early %p, late %p", slot, target.Cache.Slot(late.StmtID))
+			slot := target.Cache.slot(early.StmtID)
+			if slot == nil || target.Cache.slot(late.StmtID) != nil || target.Cache.slot(^uint32(0)) != nil {
+				t.Fatalf("slots: early %p, late %p", slot, target.Cache.slot(late.StmtID))
 			}
 			old := NewStmtCache()
-			if old.Slot(early.StmtID) != nil || (*StmtCache)(nil).Slot(early.StmtID) != nil {
+			if old.slot(early.StmtID) != nil || (*StmtCache)(nil).slot(early.StmtID) != nil {
 				t.Fatal("a cache that no sqlgen.DB opened has slots")
 			}
 			exec := func(desc *QueryDescriptor) {
 				t.Helper()
 				key := MakeVariantKey(desc.StmtID, 0, 0, 0)
-				if _, err := target.Cache.Exec(ctx, target.DB, nil, true, key, desc.StmtID, 0, 0, target.Cache.Slot(desc.StmtID), DialectDollar, desc, &RenderInput{}); err != nil {
+				if _, err := target.Cache.Exec(ctx, target.DB, nil, true, key, desc.StmtID, 0, 0, target.Cache.slot(desc.StmtID), DialectDollar, desc, &RenderInput{}); err != nil {
 					t.Fatal(err)
 				}
 			}

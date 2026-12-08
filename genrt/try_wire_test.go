@@ -263,8 +263,8 @@ func TestTryWireGates(t *testing.T) {
 	b := &tryBlock{num: 3}
 	gates := []BranchGate{
 		{CondID: 1, WantTrue: true},
-		{WantTrue: false, Cond: &PipelineCond{kind: CondTryCommitted, block: b}},
-		{WantTrue: true, Cond: &PipelineCond{kind: CondOr, left: &PipelineCond{kind: CondTryRolledBack, block: b}, right: &PipelineCond{kind: CondTryCommitted, block: b}}},
+		{WantTrue: false, Cond: &PipelineCond{kind: condTryCommitted, block: b}},
+		{WantTrue: true, Cond: &PipelineCond{kind: condOr, left: &PipelineCond{kind: condTryRolledBack, block: b}, right: &PipelineCond{kind: condTryCommitted, block: b}}},
 	}
 	var sb strings.Builder
 	cur := streamCursor{dialect: DialectDollar}

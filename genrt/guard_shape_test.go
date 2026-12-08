@@ -33,24 +33,24 @@ func TestEveryGuardCTEIsReferencedByTheFinalSelect(t *testing.T) {
 		"delete":           {StmtVerb: VerbDelete, Segments: []string{"DELETE FROM t WHERE id = ", ""}, Slots: []Slot{{Kind: SlotScalar}}},
 		"insert":           {StmtVerb: VerbInsert, Segments: []string{"INSERT INTO t (id) ", "", "", ""}, Slots: []Slot{{Kind: SlotInsertValuesOpen}, {Kind: SlotScalar}, {Kind: SlotInsertValuesClose}}},
 	}
-	rows := func(k CondKind, n int64) *PipelineCond { return &PipelineCond{kind: k, threshold: n} }
+	rows := func(k condKind, n int64) *PipelineCond { return &PipelineCond{kind: k, threshold: n} }
 	condShapes := map[string]func() (*PipelineCond, []ProducedCond){
 		"none":   func() (*PipelineCond, []ProducedCond) { return nil, nil },
-		"single": func() (*PipelineCond, []ProducedCond) { return rows(CondRowsGt, 0), nil },
+		"single": func() (*PipelineCond, []ProducedCond) { return rows(condRowsGt, 0), nil },
 		"single+x": func() (*PipelineCond, []ProducedCond) {
-			return rows(CondRowsGt, 0), []ProducedCond{{CondID: 7, Cond: rows(CondRowsEq, 1)}}
+			return rows(condRowsGt, 0), []ProducedCond{{CondID: 7, Cond: rows(condRowsEq, 1)}}
 		},
 		"single+2x": func() (*PipelineCond, []ProducedCond) {
-			return rows(CondRowsGt, 0), []ProducedCond{{CondID: 7, Cond: rows(CondRowsEq, 1)}, {CondID: 8, Cond: rows(CondRowsLt, 5)}}
+			return rows(condRowsGt, 0), []ProducedCond{{CondID: 7, Cond: rows(condRowsEq, 1)}, {CondID: 8, Cond: rows(condRowsLt, 5)}}
 		},
 		"colpred": func() (*PipelineCond, []ProducedCond) {
-			return &PipelineCond{kind: CondColPred, col: 1}, nil
+			return &PipelineCond{kind: condColPred, col: 1}, nil
 		},
 		"recorded": func() (*PipelineCond, []ProducedCond) {
-			return &PipelineCond{kind: CondOr, left: &PipelineCond{kind: CondRowsEq, recorded: 30, op: &PipelineOp{}}, right: rows(CondRowsGt, 0)}, nil
+			return &PipelineCond{kind: condOr, left: &PipelineCond{kind: condRowsEq, recorded: 30, op: &PipelineOp{}}, right: rows(condRowsGt, 0)}, nil
 		},
 		"not(and)": func() (*PipelineCond, []ProducedCond) {
-			return &PipelineCond{kind: CondNot, left: &PipelineCond{kind: CondAnd, left: rows(CondRowsGt, 0), right: rows(CondRowsLe, 3)}}, nil
+			return &PipelineCond{kind: condNot, left: &PipelineCond{kind: condAnd, left: rows(condRowsGt, 0), right: rows(condRowsLe, 3)}}, nil
 		},
 	}
 	for dn, desc := range descs {
@@ -62,7 +62,7 @@ func TestEveryGuardCTEIsReferencedByTheFinalSelect(t *testing.T) {
 						cond, extra := mk()
 						dec := OpDecorators{AssertRows: assert, ProduceCond: cond, CondID: 3, ExtraConds: extra}
 						for l := 0; l < nLeaf; l++ { // records of leaves of conditions rooted in later operations
-							dec.LeafRecs = append(dec.LeafRecs, ProducedCond{CondID: 40 + l, Cond: &PipelineCond{kind: CondRowsEq, op: &PipelineOp{}, threshold: int64(l)}})
+							dec.LeafRecs = append(dec.LeafRecs, ProducedCond{CondID: 40 + l, Cond: &PipelineCond{kind: condRowsEq, op: &PipelineOp{}, threshold: int64(l)}})
 						}
 						var gates []BranchGate
 						for g := 0; g < nGates; g++ {

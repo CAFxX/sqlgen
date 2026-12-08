@@ -22,7 +22,7 @@ func TestWrappedOrderedSelectCarriesItsSortKeys(t *testing.T) {
 		Segments: []string{"SELECT id, a.score ", "FROM t a WHERE ", " ORDER BY ", " LIMIT ", ""},
 		Slots:    []Slot{{Kind: SlotColPreds}, {Kind: SlotSeek}, {Kind: SlotOrder}, {Kind: SlotScalar}}}
 	gates := []BranchGate{{CondID: 1, WantTrue: true}}
-	rows := &PipelineCond{kind: CondRowsGt}
+	rows := &PipelineCond{kind: condRowsGt}
 	shapes := []struct {
 		name  string
 		in    RenderInput

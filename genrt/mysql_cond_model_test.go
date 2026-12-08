@@ -31,10 +31,10 @@ var (
 
 // modelCond is a condition as the test built it, next to the PipelineCond the runtime was given.
 type modelCond struct {
-	kind        CondKind // a comparison of the row count, CondColPred, CondAnd, CondOr or CondNot
+	kind        condKind // a comparison of the row count, condColPred, condAnd, condOr or condNot
 	op          *modelOp // of a leaf
 	n           int64    // the count compared with
-	col         int      // 1-based, of a CondColPred leaf
+	col         int      // 1-based, of a condColPred leaf
 	left, right *modelCond
 }
 
@@ -42,7 +42,7 @@ type modelOp struct {
 	index  int
 	one    bool                              // a single-row statement counts at most one row
 	column func(n int64) (PipelineCond, int) // nil: the statement has no columns to put a condition on
-	rows   func(k CondKind, n int64) PipelineCond
+	rows   func(k condKind, n int64) PipelineCond
 	cols   int          // condition columns declared on it
 	used   map[int]bool // columns some condition of an If reads
 	arm    []modelArm   // the arms it is queued in, outermost first
@@ -61,11 +61,11 @@ type modelArm struct {
 
 func (c *modelCond) eval() bool {
 	switch c.kind {
-	case CondAnd:
+	case condAnd:
 		return c.left.eval() && c.right.eval()
-	case CondOr:
+	case condOr:
 		return c.left.eval() || c.right.eval()
-	case CondNot:
+	case condNot:
 		return !c.left.eval()
 	}
 	if !c.op.ran() {
@@ -76,15 +76,15 @@ func (c *modelCond) eval() bool {
 		count = min(count, 1)
 	}
 	switch c.kind {
-	case CondRowsEq:
+	case condRowsEq:
 		return count == c.n
-	case CondRowsGt:
+	case condRowsGt:
 		return count > c.n
-	case CondRowsGe:
+	case condRowsGe:
 		return count >= c.n
-	case CondRowsLt:
+	case condRowsLt:
 		return count < c.n
-	case CondRowsLe:
+	case condRowsLe:
 		return count <= c.n
 	}
 	return count > 0 && c.op.holds[c.col-1]
@@ -103,7 +103,7 @@ func (c *modelCond) use() {
 	if c == nil {
 		return
 	}
-	if c.kind == CondColPred {
+	if c.kind == condColPred {
 		c.op.used[c.col] = true
 	}
 	c.left.use()
@@ -112,13 +112,13 @@ func (c *modelCond) use() {
 
 func (c *modelCond) String() string {
 	switch c.kind {
-	case CondAnd:
+	case condAnd:
 		return "(" + c.left.String() + " and " + c.right.String() + ")"
-	case CondOr:
+	case condOr:
 		return "(" + c.left.String() + " or " + c.right.String() + ")"
-	case CondNot:
+	case condNot:
 		return "not " + c.left.String()
-	case CondColPred:
+	case condColPred:
 		return fmt.Sprintf("op%d.col%d", c.op.index, c.col)
 	}
 	return fmt.Sprintf("op%d.rows[%d]%d", c.op.index, c.kind, c.n)
@@ -143,20 +143,20 @@ func (m *modelPipeline) queue(p *Pipeline, arm []modelArm) {
 	case 0:
 		f := QueueSlice[int64](p, modelMany.StmtID, modelMany, RenderInput{}, key(modelMany), nil, &args, nil, nil)
 		o.column = column(f.CondOf, modelMany)
-		o.rows = func(k CondKind, n int64) PipelineCond {
-			return map[CondKind]func(int64) PipelineCond{CondRowsEq: f.RowsEq, CondRowsGt: f.RowsGt, CondRowsGe: f.RowsGe, CondRowsLt: f.RowsLt, CondRowsLe: f.RowsLe}[k](n)
+		o.rows = func(k condKind, n int64) PipelineCond {
+			return map[condKind]func(int64) PipelineCond{condRowsEq: f.RowsEq, condRowsGt: f.RowsGt, condRowsGe: f.RowsGe, condRowsLt: f.RowsLt, condRowsLe: f.RowsLe}[k](n)
 		}
 	case 1:
 		f := QueueRow[int64](p, modelOne.StmtID, modelOne, RenderInput{}, key(modelOne), nil, &args, nil, nil)
 		o.one = true
 		o.column = column(f.CondOf, modelOne)
-		o.rows = func(k CondKind, n int64) PipelineCond {
-			return map[CondKind]func(int64) PipelineCond{CondRowsEq: f.RowsEq, CondRowsGt: f.RowsGt, CondRowsGe: f.RowsGe, CondRowsLt: f.RowsLt, CondRowsLe: f.RowsLe}[k](n)
+		o.rows = func(k condKind, n int64) PipelineCond {
+			return map[condKind]func(int64) PipelineCond{condRowsEq: f.RowsEq, condRowsGt: f.RowsGt, condRowsGe: f.RowsGe, condRowsLt: f.RowsLt, condRowsLe: f.RowsLe}[k](n)
 		}
 	default:
 		f := p.QueueExec(modelExec.StmtID, modelExec, RenderInput{}, key(modelExec), nil, &args, nil)
-		o.rows = func(k CondKind, n int64) PipelineCond {
-			return map[CondKind]func(int64) PipelineCond{CondRowsEq: f.RowsEq, CondRowsGt: f.RowsGt, CondRowsGe: f.RowsGe, CondRowsLt: f.RowsLt, CondRowsLe: f.RowsLe}[k](n)
+		o.rows = func(k condKind, n int64) PipelineCond {
+			return map[condKind]func(int64) PipelineCond{condRowsEq: f.RowsEq, condRowsGt: f.RowsGt, condRowsGe: f.RowsGe, condRowsLt: f.RowsLt, condRowsLe: f.RowsLe}[k](n)
 		}
 	}
 	m.ops = append(m.ops, o)
@@ -166,21 +166,21 @@ func (m *modelPipeline) condition(depth int) (PipelineCond, *modelCond) {
 	if depth > 0 && m.rng.IntN(2) == 0 {
 		a, ma := m.condition(depth - 1)
 		if m.rng.IntN(3) == 0 {
-			return a.Not(), &modelCond{kind: CondNot, left: ma}
+			return a.Not(), &modelCond{kind: condNot, left: ma}
 		}
 		b, mb := m.condition(depth - 1)
 		if m.rng.IntN(2) == 0 {
-			return a.And(b), &modelCond{kind: CondAnd, left: ma, right: mb}
+			return a.And(b), &modelCond{kind: condAnd, left: ma, right: mb}
 		}
-		return a.Or(b), &modelCond{kind: CondOr, left: ma, right: mb}
+		return a.Or(b), &modelCond{kind: condOr, left: ma, right: mb}
 	}
 	o := m.ops[m.rng.IntN(len(m.ops))]
 	if o.column != nil && m.rng.IntN(2) == 0 {
 		c, col := o.column(int64(m.rng.IntN(5)))
 		o.cols = max(o.cols, col)
-		return c, &modelCond{kind: CondColPred, op: o, col: col}
+		return c, &modelCond{kind: condColPred, op: o, col: col}
 	}
-	kind := []CondKind{CondRowsEq, CondRowsGt, CondRowsGe, CondRowsLt, CondRowsLe}[m.rng.IntN(5)]
+	kind := []condKind{condRowsEq, condRowsGt, condRowsGe, condRowsLt, condRowsLe}[m.rng.IntN(5)]
 	n := int64(m.rng.IntN(4))
 	return o.rows(kind, n), &modelCond{kind: kind, op: o, n: n}
 }
@@ -398,20 +398,20 @@ func TestPropertyCountOfOwnColumnLeaves(t *testing.T) {
 		if depth == 0 || rng.IntN(3) == 0 {
 			switch rng.IntN(4) {
 			case 0:
-				return &PipelineCond{kind: CondColPred, op: op, col: 1}, 1
+				return &PipelineCond{kind: condColPred, op: op, col: 1}, 1
 			case 1:
-				return &PipelineCond{kind: CondColPred, op: op, col: 1, recorded: 3}, 0
+				return &PipelineCond{kind: condColPred, op: op, col: 1, recorded: 3}, 0
 			case 2:
-				return &PipelineCond{kind: CondColPred}, 0
+				return &PipelineCond{kind: condColPred}, 0
 			}
-			return &PipelineCond{kind: CondRowsGt, op: op}, 0
+			return &PipelineCond{kind: condRowsGt, op: op}, 0
 		}
 		left, n := build(depth - 1)
 		if rng.IntN(3) == 0 {
-			return &PipelineCond{kind: CondNot, left: left}, n
+			return &PipelineCond{kind: condNot, left: left}, n
 		}
 		right, m := build(depth - 1)
-		return &PipelineCond{kind: []CondKind{CondAnd, CondOr}[rng.IntN(2)], left: left, right: right}, n + m
+		return &PipelineCond{kind: []condKind{condAnd, condOr}[rng.IntN(2)], left: left, right: right}, n + m
 	}
 	for range 2000 {
 		if c, want := build(5); c.countColPred() != want {

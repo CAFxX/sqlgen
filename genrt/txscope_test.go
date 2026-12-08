@@ -76,7 +76,7 @@ func queuePgExec(p *Pipeline) {
 // scopeExec runs one statement of engine in tc's transaction, as a generated exec method does.
 func scopeExec(cache *StmtCache, db *sql.DB, tc *TxStmtCache, engine Engine) error {
 	desc := &QueryDescriptor{StmtID: 7, StmtVerb: VerbUpdate, StaticSQL: wireTxTestDesc.StaticSQL, Segments: wireTxTestDesc.Segments, engine: engine}
-	_, err := cache.Exec(context.Background(), db, tc, false, MakeVariantKey(7, 0, 0, 0), 7, 0, 0, nil, engine.Dialect(), desc, &RenderInput{})
+	_, err := cache.Exec(context.Background(), db, tc, false, MakeVariantKey(7, 0, 0, 0), 7, 0, 0, nil, engine.dialect(), desc, &RenderInput{})
 	return err
 }
 
@@ -480,11 +480,11 @@ func TestRepeatedErrorValueIsStillExamined(t *testing.T) {
 	busy := errors.New("database is locked")
 	for _, lane := range scopeLanes { // one connection: one at a time
 		err = lane.inTx(db, NewStmtCache(), nil, func(s *TxStmtCache) error {
-			_ = s.Observe(EngineSQLite, busy) // the transaction survived
+			_ = s.observe(EngineSQLite, busy) // the transaction survived
 			if _, err := s.Tx().Exec("ROLLBACK"); err != nil {
 				t.Fatal(err)
 			}
-			_ = s.Observe(EngineSQLite, busy) // this time it is gone
+			_ = s.observe(EngineSQLite, busy) // this time it is gone
 			return nil
 		})
 		if !errors.Is(err, ErrTxAborted) {
@@ -531,7 +531,7 @@ func TestSQLiteIsAskedWhetherTheTransactionSurvived(t *testing.T) {
 			var cause error
 			err := lane.inTx(db, NewStmtCache(), nil, func(s *TxStmtCache) error {
 				_, cause = s.Tx().Exec("INSERT INTO t VALUES (?)", id)
-				_ = s.Observe(EngineSQLite, cause)
+				_ = s.observe(EngineSQLite, cause)
 				return nil
 			})
 			if cause == nil || !gone && err != nil || errors.Is(err, ErrTxAborted) != gone || errors.Is(err, cause) != gone {

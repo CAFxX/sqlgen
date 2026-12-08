@@ -386,17 +386,17 @@ func (c *PipelineCond) estimateBytes(numGates int) int {
 		return 8
 	}
 	switch c.kind {
-	case CondRowsEq, CondRowsGt, CondRowsGe, CondRowsLt, CondRowsLe:
+	case condRowsEq, condRowsGt, condRowsGe, condRowsLt, condRowsLe:
 		return 80 + gateExtraBytes(numGates)
-	case CondColPred:
+	case condColPred:
 		return 80 + gateExtraBytes(numGates)
-	case CondAnd:
+	case condAnd:
 		return 9 + c.left.estimateBytes(numGates) + c.right.estimateBytes(numGates)
-	case CondOr:
+	case condOr:
 		return 8 + c.left.estimateBytes(numGates) + c.right.estimateBytes(numGates)
-	case CondNot:
+	case condNot:
 		return 6 + c.left.estimateBytes(numGates)
-	case CondTryCommitted, CondTryRolledBack:
+	case condTryCommitted, condTryRolledBack:
 		return tryOutcomeBytes
 	default:
 		return 16
@@ -412,27 +412,27 @@ func (c *PipelineCond) writeSQL(b *strings.Builder, cur *streamCursor, gates []B
 		return
 	}
 	switch c.kind {
-	case CondRowsEq, CondRowsGt, CondRowsGe, CondRowsLt, CondRowsLe, CondColPred:
+	case condRowsEq, condRowsGt, condRowsGe, condRowsLt, condRowsLe, condColPred:
 		c.writeLeafSQL(b, cur, gates)
-	case CondAnd:
+	case condAnd:
 		b.WriteByte('(')
 		c.left.writeSQL(b, cur, gates)
 		b.WriteString(" AND ")
 		c.right.writeSQL(b, cur, gates)
 		b.WriteByte(')')
-	case CondOr:
+	case condOr:
 		b.WriteByte('(')
 		c.left.writeSQL(b, cur, gates)
 		b.WriteString(" OR ")
 		c.right.writeSQL(b, cur, gates)
 		b.WriteByte(')')
-	case CondNot:
+	case condNot:
 		b.WriteString("NOT (")
 		c.left.writeSQL(b, cur, gates)
 		b.WriteByte(')')
-	case CondTryCommitted:
+	case condTryCommitted:
 		writeTryOutcome(b, c.block.num, true)
-	case CondTryRolledBack:
+	case condTryRolledBack:
 		writeTryOutcome(b, c.block.num, false)
 	default:
 		b.WriteString("TRUE")
@@ -452,15 +452,15 @@ func rowCountSQL(dialect Dialect, singleRow bool) string {
 }
 
 // comparison is the SQL operator of a row count condition.
-func (k CondKind) comparison() string {
+func (k condKind) comparison() string {
 	switch k {
-	case CondRowsGt:
+	case condRowsGt:
 		return " > "
-	case CondRowsGe:
+	case condRowsGe:
 		return " >= "
-	case CondRowsLt:
+	case condRowsLt:
 		return " < "
-	case CondRowsLe:
+	case condRowsLe:
 		return " <= "
 	}
 	return " = "
@@ -486,11 +486,11 @@ func (c *PipelineCond) writeLeafSQL(b *strings.Builder, cur *streamCursor, gates
 		b.WriteString(") THEN (")
 	}
 	switch c.kind {
-	case CondRowsEq, CondRowsGt, CondRowsGe, CondRowsLt, CondRowsLe:
+	case condRowsEq, condRowsGt, condRowsGe, condRowsLt, condRowsLe:
 		b.WriteString(rowCountSQL(cur.dialect, c.op.IsSingleRow))
 		b.WriteString(c.kind.comparison())
 		b.Write(strconv.AppendInt(cur.numBuf[:0], c.threshold, 10))
-	case CondColPred:
+	case condColPred:
 		if c.col == 0 {
 			b.WriteString("FALSE")
 			break
@@ -963,7 +963,7 @@ func (cur *streamCursor) writeColPreds(b *strings.Builder, preds []ColPred) {
 			switch {
 			case cur.my != nil:
 				if j < len(lits) {
-					cur.my.st.fl.WriteLiteral(b, lits[j])
+					cur.my.st.fl.writeLiteral(b, lits[j])
 				} else {
 					b.WriteString("NULL")
 				}
@@ -982,7 +982,7 @@ func (cur *streamCursor) writeColPreds(b *strings.Builder, preds []ColPred) {
 			}
 		})
 		if n != len(pr.Args) && cur.err == nil {
-			cur.err = InvalidArgument("condition: the predicate has " + strconv.Itoa(n) + " placeholders but " +
+			cur.err = invalidArgument("condition: the predicate has " + strconv.Itoa(n) + " placeholders but " +
 				strconv.Itoa(len(pr.Args)) + " arguments were given")
 		}
 		b.WriteString(") THEN 1 ELSE 0 END AS _sqlgen_wc")
@@ -1461,9 +1461,9 @@ func renderPipelineBatch(ctx context.Context, d paramDescriber, dialect Dialect,
 			continue
 		}
 		if plain && cache != nil {
-			if !op.Key.IsExact() {
+			if !op.key.isExact() {
 				cache.sqlKeyed.Add(1)
-			} else if cachedSQL, ok := cache.LookupSQL(op.Key); ok {
+			} else if cachedSQL, ok := cache.lookupSQL(op.key); ok {
 				op.SQL = cachedSQL
 				continue
 			}

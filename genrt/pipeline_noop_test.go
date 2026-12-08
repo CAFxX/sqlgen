@@ -30,7 +30,7 @@ func TestPipelineNoOpIsNotSentOnTheWire(t *testing.T) {
 			var seen []int
 			handler := func(ops []PipelineOp) {
 				for i := range ops {
-					if ops[i].NoOp {
+					if ops[i].noOp {
 						t.Errorf("op %d: a NoOp operation reached the wire pipeliner", i)
 					}
 					if ops[i].SQL == "" {
@@ -288,7 +288,7 @@ func TestPipelineNoOpInUserTx(t *testing.T) {
 	cfg := &mockDriverConfig{enableWire: true}
 	cfg.wireHandler = func(_ context.Context, ops []PipelineOp) error {
 		for i := range ops {
-			if ops[i].NoOp {
+			if ops[i].noOp {
 				t.Errorf("op %d: a NoOp operation reached the wire pipeliner", i)
 			}
 			ops[i].RowCount = 5

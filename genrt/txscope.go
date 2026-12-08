@@ -454,12 +454,12 @@ func (s *txScope) fail(cause error, aborted bool) {
 	}
 }
 
-// Observe records err, the outcome of a statement of engine run in tc's transaction, and returns it. When the
+// observe records err, the outcome of a statement of engine run in tc's transaction, and returns it. When the
 // error means that the transaction takes nothing more (damageOf), tc's scope refuses all further statements:
 // the whole transaction, or the nested one alone where a rollback to its savepoint brings the transaction
 // back. Generated code calls it where an error surfaces after the statement was sent (reading rows); tc may be
 // nil.
-func (tc *TxStmtCache) Observe(engine Engine, err error) error {
+func (tc *TxStmtCache) observe(engine Engine, err error) error {
 	if err != nil && tc != nil && tc.scope != nil {
 		tc.scope.observe(tc.tx, engine, err)
 	}
@@ -499,13 +499,13 @@ func (s *txScope) observe(tx *sql.Tx, engine Engine, err error) {
 	}
 }
 
-// ObserveRow is Observe for err, the outcome of scanning row, the single row of a statement run under ctx. A
+// ObserveRow is observe for err, the outcome of scanning row, the single row of a statement run under ctx. A
 // statement whose query itself failed (row.Err: refused before it was sent, or answered with an error)
 // returned no rows; the outcome of any other is one of reading them. Used by generated code.
 func (tc *TxStmtCache) ObserveRow(ctx context.Context, engine Engine, row *sql.Row, err error) error {
 	switch {
 	case row.Err() != nil:
-		return tc.Observe(engine, err)
+		return tc.observe(engine, err)
 	case err == nil:
 		tc.observeScanned(ctx, engine)
 		return nil
@@ -532,13 +532,13 @@ func mayRollBackBehindRows(engine Engine) bool {
 	return true
 }
 
-// observeRead is Observe for err, met while reading the rows a statement of engine returned. Unless the server
+// observeRead is observe for err, met while reading the rows a statement of engine returned. Unless the server
 // sent it, database/sql may have closed the rows without a look at what reading the rest of them says (a row
 // that cannot be scanned or that the driver cannot decode, the statement's context ending), and MySQL, MariaDB
 // and TiDB can have rolled the whole transaction back while sending them: a transaction InTx manages then
 // cannot be committed on the strength of a callback that carries on.
 func (tc *TxStmtCache) observeRead(engine Engine, err error) error {
-	_ = tc.Observe(engine, err) // first: it can tell that the database aborted the transaction
+	_ = tc.observe(engine, err) // first: it can tell that the database aborted the transaction
 	if err != nil && tc.managed() && rowsUnread(engine, err) {
 		tc.scope.fail(fmt.Errorf("sqlgen: reading a statement's rows failed, so whether the transaction survived the rest of the result is unknown: %w", err), false)
 	}
@@ -577,7 +577,7 @@ func (tc *TxStmtCache) offTx(engine Engine, err error) error {
 	if tc == nil {
 		return err
 	}
-	return tc.Observe(engine, &offTxError{err})
+	return tc.observe(engine, &offTxError{err})
 }
 
 // remember adds err to the scope's own errors, unless it is the latest one already.

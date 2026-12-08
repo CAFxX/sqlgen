@@ -194,7 +194,7 @@ func TestRunPipelineTxBuildErrorsNeverTouchTheDatabase(t *testing.T) {
 	}
 	// an invalid argument recorded while queuing is surfaced by the flush, still without any I/O
 	err := pipelineTx(context.Background(), db, cache, nil, nil, func(p *Pipeline) error {
-		p.SetBuildError(boom)
+		p.setBuildError(boom)
 		queueTestExec(p)
 		return nil
 	})
@@ -553,7 +553,7 @@ func TestWireTxPipelinerHelpers(t *testing.T) {
 
 func TestWireResultKinds(t *testing.T) {
 	t.Parallel()
-	cond := &PipelineCond{kind: CondRowsGt}
+	cond := &PipelineCond{kind: condRowsGt}
 	cases := []struct {
 		name string
 		op   PipelineOp
@@ -619,8 +619,8 @@ func TestExtraConditionsAreRecordedServerSide(t *testing.T) {
 
 	// an exec producer reads every guard in the target list of its final SELECT, with and without an
 	// assertion (a guard the statement never reads would be pruned by the planner)
-	exec := PipelineOp{Desc: upd, Decorators: OpDecorators{AssertRows: -1, ProduceCond: &PipelineCond{kind: CondRowsGt}, CondID: 1,
-		ExtraConds: []ProducedCond{{CondID: 2, Cond: &PipelineCond{kind: CondRowsEq, threshold: 1}}}}}
+	exec := PipelineOp{Desc: upd, Decorators: OpDecorators{AssertRows: -1, ProduceCond: &PipelineCond{kind: condRowsGt}, CondID: 1,
+		ExtraConds: []ProducedCond{{CondID: 2, Cond: &PipelineCond{kind: condRowsEq, threshold: 1}}}}}
 	for _, assert := range []int64{-1, 1} {
 		exec.Decorators.AssertRows = assert
 		ops := []PipelineOp{exec}

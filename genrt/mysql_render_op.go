@@ -416,14 +416,14 @@ func (r *mysqlBatchRender) colPredCols(op *PipelineOp) []int {
 			return
 		}
 		switch c.kind {
-		case CondColPred:
+		case condColPred:
 			if c.recorded == 0 && c.op != nil && c.col != 0 && !slices.Contains(cols, c.col) {
 				cols = append(cols, c.col)
 			}
-		case CondAnd, CondOr:
+		case condAnd, condOr:
 			walk(c.left)
 			walk(c.right)
-		case CondNot:
+		case condNot:
 			walk(c.left)
 		}
 	}
@@ -445,14 +445,14 @@ func (c *PipelineCond) countColPred() int {
 		return 0
 	}
 	switch c.kind {
-	case CondColPred:
+	case condColPred:
 		if c.recorded == 0 && c.op != nil {
 			return 1
 		}
 		return 0
-	case CondAnd, CondOr:
+	case condAnd, condOr:
 		return c.left.countColPred() + c.right.countColPred()
-	case CondNot:
+	case condNot:
 		return c.left.countColPred()
 	}
 	return 0
@@ -485,12 +485,12 @@ func (r *mysqlBatchRender) writeCond(c *PipelineCond, i int, op *PipelineOp) err
 		return nil
 	}
 	switch c.kind {
-	case CondAnd, CondOr:
+	case condAnd, condOr:
 		r.b.WriteByte('(')
 		if err := r.writeCond(c.left, i, op); err != nil {
 			return err
 		}
-		if c.kind == CondAnd {
+		if c.kind == condAnd {
 			r.b.WriteString(" AND ")
 		} else {
 			r.b.WriteString(" OR ")
@@ -499,7 +499,7 @@ func (r *mysqlBatchRender) writeCond(c *PipelineCond, i int, op *PipelineOp) err
 			return err
 		}
 		r.b.WriteByte(')')
-	case CondNot:
+	case condNot:
 		r.b.WriteString("NOT (")
 		if err := r.writeCond(c.left, i, op); err != nil {
 			return err
@@ -530,22 +530,22 @@ func (r *mysqlBatchRender) writeLeaf(c *PipelineCond, i int, op *PipelineOp) err
 		r.b.WriteByte(',')
 	}
 	switch c.kind {
-	case CondRowsEq, CondRowsGt, CondRowsGe, CondRowsLt, CondRowsLe:
+	case condRowsEq, condRowsGt, condRowsGe, condRowsLt, condRowsLe:
 		r.writeCount(i, op)
 		switch c.kind {
-		case CondRowsEq:
+		case condRowsEq:
 			r.b.WriteByte('=')
-		case CondRowsGt:
+		case condRowsGt:
 			r.b.WriteByte('>')
-		case CondRowsGe:
+		case condRowsGe:
 			r.b.WriteString(">=")
-		case CondRowsLt:
+		case condRowsLt:
 			r.b.WriteByte('<')
-		case CondRowsLe:
+		case condRowsLe:
 			r.b.WriteString("<=")
 		}
 		r.b.Write(strconv.AppendInt(r.numBuf[:0], c.threshold, 10))
-	case CondColPred:
+	case condColPred:
 		if op.Desc == nil || op.Desc.StmtVerb != VerbSelect {
 			return NotApplicable(FallbackStatement, "a column condition over a statement that is not a SELECT cannot run it twice")
 		}

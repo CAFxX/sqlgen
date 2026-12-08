@@ -524,7 +524,7 @@ func TestMockDriverFaultInjectionAndHandleAccounting(t *testing.T) {
 
 	for cand := uint64(10); cand < 200; cand++ {
 		vkFailPrep := MakeVariantKey(2, 0, 0, 0, cand)
-		if (vkFailPrep.Hash() & 15) != (vk1.Hash() & 15) {
+		if (vkFailPrep.hash() & 15) != (vk1.hash() & 15) {
 			desc2 := &QueryDescriptor{
 				StmtID:   2,
 				StmtVerb: VerbUpdate,
@@ -547,7 +547,7 @@ func TestMockDriverFaultInjectionAndHandleAccounting(t *testing.T) {
 	// Promote another statement in the same shard as vk1 with higher frequency to demote vk1
 	for cand := uint64(2); cand < 200; cand++ {
 		vk2 := MakeVariantKey(1, 0, 0, 0, cand)
-		if (vk2.Hash() & 15) == (vk1.Hash() & 15) {
+		if (vk2.hash() & 15) == (vk1.hash() & 15) {
 			descVk2 := &QueryDescriptor{
 				StmtID:   1,
 				StmtVerb: VerbSelect,
@@ -618,7 +618,7 @@ func TestSingleflightThunderingHerdPromotion(t *testing.T) {
 	in := RenderInput{}
 
 	// Warm once into Tier 1 (freq=1 < threshold=2) so all 64 concurrent callers hit Tier 1 simultaneously and trigger promotion.
-	if _, _, err := cache.Resolve(ctx, db, nil, true, vk, 7, 0, 0, nil, DialectQuestion, desc, &in); err != nil {
+	if _, _, err := cache.resolve(ctx, db, nil, true, vk, 7, 0, 0, nil, DialectQuestion, desc, &in); err != nil {
 		t.Fatalf("warm Tier 1: %v", err)
 	}
 	if got := cfg.prepareCalls.Load(); got != 0 {
@@ -636,7 +636,7 @@ func TestSingleflightThunderingHerdPromotion(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			ms, _, err := cache.Resolve(ctx, db, nil, true, vk, 7, 0, 0, nil, DialectQuestion, desc, &in)
+			ms, _, err := cache.resolve(ctx, db, nil, true, vk, 7, 0, 0, nil, DialectQuestion, desc, &in)
 			returned <- struct{}{}
 			if err != nil {
 				errCh <- err
@@ -898,7 +898,7 @@ func TestPropertyEstimateOpBytesStrictUpperBound(t *testing.T) {
 		}
 		var pCond PipelineCond
 		if rng.IntN(2) == 0 {
-			pCond = PipelineCond{kind: CondColPred, col: 1}
+			pCond = PipelineCond{kind: condColPred, col: 1}
 			dec.ProduceCond = &pCond
 			dec.CondID = rng.IntN(8)
 		}
@@ -928,7 +928,7 @@ func TestPropertyEstimateOpBytesStrictUpperBound(t *testing.T) {
 			}
 		}
 		ops := []PipelineOp{{
-			StmtID:        desc.StmtID,
+			stmtID:        desc.StmtID,
 			Desc:          desc,
 			Input:         in,
 			Decorators:    dec,
@@ -1067,7 +1067,7 @@ func TestPropertyBatchChunkDecompositionConservation(t *testing.T) {
 					t.Fatalf("trial %d totalRows=%d: invalid chunk=%d (remaining=%d)", trial, totalRows, chunk, totalRows-offset)
 				}
 				if chunk*fieldsPerRow+scalarParams > 16384 && maxRows*fieldsPerRow+scalarParams <= 16384 {
-					t.Fatalf("trial %d: chunk=%d exceeded MaxBatchParams (fields=%d, scalar=%d)", trial, chunk, fieldsPerRow, scalarParams)
+					t.Fatalf("trial %d: chunk=%d exceeded batchParamLimit (fields=%d, scalar=%d)", trial, chunk, fieldsPerRow, scalarParams)
 				}
 				sumChunks += chunk
 				offset += chunk
@@ -1147,7 +1147,7 @@ func FuzzEstimateOpBytesUpperBound(f *testing.F) {
 
 		est := estimateOpBytes(desc, &in, &dec)
 		ops := []PipelineOp{{
-			StmtID:     1,
+			stmtID:     1,
 			Desc:       desc,
 			Input:      in,
 			Decorators: dec,
@@ -1175,7 +1175,7 @@ func FuzzVariantKeyAndSubqueryShapeBijectivity(f *testing.F) {
 		k1 := MakeVariantKey(id1, col1, flag1, ord1, d1a, d1b)
 		k2 := MakeVariantKey(id2, col2, flag2, ord2, d2a, d2b)
 		sameCoords := id1 == id2 && col1 == col2 && flag1 == flag2 && ord1 == ord2 && d1a == d2a && d1b == d2b
-		if k1.IsExact() && k2.IsExact() {
+		if k1.isExact() && k2.isExact() {
 			if (k1 == k2) != sameCoords {
 				t.Fatalf("VariantKey bijectivity violation: k1=%v k2=%v sameCoords=%v", k1, k2, sameCoords)
 			}
@@ -1380,15 +1380,15 @@ func openTestDB(t testing.TB) *sql.DB {
 func TestVariantKeyAndSubqueryShape(t *testing.T) {
 	t.Parallel()
 	kExact := MakeVariantKey(12, 0x0F, 0x03, 0x100, 5, 10)
-	if !kExact.IsExact() {
+	if !kExact.isExact() {
 		t.Fatalf("expected exact VariantKey, got %v", kExact)
 	}
 	kExact3 := MakeVariantKey(12, 0x0F, 0x03, 0, 1, 2, 3)
-	if !kExact3.IsExact() {
+	if !kExact3.isExact() {
 		t.Fatalf("expected exact 3-dim VariantKey")
 	}
 	kExact4 := MakeVariantKey(12, 0x0F, 0x03, 0, 1, 2, 3, 4)
-	if !kExact4.IsExact() {
+	if !kExact4.isExact() {
 		t.Fatalf("expected exact 4-dim VariantKey")
 	}
 
@@ -1403,7 +1403,7 @@ func TestVariantKeyAndSubqueryShape(t *testing.T) {
 		MakeVariantKey(1, 1, 1, 0, inexactKeyBit|42),
 	}
 	for i, k := range inexactCases {
-		if k.IsExact() {
+		if k.isExact() {
 			t.Fatalf("case %d: expected inexact VariantKey, got %v", i, k)
 		}
 	}
@@ -1542,7 +1542,7 @@ func TestArgAndIndexPoolsAndZeroAllocHotPaths(t *testing.T) {
 	// Zero-allocation hot-path checks (Section 12.1.6)
 	if allocs := testing.AllocsPerRun(100, func() {
 		vk := MakeVariantKey(1, 0x07, 0x03, 0, 10, 20)
-		_ = vk.Hash()
+		_ = vk.hash()
 	}); allocs != 0 {
 		t.Fatalf("MakeVariantKey allocated %.1f objects", allocs)
 	}
@@ -1880,8 +1880,8 @@ func TestPipelineWirePipelinerAndSequentialCoverage(t *testing.T) {
 	)
 	defer func() { _ = sqliteCache.Close() }()
 
-	if sqliteCache.MaxBatchParams() != 1024 || (*StmtCache)(nil).MaxBatchParams() != defaultMaxBatchParams {
-		t.Fatalf("unexpected MaxBatchParams")
+	if sqliteCache.batchParamLimit() != 1024 || (*StmtCache)(nil).batchParamLimit() != defaultMaxBatchParams {
+		t.Fatalf("unexpected batchParamLimit")
 	}
 	_ = sqliteCache.MaxRowsPerBatch(DialectDollar, 0, 0)
 	_ = sqliteCache.MaxRowsPerBatch(DialectQuestion, 40000, 1)
@@ -1912,7 +1912,7 @@ func TestPipelineWirePipelinerAndSequentialCoverage(t *testing.T) {
 	)
 
 	abSeq2 := AcquireArgsCap(1)
-	*abSeq2 = append(*abSeq2, int64(999999)) // non-existent row -> sql.ErrNoRows in ExecSeq
+	*abSeq2 = append(*abSeq2, int64(999999)) // non-existent row -> sql.ErrNoRows in execSeq
 	rfMissing := QueueRow[int64](pSeq, 10, qSelDesc, RenderInput{}, MakeVariantKey(10, 0, 0, 0), nil, abSeq2, nil,
 		func(s RowScanner, dst *int64) error { return s.Scan(dst) },
 	)
@@ -2005,16 +2005,16 @@ func TestPipelineWirePipelinerAndSequentialCoverage(t *testing.T) {
 		t.Fatalf("expected ErrAssertionFailed from rfAssertFail.Get(), got %v", err)
 	}
 
-	// Test withPipelineOps / pipelineOpsFromContext and LookupSQL
-	ctxWithOps := withPipelineOps(ctx, []PipelineOp{{StmtID: 1}})
+	// Test withPipelineOps / pipelineOpsFromContext and lookupSQL
+	ctxWithOps := withPipelineOps(ctx, []PipelineOp{{stmtID: 1}})
 	if opsOut, ok := pipelineOpsFromContext(ctxWithOps); !ok || len(opsOut) != 1 {
 		t.Fatalf("pipelineOpsFromContext failed")
 	}
 	if _, ok := pipelineOpsFromContext(ctx); ok {
 		t.Fatalf("expected false from pipelineOpsFromContext on plain context")
 	}
-	if s, ok := sqliteCache.LookupSQL(MakeVariantKey(10, 0, 0, 0)); !ok || s == "" {
-		t.Fatalf("expected LookupSQL hit on warm key")
+	if s, ok := sqliteCache.lookupSQL(MakeVariantKey(10, 0, 0, 0)); !ok || s == "" {
+		t.Fatalf("expected lookupSQL hit on warm key")
 	}
 
 	// Test globalMaxPrep < 16 cross-shard eviction (evictGlobalPreparedVictim)
@@ -2131,7 +2131,7 @@ func TestPipelineWirePipelinerAndSequentialCoverage(t *testing.T) {
 	}
 	// First Resolve enters Tier 1 (freq=1 < 3, so it stays in Tier 1 on miss because effThresh==1 only on Tier 1 hit or if we check Tier 1 hit)
 	// Actually on miss with isPromotedBatchSize(55, shapeTag7, 7) == true, effThresh becomes 1 on miss!
-	msB, _, err := batchCache.Resolve(ctx, sqliteDB, nil, true, MakeVariantKey(55, 0, 0, 0, 7), 55, shapeTag7, 7, nil, DialectQuestion, qSelDesc, &RenderInput{})
+	msB, _, err := batchCache.resolve(ctx, sqliteDB, nil, true, MakeVariantKey(55, 0, 0, 0, 7), 55, shapeTag7, 7, nil, DialectQuestion, qSelDesc, &RenderInput{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2143,16 +2143,16 @@ func TestPipelineWirePipelinerAndSequentialCoverage(t *testing.T) {
 	for i := range manyOps {
 		if i%2 == 0 {
 			manyOps[i] = PipelineOp{
-				StmtID:     10,
+				stmtID:     10,
 				Desc:       qSelDesc,
-				Key:        hotVK,
+				key:        hotVK,
 				Decorators: OpDecorators{AssertRows: -1},
 			}
 		} else {
 			manyOps[i] = PipelineOp{
-				StmtID:     11,
+				stmtID:     11,
 				Desc:       qUpdDesc,
-				Key:        MakeVariantKey(11, 0, 0, 0),
+				key:        MakeVariantKey(11, 0, 0, 0),
 				Decorators: OpDecorators{AssertRows: 1},
 			}
 		}
@@ -2194,10 +2194,10 @@ func TestPipelineWirePipelinerAndSequentialCoverage(t *testing.T) {
 	_, _, _ = errCache.Query(ctx, errDB, nil, false, hotVK, 10, 0, 0, nil, DialectQuestion, qSelDesc, &RenderInput{}, 1)
 	_, _ = errCache.Exec(ctx, errDB, nil, false, hotVK, 10, 0, 0, nil, DialectQuestion, qSelDesc, &RenderInput{}, 1)
 
-	// Closed TxStmtCache & released ManagedStmt errors in StmtFromManaged
+	// Closed TxStmtCache & released ManagedStmt errors in stmtFromManaged
 	_ = RunTxWithRetry(ctx, sqliteDB, nil, nil, nil, func(tc *TxStmtCache) error {
 		_ = tc.Close()
-		_, _ = tc.StmtFromManaged(ctx, msWarm)
+		_, _ = tc.stmtFromManaged(ctx, msWarm)
 		_, _, _ = sqliteCache.Query(ctx, sqliteDB, tc, true, hotVK, 10, 0, 0, nil, DialectQuestion, qSelDesc, &RenderInput{}, 1)
 		_, _, _ = sqliteCache.QueryRow(ctx, sqliteDB, tc, true, hotVK, 10, 0, 0, nil, DialectQuestion, qSelDesc, &RenderInput{}, 1)
 		_, _ = sqliteCache.Exec(ctx, sqliteDB, tc, true, hotVK, 10, 0, 0, nil, DialectQuestion, qSelDesc, &RenderInput{}, 1)
@@ -2212,15 +2212,15 @@ func TestPipelineWirePipelinerAndSequentialCoverage(t *testing.T) {
 	_, _, _ = closedCache.Query(ctx, sqliteDB, nil, true, hotVK, 10, 0, 0, nil, DialectQuestion, qSelDesc, &RenderInput{}, 1)
 	_, _, _ = closedCache.QueryRow(ctx, sqliteDB, nil, true, hotVK, 10, 0, 0, nil, DialectQuestion, qSelDesc, &RenderInput{}, 1)
 	_, _ = closedCache.Exec(ctx, sqliteDB, nil, true, hotVK, 10, 0, 0, nil, DialectQuestion, qSelDesc, &RenderInput{}, 1)
-	_, _ = closedCache.LookupSQL(hotVK)
+	_, _ = closedCache.lookupSQL(hotVK)
 
 	// Nil StmtCache Resolve
-	_, sNil, err := (*StmtCache)(nil).Resolve(ctx, sqliteDB, nil, false, hotVK, 10, 0, 0, nil, DialectQuestion, qSelDesc, &RenderInput{})
+	_, sNil, err := (*StmtCache)(nil).resolve(ctx, sqliteDB, nil, false, hotVK, 10, 0, 0, nil, DialectQuestion, qSelDesc, &RenderInput{})
 	if err != nil || sNil == "" {
 		t.Fatalf("expected nil cache Resolve to render SQL")
 	}
 
-	// Sequential Pipeline with ExecSeq scan errors and extra conditions
+	// Sequential Pipeline with execSeq scan errors and extra conditions
 	pScanErr := NewPipeline(ctx, sqliteDB, sqliteCache, nil, true, EngineSQLite)
 	abScan1 := AcquireArgsCap(1)
 	*abScan1 = append(*abScan1, int64(1))
@@ -2285,7 +2285,7 @@ func TestPipelineWirePipelinerAndSequentialCoverage(t *testing.T) {
 	bigIdx := AcquireIndices(512)
 	ReleaseIndices(bigIdx)
 
-	// Non-exact VariantKey (>4 dims sets the overflow bit so !vk.IsExact(), exercising sh.bySQL)
+	// Non-exact VariantKey (>4 dims sets the overflow bit so !vk.isExact(), exercising sh.bySQL)
 	inexactCache := NewStmtCache(
 		WithMaxSQLVariants(64),
 		WithMaxPreparedStmts(64),
@@ -2293,7 +2293,7 @@ func TestPipelineWirePipelinerAndSequentialCoverage(t *testing.T) {
 	)
 	for i := uint32(1); i <= 24; i++ {
 		inexactVK := MakeVariantKey(i, 0, 0, 0, 1, 2, 3, 4, 5)
-		if inexactVK.IsExact() {
+		if inexactVK.isExact() {
 			t.Fatalf("expected inexact VariantKey for >4 dims")
 		}
 		dInexact := &QueryDescriptor{
@@ -2302,22 +2302,22 @@ func TestPipelineWirePipelinerAndSequentialCoverage(t *testing.T) {
 			Segments: []string{fmt.Sprintf("SELECT score FROM items WHERE id = ? AND %d = %d", i, i)},
 		}
 		// Hit 1 (miss -> partialProb in bySQL)
-		_, _, _ = inexactCache.Resolve(ctx, sqliteDB, nil, true, inexactVK, i, 0, 0, nil, DialectQuestion, dInexact, &RenderInput{})
+		_, _, _ = inexactCache.resolve(ctx, sqliteDB, nil, true, inexactVK, i, 0, 0, nil, DialectQuestion, dInexact, &RenderInput{})
 		_ = inexactCache.LookupState(inexactVK, dInexact.Segments[0])
 		// Hit 2 (partialProb -> partialProt)
-		_, _, _ = inexactCache.Resolve(ctx, sqliteDB, nil, true, inexactVK, i, 0, 0, nil, DialectQuestion, dInexact, &RenderInput{})
+		_, _, _ = inexactCache.resolve(ctx, sqliteDB, nil, true, inexactVK, i, 0, 0, nil, DialectQuestion, dInexact, &RenderInput{})
 		// Hit 3 (promote to preparedProb in bySQL)
-		msInexact, _, err := inexactCache.Resolve(ctx, sqliteDB, nil, true, inexactVK, i, 0, 0, nil, DialectQuestion, dInexact, &RenderInput{})
+		msInexact, _, err := inexactCache.resolve(ctx, sqliteDB, nil, true, inexactVK, i, 0, 0, nil, DialectQuestion, dInexact, &RenderInput{})
 		if err == nil && msInexact != nil {
 			_ = msInexact.Release()
 		}
 		// Hit 4 (preparedProb -> preparedProt)
-		msInexact2, _, err := inexactCache.Resolve(ctx, sqliteDB, nil, true, inexactVK, i, 0, 0, nil, DialectQuestion, dInexact, &RenderInput{})
+		msInexact2, _, err := inexactCache.resolve(ctx, sqliteDB, nil, true, inexactVK, i, 0, 0, nil, DialectQuestion, dInexact, &RenderInput{})
 		if err == nil && msInexact2 != nil {
 			_ = msInexact2.Release()
 		}
 		// Hit 5 (touch in preparedProt)
-		msInexact3, _, err := inexactCache.Resolve(ctx, sqliteDB, nil, true, inexactVK, i, 0, 0, nil, DialectQuestion, dInexact, &RenderInput{})
+		msInexact3, _, err := inexactCache.resolve(ctx, sqliteDB, nil, true, inexactVK, i, 0, 0, nil, DialectQuestion, dInexact, &RenderInput{})
 		if err == nil && msInexact3 != nil {
 			_ = msInexact3.Release()
 		}
@@ -2362,7 +2362,7 @@ func TestPipelineWirePipelinerAndSequentialCoverage(t *testing.T) {
 				StmtVerb: VerbSelect,
 				Segments: []string{fmt.Sprintf("SELECT %d", i)},
 			}
-			_, _, _ = protCache2.Resolve(ctx, sqliteDB, nil, false, k, i, 0, 0, nil, DialectQuestion, d, &RenderInput{})
+			_, _, _ = protCache2.resolve(ctx, sqliteDB, nil, false, k, i, 0, 0, nil, DialectQuestion, d, &RenderInput{})
 		}
 	}
 	_ = protCache2.Close()
@@ -2377,7 +2377,7 @@ func TestPipelineWirePipelinerAndSequentialCoverage(t *testing.T) {
 			StmtVerb: VerbSelect,
 			Segments: []string{fmt.Sprintf("SELECT %d", i)},
 		}
-		_, _, _ = inexactEvictCache.Resolve(ctx, sqliteDB, nil, false, inexactVK, i, 0, 0, nil, DialectQuestion, d, &RenderInput{})
+		_, _, _ = inexactEvictCache.resolve(ctx, sqliteDB, nil, false, inexactVK, i, 0, 0, nil, DialectQuestion, d, &RenderInput{})
 	}
 	_ = inexactEvictCache.Close()
 
@@ -2391,7 +2391,7 @@ func TestPipelineWirePipelinerAndSequentialCoverage(t *testing.T) {
 			Segments: []string{fmt.Sprintf("SELECT %d", i)},
 		}
 		for range 3 {
-			msNP, _, err := noPartialCache.Resolve(ctx, sqliteDB, nil, true, k, i, 0, int(i), &fs, DialectQuestion, d, &RenderInput{})
+			msNP, _, err := noPartialCache.resolve(ctx, sqliteDB, nil, true, k, i, 0, int(i), &fs, DialectQuestion, d, &RenderInput{})
 			if err == nil && msNP != nil {
 				_ = msNP.Release()
 			}
@@ -2399,7 +2399,7 @@ func TestPipelineWirePipelinerAndSequentialCoverage(t *testing.T) {
 	}
 	_ = noPartialCache.Close()
 
-	// QueueRow / QueueSlice expandErr, ScanWireRows error, ExecSeq errors, and RunTxWithRetry context cancellation
+	// QueueRow / QueueSlice expandErr, ScanWireRows error, execSeq errors, and RunTxWithRetry context cancellation
 	pRowExpandErr := NewPipeline(ctx, sqliteDB, sqliteCache, nil, true, EngineSQLite)
 	_ = QueueRow[int64](pRowExpandErr, 10, qSelDesc, RenderInput{}, hotVK, nil, nil, ErrEmptySliceParam,
 		func(s RowScanner, dst *int64) error { return s.Scan(dst) },
@@ -2422,7 +2422,7 @@ func TestPipelineWirePipelinerAndSequentialCoverage(t *testing.T) {
 	)
 	_ = pWireSliceScanErr.Flush()
 
-	// Sequential QueueExec / QueueRow / QueueSlice ExecSeq error paths (using closedCache / errDB)
+	// Sequential QueueExec / QueueRow / QueueSlice execSeq error paths (using closedCache / errDB)
 	pSeqExecErr := NewPipeline(ctx, errDB, errCache, nil, false, EngineSQLite)
 	efErr := pSeqExecErr.QueueExec(11, qUpdDesc, RenderInput{}, hotVK, nil, nil, nil)
 	_ = pSeqExecErr.Flush()
@@ -2453,7 +2453,7 @@ func TestPipelineWirePipelinerAndSequentialCoverage(t *testing.T) {
 	greedyCache := NewStmtCache(withPromoteThreshold(2))
 	shapeGreedy := ComputeBatchShapeTag(1, 0)
 	for range 2 {
-		msG, _, err := greedyCache.Resolve(ctx, sqliteDB, nil, true, MakeVariantKey(77, 1, 0, 0, 16), 77, shapeGreedy, 16, nil, DialectQuestion, qSelDesc, &RenderInput{ColMask: 1})
+		msG, _, err := greedyCache.resolve(ctx, sqliteDB, nil, true, MakeVariantKey(77, 1, 0, 0, 16), 77, shapeGreedy, 16, nil, DialectQuestion, qSelDesc, &RenderInput{ColMask: 1})
 		if err == nil && msG != nil {
 			_ = msG.Release()
 		}
@@ -2960,7 +2960,7 @@ func TestPipelineSQLOverflowGuardIsNotConstantFoldable(t *testing.T) {
 func TestPipelineSQLSideEffectCTEsCannotBePruned(t *testing.T) {
 	t.Parallel()
 	sel := &QueryDescriptor{StmtVerb: VerbSelect, Segments: []string{"SELECT id FROM t WHERE id = ", ""}, Slots: []Slot{{Kind: SlotScalar}}}
-	cond := &PipelineCond{kind: CondRowsGt, threshold: 0}
+	cond := &PipelineCond{kind: condRowsGt, threshold: 0}
 	got := renderPipelineOp(t, DialectDollar, sel, RenderInput{}, OpDecorators{AssertRows: 1, ProduceCond: cond, CondID: 3})
 	// The assertion/condition CTEs have side effects (an error, set_config) and must run even when the
 	// op returns no rows. PostgreSQL pruned them when they were unused columns of a plain join; the
@@ -2985,10 +2985,10 @@ func TestEstimateOpBytesCoversEveryPipelineOpShape(t *testing.T) {
 	op := &PipelineOp{}
 	conds := map[string]*PipelineCond{
 		"none":     nil,
-		"rows":     {kind: CondRowsGt, op: op, threshold: -9223372036854775807},
-		"col":      {kind: CondColPred, op: op, col: 2},
-		"recorded": {kind: CondOr, left: &PipelineCond{kind: CondRowsGe, op: op, recorded: 2147483647}, right: &PipelineCond{kind: CondRowsLt, op: op, threshold: -9223372036854775807}},
-		"and":      {kind: CondAnd, left: &PipelineCond{kind: CondRowsLe, op: op, threshold: 99}, right: &PipelineCond{kind: CondNot, left: &PipelineCond{kind: CondRowsEq, op: op, threshold: 1}}},
+		"rows":     {kind: condRowsGt, op: op, threshold: -9223372036854775807},
+		"col":      {kind: condColPred, op: op, col: 2},
+		"recorded": {kind: condOr, left: &PipelineCond{kind: condRowsGe, op: op, recorded: 2147483647}, right: &PipelineCond{kind: condRowsLt, op: op, threshold: -9223372036854775807}},
+		"and":      {kind: condAnd, left: &PipelineCond{kind: condRowsLe, op: op, threshold: 99}, right: &PipelineCond{kind: condNot, left: &PipelineCond{kind: condRowsEq, op: op, threshold: 1}}},
 	}
 	for dname, dialect := range map[string]Dialect{"dollar": DialectDollar, "question": DialectQuestion} {
 		for dn, desc := range map[string]*QueryDescriptor{"select": sel, "update": upd, "update-returning": updRet} {
@@ -3188,7 +3188,7 @@ func TestRegisterDescriptorIdentity(t *testing.T) {
 	nested := NewQuery(b, RenderInput{Subs: []Query{qa}}, nil, nil)
 	wide := NewQuery(b, RenderInput{SliceLens: []int{1, 2, 3}}, nil, nil)
 	for _, q := range []Query{nested, wide} {
-		if q.shapeTag()&inexactKeyBit == 0 || MakeVariantKey(7, 0, 0, 0, q.shapeTag()).IsExact() {
+		if q.shapeTag()&inexactKeyBit == 0 || MakeVariantKey(7, 0, 0, 0, q.shapeTag()).isExact() {
 			t.Fatalf("tag %#x must make its parent SQL-keyed", q.shapeTag())
 		}
 	}
@@ -3230,7 +3230,7 @@ func TestDescriptorIDBudget(t *testing.T) {
 		if got := NewQuery(d, RenderInput{}, nil, nil).shapeTag()&inexactKeyBit == 0; got != tc.exactTag {
 			t.Errorf("id %#x: exact tag %v, want %v", tc.id, got, tc.exactTag)
 		}
-		if got := MakeVariantKey(tc.id, 0, 0, 0).IsExact(); got != tc.exactKey {
+		if got := MakeVariantKey(tc.id, 0, 0, 0).isExact(); got != tc.exactKey {
 			t.Errorf("id %#x: exact key %v, want %v", tc.id, got, tc.exactKey)
 		}
 	}
@@ -3266,7 +3266,7 @@ func TestPipelineRejectsAnOperationOfAnotherEngine(t *testing.T) {
 	if !errors.Is(p.buildErr, ErrInvalidArgument) || !strings.Contains(p.buildErr.Error(), "generated for sqlite") {
 		t.Fatalf("other engine: %v", p.buildErr)
 	}
-	if p.dialect != DialectDollar || EngineCockroachDB.Dialect() != DialectDollar || EngineMariaDB.Dialect() != DialectQuestion {
+	if p.dialect != DialectDollar || EngineCockroachDB.dialect() != DialectDollar || EngineMariaDB.dialect() != DialectQuestion {
 		t.Fatal("engine dialects")
 	}
 	for e, name := range map[Engine]string{EnginePostgres: "postgres", EngineCockroachDB: "cockroachdb", EngineMySQL: "mysql",

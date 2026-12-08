@@ -1617,7 +1617,7 @@ func TestStatementBoundUnderAnEndedContext(t *testing.T) {
 	cancel()
 	must(t, DBInTx(context.Background(), &d, nil, func(tx Tx) error {
 		for range 3 {
-			if _, err := tx.tc.StmtFromManaged(canceled, ms); err != nil {
+			if _, err := tx.tc.stmtFromManaged(canceled, ms); err != nil {
 				return err
 			}
 		}

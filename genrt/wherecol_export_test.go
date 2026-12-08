@@ -10,7 +10,7 @@ import (
 // generated code calls.
 func (f *RowFuture[T]) WhereCol(sqlPred string, args ...any) PipelineCond {
 	if f == nil {
-		return PipelineCond{kind: CondColPred}
+		return PipelineCond{kind: condColPred}
 	}
 	return testCond(f.pl, f.op, sqlPred, args)
 }
@@ -18,7 +18,7 @@ func (f *RowFuture[T]) WhereCol(sqlPred string, args ...any) PipelineCond {
 // WhereCol is RowFuture.WhereCol for a "many" statement.
 func (f *SliceFuture[T]) WhereCol(sqlPred string, args ...any) PipelineCond {
 	if f == nil {
-		return PipelineCond{kind: CondColPred}
+		return PipelineCond{kind: condColPred}
 	}
 	return testCond(f.pl, f.op, sqlPred, args)
 }
@@ -26,7 +26,7 @@ func (f *SliceFuture[T]) WhereCol(sqlPred string, args ...any) PipelineCond {
 func testCond(pl *Pipeline, op *PipelineOp, sqlPred string, args []any) PipelineCond {
 	sqlPred = markPred(sqlPred)
 	if n := strings.Count(sqlPred, string(rune(PredMarker))); n != len(args) && pl != nil {
-		pl.SetBuildError(InvalidArgument("condition: the predicate " + strconv.Quote(sqlPred) + " has " +
+		pl.setBuildError(invalidArgument("condition: the predicate " + strconv.Quote(sqlPred) + " has " +
 			strconv.Itoa(n) + " '?' placeholders but " + strconv.Itoa(len(args)) + " arguments were given"))
 	}
 	return colPredCond(pl, op, sqlPred, args)

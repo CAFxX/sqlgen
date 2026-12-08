@@ -35,7 +35,7 @@ import (
 //
 // Every @sqlgen_ variable a statement reads is assigned earlier in the SAME batch (session variables
 // persist across batches on a pooled connection, so nothing may depend on a previous value). The
-// arguments are inlined as literals by the renderer itself (MySQLFlavor.WriteLiteral), which knows where
+// arguments are inlined as literals by the renderer itself (MySQLFlavor.writeLiteral), which knows where
 // the placeholders are; text is never searched for '?'.
 
 // MySQLFlavor carries what rendering a MySQL-flavored batch needs to know about the server and the
@@ -44,14 +44,14 @@ type MySQLFlavor struct {
 	// Loc is the time zone time.Time arguments are rendered in (the driver's loc parameter); nil is UTC.
 	Loc *time.Location
 	// Charset is the connection character set (utf8mb4 when empty). A string is inlined as a plain quoted
-	// literal only when that is unambiguous in this character set, see WriteLiteral.
+	// literal only when that is unambiguous in this character set, see writeLiteral.
 	Charset string
 	// Returning reports that INSERT / DELETE ... RETURNING exists (MariaDB 10.5+). Without it an
 	// operation with result columns that is not a SELECT is not applicable to this flavor.
 	Returning bool
 	// HexLiteralIsNumber reports that the server reads an introduced hex string literal (_utf8mb4 0x...) as
 	// a number in a numeric, temporal or JSON context (TiDB ignores the introducer there, where MySQL and
-	// MariaDB convert the string). A string that would need that form (see WriteLiteral) is then not
+	// MariaDB convert the string). A string that would need that form (see writeLiteral) is then not
 	// inlined: normalize fails with ErrWireNotApplicable and the pipeline runs sequentially.
 	HexLiteralIsNumber bool
 	// Forwarding reports that the server runs what forwarded values (RowFuture.Arg,
@@ -201,7 +201,7 @@ func (fl *MySQLFlavor) normalize(args []any) ([]any, error) {
 	return out, nil
 }
 
-// WriteLiteral writes the SQL literal of arg, which must come from normalize (nil, int64, uint64,
+// writeLiteral writes the SQL literal of arg, which must come from normalize (nil, int64, uint64,
 // float64, bool, string, []byte, time.Time). The rules were established by differential tests against the
 // prepared-statement path on MySQL 8.4/9.7 and MariaDB 10.11/12.3:
 //
@@ -214,7 +214,7 @@ func (fl *MySQLFlavor) normalize(args []any) ([]any, error) {
 //     sql_mode or multi-byte character can misread (but which gives the literal the default collation of
 //     the character set, so a comparison against a column of another collation of that set can fail with
 //     error 1267; use a plain string without a backslash there).
-func (fl *MySQLFlavor) WriteLiteral(b *strings.Builder, arg any) {
+func (fl *MySQLFlavor) writeLiteral(b *strings.Builder, arg any) {
 	switch x := arg.(type) {
 	case nil:
 		b.WriteString("NULL")
@@ -282,7 +282,7 @@ func (fl *MySQLFlavor) utf8() bool {
 	return false
 }
 
-// writeString writes a string literal (see WriteLiteral for the rules).
+// writeString writes a string literal (see writeLiteral for the rules).
 func (fl *MySQLFlavor) writeString(b *strings.Builder, x string) {
 	switch {
 	case x == "":
@@ -324,7 +324,7 @@ func writeHexBytes(b *strings.Builder, p []byte) {
 	}
 }
 
-// literalBound bounds the bytes WriteLiteral writes for a normalized arg.
+// literalBound bounds the bytes writeLiteral writes for a normalized arg.
 func (fl *MySQLFlavor) literalBound(arg any) int {
 	switch x := arg.(type) {
 	case nil:
@@ -394,7 +394,7 @@ func (m *mysqlCursor) writeArg(b *strings.Builder, idx int) {
 		b.WriteString(strconv.Itoa(r.id))
 		return
 	}
-	m.st.fl.WriteLiteral(b, m.st.args[idx-1])
+	m.st.fl.writeLiteral(b, m.st.args[idx-1])
 }
 
 func (m *mysqlCursor) writeGates(b *strings.Builder, gates []BranchGate, numBuf []byte) {
@@ -541,17 +541,6 @@ func (m *MySQLBatch) SummaryLen() int { return len(m.sum) }
 // CommitPos is the value @sqlgen_p has while the COMMIT of an own-transaction batch runs; -1 is the value
 // before the first operation (BEGIN), and 0..n-1 are the operations.
 func (m *MySQLBatch) CommitPos() int { return m.nOps }
-
-// OwnsTx reports whether the batch begins and ends its transaction.
-func (m *MySQLBatch) OwnsTx() bool { return m.own }
-
-// Savepoint returns the name of the savepoint taken before operation i, if there is one.
-func (m *MySQLBatch) Savepoint(i int) (string, bool) {
-	if i < 0 || i >= len(m.flags) || m.flags[i]&opSavepoint == 0 {
-		return "", false
-	}
-	return mysqlSavepointName(i), true
-}
 
 // UsesPrepare reports whether the batch ends its transaction through a server-side prepared statement
 // (it has a guard that can fail), which a failed COMMIT leaves behind.

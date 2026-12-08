@@ -190,14 +190,14 @@ func (p *Pipeline) unreached(from blockRef) blockRef {
 // committed (its body) or was rolled back (its Else).
 func implies(c *PipelineCond, want bool, r blockRef) bool {
 	switch c.kind {
-	case CondTryCommitted:
+	case condTryCommitted:
 		return want && c.block == r.b && !r.alt
-	case CondTryRolledBack:
+	case condTryRolledBack:
 		return want && c.block == r.b && r.alt
-	case CondNot:
+	case condNot:
 		return implies(c.left, !want, r)
-	case CondAnd, CondOr:
-		if (c.kind == CondAnd) == want { // both operands are want: one that says it is enough
+	case condAnd, condOr:
+		if (c.kind == condAnd) == want { // both operands are want: one that says it is enough
 			return implies(c.left, want, r) || implies(c.right, want, r)
 		}
 		return implies(c.left, want, r) && implies(c.right, want, r) // one of the two is want: both must say it
@@ -272,7 +272,7 @@ func QueueTry[P any](p *Pipeline, fn func(P), handle func(*Pipeline) P) *Try[P] 
 	s.depth = max(s.depth, b.depth)
 	t := &Try[P]{b: b, p: p, handle: handle}
 	if b.depth > maxNesting {
-		p.SetBuildError(tooDeep())
+		p.setBuildError(tooDeep())
 		fn = nil // a recursion that does not end is cut here
 	}
 	t.queue(false, fn)
@@ -280,7 +280,7 @@ func QueueTry[P any](p *Pipeline, fn func(P), handle func(*Pipeline) P) *Try[P] 
 }
 
 func tooDeep() error {
-	return InvalidArgument("Try blocks, and the nested transactions around them, are more than " + strconv.Itoa(maxNesting) + " levels deep: the recursion does not end")
+	return invalidArgument("Try blocks, and the nested transactions around them, are more than " + strconv.Itoa(maxNesting) + " levels deep: the recursion does not end")
 }
 
 // queue runs fn, which queues the body of t's block or (alt) its Else.
@@ -294,7 +294,7 @@ func (t *Try[P]) queue(alt bool, fn func(P)) {
 	returned := false
 	defer func() { // also when fn panics, and an If arm around the Try recovers
 		if !returned {
-			p.SetBuildError(InvalidArgument("the function of a Try block or of its Else did not return: the pipeline cannot run"))
+			p.setBuildError(invalidArgument("the function of a Try block or of its Else did not return: the pipeline cannot run"))
 		}
 		s.at = b.at
 		b.ops.close(alt, len(p.opPtrs))
@@ -320,9 +320,9 @@ func (t *Try[P]) Else(fn func(P)) *Try[P] {
 	p.checkHandle("Else")
 	switch {
 	case t.b.hasElse:
-		p.SetBuildError(InvalidArgument("Else was called twice on a Try block"))
+		p.setBuildError(invalidArgument("Else was called twice on a Try block"))
 	case p.cur != p.scope || p.mark() != t.end:
-		p.SetBuildError(InvalidArgument("Else must directly follow its Try: nothing may be queued in between"))
+		p.setBuildError(invalidArgument("Else must directly follow its Try: nothing may be queued in between"))
 	default:
 		t.b.hasElse = true
 		if t.b.depth > maxNesting {
@@ -341,11 +341,11 @@ func (t *Try[P]) Label(label string) *Try[P] {
 
 // Committed is the condition "the block ran and its writes stand". It is false when the block was rolled back,
 // and when an If arm around the Try was not taken.
-func (t *Try[P]) Committed() PipelineCond { return PipelineCond{kind: CondTryCommitted, block: t.b} }
+func (t *Try[P]) Committed() PipelineCond { return PipelineCond{kind: condTryCommitted, block: t.b} }
 
 // RolledBack is the condition "the block ran and was rolled back". It is false when the block committed, and
 // when an If arm around the Try was not taken.
-func (t *Try[P]) RolledBack() PipelineCond { return PipelineCond{kind: CondTryRolledBack, block: t.b} }
+func (t *Try[P]) RolledBack() PipelineCond { return PipelineCond{kind: condTryRolledBack, block: t.b} }
 
 // Err says what became of the block: nil when its writes stand, the *RolledBackError (errors.Is
 // ErrRolledBack) of the block, or of one around it, that undid them, ErrBranchNotTaken when the block did not

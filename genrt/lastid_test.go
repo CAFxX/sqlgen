@@ -97,7 +97,7 @@ func BenchmarkRenderMySQLInserts(b *testing.B) {
 	fl := &MySQLFlavor{}
 	ops := make([]PipelineOp, 8)
 	for i := range ops {
-		ops[i] = PipelineOp{opIdx: i, Desc: fwdInsertPlain, StmtID: fwdInsertPlain.StmtID, Args: []any{"carol"}, Decorators: OpDecorators{AssertRows: -1}}
+		ops[i] = PipelineOp{opIdx: i, Desc: fwdInsertPlain, stmtID: fwdInsertPlain.StmtID, Args: []any{"carol"}, Decorators: OpDecorators{AssertRows: -1}}
 	}
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {

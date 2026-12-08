@@ -447,9 +447,9 @@ func TestMySQLTryApplyCaughtValues(t *testing.T) {
 func TestMySQLBlockCond(t *testing.T) {
 	t.Parallel()
 	b0, b1 := &tryBlock{num: 0}, &tryBlock{num: 1}
-	c := PipelineCond{kind: CondTryCommitted, block: b0}.
-		And(PipelineCond{kind: CondTryRolledBack, block: b1}.Not()).
-		Or(PipelineCond{kind: CondRowsGt, recorded: 4})
+	c := PipelineCond{kind: condTryCommitted, block: b0}.
+		And(PipelineCond{kind: condTryRolledBack, block: b1}.Not()).
+		Or(PipelineCond{kind: condRowsGt, recorded: 4})
 	var sb strings.Builder
 	writeMySQLBlockCond(&sb, &c, nil)
 	if want := "((@sqlgen_t0=-1 AND NOT (@sqlgen_t1>=0)) OR COALESCE(@sqlgen_e4,0))"; sb.String() != want {

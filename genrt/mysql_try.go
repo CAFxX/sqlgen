@@ -112,23 +112,23 @@ func mysqlScopeTerms(op *PipelineOp) int {
 // as an expression over the blocks' states and the records of its other leaves.
 func writeMySQLBlockCond(b *strings.Builder, c *PipelineCond, numBuf []byte) {
 	switch c.kind {
-	case CondAnd, CondOr:
+	case condAnd, condOr:
 		b.WriteByte('(')
 		writeMySQLBlockCond(b, c.left, numBuf)
-		if c.kind == CondAnd {
+		if c.kind == condAnd {
 			b.WriteString(" AND ")
 		} else {
 			b.WriteString(" OR ")
 		}
 		writeMySQLBlockCond(b, c.right, numBuf)
 		b.WriteByte(')')
-	case CondNot:
+	case condNot:
 		b.WriteString("NOT (")
 		writeMySQLBlockCond(b, c.left, numBuf)
 		b.WriteByte(')')
-	case CondTryCommitted:
+	case condTryCommitted:
 		b.WriteString(mysqlTryVar('t', c.block.num) + "=" + strconv.Itoa(tryRunningState))
-	case CondTryRolledBack:
+	case condTryRolledBack:
 		b.WriteString(mysqlTryVar('t', c.block.num) + ">=0")
 	default:
 		// Every other leaf of a condition bound by no operation is recorded by its own (bindCond).

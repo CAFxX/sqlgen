@@ -205,7 +205,7 @@ var staleCalls = []struct {
 		}
 		defer func() { _ = ms.Release() }()
 		var id int64
-		return tc.Observe(EnginePostgres, row.Scan(&id))
+		return tc.observe(EnginePostgres, row.Scan(&id))
 	}},
 	{"Exec", func(f *staleFixture, tc *TxStmtCache, prepared bool) error {
 		_, err := f.cache.Exec(context.Background(), f.db, tc, prepared, f.key, 901, 0, 0, &f.slot, DialectDollar, f.desc, &RenderInput{})
@@ -258,7 +258,7 @@ func TestStaleStatementStillHeldElsewhere(t *testing.T) {
 		f := newStaleFixture(t, "0A000", stalePlanMsg, 1)
 		f.warm(t, c.call, true)
 		ms := f.slot.Load()
-		if ms == nil || !ms.Acquire() {
+		if ms == nil || !ms.acquire() {
 			t.Fatal("not promoted")
 		}
 		f.s.change()
@@ -631,7 +631,7 @@ func TestStaleReplacementKeepsTheStatement(t *testing.T) {
 				}
 				for _, run := range f.s.runs {
 					if !strings.HasPrefix(run, authored) || strings.Count(run, replanMarker) > 2 {
-						t.Fatalf("%s exact=%v prepared=%v: sent %q", c.name, key.IsExact(), prepared, run)
+						t.Fatalf("%s exact=%v prepared=%v: sent %q", c.name, key.isExact(), prepared, run)
 					}
 				}
 				verifyCacheInvariants(t, f.cache)

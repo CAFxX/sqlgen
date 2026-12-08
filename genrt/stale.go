@@ -118,7 +118,7 @@ func (c *StmtCache) replaceStale(tc *TxStmtCache, key VariantKey, ms *ManagedStm
 	c.forgetParamTypes()
 
 	var h uint64
-	exact := key.IsExact()
+	exact := key.isExact()
 	if exact {
 		h = key.hash()
 	} else {

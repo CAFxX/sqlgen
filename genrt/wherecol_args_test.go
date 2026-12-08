@@ -163,7 +163,7 @@ func TestWhereColArgumentsInlinedOnMySQL(t *testing.T) {
 	ops := []PipelineOp{mkOp(sel, nil, OpDecorators{AssertRows: -1})}
 	ops[0].Args = []any{int64(5)}
 	ops[0].Input.ColPreds = []ColPred{{SQL: markPred("score > ? AND name <> ?"), Args: []any{int32(1), "o'k"}}}
-	ops[0].Decorators.ProduceCond = &PipelineCond{kind: CondColPred, op: &ops[0], col: 1}
+	ops[0].Decorators.ProduceCond = &PipelineCond{kind: condColPred, op: &ops[0], col: 1}
 	ops[0].Decorators.CondID = 2
 	b, err := RenderMySQLBatch(ops, MySQLRenderOptions{Flavor: fl, InTx: true})
 	if err != nil {

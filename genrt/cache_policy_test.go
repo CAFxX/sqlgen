@@ -33,7 +33,7 @@ func newPolicyCache(t *testing.T) *policyCache {
 	f.a, f.b = sameShardKeys(t)
 	f.run = func(key VariantKey, slot *atomic.Pointer[ManagedStmt]) {
 		t.Helper()
-		ms, _, err := c.Resolve(context.Background(), db, nil, true, key, 1, 0, 0, slot, DialectDollar, desc, &RenderInput{})
+		ms, _, err := c.resolve(context.Background(), db, nil, true, key, 1, 0, 0, slot, DialectDollar, desc, &RenderInput{})
 		if err == nil {
 			err = ms.Release()
 		}
@@ -136,7 +136,7 @@ func TestCachePolicy(t *testing.T) {
 					t.Fatal(err)
 				}
 				txc := NewTxStmtCache(tx)
-				ms, text, err := c.Resolve(ctx, db, txc, true, key, 1, 0, 0, nil, DialectDollar, desc, &RenderInput{})
+				ms, text, err := c.resolve(ctx, db, txc, true, key, 1, 0, 0, nil, DialectDollar, desc, &RenderInput{})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -195,7 +195,7 @@ func TestBackgroundPrepare(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		for i, key := range keys {
 			id := uint32(i + 1)
-			ms, text, err := c.Resolve(ctx, db, txc, true, key, id, 0, 0, nil, DialectDollar,
+			ms, text, err := c.resolve(ctx, db, txc, true, key, id, 0, 0, nil, DialectDollar,
 				staticExecDesc(id, "t"), &RenderInput{})
 			if err != nil || (ms == nil) == (text == "") {
 				t.Fatalf("key %d: statement %v, text %q, %v", i, ms, text, err)
@@ -230,7 +230,7 @@ func TestBackgroundPrepare(t *testing.T) {
 			t.Fatal(err)
 		}
 		txc := NewTxStmtCache(tx)
-		_, text, err := c.Resolve(context.Background(), db, txc, true, a, 1, 0, 0, nil, DialectDollar,
+		_, text, err := c.resolve(context.Background(), db, txc, true, a, 1, 0, 0, nil, DialectDollar,
 			staticExecDesc(1, "t"), &RenderInput{})
 		if err != nil || text == "" {
 			t.Fatal(text, err)

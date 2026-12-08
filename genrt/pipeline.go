@@ -12,35 +12,35 @@ import (
 	"time"
 )
 
-// CondKind identifies the type of boolean predicate in a PipelineCond AST.
-type CondKind uint8
+// condKind identifies the type of boolean predicate in a PipelineCond AST.
+type condKind uint8
 
 const (
-	CondRowsEq CondKind = iota
-	CondRowsGt
-	CondRowsGe
-	CondRowsLt
-	CondRowsLe
-	CondColPred
-	CondAnd
-	CondOr
-	CondNot
-	CondTryCommitted
-	CondTryRolledBack
+	condRowsEq condKind = iota
+	condRowsGt
+	condRowsGe
+	condRowsLt
+	condRowsLe
+	condColPred
+	condAnd
+	condOr
+	condNot
+	condTryCommitted
+	condTryRolledBack
 )
 
 // PipelineCond represents a composable boolean condition over a pipelined operation's result.
 // Constructing PipelineCond values never performs string formatting or heap string builder allocations.
 type PipelineCond struct {
-	kind      CondKind
+	kind      condKind
 	op        *PipelineOp
 	threshold int64
-	// col is the condition predicate of a CondColPred leaf: the 1-based index into Op.Input.ColPreds,
+	// col is the condition predicate of a condColPred leaf: the 1-based index into Op.Input.ColPreds,
 	// whose value the operation's statement returns as its column _sqlgen_wc<col> (0: none, false).
 	col   int
 	left  *PipelineCond
 	right *PipelineCond
-	// block is the Try block of a CondTryCommitted or CondTryRolledBack leaf. No operation produces a
+	// block is the Try block of a condTryCommitted or condTryRolledBack leaf. No operation produces a
 	// condition with such a leaf (OpDecorators.ProduceCond): its gates carry it, and its other leaves are
 	// recorded by their operations.
 	block *tryBlock
@@ -56,7 +56,7 @@ func (c PipelineCond) And(other PipelineCond) PipelineCond {
 	l := c
 	r := other
 	return PipelineCond{
-		kind:  CondAnd,
+		kind:  condAnd,
 		op:    latestOp(l.op, r.op),
 		left:  &l,
 		right: &r,
@@ -68,7 +68,7 @@ func (c PipelineCond) Or(other PipelineCond) PipelineCond {
 	l := c
 	r := other
 	return PipelineCond{
-		kind:  CondOr,
+		kind:  condOr,
 		op:    latestOp(l.op, r.op),
 		left:  &l,
 		right: &r,
@@ -79,7 +79,7 @@ func (c PipelineCond) Or(other PipelineCond) PipelineCond {
 func (c PipelineCond) Not() PipelineCond {
 	l := c
 	return PipelineCond{
-		kind: CondNot,
+		kind: condNot,
 		op:   l.op,
 		left: &l,
 	}
@@ -101,27 +101,27 @@ func (c *PipelineCond) eval() bool {
 		return false
 	}
 	switch c.kind {
-	case CondRowsEq:
+	case condRowsEq:
 		return c.op != nil && !c.op.Skipped && c.op.RowCount == c.threshold
-	case CondRowsGt:
+	case condRowsGt:
 		return c.op != nil && !c.op.Skipped && c.op.RowCount > c.threshold
-	case CondRowsGe:
+	case condRowsGe:
 		return c.op != nil && !c.op.Skipped && c.op.RowCount >= c.threshold
-	case CondRowsLt:
+	case condRowsLt:
 		return c.op != nil && !c.op.Skipped && c.op.RowCount < c.threshold
-	case CondRowsLe:
+	case condRowsLe:
 		return c.op != nil && !c.op.Skipped && c.op.RowCount <= c.threshold
-	case CondColPred:
+	case condColPred:
 		return c.op != nil && !c.op.Skipped && c.op.colPredHolds(c.col)
-	case CondAnd:
+	case condAnd:
 		return c.left.eval() && c.right.eval()
-	case CondOr:
+	case condOr:
 		return c.left.eval() || c.right.eval()
-	case CondNot:
+	case condNot:
 		return !c.left.eval()
-	case CondTryCommitted:
+	case condTryCommitted:
 		return c.block.outcome == blockCommitted
-	case CondTryRolledBack:
+	case condTryRolledBack:
 		return c.block.outcome == blockRolledBack
 	default:
 		return false
@@ -162,13 +162,13 @@ type PipelineOp struct {
 	// described is the cached description of the parameter types the operation was last rendered with, nil
 	// when it needed none or they were described for that very batch.
 	described  *paramShape
-	StmtID     uint32
+	stmtID     uint32
 	Desc       *QueryDescriptor
 	Input      RenderInput
 	Decorators OpDecorators
 	ExtraConds []ProducedCond
-	Key        VariantKey
-	FastSlot   *atomic.Pointer[ManagedStmt]
+	key        VariantKey
+	fastSlot   *atomic.Pointer[ManagedStmt]
 	SQL        string
 	Args       []any
 	// CheckSQL, set by renderPipelineBatch (PostgreSQL flavor) on an operation that uses forwarded values,
@@ -188,13 +188,13 @@ type PipelineOp struct {
 	argBuf        *[]any
 	HasResultCols bool
 	IsSingleRow   bool
-	// NoOp marks an operation that has nothing to send: a statement whose multi-row VALUES collection was
+	// noOp marks an operation that has nothing to send: a statement whose multi-row VALUES collection was
 	// empty (see QueueExecNoop). It never reaches a wire driver; its result is zero rows, no error.
-	NoOp bool
+	noOp bool
 	// noOpDesc is the statement a multi-row NoOp stands for (Desc is nil: nothing is sent); conditions
 	// declared on another statement are refused on it.
 	noOpDesc     *QueryDescriptor
-	ExecSeq      func(ctx context.Context, p *Pipeline, op *PipelineOp) error
+	execSeq      func(ctx context.Context, p *Pipeline, op *PipelineOp) error
 	ScanWireRows func(rows *sql.Rows) (int64, error)
 	OnSkipped    func()
 	OnDone       func(rowCount int64, err error)
@@ -252,31 +252,31 @@ func (f *ExecFuture) AssertFound() *ExecFuture {
 }
 
 func (f *ExecFuture) RowsEq(n int64) PipelineCond {
-	return PipelineCond{kind: CondRowsEq, op: f.op, threshold: n}
+	return PipelineCond{kind: condRowsEq, op: f.op, threshold: n}
 }
 
 func (f *ExecFuture) RowsGt(n int64) PipelineCond {
-	return PipelineCond{kind: CondRowsGt, op: f.op, threshold: n}
+	return PipelineCond{kind: condRowsGt, op: f.op, threshold: n}
 }
 
 func (f *ExecFuture) RowsGe(n int64) PipelineCond {
-	return PipelineCond{kind: CondRowsGe, op: f.op, threshold: n}
+	return PipelineCond{kind: condRowsGe, op: f.op, threshold: n}
 }
 
 func (f *ExecFuture) RowsLt(n int64) PipelineCond {
-	return PipelineCond{kind: CondRowsLt, op: f.op, threshold: n}
+	return PipelineCond{kind: condRowsLt, op: f.op, threshold: n}
 }
 
 func (f *ExecFuture) RowsLe(n int64) PipelineCond {
-	return PipelineCond{kind: CondRowsLe, op: f.op, threshold: n}
+	return PipelineCond{kind: condRowsLe, op: f.op, threshold: n}
 }
 
 func (f *ExecFuture) Found() PipelineCond {
-	return PipelineCond{kind: CondRowsGt, op: f.op, threshold: 0}
+	return PipelineCond{kind: condRowsGt, op: f.op, threshold: 0}
 }
 
 func (f *ExecFuture) NotFound() PipelineCond {
-	return PipelineCond{kind: CondRowsEq, op: f.op, threshold: 0}
+	return PipelineCond{kind: condRowsEq, op: f.op, threshold: 0}
 }
 
 // futureErr is what a future reports instead of a result: ErrFutureNotReady before its pipeline has
@@ -318,7 +318,7 @@ func (f *ExecFuture) Result() (sql.Result, error) {
 	if f.res != nil {
 		return f.res, nil
 	}
-	if f.pl.engine == 0 && f.op.NoOp { // nothing ever said which engine: no key to report, whichever it is
+	if f.pl.engine == 0 && f.op.noOp { // nothing ever said which engine: no key to report, whichever it is
 		return BatchExecResult{lastInsertIDErr: ErrLastInsertIDNotAvailable}, nil
 	}
 	id, err := f.op.wireLastInsertID(f.pl.dialect)
@@ -335,7 +335,7 @@ func (op *PipelineOp) wireLastInsertID(d Dialect) (int64, error) {
 		return 0, ErrLastInsertIDNotAvailable
 	case op.lastIDKnown:
 		return op.lastID, nil
-	case op.NoOp:
+	case op.noOp:
 		return 0, nil
 	}
 	return 0, ErrLastInsertIDNotAvailable
@@ -401,31 +401,31 @@ func (f *RowFuture[T]) Label(label string) *RowFuture[T] {
 }
 
 func (f *RowFuture[T]) RowsEq(n int64) PipelineCond {
-	return PipelineCond{kind: CondRowsEq, op: f.op, threshold: n}
+	return PipelineCond{kind: condRowsEq, op: f.op, threshold: n}
 }
 
 func (f *RowFuture[T]) RowsGt(n int64) PipelineCond {
-	return PipelineCond{kind: CondRowsGt, op: f.op, threshold: n}
+	return PipelineCond{kind: condRowsGt, op: f.op, threshold: n}
 }
 
 func (f *RowFuture[T]) RowsGe(n int64) PipelineCond {
-	return PipelineCond{kind: CondRowsGe, op: f.op, threshold: n}
+	return PipelineCond{kind: condRowsGe, op: f.op, threshold: n}
 }
 
 func (f *RowFuture[T]) RowsLt(n int64) PipelineCond {
-	return PipelineCond{kind: CondRowsLt, op: f.op, threshold: n}
+	return PipelineCond{kind: condRowsLt, op: f.op, threshold: n}
 }
 
 func (f *RowFuture[T]) RowsLe(n int64) PipelineCond {
-	return PipelineCond{kind: CondRowsLe, op: f.op, threshold: n}
+	return PipelineCond{kind: condRowsLe, op: f.op, threshold: n}
 }
 
 func (f *RowFuture[T]) Found() PipelineCond {
-	return PipelineCond{kind: CondRowsGt, op: f.op, threshold: 0}
+	return PipelineCond{kind: condRowsGt, op: f.op, threshold: 0}
 }
 
 func (f *RowFuture[T]) NotFound() PipelineCond {
-	return PipelineCond{kind: CondRowsEq, op: f.op, threshold: 0}
+	return PipelineCond{kind: condRowsEq, op: f.op, threshold: 0}
 }
 
 // CondOf is what the method of a condition declared in a statement's sqlgen.yaml calls: true when the
@@ -439,10 +439,10 @@ func (f *RowFuture[T]) NotFound() PipelineCond {
 // statements, before anything is sent.
 func (f *RowFuture[T]) CondOf(desc *QueryDescriptor, sqlPred string, args ...any) PipelineCond {
 	if f == nil {
-		return PipelineCond{kind: CondColPred}
+		return PipelineCond{kind: condColPred}
 	}
 	if !condFuture(f.pl, f.op, desc) {
-		return PipelineCond{kind: CondColPred, op: f.op}
+		return PipelineCond{kind: condColPred, op: f.op}
 	}
 	return colPredCond(f.pl, f.op, sqlPred, args)
 }
@@ -455,14 +455,14 @@ func condFuture(pl *Pipeline, op *PipelineOp, desc *QueryDescriptor) bool {
 		return true
 	}
 	of := op.Desc
-	if op.NoOp {
+	if op.noOp {
 		of = op.noOpDesc
 	}
 	if of == nil || of == desc {
 		return true
 	}
 	if pl != nil {
-		pl.SetBuildError(InvalidArgument("a condition declared on statement " + strconv.Quote(qualify(desc.Package, desc.Name)) +
+		pl.setBuildError(invalidArgument("a condition declared on statement " + strconv.Quote(qualify(desc.Package, desc.Name)) +
 			" was applied to a future of statement " + strconv.Quote(qualify(of.Package, of.Name)) + "; use the conditions of the statement that produced the future"))
 	}
 	return false
@@ -474,24 +474,24 @@ func condFuture(pl *Pipeline, op *PipelineOp, desc *QueryDescriptor) bool {
 // text that holds it (a control character), so a value can only be placed where the generator put a marker.
 const PredMarker = '\x00'
 
-// colPredCond adds sqlPred as a condition column of op and returns the CondColPred leaf that reads it. A
+// colPredCond adds sqlPred as a condition column of op and returns the condColPred leaf that reads it. A
 // statement without a place for the column fails the pipeline's build (ErrInvalidArgument from Flush /
 // PipelineTx). The generator has already matched the markers of sqlPred (PredMarker) with args.
 func colPredCond(pl *Pipeline, op *PipelineOp, sqlPred string, args []any) PipelineCond {
-	if op == nil || op.NoOp {
+	if op == nil || op.noOp {
 		// A NoOp sends no statement and returns no row: the condition is false, as for any empty result.
-		return PipelineCond{kind: CondColPred, op: op}
+		return PipelineCond{kind: condColPred, op: op}
 	}
 	if !op.Desc.hasColPredSlot() {
 		if pl != nil {
-			pl.SetBuildError(InvalidArgument("condition: statement " + strconv.Quote(op.qualName()) +
+			pl.setBuildError(invalidArgument("condition: statement " + strconv.Quote(op.qualName()) +
 				" has no output column list a predicate column can be added to (a SELECT that is neither DISTINCT nor a UNION / INTERSECT / EXCEPT, or a RETURNING clause)"))
 		}
-		return PipelineCond{kind: CondColPred, op: op}
+		return PipelineCond{kind: condColPred, op: op}
 	}
 	op.Input.ColPreds = append(op.Input.ColPreds, ColPred{SQL: sqlPred, Args: args})
 	op.colFail = append(op.colFail, false)
-	return PipelineCond{kind: CondColPred, op: op, col: len(op.Input.ColPreds)}
+	return PipelineCond{kind: condColPred, op: op, col: len(op.Input.ColPreds)}
 }
 
 // colPredHolds reports whether the condition column col (1-based) of op was 1 in every row of a non-empty
@@ -579,41 +579,41 @@ func (f *SliceFuture[T]) Label(label string) *SliceFuture[T] {
 }
 
 func (f *SliceFuture[T]) RowsEq(n int64) PipelineCond {
-	return PipelineCond{kind: CondRowsEq, op: f.op, threshold: n}
+	return PipelineCond{kind: condRowsEq, op: f.op, threshold: n}
 }
 
 func (f *SliceFuture[T]) RowsGt(n int64) PipelineCond {
-	return PipelineCond{kind: CondRowsGt, op: f.op, threshold: n}
+	return PipelineCond{kind: condRowsGt, op: f.op, threshold: n}
 }
 
 func (f *SliceFuture[T]) RowsGe(n int64) PipelineCond {
-	return PipelineCond{kind: CondRowsGe, op: f.op, threshold: n}
+	return PipelineCond{kind: condRowsGe, op: f.op, threshold: n}
 }
 
 func (f *SliceFuture[T]) RowsLt(n int64) PipelineCond {
-	return PipelineCond{kind: CondRowsLt, op: f.op, threshold: n}
+	return PipelineCond{kind: condRowsLt, op: f.op, threshold: n}
 }
 
 func (f *SliceFuture[T]) RowsLe(n int64) PipelineCond {
-	return PipelineCond{kind: CondRowsLe, op: f.op, threshold: n}
+	return PipelineCond{kind: condRowsLe, op: f.op, threshold: n}
 }
 
 func (f *SliceFuture[T]) Found() PipelineCond {
-	return PipelineCond{kind: CondRowsGt, op: f.op, threshold: 0}
+	return PipelineCond{kind: condRowsGt, op: f.op, threshold: 0}
 }
 
 func (f *SliceFuture[T]) NotFound() PipelineCond {
-	return PipelineCond{kind: CondRowsEq, op: f.op, threshold: 0}
+	return PipelineCond{kind: condRowsEq, op: f.op, threshold: 0}
 }
 
 // CondOf is RowFuture.CondOf for the rows of a "many" statement: true when the operation returned at least
 // one row and the condition holds for every row.
 func (f *SliceFuture[T]) CondOf(desc *QueryDescriptor, sqlPred string, args ...any) PipelineCond {
 	if f == nil {
-		return PipelineCond{kind: CondColPred}
+		return PipelineCond{kind: condColPred}
 	}
 	if !condFuture(f.pl, f.op, desc) {
-		return PipelineCond{kind: CondColPred, op: f.op}
+		return PipelineCond{kind: condColPred, op: f.op}
 	}
 	return colPredCond(f.pl, f.op, sqlPred, args)
 }
@@ -707,10 +707,10 @@ func (c *IfChain[P]) follows(what string) bool {
 	p.checkHandle(what)
 	switch {
 	case c.done:
-		p.SetBuildError(InvalidArgument(what + " after the chain's Else"))
+		p.setBuildError(invalidArgument(what + " after the chain's Else"))
 		return false
 	case p.cur != p.scope || p.mark() != c.end:
-		p.SetBuildError(InvalidArgument(what + " must directly follow the previous arm of its If chain: nothing may be queued in between"))
+		p.setBuildError(invalidArgument(what + " must directly follow the previous arm of its If chain: nothing may be queued in between"))
 		return false
 	}
 	return true
@@ -1311,7 +1311,7 @@ func NewPipeline(ctx context.Context, db *sql.DB, cache *StmtCache, txCache *TxS
 		cache:       cache,
 		txCache:     txCache,
 		usePrepared: usePrepared,
-		dialect:     engine.Dialect(),
+		dialect:     engine.dialect(),
 		engine:      engine,
 		lazyEngine:  engine == 0,
 		ops:         make([]PipelineOp, 0, 8),
@@ -1331,10 +1331,10 @@ func (p *Pipeline) checkHandle(what string) {
 	case p.flushed:
 		p.noteLate(&PipelineRanError{Statement: what, Op: len(p.opPtrs)})
 	case p.scope != nil && p.scope.closed:
-		p.SetBuildError(InvalidArgument(what + " was queued on the handle of " + p.scope.kind.String() + " whose closure has returned; " +
+		p.setBuildError(invalidArgument(what + " was queued on the handle of " + p.scope.kind.String() + " whose closure has returned; " +
 			"queue it on the handle in scope (the parameter of the enclosing closure, or the pipeline)"))
 	case p.scope != p.cur:
-		p.SetBuildError(InvalidArgument(what + " was queued on an outer pipeline handle while the closure of " + p.cur.kind.String() +
+		p.setBuildError(invalidArgument(what + " was queued on an outer pipeline handle while the closure of " + p.cur.kind.String() +
 			" is running; queue it on the handle the closure received"))
 	}
 }
@@ -1355,8 +1355,8 @@ func (p *Pipeline) finish(err error) {
 	p.releaseArgBufs()
 }
 
-// SetBuildError records an argument validation error discovered while queuing an operation.
-func (p *Pipeline) SetBuildError(err error) {
+// setBuildError records an argument validation error discovered while queuing an operation.
+func (p *Pipeline) setBuildError(err error) {
 	if p.buildErr == nil && err != nil {
 		p.buildErr = err
 	}
@@ -1397,9 +1397,9 @@ func (p *Pipeline) holdToEngine(desc *QueryDescriptor, opIdx int) {
 	switch {
 	case p.flushed || desc == nil || desc.engine == 0 || desc.engine == p.engine:
 	case p.engine == 0:
-		p.engine, p.dialect = desc.engine, desc.engine.Dialect()
+		p.engine, p.dialect = desc.engine, desc.engine.dialect()
 	default:
-		p.SetBuildError(InvalidArgument("statement " + strconv.Quote(qualify(desc.Package, desc.Name)) + " (operation " + strconv.Itoa(opIdx) +
+		p.setBuildError(invalidArgument("statement " + strconv.Quote(qualify(desc.Package, desc.Name)) + " (operation " + strconv.Itoa(opIdx) +
 			") was generated for " + desc.engine.String() + " and cannot run on a pipeline for " + p.engine.String()))
 	}
 }
@@ -1407,7 +1407,7 @@ func (p *Pipeline) holdToEngine(desc *QueryDescriptor, opIdx int) {
 // onlyClientSide reports whether no operation of p has a statement to send.
 func (p *Pipeline) onlyClientSide() bool {
 	for i := range p.ops {
-		if op := &p.ops[i]; !op.NoOp && !op.Decorators.IsAbort {
+		if op := &p.ops[i]; !op.noOp && !op.Decorators.IsAbort {
 			return false
 		}
 	}
@@ -1431,7 +1431,7 @@ func (p *Pipeline) QueueExec(
 	expandErr error,
 ) *ExecFuture {
 	if expandErr != nil {
-		p.SetBuildError(expandErr)
+		p.setBuildError(expandErr)
 	}
 	in.BranchGates = p.cloneGates()
 	fut := &ExecFuture{pl: p}
@@ -1440,12 +1440,12 @@ func (p *Pipeline) QueueExec(
 		args = *argBuf
 	}
 	opPtr := p.appendOp(PipelineOp{
-		StmtID:        stmtID,
+		stmtID:        stmtID,
 		Desc:          desc,
 		Input:         in,
 		Decorators:    OpDecorators{AssertRows: -1},
-		Key:           key,
-		FastSlot:      fastSlot,
+		key:           key,
+		fastSlot:      fastSlot,
 		Args:          args,
 		argBuf:        argBuf,
 		HasResultCols: false,
@@ -1461,9 +1461,9 @@ func (p *Pipeline) QueueExec(
 				fut.op.RowCount = rowCount
 			}
 		},
-		ExecSeq: func(ctx context.Context, pl *Pipeline, op *PipelineOp) error {
+		execSeq: func(ctx context.Context, pl *Pipeline, op *PipelineOp) error {
 			shapeTag := ComputeBatchShapeTag(op.Input.ColMask, op.Input.FlagMask)
-			res, err := pl.cache.exec(ctx, pl.db, pl.txCache, pl.usePrepared, op.Key, op.StmtID, shapeTag, 0, op.FastSlot, pl.dialect, op.Desc, &op.Input, op.Args...)
+			res, err := pl.cache.exec(ctx, pl.db, pl.txCache, pl.usePrepared, op.key, op.stmtID, shapeTag, 0, op.fastSlot, pl.dialect, op.Desc, &op.Input, op.Args...)
 			if err != nil {
 				fut.err = err
 				op.Err = err
@@ -1514,13 +1514,13 @@ func (p *Pipeline) queueNoop(onSkipped func(), onDone func(err error)) *Pipeline
 	opPtr = p.appendOp(PipelineOp{
 		Input:      in,
 		Decorators: OpDecorators{AssertRows: -1},
-		NoOp:       true,
+		noOp:       true,
 		OnSkipped: func() {
 			onSkipped()
 			opPtr.Skipped = true
 		},
 		OnDone:  func(_ int64, err error) { onDone(err) },
-		ExecSeq: func(context.Context, *Pipeline, *PipelineOp) error { return nil },
+		execSeq: func(context.Context, *Pipeline, *PipelineOp) error { return nil },
 	})
 	return opPtr
 }
@@ -1529,7 +1529,7 @@ func (p *Pipeline) queueNoop(onSkipped func(), onDone func(err error)) *Pipeline
 // over it (those need the operation to run, which only the sequential path can do without SQL).
 func (op *PipelineOp) plainNoOp() bool {
 	d := &op.Decorators
-	return op.NoOp && d.AssertRows < 0 && d.ProduceCond == nil && len(d.ExtraConds) == 0 && len(d.LeafRecs) == 0 &&
+	return op.noOp && d.AssertRows < 0 && d.ProduceCond == nil && len(d.ExtraConds) == 0 && len(d.LeafRecs) == 0 &&
 		len(d.ValRecs) == 0
 }
 
@@ -1543,7 +1543,7 @@ func (p *Pipeline) wireOps() (ops []PipelineOp, restore func()) {
 	idx := make([]int, 0, len(p.ops)-p.noOps)
 	ops = make([]PipelineOp, 0, len(p.ops)-p.noOps)
 	for i := range p.ops {
-		if !p.ops[i].NoOp {
+		if !p.ops[i].noOp {
 			idx = append(idx, i)
 			ops = append(ops, p.ops[i])
 		}
@@ -1571,7 +1571,7 @@ func (p *Pipeline) prepareNoOps() (done bool, err error) {
 	allPlain := true
 	for i := range p.ops {
 		op := &p.ops[i]
-		if op.NoOp && op.Decorators.AssertRows >= 0 && len(op.Input.BranchGates) == 0 && p.placeOf(i).b == nil {
+		if op.noOp && op.Decorators.AssertRows >= 0 && len(op.Input.BranchGates) == 0 && p.placeOf(i).b == nil {
 			if op.Decorators.AssertRows != 0 {
 				aerr := &AssertionError{Statement: op.stmtName(), Package: op.pkgName(), Op: op.opIdx, Label: op.label, Want: op.Decorators.AssertRows, Got: 0, GotKnown: true}
 				op.Err = aerr
@@ -1583,7 +1583,7 @@ func (p *Pipeline) prepareNoOps() (done bool, err error) {
 			}
 			op.Decorators.AssertRows = -1
 		}
-		if op.NoOp && !op.plainNoOp() {
+		if op.noOp && !op.plainNoOp() {
 			p.noWire = true
 			p.noteNoWireDetail(FallbackStatement, "an operation with nothing to send that a later assertion or condition depends on")
 		}
@@ -1656,7 +1656,7 @@ func (s *colPredScanner) Scan(dest ...any) error {
 func (p *Pipeline) querySeq(ctx context.Context, op *PipelineOp) (*sql.Rows, *ManagedStmt, error) {
 	if len(op.Input.ColPreds) == 0 {
 		shapeTag := ComputeBatchShapeTag(op.Input.ColMask, op.Input.FlagMask)
-		return p.cache.query(ctx, p.db, p.txCache, p.usePrepared, op.Key, op.StmtID, shapeTag, 0, op.FastSlot, p.dialect, op.Desc, &op.Input, op.Args...)
+		return p.cache.query(ctx, p.db, p.txCache, p.usePrepared, op.key, op.stmtID, shapeTag, 0, op.fastSlot, p.dialect, op.Desc, &op.Input, op.Args...)
 	}
 	sqlStr, args := renderColPredSQL(p.dialect, op)
 	var rows *sql.Rows
@@ -1707,7 +1707,7 @@ func QueueRow[T any](
 	scan func(RowScanner, *T) error,
 ) *RowFuture[T] {
 	if expandErr != nil {
-		p.SetBuildError(expandErr)
+		p.setBuildError(expandErr)
 	}
 	in.BranchGates = p.cloneGates()
 	fut := &RowFuture[T]{pl: p}
@@ -1716,12 +1716,12 @@ func QueueRow[T any](
 		args = *argBuf
 	}
 	opPtr := p.appendOp(PipelineOp{
-		StmtID:        stmtID,
+		stmtID:        stmtID,
 		Desc:          desc,
 		Input:         in,
 		Decorators:    OpDecorators{AssertRows: -1},
-		Key:           key,
-		FastSlot:      fastSlot,
+		key:           key,
+		fastSlot:      fastSlot,
 		Args:          args,
 		argBuf:        argBuf,
 		HasResultCols: true,
@@ -1745,7 +1745,7 @@ func QueueRow[T any](
 			fut.err = err
 			return min(matched, 1), err
 		},
-		ExecSeq: func(ctx context.Context, pl *Pipeline, op *PipelineOp) error {
+		execSeq: func(ctx context.Context, pl *Pipeline, op *PipelineOp) error {
 			if op.countRows || len(op.Input.ColPreds) > 0 {
 				// A producer of a forwarded value, which must know whether it matched one row, or a statement
 				// with condition columns, which every matched row must satisfy.
@@ -1766,7 +1766,7 @@ func QueueRow[T any](
 				return nil
 			}
 			shapeTag := ComputeBatchShapeTag(op.Input.ColMask, op.Input.FlagMask)
-			row, ms, err := pl.cache.queryRow(ctx, pl.db, pl.txCache, pl.usePrepared, op.Key, op.StmtID, shapeTag, 0, op.FastSlot, pl.dialect, op.Desc, &op.Input, op.Args...)
+			row, ms, err := pl.cache.queryRow(ctx, pl.db, pl.txCache, pl.usePrepared, op.key, op.stmtID, shapeTag, 0, op.fastSlot, pl.dialect, op.Desc, &op.Input, op.Args...)
 			if err != nil {
 				fut.err = err
 				op.Err = err
@@ -1811,7 +1811,7 @@ func QueueSlice[T any](
 	scan func(RowScanner, *T) error,
 ) *SliceFuture[T] {
 	if expandErr != nil {
-		p.SetBuildError(expandErr)
+		p.setBuildError(expandErr)
 	}
 	in.BranchGates = p.cloneGates()
 	fut := &SliceFuture[T]{pl: p}
@@ -1820,12 +1820,12 @@ func QueueSlice[T any](
 		args = *argBuf
 	}
 	opPtr := p.appendOp(PipelineOp{
-		StmtID:        stmtID,
+		stmtID:        stmtID,
 		Desc:          desc,
 		Input:         in,
 		Decorators:    OpDecorators{AssertRows: -1},
-		Key:           key,
-		FastSlot:      fastSlot,
+		key:           key,
+		fastSlot:      fastSlot,
 		Args:          args,
 		argBuf:        argBuf,
 		HasResultCols: true,
@@ -1860,7 +1860,7 @@ func QueueSlice[T any](
 			fut.err = err
 			return count, err
 		},
-		ExecSeq: func(ctx context.Context, pl *Pipeline, op *PipelineOp) error {
+		execSeq: func(ctx context.Context, pl *Pipeline, op *PipelineOp) error {
 			rows, ms, err := pl.querySeq(ctx, op)
 			if err != nil {
 				fut.err = err
@@ -1922,7 +1922,7 @@ func (p *Pipeline) produceCond(what string, cond *PipelineCond) int {
 	p.condSeq++
 	condID := p.condSeq
 	if err := p.checkCond(cond); err != "" {
-		p.SetBuildError(InvalidArgument(what + ": " + err))
+		p.setBuildError(invalidArgument(what + ": " + err))
 		return condID
 	}
 	if cond.overBlocks() {
@@ -1954,12 +1954,12 @@ func (p *Pipeline) checkCond(c *PipelineCond) string {
 	switch {
 	case c == nil:
 		return "a missing operand"
-	case c.kind == CondAnd || c.kind == CondOr:
+	case c.kind == condAnd || c.kind == condOr:
 		if e := p.checkCond(c.left); e != "" {
 			return e
 		}
 		return p.checkCond(c.right)
-	case c.kind == CondNot:
+	case c.kind == condNot:
 		return p.checkCond(c.left)
 	case c.block != nil:
 		return p.checkBlockCond(c.block)
@@ -1980,7 +1980,7 @@ func (p *Pipeline) bindCond(c *PipelineCond, root *PipelineOp) *PipelineCond {
 	}
 	out := *c
 	switch c.kind {
-	case CondAnd, CondOr, CondNot:
+	case condAnd, condOr, condNot:
 		out.left = p.bindCond(c.left, root)
 		out.right = p.bindCond(c.right, root)
 	default:
@@ -2037,7 +2037,7 @@ func (p *Pipeline) dbFailed(err error) error {
 		if isDatabaseError(err) {
 			p.dbErr = err
 		}
-		_ = p.txCache.Observe(p.engine, err) // which also looks into a canceled context on SQLite
+		_ = p.txCache.observe(p.engine, err) // which also looks into a canceled context on SQLite
 	}
 	return err
 }
@@ -2167,9 +2167,9 @@ func (p *Pipeline) runOp(ctx context.Context, x opRun, i int) opFailure {
 			return verdict(aerr)
 		}
 	}
-	if !wireMode && op.ExecSeq != nil {
+	if !wireMode && op.execSeq != nil {
 		op.Input.BranchGates = nil
-		if err := op.ExecSeq(ctx, p, op); err != nil {
+		if err := op.execSeq(ctx, p, op); err != nil {
 			*p.opPtrs[i] = *op
 			return opFailure{err: p.dbFailed(err)}
 		}
@@ -2237,8 +2237,8 @@ func (p *Pipeline) flush() (err error) {
 		if s.kind != scopeArm {
 			what = "the handle of " + s.kind.String() + " or while its closure is running; flush the pipeline itself, after its Try blocks"
 		}
-		err = InvalidArgument("Flush was called on " + what)
-		p.SetBuildError(err)
+		err = invalidArgument("Flush was called on " + what)
+		p.setBuildError(err)
 	} else {
 		err = p.run()
 	}
@@ -2300,7 +2300,7 @@ func (p *Pipeline) run() (err error) {
 // RefuseViewFlush is Flush on a view of p made by WrapPipeline, which cannot run the pipeline. It is a failed
 // Flush like any other for the transaction. Used by generated code.
 func RefuseViewFlush(p *Pipeline) error {
-	err := InvalidArgument("Flush was called on a view made by WrapPipeline; the pipeline's owner flushes it")
+	err := invalidArgument("Flush was called on a view made by WrapPipeline; the pipeline's owner flushes it")
 	p.txCache.pipelineFailed(err)
 	return err
 }
@@ -2782,7 +2782,7 @@ func (c txCfg) txOptions(given *sql.TxOptions) (*sql.TxOptions, error) {
 		return given, nil
 	}
 	if given != nil {
-		return nil, InvalidArgument("both a *sql.TxOptions and a sqlgen.Isolation or sqlgen.ReadOnly option were passed; use the options")
+		return nil, invalidArgument("both a *sql.TxOptions and a sqlgen.Isolation or sqlgen.ReadOnly option were passed; use the options")
 	}
 	return &sql.TxOptions{Isolation: c.isolation, ReadOnly: c.set&txOptionReadOnly != 0}, nil
 }
@@ -2792,7 +2792,7 @@ func (c txCfg) txOptions(given *sql.TxOptions) (*sql.TxOptions, error) {
 // (A retry policy is accepted and not used: the outermost scope owns the retries.)
 func joinedTxOptions(txOpts *sql.TxOptions) error {
 	if txOpts != nil {
-		return InvalidArgument("transaction options (isolation level, read-only) were passed to InTx or PipelineTx on a view that already runs in a transaction; they are fixed by the transaction's owner, so pass nil")
+		return invalidArgument("transaction options (isolation level, read-only) were passed to InTx or PipelineTx on a view that already runs in a transaction; they are fixed by the transaction's owner, so pass nil")
 	}
 	return nil
 }
@@ -2954,17 +2954,17 @@ func txConfig(opts []TxOption) (txCfg, error) {
 	var cfg txCfg
 	for _, opt := range opts {
 		if opt == nil {
-			return cfg, InvalidArgument("a nil transaction option was passed")
+			return cfg, invalidArgument("a nil transaction option was passed")
 		}
 		cfg = opt(cfg)
 	}
 	switch {
 	case cfg.twice&txOptionRetry != 0:
-		return cfg, InvalidArgument("the transaction option WithTxRetry was passed twice")
+		return cfg, invalidArgument("the transaction option WithTxRetry was passed twice")
 	case cfg.twice&txOptionIsolation != 0:
-		return cfg, InvalidArgument("the transaction option Isolation was passed twice")
+		return cfg, invalidArgument("the transaction option Isolation was passed twice")
 	case cfg.twice&txOptionReadOnly != 0:
-		return cfg, InvalidArgument("the transaction option ReadOnly was passed twice")
+		return cfg, invalidArgument("the transaction option ReadOnly was passed twice")
 	}
 	return cfg, nil
 }

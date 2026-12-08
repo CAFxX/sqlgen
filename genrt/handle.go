@@ -46,7 +46,7 @@ type DB struct {
 }
 
 // OpenDB is sqlgen.Open: db with a statement cache of its own, which also holds the fast slots of the
-// statements registered so far (see StmtCache.Slot).
+// statements registered so far (see StmtCache.slot).
 func OpenDB(db *sql.DB, opts []CacheOption) DB {
 	if db == nil {
 		panic("sqlgen: Open of a nil *sql.DB")
@@ -80,20 +80,20 @@ func lastStmtID() uint32 {
 	return descriptorIDs.next
 }
 
-// Slot returns the fast slot of statement stmtID in the table of a DB's cache, and nil when the cache has none
+// slot returns the fast slot of statement stmtID in the table of a DB's cache, and nil when the cache has none
 // (a cache not made by sqlgen.Open, or a statement registered after it was): the statement is then looked up
 // like any other. Generated code passes it only for a statement that renders one SQL text for every call
 // (through FastSlot when a column mask can change it).
-func (c *StmtCache) Slot(stmtID uint32) *atomic.Pointer[ManagedStmt] {
+func (c *StmtCache) slot(stmtID uint32) *atomic.Pointer[ManagedStmt] {
 	if c == nil || uint64(stmtID) >= uint64(len(c.slots)) {
 		return nil
 	}
 	return &c.slots[stmtID]
 }
 
-// Slot is the fast slot of statement stmtID in the cache of the DB p runs on (StmtCache.Slot), for the
+// Slot is the fast slot of statement stmtID in the cache of the DB p runs on (StmtCache.slot), for the
 // generated functions that queue on a pipeline.
-func (p *Pipeline) Slot(stmtID uint32) *atomic.Pointer[ManagedStmt] { return p.cache.Slot(stmtID) }
+func (p *Pipeline) Slot(stmtID uint32) *atomic.Pointer[ManagedStmt] { return p.cache.slot(stmtID) }
 
 // DBStats is sqlgen.DB's CacheStats.
 func DBStats(d *DB) CacheStats {
@@ -250,7 +250,7 @@ func TxInTx(ctx context.Context, t *Tx, attempt func(Tx) error) error {
 func TxClose(t *Tx) error {
 	t.check()
 	if !t.joined {
-		return InvalidArgument("Close was called on the *sqlgen.Tx of an InTx callback: InTx ends it")
+		return invalidArgument("Close was called on the *sqlgen.Tx of an InTx callback: InTx ends it")
 	}
 	t.tc.expired.Store(true)
 	return t.tc.Close()

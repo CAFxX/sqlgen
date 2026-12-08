@@ -39,8 +39,8 @@ const (
 	EngineSQLite
 )
 
-// Dialect returns the placeholder style of e.
-func (e Engine) Dialect() Dialect {
+// dialect returns the placeholder style of e.
+func (e Engine) dialect() Dialect {
 	if e == EnginePostgres || e == EngineCockroachDB {
 		return DialectDollar
 	}
@@ -287,8 +287,8 @@ func MakeVariantKey(stmtID uint32, colMask, flagMask, orderKey uint64, dims ...u
 	return VariantKey{inexactKeyBit | uint64(stmtID), colMask ^ flagMask, orderKey, uint64(len(dims))}
 }
 
-// IsExact reports whether k bijectively encodes the query shape without collisions.
-func (k VariantKey) IsExact() bool { return (k[0] & inexactKeyBit) == 0 }
+// isExact reports whether k bijectively encodes the query shape without collisions.
+func (k VariantKey) isExact() bool { return (k[0] & inexactKeyBit) == 0 }
 
 func (k VariantKey) hash() uint64 {
 	h := k[0]*0x9e3779b97f4a7c15 + k[1]*0xbf58476d1ce4e5b9 + k[2]*0x94d049bb133111eb + k[3]
@@ -297,11 +297,6 @@ func (k VariantKey) hash() uint64 {
 	h ^= h >> 27
 	h *= 0x94d049bb133111eb
 	return h ^ (h >> 31)
-}
-
-// Hash returns a 64-bit hash of the VariantKey.
-func (k VariantKey) Hash() uint64 {
-	return k.hash()
 }
 
 func mix64(z uint64) uint64 {
@@ -414,7 +409,7 @@ const orderInvalidBit = Order(1) << 62
 // It accepts any type whose underlying type is uint8, so the generated per-statement term types (which make
 // mixing the tokens of two statements a compile error) pack without conversion. A term that is zero, names
 // a column the statement does not have, or repeats a column already named marks the result invalid:
-// OrderValid reports false and the generated statement methods return ErrInvalidArgument instead of
+// orderValid reports false and the generated statement methods return ErrInvalidArgument instead of
 // running a sort the caller did not ask for.
 func PackOrder[T ~uint8](numCols int, terms ...T) Order {
 	var (
@@ -441,9 +436,9 @@ func PackOrder[T ~uint8](numCols int, terms ...T) Order {
 	return packed
 }
 
-// OrderValid reports whether orderSpec was packed from a valid term list (see PackOrder). The zero Order
+// orderValid reports whether orderSpec was packed from a valid term list (see PackOrder). The zero Order
 // (no terms) is valid.
-func OrderValid(orderSpec Order) bool { return orderSpec&orderInvalidBit == 0 }
+func orderValid(orderSpec Order) bool { return orderSpec&orderInvalidBit == 0 }
 
 // EncodeOrderKey combines a packed Order specification (60 term bits plus the invalid flag) and a boolean hasSeek flag into a 64-bit key.
 func EncodeOrderKey(orderSpec Order, hasSeek bool) uint64 {
@@ -603,7 +598,7 @@ func seekArgCount(dialect Dialect, orderSpec Order, numCols int, hasSeek bool) i
 // statement stmt (package.Statement), whose sort columns are orderCols, was packed from an invalid term list
 // (see PackOrder). It is used by generated code.
 func CheckOrder(stmt, field string, orderCols []string, orderSpec Order) error {
-	if OrderValid(orderSpec) {
+	if orderValid(orderSpec) {
 		return nil
 	}
 	return ArgumentError(stmt, field, "the order repeats a column, has a zero term or names a column the statement does not have (sort columns: "+
@@ -629,7 +624,7 @@ func AppendSeekArgs(dst *[]any, dialect Dialect, stmt, seekField, orderField str
 			len(s.vals), numCols, strings.Join(orderCols, ", ")))
 	}
 	cols, desc, count, allSameDir := expandOrder(orderSpec, numCols)
-	if !OrderValid(s.order) || packExpanded(&cols, &desc, count) != canonOrder(s.order, numCols) {
+	if !orderValid(s.order) || packExpanded(&cols, &desc, count) != canonOrder(s.order, numCols) {
 		return ArgumentError(stmt, seekField, fmt.Sprintf("the cursor was built under the order (%s) and cannot be used with the order (%s)",
 			formatOrder(orderCols, s.order), formatOrder(orderCols, orderSpec)))
 	}
@@ -836,8 +831,8 @@ func (e *PipelineRanError) Error() string {
 // Unwrap makes errors.Is(err, ErrPipelineRan) true.
 func (e *PipelineRanError) Unwrap() error { return ErrPipelineRan }
 
-// InvalidArgument returns an error matching ErrInvalidArgument with the given explanation.
-func InvalidArgument(msg string) error {
+// invalidArgument returns an error matching ErrInvalidArgument with the given explanation.
+func invalidArgument(msg string) error {
 	return &invalidArgumentError{msg, ErrInvalidArgument}
 }
 
@@ -845,7 +840,7 @@ func InvalidArgument(msg string) error {
 // parameter's field (or the option) and problem what is wrong with it. It matches ErrInvalidArgument. Used by
 // generated code.
 func ArgumentError(stmt, field, problem string) error {
-	return InvalidArgument(stmt + ": " + field + ": " + problem)
+	return invalidArgument(stmt + ": " + field + ": " + problem)
 }
 
 // EmptySliceError returns the ArgumentError of an empty collection, which also matches ErrEmptySliceParam. Used
@@ -1007,7 +1002,7 @@ func (q *Query) appendArgs(dst *[]any, engine Engine, stmt, field string) error 
 		return ArgumentError(stmt, field, "query "+strconv.Quote(q.desc.QualifiedName())+" was generated for "+q.desc.engine.String()+
 			" and cannot be composed into a statement generated for "+engine.String())
 	}
-	return q.expand(dst, engine.Dialect(), q.params)
+	return q.expand(dst, engine.dialect(), q.params)
 }
 
 // AppendQueryArgs appends the arguments of q, the argument of the parameter field of the statement stmt

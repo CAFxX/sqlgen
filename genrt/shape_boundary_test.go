@@ -91,13 +91,13 @@ func TestPropertyVariantKeyIsInjectiveAcrossItsLimits(t *testing.T) {
 						key := MakeVariantKey(id, col, flag, order, dims...)
 						ordinary := id >= 1 && id <= 0x7FFF && col <= 0x7FFFFF && flag <= 0x3FFFFF && len(dims) <= 4 &&
 							!slices.ContainsFunc(dims, func(d uint64) bool { return d > 0xFFFFFFFF })
-						if ordinary && !key.IsExact() {
+						if ordinary && !key.isExact() {
 							t.Fatalf("variant %v: no exact key", []any{id, col, flag, order, dims})
 						}
-						if id == 0 && key.IsExact() {
+						if id == 0 && key.isExact() {
 							t.Fatalf("variant %v of an unregistered statement has an exact key", []any{col, flag, order, dims})
 						}
-						if !key.IsExact() {
+						if !key.isExact() {
 							continue
 						}
 						variant := fmt.Sprint(id, col, flag, order, dims)

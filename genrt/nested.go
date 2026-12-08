@@ -36,9 +36,9 @@ const (
 )
 
 var (
-	errNestedOpen     = InvalidArgument("a nested transaction is open in this one: until it ends, use the *sqlgen.Tx (or the *Queries) its InTx gave, and a view made inside it")
-	errLevelBusy      = InvalidArgument("a nested transaction cannot start while a statement, a pipeline run or the reading of rows is under way in the transaction around it: it would become part of the nested one")
-	errBlockBusy      = InvalidArgument("a Try block cannot start while another statement, pipeline run or the reading of rows is under way in its transaction: its savepoint would take them in")
+	errNestedOpen     = invalidArgument("a nested transaction is open in this one: until it ends, use the *sqlgen.Tx (or the *Queries) its InTx gave, and a view made inside it")
+	errLevelBusy      = invalidArgument("a nested transaction cannot start while a statement, a pipeline run or the reading of rows is under way in the transaction around it: it would become part of the nested one")
+	errBlockBusy      = invalidArgument("a Try block cannot start while another statement, pipeline run or the reading of rows is under way in its transaction: its savepoint would take them in")
 	errNoReturn       = errors.New("sqlgen: a nested transaction did not return: it panicked, or its goroutine exited")
 	errDriverPanicked = errors.New("the driver panicked")
 	errAroundEnded    = fmt.Errorf("sqlgen: the transaction around a nested one ended while that one was running, so its work could not be settled: %w", errTxExpired)
@@ -152,7 +152,7 @@ func (tc *TxStmtCache) openNested(kind nestKind) (_ *nestedLevel, err error) {
 	}
 	up := tc.scope
 	if up.depth == maxNesting {
-		return nil, InvalidArgument("nested transactions are " + strconv.Itoa(maxNesting) + " levels deep: the recursion does not end")
+		return nil, invalidArgument("nested transactions are " + strconv.Itoa(maxNesting) + " levels deep: the recursion does not end")
 	}
 	if !up.claim(kind == nestBlock && up.private) {
 		return nil, busy

@@ -1,7 +1,7 @@
 package integration
 
 // The arguments of a MySQL / MariaDB single-round-trip pipeline are inlined as SQL literals by the
-// renderer (MySQLFlavor.WriteLiteral): the server never sees them as parameters. The data stored by that
+// renderer (MySQLFlavor.writeLiteral): the server never sees them as parameters. The data stored by that
 // path must be byte for byte what the prepared-statement path of the plain driver (binary protocol,
 // interpolateParams=false) stores for the same Go value, column type and session settings, and an
 // argument that must not be written as a literal (NaN, a struct, ...) must run the sequential fallback
@@ -284,7 +284,7 @@ func myStored(t testing.TB, db *sql.DB, tbl string) map[int64]string {
 // myArgDocumentedResidual names the divergences between the two paths that are known and understood.
 // Each one is matched by its exact shape (case, column kind, which side refused), so a change of
 // behaviour, in either direction, fails the test instead of being absorbed. The literal rules live in
-// genrt.MySQLFlavor.WriteLiteral; none of these is silent for a value of the column's own kind.
+// genrt.MySQLFlavor.writeLiteral; none of these is silent for a value of the column's own kind.
 //
 //   - bytes as a hex literal: 0x3132 is the NUMBER 12594 in a numeric context, while the prepared path
 //     sends the text "12" (the prepared path refuses non-numeric text, the literal stores a huge number,

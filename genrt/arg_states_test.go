@@ -7,29 +7,27 @@ import (
 	"testing"
 )
 
+// A parameter declared Arg[T] binds its own value, the zero value and NULL included; an unset Arg binds
+// nothing and fails the pipeline.
 func TestBind(t *testing.T) {
 	t.Parallel()
-	forwarded := fwdRow(fwdPipeline(EnginePostgres), fwdInsertOrder, "a").Arg()
+	const unset = "sqlgen: invalid argument: p.S: F: not set (the zero sqlgen.Arg); write sqlgen.Val or sqlgen.Null"
 	for _, tc := range []struct {
 		name string
-		bind func(dst *[]any) error
-		want []any
+		bind func(p *Pipeline) any
+		want any
 		err  string
 	}{
-		{"the zero value", func(dst *[]any) error { return Bind(dst, "p.S", "F", Val(int64(0))) }, []any{int64(0)}, ""},
-		{"NULL", func(dst *[]any) error { return Bind(dst, "p.S", "F", Val[*int64](nil)) }, []any{(*int64)(nil)}, ""},
-		{"unset", func(dst *[]any) error { return Bind(dst, "p.S", "F", Arg[int64]{}) }, nil,
-			"sqlgen: invalid argument: p.S: F: not set (the zero sqlgen.Arg); write sqlgen.Val or sqlgen.Null"},
-		{"unset nullable", func(dst *[]any) error { return Bind(dst, "p.S", "F", Arg[*int64]{}) }, nil,
-			"sqlgen: invalid argument: p.S: F: not set (the zero sqlgen.Arg); write sqlgen.Val or sqlgen.Null"},
-		{"forwarded", func(dst *[]any) error { return Bind(dst, "p.S", "F", forwarded) }, nil,
-			"sqlgen: invalid argument: p.S: F: forwarded from a pipeline operation: only a pipeline step of a parameter declared Arg[T] takes it"},
+		{"the zero value", func(p *Pipeline) any { return bound(p, Val(int64(0))) }, int64(0), ""},
+		{"NULL", func(p *Pipeline) any { return bound(p, Val[*int64](nil)) }, (*int64)(nil), ""},
+		{"unset", func(p *Pipeline) any { return bound(p, Arg[int64]{}) }, nil, unset},
+		{"unset nullable", func(p *Pipeline) any { return bound(p, Arg[*int64]{}) }, nil, unset},
 	} {
-		var dst []any
-		err := tc.bind(&dst)
-		if len(dst) != len(tc.want) || len(dst) == 1 && dst[0] != tc.want[0] {
-			t.Errorf("%s: bound %#v, want %#v", tc.name, dst, tc.want)
+		p := fwdPipeline(EnginePostgres)
+		if got := tc.bind(p); got != tc.want {
+			t.Errorf("%s: bound %#v, want %#v", tc.name, got, tc.want)
 		}
+		err := p.buildErr
 		if tc.err == "" && err != nil || tc.err != "" && (!errors.Is(err, ErrInvalidArgument) || err.Error() != tc.err) {
 			t.Errorf("%s: err = %v, want %q", tc.name, err, tc.err)
 		}
