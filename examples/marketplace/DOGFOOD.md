@@ -296,8 +296,9 @@ sqlgen defect.
 
 A named parameter used in two places is one Go argument and two bound parameters on PostgreSQL too, which can refer to
 one `$n` as often as it likes; a statement that reads the value twice sends it twice (`Move`, `Classify`).
-Reconciliation's listing computes its cutoff in a one-row `FROM` subquery for that reason. Proposed: reuse the
-placeholder where the dialect numbers them.
+Reconciliation's listing computes its cutoff in a one-row `FROM` subquery for that reason. Composed queries bind
+their own: the ledger's journal of a capture joins `orders.SellerTotals`, a contract that takes no tenant, to the
+payment's, which does. Proposed: reuse the placeholder where the dialect numbers them.
 
 ## Composition ergonomics
 

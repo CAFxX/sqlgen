@@ -20,3 +20,17 @@ import (
 func CheckoutOf(tenant platform.TenantID, payment platform.PublicID) sqlgen.Query {
 	return paymentsdb.CheckoutOfQuery(int64(tenant), payment)
 }
+
+// CaptureOf is the fact that a payment's money was taken, for the module that records it
+// (ledger.Ops.PostCapture): one row when the payment is captured, none otherwise, so that nothing
+// can be recorded of money that was not taken. It carries the tenant predicate itself and is not
+// an access boundary.
+//
+// Columns:
+//
+//	tenant_id bigint  the marketplace (what a statement joins other modules' rows by)
+//	payment   uuid    the payment's public id
+//	order_id  bigint  the order it pays for
+func CaptureOf(tenant platform.TenantID, payment platform.PublicID) sqlgen.Query {
+	return paymentsdb.CaptureOfQuery(int64(tenant), payment)
+}

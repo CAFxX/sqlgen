@@ -30,6 +30,7 @@ func TestMain(m *testing.M) { os.Exit(testpg.Run(m)) }
 const (
 	secret = "a marketplace's notification secret"
 	coupon = "TENOFF"
+	due    = 200 // what an order of the market costs: one unit at 700 less the coupon's 500
 	// patience bounds a wait for something that must happen: a failure, not a deadline a slow
 	// machine could meet.
 	patience = time.Minute
@@ -160,6 +161,8 @@ type state struct {
 	payment, order, history string
 	holds                   string // the statuses of the order's reservations
 	couponReturned          bool
+	journals                int   // capture journals of the payment in the ledger
+	booked                  int64 // the money their postings hold
 }
 
 func (m *market) state(t testing.TB, id platform.PublicID) (s state) {
@@ -170,11 +173,16 @@ func (m *market) state(t testing.TB, id platform.PublicID) (s state) {
 			(SELECT string_agg(r.status, ' ') FROM inventory.reservations r
 				WHERE r.tenant_id = i.tenant_id AND r.holder = i.checkout_reference),
 			(SELECT bool_and(r.returned_at IS NOT NULL) FROM pricing.redemptions r
-				WHERE r.tenant_id = i.tenant_id AND r.reference = i.checkout_reference)
+				WHERE r.tenant_id = i.tenant_id AND r.reference = i.checkout_reference),
+			(SELECT count(*) FROM ledger.journals j WHERE j.tenant_id = i.tenant_id
+				AND j.reference = 'capture:' || i.public_id),
+			(SELECT COALESCE(sum(p.amount_minor), 0) FROM ledger.journals j
+				JOIN ledger.postings p ON p.tenant_id = j.tenant_id AND p.journal_id = j.id
+				WHERE j.tenant_id = i.tenant_id AND j.reference = 'capture:' || i.public_id)
 		FROM payments.intents i JOIN orders.orders o
 			ON o.tenant_id = i.tenant_id AND o.id = i.order_id
 		WHERE i.tenant_id = $1 AND i.public_id = $2`, m.Tenant, id).Scan(&s.payment, &s.order,
-		&s.history, &s.holds, &s.couponReturned); err != nil {
+		&s.history, &s.holds, &s.couponReturned, &s.journals, &s.booked); err != nil {
 		t.Fatal(err)
 	}
 	return s

@@ -26,6 +26,7 @@ import (
 
 	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/bootstrap"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/ledger"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/seed"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/tenants"
@@ -320,6 +321,7 @@ func (d *DB) NewTenant(tb testing.TB) platform.TenantID {
 	if err := ops.Control(ctx, func(p *sqlgen.Pipeline) error {
 		id = tenants.Provision(p).CreateTenant(fmt.Sprintf("test-%d-%s", n, d.Name[len(d.Name)-6:]),
 			fmt.Sprintf("Test marketplace %d", n), "EUR")
+		ledger.Provision(p).Terms(id.Arg(), ledger.DefaultCommissionBPS)
 		return nil
 	}); err != nil {
 		tb.Fatal(err)

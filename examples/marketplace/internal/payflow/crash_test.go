@@ -319,6 +319,7 @@ func TestAPaymentSurvivesAWorkerStoppedAnywhere(t *testing.T) {
 			couponReturned: true, payment: string(r.last())}
 		if captured {
 			want.order, want.holds, want.couponReturned = "paid", "confirmed", false
+			want.journals, want.booked = 1, due
 		} else if r.name == "voided as the hold ran out" {
 			want.holds = m.state(t, r.id).holds // released, or expired by the hold's own clock
 		}

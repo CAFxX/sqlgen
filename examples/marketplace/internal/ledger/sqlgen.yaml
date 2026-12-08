@@ -1,0 +1,87 @@
+package: ledgerdb
+out: internal/ledgerdb/ledgerdb_gen.go
+dialect: postgres
+
+# The journals are the record of money that moved: the statement that posts one reads the fact and
+# its amounts through the other modules' contracts, so it can post nothing that did not happen. A
+# statement names each argument once.
+
+statements:
+  - name: ProvisionTerms
+    kind: exec
+    sql: |
+      INSERT INTO ledger.terms (tenant_id, commission_bps)
+      VALUES (:tenant_id:Arg[int64], :commission_bps:int32)
+
+  # The journal of the capture of a payment (:capture, payments.CaptureOf: one row, none unless
+  # the payment is captured), from the totals of its order's suborders (:totals,
+  # orders.SellerTotals): per suborder, the marketplace holds the money (clearing) and owes it to
+  # the seller less its commission, which it keeps. A part that is nothing is not posted. The
+  # reference names the payment, so that posting again posts nothing.
+  #
+  # THE ROUNDING OF THE COMMISSION IS HERE AND NOWHERE ELSE: the whole minor units of
+  # total * commission_bps / 10000, rounded down (div is exact for any amount).
+  #
+  # One row when there is a captured payment in a marketplace with terms, none otherwise.
+  - name: PostCapture
+    kind: one
+    sql: |
+      WITH sale AS MATERIALIZED (
+        SELECT c.tenant_id, c.payment, s.suborder_id, s.seller_id, s.total_minor,
+               div(s.total_minor::numeric * t.commission_bps, 10000)::int8 AS commission_minor
+        FROM (:capture:sqlgen.Query) AS c
+        JOIN ledger.terms t ON t.tenant_id = c.tenant_id
+        JOIN (:totals:sqlgen.Query) AS s
+          ON s.tenant_id = c.tenant_id AND s.order_id = c.order_id
+      ), journal AS (
+        INSERT INTO ledger.journals (tenant_id, reference, kind)
+        SELECT sale.tenant_id, 'capture:' || sale.payment, 'capture' FROM sale LIMIT 1
+        ON CONFLICT (tenant_id, reference) DO NOTHING
+        RETURNING tenant_id, id
+      ), posted AS (
+        INSERT INTO ledger.postings (tenant_id, journal_id, debit, credit, seller_id,
+          suborder_id, amount_minor)
+        SELECT j.tenant_id, j.id, 'clearing', p.account, p.seller_id, sale.suborder_id,
+               p.amount_minor
+        FROM journal j CROSS JOIN sale CROSS JOIN LATERAL (VALUES
+            ('seller_pending', sale.seller_id, sale.total_minor - sale.commission_minor),
+            ('commission', NULL, sale.commission_minor)
+          ) AS p(account, seller_id, amount_minor)
+        WHERE p.amount_minor > 0
+      )
+      SELECT 1 AS captured:int32 FROM sale LIMIT 1
+
+  # The balance of one of the marketplace's own accounts: what was debited less what was credited
+  # for money held (clearing, an asset), the other way round for what is earned.
+  - name: Balance
+    kind: one
+    sql: |
+      WITH a AS NOT MATERIALIZED (
+        SELECT CAST(:tenant_id:int64 AS bigint) AS tenant_id,
+               CAST(:account:string AS text) AS account
+      )
+      SELECT (CASE a.account WHEN 'clearing' THEN 1 ELSE -1 END * (
+          COALESCE((SELECT sum(d.amount_minor) FROM ledger.postings d
+            WHERE d.tenant_id = a.tenant_id AND d.debit = a.account), 0)
+        - COALESCE((SELECT sum(c.amount_minor) FROM ledger.postings c
+            WHERE c.tenant_id = a.tenant_id AND c.credit = a.account), 0)))::int8
+        AS balance:int64
+      FROM a
+
+  # The balance of one of a seller's accounts: what the marketplace owes the seller there.
+  - name: SellerBalance
+    kind: one
+    sql: |
+      WITH a AS NOT MATERIALIZED (
+        SELECT CAST(:tenant_id:int64 AS bigint) AS tenant_id,
+               CAST(:account:string AS text) AS account,
+               CAST(:seller_id:int64 AS bigint) AS seller_id
+      )
+      SELECT (
+          COALESCE((SELECT sum(c.amount_minor) FROM ledger.postings c
+            WHERE c.tenant_id = a.tenant_id AND c.credit = a.account
+              AND c.seller_id = a.seller_id), 0)
+        - COALESCE((SELECT sum(d.amount_minor) FROM ledger.postings d
+            WHERE d.tenant_id = a.tenant_id AND d.debit = a.account
+              AND d.seller_id = a.seller_id), 0))::int8 AS balance:int64
+      FROM a

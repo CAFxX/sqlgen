@@ -21,6 +21,7 @@ import (
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/app"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/catalog"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/inventory"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/ledger"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/pricing"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/sellers"
@@ -92,6 +93,7 @@ func seedTenant(ctx context.Context, db *platform.DB, spec Spec, index int) (Ten
 	if err := db.Control(ctx, func(p *sqlgen.Pipeline) error {
 		id = tenants.Provision(p).CreateTenant(spec.Namespace+def.slug, def.name,
 			def.currency).AssertFound()
+		ledger.Provision(p).Terms(id.Arg(), ledger.DefaultCommissionBPS)
 		return nil
 	}); err != nil {
 		return Tenant{}, err

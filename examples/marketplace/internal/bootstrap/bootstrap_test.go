@@ -16,7 +16,7 @@ import (
 func TestMain(m *testing.M) { os.Exit(testpg.Run(m)) }
 
 const moduleSchemas = `ARRAY['tenants', 'catalog', 'sellers', 'audit', 'pricing', 'inventory',
-	'orders', 'payments']`
+	'orders', 'payments', 'ledger']`
 
 // tenantSetting is the tenant the transaction runs for, as PostgreSQL prints the expression of the
 // policies (platform/migrations/001_tenant_context.sql).
@@ -155,7 +155,12 @@ func TestEveryTenantTableFollowsTheTenancyRules(t *testing.T) {
 		"payments.intents":              "SELECT,INSERT,UPDATE(…)",
 		"payments.events":               "SELECT,INSERT",
 		"payments.inbox":                "SELECT,INSERT,UPDATE(…)",
+		"ledger.journals":               "SELECT,INSERT",
+		"ledger.postings":               "SELECT,INSERT",
+		"ledger.terms":                  "SELECT,INSERT",
 	}
+	// where the application role may do less than the control plane: it provisions
+	application := map[string]string{"ledger.terms": "SELECT"}
 	rows, err := op.Query(`SELECT c.oid::regclass::text, r, concat_ws(',',
 		  CASE WHEN has_table_privilege(r, c.oid, 'SELECT') THEN 'SELECT' END,
 		  CASE WHEN has_table_privilege(r, c.oid, 'INSERT') THEN 'INSERT' END,
@@ -182,6 +187,9 @@ func TestEveryTenantTableFollowsTheTenancyRules(t *testing.T) {
 		want, ok := restricted[table]
 		if !ok {
 			want = "SELECT,INSERT,UPDATE,DELETE"
+		}
+		if less, ok := application[table]; ok && role == platform.RoleApp {
+			want = less
 		}
 		if privileges != want {
 			t.Errorf("%s on %s: %s, want %s", role, table, privileges, want)

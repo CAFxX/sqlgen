@@ -34,6 +34,7 @@ internal/pricing    effective-dated prices, promotions, coupons and their redemp
 internal/inventory  stock balances over an append-only ledger, reservations with expiry, backorders
 internal/orders     carts, idempotent checkout, orders split by seller, what each line cost
 internal/payments   payment intents over append-only events, notifications, a simulated provider
+internal/ledger     double-entry journals of the money that moved, the commission of a sale
 internal/search     product search and facets, composed from other modules' queries; no tables
 internal/app        cross-module use cases (onboard, publish, pages, cart, checkout, payment)
 internal/payflow    the durable workflow (DBOS) that takes the money of each order
@@ -111,5 +112,5 @@ Seed a demo shop: `seed.Run(ctx, operatorDB, seed.Demo())` (four marketplaces).
 
 ## What is not here yet
 
-A real payment provider's adapter, the ledger, fulfillment, the outbox and analytics: ARCHITECTURE.md section 14 lists
-the stages.
+A real payment provider's adapter, fulfillment, refunds, payouts, the outbox and analytics: ARCHITECTURE.md
+section 14 lists the stages.
