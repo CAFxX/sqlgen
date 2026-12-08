@@ -1,6 +1,9 @@
 package marketplace_test
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -112,5 +115,33 @@ func TestTooWide(t *testing.T) {
 		if got := tooWide(tc.src, tc.markdown); !slices.Equal(got, tc.want) {
 			t.Errorf("%s: %v, want %v", name, got, tc.want)
 		}
+	}
+}
+
+// A marketplace appears one way, app.ProvisionMarketplace, which writes its terms with it: nothing
+// else, tests included, asks the tenants module for its control plane.
+func TestOnlyTheApplicationProvisionsMarketplaces(t *testing.T) {
+	t.Parallel()
+	var callers []string
+	err := filepath.WalkDir(".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || filepath.Ext(path) != ".go" {
+			return err
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
+		if err != nil {
+			return err
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			if s, ok := n.(*ast.SelectorExpr); ok && s.Sel.Name == "Provision" {
+				if x, ok := s.X.(*ast.Ident); ok && x.Name == "tenants" {
+					callers = append(callers, filepath.ToSlash(path))
+				}
+			}
+			return true
+		})
+		return nil
+	})
+	if want := []string{"internal/app/app.go"}; err != nil || !slices.Equal(callers, want) {
+		t.Fatalf("tenants.Provision is used in %v (%v), want %v", callers, err, want)
 	}
 }

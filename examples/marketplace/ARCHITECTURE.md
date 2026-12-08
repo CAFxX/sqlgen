@@ -99,7 +99,7 @@ noted) and why they are safe to reference:
 | `catalog.products`, `catalog.categories` | later pricing, orders snapshots | same |
 | `sellers.listings (tenant_id, id)`, `sellers.sellers` | later pricing, inventory, orders | listings are never deleted |
 | `orders.orders (tenant_id, id)` | payments | an order is never deleted; only its status changes |
-| `orders.suborders (tenant_id, id)` | ledger | a suborder is never changed or deleted |
+| `orders.suborders (tenant_id, id)`, `(tenant_id, id, seller_id)` | ledger | a suborder is never changed or deleted |
 
 Rules: the **referencing** module's migration declares the constraint (it needs the integrity, it owns the
 column); the referenced module commits to never changing or deleting those rows (no cascades across modules: every
@@ -145,7 +145,9 @@ it (an order line cannot point at a listing of another marketplace).
   no DDL), and no BYPASSRLS; `marketplace_operator` is the control plane (tenant provisioning, seeding,
   reconciliation's listing of what is left over, later cross-tenant reporting), non-owner, `BYPASSRLS`. Roles are
   cluster-wide, so `bootstrap.ProvisionRoles` is provisioning, not a migration. The `tenants.tenants` table has a read
-  policy for the own row and no INSERT policy: only the control plane creates a marketplace.
+  policy for the own row and no INSERT policy: only the control plane creates a marketplace, and only through
+  `app.ProvisionMarketplace`, which writes the tenant and its ledger's terms in one transaction (the tenants module
+  does not write the ledger; `TestOnlyTheApplicationProvisionsMarketplaces`).
 - Tests: `TestRowLevelSecurity` (no context sees nothing; a tenant sees only its rows; cannot insert, update or delete
   another's; the table owner is bound by FORCE; a tenant cannot provision tenants),
   `TestTenantContextDoesNotLeakAcrossPooledConnections` (one physical connection, scoped transaction, then raw read),
@@ -401,7 +403,8 @@ rule is enforced by one of three things, and it is said which:
   `product_has_too_many_*` and `redemptions_*` checks, `too_many_automatic_promotions`), at most one active hold of an
   item per holder, one movement per reference, one journal per reference, a posting of a positive amount between two
   different accounts of the chart (so every journal balances), naming a seller exactly when one of them is a
-  seller's, at most one open price period per listing, at most one open cart per
+  seller's, and a posting that names a seller and a suborder naming that suborder's seller (a composite foreign
+  key), at most one open price period per listing, at most one open cart per
   buyer and 100 lines per cart, one order per cart and per buyer's key, the totals of each order, suborder and line
   (each the row's own subtotal less its discounts), a line's suborder of the same order and seller (a composite
   foreign key), and what privileges say:
@@ -418,17 +421,17 @@ rule is enforced by one of three things, and it is said which:
   the bundle graph has no cycle and every bundle expands within the read bounds, that a redemption is counted
   against both limits exactly once and given back at most once, that a payment moves only as the table of
   transitions says, with its event, and that what a state means for the order, its stock and its coupon happens in
-  the same transaction, that a captured payment has its journal and no other payment has one, with each suborder's
-  total split into the commission of the marketplace's rate and the rest, that a price changes only by ending the open
-  period and starting the next (so that the periods of a listing never overlap), that every asking price written has
-  its period (sellers cannot write one without `pricing.FollowAskingPrices`), that a cart's counter is its lines and
-  every change moves its revision
-  on, that an order is placed only of the cart the buyer saw, of lines on sale and priced, with its stock held and
-  its coupon redeemed, and that an order's totals are the sums of its suborders' and lines'. Each is a conditional
-  `INSERT`/`UPDATE ... WHERE`, a CTE that writes the rows and moves their counter or balance in the same statement,
-  or a guard statement under a lock, with the row count asserted; the tests prove them against random histories and
-  real concurrent transactions (`TestCountersAreTheNumberOfRows`, `TestRedemptionCountersAreTheRedemptions`,
-  `TestTheLedgerReplaysToTheBalances`, `TestConcurrentOperationsConserveTheStock`).
+  the same transaction, that a captured payment of more than nothing has its journal and no other payment has one, with
+  each suborder's total split into the commission of the marketplace's rate and the rest, that a price changes only by
+  ending the open period and starting the next (so that the periods of a listing never overlap), that every asking
+  price written has its period (sellers cannot write one without `pricing.FollowAskingPrices`), that a cart's counter
+  is its lines and every change moves its revision on, that an order is placed only of the cart the buyer saw, of lines
+  on sale and priced, with its stock held and its coupon redeemed, and that an order's totals are the sums of its
+  suborders' and lines'. Each is a conditional `INSERT`/`UPDATE ... WHERE`, a CTE that writes the rows and moves their
+  counter or balance in the same statement, or a guard statement under a lock, with the row count asserted; the tests
+  prove them against random histories and real concurrent transactions (`TestCountersAreTheNumberOfRows`,
+  `TestRedemptionCountersAreTheRedemptions`, `TestTheLedgerReplaysToTheBalances`,
+  `TestConcurrentOperationsConserveTheStock`).
 - **Not guaranteed against a writer that bypasses the module** (the owner of the tables, a superuser, a migration, a
   hand-written statement with the application's role where privileges allow): a balance or counter that no longer
   matches its rows (`stock_items`, `redeemed_count`, `product_sizes`, `promotion_counts` are updatable by the
@@ -890,10 +893,11 @@ before the stock, as in the checkout.
 **The journal of a capture.** `ledger.Ops.PostCapture` is one more statement of the change: a journal named
 `capture:<payment>`, and per suborder a posting of what the seller is owed (the total less the commission,
 `seller_pending`) and one of the commission, each from the money held at the provider (`clearing`); a part that is
-nothing is not posted. The statement reads the capture itself (`payments.CaptureOf`: no row unless the payment is
-captured) and the suborders' totals (`orders.SellerTotals`), so it posts nothing that did not happen and needs no read
-before it. The commission is the marketplace's `commission_bps` (`ledger.terms`, written when it is provisioned) of
-each suborder's total after discounts, rounded down to whole minor units; a coupon is thus borne by the sellers. A
+nothing is not posted, and a capture of nothing (a fully discounted order) has no journal. The statement reads the
+capture itself (`payments.CaptureOf`: no row unless the payment is captured) and the suborders' totals
+(`orders.SellerTotals`), so it posts nothing that did not happen and needs no read before it. The commission is the
+marketplace's `commission_bps` (`ledger.terms`, written with the marketplace, `app.ProvisionMarketplace`) of each
+suborder's total after discounts, rounded down to whole minor units; a coupon is thus borne by the sellers. A
 marketplace without terms cannot capture: the record fails whole and is tried again, and reconciliation reports the
 payment, which is still `capturing`. (A notification of that capture is kept as `rejected`, and is disputed, 7.10,
 until the capture is recorded.) No balance is stored: `ledger.Ops.Balance` sums the postings.

@@ -199,6 +199,7 @@ func TestACaptureAddsUpForAnySplit(t *testing.T) {
 			m := newMarket(t, bps)
 			var captured []platform.PublicID
 			var want []posting
+			journals := 0 // one per capture of a sale that moved money
 			var clearing, earned int64
 			pending := make([]int64, len(m.sellers))
 			for range 25 {
@@ -209,6 +210,9 @@ func TestACaptureAddsUpForAnySplit(t *testing.T) {
 				id := m.sale(t, payments.Captured, totals...)
 				captured = append(captured, id)
 				reference := "capture:" + id.String()
+				if slices.Max(totals) > 0 {
+					journals++
+				}
 				for i, total := range totals {
 					c := commission(total, bps)
 					if total > c {
@@ -229,9 +233,8 @@ func TestACaptureAddsUpForAnySplit(t *testing.T) {
 			slices.SortFunc(want, func(a, b posting) int {
 				return strings.Compare(fmt.Sprint(a), fmt.Sprint(b))
 			})
-			if n, got := m.journals(t); n != len(captured) || !slices.Equal(got, want) {
-				t.Fatalf("%d journals of %d captures, postings\n%v\nwant\n%v", n, len(captured),
-					got, want)
+			if n, got := m.journals(t); n != journals || !slices.Equal(got, want) {
+				t.Fatalf("%d journals, want %d, postings\n%v\nwant\n%v", n, journals, got, want)
 			}
 			accounts := []ledger.Account{ledger.Clearing, ledger.Commission}
 			sums := []int64{clearing, earned}
@@ -264,6 +267,18 @@ func TestTheCommissionOfTheLargestAmountIsExact(t *testing.T) {
 	got := m.balances(t, ledger.Clearing, ledger.Commission, ledger.SellerPending(m.Seller))
 	if !slices.Equal(got, want) {
 		t.Fatalf("balances %v, want %v", got, want)
+	}
+}
+
+// A fully discounted order is captured like any other and, no money having moved, has no journal.
+func TestACaptureOfNothingHasNoJournal(t *testing.T) {
+	t.Parallel()
+	m := newMarket(t, 1000)
+	if err := m.post(m.sale(t, payments.Captured, 0, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := m.journals(t); n != 0 {
+		t.Fatalf("%d journals of a sale of nothing", n)
 	}
 }
 
@@ -378,6 +393,13 @@ func TestWhatTheLedgerRefuses(t *testing.T) {
 		"a reference of another kind": {"journals_reference_names_its_kind",
 			`INSERT INTO ledger.journals (tenant_id, reference, kind)
 			VALUES ($1, 'refund:1', 'capture')`},
+		"another seller than the suborder's": {"postings_tenant_id_suborder_id_seller_id_fkey",
+			`INSERT INTO ledger.postings (tenant_id, journal_id, debit, credit, seller_id,
+				suborder_id, amount_minor)
+			SELECT p.tenant_id, p.journal_id, p.debit, p.credit, s.id, p.suborder_id, 1
+			FROM ledger.postings p
+			JOIN sellers.sellers s ON s.tenant_id = p.tenant_id AND s.id <> p.seller_id
+			WHERE p.tenant_id = $1 LIMIT 1`},
 		"a rate below nothing": {"terms_commission_bps_check",
 			`UPDATE ledger.terms SET commission_bps = -1 WHERE tenant_id = $1`},
 		"a rate above the whole": {"terms_commission_bps_check",
@@ -388,6 +410,9 @@ func TestWhatTheLedgerRefuses(t *testing.T) {
 			t.Errorf("%s: %v, want %s", name, err, tc.constraint)
 		}
 	}
+	// A payout, about no suborder, has a place (a capture's commission, about a suborder and no
+	// seller, is the other row of the shape).
+	m.exec(t, insert, m.Tenant, journal, "seller_available", "clearing", m.Seller, 1)
 	// The application has no say in a marketplace's terms (its privileges, pinned by bootstrap's
 	// tenancy test).
 	m.exec(t, `DELETE FROM ledger.terms WHERE tenant_id = $1`, m.Tenant)
@@ -400,17 +425,25 @@ func TestWhatTheLedgerRefuses(t *testing.T) {
 	}
 }
 
-// A seller's account is somebody's.
-func TestASellersAccountNeedsASeller(t *testing.T) {
+// A seller's account is somebody's, and the zero Account is none of the chart: either fails at once
+// rather than read as empty.
+func TestWhatIsNoAccount(t *testing.T) {
 	t.Parallel()
-	for _, seller := range []int64{0, -1} {
+	for name, use := range map[string]func(){
+		"seller 0":  func() { ledger.SellerPending(0) },
+		"seller -1": func() { ledger.SellerAvailable(-1) },
+		"the zero Account": func() {
+			pl := ledgerdb.New(nil).Pipeline(ctx)
+			ledger.In(pl.Runtime(), 1).Balance(ledger.Account{})
+		},
+	} {
 		func() {
 			defer func() {
-				if recover() == nil {
-					t.Errorf("an account of seller %d was made", seller)
+				if got := fmt.Sprint(recover()); !strings.HasPrefix(got, "ledger: ") {
+					t.Errorf("%s: %s, want the ledger to refuse it", name, got)
 				}
 			}()
-			ledger.SellerPending(seller)
+			use()
 		}()
 	}
 }

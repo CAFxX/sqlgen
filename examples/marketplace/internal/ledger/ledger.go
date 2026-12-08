@@ -32,8 +32,8 @@ func Migrations() migrate.Module {
 	return migrate.Module{Name: "ledger", FS: migrations, Dir: "migrations"}
 }
 
-// DefaultCommissionBPS is the commission of a marketplace provisioned without terms of its own:
-// ten percent, in basis points.
+// DefaultCommissionBPS is ten percent, in basis points: the commission the seed and the tests
+// provision their marketplaces with.
 const DefaultCommissionBPS int32 = 1000
 
 // Account is one account of the chart: what it is of and, for a seller's, whose.
@@ -71,7 +71,7 @@ func Provision(p *sqlgen.Pipeline) Control { return Control{ledgerdb.WrapPipelin
 
 // Terms queues a new marketplace's terms: the commission it takes of a sale, in basis points
 // (0 to 10000). A marketplace needs them before it can capture a payment, so they are written in
-// the transaction that provisions it.
+// the transaction that creates it (app.ProvisionMarketplace).
 func (c Control) Terms(tenant sqlgen.Arg[int64], commissionBPS int32) {
 	c.pl.ProvisionTerms(tenant, commissionBPS)
 }
@@ -92,15 +92,18 @@ const labelCapture = "ledger: a captured payment, in a marketplace with terms"
 // PostCapture queues the journal of the capture of a payment, after the step that captures it. It
 // fails the pipeline when the payment is not captured, and when the marketplace has no terms (a
 // provisioning fault: nothing of the capture is recorded until it has them). A payment whose
-// journal is posted gets no second one.
+// journal is posted gets no second one; a capture of nothing (a fully discounted order) has none.
 func (o Ops) PostCapture(payment platform.PublicID) {
 	o.pl.PostCapture(payments.CaptureOf(o.tenant, payment),
 		orders.SellerTotals()).AssertFound().Label(labelCapture)
 }
 
 // Balance reads the balance of an account: for clearing, the money held; for the others, what has
-// been earned or is owed there.
+// been earned or is owed there. It panics on the zero Account, which would read as empty.
 func (o Ops) Balance(a Account) *sqlgen.RowFuture[int64] {
+	if a == (Account{}) {
+		panic("ledger: the balance of the zero Account")
+	}
 	if a.seller == 0 {
 		return o.pl.Balance(int64(o.tenant), a.name)
 	}

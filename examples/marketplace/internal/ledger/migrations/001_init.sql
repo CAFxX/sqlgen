@@ -45,7 +45,8 @@ CREATE TABLE ledger.journals (
 );
 
 -- seller_id is whose account a seller's account is: a posting between the marketplace's own
--- accounts names none. suborder_id is what the money is about.
+-- accounts names none. suborder_id is what the money is about: a posting that names both names the
+-- suborder's seller (a foreign key with a null column is not checked, hence the one on each too).
 CREATE TABLE ledger.postings (
     tenant_id    bigint NOT NULL,
     id           bigint GENERATED ALWAYS AS IDENTITY,
@@ -61,6 +62,8 @@ CREATE TABLE ledger.postings (
     FOREIGN KEY (tenant_id, journal_id) REFERENCES ledger.journals (tenant_id, id),
     FOREIGN KEY (tenant_id, seller_id) REFERENCES sellers.sellers (tenant_id, id),
     FOREIGN KEY (tenant_id, suborder_id) REFERENCES orders.suborders (tenant_id, id),
+    FOREIGN KEY (tenant_id, suborder_id, seller_id)
+        REFERENCES orders.suborders (tenant_id, id, seller_id),
     CONSTRAINT postings_accounts_differ CHECK (debit <> credit),
     CONSTRAINT postings_name_a_seller_for_a_sellers_account CHECK (
         (seller_id IS NOT NULL) = (debit IN ('seller_pending', 'seller_available')

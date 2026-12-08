@@ -25,11 +25,11 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/CAFxX/sqlgen"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/app"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/bootstrap"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/ledger"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/seed"
-	"github.com/CAFxX/sqlgen/examples/marketplace/internal/tenants"
 	"github.com/CAFxX/sqlgen/wire/pgxwire"
 )
 
@@ -315,22 +315,15 @@ var tenantSeq atomic.Int64
 func (d *DB) NewTenant(tb testing.TB) platform.TenantID {
 	tb.Helper()
 	n := tenantSeq.Add(1)
-	ctx := context.Background()
-	ops := d.Platform(tb, platform.RoleOperator)
-	var id *sqlgen.RowFuture[int64]
-	if err := ops.Control(ctx, func(p *sqlgen.Pipeline) error {
-		id = tenants.Provision(p).CreateTenant(fmt.Sprintf("test-%d-%s", n, d.Name[len(d.Name)-6:]),
-			fmt.Sprintf("Test marketplace %d", n), "EUR")
-		ledger.Provision(p).Terms(id.Arg(), ledger.DefaultCommissionBPS)
-		return nil
-	}); err != nil {
-		tb.Fatal(err)
-	}
-	v, err := id.Get()
+	control := app.New(d.Platform(tb, platform.RoleOperator))
+	id, err := control.ProvisionMarketplace(context.Background(), app.Marketplace{
+		Slug: fmt.Sprintf("test-%d-%s", n, d.Name[len(d.Name)-6:]),
+		Name: fmt.Sprintf("Test marketplace %d", n), Currency: "EUR",
+		CommissionBPS: ledger.DefaultCommissionBPS})
 	if err != nil {
 		tb.Fatal(err)
 	}
-	return platform.TenantID(v)
+	return id
 }
 
 var oneSeq atomic.Int64

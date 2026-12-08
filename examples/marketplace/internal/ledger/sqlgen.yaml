@@ -16,8 +16,9 @@ statements:
   # The journal of the capture of a payment (:capture, payments.CaptureOf: one row, none unless
   # the payment is captured), from the totals of its order's suborders (:totals,
   # orders.SellerTotals): per suborder, the marketplace holds the money (clearing) and owes it to
-  # the seller less its commission, which it keeps. A part that is nothing is not posted. The
-  # reference names the payment, so that posting again posts nothing.
+  # the seller less its commission, which it keeps. A part that is nothing is not posted, and a
+  # capture of nothing has no journal. The reference names the payment, so that posting again posts
+  # nothing.
   #
   # THE ROUNDING OF THE COMMISSION IS HERE AND NOWHERE ELSE: the whole minor units of
   # total * commission_bps / 10000, rounded down (div is exact for any amount).
@@ -35,7 +36,8 @@ statements:
           ON s.tenant_id = c.tenant_id AND s.order_id = c.order_id
       ), journal AS (
         INSERT INTO ledger.journals (tenant_id, reference, kind)
-        SELECT sale.tenant_id, 'capture:' || sale.payment, 'capture' FROM sale LIMIT 1
+        SELECT sale.tenant_id, 'capture:' || sale.payment, 'capture' FROM sale
+        WHERE sale.total_minor > 0 LIMIT 1
         ON CONFLICT (tenant_id, reference) DO NOTHING
         RETURNING tenant_id, id
       ), posted AS (

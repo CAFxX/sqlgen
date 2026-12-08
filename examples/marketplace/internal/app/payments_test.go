@@ -439,7 +439,9 @@ func (w *till) check(t testing.TB) {
 		if split != s.shown.Minor() {
 			t.Fatalf("sale %d: suborders of %d in all, the buyer saw %v", i, split, s.shown)
 		}
-		journals["capture:"+s.Payment.String()] = strings.Join(postings, ", ")
+		if split > 0 { // a free order moves no money: it has no journal
+			journals["capture:"+s.Payment.String()] = strings.Join(postings, ", ")
+		}
 	}
 	if !maps.Equal(b.Journals, journals) {
 		t.Fatalf("the ledger holds\n%v\nwant\n%v", b.Journals, journals)
