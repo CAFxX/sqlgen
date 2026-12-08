@@ -23,7 +23,7 @@ type Queries struct {
 	cache       *genrt.StmtCache
 	txCache     *genrt.TxStmtCache
 	usePrepared bool
-	fastSlots   *[3]atomic.Pointer[genrt.ManagedStmt]
+	fastSlots   *[4]atomic.Pointer[genrt.ManagedStmt]
 }
 
 // New creates a new Queries instance with a dedicated StmtCache configured by opts. The views made by
@@ -33,7 +33,7 @@ func New(db *sql.DB, opts ...sqlgen.CacheOption) *Queries {
 		db:          db,
 		cache:       genrt.NewStmtCache(opts...),
 		usePrepared: true,
-		fastSlots:   new([3]atomic.Pointer[genrt.ManagedStmt]),
+		fastSlots:   new([4]atomic.Pointer[genrt.ManagedStmt]),
 	}
 }
 
@@ -493,6 +493,128 @@ func (pl *Pipeline) NeedsReadCommitted() *sqlgen.SliceFuture[int32] {
 	}
 	fut := genrt.QueueSlice(pl.p, descNeedsReadCommitted.StmtID, descNeedsReadCommitted, in, vk, slot, argBuf, expandErr,
 		func(rs genrt.RowScanner, dst *int32) error { return scanNeedsReadCommittedRow(rs, dst, colMask) },
+	)
+	return (*sqlgen.SliceFuture[int32])(fut)
+}
+
+type paramsSeesEveryTenant struct {
+}
+
+var descSeesEveryTenant = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:      "SeesEveryTenant",
+	Package:   "platformdb",
+	StmtVerb:  genrt.VerbSelect,
+	StaticSQL: "SELECT 1 AS every\nFROM pg_roles r\nWHERE r.rolname = current_user AND (r.rolbypassrls OR r.rolsuper)",
+	Segments:  []string{"SELECT 1 AS every\n", "FROM pg_roles r\nWHERE r.rolname = current_user AND (r.rolbypassrls OR r.rolsuper)", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotSelectGuardHaving},
+	},
+})
+
+func expandSeesEveryTenantParams(dst *[]any, dialect genrt.Dialect, p paramsSeesEveryTenant) error {
+	_ = dialect
+	_ = p
+	return nil
+}
+
+func expandSeesEveryTenantArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandSeesEveryTenantParams(dst, dialect, paramsSeesEveryTenant{})
+}
+
+func computeSeesEveryTenantKey(p paramsSeesEveryTenant) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 4
+	vk := genrt.MakeVariantKey(descSeesEveryTenant.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// SeesEveryTenantQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func SeesEveryTenantQuery() sqlgen.Query {
+	p := paramsSeesEveryTenant{}
+	_, colMask, flagMask, _ := computeSeesEveryTenantKey(p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return genrt.NewQuery(descSeesEveryTenant, in, p, expandSeesEveryTenantArgs)
+}
+
+func scanSeesEveryTenantRow(scanner interface{ Scan(...any) error }, dst *int32, colMask uint64) error {
+	_ = colMask
+	var item int32
+	scanDest := [1]any{&item}
+	scanSlice := scanDest[:1]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) SeesEveryTenant(ctx context.Context) ([]int32, error) {
+	return sqlgen.AppendTo(nil, q.SeesEveryTenantSeq(ctx))
+}
+
+func (q *Queries) SeesEveryTenantSeq(ctx context.Context) iter.Seq2[int32, error] {
+	return func(yield func(int32, error) bool) {
+		var zero int32
+		p := paramsSeesEveryTenant{}
+		vk, colMask, flagMask, approxArgs := computeSeesEveryTenantKey(p)
+		_ = colMask
+		argBuf := genrt.AcquireArgsCap(approxArgs)
+		defer genrt.ReleaseArgs(argBuf)
+		_ = expandSeesEveryTenantParams(argBuf, sqlDialect, p)
+		in := genrt.RenderInput{
+			ColMask:  colMask,
+			FlagMask: flagMask,
+		}
+		defer genrt.BeginParts(q.txCache, true).End()
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descSeesEveryTenant.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[3], sqlDialect, descSeesEveryTenant, &in, (*argBuf)...)
+		if err != nil {
+			yield(zero, err)
+			return
+		}
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		var item int32
+		for sqlRows.Next() {
+			if err := scanSeesEveryTenantRow(sqlRows, &item, colMask); err != nil {
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				yield(zero, err)
+				return
+			}
+			if !yield(item, nil) {
+				return
+			}
+		}
+		err = sqlRows.Err()
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		if err != nil {
+			yield(zero, err)
+		}
+	}
+}
+
+func (pl *Pipeline) SeesEveryTenant() *sqlgen.SliceFuture[int32] {
+	p := paramsSeesEveryTenant{}
+	vk, colMask, flagMask, approxArgs := computeSeesEveryTenantKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandSeesEveryTenantParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[genrt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[3]
+	}
+	fut := genrt.QueueSlice(pl.p, descSeesEveryTenant.StmtID, descSeesEveryTenant, in, vk, slot, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *int32) error { return scanSeesEveryTenantRow(rs, dst, colMask) },
 	)
 	return (*sqlgen.SliceFuture[int32])(fut)
 }

@@ -7,6 +7,10 @@
 // that a workflow interrupted anywhere continues in the next worker of the same executor id. An
 // attempt that was under way is made again: that Advance is safe to repeat, with the provider's
 // idempotency keys, is what makes the workflow safe.
+//
+// A workflow may never finish its payment: it gives up, DBOS marks it failed, or its executor id is
+// retired. So a worker given the control plane's database also reconciles (Config.Control), on a
+// timer of its own and not as a DBOS workflow, which would share the fate of what it backs up.
 package payflow
 
 import (
@@ -14,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/dbos-inc/dbos-transact-golang/dbos"
@@ -34,16 +39,21 @@ const (
 
 	stepName = "advance"
 
+	// reconcilePage is how many rows reconciliation reads at a time.
+	reconcilePage = 100
+
 	// shutdownWait bounds each stage of Close (DBOS waits up to it for each of its parts).
 	shutdownWait = 30 * time.Second
 )
 
-// Payments is what the workflow drives: app.Payments.
+// Payments is what a worker drives: app.Payments.
 type Payments interface {
 	Advance(ctx context.Context, tenant platform.TenantID,
 		id platform.PublicID) (payments.Intent, error)
 	Notify(ctx context.Context, tenant platform.TenantID, body []byte,
 		signature string) (payments.Delivery, error)
+	Reconcile(ctx context.Context, control *platform.DB, r app.Reconciliation,
+		found func(app.Finding)) (app.Tally, error)
 }
 
 // Config tunes a worker. A zero field takes its default, except ExecutorID.
@@ -66,6 +76,13 @@ type Config struct {
 	// Concurrency bounds the attempts under way at a time (1000). A waiting workflow takes none of
 	// it, and nothing here bounds how many wait: each open payment is held in memory.
 	Concurrency int
+	// Control is the control plane's database (platform.RoleOperator). With one the worker
+	// reconciles (app.Payments.Reconcile): as it starts and every ReconcileEvery (5m) it takes on
+	// the payments of every marketplace that are not final Grace (15m) after their window, one at a
+	// time beside Concurrency, and logs what remains, at Error what needs a person. Any number of
+	// workers may and at least one must, or what a workflow does not finish stays open.
+	Control               *platform.DB
+	ReconcileEvery, Grace time.Duration
 	// Logger gets the worker's and DBOS's logs (slog.Default()).
 	Logger *slog.Logger
 }
@@ -78,7 +95,8 @@ func (c Config) withDefaults() (Config, error) {
 		field *time.Duration
 		def   time.Duration
 	}{{&c.Poll, time.Second}, {&c.RetryFirst, time.Second}, {&c.RetryMax, 15 * time.Minute},
-		{&c.AttemptTimeout, 30 * time.Second}} {
+		{&c.AttemptTimeout, 30 * time.Second}, {&c.ReconcileEvery, 5 * time.Minute},
+		{&c.Grace, 15 * time.Minute}} {
 		if *v.field < 0 {
 			return c, errors.New("payflow: a negative duration in Config")
 		}
@@ -124,7 +142,9 @@ type Worker struct {
 	cfg      Config
 	payments Payments
 	dbos     dbos.Context
-	turns    chan struct{} // holds one value for each attempt under way
+	turns    chan struct{}      // holds one value for each attempt under way
+	stop     context.CancelFunc // ends reconciliation, whose goroutine is passes
+	passes   sync.WaitGroup
 }
 
 // Start launches a worker: it recovers the workflows its executor id left, then takes enqueued
@@ -149,7 +169,7 @@ func Start(pool *pgxpool.Pool, p Payments, cfg Config) (*Worker, error) {
 		return nil, fmt.Errorf("payflow: %w", err)
 	}
 	w := &Worker{cfg: cfg, payments: p, dbos: d,
-		turns: make(chan struct{}, cfg.Concurrency)}
+		turns: make(chan struct{}, cfg.Concurrency), stop: func() {}}
 	// DBOS__APPVERSION overrides the version: workflows of the fixed one would never be recovered.
 	if got := dbos.GetApplicationVersion(d); got != appVersion {
 		return nil, errors.Join(fmt.Errorf("payflow: DBOS's application version is %q, not %q: "+
@@ -165,12 +185,54 @@ func Start(pool *pgxpool.Pool, p Payments, cfg Config) (*Worker, error) {
 	if err := dbos.Launch(d); err != nil {
 		return nil, errors.Join(fmt.Errorf("payflow: launch: %w", err), w.Close())
 	}
+	if cfg.Control != nil {
+		ctx, stop := context.WithCancel(context.Background())
+		w.stop = stop
+		w.passes.Go(func() { w.reconcile(ctx) })
+	}
 	return w, nil
 }
 
 // Close stops the worker. Workflows under way are interrupted, not cancelled: the next worker of
-// the same executor id takes them up.
-func (w *Worker) Close() error { return dbos.Shutdown(w.dbos, shutdownWait) }
+// the same executor id takes them up. So is a pass of reconciliation, which the next one repeats.
+func (w *Worker) Close() error {
+	w.stop()
+	w.passes.Wait()
+	return dbos.Shutdown(w.dbos, shutdownWait)
+}
+
+// reconcile makes a pass at once, then one every ReconcileEvery, until ctx ends.
+func (w *Worker) reconcile(ctx context.Context) {
+	tick := time.NewTicker(w.cfg.ReconcileEvery)
+	defer tick.Stop()
+	how := app.Reconciliation{Grace: w.cfg.Grace, Attempt: w.cfg.AttemptTimeout,
+		Page: reconcilePage}
+	report := func(f app.Finding) {
+		level, what := slog.LevelWarn, "payflow: a payment is not ended"
+		if f.NeedsPerson() {
+			level, what = slog.LevelError, "payflow: a payment needs a person"
+		}
+		w.cfg.Logger.Log(ctx, level, what, "tenant", f.Tenant, "payment", f.Payment,
+			"status", f.Status, "provider", f.Provider, "event", f.Event, "reason", f.Err)
+	}
+	for {
+		tally, err := w.payments.Reconcile(ctx, w.cfg.Control, how, report)
+		switch {
+		case ctx.Err() != nil:
+			return
+		case err != nil:
+			w.cfg.Logger.ErrorContext(ctx, "payflow: reconciliation failed", "error", err)
+		case tally != app.Tally{}:
+			w.cfg.Logger.InfoContext(ctx, "payflow: reconciled", "ended", tally.Ended,
+				"open", tally.Open, "disputed", tally.Disputed)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
 
 // Notify is app.Payments.Notify and, when the notification moved the payment, wakes its workflow.
 // Waking is best effort: a workflow that is not told looks again at the end of its wait.

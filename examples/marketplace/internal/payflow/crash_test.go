@@ -137,7 +137,10 @@ func (h *harness) at(ctx context.Context, id platform.PublicID, point string) er
 }
 
 // advancing is the Payments a worker drives: app.Payments through the harness.
-type advancing struct{ *harness }
+type advancing struct {
+	*harness
+	Payments // not reconciled: the workers here have no control plane
+}
 
 func (a advancing) Notify(ctx context.Context, tenant platform.TenantID, body []byte,
 	signature string) (payments.Delivery, error) {
@@ -277,7 +280,7 @@ func TestAPaymentSurvivesAWorkerStoppedAnywhere(t *testing.T) {
 				stopping = append(stopping, r)
 			}
 		}
-		w := m.start(t, advancing{h})
+		w := m.start(t, advancing{harness: h})
 		if len(stopping) == 0 {
 			for _, r := range runs {
 				got, err := ended(w, payments.WorkflowID(m.Tenant, r.id))

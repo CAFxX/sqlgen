@@ -18,7 +18,6 @@ import (
 	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/app"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/inventory"
-	"github.com/CAFxX/sqlgen/examples/marketplace/internal/orders"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/payments"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/payments/fakepay"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
@@ -123,7 +122,7 @@ func (m *market) orders(t testing.TB, n int) []platform.PublicID {
 		slots <- struct{}{}
 		all.Go(func() {
 			defer func() { <-slots }()
-			placed[i], failed[i] = m.checkout(buyer)
+			placed[i], failed[i] = m.Checkout(m.a, buyer, m.listing, coupon)
 		})
 	}
 	all.Wait()
@@ -131,29 +130,6 @@ func (m *market) orders(t testing.TB, n int) []platform.PublicID {
 		t.Fatal(err)
 	}
 	return placed
-}
-
-func (m *market) checkout(buyer int64) (platform.PublicID, error) {
-	var none platform.PublicID
-	if _, err := m.a.PutInCart(ctx, m.Tenant, buyer, m.listing, 1); err != nil {
-		return none, err
-	}
-	code, err := pricing.ParseCouponCode(coupon)
-	if err != nil {
-		return none, err
-	}
-	page, err := m.a.Cart(ctx, m.Tenant, buyer, &code)
-	if err != nil {
-		return none, err
-	}
-	key, err1 := orders.ParseIdempotencyKey("order")
-	due, err2 := orders.NewMoney(page.Total.TotalMinor, "EUR")
-	request, err3 := orders.NewRequest(key, page.Cart.Revision, &code, due)
-	if err := errors.Join(err1, err2, err3); err != nil {
-		return none, err
-	}
-	placed, err := m.a.Checkout(ctx, m.Tenant, buyer, request)
-	return placed.Payment, err
 }
 
 func (m *market) exec(t testing.TB, query string, args ...any) {
@@ -288,7 +264,7 @@ func (l *logs) WithAttrs([]slog.Attr) slog.Handler               { return l }
 func (l *logs) WithGroup(string) slog.Handler                    { return l }
 
 func (l *logs) Handle(_ context.Context, r slog.Record) error {
-	line := r.Message
+	line := r.Level.String() + " " + r.Message
 	r.Attrs(func(a slog.Attr) bool {
 		line += " " + a.String()
 		return true

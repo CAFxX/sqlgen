@@ -248,6 +248,8 @@ func TestStartRefusesWhatItCannotRunOn(t *testing.T) {
 		"negative attempts": {ExecutorID: "w", Attempts: -1},
 		"negative limit":    {ExecutorID: "w", Concurrency: -1},
 		"max below first":   {ExecutorID: "w", RetryFirst: time.Hour, RetryMax: time.Minute},
+		"negative period":   {ExecutorID: "w", ReconcileEvery: -1},
+		"negative grace":    {ExecutorID: "w", Grace: -1},
 	} {
 		if _, err := Start(pool, nil, cfg); err == nil {
 			t.Errorf("%s: accepted", name)

@@ -85,13 +85,23 @@ func TestPaymentsHoldUnderAnyInterleaving(t *testing.T) {
 	for seed := range uint64(16) {
 		t.Run(fmt.Sprint("seed", seed), func(t *testing.T) {
 			t.Parallel()
-			interleave(t, rand.New(rand.NewPCG(seed, 22)), got)
+			w := newTill(t)
+			interleave(t, w, seed, got, func(advance func(int)) {
+				for i := range w.sales {
+					for range payments.MaxEvents {
+						advance(i)
+					}
+				}
+			})
 		})
 	}
 }
 
-func interleave(t *testing.T, r *rand.Rand, got *reached) {
-	w := newTill(t)
+// interleave sells in w, plays the interleaving of seed, and has finish end every payment once the
+// provider answers again (advance is one attempt at a sale's).
+func interleave(t *testing.T, w *till, seed uint64, got *reached,
+	finish func(advance func(int))) {
+	r := rand.New(rand.NewPCG(seed, 22))
 	w.backorders(t, stocked)
 	backorder := r.IntN(4) // one of the sales is of more units than are on the shelf
 	for i, code := range []string{"TENOFF", "", "TENOFF", ""} {
@@ -192,11 +202,11 @@ func interleave(t *testing.T, r *rand.Rand, got *reached) {
 	// its states allow.
 	w.fake.Script(nil)
 	pay = w.pay
-	for i, s := range w.sales {
+	for _, s := range w.sales {
 		w.fake.Resolve(s.Payment, r.IntN(3) > 0)
-		for range payments.MaxEvents {
-			advance(i)
-		}
+	}
+	finish(advance)
+	for i, s := range w.sales {
 		in, history := w.intent(t, s.Payment)
 		if !in.Status.Final() {
 			t.Fatalf("sale %d is still %s", i, in.Status)

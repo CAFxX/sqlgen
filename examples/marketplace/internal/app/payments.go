@@ -296,6 +296,24 @@ func queueChange(p *sqlgen.Pipeline, tenant platform.TenantID, c payments.Change
 	return nil
 }
 
+// Payment is where the buyer's payment stands, in one round trip: ErrNotFound for another buyer's
+// or another marketplace's, as for one that does not exist.
+func (a *App) Payment(ctx context.Context, tenant platform.TenantID, buyer int64,
+	id platform.PublicID) (payments.Intent, error) {
+	var reading payments.Reading
+	if err := a.db.Read(ctx, tenant, func(p *sqlgen.Pipeline) error {
+		reading = payments.In(p, tenant).PaymentAmong(id, orders.OfBuyer(tenant, buyer))
+		return nil
+	}); err != nil {
+		return payments.Intent{}, err
+	}
+	in, err := reading.Get()
+	if errors.Is(err, sql.ErrNoRows) {
+		return payments.Intent{}, ErrNotFound
+	}
+	return in, err
+}
+
 // Notify handles one delivery of a provider's notification, in one transaction and one round trip:
 // it verifies the signature (payments.ErrSignature, payments.ErrNotification: nothing is stored),
 // records the event once, and applies the change it asks for if the payment can still take it, with
