@@ -22,10 +22,12 @@ package gen
 // Each table a write changes needs such an operand: a MySQL multi-table UPDATE changes the tables its SET list
 // qualifies, a multi-table DELETE those it lists.
 //
-// An upsert or a REPLACE changes the rows its new ones conflict with: rows it lists need no proof, rows a query
-// supplies need the query to filter the one table it reads as above, or (no REPLACE) each ON CONFLICT target
-// to name a column that the query gives a value. A MERGE is never proven, nor a statement that starts with
-// another word than readStatements; text the analysis cannot read is refused, since it may hold any of these.
+// An upsert or a REPLACE changes the rows its new ones conflict with. The expressions that give them may call
+// only functions known to return one value (a set-returning one multiplies the rows past any proof). Then rows
+// it lists need no proof, and rows a query supplies need the query to filter the one table it reads as above, or
+// (no REPLACE) each ON CONFLICT target to name a column that the query gives a value. A MERGE is never proven,
+// nor a statement that starts with another word than readStatements; text the analysis cannot read is refused,
+// since it may hold any of these.
 //
 // The operand speaks of the changed table's own columns against values no row supplies, so the names that WITH
 // queries, derived tables and joins declare need no tracking: whatever else the condition says can only narrow
@@ -43,6 +45,7 @@ import (
 	"strings"
 
 	"github.com/CAFxX/sqlgen/genrt"
+	"github.com/CAFxX/sqlgen/internal/sqlfunc"
 )
 
 type condTokKind uint8
@@ -445,12 +448,17 @@ func isComparison(n condNode) bool {
 
 type writeAnalyzer struct {
 	f       sqlFamily
+	dialect string
 	dynamic bool // the statement has optional blocks
 	// why is the reason the first write that can lose its filter can; setErr the first invalid SET list.
 	why    string
 	setErr string
-	prev   [2]string // the two previous tokens in text order, blocks transparent
+	// prev holds the three previous unquoted words or operators in text order, blocks transparent ("" for any
+	// other token: a quoted "for" is no keyword).
+	prev [3]string
 }
+
+func (a *writeAnalyzer) saw(token string) { a.prev = [3]string{token, a.prev[0], a.prev[1]} }
 
 // checkSet checks the SET list that starts rest, which one of the words ends, and that no block after a clause
 // that a block starts adds to the list.
@@ -908,11 +916,11 @@ func (a *writeAnalyzer) walk(nodes []condNode) {
 	for i, n := range nodes {
 		if n.group != 0 {
 			if n.group != '{' {
-				a.prev = [2]string{"(", a.prev[0]}
+				a.saw("(")
 			}
 			a.walk(n.kids)
 			if n.group != '{' {
-				a.prev = [2]string{")", a.prev[0]}
+				a.saw(")")
 			}
 			continue
 		}
@@ -924,16 +932,23 @@ func (a *writeAnalyzer) walk(nodes []condNode) {
 		next := firstNode(span)
 		switch {
 		case n.is("update") || n.is("delete"):
-			switch p := a.prev[0]; {
-			case p == "do" || (p == "key" && a.prev[1] == "duplicate"): // an upsert: insert looks after its rows
-				if a.dynamic && n.is("update") {
+			// Only these keyword sequences make the word part of another clause. After SET or USING a word is a
+			// name that ends a SEARCH or CYCLE clause (SEARCH ... SET key UPDATE t ...), and a write follows.
+			p, q, r := a.prev[0], a.prev[1], a.prev[2]
+			named := q == "set" || q == "using"
+			update := n.is("update")
+			switch {
+			case update && (p == "do" && !named || p == "key" && q == "duplicate" && r == "on"):
+				// An upsert: insert looks after its rows.
+				if a.dynamic {
 					list := span
 					if p == "do" {
 						list = list[min(len(list), clauseEnd(list, "set")+1):]
 					}
 					a.checkSet(list, "where", "returning")
 				}
-			case p == "for" || p == "key" || p == "on" || p == "then" || p == ".": // a lock clause, a MERGE action
+			case update && (p == "for" && !named || p == "key" && q == "no" && r == "for"): // a lock clause
+			case p == "then" && !named || p == ".": // a MERGE action, a column
 			default:
 				a.write(n.text, span)
 			}
@@ -942,14 +957,19 @@ func (a *writeAnalyzer) walk(nodes []condNode) {
 		case n.is("merge") && next.is("into"):
 			a.unfiltered("merge", "cannot be analyzed")
 		}
-		a.prev = [2]string{n.text, a.prev[0]}
+		word := ""
+		if n.kind == ctWord || n.kind == ctOp {
+			word = n.text
+		}
+		a.saw(word)
 	}
 }
 
 // insert analyzes the INSERT or REPLACE whose keyword precedes span. One that can change rows already there
 // (REPLACE, SQLite's INSERT OR REPLACE, an ON CONFLICT DO UPDATE or ON DUPLICATE KEY UPDATE upsert) changes
 // those its new rows conflict with. Rows written out with VALUES (or MySQL's SET) are as many as the text lists;
-// rows a query supplies need a proof that they are filtered: queryFiltered's, or conflictKeyFixed's.
+// rows a query supplies need a proof that they are filtered: queryFiltered's, or conflictKeyFixed's. Either way
+// no expression of a new row may multiply it.
 func (a *writeAnalyzer) insert(verb string, span []condNode) {
 	head := stripWords(span, "low_priority", "delayed", "high_priority", "ignore")
 	replaces := verb == "replace"
@@ -985,12 +1005,67 @@ func (a *writeAnalyzer) insert(verb string, span []condNode) {
 	src := head[min(i, len(head)):]
 	if len(src) > 0 && (src[0].is("values") || src[0].is("value") || src[0].is("default") || src[0].is("set")) &&
 		!hasSetOperation(src) { // not VALUES (...) UNION SELECT ...
+		// PostgreSQL runs a set-returning function in a VALUES list of one row.
+		a.checkNewRows(verb, src[1:], "as", "returning")
 		return
 	}
 	body := selectBody(src)
+	if body != nil {
+		a.checkNewRows(verb, body, "from", "where", "group", "having", "window", "order", "limit", "returning")
+	}
 	if body == nil || !a.queryFiltered(body) && (replaces || !a.conflictKeyFixed(cols, body, span)) {
 		a.unfiltered(verb, "can change rows already there (REPLACE or an upsert), and takes its rows from a query that neither reads a single table under a condition, outside the optional blocks and joined to the rest of its WHERE by AND (no OR), that compares one of its columns with parameters or literals (=, <, >, <=, >=, IN (...), = ANY (...), BETWEEN), nor gives such a value to a column of each ON CONFLICT (...) target; list the rows with VALUES, or filter the query so")
 	}
+}
+
+// checkNewRows refuses new rows, whose expressions start nodes and end at ON CONFLICT, ON DUPLICATE KEY or one
+// of the words, that call a function not known to return one value.
+func (a *writeAnalyzer) checkNewRows(verb string, nodes []condNode, words ...string) {
+	nodes = flat(nodes)
+	end := 0
+	for ; end < len(nodes); end++ {
+		// A word after AS or '.' is a label or a column (SELECT 1 AS from, t.on), IS DISTINCT FROM an operator.
+		n, prev := nodes[end], condNode{}
+		if end > 0 {
+			prev = nodes[end-1]
+		}
+		if prev.is("as") || prev.is(".") || prev.is("distinct") && n.is("from") {
+			continue
+		}
+		if slices.ContainsFunc(words, n.is) ||
+			n.is("on") && end+1 < len(nodes) && (nodes[end+1].is("conflict") || nodes[end+1].is("duplicate")) {
+			break
+		}
+	}
+	if f := a.unknownCall(nodes[:end]); f != "" {
+		a.unfiltered(verb, "can change rows already there (REPLACE or an upsert), and its new rows call "+f+
+			", which is not known to return one value (a set-returning function multiplies them past any filter; "+
+			"a quoted, qualified or unlisted name is not known)")
+	}
+}
+
+// unknownCall returns the first function that nodes call, in groups and blocks too, other than an unquoted,
+// unqualified one that sqlfunc knows as scalar and not set-returning; "" when there is none.
+func (a *writeAnalyzer) unknownCall(nodes []condNode) string {
+	nodes = flat(nodes)
+	for i, n := range nodes {
+		if n.group != 0 {
+			if f := a.unknownCall(n.kids); f != "" {
+				return f
+			}
+			continue
+		}
+		called := i+1 < len(nodes) && nodes[i+1].group == '(' && (isName(n) || n.kind == ctDQuoted)
+		if !called || n.kind == ctWord && syntaxWords[n.text] {
+			continue
+		}
+		f := sqlFunc{name: n.text, quoted: n.kind != ctWord}
+		qualified := i > 0 && nodes[i-1].is(".")
+		if qualified || !f.isScalar(a.dialect) || sqlfunc.ReturnsSet(f.name) {
+			return f.name
+		}
+	}
+	return ""
 }
 
 // upserts reports whether the INSERT span has an ON CONFLICT DO UPDATE or ON DUPLICATE KEY UPDATE clause,
@@ -1092,7 +1167,7 @@ func checkWrites(cs *compiledStmt, dialect string, allow bool) error {
 		}
 		return nil
 	}
-	a := &writeAnalyzer{f: familyOf(dialect), dynamic: cs.hasBlocks()}
+	a := &writeAnalyzer{f: familyOf(dialect), dialect: dialect, dynamic: cs.hasBlocks()}
 	toks, err := a.f.lexBlock(nil, &cs.Root)
 	unread := unreadStatement(toks)
 	if err == nil && unread == "" && !slices.ContainsFunc(toks, func(t condTok) bool {

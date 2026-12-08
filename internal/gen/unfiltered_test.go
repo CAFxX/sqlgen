@@ -26,6 +26,8 @@ func TestUnfilteredWriteGuard(t *testing.T) {
 	with := "WITH c AS (SELECT id, ok FROM u WHERE 1=1" + opt + ")\n"
 	long := strings.Repeat("a", 63) // PostgreSQL keeps 63 bytes of a name
 	const untold = "changes a table that cannot be told"
+	const searched = "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 2) " +
+		"SEARCH DEPTH FIRST BY n "
 	for _, tc := range []struct {
 		name, dialect, kind, sql string
 		want                     string // "" when it must generate
@@ -376,6 +378,51 @@ func TestUnfilteredWriteGuard(t *testing.T) {
 		{"INSERT from an unfiltered query", pg, "exec", "INSERT INTO t (id, n) SELECT id, 0 FROM u WHERE TRUE" + opt +
 			" ON CONFLICT DO NOTHING", ""},
 		{"SELECT with blocks", pg, "many", "SELECT id:int64 FROM t WHERE 1=1" + opt, ""},
+
+		// A set-returning function multiplies the new rows past what the text proves.
+		{"upsert of a series without a table", pg, "exec", "INSERT INTO t (id, n) SELECT generate_series(1, 9), 0" +
+			" FROM (SELECT 1) s ON CONFLICT (id) DO UPDATE SET n = 0 {?A: , x = :x:int64}", lostFilter},
+		{"upsert of a series from a filtered query", pg, "exec",
+			"INSERT INTO t (id, n) SELECT generate_series(1, 1000000), 0 FROM t WHERE id = :one:int64" +
+				" ON CONFLICT (id) DO UPDATE SET n = 0 {?A: , x = :x:int64}", lostFilter},
+		{"upsert of an unnested array", pg, "exec", "INSERT INTO t (id, n) SELECT unnest(ARRAY(SELECT id FROM t)), 0" +
+			" ON CONFLICT (id) DO UPDATE SET n = 0 {?A: , x = :x:int64}", lostFilter},
+		{"upsert of a series in listed rows", pg, "exec", "INSERT INTO t (id, n) VALUES (generate_series(1, 9), 0)" +
+			" ON CONFLICT (id) DO UPDATE SET n = 0 {?A: , x = :x:int64}", lostFilter},
+		{"upsert of a quoted function", pg, "exec", `INSERT INTO t (id, n) SELECT "abs"(id), 0 FROM t` +
+			" WHERE id = :id:int64" + opt + " ON CONFLICT (id) DO UPDATE SET n = 0", lostFilter},
+		{"upsert of a qualified function", pg, "exec", "INSERT INTO t (id, n) SELECT s.abs(id), 0 FROM t" +
+			" WHERE id = :id:int64" + opt + " ON CONFLICT (id) DO UPDATE SET n = 0", lostFilter},
+		{"upsert of a user function", pg, "exec", "INSERT INTO t (id, n) SELECT id, 1 + (ids(n)) FROM t" +
+			" WHERE id = :id:int64" + opt + " ON CONFLICT (id) DO UPDATE SET n = 0", lostFilter},
+		{"upsert of a series after clause words as labels", pg, "exec",
+			"INSERT INTO t (a, b, id) SELECT 1 AS from, t.on, generate_series(1, 9) FROM t WHERE id = :id:int64" +
+				opt + " ON CONFLICT (id) DO UPDATE SET a = 0", lostFilter},
+		{"upsert of a series after DISTINCT ON", pg, "exec",
+			"INSERT INTO t (id, n) SELECT DISTINCT ON (n) generate_series(1, 9), n FROM t WHERE id = :id:int64" +
+				opt + " ON CONFLICT (id) DO UPDATE SET n = 0", lostFilter},
+		{"REPLACE of an optional unknown function", lite, "exec",
+			"REPLACE INTO t (id, n) SELECT id {?A: , f(n)} FROM t WHERE id = :id:int64", lostFilter},
+		{"upsert of known scalar functions", pg, "exec",
+			"INSERT INTO t (id, n) SELECT DISTINCT ON (n) coalesce(id, 1), CASE WHEN n IS DISTINCT FROM abs(n)" +
+				" THEN CAST(n AS numeric(9, 2)) END FROM t WHERE id = :id:int64" + opt +
+				" ON CONFLICT (id) DO UPDATE SET n = ids(0)", ""},
+		{"upsert of listed rows with a row alias", my, "exec", "INSERT INTO t (id, n) VALUES (abs(:id:int64), now())" +
+			" AS new(a, b) ON DUPLICATE KEY UPDATE n = new.b" + opt, ""},
+
+		// A name before UPDATE or DELETE does not make it a lock clause or an upsert action.
+		{"UPDATE after a search column named key", pg, "exec", searched + "SET key UPDATE t SET n = 0 WHERE TRUE" + opt,
+			lostFilter},
+		{"DELETE after a search column named key", pg, "exec", searched + "SET key DELETE FROM t WHERE TRUE" + opt,
+			lostFilter},
+		{"UPDATE after a cycle column quoted do", pg, "exec",
+			searched + `SET s CYCLE n SET c USING "do" UPDATE t SET n = 0 WHERE TRUE` + opt, lostFilter},
+		{"DELETE after a cycle column quoted for", pg, "exec",
+			searched + `SET s CYCLE n SET c USING "for" DELETE FROM t WHERE TRUE` + opt, lostFilter},
+		{"UPDATE after a search column quoted for", pg, "exec",
+			searched + `SET "for" UPDATE t SET n = 0 WHERE TRUE` + opt, lostFilter},
+		{"locking SELECT that keeps the keys", pg, "many", "SELECT id:int64 FROM t WHERE 1=1" + opt +
+			" FOR NO KEY UPDATE", ""},
 
 		{"all assignments optional", pg, "exec", "UPDATE t SET {?A: x = :x:int64,} {?B: y = :y:int64} WHERE id = :id:int64", badSetList},
 		{"only assignment optional", pg, "exec", "UPDATE t SET {?A: x = :x:int64} WHERE id = :id:int64", badSetList},

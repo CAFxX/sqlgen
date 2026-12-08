@@ -186,7 +186,7 @@ func (g *writeGen) insert(source string) (string, bool) {
 		}
 		return head + rows + upsert, true
 	case 1: // a query that gives the upsert's conflict key a value, which proves nothing to REPLACE
-		return head + "SELECT " + g.param() + ", org, k, 7, name FROM " + source + " WHERE TRUE " +
+		return head + "SELECT " + g.value() + ", org, k, 7, name FROM " + source + " WHERE TRUE " +
 			g.block("AND k < 100") + upsert, verb == "INSERT "
 	}
 	cond, filtered := g.cond(0)

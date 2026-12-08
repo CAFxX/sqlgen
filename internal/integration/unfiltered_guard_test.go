@@ -9,19 +9,24 @@ import (
 
 	_ "github.com/CAFxX/sqlgen/internal/gen" // sets plan.FromYAML
 	"github.com/CAFxX/sqlgen/internal/plan"
+	"github.com/CAFxX/sqlgen/internal/sqlfunc"
 )
 
 // The unfiltered-write guard (internal/gen/unfiltered.go) on the engines whose syntax it reads beyond SQLite's:
-// PostgreSQL's data-modifying WITH queries, USING, whole-row and function-notation references, U&"..." names and
-// truncation to 63 bytes, MERGE, MySQL's multi-table writes and its keyword aliases, upserts and REPLACE. Each
-// statement either generates, and then changes no row when sent with every optional block off and every
-// parameter NULL (the guard's invariant), or is a hole: refused, and, generated anyway with allow_unfiltered, it
-// changes rows on the engine, which shows that the refusal is needed.
+// PostgreSQL's data-modifying WITH queries, USING, whole-row and function-notation references, U&"..." names,
+// truncation to 63 bytes, MERGE, set-returning functions and the names of SEARCH and CYCLE clauses; MySQL's
+// multi-table writes and keyword aliases; upserts and REPLACE. Each statement either generates, and then changes
+// no row when sent with every optional block off and every parameter NULL (the guard's invariant), or is a hole:
+// refused, and, generated anyway with allow_unfiltered, it changes rows on the engine, which shows that the
+// refusal is needed.
 func TestUnfilteredWriteGuardEngines(t *testing.T) {
 	t.Parallel()
 	const opt = " {?A: AND k = :x:int64}"
 	with := "WITH c AS (SELECT id, k FROM u WHERE TRUE" + opt + ")\n"
 	long := strings.Repeat("a", 63) // PostgreSQL keeps 63 bytes of a name
+	const upsert = " ON CONFLICT (id) DO UPDATE SET n = 7 {?A: , k = :x:int64}"
+	const searched = "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 2) " +
+		"SEARCH DEPTH FIRST BY n "
 	type guardCase struct {
 		sql    string
 		accept bool // else a hole
@@ -56,6 +61,14 @@ func TestUnfilteredWriteGuardEngines(t *testing.T) {
 				"WHEN MATCHED THEN UPDATE SET n = 7 RETURNING t.id)\nSELECT count(*) FROM m", false},
 			{"EXPLAIN ANALYZE MERGE INTO t USING u ON t.id = u.id {?A: AND u.k = :x:int64} " +
 				"WHEN MATCHED THEN UPDATE SET n = 7", false},
+			{"INSERT INTO t (id, n) SELECT generate_series(1, 3), 7 FROM (SELECT 1) s" + upsert, false},
+			{"INSERT INTO t (id, n) SELECT generate_series(1, 3), 7 FROM u WHERE id = 1" + upsert, false},
+			{"INSERT INTO t (id, n) SELECT unnest(ARRAY(SELECT id FROM t)), 7" + upsert, false},
+			{"INSERT INTO t (id, n) VALUES (generate_series(1, 3), 7)" + upsert, false},
+			{searched + "SET key UPDATE t SET n = 7 WHERE TRUE" + opt, false},
+			{searched + "SET key DELETE FROM t WHERE TRUE" + opt, false},
+			{searched + `SET s CYCLE n SET c USING "do" UPDATE t SET n = 7 WHERE TRUE` + opt, false},
+			{searched + `SET s CYCLE n SET c USING "for" DELETE FROM t WHERE TRUE` + opt, false},
 		},
 		"mysql84": {
 			{"UPDATE t JOIN u ON u.id = t.c_id SET t.n = 7, u.n = 7 WHERE t.org = :org:int64 AND u.org = :org" +
@@ -93,6 +106,9 @@ func TestUnfilteredWriteGuardEngines(t *testing.T) {
 			dialect = "postgres"
 		}
 		ctx := context.Background()
+		if e.isPG() {
+			checkSetReturning(t, db)
+		}
 		for _, table := range []string{"t", "u", "w", "src"} {
 			create := "CREATE TABLE " + table + " (id int, org int, k int, n int, c_id int, name varchar(20))"
 			if _, err := db.ExecContext(ctx, create); err != nil {
@@ -124,6 +140,35 @@ func TestUnfilteredWriteGuardEngines(t *testing.T) {
 			}
 		}
 	})
+}
+
+// checkSetReturning fails for a built-in that the engine says returns a set, that sqlfunc counts as scalar and
+// that it does not know to return one: the guard would let it multiply the rows of an upsert.
+func checkSetReturning(t *testing.T, db *sql.DB) {
+	t.Helper()
+	rows, err := db.QueryContext(context.Background(),
+		"SELECT DISTINCT proname FROM pg_proc WHERE proretset AND pronamespace = 'pg_catalog'::regnamespace")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	known := 0
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		switch {
+		case !sqlfunc.IsScalar("postgres", name):
+		case sqlfunc.ReturnsSet(name):
+			known++
+		default:
+			t.Errorf("sqlfunc counts %s as scalar, and it returns a set: add it to pgSetReturning", name)
+		}
+	}
+	if err := rows.Err(); err != nil || known == 0 {
+		t.Fatalf("%d set-returning functions found: %v", known, err)
+	}
 }
 
 // unchangedRows runs render in a transaction that it rolls back, with NULL for every parameter, and returns how
